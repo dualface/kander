@@ -104,7 +104,13 @@ func runRemoteResumeLaunch(ctx context.Context, session *remote.Session, card ap
 			if text != dispatch.Input.Message || options.Kind != "" && options.Kind != dispatch.Input.Kind || options.Base != "" && options.Base != dispatch.Input.Base {
 				return fail(launchError("remote.dispatch_proposal_changed"))
 			}
-			newRound = false
+			// The successor this very command launched prepared the dispatch: the command
+			// replays its own launch. Otherwise the takeover keeps the bound dispatch.
+			retry, err := reconcileTakeoverRetry(ctx, session, card, launcher, text, agent, options)
+			if err != nil {
+				return fail(err)
+			}
+			newRound = retry.replay
 		} else if dispatch.State != board.DispatchCompleted {
 			return fail(launchError("remote.finish_dispatch_before_restart"))
 		}
@@ -118,7 +124,7 @@ func runRemoteResumeLaunch(ctx context.Context, session *remote.Session, card ap
 			return fail(launchError("launch.review_dispatch_required", card.TaskID))
 		}
 	}
-	if newRound && options.ID != "" {
+	if newRound && options.ID != "" && bound != options.ID {
 		if err := refuseSupersededProposal(ctx, session, card, launcher, text, agent, options); err != nil {
 			return fail(err)
 		}
@@ -190,28 +196,58 @@ func executeRemoteResume(input remoteLaunchInput, options DispatchOptions, newRo
 // refuseSupersededProposal refuses a new round whose dispatch ID already names a proposal. The
 // server derives the request key from the task and the dispatch ID alone, so the handoff
 // supersedes that proposal and the new generation can never receive one under the same ID.
-// Only a retry of this very command after its launch took the claim passes: its launch receipt
-// names the execution that holds the claim now, and the proposal targets that generation.
+// Only a retry of this very command after its launch took the claim passes.
 func refuseSupersededProposal(ctx context.Context, session *remote.Session, card api.Task, launcher, text string, agent *string, options DispatchOptions) error {
-	requests, err := session.Project.Requests(ctx, card.TaskID)
-	if err != nil {
+	retry, err := reconcileTakeoverRetry(ctx, session, card, launcher, text, agent, options)
+	if err != nil || retry.replay || retry.request == nil {
 		return err
 	}
-	for _, request := range requests {
-		if request.Dispatch == nil || request.Dispatch.ID != options.ID {
-			continue
-		}
-		receipt, found, err := session.PeekAction("task-launch", launchReceiptInput{card.TaskID, takeoverInput(card.TaskID, launcher, text, agent, options, true)})
-		if err != nil {
-			return err
-		}
-		launched := found && receipt.Phase != "failed" && receipt.ExecutionID != "" && card.Claim != nil && card.Claim.ExecutionID == receipt.ExecutionID
-		if launched && request.TargetGeneration == card.Claim.Generation {
-			return nil
-		}
-		return launchError("remote.dispatch_proposal_superseded_by_handoff", options.ID, request.TargetGeneration)
+	return launchError("remote.dispatch_proposal_superseded_by_handoff", options.ID, retry.request.TargetGeneration)
+}
+
+// takeoverRetry is what reconcileTakeoverRetry found: the proposal of the dispatch ID, if any,
+// and whether the command replays the launch that queued it.
+type takeoverRetry struct {
+	request *api.CollabRequest
+	replay  bool
+}
+
+// reconcileTakeoverRetry decides a handoff that names a dispatch ID by the one local fact that
+// proves this command already handed over: its new-round launch receipt, which names the
+// execution it started, together with the proposal of the dispatch ID on the server. While that
+// execution holds the claim and the proposal targets its generation, the command replays the
+// receipt, also after the successor prepared the dispatch and the card bound it. When the claim
+// moved on to another execution, the command is refused: it never hands over a second time, and
+// a new handoff needs a new --decision. Without the receipt or the proposal the command is a
+// first attempt and the caller decides.
+func reconcileTakeoverRetry(ctx context.Context, session *remote.Session, card api.Task, launcher, text string, agent *string, options DispatchOptions) (takeoverRetry, error) {
+	var retry takeoverRetry
+	requests, err := session.Project.Requests(ctx, card.TaskID)
+	if err != nil {
+		return retry, err
 	}
-	return nil
+	for i := range requests {
+		if requests[i].Dispatch != nil && requests[i].Dispatch.ID == options.ID {
+			retry.request = &requests[i]
+			break
+		}
+	}
+	if retry.request == nil {
+		return retry, nil
+	}
+	receipt, found, err := session.PeekAction("task-launch", launchReceiptInput{card.TaskID, takeoverInput(card.TaskID, launcher, text, agent, options, true)})
+	if err != nil || !found || receipt.Phase == "failed" || receipt.ExecutionID == "" {
+		return retry, err
+	}
+	if card.Claim == nil || card.Claim.ExecutionID != receipt.ExecutionID {
+		var current uint64
+		if card.Claim != nil {
+			current = card.Claim.Generation
+		}
+		return retry, launchError("remote.takeover_retry_claim_moved", options.ID, retry.request.TargetGeneration, current)
+	}
+	retry.replay = retry.request.TargetGeneration == card.Claim.Generation
+	return retry, nil
 }
 
 // queueResumeRequest queues the proposal of a resume's new round for the execution it started

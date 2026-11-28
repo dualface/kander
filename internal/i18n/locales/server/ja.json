@@ -119,6 +119,7 @@
   "remote.continuation_recovery_required": "ローカル変更を安全に移行できません。両方のワークツリーを保持し、再試行前に非公開の継続記録を確認してください。",
   "remote.native_base_not_worktree_head": "ネイティブ継続は停止した実行のワークツリーの HEAD {{.V0}} から始まりますが、--base は {{.V1}} を指定しています。--base を省略するか {{.V0}} を渡し、同期先のコミットはメッセージに書いてください。新しい世代を {{.V1}} から始める場合は、ユーザーの決定を経て --agent <agent> --decision <reference> で引き継いでください。",
   "remote.dispatch_proposal_superseded_by_handoff": "ディスパッチ ID {{.V0}} は第 {{.V1}} 世代の提案に属しています。この引き継ぎで無効になるため、新しい世代は受け取れません。新しい --dispatch-id を使うか、省略してください。",
+  "remote.takeover_retry_claim_moved": "ディスパッチ ID {{.V0}}：このコマンドはすでにカードを第 {{.V1}} 世代へ引き継いでおり、クレームは第 {{.V2}} 世代へ移っています。再試行で再び引き継ぐことはありません。新しい引き継ぎには新しい --decision が必要です。",
   "remote.resume_request_not_current": "キューに入ったリクエスト {{.V0}} は第 {{.V1}} 世代（状態 {{.V2}}）向けで、新しい世代 {{.V3}} 向けではありません。新しい実行が受け入れる提案はありません。リクエストを確認し、新しいディスパッチ ID で再度キューに入れてください。",
   "remote.release_takes_only_a_decision": "--release には --decision が必要です。起動、メッセージ、採用、ディスパッチのオプションは指定できません",
   "remote.execution_released": "タスク実行を解放しました: {{.V0}}",

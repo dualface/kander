@@ -119,6 +119,7 @@
   "remote.continuation_recovery_required": "无法安全迁移本机修改。请保留两代工作树，并在重试前检查私有续接记录。",
   "remote.native_base_not_worktree_head": "原生续接从已停止执行的工作树 HEAD {{.V0}} 开始，但 --base 给出的是 {{.V1}}。请省略 --base 或传 {{.V0}}，并把要同步到的提交写在消息里；如要让新一代从 {{.V1}} 开始，请经用户决定后用 --agent <agent> --decision <reference> 接手。",
   "remote.dispatch_proposal_superseded_by_handoff": "派发 ID {{.V0}} 已属于第 {{.V1}} 代的提议；本次交接会作废它，新一代收不到。请使用新的 --dispatch-id，或省略该选项。",
+  "remote.takeover_retry_claim_moved": "派发 ID {{.V0}}：这条命令已经把卡交接到第 {{.V1}} 代，认领已移到第 {{.V2}} 代；重试不会再次交接。新的交接需要新的 --decision。",
   "remote.resume_request_not_current": "排入的请求 {{.V0}} 指向第 {{.V1}} 代，状态为 {{.V2}}，不是新一代 {{.V3}}；新执行没有可接受的提议。请检查该请求，并用新的派发 ID 重新排入。",
   "remote.release_takes_only_a_decision": "--release 必须带 --decision，且不能与启动、消息、采纳或派发选项混用",
   "remote.execution_released": "已释放任务执行：{{.V0}}",
