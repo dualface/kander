@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -214,7 +215,7 @@ func TestDoctorCursorAgent(t *testing.T) {
 	h.installFake(true)
 	h.fakeCommand("cursor-agent", "")
 	code, _, err := h.run("doctor")
-	if !strings.Contains(err, "Cursor: cursor-agent test-version") {
+	if !regexp.MustCompile(`Cursor +cursor-agent test-version`).MatchString(err) {
 		t.Fatalf("%d %s", code, err)
 	}
 }

@@ -2,6 +2,7 @@ package menu
 
 import (
 	"os"
+	"strings"
 )
 
 // Severity of a report line. The TUI panel colors lines by severity, the line-based fallback prefixes them by severity.
@@ -10,12 +11,26 @@ const (
 	LevelOK      = "ok"
 	LevelWarning = "warn"
 	LevelNote    = "note"
+	// LevelError is a failed step or check.
+	LevelError = "error"
+	// LevelAction is a suggestion of the doctor result section: a text and a command.
+	LevelAction = "action"
 )
 
-// ReportLine is one output line of doctor and the options panel.
+// ReportLine is one output line of doctor and the options panel. Section names the doctor
+// section the line belongs to; lines outside doctor have none.
 type ReportLine struct {
-	Level string
-	Text  string
+	Level   string
+	Text    string
+	Section string `json:"-"`
+}
+
+// reportSection is the doctor section the next report lines belong to.
+var reportSection string
+
+// setSection makes the following report lines belong to section.
+func setSection(section string) {
+	reportSection = section
 }
 
 // While reportSink is non-nil, every report line is collected instead of written to stderr.
@@ -40,10 +55,14 @@ func FlushReport(lines []ReportLine) {
 
 func emit(level, text string) {
 	if reportSink != nil {
-		*reportSink = append(*reportSink, ReportLine{Level: level, Text: text})
+		*reportSink = append(*reportSink, ReportLine{Level: level, Text: text, Section: reportSection})
 		return
 	}
 	switch level {
+	case LevelError:
+		os.Stderr.WriteString(color("1;31", "[x] "+text) + "\n")
+	case LevelAction:
+		os.Stderr.WriteString("[-] " + strings.ReplaceAll(text, "\n"+commandMark, "\n    ") + "\n")
 	case LevelWarning:
 		os.Stderr.WriteString(color("1;31", "[!] "+text) + "\n")
 	case LevelOK:
@@ -79,6 +98,19 @@ func success(text string) {
 
 func hint(text string) {
 	emit(LevelInfo, text)
+}
+
+func failure(text string) {
+	emit(LevelError, text)
+}
+
+// suggest adds an item to the doctor result section: what to do, and the command, when there is
+// one, on its own line.
+func suggest(text, command string) {
+	if command != "" {
+		text += "\n" + commandRow(command)
+	}
+	emit(LevelAction, text)
 }
 
 func note(text string) {

@@ -40,10 +40,15 @@ The first version trusts its network: there is no login and no role model, one s
         issue-results/<source-key-digest>.json result CAS and durable external intents
         start-orders/<order>.json start orders: target host, state, bound generation
       .kander/groups/00000000-review-archive-group/  review inputs and originals
+      .kander/groups/00000000-residual-group/       the residual ledger (see "Residual ledger")
+        index.json               the cards that have ledger entries
+        seq.json                 the ledger's write counter
+        cards/<task>.json        a card's items, its completion record flag, and the triage records of its items
     control/
       events.jsonl               bounded event diagnostic log
       gc-receipts.json           receipts a gc is removing, kept while one is unresolved
       policy.json                the project policy (absent while unset)
+      residual-activation.json   the time the server first opened the project with the residual ledger; written once
       policy-audit.jsonl         one line per project policy write and void
 ```
 
@@ -64,6 +69,16 @@ The first registration of a name may bind a Git remote URL; a later registration
 ## Task decision records
 
 Cards have a managed decision policy and can retain immutable human and Leader decisions. See [Task decision records](decision-records.md) for the routes, attribution, and CLI.
+
+## Residual ledger
+
+The residual ledger keeps the unresolved items of every card and their triage (`rules/snippets/commands/residual.md`, [JSON](json-output.md#residual-ledger-objects)). It lives in the reserved control group `00000000-residual-group`; the archive evidence cleanup and the board import skip every group with the `00000000-` prefix, so the ledger outlives the review evidence it copies. Every write runs in a board transaction with that group in its scope, and each file changes at most once per transaction: a card's file holds its items and the triage records of its items.
+
+- Activation: when the server opens a project (after transaction recovery, at startup or at the registration of a new project) and `control/residual-activation.json` is missing, it writes the current time in the `STARTED_AT` format. A later open never changes it, and offline maintenance writes none. The file stays outside the board, so the board of a new project stays empty and an import into it is no merge; the server passes the time to every move into `done/`.
+- Completion record: `PUT /api/v1/projects/{project}/tasks/{task}/residuals` takes `{none, items, recorded_by, authorization}`. It needs the card in `working/` or `review/`, the holder of its claim (the same check as a document write), and the dispatch authorization of a bound card. Outside a wrap-up grant it replaces the card's previous record and marks the replaced items `superseded`; under a wrap-up grant it appends, and creates the record when the card has none.
+- Done gate and review snapshot: in the transaction of a move into `done/`, after the review gate, a card whose `STARTED_AT` parses and is not before the activation needs a completion record (`board.residual_record_required`). The same transaction copies the card's planned review findings whose latest disposition (`latestDispositions`) is `unverifiable`, `waived`, `deferred`, or `rejected` with `ground: scope` into the ledger, once per task, run and finding, with the stored text as it is; the snapshot never refuses the move. Closing a batch refuses a latest `unverifiable` disposition, so a done move normally finds none.
+- Reads: `GET /api/v1/projects/{project}/residuals` (query `state`, `task`, `group`, repeated `category`, `source`, `include_deferred`) and `GET /api/v1/projects/{project}/residuals/{item}`.
+- Triage: `POST /api/v1/projects/{project}/residuals/triage/{agent|human|leader}` takes `{records, decision, recorded_by}` and appends the whole batch or nothing; `POST /api/v1/projects/{project}/residuals/accept/{human|leader}` takes `{categories, task, decision, recorded_by}` and turns each pending proposal into a decision after checking it again under the triage rules; one proposal that no longer passes refuses the whole batch. The author kind comes from the route, so a host authorizes proposals, human decisions, and Leader decisions separately; the author is the caller attribution when a hook is configured. Every write uses the `Idempotency-Key` receipt.
 
 ## Task query index
 
@@ -460,7 +475,7 @@ The file is a contract between processes that can be different versions. A reade
 
 Every message that asks for a stop also says what the stop costs: until the next `kander start`, claim or `kander coordinator claim` starts a worker no lease of this host is renewed, and a lease that lapses meanwhile can still be recovered, because only an explicit takeover hands a lapsed lease to a new execution. The commands never stop or restart a worker themselves. `kander start` prints the message among its warnings. A claim and `kander coordinator claim` print it on stderr; with `--json` they put it in the `notices` of the result object instead (code `worker_version_warning`, or `worker_start_failed` when the worker did not start), and stderr stays empty, see [JSON output](json-output.md). The other callers (integration claims, launch receipt recovery and the later worker checks of one command) stay silent.
 
-**`kander doctor`** reads the same record without creating or changing anything: it creates no client directory, no lock file and no record, and it stops no process. With no client directory it prints no worker line. With no lock holder it prints one `not running` line and stays healthy. With a holder and the same version it prints one line with the version and the pid. With a holder and another version it prints the warning above and the doctor result fails. With a holder and no usable record (missing, another schema, unreadable) it prints a `version not recorded` warning with what to stop, and the result fails.
+**`kander doctor` and `kander install`** run the install steps ([Installation and permission boundaries](install-and-permissions.md)): with a holder that records an older version or a development build (`dev`, or a version whose prerelease or build identifiers contain `dev`), or without a usable record, they stop the worker through `worker.stop`, then install or update the worker service, which starts the current global entry, and report the old and the new version and pid. A worker of a newer version is not stopped; the report warns and the doctor result fails. The local server of `server.url` is handled the same way with the authenticated stop. Bare `kander` enters the install flow while a local worker or server needs such an upgrade. The version refresh of the subcommands never stops a worker; the commands that need a worker keep the warning above.
 
 **Session identity text.** The liveness text `session identity was not reported` no longer tells the user to reopen the container. It says that the terminal shows no session marker this `kander` reads (for herdr-core the label `kander.session`), that direct delivery is unavailable, and that `kander doctor` compares the version of the background worker. A worker generates this text and stores it in the execution observation on the server, in the language of the worker's configuration; `kander list --json` and `kander show --json` carry the stored reason in `claim.observation.reason`, and `kander check` and the TUI show it. The new text therefore appears after the worker runs the new version, and the text stored earlier is replaced at the next observation the worker reports.
 
@@ -735,7 +750,7 @@ What the self-start does not cover:
 
 ## Services
 
-`kander service install server|worker` registers the local server or the worker with the service manager of the host, so it runs without a command that starts it and comes back after a reboot ([contract](../rules/snippets/commands/service.md)). `internal/svcinstall` writes, reads, and drives the definitions; every call of `systemctl`, `launchctl`, or `schtasks` goes through a runner that tests replace (`svcinstall.UseForTest`), and a test binary without one finds no definition and runs no command. `internal/servicecmd` is the command, the status that `kander doctor` shows, and the unregistration `kander uninstall` runs first.
+`kander service install server|worker` registers the local server or the worker with the service manager of the host, so it runs without a command that starts it and comes back after a reboot ([contract](../rules/snippets/commands/service.md)). `internal/svcinstall` writes, reads, and drives the definitions; every call of `systemctl`, `launchctl`, or `schtasks` goes through a runner that tests replace (`svcinstall.UseForTest`), and a test binary without one finds no definition and runs no command. `internal/servicecmd` is the command, the status, and the unregistration `kander uninstall` runs first. The install steps of `kander install` and `kander doctor` call `servicecmd.Install` for the worker service, and for the server service when `server.url` names this host; a process of an older or development version is stopped through the Kander protocol before that call, because `servicecmd.Install` leaves a running service with an unchanged definition alone.
 
 | Host | Definition | Started | Keeps the children of the worker |
 | --- | --- | --- | --- |

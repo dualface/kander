@@ -23,7 +23,7 @@
   "luvus.close_failed": "luvus pane {{.V0}} を閉じられませんでした: {{.V1}}",
   "luvus.menu_choice": "現在の luvus セッションに新しい tab",
   "luvus.doctor_not_in_path": "設定された起動方式は luvus ですが, luvus が PATH にありません; luvus をインストールするか, ボードのオプションパネルで別の起動方式を選んでください.",
-  "luvus.doctor_not_inside": "[-] launcher=luvus は luvus の pane 内での実行が必要です (LUVUS_ENV=1)",
+  "luvus.doctor_not_inside": "launcher=luvus は luvus の pane 内での実行が必要です (LUVUS_ENV=1)",
   "luvus.doctor_pane_id_missing": "設定された起動方式は luvus ですが, LUVUS_PANE_ID が空です; luvus の pane から Kander を起動してください.",
-  "luvus.doctor_ready": "[-] launcher=luvus は luvus の新しい tab に pane を開いて Agent を起動します"
+  "luvus.doctor_ready": "launcher=luvus は luvus の新しい tab に pane を開いて Agent を起動します"
 }

@@ -3,7 +3,6 @@
   "launch.interactive_launcher": "the {{.V0}} launcher runs the agent in this terminal, and --json has no terminal; use a launcher with a container",
   "launch.interactive_select_task": "starting without a task ID asks which card in a terminal; give the task ID",
   "install.interactive_wizard": "the installer asks its questions in a terminal",
-  "menu.doctor_confirm_modified_rules": "{{.V0}} rule file(s) were changed locally and need a backup-and-replace decision",
   "menu.doctor_confirm_agent_replacement": "{{.V0}} names the unusable agent {{.V1}} and needs a replacement choice",
   "menu.doctor_confirm_session_file": "the agent {{.V0}} needs a decision about storing its session file",
   "menu.doctor_confirm_herdr_install": "no terminal backend is installed and the herdr install needs a decision",

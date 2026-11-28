@@ -12,7 +12,6 @@
   "projectrules.doctor_reference_present": "{{.V0}}: {{.V1}} は Kander ルールのエントリを参照しています",
   "projectrules.doctor_reference_missing": "{{.V0}}: プロジェクトルールファイルが Kander ルールのエントリを参照していません: {{.V1}}",
   "projectrules.doctor_legacy_reference": "{{.V0}}: {{.V1}} は廃止されたプロジェクトインストールのエントリ .kander/rules/KANDER-AGENTS.md をまだ参照しています",
-  "projectrules.doctor_run_init": "このチェックアウトで kander init を実行してプロジェクトの参照を書き込み、プロジェクトルールファイルをコミットしてプッシュしてください。",
   "projectrules.start_reference_missing": "{{.V2}}（開始ブランチ {{.V1}}）の {{.V0}} は Kander ルールのエントリを参照していないため、Agent は Kander のルールなしで起動します。kander init を実行し、{{.V0}} を {{.V1}} にコミットしてプッシュしてから、もう一度開始してください。",
   "projectrules.start_check_skipped": "{{.V0}} のプロジェクトルール参照チェックを省略しました: {{.V1}}",
   "projectrules.start_skip_no_rules_file": "プロジェクトルールファイルを持つ組み込み agent ではありません",

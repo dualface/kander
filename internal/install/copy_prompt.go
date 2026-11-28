@@ -18,7 +18,7 @@ type copyConfirm func(check pathCheck, dest string) (bool, error)
 var confirmCopy copyConfirm = runCopyYesNo
 
 // startupInteractive gates the startup copy prompt on a terminal; tests replace it.
-var startupInteractive = requireInteractive
+var startupInteractive = RequireInteractive
 
 var (
 	copyPromptIn  io.Reader = os.Stdin
@@ -70,9 +70,15 @@ func offerCopy() bool {
 	return !Packaged() && !inspectPath("").Matches
 }
 
-func applyGlobalInstallDefaults(req *Request) {
-	req.CopyBinary = offerCopy()
-	req.DeleteLegacy = true
+// InstallRequest is the binary installation kander install performs: the copy when the running
+// binary is not the PATH entry, and the removal of legacy entries.
+func InstallRequest() Request {
+	return Request{CopyBinary: offerCopy(), DeleteLegacy: true}
+}
+
+// WarnPath warns when current is not the first kander on PATH.
+func WarnPath(current string) {
+	warnPath(current)
 }
 
 func warnPath(current string) {

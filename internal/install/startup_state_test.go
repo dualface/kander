@@ -19,7 +19,7 @@ func TestRemoveStartupState(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := RemoveStartupState(paths); err != nil {
+	if _, err := RemoveStartupState(paths); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(state); !os.IsNotExist(err) {
@@ -28,7 +28,7 @@ func TestRemoveStartupState(t *testing.T) {
 	if _, err := os.Stat(other); err != nil {
 		t.Fatalf("another file was removed: %v", err)
 	}
-	if err := RemoveStartupState(paths); err != nil {
+	if _, err := RemoveStartupState(paths); err != nil {
 		t.Fatalf("missing file: %v", err)
 	}
 }

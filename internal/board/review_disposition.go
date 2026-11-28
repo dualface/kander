@@ -44,6 +44,7 @@ type ReviewDisposition struct {
 	ReportHash        string                  `json:"report_hash"`
 	Original          string                  `json:"original"`
 	Status            string                  `json:"status"`
+	Ground            string                  `json:"ground,omitempty"`
 	Basis             string                  `json:"basis"`
 	FixCommit         string                  `json:"fix_commit,omitempty"`
 	Mechanical        string                  `json:"mechanical,omitempty"`
@@ -51,6 +52,13 @@ type ReviewDisposition struct {
 	Waiver            *ReviewWaiver           `json:"waiver,omitempty"`
 	Withdrawal        *ReviewWithdrawal       `json:"withdrawal,omitempty"`
 }
+
+// Grounds of a rejected disposition: factual grounds say the finding is wrong,
+// scope grounds say it may be right but is not this card's to fix.
+const (
+	DispositionGroundFactual = "factual"
+	DispositionGroundScope   = "scope"
+)
 
 // ReviewWithdrawal binds a withdrawn record to the exclusion of its member and to
 // the user decision. It is never a fix, and only an excluded member can have one.
@@ -337,6 +345,12 @@ func validateDisposition(d ReviewDisposition, run ReviewRun, item ReviewFinding,
 	}
 	if d.Status == "fixed" && strings.TrimSpace(d.Verification) == "" {
 		return reviewError("fixed requires verification")
+	}
+	if d.Ground != "" && d.Status != "rejected" {
+		return reviewError(t("board.disposition_ground_status"))
+	}
+	if d.Ground != "" && d.Ground != DispositionGroundFactual && d.Ground != DispositionGroundScope {
+		return reviewError(t("board.disposition_ground_value"))
 	}
 	if d.Status != "fixed" && (d.FixCommit != "" || d.Mechanical != "") {
 		return reviewError("fix evidence without fixed status")

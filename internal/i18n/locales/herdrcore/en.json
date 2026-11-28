@@ -18,7 +18,7 @@
   "herdr_core.doctor_not_in_path": "The configured launcher is herdr-core, but hc is not in PATH; install herdr-core or use the board options panel to select another launcher.",
   "herdr_core.doctor_launcher_not_running": "The configured launcher is herdr-core, but herdr-core is not running: {{.V0}}. Start Herdr App or run `hc server start`.",
   "herdr_core.doctor_agents_unreported": "The configured launcher is herdr-core. These execution agents do not report their status through OSC 7501 (program_status): {{.V0}}. They run, but the board shows ◌ instead of their state, and notify delivers without waiting for them to be idle.",
-  "herdr_core.doctor_ready": "[-] launcher=herdr-core opens a new herdr-core terminal and starts the Agent there",
+  "herdr_core.doctor_ready": "launcher=herdr-core opens a new herdr-core terminal and starts the Agent there",
   "herdr_core.menu_choice": "new herdr-core terminal (Herdr App)",
   "program_status.agent_definition_invalid": "program_status is invalid: app is required when reports is true and must be empty when reports is false.",
   "program_status.agent_alive_unreported": "the agent does not report its status (OSC 7501); the session marker proves the pane",

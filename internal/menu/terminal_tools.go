@@ -247,9 +247,9 @@ func reportTerminalTools(tools TerminalTools) {
 	}
 	if tools.NeedsHerdrInstall() {
 		if isWindowsOS() {
-			hint(config.Text("menu.herdr_is_not_available_we_recommend_installing") + HerdrInstallCommand())
+			suggest(config.Text("menu.herdr_is_not_available_we_recommend_installing"), HerdrInstallCommand())
 		} else {
-			hint(config.Text("menu.neither_herdr_nor_tmux_is_available_we_recommend_installing") + HerdrInstallCommand())
+			suggest(config.Text("menu.neither_herdr_nor_tmux_is_available_we_recommend_installing"), HerdrInstallCommand())
 		}
 	}
 }

@@ -17,7 +17,7 @@ import (
 func installRules(t *testing.T) (string, config.InstallPaths) {
 	t.Helper()
 	home := setupInstallHome(t)
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
+	if _, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
 	paths, err := config.GlobalInstallPaths()

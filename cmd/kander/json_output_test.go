@@ -276,6 +276,8 @@ func TestJSONBoardCommands(t *testing.T) {
 	// Without --json a move into done keeps the location on stdout and the report on stderr; with it the
 	// report is a field and stderr is empty.
 	closeNonGitFixturePlan(t, session, task)
+	// A card started after the residual ledger's activation needs its completion record before done.
+	requireResult(t, runKander(t, "residual", "record", "--json", id, "--none"), "residual record", "task_id", "items")
 	finished := requireResult(t, runKander(t, "move", "--json", id, "done", "--result", "completed"), "move done", "task_id", "state", "completion_report")
 	if finished["state"] != "done" || !strings.Contains(finished["completion_report"].(string), "# Kanban Task Completion Report") {
 		t.Fatalf("done: %v", finished)

@@ -60,6 +60,7 @@
   "review.schema.disposition.basis": "この状態の事実上の根拠。空にできません。",
   "review.schema.disposition.batch_id": "バッチ ID。その実行のバッチと一致しなければなりません。",
   "review.schema.disposition.finding_id": "報告中の finding ID。その finding を指さなければなりません。",
+  "review.schema.disposition.ground": "status が rejected のときだけ指定できます。factual: 指摘が誤っている。scope: 指摘は正しい可能性があるが、このカードで直すものではない。scope による却下はカード完了時に残課題台帳に入ります。",
   "review.schema.disposition.fix_commit": "status が fixed のとき必須で、それ以外では禁止です。40 または 64 桁の小文字十六進 commit で、レビュー対象より後です。時刻ではありません。",
   "review.schema.disposition.mechanical": "status が fixed のときだけ使えます。同一実行の要修正項目は、この値を置き、close.mechanical が同じ証拠を繰り返すときにだけ passed_at を進められます。それ以外は省略します。",
   "review.schema.disposition.original": "finding の原文をそのまま写します。要約ではありません。",

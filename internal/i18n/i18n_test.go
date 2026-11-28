@@ -23,10 +23,12 @@ var argumentPattern = regexp.MustCompile(`\.V([0-9]+)`)
 // of its general catalog and its topic catalogs, and duplicates are rejected.
 var testCatalogFiles = []string{
 	"locales/request/%s.json",
+	"locales/residual/%s.json",
 	"locales/reviewevidence/%s.json",
 	"locales/install/%s.json",
 	"locales/mouse/%s.json",
 	"locales/doctor/%s.json",
+	"locales/setup/%s.json",
 	"locales/%s.json",
 	"locales/issue/%s.json",
 	"locales/agentlanguage/%s.json",
@@ -186,7 +188,7 @@ func TestText(t *testing.T) {
 		{"ja", "cli.error_unknown_command", []any{"demo"}, "未知のコマンド demo"},
 		{"unknown", "cli.error_unknown_command", []any{"demo"}, "未知命令 demo"},
 		{"en", "config.unknown_task_scale", []any{"a\"b"}, "unknown task scale: \"a\\\"b\""},
-		{"cn", "install.rule_missing", []any{"{{.V9}} <&>"}, "规则文件缺失: {{.V9}} <&>"},
+		{"cn", "install.rule_replace_missing", []any{"{{.V9}} <&>"}, "规则文件已不存在: {{.V9}} <&>"},
 		{"en", "missing.id", nil, "missing.id"},
 		{"en", "", nil, ""},
 	} {

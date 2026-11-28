@@ -30,9 +30,14 @@ type HostRecord struct {
 	// Version is the kander version that last completed a version refresh on
 	// this host: the rules, the skill and extension, the global doctor repair,
 	// and the scan of this record were written by that version.
-	Version  string                `json:"version,omitempty"`
-	Projects []ProjectRegistration `json:"projects"`
-	Scan     *HostScan             `json:"scan,omitempty"`
+	Version string `json:"version,omitempty"`
+	// InstalledVersion is the kander version that last completed the install steps through
+	// kander install or kander doctor, services included. Bare kander enters the install flow
+	// while it differs from the running version; the version refresh of the subcommands
+	// records only Version.
+	InstalledVersion string                `json:"installed_version,omitempty"`
+	Projects         []ProjectRegistration `json:"projects"`
+	Scan             *HostScan             `json:"scan,omitempty"`
 	// extra keeps the top-level keys of a newer writer.
 	extra map[string]json.RawMessage
 }
@@ -136,7 +141,7 @@ func (r *HostRecord) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &all); err != nil {
 		return err
 	}
-	for _, key := range []string{"schema", "version", "projects", "scan"} {
+	for _, key := range []string{"schema", "version", "installed_version", "projects", "scan"} {
 		delete(all, key)
 	}
 	*r = HostRecord(p)

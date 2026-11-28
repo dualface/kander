@@ -3,6 +3,7 @@ package menu
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -56,11 +57,14 @@ func printConfig(cfg *config.Config, language string) error {
 
 // NewDoctorCommand builds kander doctor.
 func NewDoctorCommand() *cobra.Command {
-	return &cobra.Command{
+	var files bool
+	cmd := &cobra.Command{
 		Use:  "doctor",
 		Args: command.Args(0, 0),
-		RunE: func(*cobra.Command, []string) error { return command.Exit(Doctor()) },
+		RunE: func(*cobra.Command, []string) error { return command.Exit(doctor(files)) },
 	}
+	cmd.Flags().BoolVar(&files, "files", false, "")
+	return cmd
 }
 
 // NewConfigCommand builds kander config.
@@ -72,15 +76,25 @@ func NewConfigCommand() *cobra.Command {
 	}
 }
 
-// Doctor implements kander doctor.
+// Doctor implements kander doctor without flags.
 func Doctor() int {
+	return doctor(false)
+}
+
+// doctor implements kander doctor: the install steps with the configured language and server,
+// then the checks, without a confirmation. expand lists every unchanged file.
+func doctor(expand bool) int {
 	prepareLanguage()
 	if command.JSON() {
-		return doctorJSON()
+		return doctorJSON(expand)
 	}
-	// printDoctorWithTools runs the version guard first, so an older binary
-	// stops before the herdr install prompt and every repair.
-	if printDoctorWithTools(CheckTerminalTools(), true, stdinStderrTTY()) {
+	// runDoctor runs the version guard first, so an older binary stops before the herdr
+	// install prompt and every repair.
+	run := directDoctorRun(CheckTerminalTools(), pathKanderBinaries(), stdinStderrTTY())
+	run.ExpandKept = expand
+	outcome := runDoctor(run, terminalStyle())
+	printReport(outcome.Report)
+	if outcome.Healthy {
 		return 0
 	}
 	return 1
@@ -156,7 +170,7 @@ type doctorLine struct {
 // lines in the result. A run that an interactive doctor would have asked something in (a
 // repair that needs a confirmation) is refused as an interactive form before any repair. An
 // unhealthy installation is the result with healthy false and exit status 1.
-func doctorJSON() int {
+func doctorJSON(expand bool) int {
 	tools := CheckTerminalTools()
 	binaries := pathKanderBinaries()
 	// The version guard comes first: a running binary older than one on PATH stops doctor with
@@ -166,20 +180,29 @@ func doctorJSON() int {
 			return command.FailStatus(2, refuseDoctorConfirmations(reasons))
 		}
 	}
-	healthy := false
-	captured := CaptureReport(func() {
-		healthy = printDoctorWithBinaries(tools, true, false, binaries)
-	})
-	lines := make([]doctorLine, 0, len(captured))
-	for _, line := range captured {
-		lines = append(lines, doctorLine{Level: line.Level, Message: line.Text})
+	run := directDoctorRun(tools, binaries, false)
+	run.ExpandKept = expand
+	outcome := runDoctor(run, reportStyle{})
+	lines := make([]doctorLine, 0, len(outcome.Checks))
+	for _, line := range outcome.Checks {
+		// Each line of a block message is its own record, one fact or suggestion each.
+		for _, text := range strings.Split(line.Text, "\n") {
+			if text = strings.TrimSpace(strings.TrimPrefix(text, commandMark)); text != "" {
+				lines = append(lines, doctorLine{Level: line.Level, Message: text})
+			}
+		}
+	}
+	files := outcome.Steps.Files
+	if files == nil {
+		files = []FileRecord{}
 	}
 	status := 0
-	if !healthy {
+	if !outcome.Healthy {
 		status = 1
 	}
 	return command.ResultStatus(struct {
 		Healthy bool         `json:"healthy"`
 		Lines   []doctorLine `json:"lines"`
-	}{healthy, lines}, status)
+		Files   []FileRecord `json:"files"`
+	}{outcome.Healthy, lines, files}, status)
 }

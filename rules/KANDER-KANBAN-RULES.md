@@ -38,7 +38,7 @@ kander service install server [--listen ADDR] [--data DIR] [--ttl D] [--renew D]
 kander service install worker
 kander service uninstall <server|worker>
 kander service status [server|worker]
-kander doctor
+kander doctor [--files]
 kander version
 kander install
 kander uninstall [--yes]
@@ -59,6 +59,11 @@ kander assign <task-id> [<assignee>] [--expect-revision <revision>]
 kander decision record <task-id> --kind <human|leader> --file <JSON>
 kander decision list <task-id>
 kander decision mode <task-id> <leader|assignee>
+kander residual record <task-id> (--file <JSON> | --none) [--dispatch-id <id> --execution-epoch <epoch>]
+kander residual list [--state open|decided|all] [--task <task-id>] [--group <group-id>] [--category <category>]... [--source record|review] [--include-deferred]
+kander residual show <item-id>
+kander residual triage --file <JSON> (--proposal | --kind human | --kind leader --decision <reference>)
+kander residual triage --accept-proposed (--kind human | --kind leader --decision <reference>) [--category <category>]... [--task <task-id>]
 kander move <task-id> <backlog|todo|working|review|done|archived|trash> [--owner <agent> [--decision <reference>]] [--result <result>] [--reason <reason> --decision <reference>] [--duplicate-of <task-id>] [--expect-revision <revision>] [--dispatch-id <id> --execution-epoch <epoch>] [--delivery-commit <full-SHA>] [--disposition <card-relative-path>]
 kander pick [task-id]
 kander confirm <task-id> --expect-revision <revision>

@@ -66,18 +66,22 @@ func destIsExecutable(path string) bool {
 }
 
 // CleanupStaleBinary removes leftover Windows rename-aside component copies.
-func CleanupStaleBinary(paths config.InstallPaths) {
+func CleanupStaleBinary(paths config.InstallPaths) []string {
 	if runtime.GOOS != "windows" {
-		return
+		return nil
 	}
+	var removed []string
 	for _, name := range []string{binaryName(), componentBinaryName("kander-server")} {
 		aside := filepath.Join(paths.BinDir, name+".old")
 		anchor, err := fileAnchor(aside)
 		if err != nil {
 			continue
 		}
-		_, _ = fs.RemoveNonDirectoryIfExists(anchor, aside)
+		if gone, _ := fs.RemoveNonDirectoryIfExists(anchor, aside); gone {
+			removed = append(removed, aside)
+		}
 	}
+	return removed
 }
 
 // componentBinaryName also names obsolete binaries removed by uninstall.

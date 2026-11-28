@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
@@ -25,6 +26,7 @@ func TestReleasedFixedExecutionCannotBecomeAnAnonymousWriter(t *testing.T) {
 			}
 			if state == "done" {
 				closeNonGitFixturePlan(t, session, task)
+				recordNoResidualsFixture(t, session, task, board.ExecutionAuthorization{})
 			}
 			task, err = session.Project.Show(t.Context(), task.TaskID)
 			if err != nil {

@@ -66,7 +66,7 @@ func TestGlobalOperationsNeverWriteOutsideAllowedDirectories(t *testing.T) {
 	}
 
 	// 1. install.Perform
-	if _, err := install.Perform(install.Request{Language: "en"}); err != nil {
+	if _, err := install.Perform(install.Request{}); err != nil {
 		t.Fatalf("install.Perform: %v", err)
 	}
 

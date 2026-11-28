@@ -57,10 +57,10 @@ func TestDoctorHerdrInstallConfirmation(t *testing.T) {
 		tty, tmux, run      bool
 		message             string
 	}{
-		{"noninteractive", "", "exit 9", false, false, false, "推荐安装 herdr"},
-		{"decline", "2", "exit 9", true, false, false, "Agent 能力"},
-		{"default-skip", "", "exit 9", true, false, false, "Agent 能力"},
-		{"tmux-available", "", "exit 9", true, true, false, "Agent 能力"},
+		{"noninteractive", "", "exit 9", false, false, false, "安装 herdr："},
+		{"decline", "2", "exit 9", true, false, false, "认证未验证"},
+		{"default-skip", "", "exit 9", true, false, false, "认证未验证"},
+		{"tmux-available", "", "exit 9", true, true, false, "认证未验证"},
 		{"download-fails", "1", "exit 22", true, false, true, "herdr 安装失败"},
 		{"installer-fails", "1", "printf '%s\\n' 'exit 9'", true, false, true, "herdr 安装失败"},
 		{"installed-outside-path", "1", "printf '%s\\n' 'exit 0'", true, false, true, "当前进程仍无法使用 herdr"},
@@ -86,7 +86,7 @@ func TestDoctorHerdrInstallConfirmation(t *testing.T) {
 			} else {
 				code, _, out = h.run("doctor")
 			}
-			if code != 0 || !strings.Contains(out, tc.message) || !strings.Contains(out, "配置:") {
+			if code != 0 || !strings.Contains(out, tc.message) || !strings.Contains(out, "结果  ") {
 				t.Fatalf("doctor did not continue: code=%d output=%s", code, out)
 			}
 			if tc.name == "noninteractive" && !strings.Contains(out, "curl -fsSL https://herdr.dev/install.sh") {

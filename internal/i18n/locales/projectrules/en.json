@@ -12,7 +12,6 @@
   "projectrules.doctor_reference_present": "{{.V0}}: {{.V1}} references the Kander rules entry",
   "projectrules.doctor_reference_missing": "{{.V0}}: the project rules file does not reference the Kander rules entry: {{.V1}}",
   "projectrules.doctor_legacy_reference": "{{.V0}}: {{.V1}} still references the retired project install entry .kander/rules/KANDER-AGENTS.md",
-  "projectrules.doctor_run_init": "Run kander init in this checkout to write the project reference, then commit and push the project rules files.",
   "projectrules.start_reference_missing": "{{.V0}} at {{.V2}} (start branch {{.V1}}) does not reference the Kander rules entry, so the agent would start without the Kander rules. Run kander init, commit and push {{.V0}} to {{.V1}}, then start again.",
   "projectrules.start_check_skipped": "Skipped the project rules reference check for {{.V0}}: {{.V1}}",
   "projectrules.start_skip_no_rules_file": "it is not a built-in agent with a project rules file",

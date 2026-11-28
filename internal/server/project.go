@@ -34,6 +34,9 @@ type project struct {
 	events         *eventLog
 	starts         map[string]startCursor
 	releaseRemarks func()
+	// residualActivation is the activation time of the residual ledger
+	// (control/residual-activation.json), passed to every move into done.
+	residualActivation string
 	// receiptReadFault injects a post-operation receipt read failure in tests.
 	receiptReadFault func(string) error
 	// importBroken is guarded by mu. It is set when a board import failed
@@ -110,6 +113,13 @@ func (p *project) open() error {
 		p.server.maintenanceChanged = count
 	} else if err := board.RecoverTransactions(p.board); err != nil {
 		return err
+	}
+	// The residual ledger starts at the first open with this version: cards
+	// started from then on need a completion record before done.
+	if p.server.maintenance == nil {
+		if err := p.openResidualActivation(); err != nil {
+			return err
+		}
 	}
 	events, err := openEventLog(p.root)
 	if err != nil {
@@ -422,7 +432,7 @@ func (p *project) move(scope receiptScope, id string, req api.Move, h holder) ou
 				}
 				return nil
 			}, orderDecorator(orders)),
-			Replayed: &replayed, ServiceCompletion: true,
+			Replayed: &replayed, ServiceCompletion: true, ResidualActivation: p.residualActivation,
 			Result: req.Result, Reason: req.Reason, Decision: req.Decision, DuplicateOf: req.DuplicateOf, ExpectedRevision: req.ExpectedRevision, Authorization: req.Authorization, DeliveryCommit: businessCommit, Disposition: req.Disposition,
 		})
 		if err != nil {

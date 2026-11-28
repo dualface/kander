@@ -14,7 +14,7 @@ func TestInstallIgnoresObsoleteServerSibling(t *testing.T) {
 	if err := os.Mkdir(obsolete, 0700); err != nil {
 		t.Fatal(err)
 	}
-	result, err := Perform(Request{CopyBinary: true, Language: "en", Source: source})
+	result, err := performForTest(Request{CopyBinary: true, Source: source})
 	if err != nil {
 		t.Fatal(err)
 	}

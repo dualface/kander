@@ -40,6 +40,12 @@ func hasAnyPrefix(value string, prefixes []string) bool {
 	return false
 }
 
+// Handoff starts, or replaces the process with, the installed entry as bare kander with
+// KANDER_POST_INSTALL and the wizard language as the KANDER_LANG default.
+func Handoff(dest, lang string) error {
+	return launchInstalled(dest, lang)
+}
+
 func launchInstalled(dest, lang string) error {
 	return handoff(dest, []string{dest}, handoffEnviron(os.Environ(), lang))
 }

@@ -44,6 +44,7 @@ func integrationTaskPlan(t *testing.T, f *fixture, p *client.Project, host, slug
 		t.Fatal(err)
 	}
 	own := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
+	recordNoResiduals(t, p, task.TaskID, own)
 	if input.Start != nil {
 		grant.Task, err = p.Execution(t.Context(), "", task.TaskID, api.ExecutionUpdate{Action: api.ExecutionConfirm}, own)
 		if err != nil {

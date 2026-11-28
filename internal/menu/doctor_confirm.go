@@ -11,17 +11,13 @@ import (
 var confirmationsOf = doctorConfirmations
 
 // doctorConfirmations lists, without writing or printing anything, what an interactive doctor
-// would ask the person about before it repairs: the backup and replacement of modified rule
-// files, the replacement of an unusable agent, the storing of a session file, the herdr install,
-// and the upgrade of an outdated Homebrew copy. With --json none of these can be answered, so a
-// non-empty list refuses the whole run before any repair.
+// would ask the person about before it repairs: the replacement of an unusable agent, the storing
+// of a session file, the herdr install, the upgrade of an outdated Homebrew copy, and the cleanup
+// of other kander executables on PATH. Locally modified rule files are not among them: the
+// install steps back them up and replace them without asking. With --json none of these can be
+// answered, so a non-empty list refuses the whole run before any repair.
 func doctorConfirmations(tools TerminalTools, binaries []install.PathKanderBinary) []string {
 	var reasons []string
-	if paths, err := currentPaths(); err == nil {
-		if report, err := install.InspectRules(paths); err == nil && len(report.Modified) > 0 {
-			reasons = append(reasons, config.Text("menu.doctor_confirm_modified_rules", len(report.Modified)))
-		}
-	}
 	if scope, raw, err := config.LoadScopeRaw(true); err == nil {
 		chat, _ := raw["chat_agent"].(string)
 		agents := findAgents(scope)

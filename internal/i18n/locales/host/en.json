@@ -5,7 +5,6 @@
   "host.registration_not_git": "{{.V0}} is not in a Git checkout, so this host does not register it for starts other hosts direct here",
   "host.registration_written": "This host registered the project directory {{.V0}}.",
   "host.registration_replaced": "This host registered the project directory {{.V0}} and replaced the earlier registration of {{.V1}}.",
-  "host.doctor_heading": "Host registration and scan:",
   "host.scan_failed": "the host scan failed: {{.V0}}",
   "host.scan_no_projects": "No project is registered on this host; run kander init in a checkout to take starts other hosts direct here.",
   "host.scan_project_failed": "project {{.V0}} at {{.V1}}: the configuration could not be read, so nothing was scanned: {{.V2}}",

@@ -63,6 +63,19 @@ func todoServiceCard(t *testing.T, session *remote.Session, task api.Task) {
 	runKander(t, "move", task.TaskID, "todo").require(t, "ready")
 }
 
+// recordNoResidualsFixture writes the empty completion record that a card started
+// after the residual ledger's activation needs before done.
+func recordNoResidualsFixture(t *testing.T, session *remote.Session, task api.Task, authorization board.ExecutionAuthorization) {
+	t.Helper()
+	credential, found, err := session.Credential(task.TaskID)
+	if err != nil || !found {
+		t.Fatalf("credential: %v", err)
+	}
+	if _, err := session.Client.Project(session.Info.ID).RecordResiduals(t.Context(), "", task.TaskID, api.ResidualRecord{None: true, Authorization: authorization}, credential.Claim()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func closeNonGitFixturePlan(t *testing.T, session *remote.Session, task api.Task) {
 	t.Helper()
 	credential, found, err := session.Credential(task.TaskID)
@@ -122,6 +135,7 @@ func TestServiceCLIDonePrintsCompletionAndIssueHandoffFromCentralSnapshots(t *te
 	}
 	task = readyServiceCard(t, session, task)
 	closeNonGitFixturePlan(t, session, task)
+	recordNoResidualsFixture(t, session, task, board.ExecutionAuthorization{})
 	output := runKander(t, "move", task.TaskID, "done", "--result", "completed").require(t, "complete")
 	resource := "kander-server:" + session.Info.Name + "/" + task.TaskID
 	if output.stdout != resource+"\n" {

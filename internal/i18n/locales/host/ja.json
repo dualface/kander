@@ -5,7 +5,6 @@
   "host.registration_not_git": "{{.V0}} は Git checkout ではないため、このホストは登録しません。他のホストはここでタスクを開始できません",
   "host.registration_written": "このホストにプロジェクトディレクトリ {{.V0}} を登録しました。",
   "host.registration_replaced": "このホストにプロジェクトディレクトリ {{.V0}} を登録し、以前の登録 {{.V1}} を置き換えました。",
-  "host.doctor_heading": "ホストの登録とスキャン:",
   "host.scan_failed": "ホストのスキャンに失敗しました: {{.V0}}",
   "host.scan_no_projects": "このホストに登録されたプロジェクトはありません。checkout で kander init を実行すると、他のホストがここでタスクを開始できます。",
   "host.scan_project_failed": "プロジェクト {{.V0}}（{{.V1}}）: 設定を読めないためスキャンしませんでした: {{.V2}}",
