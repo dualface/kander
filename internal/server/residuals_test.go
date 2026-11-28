@@ -141,6 +141,38 @@ func TestResidualTriageUsesHostAttributionAndIdempotencyKeys(t *testing.T) {
 	}
 }
 
+func TestResidualDecisionsByHumanAndLeader(t *testing.T) {
+	f := newFixture(t)
+	p := f.project("host-a")
+	ctx := t.Context()
+	id, proof := residualCard(t, p, "residual-decisions", "host-a")
+	if _, err := p.RecordResiduals(ctx, "", id, residualRecord("no device", "no Windows host"), proof); err != nil {
+		t.Fatal(err)
+	}
+	human, err := p.TriageResiduals(ctx, "", api.ResidualAuthorHuman, api.ResidualTriageRequest{Records: []api.ResidualTriageInput{{ItemID: id + ".001", State: "no-action", Reason: "handled later"}}, RecordedBy: "user"})
+	if err != nil || len(human.Records) != 1 || human.Records[0].AuthorKind != api.ResidualAuthorHuman {
+		t.Fatalf("human decision = %+v, %v", human, err)
+	}
+	if _, err := p.TriageResiduals(ctx, "", api.ResidualAuthorLeader, api.ResidualTriageRequest{Records: []api.ResidualTriageInput{{ItemID: id + ".002", State: "open"}}, RecordedBy: "leader"}); err == nil {
+		t.Fatal("leader decision without a decision reference accepted")
+	}
+	leader, err := p.TriageResiduals(ctx, "", api.ResidualAuthorLeader, api.ResidualTriageRequest{Records: []api.ResidualTriageInput{{ItemID: id + ".002", State: "batched", Ref: "windows-run"}}, Decision: "user 2026-11-29: leader may triage", RecordedBy: "leader"})
+	if err != nil || len(leader.Records) != 1 || leader.Records[0].Decision == "" {
+		t.Fatalf("leader decision = %+v, %v", leader, err)
+	}
+	if _, err := p.TriageResiduals(ctx, "", api.ResidualAuthorAgent, api.ResidualTriageRequest{Records: []api.ResidualTriageInput{{ItemID: id + ".002", State: "covered", Ref: id}}, RecordedBy: "agent"}); err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := p.AcceptResidualProposals(ctx, "", api.ResidualAuthorLeader, api.ResidualAcceptRequest{Task: id, Decision: "user 2026-11-29: accept the triage", RecordedBy: "leader"})
+	if err != nil || len(accepted.Records) != 1 || accepted.Records[0].State != "covered" || accepted.Records[0].AuthorKind != api.ResidualAuthorLeader {
+		t.Fatalf("leader accept = %+v, %v", accepted, err)
+	}
+	decided, err := p.Residuals(ctx, client.ResidualFilter{State: "decided"})
+	if err != nil || len(decided.Items) != 2 {
+		t.Fatalf("decided items = %+v, %v", decided, err)
+	}
+}
+
 func TestResidualActivationIsWrittenOnceOnOpen(t *testing.T) {
 	f := newFixture(t)
 	p := f.project("host-a")
