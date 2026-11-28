@@ -94,6 +94,14 @@ func runRemoteResumeLaunch(ctx context.Context, session *remote.Session, card ap
 		return fail(launchError("remote.takeover_decision_required"))
 	}
 	newRound := options.ID != "" || options.Kind != "" || options.Base != "" || options.EvidenceFile != ""
+	// A command that already handed over is decided from its own receipt first, before any
+	// limit of the dispatch the card binds now: that dispatch may belong to a later generation.
+	var retry takeoverRetry
+	if options.ID != "" {
+		if retry, err = reconcileTakeoverRetry(ctx, session, card, launcher, text, agent, options); err != nil {
+			return fail(err)
+		}
+	}
 	bound := board.MetadataFrom(card.Text, "DISPATCH_ID")
 	if bound != "" && newRound {
 		dispatch, err := session.Project.Dispatch(ctx, card.TaskID, bound)
@@ -106,10 +114,6 @@ func runRemoteResumeLaunch(ctx context.Context, session *remote.Session, card ap
 			}
 			// The successor this very command launched prepared the dispatch: the command
 			// replays its own launch. Otherwise the takeover keeps the bound dispatch.
-			retry, err := reconcileTakeoverRetry(ctx, session, card, launcher, text, agent, options)
-			if err != nil {
-				return fail(err)
-			}
 			newRound = retry.replay
 		} else if dispatch.State != board.DispatchCompleted {
 			return fail(launchError("remote.finish_dispatch_before_restart"))
@@ -124,10 +128,11 @@ func runRemoteResumeLaunch(ctx context.Context, session *remote.Session, card ap
 			return fail(launchError("launch.review_dispatch_required", card.TaskID))
 		}
 	}
-	if newRound && options.ID != "" && bound != options.ID {
-		if err := refuseSupersededProposal(ctx, session, card, launcher, text, agent, options); err != nil {
-			return fail(err)
-		}
+	// The server derives the request key from the task and the dispatch ID alone, so a handoff
+	// would supersede a proposal the ID already names, and the new generation could never
+	// receive one under the same ID. Only a retry of this very command replays.
+	if newRound && options.ID != "" && bound != options.ID && !retry.replay && retry.request != nil {
+		return fail(launchError("remote.dispatch_proposal_superseded_by_handoff", options.ID, retry.request.TargetGeneration))
 	}
 	if newRound && options.ID == "" {
 		options.ID, err = board.NewDispatchID()
@@ -191,18 +196,6 @@ func executeRemoteResume(input remoteLaunchInput, options DispatchOptions, newRo
 		}
 	}
 	return startedExit("resume", board.Entry{TaskID: result.TaskID, Kind: result.Size}, result.Agent, result.Plan, result.Outcome, queued)
-}
-
-// refuseSupersededProposal refuses a new round whose dispatch ID already names a proposal. The
-// server derives the request key from the task and the dispatch ID alone, so the handoff
-// supersedes that proposal and the new generation can never receive one under the same ID.
-// Only a retry of this very command after its launch took the claim passes.
-func refuseSupersededProposal(ctx context.Context, session *remote.Session, card api.Task, launcher, text string, agent *string, options DispatchOptions) error {
-	retry, err := reconcileTakeoverRetry(ctx, session, card, launcher, text, agent, options)
-	if err != nil || retry.replay || retry.request == nil {
-		return err
-	}
-	return launchError("remote.dispatch_proposal_superseded_by_handoff", options.ID, retry.request.TargetGeneration)
 }
 
 // takeoverRetry is what reconcileTakeoverRetry found: the proposal of the dispatch ID, if any,

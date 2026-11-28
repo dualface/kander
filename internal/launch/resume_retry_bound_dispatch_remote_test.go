@@ -24,12 +24,12 @@ const (
 
 // prepareAsHolder prepares the dispatch through the controlled producer as the execution whose
 // credential this client holds, and checks that the card binds it.
-func prepareAsHolder(t *testing.T, session *remote.Session, task, base string) {
+func prepareAsHolder(t *testing.T, session *remote.Session, task, id, base string) {
 	t.Helper()
 	// A queued proposal is prepared with the material it froze; without one the holder prepares
 	// its own intent.
-	var intent any = board.DispatchInput{ID: retryDispatchID, TaskID: task, Kind: "sync", Base: base, Message: retryMessage}
-	if proposals := requestsWithDispatch(t, session, task, retryDispatchID); len(proposals) == 1 {
+	var intent any = board.DispatchInput{ID: id, TaskID: task, Kind: "sync", Base: base, Message: retryMessage}
+	if proposals := requestsWithDispatch(t, session, task, id); len(proposals) == 1 {
 		intent = proposals[0].Dispatch
 	}
 	data, err := json.Marshal(intent)
@@ -47,8 +47,8 @@ func prepareAsHolder(t *testing.T, session *remote.Session, task, base string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bound := board.MetadataFrom(card.Text, "DISPATCH_ID"); bound != retryDispatchID {
-		t.Fatalf("DISPATCH_ID %q, want %q", bound, retryDispatchID)
+	if bound := board.MetadataFrom(card.Text, "DISPATCH_ID"); bound != id {
+		t.Fatalf("DISPATCH_ID %q, want %q", bound, id)
 	}
 }
 
@@ -117,7 +117,7 @@ func handedOverAndPrepared(t *testing.T, slug string, withAgent bool) (*remote.S
 	if claim := claimOf(t, session, task.TaskID); claim.Generation != old.Generation+1 {
 		t.Fatalf("successor claim: %+v", claim)
 	}
-	prepareAsHolder(t, session, task.TaskID, head)
+	prepareAsHolder(t, session, task.TaskID, retryDispatchID, head)
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g3"))
 	return session, task.TaskID, args
 }
@@ -254,7 +254,7 @@ func TestTakeoverNamingDispatchBoundBeforeResumeHandsOverOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	head := lifecycleGit(t, first, "rev-parse", "HEAD")
-	prepareAsHolder(t, session, task.TaskID, head)
+	prepareAsHolder(t, session, task.TaskID, retryDispatchID, head)
 	old := markRemoteExecutorStopped(t, session, task.TaskID)
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g2"))
 	args := takeoverArgs(task.TaskID, head, "test-takeover", true)
@@ -290,7 +290,8 @@ func TestTakeoverNamingDispatchBoundBeforeResumeHandsOverOnce(t *testing.T) {
 }
 
 // T6: the successor never prepared the dispatch, and the claim moved on to another execution:
-// the retry names the moved claim instead of the superseded proposal.
+// the retry names the moved claim instead of the superseded proposal, also once the later
+// generation binds an unfinished dispatch of its own.
 func TestTakeoverRetryUnboundRefusedWhenClaimMoved(t *testing.T) {
 	skipOnWindows(t)
 	session, task, old, head := stoppedFirstGeneration(t, "retry-unbound-moved")
@@ -303,5 +304,9 @@ func TestTakeoverRetryUnboundRefusedWhenClaimMoved(t *testing.T) {
 	}
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g3"))
 	moveClaimAway(t, session, task.TaskID)
+	assertClaimMovedRefusal(t, session, task.TaskID, args)
+	// The third generation binds a dispatch of its own that is not finished: the retry still
+	// names the moved claim, not the dispatch of the later generation.
+	prepareAsHolder(t, session, task.TaskID, "third-generation-sync", head)
 	assertClaimMovedRefusal(t, session, task.TaskID, args)
 }
