@@ -2,7 +2,6 @@ package launch
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -105,11 +104,7 @@ func TestRemoteStartUsesProjectDirForSessionKeyAndWorktreeForCWD(t *testing.T) {
 	projectDir := realDir(t, checkout)
 	wantSession := "kb-" + terminal.ProjectKey(projectDir)
 
-	root, err := session.LocalDataRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	firstWorktree := filepath.Join(root, "worktrees", first.TaskID, "g1")
+	firstWorktree := taskWorktreePath(t, first.TaskID, "g1")
 	t.Setenv("KANBAN_LAUNCH_CWD", firstWorktree)
 	enterSubdirectory(t, checkout)
 
@@ -142,7 +137,7 @@ func TestRemoteStartUsesProjectDirForSessionKeyAndWorktreeForCWD(t *testing.T) {
 	// same tmux-session name while running in its own execution worktree.
 	probe.reset()
 	second := remoteLifecycleTodo(t, session, "project-key-second")
-	secondWorktree := filepath.Join(root, "worktrees", second.TaskID, "g1")
+	secondWorktree := taskWorktreePath(t, second.TaskID, "g1")
 	t.Setenv("KANBAN_LAUNCH_CWD", secondWorktree)
 
 	if _, err := StartRemote("claude", probe.Name(), second.TaskID); err != nil {
@@ -181,11 +176,7 @@ func TestRemoteNativeResumeUsesProjectDirForSessionKey(t *testing.T) {
 	projectDir := realDir(t, checkout)
 	wantSession := "kb-" + terminal.ProjectKey(projectDir)
 
-	root, err := session.LocalDataRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	worktreeG1 := filepath.Join(root, "worktrees", card.TaskID, "g1")
+	worktreeG1 := taskWorktreePath(t, card.TaskID, "g1")
 	t.Setenv("KANBAN_LAUNCH_CWD", worktreeG1)
 	if _, err := StartRemote("claude", probe.Name(), card.TaskID); err != nil {
 		t.Fatal(err)
@@ -193,7 +184,7 @@ func TestRemoteNativeResumeUsesProjectDirForSessionKey(t *testing.T) {
 	markRemoteExecutorStopped(t, session, card.TaskID)
 
 	probe.reset()
-	worktreeG2 := filepath.Join(root, "worktrees", card.TaskID, "g2")
+	worktreeG2 := taskWorktreePath(t, card.TaskID, "g2")
 	t.Setenv("KANBAN_LAUNCH_CWD", worktreeG2)
 	if _, err := ResumeRemote("claude", probe.Name(), card.TaskID, "Continue work", "user-approved", "", true); err != nil {
 		t.Fatal(err)
