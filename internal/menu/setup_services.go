@@ -254,9 +254,12 @@ func stopWorker(ctx context.Context) error {
 	return err
 }
 
-// stopServer stops the local server process through the authenticated stop.
+// stopServer stops the local server the way kander server stop does: through the service manager
+// when a server service of this client home is installed (also for a server bound to an
+// interface address, which the authenticated stop cannot reach), otherwise through the
+// authenticated stop on loopback.
 func stopServer(ctx context.Context, url string) error {
-	_, err := servicectl.Controller{Unmanaged: true}.Stop(ctx, url)
+	_, err := servicectl.Controller{}.Stop(ctx, url)
 	return err
 }
 

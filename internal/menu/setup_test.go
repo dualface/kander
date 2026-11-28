@@ -3,6 +3,8 @@ package menu
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -379,7 +381,7 @@ func TestInstallStepsDoNotCompleteWithAnUnreachableServer(t *testing.T) {
 func TestInstallStepsRecordFirstWritesAndTheOldEntryRemoval(t *testing.T) {
 	env := newSetupEnv(t)
 	result := RunInstallSteps(SetupOptions{Source: SetupDoctor})
-	for _, path := range []string{filepath.Join(env.client, remote.HostRecordName), install.RulesStatePath(env.paths)} {
+	for _, path := range []string{filepath.Join(env.client, remote.HostRecordName), install.RulesStatePath(env.paths), install.GlobalCleanupPath(env.paths)} {
 		if f, ok := findRecord(result.Files, path); !ok || f.Op != FileCreate {
 			t.Fatalf("%s: %+v %v", path, f, ok)
 		}
@@ -394,5 +396,64 @@ func TestInstallStepsRecordFirstWritesAndTheOldEntryRemoval(t *testing.T) {
 	}
 	if f, ok := findRecord(result.Files, filepath.Join(env.client, remote.HostRecordName)); !ok || f.Op != FileUpdate {
 		t.Fatalf("host.json: %+v %v", f, ok)
+	}
+}
+
+// A local server listening on an interface address is read at that address, and the stop goes the
+// kander server stop way: through the service manager when the server service is installed.
+func TestServiceStepStopsAnInterfaceBoundServerThroughTheServiceManager(t *testing.T) {
+	newSetupEnv(t)
+	var calls []string
+	svcinstall.UseForTest(t, svcinstall.TestPlatform{GOOS: "linux", Dir: t.TempDir(), User: "u",
+		Run: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			calls = append(calls, strings.Join(append([]string{name}, args...), " "))
+			return nil, nil
+		}})
+	closed := httptest.NewServer(http.NotFoundHandler())
+	listen := strings.TrimPrefix(closed.URL, "http://")
+	closed.Close()
+	spec := svcinstall.Spec{Kind: svcinstall.KindServer, Executable: "/opt/kander", Args: []string{"server", "start", "--foreground", "--listen", listen},
+		ClientHome: os.Getenv(remote.EnvClientHome), WorkDir: t.TempDir(), LogPath: filepath.Join(t.TempDir(), "server.log")}
+	prepared, err := svcinstall.Prepare(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := prepared.Write(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := localControlURL(ServerChoice{Mode: ServerModeLocal, URL: "http://192.168.1.20:7979", Listen: "192.168.1.20:7979"}); got != "http://192.168.1.20:7979" {
+		t.Fatalf("control url=%q", got)
+	}
+	// The authenticated stop refuses an interface address; the service manager stops the unit.
+	if err := stopServer(context.Background(), "http://192.168.1.20:7979"); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if !slices.Contains(calls, "systemctl --user stop kander-server.service") {
+		t.Fatalf("calls=%v", calls)
+	}
+}
+
+// The removal of the AGENTS.md entry of the retired flat rules root is recorded, and a marker that
+// gains a configuration directory without other cleanup is recorded as updated.
+func TestInstallStepsRecordTheFlatEntryAndTheMarkerUpdate(t *testing.T) {
+	env := newSetupEnv(t)
+	RunInstallSteps(SetupOptions{Source: SetupDoctor})
+	flat := filepath.Dir(env.paths.RulesDir)
+	entry := filepath.Join(flat, "AGENTS.md")
+	if err := os.Symlink("KANDER-AGENTS.md", entry); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	result := RunInstallSteps(SetupOptions{Source: SetupDoctor})
+	if f, ok := findRecord(result.Files, entry); !ok || f.Op != FileDelete {
+		t.Fatalf("flat entry: %+v %v in %+v", f, ok, result.Files)
+	}
+	marker := install.GlobalCleanupPath(env.paths)
+	if f, ok := findRecord(result.Files, marker); !ok || f.Op != FileKeep {
+		t.Fatalf("marker without change: %+v %v", f, ok)
+	}
+	t.Setenv("CODEX_HOME", filepath.Join(env.home, "codex-elsewhere"))
+	result = RunInstallSteps(SetupOptions{Source: SetupDoctor})
+	if f, ok := findRecord(result.Files, marker); !ok || f.Op != FileUpdate {
+		t.Fatalf("marker after a new configuration directory: %+v %v", f, ok)
 	}
 }

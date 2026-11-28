@@ -1,6 +1,7 @@
 package menu
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -261,7 +262,8 @@ func (r *SetupResult) repairConfig(opts SetupOptions) {
 
 // cleanLegacy removes what earlier releases wrote into agent directories and the flat rules root.
 func (r *SetupResult) cleanLegacy(paths config.InstallPaths) {
-	markerExisted := fileExists(install.GlobalCleanupPath(paths))
+	marker := install.GlobalCleanupPath(paths)
+	markerBefore, markerExisted := readFileIfRegular(marker)
 	cleanup := cleanLegacy(paths, true)
 	r.Cleanup = cleanup
 	for _, path := range cleanup.Removed {
@@ -285,15 +287,30 @@ func (r *SetupResult) cleanLegacy(paths config.InstallPaths) {
 		return
 	}
 	if cleanup.Ran {
+		// The marker's own content decides: it records the configuration directories, which
+		// change without any other file being cleaned.
+		markerAfter, markerExists := readFileIfRegular(marker)
 		op := FileKeep
 		switch {
+		case !markerExists:
 		case !markerExisted:
 			op = FileCreate
-		case cleanup.Changed() || len(cleanup.LegacyRules.Removed) > 0:
+		case !bytes.Equal(markerBefore, markerAfter):
 			op = FileUpdate
 		}
-		r.add(fileGroupState, op, install.GlobalCleanupPath(paths), "")
+		if markerExists {
+			r.add(fileGroupState, op, marker, "")
+		}
 	}
+}
+
+// readFileIfRegular reads path when it is a regular file.
+func readFileIfRegular(path string) ([]byte, bool) {
+	if !fileExists(path) {
+		return nil, false
+	}
+	data, err := os.ReadFile(path)
+	return data, err == nil
 }
 
 // runHostStep registers the bound checkout and scans this host. Install and doctor scan with
