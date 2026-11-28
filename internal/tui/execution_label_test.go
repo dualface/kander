@@ -9,7 +9,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 )
 
-const labelClientID = "c-42f1216e5b1c-center5900"
+const labelClientID = "c-42f1216e5b1c-lab5900"
 
 func labelTestApp() *App {
 	app := refreshTestApp(nil, nil)
@@ -28,12 +28,12 @@ func TestExecutionLabel(t *testing.T) {
 		task Task
 		want string
 	}{
-		{"active", claimedTask("claude", api.ClaimActive, labelClientID), "claude@center5900"},
-		{"lapsed", claimedTask("codex", api.ClaimLapsed, labelClientID), "codex@center5900"},
-		{"lost", claimedTask("claude", api.ClaimLost, labelClientID), "claude@center5900"},
+		{"active", claimedTask("claude", api.ClaimActive, labelClientID), "claude@lab5900"},
+		{"lapsed", claimedTask("codex", api.ClaimLapsed, labelClientID), "codex@lab5900"},
+		{"lost", claimedTask("claude", api.ClaimLost, labelClientID), "claude@lab5900"},
 		{"no host in id", claimedTask("claude", api.ClaimActive, "c-42f1216e5b1c"), "claude@c-42f1216e5b1c"},
 		{"foreign id", claimedTask("claude", api.ClaimActive, "worker-7"), "claude@worker-7"},
-		{"empty owner", claimedTask("", api.ClaimActive, labelClientID), "unassigned@center5900"},
+		{"empty owner", claimedTask("", api.ClaimActive, labelClientID), "unassigned@lab5900"},
 		{"released", claimedTask("claude", api.ClaimReleased, labelClientID), "claude"},
 		{"no claim", claimedTask("claude", "", ""), "claude"},
 		{"empty client id", claimedTask("claude", api.ClaimActive, ""), "claude"},
@@ -48,7 +48,7 @@ func TestExecutionLabel(t *testing.T) {
 func TestCardMetaLineShowsExecutionHost(t *testing.T) {
 	app := labelTestApp()
 	claimed := claimedTask("claude", api.ClaimActive, labelClientID)
-	if line := app.cardMetaLine(claimed); !strings.Contains(line, " claude@center5900 ") {
+	if line := app.cardMetaLine(claimed); !strings.Contains(line, " claude@lab5900 ") {
 		t.Fatalf("card meta line %q has no execution host", line)
 	}
 	plain := claimedTask("claude", "", "")
@@ -70,7 +70,7 @@ func detailMetaLine(t *testing.T, app *App, task Task) string {
 
 func TestDetailMetaShowsExecutionHost(t *testing.T) {
 	app := labelTestApp()
-	if line := detailMetaLine(t, app, claimedTask("claude", api.ClaimActive, labelClientID)); !strings.Contains(line, " claude@center5900") {
+	if line := detailMetaLine(t, app, claimedTask("claude", api.ClaimActive, labelClientID)); !strings.Contains(line, " claude@lab5900") {
 		t.Fatalf("detail metadata row %q has no execution host", line)
 	}
 	line := detailMetaLine(t, app, claimedTask("claude", api.ClaimReleased, labelClientID))
