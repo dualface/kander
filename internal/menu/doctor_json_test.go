@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -52,22 +53,40 @@ func ruleBackups(t *testing.T, dir string) []string {
 	return backups
 }
 
-// A locally modified rule file is no longer something doctor --json refuses over: the precheck
-// leaves it out, and the run backs the file up and replaces it.
+// A locally modified rule file is no longer something doctor --json refuses over: the real
+// confirmation check gives the same answer with and without it, and the run backs the file up and
+// replaces it. Only the probed terminal tools are fixed (tmux available) and the PATH inventory
+// holds one kander, so no other question applies.
 func TestDoctorJSONBacksUpAModifiedRuleFileWithoutRefusing(t *testing.T) {
 	h := newHarness(t)
-	paths, file := modifiedRulesFixture(t, h)
-	for _, reason := range doctorConfirmations(TerminalTools{}, nil) {
-		if strings.Contains(reason, "KANDER-CODE-RULES.md") {
-			t.Fatalf("the precheck still asks about the modified rule file: %q", reason)
-		}
+	h.writeConfig(defaultPayload(map[string]any{"launcher": "foreground", "language": "en"}))
+	stubKanderInventory(t, []install.PathKanderBinary{{Path: "/usr/local/bin/kander", Version: "dev"}})
+	tools := TerminalTools{Tmux: TerminalTool{Path: "/usr/bin/tmux"}}
+	CaptureReport(func() { printDoctorWithTools(tools, false) })
+	paths, err := config.CurrentInstallPaths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean := doctorConfirmations(tools, pathKanderBinaries())
+	file := filepath.Join(paths.RulesDir, "KANDER-CODE-RULES.md")
+	if err := os.WriteFile(file, []byte("edited locally\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	modified := doctorConfirmations(tools, pathKanderBinaries())
+	if !slices.Equal(clean, modified) {
+		t.Fatalf("a modified rule file changes the confirmations: %v -> %v", clean, modified)
+	}
+	if len(modified) != 0 {
+		t.Fatalf("the fixture still has questions: %v", modified)
 	}
 	old := confirmationsOf
-	confirmationsOf = func(TerminalTools, []install.PathKanderBinary) []string { return nil }
+	confirmationsOf = func(_ TerminalTools, binaries []install.PathKanderBinary) []string {
+		return doctorConfirmations(tools, binaries)
+	}
 	t.Cleanup(func() { confirmationsOf = old })
 	code, stdout, stderr := runDoctorJSON(t)
-	if (code != 0 && code != 1) || stderr != "" {
-		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	if code == 2 || strings.Contains(stderr, command.CodeInteractive) {
+		t.Fatalf("doctor --json refused: code=%d stderr=%q", code, stderr)
 	}
 	backups := ruleBackups(t, paths.RulesDir)
 	if len(backups) != 1 {

@@ -41,6 +41,7 @@
   "setup.section_result": "結果",
   "setup.section_services": "サービス",
   "setup.server_answer": "{{.V0}} · プロトコル {{.V1}}",
+  "setup.server_check_failed": "server {{.V0}} が応答しません：{{.V1}}",
   "setup.server_local": "ローカル {{.V0}} · 待ち受け {{.V1}}",
   "setup.server_remote": "{{.V0}} に接続",
   "setup.server_retained": "ローカルの server サービスは使われなくなりましたが、そのまま残しています。",

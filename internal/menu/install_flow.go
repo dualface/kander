@@ -143,7 +143,8 @@ func pendingUpgrades(serverURL string) []install.ProcessUpgrade {
 	var out []install.ProcessUpgrade
 	running := version.String()
 	if url := serverURLOrDefault(serverURL); config.ServerOnThisHost(url) {
-		if p := readServerProcess(url); p.Running && version.NeedsUpgrade(p.Version, running) {
+		control := localControlURL(ServerChoice{Mode: ServerModeLocal, URL: url, Listen: serviceListen(url)})
+		if p := readServerProcess(control); p.Running && version.NeedsUpgrade(p.Version, running) {
 			out = append(out, install.ProcessUpgrade{Name: "server", Version: p.Version, PID: p.PID})
 		}
 	}

@@ -51,6 +51,9 @@ type LegacyCleanup struct {
 	// Edited lists the files of Removed that were rewritten without the Kander content
 	// rather than deleted.
 	Edited []string
+	// GlobalRulesChanged reports that a global agent rules file lost its Kander reference, so
+	// projects now need their own reference (kander init).
+	GlobalRulesChanged bool
 	// Kept lists the files that stayed by design, with the reason: a modified .mdc rule,
 	// a locally edited pi extension, a locally edited or unmanaged leader skill, or a symlink.
 	Kept []UninstallItem
@@ -275,6 +278,7 @@ func CleanLegacy(paths config.InstallPaths, force bool) LegacyCleanup {
 	_, changed, applyErr := applyUninstallItems(plan.GlobalItems, io.Discard)
 	result.Err = errors.Join(result.Err, applyErr)
 	result.Removed = append(result.Removed, changed...)
+	result.GlobalRulesChanged = len(changed) > 0
 	for _, item := range plan.GlobalItems {
 		if item.Action == UninstallEdit && slices.Contains(changed, item.Path) {
 			result.Edited = append(result.Edited, item.Path)
@@ -282,7 +286,9 @@ func CleanLegacy(paths config.InstallPaths, force bool) LegacyCleanup {
 	}
 
 	// 2. Old AGENTS.md entry next to KANDER-AGENTS.md.
-	cleanupAgentsEntryLink(paths)
+	if removed := cleanupAgentsEntryLink(paths); removed != "" {
+		result.Removed = append(result.Removed, removed)
+	}
 
 	// 3. Flat legacy rules directory (~/.agents/KANDER-*.md).
 	result.LegacyRules = migrateLegacyRules(paths)

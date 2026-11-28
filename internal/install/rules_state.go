@@ -280,15 +280,16 @@ func RulesStatePath(paths config.InstallPaths) string {
 // (the Windows hard-link fallback, which every rules upgrade left stale). Agents now reach
 // the entry through references in their own rules files, so the extra entry only risks
 // serving outdated content. User-authored files are kept. Best effort: never fails install.
-func cleanupAgentsEntryLink(paths config.InstallPaths) {
-	cleanupAgentsEntryLinkIn(paths.RulesDir)
+func cleanupAgentsEntryLink(paths config.InstallPaths) string {
+	return cleanupAgentsEntryLinkIn(paths.RulesDir)
 }
 
-func cleanupAgentsEntryLinkIn(dir string) {
+// cleanupAgentsEntryLinkIn returns the path it removed, or "" when it removed nothing.
+func cleanupAgentsEntryLinkIn(dir string) string {
 	link := filepath.Join(dir, "AGENTS.md")
 	info, err := os.Lstat(link)
 	if err != nil {
-		return
+		return ""
 	}
 	remove := false
 	if info.Mode()&os.ModeSymlink != 0 || fs.IsReparsePoint(link) {
@@ -298,7 +299,7 @@ func cleanupAgentsEntryLinkIn(dir string) {
 	} else if info.Mode().IsRegular() {
 		data, err := os.ReadFile(link)
 		if err != nil {
-			return
+			return ""
 		}
 		digest := fileHash(data)
 		current, err := rules.Hash("KANDER-AGENTS.md")
@@ -307,9 +308,12 @@ func cleanupAgentsEntryLinkIn(dir string) {
 		}
 	}
 	if !remove {
-		return
+		return ""
 	}
 	if anchor, err := fileAnchor(link); err == nil {
-		_, _ = fs.RemoveNonDirectoryIfExists(anchor, link)
+		if removed, _ := fs.RemoveNonDirectoryIfExists(anchor, link); removed {
+			return link
+		}
 	}
+	return ""
 }

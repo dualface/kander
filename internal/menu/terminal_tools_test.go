@@ -57,7 +57,7 @@ func TestDoctorHerdrInstallConfirmation(t *testing.T) {
 		tty, tmux, run      bool
 		message             string
 	}{
-		{"noninteractive", "", "exit 9", false, false, false, "推荐安装 herdr"},
+		{"noninteractive", "", "exit 9", false, false, false, "安装 herdr："},
 		{"decline", "2", "exit 9", true, false, false, "认证未验证"},
 		{"default-skip", "", "exit 9", true, false, false, "认证未验证"},
 		{"tmux-available", "", "exit 9", true, true, false, "认证未验证"},

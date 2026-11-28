@@ -3,6 +3,7 @@ package menu
 import (
 	"context"
 	"errors"
+	neturl "net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -73,20 +74,40 @@ const serviceStepTimeout = 2 * time.Minute
 func setupServices(choice ServerChoice, r *SetupResult) []ServiceOutcome {
 	ctx, cancel := context.WithTimeout(context.Background(), serviceStepTimeout)
 	defer cancel()
+	var out []ServiceOutcome
+	// A server on another host is checked whether or not this host has a service manager: an
+	// unreachable server is a failed step, so the install completion is not recorded.
+	if choice.Mode == ServerModeRemote {
+		server := remoteServer(ctx, choice.URL)
+		if server.Err != nil {
+			r.fail(errors.New(config.Text("setup.server_check_failed", choice.URL, server.Err.Error())))
+		}
+		out = append(out, server)
+	}
 	if err := serviceManagerAvailable(ctx); err != nil {
 		reason := config.Text("setup.service_manager_unavailable", err.Error())
-		return []ServiceOutcome{{Kind: svcinstall.KindWorker, Skipped: reason}}
+		return append(out, ServiceOutcome{Kind: svcinstall.KindWorker, Skipped: reason})
 	}
-	var out []ServiceOutcome
 	if choice.Mode == ServerModeLocal {
-		server := setupService(ctx, svcinstall.KindServer, serverOptions(ctx, choice.Listen), choice.URL, r)
-		server.Listen = choice.Listen
+		server := setupService(ctx, svcinstall.KindServer, serverOptions(ctx, choice.Listen), localControlURL(choice), r)
+		server.URL, server.Listen = choice.URL, choice.Listen
 		out = append(out, server)
-	} else {
-		out = append(out, remoteServer(ctx, choice.URL))
 	}
 	out = append(out, setupService(ctx, svcinstall.KindWorker, servicecmd.ServerOptions{}, "", r))
 	return out
+}
+
+// localControlURL is the address the steps read and stop the local server at: the loopback
+// address of its listen port, because the authenticated stop and the server information answer
+// on loopback only (servicectl.Local), while server.url may name this host by its name or an
+// interface address.
+func localControlURL(choice ServerChoice) string {
+	if choice.Listen != "" {
+		if probe, err := servicectl.ProbeURL(choice.Listen); err == nil {
+			return probe
+		}
+	}
+	return choice.URL
 }
 
 // setupService handles one service of this host.
@@ -114,7 +135,11 @@ func setupService(ctx context.Context, kind svcinstall.Kind, opts servicecmd.Ser
 		}
 		outcome.Restarted = true
 	} else if outcome.Before.Running && outcome.Before.Version != running && version.Compare(outcome.Before.Version, running) > 0 {
+		// A newer process is never downgraded: servicecmd.Install would stop a detached process
+		// or restart the service for a changed definition, so the service is left as it is.
 		outcome.Newer = true
+		outcome.After = outcome.Before
+		return outcome
 	}
 	_, existed, _ := lookupService(ctx, kind)
 	result, err := installService(ctx, kind, opts)
@@ -184,6 +209,11 @@ func serviceListen(url string) string {
 		if listen := servicectl.ServiceListen(inst.Spec); listen != "" {
 			return listen
 		}
+	}
+	if u, err := neturl.Parse(url); err == nil && u.Port() != "" && !servicectl.Local(url) {
+		// server.url may name this host by its name or an interface address; the local server
+		// then listens on that port.
+		return "127.0.0.1:" + u.Port()
 	}
 	return servicectl.ListenAddress(url)
 }

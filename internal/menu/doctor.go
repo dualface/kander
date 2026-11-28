@@ -182,7 +182,7 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 		init = true
 	}
 	initProjects = projectsMissingReferences(paths)
-	init = init || len(initProjects) > 0 || steps.Cleanup.Changed()
+	init = init || len(initProjects) > 0 || steps.Cleanup.GlobalRulesChanged
 	return healthy, init, initProjects
 }
 
@@ -198,9 +198,7 @@ func reportLauncherHints(tools TerminalTools) bool {
 		success(config.Text("menu.windows_console_launcher_available"))
 	} else if tools.Tmux.Available() {
 		if os.Getenv("TMUX") == "" && configuredLauncher != builtin.TmuxSession && configuredLauncher != "auto" && configuredLauncher != builtin.Herdr && configuredLauncher != builtin.Luvus && configuredLauncher != builtin.HerdrCore {
-			hint(config.Text(
-				"menu.tmux_installed_but_not_in_a_session_start_one", builtin.TmuxSessionHint,
-			))
+			suggest(config.Text("menu.tmux_installed_but_not_in_a_session_start_one"), builtin.TmuxSessionHint)
 		}
 	} else {
 		hint(config.Text(

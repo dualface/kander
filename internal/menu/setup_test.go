@@ -301,8 +301,8 @@ func TestServiceStepLeavesANewerWorker(t *testing.T) {
 	var r SetupResult
 	var healthy bool
 	lines := CaptureReport(func() { healthy = reportServiceOutcomes(setupServices(otherServer, &r)) })
-	if len(f.stopped) != 0 {
-		t.Fatalf("stopped=%v", f.stopped)
+	if len(f.stopped) != 0 || slices.Contains(f.installed, svcinstall.KindWorker) {
+		t.Fatalf("a newer worker was touched: stopped=%v installed=%v", f.stopped, f.installed)
 	}
 	if healthy || !strings.Contains(reportText(lines), "2.0.0-beta.5") {
 		t.Fatalf("healthy=%v report:\n%s", healthy, reportText(lines))
@@ -320,5 +320,79 @@ func TestRefreshStepsLeaveTheServicesAlone(t *testing.T) {
 	}
 	if len(recordsWith(result.Files, FileCreate)) == 0 {
 		t.Fatalf("the refresh did not run the rules step: %+v", result.Files)
+	}
+}
+
+// A local server named by this host's name is read and stopped at the loopback address of its
+// listen port: the authenticated stop answers on loopback only.
+func TestServiceStepStopsALocalServerThroughLoopback(t *testing.T) {
+	oldVersion := version.Version
+	version.Version = "2.0.0-beta.4"
+	t.Cleanup(func() { version.Version = oldVersion })
+	f := &fakeServices{server: []processVersion{{Running: true, Version: "2.0.0-beta.3", PID: 5}, {Running: true, Version: "2.0.0-beta.4", PID: 6}}}
+	stubServices(t, f)
+	var readAt, stoppedAt []string
+	readServerProcess = func(url string) processVersion {
+		readAt = append(readAt, url)
+		p := f.server[0]
+		if len(f.server) > 1 {
+			f.server = f.server[1:]
+		}
+		return p
+	}
+	stopServerProcess = func(_ context.Context, url string) error { stoppedAt = append(stoppedAt, url); return nil }
+	var r SetupResult
+	outcomes := setupServices(ServerChoice{Mode: ServerModeLocal, URL: "http://center5900:7979", Listen: "[::]:7979"}, &r)
+	if len(r.Failures) > 0 || !outcomes[0].Restarted {
+		t.Fatalf("failures=%v outcome=%+v", r.Failures, outcomes[0])
+	}
+	if !slices.Equal(stoppedAt, []string{"http://[::1]:7979"}) || readAt[0] != "http://[::1]:7979" {
+		t.Fatalf("read=%v stopped=%v", readAt, stoppedAt)
+	}
+}
+
+// An unreachable server on another host fails the steps, with or without a service manager, so
+// neither version is recorded.
+func TestInstallStepsDoNotCompleteWithAnUnreachableServer(t *testing.T) {
+	for _, manager := range []bool{true, false} {
+		t.Run(map[bool]string{true: "manager", false: "no manager"}[manager], func(t *testing.T) {
+			env := newSetupEnv(t)
+			stubServices(t, &fakeServices{})
+			probeServer = func(string) (api.VersionInfo, error) { return api.VersionInfo{}, errors.New("connection refused") }
+			if !manager {
+				serviceManagerAvailable = func(context.Context) error { return errors.New("none") }
+			}
+			result := RunInstallSteps(SetupOptions{Source: SetupDoctor, Server: otherServer})
+			if len(result.Failures) == 0 || result.Completed {
+				t.Fatalf("failures=%v completed=%v", result.Failures, result.Completed)
+			}
+			record, err := remote.ReadHostRecord(env.client)
+			if err != nil || record.Version != "" || record.InstalledVersion != "" {
+				t.Fatalf("record=%+v %v", record, err)
+			}
+		})
+	}
+}
+
+// A first run records the files it created as created, and the removal of the old AGENTS.md
+// entry next to the rules entry as a deletion.
+func TestInstallStepsRecordFirstWritesAndTheOldEntryRemoval(t *testing.T) {
+	env := newSetupEnv(t)
+	result := RunInstallSteps(SetupOptions{Source: SetupDoctor})
+	for _, path := range []string{filepath.Join(env.client, remote.HostRecordName), install.RulesStatePath(env.paths)} {
+		if f, ok := findRecord(result.Files, path); !ok || f.Op != FileCreate {
+			t.Fatalf("%s: %+v %v", path, f, ok)
+		}
+	}
+	entry := filepath.Join(env.paths.RulesDir, "AGENTS.md")
+	if err := os.Symlink("KANDER-AGENTS.md", entry); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	result = RunInstallSteps(SetupOptions{Source: SetupDoctor})
+	if f, ok := findRecord(result.Files, entry); !ok || f.Op != FileDelete {
+		t.Fatalf("entry: %+v %v in %+v", f, ok, result.Files)
+	}
+	if f, ok := findRecord(result.Files, filepath.Join(env.client, remote.HostRecordName)); !ok || f.Op != FileUpdate {
+		t.Fatalf("host.json: %+v %v", f, ok)
 	}
 }

@@ -41,6 +41,7 @@
   "setup.section_result": "Result",
   "setup.section_services": "Services",
   "setup.server_answer": "{{.V0}} · protocol {{.V1}}",
+  "setup.server_check_failed": "The server {{.V0}} did not answer: {{.V1}}",
   "setup.server_local": "local {{.V0}} · listening on {{.V1}}",
   "setup.server_remote": "connects to {{.V0}}",
   "setup.server_retained": "The local server service is no longer used and stays installed.",

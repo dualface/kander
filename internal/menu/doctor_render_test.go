@@ -177,3 +177,28 @@ func TestDoctorJSONFilesCarryOpPathAndNote(t *testing.T) {
 		t.Fatalf("keys=%v", keys)
 	}
 }
+
+// The terminal tool install suggestion is a numbered tip of the result, with its command on its
+// own line, not a line of the environment section.
+func TestDoctorReportCountsTheHerdrInstallSuggestion(t *testing.T) {
+	view := fixedDoctorView(t)
+	view.Lines = CaptureReport(func() {
+		setSection(sectionEnvironment)
+		defer setSection("")
+		reportTerminalTools(TerminalTools{})
+	})
+	lines := renderedText(renderDoctor(view, reportStyle{}))
+	result := indexOfPrefix(lines, config.Text("setup.section_result"))
+	if !strings.Contains(lines[result], config.Text("setup.result_counts", 0, 1)) {
+		t.Fatalf("result head %q", lines[result])
+	}
+	own := slices.ContainsFunc(lines[result:], func(line string) bool {
+		return strings.TrimSpace(line) == HerdrInstallCommand() && strings.HasPrefix(line, "       ")
+	})
+	if !own {
+		t.Fatalf("the command is not on its own line:\n%s", strings.Join(lines[result:], "\n"))
+	}
+	if strings.Contains(strings.Join(lines[:result], "\n"), HerdrInstallCommand()) {
+		t.Fatalf("the environment section holds the command:\n%s", strings.Join(lines, "\n"))
+	}
+}

@@ -261,6 +261,7 @@ func (r *SetupResult) repairConfig(opts SetupOptions) {
 
 // cleanLegacy removes what earlier releases wrote into agent directories and the flat rules root.
 func (r *SetupResult) cleanLegacy(paths config.InstallPaths) {
+	markerExisted := fileExists(install.GlobalCleanupPath(paths))
 	cleanup := cleanLegacy(paths, true)
 	r.Cleanup = cleanup
 	for _, path := range cleanup.Removed {
@@ -285,7 +286,10 @@ func (r *SetupResult) cleanLegacy(paths config.InstallPaths) {
 	}
 	if cleanup.Ran {
 		op := FileKeep
-		if cleanup.Changed() || len(cleanup.LegacyRules.Removed) > 0 {
+		switch {
+		case !markerExisted:
+			op = FileCreate
+		case cleanup.Changed() || len(cleanup.LegacyRules.Removed) > 0:
 			op = FileUpdate
 		}
 		r.add(fileGroupState, op, install.GlobalCleanupPath(paths), "")
@@ -340,6 +344,11 @@ func (r *SetupResult) recordVersions(paths config.InstallPaths, home string, sou
 		r.add(fileGroupState, FileDelete, removed, config.Text("setup.note_startup_state"))
 	}
 	running := version.String()
+	hostRecord := filepath.Join(home, remote.HostRecordName)
+	hostOp := FileUpdate
+	if !fileExists(hostRecord) {
+		hostOp = FileCreate
+	}
 	err = remote.UpdateHostRecord(home, func(record *remote.HostRecord) error {
 		record.Version = running
 		if source != SetupRefresh {
@@ -351,7 +360,7 @@ func (r *SetupResult) recordVersions(paths config.InstallPaths, home string, sou
 		r.fail(err)
 		return
 	}
-	r.add(fileGroupState, FileUpdate, filepath.Join(home, remote.HostRecordName), config.Text("setup.note_host_version", running))
+	r.add(fileGroupState, hostOp, hostRecord, config.Text("setup.note_host_version", running))
 	r.Completed = true
 }
 

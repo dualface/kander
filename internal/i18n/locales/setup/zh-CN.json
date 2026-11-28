@@ -41,6 +41,7 @@
   "setup.section_result": "结果",
   "setup.section_services": "服务",
   "setup.server_answer": "{{.V0}} · 协议 {{.V1}}",
+  "setup.server_check_failed": "server {{.V0}} 没有应答：{{.V1}}",
   "setup.server_local": "本机 {{.V0}} · 监听 {{.V1}}",
   "setup.server_remote": "连接到 {{.V0}}",
   "setup.server_retained": "本机 server 服务不再使用，已保留。",
