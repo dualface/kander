@@ -26,6 +26,7 @@ Every command except the bare `kander` and the internal `worker` accepts the glo
 | `review_failed` | 1, 2 | A review that failed before it published evidence; the message holds the messages of the run |
 | `launch_unresolved` | 3 | A start or a takeover that failed late with executor evidence; the message holds the next steps |
 | `rules_reference_missing` | 1 | `start`: the start base does not reference the Kander rules in the executing agent's project rules file, or in an `AGENTS.override.md` that shadows it; the message names the file, the start branch, and the commit. Run `kander init`, then commit and push |
+| `main_worktree_missing` | 1 | `start`: the repository the start runs in has no main worktree (a bare repository), so the task worktree has no `<main worktree>/worktrees/` to live in; the message names the repository. Start from a checkout of a repository with a main worktree |
 | `start_order_unsupported` | 1 | `start --host`, `host list`, `order show`, `order cancel`: the server has no host and start order routes; upgrade the server |
 | `server_not_running` | 1 | `server status` found no server |
 | `cancelled` | 130 | `server import` was interrupted |
@@ -40,7 +41,7 @@ Every command except the bare `kander` and the internal `worker` accepts the glo
 
 The code of a failure is the first of these that applies:
 
-1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `cancelled`, `gc_timeout`.
+1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `cancelled`, `gc_timeout`.
 2. A service error: the board code when the service reports one, otherwise the service code. The message of a service error that carries a board code is the text the service sent; its language is decided by the service, not by `--lang`. Any other service error has a message of the client (`--lang`) followed by the service text.
 3. An unreachable service: `unreachable`.
 4. A checkout without a binding: `not_configured`.
