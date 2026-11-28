@@ -41,7 +41,6 @@ The first version trusts its network: there is no login and no role model, one s
         start-orders/<order>.json start orders: target host, state, bound generation
       .kander/groups/00000000-review-archive-group/  review inputs and originals
       .kander/groups/00000000-residual-group/       the residual ledger (see "Residual ledger")
-        activation.json          the time the server first opened the project with the ledger; written once
         index.json               the cards that have ledger entries
         seq.json                 the ledger's write counter
         cards/<task>.json        a card's items, its completion record flag, and the triage records of its items
@@ -49,6 +48,7 @@ The first version trusts its network: there is no login and no role model, one s
       events.jsonl               bounded event diagnostic log
       gc-receipts.json           receipts a gc is removing, kept while one is unresolved
       policy.json                the project policy (absent while unset)
+      residual-activation.json   the time the server first opened the project with the residual ledger; written once
       policy-audit.jsonl         one line per project policy write and void
 ```
 
@@ -74,7 +74,7 @@ Cards have a managed decision policy and can retain immutable human and Leader d
 
 The residual ledger keeps the unresolved items of every card and their triage (`rules/snippets/commands/residual.md`, [JSON](json-output.md#residual-ledger-objects)). It lives in the reserved control group `00000000-residual-group`; the archive evidence cleanup and the board import skip every group with the `00000000-` prefix, so the ledger outlives the review evidence it copies. Every write runs in a board transaction with that group in its scope, and each file changes at most once per transaction: a card's file holds its items and the triage records of its items.
 
-- Activation: when the server opens a project (after transaction recovery, at startup or at the registration of a new project) and `activation.json` is missing, it writes the current time in the `STARTED_AT` format. A later open never changes it. Offline maintenance writes none.
+- Activation: when the server opens a project (after transaction recovery, at startup or at the registration of a new project) and `control/residual-activation.json` is missing, it writes the current time in the `STARTED_AT` format. A later open never changes it, and offline maintenance writes none. The file stays outside the board, so the board of a new project stays empty and an import into it is no merge; the server passes the time to every move into `done/`.
 - Completion record: `PUT /api/v1/projects/{project}/tasks/{task}/residuals` takes `{none, items, recorded_by, authorization}`. It needs the card in `working/` or `review/`, the holder of its claim (the same check as a document write), and the dispatch authorization of a bound card. Outside a wrap-up grant it replaces the card's previous record and marks the replaced items `superseded`; under a wrap-up grant it appends, and creates the record when the card has none.
 - Done gate and review snapshot: in the transaction of a move into `done/`, after the review gate, a card whose `STARTED_AT` parses and is not before the activation needs a completion record (`board.residual_record_required`). The same transaction copies the card's planned review findings whose latest disposition (`latestDispositions`) is `unverifiable`, `waived`, `deferred`, or `rejected` with `ground: scope` into the ledger, once per task, run and finding, with the stored text as it is; the snapshot never refuses the move. Closing a batch refuses a latest `unverifiable` disposition, so a done move normally finds none.
 - Reads: `GET /api/v1/projects/{project}/residuals` (query `state`, `task`, `group`, repeated `category`, `source`, `include_deferred`) and `GET /api/v1/projects/{project}/residuals/{item}`.

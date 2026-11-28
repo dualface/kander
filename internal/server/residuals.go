@@ -1,8 +1,10 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -12,6 +14,33 @@ import (
 )
 
 const residualsRoute = "/api/v1/projects/{project}/residuals"
+
+// residualActivationFile keeps the activation time of the residual ledger
+// beside the project policy, outside the board, so an empty project's board
+// stays empty for an import.
+var residualActivationFile = filepath.Join("control", "residual-activation.json")
+
+// openResidualActivation reads the activation time of the project's residual
+// ledger and writes it the first time the server opens the project with this
+// version. A stored time is never changed.
+func (p *project) openResidualActivation() error {
+	var a board.ResidualActivation
+	found, err := readJSON(p.root, residualActivationFile, &a)
+	if err != nil {
+		return err
+	}
+	if found && !a.Valid() {
+		return errors.New("control record " + residualActivationFile + " of project " + p.info.Name + " is damaged")
+	}
+	if !found {
+		a = board.NewResidualActivation()
+		if err := writeJSON(p.root, residualActivationFile, a); err != nil {
+			return err
+		}
+	}
+	p.residualActivation = a.ActivatedAt
+	return nil
+}
 
 func (s *Server) registerResidualRoutes(mux *routeTable, task string) {
 	s.projectRoute(mux, "PUT "+task+"/residuals", func(p *project, r *http.Request) outcome {

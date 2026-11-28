@@ -25,6 +25,15 @@ func residualCard(t *testing.T, p *client.Project, slug, host string) (string, *
 	return task.TaskID, &client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
 }
 
+// recordNoResiduals writes the empty completion record a card started after
+// the residual ledger's activation needs before done.
+func recordNoResiduals(t *testing.T, p *client.Project, id string, proof client.Claim) {
+	t.Helper()
+	if _, err := p.RecordResiduals(t.Context(), "", id, api.ResidualRecord{None: true}, &proof); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func residualRecord(texts ...string) api.ResidualRecord {
 	r := api.ResidualRecord{RecordedBy: "agent"}
 	for _, text := range texts {
@@ -138,9 +147,13 @@ func TestResidualActivationIsWrittenOnceOnOpen(t *testing.T) {
 	if _, err := p.Residuals(t.Context(), client.ResidualFilter{}); err != nil {
 		t.Fatal(err)
 	}
-	matches, err := filepath.Glob(filepath.Join(f.dir, "projects", "*", "board", ".kander", "groups", board.ResidualControlGroup, "activation.json"))
+	matches, err := filepath.Glob(filepath.Join(f.dir, "projects", "*", "control", "residual-activation.json"))
 	if err != nil || len(matches) != 1 {
 		t.Fatalf("activation after registration: %v %v", matches, err)
+	}
+	// The board of an empty project stays empty, so an import into it is not a merge.
+	if inBoard, _ := filepath.Glob(filepath.Join(f.dir, "projects", "*", "board", ".kander", "groups", board.ResidualControlGroup, "*")); len(inBoard) != 0 {
+		t.Fatalf("activation wrote into the board: %v", inBoard)
 	}
 	before, err := os.ReadFile(matches[0])
 	if err != nil {

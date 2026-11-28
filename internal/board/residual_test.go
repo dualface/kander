@@ -8,18 +8,6 @@ import (
 	"time"
 )
 
-// setResidualActivation stores an activation time directly, so a test controls
-// how it compares with STARTED_AT.
-func setResidualActivation(t *testing.T, root, at string) {
-	t.Helper()
-	err := WithTransaction(root, LockScope{Groups: []string{ResidualControlGroup}}, func(tx *Transaction) error {
-		return putResidualJSON(tx, residualActivationName, ResidualActivation{Schema: residualSchema, ActivatedAt: at})
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
 func recordResiduals(root, id string, in ResidualRecordInput) ([]ResidualItem, error) {
 	var items []ResidualItem
 	err := WithTransaction(root, LockScope{Tasks: []string{id}, Groups: []string{ResidualControlGroup}}, func(tx *Transaction) error {
@@ -350,18 +338,19 @@ func residualDoneCard(t *testing.T, root, slug, started string) string {
 	return id
 }
 
-func moveDone(t *testing.T, root, id string) error {
+// moveDone completes a card with the activation the server would pass.
+func moveDone(t *testing.T, root, id, activation string) error {
 	t.Helper()
 	s := transactionSnapshot(t, root, id)
-	_, err := MoveWithOptions(s.Entry, root, "done", MoveOptions{Result: "completed"})
+	_, err := MoveWithOptions(s.Entry, root, "done", MoveOptions{Result: "completed", ResidualActivation: activation})
 	return err
 }
 
 func TestResidualDoneGateFollowsActivation(t *testing.T) {
 	root := tempBoard(t)
-	setResidualActivation(t, root, "2026-11-29 10:00")
+	const activation = "2026-11-29 10:00"
 	gated := residualDoneCard(t, root, "residual-gated", "2026-11-29 10:00")
-	err := moveDone(t, root, gated)
+	err := moveDone(t, root, gated, activation)
 	requireBoardCode(t, err, "board.residual_record_required")
 	if !strings.Contains(err.Error(), "kander residual record "+gated) {
 		t.Fatalf("refusal names no next step: %v", err)
@@ -369,35 +358,23 @@ func TestResidualDoneGateFollowsActivation(t *testing.T) {
 	if _, err = recordResiduals(root, gated, ResidualRecordInput{None: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err = moveDone(t, root, gated); err != nil {
+	if err = moveDone(t, root, gated, activation); err != nil {
 		t.Fatal(err)
 	}
 	for slug, started := range map[string]string{"residual-earlier": "2026-11-29 09:59", "residual-empty": "", "residual-unparsable": "yesterday"} {
-		if err := moveDone(t, root, residualDoneCard(t, root, slug, started)); err != nil {
+		if err := moveDone(t, root, residualDoneCard(t, root, slug, started), activation); err != nil {
 			t.Fatalf("%s: %v", slug, err)
 		}
 	}
-}
-
-func TestResidualActivationIsWrittenOnce(t *testing.T) {
-	root := tempBoard(t)
-	first, err := EnsureResidualActivation(root)
-	if err != nil {
-		t.Fatal(err)
+	if err := moveDone(t, root, residualDoneCard(t, root, "residual-no-activation", "2026-11-29 11:00"), ""); err != nil {
+		t.Fatalf("a move without an activation checked the record: %v", err)
 	}
-	setResidualActivation(t, root, "2001-01-01 00:00")
-	again, err := EnsureResidualActivation(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.ActivatedAt == "" || again.ActivatedAt != "2001-01-01 00:00" {
-		t.Fatalf("activation rewritten: %v %v", first, again)
-	}
+	requireBoardCode(t, moveDone(t, root, residualDoneCard(t, root, "residual-bad-activation", "2026-11-29 11:00"), "soon"), "board.residual_corrupt")
 }
 
 func TestResidualDoneSnapshotsSelectedReviewFindings(t *testing.T) {
 	root := tempBoard(t)
-	setResidualActivation(t, root, "2000-01-01 00:00")
+	const activation = "2000-01-01 00:00"
 	id := gateCard(t, root, "residual-snapshot")
 	batch := "residual-batch"
 	plan := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-residual", Author: "coordinator", Basis: "residual fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id},
@@ -445,7 +422,7 @@ func TestResidualDoneSnapshotsSelectedReviewFindings(t *testing.T) {
 	}
 	s := transactionSnapshot(t, root, id)
 	updateSnapshot(t, root, s, strings.Replace(s.Text, "## SUMMARY\n\n<FILL_IN>", "## SUMMARY\n\n完成", 1))
-	if err = moveDone(t, root, id); err != nil {
+	if err = moveDone(t, root, id, activation); err != nil {
 		t.Fatal(err)
 	}
 	all, err := ListResiduals(root, ResidualFilter{State: "all", IncludeDeferred: true})
@@ -457,7 +434,7 @@ func TestResidualDoneSnapshotsSelectedReviewFindings(t *testing.T) {
 		t.Fatalf("snapshot = %+v", all)
 	}
 	err = WithTransaction(root, LockScope{Tasks: []string{id}, Groups: []string{ResidualControlGroup, reviewControlGroup}}, func(tx *Transaction) error {
-		return stageResidualCompletion(tx, id, "")
+		return stageResidualCompletion(tx, id, "", activation)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -476,7 +453,7 @@ func TestResidualLedgerSurvivesArchiveCleanup(t *testing.T) {
 	if _, err := triageResiduals(root, ResidualAuthorHuman, "user", "", ResidualTriageInput{ItemID: id + ".001", State: "batched", Ref: "device-verification"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := moveDone(t, root, id); err != nil {
+	if err := moveDone(t, root, id, "2000-01-01 00:00"); err != nil {
 		t.Fatal(err)
 	}
 	s := transactionSnapshot(t, root, id)

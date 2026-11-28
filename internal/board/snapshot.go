@@ -108,17 +108,21 @@ func RollbackDocumentWithTransaction(root string, entry Entry, text, state strin
 // MoveOptions are the dedicated managed-field entrances. A decision reference
 // records the user's authorization basis; the tool cannot verify user intent.
 type MoveOptions struct {
-	Transaction      TransactionExtension
-	Owner            string
-	Result           string
-	Reason           string
-	Decision         string
-	DuplicateOf      string
-	ExpectedRevision *uint64
-	Authorization    ExecutionAuthorization
-	DeliveryCommit   string
-	Disposition      *ArtifactReference
-	Replayed         *bool
+	Transaction TransactionExtension
+	// ResidualActivation is the activation time of the project's residual
+	// ledger (ResidualActivation.ActivatedAt). A move into done with it checks
+	// the completion record and copies the review snapshot; empty skips both.
+	ResidualActivation string
+	Owner              string
+	Result             string
+	Reason             string
+	Decision           string
+	DuplicateOf        string
+	ExpectedRevision   *uint64
+	Authorization      ExecutionAuthorization
+	DeliveryCommit     string
+	Disposition        *ArtifactReference
+	Replayed           *bool
 	// ServiceCompletion marks a move made by the service, which proves a
 	// wrap-up through its published integration receipt and never runs Git.
 	// The process-wide wrap-up Git verifier serves client checkouts only, so a
@@ -240,7 +244,7 @@ func moveWithOptions(entry Entry, root, target string, options MoveOptions, exte
 			if _, e = validateTaskReview(tx, entry.TaskID, true); e != nil {
 				return e
 			}
-			if e = stageResidualCompletion(tx, entry.TaskID, updated); e != nil {
+			if e = stageResidualCompletion(tx, entry.TaskID, updated, options.ResidualActivation); e != nil {
 				return e
 			}
 			updated, e = completionMetadata(updated)

@@ -17,7 +17,6 @@ const ResidualControlGroup = "00000000-residual-group"
 
 const (
 	residualSchema         = 1
-	residualActivationName = "activation.json"
 	residualSeqName        = "seq.json"
 	residualIndexName      = "index.json"
 
@@ -70,10 +69,23 @@ func ResidualCategories() []string {
 func ResidualStates() []string { return slices.Clone(residualStates) }
 
 // ResidualActivation is the time the server first opened the project with the
-// residual ledger. It is written once and never changed.
+// residual ledger, in the STARTED_AT stamp format. The server keeps it outside
+// the board, so an empty project's board stays empty, and passes it to a move
+// into done through MoveOptions. It is written once and never changed.
 type ResidualActivation struct {
 	Schema      int    `json:"schema"`
 	ActivatedAt string `json:"activated_at"`
+}
+
+// NewResidualActivation returns the activation of a project opened now.
+func NewResidualActivation() ResidualActivation {
+	return ResidualActivation{Schema: residualSchema, ActivatedAt: nowStamp()}
+}
+
+// Valid reports whether a stored activation has this schema and a stamp in the
+// STARTED_AT format.
+func (a ResidualActivation) Valid() bool {
+	return a.Schema == residualSchema && validResidualStamp(a.ActivatedAt)
 }
 
 // ResidualSource says where an item came from: a completion record, or the
@@ -348,35 +360,6 @@ func (l *residualLedger) flush() error {
 		return putResidualJSON(l.tx, residualSeqName, l.seq)
 	}
 	return nil
-}
-
-// ReadResidualActivation returns the activation of the project's ledger.
-func ReadResidualActivation(tx *Transaction) (ResidualActivation, bool, error) {
-	var a ResidualActivation
-	found, err := readResidualJSON(tx, residualActivationName, &a)
-	if err != nil || !found {
-		return a, found, err
-	}
-	if a.Schema != residualSchema || !validResidualStamp(a.ActivatedAt) {
-		return a, true, kanbanError("board.residual_corrupt", residualActivationName)
-	}
-	return a, true, nil
-}
-
-// EnsureResidualActivation writes the activation time once. A later call keeps
-// the stored time.
-func EnsureResidualActivation(root string, extensions ...TransactionExtension) (ResidualActivation, error) {
-	var a ResidualActivation
-	err := WithTransaction(root, LockScope{Groups: []string{ResidualControlGroup}}, func(tx *Transaction) error {
-		current, found, err := ReadResidualActivation(tx)
-		if err != nil || found {
-			a = current
-			return err
-		}
-		a = ResidualActivation{Schema: residualSchema, ActivatedAt: nowStamp()}
-		return putResidualJSON(tx, residualActivationName, a)
-	}, extensions...)
-	return a, err
 }
 
 func validResidualStamp(value string) bool {

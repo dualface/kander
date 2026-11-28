@@ -6,7 +6,8 @@ import (
 )
 
 // stageResidualCompletion runs inside the transaction of a move into done. A
-// project without an activation has no ledger yet and skips both steps.
+// move without an activation (the server passes the project's) skips both
+// steps.
 //
 // The gate: a card started at or after the activation needs a completion
 // record. A card started earlier, or whose STARTED_AT is empty or not in the
@@ -17,13 +18,15 @@ import (
 // finding. The archive cleanup later deletes the dispositions; the copy keeps
 // their text. The snapshot copies stored text as it is and never refuses the
 // move because of that text.
-func stageResidualCompletion(tx *Transaction, id, text string) error {
-	activation, active, err := ReadResidualActivation(tx)
-	if err != nil || !active {
-		return err
+func stageResidualCompletion(tx *Transaction, id, text, activation string) error {
+	if activation == "" {
+		return nil
+	}
+	if !validResidualStamp(activation) {
+		return kanbanError("board.residual_corrupt", "activation")
 	}
 	l := newResidualLedger(tx)
-	if residualGateApplies(MetadataFrom(text, FieldStartedAt), activation.ActivatedAt) {
+	if residualGateApplies(MetadataFrom(text, FieldStartedAt), activation) {
 		c, found, err := l.existing(id)
 		if err != nil {
 			return err
