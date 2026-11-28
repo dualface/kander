@@ -16,9 +16,9 @@ import (
 const ResidualControlGroup = "00000000-residual-group"
 
 const (
-	residualSchema         = 1
-	residualSeqName        = "seq.json"
-	residualIndexName      = "index.json"
+	residualSchema    = 1
+	residualSeqName   = "seq.json"
+	residualIndexName = "index.json"
 
 	maxResidualText   = 4096
 	maxResidualField  = 2048
