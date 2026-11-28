@@ -63,7 +63,7 @@ func (r *gcRun) removeWorktree(ctx context.Context, w gcWorktree, repo string, r
 		// the directory went but before Git dropped its registration. Look
 		// again under the same lock; when that cannot settle it, the record
 		// stays and the next run looks under the generation's lock.
-		exists, statErr := fs.DirectoryExists(r.s.Home, w.intent.Path)
+		exists, statErr := fs.DirectoryExists(w.anchor, w.intent.Path)
 		switch {
 		case statErr != nil:
 			r.report.Worktrees.keep(w.id, errors.Join(err, statErr).Error())
@@ -82,7 +82,9 @@ func (r *gcRun) removeWorktree(ctx context.Context, w gcWorktree, repo string, r
 			return false
 		}
 	}
-	r.finishRemoval(ctx, w.task, record, path)
+	if r.finishRemoval(ctx, w.task, record, path) && w.main != "" {
+		r.removeEmptyDirectoryAt(w.main, filepath.Dir(filepath.Clean(w.intent.Path)))
+	}
 	return true
 }
 
@@ -137,14 +139,15 @@ func (r *gcRun) worktreeRegistration(ctx context.Context, repo, path string) (re
 
 // finishRemoval deletes the task branch while it still has the recorded tip,
 // then the intent record and the removal record. A branch that moved stays and
-// is reported; a failed deletion keeps both records for the next run.
-func (r *gcRun) finishRemoval(ctx context.Context, task string, record gcRemoval, path string) {
+// is reported; a failed deletion keeps both records for the next run. It
+// reports whether the records went, which a dry run never does.
+func (r *gcRun) finishRemoval(ctx context.Context, task string, record gcRemoval, path string) bool {
 	ref := "refs/heads/" + record.Branch
 	current, err := r.git(ctx, record.Repository, "for-each-ref", "--format=%(objectname)", ref)
 	switch {
 	case err != nil:
 		r.report.Branches.keep(record.Branch, err.Error())
-		return
+		return false
 	case current == "":
 		// An interrupted run already deleted it.
 	case current != record.Tip:
@@ -154,21 +157,23 @@ func (r *gcRun) finishRemoval(ctx context.Context, task string, record gcRemoval
 	default:
 		if _, err := r.git(ctx, record.Repository, "update-ref", "-d", ref, record.Tip); err != nil {
 			r.report.Branches.keep(record.Branch, err.Error())
-			return
+			return false
 		}
 		r.report.Branches.add(0)
 	}
 	if r.opts.DryRun {
-		return
+		return false
 	}
 	intent := filepath.Join(r.root, "worktree-intents", task, fmt.Sprintf("g%d.json", record.Generation))
 	if _, err := fs.RemoveRegularFileIfExists(r.s.Home, intent); err != nil {
 		r.fail(err)
-		return
+		return false
 	}
 	if _, err := fs.RemoveRegularFileIfExists(r.s.Home, path); err != nil {
 		r.fail(err)
+		return false
 	}
+	return true
 }
 
 // resumeRemovals finishes the removals an interrupted run recorded. A record
@@ -203,8 +208,15 @@ func (r *gcRun) resumeRemoval(ctx context.Context, task string, generation uint6
 	if err == nil {
 		err = json.Unmarshal(data, &record)
 	}
-	expected := filepath.Join(r.root, "worktrees", task, fmt.Sprintf("g%d", generation))
-	if err != nil || record.Schema != 1 || record.Generation != generation || filepath.Clean(record.Path) != expected ||
+	var anchor, main string
+	located := false
+	if err == nil {
+		anchor, main, located = r.worktreeLocation(task, generation, record.Path)
+	}
+	expected := filepath.Clean(record.Path)
+	// A worktree below a project main worktree belongs to that repository.
+	if err != nil || record.Schema != 1 || record.Generation != generation || !located ||
+		main != "" && filepath.Clean(record.Repository) != main ||
 		!api.KnownExecutionBranch(record.Branch, r.s.Info.ID, task, generation) || !api.CommitSHA(record.Tip) ||
 		!api.ValidIdentity(record.ExecutionID) || !filepath.IsAbs(record.Repository) {
 		r.report.Worktrees.keep(id, config.Text("gc.client_removal_damaged", path))
@@ -225,7 +237,7 @@ func (r *gcRun) resumeRemoval(ctx context.Context, task string, generation uint6
 			r.fail(err)
 		}
 	}()
-	exists, err := fs.DirectoryExists(r.s.Home, expected)
+	exists, err := fs.DirectoryExists(anchor, expected)
 	if err != nil {
 		r.report.Worktrees.keep(id, err.Error())
 		return
@@ -247,5 +259,7 @@ func (r *gcRun) resumeRemoval(ctx context.Context, task string, generation uint6
 		return
 	}
 	r.work = true
-	r.finishRemoval(ctx, task, record, path)
+	if r.finishRemoval(ctx, task, record, path) && main != "" {
+		r.removeEmptyDirectoryAt(main, filepath.Dir(expected))
+	}
 }

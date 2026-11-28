@@ -191,11 +191,7 @@ func TestRemoteStartCreatesExecutionWorktreeAndPublishesItsActualHead(t *testing
 		t.Fatal(err)
 	}
 	putTestPolicy(t, session, cfg)
-	root, err := session.LocalDataRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	worktree := filepath.Join(root, "worktrees", card.TaskID, "g1")
+	worktree := taskWorktreePath(t, card.TaskID, "g1")
 	t.Setenv("KANBAN_LAUNCH_CWD", worktree)
 	const workerNotice = "the background worker runs another kander version"
 	ensureRemoteWorker = func(string) (string, error) { return workerNotice, nil }

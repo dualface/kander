@@ -34,7 +34,10 @@ exit 3
 // One table holds the runtime rules of a herdr-core card: the terminal state
 // decides first (finished or lost is lost whatever the status says); a live
 // terminal passes Kander's state words through, reports error as blocked with
-// the reason, and is unknown while its status is null.
+// the reason, and is unknown while its status is null. A card whose agent
+// never reports (agy) is proved by the session marker alone: alive in the
+// unreported runtime state when the marker matches, stopped when it differs or
+// another app reports, and unknown without a session reference.
 func TestHerdrCoreRuntimeStateRules(t *testing.T) {
 	resetLang(t)
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
@@ -47,16 +50,22 @@ func TestHerdrCoreRuntimeStateRules(t *testing.T) {
 		pane, state, status string
 		want, runtime       string
 		detail              string
+		session             string
 	}{
-		{"t1", "finished", `{"app":"claude-code","state":"idle"}`, Stopped, Unknown, ""},
-		{"t2", "lost", `{"app":"claude-code","state":"working"}`, Stopped, Unknown, ""},
-		{"t3", "live", `{"app":"claude-code","state":"working"}`, Alive, "working", ""},
-		{"t4", "live", `{"app":"claude-code","state":"blocked"}`, Alive, "blocked", ""},
-		{"t5", "live", `{"app":"claude-code","state":"idle"}`, Alive, "idle", ""},
-		{"t6", "live", `{"app":"claude-code","state":"done"}`, Alive, "done", ""},
-		{"t7", "live", `{"app":"claude-code","state":"error"}`, Alive, "blocked", "error"},
-		{"t8", "live", "null", Unknown, Unknown, config.Text("program_status.unreported")},
-		{"t9", "live", `{"app":"codex","state":"idle"}`, Stopped, Unknown, ""},
+		{"t1", "finished", `{"app":"claude-code","state":"idle"}`, Stopped, Unknown, "", ""},
+		{"t2", "lost", `{"app":"claude-code","state":"working"}`, Stopped, Unknown, "", ""},
+		{"t3", "live", `{"app":"claude-code","state":"working"}`, Alive, "working", "", ""},
+		{"t4", "live", `{"app":"claude-code","state":"blocked"}`, Alive, "blocked", "", ""},
+		{"t5", "live", `{"app":"claude-code","state":"idle"}`, Alive, "idle", "", ""},
+		{"t6", "live", `{"app":"claude-code","state":"done"}`, Alive, "done", "", ""},
+		{"t7", "live", `{"app":"claude-code","state":"error"}`, Alive, "blocked", "error", ""},
+		{"t8", "live", "null", Unknown, Unknown, config.Text("program_status.unreported"), ""},
+		{"t9", "live", `{"app":"codex","state":"idle"}`, Stopped, Unknown, "", ""},
+		{pane: "tu1", state: "live", status: "null", want: Alive, runtime: RuntimeUnreported, detail: config.Text("program_status.agent_alive_unreported"), session: "agy s1"},
+		{pane: "tu2", state: "live", status: "null", want: Stopped, runtime: Unknown, session: "agy other"},
+		{pane: "tu3", state: "finished", status: "null", want: Stopped, runtime: Unknown, session: "agy s1"},
+		{pane: "tu4", state: "live", status: `{"app":"claude-code","state":"idle"}`, want: Stopped, runtime: Unknown, session: "agy s1"},
+		{pane: "tu5", state: "live", status: "null", want: Unknown, runtime: Unknown, detail: config.Text("program_status.unreported_without_session"), session: "agy"},
 	}
 	var inputs []AgentStatusInput
 	var rows []json.RawMessage
@@ -65,7 +74,11 @@ func TestHerdrCoreRuntimeStateRules(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, tc.pane+".json"), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		inputs = append(inputs, AgentStatusInput{TaskID: tc.pane, Session: "claude s1", Window: "herdr-core:" + tc.pane})
+		session := tc.session
+		if session == "" {
+			session = "claude s1"
+		}
+		inputs = append(inputs, AgentStatusInput{TaskID: tc.pane, Session: session, Window: "herdr-core:" + tc.pane})
 		if tc.state == "live" {
 			rows = append(rows, json.RawMessage(body))
 		}
@@ -92,8 +105,8 @@ func TestHerdrCoreRuntimeStateRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(string(calls), "connect --json") != 1 || strings.Count(string(calls), "get --json") != 2 {
-		t.Fatalf("expected one list and confirmation only for the two missing panes: %s", calls)
+	if strings.Count(string(calls), "connect --json") != 1 || strings.Count(string(calls), "get --json") != 3 {
+		t.Fatalf("expected one list and confirmation only for the three missing panes: %s", calls)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "list.json"), []byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"unavailable"}}`), 0o600); err != nil {
 		t.Fatal(err)

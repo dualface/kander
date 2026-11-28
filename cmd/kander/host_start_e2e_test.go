@@ -425,6 +425,14 @@ func TestStartOnAnotherHostRunsTheStartThere(t *testing.T) {
 	if err != nil || task.State != "working" || task.Claim == nil || task.Claim.ClientID != h.clientB {
 		t.Fatalf("task = %+v %v", task, err)
 	}
+	// The task worktree lives below the main worktree of host-b's checkout,
+	// as Git prints it.
+	listing := hostGit(t, h.checkB, "worktree", "list", "--porcelain")
+	first, _, _ := strings.Cut(listing, "\n")
+	main := strings.TrimPrefix(first, "worktree ")
+	if want := "worktree " + filepath.Join(main, "worktrees", id, "g1") + "\n"; !strings.Contains(listing+"\n", want) {
+		t.Fatalf("host-b registers no task worktree at %q:\n%s", want, listing)
+	}
 	shown := runKander(t, "order", "show", "--json", order.ID).require(t, "order show")
 	if decodeOrder(t, shown).State != api.StartOrderStarted {
 		t.Fatalf("order show: %s", shown.stdout)

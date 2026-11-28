@@ -47,6 +47,12 @@ func (s *Session) PrepareWorktree(ctx context.Context, dir, base string, credent
 	if err := s.checkExecution(ctx, credential); err != nil {
 		return result, err
 	}
+	// A new generation's worktree lives below the project main worktree; a
+	// bare repository has none and starts no generation.
+	main, err := MainWorktree(ctx, dir)
+	if err != nil {
+		return result, err
+	}
 	if base == "" {
 		base = credential.BaseCommit
 	}
@@ -68,12 +74,10 @@ func (s *Session) PrepareWorktree(ctx context.Context, dir, base string, credent
 	if err != nil {
 		return result, err
 	}
-	result = ExecutionWorktree{Path: filepath.Join(root, "worktrees", credential.TaskID, fmt.Sprintf("g%d", credential.Generation)), Branch: api.ExecutionBranch(s.Info.ID, credential.TaskID, credential.Generation), Base: base, ExecutionID: credential.ExecutionID, Generation: credential.Generation, Phase: "prepared"}
+	legacy := legacyWorktreePath(root, credential.TaskID, credential.Generation)
+	result = ExecutionWorktree{Path: projectWorktreePath(main, credential.TaskID, credential.Generation), Branch: api.ExecutionBranch(s.Info.ID, credential.TaskID, credential.Generation), Base: base, ExecutionID: credential.ExecutionID, Generation: credential.Generation, Phase: "prepared"}
 	intentPath := filepath.Join(root, "worktree-intents", credential.TaskID, fmt.Sprintf("g%d.json", credential.Generation))
 	if err := fs.EnsurePrivateDirectory(s.Home, filepath.Dir(intentPath), true); err != nil {
-		return result, err
-	}
-	if err := fs.EnsurePrivateDirectory(s.Home, filepath.Dir(result.Path), true); err != nil {
 		return result, err
 	}
 	err = withCredentialLock(s.Home, credential, "worktree-"+credential.ExecutionID, func() error {
@@ -91,9 +95,24 @@ func (s *Session) PrepareWorktree(ctx context.Context, dir, base string, credent
 			if old.Branch != result.Branch && api.KnownExecutionBranch(old.Branch, s.Info.ID, credential.TaskID, credential.Generation) {
 				result.Branch = old.Branch
 			}
-			if old.Path != result.Path || old.Branch != result.Branch || old.Base != base || old.ExecutionID != credential.ExecutionID || old.Generation != credential.Generation {
+			// It also keeps the client-private location an earlier release
+			// recorded for this generation.
+			if filepath.Clean(old.Path) == legacy {
+				result.Path = legacy
+			}
+			if filepath.Clean(old.Path) != result.Path || old.Branch != result.Branch || old.Base != base || old.ExecutionID != credential.ExecutionID || old.Generation != credential.Generation {
 				return worktreeFailure()
 			}
+		}
+		// Every attempt checks the parent directories again before Git may
+		// create anything below them; a refusal before the first attempt
+		// leaves no intent.
+		if result.Path == legacy {
+			if err := fs.EnsurePrivateDirectory(s.Home, filepath.Dir(legacy), true); err != nil {
+				return err
+			}
+		} else if err := prepareProjectWorktreeDir(ctx, main, result.Path); err != nil {
+			return err
 		}
 		store := func(phase string) error {
 			result.Phase = phase

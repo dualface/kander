@@ -43,6 +43,36 @@ func TestHerdrCoreNotifyProbeWaitsForProgramStatus(t *testing.T) {
 	}
 }
 
+// An agent that never reports (agy) is proved by the session marker alone and
+// takes direct delivery without a status: a matching marker is ready, another
+// marker or a reporting app is stale, and a card without a session reference
+// is uncertain.
+func TestHerdrCoreNotifyUnreportedAgentByMarker(t *testing.T) {
+	_, fakeBin := setupBoard(t)
+	backend, ok := terminal.Lookup(builtin.HerdrCore)
+	if !ok {
+		t.Fatal("herdr-core is not registered")
+	}
+	for _, tc := range []struct {
+		status, reference, want string
+		target                  bool
+	}{
+		{"null", "s1", "ready", true},
+		{"null", "other", "stale", false},
+		{"null", "", "uncertain", false},
+		{`{"app":"claude-code","state":"idle"}`, "s1", "stale", false},
+	} {
+		program := writeFakeHCStatus(t, fakeBin, tc.status)
+		session := liveness.TaskSession{Agent: "agy", Reference: tc.reference}
+		if got := AgentNotifyProbe(backend, program, "t8", session, 0); got.State != tc.want {
+			t.Fatalf("status %s reference %q: probe=%+v, want %s", tc.status, tc.reference, got, tc.want)
+		}
+		if _, err := AgentNotifyTarget(backend, program, "t8", session); (err == nil) != tc.target {
+			t.Fatalf("status %s reference %q: target err=%v, want accepted %v", tc.status, tc.reference, err, tc.target)
+		}
+	}
+}
+
 // A --pane override names a pane of the card's own agent-aware terminal; a
 // card without such a WINDOW keeps the herdr fallback.
 func TestOverrideBackendPrefersTheWindowBackend(t *testing.T) {

@@ -102,7 +102,8 @@ func staleReport(ctx context.Context, entry board.Entry, session TaskSession, ch
 		if pane.Gone {
 			return report(entry, &sess, Stopped, channel, container, detail, "")
 		}
-		switch pane.MatchAgentWith(session.Agent, session.Lookup) {
+		match := pane.MatchAgentWith(session.Agent, session.Lookup)
+		switch match {
 		case terminal.AgentDiffers:
 			return report(entry, &sess, Stopped, channel, container, detail, "")
 		case terminal.AgentUndecided:
@@ -121,9 +122,13 @@ func staleReport(ctx context.Context, entry board.Entry, session TaskSession, ch
 					"liveness.session_identity_uncertain_reverse", detail)}), newWindow)
 			}
 		}
+		// The session marker above is the whole identity of an agent that
+		// does not report; it has no status to classify.
 		status := pane.AgentStatus
 		runtimeState = status
-		if status != "idle" && status != "working" && status != "blocked" && status != "done" {
+		if match == terminal.AgentUnreported {
+			runtimeState = RuntimeUnreported
+		} else if status != "idle" && status != "working" && status != "blocked" && status != "done" {
 			if status == "" {
 				status = "N/A"
 			}
@@ -198,6 +203,8 @@ func classifyAgentFacts(ctx context.Context, entry board.Entry, session TaskSess
 		// A program status pane that has not reported names no agent yet:
 		// neither the expected agent nor proof of another one.
 		return sawExecutor(ctx, report(entry, &session, Unknown, channel, container, t("program_status.unreported"), ""), "")
+	case terminal.AgentUnreported:
+		return classifyUnreportedAgent(ctx, entry, session, backend, address, program, pane, search)
 	}
 	actualSession := pane.AgentSession
 	if session.Reference != "" && (actualSession != "" || pane.AgentSessionKind != "") {
@@ -233,6 +240,31 @@ func classifyAgentFacts(ctx context.Context, entry board.Entry, session TaskSess
 	}
 	out := report(entry, &session, Alive, channel, container, detail, "")
 	out.RuntimeState = status
+	return out
+}
+
+// classifyUnreportedAgent classifies a program status pane of an agent that
+// never reports OSC 7501. The pane names no agent and no status, so the
+// session marker alone proves it: a matching marker is an alive agent in the
+// unreported runtime state, another marker is a stale address, and a card
+// without a session reference or a pane without a marker stays unknown,
+// because the pane's mere existence proves no agent.
+func classifyUnreportedAgent(ctx context.Context, entry board.Entry, session TaskSession, backend terminal.Backend, address terminal.Address, program string, pane terminal.PaneFacts, search staleSearch) Report {
+	channel, container := backend.Name(), address.Container
+	if session.Reference == "" {
+		return sawExecutor(ctx, report(entry, &session, Unknown, channel, container, t("program_status.unreported_without_session"), ""), "")
+	}
+	verdict, detail := terminal.MatchAgentSessionWith(ctx, session.Lookup, session.Agent, pane.AgentSessionKind, pane.AgentSession, session.Reference)
+	switch verdict {
+	case terminal.SessionDiffers:
+		return staleReport(ctx, entry, session, channel, container, t("liveness.session_identity_mismatch"), program, backend, search)
+	case terminal.SessionUncertain:
+		return sawExecutor(ctx, report(entry, &session, Unknown, channel, container, t(
+			"liveness.session_identity_uncertain", detail,
+		), ""), "")
+	}
+	out := report(entry, &session, Alive, channel, container, t("program_status.agent_alive_unreported"), "")
+	out.RuntimeState = RuntimeUnreported
 	return out
 }
 

@@ -86,6 +86,14 @@ func agentWaitExit(backend terminal.Backend, program string, address terminal.Ad
 				"takeover.the_pane_changed_to_another_agent_while_waiting_for", session.Agent, pane.ReportedAgent(),
 			)
 		}
+		if match == terminal.AgentUnreported && pane.AgentSession == "" {
+			// The session marker is the whole identity of an agent that does
+			// not report; with the marker cleared the agent left its pane.
+			if err := validateAgentContainer(backend, program, address, pane); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
 		if match == terminal.AgentUndecided {
 			// The pane reports no program status at the moment; the agent
 			// has not exited, so keep waiting.

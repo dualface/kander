@@ -57,7 +57,8 @@ type LaunchPlan struct {
 	processName string
 	// agent and programStatusApp name the agent of this launch and the OSC
 	// 7501 app it declares; a program status terminal is delivered to only
-	// once its pane reports that app.
+	// once its pane reports that app. programStatusApp stays empty for an
+	// agent that does not report, which such a terminal never waits for.
 	agent            string
 	programStatusApp string
 	Launcher         string
