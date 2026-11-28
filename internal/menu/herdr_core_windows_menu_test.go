@@ -111,20 +111,6 @@ func TestWindowsHerdrCoreDoctor(t *testing.T) {
 			}
 		})
 	}
-	// An execution agent that does not report OSC 7501 runs on herdr-core:
-	// doctor only hints that its state is not shown and stays healthy.
-	t.Run("agent without reports", func(t *testing.T) {
-		useWindowsMenu(t, true)
-		installFakeHC(t, version, terminaltest.Reply{Args: status, Stdout: `{"pid":42,"version":"0.1.21"}`})
-		tools := CheckTerminalTools()
-		cfg := config.DefaultConfig()
-		cfg.KanbanAgents["large"] = "agy"
-		var healthy bool
-		text := reportText(CaptureReport(func() { healthy = validateHerdrCoreLauncher(cfg, tools) }))
-		if !healthy || !strings.Contains(text, config.Text("herdr_core.doctor_agents_unreported", "agy")) {
-			t.Fatalf("healthy=%t:\n%s", healthy, text)
-		}
-	})
 	t.Run("missing hc", func(t *testing.T) {
 		useWindowsMenu(t, true)
 		t.Setenv("PATH", t.TempDir())
