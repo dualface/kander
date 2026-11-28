@@ -689,7 +689,7 @@ func PreviewRemoteStart(ctx context.Context, session *remote.Session, taskID str
 	if err != nil {
 		return StartPreview{}, err
 	}
-	if err := programStatusPreflight(cfg, launcher, choice.Agent); err != nil {
+	if err := agentPreflight(cfg, choice.Agent); err != nil {
 		return StartPreview{}, err
 	}
 	return StartPreview{TaskID: task.TaskID, State: task.State, Size: size, Agent: choice.Agent, Launcher: launcher}, nil

@@ -23,29 +23,22 @@ func applyAgentDelivery(plan *LaunchPlan, cfg *config.Config, agent string) erro
 		plan.PromptDelivery = config.PromptDelivery{Mode: "argv"}
 	}
 	plan.rename = resolveSessionRename(definition, plan.PromptDelivery.Blocked)
-	if err := rejectUnreportedAgent(plan, definition); err != nil {
-		return err
-	}
+	bindProgramStatusApp(plan, definition)
 	return rejectPaneDirectLauncher(*plan)
 }
 
-// rejectUnreportedAgent refuses, before any side effect, an agent that a
-// program status terminal cannot identify: the terminal names the agent only
-// through its OSC 7501 reports, so an agent without a reporting declaration
-// could never be observed, notified or dismissed there.
-func rejectUnreportedAgent(plan *LaunchPlan, definition config.AgentDefinition) error {
+// bindProgramStatusApp records, on a program status terminal, the OSC 7501
+// app the agent declares. An agent that does not report (or declares
+// nothing) leaves it empty: the terminal can never name such an agent, so
+// readiness falls back to the screen, the session is not renamed, and the
+// pane's identity is proved by its session marker instead.
+func bindProgramStatusApp(plan *LaunchPlan, definition config.AgentDefinition) {
 	if !plan.capabilities().ProgramStatus {
-		return nil
+		return
 	}
-	if definition.ProgramStatus == nil {
-		return launchError("program_status.agent_undeclared", plan.Launcher, plan.agent)
+	if app, ok := config.ProgramStatusApp(definition); ok {
+		plan.programStatusApp = app
 	}
-	app, ok := config.ProgramStatusApp(definition)
-	if !ok {
-		return launchError("program_status.agent_not_reporting", plan.Launcher, plan.agent)
-	}
-	plan.programStatusApp = app
-	return nil
 }
 
 func clonePlanDelivery(src *config.PromptDelivery) *config.PromptDelivery {
@@ -105,9 +98,11 @@ func completePaneDelivery(plan LaunchPlan, outcome LaunchOutcome, label string) 
 }
 
 // Keep the original readiness and failure behavior for agents whose
-// definitions already use pane delivery.
+// definitions already use pane delivery. A program status terminal waits for
+// the report of a reporting agent; an agent that does not report is ready by
+// its screen, as on any other terminal.
 func waitBaselinePaneDelivery(plan LaunchPlan, outcome LaunchOutcome) error {
-	if plan.capabilities().ProgramStatus {
+	if plan.capabilities().ProgramStatus && plan.programStatusApp != "" {
 		return waitProgramStatus(plan, outcome)
 	}
 	deadline, err := waitAgentTUI(plan, outcome)
@@ -122,9 +117,10 @@ func waitBaselinePaneDelivery(plan LaunchPlan, outcome LaunchOutcome) error {
 // reports agent identity names an agent in the pane. herdr routes `agent
 // prompt` only to panes it has recognized, which can lag behind the TUI ready
 // mark. A pane that stays unrecognized is delivered to anyway, so the delivery
-// primitive reports its own error.
+// primitive reports its own error. A program status terminal names no agent
+// for an agent that does not report, so there is nothing to wait for.
 func waitAgentRecognized(plan LaunchPlan, outcome LaunchOutcome, deadline time.Time) {
-	if !plan.capabilities().AgentIdentity {
+	if caps := plan.capabilities(); !caps.AgentIdentity || caps.ProgramStatus {
 		return
 	}
 	for {

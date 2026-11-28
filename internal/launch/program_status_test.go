@@ -6,25 +6,11 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
-	"github.com/dualface/kander/v2/internal/issue"
 	"github.com/dualface/kander/v2/internal/process"
 )
-
-// writeFakeHC installs an hc that records every call; the entrance tests
-// prove that a refused agent never reaches it.
-func writeFakeHC(t *testing.T, bin, root string) string {
-	t.Helper()
-	log := filepath.Join(root, "hc.log")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + process.AgentPath(log) + "\nprintf '{}\\n'\n"
-	if err := os.WriteFile(filepath.Join(bin, "hc"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return log
-}
 
 // plainAgent is a custom agent without an OSC 7501 declaration.
 func plainAgent(bin string) config.AgentDefinition {
@@ -37,140 +23,45 @@ func plainAgent(bin string) config.AgentDefinition {
 
 // programStatusFixture prepares a board whose configuration knows the
 // undeclared agent plaincli; launcher picks the configured launcher.
-func programStatusFixture(t *testing.T, launcher string) (root, bin, hcLog string, cfg *config.Config) {
+func programStatusFixture(t *testing.T, launcher string) (root, bin string, cfg *config.Config) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake hc of this fixture is a POSIX shell script")
 	}
 	root, _, bin = setupBoard(t)
-	hcLog = writeFakeHC(t, bin, root)
 	cfg = envConfig("plaincli", launcher, nil)
 	cfg.ChatAgent = "plaincli"
 	cfg.Agents["plaincli"] = plainAgent(bin)
 	loadEffective = func() (*config.Config, error) { return cfg, nil }
-	return root, bin, hcLog, cfg
+	return root, bin, cfg
 }
 
-func requireRefusal(t *testing.T, err error, hcLog string) {
-	t.Helper()
-	if err == nil || !strings.Contains(err.Error(), "program_status") || !strings.Contains(err.Error(), "plaincli") {
-		t.Fatalf("err=%v", err)
+// herdr-core runs an agent it cannot identify: one without a declaration and
+// one that declares it does not report both start, with the prompt in argv and
+// no wait for a program status report.
+func TestHerdrCoreStartsAgentWithoutReports(t *testing.T) {
+	for _, agent := range []string{"plaincli", "quietcli"} {
+		t.Run(agent, func(t *testing.T) {
+			root, bin, cfg := programStatusFixture(t, "herdr-core")
+			quiet := plainAgent(bin)
+			quiet.ProgramStatus = &config.ProgramStatus{Reports: false}
+			cfg.Agents["quietcli"] = quiet
+			log, _ := writeStatefulHC(t, bin, root)
+			t.Setenv("HC_TERMINAL_ID", "")
+			taskID, _ := makeTodo(t, root, "pstatus-"+agent)
+			if _, _, err := capture(t, func() error { return commandStart(root, agent, "herdr-core", taskID) }); err != nil {
+				t.Fatalf("start: %v\n%s", err, mustRead(t, log))
+			}
+			snapshot, err := board.ReadSnapshot(root, taskID)
+			if err != nil || snapshot.Entry.State != "working" || board.MetadataFrom(snapshot.Text, board.FieldWindow) != "herdr-core:t8" {
+				t.Fatalf("state=%s err=%v text=%s", snapshot.Entry.State, err, snapshot.Text)
+			}
+			calls := mustRead(t, log)
+			if !strings.Contains(calls, "&& exec ") || !strings.Contains(calls, "UTF-8") {
+				t.Fatalf("the agent command does not carry the prompt:\n%s", calls)
+			}
+		})
 	}
-	if _, statErr := os.Stat(hcLog); !os.IsNotExist(statErr) {
-		t.Fatalf("hc ran before the refusal: %s", mustRead(t, hcLog))
-	}
-}
-
-// noTaskFile fails the test when the entrance writes a task file.
-func noTaskFile(t *testing.T) {
-	t.Helper()
-	old := createTaskFile
-	createTaskFile = func(string, string, process.TaskFileTrailer) (string, error) {
-		t.Fatal("a task file was written before the refusal")
-		return "", nil
-	}
-	t.Cleanup(func() { createTaskFile = old })
-}
-
-func TestHerdrCoreRefusesUndeclaredAgentOnStart(t *testing.T) {
-	root, _, hcLog, _ := programStatusFixture(t, "tmux")
-	taskID, path := makeTodo(t, root, "pstatus-start")
-	before, err := board.ReadSnapshot(root, taskID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, err = capture(t, func() error { return commandStart(root, "plaincli", "herdr-core", taskID) })
-	requireRefusal(t, err, hcLog)
-	after, err := board.ReadSnapshot(root, taskID)
-	if err != nil || after.Entry.State != "todo" || after.Revision != before.Revision {
-		t.Fatalf("card moved or changed: %+v %v", after.Entry, err)
-	}
-	if _, statErr := os.Stat(path); statErr != nil {
-		t.Fatal("card left todo")
-	}
-}
-
-// An agent that declares it does not report is refused with its own reason.
-func TestHerdrCoreRefusesNonReportingAgentOnStart(t *testing.T) {
-	root, _, hcLog, _ := programStatusFixture(t, "tmux")
-	taskID, _ := makeTodo(t, root, "pstatus-cursor")
-	_, _, err := capture(t, func() error { return commandStart(root, "cursor", "herdr-core", taskID) })
-	if err == nil || err.Error() != config.Text("program_status.agent_not_reporting", "herdr-core", "cursor") {
-		t.Fatalf("err=%v", err)
-	}
-	if _, statErr := os.Stat(hcLog); !os.IsNotExist(statErr) {
-		t.Fatal("hc ran before the refusal")
-	}
-}
-
-func TestHerdrCoreRefusesUndeclaredAgentOnOrchestrate(t *testing.T) {
-	root, _, hcLog, _ := programStatusFixture(t, "herdr-core")
-	taskID, path := makeTodo(t, root, "pstatus-orchestrate")
-	noTaskFile(t)
-	_, err := startOrchestratorLocal(OrchestrateRequest{Root: root, References: []string{taskID}, Handover: "plan", Agent: "plaincli", Launcher: "herdr-core"})
-	requireRefusal(t, err, hcLog)
-	if _, statErr := os.Stat(path); statErr != nil {
-		t.Fatal("card left todo")
-	}
-}
-
-func TestHerdrCoreRefusesUndeclaredAgentOnTriage(t *testing.T) {
-	root, _, hcLog, _ := programStatusFixture(t, "herdr-core")
-	request := triageRequest(t, root)
-	request.Agent, request.Launcher = "plaincli", "herdr-core"
-	noTaskFile(t)
-	_, err := StartTriage(request)
-	requireRefusal(t, err, hcLog)
-}
-
-func TestHerdrCoreRefusesUndeclaredAgentOnRefinement(t *testing.T) {
-	root, _, hcLog, _ := programStatusFixture(t, "herdr-core")
-	repo := triageRepository()
-	now := time.Now().UTC()
-	provider := &triageProvider{repository: repo, snapshot: issue.IssueSnapshot{Repository: repo, Number: 42, Title: "t", Body: "b", CommentsLoaded: true, CreatedAt: now, UpdatedAt: now, FetchedAt: now}}
-	imported, err := issue.Import(t.Context(), provider, root, repo, 42, issue.ImportOptions{Language: "en", Comments: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := mustRead(t, filepath.Join(imported.Path, "spec.md"))
-	noTaskFile(t)
-	_, err = issue.StartRefinement(t.Context(), root, repo, 42, issue.TriageOptions{CardID: imported.TaskID, Agent: "plaincli", Launcher: "herdr-core"})
-	requireRefusal(t, err, hcLog)
-	if after := mustRead(t, filepath.Join(imported.Path, "spec.md")); after != before {
-		t.Fatal("refinement changed the card")
-	}
-}
-
-func TestHerdrCoreRefusesUndeclaredAgentOnIssueResult(t *testing.T) {
-	root, _, hcLog, _ := programStatusFixture(t, "herdr-core")
-	request := triageRequest(t, root)
-	data, err := os.ReadFile(request.JSONPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := "20260914-pstatus-result-task"
-	dir := filepath.Join(root, "done", id)
-	if err := os.MkdirAll(filepath.Join(dir, "source"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, issue.SourceFileName), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "spec.md"), []byte("# Completed\n\n- SIZE: small\n\n## SUMMARY\n\nResolved.\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	request.CardID, request.ResultSync = id, true
-	request.Agent, request.Launcher = "plaincli", "herdr-core"
-	noTaskFile(t)
-	_, err = StartTriage(request)
-	requireRefusal(t, err, hcLog)
-}
-
-func TestHerdrCoreRefusesUndeclaredAgentOnChat(t *testing.T) {
-	root, _, hcLog, _ := programStatusFixture(t, "herdr-core")
-	noTaskFile(t)
-	_, err := StartChat(ChatRequest{Root: root, Message: "hello"})
-	requireRefusal(t, err, hcLog)
 }
 
 // writeStatefulHC installs an hc that opens terminal t8, answers get with the
@@ -211,7 +102,7 @@ func reportApp(t *testing.T, getFile, app string) {
 // reads the pane prompt as another terminal's message. The prompt delivery
 // must run hc without the calling terminal, while the other sends may keep it.
 func TestHerdrCorePaneDeliveryDropsCallerTerminal(t *testing.T) {
-	root, bin, _, cfg := programStatusFixture(t, "herdr-core")
+	root, bin, cfg := programStatusFixture(t, "herdr-core")
 	cfg.Agents["panecore"] = paneCoreAgent(bin)
 	log, getFile := writeStatefulHC(t, bin, root)
 	reportApp(t, getFile, "panecore-app")
@@ -235,7 +126,7 @@ func TestHerdrCorePaneDeliveryDropsCallerTerminal(t *testing.T) {
 // environment, runs the agent by its resolved absolute path, records WINDOW
 // as herdr-core:<terminal>, and stores the session in the terminal label.
 func TestHerdrCoreStartRecordsTerminal(t *testing.T) {
-	root, bin, _, _ := programStatusFixture(t, "herdr-core")
+	root, bin, _ := programStatusFixture(t, "herdr-core")
 	log, _ := writeStatefulHC(t, bin, root)
 	t.Setenv("KANDER_CONFIG", filepath.Join(root, "custom-config.json"))
 	t.Setenv("KANBAN_DIR", root)
@@ -295,7 +186,7 @@ func TestHerdrCorePaneDeliveryWaitsForProgramStatus(t *testing.T) {
 		{"never reported", "", "program_status.ready_timeout"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, bin, _, cfg := programStatusFixture(t, "herdr-core")
+			root, bin, cfg := programStatusFixture(t, "herdr-core")
 			cfg.Agents["panecore"] = paneCoreAgent(bin)
 			log, getFile := writeStatefulHC(t, bin, root)
 			if tc.app != "" {
@@ -331,19 +222,15 @@ func TestHerdrCorePaneDeliveryWaitsForProgramStatus(t *testing.T) {
 	}
 }
 
-// The TUI moves a backlog card to todo after its start preview; the preview
-// refuses first, so the card stays in backlog.
-func TestHerdrCorePreviewStartRefusesBeforeBacklogMove(t *testing.T) {
-	root, _, hcLog, _ := programStatusFixture(t, "herdr-core")
+// The TUI start preview accepts an agent without reports on herdr-core.
+func TestHerdrCorePreviewStartAcceptsAgentWithoutReports(t *testing.T) {
+	root, _, _ := programStatusFixture(t, "herdr-core")
 	path, err := board.NewTask(root, "chore", "pstatus-preview", "任务 pstatus-preview", "en", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	taskID := filepath.Base(path)
-	_, err = PreviewStart(root, taskID)
-	requireRefusal(t, err, hcLog)
-	snapshot, err := board.ReadSnapshot(root, taskID)
-	if err != nil || snapshot.Entry.State != "backlog" {
-		t.Fatalf("card left backlog: %+v %v", snapshot.Entry, err)
+	preview, err := PreviewStart(root, filepath.Base(path))
+	if err != nil || preview.Agent != "plaincli" || preview.Launcher != "herdr-core" {
+		t.Fatalf("preview=%+v err=%v", preview, err)
 	}
 }
