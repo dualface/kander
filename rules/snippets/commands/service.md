@@ -16,7 +16,7 @@ kander service status [server|worker]
 ## Arguments
 
 - `server`, `worker`: the service. `status` without one covers both.
-- `install`: write the service definition, register it with the service manager, and make sure the service runs. The definition starts the global `kander` (a Homebrew install: its link in the Homebrew bin directory, never the Cellar target) with `server start --foreground` and the server options, or with `worker`, and sets `KANDER_MANAGED=1`, plus `KANDER_CLIENT_HOME` when the command runs with it set. It writes no token, `PATH`, or other variable.
+- `install`: write the service definition, register it with the service manager, and make sure the service runs. The definition starts the global `kander`: on a host with a Homebrew kander (`snippets/commands/install.md` "Homebrew Kander") its link in the Homebrew bin directory, never the Cellar target, even when another `kander` comes first on `PATH`; otherwise the entry `kander install` copied. A definition that starts another binary is rewritten and its running service restarted, as for any changed definition. The definition starts it with `server start --foreground` and the server options, or with `worker`, and sets `KANDER_MANAGED=1`, plus `KANDER_CLIENT_HOME` when the command runs with it set. It writes no token, `PATH`, or other variable.
 - `uninstall`: stop the service and remove its definition.
 - `status`: report each service: whether it is installed, the state its service manager reports, the definition, its command line and client home, and the process that runs.
 - `--listen`, `--data`, `--ttl`, `--renew`: the options of the server, those of `kander server start`, with the same defaults. `--data` is written as an absolute path.
