@@ -2,19 +2,21 @@ package launch
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
-
-	"github.com/dualface/kander/v2/internal/remote"
 )
 
 // taskWorktreePath is where a start from the current directory creates the
-// worktree of a generation: below the project main worktree, as Git prints it
-// (Git resolves symbolic links such as macOS's /var).
+// worktree of a generation: below the project main worktree, read here from
+// Git's own listing rather than through the code under test (Git resolves
+// symbolic links such as macOS's /var).
 func taskWorktreePath(t *testing.T, task, generation string) string {
 	t.Helper()
-	main, err := remote.MainWorktree(t.Context(), ".")
-	if err != nil {
-		t.Fatal(err)
+	listing := lifecycleGit(t, ".", "worktree", "list", "--porcelain")
+	first, _, _ := strings.Cut(listing, "\n")
+	main, ok := strings.CutPrefix(first, "worktree ")
+	if !ok || main == "" {
+		t.Fatalf("Git names no main worktree: %q", listing)
 	}
 	return filepath.Join(main, "worktrees", task, generation)
 }

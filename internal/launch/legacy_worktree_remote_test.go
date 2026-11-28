@@ -86,6 +86,26 @@ func TestRemoteLegacyWorktreeDeliversAndContinuesIntoTheProject(t *testing.T) {
 			t.Fatalf("delivery from the legacy worktree: %+v %v", moved, err)
 		}
 	})
+	t.Run("notify", func(t *testing.T) {
+		session, task, _ := remoteGitFixture(t, "legacy-worktree-notify")
+		t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g1"))
+		if _, err := StartRemote("claude", "tmux", task.TaskID); err != nil {
+			t.Fatal(err)
+		}
+		legacy := moveToLegacyWorktree(t, session, task.TaskID)
+		if err := os.WriteFile(filepath.Join(legacy, "progress.txt"), []byte("progress\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleGit(t, legacy, "add", "progress.txt")
+		lifecycleGit(t, legacy, "commit", "-m", "Work in the legacy worktree")
+		head := lifecycleGit(t, legacy, "rev-parse", "HEAD")
+		// Without --base the proposal takes the HEAD of the worktree the
+		// credential names.
+		request, err := NotifyRemote(task.TaskID, "Synchronize the legacy worktree", "", "", true, 120, DispatchOptions{ID: "legacy-worktree-sync", Kind: "sync"})
+		if err != nil || request.Dispatch == nil || request.Dispatch.Base != head {
+			t.Fatalf("notify from the legacy worktree: %+v %v, want base %s", request, err, head)
+		}
+	})
 	t.Run("continuation", func(t *testing.T) {
 		session, task, _ := remoteGitFixture(t, "legacy-worktree-continuation")
 		t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g1"))
