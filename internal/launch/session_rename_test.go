@@ -104,6 +104,7 @@ func TestRenameLaunchDelivery(t *testing.T) {
 		mode          string
 		afterArgv     bool
 		terminal      string
+		unreported    bool
 		paneAgent     string
 		dialect       string
 		busy          bool
@@ -127,6 +128,10 @@ func TestRenameLaunchDelivery(t *testing.T) {
 		{name: "recognized-agent-working-timeout", command: "/rename {name}", terminal: identityTerminal, busy: true, screens: []string{suggestion}, wantCode: "launch.pane_ready_timeout"},
 		{name: "no-agent-status-keeps-argv", command: "/rename {name}", terminal: plainTerminal, screens: []string{suggestion}, wantWarning: "launch.rename_no_status"},
 		{name: "no-agent-status-pane-prompt", command: "/rename {name}", mode: "pane", terminal: plainTerminal, screens: []string{"ready"}, wantSends: []string{prompt}, wantWarning: "launch.rename_no_status"},
+		{name: "unreported-agent-keeps-argv", command: "/rename {name}", unreported: true, screens: []string{suggestion}, wantWarning: "launch.rename_no_status"},
+		{name: "unreported-agent-pane-ready-by-screen", command: "/rename {name}", mode: "pane", unreported: true, screens: []string{"ready"}, wantSends: []string{prompt}, wantWarning: "launch.rename_no_status"},
+		{name: "unreported-agent-pane-without-rename", mode: "pane", unreported: true, screens: []string{"ready"}, wantSends: []string{prompt}},
+		{name: "unreported-agent-pane-waits-for-screen", mode: "pane", unreported: true, screens: []string{"loading"}, wantCode: "launch.pane_ready_timeout"},
 		{name: "completion-rule-with-leading-line-break", command: "/rename {name}", completeMatch: `regex:(?:^|\r?\n)renamed {name}(?:\r?\n|$)`, screens: []string{"ready", "❯ " + rename + "\r\n" + acknowledgement + "\r\nready"}, wantSends: []string{rename, prompt}},
 		{name: "unchanged-help-is-not-a-draft", command: "/rename {name}", noComplete: true, screens: []string{"Help: /rename <title>\nready", "Help: /rename <title>\nready\nstatus updated"}, wantSends: []string{rename, prompt}},
 		{name: "same-name-new-acknowledgement", command: "/rename {name}", screens: []string{"❯ " + rename + "\n" + acknowledgement + "\nready", "❯ " + rename + "\n" + acknowledgement + "\n❯ " + rename + "\n" + acknowledgement + "\nready"}, wantSends: []string{rename, prompt}},
@@ -169,6 +174,11 @@ func TestRenameLaunchDelivery(t *testing.T) {
 			if tc.busy {
 				b.facts.AgentStatus = "working"
 			}
+			programStatusApp := "sample"
+			if tc.unreported {
+				// The agent never reports, so the pane names no app or status.
+				b.facts.AgentApp, b.facts.AgentStatus, programStatusApp = "", "", ""
+			}
 			terminal.Register(b)
 			complete := "renamed {name}"
 			if tc.completeMatch != "" {
@@ -183,7 +193,7 @@ func TestRenameLaunchDelivery(t *testing.T) {
 			}
 			var warnings []string
 			plan := LaunchPlan{
-				Launcher: b.Name(), agent: agent, agentDialect: tc.dialect, programStatusApp: "sample",
+				Launcher: b.Name(), agent: agent, agentDialect: tc.dialect, programStatusApp: programStatusApp,
 				PromptDelivery: config.PromptDelivery{Mode: tc.mode, Ready: &config.PromptReady{Match: "ready", TimeoutMS: 500}},
 				rename: sessionRename{command: tc.command, RenameDelivery: config.RenameDelivery{
 					Blocked:  []config.PromptBlocked{{Match: "trust", Reason: "confirm trust"}},
@@ -192,7 +202,7 @@ func TestRenameLaunchDelivery(t *testing.T) {
 				warning: func(message string) { warnings = append(warnings, message) },
 			}
 			argv := attachPrompt(&plan, []string{"agent"}, prompt)
-			wantArgvPrompt := tc.mode != "pane" && (tc.command == "" || tc.afterArgv || tc.terminal == plainTerminal)
+			wantArgvPrompt := tc.mode != "pane" && (tc.command == "" || tc.afterArgv || tc.terminal == plainTerminal || tc.unreported)
 			if slices.Contains(argv, prompt) != wantArgvPrompt {
 				t.Fatalf("argv = %q, want task prompt in argv: %t", argv, wantArgvPrompt)
 			}

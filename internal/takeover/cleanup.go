@@ -69,13 +69,17 @@ func cleanupAgentContainer(backend terminal.Backend, address terminal.Address, o
 	if err := validateAgentContainer(backend, program, address, pane); err != nil {
 		return launch.CleanupResult{}, err
 	}
-	if pane.MatchAgent(oldSession.Agent) == terminal.AgentUndecided {
+	match := pane.MatchAgent(oldSession.Agent)
+	if match == terminal.AgentUndecided {
 		return launch.CleanupResult{}, takeoverError("program_status.pane_unreported", paneID)
 	}
-	if pane.ReportedAgent() != "" {
+	// An agent that does not report names no agent, but the pane is still its
+	// own: the session marker must prove it before anything is sent or closed.
+	unreported := match == terminal.AgentUnreported
+	if pane.ReportedAgent() != "" || unreported {
 		sameSession := false
 		var uncertainDetail string
-		if pane.MatchAgent(oldSession.Agent) == terminal.AgentMatches && oldSession.Reference != "" && pane.AgentSession != "" {
+		if (match == terminal.AgentMatches || unreported) && oldSession.Reference != "" && pane.AgentSession != "" {
 			ctx, cancel := probe.WithDefaultTimeout(context.Background())
 			verdict, detail := terminal.MatchAgentSession(ctx, oldSession.Agent, pane.AgentSessionKind, pane.AgentSession, oldSession.Reference)
 			cancel()
@@ -92,7 +96,9 @@ func cleanupAgentContainer(backend terminal.Backend, address terminal.Address, o
 				"takeover.the_old_pane_agent_or_session_identity_does_not",
 			)
 		}
-		if pane.AgentStatus != "idle" && pane.AgentStatus != "done" {
+		// Without a reported status the exit command is sent at once, as on a
+		// process pane.
+		if !unreported && pane.AgentStatus != "idle" && pane.AgentStatus != "done" {
 			return launch.CleanupResult{}, takeoverError(
 				"takeover.the_old_pane_status_cannot_be_dismissed", orNA(pane.AgentStatus),
 			)

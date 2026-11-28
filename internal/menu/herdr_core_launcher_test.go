@@ -77,7 +77,8 @@ func TestDoctorReportsHerdrCoreNotRunning(t *testing.T) {
 }
 
 // With herdr-core configured, doctor names the execution agents (both task
-// scales and the chat agent) that do not report through OSC 7501.
+// scales and the chat agent) that do not report through OSC 7501, as a hint:
+// they still run there, so the check stays healthy.
 func TestDoctorListsHerdrCoreAgentsWithoutProgramStatus(t *testing.T) {
 	h := newHarness(t)
 	h.installFake(true)
@@ -89,7 +90,7 @@ func TestDoctorListsHerdrCoreAgentsWithoutProgramStatus(t *testing.T) {
 		"kanban_agents": map[string]any{"large": "claude", "small": "cursor"}, "chat_agent": "opencode"})
 	h.writeConfig(payload)
 	code, _, out := h.run("doctor")
-	if code == 0 || !strings.Contains(out, "herdr-core cannot run them: cursor, opencode") {
+	if code != 0 || !strings.Contains(out, "(program_status): cursor, opencode.") || !strings.Contains(out, "herdr-core: running") {
 		t.Fatalf("%d %s", code, out)
 	}
 	payload["kanban_agents"] = map[string]any{"large": "claude", "small": "claude"}

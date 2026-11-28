@@ -20,6 +20,11 @@ const (
 	AliveOrphaned    = "alive-orphaned"
 	IdentityMismatch = "identity-mismatch"
 	Unprobeable      = "unprobeable"
+
+	// RuntimeUnreported is the runtime state of an alive agent that does not
+	// report OSC 7501 on a program status terminal: the session marker proves
+	// the pane, but nothing tells what the agent is doing.
+	RuntimeUnreported = "unreported"
 )
 
 var (

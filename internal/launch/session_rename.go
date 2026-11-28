@@ -38,10 +38,14 @@ func resolveSessionRename(agent config.AgentDefinition, blocked []config.PromptB
 // input: a program status report or the agent state of a recognized agent.
 // The composer text is no evidence, because an agent fills an empty composer
 // with placeholder suggestions that change from session to session. Without
-// such a terminal the session is not renamed and the prompt stays in argv.
+// such a terminal the session is not renamed and the prompt stays in argv; a
+// program status terminal counts only for an agent that reports.
 func (plan LaunchPlan) renameObservable() bool {
 	caps := plan.capabilities()
-	return caps.Container && (caps.ProgramStatus || caps.AgentIdentity)
+	if caps.ProgramStatus {
+		return caps.Container && plan.programStatusApp != ""
+	}
+	return caps.Container && caps.AgentIdentity
 }
 
 func (plan LaunchPlan) renameMovesPrompt() bool {

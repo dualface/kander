@@ -38,11 +38,17 @@ const (
 	// expected agent's declaration cannot be read. It is evidence of neither
 	// a match nor another agent.
 	AgentUndecided
+	// AgentUnreported: a program status pane that reports no app, while the
+	// expected agent declares that it never reports one. The pane cannot name
+	// its agent; the caller proves the identity by the session marker
+	// (MatchAgentSessionWith) instead.
+	AgentUnreported
 )
 
 // MatchAgent compares the pane's agent with the expected agent name. A program
-// status pane is compared by the app the agent declares for OSC 7501; an
-// agent without a reporting declaration never matches such a pane.
+// status pane is compared by the app the agent declares for OSC 7501; for an
+// agent without a reporting declaration such a pane is AgentUnreported while
+// it reports no app, and AgentDiffers once it reports any.
 func (f PaneFacts) MatchAgent(agent string) AgentMatch {
 	return f.MatchAgentWith(agent, nil)
 }
@@ -56,14 +62,19 @@ func (f PaneFacts) MatchAgentWith(agent string, lookup config.AgentLookup) Agent
 		}
 		return AgentDiffers
 	}
-	if f.AgentApp == "" {
-		return AgentUndecided
-	}
 	definition, err := lookup.Agent(agent)
 	if err != nil {
 		return AgentUndecided
 	}
-	if app, ok := config.ProgramStatusApp(definition); ok && app == f.AgentApp {
+	app, reports := config.ProgramStatusApp(definition)
+	switch {
+	case !reports && f.AgentApp == "":
+		return AgentUnreported
+	case !reports:
+		return AgentDiffers
+	case f.AgentApp == "":
+		return AgentUndecided
+	case app == f.AgentApp:
 		return AgentMatches
 	}
 	return AgentDiffers
