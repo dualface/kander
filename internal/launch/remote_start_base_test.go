@@ -86,11 +86,7 @@ func (f startBaseFixture) todo(t *testing.T, slug string, header ...string) api.
 
 func (f startBaseFixture) worktree(t *testing.T, task string) string {
 	t.Helper()
-	root, err := f.session.LocalDataRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return filepath.Join(root, "worktrees", task, "g1")
+	return taskWorktreePath(t, task, "g1")
 }
 
 // start launches the card and asserts that the execution worktree, the

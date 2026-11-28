@@ -42,11 +42,7 @@ func TestRemoteNativeResumeRenamesExactlyOnce(t *testing.T) {
 	cfg.Agents["claude"] = config.AgentDefinition{RenameCommand: &command, RenameDelivery: &config.RenameDelivery{}}
 	t.Setenv("KANBAN_TMUX_PANE_OUTPUT", "agent screen")
 	launcher := registerStatusLauncher(t, "status-native-resume", "claude")
-	root, err := session.LocalDataRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("KANBAN_LAUNCH_CWD", filepath.Join(root, "worktrees", card.TaskID, "g1"))
+	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, card.TaskID, "g1"))
 	if _, err := StartRemote("claude", launcher, card.TaskID); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +53,7 @@ func TestRemoteNativeResumeRenamesExactlyOnce(t *testing.T) {
 	if strings.Count(before, want+"\n") != 1 {
 		t.Fatalf("start delivered %q, want one %q", before, want)
 	}
-	t.Setenv("KANBAN_LAUNCH_CWD", filepath.Join(root, "worktrees", card.TaskID, "g2"))
+	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, card.TaskID, "g2"))
 	if code := RunResumeRemote([]string{card.TaskID, "--message", "Continue this session", "--launcher", launcher}); code != 0 {
 		t.Fatalf("resume exit %d", code)
 	}
@@ -106,11 +102,7 @@ func markRemoteExecutorStopped(t *testing.T, session *remote.Session, task strin
 func TestRemoteNativeResumePreservesIndexWorktreeAndUntrackedFiles(t *testing.T) {
 	skipOnWindows(t)
 	session, task, forbidden := remoteGitFixture(t, "native-local-continuation")
-	root, err := session.LocalDataRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	first := filepath.Join(root, "worktrees", task.TaskID, "g1")
+	first := taskWorktreePath(t, task.TaskID, "g1")
 	t.Setenv("KANBAN_LAUNCH_CWD", first)
 	if _, err := StartRemote("claude", "tmux", task.TaskID); err != nil {
 		t.Fatal(err)
@@ -128,7 +120,7 @@ func TestRemoteNativeResumePreservesIndexWorktreeAndUntrackedFiles(t *testing.T)
 		t.Fatal(err)
 	}
 	old := markRemoteExecutorStopped(t, session, task.TaskID)
-	second := filepath.Join(root, "worktrees", task.TaskID, "g2")
+	second := taskWorktreePath(t, task.TaskID, "g2")
 	t.Setenv("KANBAN_LAUNCH_CWD", second)
 	if code := RunResumeRemote([]string{task.TaskID, "--message", "Continue the preserved local edits"}); code != 0 {
 		t.Fatalf("resume exit %d", code)
@@ -159,11 +151,7 @@ func TestRemoteNativeResumePreservesIndexWorktreeAndUntrackedFiles(t *testing.T)
 func TestRemoteResumeOfLiveAgentQueuesRequestWithoutLaunching(t *testing.T) {
 	skipOnWindows(t)
 	session, task, forbidden := remoteGitFixture(t, "resume-live-collaboration")
-	root, err := session.LocalDataRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("KANBAN_LAUNCH_CWD", filepath.Join(root, "worktrees", task.TaskID, "g1"))
+	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g1"))
 	if _, err := StartRemote("claude", "tmux", task.TaskID); err != nil {
 		t.Fatal(err)
 	}
@@ -207,11 +195,7 @@ func TestRemoteResumeOfLiveAgentQueuesRequestWithoutLaunching(t *testing.T) {
 func TestRemoteResumeOfLiveAgentWithJSONIgnoresATerminalDefaultLauncher(t *testing.T) {
 	skipOnWindows(t)
 	session, task, _ := remoteGitFixture(t, "resume-live-json")
-	root, err := session.LocalDataRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("KANBAN_LAUNCH_CWD", filepath.Join(root, "worktrees", task.TaskID, "g1"))
+	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g1"))
 	if _, err := StartRemote("claude", "tmux", task.TaskID); err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +263,7 @@ func TestImplicitNativeResumeWithJSONRefusesBeforeTheReceiptAndReplaysCompletedO
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("KANBAN_LAUNCH_CWD", filepath.Join(root, "worktrees", task.TaskID, "g1"))
+	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g1"))
 	if _, err := StartRemote("claude", "tmux", task.TaskID); err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +295,7 @@ func TestImplicitNativeResumeWithJSONRefusesBeforeTheReceiptAndReplaysCompletedO
 	}
 	// The refusal left no pending receipt: the same command without --json continues the executor,
 	// in the worktree of the next generation.
-	t.Setenv("KANBAN_LAUNCH_CWD", filepath.Join(root, "worktrees", task.TaskID, "g2"))
+	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g2"))
 	if code := RunResumeRemote(args); code != 0 {
 		t.Fatalf("retry without --json: exit %d", code)
 	}
@@ -331,7 +315,7 @@ func TestImplicitNativeResumeWithJSONRefusesBeforeTheReceiptAndReplaysCompletedO
 	// Another command takes the card over. When that executor has stopped too, the completed receipt
 	// of the implicit command belongs to an older execution, so repeating it is a replay that starts
 	// nothing, and --json must not refuse it for the launcher.
-	t.Setenv("KANBAN_LAUNCH_CWD", filepath.Join(root, "worktrees", task.TaskID, "g3"))
+	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g3"))
 	if code := RunResumeRemote([]string{task.TaskID, "--agent", "claude", "--decision", "test-takeover", "--message", "Take over"}); code != 0 {
 		t.Fatalf("takeover: exit %d", code)
 	}
@@ -359,12 +343,12 @@ func pendingImplicitResume(t *testing.T, slug string) (api.Task, []string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("KANBAN_LAUNCH_CWD", filepath.Join(root, "worktrees", task.TaskID, "g1"))
+	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g1"))
 	if _, err := StartRemote("claude", "tmux", task.TaskID); err != nil {
 		t.Fatal(err)
 	}
 	markRemoteExecutorStopped(t, session, task.TaskID)
-	t.Setenv("KANBAN_LAUNCH_CWD", filepath.Join(root, "worktrees", task.TaskID, "g2"))
+	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g2"))
 	args := []string{task.TaskID, "--message", "Continue after the stop"}
 	if code := RunResumeRemote(args); code != 0 {
 		t.Fatalf("resume: exit %d", code)
@@ -448,11 +432,7 @@ func TestImplicitNativeResumeWithJSONDoesNotLookTheProjectUpAgain(t *testing.T) 
 func TestRemoteReleaseAndFreshTakeoverAcrossIndependentClones(t *testing.T) {
 	skipOnWindows(t)
 	session, task, forbidden := remoteGitFixture(t, "cross-clone-takeover")
-	root, err := session.LocalDataRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	first := filepath.Join(root, "worktrees", task.TaskID, "g1")
+	first := taskWorktreePath(t, task.TaskID, "g1")
 	t.Setenv("KANBAN_LAUNCH_CWD", first)
 	if _, err := StartRemote("claude", "tmux", task.TaskID); err != nil {
 		t.Fatal(err)
@@ -504,11 +484,7 @@ func TestRemoteReleaseAndFreshTakeoverAcrossIndependentClones(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	secondRoot, err := successor.LocalDataRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	nextWorktree := filepath.Join(secondRoot, "worktrees", task.TaskID, "g2")
+	nextWorktree := taskWorktreePath(t, task.TaskID, "g2")
 	t.Setenv("KANBAN_LAUNCH_CWD", nextWorktree)
 	if code := RunResumeRemote([]string{task.TaskID, "--agent", "claude", "--decision", "Explicit cross-host handoff", "--message", "Continue from the published source"}); code != 0 {
 		t.Fatalf("takeover exit %d", code)
@@ -586,7 +562,7 @@ func TestFailedLaunchReceiptSurvivesARefusedJSONRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("KANBAN_LAUNCH_CWD", filepath.Join(root, "worktrees", task.TaskID, "g1"))
+	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g1"))
 	if _, err := StartRemote("claude", "", task.TaskID); err != nil {
 		t.Fatal(err)
 	}
@@ -621,12 +597,12 @@ func TestOverlappingImplicitResumeRetriesRefuseUnderTheLockWithoutRewriting(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("KANBAN_LAUNCH_CWD", filepath.Join(root, "worktrees", task.TaskID, "g1"))
+	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g1"))
 	if _, err := StartRemote("claude", "tmux", task.TaskID); err != nil {
 		t.Fatal(err)
 	}
 	markRemoteExecutorStopped(t, session, task.TaskID)
-	t.Setenv("KANBAN_LAUNCH_CWD", filepath.Join(root, "worktrees", task.TaskID, "g2"))
+	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g2"))
 	args := []string{task.TaskID, "--message", "Continue after the stop"}
 	if code := RunResumeRemote(args); code != 0 {
 		t.Fatalf("resume: exit %d", code)

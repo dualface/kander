@@ -74,11 +74,7 @@ func TestRemoteStartWithAWorktreeRecordsTheMainCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, err := session.LocalDataRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	worktree := filepath.Join(root, "worktrees", card.TaskID, "g1")
+	worktree := taskWorktreePath(t, card.TaskID, "g1")
 	t.Setenv("KANBAN_LAUNCH_CWD", worktree)
 	enterSubdirectory(t, checkout)
 	if _, err := StartRemote("claude", "tmux", card.TaskID); err != nil {

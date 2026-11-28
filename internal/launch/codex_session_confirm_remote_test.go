@@ -420,11 +420,7 @@ func TestRemoteNativeResumeContinuesTheConfirmedCodexSession(t *testing.T) {
 	skipOnWindows(t)
 	launcher := registerCapsLauncher(t, "caps-herdr-core", herdrCoreCaps)
 	session, task, _ := remoteGitFixture(t, "codex-native-resume")
-	root, err := session.LocalDataRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("KANBAN_LAUNCH_CWD", filepath.Join(root, "worktrees", task.TaskID, "g1"))
+	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g1"))
 	fakeCodexRollouts(t)
 	if _, err := StartRemote("codex", launcher, task.TaskID); err != nil {
 		t.Fatal(err)
@@ -433,7 +429,7 @@ func TestRemoteNativeResumeContinuesTheConfirmedCodexSession(t *testing.T) {
 	if old.Session != "codex "+launchedCodexSession {
 		t.Fatalf("credential session=%q", old.Session)
 	}
-	t.Setenv("KANBAN_LAUNCH_CWD", filepath.Join(root, "worktrees", task.TaskID, "g2"))
+	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g2"))
 	code, stdout, stderr := commandtest.Capture(func() int {
 		return RunResumeRemote([]string{task.TaskID, "--launcher", launcher, "--message", "Continue the Codex session"})
 	})

@@ -174,6 +174,18 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			agentOverride = restart.Session.Agent
 		}
 	}
+	if session.Info.Remote != "" {
+		sourceDir := cwd
+		if restart.SourceDir != "" {
+			sourceDir = restart.SourceDir
+		}
+		ctx, cancel := call()
+		err := checkMainWorktree(ctx, sourceDir)
+		cancel()
+		if err != nil {
+			return result, err
+		}
+	}
 	mode := execStart
 	if input.Takeover {
 		mode = execTakeover
@@ -426,6 +438,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			ctx, cancel := call()
 			rollbackErr := abandonUnlaunchedGeneration(ctx, session, credential, input.Takeover, journal)
 			cancel()
+			workspaceErr = codeMainWorktree(workspaceErr)
 			if rollbackErr != nil {
 				return result, errors.Join(workspaceErr, rollbackErr)
 			}
