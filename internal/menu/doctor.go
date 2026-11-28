@@ -82,7 +82,8 @@ func runDoctor(run doctorRun, style reportStyle) doctorOutcome {
 	view := doctorView{Source: run.Source, Language: run.Language, ConfigPath: cfgPath,
 		Files: outcome.Steps.Files, ExpandKept: run.ExpandKept, Lines: outcome.Checks,
 		Init: init || run.Source == SetupInstall, InitProjects: initProjects}
-	if home, err := remote.Home(); err == nil {
+	// A read-only run names the host only from an identity that exists: HostName creates one.
+	if home, err := remote.Home(); err == nil && (!run.ReadOnly || clientIdentityExists(home)) {
 		view.HostName, _ = remote.HostName(home)
 	}
 	outcome.Report = renderDoctor(view, style)

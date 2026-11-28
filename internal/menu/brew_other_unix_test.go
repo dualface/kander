@@ -4,6 +4,7 @@ package menu
 
 import (
 	"encoding/json"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -49,6 +50,10 @@ func TestDoctorWithAnotherBinaryOnlyReads(t *testing.T) {
 	outcome := runDoctor(directDoctorRun(TerminalTools{}, pathKanderBinaries(), true), reportStyle{})
 	if after := snapshotTree(t, env.home); !slices.Equal(before, after) {
 		t.Fatalf("doctor wrote into the home:\nbefore=%v\nafter=%v", before, after)
+	}
+	// Naming the host in the header creates no client identity either.
+	if _, err := os.Lstat(env.client); !os.IsNotExist(err) {
+		t.Fatalf("doctor created the client home: %v", err)
 	}
 	if outcome.Healthy || len(outcome.Steps.Files) != 0 || len(outcome.Steps.Services) != 0 {
 		t.Fatalf("healthy=%v steps=%+v", outcome.Healthy, outcome.Steps)

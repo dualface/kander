@@ -1,6 +1,8 @@
 package menu
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/config"
@@ -40,4 +42,10 @@ func plainReport(lines []ReportLine) []ReportLine {
 		}
 	}
 	return out
+}
+
+// clientIdentityExists reports a client identity file in home, so naming the host creates none.
+func clientIdentityExists(home string) bool {
+	info, err := os.Lstat(filepath.Join(home, "client-id"))
+	return err == nil && info.Mode().IsRegular()
 }
