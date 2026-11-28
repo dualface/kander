@@ -35,6 +35,11 @@ Every active task card must go through an explicit review plan before moving to 
 
 ---
 
+
+### Rejection grounds and the residual ledger
+
+An author record with the status `rejected` may name its ground: `ground: factual` when the finding is wrong, `ground: scope` when it may be right but is not this card's to fix. The field is refused on any other status. When the card enters `done`, the same transaction copies its findings whose latest record is `unverifiable`, `waived`, `deferred`, or `rejected` with `ground: scope` into the project's residual ledger, and a card started after the ledger's activation needs its completion record (`kander residual record`) before `move done`; see [Distributed server](distributed-server.md#residual-ledger).
+
 ## 2. Execution Cycles and Plans
 
 Before a card enters `done`, it must have a sealed review plan. An empty review index never implies a pass.

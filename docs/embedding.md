@@ -38,6 +38,9 @@ These project routes can select tasks via the body without a `{task}` path param
 | `POST /publications` and `POST /publications/{publication}/confirm` | Publication members or the confirming task |
 | `POST /integrations/{integration}/claim` | Integration members |
 | `POST /issues/results/view` and `POST /issues/results/save` | The issue's anchor task |
+| `GET /residuals`, `GET /residuals/{item}` | Residual items of any task, or of the task in the `task` query and the item ID |
+| `POST /residuals/triage/agent`, `POST /residuals/triage/human`, `POST /residuals/triage/leader` | The tasks of the item IDs in the records; one route per author kind, so proposals, human decisions, and Leader decisions are authorized separately |
+| `POST /residuals/accept/human`, `POST /residuals/accept/leader` | The task in the body, or every task with a pending proposal |
 
 The same project-level limit applies to routes that resolve task membership from a review plan, run, batch, publication, issue, or integration record. The `POST /groups/{group}/claim`, `/facts`, `/reconcile`, `/remove-member`, and `/recover` routes expose the group scope but not individual members selected in their bodies. Project list, creation and event routes are not scoped to a task. The host must not infer task permission from an ID found outside the matched route metadata.
 

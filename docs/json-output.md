@@ -132,6 +132,7 @@ Each command contract describes the result object of every command form in its `
 | `orchestrate` | `rules/snippets/commands/orchestrate.md` |
 | `pick` | `rules/snippets/commands/pick.md` |
 | `policy` | `rules/snippets/commands/policy.md` |
+| `residual` | `rules/snippets/commands/residual.md`, [Residual ledger objects](#residual-ledger-objects) |
 | `resume` | `rules/snippets/commands/resume.md` |
 | `review` | `rules/snippets/commands/review.md` |
 | `server` | `rules/snippets/commands/server.md` |
@@ -142,6 +143,16 @@ Each command contract describes the result object of every command form in its `
 | `uninstall` | `rules/snippets/commands/uninstall.md` |
 | `update` | `rules/snippets/commands/update.md` |
 | `version` | `rules/snippets/commands/version.md` |
+
+### Residual ledger objects
+
+The `kander residual` results share these objects (`api/residual.go`, which aliases `internal/board/residual.go`):
+
+- Item: `item_id` (`<task-id>.<number>`, at least three digits), `task_id`, `group_id` (omitted when empty), `source` (`kind`: `record` or `review`; for `review` also `run_id`, `finding_id`, `record_id`, and `disposition_status`), `category`, `text`, `impact`, `reason`, `evidence`, `hint` (each omitted when empty), `superseded` (true once a later completion record replaced the item), `recorded_by` (omitted when empty), `recorded_at` (RFC 3339), and `seq` (the ledger's write order).
+- Triage record: `record_id`, `item_id`, `state` (`open`, `covered`, `batched`, `no-action`, `carded`, or `duplicate`), `ref`, `reason`, `evidence` (each omitted when empty), `author`, `author_kind` (`agent` for a proposal, `human` or `leader` for a decision), `decision` (the decision reference of a `leader` record), `accepted_from` (the proposal an `--accept-proposed` decision took over), `recorded_at`, and `seq`.
+- View: an item with `task_state` and `task_title` (omitted for a card no longer on the board), `effective_state` (the state of the latest decision, `open` without one), `decision` (the latest decision, omitted when there is none), and `proposal` (the latest proposal when it is newer than the latest decision, omitted otherwise).
+
+`record` prints `{task_id, items}` with the card's current items; `list` prints `{items}` with views; `show` prints `{item, records}` with the view and every triage record in write order; `triage` prints `{records}` with the records it wrote. A board refusal carries its code, for example `board.residual_record_required` (from `move done`), `board.residual_card_state`, `board.residual_category_invalid`, `board.residual_input_invalid`, `board.residual_item_unknown`, `board.residual_item_superseded`, `board.residual_state_invalid`, `board.residual_ref_invalid`, `board.residual_reason_required`, `board.residual_decision_required`, or `board.residual_filter_invalid`.
 
 ## Implementation
 
