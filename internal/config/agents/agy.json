@@ -14,7 +14,7 @@
   },
   "session": {"mode": "hook:agy-transcript"},
   "exit_command": "/exit",
-  "program_status": {"reports": false},
+  "program_status": {"reports": true, "app": "antigravity"},
   "display_name": "Antigravity CLI",
   "supports_effort": true,
   "prompt_delivery": {"mode": "argv"},

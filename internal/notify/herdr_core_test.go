@@ -43,7 +43,7 @@ func TestHerdrCoreNotifyProbeWaitsForProgramStatus(t *testing.T) {
 	}
 }
 
-// An agent that never reports (agy) is proved by the session marker alone and
+// An agent that never reports (cursor) is proved by the session marker alone and
 // takes direct delivery without a status: a matching marker is ready, another
 // marker or a reporting app is stale, and a card without a session reference
 // is uncertain.
@@ -63,7 +63,7 @@ func TestHerdrCoreNotifyUnreportedAgentByMarker(t *testing.T) {
 		{`{"app":"claude-code","state":"idle"}`, "s1", "stale", false},
 	} {
 		program := writeFakeHCStatus(t, fakeBin, tc.status)
-		session := liveness.TaskSession{Agent: "agy", Reference: tc.reference}
+		session := liveness.TaskSession{Agent: "cursor", Reference: tc.reference}
 		if got := AgentNotifyProbe(backend, program, "t8", session, 0); got.State != tc.want {
 			t.Fatalf("status %s reference %q: probe=%+v, want %s", tc.status, tc.reference, got, tc.want)
 		}

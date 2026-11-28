@@ -25,7 +25,10 @@ func TestPaneFactsMatchAgent(t *testing.T) {
 		"not reported yet":         {reported(""), "claude", AgentUndecided},
 		"unknown agent":            {reported("claude-code"), "missing-agent", AgentUndecided},
 		"unknown agent unreported": {reported(""), "missing-agent", AgentUndecided},
-		"agent without reports":    {reported(""), "agy", AgentUnreported},
+		"agent without reports":    {reported(""), "cursor", AgentUnreported},
+		"agy declared app":         {reported("antigravity"), "agy", AgentMatches},
+		"agy other app":            {reported("claude-code"), "agy", AgentDiffers},
+		"agy not reported yet":     {reported(""), "agy", AgentUndecided},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := tc.facts.MatchAgent(tc.agent); got != tc.want {

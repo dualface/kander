@@ -26,7 +26,7 @@ gone() { printf '%s\n' '{"error":{"kind":"not_found","message":"no terminal"}}' 
 case "$1" in
 get) [ -f ` + exited + ` ] && gone; printf '%s\n' '` + live + `' ;;
 ls) if [ -f ` + exited + ` ]; then printf '%s\n' '{"terminals":[]}'; else printf '%s\n' '{"terminals":[{"address":"t8","state":"live"}]}'; fi ;;
-send) [ "$4" = /exit ] && : > ` + exited + `; printf '{}\n' ;;
+send) case "$4" in /exit|/quit) : > ` + exited + ` ;; esac; printf '{}\n' ;;
 kill|rm) : > ` + exited + `; gone ;;
 *) printf '{}\n' ;;
 esac
@@ -63,7 +63,7 @@ func TestCleanupKeepsUnreportedHerdrCoreTerminal(t *testing.T) {
 	}
 }
 
-// An agent that never reports (agy) is proved by its session marker: the old
+// An agent that never reports (cursor) is proved by its session marker: the old
 // terminal gets the exit command without a status check and closes once the
 // terminal is gone; a terminal of another session is kept untouched.
 func TestCleanupUnreportedAgentTerminalByMarker(t *testing.T) {
@@ -73,9 +73,9 @@ func TestCleanupUnreportedAgentTerminalByMarker(t *testing.T) {
 	}{{"s1", true}, {"other", false}} {
 		root, fakeBin := setupBoard(t)
 		log := writeFakeHC(t, fakeBin, root, "null")
-		result := Cleanup("herdr-core:t8", launch.AgentSession{Agent: "agy", Reference: tc.reference}, "herdr-core:t9", 61)
+		result := Cleanup("herdr-core:t8", launch.AgentSession{Agent: "cursor", Reference: tc.reference}, "herdr-core:t9", 61)
 		calls := mustReadFile(t, log)
-		if result.Cleaned != tc.cleaned || strings.Contains(calls, "send --json t8 /exit") != tc.cleaned {
+		if result.Cleaned != tc.cleaned || strings.Contains(calls, "send --json t8 /quit") != tc.cleaned {
 			t.Fatalf("reference %s: result=%+v\n%s", tc.reference, result, calls)
 		}
 		if !tc.cleaned && strings.Contains(calls, "kill") {
@@ -94,7 +94,7 @@ func TestAgentWaitExitKeepsWaitingForUnreportedAgent(t *testing.T) {
 		t.Fatal("herdr-core is not registered")
 	}
 	address := terminal.Address{Container: "t8", Pane: "t8"}
-	_, err := agentWaitExit(backend, filepath.Join(fakeBin, "hc"), address, launch.AgentSession{Agent: "agy", Reference: "s1"}, 0.3, nil)
+	_, err := agentWaitExit(backend, filepath.Join(fakeBin, "hc"), address, launch.AgentSession{Agent: "cursor", Reference: "s1"}, 0.3, nil)
 	if want := takeoverError("takeover.timed_out_waiting_for_the_agent_to_exit", "t8"); err == nil || err.Error() != want.Error() {
 		t.Fatalf("err=%v, want %v", err, want)
 	}
@@ -119,7 +119,7 @@ func TestAgentWaitExitEndsWhenUnreportedMarkerIsCleared(t *testing.T) {
 		t.Fatal("herdr-core is not registered")
 	}
 	address := terminal.Address{Container: "t8", Pane: "t8"}
-	paneExists, err := agentWaitExit(backend, program, address, launch.AgentSession{Agent: "agy", Reference: "s1"}, 5, nil)
+	paneExists, err := agentWaitExit(backend, program, address, launch.AgentSession{Agent: "cursor", Reference: "s1"}, 5, nil)
 	if err != nil || !paneExists {
 		t.Fatalf("paneExists=%v err=%v", paneExists, err)
 	}
@@ -136,11 +136,11 @@ func TestDismissChecksUnreportedAgentByMarker(t *testing.T) {
 		t.Fatal("herdr-core is not registered")
 	}
 	address := terminal.Address{Container: "t8", Pane: "t8"}
-	exit, err := checkAgentPaneAt(backend, address, true, liveness.TaskSession{Agent: "agy", Reference: "s1"}, false)
+	exit, err := checkAgentPaneAt(backend, address, true, liveness.TaskSession{Agent: "cursor", Reference: "s1"}, false)
 	if err != nil || !exit.agentAware || exit.target != address {
 		t.Fatalf("exit=%+v err=%v", exit, err)
 	}
-	if _, err := checkAgentPaneAt(backend, address, true, liveness.TaskSession{Agent: "agy", Reference: "other"}, false); err == nil {
+	if _, err := checkAgentPaneAt(backend, address, true, liveness.TaskSession{Agent: "cursor", Reference: "other"}, false); err == nil {
 		t.Fatal("a pane of another session passed the dismiss checks")
 	}
 	if calls := mustReadFile(t, log); strings.Contains(calls, "send") || strings.Contains(calls, "kill") {
