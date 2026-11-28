@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"testing"
 
 	"github.com/mattn/go-runewidth"
 
@@ -34,6 +35,15 @@ func RequireInteractive() error {
 // rest of the wizard speaks it. Tests replace it to keep the process language unchanged.
 var applyWizardLanguage = func(lang string) {
 	config.ApplyLanguageArgument([]string{"kander", "--lang", lang})
+}
+
+// SetWizardLanguageForTest replaces how the wizard switches the interface language for the rest
+// of t, so a test of another package keeps the process language.
+func SetWizardLanguageForTest(t testing.TB, apply func(string)) {
+	t.Helper()
+	previous := applyWizardLanguage
+	applyWizardLanguage = apply
+	t.Cleanup(func() { applyWizardLanguage = previous })
 }
 
 func supportedLanguage(lang string) bool {

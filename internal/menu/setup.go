@@ -2,6 +2,7 @@ package menu
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -163,6 +164,10 @@ func (r *SetupResult) syncRules(paths config.InstallPaths) {
 		r.fail(err)
 		return
 	}
+	stateOp := FileUpdate
+	if _, err := os.Lstat(install.RulesStatePath(paths)); os.IsNotExist(err) {
+		stateOp = FileCreate
+	}
 	repair, err := install.RepairRules(paths)
 	if err != nil {
 		r.fail(errors.New(config.Text("install.failed_to_extract_rules", err.Error())))
@@ -199,7 +204,7 @@ func (r *SetupResult) syncRules(paths config.InstallPaths) {
 		}
 	}
 	if stateChanged {
-		r.add(fileGroupState, FileUpdate, install.RulesStatePath(paths), "")
+		r.add(fileGroupState, stateOp, install.RulesStatePath(paths), "")
 	}
 }
 

@@ -2,6 +2,7 @@ package menu
 
 import (
 	"os"
+	"strings"
 )
 
 // Severity of a report line. The TUI panel colors lines by severity, the line-based fallback prefixes them by severity.
@@ -61,7 +62,7 @@ func emit(level, text string) {
 	case LevelError:
 		os.Stderr.WriteString(color("1;31", "[x] "+text) + "\n")
 	case LevelAction:
-		os.Stderr.WriteString("[-] " + text + "\n")
+		os.Stderr.WriteString("[-] " + strings.ReplaceAll(text, "\n"+commandMark, "\n    ") + "\n")
 	case LevelWarning:
 		os.Stderr.WriteString(color("1;31", "[!] "+text) + "\n")
 	case LevelOK:

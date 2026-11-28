@@ -6,6 +6,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -40,7 +41,7 @@ func TestDoctorAndPanelProbeAgentOverride(t *testing.T) {
 	}
 	_, out, diagnostic := h.run("doctor")
 	out += diagnostic
-	if !strings.Contains(out, "Codex: renamed-version") || !strings.Contains(out, "helper: renamed-version") {
+	if !regexp.MustCompile(`Codex +renamed-version`).MatchString(out) || !regexp.MustCompile(`helper +renamed-version`).MatchString(out) {
 		t.Fatalf("%s %s", out, diagnostic)
 	}
 }

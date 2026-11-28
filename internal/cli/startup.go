@@ -20,8 +20,8 @@ var refreshForVersion = menu.RefreshForVersion
 // retired project install the binary runs from, runs the version refresh when host.json records
 // another kander version than the running one, and removes what earlier releases wrote into the
 // agents' global rules files, once per configuration directory. They report through notices and
-// never fail the command. Bare kander leaves the version refresh to the TUI, which shows the
-// doctor report after it.
+// never fail the command. Bare kander runs no version refresh: the TUI runs its startup check,
+// which enters the install flow while the install steps of this version have not completed.
 func startupMaintenance(c *cobra.Command) {
 	if startupExempt(c) {
 		return

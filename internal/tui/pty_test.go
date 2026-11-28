@@ -222,6 +222,11 @@ func isolatedHome(t *testing.T) (home string, env []string) {
 	if err := os.WriteFile(filepath.Join(fakeBin, "codex"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// No service manager answers for the child: the install steps never reach the real user
+	// systemd instance.
+	if err := os.WriteFile(filepath.Join(fakeBin, "systemctl"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	env = []string{
 		"TERM=xterm-256color",
 		"PATH=" + fakeBin + ":" + os.Getenv("PATH"),
@@ -234,16 +239,16 @@ func isolatedHome(t *testing.T) (home string, env []string) {
 	for _, name := range installtest.AgentConfigEnvNames() {
 		env = append(env, name+"=")
 	}
-	// Record the running version in host.json so config-backed launches reach the
-	// board directly, without a version refresh; a missing config still triggers
-	// doctor plus the Enter wait.
+	// Record the running version and its install completion in host.json so config-backed
+	// launches reach the board directly, without a version refresh or the install flow; a
+	// missing config still triggers doctor plus the Enter wait.
 	clientHome := filepath.Join(home, ".local", "share", "kander", "client")
 	if err := os.MkdirAll(clientHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(
 		filepath.Join(clientHome, "host.json"),
-		[]byte(`{"schema":1,"version":"dev","projects":[]}`), 0o600,
+		[]byte(`{"schema":1,"version":"dev","installed_version":"dev","projects":[]}`), 0o600,
 	); err != nil {
 		t.Fatal(err)
 	}

@@ -58,7 +58,7 @@ func TestDoctorJSONBacksUpAModifiedRuleFileWithoutRefusing(t *testing.T) {
 	h := newHarness(t)
 	paths, file := modifiedRulesFixture(t, h)
 	for _, reason := range doctorConfirmations(TerminalTools{}, nil) {
-		if strings.Contains(reason, "KANDER-CODE-RULES.md") || reason == config.Text("menu.doctor_confirm_modified_rules", 1) {
+		if strings.Contains(reason, "KANDER-CODE-RULES.md") {
 			t.Fatalf("the precheck still asks about the modified rule file: %q", reason)
 		}
 	}
@@ -200,6 +200,41 @@ func TestDoctorPathQuestionsMatchTheJSONPrecheck(t *testing.T) {
 		askKanderChoice = old
 		if want := brewKanderOutdated(binaries) || pathCleanupOffered(binaries); asked != want {
 			t.Fatalf("%s: the interactive report asked=%v, the precheck says %v", name, asked, want)
+		}
+	}
+}
+
+// An interactive doctor backs up and replaces a modified rule file without asking about it.
+func TestInteractiveDoctorReplacesAModifiedRuleWithoutAsking(t *testing.T) {
+	h := newHarness(t)
+	paths, file := modifiedRulesFixture(t, h)
+	oldAgent, oldKander := askDoctorAgentChoice, askKanderChoice
+	ask := func(prompt string, _ []choice, def string) (string, error) {
+		if strings.Contains(prompt, "KANDER-") || strings.Contains(strings.ToLower(prompt), "rule") {
+			t.Fatalf("doctor asked about the rules: %q", prompt)
+		}
+		return def, nil
+	}
+	askDoctorAgentChoice, askKanderChoice = ask, ask
+	t.Cleanup(func() { askDoctorAgentChoice, askKanderChoice = oldAgent, oldKander })
+	CaptureReport(func() { printDoctorWithTools(TerminalTools{}, true) })
+	if backups := ruleBackups(t, paths.RulesDir); len(backups) != 1 {
+		t.Fatalf("backups=%v", backups)
+	}
+	if data, _ := os.ReadFile(file); string(data) == "edited locally\n" {
+		t.Fatal("the modified rule file was not replaced")
+	}
+}
+
+// The doctor report of the TUI options panel is laid out in the doctor sections.
+func TestDoctorReportOfTheOptionsPanelHasTheSections(t *testing.T) {
+	h := newHarness(t)
+	h.writeConfig(defaultPayload(map[string]any{"launcher": "foreground", "language": "en"}))
+	lines, _ := DoctorReport(TerminalTools{})
+	text := reportText(lines)
+	for _, key := range []string{"setup.section_files", "setup.section_environment", "setup.section_agents", "setup.section_result"} {
+		if !strings.Contains(text, config.Text(key)) {
+			t.Fatalf("missing %s:\n%s", key, text)
 		}
 	}
 }

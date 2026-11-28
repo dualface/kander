@@ -56,7 +56,7 @@ kander service install server [--listen ADDR] [--data DIR] [--ttl D] [--renew D]
 kander service install worker
 kander service uninstall <server|worker>
 kander service status [server|worker]
-kander doctor
+kander doctor [--files]
 kander version
 kander install
 kander uninstall [--yes]

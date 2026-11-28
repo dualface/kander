@@ -75,7 +75,7 @@ func setupServices(choice ServerChoice, r *SetupResult) []ServiceOutcome {
 	defer cancel()
 	if err := serviceManagerAvailable(ctx); err != nil {
 		reason := config.Text("setup.service_manager_unavailable", err.Error())
-		return []ServiceOutcome{{Kind: svcinstall.KindWorker, Skipped: reason, Before: readWorkerProcess()}}
+		return []ServiceOutcome{{Kind: svcinstall.KindWorker, Skipped: reason}}
 	}
 	var out []ServiceOutcome
 	if choice.Mode == ServerModeLocal {
@@ -262,7 +262,10 @@ func reportServiceOutcomes(outcomes []ServiceOutcome) bool {
 		label := string(o.Kind)
 		switch {
 		case o.Skipped != "":
-			hint(serviceLine(label, o.Skipped, describeProcess(o.Before)))
+			// Without a service manager the background start stays in charge: report the worker
+			// as it runs.
+			hint(o.Skipped)
+			healthy = reportBackgroundWorker() && healthy
 		case o.Remote && o.Err != nil:
 			healthy = false
 			warning(serviceLine(label, config.Text("setup.server_unreachable", o.URL), o.Err.Error()))

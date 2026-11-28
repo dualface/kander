@@ -77,7 +77,7 @@ func TestPrintDoctorStopsBeforeChecksWhenPathKanderIsNewer(t *testing.T) {
 		t.Fatal("doctor must report unhealthy")
 	}
 	text := reportText(lines)
-	if strings.Contains(text, config.Text("menu.kander_environment_check")) {
+	if strings.Contains(text, config.Text("setup.section_environment")) {
 		t.Fatalf("doctor continued past the version guard:\n%s", text)
 	}
 	if !strings.Contains(text, "/opt/kander/bin/kander") || !strings.Contains(text, "2.0.0") {
@@ -94,7 +94,7 @@ func TestDoctorReportStopsWhenPathKanderIsNewer(t *testing.T) {
 		t.Fatal("DoctorReport must report unhealthy")
 	}
 	text := reportText(lines)
-	if strings.Contains(text, config.Text("menu.kander_environment_check")) {
+	if strings.Contains(text, config.Text("setup.section_environment")) {
 		t.Fatalf("doctor continued past the version guard:\n%s", text)
 	}
 	if !strings.Contains(text, "/opt/kander/bin/kander") {

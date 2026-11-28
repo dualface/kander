@@ -73,15 +73,16 @@ func (s reportStyle) prefix(level string) string {
 		}
 		return ""
 	}
+	// Padded to one width, so the text after the prefixes lines up.
 	switch level {
 	case LevelOK:
 		return "[OK] "
 	case LevelWarning:
-		return "[!] "
+		return "[!]  "
 	case LevelError:
-		return "[x] "
+		return "[x]  "
 	case LevelInfo, LevelAction:
-		return "[-] "
+		return "[-]  "
 	}
 	return ""
 }
@@ -155,8 +156,11 @@ func renderDoctor(view doctorView, style reportStyle) []ReportLine {
 				text, _, _ = strings.Cut(text, "\n")
 			}
 			if line.Level == LevelNote {
+				// A note (a table header, a remark under a table) aligns with the text after the
+				// status prefixes.
+				pad := strings.Repeat(" ", runewidth.StringWidth(style.prefix(LevelOK)))
 				for _, row := range strings.Split(text, "\n") {
-					add(LevelNote, "  "+row)
+					add(LevelNote, "  "+pad+row)
 				}
 				continue
 			}
