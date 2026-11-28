@@ -35,7 +35,7 @@ exit 3
 // decides first (finished or lost is lost whatever the status says); a live
 // terminal passes Kander's state words through, reports error as blocked with
 // the reason, and is unknown while its status is null. A card whose agent
-// never reports (agy) is proved by the session marker alone: alive in the
+// never reports (cursor) is proved by the session marker alone: alive in the
 // unreported runtime state when the marker matches, stopped when it differs or
 // another app reports, and unknown without a session reference.
 func TestHerdrCoreRuntimeStateRules(t *testing.T) {
@@ -61,11 +61,11 @@ func TestHerdrCoreRuntimeStateRules(t *testing.T) {
 		{"t7", "live", `{"app":"claude-code","state":"error"}`, Alive, "blocked", "error", ""},
 		{"t8", "live", "null", Unknown, Unknown, config.Text("program_status.unreported"), ""},
 		{"t9", "live", `{"app":"codex","state":"idle"}`, Stopped, Unknown, "", ""},
-		{pane: "tu1", state: "live", status: "null", want: Alive, runtime: RuntimeUnreported, detail: config.Text("program_status.agent_alive_unreported"), session: "agy s1"},
-		{pane: "tu2", state: "live", status: "null", want: Stopped, runtime: Unknown, session: "agy other"},
-		{pane: "tu3", state: "finished", status: "null", want: Stopped, runtime: Unknown, session: "agy s1"},
-		{pane: "tu4", state: "live", status: `{"app":"claude-code","state":"idle"}`, want: Stopped, runtime: Unknown, session: "agy s1"},
-		{pane: "tu5", state: "live", status: "null", want: Unknown, runtime: Unknown, detail: config.Text("program_status.unreported_without_session"), session: "agy"},
+		{pane: "tu1", state: "live", status: "null", want: Alive, runtime: RuntimeUnreported, detail: config.Text("program_status.agent_alive_unreported"), session: "cursor s1"},
+		{pane: "tu2", state: "live", status: "null", want: Stopped, runtime: Unknown, session: "cursor other"},
+		{pane: "tu3", state: "finished", status: "null", want: Stopped, runtime: Unknown, session: "cursor s1"},
+		{pane: "tu4", state: "live", status: `{"app":"claude-code","state":"idle"}`, want: Stopped, runtime: Unknown, session: "cursor s1"},
+		{pane: "tu5", state: "live", status: "null", want: Unknown, runtime: Unknown, detail: config.Text("program_status.unreported_without_session"), session: "cursor"},
 	}
 	var inputs []AgentStatusInput
 	var rows []json.RawMessage
