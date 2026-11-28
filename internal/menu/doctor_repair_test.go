@@ -43,27 +43,25 @@ func TestDoctorCreatesAndRepairsConfig(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("doctor=%d %s", code, out)
 			}
-			feedback := "Updated and saved config.json: "
-			unchanged := "config.json is unchanged: "
+			// The file changes name the configuration: created, or updated by the repair.
+			feedback := "~ " + tildeIn(h, h.configPath)
 			language := "en"
 			if original == `{"language":"cn"}` {
-				feedback = "已更新并保存 config.json: "
-				unchanged = "config.json 无需更新: "
 				language = "cn"
 			}
 			if original == "" {
-				feedback = "Created and saved config.json: "
+				feedback = "+ " + tildeIn(h, h.configPath)
 			}
-			if !strings.Contains(out, feedback+h.configPath) {
-				t.Fatalf("missing config save feedback: %s", out)
+			if !strings.Contains(out, feedback) {
+				t.Fatalf("missing config save feedback %q: %s", feedback, out)
 			}
 			cfg := readDoctorConfig(t, h)
 			if cfg.Language != language {
 				t.Fatalf("language=%s want %s", cfg.Language, language)
 			}
 			code, _, out = h.run("doctor")
-			if code != 0 || !strings.Contains(out, unchanged+h.configPath) {
-				t.Fatalf("missing unchanged feedback: doctor=%d %s", code, out)
+			if code != 0 || strings.Contains(out, "~ "+tildeIn(h, h.configPath)) || strings.Contains(out, "+ "+tildeIn(h, h.configPath)) {
+				t.Fatalf("a converged config was written again: doctor=%d %s", code, out)
 			}
 			if cfg.KanbanAgent != "claude" || cfg.KanbanAgents["large"] != "claude" || cfg.KanbanAgents["small"] != "claude" || cfg.Launcher != "foreground" || !cfg.WelcomeComplete {
 				t.Fatalf("unusable result: %+v", cfg)
@@ -180,4 +178,12 @@ func TestDoctorRepairWritesExtendedLaunchTimeoutsOff(t *testing.T) {
 	if value, ok := raw["extended_launch_timeouts"]; !ok || value != false {
 		t.Fatalf("extended_launch_timeouts=%v present=%v", value, ok)
 	}
+}
+
+// tildeIn writes path below the harness home as the report does.
+func tildeIn(h *harness, path string) string {
+	if rel, err := filepath.Rel(h.home, path); err == nil && !strings.HasPrefix(rel, "..") {
+		return "~/" + filepath.ToSlash(rel)
+	}
+	return path
 }

@@ -375,7 +375,7 @@ func TestConfigTextReportsUnknownAgentReferencesOnStderr(t *testing.T) {
 	}
 }
 
-type doctorRun struct {
+type doctorJSONRun struct {
 	code    int
 	healthy bool
 	lines   []doctorLine
@@ -383,7 +383,7 @@ type doctorRun struct {
 	stderr  string
 }
 
-func runDoctorWith(t *testing.T, h *harness, doc map[string]any) doctorRun {
+func runDoctorWith(t *testing.T, h *harness, doc map[string]any) doctorJSONRun {
 	t.Helper()
 	h.writeConfig(doc)
 	old := confirmationsOf
@@ -397,10 +397,10 @@ func runDoctorWith(t *testing.T, h *harness, doc map[string]any) doctorRun {
 	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
 		t.Fatalf("doctor --json: code=%d stdout=%q stderr=%q: %v", code, stdout, stderr, err)
 	}
-	return doctorRun{code, result.Healthy, result.Lines, stdout, stderr}
+	return doctorJSONRun{code, result.Healthy, result.Lines, stdout, stderr}
 }
 
-func doctorText(run doctorRun) string {
+func doctorText(run doctorJSONRun) string {
 	var text []string
 	for _, line := range run.lines {
 		text = append(text, line.Level+" "+line.Message)

@@ -13,13 +13,16 @@ import (
 const startupStateFileName = "kander-startup-state.json"
 
 // RemoveStartupState removes the startup version file earlier releases wrote into the rules
-// directory. A missing file is not an error.
-func RemoveStartupState(paths config.InstallPaths) error {
+// directory and returns its path when it existed. A missing file is not an error.
+func RemoveStartupState(paths config.InstallPaths) (string, error) {
 	path := filepath.Join(paths.RulesDir, startupStateFileName)
 	anchor, err := fileAnchor(path)
 	if err != nil {
-		return err
+		return "", err
 	}
-	_, err = fs.RemoveNonDirectoryIfExists(anchor, path)
-	return err
+	removed, err := fs.RemoveNonDirectoryIfExists(anchor, path)
+	if err != nil || !removed {
+		return "", err
+	}
+	return path, nil
 }

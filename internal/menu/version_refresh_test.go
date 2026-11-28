@@ -58,6 +58,15 @@ func newRefreshEnv(t *testing.T) refreshEnv {
 	return refreshEnv{home: home, client: client, paths: paths}
 }
 
+// registerUnscannedProject registers a project without a recorded scan, which the refresh leaves
+// pending for doctor.
+func (e refreshEnv) registerUnscannedProject(t *testing.T) {
+	t.Helper()
+	if _, err := remote.RegisterProject(e.client, "http://127.0.0.1:7878", "app", t.TempDir(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (e refreshEnv) recorded(t *testing.T) string {
 	t.Helper()
 	record, err := remote.ReadHostRecord(e.client)
@@ -169,8 +178,8 @@ func TestVersionRefreshFailureRecordsNothingAndRetries(t *testing.T) {
 	}
 }
 
-// A rule file changed locally is kept and listed as pending; pending items do not fail the
-// refresh, which records the version and asks nothing.
+// A rule file changed locally is backed up and replaced without a question, and a pending item
+// does not fail the refresh, which records the version and asks nothing.
 func TestVersionRefreshPendingItemsAreNotFailures(t *testing.T) {
 	env := newRefreshEnv(t)
 	if got := RefreshForVersion(); got.Status != VersionRefreshDone {
@@ -179,19 +188,17 @@ func TestVersionRefreshPendingItemsAreNotFailures(t *testing.T) {
 	if err := os.WriteFile(env.entry(), []byte("my own rules\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	env.registerUnscannedProject(t)
 	version.Version = "2.1.0"
 	got := RefreshForVersion()
 	if got.Status != VersionRefreshDone || len(got.Failures) > 0 || len(got.Pending) != 1 {
 		t.Fatalf("refresh = %+v", got)
 	}
-	if want := config.Text("menu.doctor_confirm_modified_rules", 1); got.Pending[0] != want {
-		t.Fatalf("pending = %q, want %q", got.Pending[0], want)
+	if data, err := os.ReadFile(env.entry()); err != nil || string(data) == "my own rules\n" {
+		t.Fatalf("the modified rule file was not replaced: %q %v", data, err)
 	}
 	if text := got.Notices()[0].Text; !strings.Contains(text, got.Pending[0]) {
 		t.Fatalf("the summary leaves the pending item out: %q", text)
-	}
-	if data, _ := os.ReadFile(env.entry()); string(data) != "my own rules\n" {
-		t.Fatalf("the modified rule file was replaced: %q", data)
 	}
 	if env.recorded(t) != "2.1.0" {
 		t.Fatalf("recorded %q", env.recorded(t))
@@ -386,9 +393,9 @@ func TestVersionRefreshSkipsWhenTheLockIsTaken(t *testing.T) {
 	}
 }
 
-// The refresh never reads the terminal and prints nothing itself: with a modified rule file doctor
-// would ask about, it returns with the file pending, and a stdin that never answers does not hold
-// it.
+// The refresh never reads the terminal and prints nothing itself: with a modified rule file and a
+// project scan left to doctor, it returns with the scan pending, and a stdin that never answers
+// does not hold it.
 func TestVersionRefreshAsksNothing(t *testing.T) {
 	env := newRefreshEnv(t)
 	if got := RefreshForVersion(); got.Status != VersionRefreshDone {
@@ -397,6 +404,7 @@ func TestVersionRefreshAsksNothing(t *testing.T) {
 	if err := os.WriteFile(env.entry(), []byte("changed\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	env.registerUnscannedProject(t)
 	version.Version = "2.1.0"
 	stdinR, stdinW, err := os.Pipe()
 	if err != nil {

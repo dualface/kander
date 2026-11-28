@@ -13,7 +13,11 @@ import (
 // repair never reads a real terminal under test.
 var askDoctorAgentChoice = askChoice
 
-func repairDoctorConfig(agents map[string]agentState, tools TerminalTools, interactive bool) (*config.Config, bool) {
+// doctorConfigAdjust prepares doctor's repair of config.json: the replacement of an unusable
+// agent or launcher and the stores of inherited session files. The interactive questions are
+// asked here, before the configuration step: the returned adjust runs under the config lock and
+// must never read the terminal. report writes the changes adjust made once the step ran.
+func doctorConfigAdjust(agents map[string]agentState, tools TerminalTools, interactive bool) (adjust func(*config.Config), report func() bool) {
 	var changes, warnings []string
 	language := "en"
 	// Config result messages only use the language of the on-disk config, unaffected by the UI or process language override.
@@ -21,16 +25,10 @@ func repairDoctorConfig(agents map[string]agentState, tools TerminalTools, inter
 		return i18n.Text(language, id, args...)
 	}
 	_, overlay, overlayErr := config.ReadOverlay("")
-	if overlayErr != nil {
-		warning(overlayErr.Error())
-	}
-
-	// Replacement choices are collected before config.Repair: its adjust
-	// closure runs under the config lock and must never read the terminal.
-	// When the scope file cannot be loaded, nothing is collected and the
-	// repair keeps the automatic first-usable choice. The raw document also
-	// says whether chat_agent is set explicitly: a derived value follows the
-	// repaired large-scale agent instead of being prompted or auto-picked.
+	// When the scope file cannot be loaded, nothing is collected and the repair keeps the
+	// automatic first-usable choice. The raw document also says whether chat_agent is set
+	// explicitly: a derived value follows the repaired large-scale agent instead of being
+	// prompted or auto-picked.
 	decisions := toolRepairDecisions{fields: map[string]string{}, chatExplicit: true, sessionFiles: map[string]bool{}}
 	if scope, raw, loadErr := config.LoadScopeRaw(true); loadErr == nil {
 		chatValue, _ := raw["chat_agent"].(string)
@@ -41,45 +39,40 @@ func repairDoctorConfig(agents map[string]agentState, tools TerminalTools, inter
 			decisions.sessionFiles = collectSessionFileStores(scope, text)
 		}
 	}
-
-	cfg, result, err := config.Repair(func(cfg *config.Config) {
+	var mergeErr error
+	adjust = func(cfg *config.Config) {
 		language = cfg.Language
 		// Derive policy from the repaired scope so missing or malformed scope
 		// files can still honor project activation. Never save this merged view.
 		policy := cfg
 		if overlayErr == nil && overlay != nil {
-			merged, mergeErr := config.ApplyOverlay(cfg, overlay)
-			if mergeErr != nil {
+			merged, err := config.ApplyOverlay(cfg, overlay)
+			if err != nil {
 				// Keep scope repair available; doctor's final Load reports the
 				// invalid overlay as unhealthy after repairing the scope file.
-				warning(mergeErr.Error())
+				mergeErr = err
 			} else {
 				policy = merged
 			}
 		}
 		changes, warnings = repairConfiguredTools(cfg, policy, agents, tools, decisions, text)
-	})
-	if result.BackupPath != "" {
-		hint(text("menu.original_config_backed_up") + result.BackupPath)
 	}
-	if err != nil {
-		warning(text("menu.config_repair_failed") + err.Error())
-		return nil, false
+	report = func() bool {
+		if overlayErr != nil {
+			warning(overlayErr.Error())
+		}
+		if mergeErr != nil {
+			warning(mergeErr.Error())
+		}
+		for _, change := range changes {
+			success(text("setup.config_changed", change))
+		}
+		for _, item := range warnings {
+			warning(item)
+		}
+		return overlayErr == nil
 	}
-	if result.Created {
-		success(text("menu.created_and_saved_config_json") + result.Path)
-	} else if result.Changed {
-		success(text("menu.updated_and_saved_config_json") + result.Path)
-	} else {
-		success(text("menu.config_json_is_unchanged") + result.Path)
-	}
-	for _, change := range changes {
-		hint(change)
-	}
-	for _, item := range warnings {
-		warning(item)
-	}
-	return cfg, true
+	return adjust, report
 }
 
 // toolReplacement plans the repair of one field whose configured Agent probed

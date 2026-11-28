@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
@@ -15,20 +14,23 @@ import (
 	"github.com/dualface/kander/v2/internal/menu"
 )
 
-// stubVersionRefresh makes the version refresh of Run report outcome, so a test decides whether
-// the startup doctor gate opens.
-func stubVersionRefresh(t *testing.T, outcome menu.VersionRefresh) {
+// stubStartupInstall makes the startup install check of Run decide check, so a test decides
+// whether the install flow runs; the flow itself answers confirmed.
+func stubStartupInstall(t *testing.T, check menu.StartupInstall, confirmed bool) *int {
 	t.Helper()
-	old := refreshForVersion
-	refreshForVersion = func() menu.VersionRefresh { return outcome }
-	t.Cleanup(func() { refreshForVersion = old })
+	runs := new(int)
+	oldCheck, oldRun := checkStartupInstall, runStartupInstall
+	checkStartupInstall = func() menu.StartupInstall { return check }
+	runStartupInstall = func() bool { *runs++; return confirmed }
+	t.Cleanup(func() { checkStartupInstall, runStartupInstall = oldCheck, oldRun })
+	return runs
 }
 
-// stampStartupVersion makes the version refresh find the running version recorded, so Run skips
-// the startup doctor gate entirely, matching the pre-gate behavior these tests assert.
+// stampStartupVersion makes the startup install check find nothing to do, so Run opens the board
+// directly, matching the behavior these tests assert.
 func stampStartupVersion(t *testing.T) {
 	t.Helper()
-	stubVersionRefresh(t, menu.VersionRefresh{Status: menu.VersionRefreshCurrent})
+	stubStartupInstall(t, menu.StartupInstall{}, false)
 }
 
 // stubDoctorAck replaces the Enter wait so a TTY-backed test run never blocks
@@ -115,53 +117,23 @@ func TestPostInstallOpensInterfaceWithoutBoard(t *testing.T) {
 // TestPostInstallFirstLaunchCreatesConfigInInstallLanguage covers a fresh install:
 // the handoff carries the wizard language only as KANDER_LANG, and the config
 // doctor creates must still use it without leaving a CLI override behind.
-func TestPostInstallFirstLaunchCreatesConfigInInstallLanguage(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	installtest.IsolateAgentConfigEnv(t)
-	// An empty PATH makes every probed agent unavailable without running any CLI.
-	t.Setenv("PATH", t.TempDir())
-	t.Setenv(config.EnvLang, "ja")
-	t.Setenv(config.EnvLangCLI, "")
-	t.Setenv(install.EnvSkipInstall, "1")
-	_ = os.Unsetenv(board.EnvBoardDir)
-	cfgPath := filepath.Join(home, ".config", "kander", "config.json")
-	t.Setenv(config.EnvConfig, cfgPath)
-	config.ApplyLanguageArgument(nil)
-	config.BindConfigLanguage(nil)
-	t.Cleanup(func() { config.BindConfigLanguage(nil) })
-	t.Chdir(t.TempDir())
-
-	stubDoctorAck(t)
+// A process started by the install handoff runs neither the startup install check nor the
+// first-launch doctor: the install steps just ran.
+func TestPostInstallSkipsStartupInstallAndDoctor(t *testing.T) {
+	startupGateTestEnv(t)
 	t.Setenv(install.EnvPostInstall, "1")
-	origTTY := isInteractiveTerminal
-	isInteractiveTerminal = func() bool { return true }
-	t.Cleanup(func() { isInteractiveTerminal = origTTY })
-	origRun := runBoardTUI
-	runBoardTUI = func(*App) error { return nil }
-	t.Cleanup(func() { runBoardTUI = origRun })
-
+	old := checkStartupInstall
+	checkStartupInstall = func() menu.StartupInstall {
+		t.Fatal("the post-install start ran the startup install check")
+		return menu.StartupInstall{}
+	}
+	t.Cleanup(func() { checkStartupInstall = old })
+	oldDoctor := runStartupDoctor
+	runStartupDoctor = func() { t.Fatal("the post-install start ran the first-launch doctor") }
+	t.Cleanup(func() { runStartupDoctor = oldDoctor })
 	bindStartupService(t)
 	if code := Run(); code != 0 {
 		t.Fatalf("Run exit=%d", code)
-	}
-	created, err := config.LoadScope(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if created.Language != "ja" || created.AgentLanguage != "ja" {
-		t.Fatalf("created config language=%q agent_language=%q want ja", created.Language, created.AgentLanguage)
-	}
-	if lang := config.CLILanguage(); lang != "" || os.Getenv(config.EnvLangCLI) != "" {
-		t.Fatalf("CLI language override left behind: %q", lang)
-	}
-	if got := config.ResolveLanguage(); got != "ja" {
-		t.Fatalf("first screen language=%q want ja", got)
-	}
-	config.BindConfigLanguage(&config.Config{Language: "en"})
-	if got := config.ResolveLanguage(); got != "en" {
-		t.Fatalf("a later config language change resolved %q want en", got)
 	}
 }
 
@@ -409,7 +381,7 @@ func startupGateTestEnv(t *testing.T) (doctorRan, ackRan *bool) {
 
 	doctorRan, ackRan = new(bool), new(bool)
 	origDoctor := runStartupDoctor
-	runStartupDoctor = func(bool) { *doctorRan = true }
+	runStartupDoctor = func() { *doctorRan = true }
 	t.Cleanup(func() { runStartupDoctor = origDoctor })
 	origAck := confirmDoctorContinue
 	confirmDoctorContinue = func() { *ackRan = true }
@@ -417,30 +389,40 @@ func startupGateTestEnv(t *testing.T) (doctorRan, ackRan *bool) {
 	return doctorRan, ackRan
 }
 
-// A version refresh that ran, to the end or to a failure, shows the doctor report and waits
-// for the acknowledgement; one that did not run opens the board directly.
-func TestStartupVersionGateRunsDoctorAfterRefresh(t *testing.T) {
+// The install flow runs when the startup check enters it, and the board opens afterwards whether
+// the person confirmed or cancelled; the report waits for the acknowledgement only after a
+// confirmed install. A binary that is not the global entry only reports the version mismatch.
+func TestStartupInstallRunsTheFlowAndOpensTheBoard(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		outcome menu.VersionRefresh
-		doctor  bool
+		name      string
+		check     menu.StartupInstall
+		confirmed bool
+		runs      int
+		ack       bool
 	}{
-		{"done", menu.VersionRefresh{Status: menu.VersionRefreshDone, Elapsed: time.Second}, true},
-		{"failed", menu.VersionRefresh{Status: menu.VersionRefreshFailed, Elapsed: time.Second, Failures: []string{"x"}}, true},
-		{"current", menu.VersionRefresh{Status: menu.VersionRefreshCurrent}, false},
-		{"busy", menu.VersionRefresh{Status: menu.VersionRefreshBusy}, false},
-		{"check failed", menu.VersionRefresh{Status: menu.VersionRefreshCheckFailed, Failures: []string{"x"}}, false},
-		{"not the global entry", menu.VersionRefresh{Status: menu.VersionRefreshNotGlobalEntry, Running: "dev"}, false},
+		{"steps pending, confirmed", menu.StartupInstall{Enter: true, StepsPending: true}, true, 1, true},
+		{"cancelled", menu.StartupInstall{Enter: true, NoServices: true}, false, 1, false},
+		{"nothing to do", menu.StartupInstall{}, false, 0, false},
+		{"not the global entry", menu.StartupInstall{NotGlobalEntry: true}, false, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			doctorRan, ackRan := startupGateTestEnv(t)
-			stubVersionRefresh(t, tc.outcome)
+			runs := stubStartupInstall(t, tc.check, tc.confirmed)
+			refreshed := false
+			old := refreshForVersion
+			refreshForVersion = func() menu.VersionRefresh { refreshed = true; return menu.VersionRefresh{} }
+			t.Cleanup(func() { refreshForVersion = old })
+			opened := false
+			runBoardTUI = func(*App) error { opened = true; return nil }
 			bindStartupService(t)
 			if code := Run(); code != 0 {
 				t.Fatalf("Run exit=%d", code)
 			}
-			if *doctorRan != tc.doctor || *ackRan != tc.doctor {
-				t.Fatalf("doctor=%v ack=%v, want both %v", *doctorRan, *ackRan, tc.doctor)
+			if *runs != tc.runs || *ackRan != tc.ack || *doctorRan || !opened {
+				t.Fatalf("runs=%d ack=%v doctor=%v opened=%v", *runs, *ackRan, *doctorRan, opened)
+			}
+			if refreshed != tc.check.NotGlobalEntry {
+				t.Fatalf("version refresh reported=%v", refreshed)
 			}
 		})
 	}

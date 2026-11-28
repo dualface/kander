@@ -3,40 +3,18 @@ package menu
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
+	"github.com/dualface/kander/v2/internal/remote"
 )
-
-// reportLegacyCleanup removes what earlier releases wrote into agent directories and the
-// previous flat rules location and reports it. Doctor runs it on every run, whatever the
-// marker of the automatic cleanup says; it returns false when the cleanup failed.
-func reportLegacyCleanup(paths config.InstallPaths) bool {
-	result := install.CleanLegacy(paths, true)
-	for _, path := range result.LegacyRules.Removed {
-		success(config.Text("install.legacy_rule_removed", path))
-	}
-	for _, path := range result.LegacyRules.Kept {
-		hint(config.Text("install.legacy_rule_kept", path))
-	}
-	for _, notice := range install.LegacyCleanupNotices(result) {
-		switch notice.Code {
-		case install.NoticeGlobalRulesCleaned:
-			success(notice.Text)
-		case install.NoticeGlobalRulesKept:
-			hint(notice.Text)
-		default:
-			warning(notice.Text)
-		}
-	}
-	return result.Err == nil
-}
 
 // reportProjectReferences reports, in a checkout bound to a project (its overlay sets
 // project.name), whether every project rules file kander init writes references the Kander
 // rules entry. Doctor never writes a project rules file, in check or repair: a missing or
-// retired reference is reported with the kander init hint, and the user commits the result.
+// retired reference is reported, the result suggests kander init, and the user commits the result.
 func reportProjectReferences(paths config.InstallPaths) bool {
 	root, ok := boundMainWorktree()
 	if !ok {
@@ -48,25 +26,51 @@ func reportProjectReferences(paths config.InstallPaths) bool {
 		return false
 	}
 	healthy := true
-	missing := false
 	for _, state := range install.InspectProjectReferences(project) {
 		label := install.AgentLabelList(state.Agents)
 		rel := displayProjectPath(project.Root, state.Target)
 		switch {
 		case state.Legacy:
-			healthy, missing = false, true
+			healthy = false
 			warning(config.Text("projectrules.doctor_legacy_reference", label, rel))
 		case state.Present:
 			success(config.Text("projectrules.doctor_reference_present", label, rel))
 		default:
-			healthy, missing = false, true
+			healthy = false
 			warning(config.Text("projectrules.doctor_reference_missing", label, state.Detail))
 		}
 	}
-	if missing {
-		hint(config.Text("projectrules.doctor_run_init"))
-	}
 	return healthy
+}
+
+// projectsMissingReferences lists the registered projects of host.json whose project rules files
+// lack the reference to the Kander rules entry: the doctor result suggests kander init there.
+func projectsMissingReferences(paths config.InstallPaths) []string {
+	home, err := remote.Home()
+	if err != nil {
+		return nil
+	}
+	record, err := remote.ReadHostRecord(home)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, registration := range record.Projects {
+		if slices.Contains(out, registration.Root) {
+			continue
+		}
+		project, err := install.NewProjectRules(registration.Root, paths)
+		if err != nil {
+			continue
+		}
+		for _, state := range install.InspectProjectReferences(project) {
+			if state.Legacy || !state.Present {
+				out = append(out, registration.Root)
+				break
+			}
+		}
+	}
+	return out
 }
 
 // boundMainWorktree returns the Git main worktree of the current directory when its project

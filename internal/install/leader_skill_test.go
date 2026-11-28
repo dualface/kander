@@ -55,7 +55,7 @@ func TestPerformExtractsLeaderDocsAndCleansLegacySkills(t *testing.T) {
 	seedLegacyLeaderSkill(t, shared, paths)
 	seedLegacyLeaderSkill(t, claude, paths)
 
-	result, err := Perform(Request{Language: "en", Source: stubBinary(t)})
+	result, err := performForTest(Request{Source: stubBinary(t)})
 	if err != nil {
 		t.Fatal(err)
 	}

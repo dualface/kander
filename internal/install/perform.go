@@ -7,12 +7,10 @@ import (
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
-	"github.com/dualface/kander/v2/rules"
 )
 
-// Request is a complete, non-interactive installation request.
+// Request is a complete, non-interactive binary installation request.
 type Request struct {
-	Language     string
 	Source       string
 	DeleteLegacy bool
 	// CopyBinary opts into the binary copy into the global bin directory.
@@ -27,14 +25,15 @@ type Result struct {
 	Copied        bool
 	Legacy        []string
 	LegacyRemoved bool
-	// LegacyCleanup records removing what earlier releases wrote into agent directories
-	// and the retired flat rules location; install never writes into agent directories.
-	LegacyCleanup LegacyCleanup
+	// StaleRemoved lists the rename-aside copies removed after the copy.
+	StaleRemoved []string
 }
 
-// Perform installs the rules directory and, when requested, copies the binary into the global
-// bin directory. RunBinary is the entry used afterward. It never writes into any agent
-// directory: it cleans up what earlier releases wrote there through CleanLegacy instead.
+// Perform copies the binary into the global bin directory when requested and removes the
+// legacy entries. RunBinary is the entry used afterward. Everything else an installation
+// writes (the rules, the configuration, the legacy cleanup, the services, the host record) is
+// the work of the install steps kander install runs after Perform, which doctor and the
+// version refresh share.
 func Perform(req Request) (Result, error) {
 	var result Result
 	copyBinary := req.CopyBinary
@@ -55,17 +54,12 @@ func Perform(req Request) (Result, error) {
 			return result, err
 		}
 	}
-	for _, name := range rules.Names() {
-		if err := rejectDest(filepath.Join(paths.RulesDir, filepath.FromSlash(name))); err != nil {
-			return result, err
-		}
-	}
 	legacy, err := scanLegacy(paths.BinDir)
 	if err != nil {
 		return result, err
 	}
 	result.Legacy = legacy
-	dirs := []string{paths.RulesDir, paths.ShareDir}
+	dirs := []string{paths.ShareDir}
 	if copyBinary {
 		dirs = append([]string{paths.BinDir}, dirs...)
 	}
@@ -82,17 +76,6 @@ func Perform(req Request) (Result, error) {
 		result.RunBinary = dest
 
 	}
-	lang := req.Language
-	if lang == "" {
-		lang = config.ResolveLanguage()
-	}
-	if err := extractRules(paths); err != nil {
-		return result, fmt.Errorf("%s", config.Text("install.failed_to_extract_rules", err.Error()))
-	}
-	if err := config.SetLanguageIfPresent(paths.ConfigPath, lang); err != nil {
-		return result, err
-	}
-	result.LegacyCleanup = CleanLegacy(paths, true)
 	if req.DeleteLegacy && len(result.Legacy) > 0 {
 		if !destIsExecutable(result.RunBinary) {
 			return result, fmt.Errorf("%s", config.Text("install.new_entry_not_executable", result.RunBinary))
@@ -103,7 +86,7 @@ func Perform(req Request) (Result, error) {
 		result.LegacyRemoved = true
 	}
 	if copyBinary {
-		CleanupStaleBinary(paths)
+		result.StaleRemoved = CleanupStaleBinary(paths)
 	}
 	return result, nil
 }

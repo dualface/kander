@@ -48,6 +48,9 @@ type LegacyCleanup struct {
 	// Removed lists the agent-side files Kander removed or rewrote without its content
 	// (global rules files, released pi extensions, unmodified managed leader skill files).
 	Removed []string
+	// Edited lists the files of Removed that were rewritten without the Kander content
+	// rather than deleted.
+	Edited []string
 	// Kept lists the files that stayed by design, with the reason: a modified .mdc rule,
 	// a locally edited pi extension, a locally edited or unmanaged leader skill, or a symlink.
 	Kept []UninstallItem
@@ -272,6 +275,11 @@ func CleanLegacy(paths config.InstallPaths, force bool) LegacyCleanup {
 	_, changed, applyErr := applyUninstallItems(plan.GlobalItems, io.Discard)
 	result.Err = errors.Join(result.Err, applyErr)
 	result.Removed = append(result.Removed, changed...)
+	for _, item := range plan.GlobalItems {
+		if item.Action == UninstallEdit && slices.Contains(changed, item.Path) {
+			result.Edited = append(result.Edited, item.Path)
+		}
+	}
 
 	// 2. Old AGENTS.md entry next to KANDER-AGENTS.md.
 	cleanupAgentsEntryLink(paths)
@@ -317,6 +325,11 @@ func verifySkillItems(items []UninstallItem) error {
 		}
 	}
 	return nil
+}
+
+// GlobalCleanupPath is the marker file the legacy cleanup writes.
+func GlobalCleanupPath(paths config.InstallPaths) string {
+	return filepath.Join(paths.RulesDir, globalCleanupFileName)
 }
 
 // globalCleanupRecorded reports whether the marker records every directory of dirs at the

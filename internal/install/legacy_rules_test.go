@@ -48,7 +48,7 @@ func writeLegacyRules(t *testing.T, home string) string {
 func TestPerformMovesOfficialLegacyRules(t *testing.T) {
 	home := setupInstallHome(t)
 	legacy := writeLegacyRules(t, home)
-	result, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)})
+	result, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestPerformRemovesEditedLegacyRule(t *testing.T) {
 	if err := os.WriteFile(edited, []byte("# local policy\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	result, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)})
+	result, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestPerformRemovesLegacyRuleSymlinkOnly(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
-	result, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)})
+	result, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestPerformRemovesLegacyGlobalReferences(t *testing.T) {
 	agents := filepath.Join(home, ".codex", "AGENTS.md")
 	block := "## Kander Rules Entry\n\nAt the start of every session, read `~/.agents/KANDER-AGENTS.md` and follow it as the Kander workflow rules entry.\n"
 	writeIntegrateFile(t, agents, "# Mine\n\n"+block)
-	result, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)})
+	result, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestPerformRemovesLegacyEntrySymlink(t *testing.T) {
 		}
 	}
 	t.Setenv("CLAUDE_CONFIG_DIR", relocated)
-	result, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)})
+	result, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,10 +177,10 @@ func TestPerformRemovesLegacyEntrySymlink(t *testing.T) {
 func TestPerformLegacyMigrationIsIdempotent(t *testing.T) {
 	home := setupInstallHome(t)
 	writeLegacyRules(t, home)
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
+	if _, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
-	result, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)})
+	result, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestPerformKeepsDirectoryAtLegacyRuleName(t *testing.T) {
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	result, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)})
+	result, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)})
 	if err != nil {
 		t.Fatal(err)
 	}

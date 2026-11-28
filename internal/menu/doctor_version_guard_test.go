@@ -71,7 +71,7 @@ func TestPrintDoctorStopsBeforeChecksWhenPathKanderIsNewer(t *testing.T) {
 	stubKanderInventory(t, binaries)
 	var healthy bool
 	lines := CaptureReport(func() {
-		healthy = printDoctorWithTools(TerminalTools{}, true, false)
+		healthy = printDoctorWithTools(TerminalTools{}, false)
 	})
 	if healthy {
 		t.Fatal("doctor must report unhealthy")

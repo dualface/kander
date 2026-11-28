@@ -9,83 +9,142 @@ import (
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
+	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/terminal/builtin"
 	"github.com/dualface/kander/v2/internal/terminal/direct"
 )
 
-func printDoctor() bool {
-	return printDoctorWithTools(CheckTerminalTools(), false, false)
+// doctorRun selects one doctor run.
+type doctorRun struct {
+	Source SetupSource
+	// Language and Server are what install chose; a direct run uses the configured ones.
+	Language string
+	Server   ServerChoice
+	// Interactive allows the questions doctor keeps.
+	Interactive bool
+	// ExpandKept lists every unchanged file in the report.
+	ExpandKept bool
+	Tools      TerminalTools
+	Binaries   []install.PathKanderBinary
 }
 
-// interactive gates the prompts inside the PATH-binary cleanup: the TUI doctor
-// report passes false so the captured output stays passive.
-func printDoctorWithTools(tools TerminalTools, repair bool, interactive bool) bool {
-	// The same PATH inventory serves the version guard and reportPathKanders, so
-	// `kander version` runs once per binary per doctor run.
-	return printDoctorWithBinaries(tools, repair, interactive, pathKanderBinaries())
+// doctorOutcome is a finished doctor run: the health, what the install steps did, and the
+// report, laid out for the terminal or the TUI.
+type doctorOutcome struct {
+	Healthy bool
+	Steps   SetupResult
+	// Checks are the check lines before the layout; Report the laid-out lines.
+	Checks []ReportLine
+	Report []ReportLine
 }
 
-// printDoctorWithBinaries is printDoctorWithTools with the PATH inventory already probed. The
-// version guard runs before any check, prompt, or repair.
-func printDoctorWithBinaries(tools TerminalTools, repair bool, interactive bool, binaries []install.PathKanderBinary) bool {
-	if !reportOutdatedRunningKander(binaries) {
-		return false
+// directDoctorRun is kander doctor run by the person: the configured language and server.
+func directDoctorRun(tools TerminalTools, binaries []install.PathKanderBinary, interactive bool) doctorRun {
+	return doctorRun{Source: SetupDoctor, Language: config.ResolveScopeLanguage(), Server: ConfiguredServer(),
+		Interactive: interactive, Tools: tools, Binaries: binaries}
+}
+
+// runDoctor runs the version guard, the install steps, and the checks, and lays the report out
+// in style. The version guard stops an older binary before any question or step.
+func runDoctor(run doctorRun, style reportStyle) doctorOutcome {
+	var outcome doctorOutcome
+	guard := CaptureReport(func() { outcome.Healthy = reportOutdatedRunningKander(run.Binaries) })
+	if !outcome.Healthy {
+		outcome.Checks, outcome.Report = guard, guard
+		return outcome
 	}
-	if interactive {
+	var init bool
+	var initProjects []string
+	outcome.Checks = CaptureReport(func() {
+		defer setSection("")
+		outcome.Healthy, init, initProjects = doctorChecks(run, &outcome.Steps)
+	})
+	cfgPath, _ := config.ConfigPath()
+	view := doctorView{Source: run.Source, Language: run.Language, ConfigPath: cfgPath,
+		Files: outcome.Steps.Files, ExpandKept: run.ExpandKept, Lines: outcome.Checks,
+		Init: init || run.Source == SetupInstall, InitProjects: initProjects}
+	if home, err := remote.Home(); err == nil {
+		view.HostName, _ = remote.HostName(home)
+	}
+	outcome.Report = renderDoctor(view, style)
+	return outcome
+}
+
+// printReport writes laid-out report lines to stderr, colored by level.
+func printReport(lines []ReportLine) {
+	for _, line := range lines {
+		text := line.Text
+		switch line.Level {
+		case LevelOK:
+			text = color("32", text)
+		case LevelWarning:
+			text = color("33", text)
+		case LevelError:
+			text = color("31", text)
+		case LevelNote:
+			text = color("1", text)
+		}
+		os.Stderr.WriteString(text + "\n")
+	}
+}
+
+// doctorChecks runs the install steps and the environment checks, writing each line into its
+// section. It returns the health, whether the result suggests kander init, and the registered
+// projects whose rules files lack the reference.
+func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, initProjects []string) {
+	tools := run.Tools
+	if run.Interactive {
 		tools = offerHerdrInstall(tools)
 	}
-	healthy := true
-	hint(config.Text("menu.kander_environment_check"))
+	healthy = true
+	setSection(sectionEnvironment)
 	paths, err := currentPaths()
 	if err != nil {
-		warning(err.Error())
-		return false
+		failure(err.Error())
+		return false, false, nil
 	}
-	success(config.Text("menu.install_mode_global"))
-	install.CleanupStaleBinary(paths)
-	if repair {
-		rulesRepair, repairErr := install.RepairRules(paths)
-		if repairErr != nil {
-			warning(repairErr.Error())
-			healthy = false
-		}
-		for _, name := range rulesRepair.Rewritten {
-			success(config.Text("install.rule_rewritten", name))
-		}
+	agentConfig, agentConfigErr := config.Load(false)
+	agents := findAgents(agentConfig)
+	adjust, reportAdjust := doctorConfigAdjust(agents, tools, run.Interactive)
+	*steps = RunInstallSteps(SetupOptions{Language: run.Language, Server: run.Server, Source: run.Source,
+		Interactive: run.Interactive, AdjustConfig: adjust})
+	setSection(sectionFiles)
+	for _, item := range steps.Failures {
+		healthy = false
+		failure(item)
 	}
-	if report, inspectErr := install.InspectRules(paths); inspectErr != nil {
-		warning(inspectErr.Error())
+	setSection(sectionServices)
+	if !reportServiceOutcomes(steps.Services) {
+		healthy = false
+	}
+	setSection(sectionEnvironment)
+	if !reportAdjust() {
+		healthy = false
+	}
+	if loaded, loadErr := config.Load(false); loadErr != nil {
+		if agentConfigErr == nil {
+			warning(loadErr.Error())
+		}
 		healthy = false
 	} else {
-		for _, name := range report.Missing {
-			healthy = false
-			warning(config.Text("install.rule_missing", name))
-		}
-		for _, name := range report.Outdated {
-			healthy = false
-			warning(config.Text("install.rule_outdated", name))
-		}
-		for _, name := range report.Modified {
-			hint(config.Text("install.rule_modified", name))
-		}
-		// Only an interactive session may turn the modified list into the
-		// backup-and-replace decision; the TUI report stays read-only.
-		if interactive && len(report.Modified) > 0 {
-			healthy = promptModifiedRules(paths, report.Modified) && healthy
-		}
+		agentConfig = loaded
+		agents = findAgents(agentConfig)
 	}
+	success(config.Text("menu.install_mode_global"))
 	for name, path := range findCommands() {
 		if path != "" {
-			success(name + ": " + path)
+			success(padRight(name, 10) + path)
 		} else {
 			healthy = false
 			warning(commandMissingMessage(name))
 		}
 	}
-	if !reportLegacyProjectInstall(repair) {
+	setSection(sectionHost)
+	if !reportLegacyProjectInstall(true) {
 		healthy = false
 	}
-	if !reportPathKanders(interactive, binaries) {
+	setSection(sectionEnvironment)
+	if !reportPathKanders(run.Interactive, run.Binaries) {
 		healthy = false
 	}
 	reportTerminalTools(tools)
@@ -96,38 +155,39 @@ func printDoctorWithBinaries(tools TerminalTools, repair bool, interactive bool,
 		healthy = false
 	}
 	reportGitHubCLI()
-	if !reportBackgroundWorker() {
+	healthy = reportLauncherHints(tools) && healthy
+	setSection(sectionAgents)
+	healthy = reportAgentTable(agentConfig, agents) && healthy
+	setSection(sectionEnvironment)
+	reportOverlayConfigDirs()
+	loaded, loadErr := config.Load(false)
+	if loadErr != nil {
+		warning(loadErr.Error())
+		return false, false, nil
+	}
+	reportIgnoredConfig(loaded)
+	reportPolicyOverrides(loaded)
+	cfgPath, _ := config.ConfigPath()
+	if loaded.WelcomeComplete {
+		success(padRight(config.Text("setup.config_label"), 10) + tildePath(cfgPath))
+	} else {
+		hint(config.Text("menu.config_incomplete", cfgPath))
+		maybeHintLegacyOnevoke()
+	}
+	healthy = validateConfiguredResources(loaded, agents, tools) && healthy
+	reportAgentSessionFileInheritance(loaded)
+	setSection(sectionHost)
+	if loaded.WelcomeComplete && !reportProjectReferences(paths) {
 		healthy = false
+		init = true
 	}
-	if !reportServices() {
-		healthy = false
-	}
-	if !reportHost() {
-		healthy = false
-	}
-	agentConfig, agentConfigErr := config.Load(false)
-	if agentConfigErr != nil && !repair {
-		warning(agentConfigErr.Error())
-		healthy = false
-	}
-	agents := findAgents(agentConfig)
-	if repair {
-		if _, ok := repairDoctorConfig(agents, tools, interactive); !ok {
-			healthy = false
-		}
-		if loaded, loadErr := config.Load(false); loadErr != nil {
-			warning(loadErr.Error())
-			healthy = false
-		} else {
-			agentConfig = loaded
-			agents = findAgents(agentConfig)
-		}
-	}
-	// The legacy cleanup resolves the agents' config directories through the scope config,
-	// so it runs once the repair above had its chance to fix that file.
-	if !reportLegacyCleanup(paths) {
-		healthy = false
-	}
+	initProjects = projectsMissingReferences(paths)
+	init = init || len(initProjects) > 0 || steps.Cleanup.Changed()
+	return healthy, init, initProjects
+}
+
+// reportLauncherHints names how the configured launcher behaves in this environment.
+func reportLauncherHints(tools TerminalTools) bool {
 	var configuredLauncher string
 	if loaded, loadErr := config.Load(false); loadErr == nil {
 		if effective, effErr := config.Effective(loaded); effErr == nil {
@@ -159,42 +219,42 @@ func printDoctorWithBinaries(tools TerminalTools, repair bool, interactive bool,
 			"menu.herdr_unavailable_welcome_can_select_another_launcher",
 		))
 	}
+	return true
+}
 
+// reportAgentTable writes the agent table: name, version, and whether the agent can execute and
+// review, with one line under the table that login states were not verified.
+func reportAgentTable(agentConfig *config.Config, agents map[string]agentState) bool {
+	healthy := true
 	labels := agentLabels()
-	hint(config.Text("menu.agent_capabilities"))
-	anyExec := false
-	anyReview := false
+	note(padRight(config.Text("setup.agents_name"), 22) + padRight(config.Text("setup.agents_version"), 30) +
+		padRight(config.Text("menu.execution"), 6) + config.Text("menu.review"))
+	anyExec, anyReview := false, false
+	mark := func(ok bool) string {
+		if ok {
+			return "✓"
+		}
+		return "-"
+	}
 	for _, name := range config.AgentNames(agentConfig) {
 		state := agents[name]
 		if labels[name] == "" {
 			labels[name] = name
 		}
-		if reviewerUsable(state) {
-			anyReview = true
-		}
-		if agentUsable(state) {
-			anyExec = true
-			if reviewerUsable(state) {
-				anyReview = true
-			}
-			caps := []string{config.Text("menu.execution")}
-			if reviewerUsable(state) {
-				caps = append(caps, config.Text("menu.review"))
-			}
-			joined := caps[0]
-			for _, c := range caps[1:] {
-				joined += ", " + c
-			}
-			success(labels[name] + ": " + state.Version + " (" + joined + "; " + config.Text("menu.authentication_not_verified") + ")")
-		} else if state.Path != "" {
+		exec, review := agentUsable(state), reviewerUsable(state)
+		anyExec = anyExec || exec
+		anyReview = anyReview || review
+		switch {
+		case exec:
+			success(padRight(labels[name], 20) + padRight(state.Version, 30) + padRight(mark(exec), 6) + mark(review))
+		case state.Path != "":
 			healthy = false
-			warning(config.Text(
-				"menu.found_at_but_version_failed_it_is_unavailable_and", labels[name], state.Path,
-			))
-		} else {
-			hint(config.Text("menu.not_installed", labels[name]))
+			warning(config.Text("menu.found_at_but_version_failed_it_is_unavailable_and", labels[name], state.Path))
+		default:
+			hint(padRight(labels[name], 20) + config.Text("setup.agents_not_installed"))
 		}
 	}
+	note(config.Text("menu.authentication_not_verified"))
 	if !anyExec {
 		healthy = false
 		warning(config.Text("menu.no_executable_agent_found_kanban_cannot_start_tasks"))
@@ -202,28 +262,6 @@ func printDoctorWithBinaries(tools TerminalTools, repair bool, interactive bool,
 	if !anyReview {
 		healthy = false
 		warning(config.Text("menu.no_reviewer_found_reviews_cannot_run"))
-	}
-
-	reportOverlayConfigDirs()
-	loaded, loadErr := config.Load(false)
-	if loadErr != nil {
-		warning(loadErr.Error())
-		healthy = false
-	} else {
-		reportIgnoredConfig(loaded)
-		reportPolicyOverrides(loaded)
-		cfgPath, _ := config.ConfigPath()
-		if loaded.WelcomeComplete {
-			success(config.Text("menu.config", cfgPath))
-		} else {
-			hint(config.Text("menu.config_incomplete", cfgPath))
-			maybeHintLegacyOnevoke()
-		}
-		healthy = validateConfiguredResources(loaded, agents, tools) && healthy
-		reportAgentSessionFileInheritance(loaded)
-		if loaded.WelcomeComplete {
-			healthy = reportProjectReferences(paths) && healthy
-		}
 	}
 	return healthy
 }

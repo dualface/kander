@@ -66,8 +66,14 @@ var checkStartupCopy = install.CheckStartupCopy
 var runStartupDoctor = firstLaunchDoctor
 var confirmDoctorContinue = waitDoctorAck
 
-// refreshForVersion runs the version refresh before the board opens; tests replace it.
-var refreshForVersion = menu.RefreshForVersion
+// refreshForVersion reports the version mismatch of a binary that is not the global entry;
+// checkStartupInstall decides whether the install flow runs and runStartupInstall runs it.
+// Tests replace them.
+var (
+	refreshForVersion   = menu.RefreshForVersion
+	checkStartupInstall = menu.CheckStartupInstall
+	runStartupInstall   = menu.RunStartupInstall
+)
 
 var (
 	doctorAckIn  io.Reader = os.Stdin
@@ -82,8 +88,7 @@ func Run() int {
 	if err := requireTerminal(); err != nil {
 		return fail(err)
 	}
-	// Missing config always opens the board + interface options; the install
-	// wizard is only reached through `kander install`, never bare `kander`.
+	// Missing config opens the board with the interface options after the startup check.
 	configExists, err := config.Exists()
 	if err != nil {
 		return fail(err)
@@ -93,18 +98,30 @@ func Run() int {
 			return code
 		}
 	}
-	// The version refresh the subcommands run happens here, after the copy question, so a copy
-	// the user accepted refreshes from the global entry it relaunched.
-	refresh := refreshForVersion()
-	for _, notice := range refresh.Notices() {
-		fmt.Fprintln(os.Stderr, notice.Text)
+	// The startup check runs after the copy question, so a copy the user accepted checks from the
+	// global entry it relaunched. The install flow writes nothing until the person confirms; the
+	// board opens after it either way. A process started by the install handoff skips both the
+	// check and the first-launch doctor: the install steps just ran.
+	entered := false
+	if !postInstall {
+		check := checkStartupInstall()
+		if check.NotGlobalEntry {
+			for _, notice := range refreshForVersion().Notices() {
+				fmt.Fprintln(os.Stderr, notice.Text)
+			}
+		}
+		if check.Enter {
+			entered = true
+			if runStartupInstall() {
+				confirmDoctorContinue()
+			}
+		}
 	}
-	if !configExists || refresh.Ran() {
-		// The first launch probes the environment with doctor and produces a usable
-		// config; a failed health check does not stop the user from fixing the
-		// options. After a version refresh doctor reports the result, and the report
-		// stays until the user acknowledges it.
-		runStartupDoctor(postInstall)
+	if !postInstall && !entered && !configExists {
+		// The first launch outside the install flow probes the environment with doctor and
+		// produces a usable config; a failed health check does not stop the user from fixing
+		// the options. The report stays until the user acknowledges it.
+		runStartupDoctor()
 		confirmDoctorContinue()
 	}
 	config.BindEffectiveLanguage()
@@ -270,15 +287,8 @@ func attachBoard(app *App, root string) {
 	app.AttachBoard = func(created string) { attachBoard(app, created) }
 }
 
-// firstLaunchDoctor creates the missing config through doctor. doctor names a new
-// config's language only from a CLI override, so after an install handoff the
-// wizard language, carried as the KANDER_LANG default, acts as that override for
-// this creation only; the bound config language decides everything afterwards.
-func firstLaunchDoctor(postInstall bool) {
-	if postInstall && config.CLILanguage() == "" {
-		config.ApplyLanguageArgument([]string{"kander", "--lang", config.ResolveScopeLanguage()})
-		defer config.ApplyLanguageArgument(nil)
-	}
+// firstLaunchDoctor creates the missing config through doctor.
+func firstLaunchDoctor() {
 	_ = menu.Doctor()
 }
 

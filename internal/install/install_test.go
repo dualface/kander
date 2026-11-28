@@ -71,7 +71,7 @@ func runGit(t *testing.T, dir string, args ...string) {
 func TestPerformGlobalInstall(t *testing.T) {
 	home := setupInstallHome(t)
 	src := stubBinary(t)
-	result, err := Perform(Request{CopyBinary: true, Language: "cn", Source: src})
+	result, err := performForTest(Request{CopyBinary: true, Source: src})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestPerformPreservesExistingAgentsEntry(t *testing.T) {
 	if err := os.WriteFile(agents, []byte("local-rules\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
+	if _, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(agents)
@@ -145,7 +145,7 @@ func TestPerformRemovesInstallerAgentsEntryCopy(t *testing.T) {
 	if err := os.WriteFile(agents, official, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
+	if _, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(agents); !os.IsNotExist(err) {
@@ -166,7 +166,7 @@ func TestPerformRemovesPreviousOfficialAgentsEntryCopy(t *testing.T) {
 	if err := os.WriteFile(agents, stale, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
+	if _, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(agents); !os.IsNotExist(err) {
@@ -183,7 +183,7 @@ func TestPerformRemovesInstallerAgentsEntrySymlink(t *testing.T) {
 	if err := os.Symlink("KANDER-AGENTS.md", agents); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
+	if _, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(agents); !os.IsNotExist(err) {
@@ -202,7 +202,7 @@ func TestPerformKeepsLegacyByDefault(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	result, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)})
+	result, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestPerformRemovesLegacyAfterConfirm(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "onevoke"), []byte("legacy\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	result, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t), DeleteLegacy: true})
+	result, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t), DeleteLegacy: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,24 +243,21 @@ func TestPerformRejectsLegacyDirectory(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, ".local", "bin", "onevoke"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)})
+	_, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)})
 	if err == nil || !strings.Contains(err.Error(), "onevoke") {
 		t.Fatalf("err=%v", err)
 	}
 }
 
-func TestPerformRejectsDirectoryTarget(t *testing.T) {
+func TestRepairRulesRejectsDirectoryTarget(t *testing.T) {
 	home := setupInstallHome(t)
 	blocked := filepath.Join(home, ".agents", "kander", "KANDER-AGENTS.md")
 	if err := os.MkdirAll(blocked, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)})
+	_, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)})
 	if err == nil || !strings.Contains(err.Error(), blocked) {
 		t.Fatalf("err=%v", err)
-	}
-	if _, statErr := os.Stat(filepath.Join(home, ".local", "bin", binaryName())); !os.IsNotExist(statErr) {
-		t.Fatal("wrote binary after reject")
 	}
 }
 
@@ -271,7 +268,7 @@ func TestPerformRejectsSourceSymlink(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Skipf("symlink: %v", err)
 	}
-	_, err := Perform(Request{CopyBinary: true, Language: "cn", Source: link})
+	_, err := performForTest(Request{CopyBinary: true, Source: link})
 	if err == nil {
 		t.Fatal("expected symlink reject")
 	}
@@ -285,7 +282,7 @@ func TestPerformCleansGlobalInjectionAndWritesNoRulesFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		result, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)})
+		result, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -307,11 +304,11 @@ func TestPerformCleansGlobalInjectionAndWritesNoRulesFile(t *testing.T) {
 func TestPerformSkipsSelfCopy(t *testing.T) {
 	home := setupInstallHome(t)
 	src := stubBinary(t)
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: src}); err != nil {
+	if _, err := performForTest(Request{CopyBinary: true, Source: src}); err != nil {
 		t.Fatal(err)
 	}
 	dest := filepath.Join(home, ".local", "bin", binaryName())
-	result, err := Perform(Request{CopyBinary: true, Language: "cn", Source: dest})
+	result, err := performForTest(Request{CopyBinary: true, Source: dest})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +319,7 @@ func TestPerformSkipsSelfCopy(t *testing.T) {
 
 func TestRepairRulesLeavesModifiedFile(t *testing.T) {
 	home := setupInstallHome(t)
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
+	if _, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
 	edited := filepath.Join(home, ".agents", "kander", "KANDER-CODE-RULES.md")
@@ -369,7 +366,7 @@ func TestRepairRulesLeavesModifiedFile(t *testing.T) {
 
 func TestRepairRulesUpgradesUnstampedOfficial(t *testing.T) {
 	home := setupInstallHome(t)
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
+	if _, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
 	agents := filepath.Join(home, ".agents", "kander")
@@ -423,7 +420,7 @@ func TestRepairRulesUpgradesUnstampedOfficial(t *testing.T) {
 
 func TestRepairRulesBootstrapsStampWhenCurrent(t *testing.T) {
 	home := setupInstallHome(t)
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
+	if _, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(filepath.Join(home, ".agents", "kander", stateFileName)); err != nil {
@@ -456,33 +453,9 @@ func TestRepairRulesBootstrapsStampWhenCurrent(t *testing.T) {
 	}
 }
 
-func TestPerformUpdatesExistingConfigLanguage(t *testing.T) {
-	setupInstallHome(t)
-	cfg := config.DefaultConfig()
-	cfg.Language = "en"
-	cfg.WelcomeComplete = true
-	cfg.KanbanAgent = "claude"
-	if _, err := config.Save(cfg); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := config.Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Language != "cn" {
-		t.Fatalf("language=%q", loaded.Language)
-	}
-	if loaded.KanbanAgent != "claude" || !loaded.WelcomeComplete {
-		t.Fatalf("other fields changed: %+v", loaded)
-	}
-}
-
 func TestPerformDoesNotCreateConfig(t *testing.T) {
 	setupInstallHome(t)
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
+	if _, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
 	exists, err := config.Exists()
@@ -493,7 +466,7 @@ func TestPerformDoesNotCreateConfig(t *testing.T) {
 
 func TestGlobalSymlinkRuleIsNotFalseStamped(t *testing.T) {
 	home := setupInstallHome(t)
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
+	if _, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
 	dest := filepath.Join(home, ".agents", "kander", "KANDER-CODE-RULES.md")
@@ -510,7 +483,7 @@ func TestGlobalSymlinkRuleIsNotFalseStamped(t *testing.T) {
 	if err := os.Symlink(target, dest); err != nil {
 		t.Skip(err)
 	}
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
+	if _, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(dest)
@@ -577,10 +550,10 @@ func TestWriteBinaryBusyRenameAside(t *testing.T) {
 	}
 }
 
-func TestFinishSuccessfulInstallAlwaysHandoffs(t *testing.T) {
+func TestHandoffStartsTheInstalledEntry(t *testing.T) {
 	home := setupInstallHome(t)
 	src := stubBinary(t)
-	result, err := Perform(Request{CopyBinary: true, Language: "cn", Source: src})
+	result, err := performForTest(Request{CopyBinary: true, Source: src})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -604,8 +577,8 @@ func TestFinishSuccessfulInstallAlwaysHandoffs(t *testing.T) {
 	t.Setenv(config.EnvLangCLI, "1")
 	t.Setenv(config.EnvLang, "ja")
 
-	if code := finishSuccessfulInstall(result, "cn"); code != 0 {
-		t.Fatalf("code=%d", code)
+	if err := Handoff(result.RunBinary, "cn"); err != nil {
+		t.Fatal(err)
 	}
 	if calls != 1 || gotDest != dest {
 		t.Fatalf("first handoff: calls=%d dest=%q", calls, gotDest)
@@ -613,14 +586,14 @@ func TestFinishSuccessfulInstallAlwaysHandoffs(t *testing.T) {
 	assertHandoffInvocation(t, dest, "cn", gotArgv, gotEnv)
 
 	// Re-install from the destination itself (same file); handoff must still run.
-	same, err := Perform(Request{CopyBinary: true, Language: "en", Source: dest})
+	same, err := performForTest(Request{CopyBinary: true, Source: dest})
 	if err != nil {
 		t.Fatal(err)
 	}
 	calls = 0
 	gotArgv, gotEnv = nil, nil
-	if code := finishSuccessfulInstall(same, "en"); code != 0 {
-		t.Fatalf("same-file code=%d", code)
+	if err := Handoff(same.RunBinary, "en"); err != nil {
+		t.Fatal(err)
 	}
 	if calls != 1 || gotDest != dest {
 		t.Fatalf("same-file handoff: calls=%d dest=%q", calls, gotDest)
@@ -643,12 +616,5 @@ func TestWizardDefaultKeepsJapanese(t *testing.T) {
 	}
 	if !supportedLanguage(lang) {
 		t.Fatal("wizard must accept ja as a default language")
-	}
-	req := Request{CopyBinary: true, Language: lang}
-	if !supportedLanguage(req.Language) {
-		req.Language = "cn"
-	}
-	if req.Language != "ja" {
-		t.Fatalf("wizard default should stay ja, got %q", req.Language)
 	}
 }

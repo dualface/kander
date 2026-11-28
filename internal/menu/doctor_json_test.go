@@ -20,38 +20,77 @@ func runDoctorJSON(t *testing.T) (int, string, string) {
 	return commandtest.Capture(func() int { return commandtest.Run(NewDoctorCommand(), "--json") })
 }
 
-// A doctor run that would ask whether to back up and replace a modified rule file is refused
-// with --json before it repairs anything: the modified file is kept, and a missing rule file
-// that a repair would write is still missing.
-func TestDoctorJSONRefusesBeforeAnyRepairWhenARuleFileIsModified(t *testing.T) {
-	h := newHarness(t)
-	paths, file := modifiedRulesFixture(t, h)
-	missing := filepath.Join(paths.RulesDir, "KANDER-GIT-RULES.md")
-	if err := os.Remove(missing); err != nil {
+// modifiedRulesFixture installs the embedded rules into the temp home through one doctor run,
+// then rewrites one file so the next inspection reports it modified.
+func modifiedRulesFixture(t *testing.T, h *harness) (paths config.InstallPaths, file string) {
+	t.Helper()
+	h.writeConfig(defaultPayload(map[string]any{"launcher": "foreground", "language": "en"}))
+	CaptureReport(func() { printDoctorWithTools(TerminalTools{}, false) })
+	paths, err := config.CurrentInstallPaths()
+	if err != nil {
 		t.Fatal(err)
 	}
-	stubModifiedRuleConfirm(t, func([]string) bool {
-		t.Fatal("doctor --json asked about the modified rules")
-		return true
-	})
+	file = filepath.Join(paths.RulesDir, "KANDER-CODE-RULES.md")
+	if err := os.WriteFile(file, []byte("edited locally\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return paths, file
+}
+
+func ruleBackups(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var backups []string
+	for _, entry := range entries {
+		if strings.Contains(entry.Name(), ".backup-") {
+			backups = append(backups, entry.Name())
+		}
+	}
+	return backups
+}
+
+// A locally modified rule file is no longer something doctor --json refuses over: the precheck
+// leaves it out, and the run backs the file up and replaces it.
+func TestDoctorJSONBacksUpAModifiedRuleFileWithoutRefusing(t *testing.T) {
+	h := newHarness(t)
+	paths, file := modifiedRulesFixture(t, h)
+	for _, reason := range doctorConfirmations(TerminalTools{}, nil) {
+		if strings.Contains(reason, "KANDER-CODE-RULES.md") || reason == config.Text("menu.doctor_confirm_modified_rules", 1) {
+			t.Fatalf("the precheck still asks about the modified rule file: %q", reason)
+		}
+	}
+	old := confirmationsOf
+	confirmationsOf = func(TerminalTools, []install.PathKanderBinary) []string { return nil }
+	t.Cleanup(func() { confirmationsOf = old })
 	code, stdout, stderr := runDoctorJSON(t)
-	if code != 2 || stdout != "" {
+	if (code != 0 && code != 1) || stderr != "" {
 		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
-	var object struct {
-		Error command.Notice `json:"error"`
+	backups := ruleBackups(t, paths.RulesDir)
+	if len(backups) != 1 {
+		t.Fatalf("backups=%v", backups)
 	}
-	if err := json.Unmarshal([]byte(stderr), &object); err != nil || object.Error.Code != command.CodeInteractive {
-		t.Fatalf("stderr=%q %v", stderr, err)
+	if data, err := os.ReadFile(filepath.Join(paths.RulesDir, backups[0])); err != nil || string(data) != "edited locally\n" {
+		t.Fatalf("backup=%q %v", data, err)
 	}
-	if data, err := os.ReadFile(file); err != nil || string(data) != "edited locally\n" {
-		t.Fatalf("the modified rule file changed: %q %v", data, err)
+	if data, err := os.ReadFile(file); err != nil || string(data) == "edited locally\n" {
+		t.Fatalf("the modified rule file was not replaced: %q %v", data, err)
 	}
-	if _, err := os.Stat(missing); !os.IsNotExist(err) {
-		t.Fatalf("a repair ran before the refusal: %v", err)
+	var result struct {
+		Files []FileRecord `json:"files"`
 	}
-	if backups := ruleBackups(t, paths.RulesDir); len(backups) != 0 {
-		t.Fatalf("backups were made: %v", backups)
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, f := range result.Files {
+		found = found || (f.Op == FileCreate && strings.HasSuffix(f.Path, backups[0]))
+	}
+	if !found {
+		t.Fatalf("files misses the backup: %+v", result.Files)
 	}
 }
 
@@ -69,7 +108,7 @@ func TestDoctorJSONRunsWhenNothingNeedsAConfirmation(t *testing.T) {
 }
 
 // Two kander executables of one version on PATH make an interactive doctor ask which to keep, so
-// doctor --json refuses before it repairs, as for a modified rule file.
+// doctor --json refuses before it repairs.
 func TestDoctorJSONRefusesBeforeAnyRepairWhenPathHoldsTwoCopies(t *testing.T) {
 	h := newHarness(t)
 	paths, _ := modifiedRulesFixture(t, h)
@@ -108,8 +147,8 @@ func TestDoctorJSONRefusesBeforeAnyRepairWhenPathHoldsTwoCopies(t *testing.T) {
 	}
 }
 
-// A running binary older than one on PATH gets the version diagnostic, not a refusal, even when
-// a modified rule file would also ask a question.
+// A running binary older than one on PATH gets the version diagnostic before any step: a modified
+// rule file stays as it is.
 func TestDoctorJSONReportsTheVersionGuardBeforeAskingAnything(t *testing.T) {
 	h := newHarness(t)
 	_, file := modifiedRulesFixture(t, h)

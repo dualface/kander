@@ -140,24 +140,6 @@ func InspectRules(paths config.InstallPaths) (RulesReport, error) {
 	return report, nil
 }
 
-func extractRules(paths config.InstallPaths) error {
-	state := rulesState{Files: map[string]string{}}
-	for _, name := range rules.Names() {
-		data, err := rules.File(name)
-		if err != nil {
-			return err
-		}
-		wrote, err := writeRule(paths, name, data)
-		if err != nil {
-			return err
-		}
-		if digest, ok := stampDigest(paths, name, data, wrote); ok {
-			state.Files[name] = digest
-		}
-	}
-	return saveRulesState(paths, state)
-}
-
 func stampDigest(paths config.InstallPaths, name string, embedded []byte, wrote bool) (string, bool) {
 	if wrote {
 		return fileHash(embedded), true
@@ -197,59 +179,67 @@ func writeRule(paths config.InstallPaths, name string, data []byte) (bool, error
 }
 
 // RulesRepair reports what RepairRules changed: Rewritten names every rule file restored
-// from the embedded copy.
+// from the embedded copy, Created the ones that were missing and Updated the outdated ones.
+// StateChanged reports a rewritten kander-rules-state.json.
 type RulesRepair struct {
-	Rewritten []string
+	Rewritten    []string
+	Created      []string
+	Updated      []string
+	StateChanged bool
 }
 
 // RepairRules restores missing and outdated rule files below the rules root and reports
 // every file it rewrote. Locally edited files are left untouched.
 func RepairRules(paths config.InstallPaths) (RulesRepair, error) {
-	var result RulesRepair
-	rewritten, err := repairRuleFiles(paths)
-	if err != nil {
-		return result, err
-	}
-	result.Rewritten = rewritten
-	return result, nil
+	return repairRuleFiles(paths)
 }
 
 // repairRuleFiles rewrites every Missing or Outdated rule file from the embedded copy and
-// returns the names actually written, in InspectRules order. Files the write gate skipped
+// reports the names actually written, in InspectRules order. Files the write gate skipped
 // (a global reparse point) are not reported.
-func repairRuleFiles(paths config.InstallPaths) ([]string, error) {
+func repairRuleFiles(paths config.InstallPaths) (RulesRepair, error) {
+	var result RulesRepair
 	report, err := InspectRules(paths)
 	if err != nil {
-		return nil, err
+		return result, err
 	}
 	state, err := loadRulesState(paths)
 	if err != nil {
-		return nil, err
+		return result, err
 	}
 	if err := fs.EnsureInheritedDirectoryPath(paths.RulesDir); err != nil {
-		return nil, err
+		return result, err
+	}
+	missing := map[string]bool{}
+	for _, name := range report.Missing {
+		missing[name] = true
 	}
 	if state.Files == nil {
 		state.Files = map[string]string{}
 	}
 	changed := false
-	var rewritten []string
 	repair := append(append([]string{}, report.Missing...), report.Outdated...)
 	for _, name := range repair {
 		data, err := rules.File(name)
 		if err != nil {
-			return nil, err
+			return result, err
 		}
 		wrote, err := writeRule(paths, name, data)
 		if err != nil {
-			return nil, err
+			return result, err
 		}
 		if digest, ok := stampDigest(paths, name, data, wrote); ok {
 			state.Files[name] = digest
 			changed = true
 		}
-		if wrote {
-			rewritten = append(rewritten, name)
+		if !wrote {
+			continue
+		}
+		result.Rewritten = append(result.Rewritten, name)
+		if missing[name] {
+			result.Created = append(result.Created, name)
+		} else {
+			result.Updated = append(result.Updated, name)
 		}
 	}
 	for _, name := range rules.Names() {
@@ -258,14 +248,14 @@ func repairRuleFiles(paths config.InstallPaths) ([]string, error) {
 		}
 		data, ok, err := readInstalledRule(paths, name)
 		if err != nil {
-			return nil, err
+			return result, err
 		}
 		if !ok {
 			continue
 		}
 		want, err := rules.Hash(name)
 		if err != nil {
-			return nil, err
+			return result, err
 		}
 		if fileHash(data) != want {
 			continue
@@ -274,9 +264,15 @@ func repairRuleFiles(paths config.InstallPaths) ([]string, error) {
 		changed = true
 	}
 	if !changed {
-		return rewritten, nil
+		return result, nil
 	}
-	return rewritten, saveRulesState(paths, state)
+	result.StateChanged = true
+	return result, saveRulesState(paths, state)
+}
+
+// RulesStatePath is the stamp file the rules repair rewrites.
+func RulesStatePath(paths config.InstallPaths) string {
+	return filepath.Join(paths.RulesDir, stateFileName)
 }
 
 // cleanupAgentsEntryLink removes the AGENTS.md entry earlier installers placed next to

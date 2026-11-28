@@ -33,7 +33,7 @@ func TestGlobalInitializationDoesNotCopy(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			result, err := Perform(Request{Language: "en"})
+			result, err := performForTest(Request{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -64,8 +64,8 @@ func TestGlobalInitializationDoesNotCopy(t *testing.T) {
 				return nil
 			}
 			t.Cleanup(func() { handoff = previous })
-			if code := finishSuccessfulInstall(result, "en"); code != 0 || calls != 1 {
-				t.Fatalf("handoff code=%d calls=%d", code, calls)
+			if err := Handoff(result.RunBinary, "en"); err != nil || calls != 1 {
+				t.Fatalf("handoff err=%v calls=%d", err, calls)
 			}
 		})
 	}
@@ -187,7 +187,7 @@ func TestGlobalNoCopyIgnoresBinaryDestinationDirectory(t *testing.T) {
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Perform(Request{Language: "en"}); err != nil {
+	if _, err := performForTest(Request{}); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(dest)
