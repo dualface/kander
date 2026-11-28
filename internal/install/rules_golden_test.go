@@ -183,7 +183,7 @@ func (g *goldenTranscript) file(label, path string) {
 }
 
 func (g *goldenTranscript) outcome(o IntegrationOutcome, err error) string {
-	text := fmt.Sprintf("status=%d removed=%d inactive=%t disabled=%v", o.Status, o.Removed, o.Inactive, o.DisabledBy)
+	text := fmt.Sprintf("status=%d removed=%d inactive=%t", o.Status, o.Removed, o.Inactive)
 	if o.Override != nil {
 		text += fmt.Sprintf(" override={status=%d removed=%d inactive=%t}", o.Override.Status, o.Override.Removed, o.Override.Inactive)
 	}
@@ -266,7 +266,7 @@ func runGoldenScenario(t *testing.T, g *goldenTranscript, c goldenCombo, s golde
 	ok, detail := ProjectReferenceStatus(c.agent, project)
 	g.line("detect: ok=%t detail=%s", ok, g.msg(detail))
 	for pass := 1; pass <= 2; pass++ {
-		outcome, err := EnsureProjectReference(c.agent, project, config.InstallRulesOf(nil))
+		outcome, err := EnsureProjectReference(c.agent, project)
 		g.line("ensure %d: %s target=%s", pass, g.outcome(outcome, err), g.path(outcome.Target))
 		g.file(fmt.Sprintf("file after ensure %d", pass), target)
 	}
@@ -312,7 +312,7 @@ func TestRulesProvidersGolden(t *testing.T) {
 		writeIntegrateFile(t, override, "# Override\n\n@/nowhere/KANDER-AGENTS.md\n")
 		ok, detail := ProjectReferenceStatus(c.agent, project)
 		g.line("detect: ok=%t detail=%s", ok, g.msg(detail))
-		outcome, err := EnsureProjectReference(c.agent, project, config.InstallRulesOf(nil))
+		outcome, err := EnsureProjectReference(c.agent, project)
 		g.line("ensure: %s", g.outcome(outcome, err))
 		g.file("main", target)
 		g.file("override", override)
@@ -391,7 +391,7 @@ func TestRulesProvidersGoldenSymlinks(t *testing.T) {
 				}
 				ok, detail := ProjectReferenceStatus(c.agent, project)
 				g.line("detect: ok=%t detail=%s", ok, g.msg(detail))
-				outcome, err := EnsureProjectReference(c.agent, project, config.InstallRulesOf(nil))
+				outcome, err := EnsureProjectReference(c.agent, project)
 				g.line("ensure: %s", g.outcome(outcome, err))
 				for _, file := range files[1:] {
 					g.file("followed", file)

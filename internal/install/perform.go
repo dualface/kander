@@ -17,11 +17,6 @@ type Request struct {
 	DeleteLegacy bool
 	// CopyBinary opts into the binary copy into the global bin directory.
 	CopyBinary bool
-	// RulesChoice is the install wizard's per-agent install_rules values that differ from
-	// the scope's current switches; Perform saves them before writing any rules file.
-	RulesChoice map[string]bool
-	// leaderTargets holds the destinations shown by the interactive wizard.
-	leaderTargets []leaderDestination
 }
 
 // Result records what Perform wrote.
@@ -32,20 +27,14 @@ type Result struct {
 	Copied        bool
 	Legacy        []string
 	LegacyRemoved bool
-	// LegacyRules records rule files migrated away from the previous global rules root.
-	LegacyRules LegacyRulesMigration
-	// GlobalCleanup records removing what earlier releases wrote into the agents' global
-	// rules files; install never writes them.
-	GlobalCleanup GlobalCleanup
-	// Extensions records ensuring each covered agent's rules-extension file.
-	Extensions []AgentExtension
-	// SkippedSkills names skill directories that could not be safely inspected.
-	SkippedSkills []error
+	// LegacyCleanup records removing what earlier releases wrote into agent directories
+	// and the retired flat rules location; install never writes into agent directories.
+	LegacyCleanup LegacyCleanup
 }
 
 // Perform installs the rules directory and, when requested, copies the binary into the global
-// bin directory. RunBinary is the entry used afterward. It never writes an agent's global
-// rules file: it removes what earlier releases wrote there instead.
+// bin directory. RunBinary is the entry used afterward. It never writes into any agent
+// directory: it cleans up what earlier releases wrote there through CleanLegacy instead.
 func Perform(req Request) (Result, error) {
 	var result Result
 	copyBinary := req.CopyBinary
@@ -59,9 +48,6 @@ func Perform(req Request) (Result, error) {
 		return result, err
 	}
 	result.Paths = paths
-	if req.leaderTargets == nil {
-		req.leaderTargets = leaderDestinations(paths)
-	}
 	dest := filepath.Join(paths.BinDir, binaryName())
 	if copyBinary {
 		result.DestBinary = dest
@@ -106,18 +92,7 @@ func Perform(req Request) (Result, error) {
 	if err := config.SetLanguageIfPresent(paths.ConfigPath, lang); err != nil {
 		return result, err
 	}
-	if err := saveRulesChoice(paths, req.RulesChoice, lang); err != nil {
-		return result, err
-	}
-	cleanupAgentsEntryLink(paths)
-	// The cleanup runs before the previous rules location retires, so a link aimed at the
-	// previous entry is removed as a link instead of being left dangling.
-	result.GlobalCleanup = CleanGlobalInjection(paths)
-	result.LegacyRules = migrateLegacyRules(paths)
-	result.Extensions = integrateAgentExtensions(paths)
-	if err := result.installLeaderSkills(req.leaderTargets); err != nil {
-		return result, err
-	}
+	result.LegacyCleanup = CleanLegacy(paths, true)
 	if req.DeleteLegacy && len(result.Legacy) > 0 {
 		if !destIsExecutable(result.RunBinary) {
 			return result, fmt.Errorf("%s", config.Text("install.new_entry_not_executable", result.RunBinary))

@@ -62,57 +62,33 @@ func TestPiDirectoryTargets(t *testing.T) {
 		if got := mustRulesTarget(t, "pi", paths); got != filepath.Join(home, ".pi", "agent", "AGENTS.md") {
 			t.Fatalf("unset rules=%q", got)
 		}
-		if got := mustExtensionTarget(t, "pi", paths); got != piExtensionTarget(t, home, false) {
+		if got := mustExtensionTarget(t, "pi", paths); got != filepath.Join(home, ".pi", "agent", "extensions", "kander-rules.ts") {
 			t.Fatalf("unset extension=%q", got)
 		}
 	})
 }
 
-func TestPiDirectoryCoverageAndInstall(t *testing.T) {
+func TestPiDirectoryCleanupFollowsOverride(t *testing.T) {
 	home := setupInstallHome(t)
 	paths := globalExtensionPaths(t, home)
 	directory := filepath.Join(t.TempDir(), "pi")
 	t.Setenv("PI_CODING_AGENT_DIR", directory)
-	old := filepath.Join(home, ".pi", "agent")
-	if err := os.MkdirAll(old, 0o755); err != nil {
-		t.Fatal(err)
+	released := []byte("// kander-rules relocated fixture\n")
+	withReleasedExtensionHash(t, released)
+	defaultExt := filepath.Join(home, ".pi", "agent", "extensions", "kander-rules.ts")
+	writeIntegrateFile(t, defaultExt, string(released))
+	overrideExt := filepath.Join(directory, "extensions", "kander-rules.ts")
+	writeIntegrateFile(t, overrideExt, string(released))
+
+	res := CleanLegacy(paths, true)
+	if res.Err != nil || !slices.Contains(res.Removed, overrideExt) {
+		t.Fatalf("cleanup=%+v", res)
 	}
-	if slices.Contains(ExtensionAgents(paths), "pi") {
-		t.Fatal("default directory must not cover a missing override")
+	if _, err := os.Lstat(overrideExt); !os.IsNotExist(err) {
+		t.Fatalf("relocated extension kept: %v", err)
 	}
-	integrateAgentExtensions(paths)
-	if _, err := os.Lstat(directory); !os.IsNotExist(err) {
-		t.Fatalf("missing override created: %v", err)
-	}
-	if err := os.MkdirAll(directory, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(ExtensionAgents(paths), "pi") {
-		t.Fatal("existing override must cover the Pi extension")
-	}
-	results := integrateAgentExtensions(paths)
-	if len(results) != 1 || results[0].Err != nil || results[0].Status != ExtensionWritten {
-		t.Fatalf("extension install: %+v", results)
-	}
-	out, err := InspectExtension("pi", paths)
-	if err != nil || out.Status != ExtensionInstalled {
-		t.Fatalf("inspection: %+v %v", out, err)
-	}
-	for _, target := range []string{filepath.Join(old, "AGENTS.md"), piExtensionTarget(t, home, false)} {
-		if _, err := os.Lstat(target); !os.IsNotExist(err) {
-			t.Fatalf("default target touched: %s: %v", target, err)
-		}
-	}
-	modified := []byte("// user extension\n")
-	if err := os.WriteFile(out.Target, modified, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	out, err = EnsureExtension("pi", paths)
-	if err != nil || out.Status != ExtensionModified {
-		t.Fatalf("modified: %+v %v", out, err)
-	}
-	if got, err := os.ReadFile(out.Target); err != nil || string(got) != string(modified) {
-		t.Fatalf("modified extension overwritten: %q %v", got, err)
+	if got := readBytes(t, defaultExt); got != string(released) {
+		t.Fatalf("default extension touched while override set: %q", got)
 	}
 }
 
@@ -126,12 +102,16 @@ func TestPiDirectoryIgnoresLegacySymlink(t *testing.T) {
 	if err := os.Symlink(directory, filepath.Join(home, ".pi", "agent")); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
+	released := []byte("// kander-rules legacy symlink fixture\n")
+	withReleasedExtensionHash(t, released)
+	target := filepath.Join(directory, "extensions", "kander-rules.ts")
+	writeIntegrateFile(t, target, string(released))
 	paths := globalExtensionPaths(t, home)
-	if _, err := EnsureExtension("pi", paths); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := InspectExtension("pi", paths); err != nil || out.Status != ExtensionInstalled {
+	if out, err := inspectPiExtension(paths); err != nil || out.Status != ExtensionReleased {
 		t.Fatalf("legacy link affected override: %+v %v", out, err)
+	}
+	if res := CleanLegacy(paths, true); res.Err != nil || !slices.Contains(res.Removed, target) {
+		t.Fatalf("cleanup=%+v", res)
 	}
 }
 
@@ -166,12 +146,10 @@ func TestPiDirectoryRejectsExtensionSymlinks(t *testing.T) {
 				t.Skipf("symlink unavailable: %v", err)
 			}
 			paths := globalExtensionPaths(t, home)
-			if _, err := InspectExtension("pi", paths); err == nil {
+			if _, err := inspectPiExtension(paths); err == nil {
 				t.Fatal("inspection followed symlink")
 			}
-			if _, err := EnsureExtension("pi", paths); err == nil {
-				t.Fatal("write followed symlink")
-			}
+			_ = CleanLegacy(paths, true)
 			entries, err := os.ReadDir(victim)
 			if err != nil {
 				t.Fatal(err)
@@ -196,9 +174,9 @@ func mustRulesTarget(t *testing.T, agent string, paths config.InstallPaths) stri
 	return target
 }
 
-func mustExtensionTarget(t *testing.T, agent string, paths config.InstallPaths) string {
+func mustExtensionTarget(t *testing.T, _ string, paths config.InstallPaths) string {
 	t.Helper()
-	target, err := extensionTarget(agent, paths)
+	target, err := piExtensionTarget(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +295,7 @@ func TestInvalidScopeConfigReportsError(t *testing.T) {
 	if _, err := GlobalRulesTarget("codex", paths); err == nil {
 		t.Fatal("invalid config_dir accepted")
 	}
-	if plan := planGlobalInjectionCleanup(paths); plan.Err == nil {
+	if plan := planLegacyAgentCleanup(paths); plan.Err == nil {
 		t.Fatal("resolution error not reported by the cleanup")
 	}
 }
@@ -331,7 +309,7 @@ func TestRelocatedConfigDirCleanup(t *testing.T) {
 	writeIntegrateFile(t, defaultTarget, "# Default\n\n@~/.agents/kander/KANDER-AGENTS.md\n")
 	target := filepath.Join(directory, "AGENTS.md")
 	writeIntegrateFile(t, target, "# Mine\n\n"+RulesEntry(paths)+"\n")
-	result := CleanGlobalInjection(paths)
+	result := CleanLegacy(paths, true)
 	if result.Err != nil || !slices.Contains(result.Removed, target) {
 		t.Fatalf("cleanup: %+v", result)
 	}

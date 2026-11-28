@@ -609,13 +609,10 @@ func (s *Session) saveScope() (string, error) {
 	if baseline == nil {
 		baseline = s.existing
 	}
-	// Options no longer edits agents.* except install_rules; keep the loaded
-	// agents section so a TUI save cannot clobber hand-edited
-	// path/process_name/templates, then carry the edited switches over.
+	// Options never edits agents.*; keep the loaded agents section so a TUI save
+	// cannot clobber hand-edited path/process_name/templates.
 	if baseline != nil {
-		edited := config.InstallRulesOf(cfg)
 		cfg.Agents = config.CloneAgents(baseline.Agents)
-		config.ApplyAgentInstallRules(cfg, edited)
 	}
 	if s.PolicyBacked() {
 		// The buffer shows the project policy; the file keeps its own values.

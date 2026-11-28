@@ -52,11 +52,11 @@ func TestPerformMovesOfficialLegacyRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.LegacyRules.Kept) != 0 {
-		t.Fatalf("kept=%v", result.LegacyRules.Kept)
+	if len(result.LegacyCleanup.LegacyRules.Kept) != 0 {
+		t.Fatalf("kept=%v", result.LegacyCleanup.LegacyRules.Kept)
 	}
-	if len(result.LegacyRules.Removed) != len(legacyRuleNames())+1 {
-		t.Fatalf("removed=%v", result.LegacyRules.Removed)
+	if len(result.LegacyCleanup.LegacyRules.Removed) != len(legacyRuleNames())+1 {
+		t.Fatalf("removed=%v", result.LegacyCleanup.LegacyRules.Removed)
 	}
 	for _, name := range append(legacyRuleNames(), stateFileName) {
 		if _, err := os.Lstat(filepath.Join(legacy, name)); !os.IsNotExist(err) {
@@ -79,8 +79,8 @@ func TestPerformRemovesEditedLegacyRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.LegacyRules.Kept) != 0 {
-		t.Fatalf("kept=%v", result.LegacyRules.Kept)
+	if len(result.LegacyCleanup.LegacyRules.Kept) != 0 {
+		t.Fatalf("kept=%v", result.LegacyCleanup.LegacyRules.Kept)
 	}
 	if _, err := os.Lstat(edited); !os.IsNotExist(err) {
 		t.Fatalf("edited legacy rule kept: %v", err)
@@ -108,8 +108,8 @@ func TestPerformRemovesLegacyRuleSymlinkOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.LegacyRules.Kept) != 0 {
-		t.Fatalf("kept=%v", result.LegacyRules.Kept)
+	if len(result.LegacyCleanup.LegacyRules.Kept) != 0 {
+		t.Fatalf("kept=%v", result.LegacyCleanup.LegacyRules.Kept)
 	}
 	if _, err := os.Lstat(link); !os.IsNotExist(err) {
 		t.Fatalf("symlink kept: %v", err)
@@ -133,8 +133,8 @@ func TestPerformRemovesLegacyGlobalReferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.GlobalCleanup.Err != nil || len(result.GlobalCleanup.Removed) != 2 {
-		t.Fatalf("cleanup=%+v", result.GlobalCleanup)
+	if result.LegacyCleanup.Err != nil || len(result.LegacyCleanup.Removed) < 2 {
+		t.Fatalf("cleanup=%+v", result.LegacyCleanup)
 	}
 	if got, _ := os.ReadFile(claude); string(got) != "# Personal\n" {
 		t.Fatalf("CLAUDE.md=%q", got)
@@ -164,8 +164,8 @@ func TestPerformRemovesLegacyEntrySymlink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.GlobalCleanup.Err != nil || len(result.GlobalCleanup.Removed) != 2 {
-		t.Fatalf("cleanup=%+v", result.GlobalCleanup)
+	if result.LegacyCleanup.Err != nil || len(result.LegacyCleanup.Removed) < 2 {
+		t.Fatalf("cleanup=%+v", result.LegacyCleanup)
 	}
 	for _, link := range []string{filepath.Join(home, ".codex", "AGENTS.md"), filepath.Join(relocated, "CLAUDE.md")} {
 		if _, err := os.Lstat(link); !os.IsNotExist(err) {
@@ -184,7 +184,7 @@ func TestPerformLegacyMigrationIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.LegacyRules.Removed) != 0 || len(result.LegacyRules.Kept) != 0 || result.GlobalCleanup.Changed() {
+	if len(result.LegacyCleanup.LegacyRules.Removed) != 0 || len(result.LegacyCleanup.LegacyRules.Kept) != 0 || result.LegacyCleanup.Changed() {
 		t.Fatalf("second install migrated again: %+v", result)
 	}
 }
@@ -203,8 +203,8 @@ func TestPerformKeepsDirectoryAtLegacyRuleName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.LegacyRules.Kept) != 1 || result.LegacyRules.Kept[0] != dir {
-		t.Fatalf("kept=%v", result.LegacyRules.Kept)
+	if len(result.LegacyCleanup.LegacyRules.Kept) != 1 || result.LegacyCleanup.LegacyRules.Kept[0] != dir {
+		t.Fatalf("kept=%+v", result.LegacyCleanup.LegacyRules.Kept)
 	}
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		t.Fatalf("directory removed: %v", err)
@@ -235,13 +235,13 @@ func TestLegacyMigrationWaitsForResolvableTargets(t *testing.T) {
 		t.Fatalf("rules link dangling: %v", err)
 	}
 	writeScopeConfig(t, paths.ConfigPath, "codex", t.TempDir())
-	if result := CleanGlobalInjection(paths); result.Err != nil || len(result.Removed) != 1 {
+	if result := CleanLegacy(paths, true); result.Err != nil || len(result.Removed) == 0 {
 		t.Fatalf("cleanup=%+v", result)
-	}
-	if out := migrateLegacyRules(paths); len(out.Removed) == 0 {
-		t.Fatal("migration did not resume after the config was fixed")
 	}
 	if _, err := os.Lstat(claude); !os.IsNotExist(err) {
 		t.Fatalf("link kept: %v", err)
+	}
+	if _, err := os.Lstat(entry); !os.IsNotExist(err) {
+		t.Fatalf("flat legacy entry kept after cleanup: %v", err)
 	}
 }

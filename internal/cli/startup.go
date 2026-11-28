@@ -38,7 +38,7 @@ func startupMaintenance(c *cobra.Command) {
 	if err != nil {
 		return
 	}
-	for _, notice := range install.GlobalCleanupNotices(install.AutoCleanGlobalInjection(paths)) {
+	for _, notice := range install.LegacyCleanupNotices(install.AutoCleanLegacy(paths)) {
 		command.Notify(notice.Code, notice.Text)
 	}
 }

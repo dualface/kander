@@ -86,8 +86,7 @@ func UnavailableAgentError(cfg *Config, name string) error {
 type unusableAgent struct {
 	Reason string
 	Value  any
-	// Policy carries the install switches (install_rules, config_dir) of an
-	// unusable built-in entry; both keep applying.
+	// Policy carries the config_dir of an unusable built-in entry; it keeps applying.
 	Policy AgentDefinition
 }
 

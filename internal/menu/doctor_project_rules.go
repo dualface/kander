@@ -9,12 +9,18 @@ import (
 	"github.com/dualface/kander/v2/internal/install"
 )
 
-// reportGlobalInjectionCleanup removes what earlier releases wrote into the agents' global
-// rules files and reports it. Doctor runs it on every run, check and repair alike, whatever
-// the marker of the automatic cleanup says; it returns false when the cleanup failed.
-func reportGlobalInjectionCleanup(paths config.InstallPaths) bool {
-	result := install.CleanGlobalInjection(paths)
-	for _, notice := range install.GlobalCleanupNotices(result) {
+// reportLegacyCleanup removes what earlier releases wrote into agent directories and the
+// previous flat rules location and reports it. Doctor runs it on every run, whatever the
+// marker of the automatic cleanup says; it returns false when the cleanup failed.
+func reportLegacyCleanup(paths config.InstallPaths) bool {
+	result := install.CleanLegacy(paths, true)
+	for _, path := range result.LegacyRules.Removed {
+		success(config.Text("install.legacy_rule_removed", path))
+	}
+	for _, path := range result.LegacyRules.Kept {
+		hint(config.Text("install.legacy_rule_kept", path))
+	}
+	for _, notice := range install.LegacyCleanupNotices(result) {
 		switch notice.Code {
 		case install.NoticeGlobalRulesCleaned:
 			success(notice.Text)
@@ -31,7 +37,7 @@ func reportGlobalInjectionCleanup(paths config.InstallPaths) bool {
 // project.name), whether every project rules file kander init writes references the Kander
 // rules entry. Doctor never writes a project rules file, in check or repair: a missing or
 // retired reference is reported with the kander init hint, and the user commits the result.
-func reportProjectReferences(paths config.InstallPaths, switches config.InstallRules) bool {
+func reportProjectReferences(paths config.InstallPaths) bool {
 	root, ok := boundMainWorktree()
 	if !ok {
 		return true
@@ -43,13 +49,9 @@ func reportProjectReferences(paths config.InstallPaths, switches config.InstallR
 	}
 	healthy := true
 	missing := false
-	for _, state := range install.InspectProjectReferences(project, switches) {
+	for _, state := range install.InspectProjectReferences(project) {
 		label := install.AgentLabelList(state.Agents)
 		rel := displayProjectPath(project.Root, state.Target)
-		if len(state.DisabledBy) > 0 {
-			hint(config.Text("menu.rules_injection_disabled", install.AgentLabelList(state.DisabledBy), rel))
-			continue
-		}
 		switch {
 		case state.Legacy:
 			healthy, missing = false, true

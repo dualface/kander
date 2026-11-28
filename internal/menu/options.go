@@ -204,7 +204,6 @@ func (s *Session) prepare(configValid bool) error {
 	cfg.Launcher = s.existing.Launcher
 	s.normalizeLauncher(cfg)
 	cfg.ExtendedLaunchTimeouts = s.existing.ExtendedLaunchTimeouts
-	cfg.InstallRules = s.existing.InstallRules
 	cfg.TUI = s.existing.TUI
 	cfg.Rules = s.existing.Rules.Clone()
 	cfg.ReviewStages = cloneReviewStages(s.existing.ReviewStages)
@@ -695,16 +694,6 @@ func (s *Session) finish() error {
 	if err := config.ValidateRules(s.Config.Rules); err != nil {
 		return err
 	}
-	paths, err := currentPaths()
-	if err != nil {
-		return err
-	}
-	// The switches being saved decide the writes; config.json still holds the old values.
-	switches := config.InstallRulesOf(s.scopeBuffer())
-	// The rules-extension files and the leader skill converge with the switches; the project
-	// rules files are kander init's to write.
-	reportAgentExtensions(paths, switches, true)
-	reportLeaderSkills(paths, switches, true)
 	note(config.Text(
 		"menu.note_kanban_start_uses_the_agent_s_no_confirmation",
 	))
@@ -805,7 +794,6 @@ func NewSessionForTest(existing *config.Config) (*Session, error) {
 	cfg.Rules = existing.Rules.Clone()
 	cfg.Launcher = existing.Launcher
 	cfg.ExtendedLaunchTimeouts = existing.ExtendedLaunchTimeouts
-	cfg.InstallRules = existing.InstallRules
 	cfg.TUI = existing.TUI
 	cfg.Language = existing.Language
 	cfg.AgentLanguage = existing.AgentLanguage

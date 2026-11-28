@@ -111,8 +111,11 @@ func TestVersionRefreshRunsOnceAndRecordsTheVersion(t *testing.T) {
 	if _, err := os.Stat(env.entry()); err != nil {
 		t.Fatalf("rules entry: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(env.home, ".claude", "skills", "kander-leader", "SKILL.md")); err != nil {
-		t.Fatalf("leader skill: %v", err)
+	if _, err := os.Stat(filepath.Join(env.paths.RulesDir, "leader", "leader.md")); err != nil {
+		t.Fatalf("leader.md in rules root: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(env.home, ".claude", "skills")); !os.IsNotExist(err) {
+		t.Fatalf("version refresh wrote into ~/.claude/skills: %v", err)
 	}
 	if _, err := os.Lstat(startup); !os.IsNotExist(err) {
 		t.Fatalf("the startup file stays: %v", err)

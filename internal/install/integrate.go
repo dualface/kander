@@ -57,9 +57,6 @@ const (
 	// IntegrationFrontmatterAdded means a .mdc rule that already referenced the entry gained
 	// the alwaysApply frontmatter and no reference had to be appended.
 	IntegrationFrontmatterAdded
-	// IntegrationDisabled means an agent that reads the file has install_rules off, so
-	// nothing was read or written; DisabledBy names those agents.
-	IntegrationDisabled
 )
 
 // IntegrationOutcome is the result of ensuring one project rules file references the Kander entry.
@@ -77,8 +74,6 @@ type IntegrationOutcome struct {
 	// agent does not load it (an HTML comment, a code fence, or a negated sentence): the
 	// mention blocks another append, so the file stays without an active reference.
 	Inactive bool
-	// DisabledBy lists the agents whose install_rules switch is off and that read the file.
-	DisabledBy []string
 }
 
 // AgentIntegration records ensuring one project rules file references the Kander entry.
@@ -88,8 +83,8 @@ type AgentIntegration struct {
 }
 
 // EnsureProjectReferences writes the project reference into the project rules file of every
-// covered agent, once per file. The switches decide the files, as DisabledReaders describes.
-func EnsureProjectReferences(project ProjectRules, switches config.InstallRules) []AgentIntegration {
+// built-in agent that declares one, once per file.
+func EnsureProjectReferences(project ProjectRules) []AgentIntegration {
 	var out []AgentIntegration
 	seen := map[string]struct{}{}
 	for _, agent := range ProjectReferenceAgents() {
@@ -99,10 +94,28 @@ func EnsureProjectReferences(project ProjectRules, switches config.InstallRules)
 			continue
 		}
 		seen[key] = struct{}{}
-		outcome, err := EnsureProjectReference(agent, project, switches)
+		outcome, err := EnsureProjectReference(agent, project)
 		out = append(out, AgentIntegration{IntegrationOutcome: outcome, Err: err})
 	}
 	return out
+}
+
+// AgentLabelList joins the display names of agents.
+func AgentLabelList(agents []string) string {
+	labels := make([]string, len(agents))
+	for i, agent := range agents {
+		labels[i] = config.AgentDisplayName(agent)
+	}
+	return strings.Join(labels, ", ")
+}
+
+// rulesFileKey identifies the file a rules target names: its path with symlinks resolved when
+// it exists, otherwise the path itself.
+func rulesFileKey(target string) string {
+	if resolved, err := filepath.EvalSymlinks(target); err == nil {
+		return resolved
+	}
+	return target
 }
 
 // ProjectReferenceAgents lists the embedded agents that declare a project rules file. The
@@ -221,26 +234,20 @@ func rulesFileIntegration(agent, target string, project ProjectRules) (bool, str
 // EnsureProjectReference makes the agent's project rules file reference the Kander entry: it
 // creates the file when missing, appends the reference when absent, and removes invalid or
 // duplicate load commands, such as one naming the retired .kander/rules/KANDER-AGENTS.md of a
-// project install; a file whose references are already clean is left untouched. A file that
-// an agent with its switch off reads is neither read nor written.
+// project install; a file whose references are already clean is left untouched.
 // When an AGENTS.override.md sibling already exists next to an AGENTS.md target, the same
 // pipeline runs on it too and its result is reported through the outcome's Override field; the
 // override expresses the user's choice to shadow the main file, so it is only ever edited,
 // never created.
 // The write gate is strictReferencePresent, not ProjectReferenceStatus: appending must never
 // repeat, so any literal mention of the entry blocks it, even an inactive one.
-func EnsureProjectReference(agent string, project ProjectRules, switches config.InstallRules) (IntegrationOutcome, error) {
+func EnsureProjectReference(agent string, project ProjectRules) (IntegrationOutcome, error) {
 	outcome := IntegrationOutcome{Agent: agent}
 	target := ProjectRulesTarget(agent, project.Root)
 	if target == "" {
 		return outcome, fmt.Errorf("%s", config.Text("menu.not_found", agent))
 	}
 	outcome.Target = target
-	if disabled := DisabledReaders(target, project.Root, switches); len(disabled) > 0 {
-		outcome.Status = IntegrationDisabled
-		outcome.DisabledBy = disabled
-		return outcome, nil
-	}
 	main, err := ensureTargetIntegration(agent, target, true, project)
 	outcome.Status = main.Status
 	outcome.Removed = main.Removed

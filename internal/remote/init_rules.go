@@ -14,7 +14,6 @@ const (
 	noticeRulesCommit     = "project_rules_commit"
 	noticeRulesNotGit     = "project_rules_not_git"
 	noticeRulesNotWritten = "project_rules_not_written"
-	noticeRulesDisabled   = "project_rules_disabled"
 )
 
 // initRules is what the project reference step of kander init did.
@@ -26,8 +25,8 @@ type initRules struct {
 }
 
 // writeProjectReferences writes the reference to the global rules entry into the project
-// rules files of the main worktree of dir, for every agent whose install_rules switch allows
-// it. It runs no Git command: the user commits and pushes the files. Everything it cannot do
+// rules files of the main worktree of dir, for every built-in agent with a project rules file.
+// It runs no Git command: the user commits and pushes the files. Everything it cannot do
 // is a remark; the binding stands.
 func writeProjectReferences(dir string) initRules {
 	var out initRules
@@ -44,11 +43,8 @@ func writeProjectReferences(dir string) initRules {
 	if err == nil {
 		var project install.ProjectRules
 		if project, err = install.NewProjectRules(main, paths); err == nil {
-			var switches config.InstallRules
-			if switches, err = config.ScopeInstallRules(paths); err == nil {
-				out.collect(install.EnsureProjectReferences(project, switches))
-				return out
-			}
+			out.collect(install.EnsureProjectReferences(project))
+			return out
 		}
 	}
 	remark(noticeRulesNotWritten, config.Text("projectrules.init_failed", main, err.Error()))
@@ -58,12 +54,8 @@ func writeProjectReferences(dir string) initRules {
 func (r *initRules) collect(results []install.AgentIntegration) {
 	for _, item := range results {
 		label := install.AgentLabelList([]string{item.Agent})
-		switch {
-		case item.Err != nil:
+		if item.Err != nil {
 			remark(noticeRulesNotWritten, config.Text("projectrules.init_failed", item.Target, item.Err.Error()))
-			continue
-		case item.Status == install.IntegrationDisabled:
-			remark(noticeRulesDisabled, config.Text("projectrules.init_disabled", install.AgentLabelList(item.DisabledBy), item.Target))
 			continue
 		}
 		r.add(label, item.IntegrationOutcome)

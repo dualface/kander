@@ -205,7 +205,7 @@ func TestSaveKeepsKnownKeyOrderWhenAppendingUnknownKeys(t *testing.T) {
 	text := string(data)
 	if strings.Index(text, `"schema_version"`) > strings.Index(text, `"welcome_complete"`) ||
 		strings.Index(text, `"welcome_complete"`) > strings.Index(text, `"kanban_agent"`) ||
-		strings.Index(text, `"future_top"`) < strings.Index(text, `"install_rules"`) {
+		strings.Index(text, `"future_top"`) < strings.Index(text, `"tui"`) {
 		t.Fatalf("known keys must keep their order and unknown keys follow them:\n%s", text)
 	}
 }
@@ -344,7 +344,6 @@ func TestUnusableAgentEntriesDegradeOneAgent(t *testing.T) {
 		entry  map[string]any
 		reason string
 	}{
-		{"install_rules on a custom name", map[string]any{"path": "sh", "dialect": "claude", "install_rules": false}, Text("config.agent_install_rules_builtin_only")},
 		{"config_dir on a custom name", map[string]any{"path": "sh", "dialect": "claude", "config_dir": filepath.Join(t.TempDir(), "x")}, Text("config.agent_config_dir_builtin_only")},
 		{"no dialect and no args", map[string]any{"path": "sh"}, Text("config.agent_adapter")},
 		{"unknown dialect", map[string]any{"path": "sh", "dialect": "futuredialect"}, Text("config.agent_dialect")},
@@ -418,7 +417,7 @@ func TestInvalidKnownAgentValuesStillFail(t *testing.T) {
 	setupHome(t)
 	for name, entry := range map[string]map[string]any{
 		"control character in path": {"path": "bad\tvalue", "dialect": "claude"},
-		"bad install_rules type":    {"install_rules": "no"},
+		"bad config_dir":            {"config_dir": "relative"},
 		"bad args template":         {"path": "sh", "args": map[string]any{"start": []any{"{prompt}"}, "resume": []any{}}, "session": map[string]any{"mode": "generated"}},
 	} {
 		doc := scopeDocument(t)
@@ -556,9 +555,9 @@ func TestUnusableBuiltinKeepsItsModelsAndPolicy(t *testing.T) {
 	doc := scopeDocument(t)
 	codexHome := filepath.Join(t.TempDir(), "codex-home")
 	doc["agents"] = map[string]any{"codex": map[string]any{
-		"install_rules": false, "config_dir": codexHome,
-		"args":    map[string]any{"start": []any{}, "resume": []any{}},
-		"session": map[string]any{"mode": "hook:future-hook"},
+		"config_dir": codexHome,
+		"args":       map[string]any{"start": []any{}, "resume": []any{}},
+		"session":    map[string]any{"mode": "hook:future-hook"},
 	}}
 	OverlaySet(doc, "user-model", "models", "kanban", "codex", "large_model")
 	OverlaySet(doc, "user-review", "models", "review", "codex", "model")
@@ -571,9 +570,6 @@ func TestUnusableBuiltinKeepsItsModelsAndPolicy(t *testing.T) {
 	if HasAgent(cfg, "codex") || HasReviewTemplate(cfg, "codex") {
 		t.Fatal("an unusable built-in agent must be out of service as executor and reviewer")
 	}
-	if InstallRulesOf(cfg).Enabled("codex") {
-		t.Fatal("install_rules=false of an unusable entry must keep applying")
-	}
 	paths, err := CurrentInstallPaths()
 	if err != nil {
 		t.Fatal(err)
@@ -581,9 +577,6 @@ func TestUnusableBuiltinKeepsItsModelsAndPolicy(t *testing.T) {
 	if dir, err := ScopeAgentConfigDir(paths, "codex"); err != nil || dir != codexHome {
 		t.Fatalf("config_dir of an unusable entry must keep applying: %q %v", dir, err)
 	}
-	// Options-style switch rewriting must not turn the entry into a different one.
-	SetAgentInstallRules(cfg, "codex", nil)
-	ApplyAgentInstallRules(cfg, InstallRulesOf(cfg))
 	cfg.TUI.Columns = 3
 	if _, err := Save(cfg); err != nil {
 		t.Fatal(err)
@@ -634,13 +627,13 @@ func TestAgentKeysMatchExactly(t *testing.T) {
 func TestKnownValuesStayCheckedBesideADowngradeReason(t *testing.T) {
 	setupHome(t)
 	for name, entry := range map[string]map[string]any{
-		"bad path beside install_rules":      {"path": "bad\tvalue", "dialect": "claude", "install_rules": false},
+		"bad path beside config_dir":         {"path": "bad\tvalue", "dialect": "claude", "config_dir": "~/custom-home"},
 		"bad path beside unknown dialect":    {"path": "bad\tvalue", "dialect": "futuredialect"},
 		"bad config_dir beside session mode": {"config_dir": "relative", "args": map[string]any{"start": []any{}, "resume": []any{}}, "session": map[string]any{"mode": "future-mode"}},
 	} {
 		doc := scopeDocument(t)
 		doc["agents"] = map[string]any{"codex": entry}
-		if name == "bad path beside install_rules" || name == "bad path beside unknown dialect" {
+		if name == "bad path beside config_dir" || name == "bad path beside unknown dialect" {
 			doc["agents"] = map[string]any{"custom": entry}
 		}
 		writeScope(t, doc)
@@ -794,34 +787,6 @@ func TestReviewDefinitionStaysCheckedBesideAnUnregisteredMode(t *testing.T) {
 	}
 }
 
-// A snapshot taken before another writer changed the switch of an unusable entry
-// cannot put the old value back.
-func TestStaleSnapshotCannotRestoreAnInstallSwitch(t *testing.T) {
-	setupHome(t)
-	doc := scopeDocument(t)
-	doc["agents"] = map[string]any{"codex": map[string]any{"install_rules": true, "args": map[string]any{"start": []any{}, "resume": []any{}}, "session": map[string]any{"mode": "hook:future-hook"}}}
-	path := writeScope(t, doc)
-	baseline, err := Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	snapshot := Clone(baseline)
-	// Another session turns the switch off.
-	other := Clone(baseline)
-	off := false
-	SetAgentInstallRules(other, "codex", &off)
-	if _, err := Save(other); err != nil {
-		t.Fatal(err)
-	}
-	snapshot.Launcher = "tmux"
-	if _, err := SaveIfUnchanged(snapshot, baseline); err == nil {
-		t.Fatal("a stale snapshot was saved over a changed install switch")
-	}
-	if v, _ := jsonPath(readScope(t, path), "agents", "codex", "install_rules"); v != false {
-		t.Fatalf("the switch another session turned off came back: %v", v)
-	}
-}
-
 func TestSessionFileStaysCheckedBesideAnUnregisteredMode(t *testing.T) {
 	setupHome(t)
 	doc := scopeDocument(t)
@@ -835,62 +800,18 @@ func TestSessionFileStaysCheckedBesideAnUnregisteredMode(t *testing.T) {
 	}
 }
 
-// The install switch of an unusable built-in entry can be turned off and on again
-// (uninstall, the installer, Options) while the rest of the entry stays as written.
-func TestInstallSwitchOfAnUnusableEntryIsEditable(t *testing.T) {
-	setupHome(t)
-	doc := scopeDocument(t)
-	entry := map[string]any{"install_rules": true, "args": map[string]any{"start": []any{}, "resume": []any{}}, "session": map[string]any{"mode": "hook:future-hook"}}
-	doc["agents"] = map[string]any{"codex": entry}
-	path := writeScope(t, doc)
-	cfg, err := Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !InstallRulesOf(cfg).Enabled("codex") {
-		t.Fatal("the switch of the entry is on")
-	}
-	ClearAgentInstallRules(cfg)
-	cfg.InstallRules = false
-	if _, err := Save(cfg); err != nil {
-		t.Fatal(err)
-	}
-	saved := readScope(t, path)
-	if _, ok := jsonPath(saved, "agents", "codex", "install_rules"); ok {
-		t.Fatal("clearing the switches left install_rules in the unusable entry")
-	}
-	if mode, _ := jsonPath(saved, "agents", "codex", "session", "mode"); mode != "hook:future-hook" {
-		t.Fatalf("the rest of the entry changed: %v", mode)
-	}
-	reloaded, err := Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if InstallRulesOf(reloaded).Enabled("codex") {
-		t.Fatal("the global switch is off, so the agent must follow it")
-	}
-	off := false
-	SetAgentInstallRules(reloaded, "codex", &off)
-	if _, err := Save(reloaded); err != nil {
-		t.Fatal(err)
-	}
-	if v, _ := jsonPath(readScope(t, path), "agents", "codex", "install_rules"); v != false {
-		t.Fatalf("an explicit switch must be written into the entry: %v", v)
-	}
-}
-
 // Clearing the only known key of an agents entry removes the entry from the encoding;
 // the kept unknown content below it still comes back.
-func TestClearingAnEntrysSwitchKeepsItsUnknownSections(t *testing.T) {
+func TestClearingAnEntrysKnownKeyKeepsItsUnknownSections(t *testing.T) {
 	setupHome(t)
 	doc := scopeDocument(t)
-	doc["agents"] = map[string]any{"claude": map[string]any{"install_rules": false, "session": map[string]any{"Mode": "generated"}}}
+	doc["agents"] = map[string]any{"claude": map[string]any{"config_dir": "~/my-claude", "session": map[string]any{"Mode": "generated"}}}
 	path := writeScope(t, doc)
 	cfg, err := Load(false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	SetAgentInstallRules(cfg, "claude", nil)
+	delete(cfg.Agents, "claude")
 	if _, err := Save(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -898,31 +819,7 @@ func TestClearingAnEntrysSwitchKeepsItsUnknownSections(t *testing.T) {
 	if v, _ := jsonPath(saved, "agents", "claude", "session", "Mode"); v != "generated" {
 		t.Fatalf("the unknown content of a cleared entry was lost: %v", saved["agents"])
 	}
-	if _, ok := jsonPath(saved, "agents", "claude", "install_rules"); ok {
-		t.Fatal("the cleared switch is still in the file")
-	}
-}
-
-// A switch cleared in memory leaves an empty policy entry; the file has none. The
-// two are the same state for the edit conflict check.
-func TestClearedPolicyIsNotAConflict(t *testing.T) {
-	setupHome(t)
-	doc := scopeDocument(t)
-	doc["agents"] = map[string]any{"codex": map[string]any{"install_rules": true, "args": map[string]any{"start": []any{}, "resume": []any{}}, "session": map[string]any{"mode": "hook:future-hook"}}}
-	writeScope(t, doc)
-	baseline, err := Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	edited := Clone(baseline)
-	SetAgentInstallRules(edited, "codex", nil)
-	if _, err := SaveIfUnchanged(edited, baseline); err != nil {
-		t.Fatal(err)
-	}
-	// The session now holds the saved state as its baseline; the next edit must pass.
-	next := Clone(edited)
-	next.Launcher = "tmux"
-	if _, err := SaveIfUnchanged(next, Clone(edited)); err != nil {
-		t.Fatalf("a cleared switch was reported as a conflicting edit: %v", err)
+	if _, ok := jsonPath(saved, "agents", "claude", "config_dir"); ok {
+		t.Fatal("the cleared config_dir is still in the file")
 	}
 }

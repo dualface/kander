@@ -29,12 +29,9 @@ type AgentDefinition struct {
 	RenameCommand  *string                 `json:"rename_command,omitempty"`
 	RenameDelivery *RenameDelivery         `json:"rename_delivery,omitempty"`
 	ProgramStatus  *ProgramStatus          `json:"program_status,omitempty"`
-	// ConfigDir relocates a built-in agent's global config directory for rules
-	// installation; only the scope config file's value takes effect.
+	// ConfigDir relocates a built-in agent's global config directory for legacy
+	// cleanup; only the scope config file's value takes effect.
 	ConfigDir string `json:"config_dir,omitempty"`
-	// InstallRules overrides the global install_rules switch for one built-in
-	// agent; nil follows it. Only the scope config file's value takes effect.
-	InstallRules *bool `json:"install_rules,omitempty"`
 }
 
 type AgentArgs struct {
@@ -224,10 +221,6 @@ func cloneAgent(d AgentDefinition) AgentDefinition {
 	d.RenameCommand = cloneCommandText(d.RenameCommand)
 	d.RenameDelivery = cloneRenameDelivery(d.RenameDelivery)
 	d.ProgramStatus = cloneProgramStatus(d.ProgramStatus)
-	if d.InstallRules != nil {
-		v := *d.InstallRules
-		d.InstallRules = &v
-	}
 	return d
 }
 
@@ -322,9 +315,9 @@ func agentEntries(raw any) (map[string]AgentDefinition, map[string]unusableAgent
 		case reason != "":
 			entry := unusableAgent{Reason: reason, Value: obj[name]}
 			if _, builtin := embeddedByName(name); builtin {
-				// The install switches are scope policy, not part of what makes the
-				// agent unusable, so they keep applying; see InstallRulesOf.
-				entry.Policy = AgentDefinition{InstallRules: d.InstallRules, ConfigDir: d.ConfigDir}
+				// config_dir is scope policy, not part of what makes the agent
+				// unusable, so it keeps applying; see ScopeAgentConfigDir.
+				entry.Policy = AgentDefinition{ConfigDir: d.ConfigDir}
 			}
 			unusable[name] = entry
 		default:
@@ -349,11 +342,6 @@ func validateAgentEntry(name string, value any) (d AgentDefinition, reason strin
 		return d, "", agentDefinitionError(name, Text("config.agent_object"))
 	}
 	_, builtin := embeddedByName(name)
-	if v, exists := fields["install_rules"]; exists {
-		if _, ok := v.(bool); !ok {
-			return d, "", agentDefinitionError(name, Text("config.agent_install_rules"))
-		}
-	}
 	// Decode only the keys the definition declares, matched exactly: the standard
 	// decoder also matches keys that differ in case, which would let a key the scanner
 	// reports as ignored change the definition.
@@ -461,8 +449,6 @@ func validateAgentEntry(name string, value any) (d AgentDefinition, reason strin
 	// below exist only for built-in names, so on a custom name they mark an agent
 	// this version does not have.
 	switch {
-	case !builtin && fields["install_rules"] != nil:
-		return d, Text("config.agent_install_rules_builtin_only"), nil
 	case !builtin && fields["config_dir"] != nil:
 		return d, Text("config.agent_config_dir_builtin_only"), nil
 	case d.Dialect != "" && !contains(ExecutionAgents, d.Dialect):

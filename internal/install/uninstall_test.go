@@ -59,7 +59,11 @@ func installForUninstall(t *testing.T, home string) config.InstallPaths {
 	writeIntegrateFile(t, filepath.Join(home, ".pi", "agent", "AGENTS.md"), globalBlock("pi"))
 	writeIntegrateFile(t, filepath.Join(home, ".codex", "AGENTS.md"), "# Personal codex rules\n\n"+globalBlock("codex"))
 	writeIntegrateFile(t, filepath.Join(home, ".codex", "AGENTS.override.md"), "# Override\n\n"+globalBlock("codex"))
+	released := []byte("// kander-rules uninstall fixture\n")
+	withReleasedExtensionHash(t, released)
+	writeIntegrateFile(t, filepath.Join(home, ".pi", "agent", "extensions", "kander-rules.ts"), string(released))
 	paths, _ := config.GlobalInstallPaths()
+	seedLegacyLeaderSkill(t, filepath.Join(home, ".agents", "skills", leaderName), paths)
 	return paths
 }
 
@@ -79,7 +83,7 @@ func TestUninstallRemovesKanderWritesOnly(t *testing.T) {
 	for _, gone := range []string{
 		filepath.Join(home, ".claude", "CLAUDE.md"),
 		filepath.Join(home, ".cursor", "rules", "kander.mdc"),
-		piExtensionTarget(t, home, false),
+		filepath.Join(home, ".pi", "agent", "extensions", "kander-rules.ts"),
 		RulesEntry(paths),
 		filepath.Join(paths.RulesDir, stateFileName),
 		filepath.Join(paths.RulesDir, "snippets"),
@@ -125,7 +129,7 @@ func TestUninstallKeepsModifiedExtensionAndEditsSymlinkedRules(t *testing.T) {
 	}
 	home := setupInstallHome(t)
 	paths := installForUninstall(t, home)
-	ext := piExtensionTarget(t, home, false)
+	ext := filepath.Join(home, ".pi", "agent", "extensions", "kander-rules.ts")
 	writeIntegrateFile(t, ext, "// my edit\n")
 	real := filepath.Join(home, "dotfiles", "CLAUDE.md")
 	writeIntegrateFile(t, real, "# Dotfiles\n\n@~/.agents/kander/KANDER-AGENTS.md\n")

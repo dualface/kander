@@ -57,9 +57,6 @@ func validateConfigHome(fileName string, agent embeddedAgent) error {
 	if global := agent.RulesTarget.Global; global != "" && !strings.HasPrefix(global, home+"/") {
 		return embedAgentError(fileName, "rules_target.global")
 	}
-	if ext := agent.RulesExtension; ext != nil && !strings.HasPrefix(ext.Global, home+"/") {
-		return embedAgentError(fileName, "rules_extension.global")
-	}
 	return nil
 }
 
@@ -90,6 +87,15 @@ func ExpandConfigDir(value string) (string, error) {
 	return filepath.Abs(value)
 }
 
+// ScopeConfigFile is the config file that holds the scope-only keys of paths:
+// KANDER_CONFIG when set, otherwise the scope's config.json.
+func ScopeConfigFile(paths InstallPaths) string {
+	if override := os.Getenv(EnvConfig); override != "" {
+		return expandUser(override)
+	}
+	return paths.ConfigPath
+}
+
 // ScopeAgentConfigDir returns agents.<name>.config_dir from the scope config
 // file of paths (KANDER_CONFIG when set). A project overlay is never read: it
 // ships with a repository and must not redirect writes to the user's global
@@ -114,6 +120,49 @@ func ScopeAgentConfigDir(paths InstallPaths, name string) (string, error) {
 // invalid one cannot fail Load while doctor reports it as ignored.
 func dropOverlayConfigDirs(overlay map[string]any) {
 	dropOverlayAgentField(overlay, "config_dir")
+}
+
+// DropLegacyInstallRules removes the retired top-level install_rules and
+// agents.<name>.install_rules keys from a raw configuration document. An agent
+// entry or agents map left empty solely by dropping install_rules is removed too.
+func DropLegacyInstallRules(doc map[string]any) {
+	if doc == nil {
+		return
+	}
+	delete(doc, "install_rules")
+	dropOverlayAgentField(doc, "install_rules")
+}
+
+// withoutLegacyInstallRules returns doc unchanged when it carries no retired
+// install_rules keys, or a deep copy with them removed so callers' maps stay untouched.
+func withoutLegacyInstallRules(doc map[string]any) map[string]any {
+	if !hasLegacyInstallRules(doc) {
+		return doc
+	}
+	cleaned := cloneRawObjectDeep(doc)
+	DropLegacyInstallRules(cleaned)
+	return cleaned
+}
+
+func hasLegacyInstallRules(doc map[string]any) bool {
+	if doc == nil {
+		return false
+	}
+	if _, ok := doc["install_rules"]; ok {
+		return true
+	}
+	agents, ok := asObject(doc["agents"])
+	if !ok {
+		return false
+	}
+	for _, value := range agents {
+		if fields, ok := asObject(value); ok {
+			if _, ok := fields["install_rules"]; ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // dropOverlayAgentField removes one scope-only field from every agent entry of

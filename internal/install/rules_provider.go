@@ -11,7 +11,7 @@ import (
 // referenceStyle decides how a rules file points at the Kander entry; a fileFormat decides what
 // the target file itself must look like. Callers never branch on a style name or a file
 // extension: they ask the provider. Neither kind decides whether or where a file may be
-// written; the install_rules gate, the shared-file check, the symlink and project escape checks
+// written; the shared-file check, the symlink and project escape checks
 // and the atomic write stay with the callers.
 //
 // To add a reference style, implement referenceStyle in its own file, register it in

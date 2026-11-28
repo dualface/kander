@@ -214,6 +214,5 @@
     "branch_mode": "main-develop"
   },
   "language": "en",
-  "agent_language": "en",
-  "install_rules": true
+  "agent_language": "en"
 }

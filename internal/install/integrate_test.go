@@ -19,6 +19,15 @@ func writeIntegrateFile(t *testing.T, path, contents string) {
 	}
 }
 
+func readBytes(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
 func globalIntegrationPaths(t *testing.T, home string) config.InstallPaths {
 	t.Helper()
 	paths := config.InstallPaths{RulesDir: filepath.Join(home, ".agents", "kander")}
@@ -63,7 +72,7 @@ func TestProjectReferenceBytesForEveryAgent(t *testing.T) {
 					status = IntegrationUpdated
 				}
 				for attempt := 0; attempt < 3; attempt++ {
-					got, err := EnsureProjectReference(agent, project, config.InstallRulesOf(nil))
+					got, err := EnsureProjectReference(agent, project)
 					if err != nil || got.Target != target || got.Status != status {
 						t.Fatalf("attempt %d: %+v, %v; target=%s status=%v", attempt, got, err, target, status)
 					}
@@ -83,7 +92,7 @@ func TestProjectReferenceBytesForEveryAgent(t *testing.T) {
 
 func TestEnsureProjectReferencesWritesEachFileOnce(t *testing.T) {
 	project, home := projectFixture(t)
-	results := EnsureProjectReferences(project, config.InstallRulesOf(nil))
+	results := EnsureProjectReferences(project)
 	if len(results) != 2 || results[0].Agent != "claude" {
 		t.Fatalf("results=%+v", results)
 	}
@@ -101,7 +110,7 @@ func TestEnsureProjectReferencesWritesEachFileOnce(t *testing.T) {
 			t.Fatalf("%s written: %v", dir, err)
 		}
 	}
-	for _, item := range EnsureProjectReferences(project, config.InstallRulesOf(nil)) {
+	for _, item := range EnsureProjectReferences(project) {
 		if item.Err != nil || item.Status != IntegrationPresent {
 			t.Fatalf("rerun item=%+v err=%v", item.IntegrationOutcome, item.Err)
 		}
@@ -117,7 +126,7 @@ func TestEnsureProjectReferenceReplacesTheProjectInstallReference(t *testing.T) 
 	// The retired entry still exists on disk: the reference is replaced all the same.
 	writeIntegrateFile(t, filepath.Join(project.Root, ".kander", "rules", "KANDER-AGENTS.md"), "# old\n")
 	for _, agent := range []string{"claude", "codex"} {
-		outcome, err := EnsureProjectReference(agent, project, config.InstallRulesOf(nil))
+		outcome, err := EnsureProjectReference(agent, project)
 		if err != nil || outcome.Status != IntegrationUpdated || outcome.Removed != 1 {
 			t.Fatalf("%s: %+v %v", agent, outcome, err)
 		}
@@ -138,11 +147,11 @@ func TestEnsureProjectReferenceNegationWordsDoNotRepeatAppend(t *testing.T) {
 		"codex":  filepath.Join(project.Root, "AGENTS.md"),
 	} {
 		writeIntegrateFile(t, target, "# Notes\n\nThe old API is deprecated; ignore lint warnings there.\n")
-		if outcome, err := EnsureProjectReference(agent, project, config.InstallRulesOf(nil)); err != nil || outcome.Status != IntegrationUpdated {
+		if outcome, err := EnsureProjectReference(agent, project); err != nil || outcome.Status != IntegrationUpdated {
 			t.Fatalf("%s first run: %+v %v", agent, outcome, err)
 		}
 		for i := 0; i < 2; i++ {
-			if outcome, err := EnsureProjectReference(agent, project, config.InstallRulesOf(nil)); err != nil || outcome.Status != IntegrationPresent {
+			if outcome, err := EnsureProjectReference(agent, project); err != nil || outcome.Status != IntegrationPresent {
 				t.Fatalf("%s rerun %d: %+v %v", agent, i, outcome, err)
 			}
 		}
@@ -159,7 +168,7 @@ func TestEnsureProjectReferenceSurvivesMissingEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		outcome, err := EnsureProjectReference("claude", project, config.InstallRulesOf(nil))
+		outcome, err := EnsureProjectReference("claude", project)
 		if err != nil || (i == 0) != (outcome.Status == IntegrationCreated) {
 			t.Fatalf("run %d: %+v %v", i, outcome, err)
 		}
@@ -178,7 +187,7 @@ func TestEnsureProjectReferenceSymlinks(t *testing.T) {
 	if err := os.Symlink(outside, agents); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	if _, err := EnsureProjectReference("codex", project, config.InstallRulesOf(nil)); err == nil {
+	if _, err := EnsureProjectReference("codex", project); err == nil {
 		t.Fatal("escaping symlink must be refused")
 	}
 	if got, _ := os.ReadFile(outside); string(got) != "precious\n" {
@@ -196,10 +205,10 @@ func TestEnsureProjectReferenceSymlinks(t *testing.T) {
 	if err := os.Symlink(inside, agents); err != nil {
 		t.Fatal(err)
 	}
-	if outcome, err := EnsureProjectReference("codex", project, config.InstallRulesOf(nil)); err != nil || outcome.Status != IntegrationUpdated {
+	if outcome, err := EnsureProjectReference("codex", project); err != nil || outcome.Status != IntegrationUpdated {
 		t.Fatalf("inside symlink: %+v %v", outcome, err)
 	}
-	if outcome, err := EnsureProjectReference("codex", project, config.InstallRulesOf(nil)); err != nil || outcome.Status != IntegrationPresent {
+	if outcome, err := EnsureProjectReference("codex", project); err != nil || outcome.Status != IntegrationPresent {
 		t.Fatalf("inside symlink rerun: %+v %v", outcome, err)
 	}
 	got, _ := os.ReadFile(inside)
@@ -217,7 +226,7 @@ func TestEnsureProjectReferencesClaudeLinkedToAgents(t *testing.T) {
 	if err := os.Symlink("AGENTS.md", filepath.Join(project.Root, "CLAUDE.md")); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	for _, item := range EnsureProjectReferences(project, config.InstallRulesOf(nil)) {
+	for _, item := range EnsureProjectReferences(project) {
 		if item.Err != nil {
 			t.Fatalf("item=%+v err=%v", item.IntegrationOutcome, item.Err)
 		}
@@ -233,33 +242,28 @@ func TestEnsureProjectReferencesClaudeLinkedToAgents(t *testing.T) {
 	}
 }
 
-func TestEnsureProjectReferencesHonorsSharedFileSwitches(t *testing.T) {
+func TestEnsureProjectReferencesWritesAllBuiltinsEvenWithLegacyInstallRules(t *testing.T) {
 	project, _ := projectFixture(t)
-	cfg := config.DefaultConfig()
-	off := false
-	config.SetAgentInstallRules(cfg, "pi", &off)
-	results := EnsureProjectReferences(project, config.InstallRulesOf(cfg))
+	results := EnsureProjectReferences(project)
+	if len(results) != 2 {
+		t.Fatalf("results=%+v", results)
+	}
 	for _, item := range results {
-		switch item.Agent {
-		case "claude":
-			if item.Status != IntegrationCreated {
-				t.Fatalf("claude=%+v", item.IntegrationOutcome)
-			}
-		default:
-			if item.Status != IntegrationDisabled || len(item.DisabledBy) != 1 || item.DisabledBy[0] != "pi" {
-				t.Fatalf("shared AGENTS.md=%+v", item.IntegrationOutcome)
-			}
+		if item.Err != nil || item.Status != IntegrationCreated {
+			t.Fatalf("%s=%+v err=%v", item.Agent, item.IntegrationOutcome, item.Err)
 		}
 	}
-	if _, err := os.Lstat(filepath.Join(project.Root, "AGENTS.md")); !os.IsNotExist(err) {
-		t.Fatalf("AGENTS.md written while a reader is off: %v", err)
+	for _, name := range []string{"CLAUDE.md", "AGENTS.md"} {
+		if _, err := os.Stat(filepath.Join(project.Root, name)); err != nil {
+			t.Fatalf("missing %s: %v", name, err)
+		}
 	}
 }
 
 func TestInspectProjectReferencesReportsLegacyAndMissing(t *testing.T) {
 	project, _ := projectFixture(t)
 	writeIntegrateFile(t, filepath.Join(project.Root, "AGENTS.md"), "@.kander/rules/KANDER-AGENTS.md\n")
-	states := InspectProjectReferences(project, config.InstallRulesOf(nil))
+	states := InspectProjectReferences(project)
 	if len(states) != 2 {
 		t.Fatalf("states=%+v", states)
 	}

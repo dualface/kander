@@ -16,7 +16,7 @@ Kander is installed globally, once per user; there is no project install. The ru
 
 - Effective configuration = project overlay > scope `config.json` (or `KANDER_CONFIG`) > defaults. The overlay is merged at read time and is never copied into the scope file.
 - The overlay may set `agents` executable paths and argv templates; trust it like the repository's own code.
-- The Kander rules apply in a project whose committed project rules files (`AGENTS.md`, and `CLAUDE.md` for Claude) reference the rules entry `~/.agents/kander/KANDER-AGENTS.md`. `kander init` writes that reference; Kander writes no agent's global rules file.
+- The Kander rules apply in a project whose committed project rules files (`AGENTS.md`, and `CLAUDE.md` for Claude) reference the rules entry `~/.agents/kander/KANDER-AGENTS.md`. `kander init` writes that reference; Kander writes no files into any agent's global configuration directory (`~/.agents/kander/` is the only global location Kander writes on the agent side).
 - In every rule file, `kander` means the global `kander` on PATH.
 
 ## Language Details
@@ -40,6 +40,7 @@ Kander is installed globally, once per user; there is no project install. The ru
 
 - Read `KANDER-KANBAN-RULES.md` whenever kanban commands are used.
 - Read `KANDER-ISSUE-RULES.md` whenever a GitHub issue is imported, investigated, or taken over, including a session started by `kander issue triage` or the issues overlay. Its untrusted-data and binding clauses are security requirements and ignore the switches.
+- Read `leader/leader.md` when the user assigns project-wide leadership responsibility, or when continuing an existing leader role as feedback arrives or a patrol runs.
 - `task_groups` depends on `git`.
 - `review` reads the "Delivery Self-Check" of `KANDER-CODE-RULES.md` only when `code` is also on; with `code` off, `KANDER-REVIEW-RULES.md` "Preconditions and Execution" states what the author checks before review instead.
 - With `task_intake` off, no plan options are presented and cards are created manually; a task group is still possible when `task_groups` is on.

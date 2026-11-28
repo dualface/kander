@@ -1,25 +1,4 @@
 {
   "install.leader_skill_modified": "the leader skill was edited locally",
-  "config.install_rules": "Rules injection",
-  "config.install_rules_must_be_a_boolean": "install_rules must be a boolean",
-  "config.agent_install_rules_builtin_only": "install_rules is accepted only for built-in agents.",
-  "config.agent_install_rules": "install_rules must be a boolean.",
-  "rules.install_rules_global": "Global",
-  "menu.install_rules_scope_only": "The rules injection switches live only in the scope config.json; the project config cannot change them.",
-  "menu.overlay_install_rules_ignored": "The project config {{.V1}} sets {{.V0}}; it is ignored. The rules injection switches are read only from the scope config.json.",
-  "menu.rules_injection_disabled": "Rules injection is turned off ({{.V0}}); not read or written: {{.V1}}",
-  "menu.rules_reference_inactive": "The Kander rules reference of {{.V0}} is inactive: it appears only inside an HTML comment, a code fence, or a negated sentence: {{.V1}}",
-  "install.rules_plan_title": "Kander will write these agent files",
-  "install.rules_plan_empty": "No agent file in this scope gets the rules.",
-  "install.rules_plan_line": "{{.V0}}  {{.V1}} ({{.V2}})",
-  "install.rules_plan_error": "Cannot check ({{.V0}}): {{.V1}}",
-  "install.rules_change_create": "create",
-  "install.rules_change_update": "update",
-  "install.rules_change_none": "unchanged",
-  "install.rules_select_title": "Choose the agents Kander writes the rules for",
-  "install.rules_select_description": "Unselected agents are recorded as install_rules: false; later doctor repairs do not write their files either.",
-  "install.rules_confirm": "Start the installation?",
-  "install.rules_confirm_yes": "Install",
-  "install.rules_confirm_no": "Cancel",
-  "install.rules_injection_disabled": "Rules injection is turned off ({{.V0}}); not written: {{.V1}}"
+  "menu.rules_reference_inactive": "The Kander rules reference of {{.V0}} is inactive: it appears only inside an HTML comment, a code fence, or a negated sentence: {{.V1}}"
 }

@@ -289,8 +289,8 @@ func TestPerformCleansGlobalInjectionAndWritesNoRulesFile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result.GlobalCleanup.Err != nil || result.GlobalCleanup.Changed() != (i == 0) {
-			t.Fatalf("run %d cleanup=%+v", i, result.GlobalCleanup)
+		if result.LegacyCleanup.Err != nil || result.LegacyCleanup.Changed() != (i == 0) {
+			t.Fatalf("run %d cleanup=%+v", i, result.LegacyCleanup)
 		}
 	}
 	if got, _ := os.ReadFile(claude); string(got) != "# Mine\n" {

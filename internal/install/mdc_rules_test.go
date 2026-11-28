@@ -53,7 +53,7 @@ func TestCursorRuleCleanup(t *testing.T) {
 			home, target := cursorRuleSetup(t)
 			paths := globalIntegrationPaths(t, home)
 			writeIntegrateFile(t, target, tt.text)
-			result := CleanGlobalInjection(paths)
+			result := CleanLegacy(paths, true)
 			if result.Err != nil || len(result.Removed) != 1 {
 				t.Fatalf("cleanup=%+v", result)
 			}
@@ -85,7 +85,7 @@ func TestCursorRuleSymlinkIsNeverFollowed(t *testing.T) {
 	if err := os.Symlink(linked, target); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	result := CleanGlobalInjection(paths)
+	result := CleanLegacy(paths, true)
 	if result.Err != nil || len(result.Removed) != 0 || len(result.Kept) != 1 || !strings.Contains(result.Kept[0].Reason, target) {
 		t.Fatalf("cleanup=%+v", result)
 	}

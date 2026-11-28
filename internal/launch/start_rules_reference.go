@@ -45,17 +45,9 @@ func (c *startReferenceCheck) check(ctx context.Context, commit, branch string) 
 	if err != nil {
 		return err
 	}
-	switches, err := config.ScopeInstallRules(paths)
-	if err != nil {
-		return err
-	}
-	rel, applicable := install.ProjectRulesApplicable(c.agent, main, switches)
-	if !applicable {
+	if _, applicable := install.ProjectRulesApplicable(c.agent); !applicable {
 		c.skipped = true
-		reason := config.Text("projectrules.start_skip_switch_off")
-		if rel == "" {
-			reason = config.Text("projectrules.start_skip_no_rules_file")
-		}
+		reason := config.Text("projectrules.start_skip_no_rules_file")
 		command.Notify(noticeRulesCheckSkipped, config.Text("projectrules.start_check_skipped", c.agent, reason))
 		return nil
 	}

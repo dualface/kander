@@ -80,10 +80,12 @@ func LoadWithDisplay(missingOK bool) (LayeredConfig, error) {
 // whether an agent is known depends on the entries that remain. The layers are not modified.
 func (l layerDocuments) reference(loaded *Config) (*Config, error) {
 	scope := cloneRawObjectDeep(l.scope)
+	DropLegacyInstallRules(scope)
 	layers := []map[string]any{scope}
 	var overlay map[string]any
 	if l.overlay != nil {
 		overlay = cloneRawObjectDeep(l.overlay)
+		DropLegacyInstallRules(overlay)
 		layers = append(layers, overlay)
 	}
 	for _, item := range loaded.Ignored {

@@ -1,11 +1,12 @@
-// Package rules embeds the published Kander markdown rule files, prompt templates, and
-// phase snippets.
+// Package rules embeds the published Kander markdown rule files, prompt templates,
+// phase snippets, and project leadership procedures.
 //
-// Three kinds of files live here, all English only:
+// Four kinds of files live here, all English only:
 //
 //   - rule files at the top level (`KANDER-*.md`), which an agent reads itself;
 //   - `templates/`, Go text/template sources that Kander renders and hands to an agent;
-//   - `snippets/`, static rule excerpts that an agent reads when Kander names them.
+//   - `snippets/`, static rule excerpts that an agent reads when Kander names them;
+//   - `leader/`, project leadership procedures and references.
 //
 // Every file is addressed by its slash-separated path relative to this directory, the same
 // relative path the installer uses below the rules root. The language an agent uses to talk to
@@ -29,13 +30,14 @@ import (
 	"text/template"
 )
 
-//go:embed *.md templates snippets
+//go:embed *.md templates snippets leader
 var content embed.FS
 
-// TemplatesDir and SnippetsDir are the relative directories below the rules root.
+// TemplatesDir, SnippetsDir, and LeaderDir are the relative directories below the rules root.
 const (
 	TemplatesDir = "templates"
 	SnippetsDir  = "snippets"
+	LeaderDir    = "leader"
 )
 
 // Source tells where Installed found a file.

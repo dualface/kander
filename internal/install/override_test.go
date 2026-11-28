@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/dualface/kander/v2/internal/config"
 )
 
 // codexOverrideSetup prepares a project and returns its AGENTS.md target together with the
@@ -19,14 +17,12 @@ func codexOverrideSetup(t *testing.T) (ProjectRules, string, string) {
 	return project, target, override
 }
 
-var allSwitches = config.InstallRulesOf(nil)
-
 func TestEnsureProjectReferenceWritesExistingOverride(t *testing.T) {
 	project, target, override := codexOverrideSetup(t)
 	writeIntegrateFile(t, target, "# Personal rules\n")
 	writeIntegrateFile(t, override, "# Override rules\n")
 
-	outcome, err := EnsureProjectReference("codex", project, allSwitches)
+	outcome, err := EnsureProjectReference("codex", project)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +43,7 @@ func TestEnsureProjectReferenceWritesExistingOverride(t *testing.T) {
 		}
 	}
 
-	again, err := EnsureProjectReference("codex", project, allSwitches)
+	again, err := EnsureProjectReference("codex", project)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +59,7 @@ func TestEnsureProjectReferenceNeverCreatesOverride(t *testing.T) {
 	project, target, override := codexOverrideSetup(t)
 	writeIntegrateFile(t, target, "# Personal rules\n")
 
-	outcome, err := EnsureProjectReference("codex", project, allSwitches)
+	outcome, err := EnsureProjectReference("codex", project)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +75,7 @@ func TestEnsureProjectReferenceOverrideWithoutMainFile(t *testing.T) {
 	project, _, override := codexOverrideSetup(t)
 	writeIntegrateFile(t, override, "# Override rules\n")
 
-	outcome, err := EnsureProjectReference("codex", project, allSwitches)
+	outcome, err := EnsureProjectReference("codex", project)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +101,7 @@ func TestEnsureProjectReferenceCleansOverride(t *testing.T) {
 			"@"+entry+"\n"+
 			"@"+entry+"\n")
 
-	outcome, err := EnsureProjectReference("codex", project, allSwitches)
+	outcome, err := EnsureProjectReference("codex", project)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +152,7 @@ func TestClaudeTargetIgnoresOverrideSibling(t *testing.T) {
 	override := filepath.Join(project.Root, "AGENTS.override.md")
 	writeIntegrateFile(t, override, "# Override rules\n")
 
-	outcome, err := EnsureProjectReference("claude", project, allSwitches)
+	outcome, err := EnsureProjectReference("claude", project)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +174,7 @@ func TestEnsureProjectReferenceProjectOverride(t *testing.T) {
 	override := filepath.Join(project.Root, "AGENTS.override.md")
 	writeIntegrateFile(t, override, "# Override rules\n")
 
-	outcome, err := EnsureProjectReference("pi", project, allSwitches)
+	outcome, err := EnsureProjectReference("pi", project)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +202,7 @@ func TestEnsureProjectReferenceProjectOverrideSymlinkEscape(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := EnsureProjectReference("pi", project, allSwitches); err == nil {
+	if _, err := EnsureProjectReference("pi", project); err == nil {
 		t.Fatal("an override symlink escaping the project must fail")
 	}
 	data, _ := os.ReadFile(outside)

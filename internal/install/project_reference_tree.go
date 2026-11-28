@@ -22,17 +22,13 @@ type TreeFile struct {
 // TreeReader reads one slash-separated path, relative to the root, from a commit tree.
 type TreeReader func(rel string) (TreeFile, error)
 
-// ProjectRulesApplicable reports whether kander init writes the agent's project rules file in
-// the main worktree root under the switches, and returns that file relative to the root. An
-// agent without an embedded definition or without a project rules file is never applicable,
-// and neither is one whose file a reader with install_rules off shares (DisabledReaders).
-func ProjectRulesApplicable(agent, root string, switches config.InstallRules) (string, bool) {
+// ProjectRulesApplicable reports whether kander init writes the agent's project rules file,
+// returning that file relative to the main worktree root. Only embedded agents that declare
+// a project rules file are applicable.
+func ProjectRulesApplicable(agent string) (string, bool) {
 	rel := ProjectRulesRelative(agent)
 	if rel == "" {
 		return "", false
-	}
-	if len(DisabledReaders(ProjectRulesTarget(agent, root), root, switches)) > 0 {
-		return rel, false
 	}
 	return rel, true
 }

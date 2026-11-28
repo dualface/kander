@@ -3,8 +3,6 @@ package install
 import (
 	"strings"
 	"testing"
-
-	"github.com/dualface/kander/v2/internal/config"
 )
 
 // fakeTree is a commit tree: a path maps to a regular file, or to a link target when it is in
@@ -66,17 +64,13 @@ func TestMissingProjectReferenceInTree(t *testing.T) {
 }
 
 func TestProjectRulesApplicable(t *testing.T) {
-	project, _ := projectFixture(t)
-	if rel, ok := ProjectRulesApplicable("claude", project.Root, config.InstallRulesOf(nil)); !ok || rel != "CLAUDE.md" {
+	if rel, ok := ProjectRulesApplicable("claude"); !ok || rel != "CLAUDE.md" {
 		t.Fatalf("claude rel=%q ok=%v", rel, ok)
 	}
-	if rel, ok := ProjectRulesApplicable("wrapper", project.Root, config.InstallRulesOf(nil)); ok || rel != "" {
-		t.Fatalf("custom agent rel=%q ok=%v", rel, ok)
+	if rel, ok := ProjectRulesApplicable("codex"); !ok || rel != "AGENTS.md" {
+		t.Fatalf("codex rel=%q ok=%v", rel, ok)
 	}
-	cfg := config.DefaultConfig()
-	off := false
-	config.SetAgentInstallRules(cfg, "pi", &off)
-	if rel, ok := ProjectRulesApplicable("codex", project.Root, config.InstallRulesOf(cfg)); ok || rel != "AGENTS.md" {
-		t.Fatalf("shared file with a reader off rel=%q ok=%v", rel, ok)
+	if rel, ok := ProjectRulesApplicable("wrapper"); ok || rel != "" {
+		t.Fatalf("custom agent rel=%q ok=%v", rel, ok)
 	}
 }

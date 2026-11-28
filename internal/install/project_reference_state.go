@@ -4,8 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/dualface/kander/v2/internal/config"
 )
 
 // legacyProjectEntrySuffix ends every reference a retired project install wrote: the project
@@ -13,7 +11,7 @@ import (
 const legacyProjectEntrySuffix = ".kander/rules/KANDER-AGENTS.md"
 
 // ProjectReferenceState is the reference state of one project rules file, shared by the
-// covered agents that read it.
+// built-in agents that read it.
 type ProjectReferenceState struct {
 	Agents []string
 	Target string
@@ -23,14 +21,11 @@ type ProjectReferenceState struct {
 	Detail string
 	// Legacy reports a load command that still names the retired project install entry.
 	Legacy bool
-	// DisabledBy lists the agents with install_rules off that read the file; kander init does
-	// not write it, so its state is not a problem.
-	DisabledBy []string
 }
 
 // InspectProjectReferences reports, without writing, the state of every project rules file
-// kander init would write, once per file.
-func InspectProjectReferences(project ProjectRules, switches config.InstallRules) []ProjectReferenceState {
+// kander init writes, once per file.
+func InspectProjectReferences(project ProjectRules) []ProjectReferenceState {
 	var out []ProjectReferenceState
 	index := map[string]int{}
 	for _, agent := range ProjectReferenceAgents() {
@@ -42,7 +37,6 @@ func InspectProjectReferences(project ProjectRules, switches config.InstallRules
 		}
 		index[key] = len(out)
 		state := ProjectReferenceState{Agents: []string{agent}, Target: target}
-		state.DisabledBy = DisabledReaders(target, project.Root, switches)
 		state.Present, state.Detail = ProjectReferenceStatus(agent, project)
 		state.Legacy = fileHasLegacyProjectReference(target, project.Root)
 		out = append(out, state)

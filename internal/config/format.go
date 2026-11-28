@@ -180,7 +180,6 @@ func FormatConfigLinesFor(cfg *Config, boardPath, stored string) ([]string, erro
 		}
 	}
 	lines = append(lines, Text("rules.modules")+": "+FormatRulesSummary(effective.Rules))
-	lines = append(lines, formatInstallRulesLines(cfg)...)
 	lines = append(lines, Text("config.issue_result_on_done")+": "+effective.Issue.ResultOnDone)
 	serverURL := ServerURL(binding)
 	if binding.Server.URL == "" {

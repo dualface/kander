@@ -201,37 +201,21 @@ func askUninstall() (bool, error) {
 	return parseCopyAnswer(line), nil
 }
 
-// PlanUninstall lists what kander uninstall would change, without writing. Every embedded
-// agent's global rules file is covered whatever its switch, so references written by an
-// earlier release go too; it is the same plan the global injection cleanup applies.
+// PlanUninstall lists what kander uninstall would change, without writing. It reuses
+// planLegacyAgentCleanup for the global rules files, retired pi rules extension, and
+// bundled kander-leader skills, then adds the rules root and the global binary.
 func PlanUninstall(ctx context.Context, paths config.InstallPaths) UninstallPlan {
 	plan := UninstallPlan{Paths: paths}
 	plan.planServices(ctx)
 	plan.planBackground(ctx)
-	plan.Items = append(plan.Items, planGlobalInjectionCleanup(paths).Items...)
-	for _, agent := range config.ExecutionAgents {
-		if item, ok := planExtensionRemoval(agent, paths); ok {
-			plan.Items = append(plan.Items, item)
-		}
-	}
+	legacy := planLegacyAgentCleanup(paths)
+	plan.Items = append(plan.Items, legacy.GlobalItems...)
+	plan.Items = append(plan.Items, legacy.ExtensionItems...)
 	items, dirs := planRulesDirRemoval(paths.RulesDir)
 	plan.Items = append(plan.Items, items...)
 	plan.Dirs = dirs
-	var previousSkillDir string
-	for _, agent := range []string{"codex", "claude"} {
-		dir, err := leaderTarget(agent, paths)
-		if err != nil {
-			plan.Items = append(plan.Items, UninstallItem{Action: UninstallKeep, Path: agent, Reason: err.Error()})
-			continue
-		}
-		if dir == "" || sameSkillDirectory(previousSkillDir, dir) {
-			continue
-		}
-		previousSkillDir = dir
-		items, dirs := planLeaderRemoval(dir, paths)
-		plan.Items = append(plan.Items, items...)
-		plan.Dirs = append(plan.Dirs, dirs...)
-	}
+	plan.Items = append(plan.Items, legacy.SkillItems...)
+	plan.Dirs = append(plan.Dirs, legacy.SkillDirs...)
 	plan.Binary = planBinaryRemoval(paths)
 	plan.Kept = plan.keptDirectories()
 	return plan
@@ -279,12 +263,8 @@ func ApplyUninstall(ctx context.Context, plan UninstallPlan, out io.Writer) erro
 func applyUninstall(ctx context.Context, plan UninstallPlan, out io.Writer) ([]UninstallItem, error) {
 	// A user can edit a skill while the confirmation prompt is open. Recheck
 	// the whole preview before removing any of its interdependent documents.
-	for _, item := range plan.Items {
-		if item.skillDigest != "" {
-			if err := verifySkillRemoval(item); err != nil {
-				return nil, err
-			}
-		}
+	if err := verifySkillItems(plan.Items); err != nil {
+		return nil, err
 	}
 	stopCtx, cancel := context.WithTimeout(ctx, uninstallStopBudget)
 	failed := unregisterServices(stopCtx, plan.Services, out)

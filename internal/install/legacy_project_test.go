@@ -11,7 +11,6 @@ import (
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/rules"
-	"github.com/dualface/kander/v2/skills"
 )
 
 // legacyProjectFixture builds the main worktree a project install of an earlier release left:
@@ -47,17 +46,12 @@ func legacyProjectFixture(t *testing.T, binary string) string {
 	writeIntegrateFile(t, filepath.Join(install, "config.json"), string(data))
 	exclude := filepath.Join(root, ".git", "info", "exclude")
 	writeIntegrateFile(t, exclude, "# local\n/.kander/\n*.log\n")
-	_, extension, _ := config.AgentExtension("pi")
+	extension := []byte("// kander-rules project legacy fixture\n")
+	withReleasedExtensionHash(t, extension)
 	writeIntegrateFile(t, filepath.Join(root, ".pi", "extensions", "kander-rules.ts"), string(extension))
 	skill := filepath.Join(root, ".agents", "skills", leaderName)
 	legacyScope := config.InstallPaths{RulesDir: filepath.Join(install, "rules")}
-	s, err := inspectLeaderSkill(skill, legacyScope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.install(legacyScope); err != nil {
-		t.Fatal(err)
-	}
+	seedLegacyLeaderSkill(t, skill, legacyScope)
 	return root
 }
 
@@ -158,7 +152,7 @@ func TestLegacyProjectConfigRetainsScopeOnlySettings(t *testing.T) {
 	data, _ := json.Marshal(raw)
 	writeIntegrateFile(t, path, string(data))
 	plan := InspectLegacyProjectInstall(root)
-	if !slices.Equal(plan.Config.Retained, []string{"agents.codex.config_dir", "install_rules"}) {
+	if !slices.Equal(plan.Config.Retained, []string{"agents.codex.config_dir"}) {
 		t.Fatalf("retained=%v", plan.Config.Retained)
 	}
 	if _, err := RepairLegacyProjectInstall(plan); err != nil {
@@ -201,9 +195,6 @@ func TestLegacyProjectKeepsModifiedSkillAndExtension(t *testing.T) {
 	}
 	if !slices.Contains(reasons, extension) || !slices.ContainsFunc(reasons, func(path string) bool { return strings.HasPrefix(path, filepath.Dir(skill)) }) {
 		t.Fatalf("kept=%v", reasons)
-	}
-	if _, err := skills.Leader.ReadFile(leaderName + "/SKILL.md"); err != nil {
-		t.Fatal(err)
 	}
 }
 

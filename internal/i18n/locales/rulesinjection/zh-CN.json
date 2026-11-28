@@ -1,25 +1,4 @@
 {
   "install.leader_skill_modified": "leader 技能已在本机修改",
-  "config.install_rules": "规则注入",
-  "config.install_rules_must_be_a_boolean": "install_rules 必须是 boolean",
-  "config.agent_install_rules_builtin_only": "install_rules 只能用于内置 agent。",
-  "config.agent_install_rules": "install_rules 必须是 boolean。",
-  "rules.install_rules_global": "全局",
-  "menu.install_rules_scope_only": "规则注入开关只保存在作用域 config.json 中，项目配置不能修改它。",
-  "menu.overlay_install_rules_ignored": "项目配置 {{.V1}} 设置了 {{.V0}}，该值不生效。规则注入开关只从作用域 config.json 读取。",
-  "menu.rules_injection_disabled": "规则注入已关闭（{{.V0}}），未读取也未写入：{{.V1}}",
-  "menu.rules_reference_inactive": "{{.V0}} 的 Kander 规则引用未生效：引用只出现在 HTML 注释、代码块或否定说明中：{{.V1}}",
-  "install.rules_plan_title": "Kander 将写入以下 Agent 文件",
-  "install.rules_plan_empty": "当前范围没有要写入规则的 Agent 文件。",
-  "install.rules_plan_line": "{{.V0}}  {{.V1}}（{{.V2}}）",
-  "install.rules_plan_error": "无法检查（{{.V0}}）：{{.V1}}",
-  "install.rules_change_create": "新建",
-  "install.rules_change_update": "更新",
-  "install.rules_change_none": "无变化",
-  "install.rules_select_title": "选择 Kander 写入规则的 Agent",
-  "install.rules_select_description": "未选中的 Agent 记为 install_rules: false，之后的 doctor 修复也不写入它的文件。",
-  "install.rules_confirm": "开始安装？",
-  "install.rules_confirm_yes": "安装",
-  "install.rules_confirm_no": "取消",
-  "install.rules_injection_disabled": "规则注入已关闭（{{.V0}}），未写入：{{.V1}}"
+  "menu.rules_reference_inactive": "{{.V0}} 的 Kander 规则引用未生效：引用只出现在 HTML 注释、代码块或否定说明中：{{.V1}}"
 }

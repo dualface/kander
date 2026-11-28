@@ -42,7 +42,6 @@ type formBinding struct {
 	rules          map[string]*bool
 	rulePreset     string
 	prevRulePreset string
-	installRules   map[string]*bool
 	ruleChoices
 
 	modelFields  []menu.ModelField

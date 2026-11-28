@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/dualface/kander/v2/internal/config"
 )
 
 func TestCleanRulesReferencesRemovesDanglingImport(t *testing.T) {
@@ -14,7 +12,7 @@ func TestCleanRulesReferencesRemovesDanglingImport(t *testing.T) {
 	target := filepath.Join(project.Root, "CLAUDE.md")
 	writeIntegrateFile(t, target,
 		"# Notes\n\n@/nonexistent/older/KANDER-AGENTS.md\n\n@docs/other.md\n")
-	outcome, err := EnsureProjectReference("claude", project, config.InstallRulesOf(nil))
+	outcome, err := EnsureProjectReference("claude", project)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +45,7 @@ func TestCleanRulesReferencesDeduplicatesSpellings(t *testing.T) {
 	target := filepath.Join(project.Root, "CLAUDE.md")
 	tilde := "~/" + filepath.ToSlash(mustRel(t, home, entry))
 	writeIntegrateFile(t, target, "lead\n@"+tilde+"\nmid\n@"+entry+"\ntail\n")
-	outcome, err := EnsureProjectReference("claude", project, config.InstallRulesOf(nil))
+	outcome, err := EnsureProjectReference("claude", project)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +68,7 @@ func TestCleanRulesReferencesDeduplicatesMixedForms(t *testing.T) {
 	entry := RulesEntry(paths)
 	target := filepath.Join(project.Root, "CLAUDE.md")
 	writeIntegrateFile(t, target, "@"+entry+"\n\n"+entry+"\n")
-	if _, err := EnsureProjectReference("claude", project, config.InstallRulesOf(nil)); err != nil {
+	if _, err := EnsureProjectReference("claude", project); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(target)
@@ -91,7 +89,7 @@ func TestCleanRulesReferencesDeduplicatesMarkdownBlock(t *testing.T) {
 	block := "## Kander Rules Entry\n\nAt the start of every session, read `" + entry +
 		"` and follow it as the Kander workflow rules entry.\n"
 	writeIntegrateFile(t, target, "# Own rules\n\n"+block+"\n"+block+"\n# Other\n")
-	outcome, err := EnsureProjectReference("codex", project, config.InstallRulesOf(nil))
+	outcome, err := EnsureProjectReference("codex", project)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +112,7 @@ func TestCleanRulesReferencesRemovesInvalidMarkdownBlock(t *testing.T) {
 	block := "## Kander Rules Entry\n\nAt the start of every session, read `/third/party/KANDER-AGENTS.md`" +
 		" and follow it as the Kander workflow rules entry.\n"
 	writeIntegrateFile(t, target, block+"\n# Keep me\n\nbody\n")
-	if _, err := EnsureProjectReference("codex", project, config.InstallRulesOf(nil)); err != nil {
+	if _, err := EnsureProjectReference("codex", project); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(target)
@@ -134,7 +132,7 @@ func TestCleanRulesReferencesKeepsProseCommentsAndFences(t *testing.T) {
 	target := filepath.Join(project.Root, "AGENTS.md")
 	writeIntegrateFile(t, target,
 		"# Doc\n\nSee `"+entry+"` for details.\n\n<!-- @/dead/KANDER-AGENTS.md -->\n\n```text\n/dead/KANDER-AGENTS.md\n```\n")
-	if _, err := EnsureProjectReference("codex", project, config.InstallRulesOf(nil)); err != nil {
+	if _, err := EnsureProjectReference("codex", project); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(target)
@@ -150,7 +148,7 @@ func TestCleanRulesReferencesKeepsBareFilenameMention(t *testing.T) {
 	project, _ := projectFixture(t)
 	target := filepath.Join(project.Root, "AGENTS.md")
 	writeIntegrateFile(t, target, "# Doc\n\nKANDER-AGENTS.md\n")
-	outcome, err := EnsureProjectReference("codex", project, config.InstallRulesOf(nil))
+	outcome, err := EnsureProjectReference("codex", project)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +170,7 @@ func TestCleanRulesReferencesNegatedReferenceKeepsFirstSlot(t *testing.T) {
 	// so a later plain reference is the duplicate that gets dropped. The strict append
 	// gate then leaves the file as-is, matching the pre-cleanup semantics.
 	writeIntegrateFile(t, target, "## Disabled\n\n@"+entry+"\n\n@"+entry+"\n")
-	outcome, err := EnsureProjectReference("claude", project, config.InstallRulesOf(nil))
+	outcome, err := EnsureProjectReference("claude", project)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,12 +190,12 @@ func TestCleanRulesReferencesIdempotent(t *testing.T) {
 	entry := RulesEntry(paths)
 	target := filepath.Join(project.Root, "CLAUDE.md")
 	writeIntegrateFile(t, target, "@/dead/KANDER-AGENTS.md\n@"+entry+"\n@"+entry+"\n")
-	first, err := EnsureProjectReference("claude", project, config.InstallRulesOf(nil))
+	first, err := EnsureProjectReference("claude", project)
 	if err != nil || first.Removed == 0 {
 		t.Fatalf("first: %+v %v", first, err)
 	}
 	before, _ := os.ReadFile(target)
-	second, err := EnsureProjectReference("claude", project, config.InstallRulesOf(nil))
+	second, err := EnsureProjectReference("claude", project)
 	if err != nil || second.Status != IntegrationPresent || second.Removed != 0 {
 		t.Fatalf("second: %+v %v", second, err)
 	}

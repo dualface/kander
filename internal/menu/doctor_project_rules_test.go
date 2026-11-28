@@ -43,7 +43,7 @@ func boundCheckout(t *testing.T, bound bool) (string, config.InstallPaths) {
 func TestDoctorReportsMissingProjectReferencesWithoutWriting(t *testing.T) {
 	root, paths := boundCheckout(t, true)
 	var healthy bool
-	lines := CaptureReport(func() { healthy = reportProjectReferences(paths, config.InstallRulesOf(nil)) })
+	lines := CaptureReport(func() { healthy = reportProjectReferences(paths) })
 	text := reportText(lines)
 	if healthy || !strings.Contains(text, config.Text("projectrules.doctor_run_init")) {
 		t.Fatalf("healthy=%v\n%s", healthy, text)
@@ -54,7 +54,7 @@ func TestDoctorReportsMissingProjectReferencesWithoutWriting(t *testing.T) {
 		}
 	}
 	writeRulesFile(t, filepath.Join(root, "AGENTS.md"), "@.kander/rules/KANDER-AGENTS.md\n")
-	text = reportText(CaptureReport(func() { healthy = reportProjectReferences(paths, config.InstallRulesOf(nil)) }))
+	text = reportText(CaptureReport(func() { healthy = reportProjectReferences(paths) }))
 	if healthy || !strings.Contains(text, ".kander/rules/KANDER-AGENTS.md") {
 		t.Fatalf("legacy reference not reported:\n%s", text)
 	}
@@ -65,9 +65,9 @@ func TestDoctorReportsMissingProjectReferencesWithoutWriting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	install.EnsureProjectReferences(project, config.InstallRulesOf(nil))
-	text = reportText(CaptureReport(func() { healthy = reportProjectReferences(paths, config.InstallRulesOf(nil)) }))
-	if !healthy || hasWarning(CaptureReport(func() { reportProjectReferences(paths, config.InstallRulesOf(nil)) })) {
+	install.EnsureProjectReferences(project)
+	text = reportText(CaptureReport(func() { healthy = reportProjectReferences(paths) }))
+	if !healthy || hasWarning(CaptureReport(func() { reportProjectReferences(paths) })) {
 		t.Fatalf("referenced checkout unhealthy:\n%s", text)
 	}
 }
@@ -75,7 +75,7 @@ func TestDoctorReportsMissingProjectReferencesWithoutWriting(t *testing.T) {
 func TestDoctorSkipsProjectReferencesOfAnUnboundCheckout(t *testing.T) {
 	_, paths := boundCheckout(t, false)
 	var healthy bool
-	lines := CaptureReport(func() { healthy = reportProjectReferences(paths, config.InstallRulesOf(nil)) })
+	lines := CaptureReport(func() { healthy = reportProjectReferences(paths) })
 	if !healthy || len(lines) != 0 {
 		t.Fatalf("healthy=%v lines=%s", healthy, reportText(lines))
 	}

@@ -197,16 +197,13 @@ func writeRule(paths config.InstallPaths, name string, data []byte) (bool, error
 }
 
 // RulesRepair reports what RepairRules changed: Rewritten names every rule file restored
-// from the embedded copy, and Legacy the previous-location migration.
+// from the embedded copy.
 type RulesRepair struct {
 	Rewritten []string
-	Legacy    LegacyRulesMigration
 }
 
-// RepairRules restores missing and outdated rule files and reports every file it rewrote.
-// Locally edited files are left untouched. The repair also migrates rule files left at
-// the previous rules location, so a binary upgraded without running install still converges
-// on the current layout.
+// RepairRules restores missing and outdated rule files below the rules root and reports
+// every file it rewrote. Locally edited files are left untouched.
 func RepairRules(paths config.InstallPaths) (RulesRepair, error) {
 	var result RulesRepair
 	rewritten, err := repairRuleFiles(paths)
@@ -214,7 +211,6 @@ func RepairRules(paths config.InstallPaths) (RulesRepair, error) {
 		return result, err
 	}
 	result.Rewritten = rewritten
-	result.Legacy = migrateLegacyRules(paths)
 	return result, nil
 }
 

@@ -233,11 +233,7 @@ func (l *LegacyProjectInstall) planOther(install string) {
 
 // planExtension plans the project-level pi extension when its digest is a released version.
 func (l *LegacyProjectInstall) planExtension(root string) {
-	spec, embedded, ok := config.AgentExtension("pi")
-	if !ok || spec.Project == "" {
-		return
-	}
-	target := filepath.Join(root, filepath.FromSlash(spec.Project))
+	target := filepath.Join(root, filepath.FromSlash(piProjectExtensionRelative))
 	if err := rejectReparseChain(root, target); err != nil {
 		l.keep(target, err.Error())
 		return
@@ -247,7 +243,7 @@ func (l *LegacyProjectInstall) planExtension(root string) {
 	case err != nil:
 		l.keep(target, err.Error())
 	case !found:
-	case classifyExtensionContent(data, embedded) == ExtensionModified:
+	case classifyExtensionContent(data) == ExtensionModified:
 		l.keep(target, config.Text("install.uninstall_extension_modified"))
 	default:
 		l.remove(target)
@@ -279,9 +275,8 @@ func (l *LegacyProjectInstall) planExclude(root string) {
 	l.Items = append(l.Items, UninstallItem{Action: UninstallEdit, Path: exclude, content: []byte(strings.Join(kept, ""))})
 }
 
-// overlayScopeOnly lists the settings only the scope configuration may hold: the bookkeeping
-// keys and the rules injection switch at the top level, and the per-agent switch and config
-// directory below agents.
+// overlayScopeOnly lists the top-level keys dropped when migrating .kander/config.json:
+// bookkeeping keys and the retired install_rules switch.
 var overlayScopeOnly = []string{"schema_version", "welcome_complete", "install_rules"}
 
 // planConfig plans the migration of .kander/config.json into the project overlay.
@@ -309,17 +304,16 @@ func (l *LegacyProjectInstall) planConfig(path string) {
 		plan.Err = err
 		return
 	}
-	defaults := defaultConfigDocument()
 	plan.values = map[string]any{}
 	for key, value := range values {
 		switch {
 		case slices.Contains(overlayScopeOnly, key):
-			if key != "schema_version" && key != "welcome_complete" && !jsonEqual(value, defaults[key]) {
-				plan.Retained = append(plan.Retained, key)
-			}
 			continue
 		case key == "agents":
 			value = plan.stripAgentScopeKeys(value)
+			if stripped, ok := value.(map[string]any); ok && len(stripped) == 0 {
+				continue
+			}
 		}
 		if _, ok := overlay[key]; ok {
 			plan.Conflicts = append(plan.Conflicts, key)
@@ -333,8 +327,8 @@ func (l *LegacyProjectInstall) planConfig(path string) {
 	slices.Sort(plan.Retained)
 }
 
-// stripAgentScopeKeys drops agents.<name>.install_rules and agents.<name>.config_dir, which the
-// overlay does not apply; a value that is set is retained for the user to decide.
+// stripAgentScopeKeys drops retired agents.<name>.install_rules silently and drops
+// agents.<name>.config_dir, retaining the file when config_dir is set for the user to decide.
 func (c *LegacyProjectConfig) stripAgentScopeKeys(value any) any {
 	agents, ok := value.(map[string]any)
 	if !ok {
@@ -351,10 +345,7 @@ func (c *LegacyProjectConfig) stripAgentScopeKeys(value any) any {
 		for key, field := range entry {
 			switch {
 			case key == "install_rules":
-				// Only a switched-off agent differs from the default.
-				if field != true {
-					c.Retained = append(c.Retained, "agents."+name+"."+key)
-				}
+				// Retired key: drop without retaining the legacy config file.
 			case key == "config_dir":
 				if field != "" {
 					c.Retained = append(c.Retained, "agents."+name+"."+key)
@@ -368,27 +359,6 @@ func (c *LegacyProjectConfig) stripAgentScopeKeys(value any) any {
 		}
 	}
 	return out
-}
-
-func defaultConfigDocument() map[string]any {
-	data, err := json.Marshal(config.DefaultConfig())
-	if err != nil {
-		return nil
-	}
-	var out map[string]any
-	if json.Unmarshal(data, &out) != nil {
-		return nil
-	}
-	return out
-}
-
-func jsonEqual(a, b any) bool {
-	left, err := json.Marshal(a)
-	if err != nil {
-		return false
-	}
-	right, err := json.Marshal(b)
-	return err == nil && bytes.Equal(left, right)
 }
 
 // LegacyProjectRepair is what RepairLegacyProjectInstall changed.

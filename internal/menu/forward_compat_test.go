@@ -317,10 +317,9 @@ func TestEditingTheSmallScaleLeavesKanbanAgentAlone(t *testing.T) {
 	}
 }
 
-// Turning an agent's own switch on again removes its only known key and leaves an
-// entry of unknown content; a second save in the same session must not see that as
-// someone else's edit.
-func TestOptionsSwitchThenSecondSaveInOneSession(t *testing.T) {
+// Saving a config whose agent entry held a retired install_rules key beside an unknown section
+// drops install_rules, keeps the unknown section, and lets a second save in the same session succeed.
+func TestOptionsSaveDropsLegacyInstallRulesAndKeepsUnknownSections(t *testing.T) {
 	isolateOverlay(t)
 	path := filepath.Join(t.TempDir(), "config.json")
 	t.Setenv(config.EnvConfig, path)
@@ -348,14 +347,16 @@ func TestOptionsSwitchThenSecondSaveInOneSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := session.SetAgentInstallRules("claude", true); err != nil {
-		t.Fatal(err)
-	}
+	session.SetTUIField("theme", "light")
 	if _, err := session.Save(); err != nil {
 		t.Fatalf("the first save: %v", err)
 	}
-	if got, _ := config.OverlayGet(readDoc(t, path), "agents", "claude", "session", "Mode"); got != "generated" {
+	saved := readDoc(t, path)
+	if got, _ := config.OverlayGet(saved, "agents", "claude", "session", "Mode"); got != "generated" {
 		t.Fatalf("the unknown content of the entry was lost: %v", got)
+	}
+	if _, ok := config.OverlayGet(saved, "agents", "claude", "install_rules"); ok {
+		t.Fatalf("retired install_rules survived the save: %v", saved["agents"])
 	}
 	session.SetTUIField("theme", "dark")
 	if _, err := session.Save(); err != nil {

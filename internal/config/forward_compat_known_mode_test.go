@@ -11,7 +11,7 @@ func TestUnusableReasonDoesNotHideAnInvalidKnownSessionMode(t *testing.T) {
 		entry map[string]any
 	}{
 		{"unknown dialect, allocated without a command", map[string]any{"path": "sh", "dialect": "futuredialect", "session": map[string]any{"mode": "allocated"}}},
-		{"built-in-only key, allocated without a command", map[string]any{"path": "sh", "dialect": "claude", "install_rules": false, "session": map[string]any{"mode": "allocated"}}},
+		{"built-in-only key, allocated without a command", map[string]any{"path": "sh", "dialect": "claude", "config_dir": "~/custom-claude", "session": map[string]any{"mode": "allocated"}}},
 		{"unknown dialect, discovered with an invalid format", map[string]any{"path": "sh", "dialect": "futuredialect", "session": map[string]any{"mode": "discovered", "discovery": map[string]any{"args": []any{"list"}, "format": "xml"}}}},
 		{"no dialect and no args, discovery on another mode", map[string]any{"path": "sh", "session": map[string]any{"mode": "generated", "discovery": map[string]any{"args": []any{"list"}, "format": "lines"}}}},
 	} {

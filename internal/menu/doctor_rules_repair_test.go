@@ -49,53 +49,49 @@ func TestDoctorReportsRewrittenRuleFiles(t *testing.T) {
 	}
 }
 
-// Doctor repair installs the leader skill at every enabled destination where it is
-// missing, then restores managed documents only for agents whose install_rules is on.
-func TestDoctorInstallsAndRepairsEnabledLeaderSkills(t *testing.T) {
+// Doctor repair extracts and restores leader documents inside ~/.agents/kander/leader/
+// and never writes into ~/.agents/skills/ or ~/.claude/skills/.
+func TestDoctorRestoresLeaderDocsInRulesRootAndNeverWritesAgentSkillDirs(t *testing.T) {
 	h := newHarness(t)
 	h.installFake(false)
 	h.writeConfig(defaultPayload(map[string]any{"launcher": "foreground", "language": "en"}))
-	codex := filepath.Join(h.home, ".agents", "skills", "kander-leader")
-	claude := filepath.Join(h.home, ".claude", "skills", "kander-leader")
-	if err := os.MkdirAll(filepath.Dir(filepath.Dir(claude)), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(h.home, ".claude"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if code, _, out := h.run("doctor"); code != 0 {
 		t.Fatalf("doctor=%d %s", code, out)
 	}
-	for _, dir := range []string{codex, claude} {
-		if _, err := os.Stat(filepath.Join(dir, "SKILL.md")); err != nil {
-			t.Fatalf("doctor did not install the skill at %s: %v", dir, err)
+	leader := filepath.Join(h.home, ".agents", "kander", "leader", "leader.md")
+	handover := filepath.Join(h.home, ".agents", "kander", "leader", "references", "handover.md")
+	for _, file := range []string{leader, handover} {
+		if _, err := os.Stat(file); err != nil {
+			t.Fatalf("doctor did not extract %s: %v", file, err)
 		}
 	}
-	missingCodex := filepath.Join(codex, "references", "handover.md")
-	missingClaude := filepath.Join(claude, "references", "handover.md")
-	want, err := os.ReadFile(missingCodex)
+	for _, forbidden := range []string{
+		filepath.Join(h.home, ".agents", "skills"),
+		filepath.Join(h.home, ".claude", "skills"),
+	} {
+		if _, err := os.Lstat(forbidden); !os.IsNotExist(err) {
+			t.Fatalf("doctor created retired skill dir %s: %v", forbidden, err)
+		}
+	}
+	want, err := os.ReadFile(handover)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, file := range []string{missingCodex, missingClaude} {
-		if err := os.Remove(file); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.Remove(handover); err != nil {
+		t.Fatal(err)
 	}
-	h.writeConfig(defaultPayload(map[string]any{
-		"launcher": "foreground",
-		"language": "en",
-		"agents":   map[string]any{"claude": map[string]any{"install_rules": false}},
-	}))
 	if code, _, out := h.run("doctor"); code != 0 {
 		t.Fatalf("doctor=%d %s", code, out)
 	}
-	if got, err := os.ReadFile(missingCodex); err != nil || string(got) != string(want) {
-		t.Fatalf("doctor did not restore the managed Codex document: %v", err)
-	}
-	if _, err := os.Lstat(missingClaude); !os.IsNotExist(err) {
-		t.Fatalf("doctor restored a document of a disabled agent: %v", err)
+	if got, err := os.ReadFile(handover); err != nil || string(got) != string(want) {
+		t.Fatalf("doctor did not restore %s: %v", handover, err)
 	}
 }
 
-func TestDoctorKeepsLinkedLeaderSkillParent(t *testing.T) {
+func TestDoctorNeverWritesThroughLinkedClaudeSkills(t *testing.T) {
 	h := newHarness(t)
 	h.installFake(false)
 	h.writeConfig(defaultPayload(map[string]any{"launcher": "foreground", "language": "en"}))
@@ -108,8 +104,8 @@ func TestDoctorKeepsLinkedLeaderSkillParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, _, out := h.run("doctor")
-	if code != 0 || !strings.Contains(out, linked) {
-		t.Fatalf("doctor=%d, expected a healthy report naming %s: %s", code, linked, out)
+	if code != 0 {
+		t.Fatalf("doctor=%d: %s", code, out)
 	}
 	if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
 		t.Fatalf("doctor wrote through the linked parent: %v, %v", entries, err)

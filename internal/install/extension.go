@@ -10,94 +10,35 @@ import (
 	"github.com/dualface/kander/v2/internal/fs"
 )
 
-// ExtensionStatus reports what InspectExtension or EnsureExtension found at one
-// agent extension target.
+// ExtensionStatus reports what InspectExtension found at the retired pi
+// rules-extension target.
 type ExtensionStatus int
 
 const (
-	// ExtensionInstalled means the file exists and matches the embedded payload.
-	ExtensionInstalled ExtensionStatus = iota
 	// ExtensionMissing means no file exists at the target.
-	ExtensionMissing
-	// ExtensionOutdated means the file matches a previous released payload.
-	ExtensionOutdated
-	// ExtensionModified means the file matches no known payload: a local edit.
+	ExtensionMissing ExtensionStatus = iota
+	// ExtensionReleased means the file matches a released Kander payload and can be removed.
+	ExtensionReleased
+	// ExtensionModified means the file matches no known payload: a local edit kept untouched.
 	ExtensionModified
-	// ExtensionWritten means EnsureExtension installed a missing file.
-	ExtensionWritten
-	// ExtensionUpdated means EnsureExtension rewrote an outdated file.
-	ExtensionUpdated
-	// ExtensionDisabled means the agent has install_rules off; the file was neither read
-	// nor written.
-	ExtensionDisabled
 )
 
-// ExtensionOutcome records the inspection or write result of one agent extension.
+// ExtensionOutcome records the inspection result of one retired extension target.
 type ExtensionOutcome struct {
 	Agent  string
 	Target string
 	Status ExtensionStatus
 }
 
-// AgentExtension records ensuring one agent extension file during install.
-type AgentExtension struct {
-	ExtensionOutcome
-	Err error
+// piExtensionTarget resolves the retired global pi rules-extension target below
+// pi's resolved configuration directory (config_dir, PI_CODING_AGENT_DIR, or ~/.pi/agent).
+func piExtensionTarget(paths config.InstallPaths) (string, error) {
+	return globalAgentTarget("pi", piGlobalExtensionRelative, paths)
 }
 
-// ExtensionTarget resolves the scope's install target of one agent's rules
-// extension; it is empty when the agent declares none for the scope.
-func ExtensionTarget(agent string, paths config.InstallPaths) (string, error) {
-	return extensionTarget(agent, paths)
-}
-
-// extensionTarget resolves the install target of one agent's rules extension, which follows
-// the agent's resolved config directory.
-func extensionTarget(agent string, paths config.InstallPaths) (string, error) {
-	spec, _, ok := config.AgentExtension(agent)
-	if !ok {
-		return "", nil
-	}
-	rel := spec.Global
-	if strings.TrimSpace(rel) == "" {
-		return "", nil
-	}
-	return globalAgentTarget(agent, rel, paths)
-}
-
-// ExtensionAgents lists the agents whose extension the install covers: the agents whose
-// configuration directory already exists (the parent of the extension directory, e.g.
-// ~/.pi/agent), so absent tools gain no files. An agent whose target cannot be resolved is
-// kept so the caller reports the error.
-func ExtensionAgents(paths config.InstallPaths) []string {
-	var out []string
-	for _, agent := range config.ExecutionAgents {
-		spec, _, ok := config.AgentExtension(agent)
-		if !ok {
-			continue
-		}
-		if spec.Global == "" {
-			continue
-		}
-		target, err := extensionTarget(agent, paths)
-		if err != nil {
-			out = append(out, agent)
-			continue
-		}
-		if target == "" {
-			continue
-		}
-		if info, err := os.Stat(filepath.Dir(filepath.Dir(target))); err == nil && info.IsDir() {
-			out = append(out, agent)
-		}
-	}
-	return out
-}
-
-// rejectReparseChain refuses to read or write through a symlink, junction,
+// rejectReparseChain refuses to read or remove through a symlink, junction,
 // or other reparse point: every existing component between the base directory
-// and the target file is checked. An extension or a bundled skill is never
-// written through a redirect.
+// and the target file is checked.
 func rejectReparseChain(base, target string) error {
 	rel, err := filepath.Rel(base, target)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
@@ -145,27 +86,19 @@ func extensionBase(agent, target string, paths config.InstallPaths) (string, err
 	return home, nil
 }
 
-// classifyExtensionContent maps file bytes to installed/outdated/modified.
-func classifyExtensionContent(data, embedded []byte) ExtensionStatus {
-	digest := fileHash(data)
-	if digest == fileHash(embedded) {
-		return ExtensionInstalled
-	}
-	if isPreviousExtensionVersion(digest) {
-		return ExtensionOutdated
+// classifyExtensionContent maps file bytes to a released payload or a local edit.
+func classifyExtensionContent(data []byte) ExtensionStatus {
+	if isPreviousExtensionVersion(fileHash(data)) {
+		return ExtensionReleased
 	}
 	return ExtensionModified
 }
 
-// InspectExtension reports the state of one agent's extension file without
-// writing: installed, missing, outdated, or locally modified.
-func InspectExtension(agent string, paths config.InstallPaths) (ExtensionOutcome, error) {
-	outcome := ExtensionOutcome{Agent: agent}
-	_, embedded, ok := config.AgentExtension(agent)
-	if !ok {
-		return outcome, nil
-	}
-	target, err := extensionTarget(agent, paths)
+// inspectPiExtension reports the state of the retired global pi rules-extension
+// file without writing: missing, matching a released digest, or locally modified.
+func inspectPiExtension(paths config.InstallPaths) (ExtensionOutcome, error) {
+	outcome := ExtensionOutcome{Agent: "pi"}
+	target, err := piExtensionTarget(paths)
 	if err != nil {
 		return outcome, err
 	}
@@ -173,7 +106,7 @@ func InspectExtension(agent string, paths config.InstallPaths) (ExtensionOutcome
 		return outcome, nil
 	}
 	outcome.Target = target
-	base, err := extensionBase(agent, target, paths)
+	base, err := extensionBase("pi", target, paths)
 	if err != nil {
 		return outcome, err
 	}
@@ -192,93 +125,6 @@ func InspectExtension(agent string, paths config.InstallPaths) (ExtensionOutcome
 		outcome.Status = ExtensionMissing
 		return outcome, nil
 	}
-	outcome.Status = classifyExtensionContent(data, embedded)
+	outcome.Status = classifyExtensionContent(data)
 	return outcome, nil
-}
-
-// EnsureExtension installs or upgrades one agent's extension file: a missing
-// file is written, a file matching a previous released version is rewritten,
-// and a file matching no known version is treated as a local edit and left
-// untouched. Reparse points anywhere on the target chain refuse the write.
-func EnsureExtension(agent string, paths config.InstallPaths) (ExtensionOutcome, error) {
-	switches, err := config.ScopeInstallRules(paths)
-	if err != nil {
-		return ExtensionOutcome{Agent: agent}, err
-	}
-	return EnsureExtensionWith(agent, paths, switches)
-}
-
-// EnsureExtensionWith is EnsureExtension under explicit switches, for a caller whose new
-// switch values are not saved yet.
-func EnsureExtensionWith(agent string, paths config.InstallPaths, switches config.InstallRules) (ExtensionOutcome, error) {
-	outcome := ExtensionOutcome{Agent: agent}
-	_, embedded, ok := config.AgentExtension(agent)
-	if !ok {
-		return outcome, nil
-	}
-	target, err := extensionTarget(agent, paths)
-	if err != nil {
-		return outcome, err
-	}
-	if target == "" {
-		return outcome, nil
-	}
-	outcome.Target = target
-	if !switches.Enabled(agent) {
-		outcome.Status = ExtensionDisabled
-		return outcome, nil
-	}
-	base, err := extensionBase(agent, target, paths)
-	if err != nil {
-		return outcome, err
-	}
-	if err := rejectReparseChain(base, target); err != nil {
-		return outcome, err
-	}
-	anchor, err := fileAnchor(target)
-	if err != nil {
-		return outcome, err
-	}
-	data, found, err := fs.ReadRegularFileIfExists(anchor, target)
-	if err != nil {
-		return outcome, err
-	}
-	write := false
-	if !found {
-		write = true
-		outcome.Status = ExtensionWritten
-	} else {
-		switch classifyExtensionContent(data, embedded) {
-		case ExtensionInstalled:
-			outcome.Status = ExtensionInstalled
-			return outcome, nil
-		case ExtensionOutdated:
-			write = true
-			outcome.Status = ExtensionUpdated
-		default:
-			outcome.Status = ExtensionModified
-			return outcome, nil
-		}
-	}
-	if !write {
-		return outcome, nil
-	}
-	if err := fs.EnsureInheritedDirectoryPath(filepath.Dir(target)); err != nil {
-		return outcome, err
-	}
-	if err := fs.WriteBytesAtomicInherited(anchor, target, embedded, true); err != nil {
-		return outcome, err
-	}
-	return outcome, nil
-}
-
-// integrateAgentExtensions ensures the covered agents' extension files after an
-// install, recording a per-agent error instead of failing the installation.
-func integrateAgentExtensions(paths config.InstallPaths) []AgentExtension {
-	var out []AgentExtension
-	for _, agent := range ExtensionAgents(paths) {
-		outcome, err := EnsureExtension(agent, paths)
-		out = append(out, AgentExtension{ExtensionOutcome: outcome, Err: err})
-	}
-	return out
 }

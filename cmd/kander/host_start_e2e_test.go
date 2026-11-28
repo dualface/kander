@@ -181,7 +181,10 @@ func newTwoHosts(t *testing.T) *twoHosts {
 	if err := os.WriteFile(filepath.Join(seed, "work.txt"), []byte("base\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	hostGit(t, seed, "add", "work.txt")
+	if err := os.WriteFile(filepath.Join(seed, "CLAUDE.md"), []byte("@~/.agents/kander/KANDER-AGENTS.md\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hostGit(t, seed, "add", "work.txt", "CLAUDE.md")
 	hostGit(t, seed, "commit", "-q", "-m", "Initial work")
 	hostGit(t, seed, "push", "-q", "origin", "HEAD:refs/heads/main", "HEAD:refs/heads/develop")
 	h := &twoHosts{t: t, url: httpServer.URL, state: state, path: path, configDir: filepath.Join(root, "claude-config-b"), heartbeatWait: 2 * time.Second, faults: faults,
@@ -206,8 +209,6 @@ func newTwoHosts(t *testing.T) *twoHosts {
 	cfg.KanbanAgent = "claude"
 	cfg.KanbanAgents = map[string]string{"large": "claude", "small": "claude"}
 	cfg.Launcher = "fakemux"
-	// The fixture commits no project rules files, so the start skips their check.
-	cfg.InstallRules = false
 	renameDisabled := ""
 	cfg.Agents = map[string]config.AgentDefinition{"claude": {RenameCommand: &renameDisabled}}
 	if _, err := config.Save(cfg); err != nil {

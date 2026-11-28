@@ -9,6 +9,7 @@ import (
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/install"
 )
 
 // A start base without the project reference of the executing agent is refused before the
@@ -52,26 +53,56 @@ func TestRemoteStartRefusesAnOverrideWithoutTheProjectReference(t *testing.T) {
 	}
 }
 
-// An agent the reference check does not apply to starts with a notice.
-func TestRemoteStartSkipsTheReferenceCheckWhenTheSwitchIsOff(t *testing.T) {
+// Every built-in agent with a project rules file is checked even when a legacy config has
+// install_rules: false, while a custom agent skips the check with a notice.
+func TestRemoteStartChecksEveryBuiltinAgentAndSkipsCustomAgent(t *testing.T) {
 	skipOnWindows(t)
 	f := newStartBaseFixture(t)
-	card := f.todo(t, "start-rules-skip", "- INTEGRATION_TARGET: develop")
-	stripped := lifecycleGit(t, f.bare, "commit-tree", "-p", f.commits["develop"], "-m", "drop the project reference",
-		emptyTreeWithout(t, f.bare, f.commits["develop"], "CLAUDE.md"))
-	lifecycleGit(t, f.bare, "update-ref", "refs/heads/develop", stripped)
-	off := false
+	// Add a custom wrapper agent to the test fixture's effective configuration.
+	if f.cfg.Agents == nil {
+		f.cfg.Agents = map[string]config.AgentDefinition{}
+	}
+	f.cfg.Agents["custom-claude"] = config.AgentDefinition{Path: "claude", Dialect: "claude"}
 	if _, err := config.Update(func(cfg *config.Config) error {
-		config.SetAgentInstallRules(cfg, "claude", &off)
+		if cfg.Agents == nil {
+			cfg.Agents = map[string]config.AgentDefinition{}
+		}
+		cfg.Agents["custom-claude"] = config.AgentDefinition{Path: "claude", Dialect: "claude"}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// Dropping AGENTS.md refuses every built-in agent whose project rules file is AGENTS.md.
+	noAgents := lifecycleGit(t, f.bare, "commit-tree", "-p", f.commits["develop"], "-m", "drop AGENTS.md",
+		emptyTreeWithout(t, f.bare, f.commits["develop"], "AGENTS.md"))
+	lifecycleGit(t, f.bare, "update-ref", "refs/heads/develop", noAgents)
+	for _, agent := range config.ExecutionAgents {
+		rel, ok := install.ProjectRulesApplicable(agent)
+		if !ok || rel != "AGENTS.md" {
+			continue
+		}
+		card := f.todo(t, "start-rules-builtin-"+agent, "- INTEGRATION_TARGET: develop")
+		t.Setenv("KANBAN_LAUNCH_CWD", f.worktree(t, card.TaskID))
+		_, err := StartRemote(agent, "tmux", card.TaskID)
+		f.refused(t, card.TaskID, err, "AGENTS.md")
+		var failure *command.Failure
+		if !errors.As(err, &failure) || failure.Code != CodeRulesReferenceMissing {
+			t.Fatalf("%s refusal=%v", agent, err)
+		}
+	}
+	// A custom agent has no built-in project rules file and skips the check with a notice.
+	noClaude := lifecycleGit(t, f.bare, "commit-tree", "-p", f.commits["develop"], "-m", "drop CLAUDE.md",
+		emptyTreeWithout(t, f.bare, f.commits["develop"], "CLAUDE.md"))
+	lifecycleGit(t, f.bare, "update-ref", "refs/heads/develop", noClaude)
+	customCard := f.todo(t, "start-rules-custom", "- INTEGRATION_TARGET: develop")
 	_, _, stderr := commandtest.Capture(func() int {
-		f.start(t, card.TaskID, stripped)
+		t.Setenv("KANBAN_LAUNCH_CWD", f.worktree(t, customCard.TaskID))
+		if _, err := StartRemote("custom-claude", "tmux", customCard.TaskID); err != nil {
+			t.Fatalf("custom agent start failed: %v", err)
+		}
 		return 0
 	})
-	if !strings.Contains(stderr, config.Text("projectrules.start_check_skipped", "claude", config.Text("projectrules.start_skip_switch_off"))) {
+	if !strings.Contains(stderr, config.Text("projectrules.start_check_skipped", "custom-claude", config.Text("projectrules.start_skip_no_rules_file"))) {
 		t.Fatalf("no skip notice: %q", stderr)
 	}
 }

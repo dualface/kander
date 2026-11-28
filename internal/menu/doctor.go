@@ -52,12 +52,6 @@ func printDoctorWithBinaries(tools TerminalTools, repair bool, interactive bool,
 		for _, name := range rulesRepair.Rewritten {
 			success(config.Text("install.rule_rewritten", name))
 		}
-		for _, path := range rulesRepair.Legacy.Removed {
-			success(config.Text("install.legacy_rule_removed", path))
-		}
-		for _, path := range rulesRepair.Legacy.Kept {
-			hint(config.Text("install.legacy_rule_kept", path))
-		}
 	}
 	if report, inspectErr := install.InspectRules(paths); inspectErr != nil {
 		warning(inspectErr.Error())
@@ -129,9 +123,9 @@ func printDoctorWithBinaries(tools TerminalTools, repair bool, interactive bool,
 			agents = findAgents(agentConfig)
 		}
 	}
-	// The cleanup resolves the agents' config directories through the scope config, so it
-	// runs once the repair above had its chance to fix that file.
-	if !reportGlobalInjectionCleanup(paths) {
+	// The legacy cleanup resolves the agents' config directories through the scope config,
+	// so it runs once the repair above had its chance to fix that file.
+	if !reportLegacyCleanup(paths) {
 		healthy = false
 	}
 	var configuredLauncher string
@@ -211,7 +205,6 @@ func printDoctorWithBinaries(tools TerminalTools, repair bool, interactive bool,
 	}
 
 	reportOverlayConfigDirs()
-	reportOverlayInstallRules()
 	loaded, loadErr := config.Load(false)
 	if loadErr != nil {
 		warning(loadErr.Error())
@@ -229,15 +222,7 @@ func printDoctorWithBinaries(tools TerminalTools, repair bool, interactive bool,
 		healthy = validateConfiguredResources(loaded, agents, tools) && healthy
 		reportAgentSessionFileInheritance(loaded)
 		if loaded.WelcomeComplete {
-			switches, switchErr := config.ScopeInstallRules(paths)
-			if switchErr != nil {
-				warning(switchErr.Error())
-				healthy = false
-			} else {
-				healthy = reportProjectReferences(paths, switches) && healthy
-				healthy = reportAgentExtensions(paths, switches, repair) && healthy
-				healthy = reportLeaderSkills(paths, switches, repair) && healthy
-			}
+			healthy = reportProjectReferences(paths) && healthy
 		}
 	}
 	return healthy
@@ -301,122 +286,6 @@ func reportOverlayConfigDirs() {
 	for _, name := range names {
 		warning(config.Text("menu.overlay_config_dir_ignored", name, file))
 	}
-}
-
-// reportOverlayInstallRules warns about install_rules keys in the project overlay: only the
-// scope config file may turn the rules injection on or off.
-func reportOverlayInstallRules() {
-	file, keys, err := config.OverlayInstallRules()
-	if err != nil {
-		// config.Load reads the same overlay next and reports this error.
-		return
-	}
-	for _, key := range keys {
-		warning(config.Text("menu.overlay_install_rules_ignored", key, file))
-	}
-}
-
-// reportAgentExtensions reports the state of every covered agent rules extension,
-// reusing install.ExtensionAgents so doctor cannot drift from the install-time
-// coverage; in repair mode it writes missing and outdated copies instead of only
-// warning, while a locally modified file is reported and left untouched.
-func reportAgentExtensions(paths config.InstallPaths, switches config.InstallRules, repair bool) bool {
-	healthy := true
-	for _, agent := range install.ExtensionAgents(paths) {
-		label := config.AgentDisplayName(agent)
-		if repair {
-			outcome, ensureErr := install.EnsureExtensionWith(agent, paths, switches)
-			if ensureErr != nil {
-				healthy = false
-				warning(config.Text("menu.agent_extension_error", label, ensureErr.Error()))
-				continue
-			}
-			switch outcome.Status {
-			case install.ExtensionDisabled:
-				hint(config.Text("menu.rules_injection_disabled", label, outcome.Target))
-			case install.ExtensionInstalled:
-				success(config.Text("menu.agent_extension_installed", label, outcome.Target))
-			case install.ExtensionWritten:
-				success(config.Text("menu.agent_extension_written", label, outcome.Target))
-			case install.ExtensionUpdated:
-				success(config.Text("menu.agent_extension_updated", label, outcome.Target))
-			case install.ExtensionModified:
-				hint(config.Text("menu.agent_extension_modified", label, outcome.Target))
-			default:
-				healthy = false
-				warning(config.Text("menu.agent_extension_missing", label, outcome.Target))
-			}
-			continue
-		}
-		if !switches.Enabled(agent) {
-			target, _ := install.ExtensionTarget(agent, paths)
-			hint(config.Text("menu.rules_injection_disabled", label, target))
-			continue
-		}
-		outcome, inspectErr := install.InspectExtension(agent, paths)
-		if inspectErr != nil {
-			healthy = false
-			warning(config.Text("menu.agent_extension_error", label, inspectErr.Error()))
-			continue
-		}
-		switch outcome.Status {
-		case install.ExtensionInstalled:
-			success(config.Text("menu.agent_extension_installed", label, outcome.Target))
-		case install.ExtensionMissing:
-			healthy = false
-			warning(config.Text("menu.agent_extension_missing", label, outcome.Target))
-		case install.ExtensionOutdated:
-			healthy = false
-			warning(config.Text("menu.agent_extension_outdated", label, outcome.Target))
-		default:
-			hint(config.Text("menu.agent_extension_modified", label, outcome.Target))
-		}
-	}
-	return healthy
-}
-
-// reportLeaderSkills reports the bundled kander-leader skill at every destination the
-// install scope covers; in repair mode it installs a missing skill and updates a managed
-// one, so a new binary refreshes the skill together with the rules. Local edits,
-// user-owned directories and links, and unsafe destinations are reported and kept.
-func reportLeaderSkills(paths config.InstallPaths, switches config.InstallRules, repair bool) bool {
-	outcomes := install.InspectLeaderSkills(paths, switches)
-	if repair {
-		outcomes = install.EnsureLeaderSkills(paths, switches)
-	}
-	healthy := true
-	for _, outcome := range outcomes {
-		label := config.AgentDisplayName(outcome.Agent)
-		if outcome.Err != nil {
-			healthy = false
-			warning(config.Text("menu.leader_skill_error", label, outcome.Err.Error()))
-			continue
-		}
-		switch outcome.Status {
-		case install.LeaderSkillDisabled:
-			hint(config.Text("menu.rules_injection_disabled", label, outcome.Target))
-		case install.LeaderSkillInstalled:
-			success(config.Text("menu.leader_skill_installed", label, outcome.Target))
-		case install.LeaderSkillWritten:
-			success(config.Text("menu.leader_skill_written", label, outcome.Target))
-		case install.LeaderSkillUpdated:
-			success(config.Text("menu.leader_skill_updated", label, outcome.Target))
-		case install.LeaderSkillMissing:
-			healthy = false
-			warning(config.Text("menu.leader_skill_missing", label, outcome.Target))
-		case install.LeaderSkillOutdated:
-			healthy = false
-			warning(config.Text("menu.leader_skill_outdated", label, outcome.Target))
-		case install.LeaderSkillUnmanaged:
-			hint(config.Text("menu.leader_skill_unmanaged", label, outcome.Target))
-		case install.LeaderSkillSkipped:
-			hint(config.Text("menu.leader_skill_skipped", label, outcome.Reason.Error()))
-		}
-		if outcome.Modified {
-			hint(config.Text("menu.leader_skill_modified", label, outcome.Target))
-		}
-	}
-	return healthy
 }
 
 // sessionFileInheritSpec reports whether the named agent overlay declares a

@@ -16,9 +16,9 @@ import (
 
 // The version refresh brings what a kander version writes outside its binary up to that version
 // the first time the global entry runs with a version host.json does not record: the rules
-// directory, the kander-leader skill, the agent extensions, the global part of the doctor repair,
-// the host scan, and the global injection cleanup. It never copies a binary, never writes a Git
-// repository, and never asks a question; what doctor would have to ask about is listed as pending.
+// directory, the global part of the doctor repair, the host scan, and the shared legacy cleanup.
+// It never copies a binary, never writes into agent directories or a Git repository, and never
+// asks a question; what doctor would have to ask about is listed as pending.
 
 // VersionRefreshStatus says what one call of RefreshForVersion did.
 type VersionRefreshStatus int
@@ -55,8 +55,8 @@ type VersionRefresh struct {
 	Pending []string
 	// Failures lists the failed steps.
 	Failures []string
-	// Cleanup is what the global injection cleanup removed and kept.
-	Cleanup []install.GlobalCleanupNotice
+	// Cleanup is what the shared legacy cleanup removed and kept.
+	Cleanup []install.LegacyCleanupNotice
 }
 
 // VersionRefreshNotice is one line of the outcome with its --json notice code.
@@ -199,16 +199,10 @@ func (r *VersionRefresh) runSteps(home string, record remote.HostRecord) {
 		return
 	}
 	r.refreshRules(paths)
-	if switches, err := config.ScopeInstallRules(paths); err != nil {
-		r.fail(err)
-	} else {
-		r.refreshLeaderSkills(paths, switches)
-		r.refreshExtensions(paths, switches)
-	}
 	r.repairGlobal(paths, record)
 	r.refreshScan(home, record)
-	cleanup := install.CleanGlobalInjection(paths)
-	for _, notice := range install.GlobalCleanupNotices(cleanup) {
+	cleanup := install.CleanLegacy(paths, true)
+	for _, notice := range install.LegacyCleanupNotices(cleanup) {
 		if notice.Code != install.NoticeGlobalRulesCleanupFailed {
 			r.Cleanup = append(r.Cleanup, notice)
 		}
@@ -248,30 +242,6 @@ func (r *VersionRefresh) refreshRules(paths config.InstallPaths) {
 	}
 	if len(report.Modified) > 0 {
 		r.Pending = append(r.Pending, config.Text("menu.doctor_confirm_modified_rules", len(report.Modified)))
-	}
-}
-
-// refreshLeaderSkills installs and updates the kander-leader skill under the install_rules
-// switches; local edits and user-owned directories are kept, as kander doctor keeps them.
-func (r *VersionRefresh) refreshLeaderSkills(paths config.InstallPaths, switches config.InstallRules) {
-	for _, outcome := range install.EnsureLeaderSkills(paths, switches) {
-		if outcome.Err != nil {
-			r.fail(errors.New(config.Text("menu.leader_skill_error", config.AgentDisplayName(outcome.Agent), outcome.Err.Error())))
-		}
-	}
-}
-
-// refreshExtensions installs and updates the agent extensions under the install_rules switches.
-func (r *VersionRefresh) refreshExtensions(paths config.InstallPaths, switches config.InstallRules) {
-	for _, agent := range install.ExtensionAgents(paths) {
-		label := config.AgentDisplayName(agent)
-		outcome, err := install.EnsureExtensionWith(agent, paths, switches)
-		switch {
-		case err != nil:
-			r.fail(errors.New(config.Text("menu.agent_extension_error", label, err.Error())))
-		case outcome.Status == install.ExtensionMissing || outcome.Status == install.ExtensionOutdated:
-			r.fail(errors.New(config.Text("menu.agent_extension_missing", label, outcome.Target)))
-		}
 	}
 }
 

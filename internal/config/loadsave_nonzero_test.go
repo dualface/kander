@@ -6,7 +6,6 @@ import (
 )
 
 func TestNonZeroAgentsFiltersEmptyDefinitions(t *testing.T) {
-	off := false
 	tests := []struct {
 		name string
 		in   map[string]AgentDefinition
@@ -24,11 +23,11 @@ func TestNonZeroAgentsFiltersEmptyDefinitions(t *testing.T) {
 			in: map[string]AgentDefinition{
 				"empty":  {},
 				"path":   {Path: "sh"},
-				"policy": {InstallRules: &off},
+				"policy": {ConfigDir: "~/codex"},
 			},
 			want: map[string]AgentDefinition{
 				"path":   {Path: "sh"},
-				"policy": {InstallRules: &off},
+				"policy": {ConfigDir: "~/codex"},
 			},
 		},
 	}

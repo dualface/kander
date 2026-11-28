@@ -156,10 +156,6 @@ type Config struct {
 	// ExtendedLaunchTimeout; see LaunchTimeout.
 	ExtendedLaunchTimeouts bool `json:"extended_launch_timeouts"`
 
-	// InstallRules is the global rules-injection switch; agents.<name>.install_rules
-	// overrides it per agent. Only the scope config file sets it; see ScopeInstallRules.
-	InstallRules bool `json:"install_rules"`
-
 	// Ignored lists what this version skipped while loading: keys it does not
 	// define, models entries of unknown agents, and unusable agents entries.
 	// Save writes them back unchanged. It is never serialized from the struct.
@@ -167,8 +163,8 @@ type Config struct {
 	// UnusableAgents maps the name of an agents entry that cannot become an agent
 	// in this version to the reason. Such an agent is absent from AgentNames.
 	UnusableAgents map[string]string `json:"-"`
-	// UnusablePolicy holds the install_rules and config_dir values of unusable
-	// built-in entries. They are scope policy and keep applying; see InstallRulesOf.
+	// UnusablePolicy holds the config_dir value of unusable built-in entries.
+	// It is scope policy and keeps applying; see ScopeAgentConfigDir.
 	UnusablePolicy map[string]AgentDefinition `json:"-"`
 	// Policy says where the project policy values (git, review_stages, rules,
 	// agent_language, issue) come from; Load replaces them with the cached
@@ -317,7 +313,6 @@ func DefaultConfig() *Config {
 		Git:             DefaultGit(),
 		Language:        "en",
 		AgentLanguage:   DefaultAgentLanguage("en"),
-		InstallRules:    true,
 	}
 }
 
@@ -738,6 +733,8 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 	if !ok {
 		return nil, configErrorf("config.config_root_must_be_a_json_object")
 	}
+	// Accept and drop retired install_rules keys without failing or reporting them as ignored.
+	obj = withoutLegacyInstallRules(obj)
 	if schemaVersionOf(obj["schema_version"]) != SchemaVersion {
 		return nil, configErrorf(
 			"config.unsupported_schema_version_only_is_supported", obj["schema_version"], SchemaVersion,
@@ -786,10 +783,6 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 		return nil, err
 	}
 	extendedTimeouts, err := validateExtendedLaunchTimeouts(obj)
-	if err != nil {
-		return nil, err
-	}
-	installRules, err := validateInstallRules(obj)
 	if err != nil {
 		return nil, err
 	}
@@ -906,7 +899,6 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 		Agents:          definitions,
 
 		ExtendedLaunchTimeouts: extendedTimeouts,
-		InstallRules:           installRules,
 
 		UnusableAgents: probe.UnusableAgents,
 		UnusablePolicy: probe.UnusablePolicy,

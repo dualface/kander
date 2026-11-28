@@ -15,8 +15,8 @@ import (
 var (
 	sectionReference = regexp.MustCompile("`(KANDER-[A-Z-]+\\.md)`((?:,? ?(?:and |or )?\"[^\"]+\")+)")
 	quotedName       = regexp.MustCompile(`"([^"]+)"`)
-	pathReference    = regexp.MustCompile(`(?:snippets|templates)/[A-Za-z0-9_./-]+\.md`)
-	pathSection      = regexp.MustCompile("`?((?:snippets|templates)/[A-Za-z0-9_./-]+\\.md)`?((?:,? ?(?:and |or )?\"[^\"]+\")+)")
+	pathReference    = regexp.MustCompile(`(?:snippets|templates|leader)/[A-Za-z0-9_./-]+\.md`)
+	pathSection      = regexp.MustCompile("`?((?:snippets|templates|leader)/[A-Za-z0-9_./-]+\\.md)`?((?:,? ?(?:and |or )?\"[^\"]+\")+)")
 	sourceLine       = regexp.MustCompile(`(?m)^Source: moved from .*$`)
 	headingLine      = regexp.MustCompile(`(?m)^(?:#{2,6}\s+(.+?)\s*|\*\*(.+?)\*\*\s*|- ([A-Z][^:\n]{2,60}):.*)$`)
 )

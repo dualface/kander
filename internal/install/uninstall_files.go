@@ -120,19 +120,21 @@ func realRulesPath(target string, linked bool) (string, error) {
 	return filepath.Join(dir, filepath.Base(target)), nil
 }
 
-// planExtensionRemoval plans deleting one agent's rules extension when its digest is a released
-// version; a locally modified copy stays.
-func planExtensionRemoval(agent string, paths config.InstallPaths) (UninstallItem, bool) {
-	outcome, err := InspectExtension(agent, paths)
+// planPiExtensionRemoval plans deleting the retired global pi rules extension when its
+// digest matches a released version; a locally modified copy or a path behind a symlink stays.
+func planPiExtensionRemoval(paths config.InstallPaths) (UninstallItem, bool) {
+	outcome, err := inspectPiExtension(paths)
 	if outcome.Target == "" && err == nil {
 		return UninstallItem{}, false
 	}
-	path := cmp.Or(outcome.Target, agent)
+	path := cmp.Or(outcome.Target, "pi")
 	if err != nil {
-		return UninstallItem{Action: UninstallKeep, Path: path, Reason: err.Error()}, true
+		// Unresolvable config dir (no target yet) blocks marking the cleanup complete; a
+		// reparse point or unreadable target stays kept and reported without deleting through it.
+		return UninstallItem{Action: UninstallKeep, Path: path, Reason: err.Error(), failed: outcome.Target == ""}, true
 	}
 	switch outcome.Status {
-	case ExtensionInstalled, ExtensionOutdated:
+	case ExtensionReleased:
 		return UninstallItem{Action: UninstallRemove, Path: path}, true
 	case ExtensionModified:
 		return UninstallItem{Action: UninstallKeep, Path: path, Reason: config.Text("install.uninstall_extension_modified")}, true
