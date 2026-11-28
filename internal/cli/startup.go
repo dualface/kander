@@ -28,11 +28,18 @@ var (
 // agents' global rules files, once per configuration directory. They report through notices and
 // never fail the command. Bare kander runs no version refresh: the TUI runs its startup check,
 // which enters the install flow while the install steps of this version have not completed.
-// Bare kander and doctor run by another binary beside a Homebrew kander skip the legacy cleanup:
-// they only warn and read, and the Homebrew kander cleans up when it runs.
+// Bare kander and doctor run by another binary beside a Homebrew kander skip the legacy cleanup
+// and keep an empty project overlay: they only warn and read, and the Homebrew kander cleans up
+// when it runs.
 func startupMaintenance(c *cobra.Command) {
 	if startupExempt(c) {
 		return
+	}
+	otherBinary := false
+	if warnsAsOtherBinary(c) {
+		if _, otherBinary = runningOtherBinary(); otherBinary {
+			config.KeepEmptyOverlay()
+		}
 	}
 	if root, ok := config.LegacyProjectInstallRoot(); ok {
 		command.Notify(NoticeProjectInstallRetired, config.Text("projectrules.legacy_entry_notice", root))
@@ -42,10 +49,8 @@ func startupMaintenance(c *cobra.Command) {
 			command.Notify(notice.Code, notice.Text)
 		}
 	}
-	if warnsAsOtherBinary(c) {
-		if _, other := runningOtherBinary(); other {
-			return
-		}
+	if otherBinary {
+		return
 	}
 	paths, err := config.GlobalInstallPaths()
 	if err != nil {

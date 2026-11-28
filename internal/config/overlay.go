@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 
 	"github.com/dualface/kander/v2/internal/fs"
 )
@@ -216,6 +217,17 @@ func ApplyOverlay(scope *Config, overlay map[string]any) (*Config, error) {
 	return applied, nil
 }
 
+// emptyOverlayKept turns the removal of an empty overlay off for the rest of the process.
+var emptyOverlayKept atomic.Bool
+
+// KeepEmptyOverlay makes every later read leave an empty overlay in place instead of removing
+// it, for the rest of the process: a run that promised to write nothing (another binary beside a
+// Homebrew kander) reads the configuration only. restore undoes it; only tests call it.
+func KeepEmptyOverlay() (restore func()) {
+	previous := emptyOverlayKept.Swap(true)
+	return func() { emptyOverlayKept.Store(previous) }
+}
+
 func readOverlay(cwd string) (string, map[string]any, error) {
 	path, err := OverlayPath(cwd)
 	if err != nil || path == "" {
@@ -235,8 +247,10 @@ func readOverlay(cwd string) (string, map[string]any, error) {
 	if len(obj) == 0 {
 		// An overlay without overrides is removed so an emptied project config
 		// does not leave a dead .kander-config.json behind.
-		if err := removeEmptyOverlay(path); err != nil {
-			return "", nil, err
+		if !emptyOverlayKept.Load() {
+			if err := removeEmptyOverlay(path); err != nil {
+				return "", nil, err
+			}
 		}
 		return "", nil, nil
 	}

@@ -5,6 +5,8 @@ package menu
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -133,5 +135,37 @@ func TestInstallWithAnotherBinaryStops(t *testing.T) {
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("stderr lacks %q:\n%s", want, stderr)
 		}
+	}
+}
+
+// Reading the language for the refusal leaves an empty project overlay and takes no lock.
+func TestInstallWithAnotherBinaryKeepsAnEmptyOverlay(t *testing.T) {
+	env := newSetupEnv(t)
+	writeScopeConfig(t, map[string]any{"language": "en"})
+	project := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", project).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	t.Chdir(project)
+	overlay := filepath.Join(project, config.OverlayFilename)
+	if err := os.WriteFile(overlay, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stubOtherBinary(t, install.BrewFormulaBeta)
+	flowSeams(t)
+	// The refusal turns the switch on for the process; the test turns it off again afterwards.
+	reset := config.KeepEmptyOverlay()
+	reset()
+	t.Cleanup(reset)
+	before := snapshotTree(t, env.home)
+	code, _, _ := commandtest.Capture(RunInstall)
+	if code == 0 {
+		t.Fatal("install did not stop")
+	}
+	if _, err := os.Stat(overlay); err != nil {
+		t.Fatalf("the empty overlay was removed: %v", err)
+	}
+	if after := snapshotTree(t, env.home); !slices.Equal(before, after) {
+		t.Fatalf("install wrote into the home:\nbefore=%v\nafter=%v", before, after)
 	}
 }

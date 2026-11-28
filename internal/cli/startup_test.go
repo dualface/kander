@@ -169,6 +169,10 @@ func TestStartupMaintenanceSkipsTheCleanupForAnotherBinary(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	stubRefresh(t, menu.VersionRefresh{Status: menu.VersionRefreshCurrent})
+	// Another binary turns the empty-overlay switch on for the process; turn it off afterwards.
+	reset := config.KeepEmptyOverlay()
+	reset()
+	t.Cleanup(reset)
 	cleanups := 0
 	oldClean, oldOther := autoCleanLegacy, runningOtherBinary
 	t.Cleanup(func() { autoCleanLegacy, runningOtherBinary = oldClean, oldOther })
