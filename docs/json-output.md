@@ -63,10 +63,10 @@ The code of a failure is the first of these that applies:
 | `project_policy_cache_failed` | `policy`, any command that opens the service | The project policy cache could not be written |
 | `project_policy_init_failed` | `init` | The policy step of `init` failed; the binding stands |
 | `project_rules_commit` | `init` | `init` wrote project rules files (listed in `rules_files`); commit and push them |
-| `project_rules_not_written`, `project_rules_disabled`, `project_rules_not_git` | `init` | A project rules file was not written: an error, an agent with `install_rules` off that reads it, or a directory outside Git; the binding stands |
-| `project_rules_check_skipped` | `start` | The executing agent is not checked for the project reference: its switch is off, or it is not a built-in agent with a project rules file |
+| `project_rules_not_written`, `project_rules_not_git` | `init` | A project rules file was not written: an error, or a directory outside Git; the binding stands |
+| `project_rules_check_skipped` | `start` | The executing agent is not checked for the project reference: it is not a built-in agent with a project rules file |
 | `project_install_retired` | every command except `version`, `help`, `uninstall`, `worker`, the foreground server, and `guard-write` | The binary runs from a retired project install; it uses the global paths, and `kander doctor` cleans up |
-| `global_rules_cleaned`, `global_rules_kept`, `global_rules_cleanup_failed` | the same commands | The once-per-configuration-directory cleanup of what earlier releases wrote into the agents' global rules files: what was removed (run `kander init` in each project), a file kept by design, or a failure the next command retries |
+| `global_rules_cleaned`, `global_rules_kept`, `global_rules_cleanup_failed` | the same commands | The once-per-configuration-directory cleanup of legacy files earlier releases wrote into global agent directories (global rules references, released pi extensions, unmodified managed `kander-leader` skills): what was removed (run `kander init` in each project), a file kept by design, or a failure the next command retries |
 | `check_diagnostic` | `check` | A diagnostic line of the structural check |
 | `launch_warning` | `start`, `resume`, `orchestrate`, `issue triage` | A warning of the launch |
 | `host_registration_skipped` | `init` | The directory is not in a Git checkout, so this host registers no project directory for starts other hosts direct here |

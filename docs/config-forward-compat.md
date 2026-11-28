@@ -7,14 +7,14 @@ A user can move back to an older Kander for a while after a newer one has writte
 - **An unknown key**, at any object level: the top level, the sections (`models`, `tui`, `rules`, `git`, `issue`, `server`, `project`, `reviewers`, `review_stages`, `kanban_agents`), an agent or a role inside `models.*`, and a field of an `agents.<name>` definition, nested objects included. The key has no effect: it never reaches an argument list, an environment variable, or a path. `schema_version` and `welcome_complete` keep their rules, and the overlay keys it forbids (`overlayForbiddenKeys`) still fail the load.
 - **A `models.*` entry for an agent this version does not know**, for example `models.kanban.future-agent` that a newer release writes for its new built-in agent.
 - **An `agents.<name>` entry this version cannot turn into a usable agent.** Only that agent becomes unavailable; the rest of the configuration applies. The entry is unusable when it
-  - uses `install_rules` or `config_dir` on a custom name (both exist only for built-in names),
+  - uses `config_dir` on a custom name (it exists only for built-in names),
   - names a `dialect` this version does not know,
   - has neither `dialect` nor `args` on a custom name, or
   - declares a `session.mode` this version does not register (`hook:<name>` or any other value).
 
   An unusable entry also takes a built-in namesake out of service, so the embedded definition never runs in place of what the user declared.
 
-Legacy keys this version still folds (`PM`, `QA`, `CSA`, `Hacker`, the flat `reviewers` and `review_stages` forms, `models.kanban.<agent>.model`) are known keys. They are rewritten or removed on save as before and never appear in the ignored list.
+Legacy keys this version still folds or retires (`PM`, `QA`, `CSA`, `Hacker`, the flat `reviewers` and `review_stages` forms, `models.kanban.<agent>.model`, and the retired `install_rules` / `agents.<name>.install_rules` keys regardless of type or agent name) are known legacy keys. They are rewritten or dropped on save and repair and never appear in the ignored list.
 
 ## What Is Downgraded
 
@@ -42,7 +42,6 @@ Legacy keys this version still folds (`PM`, `QA`, `CSA`, `Hacker`, the flat `rev
 - The project policy ([Project policy](project-policy.md)) is a layer of the loaded configuration only. Every write above starts from the file's own content, and `Save` refuses a configuration that holds overlay or policy values (`config.save_layered_config`), so neither ever enters `config.json` or `.kander-config.json`. A key of a cached policy that this version does not know (a newer rule module, for example) is ignored with a `project_policy_ignored` notice that names its JSON path, and a known rule module the policy leaves out takes its default.
 - The overlay write is sparse and works on the overlay's own map, which now keeps unknown keys. Options edits the keys it owns and leaves the others in place.
 - In the Options panel a role that names an unknown agent shows that name as its current value, and a `kanban_agent` that names an unknown agent is shown as a note on the execution page; saving without editing that field keeps it, also before the first-run welcome completes (the preparation that picks installed agents for missing roles leaves such a role alone). After a save of the Global tab the Project tab works from the document that was written, so restoring a page keeps the overlay's models of a built-in agent the scope made unusable. Editing the large scale rewrites the legacy `kanban_agent` mirror only while it names a known agent equal to the replaced value.
-- The `install_rules` switch of an unusable built-in entry stays in force and can be edited; the edit is patched into the otherwise untouched entry. An edit conflict check covers it, so a stale Options snapshot is refused instead of restoring a revoked switch.
 
 ## Limits
 

@@ -4,7 +4,7 @@ Source: new in this file; the rule files did not describe this command beyond it
 
 ## Purpose and users
 
-Runs the interactive installer: copies the binary, writes the rules root (rule files, templates, snippets), and installs the agent extensions and the `kander-leader` skill. Kander is installed globally only, and the installer writes no agent rules file: `kander init` writes the project reference that makes a project load the rules. Used by the user.
+Runs the interactive installer: copies the binary, writes the rules root (rule files, templates, snippets, leader docs), and cleans up legacy agent-directory files. Kander is installed globally only and writes no files into agent configuration directories (`~/.agents/kander/` is the only agent-side global location): `kander init` writes the project reference that makes a project load the rules. Used by the user.
 
 ## Syntax
 
@@ -29,12 +29,9 @@ kander install
 
 ## Effects
 
-- After the language, lists every agent file the install would write, one line per rules extension and bundled leader skill document, each marked create, update, or unchanged. The agents are then selected; an agent starts selected when its `install_rules` switch is on, so a fresh install selects all.
-- Cancelling the confirmation writes nothing: no binary, rules root, extension, skill, or `config.json`.
-- Unselected agents are recorded as `agents.<name>.install_rules: false` in the scope `config.json` before anything is written; a selected agent whose switch was off is recorded as `true`. A missing `config.json` is created for this with `welcome_complete` false. The switch also decides the project rules file `kander init` writes (`snippets/commands/init.md`).
-- Writes below the global bin directory and the rules root. An agent whose switch is off gets no extension or skill write; the rules root is written either way.
-- Removes what earlier releases wrote into the agents' global rules files (the global injection), as `kander doctor` and the first run of every other command do: Kander load commands and reference blocks, a rules file that is a symlink to the rules entry, and a `~/.cursor/rules/kander.mdc` Kander created and nobody changed. Other bytes stay; a symlinked rules file is edited in its real file. The summary names what was removed and asks for `kander init` in each project that uses Kander.
-- Installs the bundled `kander-leader` skill under the selected Codex and Claude skill directories. A pre-existing unmanaged directory or link stays in place. Reinstallation preserves locally edited documents. Later, `kander doctor` and the first bare `kander` start after an upgrade install a missing skill and update a managed one the same way.
+- Prompts for the interface language. Cancelling writes nothing: no binary, rules root, or `config.json`.
+- Writes below the global bin directory and the rules root (`~/.agents/kander/`, including `leader/leader.md` and its references). Writes no files into any agent's configuration directory (`~/.claude/`, `~/.codex/`, `~/.pi/agent/`, `~/.agents/skills/`, etc.).
+- Runs the shared legacy cleanup (`kander install`, `kander doctor`, version refresh, startup auto-cleanup, and `kander uninstall` share the same cleanup planners): removes Kander load commands, reference blocks, rules-entry symlinks, and unchanged `~/.cursor/rules/kander.mdc` files from global agent rules files; removes the old `~/.agents/kander/AGENTS.md` entry and flat `~/.agents/` rule files; deletes released versions of the retired pi rules extension (`<pi config dir>/extensions/kander-rules.ts`); and deletes unmodified managed `kander-leader` skill files, receipts, and empty `kander-leader/` directories under `~/.agents/skills/` and `<Claude config dir>/skills/`. Locally modified extensions and skills, unmanaged skill directories, and symlink targets stay untouched and are reported. The summary names what was removed and asks for `kander init` in each project that uses Kander.
 
 ## Output
 
