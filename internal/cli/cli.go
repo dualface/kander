@@ -38,7 +38,7 @@ func init() {
 	Register(menu.NewDoctorCommand)
 	Register(menu.NewConfigCommand)
 	Register(newVersionCommand)
-	Register(install.NewInstallCommand)
+	Register(menu.NewInstallCommand)
 	Register(servicecmd.NewCommand)
 	Register(install.NewUninstallCommand)
 	Register(terminalcheck.NewCommand)

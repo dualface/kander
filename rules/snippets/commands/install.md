@@ -4,7 +4,7 @@ Source: new in this file; the rule files did not describe this command beyond it
 
 ## Purpose and users
 
-Runs the interactive installer: copies the binary, writes the rules root (rule files, templates, snippets, leader docs), and cleans up legacy agent-directory files. Kander is installed globally only and writes no files into agent configuration directories (`~/.agents/kander/` is the only agent-side global location): `kander init` writes the project reference that makes a project load the rules. Used by the user.
+Runs the interactive installer. It only informs, asks, and confirms; after the confirmation it copies the binary and runs the install steps `kander doctor` runs (`snippets/commands/doctor.md` "Install Steps"), with the language and server chosen here. Kander is installed globally only and writes no files into agent configuration directories (`~/.agents/kander/` is the only agent-side global location): `kander init` writes the project reference that makes a project load the rules. Used by the user; bare `kander` enters the same flow at startup when the install steps of the running version have not completed.
 
 ## Syntax
 
@@ -29,13 +29,15 @@ kander install
 
 ## Effects
 
-- Prompts for the interface language. Cancelling writes nothing: no binary, rules root, or `config.json`.
-- Writes below the global bin directory and the rules root (`~/.agents/kander/`, including `leader/leader.md` and its references). Writes no files into any agent's configuration directory (`~/.claude/`, `~/.codex/`, `~/.pi/agent/`, `~/.agents/skills/`, etc.).
-- Runs the shared legacy cleanup (`kander install`, `kander doctor`, version refresh, startup auto-cleanup, and `kander uninstall` share the same cleanup planners): removes Kander load commands, reference blocks, rules-entry symlinks, and unchanged `~/.cursor/rules/kander.mdc` files from global agent rules files; removes the old `~/.agents/kander/AGENTS.md` entry and flat `~/.agents/` rule files; deletes released versions of the retired pi rules extension (`<pi config dir>/extensions/kander-rules.ts`); and deletes unmodified managed `kander-leader` skill files, receipts, and empty `kander-leader/` directories under `~/.agents/skills/` and `<Claude config dir>/skills/`. Locally modified extensions and skills, unmanaged skill directories, and symlink targets stay untouched and are reported. The summary names what was removed and asks for `kander init` in each project that uses Kander.
+- Asks in this order: a notice that Kander does not change the agents' global configuration files and only removes what earlier releases wrote there, listing the local worker and server that run an older or development version and will be upgraded and restarted (name, version, pid); the interface language, defaulting to the configured one; the server mode, install a server on this host or connect to another server (the default is the other server when `server.url` names another host); the listen address of a local server (default: the listen address of the existing server service definition, otherwise `127.0.0.1:7878`; `[::]:7878` lets other hosts connect) or the address of the other server (default: the current `server.url`); and a confirmation page with the language, the server, the services it installs, and the processes it restarts.
+- The address of another server is tested at once with the version request and the protocol check (10 seconds), sending no credential or token. A failed test shows its reason and offers to enter the address again or to cancel; the confirmation page appears only after a test passed.
+- Cancelling anywhere writes nothing: no binary, rules root, `config.json`, service, or client directory.
+- After the confirmation, in this order: copies the binary into the global bin directory when the running binary is not the `PATH` entry and deletes legacy entries (a Microsoft Store install never copies); runs the install steps with the chosen language and server, which write `language` and, for a local server, `server.url` as the loopback address of the listen port (the listen host when it is a specific loopback address); prints the doctor report; and hands off to the installed entry, which opens the board without running the startup check or the first-launch doctor again.
+- Choosing another server never uninstalls a local server service: the report says it is no longer used and names `kander service uninstall server`. A remote server is never upgraded or restarted.
 
 ## Output
 
-- Interactive prompts and a final summary. `--json` is refused with `interactive_required` and exit status 2 before anything is written.
+- Interactive prompts, then the doctor report (with the `kander init` example in its result) and the global entry. `--json` is refused with `interactive_required` and exit status 2 before anything is written.
 
 ## Rejections
 

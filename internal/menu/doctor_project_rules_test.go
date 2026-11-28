@@ -45,7 +45,7 @@ func TestDoctorReportsMissingProjectReferencesWithoutWriting(t *testing.T) {
 	var healthy bool
 	lines := CaptureReport(func() { healthy = reportProjectReferences(paths) })
 	text := reportText(lines)
-	if healthy || !strings.Contains(text, config.Text("projectrules.doctor_run_init")) {
+	if healthy || !strings.Contains(text, "CLAUDE.md") {
 		t.Fatalf("healthy=%v\n%s", healthy, text)
 	}
 	for _, file := range []string{"CLAUDE.md", "AGENTS.md"} {

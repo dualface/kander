@@ -1,11 +1,10 @@
 package menu
 
-// DoctorReport returns the checks of kander doctor in structured form for the TUI panel to render.
-// The second return value matches the exit code of kander doctor: true means the environment is healthy.
+// DoctorReport runs doctor for the TUI options panel: the install steps with the configured
+// language and server and the checks, never a question, laid out in the doctor sections. The
+// second return value matches the exit code of kander doctor: true means the environment is
+// healthy.
 func DoctorReport(tools TerminalTools) ([]ReportLine, bool) {
-	healthy := false
-	lines := CaptureReport(func() {
-		healthy = printDoctorWithTools(tools, true, false)
-	})
-	return lines, healthy
+	outcome := runDoctor(directDoctorRun(tools, pathKanderBinaries(), false), reportStyle{Symbols: true})
+	return outcome.Report, outcome.Healthy
 }

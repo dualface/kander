@@ -22,6 +22,7 @@ func TestStartupMaintenanceExemptions(t *testing.T) {
 		exempt bool
 	}{
 		{[]string{"version"}, true},
+		{[]string{"install"}, true},
 		{[]string{"uninstall"}, true},
 		{[]string{"guard-write"}, true},
 		{[]string{"doctor"}, false},

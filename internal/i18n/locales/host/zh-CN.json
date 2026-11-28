@@ -5,7 +5,6 @@
   "host.registration_not_git": "{{.V0}} 不在 Git checkout 中，本机不为它登记，其他主机不能在这里启动它的任务",
   "host.registration_written": "本机已登记项目目录 {{.V0}}。",
   "host.registration_replaced": "本机已登记项目目录 {{.V0}}，已替换原登记 {{.V1}}。",
-  "host.doctor_heading": "本机登记与扫描：",
   "host.scan_failed": "本机扫描失败：{{.V0}}",
   "host.scan_no_projects": "本机没有登记项目；在 checkout 中运行 kander init 后，其他主机才能在本机启动任务。",
   "host.scan_project_failed": "项目 {{.V0}}（{{.V1}}）：配置读取失败，未扫描：{{.V2}}",

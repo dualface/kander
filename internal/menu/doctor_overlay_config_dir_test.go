@@ -27,7 +27,7 @@ func checkOverlayConfigDirWarning(t *testing.T, value string) {
 		t.Fatal(err)
 	}
 	lines := CaptureReport(func() {
-		printDoctorWithTools(TerminalTools{}, false, false)
+		printDoctorWithTools(TerminalTools{}, false)
 	})
 	for _, line := range lines {
 		if strings.Contains(line.Text, "config_dir") && !strings.Contains(line.Text, config.OverlayFilename) {

@@ -78,7 +78,9 @@ func migrateLegacyRules(paths config.InstallPaths) LegacyRulesMigration {
 		}
 		out.Removed = append(out.Removed, path)
 	}
-	cleanupAgentsEntryLinkIn(dir)
+	if removed := cleanupAgentsEntryLinkIn(dir); removed != "" {
+		out.Removed = append(out.Removed, removed)
+	}
 	return out
 }
 

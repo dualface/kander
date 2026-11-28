@@ -37,7 +37,7 @@ func readStateFiles(t *testing.T, rulesDir string) map[string]string {
 
 func TestPerformInstallsTemplatesAndSnippets(t *testing.T) {
 	home := setupInstallHome(t)
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
+	if _, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
 	rulesDir := filepath.Join(home, ".agents", "kander")
@@ -109,7 +109,7 @@ func TestInspectRulesReportsSubdirFilesMissingOnOldInstall(t *testing.T) {
 
 func TestReplaceModifiedTemplateBacksUpAndConverges(t *testing.T) {
 	setupInstallHome(t)
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
+	if _, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
 	paths, err := config.GlobalInstallPaths()

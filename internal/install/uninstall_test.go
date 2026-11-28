@@ -51,7 +51,7 @@ func installForUninstall(t *testing.T, home string) config.InstallPaths {
 			t.Fatal(err)
 		}
 	}
-	if _, err := Perform(Request{Language: "cn", Source: stubBinary(t)}); err != nil {
+	if _, err := performForTest(Request{Source: stubBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
 	writeIntegrateFile(t, filepath.Join(home, ".claude", "CLAUDE.md"), globalBlock("claude"))

@@ -12,7 +12,6 @@
   "projectrules.doctor_reference_present": "{{.V0}}：{{.V1}} 已引用 Kander 规则入口",
   "projectrules.doctor_reference_missing": "{{.V0}}：项目规则文件未引用 Kander 规则入口：{{.V1}}",
   "projectrules.doctor_legacy_reference": "{{.V0}}：{{.V1}} 仍引用已取消的项目安装入口 .kander/rules/KANDER-AGENTS.md",
-  "projectrules.doctor_run_init": "请在该 checkout 中运行 kander init 写入项目引用，然后提交并推送项目规则文件。",
   "projectrules.start_reference_missing": "{{.V2}}（启动分支 {{.V1}}）中的 {{.V0}} 未引用 Kander 规则入口，Agent 启动后会读不到 Kander 规则。请运行 kander init，把 {{.V0}} 提交并推送到 {{.V1}}，然后重新启动。",
   "projectrules.start_check_skipped": "已跳过 {{.V0}} 的项目规则引用检查：{{.V1}}",
   "projectrules.start_skip_no_rules_file": "它不是带项目规则文件的内置 agent",

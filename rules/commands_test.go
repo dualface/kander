@@ -127,10 +127,10 @@ func TestCommandIndexWordLimits(t *testing.T) {
 	// only (kander server gc: 13; kander gc: 8, plus 9 for its table row in the README; kander
 	// policy: 11, plus 8 for its table row; kander review --requirement-decision: 2; kander
 	// service: 24, plus 9 for its table row; kander start --host: 11; kander host and kander
-	// order: 11, plus 19 for their table rows; kander residual: 59, plus 10 for its table row).
+	// order: 11, plus 19 for their table rows; kander residual: 59, plus 10 for its table row; kander doctor --files: 1).
 	readme, _ := File("snippets/commands/README.md")
-	if n := len(strings.Fields(string(readme))); n > 996 {
-		t.Fatalf("README has %d words, limit 996", n)
+	if n := len(strings.Fields(string(readme))); n > 997 {
+		t.Fatalf("README has %d words, limit 997", n)
 	}
 	kanban, _ := File("KANDER-KANBAN-RULES.md")
 	text := string(kanban)
@@ -139,8 +139,8 @@ func TestCommandIndexWordLimits(t *testing.T) {
 	if start < 0 || end < 0 {
 		t.Fatal("Command Contract section not found")
 	}
-	if n := len(strings.Fields(text[start : start+1+end])); n > 738 {
-		t.Fatalf("Command Contract has %d words, limit 738", n)
+	if n := len(strings.Fields(text[start : start+1+end])); n > 739 {
+		t.Fatalf("Command Contract has %d words, limit 739", n)
 	}
 	for _, title := range []string{"**Durable Dispatch**", "**Launchers**", "**Reading the event stream**", "**Subscription Events**", "**Card Pins**", "**Check and Liveness Classification**"} {
 		if strings.Contains(text, title) {
@@ -251,7 +251,7 @@ func TestEveryArgumentEntryParses(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"config", "doctor", "install", "version"} {
+	for _, name := range []string{"config", "install", "version"} {
 		if contract := parsedContracts(t)[name]; len(contract.Arguments) != 0 {
 			t.Errorf("%s: want no arguments, got %+v", name, contract.Arguments)
 		}

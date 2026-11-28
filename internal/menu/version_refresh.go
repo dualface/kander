@@ -1,7 +1,6 @@
 package menu
 
 import (
-	"errors"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -15,10 +14,10 @@ import (
 )
 
 // The version refresh brings what a kander version writes outside its binary up to that version
-// the first time the global entry runs with a version host.json does not record: the rules
-// directory, the global part of the doctor repair, the host scan, and the shared legacy cleanup.
-// It never copies a binary, never writes into agent directories or a Git repository, and never
-// asks a question; what doctor would have to ask about is listed as pending.
+// the first time the global entry runs a subcommand with a version host.json does not record. It
+// runs the install steps without the services and without a question (RunInstallSteps with
+// SetupRefresh); what doctor would have to ask about is listed as pending. It never records the
+// install completion: bare kander still enters the install flow for the new version.
 
 // VersionRefreshStatus says what one call of RefreshForVersion did.
 type VersionRefreshStatus int
@@ -57,6 +56,8 @@ type VersionRefresh struct {
 	Failures []string
 	// Cleanup is what the shared legacy cleanup removed and kept.
 	Cleanup []install.LegacyCleanupNotice
+	// Steps is what the install steps did.
+	Steps SetupResult
 }
 
 // VersionRefreshNotice is one line of the outcome with its --json notice code.
@@ -170,7 +171,7 @@ func RefreshForVersion() VersionRefresh {
 		return out
 	}
 	start := time.Now()
-	out.runSteps(home, record)
+	out.runSteps(record)
 	out.Elapsed = time.Since(start)
 	if len(out.Failures) > 0 {
 		out.Status = VersionRefreshFailed
@@ -186,80 +187,26 @@ func (r VersionRefresh) failBefore(err error) VersionRefresh {
 	return r
 }
 
-func (r *VersionRefresh) fail(err error) {
-	r.Failures = append(r.Failures, err.Error())
-}
-
-// runSteps runs the steps in order. A failed step does not stop the later ones; only a complete
-// run records the version and removes the startup file earlier releases wrote.
-func (r *VersionRefresh) runSteps(home string, record remote.HostRecord) {
-	paths, err := config.GlobalInstallPaths()
-	if err != nil {
-		r.fail(err)
-		return
-	}
-	r.refreshRules(paths)
-	r.repairGlobal(paths, record)
-	r.refreshScan(home, record)
-	cleanup := install.CleanLegacy(paths, true)
-	for _, notice := range install.LegacyCleanupNotices(cleanup) {
+// runSteps runs the install steps as the version refresh: no services, no questions, and
+// config.json repaired only when it exists. What doctor would ask about is pending.
+func (r *VersionRefresh) runSteps(record remote.HostRecord) {
+	var steps SetupResult
+	// The refresh reports through notices; the lines the steps write are dropped.
+	CaptureReport(func() { steps = RunInstallSteps(SetupOptions{Source: SetupRefresh}) })
+	r.Steps = steps
+	r.Failures = append(r.Failures, steps.Failures...)
+	r.Pending = append(r.Pending, steps.Pending...)
+	for _, notice := range install.LegacyCleanupNotices(steps.Cleanup) {
 		if notice.Code != install.NoticeGlobalRulesCleanupFailed {
 			r.Cleanup = append(r.Cleanup, notice)
 		}
 	}
-	if cleanup.Err != nil {
-		r.fail(cleanup.Err)
-	}
-	if len(r.Failures) > 0 {
-		return
-	}
-	if err := install.RemoveStartupState(paths); err != nil {
-		r.fail(err)
-		return
-	}
-	if err := remote.RecordHostVersion(home, r.Running); err != nil {
-		r.fail(err)
-	}
+	r.addPending(record)
 }
 
-// refreshRules writes the missing and outdated rule files. A rule file changed locally is kept
-// and pending: replacing it needs the backup decision of kander doctor.
-func (r *VersionRefresh) refreshRules(paths config.InstallPaths) {
-	if _, err := install.RepairRules(paths); err != nil {
-		r.fail(err)
-		return
-	}
-	report, err := install.InspectRules(paths)
-	if err != nil {
-		r.fail(err)
-		return
-	}
-	for _, name := range report.Missing {
-		r.fail(errors.New(config.Text("install.rule_missing", name)))
-	}
-	for _, name := range report.Outdated {
-		r.fail(errors.New(config.Text("install.rule_outdated", name)))
-	}
-	if len(report.Modified) > 0 {
-		r.Pending = append(r.Pending, config.Text("menu.doctor_confirm_modified_rules", len(report.Modified)))
-	}
-}
-
-// repairGlobal is the part of the doctor repair that writes outside every project: the stale
-// binary left by an update and the schema of the scope config.json, when it exists. It never
-// creates config.json (bare kander's first launch does), never replaces an agent or a launcher
-// (that choice depends on the environment doctor probes), and never touches a project. What
-// doctor would ask about is pending.
-func (r *VersionRefresh) repairGlobal(paths config.InstallPaths, record remote.HostRecord) {
-	install.CleanupStaleBinary(paths)
-	exists, err := config.Exists()
-	if err != nil {
-		r.fail(err)
-	} else if exists {
-		if _, _, err := config.Repair(nil); err != nil {
-			r.fail(errors.New(config.Text("menu.config_repair_failed") + err.Error()))
-		}
-	}
+// addPending lists what an interactive doctor would ask about: the session file stores and the
+// cleanup of other kander executables on PATH.
+func (r *VersionRefresh) addPending(record remote.HostRecord) {
 	if scope, err := config.LoadScope(true); err == nil {
 		for _, name := range config.AgentNames(scope) {
 			if _, _, ok := sessionFileInheritSpec(scope, name); ok {
@@ -273,27 +220,5 @@ func (r *VersionRefresh) repairGlobal(paths config.InstallPaths, record remote.H
 	}
 	if binaries := install.PathKanderExecutables(pathList); pathCleanupOffered(binaries) {
 		r.Pending = append(r.Pending, config.Text("menu.doctor_confirm_path_cleanup", len(binaries)))
-	}
-}
-
-// refreshScan scans the registered projects again with the PATH and the config_home.env values
-// of the last scan, keeping both. Without a recorded PATH it scans nothing: kander doctor records
-// one. A project whose configuration cannot be read is pending, not a failure: the user fixes it.
-func (r *VersionRefresh) refreshScan(home string, record remote.HostRecord) {
-	if len(record.Projects) == 0 {
-		return
-	}
-	env, ok := recordedScanEnvironment(record)
-	if !ok {
-		r.Pending = append(r.Pending, config.Text("versionrefresh.scan_needs_doctor"))
-		return
-	}
-	_, problems, err := scanHost(home, time.Now(), env)
-	if err != nil {
-		r.fail(errors.New(config.Text("host.scan_failed", err.Error())))
-		return
-	}
-	for _, problem := range problems {
-		r.Pending = append(r.Pending, config.Text("host.scan_project_failed", problem.Project, problem.Root, problem.Error))
 	}
 }

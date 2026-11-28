@@ -195,7 +195,6 @@ func reportHost() bool {
 		return false
 	}
 	healthy := true
-	hint(config.Text("host.doctor_heading"))
 	if cfg, err := config.Load(false); err == nil && cfg.Project.Name != "" {
 		healthy = registerBoundCheckout(home, cfg) && healthy
 	}

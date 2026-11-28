@@ -20,8 +20,8 @@ var refreshForVersion = menu.RefreshForVersion
 // retired project install the binary runs from, runs the version refresh when host.json records
 // another kander version than the running one, and removes what earlier releases wrote into the
 // agents' global rules files, once per configuration directory. They report through notices and
-// never fail the command. Bare kander leaves the version refresh to the TUI, which shows the
-// doctor report after it.
+// never fail the command. Bare kander runs no version refresh: the TUI runs its startup check,
+// which enters the install flow while the install steps of this version have not completed.
 func startupMaintenance(c *cobra.Command) {
 	if startupExempt(c) {
 		return
@@ -44,7 +44,8 @@ func startupMaintenance(c *cobra.Command) {
 }
 
 // startupExempt reports the commands that skip startupMaintenance, the version refresh included:
-// the ones that only print static text (version, help), uninstall, which removes the global
+// the ones that only print static text (version, help), install, which writes nothing before its
+// confirmation page and then runs the install steps itself, uninstall, which removes the global
 // injection itself, the background worker and the foreground server (a managed service runs it
 // too), which other kander commands start, and guard-write, which agent hooks call before every
 // write.
@@ -54,7 +55,7 @@ func startupExempt(c *cobra.Command) bool {
 		top = top.Parent()
 	}
 	switch top.Name() {
-	case "version", "help", "uninstall", "worker", "guard-write":
+	case "version", "help", "install", "uninstall", "worker", "guard-write":
 		return true
 	case "server":
 		if foreground, err := c.Flags().GetBool("foreground"); err == nil && foreground {

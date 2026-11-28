@@ -18,7 +18,7 @@
   "herdr_core.doctor_not_in_path": "配置的 launcher 是 herdr-core, 但 hc 不在 PATH 中; 请安装 herdr-core, 或在看板设置面板中选择其他 launcher.",
   "herdr_core.doctor_launcher_not_running": "配置的 launcher 是 herdr-core, 但 herdr-core 未运行: {{.V0}}. 请启动 Herdr App 或运行 `hc server start`.",
   "herdr_core.doctor_agents_unreported": "配置的 launcher 是 herdr-core. 以下执行 Agent 不通过 OSC 7501 上报状态 (program_status): {{.V0}}. 它们可以运行, 但看板上显示 ◌ 而不是工作状态, notify 投递时也不等待 Agent 空闲.",
-  "herdr_core.doctor_ready": "[-] launcher=herdr-core 会新建一个 herdr-core 终端并在其中启动 Agent",
+  "herdr_core.doctor_ready": "launcher=herdr-core 会新建一个 herdr-core 终端并在其中启动 Agent",
   "herdr_core.menu_choice": "新建 herdr-core 终端 (Herdr App)",
   "program_status.agent_definition_invalid": "program_status 无效: reports 为 true 时必须提供 app, reports 为 false 时 app 必须为空.",
   "program_status.agent_alive_unreported": "Agent 不上报状态 (OSC 7501); 已用会话标记确认 pane",

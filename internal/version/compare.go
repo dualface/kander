@@ -142,3 +142,36 @@ func comparePrerelease(a, b string) int {
 	}
 	return 0
 }
+
+// IsDev reports whether value is a development build: the plain "dev" a build without a tag
+// injects, or a version whose prerelease or build identifiers contain "dev" (for example
+// "2.0.0-dev+8df9c3d"). Compare orders such a version after a lower beta of the same base, so a
+// caller that must replace development builds asks IsDev instead of relying on the order.
+func IsDev(value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" || value == "dev" {
+		return true
+	}
+	match := releaseRE.FindStringSubmatch(value)
+	if match == nil {
+		return false
+	}
+	for _, part := range match[4:6] {
+		for id := range strings.SplitSeq(part, ".") {
+			if strings.Contains(strings.ToLower(id), "dev") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// NeedsUpgrade reports whether a process that runs version other should be replaced by the
+// binary of version current: other differs from current and is a development build or orders
+// below current. A newer other is never downgraded.
+func NeedsUpgrade(other, current string) bool {
+	if other == current {
+		return false
+	}
+	return IsDev(other) || Compare(other, current) < 0
+}

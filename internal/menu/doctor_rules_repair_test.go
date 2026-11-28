@@ -9,8 +9,8 @@ import (
 	"testing"
 )
 
-// Doctor repair must name every rule file it rewrote from the embedded copy, and stay
-// silent once the installed set converges. The config pins language=en so the asserted
+// The doctor file changes must name every rule file the install steps wrote from the embedded
+// copy, and list none once the installed set converges. The config pins language=en so the asserted
 // text does not depend on the environment locale.
 func TestDoctorReportsRewrittenRuleFiles(t *testing.T) {
 	h := newHarness(t)
@@ -21,7 +21,7 @@ func TestDoctorReportsRewrittenRuleFiles(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("doctor=%d %s", code, out)
 	}
-	if !strings.Contains(out, "rewrote rule file from the embedded copy: KANDER-AGENTS.md") {
+	if !strings.Contains(out, "+ KANDER-AGENTS.md") {
 		t.Fatalf("missing rewrite report: %s", out)
 	}
 	// A converged install reports nothing and rewrites nothing.
@@ -29,7 +29,7 @@ func TestDoctorReportsRewrittenRuleFiles(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("doctor=%d %s", code, out)
 	}
-	if strings.Contains(out, "embedded copy") {
+	if strings.Contains(out, "+ KANDER-") || strings.Contains(out, "~ KANDER-") {
 		t.Fatalf("unexpected rewrite report on converged rules: %s", out)
 	}
 	// A deleted rule file is restored and reported by name.
@@ -41,7 +41,7 @@ func TestDoctorReportsRewrittenRuleFiles(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("doctor=%d %s", code, out)
 	}
-	if !strings.Contains(out, "rewrote rule file from the embedded copy: KANDER-CODE-RULES.md") {
+	if !strings.Contains(out, "+ KANDER-CODE-RULES.md") {
 		t.Fatalf("missing rewrite report for restored file: %s", out)
 	}
 	if strings.Contains(out, "rule file is missing") {

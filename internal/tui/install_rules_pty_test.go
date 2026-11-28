@@ -10,10 +10,10 @@ import (
 	"time"
 )
 
-// TestInstallWizardAsksOnlyLanguageAndWritesNoAgentFiles drives kander install:
-// cancelling at the language step writes nothing, and completing the language step
-// installs without showing any agent file plan or writing into ~/.claude/.
-func TestInstallWizardAsksOnlyLanguageAndWritesNoAgentFiles(t *testing.T) {
+// TestInstallWizardConfirmsBeforeWritingAndWritesNoAgentFiles drives kander install: the notice
+// comes first, cancelling at the language step or on the confirmation page writes nothing, and
+// confirming installs without showing an agent file plan or writing into ~/.claude/.
+func TestInstallWizardConfirmsBeforeWritingAndWritesNoAgentFiles(t *testing.T) {
 	bin := buildKander(t)
 	home, env := isolatedHome(t)
 	for _, dir := range []string{".agents", ".local"} {
@@ -30,39 +30,66 @@ func TestInstallWizardAsksOnlyLanguageAndWritesNoAgentFiles(t *testing.T) {
 			childEnv = append(childEnv, item)
 		}
 	}
-	// Cancel at the language step: nothing is written.
-	cancel := startPTYAt(t, home, bin, childEnv, "--lang", "en", "install")
-	if !cancel.waitForPlain("enter submit", 10*time.Second) {
-		t.Fatalf("missing language step: %s", cancel.text())
+	nothingWritten := func(stage string) {
+		t.Helper()
+		for _, path := range []string{
+			filepath.Join(home, ".agents"),
+			filepath.Join(home, ".config", "kander"),
+			filepath.Join(home, ".local"),
+			filepath.Join(home, ".claude", "CLAUDE.md"),
+		} {
+			if _, err := os.Lstat(path); !os.IsNotExist(err) {
+				t.Fatalf("install cancelled at %s wrote %s: %v", stage, path, err)
+			}
+		}
 	}
+	step := func(run *ptySession, text string) {
+		t.Helper()
+		if !run.waitForPlain(text, 15*time.Second) {
+			t.Fatalf("missing %q: %s", text, run.text())
+		}
+	}
+	// Ctrl+C at the language step: nothing is written.
+	cancel := startPTYAt(t, home, bin, childEnv, "--lang", "en", "install")
+	step(cancel, "does not change the global configuration files")
+	cancel.send("\r")
+	step(cancel, "Language")
 	cancel.send("\x03")
 	select {
 	case <-cancel.done:
 	case <-time.After(10 * time.Second):
 		t.Fatalf("install did not exit: %s", cancel.text())
 	}
-	if !strings.Contains(cancel.text(), "installation cancelled") {
-		t.Fatalf("missing cancel notice: %s", cancel.text())
-	}
-	for _, path := range []string{
-		filepath.Join(home, ".agents"),
-		filepath.Join(home, ".config", "kander"),
-		filepath.Join(home, ".local"),
-		filepath.Join(home, ".claude", "CLAUDE.md"),
-	} {
-		if _, err := os.Lstat(path); !os.IsNotExist(err) {
-			t.Fatalf("cancelled install wrote %s: %v", path, err)
-		}
-	}
-	// Confirming Language completes directly without any agent file plan or multi-select.
+	step(cancel, "Installation cancelled")
+	nothingWritten("the language step")
+	// Cancel on the confirmation page: still nothing is written.
+	declined := startPTYAt(t, home, bin, childEnv, "--lang", "en", "install")
+	step(declined, "does not change the global configuration files")
+	declined.send("\r")
+	step(declined, "Language")
+	declined.send("\r")
+	step(declined, "Install a server on this host")
+	declined.send("\r")
+	step(declined, "Listen address")
+	declined.send("\r")
+	step(declined, "Confirm the installation")
+	declined.send("\x1b[B")
+	declined.send("\r")
+	step(declined, "Installation cancelled")
+	nothingWritten("the confirmation page")
+	// Confirming installs and prints the doctor report with the kander init example.
 	run := startPTYAt(t, home, bin, childEnv, "--lang", "en", "install")
-	if !run.waitForPlain("enter submit", 10*time.Second) {
-		t.Fatalf("missing language step: %s", run.text())
-	}
+	step(run, "does not change the global configuration files")
 	run.send("\r")
-	if !run.waitForPlain("Doctor report above", 20*time.Second) {
-		t.Fatalf("install did not complete after language confirmation: %s", run.text())
-	}
+	step(run, "Language")
+	run.send("\r")
+	step(run, "Install a server on this host")
+	run.send("\r")
+	step(run, "Listen address")
+	run.send("\r")
+	step(run, "Confirm the installation")
+	run.send("\r")
+	step(run, "kander init")
 	out := run.text()
 	for _, forbidden := range []string{"Kander will write these agent files", "kander-leader/SKILL.md", "Choose the agents"} {
 		if strings.Contains(out, forbidden) {
