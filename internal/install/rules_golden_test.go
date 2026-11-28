@@ -412,6 +412,53 @@ func TestRulesProvidersGoldenSymlinks(t *testing.T) {
 	compareGolden(t, rulesGoldenSymlinkFile, g.String())
 }
 
+// A host whose PATH starts at a Homebrew kander and whose HOMEBREW_PREFIX names that prefix
+// must not leak into the golden transcripts: the fixture hides it, so the uninstall plan neither
+// names the prefix nor skips a Homebrew entry.
+func TestRulesProvidersGoldenIgnoresHostHomebrew(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Homebrew links are POSIX")
+	}
+	prefix := t.TempDir()
+	cellarDir := filepath.Join(prefix, "Cellar", BrewFormulaBeta, "2.0.0-beta.4", "bin")
+	if err := os.MkdirAll(cellarDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFakeKander(t, cellarDir)
+	brewBin := filepath.Join(prefix, "bin")
+	if err := os.MkdirAll(brewBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(brewBin, binaryName())
+	if err := os.Symlink(filepath.Join("..", "Cellar", BrewFormulaBeta, "2.0.0-beta.4", "bin", binaryName()), link); err != nil {
+		t.Fatal(err)
+	}
+	// The host environment exists before the fixture runs, as it does on a developer machine.
+	t.Setenv("PATH", brewBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HOMEBREW_PREFIX", prefix)
+	if found := brewEntry(); found != link {
+		t.Fatalf("the fake prefix is not a Homebrew kander to the real lookup: got %q, want %q", found, link)
+	}
+
+	var global goldenCombo
+	for _, c := range goldenCombos {
+		if !c.project {
+			global = c
+			break
+		}
+	}
+	project, target, home := goldenEnvironment(t, global)
+	g := &goldenTranscript{home: home}
+	writeIntegrateFile(t, target, globalBlock(global.agent))
+	goldenApplyUninstall(g, project.Paths, target)
+	got := g.String()
+	for _, leak := range []string{filepath.ToSlash(prefix), config.Text("install.uninstall_binary_brew", BrewFormulaBeta)} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("apply uninstall transcript leaks the host Homebrew kander %q:\n%s", leak, got)
+		}
+	}
+}
+
 func compareGolden(t *testing.T, name, got string) {
 	t.Helper()
 	if os.Getenv("KANDER_UPDATE_GOLDEN") != "" {
