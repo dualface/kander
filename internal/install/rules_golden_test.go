@@ -412,9 +412,9 @@ func TestRulesProvidersGoldenSymlinks(t *testing.T) {
 	compareGolden(t, rulesGoldenSymlinkFile, g.String())
 }
 
-// A host whose PATH starts at a Homebrew kander and whose HOMEBREW_PREFIX names that prefix
-// must not leak into the golden transcripts: the fixture hides it, so the uninstall plan neither
-// names the prefix nor skips a Homebrew entry.
+// A host whose PATH starts at a Homebrew kander, whose HOMEBREW_PREFIX names that prefix, and
+// whose built-in prefixes hold it must not leak into the golden transcripts: the fixture hides
+// it, so the uninstall plan neither names the prefix nor skips a Homebrew entry.
 func TestRulesProvidersGoldenIgnoresHostHomebrew(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Homebrew links are POSIX")
@@ -433,7 +433,15 @@ func TestRulesProvidersGoldenIgnoresHostHomebrew(t *testing.T) {
 	if err := os.Symlink(filepath.Join("..", "Cellar", BrewFormulaBeta, "2.0.0-beta.4", "bin", binaryName()), link); err != nil {
 		t.Fatal(err)
 	}
-	// The host environment exists before the fixture runs, as it does on a developer machine.
+	// The host environment exists before the fixture runs, as it does on a developer machine: the
+	// Homebrew kander is on PATH, named by HOMEBREW_PREFIX, and under a built-in prefix.
+	oldBuiltin := builtinBrewPrefixes
+	t.Cleanup(func() { builtinBrewPrefixes = oldBuiltin })
+	builtinBrewPrefixes = []string{prefix}
+	t.Setenv("HOMEBREW_PREFIX", "")
+	if found, ok := searchBrewKander(); !ok || found.Link != link {
+		t.Fatalf("the built-in prefix is not a Homebrew kander to the real lookup: got %+v, want %q", found, link)
+	}
 	t.Setenv("PATH", brewBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("HOMEBREW_PREFIX", prefix)
 	if found := brewEntry(); found != link {

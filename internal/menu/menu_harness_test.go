@@ -27,6 +27,7 @@ var repoRoot string
 func TestMain(m *testing.M) {
 	terminaltest.Main()
 	terminaltest.ClearEnv()
+	hideHostHomebrew()
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
 		os.Exit(1)
@@ -37,7 +38,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	testKander = filepath.Join(dir, "kander")
-	cmd := exec.Command("go", "build", "-o", testKander, "./cmd/kander")
+	cmd := exec.Command("go", "build", "-ldflags", installtest.HideHostHomebrewLDFlags, "-o", testKander, "./cmd/kander")
 	cmd.Dir = repoRoot
 	if out, err := cmd.CombinedOutput(); err != nil {
 		os.Stderr.Write(out)
@@ -63,6 +64,7 @@ func envWith(home, configPath, path string) []string {
 		"HERDR_ENV": {}, "HERDR_WORKSPACE_ID": {}, "HERDR_TAB_ID": {}, "HERDR_PANE_ID": {},
 		"LUVUS_ENV": {}, "LUVUS_PANE_ID": {},
 		"TMUX": {}, "GIT_DIR": {}, "GIT_WORK_TREE": {}, "GIT_COMMON_DIR": {},
+		"HOMEBREW_PREFIX": {},
 	}
 	for _, name := range installtest.AgentConfigEnvNames() {
 		blocked[name] = struct{}{}

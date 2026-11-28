@@ -105,6 +105,7 @@ func (f updateRoundTrip) RoundTrip(request *http.Request) (*http.Response, error
 func stubUpdateCheck(t *testing.T, current, executable, body string) *int {
 	t.Helper()
 	stubPackaged(t, false)
+	isolateHostHomebrew(t)
 	oldVersion, oldClient, oldExecutable := version.Version, updateCheckHTTPClient, updateExecutable
 	t.Cleanup(func() {
 		version.Version, updateCheckHTTPClient, updateExecutable = oldVersion, oldClient, oldExecutable

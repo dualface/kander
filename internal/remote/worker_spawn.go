@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/svcinstall"
 	"github.com/dualface/kander/v2/internal/version"
@@ -91,6 +92,16 @@ func StartWorker(home, executable string, extraEnv ...string) (*WorkerProcess, e
 	return p, nil
 }
 
+// detachedWorkerExecutable is the kander a detached worker runs: the Homebrew link
+// when this host has a Homebrew kander, as a worker service would, otherwise the
+// running binary.
+func detachedWorkerExecutable() (string, error) {
+	if brew, ok := install.FindBrewKander(); ok {
+		return brew.Link, nil
+	}
+	return os.Executable()
+}
+
 // startWorkerFor starts the worker of home, which no process runs: through the
 // worker service when one is installed for home, otherwise detached with start.
 func startWorkerFor(home string, start func(home, executable string) error) error {
@@ -101,11 +112,11 @@ func startWorkerFor(home string, start func(home, executable string) error) erro
 	} else if ok {
 		return svcinstall.Start(ctx, svcinstall.KindWorker)
 	}
-	self, err := os.Executable()
+	executable, err := detachedWorkerExecutable()
 	if err != nil {
 		return err
 	}
-	return start(home, self)
+	return start(home, executable)
 }
 
 // EnsureWorker starts the background worker of home unless one runs. The
@@ -127,9 +138,10 @@ func EnsureWorker(home string) error {
 // detached process in a test binary.
 func EnsureWorkerChecked(home string) (notice string, err error) {
 	return ensureWorker(home, func(home, executable string) error {
-		// The executable of a test binary is the test binary itself: started
-		// as a worker it runs every test again and keeps worker.log open,
-		// which a Windows test cannot remove.
+		// In a test binary the executable is the test binary itself, or the
+		// Homebrew kander of the host: the test binary started as a worker
+		// runs every test again and keeps worker.log open, which a Windows
+		// test cannot remove; a real worker would serve a temporary home.
 		if !workerStartAllowed() {
 			return nil
 		}

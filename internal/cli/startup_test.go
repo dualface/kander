@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/menu"
 )
 
@@ -157,5 +158,49 @@ func TestVersionRefreshOnlyAddsNotices(t *testing.T) {
 	_, refreshedOut, stderr := run(refreshed, "config")
 	if refreshedOut != plainOut || strings.Count(stderr, "\n") != 1 || !strings.Contains(stderr, "2.0.0") {
 		t.Fatalf("stdout changed or stderr is not one line: %q", stderr)
+	}
+}
+
+// Bare kander and doctor run by another binary beside a Homebrew kander skip the legacy cleanup;
+// every other command, and both commands run by the Homebrew kander, keep it.
+func TestStartupMaintenanceSkipsTheCleanupForAnotherBinary(t *testing.T) {
+	resetLang(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	stubRefresh(t, menu.VersionRefresh{Status: menu.VersionRefreshCurrent})
+	// Another binary turns the empty-overlay switch on for the process; turn it off afterwards.
+	reset := config.KeepEmptyOverlay()
+	reset()
+	t.Cleanup(reset)
+	cleanups := 0
+	oldClean, oldOther := autoCleanLegacy, runningOtherBinary
+	t.Cleanup(func() { autoCleanLegacy, runningOtherBinary = oldClean, oldOther })
+	autoCleanLegacy = func(config.InstallPaths) install.LegacyCleanup { cleanups++; return install.LegacyCleanup{} }
+	other := true
+	runningOtherBinary = func() (install.OtherBinary, bool) { return install.OtherBinary{}, other }
+	root := NewRoot()
+	find := func(args ...string) *cobra.Command {
+		c, _, err := root.Find(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	for _, c := range []*cobra.Command{root, find("doctor")} {
+		startupMaintenance(c)
+		if cleanups != 0 {
+			t.Fatalf("%s run by another binary ran the legacy cleanup", c.Name())
+		}
+	}
+	startupMaintenance(find("config"))
+	if cleanups != 1 {
+		t.Fatalf("config ran the legacy cleanup %d times", cleanups)
+	}
+	other = false
+	startupMaintenance(root)
+	startupMaintenance(find("doctor"))
+	if cleanups != 3 {
+		t.Fatalf("the Homebrew kander ran the legacy cleanup %d times, want 2 more", cleanups-1)
 	}
 }
