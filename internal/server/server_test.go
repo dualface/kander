@@ -508,6 +508,7 @@ func TestReviewGateAndCompletionOverTheServer(t *testing.T) {
 	if _, err := a.ReviewClose(t.Context(), "", map[string]any{"request": request, "evidence": evidence}, own); err != nil {
 		t.Fatal(err)
 	}
+	recordNoResiduals(t, a, task.TaskID, *own)
 	done, err := a.Move(t.Context(), "", task.TaskID, api.Move{State: "done", Result: "completed"}, own)
 	if err != nil || done.State != "done" || done.Claim.Status != api.ClaimReleased {
 		t.Fatalf("done must release the claim: %+v %v", done.Claim, err)
