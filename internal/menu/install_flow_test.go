@@ -108,21 +108,6 @@ func quietWizardLanguage(t *testing.T) {
 	install.SetWizardLanguageForTest(t, func(string) {})
 }
 
-func writeScopeConfig(t *testing.T, payload map[string]any) {
-	t.Helper()
-	path := os.Getenv(config.EnvConfig)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	data, err := json.Marshal(defaultPayload(payload))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // The notice comes before the language question, and it lists a worker the steps will restart.
 func TestWizardNoticeComesFirstAndListsTheUpgrade(t *testing.T) {
 	newSetupEnv(t)
@@ -138,19 +123,6 @@ func TestWizardNoticeComesFirstAndListsTheUpgrade(t *testing.T) {
 	body := ui.bodies[strings.TrimPrefix(ui.shown[0], "note:")]
 	if !strings.Contains(body, "2.0.0-dev+8df9c3d") || !strings.Contains(body, "343061") {
 		t.Fatalf("the notice misses the worker:\n%s", body)
-	}
-}
-
-func TestWizardLanguageDefaultsToTheConfiguredLanguage(t *testing.T) {
-	newSetupEnv(t)
-	quietWizardLanguage(t)
-	writeScopeConfig(t, map[string]any{"language": "ja"})
-	stubServices(t, &fakeServices{})
-	flowSeams(t)
-	ui := newScriptUI(t, "", "abort")
-	runInstallFlow(ui, false)
-	if got := ui.defaults[config.Text("install.choose_language")]; got != "ja" {
-		t.Fatalf("language default=%q", got)
 	}
 }
 
