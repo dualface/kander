@@ -76,5 +76,5 @@ kander residual triage --accept-proposed --kind human --category environment
 
 - `record` on a card outside `working/` and `review/`, by a session without the card's claim, or with a missing or stale dispatch authorization on a bound card.
 - An unknown category, a blank `text`, a field above its limit (`text` 4096 bytes, other fields 2048 bytes), a control character other than TAB and LF, more than 200 items, items together with `--none`, or an empty record without `--none`.
-- A triage batch with an unknown or replaced item, an unknown state, a reference its state does not accept, `no-action` without a reason, more than 500 records, or a `leader` write without `--decision`. One bad record refuses the whole batch; a refused command changes nothing.
+- A triage batch with an unknown or replaced item, an unknown state, a reference its state does not accept, `no-action` without a reason, more than 500 records, or a `leader` write without `--decision`. One bad record refuses the whole batch; a refused command changes nothing. `--accept-proposed` checks every pending proposal again under the same rules and refuses the whole batch when one no longer passes, for example a `duplicate` whose item a later completion record replaced.
 - An attributed write whose configured hook cannot identify the caller fails with `attribution_required`.

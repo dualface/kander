@@ -121,6 +121,13 @@ func (tx *Transaction) AcceptResidualProposals(kind string, filter ResidualFilte
 			if proposal == nil {
 				continue
 			}
+			// A proposal was valid when it was written, but its reference may
+			// have changed since, for example a duplicate's item replaced by a
+			// later completion record. Check it again as a decision written
+			// now would be; one stale proposal refuses the whole batch.
+			if _, err := l.validateTriage(ResidualTriageInput{ItemID: item.ItemID, State: proposal.State, Ref: proposal.Ref, Reason: proposal.Reason, Evidence: proposal.Evidence}); err != nil {
+				return nil, err
+			}
 			r, err := l.appendTriage(c, ResidualTriage{
 				ItemID: item.ItemID, State: proposal.State, Ref: proposal.Ref, Reason: proposal.Reason, Evidence: proposal.Evidence,
 				Author: author, AuthorKind: kind, Decision: decision, AcceptedFrom: proposal.RecordID, RecordedAt: stamp,

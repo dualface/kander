@@ -250,6 +250,37 @@ func TestResidualTriageProposalsDecisionsAndAccept(t *testing.T) {
 	}
 }
 
+func TestResidualAcceptRefusesAProposalWhoseReferenceWasReplaced(t *testing.T) {
+	root := tempBoard(t)
+	first := gateCard(t, root, "residual-accept-a")
+	second := gateCard(t, root, "residual-accept-b")
+	if _, err := recordResiduals(root, first, ResidualRecordInput{Items: items("a", "c")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recordResiduals(root, second, ResidualRecordInput{Items: items("b")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := triageResiduals(root, ResidualAuthorAgent, "triage-agent", "",
+		ResidualTriageInput{ItemID: first + ".001", State: "duplicate", Ref: second + ".001"},
+		ResidualTriageInput{ItemID: first + ".002", State: "batched", Ref: "device-verification"}); err != nil {
+		t.Fatal(err)
+	}
+	// The executing agent of the second card replaces the item the duplicate names.
+	if _, err := recordResiduals(root, second, ResidualRecordInput{None: true}); err != nil {
+		t.Fatal(err)
+	}
+	before := residualFiles(t, root)
+	_, err := acceptResiduals(root, ResidualAuthorHuman, "", ResidualFilter{})
+	requireBoardCode(t, err, "board.residual_ref_invalid")
+	if after := residualFiles(t, root); strings.Join(after, "") != strings.Join(before, "") {
+		t.Fatal("a refused accept wrote decisions")
+	}
+	open, err := ListResiduals(root, ResidualFilter{Task: first})
+	if err != nil || len(open) != 2 || open[0].Decision != nil || open[1].Decision != nil {
+		t.Fatalf("items after the refused accept = %+v, %v", open, err)
+	}
+}
+
 func TestResidualListFilters(t *testing.T) {
 	root := tempBoard(t)
 	id := gateCard(t, root, "residual-filter")
