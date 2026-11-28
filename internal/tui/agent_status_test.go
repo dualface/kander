@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/liveness"
 )
 
@@ -79,6 +80,8 @@ func TestAgentStatusClassifiesReports(t *testing.T) {
 		{aliveReport("idle"), agentWaiting},
 		{aliveReport("done"), agentWaiting},
 		{aliveReport("unknown"), agentUnknown},
+		{aliveReport(liveness.RuntimeUnreported), agentUnreported},
+		{liveness.Report{Status: liveness.Unknown, RuntimeState: liveness.RuntimeUnreported}, agentUnknown},
 		{liveness.Report{Status: liveness.Stopped}, agentLost},
 		{liveness.Report{Status: liveness.Unknown}, agentUnknown},
 	} {
@@ -90,7 +93,7 @@ func TestAgentStatusClassifiesReports(t *testing.T) {
 	for _, glyph := range agentClassGlyphs {
 		glyphs[glyph] = true
 	}
-	if len(glyphs) != 5 {
+	if len(glyphs) != 6 {
 		t.Fatalf("display classes share glyphs: %v", agentClassGlyphs)
 	}
 }
@@ -246,6 +249,23 @@ func TestAgentStatusMarkFollowsWindowAndKeepsGeometry(t *testing.T) {
 	}
 }
 
+// An agent that does not report OSC 7501 shows its own mark on the title and
+// in the detail line, not the unknown mark.
+func TestAgentStatusShowsUnreportedMark(t *testing.T) {
+	app, _, _ := agentTestApp(inFlightTasks(), func(liveness.AgentStatusInput) liveness.Report {
+		return aliveReport(liveness.RuntimeUnreported)
+	})
+	app.requestAgentStatus()
+	finishQueuedWork(t, app)
+	task := app.Model.Tasks[0]
+	if title := app.boardCardLines(task, 40)[0]; !strings.HasPrefix(title, "◌ working") {
+		t.Fatalf("title=%q", title)
+	}
+	if line := app.agentStatusLine(task); !strings.Contains(line, "◌ "+config.Text("tui.agent_status_unreported")) {
+		t.Fatalf("line=%q", line)
+	}
+}
+
 func TestAgentStatusDetailLineIsSanitized(t *testing.T) {
 	app, _, _ := agentTestApp(inFlightTasks(), func(liveness.AgentStatusInput) liveness.Report {
 		report := aliveReport("idle")
@@ -271,7 +291,7 @@ func TestAgentStatusHelpLegendListsEveryMark(t *testing.T) {
 	if len(legend) != len(agentClassGlyphs) {
 		t.Fatalf("legend=%v", legend)
 	}
-	for index, class := range []agentClass{agentWorking, agentBlocked, agentWaiting, agentLost, agentUnknown} {
+	for index, class := range []agentClass{agentWorking, agentBlocked, agentWaiting, agentLost, agentUnreported, agentUnknown} {
 		if legend[index].Keys != agentClassGlyphs[class] || legend[index].Desc == "" {
 			t.Fatalf("entry %d=%+v", index, legend[index])
 		}

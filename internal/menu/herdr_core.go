@@ -32,8 +32,9 @@ func herdrCoreInstalled() bool {
 }
 
 // validateHerdrCoreLauncher checks the configured herdr-core launcher: hc on
-// PATH, a running core, and execution agents that report their status through
-// OSC 7501, because herdr-core identifies agents only by those reports.
+// PATH and a running core. Execution agents that do not report their status
+// through OSC 7501 still run there, proved by their session marker, so they
+// only get a hint that their state is not shown.
 func validateHerdrCoreLauncher(cfg *config.Config, tools TerminalTools) bool {
 	if herdrCoreUnsupported() {
 		warning(herdrCoreUnsupportedText())
@@ -53,8 +54,7 @@ func validateHerdrCoreLauncher(cfg *config.Config, tools TerminalTools) bool {
 		warning(config.Text("herdr_core.doctor_launcher_not_running", tools.HerdrCoreDown))
 	}
 	if missing := agentsWithoutProgramStatus(cfg); len(missing) > 0 {
-		healthy = false
-		warning(config.Text("herdr_core.doctor_agents_unreported", strings.Join(missing, ", ")))
+		hint(config.Text("herdr_core.doctor_agents_unreported", strings.Join(missing, ", ")))
 	}
 	if healthy {
 		hint(config.Text("herdr_core.doctor_ready"))

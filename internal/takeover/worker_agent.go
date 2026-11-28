@@ -38,7 +38,9 @@ func stopWorkerAgent(ctx context.Context, target worker.AgentAddress) error {
 }
 func sameWorkerPane(ctx context.Context, backend terminal.Backend, pane terminal.PaneFacts, session launch.AgentSession, lookup config.AgentLookup) error {
 	if backend.Capabilities().AgentIdentity {
-		if pane.MatchAgentWith(session.Agent, lookup) != terminal.AgentMatches {
+		// An agent that does not report names no agent; the session marker
+		// checked below is then its whole identity.
+		if match := pane.MatchAgentWith(session.Agent, lookup); match != terminal.AgentMatches && match != terminal.AgentUnreported {
 			return errors.New("pane no longer proves the lost execution agent")
 		}
 		verdict, detail := terminal.MatchAgentSessionWith(ctx, lookup, session.Agent, pane.AgentSessionKind, pane.AgentSession, session.Reference)
