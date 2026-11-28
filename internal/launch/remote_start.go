@@ -65,7 +65,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if err != nil {
 		return result, err
 	}
-	project := remote.ProjectDir(cwd)
+	projectDir := remote.ProjectDir(cwd)
 	ctx, cancel := context.WithTimeout(context.Background(), remoteCall)
 	session, err := remote.Open(ctx, cfg, cwd)
 	cancel()
@@ -204,7 +204,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if launcher == "" {
 		launcher = cfg.Launcher
 	}
-	plan, err := prepareLaunch(launcher, project, verb)
+	plan, err := prepareLaunch(launcher, projectDir, verb)
 	if err != nil {
 		return result, err
 	}
@@ -242,7 +242,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	persistSession := !input.Native && sessionDiscovers(provider) && (sessionPersists(provider) || caps.SessionReport || caps.PaneMetadata)
 	discoverSession := caps.PaneMetadata || persistSession
 	launchFacts := sessionLaunch{
-		TaskID: task.TaskID, CWD: project, Program: program,
+		TaskID: task.TaskID, CWD: projectDir, Program: program,
 		Definition: sessionDef, Budget: plan.launchTimeout,
 	}
 	previous, err := snapshotSessions(provider, launchFacts, discoverSession)
@@ -366,7 +366,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		ServerURL: session.ServerURL, ClientID: session.Client.ClientID(), ProjectID: session.Info.ID, TaskID: grant.Task.TaskID,
 		ExecutionID: execution, Generation: grant.Claim.Generation, Token: grant.Token,
 		RenewInterval: grant.RenewInterval, TTL: grant.TTL, RenewedAt: time.Now().UTC(), Session: initialSession, Window: window,
-		ProjectDir: project,
+		ProjectDir: projectDir,
 	}
 	if err := session.SaveCredential(credential); err != nil {
 		return result, err
@@ -383,6 +383,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		_, err := session.Project.Execution(ctx, client.NewKey(), task.TaskID, u, own)
 		return err
 	}
+	launchDir := projectDir
 	if session.Info.Remote != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		sourceDir := cwd
@@ -403,9 +404,15 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		}
 		cancel()
 		if workspaceErr == nil {
-			project = workspace.Path
+			launchDir = workspace.Path
 			credential.Worktree, credential.Branch, credential.BaseCommit = workspace.Path, workspace.Branch, workspace.Base
-			plan, workspaceErr = prepareLaunch(launcher, project, verb)
+			// Keep projectDir as the terminal project key so every task of the
+			// same project shares one session (such as tmux-session) while the
+			// agent starts in its generation worktree (launchDir). On native
+			// restart, restart.SourceDir is the previous generation's worktree
+			// in the same repository, so projectDir is still this project's
+			// main worktree.
+			plan, workspaceErr = prepareLaunch(launcher, projectDir, verb)
 		}
 		if workspaceErr == nil {
 			workspaceErr = applyAgentDelivery(&plan, cfg, agentName)
@@ -419,7 +426,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			workspaceErr = executionUpdate(api.ExecutionUpdate{Action: api.ExecutionWorkspace, Branch: workspace.Branch, ExpectedRevision: grant.Task.Revision})
 		}
 		if workspaceErr == nil {
-			launchFacts.CWD, launchFacts.Budget = project, plan.launchTimeout
+			launchFacts.CWD, launchFacts.Budget = launchDir, plan.launchTimeout
 			previous, workspaceErr = snapshotSessions(provider, launchFacts, discoverSession)
 		}
 		if workspaceErr != nil {
@@ -523,7 +530,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	launchStart = nowFn()
 	// launchAgent starts the agent in the parent of root; the server-mode
 	// root is only that anchor, never a board.
-	outcome, err := launchAgent(plan, filepath.Join(project, "task-context"), name, inv, location, paneCB, &agentSession, true)
+	outcome, err := launchAgent(plan, filepath.Join(launchDir, "task-context"), name, inv, location, paneCB, &agentSession, true)
 	result.TaskID, result.Size, result.Agent = task.TaskID, kind, agentName
 	result.Plan, result.Outcome = plan, outcome
 	if err != nil {
