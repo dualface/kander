@@ -3,6 +3,7 @@ package install
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -99,11 +100,12 @@ func (o OtherBinary) Facts() []string {
 }
 
 // pathSuggestion adds the Homebrew bin directory to PATH; nil while it is on PATH already.
+// Homebrew exists only on POSIX systems, so the brew path is joined with "/" on every GOOS.
 func (o OtherBinary) pathSuggestion() []BrewSuggestion {
 	if o.BrewOnPath {
 		return nil
 	}
-	brew := filepath.Join(filepath.Dir(o.Brew.Link), "brew")
+	brew := path.Join(path.Dir(o.Brew.Link), "brew")
 	return []BrewSuggestion{{Label: config.Text("install.brew_suggest_path"), Command: `eval "$(` + brew + ` shellenv)"`}}
 }
 
