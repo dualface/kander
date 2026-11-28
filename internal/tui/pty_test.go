@@ -198,7 +198,7 @@ func (s *ptySession) waitExit(timeout time.Duration) error {
 func buildKander(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "kander")
-	build := exec.Command("go", "build", "-o", bin, "./cmd/kander")
+	build := exec.Command("go", "build", "-ldflags", installtest.HideHostHomebrewLDFlags, "-o", bin, "./cmd/kander")
 	build.Dir = moduleRoot(t)
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)

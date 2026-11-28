@@ -174,8 +174,9 @@ func doctorJSON(expand bool) int {
 	tools := CheckTerminalTools()
 	binaries := pathKanderBinaries()
 	// The version guard comes first: a running binary older than one on PATH stops doctor with
-	// its own diagnostic, which the person needs more than a refusal to repair.
-	if !runningKanderIsOutdated(binaries) {
+	// its own diagnostic, which the person needs more than a refusal to repair. Another binary
+	// beside a Homebrew kander repairs nothing, so it has nothing to ask either.
+	if _, other := runningOtherBinary(); !other && !runningKanderIsOutdated(binaries) {
 		if reasons := confirmationsOf(tools, binaries); len(reasons) > 0 {
 			return command.FailStatus(2, refuseDoctorConfirmations(reasons))
 		}

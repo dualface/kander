@@ -12,5 +12,21 @@
   "install.rule_replace_failed": "替换本地修改的规则文件 {{.V0}} 失败: {{.V1}}",
   "install.rule_backup_refused_link": "规则文件是链接, 未替换: {{.V0}}",
   "install.rule_replace_missing": "规则文件已不存在: {{.V0}}",
-  "install.update_store_managed": "kander 由 Microsoft Store 安装，更新由 Microsoft Store 管理"
+  "install.update_store_managed": "kander 由 Microsoft Store 安装，更新由 Microsoft Store 管理",
+  "install.brew_label_running": "当前运行",
+  "install.brew_label_homebrew": "Homebrew 版",
+  "install.brew_other_title": "当前运行的不是 Homebrew 版 kander",
+  "install.brew_install_stopped": "安装已停止：当前运行的不是 Homebrew 版 kander",
+  "install.brew_services_use": "服务和后台 worker 使用 Homebrew 版。",
+  "install.brew_nothing_written": "没有写入任何文件。",
+  "install.brew_steps_skipped": "已跳过安装步骤。",
+  "install.brew_suggestions": "建议",
+  "install.brew_suggest_path": "把 Homebrew 加入 PATH",
+  "install.brew_suggest_run": "用 Homebrew 版启动",
+  "install.brew_suggest_doctor": "用 Homebrew 版运行 doctor",
+  "install.brew_suggest_install": "用 Homebrew 版安装",
+  "install.brew_suggest_upgrade": "用 brew 升级",
+  "install.brew_suggest_remove": "不再需要时，可以删除",
+  "install.brew_press_enter": "按 Enter 打开看板。",
+  "install.update_use_brew": "当前运行的不是 Homebrew 版 kander，请用 brew 升级：{{.V0}}"
 }

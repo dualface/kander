@@ -6,5 +6,6 @@
   "update.restart_keys": "任意のキーを押すと新しいバージョンで再起動します",
   "update.running": "Kander {{.V0}} をインストールしています…",
   "update.success": "Kander {{.V0}} をインストールしました。",
-  "update.title": "Kander の更新"
+  "update.title": "Kander の更新",
+  "update.use_brew": "新しいバージョン {{.V0}} があります。brew でアップグレードしてください：{{.V1}}"
 }

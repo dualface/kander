@@ -80,6 +80,9 @@ var (
 	doctorAckOut io.Writer = os.Stderr
 )
 
+// runningOtherBinary reports another binary running beside a Homebrew kander; tests replace it.
+var runningOtherBinary = install.RunningOtherBinary
+
 // Run is the default TUI entry point used when no subcommand is given.
 func Run() int {
 	postInstall := os.Getenv(install.EnvPostInstall) != ""
@@ -93,7 +96,11 @@ func Run() int {
 	if err != nil {
 		return fail(err)
 	}
-	if !postInstall && configExists {
+	// Another binary beside a Homebrew kander is not the global entry: after its warning the board
+	// opens without the copy question, the startup check, the version refresh, and the first-launch
+	// doctor, so nothing it runs rewrites what the Homebrew kander installed.
+	skipStartup := postInstall || warnOtherBinary()
+	if !skipStartup && configExists {
 		if handled, code := checkStartupCopy(); handled {
 			return code
 		}
@@ -103,7 +110,7 @@ func Run() int {
 	// board opens after it either way. A process started by the install handoff skips both the
 	// check and the first-launch doctor: the install steps just ran.
 	entered := false
-	if !postInstall {
+	if !skipStartup {
 		check := checkStartupInstall()
 		if check.NotGlobalEntry {
 			for _, notice := range refreshForVersion().Notices() {
@@ -117,7 +124,7 @@ func Run() int {
 			}
 		}
 	}
-	if !postInstall && !entered && !configExists {
+	if !skipStartup && !entered && !configExists {
 		// The first launch outside the install flow probes the environment with doctor and
 		// produces a usable config; a failed health check does not stop the user from fixing
 		// the options. The report stays until the user acknowledges it.
@@ -298,4 +305,22 @@ func firstLaunchDoctor() {
 func waitDoctorAck() {
 	fmt.Fprint(doctorAckOut, config.Text("tui.doctor_report_above_press_enter_to_open_the_board"))
 	_, _ = bufio.NewReader(doctorAckIn).ReadString('\n')
+}
+
+// warnOtherBinary prints the warning of another binary beside a Homebrew kander and waits for
+// Enter, except for a development build in a source tree, which only prints it. It reports
+// whether the running binary is such a binary.
+func warnOtherBinary() bool {
+	other, ok := runningOtherBinary()
+	if !ok {
+		return false
+	}
+	fmt.Fprint(doctorAckOut, other.StartupWarning())
+	if other.InSourceTree {
+		fmt.Fprintln(doctorAckOut)
+		return true
+	}
+	fmt.Fprint(doctorAckOut, "\n"+config.Text("install.brew_press_enter"))
+	_, _ = bufio.NewReader(doctorAckIn).ReadString('\n')
+	return true
 }

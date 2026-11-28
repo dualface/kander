@@ -26,6 +26,9 @@ type doctorRun struct {
 	ExpandKept bool
 	Tools      TerminalTools
 	Binaries   []install.PathKanderBinary
+	// ReadOnly runs only the checks that read: another binary beside a Homebrew kander runs no
+	// install step, no repair, and asks nothing.
+	ReadOnly bool
 }
 
 // doctorOutcome is a finished doctor run: the health, what the install steps did, and the
@@ -45,12 +48,24 @@ func directDoctorRun(tools TerminalTools, binaries []install.PathKanderBinary, i
 }
 
 // runDoctor runs the version guard, the install steps, and the checks, and lays the report out
-// in style. The version guard stops an older binary before any question or step.
+// in style. The version guard stops an older binary before any question or step. Another binary
+// beside a Homebrew kander is warned about first, before the version guard, and then only reads.
 func runDoctor(run doctorRun, style reportStyle) doctorOutcome {
 	var outcome doctorOutcome
+	other, isOther := runningOtherBinary()
+	var otherLines []ReportLine
+	if isOther {
+		run.ReadOnly = true
+		otherLines = CaptureReport(func() {
+			defer setSection("")
+			setSection(sectionEnvironment)
+			warning(otherBinaryWarning(other))
+		})
+	}
 	guard := CaptureReport(func() { outcome.Healthy = reportOutdatedRunningKander(run.Binaries) })
 	if !outcome.Healthy {
-		outcome.Checks, outcome.Report = guard, guard
+		outcome.Checks = append(slices.Clone(otherLines), guard...)
+		outcome.Report = append(plainReport(otherLines), guard...)
 		return outcome
 	}
 	var init bool
@@ -59,6 +74,10 @@ func runDoctor(run doctorRun, style reportStyle) doctorOutcome {
 		defer setSection("")
 		outcome.Healthy, init, initProjects = doctorChecks(run, &outcome.Steps)
 	})
+	if isOther {
+		outcome.Healthy = false
+		outcome.Checks = append(otherLines, outcome.Checks...)
+	}
 	cfgPath, _ := config.ConfigPath()
 	view := doctorView{Source: run.Source, Language: run.Language, ConfigPath: cfgPath,
 		Files: outcome.Steps.Files, ExpandKept: run.ExpandKept, Lines: outcome.Checks,
@@ -90,10 +109,12 @@ func printReport(lines []ReportLine) {
 
 // doctorChecks runs the install steps and the environment checks, writing each line into its
 // section. It returns the health, whether the result suggests kander init, and the registered
-// projects whose rules files lack the reference.
+// projects whose rules files lack the reference. A read-only run skips the install steps, the
+// configuration repair, and every question, and reports the background worker for the services.
 func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, initProjects []string) {
 	tools := run.Tools
-	if run.Interactive {
+	interactive := run.Interactive && !run.ReadOnly
+	if interactive {
 		tools = offerHerdrInstall(tools)
 	}
 	healthy = true
@@ -105,22 +126,28 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 	}
 	agentConfig, agentConfigErr := config.Load(false)
 	agents := findAgents(agentConfig)
-	adjust, reportAdjust := doctorConfigAdjust(agents, tools, run.Interactive)
-	*steps = RunInstallSteps(SetupOptions{Language: run.Language, Server: run.Server, Source: run.Source,
-		Interactive: run.Interactive, AdjustConfig: adjust})
-	setSection(sectionFiles)
-	for _, item := range steps.Failures {
-		healthy = false
-		failure(item)
-	}
-	setSection(sectionServices)
-	if !reportServiceOutcomes(steps.Services) {
-		healthy = false
+	if run.ReadOnly {
+		setSection(sectionServices)
+		healthy = reportBackgroundWorker() && healthy
+	} else {
+		adjust, reportAdjust := doctorConfigAdjust(agents, tools, interactive)
+		*steps = RunInstallSteps(SetupOptions{Language: run.Language, Server: run.Server, Source: run.Source,
+			Interactive: interactive, AdjustConfig: adjust})
+		setSection(sectionFiles)
+		for _, item := range steps.Failures {
+			healthy = false
+			failure(item)
+		}
+		setSection(sectionServices)
+		if !reportServiceOutcomes(steps.Services) {
+			healthy = false
+		}
+		setSection(sectionEnvironment)
+		if !reportAdjust() {
+			healthy = false
+		}
 	}
 	setSection(sectionEnvironment)
-	if !reportAdjust() {
-		healthy = false
-	}
 	if loaded, loadErr := config.Load(false); loadErr != nil {
 		if agentConfigErr == nil {
 			warning(loadErr.Error())
@@ -140,11 +167,11 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 		}
 	}
 	setSection(sectionHost)
-	if !reportLegacyProjectInstall(true) {
+	if !reportLegacyProjectInstall(!run.ReadOnly) {
 		healthy = false
 	}
 	setSection(sectionEnvironment)
-	if !reportPathKanders(run.Interactive, run.Binaries) {
+	if !reportPathKanders(interactive, run.Binaries) {
 		healthy = false
 	}
 	reportTerminalTools(tools)

@@ -23,9 +23,8 @@ func TestRunningFromGlobalEntry(t *testing.T) {
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	oldBrew := uninstallBrewEntry
-	uninstallBrewEntry = func() string { return "" }
-	t.Cleanup(func() { uninstallBrewEntry = oldBrew })
+	isolateHostHomebrew(t)
+	useBrewLookup(t)
 
 	prefix := t.TempDir()
 	cellarDir := filepath.Join(prefix, "Cellar", "kander", "2.0.0", "bin")

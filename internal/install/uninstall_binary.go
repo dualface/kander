@@ -30,8 +30,6 @@ var (
 	uninstallExecutable = os.Executable
 	// uninstallVersion runs `<path> version` and returns its first output line.
 	uninstallVersion = probeVersionLine
-	// uninstallBrewEntry finds a kander that Homebrew manages.
-	uninstallBrewEntry = brewEntry
 	// removeEntry deletes the global entry without following a link.
 	removeEntry = fs.RemoveNonDirectoryIfExists
 	// startDeferredDelete starts a detached helper that deletes path once process pid exited.
@@ -51,14 +49,10 @@ func planBinaryRemoval(paths config.InstallPaths) []UninstallItem {
 	keep := func(reason string) {
 		items = append(items, UninstallItem{Action: UninstallKeep, Path: entry, Reason: reason})
 	}
-	brew := uninstallBrewEntry()
-	var brewResolved string
-	if brew != "" {
-		if resolved, err := filepath.EvalSymlinks(brew); err == nil {
-			brewResolved = resolved
-		} else {
-			brewResolved = brew
-		}
+	// The Homebrew kander counts wherever its prefix is, also off PATH.
+	var brew, brewResolved string
+	if found, ok := findBrewKander(); ok {
+		brew, brewResolved = found.Link, found.Resolved
 	}
 	info, err := os.Lstat(entry)
 	switch {
@@ -86,24 +80,6 @@ func planBinaryRemoval(paths config.InstallPaths) []UninstallItem {
 		items = append(items, UninstallItem{Action: UninstallSkip, Path: brew, Reason: config.Text("install.uninstall_binary_brew", BrewFormulaName(brewResolved))})
 	}
 	return items
-}
-
-// brewEntry returns the kander that Homebrew manages: the first kander on PATH when it resolves
-// into a Cellar, else the running binary when it does. It returns "" for neither.
-func brewEntry() string {
-	if found, err := firstPathBinary(os.Getenv("PATH"), pathNames()); err == nil && found != "" {
-		if resolved, err := filepath.EvalSymlinks(found); err == nil && isBrewManaged(resolved) {
-			return found
-		}
-	}
-	exe, err := uninstallExecutable()
-	if err != nil {
-		return ""
-	}
-	if resolved, err := filepath.EvalSymlinks(exe); err == nil && isBrewManaged(resolved) {
-		return exe
-	}
-	return ""
 }
 
 // probeVersionLine runs `<path> version` with a short deadline and returns its first line.

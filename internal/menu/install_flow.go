@@ -36,13 +36,20 @@ func NewInstallCommand() *cobra.Command {
 }
 
 // RunInstall is kander install: the wizard, then the copy, the install steps with the doctor
-// report, and the handoff to the installed entry.
+// report, and the handoff to the installed entry. Another binary beside a Homebrew kander stops
+// before the wizard with a non-zero status.
 func RunInstall() int {
+	prepareLanguage()
+	// Another binary beside a Homebrew kander is not the global entry: it writes nothing and
+	// points at brew and the Homebrew kander instead.
+	if other, ok := runningOtherBinary(); ok {
+		fmt.Fprint(os.Stderr, other.InstallRefusal())
+		return 1
+	}
 	if err := install.RequireInteractive(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	prepareLanguage()
 	code, _ := runInstallFlow(install.TerminalWizardUI{}, true)
 	return code
 }
