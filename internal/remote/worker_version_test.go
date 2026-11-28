@@ -74,6 +74,28 @@ func TestEnsureWorkerStartsNoticeFreeWhenNoWorkerHoldsTheLock(t *testing.T) {
 	}
 }
 
+// A command that claims inside a test binary reaches EnsureWorkerChecked with
+// no injected starter: it must not start the test binary as a worker.
+func TestEnsureWorkerStartsNothingInATestBinary(t *testing.T) {
+	if workerStarterInjected.Load() {
+		t.Fatal("another test left the worker starter injected")
+	}
+	home := filepath.Join(t.TempDir(), "client")
+	if err := ensureHome(home); err != nil {
+		t.Fatal(err)
+	}
+	notice, err := EnsureWorkerChecked(home)
+	if err != nil || notice != "" {
+		t.Fatalf("notice %q, error %v", notice, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "worker.log")); !os.IsNotExist(err) {
+		t.Fatalf("worker.log: %v", err)
+	}
+	if held, err := WorkerHeld(home); err != nil || held {
+		t.Fatalf("held %v, error %v", held, err)
+	}
+}
+
 func TestEnsureWorkerNoticeForARunningWorker(t *testing.T) {
 	englishText(t)
 	self, err := os.Executable()

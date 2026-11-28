@@ -112,6 +112,8 @@ func startWorkerFor(home string, start func(home, executable string) error) erro
 // worker is a detached `kander worker` process, independent of the TUI and
 // of the command that started it, or the worker service when one is
 // installed for home; a second worker exits on the lock.
+// In a test binary without an injected worker starter it starts no detached
+// process (see workerStartAllowed).
 func EnsureWorker(home string) error {
 	_, err := EnsureWorkerChecked(home)
 	return err
@@ -121,9 +123,16 @@ func EnsureWorker(home string) error {
 // this binary. The notice is a localized warning or hint for the user and is
 // empty when there is nothing to say: when this call started the worker (it is
 // this binary), when the versions are the same, and when the worker record
-// cannot be used (doctor reports that).
+// cannot be used (doctor reports that). Like EnsureWorker, it starts no
+// detached process in a test binary.
 func EnsureWorkerChecked(home string) (notice string, err error) {
 	return ensureWorker(home, func(home, executable string) error {
+		// The executable of a test binary is the test binary itself: started
+		// as a worker it runs every test again and keeps worker.log open,
+		// which a Windows test cannot remove.
+		if !workerStartAllowed() {
+			return nil
+		}
 		_, err := StartWorker(home, executable)
 		return err
 	})
