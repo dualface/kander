@@ -24,5 +24,10 @@
   "remote.residual_proposal": "建议：{{.V0}}",
   "remote.residual_recorded_none": "已记录：卡片 {{.V0}} 没有遗留问题。",
   "remote.residual_accepted": "已接受 {{.V0}} 条分诊建议。",
-  "remote.residual_superseded": "已替换"
+  "remote.residual_superseded": "已替换",
+  "board.disposition_ground_status": "只有 status 为 rejected 时才能带 ground",
+  "board.disposition_ground_value": "ground 只能是 factual 或 scope",
+  "server.residual_activation_damaged": "项目 {{.V1}} 的控制记录 {{.V0}} 已损坏。",
+  "server.residual_include_deferred_invalid": "include_deferred 必须是布尔值。",
+  "remote.residual_unsupported": "此项目服务不支持遗留清单。"
 }

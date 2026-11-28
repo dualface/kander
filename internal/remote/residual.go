@@ -136,7 +136,7 @@ func residualTriageUsage(c *cobra.Command, o residualTriageOptions) error {
 func residualProject(s *Session) (residualService, error) {
 	p, ok := s.Project.(residualService)
 	if !ok {
-		return nil, errors.New("the project service does not support the residual ledger")
+		return nil, errors.New(config.Text("remote.residual_unsupported"))
 	}
 	return p, nil
 }

@@ -24,5 +24,10 @@
   "remote.residual_proposal": "提案: {{.V0}}",
   "remote.residual_recorded_none": "記録しました: カード {{.V0}} に残課題はありません。",
   "remote.residual_accepted": "{{.V0}} 件の提案を受け入れました。",
-  "remote.residual_superseded": "置換済み"
+  "remote.residual_superseded": "置換済み",
+  "board.disposition_ground_status": "ground は status が rejected のときだけ指定できます",
+  "board.disposition_ground_value": "ground は factual または scope でなければなりません",
+  "server.residual_activation_damaged": "プロジェクト {{.V1}} の管理記録 {{.V0}} が破損しています。",
+  "server.residual_include_deferred_invalid": "include_deferred は真偽値でなければなりません。",
+  "remote.residual_unsupported": "このプロジェクトサービスは残課題台帳をサポートしていません。"
 }

@@ -30,7 +30,7 @@ func (p *project) openResidualActivation() error {
 		return err
 	}
 	if found && !a.Valid() {
-		return errors.New("control record " + residualActivationFile + " of project " + p.info.Name + " is damaged")
+		return errors.New(config.Text("server.residual_activation_damaged", residualActivationFile, p.info.Name))
 	}
 	if !found {
 		a = board.NewResidualActivation()
@@ -125,7 +125,7 @@ func parseResidualFilter(q url.Values) (board.ResidualFilter, error) {
 	if value := q.Get("include_deferred"); value != "" {
 		include, err := strconv.ParseBool(value)
 		if err != nil {
-			return f, apiError(api.CodeInvalidRequest, "include_deferred must be a boolean")
+			return f, apiError(api.CodeInvalidRequest, config.Text("server.residual_include_deferred_invalid"))
 		}
 		f.IncludeDeferred = include
 	}

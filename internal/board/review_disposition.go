@@ -347,10 +347,10 @@ func validateDisposition(d ReviewDisposition, run ReviewRun, item ReviewFinding,
 		return reviewError("fixed requires verification")
 	}
 	if d.Ground != "" && d.Status != "rejected" {
-		return reviewError("ground without rejected status")
+		return reviewError(t("board.disposition_ground_status"))
 	}
 	if d.Ground != "" && d.Ground != DispositionGroundFactual && d.Ground != DispositionGroundScope {
-		return reviewError("disposition ground must be factual or scope")
+		return reviewError(t("board.disposition_ground_value"))
 	}
 	if d.Status != "fixed" && (d.FixCommit != "" || d.Mechanical != "") {
 		return reviewError("fix evidence without fixed status")

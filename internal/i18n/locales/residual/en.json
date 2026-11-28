@@ -24,5 +24,10 @@
   "remote.residual_proposal": "proposal: {{.V0}}",
   "remote.residual_recorded_none": "Recorded: card {{.V0}} has no unresolved items.",
   "remote.residual_accepted": "Accepted {{.V0}} proposal(s).",
-  "remote.residual_superseded": "superseded"
+  "remote.residual_superseded": "superseded",
+  "board.disposition_ground_status": "ground is allowed only with the status rejected",
+  "board.disposition_ground_value": "ground must be factual or scope",
+  "server.residual_activation_damaged": "The control record {{.V0}} of project {{.V1}} is damaged.",
+  "server.residual_include_deferred_invalid": "include_deferred must be a boolean.",
+  "remote.residual_unsupported": "This project service does not support the residual ledger."
 }
