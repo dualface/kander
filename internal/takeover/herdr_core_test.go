@@ -100,6 +100,31 @@ func TestAgentWaitExitKeepsWaitingForUnreportedAgent(t *testing.T) {
 	}
 }
 
+// A cleared session marker means the agent that never reports left its pane:
+// the exit wait ends with the pane still there.
+func TestAgentWaitExitEndsWhenUnreportedMarkerIsCleared(t *testing.T) {
+	root, fakeBin := setupBoard(t)
+	writeFakeHC(t, fakeBin, root, "null")
+	program := filepath.Join(fakeBin, "hc")
+	script := mustReadFile(t, program)
+	cleared := strings.ReplaceAll(script, `"labels":{"kander.session":"s1"}`, `"labels":{}`)
+	if cleared == script {
+		t.Fatal("the fake hc carries no session label to clear")
+	}
+	if err := os.WriteFile(program, []byte(cleared), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	backend, ok := terminal.Lookup(builtin.HerdrCore)
+	if !ok {
+		t.Fatal("herdr-core is not registered")
+	}
+	address := terminal.Address{Container: "t8", Pane: "t8"}
+	paneExists, err := agentWaitExit(backend, program, address, launch.AgentSession{Agent: "agy", Reference: "s1"}, 5, nil)
+	if err != nil || !paneExists {
+		t.Fatalf("paneExists=%v err=%v", paneExists, err)
+	}
+}
+
 // The dismiss checks accept the pane of an agent that never reports by its
 // session marker, without a status, and refuse a pane of another session;
 // they send nothing either way.
