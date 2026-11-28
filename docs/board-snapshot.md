@@ -66,7 +66,7 @@ Tasks are ordered by state in board order, then by sort time descending, then by
 | Key             | Type    | Value                                                      |
 | --------------- | ------- | ---------------------------------------------------------- |
 | `status`        | string  | `alive`, `stopped`, `drifted`, `unknown`, `alive-orphaned`, `identity-mismatch`, `unprobeable` |
-| `runtime_state` | string  | `idle`, `working`, `blocked`, `done`, `unknown`            |
+| `runtime_state` | string  | `idle`, `working`, `blocked`, `done`, `unreported`, `unknown` |
 | `reason`        | string  | the localized classification detail                        |
 | `observed_at`   | string  | RFC 3339 time in UTC of the observation                    |
 | `valid`         | boolean | `false` when `status` is `unknown`                         |
