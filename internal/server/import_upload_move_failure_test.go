@@ -31,8 +31,13 @@ func assertUploadSettled(t *testing.T, s *Server) {
 }
 
 // uploadServer serves s with its log kept, reports the context of the latest
-// upload request, and says when each request handler returned.
-func uploadServer(t *testing.T) (s *Server, url string, logs *syncBuffer, requestContext func() context.Context, handled <-chan struct{}) {
+// upload request, and says when each request handler returned. The handler
+// receives a context derived from the request context; propagate cancels it.
+// A context closes its Done channel before it cancels its children, so a
+// goroutine that saw requestContext() done can still find a context the
+// handler derived from it not yet canceled. Once propagate returns, every
+// context the handler derived is done.
+func uploadServer(t *testing.T) (s *Server, url string, logs *syncBuffer, requestContext func() context.Context, propagate func(), handled <-chan struct{}) {
 	t.Helper()
 	logs = &syncBuffer{}
 	s, err := Open(Options{DataDir: t.TempDir(), Logger: slog.New(slog.NewJSONHandler(logs, nil))})
@@ -41,20 +46,30 @@ func uploadServer(t *testing.T) (s *Server, url string, logs *syncBuffer, reques
 	}
 	var mu sync.Mutex
 	request := context.Background()
+	cancelHandler := func() {}
 	done := make(chan struct{}, 4)
 	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
 		mu.Lock()
-		request = r.Context()
+		request, cancelHandler = r.Context(), cancel
 		mu.Unlock()
-		s.Handler().ServeHTTP(w, r)
+		s.Handler().ServeHTTP(w, r.WithContext(ctx))
 		done <- struct{}{}
 	}))
 	t.Cleanup(func() { h.Close(); s.Close() })
-	return s, h.URL, logs, func() context.Context {
+	requestContext = func() context.Context {
 		mu.Lock()
 		defer mu.Unlock()
 		return request
-	}, done
+	}
+	propagate = func() {
+		mu.Lock()
+		cancel := cancelHandler
+		mu.Unlock()
+		cancel()
+	}
+	return s, h.URL, logs, requestContext, propagate, done
 }
 
 // changeReceived rewrites rel of the received tree at the "received"
@@ -148,13 +163,14 @@ func TestUploadFailuresAroundTheMoveLeaveNoStaging(t *testing.T) {
 		assertUploadSettled(t, s)
 	})
 	t.Run("client gone before the move", func(t *testing.T) {
-		s, url, logs, requestContext, handled := uploadServer(t)
+		s, url, logs, requestContext, propagate, handled := uploadServer(t)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		s.importFault = func(step string) error {
 			if step == "received" {
 				cancel()
 				<-requestContext().Done()
+				propagate()
 			}
 			return nil
 		}
@@ -187,7 +203,7 @@ func TestUploadFailuresAroundTheMoveLeaveNoStaging(t *testing.T) {
 }
 
 func TestUploadClientGoneDuringVerifyStillPublishes(t *testing.T) {
-	s, url, _, requestContext, handled := uploadServer(t)
+	s, url, _, requestContext, _, handled := uploadServer(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var waited atomic.Bool
@@ -339,7 +355,7 @@ func TestUploadOfARecordedSnapshotMovesNothing(t *testing.T) {
 }
 
 func TestUploadCanceledWhileWaitingForTheProjectLockIsCanceled(t *testing.T) {
-	s, url, logs, requestContext, handled := uploadServer(t)
+	s, url, logs, requestContext, propagate, handled := uploadServer(t)
 	source := v1Board(t)
 	if _, err := uploadImport(t.Context(), url, api.ImportRequest{Project: "demo", From: source}, importRun{}); err != nil {
 		t.Fatal(err)
@@ -384,6 +400,7 @@ func TestUploadCanceledWhileWaitingForTheProjectLockIsCanceled(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the server never saw the disconnect")
 	}
+	propagate()
 	locked = false
 	p.unlockBoard()
 	waitFor(t, handled, "the handler of the canceled upload")
