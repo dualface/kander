@@ -107,6 +107,18 @@ func prepareRemoteRestart(ctx context.Context, session *remote.Session, task api
 	out.Base, out.SourceDir = input.Base, cwd
 	if input.Native && credential.Worktree != "" {
 		out.SourceDir = credential.Worktree
+		// A native continuation starts from the stopped worktree's HEAD. Refuse another base
+		// here, before any fetch or continuation capture, so the error names the real cause;
+		// CaptureContinuation still refuses a HEAD that moves after this read.
+		if input.Base != "" {
+			head, err := remote.LocalCommit(ctx, credential.Worktree)
+			if err != nil {
+				return out, err
+			}
+			if head != input.Base {
+				return out, launchError("remote.native_base_not_worktree_head", head, input.Base)
+			}
+		}
 	}
 	if session.Info.Remote != "" && input.Base != "" {
 		if !api.CommitSHA(input.Base) {

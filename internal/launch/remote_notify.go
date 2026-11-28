@@ -20,10 +20,19 @@ import (
 // NotifyRemote submits a generation-bound request to the owning worker. Its
 // result is a queued proposal, never an assertion of business acceptance.
 func NotifyRemote(task, message, messageFile, pane string, messageSet bool, timeout float64, options DispatchOptions) (api.CollabRequest, error) {
-	return notifyRemoteForExecution(task, message, messageFile, pane, messageSet, timeout, options, "")
+	out, _, err := notifyRemoteForExecution(task, message, messageFile, pane, messageSet, timeout, options, "")
+	return out, err
 }
 
-func notifyRemoteForExecution(task, message, messageFile, pane string, messageSet bool, timeout float64, options DispatchOptions, expectedExecution string) (api.CollabRequest, error) {
+// notifyRemoteForExecution queues a request. With expectedExecution set, the card's claim must be
+// that execution before anything is read or sent, and generation is the generation of that
+// claim, so the caller can check that the request it gets back targets it.
+func notifyRemoteForExecution(task, message, messageFile, pane string, messageSet bool, timeout float64, options DispatchOptions, expectedExecution string) (out api.CollabRequest, generation uint64, err error) {
+	out, err = notifyRemoteRequest(task, message, messageFile, pane, messageSet, timeout, options, expectedExecution, &generation)
+	return out, generation, err
+}
+
+func notifyRemoteRequest(task, message, messageFile, pane string, messageSet bool, timeout float64, options DispatchOptions, expectedExecution string, generation *uint64) (api.CollabRequest, error) {
 	var out api.CollabRequest
 	if err := ValidateTimeout(timeout, "notify"); err != nil {
 		return out, err
@@ -69,11 +78,14 @@ func notifyRemoteForExecution(task, message, messageFile, pane string, messageSe
 		Task, Message, Pane string
 		Options             DispatchOptions
 	}{Task: card.TaskID, Message: message, Pane: pane, Options: options}
+	if expectedExecution != "" {
+		if card.Claim == nil || card.Claim.ExecutionID != expectedExecution || !api.ClaimStands(card.Claim.Status) {
+			return out, &api.Error{Code: api.CodeLeaseInvalid, Message: config.Text("remote.git_owner_changed")}
+		}
+		*generation = card.Claim.Generation
+	}
 	if recovered, found, err := session.RecoverRequest(ctx, logical); found || err != nil {
 		return recovered, err
-	}
-	if expectedExecution != "" && (card.Claim == nil || card.Claim.ExecutionID != expectedExecution || !api.ClaimStands(card.Claim.Status)) {
-		return out, &api.Error{Code: api.CodeLeaseInvalid, Message: config.Text("remote.git_owner_changed")}
 	}
 	if card.State != "working" && card.State != "review" {
 		return out, launchError("launch.only_tasks_in_review_or_working_can_be_resumed", card.TaskID, card.State)
