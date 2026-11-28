@@ -118,6 +118,11 @@ func runRemoteResumeLaunch(ctx context.Context, session *remote.Session, card ap
 			return fail(launchError("launch.review_dispatch_required", card.TaskID))
 		}
 	}
+	if newRound && options.ID != "" {
+		if err := refuseSupersededProposal(ctx, session, card, launcher, text, agent, options); err != nil {
+			return fail(err)
+		}
+	}
 	if newRound && options.ID == "" {
 		options.ID, err = board.NewDispatchID()
 		if err != nil {
@@ -155,7 +160,10 @@ func executeRemoteResume(input remoteLaunchInput, options DispatchOptions, newRo
 	}
 	var queued *api.CollabRequest
 	if newRound {
-		request, err := notifyRemoteForExecution(input.TaskID, input.Message, "", "", true, timeout, options, result.executionID)
+		request, generation, err := queueResumeRequest(input.TaskID, input.Message, timeout, options, result.executionID)
+		if err == nil {
+			err = checkResumeRequest(request, generation)
+		}
 		if err != nil {
 			return exitLaunch(&UnresolvedError{TaskID: input.TaskID, Window: locationOf(result.Plan, result.Outcome), Reason: err.Error(), Command: "kander"})
 		}
@@ -177,4 +185,47 @@ func executeRemoteResume(input remoteLaunchInput, options DispatchOptions, newRo
 		}
 	}
 	return startedExit("resume", board.Entry{TaskID: result.TaskID, Kind: result.Size}, result.Agent, result.Plan, result.Outcome, queued)
+}
+
+// refuseSupersededProposal refuses a new round whose dispatch ID already names a proposal. The
+// server derives the request key from the task and the dispatch ID alone, so the handoff
+// supersedes that proposal and the new generation can never receive one under the same ID.
+// Only a retry of this very command after its launch took the claim passes: its launch receipt
+// names the execution that holds the claim now, and the proposal targets that generation.
+func refuseSupersededProposal(ctx context.Context, session *remote.Session, card api.Task, launcher, text string, agent *string, options DispatchOptions) error {
+	requests, err := session.Project.Requests(ctx, card.TaskID)
+	if err != nil {
+		return err
+	}
+	for _, request := range requests {
+		if request.Dispatch == nil || request.Dispatch.ID != options.ID {
+			continue
+		}
+		receipt, found, err := session.PeekAction("task-launch", launchReceiptInput{card.TaskID, takeoverInput(card.TaskID, launcher, text, agent, options, true)})
+		if err != nil {
+			return err
+		}
+		launched := found && receipt.Phase != "failed" && receipt.ExecutionID != "" && card.Claim != nil && card.Claim.ExecutionID == receipt.ExecutionID
+		if launched && request.TargetGeneration == card.Claim.Generation {
+			return nil
+		}
+		return launchError("remote.dispatch_proposal_superseded_by_handoff", options.ID, request.TargetGeneration)
+	}
+	return nil
+}
+
+// queueResumeRequest queues the proposal of a resume's new round for the execution it started
+// and returns the generation of that execution. Tests replace it.
+var queueResumeRequest = func(task, message string, timeout float64, options DispatchOptions, execution string) (api.CollabRequest, uint64, error) {
+	return notifyRemoteForExecution(task, message, "", "", true, timeout, options, execution)
+}
+
+// checkResumeRequest refuses a request that the new generation cannot accept: one of another
+// generation, or one the server already superseded or rejected. Printing it as queued would
+// leave the successor waiting for a proposal that never arrives.
+func checkResumeRequest(request api.CollabRequest, generation uint64) error {
+	if request.TargetGeneration == generation && request.Status != api.RequestSuperseded && request.Status != api.RequestRejected {
+		return nil
+	}
+	return launchError("remote.resume_request_not_current", request.ID, request.TargetGeneration, request.Status, generation)
 }
