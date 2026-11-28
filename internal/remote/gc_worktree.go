@@ -49,6 +49,15 @@ type gcWorktree struct {
 	id     string
 	task   string
 	intent ExecutionWorktree
+	// anchor is the directory the no-follow checks of the worktree path start
+	// from: the client home for the client-private location of earlier
+	// releases, the project main worktree otherwise.
+	anchor string
+	// main is the project main worktree the path names, empty for the
+	// client-private location; Git must report the same main worktree.
+	main string
+	// intentPath is the intent record the worktree was read from.
+	intentPath string
 }
 
 // collectWorktrees removes the worktree and the task branch of each generation
@@ -115,10 +124,16 @@ func (r *gcRun) listTaskDirectories(dir string) []string {
 	return tasks
 }
 
-// removeEmptyDirectory removes dir when it holds nothing. A dry run only
-// notes that there is such a directory to remove.
+// removeEmptyDirectory removes dir below the client home when it holds
+// nothing. A dry run only notes that there is such a directory to remove.
 func (r *gcRun) removeEmptyDirectory(dir string) {
-	entries, err := fs.ListDirectory(r.s.Home, dir)
+	r.removeEmptyDirectoryAt(r.s.Home, dir)
+}
+
+// removeEmptyDirectoryAt is removeEmptyDirectory for a directory below anchor,
+// which no-follow checks start from.
+func (r *gcRun) removeEmptyDirectoryAt(anchor, dir string) {
+	entries, err := fs.ListDirectory(anchor, dir)
 	if errors.Is(err, os.ErrNotExist) || err == nil && len(entries) > 0 {
 		return
 	}
@@ -127,7 +142,7 @@ func (r *gcRun) removeEmptyDirectory(dir string) {
 		return
 	}
 	if err == nil {
-		_, err = fs.RemoveEmptyDirectoryIfExists(r.s.Home, dir)
+		_, err = fs.RemoveEmptyDirectoryIfExists(anchor, dir)
 	}
 	if err != nil {
 		r.fail(err)
@@ -172,17 +187,21 @@ func intentGeneration(entry fs.DirEntry) (uint64, bool) {
 // than the retention period make it a candidate; every later condition that
 // fails keeps it with the reason.
 func (r *gcRun) collectWorktree(ctx context.Context, summary api.TaskSummary, generation uint64, intentPath string, repos map[string]*gcRepository, evidence map[string][]string) {
-	w := gcWorktree{id: fmt.Sprintf("%s/g%d", summary.TaskID, generation), task: summary.TaskID}
+	w := gcWorktree{id: fmt.Sprintf("%s/g%d", summary.TaskID, generation), task: summary.TaskID, intentPath: intentPath}
 	data, err := fs.ReadRegularFile(r.s.Home, intentPath)
 	if err == nil {
 		err = json.Unmarshal(data, &w.intent)
 	}
-	expected := filepath.Join(r.root, "worktrees", w.task, fmt.Sprintf("g%d", generation))
-	if err != nil || w.intent.Generation != generation || filepath.Clean(w.intent.Path) != expected || !api.ValidIdentity(w.intent.ExecutionID) {
+	located := false
+	if err == nil {
+		w.anchor, w.main, located = r.worktreeLocation(w.task, generation, w.intent.Path)
+	}
+	expected := filepath.Clean(w.intent.Path)
+	if err != nil || w.intent.Generation != generation || !located || !api.ValidIdentity(w.intent.ExecutionID) {
 		r.report.Worktrees.keep(w.id, config.Text("gc.client_intent_damaged", intentPath))
 		return
 	}
-	exists, err := fs.DirectoryExists(r.s.Home, expected)
+	exists, err := fs.DirectoryExists(w.anchor, expected)
 	if err != nil {
 		r.report.Worktrees.keep(w.id, err.Error())
 		return
@@ -272,6 +291,9 @@ func (r *gcRun) judgeWorktree(ctx context.Context, w gcWorktree, repos map[strin
 	repo, reason = r.worktreeRepository(ctx, w)
 	if reason != "" {
 		return reason, false, ""
+	}
+	if w.main != "" && filepath.Clean(repo) != w.main {
+		return config.Text("gc.client_intent_damaged", w.intentPath), false, ""
 	}
 	if _, found := repos[repo]; !found {
 		repos[repo] = &gcRepository{targets: map[string]gcTarget{}}
@@ -518,4 +540,17 @@ func (r *gcRun) taskEvidence(ctx context.Context, repo, task string, cache map[s
 	}
 	cache[task] = commits
 	return commits, nil
+}
+
+// worktreeLocation accepts the two places a generation's worktree can be: the
+// client-private location of earlier releases, below the client home, and
+// <main>/worktrees/<task>/g<generation> below a project main worktree, whose
+// main worktree Git must confirm later. It returns the anchor of the no-follow
+// checks and the project main worktree (empty for the client-private place).
+func (r *gcRun) worktreeLocation(task string, generation uint64, path string) (anchor, main string, ok bool) {
+	if filepath.Clean(path) == legacyWorktreePath(r.root, task, generation) {
+		return r.s.Home, "", true
+	}
+	main, ok = projectWorktreeMain(path, task, generation)
+	return main, main, ok
 }
