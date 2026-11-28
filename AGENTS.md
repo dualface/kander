@@ -147,6 +147,12 @@ Shared by POSIX and Windows (Windows-specific tests skip on non-Windows):
 go test -timeout 30m ./...
 ```
 
+Before integrating a task branch, run `go vet ./...` for all three platforms on the delivery commit. Task branches are merged without CI, and a test file without a build constraint that calls a unix-only helper (such as `defaultPayload` in `internal/menu/menu_harness_test.go`) passes Linux vet and only breaks `distributed-checks.yml` after it reaches `v2`:
+
+```sh
+go vet ./... && GOOS=darwin go vet ./... && GOOS=windows go vet ./...
+```
+
 `-timeout 30m` replaces Go's default 10 minutes per package: `internal/board` runs the state model search ([Composite state model test](docs/model-test.md)), which takes about 6 minutes on a Linux CI runner and about 22 minutes on a macOS runner, and longer on a loaded machine.
 
 CI on v2 has two layers:
