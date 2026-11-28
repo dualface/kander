@@ -176,6 +176,7 @@ func moveWithOptions(entry Entry, root, target string, options MoveOptions, exte
 		if wrapUp != nil {
 			scope.Groups = append(scope.Groups, wrapUp.group)
 		}
+		scope.Groups = append(scope.Groups, ResidualControlGroup)
 	}
 	scope.warnings = entryWarningLog(entry)
 	err = WithTransaction(root, scope, func(tx *Transaction) error {
@@ -237,6 +238,9 @@ func moveWithOptions(entry Entry, root, target string, options MoveOptions, exte
 		}
 		if target == "done" {
 			if _, e = validateTaskReview(tx, entry.TaskID, true); e != nil {
+				return e
+			}
+			if e = stageResidualCompletion(tx, entry.TaskID, updated); e != nil {
 				return e
 			}
 			updated, e = completionMetadata(updated)

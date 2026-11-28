@@ -22,6 +22,7 @@ var catalogFiles = []string{
 	"locales/request/en.json", "locales/request/zh-CN.json", "locales/request/ja.json",
 	"locales/reviewevidence/en.json", "locales/reviewevidence/zh-CN.json", "locales/reviewevidence/ja.json",
 	"locales/decision/en.json", "locales/decision/zh-CN.json", "locales/decision/ja.json",
+	"locales/residual/en.json", "locales/residual/zh-CN.json", "locales/residual/ja.json",
 	"locales/mouse/en.json", "locales/mouse/zh-CN.json", "locales/mouse/ja.json",
 	"locales/install/en.json", "locales/install/zh-CN.json", "locales/install/ja.json",
 	"locales/doctor/en.json", "locales/doctor/zh-CN.json", "locales/doctor/ja.json",

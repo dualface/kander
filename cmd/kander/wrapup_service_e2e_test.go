@@ -330,6 +330,11 @@ func TestGitlessServiceCompletesDistributedWrapUpFromAnotherCheckout(t *testing.
 	if _, err := s.holder.Project.PutDocument(ctx, "wrap-report", s.task, api.Document{Path: "report.md", Text: "Integrated through the published receipt; the execution worktree was removed before completion.", ExpectedRevision: accepted.Revision, Authorization: prepared.Authorization}, s.credential.Claim()); err != nil {
 		t.Fatal(err)
 	}
+	// The holder records that nothing stays unresolved; a card started after the
+	// residual ledger's activation needs it before done.
+	if _, err := s.holder.Client.Project(s.holder.Info.ID).RecordResiduals(ctx, "wrap-residuals", s.task, api.ResidualRecord{None: true, Authorization: prepared.Authorization}, s.credential.Claim()); err != nil {
+		t.Fatal(err)
+	}
 	// Cleanup removes the recorded execution worktree before completion.
 	if err := os.RemoveAll(s.exec); err != nil {
 		t.Fatal(err)

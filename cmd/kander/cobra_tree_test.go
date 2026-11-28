@@ -25,7 +25,7 @@ import (
 const sampleTask = "20261118-sample-task"
 
 // groups are the paths of the commands that only group subcommands.
-var groups = map[string]bool{"coordinator": true, "decision": true, "dispatch": true, "host": true, "issue": true, "order": true, "policy": true, "server": true, "service": true, "service install": true, "service uninstall": true, "terminal": true}
+var groups = map[string]bool{"coordinator": true, "decision": true, "dispatch": true, "host": true, "issue": true, "order": true, "policy": true, "residual": true, "server": true, "service": true, "service install": true, "service uninstall": true, "terminal": true}
 
 // leafCommand is a command that runs something, with its command path.
 type leafCommand struct {
@@ -107,6 +107,10 @@ var samplePositionals = map[string][]string{
 	"policy set":                   {"git.branch_mode", "main-only"},
 	"policy show":                  {},
 	"request":                      {sampleTask, "fix", "please"},
+	"residual list":                {},
+	"residual record":              {sampleTask},
+	"residual show":                {sampleTask + ".001"},
+	"residual triage":              {},
 	"request answer":               {sampleTask, "request-1", "done", "noted"},
 	"request list":                 {sampleTask},
 	"request show":                 {sampleTask, "request-1"},
@@ -153,7 +157,7 @@ var samplePositionals = map[string][]string{
 // declare it.
 var sampleValues = map[string]string{
 	"action": "inspect", "advance-file": "advance.json", "agent": "claude", "assignee": "alice", "base": "abc123", "batch-id": "batch-1",
-	"card": sampleTask, "commit": "HEAD", "contract-decision-file": "decision.md", "cursor": "opaque", "data": "/tmp/data", "decision": "ref-1",
+	"card": sampleTask, "category": "environment", "commit": "HEAD", "contract-decision-file": "decision.md", "cursor": "opaque", "data": "/tmp/data", "decision": "ref-1",
 	"delivery-commit": "abc123", "description-file": "description.md", "disposition": "reviews/a.json", "dispatch-id": "dispatch-1", "document": "plan.md",
 	"duplicate-of": sampleTask, "evidence-file": "evidence.json", "execution-epoch": "2", "expect-revision": "3",
 	"file": "input.md", "from": "/tmp/board", "group": "20261125-example-group", "head": "HEAD", "heartbeat": "5", "host": "build-b", "kind": "fix", "label": "bug",
@@ -166,7 +170,7 @@ var sampleValues = map[string]string{
 }
 
 func sampleValue(path, flag string) (string, bool) {
-	if path == "decision record" && flag == "kind" {
+	if path == "decision record" && flag == "kind" || path == "residual triage" && flag == "kind" {
 		return "leader", true
 	}
 	value, ok := sampleValues[flag]
@@ -187,6 +191,9 @@ func valueFlags(c *cobra.Command) []*pflag.Flag {
 // requiredArguments are the flags a complete command line of leaf needs, without the flag
 // named skip: the checks that run before the command body refuse a line that lacks one.
 func requiredArguments(leaf leafCommand, skip string) []string {
+	if context, ok := flagContexts[leaf.path+"/"+skip]; ok {
+		return slices.Clone(context)
+	}
 	var out []string
 	flags := requiredFlags[leaf.path]
 	for i := 0; i+1 < len(flags); i += 2 {
@@ -203,6 +210,13 @@ func requiredArguments(leaf leafCommand, skip string) []string {
 // replacedBy names the flag a required flag gives way to when the other form is the one tested:
 // the text of a message comes from --message or from --message-file, never both.
 var replacedBy = map[string]string{"message-file": "message"}
+
+// flagContexts replace the required arguments of a command when a flag under test belongs to
+// another form of the command, keyed by command path and flag name.
+var flagContexts = map[string][]string{
+	"residual triage/category": {"--accept-proposed", "--kind", "human"},
+	"residual triage/task":     {"--accept-proposed", "--kind", "human"},
+}
 
 // companionFlags are the flags that a flag under test needs next to it.
 var companionFlags = map[string][]string{

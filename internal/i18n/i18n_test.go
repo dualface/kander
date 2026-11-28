@@ -23,6 +23,7 @@ var argumentPattern = regexp.MustCompile(`\.V([0-9]+)`)
 // of its general catalog and its topic catalogs, and duplicates are rejected.
 var testCatalogFiles = []string{
 	"locales/request/%s.json",
+	"locales/residual/%s.json",
 	"locales/reviewevidence/%s.json",
 	"locales/install/%s.json",
 	"locales/mouse/%s.json",

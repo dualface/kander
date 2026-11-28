@@ -59,6 +59,7 @@ func integrationGroupCardsOf(t *testing.T, f *integrationFixture, group string, 
 		if err := s.SaveCredential(c); err != nil {
 			t.Fatal(err)
 		}
+		recordNoResiduals(t, s, ids[i], c)
 		owners = append(owners, c)
 	}
 	return ids, owners

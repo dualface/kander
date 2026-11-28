@@ -70,6 +70,7 @@ Phase rules live in `snippets/`; prompts and rule references name what to read. 
 | `snippets/self-executed-group.md` | One session orchestrates and executes the members |
 | `snippets/fix-round.md` | A `notify --kind fix` dispatch arrives |
 | `snippets/wrap-up.md` | A `notify --kind wrap-up` dispatch arrives |
+| `snippets/residual-triage.md` | Triaging the residual ledger (user request or Leader patrol) |
 
 ## Rule Wording
 

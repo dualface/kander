@@ -60,6 +60,7 @@
   "review.schema.disposition.basis": "Non-empty factual basis for this status.",
   "review.schema.disposition.batch_id": "Batch ID. It must equal the run's batch.",
   "review.schema.disposition.finding_id": "Finding ID from the report. It must name that finding.",
+  "review.schema.disposition.ground": "Allowed only when status is rejected. factual: the finding is wrong. scope: it may be right but is not this card's to fix; a scope rejection enters the residual ledger when the card completes.",
   "review.schema.disposition.fix_commit": "Required when status is fixed, and forbidden otherwise. A 40 or 64 character lowercase hex commit later than the reviewed commit. Not a timestamp.",
   "review.schema.disposition.mechanical": "Allowed only when status is fixed. A same-run must-fix can advance passed_at only when this is set and close.mechanical repeats the evidence. Omit it otherwise.",
   "review.schema.disposition.original": "The finding text, copied verbatim. It is not a summary.",

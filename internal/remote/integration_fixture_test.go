@@ -172,6 +172,7 @@ func (f *integrationFixture) claimedTask() api.Task {
 	if err := s.SaveCredential(f.credential); err != nil {
 		t.Fatal(err)
 	}
+	recordNoResiduals(t, s, task.TaskID, f.credential)
 	return task
 }
 
@@ -208,4 +209,13 @@ func (f *integrationFixture) closeReviewPlan(task api.Task) {
 }
 func (f *integrationFixture) options(id string) remote.IntegrationOptions {
 	return remote.IntegrationOptions{OperationID: id, Purpose: "deliver", TargetRef: "refs/heads/v2", Commit: f.commit, TaskID: f.task.TaskID, Decision: "explicitly integrate the closed reviewed delivery into v2"}
+}
+
+// recordNoResiduals writes the empty completion record a card started after the
+// residual ledger's activation needs before it can enter done.
+func recordNoResiduals(t *testing.T, s *remote.Session, id string, c remote.Credential) {
+	t.Helper()
+	if _, err := s.Client.Project(s.Info.ID).RecordResiduals(t.Context(), "", id, api.ResidualRecord{None: true}, c.Claim()); err != nil {
+		t.Fatal(err)
+	}
 }

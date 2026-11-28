@@ -25,6 +25,7 @@ Global flags: `--lang`, `--json`.
 | `new` | Create | creator | `snippets/commands/new.md` |
 | `assign` | Assignment | user | `snippets/commands/assign.md` |
 | `decision` | Decisions | user/leader/orchestrator | `snippets/commands/decision.md` |
+| `residual` | Residual ledger | executor/triage/user/leader | `snippets/commands/residual.md` |
 | `move` | Move | executor/orchestrator/creator | `snippets/commands/move.md` |
 | `pick` | Pick | creator/orchestrator | `snippets/commands/pick.md` |
 | `confirm` | Confirm request | submitter | `snippets/commands/confirm.md` |
@@ -77,6 +78,11 @@ kander assign <task-id> [<assignee>] [--expect-revision <revision>]
 kander decision record <task-id> --kind <human|leader> --file <JSON>
 kander decision list <task-id>
 kander decision mode <task-id> <leader|assignee>
+kander residual record <task-id> (--file <JSON> | --none) [--dispatch-id <id> --execution-epoch <epoch>]
+kander residual list [--state open|decided|all] [--task <task-id>] [--group <group-id>] [--category <category>]... [--source record|review] [--include-deferred]
+kander residual show <item-id>
+kander residual triage --file <JSON> (--proposal | --kind human | --kind leader --decision <reference>)
+kander residual triage --accept-proposed (--kind human | --kind leader --decision <reference>) [--category <category>]... [--task <task-id>]
 kander move <task-id> <backlog|todo|working|review|done|archived|trash> [--owner <agent> [--decision <reference>]] [--result <result>] [--reason <reason> --decision <reference>] [--duplicate-of <task-id>] [--expect-revision <revision>] [--dispatch-id <id> --execution-epoch <epoch>] [--delivery-commit <full-SHA>] [--disposition <card-relative-path>]
 kander pick [task-id]
 kander confirm <task-id> --expect-revision <revision>

@@ -111,6 +111,13 @@ func (p *project) open() error {
 	} else if err := board.RecoverTransactions(p.board); err != nil {
 		return err
 	}
+	// The residual ledger starts at the first open with this version: cards
+	// started from then on need a completion record before done.
+	if p.server.maintenance == nil {
+		if _, err := board.EnsureResidualActivation(p.board); err != nil {
+			return err
+		}
+	}
 	events, err := openEventLog(p.root)
 	if err != nil {
 		return err

@@ -47,6 +47,7 @@ func init() {
 	Register(remote.NewNewCommand)
 	Register(remote.NewAssignCommand)
 	Register(remote.NewDecisionCommand)
+	Register(remote.NewResidualCommand)
 	Register(remote.NewUpdateCommand)
 	Register(remote.NewMoveCommand)
 	Register(remote.NewPickCommand)

@@ -164,6 +164,7 @@ func evidenceSchemaDocs() map[string]map[string]schemaMeta {
 			"report_hash":               req(""),
 			"original":                  req(""),
 			"status":                    req("confirmed | fixed | rejected | unverifiable | waived | deferred | withdrawn"),
+			"ground":                    opt("factual | scope"),
 			"basis":                     req(""),
 			"fix_commit":                opt(""),
 			"mechanical":                opt("documentation | dead-code | redundant-test"),

@@ -60,6 +60,7 @@
   "review.schema.disposition.basis": "该状态的事实依据，不能为空。",
   "review.schema.disposition.batch_id": "批次 ID。必须与该运行的批次相同。",
   "review.schema.disposition.finding_id": "报告中的 finding ID。必须指向该 finding。",
+  "review.schema.disposition.ground": "仅当 status 为 rejected 时允许。factual：该发现不成立。scope：该发现可能成立，但不由本卡修复；以 scope 理由驳回的发现在卡片完成时进入遗留清单。",
   "review.schema.disposition.fix_commit": "status 为 fixed 时必填，其他状态禁止填写。40 或 64 位小写十六进制 commit，晚于被审 commit，不是时间戳。",
   "review.schema.disposition.mechanical": "仅 status 为 fixed 时允许。同一运行中的必须修复项，只有设置了此字段且 close.mechanical 重复该证据时，才能推进 passed_at。其他情况省略。",
   "review.schema.disposition.original": "finding 的原文，逐字复制，不能改写。",

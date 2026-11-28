@@ -175,6 +175,7 @@ func (s *Server) registerRoutes(mux *routeTable) {
 		return p.assign(scopeOf(r), r.PathValue("task"), req)
 	})
 	s.registerDecisionRoutes(mux, task)
+	s.registerResidualRoutes(mux, task)
 	s.projectRoute(mux, "POST "+task+"/claim", func(p *project, r *http.Request) outcome {
 		var req api.ClaimRequest
 		if err := decode(r, &req); err != nil {
