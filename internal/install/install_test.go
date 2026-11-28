@@ -34,18 +34,28 @@ func setupInstallHome(t *testing.T) string {
 	return home
 }
 
-// isolateHostHomebrew hides a Homebrew kander of the host from the test: the uninstall plan
-// looks it up through the uninstallBrewEntry hook, which by default searches the host PATH, so
-// the hook reports none for the duration of the test. PATH itself stays, because tests still
-// run git and other host tools from it. A test that needs the real lookup sets the hook again
-// after its fixture. HOMEBREW_PREFIX is cleared so that no Homebrew detection reads the host
-// prefix either.
+// isolateHostHomebrew hides a Homebrew kander of the host from the test: every lookup goes
+// through the findBrewKander hook, which by default searches the Homebrew prefixes and the host
+// PATH, so the hook reports none for the duration of the test. The built-in prefix list and
+// HOMEBREW_PREFIX are cleared as well, so a test that restores the real lookup for its own
+// fixture (useBrewLookup) still never reads a host prefix. PATH itself stays, because tests still
+// run git and other host tools from it.
 func isolateHostHomebrew(t *testing.T) {
 	t.Helper()
-	old := uninstallBrewEntry
-	uninstallBrewEntry = func() string { return "" }
-	t.Cleanup(func() { uninstallBrewEntry = old })
+	oldFind, oldBuiltin := findBrewKander, builtinBrewPrefixes
+	findBrewKander = func() (BrewKander, bool) { return BrewKander{}, false }
+	builtinBrewPrefixes = nil
+	t.Cleanup(func() { findBrewKander, builtinBrewPrefixes = oldFind, oldBuiltin })
 	t.Setenv("HOMEBREW_PREFIX", "")
+}
+
+// useBrewLookup restores the real Homebrew lookup after isolateHostHomebrew, for a test whose
+// fixture is the Homebrew kander.
+func useBrewLookup(t *testing.T) {
+	t.Helper()
+	old := findBrewKander
+	findBrewKander = searchBrewKander
+	t.Cleanup(func() { findBrewKander = old })
 }
 
 func stubBinary(t *testing.T) string {

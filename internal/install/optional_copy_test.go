@@ -13,6 +13,7 @@ import (
 
 func mockCurrentBinary(t *testing.T, path string) {
 	t.Helper()
+	isolateHostHomebrew(t)
 	previous := lookupExecutable
 	lookupExecutable = func() (string, error) { return path, nil }
 	t.Cleanup(func() { lookupExecutable = previous })

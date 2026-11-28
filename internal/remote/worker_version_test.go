@@ -12,6 +12,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/version"
 )
 
@@ -71,6 +72,25 @@ func TestEnsureWorkerStartsNoticeFreeWhenNoWorkerHoldsTheLock(t *testing.T) {
 	}
 	if len(started) != 2 || started[0] != home || started[1] != self {
 		t.Fatalf("one start of this binary for the home: %v", started)
+	}
+}
+
+// Without a worker service, the detached worker runs the Homebrew link when this host has a
+// Homebrew kander, never the other binary that asked for it.
+func TestEnsureWorkerStartsTheHomebrewKander(t *testing.T) {
+	englishText(t)
+	home := t.TempDir()
+	const link = "/home/linuxbrew/.linuxbrew/bin/kander"
+	install.SetBrewKanderForTest(t, install.BrewKander{Link: link, Formula: install.BrewFormulaBeta, Version: "2.0.0-beta.4"}, true)
+	var started []string
+	if _, err := ensureWorker(home, func(h, executable string) error {
+		started = append(started, executable)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(started) != 1 || started[0] != link {
+		t.Fatalf("started %v, want %s", started, link)
 	}
 }
 

@@ -12,5 +12,21 @@
   "install.rule_replace_failed": "ローカルで編集されたルールファイル {{.V0}} の置き換えに失敗しました: {{.V1}}",
   "install.rule_backup_refused_link": "ルールファイルはリンクのため置き換えませんでした: {{.V0}}",
   "install.rule_replace_missing": "ルールファイルはもう存在しません: {{.V0}}",
-  "install.update_store_managed": "kander は Microsoft Store からインストールされています。更新は Microsoft Store が管理します"
+  "install.update_store_managed": "kander は Microsoft Store からインストールされています。更新は Microsoft Store が管理します",
+  "install.brew_label_running": "実行中",
+  "install.brew_label_homebrew": "Homebrew 版",
+  "install.brew_other_title": "実行中の kander は Homebrew 版ではありません",
+  "install.brew_install_stopped": "インストールを中止しました：実行中の kander は Homebrew 版ではありません",
+  "install.brew_services_use": "サービスとバックグラウンド worker は Homebrew 版を使います。",
+  "install.brew_nothing_written": "ファイルは書き込まれていません。",
+  "install.brew_steps_skipped": "インストール手順をスキップしました。",
+  "install.brew_suggestions": "推奨",
+  "install.brew_suggest_path": "Homebrew を PATH に追加する",
+  "install.brew_suggest_run": "Homebrew 版で起動する",
+  "install.brew_suggest_doctor": "Homebrew 版で doctor を実行する",
+  "install.brew_suggest_install": "Homebrew 版でインストールする",
+  "install.brew_suggest_upgrade": "brew でアップグレードする",
+  "install.brew_suggest_remove": "不要になったら削除できます",
+  "install.brew_press_enter": "Enter キーでボードを開きます。",
+  "install.update_use_brew": "実行中の kander は Homebrew 版ではありません。brew でアップグレードしてください：{{.V0}}"
 }

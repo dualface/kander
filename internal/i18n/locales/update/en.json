@@ -6,5 +6,6 @@
   "update.restart_keys": "Press any key to restart with the updated version",
   "update.running": "Installing Kander {{.V0}}...",
   "update.success": "Kander {{.V0}} was installed successfully.",
-  "update.title": "Kander update"
+  "update.title": "Kander update",
+  "update.use_brew": "Version {{.V0}} is available. Upgrade with brew: {{.V1}}"
 }

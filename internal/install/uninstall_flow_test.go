@@ -86,7 +86,7 @@ func newUninstallFixture(t *testing.T) *uninstallFixture {
 	}
 	writeIntegrateFile(t, filepath.Join(f.bg.home, "client-id"), "c-host\n")
 	writeIntegrateFile(t, filepath.Join(f.bg.dataDir, "kanban", "board.json"), "{}\n")
-	saved := []any{inspectUninstallBackground, uninstallVersion, uninstallBrewEntry, uninstallPackaged, uninstallWriteObserver, uninstallTerminal}
+	saved := []any{inspectUninstallBackground, uninstallVersion, findBrewKander, uninstallPackaged, uninstallWriteObserver, uninstallTerminal}
 	inspectUninstallBackground = f.bg.inspect
 	uninstallVersion = func(path string) (string, error) {
 		if path != f.entry {
@@ -94,14 +94,14 @@ func newUninstallFixture(t *testing.T) *uninstallFixture {
 		}
 		return f.version, nil
 	}
-	uninstallBrewEntry = func() string { return "" }
+	findBrewKander = func() (BrewKander, bool) { return BrewKander{}, false }
 	uninstallPackaged = func() bool { return false }
 	uninstallWriteObserver = func(path string) { f.writes = append(f.writes, path) }
 	uninstallTerminal = func() bool { return false }
 	t.Cleanup(func() {
 		inspectUninstallBackground = saved[0].(func(context.Context) UninstallBackground)
 		uninstallVersion = saved[1].(func(string) (string, error))
-		uninstallBrewEntry = saved[2].(func() string)
+		findBrewKander = saved[2].(func() (BrewKander, bool))
 		uninstallPackaged = saved[3].(func() bool)
 		uninstallWriteObserver, _ = saved[4].(func(string))
 		uninstallTerminal = saved[5].(func() bool)
@@ -320,7 +320,7 @@ func TestUninstallBinaryOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", brewBinDir)
-	uninstallBrewEntry = brewEntry
+	findBrewKander = searchBrewKander
 	if err := os.Remove(f.entry); err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +333,7 @@ func TestUninstallBinaryOwnership(t *testing.T) {
 	if item := got[f.entry]; item.Action != UninstallRemove {
 		t.Fatalf("direct global entry: %+v", item)
 	}
-	uninstallBrewEntry = func() string { return "" }
+	findBrewKander = func() (BrewKander, bool) { return BrewKander{}, false }
 	// Any other link is never followed.
 	other := filepath.Join(f.home, "elsewhere", "kander")
 	writeIntegrateFile(t, other, "binary")

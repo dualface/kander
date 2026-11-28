@@ -13,6 +13,7 @@ import (
 func TestMain(m *testing.M) {
 	terminaltest.Main()
 	terminaltest.ClearEnv()
+	hideHostHomebrew()
 	leave, err := enterNeutralDir()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

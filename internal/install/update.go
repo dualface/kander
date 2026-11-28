@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/version"
 )
 
@@ -48,6 +49,9 @@ type UpdateInfo struct {
 	Version   string
 	AssetName string
 	Brew      bool
+	// UpgradeWithBrew is the formula of the Homebrew kander when another binary runs beside it:
+	// the update is announced with the brew command and never applied to this binary.
+	UpgradeWithBrew string
 }
 
 // UpdateResult records the verified binary to restart and bounded command output.
@@ -131,14 +135,15 @@ func updateAssetName(goos, goarch string) (string, bool) {
 // channel never sends a request. A Microsoft Store install never checks: the
 // Store delivers its updates. A Homebrew install checks only when its Cellar
 // formula publishes that channel (kander for releases, kander-beta for
-// prereleases).
+// prereleases). Another binary in a channel beside a Homebrew kander checks
+// for that kander instead: its Cellar version and formula decide, and the
+// result names the formula to upgrade with brew (UpgradeWithBrew).
 func CheckUpdate(ctx context.Context) (*UpdateInfo, error) {
 	if Packaged() {
 		return nil, nil
 	}
 	current := strings.TrimPrefix(version.String(), "v")
-	channel := channelOf(current)
-	if channel == channelNone {
+	if channelOf(current) == channelNone {
 		return nil, nil
 	}
 	asset, ok := updateAssetName(runtime.GOOS, runtime.GOARCH)
@@ -150,7 +155,20 @@ func CheckUpdate(ctx context.Context) (*UpdateInfo, error) {
 		return nil, err
 	}
 	brew := isBrewManaged(resolved)
-	if brew && !brewFormulaMatchesChannel(BrewFormulaName(resolved), channel) {
+	formula := ""
+	if brew {
+		formula = BrewFormulaName(resolved)
+	}
+	var upgradeWithBrew string
+	if other, ok := otherThanBrewKander(resolved); ok && !brew {
+		formula, upgradeWithBrew = other.Formula, other.Formula
+		current = cellarReleaseVersion(other.Version)
+	}
+	channel := channelOf(current)
+	if channel == channelNone {
+		return nil, nil
+	}
+	if formula != "" && !brewFormulaMatchesChannel(formula, channel) {
 		return nil, nil
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -163,7 +181,27 @@ func CheckUpdate(ctx context.Context) (*UpdateInfo, error) {
 	if err != nil || target == "" {
 		return nil, err
 	}
-	return &UpdateInfo{Current: current, Version: target, AssetName: asset, Brew: brew}, nil
+	return &UpdateInfo{Current: current, Version: target, AssetName: asset, Brew: brew, UpgradeWithBrew: upgradeWithBrew}, nil
+}
+
+// otherThanBrewKander reports the Homebrew kander of this host when the resolved running binary
+// is another file. The callers ask only for a binary outside every Cellar: a Homebrew binary
+// upgrades through brew already.
+func otherThanBrewKander(resolved string) (BrewKander, bool) {
+	found, ok := findBrewKander()
+	if !ok || sameResolvedFile(resolved, found.Resolved) {
+		return BrewKander{}, false
+	}
+	return found, true
+}
+
+// cellarReleaseVersion drops the revision suffix Homebrew appends to a Cellar directory when a
+// formula is rebuilt without a new release (2.0.0-beta.4_1).
+func cellarReleaseVersion(cellar string) string {
+	if base, revision, ok := strings.Cut(cellar, "_"); ok && revision != "" && strings.Trim(revision, "0123456789") == "" {
+		return base
+	}
+	return cellar
 }
 
 func resolvedExecutable() (string, error) {
@@ -208,10 +246,16 @@ func updateGet(ctx context.Context, client *http.Client, rawURL string, limit in
 }
 
 // ApplyUpdate installs info and returns the verified executable path.
-// A Microsoft Store install refuses before any download or file write.
+// A Microsoft Store install refuses before any download or file write, and so
+// does another binary beside a Homebrew kander: brew upgrades that kander.
 func ApplyUpdate(ctx context.Context, info UpdateInfo) (UpdateResult, error) {
 	if Packaged() {
 		return UpdateResult{}, errStoreManaged()
+	}
+	if resolved, err := resolvedExecutable(); err == nil && !isBrewManaged(resolved) {
+		if other, ok := otherThanBrewKander(resolved); ok {
+			return UpdateResult{}, errors.New(config.Text("install.update_use_brew", BrewUpgradeCommand(other.Formula)))
+		}
 	}
 	// info.Version is the bare version CheckUpdate returned; a leading v is
 	// outside every channel, so the download tag is always "v" + info.Version.

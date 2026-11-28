@@ -483,6 +483,33 @@ func TestFormatConfigLinesIncludesOverlayPath(t *testing.T) {
 	}
 }
 
+// After KeepEmptyOverlay, reads leave an empty overlay and take no lock: a run that promised to
+// write nothing only reads the configuration.
+func TestKeepEmptyOverlayLeavesItInPlace(t *testing.T) {
+	setupHome(t)
+	root := t.TempDir()
+	main := initGitRepo(t, filepath.Join(root, "repo"))
+	t.Chdir(main)
+	writeScopeFile(t, filepath.Join(root, "config.json"))
+	overlay := filepath.Join(main, OverlayFilename)
+	writeJSONFile(t, overlay, map[string]any{})
+	t.Cleanup(KeepEmptyOverlay())
+	before, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(false); err != nil {
+		t.Fatal(err)
+	}
+	BindEffectiveLanguage()
+	if _, err := os.Stat(overlay); err != nil {
+		t.Fatalf("the empty overlay was removed: %v", err)
+	}
+	if after, err := os.ReadDir(root); err != nil || len(after) != len(before) {
+		t.Fatalf("a read left a file beside the scope config: %v %v", after, err)
+	}
+}
+
 func TestLoadDeletesEmptyOverlay(t *testing.T) {
 	setupHome(t)
 	root := t.TempDir()

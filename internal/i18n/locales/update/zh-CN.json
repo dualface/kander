@@ -6,5 +6,6 @@
   "update.restart_keys": "按任意键重启并使用新版",
   "update.running": "正在安装 Kander {{.V0}}……",
   "update.success": "Kander {{.V0}} 安装成功。",
-  "update.title": "Kander 更新"
+  "update.title": "Kander 更新",
+  "update.use_brew": "有新版本 {{.V0}}，请用 brew 升级：{{.V1}}"
 }
