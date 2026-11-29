@@ -35,7 +35,9 @@ type ProjectReferenceState struct {
 // CLAUDE.md loads the rules through the import and any reference of its own is a duplicate;
 // otherwise CLAUDE.md is judged by its own reference. An agent whose own file does not exist
 // and that declares a fallback (Claude without a CLAUDE.md reads AGENTS.md) joins the state of
-// its fallback file, judged as its native readers load it, so the file is reported once.
+// its fallback file, judged as its native readers load it, so the file is reported once; only
+// when an AGENTS.override.md makes that state fail although the file itself references the
+// entry does the fallback agent get a state of its own, because it never reads the override.
 func InspectProjectReferences(project ProjectRules) []ProjectReferenceState {
 	imports, importing := projectRulesImport(project)
 	var out []ProjectReferenceState
@@ -66,14 +68,20 @@ func InspectProjectReferences(project ProjectRules) []ProjectReferenceState {
 		out = append(out, state)
 	}
 	for _, fallback := range fallbacks {
-		if i, ok := index[rulesFileKey(fallback.target)]; ok {
+		// The fallback agent reads the fallback file itself, never an AGENTS.override.md, so it
+		// shares the state of the file only when that state judges the file alone the same way.
+		present, detail := rulesFileIntegration(fallback.native, fallback.target, project)
+		if i, ok := index[rulesFileKey(fallback.target)]; ok && out[i].Present == present {
 			out[i].Agents = append(out[i].Agents, fallback.agent)
 			continue
 		}
-		state := ProjectReferenceState{Agents: []string{fallback.agent}, Target: fallback.target}
-		state.Present, state.Detail = rulesFileIntegration(fallback.native, fallback.target, project)
-		state.Legacy = fileHasLegacyProjectReference(fallback.target, project.Root)
-		index[rulesFileKey(fallback.target)] = len(out)
+		_, shared := index[rulesFileKey(fallback.target)]
+		state := ProjectReferenceState{Agents: []string{fallback.agent}, Target: fallback.target, Present: present, Detail: detail}
+		// A state of the same file already reports a retired reference there.
+		state.Legacy = !shared && fileHasLegacyProjectReference(fallback.target, project.Root)
+		if !shared {
+			index[rulesFileKey(fallback.target)] = len(out)
+		}
 		out = append(out, state)
 	}
 	return out

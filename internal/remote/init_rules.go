@@ -27,8 +27,8 @@ type initRules struct {
 	// Via lists the project rules files that load the entry through the file they import.
 	Via []initRulesVia
 	// Fallback lists the agents whose own project rules file does not exist, so they read
-	// their fallback file (Claude without a CLAUDE.md reads AGENTS.md). Like Via, it stays out
-	// of the --json result.
+	// their fallback file (Claude without a CLAUDE.md reads AGENTS.md), when that file carries
+	// an active reference. Like Via, it stays out of the --json result.
 	Fallback []initRulesFallback
 }
 
@@ -93,10 +93,13 @@ func (r *initRules) add(label string, outcome install.IntegrationOutcome) {
 	case install.IntegrationFallback:
 		// The fallback file is reported by the agents that read it natively; listing it in
 		// Present again would print it twice.
-		r.Fallback = append(r.Fallback, initRulesFallback{Declared: outcome.Declared, Target: outcome.Target})
+		// A fallback file without an active reference only gets the warning: saying that
+		// Claude loads the rules through it would contradict that warning.
 		if outcome.Inactive {
 			remark(noticeRulesNotWritten, config.Text("projectrules.init_fallback_unloaded", filepath.Clean(outcome.Declared), filepath.Clean(outcome.Target)))
+			return
 		}
+		r.Fallback = append(r.Fallback, initRulesFallback{Declared: outcome.Declared, Target: outcome.Target})
 		return
 	case install.IntegrationDelegated:
 		r.Present = append(r.Present, outcome.Target)

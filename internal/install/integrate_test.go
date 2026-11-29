@@ -322,6 +322,23 @@ func TestInspectProjectReferencesReportsLegacyAndMissing(t *testing.T) {
 	}
 }
 
+// Without CLAUDE.md, an AGENTS.override.md without the reference fails the AGENTS.md state of
+// the agents that read the override, while Claude, which never reads it, stays referenced.
+func TestInspectProjectReferencesKeepsTheOverrideOutOfTheClaudeFallback(t *testing.T) {
+	project, _ := projectFixture(t)
+	agentsFile := filepath.Join(project.Root, "AGENTS.md")
+	writeIntegrateFile(t, agentsFile, "# Rules\n\n"+markdownProjectBlock)
+	writeIntegrateFile(t, filepath.Join(project.Root, "AGENTS.override.md"), "# Local\n")
+	states := InspectProjectReferences(project)
+	if len(states) != 2 || states[0].Present || slices.Contains(states[0].Agents, "claude") {
+		t.Fatalf("override state: %+v", states)
+	}
+	claude := states[1]
+	if !claude.Present || claude.Legacy || claude.Target != agentsFile || len(claude.Agents) != 1 || claude.Agents[0] != "claude" {
+		t.Fatalf("claude state: %+v", claude)
+	}
+}
+
 // Without CLAUDE.md, Claude is judged with AGENTS.md: referenced when AGENTS.md references the
 // entry, missing when it does not; with CLAUDE.md, Claude keeps its own state.
 func TestInspectProjectReferencesJudgesClaudeByAGENTSmdWithoutCLAUDEmd(t *testing.T) {

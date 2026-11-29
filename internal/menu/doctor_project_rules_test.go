@@ -142,3 +142,29 @@ func TestDoctorReportsAClaudeMDThatLoadsTheRulesThroughAGENTSMD(t *testing.T) {
 		t.Fatalf("projects with a duplicate reference=%q", got)
 	}
 }
+
+// Without CLAUDE.md, an AGENTS.override.md without the reference is reported for the agents
+// that read it, while Claude, which reads AGENTS.md and never the override, is reported as
+// referencing the entry.
+func TestDoctorKeepsTheOverrideOutOfTheClaudeFallback(t *testing.T) {
+	root, paths := boundCheckout(t, true)
+	project, err := install.NewProjectRules(root, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	install.EnsureProjectReferences(project)
+	writeRulesFile(t, filepath.Join(root, "AGENTS.override.md"), "# Local\n")
+	var healthy bool
+	lines := CaptureReport(func() { healthy = reportProjectReferences(paths) })
+	text := reportText(lines)
+	claude := config.Text("projectrules.doctor_reference_present", config.AgentDisplayName("claude"), "AGENTS.md")
+	if healthy || !strings.Contains(text, claude) || !strings.Contains(text, "AGENTS.override.md") {
+		t.Fatalf("healthy=%v\n%s", healthy, text)
+	}
+	for _, line := range lines {
+		label, _, _ := strings.Cut(line.Text, ":")
+		if line.Level == LevelWarning && strings.Contains(label, config.AgentDisplayName("claude")) {
+			t.Fatalf("Claude warned about the override: %q", line.Text)
+		}
+	}
+}

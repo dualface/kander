@@ -177,6 +177,9 @@ func TestInitRefusesARulesFileOutsideTheWorktree(t *testing.T) {
 	if !strings.Contains(errOut, config.Text("projectrules.init_fallback_unloaded", filepath.Join(repo, "CLAUDE.md"), filepath.Join(repo, "AGENTS.md"))) {
 		t.Fatalf("no fallback remark: %q", errOut)
 	}
+	if loaded := config.Text("projectrules.init_fallback", filepath.Join(repo, "CLAUDE.md"), filepath.Join(repo, "AGENTS.md")); strings.Contains(out, loaded) {
+		t.Fatalf("init says Claude loads the rules through an AGENTS.md without them: %q", out)
+	}
 }
 
 // A repository without CLAUDE.md gets AGENTS.md only: init says Claude reads AGENTS.md, and a
