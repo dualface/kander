@@ -150,6 +150,19 @@ func (w *loop) noteWaiting(key credentialKey, pending int, first string, now tim
 	return state, due
 }
 
+// retryBlockedDeliveries ends the backoff of every blocked delivery, so the next work round
+// resolves its target again. The refresh supervisor calls it when the PATH of the base
+// environment changed: a terminal program that was not found may be found now.
+func (w *loop) retryBlockedDeliveries() {
+	now := w.o.Now()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for key, state := range w.blocked {
+		state.next = now
+		w.blocked[key] = state
+	}
+}
+
 // forgetBlocks drops the blocked state of every execution outside live.
 func (w *loop) forgetBlocks(live map[credentialKey]struct{}) {
 	w.mu.Lock()

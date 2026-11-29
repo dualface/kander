@@ -115,3 +115,29 @@ func TestProviderReplacementIsAtomic(t *testing.T) {
 	close(stop)
 	writer.Wait()
 }
+
+// A LookPath that finds nothing calls the registered callback with the name before it returns;
+// a found program and a removed callback call nothing, and a stale unregister keeps a newer one.
+func TestLookPathMissCallsTheRegisteredCallback(t *testing.T) {
+	withBaseEnvironment(t, []string{"PATH=" + t.TempDir()})
+	var missed []string
+	unregister := OnLookPathMiss(func(name string) { missed = append(missed, name) })
+	if _, err := LookPath("kander-miss-probe"); !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("LookPath = %v", err)
+	}
+	if len(missed) != 1 || missed[0] != "kander-miss-probe" {
+		t.Fatalf("missed %v", missed)
+	}
+	var newer []string
+	unregisterNewer := OnLookPathMiss(func(name string) { newer = append(newer, name) })
+	unregister()
+	_, _ = LookPath("kander-miss-probe")
+	if len(missed) != 1 || len(newer) != 1 {
+		t.Fatalf("a stale unregister removed the newer callback: %v %v", missed, newer)
+	}
+	unregisterNewer()
+	_, _ = LookPath("kander-miss-probe")
+	if len(newer) != 1 {
+		t.Fatalf("a removed callback was called: %v", newer)
+	}
+}

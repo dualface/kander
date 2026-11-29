@@ -1,6 +1,9 @@
 package takeover
 
 import (
+	"errors"
+	"os/exec"
+
 	"github.com/dualface/kander/v2/internal/launch"
 	"github.com/dualface/kander/v2/internal/terminal"
 	"github.com/dualface/kander/v2/internal/worker"
@@ -48,5 +51,24 @@ func TestWorkerRefusesAReplacedTerminalSession(t *testing.T) {
 	}
 	if _, err := os.Stat(os.Getenv("KANBAN_HERDR_LOG") + ".prompt"); !os.IsNotExist(err) {
 		t.Fatal("delivered an exit to another session")
+	}
+}
+
+// The readiness hook only looks the terminal program up: a missing program is ErrNotFound and
+// nothing reaches the pane, a found one is ready.
+func TestWorkerStopReadinessOnlyLooksTheProgramUp(t *testing.T) {
+	setupBoard(t)
+	address := worker.AgentAddress{Window: "herdr:w1:t8:w1:p8", Session: "claude session-1"}
+	if err := worker.StopAgentReady(address); err != nil {
+		t.Fatalf("a terminal program on PATH is not ready: %v", err)
+	}
+	saved := lookPath
+	t.Cleanup(func() { lookPath = saved })
+	lookPath = func(name string) (string, error) { return "", &exec.Error{Name: name, Err: exec.ErrNotFound} }
+	if err := worker.StopAgentReady(address); !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("a missing terminal program = %v", err)
+	}
+	if _, err := os.Stat(os.Getenv("KANBAN_HERDR_LOG") + ".prompt"); !os.IsNotExist(err) {
+		t.Fatal("the readiness check typed into the pane")
 	}
 }

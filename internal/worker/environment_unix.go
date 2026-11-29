@@ -39,6 +39,10 @@ const (
 // defaultResolver resolves the user environment through the login shell.
 func defaultResolver() EnvironmentResolver { return loginShellResolver{}.resolve }
 
+// defaultWatcher is nil: the startup files of a login shell give no change notification, so the
+// timed refresh and the other triggers cover them.
+func defaultWatcher() EnvironmentWatcher { return nil }
+
 // loginShellResolver runs `<shell> -l -i -c <script>` once. Tests set the fields; zero values
 // are the defaults.
 type loginShellResolver struct {

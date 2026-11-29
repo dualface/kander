@@ -46,11 +46,11 @@ const (
 // hostAgent runs the heartbeats of one worker and its queue of orders.
 type hostAgent struct {
 	o Options
-	// envSource is the source of the worker's base environment (environment.go).
-	envSource string
-	workerID  string
-	log       *slog.Logger
-	queue     chan queuedOrder
+	// env is the worker's base environment (environment.go); nil when it resolves none.
+	env      *environment
+	workerID string
+	log      *slog.Logger
+	queue    chan queuedOrder
 	// mu guards known, outcomes, and loops. known holds the orders this worker
 	// queued, with their server, so an order is run once per worker process; a
 	// new process runs the orders accepted earlier that are not final again, and
@@ -91,7 +91,7 @@ func (w *loop) startHostAgent(ctx context.Context) func() {
 	if !w.o.AcceptOrders {
 		return func() {}
 	}
-	h := &hostAgent{o: w.o, envSource: w.envSource, workerID: newWorkerID(), log: w.o.Logger.With("component", "host"), queue: make(chan queuedOrder, 64), known: map[string]string{}, outcomes: map[string]*orderOutcome{}, loops: map[string]context.CancelFunc{}}
+	h := &hostAgent{o: w.o, env: w.env, workerID: newWorkerID(), log: w.o.Logger.With("component", "host"), queue: make(chan queuedOrder, 64), known: map[string]string{}, outcomes: map[string]*orderOutcome{}, loops: map[string]context.CancelFunc{}}
 	ctx, cancel := context.WithCancel(ctx)
 	h.wg.Add(2)
 	go h.supervise(ctx)
@@ -396,7 +396,7 @@ func (h *hostAgent) run(ctx context.Context, c *client.Client, order api.StartOr
 	scan, _ := record.ScanOf(reg.ServerURL, reg.Project)
 	cmd := exec.Command(exe, startArguments(order)...)
 	cmd.Dir = reg.Root
-	cmd.Env = startEnvironment(h.o.Home, order.ID, record, scan, process.Environ(), h.envSource)
+	cmd.Env = startEnvironment(h.o.Home, order.ID, record, scan, process.Environ(), h.env.source())
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &limited{w: &stdout, n: startChildOutputLimit}, &limited{w: &stderr, n: startChildOutputLimit}
 	process.Detach(cmd)
@@ -420,6 +420,7 @@ func (h *hostAgent) run(ctx context.Context, c *client.Client, order api.StartOr
 	}
 	code, message := childFailure(stderr.Bytes(), runErr)
 	log.Info("kander start finished", "error", runErr, "code", code)
+	h.noteStartFailure(order, code)
 	if code == "" {
 		code, message = "start_without_claim", config.Text("host.start_without_claim")
 	}
@@ -427,6 +428,17 @@ func (h *hostAgent) run(ctx context.Context, c *client.Client, order api.StartOr
 	// binds the generation, whose confirmation or end the server records. The
 	// report reads the order first and drops the failure of a bound order.
 	h.fail(ctx, log, project, order, code, message)
+}
+
+// noteStartFailure triggers a refresh of the base environment when the start did not find the
+// agent or the terminal program. The start looked them up in its own process, where the worker
+// sees no lookup: the code is the only sign that the PATH may be stale. The refresh is limited
+// like a lookup of the worker's own. The order is final and never run again; the refresh only
+// serves the next one.
+func (h *hostAgent) noteStartFailure(order api.StartOrder, code string) {
+	if code == startCodeExecutableNotFound && h.env != nil {
+		h.env.missed("kander start: " + order.Agent + " " + order.Launcher)
+	}
 }
 
 // fail records the failure of an order and reports it.
@@ -542,6 +554,10 @@ func startEnvironment(home, order string, record remote.HostRecord, scan remote.
 	}
 	return append(kept, entries...)
 }
+
+// startCodeExecutableNotFound is the JSON error code of a kander start that did not find the
+// agent or the terminal program on its PATH.
+const startCodeExecutableNotFound = "executable_not_found"
 
 // childFailure takes the code and message of the JSON error the start wrote
 // on stderr, else the exit status.
