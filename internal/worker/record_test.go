@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -34,7 +35,7 @@ func TestServeWritesTheWorkerRecord(t *testing.T) {
 	record := readRecord(t, r.home)
 	finish(t, done, cancel)
 	want := remote.WorkerRecord{Schema: 1, Version: "v-record", PID: 777, Executable: r.exe, Handover: true, StartedAt: r.now().UTC()}
-	if record != want {
+	if !reflect.DeepEqual(record, want) {
 		t.Fatalf("worker record %+v, want %+v", record, want)
 	}
 	if got := r.sink.find("worker started"); got["version"] != "v-record" || got["pid"] != float64(777) {

@@ -323,7 +323,7 @@ func Serve(ctx context.Context, o Options) error {
 			Handover: self.enabled(), Managed: o.Managed, StartedAt: recordedStart,
 		}
 		if env != nil {
-			env.snapshot().apply(&record)
+			env.describe(&record)
 		}
 		if err := o.WriteRecord(o.Home, record); err != nil {
 			o.Logger.Error("worker record could not be written", "error", err)

@@ -327,6 +327,8 @@ func reportServiceOutcomes(outcomes []ServiceOutcome) bool {
 		if o.Kind == svcinstall.KindWorker && !o.Remote && o.Err == nil && o.Skipped == "" && o.After.Running {
 			// The record after the services step: the one of the worker that now runs.
 			reportWorkerEnv(o.After.Record)
+		} else if o.Kind == svcinstall.KindWorker && !o.Remote && o.Err == nil && o.Skipped == "" {
+			reportEnvDiff(nil)
 		}
 		if o.Retained {
 			hint(config.Text("setup.server_retained"))

@@ -203,6 +203,7 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 	if !reportPathKanders(interactive, run.Binaries) {
 		healthy = false
 	}
+	reportInteractiveSnapshot()
 	reportTerminalTools(tools)
 	if tools.Herdr.Error != "" || tools.Tmux.Error != "" || tools.Luvus.Error != "" {
 		healthy = false

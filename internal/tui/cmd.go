@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -80,6 +81,19 @@ var (
 	doctorAckOut io.Writer = os.Stderr
 )
 
+// recordInteractiveEnv records the interactive snapshot of bare kander, after the startup install
+// or doctor, so it is the last one of the run. A failure only reaches the debug log: the board
+// opens either way.
+func recordInteractiveEnv() {
+	home, err := remote.Home()
+	if err == nil {
+		_, err = remote.RecordInteractiveEnv(home, remote.InteractiveEnvTUI)
+	}
+	if err != nil {
+		slog.Debug("the interactive environment snapshot could not be recorded", "error", err)
+	}
+}
+
 // runningOtherBinary reports another binary running beside a Homebrew kander; tests replace it.
 var runningOtherBinary = install.RunningOtherBinary
 
@@ -130,6 +144,9 @@ func Run() int {
 		// the options. The report stays until the user acknowledges it.
 		runStartupDoctor()
 		confirmDoctorContinue()
+	}
+	if !skipStartup {
+		recordInteractiveEnv()
 	}
 	config.BindEffectiveLanguage()
 	ctx := tuiPageContext()

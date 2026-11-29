@@ -528,13 +528,12 @@ func startArguments(order api.StartOrder) []string {
 // base environment of the worker, without the execution variables and without
 // the managed mark, with the config_home.env values the scan recorded for the
 // project's agents, the client home of this worker, and the order. A base
-// environment that a resolution of the user environment produced keeps its
-// PATH, which lists the scan's directories already; any other uses the PATH of
-// the scan.
+// environment that a resolution of the user environment or the interactive
+// snapshot produced keeps its PATH, which lists the scan's directories already;
+// any other uses the PATH of the scan.
 func startEnvironment(home, order string, record remote.HostRecord, scan remote.ProjectScan, base []string, envSource string) []string {
 	extra := map[string]string{remote.EnvClientHome: home, process.EnvStartOrder: order}
-	resolved := envSource == envSourceLoginShell || envSource == envSourceUserRegistry
-	if !resolved && record.Scan != nil && record.Scan.Path != "" {
+	if !ownsPath(envSource) && record.Scan != nil && record.Scan.Path != "" {
 		extra["PATH"] = record.Scan.Path
 	}
 	for _, agent := range scan.Agents {

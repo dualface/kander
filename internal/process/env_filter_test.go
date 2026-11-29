@@ -86,3 +86,21 @@ func TestServiceFilterKeepsTheSetOfTheWorkerKind(t *testing.T) {
 		t.Errorf("managed kept: got %v, want %v", got, want)
 	}
 }
+
+// A comparison of a terminal environment with a worker's ignores the excluded names and every
+// name a worker kind keeps from its service environment, exceptions of the table included.
+func TestSessionOrServiceVariable(t *testing.T) {
+	for _, name := range []string{"SSH_AUTH_SOCK", "DISPLAY", "TMUX", "HC_SOCKET", "HERDR_SOCKET_PATH", "KANDER_MANAGED", "VIRTUAL_ENV", "TERM"} {
+		if !SessionOrServiceVariable(name, false) {
+			t.Errorf("%s is compared", name)
+		}
+	}
+	for _, name := range []string{"PATH", "HOME", "GITHUB_TOKEN", "ANDROID_HOME"} {
+		if SessionOrServiceVariable(name, false) {
+			t.Errorf("%s is not compared", name)
+		}
+	}
+	if !SessionOrServiceVariable("ssh_auth_sock", true) || SessionOrServiceVariable("ssh_auth_sock", false) {
+		t.Error("case folding")
+	}
+}

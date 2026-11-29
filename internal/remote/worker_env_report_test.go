@@ -20,8 +20,9 @@ func TestReportWorkerEnv(t *testing.T) {
 		"first resolution":    {record: WorkerRecord{EnvSource: WorkerEnvScanPath}, ok: true},
 		"login shell":         {record: WorkerRecord{EnvSource: WorkerEnvLoginShell, EnvResolvedAt: resolved, EnvAttemptedAt: attempted}, ok: true},
 		"scan path":           {record: WorkerRecord{EnvSource: WorkerEnvScanPath, EnvAttemptedAt: attempted, EnvError: "shell timed out"}, ok: true, warning: "did not get the user environment"},
-		"inherited":           {record: WorkerRecord{EnvSource: WorkerEnvInherited, EnvAttemptedAt: attempted, EnvError: "shell timed out"}, ok: true, warning: "switches to the scanned PATH"},
+		"inherited":           {record: WorkerRecord{EnvSource: WorkerEnvInherited, EnvAttemptedAt: attempted, EnvError: "shell timed out"}, ok: true, warning: "to the scanned PATH once the host scan is written"},
 		"refresh failed":      {record: WorkerRecord{EnvSource: WorkerEnvLoginShell, EnvResolvedAt: resolved, EnvAttemptedAt: attempted, EnvError: "exit status 1"}, ok: true, warning: "last refresh"},
+		"snapshot":            {record: WorkerRecord{EnvSource: WorkerEnvSnapshot, EnvAttemptedAt: attempted, EnvError: "shell timed out", EnvSnapshotRecordedAt: resolved, EnvSnapshotCommand: "tui"}, ok: true, warning: "interactive snapshot recorded at " + envTime(resolved) + " by kander tui"},
 		"registry refresh ok": {record: WorkerRecord{EnvSource: WorkerEnvUserRegistry, EnvResolvedAt: resolved, EnvAttemptedAt: attempted}, ok: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -57,18 +58,24 @@ func TestReportWorkerEnv(t *testing.T) {
 }
 
 // The inherited warning must not send the user to kander doctor again: the worker switches by
-// itself once the host scan is written. The texts exist in every language.
+// itself once the host scan or the interactive snapshot is written, and the text says that the
+// snapshot a terminal run records is used. The texts exist in every language.
 func TestWorkerEnvTexts(t *testing.T) {
 	ids := []string{"service.worker_env", "service.worker_env_resolving", "service.worker_env_never", "service.worker_env_scan_path",
-		"service.worker_env_inherited", "service.worker_env_refresh_failed", "service.worker_env_error"}
+		"service.worker_env_inherited", "service.worker_env_refresh_failed", "service.worker_env_error", "service.worker_env_snapshot"}
+	snapshotWord := map[string]string{"cn": "快照", "en": "snapshot", "ja": "スナップショット"}
 	for _, lang := range []string{"cn", "en", "ja"} {
 		for _, id := range ids {
 			if text := i18n.Text(lang, id, "a", "b", "c"); text == id || text == "" {
 				t.Errorf("%s/%s is missing", lang, id)
 			}
 		}
-		if inherited := i18n.Text(lang, "service.worker_env_inherited"); strings.Contains(inherited, "doctor") {
-			t.Errorf("%s inherited text names doctor: %q", lang, inherited)
+		inherited := i18n.Text(lang, "service.worker_env_inherited")
+		if strings.Contains(strings.ToLower(inherited), "run kander doctor") || strings.Contains(inherited, "请运行") {
+			t.Errorf("%s inherited text sends the user to doctor: %q", lang, inherited)
+		}
+		if !strings.Contains(inherited, snapshotWord[lang]) {
+			t.Errorf("%s inherited text does not name the snapshot: %q", lang, inherited)
 		}
 	}
 }

@@ -3,6 +3,7 @@ package remote
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -19,7 +20,7 @@ func TestWorkerRecordRoundTrips(t *testing.T) {
 		t.Fatalf("state %v, error %v", state, err)
 	}
 	want.Schema, want.StartedAt = 1, started.UTC()
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("record %+v, want %+v", got, want)
 	}
 	data, err := os.ReadFile(filepath.Join(home, WorkerRecordName))

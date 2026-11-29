@@ -234,14 +234,15 @@ func TestEnvErrorSummary(t *testing.T) {
 	}
 }
 
-// The kander start of an order keeps the PATH of a resolved base environment and uses the scan's
-// PATH otherwise.
+// The kander start of an order keeps the PATH of a base environment a resolution or the
+// interactive snapshot produced and uses the scan's PATH otherwise.
 func TestStartEnvironmentPathFollowsTheSource(t *testing.T) {
 	record := remote.HostRecord{Scan: &remote.HostScan{Path: "/scanned/bin"}}
 	base := []string{"PATH=/login/bin:/scanned/bin", "ANDROID_HOME=/x", "KANDER_MANAGED=1"}
 	for _, tc := range []struct{ source, path string }{
 		{envSourceLoginShell, "/login/bin:/scanned/bin"},
 		{envSourceUserRegistry, "/login/bin:/scanned/bin"},
+		{envSourceSnapshot, "/login/bin:/scanned/bin"},
 		{envSourceScanPath, "/scanned/bin"},
 		{envSourceInherited, "/scanned/bin"},
 	} {

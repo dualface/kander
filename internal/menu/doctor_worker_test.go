@@ -24,7 +24,20 @@ func workerDoctor(t *testing.T, home string) (bool, []ReportLine) {
 	t.Setenv(config.EnvLang, "en")
 	var healthy bool
 	lines := CaptureReport(func() { healthy = reportBackgroundWorker() })
-	return healthy, lines
+	return healthy, withoutEnvComparison(lines)
+}
+
+// withoutEnvComparison drops the lines of the environment comparison, which
+// doctor_env_diff_test.go checks, from the lines of the worker report.
+func withoutEnvComparison(lines []ReportLine) []ReportLine {
+	var out []ReportLine
+	for _, line := range lines {
+		if line.Level == LevelNote && strings.HasPrefix(line.Text, "environment comparison") {
+			continue
+		}
+		out = append(out, line)
+	}
+	return out
 }
 
 func joinLines(lines []ReportLine) string {

@@ -1,0 +1,18 @@
+{
+  "envsnapshot.note_recorded": "交互环境快照，由 {{.V0}} 记录",
+  "envsnapshot.record_failed": "无法记录交互环境快照：{{.V0}}",
+  "envsnapshot.too_open": "{{.V0}} 含有终端环境中的凭据，且其他用户可读（权限 {{.V1}}）；在终端中运行 kander doctor 会以 0600 重写，也可以删除它",
+  "envsnapshot.cwd_not_home": "交互快照由 {{.V0}} 在用户主目录之外记录；那里激活的项目环境（venv、conda、direnv）会在 worker 退回快照时作用于所有项目。在用户主目录中运行 kander doctor 可重新记录",
+  "envsnapshot.diff_skipped_not_running": "环境比较已跳过：worker 没有运行",
+  "envsnapshot.diff_skipped_no_names": "环境比较已跳过：worker 没有记录变量名（较旧的 worker）",
+  "envsnapshot.diff_consistent": "环境比较：当前终端与 worker 的环境一致",
+  "envsnapshot.diff_heading": "环境比较：当前终端与 worker 的环境不同（只列变量名与 PATH 项）",
+  "envsnapshot.diff_terminal_only": "只在当前终端中有：{{.V0}}",
+  "envsnapshot.diff_worker_only": "只在 worker 中有：{{.V0}}",
+  "envsnapshot.diff_values": "值不同：{{.V0}}",
+  "envsnapshot.diff_path_terminal_only": "只在当前终端 PATH 中的项：{{.V0}}",
+  "envsnapshot.diff_path_worker_only": "只在 worker PATH 中的项：{{.V0}}",
+  "envsnapshot.diff_path_service": "worker 从扫描与服务环境追加的 PATH 项（服务环境附加项，不算差异）：{{.V0}}",
+  "envsnapshot.diff_values_no_digest": "未比较值：worker 没有记录摘要",
+  "envsnapshot.diff_values_other_key": "未比较值：客户端主目录的摘要密钥不存在，或不是 worker 使用的密钥；重启 worker 后会用当前密钥记录摘要"
+}

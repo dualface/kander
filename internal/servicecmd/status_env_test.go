@@ -97,7 +97,10 @@ func TestStatusEnvironmentWarnings(t *testing.T) {
 		"first resolution": {env: remote.WorkerRecord{EnvSource: remote.WorkerEnvInherited}, text: "resolving the user environment"},
 		"scan path":        {env: remote.WorkerRecord{EnvSource: remote.WorkerEnvScanPath, EnvAttemptedAt: attempted, EnvError: "timed out"}, warnings: 1, text: "did not get the user environment"},
 		"inherited":        {env: remote.WorkerRecord{EnvSource: remote.WorkerEnvInherited, EnvAttemptedAt: attempted, EnvError: "timed out"}, warnings: 1, text: "did not get the user environment"},
-		"older worker":     {env: remote.WorkerRecord{}},
+		"snapshot": {env: remote.WorkerRecord{EnvSource: remote.WorkerEnvSnapshot, EnvAttemptedAt: attempted, EnvError: "timed out",
+			EnvSnapshotRecordedAt: attempted.Add(-time.Hour), EnvSnapshotCommand: "doctor"}, warnings: 1, text: "by kander doctor"},
+		"snapshot while resolving": {env: remote.WorkerRecord{EnvSource: remote.WorkerEnvSnapshot, EnvSnapshotCommand: "doctor"}, text: "resolving the user environment"},
+		"older worker":             {env: remote.WorkerRecord{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			envWorkerHost(t, tc.env)

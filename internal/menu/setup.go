@@ -18,7 +18,8 @@ import (
 // The install steps are the one sequence kander install, kander doctor, and the version refresh
 // of the subcommands run to bring this host to the running version: the rules, the configuration,
 // the legacy cleanup, the stale binary copies, the services, the host record, and the version
-// records. No other function runs these steps in order.
+// records. No other function runs these steps in order. Install and doctor then record the
+// interactive snapshot of the terminal they run in.
 
 // SetupSource names the caller of the install steps.
 type SetupSource string
@@ -162,6 +163,10 @@ func RunInstallSteps(opts SetupOptions) SetupResult {
 	setupHost(home, opts.Source, &result)
 	setSection(sectionFiles)
 	result.recordVersions(paths, home, opts.Source)
+	if opts.Source == SetupDoctor || opts.Source == SetupInstall {
+		// After every step, so the snapshot is the environment of a run that completed.
+		result.recordInteractiveEnv(home, opts.Source)
+	}
 	return result
 }
 

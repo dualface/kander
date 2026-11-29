@@ -1,0 +1,18 @@
+{
+  "envsnapshot.note_recorded": "interactive environment snapshot, by {{.V0}}",
+  "envsnapshot.record_failed": "the interactive environment snapshot could not be recorded: {{.V0}}",
+  "envsnapshot.too_open": "{{.V0}} holds the credentials of your terminal environment and other users can read it (mode {{.V1}}); run kander doctor in a terminal to rewrite it as 0600, or delete it",
+  "envsnapshot.cwd_not_home": "the interactive snapshot was recorded by {{.V0}} outside your home directory; a project environment active there (venv, conda, direnv) reaches every project when the worker falls back to the snapshot. Run kander doctor in your home directory to record it again",
+  "envsnapshot.diff_skipped_not_running": "environment comparison skipped: the worker is not running",
+  "envsnapshot.diff_skipped_no_names": "environment comparison skipped: the worker records no variable names (an older worker)",
+  "envsnapshot.diff_consistent": "environment comparison: this terminal and the worker use the same environment",
+  "envsnapshot.diff_heading": "environment comparison: this terminal differs from the worker (names and PATH entries only)",
+  "envsnapshot.diff_terminal_only": "only in this terminal: {{.V0}}",
+  "envsnapshot.diff_worker_only": "only in the worker: {{.V0}}",
+  "envsnapshot.diff_values": "different values: {{.V0}}",
+  "envsnapshot.diff_path_terminal_only": "PATH entries only in this terminal: {{.V0}}",
+  "envsnapshot.diff_path_worker_only": "PATH entries only in the worker: {{.V0}}",
+  "envsnapshot.diff_path_service": "PATH entries the worker adds from the scan and its service environment (not a difference): {{.V0}}",
+  "envsnapshot.diff_values_no_digest": "values not compared: the worker records no digests",
+  "envsnapshot.diff_values_other_key": "values not compared: the digest key of this client home is missing or is not the one the worker used; restart the worker to record digests with the current key"
+}

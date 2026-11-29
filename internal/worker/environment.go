@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +23,7 @@ import (
 const (
 	envSourceLoginShell   = remote.WorkerEnvLoginShell
 	envSourceUserRegistry = remote.WorkerEnvUserRegistry
+	envSourceSnapshot     = remote.WorkerEnvSnapshot
 	envSourceScanPath     = remote.WorkerEnvScanPath
 	envSourceInherited    = remote.WorkerEnvInherited
 )
@@ -82,7 +85,13 @@ func baseFromResolution(p envPlatform, resolved, service []string, scanPath stri
 	return withEnv(env, "PATH", mergePathLists(p, resolvedPath, scanPath, servicePath), p.foldCase)
 }
 
-// fallbackBase is the base environment without a resolution: the worker's own environment
+// ownsPath reports whether a base environment of source has a PATH of its own, which lists the
+// scan's directories already: the result of a resolution or of the interactive snapshot.
+func ownsPath(source string) bool {
+	return source == envSourceLoginShell || source == envSourceUserRegistry || source == envSourceSnapshot
+}
+
+// fallbackBase is the base environment without a resolution and without a snapshot: the worker's own environment
 // without the excluded variables it does not keep, with the scan's PATH first when there is one.
 func fallbackBase(p envPlatform, service []string, scanPath string, managed bool) ([]string, string) {
 	env := process.FilterServiceEnvironment(service, managed, p.foldCase)
@@ -220,12 +229,15 @@ func envErrorSummary(text string) string {
 	return strings.Join(strings.Fields(b.String()), " ")
 }
 
-// environmentState is what worker.json records about the base environment.
+// environmentState is what worker.json records about the source of the base environment.
 type environmentState struct {
 	source      string
 	resolvedAt  time.Time
 	attemptedAt time.Time
 	errText     string
+	// snapshotAt and snapshotCommand name the interactive snapshot of the source snapshot.
+	snapshotAt      time.Time
+	snapshotCommand string
 }
 
 func (s environmentState) apply(r *remote.WorkerRecord) {
@@ -233,6 +245,8 @@ func (s environmentState) apply(r *remote.WorkerRecord) {
 	r.EnvResolvedAt = s.resolvedAt
 	r.EnvAttemptedAt = s.attemptedAt
 	r.EnvError = s.errText
+	r.EnvSnapshotRecordedAt = s.snapshotAt
+	r.EnvSnapshotCommand = s.snapshotCommand
 }
 
 // environment owns the base environment of one worker: the fallback at once, the result of the
@@ -252,7 +266,18 @@ type environment struct {
 	// new scan PATH can be merged into it again; nil while no resolution succeeded. It only
 	// lives in memory.
 	resolved []string
-	state    environmentState
+	// snap is the interactive snapshot the fallback is built from while no resolution succeeded;
+	// nil when there is none that can be used.
+	snap  *remote.InteractiveEnv
+	state environmentState
+	// base is the installed base environment. primaryPath is the PATH list its PATH starts with
+	// (the resolution's, the snapshot's, or the scan's); allPrimary marks the inherited
+	// environment, whose whole PATH is its own.
+	base        []string
+	primaryPath string
+	allPrimary  bool
+	// key is the digest key of worker.json; nil when it could not be loaded.
+	key []byte
 	// path is the PATH of the installed base environment, and pathGen counts its changes since
 	// the first resolution ended.
 	path    string
@@ -268,12 +293,14 @@ func newEnvironment(o Options, platform envPlatform) *environment {
 	e := &environment{o: o, platform: platform, service: process.DaemonEnvironment(), warns: warnLimit{}}
 	e.refresh.init()
 	// The stamp is taken before the read, so a change between the two is seen at the first check.
-	e.refresh.stamp = statHostRecord(o.Home)
+	e.refresh.stamp = statFile(filepath.Join(o.Home, remote.HostRecordName))
 	e.scanPath, e.scannedAt = readScan(o.Home)
-	env, source := fallbackBase(platform, e.service, e.scanPath, o.Managed)
-	process.SetBaseEnvironment(env)
-	e.path, _ = lookupEnv(env, "PATH", platform.foldCase)
-	e.state.source = source
+	e.installFallbackLocked()
+	key, err := remote.LoadEnvDigestKey(o.Home, true)
+	if err != nil {
+		o.Logger.Warn("the digest key of the worker record cannot be loaded; worker.json records no digests of the environment", "error", envErrorSummary(err.Error()))
+	}
+	e.key = key
 	return e
 }
 
@@ -311,17 +338,74 @@ func (e *environment) pathGeneration() int {
 	return e.pathGen
 }
 
-// installLocked replaces the base environment with env and reports whether its PATH changed.
-// The caller holds e.mu.
-func (e *environment) installLocked(env []string) bool {
+// installLocked replaces the base environment with env, whose PATH starts with primaryPath (all
+// of it for allPrimary), and reports whether its PATH changed and whether anything worker.json
+// records of it changed. The caller holds e.mu.
+func (e *environment) installLocked(env []string, primaryPath string, allPrimary bool) (pathChanged, changed bool) {
 	process.SetBaseEnvironment(env)
+	changed = !slices.Equal(env, e.base) || primaryPath != e.primaryPath || allPrimary != e.allPrimary
+	e.base, e.primaryPath, e.allPrimary = env, primaryPath, allPrimary
 	path, _ := lookupEnv(env, "PATH", e.platform.foldCase)
 	if path == e.path {
-		return false
+		return false, changed
 	}
 	e.path = path
 	e.pathGen++
-	return true
+	return true, changed
+}
+
+// installFallbackLocked installs the base environment without a resolution: the interactive
+// snapshot when there is one, completed like a resolution, otherwise the scan or the worker's
+// own environment. The caller holds e.mu, or owns e before anything else can see it.
+func (e *environment) installFallbackLocked() (pathChanged, changed bool) {
+	if e.snap != nil {
+		e.state.source = envSourceSnapshot
+		e.state.snapshotAt, e.state.snapshotCommand = e.snap.RecordedAt, e.snap.Command
+		snapshotPath, _ := lookupEnv(e.snap.Env, "PATH", e.platform.foldCase)
+		return e.installLocked(baseFromResolution(e.platform, e.snap.Env, e.service, e.scanPath, e.o.Managed), snapshotPath, false)
+	}
+	env, source := fallbackBase(e.platform, e.service, e.scanPath, e.o.Managed)
+	e.state.source = source
+	e.state.snapshotAt, e.state.snapshotCommand = time.Time{}, ""
+	return e.installLocked(env, e.scanPath, source == envSourceInherited)
+}
+
+// describe fills r with what worker.json records about the base environment: its source, the
+// sorted variable names with their digests, and the PATH entries with the count of those that
+// come from the source. No value of a variable is recorded.
+func (e *environment) describe(r *remote.WorkerRecord) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.state.apply(r)
+	entries := map[string]string{}
+	for _, entry := range e.base {
+		name, _, _ := strings.Cut(entry, "=")
+		entries[name] = entry
+	}
+	r.EnvNames = slices.Sorted(maps.Keys(entries))
+	if e.key != nil {
+		r.EnvDigestKeyID = remote.EnvDigestKeyID(e.key)
+		r.EnvDigest = map[string]string{}
+		for name, entry := range entries {
+			r.EnvDigest[name] = remote.EnvDigest(e.key, entry)
+		}
+	}
+	r.EnvPath = pathEntries(e.platform, e.path)
+	r.EnvPathPrimary = len(r.EnvPath)
+	if !e.allPrimary {
+		r.EnvPathPrimary = len(pathEntries(e.platform, mergePathLists(e.platform, e.primaryPath)))
+	}
+}
+
+// pathEntries lists the non-empty entries of a path list.
+func pathEntries(p envPlatform, list string) []string {
+	var out []string
+	for _, dir := range strings.Split(list, p.separator) {
+		if dir != "" {
+			out = append(out, dir)
+		}
+	}
+	return out
 }
 
 // runResolution runs one resolution, bounded by resolveTimeout and by ctx.
@@ -337,6 +421,13 @@ func (e *environment) runResolution(ctx context.Context) (Resolution, error, tim
 // or a signal ends, and installs its result. A failure keeps the fallback and logs one warning.
 func (e *environment) resolve(ctx context.Context) {
 	resolution, err, elapsed := e.runResolution(ctx)
+	var snap *remote.InteractiveEnv
+	if err != nil {
+		// The stamp is taken before the read, so a change between the two is seen at the first
+		// check of the supervisor.
+		e.refresh.snapStamp = statFile(remote.InteractiveEnvPath(e.o.Home))
+		snap = e.readSnapshot()
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.state.attemptedAt = e.o.Now().UTC()
@@ -348,6 +439,10 @@ func (e *environment) resolve(ctx context.Context) {
 		return
 	}
 	e.state.errText = envErrorSummary(err.Error())
+	if snap != nil {
+		e.snap = snap
+		e.installFallbackLocked()
+	}
 	e.o.Logger.Info("worker environment", "source", e.state.source, "shell", resolution.Shell, "elapsed", elapsed.String())
 	e.warns.allow(e.state.errText, e.state.attemptedAt)
 	e.o.Logger.Warn(fallbackHint(e.state.source), "source", e.state.source, "error", e.state.errText)
@@ -357,8 +452,11 @@ func (e *environment) resolve(ctx context.Context) {
 // its PATH changed. The caller holds e.mu and has set attemptedAt.
 func (e *environment) installResolutionLocked(resolution Resolution) bool {
 	e.resolved = resolution.Env
-	changed := e.installLocked(baseFromResolution(e.platform, resolution.Env, e.service, e.scanPath, e.o.Managed))
+	e.snap = nil
+	resolvedPath, _ := lookupEnv(process.FilterResolvedEnvironment(resolution.Env, e.platform.foldCase), "PATH", e.platform.foldCase)
+	changed, _ := e.installLocked(baseFromResolution(e.platform, resolution.Env, e.service, e.scanPath, e.o.Managed), resolvedPath, false)
 	e.state.source = resolution.Source
+	e.state.snapshotAt, e.state.snapshotCommand = time.Time{}, ""
 	e.state.resolvedAt = e.state.attemptedAt
 	e.state.errText = ""
 	return changed
@@ -366,6 +464,9 @@ func (e *environment) installResolutionLocked(resolution Resolution) bool {
 
 // fallbackHint is the warning of a resolution that failed while no resolution succeeded.
 func fallbackHint(source string) string {
+	if source == envSourceSnapshot {
+		return "the user environment could not be resolved; external commands use the interactive snapshot that kander doctor, kander install, or bare kander recorded in a terminal. Check the shell startup files, or skip what does not suit a background shell when " + EnvResolving + " is set"
+	}
 	if source == envSourceInherited {
 		return "the user environment could not be resolved and no scanned PATH is recorded; external commands use the worker's own environment. Run kander doctor to record the scan, and check the shell startup files"
 	}

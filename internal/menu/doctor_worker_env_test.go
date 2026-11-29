@@ -110,7 +110,7 @@ func TestDoctorWorkerWithoutEnvironmentFieldsReportsNoEnvironment(t *testing.T) 
 	f := &fakeServices{worker: []processVersion{{Running: true, Version: version.String(), PID: 5}}}
 	stubServices(t, f)
 	var r SetupResult
-	lines = CaptureReport(func() { reportServiceOutcomes(setupServices(otherServer, &r)) })
+	lines = withoutEnvComparison(CaptureReport(func() { reportServiceOutcomes(setupServices(otherServer, &r)) }))
 	for _, l := range lines {
 		if strings.Contains(l.Text, "environment") {
 			t.Fatalf("an environment line for an older worker:\n%s", joinLines(lines))

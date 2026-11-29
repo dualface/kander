@@ -43,7 +43,9 @@ type refreshState struct {
 	// next and stamp belong to the supervisor goroutine; a pause waits for it to end before
 	// another one starts, so they are never shared.
 	next  time.Time
-	stamp hostStamp
+	stamp fileStamp
+	// snapStamp is the stamp of the snapshot file; resolve sets it before the supervisor starts.
+	snapStamp fileStamp
 	// writeRecord publishes worker.json; Serve sets it before the supervisor starts.
 	writeRecord func()
 	// triggerMu guards the fields below, which the callers of a trigger share.
@@ -58,19 +60,20 @@ func (r *refreshState) init() {
 	r.misses = map[string]time.Time{}
 }
 
-// hostStamp tells a changed host.json from an unchanged one without reading it.
-type hostStamp struct {
+// fileStamp tells a changed file (host.json, the snapshot file) from an unchanged one without
+// reading it.
+type fileStamp struct {
 	exists  bool
 	modTime time.Time
 	size    int64
 }
 
-func statHostRecord(home string) hostStamp {
-	info, err := os.Stat(filepath.Join(home, remote.HostRecordName))
+func statFile(path string) fileStamp {
+	info, err := os.Stat(path)
 	if err != nil {
-		return hostStamp{}
+		return fileStamp{}
 	}
-	return hostStamp{exists: true, modTime: info.ModTime(), size: info.Size()}
+	return fileStamp{exists: true, modTime: info.ModTime(), size: info.Size()}
 }
 
 // warnLimit holds when each warning text was last logged at WARN.
@@ -230,11 +233,12 @@ func (e *environment) supervise(ctx context.Context) {
 	}
 }
 
-// takePending checks host.json and reports whether any refresh is pending: a trigger, a
-// notification whose quiet time is over, or the timed refresh. It consumes them all, so they
-// lead to one resolution.
+// takePending checks host.json and the snapshot file and reports whether any refresh is pending:
+// a trigger, a notification whose quiet time is over, or the timed refresh. It consumes them all,
+// so they lead to one resolution.
 func (e *environment) takePending() bool {
 	e.checkHostRecord()
+	e.checkSnapshot()
 	pending := false
 	select {
 	case <-e.refresh.wake:
@@ -315,7 +319,7 @@ func (e *environment) publish(changed bool) {
 // triggers a resolution when the scan ran again. Without a successful resolution the base is the
 // fallback, whose source follows the scan: scan_path with a scan PATH, inherited without.
 func (e *environment) checkHostRecord() {
-	stamp := statHostRecord(e.o.Home)
+	stamp := statFile(filepath.Join(e.o.Home, remote.HostRecordName))
 	if stamp == e.refresh.stamp {
 		return
 	}
@@ -329,19 +333,68 @@ func (e *environment) checkHostRecord() {
 	rescanned := !scannedAt.Equal(e.scannedAt)
 	before := e.state
 	e.scanPath, e.scannedAt = scanPath, scannedAt
-	var pathChanged bool
+	var pathChanged, envChanged bool
 	if e.resolved != nil {
-		pathChanged = e.installLocked(baseFromResolution(e.platform, e.resolved, e.service, e.scanPath, e.o.Managed))
+		pathChanged, envChanged = e.installLocked(baseFromResolution(e.platform, e.resolved, e.service, e.scanPath, e.o.Managed), e.primaryPath, false)
 	} else {
-		env, source := fallbackBase(e.platform, e.service, e.scanPath, e.o.Managed)
-		pathChanged = e.installLocked(env)
-		e.state.source = source
+		pathChanged, envChanged = e.installFallbackLocked()
 	}
 	e.logChangesLocked(before.source, pathChanged)
-	changed := e.state != before
+	changed := e.state != before || envChanged
 	e.mu.Unlock()
 	e.publish(changed)
 	if rescanned {
 		e.trigger()
 	}
+}
+
+// checkSnapshot follows a changed snapshot file while no resolution succeeded: the fallback is
+// built again from the snapshot that is there now, or from the scan when none can be used. After
+// a successful resolution the snapshot is never used, so a change is only noted.
+func (e *environment) checkSnapshot() {
+	stamp := statFile(remote.InteractiveEnvPath(e.o.Home))
+	if stamp == e.refresh.snapStamp {
+		return
+	}
+	e.refresh.snapStamp = stamp
+	e.mu.Lock()
+	resolved := e.resolved != nil
+	e.mu.Unlock()
+	if resolved {
+		return
+	}
+	snap := e.readSnapshot()
+	e.mu.Lock()
+	if e.resolved != nil {
+		e.mu.Unlock()
+		return
+	}
+	before := e.state
+	e.snap = snap
+	pathChanged, envChanged := e.installFallbackLocked()
+	e.logChangesLocked(before.source, pathChanged)
+	changed := e.state != before || envChanged
+	e.mu.Unlock()
+	e.publish(changed)
+}
+
+// readSnapshot reads the interactive snapshot; nil when there is none that can be used. A file
+// that cannot be used logs a limited warning without its content.
+func (e *environment) readSnapshot() *remote.InteractiveEnv {
+	snap, ok, err := remote.ReadInteractiveEnv(e.o.Home)
+	if err != nil {
+		text := envErrorSummary(err.Error())
+		e.mu.Lock()
+		allowed := e.warns.allow("snapshot: "+text, e.o.Now())
+		e.mu.Unlock()
+		if allowed {
+			e.o.Logger.Warn("the interactive snapshot cannot be used", "error", text)
+		} else {
+			e.o.Logger.Debug("the interactive snapshot cannot be used", "error", text)
+		}
+	}
+	if !ok {
+		return nil
+	}
+	return &snap
 }

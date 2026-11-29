@@ -37,7 +37,8 @@ type WorkerRecord struct {
 	Managed   bool      `json:"managed"`
 	StartedAt time.Time `json:"started_at"`
 	// EnvSource names where the base environment of the external commands the worker runs came
-	// from: login_shell, user_registry, scan_path, or inherited. Empty for an older worker.
+	// from: login_shell, user_registry, snapshot, scan_path, or inherited. Empty for an older
+	// worker.
 	EnvSource string `json:"env_source,omitempty"`
 	// EnvResolvedAt is the time the last resolution of the user environment succeeded.
 	EnvResolvedAt time.Time `json:"env_resolved_at,omitzero"`
@@ -46,6 +47,22 @@ type WorkerRecord struct {
 	// EnvError summarizes why the last resolution failed: one line of at most 512 bytes. It
 	// never holds a variable value of the environment.
 	EnvError string `json:"env_error,omitempty"`
+	// EnvNames lists the variable names of the base environment, sorted. EnvDigest maps each name
+	// to the EnvDigest of its entry under the key EnvDigestKeyID identifies; it is missing when
+	// the worker has no key. No value of the environment is ever recorded.
+	EnvNames       []string          `json:"env_names,omitempty"`
+	EnvDigest      map[string]string `json:"env_digest,omitempty"`
+	EnvDigestKeyID string            `json:"env_digest_key_id,omitempty"`
+	// EnvPath lists the directories of the PATH of the base environment. The first
+	// EnvPathPrimary of them come from the source (the resolution, the snapshot, or the scan; all
+	// of them for inherited); the rest are what the merge added from the scan and the worker's own
+	// PATH.
+	EnvPath        []string `json:"env_path,omitempty"`
+	EnvPathPrimary int      `json:"env_path_primary,omitempty"`
+	// EnvSnapshotRecordedAt and EnvSnapshotCommand name the interactive snapshot the base
+	// environment comes from; set only for the source snapshot.
+	EnvSnapshotRecordedAt time.Time `json:"env_snapshot_recorded_at,omitzero"`
+	EnvSnapshotCommand    string    `json:"env_snapshot_command,omitempty"`
 }
 
 // WorkerRecordState says what a read of the worker record found.

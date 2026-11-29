@@ -43,6 +43,8 @@ type Status struct {
 	// as a problem.
 	MissingExecutable bool     `json:"missing_executable"`
 	Warnings          []string `json:"warnings"`
+	// record is the worker.json of a running worker, which the environment report reads.
+	record remote.WorkerRecord
 }
 
 // Inspect looks at the services of kinds without changing anything.
@@ -86,6 +88,7 @@ func inspect(ctx context.Context, kind svcinstall.Kind) Status {
 		st.Warnings = append(st.Warnings, config.Text("service.unmanaged_process", kind))
 	}
 	if running {
+		st.record = p.record
 		st.EnvSource, st.EnvResolvedAt, st.EnvAttemptedAt, st.EnvError = p.record.EnvSource, p.record.EnvResolvedAt, p.record.EnvAttemptedAt, p.record.EnvError
 		if env, ok := st.envReport(); ok && env.Warning != "" {
 			st.Warnings = append(st.Warnings, env.Warning)
@@ -140,7 +143,5 @@ func (st Status) Lines() (headline string, details []string) {
 
 // envReport judges the environment fields of the worker the status describes.
 func (st Status) envReport() (remote.WorkerEnvReport, bool) {
-	return remote.ReportWorkerEnv(remote.WorkerRecord{
-		EnvSource: st.EnvSource, EnvResolvedAt: st.EnvResolvedAt, EnvAttemptedAt: st.EnvAttemptedAt, EnvError: st.EnvError,
-	})
+	return remote.ReportWorkerEnv(st.record)
 }

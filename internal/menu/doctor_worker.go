@@ -30,6 +30,7 @@ func reportBackgroundWorker() bool {
 		return true
 	case remote.WorkerStopped:
 		hint(config.Text("menu.background_worker_not_running"))
+		reportEnvDiff(nil)
 		return true
 	}
 	self := version.String()
@@ -49,15 +50,15 @@ func reportBackgroundWorker() bool {
 }
 
 // reportWorkerEnv writes where the base environment of a running worker came from, the same
-// line and warning kander service status shows. It only informs: it never changes the health of
-// the report. A record without the environment fields (an older worker) writes nothing.
+// line and warning kander service status shows, and then the comparison of this terminal's
+// environment with it. It only informs: it never changes the health of the report. A record
+// without the environment fields (an older worker) writes no source line.
 func reportWorkerEnv(record remote.WorkerRecord) {
-	env, ok := remote.ReportWorkerEnv(record)
-	if !ok {
-		return
+	if env, ok := remote.ReportWorkerEnv(record); ok {
+		hint(env.Line)
+		if env.Warning != "" {
+			warning(env.Warning)
+		}
 	}
-	hint(env.Line)
-	if env.Warning != "" {
-		warning(env.Warning)
-	}
+	reportEnvDiff(&record)
 }

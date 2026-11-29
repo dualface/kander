@@ -26,6 +26,7 @@ var testCatalogFiles = []string{
 	"locales/residual/%s.json",
 	"locales/reviewevidence/%s.json",
 	"locales/install/%s.json",
+	"locales/envsnapshot/%s.json",
 	"locales/mouse/%s.json",
 	"locales/doctor/%s.json",
 	"locales/setup/%s.json",

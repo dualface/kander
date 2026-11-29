@@ -10,6 +10,7 @@ import (
 const (
 	WorkerEnvLoginShell   = "login_shell"
 	WorkerEnvUserRegistry = "user_registry"
+	WorkerEnvSnapshot     = "snapshot"
 	WorkerEnvScanPath     = "scan_path"
 	WorkerEnvInherited    = "inherited"
 )
@@ -43,6 +44,8 @@ func ReportWorkerEnv(r WorkerRecord) (report WorkerEnvReport, ok bool) {
 	}
 	report.Line = config.Text("service.worker_env", r.EnvSource, envTime(r.EnvResolvedAt), envTime(r.EnvAttemptedAt))
 	switch r.EnvSource {
+	case WorkerEnvSnapshot:
+		report.Warning = withEnvError(config.Text("service.worker_env_snapshot", envTime(r.EnvSnapshotRecordedAt), r.EnvSnapshotCommand), r.EnvError)
 	case WorkerEnvScanPath:
 		report.Warning = withEnvError(config.Text("service.worker_env_scan_path"), r.EnvError)
 	case WorkerEnvInherited:

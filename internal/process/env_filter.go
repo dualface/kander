@@ -46,6 +46,14 @@ func ExcludedVariable(name string, foldCase bool) bool {
 	return matchesAny(name, excludedVariables, foldCase) && !matchesAny(name, excludedExceptions, foldCase)
 }
 
+// SessionOrServiceVariable reports whether name is in the exclusion table or in a set a worker
+// keeps from its service environment. The value of such a name in the worker's base environment
+// comes from the service environment or from no environment, never from the user's, so a
+// comparison of a terminal environment with a worker's ignores it.
+func SessionOrServiceVariable(name string, foldCase bool) bool {
+	return ExcludedVariable(name, foldCase) || matchesAny(name, managedServiceKept, foldCase) || matchesAny(name, unmanagedServiceKept, foldCase)
+}
+
 // FilterResolvedEnvironment returns the entries of a resolved user environment that are not
 // excluded. Entries without a name, and on Windows the hidden `=X:` entries, are dropped too.
 func FilterResolvedEnvironment(env []string, foldCase bool) []string {

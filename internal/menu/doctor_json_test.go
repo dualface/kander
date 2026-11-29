@@ -4,6 +4,7 @@ package menu
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -258,5 +259,47 @@ func TestDoctorReportOfTheOptionsPanelHasTheSections(t *testing.T) {
 		if !strings.Contains(text, config.Text(key)) {
 			t.Fatalf("missing %s:\n%s", key, text)
 		}
+	}
+}
+
+// doctor --json carries the environment comparison as lines only: the result keeps its fields.
+// A doctor in a terminal records the interactive snapshot after its steps.
+func TestDoctorJSONComparisonIsLinesOnly(t *testing.T) {
+	h := newHarness(t)
+	h.writeConfig(defaultPayload(map[string]any{"launcher": "foreground", "language": "en"}))
+	client := filepath.Join(t.TempDir(), "client")
+	t.Setenv("KANDER_CLIENT_HOME", client)
+	interactiveTerminal(t)
+	old := confirmationsOf
+	confirmationsOf = func(TerminalTools, []install.PathKanderBinary) []string { return nil }
+	t.Cleanup(func() { confirmationsOf = old })
+	_, stdout, _ := runDoctorJSON(t)
+	var result map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("%v: %s", err, stdout)
+	}
+	keys := slices.Sorted(maps.Keys(result))
+	if !slices.Equal(keys, []string{"files", "healthy", "lines"}) {
+		t.Fatalf("result fields %v", keys)
+	}
+	if !strings.Contains(string(result["lines"]), "environment comparison") {
+		t.Fatalf("no comparison line: %s", result["lines"])
+	}
+	if _, err := os.Stat(filepath.Join(client, "interactive-env.json")); err != nil {
+		t.Fatalf("doctor in a terminal recorded no snapshot: %v", err)
+	}
+}
+
+// A doctor that only reads (another binary beside a Homebrew kander) records no snapshot.
+func TestReadOnlyDoctorRecordsNoSnapshot(t *testing.T) {
+	h := newHarness(t)
+	h.writeConfig(defaultPayload(map[string]any{"launcher": "foreground", "language": "en"}))
+	client := filepath.Join(t.TempDir(), "client")
+	t.Setenv("KANDER_CLIENT_HOME", client)
+	interactiveTerminal(t)
+	var steps SetupResult
+	CaptureReport(func() { doctorChecks(doctorRun{Source: SetupDoctor, ReadOnly: true}, &steps) })
+	if _, err := os.Stat(filepath.Join(client, "interactive-env.json")); !os.IsNotExist(err) {
+		t.Fatalf("a read-only doctor recorded a snapshot: %v", err)
 	}
 }

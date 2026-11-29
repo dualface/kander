@@ -519,8 +519,8 @@ func TestOnlyTheEnvironmentWritesTheBaseEnvironment(t *testing.T) {
 		calls := strings.Count(string(data), "process.SetBaseEnvironment(")
 		switch file {
 		case "environment.go":
-			// newEnvironment sets the fallback; installLocked replaces it.
-			if calls != 2 {
+			// installLocked is the one writer: newEnvironment sets the fallback through it too.
+			if calls != 1 {
 				t.Fatalf("environment.go sets the base environment %d times", calls)
 			}
 		case "worker.go":
