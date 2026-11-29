@@ -92,7 +92,8 @@
   },
   "rules_target": {
     "global": ".claude/CLAUDE.md",
-    "project": "CLAUDE.md"
+    "project": "CLAUDE.md",
+    "project_fallback": "AGENTS.md"
   },
   "config_home": {
     "default": ".claude",

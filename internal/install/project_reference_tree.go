@@ -33,39 +33,80 @@ func ProjectRulesApplicable(agent string) (string, bool) {
 	return rel, true
 }
 
+// TreeReferenceGap is the result of MissingProjectReferenceInTree. File is the file, relative
+// to the root, that lacks the reference to the global rules entry; "" means the agent loads
+// the entry. Fallback is the fallback file checked because the agent's own project rules file
+// does not exist in the tree; "" means no fallback applied. Absent is set, only together with
+// Fallback, when neither the agent's own file nor its fallback exists.
+type TreeReferenceGap struct {
+	File     string
+	Fallback string
+	Absent   bool
+}
+
 // MissingProjectReferenceInTree checks, in a commit tree, the project rules files through which
-// the agent loads the Kander rules, with the same rules as ProjectReferenceStatus, and returns
-// the first one, relative to the root, that does not reference the global rules entry; "" means
-// every file does. A symlink resolves inside the tree, and for a file in the claude-import style
-// a whole-line `@` import of another file of the tree (CLAUDE.md importing AGENTS.md) counts
-// when that file carries the reference. An AGENTS.override.md next to an AGENTS.md shadows it
-// for the agents that read it, so when the tree holds one, it must reference the entry too.
-// baseDir is the main worktree the tree belongs to.
-func MissingProjectReferenceInTree(agent string, paths config.InstallPaths, baseDir string, read TreeReader) (string, error) {
+// the agent loads the Kander rules, with the same rules as ProjectReferenceStatus, and reports
+// the first one, relative to the root, that does not reference the global rules entry. A
+// symlink resolves inside the tree, and for a file in the claude-import style a whole-line `@`
+// import of another file of the tree (CLAUDE.md importing AGENTS.md) counts when that file
+// carries the reference. An AGENTS.override.md next to an AGENTS.md shadows it for the agents
+// that read it, so when the tree holds one, it must reference the entry too. When the agent's
+// own file does not exist in the tree and the agent declares a fallback (Claude reads AGENTS.md
+// without a CLAUDE.md), the fallback is judged in the style of its native reader instead; an
+// AGENTS.override.md is not consulted then, as for a CLAUDE.md that imports AGENTS.md.
+// Existence is the first read of a path: a symlink that exists but resolves nowhere counts as a
+// file without the reference. baseDir is the main worktree the tree belongs to.
+func MissingProjectReferenceInTree(agent string, paths config.InstallPaths, baseDir string, read TreeReader) (TreeReferenceGap, error) {
 	rel := ProjectRulesRelative(agent)
 	if rel == "" {
-		return "", nil
+		return TreeReferenceGap{}, nil
+	}
+	if fallback, native, ok := agentFallback(agent); ok {
+		own, err := read(rel)
+		if err != nil {
+			return TreeReferenceGap{File: rel}, err
+		}
+		if !own.Found {
+			return fallbackTreeReference(rel, fallback, native, paths, baseDir, read)
+		}
 	}
 	present, err := treeFileReferences(agent, rel, paths, baseDir, read)
 	if err != nil || !present {
-		return rel, err
+		return TreeReferenceGap{File: rel}, err
 	}
 	if path.Base(rel) != "AGENTS.md" {
-		return "", nil
+		return TreeReferenceGap{}, nil
 	}
 	override := path.Join(path.Dir(rel), "AGENTS.override.md")
 	file, err := read(override)
 	if err != nil {
-		return override, err
+		return TreeReferenceGap{File: override}, err
 	}
 	if !file.Found {
-		return "", nil
+		return TreeReferenceGap{}, nil
 	}
 	_, text, found, err := readTreeFollowing(override, read)
 	if err != nil || !found || !referenceStyleFor(agent).Present(text, RulesEntry(paths), baseDir) {
-		return override, err
+		return TreeReferenceGap{File: override}, err
 	}
-	return "", nil
+	return TreeReferenceGap{}, nil
+}
+
+// fallbackTreeReference judges the fallback file of an agent whose own project rules file rel
+// does not exist in the tree, in the reference style of the fallback's native reader.
+func fallbackTreeReference(rel, fallback, native string, paths config.InstallPaths, baseDir string, read TreeReader) (TreeReferenceGap, error) {
+	file, err := read(fallback)
+	if err != nil {
+		return TreeReferenceGap{File: fallback, Fallback: fallback}, err
+	}
+	if !file.Found {
+		return TreeReferenceGap{File: rel, Fallback: fallback, Absent: true}, nil
+	}
+	_, text, found, err := readTreeFollowing(fallback, read)
+	if err != nil || !found || !referenceStyleFor(native).Present(text, RulesEntry(paths), baseDir) {
+		return TreeReferenceGap{File: fallback, Fallback: fallback}, err
+	}
+	return TreeReferenceGap{}, nil
 }
 
 // treeFileReferences reports whether rel, read from the tree, references the global rules

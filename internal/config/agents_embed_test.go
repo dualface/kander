@@ -204,6 +204,8 @@ func TestEmbeddedInvalidStructureNamesFileAndField(t *testing.T) {
 		{"session", map[string]any{"mode": "unknown"}, "session.mode"},
 		{"prompt_delivery", map[string]any{"mode": "pane"}, "prompt_delivery.ready"},
 		{"rules_integration", "shell", "rules_integration"},
+		{"rules_target", map[string]any{"global": ".codex/AGENTS.md", "project": "AGENTS.md", "project_fallback": "AGENTS.md"}, "rules_target.project_fallback"},
+		{"rules_target", map[string]any{"global": ".codex/AGENTS.md", "project_fallback": "AGENTS.md"}, "rules_target.project_fallback"},
 	} {
 		t.Run(test.field, func(t *testing.T) {
 			var definition map[string]any

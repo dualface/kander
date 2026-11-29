@@ -13,24 +13,56 @@ import (
 )
 
 // A start base without the project reference of the executing agent is refused before the
-// claim; once the reference is committed on the start branch, the same card starts.
+// claim; once the reference is committed on the start branch, the same card starts. Claude
+// reads AGENTS.md when the base has no CLAUDE.md, so the refusal names AGENTS.md once it lacks
+// the reference too.
 func TestRemoteStartRefusesABaseWithoutTheProjectReference(t *testing.T) {
 	skipOnWindows(t)
 	f := newStartBaseFixture(t)
 	card := f.todo(t, "start-rules-reference", "- INTEGRATION_TARGET: develop")
-	// develop loses CLAUDE.md, the file Claude reads; AGENTS.md alone does not count.
 	stripped := lifecycleGit(t, f.bare, "commit-tree", "-p", f.commits["develop"], "-m", "drop the project reference",
-		emptyTreeWithout(t, f.bare, f.commits["develop"], "CLAUDE.md"))
+		treeReplacing(t, f.bare, f.commits["develop"], map[string]string{"CLAUDE.md": "", "AGENTS.md": "# Project rules\n"}))
 	lifecycleGit(t, f.bare, "update-ref", "refs/heads/develop", stripped)
 	t.Setenv("KANBAN_LAUNCH_CWD", f.worktree(t, card.TaskID))
 	_, err := StartRemote("claude", "tmux", card.TaskID)
-	f.refused(t, card.TaskID, err, "CLAUDE.md")
+	f.refused(t, card.TaskID, err, "AGENTS.md")
 	var failure *command.Failure
 	if !errors.As(err, &failure) || failure.Code != CodeRulesReferenceMissing || !strings.Contains(err.Error(), "develop") || !strings.Contains(err.Error(), "kander init") {
 		t.Fatalf("refusal=%v", err)
 	}
 	lifecycleGit(t, f.bare, "update-ref", "refs/heads/develop", f.commits["develop"])
 	f.start(t, card.TaskID, f.commits["develop"])
+}
+
+// A start base without CLAUDE.md whose AGENTS.md references the entry starts Claude: Claude
+// Code reads AGENTS.md when the project has no CLAUDE.md.
+func TestRemoteStartAcceptsAGENTSmdWithoutCLAUDEmd(t *testing.T) {
+	skipOnWindows(t)
+	f := newStartBaseFixture(t)
+	card := f.todo(t, "start-rules-fallback", "- INTEGRATION_TARGET: develop")
+	noClaude := lifecycleGit(t, f.bare, "commit-tree", "-p", f.commits["develop"], "-m", "drop CLAUDE.md",
+		emptyTreeWithout(t, f.bare, f.commits["develop"], "CLAUDE.md"))
+	lifecycleGit(t, f.bare, "update-ref", "refs/heads/develop", noClaude)
+	f.start(t, card.TaskID, noClaude)
+}
+
+// A start base with neither CLAUDE.md nor AGENTS.md is refused for Claude with the message
+// that names both files as missing.
+func TestRemoteStartRefusesABaseWithoutEitherRulesFile(t *testing.T) {
+	skipOnWindows(t)
+	f := newStartBaseFixture(t)
+	card := f.todo(t, "start-rules-files-missing", "- INTEGRATION_TARGET: develop")
+	bare := lifecycleGit(t, f.bare, "commit-tree", "-p", f.commits["develop"], "-m", "drop both rules files",
+		treeReplacing(t, f.bare, f.commits["develop"], map[string]string{"CLAUDE.md": "", "AGENTS.md": ""}))
+	lifecycleGit(t, f.bare, "update-ref", "refs/heads/develop", bare)
+	t.Setenv("KANBAN_LAUNCH_CWD", f.worktree(t, card.TaskID))
+	_, err := StartRemote("claude", "tmux", card.TaskID)
+	want := config.Text("projectrules.start_reference_files_missing", "CLAUDE.md", "develop", bare, "AGENTS.md")
+	f.refused(t, card.TaskID, err, want)
+	var failure *command.Failure
+	if !errors.As(err, &failure) || failure.Code != CodeRulesReferenceMissing {
+		t.Fatalf("refusal=%v", err)
+	}
 }
 
 // An AGENTS.override.md shadows AGENTS.md for Codex: a start base whose override lacks the
@@ -130,4 +162,33 @@ func emptyTreeWithout(t *testing.T, repo, commit, name string) string {
 		}
 	}
 	return lifecycleGitInput(t, repo, strings.Join(kept, "\n")+"\n", "mktree")
+}
+
+// treeReplacing returns the tree of commit with each top-level entry of files replaced by a
+// blob holding its text, or removed when the text is empty.
+func treeReplacing(t *testing.T, repo, commit string, files map[string]string) string {
+	t.Helper()
+	listing := lifecycleGit(t, repo, "ls-tree", commit)
+	var kept []string
+	for _, line := range strings.Split(listing, "\n") {
+		if line == "" {
+			continue
+		}
+		_, name, _ := strings.Cut(line, "\t")
+		if _, replaced := files[name]; !replaced {
+			kept = append(kept, line)
+		}
+	}
+	for name, text := range files {
+		if text == "" {
+			continue
+		}
+		blob := lifecycleGitInput(t, repo, text, "hash-object", "-w", "--stdin")
+		kept = append(kept, "100644 blob "+blob+"\t"+name)
+	}
+	input := ""
+	if len(kept) > 0 {
+		input = strings.Join(kept, "\n") + "\n"
+	}
+	return lifecycleGitInput(t, repo, input, "mktree")
 }

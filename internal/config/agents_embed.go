@@ -32,9 +32,13 @@ var ExecutionAgents []string
 
 // AgentRulesSpec is the installer target and recognition strategy of one embedded agent.
 type AgentRulesSpec struct {
-	Global      string
-	Project     string
-	Integration string
+	Global  string
+	Project string
+	// ProjectFallback is the project rules file the agent reads instead of Project when
+	// Project does not exist (Claude Code reads AGENTS.md when the project has no CLAUDE.md);
+	// empty when the agent reads no other file.
+	ProjectFallback string
+	Integration     string
 	// ConfigHome is the default global config directory relative to the home
 	// directory; Global lives below it.
 	ConfigHome string
@@ -64,8 +68,9 @@ type PromptBlocked struct {
 }
 
 type agentRulesTarget struct {
-	Global  string `json:"global"`
-	Project string `json:"project"`
+	Global          string `json:"global"`
+	Project         string `json:"project"`
+	ProjectFallback string `json:"project_fallback"`
 }
 
 // embeddedReview is the review object of a built-in definition: the AgentReview a
@@ -225,6 +230,9 @@ func parseEmbeddedAgentFile(fileName string, data []byte) (embeddedAgent, error)
 	if agent.RulesTarget.Project != "" && !validAgentText(agent.RulesTarget.Project) {
 		return embeddedAgent{}, embedAgentError(fileName, "rules_target.project")
 	}
+	if fallback := agent.RulesTarget.ProjectFallback; fallback != "" && (!validAgentText(fallback) || agent.RulesTarget.Project == "" || fallback == agent.RulesTarget.Project) {
+		return embeddedAgent{}, embedAgentError(fileName, "rules_target.project_fallback")
+	}
 	if !contains(RulesIntegrations(), agent.RulesIntegration) {
 		return embeddedAgent{}, embedAgentError(fileName, "rules_integration")
 	}
@@ -347,11 +355,12 @@ func RulesSpec(name string) (AgentRulesSpec, bool) {
 		return AgentRulesSpec{}, false
 	}
 	return AgentRulesSpec{
-		Global:      emb.RulesTarget.Global,
-		Project:     emb.RulesTarget.Project,
-		Integration: emb.RulesIntegration,
-		ConfigHome:  emb.ConfigHome.Default,
-		ConfigEnv:   slices.Clone(emb.ConfigHome.Env),
+		Global:          emb.RulesTarget.Global,
+		Project:         emb.RulesTarget.Project,
+		ProjectFallback: emb.RulesTarget.ProjectFallback,
+		Integration:     emb.RulesIntegration,
+		ConfigHome:      emb.ConfigHome.Default,
+		ConfigEnv:       slices.Clone(emb.ConfigHome.Env),
 	}, true
 }
 

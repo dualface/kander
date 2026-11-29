@@ -58,14 +58,17 @@ func (c *startReferenceCheck) check(ctx context.Context, commit, branch string) 
 		}
 		commit, branch = strings.TrimSpace(string(head)), "HEAD"
 	}
-	missing, err := install.MissingProjectReferenceInTree(c.agent, paths, main, commitTreeReader(ctx, c.cwd, commit))
+	gap, err := install.MissingProjectReferenceInTree(c.agent, paths, main, commitTreeReader(ctx, c.cwd, commit))
 	if err != nil {
 		return err
 	}
-	if missing == "" {
+	if gap.File == "" {
 		return nil
 	}
-	return command.Coded(CodeRulesReferenceMissing, launchError("projectrules.start_reference_missing", missing, branch, commit))
+	if gap.Absent {
+		return command.Coded(CodeRulesReferenceMissing, launchError("projectrules.start_reference_files_missing", gap.File, branch, commit, gap.Fallback))
+	}
+	return command.Coded(CodeRulesReferenceMissing, launchError("projectrules.start_reference_missing", gap.File, branch, commit))
 }
 
 // commitTreeReader reads paths of commit, relative to its root whatever directory of the
