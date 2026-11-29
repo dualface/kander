@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Change (v2, install) — The install wizard asks for the language first and then shows its notice page (what Kander changes on this host and the processes it will upgrade and restart) in the chosen language. The notice used to come before the language question, so it always showed in the language the process started in.
+
 ## v2.0.0-beta.6 — 2026-11-29
 
 - Change (v2, install) — Only `kander doctor` and `kander install` now remove what earlier releases wrote into agent directories (global rules references, the old entry link, flat rule files, released pi extensions, unmodified managed `kander-leader` skills). Commands no longer run this cleanup at startup, and the version refresh skips it; a new version's first start runs doctor through the install flow, which cleans up every time and lists each removed or rewritten file as a `delete` or `update` line of its report, with the `kander init` tip when a global reference was removed. The `global_rules_cleaned`, `global_rules_kept`, and `global_rules_cleanup_failed` notices are gone. The `kander-global-cleanup.json` marker lost its only reader and doctor deletes it.

@@ -114,8 +114,9 @@ func quietWizardLanguage(t *testing.T) {
 	install.SetWizardLanguageForTest(t, func(string) {})
 }
 
-// The notice comes before the language question, and it lists a worker the steps will restart.
-func TestWizardNoticeComesFirstAndListsTheUpgrade(t *testing.T) {
+// The language question comes before the notice, and the notice lists a worker the steps will
+// restart.
+func TestWizardLanguageComesFirstAndTheNoticeListsTheUpgrade(t *testing.T) {
 	newSetupEnv(t)
 	quietWizardLanguage(t)
 	f := &fakeServices{worker: []processVersion{{Running: true, Version: "2.0.0-dev+8df9c3d", PID: 343061}}}
@@ -123,10 +124,10 @@ func TestWizardNoticeComesFirstAndListsTheUpgrade(t *testing.T) {
 	flowSeams(t)
 	ui := newScriptUI(t, "", "remote", "http://lab5900:7878", "")
 	runInstallFlow(ui, false)
-	if len(ui.shown) < 2 || !strings.HasPrefix(ui.shown[0], "note:") || ui.shown[1] != "select:"+config.Text("install.choose_language") {
+	if len(ui.shown) < 2 || ui.shown[0] != "select:"+config.Text("install.choose_language") || !strings.HasPrefix(ui.shown[1], "note:") {
 		t.Fatalf("shown=%v", ui.shown)
 	}
-	body := ui.bodies[strings.TrimPrefix(ui.shown[0], "note:")]
+	body := ui.bodies[strings.TrimPrefix(ui.shown[1], "note:")]
 	if !strings.Contains(body, "2.0.0-dev+8df9c3d") || !strings.Contains(body, "343061") {
 		t.Fatalf("the notice misses the worker:\n%s", body)
 	}

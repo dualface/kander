@@ -133,14 +133,12 @@ const (
 	serverModeRemote = "remote"
 )
 
-// RunWizard asks the install questions in order: the notice, the language, the server mode and
+// RunWizard asks the install questions in order: the language, the notice, the server mode and
 // the listen scope or server address (tested at once) when serverPlan asks for them, and the
-// confirmation. It writes nothing; a cancelled wizard returns ErrWizardCancelled.
+// confirmation. The language comes first so the notice and every later page speak the chosen
+// language. It writes nothing; a cancelled wizard returns ErrWizardCancelled.
 func RunWizard(ui WizardUI, in WizardInput) (WizardChoice, error) {
 	var choice WizardChoice
-	if err := ui.Note(config.Text("setup.wizard_title", in.Version), wizardNotice(in)); err != nil {
-		return choice, err
-	}
 	lang := in.Language
 	if !supportedLanguage(lang) {
 		lang = "en"
@@ -151,6 +149,9 @@ func RunWizard(ui WizardUI, in WizardInput) (WizardChoice, error) {
 	}
 	applyWizardLanguage(lang)
 	choice.Language = lang
+	if err := ui.Note(config.Text("setup.wizard_title", in.Version), wizardNotice(in)); err != nil {
+		return choice, err
+	}
 	if err := chooseServer(ui, in, &choice); err != nil {
 		return choice, err
 	}
@@ -331,8 +332,8 @@ func languageLabel(lang string) string {
 	return lang
 }
 
-// wizardNotice is the first page: what Kander changes on this host, and the processes the
-// install steps will restart.
+// wizardNotice is the page after the language: what Kander changes on this host, and the
+// processes the install steps will restart.
 func wizardNotice(in WizardInput) string {
 	lines := []string{config.Text("setup.wizard_notice")}
 	if len(in.Upgrades) > 0 {
