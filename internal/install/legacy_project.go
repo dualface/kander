@@ -276,8 +276,8 @@ func (l *LegacyProjectInstall) planExclude(root string) {
 }
 
 // overlayScopeOnly lists the top-level keys dropped when migrating .kander/config.json:
-// bookkeeping keys and the retired install_rules switch.
-var overlayScopeOnly = []string{"schema_version", "welcome_complete", "install_rules"}
+// bookkeeping keys and the retired install_rules and rules keys.
+var overlayScopeOnly = []string{"schema_version", "welcome_complete", "install_rules", "rules"}
 
 // planConfig plans the migration of .kander/config.json into the project overlay.
 func (l *LegacyProjectInstall) planConfig(path string) {

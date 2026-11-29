@@ -171,6 +171,40 @@ func TestLegacyProjectConfigRetainsScopeOnlySettings(t *testing.T) {
 	}
 }
 
+// The retired rules key is neither migrated nor a conflict, also when the
+// project overlay still holds one.
+func TestLegacyProjectConfigSkipsTheRetiredRulesKey(t *testing.T) {
+	root := legacyProjectFixture(t, "not a program\n")
+	path := filepath.Join(root, ".kander", "config.json")
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(readBytes(t, path)), &raw); err != nil {
+		t.Fatal(err)
+	}
+	raw["rules"] = map[string]any{"git": false, "task_groups": false}
+	data, _ := json.Marshal(raw)
+	writeIntegrateFile(t, path, string(data))
+	overlay := filepath.Join(root, config.OverlayFilename)
+	writeIntegrateFile(t, overlay, `{"rules":{"review":false}}`)
+	plan := InspectLegacyProjectInstall(root)
+	if slices.Contains(plan.Config.Migrate, "rules") || slices.Contains(plan.Config.Conflicts, "rules") {
+		t.Fatalf("migrate=%v conflicts=%v", plan.Config.Migrate, plan.Config.Conflicts)
+	}
+	result, err := RepairLegacyProjectInstall(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.ConfigRemoved {
+		t.Fatalf("a config whose only extra key is rules was kept: %+v", result)
+	}
+	migrated, err := config.ReadOverlayFile(overlay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := migrated["rules"]; ok {
+		t.Fatalf("overlay keeps rules: %v", migrated)
+	}
+}
+
 func TestLegacyProjectKeepsModifiedSkillAndExtension(t *testing.T) {
 	root := legacyProjectFixture(t, "x")
 	extension := filepath.Join(root, ".pi", "extensions", "kander-rules.ts")
