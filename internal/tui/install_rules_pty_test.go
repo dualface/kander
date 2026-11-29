@@ -51,8 +51,6 @@ func TestInstallWizardConfirmsBeforeWritingAndWritesNoAgentFiles(t *testing.T) {
 	}
 	// Ctrl+C at the language step: nothing is written.
 	cancel := startPTYAt(t, home, bin, childEnv, "--lang", "en", "install")
-	step(cancel, "does not change the global configuration files")
-	cancel.send("\r")
 	step(cancel, "Language")
 	cancel.send("\x03")
 	select {
@@ -64,9 +62,9 @@ func TestInstallWizardConfirmsBeforeWritingAndWritesNoAgentFiles(t *testing.T) {
 	nothingWritten("the language step")
 	// Cancel on the confirmation page: still nothing is written.
 	declined := startPTYAt(t, home, bin, childEnv, "--lang", "en", "install")
-	step(declined, "does not change the global configuration files")
-	declined.send("\r")
 	step(declined, "Language")
+	declined.send("\r")
+	step(declined, "does not change the global configuration files")
 	declined.send("\r")
 	step(declined, "Install a server on this host")
 	declined.send("\r")
@@ -79,9 +77,9 @@ func TestInstallWizardConfirmsBeforeWritingAndWritesNoAgentFiles(t *testing.T) {
 	nothingWritten("the confirmation page")
 	// Confirming installs and prints the doctor report with the kander init example.
 	run := startPTYAt(t, home, bin, childEnv, "--lang", "en", "install")
-	step(run, "does not change the global configuration files")
-	run.send("\r")
 	step(run, "Language")
+	run.send("\r")
+	step(run, "does not change the global configuration files")
 	run.send("\r")
 	step(run, "Install a server on this host")
 	run.send("\r")
