@@ -118,8 +118,9 @@ func (s *Session) WithCurrentPolicy(ctx context.Context, send func(revision uint
 // the request actually carried. When both revisions are the same the policy
 // did not change again: the request did not carry the revision the client
 // read, and running the command again would fail the same way, so the message
-// says so instead of pointing at kander policy show. Any other result passes
-// through.
+// says so instead of pointing at kander policy show, and is returned as a
+// staleNotCarried so the command output does not put the "policy changed"
+// prefix of the code in front of it. Any other result passes through.
 func (s *Session) StillStale(ctx context.Context, err error) error {
 	if !api.IsCode(err, api.CodePolicyRevisionStale) {
 		return err
@@ -134,9 +135,18 @@ func (s *Session) StillStale(ctx context.Context, err error) error {
 	if policy, readErr := s.Project.Policy(ctx); readErr == nil {
 		current = strconv.FormatUint(policy.Revision, 10)
 	}
-	key := "remote.policy_still_stale"
 	if current == client {
-		key = "remote.policy_stale_not_carried"
+		return &staleNotCarried{err: &api.Error{Code: api.CodePolicyRevisionStale, Message: config.Text("remote.policy_stale_not_carried", current, client, answer)}}
 	}
-	return &api.Error{Code: api.CodePolicyRevisionStale, Message: config.Text(key, current, client, answer)}
+	return &api.Error{Code: api.CodePolicyRevisionStale, Message: config.Text("remote.policy_still_stale", current, client, answer)}
 }
+
+// staleNotCarried marks a second stale refusal while the client read the
+// server's current revision. Its text and its *api.Error are the ones of any
+// other stale refusal; classify only leaves out the generic prefix, which says
+// that the policy changed and so contradicts the message.
+type staleNotCarried struct{ err *api.Error }
+
+func (s *staleNotCarried) Error() string { return s.err.Error() }
+
+func (s *staleNotCarried) Unwrap() error { return s.err }
