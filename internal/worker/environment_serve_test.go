@@ -59,7 +59,10 @@ func recordBytes(t *testing.T, home string) string {
 func TestFirstResolutionOrdersTheStart(t *testing.T) {
 	r := newRig(t)
 	r.claimed("env-order")
-	writeScanPath(t, r.home, "/scan/bin")
+	// Native absolute directories: the worker merges with the rules of the platform it runs on.
+	scanDir, loginDir := filepath.Join(t.TempDir(), "scan"), filepath.Join(t.TempDir(), "login")
+	sep := string(os.PathListSeparator)
+	writeScanPath(t, r.home, scanDir)
 	release := make(chan struct{})
 	opts := r.options()
 	opts.AcceptOrders = true
@@ -69,7 +72,7 @@ func TestFirstResolutionOrdersTheStart(t *testing.T) {
 		case <-ctx.Done():
 			return Resolution{}, ctx.Err()
 		}
-		return Resolution{Env: []string{"PATH=/login/bin", "KANDER_UNIQUE_PROBE=unique-4c2e9a", "ANDROID_HOME=/x"}, Source: envSourceLoginShell, Shell: "/bin/zsh"}, nil
+		return Resolution{Env: []string{"PATH=" + loginDir, "KANDER_UNIQUE_PROBE=unique-4c2e9a", "ANDROID_HOME=/x"}, Source: envSourceLoginShell, Shell: "/bin/zsh"}, nil
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -79,7 +82,7 @@ func TestFirstResolutionOrdersTheStart(t *testing.T) {
 	if record.EnvSource != envSourceScanPath || !record.EnvAttemptedAt.IsZero() || record.Schema != 1 {
 		t.Fatalf("the record before the resolution: %+v", record)
 	}
-	if path := process.Getenv("PATH"); !strings.HasPrefix(path, "/scan/bin") {
+	if path := process.Getenv("PATH"); !strings.HasPrefix(path, scanDir) {
 		t.Fatalf("the fallback PATH is %q", path)
 	}
 	// The start reads the identity of the executable once; every work round reads it again.
@@ -101,7 +104,7 @@ func TestFirstResolutionOrdersTheStart(t *testing.T) {
 	if record.EnvAttemptedAt.IsZero() || !record.EnvResolvedAt.Equal(record.EnvAttemptedAt) || record.EnvError != "" || record.Schema != 1 {
 		t.Fatalf("the record after the resolution: %+v", record)
 	}
-	if path := process.Getenv("PATH"); !strings.HasPrefix(path, "/login/bin:/scan/bin") || process.Getenv("ANDROID_HOME") != "/x" {
+	if path := process.Getenv("PATH"); !strings.HasPrefix(path, loginDir+sep+scanDir) || process.Getenv("ANDROID_HOME") != "/x" {
 		t.Fatalf("base environment PATH=%q", path)
 	}
 	waitFor(t, "the host agent", func() bool { return r.sink.find("host agent started") != nil })
@@ -133,7 +136,7 @@ func TestFailedResolutionFallsBack(t *testing.T) {
 		scan   string
 		source string
 	}{
-		{"with a scan", "/scan/bin", envSourceScanPath},
+		{"with a scan", filepath.Join(os.TempDir(), "kander-scan", "bin"), envSourceScanPath},
 		{"without a scan", "", envSourceInherited},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -168,10 +171,16 @@ func TestFailedResolutionFallsBack(t *testing.T) {
 	}
 }
 
-// A stop request during the first resolution ends it, and the worker exits without a work round.
+// A stop request during the first resolution ends it, and the worker exits without a work round
+// and without the host agent: a round with the ended context would spend the stop attempt of a
+// lost agent.
 func TestStopDuringTheFirstResolution(t *testing.T) {
 	r := newRig(t)
+	r.claimed("env-stop")
 	opts := r.options()
+	opts.AcceptOrders = true
+	stops := 0
+	opts.Stop = func(int) error { stops++; return nil }
 	canceled := make(chan struct{})
 	opts.ResolveEnvironment = func(ctx context.Context, _ []string) (Resolution, error) {
 		<-ctx.Done()
@@ -182,6 +191,7 @@ func TestStopDuringTheFirstResolution(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- Serve(ctx, opts) }()
 	waitFor(t, "the worker start", func() bool { return r.sink.find("worker started") != nil })
+	before := r.identities.Load()
 	cancel()
 	select {
 	case <-canceled:
@@ -189,6 +199,12 @@ func TestStopDuringTheFirstResolution(t *testing.T) {
 		t.Fatal("the resolution was not canceled")
 	}
 	finish(t, done, cancel)
+	if n := r.identities.Load(); n != before || stops != 0 {
+		t.Fatalf("a work round ran after the stop: %d rounds, %d stops", n-before, stops)
+	}
+	if r.sink.find("host agent started") != nil {
+		t.Fatal("the host agent started after the stop")
+	}
 }
 
 // A record an older worker wrote, without the environment fields, still reads as recorded.

@@ -154,6 +154,16 @@ func TestLoginShellResolutionOutcomes(t *testing.T) {
 	}
 }
 
+// What a startup file prints on stderr can hold a value of the environment; it never reaches
+// the error that worker.json and the log record.
+func TestLoginShellErrorKeepsNoStderr(t *testing.T) {
+	service, _, _ := shellService(t)
+	_, err := loginShellResolver{shell: fakeShell(t, `echo "+ export GITHUB_TOKEN=secret-7d1f" >&2; exit 1`)}.resolve(t.Context(), service)
+	if err == nil || strings.Contains(err.Error(), "secret-7d1f") {
+		t.Fatalf("err %v", err)
+	}
+}
+
 func TestLoginShellTimeoutKillsTheGroup(t *testing.T) {
 	if resolveTimeout != 10*time.Second {
 		t.Fatalf("the resolution budget is %s", resolveTimeout)
@@ -187,7 +197,7 @@ func TestLoginShellCancellationKillsTheGroup(t *testing.T) {
 }
 
 // A daemon a startup file starts in a session of its own keeps the output open; the resolution
-// still ends within the wait delay.
+// still ends once the second mark was read.
 func TestLoginShellDescendantHoldingTheOutput(t *testing.T) {
 	setsid, err := process.LookPath("setsid")
 	if err != nil {
@@ -203,7 +213,7 @@ func TestLoginShellDescendantHoldingTheOutput(t *testing.T) {
 		}
 	})
 	begun := time.Now()
-	r, err := loginShellResolver{shell: shell, waitDelay: 500 * time.Millisecond}.resolve(t.Context(), service)
+	r, err := loginShellResolver{shell: shell}.resolve(t.Context(), service)
 	if err != nil {
 		t.Fatal(err)
 	}

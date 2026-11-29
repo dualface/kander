@@ -331,6 +331,11 @@ func Serve(ctx context.Context, o Options) error {
 		env.resolve(ctx)
 		w.envSource = env.state.source
 		writeRecord()
+		// A stop request or a signal during the resolution ends the worker before any work: a
+		// work round with an ended context would spend the one stop attempt of a lost agent.
+		if ctx.Err() != nil {
+			return nil
+		}
 	}
 	defer w.startHostAgent(ctx)()
 	idleSince := o.Now()

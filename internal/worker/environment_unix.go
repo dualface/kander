@@ -29,11 +29,10 @@ const EnvMark = "KANDER_ENV_MARK"
 // apart from the environment.
 const resolveScript = `printf '\0%s\0' "$KANDER_ENV_MARK"; /usr/bin/env -0; printf '\0%s\0' "$KANDER_ENV_MARK"`
 
-// The bounds of one resolution: the output kept, the tail of the diagnostics kept, and how long
-// Wait waits for the diagnostics of a descendant that left the process group.
+// The bounds of one resolution: the output kept, and how long Wait waits for the I/O of a
+// descendant that left the process group once the shell was killed.
 const (
 	resolveOutputLimit = 1 << 20
-	resolveStderrTail  = 2 << 10
 	resolveWaitDelay   = 2 * time.Second
 )
 
@@ -45,8 +44,6 @@ func defaultResolver() EnvironmentResolver { return loginShellResolver{}.resolve
 type loginShellResolver struct {
 	// shell overrides the lookup of the login shell.
 	shell string
-	// waitDelay overrides resolveWaitDelay.
-	waitDelay time.Duration
 }
 
 func (r loginShellResolver) resolve(ctx context.Context, service []string) (Resolution, error) {
@@ -76,12 +73,11 @@ func (r loginShellResolver) resolve(ctx context.Context, service []string) (Reso
 	// file fails at once instead of taking over or hanging. It is also the process group killed
 	// at the end.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	stderr := &tailBuffer{max: resolveStderrTail}
-	cmd.Stderr = stderr
+	// Stderr stays nil, the null device: what startup files print there can hold values of the
+	// environment (set -x, for example), and the error of a failed resolution is written to
+	// worker.json and the log, so it is never kept. Nor does Wait then wait for a descendant
+	// that keeps a diagnostic pipe open; stdout is a pipe this process owns and closes.
 	cmd.WaitDelay = resolveWaitDelay
-	if r.waitDelay > 0 {
-		cmd.WaitDelay = r.waitDelay
-	}
 	stdout, writer, err := os.Pipe()
 	if err != nil {
 		return result, err
@@ -121,9 +117,6 @@ func (r loginShellResolver) resolve(ctx context.Context, service []string) (Reso
 	if errors.Is(out.err, context.DeadlineExceeded) {
 		out.err = fmt.Errorf("the login shell did not finish within %s", resolveTimeout)
 	}
-	if tail := strings.TrimSpace(stderr.String()); tail != "" {
-		return result, fmt.Errorf("%w: %s", out.err, tail)
-	}
 	return result, out.err
 }
 
@@ -152,22 +145,6 @@ func readEnvDump(r io.Reader, mark string) readResult {
 		}
 	}
 }
-
-// tailBuffer keeps the last max bytes written to it.
-type tailBuffer struct {
-	data []byte
-	max  int
-}
-
-func (b *tailBuffer) Write(p []byte) (int, error) {
-	b.data = append(b.data, p...)
-	if over := len(b.data) - b.max; over > 0 {
-		b.data = b.data[over:]
-	}
-	return len(p), nil
-}
-
-func (b *tailBuffer) String() string { return string(b.data) }
 
 // loginShell is the SHELL of the worker's environment when it names an existing absolute file,
 // else the login shell of the user database.

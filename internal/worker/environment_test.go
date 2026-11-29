@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"path/filepath"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -37,7 +37,9 @@ func stubPlatformResolver(t *testing.T) {
 	t.Cleanup(func() { platformResolver = saved })
 }
 
-var posixEnv = envPlatform{separator: ":", isAbs: filepath.IsAbs, clean: filepath.Clean}
+// posixEnv applies the POSIX rules on any platform, so the tests with POSIX paths pass on
+// Windows too.
+var posixEnv = envPlatform{separator: ":", isAbs: func(p string) bool { return strings.HasPrefix(p, "/") }, clean: path.Clean}
 
 // windowsEnv applies the Windows rules on any platform: `;` lists, names and directories that
 // ignore case, drive-letter absolute paths.
