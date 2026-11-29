@@ -10,11 +10,11 @@ import (
 )
 
 // CompletionReportSnapshot renders the CLI reminder with the completion report template from an
-// already committed service snapshot, or "" when the state or the configuration asks for none.
+// already committed service snapshot, or "" for any other state or without a configuration.
 // resource is a logical service location, not a client filesystem path; this entry never reads
 // local board storage. Remarks about the template go to warn.
 func CompletionReportSnapshot(taskID, state, text, resource string, cfg *config.Config, warn io.Writer) string {
-	if state != "done" && state != "archived" && state != "trash" || cfg == nil || !cfg.Rules[config.RuleReporting] {
+	if state != "done" && state != "archived" && state != "trash" || cfg == nil {
 		return ""
 	}
 	language := strings.TrimSpace(MetadataFrom(text, FieldLanguage))

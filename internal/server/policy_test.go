@@ -122,7 +122,22 @@ func (f *policyFixture) auditRecords() []policyAuditRecord {
 
 func policyValues(mode string) json.RawMessage {
 	return json.RawMessage(`{"git":{"branch_mode":"` + mode + `"},"review_stages":{"large":{"PMQA":"required","Security":"auto"},"small":{"PMQA":"auto","Security":"skip"}},` +
-		`"rules":{"code":true,"collaboration":true,"git":true,"reporting":true,"review":true,"task_groups":true,"task_intake":true},"agent_language":"zh-CN","issue":{"result_on_done":"ask"}}`)
+		`"agent_language":"zh-CN","issue":{"result_on_done":"ask"}}`)
+}
+
+// withRetiredRules adds the rules key a policy of an earlier version carried.
+func withRetiredRules(t *testing.T, values json.RawMessage) json.RawMessage {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(values, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["rules"] = map[string]any{"review": false, "task_groups": true}
+	data, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
 
 func (f *policyFixture) put(key string, expected uint64, values json.RawMessage) (api.ProjectPolicy, error) {
@@ -221,7 +236,7 @@ func TestPolicyWritesCompareAndSwapAndKeepTheEpoch(t *testing.T) {
 func TestPolicyWriteRefusesBadValuesWithoutWriting(t *testing.T) {
 	f := newPolicyFixture(t, Hooks{})
 	cases := map[string]string{
-		"missing": `{"git":{"branch_mode":"main-only"},"review_stages":{"PMQA":"auto","Security":"auto"},"rules":{},"agent_language":"en"}`,
+		"missing": `{"git":{"branch_mode":"main-only"},"review_stages":{"PMQA":"auto","Security":"auto"},"agent_language":"en"}`,
 		"invalid": strings.Replace(string(policyValues("main-only")), `"ask"`, `"later"`, 1),
 		"unknown": strings.Replace(string(policyValues("main-only")), `"agent_language"`, `"launcher":"tmux","agent_language"`, 1),
 		"absent":  ``,
@@ -379,6 +394,53 @@ func TestPolicySurvivesARestart(t *testing.T) {
 	}
 	if got.Epoch != written.Epoch || got.Revision != written.Revision || !bytes.Equal(got.Values, written.Values) || got.UpdatedBy != written.UpdatedBy {
 		t.Fatalf("after restart %+v, want %+v", got, written)
+	}
+}
+
+// A write that still carries the retired rules key stores, answers and audits
+// the policy without it, and a policy file an earlier server stored with the
+// key is answered, and audited as the old values of the next write, without it.
+func TestPolicyDropsTheRetiredRulesKey(t *testing.T) {
+	f := newPolicyFixture(t, Hooks{})
+	written, err := f.put("k-one", 0, withRetiredRules(t, policyValues("main-only")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, audit := f.files()
+	for name, data := range map[string][]byte{"answer": written.Values, "policy file": policy, "audit log": audit} {
+		if bytes.Contains(data, []byte(`"rules"`)) {
+			t.Fatalf("the %s keeps rules: %s", name, data)
+		}
+	}
+
+	// Rewrite the stored values as an earlier server left them.
+	var stored map[string]any
+	if err := json.Unmarshal(policy, &stored); err != nil {
+		t.Fatal(err)
+	}
+	stored["values"] = json.RawMessage(withRetiredRules(t, written.Values))
+	data, err := json.Marshal(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.root(), policyFile), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.restart()
+	got, err := f.project.Policy(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Revision != written.Revision || bytes.Contains(got.Values, []byte(`"rules"`)) {
+		t.Fatalf("after restart %+v", got)
+	}
+	if _, err := f.put("k-two", got.Revision, policyValues("main-develop")); err != nil {
+		t.Fatal(err)
+	}
+	records := f.auditRecords()
+	last := records[len(records)-1]
+	if last.Revision != got.Revision+1 || bytes.Contains(last.OldValues, []byte(`"rules"`)) || bytes.Contains(last.NewValues, []byte(`"rules"`)) {
+		t.Fatalf("the audit record of the next write: %+v", last)
 	}
 }
 

@@ -149,17 +149,17 @@ func policyPanel(t *testing.T, page string) (*App, *optionsPanel, *[]sentPolicy)
 }
 
 func TestOptionsShowTheServerPolicyWithItsRevision(t *testing.T) {
-	app, panel, _ := policyPanel(t, sectionRules)
+	app, panel, _ := policyPanel(t, sectionWorkflow)
 	if *panel.bind.gitBranchMode != "main-only" || *panel.bind.issueResult != "ask" {
-		t.Fatalf("the rules page shows %s / %s, not the server policy", *panel.bind.gitBranchMode, *panel.bind.issueResult)
+		t.Fatalf("the workflow page shows %s / %s, not the server policy", *panel.bind.gitBranchMode, *panel.bind.issueResult)
 	}
 	if view := ansi.Strip(app.View()); !strings.Contains(view, catalogText("tui.policy_source", "2")) {
-		t.Fatalf("the rules page does not name the policy revision:\n%s", view)
+		t.Fatalf("the workflow page does not name the policy revision:\n%s", view)
 	}
 }
 
 func TestOptionsRefreshShowsTheNewPolicy(t *testing.T) {
-	app, panel, _ := policyPanel(t, sectionRules)
+	app, panel, _ := policyPanel(t, sectionWorkflow)
 	next := config.PolicySnapshot{Epoch: "e1", Revision: 3, Values: tuiPolicyValues(t, "main-develop", "off")}
 	readsPolicy(app, next)
 	app.policy.readQueued = true
@@ -173,7 +173,7 @@ func TestOptionsRefreshShowsTheNewPolicy(t *testing.T) {
 }
 
 func TestOptionsSavePolicyThroughTheServerWithTheLoadedRevision(t *testing.T) {
-	app, panel, writes := policyPanel(t, sectionRules)
+	app, panel, writes := policyPanel(t, sectionWorkflow)
 	*panel.bind.gitBranchMode = "main-develop"
 	panel.bind.apply(panel)
 	if !panel.session.PolicyDirty() {
@@ -204,7 +204,7 @@ func TestOptionsSavePolicyThroughTheServerWithTheLoadedRevision(t *testing.T) {
 }
 
 func TestOptionsPolicyConflictShowsTheServerValues(t *testing.T) {
-	app, panel, _ := policyPanel(t, sectionRules)
+	app, panel, _ := policyPanel(t, sectionWorkflow)
 	app.policy.write = func(context.Context, uint64, json.RawMessage) (config.PolicySnapshot, error, error) {
 		return config.PolicySnapshot{}, nil, &api.Error{Code: api.CodePolicyRevisionConflict, Status: 409, Message: "conflict"}
 	}
@@ -227,9 +227,9 @@ func TestOptionsWithoutAPolicyPointAtPolicyInit(t *testing.T) {
 	app, panel := openPanel(t)
 	readsPolicy(app, config.PolicySnapshot{})
 	panel.session.AttachPolicy(config.PolicySnapshot{})
-	pumpPanel(panel, panel.dispatch(sectionRules))
+	pumpPanel(panel, panel.dispatch(sectionWorkflow))
 	if view := ansi.Strip(app.View()); !strings.Contains(view, "kander policy init") {
-		t.Fatalf("the rules page of a project without a policy does not point at kander policy init:\n%s", view)
+		t.Fatalf("the workflow page of a project without a policy does not point at kander policy init:\n%s", view)
 	}
 	*panel.bind.gitBranchMode = "main-only"
 	panel.bind.apply(panel)
@@ -263,7 +263,7 @@ func TestOptionsLoadTakesThePolicyKnownWhenItIsInstalled(t *testing.T) {
 }
 
 func TestOptionsEditsMadeWhileAWriteRunsStayPending(t *testing.T) {
-	app, panel, writes := policyPanel(t, sectionRules)
+	app, panel, writes := policyPanel(t, sectionWorkflow)
 	*panel.bind.gitBranchMode = "main-develop"
 	panel.bind.apply(panel)
 	drivePanel(panel, keyMsg("enter"))
@@ -272,7 +272,7 @@ func TestOptionsEditsMadeWhileAWriteRunsStayPending(t *testing.T) {
 		t.Fatal("the save did not start a policy write")
 	}
 	// The user edits again before the server answers the first write.
-	pumpPanel(panel, panel.dispatch(sectionRules))
+	pumpPanel(panel, panel.dispatch(sectionWorkflow))
 	*panel.bind.issueResult = "off"
 	panel.bind.apply(panel)
 	if next := app.applyWork(eventMessage(t, cmd).(workMsg).payload); next != nil {
@@ -293,7 +293,7 @@ func TestOptionsEditsMadeWhileAWriteRunsStayPending(t *testing.T) {
 }
 
 func TestOptionsWriteOfAClosedPanelDoesNotResetANewOne(t *testing.T) {
-	app, panel, _ := policyPanel(t, sectionRules)
+	app, panel, _ := policyPanel(t, sectionWorkflow)
 	*panel.bind.gitBranchMode = "main-develop"
 	panel.bind.apply(panel)
 	drivePanel(panel, keyMsg("enter"))
@@ -315,7 +315,7 @@ func TestOptionsWriteOfAClosedPanelDoesNotResetANewOne(t *testing.T) {
 }
 
 func TestPolicyCacheFailureIsShownAndStoredAtTheNextEvent(t *testing.T) {
-	app, panel, writes := policyPanel(t, sectionRules)
+	app, panel, writes := policyPanel(t, sectionWorkflow)
 	app.policy.write = func(_ context.Context, expected uint64, values json.RawMessage) (config.PolicySnapshot, error, error) {
 		*writes = append(*writes, sentPolicy{expected: expected, values: values})
 		return config.PolicySnapshot{Epoch: "e1", Revision: expected + 1, Values: values}, errors.New("cache lock busy"), nil
@@ -345,7 +345,7 @@ func TestPolicyCacheFailureIsShownAndStoredAtTheNextEvent(t *testing.T) {
 }
 
 func TestPolicyRefreshRedrawsTheWorkflowChart(t *testing.T) {
-	app, panel, _ := policyPanel(t, sectionRules)
+	app, panel, _ := policyPanel(t, sectionWorkflow)
 	panel.current = ""
 	panel.openFlow()
 	chart := func() string {
@@ -357,7 +357,7 @@ func TestPolicyRefreshRedrawsTheWorkflowChart(t *testing.T) {
 	}
 	before := chart()
 	values := config.PolicyValuesOf(config.DefaultConfig())
-	values.Rules[config.RuleReview] = false
+	values.ReviewStages["large"] = map[string]string{"PMQA": "skip", "Security": "skip"}
 	raw, err := json.Marshal(values)
 	if err != nil {
 		t.Fatal(err)
@@ -365,7 +365,7 @@ func TestPolicyRefreshRedrawsTheWorkflowChart(t *testing.T) {
 	readsPolicy(app, config.PolicySnapshot{Epoch: "e1", Revision: 3, Values: raw})
 	app.policy.readQueued = true
 	runPolicyRequest(t, app)
-	if after := chart(); after == before || panel.session.Config.Rules[config.RuleReview] {
-		t.Fatalf("the workflow chart did not follow the policy without review:\n%s", after)
+	if after := chart(); after == before || panel.session.Config.ReviewStages["large"]["PMQA"] != "skip" {
+		t.Fatalf("the workflow chart did not follow the policy that skips both roles:\n%s", after)
 	}
 }

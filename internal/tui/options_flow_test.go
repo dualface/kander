@@ -19,7 +19,7 @@ import (
 func TestFlowRootAndReadOnlySession(t *testing.T) {
 	app, panel := openPanel(t)
 	root := ansi.Strip(panel.form.View())
-	if a, b, c := strings.Index(root, config.Text("rules.modules")), strings.Index(root, config.Text("flow.title")), strings.Index(root, config.Text("tui.environment_check")); a < 0 || b <= a || c <= b {
+	if a, b, c := strings.Index(root, config.Text("tui.workflow")), strings.Index(root, config.Text("flow.title")), strings.Index(root, config.Text("tui.environment_check")); a < 0 || b <= a || c <= b {
 		t.Fatalf("wrong root order: %s", root)
 	}
 	before := config.Clone(panel.session.Config)
@@ -43,8 +43,8 @@ func TestFlowRootAndReadOnlySession(t *testing.T) {
 	if !reflect.DeepEqual(before, panel.session.Config) {
 		t.Fatal("viewing changed configuration")
 	}
-	pumpPanel(panel, panel.dispatch(sectionRules))
-	*panel.bind.rules[config.RuleReview] = false
+	pumpPanel(panel, panel.dispatch(sectionWorkflow))
+	*panel.bind.gitBranchMode = config.GitBranchModeMainOnly
 	panel.bind.apply(panel)
 	drivePanel(panel, keyMsg("esc"))
 	panel.dispatch(sectionFlow)
@@ -52,8 +52,8 @@ func TestFlowRootAndReadOnlySession(t *testing.T) {
 		t.Fatal("unsaved state must be retained and visible")
 	}
 	text := flowReportText(panel)
-	if !strings.Contains(text, config.Text("flow.review_off")) {
-		t.Fatalf("expected review-off note: %s", text)
+	if !strings.Contains(text, config.Text("flow.stage_plan")) || !strings.Contains(text, config.Text("flow.stage_integrate")) {
+		t.Fatalf("expected the plan and integration stages: %s", text)
 	}
 	after, err := os.ReadFile(path)
 	if err != nil || string(disk) != string(after) {
@@ -173,9 +173,8 @@ func TestFlowShowsUnsavedModelsAndCLIDefault(t *testing.T) {
 
 func TestRenderFlowChartReviewLoops(t *testing.T) {
 	text := newFlowText()
-	chartFor := func(primary, security string, review bool) flow.Chart {
+	chartFor := func(primary, security string) flow.Chart {
 		cfg := config.DefaultConfig()
-		cfg.Rules[config.RuleReview] = review
 		cfg.ReviewStages["large"] = map[string]string{"PMQA": primary, "Security": security}
 		return flow.BuildChart(cfg, "large")
 	}
@@ -186,24 +185,21 @@ func TestRenderFlowChartReviewLoops(t *testing.T) {
 		want, absent []string
 		returns      int
 	}{
-		{"rail", chartFor("required", "required", true), 120,
+		{"rail", chartFor("required", "required"), 120,
 			[]string{text.plan, text.execute, "PMQA · " + text.required, "Security · " + text.required,
 				text.needsFix, text.decideFix, text.fix, text.securityFix, text.rereview, text.integrate, text.done},
 			[]string{"↺", "◆"}, 2},
-		{"compact", chartFor("required", "required", true), 40,
+		{"compact", chartFor("required", "required"), 40,
 			[]string{text.needsFix, text.fix, "↺ PMQA", "↺ Security", text.done},
 			[]string{"◀", "◆"}, 0},
-		{"security skipped", chartFor("required", "skip", true), 120,
+		{"security skipped", chartFor("required", "skip"), 120,
 			[]string{"PMQA", text.needsFix, text.integrate},
 			[]string{"Security", text.decideFix, text.securityFix}, 1},
-		{"primary skipped", chartFor("skip", "required", true), 120,
+		{"primary skipped", chartFor("skip", "required"), 120,
 			[]string{"Security", text.decideFix, text.integrate},
 			[]string{"PMQA", text.needsFix}, 1},
-		{"both skipped", chartFor("skip", "skip", true), 120,
+		{"both skipped", chartFor("skip", "skip"), 120,
 			[]string{text.plan, text.execute, text.integrate, text.done},
-			[]string{"PMQA", "Security", text.needsFix, text.decideFix, text.rereview}, 0},
-		{"review off", chartFor("required", "required", false), 60,
-			[]string{text.plan, text.execute, text.reviewOff, text.integrate, text.done},
 			[]string{"PMQA", "Security", text.needsFix, text.decideFix, text.rereview}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -231,7 +227,7 @@ func TestRenderFlowChartReviewLoops(t *testing.T) {
 	}
 }
 
-func TestFlowMainPathOrderAndSwitches(t *testing.T) {
+func TestFlowMainPathOrder(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.ReviewStages["large"] = map[string]string{"PMQA": "required", "Security": "required"}
 	text := newFlowText()
@@ -251,11 +247,6 @@ func TestFlowMainPathOrderAndSwitches(t *testing.T) {
 		if strings.Count(segment, "◀") != 1 || strings.Count(segment, text.rereview) != 1 {
 			t.Fatalf("each role needs exactly one local return:\n%s", segment)
 		}
-	}
-	cfg.Rules[config.RuleTaskIntake], cfg.Rules[config.RuleGit] = false, false
-	joined = strings.Join(renderFlowChart(flow.BuildChart(cfg, "large"), 120, text), "\n")
-	if strings.Contains(joined, text.plan) || strings.Contains(joined, text.integrate) || !strings.Contains(joined, text.done) {
-		t.Fatalf("disabled intake/Git stages still visible, or completion missing:\n%s", joined)
 	}
 }
 

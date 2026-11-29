@@ -310,8 +310,8 @@ func sectionTitle(section string) string {
 		return t("tui.review_and_models")
 	case sectionReviewStages:
 		return t("tui.review_stages")
-	case sectionRules:
-		return t("rules.modules")
+	case sectionWorkflow:
+		return t("tui.workflow")
 	}
 	return t("tui.options_2")
 }

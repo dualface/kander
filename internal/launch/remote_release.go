@@ -6,7 +6,6 @@ import (
 	"os"
 
 	"github.com/dualface/kander/v2/api"
-	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
@@ -36,9 +35,6 @@ func commandRemoteRelease(cfg *config.Config, task, decision string) error {
 	}
 	state, err := session.Project.ExecutionState(ctx, task, *credential.Claim())
 	if err != nil {
-		return err
-	}
-	if err := cfg.Rules.CheckTaskGroup(board.TaskGroupFrom(state.Task.Text)); err != nil {
 		return err
 	}
 	presence := observeLocalExecution(ctx, credential)

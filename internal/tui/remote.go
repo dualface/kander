@@ -47,9 +47,7 @@ func attachRemoteBoard(app *App, session *remote.Session) {
 		localExecution := session.SceneIsLocal(task.TaskID, task.Claim, board.MetadataFrom(task.Text, board.FieldWindow), board.MetadataFrom(task.Text, board.FieldSession))
 		source := taskActionSource{localExecution: localExecution, root: session.Location(""), service: session, warnings: &board.WarningLog{}, snapshot: remoteSnapshot(session, task)}
 		if task.State == "backlog" {
-			if problem, err := checkStartProblem(source.snapshot.Entry, task.Text); err == nil {
-				source.startProblem = problem
-			}
+			source.startProblem = checkStartProblem(source.snapshot.Entry, task.Text)
 		}
 		return source, nil
 	}

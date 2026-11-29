@@ -141,9 +141,9 @@ type newReviewBatch struct {
 
 // checkNewReviewBatches checks the batches a request creates against the
 // project policy and returns the attestation each one records. With none it
-// checks nothing. A set policy refuses a stale revision. With review on, a
-// role the policy requires for the batch scale and the request marks N/A
-// needs a decision record of a batch member; any other combination passes.
+// checks nothing. A set policy refuses a stale revision, and a role it
+// requires for the batch scale that the request marks N/A needs a decision
+// record of a batch member; any other combination passes.
 // The decisions recorded are those such a role used.
 func (p *project) checkNewReviewBatches(revision uint64, batches []newReviewBatch) (board.BatchAttestations, error) {
 	if len(batches) == 0 {
@@ -160,7 +160,7 @@ func (p *project) checkNewReviewBatches(revision uint64, batches []newReviewBatc
 	var unmet []string
 	for _, b := range batches {
 		value := board.BatchAttestation{PolicyRevision: current.Revision}
-		if set && values.Rules[config.RuleReview] {
+		if set {
 			used, problems, err := p.checkBatchRoles(b, values.ReviewStages)
 			if err != nil {
 				return nil, err

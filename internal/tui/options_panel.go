@@ -19,7 +19,7 @@ const (
 	sectionExecution    = "execution"
 	sectionReview       = "review"
 	sectionReviewStages = "review_stages"
-	sectionRules        = "rules"
+	sectionWorkflow     = "workflow"
 	sectionFlow         = "flow"
 	sectionDoctor       = "doctor"
 	sectionSave         = "save"
@@ -636,7 +636,7 @@ func (p *optionsPanel) finishCloseConfirm() tea.Cmd {
 }
 
 // finishSection runs the side effects and returns to the root menu once a section form is confirmed.
-// Ordinary values were already written back in apply; interface / task execution / review / rules reach disk on submit,
+// Ordinary values were already written back in apply; interface / task execution / review / workflow reach disk on submit,
 // so there is no need to return to the root menu and pick "save and apply".
 func (p *optionsPanel) finishSection() tea.Cmd {
 	if p.current == "" {
@@ -658,7 +658,7 @@ func (p *optionsPanel) finishSection() tea.Cmd {
 }
 
 func (p *optionsPanel) savesOnSubmit() bool {
-	return p.current == sectionInterface || p.current == sectionExecution || p.current == sectionReview || p.current == sectionReviewStages || p.current == sectionRules
+	return p.current == sectionInterface || p.current == sectionExecution || p.current == sectionReview || p.current == sectionReviewStages || p.current == sectionWorkflow
 }
 
 // persistNow writes the current session to the config file, UI preferences included.

@@ -19,7 +19,7 @@ import (
 )
 
 const cachedPolicyValues = `{"git":{"branch_mode":"main-only"},"review_stages":{"large":{"PMQA":"required","Security":"skip"},"small":{"PMQA":"auto","Security":"auto"}},` +
-	`"rules":{"code":true,"collaboration":true,"git":true,"reporting":true,"review":true,"task_groups":true,"task_intake":true},"agent_language":"zh-CN","issue":{"result_on_done":"ask"}}`
+	`"agent_language":"zh-CN","issue":{"result_on_done":"ask"}}`
 
 // boundPolicyConfig writes a scope configuration bound to a project, in a fresh client home and
 // working directory, and returns the client home.

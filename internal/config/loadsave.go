@@ -312,7 +312,6 @@ func Effective(cfg *Config) (*Config, error) {
 		return cfg, nil
 	}
 	defaults := DefaultConfig()
-	defaults.Rules = cfg.Rules.Clone()
 	if cfg.Policy.Applied() {
 		// The project policy applies whether or not this host finished its welcome.
 		PolicyValuesOf(cfg).ApplyTo(defaults)

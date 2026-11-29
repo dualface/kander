@@ -34,7 +34,7 @@ func validateExtendedLaunchTimeouts(obj map[string]any) (bool, error) {
 // FormatSwitch is the localized on/off label of a boolean setting.
 func FormatSwitch(on bool) string {
 	if on {
-		return Text("rules.on")
+		return Text("config.switch_on")
 	}
-	return Text("rules.off")
+	return Text("config.switch_off")
 }

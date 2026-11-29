@@ -37,12 +37,9 @@ type formBinding struct {
 	reviewers map[string]*string
 	stages    map[string]*string
 
-	language       string
-	agentLanguage  string
-	rules          map[string]*bool
-	rulePreset     string
-	prevRulePreset string
-	ruleChoices
+	language      string
+	agentLanguage string
+	workflowChoices
 
 	modelFields  []menu.ModelField
 	modelInputs  map[string]modelInput
@@ -261,7 +258,7 @@ func (p *optionsPanel) openRoot() tea.Cmd {
 			huh.NewOption(p.rootLabel(t("tui.execution_and_models"), p.executionSummary()), sectionExecution),
 			huh.NewOption(p.rootLabel(t("tui.review_and_models"), p.reviewSummary()), sectionReview),
 			huh.NewOption(p.rootLabel(t("tui.review_stages"), p.reviewStagesSummary()), sectionReviewStages),
-			huh.NewOption(t("rules.modules"), sectionRules),
+			huh.NewOption(t("tui.workflow"), sectionWorkflow),
 			huh.NewOption(t("flow.title"), sectionFlow),
 		)
 	}
@@ -423,8 +420,8 @@ func (p *optionsPanel) openSectionWithInputs(section string, inputs map[string]m
 		group = p.reviewGroup(bind)
 	case sectionReviewStages:
 		group = p.reviewStagesGroup(bind)
-	case sectionRules:
-		group = p.rulesGroup(bind)
+	case sectionWorkflow:
+		group = p.workflowGroup(bind)
 	default:
 		return p.openRoot()
 	}
@@ -758,8 +755,8 @@ func (b *formBinding) apply(p *optionsPanel) {
 		return
 	}
 	switch p.current {
-	case sectionRules:
-		b.applyRules(p)
+	case sectionWorkflow:
+		b.applyWorkflow(p)
 	case sectionInterface:
 		// Capture edits before any setter rebuilds derived configuration values.
 		languageChanged := p.session != nil && b.language != "" && p.session.Config.Language != b.language

@@ -187,7 +187,7 @@ func TestRestoreSectionClearsPageOverrides(t *testing.T) {
 	}
 }
 
-func TestRestoreRulesSectionClearsGitBranchMode(t *testing.T) {
+func TestRestoreWorkflowSectionClearsGitBranchMode(t *testing.T) {
 	session, _ := tempOverlaySession(t)
 	if err := session.SetTarget(config.TargetOverlay); err != nil {
 		t.Fatal(err)
@@ -195,17 +195,17 @@ func TestRestoreRulesSectionClearsGitBranchMode(t *testing.T) {
 	if err := session.SetGitBranchMode(config.GitBranchModeMainOnly); err != nil {
 		t.Fatal(err)
 	}
-	if !session.SectionHasOverrides("rules") {
-		t.Fatal("a git.branch_mode override alone must offer the rules page restore")
+	if !session.SectionHasOverrides("workflow") {
+		t.Fatal("a git.branch_mode override alone must offer the workflow page restore")
 	}
 	if err := session.SetIssueResultOnDone(config.IssueResultOff); err != nil {
 		t.Fatal(err)
 	}
-	if err := session.RestoreSection("rules"); err != nil {
+	if err := session.RestoreSection("workflow"); err != nil {
 		t.Fatal(err)
 	}
-	if session.SectionHasOverrides("rules") || session.FieldOverridden("git") || session.FieldOverridden("issue") {
-		t.Fatal("rules page overrides remained after restore")
+	if session.SectionHasOverrides("workflow") || session.FieldOverridden("git") || session.FieldOverridden("issue") {
+		t.Fatal("workflow page overrides remained after restore")
 	}
 	if session.Config.Git.BranchMode != config.GitBranchModeMainDevelop {
 		t.Fatalf("restored branch mode = %q", session.Config.Git.BranchMode)
@@ -501,57 +501,45 @@ func TestRestoreFlatReviewStageKeepsOtherScale(t *testing.T) {
 	}
 }
 
-func TestRestoreInheritRollsBackInvalidRules(t *testing.T) {
-	session, _ := gitOffOverlaySession(t)
+// A scope without tui needs a complete tui overlay: restoring one of its
+// fields would leave a partial one, so the restore is refused and rolled back.
+func TestRestoreInheritRollsBackAnInvalidResult(t *testing.T) {
+	session, _ := tempOverlaySession(t)
+	delete(session.scopeRaw, "tui")
+	data, _ := json.Marshal(session.scopeRaw)
+	if err := os.WriteFile(os.Getenv(config.EnvConfig), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := session.SetTarget(config.TargetOverlay); err != nil {
 		t.Fatal(err)
 	}
-	session.overlayRaw["rules"] = map[string]any{"git": true, "task_groups": true}
+	doc, err := config.DocumentFromConfig(config.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tui := doc["tui"].(map[string]any)
+	tui["theme"] = "dark"
+	session.overlayRaw["tui"] = tui
 	if err := session.rebuildOverlayConfig(); err != nil {
 		t.Fatal(err)
 	}
-	if err := session.RestoreInherit("rules", "git"); err == nil {
-		t.Fatal("restoring git under task_groups should fail")
+	if err := session.RestoreInherit("tui", "theme"); err == nil {
+		t.Fatal("restoring one field of a complete tui overlay over a scope without tui should fail")
 	}
-	if !config.OverlayHas(session.overlayRaw, "rules", "git") {
-		t.Fatalf("failed restore deleted git: %#v", session.overlayRaw)
-	}
-	if !config.OverlayHas(session.overlayRaw, "rules", "task_groups") {
-		t.Fatal("failed restore dropped task_groups")
+	if got, _ := config.OverlayGet(session.overlayRaw, "tui", "theme"); got != "dark" {
+		t.Fatalf("failed restore changed the theme: %#v", session.overlayRaw["tui"])
 	}
 }
 
 func TestSetTargetRollsBackWhenOverlayInvalid(t *testing.T) {
-	session, _ := gitOffOverlaySession(t)
-	session.overlayRaw["rules"] = map[string]any{"task_groups": true}
+	session, _ := tempOverlaySession(t)
+	session.overlayRaw["review_stages"] = map[string]any{"large": map[string]any{"PMQA": "always"}}
 	if err := session.SetTarget(config.TargetOverlay); err == nil {
 		t.Fatal("invalid overlay should keep the global tab")
 	}
 	if session.Target != config.TargetScope {
 		t.Fatalf("target=%s", session.Target)
 	}
-}
-
-func gitOffOverlaySession(t *testing.T) (*Session, string) {
-	t.Helper()
-	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	cfg.Rules[config.RuleGit] = false
-	cfg.Rules[config.RuleTaskGroups] = false
-	if _, err := config.Save(cfg); err != nil {
-		t.Fatal(err)
-	}
-	session, err := NewSessionForTest(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	loc := config.OverlayLocation{ProjectRoot: dir, Path: filepath.Join(dir, config.OverlayFilename)}
-	if err := session.AttachOverlay(loc, nil); err != nil {
-		t.Fatal(err)
-	}
-	return session, loc.Path
 }
 
 func TestFlatReviewStagesSaveDoesNotConflict(t *testing.T) {
@@ -586,44 +574,6 @@ func TestSaveAllDirtySetsWelcomeComplete(t *testing.T) {
 	}
 	if !scopeCfg.WelcomeComplete {
 		t.Fatal("scope save left welcome_complete false")
-	}
-}
-
-func TestOverlayRuleEditSyncsEffectiveConfig(t *testing.T) {
-	session, _ := tempProjectTabSession(t)
-	scopePath := os.Getenv(config.EnvConfig)
-	raw, err := config.LoadScopeDocument(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	delete(raw, "rules")
-	data, err := json.MarshalIndent(raw, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(scopePath, append(data, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	session.scopeRaw = nil
-	if err := session.ensureScopeRaw(); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.rebuildOverlayConfig(); err != nil {
-		t.Fatal(err)
-	}
-	rules := session.Config.Rules.Clone()
-	rules[config.RuleCode] = false
-	if err := session.SetRules(rules); err != nil {
-		t.Fatal(err)
-	}
-	if session.Config.Rules[config.RuleGit] {
-		t.Fatal("effective git should follow raw merge, not the filled UI copy")
-	}
-	if !config.OverlayHas(session.overlayRaw, "rules", "code") {
-		t.Fatal("code override missing")
-	}
-	if config.OverlayHas(session.overlayRaw, "rules", "git") {
-		t.Fatal("inherited git copied into overlay")
 	}
 }
 
@@ -819,20 +769,14 @@ func TestInvalidOverlayDraftRestoresFieldsAcrossTabs(t *testing.T) {
 	}
 }
 
-func TestDraftProjectionPreservesRawRulesAndExplicitLanguage(t *testing.T) {
+func TestDraftProjectionPreservesExplicitLanguage(t *testing.T) {
 	session, _ := tempOverlaySession(t)
 	delete(session.scopeRaw, "tui")
-	delete(session.scopeRaw, "rules")
 	data, _ := json.Marshal(session.scopeRaw)
 	if err := os.WriteFile(os.Getenv(config.EnvConfig), data, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
-	rules := session.Config.Rules.Clone()
-	rules[config.RuleCode] = false
-	if err := session.SetRules(rules); err != nil {
 		t.Fatal(err)
 	}
 	session.SetLanguage("ja")
@@ -845,9 +789,6 @@ func TestDraftProjectionPreservesRawRulesAndExplicitLanguage(t *testing.T) {
 	session.SetLauncher("foreground")
 	if err := session.SetTarget(config.TargetOverlay); err != nil {
 		t.Fatal(err)
-	}
-	if session.Config.Rules[config.RuleGit] || session.FieldOverridden("rules", "git") {
-		t.Fatal("draft projection filled missing rule keys")
 	}
 	if session.Config.Language != "ja" || !session.FieldOverridden("language") {
 		t.Fatal("draft projection lost explicit language")

@@ -39,9 +39,6 @@ func commandRemoteDismiss(cfg *config.Config, task string, timeout float64) erro
 	if card.State != "done" && card.State != "archived" {
 		return takeoverError("takeover.only_tasks_in_done_or_archived_can_be_dismissed", card.TaskID, card.State)
 	}
-	if err := cfg.Rules.CheckTaskGroup(board.TaskGroupFrom(card.Text)); err != nil {
-		return err
-	}
 	local, err := service.RetainedForDismiss(card)
 	if err != nil {
 		return err

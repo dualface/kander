@@ -140,7 +140,6 @@ type Config struct {
 	Launcher        string                       `json:"launcher"`
 	Reviewers       map[string]map[string]string `json:"reviewers"`
 	ReviewStages    map[string]map[string]string `json:"review_stages"`
-	Rules           Rules                        `json:"rules"`
 	Models          Models                       `json:"models"`
 	TUI             TUI                          `json:"tui"`
 	Issue           Issue                        `json:"issue"`
@@ -194,7 +193,6 @@ func Clone(src *Config) *Config {
 	out.ChatAgent = src.ChatAgent
 	out.Reviewers = cloneNested(src.Reviewers)
 	out.ReviewStages = cloneNested(src.ReviewStages)
-	out.Rules = src.Rules.Clone()
 	out.Models = Models{
 		Kanban:      cloneNested(src.Models.Kanban),
 		Review:      cloneNested(src.Models.Review),
@@ -306,7 +304,6 @@ func DefaultConfig() *Config {
 		Launcher:        DefaultLauncher(),
 		Reviewers:       DefaultReviewers(),
 		ReviewStages:    DefaultReviewStages(),
-		Rules:           DefaultRules(true),
 		Models:          DefaultModels(),
 		TUI:             DefaultTUI(),
 		Issue:           DefaultIssue(),
@@ -733,8 +730,8 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 	if !ok {
 		return nil, configErrorf("config.config_root_must_be_a_json_object")
 	}
-	// Accept and drop retired install_rules keys without failing or reporting them as ignored.
-	obj = withoutLegacyInstallRules(obj)
+	// Accept and drop retired keys (install_rules, rules) without failing or reporting them as ignored.
+	obj = withoutRetiredKeys(obj)
 	if schemaVersionOf(obj["schema_version"]) != SchemaVersion {
 		return nil, configErrorf(
 			"config.unsupported_schema_version_only_is_supported", obj["schema_version"], SchemaVersion,
@@ -803,13 +800,6 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 		}
 	} else {
 		stages = DefaultReviewStages()
-	}
-	rules := legacyRules()
-	if rawRules, exists := obj["rules"]; exists {
-		rules, err = validateRules(rawRules)
-		if err != nil {
-			return nil, err
-		}
 	}
 	var models Models
 	if _, exists := obj["models"]; exists {
@@ -886,7 +876,6 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 		Launcher:        launcher,
 		Reviewers:       reviewers,
 		ReviewStages:    stages,
-		Rules:           rules,
 		Models:          models,
 		TUI:             tui,
 		Issue:           issue,

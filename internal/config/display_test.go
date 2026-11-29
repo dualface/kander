@@ -80,7 +80,6 @@ var unusableEntry = map[string]any{"path": "sh", "dialect": "futuredialect"}
 var parents = map[string]parentSpec{
 	"":      {known: map[bool]map[string]any{false: {"language": "en"}}, scopeRequired: true},
 	"tui":   {known: map[bool]map[string]any{false: {"refresh": 45}}, requiresKeys: true, partialOverlay: true},
-	"rules": {known: map[bool]map[string]any{false: {"reporting": false}}},
 	"git":   {known: map[bool]map[string]any{false: {"branch_mode": "main-only"}}},
 	"issue": {known: map[bool]map[string]any{false: {"result_on_done": "off"}}},
 
@@ -203,7 +202,6 @@ func kinds() []kind {
 	return []kind{
 		kindAt("a top-level key", "", map[string]any{"future_top": map[string]any{"enabled": true}}),
 		kindAt("an unknown key in tui", "tui", map[string]any{"future": "x"}),
-		kindAt("an unknown key in rules", "rules", map[string]any{"future_module": true}),
 		kindAt("an unknown key in git", "git", map[string]any{"future": "x"}),
 		kindAt("an unknown key in issue", "issue", map[string]any{"future": "x"}),
 		kindAt("an unknown scale in kanban_agents", "kanban_agents", map[string]any{"future_scale": "codex"}),
@@ -819,9 +817,9 @@ var unloadables = []unloadable{
 // The size of the matrix. The generator computes each number; the constants keep it from
 // shrinking unnoticed.
 const (
-	wantPlacements = 114
-	wantPairs      = 6555
-	wantParents    = 724
+	wantPlacements = 111
+	wantPairs      = 6216
+	wantParents    = 704
 	wantFixed      = 8
 )
 

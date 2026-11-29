@@ -34,7 +34,6 @@ func TestExistingOptionsFormsIncludeIntegratedRoles(t *testing.T) {
 func TestExistingFlowRendererSupportsIntegratedRoles(t *testing.T) {
 	for _, mode := range []string{"required", "auto", "skip"} {
 		cfg := config.DefaultConfig()
-		cfg.Rules[config.RuleReview] = true
 		cfg.ReviewStages["large"] = map[string]string{"PMQA": "required", "Security": mode}
 		chart := flow.BuildChart(cfg, "large")
 		if len(chart.Stages) != 2 || chart.Stages[0].Name != flow.StagePrimary || len(chart.Stages[0].Nodes) != 1 || chart.Stages[0].Nodes[0].Role != "PMQA" || chart.Stages[1].Name != flow.StageSecurity {

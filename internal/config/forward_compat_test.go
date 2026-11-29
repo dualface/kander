@@ -62,7 +62,6 @@ var unknownCases = []struct {
 	{[]string{"future_top"}, map[string]any{"enabled": true}},
 	{[]string{"kanban_agents", "future_scale"}, "codex"},
 	{[]string{"tui", "future"}, 1},
-	{[]string{"rules", "future_module"}, true},
 	{[]string{"git", "future"}, "x"},
 	{[]string{"issue", "future"}, []any{"a"}},
 	{[]string{"reviewers", "future_scale"}, map[string]any{"PMQA": "codex"}},

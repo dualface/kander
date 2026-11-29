@@ -179,9 +179,9 @@ func (p *optionsPanel) syncAppFromSession() {
 
 func formatBool(flag bool) string {
 	if flag {
-		return t("rules.on")
+		return t("config.switch_on")
 	}
-	return t("rules.off")
+	return t("config.switch_off")
 }
 
 func formatInt(value int) string {

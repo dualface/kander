@@ -122,34 +122,44 @@ func dropOverlayConfigDirs(overlay map[string]any) {
 	dropOverlayAgentField(overlay, "config_dir")
 }
 
-// DropLegacyInstallRules removes the retired top-level install_rules and
+// retiredTopLevelKeys are top-level keys that earlier versions wrote and this
+// version accepts with any value and drops: install_rules, the switch for
+// writing rules into agent directories, and rules, the rule module switches
+// (every rule module now applies).
+var retiredTopLevelKeys = []string{"install_rules", "rules"}
+
+// DropRetiredKeys removes the retired top-level keys and the retired
 // agents.<name>.install_rules keys from a raw configuration document. An agent
 // entry or agents map left empty solely by dropping install_rules is removed too.
-func DropLegacyInstallRules(doc map[string]any) {
+func DropRetiredKeys(doc map[string]any) {
 	if doc == nil {
 		return
 	}
-	delete(doc, "install_rules")
+	for _, key := range retiredTopLevelKeys {
+		delete(doc, key)
+	}
 	dropOverlayAgentField(doc, "install_rules")
 }
 
-// withoutLegacyInstallRules returns doc unchanged when it carries no retired
-// install_rules keys, or a deep copy with them removed so callers' maps stay untouched.
-func withoutLegacyInstallRules(doc map[string]any) map[string]any {
-	if !hasLegacyInstallRules(doc) {
+// withoutRetiredKeys returns doc unchanged when it carries no retired keys, or
+// a deep copy with them removed so callers' maps stay untouched.
+func withoutRetiredKeys(doc map[string]any) map[string]any {
+	if !hasRetiredKeys(doc) {
 		return doc
 	}
 	cleaned := cloneRawObjectDeep(doc)
-	DropLegacyInstallRules(cleaned)
+	DropRetiredKeys(cleaned)
 	return cleaned
 }
 
-func hasLegacyInstallRules(doc map[string]any) bool {
+func hasRetiredKeys(doc map[string]any) bool {
 	if doc == nil {
 		return false
 	}
-	if _, ok := doc["install_rules"]; ok {
-		return true
+	for _, key := range retiredTopLevelKeys {
+		if _, ok := doc[key]; ok {
+			return true
+		}
 	}
 	agents, ok := asObject(doc["agents"])
 	if !ok {

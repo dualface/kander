@@ -11,6 +11,5 @@
   "flow.stage_rereview": "増分再レビュー",
   "flow.mode_required": "必須",
   "flow.mode_auto": "条件付き",
-  "flow.review_off": "レビュー無効",
   "flow.cli_default": "CLI 既定値"
 }

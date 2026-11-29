@@ -28,15 +28,6 @@
       "Security": "auto"
     }
   },
-  "rules": {
-    "code": true,
-    "collaboration": true,
-    "git": true,
-    "reporting": true,
-    "review": true,
-    "task_groups": true,
-    "task_intake": true
-  },
   "models": {
     "kanban": {
       "agy": {

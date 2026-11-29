@@ -169,7 +169,7 @@ func TestPolicySetChangesOneValueAndKeepsUnknownKeys(t *testing.T) {
 	isolatePolicyCommands(t)
 	fake := &fakePolicyServer{project: true, policy: api.ProjectPolicy{Epoch: "e1", Revision: 4, Values: json.RawMessage(newerPolicyValues)}}
 	newPolicyClient(t, fake.serve(t), nil)
-	code, out, errOut := runCommand(NewPolicyCommand, "set", "rules.review", "false")
+	code, out, errOut := runCommand(NewPolicyCommand, "set", "issue.result_on_done", "ask")
 	if code != 0 || !strings.Contains(out, "revision 5") {
 		t.Fatalf("set: code=%d out=%q err=%q", code, out, errOut)
 	}
@@ -184,7 +184,9 @@ func TestPolicySetChangesOneValueAndKeepsUnknownKeys(t *testing.T) {
 	if err := json.Unmarshal([]byte(newerPolicyValues), &original); err != nil {
 		t.Fatal(err)
 	}
-	original["rules"].(map[string]any)["review"] = false
+	// The retired rules key of the stored policy is not written back.
+	delete(original, "rules")
+	original["issue"].(map[string]any)["result_on_done"] = "ask"
 	if a, b := mustJSON(t, sent), mustJSON(t, original); a != b {
 		t.Fatalf("written values\n%s\nwant\n%s", a, b)
 	}
@@ -208,7 +210,7 @@ func TestPolicySetRefusesOtherKeysAndValues(t *testing.T) {
 		{"set", "review_stages.large", "auto"},
 		{"set", "review_stages.medium.PMQA", "auto"},
 		{"set", "rules.future_module", "true"},
-		{"set", "rules.review", "yes"},
+		{"set", "rules.review", "false"},
 		{"set", "git.branch_mode"},
 	} {
 		if code, _, errOut := runCommand(NewPolicyCommand, args...); code != 2 || errOut == "" {

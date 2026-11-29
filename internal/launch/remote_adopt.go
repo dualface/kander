@@ -42,9 +42,6 @@ func commandRemoteAdopt(cfg *config.Config, task, decision string) error {
 	if err != nil {
 		return err
 	}
-	if err := cfg.Rules.CheckTaskGroup(board.TaskGroupFrom(state.Task.Text)); err != nil {
-		return err
-	}
 	snapshot := board.Snapshot{Entry: board.Entry{TaskID: task, State: state.Task.State}, Text: state.Task.Text, Revision: state.Task.Revision}
 	if err := board.CheckAdoptable(snapshot, state.Record); err != nil {
 		return err

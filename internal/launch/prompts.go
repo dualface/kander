@@ -108,8 +108,7 @@ func rulesAndLanguage(paths config.InstallPaths, language string) (string, error
 }
 
 // ruleLoadingWithLanguage joins the preamble fragments: rule loading, language directive, the
-// reporting reminder while rules.reporting is enabled, the waiting reminder (always, since a stalled
-// wait has nothing to do with the optional modules), and the SIZE sentence.
+// reporting reminder, the waiting reminder, and the SIZE sentence.
 func ruleLoadingWithLanguage(paths config.InstallPaths, cardText string) (string, error) {
 	lang, err := resolvePromptLanguage(cardText, paths)
 	if err != nil {
@@ -126,33 +125,19 @@ func ruleLoadingWithLanguage(paths config.InstallPaths, cardText string) (string
 	if err != nil {
 		return "", err
 	}
-	parts := []string{preamble}
-	if reportingEnabled() {
-		reporting, err := render(paths, "reporting.md", nil)
-		if err != nil {
-			return "", err
-		}
-		parts = append(parts, reporting)
+	reporting, err := render(paths, "reporting.md", nil)
+	if err != nil {
+		return "", err
 	}
 	waiting, err := render(paths, "waiting.md", nil)
 	if err != nil {
 		return "", err
 	}
-	parts = append(parts, waiting)
 	sizeText, err := render(paths, "size.md", map[string]string{"Size": size})
 	if err != nil {
 		return "", err
 	}
-	parts = append(parts, sizeText)
-	return strings.Join(parts, " "), nil
-}
-
-// reportingEnabled reports whether the completion-report reminder belongs in launch prompts.
-// An unreadable config leaves it out: a card with LANGUAGE must still launch without a config,
-// and the reporting rule itself is read through the config the agent loads first.
-func reportingEnabled() bool {
-	cfg, err := config.Load(false)
-	return err == nil && cfg.Rules[config.RuleReporting]
+	return strings.Join([]string{preamble, reporting, waiting, sizeText}, " "), nil
 }
 
 // promptHead renders the one-line head that opens a task file and the argv instruction.

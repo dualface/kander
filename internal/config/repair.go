@@ -109,7 +109,7 @@ func repairValues(raw any) (*Config, error) {
 		// Clone so later review_stages backfill cannot alias the raw map that
 		// repairAt compares against the encoded result to decide whether to write.
 		provided = cloneRawObjectDeep(provided)
-		DropLegacyInstallRules(provided)
+		DropRetiredKeys(provided)
 	}
 	// A missing agent_language follows the interface language the config will end up with, so a Chinese
 	// config repaired by doctor keeps talking Chinese instead of picking up doctor's English default.
@@ -117,16 +117,6 @@ func repairValues(raw any) (*Config, error) {
 		defaults.AgentLanguage = DefaultAgentLanguage(lang)
 	} else {
 		defaults.AgentLanguage = DefaultAgentLanguage(defaults.Language)
-	}
-	// A new config defaults to all rules on. An existing but broken rules section is restored field by field from an all-off baseline, so
-	// the on-by-default task_groups cannot stop doctor from preserving a git switch the user explicitly turned off.
-	if _, exists := provided["rules"]; exists {
-		defaults.Rules = DefaultRules(false)
-	} else {
-		// Preserve legacy rule activation without replacing doctor's other field defaults.
-		if _, err := Validate(raw); err == nil {
-			defaults.Rules = legacyRules()
-		}
 	}
 	if raw, ok := provided["agents"]; ok {
 		definitions, unusable, err := agentEntries(raw)

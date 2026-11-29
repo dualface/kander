@@ -55,9 +55,6 @@ func runRemoteResume(cfg *config.Config, agent *string, launcher, task, message,
 	if err != nil {
 		return fail(err)
 	}
-	if err := cfg.Rules.CheckTaskGroup(board.TaskGroupFrom(card.Text)); err != nil {
-		return fail(err)
-	}
 	if agent == nil && options.Decision == "" {
 		return runImplicitNativeResume(ctx, session, card, launcher, text, timeout, options)
 	}

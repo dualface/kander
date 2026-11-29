@@ -117,9 +117,6 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if kind != "large" {
 		kind = "small"
 	}
-	if problem := cfg.Rules.CheckTaskGroup(taskGroupFrom(original)); problem != nil {
-		return result, problem
-	}
 	// A new execution starts from the start branch on the registered remote,
 	// resolved before the claim so a refusal leaves the card in todo with no
 	// generation, baseline, worktree or task branch. A takeover keeps the base

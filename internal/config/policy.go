@@ -11,28 +11,50 @@ import (
 
 // The project policy is the part of the configuration a server keeps once per
 // project, so every client of the project works with the same values: the Git
-// branch mode, the review stages, the rule module switches, the agent
-// language, and the issue completion handoff. Every other key stays host
-// configuration. See docs/project-policy.md.
+// branch mode, the review stages, the agent language, and the issue completion
+// handoff. Every other key stays host configuration. See
+// docs/project-policy.md.
 
 // Top-level keys of a project policy, in display order.
 const (
 	PolicyKeyGit           = "git"
 	PolicyKeyReviewStages  = "review_stages"
-	PolicyKeyRules         = "rules"
 	PolicyKeyAgentLanguage = "agent_language"
 	PolicyKeyIssue         = "issue"
 )
 
 // PolicyKeys lists the top-level keys of a project policy.
-var PolicyKeys = []string{PolicyKeyGit, PolicyKeyReviewStages, PolicyKeyRules, PolicyKeyAgentLanguage, PolicyKeyIssue}
+var PolicyKeys = []string{PolicyKeyGit, PolicyKeyReviewStages, PolicyKeyAgentLanguage, PolicyKeyIssue}
 
-// PolicyValues are the five values of a project policy. The JSON form uses the
+// retiredPolicyKey is the top-level key of the rule module switches that
+// policies written by earlier versions carry. Every rule module now applies:
+// a policy document is read and written as if the key were absent.
+const retiredPolicyKey = "rules"
+
+// WithoutRetiredPolicyKeys returns a policy document without the retired
+// top-level key. A document that is not a JSON object, or that does not carry
+// the key, is returned unchanged.
+func WithoutRetiredPolicyKeys(data []byte) []byte {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(data, &doc); err != nil || doc == nil {
+		return data
+	}
+	if _, ok := doc[retiredPolicyKey]; !ok {
+		return data
+	}
+	delete(doc, retiredPolicyKey)
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return data
+	}
+	return out
+}
+
+// PolicyValues are the four values of a project policy. The JSON form uses the
 // keys and value shapes of the configuration file.
 type PolicyValues struct {
 	Git           Git                          `json:"git"`
 	ReviewStages  map[string]map[string]string `json:"review_stages"`
-	Rules         Rules                        `json:"rules"`
 	AgentLanguage string                       `json:"agent_language"`
 	Issue         Issue                        `json:"issue"`
 }
@@ -42,7 +64,6 @@ func PolicyValuesOf(cfg *Config) PolicyValues {
 	return PolicyValues{
 		Git:           cfg.Git,
 		ReviewStages:  cloneNested(cfg.ReviewStages),
-		Rules:         cfg.Rules.Clone(),
 		AgentLanguage: cfg.AgentLanguage,
 		Issue:         cfg.Issue,
 	}
@@ -52,14 +73,14 @@ func PolicyValuesOf(cfg *Config) PolicyValues {
 func (v PolicyValues) ApplyTo(cfg *Config) {
 	cfg.Git = v.Git
 	cfg.ReviewStages = cloneNested(v.ReviewStages)
-	cfg.Rules = v.Rules.Clone()
 	cfg.AgentLanguage = v.AgentLanguage
 	cfg.Issue = v.Issue
 }
 
 // MergePolicyValues lays values over base, the values a server answered, and
 // returns the document a policy write sends: a key of base this version does
-// not know, at any depth, stays as it is.
+// not know, at any depth, stays as it is, except the retired rules key, which
+// is dropped.
 func MergePolicyValues(base json.RawMessage, values PolicyValues) (json.RawMessage, error) {
 	merged := map[string]any{}
 	if len(base) > 0 {
@@ -76,6 +97,7 @@ func MergePolicyValues(base json.RawMessage, values PolicyValues) (json.RawMessa
 		return nil, err
 	}
 	mergeJSONObjects(merged, edited)
+	delete(merged, retiredPolicyKey)
 	return json.Marshal(merged)
 }
 
@@ -117,9 +139,6 @@ func (v PolicyValues) leaf(path string) (string, bool) {
 		return v.Issue.ResultOnDone, true
 	case path == PolicyKeyAgentLanguage:
 		return v.AgentLanguage, true
-	case len(parts) == 2 && parts[0] == PolicyKeyRules:
-		enabled, ok := v.Rules[parts[1]]
-		return strconv.FormatBool(enabled), ok
 	case len(parts) == 3 && parts[0] == PolicyKeyReviewStages:
 		mode, ok := v.ReviewStages[parts[1]][parts[2]]
 		return mode, ok
@@ -135,9 +154,6 @@ func PolicyLeafPaths() []string {
 		for _, role := range ReviewRoles {
 			paths = append(paths, PolicyKeyReviewStages+"."+scale+"."+role)
 		}
-	}
-	for _, module := range RuleModules {
-		paths = append(paths, PolicyKeyRules+"."+module)
 	}
 	return append(paths, PolicyKeyAgentLanguage, "issue.result_on_done")
 }
@@ -168,12 +184,12 @@ func (p *PolicyProblems) Error() string {
 }
 
 // ValidatePolicyValues decodes the values of a policy write strictly, as the
-// server does before it stores them: all five values must be present, a key
+// server does before it stores them: all four values must be present, a key
 // this version does not know anywhere in the document is refused, and every
 // value must pass the configuration rules. A flat review_stages object is
-// normalized to the two-scale form first, and a rule module that is missing
-// takes its default value. The error is a *PolicyProblems that lists every
-// problem.
+// normalized to the two-scale form first. The retired top-level rules key is
+// accepted with any value and dropped. The error is a *PolicyProblems that
+// lists every problem.
 func ValidatePolicyValues(data []byte) (PolicyValues, error) {
 	values, problems := parsePolicyValues(data)
 	if !problems.empty() {
@@ -185,7 +201,8 @@ func ValidatePolicyValues(data []byte) (PolicyValues, error) {
 // ReadPolicyValues decodes policy values the way a client reads them from a
 // server or from its cache: a key this version does not know is ignored and
 // returned by its JSON path, so a policy a newer version wrote still applies.
-// A missing or invalid value is an error.
+// The retired top-level rules key is dropped without being listed. A missing
+// or invalid value is an error.
 func ReadPolicyValues(data []byte) (PolicyValues, []string, error) {
 	values, problems := parsePolicyValues(data)
 	ignored := problems.Unknown
@@ -208,6 +225,7 @@ func parsePolicyValues(data []byte) (PolicyValues, *PolicyProblems) {
 		problems.Invalid = append(problems.Invalid, Text("policy.values_not_object"))
 		return PolicyValues{}, problems
 	}
+	delete(obj, retiredPolicyKey)
 	var values PolicyValues
 	for _, key := range sortedKeys(obj) {
 		if !slices.Contains(PolicyKeys, key) {
@@ -227,9 +245,6 @@ func parsePolicyValues(data []byte) (PolicyValues, *PolicyProblems) {
 	}
 	if value, ok := obj[PolicyKeyReviewStages]; ok {
 		values.ReviewStages = policyReviewStages(value, problems)
-	}
-	if value, ok := obj[PolicyKeyRules]; ok {
-		values.Rules = policyRules(value, problems)
 	}
 	if value, ok := obj[PolicyKeyAgentLanguage]; ok {
 		language, err := validateAgentLanguage(value)
@@ -327,34 +342,6 @@ func policyReviewStages(raw any, problems *PolicyProblems) map[string]map[string
 		}
 	}
 	return stages
-}
-
-// policyRules reads the rule switches. A module this version knows and the
-// values leave out takes its default: a policy that an older version wrote
-// does not name the modules added since.
-func policyRules(raw any, problems *PolicyProblems) Rules {
-	obj, ok := asObject(raw)
-	if !ok {
-		problems.Invalid = append(problems.Invalid, Text("rules.object_required"))
-		return nil
-	}
-	rules := DefaultRules(true)
-	for _, key := range sortedKeys(obj) {
-		if !contains(RuleModules, key) {
-			problems.Unknown = append(problems.Unknown, PolicyKeyRules+"."+key)
-			continue
-		}
-		enabled, ok := obj[key].(bool)
-		if !ok {
-			problems.Invalid = append(problems.Invalid, Text("rules.boolean_required", key))
-			continue
-		}
-		rules[key] = enabled
-	}
-	if err := ValidateRules(rules); err != nil {
-		problems.Invalid = append(problems.Invalid, err.Error())
-	}
-	return rules
 }
 
 func sortedKeys(obj map[string]any) []string {

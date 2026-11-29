@@ -37,7 +37,7 @@ func TestPolicyWriteAppendsOneChangeEventWithTheNewRevision(t *testing.T) {
 		t.Fatalf("an unset policy shows %q/%d on the event page: %v", page.PolicyEpoch, page.PolicyRevision, err)
 	}
 	first := putPolicy(t, p, requiredPMQA())
-	second := putPolicy(t, p, enforcedPolicy{mode: "main-only", smallPMQA: "auto", largePM: "auto", review: true})
+	second := putPolicy(t, p, enforcedPolicy{mode: "main-only", smallPMQA: "auto", largePM: "auto"})
 	events, _ := policyEvents(t, p, cursor)
 	if len(events) != 2 || events[0].Revision != first || events[1].Revision != second {
 		t.Fatalf("policy events %+v, want revisions %d and %d", events, first, second)

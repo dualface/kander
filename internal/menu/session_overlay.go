@@ -237,8 +237,8 @@ func OptionsSectionOverlayRoots(section string) [][]string {
 		return [][]string{{"reviewers"}, {"models", "review_roles"}}
 	case "review_stages":
 		return [][]string{{"review_stages"}}
-	case "rules":
-		return [][]string{{"rules"}, {"issue"}, {"git"}}
+	case "workflow":
+		return [][]string{{"git"}, {"issue"}}
 	default:
 		return nil
 	}

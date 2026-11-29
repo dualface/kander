@@ -15,11 +15,8 @@ import (
 
 func validPolicyDocument() map[string]any {
 	return map[string]any{
-		"git":           map[string]any{"branch_mode": "main-only"},
-		"review_stages": map[string]any{"large": map[string]any{"PMQA": "required", "Security": "skip"}, "small": map[string]any{"PMQA": "auto", "Security": "auto"}},
-		"rules": map[string]any{
-			"code": true, "collaboration": true, "git": true, "reporting": false, "review": true, "task_groups": true, "task_intake": true,
-		},
+		"git":            map[string]any{"branch_mode": "main-only"},
+		"review_stages":  map[string]any{"large": map[string]any{"PMQA": "required", "Security": "skip"}, "small": map[string]any{"PMQA": "auto", "Security": "auto"}},
 		"agent_language": "zh-CN",
 		"issue":          map[string]any{"result_on_done": "ask"},
 	}
@@ -43,12 +40,15 @@ func policyProblems(t *testing.T, err error) *PolicyProblems {
 	return problems
 }
 
-func TestValidatePolicyValuesAcceptsTheFiveValues(t *testing.T) {
+func TestValidatePolicyValuesAcceptsTheFourValues(t *testing.T) {
+	if !slices.Equal(PolicyKeys, []string{"git", "review_stages", "agent_language", "issue"}) {
+		t.Fatalf("policy keys %v", PolicyKeys)
+	}
 	values, err := ValidatePolicyValues(policyJSON(t, validPolicyDocument()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if values.Git.BranchMode != "main-only" || values.ReviewStages["large"]["PMQA"] != "required" || values.Rules[RuleReporting] || values.AgentLanguage != "zh-CN" || values.Issue.ResultOnDone != "ask" {
+	if values.Git.BranchMode != "main-only" || values.ReviewStages["large"]["PMQA"] != "required" || values.AgentLanguage != "zh-CN" || values.Issue.ResultOnDone != "ask" {
 		t.Fatalf("values = %+v", values)
 	}
 }
@@ -76,12 +76,11 @@ func TestValidatePolicyValuesRefusesAndListsUnknownKeys(t *testing.T) {
 	doc["launcher"] = "tmux"
 	doc["git"].(map[string]any)["future"] = true
 	doc["issue"].(map[string]any)["future"] = true
-	doc["rules"].(map[string]any)["future_module"] = true
 	doc["review_stages"].(map[string]any)["medium"] = map[string]any{"PMQA": "auto"}
 	doc["review_stages"].(map[string]any)["large"].(map[string]any)["Design"] = "auto"
 	_, err := ValidatePolicyValues(policyJSON(t, doc))
 	problems := policyProblems(t, err)
-	want := []string{"launcher", "git.future", "issue.future", "review_stages.medium", "review_stages.large.Design", "rules.future_module"}
+	want := []string{"launcher", "git.future", "issue.future", "review_stages.medium", "review_stages.large.Design"}
 	if !slices.Equal(problems.Unknown, want) {
 		t.Fatalf("unknown %v, want %v", problems.Unknown, want)
 	}
@@ -100,8 +99,6 @@ func TestValidatePolicyValuesRefusesInvalidValues(t *testing.T) {
 		},
 		"stage structure":  func(d map[string]any) { d["review_stages"] = "auto" },
 		"mixed stages":     func(d map[string]any) { d["review_stages"] = map[string]any{"large": map[string]any{}, "PMQA": "auto"} },
-		"rule value":       func(d map[string]any) { d["rules"].(map[string]any)["code"] = "yes" },
-		"rule dependency":  func(d map[string]any) { d["rules"].(map[string]any)["git"] = false },
 		"agent language":   func(d map[string]any) { d["agent_language"] = "" },
 		"result on done":   func(d map[string]any) { d["issue"] = map[string]any{"result_on_done": "always"} },
 		"section is array": func(d map[string]any) { d["issue"] = []any{"auto"} },
@@ -119,10 +116,9 @@ func TestValidatePolicyValuesRefusesInvalidValues(t *testing.T) {
 	}
 }
 
-func TestValidatePolicyValuesNormalizesStagesAndFillsMissingModules(t *testing.T) {
+func TestValidatePolicyValuesNormalizesStages(t *testing.T) {
 	doc := validPolicyDocument()
 	doc["review_stages"] = map[string]any{"PMQA": "required", "Security": "skip"}
-	doc["rules"] = map[string]any{"review": false}
 	values, err := ValidatePolicyValues(policyJSON(t, doc))
 	if err != nil {
 		t.Fatal(err)
@@ -132,22 +128,65 @@ func TestValidatePolicyValuesNormalizesStagesAndFillsMissingModules(t *testing.T
 			t.Fatalf("stages %v", values.ReviewStages)
 		}
 	}
-	for _, module := range RuleModules {
-		if values.Rules[module] != (module != RuleReview) {
-			t.Fatalf("rules %v", values.Rules)
+}
+
+// A policy that an earlier version wrote carries the retired rule module
+// switches; every policy path accepts it with any value and drops the key.
+func TestPolicyValuesDropTheRetiredRulesKey(t *testing.T) {
+	for name, value := range retiredRulesValues {
+		doc := validPolicyDocument()
+		doc["rules"] = value
+		data := policyJSON(t, doc)
+		values, err := ValidatePolicyValues(data)
+		if err != nil {
+			t.Fatalf("%s: ValidatePolicyValues: %v", name, err)
 		}
+		encoded, err := json.Marshal(values)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(encoded), `"rules"`) {
+			t.Fatalf("%s: validated values keep rules: %s", name, encoded)
+		}
+		_, ignored, err := ReadPolicyValues(data)
+		if err != nil || len(ignored) != 0 {
+			t.Fatalf("%s: ReadPolicyValues ignored %v err %v", name, ignored, err)
+		}
+		merged, err := MergePolicyValues(data, values)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(merged), `"rules"`) {
+			t.Fatalf("%s: a merged write keeps rules: %s", name, merged)
+		}
+		stripped := WithoutRetiredPolicyKeys(data)
+		if strings.Contains(string(stripped), `"rules"`) {
+			t.Fatalf("%s: WithoutRetiredPolicyKeys kept rules: %s", name, stripped)
+		}
+		if _, err := ValidatePolicyValues(stripped); err != nil {
+			t.Fatalf("%s: the stripped document no longer validates: %v", name, err)
+		}
+	}
+	for _, path := range PolicyLeafPaths() {
+		if strings.HasPrefix(path, "rules") {
+			t.Fatalf("policy leaf path %s", path)
+		}
+	}
+	plain := policyJSON(t, validPolicyDocument())
+	if got := WithoutRetiredPolicyKeys(plain); string(got) != string(plain) {
+		t.Fatalf("a document without rules changed: %s", got)
 	}
 }
 
 func TestReadPolicyValuesIgnoresUnknownKeysButNotMissingValues(t *testing.T) {
 	doc := validPolicyDocument()
-	doc["rules"].(map[string]any)["future_module"] = true
+	doc["git"].(map[string]any)["future"] = true
 	doc["future_section"] = map[string]any{"a": 1}
 	values, ignored, err := ReadPolicyValues(policyJSON(t, doc))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(ignored, []string{"future_section", "rules.future_module"}) || values.Git.BranchMode != "main-only" {
+	if !slices.Equal(ignored, []string{"future_section", "git.future"}) || values.Git.BranchMode != "main-only" {
 		t.Fatalf("ignored %v values %+v", ignored, values)
 	}
 	delete(doc, "agent_language")
@@ -270,7 +309,7 @@ func TestLoadKeepsLocalValuesWithoutAUsablePolicy(t *testing.T) {
 		}, NoticePolicyCacheInvalid},
 		{"invalid values", func(t *testing.T, home string) {
 			doc := validPolicyDocument()
-			delete(doc, "rules")
+			delete(doc, "agent_language")
 			storePolicy(t, home, policySnapshot(t, "e1", 1, doc))
 		}, NoticePolicyCacheInvalid},
 	}
@@ -307,7 +346,7 @@ func TestLoadWithoutAProjectHasNoPolicyRemark(t *testing.T) {
 	}
 }
 
-func TestLoadIgnoresUnknownCachedKeysAndFillsMissingModules(t *testing.T) {
+func TestLoadIgnoresUnknownCachedKeysAndTheRetiredRulesKey(t *testing.T) {
 	home, _ := isolatePolicyClient(t, nil)
 	doc := validPolicyDocument()
 	doc["rules"] = map[string]any{"review": false, "future_module": true}
@@ -316,11 +355,22 @@ func TestLoadIgnoresUnknownCachedKeysAndFillsMissingModules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Rules[RuleReview] || !cfg.Rules[RuleGit] || cfg.Policy.Source != PolicySourceServerCache || !hasPolicyNotice(cfg, NoticePolicyIgnored) {
-		t.Fatalf("rules %v policy %+v", cfg.Rules, cfg.Policy)
+	if cfg.Git.BranchMode != "main-only" || cfg.Policy.Source != PolicySourceServerCache || hasPolicyNotice(cfg, NoticePolicyIgnored) {
+		t.Fatalf("a cached policy with only the retired rules key: branch mode %q policy %+v", cfg.Git.BranchMode, cfg.Policy)
 	}
-	if _, ok := cfg.Rules["future_module"]; ok {
-		t.Fatal("the unknown module reached the rules")
+	doc["future_section"] = map[string]any{"a": 1}
+	storePolicy(t, home, policySnapshot(t, "e1", 3, doc))
+	cfg, err = Load(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Policy.Source != PolicySourceServerCache || !hasPolicyNotice(cfg, NoticePolicyIgnored) {
+		t.Fatalf("policy %+v", cfg.Policy)
+	}
+	for _, notice := range cfg.Policy.Notices {
+		if strings.Contains(notice.Message, "rules") {
+			t.Fatalf("a notice names the retired rules key: %+v", notice)
+		}
 	}
 }
 

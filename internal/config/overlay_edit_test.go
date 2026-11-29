@@ -303,31 +303,3 @@ func TestSaveOverlayRejectsPartialTUIOnLegacyScope(t *testing.T) {
 		t.Fatalf("legacy scope without tui should still load: %v", err)
 	}
 }
-
-func TestMergeOverlayOnRawMatchesLoadForMissingRules(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.WelcomeComplete = true
-	raw, err := DocumentFromConfig(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	delete(raw, "rules")
-	overlay := map[string]any{"rules": map[string]any{"code": false}}
-	merged, err := MergeOverlayOnRaw(raw, overlay)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if merged.Rules["code"] {
-		t.Fatal("explicit code=false should win")
-	}
-	if merged.Rules[RuleGit] {
-		t.Fatal("raw merge must not keep filled default rules")
-	}
-	filled, err := MergeScopeAndOverlay(cfg, overlay)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !filled.Rules[RuleGit] {
-		t.Fatal("filled-config merge is the rejected preview path")
-	}
-}

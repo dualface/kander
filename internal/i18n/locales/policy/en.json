@@ -30,7 +30,6 @@
   "policy.init_cancelled": "Nothing was written.",
   "policy.init_failed": "The project policy was not initialized: {{.V0}}",
   "policy.set_unknown_key": "kander policy set does not know the key {{.V0}}; valid keys: {{.V1}}",
-  "policy.set_boolean": "{{.V0}} takes true or false, not {{.V1}}",
   "policy.set_unset": "The project has no project policy yet; run kander policy init first.",
   "policy.written": "Project policy revision {{.V0}} (epoch {{.V1}}) is saved.",
   "remote.error_policy_revision_conflict": "the project policy changed since it was read; read it again",

@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -163,9 +162,6 @@ func NewPolicyCommand() *cobra.Command {
 			if !slices.Contains(config.PolicyLeafPaths(), args[0]) {
 				return command.Usage("policy.set_unknown_key", command.Escape(args[0]), strings.Join(config.PolicyLeafPaths(), ", "))
 			}
-			if _, err := policyLeafValue(args[0], args[1]); err != nil {
-				return err
-			}
 			return nil
 		},
 		RunE: func(_ *cobra.Command, args []string) error { return runPolicySet(args[0], args[1]) },
@@ -289,11 +285,7 @@ func initializePolicy(ctx context.Context, s *Session, values config.PolicyValue
 	return putPolicy(ctx, s, api.PolicyWrite{ExpectedRevision: 0, Values: data})
 }
 
-func runPolicySet(key, raw string) error {
-	value, err := policyLeafValue(key, raw)
-	if err != nil {
-		return err
-	}
+func runPolicySet(key, value string) error {
 	ctx, s, _, release, err := openPolicySession()
 	if err != nil {
 		return fail(err)
@@ -369,23 +361,11 @@ func printPolicyValues(w io.Writer, values config.PolicyValues) {
 	}
 }
 
-// policyLeafValue is the JSON value of one kander policy set argument: a
-// boolean for a rule module, a string otherwise.
-func policyLeafValue(key, raw string) (any, error) {
-	if !strings.HasPrefix(key, config.PolicyKeyRules+".") {
-		return raw, nil
-	}
-	enabled, err := strconv.ParseBool(raw)
-	if err != nil || (raw != "true" && raw != "false") {
-		return nil, command.Usage("policy.set_boolean", command.Escape(key), command.Escape(raw))
-	}
-	return enabled, nil
-}
-
 // setPolicyLeaf changes one value of the policy document and keeps every other
-// key, those this version does not know included.
-func setPolicyLeaf(values json.RawMessage, key string, value any) (json.RawMessage, error) {
-	decoder := json.NewDecoder(bytes.NewReader(values))
+// key, those this version does not know included, except the retired rules
+// key.
+func setPolicyLeaf(values json.RawMessage, key, value string) (json.RawMessage, error) {
+	decoder := json.NewDecoder(bytes.NewReader(config.WithoutRetiredPolicyKeys(values)))
 	decoder.UseNumber()
 	var doc map[string]any
 	if err := decoder.Decode(&doc); err != nil || doc == nil {

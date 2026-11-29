@@ -30,7 +30,6 @@
   "policy.init_cancelled": "未写入任何内容。",
   "policy.init_failed": "项目策略未初始化：{{.V0}}",
   "policy.set_unknown_key": "kander policy set 不认识键 {{.V0}}；可用的键：{{.V1}}",
-  "policy.set_boolean": "{{.V0}} 只接受 true 或 false，不接受 {{.V1}}",
   "policy.set_unset": "项目还没有项目策略；请先运行 kander policy init。",
   "policy.written": "项目策略 revision {{.V0}}（epoch {{.V1}}）已保存。",
   "remote.error_policy_revision_conflict": "项目策略在读取后已被修改，请重新读取",

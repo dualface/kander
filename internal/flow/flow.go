@@ -27,27 +27,17 @@ type Stage struct {
 
 // Chart is the flowchart for one task scale (large or small).
 type Chart struct {
-	Scale          string
-	Execution      Node
-	ReviewDisabled bool
-	ConfirmPlan    bool
-	Integrate      bool
-	// Stages holds both review stages in order (primary, then security) when
-	// review is enabled, and is empty when review is off.
+	Scale     string
+	Execution Node
+	// Stages holds both review stages in order (primary, then security).
 	Stages []Stage
 }
 
 // BuildChart reads the options-session configuration for one task scale.
 func BuildChart(cfg *config.Config, scale string) Chart {
 	chart := Chart{
-		Scale:       scale,
-		Execution:   executionNode(cfg, scale),
-		ConfirmPlan: cfg.Rules[config.RuleTaskIntake],
-		Integrate:   cfg.Rules[config.RuleGit],
-	}
-	if !cfg.Rules[config.RuleReview] {
-		chart.ReviewDisabled = true
-		return chart
+		Scale:     scale,
+		Execution: executionNode(cfg, scale),
 	}
 	for _, stage := range []struct {
 		name  string

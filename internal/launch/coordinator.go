@@ -194,8 +194,5 @@ func runCoordinator(action, argument string) int {
 		defer cancel()
 		return runRemoteIntegration(ctx, cfg, args)
 	}
-	if err = cfg.Rules.CheckTaskGroup("coordinator"); err != nil {
-		return fail(err)
-	}
 	return runRemoteCoordinator(context.Background(), cfg, args)
 }

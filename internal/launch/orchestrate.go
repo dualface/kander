@@ -127,9 +127,6 @@ func startOrchestrator(request OrchestrateRequest, cfg *config.Config, loaded bo
 		return result, err
 	}
 	for i, task := range tasks {
-		if err := cfg.Rules.CheckTaskGroup(task.TaskGroup); err != nil {
-			return result, err
-		}
 		if task.State == "backlog" {
 			if err := board.ValidateTodoContract(loaded.Entries[task.TaskID].Kind, texts[i]); err != nil {
 				return result, launchError("orchestrate.task_not_ready", task.TaskID, err.Error())

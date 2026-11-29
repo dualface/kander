@@ -11,6 +11,5 @@
   "flow.stage_rereview": "Incremental re-review",
   "flow.mode_required": "required",
   "flow.mode_auto": "conditional",
-  "flow.review_off": "Review disabled",
   "flow.cli_default": "CLI default"
 }

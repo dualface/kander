@@ -643,40 +643,6 @@ func TestAppUpdateRoutesOptionsClick(t *testing.T) {
 	}
 }
 
-func TestRulesRawMergeDoesNotReapplyStaleBindings(t *testing.T) {
-	_, panel := openPanel(t)
-	raw, err := config.LoadScopeDocument(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	delete(raw, "rules")
-	data, _ := json.Marshal(raw)
-	if err := os.WriteFile(os.Getenv(config.EnvConfig), data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	session, err := menu.NewSessionForTest(panel.session.Config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	panel.session = session
-	_, path := attachProjectTab(t, session)
-	pumpPanel(panel, panel.openSection(sectionRules))
-	*panel.bind.rules[config.RuleCode] = false
-	panel.bind.apply(panel)
-	// A second event must not restore the old sibling values, even before rebuild.
-	panel.bind.apply(panel)
-	pumpPanel(panel, panel.rebuildSection())
-	drivePanel(panel, tea.KeyMsg{Type: tea.KeyEnter})
-	overlay, err := config.ReadOverlayFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rules := overlay["rules"].(map[string]any)
-	if len(rules) != 1 || rules["code"] != false {
-		t.Fatalf("unexpected overrides: %#v", rules)
-	}
-}
-
 func TestInvalidProjectInterfaceEditReportsAndKeepsInput(t *testing.T) {
 	_, panel := openPanel(t)
 	raw, err := config.LoadScopeDocument(true)

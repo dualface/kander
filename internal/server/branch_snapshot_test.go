@@ -9,7 +9,7 @@ import (
 )
 
 func branchPolicy(mode string) enforcedPolicy {
-	return enforcedPolicy{mode: mode, smallPMQA: "auto", largePM: "auto", review: true}
+	return enforcedPolicy{mode: mode, smallPMQA: "auto", largePM: "auto"}
 }
 
 func wantSnapshot(t *testing.T, what string, got *api.BranchSnapshot, mode string, revision uint64, scope string) {

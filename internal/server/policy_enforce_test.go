@@ -11,7 +11,6 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
-	"github.com/dualface/kander/v2/internal/config"
 )
 
 // enforcedPolicy is a policy write: the branch mode, the PMQA mode of both
@@ -20,8 +19,10 @@ import (
 type enforcedPolicy struct {
 	mode               string
 	smallPMQA, largePM string
-	review             bool
 	security           string
+	// retiredRules, when set, is written as the rules key a policy of an
+	// earlier version carried.
+	retiredRules any
 }
 
 // putPolicy writes values as the next policy revision and returns it.
@@ -31,19 +32,20 @@ func putPolicy(t *testing.T, p *client.Project, values enforcedPolicy) uint64 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rules := config.DefaultRules(true)
-	rules[config.RuleReview] = values.review
 	security := values.security
 	if security == "" {
 		security = "auto"
 	}
-	raw, err := json.Marshal(map[string]any{
+	doc := map[string]any{
 		"git":            map[string]string{"branch_mode": values.mode},
 		"review_stages":  map[string]map[string]string{"small": {"PMQA": values.smallPMQA, "Security": security}, "large": {"PMQA": values.largePM, "Security": security}},
-		"rules":          rules,
 		"agent_language": "en",
 		"issue":          map[string]string{"result_on_done": "auto"},
-	})
+	}
+	if values.retiredRules != nil {
+		doc["rules"] = values.retiredRules
+	}
+	raw, err := json.Marshal(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +57,7 @@ func putPolicy(t *testing.T, p *client.Project, values enforcedPolicy) uint64 {
 }
 
 func requiredPMQA() enforcedPolicy {
-	return enforcedPolicy{mode: "main-develop", smallPMQA: "required", largePM: "required", review: true}
+	return enforcedPolicy{mode: "main-develop", smallPMQA: "required", largePM: "required"}
 }
 
 // claimFor claims task id for a fresh execution with the policy context.
@@ -153,6 +155,19 @@ func (r reviewer) decide(t *testing.T) string {
 
 const naPMQA = "N/A: the user waived it"
 
+// A policy written with the retired rules key still requires its roles: the
+// review switch an earlier version stored no longer waives them.
+func TestRetiredReviewSwitchDoesNotWaiveARequiredRole(t *testing.T) {
+	english(t)
+	p := newFixture(t).project("host-a")
+	policy := requiredPMQA()
+	policy.retiredRules = map[string]any{"review": false}
+	revision := putPolicy(t, p, policy)
+	r := newReviewer(t, p, "retired-review-off", revision)
+	_, err := r.prepare(t, "", r.request("run", "batch", map[string]string{"PMQA": naPMQA, "Security": "required"}, nil, revision))
+	refusal(t, err, api.CodePolicyRequirementUnmet, http.StatusBadRequest, "", "requires PMQA for small tasks")
+}
+
 // A policy that requires PMQA refuses a new batch that marks it N/A without a
 // decision record, or with one no member has, and writes nothing; with a
 // decision of a member it accepts the batch and records the decision and the
@@ -184,8 +199,7 @@ func TestNewBatchMarkingARequiredRoleNAQuotesADecisionRecord(t *testing.T) {
 }
 
 // Only a role the policy requires and the request marks N/A needs a decision:
-// skip and auto roles take any valid value, and a revision 0 or a policy with
-// review off checks nothing.
+// skip and auto roles take any valid value, and a revision 0 checks nothing.
 func TestNewBatchRoleCombinationsThatNeedNoDecision(t *testing.T) {
 	english(t)
 	for _, tc := range []struct {
@@ -193,11 +207,10 @@ func TestNewBatchRoleCombinationsThatNeedNoDecision(t *testing.T) {
 		policy *enforcedPolicy
 		pmqa   string
 	}{
-		{"skip role required", &enforcedPolicy{mode: "main-develop", smallPMQA: "skip", largePM: "skip", review: true}, "required"},
-		{"auto role required", &enforcedPolicy{mode: "main-develop", smallPMQA: "auto", largePM: "auto", review: true}, "required"},
-		{"auto role N/A", &enforcedPolicy{mode: "main-develop", smallPMQA: "auto", largePM: "auto", review: true}, naPMQA},
-		{"required role required", &enforcedPolicy{mode: "main-develop", smallPMQA: "required", largePM: "required", review: true}, "required"},
-		{"review off", &enforcedPolicy{mode: "main-develop", smallPMQA: "required", largePM: "required", review: false}, naPMQA},
+		{"skip role required", &enforcedPolicy{mode: "main-develop", smallPMQA: "skip", largePM: "skip"}, "required"},
+		{"auto role required", &enforcedPolicy{mode: "main-develop", smallPMQA: "auto", largePM: "auto"}, "required"},
+		{"auto role N/A", &enforcedPolicy{mode: "main-develop", smallPMQA: "auto", largePM: "auto"}, naPMQA},
+		{"required role required", &enforcedPolicy{mode: "main-develop", smallPMQA: "required", largePM: "required"}, "required"},
 		{"no policy", nil, naPMQA},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -223,7 +236,7 @@ func TestNewBatchRoleCombinationsThatNeedNoDecision(t *testing.T) {
 func TestNewBatchOfALargeCardUsesTheLargeStages(t *testing.T) {
 	english(t)
 	p := newFixture(t).project("host-a")
-	revision := putPolicy(t, p, enforcedPolicy{mode: "main-develop", smallPMQA: "skip", largePM: "required", review: true})
+	revision := putPolicy(t, p, enforcedPolicy{mode: "main-develop", smallPMQA: "skip", largePM: "required"})
 	task, err := p.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "large-card", Title: "Large", Language: "en", Large: true})
 	if err != nil {
 		t.Fatal(err)
@@ -272,9 +285,9 @@ func todoLarge(t *testing.T, p *client.Project, task api.Task) reviewer {
 func TestBatchRequestsCarryTheCurrentPolicyRevision(t *testing.T) {
 	english(t)
 	p := newFixture(t).project("host-a")
-	first := putPolicy(t, p, enforcedPolicy{mode: "main-develop", smallPMQA: "auto", largePM: "auto", review: true})
+	first := putPolicy(t, p, enforcedPolicy{mode: "main-develop", smallPMQA: "auto", largePM: "auto"})
 	r := newReviewer(t, p, "stale-batch", first)
-	second := putPolicy(t, p, enforcedPolicy{mode: "main-develop", smallPMQA: "auto", largePM: "auto", review: true})
+	second := putPolicy(t, p, enforcedPolicy{mode: "main-develop", smallPMQA: "auto", largePM: "auto"})
 	requirements := map[string]string{"PMQA": "required", "Security": "N/A: x"}
 	_, err := r.prepare(t, "same-key", r.request("run", "batch", requirements, nil, first))
 	refusal(t, err, api.CodePolicyRevisionStale, http.StatusConflict, "", "revision 2", "revision 1")
@@ -369,7 +382,7 @@ func TestPlanAndExtensionCheckTheBatchesTheyCreate(t *testing.T) {
 func TestNewBatchMarkingARequiredSecurityNAQuotesADecisionRecord(t *testing.T) {
 	english(t)
 	p := newFixture(t).project("host-a")
-	revision := putPolicy(t, p, enforcedPolicy{mode: "main-develop", smallPMQA: "auto", largePM: "auto", review: true, security: "required"})
+	revision := putPolicy(t, p, enforcedPolicy{mode: "main-develop", smallPMQA: "auto", largePM: "auto", security: "required"})
 	r := newReviewer(t, p, "security-na", revision)
 	requirements := map[string]string{"PMQA": "required", "Security": "N/A: no trust boundary changed"}
 	_, err := r.prepare(t, "", r.request("run-missing", "batch-security", requirements, nil, revision))

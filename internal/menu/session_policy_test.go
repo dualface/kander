@@ -12,8 +12,9 @@ import (
 // serverPolicy is a set policy in the shape the panel receives it: main-only,
 // result_on_done ask, and keys this version does not know.
 func serverPolicy(revision uint64) config.PolicySnapshot {
-	values := strings.Replace(cachedPolicyValues, `"task_intake":true}`, `"task_intake":true,"future_module":true}`, 1)
-	values = strings.Replace(values, `{"git":`, `{"future":{"knob":"x"},"git":`, 1)
+	values := strings.Replace(cachedPolicyValues, `"result_on_done":"ask"}`, `"result_on_done":"ask","future_option":true}`, 1)
+	// The retired rules key of a policy an earlier version wrote.
+	values = strings.Replace(values, `{"git":`, `{"future":{"knob":"x"},"rules":{"review":false},"git":`, 1)
 	return config.PolicySnapshot{Epoch: "e1", Revision: revision, Values: json.RawMessage(values)}
 }
 
@@ -63,10 +64,13 @@ func TestOptionsShowTheServerPolicyAndSaveHostValuesOnly(t *testing.T) {
 	if err != nil || expected != 3 {
 		t.Fatalf("policy write expects revision %d: %v", expected, err)
 	}
-	for _, want := range []string{`"result_on_done":"off"`, `"branch_mode":"main-only"`, `"future_module":true`, `"future":{"knob":"x"}`} {
+	for _, want := range []string{`"result_on_done":"off"`, `"branch_mode":"main-only"`, `"future_option":true`, `"future":{"knob":"x"}`} {
 		if !strings.Contains(string(values), want) {
 			t.Fatalf("policy write %s lacks %s", values, want)
 		}
+	}
+	if strings.Contains(string(values), `"rules"`) {
+		t.Fatalf("policy write %s keeps the retired rules key", values)
 	}
 	session.AcceptPolicyWrite(config.PolicySnapshot{Epoch: "e1", Revision: 4, Values: values})
 	if session.PolicyDirty() || session.PolicyRevision() != 4 || session.HasUnsaved() {
@@ -141,7 +145,7 @@ func TestOptionsWithoutAPolicyKeepTheFileBehavior(t *testing.T) {
 	if session.PolicyBacked() {
 		t.Fatal("an unset policy backs the panel")
 	}
-	if label := session.PolicyLabel("rules", config.RuleReview); !strings.Contains(label, "kander policy init") {
+	if label := session.PolicyLabel("git", "branch_mode"); !strings.Contains(label, "kander policy init") {
 		t.Fatalf("unset policy label %q", label)
 	}
 	if err := session.SetGitBranchMode("main-only"); err != nil {

@@ -64,15 +64,11 @@ func TestCompletionReportOnlyForTerminalStatesWithReporting(t *testing.T) {
 			t.Fatalf("%s printed a report: %s", state, got)
 		}
 	}
-	cfg, err := config.Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.Rules[config.RuleReporting] = false
+	// Without a readable configuration there is no report.
 	var out strings.Builder
-	_, _ = out.WriteString(CompletionReportSnapshot("20260101-report-task", "done", reportBody, "kanban/done/20260101-report-task", cfg, &out))
+	_, _ = out.WriteString(CompletionReportSnapshot("20260101-report-task", "done", reportBody, "kanban/done/20260101-report-task", nil, &out))
 	if out.Len() != 0 {
-		t.Fatalf("reporting off printed a report: %s", out.String())
+		t.Fatalf("no configuration printed a report: %s", out.String())
 	}
 }
 

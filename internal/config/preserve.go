@@ -10,7 +10,7 @@ import (
 // document, tolerating invalid known values so that a document Validate rejects
 // still has its unknown content reported and kept.
 func ignoredOfDocument(root map[string]any) []Ignored {
-	root = withoutLegacyInstallRules(root)
+	root = withoutRetiredKeys(root)
 	var defs map[string]AgentDefinition
 	var unusable map[string]unusableAgent
 	if raw, ok := root["agents"]; ok {

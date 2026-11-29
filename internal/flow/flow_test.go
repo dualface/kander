@@ -28,7 +28,7 @@ func TestBuildChartPerScale(t *testing.T) {
 	before := config.Clone(cfg)
 
 	large := BuildChart(cfg, "large")
-	if large.Scale != "large" || large.ReviewDisabled {
+	if large.Scale != "large" {
 		t.Fatalf("%+v", large)
 	}
 	if large.Execution != (Node{Model: "large-model", Effort: "high"}) {
@@ -64,30 +64,18 @@ func TestBuildChartReviewModes(t *testing.T) {
 		return map[string]map[string]string{"large": modes, "small": modes}
 	}
 	for _, tc := range []struct {
-		name     string
-		enabled  bool
-		modes    map[string]map[string]string
-		disabled bool
-		roles    [2][]string
+		name  string
+		modes map[string]map[string]string
+		roles [2][]string
 	}{
-		{"disabled", false, config.DefaultReviewStages(), true, [2][]string{}},
-		{"all skipped", true, same(map[string]string{"PMQA": "skip", "Security": "skip"}), false, [2][]string{nil, nil}},
-		{"both stages", true, same(map[string]string{"PMQA": "auto", "Security": "required"}), false, [2][]string{{"PMQA"}, {"Security"}}},
-		{"second only", true, same(map[string]string{"PMQA": "skip", "Security": "required"}), false, [2][]string{nil, {"Security"}}},
+		{"all skipped", same(map[string]string{"PMQA": "skip", "Security": "skip"}), [2][]string{nil, nil}},
+		{"both stages", same(map[string]string{"PMQA": "auto", "Security": "required"}), [2][]string{{"PMQA"}, {"Security"}}},
+		{"second only", same(map[string]string{"PMQA": "skip", "Security": "required"}), [2][]string{nil, {"Security"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := config.DefaultConfig()
-			cfg.Rules[config.RuleReview], cfg.ReviewStages = tc.enabled, tc.modes
+			cfg.ReviewStages = tc.modes
 			got := BuildChart(cfg, "large")
-			if got.ReviewDisabled != tc.disabled {
-				t.Fatalf("disabled=%v", got.ReviewDisabled)
-			}
-			if tc.disabled {
-				if len(got.Stages) != 0 {
-					t.Fatalf("disabled review must have no stages: %+v", got.Stages)
-				}
-				return
-			}
 			// Both stages stay in place so a skipped stage one never shifts stage two.
 			if len(got.Stages) != 2 || got.Stages[0].Name != StagePrimary || got.Stages[1].Name != StageSecurity {
 				t.Fatalf("stages=%+v", got.Stages)
@@ -102,30 +90,6 @@ func TestBuildChartReviewModes(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestMainPathModules(t *testing.T) {
-	cfg := config.DefaultConfig()
-	initial := BuildChart(cfg, "large")
-	if !initial.ConfirmPlan || !initial.Integrate {
-		t.Fatal("default chart must include plan confirmation and integration")
-	}
-	cfg.Rules[config.RuleTaskIntake] = false
-	cfg.Rules[config.RuleGit] = false
-	got := BuildChart(cfg, "large")
-	if got.ConfirmPlan || got.Integrate {
-		t.Fatal("disabled intake and Git must disappear from the main path")
-	}
-	initial.ConfirmPlan, initial.Integrate = false, false
-	if !reflect.DeepEqual(got, initial) {
-		t.Fatal("main-path switches changed execution or review assignments")
-	}
-	for _, module := range []string{config.RuleCode, config.RuleCollaboration, config.RuleTaskGroups, config.RuleReporting} {
-		cfg.Rules[module] = false
-	}
-	if !reflect.DeepEqual(BuildChart(cfg, "large"), got) {
-		t.Fatal("detail-only modules changed the main path")
 	}
 }
 

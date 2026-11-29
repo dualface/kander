@@ -71,9 +71,6 @@ func notifyRemoteRequest(task, message, messageFile, pane string, messageSet boo
 	if err != nil {
 		return out, err
 	}
-	if err := cfg.Rules.CheckTaskGroup(board.TaskGroupFrom(card.Text)); err != nil {
-		return out, err
-	}
 	logical := struct {
 		Task, Message, Pane string
 		Options             DispatchOptions

@@ -105,11 +105,7 @@ func loadTaskActionSource(id string) (taskActionSource, error) {
 	if err != nil || snapshot.Entry.State != "backlog" {
 		return source, err
 	}
-	// A check that cannot finish keeps start: the start preview then reports
-	// the same failure through the existing dialog.
-	if problem, checkErr := checkStartProblem(snapshot.Entry, snapshot.Text); checkErr == nil {
-		source.startProblem = problem
-	}
+	source.startProblem = checkStartProblem(snapshot.Entry, snapshot.Text)
 	return source, nil
 }
 

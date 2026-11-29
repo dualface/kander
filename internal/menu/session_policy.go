@@ -142,7 +142,7 @@ func isPolicyPath(path []string) bool {
 		return false
 	}
 	switch path[0] {
-	case config.PolicyKeyAgentLanguage, config.PolicyKeyRules, config.PolicyKeyReviewStages:
+	case config.PolicyKeyAgentLanguage, config.PolicyKeyReviewStages:
 		return true
 	case config.PolicyKeyGit:
 		return len(path) == 2 && path[1] == "branch_mode"

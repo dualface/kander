@@ -1,7 +1,9 @@
 package launch
 
 import (
-	"errors"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,57 +15,63 @@ const startProblemCard = "# Start problem\n\n- TYPE: Feature\n- SIZE: small\n- T
 	"## GOAL\n\nGoal\n\n## EXPECTED_OUTCOME\n\nOutcome\n\n## ACCEPTANCE_CRITERIA\n\n- [ ] Test\n\n" +
 	"## OUT_OF_SCOPE\n\nOther work\n\n## DISCUSSION\n\nSELF_REVIEW: passed\nCARD_REVIEW: passed\n"
 
-// useStartProblemRules serves rules to StartProblem, or err when it is set, and
-// counts the configuration reads.
-func useStartProblemRules(t *testing.T, rules config.Rules, err error) *int {
+// useRetiredGroupSwitches writes a configuration whose retired rules key turns
+// task groups and Git off, and counts the configuration reads of the launch
+// package.
+func useRetiredGroupSwitches(t *testing.T) *int {
 	t.Helper()
+	cfg := config.DefaultConfig()
+	cfg.WelcomeComplete = true
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["rules"] = map[string]any{"task_groups": false, "git": false}
+	if data, err = json.Marshal(doc); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(config.EnvConfig, path)
 	reads := new(int)
 	oldLoad := loadEffective
 	loadEffective = func() (*config.Config, error) {
 		*reads++
-		if err != nil {
-			return nil, err
-		}
-		return &config.Config{Rules: rules}, nil
+		return oldLoad()
 	}
 	t.Cleanup(func() { loadEffective = oldLoad })
 	return reads
 }
 
-func TestStartProblemChecksInOrder(t *testing.T) {
+func TestStartProblemChecksInOrderWithoutTheConfiguration(t *testing.T) {
 	directory := board.Entry{TaskID: "20261024-start-problem-task", Path: "/board/backlog/20261024-start-problem-task", State: "backlog", Kind: "small"}
 	legacy := directory
 	legacy.Path += ".md"
-	groupsOn := config.Rules{config.RuleTaskGroups: true, config.RuleGit: true}
-	readFailed := errors.New("config read failed")
 	for _, tc := range []struct {
-		name      string
-		entry     board.Entry
-		text      string
-		rules     config.Rules
-		loadErr   error
-		problem   string
-		err       error
-		wantReads int
+		name    string
+		entry   board.Entry
+		text    string
+		problem string
 	}{
-		{"todo gate before config", directory, strings.Replace(startProblemCard, "Goal", "<FILL_IN>", 1), groupsOn, readFailed, "GOAL", nil, 0},
-		{"card form before config", legacy, startProblemCard, groupsOn, readFailed, "kander server maintain --project NAME", nil, 0},
-		{"task group switches", directory, startProblemCard, config.Rules{config.RuleGit: true}, nil, "GROUP", nil, 1},
-		{"config read fails last", directory, startProblemCard, nil, readFailed, "", readFailed, 1},
-		{"startable", directory, startProblemCard, groupsOn, nil, "", nil, 1},
-		{"startable without group", directory, strings.Replace(startProblemCard, "GROUP", "", 1), nil, nil, "", nil, 1},
+		{"todo gate first", directory, strings.Replace(startProblemCard, "Goal", "<FILL_IN>", 1), "GOAL"},
+		{"card form next", legacy, startProblemCard, "kander server maintain --project NAME"},
+		{"group card startable whatever the retired switches say", directory, startProblemCard, ""},
+		{"startable without group", directory, strings.Replace(startProblemCard, "GROUP", "", 1), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reads := useStartProblemRules(t, tc.rules, tc.loadErr)
-			problem, err := StartProblem(tc.entry, tc.text)
-			if !errors.Is(err, tc.err) {
-				t.Fatalf("err %v want %v", err, tc.err)
-			}
+			reads := useRetiredGroupSwitches(t)
+			problem := StartProblem(tc.entry, tc.text)
 			if tc.problem == "" && problem != nil || tc.problem != "" && (problem == nil || !strings.Contains(problem.Error(), tc.problem)) {
 				t.Fatalf("problem %v want %q", problem, tc.problem)
 			}
-			if *reads != tc.wantReads {
-				t.Fatalf("config reads %d want %d", *reads, tc.wantReads)
+			if *reads != 0 {
+				t.Fatalf("StartProblem read the configuration %d times", *reads)
 			}
 		})
 	}

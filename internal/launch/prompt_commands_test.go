@@ -82,7 +82,7 @@ func promptCommandLines(t *testing.T, name, text string, referenced map[string]b
 // renderers, the way a launch does.
 func renderedPrompts(t *testing.T) map[string]string {
 	t.Helper()
-	goldenConfig(t, true)
+	goldenConfig(t)
 	const task = "20260101-golden-task"
 	single := "- LANGUAGE: en\n- SIZE: small\n"
 	member := "- LANGUAGE: en\n- SIZE: large\n- TASK_GROUP: 20260101-golden-group\n"

@@ -205,7 +205,6 @@ func (s *Session) prepare(configValid bool) error {
 	s.normalizeLauncher(cfg)
 	cfg.ExtendedLaunchTimeouts = s.existing.ExtendedLaunchTimeouts
 	cfg.TUI = s.existing.TUI
-	cfg.Rules = s.existing.Rules.Clone()
 	cfg.ReviewStages = cloneReviewStages(s.existing.ReviewStages)
 	if configValid {
 		if stored := config.ConfiguredScopeLanguage(); stored != "" {
@@ -691,13 +690,9 @@ func (s *Session) Finish() ([]ReportLine, error) {
 }
 
 func (s *Session) finish() error {
-	if err := config.ValidateRules(s.Config.Rules); err != nil {
-		return err
-	}
 	note(config.Text(
 		"menu.note_kanban_start_uses_the_agent_s_no_confirmation",
 	))
-	note(RulesSessionNotice())
 	if !s.EditingOverlay() {
 		s.Config.WelcomeComplete = true
 	}
@@ -723,7 +718,6 @@ func (s *Session) Save() (path string, err error) {
 func (s *Session) Summary() []string {
 	cfg := s.Config
 	lines := []string{config.Text("menu.current_configuration")}
-	lines = append(lines, config.Text("rules.modules")+": "+config.FormatRulesSummary(cfg.Rules))
 	for _, agent := range config.KanbanAgentsInUse(cfg) {
 		entry := cfg.Models.Kanban[agent]
 		lines = append(lines, "  kanban "+agent+": "+config.FormatKanbanModelSummary(s.Config, agent, entry))
@@ -791,7 +785,6 @@ func NewSessionForTest(existing *config.Config) (*Session, error) {
 	}
 	cfg.Reviewers = cloneReviewStages(existing.Reviewers)
 	cfg.ReviewStages = cloneReviewStages(existing.ReviewStages)
-	cfg.Rules = existing.Rules.Clone()
 	cfg.Launcher = existing.Launcher
 	cfg.ExtendedLaunchTimeouts = existing.ExtendedLaunchTimeouts
 	cfg.TUI = existing.TUI

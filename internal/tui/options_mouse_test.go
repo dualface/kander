@@ -174,7 +174,7 @@ func TestOptionsWheelPreservesValuesAndReachesLastField(t *testing.T) {
 }
 
 func TestOptionsMouseSelectAndInput(t *testing.T) {
-	for _, section := range []string{sectionInterface, sectionExecution, sectionReview, sectionReviewStages, sectionRules} {
+	for _, section := range []string{sectionInterface, sectionExecution, sectionReview, sectionReviewStages, sectionWorkflow} {
 		t.Run(section, func(t *testing.T) {
 			useInterfaceLanguage(t, "en")
 			app, panel := openPanel(t)
@@ -284,20 +284,16 @@ func TestOptionsMouseMenuWrappedAndScrolled(t *testing.T) {
 	}
 }
 
-func TestOptionsMouseRestoreAndRuleButtons(t *testing.T) {
+func TestOptionsMouseRestoreOnTheWorkflowPage(t *testing.T) {
 	app, panel := openPanel(t)
 	attachTempOverlay(t, panel.session)
 	pumpPanel(panel, panel.switchTab(config.TargetOverlay))
-	pumpPanel(panel, panel.openSection(sectionRules))
+	if err := panel.session.SetGitBranchMode(config.GitBranchModeMainOnly); err != nil {
+		t.Fatal(err)
+	}
+	pumpPanel(panel, panel.openSection(sectionWorkflow))
 	app.Width, app.Height = 48, 24
 	pumpPanel(panel, panel.resizeForm())
-	app.View()
-	before := panel.session.Config.Rules["collaboration"]
-	// Reach the boolean rows below the preset selector and click the off label.
-	clickOptionsText(t, app, config.Text("rules.off"))
-	if panel.session.Config.Rules["collaboration"] == before {
-		t.Fatalf("narrow rule button failed:\n%s", ansi.Strip(app.View()))
-	}
 	app.View()
 	for range 100 {
 		app.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
@@ -307,7 +303,7 @@ func TestOptionsMouseRestoreAndRuleButtons(t *testing.T) {
 		t.Fatal("restore click did not request confirmation")
 	}
 	clickOptionsText(t, app, "["+tuiMouseLabel("no")+"]")
-	if panel.confirm != nil || panel.session.Config.Rules["collaboration"] == before {
+	if panel.confirm != nil || panel.session.Config.Git.BranchMode != config.GitBranchModeMainOnly {
 		t.Fatal("cancel restored config")
 	}
 	app.View()
@@ -316,8 +312,8 @@ func TestOptionsMouseRestoreAndRuleButtons(t *testing.T) {
 	}
 	clickOptionsText(t, app, "Yes")
 	clickOptionsText(t, app, "["+tuiMouseLabel("yes")+"]")
-	if panel.session.Config.Rules["collaboration"] != before {
-		t.Fatal("confirm did not restore config")
+	if panel.session.Config.Git.BranchMode != config.GitBranchModeMainDevelop {
+		t.Fatalf("confirm did not restore config: %q", panel.session.Config.Git.BranchMode)
 	}
 }
 
@@ -325,7 +321,7 @@ func TestOptionsFieldsFitMouseViewport(t *testing.T) {
 	useInterfaceLanguage(t, "en")
 	app, panel := openPanel(t)
 	app.Width = 40
-	for _, section := range []string{sectionInterface, sectionExecution, sectionReview, sectionReviewStages, sectionRules} {
+	for _, section := range []string{sectionInterface, sectionExecution, sectionReview, sectionReviewStages, sectionWorkflow} {
 		pumpPanel(panel, panel.openSection(section))
 		app.View()
 		for _, field := range panel.bind.formFields {

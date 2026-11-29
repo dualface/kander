@@ -11,7 +11,6 @@ type flowText struct {
 	plan, execute, integrate, done                  string
 	cliDefault, required, auto                      string
 	fix, securityFix, needsFix, decideFix, rereview string
-	reviewOff                                       string
 }
 
 func newFlowText() flowText {
@@ -28,7 +27,6 @@ func newFlowText() flowText {
 		needsFix:    t("flow.needs_fix"),
 		decideFix:   t("flow.decide_fix"),
 		rereview:    t("flow.stage_rereview"),
-		reviewOff:   t("flow.review_off"),
 	}
 }
 
@@ -38,49 +36,41 @@ type flowStep struct {
 }
 
 // renderFlowChart shows the main path and an independent repair loop for each
-// enabled review role. Detailed gates remain in the rules, outside this view.
+// review role that is not skipped. Detailed gates remain in the rules, outside
+// this view.
 func renderFlowChart(chart flow.Chart, width int, text flowText) []string {
 	width = max(width, 24)
 	lines, ok := layoutFlowChart(chart, width, text, false)
 	if !ok {
 		lines, _ = layoutFlowChart(chart, width, text, true)
 	}
-	if chart.ReviewDisabled {
-		lines = append(lines, "")
-		lines = append(lines, wrapText(text.reviewOff, width)...)
-	}
 	return lines
 }
 
 func layoutFlowChart(chart flow.Chart, width int, text flowText, compact bool) ([]string, bool) {
-	var steps []flowStep
-	if chart.ConfirmPlan {
-		steps = append(steps, flowStep{box: labelBox(text.plan, width)})
+	steps := []flowStep{
+		{box: labelBox(text.plan, width)},
+		{box: titledBox(text.execute, nodeLabel(chart.Execution, text.cliDefault), width)},
 	}
-	steps = append(steps, flowStep{box: titledBox(text.execute, nodeLabel(chart.Execution, text.cliDefault), width)})
-	if !chart.ReviewDisabled {
-		for _, stage := range chart.Stages {
-			for _, node := range stage.Nodes {
-				mode := text.auto
-				if node.Mode == "required" {
-					mode = text.required
-				}
-				step := flowStep{
-					box:       titledBox(node.Role+" · "+mode, nodeLabel(node, text.cliDefault), width),
-					role:      node.Role,
-					fix:       text.fix,
-					condition: text.needsFix,
-				}
-				if stage.Name == flow.StageSecurity {
-					step.fix, step.condition = text.securityFix, text.decideFix
-				}
-				steps = append(steps, step)
+	for _, stage := range chart.Stages {
+		for _, node := range stage.Nodes {
+			mode := text.auto
+			if node.Mode == "required" {
+				mode = text.required
 			}
+			step := flowStep{
+				box:       titledBox(node.Role+" · "+mode, nodeLabel(node, text.cliDefault), width),
+				role:      node.Role,
+				fix:       text.fix,
+				condition: text.needsFix,
+			}
+			if stage.Name == flow.StageSecurity {
+				step.fix, step.condition = text.securityFix, text.decideFix
+			}
+			steps = append(steps, step)
 		}
 	}
-	if chart.Integrate {
-		steps = append(steps, flowStep{box: labelBox(text.integrate, width)})
-	}
+	steps = append(steps, flowStep{box: labelBox(text.integrate, width)})
 	steps = append(steps, flowStep{box: labelBox(text.done, width)})
 	spine := 0
 	for _, step := range steps {

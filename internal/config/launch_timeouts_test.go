@@ -54,7 +54,7 @@ func TestExtendedLaunchTimeoutsOverlayAndFormat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Text("config.extended_launch_timeouts") + ": " + Text("rules.on")
+	want := Text("config.extended_launch_timeouts") + ": " + Text("config.switch_on")
 	if joined := strings.Join(lines, "\n"); !strings.Contains(joined, want) {
 		t.Fatalf("format missing %q:\n%s", want, joined)
 	}

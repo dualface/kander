@@ -127,13 +127,13 @@ func TestTaskActionsAvailability(t *testing.T) {
 
 // useStartCheck replaces the start check of loadTaskActionSource and records
 // whether it ran.
-func useStartCheck(t *testing.T, problem, err error) *bool {
+func useStartCheck(t *testing.T, problem error) *bool {
 	t.Helper()
 	called := new(bool)
 	old := checkStartProblem
-	checkStartProblem = func(board.Entry, string) (error, error) {
+	checkStartProblem = func(board.Entry, string) error {
 		*called = true
-		return problem, err
+		return problem
 	}
 	t.Cleanup(func() { checkStartProblem = old })
 	return called
@@ -147,22 +147,20 @@ func TestTaskActionSourceStartProblem(t *testing.T) {
 		t.Fatalf("todo gate problem missing: %v %v", source.startProblem, err)
 	}
 	for _, tc := range []struct {
-		name     string
-		state    string
-		problem  error
-		checkErr error
-		want     error
-		checked  bool
+		name    string
+		state   string
+		problem error
+		want    error
+		checked bool
 	}{
-		{"problem", "backlog", errors.New("blocked"), nil, errors.New("blocked"), true},
-		{"startable", "backlog", nil, nil, nil, true},
-		{"check error keeps start", "backlog", errors.New("ignored"), errors.New("config read failed"), nil, true},
-		{"todo is not checked", "todo", errors.New("blocked"), nil, nil, false},
+		{"problem", "backlog", errors.New("blocked"), errors.New("blocked"), true},
+		{"startable", "backlog", nil, nil, true},
+		{"todo is not checked", "todo", errors.New("blocked"), nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := actionTestSource(t, tc.state, true)
 			t.Setenv("KANBAN_DIR", fixture.root)
-			called := useStartCheck(t, tc.problem, tc.checkErr)
+			called := useStartCheck(t, tc.problem)
 			source, err := loadTaskActionSource(fixture.snapshot.Entry.TaskID)
 			if err != nil || *called != tc.checked || !reflect.DeepEqual(source.startProblem, tc.want) {
 				t.Fatalf("problem %v err %v checked %t", source.startProblem, err, *called)

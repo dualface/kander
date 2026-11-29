@@ -414,7 +414,7 @@ func SaveOverlayIfUnchanged(path string, overlay, baseline map[string]any) (stri
 		overlay = map[string]any{}
 	}
 	FoldLegacyReviewRoleKeys(overlay)
-	DropLegacyInstallRules(overlay)
+	DropRetiredKeys(overlay)
 	if err := validateOverlayKeys(path, overlay); err != nil {
 		return "", err
 	}

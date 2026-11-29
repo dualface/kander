@@ -153,7 +153,7 @@ func TestServiceCLIDonePrintsCompletionAndIssueHandoffFromCentralSnapshots(t *te
 }
 
 func TestServiceCLIDispatchMoveReturnsExactBusinessReceiptAndReplay(t *testing.T) {
-	session, cfg := moveServiceFixture(t)
+	session, _ := moveServiceFixture(t)
 	task, err := session.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "dispatch-output", Title: "Dispatch output", Language: "en"})
 	if err != nil {
 		t.Fatal(err)
@@ -179,17 +179,29 @@ func TestServiceCLIDispatchMoveReturnsExactBusinessReceiptAndReplay(t *testing.T
 			t.Fatal("non-terminal move printed completion")
 		}
 	}
-	// Reporting disabled suppresses only advice, preserving the REST move.
-	cfg.Rules[config.RuleReporting] = false
-	if _, err := config.Save(cfg); err != nil {
-		t.Fatal(err)
-	}
-	other, err := session.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "quiet-output", Title: "Quiet output", Language: "en"})
+	// The retired reporting switch no longer suppresses the template.
+	path := os.Getenv(config.EnvConfig)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := runKander(t, "move", other.TaskID, "trash", "--result", "trashed", "--reason", "test", "--decision", "test").require(t, "quiet terminal move")
-	if strings.Contains(out.stderr, "# Kanban Task Completion Report") {
-		t.Fatal("reporting off still printed template")
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["rules"] = map[string]any{"reporting": false}
+	if data, err = json.Marshal(doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other, err := session.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "trashed-output", Title: "Trashed output", Language: "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := runKander(t, "move", other.TaskID, "trash", "--result", "trashed", "--reason", "test", "--decision", "test").require(t, "terminal move")
+	if !strings.Contains(out.stderr, "# Kanban Task Completion Report") {
+		t.Fatalf("a terminal move with the retired reporting switch printed no template: %s", out.stderr)
 	}
 }

@@ -26,9 +26,12 @@ import (
 // that create review batches, which the server checks against the project
 // policy. A protocol 3 client sends no revision and would pass that check, so
 // it is refused at the handshake.
+// Protocol 5 drops the rule module switches ("rules") from the project policy,
+// which now has four values. A protocol 4 client requires that value in every
+// policy it reads, so it is refused at the handshake.
 const (
-	ProtocolVersion    = 4
-	MinProtocolVersion = 4
+	ProtocolVersion    = 5
+	MinProtocolVersion = 5
 )
 
 // Header names. The claim token is a bearer secret for one execution; it is

@@ -106,7 +106,6 @@ func scanIgnored(root map[string]any, defs map[string]AgentDefinition, unusable 
 		}
 	}
 	scanKeys(root["kanban_agents"], reviewScaleSet(), add, "kanban_agents")
-	scanKeys(root["rules"], moduleSet(), add, "rules")
 	scanStructSection(root["tui"], reflect.TypeOf(TUI{}), add, "tui")
 	scanStructSection(root["issue"], reflect.TypeOf(Issue{}), add, "issue")
 	scanStructSection(root["git"], reflect.TypeOf(Git{}), add, "git")
@@ -125,14 +124,6 @@ func scanIgnored(root map[string]any, defs map[string]AgentDefinition, unusable 
 }
 
 type addFunc func(kind string, value any, path ...string)
-
-func moduleSet() map[string]struct{} {
-	set := make(map[string]struct{}, len(RuleModules))
-	for _, module := range RuleModules {
-		set[module] = struct{}{}
-	}
-	return set
-}
 
 func unusablePolicies(unusable map[string]unusableAgent) map[string]AgentDefinition {
 	var out map[string]AgentDefinition

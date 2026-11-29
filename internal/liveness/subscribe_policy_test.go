@@ -34,7 +34,7 @@ func (r *subscriberPolicyReads) wrap(next http.Handler) http.Handler {
 }
 
 // writeSubscriberPolicy writes the next policy revision from the executor host.
-func writeSubscriberPolicy(t *testing.T, p *client.Project, review bool) api.ProjectPolicy {
+func writeSubscriberPolicy(t *testing.T, p *client.Project, branchMode string) api.ProjectPolicy {
 	t.Helper()
 	current, err := p.Policy(t.Context())
 	if err != nil {
@@ -42,7 +42,7 @@ func writeSubscriberPolicy(t *testing.T, p *client.Project, review bool) api.Pro
 		return api.ProjectPolicy{}
 	}
 	values := config.PolicyValuesOf(config.DefaultConfig())
-	values.Rules[config.RuleReview] = review
+	values.Git.BranchMode = branchMode
 	raw, err := json.Marshal(values)
 	if err != nil {
 		t.Error(err)
@@ -65,7 +65,7 @@ func TestSubscribeWritesPolicyChangeAfterTheCacheAndExits(t *testing.T) {
 	subscriptionRemoteCard(t, executor, "policy-change", group)
 	cachedAtEvent := uint64(0)
 	events, err := runSingleRemoteObserved(t, service, subscribeOptions{Watch: []string{group}, Refresh: 0.01, Heartbeat: 3600}, func() {
-		writeSubscriberPolicy(t, executor, false)
+		writeSubscriberPolicy(t, executor, "main-only")
 	}, func(event groupEvent) {
 		if event.Event == "policy-change" {
 			cachedAtEvent = subscriberCache(service).Snapshot.Revision
@@ -97,10 +97,10 @@ func TestSubscribeIgnoresAPolicyEventItAlreadyKnows(t *testing.T) {
 	task := subscriptionRemoteCard(t, executor, "policy-known", group)
 	// The session already works with a later revision of the same epoch than
 	// the next event announces.
-	first := writeSubscriberPolicy(t, executor, true)
+	first := writeSubscriberPolicy(t, executor, "main-develop")
 	service.Info.Policy = &api.ProjectPolicy{Epoch: first.Epoch, Revision: 5}
 	events, err := runSingleRemote(t, service, subscribeOptions{Watch: []string{group}, Refresh: 0.01, Heartbeat: 3600}, func() {
-		writeSubscriberPolicy(t, executor, false)
+		writeSubscriberPolicy(t, executor, "main-only")
 		if _, err := executor.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil); err != nil {
 			t.Error(err)
 		}
@@ -126,7 +126,7 @@ func TestSubscribeReadsThePolicyAfterAReset(t *testing.T) {
 	const group = "20261128-policy-reset-group"
 	subscriptionRemoteCard(t, executor, "policy-reset", group)
 	// The policy changed while the session was not looking; only the reset tells.
-	written := writeSubscriberPolicy(t, executor, false)
+	written := writeSubscriberPolicy(t, executor, "main-only")
 	events, err := runSingleRemote(t, service, subscribeOptions{Watch: []string{group}, Refresh: 0.01, Heartbeat: 3600}, func() {})
 	requireEventNames(t, events, err, "snapshot", "snapshot-reset", "policy-change")
 	if got := events[2].PolicyRevision; got == nil || *got != written.Revision {
@@ -144,7 +144,7 @@ func TestSubscribeWritesPolicyChangeWhenTheReadFails(t *testing.T) {
 	const group = "20261128-policy-failed-group"
 	subscriptionRemoteCard(t, executor, "policy-failed", group)
 	events, err := runSingleRemote(t, service, subscribeOptions{Watch: []string{group}, Refresh: 0.01, Heartbeat: 3600}, func() {
-		writeSubscriberPolicy(t, executor, false)
+		writeSubscriberPolicy(t, executor, "main-only")
 	})
 	requireEventNames(t, events, err, "snapshot", "policy-change")
 	if got := events[1].PolicyRevision; got == nil || *got != 1 {

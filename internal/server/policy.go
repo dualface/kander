@@ -118,6 +118,10 @@ func (p *project) openPolicy() error {
 	if found && (current.Revision == 0 || current.Epoch == "" || len(current.Values) == 0) {
 		return errors.New("control record " + policyFile + " of project " + p.info.Name + " is damaged")
 	}
+	// A policy stored before the rule module switches were retired still
+	// carries them; it is answered, and recorded as the old values of the next
+	// write, without them.
+	current.Values = config.WithoutRetiredPolicyKeys(current.Values)
 	p.policy.Store(&current)
 	return p.voidUnappliedPolicy(current)
 }
