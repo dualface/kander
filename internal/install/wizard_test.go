@@ -2,6 +2,7 @@ package install
 
 import (
 	"errors"
+	"os"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
@@ -50,6 +51,15 @@ func upgradeBothInput() WizardInput {
 		Manager: "systemd", Upgrades: []ProcessUpgrade{{Name: "worker", Version: "2.0.0-beta.5", PID: 4242}}}
 }
 
+// isolateLanguage restores the interface language of the process after t: t.Setenv puts both
+// language variables back, and the cleanup drops the --lang override the test applied.
+func isolateLanguage(t *testing.T) {
+	t.Helper()
+	t.Setenv(config.EnvLang, os.Getenv(config.EnvLang))
+	t.Setenv(config.EnvLangCLI, os.Getenv(config.EnvLangCLI))
+	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+}
+
 func useLanguage(t *testing.T, lang string) {
 	t.Helper()
 	config.ApplyLanguageArgument([]string{"kander", "--lang", lang})
@@ -58,7 +68,7 @@ func useLanguage(t *testing.T, lang string) {
 // The wizard asks for the language first and shows the notice in the chosen language, whatever
 // language the process started in.
 func TestRunWizardShowsTheNoticeInTheChosenLanguage(t *testing.T) {
-	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	isolateLanguage(t)
 	for _, tc := range []struct{ start, chosen string }{{"en", "cn"}, {"cn", "en"}} {
 		useLanguage(t, tc.start)
 		in := upgradeBothInput()
@@ -90,7 +100,7 @@ func TestRunWizardShowsTheNoticeInTheChosenLanguage(t *testing.T) {
 // Leaving the language page ends the wizard before the notice; leaving the notice ends it
 // before the confirmation.
 func TestRunWizardCancelBeforeTheNotice(t *testing.T) {
-	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	isolateLanguage(t)
 	useLanguage(t, "en")
 	ui := &recordingWizardUI{language: "en", cancelAt: config.Text("install.choose_language")}
 	if _, err := RunWizard(ui, upgradeBothInput()); !errors.Is(err, ErrWizardCancelled) {
