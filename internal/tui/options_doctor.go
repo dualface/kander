@@ -17,23 +17,26 @@ var (
 	applyDoctorConfig = (*menu.Session).ApplyDoctorConfig
 )
 
-// doctorFeed hands the lines of a running doctor to the panel. Doctor never waits for the
-// panel: push only appends, so a panel that closed while doctor runs leaves no goroutine
-// blocked once doctor ends.
+// doctorFeed hands the lines and then the result of a running doctor to the panel. Doctor never
+// waits for the panel: push only appends, so a panel that closed while doctor runs leaves no
+// goroutine blocked once doctor ends. The panel reads it through one chain of waits, so the
+// lines and the result arrive in order.
 type doctorFeed struct {
-	mu    sync.Mutex
-	lines []menu.ReportLine
-	done  bool
+	mu     sync.Mutex
+	lines  []menu.ReportLine
+	done   bool
+	result doctorResult
 	// wake holds at most one pending signal that lines arrived or doctor ended.
 	wake chan struct{}
 }
 
-// doctorLines is a batch of doctor lines for the panel; done means doctor ended and no batch
-// follows.
+// doctorLines is a batch of doctor lines for the panel; done means doctor ended, result is its
+// outcome, and no batch follows.
 type doctorLines struct {
-	feed  *doctorFeed
-	lines []menu.ReportLine
-	done  bool
+	feed   *doctorFeed
+	lines  []menu.ReportLine
+	done   bool
+	result doctorResult
 }
 
 func newDoctorFeed() *doctorFeed {
@@ -54,20 +57,21 @@ func (f *doctorFeed) push(line menu.ReportLine) {
 	f.signal()
 }
 
-func (f *doctorFeed) finish() {
+func (f *doctorFeed) finish(result doctorResult) {
 	f.mu.Lock()
 	f.done = true
+	f.result = result
 	f.mu.Unlock()
 	f.signal()
 }
 
-// take returns the lines that arrived since the last take and whether doctor ended.
-func (f *doctorFeed) take() ([]menu.ReportLine, bool) {
+// take returns the lines that arrived since the last take as a batch.
+func (f *doctorFeed) take() doctorLines {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	lines := f.lines
+	batch := doctorLines{feed: f, lines: f.lines, done: f.done, result: f.result}
 	f.lines = nil
-	return lines, f.done
+	return batch
 }
 
 // next waits for the next batch. Every wait ends: each push and the finish signal, and the
@@ -75,8 +79,7 @@ func (f *doctorFeed) take() ([]menu.ReportLine, bool) {
 func (f *doctorFeed) next() tea.Cmd {
 	return func() tea.Msg {
 		<-f.wake
-		lines, done := f.take()
-		return workMsg{payload: doctorLines{feed: f, lines: lines, done: done}}
+		return workMsg{payload: f.take()}
 	}
 }
 
@@ -128,48 +131,41 @@ func (p *optionsPanel) startDoctor(probe func() menu.TerminalTools) {
 	p.status = t("tui.running_environment_check")
 	p.showReport(t("tui.environment_check"), p.doctorLines, "")
 	p.doctorLines = nil
+	p.report.grows, p.report.follow = true, true
 	p.app.pendingWork = func() any {
-		return runDoctorReport(probe(), feed)
+		// The result reaches the panel through the feed, after the last lines.
+		runDoctorReport(probe(), feed)
+		return nil
 	}
 	p.app.pendingCmd = feed.next()
 }
 
-func runDoctorReport(tools menu.TerminalTools, feed *doctorFeed) doctorResult {
+func runDoctorReport(tools menu.TerminalTools, feed *doctorFeed) {
 	before, _ := config.LoadScope(true)
 	healthy := doctorReport(tools, feed.push)
-	feed.finish()
 	after, _ := config.LoadScope(false)
-	return doctorResult{feed: feed, healthy: healthy, before: before, after: after}
+	feed.finish(doctorResult{healthy: healthy, before: before, after: after})
 }
 
-// receiveDoctorLines adds a batch to the report of the running check and waits for the next.
-// A batch of a check the panel no longer shows is dropped.
+// receiveDoctorLines adds a batch to the report of the running check and waits for the next;
+// the last batch ends the check. A batch of a check the panel no longer shows is dropped.
 func (p *optionsPanel) receiveDoctorLines(batch doctorLines) tea.Cmd {
 	if batch.feed != p.doctorFeed || p.doctorFeed == nil {
 		return nil
 	}
 	p.appendReport(batch.lines)
-	if batch.done {
-		return nil
+	if !batch.done {
+		return batch.feed.next()
 	}
-	return batch.feed.next()
+	p.doctorFeed = nil
+	p.finishDoctor(batch.result)
+	return nil
 }
 
-// finishDoctor ends the running check: the lines no batch carried yet, the repaired
-// configuration applied to the session, and its error as a warning at the end.
+// finishDoctor ends the check: the repaired configuration applied to the session, and its
+// error as a warning at the end of the report.
 func (p *optionsPanel) finishDoctor(result doctorResult) {
-	if result.feed != p.doctorFeed {
-		return
-	}
 	p.status = ""
-	p.doctorFeed = nil
-	if p.report == nil {
-		p.showReport(t("tui.environment_check"), nil, "")
-	}
-	if result.feed != nil {
-		lines, _ := result.feed.take()
-		p.appendReport(lines)
-	}
 	if p.session != nil && result.after != nil {
 		if err := applyDoctorConfig(p.session, result.before, result.after, p.dirty); err != nil {
 			p.appendReport([]menu.ReportLine{{Level: menu.LevelWarning, Text: err.Error()}})

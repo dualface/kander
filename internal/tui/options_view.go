@@ -174,8 +174,6 @@ func trimTrailingBlank(lines []string) []string {
 func (p *optionsPanel) content(palette palette, width, height int) (string, string) {
 	switch {
 	case p.report != nil:
-		// A running check follows its newest lines unless the reader scrolled up.
-		follow := p.doctorFeed != nil && p.report.view.AtBottom()
 		count := p.report.build(palette, width)
 		// One blank line is always kept between the report body and the action hint at the bottom.
 		body := height - 2
@@ -186,7 +184,8 @@ func (p *optionsPanel) content(palette palette, width, height int) (string, stri
 			body = 1
 		}
 		p.report.view.Width, p.report.view.Height = width, body
-		if follow {
+		// A growing report shows its newest lines unless the reader scrolled up.
+		if p.report.follow {
 			p.report.view.GotoBottom()
 		}
 		hint := styleFor("popup-dim", palette).Render(p.reportHintLine(width))

@@ -106,6 +106,7 @@ func (p *optionsPanel) HandleMouse(x, y, bstate int) tea.Cmd {
 	if p.report != nil {
 		if delta := mouseWheelDelta(bstate); delta != 0 {
 			p.report.view.SetYOffset(p.report.view.YOffset + delta*mouseScrollStep)
+			p.report.keepFollowing()
 		} else if click {
 			return p.updateReport(tea.KeyMsg{Type: tea.KeyEsc})
 		}

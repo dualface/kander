@@ -26,7 +26,8 @@ func TestDoctorSyncPreservesPendingSettings(t *testing.T) {
 		after.Reviewers[scale]["Security"] = "claude"
 	}
 	after.Models.ReviewRoles["Security"]["model"] = "opus"
-	app.applyWork(doctorResult{before: before, after: after})
+	_ = app
+	panel.finishDoctor(doctorResult{before: before, after: after})
 	got := panel.session.Config
 	if got.Language != "en" || got.Models.ReviewRoles["PMQA"]["model"] != "pending-model" {
 		t.Fatal("doctor discarded pending edits")
@@ -86,7 +87,10 @@ func TestDoctorInstallDecision(t *testing.T) {
 			if app.pendingWork == nil {
 				t.Fatal("doctor must continue after the installation decision")
 			}
+			wait := app.pendingCmd
+			app.pendingCmd = nil
 			app.applyWork(app.pendingWork())
+			drainCheck(t, app, wait)
 			if panel.report == nil || panel.current != "" {
 				t.Fatal("doctor must show its report")
 			}
@@ -175,8 +179,19 @@ func reportTexts(panel *optionsPanel) []string {
 	return texts
 }
 
+// drainCheck follows the panel's waits for doctor lines until the check ended.
+func drainCheck(t *testing.T, app *App, wait teaCmd) {
+	t.Helper()
+	for i := 0; wait != nil; i++ {
+		if i > 1000 {
+			t.Fatal("the check never ended")
+		}
+		wait = nextBatch(t, app, wait)
+	}
+}
+
 // The report opens when the check starts and shows each doctor line before doctor ended; the
-// result clears the running state and applies the repaired configuration.
+// last batch ends the check and applies the repaired configuration.
 func TestEnvironmentCheckShowsDoctorLinesWhileItRuns(t *testing.T) {
 	app, panel := openPanel(t)
 	fake := stubDoctor(t, []menu.ReportLine{{Level: menu.LevelOK, Text: "worker running"}}, []menu.ReportLine{{Level: menu.LevelOK, Text: "Claude  2.1"}})
@@ -204,9 +219,15 @@ func TestEnvironmentCheckShowsDoctorLinesWhileItRuns(t *testing.T) {
 		t.Fatal("the running check report closed")
 	}
 	close(fake.release)
-	app.applyWork(<-result)
+	if cmd := app.applyWork(<-result); cmd != nil {
+		t.Fatal("the background work answered for the feed")
+	}
+	if panel.doctorFeed == nil {
+		t.Fatal("the check ended before its last lines arrived")
+	}
+	drainCheck(t, app, wait)
 	if panel.doctorFeed != nil || panel.status != "" {
-		t.Fatal("the check still runs after its result")
+		t.Fatal("the check still runs after its last batch")
 	}
 	if texts := reportTexts(panel); !slices.Equal(texts, []string{"worker running", "Claude  2.1"}) {
 		t.Fatalf("report lines %v", texts)
@@ -214,14 +235,30 @@ func TestEnvironmentCheckShowsDoctorLinesWhileItRuns(t *testing.T) {
 	if !applied {
 		t.Fatal("the repaired configuration was not applied")
 	}
-	// A batch the result already took ends the wait without changing the report.
-	if wait != nil {
-		if cmd := nextBatch(t, app, wait); cmd != nil {
-			t.Fatal("the panel waits for lines of a check that ended")
-		}
+}
+
+// A batch already taken from the feed when doctor ends still reaches the report, once and in
+// order, before the check ends.
+func TestEnvironmentCheckKeepsABatchTakenBeforeTheEnd(t *testing.T) {
+	app, panel := openPanel(t)
+	fake := stubDoctor(t, []menu.ReportLine{{Level: menu.LevelOK, Text: "first"}}, []menu.ReportLine{{Level: menu.LevelOK, Text: "last"}})
+	result := startCheck(t, app, panel)
+	wait := app.pendingCmd
+	app.pendingCmd = nil
+	taken, ok := runCmd(wait)
+	if !ok {
+		t.Fatal("no first batch")
 	}
-	if len(panel.report.lines) != 2 {
-		t.Fatalf("report lines %v", reportTexts(panel))
+	close(fake.release)
+	app.applyWork(<-result)
+	// The batch taken before doctor ended arrives after the background work finished.
+	wait = app.applyWork(taken.(workMsg).payload)
+	drainCheck(t, app, wait)
+	if texts := reportTexts(panel); !slices.Equal(texts, []string{"first", "last"}) {
+		t.Fatalf("report lines %v", texts)
+	}
+	if panel.doctorFeed != nil {
+		t.Fatal("the check did not end")
 	}
 }
 
@@ -233,8 +270,11 @@ func TestEnvironmentCheckReportsTheRepairError(t *testing.T) {
 	applyDoctorConfig = func(*menu.Session, *config.Config, *config.Config, bool) error { return errors.New("repair failed") }
 	t.Cleanup(func() { applyDoctorConfig = oldApply })
 	result := startCheck(t, app, panel)
+	wait := app.pendingCmd
+	app.pendingCmd = nil
 	close(fake.release)
 	app.applyWork(<-result)
+	drainCheck(t, app, wait)
 	last := panel.report.lines[len(panel.report.lines)-1]
 	if last.Level != menu.LevelWarning || last.Text != "repair failed" {
 		t.Fatalf("last line %+v", last)
@@ -247,12 +287,60 @@ func TestEnvironmentCheckKeepsTheHerdrOutputFirst(t *testing.T) {
 	fake := stubDoctor(t, nil, []menu.ReportLine{{Level: menu.LevelOK, Text: "doctor line"}})
 	panel.doctorLines = []menu.ReportLine{{Level: menu.LevelInfo, Text: "herdr installed"}}
 	panel.startDoctor(func() menu.TerminalTools { return menu.TerminalTools{} })
-	work := app.pendingWork
+	work, wait := app.pendingWork, app.pendingCmd
 	app.pendingWork, app.pendingCmd = nil, nil
 	close(fake.release)
 	app.applyWork(work())
+	drainCheck(t, app, wait)
 	if texts := reportTexts(panel); !slices.Equal(texts, []string{"herdr installed", "doctor line"}) {
 		t.Fatalf("report lines %v", texts)
+	}
+}
+
+// renderReport lays the options panel out in a small window, as a frame does.
+func renderReport(panel *optionsPanel) {
+	panel.content(themePalette(panel.app.Theme), 60, 8)
+}
+
+// A growing report stays at its newest lines, also for the lines of the last batch, unless the
+// reader scrolled up; scrolling back to the end follows again.
+func TestEnvironmentCheckReportFollowsItsNewestLines(t *testing.T) {
+	app, panel := openPanel(t)
+	many := func(text string) []menu.ReportLine {
+		lines := make([]menu.ReportLine, 30)
+		for i := range lines {
+			lines[i] = menu.ReportLine{Level: menu.LevelInfo, Text: text}
+		}
+		return lines
+	}
+	fake := stubDoctor(t, many("early"), many("late"))
+	result := startCheck(t, app, panel)
+	wait := app.pendingCmd
+	app.pendingCmd = nil
+	wait = nextBatch(t, app, wait)
+	renderReport(panel)
+	if !panel.report.view.AtBottom() {
+		t.Fatal("the report does not show its newest lines")
+	}
+	close(fake.release)
+	app.applyWork(<-result)
+	drainCheck(t, app, wait)
+	renderReport(panel)
+	if !panel.report.view.AtBottom() {
+		t.Fatal("the lines of the last batch are below the window")
+	}
+	panel.Update(keyMsg("up"))
+	panel.appendReport(many("more"))
+	renderReport(panel)
+	if panel.report.view.AtBottom() {
+		t.Fatal("the report jumped to the end after the reader scrolled up")
+	}
+	panel.report.view.GotoBottom()
+	panel.report.keepFollowing()
+	panel.appendReport(many("again"))
+	renderReport(panel)
+	if !panel.report.view.AtBottom() {
+		t.Fatal("the report did not follow again at its end")
 	}
 }
 
@@ -278,7 +366,11 @@ func TestEnvironmentCheckEndsAfterThePanelClosed(t *testing.T) {
 	if cmd := app.applyWork(<-result); cmd != nil {
 		t.Fatal("a closed panel took the result")
 	}
-	if msg, ok := runCmd(wait); !ok || msg == nil {
+	msg, ok := runCmd(wait)
+	if !ok || msg == nil {
 		t.Fatal("the wait for doctor lines did not end")
+	}
+	if cmd := app.applyWork(msg.(workMsg).payload); cmd != nil {
+		t.Fatal("a closed panel kept waiting for doctor lines")
 	}
 }

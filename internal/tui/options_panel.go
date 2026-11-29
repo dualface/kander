@@ -34,6 +34,9 @@ type reportView struct {
 	lines []menu.ReportLine
 	view  viewport.Model
 	width int
+	// grows marks a report that receives lines while it is shown; follow keeps it at its newest
+	// lines while the reader stays at its end.
+	grows, follow bool
 }
 
 // optionsPanel is the options popup opened with o.
@@ -209,7 +212,6 @@ type sessionResult struct {
 }
 
 type doctorResult struct {
-	feed    *doctorFeed
 	healthy bool
 	before  *config.Config
 	after   *config.Config
@@ -317,8 +319,6 @@ func (a *App) applyWork(payload any) tea.Cmd {
 		return panel.beginDoctor(result.tools)
 	case doctorLines:
 		return panel.receiveDoctorLines(result)
-	case doctorResult:
-		panel.finishDoctor(result)
 	}
 	return nil
 }
@@ -476,7 +476,16 @@ func (p *optionsPanel) updateReport(msg tea.Msg) tea.Cmd {
 	}
 	var cmd tea.Cmd
 	p.report.view, cmd = p.report.view.Update(msg)
+	p.report.keepFollowing()
 	return cmd
+}
+
+// keepFollowing follows a growing report while the reader is at its end: scrolling up stops
+// it, scrolling back to the end resumes it.
+func (r *reportView) keepFollowing() {
+	if r.grows {
+		r.follow = r.view.AtBottom()
+	}
 }
 
 // acceptsText reports whether the current section contains a text input;
