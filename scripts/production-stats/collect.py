@@ -3,10 +3,19 @@
 
 Usage:
     python3 -I collect.py --out board.json [--cutoff YYYYMMDD] NAME=PROJECT_ROOT...
+    python3 -I collect.py --out board.json [--cutoff YYYYMMDD] --server [DATA_DIR] [--project NAME]...
 
-Each PROJECT_ROOT must contain `kanban/done/`. The output JSON holds, per
-project, the cards, review runs (deduplicated by run ID), review batches
-(deduplicated by batch ID), and the latest disposition record of each finding.
+v1 boards: each PROJECT_ROOT must contain `kanban/done/`.
+
+v2 boards: `--server` reads the data directory of a kander server (default
+`~/.local/share/kander-server`). It finds every project in `projects.json` and
+reads `projects/<name>-<id>/board/done/`; `--project` keeps only the named
+projects. It reads the files directly and never calls the server, so it can
+run while the server runs.
+
+The output JSON holds, per project, the cards, review runs (deduplicated by
+run ID), review batches (deduplicated by batch ID), and the latest disposition
+record of each finding.
 """
 import argparse
 import datetime
@@ -23,7 +32,9 @@ KEYS = {
     "STARTED_AT": "started", "开始时间": "started",
     "FINISHED_AT": "finished", "完成时间": "finished",
     "SIZE": "size", "TYPE": "type", "类型": "type",
+    "MODELS": "models",
 }
+DEFAULT_SERVER = os.path.join(os.path.expanduser("~"), ".local", "share", "kander-server")
 AGENTS = ["claude", "codex", "grok", "cursor", "pi", "devin", "opencode", "kimi", "droid", "agy"]
 HEADER = re.compile(r"^- ([^:\s][^:]*?):\s*(.*)$")
 FINDINGS = re.compile(r"```kander-findings\s*\n(.*?)\n```", re.S)
@@ -122,8 +133,7 @@ def collect_card_reviews(path, runs, batches, dispositions):
         batches.setdefault(batch_id, {"task_ids": batch.get("task_ids") or []})
 
 
-def collect_project(root, cutoff):
-    done = os.path.join(root, "kanban", "done")
+def collect_project(done, cutoff):
     cards, runs, batches, dispositions = {}, {}, {}, {}
     for name in sorted(os.listdir(done)):
         if not re.match(r"\d{8}", name) or name[:8] > cutoff:
@@ -142,6 +152,7 @@ def collect_project(root, cutoff):
             "session_agent": session[0] if session else "",
             "session_id": session[1] if len(session) > 1 else "",
             "has_plan": os.path.isfile(os.path.join(path, "reviews", "plan.json")),
+            "models": h.get("models") or "",
             "minutes": (finished - started).total_seconds() / 60 if started and finished and finished >= started else None,
         }
         if os.path.isdir(path):
@@ -149,18 +160,65 @@ def collect_project(root, cutoff):
     return {"cards": cards, "runs": runs, "batches": batches, "dispositions": list(dispositions.values())}
 
 
+def server_projects(data_dir, names):
+    """Return (name, done directory) for each project of a kander server data directory."""
+    index = load_json(os.path.join(data_dir, "projects.json"))
+    if not index or not isinstance(index.get("projects"), list):
+        sys.exit("no projects.json in the kander server data directory: " + data_dir)
+    projects = os.path.join(data_dir, "projects")
+    found = {}
+    for project in index["projects"]:
+        name, pid = project.get("name") or "", project.get("id") or ""
+        suffix = pid[2:] if pid.startswith("p-") else pid
+        board = os.path.join(projects, name + "-" + suffix, "board")
+        if not os.path.isdir(board):
+            # The directory is named <name>-<id without p->; match the ID alone if the name moved.
+            matches = glob.glob(os.path.join(projects, "*-" + suffix, "board"))
+            if len(matches) != 1:
+                sys.exit("no board directory for project %s (%s)" % (name, pid))
+            board = matches[0]
+        found[name] = os.path.join(board, "done")
+    missing = [n for n in names if n not in found]
+    if missing:
+        sys.exit("unknown project: " + ", ".join(missing) + " (known: " + ", ".join(sorted(found)) + ")")
+    return [(n, found[n]) for n in sorted(found) if not names or n in names]
+
+
+def v1_projects(specs):
+    """Return (name, done directory) for each NAME=PROJECT_ROOT argument."""
+    out = []
+    for spec in specs:
+        name, sep, root = spec.partition("=")
+        done = os.path.join(os.path.expanduser(root), "kanban", "done")
+        if not sep or not os.path.isdir(done):
+            sys.exit("not a NAME=PROJECT_ROOT with kanban/done/: " + spec)
+        out.append((name, done))
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", required=True)
     parser.add_argument("--cutoff", default="99999999", help="last card ID date to include, YYYYMMDD")
-    parser.add_argument("projects", nargs="+", metavar="NAME=PROJECT_ROOT")
+    parser.add_argument("--server", nargs="?", const=DEFAULT_SERVER, metavar="DATA_DIR",
+                        help="read the v2 boards of a kander server data directory (default " + DEFAULT_SERVER + ")")
+    parser.add_argument("--project", action="append", default=[], metavar="NAME",
+                        help="with --server, only this project; repeatable")
+    parser.add_argument("projects", nargs="*", metavar="NAME=PROJECT_ROOT")
     args = parser.parse_args()
+    if args.server is not None and args.projects:
+        parser.error("--server and NAME=PROJECT_ROOT arguments are mutually exclusive")
+    if args.server is None and not args.projects:
+        parser.error("give NAME=PROJECT_ROOT arguments or --server")
+    if args.project and args.server is None:
+        parser.error("--project needs --server")
+    if args.server is not None:
+        boards = server_projects(os.path.expanduser(args.server), args.project)
+    else:
+        boards = v1_projects(args.projects)
     data = {"cutoff": args.cutoff, "projects": {}}
-    for spec in args.projects:
-        name, sep, root = spec.partition("=")
-        if not sep or not os.path.isdir(os.path.join(root, "kanban", "done")):
-            sys.exit("not a NAME=PROJECT_ROOT with kanban/done/: " + spec)
-        data["projects"][name] = collect_project(os.path.expanduser(root), args.cutoff)
+    for name, done in boards:
+        data["projects"][name] = collect_project(done, args.cutoff)
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False)
     for name, p in data["projects"].items():

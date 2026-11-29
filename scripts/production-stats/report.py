@@ -11,6 +11,7 @@ import argparse
 import collections
 import json
 import statistics
+import sys
 
 MUST = ("blocking", "high", "medium")
 ROLE_GROUP = {"PMQA": "PMQA", "Security": "Security", "PM": "PM / QA", "QA": "PM / QA"}
@@ -217,7 +218,10 @@ def main():
     if args.models:
         with open(args.models, encoding="utf-8") as f:
             models = json.load(f)
-    projects = board["projects"]
+    # A project without done cards (a new server project) has no period and no rows.
+    projects = {name: p for name, p in board["projects"].items() if p["cards"]}
+    for name in sorted(set(board["projects"]) - set(projects)):
+        print("skipped %s: no done cards" % name, file=sys.stderr)
     # Findings count only for runs that finished normally.
     for p in projects.values():
         for r in p["runs"].values():
