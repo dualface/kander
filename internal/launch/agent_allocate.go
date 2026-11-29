@@ -14,7 +14,7 @@ import (
 func allocateAgentSession(definition *config.AgentSessionDefinition) (string, error) {
 	program := resolveAgent(definition.Allocate[0])
 	if program == nil {
-		return "", launchError("launch.agent_is_not_in_path", definition.Allocate[0])
+		return "", agentNotInPathError(definition.Allocate[0])
 	}
 	inv, err := launchInvocation(LaunchPlan{Launcher: direct.Foreground}, *program, definition.Allocate[1:])
 	if err != nil {

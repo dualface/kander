@@ -19,7 +19,7 @@ func (allocatedSessionProvider) Allocate(l sessionLaunch) (string, error) {
 // allocator as a plain, retryable refusal.
 func (allocatedSessionProvider) RequireAllocator(l sessionLaunch) error {
 	if resolveAgent(l.Definition.Allocate[0]) == nil {
-		return launchError("launch.agent_is_not_in_path", l.Definition.Allocate[0])
+		return agentNotInPathError(l.Definition.Allocate[0])
 	}
 	return nil
 }

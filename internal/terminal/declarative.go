@@ -259,13 +259,14 @@ func ProjectKey(project string) string {
 }
 
 // requireMessage renders a declared precondition message, or the catalog
-// default with its arguments.
-func (b *DeclarativeBackend) requireMessage(message *Message, names map[string]string, id string, args ...any) error {
+// default with its arguments. cause, when not nil, is the error the failure
+// wraps; it never changes the message.
+func (b *DeclarativeBackend) requireMessage(message *Message, names map[string]string, cause error, id string, args ...any) error {
 	if message == nil {
-		return &probe.Error{Message: config.Text(id, args...)}
+		return &probe.Error{Message: config.Text(id, args...), Err: cause}
 	}
 	e := b.newExecution(context.Background(), Conn{}, b.getenv, names)
-	return &probe.Error{Message: e.render(message, nil)}
+	return &probe.Error{Message: e.render(message, nil), Err: cause}
 }
 
 func (b *DeclarativeBackend) Prepare(request PrepareRequest) (Target, error) {
@@ -308,7 +309,7 @@ func (b *DeclarativeBackend) PrepareWithRunner(request PrepareRequest, runner Ru
 	requires := b.spec.Requires
 	names := map[string]string{"launcher": b.launcher, "binary": b.def.Binary, "platform": requires.Platform}
 	if !b.supportsPlatform(request.Windows) {
-		return Target{}, b.requireMessage(requires.Messages.Platform, names, "terminal.platform_unsupported_"+requires.Platform, b.launcher)
+		return Target{}, b.requireMessage(requires.Messages.Platform, names, nil, "terminal.platform_unsupported_"+requires.Platform, b.launcher)
 	}
 	getenv := b.launcherGetenv(request.Getenv)
 	checkEnv := func(beforeBinary bool) error {
@@ -321,7 +322,7 @@ func (b *DeclarativeBackend) PrepareWithRunner(request PrepareRequest, runner Ru
 			if message == nil {
 				message = requires.Messages.Env
 			}
-			return b.requireMessage(message, names, "terminal.env_missing", requirement.Name, b.launcher)
+			return b.requireMessage(message, names, nil, "terminal.env_missing", requirement.Name, b.launcher)
 		}
 		return nil
 	}
@@ -332,7 +333,9 @@ func (b *DeclarativeBackend) PrepareWithRunner(request PrepareRequest, runner Ru
 	if requires.Binary {
 		path, err := request.LookPath(b.def.Binary)
 		if err != nil {
-			return Target{}, b.requireMessage(requires.Messages.Binary, names, "terminal.binary_not_found", b.def.Binary, b.launcher)
+			// Only a program missing from PATH wraps the sentinel; a missing
+			// environment variable above stays a plain precondition failure.
+			return Target{}, b.requireMessage(requires.Messages.Binary, names, process.ErrExecutableNotFound, "terminal.binary_not_found", b.def.Binary, b.launcher)
 		}
 		program = path
 	}

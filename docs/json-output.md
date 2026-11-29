@@ -27,6 +27,7 @@ Every command except the bare `kander` and the internal `worker` accepts the glo
 | `launch_unresolved` | 3 | A start or a takeover that failed late with executor evidence; the message holds the next steps |
 | `rules_reference_missing` | 1 | `start`: the start base does not reference the Kander rules in the executing agent's project rules file, or in an `AGENTS.override.md` that shadows it; the message names the file, the start branch, and the commit. Run `kander init`, then commit and push |
 | `main_worktree_missing` | 1 | `start`: the repository the start runs in has no main worktree (a bare repository), so the task worktree has no `<main worktree>/worktrees/` to live in; the message names the repository. Start from a checkout of a repository with a main worktree |
+| `executable_not_found` | 1 | `start` and the other launch forms: the execution agent, its session allocator, or the launcher's terminal program is not on `PATH`; the message names the program. Any error that wraps `process.ErrExecutableNotFound` has this code. A missing environment variable that a terminal definition requires is not this code |
 | `start_order_unsupported` | 1 | `start --host`, `host list`, `order show`, `order cancel`: the server has no host and start order routes; upgrade the server |
 | `server_not_running` | 1 | `server status` found no server |
 | `cancelled` | 130 | `server import` was interrupted |
@@ -47,7 +48,8 @@ The code of a failure is the first of these that applies:
 4. A checkout without a binding: `not_configured`.
 5. A board rejection of a local operation: the board code.
 6. A failure of the GitHub provider: `issue_<kind>`.
-7. Everything else: `failed`.
+7. A program not on `PATH`: `executable_not_found`.
+8. Everything else: `failed`.
 
 ## Notices and stream lines
 
