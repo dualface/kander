@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 	"github.com/dualface/kander/v2/internal/install/installtest"
 	"github.com/dualface/kander/v2/internal/terminal/terminaltest"
 )
@@ -27,6 +28,7 @@ var repoRoot string
 func TestMain(m *testing.M) {
 	terminaltest.Main()
 	terminaltest.ClearEnv()
+	langtest.Clear()
 	hideHostHomebrew()
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {

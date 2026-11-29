@@ -11,6 +11,17 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
+// useEnglish selects English with --lang for one test. t.Setenv restores KANDER_LANG and
+// KANDER_LANG_CLI afterwards: ApplyLanguageArgument(nil) clears only the override and the
+// marker, and would leave KANDER_LANG set to en for the tests that run later.
+func useEnglish(t *testing.T) {
+	t.Helper()
+	t.Setenv(config.EnvLang, os.Getenv(config.EnvLang))
+	t.Setenv(config.EnvLangCLI, os.Getenv(config.EnvLangCLI))
+	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
+	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+}
+
 // moveFileChanges takes the golden report of the base commit, where the file changes came
 // right after the header, and moves that block to just before the result separator: the only
 // difference the streamed report may have.
@@ -65,8 +76,7 @@ func (r *recordReport) has(text string) bool {
 // Each check line is shown before the next check runs; a line of a later section waits until
 // the checks enter it, and the file step lines wait for the end.
 func TestDoctorReportShowsEachLineBeforeTheNextCheck(t *testing.T) {
-	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
-	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	useEnglish(t)
 	shown := &recordReport{}
 	printer := newDoctorPrinter(doctorView{Source: SetupDoctor}, reportStyle{}, shown.show)
 	printer.header()
@@ -105,8 +115,7 @@ func TestDoctorReportShowsEachLineBeforeTheNextCheck(t *testing.T) {
 
 // A line of a section the checks already left is shown under that section's title again.
 func TestDoctorReportRepeatsTheTitleForALateLine(t *testing.T) {
-	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
-	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	useEnglish(t)
 	shown := &recordReport{}
 	printer := newDoctorPrinter(doctorView{Source: SetupDoctor}, reportStyle{}, shown.show)
 	printer.enter(sectionHost)

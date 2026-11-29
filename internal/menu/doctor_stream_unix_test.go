@@ -29,8 +29,7 @@ func doctorInRepo(t *testing.T, overlay string) (doctorOutcome, []ReportLine) {
 		}
 	}
 	t.Chdir(repo)
-	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
-	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	useEnglish(t)
 	shown := &recordReport{}
 	outcome := runDoctor(directDoctorRun(TerminalTools{}, pathKanderBinaries(), false), reportStyle{}, shown.show)
 	if !slices.Equal(shown.lines, outcome.Report) {

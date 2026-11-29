@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 )
 
 func indexWriteActions() map[string][]string {
@@ -52,6 +53,8 @@ func skipIndexDifferentialFixture(t *testing.T, reason string) {
 var configuredImportTarget func() (string, error)
 
 func TestMain(m *testing.M) {
+	// Tests assert English text; start in English whatever the host locale.
+	langtest.Clear()
 	// Never reach the server a developer's config or project overlay names.
 	configuredImportTarget = importTarget
 	importTarget = func() (string, error) { return config.DefaultServerURL, nil }
