@@ -81,7 +81,9 @@ func TestExecutorCodeModeOnAnotherAgentIsIgnored(t *testing.T) {
 func TestExecutorCodeModeSaveKeepsTheValue(t *testing.T) {
 	setupHome(t)
 	doc := scopeDocument(t)
-	doc["agents"] = map[string]any{"claude": map[string]any{"executor_code_mode": true, "path": "/opt/claude"}}
+	// An absolute path of this platform: Windows does not take /opt/claude as one.
+	claudePath := filepath.Join(t.TempDir(), "claude")
+	doc["agents"] = map[string]any{"claude": map[string]any{"executor_code_mode": true, "path": claudePath}}
 	path := writeScope(t, doc)
 	cfg, err := Load(false)
 	if err != nil {
@@ -102,7 +104,7 @@ func TestExecutorCodeModeSaveKeepsTheValue(t *testing.T) {
 	if _, ok := jsonPath(saved, "agents", "claude", "executor_code_mode"); ok {
 		t.Fatalf("false is written as an absent key: %v", saved["agents"])
 	}
-	if value, _ := jsonPath(saved, "agents", "claude", "path"); value != "/opt/claude" {
+	if value, _ := jsonPath(saved, "agents", "claude", "path"); value != claudePath {
 		t.Fatalf("the rest of the entry changed: %v", saved["agents"])
 	}
 }

@@ -65,10 +65,12 @@ func savedAgents(t *testing.T, path string) map[string]any {
 // The Global tab writes agents.claude.executor_code_mode and leaves every other
 // key of agents.* as the file has it.
 func TestOptionsWriteOnlyTheCodeModeKeyOfAgents(t *testing.T) {
+	// Absolute paths of this platform: Windows does not take /opt/... as one.
+	root := t.TempDir()
 	agents := map[string]any{
-		"claude": map[string]any{"path": "/opt/claude/bin/claude", "process_name": "claude", "config_dir": "~/.claude-work",
+		"claude": map[string]any{"path": filepath.Join(root, "claude", "bin", "claude"), "process_name": "claude", "config_dir": "~/.claude-work",
 			"args": map[string]any{"start": []any{"--model", "{model}"}, "resume": []any{"--resume", "{session}"}}},
-		"codex": map[string]any{"path": "/opt/codex"},
+		"codex": map[string]any{"path": filepath.Join(root, "codex")},
 	}
 	session, scope, _ := codeModeSession(t, agents)
 	before := savedAgents(t, scope)
@@ -90,7 +92,7 @@ func TestOptionsWriteOnlyTheCodeModeKeyOfAgents(t *testing.T) {
 // Without an agents.claude entry the save creates one that holds only the key,
 // and turning the switch off again removes that entry.
 func TestOptionsCreateACodeModeOnlyClaudeEntry(t *testing.T) {
-	session, scope, _ := codeModeSession(t, map[string]any{"codex": map[string]any{"path": "/opt/codex"}})
+	session, scope, _ := codeModeSession(t, map[string]any{"codex": map[string]any{"path": filepath.Join(t.TempDir(), "codex")}})
 	session.SetExecutorCodeMode(true)
 	if _, err := session.Save(); err != nil {
 		t.Fatal(err)
