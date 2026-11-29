@@ -36,7 +36,7 @@ kander host list --json
 ## Output
 
 - Text: one line per host with its name, `online` or `offline`, the last heartbeat, the worker version, and whether it takes orders, plus a conflict mark; then one line per reported project with its agents and launchers.
-- With `--json`: `hosts`, per host `client_id`, `name`, `worker_id`, `version`, `accepting`, `order_protocol`, `projects` (per project `project`, `agents`, `launchers`), `last_heartbeat`, `online`, and `conflict` (`client_id_conflict` while two workers of one client ID sent heartbeats within 60 seconds of each other).
+- With `--json`: `hosts`, per host `client_id`, `name`, `worker_id`, `version`, `accepting`, `order_protocol`, `projects` (per project `project`, `agents`, `launchers`), `last_heartbeat`, `online`, and `conflict` (`client_id_conflict` for 60 seconds after a worker ID that another worker ID of the same client ID replaced sent a heartbeat again within 60 seconds of its own last one, that is while two copies of one client home each run a worker; a new worker ID that replaces a stopped worker, as after a restart or upgrade, is no conflict).
 
 ## Rejections
 

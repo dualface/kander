@@ -83,10 +83,16 @@ func TestHostHeartbeatListsOnlineHostsAndConflicts(t *testing.T) {
 	_, err = other.c.Heartbeat(t.Context(), other.hb, 0)
 	expectCode(t, err, api.CodeHostNameConflict)
 
-	// A second worker of the same client ID within the online window is a conflict.
+	// A second worker ID replaces the first; the first one sending a heartbeat
+	// again within the online window means two workers run at once.
 	second := *b
 	second.hb.WorkerID = "w-second"
 	second.beat()
+	list, _ = b.c.Hosts(t.Context())
+	if list.Hosts[0].Conflict != "" {
+		t.Fatalf("a replacing worker reported as a conflict: %+v", list.Hosts[0])
+	}
+	b.beat()
 	list, _ = b.c.Hosts(t.Context())
 	if list.Hosts[0].Conflict != api.ConflictClientID {
 		t.Fatalf("conflict not reported: %+v", list.Hosts[0])

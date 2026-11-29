@@ -21,13 +21,21 @@ const (
 	maxHostVersionSize = 128
 )
 
+// maxRecentWorkers bounds the recent worker IDs of one host, so a client that
+// keeps changing its worker ID cannot grow hosts.json without end.
+const maxRecentWorkers = 8
+
 // hostRecord is one host as stored: its last heartbeat and the server time of
-// that heartbeat. ConflictAt is the last time two worker IDs of the client ID
-// sent heartbeats within the online window of each other.
+// that heartbeat. RecentWorkers holds the worker IDs of the client ID seen
+// within the online window, with the server time of each one's last heartbeat;
+// the conflict rule reads them. ConflictAt is the last time a worker ID that
+// another worker ID had replaced sent a heartbeat again within the online
+// window, that is the last time two workers of the client ID ran at once.
 type hostRecord struct {
 	api.HostHeartbeat
-	LastHeartbeat time.Time `json:"last_heartbeat"`
-	ConflictAt    time.Time `json:"conflict_at,omitzero"`
+	LastHeartbeat time.Time            `json:"last_heartbeat"`
+	ConflictAt    time.Time            `json:"conflict_at,omitzero"`
+	RecentWorkers map[string]time.Time `json:"recent_workers,omitempty"`
 }
 
 type hostRegistry struct {
@@ -180,8 +188,10 @@ func sortedUnique(values []string) []string {
 }
 
 // recordHeartbeat stores a heartbeat on the server clock. A host name another
-// client ID uses is refused; a second worker ID of the same client ID within
-// the online window marks the conflict.
+// client ID uses is refused. A new worker ID replaces the previous one, as
+// after a worker restart or upgrade; a worker ID that another worker ID
+// replaced and that sends a heartbeat again within the online window marks the
+// conflict, because two workers of the client ID then run at once.
 func (s *Server) recordHeartbeat(hb api.HostHeartbeat) (api.Host, error) {
 	s.hosts.mu.Lock()
 	defer s.hosts.mu.Unlock()
@@ -195,11 +205,14 @@ func (s *Server) recordHeartbeat(hb api.HostHeartbeat) (api.Host, error) {
 	}
 	now := s.now()
 	previous, found := s.hosts.hosts[hb.ClientID]
+	recent := recentWorkers(previous, found, now)
 	record := hostRecord{HostHeartbeat: hb, LastHeartbeat: now, ConflictAt: previous.ConflictAt}
-	if found && previous.WorkerID != hb.WorkerID && now.Sub(previous.LastHeartbeat) < api.HostOnlineWindow {
+	if _, replaced := recent[hb.WorkerID]; replaced && previous.WorkerID != hb.WorkerID {
 		record.ConflictAt = now
 		s.log.Warn("two workers use one client ID", "client", hb.ClientID, "worker", hb.WorkerID, "previous_worker", previous.WorkerID)
 	}
+	recent[hb.WorkerID] = now
+	record.RecentWorkers = capRecentWorkers(recent)
 	s.hosts.hosts[hb.ClientID] = record
 	if err := s.writeHostsLocked(); err != nil {
 		if found {
@@ -210,6 +223,46 @@ func (s *Server) recordHeartbeat(hb api.HostHeartbeat) (api.Host, error) {
 		return api.Host{}, err
 	}
 	return hostView(record, now), nil
+}
+
+// recentWorkers returns a new map with the worker IDs of previous whose last
+// heartbeat lies within the online window before now. It never changes
+// previous.RecentWorkers: records are copied by value and share the map, so an
+// in-place change would break the rollback of a failed write and race with the
+// copies hostByName and hostByClient return. The previous worker ID is always
+// included with the time of the last heartbeat, which also covers a record
+// loaded from a hosts.json written before RecentWorkers existed.
+func recentWorkers(previous hostRecord, found bool, now time.Time) map[string]time.Time {
+	recent := make(map[string]time.Time, len(previous.RecentWorkers)+2)
+	for id, at := range previous.RecentWorkers {
+		recent[id] = at
+	}
+	if found {
+		recent[previous.WorkerID] = previous.LastHeartbeat
+	}
+	for id, at := range recent {
+		if now.Sub(at) >= api.HostOnlineWindow {
+			delete(recent, id)
+		}
+	}
+	return recent
+}
+
+// capRecentWorkers drops the entries with the oldest last heartbeat until at
+// most maxRecentWorkers remain; of two entries with the same time the smaller
+// worker ID goes first, so the result does not depend on map order.
+func capRecentWorkers(recent map[string]time.Time) map[string]time.Time {
+	for len(recent) > maxRecentWorkers {
+		var oldest string
+		first := true
+		for id, at := range recent {
+			if first || at.Before(recent[oldest]) || (at.Equal(recent[oldest]) && id < oldest) {
+				oldest, first = id, false
+			}
+		}
+		delete(recent, oldest)
+	}
+	return recent
 }
 
 func (s *Server) hostRoutes(mux *routeTable) {

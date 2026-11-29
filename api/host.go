@@ -98,8 +98,11 @@ type HostHeartbeat struct {
 }
 
 // Host is one host as the server knows it. Online and Conflict use the server
-// clock: Conflict is "client_id_conflict" while two worker IDs of the client
-// ID sent heartbeats within HostOnlineWindow of each other.
+// clock. A new worker ID replaces the previous one, as after a worker restart
+// or upgrade, and is no conflict. Conflict is "client_id_conflict" for
+// HostOnlineWindow after a worker ID that another worker ID of the client ID
+// replaced sent a heartbeat again within HostOnlineWindow of its own last one,
+// that is while two workers of the client ID run at once.
 type Host struct {
 	ClientID      string        `json:"client_id"`
 	Name          string        `json:"name"`
@@ -113,7 +116,8 @@ type Host struct {
 	Conflict      string        `json:"conflict,omitempty"`
 }
 
-// ConflictClientID marks a client ID that two workers used within the online window.
+// ConflictClientID marks a client ID whose replaced worker ID sent a heartbeat
+// again within the online window: two workers of the client ID run at once.
 const ConflictClientID = "client_id_conflict"
 
 // HostList is GET /api/v1/hosts.
