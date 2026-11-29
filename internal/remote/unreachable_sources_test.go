@@ -132,10 +132,14 @@ func TestOtherErrorsKeepTheirText(t *testing.T) {
 		v.MinProtocol = api.ProtocolVersion + 1
 		v.Protocol = api.ProtocolVersion + 1
 		_, repo, _ := sourcesFixture(t, cfg.Server.URL, "")
+		_, direct := gateClient(t, cfg).CheckCompatible(t.Context())
+		if direct == nil || client.IsUnreachable(direct) {
+			t.Fatalf("incompatible server answered %v", direct)
+		}
+		wantCode, wantMessage := command.Describe(direct)
 		_, err := OpenReadOnly(t.Context(), cfg, repo)
-		var failure *command.Failure
-		if err == nil || client.IsUnreachable(err) || (errors.As(err, &failure) && failure.Message != "") {
-			t.Fatalf("incompatible server: %v", err)
+		if code, message := command.Describe(err); err == nil || code != wantCode || message != wantMessage || err.Error() != direct.Error() {
+			t.Fatalf("incompatible server: code=%s message=%q err=%v\nwant code=%s message=%q", code, message, err, wantCode, wantMessage)
 		}
 	})
 }

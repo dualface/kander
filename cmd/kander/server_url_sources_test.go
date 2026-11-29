@@ -14,6 +14,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/servicectl"
 )
 
@@ -96,10 +97,16 @@ func TestServerCommandsNameServerURLSources(t *testing.T) {
 
 func TestServerRestartLocalOnlyKeepsItsText(t *testing.T) {
 	sourcesCLIEnv(t, "http://192.0.2.1:7979")
-	want := config.Text("server.command_failed", errors.New(config.Text("server.local_only")))
+	cause := errors.New(config.Text("server.local_only"))
+	want := config.Text("server.command_failed", cause)
 	restart := runKander(t, "server", "restart")
 	if restart.code != 1 || restart.stderr != want+"\n" {
 		t.Fatalf("restart exit=%d\nstderr:\n%s\nwant:\n%s", restart.code, restart.stderr, want)
+	}
+	code, _ := command.Describe(cause)
+	restartJSON := runKander(t, "--json", "server", "restart")
+	if e := jsonError(t, restartJSON.stderr); restartJSON.code != 1 || e.Code != code || e.Message != want {
+		t.Fatalf("restart --json exit=%d %+v want code %s message %q", restartJSON.code, e, code, want)
 	}
 }
 
@@ -130,8 +137,8 @@ func TestHostListServerErrorKeepsItsText(t *testing.T) {
 	hs := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(hs.Close)
 	sourcesCLIEnv(t, hs.URL)
-	list := runKander(t, "host", "list")
-	if list.code != 1 || !strings.Contains(list.stderr, config.Text("host.server_unsupported")) || strings.Contains(list.stderr, "server.url in force") {
-		t.Fatalf("host list exit=%d\nstderr:\n%s", list.code, list.stderr)
+	list := runKander(t, "--json", "host", "list")
+	if e := jsonError(t, list.stderr); list.code != 1 || e.Code != remote.CodeStartOrderUnsupported || e.Message != config.Text("host.server_unsupported") {
+		t.Fatalf("host list exit=%d %+v", list.code, e)
 	}
 }
