@@ -185,8 +185,17 @@ func Open(ctx context.Context, cfg *config.Config, dir string) (*Session, error)
 	return OpenWith(ctx, cfg, dir, OpenOptions{})
 }
 
-// OpenWith is Open with options.
+// OpenWith is Open with options. A failure to reach the server names the
+// server.url of the project overlay and of the scope file (unreachableWithSources).
 func OpenWith(ctx context.Context, cfg *config.Config, dir string, options OpenOptions) (*Session, error) {
+	s, err := openWith(ctx, cfg, dir, options)
+	if err != nil {
+		return nil, unreachableWithSources(err, cfg, dir)
+	}
+	return s, nil
+}
+
+func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenOptions) (*Session, error) {
 	if cfg == nil || cfg.Project.Name == "" {
 		return nil, ErrNotConfigured
 	}
