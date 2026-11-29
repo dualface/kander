@@ -1,7 +1,6 @@
 {
-  "install.global_rules_cleaned": "以前のバージョンがグローバルな agent ディレクトリに書き込んだ Kander のファイルを削除しました: {{.V0}}。Kander のルールは、ルールファイルがそれを参照しているプロジェクトでだけ有効になります。Kander を使う各プロジェクトで kander init を実行し、表示されたルールファイルをコミットしてプッシュしてください。",
   "install.global_rules_kept": "{{.V0}} を残しました: {{.V1}}",
-  "install.global_rules_cleanup_failed": "グローバルな agent ディレクトリから Kander のファイルを削除できませんでした: {{.V0}}。次の kander コマンドで再試行します。",
+  "install.global_rules_cleanup_failed": "グローバルな agent ディレクトリから Kander のファイルを削除できませんでした: {{.V0}}。原因を解消してから kander doctor をもう一度実行してください。",
   "install.global_rules_file_modified_kept": "Kander が作成した後に変更されたファイルのため、Kander の読み込み指示だけを削除しました",
   "projectrules.legacy_entry_notice": "この kander は廃止されたプロジェクトインストール（{{.V0}}）から実行されており、グローバルな設定とルールを使います。このチェックアウトで kander doctor を実行してプロジェクトインストールの残りを片付け、PATH 上のグローバルな kander を使ってください。",
   "projectrules.init_written": "Kander ルールの参照を書き込みました: {{.V0}}",

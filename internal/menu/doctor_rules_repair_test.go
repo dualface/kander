@@ -21,7 +21,7 @@ func TestDoctorReportsRewrittenRuleFiles(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("doctor=%d %s", code, out)
 	}
-	if !strings.Contains(out, "+ KANDER-AGENTS.md") {
+	if !strings.Contains(out, "create  KANDER-AGENTS.md") {
 		t.Fatalf("missing rewrite report: %s", out)
 	}
 	// A converged install reports nothing and rewrites nothing.
@@ -29,7 +29,7 @@ func TestDoctorReportsRewrittenRuleFiles(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("doctor=%d %s", code, out)
 	}
-	if strings.Contains(out, "+ KANDER-") || strings.Contains(out, "~ KANDER-") {
+	if strings.Contains(out, "create  KANDER-") || strings.Contains(out, "update  KANDER-") {
 		t.Fatalf("unexpected rewrite report on converged rules: %s", out)
 	}
 	// A deleted rule file is restored and reported by name.
@@ -41,7 +41,7 @@ func TestDoctorReportsRewrittenRuleFiles(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("doctor=%d %s", code, out)
 	}
-	if !strings.Contains(out, "+ KANDER-CODE-RULES.md") {
+	if !strings.Contains(out, "create  KANDER-CODE-RULES.md") {
 		t.Fatalf("missing rewrite report for restored file: %s", out)
 	}
 	if strings.Contains(out, "rule file is missing") {

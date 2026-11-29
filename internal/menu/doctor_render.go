@@ -1,7 +1,6 @@
 package menu
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,8 +13,10 @@ import (
 )
 
 // The doctor report is rendered after every step and check ran: a header, the sections in fixed
-// order, then the result. Check lines state their conclusion in their section; what needs action
-// and the commands to run are numbered in the result.
+// order, then the result in the style of brew doctor. Sections list one item per line, fields
+// separated by spaces and never padded into columns. Check lines state their conclusion in their
+// section; what needs action follows as one paragraph per problem or tip, and the last line is
+// the conclusion.
 
 // Doctor sections in report order. The file changes come from the install steps.
 const (
@@ -112,7 +113,7 @@ func renderDoctor(view doctorView, style reportStyle) []ReportLine {
 	}
 	if len(fileLines) > 0 || len(fileNotes) > 0 {
 		add(LevelInfo, "")
-		add(LevelNote, sideBySide(config.Text("setup.section_files"), config.Text("setup.files_legend")))
+		add(LevelNote, config.Text("setup.section_files"))
 		for _, line := range fileLines {
 			add(LevelInfo, line)
 		}
@@ -146,7 +147,7 @@ func renderDoctor(view doctorView, style reportStyle) []ReportLine {
 			if view.Source != SetupInstall {
 				source = config.Text("setup.services_from_config", tildePath(view.ConfigPath))
 			}
-			title = sideBySide(title, source)
+			title += noteText(source)
 		}
 		add(LevelNote, title)
 		for _, line := range body {
@@ -184,12 +185,14 @@ func renderDoctor(view doctorView, style reportStyle) []ReportLine {
 	}
 	add(LevelInfo, "")
 	add(LevelInfo, strings.Repeat("─", reportWidth))
-	out = append(out, renderResult(view.Files, results, style)...)
+	out = append(out, renderResult(view.Files, results)...)
 	return out
 }
 
-// renderResult is the result section: the counts, then the numbered items.
-func renderResult(files []FileRecord, items []ReportLine, style reportStyle) []ReportLine {
+// renderResult is the result in the style of brew doctor: a note once before the first
+// paragraph, one paragraph per problem or tip that starts with its level label, with commands
+// indented on their own lines, and the conclusion as the last line.
+func renderResult(files []FileRecord, items []ReportLine) []ReportLine {
 	var out []ReportLine
 	problems, tips := 0, 0
 	for _, item := range items {
@@ -199,42 +202,50 @@ func renderResult(files []FileRecord, items []ReportLine, style reportStyle) []R
 			problems++
 		}
 	}
+	if len(items) > 0 {
+		out = append(out, ReportLine{Level: LevelNote, Text: config.Text("setup.result_preamble")})
+	}
+	for _, item := range items {
+		out = append(out, ReportLine{Level: LevelInfo})
+		for j, row := range strings.Split(item.Text, "\n") {
+			switch {
+			case j == 0:
+				out = append(out, ReportLine{Level: item.Level, Text: resultLabel(item.Level) + row})
+			case strings.HasPrefix(row, commandMark):
+				out = append(out, ReportLine{Level: LevelInfo, Text: "  " + strings.TrimPrefix(row, commandMark)})
+			default:
+				out = append(out, ReportLine{Level: LevelInfo, Text: row})
+			}
+		}
+	}
 	counts := map[FileOp]int{}
 	for _, f := range files {
 		counts[f.Op]++
 	}
-	fileText := fmt.Sprintf("%s +%d -%d ~%d", config.Text("setup.result_files"), counts[FileCreate], counts[FileDelete], counts[FileUpdate])
-	var head string
-	switch {
-	case problems == 0 && tips == 0:
-		head = config.Text("setup.result_all_good") + " · " + fileText
-	default:
-		head = config.Text("setup.result_counts", problems, tips) + " · " + fileText
-	}
-	level := LevelOK
-	if problems > 0 {
-		level = LevelWarning
-	}
-	out = append(out, ReportLine{Level: level, Text: config.Text("setup.section_result") + "  " + head})
-	for i, item := range items {
-		out = append(out, ReportLine{Level: LevelInfo})
-		number := fmt.Sprintf("  %d. ", i+1)
-		prefix := style.prefix(item.Level)
-		indent := strings.Repeat(" ", runewidth.StringWidth(number)+runewidth.StringWidth(prefix))
-		rows := strings.Split(item.Text, "\n")
-		for j, row := range rows {
-			switch {
-			case j == 0:
-				out = append(out, ReportLine{Level: item.Level, Text: number + prefix + row})
-			case strings.HasPrefix(row, commandMark):
-				// A command, indented once more so it reads as one.
-				out = append(out, ReportLine{Level: LevelInfo, Text: indent + "  " + strings.TrimPrefix(row, commandMark)})
-			default:
-				out = append(out, ReportLine{Level: LevelInfo, Text: indent + row})
-			}
+	created, deleted, updated := counts[FileCreate], counts[FileDelete], counts[FileUpdate]
+	level, conclusion := LevelOK, config.Text("setup.result_ready", created, deleted, updated)
+	if len(items) > 0 {
+		conclusion = config.Text("setup.result_summary", problems, tips, created, deleted, updated)
+		if problems > 0 {
+			level = LevelWarning
 		}
 	}
+	if len(items) > 0 {
+		out = append(out, ReportLine{Level: LevelInfo})
+	}
+	out = append(out, ReportLine{Level: level, Text: conclusion})
 	return out
+}
+
+// resultLabel starts a result paragraph: the error, warning, or tip label of level.
+func resultLabel(level string) string {
+	switch level {
+	case LevelError:
+		return config.Text("setup.result_label_error")
+	case LevelAction:
+		return config.Text("setup.result_label_tip")
+	}
+	return config.Text("setup.result_label_warning")
 }
 
 // initAction is the kander init suggestion of the result.
@@ -276,7 +287,7 @@ func renderFiles(files []FileRecord, expand bool) []string {
 		if group == fileGroupRules {
 			if paths, err := config.GlobalInstallPaths(); err == nil {
 				base = paths.RulesDir
-				title = padRight(title, 10) + tildePath(base) + string(filepath.Separator)
+				title += "  " + tildePath(base) + string(filepath.Separator)
 			}
 		}
 		out = append(out, "  "+title)
@@ -295,47 +306,35 @@ func renderFiles(files []FileRecord, expand bool) []string {
 		}
 		slices.Sort(keptDirs)
 		for _, dir := range keptDirs {
-			out = append(out, noteLine("    = "+tildePath(dir)+string(filepath.Separator), config.Text("setup.files_kept_count", kept[dir])))
+			out = append(out, "    "+opWord(FileKeep)+tildePath(dir)+string(filepath.Separator)+noteText(config.Text("setup.files_kept_count", kept[dir])))
 		}
 	}
 	return out
 }
 
 func fileLine(f FileRecord, base string) string {
-	symbol := map[FileOp]string{FileCreate: "+", FileDelete: "-", FileUpdate: "~", FileKeep: "="}[f.Op]
 	path := tildePath(f.Path)
 	if base != "" {
 		if rel, err := filepath.Rel(base, f.Path); err == nil && !strings.HasPrefix(rel, "..") {
 			path = filepath.ToSlash(rel)
 		}
 	}
-	return noteLine("    "+symbol+" "+path, f.Note)
+	return "    " + opWord(f.Op) + path + noteText(f.Note)
 }
 
-// noteLine puts note in a column after text.
-func noteLine(text, note string) string {
+// opWord is the operation of a file record, padded to the longest operation word so the paths of
+// one list start together whatever the interface language.
+func opWord(op FileOp) string {
+	const width = len("create") + 2
+	return string(op) + strings.Repeat(" ", width-len(op))
+}
+
+// noteText is a note in parentheses after an item, "" without a note.
+func noteText(note string) string {
 	if note == "" {
-		return text
+		return ""
 	}
-	return padRight(text, 56) + note
-}
-
-// sideBySide puts right at the right edge of the report after left.
-func sideBySide(left, right string) string {
-	gap := reportWidth - runewidth.StringWidth(left) - runewidth.StringWidth(right)
-	if gap < 2 {
-		gap = 2
-	}
-	return left + strings.Repeat(" ", gap) + right
-}
-
-// padRight pads text with spaces to width display columns, keeping two spaces after a longer one.
-func padRight(text string, width int) string {
-	w := runewidth.StringWidth(text)
-	if w >= width {
-		return text + "  "
-	}
-	return text + strings.Repeat(" ", width-w)
+	return config.Text("setup.note_paren", note)
 }
 
 // tildePath writes the home directory of path as ~.

@@ -3,6 +3,7 @@ package menu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -26,10 +27,12 @@ type scriptUI struct {
 	// defaults records the default of every Select and Input by title.
 	defaults map[string]string
 	bodies   map[string]string
+	// options records the option values of every Select by title.
+	options map[string][]string
 }
 
 func newScriptUI(t *testing.T, answers ...string) *scriptUI {
-	return &scriptUI{t: t, answers: answers, defaults: map[string]string{}, bodies: map[string]string{}}
+	return &scriptUI{t: t, answers: answers, defaults: map[string]string{}, bodies: map[string]string{}, options: map[string][]string{}}
 }
 
 func (u *scriptUI) next(title, value string) string {
@@ -53,6 +56,9 @@ func (u *scriptUI) Note(title, body string) error {
 func (u *scriptUI) Select(title, body string, options []install.WizardOption, value string) (string, error) {
 	u.shown = append(u.shown, "select:"+title)
 	u.defaults[title], u.bodies[title] = value, body
+	for _, option := range options {
+		u.options[title] = append(u.options[title], option.Value)
+	}
 	answer := u.next(title, value)
 	if answer == "abort" {
 		return "", install.ErrWizardCancelled
@@ -211,12 +217,14 @@ func TestWizardConfirmsAReachableServer(t *testing.T) {
 	}
 }
 
-func TestWizardListenDefault(t *testing.T) {
+// The listen scope question offers 127.0.0.1:7878 and [::]:7878 with this host as the default,
+// also when a server service without a worker service listens elsewhere, and warns against public
+// servers; the accepted default is the listen address the steps get.
+func TestWizardListenScope(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		defined bool
-		want    string
-	}{{"existing definition", true, "[::]:7979"}, {"no definition", false, "127.0.0.1:7878"}} {
+	}{{"server definition without a worker", true}, {"no definition", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			newSetupEnv(t)
 			quietWizardLanguage(t)
@@ -229,12 +237,152 @@ func TestWizardListenDefault(t *testing.T) {
 				return svcinstall.Installed{}, false, nil
 			}
 			flowSeams(t)
-			ui := newScriptUI(t, "", "local", "", "cancel")
-			runInstallFlow(ui, false)
-			if got := ui.defaults[config.Text("setup.wizard_listen")]; got != tc.want {
-				t.Fatalf("listen default=%q", got)
+			var listen string
+			installDoctor = func(run doctorRun) doctorOutcome { listen = run.Server.Listen; return doctorOutcome{Healthy: true} }
+			ui := newScriptUI(t, "", "local", "", "")
+			if _, confirmed := runInstallFlow(ui, false); !confirmed {
+				t.Fatalf("not confirmed: %v", ui.shown)
+			}
+			title := config.Text("setup.wizard_listen_scope")
+			if got := ui.defaults[title]; got != "127.0.0.1:7878" {
+				t.Fatalf("listen default=%q shown=%v", got, ui.shown)
+			}
+			if got := ui.options[title]; !slices.Equal(got, []string{"127.0.0.1:7878", "[::]:7878"}) {
+				t.Fatalf("listen options=%v", got)
+			}
+			if ui.bodies[title] != config.Text("setup.wizard_listen_lan_warning") {
+				t.Fatalf("listen scope body=%q", ui.bodies[title])
+			}
+			if listen != "127.0.0.1:7878" {
+				t.Fatalf("steps listen=%q", listen)
 			}
 		})
+	}
+}
+
+// Choosing every interface listens on [::] and repeats the warning on the confirmation page.
+func TestWizardLANListenWarnsOnTheConfirmation(t *testing.T) {
+	newSetupEnv(t)
+	quietWizardLanguage(t)
+	stubServices(t, &fakeServices{})
+	flowSeams(t)
+	ui := newScriptUI(t, "", "local", "[::]:7878", "cancel")
+	runInstallFlow(ui, false)
+	confirm := ui.bodies[config.Text("setup.wizard_confirm")]
+	if !strings.Contains(confirm, "[::]:7878") || !strings.Contains(confirm, config.Text("setup.wizard_listen_lan_warning")) {
+		t.Fatalf("confirmation:\n%s", confirm)
+	}
+	if loopback := newScriptUI(t, "", "local", "127.0.0.1:7878", "cancel"); true {
+		runInstallFlow(loopback, false)
+		if strings.Contains(loopback.bodies[config.Text("setup.wizard_confirm")], config.Text("setup.wizard_listen_lan_warning")) {
+			t.Fatal("a loopback listen shows the warning")
+		}
+	}
+}
+
+// writeServerURL records server.url in the scope config.json of the setup env.
+func writeServerURL(t *testing.T, url string) {
+	t.Helper()
+	path := os.Getenv(config.EnvConfig)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(defaultPayload(map[string]any{"server": map[string]any{"url": url}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The services of this host decide whether the wizard asks for the server mode.
+func TestWizardServerPlanFollowsTheServicesOfThisHost(t *testing.T) {
+	mode := "select:" + config.Text("setup.wizard_server_mode")
+	scope := "select:" + config.Text("setup.wizard_listen_scope")
+	address := "input:" + config.Text("setup.wizard_server_url")
+	for _, tc := range []struct {
+		name           string
+		worker, server bool
+		serverURL      string
+		answers        []string
+		asked          []string
+		notAsked       []string
+		services       string
+	}{
+		{"worker and server", true, true, "", []string{"", ""}, nil, []string{mode, scope, address}, "server, worker"},
+		{"worker and server, local url", true, true, "http://127.0.0.1:7878", []string{"", ""}, nil, []string{mode, scope, address}, "server, worker"},
+		{"worker and another server", true, false, "http://192.0.2.10:7878", []string{"", ""}, nil, []string{mode, scope, address}, "worker"},
+		{"both services but server.url names another host", true, true, "http://192.0.2.10:7878", []string{"", ""}, nil, []string{mode, scope, address}, "worker"},
+		{"worker without a server url", true, false, "", []string{"", "local", "", ""}, []string{mode, scope}, nil, "server, worker"},
+		{"no service", false, false, "http://192.0.2.10:7878", []string{"", "", "", ""}, []string{mode, address}, []string{scope}, "worker"},
+		{"server without a worker", false, true, "", []string{"", "", "", ""}, []string{mode, scope}, nil, "server, worker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			newSetupEnv(t)
+			quietWizardLanguage(t)
+			if tc.serverURL != "" {
+				writeServerURL(t, tc.serverURL)
+			}
+			stubServices(t, &fakeServices{defined: map[svcinstall.Kind]bool{svcinstall.KindWorker: tc.worker, svcinstall.KindServer: tc.server}})
+			order := flowSeams(t)
+			ui := newScriptUI(t, tc.answers...)
+			if _, confirmed := runInstallFlow(ui, false); !confirmed {
+				t.Fatalf("not confirmed: shown=%v", ui.shown)
+			}
+			for _, q := range tc.asked {
+				if !slices.Contains(ui.shown, q) {
+					t.Fatalf("did not ask %s: shown=%v", q, ui.shown)
+				}
+			}
+			for _, q := range tc.notAsked {
+				if slices.Contains(ui.shown, q) {
+					t.Fatalf("asked %s: shown=%v", q, ui.shown)
+				}
+			}
+			if !slices.Contains(ui.shown, "select:"+config.Text("install.choose_language")) {
+				t.Fatalf("no language question: %v", ui.shown)
+			}
+			confirm := ui.bodies[config.Text("setup.wizard_confirm")]
+			if row := install.PadLabel(config.Text("setup.wizard_summary_services"), 10) + tc.services + " ("; !strings.Contains(confirm, row) {
+				t.Fatalf("services want %q:\n%s", tc.services, confirm)
+			}
+			if len(*order) == 0 {
+				t.Fatal("the steps did not run")
+			}
+		})
+	}
+}
+
+// When the configured server of a host with a worker service fails its test, the wizard offers
+// another try with an editable address.
+func TestWizardRetriesAFailingConfiguredServer(t *testing.T) {
+	newSetupEnv(t)
+	quietWizardLanguage(t)
+	writeServerURL(t, "http://192.0.2.10:7878")
+	stubServices(t, &fakeServices{defined: map[svcinstall.Kind]bool{svcinstall.KindWorker: true}})
+	calls := 0
+	probeServer = func(url string) (api.VersionInfo, error) {
+		calls++
+		if calls == 1 {
+			return api.VersionInfo{}, errors.New("connection refused")
+		}
+		return api.VersionInfo{Protocol: api.ProtocolVersion, ServerVersion: "2.0.0-beta.4"}, nil
+	}
+	flowSeams(t)
+	ui := newScriptUI(t, "", "retry", "http://192.0.2.11:7878", "")
+	if _, confirmed := runInstallFlow(ui, false); !confirmed {
+		t.Fatalf("not confirmed: shown=%v", ui.shown)
+	}
+	want := []string{"select:" + config.Text("setup.wizard_test_failed"), "input:" + config.Text("setup.wizard_server_url")}
+	if i := slices.Index(ui.shown, want[0]); i < 0 || i+1 >= len(ui.shown) || ui.shown[i+1] != want[1] {
+		t.Fatalf("shown=%v", ui.shown)
+	}
+	if slices.Contains(ui.shown, "select:"+config.Text("setup.wizard_server_mode")) {
+		t.Fatalf("asked the server mode: %v", ui.shown)
+	}
+	if !strings.Contains(ui.bodies[config.Text("setup.wizard_confirm")], "192.0.2.11") {
+		t.Fatalf("confirmation: %s", ui.bodies[config.Text("setup.wizard_confirm")])
 	}
 }
 

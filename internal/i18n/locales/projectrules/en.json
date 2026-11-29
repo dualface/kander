@@ -1,7 +1,6 @@
 {
-  "install.global_rules_cleaned": "Removed the legacy Kander files earlier versions wrote into global agent directories: {{.V0}}. Kander rules now apply only in projects whose rules files reference them: run kander init in each project that uses Kander, then commit and push the rules files it lists.",
   "install.global_rules_kept": "Kept {{.V0}}: {{.V1}}",
-  "install.global_rules_cleanup_failed": "Could not remove the legacy Kander files from the global agent directories: {{.V0}}. The next kander command tries again.",
+  "install.global_rules_cleanup_failed": "Could not remove the legacy Kander files from the global agent directories: {{.V0}}. Fix the cause, then run kander doctor again.",
   "install.global_rules_file_modified_kept": "the file was changed after Kander created it; only the Kander load command was removed",
   "projectrules.legacy_entry_notice": "This kander runs from a retired project install ({{.V0}}); it uses the global configuration and rules. Run kander doctor in this checkout to clean up what the project install left, and use the global kander on PATH.",
   "projectrules.init_written": "Wrote the Kander rules reference into: {{.V0}}",

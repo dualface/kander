@@ -10,10 +10,9 @@ import (
 	"testing"
 )
 
-// A binary left in a retired project install runs with the global configuration, names the
-// retirement in a notice, and every command but the exempt ones removes the global injection
-// once.
-func TestLegacyProjectBinaryRunsGloballyAndCleansTheGlobalInjection(t *testing.T) {
+// A binary left in a retired project install runs with the global configuration and names the
+// retirement in a notice; no command but doctor and install removes the global injection.
+func TestLegacyProjectBinaryRunsGloballyAndLeavesTheGlobalInjectionToDoctor(t *testing.T) {
 	h := newHarness(t)
 	h.writeConfig(defaultPayload(map[string]any{"kanban_agent": "grok"}))
 	project := filepath.Join(h.root, "app")
@@ -58,11 +57,8 @@ func TestLegacyProjectBinaryRunsGloballyAndCleansTheGlobalInjection(t *testing.T
 	if !strings.Contains(errOut, filepath.Join(project, ".kander")) || !strings.Contains(errOut, "kander doctor") {
 		t.Fatalf("no retirement notice: %q", errOut)
 	}
-	if !strings.Contains(errOut, "kander init") {
-		t.Fatalf("no cleanup notice: %q", errOut)
-	}
-	if got, _ := os.ReadFile(claude); string(got) != "# Mine\n" {
-		t.Fatalf("global injection kept: %q", got)
+	if got, _ := os.ReadFile(claude); !strings.Contains(string(got), "KANDER-AGENTS.md") {
+		t.Fatalf("config cleaned the global injection: %q", got)
 	}
 	code, out, errOut = run("--json", "config")
 	if code != 0 || !strings.Contains(out, `"code":"project_install_retired"`) || strings.Contains(out, `"code":"global_rules_cleaned"`) {

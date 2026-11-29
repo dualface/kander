@@ -54,8 +54,6 @@ type VersionRefresh struct {
 	Pending []string
 	// Failures lists the failed steps.
 	Failures []string
-	// Cleanup is what the shared legacy cleanup removed and kept.
-	Cleanup []install.LegacyCleanupNotice
 	// Steps is what the install steps did.
 	Steps SetupResult
 }
@@ -78,8 +76,7 @@ const (
 	NoticeVersionRefreshSkipped = "version_refresh_skipped"
 )
 
-// Notices renders the outcome: one line for the refresh itself, then the lines of the global
-// injection cleanup. A refresh that was not needed or found the lock taken renders nothing.
+// Notices renders the outcome as one line for the refresh itself. A refresh that was not needed or found the lock taken renders nothing.
 func (r VersionRefresh) Notices() []VersionRefreshNotice {
 	var out []VersionRefreshNotice
 	elapsed := r.Elapsed.Round(100 * time.Millisecond).String()
@@ -97,9 +94,6 @@ func (r VersionRefresh) Notices() []VersionRefreshNotice {
 	case VersionRefreshFailed, VersionRefreshCheckFailed:
 		out = append(out, VersionRefreshNotice{Code: NoticeVersionRefreshFailed,
 			Text: r.withPending(config.Text("versionrefresh.failed", r.Running, elapsed, oneLine(r.Failures)))})
-	}
-	for _, notice := range r.Cleanup {
-		out = append(out, VersionRefreshNotice(notice))
 	}
 	return out
 }
@@ -196,11 +190,6 @@ func (r *VersionRefresh) runSteps(record remote.HostRecord) {
 	r.Steps = steps
 	r.Failures = append(r.Failures, steps.Failures...)
 	r.Pending = append(r.Pending, steps.Pending...)
-	for _, notice := range install.LegacyCleanupNotices(steps.Cleanup) {
-		if notice.Code != install.NoticeGlobalRulesCleanupFailed {
-			r.Cleanup = append(r.Cleanup, notice)
-		}
-	}
 	r.addPending(record)
 }
 

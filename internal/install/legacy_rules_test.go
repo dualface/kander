@@ -235,7 +235,7 @@ func TestLegacyMigrationWaitsForResolvableTargets(t *testing.T) {
 		t.Fatalf("rules link dangling: %v", err)
 	}
 	writeScopeConfig(t, paths.ConfigPath, "codex", t.TempDir())
-	if result := CleanLegacy(paths, true); result.Err != nil || len(result.Removed) == 0 {
+	if result := CleanLegacy(paths); result.Err != nil || len(result.Removed) == 0 {
 		t.Fatalf("cleanup=%+v", result)
 	}
 	if _, err := os.Lstat(claude); !os.IsNotExist(err) {

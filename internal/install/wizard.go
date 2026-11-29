@@ -100,9 +100,13 @@ type WizardInput struct {
 	Language string
 	// ServerURL is the configured server.url, the default address of a remote server.
 	ServerURL string
-	// RemoteDefault makes "connect to another server" the default server mode.
+	// RemoteDefault makes "connect to another server" the default server mode: server.url names
+	// another host.
 	RemoteDefault bool
-	// Listen is the default listen address of a local server.
+	// WorkerService and ServerService report a Kander-managed worker and server service on this
+	// host; with them the wizard does not ask for the server mode (see serverPlan).
+	WorkerService, ServerService bool
+	// Listen is the listen address of the existing server service, or DefaultListen.
 	Listen string
 	// Manager names the service manager of this host, empty when none is usable.
 	Manager string
@@ -129,9 +133,9 @@ const (
 	serverModeRemote = "remote"
 )
 
-// RunWizard asks the install questions in order: the notice, the language, the server mode,
-// the listen or server address (tested at once), and the confirmation. It writes nothing; a
-// cancelled wizard returns ErrWizardCancelled.
+// RunWizard asks the install questions in order: the notice, the language, the server mode and
+// the listen scope or server address (tested at once) when serverPlan asks for them, and the
+// confirmation. It writes nothing; a cancelled wizard returns ErrWizardCancelled.
 func RunWizard(ui WizardUI, in WizardInput) (WizardChoice, error) {
 	var choice WizardChoice
 	if err := ui.Note(config.Text("setup.wizard_title", in.Version), wizardNotice(in)); err != nil {
@@ -147,28 +151,7 @@ func RunWizard(ui WizardUI, in WizardInput) (WizardChoice, error) {
 	}
 	applyWizardLanguage(lang)
 	choice.Language = lang
-	mode := serverModeLocal
-	if in.RemoteDefault {
-		mode = serverModeRemote
-	}
-	mode, err = ui.Select(config.Text("setup.wizard_server_mode"), "", []WizardOption{
-		{Label: config.Text("setup.wizard_server_local"), Value: serverModeLocal},
-		{Label: config.Text("setup.wizard_server_remote"), Value: serverModeRemote},
-	}, mode)
-	if err != nil {
-		return choice, err
-	}
-	if mode == serverModeLocal {
-		choice.Local = true
-		listen := in.Listen
-		if listen == "" {
-			listen = DefaultListen
-		}
-		choice.Listen, err = ui.Input(config.Text("setup.wizard_listen"), config.Text("setup.wizard_listen_hint"), listen, validListen)
-		if err != nil {
-			return choice, err
-		}
-	} else if err := askServer(ui, in, &choice); err != nil {
+	if err := chooseServer(ui, in, &choice); err != nil {
 		return choice, err
 	}
 	confirm, err := ui.Select(config.Text("setup.wizard_confirm"), confirmSummary(in, choice), []WizardOption{
@@ -182,6 +165,109 @@ func RunWizard(ui WizardUI, in WizardInput) (WizardChoice, error) {
 		return choice, ErrWizardCancelled
 	}
 	return choice, nil
+}
+
+// Server plans of the wizard, decided by serverPlan.
+const (
+	// planUpgradeWorker: a worker service runs here and server.url names another host. The wizard
+	// tests that server and installs only the worker; a local server service stays as it is.
+	planUpgradeWorker = "upgrade-worker"
+	// planUpgradeBoth: worker and server services run here and server.url names no other host.
+	// The wizard keeps the server's listen address and upgrades both.
+	planUpgradeBoth = "upgrade-both"
+	// planAsk: anything else; the wizard asks for the server mode.
+	planAsk = "ask"
+)
+
+// serverPlan decides whether the wizard asks for the server mode. It asks only when this host
+// runs neither a worker service that already names another server nor both services.
+func serverPlan(in WizardInput) string {
+	switch {
+	case in.WorkerService && in.RemoteDefault:
+		return planUpgradeWorker
+	case in.WorkerService && in.ServerService:
+		return planUpgradeBoth
+	}
+	return planAsk
+}
+
+// chooseServer fills the server part of choice by serverPlan.
+func chooseServer(ui WizardUI, in WizardInput, choice *WizardChoice) error {
+	switch serverPlan(in) {
+	case planUpgradeWorker:
+		return testConfiguredServer(ui, in, choice)
+	case planUpgradeBoth:
+		choice.Local, choice.Listen = true, listenOrDefault(in.Listen)
+		return nil
+	}
+	mode := serverModeLocal
+	if in.RemoteDefault {
+		mode = serverModeRemote
+	}
+	mode, err := ui.Select(config.Text("setup.wizard_server_mode"), "", []WizardOption{
+		{Label: config.Text("setup.wizard_server_local"), Value: serverModeLocal},
+		{Label: config.Text("setup.wizard_server_remote"), Value: serverModeRemote},
+	}, mode)
+	if err != nil {
+		return err
+	}
+	if mode != serverModeLocal {
+		return askServer(ui, in, choice)
+	}
+	choice.Local = true
+	choice.Listen, err = askListenScope(ui)
+	return err
+}
+
+func listenOrDefault(listen string) string {
+	if listen == "" {
+		return DefaultListen
+	}
+	return listen
+}
+
+// Listen addresses of the listen scope question of a new local server.
+const (
+	listenLoopback       = DefaultListen
+	listenEveryInterface = "[::]:7878"
+)
+
+// askListenScope asks whether a new local server listens on this host only, the default, or on
+// every interface, with the warning against public servers.
+func askListenScope(ui WizardUI) (string, error) {
+	return ui.Select(config.Text("setup.wizard_listen_scope"), config.Text("setup.wizard_listen_lan_warning"), []WizardOption{
+		{Label: config.Text("setup.wizard_listen_loopback", listenLoopback), Value: listenLoopback},
+		{Label: config.Text("setup.wizard_listen_lan", listenEveryInterface), Value: listenEveryInterface},
+	}, listenLoopback)
+}
+
+// ListensOnEveryInterface reports a listen address whose host is unspecified ("", 0.0.0.0, ::),
+// which other hosts on the network can reach.
+func ListensOnEveryInterface(listen string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(listen))
+	if err != nil {
+		return false
+	}
+	if host == "" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsUnspecified()
+}
+
+// testConfiguredServer tests the configured server address first; only a failed test asks for
+// another try, which may edit the address.
+func testConfiguredServer(ui WizardUI, in WizardInput, choice *WizardChoice) error {
+	address := strings.TrimRight(strings.TrimSpace(in.ServerURL), "/")
+	probe, testErr := in.TestServer(address)
+	if testErr == nil {
+		choice.URL, choice.Server = address, probe
+		return nil
+	}
+	if err := offerRetry(ui, testErr); err != nil {
+		return err
+	}
+	return askServer(ui, in, choice)
 }
 
 // askServer asks for the address of another server until the connection test passes or the
@@ -200,17 +286,25 @@ func askServer(ui WizardUI, in WizardInput, choice *WizardChoice) error {
 			choice.URL, choice.Server = address, probe
 			return nil
 		}
-		next, err := ui.Select(config.Text("setup.wizard_test_failed"), config.Text("setup.wizard_test_reason", testErr.Error()), []WizardOption{
-			{Label: config.Text("setup.wizard_retry"), Value: "retry"},
-			{Label: config.Text("setup.wizard_cancel_install"), Value: "cancel"},
-		}, "retry")
-		if err != nil {
+		if err := offerRetry(ui, testErr); err != nil {
 			return err
 		}
-		if next != "retry" {
-			return ErrWizardCancelled
-		}
 	}
+}
+
+// offerRetry shows why the connection test failed and returns nil when the person tries again.
+func offerRetry(ui WizardUI, testErr error) error {
+	next, err := ui.Select(config.Text("setup.wizard_test_failed"), config.Text("setup.wizard_test_reason", testErr.Error()), []WizardOption{
+		{Label: config.Text("setup.wizard_retry"), Value: "retry"},
+		{Label: config.Text("setup.wizard_cancel_install"), Value: "cancel"},
+	}, "retry")
+	if err != nil {
+		return err
+	}
+	if next != "retry" {
+		return ErrWizardCancelled
+	}
+	return nil
 }
 
 func languageOptions(configured string) []WizardOption {
@@ -276,21 +370,30 @@ func confirmSummary(in WizardInput, choice WizardChoice) string {
 	rows := [][2]string{
 		{config.Text("setup.wizard_summary_language"), languageLabel(choice.Language)},
 		{"server", server},
-		{config.Text("setup.wizard_summary_services"), services},
 	}
+	if choice.Local && ListensOnEveryInterface(choice.Listen) {
+		rows = append(rows, [2]string{"", config.Text("setup.wizard_listen_lan_warning")})
+	}
+	rows = append(rows, [2]string{config.Text("setup.wizard_summary_services"), services})
 	if len(in.Upgrades) > 0 {
 		var names []string
 		for _, up := range in.Upgrades {
 			names = append(names, processLine(up))
 		}
-		rows = append(rows, [2]string{config.Text("setup.wizard_summary_restart"), strings.Join(names, "\n            ")})
+		rows = append(rows, [2]string{config.Text("setup.wizard_summary_restart"), strings.Join(names, "\n")})
 	}
 	var out []string
 	for _, row := range rows {
-		out = append(out, PadLabel(row[0], 10)+row[1])
+		label := PadLabel(row[0], summaryLabelWidth)
+		// Continuation lines start at the value column of the first line.
+		indent := strings.Repeat(" ", runewidth.StringWidth(label))
+		out = append(out, label+strings.ReplaceAll(row[1], "\n", "\n"+indent))
 	}
 	return strings.Join(out, "\n")
 }
+
+// summaryLabelWidth is the label column of the confirmation summary.
+const summaryLabelWidth = 10
 
 // PadLabel pads label with spaces to width display columns; a wide character counts two.
 func PadLabel(label string, width int) string {
@@ -299,14 +402,6 @@ func PadLabel(label string, width int) string {
 		return label + "  "
 	}
 	return label + strings.Repeat(" ", width-w)
-}
-
-func validListen(value string) error {
-	_, port, err := net.SplitHostPort(strings.TrimSpace(value))
-	if n, convErr := strconv.Atoi(port); err != nil || convErr != nil || n <= 0 || n > 65535 {
-		return errors.New(config.Text("setup.wizard_listen_invalid"))
-	}
-	return nil
 }
 
 func validServerURL(value string) error {

@@ -377,22 +377,28 @@ func TestInstallStepsDoNotCompleteWithAnUnreachableServer(t *testing.T) {
 }
 
 // A first run records the files it created as created, and the removal of the old AGENTS.md
-// entry next to the rules entry as a deletion.
+// entry next to the rules entry and of the old startup cleanup marker as deletions.
 func TestInstallStepsRecordFirstWritesAndTheOldEntryRemoval(t *testing.T) {
 	env := newSetupEnv(t)
 	result := RunInstallSteps(SetupOptions{Source: SetupDoctor})
-	for _, path := range []string{filepath.Join(env.client, remote.HostRecordName), install.RulesStatePath(env.paths), install.GlobalCleanupPath(env.paths)} {
+	for _, path := range []string{filepath.Join(env.client, remote.HostRecordName), install.RulesStatePath(env.paths)} {
 		if f, ok := findRecord(result.Files, path); !ok || f.Op != FileCreate {
 			t.Fatalf("%s: %+v %v", path, f, ok)
 		}
+	}
+	marker := filepath.Join(env.paths.RulesDir, "kander-global-cleanup.json")
+	if err := os.WriteFile(marker, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	entry := filepath.Join(env.paths.RulesDir, "AGENTS.md")
 	if err := os.Symlink("KANDER-AGENTS.md", entry); err != nil {
 		t.Skipf("symlink: %v", err)
 	}
 	result = RunInstallSteps(SetupOptions{Source: SetupDoctor})
-	if f, ok := findRecord(result.Files, entry); !ok || f.Op != FileDelete {
-		t.Fatalf("entry: %+v %v in %+v", f, ok, result.Files)
+	for _, path := range []string{entry, marker} {
+		if f, ok := findRecord(result.Files, path); !ok || f.Op != FileDelete {
+			t.Fatalf("%s: %+v %v in %+v", path, f, ok, result.Files)
+		}
 	}
 	if f, ok := findRecord(result.Files, filepath.Join(env.client, remote.HostRecordName)); !ok || f.Op != FileUpdate {
 		t.Fatalf("host.json: %+v %v", f, ok)
@@ -433,9 +439,8 @@ func TestServiceStepStopsAnInterfaceBoundServerThroughTheServiceManager(t *testi
 	}
 }
 
-// The removal of the AGENTS.md entry of the retired flat rules root is recorded, and a marker that
-// gains a configuration directory without other cleanup is recorded as updated.
-func TestInstallStepsRecordTheFlatEntryAndTheMarkerUpdate(t *testing.T) {
+// The removal of the AGENTS.md entry of the retired flat rules root is recorded.
+func TestInstallStepsRecordTheFlatEntryRemoval(t *testing.T) {
 	env := newSetupEnv(t)
 	RunInstallSteps(SetupOptions{Source: SetupDoctor})
 	flat := filepath.Dir(env.paths.RulesDir)
@@ -446,14 +451,5 @@ func TestInstallStepsRecordTheFlatEntryAndTheMarkerUpdate(t *testing.T) {
 	result := RunInstallSteps(SetupOptions{Source: SetupDoctor})
 	if f, ok := findRecord(result.Files, entry); !ok || f.Op != FileDelete {
 		t.Fatalf("flat entry: %+v %v in %+v", f, ok, result.Files)
-	}
-	marker := install.GlobalCleanupPath(env.paths)
-	if f, ok := findRecord(result.Files, marker); !ok || f.Op != FileKeep {
-		t.Fatalf("marker without change: %+v %v", f, ok)
-	}
-	t.Setenv("CODEX_HOME", filepath.Join(env.home, "codex-elsewhere"))
-	result = RunInstallSteps(SetupOptions{Source: SetupDoctor})
-	if f, ok := findRecord(result.Files, marker); !ok || f.Op != FileUpdate {
-		t.Fatalf("marker after a new configuration directory: %+v %v", f, ok)
 	}
 }

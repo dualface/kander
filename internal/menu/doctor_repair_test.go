@@ -44,13 +44,13 @@ func TestDoctorCreatesAndRepairsConfig(t *testing.T) {
 				t.Fatalf("doctor=%d %s", code, out)
 			}
 			// The file changes name the configuration: created, or updated by the repair.
-			feedback := "~ " + tildeIn(h, h.configPath)
+			feedback := "update  " + tildeIn(h, h.configPath)
 			language := "en"
 			if original == `{"language":"cn"}` {
 				language = "cn"
 			}
 			if original == "" {
-				feedback = "+ " + tildeIn(h, h.configPath)
+				feedback = "create  " + tildeIn(h, h.configPath)
 			}
 			if !strings.Contains(out, feedback) {
 				t.Fatalf("missing config save feedback %q: %s", feedback, out)
@@ -60,7 +60,7 @@ func TestDoctorCreatesAndRepairsConfig(t *testing.T) {
 				t.Fatalf("language=%s want %s", cfg.Language, language)
 			}
 			code, _, out = h.run("doctor")
-			if code != 0 || strings.Contains(out, "~ "+tildeIn(h, h.configPath)) || strings.Contains(out, "+ "+tildeIn(h, h.configPath)) {
+			if code != 0 || strings.Contains(out, "update  "+tildeIn(h, h.configPath)) || strings.Contains(out, "create  "+tildeIn(h, h.configPath)) {
 				t.Fatalf("a converged config was written again: doctor=%d %s", code, out)
 			}
 			if cfg.KanbanAgent != "claude" || cfg.KanbanAgents["large"] != "claude" || cfg.KanbanAgents["small"] != "claude" || cfg.Launcher != "foreground" || !cfg.WelcomeComplete {

@@ -80,7 +80,7 @@ func TestPiDirectoryCleanupFollowsOverride(t *testing.T) {
 	overrideExt := filepath.Join(directory, "extensions", "kander-rules.ts")
 	writeIntegrateFile(t, overrideExt, string(released))
 
-	res := CleanLegacy(paths, true)
+	res := CleanLegacy(paths)
 	if res.Err != nil || !slices.Contains(res.Removed, overrideExt) {
 		t.Fatalf("cleanup=%+v", res)
 	}
@@ -110,7 +110,7 @@ func TestPiDirectoryIgnoresLegacySymlink(t *testing.T) {
 	if out, err := inspectPiExtension(paths); err != nil || out.Status != ExtensionReleased {
 		t.Fatalf("legacy link affected override: %+v %v", out, err)
 	}
-	if res := CleanLegacy(paths, true); res.Err != nil || !slices.Contains(res.Removed, target) {
+	if res := CleanLegacy(paths); res.Err != nil || !slices.Contains(res.Removed, target) {
 		t.Fatalf("cleanup=%+v", res)
 	}
 }
@@ -149,7 +149,7 @@ func TestPiDirectoryRejectsExtensionSymlinks(t *testing.T) {
 			if _, err := inspectPiExtension(paths); err == nil {
 				t.Fatal("inspection followed symlink")
 			}
-			_ = CleanLegacy(paths, true)
+			_ = CleanLegacy(paths)
 			entries, err := os.ReadDir(victim)
 			if err != nil {
 				t.Fatal(err)
@@ -309,7 +309,7 @@ func TestRelocatedConfigDirCleanup(t *testing.T) {
 	writeIntegrateFile(t, defaultTarget, "# Default\n\n@~/.agents/kander/KANDER-AGENTS.md\n")
 	target := filepath.Join(directory, "AGENTS.md")
 	writeIntegrateFile(t, target, "# Mine\n\n"+RulesEntry(paths)+"\n")
-	result := CleanLegacy(paths, true)
+	result := CleanLegacy(paths)
 	if result.Err != nil || !slices.Contains(result.Removed, target) {
 		t.Fatalf("cleanup: %+v", result)
 	}

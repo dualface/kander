@@ -43,7 +43,7 @@ func TestDoctorReportsLegacyRulesRemoved(t *testing.T) {
 	}
 	for _, name := range removed {
 		path := filepath.Join(legacyDir, name)
-		if !strings.Contains(out, "- ~/.agents/"+name) {
+		if !strings.Contains(out, "delete  ~/.agents/"+name) {
 			t.Fatalf("missing removal report for %s: %s", name, out)
 		}
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
@@ -55,7 +55,7 @@ func TestDoctorReportsLegacyRulesRemoved(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("doctor=%d %s", code, out)
 	}
-	if strings.Contains(out, "- ~/.agents/KANDER-") {
+	if strings.Contains(out, "delete  ~/.agents/KANDER-") {
 		t.Fatalf("unexpected migration output without residue: %s", out)
 	}
 }

@@ -107,7 +107,7 @@ func runInstallFlow(ui install.WizardUI, handoff bool) (code int, confirmed bool
 // printBinaryResult reports the global entry after the report.
 func printBinaryResult(result install.Result) {
 	fmt.Fprintln(os.Stderr, config.Text("install.installed"))
-	fmt.Fprintln(os.Stderr, "  "+padRight(config.Text("setup.entry_label"), 10)+tildePath(result.RunBinary)+" ("+version.String()+")")
+	fmt.Fprintln(os.Stderr, "  "+config.Text("setup.entry_label")+"  "+tildePath(result.RunBinary)+" ("+version.String()+")")
 	if result.LegacyRemoved {
 		fmt.Fprintln(os.Stderr, config.Text("install.legacy_removed"))
 	} else if len(result.Legacy) > 0 {
@@ -119,7 +119,8 @@ func printBinaryResult(result install.Result) {
 }
 
 // wizardInput collects the defaults of the wizard: the configured language and server, the
-// listen address of an existing server service, and the processes the steps will restart.
+// Kander-managed worker and server services of this host with the listen address of the server,
+// and the processes the steps will restart.
 func wizardInput() install.WizardInput {
 	in := install.WizardInput{Version: version.String(), Language: config.ResolveLanguage()}
 	if cfg, err := config.LoadScope(true); err == nil {
@@ -136,9 +137,13 @@ func wizardInput() install.WizardInput {
 	}
 	in.Listen = install.DefaultListen
 	if inst, found, err := lookupService(ctx, svcinstall.KindServer); err == nil && found && inst.Managed {
+		in.ServerService = true
 		if listen := servicectl.ServiceListen(inst.Spec); listen != "" {
 			in.Listen = listen
 		}
+	}
+	if inst, found, err := lookupService(ctx, svcinstall.KindWorker); err == nil && found && inst.Managed {
+		in.WorkerService = true
 	}
 	in.Upgrades = pendingUpgrades(in.ServerURL)
 	in.TestServer = func(url string) (install.ServerProbe, error) {
