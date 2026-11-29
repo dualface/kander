@@ -32,7 +32,7 @@ kander orchestrate --agent claude --launcher tmux --message "Run the cards in or
 ## Preconditions
 
 - Only `backlog/` or `todo/` cards; every `backlog/` card must already pass the `todo` gate.
-- No card named twice; every named group fully readable; the task group module enabled when a group is named.
+- No card named twice; every named group fully readable.
 
 ## Effects
 

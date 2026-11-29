@@ -7,7 +7,7 @@ import (
 
 // The seal timing rule of a single card must keep the explicit N/A plan, which
 // is sealed at creation, out of its "create unsealed" instruction: a card that
-// followed it with review off could not complete (unsealed-plan).
+// followed it with no review role applying could not complete (unsealed-plan).
 func TestSingleCardSealTimingKeepsNAPlansSealed(t *testing.T) {
 	data, err := File("snippets/execute-single.md")
 	if err != nil {

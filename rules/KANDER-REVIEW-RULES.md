@@ -1,9 +1,6 @@
 # Review Rules
 
-Loaded automatically and used to judge triggering only when `rules.review=true`; may also be read when the user explicitly requests the full review flow for the current task. Arguments and the read-only gate for a single `kander review` are in `KANDER-BASE-RULES.md`; that does not automatically enable the full flow.
-
-- This module does not depend on the Git workflow. When `rules.git=false`, keep the user's branch and delivery flow. In that mode, determine the review base from the base recorded at task start or the range the user stated, and pin the full SHA before the first round. Never guess a mainline branch or create branches, and get the user's authorization before committing the review target.
-- The Git mechanisms for rebase, merge-back, and cleanup mentioned here are read from `KANDER-GIT-RULES.md` only when `rules.git=true`; task group clauses apply only when `rules.task_groups=true`; the fixed completion report only when `rules.reporting=true`. Never load disabled modules through references.
+These rules decide when a review is triggered and how it runs. Arguments and the read-only gate for a single `kander review` are in `KANDER-BASE-RULES.md`. The Git mechanisms for rebase, merge-back, and cleanup mentioned here are in `KANDER-GIT-RULES.md`.
 
 ## Reviewer Selection
 
@@ -76,11 +73,11 @@ The only runnable roles are `PMQA` (stage one) and `Security` (stage two), both 
 - When the selected reviewer's CLI or the review entry is unavailable on this machine, tell the user "the <reviewer> CLI is not installed on this machine; review cannot be executed" (and that Kander needs reinstalling when the entry itself is missing). Keep the branch and worktree, and give numbered options `1. Retry after installing that CLI`, `2. Restart review with another reviewer`, `3. Skip this review and integrate directly (risk borne by the user; record "not reviewed" in the delivery notes)`, `4. Stop integration`. For a task-bound review, option 3 exists only before the review plan records that batch's role as `required`. After plan creation the requirement is frozen even when no run has started, closure needs a successful run, and the choice is between 1, 2, and 4. For an unbound review, option 3 exists only before its first run.
 - Skipping on your own or switching reviewer without the user's explicit designation is forbidden.
 - Before review, commit all task changes since the review base grouped by concern, keeping the worktree free of uncommitted or untracked files.
-- Before review, the author completes `KANDER-CODE-RULES.md` "Delivery Self-Check" and records it when `rules.code=true`. When the code module is off, the author at least runs `kander check delivery --base <review-base>` (or records an equivalent `git diff --check` plus the line-count candidates), verifies the targeted tests ran at the final commit, and records that. Apply the usual severity tiers to findings the self-check should have caught. Close qualifying mechanical gate findings per "Fixed archiving". Record the missed check on the card. Its tier and disposition determine the repair obligation. A non-blocking item may be deferred with a basis and cannot by itself require another fix round.
+- Before review, the author completes `KANDER-CODE-RULES.md` "Delivery Self-Check" and records it. Apply the usual severity tiers to findings the self-check should have caught. Close qualifying mechanical gate findings per "Fixed archiving". Record the missed check on the card. Its tier and disposition determine the repair obligation. A non-blocking item may be deferred with a basis and cannot by itself require another fix round.
 
 **Review Base**
 
-- With the Git module enabled, the base of a dedicated task branch is the full mainline branch SHA (`KANDER-GIT-RULES.md` "Branches and Worktrees") most recently used to create it from the mainline branch or rebase it onto the mainline branch. Fixes under the same base do not change it.
+- The base of a dedicated task branch is the full mainline branch SHA (`KANDER-GIT-RULES.md` "Branches and Worktrees") most recently used to create it from the mainline branch or rebase it onto the mainline branch. Fixes under the same base do not change it.
 - The base is frozen once review starts; never chase the mainline branch by rebasing before the loop ends. After a clean integration rebase, the base moves to the new base point; an integration merge commit keeps the reviewed history unchanged. Whether to re-review follows the one-time gate in `snippets/git-integrate.md` "Integration and Cleanup".
 
 A standard review has two stages. Whether each role runs is resolved per "Review Stages" and its focus per "Review Profiles"; skipped roles are marked N/A. Stage one is `PMQA`; stage two is `Security` after stage one passes. Non-mechanical fixes receive incremental re-review by the role that reported them. Security fixes do not reopen PMQA:

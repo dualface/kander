@@ -4,7 +4,7 @@ Source: new in this file
 
 ## Purpose and users
 
-Shows, initializes, and changes the project policy: the five configuration values the server keeps per project for every client. They are `git.branch_mode`, `review_stages` (`large` and `small`, each with `PMQA` and `Security`), `rules` (the module switches), `agent_language`, and `issue.result_on_done`. Every other key stays host configuration. Used by the user; any client bound to the project may change the policy.
+Shows, initializes, and changes the project policy: the four configuration values the server keeps per project for every client. They are `git.branch_mode`, `review_stages` (`large` and `small`, each with `PMQA` and `Security`), `agent_language`, and `issue.result_on_done`. Every other key stays host configuration. Used by the user; any client bound to the project may change the policy.
 
 ## Syntax
 
@@ -18,7 +18,7 @@ kander policy set <key> <value>
 
 - `show`: no arguments.
 - `init --yes`: write without the confirmation question.
-- `set <key> <value>`: `<key>` is one leaf path of the policy: `git.branch_mode`, `review_stages.<large|small>.<PMQA|Security>`, `rules.<module>` (a module this version knows), `agent_language`, or `issue.result_on_done`. `<value>` is `true` or `false` for a `rules.<module>` key and the text of the value for the others; the server checks it with the configuration rules.
+- `set <key> <value>`: `<key>` is one leaf path of the policy: `git.branch_mode`, `review_stages.<large|small>.<PMQA|Security>`, `agent_language`, or `issue.result_on_done`. `<value>` is the text of the value; the server checks it with the configuration rules.
 
 ## Examples
 
@@ -53,7 +53,7 @@ kander policy set review_stages.large.Security required
 
 ## Rejections
 
-- An unknown subcommand, a wrong number of arguments, an unknown option, a `set` key outside the list above, or a `rules.<module>` value other than `true` or `false` is a usage error, exit 2.
+- An unknown subcommand, a wrong number of arguments, an unknown option, or a `set` key outside the list above (a `rules.<module>` key included) is a usage error, exit 2.
 - `init` without `--yes` when the call is not from a terminal (including every `--json` call) is a usage error, exit 2, before anything is read or written.
 - `init` when the policy already has a revision above 0 fails with `policy_already_set`; use `set`. `set` while the project has no policy fails with `project_policy_unset`; use `init`.
 - A write whose revision is no longer the current one fails with `policy_revision_conflict` (HTTP 409) and changes nothing; read the policy again and repeat the change.

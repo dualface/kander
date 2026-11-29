@@ -1,6 +1,6 @@
 # Kander Rule Loading
 
-This file says where Kander is installed, which optional rule files exist, and when each one is read. `KANDER-AGENTS.md` sends every session here after the configuration and `KANDER-BASE-RULES.md`. This file is read in every session and is not controlled by the module switches.
+This file says where Kander is installed, which rule files exist, and when each one is read. `KANDER-AGENTS.md` sends every session here after the configuration and `KANDER-BASE-RULES.md`. This file is read in every session.
 
 ## Scope
 
@@ -26,27 +26,22 @@ Kander is installed globally, once per user; there is no project install. The ru
 - Commit messages, comments, and identifiers follow project conventions.
 - `language` selects only Kander's interface language.
 
-## Optional Modules
+## Rule Files
 
-| Config key            | Rule file                       | When to read                                          |
-| --------------------- | ------------------------------- | ----------------------------------------------------- |
-| `rules.code`          | `KANDER-CODE-RULES.md`          | When enabled, before changing code or verifying       |
-| `rules.collaboration` | `KANDER-COLLABORATION-RULES.md` | When enabled, when starting a collaborative task      |
-| `rules.git`           | `KANDER-GIT-RULES.md`           | When enabled, before branch, commit, or integration   |
-| `rules.task_intake`   | `KANDER-TASK-INTAKE-RULES.md`   | When enabled, whenever a request is expected to change code, before any code write; also for a new bug or feature request |
-| `rules.task_groups`   | `KANDER-TASK-GROUP-RULES.md`    | When enabled, when planning or running a task group   |
-| `rules.review`        | `KANDER-REVIEW-RULES.md`        | When enabled, to decide review triggers and execution |
-| `rules.reporting`     | `KANDER-REPORTING-RULES.md`     | When enabled, when reporting at the end of a task     |
+Every rule file applies to every project. Read each one when its trigger arrives:
 
-- Read `KANDER-KANBAN-RULES.md` whenever kanban commands are used.
-- Read `KANDER-ISSUE-RULES.md` whenever a GitHub issue is imported, investigated, or taken over, including a session started by `kander issue triage` or the issues overlay. Its untrusted-data and binding clauses are security requirements and ignore the switches.
-- Read `leader/leader.md` when the user assigns project-wide leadership responsibility, or when continuing an existing leader role as feedback arrives or a patrol runs.
-- `task_groups` depends on `git`.
-- `review` reads the "Delivery Self-Check" of `KANDER-CODE-RULES.md` only when `code` is also on; with `code` off, `KANDER-REVIEW-RULES.md` "Preconditions and Execution" states what the author checks before review instead.
-- With `task_intake` off, no plan options are presented and cards are created manually; a task group is still possible when `task_groups` is on.
-- With `git` off, a single card follows the user's own working directory, branch, and delivery flow.
-- With `review` off, no review is requested automatically, but `kander review` may still be invoked explicitly.
-- With `reporting` off, real card results and the necessary execution records are still required.
+| Rule file                       | When to read                                                                  |
+| ------------------------------- | ----------------------------------------------------------------------------- |
+| `KANDER-CODE-RULES.md`          | Before changing code or verifying                                             |
+| `KANDER-COLLABORATION-RULES.md` | When starting a collaborative task                                            |
+| `KANDER-GIT-RULES.md`           | Before a branch, commit, or integration                                       |
+| `KANDER-TASK-INTAKE-RULES.md`   | Before the first code write of a request expected to change code; also for a new bug or feature request |
+| `KANDER-TASK-GROUP-RULES.md`    | When planning or running a task group                                         |
+| `KANDER-REVIEW-RULES.md`        | To decide review triggers and execution                                       |
+| `KANDER-REPORTING-RULES.md`     | When reporting at the end of a task                                           |
+| `KANDER-KANBAN-RULES.md`        | Whenever kanban commands are used                                             |
+| `KANDER-ISSUE-RULES.md`         | Whenever a GitHub issue is imported, investigated, or taken over, including a session started by `kander issue triage` or the issues overlay |
+| `leader/leader.md`              | When the user assigns project-wide leadership responsibility, or when continuing an existing leader role as feedback arrives or a patrol runs |
 
 ## Phase Snippets
 
@@ -60,9 +55,9 @@ Phase rules live in `snippets/`; prompts and rule references name what to read. 
 | `snippets/failure-recovery.md` | Terminating a card; a stopped or lost executing agent |
 | `snippets/coordinator-checkpoints.md` | Task group checkpoints |
 | `snippets/review-evidence-gate.md` | Before `move done`; review plans, batches, closures |
-| `snippets/git-sync.md` | Around work items, before review and delivery (Git module) |
-| `snippets/git-integrate.md` | Integrating a branch into its target (Git module) |
-| `snippets/report-orchestration.md` | The orchestration summary (reporting module) |
+| `snippets/git-sync.md` | Around work items, before review and delivery (Git rules) |
+| `snippets/git-integrate.md` | Integrating a branch into its target (Git rules) |
+| `snippets/report-orchestration.md` | The orchestration summary (reporting rules) |
 | `snippets/execute-group-member.md` | Executing a task group member (start, resume, takeover, sync) |
 | `snippets/orchestrate-start.md` | Orchestrating a task group: start entry to receiving deliveries |
 | `snippets/orchestrate-review.md` | Review batches, dispatch-back, batch closure |
@@ -78,6 +73,6 @@ In a sentence that directs the agent, `must` marks an obligation, `never` marks 
 
 ## Rule Precedence
 
-- Explicit user instructions in the current session > the project-level `AGENTS.md` or `CLAUDE.md` closest to the target file > the user's own global rules > enabled Kander modules and the current scope's configuration > module defaults.
+- Explicit user instructions in the current session > the project-level `AGENTS.md` or `CLAUDE.md` closest to the target file > the user's own global rules > the Kander rule files and the current scope's configuration > the configuration defaults.
 - A prompt Kander renders carries instance facts (task ID, dispatch ID, epoch, paths, language, size) and the exact command lines to run; those are authoritative for that run. The protocol itself comes from the rule files and the snippets, never from a prompt.
 - When `AGENTS.md` and `CLAUDE.md` in the same directory conflict and no user instruction resolves it, stop only the affected operation and ask the user.

@@ -44,11 +44,11 @@ kander config
 
 ## Project policy
 
-The server keeps one project policy per project (`snippets/commands/policy.md`): `git.branch_mode`, `review_stages`, `rules`, `agent_language`, and `issue.result_on_done`. `kander config` never asks the server for it. It reads the local policy cache that the last command that opened the project wrote, keyed by the server and the project.
+The server keeps one project policy per project (`snippets/commands/policy.md`): `git.branch_mode`, `review_stages`, `agent_language`, and `issue.result_on_done`. `kander config` never asks the server for it. It reads the local policy cache that the last command that opened the project wrote, keyed by the server and the project.
 
 - With a valid cache of a policy whose revision is above 0, those five values in the output are the cached policy values, whatever `config.json` and `.kander-config.json` say, and `project_policy` is `{"epoch": "...", "revision": N, "source": "server_cache"}`.
 - Otherwise the five values are the local ones and `project_policy.source` is `local`, with one notice: `project_policy_cache_missing` when no cache exists yet, `project_policy_unset` when the server answered that the project has no policy (run `kander policy init`), and `project_policy_cache_invalid` when the cache cannot be read or does not validate. The next command that opens the project replaces an invalid cache. A checkout without a project binding has `project_policy` `{"revision": 0, "source": "local"}` and no notice.
-- A key of the cached policy that this version does not know (a rule module of a newer version, for example) is ignored with a `project_policy_ignored` notice. A rule module this version knows and the policy leaves out takes its default.
+- A key of the cached policy that this version does not know (a key of a newer version, for example) is ignored with a `project_policy_ignored` notice. The retired `rules` key of a policy that an earlier version wrote is dropped without a notice.
 - Each value of `config.json` or `.kander-config.json` that the policy replaces with another value is one `project_policy_override` notice: the JSON path, the file, the file value, and the policy value. The files are not changed, and no command writes a policy value into them.
 
 ## Rejections

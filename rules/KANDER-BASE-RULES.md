@@ -1,17 +1,16 @@
 # Kander Minimal Tool Protocol
 
-This file constrains the tool and the language used with the user. It does not prescribe communication style, architecture, code verification, Git, or automatic review flows; those are the optional modules.
+This file constrains the tool and the language used with the user. Communication style, architecture, code verification, Git, and review flows are in the other rule files that `KANDER-LOADING-RULES.md` lists.
 
 - Read the current scope's configuration first, as described in `KANDER-AGENTS.md`.
 - Talk to the user, and write cards, records, and reports, in the `agent_language` from the configuration, or in the card's `LANGUAGE` when working on a task card.
 - English wording that a rule file gives for text shown to the user (option lists, report templates, example questions) fixes the meaning, numbering, and order, not the words. Present that text in the same language. Keep identifiers, command lines, paths, SHAs, card states, and fixed values such as `None` and `N/A` verbatim.
-- Read `KANDER-KANBAN-RULES.md` whenever kanban commands are used; no optional module needs to be enabled.
 - Before running any `kander` command in this session, read `<rules root>/snippets/commands/README.md` once. Before the first use of a command, read its contract file.
-- Tool boundary failures must be reported. Bypassing them with ordinary file operations, or by controlling the agent directly, is forbidden. The module switches never change arguments, data structures, path validation, or process isolation.
+- Tool boundary failures must be reported. Bypassing them with ordinary file operations, or by controlling the agent directly, is forbidden. No configuration value changes arguments, data structures, path validation, or process isolation.
 
 ## Single Review
 
-- `kander review` is a single-review tool that can be invoked explicitly; its contract, including run and batch identity, publication, and reviewer isolation, is `snippets/commands/review.md`. Invoking it does not enable the full review or Git flow.
+- `kander review` is a single-review tool that can be invoked explicitly; its contract, including run and batch identity, publication, and reviewer isolation, is `snippets/commands/review.md`. `KANDER-REVIEW-RULES.md` decides when a review applies and what evidence it needs.
 
 ## Installation and Task Files
 

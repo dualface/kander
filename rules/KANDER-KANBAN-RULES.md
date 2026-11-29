@@ -2,7 +2,7 @@
 
 ## Applicability
 
-- Read this file when actually using kanban commands: first the configuration per `KANDER-AGENTS.md`, then enabled modules as needed. This file does not by itself require intake guidance, the Git workflow, review, or fixed reports.
+- Read this file when actually using kanban commands: first the configuration per `KANDER-AGENTS.md`, then the other rule files as `KANDER-LOADING-RULES.md` says. This file defines the board and its commands; intake, the Git workflow, review, and reports are in their own rule files.
 - This file governs the board managed by the `kander` command of the current scope (selected per `KANDER-LOADING-RULES.md` "Scope"). User instructions and target project rules take precedence; cards only store the task contract and execution records and never override user decisions, project rules, or security gates.
 - Before operating on the board, read this file under the rules root, then the target card.
 
@@ -195,7 +195,7 @@ Before creating, completing, updating, or reviewing card content, read `snippets
   - Security: touches authentication, authorization, credentials, signing, cryptography, or another trust boundary.
   - Uncertainty: a design choice is still open at creation, the card is a contract card of a task group, or it revises the design of an earlier delivery whose assumptions failed. A follow-up card that only applies deferred or non-blocking findings does not meet this by that fact alone.
   A card whose whole change and verification fit one `IMPLEMENTATION` entry and meet none of these is `small`. Group membership grants no exemption: assess every member independently; how a request is split is governed by `KANDER-TASK-GROUP-RULES.md` "Task Splitting and Task Groups", not by `SIZE`.
-- Cards keep optional task group fields and dependency records. With task_groups off, every request becomes a single card, whatever the number of goals; when on, plan and execute per `KANDER-TASK-GROUP-RULES.md`, with git also on. Intake guidance belongs to `KANDER-TASK-INTAKE-RULES.md` and is read only when `rules.task_intake=true`; a user operating the board directly does not need it.
+- Cards keep optional task group fields and dependency records. Plan and execute task groups per `KANDER-TASK-GROUP-RULES.md`. Intake guidance belongs to `KANDER-TASK-INTAKE-RULES.md`; a user operating the board directly does not need it.
 - `kander new` creates the template in backlog; the caller fills in the full contract and the detailed plan per `snippets/card-content.md` "Required Plan for New Cards" from confirmed content, in the card's `LANGUAGE`, and never writes suggestions as user decisions.
 
 ### Explicit Migration and Maintenance

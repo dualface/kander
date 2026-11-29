@@ -59,18 +59,17 @@ Author: [dualface](https://github.com/dualface)
 
 ![Review settings: Agent, model, and review stage for each review role](images/how-to-advance-tasks/review-agents.png)
 
-## Customize Rule Modules as Needed
+## The Full Workflow Always Applies
 
 - The full workflow yields the highest quality.
-- Unneeded rule modules can be disabled.
-
-![Rule module settings: workflow preset and per-module switches](images/how-to-advance-tasks/rule-modules.png)
+- Every Kander rule applies to every project.
+- The Branch and issues page of Options keeps only the branch mode and the GitHub issue completion handoff.
 
 ## Open Source, Auditable, Customizable
 
 - Audit the rule definitions thoroughly.
 - Custom rules take higher priority.
-- Disable kander's rule modules and replace them with your own.
+- Override kander's rules with your own in the project `AGENTS.md` or `CLAUDE.md`.
 
 ## Thank You
 

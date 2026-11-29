@@ -21,9 +21,7 @@ The main path means that the applicable release conditions have been satisfied. 
 
 ## Configuration projection
 
-- `rules.task_intake` controls the plan-confirmation node.
-- `rules.git` controls the delivery-and-integration node. Completion remains visible when Git is disabled.
-- `rules.review=false` hides all review stages and their loops and adds a note below the chart.
+- The plan-confirmation, delivery-and-integration, and completion nodes are always visible, because every rule file applies.
 - A role with policy `skip` has no visible node or loop; the surrounding main-path nodes connect directly. `auto` remains visible as conditional because the options page has no concrete task to classify. `required` applies only when review is triggered, subject to higher-precedence instructions.
 - Self-check, reporting details, collaboration rules, and task-group orchestration do not add nodes. The chart is a main-path overview, not a complete task-group state machine.
 

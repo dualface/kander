@@ -144,7 +144,7 @@ started-unresolved: <task-id> window=<address> reason=<reason>
   - tmux, tmux-session, or herdr single card: the executing agent reports to the user in its own window or tab; the starter does not patrol. Right after a successful start, tell the user that this session does not track the task, the session can end, and the next task gets a new session. `tmux-session` also gives the session name and attach command, `herdr` the tab and pane id. When the user explicitly asks for tracking, coordinate as a foreground single card.
   - console single card: the executing agent reports in a separate Windows console; the starter does not capture output. After a successful start, give the PID (usable only for read-only existence checks) and say that this session does not track progress; on an explicit tracking request, coordinate as a foreground single card.
   - orchestrator session (`kander orchestrate`): cards it starts are monitored per `snippets/orchestrate-sessions.md` "Orchestrator Sessions" whatever their launcher.
-  - task group: only when the module is enabled and dependencies are satisfied, orchestrate per `KANDER-TASK-GROUP-RULES.md`, performing applicable review, integration, and wrap-up; a successful start does not release that responsibility.
+  - task group: only when dependencies are satisfied, orchestrate per `KANDER-TASK-GROUP-RULES.md`, performing applicable review, integration, and wrap-up; a successful start does not release that responsibility.
 
 ## Output
 

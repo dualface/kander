@@ -59,18 +59,17 @@
 
 ![审核 Agent 与模型设置: 每个审核角色分别指定 Agent、模型和审核环节](images/how-to-advance-tasks/review-agents.png)
 
-## 根据需要定制规则集
+## 完整工作流始终生效
 
 - 完整工作流可以获得最高的质量回报.
-- 可以禁用不需要的规则集.
-
-![规则模块设置: 工作流预设和各规则模块开关](images/how-to-advance-tasks/rule-modules.png)
+- 所有规则对每个项目都生效.
+- 选项面板的「流程设置」页只保留分支模式和 GitHub issue 完成后的处理.
 
 ## 开源, 可审计, 可定制
 
 - 充分审计规则定义.
 - 自定义规则具有更高的优先级.
-- 禁用 kander 的规则集, 用自己的规则集替代.
+- 在项目的 `AGENTS.md` 或 `CLAUDE.md` 里写自己的规则, 覆盖 kander 的规则.
 
 ## 感谢
 

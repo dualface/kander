@@ -2,4 +2,4 @@
 
 {{.Message}}
 
-Continue under {{.Agents}}, the command contract, and the loaded modules.{{.PhaseSnippets}}
+Continue under {{.Agents}}, the command contract, and the rule files.{{.PhaseSnippets}}
