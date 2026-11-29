@@ -11,6 +11,8 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n"
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
@@ -95,7 +97,8 @@ func TestClaimReadsAStalePolicyAgainAndRetriesOnce(t *testing.T) {
 	limit.Store(bumps.Load() + 2)
 	code, _, errOut := runService(remote.NewMoveCommand, second, "working", "--owner", "claude")
 	if code == 0 || !strings.Contains(errOut, "revision 4") || !strings.Contains(errOut, "kander policy show") ||
-		!strings.Contains(errOut, "changed again") || !strings.Contains(errOut, "the request was made with revision") {
+		!strings.Contains(errOut, "changed again") || !strings.Contains(errOut, "the request was made with revision") ||
+		!strings.Contains(errOut, changedPrefix) {
 		t.Fatalf("second stale refusal: %d %q", code, errOut)
 	}
 	if shown, err := session.Project.Show(t.Context(), second); err != nil || shown.State != "todo" {
@@ -138,9 +141,20 @@ func zeroClaimRevision(t *testing.T, failPolicyAfter bool) *policyServer {
 	})
 }
 
+// changedPrefix is the generic English text of policy_revision_stale that the
+// command output puts in front of a refusal of a policy that changed.
+var changedPrefix = i18n.Text("en", "remote.error_policy_revision_stale")
+
 // staleClaim inits the policy, then claims a card through a server that sees
 // revision 0 on every claim, and returns the command's result.
 func staleClaim(t *testing.T, srv *policyServer, jsonOutput bool) (int, string, string) {
+	t.Helper()
+	return staleClaimIn(t, srv, "", jsonOutput)
+}
+
+// staleClaimIn is staleClaim with the claim run as under --lang lang; an empty
+// lang keeps the configured English.
+func staleClaimIn(t *testing.T, srv *policyServer, lang string, jsonOutput bool) (int, string, string) {
 	t.Helper()
 	a := newServiceClient(t, srv.url(), nil)
 	a.use(t)
@@ -152,6 +166,13 @@ func staleClaim(t *testing.T, srv *policyServer, jsonOutput bool) (int, string, 
 	args := []string{task, "working", "--owner", "claude"}
 	if jsonOutput {
 		args = append([]string{"--json"}, args...)
+	}
+	if lang != "" {
+		// The --lang override lives in the process, so it is undone for the next test.
+		t.Setenv(config.EnvLang, lang)
+		t.Setenv(config.EnvLangCLI, "1")
+		config.ApplyLanguageArgument([]string{"kander", "--lang", lang})
+		t.Cleanup(func() { config.ApplyLanguageArgument([]string{"kander"}) })
 	}
 	code, out, errOut := runService(remote.NewMoveCommand, args...)
 	if shown, err := session.Project.Show(t.Context(), task); err != nil || shown.State != "todo" {
@@ -202,6 +223,29 @@ func TestSecondStaleRefusalWithTheCurrentRevisionKeepsTheCode(t *testing.T) {
 	if result.Error.Code != api.CodePolicyRevisionStale || !strings.Contains(result.Error.Message, "revision 0") {
 		t.Fatalf("error: %+v", result.Error)
 	}
+	if code != 1 || strings.Contains(result.Error.Message, changedPrefix) {
+		t.Fatalf("exit %d, message with the changed prefix: %q", code, result.Error.Message)
+	}
+}
+
+// The same-revision refusal is shown without the generic text of the code,
+// which says that the policy changed, in every interface language.
+func TestSecondStaleRefusalWithTheCurrentRevisionHasNoChangedPrefix(t *testing.T) {
+	for _, tc := range []struct{ lang, want string }{
+		{"en", "The server refused this request as stale although this client read revision"},
+		{"cn", "策略并没有再被修改"},
+		{"ja", "ポリシーは変更されていません"},
+	} {
+		t.Run(tc.lang, func(t *testing.T) {
+			code, _, errOut := staleClaimIn(t, zeroClaimRevision(t, false), tc.lang, false)
+			if code != 1 || !strings.Contains(errOut, tc.want) {
+				t.Fatalf("exit %d, message lacks %q: %q", code, tc.want, errOut)
+			}
+			if prefix := i18n.Text(tc.lang, "remote.error_policy_revision_stale"); strings.Contains(errOut, prefix) {
+				t.Fatalf("message has the changed prefix %q: %q", prefix, errOut)
+			}
+		})
+	}
 }
 
 // When the server's revision cannot be read, the second stale refusal keeps
@@ -211,7 +255,7 @@ func TestSecondStaleRefusalWithoutTheServerRevisionKeepsTheChangedMessage(t *tes
 	if code == 0 {
 		t.Fatalf("claim succeeded: %q", errOut)
 	}
-	for _, want := range []string{"changed again", "server is at revision ?", "the request was made with revision 0", "kander policy show"} {
+	for _, want := range []string{"changed again", "server is at revision ?", "the request was made with revision 0", "kander policy show", changedPrefix} {
 		if !strings.Contains(errOut, want) {
 			t.Fatalf("message lacks %q: %q", want, errOut)
 		}

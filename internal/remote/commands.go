@@ -55,7 +55,9 @@ func fail(err error) error { return command.Exit(command.Fail(err)) }
 func init() { command.RegisterClassifier(classify) }
 
 // classify gives the failures of the service session their stable codes and texts: a board
-// rejection by its board code with the service text, another service error by its API code, an
+// rejection by its board code with the service text, another service error by its API code with
+// the generic text of the code in front of the service text (except a stale refusal that names the
+// server's current revision as the one the client read, whose text contradicts that prefix), an
 // unreachable service, and a checkout without a project binding.
 func classify(err error) (code, message string, ok bool) {
 	var e *api.Error
@@ -71,6 +73,9 @@ func classify(err error) (code, message string, ok bool) {
 		}
 		if e.BoardCode != "" {
 			return e.BoardCode, e.Message, true
+		}
+		if notCarried := (*staleNotCarried)(nil); errors.As(err, &notCarried) {
+			return e.Code, e.Message, true
 		}
 		return e.Code, config.Text("remote.error_"+e.Code) + ": " + e.Message, true
 	case client.IsUnreachable(err):
