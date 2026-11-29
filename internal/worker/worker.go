@@ -66,6 +66,10 @@ type Options struct {
 	// worker from the one that handed over to it in the same process.
 	Version func() string
 	PID     func() int
+	// ResolveEnvironment resolves the user environment that becomes the base environment of the
+	// external commands the worker runs (environment.go). The command sets the platform's
+	// resolver; a nil one, as in tests that do not set it, leaves the environment as it is.
+	ResolveEnvironment EnvironmentResolver
 	// WriteRecord publishes worker.json; the default is remote.WriteWorkerRecord.
 	WriteRecord func(home string, r remote.WorkerRecord) error
 	// Stop overrides process termination in tests. The default verifies the
@@ -187,12 +191,16 @@ func managedOptions(o Options, managed bool, goos string) Options {
 	return o
 }
 
+// platformResolver is the resolver of the user environment kander worker uses; tests replace it
+// so no login shell of the machine runs.
+var platformResolver = defaultResolver
+
 // runWorker logs the ignored configuration once and serves until ctx ends or the worker is idle.
 // It returns the exit status of the command.
 func runWorker(ctx context.Context, home string, logOut io.Writer) int {
 	logger := slog.New(slog.NewJSONHandler(logOut, nil))
 	logIgnoredConfig(logger)
-	err := Serve(ctx, managedOptions(Options{Home: home, Logger: logger}, process.Managed(), runtime.GOOS))
+	err := Serve(ctx, managedOptions(Options{Home: home, Logger: logger, ResolveEnvironment: platformResolver()}, process.Managed(), runtime.GOOS))
 	if errors.Is(err, ErrRunning) {
 		return 0
 	}
@@ -281,18 +289,35 @@ func Serve(ctx context.Context, o Options) error {
 	if err != nil {
 		o.Logger.Warn("the executable of this worker cannot be identified; handover to a replaced binary is off", "error", err)
 	}
+	// The fallback base environment is in place before anything runs; the first resolution
+	// replaces it below. The process environment itself never changes, so a successor started
+	// at a handover gets the service environment and resolves on its own.
+	var env *environment
+	if o.ResolveEnvironment != nil {
+		env = newEnvironment(o, nativeEnvPlatform)
+		defer process.SetBaseEnvironment(nil)
+	}
 	// The record only serves diagnostics, so a failed write is logged and the
 	// worker renews as usual. The record of the worker before this one is
 	// removed then: left in place it would name that worker's version and pid.
-	if err := o.WriteRecord(o.Home, remote.WorkerRecord{
-		Version: o.Version(), PID: o.PID(), Executable: self.path(),
-		Handover: self.enabled(), Managed: o.Managed, StartedAt: o.Now(),
-	}); err != nil {
-		o.Logger.Error("worker record could not be written", "error", err)
-		if err := remote.RemoveWorkerRecord(o.Home); err != nil {
-			o.Logger.Error("the record of the earlier worker could not be removed", "error", err)
+	// It is written before the first renewal, and again once the resolution ended.
+	recordedStart := o.Now()
+	writeRecord := func() {
+		record := remote.WorkerRecord{
+			Version: o.Version(), PID: o.PID(), Executable: self.path(),
+			Handover: self.enabled(), Managed: o.Managed, StartedAt: recordedStart,
+		}
+		if env != nil {
+			env.state.apply(&record)
+		}
+		if err := o.WriteRecord(o.Home, record); err != nil {
+			o.Logger.Error("worker record could not be written", "error", err)
+			if err := remote.RemoveWorkerRecord(o.Home); err != nil {
+				o.Logger.Error("the record of the earlier worker could not be removed", "error", err)
+			}
 		}
 	}
+	writeRecord()
 	o.Logger.Info("worker started", "version", o.Version(), "pid", o.PID(), "executable", self.path(), "managed", o.Managed)
 	// Registered after the lock release, so it runs first: only the worker that
 	// holds worker.lock acts on credentials.
@@ -300,6 +325,13 @@ func Serve(ctx context.Context, o Options) error {
 	defer w.stopRenewals()
 	w.startPolicyRefresh(ctx)
 	defer w.stopPolicyRefresh()
+	// Renewals only call the server and never wait for the resolution. The work loop and the
+	// host agent run terminal CLIs, git, and kander start, so they start once it ended.
+	if env != nil {
+		env.resolve(ctx)
+		w.envSource = env.state.source
+		writeRecord()
+	}
 	defer w.startHostAgent(ctx)()
 	idleSince := o.Now()
 	ticker := time.NewTicker(o.Tick)
@@ -348,6 +380,9 @@ type loop struct {
 	// replays belongs to the work loop: the open managed answers of each
 	// credential (answer_replay.go).
 	replays map[credentialKey]*replayTable
+	// envSource is the source of the base environment once the first resolution ended; empty
+	// when the worker resolves none. Serve sets it before the work loop and the host agent run.
+	envSource string
 
 	// mu guards every field below. It is held for map reads and writes only,
 	// never across a call to the server or the file system.

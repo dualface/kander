@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 var gitOverrideVars = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"}
@@ -88,8 +89,10 @@ func ensureWindowsPathNofollowSafe(path string) (string, error) {
 	return abs, nil
 }
 
+// gitSubprocessEnv is process.Environ without the Git override variables: in the worker the base
+// environment, anywhere else the process environment.
 func gitSubprocessEnv() []string {
-	env := os.Environ()
+	env := process.Environ()
 	out := make([]string, 0, len(env))
 	blocked := map[string]struct{}{}
 	for _, name := range gitOverrideVars {
@@ -113,6 +116,18 @@ func gitSubprocessEnv() []string {
 	return out
 }
 
+// gitCommand is a git command found through the PATH of process.LookPath, with
+// gitSubprocessEnv. A git that cannot be found keeps its name, so running it reports that.
+func gitCommand(args ...string) *exec.Cmd {
+	program, err := process.LookPath("git")
+	if err != nil {
+		program = "git"
+	}
+	cmd := exec.Command(program, args...)
+	cmd.Env = gitSubprocessEnv()
+	return cmd
+}
+
 func gitMainWorktree(directory string) (string, error) {
 	target, err := lexicalAbsolute(directory)
 	if err != nil {
@@ -122,8 +137,7 @@ func gitMainWorktree(directory string) (string, error) {
 	if err != nil || !info.IsDir() {
 		return "", nil
 	}
-	cmd := exec.Command("git", "-C", target, "worktree", "list", "--porcelain")
-	cmd.Env = gitSubprocessEnv()
+	cmd := gitCommand("-C", target, "worktree", "list", "--porcelain")
 	output, err := cmd.Output()
 	if err != nil {
 		return "", nil
@@ -198,8 +212,7 @@ func GitInfoExcludePath(gitRoot string) (string, error) {
 }
 
 func gitExcludePath(gitRoot string) (string, error) {
-	cmd := exec.Command("git", "-C", gitRoot, "rev-parse", "--git-path", "info/exclude")
-	cmd.Env = gitSubprocessEnv()
+	cmd := gitCommand("-C", gitRoot, "rev-parse", "--git-path", "info/exclude")
 	output, err := cmd.Output()
 	if err != nil {
 		return "", configErrorfWrap(err, "board.cannot_locate_git_info_exclude")

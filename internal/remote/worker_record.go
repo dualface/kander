@@ -36,6 +36,16 @@ type WorkerRecord struct {
 	// successor such a worker handed over to.
 	Managed   bool      `json:"managed"`
 	StartedAt time.Time `json:"started_at"`
+	// EnvSource names where the base environment of the external commands the worker runs came
+	// from: login_shell, user_registry, scan_path, or inherited. Empty for an older worker.
+	EnvSource string `json:"env_source,omitempty"`
+	// EnvResolvedAt is the time the last resolution of the user environment succeeded.
+	EnvResolvedAt time.Time `json:"env_resolved_at,omitzero"`
+	// EnvAttemptedAt is the time the last resolution ended; zero while the first one runs.
+	EnvAttemptedAt time.Time `json:"env_attempted_at,omitzero"`
+	// EnvError summarizes why the last resolution failed: one line of at most 512 bytes. It
+	// never holds a variable value of the environment.
+	EnvError string `json:"env_error,omitempty"`
 }
 
 // WorkerRecordState says what a read of the worker record found.

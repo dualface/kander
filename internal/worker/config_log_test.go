@@ -145,6 +145,7 @@ func TestWorkerStartsWhenTheConfigurationCannotBeLoaded(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := filepath.Join(t.TempDir(), "client")
+	stubPlatformResolver(t)
 	var log syncBuffer
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()

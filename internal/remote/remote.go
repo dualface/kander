@@ -141,8 +141,7 @@ func GitRemote(ctx context.Context, dir string) string {
 func ResolveGitRemote(ctx context.Context, dir string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", dir, "remote", "get-url", "--all", "origin")
-	out, err := cmd.Output()
+	out, err := gitProcess(ctx, "-C", dir, "remote", "get-url", "--all", "origin").Output()
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -156,12 +155,25 @@ func ResolveGitRemote(ctx context.Context, dir string) (string, error) {
 	return value, nil
 }
 
+// gitProcess is a git command found through the PATH of process.LookPath, with process.Environ:
+// in the worker the base environment, anywhere else the process environment. A git that cannot
+// be found keeps its name, so running it reports that.
+func gitProcess(ctx context.Context, args ...string) *exec.Cmd {
+	program, err := process.LookPath("git")
+	if err != nil {
+		program = "git"
+	}
+	cmd := exec.CommandContext(ctx, program, args...)
+	cmd.Env = process.Environ()
+	return cmd
+}
+
 // ProjectDir returns the main worktree of the repository at dir, or dir when
 // it is not in a Git repository. Agents start there, as in v1.
 func ProjectDir(dir string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "git", "-C", dir, "worktree", "list", "--porcelain").Output()
+	out, err := gitProcess(ctx, "-C", dir, "worktree", "list", "--porcelain").Output()
 	if err == nil {
 		first, _, _ := strings.Cut(string(out), "\n")
 		if main, ok := strings.CutPrefix(first, "worktree "); ok && filepath.IsAbs(main) {

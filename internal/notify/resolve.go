@@ -2,15 +2,15 @@ package notify
 
 import (
 	"context"
-	"os/exec"
 	"time"
 
 	"github.com/dualface/kander/v2/internal/liveness"
+	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/terminal"
 )
 
 var (
-	lookPath = exec.LookPath
+	lookPath = process.LookPath
 	sleepFn  = time.Sleep
 	nowFn    = time.Now
 )
