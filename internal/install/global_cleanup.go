@@ -1,16 +1,11 @@
 package install
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
-	"strings"
-	"sync/atomic"
-	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
@@ -20,30 +15,19 @@ import (
 // global rules location. Earlier releases wrote load commands, reference blocks, symlinks, or
 // ~/.cursor/rules/kander.mdc into global agent rules files, an AGENTS.md link next to
 // KANDER-AGENTS.md, flat rule files in ~/.agents/, the pi rules extension, and the bundled
-// kander-leader skill. CleanLegacy removes all of those in one shared entry point, records the
-// finished configuration directories and cleanup version in a marker file below the rules root,
-// and serializes concurrent runs with a lock file next to it.
+// kander-leader skill. CleanLegacy removes all of those in one shared entry point, which install
+// and doctor run every time, and serializes concurrent runs with a lock file below the rules root.
 const (
-	// globalCleanupFileName records the cleanup version and configuration directories whose
-	// legacy artifacts have already been cleaned.
+	// globalCleanupFileName is the marker earlier releases wrote to skip the cleanup at startup;
+	// uninstall still removes it.
 	globalCleanupFileName = "kander-global-cleanup.json"
 	// globalCleanupLockName serializes the cleanup between kander processes.
 	globalCleanupLockName = "kander-global-cleanup.lock"
-	// legacyCleanupVersion bumps whenever new cleanup items are added, so existing markers
-	// written by an older release (version 0) trigger one automatic pass for the new items.
-	legacyCleanupVersion = 2
 )
-
-// globalCleanupState is the content of the marker file.
-type globalCleanupState struct {
-	Version    int      `json:"version,omitzero"`
-	ConfigDirs []string `json:"config_dirs"`
-}
 
 // LegacyCleanup is the result of one shared legacy cleanup run.
 type LegacyCleanup struct {
-	// Ran is false when the cleanup was not attempted: every configuration directory was
-	// already recorded at the current cleanup version, or another kander process held the lock.
+	// Ran is false when the cleanup was not attempted: another kander process held the lock.
 	Ran bool
 	// Removed lists the agent-side files Kander removed or rewrote without its content
 	// (global rules files, released pi extensions, unmodified managed leader skill files).
@@ -59,7 +43,7 @@ type LegacyCleanup struct {
 	Kept []UninstallItem
 	// LegacyRules records rule files removed from or kept at the previous flat rules root.
 	LegacyRules LegacyRulesMigration
-	// Err joins the failures; the marker is not written, so the next run tries again.
+	// Err joins the failures; the next doctor run tries again.
 	Err error
 }
 
@@ -72,7 +56,6 @@ type legacyCleanupPlan struct {
 	ExtensionItems []UninstallItem
 	SkillItems     []UninstallItem
 	SkillDirs      []string
-	ConfigDirs     []string
 	// Err joins the paths whose inspection failed, including an agent whose configuration
 	// directory or rules file could not be resolved.
 	Err error
@@ -111,7 +94,6 @@ func planLegacyAgentCleanup(paths config.InstallPaths) legacyCleanupPlan {
 func planGlobalInjectionCleanup(paths config.InstallPaths) legacyCleanupPlan {
 	var plan legacyCleanupPlan
 	seen := map[string]struct{}{}
-	dirs := map[string]struct{}{}
 	for _, agent := range config.ExecutionAgents {
 		root, _, err := agentConfigRoot(agent, paths)
 		if err != nil {
@@ -121,7 +103,6 @@ func planGlobalInjectionCleanup(paths config.InstallPaths) legacyCleanupPlan {
 		if root == "" {
 			continue
 		}
-		dirs[configDirKey(root)] = struct{}{}
 		target, err := GlobalRulesTarget(agent, paths)
 		if err != nil {
 			plan.GlobalItems = append(plan.GlobalItems, UninstallItem{Action: UninstallKeep, Path: agent, Reason: err.Error(), failed: true})
@@ -156,10 +137,6 @@ func planGlobalInjectionCleanup(paths config.InstallPaths) legacyCleanupPlan {
 			plan.GlobalItems = append(plan.GlobalItems, item)
 		}
 	}
-	for dir := range dirs {
-		plan.ConfigDirs = append(plan.ConfigDirs, dir)
-	}
-	slices.Sort(plan.ConfigDirs)
 	return plan
 }
 
@@ -187,55 +164,13 @@ func planLeaderSkillsRemoval(paths config.InstallPaths) ([]UninstallItem, []stri
 	return allItems, allDirs
 }
 
-// configDirKey normalizes a configuration directory for the marker: its path with symlinks
-// resolved when it exists, otherwise the cleaned path.
-func configDirKey(dir string) string {
-	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-		return resolved
-	}
-	return filepath.Clean(dir)
-}
-
-// AutoCleanLegacy is the shared cleanup every kander command runs first: it skips when the
-// marker already records every configuration directory at the current cleanup version, so it
-// acts once per directory per cleanup version. It never asks a question and never fails the command.
-func AutoCleanLegacy(paths config.InstallPaths) LegacyCleanup {
-	if testing.Testing() && !autoCleanInjected.Load() {
-		// A test of another package that runs a command must never touch the real home.
-		return LegacyCleanup{}
-	}
-	// Without the rules root, the cleanup runs only when there is something to remove: an
-	// earlier release may have installed the flat layout (~/.agents/KANDER-AGENTS.md),
-	// written global rules references, or installed the pi extension or leader skill, while
-	// a home Kander never used gets no marker or lock.
-	if info, err := os.Lstat(paths.RulesDir); (err != nil || !info.IsDir()) && !planRemovesContent(planLegacyAgentCleanup(paths)) {
-		return LegacyCleanup{}
-	}
-	return CleanLegacy(paths, false)
-}
-
-// planRemovesContent reports whether the plan edits or removes any file.
-func planRemovesContent(plan legacyCleanupPlan) bool {
-	return slices.ContainsFunc(plan.allItems(), func(item UninstallItem) bool {
-		return item.Action == UninstallEdit || item.Action == UninstallRemove
-	})
-}
-
-// autoCleanInjected lets a test of the automatic cleanup run it; every other test skips it.
-var autoCleanInjected atomic.Bool
-
-// CleanLegacy is the single legacy cleanup entry shared by install, doctor, version refresh,
-// and startup auto-cleanup. When force is true it runs regardless of the marker; when false
-// it skips if every current configuration directory is already recorded at legacyCleanupVersion.
+// CleanLegacy is the single legacy cleanup entry; only install and doctor call it, through the
+// install steps, and report what it did in the doctor report.
 // Order: global rules cleanup, ~/.agents/kander/AGENTS.md entry link, flat legacy rules
 // migration, pi rules extension cleanup, and bundled kander-leader skill cleanup (with digest
 // re-verification and empty directory pruning).
-func CleanLegacy(paths config.InstallPaths, force bool) LegacyCleanup {
+func CleanLegacy(paths config.InstallPaths) LegacyCleanup {
 	var result LegacyCleanup
-	plan := planLegacyAgentCleanup(paths)
-	if !force && plan.Err == nil && globalCleanupRecorded(paths, plan.ConfigDirs) {
-		return result
-	}
 	if err := fs.EnsureInheritedDirectoryPath(paths.RulesDir); err != nil {
 		result.Err = err
 		return result
@@ -261,11 +196,8 @@ func CleanLegacy(paths config.InstallPaths, force bool) LegacyCleanup {
 		return result
 	}
 	defer lock.Unlock()
-	// Another process may have finished between the first plan and the lock: plan again.
-	plan = planLegacyAgentCleanup(paths)
-	if !force && plan.Err == nil && globalCleanupRecorded(paths, plan.ConfigDirs) {
-		return result
-	}
+	// Plan under the lock, so a concurrent run's changes are seen.
+	plan := planLegacyAgentCleanup(paths)
 	result.Ran = true
 	result.Err = plan.Err
 	for _, item := range plan.allItems() {
@@ -290,6 +222,13 @@ func CleanLegacy(paths config.InstallPaths, force bool) LegacyCleanup {
 		result.Removed = append(result.Removed, removed)
 	}
 
+	// 2b. The startup cleanup marker earlier releases wrote.
+	if removed, err := removeCleanupMarker(paths); err != nil {
+		result.Err = errors.Join(result.Err, err)
+	} else if removed != "" {
+		result.Removed = append(result.Removed, removed)
+	}
+
 	// 3. Flat legacy rules directory (~/.agents/KANDER-*.md).
 	result.LegacyRules = migrateLegacyRules(paths)
 
@@ -311,12 +250,6 @@ func CleanLegacy(paths config.InstallPaths, force bool) LegacyCleanup {
 		}
 	}
 
-	if result.Err != nil {
-		return result
-	}
-	if err := recordGlobalCleanup(paths, plan.ConfigDirs); err != nil {
-		result.Err = err
-	}
 	return result
 }
 
@@ -333,104 +266,17 @@ func verifySkillItems(items []UninstallItem) error {
 	return nil
 }
 
-// GlobalCleanupPath is the marker file the legacy cleanup writes.
-func GlobalCleanupPath(paths config.InstallPaths) string {
-	return filepath.Join(paths.RulesDir, globalCleanupFileName)
-}
-
-// globalCleanupRecorded reports whether the marker records every directory of dirs at the
-// current cleanup version.
-func globalCleanupRecorded(paths config.InstallPaths, dirs []string) bool {
-	state, err := loadGlobalCleanup(paths)
-	if err != nil || state.Version < legacyCleanupVersion {
-		return false
-	}
-	for _, dir := range dirs {
-		if !slices.Contains(state.ConfigDirs, dir) {
-			return false
-		}
-	}
-	return true
-}
-
-func loadGlobalCleanup(paths config.InstallPaths) (globalCleanupState, error) {
-	var state globalCleanupState
-	path := filepath.Join(paths.RulesDir, globalCleanupFileName)
-	anchor, err := fileAnchor(path)
+// removeCleanupMarker deletes the marker earlier releases wrote to skip the cleanup at startup.
+// It returns the removed path, or "" when there was none.
+func removeCleanupMarker(paths config.InstallPaths) (string, error) {
+	marker := filepath.Join(paths.RulesDir, globalCleanupFileName)
+	anchor, err := fileAnchor(marker)
 	if err != nil {
-		return state, err
+		return "", err
 	}
-	data, ok, err := fs.ReadRegularFileIfExists(anchor, path)
-	if err != nil || !ok {
-		return state, err
+	removed, err := fs.RemoveNonDirectoryIfExists(anchor, marker)
+	if err != nil || !removed {
+		return "", err
 	}
-	if err := json.Unmarshal(data, &state); err != nil {
-		// A damaged marker only means the cleanup runs again.
-		return globalCleanupState{}, nil
-	}
-	return state, nil
-}
-
-// recordGlobalCleanup adds dirs to the marker at legacyCleanupVersion. When upgrading from an
-// older marker version, previously recorded directories are reset so switching back to another
-// environment runs the new cleanup items there once as well.
-func recordGlobalCleanup(paths config.InstallPaths, dirs []string) error {
-	state, err := loadGlobalCleanup(paths)
-	if err != nil {
-		return err
-	}
-	if state.Version < legacyCleanupVersion {
-		state.ConfigDirs = nil
-	}
-	state.Version = legacyCleanupVersion
-	for _, dir := range dirs {
-		if !slices.Contains(state.ConfigDirs, dir) {
-			state.ConfigDirs = append(state.ConfigDirs, dir)
-		}
-	}
-	slices.Sort(state.ConfigDirs)
-	payload, err := json.MarshalIndent(state, "", "  ")
-	if err != nil {
-		return err
-	}
-	path := filepath.Join(paths.RulesDir, globalCleanupFileName)
-	anchor, err := fileAnchor(path)
-	if err != nil {
-		return err
-	}
-	return fs.WriteBytesAtomicInherited(anchor, path, append(payload, '\n'), true)
-}
-
-// LegacyCleanupNotices renders the outcome of a legacy cleanup as notice lines, one code each:
-// what was removed (with the follow-up kander init), what was kept and why, and what failed.
-// A cleanup that did nothing renders nothing.
-func LegacyCleanupNotices(result LegacyCleanup) []LegacyCleanupNotice {
-	var out []LegacyCleanupNotice
-	if result.Changed() {
-		out = append(out, LegacyCleanupNotice{Code: NoticeGlobalRulesCleaned, Text: config.Text("install.global_rules_cleaned", joinLines(result.Removed))})
-	}
-	for _, item := range result.Kept {
-		out = append(out, LegacyCleanupNotice{Code: NoticeGlobalRulesKept, Text: config.Text("install.global_rules_kept", item.Path, item.Reason)})
-	}
-	if result.Err != nil {
-		out = append(out, LegacyCleanupNotice{Code: NoticeGlobalRulesCleanupFailed, Text: config.Text("install.global_rules_cleanup_failed", result.Err.Error())})
-	}
-	return out
-}
-
-// LegacyCleanupNotice is one line of the cleanup outcome with its --json notice code.
-type LegacyCleanupNotice struct {
-	Code string
-	Text string
-}
-
-// Notice codes of the legacy agent-directory cleanup.
-const (
-	NoticeGlobalRulesCleaned       = "global_rules_cleaned"
-	NoticeGlobalRulesKept          = "global_rules_kept"
-	NoticeGlobalRulesCleanupFailed = "global_rules_cleanup_failed"
-)
-
-func joinLines(paths []string) string {
-	return strings.Join(paths, ", ")
+	return marker, nil
 }

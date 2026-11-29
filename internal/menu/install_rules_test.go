@@ -88,16 +88,13 @@ func TestGlobalOperationsNeverWriteOutsideAllowedDirectories(t *testing.T) {
 		t.Fatalf("RefreshForVersion = %+v", res)
 	}
 
-	// 4. shared legacy cleanup (both automatic-mode and forced)
+	// 4. shared legacy cleanup
 	paths, err := config.GlobalInstallPaths()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res := install.CleanLegacy(paths, false); res.Err != nil {
-		t.Fatalf("CleanLegacy(false): %v", res.Err)
-	}
-	if res := install.CleanLegacy(paths, true); res.Err != nil {
-		t.Fatalf("CleanLegacy(true): %v", res.Err)
+	if res := install.CleanLegacy(paths); res.Err != nil {
+		t.Fatalf("CleanLegacy: %v", res.Err)
 	}
 
 	// 5. Options session Finish + SaveAllDirty

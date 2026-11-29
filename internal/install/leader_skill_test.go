@@ -96,7 +96,7 @@ func TestCleanLegacyKeepsModifiedAndUnmanagedLeaderSkills(t *testing.T) {
 	writeIntegrateFile(t, filepath.Join(shared, "SKILL.md"), "my custom leader\n")
 	writeIntegrateFile(t, filepath.Join(claude, "SKILL.md"), "user owned without receipt\n")
 
-	res := CleanLegacy(paths, true)
+	res := CleanLegacy(paths)
 	if res.Err != nil || len(res.Removed) != 0 {
 		t.Fatalf("cleanup=%+v", res)
 	}
@@ -135,7 +135,7 @@ func TestLeaderSkillPreservesManualDirectoryAndClaudeLink(t *testing.T) {
 	if err := os.Symlink(filepath.Join("..", "..", ".agents", "skills", leaderName), link); err != nil {
 		t.Fatal(err)
 	}
-	if res := CleanLegacy(paths, true); res.Err != nil {
+	if res := CleanLegacy(paths); res.Err != nil {
 		t.Fatalf("cleanup=%+v", res)
 	}
 	if err := ApplyUninstall(context.Background(), PlanUninstall(context.Background(), paths), io.Discard); err != nil {
@@ -174,7 +174,7 @@ func TestLeaderCleanupKeepsExtraFiles(t *testing.T) {
 	seedLegacyLeaderSkill(t, dir, paths)
 	extra := filepath.Join(dir, "references", "personal.md")
 	writeIntegrateFile(t, extra, "personal notes")
-	if res := CleanLegacy(paths, true); res.Err != nil {
+	if res := CleanLegacy(paths); res.Err != nil {
 		t.Fatalf("cleanup=%+v", res)
 	}
 	if got := readBytes(t, extra); got != "personal notes" {
@@ -197,7 +197,7 @@ func TestLeaderCleanupSharedAgentConfigRoot(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", root)
 	dir := filepath.Join(root, "skills", leaderName)
 	seedLegacyLeaderSkill(t, dir, paths)
-	if res := CleanLegacy(paths, true); res.Err != nil {
+	if res := CleanLegacy(paths); res.Err != nil {
 		t.Fatalf("cleanup=%+v", res)
 	}
 	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
@@ -220,7 +220,7 @@ func TestLeaderCleanupPreservesCopiedReceipt(t *testing.T) {
 	if err := os.CopyFS(dst, os.DirFS(src)); err != nil {
 		t.Fatal(err)
 	}
-	if res := CleanLegacy(paths, true); res.Err != nil {
+	if res := CleanLegacy(paths); res.Err != nil {
 		t.Fatalf("cleanup=%+v", res)
 	}
 	if _, err := os.Lstat(src); !os.IsNotExist(err) {
@@ -249,7 +249,7 @@ func TestLeaderCleanupSkipsLinkedParent(t *testing.T) {
 	if err := os.Symlink(dotfiles, filepath.Join(root, "skills")); err != nil {
 		t.Fatal(err)
 	}
-	if res := CleanLegacy(paths, true); res.Err != nil {
+	if res := CleanLegacy(paths); res.Err != nil {
 		t.Fatalf("cleanup=%+v", res)
 	}
 	if got := readBytes(t, filepath.Join(dotfiles, leaderName, "SKILL.md")); got != "# kander-leader\n" {

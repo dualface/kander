@@ -18,6 +18,6 @@ func performForTest(req Request) (testInstall, error) {
 	if _, err := RepairRules(result.Paths); err != nil {
 		return out, err
 	}
-	out.LegacyCleanup = CleanLegacy(result.Paths, true)
+	out.LegacyCleanup = CleanLegacy(result.Paths)
 	return out, nil
 }

@@ -1,7 +1,6 @@
 {
-  "install.global_rules_cleaned": "已删除旧版本写入全局 agent 目录的 Kander 遗留文件：{{.V0}}。现在 Kander 规则只在项目规则文件引用了它的项目中生效：请在每个使用 Kander 的项目里运行 kander init，然后提交并推送它列出的规则文件。",
   "install.global_rules_kept": "保留 {{.V0}}：{{.V1}}",
-  "install.global_rules_cleanup_failed": "未能删除全局 agent 目录中的 Kander 遗留文件：{{.V0}}。下次运行 kander 命令时会再试。",
+  "install.global_rules_cleanup_failed": "未能删除全局 agent 目录中的 Kander 遗留文件：{{.V0}}。请排除原因后重新运行 kander doctor。",
   "install.global_rules_file_modified_kept": "该文件在 Kander 创建后被修改过；只删除了其中的 Kander 加载指令",
   "projectrules.legacy_entry_notice": "当前 kander 从已取消的项目安装运行（{{.V0}}），使用的是全局配置和规则。请在该 checkout 中运行 kander doctor 清理项目安装遗留，并改用 PATH 上的全局 kander。",
   "projectrules.init_written": "已写入 Kander 规则引用：{{.V0}}",
