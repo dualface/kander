@@ -80,7 +80,7 @@ func TestCleanLegacyRemovesReleasedPiExtensionAndKeepsExtensionsDir(t *testing.T
 	withReleasedExtensionHash(t, released)
 	writeIntegrateFile(t, target, string(released))
 
-	res := CleanLegacy(paths, true)
+	res := CleanLegacy(paths)
 	if res.Err != nil || !slices.Contains(res.Removed, target) {
 		t.Fatalf("cleanup=%+v", res)
 	}
@@ -98,7 +98,7 @@ func TestCleanLegacyKeepsModifiedPiExtension(t *testing.T) {
 	target := filepath.Join(home, ".pi", "agent", "extensions", "kander-rules.ts")
 	writeIntegrateFile(t, target, "// my custom pi extension\n")
 
-	res := CleanLegacy(paths, true)
+	res := CleanLegacy(paths)
 	if res.Err != nil || len(res.Removed) != 0 {
 		t.Fatalf("cleanup=%+v", res)
 	}
@@ -134,7 +134,7 @@ func TestCleanLegacyRejectsPiExtensionReparsePoints(t *testing.T) {
 	if _, err := inspectPiExtension(paths); err == nil || !strings.Contains(err.Error(), extDir) {
 		t.Fatalf("symlinked dir accepted: %v", err)
 	}
-	res := CleanLegacy(paths, true)
+	res := CleanLegacy(paths)
 	if len(res.Kept) == 0 || !strings.Contains(res.Kept[0].Reason, extDir) {
 		t.Fatalf("symlinked dir not reported as kept: %+v", res)
 	}
@@ -157,7 +157,7 @@ func TestCleanLegacyRejectsPiExtensionReparsePoints(t *testing.T) {
 	if _, err := inspectPiExtension(paths); err == nil {
 		t.Fatal("symlinked file accepted")
 	}
-	_ = CleanLegacy(paths, true)
+	_ = CleanLegacy(paths)
 	if got := readBytes(t, outside); got != string(released) {
 		t.Fatalf("deleted through symlinked file: %q", got)
 	}

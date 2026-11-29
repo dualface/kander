@@ -13,31 +13,27 @@ import (
 // install directory.
 const NoticeProjectInstallRetired = "project_install_retired"
 
-// refreshForVersion is the version refresh the startup maintenance runs, autoCleanLegacy the
-// legacy cleanup, and runningOtherBinary reports another binary beside a Homebrew kander; tests
-// replace them.
+// refreshForVersion is the version refresh the startup maintenance runs, and runningOtherBinary
+// reports another binary beside a Homebrew kander; tests replace them.
 var (
 	refreshForVersion  = menu.RefreshForVersion
-	autoCleanLegacy    = install.AutoCleanLegacy
 	runningOtherBinary = install.RunningOtherBinary
 )
 
 // startupMaintenance runs before the body of every command that is not exempt: it names a
-// retired project install the binary runs from, runs the version refresh when host.json records
-// another kander version than the running one, and removes what earlier releases wrote into the
-// agents' global rules files, once per configuration directory. They report through notices and
-// never fail the command. Bare kander runs no version refresh: the TUI runs its startup check,
-// which enters the install flow while the install steps of this version have not completed.
-// Bare kander and doctor run by another binary beside a Homebrew kander skip the legacy cleanup
-// and keep an empty project overlay: they only warn and read, and the Homebrew kander cleans up
-// when it runs.
+// retired project install the binary runs from, and runs the version refresh when host.json
+// records another kander version than the running one. They report through notices and never
+// fail the command. Bare kander runs no version refresh: the TUI runs its startup check, which
+// enters the install flow while the install steps of this version have not completed. Neither
+// removes what earlier releases wrote into agent directories: only doctor and install do, and
+// report it in the doctor report. Bare kander and doctor run by another binary beside a Homebrew
+// kander keep an empty project overlay: they only warn and read.
 func startupMaintenance(c *cobra.Command) {
 	if startupExempt(c) {
 		return
 	}
-	otherBinary := false
 	if warnsAsOtherBinary(c) {
-		if _, otherBinary = runningOtherBinary(); otherBinary {
+		if _, otherBinary := runningOtherBinary(); otherBinary {
 			config.KeepEmptyOverlay()
 		}
 	}
@@ -48,16 +44,6 @@ func startupMaintenance(c *cobra.Command) {
 		for _, notice := range refreshForVersion().Notices() {
 			command.Notify(notice.Code, notice.Text)
 		}
-	}
-	if otherBinary {
-		return
-	}
-	paths, err := config.GlobalInstallPaths()
-	if err != nil {
-		return
-	}
-	for _, notice := range install.LegacyCleanupNotices(autoCleanLegacy(paths)) {
-		command.Notify(notice.Code, notice.Text)
 	}
 }
 

@@ -62,8 +62,10 @@ func TestDoctorWithAnotherBinaryOnlyReads(t *testing.T) {
 	}
 	title := config.Text("install.brew_other_title")
 	section := lineIndex(outcome.Report, func(text string) bool { return text == "  [!]  "+title })
-	result := lineIndex(outcome.Report, func(text string) bool { return strings.HasPrefix(text, config.Text("setup.section_result")) })
-	item := lineIndex(outcome.Report, func(text string) bool { return strings.HasPrefix(text, "  1. [!]  "+title) })
+	result := lineIndex(outcome.Report, func(text string) bool { return text == config.Text("setup.result_preamble") })
+	item := lineIndex(outcome.Report, func(text string) bool {
+		return strings.HasPrefix(text, config.Text("setup.result_label_warning")+title)
+	})
 	if section < 0 || result < section || item < result {
 		t.Fatalf("section=%d result=%d item=%d:\n%s", section, result, item, reportText(outcome.Report))
 	}

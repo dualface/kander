@@ -251,7 +251,10 @@ func TestDoctorReportOfTheOptionsPanelHasTheSections(t *testing.T) {
 	h.writeConfig(defaultPayload(map[string]any{"launcher": "foreground", "language": "en"}))
 	lines, _ := DoctorReport(TerminalTools{})
 	text := reportText(lines)
-	for _, key := range []string{"setup.section_files", "setup.section_environment", "setup.section_agents", "setup.section_result"} {
+	if resultStart(strings.Split(text, "\n")) < 0 {
+		t.Fatalf("no result:\n%s", text)
+	}
+	for _, key := range []string{"setup.section_files", "setup.section_environment", "setup.section_agents"} {
 		if !strings.Contains(text, config.Text(key)) {
 			t.Fatalf("missing %s:\n%s", key, text)
 		}

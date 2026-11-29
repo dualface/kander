@@ -349,13 +349,13 @@ func serviceDetail(o ServiceOutcome) string {
 	return detail
 }
 
-// serviceLine is a status line with a fixed-width label and indented detail lines.
+// serviceLine is a status line "<label>  <text>" with its detail lines indented two columns.
 func serviceLine(label, text string, details ...string) string {
-	lines := []string{padRight(label, 10) + text}
+	lines := []string{label + "  " + text}
 	for _, detail := range details {
 		for _, line := range strings.Split(detail, "\n") {
 			if strings.TrimSpace(line) != "" {
-				lines = append(lines, strings.Repeat(" ", 10)+line)
+				lines = append(lines, "  "+line)
 			}
 		}
 	}

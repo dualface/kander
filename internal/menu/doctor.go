@@ -161,7 +161,7 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 	success(config.Text("menu.install_mode_global"))
 	for name, path := range findCommands() {
 		if path != "" {
-			success(padRight(name, 10) + path)
+			success(name + "  " + path)
 		} else {
 			healthy = false
 			warning(commandMissingMessage(name))
@@ -197,7 +197,7 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 	reportPolicyOverrides(loaded)
 	cfgPath, _ := config.ConfigPath()
 	if loaded.WelcomeComplete {
-		success(padRight(config.Text("setup.config_label"), 10) + tildePath(cfgPath))
+		success(config.Text("setup.config_label") + "  " + tildePath(cfgPath))
 	} else {
 		hint(config.Text("menu.config_incomplete", cfgPath))
 		maybeHintLegacyOnevoke()
@@ -248,20 +248,12 @@ func reportLauncherHints(tools TerminalTools) bool {
 	return true
 }
 
-// reportAgentTable writes the agent table: name, version, and whether the agent can execute and
-// review, with one line under the table that login states were not verified.
+// reportAgentTable lists the agents one per line: name, version, and in parentheses whether the
+// agent can execute and review, with one line after the list that login states were not verified.
 func reportAgentTable(agentConfig *config.Config, agents map[string]agentState) bool {
 	healthy := true
 	labels := agentLabels()
-	note(padRight(config.Text("setup.agents_name"), 22) + padRight(config.Text("setup.agents_version"), 30) +
-		padRight(config.Text("menu.execution"), 6) + config.Text("menu.review"))
 	anyExec, anyReview := false, false
-	mark := func(ok bool) string {
-		if ok {
-			return "✓"
-		}
-		return "-"
-	}
 	for _, name := range config.AgentNames(agentConfig) {
 		state := agents[name]
 		if labels[name] == "" {
@@ -272,12 +264,12 @@ func reportAgentTable(agentConfig *config.Config, agents map[string]agentState) 
 		anyReview = anyReview || review
 		switch {
 		case exec:
-			success(padRight(labels[name], 20) + padRight(state.Version, 30) + padRight(mark(exec), 6) + mark(review))
+			success(labels[name] + "  " + state.Version + agentCapabilities(review))
 		case state.Path != "":
 			healthy = false
 			warning(config.Text("menu.found_at_but_version_failed_it_is_unavailable_and", labels[name], state.Path))
 		default:
-			hint(padRight(labels[name], 20) + config.Text("setup.agents_not_installed"))
+			hint(labels[name] + "  " + config.Text("setup.agents_not_installed"))
 		}
 	}
 	note(config.Text("menu.authentication_not_verified"))
@@ -290,6 +282,16 @@ func reportAgentTable(agentConfig *config.Config, agents map[string]agentState) 
 		warning(config.Text("menu.no_reviewer_found_reviews_cannot_run"))
 	}
 	return healthy
+}
+
+// agentCapabilities is what an executable agent can do, in parentheses: execute, and review when
+// it can.
+func agentCapabilities(review bool) string {
+	text := config.Text("menu.execution")
+	if review {
+		text += config.Text("setup.list_separator") + config.Text("menu.review")
+	}
+	return noteText(text)
 }
 
 // reportIgnoredConfig lists what this version ignores in the configuration: keys it

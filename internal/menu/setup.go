@@ -1,7 +1,6 @@
 package menu
 
 import (
-	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -137,7 +136,10 @@ func RunInstallSteps(opts SetupOptions) SetupResult {
 	}
 	result.syncRules(paths)
 	result.repairConfig(opts)
-	result.cleanLegacy(paths)
+	if opts.Source != SetupRefresh {
+		// Only install and doctor clean up what earlier releases left, and report it.
+		result.cleanLegacy(paths)
+	}
 	for _, path := range install.CleanupStaleBinary(paths) {
 		result.add(fileGroupState, FileDelete, path, config.Text("setup.note_stale_binary"))
 	}
@@ -262,9 +264,7 @@ func (r *SetupResult) repairConfig(opts SetupOptions) {
 
 // cleanLegacy removes what earlier releases wrote into agent directories and the flat rules root.
 func (r *SetupResult) cleanLegacy(paths config.InstallPaths) {
-	marker := install.GlobalCleanupPath(paths)
-	markerBefore, markerExisted := readFileIfRegular(marker)
-	cleanup := cleanLegacy(paths, true)
+	cleanup := cleanLegacy(paths)
 	r.Cleanup = cleanup
 	for _, path := range cleanup.Removed {
 		if slices.Contains(cleanup.Edited, path) {
@@ -284,33 +284,7 @@ func (r *SetupResult) cleanLegacy(paths config.InstallPaths) {
 	}
 	if cleanup.Err != nil {
 		r.fail(errors.New(config.Text("install.global_rules_cleanup_failed", cleanup.Err.Error())))
-		return
 	}
-	if cleanup.Ran {
-		// The marker's own content decides: it records the configuration directories, which
-		// change without any other file being cleaned.
-		markerAfter, markerExists := readFileIfRegular(marker)
-		op := FileKeep
-		switch {
-		case !markerExists:
-		case !markerExisted:
-			op = FileCreate
-		case !bytes.Equal(markerBefore, markerAfter):
-			op = FileUpdate
-		}
-		if markerExists {
-			r.add(fileGroupState, op, marker, "")
-		}
-	}
-}
-
-// readFileIfRegular reads path when it is a regular file.
-func readFileIfRegular(path string) ([]byte, bool) {
-	if !fileExists(path) {
-		return nil, false
-	}
-	data, err := os.ReadFile(path)
-	return data, err == nil
 }
 
 // runHostStep registers the bound checkout and scans this host. Install and doctor scan with

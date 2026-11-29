@@ -57,19 +57,34 @@ func indexOfPrefix(lines []string, prefix string) int {
 	return slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, prefix) })
 }
 
+// resultStart is the index of the line after the separator before the result.
+func resultStart(lines []string) int {
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.HasPrefix(lines[i], "──") {
+			return i + 1
+		}
+	}
+	return -1
+}
+
 func TestDoctorReportSectionsComeInOrder(t *testing.T) {
 	lines := renderedText(renderDoctor(fixedDoctorView(t), reportStyle{}))
 	last := -1
-	for _, key := range []string{"setup.section_files", "setup.section_services", "setup.section_host", "setup.section_environment", "setup.section_agents", "setup.section_result"} {
+	for _, key := range []string{"setup.section_files", "setup.section_services", "setup.section_host", "setup.section_environment", "setup.section_agents"} {
 		at := indexOfPrefix(lines, config.Text(key))
 		if at <= last {
 			t.Fatalf("%s at %d after %d:\n%s", key, at, last, strings.Join(lines, "\n"))
 		}
 		last = at
 	}
+	if result := resultStart(lines); result <= last {
+		t.Fatalf("result at %d after %d:\n%s", result, last, strings.Join(lines, "\n"))
+	}
 }
 
-var fileLinePattern = regexp.MustCompile(`^    [+\-~=] \S`)
+// A file line is the operation word padded to one width, then the path, then the note in
+// parentheses; no column is padded after the path.
+var fileLinePattern = regexp.MustCompile(`^    (create  |delete  |update  |keep    )\S+( \(.+\))?$`)
 
 func TestDoctorReportListsOneFilePerLineWithAnOperationPrefix(t *testing.T) {
 	lines := renderedText(renderDoctor(fixedDoctorView(t), reportStyle{}))
@@ -96,12 +111,12 @@ func TestDoctorReportFoldsUnchangedFilesByDirectory(t *testing.T) {
 	if !strings.Contains(lines, config.Text("setup.files_kept_count", 2)) || !strings.Contains(lines, config.Text("setup.files_kept_count", 1)) {
 		t.Fatalf("no folded lines:\n%s", lines)
 	}
-	if strings.Contains(lines, "= KANDER-AGENTS.md") {
+	if strings.Contains(lines, "keep    KANDER-AGENTS.md") {
 		t.Fatalf("an unchanged file was listed:\n%s", lines)
 	}
 	view.ExpandKept = true
 	expanded := strings.Join(renderedText(renderDoctor(view, reportStyle{})), "\n")
-	for _, name := range []string{"= KANDER-AGENTS.md", "= KANDER-BASE-RULES.md", "= snippets/README.md"} {
+	for _, name := range []string{"keep    KANDER-AGENTS.md", "keep    KANDER-BASE-RULES.md", "keep    snippets/README.md"} {
 		if !strings.Contains(expanded, name) {
 			t.Fatalf("--files misses %q:\n%s", name, expanded)
 		}
@@ -133,8 +148,8 @@ func TestDoctorReportInitExample(t *testing.T) {
 	}
 	view.Source, view.Init = SetupInstall, true
 	text = strings.Join(renderedText(renderDoctor(view, reportStyle{})), "\n")
-	result := text[strings.Index(text, config.Text("setup.section_result")):]
-	if !strings.Contains(result, "&& kander init") {
+	result := text[strings.LastIndex(text, "──"):]
+	if !strings.Contains(result, config.Text("setup.result_label_tip")+config.Text("setup.init_action")) || !strings.Contains(result, "\n  cd <") {
 		t.Fatalf("the install result misses the kander init example:\n%s", text)
 	}
 	if !strings.Contains(text, config.Text("setup.header_from_install")) {
@@ -142,16 +157,25 @@ func TestDoctorReportInitExample(t *testing.T) {
 	}
 }
 
-// The full message of a warning goes to the result, numbered; its section keeps the first line.
-func TestDoctorReportNumbersTheProblemsInTheResult(t *testing.T) {
+// The full message of a warning goes to the result as a brew doctor paragraph: the note once,
+// one paragraph per problem that starts with its label, a blank line between paragraphs, and the
+// conclusion last. Its section keeps the first line.
+func TestDoctorReportWritesTheProblemsAsParagraphs(t *testing.T) {
 	lines := renderedText(renderDoctor(fixedDoctorView(t), reportStyle{}))
-	result := indexOfPrefix(lines, config.Text("setup.section_result"))
+	result := resultStart(lines)
 	tail := strings.Join(lines[result:], "\n")
-	if !strings.Contains(lines[result], config.Text("setup.result_counts", 2, 0)) {
-		t.Fatalf("result head %q", lines[result])
-	}
-	if !strings.Contains(tail, "1. [!]  tmux is not in PATH") || !strings.Contains(tail, "Install tmux.") || !strings.Contains(tail, "2. [x]  the scan failed") {
-		t.Fatalf("result:\n%s", tail)
+	want := strings.Join([]string{
+		config.Text("setup.result_preamble"),
+		"",
+		config.Text("setup.result_label_warning") + "tmux is not in PATH",
+		"Install tmux.",
+		"",
+		config.Text("setup.result_label_error") + "the scan failed",
+		"",
+		config.Text("setup.result_summary", 2, 0, 1, 1, 1),
+	}, "\n")
+	if tail != want {
+		t.Fatalf("result:\n%s\nwant:\n%s", tail, want)
 	}
 	if section := strings.Join(lines[:result], "\n"); strings.Contains(section, "Install tmux.") {
 		t.Fatalf("the section repeats the whole message:\n%s", section)
@@ -178,8 +202,8 @@ func TestDoctorJSONFilesCarryOpPathAndNote(t *testing.T) {
 	}
 }
 
-// The terminal tool install suggestion is a numbered tip of the result, with its command on its
-// own line, not a line of the environment section.
+// The terminal tool install suggestion is a tip paragraph of the result, with its command on its
+// own indented line, not a line of the environment section.
 func TestDoctorReportCountsTheHerdrInstallSuggestion(t *testing.T) {
 	view := fixedDoctorView(t)
 	view.Lines = CaptureReport(func() {
@@ -188,17 +212,58 @@ func TestDoctorReportCountsTheHerdrInstallSuggestion(t *testing.T) {
 		reportTerminalTools(TerminalTools{})
 	})
 	lines := renderedText(renderDoctor(view, reportStyle{}))
-	result := indexOfPrefix(lines, config.Text("setup.section_result"))
-	if !strings.Contains(lines[result], config.Text("setup.result_counts", 0, 1)) {
-		t.Fatalf("result head %q", lines[result])
+	result := resultStart(lines)
+	if last := lines[len(lines)-1]; last != config.Text("setup.result_summary", 0, 1, 1, 1, 1) {
+		t.Fatalf("conclusion %q", last)
 	}
-	own := slices.ContainsFunc(lines[result:], func(line string) bool {
-		return strings.TrimSpace(line) == HerdrInstallCommand() && strings.HasPrefix(line, "       ")
-	})
+	own := slices.Contains(lines[result:], "  "+HerdrInstallCommand())
 	if !own {
 		t.Fatalf("the command is not on its own line:\n%s", strings.Join(lines[result:], "\n"))
 	}
 	if strings.Contains(strings.Join(lines[:result], "\n"), HerdrInstallCommand()) {
 		t.Fatalf("the environment section holds the command:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+// Without any problem or tip the result is the conclusion alone.
+func TestDoctorReportWithoutProblemsEndsReady(t *testing.T) {
+	view := fixedDoctorView(t)
+	view.Lines = []ReportLine{{Level: LevelOK, Text: "worker  running", Section: sectionServices}}
+	lines := renderedText(renderDoctor(view, reportStyle{}))
+	if tail := lines[resultStart(lines):]; !slices.Equal(tail, []string{config.Text("setup.result_ready", 1, 1, 1)}) {
+		t.Fatalf("result=%q", tail)
+	}
+}
+
+// An agent line is the name, the version, and the capabilities in parentheses, whatever the
+// length of the version, and a missing agent is its name and "not installed".
+func TestAgentLinesAreNotPaddedIntoColumns(t *testing.T) {
+	h := newHarness(t)
+	h.writeConfig(defaultPayload(nil))
+	cfg, err := config.LoadScope(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := "devin 3000.15.14 (cfa79668e1a5)"
+	lines := CaptureReport(func() {
+		reportAgentTable(cfg, map[string]agentState{
+			"codex": {Path: "/bin/codex", Version: long, Execution: true, Review: true},
+		})
+	})
+	var codex, missing string
+	for _, line := range lines {
+		if strings.HasPrefix(line.Text, "Codex") {
+			codex = line.Text
+		}
+		if strings.HasPrefix(line.Text, "Claude") {
+			missing = line.Text
+		}
+	}
+	execReview := config.Text("menu.execution") + config.Text("setup.list_separator") + config.Text("menu.review")
+	if want := "Codex  " + long + config.Text("setup.note_paren", execReview); codex != want {
+		t.Fatalf("codex line %q want %q", codex, want)
+	}
+	if want := "Claude  " + config.Text("setup.agents_not_installed"); missing != want {
+		t.Fatalf("missing agent line %q want %q", missing, want)
 	}
 }

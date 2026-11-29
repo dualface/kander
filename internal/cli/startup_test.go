@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -161,46 +162,44 @@ func TestVersionRefreshOnlyAddsNotices(t *testing.T) {
 	}
 }
 
-// Bare kander and doctor run by another binary beside a Homebrew kander skip the legacy cleanup;
-// every other command, and both commands run by the Homebrew kander, keep it.
-func TestStartupMaintenanceSkipsTheCleanupForAnotherBinary(t *testing.T) {
+// No command removes legacy agent-side files before its body runs: only the doctor and install
+// steps do, and report it in the doctor report.
+func TestStartupMaintenanceLeavesLegacyFilesToDoctor(t *testing.T) {
 	resetLang(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	stubRefresh(t, menu.VersionRefresh{Status: menu.VersionRefreshCurrent})
-	// Another binary turns the empty-overlay switch on for the process; turn it off afterwards.
-	reset := config.KeepEmptyOverlay()
-	reset()
-	t.Cleanup(reset)
-	cleanups := 0
-	oldClean, oldOther := autoCleanLegacy, runningOtherBinary
-	t.Cleanup(func() { autoCleanLegacy, runningOtherBinary = oldClean, oldOther })
-	autoCleanLegacy = func(config.InstallPaths) install.LegacyCleanup { cleanups++; return install.LegacyCleanup{} }
-	other := true
-	runningOtherBinary = func() (install.OtherBinary, bool) { return install.OtherBinary{}, other }
-	root := NewRoot()
-	find := func(args ...string) *cobra.Command {
-		c, _, err := root.Find(args)
-		if err != nil {
+	oldOther := runningOtherBinary
+	t.Cleanup(func() { runningOtherBinary = oldOther })
+	runningOtherBinary = func() (install.OtherBinary, bool) { return install.OtherBinary{}, false }
+	paths, err := config.GlobalInstallPaths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := filepath.Join(paths.RulesDir, "KANDER-AGENTS.md")
+	claude := filepath.Join(home, ".claude", "CLAUDE.md")
+	reference := "# Mine\n\n@~/.agents/kander/KANDER-AGENTS.md\n"
+	for path, body := range map[string]string{entry: "# Kander entry\n", claude: reference} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		return c
-	}
-	for _, c := range []*cobra.Command{root, find("doctor")} {
-		startupMaintenance(c)
-		if cleanups != 0 {
-			t.Fatalf("%s run by another binary ran the legacy cleanup", c.Name())
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
-	startupMaintenance(find("config"))
-	if cleanups != 1 {
-		t.Fatalf("config ran the legacy cleanup %d times", cleanups)
-	}
-	other = false
-	startupMaintenance(root)
-	startupMaintenance(find("doctor"))
-	if cleanups != 3 {
-		t.Fatalf("the Homebrew kander ran the legacy cleanup %d times, want 2 more", cleanups-1)
+	root := NewRoot()
+	for _, args := range [][]string{nil, {"config"}, {"doctor"}, {"list"}} {
+		c := root
+		if args != nil {
+			if c, _, err = root.Find(args); err != nil {
+				t.Fatal(err)
+			}
+		}
+		startupMaintenance(c)
+		if got, err := os.ReadFile(claude); err != nil || string(got) != reference {
+			t.Fatalf("%v changed %s before its body: %q, %v", args, claude, got, err)
+		}
 	}
 }

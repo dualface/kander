@@ -1,7 +1,6 @@
 package menu
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -470,74 +469,38 @@ func captureProcessOutput(t *testing.T, f func()) (stdout, stderr string) {
 	return stdout, stderr
 }
 
-// The refresh cleans the global injection of the current configuration directories even when the
-// marker already records them, reports it, and keeps the marker complete. The seed is a marker of
-// the current cleanup version that records the .claude directory in the native form the product
-// writes, so the version reset of older markers does not discard it; the checks compare decoded
-// native paths, because a raw-byte search for a slash path misses JSON-escaped Windows paths.
-func TestVersionRefreshCleansTheGlobalInjectionWhateverTheMarker(t *testing.T) {
+// The refresh leaves what earlier releases wrote into agent directories to doctor: it removes
+// no global reference, deletes no old marker, and reports no cleanup notice.
+func TestVersionRefreshLeavesTheLegacyCleanupToDoctor(t *testing.T) {
 	env := newRefreshEnv(t)
-	claudeDir := filepath.Join(env.home, ".claude")
 	if err := os.MkdirAll(env.paths.RulesDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	resolved, err := filepath.EvalSymlinks(claudeDir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	marker := filepath.Join(env.paths.RulesDir, "kander-global-cleanup.json")
-	// version 2 is the current legacyCleanupVersion of internal/install; a lower version would
-	// make the refresh reset the recorded directories instead of keeping them.
-	seed, err := json.Marshal(refreshCleanupMarker{Version: 2, ConfigDirs: []string{resolved}})
-	if err != nil {
+	if err := os.WriteFile(marker, []byte(`{"version":2,"config_dirs":[]}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(marker, seed, 0o644); err != nil {
+	claude := filepath.Join(env.home, ".claude", "CLAUDE.md")
+	if err := os.MkdirAll(filepath.Dir(claude), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	claude := filepath.Join(claudeDir, "CLAUDE.md")
-	if err := os.WriteFile(claude, []byte("# Mine\n\n@~/.agents/kander/KANDER-AGENTS.md\n"), 0o644); err != nil {
+	reference := "# Mine\n\n@~/.agents/kander/KANDER-AGENTS.md\n"
+	if err := os.WriteFile(claude, []byte(reference), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	got := RefreshForVersion()
 	if got.Status != VersionRefreshDone {
 		t.Fatalf("refresh = %+v", got)
 	}
-	if data, _ := os.ReadFile(claude); string(data) != "# Mine\n" {
+	if data, _ := os.ReadFile(claude); string(data) != reference {
 		t.Fatalf("CLAUDE.md = %q", data)
 	}
-	if codes := refreshNoticeCodes(got); !slices.Equal(codes, []string{NoticeVersionRefreshed, "global_rules_cleaned"}) {
+	if _, err := os.Lstat(marker); err != nil {
+		t.Fatalf("refresh removed the old marker: %v", err)
+	}
+	if codes := refreshNoticeCodes(got); !slices.Equal(codes, []string{NoticeVersionRefreshed}) {
 		t.Fatalf("notices = %v", codes)
 	}
-	data, err := os.ReadFile(marker)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var refreshed refreshCleanupMarker
-	if err := json.Unmarshal(data, &refreshed); err != nil {
-		t.Fatalf("marker = %s: %v", data, err)
-	}
-	recorded := 0
-	for _, dir := range refreshed.ConfigDirs {
-		if dir == resolved {
-			recorded++
-		}
-	}
-	if recorded != 1 {
-		t.Fatalf("marker records %q %d times: %s", resolved, recorded, data)
-	}
-	if refreshed.Version < 2 {
-		t.Fatalf("marker version = %d: %s", refreshed.Version, data)
-	}
-}
-
-// refreshCleanupMarker mirrors the fields of kander-global-cleanup.json the refresh test checks.
-type refreshCleanupMarker struct {
-	Version    int      `json:"version"`
-	ConfigDirs []string `json:"config_dirs"`
 }
 
 // An agent that the recorded PATH does not resolve during one refresh, and a project whose
