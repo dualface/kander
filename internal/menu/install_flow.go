@@ -119,7 +119,8 @@ func printBinaryResult(result install.Result) {
 }
 
 // wizardInput collects the defaults of the wizard: the configured language and server, the
-// listen address of an existing server service, and the processes the steps will restart.
+// Kander-managed worker and server services of this host with the listen address of the server,
+// and the processes the steps will restart.
 func wizardInput() install.WizardInput {
 	in := install.WizardInput{Version: version.String(), Language: config.ResolveLanguage()}
 	if cfg, err := config.LoadScope(true); err == nil {
@@ -136,9 +137,13 @@ func wizardInput() install.WizardInput {
 	}
 	in.Listen = install.DefaultListen
 	if inst, found, err := lookupService(ctx, svcinstall.KindServer); err == nil && found && inst.Managed {
+		in.ServerService = true
 		if listen := servicectl.ServiceListen(inst.Spec); listen != "" {
 			in.Listen = listen
 		}
+	}
+	if inst, found, err := lookupService(ctx, svcinstall.KindWorker); err == nil && found && inst.Managed {
+		in.WorkerService = true
 	}
 	in.Upgrades = pendingUpgrades(in.ServerURL)
 	in.TestServer = func(url string) (install.ServerProbe, error) {
