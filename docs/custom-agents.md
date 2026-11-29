@@ -23,6 +23,8 @@ The background worker (`kander worker`) runs in the client home, outside every p
 
 A built-in name may also set `config_dir` to relocate the agent's global config directory (used by legacy cleanup and uninstall when checking global rules files and any legacy Pi extension), for example `{"agents": {"codex": {"config_dir": "~/work/codex-home"}}}`. It is not the Kander rules root. The value is an absolute path or starts with `~` or `~/`; a relative value, control characters, the key on a custom name, or the key on `cursor`, `droid`, or `agy` (whose directories are fixed, see below) fail validation, and removing the key makes the configuration valid again. Only the scope `config.json` takes effect; see [Installation and permission boundaries](install-and-permissions.md) for the precedence over the agent's own environment variables.
 
+The built-in `claude` entry may also set `executor_code_mode` (boolean, default `false`) to start the Claude executors of this host in Claude Code's Code Mode; see [Claude Code Mode](launch-and-delivery.md#claude-code-mode). It is a host setting like `config_dir`: only the scope `config.json` takes effect, the key in the project `.kander-config.json` is dropped before the merge and reported by `kander doctor` with the overlay path, and a value that is not a boolean fails validation. On any other entry, a custom agent or a `dialect: claude` wrapper included, the key is ignored with a notice that names its JSON path (`agents.<name>.executor_code_mode`), the agent stays usable, and a save keeps the value. The Options panel edits this key alone: saving the Global tab writes `agents.claude.executor_code_mode` and leaves the rest of `agents.*` as the file has it, creating an `agents.claude` entry that holds only this key when there was none.
+
 Start, resume, doctor, options-panel probing, tmux liveness checks, notification reverse lookup, and takeover cleanup all read this set of settings. Both saving and reading check only the form of explicit paths; after deleting a wrapper, the configuration stays valid and the agent fails when it is used, until the configuration is fixed or the executable restored. When doctor encounters an agent definition it cannot validate, it preserves the original file and reports, to avoid losing templates.
 
 ## Dialect or argv Templates
@@ -81,7 +83,11 @@ hyphens are removed. This does not change the terminal label itself.
 
 `rename_delivery` describes the screens around the rename command separately
 from `prompt_delivery`. Its `blocked` entries use the structure of
-`prompt_delivery` and support literal matches or the `regex:` prefix.
+`prompt_delivery` and support literal matches or the `regex:` prefix. A
+`blocked` entry may add `remedy`, one line of steps that clear the dialog; the
+blocked report then gives those steps instead of the general advice to answer
+the dialog in a manual run of the CLI, for a dialog that such a run does not
+show (the built-in claude Code Mode dialog uses it).
 Omitting the object inherits the dialect's object, or reuses the baseline
 `blocked` rules if the dialect has none. Readiness never comes from the
 screen: it is the idle or done state the terminal reports for the agent (see
