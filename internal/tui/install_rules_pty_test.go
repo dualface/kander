@@ -49,15 +49,23 @@ func TestInstallWizardConfirmsBeforeWritingAndWritesNoAgentFiles(t *testing.T) {
 			t.Fatalf("missing %q: %s", text, run.text())
 		}
 	}
+	// Each run must have exited before the next one starts and before the test ends: the
+	// doctor report streams, so its last line shows while install still writes into the
+	// temporary home, and a process killed by the cleanup can still be writing when
+	// t.TempDir removes the home.
+	exited := func(run *ptySession) {
+		t.Helper()
+		select {
+		case <-run.done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("install did not exit: %s", run.text())
+		}
+	}
 	// Ctrl+C at the language step: nothing is written.
 	cancel := startPTYAt(t, home, bin, childEnv, "--lang", "en", "install")
 	step(cancel, "Language")
 	cancel.send("\x03")
-	select {
-	case <-cancel.done:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("install did not exit: %s", cancel.text())
-	}
+	exited(cancel)
 	step(cancel, "Installation cancelled")
 	nothingWritten("the language step")
 	// Cancel on the confirmation page: still nothing is written.
@@ -74,6 +82,7 @@ func TestInstallWizardConfirmsBeforeWritingAndWritesNoAgentFiles(t *testing.T) {
 	declined.send("\x1b[B")
 	declined.send("\r")
 	step(declined, "Installation cancelled")
+	exited(declined)
 	nothingWritten("the confirmation page")
 	// Confirming installs and prints the doctor report with the kander init example.
 	run := startPTYAt(t, home, bin, childEnv, "--lang", "en", "install")
@@ -88,6 +97,7 @@ func TestInstallWizardConfirmsBeforeWritingAndWritesNoAgentFiles(t *testing.T) {
 	step(run, "Confirm the installation")
 	run.send("\r")
 	step(run, "kander init")
+	exited(run)
 	out := run.text()
 	for _, forbidden := range []string{"Kander will write these agent files", "kander-leader/SKILL.md", "Choose the agents"} {
 		if strings.Contains(out, forbidden) {

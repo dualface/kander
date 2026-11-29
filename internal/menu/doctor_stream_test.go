@@ -59,6 +59,13 @@ func TestDoctorReportMatchesTheBaseGoldenWithTheFilesLast(t *testing.T) {
 	}
 	want := moveFileChanges(t, strings.Split(strings.TrimSuffix(string(data), "\n"), "\n"))
 	got := strings.Split(strings.TrimSuffix(goldenText(renderDoctor(goldenDoctorView(t), reportStyle{})), "\n"), "\n")
+	// The report shows home paths with the platform separator (~\.agents\kander\ on Windows);
+	// the golden file holds them with /, and no other line of it has a backslash.
+	if filepath.Separator != '/' {
+		for i, line := range got {
+			got[i] = strings.ReplaceAll(line, string(filepath.Separator), "/")
+		}
+	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("report differs from the golden one:\ngot:\n%s\n\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
