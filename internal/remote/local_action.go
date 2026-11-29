@@ -190,7 +190,7 @@ func LookupHost(ctx context.Context, cfg *config.Config) (host *ReadOnlyHost, no
 		if errors.As(err, &refused) && refused.Code == api.CodeNotFound {
 			return nil, true, nil
 		}
-		return nil, false, err
+		return nil, false, unreachableWithSources(err, cfg, "")
 	}
 	return &ReadOnlyHost{home: home, serverURL: serverURL, projectID: project.ID}, false, nil
 }

@@ -94,7 +94,7 @@ func runHostList() error {
 	defer cancel()
 	list, err := c.Hosts(ctx)
 	if err != nil {
-		return fail(HostRouteError(err))
+		return fail(unreachableWithSources(HostRouteError(err), cfg, ""))
 	}
 	if command.JSON() {
 		return command.Exit(command.Result(list))

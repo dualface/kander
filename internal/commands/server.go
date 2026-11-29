@@ -87,6 +87,18 @@ func failServer(err error) int {
 	return 1
 }
 
+// failServerUnreachable is failServer for a target that cannot be reached: the
+// text also names the server.url sources (config.WithServerURLSources).
+func failServerUnreachable(err error, target string) int {
+	text := config.WithServerURLSources(config.Text("server.command_failed", err), target, "")
+	if command.JSON() {
+		code, _ := command.Describe(err)
+		return command.Fail(&command.Failure{Code: code, Message: text, Err: err})
+	}
+	fmt.Fprintln(os.Stderr, text)
+	return 1
+}
+
 // failText reports a failure that has a text of its own and a stable code.
 func failText(code, text string) int {
 	if command.JSON() {
@@ -181,7 +193,7 @@ func runStatus() int {
 	defer cancel()
 	info, err := servicectl.Info(ctx, target)
 	if client.IsUnreachable(err) {
-		return failText("server_not_running", config.Text("server.not_running", target))
+		return failText("server_not_running", config.WithServerURLSources(config.Text("server.not_running", target), target, ""))
 	}
 	if err != nil {
 		return failServer(err)
@@ -212,7 +224,7 @@ func runStop() int {
 	if running {
 		fmt.Println(config.Text("server.stopped"))
 	} else {
-		fmt.Println(config.Text("server.not_running", target))
+		fmt.Println(config.WithServerURLSources(config.Text("server.not_running", target), target, ""))
 	}
 	return 0
 }
@@ -225,6 +237,9 @@ func runRestart() int {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	info, err := servicectl.Controller{}.Restart(ctx, target)
+	if client.IsUnreachable(err) {
+		return failServerUnreachable(err, target)
+	}
 	if err != nil {
 		return failServer(err)
 	}

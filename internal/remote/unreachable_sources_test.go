@@ -5,16 +5,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
+	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 )
 
 // sourcesFixture pins English, points the scope file at a temporary config.json
-// with scopeURL (no server key when empty), and returns a Git repository with a
+// with scopeURL and the project gate (no server key when empty), and returns a Git repository with a
 // project overlay holding overlayURL (no overlay when empty).
 func sourcesFixture(t *testing.T, scopeURL, overlayURL string) (scope, repo, overlay string) {
 	t.Helper()
@@ -23,11 +23,13 @@ func sourcesFixture(t *testing.T, scopeURL, overlayURL string) (scope, repo, ove
 	root := t.TempDir()
 	scope = filepath.Join(root, "config.json")
 	t.Setenv(config.EnvConfig, scope)
-	doc := `{"schema_version":1}`
+	cfg := config.DefaultConfig()
+	cfg.WelcomeComplete = true
 	if scopeURL != "" {
-		doc = `{"schema_version":1,"server":{"url":"` + scopeURL + `"}}`
+		cfg.Server.URL = scopeURL
+		cfg.Project.Name = "gate"
 	}
-	if err := os.WriteFile(scope, []byte(doc), 0o600); err != nil {
+	if _, err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
 	repo = filepath.Join(root, "repo")
@@ -43,52 +45,97 @@ func sourcesFixture(t *testing.T, scopeURL, overlayURL string) (scope, repo, ove
 	return scope, repo, overlay
 }
 
-func TestOpenNamesServerURLSourcesWhenLocalServerIsNotRunning(t *testing.T) {
-	cfg, _, _, _ := serverGateFixture(t)
-	serverTerminal = func() bool { return false }
-	scope, repo, overlay := sourcesFixture(t, "http://lab5900:7979", cfg.Server.URL)
-	_, err := OpenWith(t.Context(), cfg, repo, OpenOptions{})
-	if err == nil {
-		t.Fatal("open succeeded against a stopped server")
+// requireSources checks that err is its cause with the text of
+// config.WithServerURLSources added, and that the code and the transport
+// failure stayed.
+func requireSources(t *testing.T, err error, effective, dir, code string) {
+	t.Helper()
+	var failure *command.Failure
+	if !errors.As(err, &failure) || failure.Err == nil {
+		t.Fatalf("err=%v is not an annotated failure", err)
 	}
-	code, message := command.Describe(err)
-	want := []string{
-		"kander server start",
-		"server.url in force: " + cfg.Server.URL + " (from the project config)",
-		"  project config " + overlay + ": " + cfg.Server.URL,
-		"  global config " + scope + ": http://lab5900:7979",
-	}
-	for _, part := range want {
-		if !strings.Contains(err.Error(), part) || !strings.Contains(message, part) {
-			t.Fatalf("missing %q:\nerror: %s\nmessage: %s", part, err, message)
-		}
-	}
-	if code != CodeUnreachable {
-		t.Fatalf("code=%s", code)
+	_, cause := command.Describe(failure.Err)
+	want := config.WithServerURLSources(cause, effective, dir)
+	got, message := command.Describe(err)
+	if err.Error() != want || message != want || got != code {
+		t.Fatalf("code=%s want %s\nerror:\n%s\nwant:\n%s", got, code, err, want)
 	}
 }
 
-func TestUnreachableTransportErrorNamesDefaultSources(t *testing.T) {
-	scope, repo, _ := sourcesFixture(t, "", "")
+func TestOpenNamesServerURLSourcesWhenLocalServerIsNotRunning(t *testing.T) {
+	cfg, _, _, _ := serverGateFixture(t)
+	serverTerminal = func() bool { return false }
+	_, repo, _ := sourcesFixture(t, "http://lab5900:7979", cfg.Server.URL)
+	_, err := OpenWith(t.Context(), cfg, repo, OpenOptions{})
+	requireSources(t, err, cfg.Server.URL, repo, CodeUnreachable)
+}
+
+func TestUnreachableTransportErrorKeepsTheCause(t *testing.T) {
+	_, repo, _ := sourcesFixture(t, "", "")
 	cause := &client.TransportError{Err: errors.New("dial tcp 192.0.2.1:7878: connect: connection refused")}
 	err := unreachableWithSources(cause, config.DefaultConfig(), repo)
 	if !client.IsUnreachable(err) {
 		t.Fatalf("annotated error lost the transport failure: %v", err)
 	}
-	code, message := command.Describe(err)
-	want := "cannot reach kander server: server unreachable: dial tcp 192.0.2.1:7878: connect: connection refused\n" +
-		"server.url in force: " + config.DefaultServerURL + " (not configured, the default)\n" +
-		"  project config: none\n" +
-		"  global config " + scope + ": not set"
-	if code != CodeUnreachable || message != want || err.Error() != want {
-		t.Fatalf("code=%s\nmessage: %s\nerror: %s\nwant: %s", code, message, err, want)
-	}
+	requireSources(t, err, config.DefaultServerURL, repo, CodeUnreachable)
 }
 
-func TestOpenLeavesOtherErrorsUnchanged(t *testing.T) {
-	_, repo, _ := sourcesFixture(t, "http://lab5900:7979", "")
-	_, err := OpenWith(t.Context(), config.DefaultConfig(), repo, OpenOptions{})
-	if err != ErrNotConfigured {
+func TestOpenReadOnlyNamesServerURLSources(t *testing.T) {
+	cfg, _, _, _ := serverGateFixture(t)
+	_, repo, _ := sourcesFixture(t, cfg.Server.URL, "")
+	_, err := OpenReadOnly(t.Context(), cfg, repo)
+	if !client.IsUnreachable(err) {
 		t.Fatalf("err=%v", err)
 	}
+	requireSources(t, err, cfg.Server.URL, repo, CodeUnreachable)
+}
+
+func TestLookupHostNamesServerURLSources(t *testing.T) {
+	cfg, _, _, _ := serverGateFixture(t)
+	_, repo, _ := sourcesFixture(t, cfg.Server.URL, "")
+	t.Chdir(repo)
+	home, err := Home()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ClientID(home); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = LookupHost(t.Context(), cfg)
+	if !client.IsUnreachable(err) {
+		t.Fatalf("err=%v", err)
+	}
+	requireSources(t, err, cfg.Server.URL, "", CodeUnreachable)
+}
+
+func TestOpenGCNamesServerURLSources(t *testing.T) {
+	cfg, _, _, _ := serverGateFixture(t)
+	_, repo, _ := sourcesFixture(t, cfg.Server.URL, "")
+	t.Chdir(repo)
+	_, _, err := openGC(t.Context())
+	requireSources(t, err, cfg.Server.URL, "", CodeUnreachable)
+}
+
+func TestOtherErrorsKeepTheirText(t *testing.T) {
+	t.Run("not configured", func(t *testing.T) {
+		_, repo, _ := sourcesFixture(t, "http://lab5900:7979", "")
+		if _, err := OpenWith(t.Context(), config.DefaultConfig(), repo, OpenOptions{}); err != ErrNotConfigured {
+			t.Fatalf("open: %v", err)
+		}
+		if _, err := OpenReadOnly(t.Context(), config.DefaultConfig(), repo); err != ErrNotConfigured {
+			t.Fatalf("read-only: %v", err)
+		}
+	})
+	t.Run("protocol incompatible", func(t *testing.T) {
+		cfg, available, v, _ := serverGateFixture(t)
+		available.Store(true)
+		v.MinProtocol = api.ProtocolVersion + 1
+		v.Protocol = api.ProtocolVersion + 1
+		_, repo, _ := sourcesFixture(t, cfg.Server.URL, "")
+		_, err := OpenReadOnly(t.Context(), cfg, repo)
+		var failure *command.Failure
+		if err == nil || client.IsUnreachable(err) || (errors.As(err, &failure) && failure.Message != "") {
+			t.Fatalf("incompatible server: %v", err)
+		}
+	})
 }

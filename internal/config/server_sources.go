@@ -1,5 +1,7 @@
 package config
 
+import "strings"
+
 // ServerURLSources holds the server.url of each configuration layer as written
 // in its file, without merging: the scope file (config.json, or the file
 // KANDER_CONFIG names) and the project overlay. A failed connection names both,
@@ -57,5 +59,40 @@ func rawServerURL(doc map[string]any) string {
 		return ""
 	}
 	url, _ := server["url"].(string)
+	return url
+}
+
+// WithServerURLSources returns message followed by the server.url in force,
+// where it comes from, and the server.url the project overlay and the scope
+// file that dir resolves to (the process working directory when empty) each
+// set. Every entry that cannot reach the server reports through it, so the
+// text is the same whichever command failed. When the layers cannot be read,
+// only the address in force follows: the connection failure stays the error.
+func WithServerURLSources(message, effective, dir string) string {
+	s, err := ReadServerURLSources(dir)
+	if err != nil {
+		return message + "\n" + Text("remote.server_url_effective", effective, Text("remote.server_url_sources_unreadable", err.Error()))
+	}
+	origin := Text("remote.server_url_from_default")
+	switch {
+	case s.OverlayURL != "":
+		origin = Text("remote.server_url_from_project")
+	case s.ScopeURL != "":
+		origin = Text("remote.server_url_from_global")
+	}
+	lines := []string{message, Text("remote.server_url_effective", effective, origin)}
+	if s.OverlayPath == "" {
+		lines = append(lines, Text("remote.server_url_project_none"))
+	} else {
+		lines = append(lines, Text("remote.server_url_project_line", s.OverlayPath, orUnset(s.OverlayURL)))
+	}
+	lines = append(lines, Text("remote.server_url_global_line", s.ScopePath, orUnset(s.ScopeURL)))
+	return strings.Join(lines, "\n")
+}
+
+func orUnset(url string) string {
+	if url == "" {
+		return Text("remote.server_url_unset")
+	}
 	return url
 }

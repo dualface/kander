@@ -46,11 +46,11 @@ func openGC(ctx context.Context) (*Session, *config.Config, error) {
 		return nil, nil, err
 	}
 	if _, err := c.CheckCompatible(ctx); err != nil {
-		return nil, nil, err
+		return nil, nil, unreachableWithSources(err, cfg, "")
 	}
 	info, err := c.ProjectByName(ctx, cfg.Project.Name)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, unreachableWithSources(err, cfg, "")
 	}
 	return &Session{ServerURL: config.ServerURL(cfg), Client: c, Project: c.Project(info.ID), Info: info, Home: home}, cfg, nil
 }

@@ -28,7 +28,7 @@ func OpenReadOnly(ctx context.Context, cfg *config.Config, dir string) (*Session
 		return nil, err
 	}
 	if _, err := c.CheckCompatible(ctx); err != nil {
-		return nil, err
+		return nil, unreachableWithSources(err, cfg, dir)
 	}
 	repository, err := ResolveGitRemote(ctx, dir)
 	if err != nil {
@@ -36,7 +36,7 @@ func OpenReadOnly(ctx context.Context, cfg *config.Config, dir string) (*Session
 	}
 	info, err := c.ProjectByName(ctx, cfg.Project.Name)
 	if err != nil {
-		return nil, err
+		return nil, unreachableWithSources(err, cfg, dir)
 	}
 	if repository != "" && info.Remote != "" && info.Remote != repository {
 		return nil, &api.Error{Code: api.CodeProjectMismatch, Message: "project " + cfg.Project.Name + " is bound to another Git remote"}

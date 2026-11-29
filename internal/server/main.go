@@ -22,6 +22,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
@@ -191,6 +192,11 @@ func importCommand(o importOptions, target string, stdout, stderr io.Writer, tty
 			return 130
 		}
 		err = localizeImportError(err)
+		if upload && client.IsUnreachable(err) {
+			// A remote target that cannot be reached names where its address comes from.
+			code, message := command.Describe(err)
+			err = &command.Failure{Code: code, Message: config.WithServerURLSources(message, target, ""), Err: err}
+		}
 		logger.Error("import failed", "error", err)
 		return fail(err)
 	}
