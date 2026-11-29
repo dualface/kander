@@ -1,0 +1,59 @@
+note|kander doctor  <version>  ·  host lab  ·  language English
+info|Run by kander install
+info|────────────────────────────────────────────────────────────────────────
+info|
+note|File changes
+info|  Rules  ~/.agents/kander/
+info|    update  KANDER-LOADING-RULES.md
+info|    create  KANDER-LOADING-RULES.md.backup-20261129-001530 (backup)
+info|    keep    ~/.agents/kander/ (1 files)
+info|    keep    ~/.agents/kander/snippets/ (1 files)
+info|  Legacy leftovers  only what Kander wrote
+info|    delete  ~/.codex/AGENTS.md
+info|  Configuration
+info|    update  ~/.config/kander/config.json
+info|  State
+info|    update  ~/.local/share/kander/client/host.json (version)
+info|  [-]  file step note
+info|
+note|Services (from kander install)
+ok|  [OK] worker    2.0.0  pid 42
+warn|  [!]  server restart failed
+info|
+note|Host
+ok|  [OK] registered lab
+info|
+note|Environment
+info|  [-]  herdr install hint
+ok|  [OK] global install
+warn|  [!]  tmux is not in PATH
+error|  [x]  the scan failed
+info|
+note|Agents
+note|       Agent  Version
+note|       second row
+ok|  [OK] Claude  2.1.326
+info|       (execute, review)
+info|
+info|────────────────────────────────────────────────────────────────────────
+note|Note: these warnings help with troubleshooting. If Kander works fine for you, you can ignore them.
+info|
+warn|Warning: server restart failed
+info|systemctl said no
+info|
+action|Tip: Commit the rules files
+info|  git add AGENTS.md
+info|
+warn|Warning: tmux is not in PATH
+info|Install tmux.
+info|
+error|Error: the scan failed
+info|
+error|Error: rules write failed
+info|
+action|Tip: The project rules files do not reference the Kander rules entry.
+info|Run kander init in every project that uses Kander:
+info|  cd ~/works/demo && kander init
+info|Then commit and push the rules files kander init lists.
+info|
+warn|Check finished: 4 problem(s), 2 tip(s). Files: 1 created, 1 deleted, 3 updated.

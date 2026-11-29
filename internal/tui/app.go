@@ -186,6 +186,9 @@ type App struct {
 	// pendingShell is an action that must hand the terminal back; pendingWork is a background task.
 	pendingShell func()
 	pendingWork  func() any
+	// pendingCmd is a command to start with the next pending batch, such as the wait for the
+	// next lines of a running environment check.
+	pendingCmd tea.Cmd
 	// board/detail snapshot reads use a dedicated scheduler so they do not occupy
 	// pendingWork (start, Issues, chat, task actions) and cannot block Update.
 	boardReadSeq      uint64

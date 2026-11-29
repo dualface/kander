@@ -84,11 +84,13 @@ type optionsPanel struct {
 	report       *reportView
 	// flowScale is "large" or "small" while the workflow report is open; empty otherwise.
 	// While it is set, Tab still cycles Global/Project and ←→ cycles this scale.
-	flowScale    string
-	spinner      spinner.Model
-	status       string
-	doctorTools  menu.TerminalTools
-	doctorLines  []menu.ReportLine
+	flowScale   string
+	spinner     spinner.Model
+	status      string
+	doctorTools menu.TerminalTools
+	doctorLines []menu.ReportLine
+	// doctorFeed is the running environment check; nil when none runs.
+	doctorFeed   *doctorFeed
 	installHerdr bool
 	dirty        bool
 	initial      string
@@ -207,7 +209,7 @@ type sessionResult struct {
 }
 
 type doctorResult struct {
-	lines   []menu.ReportLine
+	feed    *doctorFeed
 	healthy bool
 	before  *config.Config
 	after   *config.Config
@@ -313,15 +315,10 @@ func (a *App) applyWork(payload any) tea.Cmd {
 		return panel.openRoot()
 	case terminalToolsResult:
 		return panel.beginDoctor(result.tools)
+	case doctorLines:
+		return panel.receiveDoctorLines(result)
 	case doctorResult:
-		panel.status = ""
-		if panel.session != nil && result.after != nil {
-			if err := panel.session.ApplyDoctorConfig(result.before, result.after, panel.dirty); err != nil {
-				result.lines = append(result.lines, menu.ReportLine{Level: menu.LevelWarning, Text: err.Error()})
-			}
-		}
-		panel.showReport(t("tui.environment_check"), append(panel.doctorLines, result.lines...), "")
-		panel.doctorLines = nil
+		panel.finishDoctor(result)
 	}
 	return nil
 }
@@ -465,6 +462,10 @@ func (p *optionsPanel) updateReport(msg tea.Msg) tea.Cmd {
 				return nil
 			}
 		case "esc", "q", "Q", "enter", "backspace":
+			if p.doctorFeed != nil {
+				// The environment check report stays until doctor ended.
+				return nil
+			}
 			p.report = nil
 			p.flowScale = ""
 			if p.form == nil && p.session != nil {

@@ -36,7 +36,8 @@ type doctorRun struct {
 type doctorOutcome struct {
 	Healthy bool
 	Steps   SetupResult
-	// Checks are the check lines before the layout; Report the laid-out lines.
+	// Checks are the check lines before the layout, in the order the checks produced them;
+	// Report the laid-out lines, as they were shown.
 	Checks []ReportLine
 	Report []ReportLine
 }
@@ -48,10 +49,17 @@ func directDoctorRun(tools TerminalTools, binaries []install.PathKanderBinary, i
 }
 
 // runDoctor runs the version guard, the install steps, and the checks, and lays the report out
-// in style. The version guard stops an older binary before any question or step. Another binary
-// beside a Homebrew kander is warned about first, before the version guard, and then only reads.
-func runDoctor(run doctorRun, style reportStyle) doctorOutcome {
+// in style while they run: show, when set, receives each laid-out line at once. The version
+// guard stops an older binary before any question or step. Another binary beside a Homebrew
+// kander is warned about first, before the version guard, and then only reads.
+func runDoctor(run doctorRun, style reportStyle, show func(ReportLine)) doctorOutcome {
 	var outcome doctorOutcome
+	out := func(line ReportLine) {
+		outcome.Report = append(outcome.Report, line)
+		if show != nil {
+			show(line)
+		}
+	}
 	other, isOther := runningOtherBinary()
 	var otherLines []ReportLine
 	if isOther {
@@ -65,61 +73,66 @@ func runDoctor(run doctorRun, style reportStyle) doctorOutcome {
 	guard := CaptureReport(func() { outcome.Healthy = reportOutdatedRunningKander(run.Binaries) })
 	if !outcome.Healthy {
 		outcome.Checks = append(slices.Clone(otherLines), guard...)
-		outcome.Report = append(plainReport(otherLines), guard...)
+		for _, line := range append(plainReport(otherLines), guard...) {
+			out(line)
+		}
 		return outcome
 	}
-	var init bool
-	var initProjects []string
-	outcome.Checks = CaptureReport(func() {
-		defer setSection("")
-		outcome.Healthy, init, initProjects = doctorChecks(run, &outcome.Steps)
-	})
-	if isOther {
-		outcome.Healthy = false
-		outcome.Checks = append(otherLines, outcome.Checks...)
-	}
 	cfgPath, _ := config.ConfigPath()
-	view := doctorView{Source: run.Source, Language: run.Language, ConfigPath: cfgPath,
-		Files: outcome.Steps.Files, ExpandKept: run.ExpandKept, Lines: outcome.Checks,
-		Init: init || run.Source == SetupInstall, InitProjects: initProjects}
+	view := doctorView{Source: run.Source, Language: run.Language, ConfigPath: cfgPath, ExpandKept: run.ExpandKept}
 	// A read-only run names the host only from an identity that exists: HostName creates one.
 	if home, err := remote.Home(); err == nil && (!run.ReadOnly || clientIdentityExists(home)) {
 		view.HostName, _ = remote.HostName(home)
 	}
-	outcome.Report = renderDoctor(view, style)
+	printer := newDoctorPrinter(view, style, out)
+	printer.header()
+	for _, line := range otherLines {
+		printer.add(line)
+	}
+	var init bool
+	var initProjects []string
+	checks := FollowReport(func() {
+		defer setSection("")
+		outcome.Healthy, init, initProjects = doctorChecks(run, &outcome.Steps)
+	}, printer.add, printer.enter)
+	outcome.Checks = append(otherLines, checks...)
+	if isOther {
+		outcome.Healthy = false
+	}
+	printer.finish(outcome.Steps.Files, init || run.Source == SetupInstall, initProjects)
 	return outcome
 }
 
-// printReport writes laid-out report lines to stderr, colored by level.
-func printReport(lines []ReportLine) {
-	for _, line := range lines {
-		text := line.Text
-		switch line.Level {
-		case LevelOK:
-			text = color("32", text)
-		case LevelWarning:
-			text = color("33", text)
-		case LevelError:
-			text = color("31", text)
-		case LevelNote:
-			text = color("1", text)
-		}
-		os.Stderr.WriteString(text + "\n")
+// printReportLine writes one laid-out report line to stderr, colored by its level.
+func printReportLine(line ReportLine) {
+	text := line.Text
+	switch line.Level {
+	case LevelOK:
+		text = color("32", text)
+	case LevelWarning:
+		text = color("33", text)
+	case LevelError:
+		text = color("31", text)
+	case LevelNote:
+		text = color("1", text)
 	}
+	os.Stderr.WriteString(text + "\n")
 }
 
-// doctorChecks runs the install steps and the environment checks, writing each line into its
-// section. It returns the health, whether the result suggests kander init, and the registered
-// projects whose rules files lack the reference. A read-only run skips the install steps, the
-// configuration repair, and every question, and reports the background worker for the services.
+// doctorChecks runs the install steps and the environment checks, entering the sections in
+// report order (services, host, environment, agents) so a streamed report shows each line at
+// once; the file steps' lines wait for the end of the report. It returns the health, whether
+// the result suggests kander init, and the registered projects whose rules files lack the
+// reference. A read-only run skips the install steps, the configuration repair, and every
+// question, and reports the background worker for the services.
 func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, initProjects []string) {
 	tools := run.Tools
 	interactive := run.Interactive && !run.ReadOnly
+	setSection(sectionEnvironment)
 	if interactive {
 		tools = offerHerdrInstall(tools)
 	}
 	healthy = true
-	setSection(sectionEnvironment)
 	paths, err := currentPaths()
 	if err != nil {
 		failure(err.Error())
@@ -127,36 +140,56 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 	}
 	agentConfig, agentConfigErr := config.Load(false)
 	agents := findAgents(agentConfig)
+	reportAdjust := func() bool { return true }
 	if run.ReadOnly {
-		setSection(sectionServices)
+		enterSection(sectionServices)
 		healthy = reportBackgroundWorker() && healthy
 	} else {
-		adjust, reportAdjust := doctorConfigAdjust(agents, tools, interactive)
+		var adjust func(*config.Config)
+		adjust, reportAdjust = doctorConfigAdjust(agents, tools, interactive)
+		servicesReported, servicesHealthy := false, true
+		reportServices := func(outcomes []ServiceOutcome) {
+			servicesReported = true
+			enterSection(sectionServices)
+			servicesHealthy = reportServiceOutcomes(outcomes)
+		}
 		*steps = RunInstallSteps(SetupOptions{Language: run.Language, Server: run.Server, Source: run.Source,
-			Interactive: interactive, AdjustConfig: adjust})
+			Interactive: interactive, AdjustConfig: adjust, ReportServices: reportServices})
+		if !servicesReported {
+			// A step failed before the services; the section still says what runs.
+			reportServices(steps.Services)
+		}
+		healthy = servicesHealthy && healthy
 		setSection(sectionFiles)
 		for _, item := range steps.Failures {
 			healthy = false
 			failure(item)
 		}
-		setSection(sectionServices)
-		if !reportServiceOutcomes(steps.Services) {
-			healthy = false
-		}
-		setSection(sectionEnvironment)
-		if !reportAdjust() {
-			healthy = false
-		}
 	}
-	setSection(sectionEnvironment)
-	if loaded, loadErr := config.Load(false); loadErr != nil {
+	enterSection(sectionHost)
+	if !reportLegacyProjectInstall(!run.ReadOnly) {
+		healthy = false
+	}
+	// Loaded after the legacy repair, which can rewrite the project overlay, and kept for every
+	// later check: none of them writes the configuration.
+	loaded, loadErr := config.Load(false)
+	if loadErr == nil {
+		if loaded.WelcomeComplete && !reportProjectReferences(paths) {
+			healthy = false
+			init = true
+		}
+		agentConfig = loaded
+		agents = findAgents(agentConfig)
+	}
+	enterSection(sectionEnvironment)
+	if !reportAdjust() {
+		healthy = false
+	}
+	if loadErr != nil {
 		if agentConfigErr == nil {
 			warning(loadErr.Error())
 		}
 		healthy = false
-	} else {
-		agentConfig = loaded
-		agents = findAgents(agentConfig)
 	}
 	success(config.Text("menu.install_mode_global"))
 	for name, path := range findCommands() {
@@ -167,11 +200,6 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 			warning(commandMissingMessage(name))
 		}
 	}
-	setSection(sectionHost)
-	if !reportLegacyProjectInstall(!run.ReadOnly) {
-		healthy = false
-	}
-	setSection(sectionEnvironment)
 	if !reportPathKanders(interactive, run.Binaries) {
 		healthy = false
 	}
@@ -184,13 +212,11 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 	}
 	reportGitHubCLI()
 	healthy = reportLauncherHints(tools) && healthy
-	setSection(sectionAgents)
-	healthy = reportAgentTable(agentConfig, agents) && healthy
-	setSection(sectionEnvironment)
 	reportOverlayScopeOnlyFields()
-	loaded, loadErr := config.Load(false)
 	if loadErr != nil {
 		warning(loadErr.Error())
+		enterSection(sectionAgents)
+		reportAgentTable(agentConfig, agents)
 		return false, false, nil
 	}
 	reportIgnoredConfig(loaded)
@@ -204,11 +230,8 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 	}
 	healthy = validateConfiguredResources(loaded, agents, tools) && healthy
 	reportAgentSessionFileInheritance(loaded)
-	setSection(sectionHost)
-	if loaded.WelcomeComplete && !reportProjectReferences(paths) {
-		healthy = false
-		init = true
-	}
+	enterSection(sectionAgents)
+	healthy = reportAgentTable(agentConfig, agents) && healthy
 	initProjects = projectsMissingReferences(paths)
 	init = init || len(initProjects) > 0 || steps.Cleanup.GlobalRulesChanged
 	return healthy, init, initProjects

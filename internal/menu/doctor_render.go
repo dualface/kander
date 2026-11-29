@@ -6,19 +6,17 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mattn/go-runewidth"
-
 	"github.com/dualface/kander/v2/internal/config"
-	"github.com/dualface/kander/v2/internal/version"
 )
 
-// The doctor report is rendered after every step and check ran: a header, the sections in fixed
-// order, then the result in the style of brew doctor. Sections list one item per line, fields
-// separated by spaces and never padded into columns. Check lines state their conclusion in their
-// section; what needs action follows as one paragraph per problem or tip, and the last line is
-// the conclusion.
+// The doctor report is shown while the checks run (doctorPrinter): a header, the sections in
+// fixed order, each line as its check produces it, then the file changes once every install
+// step finished, then the result in the style of brew doctor. Sections list one item per line,
+// fields separated by spaces and never padded into columns. Check lines state their conclusion
+// in their section; what needs action follows in the result as one paragraph per problem or
+// tip, and the last line is the conclusion.
 
-// Doctor sections in report order. The file changes come from the install steps.
+// Doctor sections in report order; the file changes, from the install steps, follow them.
 const (
 	sectionFiles       = "files"
 	sectionServices    = "services"
@@ -39,14 +37,8 @@ type doctorView struct {
 	HostName, Language string
 	// ConfigPath is where a direct doctor run took the server from.
 	ConfigPath string
-	Files      []FileRecord
 	// ExpandKept lists every unchanged file instead of one line per directory.
 	ExpandKept bool
-	Lines      []ReportLine
-	// Init adds the kander init example to the result.
-	Init bool
-	// InitProjects are the registered projects whose rules files lack the reference.
-	InitProjects []string
 }
 
 // reportStyle selects the status prefixes: symbols for a color terminal and the TUI, bracketed
@@ -86,107 +78,6 @@ func (s reportStyle) prefix(level string) string {
 		return "[-]  "
 	}
 	return ""
-}
-
-// renderDoctor lays the report out as lines; each keeps the level of its status for coloring.
-func renderDoctor(view doctorView, style reportStyle) []ReportLine {
-	var out []ReportLine
-	add := func(level, text string) { out = append(out, ReportLine{Level: level, Text: text}) }
-	header := "kander doctor  " + version.String()
-	if view.HostName != "" {
-		header += "  ·  " + config.Text("setup.header_host", view.HostName)
-	}
-	if view.Language != "" {
-		header += "  ·  " + config.Text("setup.header_language", languageName(view.Language))
-	}
-	add(LevelNote, header)
-	if view.Source == SetupInstall {
-		add(LevelInfo, config.Text("setup.header_from_install"))
-	}
-	add(LevelInfo, strings.Repeat("─", reportWidth))
-	fileLines := renderFiles(view.Files, view.ExpandKept)
-	var fileNotes []ReportLine
-	for _, line := range view.Lines {
-		if line.Section == sectionFiles && (line.Level == LevelInfo || line.Level == LevelOK) {
-			fileNotes = append(fileNotes, line)
-		}
-	}
-	if len(fileLines) > 0 || len(fileNotes) > 0 {
-		add(LevelInfo, "")
-		add(LevelNote, config.Text("setup.section_files"))
-		for _, line := range fileLines {
-			add(LevelInfo, line)
-		}
-		for _, line := range fileNotes {
-			add(line.Level, "  "+style.prefix(line.Level)+line.Text)
-		}
-	}
-	var results []ReportLine
-	for _, section := range doctorSections {
-		var body []ReportLine
-		for _, line := range view.Lines {
-			if line.Section != section && !(section == sectionEnvironment && line.Section == "") {
-				continue
-			}
-			switch line.Level {
-			case LevelAction:
-				results = append(results, line)
-				continue
-			case LevelWarning, LevelError:
-				results = append(results, line)
-			}
-			body = append(body, line)
-		}
-		if len(body) == 0 {
-			continue
-		}
-		add(LevelInfo, "")
-		title := sectionTitle(section)
-		if section == sectionServices {
-			source := config.Text("setup.services_from_install")
-			if view.Source != SetupInstall {
-				source = config.Text("setup.services_from_config", tildePath(view.ConfigPath))
-			}
-			title += noteText(source)
-		}
-		add(LevelNote, title)
-		for _, line := range body {
-			text := line.Text
-			if line.Level == LevelWarning || line.Level == LevelError {
-				// The result lists the whole message; the section keeps its conclusion.
-				text, _, _ = strings.Cut(text, "\n")
-			}
-			if line.Level == LevelNote {
-				// A note (a table header, a remark under a table) aligns with the text after the
-				// status prefixes.
-				pad := strings.Repeat(" ", runewidth.StringWidth(style.prefix(LevelOK)))
-				for _, row := range strings.Split(text, "\n") {
-					add(LevelNote, "  "+pad+row)
-				}
-				continue
-			}
-			prefix := style.prefix(line.Level)
-			for i, row := range strings.Split(text, "\n") {
-				if i == 0 {
-					add(line.Level, "  "+prefix+row)
-				} else {
-					add(LevelInfo, "  "+strings.Repeat(" ", runewidth.StringWidth(prefix))+row)
-				}
-			}
-		}
-	}
-	for _, line := range view.Lines {
-		if line.Section == sectionFiles && line.Level != LevelInfo && line.Level != LevelOK && line.Level != LevelNote {
-			results = append(results, line)
-		}
-	}
-	if view.Init {
-		results = append(results, initAction(view.InitProjects))
-	}
-	add(LevelInfo, "")
-	add(LevelInfo, strings.Repeat("─", reportWidth))
-	out = append(out, renderResult(view.Files, results)...)
-	return out
 }
 
 // renderResult is the result in the style of brew doctor: a note once before the first

@@ -16,7 +16,7 @@ func repairDoctorConfig(agents map[string]agentState, tools TerminalTools, inter
 // printDoctorWithTools runs a direct doctor and writes its check lines into the current report
 // sink, so a test that captures the report sees every check line.
 func printDoctorWithTools(tools TerminalTools, interactive bool) bool {
-	outcome := runDoctor(directDoctorRun(tools, pathKanderBinaries(), interactive), reportStyle{})
+	outcome := runDoctor(directDoctorRun(tools, pathKanderBinaries(), interactive), reportStyle{}, nil)
 	for _, line := range outcome.Checks {
 		emit(line.Level, line.Text)
 	}

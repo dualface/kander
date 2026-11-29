@@ -249,7 +249,7 @@ func TestInteractiveDoctorReplacesAModifiedRuleWithoutAsking(t *testing.T) {
 func TestDoctorReportOfTheOptionsPanelHasTheSections(t *testing.T) {
 	h := newHarness(t)
 	h.writeConfig(defaultPayload(map[string]any{"launcher": "foreground", "language": "en"}))
-	lines, _ := DoctorReport(TerminalTools{})
+	lines, _ := collectDoctorReport(TerminalTools{})
 	text := reportText(lines)
 	if resultStart(strings.Split(text, "\n")) < 0 {
 		t.Fatalf("no result:\n%s", text)

@@ -63,6 +63,9 @@ type SetupOptions struct {
 	// AdjustConfig is doctor's environment-dependent repair of config.json, run inside the
 	// configuration step; nil leaves it out.
 	AdjustConfig func(*config.Config)
+	// ReportServices, when set, reports the service outcomes as soon as the service step
+	// finished, before the host step reports this host; doctor shows them in that order.
+	ReportServices func([]ServiceOutcome)
 }
 
 // FileOp is what a step did to one file.
@@ -146,8 +149,11 @@ func RunInstallSteps(opts SetupOptions) SetupResult {
 	if opts.Source != SetupRefresh {
 		setSection(sectionServices)
 		result.Services = setupServices(opts.Server, &result)
+		if opts.ReportServices != nil {
+			opts.ReportServices(result.Services)
+		}
 	}
-	setSection(sectionHost)
+	enterSection(sectionHost)
 	home, err := remote.Home()
 	if err != nil {
 		result.fail(err)

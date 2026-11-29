@@ -87,21 +87,24 @@ func flowSeams(t *testing.T) *[]string {
 		return install.Result{RunBinary: "/bin/kander"}, nil
 	}
 	installRequest = func() install.Request { return install.Request{} }
-	installDoctor = func(run doctorRun) doctorOutcome {
+	installDoctor = func(run doctorRun, show func(ReportLine)) doctorOutcome {
 		*order = append(*order, "steps")
 		if run.Source != SetupInstall {
 			t.Fatalf("source=%s", run.Source)
 		}
+		// doctor shows its report while it runs, before it returns.
+		show(ReportLine{Level: LevelOK, Text: "line"})
+		*order = append(*order, "steps-end")
 		return doctorOutcome{Healthy: true}
 	}
-	installReport = func([]ReportLine) { *order = append(*order, "report") }
+	installReport = func(ReportLine) { *order = append(*order, "report") }
 	installHandoff = func(string, string) error { *order = append(*order, "handoff"); return nil }
 	installTools = func() TerminalTools { return TerminalTools{} }
 	t.Cleanup(func() {
 		installBinary = saved[0].(func(install.Request) (install.Result, error))
 		installRequest = saved[1].(func() install.Request)
-		installDoctor = saved[2].(func(doctorRun) doctorOutcome)
-		installReport = saved[3].(func([]ReportLine))
+		installDoctor = saved[2].(func(doctorRun, func(ReportLine)) doctorOutcome)
+		installReport = saved[3].(func(ReportLine))
 		installHandoff = saved[4].(func(string, string) error)
 		installTools = saved[5].(func() TerminalTools)
 	})
@@ -239,7 +242,10 @@ func TestWizardListenScope(t *testing.T) {
 			}
 			flowSeams(t)
 			var listen string
-			installDoctor = func(run doctorRun) doctorOutcome { listen = run.Server.Listen; return doctorOutcome{Healthy: true} }
+			installDoctor = func(run doctorRun, _ func(ReportLine)) doctorOutcome {
+				listen = run.Server.Listen
+				return doctorOutcome{Healthy: true}
+			}
 			ui := newScriptUI(t, "", "local", "", "")
 			if _, confirmed := runInstallFlow(ui, false); !confirmed {
 				t.Fatalf("not confirmed: %v", ui.shown)
@@ -387,8 +393,8 @@ func TestWizardRetriesAFailingConfiguredServer(t *testing.T) {
 	}
 }
 
-// After the confirmation the flow copies, runs the steps, prints the report, and hands off, in
-// that order.
+// After the confirmation the flow copies, runs the steps, which print the report while they
+// run, and hands off, in that order.
 func TestInstallFlowOrder(t *testing.T) {
 	newSetupEnv(t)
 	quietWizardLanguage(t)
@@ -398,7 +404,7 @@ func TestInstallFlowOrder(t *testing.T) {
 	if code, confirmed := runInstallFlow(ui, true); code != 0 || !confirmed {
 		t.Fatalf("code=%d confirmed=%v", code, confirmed)
 	}
-	if !slices.Equal(*order, []string{"copy", "steps", "report", "handoff"}) {
+	if !slices.Equal(*order, []string{"copy", "steps", "report", "steps-end", "handoff"}) {
 		t.Fatalf("order=%v", *order)
 	}
 }

@@ -33,17 +33,42 @@ func setSection(section string) {
 	reportSection = section
 }
 
-// While reportSink is non-nil, every report line is collected instead of written to stderr.
-var reportSink *[]ReportLine
+// enterSection makes the following report lines belong to section and tells a following
+// capture (FollowReport) that the checks of section start, so a streamed doctor report can
+// open it.
+func enterSection(section string) {
+	setSection(section)
+	if reportSink != nil && reportSink.enter != nil {
+		reportSink.enter(section)
+	}
+}
 
-// CaptureReport collects the report lines produced during fn without writing to stderr. It nests.
+// reportCapture collects report lines; follow, when set, also receives each line as it is
+// emitted, and enter each section the checks enter.
+type reportCapture struct {
+	lines  []ReportLine
+	follow func(ReportLine)
+	enter  func(section string)
+}
+
+// While reportSink is non-nil, every report line is collected instead of written to stderr.
+var reportSink *reportCapture
+
+// CaptureReport collects the report lines produced during fn without writing to stderr. It nests:
+// the lines of a nested capture reach an outer one, and its follower, only when flushed.
 func CaptureReport(fn func()) []ReportLine {
-	lines := []ReportLine{}
+	return FollowReport(fn, nil, nil)
+}
+
+// FollowReport is CaptureReport that also hands each line to follow as it is emitted and each
+// entered section to enter; either may be nil.
+func FollowReport(fn func(), follow func(ReportLine), enter func(section string)) []ReportLine {
+	capture := &reportCapture{lines: []ReportLine{}, follow: follow, enter: enter}
 	previous := reportSink
-	reportSink = &lines
+	reportSink = capture
 	defer func() { reportSink = previous }()
 	fn()
-	return lines
+	return capture.lines
 }
 
 // FlushReport writes collected report lines back to stderr at their original severity.
@@ -55,7 +80,11 @@ func FlushReport(lines []ReportLine) {
 
 func emit(level, text string) {
 	if reportSink != nil {
-		*reportSink = append(*reportSink, ReportLine{Level: level, Text: text, Section: reportSection})
+		line := ReportLine{Level: level, Text: text, Section: reportSection}
+		reportSink.lines = append(reportSink.lines, line)
+		if reportSink.follow != nil {
+			reportSink.follow(line)
+		}
 		return
 	}
 	switch level {

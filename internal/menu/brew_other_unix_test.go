@@ -49,7 +49,7 @@ func TestDoctorWithAnotherBinaryOnlyReads(t *testing.T) {
 	}
 	t.Cleanup(func() { askKanderChoice = oldAsk })
 	before := snapshotTree(t, env.home)
-	outcome := runDoctor(directDoctorRun(TerminalTools{}, pathKanderBinaries(), true), reportStyle{})
+	outcome := runDoctor(directDoctorRun(TerminalTools{}, pathKanderBinaries(), true), reportStyle{}, nil)
 	if after := snapshotTree(t, env.home); !slices.Equal(before, after) {
 		t.Fatalf("doctor wrote into the home:\nbefore=%v\nafter=%v", before, after)
 	}
@@ -60,6 +60,8 @@ func TestDoctorWithAnotherBinaryOnlyReads(t *testing.T) {
 	if outcome.Healthy || len(outcome.Steps.Files) != 0 || len(outcome.Steps.Services) != 0 {
 		t.Fatalf("healthy=%v steps=%+v", outcome.Healthy, outcome.Steps)
 	}
+	// The read-only report keeps the section order too: each title at most once.
+	assertSectionsOnceInOrder(t, outcome.Report)
 	title := config.Text("install.brew_other_title")
 	section := lineIndex(outcome.Report, func(text string) bool { return text == "  [!]  "+title })
 	result := lineIndex(outcome.Report, func(text string) bool { return text == config.Text("setup.result_preamble") })
@@ -83,7 +85,7 @@ func TestDoctorWarnsAnotherBinaryBeforeTheVersionGuard(t *testing.T) {
 	newSetupEnv(t)
 	stubOtherBinary(t, install.BrewFormulaBeta)
 	stubKanderInventory(t, []install.PathKanderBinary{{Path: "/home/linuxbrew/.linuxbrew/bin/kander", Version: "2.0.0-beta.9", Brew: true}})
-	outcome := runDoctor(directDoctorRun(TerminalTools{}, pathKanderBinaries(), false), reportStyle{})
+	outcome := runDoctor(directDoctorRun(TerminalTools{}, pathKanderBinaries(), false), reportStyle{}, nil)
 	guard := config.Text("menu.running_kander_is_older_than_path_binary_doctor_stopped", "2.0.0-beta.4", "/home/linuxbrew/.linuxbrew/bin/kander", "2.0.0-beta.9")
 	if outcome.Healthy || len(outcome.Checks) != 2 || !strings.HasPrefix(outcome.Checks[0].Text, config.Text("install.brew_other_title")) ||
 		outcome.Checks[1].Text != guard {

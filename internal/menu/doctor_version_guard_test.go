@@ -89,7 +89,7 @@ func TestPrintDoctorStopsBeforeChecksWhenPathKanderIsNewer(t *testing.T) {
 func TestDoctorReportStopsWhenPathKanderIsNewer(t *testing.T) {
 	stubRunningVersion(t, "1.0.0")
 	stubKanderInventory(t, []install.PathKanderBinary{{Path: "/opt/kander/bin/kander", Version: "2.0.0"}})
-	lines, healthy := DoctorReport(TerminalTools{})
+	lines, healthy := collectDoctorReport(TerminalTools{})
 	if healthy {
 		t.Fatal("DoctorReport must report unhealthy")
 	}

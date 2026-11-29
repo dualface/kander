@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Change (v2, doctor) — The doctor report is shown while doctor runs instead of all at once at the end: `kander doctor`, the report of `kander install`, the first-launch doctor of the board, and the environment check of the TUI options panel show each line as soon as its check produced it, so the lines before a question are on screen when it is asked. The file changes now come after the agents, just before the result, because they are complete only once every install step finished; the other sections keep their order (services, host, environment, agents) and their lines. The TUI environment check opens its report at once and adds the lines while doctor runs; the report stays open until doctor ended. `kander doctor --json` still writes its result once, and its `lines` follow the order the checks produced them.
 - Change (v2, install) — The install wizard asks for the language first and then shows its notice page (what Kander changes on this host and the processes it will upgrade and restart) in the chosen language. The notice used to come before the language question, so it always showed in the language the process started in.
 
 ## v2.0.0-beta.6 — 2026-11-29

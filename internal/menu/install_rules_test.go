@@ -71,7 +71,7 @@ func TestGlobalOperationsNeverWriteOutsideAllowedDirectories(t *testing.T) {
 	}
 
 	// 2. doctor (with repair)
-	DoctorReport(TerminalTools{})
+	collectDoctorReport(TerminalTools{})
 
 	// 3. version refresh
 	oldVersion := version.Version

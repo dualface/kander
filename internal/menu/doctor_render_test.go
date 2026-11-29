@@ -13,7 +13,7 @@ import (
 )
 
 // fixedDoctorView is a report input with a line in every section and every kind of file record.
-func fixedDoctorView(t *testing.T) doctorView {
+func fixedDoctorView(t *testing.T) reportInput {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -24,9 +24,8 @@ func fixedDoctorView(t *testing.T) doctorView {
 		t.Fatal(err)
 	}
 	rules := paths.RulesDir
-	return doctorView{
-		Source:   SetupDoctor,
-		Language: "en",
+	return reportInput{
+		doctorView: doctorView{Source: SetupDoctor, Language: "en"},
 		Files: []FileRecord{
 			{Op: FileUpdate, Path: filepath.Join(rules, "KANDER-LOADING-RULES.md"), group: fileGroupRules},
 			{Op: FileCreate, Path: filepath.Join(rules, "KANDER-LOADING-RULES.md.backup-20261129-001530"), Note: "backup", group: fileGroupRules},
@@ -67,10 +66,11 @@ func resultStart(lines []string) int {
 	return -1
 }
 
+// The file changes follow the agents: they are complete only once every install step ran.
 func TestDoctorReportSectionsComeInOrder(t *testing.T) {
 	lines := renderedText(renderDoctor(fixedDoctorView(t), reportStyle{}))
 	last := -1
-	for _, key := range []string{"setup.section_files", "setup.section_services", "setup.section_host", "setup.section_environment", "setup.section_agents"} {
+	for _, key := range []string{"setup.section_services", "setup.section_host", "setup.section_environment", "setup.section_agents", "setup.section_files"} {
 		at := indexOfPrefix(lines, config.Text(key))
 		if at <= last {
 			t.Fatalf("%s at %d after %d:\n%s", key, at, last, strings.Join(lines, "\n"))
@@ -89,7 +89,7 @@ var fileLinePattern = regexp.MustCompile(`^    (create  |delete  |update  |keep 
 func TestDoctorReportListsOneFilePerLineWithAnOperationPrefix(t *testing.T) {
 	lines := renderedText(renderDoctor(fixedDoctorView(t), reportStyle{}))
 	start := indexOfPrefix(lines, config.Text("setup.section_files"))
-	end := indexOfPrefix(lines, config.Text("setup.section_services"))
+	end := resultStart(lines) - 1
 	count := 0
 	for _, line := range lines[start+1 : end] {
 		if strings.HasPrefix(line, "    ") {

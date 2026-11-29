@@ -62,8 +62,8 @@ var (
 	installWizard  = install.RunWizard
 	installBinary  = install.Perform
 	installRequest = install.InstallRequest
-	installDoctor  = func(run doctorRun) doctorOutcome { return runDoctor(run, terminalStyle()) }
-	installReport  = printReport
+	installDoctor  = func(run doctorRun, show func(ReportLine)) doctorOutcome { return runDoctor(run, terminalStyle(), show) }
+	installReport  = printReportLine
 	installHandoff = install.Handoff
 	installTools   = CheckTerminalTools
 )
@@ -90,9 +90,9 @@ func runInstallFlow(ui install.WizardUI, handoff bool) (code int, confirmed bool
 	if choice.Local {
 		server = ServerChoice{Mode: ServerModeLocal, Listen: choice.Listen, URL: install.LocalServerURL(choice.Listen)}
 	}
-	outcome := installDoctor(doctorRun{Source: SetupInstall, Language: choice.Language, Server: server,
-		Interactive: true, Tools: installTools(), Binaries: pathKanderBinaries()})
-	installReport(outcome.Report)
+	// The report shows each line while doctor runs; the entry follows it.
+	installDoctor(doctorRun{Source: SetupInstall, Language: choice.Language, Server: server,
+		Interactive: true, Tools: installTools(), Binaries: pathKanderBinaries()}, installReport)
 	printBinaryResult(result)
 	if !handoff {
 		return 0, true

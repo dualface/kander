@@ -92,8 +92,7 @@ func doctor(expand bool) int {
 	// install prompt and every repair.
 	run := directDoctorRun(CheckTerminalTools(), pathKanderBinaries(), stdinStderrTTY())
 	run.ExpandKept = expand
-	outcome := runDoctor(run, terminalStyle())
-	printReport(outcome.Report)
+	outcome := runDoctor(run, terminalStyle(), printReportLine)
 	if outcome.Healthy {
 		return 0
 	}
@@ -207,7 +206,7 @@ func doctorJSON(expand bool) int {
 	}
 	run := directDoctorRun(tools, binaries, false)
 	run.ExpandKept = expand
-	outcome := runDoctor(run, reportStyle{})
+	outcome := runDoctor(run, reportStyle{}, nil)
 	lines := make([]doctorLine, 0, len(outcome.Checks))
 	for _, line := range outcome.Checks {
 		// Each line of a block message is its own record, one fact or suggestion each.

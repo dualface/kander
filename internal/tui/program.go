@@ -200,6 +200,10 @@ func (a *App) takePending() tea.Cmd {
 		a.pendingWork = nil
 		cmds = append(cmds, func() tea.Msg { return workMsg{payload: work()} })
 	}
+	if a.pendingCmd != nil {
+		cmds = append(cmds, a.pendingCmd)
+		a.pendingCmd = nil
+	}
 	if cmd := a.takeQueuedReads(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
