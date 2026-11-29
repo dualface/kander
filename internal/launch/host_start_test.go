@@ -39,11 +39,11 @@ func TestAgentStartEnvironmentOfAnOrder(t *testing.T) {
 	t.Setenv("PATH", "/scanned/bin")
 	t.Setenv("CLAUDE_CONFIG_DIR", "/accounts/two")
 	t.Setenv("CODEX_HOME", "/accounts/codex")
-	plain := agentStartEnvironment("exec-1", "", "claude")
+	plain := agentStartEnvironment("exec-1", "", "claude", codeModeNone)
 	if len(plain) != 2 || plain[remote.EnvExecutionID] != "exec-1" {
 		t.Fatalf("a start without an order = %v", plain)
 	}
-	values := agentStartEnvironment("exec-1", "so-0123456789abcdef", "claude")
+	values := agentStartEnvironment("exec-1", "so-0123456789abcdef", "claude", codeModeNone)
 	if values["PATH"] != "/scanned/bin" || values["CLAUDE_CONFIG_DIR"] != "/accounts/two" || values[remote.EnvExecutionID] != "exec-1" {
 		t.Fatalf("order environment = %v", values)
 	}

@@ -239,6 +239,36 @@ The check runs these steps. The first one that fails decides the result:
 - Every takeover needs `--decision`, and the `handoff` link records it. The launcher of the replaced record steps aside. A failed takeover follows [Late Failures](#late-failures); without evidence, `rollback` restores the replaced record with its status and failure.
 - After the new agent passes liveness validation and before printing `taken over`, the command attempts a graceful exit and closes the original herdr/tmux container under the identity and single-pane topology gate of `dismiss`. The gate applies to the located target, and a kept drifted pane is reported by its own address. When the original agent is already dead, it closes only when the container topology can be proven; when the original address is empty, foreground/console, or the same as the new address, it records N/A. When validation, exit, or close fails, it prints only `original container kept` with the reason, does not force-kill, does not roll back the new agent, and still succeeds. Cleanup and liveness observation may each use one full `--timeout`, so the worst case takes about 2x timeout. On success it prints `cleaned up original container: ...` first, then `taken over: ...`.
 
+## Claude Code Mode
+
+`agents.claude.executor_code_mode` (boolean, default `false`) decides whether the Claude executors this host starts run with Claude Code's experimental Code Mode. It is a host setting: two clients of one project may set it differently, so it lives only in the scope `config.json` (or the file `KANDER_CONFIG` names), never in the project policy or the project overlay. The Global tab of the Options panel switches it; see [Custom agents](custom-agents.md#executable-name-and-process-name) for where the key is accepted.
+
+Each execution generation has an injection intent, decided once per launch:
+
+| Intent | Kander passes |
+|---|---|
+| `on` | `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` |
+| `off` | `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0` |
+| `none` | nothing; the variable of the launching environment, if any, stays as it is |
+
+- A new start (`kander start`, a TUI start, a task group member, a start order the worker runs on the target host) and a takeover (`kander resume --agent claude`, always a new session) read the switch of the host that launches. `false` gives `off`, which turns Code Mode off whatever the shell or `~/.claude/settings.json` says. `true` gives `on` after Kander runs the resolved claude program (`agents.claude.path` when set) with `--version`: a version older than v2.1.323, output without a `major.minor.patch` version, or a failed run gives `off` and a warning that names the program and the version or the failure.
+- A native resume (`kander resume` without `--agent`, including `--decision` and dispatch rounds) reuses the intent the previous generation recorded, without reading the switch and without a version check: a session started in Code Mode can only resume in Code Mode, and a session started without it resumes normally. A generation with no record (started before this setting existed, or whose record was lost) gives `none`.
+- A takeover by another agent, a custom agent included, records `none`, so the native resumes after it pass nothing.
+- The intent is decided before the claim and frozen in the value of the launch receipt together with the session id; the receipt key does not include it. A replay of the same launch after a crash uses the frozen intent and neither reads the switch nor probes the version again, and the recovery of a launch that crashed after its claim writes the frozen intent into the credential it rebuilds.
+- The credential of the execution (`executions/<namespace>/<task>/<execution>.json` in the client home) records the intent as `code_mode` before the agent starts; a failed save stops the launch. A rewrite of the credential that does not carry the field (lease renewal, delivery, the worker's other writes) keeps it.
+- The variable reaches the agent the way the execution identity does: the process environment of a direct start, an `env NAME=value` prefix in a POSIX terminal container, and the PowerShell assignments of a Windows terminal container.
+- Only the built-in `claude` executor takes part. Review (`--print`), Chat, orchestrator sessions, issue triage and result sessions, the local start without a server, other built-in agents, and custom agents, `dialect: claude` wrappers included (Kander cannot tell what such a wrapper runs), never get the variable from this setting.
+
+The first time Code Mode is turned on for a Claude configuration directory (`~/.claude` or `CLAUDE_CONFIG_DIR`), Claude Code asks whether to turn it on, with "No, start without it" as the default. The built-in claude definition lists the dialog's "Yes, turn on Code Mode" among its `rename_delivery.blocked` rules, so on an observable terminal (herdr, herdr-core, luvus) the launch stops as blocked and the report gives the steps: with the same `CLAUDE_CONFIG_DIR`, run `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude` in a terminal, choose "Yes, turn on Code Mode", exit, then retry `kander start` for a new start or `kander resume` for a resume. Kander never answers the dialog. tmux and the direct launchers do no rename or blocked detection, so the dialog is not recognized there.
+
+Boundaries:
+
+- The intent says what Kander passes, not that the session runs in Code Mode. A `0` from another source (`settings.json`, managed settings, `--settings`) wins over Kander's `1`, and Claude Code falls back to its normal mode when the model or account does not support Code Mode. A `0` added elsewhere after a Code Mode session started makes that session impossible to resume.
+- A `claude --resume` typed by hand in a pane does not go through Kander and gets nothing.
+- The orchestrator agent is not controlled by this setting.
+- A worker binary older than this setting drops the `code_mode` field when it rewrites a credential, until the worker hands over to the new binary; a native resume of that execution then passes nothing. After a downgrade of kander on the same host, a native resume of an `on` session fails, because the older version passes nothing.
+- A start order runs in a child of the worker service and reads the scope configuration of the worker's environment. When `KANDER_CONFIG` is set only in a shell, an interactive `kander start` and a start order can read different files.
+
 ## Missing Identity Repair
 
 This branch has no identity repair: neither `notify` nor the worker writes a missing session id before delivery. A start or takeover records the discovered id itself (`start` above), so a Codex execution started on a launcher that marks or reports the pane carries `SESSION: codex <id>` on the card, the execution record, and the local execution credential, and delivery proves the pane by that id.

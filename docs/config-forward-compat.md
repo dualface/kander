@@ -13,6 +13,7 @@ A user can move back to an older Kander for a while after a newer one has writte
   - declares a `session.mode` this version does not register (`hook:<name>` or any other value).
 
   An unusable entry also takes a built-in namesake out of service, so the embedded definition never runs in place of what the user declared.
+- **`executor_code_mode` on an `agents.<name>` entry other than `claude`.** The key is defined only for the built-in claude entry. Elsewhere it has no effect, is reported with its JSON path, and is written back on save; the entry stays usable. A value that is not a boolean still fails the load. The key is new in this version, so an older version ignores `agents.claude.executor_code_mode` as an unknown key and keeps it on save.
 
 Legacy keys this version still folds or retires (`PM`, `QA`, `CSA`, `Hacker`, the flat `reviewers` and `review_stages` forms, `models.kanban.<agent>.model`, the retired `install_rules` / `agents.<name>.install_rules` keys regardless of type or agent name, and the retired top-level `rules` key of the rule module switches with any value, in the scope file and in the project overlay) are known legacy keys. They are rewritten or dropped on save and repair and never appear in the ignored list. Repair rewrites only the scope file; the project overlay drops the retired keys on its next save. Every rule module now applies, so a `rules` value has no effect.
 
@@ -28,7 +29,7 @@ Legacy keys this version still folds or retires (`PM`, `QA`, `CSA`, `Hacker`, th
 
 ## Where It Is Reported
 
-- `kander doctor` lists each ignored key with its JSON path (and the overlay file when the key came from there), each unusable agent entry with its reason, and each role that names an unknown agent. These lines are reports, not problems to repair: they never make `doctor` unhealthy, and the repair never rewrites them.
+- `kander doctor` lists each ignored key with its JSON path (and the overlay file when the key came from there), each unusable agent entry with its reason, each `executor_code_mode` on an entry other than `claude` (as a warning beside the unusable entries), and each role that names an unknown agent. These lines are reports, not problems to repair: they never make `doctor` unhealthy, and the repair never rewrites them.
 - `kander config` prints the same notices on stderr; with `--json` they are the `notices` of the result object and stderr stays empty (see "Version 2" below). Stdout is what the known settings alone produce.
 
 ## Saving

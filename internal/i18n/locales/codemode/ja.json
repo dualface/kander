@@ -1,0 +1,14 @@
+{
+  "config.agent_executor_code_mode": "executor_code_mode は true か false にしてください。",
+  "config.executor_code_mode": "Claude 実行 Agent の Code Mode",
+  "config.executor_code_mode_claude_only": "executor_code_mode は組み込みの claude Agent にのみ有効です",
+  "config.ignored_misplaced_field": "{{.V0}} を無視しました: {{.V1}}。Agent は引き続き使え、値はファイルに残ります",
+  "menu.overlay_executor_code_mode_ignored": "プロジェクト設定 {{.V1}} の agents.{{.V0}}.executor_code_mode は無視されます。Code Mode はホストの設定です。スコープの config.json に設定してください。",
+  "probe.agent_version_failed": "{{.V0}} --version が失敗しました: {{.V1}}",
+  "probe.agent_version_empty": "{{.V0}} --version がバージョンを出力しませんでした",
+  "launch.code_mode_version_unknown": "このホストでは Code Mode がオンですが、{{.V0}} の Claude Code のバージョンを判定できませんでした（{{.V1}}）。Code Mode には v2.1.323 以降が必要なため、この実行は CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0 で起動します。",
+  "launch.code_mode_version_old": "このホストでは Code Mode がオンですが、{{.V0}} は Claude Code {{.V1}} で、Code Mode に必要な v2.1.323 より古いため、この実行は CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0 で起動します。",
+  "launch.pane_ready_blocked_remedy": "この CLI は人が答えるダイアログで停止しています（{{.V0}}）。{{.V1}} Pane 出力:\n{{.V2}}",
+  "tui.executor_code_mode": "Claude 実行 Agent の Code Mode",
+  "tui.executor_code_mode_tip": "このホストが起動する Claude 実行 Agent のみ"
+}

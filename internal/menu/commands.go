@@ -115,7 +115,7 @@ func runConfig() int {
 		for _, warning := range config.AgentWarnings(shown) {
 			command.Notify("agent_warning", warning)
 		}
-		return command.Result(configResult{Config: shown, ProjectPolicy: cfg.Policy.Status()})
+		return command.Result(configResult{Config: shown, Agents: displayAgents(shown), ProjectPolicy: cfg.Policy.Status()})
 	}
 	if err := printConfig(shown, layered.Language); err != nil {
 		return command.Fail(err)
@@ -127,7 +127,31 @@ func runConfig() int {
 // object beside its keys.
 type configResult struct {
 	*config.Config
+	// Agents shadows the agents section of the configuration so that
+	// agents.claude.executor_code_mode shows its value, false included; the file
+	// leaves a false value out.
+	Agents        map[string]any      `json:"agents,omitempty"`
 	ProjectPolicy config.PolicyStatus `json:"project_policy"`
+}
+
+// claudeDisplay is the claude entry of kander config --json: the definition with
+// executor_code_mode always present.
+type claudeDisplay struct {
+	config.AgentDefinition
+	ExecutorCodeMode bool `json:"executor_code_mode"`
+}
+
+// displayAgents is the agents section kander config --json shows: every entry of
+// cfg, and a claude entry with its executor_code_mode while claude is available.
+func displayAgents(cfg *config.Config) map[string]any {
+	out := make(map[string]any, len(cfg.Agents)+1)
+	for name, definition := range cfg.Agents {
+		out[name] = definition
+	}
+	if config.HasAgent(cfg, config.CodeModeAgent) {
+		out[config.CodeModeAgent] = claudeDisplay{AgentDefinition: cfg.Agents[config.CodeModeAgent], ExecutorCodeMode: config.ExecutorCodeMode(cfg)}
+	}
+	return out
 }
 
 // notifyPolicy reports the remarks about the project policy of the configuration: where its

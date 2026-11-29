@@ -626,6 +626,27 @@ func TestConcurrentWritersKeepEveryFact(t *testing.T) {
 	}
 }
 
+// The renewal and the work round rewrite the credential and keep the Code Mode
+// intent the launcher recorded, which the next native resume reads.
+func TestRenewalKeepsTheCodeModeIntent(t *testing.T) {
+	h := newHarness(t)
+	_, c := h.claimed("code-mode")
+	c.CodeMode = "on"
+	if err := remote.WriteCredential(h.home, c); err != nil {
+		t.Fatal(err)
+	}
+	h.loop.o.Observe = func(context.Context, remote.Credential) api.AgentObservation {
+		return api.AgentObservation{Status: "alive"}
+	}
+	h.advance(16 * time.Second)
+	if _, err := h.pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.credential(); !got.RenewedAt.Equal(h.now()) || got.CodeMode != "on" {
+		t.Fatalf("renewed=%v code mode=%q", got.RenewedAt, got.CodeMode)
+	}
+}
+
 // credentialOf reads the stored credential of c.
 func (h *harness) credentialOf(c remote.Credential) remote.Credential {
 	for _, got := range mustCredentials(h.t, h.home) {

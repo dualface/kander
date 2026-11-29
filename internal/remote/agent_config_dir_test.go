@@ -48,6 +48,30 @@ func TestCredentialWritesKeepTheRecordedExecutionDirectory(t *testing.T) {
 	}
 }
 
+// A rewrite that does not carry the Code Mode intent keeps the recorded one, and
+// a different intent for the same execution is a conflict.
+func TestCredentialWritesKeepTheCodeModeIntent(t *testing.T) {
+	session := &Session{Home: t.TempDir(), Info: api.Project{ID: "project"}}
+	initial := Credential{ProjectID: "project", TaskID: "20261129-code-mode-task", ExecutionID: "exec-one", Generation: 1, Token: "secret", RenewedAt: time.Now(), CodeMode: "on"}
+	if err := session.SaveCredential(initial); err != nil {
+		t.Fatal(err)
+	}
+	later := initial
+	later.CodeMode, later.RenewedAt = "", initial.RenewedAt.Add(time.Minute)
+	if err := WriteCredential(session.Home, later); err != nil {
+		t.Fatal(err)
+	}
+	current, found, err := session.Credential(initial.TaskID)
+	if err != nil || !found || current.CodeMode != "on" {
+		t.Fatalf("a write without the intent dropped it: %+v %v", current, err)
+	}
+	other := initial
+	other.CodeMode = "off"
+	if err := WriteCredential(session.Home, other); err == nil || !strings.Contains(err.Error(), "managed agent identity conflict") {
+		t.Fatalf("a different intent was accepted: %v", err)
+	}
+}
+
 // A coordinator credential takes the execution directory of the orchestrator
 // launch, or of the task execution that coordinates its own group.
 func TestGroupCredentialTakesTheExecutionDirectory(t *testing.T) {

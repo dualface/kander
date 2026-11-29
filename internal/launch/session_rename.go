@@ -135,14 +135,14 @@ func renameAgentSession(plan LaunchPlan, outcome LaunchOutcome, label string) er
 	if !plan.usesPanePrompt() || clean {
 		return nil
 	}
-	if blocked != "" && plan.renameMovesPrompt() {
+	if blocked != nil && plan.renameMovesPrompt() {
 		// A dialog can also appear as the rename completes. Do not send the
 		// task prompt into it while waiting for an operator to dismiss it.
 		_, err := probe.waitReady(true, func(view string) bool { return !renameDraftVisible(before, view, command) })
 		return err
 	}
-	if blocked != "" {
-		return launchError("launch.pane_ready_blocked", blocked, trimNL(output))
+	if blocked != nil {
+		return blocked.err(trimNL(output))
 	}
 	return launchError("launch.pane_ready_timeout", trimNL(output))
 }
@@ -152,11 +152,12 @@ func (p renameProbe) waitReady(waitBlocked bool, clean func(string) bool) (strin
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	deadline := nowFn().Add(timeout)
-	var output, blocked string
+	var output string
+	var blocked *blockedRule
 	for {
 		if view, ready, blocker, ok := p.observe(ctx); ok {
 			output, blocked = view, blocker
-			if blocked != "" && !waitBlocked {
+			if blocked != nil && !waitBlocked {
 				break
 			}
 			if ready && (clean == nil || clean(view)) && ctx.Err() == nil && deadline.After(nowFn()) {
@@ -167,8 +168,8 @@ func (p renameProbe) waitReady(waitBlocked bool, clean func(string) bool) (strin
 			break
 		}
 	}
-	if blocked != "" {
-		return "", launchError("launch.pane_ready_blocked", blocked, trimNL(output))
+	if blocked != nil {
+		return "", blocked.err(trimNL(output))
 	}
 	return "", launchError("launch.pane_ready_timeout", trimNL(output))
 }
@@ -177,7 +178,7 @@ func (p renameProbe) waitReady(waitBlocked bool, clean func(string) bool) (strin
 // types the text and then sends Enter). Never append the task prompt to that
 // draft. A new acknowledgement can explain an adjacent echo of the executed
 // command, but it cannot make the rest of the screen safe on its own.
-func (p renameProbe) waitComplete(command, before string, sent bool) (confirmed, clean bool, output, blocked string) {
+func (p renameProbe) waitComplete(command, before string, sent bool) (confirmed, clean bool, output string, blocked *blockedRule) {
 	ctx, cancel := context.WithTimeout(context.Background(), renameCompletionBudget)
 	defer cancel()
 	deadline := nowFn().Add(renameCompletionBudget)
@@ -203,7 +204,7 @@ func (p renameProbe) waitComplete(command, before string, sent bool) (confirmed,
 				}
 				clean = !renameDraftVisible(before, view, command)
 				if clean && (!sent || p.complete == nil || fresh) {
-					return sent, true, output, ""
+					return sent, true, output, nil
 				}
 			}
 		}
@@ -357,22 +358,22 @@ func renameCommandLines(output, word, command string) map[[2]string]int {
 	return found
 }
 
-func (p renameProbe) observe(ctx context.Context) (view string, ready bool, blocked string, ok bool) {
+func (p renameProbe) observe(ctx context.Context) (view string, ready bool, blocked *blockedRule, ok bool) {
 	backend := p.plan.backend()
 	conn := boundedSpawnConn(p.plan)
 	output, err := backend.ReadOutput(ctx, conn, p.outcome.Pane)
 	if err != nil {
-		return "", false, "", false
+		return "", false, nil, false
 	}
-	for _, rule := range p.blocked {
-		if rule.match(output) {
-			return output, false, rule.reason, true
+	for i := range p.blocked {
+		if p.blocked[i].match(output) {
+			return output, false, &p.blocked[i], true
 		}
 	}
 	facts, err := backend.PaneFacts(ctx, conn, p.outcome.Pane)
 	ready = err == nil && !facts.Gone && p.plan.reportsRenamedAgent(facts) &&
 		(facts.AgentStatus == "idle" || facts.AgentStatus == "done")
-	return output, ready, "", true
+	return output, ready, nil, true
 }
 
 // reportsRenamedAgent reports whether the pane names the agent of this

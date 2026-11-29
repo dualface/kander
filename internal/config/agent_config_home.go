@@ -115,12 +115,19 @@ func ScopeAgentConfigDir(paths InstallPaths, name string) (string, error) {
 	return cfg.UnusablePolicy[name].ConfigDir, nil
 }
 
-// dropOverlayConfigDirs removes agents.<name>.config_dir from an overlay copy
-// before the merge: the effective config never carries an overlay value, and an
+// dropOverlayScopeOnlyFields removes agents.<name>.config_dir and
+// agents.<name>.executor_code_mode from an overlay copy before the merge: the
+// effective config never carries an overlay value of a host setting, and an
 // invalid one cannot fail Load while doctor reports it as ignored.
-func dropOverlayConfigDirs(overlay map[string]any) {
-	dropOverlayAgentField(overlay, "config_dir")
+func dropOverlayScopeOnlyFields(overlay map[string]any) {
+	for _, field := range ScopeOnlyAgentFields {
+		dropOverlayAgentField(overlay, field)
+	}
 }
+
+// ScopeOnlyAgentFields are the agents.<name> keys only the scope config file
+// sets; a project overlay value is dropped before the merge.
+var ScopeOnlyAgentFields = []string{"config_dir", executorCodeModeKey}
 
 // retiredTopLevelKeys are top-level keys that earlier versions wrote and this
 // version accepts with any value and drops: install_rules, the switch for
@@ -201,9 +208,10 @@ func dropOverlayAgentField(overlay map[string]any, field string) {
 	}
 }
 
-// OverlayAgentConfigDirs returns the project overlay path and the agents whose
-// config_dir it declares; ScopeAgentConfigDir ignores those values.
-func OverlayAgentConfigDirs() (string, []string, error) {
+// OverlayAgentFieldOwners returns the project overlay path and the agents whose
+// entry there declares field, one of ScopeOnlyAgentFields; the merge drops
+// those values.
+func OverlayAgentFieldOwners(field string) (string, []string, error) {
 	file, raw, err := readOverlay("")
 	if err != nil || raw == nil {
 		return "", nil, err
@@ -212,7 +220,7 @@ func OverlayAgentConfigDirs() (string, []string, error) {
 	var names []string
 	for name, value := range agents {
 		fields, _ := asObject(value)
-		if _, ok := fields["config_dir"]; ok {
+		if _, ok := fields[field]; ok {
 			names = append(names, name)
 		}
 	}

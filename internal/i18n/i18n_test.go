@@ -73,6 +73,7 @@ var testCatalogFiles = []string{
 	"locales/service/%s.json",
 	"locales/host/%s.json",
 	"locales/versionrefresh/%s.json",
+	"locales/codemode/%s.json",
 }
 
 func readCatalog(t *testing.T, name string) map[string]string {

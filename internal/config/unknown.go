@@ -21,6 +21,9 @@ const (
 	// IgnoredUnusableAgent is an agents.<name> entry this version cannot turn into a
 	// usable agent. Reason says why; the entry is kept whole.
 	IgnoredUnusableAgent = "unusable_agent"
+	// IgnoredMisplacedField is a key this version defines for other entries than
+	// the one it sits on. Reason says where it applies; the entry stays usable.
+	IgnoredMisplacedField = "misplaced_field"
 )
 
 // Ignored is one piece of configuration the current version does not use.
@@ -28,7 +31,7 @@ type Ignored struct {
 	// Path is the JSON path as key segments; an array element is a decimal segment.
 	Path []string
 	Kind string
-	// Reason is set for IgnoredUnusableAgent.
+	// Reason is set for IgnoredUnusableAgent and IgnoredMisplacedField.
 	Reason string
 	// Value is the decoded JSON value, written back unchanged on save.
 	Value any
@@ -116,6 +119,7 @@ func scanIgnored(root map[string]any, defs map[string]AgentDefinition, unusable 
 	scanReviewSection(root["review_stages"], add, "review_stages")
 	scanModels(root["models"], probe, names, add)
 	scanAgents(root["agents"], defs, unusable, add)
+	out = append(out, scanMisplacedCodeMode(root["agents"], defs)...)
 	for name, entry := range unusable {
 		out = append(out, Ignored{Path: []string{"agents", name}, Kind: IgnoredUnusableAgent, Reason: entry.Reason, Value: entry.Value})
 	}
@@ -354,6 +358,8 @@ func IgnoredNotice(item Ignored) string {
 		line = Text("config.ignored_agent", item.PathString())
 	case IgnoredUnusableAgent:
 		line = Text("config.ignored_unusable_agent", item.PathString(), item.Reason)
+	case IgnoredMisplacedField:
+		line = Text("config.ignored_misplaced_field", item.PathString(), item.Reason)
 	default:
 		line = Text("config.ignored_field", item.PathString())
 	}

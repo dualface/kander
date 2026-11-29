@@ -609,10 +609,15 @@ func (s *Session) saveScope() (string, error) {
 	if baseline == nil {
 		baseline = s.existing
 	}
-	// Options never edits agents.*; keep the loaded agents section so a TUI save
-	// cannot clobber hand-edited path/process_name/templates.
+	// Options edits one key of agents.*, agents.claude.executor_code_mode; the
+	// rest of the loaded agents section is kept, so a TUI save cannot clobber
+	// hand-edited path/process_name/templates.
 	if baseline != nil {
+		codeMode := config.ExecutorCodeMode(cfg)
 		cfg.Agents = config.CloneAgents(baseline.Agents)
+		if codeMode != config.ExecutorCodeMode(baseline) {
+			config.SetExecutorCodeMode(cfg, codeMode)
+		}
 	}
 	if s.PolicyBacked() {
 		// The buffer shows the project policy; the file keeps its own values.

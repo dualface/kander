@@ -161,6 +161,7 @@ func FormatConfigLinesFor(cfg *Config, boardPath, stored string) ([]string, erro
 	lines = append(lines, Text("config.chat_model")+": "+FormatChatModelSummary(effective, chatAgent, effective.Models.Chat[chatAgent]))
 	lines = append(lines, Text("config.launcher")+": "+effective.Launcher)
 	lines = append(lines, Text("config.extended_launch_timeouts")+": "+FormatSwitch(effective.ExtendedLaunchTimeouts))
+	lines = append(lines, Text("config.executor_code_mode")+": "+FormatSwitch(ExecutorCodeMode(effective)))
 	inUse := KanbanAgentsInUse(effective)
 	for _, agent := range inUse {
 		entry := effective.Models.Kanban[agent]

@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"strings"
 	"sync"
 	"time"
 
@@ -70,28 +69,13 @@ func agentVersion(program *process.AgentProgram) string {
 	if program == nil {
 		return versionFailedText()
 	}
-	inv, err := process.NewProcessInvocation(*program, []string{"--version"}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	version, err := probe.AgentVersion(ctx, *program)
 	if err != nil {
 		return versionFailedText()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	var env []string
-	if inv.Env != nil {
-		for k, v := range inv.Env {
-			env = append(env, k+"="+v)
-		}
-	}
-	result, err := probe.CaptureWithEnv(ctx, inv.Argv[0], inv.Argv[1:], env)
-	if err != nil || result.Code != 0 {
-		return versionFailedText()
-	}
-	out := result.Stdout + result.Stderr
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) == 0 || lines[0] == "" {
-		return versionFailedText()
-	}
-	return lines[0]
+	return version
 }
 
 func agentUsable(state agentState) bool {
