@@ -1,6 +1,7 @@
 package process
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"runtime"
@@ -49,12 +50,36 @@ func Getenv(name string) string {
 }
 
 // LookPath is exec.LookPath with the PATH of the base environment, or exec.LookPath itself when
-// none is set. A result is never cached: the base environment can change.
+// none is set. A result is never cached: the base environment can change. A name that is not
+// found is reported to the callback OnLookPathMiss registered, after the search and before the
+// error returns.
 func LookPath(name string) (string, error) {
+	var found string
+	var err error
 	if env := baseEnvironment.Load(); env != nil {
-		return LookPathIn(lookupEntry(*env, "PATH", envNamesFoldCase), name)
+		found, err = LookPathIn(lookupEntry(*env, "PATH", envNamesFoldCase), name)
+	} else {
+		found, err = exec.LookPath(name)
 	}
-	return exec.LookPath(name)
+	if errors.Is(err, exec.ErrNotFound) {
+		if miss := lookPathMiss.Load(); miss != nil {
+			(*miss)(name)
+		}
+	}
+	return found, err
+}
+
+// lookPathMiss holds the callback of a LookPath that found nothing.
+var lookPathMiss atomic.Pointer[func(name string)]
+
+// OnLookPathMiss registers fn to be called with the name every time LookPath does not find a
+// program, replacing an earlier callback. Only the worker registers one: it refreshes its base
+// environment, whose PATH may be stale. fn runs on the caller's goroutine and must not block.
+// The returned function removes fn, unless another callback replaced it meanwhile.
+func OnLookPathMiss(fn func(name string)) (unregister func()) {
+	registered := &fn
+	lookPathMiss.Store(registered)
+	return func() { lookPathMiss.CompareAndSwap(registered, nil) }
 }
 
 // lookupEntry returns the value of the last entry of env named name, as the process environment

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -18,10 +19,10 @@ import (
 
 // The sources of the base environment, as worker.json records them.
 const (
-	envSourceLoginShell   = "login_shell"
-	envSourceUserRegistry = "user_registry"
-	envSourceScanPath     = "scan_path"
-	envSourceInherited    = "inherited"
+	envSourceLoginShell   = remote.WorkerEnvLoginShell
+	envSourceUserRegistry = remote.WorkerEnvUserRegistry
+	envSourceScanPath     = remote.WorkerEnvScanPath
+	envSourceInherited    = remote.WorkerEnvInherited
 )
 
 // resolveTimeout bounds one resolution of the user environment.
@@ -234,51 +235,139 @@ func (s environmentState) apply(r *remote.WorkerRecord) {
 	r.EnvError = s.errText
 }
 
-// environment sets up the base environment of one worker: the fallback at once, then the result
-// of the first resolution.
+// environment owns the base environment of one worker: the fallback at once, the result of the
+// first resolution, and every refresh after it (env_refresh.go). Serve runs the first resolution;
+// from then on the refresh supervisor is the only writer of the base environment provider.
 type environment struct {
 	o        Options
 	platform envPlatform
 	service  []string
-	scanPath string
+
+	// mu guards the fields below; it is never held across a resolution or a file write.
+	mu sync.Mutex
+	// scanPath and scannedAt are the scan fields of host.json the base environment was merged with.
+	scanPath  string
+	scannedAt time.Time
+	// resolved is the environment the last successful resolution found, before the merge, so a
+	// new scan PATH can be merged into it again; nil while no resolution succeeded. It only
+	// lives in memory.
+	resolved []string
 	state    environmentState
+	// path is the PATH of the installed base environment, and pathGen counts its changes since
+	// the first resolution ended.
+	path    string
+	pathGen int
+	warns   warnLimit
+
+	refresh refreshState
 }
 
 // newEnvironment sets the fallback base environment, so commands run before the resolution ends
 // have the scanned PATH already. It logs nothing: the warning belongs to a failed resolution.
 func newEnvironment(o Options, platform envPlatform) *environment {
-	e := &environment{o: o, platform: platform, service: process.DaemonEnvironment()}
-	if record, err := remote.ReadHostRecord(o.Home); err == nil && record.Scan != nil {
-		e.scanPath = record.Scan.Path
-	}
+	e := &environment{o: o, platform: platform, service: process.DaemonEnvironment(), warns: warnLimit{}}
+	e.refresh.init()
+	// The stamp is taken before the read, so a change between the two is seen at the first check.
+	e.refresh.stamp = statHostRecord(o.Home)
+	e.scanPath, e.scannedAt = readScan(o.Home)
 	env, source := fallbackBase(platform, e.service, e.scanPath, o.Managed)
 	process.SetBaseEnvironment(env)
+	e.path, _ = lookupEnv(env, "PATH", platform.foldCase)
 	e.state.source = source
 	return e
+}
+
+// readScan reads the scan fields of host.json; an unreadable or missing record has none.
+func readScan(home string) (string, time.Time) {
+	record, err := remote.ReadHostRecord(home)
+	if err != nil || record.Scan == nil {
+		return "", time.Time{}
+	}
+	return record.Scan.Path, record.Scan.ScannedAt
+}
+
+// snapshot is the state worker.json records now.
+func (e *environment) snapshot() environmentState {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.state
+}
+
+// source is the current source of the base environment; empty for a nil environment.
+func (e *environment) source() string {
+	if e == nil {
+		return ""
+	}
+	return e.snapshot().source
+}
+
+// pathGeneration counts the changes of the base environment's PATH since the first resolution.
+func (e *environment) pathGeneration() int {
+	if e == nil {
+		return 0
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.pathGen
+}
+
+// installLocked replaces the base environment with env and reports whether its PATH changed.
+// The caller holds e.mu.
+func (e *environment) installLocked(env []string) bool {
+	process.SetBaseEnvironment(env)
+	path, _ := lookupEnv(env, "PATH", e.platform.foldCase)
+	if path == e.path {
+		return false
+	}
+	e.path = path
+	e.pathGen++
+	return true
+}
+
+// runResolution runs one resolution, bounded by resolveTimeout and by ctx.
+func (e *environment) runResolution(ctx context.Context) (Resolution, error, time.Duration) {
+	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
+	defer cancel()
+	begun := e.o.Now()
+	resolution, err := e.o.ResolveEnvironment(ctx, e.service)
+	return resolution, err, e.o.Now().Sub(begun)
 }
 
 // resolve runs the first resolution, bounded by resolveTimeout and by ctx, which a stop request
 // or a signal ends, and installs its result. A failure keeps the fallback and logs one warning.
 func (e *environment) resolve(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
-	defer cancel()
-	begun := e.o.Now()
-	resolution, err := e.o.ResolveEnvironment(ctx, e.service)
+	resolution, err, elapsed := e.runResolution(ctx)
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	e.state.attemptedAt = e.o.Now().UTC()
-	elapsed := e.o.Now().Sub(begun)
 	if err == nil {
-		process.SetBaseEnvironment(baseFromResolution(e.platform, resolution.Env, e.service, e.scanPath, e.o.Managed))
-		e.state.source = resolution.Source
-		e.state.resolvedAt = e.state.attemptedAt
-		e.state.errText = ""
+		e.installResolutionLocked(resolution)
 		e.o.Logger.Info("worker environment", "source", e.state.source, "shell", resolution.Shell, "elapsed", elapsed.String())
+		// The fallback PATH is no change of the PATH a refresh compares against.
+		e.pathGen = 0
 		return
 	}
 	e.state.errText = envErrorSummary(err.Error())
 	e.o.Logger.Info("worker environment", "source", e.state.source, "shell", resolution.Shell, "elapsed", elapsed.String())
-	hint := "the user environment could not be resolved; external commands use the scanned PATH. Check the shell startup files, or skip what does not suit a background shell when " + EnvResolving + " is set"
-	if e.state.source == envSourceInherited {
-		hint = "the user environment could not be resolved and no scanned PATH is recorded; external commands use the worker's own environment. Run kander doctor to record the scan, and check the shell startup files"
+	e.warns.allow(e.state.errText, e.state.attemptedAt)
+	e.o.Logger.Warn(fallbackHint(e.state.source), "source", e.state.source, "error", e.state.errText)
+}
+
+// installResolutionLocked makes a successful resolution the base environment and reports whether
+// its PATH changed. The caller holds e.mu and has set attemptedAt.
+func (e *environment) installResolutionLocked(resolution Resolution) bool {
+	e.resolved = resolution.Env
+	changed := e.installLocked(baseFromResolution(e.platform, resolution.Env, e.service, e.scanPath, e.o.Managed))
+	e.state.source = resolution.Source
+	e.state.resolvedAt = e.state.attemptedAt
+	e.state.errText = ""
+	return changed
+}
+
+// fallbackHint is the warning of a resolution that failed while no resolution succeeded.
+func fallbackHint(source string) string {
+	if source == envSourceInherited {
+		return "the user environment could not be resolved and no scanned PATH is recorded; external commands use the worker's own environment. Run kander doctor to record the scan, and check the shell startup files"
 	}
-	e.o.Logger.Warn(hint, "source", e.state.source, "error", e.state.errText)
+	return "the user environment could not be resolved; external commands use the scanned PATH. Check the shell startup files, or skip what does not suit a background shell when " + EnvResolving + " is set"
 }

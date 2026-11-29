@@ -6,8 +6,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/svcinstall"
 )
 
@@ -31,6 +33,12 @@ type Status struct {
 	Running bool `json:"running"`
 	PID     int  `json:"pid,omitzero"`
 	Managed bool `json:"managed"`
+	// EnvSource, EnvResolvedAt, EnvAttemptedAt, and EnvError are the environment fields of the
+	// worker.json of a running worker; empty for a server and for an older worker.
+	EnvSource      string    `json:"env_source,omitempty"`
+	EnvResolvedAt  time.Time `json:"env_resolved_at,omitzero"`
+	EnvAttemptedAt time.Time `json:"env_attempted_at,omitzero"`
+	EnvError       string    `json:"env_error,omitempty"`
 	// MissingExecutable reports a definition whose executable does not exist; doctor counts it
 	// as a problem.
 	MissingExecutable bool     `json:"missing_executable"`
@@ -69,13 +77,19 @@ func inspect(ctx context.Context, kind svcinstall.Kind) Status {
 	} else {
 		st.State = state.Active
 	}
-	running, managed, pid, err := runningProcess(ctx, inst.Spec)
+	p, running, err := findProcess(ctx, inst.Spec)
 	if err != nil {
 		st.Warnings = append(st.Warnings, err.Error())
 	}
-	st.Running, st.Managed, st.PID = running, managed, pid
-	if running && !managed {
+	st.Running, st.Managed, st.PID = running, p.managed, p.pid
+	if running && !p.managed {
 		st.Warnings = append(st.Warnings, config.Text("service.unmanaged_process", kind))
+	}
+	if running {
+		st.EnvSource, st.EnvResolvedAt, st.EnvAttemptedAt, st.EnvError = p.record.EnvSource, p.record.EnvResolvedAt, p.record.EnvAttemptedAt, p.record.EnvError
+		if env, ok := st.envReport(); ok && env.Warning != "" {
+			st.Warnings = append(st.Warnings, env.Warning)
+		}
 	}
 	if _, err := os.Stat(inst.Spec.Executable); err != nil {
 		st.MissingExecutable = true
@@ -118,5 +132,15 @@ func (st Status) Lines() (headline string, details []string) {
 	default:
 		details = append(details, config.Text("service.status_running_detached", st.PID))
 	}
+	if env, ok := st.envReport(); ok && st.Running {
+		details = append(details, env.Line)
+	}
 	return headline, details
+}
+
+// envReport judges the environment fields of the worker the status describes.
+func (st Status) envReport() (remote.WorkerEnvReport, bool) {
+	return remote.ReportWorkerEnv(remote.WorkerRecord{
+		EnvSource: st.EnvSource, EnvResolvedAt: st.EnvResolvedAt, EnvAttemptedAt: st.EnvAttemptedAt, EnvError: st.EnvError,
+	})
 }

@@ -130,7 +130,7 @@ func requireAgentProgram(agentName string, configs ...*config.Config) (*process.
 	if program != nil {
 		return program, nil
 	}
-	return nil, launchError("launch.agent_is_not_in_path", executable)
+	return nil, agentNotInPathError(executable)
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }

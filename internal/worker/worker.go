@@ -70,6 +70,12 @@ type Options struct {
 	// external commands the worker runs (environment.go). The command sets the platform's
 	// resolver; a nil one, as in tests that do not set it, leaves the environment as it is.
 	ResolveEnvironment EnvironmentResolver
+	// WatchEnvironment reports changes of the source of the user environment, so the refresh
+	// supervisor resolves it again (env_refresh.go); the command sets the registry watcher on
+	// Windows and nil elsewhere. EnvPoll is how often the supervisor checks host.json and its due
+	// refreshes; the default is envPollInterval.
+	WatchEnvironment EnvironmentWatcher
+	EnvPoll          time.Duration
 	// WriteRecord publishes worker.json; the default is remote.WriteWorkerRecord.
 	WriteRecord func(home string, r remote.WorkerRecord) error
 	// Stop overrides process termination in tests. The default verifies the
@@ -192,15 +198,20 @@ func managedOptions(o Options, managed bool, goos string) Options {
 }
 
 // platformResolver is the resolver of the user environment kander worker uses; tests replace it
-// so no login shell of the machine runs.
-var platformResolver = defaultResolver
+// so no login shell of the machine runs. platformWatcher is the watcher of the environment's
+// source, nil where the platform has none to watch.
+var (
+	platformResolver = defaultResolver
+	platformWatcher  = defaultWatcher
+)
 
 // runWorker logs the ignored configuration once and serves until ctx ends or the worker is idle.
 // It returns the exit status of the command.
 func runWorker(ctx context.Context, home string, logOut io.Writer) int {
 	logger := slog.New(slog.NewJSONHandler(logOut, nil))
 	logIgnoredConfig(logger)
-	err := Serve(ctx, managedOptions(Options{Home: home, Logger: logger, ResolveEnvironment: platformResolver()}, process.Managed(), runtime.GOOS))
+	opts := Options{Home: home, Logger: logger, ResolveEnvironment: platformResolver(), WatchEnvironment: platformWatcher()}
+	err := Serve(ctx, managedOptions(opts, process.Managed(), runtime.GOOS))
 	if errors.Is(err, ErrRunning) {
 		return 0
 	}
@@ -265,6 +276,9 @@ func Serve(ctx context.Context, o Options) error {
 	if o.StartExecutable == nil {
 		o.StartExecutable = defaultStartExecutable
 	}
+	if o.EnvPoll <= 0 {
+		o.EnvPoll = envPollInterval
+	}
 	o.defaultHandover()
 	if err := os.MkdirAll(o.Home, 0o700); err != nil {
 		return err
@@ -295,6 +309,7 @@ func Serve(ctx context.Context, o Options) error {
 	var env *environment
 	if o.ResolveEnvironment != nil {
 		env = newEnvironment(o, nativeEnvPlatform)
+		w.env = env
 		defer process.SetBaseEnvironment(nil)
 	}
 	// The record only serves diagnostics, so a failed write is logged and the
@@ -308,7 +323,7 @@ func Serve(ctx context.Context, o Options) error {
 			Handover: self.enabled(), Managed: o.Managed, StartedAt: recordedStart,
 		}
 		if env != nil {
-			env.state.apply(&record)
+			env.snapshot().apply(&record)
 		}
 		if err := o.WriteRecord(o.Home, record); err != nil {
 			o.Logger.Error("worker record could not be written", "error", err)
@@ -329,13 +344,19 @@ func Serve(ctx context.Context, o Options) error {
 	// host agent run terminal CLIs, git, and kander start, so they start once it ended.
 	if env != nil {
 		env.resolve(ctx)
-		w.envSource = env.state.source
 		writeRecord()
 		// A stop request or a signal during the resolution ends the worker before any work: a
 		// work round with an ended context would spend the one stop attempt of a lost agent.
 		if ctx.Err() != nil {
 			return nil
 		}
+		// From here on the refresh supervisor is the only writer of the base environment and the
+		// only writer of worker.json. Its stop is deferred after the lock release and the reset
+		// of the provider, so it runs first: it never writes without worker.lock.
+		env.refresh.writeRecord = writeRecord
+		defer process.OnLookPathMiss(env.missed)()
+		env.startRefresh(ctx)
+		defer env.stopRefresh()
 	}
 	defer w.startHostAgent(ctx)()
 	idleSince := o.Now()
@@ -385,9 +406,11 @@ type loop struct {
 	// replays belongs to the work loop: the open managed answers of each
 	// credential (answer_replay.go).
 	replays map[credentialKey]*replayTable
-	// envSource is the source of the base environment once the first resolution ended; empty
-	// when the worker resolves none. Serve sets it before the work loop and the host agent run.
-	envSource string
+	// env is the base environment of this worker (environment.go); nil when it resolves none.
+	// Serve sets it before any loop runs.
+	env *environment
+	// instance names this worker process in the not-run record of an agent stop (lost_agent.go).
+	instance string
 
 	// mu guards every field below. It is held for map reads and writes only,
 	// never across a call to the server or the file system.
@@ -443,6 +466,7 @@ func newLoop(o Options) *loop {
 		missingDirs:  map[credentialKey]string{},
 		policyHints:  map[policyProject]policyHint{},
 		policyWake:   make(chan struct{}, 1),
+		instance:     newWorkerID(),
 	}
 }
 

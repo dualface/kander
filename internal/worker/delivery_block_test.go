@@ -374,8 +374,8 @@ func TestTargetChangeAndBackoffDecideTheGate(t *testing.T) {
 	h := newHarness(t)
 	key := credentialKey{TaskID: "t"}
 	start := h.now()
-	h.loop.failResolution(key, "w1", "s1", "first", start)
-	state := h.loop.failResolution(key, "w1", "s1", "again", start.Add(30*time.Second))
+	h.loop.failResolution(key, "w1", "s1", "first", start, 0)
+	state := h.loop.failResolution(key, "w1", "s1", "again", start.Add(30*time.Second), 0)
 	if state.attempts != 2 || !state.since.Equal(start) {
 		t.Fatalf("a failure against the same target counts up: %+v", state)
 	}
@@ -385,7 +385,7 @@ func TestTargetChangeAndBackoffDecideTheGate(t *testing.T) {
 	if !h.loop.canResolve(key, start.Add(31*time.Second), "w2", "s1", time.Time{}) || !h.loop.canResolve(key, start.Add(31*time.Second), "w1", "s2", time.Time{}) {
 		t.Fatal("a card that names another target is tried at once")
 	}
-	state = h.loop.failResolution(key, "w2", "s1", "other", start.Add(31*time.Second))
+	state = h.loop.failResolution(key, "w2", "s1", "other", start.Add(31*time.Second), 0)
 	if state.attempts != 1 || !state.since.Equal(start) || !state.next.Equal(start.Add(61*time.Second)) {
 		t.Fatalf("a new target counts from one and keeps the start of the block: %+v", state)
 	}

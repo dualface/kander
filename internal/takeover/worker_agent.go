@@ -13,7 +13,21 @@ import (
 	"github.com/dualface/kander/v2/internal/worker"
 )
 
-func init() { worker.StopAgent = stopWorkerAgent }
+func init() {
+	worker.StopAgent = stopWorkerAgent
+	worker.StopAgentReady = stopWorkerAgentReady
+}
+
+// stopWorkerAgentReady looks up the terminal program stopWorkerAgent would run, and nothing
+// else. An address stopWorkerAgent refuses is ready: its refusal is the stop's result.
+func stopWorkerAgentReady(target worker.AgentAddress) error {
+	backend, _, ok := terminal.ParseWindow(target.Window)
+	if !ok || !backend.Capabilities().Container {
+		return nil
+	}
+	_, err := lookPath(backend.Executable())
+	return err
+}
 
 // stopWorkerAgent uses only the immutable host-local address and session. It
 // never reverse looks up another pane and never closes a terminal container.
