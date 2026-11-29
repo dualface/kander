@@ -35,6 +35,10 @@ type LocalAction struct {
 	AgentStart    string            `json:"agent_start,omitempty"`
 	BootID        string            `json:"boot_id,omitempty"`
 	Result        json.RawMessage   `json:"result,omitempty"`
+	// CodeMode is the Code Mode injection intent this launch froze. It is part of
+	// the stored value, never of the receipt key, so a replay finds the receipt and
+	// starts with the same intent.
+	CodeMode string `json:"code_mode,omitempty"`
 }
 
 type ActionJournal struct {

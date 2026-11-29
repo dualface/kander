@@ -228,6 +228,9 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if err != nil {
 		return result, err
 	}
+	// The Code Mode intent is decided before the claim and frozen with the
+	// session; every invocation of this launch below injects the same value.
+	codeMode := launchCodeMode(journal, input.Native, restart.Subject, agentName, program, cfg, func(message string) { result.Warnings = append(result.Warnings, message+"\n") })
 	agentSession := restart.Session
 	if !input.Native {
 		agentSession, err = journalAgentSession(journal, agentName, program, cfg)
@@ -323,7 +326,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	}
 	execution := journal.Value.ExecutionID
 	result.executionID = execution
-	inv = withInvocationEnvironment(plan, inv, agentStartEnvironment(execution, input.StartOrder, agentName))
+	inv = withInvocationEnvironment(plan, inv, agentStartEnvironment(execution, input.StartOrder, agentName, codeMode))
 
 	ctx, cancel = call()
 	if restart.Continuation != nil {
@@ -378,8 +381,10 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		ServerURL: session.ServerURL, ClientID: session.Client.ClientID(), ProjectID: session.Info.ID, TaskID: grant.Task.TaskID,
 		ExecutionID: execution, Generation: grant.Claim.Generation, Token: grant.Token,
 		RenewInterval: grant.RenewInterval, TTL: grant.TTL, RenewedAt: time.Now().UTC(), Session: initialSession, Window: window,
-		ProjectDir: projectDir,
+		ProjectDir: projectDir, CodeMode: codeMode,
 	}
+	// The credential carries the Code Mode intent to the next native resume; it is
+	// saved before the agent starts, and a failed save stops the launch.
 	if err := session.SaveCredential(credential); err != nil {
 		return result, err
 	}
@@ -432,7 +437,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		if workspaceErr == nil {
 			plan.warning = func(message string) { result.Warnings = append(result.Warnings, message) }
 			inv, workspaceErr = launchInvocation(plan, *program, attachPrompt(&plan, args, prompt))
-			inv = withInvocationEnvironment(plan, inv, agentStartEnvironment(execution, input.StartOrder, agentName))
+			inv = withInvocationEnvironment(plan, inv, agentStartEnvironment(execution, input.StartOrder, agentName, codeMode))
 		}
 		if workspaceErr == nil {
 			workspaceErr = executionUpdate(api.ExecutionUpdate{Action: api.ExecutionWorkspace, Branch: workspace.Branch, ExpectedRevision: grant.Task.Revision})
@@ -640,12 +645,14 @@ func withExecutionIdentity(plan LaunchPlan, inv process.ProcessInvocation, execu
 }
 
 // agentStartEnvironment is the environment a start passes to its agent: the
-// execution identity and, for the start of a start order, the PATH and the set
-// config_home.env variables of the agent that the worker gave this start from
-// its host scan. A terminal container that already runs starts a new pane
-// with its own environment, so the pane command has to carry them.
-func agentStartEnvironment(execution, order, agent string) map[string]string {
+// execution identity, the Code Mode variable of the intent, and, for the start
+// of a start order, the PATH and the set config_home.env variables of the agent
+// that the worker gave this start from its host scan. A terminal container that
+// already runs starts a new pane with its own environment, so the pane command
+// has to carry them.
+func agentStartEnvironment(execution, order, agent, codeMode string) map[string]string {
 	values := map[string]string{remote.EnvExecutionID: execution, remote.EnvCoordinatorExecutionID: ""}
+	addCodeModeEnvironment(values, codeMode)
 	if order == "" {
 		return values
 	}

@@ -5,5 +5,7 @@
   "config.ignored_misplaced_field": "已忽略 {{.V0}}: {{.V1}}; 该 Agent 仍可用, 值仍保留在文件中",
   "menu.overlay_executor_code_mode_ignored": "项目配置 {{.V1}} 设置了 agents.{{.V0}}.executor_code_mode，该值不生效。Code Mode 是本机配置，请写在作用域 config.json 中。",
   "probe.agent_version_failed": "{{.V0}} --version 执行失败: {{.V1}}",
-  "probe.agent_version_empty": "{{.V0}} --version 没有输出版本"
+  "probe.agent_version_empty": "{{.V0}} --version 没有输出版本",
+  "launch.code_mode_version_unknown": "本机开启了 Code Mode，但无法确定 {{.V0}} 的 Claude Code 版本（{{.V1}}）。Code Mode 需要 v2.1.323 或更高版本，本次执行以 CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0 启动。",
+  "launch.code_mode_version_old": "本机开启了 Code Mode，但 {{.V0}} 是 Claude Code {{.V1}}，低于 Code Mode 需要的 v2.1.323，本次执行以 CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0 启动。"
 }

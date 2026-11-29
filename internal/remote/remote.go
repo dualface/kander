@@ -282,6 +282,10 @@ type Credential struct {
 	// definitions of the execution with the project overlay of this
 	// directory (AgentConfigDir).
 	ProjectDir string `json:"project_dir,omitempty"`
+	// CodeMode is the Code Mode injection intent frozen for this execution
+	// before its agent started: "on", "off", or "none". It is empty for an
+	// execution that predates the field. A native resume reuses it.
+	CodeMode string `json:"code_mode,omitempty"`
 }
 
 // AgentConfigDir is the directory whose project overlay the agent
