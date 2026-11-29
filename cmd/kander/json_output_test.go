@@ -182,9 +182,12 @@ func TestJSONBoardCommands(t *testing.T) {
 	if version["version"] == "" {
 		t.Fatal("empty version")
 	}
-	configuration := requireResult(t, runKander(t, "config", "--json"), "config", "agent_language", "rules", "launcher")
+	configuration := requireResult(t, runKander(t, "config", "--json"), "config", "agent_language", "launcher")
 	if configuration["agent_language"] != "en" {
 		t.Fatalf("config: %v", configuration)
+	}
+	if _, ok := configuration["rules"]; ok {
+		t.Fatalf("config still prints the retired rules key: %v", configuration["rules"])
 	}
 	bound := requireResult(t, runKander(t, "init", "--json"), "init", "project_name", "project_id", "server_url")
 	if bound["project_name"] != "command-fixture" {
