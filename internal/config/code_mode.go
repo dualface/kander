@@ -17,14 +17,19 @@ func ExecutorCodeMode(cfg *Config) bool {
 }
 
 // SetExecutorCodeMode writes agents.claude.executor_code_mode and nothing else
-// of the agents section: the rest of the claude entry stays as it is, and a
-// configuration without that entry gets one that holds only this key.
+// of the agents section: the rest of the claude entry stays as it is, a
+// configuration without that entry gets one that holds only this key, and an
+// entry left empty by turning the switch off goes.
 func SetExecutorCodeMode(cfg *Config, on bool) {
 	if cfg.Agents == nil {
 		cfg.Agents = map[string]AgentDefinition{}
 	}
 	entry := cfg.Agents[CodeModeAgent]
 	entry.ExecutorCodeMode = on
+	if entry == (AgentDefinition{}) {
+		delete(cfg.Agents, CodeModeAgent)
+		return
+	}
 	cfg.Agents[CodeModeAgent] = entry
 }
 

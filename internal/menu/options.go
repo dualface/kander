@@ -396,6 +396,17 @@ func (s *Session) SetExtendedLaunchTimeouts(on bool) {
 	s.noteOverride([]string{"extended_launch_timeouts"}, on)
 }
 
+// SetExecutorCodeMode turns Code Mode of the claude executors this host starts
+// on or off. It is a host setting the project overlay cannot hold, so only the
+// Global tab edits it; on the Project tab the call changes nothing.
+func (s *Session) SetExecutorCodeMode(on bool) {
+	if s.EditingOverlay() {
+		return
+	}
+	config.SetExecutorCodeMode(s.Config, on)
+	s.noteOverride([]string{"agents", config.CodeModeAgent, "executor_code_mode"}, on)
+}
+
 // LauncherInstallValue is the value of the "install tmux" item in the launcher list.
 const LauncherInstallValue = "install-tmux"
 

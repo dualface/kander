@@ -8,5 +8,7 @@
   "probe.agent_version_empty": "{{.V0}} --version printed no version",
   "launch.code_mode_version_unknown": "Code Mode is on for this host, but the Claude Code version of {{.V0}} could not be determined ({{.V1}}). Code Mode needs v2.1.323 or later, so this execution starts with CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0.",
   "launch.code_mode_version_old": "Code Mode is on for this host, but {{.V0}} is Claude Code {{.V1}}, older than the v2.1.323 Code Mode needs, so this execution starts with CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0.",
-  "launch.pane_ready_blocked_remedy": "This CLI is stopped on a dialog that needs a person ({{.V0}}). {{.V1}} Pane output:\n{{.V2}}"
+  "launch.pane_ready_blocked_remedy": "This CLI is stopped on a dialog that needs a person ({{.V0}}). {{.V1}} Pane output:\n{{.V2}}",
+  "tui.executor_code_mode": "Claude executor Code Mode",
+  "tui.executor_code_mode_tip": "Claude executors on this host only"
 }
