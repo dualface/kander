@@ -106,7 +106,7 @@ func loadEffective(cwd string, missingOK bool) (*Config, error) {
 }
 
 // withPolicy applies the cached project policy over a configuration built from
-// these layers. The policy is the last layer and covers only its five values;
+// these layers. The policy is the last layer and covers only its four values;
 // the result is a copy, so a cached scope configuration is never changed.
 func (l layerDocuments) withPolicy(cfg *Config) *Config {
 	out := Clone(cfg)
@@ -283,7 +283,9 @@ func Exists() (bool, error) {
 	return data != nil, nil
 }
 
-// Effective returns the values in force at runtime; rule switches apply immediately, other choices only once initialization is complete.
+// Effective returns the values in force at runtime: before initialization is
+// complete they are the defaults, except the project policy values and the
+// service binding.
 func Effective(cfg *Config) (*Config, error) {
 	if cfg == nil {
 		loaded, err := Load(true)

@@ -9,7 +9,7 @@ import (
 )
 
 // sessionPolicy is the project policy the Options panel shows and edits. While
-// the policy is set, the five policy values the panel shows come from the
+// the policy is set, the four policy values the panel shows come from the
 // server, an edit changes only edited, and saving sends edited to the server
 // instead of writing it to a configuration file. base is the policy the edits
 // started from: its revision is the expected revision of the next write, and a
@@ -79,7 +79,7 @@ func (s *Session) AcceptPolicyWrite(written config.PolicySnapshot) {
 	}
 }
 
-// PolicyBacked reports whether the five policy values of the panel come from
+// PolicyBacked reports whether the four policy values of the panel come from
 // the server: the project has a policy this version can read.
 func (s *Session) PolicyBacked() bool {
 	return s != nil && s.policy.base.Revision > 0

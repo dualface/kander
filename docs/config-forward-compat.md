@@ -14,7 +14,7 @@ A user can move back to an older Kander for a while after a newer one has writte
 
   An unusable entry also takes a built-in namesake out of service, so the embedded definition never runs in place of what the user declared.
 
-Legacy keys this version still folds or retires (`PM`, `QA`, `CSA`, `Hacker`, the flat `reviewers` and `review_stages` forms, `models.kanban.<agent>.model`, the retired `install_rules` / `agents.<name>.install_rules` keys regardless of type or agent name, and the retired top-level `rules` key of the rule module switches with any value, in the scope file and in the project overlay) are known legacy keys. They are rewritten or dropped on save and repair and never appear in the ignored list. Every rule module now applies, so a `rules` value has no effect.
+Legacy keys this version still folds or retires (`PM`, `QA`, `CSA`, `Hacker`, the flat `reviewers` and `review_stages` forms, `models.kanban.<agent>.model`, the retired `install_rules` / `agents.<name>.install_rules` keys regardless of type or agent name, and the retired top-level `rules` key of the rule module switches with any value, in the scope file and in the project overlay) are known legacy keys. They are rewritten or dropped on save and repair and never appear in the ignored list. Repair rewrites only the scope file; the project overlay drops them on its next save. Every rule module now applies, so a `rules` value has no effect.
 
 ## What Is Downgraded
 
