@@ -27,10 +27,12 @@ type scriptUI struct {
 	// defaults records the default of every Select and Input by title.
 	defaults map[string]string
 	bodies   map[string]string
+	// options records the option values of every Select by title.
+	options map[string][]string
 }
 
 func newScriptUI(t *testing.T, answers ...string) *scriptUI {
-	return &scriptUI{t: t, answers: answers, defaults: map[string]string{}, bodies: map[string]string{}}
+	return &scriptUI{t: t, answers: answers, defaults: map[string]string{}, bodies: map[string]string{}, options: map[string][]string{}}
 }
 
 func (u *scriptUI) next(title, value string) string {
@@ -54,6 +56,9 @@ func (u *scriptUI) Note(title, body string) error {
 func (u *scriptUI) Select(title, body string, options []install.WizardOption, value string) (string, error) {
 	u.shown = append(u.shown, "select:"+title)
 	u.defaults[title], u.bodies[title] = value, body
+	for _, option := range options {
+		u.options[title] = append(u.options[title], option.Value)
+	}
 	answer := u.next(title, value)
 	if answer == "abort" {
 		return "", install.ErrWizardCancelled
@@ -212,14 +217,14 @@ func TestWizardConfirmsAReachableServer(t *testing.T) {
 	}
 }
 
-// The listen scope question offers this host or every interface with the port and the scope of
-// an existing server definition as the default, and warns against public servers.
+// The listen scope question offers 127.0.0.1:7878 and [::]:7878 with this host as the default,
+// also when a server service without a worker service listens elsewhere, and warns against public
+// servers; the accepted default is the listen address the steps get.
 func TestWizardListenScope(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		defined bool
-		want    string
-	}{{"existing definition", true, "[::]:7979"}, {"no definition", false, "127.0.0.1:7878"}} {
+	}{{"server definition without a worker", true}, {"no definition", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			newSetupEnv(t)
 			quietWizardLanguage(t)
@@ -232,14 +237,24 @@ func TestWizardListenScope(t *testing.T) {
 				return svcinstall.Installed{}, false, nil
 			}
 			flowSeams(t)
-			ui := newScriptUI(t, "", "local", "", "cancel")
-			runInstallFlow(ui, false)
+			var listen string
+			installDoctor = func(run doctorRun) doctorOutcome { listen = run.Server.Listen; return doctorOutcome{Healthy: true} }
+			ui := newScriptUI(t, "", "local", "", "")
+			if _, confirmed := runInstallFlow(ui, false); !confirmed {
+				t.Fatalf("not confirmed: %v", ui.shown)
+			}
 			title := config.Text("setup.wizard_listen_scope")
-			if got := ui.defaults[title]; got != tc.want {
+			if got := ui.defaults[title]; got != "127.0.0.1:7878" {
 				t.Fatalf("listen default=%q shown=%v", got, ui.shown)
+			}
+			if got := ui.options[title]; !slices.Equal(got, []string{"127.0.0.1:7878", "[::]:7878"}) {
+				t.Fatalf("listen options=%v", got)
 			}
 			if ui.bodies[title] != config.Text("setup.wizard_listen_lan_warning") {
 				t.Fatalf("listen scope body=%q", ui.bodies[title])
+			}
+			if listen != "127.0.0.1:7878" {
+				t.Fatalf("steps listen=%q", listen)
 			}
 		})
 	}

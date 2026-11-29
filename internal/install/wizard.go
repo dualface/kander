@@ -215,7 +215,7 @@ func chooseServer(ui WizardUI, in WizardInput, choice *WizardChoice) error {
 		return askServer(ui, in, choice)
 	}
 	choice.Local = true
-	choice.Listen, err = askListenScope(ui, listenOrDefault(in.Listen))
+	choice.Listen, err = askListenScope(ui)
 	return err
 }
 
@@ -226,24 +226,19 @@ func listenOrDefault(listen string) string {
 	return listen
 }
 
-// askListenScope asks whether a new local server listens on this host only or on every
-// interface, with the warning against public servers. The port is the one of current; the
-// default is the scope of current.
-func askListenScope(ui WizardUI, current string) (string, error) {
-	_, port, err := net.SplitHostPort(current)
-	if err != nil {
-		_, port, _ = net.SplitHostPort(DefaultListen)
-	}
-	loopback := net.JoinHostPort("127.0.0.1", port)
-	lan := net.JoinHostPort("::", port)
-	value := loopback
-	if ListensOnEveryInterface(current) {
-		value = lan
-	}
+// Listen addresses of the listen scope question of a new local server.
+const (
+	listenLoopback       = DefaultListen
+	listenEveryInterface = "[::]:7878"
+)
+
+// askListenScope asks whether a new local server listens on this host only, the default, or on
+// every interface, with the warning against public servers.
+func askListenScope(ui WizardUI) (string, error) {
 	return ui.Select(config.Text("setup.wizard_listen_scope"), config.Text("setup.wizard_listen_lan_warning"), []WizardOption{
-		{Label: config.Text("setup.wizard_listen_loopback", loopback), Value: loopback},
-		{Label: config.Text("setup.wizard_listen_lan", lan), Value: lan},
-	}, value)
+		{Label: config.Text("setup.wizard_listen_loopback", listenLoopback), Value: listenLoopback},
+		{Label: config.Text("setup.wizard_listen_lan", listenEveryInterface), Value: listenEveryInterface},
+	}, listenLoopback)
 }
 
 // ListensOnEveryInterface reports a listen address whose host is unspecified ("", 0.0.0.0, ::),
