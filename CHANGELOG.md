@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.0.0-beta.6 — 2026-11-29
 
 - Change (v2, install) — Only `kander doctor` and `kander install` now remove what earlier releases wrote into agent directories (global rules references, the old entry link, flat rule files, released pi extensions, unmodified managed `kander-leader` skills). Commands no longer run this cleanup at startup, and the version refresh skips it; a new version's first start runs doctor through the install flow, which cleans up every time and lists each removed or rewritten file as a `delete` or `update` line of its report, with the `kander init` tip when a global reference was removed. The `global_rules_cleaned`, `global_rules_kept`, and `global_rules_cleanup_failed` notices are gone. The `kander-global-cleanup.json` marker lost its only reader and doctor deletes it.
 - Change (v2, install) — `kander install` asks for the server mode only when this host has neither a Kander-managed worker service with a `server.url` naming another host nor both worker and server services. With the first it tests that server and upgrades only the worker (a local server service stays); with the second it keeps the server's listen address and upgrades both. A new local server asks for its listen scope instead of an address: this host only (`127.0.0.1:7878`) or every interface (`[::]:7878`) for the local network, Tailscale, and VPN networks; the question and the confirmation page warn never to enable it on a public server. Continuation lines of the confirmation page start at the value column.
