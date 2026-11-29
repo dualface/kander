@@ -1,0 +1,7 @@
+{
+  "config.agent_executor_code_mode": "executor_code_mode は true か false にしてください。",
+  "config.executor_code_mode": "Claude 実行 Agent の Code Mode",
+  "config.executor_code_mode_claude_only": "executor_code_mode は組み込みの claude Agent にのみ有効です",
+  "config.ignored_misplaced_field": "{{.V0}} を無視しました: {{.V1}}。Agent は引き続き使え、値はファイルに残ります",
+  "menu.overlay_executor_code_mode_ignored": "プロジェクト設定 {{.V1}} の agents.{{.V0}}.executor_code_mode は無視されます。Code Mode はホストの設定です。スコープの config.json に設定してください。"
+}

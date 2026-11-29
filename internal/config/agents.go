@@ -32,6 +32,9 @@ type AgentDefinition struct {
 	// ConfigDir relocates a built-in agent's global config directory for legacy
 	// cleanup; only the scope config file's value takes effect.
 	ConfigDir string `json:"config_dir,omitempty"`
+	// ExecutorCodeMode turns Claude Code's Code Mode on for the executions of
+	// the built-in claude agent that this host starts; see ExecutorCodeMode.
+	ExecutorCodeMode bool `json:"executor_code_mode,omitzero"`
 }
 
 type AgentArgs struct {
@@ -341,6 +344,9 @@ func validateAgentEntry(name string, value any) (d AgentDefinition, reason strin
 	if !ok {
 		return d, "", agentDefinitionError(name, Text("config.agent_object"))
 	}
+	if err := validateExecutorCodeMode(name, fields); err != nil {
+		return d, "", err
+	}
 	_, builtin := embeddedByName(name)
 	// Decode only the keys the definition declares, matched exactly: the standard
 	// decoder also matches keys that differ in case, which would let a key the scanner
@@ -348,6 +354,10 @@ func validateAgentEntry(name string, value any) (d AgentDefinition, reason strin
 	data, _ := json.Marshal(pruneToStruct(fields, reflect.TypeOf(AgentDefinition{})))
 	if err := json.NewDecoder(bytes.NewReader(data)).Decode(&d); err != nil {
 		return d, "", agentDefinitionError(name, err.Error())
+	}
+	if name != CodeModeAgent {
+		// The key applies to the claude entry only; scanIgnored reports it elsewhere.
+		d.ExecutorCodeMode = false
 	}
 	for _, key := range []string{"path", "process_name", "dialect"} {
 		if v, exists := fields[key]; exists {

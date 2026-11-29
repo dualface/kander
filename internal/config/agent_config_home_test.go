@@ -86,7 +86,7 @@ func TestEmbeddedConfigHomeValidation(t *testing.T) {
 	}
 }
 
-func TestOverlayAgentConfigDirs(t *testing.T) {
+func TestOverlayAgentFieldOwners(t *testing.T) {
 	work := t.TempDir()
 	t.Chdir(work)
 	overlay := filepath.Join(work, OverlayFilename)
@@ -94,7 +94,7 @@ func TestOverlayAgentConfigDirs(t *testing.T) {
 	if err := os.WriteFile(overlay, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	file, names, err := OverlayAgentConfigDirs()
+	file, names, err := OverlayAgentFieldOwners("config_dir")
 	if err != nil {
 		t.Fatal(err)
 	}

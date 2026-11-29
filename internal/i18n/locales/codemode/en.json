@@ -1,0 +1,7 @@
+{
+  "config.agent_executor_code_mode": "executor_code_mode must be true or false.",
+  "config.executor_code_mode": "Claude executor Code Mode",
+  "config.executor_code_mode_claude_only": "executor_code_mode applies only to the built-in claude agent",
+  "config.ignored_misplaced_field": "ignored {{.V0}}: {{.V1}}; the agent stays usable and the value stays in the file",
+  "menu.overlay_executor_code_mode_ignored": "The project config {{.V1}} sets agents.{{.V0}}.executor_code_mode; it is ignored. Code Mode is a host setting: set it in the scope config.json."
+}

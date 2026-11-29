@@ -187,7 +187,7 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 	setSection(sectionAgents)
 	healthy = reportAgentTable(agentConfig, agents) && healthy
 	setSection(sectionEnvironment)
-	reportOverlayConfigDirs()
+	reportOverlayScopeOnlyFields()
 	loaded, loadErr := config.Load(false)
 	if loadErr != nil {
 		warning(loadErr.Error())
@@ -293,14 +293,16 @@ func reportAgentTable(agentConfig *config.Config, agents map[string]agentState) 
 }
 
 // reportIgnoredConfig lists what this version ignores in the configuration: keys it
-// does not define, agents entries it cannot use, and roles that name an agent it does
-// not know. Such content usually comes from a newer version and is kept on save, so it
-// is only reported and never counts as a problem to repair.
+// does not define, agents entries it cannot use, keys on an agent entry they do not
+// apply to, and roles that name an agent it does not know. Such content is kept on
+// save, so it is only reported and never counts as a problem to repair.
 func reportIgnoredConfig(cfg *config.Config) {
 	var ignored []string
 	var unusable []string
 	for _, item := range cfg.Ignored {
-		if item.Kind == config.IgnoredUnusableAgent {
+		// A misplaced key is a mistake in this version's own schema, not content of a
+		// newer version, so it is a warning beside the unusable entries.
+		if item.Kind == config.IgnoredUnusableAgent || item.Kind == config.IgnoredMisplacedField {
 			unusable = append(unusable, config.IgnoredNotice(item))
 			continue
 		}
@@ -338,17 +340,22 @@ func reportPolicyOverrides(cfg *config.Config) {
 	}
 }
 
-// reportOverlayConfigDirs warns about agents.<name>.config_dir in the project
-// overlay: install and doctor read that key only from the scope config file, so
-// a checked-out repository cannot redirect writes to global agent files.
-func reportOverlayConfigDirs() {
-	file, names, err := config.OverlayAgentConfigDirs()
-	if err != nil {
-		// config.Load reads the same overlay next and reports this error.
-		return
-	}
-	for _, name := range names {
-		warning(config.Text("menu.overlay_config_dir_ignored", name, file))
+// reportOverlayScopeOnlyFields warns about the host settings in the project
+// overlay that only the scope config file sets: agents.<name>.config_dir, so a
+// checked-out repository cannot redirect writes to global agent files, and
+// agents.<name>.executor_code_mode, so it cannot decide Code Mode for every
+// host that checks it out.
+func reportOverlayScopeOnlyFields() {
+	messages := map[string]string{"config_dir": "menu.overlay_config_dir_ignored", "executor_code_mode": "menu.overlay_executor_code_mode_ignored"}
+	for _, field := range config.ScopeOnlyAgentFields {
+		file, names, err := config.OverlayAgentFieldOwners(field)
+		if err != nil {
+			// config.Load reads the same overlay next and reports this error.
+			return
+		}
+		for _, name := range names {
+			warning(config.Text(messages[field], name, file))
+		}
 	}
 }
 

@@ -1,0 +1,7 @@
+{
+  "config.agent_executor_code_mode": "executor_code_mode 必须是 true 或 false。",
+  "config.executor_code_mode": "Claude 执行 Agent 的 Code Mode",
+  "config.executor_code_mode_claude_only": "executor_code_mode 只对内置 claude Agent 有效",
+  "config.ignored_misplaced_field": "已忽略 {{.V0}}: {{.V1}}; 该 Agent 仍可用, 值仍保留在文件中",
+  "menu.overlay_executor_code_mode_ignored": "项目配置 {{.V1}} 设置了 agents.{{.V0}}.executor_code_mode，该值不生效。Code Mode 是本机配置，请写在作用域 config.json 中。"
+}
