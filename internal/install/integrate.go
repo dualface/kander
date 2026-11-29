@@ -104,6 +104,7 @@ func EnsureProjectReferences(project ProjectRules) []AgentIntegration {
 	imports, importing := projectRulesImport(project)
 	var out []AgentIntegration
 	importer := -1
+	importedFailed := false
 	seen := map[string]struct{}{}
 	for _, agent := range ProjectReferenceAgents() {
 		target := ProjectRulesTarget(agent, project.Root)
@@ -118,10 +119,15 @@ func EnsureProjectReferences(project ProjectRules) []AgentIntegration {
 			continue
 		}
 		outcome, err := EnsureProjectReference(agent, project)
+		// A failed override leaves Override set; only a failure of the imported file itself
+		// counts, because the importing agent never reads the override.
+		if importing && target == imports.importedFile && err != nil && outcome.Override == nil {
+			importedFailed = true
+		}
 		out = append(out, AgentIntegration{IntegrationOutcome: outcome, Err: err})
 	}
 	if importer >= 0 {
-		outcome, err := ensureImportingFile(imports, project)
+		outcome, err := ensureImportingFile(imports, importedFailed, project)
 		out[importer] = AgentIntegration{IntegrationOutcome: outcome, Err: err}
 	}
 	return out
@@ -129,10 +135,11 @@ func EnsureProjectReferences(project ProjectRules) []AgentIntegration {
 
 // ensureImportingFile settles the file that imports another project rules file. While the
 // imported file references the entry where its agents load it, every Kander load command of
-// the importing file is removed, so the rules load once; otherwise the importing file keeps,
-// or gains, its own reference through the usual pipeline.
-func ensureImportingFile(imports rulesImport, project ProjectRules) (IntegrationOutcome, error) {
-	if !imports.importedReferenceActive(project) {
+// the importing file is removed, so the rules load once; otherwise, or when writing the
+// imported file failed (importedFailed) even though an older reference may still read as
+// active, the importing file keeps, or gains, its own reference through the usual pipeline.
+func ensureImportingFile(imports rulesImport, importedFailed bool, project ProjectRules) (IntegrationOutcome, error) {
+	if importedFailed || !imports.importedReferenceActive(project) {
 		outcome, err := EnsureProjectReference(imports.importer, project)
 		outcome.Imports = imports.importedFile
 		outcome.Kept = true

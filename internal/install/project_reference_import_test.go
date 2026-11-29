@@ -3,6 +3,7 @@ package install
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 )
@@ -185,6 +186,33 @@ func TestEnsureProjectReferencesKeepsTheImporterReferenceWhenTheImportedWriteFai
 	results := EnsureProjectReferences(project)
 	if codex := integrationByAgent(t, results, "codex"); codex.Err == nil {
 		t.Fatalf("AGENTS.md escaping the project must fail: %+v", codex.IntegrationOutcome)
+	}
+	got := integrationByAgent(t, results, "claude")
+	if got.Err != nil || !got.Kept || got.Status != IntegrationPresent {
+		t.Fatalf("claude=%+v err=%v", got.IntegrationOutcome, got.Err)
+	}
+	if readBytes(t, claude) != "@AGENTS.md\n"+claudeEntryImport {
+		t.Fatalf("CLAUDE.md=%q", readBytes(t, claude))
+	}
+}
+
+func TestEnsureProjectReferencesKeepsTheImporterReferenceWhenAnActiveImportedFileFailsToWrite(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a directory the test user cannot write")
+	}
+	project, _ := projectFixture(t)
+	claude := filepath.Join(project.Root, "CLAUDE.md")
+	agents := filepath.Join(project.Root, "AGENTS.md")
+	// AGENTS.md references the entry and holds a retired load command, so init rewrites it.
+	writeIntegrateFile(t, agents, markdownProjectBlock+"@.kander/rules/KANDER-AGENTS.md\n")
+	writeIntegrateFile(t, claude, "@AGENTS.md\n"+claudeEntryImport)
+	if err := os.Chmod(project.Root, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(project.Root, 0o755) })
+	results := EnsureProjectReferences(project)
+	if codex := integrationByAgent(t, results, "codex"); codex.Err == nil {
+		t.Fatalf("AGENTS.md in a read-only directory must fail: %+v", codex.IntegrationOutcome)
 	}
 	got := integrationByAgent(t, results, "claude")
 	if got.Err != nil || !got.Kept || got.Status != IntegrationPresent {
