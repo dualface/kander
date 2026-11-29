@@ -9,7 +9,7 @@
   "projectrules.init_not_git": "{{.V0}} 不在 Git checkout 中，因此没有写入项目规则文件：Kander 规则只在规则文件引用了它的 Git checkout 中生效。",
   "projectrules.init_failed": "未向 {{.V0}} 写入 Kander 规则引用：{{.V1}}",
   "projectrules.init_via": "{{.V0}} 经其导入的 {{.V1}} 加载 Kander 规则",
-  "projectrules.init_import_inactive": "{{.V0}} 导入了 {{.V1}}，但 {{.V1}} 没有有效的 Kander 规则入口引用，因此保留 {{.V0}} 自己的引用",
+  "projectrules.init_import_inactive": "{{.V0}} 导入了 {{.V1}}，但 {{.V1}} 没有有效的 Kander 规则入口引用或未能写入，因此保留 {{.V0}} 自己的引用",
   "projectrules.init_duplicate_left": "{{.V0}} 已导入 {{.V1}}，但仍有句子提到 Kander 规则入口，规则可能加载两次；请手动删除该句",
   "projectrules.doctor_reference_present": "{{.V0}}：{{.V1}} 已引用 Kander 规则入口",
   "projectrules.doctor_reference_missing": "{{.V0}}：项目规则文件未引用 Kander 规则入口：{{.V1}}",

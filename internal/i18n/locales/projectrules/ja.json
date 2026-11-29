@@ -9,7 +9,7 @@
   "projectrules.init_not_git": "{{.V0}} は Git チェックアウトの中にないため、プロジェクトルールファイルを書き込みませんでした。Kander のルールは、ルールファイルがそれを参照している Git チェックアウトでだけ有効です。",
   "projectrules.init_failed": "{{.V0}} に Kander ルールの参照を書き込みませんでした: {{.V1}}",
   "projectrules.init_via": "{{.V0}} はインポートしている {{.V1}} を通じて Kander ルールを読み込みます",
-  "projectrules.init_import_inactive": "{{.V0}} は {{.V1}} をインポートしていますが、{{.V1}} に有効な Kander ルールのエントリの参照がないため、{{.V0}} 自身の参照を残します",
+  "projectrules.init_import_inactive": "{{.V0}} は {{.V1}} をインポートしていますが、{{.V1}} に有効な Kander ルールのエントリの参照がないか書き込めなかったため、{{.V0}} 自身の参照を残します",
   "projectrules.init_duplicate_left": "{{.V0}} は {{.V1}} をインポートしていますが、まだ文中で Kander ルールのエントリに触れているため、ルールが二重に読み込まれる可能性があります。その文を手動で削除してください",
   "projectrules.doctor_reference_present": "{{.V0}}: {{.V1}} は Kander ルールのエントリを参照しています",
   "projectrules.doctor_reference_missing": "{{.V0}}: プロジェクトルールファイルが Kander ルールのエントリを参照していません: {{.V1}}",

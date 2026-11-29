@@ -81,8 +81,9 @@ type IntegrationOutcome struct {
 	// Imports names the project rules file this file imports with a whole-line `@` (CLAUDE.md
 	// importing AGENTS.md); empty when it imports none.
 	Imports string
-	// Kept marks a file that imports another one whose reference is not active, so the file
-	// keeps, or gained, its own reference instead of loading the rules through the import.
+	// Kept marks a file that imports another one whose reference is not active or that failed
+	// to write, so the file keeps, or gained, its own reference instead of loading the rules
+	// through the import.
 	Kept bool
 	// Duplicate marks a file that loads the rules through its import and still references the
 	// entry itself in prose, which removing load commands cannot change.

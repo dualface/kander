@@ -9,7 +9,7 @@
   "projectrules.init_not_git": "{{.V0}} is not inside a Git checkout, so no project rules file was written: the Kander rules apply only in a Git checkout whose rules files reference them.",
   "projectrules.init_failed": "Did not write the Kander rules reference into {{.V0}}: {{.V1}}",
   "projectrules.init_via": "{{.V0}} loads the Kander rules through {{.V1}}, which it imports",
-  "projectrules.init_import_inactive": "{{.V0}} imports {{.V1}}, but {{.V1}} has no active reference to the Kander rules entry, so {{.V0}} keeps its own reference",
+  "projectrules.init_import_inactive": "{{.V0}} imports {{.V1}}, but {{.V1}} has no active reference to the Kander rules entry or could not be written, so {{.V0}} keeps its own reference",
   "projectrules.init_duplicate_left": "{{.V0}} imports {{.V1}} but still mentions the Kander rules entry in a sentence, so the rules may load twice; remove that sentence by hand",
   "projectrules.doctor_reference_present": "{{.V0}}: {{.V1}} references the Kander rules entry",
   "projectrules.doctor_reference_missing": "{{.V0}}: the project rules file does not reference the Kander rules entry: {{.V1}}",
