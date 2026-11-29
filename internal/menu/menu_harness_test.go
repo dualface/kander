@@ -228,22 +228,6 @@ func (h *harness) writeConfig(payload map[string]any) {
 	}
 }
 
-func defaultPayload(overrides map[string]any) map[string]any {
-	payload := map[string]any{
-		"schema_version":   1,
-		"welcome_complete": true,
-		"kanban_agent":     "codex",
-		"launcher":         "tmux",
-		"reviewers": map[string]any{
-			"PM": "codex", "CSA": "codex", "Hacker": "codex", "QA": "codex",
-		},
-	}
-	for k, v := range overrides {
-		payload[k] = v
-	}
-	return payload
-}
-
 func (h *harness) runOnTTY(answers string, args ...string) (int, string) {
 	h.t.Helper()
 	return h.runBinOnTTY(testKander, answers, args...)

@@ -238,12 +238,7 @@ func TestDoctorReportWithoutProblemsEndsReady(t *testing.T) {
 // An agent line is the name, the version, and the capabilities in parentheses, whatever the
 // length of the version, and a missing agent is its name and "not installed".
 func TestAgentLinesAreNotPaddedIntoColumns(t *testing.T) {
-	h := newHarness(t)
-	h.writeConfig(defaultPayload(nil))
-	cfg, err := config.LoadScope(true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := config.DefaultConfig()
 	long := "devin 3000.15.14 (cfa79668e1a5)"
 	lines := CaptureReport(func() {
 		reportAgentTable(cfg, map[string]agentState{
