@@ -396,26 +396,49 @@ func OpenAppendFile(root, path string) (*AppendFile, error) {
 // WriteTextAtomic atomically writes UTF-8 text relative to a pinned parent directory.
 // With replace=false it claims the new entry exclusively (Renameat2 on Linux, RenameatxNp on Darwin, Linkat elsewhere) and fails when it already exists.
 func WriteTextAtomic(root, path, text string, replace bool) error {
-	return writeBytesAtomic(root, path, []byte(text), replace, uint32(privateFileMode), false)
+	return writeBytesAtomic(root, path, []byte(text), replace, uint32(privateFileMode), keepMode)
+}
+
+// WriteTextAtomicPrivate is WriteTextAtomic for a file that is private on every write: the
+// replacement is 0600 before it is renamed into place, whatever mode the file it replaces had, so
+// the path never shows the text with a wider mode.
+func WriteTextAtomicPrivate(root, path, text string, replace bool) error {
+	return writeBytesAtomic(root, path, []byte(text), replace, uint32(privateFileMode), forceCreateMode)
 }
 
 // WriteTextAtomicInherited keeps the existing file mode and creates new files as 0666 masked by the process umask.
 func WriteTextAtomicInherited(root, path, text string, replace bool) error {
-	return writeBytesAtomic(root, path, []byte(text), replace, 0o666, false)
+	return writeBytesAtomic(root, path, []byte(text), replace, 0o666, keepMode)
 }
 
 // WriteBytesAtomicInherited writes arbitrary bytes with inherited (umask-masked) permissions.
 func WriteBytesAtomicInherited(root, path string, data []byte, replace bool) error {
-	return writeBytesAtomic(root, path, data, replace, 0o666, false)
+	return writeBytesAtomic(root, path, data, replace, 0o666, keepMode)
 }
 
 // WriteExecutableAtomicInherited writes a replacement executable. New files are created 0755
 // (umask applied). Existing files keep their mode with execute bits added.
 func WriteExecutableAtomicInherited(root, path string, data []byte, replace bool) error {
-	return writeBytesAtomic(root, path, data, replace, 0o755, true)
+	return writeBytesAtomic(root, path, data, replace, 0o755, keepModeExecutable)
 }
 
-func writeBytesAtomic(root, path string, data []byte, replace bool, createMode uint32, executable bool) error {
+// beforePublish, when set by a test, sees the written temporary file just before it is renamed
+// into place.
+var beforePublish func(parentFD int, tempName string)
+
+// modeRule says which mode the replacement of an existing file gets.
+type modeRule int
+
+const (
+	// keepMode keeps the mode of the file it replaces.
+	keepMode modeRule = iota
+	// keepModeExecutable keeps that mode with the execute bits added.
+	keepModeExecutable
+	// forceCreateMode gives it the create mode, which the umask does not narrow.
+	forceCreateMode
+)
+
+func writeBytesAtomic(root, path string, data []byte, replace bool, createMode uint32, rule modeRule) error {
 	parent, err := openPosixParent(root, path)
 	if err != nil {
 		return err
@@ -440,7 +463,7 @@ func writeBytesAtomic(root, path string, data []byte, replace bool, createMode u
 			return wrap("fstat", parent.path, err)
 		}
 		m := uint32(st.Mode & 0o777)
-		if executable {
+		if rule == keepModeExecutable {
 			m |= 0o111
 		}
 		mode = &m
@@ -448,6 +471,9 @@ func writeBytesAtomic(root, path string, data []byte, replace bool, createMode u
 		if !replace {
 			return existError("write", parent.path, "protected file already exists")
 		}
+	}
+	if rule == forceCreateMode {
+		mode = &createMode
 	}
 	tempName := tempSiblingName(parent.name)
 	tempFD, err := openat(parent.parentFD, tempName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, createMode)
@@ -476,6 +502,9 @@ func writeBytesAtomic(root, path string, data []byte, replace bool, createMode u
 		return wrap("close", parent.path, err)
 	}
 	tempFD = -1
+	if beforePublish != nil {
+		beforePublish(parent.parentFD, tempName)
+	}
 	if replace {
 		if err := unix.Renameat(parent.parentFD, tempName, parent.parentFD, parent.name); err != nil {
 			return mapOpenErr("rename", parent.path, err)

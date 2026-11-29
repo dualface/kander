@@ -553,6 +553,12 @@ func WriteTextAtomic(root, path, text string, replace bool) error {
 	return writeBytesAtomic(root, path, []byte(text), replace, true)
 }
 
+// WriteTextAtomicPrivate is WriteTextAtomic: every private write gives the replacement file the
+// protected DACL of the current user before it is renamed into place.
+func WriteTextAtomicPrivate(root, path, text string, replace bool) error {
+	return writeBytesAtomic(root, path, []byte(text), replace, true)
+}
+
 // WriteTextAtomicInherited creates the replacement file with the ACLs inherited from the parent directory, without inspecting or tightening the DACL.
 func WriteTextAtomicInherited(root, path, text string, replace bool) error {
 	return writeBytesAtomic(root, path, []byte(text), replace, false)
