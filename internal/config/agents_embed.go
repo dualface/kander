@@ -57,6 +57,10 @@ type PromptReady struct {
 type PromptBlocked struct {
 	Match  string `json:"match"`
 	Reason string `json:"reason"`
+	// Remedy, when set, is the steps that clear the dialog; it replaces the
+	// general advice to answer the dialog in a manual run of the CLI, for a
+	// dialog that such a run does not show.
+	Remedy string `json:"remedy,omitempty"`
 }
 
 type agentRulesTarget struct {
@@ -481,6 +485,9 @@ func invalidDeliveryReadiness(ready *PromptReady, blocked []PromptBlocked) strin
 		}
 		if strings.TrimSpace(item.Reason) == "" || strings.ContainsAny(item.Reason, "\n\r") {
 			return "blocked.reason"
+		}
+		if item.Remedy != "" && (strings.TrimSpace(item.Remedy) == "" || strings.ContainsAny(item.Remedy, "\n\r")) {
+			return "blocked.remedy"
 		}
 	}
 	return ""

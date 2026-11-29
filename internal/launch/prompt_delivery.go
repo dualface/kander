@@ -194,7 +194,7 @@ func waitAgentTUI(plan LaunchPlan, outcome LaunchOutcome) (time.Time, error) {
 			lastOutput = output
 			for _, rule := range blocked {
 				if rule.match(output) {
-					return time.Time{}, launchError("launch.pane_ready_blocked", rule.reason, output)
+					return time.Time{}, rule.err(output)
 				}
 			}
 			if readyFn(output) {
@@ -221,8 +221,18 @@ func waitAgentTUI(plan LaunchPlan, outcome LaunchOutcome) (time.Time, error) {
 }
 
 type blockedRule struct {
-	match  func(string) bool
-	reason string
+	match          func(string) bool
+	reason, remedy string
+}
+
+// err reports a launch stopped on the dialog of the rule. A rule with its own
+// remedy gives that remedy; any other gives the general advice to answer the
+// dialog in a manual run of the CLI.
+func (r blockedRule) err(output string) error {
+	if r.remedy != "" {
+		return launchError("launch.pane_ready_blocked_remedy", r.reason, r.remedy, output)
+	}
+	return launchError("launch.pane_ready_blocked", r.reason, output)
 }
 
 func compileBlockedRules(items []config.PromptBlocked) ([]blockedRule, error) {
@@ -232,7 +242,7 @@ func compileBlockedRules(items []config.PromptBlocked) ([]blockedRule, error) {
 		if err != nil {
 			return nil, err
 		}
-		rules = append(rules, blockedRule{fn, item.Reason})
+		rules = append(rules, blockedRule{fn, item.Reason, item.Remedy})
 	}
 	return rules, nil
 }

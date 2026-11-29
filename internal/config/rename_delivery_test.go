@@ -127,3 +127,22 @@ func TestRenameReadyRuleIsOnlyAccepted(t *testing.T) {
 }
 
 func testRenameText(value string) *string { return &value }
+
+// A dialog rule may carry its own remedy; a remedy must be one line of text.
+func TestRenameBlockedRemedyValidation(t *testing.T) {
+	for _, tc := range []struct {
+		remedy string
+		ok     bool
+	}{{"", true}, {"Run it once with the variable set.", true}, {"  ", false}, {"first\nsecond", false}} {
+		blocked := map[string]any{"match": "DIALOG", "reason": "a dialog"}
+		if tc.remedy != "" {
+			blocked["remedy"] = tc.remedy
+		}
+		_, err := Validate(minimalPayload(map[string]any{"agents": map[string]any{"claude": map[string]any{
+			"rename_delivery": map[string]any{"blocked": []any{blocked}},
+		}}}))
+		if tc.ok != (err == nil) || err != nil && !strings.Contains(err.Error(), "blocked.remedy") {
+			t.Fatalf("remedy %q: err=%v", tc.remedy, err)
+		}
+	}
+}

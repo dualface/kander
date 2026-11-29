@@ -219,3 +219,32 @@ func TestOtherLaunchesNeverInjectCodeMode(t *testing.T) {
 		t.Fatalf("probed %v", *probed)
 	}
 }
+
+// The first Code Mode dialog of Claude Code blocks the launch on an observable
+// terminal, and the report gives the steps that clear it instead of the general
+// advice to answer the dialog in a manual run, which would not show it.
+func TestCodeModeDialogBlocksTheLaunchWithItsSteps(t *testing.T) {
+	skipOnWindows(t)
+	cfg, _, card, _, _ := remoteLifecycleFixture(t, "code-mode-dialog")
+	config.SetExecutorCodeMode(cfg, true)
+	stubAgentVersion(t, "2.1.323", nil)
+	freezeClock(t)
+	command := "/rename {name}"
+	cfg.Agents["claude"] = config.AgentDefinition{RenameCommand: &command, ExecutorCodeMode: true}
+	dialog := "Code Mode (experimental)\n> 1. No, start without it\n  2. Yes, turn on Code Mode"
+	t.Setenv("KANBAN_TMUX_PANE_OUTPUT", dialog)
+	launcher := registerStatusLauncher(t, "status-code-mode-dialog", "claude")
+	var rule config.PromptBlocked
+	for _, item := range config.AgentFor(cfg, "claude").RenameDelivery.Blocked {
+		if item.Match == "Yes, turn on Code Mode" {
+			rule = item
+		}
+	}
+	if rule.Remedy == "" || !strings.Contains(rule.Remedy, "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude") || !strings.Contains(rule.Remedy, "kander resume") {
+		t.Fatalf("the embedded claude definition lacks the Code Mode steps: %+v", rule)
+	}
+	_, err := StartRemote("claude", launcher, card.TaskID)
+	if err == nil || err.Error() != config.Text("launch.pane_ready_blocked_remedy", rule.Reason, rule.Remedy, dialog) {
+		t.Fatalf("launch with the Code Mode dialog: %v", err)
+	}
+}

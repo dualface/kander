@@ -56,6 +56,11 @@
       {
         "match": "WARNING: Claude Code running in Bypass Permissions mode",
         "reason": "Claude Code is asking to confirm Bypass Permissions mode."
+      },
+      {
+        "match": "Yes, turn on Code Mode",
+        "reason": "Claude Code is asking whether to turn on Code Mode.",
+        "remedy": "With the same CLAUDE_CONFIG_DIR as this launch (the default ~/.claude when it is unset), run CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude in a terminal, choose \"Yes, turn on Code Mode\", and exit; then retry `kander start` for a new start or `kander resume` for a resume."
       }
     ]
   },
