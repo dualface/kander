@@ -1,6 +1,9 @@
 package remote_test
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -91,10 +94,126 @@ func TestClaimReadsAStalePolicyAgainAndRetriesOnce(t *testing.T) {
 
 	limit.Store(bumps.Load() + 2)
 	code, _, errOut := runService(remote.NewMoveCommand, second, "working", "--owner", "claude")
-	if code == 0 || !strings.Contains(errOut, "revision 4") || !strings.Contains(errOut, "kander policy show") {
+	if code == 0 || !strings.Contains(errOut, "revision 4") || !strings.Contains(errOut, "kander policy show") ||
+		!strings.Contains(errOut, "changed again") || !strings.Contains(errOut, "the request was made with revision") {
 		t.Fatalf("second stale refusal: %d %q", code, errOut)
 	}
 	if shown, err := session.Project.Show(t.Context(), second); err != nil || shown.State != "todo" {
 		t.Fatalf("card after two stale refusals: %+v %v", shown, err)
+	}
+}
+
+// zeroClaimRevision rewrites the policy revision of every claim to 0 before
+// the server reads it, so both attempts of the command are refused as stale
+// although the client read the current revision. failPolicyAfter, when set,
+// makes every policy read after the second claim fail.
+func zeroClaimRevision(t *testing.T, failPolicyAfter bool) *policyServer {
+	t.Helper()
+	var claims atomic.Int32
+	return startPolicyServer(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/claim") {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+				}
+				var fields map[string]any
+				if err := json.Unmarshal(body, &fields); err != nil {
+					t.Errorf("claim body: %v", err)
+				}
+				fields["policy_revision"] = 0
+				if body, err = json.Marshal(fields); err != nil {
+					t.Error(err)
+				}
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				r.ContentLength = int64(len(body))
+				claims.Add(1)
+			}
+			if failPolicyAfter && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/policy") && claims.Load() >= 2 {
+				http.Error(w, "policy unavailable", http.StatusInternalServerError)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+}
+
+// staleClaim inits the policy, then claims a card through a server that sees
+// revision 0 on every claim, and returns the command's result.
+func staleClaim(t *testing.T, srv *policyServer, jsonOutput bool) (int, string, string) {
+	t.Helper()
+	a := newServiceClient(t, srv.url(), nil)
+	a.use(t)
+	if code, _, errOut := runService(remote.NewPolicyCommand, "init", "--yes"); code != 0 {
+		t.Fatalf("init: %d %s", code, errOut)
+	}
+	session := openSession(t)
+	task := todoCard(t, session, "stale-not-carried")
+	args := []string{task, "working", "--owner", "claude"}
+	if jsonOutput {
+		args = append([]string{"--json"}, args...)
+	}
+	code, out, errOut := runService(remote.NewMoveCommand, args...)
+	if shown, err := session.Project.Show(t.Context(), task); err != nil || shown.State != "todo" {
+		t.Fatalf("card after two stale refusals: %+v %v", shown, err)
+	}
+	return code, out, errOut
+}
+
+// A second stale refusal while the client read the server's current revision
+// says that the request did not carry it, names both revisions and the
+// server's answer with the revision the request carried, and does not tell
+// the user to run the command again.
+func TestSecondStaleRefusalWithTheCurrentRevisionNamesTheCarriedRevision(t *testing.T) {
+	code, _, errOut := staleClaim(t, zeroClaimRevision(t, false), false)
+	if code == 0 {
+		t.Fatalf("claim succeeded: %q", errOut)
+	}
+	for _, want := range []string{
+		"this client read revision 1, which is the server's current revision 1",
+		"the request was made with revision 0",
+		"kander version",
+		"server log",
+	} {
+		if !strings.Contains(errOut, want) {
+			t.Fatalf("message lacks %q: %q", want, errOut)
+		}
+	}
+	if strings.Contains(errOut, "changed again while") || strings.Contains(errOut, "kander policy show") {
+		t.Fatalf("message says the policy changed again: %q", errOut)
+	}
+}
+
+// The error code of the same-revision case stays policy_revision_stale.
+func TestSecondStaleRefusalWithTheCurrentRevisionKeepsTheCode(t *testing.T) {
+	code, out, errOut := staleClaim(t, zeroClaimRevision(t, false), true)
+	if code == 0 {
+		t.Fatalf("claim succeeded: %q %q", out, errOut)
+	}
+	var result struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out+errOut)), &result); err != nil {
+		t.Fatalf("json output: %v %q %q", err, out, errOut)
+	}
+	if result.Error.Code != api.CodePolicyRevisionStale || !strings.Contains(result.Error.Message, "revision 0") {
+		t.Fatalf("error: %+v", result.Error)
+	}
+}
+
+// When the server's revision cannot be read, the second stale refusal keeps
+// the message of a policy that changed again and adds the server's answer.
+func TestSecondStaleRefusalWithoutTheServerRevisionKeepsTheChangedMessage(t *testing.T) {
+	code, _, errOut := staleClaim(t, zeroClaimRevision(t, true), false)
+	if code == 0 {
+		t.Fatalf("claim succeeded: %q", errOut)
+	}
+	for _, want := range []string{"changed again", "server is at revision ?", "the request was made with revision 0", "kander policy show"} {
+		if !strings.Contains(errOut, want) {
+			t.Fatalf("message lacks %q: %q", want, errOut)
+		}
 	}
 }

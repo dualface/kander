@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"sync"
 
@@ -112,15 +113,30 @@ func (s *Session) WithCurrentPolicy(ctx context.Context, send func(revision uint
 }
 
 // StillStale turns a second stale refusal, the one after a refresh, into an
-// error that names the server's current revision and kander policy show. Any
-// other result passes through.
+// error that names the server's current revision and the revision this client
+// read, followed by the server's own refusal text, which names the revision
+// the request actually carried. When both revisions are the same the policy
+// did not change again: the request did not carry the revision the client
+// read, and running the command again would fail the same way, so the message
+// says so instead of pointing at kander policy show. Any other result passes
+// through.
 func (s *Session) StillStale(ctx context.Context, err error) error {
 	if !api.IsCode(err, api.CodePolicyRevisionStale) {
 		return err
 	}
+	answer := err.Error()
+	var apiErr *api.Error
+	if errors.As(err, &apiErr) {
+		answer = apiErr.Message
+	}
+	client := strconv.FormatUint(s.PolicyRevision(), 10)
 	current := "?"
 	if policy, readErr := s.Project.Policy(ctx); readErr == nil {
 		current = strconv.FormatUint(policy.Revision, 10)
 	}
-	return &api.Error{Code: api.CodePolicyRevisionStale, Message: config.Text("remote.policy_still_stale", current, strconv.FormatUint(s.PolicyRevision(), 10))}
+	key := "remote.policy_still_stale"
+	if current == client {
+		key = "remote.policy_stale_not_carried"
+	}
+	return &api.Error{Code: api.CodePolicyRevisionStale, Message: config.Text(key, current, client, answer)}
 }
