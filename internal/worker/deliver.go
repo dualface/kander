@@ -75,11 +75,14 @@ func (w *loop) deliver(ctx context.Context, log *slog.Logger, project *client.Pr
 			break
 		}
 		started := w.o.Now()
+		// The PATH generation before the resolution: a PATH that changes while it runs ends the
+		// backoff of its failure (delivery_block.go).
+		generation := w.env.pathGeneration()
 		target, err := w.o.Resolve(AgentAddress{Window: window, Session: session, ConfigDir: w.agentConfigDir(*c)})
 		failedAt := w.o.Now()
 		budget.spent += failedAt.Sub(started)
 		if err != nil {
-			state := w.failResolution(key, window, session, cleanReason(err.Error()), failedAt)
+			state := w.failResolution(key, window, session, cleanReason(err.Error()), failedAt, generation)
 			pending, first := waiting(waitingNow(), c.Delivered)
 			log.Warn("request delivery blocked before sending; retrying later",
 				"request", first, "pending", pending, "reason", state.reason, "attempt", state.attempts,

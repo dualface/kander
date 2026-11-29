@@ -44,10 +44,8 @@ type refreshState struct {
 	// another one starts, so they are never shared.
 	next  time.Time
 	stamp hostStamp
-	// writeRecord publishes worker.json and onPathChange tells the work loop the PATH changed;
-	// Serve sets both before the supervisor starts.
-	writeRecord  func()
-	onPathChange func()
+	// writeRecord publishes worker.json; Serve sets it before the supervisor starts.
+	writeRecord func()
 	// triggerMu guards the fields below, which the callers of a trigger share.
 	triggerMu sync.Mutex
 	misses    map[string]time.Time
@@ -212,23 +210,42 @@ func (e *environment) watch(ctx context.Context) {
 }
 
 // supervise is the refresh supervisor: the only goroutine that refreshes, one resolution at a
-// time. A trigger that comes during a resolution waits for its end.
+// time. A trigger that comes during a resolution waits for its end, and every trigger pending
+// then, whatever its source, is merged into one resolution.
 func (e *environment) supervise(ctx context.Context) {
 	ticker := time.NewTicker(e.o.EnvPoll)
 	defer ticker.Stop()
 	for {
+		woken := false
 		select {
 		case <-ctx.Done():
 			return
 		case <-e.refresh.wake:
-			e.refreshOnce(ctx)
+			woken = true
 		case <-ticker.C:
-			e.checkHostRecord()
-			if now := e.o.Now(); e.notifyDue(now) || !now.Before(e.refresh.next) {
-				e.refreshOnce(ctx)
-			}
+		}
+		if e.takePending() || woken {
+			e.refreshOnce(ctx)
 		}
 	}
+}
+
+// takePending checks host.json and reports whether any refresh is pending: a trigger, a
+// notification whose quiet time is over, or the timed refresh. It consumes them all, so they
+// lead to one resolution.
+func (e *environment) takePending() bool {
+	e.checkHostRecord()
+	pending := false
+	select {
+	case <-e.refresh.wake:
+		pending = true
+	default:
+	}
+	now := e.o.Now()
+	if e.notifyDue(now) {
+		pending = true
+	}
+	return pending || !now.Before(e.refresh.next)
 }
 
 // refreshOnce resolves the user environment again. A success replaces the base environment as a
@@ -257,7 +274,7 @@ func (e *environment) refreshOnce(ctx context.Context) {
 	changed := e.state != before
 	e.mu.Unlock()
 	e.refresh.next = now.Add(envRefreshInterval)
-	e.publish(changed, pathChanged)
+	e.publish(changed)
 }
 
 // logRefreshFailureLocked logs a failed refresh: one WARN per error summary within envWarnWindow,
@@ -285,12 +302,10 @@ func (e *environment) logChangesLocked(sourceBefore string, pathChanged bool) {
 	}
 }
 
-// publish tells the work loop about a changed PATH and rewrites worker.json when the state it
-// records changed.
-func (e *environment) publish(changed, pathChanged bool) {
-	if pathChanged && e.refresh.onPathChange != nil {
-		e.refresh.onPathChange()
-	}
+// publish rewrites worker.json when the state it records changed. A changed PATH reaches the
+// work loop through the PATH generation, which ends the delivery backoff and lets a not-run stop
+// retry.
+func (e *environment) publish(changed bool) {
 	if changed && e.refresh.writeRecord != nil {
 		e.refresh.writeRecord()
 	}
@@ -325,7 +340,7 @@ func (e *environment) checkHostRecord() {
 	e.logChangesLocked(before.source, pathChanged)
 	changed := e.state != before
 	e.mu.Unlock()
-	e.publish(changed, pathChanged)
+	e.publish(changed)
 	if rescanned {
 		e.trigger()
 	}

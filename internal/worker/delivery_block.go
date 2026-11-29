@@ -62,6 +62,9 @@ type blockState struct {
 	pending     int
 	first       string
 	errorLogged bool
+	// pathGen is the PATH generation of the base environment when the failed resolution began.
+	// A later PATH may find the terminal program, so a higher generation ends the backoff.
+	pathGen int
 }
 
 // blockBackoff is the wait after the n-th failure in a row: 30, 60, 120, 240,
@@ -81,22 +84,25 @@ func (b *resolveBudget) exhausted() bool { return b.spent >= resolveRoundBudget 
 
 // canResolve reports whether the delivery of the execution may resolve its
 // target now. An execution that is not blocked may. A blocked one may when the
-// card names another target, when the backoff is over, or when the deadline of
-// a dispatch proposal has come; deadline is zero without such a proposal.
+// card names another target, when the backoff is over, when the PATH of the
+// base environment changed since the failed resolution began, or when the
+// deadline of a dispatch proposal has come; deadline is zero without such a
+// proposal.
 func (w *loop) canResolve(key credentialKey, now time.Time, window, session string, deadline time.Time) bool {
+	generation := w.env.pathGeneration()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	state, blocked := w.blocked[key]
 	switch {
-	case !blocked, state.window != window, state.session != session, !now.Before(state.next):
+	case !blocked, state.window != window, state.session != session, !now.Before(state.next), generation > state.pathGen:
 		return true
 	}
 	return !deadline.IsZero() && !now.Before(deadline)
 }
 
-// failResolution records a failed target resolution of the execution and
-// returns the state after it.
-func (w *loop) failResolution(key credentialKey, window, session, reason string, now time.Time) blockState {
+// failResolution records a failed target resolution of the execution, which
+// began at the PATH generation pathGen, and returns the state after it.
+func (w *loop) failResolution(key credentialKey, window, session, reason string, now time.Time, pathGen int) blockState {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	state, blocked := w.blocked[key]
@@ -108,7 +114,7 @@ func (w *loop) failResolution(key credentialKey, window, session, reason string,
 	} else {
 		state.attempts = 1
 	}
-	state.window, state.session, state.reason = window, session, reason
+	state.window, state.session, state.reason, state.pathGen = window, session, reason, pathGen
 	state.next = now.Add(blockBackoff(state.attempts))
 	w.blocked[key] = state
 	return state
@@ -148,19 +154,6 @@ func (w *loop) noteWaiting(key credentialKey, pending int, first string, now tim
 	}
 	w.blocked[key] = state
 	return state, due
-}
-
-// retryBlockedDeliveries ends the backoff of every blocked delivery, so the next work round
-// resolves its target again. The refresh supervisor calls it when the PATH of the base
-// environment changed: a terminal program that was not found may be found now.
-func (w *loop) retryBlockedDeliveries() {
-	now := w.o.Now()
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	for key, state := range w.blocked {
-		state.next = now
-		w.blocked[key] = state
-	}
 }
 
 // forgetBlocks drops the blocked state of every execution outside live.

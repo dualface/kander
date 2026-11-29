@@ -27,7 +27,6 @@ type envRig struct {
 	e        *environment
 	calls    atomic.Int32
 	writes   atomic.Int32
-	paths    atomic.Int32
 	resolver atomic.Pointer[EnvironmentResolver]
 }
 
@@ -61,7 +60,6 @@ func (r *envRig) start() {
 	r.e = newEnvironment(r.o, nativeEnvPlatform)
 	r.e.resolve(r.t.Context())
 	r.e.refresh.writeRecord = func() { r.writes.Add(1) }
-	r.e.refresh.onPathChange = func() { r.paths.Add(1) }
 	r.e.startRefresh(r.t.Context())
 	r.t.Cleanup(r.e.stopRefresh)
 }
@@ -140,6 +138,33 @@ func TestRefreshRunsEveryTenMinutes(t *testing.T) {
 	r.waitCalls(3)
 }
 
+// Triggers of every source that come while a resolution runs are merged into one more
+// resolution after it.
+func TestTriggersOfAllSourcesDuringAResolutionRunOneMore(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "bin")
+	r := newEnvRig(t, resolvedWith(dir))
+	var changed atomic.Pointer[func()]
+	r.o.WatchEnvironment = func(ctx context.Context, notify func()) error {
+		changed.Store(&notify)
+		<-ctx.Done()
+		return nil
+	}
+	r.start()
+	waitFor(t, "the watcher", func() bool { return changed.Load() != nil })
+	release := make(chan struct{})
+	var entered atomic.Int32
+	r.use(blockingUntil(release, &entered, resolvedWith(dir)))
+	r.e.trigger()
+	waitFor(t, "the resolution", func() bool { return entered.Load() == 1 })
+	r.e.missed("hc")
+	writeScan(t, r.home, remote.HostScan{ScannedAt: r.now()})
+	(*changed.Load())()
+	r.advance(envNotifyDebounce)
+	r.settle()
+	close(release)
+	r.waitCalls(3)
+}
+
 // Triggers that come while a resolution runs are merged into one more resolution after it.
 func TestTriggersDuringAResolutionRunOneMore(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "bin")
@@ -181,7 +206,7 @@ func TestRefreshReplacesTheBaseEnvironment(t *testing.T) {
 	if !slices.Equal(prepared, before) {
 		t.Fatal("a command prepared before the refresh changed its environment")
 	}
-	waitFor(t, "the record and the PATH notice", func() bool { return r.writes.Load() == 1 && r.paths.Load() == 1 })
+	waitFor(t, "the record", func() bool { return r.writes.Load() == 1 })
 	if r.e.pathGeneration() != 1 || r.count("INFO", "worker environment PATH changed") != 1 {
 		t.Fatalf("PATH generation %d, log %s", r.e.pathGeneration(), r.sink.text())
 	}
@@ -309,8 +334,8 @@ func TestUnchangedRefreshWritesNoRecord(t *testing.T) {
 	r.start()
 	r.e.trigger()
 	r.waitCalls(2)
-	if r.writes.Load() != 0 || r.paths.Load() != 0 {
-		t.Fatalf("an unchanged refresh wrote %d records and %d PATH notices", r.writes.Load(), r.paths.Load())
+	if r.writes.Load() != 0 || r.e.pathGeneration() != 0 {
+		t.Fatalf("an unchanged refresh wrote %d records and moved the PATH generation to %d", r.writes.Load(), r.e.pathGeneration())
 	}
 	r.advance(time.Second)
 	r.e.trigger()
@@ -411,17 +436,28 @@ func TestStartOrderNotFoundTriggersARefresh(t *testing.T) {
 	}
 }
 
-// A changed PATH ends the backoff of blocked deliveries.
+// A changed PATH ends the backoff of blocked deliveries, also when the PATH changed while the
+// failed resolution ran.
 func TestPathChangeEndsTheDeliveryBackoff(t *testing.T) {
 	h := newHarness(t)
+	h.loop.env = &environment{}
 	key := credentialKey{}
-	h.loop.failResolution(key, "w", "s", "herdr not found", h.now())
+	h.loop.failResolution(key, "w", "s", "herdr not found", h.now(), 0)
 	if h.loop.canResolve(key, h.now().Add(time.Second), "w", "s", time.Time{}) {
 		t.Fatal("a blocked delivery resolved inside its backoff")
 	}
-	h.loop.retryBlockedDeliveries()
-	if !h.loop.canResolve(key, h.now(), "w", "s", time.Time{}) {
+	h.loop.env.pathGen = 1
+	if !h.loop.canResolve(key, h.now().Add(time.Second), "w", "s", time.Time{}) {
 		t.Fatal("the delivery still waits after the PATH changed")
+	}
+	// A resolution that began before the change and failed after it is retried too.
+	h.loop.failResolution(key, "w", "s", "herdr not found", h.now().Add(2*time.Second), 0)
+	if !h.loop.canResolve(key, h.now().Add(3*time.Second), "w", "s", time.Time{}) {
+		t.Fatal("a failure of the old PATH restored the backoff")
+	}
+	h.loop.failResolution(key, "w", "s", "herdr not found", h.now().Add(4*time.Second), 1)
+	if h.loop.canResolve(key, h.now().Add(5*time.Second), "w", "s", time.Time{}) {
+		t.Fatal("a failure of the current PATH did not back off")
 	}
 }
 

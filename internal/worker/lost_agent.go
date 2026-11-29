@@ -98,8 +98,11 @@ func (w *loop) stopLost(ctx context.Context, log *slog.Logger, c remote.Credenti
 // unresolved result, which ends the stop for good, across restarts too.
 func (w *loop) stopReady(log *slog.Logger, c *remote.Credential, target string) bool {
 	retry := false
+	// The generation is read before the lookup: a PATH installed while the lookup runs must
+	// still count as a change for the next round.
+	current := w.env.pathGeneration()
 	if instance, generation, ok := parseNotRun(c.StopResult, target); ok {
-		if instance == w.instance && w.env.pathGeneration() <= generation {
+		if instance == w.instance && current <= generation {
 			return false
 		}
 		retry = true
@@ -114,7 +117,7 @@ func (w *loop) stopReady(log *slog.Logger, c *remote.Credential, target string) 
 		c.StopResult = stopUnresolved + target + ": executable not found"
 		log.Error("agent stop unresolved: the terminal program is still not found; later submissions remain fenced by the service", "execution", c.ExecutionID, "error", err)
 	} else {
-		c.StopResult = fmt.Sprintf("%s%s instance=%s path-gen=%d", stopNotRun, target, w.instance, w.env.pathGeneration())
+		c.StopResult = fmt.Sprintf("%s%s instance=%s path-gen=%d", stopNotRun, target, w.instance, current)
 		log.Warn("agent stop not run: the terminal program is not found; it is tried once more after the PATH changed", "execution", c.ExecutionID, "error", err)
 	}
 	if err := remote.WriteCredential(w.o.Home, *c); err != nil {

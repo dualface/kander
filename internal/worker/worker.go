@@ -354,7 +354,6 @@ func Serve(ctx context.Context, o Options) error {
 		// only writer of worker.json. Its stop is deferred after the lock release and the reset
 		// of the provider, so it runs first: it never writes without worker.lock.
 		env.refresh.writeRecord = writeRecord
-		env.refresh.onPathChange = w.retryBlockedDeliveries
 		defer process.OnLookPathMiss(env.missed)()
 		env.startRefresh(ctx)
 		defer env.stopRefresh()

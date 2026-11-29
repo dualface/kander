@@ -162,3 +162,24 @@ func TestParseNotRun(t *testing.T) {
 		}
 	}
 }
+
+// A PATH installed while the failing lookup runs still counts as a change for the next round.
+func TestNotRunStopKeepsThePathGenerationOfItsLookup(t *testing.T) {
+	r := newStopRig(t)
+	r.loop.env = &environment{}
+	ready := StopAgentReady
+	StopAgentReady = func(address AgentAddress) error {
+		err := ready(address)
+		r.loop.env.pathGen++
+		return err
+	}
+	saved := r.stop()
+	if !strings.HasSuffix(saved.StopResult, "path-gen=0") {
+		t.Fatalf("StopResult %q", saved.StopResult)
+	}
+	r.found = true
+	r.stop()
+	if r.readies != 2 || r.stops != 1 {
+		t.Fatalf("lookups %d, stops %d", r.readies, r.stops)
+	}
+}
