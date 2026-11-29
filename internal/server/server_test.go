@@ -359,11 +359,12 @@ func TestRestartKeepsStateAndRefusesASecondInstance(t *testing.T) {
 }
 
 // A newer and an older peer protocol are refused before any domain operation:
-// protocol 2 clients still interpret assignee as the executing agent, and
-// protocol 3 clients send no policy revision with claims and new batches.
+// protocol 2 clients still interpret assignee as the executing agent,
+// protocol 3 clients send no policy revision with claims and new batches, and
+// protocol 4 clients require the retired rules value in every policy.
 func TestProtocolMismatchIsRefused(t *testing.T) {
 	f := newFixture(t)
-	for _, version := range []string{"99", "3", "2", "1"} {
+	for _, version := range []string{"99", "4", "3", "2", "1"} {
 		req, _ := http.NewRequest(http.MethodGet, f.http.URL+"/api/v1/projects?name=demo", nil)
 		req.Header.Set(api.HeaderProtocol, version)
 		resp, err := http.DefaultClient.Do(req)

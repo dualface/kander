@@ -75,7 +75,31 @@ type policyAuditRecord struct {
 }
 
 func (r policyAuditWrite) policy() api.ProjectPolicy {
-	return api.ProjectPolicy{Epoch: r.Epoch, Revision: r.Revision, Values: r.NewValues, UpdatedAt: r.At, UpdatedBy: r.UpdatedBy}
+	return withoutRetiredValues(api.ProjectPolicy{Epoch: r.Epoch, Revision: r.Revision, Values: r.NewValues, UpdatedAt: r.At, UpdatedBy: r.UpdatedBy})
+}
+
+// withoutRetiredValues is policy without the retired rules key in its values.
+// A policy written before the rule module switches were retired still carries
+// it: in the stored policy, in the audit log, and in a completed receipt.
+func withoutRetiredValues(policy api.ProjectPolicy) api.ProjectPolicy {
+	policy.Values = config.WithoutRetiredPolicyKeys(policy.Values)
+	return policy
+}
+
+// answerPolicyWrite drops the retired rules key from the policy a write answers,
+// including the stored body that the replay of a completed receipt returns.
+func answerPolicyWrite(out outcome) outcome {
+	if out.err != nil || out.status != http.StatusOK {
+		return out
+	}
+	if body, ok := out.body.(json.RawMessage); ok {
+		var policy api.ProjectPolicy
+		if err := json.Unmarshal(body, &policy); err != nil {
+			return out
+		}
+		out.body = withoutRetiredValues(policy)
+	}
+	return out
 }
 
 func (r policyAuditWrite) void(at time.Time) policyAuditVoid {
@@ -118,10 +142,9 @@ func (p *project) openPolicy() error {
 	if found && (current.Revision == 0 || current.Epoch == "" || len(current.Values) == 0) {
 		return errors.New("control record " + policyFile + " of project " + p.info.Name + " is damaged")
 	}
-	// A policy stored before the rule module switches were retired still
-	// carries them; it is answered, and recorded as the old values of the next
-	// write, without them.
-	current.Values = config.WithoutRetiredPolicyKeys(current.Values)
+	// The policy is answered, and recorded as the old values of the next write,
+	// without the retired rules key.
+	current = withoutRetiredValues(current)
 	p.policy.Store(&current)
 	return p.voidUnappliedPolicy(current)
 }
@@ -266,7 +289,7 @@ func (p *project) putPolicy(scope receiptScope, req api.PolicyWrite, submitter, 
 		}
 		return p.writePolicy(key, req.ExpectedRevision, canonical, updatedBy, clientID)
 	}
-	return p.idempotent(scope, policyOperation, req, run, func() (outcome, bool) { return p.policyApplied(key) })
+	return answerPolicyWrite(p.idempotent(scope, policyOperation, req, run, func() (outcome, bool) { return p.policyApplied(key) }))
 }
 
 // policyReceiptExists reports whether a policy write in scope already has a

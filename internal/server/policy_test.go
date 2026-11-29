@@ -444,6 +444,118 @@ func TestPolicyDropsTheRetiredRulesKey(t *testing.T) {
 	}
 }
 
+// rewriteJSONFile decodes the JSON object of path, lets edit change it, and
+// writes it back.
+func rewriteJSONFile(t *testing.T, path string, edit func(map[string]any)) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	edit(doc)
+	if data, err = json.Marshal(doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// policyReceiptOf is the receipt file of the policy write with key.
+func (f *policyFixture) policyReceiptOf(key string) string {
+	f.t.Helper()
+	paths, err := filepath.Glob(filepath.Join(f.root(), servicePath("receipts"), "*.json"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	for _, path := range paths {
+		var r receipt
+		if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &r) == nil && r.Key == key && r.Operation == policyOperation {
+			return path
+		}
+	}
+	f.t.Fatalf("no policy receipt for %s", key)
+	return ""
+}
+
+// The retry of a write that an earlier server completed, or that a crash left
+// with a pending receipt, answers the policy without the retired rules key
+// and writes nothing.
+func TestPolicyRetryOfAnEarlierWriteDropsTheRetiredRulesKey(t *testing.T) {
+	t.Run("completed receipt", func(t *testing.T) {
+		f := newPolicyFixture(t, Hooks{})
+		if _, err := f.put("k-done", 0, policyValues("main-only")); err != nil {
+			t.Fatal(err)
+		}
+		rewriteJSONFile(t, f.policyReceiptOf("k-done"), func(r map[string]any) {
+			body := r["body"].(map[string]any)
+			values := body["values"].(map[string]any)
+			values["rules"] = map[string]any{"review": false}
+		})
+		f.restart()
+		retry, err := f.put("k-done", 0, policyValues("main-only"))
+		if err != nil {
+			t.Fatalf("the retry failed: %v", err)
+		}
+		if retry.Revision != 1 || bytes.Contains(retry.Values, []byte(`"rules"`)) || !strings.Contains(string(retry.Values), "main-only") {
+			t.Fatalf("the retry answered %+v", retry)
+		}
+		if records := f.auditRecords(); len(records) != 1 {
+			t.Fatalf("the retry wrote again: %+v", records)
+		}
+	})
+	t.Run("pending receipt", func(t *testing.T) {
+		f := newPolicyFixture(t, Hooks{})
+		f.policyProject().policyFaultHook = func(stage string) {
+			if stage == "policy-replaced" {
+				panic("injected crash after the policy was replaced")
+			}
+		}
+		if _, err := f.put("k-crash", 0, policyValues("main-only")); err == nil {
+			t.Fatal("the interrupted write answered")
+		}
+		f.close()
+		auditPath := filepath.Join(f.root(), policyAuditFile)
+		audit, err := os.ReadFile(auditPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines [][]byte
+		for _, line := range bytes.Split(bytes.TrimSpace(audit), []byte("\n")) {
+			var r map[string]any
+			if err := json.Unmarshal(line, &r); err != nil {
+				t.Fatal(err)
+			}
+			if values, ok := r["new_values"].(map[string]any); ok {
+				values["rules"] = map[string]any{"review": false}
+			}
+			data, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines = append(lines, data)
+		}
+		if err := os.WriteFile(auditPath, append(bytes.Join(lines, []byte("\n")), '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.open()
+		retry, err := f.put("k-crash", 0, policyValues("main-only"))
+		if err != nil {
+			t.Fatalf("the retry failed: %v", err)
+		}
+		if retry.Revision != 1 || bytes.Contains(retry.Values, []byte(`"rules"`)) || !strings.Contains(string(retry.Values), "main-only") {
+			t.Fatalf("the retry answered %+v", retry)
+		}
+		if records := f.auditRecords(); len(records) != 1 {
+			t.Fatalf("the retry wrote again: %+v", records)
+		}
+	})
+}
+
 func TestPolicyImportAndMaintainLeaveThePolicyAlone(t *testing.T) {
 	f := newPolicyFixture(t, Hooks{})
 	if _, err := f.put("k-one", 0, policyValues("main-only")); err != nil {
