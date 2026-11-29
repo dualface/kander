@@ -86,7 +86,7 @@ func TestDoctorHerdrInstallConfirmation(t *testing.T) {
 			} else {
 				code, _, out = h.run("doctor")
 			}
-			if code != 0 || !strings.Contains(out, tc.message) || !strings.Contains(out, "结果  ") {
+			if code != 0 || !strings.Contains(out, tc.message) || !strings.Contains(out, "检查完成：") {
 				t.Fatalf("doctor did not continue: code=%d output=%s", code, out)
 			}
 			if tc.name == "noninteractive" && !strings.Contains(out, "curl -fsSL https://herdr.dev/install.sh") {

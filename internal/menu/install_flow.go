@@ -107,7 +107,7 @@ func runInstallFlow(ui install.WizardUI, handoff bool) (code int, confirmed bool
 // printBinaryResult reports the global entry after the report.
 func printBinaryResult(result install.Result) {
 	fmt.Fprintln(os.Stderr, config.Text("install.installed"))
-	fmt.Fprintln(os.Stderr, "  "+padRight(config.Text("setup.entry_label"), 10)+tildePath(result.RunBinary)+" ("+version.String()+")")
+	fmt.Fprintln(os.Stderr, "  "+config.Text("setup.entry_label")+"  "+tildePath(result.RunBinary)+" ("+version.String()+")")
 	if result.LegacyRemoved {
 		fmt.Fprintln(os.Stderr, config.Text("install.legacy_removed"))
 	} else if len(result.Legacy) > 0 {
