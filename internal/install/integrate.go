@@ -61,6 +61,10 @@ const (
 	// project rules file (Imports) that references the entry, and holds no Kander load command
 	// of its own; nothing was written.
 	IntegrationDelegated
+	// IntegrationFallback means the agent's own project rules file (Declared) does not exist,
+	// so the agent reads its fallback file (Target), which the agents that read it natively
+	// settle; nothing was written for this agent and its own file is not created.
+	IntegrationFallback
 )
 
 // IntegrationOutcome is the result of ensuring one project rules file references the Kander entry.
@@ -88,6 +92,9 @@ type IntegrationOutcome struct {
 	// Duplicate marks a file that loads the rules through its import and still references the
 	// entry itself in prose, which removing load commands cannot change.
 	Duplicate bool
+	// Declared is the agent's own project rules file that does not exist; set only with
+	// IntegrationFallback.
+	Declared string
 }
 
 // AgentIntegration records ensuring one project rules file references the Kander entry.
@@ -99,15 +106,29 @@ type AgentIntegration struct {
 // EnsureProjectReferences writes the project reference into the project rules file of every
 // built-in agent that declares one, once per file. When CLAUDE.md imports AGENTS.md, the
 // reference belongs in AGENTS.md only: AGENTS.md is settled first, and then CLAUDE.md loses its
-// own Kander load commands, or keeps its reference when AGENTS.md still has no active one. The
-// results keep the order of ProjectReferenceAgents.
+// own Kander load commands, or keeps its reference when AGENTS.md still has no active one. An
+// agent whose own file does not exist and that declares a fallback (Claude without a CLAUDE.md
+// reads AGENTS.md) writes nothing: its own file is not created, and it is settled last with
+// IntegrationFallback, marked Inactive when the fallback file ends without an active reference.
+// The results keep the order of ProjectReferenceAgents.
 func EnsureProjectReferences(project ProjectRules) []AgentIntegration {
 	imports, importing := projectRulesImport(project)
 	var out []AgentIntegration
 	importer := -1
 	importedFailed := false
+	fallbacks := map[int]projectFallback{}
 	seen := map[string]struct{}{}
 	for _, agent := range ProjectReferenceAgents() {
+		fallback, falls, err := projectRulesFallback(agent, project)
+		if err != nil {
+			out = append(out, AgentIntegration{IntegrationOutcome: IntegrationOutcome{Agent: agent, Target: ProjectRulesTarget(agent, project.Root)}, Err: err})
+			continue
+		}
+		if falls {
+			fallbacks[len(out)] = fallback
+			out = append(out, AgentIntegration{})
+			continue
+		}
 		target := ProjectRulesTarget(agent, project.Root)
 		key := rulesFileKey(target)
 		if _, ok := seen[key]; ok {
@@ -131,7 +152,18 @@ func EnsureProjectReferences(project ProjectRules) []AgentIntegration {
 		outcome, err := ensureImportingFile(imports, importedFailed, project)
 		out[importer] = AgentIntegration{IntegrationOutcome: outcome, Err: err}
 	}
+	for i, fallback := range fallbacks {
+		out[i] = AgentIntegration{IntegrationOutcome: settleFallback(fallback, project)}
+	}
 	return out
+}
+
+// settleFallback reports an agent that reads its fallback file because its own file does not
+// exist. The fallback file was settled by its native readers, which also report a failed
+// write; the agent only learns whether the file now carries an active reference.
+func settleFallback(fallback projectFallback, project ProjectRules) IntegrationOutcome {
+	active, _ := rulesFileIntegration(fallback.native, fallback.target, project)
+	return IntegrationOutcome{Agent: fallback.agent, Target: fallback.target, Declared: fallback.declared, Status: IntegrationFallback, Inactive: !active}
 }
 
 // ensureImportingFile settles the file that imports another project rules file. While the

@@ -114,7 +114,8 @@ func TestInitReportsTheProjectReferencesWithJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &result); err != nil {
 		t.Fatalf("%v: %q", err, out)
 	}
-	if len(result.RulesFiles) != 2 {
+	// Without CLAUDE.md, Claude reads AGENTS.md, so AGENTS.md is the only file written.
+	if len(result.RulesFiles) != 1 || filepath.Base(result.RulesFiles[0]) != "AGENTS.md" {
 		t.Fatalf("rules_files=%v out=%s", result.RulesFiles, out)
 	}
 	found := false
@@ -168,8 +169,38 @@ func TestInitRefusesARulesFileOutsideTheWorktree(t *testing.T) {
 	if got := readFile(t, outside); got != "# dotfiles\n" {
 		t.Fatalf("file outside the worktree changed: %q", got)
 	}
-	if !strings.Contains(out, config.Text("projectrules.init_written", filepath.Join(repo, "CLAUDE.md"))) {
-		t.Fatalf("CLAUDE.md not written: %q", out)
+	// Without CLAUDE.md, Claude reads AGENTS.md: CLAUDE.md is not created, and init says that
+	// Claude is left without the Kander rules while AGENTS.md has no reference.
+	if _, err := os.Lstat(filepath.Join(repo, "CLAUDE.md")); !os.IsNotExist(err) {
+		t.Fatalf("CLAUDE.md created: %v", err)
+	}
+	if !strings.Contains(errOut, config.Text("projectrules.init_fallback_unloaded", filepath.Join(repo, "CLAUDE.md"), filepath.Join(repo, "AGENTS.md"))) {
+		t.Fatalf("no fallback remark: %q", errOut)
+	}
+}
+
+// A repository without CLAUDE.md gets AGENTS.md only: init says Claude reads AGENTS.md, and a
+// second init lists AGENTS.md once.
+func TestInitLetsClaudeReadAGENTSmdWithoutCLAUDEmd(t *testing.T) {
+	isolatePolicyCommands(t)
+	fake := &fakePolicyServer{project: true}
+	url := fake.serve(t)
+	newPolicyClient(t, url, nil)
+	repo := initRulesRepository(t)
+	t.Chdir(repo)
+	claude, agents := filepath.Join(repo, "CLAUDE.md"), filepath.Join(repo, "AGENTS.md")
+	fallback := config.Text("projectrules.init_fallback", claude, agents)
+	code, out, errOut := runCommand(NewInitCommand)
+	if code != 0 || !strings.Contains(out, config.Text("projectrules.init_written", agents)) || !strings.Contains(out, fallback) {
+		t.Fatalf("code=%d out=%q err=%q", code, out, errOut)
+	}
+	if _, err := os.Lstat(claude); !os.IsNotExist(err) {
+		t.Fatalf("CLAUDE.md created: %v", err)
+	}
+	code, out, errOut = runCommand(NewInitCommand)
+	present := config.Text("projectrules.init_present", agents)
+	if code != 0 || strings.Count(out, present) != 1 || !strings.Contains(out, fallback) {
+		t.Fatalf("second init: code=%d out=%q err=%q", code, out, errOut)
 	}
 }
 

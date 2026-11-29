@@ -26,6 +26,17 @@ type initRules struct {
 	Present []string
 	// Via lists the project rules files that load the entry through the file they import.
 	Via []initRulesVia
+	// Fallback lists the agents whose own project rules file does not exist, so they read
+	// their fallback file (Claude without a CLAUDE.md reads AGENTS.md). Like Via, it stays out
+	// of the --json result.
+	Fallback []initRulesFallback
+}
+
+// initRulesFallback is an agent's project rules file (Declared) that does not exist, so the
+// agent reads Target instead.
+type initRulesFallback struct {
+	Declared string
+	Target   string
 }
 
 // initRulesVia is a project rules file that loads the entry through the file it imports.
@@ -79,6 +90,14 @@ func (r *initRules) add(label string, outcome install.IntegrationOutcome) {
 	switch outcome.Status {
 	case install.IntegrationPresent:
 		r.Present = append(r.Present, outcome.Target)
+	case install.IntegrationFallback:
+		// The fallback file is reported by the agents that read it natively; listing it in
+		// Present again would print it twice.
+		r.Fallback = append(r.Fallback, initRulesFallback{Declared: outcome.Declared, Target: outcome.Target})
+		if outcome.Inactive {
+			remark(noticeRulesNotWritten, config.Text("projectrules.init_fallback_unloaded", filepath.Clean(outcome.Declared), filepath.Clean(outcome.Target)))
+		}
+		return
 	case install.IntegrationDelegated:
 		r.Present = append(r.Present, outcome.Target)
 		r.Via = append(r.Via, initRulesVia{Target: outcome.Target, Imports: outcome.Imports})
@@ -114,6 +133,9 @@ func (r initRules) report() {
 		}
 		for _, item := range r.Via {
 			fmt.Fprintln(stdout, config.Text("projectrules.init_via", filepath.Clean(item.Target), filepath.Clean(item.Imports)))
+		}
+		for _, item := range r.Fallback {
+			fmt.Fprintln(stdout, config.Text("projectrules.init_fallback", filepath.Clean(item.Declared), filepath.Clean(item.Target)))
 		}
 	}
 	if len(r.Written) > 0 {

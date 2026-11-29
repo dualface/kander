@@ -3,6 +3,7 @@ package install
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -90,19 +91,27 @@ func TestProjectReferenceBytesForEveryAgent(t *testing.T) {
 	}
 }
 
+// A project without CLAUDE.md gets AGENTS.md only: Claude Code reads AGENTS.md when the
+// project has no CLAUDE.md, so Claude falls back to it and CLAUDE.md is not created.
 func TestEnsureProjectReferencesWritesEachFileOnce(t *testing.T) {
 	project, home := projectFixture(t)
 	results := EnsureProjectReferences(project)
 	if len(results) != 2 || results[0].Agent != "claude" {
 		t.Fatalf("results=%+v", results)
 	}
-	for _, item := range results {
-		if item.Err != nil || item.Status != IntegrationCreated {
-			t.Fatalf("item=%+v err=%v", item.IntegrationOutcome, item.Err)
-		}
+	claude, agents := results[0], results[1]
+	if claude.Err != nil || claude.Status != IntegrationFallback || claude.Inactive ||
+		claude.Target != filepath.Join(project.Root, "AGENTS.md") || claude.Declared != filepath.Join(project.Root, "CLAUDE.md") {
+		t.Fatalf("claude=%+v err=%v", claude.IntegrationOutcome, claude.Err)
+	}
+	if agents.Err != nil || agents.Status != IntegrationCreated {
+		t.Fatalf("AGENTS.md item=%+v err=%v", agents.IntegrationOutcome, agents.Err)
 	}
 	if got, _ := os.ReadFile(filepath.Join(project.Root, "AGENTS.md")); string(got) != markdownProjectBlock {
 		t.Fatalf("AGENTS.md=%q", got)
+	}
+	if _, err := os.Lstat(filepath.Join(project.Root, "CLAUDE.md")); !os.IsNotExist(err) {
+		t.Fatalf("CLAUDE.md created: %v", err)
 	}
 	// The project reference never touches a global agent rules file.
 	for _, dir := range []string{".claude", ".codex", ".cursor"} {
@@ -111,9 +120,35 @@ func TestEnsureProjectReferencesWritesEachFileOnce(t *testing.T) {
 		}
 	}
 	for _, item := range EnsureProjectReferences(project) {
-		if item.Err != nil || item.Status != IntegrationPresent {
+		want := IntegrationPresent
+		if item.Agent == "claude" {
+			want = IntegrationFallback
+		}
+		if item.Err != nil || item.Status != want {
 			t.Fatalf("rerun item=%+v err=%v", item.IntegrationOutcome, item.Err)
 		}
+	}
+}
+
+// When AGENTS.md cannot be written, the agent that reads it natively reports the failure and
+// Claude, which falls back to it, is marked as left without an active reference.
+func TestEnsureProjectReferencesMarksTheFallbackInactiveWhenAGENTSmdFails(t *testing.T) {
+	project, _ := projectFixture(t)
+	outside := filepath.Join(t.TempDir(), "AGENTS.md")
+	writeIntegrateFile(t, outside, "# Elsewhere\n")
+	if err := os.Symlink(outside, filepath.Join(project.Root, "AGENTS.md")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	results := EnsureProjectReferences(project)
+	if codex := integrationByAgent(t, results, "codex"); codex.Err == nil {
+		t.Fatalf("AGENTS.md escaping the project must fail: %+v", codex.IntegrationOutcome)
+	}
+	claude := integrationByAgent(t, results, "claude")
+	if claude.Err != nil || claude.Status != IntegrationFallback || !claude.Inactive {
+		t.Fatalf("claude=%+v err=%v", claude.IntegrationOutcome, claude.Err)
+	}
+	if _, err := os.Lstat(filepath.Join(project.Root, "CLAUDE.md")); !os.IsNotExist(err) {
+		t.Fatalf("CLAUDE.md created: %v", err)
 	}
 }
 
@@ -242,6 +277,8 @@ func TestEnsureProjectReferencesClaudeLinkedToAgents(t *testing.T) {
 	}
 }
 
+// Every built-in agent is settled even with a legacy install_rules configuration: AGENTS.md is
+// created, and Claude, without a CLAUDE.md, falls back to it instead of creating one.
 func TestEnsureProjectReferencesWritesAllBuiltinsEvenWithLegacyInstallRules(t *testing.T) {
 	project, _ := projectFixture(t)
 	results := EnsureProjectReferences(project)
@@ -249,34 +286,60 @@ func TestEnsureProjectReferencesWritesAllBuiltinsEvenWithLegacyInstallRules(t *t
 		t.Fatalf("results=%+v", results)
 	}
 	for _, item := range results {
-		if item.Err != nil || item.Status != IntegrationCreated {
+		want := IntegrationCreated
+		if item.Agent == "claude" {
+			want = IntegrationFallback
+		}
+		if item.Err != nil || item.Status != want {
 			t.Fatalf("%s=%+v err=%v", item.Agent, item.IntegrationOutcome, item.Err)
 		}
 	}
-	for _, name := range []string{"CLAUDE.md", "AGENTS.md"} {
-		if _, err := os.Stat(filepath.Join(project.Root, name)); err != nil {
-			t.Fatalf("missing %s: %v", name, err)
-		}
+	if _, err := os.Stat(filepath.Join(project.Root, "AGENTS.md")); err != nil {
+		t.Fatalf("missing AGENTS.md: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(project.Root, "CLAUDE.md")); !os.IsNotExist(err) {
+		t.Fatalf("CLAUDE.md created: %v", err)
 	}
 }
 
+// Without CLAUDE.md, Claude reads AGENTS.md, so it joins the AGENTS.md state: the retired
+// reference there is reported once, for every agent that reads the file.
 func TestInspectProjectReferencesReportsLegacyAndMissing(t *testing.T) {
 	project, _ := projectFixture(t)
 	writeIntegrateFile(t, filepath.Join(project.Root, "AGENTS.md"), "@.kander/rules/KANDER-AGENTS.md\n")
 	states := InspectProjectReferences(project)
-	if len(states) != 2 {
+	if len(states) != 1 {
 		t.Fatalf("states=%+v", states)
 	}
-	claude, agents := states[0], states[1]
-	if claude.Present || claude.Legacy || len(claude.Agents) != 1 {
-		t.Fatalf("claude=%+v", claude)
-	}
-	if agents.Present || !agents.Legacy || len(agents.Agents) < 2 {
+	agents := states[0]
+	if agents.Present || !agents.Legacy || len(agents.Agents) < 2 || !slices.Contains(agents.Agents, "claude") {
 		t.Fatalf("AGENTS.md=%+v", agents)
 	}
 	for _, path := range []string{filepath.Join(project.Root, "CLAUDE.md")} {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
 			t.Fatalf("inspection wrote %s", path)
 		}
+	}
+}
+
+// Without CLAUDE.md, Claude is judged with AGENTS.md: referenced when AGENTS.md references the
+// entry, missing when it does not; with CLAUDE.md, Claude keeps its own state.
+func TestInspectProjectReferencesJudgesClaudeByAGENTSmdWithoutCLAUDEmd(t *testing.T) {
+	project, _ := projectFixture(t)
+	agentsFile := filepath.Join(project.Root, "AGENTS.md")
+	writeIntegrateFile(t, agentsFile, "# Rules\n")
+	states := InspectProjectReferences(project)
+	if len(states) != 1 || states[0].Present || !slices.Contains(states[0].Agents, "claude") {
+		t.Fatalf("without reference: %+v", states)
+	}
+	writeIntegrateFile(t, agentsFile, "# Rules\n\n"+markdownProjectBlock)
+	states = InspectProjectReferences(project)
+	if len(states) != 1 || !states[0].Present || states[0].Target != agentsFile || !slices.Contains(states[0].Agents, "claude") {
+		t.Fatalf("with reference: %+v", states)
+	}
+	writeIntegrateFile(t, filepath.Join(project.Root, "CLAUDE.md"), "# Mine\n")
+	states = InspectProjectReferences(project)
+	if len(states) != 2 || states[0].Agents[0] != "claude" || states[0].Present || slices.Contains(states[1].Agents, "claude") {
+		t.Fatalf("with CLAUDE.md: %+v", states)
 	}
 }

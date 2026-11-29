@@ -33,12 +33,19 @@ type ProjectReferenceState struct {
 // kander init writes, once per file. A CLAUDE.md that imports AGENTS.md is judged with the
 // condition kander init uses: while AGENTS.md references the entry where its agents load it,
 // CLAUDE.md loads the rules through the import and any reference of its own is a duplicate;
-// otherwise CLAUDE.md is judged by its own reference.
+// otherwise CLAUDE.md is judged by its own reference. An agent whose own file does not exist
+// and that declares a fallback (Claude without a CLAUDE.md reads AGENTS.md) joins the state of
+// its fallback file, judged as its native readers load it, so the file is reported once.
 func InspectProjectReferences(project ProjectRules) []ProjectReferenceState {
 	imports, importing := projectRulesImport(project)
 	var out []ProjectReferenceState
+	var fallbacks []projectFallback
 	index := map[string]int{}
 	for _, agent := range ProjectReferenceAgents() {
+		if fallback, falls, err := projectRulesFallback(agent, project); err == nil && falls {
+			fallbacks = append(fallbacks, fallback)
+			continue
+		}
 		target := ProjectRulesTarget(agent, project.Root)
 		key := rulesFileKey(target)
 		if i, ok := index[key]; ok {
@@ -56,6 +63,17 @@ func InspectProjectReferences(project ProjectRules) []ProjectReferenceState {
 			state.Present, state.Detail = ProjectReferenceStatus(agent, project)
 		}
 		state.Legacy = fileHasLegacyProjectReference(target, project.Root)
+		out = append(out, state)
+	}
+	for _, fallback := range fallbacks {
+		if i, ok := index[rulesFileKey(fallback.target)]; ok {
+			out[i].Agents = append(out[i].Agents, fallback.agent)
+			continue
+		}
+		state := ProjectReferenceState{Agents: []string{fallback.agent}, Target: fallback.target}
+		state.Present, state.Detail = rulesFileIntegration(fallback.native, fallback.target, project)
+		state.Legacy = fileHasLegacyProjectReference(fallback.target, project.Root)
+		index[rulesFileKey(fallback.target)] = len(out)
 		out = append(out, state)
 	}
 	return out
