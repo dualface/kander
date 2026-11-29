@@ -2,7 +2,6 @@ package takeover
 
 import (
 	"context"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -11,13 +10,14 @@ import (
 	"github.com/dualface/kander/v2/internal/liveness"
 	"github.com/dualface/kander/v2/internal/notify"
 	"github.com/dualface/kander/v2/internal/probe"
+	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/terminal"
 )
 
 const pollInterval = 100 * time.Millisecond
 
 var (
-	lookPath = exec.LookPath
+	lookPath = process.LookPath
 	sleepFn  = time.Sleep
 	nowFn    = time.Now
 )

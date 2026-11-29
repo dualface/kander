@@ -10,6 +10,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 // Definition sources in ascending precedence.
@@ -108,7 +109,7 @@ func (d *Definition) LauncherNames() []string {
 func newLoadedDefinition(source, path string, def *Definition) (*loadedDefinition, error) {
 	loaded := &loadedDefinition{source: source, path: path, def: def}
 	for _, launcher := range def.LauncherNames() {
-		backend, err := NewDeclarativeBackend(def, launcher, os.Getenv)
+		backend, err := NewDeclarativeBackend(def, launcher, process.Getenv)
 		if err != nil {
 			return nil, err
 		}

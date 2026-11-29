@@ -2,7 +2,6 @@ package terminal
 
 import (
 	"context"
-	"os"
 	"os/exec"
 	"runtime"
 	"slices"
@@ -10,25 +9,29 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/probe"
+	"github.com/dualface/kander/v2/internal/process"
 )
+
+// Every runner gives the command process.Environ: the base environment in the worker, the
+// process environment anywhere else.
 
 // ProbeRunner bounds a command with the caller deadline or the default probe
 // budget and owns its process tree.
 func ProbeRunner(ctx context.Context, program string, args []string) (probe.Result, error) {
-	return probe.CaptureContext(ctx, program, args)
+	return probe.CaptureContextEnv(ctx, program, args, process.Environ())
 }
 
 // ProbeInputRunner executes a bounded request/response command with finite
 // stdin. Four MiB per stream bounds full terminal-list responses.
 func ProbeInputRunner(ctx context.Context, program string, args []string, input string) (probe.Result, error) {
-	return probe.CaptureInput(ctx, program, args, input, 4<<20)
+	return probe.CaptureInputEnv(ctx, program, args, process.Environ(), input, 4<<20)
 }
 
 // ProbeEnvRunner runs a command like ProbeRunner, with every variable named in
-// unset removed from the inherited environment. Names compare exactly, except
+// unset removed from the environment. Names compare exactly, except
 // on Windows where environment names are case-insensitive.
 func ProbeEnvRunner(ctx context.Context, program string, args []string, unset []string) (probe.Result, error) {
-	return probe.CaptureWithEnv(ctx, program, args, withoutEnv(os.Environ(), unset, runtime.GOOS == "windows"))
+	return probe.CaptureWithEnv(ctx, program, args, withoutEnv(process.Environ(), unset, runtime.GOOS == "windows"))
 }
 
 // withoutEnv returns environ without the variables in unset; foldCase makes
@@ -53,6 +56,7 @@ func withoutEnv(environ, unset []string, foldCase bool) []string {
 // deadline never times out.
 func SpawnRunner(ctx context.Context, program string, args []string) (probe.Result, error) {
 	cmd := exec.Command(program, args...)
+	cmd.Env = process.Environ()
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -90,6 +94,7 @@ func VersionOutput(path string, args []string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Env = process.Environ()
 	cmd.WaitDelay = time.Second
 	out, err := cmd.CombinedOutput()
 	return string(out), err

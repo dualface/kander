@@ -2,11 +2,11 @@ package liveness
 
 import (
 	"context"
-	"os/exec"
 	"regexp"
 	"time"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/process"
 	_ "github.com/dualface/kander/v2/internal/terminal/builtin"
 )
 
@@ -31,7 +31,7 @@ var (
 	sessionReferenceRe = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 	taskGroupRe        = regexp.MustCompile(`^\d{8}-[a-z0-9]+(?:-[a-z0-9]+)*-group$`)
 
-	lookPath = exec.LookPath
+	lookPath = process.LookPath
 )
 
 // TaskSession is the parsed session field of a card.

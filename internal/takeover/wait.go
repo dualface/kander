@@ -8,6 +8,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/launch"
 	"github.com/dualface/kander/v2/internal/probe"
+	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/terminal"
 )
 
@@ -33,6 +34,15 @@ func waitProbeError(err error) error {
 	}
 }
 
+// waitRunner runs one pane probe of the exit wait, bounded by budget, with process.Environ.
+func waitRunner(budget time.Duration) terminal.Runner {
+	return func(_ context.Context, name string, args []string) (probe.Result, error) {
+		ctx, cancel := probe.TimeoutContext(budget)
+		defer cancel()
+		return probe.CaptureContextEnv(ctx, name, args, process.Environ())
+	}
+}
+
 // agentWaitExit waits for the agent of session to leave its pane, with the
 // agent definition read through lookup; a nil lookup reads it with
 // config.LoadAgent.
@@ -47,12 +57,7 @@ func agentWaitExit(backend terminal.Backend, program string, address terminal.Ad
 		// Only the pane get command is bounded by the remaining budget: a
 		// response that arrived in time is classified even if the budget
 		// expires while it is parsed.
-		budget := remaining
-		conn := terminal.Conn{Program: program, Run: func(_ context.Context, name string, args []string) (probe.Result, error) {
-			ctx, cancel := probe.TimeoutContext(budget)
-			defer cancel()
-			return probe.CaptureContext(ctx, name, args)
-		}}
+		conn := terminal.Conn{Program: program, Run: waitRunner(remaining)}
 		pane, probeErr := backend.PaneFacts(context.Background(), conn, paneID)
 		if probeErr != nil {
 			return false, waitProbeError(probeErr)

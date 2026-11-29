@@ -45,10 +45,12 @@ const (
 
 // hostAgent runs the heartbeats of one worker and its queue of orders.
 type hostAgent struct {
-	o        Options
-	workerID string
-	log      *slog.Logger
-	queue    chan queuedOrder
+	o Options
+	// envSource is the source of the worker's base environment (environment.go).
+	envSource string
+	workerID  string
+	log       *slog.Logger
+	queue     chan queuedOrder
 	// mu guards known, outcomes, and loops. known holds the orders this worker
 	// queued, with their server, so an order is run once per worker process; a
 	// new process runs the orders accepted earlier that are not final again, and
@@ -89,7 +91,7 @@ func (w *loop) startHostAgent(ctx context.Context) func() {
 	if !w.o.AcceptOrders {
 		return func() {}
 	}
-	h := &hostAgent{o: w.o, workerID: newWorkerID(), log: w.o.Logger.With("component", "host"), queue: make(chan queuedOrder, 64), known: map[string]string{}, outcomes: map[string]*orderOutcome{}, loops: map[string]context.CancelFunc{}}
+	h := &hostAgent{o: w.o, envSource: w.envSource, workerID: newWorkerID(), log: w.o.Logger.With("component", "host"), queue: make(chan queuedOrder, 64), known: map[string]string{}, outcomes: map[string]*orderOutcome{}, loops: map[string]context.CancelFunc{}}
 	ctx, cancel := context.WithCancel(ctx)
 	h.wg.Add(2)
 	go h.supervise(ctx)
@@ -394,7 +396,7 @@ func (h *hostAgent) run(ctx context.Context, c *client.Client, order api.StartOr
 	scan, _ := record.ScanOf(reg.ServerURL, reg.Project)
 	cmd := exec.Command(exe, startArguments(order)...)
 	cmd.Dir = reg.Root
-	cmd.Env = startEnvironment(h.o.Home, order.ID, record, scan)
+	cmd.Env = startEnvironment(h.o.Home, order.ID, record, scan, process.Environ(), h.envSource)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &limited{w: &stdout, n: startChildOutputLimit}, &limited{w: &stderr, n: startChildOutputLimit}
 	process.Detach(cmd)
@@ -511,12 +513,16 @@ func startArguments(order api.StartOrder) []string {
 }
 
 // startEnvironment is the environment of the kander start of an order: the
-// worker's own, without the execution variables and without the managed mark,
-// with the PATH of the scan, the config_home.env values the scan recorded for
-// the project's agents, the client home of this worker, and the order.
-func startEnvironment(home, order string, record remote.HostRecord, scan remote.ProjectScan) []string {
+// base environment of the worker, without the execution variables and without
+// the managed mark, with the config_home.env values the scan recorded for the
+// project's agents, the client home of this worker, and the order. A base
+// environment that a resolution of the user environment produced keeps its
+// PATH, which lists the scan's directories already; any other uses the PATH of
+// the scan.
+func startEnvironment(home, order string, record remote.HostRecord, scan remote.ProjectScan, base []string, envSource string) []string {
 	extra := map[string]string{remote.EnvClientHome: home, process.EnvStartOrder: order}
-	if record.Scan != nil && record.Scan.Path != "" {
+	resolved := envSource == envSourceLoginShell || envSource == envSourceUserRegistry
+	if !resolved && record.Scan != nil && record.Scan.Path != "" {
 		extra["PATH"] = record.Scan.Path
 	}
 	for _, agent := range scan.Agents {
@@ -526,7 +532,7 @@ func startEnvironment(home, order string, record remote.HostRecord, scan remote.
 	for _, name := range slices.Sorted(maps.Keys(extra)) {
 		entries = append(entries, name+"="+extra[name])
 	}
-	env := process.DaemonEnvironment()
+	env := process.DaemonEnvironmentOf(base)
 	kept := env[:0]
 	for _, entry := range env {
 		name, _, _ := strings.Cut(entry, "=")

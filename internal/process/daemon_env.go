@@ -35,6 +35,11 @@ func DaemonEnvironment(extra ...string) []string {
 	return daemonEnvironment(os.Environ(), runtime.GOOS == "windows", extra)
 }
 
+// DaemonEnvironmentOf is DaemonEnvironment of env instead of the current environment.
+func DaemonEnvironmentOf(env []string, extra ...string) []string {
+	return daemonEnvironment(env, runtime.GOOS == "windows", extra)
+}
+
 func daemonEnvironment(env []string, foldCase bool, extra []string) []string {
 	out := make([]string, 0, len(env)+len(extra))
 	for _, entry := range env {

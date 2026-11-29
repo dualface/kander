@@ -32,7 +32,7 @@ func TestStartEnvironmentOfAnOrder(t *testing.T) {
 	t.Setenv("KANDER_KEEP", "kept")
 	record := remote.HostRecord{Scan: &remote.HostScan{Path: "/scanned/bin"}}
 	scan := remote.ProjectScan{Agents: []remote.AgentScan{{Name: "claude", Env: map[string]string{"CLAUDE_CONFIG_DIR": "/accounts/two"}}}}
-	env := startEnvironment("/client/home", "so-1", record, scan)
+	env := startEnvironment("/client/home", "so-1", record, scan, os.Environ(), envSourceScanPath)
 	for _, want := range []string{"PATH=/scanned/bin", "CLAUDE_CONFIG_DIR=/accounts/two", remote.EnvClientHome + "=/client/home", process.EnvStartOrder + "=so-1", "KANDER_KEEP=kept"} {
 		if !slices.Contains(env, want) {
 			t.Fatalf("%s missing from %v", want, env)
