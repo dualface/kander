@@ -18,8 +18,7 @@ func goldenDoctorView(t *testing.T) reportInput {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	installtest.IsolateAgentConfigEnv(t)
-	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
-	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	useEnglish(t)
 	paths, err := config.GlobalInstallPaths()
 	if err != nil {
 		t.Fatal(err)
