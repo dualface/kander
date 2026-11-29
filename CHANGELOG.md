@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.0.0-beta.8 — 2026-11-30
 
 - Fix (v2, init, doctor, start) — Claude Code reads `AGENTS.md` when a project has no `CLAUDE.md`, and only `CLAUDE.md` when it has one; Kander now follows that rule. `kander start` no longer refuses Claude on a start base without `CLAUDE.md` whose `AGENTS.md` references the Kander rules entry (it used to say that the missing `CLAUDE.md` did not reference the entry); without `CLAUDE.md` it checks `AGENTS.md` as the other built-in agents read it, without consulting `AGENTS.override.md`, and with neither file the refusal says that both are missing. `kander init` no longer creates `CLAUDE.md` in a project without one: it says that Claude reads `AGENTS.md`, or that Claude would start without the Kander rules when `AGENTS.md` ends without an active reference, and `--json` `rules_files` lists only `AGENTS.md` there. `kander doctor` reports Claude on the `AGENTS.md` line instead of as a missing `CLAUDE.md`. A project with `CLAUDE.md` is handled as before. The claude definition declares the fallback as `rules_target.project_fallback`.
 
