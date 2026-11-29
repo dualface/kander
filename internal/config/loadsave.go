@@ -284,8 +284,8 @@ func Exists() (bool, error) {
 }
 
 // Effective returns the values in force at runtime: before initialization is
-// complete they are the defaults, except the project policy values and the
-// service binding.
+// complete they are the defaults, except the values of an applied project
+// policy, the service binding, and the host name.
 func Effective(cfg *Config) (*Config, error) {
 	if cfg == nil {
 		loaded, err := Load(true)
