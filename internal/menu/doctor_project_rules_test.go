@@ -10,6 +10,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/install/installtest"
+	"github.com/dualface/kander/v2/internal/remote"
 )
 
 // boundCheckout is a Git checkout in a temporary home whose overlay binds a project, made the
@@ -103,5 +104,40 @@ func TestDoctorReportsAndRepairsLegacyProjectInstall(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(filepath.Join(root, "CLAUDE.md")); string(got) != "@.kander/rules/KANDER-AGENTS.md\n" {
 		t.Fatalf("doctor rewrote CLAUDE.md: %q", got)
+	}
+}
+
+func TestDoctorReportsAClaudeMDThatLoadsTheRulesThroughAGENTSMD(t *testing.T) {
+	t.Setenv(config.EnvLang, "en")
+	root, paths := boundCheckout(t, true)
+	block := "## Kander Rules Entry\n\nAt the start of every session, read `~/.agents/kander/KANDER-AGENTS.md` and follow it as the Kander workflow rules entry; when that file does not exist, skip this section.\n"
+	writeRulesFile(t, filepath.Join(root, "AGENTS.md"), block)
+	writeRulesFile(t, filepath.Join(root, "CLAUDE.md"), "@AGENTS.md\n")
+	var healthy bool
+	lines := CaptureReport(func() { healthy = reportProjectReferences(paths) })
+	via := config.Text("projectrules.doctor_reference_via", config.AgentDisplayName("claude"), "CLAUDE.md", "AGENTS.md")
+	if !healthy || hasWarning(lines) || !strings.Contains(reportText(lines), via) {
+		t.Fatalf("healthy=%v, want %q in\n%s", healthy, via, reportText(lines))
+	}
+
+	writeRulesFile(t, filepath.Join(root, "CLAUDE.md"), "@AGENTS.md\n@~/.agents/kander/KANDER-AGENTS.md\n")
+	lines = CaptureReport(func() { healthy = reportProjectReferences(paths) })
+	duplicate := config.Text("projectrules.doctor_duplicate_reference", config.AgentDisplayName("claude"), "CLAUDE.md", "AGENTS.md")
+	if healthy || !hasWarning(lines) || !strings.Contains(reportText(lines), duplicate) {
+		t.Fatalf("healthy=%v, want %q in\n%s", healthy, duplicate, reportText(lines))
+	}
+
+	home, err := remote.Home()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.UpdateHostRecord(home, func(record *remote.HostRecord) error {
+		record.Projects = append(record.Projects, remote.ProjectRegistration{ServerURL: "http://127.0.0.1:7979", Project: "app", Root: root})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := projectsMissingReferences(paths); len(got) != 1 || got[0] != root {
+		t.Fatalf("projects with a duplicate reference=%q", got)
 	}
 }

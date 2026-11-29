@@ -3,6 +3,7 @@ package remote
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
@@ -20,8 +21,17 @@ const (
 type initRules struct {
 	// Written lists the project rules files the step created or changed.
 	Written []string
-	// Present lists the project rules files that already referenced the entry.
+	// Present lists the project rules files that already referenced the entry, directly or
+	// through the file they import.
 	Present []string
+	// Via lists the project rules files that load the entry through the file they import.
+	Via []initRulesVia
+}
+
+// initRulesVia is a project rules file that loads the entry through the file it imports.
+type initRulesVia struct {
+	Target  string
+	Imports string
 }
 
 // writeProjectReferences writes the reference to the global rules entry into the project
@@ -66,31 +76,47 @@ func (r *initRules) collect(results []install.AgentIntegration) {
 }
 
 func (r *initRules) add(label string, outcome install.IntegrationOutcome) {
-	if outcome.Status == install.IntegrationPresent {
+	switch outcome.Status {
+	case install.IntegrationPresent:
 		r.Present = append(r.Present, outcome.Target)
-	} else {
+	case install.IntegrationDelegated:
+		r.Present = append(r.Present, outcome.Target)
+		r.Via = append(r.Via, initRulesVia{Target: outcome.Target, Imports: outcome.Imports})
+	default:
 		r.Written = append(r.Written, outcome.Target)
 	}
 	if outcome.Inactive {
 		remark(noticeRulesNotWritten, config.Text("menu.rules_reference_inactive", label, outcome.Target))
+	}
+	// Both remarks name a rules file Kander could not put into its intended state.
+	if outcome.Kept {
+		remark(noticeRulesNotWritten, config.Text("projectrules.init_import_inactive", filepath.Clean(outcome.Target), filepath.Clean(outcome.Imports)))
+	}
+	if outcome.Duplicate {
+		remark(noticeRulesNotWritten, config.Text("projectrules.init_duplicate_left", filepath.Clean(outcome.Target), filepath.Clean(outcome.Imports)))
 	}
 }
 
 // report prints the files the step wrote and the commit hint; with --json the hint is a
 // notice and the files are in the result object.
 func (r initRules) report() {
-	if len(r.Written) == 0 {
-		for _, path := range r.Present {
-			if !command.JSON() {
-				fmt.Fprintln(stdout, config.Text("projectrules.init_present", filepath.Clean(path)))
+	if !command.JSON() {
+		if len(r.Written) == 0 {
+			for _, path := range r.Present {
+				if !slices.ContainsFunc(r.Via, func(item initRulesVia) bool { return item.Target == path }) {
+					fmt.Fprintln(stdout, config.Text("projectrules.init_present", filepath.Clean(path)))
+				}
+			}
+		} else {
+			for _, path := range r.Written {
+				fmt.Fprintln(stdout, config.Text("projectrules.init_written", filepath.Clean(path)))
 			}
 		}
-		return
-	}
-	if !command.JSON() {
-		for _, path := range r.Written {
-			fmt.Fprintln(stdout, config.Text("projectrules.init_written", filepath.Clean(path)))
+		for _, item := range r.Via {
+			fmt.Fprintln(stdout, config.Text("projectrules.init_via", filepath.Clean(item.Target), filepath.Clean(item.Imports)))
 		}
 	}
-	remark(noticeRulesCommit, config.Text("projectrules.init_commit_hint"))
+	if len(r.Written) > 0 {
+		remark(noticeRulesCommit, config.Text("projectrules.init_commit_hint"))
+	}
 }

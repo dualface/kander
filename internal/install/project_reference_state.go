@@ -21,11 +21,21 @@ type ProjectReferenceState struct {
 	Detail string
 	// Legacy reports a load command that still names the retired project install entry.
 	Legacy bool
+	// Via names the imported project rules file through which the agents load the entry
+	// (CLAUDE.md importing AGENTS.md); empty when the file references the entry itself.
+	Via string
+	// Duplicate reports a file that loads the entry through Via and references it itself too,
+	// so the rules load twice.
+	Duplicate bool
 }
 
 // InspectProjectReferences reports, without writing, the state of every project rules file
-// kander init writes, once per file.
+// kander init writes, once per file. A CLAUDE.md that imports AGENTS.md is judged with the
+// condition kander init uses: while AGENTS.md references the entry where its agents load it,
+// CLAUDE.md loads the rules through the import and any reference of its own is a duplicate;
+// otherwise CLAUDE.md is judged by its own reference.
 func InspectProjectReferences(project ProjectRules) []ProjectReferenceState {
+	imports, importing := projectRulesImport(project)
 	var out []ProjectReferenceState
 	index := map[string]int{}
 	for _, agent := range ProjectReferenceAgents() {
@@ -37,7 +47,14 @@ func InspectProjectReferences(project ProjectRules) []ProjectReferenceState {
 		}
 		index[key] = len(out)
 		state := ProjectReferenceState{Agents: []string{agent}, Target: target}
-		state.Present, state.Detail = ProjectReferenceStatus(agent, project)
+		if importing && agent == imports.importer && imports.importedReferenceActive(project) {
+			state.Present, state.Detail, state.Via = true, target, imports.importedFile
+			if _, text, err := readProjectRulesFile(target, project); err == nil {
+				state.Duplicate = directReferenceActive(text, RulesEntry(project.Paths), filepath.Dir(target))
+			}
+		} else {
+			state.Present, state.Detail = ProjectReferenceStatus(agent, project)
+		}
 		state.Legacy = fileHasLegacyProjectReference(target, project.Root)
 		out = append(out, state)
 	}

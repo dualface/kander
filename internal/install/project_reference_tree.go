@@ -83,12 +83,8 @@ func treeFileReferences(agent, rel string, paths config.InstallPaths, baseDir st
 	if style.Name() != (claudeImport{}).Name() {
 		return false, nil
 	}
-	for _, line := range liveLines(text) {
-		match := claudeImportRE.FindStringSubmatch(strings.TrimSpace(line))
-		if match == nil {
-			continue
-		}
-		imported, ok := treeRelative(path.Dir(resolved), match[1])
+	for _, target := range importLines(text) {
+		imported, ok := treeRelative(path.Dir(resolved), target)
 		if !ok {
 			continue
 		}

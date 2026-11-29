@@ -33,6 +33,11 @@ func reportProjectReferences(paths config.InstallPaths) bool {
 		case state.Legacy:
 			healthy = false
 			warning(config.Text("projectrules.doctor_legacy_reference", label, rel))
+		case state.Duplicate:
+			healthy = false
+			warning(config.Text("projectrules.doctor_duplicate_reference", label, rel, displayProjectPath(project.Root, state.Via)))
+		case state.Present && state.Via != "":
+			success(config.Text("projectrules.doctor_reference_via", label, rel, displayProjectPath(project.Root, state.Via)))
 		case state.Present:
 			success(config.Text("projectrules.doctor_reference_present", label, rel))
 		default:
@@ -44,7 +49,8 @@ func reportProjectReferences(paths config.InstallPaths) bool {
 }
 
 // projectsMissingReferences lists the registered projects of host.json whose project rules files
-// lack the reference to the Kander rules entry: the doctor result suggests kander init there.
+// lack the reference to the Kander rules entry, or load it twice: the doctor result suggests
+// kander init there.
 func projectsMissingReferences(paths config.InstallPaths) []string {
 	home, err := remote.Home()
 	if err != nil {
@@ -64,7 +70,7 @@ func projectsMissingReferences(paths config.InstallPaths) []string {
 			continue
 		}
 		for _, state := range install.InspectProjectReferences(project) {
-			if state.Legacy || !state.Present {
+			if state.Legacy || state.Duplicate || !state.Present {
 				out = append(out, registration.Root)
 				break
 			}

@@ -172,3 +172,69 @@ func TestInitRefusesARulesFileOutsideTheWorktree(t *testing.T) {
 		t.Fatalf("CLAUDE.md not written: %q", out)
 	}
 }
+
+func TestInitLoadsTheRulesOnceWhenCLAUDEMDImportsAGENTSMD(t *testing.T) {
+	isolatePolicyCommands(t)
+	fake := &fakePolicyServer{project: true}
+	url := fake.serve(t)
+	newPolicyClient(t, url, nil)
+	repo := initRulesRepository(t)
+	t.Chdir(repo)
+	claude, agents := filepath.Join(repo, "CLAUDE.md"), filepath.Join(repo, "AGENTS.md")
+	prose := "Read ~/.agents/kander/KANDER-AGENTS.md first.\n"
+	writeFile(t, claude, "@AGENTS.md\n@~/.agents/kander/KANDER-AGENTS.md\n"+prose)
+	duplicate := config.Text("projectrules.init_duplicate_left", claude, agents)
+
+	code, out, errOut := runCommand(NewInitCommand)
+	if code != 0 {
+		t.Fatalf("code=%d out=%q err=%q", code, out, errOut)
+	}
+	for _, file := range []string{claude, agents} {
+		if !strings.Contains(out, config.Text("projectrules.init_written", file)) {
+			t.Fatalf("%s not listed: %q", file, out)
+		}
+	}
+	if !strings.Contains(errOut, duplicate) {
+		t.Fatalf("no duplicate remark: %q", errOut)
+	}
+	if got := readFile(t, claude); got != "@AGENTS.md\n"+prose {
+		t.Fatalf("CLAUDE.md=%q", got)
+	}
+
+	code, out, errOut = runCommand(NewInitCommand)
+	if code != 0 || !strings.Contains(out, config.Text("projectrules.init_via", claude, agents)) ||
+		strings.Contains(out, config.Text("projectrules.init_present", claude)) ||
+		!strings.Contains(out, config.Text("projectrules.init_present", agents)) ||
+		strings.Contains(errOut, config.Text("projectrules.init_commit_hint")) || !strings.Contains(errOut, duplicate) {
+		t.Fatalf("second init: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	code, out, errOut = runCommand(NewInitCommand, "--json")
+	var result struct {
+		RulesFiles []string `json:"rules_files"`
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &result) != nil || len(result.RulesFiles) != 0 {
+		t.Fatalf("json init: code=%d out=%q err=%q", code, out, errOut)
+	}
+}
+
+func TestInitKeepsTheCLAUDEMDReferenceWhenAGENTSMDHasNoActiveOne(t *testing.T) {
+	isolatePolicyCommands(t)
+	fake := &fakePolicyServer{project: true}
+	url := fake.serve(t)
+	newPolicyClient(t, url, nil)
+	repo := initRulesRepository(t)
+	t.Chdir(repo)
+	claude, agents := filepath.Join(repo, "CLAUDE.md"), filepath.Join(repo, "AGENTS.md")
+	writeFile(t, agents, "<!-- ~/.agents/kander/KANDER-AGENTS.md -->\n")
+	writeFile(t, claude, "@AGENTS.md\n")
+
+	code, out, errOut := runCommand(NewInitCommand)
+	if code != 0 || !strings.Contains(out, config.Text("projectrules.init_written", claude)) ||
+		!strings.Contains(errOut, config.Text("projectrules.init_import_inactive", claude, agents)) {
+		t.Fatalf("code=%d out=%q err=%q", code, out, errOut)
+	}
+	if got := readFile(t, claude); got != "@AGENTS.md\n\n@~/.agents/kander/KANDER-AGENTS.md\n" {
+		t.Fatalf("CLAUDE.md=%q", got)
+	}
+}

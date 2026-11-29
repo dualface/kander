@@ -57,6 +57,10 @@ const (
 	// IntegrationFrontmatterAdded means a .mdc rule that already referenced the entry gained
 	// the alwaysApply frontmatter and no reference had to be appended.
 	IntegrationFrontmatterAdded
+	// IntegrationDelegated means the file loads the rules through its import of another
+	// project rules file (Imports) that references the entry, and holds no Kander load command
+	// of its own; nothing was written.
+	IntegrationDelegated
 )
 
 // IntegrationOutcome is the result of ensuring one project rules file references the Kander entry.
@@ -74,6 +78,15 @@ type IntegrationOutcome struct {
 	// agent does not load it (an HTML comment, a code fence, or a negated sentence): the
 	// mention blocks another append, so the file stays without an active reference.
 	Inactive bool
+	// Imports names the project rules file this file imports with a whole-line `@` (CLAUDE.md
+	// importing AGENTS.md); empty when it imports none.
+	Imports string
+	// Kept marks a file that imports another one whose reference is not active, so the file
+	// keeps, or gained, its own reference instead of loading the rules through the import.
+	Kept bool
+	// Duplicate marks a file that loads the rules through its import and still references the
+	// entry itself in prose, which removing load commands cannot change.
+	Duplicate bool
 }
 
 // AgentIntegration records ensuring one project rules file references the Kander entry.
@@ -83,9 +96,14 @@ type AgentIntegration struct {
 }
 
 // EnsureProjectReferences writes the project reference into the project rules file of every
-// built-in agent that declares one, once per file.
+// built-in agent that declares one, once per file. When CLAUDE.md imports AGENTS.md, the
+// reference belongs in AGENTS.md only: AGENTS.md is settled first, and then CLAUDE.md loses its
+// own Kander load commands, or keeps its reference when AGENTS.md still has no active one. The
+// results keep the order of ProjectReferenceAgents.
 func EnsureProjectReferences(project ProjectRules) []AgentIntegration {
+	imports, importing := projectRulesImport(project)
 	var out []AgentIntegration
+	importer := -1
 	seen := map[string]struct{}{}
 	for _, agent := range ProjectReferenceAgents() {
 		target := ProjectRulesTarget(agent, project.Root)
@@ -94,10 +112,47 @@ func EnsureProjectReferences(project ProjectRules) []AgentIntegration {
 			continue
 		}
 		seen[key] = struct{}{}
+		if importing && agent == imports.importer {
+			importer = len(out)
+			out = append(out, AgentIntegration{})
+			continue
+		}
 		outcome, err := EnsureProjectReference(agent, project)
 		out = append(out, AgentIntegration{IntegrationOutcome: outcome, Err: err})
 	}
+	if importer >= 0 {
+		outcome, err := ensureImportingFile(imports, project)
+		out[importer] = AgentIntegration{IntegrationOutcome: outcome, Err: err}
+	}
 	return out
+}
+
+// ensureImportingFile settles the file that imports another project rules file. While the
+// imported file references the entry where its agents load it, every Kander load command of
+// the importing file is removed, so the rules load once; otherwise the importing file keeps,
+// or gains, its own reference through the usual pipeline.
+func ensureImportingFile(imports rulesImport, project ProjectRules) (IntegrationOutcome, error) {
+	if !imports.importedReferenceActive(project) {
+		outcome, err := EnsureProjectReference(imports.importer, project)
+		outcome.Imports = imports.importedFile
+		outcome.Kept = true
+		return outcome, err
+	}
+	outcome := IntegrationOutcome{Agent: imports.importer, Target: imports.importerFile, Imports: imports.importedFile, Status: IntegrationDelegated}
+	resolved, text, err := readProjectRulesFile(imports.importerFile, project)
+	if err != nil {
+		return outcome, err
+	}
+	cleaned, removed := RemoveRulesReferences(text)
+	if removed > 0 {
+		if err := fs.WriteBytesAtomicInherited(project.Root, resolved, []byte(cleaned), true); err != nil {
+			return outcome, err
+		}
+		outcome.Status = IntegrationCleaned
+		outcome.Removed = removed
+	}
+	outcome.Duplicate = directReferenceActive(cleaned, RulesEntry(project.Paths), filepath.Dir(imports.importerFile))
+	return outcome, nil
 }
 
 // AgentLabelList joins the display names of agents.
