@@ -23,6 +23,8 @@ type processVersion struct {
 	Running bool
 	Version string
 	PID     int
+	// Record is the worker.json of a running worker; zero for a server or without a usable one.
+	Record remote.WorkerRecord
 }
 
 // ServiceOutcome is what the service step did for one service.
@@ -231,7 +233,7 @@ func workerProcess() processVersion {
 		// A worker without a usable record is older than the record itself.
 		return processVersion{Running: true, Version: "dev"}
 	}
-	return processVersion{Running: true, Version: status.Record.Version, PID: status.Record.PID}
+	return processVersion{Running: true, Version: status.Record.Version, PID: status.Record.PID, Record: status.Record}
 }
 
 func serverProcess(url string) processVersion {
@@ -321,6 +323,10 @@ func reportServiceOutcomes(outcomes []ServiceOutcome) bool {
 				text = config.Text("setup.server_local", o.URL, o.Listen)
 			}
 			success(serviceLine(label, text, describeProcess(o.After), serviceDetail(o)))
+		}
+		if o.Kind == svcinstall.KindWorker && !o.Remote && o.Err == nil && o.Skipped == "" && o.After.Running {
+			// The record after the services step: the one of the worker that now runs.
+			reportWorkerEnv(o.After.Record)
 		}
 		if o.Retained {
 			hint(config.Text("setup.server_retained"))

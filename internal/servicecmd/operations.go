@@ -200,6 +200,8 @@ type process struct {
 	at      place
 	managed bool
 	pid     int
+	// record is the worker.json of a worker; zero for a server or a worker without a usable one.
+	record remote.WorkerRecord
 }
 
 // placeOf is where the process of the definition s runs.
@@ -260,12 +262,17 @@ func installPlaces(s svcinstall.Spec, prepared svcinstall.Prepared) ([]place, er
 // of its client home, or the server that answers at its listen address. managed reports one a
 // service manager started.
 func runningProcess(ctx context.Context, s svcinstall.Spec) (running, managed bool, pid int, err error) {
+	p, running, err := findProcess(ctx, s)
+	return running, p.managed, p.pid, err
+}
+
+// findProcess is runningProcess with the whole process, the worker record included.
+func findProcess(ctx context.Context, s svcinstall.Spec) (process, bool, error) {
 	at, err := placeOf(s)
 	if err != nil {
-		return false, false, 0, err
+		return process{}, false, err
 	}
-	p, running, err := at.find(ctx)
-	return running, p.managed, p.pid, err
+	return at.find(ctx)
 }
 
 // find reports the process at p.
@@ -275,8 +282,10 @@ func (p place) find(ctx context.Context) (process, bool, error) {
 		if err != nil || status.Run != remote.WorkerRunning {
 			return process{}, false, err
 		}
-		recorded := status.RecordState == remote.WorkerRecordRecorded
-		return process{at: p, managed: recorded && status.Record.Managed, pid: status.Record.PID}, true, nil
+		if status.RecordState != remote.WorkerRecordRecorded {
+			return process{at: p, pid: status.Record.PID}, true, nil
+		}
+		return process{at: p, managed: status.Record.Managed, pid: status.Record.PID, record: status.Record}, true, nil
 	}
 	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()

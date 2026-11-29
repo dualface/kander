@@ -37,11 +37,27 @@ func reportBackgroundWorker() bool {
 	case remote.WorkerFindingMismatch:
 		executable, _ := os.Executable()
 		warning(status.MismatchText(self, executable))
+		reportWorkerEnv(status.Record)
 		return false
 	case remote.WorkerFindingUnrecorded, remote.WorkerFindingUnreadable:
 		warning(config.Text("menu.background_worker_version_unrecorded", home, config.Text("remote.worker_stop_consequence")))
 		return false
 	}
 	success(config.Text("menu.background_worker_running", status.Record.Version, strconv.Itoa(status.Record.PID)))
+	reportWorkerEnv(status.Record)
 	return true
+}
+
+// reportWorkerEnv writes where the base environment of a running worker came from, the same
+// line and warning kander service status shows. It only informs: it never changes the health of
+// the report. A record without the environment fields (an older worker) writes nothing.
+func reportWorkerEnv(record remote.WorkerRecord) {
+	env, ok := remote.ReportWorkerEnv(record)
+	if !ok {
+		return
+	}
+	hint(env.Line)
+	if env.Warning != "" {
+		warning(env.Warning)
+	}
 }
