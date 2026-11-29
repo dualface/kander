@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix (v2, init, doctor, start) — Claude Code reads `AGENTS.md` when a project has no `CLAUDE.md`, and only `CLAUDE.md` when it has one; Kander now follows that rule. `kander start` no longer refuses Claude on a start base without `CLAUDE.md` whose `AGENTS.md` references the Kander rules entry (it used to say that the missing `CLAUDE.md` did not reference the entry); without `CLAUDE.md` it checks `AGENTS.md` as the other built-in agents read it, without consulting `AGENTS.override.md`, and with neither file the refusal says that both are missing. `kander init` no longer creates `CLAUDE.md` in a project without one: it says that Claude reads `AGENTS.md`, or that Claude would start without the Kander rules when `AGENTS.md` ends without an active reference, and `--json` `rules_files` lists only `AGENTS.md` there. `kander doctor` reports Claude on the `AGENTS.md` line instead of as a missing `CLAUDE.md`. A project with `CLAUDE.md` is handled as before. The claude definition declares the fallback as `rules_target.project_fallback`.
+
 ## v2.0.0-beta.7 — 2026-11-29
 
 - Fix (v2, hosts) — Restarting or upgrading a worker no longer makes `kander doctor` and `kander host list` report `client_id_conflict` (two workers using one client ID) for a minute. The server used to mark the conflict whenever a new worker ID of a client ID sent a heartbeat within 60 seconds of the previous one, and every worker process has a new worker ID. A new worker ID now only replaces the previous one; the server keeps the worker IDs of the last 60 seconds in `hosts.json` and marks the conflict when a replaced worker ID sends a heartbeat again within 60 seconds, which still finds two copies of one client home (on one machine or on two) that each run a worker. The mark still passes 60 seconds after the last conflicting heartbeat. Only the server needs the upgrade; an older `hosts.json` loads, and an older server ignores the new field.
