@@ -85,16 +85,7 @@ func runRemoteDisposition(cfg *config.Config, args []string) int {
 			}
 		}
 		if err == nil {
-			// The policy revision goes only on the wire (see sendWithPolicy).
-			p.PolicyRevision = 0
-			proof, authorityErr := session.ReviewAuthority(ctx, "review-plan", p, p.TaskIDs)
-			err = authorityErr
-			if err == nil {
-				out, err = sendWithPolicy(ctx, session, func(revision uint64, key string) (json.RawMessage, error) {
-					p.PolicyRevision = revision
-					return session.Project.ReviewPlan(ctx, key, p, proof)
-				})
-			}
+			out, err = sendReviewPlan(ctx, session, p)
 		}
 		typed = &map[string]string{}
 	case "aggregate":
@@ -336,17 +327,41 @@ func remoteEvidenceAction(ctx context.Context, session *remote.Session, cwd, act
 	if extension, ok := payload.(board.ReviewPlanExtension); ok {
 		return sendWithPolicy(ctx, session, func(revision uint64, key string) (json.RawMessage, error) {
 			extension.PolicyRevision = revision
-			return session.Project.ReviewAction(ctx, key, action, extension, proof)
+			sent, err := proof.WithPolicyRevision(revision)
+			if err != nil {
+				return nil, err
+			}
+			return session.Project.ReviewAction(ctx, key, action, extension, sent)
 		})
 	}
 	return session.Project.ReviewAction(ctx, client.NewKey(), action, payload, proof)
 }
 
+// sendReviewPlan creates the plan with the authority of its members. The
+// policy revision goes only on the wire (see sendWithPolicy).
+func sendReviewPlan(ctx context.Context, session *remote.Session, p board.ReviewPlan) (json.RawMessage, error) {
+	p.PolicyRevision = 0
+	proof, err := session.ReviewAuthority(ctx, "review-plan", p, p.TaskIDs)
+	if err != nil {
+		return nil, err
+	}
+	return sendWithPolicy(ctx, session, func(revision uint64, key string) (json.RawMessage, error) {
+		p.PolicyRevision = revision
+		sent, err := proof.WithPolicyRevision(revision)
+		if err != nil {
+			return nil, err
+		}
+		return session.Project.ReviewPlan(ctx, key, p, sent)
+	})
+}
+
 // sendWithPolicy sends a review request that may create a batch with the
 // policy revision of the session, through one idempotency key. The holders
 // confirmed the request without the revision, which is not part of its
-// identity; it goes only on the wire. A stale revision is refreshed and the
-// request sent once more.
+// identity; it goes only on the wire. A joint publication sends its frozen
+// payload in place of the request, so send passes the proof through
+// client.Claim.WithPolicyRevision to put the revision on that payload. A stale
+// revision is refreshed and the request sent once more.
 func sendWithPolicy(ctx context.Context, session *remote.Session, send func(revision uint64, key string) (json.RawMessage, error)) (json.RawMessage, error) {
 	key := client.NewKey()
 	var out json.RawMessage

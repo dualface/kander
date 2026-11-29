@@ -153,15 +153,19 @@ func (s *remoteReviewStore) Prepare(input board.ReviewInput, requirements map[st
 	}
 	proof.ReviewWriter = s.writer
 	// The holders confirmed the request without a policy revision, which is
-	// not part of the run identity; it goes only on the wire. A run that
-	// creates its batch is refused while the revision is stale: the policy is
-	// refreshed and the same key sent once more.
+	// not part of the run identity; it goes only on the wire, on the frozen
+	// payload of a joint publication too. A run that creates its batch is
+	// refused while the revision is stale: the policy is refreshed and the
+	// same key sent once more.
 	ctx, key := context.Background(), client.NewKey()
 	var raw json.RawMessage
 	err = s.session.WithCurrentPolicy(ctx, func(revision uint64, _ string) error {
 		request.PolicyRevision = revision
-		var sendErr error
-		raw, sendErr = s.session.Project.ReviewRuntime(ctx, key, input.RunID, "prepare", request, proof)
+		sent, sendErr := proof.WithPolicyRevision(revision)
+		if sendErr != nil {
+			return sendErr
+		}
+		raw, sendErr = s.session.Project.ReviewRuntime(ctx, key, input.RunID, "prepare", request, sent)
 		return sendErr
 	}, nil)
 	var result board.ReviewPreparation
