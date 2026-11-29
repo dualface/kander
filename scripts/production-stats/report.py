@@ -228,6 +228,9 @@ def main():
             if r["execution_status"] != "ok":
                 r["findings"] = None
     print("# Production stats (cutoff %s)\n" % board["cutoff"])
+    if not projects:
+        print("No project has done cards.")
+        return
     projects_section(projects)
     agents_section(projects)
     executor_section(projects, models)
