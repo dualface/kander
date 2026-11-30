@@ -289,14 +289,16 @@ func setReconcileTimeouts(t *testing.T, coordinator, verify, request time.Durati
 func TestReconcileRequestDeadlineStartsAfterVerification(t *testing.T) {
 	f := newReconcileFixture(t)
 	installFakeGit(t)
-	setReconcileTimeouts(t, 2*time.Second, time.Minute, 2*time.Second)
-	t.Setenv(envFakeGitSlow, "ls-remote=1500ms,fetch=1500ms")
+	// Leave room for binding probes under race instrumentation and load,
+	// while keeping verification longer than both request budgets.
+	setReconcileTimeouts(t, 5*time.Second, time.Minute, 5*time.Second)
+	t.Setenv(envFakeGitSlow, "ls-remote=3s,fetch=3s")
 	started := time.Now()
 	status, stdout, stderr := f.run()
 	if status != 0 {
 		t.Fatalf("status %d: %s %s", status, stdout, stderr)
 	}
-	if elapsed := time.Since(started); elapsed < 3*time.Second {
+	if elapsed := time.Since(started); elapsed < 6*time.Second {
 		t.Fatalf("the slow verification took only %s", elapsed)
 	}
 	var printed reconcileOutput
