@@ -35,7 +35,7 @@ Every command except the bare `kander` and the internal `worker` accepts the glo
 | the service code | 2 | `server gc` refused by the service: `invalid_request`, `not_found`, `gc_running`, or the refused administration check (HTTP 403, code `invalid_request`) |
 | `policy_unsupported` | 1 | `policy`: the server keeps no project policies |
 | `policy_already_set` | 1 | `policy init`: the project already has a policy; use `policy set` |
-| `local_binding_deferred` | `init` | Automatic local binding was deferred because the unbound project has in-flight work |
+| `local_binding_deferred` | `init` | Automatic local binding was deferred because the unbound project has in-flight work or the board scan was incomplete |
 | `project_policy_unset` | 1 | `policy set`: the project has no policy yet; use `policy init` |
 | `integration_target_checkout_blocked` | 1 | Local target advancement is blocked by its checked-out worktree; preserve changes and resolve the obstruction before retrying the same integration operation |
 | `failed` | 1 | A failure without a more specific class |

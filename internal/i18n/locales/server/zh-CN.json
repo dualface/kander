@@ -244,7 +244,7 @@
   "remote.error_binding_busy": "在途工作阻止仓库绑定",
   "remote.local_requires_checkout": "本地绑定需要非 bare 的 Git checkout。",
   "remote.local_server_old": "服务端版本过旧，不支持本地绑定。请先升级服务端。",
-  "remote.local_binding_deferred": "项目有在途工作，暂不绑定。在途工作结束后的下一次登记会自动绑定本地仓库。",
+  "remote.local_binding_deferred": "项目有在途工作，或暂时无法确认没有在途工作，暂不绑定。处理在途工作或看板问题后的下一次登记可自动绑定本地仓库。",
   "remote.binding_mismatch_local": "项目 {{.V0}} 当前绑定的是另一个本地仓库。",
   "remote.binding_mismatch_origin": "项目 {{.V0}} 当前绑定的是另一个 origin 仓库。"
 }
