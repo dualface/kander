@@ -446,7 +446,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		}
 		if workspaceErr != nil {
 			ctx, cancel := call()
-			rollbackErr := abandonUnlaunchedGeneration(ctx, session, credential, input.Takeover, journal)
+			rollbackErr := abandonUnlaunchedGeneration(ctx, session, credential, input.Takeover, journal, "")
 			cancel()
 			workspaceErr = codeMainWorktree(workspaceErr)
 			if rollbackErr != nil {
@@ -546,6 +546,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	launchStart = nowFn()
 	// launchAgent starts the agent in the parent of root; the server-mode
 	// root is only that anchor, never a board.
+	plan.diagnostics = &launchDiagnostics{}
 	outcome, err := launchAgent(plan, filepath.Join(launchDir, "task-context"), name, inv, location, paneCB, &agentSession, true)
 	result.TaskID, result.Size, result.Agent = task.TaskID, kind, agentName
 	result.Plan, result.Outcome = plan, outcome
@@ -557,17 +558,22 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			taskFileHandedOff = true
 			return result, nil
 		}
+		diagnosticOutcome := "unresolved"
 		if !failure.DeliveryUnknown && failure.Verdict == verdictCleanup && failure.CloseError == "" {
 			ctx, cancel := call()
-			rollbackErr := abandonUnlaunchedGeneration(ctx, session, credential, input.Takeover, journal)
+			rollbackErr := abandonUnlaunchedGeneration(ctx, session, credential, input.Takeover, journal, plan.diagnostics.rollbackReason(failure.Err))
 			cancel()
 			if rollbackErr == nil {
-				return result, failure.Err
+				diagnostic := plan.diagnostics.persist(session, credential, plan, failure.Outcome, verb, input.Takeover, "rolled_back", failure.Err, &result.Warnings)
+				diagnostic.err = failure.Err
+				return result, diagnostic
 			}
+			diagnosticOutcome = "rollback_failed"
 			err = errors.Join(failure.Err, rollbackErr)
 		}
 		taskFileHandedOff = true
 		if failure.CloseError != "" {
+			diagnosticOutcome = "rollback_failed"
 			err = errors.Join(failure.Err, errors.New(failure.CloseError))
 		}
 		reason := failure.Err.Error()
@@ -588,7 +594,9 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		if plan.OccupiesTerminal() && failure.Outcome.Wait != nil {
 			unresolved.hold = func() { _, _ = failure.Outcome.Wait() }
 		}
-		return result, unresolved
+		diagnostic := plan.diagnostics.persist(session, credential, plan, failure.Outcome, verb, input.Takeover, diagnosticOutcome, failure.Err, &result.Warnings)
+		diagnostic.err = unresolved
+		return result, diagnostic
 	}
 	taskFileHandedOff = true
 	if outcome.Process != nil {

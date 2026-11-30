@@ -26,7 +26,11 @@ func classifyExecutableNotFound(err error) (code, message string, ok bool) {
 
 // Error is a displayable failure of start/resume.
 type Error struct {
-	Message string
+	Message    string
+	Code       string
+	PaneOutput string
+	// Summary excludes the screen argument while Message keeps its old text.
+	Summary string
 	// Err is the cause the failure wraps, if any; it is not part of the message.
 	Err error
 }
@@ -37,7 +41,22 @@ func (e *Error) Error() string { return e.Message }
 func (e *Error) Unwrap() error { return e.Err }
 
 func launchError(id string, args ...any) *Error {
-	return &Error{Message: config.Text(id, args...)}
+	return &Error{Code: id, Message: config.Text(id, args...)}
+}
+
+// launchPaneError marks only a real screen argument. Some callers of the same
+// message pass a configuration error instead, which must stay in the summary.
+func launchPaneError(id string, args ...any) *Error {
+	e := launchError(id, args...)
+	if len(args) > 0 {
+		if output, ok := args[len(args)-1].(string); ok {
+			e.PaneOutput = output
+			summaryArgs := append([]any(nil), args...)
+			summaryArgs[len(summaryArgs)-1] = ""
+			e.Summary = config.Text(id, summaryArgs...)
+		}
+	}
+	return e
 }
 
 // agentNotInPathError reports an agent executable, or a session allocator,

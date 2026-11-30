@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // sanitizeMaxLength bounds every diagnostic that reaches the user.
@@ -50,4 +51,20 @@ func redact(text string) string {
 		redacted = pattern.ReplaceAllString(redacted, "[REDACTED]")
 	}
 	return redacted
+}
+
+// RedactText removes terminal controls and token-shaped secrets while keeping
+// line feeds and tabs for private diagnostics.
+func RedactText(text string) string { return redact(SanitizeRemoteText(text)) }
+
+// TruncateUTF8 keeps at most limit bytes without splitting a UTF-8 character.
+func TruncateUTF8(text string, limit int) string {
+	text = strings.ToValidUTF8(text, "")
+	if len(text) <= limit {
+		return text
+	}
+	for limit > 0 && !utf8.RuneStart(text[limit]) {
+		limit--
+	}
+	return text[:limit]
 }

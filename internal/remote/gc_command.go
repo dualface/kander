@@ -348,6 +348,15 @@ func (g *clientGC) selectProjects(ctx context.Context, report *GCReport) {
 }
 
 func gcClientOutput(stdout io.Writer, r GCReport) int {
+	for _, project := range r.Projects {
+		for _, id := range project.journalRemoved {
+			key := "gc.launch_failure_removed"
+			if r.DryRun {
+				key = "gc.launch_failure_planned"
+			}
+			command.Notify("gc_journal", config.Text(key, id))
+		}
+	}
 	if command.JSON() {
 		return command.ResultStatus(r, r.status())
 	}

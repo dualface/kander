@@ -92,7 +92,7 @@ func TestPaneDeliveryStillSendsWhenTheAgentStaysUnrecognized(t *testing.T) {
 	if len(backend.delivered) != 1 {
 		t.Fatalf("an unrecognized pane must still get the prompt at the deadline: %q", backend.delivered)
 	}
-	if want := int(2*time.Second/notifyPollInterval) + 1; backend.pollsAtSend != want {
+	if want := int(2 * time.Second / notifyPollInterval); backend.pollsAtSend != want {
 		t.Fatalf("polled %d times, want %d within the ready deadline", backend.pollsAtSend, want)
 	}
 }

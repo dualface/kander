@@ -1,0 +1,7 @@
+{
+  "launch.failure_diagnostics": "启动失败 {{.V0}}；诊断记录：{{.V1}}",
+  "launch.failure_diagnostics_warning": "无法保存启动诊断：{{.V0}}",
+  "gc.launch_failure_invalid": "启动诊断的标识、schema 或 created_at 无效，已保留。",
+  "gc.launch_failure_removed": "journal：已删除 {{.V0}}",
+  "gc.launch_failure_planned": "journal：将删除 {{.V0}}"
+}

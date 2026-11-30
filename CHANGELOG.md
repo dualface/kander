@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix (v2, launch) — Startup terminal commands and the session rename send now have a 30-second cap; the probe default stays 10 seconds. Readiness observations also respect the remaining wait budget. When renaming moves the task prompt out of argv, a missing ready state or a leftover rename draft at the end of the three-second confirmation window now starts an additional readiness wait (15 seconds, or 120 seconds with extended launch timeouts). The prompt is withheld until the pane is ready and free of rename drafts; failed rename sends cannot use acknowledgement echoes to hide a draft. Failures during this wait are recorded as `rename-wait` in private launch diagnostics.
+
+- Feature (v2, launch) — Failed remote starts and takeover launches now retain bounded private diagnostics with a stable code, launch phase, rename/probe observations and a sanitized screen captured before terminal cleanup. The CLI ends failure output with the code and local record path (`launch_diagnostics` with `--json`); diagnostic write failures only warn. Non-takeover rollbacks store a screen-free summary of at most 300 bytes in the server execution's `failure`. Each card keeps the newest ten local records; `kander gc` collects older records of terminal cards in the existing journal category and supports dry-run listing.
+
 - Fix (v2, embedding) — Hosts using `cli.NewRoot` can set `Options.Install` to disable the Homebrew kander lookup (`IgnoreHomebrewKander`), server handling in the install steps and wizard (`NoServer`), and worker service installation (`NoWorkerService`) independently. This lets a host use install, doctor and bare startup without being refused as another Homebrew binary or installing services its transport does not support. Controls apply process-wide only after command validation succeeds; zero values preserve existing behavior. Existing disabled service definitions are kept and reported with explicit uninstall guidance.
 
 ## v2.0.0-beta.9 — 2026-11-30

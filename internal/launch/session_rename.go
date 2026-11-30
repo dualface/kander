@@ -103,6 +103,7 @@ func newRenameProbe(plan LaunchPlan, outcome LaunchOutcome, name string) (rename
 }
 
 func renameAgentSession(plan LaunchPlan, outcome LaunchOutcome, label string) error {
+	plan.diagnostics.at(phaseRenameReady)
 	if !plan.renameObservable() {
 		plan.warn(t("launch.rename_no_status"))
 		return nil
@@ -125,26 +126,41 @@ func renameAgentSession(plan LaunchPlan, outcome LaunchOutcome, label string) er
 		plan.warn(t("launch.rename_unconfirmed"))
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), terminal.DefaultReadyTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), launchCommandTimeout)
+	started := nowFn()
 	err = plan.backend().DeliverText(ctx, boundedSpawnConn(plan), outcome.Pane, command)
+	if d := plan.diagnostics; d != nil {
+		d.observations.RenameSend.StartedAt = started.UTC()
+		d.observations.RenameSend.DurationMS = nowFn().Sub(started).Milliseconds()
+		if err != nil {
+			d.observations.RenameSend.Error = err.Error()
+		}
+	}
+	plan.diagnostics.at(phaseRenameComplete)
 	cancel()
-	confirmed, clean, output, blocked := probe.waitComplete(command, before, err == nil)
+	sent := err == nil
+	confirmed, clean, output, blocked := probe.waitComplete(command, before, sent)
 	if !confirmed {
 		plan.warn(t("launch.rename_unconfirmed"))
 	}
 	if !plan.usesPanePrompt() || clean {
 		return nil
 	}
-	if blocked != nil && plan.renameMovesPrompt() {
-		// A dialog can also appear as the rename completes. Do not send the
-		// task prompt into it while waiting for an operator to dismiss it.
-		_, err := probe.waitReady(true, func(view string) bool { return !renameDraftVisible(before, view, command) })
+	if plan.renameMovesPrompt() {
+		plan.diagnostics.at(phaseRenameWait)
+		// The rename may outlast its confirmation window. Keep the prompt
+		// withheld until the pane is ready and no rename draft remains.
+		old := probe.acknowledgements(before, command)
+		_, err := probe.waitReady(true, func(view string) bool {
+			clean, _ := probe.cleanRenameScreen(before, view, command, sent, old)
+			return clean
+		})
 		return err
 	}
 	if blocked != nil {
 		return blocked.err(trimNL(output))
 	}
-	return launchError("launch.pane_ready_timeout", trimNL(output))
+	return launchPaneError("launch.pane_ready_timeout", trimNL(output))
 }
 
 func (p renameProbe) waitReady(waitBlocked bool, clean func(string) bool) (string, error) {
@@ -154,13 +170,21 @@ func (p renameProbe) waitReady(waitBlocked bool, clean func(string) bool) (strin
 	deadline := nowFn().Add(timeout)
 	var output string
 	var blocked *blockedRule
-	for {
-		if view, ready, blocker, ok := p.observe(ctx); ok {
+	for deadline.After(nowFn()) && ctx.Err() == nil {
+		observationCtx, observationCancel := commandContext(deadline)
+		if observationCtx.Err() != nil {
+			observationCancel()
+			break
+		}
+		view, ready, blocker, ok := p.observe(observationCtx)
+		observationCancel()
+		if ok {
 			output, blocked = view, blocker
 			if blocked != nil && !waitBlocked {
 				break
 			}
-			if ready && (clean == nil || clean(view)) && ctx.Err() == nil && deadline.After(nowFn()) {
+			screenClean := clean == nil || clean(view)
+			if ready && screenClean && ctx.Err() == nil && deadline.After(nowFn()) {
 				return view, nil
 			}
 		}
@@ -171,7 +195,7 @@ func (p renameProbe) waitReady(waitBlocked bool, clean func(string) bool) (strin
 	if blocked != nil {
 		return "", blocked.err(trimNL(output))
 	}
-	return "", launchError("launch.pane_ready_timeout", trimNL(output))
+	return "", launchPaneError("launch.pane_ready_timeout", trimNL(output))
 }
 
 // A delivery error can leave the command in the composer (for example, tmux
@@ -193,16 +217,10 @@ func (p renameProbe) waitComplete(command, before string, sent bool) (confirmed,
 		clean = false
 		if view, ready, blocker, ok := p.observe(ctx); ok {
 			output, blocked = view, blocker
+			p.plan.diagnostics.draft(renameDraftVisible(before, view, command))
 			if ready && ctx.Err() == nil && deadline.After(nowFn()) {
-				fresh := false
-				if sent && p.complete != nil {
-					var ack renameAcknowledgement
-					ack, fresh = newRenameAcknowledgement(before, view, oldAcknowledgements, p.acknowledgements(view, command))
-					if fresh && ack.hasEcho() {
-						view = view[:ack.echoStart] + view[ack.lineStart:]
-					}
-				}
-				clean = !renameDraftVisible(before, view, command)
+				var fresh bool
+				clean, fresh = p.cleanRenameScreen(before, view, command, sent, oldAcknowledgements)
 				if clean && (!sent || p.complete == nil || fresh) {
 					return sent, true, output, nil
 				}
@@ -213,6 +231,22 @@ func (p renameProbe) waitComplete(command, before string, sent bool) (confirmed,
 		}
 	}
 	return false, clean, output, blocked
+}
+
+// Only a successful send can explain a visible command as the echo next to
+// a new acknowledgement. Use the same draft rule during and after confirmation.
+func (p renameProbe) cleanRenameScreen(before, view, command string, sent bool, old []renameAcknowledgement) (bool, bool) {
+	fresh := false
+	if sent && p.complete != nil {
+		var ack renameAcknowledgement
+		ack, fresh = newRenameAcknowledgement(before, view, old, p.acknowledgements(view, command))
+		if fresh && ack.hasEcho() {
+			view = view[:ack.echoStart] + view[ack.lineStart:]
+		}
+	}
+	draft := renameDraftVisible(before, view, command)
+	p.plan.diagnostics.draft(draft)
+	return !draft, fresh
 }
 
 type renameAcknowledgement struct {
@@ -361,16 +395,29 @@ func renameCommandLines(output, word, command string) map[[2]string]int {
 func (p renameProbe) observe(ctx context.Context) (view string, ready bool, blocked *blockedRule, ok bool) {
 	backend := p.plan.backend()
 	conn := boundedSpawnConn(p.plan)
+	if err := ctx.Err(); err != nil {
+		p.plan.diagnostics.observe(err)
+		return "", false, nil, false
+	}
 	output, err := backend.ReadOutput(ctx, conn, p.outcome.Pane)
+	p.plan.diagnostics.observe(err)
 	if err != nil {
 		return "", false, nil, false
 	}
 	for i := range p.blocked {
 		if p.blocked[i].match(output) {
+			p.plan.diagnostics.blocked(p.blocked[i].reason)
 			return output, false, &p.blocked[i], true
 		}
 	}
-	facts, err := backend.PaneFacts(ctx, conn, p.outcome.Pane)
+	// A read may consume the observation's remaining budget. Do not start
+	// the facts command with the already expired context it leaves behind.
+	var facts terminal.PaneFacts
+	err = ctx.Err()
+	if err == nil {
+		facts, err = backend.PaneFacts(ctx, conn, p.outcome.Pane)
+	}
+	p.plan.diagnostics.facts(facts, err)
 	ready = err == nil && !facts.Gone && p.plan.reportsRenamedAgent(facts) &&
 		(facts.AgentStatus == "idle" || facts.AgentStatus == "done")
 	return output, ready, nil, true

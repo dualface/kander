@@ -24,6 +24,7 @@ func launchAgent(
 	agentSession *AgentSession,
 	durable ...bool,
 ) (LaunchOutcome, error) {
+	plan.diagnostics.at(phaseContainer)
 	backend := plan.backend()
 	caps := backend.Capabilities()
 	var created terminal.Address
@@ -31,6 +32,7 @@ func launchAgent(
 	stop := func() string { return "" }
 	sendAttempted := false
 	fail := func(err error) error {
+		plan.diagnostics.capture(plan, running, err)
 		// Pane delivery fails before the prompt is sent (blocked or ready
 		// timeout). That outcome is known, so close the container even on a
 		// durable dispatch instead of leaving a stuck tab and an unrolled card.
@@ -61,6 +63,7 @@ func launchAgent(
 			}
 			return ""
 		}
+		plan.diagnostics.at(phaseSession)
 		if paneSession != nil {
 			sess, err := paneSession()
 			if err != nil {
@@ -119,10 +122,12 @@ func launchAgent(
 	}
 	outcome := LaunchOutcome{Container: address.Container, Pane: address.Pane}
 	if locateNow != nil {
+		plan.diagnostics.at(phaseLocation)
 		if err := locateNow(outcome); err != nil {
 			return LaunchOutcome{}, fail(err)
 		}
 	}
+	plan.diagnostics.at(phaseContainer)
 	sendAttempted = true
 	if err := backend.RunCommand(conn, address.Pane, quotedPaneCwd(startupDir), command, !runtimeWindows()); err != nil {
 		return LaunchOutcome{}, fail(err)
@@ -147,6 +152,7 @@ func launchAgent(
 			return LaunchOutcome{}, fail(err)
 		}
 		if location != nil {
+			plan.diagnostics.at(phaseLocation)
 			if err := location(outcome); err != nil {
 				return LaunchOutcome{}, fail(err)
 			}
@@ -156,6 +162,7 @@ func launchAgent(
 			return LaunchOutcome{}, fail(err)
 		}
 	}
+	plan.diagnostics.at(phaseSession)
 	if paneSession != nil {
 		sess, err := paneSession()
 		if err != nil {

@@ -47,7 +47,7 @@ func recoverRemoteLaunch(ctx context.Context, service *remote.Session, journal *
 		return err
 	}
 	if value.Phase == "claim-pending" {
-		if err := abandonUnlaunchedGeneration(ctx, service, credential, value.Takeover, journal); err != nil {
+		if err := abandonUnlaunchedGeneration(ctx, service, credential, value.Takeover, journal, ""); err != nil {
 			return err
 		}
 		return launchError("remote.launch_no_executor_reconciled", journal.Path)
@@ -102,7 +102,7 @@ func freezeRemoteLaunch(journal *remote.ActionJournal, task string, input api.Cl
 // abandonUnlaunchedGeneration is used only after the launcher proves that no
 // executor was delivered and cleanup succeeded. Takeovers never restore an old
 // card snapshot; they audit-release the failed new generation instead.
-func abandonUnlaunchedGeneration(ctx context.Context, service *remote.Session, credential remote.Credential, takeover bool, journal *remote.ActionJournal) error {
+func abandonUnlaunchedGeneration(ctx context.Context, service *remote.Session, credential remote.Credential, takeover bool, journal *remote.ActionJournal, reason string) error {
 	var err error
 	if takeover {
 		state, readErr := service.Project.ExecutionState(ctx, credential.TaskID, *credential.Claim())
@@ -112,7 +112,7 @@ func abandonUnlaunchedGeneration(ctx context.Context, service *remote.Session, c
 		presence := api.AgentObservation{Status: "stopped"}
 		_, err = service.Project.Execution(ctx, client.NewKey(), credential.TaskID, api.ExecutionUpdate{Action: api.ExecutionRelease, ExpectedRevision: state.Task.Revision, ObservationTicket: state.ObservationTicket, Presence: &presence, Decision: "launcher proved no executor delivery: " + journal.Value.ExecutionID}, *credential.Claim())
 	} else {
-		_, err = service.Project.Execution(ctx, client.NewKey(), credential.TaskID, api.ExecutionUpdate{Action: api.ExecutionRollback}, *credential.Claim())
+		_, err = service.Project.Execution(ctx, client.NewKey(), credential.TaskID, api.ExecutionUpdate{Action: api.ExecutionRollback, Reason: reason}, *credential.Claim())
 	}
 	if err != nil {
 		return err

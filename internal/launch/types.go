@@ -1,18 +1,21 @@
 package launch
 
 import (
+	"context"
 	"os"
 	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
-	"github.com/dualface/kander/v2/internal/probe"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/terminal"
 	_ "github.com/dualface/kander/v2/internal/terminal/builtin"
 	"github.com/dualface/kander/v2/internal/terminal/direct"
 )
+
+// launchCommandTimeout caps startup terminal commands independently of probe defaults.
+const launchCommandTimeout = 30 * time.Second
 
 const (
 	sessionField = board.FieldSession
@@ -40,6 +43,7 @@ func (s AgentSession) Render() string {
 
 // LaunchPlan is the result of the launcher preflight checks run before claiming; a failed check does not claim the card.
 type LaunchPlan struct {
+	diagnostics     *launchDiagnostics
 	warning         func(string)
 	sessionFinalize func(AgentSession) error
 	// judge decides what a failed launch may destroy. A launch that owns no
@@ -141,9 +145,20 @@ func spawnConn(plan LaunchPlan) terminal.Conn {
 	return terminal.Conn{Program: plan.Target.Program, Run: terminal.SpawnRunner}
 }
 
-// boundedSpawnConn bounds each launch-time command by the probe budget.
+// boundedSpawnConn bounds each launch-time command by the startup command cap.
 func boundedSpawnConn(plan LaunchPlan) terminal.Conn {
-	return terminal.Conn{Program: plan.Target.Program, Run: terminal.SpawnRunnerWithin(probe.DefaultCommandTimeout)}
+	return terminal.Conn{Program: plan.Target.Program, Run: spawnRunnerWithin(launchCommandTimeout)}
+}
+
+// commandContext keeps an observation within both the command cap and the
+// remaining wait budget. Convert the clock's remaining duration to a real
+// context timeout so tests can advance nowFn independently of wall time.
+func commandContext(deadline time.Time) (context.Context, context.CancelFunc) {
+	timeout := launchCommandTimeout
+	if !deadline.IsZero() {
+		timeout = min(timeout, deadline.Sub(nowFn()))
+	}
+	return context.WithTimeout(context.Background(), timeout)
 }
 
 // probeConn runs pane probes with process-tree ownership and probe budgets.
@@ -207,6 +222,7 @@ type CleanupResult struct {
 var CleanupTakeover func(oldWindow string, oldSession AgentSession, newWindow string, timeout float64) CleanupResult
 
 var (
+	spawnRunnerWithin   = terminal.SpawnRunnerWithin
 	lookPath            = lookPathExec
 	resolveAgent        = process.ResolveAgentProgram
 	newInvocation       = process.NewProcessInvocation

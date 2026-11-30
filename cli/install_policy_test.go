@@ -27,6 +27,10 @@ func TestMain(m *testing.M) {
 		fmt.Println("tmux 3.4")
 		os.Exit(0)
 	}
+	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "herdr" {
+		fmt.Println("herdr 0.0.0-test")
+		os.Exit(0)
+	}
 	if os.Getenv("KANDER_CLI_EMBED_HELPER") == "1" {
 		root, err := cli.NewRoot(cli.Options{Install: cli.InstallOptions{
 			IgnoreHomebrewKander: os.Getenv("KANDER_CLI_IGNORE_BREW") == "1",
@@ -120,6 +124,10 @@ func isolateInstallCLI(t *testing.T) (entry, home string) {
 		name += ".exe"
 	}
 	writeInstallFile(t, filepath.Join(bin, name), data)
+	if runtime.GOOS == "windows" {
+		// Native Windows skips tmux, so provide herdr to avoid an install decision in doctor.
+		writeInstallFile(t, filepath.Join(bin, "herdr.exe"), data)
+	}
 	t.Setenv("PATH", bin)
 	paths, err := config.GlobalInstallPaths()
 	if err != nil {

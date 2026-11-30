@@ -21,6 +21,7 @@ var catalogs embed.FS
 var catalogFiles = []string{
 	"locales/rebind/en.json", "locales/rebind/zh-CN.json", "locales/rebind/ja.json",
 	"locales/git-transport/en.json", "locales/git-transport/zh-CN.json", "locales/git-transport/ja.json",
+	"locales/launchdiagnostics/en.json", "locales/launchdiagnostics/zh-CN.json", "locales/launchdiagnostics/ja.json",
 	"locales/request/en.json", "locales/request/zh-CN.json", "locales/request/ja.json",
 	"locales/reviewevidence/en.json", "locales/reviewevidence/zh-CN.json", "locales/reviewevidence/ja.json",
 	"locales/decision/en.json", "locales/decision/zh-CN.json", "locales/decision/ja.json",

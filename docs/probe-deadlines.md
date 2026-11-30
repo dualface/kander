@@ -8,6 +8,13 @@ The forward query, session reverse lookup, post-reverse-lookup re-check, and pro
 
 The context-less and `Within`/duration probe APIs were removed with the move to `terminal.Backend`; a caller with only a duration builds its context with `probe.TimeoutContext`, where a non-positive duration uses the 10-second default. A single tmux pane query includes reading the facts and two compatible session markers, and these steps also share the remaining budget.
 
+Startup terminal commands in `internal/launch` use an independent 30-second
+cap (`launchCommandTimeout`), including the rename send. The probe default
+(`probe.DefaultCommandTimeout`) stays 10 seconds. Startup readiness observations
+supply a caller deadline bounded by both the 30-second cap and the remaining
+readiness budget, including when extended launch waits last 120 seconds.
+Liveness, batch probes, dismiss, worker probes, and Git budgets are unchanged.
+
 ## Batch Collection and Observation Identity
 
 `ClassifyTasksContext(ctx, []TaskInput, BatchOptions)` returns a `[]Report` equal in length to and in the same order as the input; it writes no cards and caches nothing. `TaskInput` provides the card Entry and an immutable body snapshot; a body read failure can preserve its reason via `ReadError` instead of probing an incomplete identity. The caller must not concurrently mutate the input slice during the call.
