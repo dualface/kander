@@ -157,7 +157,7 @@ func TestLaunchDiagnosticRenameObservations(t *testing.T) {
 			plan := diagnosticPlan(t, b)
 			plan.rename = sessionRename{command: "/rename {name}", RenameDelivery: config.RenameDelivery{Blocked: []config.PromptBlocked{{Match: "trust", Reason: "needs trust"}}}}
 			err := renameAgentSession(plan, LaunchOutcome{Container: "window", Pane: "pane"}, "label")
-			if err == nil || plan.diagnostics.phase != phaseRenameComplete {
+			if err == nil || plan.diagnostics.phase != phaseRenameWait {
 				t.Fatalf("failure phase: %v %s", err, plan.diagnostics.phase)
 			}
 			o := plan.diagnostics.observations

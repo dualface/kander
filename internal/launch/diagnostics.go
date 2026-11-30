@@ -17,6 +17,7 @@ const (
 	phaseBaselineReady  = "baseline-ready"
 	phaseRenameReady    = "rename-ready"
 	phaseRenameComplete = "rename-complete"
+	phaseRenameWait     = "rename-wait"
 	phaseBeforePrompt   = "before-prompt"
 	phasePrompt         = "prompt"
 	phaseLocation       = "location"

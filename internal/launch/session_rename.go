@@ -126,7 +126,7 @@ func renameAgentSession(plan LaunchPlan, outcome LaunchOutcome, label string) er
 		plan.warn(t("launch.rename_unconfirmed"))
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), terminal.DefaultReadyTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), launchCommandTimeout)
 	started := nowFn()
 	err = plan.backend().DeliverText(ctx, boundedSpawnConn(plan), outcome.Pane, command)
 	if d := plan.diagnostics; d != nil {
@@ -138,17 +138,23 @@ func renameAgentSession(plan LaunchPlan, outcome LaunchOutcome, label string) er
 	}
 	plan.diagnostics.at(phaseRenameComplete)
 	cancel()
-	confirmed, clean, output, blocked := probe.waitComplete(command, before, err == nil)
+	sent := err == nil
+	confirmed, clean, output, blocked := probe.waitComplete(command, before, sent)
 	if !confirmed {
 		plan.warn(t("launch.rename_unconfirmed"))
 	}
 	if !plan.usesPanePrompt() || clean {
 		return nil
 	}
-	if blocked != nil && plan.renameMovesPrompt() {
-		// A dialog can also appear as the rename completes. Do not send the
-		// task prompt into it while waiting for an operator to dismiss it.
-		_, err := probe.waitReady(true, func(view string) bool { return !renameDraftVisible(before, view, command) })
+	if plan.renameMovesPrompt() {
+		plan.diagnostics.at(phaseRenameWait)
+		// The rename may outlast its confirmation window. Keep the prompt
+		// withheld until the pane is ready and no rename draft remains.
+		old := probe.acknowledgements(before, command)
+		_, err := probe.waitReady(true, func(view string) bool {
+			clean, _ := probe.cleanRenameScreen(before, view, command, sent, old)
+			return clean
+		})
 		return err
 	}
 	if blocked != nil {
@@ -165,12 +171,16 @@ func (p renameProbe) waitReady(waitBlocked bool, clean func(string) bool) (strin
 	var output string
 	var blocked *blockedRule
 	for {
-		if view, ready, blocker, ok := p.observe(ctx); ok {
+		observationCtx, observationCancel := commandContext(deadline)
+		view, ready, blocker, ok := p.observe(observationCtx)
+		observationCancel()
+		if ok {
 			output, blocked = view, blocker
 			if blocked != nil && !waitBlocked {
 				break
 			}
-			if ready && (clean == nil || clean(view)) && ctx.Err() == nil && deadline.After(nowFn()) {
+			screenClean := clean == nil || clean(view)
+			if ready && screenClean && ctx.Err() == nil && deadline.After(nowFn()) {
 				return view, nil
 			}
 		}
@@ -205,17 +215,8 @@ func (p renameProbe) waitComplete(command, before string, sent bool) (confirmed,
 			output, blocked = view, blocker
 			p.plan.diagnostics.draft(renameDraftVisible(before, view, command))
 			if ready && ctx.Err() == nil && deadline.After(nowFn()) {
-				fresh := false
-				if sent && p.complete != nil {
-					var ack renameAcknowledgement
-					ack, fresh = newRenameAcknowledgement(before, view, oldAcknowledgements, p.acknowledgements(view, command))
-					if fresh && ack.hasEcho() {
-						view = view[:ack.echoStart] + view[ack.lineStart:]
-					}
-				}
-				draft := renameDraftVisible(before, view, command)
-				p.plan.diagnostics.draft(draft)
-				clean = !draft
+				var fresh bool
+				clean, fresh = p.cleanRenameScreen(before, view, command, sent, oldAcknowledgements)
 				if clean && (!sent || p.complete == nil || fresh) {
 					return sent, true, output, nil
 				}
@@ -226,6 +227,22 @@ func (p renameProbe) waitComplete(command, before string, sent bool) (confirmed,
 		}
 	}
 	return false, clean, output, blocked
+}
+
+// Only a successful send can explain a visible command as the echo next to
+// a new acknowledgement. Use the same draft rule during and after confirmation.
+func (p renameProbe) cleanRenameScreen(before, view, command string, sent bool, old []renameAcknowledgement) (bool, bool) {
+	fresh := false
+	if sent && p.complete != nil {
+		var ack renameAcknowledgement
+		ack, fresh = newRenameAcknowledgement(before, view, old, p.acknowledgements(view, command))
+		if fresh && ack.hasEcho() {
+			view = view[:ack.echoStart] + view[ack.lineStart:]
+		}
+	}
+	draft := renameDraftVisible(before, view, command)
+	p.plan.diagnostics.draft(draft)
+	return !draft, fresh
 }
 
 type renameAcknowledgement struct {

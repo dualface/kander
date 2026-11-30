@@ -126,7 +126,9 @@ func waitAgentRecognized(plan LaunchPlan, outcome LaunchOutcome, deadline time.T
 		return
 	}
 	for {
-		facts, err := plan.backend().PaneFacts(context.Background(), boundedSpawnConn(plan), outcome.Pane)
+		ctx, cancel := commandContext(deadline)
+		facts, err := plan.backend().PaneFacts(ctx, boundedSpawnConn(plan), outcome.Pane)
+		cancel()
 		plan.diagnostics.observe(nil)
 		plan.diagnostics.facts(facts, err)
 		if err == nil && (facts.Gone || facts.Agent != "") {
@@ -156,7 +158,9 @@ func waitProgramStatus(plan LaunchPlan, outcome LaunchOutcome) error {
 	}
 	deadline := nowFn().Add(plan.launchTimeout(timeout))
 	for {
-		facts, err := plan.backend().PaneFacts(context.Background(), boundedSpawnConn(plan), outcome.Pane)
+		ctx, cancel := commandContext(deadline)
+		facts, err := plan.backend().PaneFacts(ctx, boundedSpawnConn(plan), outcome.Pane)
+		cancel()
 		plan.diagnostics.observe(nil)
 		plan.diagnostics.facts(facts, err)
 		switch {
@@ -195,7 +199,9 @@ func waitAgentTUI(plan LaunchPlan, outcome LaunchOutcome) (time.Time, error) {
 	}
 	var lastOutput string
 	for {
-		output, readErr := readPaneOutput(plan, outcome)
+		ctx, cancel := commandContext(deadline)
+		output, readErr := readPaneOutput(ctx, plan, outcome)
+		cancel()
 		plan.diagnostics.observe(readErr)
 		if readErr == nil {
 			lastOutput = output
@@ -266,11 +272,11 @@ func compileDeliveryMatch(match string) (func(string) bool, error) {
 	return func(s string) bool { return strings.Contains(s, match) }, nil
 }
 
-func readPaneOutput(plan LaunchPlan, outcome LaunchOutcome) (string, error) {
+func readPaneOutput(ctx context.Context, plan LaunchPlan, outcome LaunchOutcome) (string, error) {
 	if !plan.capabilities().Container || outcome.Pane == "" {
 		return "", launchError("launch.pane_delivery_requires_tmux_or_herdr")
 	}
-	output, err := plan.backend().ReadOutput(context.Background(), boundedSpawnConn(plan), outcome.Pane)
+	output, err := plan.backend().ReadOutput(ctx, boundedSpawnConn(plan), outcome.Pane)
 	if err != nil {
 		return "", err
 	}

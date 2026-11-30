@@ -91,6 +91,20 @@ the pane is blocked or does not become ready. Otherwise it sends the rename
 command without resending the prompt. A working status alone is not input
 readiness in either policy.
 
+Each rename send has a fixed 30-second caller deadline, independent of
+`extended_launch_timeouts`. The confirmation window remains three seconds.
+When renaming moved the prompt out of argv and this window ends without a
+ready pane free of rename drafts, Kander continues waiting for that condition
+for another 15 seconds, or 120 seconds with `extended_launch_timeouts`.
+This also applies when no blocking dialog matched. The prompt is sent once
+when readiness is observed; an exhausted budget fails with
+`launch.pane_ready_blocked` if a dialog still matches, otherwise
+`launch.pane_ready_timeout`. A new acknowledgement can explain its adjacent
+command echo only after a successful rename send. After a send error, no
+acknowledgement can hide a visible rename draft. Definitions with
+`rename_delivery.after_argv` or `prompt_delivery.mode: pane` do not enter this
+additional wait.
+
 An unsuccessful rename or a missing acknowledgement after three seconds
 warns and leaves an already delivered argv prompt alone. For a pending pane
 prompt, Kander continues if the composer is ready and has no leftover rename
@@ -337,7 +351,7 @@ When `launchAgent` fails during a server-backed `start` (including worker start 
 
 The record contains `schema`, `created_at`, `task_id`, `execution_id`, `generation`, `verb`, `takeover`, `agent`, `launcher`, `window`, `outcome`, `code`, `phase`, `error`, `error_truncated`, `observations`, `screen` and `kander_version`. A coded launch error uses its message ID as `code`; other errors use `command.Describe`, with `failed` replaced by `launch.unclassified`. The display language does not change this code.
 
-Phases are `container` (creation through agent entry), `baseline-ready`, `rename-ready`, `rename-complete` (after the rename send through completion checks), `before-prompt`, `prompt`, `location` and `session`. Observations retain rename send time, duration and error; probe and error counts; the last observation error and pane app/status/gone facts; draft visibility and the matched blocking reason. They distinguish rename completion timeouts from readiness, delivery and observation failures.
+Phases are `container` (creation through agent entry), `baseline-ready`, `rename-ready`, `rename-complete` (after the rename send through confirmation and direct checks), `rename-wait` (additional readiness wait after confirmation), `before-prompt`, `prompt`, `location` and `session`. Observations retain rename send time, duration and error; probe and error counts; the last observation error and pane app/status/gone facts; draft visibility and the matched blocking reason. They distinguish rename completion timeouts from readiness, delivery and observation failures.
 
 `screen` contains `text`, `source` (`error` or `read`), `truncated`, `missing_reason` and `captured_at`. The launch error's screen text takes precedence. Otherwise the launcher reads the pane once, with a three-second context, before closing it. No container, read failure or timeout leaves empty text and a `no_container`, `read_failed: <error>` or `timeout` reason. `error` is rendered without the screen argument; the newly added rollback reason also excludes that argument.
 
