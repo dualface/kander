@@ -14,13 +14,26 @@ import (
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
+const (
+	workerRecordReadTimeout       = 2 * time.Second
+	workerRecordReadRetryInterval = 5 * time.Millisecond
+)
+
 func readRecord(t *testing.T, home string) remote.WorkerRecord {
 	t.Helper()
-	record, state, err := remote.ReadWorkerRecord(home)
-	if err != nil || state != remote.WorkerRecordRecorded {
-		t.Fatalf("worker record: state %v, error %v", state, err)
+	deadline := time.Now().Add(workerRecordReadTimeout)
+	for {
+		record, state, err := remote.ReadWorkerRecord(home)
+		if err == nil && state == remote.WorkerRecordRecorded {
+			return record
+		}
+		if state != remote.WorkerRecordUnknown || err == nil || !time.Now().Before(deadline) {
+			t.Fatalf("worker record: state %v, error %v", state, err)
+		}
+		// Windows reads can hit a sharing violation during atomic replacement.
+		// The writer retries replacement; the reader must retry too.
+		time.Sleep(min(workerRecordReadRetryInterval, time.Until(deadline)))
 	}
-	return record
 }
 
 func TestServeWritesTheWorkerRecord(t *testing.T) {
