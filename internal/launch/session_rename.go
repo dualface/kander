@@ -170,8 +170,12 @@ func (p renameProbe) waitReady(waitBlocked bool, clean func(string) bool) (strin
 	deadline := nowFn().Add(timeout)
 	var output string
 	var blocked *blockedRule
-	for {
+	for deadline.After(nowFn()) && ctx.Err() == nil {
 		observationCtx, observationCancel := commandContext(deadline)
+		if observationCtx.Err() != nil {
+			observationCancel()
+			break
+		}
 		view, ready, blocker, ok := p.observe(observationCtx)
 		observationCancel()
 		if ok {
@@ -391,6 +395,10 @@ func renameCommandLines(output, word, command string) map[[2]string]int {
 func (p renameProbe) observe(ctx context.Context) (view string, ready bool, blocked *blockedRule, ok bool) {
 	backend := p.plan.backend()
 	conn := boundedSpawnConn(p.plan)
+	if err := ctx.Err(); err != nil {
+		p.plan.diagnostics.observe(err)
+		return "", false, nil, false
+	}
 	output, err := backend.ReadOutput(ctx, conn, p.outcome.Pane)
 	p.plan.diagnostics.observe(err)
 	if err != nil {
@@ -402,7 +410,13 @@ func (p renameProbe) observe(ctx context.Context) (view string, ready bool, bloc
 			return output, false, &p.blocked[i], true
 		}
 	}
-	facts, err := backend.PaneFacts(ctx, conn, p.outcome.Pane)
+	// A read may consume the observation's remaining budget. Do not start
+	// the facts command with the already expired context it leaves behind.
+	var facts terminal.PaneFacts
+	err = ctx.Err()
+	if err == nil {
+		facts, err = backend.PaneFacts(ctx, conn, p.outcome.Pane)
+	}
 	p.plan.diagnostics.facts(facts, err)
 	ready = err == nil && !facts.Gone && p.plan.reportsRenamedAgent(facts) &&
 		(facts.AgentStatus == "idle" || facts.AgentStatus == "done")

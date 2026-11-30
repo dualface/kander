@@ -125,8 +125,12 @@ func waitAgentRecognized(plan LaunchPlan, outcome LaunchOutcome, deadline time.T
 	if caps := plan.capabilities(); !caps.AgentIdentity || caps.ProgramStatus {
 		return
 	}
-	for {
+	for nowFn().Before(deadline) {
 		ctx, cancel := commandContext(deadline)
+		if ctx.Err() != nil {
+			cancel()
+			break
+		}
 		facts, err := plan.backend().PaneFacts(ctx, boundedSpawnConn(plan), outcome.Pane)
 		cancel()
 		plan.diagnostics.observe(nil)
@@ -157,8 +161,12 @@ func waitProgramStatus(plan LaunchPlan, outcome LaunchOutcome) error {
 		timeout = time.Duration(ready.TimeoutMS) * time.Millisecond
 	}
 	deadline := nowFn().Add(plan.launchTimeout(timeout))
-	for {
+	for nowFn().Before(deadline) {
 		ctx, cancel := commandContext(deadline)
+		if ctx.Err() != nil {
+			cancel()
+			break
+		}
 		facts, err := plan.backend().PaneFacts(ctx, boundedSpawnConn(plan), outcome.Pane)
 		cancel()
 		plan.diagnostics.observe(nil)
@@ -178,6 +186,7 @@ func waitProgramStatus(plan LaunchPlan, outcome LaunchOutcome) error {
 		}
 		sleepFn(min(notifyPollInterval, remaining))
 	}
+	return launchError("program_status.ready_timeout", outcome.Pane, plan.agent)
 }
 
 // waitAgentTUI waits for the agent TUI ready mark and returns the ready
@@ -198,8 +207,12 @@ func waitAgentTUI(plan LaunchPlan, outcome LaunchOutcome) (time.Time, error) {
 		return time.Time{}, launchError("launch.pane_ready_timeout", err.Error())
 	}
 	var lastOutput string
-	for {
+	for nowFn().Before(deadline) {
 		ctx, cancel := commandContext(deadline)
+		if ctx.Err() != nil {
+			cancel()
+			break
+		}
 		output, readErr := readPaneOutput(ctx, plan, outcome)
 		cancel()
 		plan.diagnostics.observe(readErr)
@@ -232,6 +245,7 @@ func waitAgentTUI(plan LaunchPlan, outcome LaunchOutcome) (time.Time, error) {
 		}
 		sleepFn(slice)
 	}
+	return time.Time{}, launchPaneError("launch.pane_ready_timeout", lastOutput)
 }
 
 type blockedRule struct {

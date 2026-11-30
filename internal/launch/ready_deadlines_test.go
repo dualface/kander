@@ -95,6 +95,9 @@ func TestReadyObservationDeadlines(t *testing.T) {
 				hang := func(ctx context.Context) {
 					calls++
 					want := min(30*time.Second, deadline.Sub(nowFn()))
+					if want <= 0 || ctx.Err() != nil {
+						t.Fatal("observation started after its deadline")
+					}
 					remaining := contextBudget(t, ctx, want)
 					// Advance the test clock as though this command waited for
 					// cancellation. No wall-clock sleep is needed.
@@ -229,5 +232,27 @@ func TestRenamePostCompletionWait(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRenameDoesNotQueryFactsAfterReadCancellation(t *testing.T) {
+	plan, b := readyDeadlinePlan(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	b.read = func(context.Context) (string, error) {
+		cancel()
+		return "ready", nil
+	}
+	b.fact = func(context.Context) (terminal.PaneFacts, error) {
+		t.Fatal("facts command started after the read exhausted the context")
+		return terminal.PaneFacts{}, nil
+	}
+	p, err := newRenameProbe(plan, LaunchOutcome{Pane: "pane"}, "label")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ready, _, ok := p.observe(ctx)
+	if !ok || ready || plan.diagnostics.observations.LastObserveError != context.Canceled.Error() {
+		t.Fatalf("ready=%t ok=%t observations=%+v", ready, ok, plan.diagnostics.observations)
 	}
 }
