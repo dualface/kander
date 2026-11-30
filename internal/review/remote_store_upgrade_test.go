@@ -83,7 +83,9 @@ func TestRemoteReviewRetriesAfterClientUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := remote.Open(t.Context(), effective, h.repo)
+	// This upgrade fixture starts unbound; its claim keeps later checkout
+	// registrations unbound while it exercises publication recovery.
+	session, err := remote.Open(t.Context(), effective, h.root)
 	if err != nil {
 		t.Fatal(err)
 	}

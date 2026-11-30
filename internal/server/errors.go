@@ -44,6 +44,7 @@ var codeStatus = map[string]int{
 	api.CodeProtocolIncompatible:    http.StatusPreconditionFailed,
 	api.CodeIdempotencyMismatch:     http.StatusUnprocessableEntity,
 	api.CodeProjectMismatch:         http.StatusConflict,
+	api.CodeBindingBusy:             http.StatusConflict,
 	api.CodeProjectNotEmpty:         http.StatusConflict,
 	api.CodeBoardRejected:           http.StatusUnprocessableEntity,
 	api.CodeNotReady:                http.StatusServiceUnavailable,

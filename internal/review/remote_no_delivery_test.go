@@ -92,7 +92,9 @@ func newRemoteWorld(t *testing.T) *remoteWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := remote.Open(t.Context(), effective, h.repo)
+	// Register outside the checkout to keep this fixture unbound. Its active
+	// claim preserves that binding on subsequent checkout sessions (rule 7).
+	session, err := remote.Open(t.Context(), effective, h.root)
 	if err != nil {
 		t.Fatal(err)
 	}

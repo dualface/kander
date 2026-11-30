@@ -67,7 +67,11 @@ func listProjects(data string, stdout, stderr io.Writer) int {
 		return command.Result(projectList{Projects: projects})
 	}
 	for _, p := range projects {
-		fmt.Fprintf(stdout, "%s\n  id:      %s\n  remote:  %s\n  created: %s\n  board:   %s\n", p.Name, p.ID, cmp.Or(p.Remote, "-"), p.CreatedAt.Format(time.RFC3339), p.BoardPath)
+		remote := cmp.Or(p.Remote, "-")
+		if clientID, digest, local := api.ParseLocalRemote(p.Remote); local {
+			remote = fmt.Sprintf("local (client %s, repository %s)", clientID, digest[:12])
+		}
+		fmt.Fprintf(stdout, "%s\n  id:      %s\n  remote:  %s\n  created: %s\n  board:   %s\n", p.Name, p.ID, remote, p.CreatedAt.Format(time.RFC3339), p.BoardPath)
 	}
 	return 0
 }

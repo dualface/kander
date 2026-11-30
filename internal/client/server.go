@@ -90,7 +90,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, token string, in api.Im
 	if err != nil {
 		return out, err
 	}
-	req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
+	req.Header.Set(api.HeaderProtocol, strconv.Itoa(c.requestProtocol()))
 	req.Header.Set(api.HeaderClientID, c.clientID)
 	req.Header.Set(api.HeaderAdminToken, token)
 	req.Header.Set("Content-Type", "application/json")
@@ -195,7 +195,7 @@ func (c *Client) ServerGC(ctx context.Context, token string, in api.ServerGCRequ
 	if err != nil {
 		return out, err
 	}
-	req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
+	req.Header.Set(api.HeaderProtocol, strconv.Itoa(c.requestProtocol()))
 	req.Header.Set(api.HeaderClientID, c.clientID)
 	req.Header.Set(api.HeaderAdminToken, token)
 	req.Header.Set("Content-Type", "application/json")

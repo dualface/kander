@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -90,6 +91,18 @@ func TestRemoteStartWithAWorktreeRecordsTheMainCheckout(t *testing.T) {
 func TestRemoteStartWithoutAWorktreeRecordsTheMainCheckout(t *testing.T) {
 	skipOnWindows(t)
 	isolateExecutionDirTest(t)
+	// Protocol 5 preserves unbound in-place execution for a no-origin checkout.
+	previous := remoteFixtureMiddleware
+	remoteFixtureMiddleware = func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/version" {
+				_ = json.NewEncoder(w).Encode(api.VersionInfo{Protocol: 5, MinProtocol: 5})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+	t.Cleanup(func() { remoteFixtureMiddleware = previous })
 	_, session, card, _, _ := remoteLifecycleFixture(t, "execution-dir-in-place")
 	terminal.ReloadDefinitions()
 	checkout, err := os.Getwd()

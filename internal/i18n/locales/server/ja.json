@@ -240,5 +240,11 @@
   "remote.server_restart_required": "サーバー {{.V0}} とクライアント {{.V1}} のプロトコルに互換性がありません。kander server restart を実行してください。",
   "remote.server_restart_prompt": "ローカルサーバー: {{.V0}}、クライアント: {{.V1}}。サーバーを再起動しますか？[Y/n] ",
   "worker.request_delivery_blocked": "送信前に配信が停止（{{.V2}} から）。待機中のリクエスト {{.V0}} 件（先頭 {{.V1}}）: {{.V3}}",
-  "config.server_default": "既定"
+  "config.server_default": "既定",
+  "remote.error_binding_busy": "進行中の作業によりリポジトリの設定ができません",
+  "remote.local_requires_checkout": "ローカル設定には bare でない Git checkout が必要です。",
+  "remote.local_server_old": "サーバーのバージョンが古いためローカル設定を使用できません。先にサーバーを更新してください。",
+  "remote.local_binding_deferred": "プロジェクトに進行中の作業があるため、設定を保留します。作業終了後の次の登録でローカルリポジトリを設定します。",
+  "remote.binding_mismatch_local": "プロジェクト {{.V0}} は別のローカルリポジトリに設定されています。",
+  "remote.binding_mismatch_origin": "プロジェクト {{.V0}} は別の origin リポジトリに設定されています。"
 }

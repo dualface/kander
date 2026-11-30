@@ -149,6 +149,35 @@ func refused(o api.StartOrder, message string) *api.Error {
 	return apiError(api.CodeStartOrderRefused, "start order "+o.ID+" is "+o.State+": "+message)
 }
 
+// orderTarget validates the project, card, and target identity without writing.
+// The caller holds the project lock; local bindings check this before a receipt.
+func (p *project) orderTarget(req api.NewStartOrder) (api.Task, hostRecord, error) {
+	if !api.ValidHostName(req.Host) {
+		return api.Task{}, hostRecord{}, apiError(api.CodeInvalidRequest, "invalid host name")
+	}
+	if (req.Agent != "" && !api.ValidIdentity(req.Agent)) || (req.Launcher != "" && !api.ValidIdentity(req.Launcher)) {
+		return api.Task{}, hostRecord{}, apiError(api.CodeInvalidRequest, "invalid agent or launcher name")
+	}
+	if p.info.Remote == "" {
+		return api.Task{}, hostRecord{}, apiError(api.CodeRemoteRequired, "project "+p.info.Name+" has no Git remote; a start on another host needs one")
+	}
+	task, err := p.show(req.TaskID)
+	if err != nil {
+		return api.Task{}, hostRecord{}, err
+	}
+	if task.State != "todo" {
+		return api.Task{}, hostRecord{}, apiError(api.CodeTaskNotTodo, "task "+task.TaskID+" is in "+task.State+", not in todo")
+	}
+	host, found := p.server.hostByName(req.Host)
+	if !found {
+		return api.Task{}, hostRecord{}, apiError(api.CodeHostUnknown, "no host named "+req.Host+" has sent a heartbeat to this server")
+	}
+	if clientID, _, local := api.ParseLocalRemote(p.info.Remote); local && host.ClientID != clientID {
+		return api.Task{}, hostRecord{}, apiError(api.CodeRemoteRequired, "local project "+p.info.Name+" can start only on its bound host")
+	}
+	return task, host, nil
+}
+
 // createOrder checks a new order against the project, the card, and the
 // target host, and records it pending.
 func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, requester string) outcome {
@@ -157,25 +186,9 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 	}
 	defer p.unlockBoard()
 	run := func() outcome {
-		if !api.ValidHostName(req.Host) {
-			return outcome{err: apiError(api.CodeInvalidRequest, "invalid host name")}
-		}
-		if (req.Agent != "" && !api.ValidIdentity(req.Agent)) || (req.Launcher != "" && !api.ValidIdentity(req.Launcher)) {
-			return outcome{err: apiError(api.CodeInvalidRequest, "invalid agent or launcher name")}
-		}
-		if p.info.Remote == "" {
-			return outcome{err: apiError(api.CodeRemoteRequired, "project "+p.info.Name+" has no Git remote; a start on another host needs one")}
-		}
-		task, err := p.show(req.TaskID)
+		task, host, err := p.orderTarget(req)
 		if err != nil {
 			return outcome{err: err}
-		}
-		if task.State != "todo" {
-			return outcome{err: apiError(api.CodeTaskNotTodo, "task "+task.TaskID+" is in "+task.State+", not in todo")}
-		}
-		host, found := p.server.hostByName(req.Host)
-		if !found {
-			return outcome{err: apiError(api.CodeHostUnknown, "no host named "+req.Host+" has sent a heartbeat to this server")}
 		}
 		now := p.server.now()
 		if now.Sub(host.LastHeartbeat) >= api.HostOnlineWindow {
@@ -220,7 +233,14 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 		})
 		return result(http.StatusCreated, o, err)
 	}
-	return p.idempotent(scope, "start-order", req, run, func() (outcome, bool) { return outcome{}, false })
+	check := func() error {
+		if !api.IsLocalRemote(p.info.Remote) {
+			return nil
+		}
+		_, _, err := p.orderTarget(req)
+		return err
+	}
+	return p.idempotentChecked(scope, "start-order", req, check, run, func() (outcome, bool) { return outcome{}, false })
 }
 
 // orderTransition applies one kernel event of a request to a stored order.

@@ -112,7 +112,7 @@ func (p *project) claimIntegration(scope receiptScope, id string, input api.Inte
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
-	// The registered remote can be bound late (bindRemote), so read it under the lock.
+	// The registered remote can be bound late (bindRepository), so read it under the lock.
 	if p.info.Remote == "" {
 		return outcome{err: apiError(api.CodeInvalidRequest, "integration must bind a registered common remote and target")}
 	}

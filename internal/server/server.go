@@ -219,7 +219,7 @@ func (s *Server) close() error {
 	s.ready.Store(false)
 	s.shutdownCancel()
 	// Registration holds mu through publication. Snapshot its projects, then
-	// release mu before taking project locks because bindRemote takes them first.
+	// release mu before taking project locks because bindRepository takes them first.
 	s.mu.Lock()
 	projects := make([]*project, 0, len(s.projects))
 	for _, p := range s.projects {
@@ -354,6 +354,9 @@ func (s *Server) register(req api.RegisterProject) (api.Project, bool, error) {
 	if req.Remote != "" && !api.SafeGitRemote(req.Remote) {
 		return api.Project{}, false, apiError(api.CodeInvalidRequest, "Git remote must not contain credentials or query parameters")
 	}
+	if (req.Local != "" && !api.IsLocalRemote(req.Local)) || (req.Mode != "" && req.Mode != "local") || (req.Mode == "local" && req.Local == "") {
+		return api.Project{}, false, apiError(api.CodeInvalidRequest, "invalid local repository binding or mode")
+	}
 	if !api.ValidProjectName(req.Name) {
 		return api.Project{}, false, apiError(api.CodeInvalidRequest, "invalid project name: "+api.ProjectNameRule)
 	}
@@ -364,15 +367,8 @@ func (s *Server) register(req api.RegisterProject) (api.Project, bool, error) {
 	}
 	if id, ok := s.byName[req.Name]; ok {
 		p := s.projects[id]
-		info := p.view()
 		s.mu.Unlock()
-		if req.Remote != "" && info.Remote != "" && info.Remote != req.Remote {
-			return api.Project{}, false, apiError(api.CodeProjectMismatch, "project "+req.Name+" is bound to another Git remote")
-		}
-		if req.Remote != "" && info.Remote == "" {
-			return s.bindRemote(p, req.Remote)
-		}
-		return info, false, nil
+		return s.bindRepository(p, req)
 	}
 	defer s.mu.Unlock()
 	id := projectIDFor(req.Name)
@@ -382,7 +378,11 @@ func (s *Server) register(req api.RegisterProject) (api.Project, bool, error) {
 	if err := refuseOccupiedProjectDir(s.data, req.Name); err != nil {
 		return api.Project{}, false, err
 	}
-	info := api.Project{ID: id, Name: req.Name, Remote: req.Remote, CreatedAt: s.now()}
+	binding := req.Remote
+	if req.Mode == "local" || binding == "" {
+		binding = req.Local
+	}
+	info := api.Project{ID: id, Name: req.Name, Remote: binding, CreatedAt: s.now()}
 	if err := s.attach(info); err != nil {
 		return api.Project{}, false, err
 	}
@@ -396,33 +396,6 @@ func (s *Server) register(req api.RegisterProject) (api.Project, bool, error) {
 	info = s.projects[info.ID].view()
 	s.log.Info("project registered", "project", info.ID, "name", info.Name, "board", info.BoardPath)
 	return info, true, nil
-}
-
-// bindRemote gives a project registered without a Git remote the first remote
-// a registration brings, as a new project would have taken it. The project
-// lock comes first: project code reads the remote under it, and request
-// handlers take s.mu only briefly before it, never while holding it.
-func (s *Server) bindRemote(p *project, remote string) (api.Project, bool, error) {
-	if err := p.lockBoard(); err != nil {
-		return api.Project{}, false, err
-	}
-	defer p.unlockBoard()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	switch p.info.Remote {
-	case remote:
-		return p.view(), false, nil
-	case "":
-	default:
-		return api.Project{}, false, apiError(api.CodeProjectMismatch, "project "+p.info.Name+" is bound to another Git remote")
-	}
-	p.info.Remote = remote
-	if err := s.writeRegistry(); err != nil {
-		p.info.Remote = ""
-		return api.Project{}, false, err
-	}
-	s.log.Info("project remote bound", "project", p.info.ID, "name", p.info.Name)
-	return p.view(), false, nil
 }
 
 // writeRegistry replaces projects.json with the registered projects. The

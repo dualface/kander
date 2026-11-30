@@ -29,8 +29,9 @@ import (
 // Protocol 5 drops the rule module switches ("rules") from the project policy,
 // which now has four values. A protocol 4 client requires that value in every
 // policy it reads, so it is refused at the handshake.
+// Protocol 6 adds local repository identities and explicit local registration mode.
 const (
-	ProtocolVersion    = 5
+	ProtocolVersion    = 6
 	MinProtocolVersion = 5
 )
 
@@ -67,6 +68,7 @@ const (
 	CodeProtocolIncompatible = "protocol_incompatible"
 	CodeIdempotencyMismatch  = "idempotency_mismatch"
 	CodeProjectMismatch      = "project_mismatch"
+	CodeBindingBusy          = "binding_busy"
 	CodeProjectNotEmpty      = "project_not_empty"
 	CodeBoardRejected        = "board_rejected"
 	CodeNotReady             = "not_ready"
@@ -124,8 +126,8 @@ type Health struct {
 
 // Project is one registered project. ID is ProjectID(Name), so one name has
 // the same ID on every server; Name is the value of the client's project.name.
-// Remote is the Git remote URL the first registration declared; a later
-// registration with another remote is refused, so two different repositories
+// Remote is an origin URL, a canonical local repository identity, or empty.
+// Registration checks the corresponding identity, so two different repositories
 // cannot share one board by accident. BoardPath is the absolute board
 // directory on the server host; it appears only in responses and is never
 // stored in the server registry. Policy is the project policy; a server that
@@ -142,10 +144,12 @@ type Project struct {
 }
 
 // RegisterProject is POST /api/v1/projects. Registering an existing name with
-// the same remote returns the existing project.
+// the same binding returns the existing project. Local and Mode require protocol 6.
 type RegisterProject struct {
 	Name   string `json:"name"`
 	Remote string `json:"remote,omitempty"`
+	Local  string `json:"local,omitempty"`
+	Mode   string `json:"mode,omitempty"`
 }
 
 // ClaimView is the public part of a claim; the token never appears here.

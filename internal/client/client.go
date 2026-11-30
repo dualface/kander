@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
@@ -27,6 +28,7 @@ type Client struct {
 	base     *url.URL
 	http     *http.Client
 	clientID string
+	protocol *atomic.Int64
 	// Retries bounds the attempts of one call after a transport failure or a
 	// not-ready answer; each retry reuses the idempotency key.
 	Retries int
@@ -42,7 +44,7 @@ func New(serverURL, clientID string) (*Client, error) {
 	if !api.ValidIdentity(clientID) {
 		return nil, fmt.Errorf("client id %q is not a valid identity", clientID)
 	}
-	return &Client{base: u, http: &http.Client{Timeout: 90 * time.Second, Transport: configuredTransport()}, clientID: clientID, Retries: 3, Backoff: 200 * time.Millisecond}, nil
+	return &Client{base: u, http: &http.Client{Timeout: 90 * time.Second, Transport: configuredTransport()}, clientID: clientID, protocol: &atomic.Int64{}, Retries: 3, Backoff: 200 * time.Millisecond}, nil
 }
 
 // ClientID returns the identity this client sends.
@@ -161,7 +163,7 @@ func (c *Client) once(ctx context.Context, in call, target string, payload []byt
 	if err != nil {
 		return false, err
 	}
-	req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
+	req.Header.Set(api.HeaderProtocol, strconv.Itoa(c.requestProtocol()))
 	req.Header.Set(api.HeaderClientID, c.clientID)
 	req.Header.Set(api.HeaderOperationID, operationID(in.key))
 	if payload != nil {
@@ -252,7 +254,20 @@ func (c *Client) CheckCompatible(ctx context.Context) (api.VersionInfo, error) {
 	if api.ProtocolVersion < v.MinProtocol || v.Protocol < api.MinProtocolVersion {
 		return v, &api.Error{Code: api.CodeProtocolIncompatible, Message: fmt.Sprintf("server protocol %d-%d, client protocol %d-%d", v.MinProtocol, v.Protocol, api.MinProtocolVersion, api.ProtocolVersion)}
 	}
+	c.protocol.Store(int64(v.Protocol))
 	return v, nil
+}
+
+// Protocol returns the server protocol of the last successful handshake, or zero.
+func (c *Client) Protocol() int { return int(c.protocol.Load()) }
+
+// requestProtocol selects the highest shared protocol after a handshake. Version
+// probes and callers that have not negotiated still announce this build's version.
+func (c *Client) requestProtocol() int {
+	if protocol := c.Protocol(); protocol > 0 {
+		return min(protocol, api.ProtocolVersion)
+	}
+	return api.ProtocolVersion
 }
 
 // Ready reads the readiness probe.
@@ -262,10 +277,31 @@ func (c *Client) Ready(ctx context.Context) (api.Health, error) {
 	return h, err
 }
 
-// Register binds name (and the Git remote) to a project, creating it once.
+// Register binds a name to an origin, preserving the protocol 5 call contract.
 func (c *Client) Register(ctx context.Context, name, remote string) (api.Project, error) {
+	return c.register(ctx, api.RegisterProject{Name: name, Remote: remote})
+}
+
+// RegisterBinding gates protocol 6 fields on the last successful handshake.
+// An unknown protocol is probed before any project registration is sent.
+func (c *Client) RegisterBinding(ctx context.Context, request api.RegisterProject) (api.Project, error) {
+	if c.protocol.Load() == 0 {
+		if _, err := c.CheckCompatible(ctx); err != nil {
+			return api.Project{}, err
+		}
+	}
+	if c.protocol.Load() < 6 {
+		if request.Mode == "local" {
+			return api.Project{}, &api.Error{Code: api.CodeProtocolIncompatible, Message: "local binding requires server protocol 6"}
+		}
+		request.Local, request.Mode = "", ""
+	}
+	return c.register(ctx, request)
+}
+
+func (c *Client) register(ctx context.Context, request api.RegisterProject) (api.Project, error) {
 	var p api.Project
-	err := c.do(ctx, call{method: http.MethodPost, path: "/api/v1/projects", body: api.RegisterProject{Name: name, Remote: remote}}, &p)
+	err := c.do(ctx, call{method: http.MethodPost, path: "/api/v1/projects", body: request}, &p)
 	return p, err
 }
 

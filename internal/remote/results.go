@@ -57,6 +57,7 @@ type claimResult struct {
 
 // bindResult is the result object of kander init.
 type bindResult struct {
+	Binding     string `json:"binding"`
 	ProjectName string `json:"project_name"`
 	ProjectID   string `json:"project_id"`
 	ServerURL   string `json:"server_url"`

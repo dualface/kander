@@ -17,19 +17,21 @@ import (
 // creates a local board.
 func NewInitCommand() *cobra.Command {
 	var url, name string
+	var local bool
 	c := &cobra.Command{
 		Use:  "init [project-path]",
 		Args: command.Args(0, 1),
 	}
 	c.RunE = func(_ *cobra.Command, args []string) error {
-		return runInit(args, url, c.Flags().Changed("server"), name, c.Flags().Changed("project"))
+		return runInit(args, url, c.Flags().Changed("server"), name, c.Flags().Changed("project"), local)
 	}
 	c.Flags().StringVar(&url, "server", "", "")
 	c.Flags().StringVar(&name, "project", "", "")
+	c.Flags().BoolVar(&local, "local", false, "")
 	return c
 }
 
-func runInit(args []string, url string, urlGiven bool, name string, nameGiven bool) error {
+func runInit(args []string, url string, urlGiven bool, name string, nameGiven bool, local bool) error {
 	dir, err := os.Getwd()
 	if err != nil {
 		return fail(err)
@@ -65,9 +67,12 @@ func runInit(args []string, url string, urlGiven bool, name string, nameGiven bo
 	}
 	ctx, cancel := commandContext()
 	defer cancel()
-	session, err := OpenWith(ctx, cfg, dir, OpenOptions{QuietPolicy: true})
+	session, err := OpenWith(ctx, cfg, dir, OpenOptions{QuietPolicy: true, LocalBinding: local})
 	if err != nil {
 		return fail(err)
+	}
+	if session.localBindingDeferred {
+		remark("local_binding_deferred", config.Text("remote.local_binding_deferred"))
 	}
 	// Registration is idempotent by project identity. A concurrent configuration
 	// edit must not be overwritten even when registration has already succeeded.
@@ -84,7 +89,7 @@ func runInit(args []string, url string, urlGiven bool, name string, nameGiven bo
 		rules := writeProjectReferences(dir)
 		rules.report()
 		initPolicyStep(ctx, session, cfg)
-		return command.Exit(command.Result(bindResult{ProjectName: session.Info.Name, ProjectID: session.Info.ID, ServerURL: session.ServerURL, BoardPath: session.Info.BoardPath, RulesFiles: rules.Written, Registration: &registration}))
+		return command.Exit(command.Result(bindResult{Binding: bindingKind(session.Info.Remote), ProjectName: session.Info.Name, ProjectID: session.Info.ID, ServerURL: session.ServerURL, BoardPath: session.Info.BoardPath, RulesFiles: rules.Written, Registration: &registration}))
 	}
 	fmt.Fprintln(stdout, config.Text("remote.project_bound", session.Info.Name, session.Info.ID, session.ServerURL))
 	if session.Info.BoardPath != "" {

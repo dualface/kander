@@ -240,5 +240,11 @@
   "remote.server_restart_required": "Server {{.V0}} is incompatible with client {{.V1}}. Run kander server restart.",
   "remote.server_restart_prompt": "Local server version: {{.V0}}; client version: {{.V1}}. Restart the server now? [Y/n] ",
   "worker.request_delivery_blocked": "delivery blocked before sending since {{.V2}}; {{.V0}} request(s) waiting (first {{.V1}}): {{.V3}}",
-  "config.server_default": "default"
+  "config.server_default": "default",
+  "remote.error_binding_busy": "repository binding is blocked by in-flight work",
+  "remote.local_requires_checkout": "Local binding requires a non-bare Git checkout.",
+  "remote.local_server_old": "The server version is too old for local binding. Upgrade the server first.",
+  "remote.local_binding_deferred": "The project has in-flight work and remains unbound for now. The next registration after that work ends will bind the local repository.",
+  "remote.binding_mismatch_local": "Project {{.V0}} is bound to a different local repository.",
+  "remote.binding_mismatch_origin": "Project {{.V0}} is bound to a different origin repository."
 }

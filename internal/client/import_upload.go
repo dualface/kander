@@ -52,7 +52,7 @@ func (c *Client) UploadImport(ctx context.Context, project string, archive io.Re
 	if err != nil {
 		return out, err
 	}
-	req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
+	req.Header.Set(api.HeaderProtocol, strconv.Itoa(c.requestProtocol()))
 	req.Header.Set(api.HeaderClientID, c.clientID)
 	req.Header.Set("Content-Type", api.ImportUploadType)
 	req.Header.Set("Accept", api.ImportStreamType)

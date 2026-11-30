@@ -240,5 +240,11 @@
   "remote.server_restart_required": "服务端 {{.V0}} 与客户端 {{.V1}} 的协议不兼容。请运行 kander server restart。",
   "remote.server_restart_prompt": "本机服务端版本：{{.V0}}；客户端版本：{{.V1}}。现在重启服务端吗？[Y/n] ",
   "worker.request_delivery_blocked": "投递在发送前受阻（自 {{.V2}} 起）；等待中的请求 {{.V0}} 条（首条 {{.V1}}）：{{.V3}}",
-  "config.server_default": "默认"
+  "config.server_default": "默认",
+  "remote.error_binding_busy": "在途工作阻止仓库绑定",
+  "remote.local_requires_checkout": "本地绑定需要非 bare 的 Git checkout。",
+  "remote.local_server_old": "服务端版本过旧，不支持本地绑定。请先升级服务端。",
+  "remote.local_binding_deferred": "项目有在途工作，暂不绑定。在途工作结束后的下一次登记会自动绑定本地仓库。",
+  "remote.binding_mismatch_local": "项目 {{.V0}} 当前绑定的是另一个本地仓库。",
+  "remote.binding_mismatch_origin": "项目 {{.V0}} 当前绑定的是另一个 origin 仓库。"
 }

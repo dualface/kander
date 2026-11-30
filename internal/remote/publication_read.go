@@ -17,7 +17,7 @@ const readOnlyClientID = "readonly-session"
 // identity of this host and registers an unknown project, so a read that fails could leave both
 // behind. OpenReadOnly sends only GET requests, writes nothing below the client home, and fails
 // with not_found for a project the service does not know. It checks the protocol and, like Open,
-// that the origin of the checkout at dir is the remote the project is bound to. The session has no
+// that the origin or local identity of the checkout matches the project binding. The session has no
 // client home, so it serves calls that need no host-private record.
 func OpenReadOnly(ctx context.Context, cfg *config.Config, dir string) (*Session, error) {
 	if cfg == nil || cfg.Project.Name == "" {
@@ -30,16 +30,29 @@ func OpenReadOnly(ctx context.Context, cfg *config.Config, dir string) (*Session
 	if _, err := c.CheckCompatible(ctx); err != nil {
 		return nil, unreachableWithSources(err, cfg, dir)
 	}
-	repository, err := ResolveGitRemote(ctx, dir)
-	if err != nil {
-		return nil, err
-	}
 	info, err := c.ProjectByName(ctx, cfg.Project.Name)
 	if err != nil {
 		return nil, unreachableWithSources(err, cfg, dir)
 	}
-	if repository != "" && info.Remote != "" && info.Remote != repository {
-		return nil, &api.Error{Code: api.CodeProjectMismatch, Message: "project " + cfg.Project.Name + " is bound to another Git remote"}
+	var binding string
+	if api.IsLocalRemote(info.Remote) {
+		home, err := Home()
+		if err != nil {
+			return nil, err
+		}
+		repository, err := ResolveRepositoryBinding(ctx, home, dir, true)
+		if err != nil {
+			return nil, err
+		}
+		binding = repository.Local
+	} else {
+		binding, err = ResolveGitRemote(ctx, dir)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if binding != "" && info.Remote != "" && info.Remote != binding {
+		return nil, bindingMismatchError(info)
 	}
 	return &Session{ServerURL: config.ServerURL(cfg), Client: c, Project: c.Project(info.ID), Info: info}, nil
 }

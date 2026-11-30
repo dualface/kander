@@ -54,14 +54,15 @@ func RequireBinding(cfg *config.Config) error {
 
 // Session is one opened project on one server.
 type Session struct {
-	afterQuestion   bool
-	operationBudget time.Duration
-	ServerURL       string
-	Client          *client.Client
-	Project         ProjectService
-	Info            api.Project
-	Home            string
-	WorkerStarter   func(string) error
+	afterQuestion        bool
+	operationBudget      time.Duration
+	ServerURL            string
+	Client               *client.Client
+	Project              ProjectService
+	Info                 api.Project
+	Home                 string
+	WorkerStarter        func(string) error
+	localBindingDeferred bool
 	// config is the configuration Open applied the project policy to. A
 	// refresh after a stale policy revision applies the new policy to it, so
 	// the rest of the command works with the server's values. nil for a
@@ -188,6 +189,8 @@ type OpenOptions struct {
 	// QuietPolicy keeps the remarks about the project policy back, for a
 	// command that reports the policy itself.
 	QuietPolicy bool
+	// LocalBinding explicitly selects a local repository, requiring protocol 6.
+	LocalBinding bool
 }
 
 // Open resolves the project of cfg and checks protocol compatibility. The
@@ -246,23 +249,33 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 	if err := ensureCredentialWorker(home); err != nil {
 		remark("worker_start_failed", config.Text("remote.worker_start_failed", err.Error()))
 	}
-	repository, err := ResolveGitRemote(ctx, dir)
+	repository, err := ResolveRepositoryBinding(ctx, home, dir, false)
 	if err != nil {
 		return nil, err
+	}
+	if options.LocalBinding && repository.Local == "" {
+		return nil, errors.New(config.Text("remote.local_requires_checkout"))
+	}
+	request := api.RegisterProject{Name: cfg.Project.Name, Remote: repository.Origin, Local: repository.Local}
+	if options.LocalBinding {
+		request.Mode = "local"
 	}
 	// The registration answers the project policy, so it runs as the request of the policy
 	// refresh, under the lock of the project's policy cache; no separate policy request is sent.
 	var info api.Project
 	cacheErr, err := RefreshPolicy(ctx, home, config.ServerURL(cfg), config.ProjectIDForName(cfg.Project.Name), func() (*api.ProjectPolicy, error) {
 		var err error
-		info, err = c.Register(ctx, cfg.Project.Name, repository)
+		info, err = c.RegisterBinding(ctx, request)
 		return info.Policy, err
 	})
 	if err != nil {
-		return nil, err
+		if options.LocalBinding && api.IsCode(err, api.CodeProtocolIncompatible) {
+			return nil, errors.New(config.Text("remote.local_server_old"))
+		}
+		return nil, localizedBindingMismatch(ctx, c, cfg.Project.Name, err)
 	}
 	applySessionPolicy(cfg, info, cacheErr, options.QuietPolicy)
-	return &Session{afterQuestion: prompted, operationBudget: operationBudget, ServerURL: config.ServerURL(cfg), Client: c, Project: c.Project(info.ID), Info: info, Home: home, config: cfg}, nil
+	return &Session{afterQuestion: prompted, operationBudget: operationBudget, ServerURL: config.ServerURL(cfg), Client: c, Project: c.Project(info.ID), Info: info, Home: home, config: cfg, localBindingDeferred: c.Protocol() >= 6 && repository.Local != "" && info.Remote == ""}, nil
 }
 
 // Credential is one execution's claim on this host. The worker renews it

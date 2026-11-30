@@ -34,7 +34,7 @@ func (p *project) publishDelivery(scope receiptScope, task string, input api.Del
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
-	// The registered remote can be bound late (bindRemote), so read it under the lock.
+	// The registered remote can be bound late (bindRepository), so read it under the lock.
 	if input.Remote != p.info.Remote {
 		return outcome{err: apiError(api.CodeEvidenceIncomplete, "delivery must bind the registered remote, exact commit, card version and generation")}
 	}

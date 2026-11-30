@@ -19,7 +19,7 @@ Every command except the bare `kander` and the internal `worker` accepts the glo
 | `interactive_required` | 2 | The form needs a terminal; see "Interactive forms" |
 | `not_configured` | 1 | The checkout is not bound to a service project (`kander init`) |
 | `unreachable` | 1 | The service did not answer |
-| the service code | 1 | A service rejection: `invalid_request`, `not_found`, `revision_conflict`, `policy_revision_conflict`, `policy_revision_stale` (after the one automatic retry), `policy_requirement_unmet`, `held_by_other`, `lease_invalid`, `lease_active`, `taken_over`, `claim_required`, `evidence_incomplete`, `protocol_incompatible`, `idempotency_mismatch`, `project_mismatch`, `project_not_empty`, `board_rejected`, `not_ready`, `index_rebuilding`, `decision_reserved`, `gc_running`, `import_canceled`, the start order codes `remote_required`, `task_not_todo`, `host_unknown`, `host_offline`, `host_unsupported`, `host_project_missing`, `host_agent_unavailable`, `host_launcher_unavailable`, `start_order_open`, `start_order_refused`, `internal`, or the embedding codes `forbidden` and `attribution_required` |
+| the service code | 1 | A service rejection: `invalid_request`, `not_found`, `revision_conflict`, `policy_revision_conflict`, `policy_revision_stale` (after the one automatic retry), `policy_requirement_unmet`, `held_by_other`, `lease_invalid`, `lease_active`, `taken_over`, `claim_required`, `evidence_incomplete`, `protocol_incompatible`, `idempotency_mismatch`, `project_mismatch`, `binding_busy`, `project_not_empty`, `board_rejected`, `not_ready`, `index_rebuilding`, `decision_reserved`, `gc_running`, `import_canceled`, the start order codes `remote_required`, `task_not_todo`, `host_unknown`, `host_offline`, `host_unsupported`, `host_project_missing`, `host_agent_unavailable`, `host_launcher_unavailable`, `start_order_open`, `start_order_refused`, `internal`, or the embedding codes `forbidden` and `attribution_required` |
 | the board code | 1 | A board rejection, for example `board.document_not_found` or `board.transaction_conflict`; the message keys of `internal/i18n` are the values |
 | `issue_<kind>` | 1 | A failure of the GitHub provider: `issue_invalid_query`, `issue_not_repository`, `issue_no_remote`, `issue_ambiguous_remotes`, `issue_cli_unavailable`, `issue_unauthenticated`, `issue_not_found`, `issue_rate_limited`, `issue_timeout`, and the other kinds of `internal/issue` with `-` written as `_` |
 | `check_<kind>` | 2 or 3 | An analysis of `check delivery` or `check overlap` that could not finish: `check_invalid_ref`, `check_not_ancestor`, `check_not_repository`, `check_git_unavailable`, `check_no_merge_base`, `check_output_limit`, `check_parse`, `check_internal` |
@@ -35,8 +35,11 @@ Every command except the bare `kander` and the internal `worker` accepts the glo
 | the service code | 2 | `server gc` refused by the service: `invalid_request`, `not_found`, `gc_running`, or the refused administration check (HTTP 403, code `invalid_request`) |
 | `policy_unsupported` | 1 | `policy`: the server keeps no project policies |
 | `policy_already_set` | 1 | `policy init`: the project already has a policy; use `policy set` |
+| `local_binding_deferred` | `init` | Automatic local binding was deferred because the unbound project has in-flight work |
 | `project_policy_unset` | 1 | `policy set`: the project has no policy yet; use `policy init` |
 | `failed` | 1 | A failure without a more specific class |
+
+`binding_busy` is HTTP 409 for a repository binding blocked by in-flight work. The existing error envelope has no extra blocker field: `message` contains `repository binding has in-flight work; <category> [<ID>, ...]: <action>`, with populated categories separated by semicolons. Categories are cards, integrations, group leases, start orders, and groups; IDs within a category are sorted. Each category includes an action to end its work. It follows the ordinary service-code priority below.
 
 ### Code priority
 
