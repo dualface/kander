@@ -47,11 +47,18 @@ func (s *logSink) environmentWarnings() int {
 
 func recordBytes(t *testing.T, home string) string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(home, remote.WorkerRecordName))
-	if err != nil {
-		t.Fatal(err)
+	deadline := time.Now().Add(workerRecordReadTimeout)
+	for {
+		data, err := os.ReadFile(filepath.Join(home, remote.WorkerRecordName))
+		if err == nil {
+			return string(data)
+		}
+		if errors.Is(err, os.ErrNotExist) || !time.Now().Before(deadline) {
+			t.Fatal(err)
+		}
+		// Match readRecord's tolerance for reads during atomic replacement.
+		time.Sleep(min(workerRecordReadRetryInterval, time.Until(deadline)))
 	}
-	return string(data)
 }
 
 // The record is written and renewals run while the first resolution runs; the work loop and the
