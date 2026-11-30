@@ -3,10 +3,7 @@ package remote
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/dualface/kander/v2/api"
 )
@@ -68,10 +65,10 @@ func (s *Session) viaContainment(ctx context.Context, dir string, options Integr
 	// The target was observed on the remote; any other carrier must be served by it.
 	if via != target {
 		if err := s.FetchCommit(ctx, dir, via); err != nil {
-			return errors.Join(err, integrationFailure("remote.integration_via_unavailable"))
+			return errors.Join(err, s.transportFailure("integration_via_unavailable"))
 		}
-		if err := remoteServes(ctx, dir, s.Info.Remote, via); err != nil {
-			return errors.Join(err, integrationFailure("remote.integration_via_unavailable"))
+		if err := s.transport().Serves(ctx, dir, via); err != nil {
+			return errors.Join(err, s.transportFailure("integration_via_unavailable"))
 		}
 	}
 	reviewed, err := gitAncestor(ctx, dir, options.Commit, via)
@@ -161,54 +158,4 @@ func (s *Session) integrationMemberEdges(ctx context.Context, dir string, reques
 		return nil, integrationFailure("remote.integration_delivery_not_contained")
 	}
 	return []api.IntegrationEdge{toFinal}, nil
-}
-
-// remoteServes proves that the common remote itself holds a commit. A plain
-// fetch succeeds without contact when the object is already in the clone. The
-// negotiation asks the remote through the clone's own origin and prints every
-// commit of the negotiation tip that the remote acknowledges; the commit itself
-// is listed only when the remote has it. Negotiation needs protocol version 2,
-// so a failure falls back to fetching the one commit into a scratch repository.
-func remoteServes(ctx context.Context, dir, remote, commit string) error {
-	acknowledged, err := gitCommand(ctx, dir, "fetch", "--negotiate-only", "--negotiation-tip="+commit, "origin")
-	if err != nil {
-		return scratchServes(ctx, dir, remote, commit)
-	}
-	if !slices.Contains(strings.Fields(acknowledged), commit) {
-		return integrationFailure("remote.git_commit_unavailable")
-	}
-	return nil
-}
-
-func scratchServes(ctx context.Context, dir, remote, commit string) error {
-	url, err := absoluteRemote(ctx, dir, remote)
-	if err != nil {
-		return err
-	}
-	scratch, err := os.MkdirTemp("", "kander-remote-probe-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(scratch)
-	if _, err := gitCommand(ctx, scratch, "init", "-q", "--bare"); err != nil {
-		return err
-	}
-	_, err = gitCommand(ctx, scratch, "fetch", "-q", "--no-tags", "--depth=1", url, commit)
-	return err
-}
-
-// absoluteRemote resolves a relative local remote against the work tree, where
-// git itself resolves it, so a scratch repository reads the same repository.
-func absoluteRemote(ctx context.Context, dir, remote string) (string, error) {
-	if strings.Contains(remote, "://") || filepath.IsAbs(remote) {
-		return remote, nil
-	}
-	if host, _, scp := strings.Cut(remote, ":"); scp && host != "" && !strings.Contains(host, "/") {
-		return remote, nil
-	}
-	top, err := gitCommand(ctx, dir, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(top, remote), nil
 }

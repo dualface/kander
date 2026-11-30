@@ -356,7 +356,7 @@ func (s *Session) Integrate(ctx context.Context, dir string, options Integration
 				if _, err := s.Project.RenewIntegration(ctx, current.ID, proof); err != nil {
 					return api.Integration{}, err
 				}
-				_, pushErr := gitCommand(ctx, dir, "push", "--porcelain", "--force-with-lease="+options.TargetRef+":"+attempt.Request.ExpectedTarget, "origin", attempt.Request.PushCommit()+":"+options.TargetRef)
+				pushErr := s.transport().UpdateRef(ctx, dir, options.TargetRef, attempt.Request.PushCommit(), attempt.Request.ExpectedTarget)
 				after, observeErr := s.integrationTarget(ctx, dir, options.TargetRef)
 				if observeErr != nil {
 					return api.Integration{}, errors.Join(pushErr, observeErr)

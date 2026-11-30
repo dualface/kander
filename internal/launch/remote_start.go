@@ -298,6 +298,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if session.Info.Remote != "" {
 		body += "\n\nThe current directory is the worktree and branch prepared for this execution generation. Use this worktree for implementation and keep all predecessor worktrees intact. Task documents and execution authority belong to the configured server project; do not create a local kanban directory.\n"
 	}
+	body += localRepositoryPrompt(session.Info.Remote)
 	taskFile, err := createTaskFile(body, "kander-"+task.TaskID+"-"+verb+"-", taskFileTrailer(paths))
 	if err != nil {
 		return result, err

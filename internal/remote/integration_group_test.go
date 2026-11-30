@@ -46,11 +46,13 @@ func integrationGroupCardsOf(t *testing.T, f *integrationFixture, group string, 
 		}
 		ids = append(ids, task.TaskID)
 	}
+	usedExecutions := map[string]bool{}
 	for i, s := range sessions {
 		execution := "group-owner-" + s.Client.ClientID()
-		if i >= 2 {
+		if i >= 2 || usedExecutions[execution] {
 			execution += "-" + strconv.Itoa(i)
 		}
+		usedExecutions[execution] = true
 		grant, err := s.Project.Claim(t.Context(), "", ids[i], api.ClaimRequest{BranchMode: "main-develop", ClientID: s.Client.ClientID(), ExecutionID: execution, Owner: "codex"})
 		if err != nil {
 			t.Fatal(err)

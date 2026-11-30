@@ -4,13 +4,13 @@ Source: moved from `KANDER-GIT-RULES.md` "Keeping a Task Branch Current".
 
 ## Keeping a Task Branch Current
 
-- At each natural pause (before and after a work item, before review, and before delivery), check the task branch against its source: the integration target for a single card or the group branch for a member. Set `source_branch` to the recorded branch name. With `origin` and remote delivery:
+- At each natural pause (before and after a work item, before review, and before delivery), check the task branch against its source: the integration target for a single card or the group branch for a member. Set `source_branch` to the recorded branch name. On the remote path defined in `KANDER-GIT-RULES.md`:
 
 ```sh
 git fetch -q origin && kander check overlap --source "refs/remotes/origin/$source_branch" --json
 ```
 
-Without `origin`, or with explicit local-only delivery:
+On the local path, including a project bound to a local repository:
 
 ```sh
 kander check overlap --source "refs/heads/$source_branch" --json

@@ -16,7 +16,7 @@ Read this file before a session triages the project's residual ledger (`snippets
 2. Check each item read-only, and record the fact that decides it:
    - Covered: a card on the board already handles it (`kander list`, the card's goal and acceptance criteria). Propose `covered` with that card's ID.
    - Environment only: it waits for an environment, a device, or a manual check that no code change provides. Propose `batched` with a label that groups such items, for example `device-verification`.
-   - Still valid: it still holds at the current `origin/<integration target>`; check the code or run a read-only check. When it needs its own work, propose `carded` only after the user created the card; until then leave it `open` and say so.
+   - Still valid: it still holds at the current `origin/<integration target>` (the local target ref on the local path); check the code or run a read-only check. When it needs its own work, propose `carded` only after the user created the card; until then leave it `open` and say so.
    - Duplicate: it has the root cause of another item. Propose `duplicate` with that item's ID.
    - Not worth doing: propose `no-action` with the reason.
 3. Write one proposal per item with `evidence` (path:line, command and result, or card ID). Use the item's own words for unclear facts; mark an unchecked fact as unconfirmed.

@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
@@ -25,27 +26,34 @@ const configBoardTimeout = 3 * time.Second
 // the client home's client-id, and the server does not check it on this route.
 const configClientID = "config-readonly"
 
-// serverBoardPath asks the bound server for the project's board path. It sends
-// only GET and writes nothing; every failure reads as unavailable.
-func serverBoardPath(cfg *config.Config) string {
-	if cfg == nil || cfg.Server.URL == "" || cfg.Project.Name == "" {
-		return ""
+// serverProjectDetails reads the board path and repository binding in one GET.
+// A failed lookup is reported as unavailable and writes nothing.
+func serverProjectDetails(cfg *config.Config) (string, string) {
+	if cfg == nil || cfg.Project.Name == "" {
+		return "", "unbound"
 	}
-	c, err := client.New(cfg.Server.URL, configClientID)
+	c, err := client.New(config.ServerURL(cfg), configClientID)
 	if err != nil {
-		return ""
+		return "", "unavailable"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), configBoardTimeout)
 	defer cancel()
 	info, err := c.ProjectByName(ctx, cfg.Project.Name)
 	if err != nil {
-		return ""
+		return "", "unavailable"
 	}
-	return info.BoardPath
+	kind := "unbound"
+	if api.IsLocalRemote(info.Remote) {
+		kind = "local"
+	} else if info.Remote != "" {
+		kind = "origin"
+	}
+	return info.BoardPath, kind
 }
 
 func printConfig(cfg *config.Config, language string) error {
-	lines, err := config.FormatConfigLinesFor(cfg, serverBoardPath(cfg), language)
+	path, kind := serverProjectDetails(cfg)
+	lines, err := config.FormatConfigLinesFor(cfg, path, language, kind)
 	if err != nil {
 		return err
 	}

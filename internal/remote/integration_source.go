@@ -16,10 +16,10 @@ func (s *Session) publishIntegrationSource(ctx context.Context, dir string, jour
 	if _, err := s.Project.RenewIntegration(ctx, current.ID, proof); err != nil {
 		return err
 	}
-	if err := verifiedRemote(ctx, dir, s.Info.Remote); err != nil {
+	if err := s.transport().Verify(ctx, dir); err != nil {
 		return err
 	}
-	exists, err := observeDeliveryRef(ctx, dir, ref, attempt.Request.Commit)
+	exists, err := observeTransportRef(ctx, s.transport(), dir, ref, attempt.Request.Commit)
 	if err != nil {
 		return err
 	}
@@ -35,8 +35,8 @@ func (s *Session) publishIntegrationSource(ctx context.Context, dir string, jour
 	if _, err := s.Project.RenewIntegration(ctx, current.ID, proof); err != nil {
 		return err
 	}
-	_, pushErr := gitCommand(ctx, dir, "push", "--porcelain", "--force-with-lease="+ref+":", "origin", attempt.Request.Commit+":"+ref)
-	exists, err = observeDeliveryRef(ctx, dir, ref, attempt.Request.Commit)
+	pushErr := s.transport().CreateRef(ctx, dir, ref, attempt.Request.Commit, true)
+	exists, err = observeTransportRef(ctx, s.transport(), dir, ref, attempt.Request.Commit)
 	if err != nil || !exists {
 		return errors.Join(pushErr, err, integrationFailure("remote.integration_recovery_required"))
 	}
@@ -47,15 +47,15 @@ func (s *Session) fetchIntegrationSource(ctx context.Context, dir string, value 
 	if value.SourceRef != ref {
 		return integrationFailure("remote.integration_members_changed")
 	}
-	if err := verifiedRemote(ctx, dir, s.Info.Remote); err != nil {
+	if err := s.transport().Verify(ctx, dir); err != nil {
 		return err
 	}
-	exists, err := observeDeliveryRef(ctx, dir, ref, value.Request.Commit)
+	exists, err := observeTransportRef(ctx, s.transport(), dir, ref, value.Request.Commit)
 	if err != nil {
 		return err
 	}
 	if !exists {
-		return integrationFailure("remote.git_commit_unavailable")
+		return s.transportFailure("git_commit_unavailable")
 	}
-	return fetchOrigin(ctx, dir, ref)
+	return s.transport().FetchObject(ctx, dir, ref)
 }

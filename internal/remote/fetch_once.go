@@ -23,26 +23,3 @@ type fetchMemo struct {
 func WithFetchOnce(ctx context.Context) context.Context {
 	return context.WithValue(ctx, fetchOnceKey{}, &fetchMemo{done: map[string]bool{}})
 }
-
-// fetchOrigin fetches one ref name or SHA from origin without tags.
-func fetchOrigin(ctx context.Context, dir, target string) error {
-	memo, _ := ctx.Value(fetchOnceKey{}).(*fetchMemo)
-	key := dir + "\x00" + target
-	if memo != nil {
-		memo.mu.Lock()
-		done := memo.done[key]
-		memo.mu.Unlock()
-		if done {
-			return nil
-		}
-	}
-	if _, err := gitCommand(ctx, dir, "fetch", "--no-tags", "origin", target); err != nil {
-		return err
-	}
-	if memo != nil {
-		memo.mu.Lock()
-		memo.done[key] = true
-		memo.mu.Unlock()
-	}
-	return nil
-}

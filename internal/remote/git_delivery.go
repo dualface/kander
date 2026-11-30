@@ -55,47 +55,14 @@ func gitArgs(goos string, args []string) []string {
 	return append([]string{"-c", "core.longpaths=true"}, args...)
 }
 
-func verifiedRemote(ctx context.Context, dir, expected string) error {
-	actual, err := gitCommand(ctx, dir, "remote", "get-url", "origin")
-	if err != nil {
-		return err
-	}
-	if !api.SafeGitRemote(actual) || actual != expected {
-		return errors.New(config.Text("remote.git_remote_mismatch"))
-	}
-	// A separate push URL would send work to another repository.
-	push, err := gitCommand(ctx, dir, "remote", "get-url", "--push", "origin")
-	if err != nil {
-		return err
-	}
-	if push != actual {
-		return errors.New(config.Text("remote.git_push_remote_mismatch"))
-	}
-	return nil
-}
-
-func observeDeliveryRef(ctx context.Context, dir, ref, commit string) (bool, error) {
-	text, err := gitCommand(ctx, dir, "ls-remote", "--refs", "origin", ref)
-	if err != nil {
-		return false, err
-	}
-	if text == "" {
-		return false, nil
-	}
-	if text != commit+"\t"+ref {
-		return false, errors.New(config.Text("remote.git_ref_conflict"))
-	}
-	return true, nil
-}
-
-// PublishCommit pushes only an immutable generation-specific delivery ref. A
+// PublishCommit publishes only an immutable generation-specific delivery ref. A
 // retry first inspects that ref, including after a push returned an error.
 // It neither rewrites branches nor interprets transport failure as failure to push.
 func (s *Session) PublishCommit(ctx context.Context, dir, task, commit string, credential Credential) (api.DeliveryEvidence, error) {
 	return s.publishCommit(ctx, dir, task, commit, "delivery", credential)
 }
 
-// PublishBaseline makes a start commit available to other clones. It carries no
+// PublishBaseline retains a start commit in the bound repository. It carries no
 // completion authority; a later review move needs a separate delivery attestation.
 func (s *Session) PublishBaseline(ctx context.Context, dir, task, commit string, credential Credential) (api.DeliveryEvidence, error) {
 	return s.publishCommit(ctx, dir, task, commit, "baseline", credential)
@@ -105,7 +72,7 @@ func (s *Session) publishCommit(ctx context.Context, dir, task, commit, purpose 
 	if credential.Lost || credential.ResourceKind != "" || credential.TaskID != task || credential.ProjectID != s.Info.ID || credential.ClientID != s.Client.ClientID() {
 		return value, &api.Error{Code: api.CodeLeaseInvalid, Message: config.Text("remote.git_credential_required")}
 	}
-	if err := verifiedRemote(ctx, dir, s.Info.Remote); err != nil {
+	if err := s.transport().Verify(ctx, dir); err != nil {
 		return value, err
 	}
 	if commit == "" {
@@ -129,13 +96,13 @@ func (s *Session) publishCommit(ctx context.Context, dir, task, commit, purpose 
 		return value, &api.Error{Code: api.CodeLeaseInvalid, Message: config.Text("remote.git_owner_changed")}
 	}
 	ref := api.DeliveryRef(s.Info.ID, task, credential.Generation, commit)
-	exists, err := observeDeliveryRef(ctx, dir, ref, commit)
+	exists, err := observeTransportRef(ctx, s.transport(), dir, ref, commit)
 	if err != nil {
 		return value, err
 	}
 	if !exists {
-		_, pushErr := gitCommand(ctx, dir, "push", "--porcelain", "origin", commit+":"+ref)
-		exists, err = observeDeliveryRef(ctx, dir, ref, commit)
+		pushErr := s.transport().CreateRef(ctx, dir, ref, commit, false)
+		exists, err = observeTransportRef(ctx, s.transport(), dir, ref, commit)
 		if err != nil || !exists {
 			return value, errors.Join(pushErr, err, errors.New(config.Text("remote.git_publication_unconfirmed")))
 		}
@@ -150,8 +117,8 @@ func (s *Session) publishCommit(ctx context.Context, dir, task, commit, purpose 
 	return s.Project.PublishDelivery(ctx, key, value, *credential.Claim())
 }
 
-// FetchDelivery verifies the registered remote's current reference before
-// fetching; a stale local object alone never satisfies another host's delivery.
+// FetchDelivery verifies the registered repository's evidence reference before
+// loading the object; a cached object alone never satisfies a published delivery.
 func (s *Session) FetchDelivery(ctx context.Context, dir, task, commit string) (api.DeliveryEvidence, error) {
 	value, err := s.Project.Delivery(ctx, task, commit)
 	if err != nil {
@@ -160,30 +127,30 @@ func (s *Session) FetchDelivery(ctx context.Context, dir, task, commit string) (
 	if value.Remote != s.Info.Remote || value.Ref != api.DeliveryRef(s.Info.ID, task, value.Generation, commit) || !api.CommitSHA(commit) {
 		return value, errors.New(config.Text("remote.git_delivery_mismatch"))
 	}
-	if err := verifiedRemote(ctx, dir, value.Remote); err != nil {
+	if err := s.transport().Verify(ctx, dir); err != nil {
 		return value, err
 	}
-	exists, err := observeDeliveryRef(ctx, dir, value.Ref, commit)
+	exists, err := observeTransportRef(ctx, s.transport(), dir, value.Ref, commit)
 	if err != nil || !exists {
-		return value, errors.Join(err, errors.New(config.Text("remote.git_commit_unavailable")))
+		return value, errors.Join(err, s.transportFailure("git_commit_unavailable"))
 	}
-	if err := fetchOrigin(ctx, dir, value.Ref); err != nil {
+	if err := s.transport().FetchObject(ctx, dir, value.Ref); err != nil {
 		return value, err
 	}
 	_, err = gitCommand(ctx, dir, "cat-file", "-e", commit+"^{commit}")
 	return value, err
 }
 
-// FetchCommit checks a review/dependency commit through the common remote even
-// when an object with that SHA is already cached in this clone.
+// FetchCommit checks a review/dependency commit through the bound transport.
+// Origin verification still contacts the common remote for cached objects.
 func (s *Session) FetchCommit(ctx context.Context, dir, commit string) error {
 	if !api.CommitSHA(commit) {
 		return errors.New(config.Text("remote.git_evidence_sha"))
 	}
-	if err := verifiedRemote(ctx, dir, s.Info.Remote); err != nil {
+	if err := s.transport().Verify(ctx, dir); err != nil {
 		return err
 	}
-	if err := fetchOrigin(ctx, dir, commit); err != nil {
+	if err := s.transport().FetchObject(ctx, dir, commit); err != nil {
 		return err
 	}
 	_, err := gitCommand(ctx, dir, "cat-file", "-e", commit+"^{commit}")

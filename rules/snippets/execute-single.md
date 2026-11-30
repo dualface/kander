@@ -31,6 +31,8 @@ kander move <task-id> working --owner <agent>
 
 ## Distributed Mode
 
+For a local-bound project the same service protocol uses local Git commits, refs and generation worktrees. Apply the local path of `KANDER-GIT-RULES.md` even when `origin` is configured: no push, and a via commit only needs to exist locally. Kander owns `refs/kander/evidence/`. Report `integration_target_checkout_blocked` and stop that operation without stashing or discarding changes.
+
 Distributed mode is the mode every v2 client uses: the board lives in `kander server`, at the configured `server.url` or, when it is omitted, the default loopback server. `kander coordinator integrate` (purpose `deliver`, `snippets/commands/coordinator.md`) accepts only a contributing card that is in `review/` and has a published delivery of its current claim generation. A standalone card therefore publishes its delivery by moving into `review/` before it integrates. In this order:
 
 1. Verify the integration authorization and every gate first (`KANDER-GIT-RULES.md` "Commit and Push", `snippets/git-integrate.md`, and any pause, acceptance, or PR requirement). While one is unmet, keep the card in `working/`, record the pending items, and report.

@@ -58,7 +58,7 @@ func (s *Session) autoMerge(ctx context.Context, dir string, options Integration
 	}
 	if len(conflicts) > 0 {
 		listed := conflicts[:min(len(conflicts), mergeConflictListed)]
-		return integrationFailure("remote.integration_auto_merge_conflict", strconv.Itoa(len(conflicts)), strings.Join(listed, ", "))
+		return s.transportFailure("integration_auto_merge_conflict", strconv.Itoa(len(conflicts)), strings.Join(listed, ", "))
 	}
 	message := autoMergeMessage(options, request, source)
 	commit, err := gitCommand(ctx, dir, "-c", "user.useConfigOnly=true", "commit-tree", tree, "-p", target, "-p", source, "-m", message)

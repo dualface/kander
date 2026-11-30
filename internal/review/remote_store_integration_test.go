@@ -104,7 +104,7 @@ func remoteArchiveCLI(t *testing.T, interrupted bool) {
 	}
 }
 
-func remoteReviewHarness(t *testing.T, intercept func(http.ResponseWriter, *http.Request) bool) (*reviewHarness, *remote.Session, api.Task, string) {
+func remoteReviewHarness(t *testing.T, intercept func(http.ResponseWriter, *http.Request) bool, local ...bool) (*reviewHarness, *remote.Session, api.Task, string) {
 	t.Helper()
 	h := newCodexHarness(t)
 	t.Chdir(h.repo)
@@ -143,7 +143,11 @@ func remoteReviewHarness(t *testing.T, intercept func(http.ResponseWriter, *http
 	}
 	// Register outside the checkout to keep this fixture unbound. Its active
 	// claim preserves that binding on subsequent checkout sessions (rule 7).
-	session, err := remote.Open(t.Context(), effective, h.root)
+	registrationDir := h.root
+	if len(local) > 0 && local[0] {
+		registrationDir = h.repo
+	}
+	session, err := remote.Open(t.Context(), effective, registrationDir)
 	if err != nil {
 		t.Fatal(err)
 	}

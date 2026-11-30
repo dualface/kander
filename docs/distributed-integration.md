@@ -2,6 +2,20 @@
 
 A client integrates an explicitly named source into an explicitly named remote branch. The service owns an exclusive lease for that target. The service never executes Git. It validates the actor, execution generations, complete group membership, formal deliveries and closed review targets under the board transaction locks. The client verifies the registered common remote and actual ancestry.
 
+## Local Git transport
+
+`internal/remote` selects a Git transport from the project's registered binding, not the presence of `origin`. The origin implementation retains its existing push, fetch and observation behavior. A local binding uses the same service leases, generations, delivery attestations, review and dispatch checks, integration journal and completion gates, but never runs push, fetch (including negotiation or scratch-repository fetches), or ls-remote. A local `via_commit` only needs a commit object in the shared repository. An origin configured in that repository remains untouched.
+
+The service's logical evidence names remain `refs/heads/kander/...`. The local transport maps them to physical `refs/kander/evidence/...` refs for baselines, deliveries and integration sources. Task branches remain `kander-task/<project>/<task>/g<generation>`. Local ref creation and deletion use expected-value `update-ref`; immutable publication observes a failed write again before deciding its outcome. Completed-card cleanup and client gc delete only service-owned evidence scopes. Local gc neither fetches targets into tracking refs nor prunes evidence tracking refs.
+
+### Advancing a local target
+
+The client reads `git worktree list --porcelain -z`. If no worktree holds the target, it advances it with `update-ref <target> <new> <expected-old>` (the all-zero SHA-1 for creation). A different actual value follows the existing target-moved recovery path and is never overwritten. If one worktree holds it, its HEAD must equal the observed old value. The client refuses missing/prunable worktrees, multiple holders and ongoing merge, rebase, cherry-pick or revert operations. A lock on an existing worktree alone does not block it.
+
+The holder advances through `git merge --ff-only --no-autostash <new>`. Unrelated modified files remain unchanged. Git refuses modified or untracked files that it would overwrite; `merge.autoStash=true` cannot enable stashing. The failure code is `integration_target_checkout_blocked` (exit 1), with the holder path and a sanitized Git diagnostic limited to 300 characters. The target, HEAD, index and conflicting files remain unchanged on these refusals. Agents report the obstruction and stop the operation without stashing, resetting or discarding changes. The user resolves it, then retries the same `coordinator integrate` operation ID. Successful merges must leave HEAD at the requested commit before service confirmation.
+
+Git hooks, including `post-merge`, run normally in the target worktree, as for a user-invoked merge. Git supplies no cross-process worktree-list lock: if the user checks out an unheld target between enumeration and `update-ref`, the expected-old check cannot detect that checkout. Its index can then differ from HEAD; `git status` exposes the difference for the user to resolve. This race and existing Windows Git path-length limits remain outside this transport's guarantees.
+
 ## Operations and authority
 
 `kander coordinator integrate <absolute-integration.json>` accepts UTF-8 JSON up to 64 KiB. Required fields are `operation_id`, `purpose`, `target_ref`, `commit`, and `decision`. `via_commit` is optional and only valid with purpose `deliver`. Unknown fields and trailing JSON are rejected. `commit` and `via_commit` are complete SHAs and `target_ref` is a complete `refs/heads/…` name.

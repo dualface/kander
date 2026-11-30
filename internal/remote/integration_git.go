@@ -21,13 +21,13 @@ func (s *Session) integrationTarget(ctx context.Context, dir, ref string) (strin
 	if !api.IntegrationTarget(ref) {
 		return "", integrationFailure("remote.integration_input_required")
 	}
-	if err := verifiedRemote(ctx, dir, s.Info.Remote); err != nil {
+	if err := s.transport().Verify(ctx, dir); err != nil {
 		return "", err
 	}
 	if _, err := gitCommand(ctx, dir, "check-ref-format", ref); err != nil {
 		return "", err
 	}
-	output, err := gitCommand(ctx, dir, "ls-remote", "--refs", "origin", ref)
+	output, err := s.transport().ListRefs(ctx, dir, ref)
 	if err != nil || output == "" {
 		return "", err
 	}

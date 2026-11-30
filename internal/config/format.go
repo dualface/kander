@@ -133,7 +133,7 @@ func FormatConfigLines(cfg *Config, boardPath string) ([]string, error) {
 
 // FormatConfigLinesFor is FormatConfigLines with the language the layers save explicitly (""
 // when they save none) already read by the caller, so the files are not read again.
-func FormatConfigLinesFor(cfg *Config, boardPath, stored string) ([]string, error) {
+func FormatConfigLinesFor(cfg *Config, boardPath, stored string, repositoryBinding ...string) ([]string, error) {
 	effective, err := Effective(cfg)
 	if err != nil {
 		return nil, err
@@ -188,6 +188,11 @@ func FormatConfigLinesFor(cfg *Config, boardPath, stored string) ([]string, erro
 	lines = append(lines, Text("config.server_url")+": "+serverURL)
 	lines = append(lines, Text("config.project_name")+": "+cmp.Or(binding.Project.Name, "-"))
 	lines = append(lines, Text("config.server_board_path")+": "+cmp.Or(boardPath, Text("config.server_board_unavailable")))
+	kind := "unbound"
+	if len(repositoryBinding) > 0 && repositoryBinding[0] != "" {
+		kind = repositoryBinding[0]
+	}
+	lines = append(lines, Text("config.repository_binding")+": "+kind)
 	lines = append(lines, Text("policy.config_line")+": "+FormatPolicyStatus(cfg.Policy.Status()))
 	lines = append(lines, Text("config.git_branch_mode")+": "+effective.Git.BranchMode)
 	language := stored

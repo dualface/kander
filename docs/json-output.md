@@ -37,6 +37,7 @@ Every command except the bare `kander` and the internal `worker` accepts the glo
 | `policy_already_set` | 1 | `policy init`: the project already has a policy; use `policy set` |
 | `local_binding_deferred` | `init` | Automatic local binding was deferred because the unbound project has in-flight work |
 | `project_policy_unset` | 1 | `policy set`: the project has no policy yet; use `policy init` |
+| `integration_target_checkout_blocked` | 1 | Local target advancement is blocked by its checked-out worktree; preserve changes and resolve the obstruction before retrying the same integration operation |
 | `failed` | 1 | A failure without a more specific class |
 
 `binding_busy` is HTTP 409 for a repository binding blocked by in-flight work. The existing error envelope has no extra blocker field: `message` contains `repository binding has in-flight work; <category> [<ID>, ...]: <action>`, with populated categories separated by semicolons. Categories are cards, integrations, group leases, start orders, and groups; IDs within a category are sorted. Each category includes an action to end its work. It follows the ordinary service-code priority below.
@@ -45,7 +46,7 @@ Every command except the bare `kander` and the internal `worker` accepts the glo
 
 The code of a failure is the first of these that applies:
 
-1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `cancelled`, `gc_timeout`.
+1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `cancelled`, `gc_timeout`, `integration_target_checkout_blocked`.
 2. A service error: the board code when the service reports one, otherwise the service code. The message of a service error that carries a board code is the text the service sent; its language is decided by the service, not by `--lang`. Any other service error has a message of the client (`--lang`) followed by the service text.
 3. An unreachable service: `unreachable`.
 4. A checkout without a binding: `not_configured`.

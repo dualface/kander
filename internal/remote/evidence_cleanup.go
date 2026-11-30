@@ -215,17 +215,16 @@ func (s *Session) cleanEvidence(ctx context.Context, scope api.EvidenceCleanup, 
 	unknown := func(err error) EvidenceCleanupReport {
 		return EvidenceCleanupReport{Err: err, Scope: ownership.patterns}
 	}
-	// The same check as a completion: origin and its push URL are the
-	// registered remote. A push to origin reaches every push URL it has, so a
-	// deletion also needs that URL to be the only one.
+	// Verify the checkout binding. Origin deletion also requires exactly one
+	// push URL, since Git sends the deletion to every configured push URL.
 	dir, err := s.completionCheckout(ctx, recorded)
 	if err != nil {
 		return unknown(err)
 	}
-	if err := singlePushRemote(ctx, dir, s.Info.Remote); err != nil {
+	if err := s.transport().VerifyDeletion(ctx, dir); err != nil {
 		return unknown(err)
 	}
-	listed, err := listEvidenceRefs(ctx, dir, ownership)
+	listed, err := listTransportEvidenceRefs(ctx, s.transport(), dir, ownership)
 	if err != nil {
 		return unknown(err)
 	}
@@ -234,8 +233,7 @@ func (s *Session) cleanEvidence(ctx context.Context, scope api.EvidenceCleanup, 
 	}
 	var pushErr error
 	for batch := range slices.Chunk(listed, evidenceRefBatch) {
-		args := append([]string{"push", "--porcelain", "--delete", "origin"}, batch...)
-		if _, err := gitCommand(ctx, dir, args...); err != nil {
+		if err := s.transport().DeleteRefs(ctx, dir, batch); err != nil {
 			pushErr = errors.Join(pushErr, err)
 		}
 	}
@@ -246,7 +244,7 @@ func (s *Session) cleanEvidence(ctx context.Context, scope api.EvidenceCleanup, 
 	// A refused or interrupted push may still have deleted some refs, and
 	// another client may have deleted others: only a ref the remote still
 	// lists is kept.
-	remaining, err := listEvidenceRefs(ctx, dir, ownership)
+	remaining, err := listTransportEvidenceRefs(ctx, s.transport(), dir, ownership)
 	report.Deleted = nil
 	if err != nil {
 		reason := errors.Join(pushErr, err).Error()
@@ -265,25 +263,11 @@ func (s *Session) cleanEvidence(ctx context.Context, scope api.EvidenceCleanup, 
 	return report
 }
 
-// singlePushRemote refuses a checkout whose origin pushes anywhere besides the
-// registered remote: git push sends a deletion to every push URL of origin.
-func singlePushRemote(ctx context.Context, dir, expected string) error {
-	urls, err := gitCommand(ctx, dir, "remote", "get-url", "--push", "--all", "origin")
-	if err != nil {
-		return err
-	}
-	if urls != expected {
-		return errors.New(config.Text("remote.git_push_remote_mismatch"))
-	}
-	return nil
-}
-
-// listEvidenceRefs lists the owned refs the common remote holds, sorted.
-func listEvidenceRefs(ctx context.Context, dir string, ownership evidenceOwnership) ([]string, error) {
+// listTransportEvidenceRefs lists only the logical refs the cleanup owns.
+func listTransportEvidenceRefs(ctx context.Context, transport gitTransport, dir string, ownership evidenceOwnership) ([]string, error) {
 	var refs []string
 	for batch := range slices.Chunk(ownership.patterns, evidenceRefBatch) {
-		args := append([]string{"ls-remote", "--refs", "origin"}, batch...)
-		text, err := gitCommand(ctx, dir, args...)
+		text, err := transport.ListRefs(ctx, dir, batch...)
 		if err != nil {
 			return nil, err
 		}

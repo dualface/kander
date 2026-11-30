@@ -1,0 +1,15 @@
+{
+  "remote.local_binding_mismatch": "当前 checkout 不是项目绑定的本地仓库",
+  "remote.local_git_unverified": "Git 无法核验请求的本地提交或引用",
+  "remote.local_git_ref_conflict": "本地 evidence 引用已指向另一个提交",
+  "remote.local_git_commit_unavailable": "本地仓库中不存在该提交或 evidence 引用",
+  "remote.local_git_full_sha": "必须提供完整提交 SHA",
+  "remote.local_start_branch_missing": "本地仓库中不存在起点分支 {{.V0}}",
+  "remote.local_integration_recovery_required": "集成结果仍未明确；继续前请核对私有回执与本地仓库状态",
+  "remote.local_integration_via_unavailable": "本地仓库中不存在 via 提交",
+  "remote.local_target_checkout_blocked": "无法在 worktree {{.V0}} 中推进集成目标。请保留改动，处理报告的阻碍后重试同一集成操作。不得自动 stash 或丢弃改动。",
+  "host.check_local": "目录 {{.V0}} 不是项目绑定的本地仓库",
+  "config.repository_binding": "仓库绑定类型",
+  "launch.local_repository_prompt": "本项目绑定到本地仓库。即使配置了 origin，也应遵循 Git 规则的 local path。不需要 push；Kander 将 evidence 保存于 refs/kander/evidence/，不得修改这些 evidence ref。",
+  "remote.local_integration_auto_merge_conflict": "目标分支与已评审提交在 {{.V0}} 个路径上冲突；前 10 个以内的路径：{{.V1}}。请将本地目标合入自己的分支，解决冲突，重新验证，并用该本地 via_commit 集成。"
+}

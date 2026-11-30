@@ -223,7 +223,7 @@ func (s *Session) completionCheckout(ctx context.Context, recorded string) (stri
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 			continue
 		}
-		if verifiedRemote(ctx, dir, s.Info.Remote) == nil {
+		if s.transport().Verify(ctx, dir) == nil {
 			return dir, nil
 		}
 	}

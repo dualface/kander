@@ -210,7 +210,7 @@ func (h *hostAgent) beat(ctx context.Context, url string) (api.HostHeartbeatResu
 			continue
 		}
 		checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		err := checkRegistration(checkCtx, c, reg)
+		err := checkRegistrationFor(checkCtx, c, reg, h.o.Home)
 		cancel()
 		if err != nil {
 			h.log.Debug("registered project is not reported", "project", reg.Project, "root", reg.Root, "error", err)
@@ -238,9 +238,16 @@ func (e errRegistration) Error() string { return e.reason }
 
 // checkRegistration verifies that a registered directory still is the
 // checkout of the project: it exists, it is a Git checkout, its configuration
-// binds the same server and project, and its origin is the Git remote the
-// server registered for the project.
+// binds the same server and project, and its origin or canonical local
+// identity matches the repository the server registered for the project.
 func checkRegistration(ctx context.Context, c *client.Client, reg remote.ProjectRegistration) error {
+	home, err := remote.Home()
+	if err != nil {
+		return err
+	}
+	return checkRegistrationFor(ctx, c, reg, home)
+}
+func checkRegistrationFor(ctx context.Context, c *client.Client, reg remote.ProjectRegistration, home string) error {
 	info, err := os.Stat(reg.Root)
 	if err != nil || !info.IsDir() {
 		return errRegistration{config.Text("host.check_missing_dir", reg.Root)}
@@ -258,6 +265,16 @@ func checkRegistration(ctx context.Context, c *client.Client, reg remote.Project
 	project, err := c.ProjectByName(ctx, reg.Project)
 	if err != nil {
 		return err
+	}
+	if api.IsLocalRemote(project.Remote) {
+		binding, bindingErr := remote.ResolveRepositoryBinding(ctx, home, reg.Root, true)
+		if bindingErr != nil {
+			return bindingErr
+		}
+		if binding.Local != project.Remote {
+			return errRegistration{config.Text("host.check_local", reg.Root)}
+		}
+		return nil
 	}
 	origin, err := remote.ResolveGitRemote(ctx, reg.Root)
 	if err != nil {
@@ -382,7 +399,7 @@ func (h *hostAgent) run(ctx context.Context, c *client.Client, order api.StartOr
 		return
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	err = checkRegistration(checkCtx, c, reg)
+	err = checkRegistrationFor(checkCtx, c, reg, h.o.Home)
 	cancel()
 	if err != nil {
 		h.fail(ctx, log, project, order, "registration_invalid", err.Error())

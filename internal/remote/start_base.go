@@ -9,19 +9,17 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-// ResolveStartBase returns the commit refs/heads/<branch> names on the
-// registered remote and makes that commit available in the clone at dir. A new
-// execution starts from it, never from the caller's HEAD: that HEAD may sit on
-// another branch or hold commits that were never pushed. A branch the remote
-// does not have is an error; the start never falls back to another branch.
+// ResolveStartBase resolves refs/heads/<branch> in the bound repository and
+// makes its commit available at dir. It never falls back to the caller's HEAD
+// or another branch when the requested start branch is absent.
 func (s *Session) ResolveStartBase(ctx context.Context, dir, branch string) (string, error) {
-	if err := verifiedRemote(ctx, dir, s.Info.Remote); err != nil {
+	if err := s.transport().Verify(ctx, dir); err != nil {
 		return "", err
 	}
 	ref := "refs/heads/" + branch
 	// ls-remote matches patterns against the tail of each ref name, so only the
 	// line that names exactly this ref counts.
-	text, err := gitCommand(ctx, dir, "ls-remote", "--refs", "origin", ref)
+	text, err := s.transport().ListRefs(ctx, dir, ref)
 	if err != nil {
 		return "", err
 	}
@@ -37,7 +35,7 @@ func (s *Session) ResolveStartBase(ctx context.Context, dir, branch string) (str
 		commit = sha
 	}
 	if commit == "" {
-		return "", errors.New(config.Text("remote.start_branch_missing", branch))
+		return "", s.transportFailure("start_branch_missing", branch)
 	}
 	if err := s.FetchCommit(ctx, dir, commit); err != nil {
 		return "", err

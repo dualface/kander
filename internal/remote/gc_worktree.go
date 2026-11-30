@@ -325,7 +325,7 @@ func (r *gcRun) judgeWorktree(ctx context.Context, w gcWorktree, repos map[strin
 		if r.s.Info.Remote == "" {
 			cache.origin = errors.New(config.Text("remote.git_remote_mismatch"))
 		} else {
-			cache.origin = verifiedRemote(ctx, repo, r.s.Info.Remote)
+			cache.origin = r.s.newTransport(r.git).Verify(ctx, repo)
 		}
 	}
 	if err := repos[repo].origin; err != nil {
@@ -496,8 +496,8 @@ func (r *gcRun) integrationTarget(ctx context.Context, repo, target string, cach
 		return cached
 	}
 	var resolved gcTarget
-	if r.opts.DryRun {
-		listed, err := r.git(ctx, repo, "ls-remote", "--refs", "origin", "refs/heads/"+target)
+	if r.opts.DryRun || api.IsLocalRemote(r.s.Info.Remote) {
+		listed, err := r.s.newTransport(r.git).ListRefs(ctx, repo, "refs/heads/"+target)
 		if err != nil {
 			resolved.err = err
 		} else if fields := strings.Fields(listed); len(fields) >= 2 && fields[1] == "refs/heads/"+target && api.CommitSHA(fields[0]) {
@@ -506,13 +506,7 @@ func (r *gcRun) integrationTarget(ctx context.Context, repo, target string, cach
 			resolved.present = err == nil
 		}
 	} else {
-		ref := "refs/remotes/origin/" + target
-		// Only the one tracking ref may change: no tags follow, no configured
-		// refmap updates another ref, and nothing is pruned.
-		if _, err := r.git(ctx, repo, "-c", "fetch.prune=false", "-c", "remote.origin.prune=false", "-c", "fetch.pruneTags=false", "-c", "remote.origin.pruneTags=false",
-			"fetch", "--quiet", "--no-tags", "--no-prune", "--refmap=", "origin", "+refs/heads/"+target+":"+ref); err != nil {
-			resolved.err = err
-		} else if commit, err := r.git(ctx, repo, "rev-parse", "--verify", ref+"^{commit}"); err != nil {
+		if commit, err := r.s.newTransport(r.git).FetchTarget(ctx, repo, target); err != nil {
 			resolved.err = err
 		} else {
 			resolved.commit, resolved.present = commit, true
@@ -528,7 +522,7 @@ func (r *gcRun) taskEvidence(ctx context.Context, repo, task string, cache map[s
 	if refs, found := cache[task]; found {
 		return refs, nil
 	}
-	listed, err := r.git(ctx, repo, "ls-remote", "--refs", "origin", taskEvidencePrefix(r.s.Info.ID, task)+"*")
+	listed, err := r.s.newTransport(r.git).ListRefs(ctx, repo, taskEvidencePrefix(r.s.Info.ID, task)+"*")
 	if err != nil {
 		return nil, err
 	}

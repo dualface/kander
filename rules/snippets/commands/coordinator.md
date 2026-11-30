@@ -6,6 +6,9 @@ Source: moved from `KANDER-KANBAN-RULES.md` "Command Contract" (syntax) and `KAN
 
 Keeps durable group checkpoints for the orchestrator: `claim` fences one coordinator, `reconcile` records every observation, `show` reads the committed checkpoint. `recover` is the audited last resort for a blocked member; it runs only on an explicit user decision. `remove-member` takes one unstarted member out of the group on an explicit user decision. The JSON shapes and the recovery protocol are in `snippets/coordinator-checkpoints.md` "Coordinator Checkpoints" and `snippets/orchestrate-start.md` "Durable Coordinator Recovery".
 
+
+For a project bound to a local repository, the Git operations described here use the shared local repository, without push, fetch or ls-remote, even when origin exists. Logical service evidence refs map to `refs/kander/evidence/`. A via commit only needs to exist locally. Checked-out targets advance with `merge --ff-only --no-autostash`; an obstruction returns `integration_target_checkout_blocked` (exit 1). Preserve changes and report it; never stash or discard them automatically. Retry the same operation after the obstruction is resolved.
+
 ## Syntax
 
 ```text

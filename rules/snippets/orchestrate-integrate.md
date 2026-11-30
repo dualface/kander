@@ -2,6 +2,8 @@
 
 Source: moved from `KANDER-TASK-GROUP-RULES.md` "Merge-Back and Cleanup Preconditions", the orchestrator's part of "Integration and Wrap-Up", "Orchestrator Wrap-Up on Behalf", and "Cleanup Failures".
 
+- A local-bound project follows the local path even if `origin` exists (`KANDER-GIT-RULES.md`). Skip pushes and remote cleanup; a `via_commit` stays local. Evidence belongs to Kander under `refs/kander/evidence/`. For `integration_target_checkout_blocked`, report and stop the operation; preserve changes, do not stash or reset, and retry only after the user resolves the obstruction.
+
 ## Group Integration Branch
 
 **Merge-Back and Cleanup Preconditions**

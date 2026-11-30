@@ -163,6 +163,9 @@ func startOrchestrator(request OrchestrateRequest, cfg *config.Config, loaded bo
 	if err != nil {
 		return result, err
 	}
+	if service != nil {
+		body += localRepositoryPrompt(service.Info.Remote)
+	}
 	taskFile, err := createTaskFile(body, "kander-orchestrate-"+tasks[0].TaskID+"-", taskFileTrailer(paths))
 	if err != nil {
 		return result, err

@@ -370,7 +370,9 @@ func (r *gcRun) collectEvidenceRefs(ctx context.Context) {
 			remaining[ref] = true
 		}
 	}
-	r.collectTrackingRefs(ctx, dir, remaining)
+	if !api.IsLocalRemote(r.s.Info.Remote) {
+		r.collectTrackingRefs(ctx, dir, remaining)
+	}
 }
 
 // evidenceHeads is the branch prefix of the evidence refs of a project.
@@ -382,7 +384,7 @@ func evidenceTracking(project string) string { return "refs/remotes/origin/kande
 // remoteEvidence lists the evidence refs of this project on the common remote.
 func (r *gcRun) remoteEvidence(ctx context.Context, dir string) ([]string, error) {
 	prefix := evidenceHeads(r.s.Info.ID)
-	listed, err := r.git(ctx, dir, "ls-remote", "--refs", "origin", prefix+"*")
+	listed, err := r.s.newTransport(r.git).ListRefs(ctx, dir, prefix+"*")
 	if err != nil {
 		return nil, err
 	}
