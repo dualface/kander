@@ -86,7 +86,7 @@
   "setup.wizard_upgrades": "このホストの次のプロセスをアップグレードして再起動します：",
   "setup.service_unmanaged": "{{.V0}} はインストール手順の管理対象外です。サービス定義は保持されています。",
   "setup.service_unmanaged_action": "このサービスを削除するには：",
-  "setup.worker_unmanaged_start": "EnsureWorker は既存の worker 定義をサービスマネージャー経由で起動できます。",
+  "setup.worker_unmanaged_start": "worker を必要とする Kander コマンドは、サービスマネージャー経由で既存の worker サービスを起動できます。",
   "setup.service_unmanaged_no_entry": "グローバルエントリがありません。サービス定義は {{.V0}} を使用します。",
   "setup.service_unmanaged_entry": "サービスの実行ファイル {{.V0}} はグローバルエントリ {{.V1}} と異なります。",
   "setup.wizard_summary_none": "なし"

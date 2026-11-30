@@ -86,7 +86,7 @@
   "setup.wizard_upgrades": "本机以下进程将升级并重启：",
   "setup.service_unmanaged": "{{.V0}} 不再由安装步骤管理。已保留其服务定义。",
   "setup.service_unmanaged_action": "如需移除此服务，运行：",
-  "setup.worker_unmanaged_start": "EnsureWorker 仍可通过服务管理器启动这个已有的 worker 定义。",
+  "setup.worker_unmanaged_start": "需要 worker 的 Kander 命令仍可通过服务管理器启动这个已有的 worker 服务。",
   "setup.service_unmanaged_no_entry": "没有全局入口；服务定义使用 {{.V0}}。",
   "setup.service_unmanaged_entry": "服务可执行文件 {{.V0}} 与全局入口 {{.V1}} 不同。",
   "setup.wizard_summary_none": "无"
