@@ -103,6 +103,7 @@ func newRenameProbe(plan LaunchPlan, outcome LaunchOutcome, name string) (rename
 }
 
 func renameAgentSession(plan LaunchPlan, outcome LaunchOutcome, label string) error {
+	plan.diagnostics.at(phaseRenameReady)
 	if !plan.renameObservable() {
 		plan.warn(t("launch.rename_no_status"))
 		return nil
@@ -126,7 +127,16 @@ func renameAgentSession(plan LaunchPlan, outcome LaunchOutcome, label string) er
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), terminal.DefaultReadyTimeout)
+	started := nowFn()
 	err = plan.backend().DeliverText(ctx, boundedSpawnConn(plan), outcome.Pane, command)
+	if d := plan.diagnostics; d != nil {
+		d.observations.RenameSend.StartedAt = started.UTC()
+		d.observations.RenameSend.DurationMS = nowFn().Sub(started).Milliseconds()
+		if err != nil {
+			d.observations.RenameSend.Error = err.Error()
+		}
+	}
+	plan.diagnostics.at(phaseRenameComplete)
 	cancel()
 	confirmed, clean, output, blocked := probe.waitComplete(command, before, err == nil)
 	if !confirmed {
@@ -144,7 +154,7 @@ func renameAgentSession(plan LaunchPlan, outcome LaunchOutcome, label string) er
 	if blocked != nil {
 		return blocked.err(trimNL(output))
 	}
-	return launchError("launch.pane_ready_timeout", trimNL(output))
+	return launchPaneError("launch.pane_ready_timeout", trimNL(output))
 }
 
 func (p renameProbe) waitReady(waitBlocked bool, clean func(string) bool) (string, error) {
@@ -171,7 +181,7 @@ func (p renameProbe) waitReady(waitBlocked bool, clean func(string) bool) (strin
 	if blocked != nil {
 		return "", blocked.err(trimNL(output))
 	}
-	return "", launchError("launch.pane_ready_timeout", trimNL(output))
+	return "", launchPaneError("launch.pane_ready_timeout", trimNL(output))
 }
 
 // A delivery error can leave the command in the composer (for example, tmux
@@ -193,6 +203,7 @@ func (p renameProbe) waitComplete(command, before string, sent bool) (confirmed,
 		clean = false
 		if view, ready, blocker, ok := p.observe(ctx); ok {
 			output, blocked = view, blocker
+			p.plan.diagnostics.draft(renameDraftVisible(before, view, command))
 			if ready && ctx.Err() == nil && deadline.After(nowFn()) {
 				fresh := false
 				if sent && p.complete != nil {
@@ -202,7 +213,9 @@ func (p renameProbe) waitComplete(command, before string, sent bool) (confirmed,
 						view = view[:ack.echoStart] + view[ack.lineStart:]
 					}
 				}
-				clean = !renameDraftVisible(before, view, command)
+				draft := renameDraftVisible(before, view, command)
+				p.plan.diagnostics.draft(draft)
+				clean = !draft
 				if clean && (!sent || p.complete == nil || fresh) {
 					return sent, true, output, nil
 				}
@@ -362,15 +375,18 @@ func (p renameProbe) observe(ctx context.Context) (view string, ready bool, bloc
 	backend := p.plan.backend()
 	conn := boundedSpawnConn(p.plan)
 	output, err := backend.ReadOutput(ctx, conn, p.outcome.Pane)
+	p.plan.diagnostics.observe(err)
 	if err != nil {
 		return "", false, nil, false
 	}
 	for i := range p.blocked {
 		if p.blocked[i].match(output) {
+			p.plan.diagnostics.blocked(p.blocked[i].reason)
 			return output, false, &p.blocked[i], true
 		}
 	}
 	facts, err := backend.PaneFacts(ctx, conn, p.outcome.Pane)
+	p.plan.diagnostics.facts(facts, err)
 	ready = err == nil && !facts.Gone && p.plan.reportsRenamedAgent(facts) &&
 		(facts.AgentStatus == "idle" || facts.AgentStatus == "done")
 	return output, ready, nil, true

@@ -84,6 +84,8 @@ kander resume --decision "user 2026-11-19: continue the stopped session" --messa
 
 ## Output
 
+- When the execution agent fails inside the remote launcher, a private local diagnostic records the stable failure code, launch phase, observations, error summary and bounded screen text. The final text hint on stderr names the failure code and the absolute diagnostic path, after the error or unresolved next steps and before any foreground wait. With `--json`, notice `launch_diagnostics` carries that code and path; the error object keeps its existing fields. A diagnostic write failure only adds `launch_warning` and does not change the launch result or exit status. See [Launch failure diagnostics](../../../docs/launch-and-delivery.md#launch-failure-diagnostics).
+
 - `resumed`, or for a takeover `cleaned up original container: ...` then `taken over: ...`. A generated dispatch ID is printed before any send when the request is durable and the ID was omitted.
 - `adopted: <task-id> window=<address>` for an adoption, preceded by `session-marker-written: <task-id> window=<address> session=<session>` when adoption wrote the missing marker.
 - `started-unresolved: ...` with exit status 3 for a takeover that failed late with executor evidence (`snippets/commands/start.md` "Late Failures"). `superseded: <task-id> ...` with exit status 0 for a takeover another execution overtook.

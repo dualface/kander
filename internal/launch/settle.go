@@ -155,9 +155,19 @@ func stepAside(task string, plan LaunchPlan, outcome LaunchOutcome) {
 
 // exitLaunch turns the result of a start or a takeover into its exit status.
 func exitLaunch(err error) int {
+	var diagnostic *diagnosticFailure
+	_ = errors.As(err, &diagnostic)
+	// JSON notices must be queued before the error object is emitted.
+	if command.JSON() {
+		diagnostic.notify()
+	}
 	var unresolved *UnresolvedError
 	if !errors.As(err, &unresolved) {
-		return fail(err)
+		code := fail(err)
+		if !command.JSON() {
+			diagnostic.notify()
+		}
+		return code
 	}
 	if command.JSON() {
 		return command.FailStatus(exitUnresolved, unresolvedFailure(unresolved))
@@ -171,6 +181,7 @@ func exitLaunch(err error) int {
 	for _, step := range unresolved.NextSteps() {
 		fmt.Println("  " + step)
 	}
+	diagnostic.notify()
 	if unresolved.hold != nil {
 		unresolved.hold()
 	}

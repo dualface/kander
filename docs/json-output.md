@@ -11,6 +11,12 @@ Every command except the bare `kander` and the internal `worker` accepts the glo
 - **A finished analysis is a result.** A command whose contract ties an exit status to a completed analysis writes the result object to standard output and exits with that status. Standard error stays empty. These are `check` (exit 1 for findings), `check delivery` and `check overlap` (exit 1), `coordinator reconcile` (exit 1 or 3), `doctor` (exit 1 for an unhealthy installation), `terminal list` and `terminal test` (exit 1), `server gc` (exit 1 when a candidate was kept or a category failed), `gc` (exit 1 when a candidate was kept, a client project directory was unverified, the server part was refused or failed, or a category failed), `start --host` (the start order object: exit 1 for a final state other than `started`, exit 3 when `--timeout` passed while the order was open), and a `review` run whose evidence reached every card (the exit status of the run). A check that could not finish is a failure.
 - **Not in scope.** The bare `kander` (the board) and `worker` reject `--json` as an argument error. Help is out of scope here: `--help` and `kander help` are described in [Command help](command-help.md).
 
+## Launch diagnostics notices
+
+A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` with the stable launch failure code and the absolute path of the host-private diagnostic. Error fields and exit statuses are unchanged. A failed diagnostic write adds `launch_warning` only. See [Launch failure diagnostics](launch-and-delivery.md#launch-failure-diagnostics).
+
+`gc` counts eligible diagnostics in the existing `journal` category and identifies retained records in `journal.kept`. Notice `gc_journal` names each removed or dry-run candidate as `launch-failures/<task-id>/<execution-id>.json`, without adding a category field.
+
 ## Error codes
 
 | `code` | Exit | Meaning |

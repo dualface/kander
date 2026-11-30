@@ -85,6 +85,7 @@ func completePaneDelivery(plan LaunchPlan, outcome LaunchOutcome, label string) 
 			return err
 		}
 	}
+	plan.diagnostics.at(phaseBeforePrompt)
 	if plan.beforePrompt != nil {
 		if err := plan.beforePrompt(); err != nil {
 			return err
@@ -92,7 +93,7 @@ func completePaneDelivery(plan LaunchPlan, outcome LaunchOutcome, label string) 
 	}
 	if err := deliverPromptToPane(plan, outcome); err != nil {
 		output := resumedAgentFailureOutput(plan, outcome)
-		return launchError("launch.pane_prompt_rejected", err.Error(), output)
+		return launchPaneError("launch.pane_prompt_rejected", err.Error(), output)
 	}
 	return nil
 }
@@ -102,6 +103,7 @@ func completePaneDelivery(plan LaunchPlan, outcome LaunchOutcome, label string) 
 // the report of a reporting agent; an agent that does not report is ready by
 // its screen, as on any other terminal.
 func waitBaselinePaneDelivery(plan LaunchPlan, outcome LaunchOutcome) error {
+	plan.diagnostics.at(phaseBaselineReady)
 	if plan.capabilities().ProgramStatus && plan.programStatusApp != "" {
 		return waitProgramStatus(plan, outcome)
 	}
@@ -125,6 +127,8 @@ func waitAgentRecognized(plan LaunchPlan, outcome LaunchOutcome, deadline time.T
 	}
 	for {
 		facts, err := plan.backend().PaneFacts(context.Background(), boundedSpawnConn(plan), outcome.Pane)
+		plan.diagnostics.observe(nil)
+		plan.diagnostics.facts(facts, err)
 		if err == nil && (facts.Gone || facts.Agent != "") {
 			return
 		}
@@ -153,6 +157,8 @@ func waitProgramStatus(plan LaunchPlan, outcome LaunchOutcome) error {
 	deadline := nowFn().Add(plan.launchTimeout(timeout))
 	for {
 		facts, err := plan.backend().PaneFacts(context.Background(), boundedSpawnConn(plan), outcome.Pane)
+		plan.diagnostics.observe(nil)
+		plan.diagnostics.facts(facts, err)
 		switch {
 		case err != nil:
 		case facts.Gone:
@@ -190,10 +196,12 @@ func waitAgentTUI(plan LaunchPlan, outcome LaunchOutcome) (time.Time, error) {
 	var lastOutput string
 	for {
 		output, readErr := readPaneOutput(plan, outcome)
+		plan.diagnostics.observe(readErr)
 		if readErr == nil {
 			lastOutput = output
 			for _, rule := range blocked {
 				if rule.match(output) {
+					plan.diagnostics.blocked(rule.reason)
 					return time.Time{}, rule.err(output)
 				}
 			}
@@ -202,7 +210,7 @@ func waitAgentTUI(plan LaunchPlan, outcome LaunchOutcome) (time.Time, error) {
 			}
 		}
 		if !nowFn().Before(deadline) {
-			return time.Time{}, launchError("launch.pane_ready_timeout", lastOutput)
+			return time.Time{}, launchPaneError("launch.pane_ready_timeout", lastOutput)
 		}
 		remaining := deadline.Sub(nowFn())
 		slice := notifyPollInterval
@@ -230,9 +238,9 @@ type blockedRule struct {
 // dialog in a manual run of the CLI.
 func (r blockedRule) err(output string) error {
 	if r.remedy != "" {
-		return launchError("launch.pane_ready_blocked_remedy", r.reason, r.remedy, output)
+		return launchPaneError("launch.pane_ready_blocked_remedy", r.reason, r.remedy, output)
 	}
-	return launchError("launch.pane_ready_blocked", r.reason, output)
+	return launchPaneError("launch.pane_ready_blocked", r.reason, output)
 }
 
 func compileBlockedRules(items []config.PromptBlocked) ([]blockedRule, error) {
@@ -270,6 +278,7 @@ func readPaneOutput(plan LaunchPlan, outcome LaunchOutcome) (string, error) {
 }
 
 func deliverPromptToPane(plan LaunchPlan, outcome LaunchOutcome) error {
+	plan.diagnostics.at(phasePrompt)
 	// A backend that waits on the agent TUI itself runs unbounded; typed keys
 	// are bounded per command.
 	conn := boundedSpawnConn(plan)

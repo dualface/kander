@@ -628,7 +628,7 @@ func stageExecutionMove(tx *Transaction, s Snapshot, target, text string, o Move
 // stageExecutionRollback records a failed launch. The launcher that owns the
 // pending record ends it; a takeover also reinstates the record it replaced, so
 // the card keeps one current record. Any other caller restores WINDOW only.
-func stageExecutionRollback(tx *Transaction, s Snapshot, text, state string, fence ExecutionFence) error {
+func stageExecutionRollback(tx *Transaction, s Snapshot, text, state, reason string, fence ExecutionFence) error {
 	l, err := readExecutionLedger(tx, s)
 	if err != nil {
 		return err
@@ -672,6 +672,7 @@ func stageExecutionRollback(tx *Transaction, s Snapshot, text, state string, fen
 		return firstError(refusal, coordinatorError("start rollback binding"))
 	}
 	rolled := *cur
+	rolled.Failure = reason
 	rolled.Schema, rolled.Status, rolled.FinishedRevision = executionSchema, ExecutionRolledBack, s.Revision+1
 	t := transitionFrom(TransitionRollback, s, cur).withCard(s, text, s.Revision+1)
 	t.FromStatus = cur.Status

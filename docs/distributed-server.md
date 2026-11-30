@@ -337,6 +337,10 @@ Worktree intent files live in the client's project-private `worktree-intents/`; 
 
 The private credential registry retains a monotonic generation head even after release. Delayed initial saves cannot replace a newer interactive credential or revive an older pointer after the successor exits. Bound processes still read only their own execution record; they never borrow the current head's token. Concurrent worker writes merge the immutable worktree, branch and base facts with process/session observations.
 
+### Optional launch rollback reason
+
+A client may send `Reason` with `ExecutionRollback`. The launcher constructs it from a stable failure code, phase and error summary, excluding the screen snapshot. Client and server each sanitize and truncate it on UTF-8 boundaries to at most 300 bytes. The server saves the result in the rolled-back execution record's `failure` field. Omitted reasons remain empty, preserving old-client behavior. Workspace preparation and receipt-recovery rollbacks send empty reasons. Takeover rollback uses `ExecutionRelease` without changing its decision text; existing unresolved reasons are unchanged. Screens remain in [private client diagnostics](launch-and-delivery.md#launch-failure-diagnostics), never in this new rollback reason.
+
 ## Hosts and start orders
 
 Any host of a project can ask another host to start a `todo` card: `kander start --host <host> <task-id>` ([contract](../rules/snippets/commands/start.md), "Starting on Another Host"). The target host's resident worker takes the order and runs `kander start` for the card in the project directory it registered, as a person there would; the claim, the worktree, and the agent are those of a local start.

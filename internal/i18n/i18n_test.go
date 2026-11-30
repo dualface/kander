@@ -22,6 +22,7 @@ var argumentPattern = regexp.MustCompile(`\.V([0-9]+)`)
 // testCatalogFiles mirrors i18n.catalogFiles; every language is the concatenation
 // of its general catalog and its topic catalogs, and duplicates are rejected.
 var testCatalogFiles = []string{
+	"locales/launchdiagnostics/%s.json",
 	"locales/request/%s.json",
 	"locales/residual/%s.json",
 	"locales/reviewevidence/%s.json",
@@ -244,7 +245,7 @@ func TestCatalogCallSites(t *testing.T) {
 				}
 			}
 			switch name {
-			case "Text", "t", "text", "Usage", "launchError", "notifyError", "probeError", "takeoverError", "windowError", "kanbanError", "configErrorf":
+			case "Text", "t", "text", "Usage", "launchError", "launchPaneError", "notifyError", "probeError", "takeoverError", "windowError", "kanbanError", "configErrorf":
 			case "newGate", "wrapFS", "configErrorfWrap":
 				offset = 1
 			default:

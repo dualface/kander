@@ -40,6 +40,7 @@ func (s AgentSession) Render() string {
 
 // LaunchPlan is the result of the launcher preflight checks run before claiming; a failed check does not claim the card.
 type LaunchPlan struct {
+	diagnostics     *launchDiagnostics
 	warning         func(string)
 	sessionFinalize func(AgentSession) error
 	// judge decides what a failed launch may destroy. A launch that owns no

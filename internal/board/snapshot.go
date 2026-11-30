@@ -57,6 +57,12 @@ func readPinnedDocument(ctx context.Context, entry Entry) (string, error) {
 // card that moved past the cursor refuses the rollback even when a later
 // entrance call caught the cursor up.
 func RollbackDocumentWithTransaction(root string, entry Entry, text, state string, extensions ...TransactionExtension) error {
+	return RollbackDocumentWithReason(root, entry, text, state, "", extensions...)
+}
+
+// RollbackDocumentWithReason records the launcher failure with the rollback.
+// Callers supply a sanitized, bounded summary without terminal screen content.
+func RollbackDocumentWithReason(root string, entry Entry, text, state, reason string, extensions ...TransactionExtension) error {
 	v := entry.Version
 	if v == nil {
 		return kanbanError("board.transaction_conflict", entry.TaskID)
@@ -88,7 +94,7 @@ func RollbackDocumentWithTransaction(root string, entry Entry, text, state strin
 				return coordinatorError("start rollback binding")
 			}
 		}
-		if err = stageExecutionRollback(tx, s, text, state, v.fence); err != nil {
+		if err = stageExecutionRollback(tx, s, text, state, reason, v.fence); err != nil {
 			return err
 		}
 		if err = tx.Put(entry.TaskID, "spec.md", text); err != nil {

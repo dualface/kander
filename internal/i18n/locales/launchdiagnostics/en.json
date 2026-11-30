@@ -1,0 +1,7 @@
+{
+  "launch.failure_diagnostics": "Launch failure {{.V0}}; diagnostics: {{.V1}}",
+  "launch.failure_diagnostics_warning": "Could not save launch diagnostics: {{.V0}}",
+  "gc.launch_failure_invalid": "Invalid launch diagnostic identity, schema or created_at; kept.",
+  "gc.launch_failure_removed": "journal: removed {{.V0}}",
+  "gc.launch_failure_planned": "journal: would remove {{.V0}}"
+}

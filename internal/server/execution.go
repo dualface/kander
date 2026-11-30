@@ -10,6 +10,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/issue"
 )
 
 // executionState preserves the launcher's evidence cursor across server restarts.
@@ -249,7 +250,7 @@ func (p *project) execution(scope receiptScope, id string, u api.ExecutionUpdate
 			if claim.OriginalText == "" {
 				return outcome{err: apiError(api.CodeInvalidRequest, "only a launcher start can be rolled back")}
 			}
-			if err = board.RollbackDocumentWithTransaction(p.board, entry, claim.OriginalText, "todo", extension); err == nil {
+			if err = board.RollbackDocumentWithReason(p.board, entry, claim.OriginalText, "todo", issue.TruncateUTF8(issue.Sanitize(issue.RedactText(u.Reason)), 300), extension); err == nil {
 				delete(p.starts, id)
 				_ = p.events.append(api.Event{Kind: api.EventClaimChanged, TaskID: id, Generation: claim.Generation})
 			}

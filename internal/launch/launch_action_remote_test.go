@@ -74,6 +74,7 @@ func TestRemoteLostClaimResponseRecoversOriginalKeyWithoutLaunching(t *testing.T
 	if !bytes.Equal(before, after) {
 		t.Fatal("claim-response recovery invoked a terminal")
 	}
+	requireNoLaunchDiagnostic(t, direct, task.TaskID)
 	if _, err := os.Stat(forbidden); !os.IsNotExist(err) {
 		t.Fatalf("local board used: %v", err)
 	}

@@ -61,7 +61,8 @@ type GCProject struct {
 	Errors  []string `json:"errors,omitempty"`
 	// work marks a plan with work no category counts: an emptied task
 	// directory to remove, or an interrupted removal to finish.
-	work bool
+	work           bool
+	journalRemoved []string
 }
 
 // GCCategory counts the entries removed (or, in a dry run, to remove) and
@@ -284,6 +285,7 @@ func (r *gcRun) collectLocal(ctx context.Context) {
 	r.collectWorktrees(ctx)
 	r.collectReviewRuntime(ctx)
 	r.collectJournal()
+	r.collectLaunchFailures()
 }
 
 // checkIdentity checks that the identity marker of the project's client

@@ -1,0 +1,7 @@
+{
+  "launch.failure_diagnostics": "起動失敗 {{.V0}}；診断記録: {{.V1}}",
+  "launch.failure_diagnostics_warning": "起動診断を保存できませんでした: {{.V0}}",
+  "gc.launch_failure_invalid": "起動診断の識別子、schema または created_at が無効なため保持しました。",
+  "gc.launch_failure_removed": "journal: {{.V0}} を削除しました",
+  "gc.launch_failure_planned": "journal: {{.V0}} を削除予定です"
+}
