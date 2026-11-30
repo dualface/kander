@@ -188,7 +188,7 @@ func CheckUpdate(ctx context.Context) (*UpdateInfo, error) {
 // is another file. The callers ask only for a binary outside every Cellar: a Homebrew binary
 // upgrades through brew already.
 func otherThanBrewKander(resolved string) (BrewKander, bool) {
-	found, ok := findBrewKander()
+	found, ok := lookupBrewKander()
 	if !ok || sameResolvedFile(resolved, found.Resolved) {
 		return BrewKander{}, false
 	}

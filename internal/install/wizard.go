@@ -94,6 +94,10 @@ const DefaultListen = "127.0.0.1:7878"
 
 // WizardInput is what the wizard shows and offers as defaults.
 type WizardInput struct {
+	// NoServer skips server questions, connection tests and the server summary.
+	NoServer bool
+	// NoWorkerService omits the worker service from the confirmation summary.
+	NoWorkerService bool
 	// Version is the version of the running kander.
 	Version string
 	// Language is the configured interface language, the default of the language question.
@@ -152,8 +156,10 @@ func RunWizard(ui WizardUI, in WizardInput) (WizardChoice, error) {
 	if err := ui.Note(config.Text("setup.wizard_title", in.Version), wizardNotice(in)); err != nil {
 		return choice, err
 	}
-	if err := chooseServer(ui, in, &choice); err != nil {
-		return choice, err
+	if !in.NoServer {
+		if err := chooseServer(ui, in, &choice); err != nil {
+			return choice, err
+		}
 	}
 	confirm, err := ui.Select(config.Text("setup.wizard_confirm"), confirmSummary(in, choice), []WizardOption{
 		{Label: config.Text("setup.wizard_install"), Value: "install"},
@@ -355,24 +361,32 @@ func processLine(up ProcessUpgrade) string {
 
 // confirmSummary lists what the confirmation installs: language, server, services, restarts.
 func confirmSummary(in WizardInput, choice WizardChoice) string {
-	var server, services string
-	if choice.Local {
+	var server string
+	var kinds []string
+	if !in.NoServer && choice.Local {
 		server = config.Text("setup.wizard_summary_local", choice.Listen)
-		services = "server, worker"
-	} else {
+		kinds = append(kinds, "server")
+	} else if !in.NoServer {
 		server = config.Text("setup.wizard_summary_remote", choice.URL, choice.Server.Version, choice.Server.Protocol)
-		services = "worker"
 	}
-	if in.Manager != "" {
+	if !in.NoWorkerService {
+		kinds = append(kinds, "worker")
+	}
+	services := strings.Join(kinds, ", ")
+	if len(kinds) == 0 {
+		services = config.Text("setup.wizard_summary_none")
+	} else if in.Manager != "" {
 		services += " (" + in.Manager + ")"
 	} else {
 		services = config.Text("setup.wizard_summary_no_manager")
 	}
 	rows := [][2]string{
 		{config.Text("setup.wizard_summary_language"), languageLabel(choice.Language)},
-		{"server", server},
 	}
-	if choice.Local && ListensOnEveryInterface(choice.Listen) {
+	if !in.NoServer {
+		rows = append(rows, [2]string{"server", server})
+	}
+	if !in.NoServer && choice.Local && ListensOnEveryInterface(choice.Listen) {
 		rows = append(rows, [2]string{"", config.Text("setup.wizard_listen_lan_warning")})
 	}
 	rows = append(rows, [2]string{config.Text("setup.wizard_summary_services"), services})

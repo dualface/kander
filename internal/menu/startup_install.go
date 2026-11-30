@@ -21,7 +21,7 @@ type StartupInstall struct {
 	StepsPending bool
 	// Upgrades lists the local worker and server of an older or development version.
 	Upgrades []install.ProcessUpgrade
-	// NoServices: the service manager works and neither service is defined.
+	// NoServices: the service manager works and every expected service is undefined.
 	NoServices bool
 }
 
@@ -58,15 +58,30 @@ func CheckStartupInstall() StartupInstall {
 	return out
 }
 
-// servicesMissing reports a host whose service manager works and that defines neither the
-// server nor the worker service. A host without a usable service manager never counts.
+// servicesMissing keeps the standard two-service rule unless the host opts out.
+// With host controls it checks only services the install steps would install.
+// An empty set or an unusable service manager never counts as missing.
 func servicesMissing() bool {
+	kinds := svcinstall.Kinds
+	policy := install.CurrentHostInstallPolicy()
+	if policy.NoServer || policy.NoWorkerService {
+		kinds = nil
+		if !policy.NoServer && ConfiguredServer().Mode == ServerModeLocal {
+			kinds = append(kinds, svcinstall.KindServer)
+		}
+		if !policy.NoWorkerService {
+			kinds = append(kinds, svcinstall.KindWorker)
+		}
+		if len(kinds) == 0 {
+			return false
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if serviceManagerAvailable(ctx) != nil {
 		return false
 	}
-	for _, kind := range svcinstall.Kinds {
+	for _, kind := range kinds {
 		_, found, err := lookupService(ctx, kind)
 		if err != nil || found {
 			return false

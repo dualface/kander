@@ -51,7 +51,7 @@ func planBinaryRemoval(paths config.InstallPaths) []UninstallItem {
 	}
 	// The Homebrew kander counts wherever its prefix is, also off PATH.
 	var brew, brewResolved string
-	if found, ok := findBrewKander(); ok {
+	if found, ok := lookupBrewKander(); ok {
 		brew, brewResolved = found.Link, found.Resolved
 	}
 	info, err := os.Lstat(entry)

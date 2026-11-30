@@ -83,5 +83,11 @@
   "setup.wizard_test_failed": "Connection test failed",
   "setup.wizard_test_reason": "Reason  {{.V0}}",
   "setup.wizard_title": "Kander installation  {{.V0}}",
-  "setup.wizard_upgrades": "These processes on this host will be upgraded and restarted:"
+  "setup.wizard_upgrades": "These processes on this host will be upgraded and restarted:",
+  "setup.service_unmanaged": "{{.V0}} is no longer managed by the install steps. Its definition is retained.",
+  "setup.service_unmanaged_action": "To remove this service, run:",
+  "setup.worker_unmanaged_start": "EnsureWorker can still start this existing worker definition through the service manager.",
+  "setup.service_unmanaged_no_entry": "No global entry exists; the service definition names {{.V0}}.",
+  "setup.service_unmanaged_entry": "The service executable {{.V0}} differs from the global entry {{.V1}}.",
+  "setup.wizard_summary_none": "none"
 }

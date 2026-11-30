@@ -18,7 +18,7 @@ var ErrNoGlobalEntry = errors.New("no global kander entry")
 // the definition still names the current version after an upgrade. The caller refuses a
 // Microsoft Store install before: its executable lives in a versioned package directory.
 func GlobalEntry() (string, error) {
-	if brew, ok := findBrewKander(); ok {
+	if brew, ok := lookupBrewKander(); ok {
 		return brew.Link, nil
 	}
 	paths, err := config.GlobalInstallPaths()

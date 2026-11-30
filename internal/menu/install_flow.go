@@ -90,6 +90,9 @@ func runInstallFlow(ui install.WizardUI, handoff bool) (code int, confirmed bool
 	if choice.Local {
 		server = ServerChoice{Mode: ServerModeLocal, Listen: choice.Listen, URL: install.LocalServerURL(choice.Listen)}
 	}
+	if install.CurrentHostInstallPolicy().NoServer {
+		server = ServerChoice{Mode: ServerModeNone}
+	}
 	// The report shows each line while doctor runs; the entry follows it.
 	installDoctor(doctorRun{Source: SetupInstall, Language: choice.Language, Server: server,
 		Interactive: true, Tools: installTools(), Binaries: pathKanderBinaries()}, installReport)
@@ -122,10 +125,12 @@ func printBinaryResult(result install.Result) {
 // Kander-managed worker and server services of this host with the listen address of the server,
 // and the processes the steps will restart.
 func wizardInput() install.WizardInput {
-	in := install.WizardInput{Version: version.String(), Language: config.ResolveLanguage()}
+	policy := install.CurrentHostInstallPolicy()
+	in := install.WizardInput{Version: version.String(), Language: config.ResolveLanguage(),
+		NoServer: policy.NoServer, NoWorkerService: policy.NoWorkerService}
 	if cfg, err := config.LoadScope(true); err == nil {
 		in.Language = cfg.Language
-		if cfg.Server.URL != "" {
+		if !in.NoServer && cfg.Server.URL != "" {
 			in.ServerURL = cfg.Server.URL
 			in.RemoteDefault = !config.ServerOnThisHost(cfg.Server.URL)
 		}
@@ -136,19 +141,23 @@ func wizardInput() install.WizardInput {
 		in.Manager = svcinstall.Manager()
 	}
 	in.Listen = install.DefaultListen
-	if inst, found, err := lookupService(ctx, svcinstall.KindServer); err == nil && found && inst.Managed {
-		in.ServerService = true
-		if listen := servicectl.ServiceListen(inst.Spec); listen != "" {
-			in.Listen = listen
+	if !in.NoServer {
+		if inst, found, err := lookupService(ctx, svcinstall.KindServer); err == nil && found && inst.Managed {
+			in.ServerService = true
+			if listen := servicectl.ServiceListen(inst.Spec); listen != "" {
+				in.Listen = listen
+			}
 		}
 	}
 	if inst, found, err := lookupService(ctx, svcinstall.KindWorker); err == nil && found && inst.Managed {
 		in.WorkerService = true
 	}
 	in.Upgrades = pendingUpgrades(in.ServerURL)
-	in.TestServer = func(url string) (install.ServerProbe, error) {
-		info, err := probeServer(url)
-		return install.ServerProbe{Version: info.ServerVersion, Protocol: info.Protocol}, err
+	if !in.NoServer {
+		in.TestServer = func(url string) (install.ServerProbe, error) {
+			info, err := probeServer(url)
+			return install.ServerProbe{Version: info.ServerVersion, Protocol: info.Protocol}, err
+		}
 	}
 	return in
 }
@@ -157,14 +166,17 @@ func wizardInput() install.WizardInput {
 func pendingUpgrades(serverURL string) []install.ProcessUpgrade {
 	var out []install.ProcessUpgrade
 	running := version.String()
-	if url := serverURLOrDefault(serverURL); config.ServerOnThisHost(url) {
+	policy := install.CurrentHostInstallPolicy()
+	if url := serverURLOrDefault(serverURL); !policy.NoServer && config.ServerOnThisHost(url) {
 		control := localControlURL(ServerChoice{Mode: ServerModeLocal, URL: url, Listen: serviceListen(url)})
 		if p := readServerProcess(control); p.Running && version.NeedsUpgrade(p.Version, running) {
 			out = append(out, install.ProcessUpgrade{Name: "server", Version: p.Version, PID: p.PID})
 		}
 	}
-	if p := readWorkerProcess(); p.Running && version.NeedsUpgrade(p.Version, running) {
-		out = append(out, install.ProcessUpgrade{Name: "worker", Version: p.Version, PID: p.PID})
+	if !policy.NoWorkerService {
+		if p := readWorkerProcess(); p.Running && version.NeedsUpgrade(p.Version, running) {
+			out = append(out, install.ProcessUpgrade{Name: "worker", Version: p.Version, PID: p.PID})
+		}
 	}
 	return out
 }

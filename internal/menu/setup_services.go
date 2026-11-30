@@ -11,6 +11,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/servicecmd"
 	"github.com/dualface/kander/v2/internal/servicectl"
@@ -42,6 +43,12 @@ type ServiceOutcome struct {
 	Result    servicecmd.InstallResult
 	// Retained reports a local server service kept while the configuration names another server.
 	Retained bool
+	// Unmanaged means the embedding host disabled this service in the install steps.
+	// Definition, when present, stays installed without any write or process operation.
+	Unmanaged  bool
+	Definition *svcinstall.Installed
+	// Background asks the report to inspect the background worker exactly once.
+	Background bool
 	// Skipped is the reason the service was not handled.
 	Skipped string
 	// Remote marks the server on another host, which the step only checks.
@@ -77,6 +84,16 @@ func setupServices(choice ServerChoice, r *SetupResult) []ServiceOutcome {
 	ctx, cancel := context.WithTimeout(context.Background(), serviceStepTimeout)
 	defer cancel()
 	var out []ServiceOutcome
+	policy := install.CurrentHostInstallPolicy()
+	if policy.NoServer {
+		choice = ServerChoice{Mode: ServerModeNone}
+	}
+	if choice.Mode == ServerModeNone {
+		out = append(out, unmanagedService(ctx, svcinstall.KindServer, r))
+	}
+	if policy.NoWorkerService {
+		out = append(out, unmanagedService(ctx, svcinstall.KindWorker, r))
+	}
 	// A server on another host is checked whether or not this host has a service manager: an
 	// unreachable server is a failed step, so the install completion is not recorded.
 	if choice.Mode == ServerModeRemote {
@@ -95,7 +112,11 @@ func setupServices(choice ServerChoice, r *SetupResult) []ServiceOutcome {
 		server.URL, server.Listen = choice.URL, choice.Listen
 		out = append(out, server)
 	}
-	out = append(out, setupService(ctx, svcinstall.KindWorker, servicecmd.ServerOptions{}, "", r))
+	if policy.NoWorkerService {
+		out = append(out, ServiceOutcome{Kind: svcinstall.KindWorker, Background: true})
+	} else {
+		out = append(out, setupService(ctx, svcinstall.KindWorker, servicecmd.ServerOptions{}, "", r))
+	}
 	return out
 }
 
@@ -294,6 +315,14 @@ func versionPID(p processVersion) string {
 func reportServiceOutcomes(outcomes []ServiceOutcome) bool {
 	healthy := true
 	for _, o := range outcomes {
+		if o.Unmanaged {
+			reportUnmanagedService(o)
+			continue
+		}
+		if o.Background {
+			healthy = reportBackgroundWorker() && healthy
+			continue
+		}
 		label := string(o.Kind)
 		switch {
 		case o.Skipped != "":

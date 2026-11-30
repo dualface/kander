@@ -37,7 +37,7 @@ func RunningOtherBinary() (OtherBinary, bool) {
 	if Packaged() {
 		return OtherBinary{}, false
 	}
-	brew, ok := findBrewKander()
+	brew, ok := lookupBrewKander()
 	if !ok {
 		return OtherBinary{}, false
 	}
@@ -57,7 +57,7 @@ func RunningOtherBinary() (OtherBinary, bool) {
 // homebrewInstalled reports a Homebrew kander on this host: the installer then never copies a
 // binary, because the Homebrew kander is the global entry.
 func homebrewInstalled() bool {
-	_, ok := findBrewKander()
+	_, ok := lookupBrewKander()
 	return ok
 }
 

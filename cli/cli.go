@@ -11,6 +11,7 @@ import (
 	"github.com/dualface/kander/v2/client"
 	core "github.com/dualface/kander/v2/internal/cli"
 	_ "github.com/dualface/kander/v2/internal/commands"
+	"github.com/dualface/kander/v2/internal/install"
 )
 
 // Options let the host extend the command tree and install a process-wide
@@ -21,11 +22,41 @@ type Options struct {
 	Transport http.RoundTripper
 	// Commands contains new top-level commands not attached to another tree.
 	Commands []*cobra.Command
+	// Install limits the installation behavior for this embedding host.
+	Install InstallOptions
+}
+
+// InstallOptions lets an embedding host disable installation behavior.
+// The zero value preserves the standard Kander behavior. These controls do not
+// restrict explicit kander service commands.
+type InstallOptions struct {
+	// IgnoreHomebrewKander disables all Homebrew kander lookups, other-binary
+	// warnings and refusals, and Homebrew entry selection for install, doctor,
+	// startup, uninstall, service definitions and detached workers. It applies
+	// process-wide when NewRoot returns a nil error; false leaves the process
+	// state unchanged. The host must build the tree with the same controls at
+	// every process entry, including this executable's worker and server commands.
+	IgnoreHomebrewKander bool
+	// NoServer disables server installation, start, stop and probes in the install
+	// steps, server.url writes there, server questions and connection tests in the
+	// wizard, and server probes in startup checks and pending-upgrade detection.
+	// It applies process-wide when NewRoot returns a nil error; false leaves the
+	// process state unchanged. The host must build the tree with the same controls
+	// at every process entry, including this executable's worker and server commands.
+	NoServer bool
+	// NoWorkerService disables worker service installation, start and restart in
+	// the install steps and worker inclusion in pending upgrades. Doctor reports
+	// the background worker instead. Existing definitions remain installed and
+	// EnsureWorker may still start them. It applies process-wide when NewRoot
+	// returns a nil error; false leaves the process state unchanged. The host must
+	// build the tree with the same controls at every process entry, including this
+	// executable's worker and server commands.
+	NoWorkerService bool
 }
 
 // NewRoot builds the complete Kander command tree and adds the host's
 // commands. Duplicate command names or aliases return an error before any
-// extension is attached or a transport installed.
+// extension is attached, a transport installed, or install controls enabled.
 func NewRoot(options Options) (*cobra.Command, error) {
 	root := core.NewRoot()
 	root.InitDefaultHelpCmd()
@@ -51,6 +82,7 @@ func NewRoot(options Options) (*cobra.Command, error) {
 	if options.Transport != nil {
 		client.SetDefaultTransport(options.Transport)
 	}
+	install.SetHostInstallPolicy(install.HostInstallPolicy(options.Install))
 	return root, nil
 }
 

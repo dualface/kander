@@ -762,6 +762,8 @@ What the self-start does not cover:
 
 ## Services
 
+Embedding hosts can set `cli.Options.Install.NoServer` or `NoWorkerService` so install and doctor do not install or operate the corresponding service. Explicit `kander service install` commands remain available. Existing definitions stay installed and are reported; see [Embedding installation controls](embedding.md#embed-the-client-and-cli).
+
 `kander service install server|worker` registers the local server or the worker with the service manager of the host, so it runs without a command that starts it and comes back after a reboot ([contract](../rules/snippets/commands/service.md)). `internal/svcinstall` writes, reads, and drives the definitions; every call of `systemctl`, `launchctl`, or `schtasks` goes through a runner that tests replace (`svcinstall.UseForTest`), and a test binary without one finds no definition and runs no command. `internal/servicecmd` is the command, the status, and the unregistration `kander uninstall` runs first. The install steps of `kander install` and `kander doctor` call `servicecmd.Install` for the worker service, and for the server service when `server.url` names this host; a process of an older or development version is stopped through the Kander protocol before that call, because `servicecmd.Install` leaves a running service with an unchanged definition alone.
 
 | Host | Definition | Started | Keeps the children of the worker |

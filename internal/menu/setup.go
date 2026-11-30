@@ -41,6 +41,8 @@ const (
 	ServerModeLocal ServerMode = iota + 1
 	// ServerModeRemote is a server on another host, which the steps never change.
 	ServerModeRemote
+	// ServerModeNone leaves the server to the embedding host.
+	ServerModeNone
 )
 
 // ServerChoice is the server the steps set up: a local server listening at Listen, or the server
@@ -131,6 +133,9 @@ var (
 // only a run without failures records the version in host.json, and only install and doctor
 // record the install completion that bare kander checks.
 func RunInstallSteps(opts SetupOptions) SetupResult {
+	if install.CurrentHostInstallPolicy().NoServer {
+		opts.Server = ServerChoice{Mode: ServerModeNone}
+	}
 	var result SetupResult
 	setSection(sectionFiles)
 	paths, err := globalInstallPaths()
@@ -369,6 +374,9 @@ func (r *SetupResult) recordVersions(paths config.InstallPaths, home string, sou
 // ConfiguredServer is the server choice of a doctor run: server.url of config.json, a local
 // server when it names this host, listening where its service definition listens.
 func ConfiguredServer() ServerChoice {
+	if install.CurrentHostInstallPolicy().NoServer {
+		return ServerChoice{Mode: ServerModeNone}
+	}
 	cfg, err := config.LoadScope(true)
 	url := config.ServerURL(nil)
 	if err == nil {

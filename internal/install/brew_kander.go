@@ -33,7 +33,7 @@ var hostBrewSearch = "yes"
 // brewPrefixes lists the Homebrew prefixes in search order; tests replace it.
 var brewPrefixes = defaultBrewPrefixes
 
-// findBrewKander is the lookup every caller in this package uses; tests replace it.
+// findBrewKander is the underlying lookup; tests replace it. Callers use lookupBrewKander.
 var findBrewKander = searchBrewKander
 
 // defaultBrewPrefixes is $HOMEBREW_PREFIX when set, the built-in prefixes, then ~/.linuxbrew.
@@ -54,6 +54,14 @@ func defaultBrewPrefixes() []string {
 // FindBrewKander reports the Homebrew kander of this host, whatever PATH holds. It only reads
 // file metadata and links: it never runs a binary it finds, nor brew. Windows has no Homebrew.
 func FindBrewKander() (BrewKander, bool) {
+	return lookupBrewKander()
+}
+
+// lookupBrewKander applies the host policy before invoking the replaceable lookup.
+func lookupBrewKander() (BrewKander, bool) {
+	if CurrentHostInstallPolicy().IgnoreHomebrewKander {
+		return BrewKander{}, false
+	}
 	return findBrewKander()
 }
 
@@ -180,7 +188,7 @@ func SetBrewKanderForTest(t testing.TB, found BrewKander, ok bool) {
 
 // brewEntry returns the link of the Homebrew kander, or "" without one.
 func brewEntry() string {
-	if found, ok := findBrewKander(); ok {
+	if found, ok := lookupBrewKander(); ok {
 		return found.Link
 	}
 	return ""
