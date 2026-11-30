@@ -208,20 +208,27 @@ func TestRebindLocalJSONAndMismatchHints(t *testing.T) {
 func TestRebindBranchWarnings(t *testing.T) {
 	_, repo := rebindSetup(t)
 	origin := rebindGit(t, repo, "remote", "get-url", "origin")
-	local := api.LocalRemote("client", strings.Repeat("a", 64))
+	local := rebindLocalIdentity(t, repo)
 	rebindGit(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "Unpushed")
+	_, digest, _ := api.ParseLocalRemote(local)
+	foreign := api.LocalRemote("another-client", digest)
 	for _, tc := range []struct{ old, next, message string }{
 		{local, origin, "Target branch main is missing commits"},
 		{origin, local, "Current branch main is missing commits"},
+		{foreign, origin, "Cannot compare branch main"},
+		{origin, foreign, "Cannot compare branch main"},
 	} {
 		_, out, errOut := runCommand(func() *cobra.Command {
 			return &cobra.Command{Use: "compare", RunE: func(*cobra.Command, []string) error {
-				rebindWarnings(t.Context(), repo, tc.old, tc.next, "main-only")
+				rebindWarnings(t.Context(), repo, local, tc.old, tc.next, "main-only")
 				return nil
 			}}
 		})
 		if !strings.Contains(out+errOut, tc.message) {
 			t.Fatalf("warning: %s %s", out, errOut)
+		}
+		if strings.Contains(tc.message, "Cannot compare") && strings.Contains(out+errOut, "is missing commits") {
+			t.Fatalf("compared a foreign local binding: %s %s", out, errOut)
 		}
 	}
 }
@@ -278,10 +285,10 @@ func TestRebindWarnsWithoutFetchingUnavailableObjects(t *testing.T) {
 	tree := rebindGit(t, repo, "rev-parse", "HEAD^{tree}")
 	remoteTip := rebindGit(t, bare, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit-tree", "-p", old, "-m", "Remote-only commit", tree)
 	rebindGit(t, bare, "update-ref", "refs/heads/main", remoteTip)
-	local := api.LocalRemote("client", strings.Repeat("a", 64))
+	local := rebindLocalIdentity(t, repo)
 	_, out, errOut := runCommand(func() *cobra.Command {
 		return &cobra.Command{Use: "compare", RunE: func(*cobra.Command, []string) error {
-			rebindWarnings(t.Context(), repo, local, bare, "main-develop")
+			rebindWarnings(t.Context(), repo, local, local, bare, "main-develop")
 			return nil
 		}}
 	})
@@ -290,5 +297,72 @@ func TestRebindWarnsWithoutFetchingUnavailableObjects(t *testing.T) {
 	}
 	if err := exec.CommandContext(t.Context(), "git", "-C", repo, "cat-file", "-e", remoteTip).Run(); err == nil {
 		t.Fatal("comparison fetched missing objects")
+	}
+}
+
+func rebindLocalIdentity(t *testing.T, dir string) string {
+	t.Helper()
+	home, err := Home()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := ResolveRepositoryBinding(t.Context(), home, dir, false)
+	if err != nil || binding.Local == "" {
+		t.Fatalf("local identity: %+v %v", binding, err)
+	}
+	return binding.Local
+}
+
+func TestRebindWarnsWhenPreviousLocalRepositoryIsAnotherCheckout(t *testing.T) {
+	stub, repo := rebindSetup(t)
+	origin := rebindGit(t, repo, "remote", "get-url", "origin")
+	rebindGit(t, repo, "branch", "develop")
+	rebindGit(t, repo, "push", "origin", "develop")
+	previous := filepath.Join(t.TempDir(), "previous")
+	rebindGit(t, repo, "clone", "--no-hardlinks", origin, previous)
+	rebindGit(t, previous, "checkout", "develop")
+	rebindGit(t, previous, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "Unpublished in the previous checkout")
+	previousTip := rebindGit(t, previous, "rev-parse", "develop")
+	if previousTip == rebindGit(t, repo, "rev-parse", "develop") {
+		t.Fatal("fixture must have an old-only commit")
+	}
+	stub.remote = rebindLocalIdentity(t, previous)
+	if stub.remote == rebindLocalIdentity(t, repo) {
+		t.Fatal("fixtures must have different repository identities")
+	}
+	cfg, err := config.Load(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Git.BranchMode = "main-develop"
+	if _, err := config.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCommand(NewInitCommand, "--rebind", "--yes", "--json")
+	if code != 0 || stub.posts.Load() != 1 {
+		t.Fatalf("rebind: %d %s %s", code, out, errOut)
+	}
+	var result struct {
+		Notices []command.Notice `json:"notices"`
+	}
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatal(err)
+	}
+	for _, branch := range []string{"develop", "main"} {
+		found := false
+		for _, notice := range result.Notices {
+			if notice.Code == "binding_sync_missing" {
+				t.Fatalf("compared the wrong checkout: %+v", notice)
+			}
+			if notice.Code == "binding_sync_unchecked" && strings.Contains(notice.Message, "branch "+branch) {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("missing unchecked warning for %s: %s", branch, out)
+		}
+	}
+	if err := exec.CommandContext(t.Context(), "git", "-C", repo, "cat-file", "-e", previousTip).Run(); err == nil {
+		t.Fatal("rebind fetched the old checkout's unpublished commit")
 	}
 }

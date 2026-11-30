@@ -95,7 +95,7 @@ func rebindCheckout(ctx context.Context, cfg *config.Config, dir string, local, 
 	if info.Policy != nil {
 		config.ApplyServerPolicy(cfg, PolicySnapshot(*info.Policy))
 	}
-	rebindWarnings(ctx, dir, info.Remote, target, cfg.Git.BranchMode)
+	rebindWarnings(ctx, dir, repository.Local, info.Remote, target, cfg.Git.BranchMode)
 	remark("binding_change", config.Text("remote.rebind_preview", readableBinding(info.Remote), readableBinding(target)))
 	if !yes {
 		fmt.Fprint(stderr, config.Text("remote.rebind_confirm"))
@@ -142,7 +142,7 @@ func confirmRebind(reader io.Reader) bool {
 	return false
 }
 
-func rebindWarnings(ctx context.Context, dir, old, next, mode string) {
+func rebindWarnings(ctx context.Context, dir, checkoutLocal, old, next, mode string) {
 	if (api.IsLocalRemote(old) && api.IsLocalRemote(next)) || old == "" {
 		return
 	}
@@ -151,8 +151,8 @@ func rebindWarnings(ctx context.Context, dir, old, next, mode string) {
 		branches = []string{"develop", "main"}
 	}
 	for _, branch := range branches {
-		oldTip, oldErr := rebindTip(ctx, dir, old, branch)
-		newTip, newErr := rebindTip(ctx, dir, next, branch)
+		oldTip, oldErr := rebindTip(ctx, dir, checkoutLocal, old, branch)
+		newTip, newErr := rebindTip(ctx, dir, checkoutLocal, next, branch)
 		if oldErr != nil || newErr != nil {
 			remark("binding_sync_unchecked", config.Text("remote.rebind_unchecked", branch))
 			continue
@@ -177,9 +177,14 @@ func rebindWarnings(ctx context.Context, dir, old, next, mode string) {
 	}
 }
 
-func rebindTip(ctx context.Context, dir, remote, branch string) (string, error) {
+func rebindTip(ctx context.Context, dir, checkoutLocal, remote, branch string) (string, error) {
 	ref := "refs/heads/" + branch
 	if api.IsLocalRemote(remote) {
+		// A local identity names its client and common directory, not whichever
+		// checkout happens to be running this comparison.
+		if remote != checkoutLocal {
+			return "", errors.New(config.Text("remote.rebind_ref_unavailable"))
+		}
 		return gitCommand(ctx, dir, "rev-parse", "--verify", ref+"^{commit}")
 	}
 	return (originTransport{expected: remote, git: gitCommand}).ReadRef(ctx, dir, ref)

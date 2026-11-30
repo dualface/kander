@@ -9,7 +9,7 @@
   "remote.rebind_local": "ローカル（クライアント {{.V0}}、リポジトリ {{.V1}}）",
   "remote.rebind_unbound": "未設定",
   "remote.rebind_ref_unavailable": "リポジトリのブランチを読み取れません。",
-  "remote.rebind_unchecked": "現在と変更先の {{.V0}} ブランチを比較できません（ブランチがない、アクセスできない、またはローカルにコミットがない）。自分で確認して同期してください。fetch は実行しません。",
+  "remote.rebind_unchecked": "現在と変更先の {{.V0}} ブランチを比較できません（ローカル設定が別の checkout またはクライアントを指す、ブランチがない、アクセスできない、またはローカルにコミットがない）。自分で確認して同期してください。fetch は実行しません。",
   "remote.rebind_missing_target": "変更先の {{.V0}} ブランチに現在のリポジトリのコミットがありません。変更前に同期してください（変更先が origin の場合は push）。確認すると変更は続行されます。",
   "remote.rebind_missing_current": "現在の {{.V0}} ブランチに変更先のコミットがありません。変更前に同期してください。確認すると変更は続行されます。",
   "remote.rebind_project_unbound": "プロジェクトは未設定です。先に --rebind なしで kander init を実行してください。"

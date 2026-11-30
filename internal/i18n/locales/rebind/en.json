@@ -9,7 +9,7 @@
   "remote.rebind_local": "local (client {{.V0}}, repository {{.V1}})",
   "remote.rebind_unbound": "unbound",
   "remote.rebind_ref_unavailable": "The repository branch cannot be read.",
-  "remote.rebind_unchecked": "Cannot compare branch {{.V0}} between the current and target repositories (missing branch, unreachable repository, or commit object unavailable locally). Check and synchronize it yourself; no fetch is performed.",
+  "remote.rebind_unchecked": "Cannot compare branch {{.V0}} between the current and target repositories (local binding belongs to another checkout or client, missing branch, unreachable repository, or commit object unavailable locally). Check and synchronize it yourself; no fetch is performed.",
   "remote.rebind_missing_target": "Target branch {{.V0}} is missing commits from the current repository. Synchronize it before rebinding (push when the target is origin). Rebinding will still proceed if confirmed.",
   "remote.rebind_missing_current": "Current branch {{.V0}} is missing commits from the target repository. Synchronize it before rebinding. Rebinding will still proceed if confirmed.",
   "remote.rebind_project_unbound": "The project is unbound. Run kander init without --rebind first."
