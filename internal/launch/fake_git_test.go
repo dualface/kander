@@ -124,6 +124,10 @@ func installFakeGit(t *testing.T) string {
 	log := filepath.Join(t.TempDir(), "git.log")
 	t.Setenv(envFakeGitReal, real)
 	t.Setenv(envFakeGitLog, log)
+	// Each fake Git is a race-instrumented copy of this binary. Remove its
+	// default one-second exit sleep so it does not consume command deadlines.
+	// The parent detector is already initialized; keep all other options.
+	t.Setenv("GORACE", os.Getenv("GORACE")+" atexit_sleep_ms=0")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return log
 }
