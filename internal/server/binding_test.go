@@ -26,6 +26,62 @@ func newRebindFixture(t *testing.T) *policyFixture {
 	return f
 }
 
+// rebindRecordSnapshot covers the registry, hosts, and every project file,
+// including board data, control audits and receipts, and start orders.
+// Only the root instance lock is excluded: Windows forbids reading it while serving.
+func rebindRecordSnapshot(t *testing.T, root string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	lockPath := filepath.Join(root, "server.lock")
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || path == lockPath {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		files[path] = string(data)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func TestRebindRecordSnapshot(t *testing.T) {
+	f := newRebindFixture(t)
+	// Neither a nested instance-lock name nor another lock suffix is excluded.
+	records := map[string]string{
+		filepath.Join(f.root(), "server.lock"): "nested lock",
+		filepath.Join(f.data, "other.lock"):    "other lock",
+	}
+	for path, data := range records {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := rebindRecordSnapshot(t, f.data)
+	if _, ok := before[filepath.Join(f.data, "server.lock")]; ok {
+		t.Fatal("snapshot includes the live server lock")
+	}
+	if _, ok := before[filepath.Join(f.data, "projects.json")]; !ok {
+		t.Fatal("snapshot omits the project registry")
+	}
+	for path, data := range records {
+		if got, ok := before[path]; !ok || got != data {
+			t.Fatalf("snapshot lost %s: %q", path, got)
+		}
+		if err := os.WriteFile(path, []byte("changed"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if reflect.DeepEqual(before, rebindRecordSnapshot(t, f.data)) {
+			t.Fatalf("snapshot missed a change to %s", path)
+		}
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestRebindValidationAndRoute(t *testing.T) {
 	found := false
 	for _, route := range Routes() {
@@ -37,7 +93,7 @@ func TestRebindValidationAndRoute(t *testing.T) {
 		t.Fatal("binding route must be authorized")
 	}
 	f := newRebindFixture(t)
-	before := treeSnapshot(t, f.data)
+	before := rebindRecordSnapshot(t, f.data)
 	for _, tc := range []struct{ expected, target, code string }{
 		{"wrong", "https://example.invalid/new", api.CodeRevisionConflict},
 		{"", "", api.CodeInvalidRequest},
@@ -50,7 +106,7 @@ func TestRebindValidationAndRoute(t *testing.T) {
 		}
 	}
 	// No receipt, audit, or registry write is allowed for a refused preflight.
-	if after := treeSnapshot(t, f.data); !reflect.DeepEqual(before, after) {
+	if after := rebindRecordSnapshot(t, f.data); !reflect.DeepEqual(before, after) {
 		t.Fatal("refused rebind changed server records")
 	}
 	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, f.http.URL+"/api/v1/projects/"+f.info.ID+"/binding", strings.NewReader(`{"expected_remote":"","remote":"https://example.invalid/new"}`))
@@ -64,7 +120,7 @@ func TestRebindValidationAndRoute(t *testing.T) {
 	if response.StatusCode != http.StatusBadRequest {
 		t.Fatalf("missing key: %d", response.StatusCode)
 	}
-	if after := treeSnapshot(t, f.data); !reflect.DeepEqual(before, after) {
+	if after := rebindRecordSnapshot(t, f.data); !reflect.DeepEqual(before, after) {
 		t.Fatal("missing key wrote records")
 	}
 }
@@ -110,20 +166,26 @@ func TestRebindBusyCategories(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			before := treeSnapshot(t, f.data)
+			// Create the lazily opened service lock before measuring business writes.
+			// The comparison can then reject every added file, including other locks.
+			if err := board.WithTransaction(p.board, board.LockScope{Groups: []string{serviceGroup}}, func(*board.Transaction) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			before := rebindRecordSnapshot(t, f.data)
 			_, err := f.project.Rebind(t.Context(), "busy-key", api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: "https://example.invalid/new"})
 			var failure *api.Error
 			if !errors.As(err, &failure) || failure.Code != api.CodeBindingBusy || failure.Status != http.StatusConflict || !strings.Contains(failure.Message, id) {
 				t.Fatalf("busy %s: %v", category, err)
 			}
-			if after := treeSnapshot(t, f.data); !reflect.DeepEqual(before, after) {
+			if after := rebindRecordSnapshot(t, f.data); !reflect.DeepEqual(before, after) {
+				t.Error("refused rebind changed server records")
 				for path, data := range before {
 					if after[path] != data {
 						t.Errorf("changed %s", path)
 					}
 				}
 				for path := range after {
-					if _, ok := before[path]; !ok && !strings.HasSuffix(path, ".lock") {
+					if _, ok := before[path]; !ok {
 						t.Errorf("added %s", path)
 					}
 				}
@@ -155,7 +217,7 @@ func TestRebindPersistenceReplayAndPreservedRecords(t *testing.T) {
 	if err := writeJSON(f.data, "hosts.json", hostRegistry{Hosts: []hostRecord{{HostHeartbeat: api.HostHeartbeat{ClientID: "preserved-host"}, LastHeartbeat: f.srv.now()}}}); err != nil {
 		t.Fatal(err)
 	}
-	before := treeSnapshot(t, f.data)
+	before := rebindRecordSnapshot(t, f.data)
 	local := api.LocalRemote("policy-client", strings.Repeat("a", 64))
 	request := api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: local}
 	first, err := f.project.Rebind(t.Context(), "rebind-key", request)
@@ -174,7 +236,7 @@ func TestRebindPersistenceReplayAndPreservedRecords(t *testing.T) {
 		if path == filepath.Join(f.data, "projects.json") {
 			continue
 		}
-		if after := treeSnapshot(t, f.data)[path]; after != data {
+		if after := rebindRecordSnapshot(t, f.data)[path]; after != data {
 			t.Fatalf("changed %s", path)
 		}
 	}
@@ -266,12 +328,12 @@ func TestRebindFailedRegistryVoidsAttempt(t *testing.T) {
 
 func TestRebindUnboundProjectUsesRegistration(t *testing.T) {
 	f := newPolicyFixture(t, Hooks{})
-	before := treeSnapshot(t, f.data)
+	before := rebindRecordSnapshot(t, f.data)
 	_, err := f.project.Rebind(t.Context(), "unbound-key", api.ProjectBindingUpdate{Remote: "https://example.invalid/new"})
 	if !api.IsCode(err, api.CodeInvalidRequest) {
 		t.Fatalf("unbound rebind: %v", err)
 	}
-	if !reflect.DeepEqual(before, treeSnapshot(t, f.data)) {
+	if !reflect.DeepEqual(before, rebindRecordSnapshot(t, f.data)) {
 		t.Fatal("unbound rebind wrote records")
 	}
 }
