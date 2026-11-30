@@ -244,7 +244,7 @@
   "remote.error_binding_busy": "進行中の作業によりリポジトリの設定ができません",
   "remote.local_requires_checkout": "ローカル設定には bare でない Git checkout が必要です。",
   "remote.local_server_old": "サーバーのバージョンが古いためローカル設定を使用できません。先にサーバーを更新してください。",
-  "remote.local_binding_deferred": "プロジェクトに進行中の作業があるため、設定を保留します。作業終了後の次の登録でローカルリポジトリを設定します。",
+  "remote.local_binding_deferred": "進行中の作業があるか、作業がないことを確認できないため、設定を保留します。作業またはボードの問題を解決した後の登録でローカルリポジトリを設定できます。",
   "remote.binding_mismatch_local": "プロジェクト {{.V0}} は別のローカルリポジトリに設定されています。",
   "remote.binding_mismatch_origin": "プロジェクト {{.V0}} は別の origin リポジトリに設定されています。"
 }

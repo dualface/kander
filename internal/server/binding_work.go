@@ -17,6 +17,15 @@ type BindingBlockers struct {
 	Cards, Integrations, GroupLeases, StartOrders, Groups []string
 }
 
+// bindingScanError distinguishes an incomplete board inventory from failures to
+// read checkpoint members or service records. Automatic binding can defer only
+// the inventory case without losing access to an otherwise readable project.
+type bindingScanError struct{ problem board.Problem }
+
+func (e *bindingScanError) Error() string {
+	return "cannot inspect binding work: " + e.problem.Message
+}
+
 func (b BindingBlockers) Empty() bool {
 	return len(b.Cards)+len(b.Integrations)+len(b.GroupLeases)+len(b.StartOrders)+len(b.Groups) == 0
 }
@@ -50,9 +59,6 @@ func (p *project) bindingBlockers() (b BindingBlockers, err error) {
 		return b, err
 	}
 	membership := snapshot.GroupMembership()
-	if len(membership.Problems) > 0 {
-		return b, fmt.Errorf("cannot inspect binding work: %s", membership.Problems[0].Message)
-	}
 	for id, entry := range snapshot.Entries {
 		if entry.State == "working" || entry.State == "review" {
 			b.Cards = append(b.Cards, id)
@@ -98,6 +104,11 @@ func (p *project) bindingBlockers() (b BindingBlockers, err error) {
 		return b, err
 	}
 	for _, checkpoint := range checkpoints {
+		for id := range checkpoint.Members {
+			if _, err := snapshot.Document(id); err != nil {
+				return b, fmt.Errorf("group %s member %s cannot be read: %w", checkpoint.GroupID, id, err)
+			}
+		}
 		active, err := bindingGroupActive(snapshot, checkpoint)
 		if err != nil {
 			return b, err
@@ -105,6 +116,12 @@ func (p *project) bindingBlockers() (b BindingBlockers, err error) {
 		if active {
 			b.Groups = append(b.Groups, checkpoint.GroupID)
 		}
+	}
+	// A rejected or unreadable unrelated entry may hide active work. Keep the
+	// project unbound instead of certifying this incomplete inventory as idle.
+	// Checkpoint reads above remain fatal even in the automatic mode.
+	if len(membership.Problems) > 0 {
+		return b, &bindingScanError{problem: membership.Problems[0]}
 	}
 	return b, nil
 }

@@ -1,6 +1,10 @@
 package server
 
-import "github.com/dualface/kander/v2/api"
+import (
+	"errors"
+
+	"github.com/dualface/kander/v2/api"
+)
 
 // bindRepository serializes binding decisions with all project work. The project
 // lock precedes Server.mu so registration cannot deadlock with board writes.
@@ -30,6 +34,10 @@ func (s *Server) bindRepository(p *project, req api.RegisterProject) (api.Projec
 		if binding != "" {
 			blockers, err := p.bindingBlockers()
 			if err != nil {
+				var incomplete *bindingScanError
+				if req.Mode == "" && errors.As(err, &incomplete) {
+					return p.view(), false, nil
+				}
 				return api.Project{}, false, err
 			}
 			if !blockers.Empty() {
