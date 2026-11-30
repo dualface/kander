@@ -176,6 +176,7 @@ func indexWriteRoutes() map[string]string {
 		"POST " + project + "/issues/results/save":                "control",
 		"POST " + project + "/snapshot":                           "read",
 		"POST " + project + "/check":                              "read",
+		"POST " + project + "/binding":                            "control",
 		"PUT " + project + "/policy":                              "control",
 		"PUT " + task + "/residuals":                              "control",
 		"POST " + project + "/residuals/triage/agent":             "control",

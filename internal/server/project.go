@@ -60,6 +60,10 @@ type project struct {
 	// neither take effect nor void its audit line; policy writes then wait
 	// for the startup recovery of a restart.
 	policyBroken bool
+	// Binding audit failures stop further changes until startup recovery.
+	bindingBroken bool
+	// bindingFaultHook interrupts a binding write at a named stage in tests.
+	bindingFaultHook func(string)
 	// policyFaultHook interrupts a policy write at a named stage in tests.
 	policyFaultHook func(stage string)
 	// policyAppendFault fails an audit append after its line was written, as a
@@ -93,8 +97,11 @@ func (p *project) open() error {
 	if err := ensureDir(p.root, "control"); err != nil {
 		return err
 	}
-	// Offline maintenance neither reads nor writes the project policy.
+	// Offline maintenance leaves policy and binding audit recovery to startup.
 	if p.server.maintenance == nil {
+		if err := p.openBindingAudit(); err != nil {
+			return err
+		}
 		if err := p.openPolicy(); err != nil {
 			return err
 		}

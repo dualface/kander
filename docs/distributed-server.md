@@ -18,7 +18,7 @@ The first version trusts its network: there is no login and no role model, one s
   server.lock            exclusive lock; a second instance is refused
   server-listen.json     address the serving instance listens on; removed when it stops
   secret.json            server secret that derives claim tokens (0600)
-  projects.json          registry: id, name, remote, created_at
+  projects.json          registry: id, name, remote, created_at; binding_revisions by project ID
   hosts.json             hosts that sent heartbeats: last heartbeat, worker, recent worker IDs, reported projects
   projects/<name>-<hash>/  lowercase name (first 48 characters) and name hash
     upload.<random>/    private incoming v1 board, removed after import or on restart
@@ -50,6 +50,7 @@ The first version trusts its network: there is no login and no role model, one s
       policy.json                the project policy (absent while unset)
       residual-activation.json   the time the server first opened the project with the residual ledger; written once
       policy-audit.jsonl         one line per project policy write and void
+      binding-audit.jsonl        repository binding write attempts and voids
 ```
 
 A project name is an identifier, never a path: an ASCII letter, then up to 127 ASCII letters, digits, `_` or `-` (`^[A-Za-z][A-Za-z0-9_-]{0,127}$`). Clients (configuration, `kander init --project`) and the server (registration, `import`, `maintain`) refuse any other name and state the rule; nothing is rewritten or filtered.
@@ -109,6 +110,25 @@ A local project's start order can target only the host whose `ClientID` matches 
 Without a remote, the user accepts four consequences: no off-host backup, operation on one host only, no PR or external CI, and one fewer independent comparison against a remote. Kander supplies no substitute for those facilities. Worktree isolation, task-group integration and completion gates remain required; local transport is implemented separately from binding.
 
 `kander server` opens the data directory, takes `server.lock`, recovers every project's interrupted board transactions (`board.RecoverTransactions`), settles claims from the committed card state, extends their startup leases, reconciles the task index, logs one `project` line per project with its name, ID and board path, and only then reports ready. Until ready, domain routes answer `not_ready` (503).
+
+### Explicit repository rebinding
+
+Use `kander init --rebind [--local] [--yes]` to replace a project's trusted repository. The default target is this checkout's origin; `--local` selects its canonical local identity. This is also the recovery path after moving a local repository or changing client home. Registration never automatically replaces an existing binding. A missing origin suggests `--local`; a missing project must first be registered with ordinary `init`. Server protocol 6 is required; older servers are refused before a binding request.
+
+The client displays the current and target bindings and asks for `y` or `Y`. A nonterminal caller or `--json` must supply `--yes` (`interactive_required`, exit 2 otherwise). An unchanged target sends no binding request and succeeds. `--yes` confirms only rebinding: the independent policy initialization confirmation retains its existing behavior. Normal init registration, sparse overlay writes, rules references and host registration follow a successful change.
+
+`POST /api/v1/projects/{project}/binding` takes `api.ProjectBindingUpdate` (`expected_remote`, `remote`) and requires `Idempotency-Key` and a client identity. The target must be a safe origin URL or canonical local identity. Under the project lock, a mismatched expectation returns `revision_conflict` (409); any of the five [in-flight work categories](#repository-bindings) returns `binding_busy` (409) with IDs and remedies. Both leave records unchanged. The same lock serializes the decision with newly starting work. There is no operation to clear a binding back to unbound.
+
+A successful change replaces the binding and its monotonic revision atomically in `projects.json`. It preserves cards, project policy, hosts and start orders. First it durably appends an attempt to `control/binding-audit.jsonl`, recording server time, client ID, old and new bindings, idempotency key, receipt scope, revision and original response. Recovery appends void entries for attempts beyond the committed revision; old entries are never rewritten. Damaged or torn lines are retained and reported in the server log, as for policy audit recovery. Idempotency receipts, including recovery of an applied pending receipt, replay the original response without another change or audit attempt. Rebinding uses the existing trusted-network boundary. Embedders should [restrict the route separately](embedding.md#repository-binding-authorization).
+
+Before confirmation, the client compares both directions of ancestry on the project policy's mainline branches: `main` for `main-only`, and `develop` plus `main` for `main-develop`. Missing commits produce a warning naming the branch and direction. Remote refs are read through the origin transport. If a branch cannot be read or a remote commit object is unavailable locally, it warns that comparison is unavailable; it never fetches, pushes or advances a branch. Local-to-local identity changes skip comparison because the old digest does not locate its checkout. Warnings do not block a confirmed change. Synchronize the branches yourself first. Other branches, including a card's `INTEGRATION_TARGET` such as `v2`, also need your own verification and synchronization.
+
+Old evidence refs remain in the previous repository. After confirming they are no longer needed, inspect and delete them manually:
+
+- Old origin: list with `git ls-remote <old-origin-url> 'refs/heads/kander/<project-id>/*'`. Delete each confirmed obsolete ref with `git push <old-origin-url> --delete <full-ref>`. Substitute the old URL explicitly if origin now names another repository.
+- Old local checkout: run `git -C <old-checkout> for-each-ref refs/kander/evidence/<project-id>/`, then `git -C <old-checkout> update-ref -d <full-ref> <observed-sha>` for each confirmed obsolete ref.
+
+Do not remove refs still needed by another project or unfinished work. Rebinding never attempts this cleanup: the old repository may be inaccessible and cleanup failure must not make the binding result uncertain.
 
 ## Task decision records
 

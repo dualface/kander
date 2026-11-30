@@ -1,0 +1,16 @@
+{
+  "remote.rebind_yes_requires_rebind": "--yes requires --rebind.",
+  "remote.rebind_server_old": "The server does not support rebinding. Upgrade the server first (protocol 6 required).",
+  "remote.rebind_no_origin": "This checkout has no origin. Use kander init --rebind --local to bind it locally.",
+  "remote.rebind_project_missing": "Project {{.V0}} is not registered. Run kander init without --rebind first.",
+  "remote.rebind_needs_yes": "kander init --rebind requires a terminal or --yes; --yes confirms only the repository change.",
+  "remote.rebind_preview": "Current binding: {{.V0}}\nTarget binding: {{.V1}}",
+  "remote.rebind_confirm": "Change the trusted repository? [y/N] ",
+  "remote.rebind_local": "local (client {{.V0}}, repository {{.V1}})",
+  "remote.rebind_unbound": "unbound",
+  "remote.rebind_ref_unavailable": "The repository branch cannot be read.",
+  "remote.rebind_unchecked": "Cannot compare branch {{.V0}} between the current and target repositories (missing branch, unreachable repository, or commit object unavailable locally). Check and synchronize it yourself; no fetch is performed.",
+  "remote.rebind_missing_target": "Target branch {{.V0}} is missing commits from the current repository. Synchronize it before rebinding (push when the target is origin). Rebinding will still proceed if confirmed.",
+  "remote.rebind_missing_current": "Current branch {{.V0}} is missing commits from the target repository. Synchronize it before rebinding. Rebinding will still proceed if confirmed.",
+  "remote.rebind_project_unbound": "The project is unbound. Run kander init without --rebind first."
+}

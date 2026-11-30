@@ -67,11 +67,11 @@ func localLaunchClosePlan(t *testing.T, s *remote.Session, card api.Task, base, 
 	if _, err := s.Client.Project(s.Info.ID).RecordResiduals(t.Context(), "", card.TaskID, api.ResidualRecord{None: true}, credential.Claim()); err != nil {
 		t.Fatal(err)
 	}
-	plan := board.ReviewPlan{Schema: 1, PolicyRevision: s.PolicyRevision(), PlanID: "local-launch-plan", Sealed: true, Author: "executor", Basis: "local lifecycle fixture", CWD: "project:" + s.Info.ID, ReportLanguage: "en", TaskIDs: []string{card.TaskID}, Batches: []board.ReviewPlanBatch{{BatchID: "local-launch-batch", TaskIDs: []string{card.TaskID}, Base: base, TargetCommit: head, Requirements: map[string]string{"PMQA": "N/A: fixture", "Security": "N/A: fixture"}}}}
+	plan := board.ReviewPlan{Schema: 1, PolicyRevision: s.PolicyRevision(), PlanID: "local-launch-plan-" + card.TaskID, Sealed: true, Author: "executor", Basis: "local lifecycle fixture", CWD: "project:" + s.Info.ID, ReportLanguage: "en", TaskIDs: []string{card.TaskID}, Batches: []board.ReviewPlanBatch{{BatchID: "local-launch-batch-" + card.TaskID, TaskIDs: []string{card.TaskID}, Base: base, TargetCommit: head, Requirements: map[string]string{"PMQA": "N/A: fixture", "Security": "N/A: fixture"}}}}
 	if _, err := s.Project.ReviewPlan(t.Context(), "", plan, credential.Claim()); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := s.Project.ReviewBatchView(t.Context(), "local-launch-batch")
+	raw, err := s.Project.ReviewBatchView(t.Context(), "local-launch-batch-"+card.TaskID)
 	if err != nil {
 		t.Fatal(err)
 	}

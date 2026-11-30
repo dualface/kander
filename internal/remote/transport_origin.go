@@ -162,3 +162,24 @@ func singlePushRemote(ctx context.Context, dir, expected string) error {
 	}
 	return nil
 }
+
+// ReadRef inspects a binding candidate by its URL, including an old origin
+// that is no longer configured in the checkout. It never fetches objects.
+func (t originTransport) ReadRef(ctx context.Context, dir, ref string) (string, error) {
+	if !api.SafeGitRemote(t.expected) {
+		return "", errors.New(config.Text("remote.git_unsafe_origin"))
+	}
+	target, err := absoluteRemote(ctx, dir, t.expected)
+	if err != nil {
+		return "", err
+	}
+	text, err := t.git(ctx, dir, "ls-remote", "--refs", "--", target, ref)
+	if err != nil {
+		return "", err
+	}
+	sha, name, found := strings.Cut(text, "\t")
+	if !found || name != ref || !api.CommitSHA(sha) {
+		return "", errors.New(config.Text("remote.rebind_ref_unavailable"))
+	}
+	return sha, nil
+}

@@ -24,8 +24,8 @@ const confirmPattern = "POST /api/v1/projects/{project}/tasks/{task}/confirm"
 
 func TestConfirmRouteInventory(t *testing.T) {
 	routes := publicserver.Routes()
-	if len(routes) != 99 {
-		t.Fatalf("routes = %d, want 99 (79 at the delivery base plus confirm, server gc, the project read, the policy read and write, the host list and heartbeat, the five start order routes, and the eight residual ledger routes)", len(routes))
+	if len(routes) != 100 {
+		t.Fatalf("routes = %d, want 100 (79 at the delivery base plus confirm, server gc, the project read, the policy read and write, the host list and heartbeat, the five start order routes, the eight residual ledger routes, and repository rebinding)", len(routes))
 	}
 	for _, route := range routes {
 		if route.Pattern == confirmPattern && route.Authorized {

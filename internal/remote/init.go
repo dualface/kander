@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,21 +18,26 @@ import (
 // creates a local board.
 func NewInitCommand() *cobra.Command {
 	var url, name string
-	var local bool
+	var local, rebind, yes bool
 	c := &cobra.Command{
 		Use:  "init [project-path]",
 		Args: command.Args(0, 1),
 	}
 	c.RunE = func(_ *cobra.Command, args []string) error {
-		return runInit(args, url, c.Flags().Changed("server"), name, c.Flags().Changed("project"), local)
+		if c.Flags().Changed("yes") && !rebind {
+			return command.Usage("remote.rebind_yes_requires_rebind")
+		}
+		return runInit(args, url, c.Flags().Changed("server"), name, c.Flags().Changed("project"), local, rebind, yes)
 	}
 	c.Flags().StringVar(&url, "server", "", "")
 	c.Flags().StringVar(&name, "project", "", "")
 	c.Flags().BoolVar(&local, "local", false, "")
+	c.Flags().BoolVar(&rebind, "rebind", false, "")
+	c.Flags().BoolVar(&yes, "yes", false, "")
 	return c
 }
 
-func runInit(args []string, url string, urlGiven bool, name string, nameGiven bool, local bool) error {
+func runInit(args []string, url string, urlGiven bool, name string, nameGiven bool, local, rebind, yes bool) error {
 	dir, err := os.Getwd()
 	if err != nil {
 		return fail(err)
@@ -67,6 +73,17 @@ func runInit(args []string, url string, urlGiven bool, name string, nameGiven bo
 	}
 	ctx, cancel := commandContext()
 	defer cancel()
+	if rebind {
+		if err := rebindCheckout(ctx, cfg, dir, local, yes); err != nil {
+			return fail(err)
+		}
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return fail(ctx.Err())
+		}
+		var finish context.CancelFunc
+		ctx, finish = commandContext()
+		defer finish()
+	}
 	session, err := OpenWith(ctx, cfg, dir, OpenOptions{QuietPolicy: true, LocalBinding: local})
 	if err != nil {
 		return fail(err)

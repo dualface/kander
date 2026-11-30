@@ -103,9 +103,10 @@ type Server struct {
 	hosts        hostBook
 	sweepWorkers sync.WaitGroup
 
-	mu       sync.Mutex
-	projects map[string]*project
-	byName   map[string]string
+	mu               sync.Mutex
+	bindingRevisions map[string]uint64
+	projects         map[string]*project
+	byName           map[string]string
 }
 
 func (s *Server) now() time.Time { return s.clock().UTC() }
@@ -260,7 +261,8 @@ func closingError() *api.Error {
 }
 
 type registry struct {
-	Projects []api.Project `json:"projects"`
+	Projects         []api.Project     `json:"projects"`
+	BindingRevisions map[string]uint64 `json:"binding_revisions,omitempty"`
 }
 
 func (s *Server) load() error {
@@ -286,6 +288,14 @@ func (s *Server) load() error {
 	}
 	if err := s.loadHosts(); err != nil {
 		return err
+	}
+	var reg registry
+	if _, err := readJSON(s.data, "projects.json", &reg); err != nil {
+		return err
+	}
+	s.bindingRevisions = reg.BindingRevisions
+	if s.bindingRevisions == nil {
+		s.bindingRevisions = map[string]uint64{}
 	}
 	projects, err := readRegistry(s.data)
 	if err != nil {
@@ -406,7 +416,7 @@ func (s *Server) writeRegistry() error {
 			return err
 		}
 	}
-	reg := registry{}
+	reg := registry{BindingRevisions: s.bindingRevisions}
 	for _, p := range s.projects {
 		stored := p.info
 		stored.BoardPath = ""

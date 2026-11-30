@@ -55,6 +55,8 @@ The code of a failure is the first of these that applies:
 7. A program not on `PATH`: `executable_not_found`.
 8. Everything else: `failed`.
 
+The repository rebinding route uses `revision_conflict` (HTTP 409) when `expected_remote` differs from the current binding. It uses `binding_busy` (HTTP 409) for in-flight work, and `invalid_request` for an invalid target or missing idempotency key. These preflight refusals leave the registry and audit unchanged.
+
 ## Notices and stream lines
 
 | `code` | Where | Meaning |
@@ -68,6 +70,8 @@ The code of a failure is the first of these that applies:
 | `project_policy_ignored` | `config`, `policy show`, any command that opens the service | A key of the project policy that this version does not know is ignored |
 | `project_policy_override` | `config`, `doctor` | A configuration file value differs from the project policy, which applies |
 | `project_policy_cache_failed` | `policy`, any command that opens the service | The project policy cache could not be written |
+| `binding_change` | `init --rebind` | The current and target repository bindings of the requested change |
+| `binding_sync_missing`, `binding_sync_unchecked` | `init --rebind` | A mainline branch lacks commits in the stated direction, or comparison is unavailable; warnings do not block a confirmed change |
 | `project_policy_init_failed` | `init` | The policy step of `init` failed; the binding stands |
 | `project_rules_commit` | `init` | `init` wrote project rules files (listed in `rules_files`); commit and push them |
 | `project_rules_not_written`, `project_rules_not_git` | `init` | A project rules file was not written: an error, or a directory outside Git; the binding stands |
@@ -103,6 +107,7 @@ A form that needs an answer in a terminal, or hands the terminal to an agent, is
 | Form | Why |
 | --- | --- |
 | `install` | The wizard asks questions |
+| `kander init --rebind` without `--yes`, when the target differs | Confirms changing the trusted repository; `--yes` only confirms this change and leaves policy initialization independent |
 | `uninstall` without `--yes` | It asks for a confirmation (with `--yes` the result lists the items) |
 | `pick` and `start` without a task ID | They ask which card |
 | `start`, `resume` (a takeover or a continuation), `orchestrate`, `issue triage`, `issue result --action start` with the `foreground` or `console` launcher | The agent takes the terminal, or a console window, of the person who ran the command |
