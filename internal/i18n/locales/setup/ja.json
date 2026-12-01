@@ -14,7 +14,7 @@
   "setup.header_language": "言語 {{.V0}}",
   "setup.host_unhealthy": "ホストの確認で問題が見つかりました。ホストの段を参照してください。",
   "setup.init_action": "プロジェクトのルールファイルが Kander ルール入口を参照していません。\nKander を使う各プロジェクトで実行してください：",
-  "setup.init_commit": "その後、kander init が示すルールファイルをコミットしてプッシュしてください。",
+  "setup.init_commit": "その後、kander init が示すルールファイルをコミットし、プロジェクトが origin にバインドされている場合はプッシュしてください。",
   "setup.init_project_path": "プロジェクトのパス",
   "setup.install_cancelled": "インストールを取り消しました。何も書き込んでいません。",
   "setup.list_separator": "、",

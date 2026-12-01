@@ -14,7 +14,7 @@
   "setup.header_language": "language {{.V0}}",
   "setup.host_unhealthy": "The host check found problems; see the host section.",
   "setup.init_action": "The project rules files do not reference the Kander rules entry.\nRun kander init in every project that uses Kander:",
-  "setup.init_commit": "Then commit and push the rules files kander init lists.",
+  "setup.init_commit": "Then commit the rules files kander init lists, and push them when the project is bound to origin.",
   "setup.init_project_path": "project path",
   "setup.install_cancelled": "Installation cancelled. Nothing was written.",
   "setup.list_separator": ", ",

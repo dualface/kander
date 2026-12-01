@@ -34,5 +34,8 @@
   "projectrules.legacy_config_migrated": "Moved these settings into {{.V1}}: {{.V0}}",
   "projectrules.legacy_config_conflicts": "{{.V1}} already sets {{.V0}}; its values stay and the old ones were not moved.",
   "projectrules.legacy_config_retained": "The project overlay cannot hold {{.V0}}; {{.V1}} stays until you move them into the global configuration or delete it.",
-  "projectrules.legacy_repair_failed": "Could not clean up the project install leftovers: {{.V0}}"
+  "projectrules.legacy_repair_failed": "Could not clean up the project install leftovers: {{.V0}}",
+  "projectrules.init_commit_hint_local": "Commit the project rules files kander init wrote to the branch that tasks start from: until they are committed there, task worktrees do not load the Kander rules.",
+  "projectrules.start_reference_missing_local": "{{.V0}} at {{.V2}} (start branch {{.V1}}) does not reference the Kander rules entry, so the agent would start without the Kander rules. Run kander init, commit {{.V0}} to {{.V1}}, then start again.",
+  "projectrules.start_reference_files_missing_local": "Neither {{.V0}} nor {{.V3}} exists at {{.V2}} (start branch {{.V1}}), so the agent would start without the Kander rules. Run kander init, commit {{.V3}} to {{.V1}}, then start again."
 }

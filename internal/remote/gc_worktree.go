@@ -349,7 +349,7 @@ func (r *gcRun) judgeWorktree(ctx context.Context, w gcWorktree, repos map[strin
 		}
 	}
 	if err := repos[repo].origin; err != nil {
-		return config.Text("gc.client_origin_unverified", repo, err.Error()), false, repo
+		return r.bindingText("gc.client_origin_unverified", repo, err.Error()), false, repo
 	}
 	target, err := board.IntegrationTargetOf(card.Text)
 	if err != nil {
@@ -363,13 +363,13 @@ func (r *gcRun) judgeWorktree(ctx context.Context, w gcWorktree, repos map[strin
 	case resolved.err != nil:
 		return resolved.err.Error(), false, repo
 	case resolved.commit != "" && !resolved.present:
-		return config.Text("gc.client_fetch_deferred", target), true, repo
+		return r.bindingText("gc.client_fetch_deferred", target), true, repo
 	case resolved.commit != "":
 		contained, err := r.ancestor(ctx, repo, tip, resolved.commit)
 		if err != nil && r.opts.DryRun {
 			// Without lazy fetch a partial clone may miss an object the
 			// ancestry needs; the run fetches the target first.
-			return config.Text("gc.client_fetch_deferred", target), true, repo
+			return r.bindingText("gc.client_fetch_deferred", target), true, repo
 		}
 		if err != nil {
 			return err.Error(), false, repo
@@ -387,7 +387,7 @@ func (r *gcRun) judgeWorktree(ctx context.Context, w gcWorktree, repos map[strin
 			return "", false, repo
 		}
 	}
-	return config.Text("gc.client_unintegrated", tip, target), false, repo
+	return r.bindingText("gc.client_unintegrated", tip, target), false, repo
 }
 
 // localExecution is the reason to keep a worktree while this host can still
@@ -567,4 +567,11 @@ func (r *gcRun) worktreeLocation(task string, generation uint64, path string) (a
 	}
 	main, ok = projectWorktreeMain(path, task, generation)
 	return main, main, ok
+}
+
+func (r *gcRun) bindingText(id string, args ...any) string {
+	if api.IsLocalRemote(r.s.Info.Remote) {
+		id = strings.Replace(id, "gc.client_", "gc.client_local_", 1)
+	}
+	return config.Text(id, args...)
 }

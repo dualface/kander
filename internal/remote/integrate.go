@@ -180,7 +180,7 @@ func (s *Session) Integrate(ctx context.Context, dir string, options Integration
 		}
 		if attempt == nil || attempt.Retired || attempt.Failed {
 			if len(state.Attempts) >= 32 {
-				return api.Integration{}, integrationFailure("remote.integration_recovery_required")
+				return api.Integration{}, s.transportFailure("integration_recovery_required")
 			}
 			carried := carriedAutoMerge(&state)
 			request, err := s.prepareIntegration(ctx, dir, options, actor, carried)
@@ -236,7 +236,7 @@ func (s *Session) Integrate(ctx context.Context, dir string, options Integration
 		if current.Status == api.ClaimReleased {
 			call := attempt.Actions["release"]
 			if call == nil || call.Failed {
-				return api.Integration{}, integrationFailure("remote.integration_recovery_required")
+				return api.Integration{}, s.transportFailure("integration_recovery_required")
 			}
 			if _, err := s.integrationActionCall(ctx, dir, journal, &state, attempt, "release", proof); err != nil {
 				return api.Integration{}, err
@@ -250,7 +250,7 @@ func (s *Session) Integrate(ctx context.Context, dir string, options Integration
 			continue
 		}
 		if !api.ClaimStands(current.Status) {
-			return api.Integration{}, integrationFailure("remote.integration_recovery_required")
+			return api.Integration{}, s.transportFailure("integration_recovery_required")
 		}
 		credential, found, err := s.credentialFor(current.ID, attempt.Request.ExecutionID)
 		if err != nil {
@@ -372,7 +372,7 @@ func (s *Session) Integrate(ctx context.Context, dir string, options Integration
 					continue
 				}
 				if verifyErr != nil || !contains {
-					return api.Integration{}, errors.Join(pushErr, verifyErr, integrationFailure("remote.integration_recovery_required"))
+					return api.Integration{}, errors.Join(pushErr, verifyErr, s.transportFailure("integration_recovery_required"))
 				}
 			}
 		}
@@ -385,7 +385,7 @@ func (s *Session) Integrate(ctx context.Context, dir string, options Integration
 	if last == retireTargetMoved {
 		return api.Integration{}, integrationFailure("remote.integration_target_moving")
 	}
-	return api.Integration{}, integrationFailure("remote.integration_recovery_required")
+	return api.Integration{}, s.transportFailure("integration_recovery_required")
 }
 
 // integrationMoved reports whether a refused action followed a move of the

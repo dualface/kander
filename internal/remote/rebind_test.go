@@ -366,3 +366,12 @@ func TestRebindWarnsWhenPreviousLocalRepositoryIsAnotherCheckout(t *testing.T) {
 		t.Fatal("rebind fetched the old checkout's unpublished commit")
 	}
 }
+
+func TestBindingBusyHasOnlyOneLocalizedPrefix(t *testing.T) {
+	message := "cards [task]: complete them, or archive or trash them on the user's decision"
+	code, text, ok := classify(&api.Error{Code: api.CodeBindingBusy, Message: message})
+	prefix := config.Text("remote.error_binding_busy")
+	if !ok || code != api.CodeBindingBusy || strings.Count(text, prefix) != 1 || strings.Contains(text, "todo/backlog") || !strings.Contains(text, message) {
+		t.Fatalf("code=%s text=%s", code, text)
+	}
+}

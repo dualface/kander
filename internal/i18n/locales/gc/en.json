@@ -72,5 +72,8 @@
   "gc.client_lazy_fetch_deferred": "this Git cannot be kept from fetching missing objects of this partial clone (it needs Git 2.45 or later), so a dry run does not probe it; the run decides after its fetch",
   "gc.client_still_registered": "the worktree directory {{.V0}} is gone, but Git still registers it; the branch, the intent and the removal record stay for the next run",
   "gc.client_registration_unknown": "the worktree directory {{.V0}} is gone, but whether Git still registers it cannot be checked; the branch, the intent and the removal record stay for the next run: {{.V1}}",
-  "gc.client_identity_mismatch": "the identity marker {{.V0}} does not name this project; nothing below its directory is cleaned until it is checked by hand"
+  "gc.client_identity_mismatch": "the identity marker {{.V0}} does not name this project; nothing below its directory is cleaned until it is checked by hand",
+  "gc.client_local_unintegrated": "the branch tip {{.V0}} is not contained in {{.V1}}, and it is neither the base commit nor a published delivery",
+  "gc.client_local_fetch_deferred": "{{.V0}} names a commit this repository does not have yet",
+  "gc.client_local_origin_unverified": "{{.V0}} is not verified as the project's bound local repository, so integration and delivery cannot be checked: {{.V1}}"
 }

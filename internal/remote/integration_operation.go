@@ -81,7 +81,7 @@ func (s *Session) integrationActionCall(ctx context.Context, dir string, journal
 		return api.Integration{}, err
 	}
 	if observation.Integration == nil || observation.Integration.Request.ExecutionID != attempt.Request.ExecutionID {
-		return api.Integration{}, integrationFailure("remote.integration_recovery_required")
+		return api.Integration{}, s.transportFailure("integration_recovery_required")
 	}
 	head, err := s.integrationTarget(ctx, dir, attempt.Request.TargetRef)
 	if err != nil {
@@ -100,7 +100,7 @@ func (s *Session) integrationActionCall(ctx context.Context, dir string, journal
 				return api.Integration{}, err
 			}
 			if !contains {
-				return api.Integration{}, integrationFailure("remote.integration_recovery_required")
+				return api.Integration{}, s.transportFailure("integration_recovery_required")
 			}
 			observation, err = s.Project.IntegrationObservation(ctx, id)
 			if err != nil {
@@ -111,7 +111,7 @@ func (s *Session) integrationActionCall(ctx context.Context, dir string, journal
 				return api.Integration{}, err
 			}
 			if observation.Integration == nil || observation.Integration.Request.ExecutionID != attempt.Request.ExecutionID || again != head && observed == confirmObservations-1 {
-				return api.Integration{}, integrationFailure("remote.integration_recovery_required")
+				return api.Integration{}, s.transportFailure("integration_recovery_required")
 			}
 			if again == head {
 				break

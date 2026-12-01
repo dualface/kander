@@ -54,6 +54,6 @@ info|
 action|Tip: The project rules files do not reference the Kander rules entry.
 info|Run kander init in every project that uses Kander:
 info|  cd ~/works/demo && kander init
-info|Then commit and push the rules files kander init lists.
+info|Then commit the rules files kander init lists, and push them when the project is bound to origin.
 info|
 warn|Check finished: 4 problem(s), 2 tip(s). Files: 1 created, 1 deleted, 3 updated.

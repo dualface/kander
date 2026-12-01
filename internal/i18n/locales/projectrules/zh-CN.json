@@ -34,5 +34,8 @@
   "projectrules.legacy_config_migrated": "已把这些设置移入 {{.V1}}：{{.V0}}",
   "projectrules.legacy_config_conflicts": "{{.V1}} 已设置 {{.V0}}；保留其中的值，旧值未迁移。",
   "projectrules.legacy_config_retained": "项目 overlay 不能保存 {{.V0}}；{{.V1}} 保留，请把这些设置移入全局配置或删除该文件。",
-  "projectrules.legacy_repair_failed": "未能清理项目安装遗留：{{.V0}}"
+  "projectrules.legacy_repair_failed": "未能清理项目安装遗留：{{.V0}}",
+  "projectrules.init_commit_hint_local": "请把 kander init 写入的项目规则文件提交到任务的启动分支：提交之前，任务 worktree 读不到 Kander 规则。",
+  "projectrules.start_reference_missing_local": "{{.V2}}（启动分支 {{.V1}}）中的 {{.V0}} 未引用 Kander 规则入口，Agent 启动后会读不到 Kander 规则。请运行 kander init，把 {{.V0}} 提交到 {{.V1}}，然后重新启动。",
+  "projectrules.start_reference_files_missing_local": "{{.V2}}（启动分支 {{.V1}}）中既没有 {{.V0}} 也没有 {{.V3}}，Agent 启动后会读不到 Kander 规则。请运行 kander init，把 {{.V3}} 提交到 {{.V1}}，然后重新启动。"
 }

@@ -49,10 +49,10 @@ func (s *Session) autoMerge(ctx context.Context, dir string, options Integration
 	if adopted, err := adoptAutoMerge(ctx, dir, carried, request, source); adopted || err != nil {
 		return err
 	}
-	if err := gitIdentity(ctx, dir); err != nil {
+	if err := s.gitIdentity(ctx, dir); err != nil {
 		return err
 	}
-	tree, conflicts, err := mergeTree(ctx, dir, target, source)
+	tree, conflicts, err := s.mergeTree(ctx, dir, target, source)
 	if err != nil {
 		return err
 	}
@@ -140,14 +140,14 @@ func autoMergeMessage(options IntegrationOptions, request *api.IntegrationReques
 
 // gitIdentity requires the repository to configure the author and committer
 // itself. Git never guesses one from the host name for a kander-made commit.
-func gitIdentity(ctx context.Context, dir string) error {
+func (s *Session) gitIdentity(ctx context.Context, dir string) error {
 	for _, name := range []string{"GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"} {
 		result, err := gitStatus(ctx, dir, "-c", "user.useConfigOnly=true", "var", name)
 		if err != nil {
 			return err
 		}
 		if result.Code != 0 {
-			return integrationFailure("remote.integration_auto_merge_identity")
+			return s.transportFailure("integration_auto_merge_identity")
 		}
 	}
 	return nil
@@ -157,7 +157,7 @@ func gitIdentity(ctx context.Context, dir string) error {
 // object name on the first line is a conflict, and the listed paths follow;
 // every other non-zero status is a Git error, and status 129 (an unknown
 // option) means Git is older than 2.38.
-func mergeTree(ctx context.Context, dir, target, source string) (string, []string, error) {
+func (s *Session) mergeTree(ctx context.Context, dir, target, source string) (string, []string, error) {
 	result, err := gitStatus(ctx, dir, "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", target, source)
 	if err != nil {
 		return "", nil, err
@@ -182,7 +182,7 @@ func mergeTree(ctx context.Context, dir, target, source string) (string, []strin
 		}
 		return "", paths, nil
 	case result.Code == 129:
-		return "", nil, integrationFailure("remote.integration_auto_merge_git_version", minimalGit)
+		return "", nil, s.transportFailure("integration_auto_merge_git_version", minimalGit)
 	default:
 		return "", nil, integrationFailure("remote.git_unverified")
 	}

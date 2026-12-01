@@ -104,16 +104,17 @@ func runInit(args []string, url string, urlGiven bool, name string, nameGiven bo
 	}
 	if command.JSON() {
 		rules := writeProjectReferences(dir)
-		rules.report()
+		rules.report(bindingKind(session.Info.Remote) != "origin")
 		initPolicyStep(ctx, session, cfg)
 		return command.Exit(command.Result(bindResult{Binding: bindingKind(session.Info.Remote), ProjectName: session.Info.Name, ProjectID: session.Info.ID, ServerURL: session.ServerURL, BoardPath: session.Info.BoardPath, RulesFiles: rules.Written, Registration: &registration}))
 	}
 	fmt.Fprintln(stdout, config.Text("remote.project_bound", session.Info.Name, session.Info.ID, session.ServerURL))
+	fmt.Fprintln(stdout, config.Text("remote.project_repository_binding", readableBinding(session.Info.Remote)))
 	if session.Info.BoardPath != "" {
 		fmt.Fprintln(stdout, config.Text("remote.project_board_path", session.Info.BoardPath))
 	}
 	registration.report()
-	writeProjectReferences(dir).report()
+	writeProjectReferences(dir).report(bindingKind(session.Info.Remote) != "origin")
 	initPolicyStep(ctx, session, cfg)
 	return nil
 }

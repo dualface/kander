@@ -48,7 +48,7 @@ func TestGitCommandErrorStartsWithThePlainTextAndCarriesTheDiagnostic(t *testing
 		})
 	}
 	useLanguage(t, "en")
-	if got := config.Text("remote.git_unverified"); got != "Git transport could not verify the requested commit or remote reference" {
+	if got := config.Text("remote.git_unverified"); got != "Git could not verify the requested commit or reference" {
 		t.Fatalf("plain text changed: %q", got)
 	}
 }

@@ -115,10 +115,11 @@ func validateContextMode(agent string, arguments []string, replay bool, scale st
 		resolved, _ := filepath.EvalSymlinks(home)
 		stateRoot = resolved
 	}
-	if pathsOverlap(root, tempRoot) || (stateRoot != "" && pathsOverlap(root, stateRoot)) {
-		return reviewContext{}, newGate(2,
-			"review.worktree_overlaps_a_writable_directory", settings.name, root,
-		)
+	if pathsOverlap(root, tempRoot) {
+		return reviewContext{}, newGate(2, "review.worktree_overlaps_temp_dir", root, tempRoot, settings.name)
+	}
+	if stateRoot != "" && pathsOverlap(root, stateRoot) {
+		return reviewContext{}, newGate(2, "review.worktree_overlaps_review_home", root, settings.name, stateRoot, settings.reviewHomeEnv)
 	}
 
 	oidOut, oidErr, oidCode, runErr := gitCommand([]string{"hash-object", "--stdin"}, root, "")

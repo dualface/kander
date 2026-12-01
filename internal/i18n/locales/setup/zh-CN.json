@@ -14,7 +14,7 @@
   "setup.header_language": "语言 {{.V0}}",
   "setup.host_unhealthy": "主机检查发现问题，见主机段。",
   "setup.init_action": "项目规则文件没有引用 Kander 规则入口。\n在需要启用 Kander 的每个项目里运行：",
-  "setup.init_commit": "然后提交并推送 kander init 列出的规则文件。",
+  "setup.init_commit": "然后提交 kander init 列出的规则文件；项目绑定 origin 时还需推送。",
   "setup.init_project_path": "项目路径",
   "setup.install_cancelled": "已取消安装，未写入任何文件。",
   "setup.list_separator": "、",

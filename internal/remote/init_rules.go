@@ -47,7 +47,7 @@ type initRulesVia struct {
 
 // writeProjectReferences writes the reference to the global rules entry into the project
 // rules files of the main worktree of dir, for every built-in agent with a project rules file.
-// It runs no Git command: the user commits and pushes the files. Everything it cannot do
+// It runs no Git command: the user commits the files and publishes them as the binding needs. Everything it cannot do
 // is a remark; the binding stands.
 func writeProjectReferences(dir string) initRules {
 	var out initRules
@@ -121,7 +121,7 @@ func (r *initRules) add(label string, outcome install.IntegrationOutcome) {
 
 // report prints the files the step wrote and the commit hint; with --json the hint is a
 // notice and the files are in the result object.
-func (r initRules) report() {
+func (r initRules) report(local bool) {
 	if !command.JSON() {
 		if len(r.Written) == 0 {
 			for _, path := range r.Present {
@@ -142,6 +142,10 @@ func (r initRules) report() {
 		}
 	}
 	if len(r.Written) > 0 {
-		remark(noticeRulesCommit, config.Text("projectrules.init_commit_hint"))
+		id := "projectrules.init_commit_hint"
+		if local {
+			id += "_local"
+		}
+		remark(noticeRulesCommit, config.Text(id))
 	}
 }

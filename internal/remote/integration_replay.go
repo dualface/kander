@@ -215,14 +215,14 @@ func (s *Session) verifyReplay(ctx context.Context, dir string, replay api.Integ
 		return err
 	}
 	if !ok || !replayOK || len(reviewed) > replayMaxCommits {
-		return integrationFailure("remote.integration_recovery_required")
+		return s.transportFailure("integration_recovery_required")
 	}
 	equal, err := patchesEqual(ctx, dir, reviewed, replayed)
 	if err != nil {
 		return err
 	}
 	if !equal {
-		return integrationFailure("remote.integration_recovery_required")
+		return s.transportFailure("integration_recovery_required")
 	}
 	return nil
 }

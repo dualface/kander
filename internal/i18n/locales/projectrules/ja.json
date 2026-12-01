@@ -34,5 +34,8 @@
   "projectrules.legacy_config_migrated": "これらの設定を {{.V1}} に移しました: {{.V0}}",
   "projectrules.legacy_config_conflicts": "{{.V1}} はすでに {{.V0}} を設定しています。その値を残し、古い値は移していません。",
   "projectrules.legacy_config_retained": "プロジェクトの overlay には {{.V0}} を置けません。グローバル設定に移すか削除するまで {{.V1}} は残ります。",
-  "projectrules.legacy_repair_failed": "プロジェクトインストールの残りを片付けられませんでした: {{.V0}}"
+  "projectrules.legacy_repair_failed": "プロジェクトインストールの残りを片付けられませんでした: {{.V0}}",
+  "projectrules.init_commit_hint_local": "kander init が書き込んだプロジェクトルールファイルをタスクの開始ブランチにコミットしてください。コミットするまで、タスクの worktree は Kander ルールを読み込めません。",
+  "projectrules.start_reference_missing_local": "{{.V2}}（開始ブランチ {{.V1}}）の {{.V0}} は Kander ルールのエントリを参照していないため、Agent は Kander のルールなしで起動します。kander init を実行し、{{.V0}} を {{.V1}} にコミットしてから、もう一度開始してください。",
+  "projectrules.start_reference_files_missing_local": "{{.V2}}（開始ブランチ {{.V1}}）には {{.V0}} も {{.V3}} も存在しないため、Agent は Kander のルールなしで起動します。kander init を実行し、{{.V3}} を {{.V1}} にコミットしてから、もう一度開始してください。"
 }

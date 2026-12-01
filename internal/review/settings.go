@@ -43,6 +43,7 @@ type agentSettings struct {
 	executable            string
 	model                 string
 	effort                string
+	reviewHomeEnv         string
 	reviewHome            string
 	homePolicy            string
 	outputName            string
@@ -229,6 +230,7 @@ func agentSettingsFor(agent, role, scale string) (agentSettings, error) {
 		executable:            config.ReviewExecutable(cfg, agent),
 		model:                 model,
 		effort:                effort,
+		reviewHomeEnv:         homeError,
 		reviewHome:            reviewHome,
 		homePolicy:            homePolicy,
 		outputName:            review.OutputName,

@@ -59,9 +59,22 @@ func TestLocalInitModes(t *testing.T) {
 			}
 			var result struct {
 				Binding string `json:"binding"`
+				Notices []struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"notices"`
 			}
 			if err := json.Unmarshal([]byte(out), &result); err != nil || result.Binding != "local" {
 				t.Fatalf("result %s: %v", out, err)
+			}
+			hint := false
+			for _, notice := range result.Notices {
+				if notice.Code == "project_rules_commit" {
+					hint = notice.Message == config.Text("projectrules.init_commit_hint_local")
+				}
+			}
+			if !hint {
+				t.Fatalf("local commit notice: %s", out)
 			}
 			c, _ := client.New(url, "reader")
 			info, err := c.ProjectByName(t.Context(), "golf")
@@ -190,6 +203,9 @@ func TestLocalInitDeferredAndBindingMismatch(t *testing.T) {
 	code, out, errOut := localInitCommand(remote.NewInitCommand)
 	if code != 0 || !strings.Contains(out+errOut, "暂不绑定") {
 		t.Fatalf("deferred: %d %s %s", code, out, errOut)
+	}
+	if !strings.Contains(errOut, config.Text("projectrules.init_commit_hint_local")) || !strings.Contains(out, config.Text("remote.project_repository_binding", config.Text("remote.rebind_unbound"))) {
+		t.Fatalf("deferred hints: %s %s", out, errOut)
 	}
 	if info, err := c.ProjectByName(t.Context(), "golf"); err != nil || info.Remote != "" {
 		t.Fatalf("busy binding changed: %+v %v", info, err)

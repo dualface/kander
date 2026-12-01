@@ -243,3 +243,12 @@ func (t localTransport) advanceBranch(ctx context.Context, dir, ref, commit, exp
 	}
 	return nil
 }
+
+// LocalEvidenceRef returns the physical evidence ref for a local-bound project,
+// or empty for an origin-bound project. Completion cleanup can remove this ref.
+func (s *Session) LocalEvidenceRef(ref string) string {
+	if !api.IsLocalRemote(s.Info.Remote) || ref == "" {
+		return ""
+	}
+	return localPhysicalRef(ref)
+}

@@ -147,7 +147,7 @@ func TestWorktreeInsideCodexHomeRejected(t *testing.T) {
 	h := newCodexHarness(t)
 	t.Setenv("CODEX_HOME", h.root)
 	code, _, err := h.defaultReview()
-	if code != 2 || !strings.Contains(err, "overlaps a Codex-writable directory") {
+	if code != 2 || !strings.Contains(err, h.repo) || !strings.Contains(err, h.root) || !strings.Contains(err, "CODEX_HOME") || !strings.Contains(err, "neither is inside the worktree nor contains it") {
 		t.Fatalf("code=%d err=%q", code, err)
 	}
 }
@@ -483,5 +483,25 @@ func TestImplicitAgentFromConfig(t *testing.T) {
 	}
 	if !strings.Contains(out, "REPORT BODY") {
 		t.Fatalf("out=%q", out)
+	}
+}
+
+func TestWorktreeOverlappingTempDirectoryNamesBothPaths(t *testing.T) {
+	for _, inside := range []bool{false, true} {
+		t.Run(map[bool]string{false: "contains", true: "inside"}[inside], func(t *testing.T) {
+			h := newCodexHarness(t)
+			temp := h.root
+			if inside {
+				temp = filepath.Join(h.repo, "scratch")
+				if err := os.Mkdir(temp, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("TMPDIR", temp)
+			code, _, text := h.defaultReview()
+			if code != 2 || !strings.Contains(text, h.repo) || !strings.Contains(text, temp) || !strings.Contains(text, "TMPDIR (TMP and TEMP on Windows)") || !strings.Contains(text, "neither is inside the worktree nor contains it") {
+				t.Fatalf("code=%d output=%s", code, text)
+			}
+		})
 	}
 }

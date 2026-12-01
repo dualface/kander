@@ -267,7 +267,7 @@ func (p *project) integrationAction(scope receiptScope, id string, input api.Int
 				return err
 			}
 			ticket := p.validIntegrationObservation(id, input.ExpectedRevision, record.Value.Generation, input.ObservationTicket)
-			stale := apiError(api.CodeEvidenceIncomplete, "integration remote observation is stale")
+			stale := apiError(api.CodeEvidenceIncomplete, "integration target observation is stale")
 			if release {
 				if !again.kernel.step(again.guardRelease(ticket)) {
 					return stale

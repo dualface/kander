@@ -98,7 +98,7 @@ func reconcileGitChecks(parent context.Context, session *remote.Session, cwd, pa
 		}
 		err := verifyRemoteCoordinatorGitFacts(ctx, session, cwd, fact)
 		if err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || ctx.Err() != nil) {
-			return nil, &command.Failure{Code: codeReconcileVerifyInterrupted, Message: config.Text("remote.reconcile_verify_interrupted", describeCoordinatorFact(fact), err.Error(), reconcileVerifyTimeout, path), Err: err}
+			return nil, &command.Failure{Code: codeReconcileVerifyInterrupted, Message: reconcileInterruptedMessage(session, describeCoordinatorFact(fact), err.Error(), reconcileVerifyTimeout, path), Err: err}
 		}
 		checks = append(checks, coordinatorGitCheck(fact, err))
 	}
@@ -140,4 +140,12 @@ func postReconcile(parent context.Context, session *remote.Session, path string,
 		return checkpoint, &command.Failure{Code: codeReconcileResultUnknown, Message: config.Text("remote.reconcile_result_unknown", group, reconcileRequestTimeout, path), Err: err}
 	}
 	return checkpoint, err
+}
+
+func reconcileInterruptedMessage(session *remote.Session, args ...any) string {
+	id := "remote.reconcile_verify_interrupted"
+	if api.IsLocalRemote(session.Info.Remote) {
+		id = "remote.local_reconcile_verify_interrupted"
+	}
+	return config.Text(id, args...)
 }

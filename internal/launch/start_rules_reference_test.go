@@ -192,3 +192,38 @@ func treeReplacing(t *testing.T, repo, commit string, files map[string]string) s
 	}
 	return lifecycleGitInput(t, repo, input, "mktree")
 }
+
+func TestStartReferenceMessagesForLocalAndUnboundMainOnly(t *testing.T) {
+	for _, mode := range []string{"local", "unbound", "origin"} {
+		for _, absent := range []bool{false, true} {
+			t.Run(mode+map[bool]string{false: "-reference", true: "-files"}[absent], func(t *testing.T) {
+				f, _ := localLaunchFixture(t)
+				config.ApplyLanguageArgument([]string{"--lang", "en"})
+				base := f.commits["v2"]
+				replacement := "# Project rules\n"
+				if absent {
+					replacement = ""
+				}
+				stripped := lifecycleGit(t, f.cwd, "commit-tree", "-p", base, "-m", "drop rules", treeReplacing(t, f.cwd, base, map[string]string{"CLAUDE.md": "", "AGENTS.md": replacement}))
+				lifecycleGit(t, f.cwd, "branch", "main", stripped)
+				cfg := config.DefaultConfig()
+				cfg.Git.BranchMode = config.GitBranchModeMainOnly
+				putTestPolicy(t, f.session, cfg)
+				if mode == "local" {
+					card := f.todo(t, "local-rules-main", "")
+					_, err := StartRemote("claude", "tmux", card.TaskID)
+					if err == nil || !strings.Contains(err.Error(), "main") || strings.Contains(err.Error(), "push") {
+						t.Fatalf("local main-only: %v", err)
+					}
+					f.refused(t, card.TaskID, err, "kander init")
+				} else {
+					check := startReferenceCheck{cwd: f.cwd, agent: "claude", local: mode == "unbound"}
+					err := check.check(t.Context(), stripped, "main")
+					if err == nil || !strings.Contains(err.Error(), "main") || strings.Contains(err.Error(), "push") != (mode == "origin") {
+						t.Fatalf("%s: %v", mode, err)
+					}
+				}
+			})
+		}
+	}
+}

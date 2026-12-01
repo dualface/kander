@@ -29,7 +29,7 @@ type WrapUpWitness struct {
 
 func (s *Session) verifyIntegration(ctx context.Context, dir string, value api.Integration) (WrapUpWitness, error) {
 	if value.Phase != "integrated" || value.Status != api.ClaimReleased || value.Request.Purpose != "deliver" || value.ID != api.IntegrationID(value.Request.TargetRef) || !api.CommitSHA(value.Request.Commit) || !api.CommitSHA(value.ObservedTarget) {
-		return WrapUpWitness{}, integrationFailure("remote.integration_recovery_required")
+		return WrapUpWitness{}, s.transportFailure("integration_recovery_required")
 	}
 	if err := s.fetchIntegrationSource(ctx, dir, value); err != nil {
 		return WrapUpWitness{}, err
@@ -48,7 +48,7 @@ func (s *Session) verifyIntegration(ctx context.Context, dir string, value api.I
 	case api.IntegrationReplayed:
 		replay := value.Request.Replay
 		if replay == nil || replay.ReviewTarget != value.Request.Commit {
-			return WrapUpWitness{}, integrationFailure("remote.integration_recovery_required")
+			return WrapUpWitness{}, s.transportFailure("integration_recovery_required")
 		}
 		if err := s.verifyReplay(ctx, dir, *replay); err != nil {
 			return WrapUpWitness{}, err
@@ -79,9 +79,9 @@ func (s *Session) targetContains(ctx context.Context, dir, head string, kept []s
 		}
 		if !contained {
 			if head == "" {
-				return integrationFailure("remote.integration_recovery_required")
+				return s.transportFailure("integration_recovery_required")
 			}
-			return fmt.Errorf("git merge-base --is-ancestor %s %s: %w", source, head, integrationFailure("remote.integration_recovery_required"))
+			return fmt.Errorf("git merge-base --is-ancestor %s %s: %w", source, head, s.transportFailure("integration_recovery_required"))
 		}
 	}
 	return nil
@@ -139,7 +139,7 @@ func (s *Session) VerifyWrapUpIntegrationWitness(ctx context.Context, dir string
 // tested, so a rewound target fails as it does in a full verification.
 func (s *Session) RecheckWrapUpTarget(ctx context.Context, dir string, witness WrapUpWitness) error {
 	if witness.head == "" {
-		return integrationFailure("remote.integration_recovery_required")
+		return s.transportFailure("integration_recovery_required")
 	}
 	head, err := s.integrationTarget(ctx, dir, witness.targetRef)
 	if err != nil {

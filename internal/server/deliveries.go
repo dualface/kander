@@ -21,7 +21,7 @@ func (p *project) readDelivery(task, commit string) (api.DeliveryEvidence, error
 	}
 	found, err := readJSON(p.root, servicePath(deliveryPath(task, commit)), &value)
 	if err == nil && !found {
-		err = apiError(api.CodeEvidenceIncomplete, "commit has no published remote delivery")
+		err = apiError(api.CodeEvidenceIncomplete, "commit has no published delivery")
 	}
 	return value, err
 }

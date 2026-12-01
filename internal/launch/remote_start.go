@@ -201,7 +201,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if !input.Takeover {
 		// The base is checked before the claim, so a refusal leaves the card in todo with no
 		// generation, baseline, worktree or task branch.
-		references = &startReferenceCheck{cwd: cwd, agent: agentName}
+		references = &startReferenceCheck{cwd: cwd, agent: agentName, local: session.Info.Remote == "" || api.IsLocalRemote(session.Info.Remote)}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		err := references.check(ctx, startBase, branch)
 		cancel()

@@ -25,6 +25,7 @@ const noticeRulesCheckSkipped = "project_rules_check_skipped"
 type startReferenceCheck struct {
 	cwd     string
 	agent   string
+	local   bool
 	skipped bool
 }
 
@@ -65,10 +66,14 @@ func (c *startReferenceCheck) check(ctx context.Context, commit, branch string) 
 	if gap.File == "" {
 		return nil
 	}
-	if gap.Absent {
-		return command.Coded(CodeRulesReferenceMissing, launchError("projectrules.start_reference_files_missing", gap.File, branch, commit, gap.Fallback))
+	suffix := ""
+	if c.local {
+		suffix = "_local"
 	}
-	return command.Coded(CodeRulesReferenceMissing, launchError("projectrules.start_reference_missing", gap.File, branch, commit))
+	if gap.Absent {
+		return command.Coded(CodeRulesReferenceMissing, launchError("projectrules.start_reference_files_missing"+suffix, gap.File, branch, commit, gap.Fallback))
+	}
+	return command.Coded(CodeRulesReferenceMissing, launchError("projectrules.start_reference_missing"+suffix, gap.File, branch, commit))
 }
 
 // commitTreeReader reads paths of commit, relative to its root whatever directory of the

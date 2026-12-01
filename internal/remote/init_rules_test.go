@@ -57,7 +57,7 @@ func gitHead(t *testing.T, repo string) string {
 
 func TestInitWritesTheProjectReferences(t *testing.T) {
 	isolatePolicyCommands(t)
-	fake := &fakePolicyServer{project: true}
+	fake := &fakePolicyServer{project: true, remote: "https://example.invalid/app.git"}
 	url := fake.serve(t)
 	newPolicyClient(t, url, func(cfg *config.Config) { cfg.Server.URL, cfg.Project.Name = "", "" })
 	repo := initRulesRepository(t)
@@ -96,7 +96,7 @@ func TestInitWritesTheProjectReferences(t *testing.T) {
 
 func TestInitReportsTheProjectReferencesWithJSON(t *testing.T) {
 	isolatePolicyCommands(t)
-	fake := &fakePolicyServer{project: true}
+	fake := &fakePolicyServer{project: true, remote: "https://example.invalid/app.git"}
 	url := fake.serve(t)
 	newPolicyClient(t, url, nil)
 	repo := initRulesRepository(t)
@@ -129,7 +129,7 @@ func TestInitReportsTheProjectReferencesWithJSON(t *testing.T) {
 
 func TestInitOutsideGitWritesOnlyTheBinding(t *testing.T) {
 	isolatePolicyCommands(t)
-	fake := &fakePolicyServer{project: true}
+	fake := &fakePolicyServer{project: true, remote: "https://example.invalid/app.git"}
 	url := fake.serve(t)
 	newPolicyClient(t, url, func(cfg *config.Config) { cfg.Server.URL, cfg.Project.Name = "", "" })
 	dir, err := os.Getwd()
@@ -152,7 +152,7 @@ func TestInitOutsideGitWritesOnlyTheBinding(t *testing.T) {
 
 func TestInitRefusesARulesFileOutsideTheWorktree(t *testing.T) {
 	isolatePolicyCommands(t)
-	fake := &fakePolicyServer{project: true}
+	fake := &fakePolicyServer{project: true, remote: "https://example.invalid/app.git"}
 	url := fake.serve(t)
 	newPolicyClient(t, url, nil)
 	repo := initRulesRepository(t)
@@ -186,7 +186,7 @@ func TestInitRefusesARulesFileOutsideTheWorktree(t *testing.T) {
 // second init lists AGENTS.md once.
 func TestInitLetsClaudeReadAGENTSmdWithoutCLAUDEmd(t *testing.T) {
 	isolatePolicyCommands(t)
-	fake := &fakePolicyServer{project: true}
+	fake := &fakePolicyServer{project: true, remote: "https://example.invalid/app.git"}
 	url := fake.serve(t)
 	newPolicyClient(t, url, nil)
 	repo := initRulesRepository(t)
@@ -209,7 +209,7 @@ func TestInitLetsClaudeReadAGENTSmdWithoutCLAUDEmd(t *testing.T) {
 
 func TestInitLoadsTheRulesOnceWhenCLAUDEMDImportsAGENTSMD(t *testing.T) {
 	isolatePolicyCommands(t)
-	fake := &fakePolicyServer{project: true}
+	fake := &fakePolicyServer{project: true, remote: "https://example.invalid/app.git"}
 	url := fake.serve(t)
 	newPolicyClient(t, url, nil)
 	repo := initRulesRepository(t)
@@ -254,7 +254,7 @@ func TestInitLoadsTheRulesOnceWhenCLAUDEMDImportsAGENTSMD(t *testing.T) {
 
 func TestInitKeepsTheCLAUDEMDReferenceWhenAGENTSMDHasNoActiveOne(t *testing.T) {
 	isolatePolicyCommands(t)
-	fake := &fakePolicyServer{project: true}
+	fake := &fakePolicyServer{project: true, remote: "https://example.invalid/app.git"}
 	url := fake.serve(t)
 	newPolicyClient(t, url, nil)
 	repo := initRulesRepository(t)

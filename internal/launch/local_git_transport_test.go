@@ -13,6 +13,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server"
@@ -143,10 +144,28 @@ func localProjectLifecycle(t *testing.T, origin bool) {
 			t.Fatal(got)
 		}
 	}
-	f.session.WorkerStarter = func(string) error { return nil }
-	result, err := f.session.Integrate(t.Context(), dir, remote.IntegrationOptions{OperationID: "local-launch-deliver", Purpose: "deliver", TargetRef: "refs/heads/v2", Commit: head, TaskID: card.TaskID, Decision: "local lifecycle test"})
+	input := filepath.Join(t.TempDir(), "integration.json")
+	data, err := json.Marshal(remote.IntegrationOptions{OperationID: "local-launch-deliver", Purpose: "deliver", TargetRef: "refs/heads/v2", Commit: head, TaskID: card.TaskID, Decision: "local lifecycle test"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if err := os.WriteFile(input, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var result api.Integration
+	for _, args := range [][]string{{"integrate", input}, {"integration-show", "refs/heads/v2"}} {
+		code, out, diagnostics := commandtest.Capture(func() int { return RunCoordinatorRemote(args) })
+		var output integrationOutput
+		if code != 0 || json.Unmarshal([]byte(out), &output) != nil {
+			t.Fatalf("%v code=%d output=%s diagnostics=%s", args, code, out, diagnostics)
+		}
+		result = output.Integration
+		if output.LocalSourceRef == "" || output.SourceRef != api.IntegrationSourceRef(f.session.Info.ID, result.Request.ExecutionID, head) {
+			t.Fatalf("refs=%s", out)
+		}
+		if actual := lifecycleGit(t, dir, "rev-parse", "--verify", output.LocalSourceRef); actual != head {
+			t.Fatalf("source=%s", actual)
+		}
 	}
 	g := board.DispatchIntegration{IntegrationID: result.ID, IntegrationExecution: result.Request.ExecutionID, IntegrationGeneration: result.Generation, TaskID: card.TaskID, DispatchID: "local-wrap", CWD: "project:" + f.session.Info.ID, SourceCommit: head, ReviewBase: f.commits["v2"], ReviewTarget: head, TargetCommit: result.ObservedTarget, TargetRef: "refs/heads/v2", VerifiedAt: time.Now().UTC()}
 	checks, err := reconcileGitChecks(t.Context(), f.session, dir, filepath.Join(t.TempDir(), "reconcile.json"), []board.CoordinatorGitFacts{{IntegrationTarget: "v2", Integration: g}})

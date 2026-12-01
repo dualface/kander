@@ -230,5 +230,9 @@ func (s *Session) completionCheckout(ctx context.Context, recorded string) (stri
 	if recorded == "" {
 		recorded = "-"
 	}
-	return "", &api.Error{Code: api.CodeEvidenceIncomplete, Message: config.Text("remote.wrap_up_checkout_required", recorded, s.Info.Remote)}
+	message := config.Text("remote.wrap_up_checkout_required", recorded, s.Info.Remote)
+	if api.IsLocalRemote(s.Info.Remote) {
+		message = config.Text("remote.local_wrap_up_checkout_required", recorded)
+	}
+	return "", &api.Error{Code: api.CodeEvidenceIncomplete, Message: message}
 }

@@ -87,7 +87,7 @@ func TestLocalBindingBusyWorkingCard(t *testing.T) {
 	before := treeSnapshot(t, filepath.Join(f.data, "projects"))
 	_, err = f.client.RegisterBinding(t.Context(), api.RegisterProject{Name: "golf", Local: api.LocalRemote("policy-client", strings.Repeat("a", 64)), Mode: "local"})
 	var failure *api.Error
-	if !errors.As(err, &failure) || failure.Code != api.CodeBindingBusy || failure.Status != http.StatusConflict || !strings.Contains(failure.Message, id) || !strings.Contains(failure.Message, "todo/backlog") {
+	if !errors.As(err, &failure) || failure.Code != api.CodeBindingBusy || failure.Status != http.StatusConflict || !strings.Contains(failure.Message, id) || !strings.Contains(failure.Message, "archive or trash") || strings.Contains(failure.Message, "todo/backlog") {
 		t.Fatalf("busy: %v", err)
 	}
 	after := treeSnapshot(t, filepath.Join(f.data, "projects"))
@@ -177,7 +177,10 @@ func TestLocalBindingTerminalAndEmptyGroups(t *testing.T) {
 		t.Fatal("missing member treated as completed")
 	}
 	b := BindingBlockers{Cards: []string{"card"}, Integrations: []string{"integration"}, GroupLeases: []string{"lease"}, StartOrders: []string{"order"}, Groups: []string{"group"}}
-	for _, text := range []string{"card", "todo/backlog", "integration", "release the integration", "lease", "coordinator release", "order", "order cancel", "group", "remaining members"} {
+	if strings.Contains(b.Message(), "todo/backlog") || strings.Contains(b.Message(), "repository binding has in-flight work") {
+		t.Fatalf("misleading blockers: %s", b.Message())
+	}
+	for _, text := range []string{"card", "archive or trash", "integration", "release the integration", "lease", "coordinator release", "order", "order cancel", "group", "remaining members"} {
 		if !strings.Contains(b.Message(), text) {
 			t.Fatalf("missing %s: %s", text, b.Message())
 		}

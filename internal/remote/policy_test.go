@@ -106,6 +106,7 @@ func cachedVersion(home, url, id string) string {
 type fakePolicyServer struct {
 	mu      sync.Mutex
 	project bool // the project answer carries the policy field
+	remote  string
 	policy  api.ProjectPolicy
 	puts    []api.PolicyWrite
 	race    func()
@@ -120,7 +121,7 @@ func (f *fakePolicyServer) serve(t *testing.T) string {
 		case r.URL.Path == "/api/v1/version":
 			_ = json.NewEncoder(w).Encode(api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: version.String()})
 		case r.URL.Path == "/api/v1/projects":
-			info := api.Project{ID: api.ProjectID("golf"), Name: "golf"}
+			info := api.Project{ID: api.ProjectID("golf"), Name: "golf", Remote: f.remote}
 			if f.project {
 				policy := f.policy
 				info.Policy = &policy

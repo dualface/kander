@@ -141,7 +141,11 @@ func prepareRemoteRestart(ctx context.Context, session *remote.Session, task api
 			}
 			out.Base = task.Delivery.Commit
 		} else {
-			return out, launchError("remote.takeover_source_missing")
+			id := "remote.takeover_source_missing"
+			if api.IsLocalRemote(session.Info.Remote) {
+				id = "remote.local_takeover_source_missing"
+			}
+			return out, launchError(id)
 		}
 	}
 	if input.Native && credential.Worktree != "" {

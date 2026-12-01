@@ -626,7 +626,6 @@
   "review.windows_reviewer_process_did_not_exit_after_its_job": "Windows Reviewer プロセスが Job Object 終了後も終了しませんでした",
   "review.worktree_has_uncommitted_or_untracked_changes": "worktree に未コミットまたは未追跡の変更があります: {{.V0}}",
   "review.worktree_head_does_not_match_commit": "worktree HEAD が commit と一致しません",
-  "review.worktree_overlaps_a_writable_directory": "worktree が {{.V0}} 書き込み可能なディレクトリと重なっています: {{.V1}}",
   "takeover.a_pane_in_the_herdr_pane_list_response_has": "herdr pane list 応答内の pane に有効な id がありません",
   "takeover.agent_exit_command_missing": "Agent {{.V0}} に exit_command がありません。dismiss は対話終了を送れず、コンテナは保持されます。",
   "takeover.dismiss_timeout_must_be_a_finite_number_greater_than": "dismiss のタイムアウトは 60 より大きい有限数でなければなりません",
@@ -863,5 +862,7 @@
   "board.import_contract_section_must_not_carry_records": "インポート契約のセクションにレビューまたは前提タスクの記録を含めることはできません: {{.V0}}",
   "board.import_acceptance_criteria_requires_items": "インポートの受け入れ条件には少なくとも 1 つのチェック項目が必要です",
   "tui.start_unresolved": "{{.V0}}。executor が作業中の可能性があります。再度開始しないでください。次の手順: {{.V1}}",
-  "tui.start_superseded": "{{.V0}}: takeover または引き取りがこの開始試行を終わらせました"
+  "tui.start_superseded": "{{.V0}}: takeover または引き取りがこの開始試行を終わらせました",
+  "review.worktree_overlaps_temp_dir": "worktree {{.V0}} が、{{.V2}} レビュアーの書き込み可能な一時ディレクトリ {{.V1}} と重なっています。リポジトリを移動するか、TMPDIR（Windows では TMP/TEMP）を worktree の内部でも worktree を含む場所でもないディレクトリに設定してください。",
+  "review.worktree_overlaps_review_home": "worktree {{.V0}} が {{.V1}} レビュアーのホーム {{.V2}}（{{.V3}} で選択）と重なっています。リポジトリを移動するか、{{.V3}} を worktree の内部でも worktree を含む場所でもないディレクトリに設定してください。"
 }

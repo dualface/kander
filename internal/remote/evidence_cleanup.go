@@ -25,6 +25,8 @@ const evidenceRefBatch = 64
 // EvidenceCleanupReport is the outcome of one completion cleanup. A cleanup
 // never fails its command: the caller prints Warning and keeps its result.
 type EvidenceCleanupReport struct {
+	// Local selects local repository wording and physical ref names for Warning.
+	Local bool
 	// Deleted are the refs the common remote no longer lists.
 	Deleted []string
 	// Kept are the refs the remote still lists after the deletion.
@@ -50,12 +52,25 @@ type KeptEvidenceRef struct {
 // Warning is the localized text for standard error, empty when the cleanup
 // deleted every listed ref or had nothing to do.
 func (r EvidenceCleanupReport) Warning() string {
+	text := func(id string, args ...any) string {
+		if r.Local {
+			id = strings.Replace(id, "remote.", "remote.local_", 1)
+		}
+		return config.Text(id, args...)
+	}
+	displayRef := func(ref string) string {
+		if r.Local {
+			return localPhysicalRef(ref)
+		}
+		return ref
+	}
+
 	if r.Err != nil {
-		lines := []string{config.Text("remote.evidence_cleanup_failed", r.Err.Error())}
+		lines := []string{text("remote.evidence_cleanup_failed", r.Err.Error())}
 		if len(r.Scope) > 0 {
-			lines = append(lines, config.Text("remote.evidence_cleanup_scope_unknown"))
+			lines = append(lines, text("remote.evidence_cleanup_scope_unknown"))
 			for _, ref := range r.Scope {
-				lines = append(lines, "  "+ref)
+				lines = append(lines, "  "+displayRef(ref))
 			}
 		}
 		return strings.Join(lines, "\n")
@@ -68,13 +83,13 @@ func (r EvidenceCleanupReport) Warning() string {
 		// Some deletions may have happened: the summary claims no outcome.
 		summary = "remote.evidence_cleanup_unsettled"
 	}
-	lines := []string{config.Text(summary, len(r.Kept))}
+	lines := []string{text(summary, len(r.Kept))}
 	for _, kept := range r.Kept {
 		id := "remote.evidence_cleanup_kept_ref"
 		if kept.Unconfirmed {
 			id = "remote.evidence_cleanup_unconfirmed_ref"
 		}
-		lines = append(lines, "  "+config.Text(id, kept.Ref, kept.Reason))
+		lines = append(lines, "  "+text(id, displayRef(kept.Ref), kept.Reason))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -126,7 +141,7 @@ func (s *Session) cleanTaskEvidenceFor(ctx context.Context, task, recorded strin
 	defer cancel()
 	scope, err := s.Project.TaskEvidenceCleanup(ctx, task)
 	if err != nil {
-		return EvidenceCleanupReport{Err: err}
+		return EvidenceCleanupReport{Local: api.IsLocalRemote(s.Info.Remote), Err: err}
 	}
 	return s.cleanEvidence(ctx, scope, recorded, opts)
 }
@@ -145,7 +160,7 @@ func (s *Session) cleanGroupEvidenceFor(ctx context.Context, group, dir string, 
 	defer cancel()
 	scope, err := s.Project.GroupEvidenceCleanup(ctx, group)
 	if err != nil {
-		return EvidenceCleanupReport{Err: err}
+		return EvidenceCleanupReport{Local: api.IsLocalRemote(s.Info.Remote), Err: err}
 	}
 	return s.cleanEvidence(ctx, scope, dir, opts)
 }
@@ -235,13 +250,13 @@ func (s *Session) cleanEvidence(ctx context.Context, scope api.EvidenceCleanup, 
 	}
 	ownership, err := newEvidenceOwnership(s.Info.ID, scope, opts)
 	if err != nil {
-		return EvidenceCleanupReport{Err: err}
+		return EvidenceCleanupReport{Local: api.IsLocalRemote(s.Info.Remote), Err: err}
 	}
 	if len(ownership.patterns) == 0 {
 		return EvidenceCleanupReport{}
 	}
 	unknown := func(err error) EvidenceCleanupReport {
-		return EvidenceCleanupReport{Err: err, Scope: ownership.patterns}
+		return EvidenceCleanupReport{Local: api.IsLocalRemote(s.Info.Remote), Err: err, Scope: ownership.patterns}
 	}
 	// Verify the checkout binding. Origin deletion also requires exactly one
 	// push URL, since Git sends the deletion to every configured push URL.
@@ -265,7 +280,7 @@ func (s *Session) cleanEvidence(ctx context.Context, scope api.EvidenceCleanup, 
 			pushErr = errors.Join(pushErr, err)
 		}
 	}
-	report := EvidenceCleanupReport{Deleted: listed}
+	report := EvidenceCleanupReport{Local: api.IsLocalRemote(s.Info.Remote), Deleted: listed}
 	if pushErr == nil {
 		return report
 	}

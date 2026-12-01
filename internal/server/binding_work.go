@@ -37,7 +37,7 @@ func (b BindingBlockers) Message() string {
 		label, action string
 		ids           []string
 	}{
-		{"cards", "complete, archive, or move to todo/backlog", b.Cards},
+		{"cards", "complete them, or archive or trash them on the user's decision", b.Cards},
 		{"integrations", "complete or release the integration", b.Integrations},
 		{"group leases", "end the orchestration session or run kander coordinator release", b.GroupLeases},
 		{"start orders", "wait for completion or run kander order cancel", b.StartOrders},
@@ -50,7 +50,7 @@ func (b BindingBlockers) Message() string {
 		slices.Sort(ids)
 		parts = append(parts, item.label+" ["+strings.Join(ids, ", ")+"]: "+item.action)
 	}
-	return "repository binding has in-flight work; " + strings.Join(parts, "; ")
+	return strings.Join(parts, "; ")
 }
 
 func (p *project) bindingBlockers() (b BindingBlockers, err error) {

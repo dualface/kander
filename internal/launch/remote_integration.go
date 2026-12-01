@@ -16,6 +16,15 @@ import (
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
+type integrationOutput struct {
+	api.Integration
+	LocalSourceRef string `json:"local_source_ref,omitempty"`
+}
+
+func integrationResult(session *remote.Session, value api.Integration) integrationOutput {
+	return integrationOutput{Integration: value, LocalSourceRef: session.LocalEvidenceRef(value.SourceRef)}
+}
+
 func runRemoteIntegration(ctx context.Context, cfg *config.Config, args []string) int {
 	if err := remote.RequireBinding(cfg); err != nil {
 		return fail(errors.New(config.Text("remote.not_configured")))
@@ -36,7 +45,7 @@ func runRemoteIntegration(ctx context.Context, cfg *config.Config, args []string
 		if err != nil {
 			return fail(err)
 		}
-		if code := command.Object(value); code != 0 {
+		if code := command.Object(integrationResult(session, value)); code != 0 {
 			return code
 		}
 		return 0
@@ -64,7 +73,7 @@ func runRemoteIntegration(ctx context.Context, cfg *config.Config, args []string
 	if err != nil {
 		return fail(err)
 	}
-	if code := command.Object(value); code != 0 {
+	if code := command.Object(integrationResult(session, value)); code != 0 {
 		return code
 	}
 	return 0

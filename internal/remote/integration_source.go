@@ -38,7 +38,7 @@ func (s *Session) publishIntegrationSource(ctx context.Context, dir string, jour
 	pushErr := s.transport().CreateRef(ctx, dir, ref, attempt.Request.Commit, true)
 	exists, err = observeTransportRef(ctx, s.transport(), dir, ref, attempt.Request.Commit)
 	if err != nil || !exists {
-		return errors.Join(pushErr, err, integrationFailure("remote.integration_recovery_required"))
+		return errors.Join(pushErr, err, s.transportFailure("integration_recovery_required"))
 	}
 	return nil
 }
