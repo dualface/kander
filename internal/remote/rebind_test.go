@@ -2,6 +2,7 @@ package remote
 
 import (
 	"encoding/json"
+	"errors"
 	"github.com/spf13/cobra"
 	"net/http"
 	"net/http/httptest"
@@ -389,6 +390,14 @@ func TestRebindUnsafeOrigin(t *testing.T) {
 			if local {
 				if code != 0 || stub.posts.Load() != 1 || !api.IsLocalRemote(stub.remote) {
 					t.Fatalf("local: %d %s %s", code, out, errOut)
+				}
+				home, err := Home()
+				if err != nil {
+					t.Fatal(err)
+				}
+				binding, err := ResolveRepositoryBinding(t.Context(), home, repo, true)
+				if !errors.Is(err, ErrUnsafeOrigin) || stub.remote != binding.Local {
+					t.Fatalf("local target %q, checkout binding %+v: %v", stub.remote, binding, err)
 				}
 			} else {
 				var result struct {
