@@ -127,3 +127,57 @@ func TestGCFinishesAnInterruptedProjectWorktreeRemoval(t *testing.T) {
 		t.Fatal("the emptied task directory goes and the worktrees directory stays")
 	}
 }
+
+func TestGCMissingGenerationRemovesOnlyEmptyTerminalTaskDirectory(t *testing.T) {
+	for _, mode := range []string{"remove", "dry-run", "nonempty", "working", "inside"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newGCFixture(t)
+			state := "done"
+			if mode == "working" {
+				state = "working"
+			}
+			f.card(gcTask, state)
+			main := f.mainOf()
+			w := f.projectWorktree(main, gcTask, 1)
+			gcGit(t, main, "worktree", "remove", w.Path)
+			taskDir := filepath.Dir(w.Path)
+			if mode == "nonempty" {
+				f.write(taskDir, "notes", "keep")
+			}
+			if mode == "inside" {
+				f.checkout = taskDir
+			}
+			plan := f.run(true)
+			if mode == "remove" || mode == "dry-run" {
+				if plan.Empty() {
+					t.Fatalf("empty-directory plan is empty: %+v", plan)
+				}
+			}
+			if !exists(t, taskDir) {
+				t.Fatal("dry run removed task directory")
+			}
+			if mode != "dry-run" {
+				f.run(false)
+			}
+			wantGone := mode == "remove"
+			if exists(t, taskDir) == wantGone {
+				t.Fatalf("task directory existence, mode=%s", mode)
+			}
+			if !exists(t, filepath.Join(main, worktreesDir)) || !f.branchExists(w.Branch) || !exists(t, filepath.Join(f.root, "worktree-intents", gcTask, "g1.json")) {
+				t.Fatal("worktrees root, branch or intent was removed")
+			}
+		})
+	}
+}
+
+func TestGCCommandAsksForOnlyMissingGenerationTaskDirectory(t *testing.T) {
+	f := newGCFixture(t)
+	f.card(gcTask, "done")
+	w := f.projectWorktree(f.mainOf(), gcTask, 1)
+	gcGit(t, f.repo, "worktree", "remove", w.Path)
+	c := &gcCommand{f: f, answer: "n\n"}
+	_, out, _ := c.run(t, "--client-only")
+	if strings.Contains(out, config.Text("gc.nothing")) || !strings.Contains(c.prompt.String(), config.Text("gc.question")) || !exists(t, filepath.Dir(w.Path)) {
+		t.Fatalf("plan=%s prompt=%s", out, c.prompt.String())
+	}
+}

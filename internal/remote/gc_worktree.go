@@ -83,6 +83,7 @@ func (r *gcRun) collectWorktrees(ctx context.Context) {
 			r.unsure[task] = true
 			continue
 		}
+		emptyDirs := map[string]string{}
 		for _, entry := range entries {
 			generation, ok := intentGeneration(entry)
 			if !ok {
@@ -91,7 +92,10 @@ func (r *gcRun) collectWorktrees(ctx context.Context) {
 				}
 				continue
 			}
-			r.collectWorktree(ctx, summary, generation, filepath.Join(intents, task, entry.Name), repos, evidence)
+			r.collectWorktree(ctx, summary, generation, filepath.Join(intents, task, entry.Name), repos, evidence, emptyDirs)
+		}
+		for dir, main := range emptyDirs {
+			r.removeEmptyTaskDirectory(main, dir)
 		}
 		r.removeEmptyDirectory(filepath.Join(intents, task))
 	}
@@ -194,10 +198,10 @@ func intentGeneration(entry fs.DirEntry) (uint64, bool) {
 	return generation, err == nil && generation > 0
 }
 
-// collectWorktree judges one generation. The card being terminal and older
-// than the retention period make it a candidate; every later condition that
-// fails keeps it with the reason.
-func (r *gcRun) collectWorktree(ctx context.Context, summary api.TaskSummary, generation uint64, intentPath string, repos map[string]*gcRepository, evidence map[string][]string) {
+// collectWorktree judges one generation of a terminal card. A missing worktree
+// can leave an empty task directory to collect without retention. An existing
+// worktree must be older than retention and satisfy every protection below.
+func (r *gcRun) collectWorktree(ctx context.Context, summary api.TaskSummary, generation uint64, intentPath string, repos map[string]*gcRepository, evidence map[string][]string, emptyDirs map[string]string) {
 	absent := false
 	defer func() {
 		if !absent {
@@ -225,6 +229,9 @@ func (r *gcRun) collectWorktree(ctx context.Context, summary api.TaskSummary, ge
 	}
 	if !exists {
 		absent = true
+		if w.main != "" {
+			emptyDirs[filepath.Dir(expected)] = w.main
+		}
 		return
 	}
 	finished, ok := cardTime(summary.CompletedAt)
@@ -567,6 +574,24 @@ func (r *gcRun) worktreeLocation(task string, generation uint64, path string) (a
 	}
 	main, ok = projectWorktreeMain(path, task, generation)
 	return main, main, ok
+}
+
+// removeEmptyTaskDirectory preserves a checkout within the candidate directory.
+func (r *gcRun) removeEmptyTaskDirectory(main, dir string) {
+	if r.opts.Checkout != "" {
+		inside, err := physicallyWithin(r.opts.Checkout, dir)
+		if errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		if err != nil {
+			r.fail(err)
+			return
+		}
+		if inside {
+			return
+		}
+	}
+	r.removeEmptyDirectoryAt(main, dir)
 }
 
 func (r *gcRun) bindingText(id string, args ...any) string {
