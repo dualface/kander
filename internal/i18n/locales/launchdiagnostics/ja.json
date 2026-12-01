@@ -3,5 +3,8 @@
   "launch.failure_diagnostics_warning": "起動診断を保存できませんでした: {{.V0}}",
   "gc.launch_failure_invalid": "起動診断の識別子、schema または created_at が無効なため保持しました。",
   "gc.launch_failure_removed": "journal: {{.V0}} を削除しました",
-  "gc.launch_failure_planned": "journal: {{.V0}} を削除予定です"
+  "gc.launch_failure_planned": "journal: {{.V0}} を削除予定です",
+  "launch.failure_blocked_dialog_remedy": "Agent が人の回答を必要とするダイアログで停止しました（{{.V0}}）。{{.V1}}",
+  "launch.failure_blocked_dialog": "Agent が人の回答を必要とするダイアログで停止しました（{{.V0}}）。{{.V2}} で {{.V1}} を一度手動実行して回答し、同じ kander コマンドを再実行してください。",
+  "launch.failure_blocked_dialog_unresolved": "Agent ペインに人の回答を必要とするダイアログが表示されています（{{.V0}}）。ペインで回答し、上記の次の手順に従ってください。次回の起動前に {{.V2}} で {{.V1}} を一度手動実行して回答すると回避できます。"
 }

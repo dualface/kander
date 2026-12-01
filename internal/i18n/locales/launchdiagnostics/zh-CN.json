@@ -3,5 +3,8 @@
   "launch.failure_diagnostics_warning": "无法保存启动诊断：{{.V0}}",
   "gc.launch_failure_invalid": "启动诊断的标识、schema 或 created_at 无效，已保留。",
   "gc.launch_failure_removed": "journal：已删除 {{.V0}}",
-  "gc.launch_failure_planned": "journal：将删除 {{.V0}}"
+  "gc.launch_failure_planned": "journal：将删除 {{.V0}}",
+  "launch.failure_blocked_dialog_remedy": "Agent 停在需要人工回答的对话框（{{.V0}}）。{{.V1}}",
+  "launch.failure_blocked_dialog": "Agent 停在需要人工回答的对话框（{{.V0}}）。请先在 {{.V2}} 手动运行一次 {{.V1}} 并回答对话框，再重新运行同一条 kander 命令。",
+  "launch.failure_blocked_dialog_unresolved": "Agent 面板显示需要人工回答的对话框（{{.V0}}）。请先在面板中回答，再按上方列出的后续步骤处理。下次启动前，可先在 {{.V2}} 手动运行一次 {{.V1}} 并回答对话框。"
 }

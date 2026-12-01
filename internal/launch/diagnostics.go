@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/issue"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/terminal"
@@ -126,12 +127,19 @@ func launchFailureIdentity(err error) (code, summary string) {
 type diagnosticFailure struct {
 	err        error
 	code, path string
+	dialog     string
 }
 
 func (e *diagnosticFailure) Error() string { return e.err.Error() }
 func (e *diagnosticFailure) Unwrap() error { return e.err }
 func (e *diagnosticFailure) notify() {
-	if e != nil && e.path != "" {
+	if e == nil {
+		return
+	}
+	if e.dialog != "" {
+		command.Notify("launch_blocked_dialog", e.dialog)
+	}
+	if e.path != "" {
 		command.Notify("launch_diagnostics", t("launch.failure_diagnostics", e.code, e.path))
 	}
 }
@@ -142,6 +150,7 @@ func (d *launchDiagnostics) rollbackReason(cause error) string {
 }
 
 func (d *launchDiagnostics) persist(session *remote.Session, credential remote.Credential, plan LaunchPlan, outcome LaunchOutcome, verb string, takeover bool, result string, cause error, warnings *[]string) *diagnosticFailure {
+	dialog := d.classifyDialog(plan, credential.ProjectDir, result)
 	code, summary := launchFailureIdentity(cause)
 	window := credential.Window
 	if outcome.Container != "" {
@@ -158,7 +167,7 @@ func (d *launchDiagnostics) persist(session *remote.Session, credential remote.C
 	if err != nil {
 		*warnings = append(*warnings, t("launch.failure_diagnostics_warning", issue.Sanitize(err.Error())))
 	}
-	return &diagnosticFailure{code: code, path: path}
+	return &diagnosticFailure{code: code, path: path, dialog: dialog}
 }
 
 // sanitizeLaunchRecord lives on this side of remote's dependency boundary:
@@ -168,4 +177,35 @@ func sanitizeLaunchRecord(r *remote.LaunchFailureRecord) {
 	for _, text := range texts {
 		*text = issue.RedactText(*text)
 	}
+}
+
+// classifyDialog uses configured reasons and remedies, never terminal text in a hint.
+// A dialog already reported by a readiness check needs no second hint.
+func (d *launchDiagnostics) classifyDialog(plan LaunchPlan, root, outcome string) string {
+	if d.observations.BlockedReason != "" || d.screen.Text == "" {
+		return ""
+	}
+	seen := map[string]bool{}
+	items := append([]config.PromptBlocked(nil), plan.rename.Blocked...)
+	items = append(items, plan.PromptDelivery.Blocked...)
+	for _, item := range items {
+		if seen[item.Match] {
+			continue
+		}
+		seen[item.Match] = true
+		rules, err := compileBlockedRules([]config.PromptBlocked{item})
+		if err != nil || !rules[0].match(d.screen.Text) {
+			continue
+		}
+		d.observations.BlockedReason = item.Reason
+		agent := config.AgentDisplayName(plan.agent)
+		if outcome != "rolled_back" {
+			return t("launch.failure_blocked_dialog_unresolved", item.Reason, agent, root)
+		}
+		if item.Remedy != "" {
+			return t("launch.failure_blocked_dialog_remedy", item.Reason, item.Remedy)
+		}
+		return t("launch.failure_blocked_dialog", item.Reason, agent, root)
+	}
+	return ""
 }

@@ -3,5 +3,8 @@
   "launch.failure_diagnostics_warning": "Could not save launch diagnostics: {{.V0}}",
   "gc.launch_failure_invalid": "Invalid launch diagnostic identity, schema or created_at; kept.",
   "gc.launch_failure_removed": "journal: removed {{.V0}}",
-  "gc.launch_failure_planned": "journal: would remove {{.V0}}"
+  "gc.launch_failure_planned": "journal: would remove {{.V0}}",
+  "launch.failure_blocked_dialog_remedy": "The agent stopped on a dialog that needs a person ({{.V0}}). {{.V1}}",
+  "launch.failure_blocked_dialog": "The agent stopped on a dialog that needs a person ({{.V0}}). Run {{.V1}} once in {{.V2}}, answer the dialog, then run the same kander command again.",
+  "launch.failure_blocked_dialog_unresolved": "The agent pane shows a dialog that needs a person ({{.V0}}). Answer it in the pane, then follow one of the next steps above. To avoid it next time, run {{.V1}} once in {{.V2}} and answer the dialog before the next launch."
 }
