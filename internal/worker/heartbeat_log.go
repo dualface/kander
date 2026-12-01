@@ -60,10 +60,12 @@ func (f *heartbeatFailures) record(log *slog.Logger, now time.Time, err error, b
 	if !changed {
 		message = "host heartbeat still failing"
 	}
+	fields := []any{"error", err, "retry_in", backoff, "class", class, "since", f.since, "attempts", f.attempts}
 	level := slog.LevelWarn
 	if api.IsCode(err, api.CodeHostNameConflict) {
 		level = slog.LevelError
+		fields = append(fields, "hint", "set host.name in config.json")
 	}
-	log.Log(context.Background(), level, message, "error", err, "retry_in", backoff, "class", class, "since", f.since, "attempts", f.attempts)
+	log.Log(context.Background(), level, message, fields...)
 	f.lastLog = now
 }

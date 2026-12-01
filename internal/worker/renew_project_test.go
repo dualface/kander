@@ -17,7 +17,7 @@ import (
 )
 
 // A real handler waits beyond a short injected client deadline for P while
-// Q keeps renewing on the same server and fake service clock for five minutes.
+// Q keeps renewing on the same server and fake service clock for ten minutes.
 func TestBlockedProjectDoesNotDelayOtherProjectRenewals(t *testing.T) {
 	var blocked atomic.Bool
 	var projectP atomic.Value
@@ -77,7 +77,9 @@ func TestBlockedProjectDoesNotDelayOtherProjectRenewals(t *testing.T) {
 	// Offset P so some rounds contain only its timeouts and enter a short
 	// outage; Q's later response must immediately remove that gate.
 	blocked.Store(true)
-	for range 300 {
+	// Include the instant ten minutes after the first start WARN, when a
+	// new start becomes eligible but its paired recovery is outside the window.
+	for range 615 {
 		h.advance(time.Second)
 		h.pass(t.Context())
 		for _, got := range mustCredentials(t, h.home) {
@@ -95,15 +97,16 @@ func TestBlockedProjectDoesNotDelayOtherProjectRenewals(t *testing.T) {
 	if n := len(logs.find(slog.LevelWarn, "renewal server unreachable; renewals back off")) + len(logs.find(slog.LevelWarn, "renewal server still unreachable")) + len(logs.find(slog.LevelInfo, "renewal server answers again")); n > 3 {
 		t.Fatalf("flapping project flooded server log: %d", n)
 	}
-	// The next server log reports suppressed episodes.
-	blocked.Store(false)
-	h.advance(10 * time.Minute)
-	h.loop.recordRenewalResults(h.now(), mustCredentials(t, h.home), []renewalResult{{credential: c, kind: renewalTransport, err: fmt.Errorf("test partition")}})
+	// The new start at the ten-minute boundary reports muted episodes.
 	starts := logs.find(slog.LevelWarn, "renewal server unreachable; renewals back off")
 	v, ok := attr(starts[len(starts)-1], "muted_episodes")
 	if !ok || v.Int64() == 0 {
 		t.Fatalf("muted episodes not reported: starts=%d state=%+v logs=%v", len(starts), h.loop.serverLogs[c.ServerURL], logs.find(slog.LevelInfo, "renewal server answers again"))
 	}
+	blocked.Store(false)
+	h.advance(15 * time.Second)
+	h.pass(t.Context())
+	assertLeasesKept(t, h)
 }
 
 type deadlineTransport struct{ project string }

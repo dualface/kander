@@ -89,17 +89,10 @@ func TestRenewalHourPartitionBackoffAndRecovery(t *testing.T) {
 	}
 	heal()
 	recovered := h.now()
-	// A credential stored after recovery must not wait for an old probe time.
-	_, fresh := h.claimed("hour-new")
+	// No new credential answers during this recovery: only a scheduled
+	// probe can end the outage and release the other original generations.
 	for elapsed := time.Duration(0); elapsed <= 5*time.Minute+15*time.Second; elapsed += time.Second {
 		h.loop.renewRound(t.Context())
-		if elapsed == 15*time.Second {
-			for _, c := range mustCredentials(t, h.home) {
-				if keyOf(c) == keyOf(fresh) && !c.RenewedAt.Equal(h.now()) {
-					t.Fatal("new credential waited for probe")
-				}
-			}
-		}
 		h.advance(time.Second)
 	}
 	for _, c := range mustCredentials(t, h.home) {
@@ -306,6 +299,12 @@ func TestHeartbeatFailureTransitionsAndSummary(t *testing.T) {
 	}
 	f.record(log, now.Add(time.Hour), &api.Error{Code: api.CodeNotReady}, time.Minute, 0)
 	f.record(log, now.Add(time.Hour), &api.Error{Code: api.CodeHostNameConflict}, time.Minute, 0)
+	conflicts := logs.find(slog.LevelError, "host heartbeat failed")
+	hint, ok := attr(conflicts[0], "hint")
+	if !ok || hint.String() != "set host.name in config.json" {
+		t.Fatal("host conflict lost its repair hint")
+	}
+
 	f.record(log, now.Add(time.Hour), errors.New("local read"), time.Minute, 0)
 	f.record(log, now.Add(time.Hour), nil, 0, 0)
 	if len(logs.find(slog.LevelWarn, "host heartbeat failed")) != 3 || len(logs.find(slog.LevelError, "host heartbeat failed")) != 1 || len(logs.find(slog.LevelInfo, "host heartbeat restored")) != 1 {
@@ -347,6 +346,45 @@ func TestNewFailedCredentialDoesNotMoveExistingProbeTime(t *testing.T) {
 	}
 	if _, ok := h.loop.disconnected[keyOf(fresh)]; !ok {
 		t.Fatal("new credential was gated before its first failure")
+	}
+	assertLeasesKept(t, h)
+}
+
+// A fresh credential can establish recovery before the next scheduled probe.
+// This is separate from recovery driven only by the original credentials.
+func TestNewCredentialRenewsBeforePendingOutageProbe(t *testing.T) {
+	h := newHarness(t)
+	for i := range 3 {
+		h.claimed(fmt.Sprintf("fresh-%d", i))
+	}
+	heal := h.partition()
+	for range 3600 {
+		h.advance(time.Second)
+		h.loop.renewRound(t.Context())
+	}
+	for h.loop.servers[h.http.URL].nextAttempt.Sub(h.now()) <= 15*time.Second {
+		h.advance(time.Second)
+		h.loop.renewRound(t.Context())
+	}
+	next := h.loop.servers[h.http.URL].nextAttempt
+	heal()
+	_, fresh := h.claimed("recovered-new")
+	h.advance(15 * time.Second)
+	h.loop.renewRound(t.Context())
+	if !h.now().Before(next) {
+		t.Fatal("fixture did not precede the probe")
+	}
+	found := false
+	for _, c := range mustCredentials(t, h.home) {
+		if keyOf(c) == keyOf(fresh) {
+			found = true
+			if !c.RenewedAt.Equal(h.now()) || c.Generation != fresh.Generation {
+				t.Fatal("fresh credential did not renew at first due tick")
+			}
+		}
+	}
+	if !found || len(h.loop.servers) != 0 {
+		t.Fatal("fresh answer did not establish recovery")
 	}
 	assertLeasesKept(t, h)
 }

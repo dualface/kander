@@ -2,9 +2,7 @@ package worker
 
 import (
 	"bytes"
-	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -12,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/servicectl"
@@ -112,20 +111,32 @@ func TestWorkerLogCapStopsBeforeHandoverAndRestartsOnFailure(t *testing.T) {
 }
 
 // StartWorker supplies the real detached stdout/stderr handle. The child
-// serves a temporary home and exits idle; it never touches an installed service.
+// uses run -> runWorker -> Serve in a temporary home and stops by request.
 func TestDetachedWorkerLogHandleEnablesCap(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux detached descriptor regression")
 	}
 	home := t.TempDir()
-	if err := os.WriteFile(filepath.Join(home, "worker.log"), bytes.Repeat([]byte("old line\n"), 1000), 0600); err != nil {
+	file, err := os.Create(filepath.Join(home, "worker.log"))
+	if err != nil {
 		t.Fatal(err)
 	}
+	chunk := bytes.Repeat([]byte("old line\n"), 8192)
+	for size := 0; size <= servicectl.LogCap; size += len(chunk) {
+		if _, err := file.Write(chunk); err != nil {
+			file.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	child, err := remote.StartWorker(home, executable, probeModeEnv+"=log-cap")
+	child, err := remote.StartWorker(home, executable, probeModeEnv+"=log-cap", config.EnvConfig+"="+filepath.Join(t.TempDir(), "config.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,18 +147,17 @@ func TestDetachedWorkerLogHandleEnablesCap(t *testing.T) {
 			waitFor(t, "test worker exit", child.Exited)
 		}
 	})
-	waitFor(t, "detached test worker exit", child.Exited)
-	if _, err := os.Stat(filepath.Join(home, "worker.log.1.gz")); err != nil {
-		t.Fatal("detached stderr was not capped", err)
+	waitFor(t, "production worker log cap", func() bool { _, err := os.Stat(filepath.Join(home, "worker.log.1.gz")); return err == nil })
+	if stopped, err := remote.StopWorker(t.Context(), home, 5*time.Millisecond, 5*time.Second); err != nil || !stopped {
+		t.Fatal("temporary worker stop", stopped, err)
 	}
+	waitFor(t, "detached test worker exit", child.Exited)
 }
 
 func serveLogCapChild() int {
-	home := os.Getenv(remote.EnvClientHome)
-	writer := servicectl.NewLogWriter(os.Stderr)
-	err := Serve(context.Background(), Options{Home: home, LogWriter: writer, LogLimit: 100, IdleExit: 30 * time.Millisecond, Tick: 5 * time.Millisecond, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
-	if err != nil {
-		return 1
-	}
-	return 0
+	// The subprocess uses the production log wiring, without resolving the
+	// developer's login environment or subscribing to registry changes.
+	platformResolver = func() EnvironmentResolver { return nil }
+	platformWatcher = func() EnvironmentWatcher { return nil }
+	return run()
 }
