@@ -22,6 +22,11 @@ const (
 	logTailTemp    = "server.log.tail.tmp"
 )
 
+// logFile names a process log and the recovery files kept beside it.
+type logFile struct{ dir, name string }
+
+func (f logFile) path(suffix string) string { return filepath.Join(f.dir, f.name+suffix) }
+
 // LogTrim describes one trim of server.log. Size is the size of the log
 // before the trim; Bytes is the head moved into the archive (zero when the log
 // was not larger than the limit). Recovered is the size of the tail of an
@@ -70,24 +75,27 @@ func TrimLog(dataDir string, keep int64, dryRun bool) (result LogTrim, err error
 
 // trimLog is TrimLog with the writer of this process's log lines.
 func trimLog(dataDir string, keep int64, dryRun bool, w *LogWriter) (result LogTrim, err error) {
+	return trimNamedLog(logFile{dataDir, LogName}, keep, dryRun, w)
+}
+
+func trimNamedLog(file logFile, keep int64, dryRun bool, w *LogWriter) (result LogTrim, err error) {
 	if keep <= 0 {
 		return result, errors.New("log trim needs a positive size to keep")
 	}
 	logTrimMu.Lock()
 	defer logTrimMu.Unlock()
-	root := filepath.Dir(dataDir)
-	path := func(name string) string { return filepath.Join(dataDir, name) }
-	result.Path = path(LogName)
+	root := filepath.Dir(file.dir)
+	result.Path = file.path("")
 	if dryRun {
-		return planLogTrim(root, dataDir, keep, result)
+		return planLogTrim(root, file, keep, result)
 	}
 	// A stderr that cannot be compared is not the log: the trim then runs as
 	// it did before it knew the writer.
 	hold := func(step func() error) error { return step() }
-	if own, _ := w.writes(dataDir); own {
+	if own, _ := w.writes(file.dir, file.name); own {
 		hold = w.hold
 	}
-	if err := hold(func() (err error) { result.Recovered, err = recoverLogTail(root, dataDir); return err }); err != nil {
+	if err := hold(func() (err error) { result.Recovered, err = recoverLogTail(root, file); return err }); err != nil {
 		return result, err
 	}
 	log, err := fs.OpenSharedRegularFileIfExists(root, result.Path)
@@ -111,19 +119,19 @@ func trimLog(dataDir string, keep int64, dryRun bool, w *LogWriter) (result LogT
 	if cut == 0 {
 		return result, nil
 	}
-	if err := writeLogArchive(root, dataDir, log, cut); err != nil {
+	if err := writeLogArchive(root, file, log, cut); err != nil {
 		return result, err
 	}
 	if err := stopAfter("archive"); err != nil {
 		return result, err
 	}
-	return result, hold(func() error { return moveLogTail(root, dataDir, result.Path, log, cut) })
+	return result, hold(func() error { return moveLogTail(root, file, result.Path, log, cut) })
 }
 
 // moveLogTail copies the log from cut aside, truncates the log and appends the
 // copy back.
-func moveLogTail(root, dataDir, path string, log *os.File, cut int64) error {
-	if err := saveLogTail(root, dataDir, log, cut); err != nil {
+func moveLogTail(root string, file logFile, path string, log *os.File, cut int64) error {
+	if err := saveLogTail(root, file, log, cut); err != nil {
 		return err
 	}
 	if err := stopAfter("tail"); err != nil {
@@ -139,7 +147,7 @@ func moveLogTail(root, dataDir, path string, log *os.File, cut int64) error {
 	if err := stopAfter("truncate"); err != nil {
 		return err
 	}
-	return appendLogTail(root, dataDir)
+	return appendLogTail(root, file)
 }
 
 func stopAfter(step string) error {
@@ -152,10 +160,10 @@ func stopAfter(step string) error {
 // planLogTrim measures a trim without changing a file. A tail an interrupted
 // trim saved counts as appended to the log, as the trim itself appends it back
 // before it measures.
-func planLogTrim(root, dataDir string, keep int64, result LogTrim) (LogTrim, error) {
+func planLogTrim(root string, file logFile, keep int64, result LogTrim) (LogTrim, error) {
 	var parts []sizedReader
-	for _, name := range []string{LogName, logTailName} {
-		file, err := fs.OpenSharedRegularFileIfExists(root, filepath.Join(dataDir, name))
+	for _, name := range []string{"", ".tail"} {
+		file, err := fs.OpenSharedRegularFileIfExists(root, file.path(name))
 		if err != nil {
 			return result, err
 		}
@@ -168,7 +176,7 @@ func planLogTrim(root, dataDir string, keep int64, result LogTrim) (LogTrim, err
 			return result, err
 		}
 		parts = append(parts, sizedReader{file, info.Size()})
-		if name == logTailName {
+		if name == ".tail" {
 			result.Recovered = info.Size()
 		}
 	}
@@ -250,8 +258,8 @@ func lineStart(log io.ReaderAt, from, end int64) (int64, error) {
 // writeLogArchive compresses [0, cut) of the log into a temporary file and
 // then replaces the archive with it in one atomic step: readers see the
 // previous archive until the new one is complete.
-func writeLogArchive(root, dataDir string, log *os.File, cut int64) (err error) {
-	temp := filepath.Join(dataDir, logArchiveTemp)
+func writeLogArchive(root string, layout logFile, log *os.File, cut int64) (err error) {
+	temp := layout.path(".1.gz.tmp")
 	if _, err := fs.RemoveRegularFileIfExists(root, temp); err != nil {
 		return err
 	}
@@ -277,12 +285,12 @@ func writeLogArchive(root, dataDir string, log *os.File, cut int64) (err error) 
 	if err = stopAfter("archive-written"); err != nil {
 		return err
 	}
-	return fs.ReplaceRegularFile(root, temp, filepath.Join(dataDir, LogArchiveName))
+	return fs.ReplaceRegularFile(root, temp, layout.path(".1.gz"))
 }
 
 // savedTailSize is the size of the tail an interrupted trim saved, or zero.
-func savedTailSize(root, dataDir string) (int64, error) {
-	tail, err := fs.OpenRegularFileIfExists(root, filepath.Join(dataDir, logTailName))
+func savedTailSize(root string, layout logFile) (int64, error) {
+	tail, err := fs.OpenRegularFileIfExists(root, layout.path(".tail"))
 	if err != nil || tail == nil {
 		return 0, err
 	}
@@ -294,11 +302,11 @@ func savedTailSize(root, dataDir string) (int64, error) {
 	return info.Size(), nil
 }
 
-// saveLogTail copies the log from cut to its current end into server.log.tail.
+// saveLogTail copies the log from cut to its current end into its .tail file.
 // The rename marks a complete copy: a trim interrupted before it never touched
 // the log, so its partial copy is simply removed.
-func saveLogTail(root, dataDir string, log *os.File, cut int64) (err error) {
-	temp := filepath.Join(dataDir, logTailTemp)
+func saveLogTail(root string, layout logFile, log *os.File, cut int64) (err error) {
+	temp := layout.path(".tail.tmp")
 	if _, err := fs.RemoveRegularFileIfExists(root, temp); err != nil {
 		return err
 	}
@@ -316,37 +324,37 @@ func saveLogTail(root, dataDir string, log *os.File, cut int64) (err error) {
 		_, removeErr := fs.RemoveRegularFileIfExists(root, temp)
 		return errors.Join(err, removeErr)
 	}
-	return fs.Rename(root, temp, filepath.Join(dataDir, logTailName))
+	return fs.Rename(root, temp, layout.path(".tail"))
 }
 
 // recoverLogTail finishes an interrupted trim: a partial tail copy is removed,
 // a complete one is appended back to the log. It returns the size appended.
-func recoverLogTail(root, dataDir string) (int64, error) {
-	if _, err := fs.RemoveRegularFileIfExists(root, filepath.Join(dataDir, logTailTemp)); err != nil {
+func recoverLogTail(root string, layout logFile) (int64, error) {
+	if _, err := fs.RemoveRegularFileIfExists(root, layout.path(".tail.tmp")); err != nil {
 		return 0, err
 	}
-	size, err := savedTailSize(root, dataDir)
+	size, err := savedTailSize(root, layout)
 	if err != nil {
 		return 0, err
 	}
-	saved, err := fs.RegularFileExists(root, filepath.Join(dataDir, logTailName))
+	saved, err := fs.RegularFileExists(root, layout.path(".tail"))
 	if err != nil || !saved {
 		return 0, err
 	}
-	return size, appendLogTail(root, dataDir)
+	return size, appendLogTail(root, layout)
 }
 
 // removeLogTail removes the saved tail; tests replace it to check that no
 // handle of the tail is open then.
 var removeLogTail = fs.RemoveRegularFileIfExists
 
-// appendLogTail appends server.log.tail to the log in whole lines, so a line
+// appendLogTail appends the saved tail to the log in whole lines, so a line
 // the server writes meanwhile never splits a kept line, and then removes it.
 // The tail is closed before the removal: Windows refuses to delete a file
 // while a handle that does not share deletion is open.
-func appendLogTail(root, dataDir string) error {
-	tailPath := filepath.Join(dataDir, logTailName)
-	if err := copyLogTail(root, dataDir, tailPath); err != nil {
+func appendLogTail(root string, layout logFile) error {
+	tailPath := layout.path(".tail")
+	if err := copyLogTail(root, layout, tailPath); err != nil {
 		return err
 	}
 	_, err := removeLogTail(root, tailPath)
@@ -354,7 +362,7 @@ func appendLogTail(root, dataDir string) error {
 }
 
 // copyLogTail appends the saved tail to the log and syncs it, closing both.
-func copyLogTail(root, dataDir, tailPath string) error {
+func copyLogTail(root string, layout logFile, tailPath string) error {
 	tail, err := fs.OpenRegularFileIfExists(root, tailPath)
 	if err != nil {
 		return err
@@ -363,7 +371,7 @@ func copyLogTail(root, dataDir, tailPath string) error {
 		return errors.New("saved log tail disappeared: " + tailPath)
 	}
 	defer tail.Close()
-	log, err := fs.OpenAppendFile(dataDir, filepath.Join(dataDir, LogName))
+	log, err := fs.OpenAppendFile(layout.dir, layout.path(""))
 	if err != nil {
 		return err
 	}

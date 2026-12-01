@@ -1,7 +1,9 @@
 package servicectl
 
 import (
+	"cmp"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -10,12 +12,12 @@ import (
 	"time"
 )
 
-// LogCap is the size above which a serving process trims its own server.log,
+// LogCap is the size above which a process trims its own log,
 // and the size the trim keeps.
 const LogCap = 64 << 20
 
 // LogCapInterval is how often a serving process checks the size of its own
-// server.log.
+// log.
 const LogCapInterval = time.Hour
 
 // LogWriter writes the log lines of a process to its log file one at a time,
@@ -39,12 +41,12 @@ func (w *LogWriter) Write(p []byte) (int, error) {
 	return w.file.Write(p)
 }
 
-// writes reports whether w writes <dataDir>/server.log.
-func (w *LogWriter) writes(dataDir string) (bool, error) {
+// writes reports whether w writes the named log (server.log by default).
+func (w *LogWriter) writes(dataDir string, names ...string) (bool, error) {
 	if w == nil {
 		return false, nil
 	}
-	return WritesLog(dataDir, w.file)
+	return WritesLog(dataDir, w.file, names...)
 }
 
 // hold runs step with no line written meanwhile and then moves the write
@@ -62,13 +64,16 @@ func (w *LogWriter) hold(step func() error) error {
 	return err
 }
 
-// LogCapper keeps <DataDir>/server.log at most Limit bytes while Log writes to
-// that file: the background start points the server's stderr at it. A server
-// whose log goes anywhere else, a terminal or a file the user chose, trims
+// LogCapper trims <DataDir>/<Name> to Limit bytes while Log writes to that
+// file. Detached and service starts point stderr at it. A process whose log
+// goes anywhere else, a terminal or a file the user chose, trims
 // nothing, so the decision follows the file the process actually writes to and
 // not the arguments it was started with.
 type LogCapper struct {
 	DataDir string
+	// Name and Label default to server.log and server. Name must be a base filename.
+	Name  string
+	Label string
 	// Log writes the process's log lines, normally Stderr.
 	Log *LogWriter
 	// Limit and Interval default to LogCap and LogCapInterval.
@@ -101,28 +106,35 @@ func (c LogCapper) Run(ctx context.Context) {
 
 // check trims the log once when it is the process log and above limit.
 func (c LogCapper) check(limit int64) {
-	own, err := c.Log.writes(c.DataDir)
+	own, err := c.Log.writes(c.DataDir, c.Name)
 	if err != nil {
-		c.Logger.Warn("server log size check", "error", err)
+		c.Logger.Warn(cmp.Or(c.Label, "server")+" log size check", "error", err)
 		return
 	}
 	if !own {
 		return
 	}
-	trim, err := trimLog(c.DataDir, limit, false, c.Log)
+	trim, err := trimNamedLog(logFile{c.DataDir, cmp.Or(c.Name, LogName)}, limit, false, c.Log)
 	if err != nil {
-		c.Logger.Error("server log trim failed", "path", trim.Path, "error", err)
+		c.Logger.Error(cmp.Or(c.Label, "server")+" log trim failed", "path", trim.Path, "error", err)
 		return
 	}
 	if trim.Bytes > 0 || trim.Recovered > 0 {
-		c.Logger.Info("server log trimmed", "path", trim.Path, "size", trim.Size, "archived_bytes", trim.Bytes, "recovered_bytes", trim.Recovered, "archive", LogArchiveName)
+		c.Logger.Info(cmp.Or(c.Label, "server")+" log trimmed", "path", trim.Path, "size", trim.Size, "archived_bytes", trim.Bytes, "recovered_bytes", trim.Recovered, "archive", cmp.Or(c.Name, LogName)+".1.gz")
 	}
 }
 
-// WritesLog reports whether log is <dataDir>/server.log: the same file by
-// identity (device and inode on POSIX, volume and file index on Windows). A
-// missing server.log, or one that is a symbolic link, is not the log.
-func WritesLog(dataDir string, log *os.File) (bool, error) {
+// WritesLog reports whether log is the named file in dataDir (server.log by
+// default), comparing device and inode on POSIX, volume and file index on
+// Windows. A missing file or a symbolic link is not the log.
+func WritesLog(dataDir string, log *os.File, names ...string) (bool, error) {
+	name := LogName
+	if len(names) > 0 {
+		name = cmp.Or(names[0], LogName)
+	}
+	if filepath.Base(name) != name {
+		return false, fmt.Errorf("invalid log filename %q", name)
+	}
 	if log == nil {
 		return false, nil
 	}
@@ -130,7 +142,7 @@ func WritesLog(dataDir string, log *os.File) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	named, err := os.Lstat(filepath.Join(dataDir, LogName))
+	named, err := os.Lstat(filepath.Join(dataDir, name))
 	if os.IsNotExist(err) {
 		return false, nil
 	}
