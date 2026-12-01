@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -168,7 +169,14 @@ func runKander(t *testing.T, args ...string) commandResult {
 // start with the --lang marker of this one.
 func runCLI(t *testing.T, args ...string) commandResult {
 	t.Helper()
-	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	t.Cleanup(func() { config.ApplyLanguageArgument(nil); config.BindConfigLanguage(nil) })
+	help := slices.Contains(args, "--help") || slices.Contains(args, "-h") || slices.Contains(args, "help")
+	if os.Getenv(config.EnvConfig) == "" && !help {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv(config.EnvConfig, filepath.Join(home, "config.json"))
+	}
 	code, stdout, stderr := commandtest.Capture(func() int { return cli.Run(append([]string{"kander"}, args...)) })
 	return commandResult{code: code, stdout: stdout, stderr: stderr}
 }

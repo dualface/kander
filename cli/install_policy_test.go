@@ -94,6 +94,7 @@ func writeInstallFile(t *testing.T, path string, data []byte) {
 // isolateInstallCLI keeps every doctor write and executable lookup in a temporary home.
 func isolateInstallCLI(t *testing.T) (entry, home string) {
 	t.Helper()
+	t.Cleanup(func() { config.BindConfigLanguage(nil) })
 	home = t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)

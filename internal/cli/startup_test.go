@@ -203,3 +203,49 @@ func TestStartupMaintenanceLeavesLegacyFilesToDoctor(t *testing.T) {
 		}
 	}
 }
+
+func TestStartupBindsEffectiveLanguage(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		welcome bool
+		args    []string
+		want    string
+	}{
+		{"configured", true, nil, "cn"},
+		{"explicit", true, []string{"--lang", "en"}, "en"},
+		{"uninitialized", false, nil, "en"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetLang(t)
+			t.Chdir(t.TempDir())
+			t.Setenv(config.EnvLang, "en")
+			t.Setenv("LC_ALL", "en_US.UTF-8")
+			cfg := config.DefaultConfig()
+			cfg.Language, cfg.WelcomeComplete = "cn", tc.welcome
+			if _, err := config.Save(cfg); err != nil {
+				t.Fatal(err)
+			}
+			config.ApplyLanguageArgument(tc.args)
+			stubRefresh(t, menu.VersionRefresh{Status: menu.VersionRefreshCurrent})
+			root := NewRoot()
+			doctor, _, _ := root.Find([]string{"doctor"})
+			startupMaintenance(doctor)
+			if got := config.ResolveLanguage(); got != tc.want {
+				t.Fatalf("language=%s want %s", got, tc.want)
+			}
+			expected := "Configure project.name with kander init --project <name>."
+			if tc.want == "cn" {
+				expected = "请运行 kander init --project <name> 配置 project.name。"
+			}
+			if got := config.Text("remote.not_configured"); got != expected {
+				t.Fatalf("output=%q", got)
+			}
+			config.BindConfigLanguage(nil)
+			version, _, _ := root.Find([]string{"version"})
+			startupMaintenance(version)
+			if config.BoundConfigLanguage() != "" {
+				t.Fatal("exempt command bound the language")
+			}
+		})
+	}
+}

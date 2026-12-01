@@ -3,6 +3,7 @@ package cli
 import (
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -19,10 +20,23 @@ func resetLang(t *testing.T) {
 	t.Setenv("LANG", "")
 	config.ApplyLanguageArgument(nil)
 	config.BindConfigLanguage(nil)
+	isolateCLIConfig(t)
+}
+
+func isolateCLIConfig(t *testing.T) {
+	t.Helper()
+	if os.Getenv(config.EnvConfig) == "" {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv(config.EnvConfig, filepath.Join(home, "config.json"))
+	}
+	t.Cleanup(func() { config.BindConfigLanguage(nil) })
 }
 
 func captureRun(t *testing.T, args []string) (int, string, string) {
 	t.Helper()
+	isolateCLIConfig(t)
 	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)

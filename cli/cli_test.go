@@ -32,6 +32,7 @@ func (tr *recordingTransport) RoundTrip(r *http.Request) (*http.Response, error)
 }
 
 func TestEmbeddedCLIAddsCommandAndRoutesNativeCallsThroughTransport(t *testing.T) {
+	t.Cleanup(func() { config.BindConfigLanguage(nil) })
 	t.Chdir(t.TempDir())
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
 	t.Setenv(remote.EnvClientHome, t.TempDir())

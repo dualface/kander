@@ -20,7 +20,8 @@ var (
 	runningOtherBinary = install.RunningOtherBinary
 )
 
-// startupMaintenance runs before the body of every command that is not exempt: it names a
+// startupMaintenance binds the configured language before the body of every non-exempt
+// command, then names a
 // retired project install the binary runs from, and runs the version refresh when host.json
 // records another kander version than the running one. They report through notices and never
 // fail the command. Bare kander runs no version refresh: the TUI runs its startup check, which
@@ -37,6 +38,7 @@ func startupMaintenance(c *cobra.Command) {
 			config.KeepEmptyOverlay()
 		}
 	}
+	config.BindEffectiveLanguage()
 	if root, ok := config.LegacyProjectInstallRoot(); ok {
 		command.Notify(NoticeProjectInstallRetired, config.Text("projectrules.legacy_entry_notice", root))
 	}
