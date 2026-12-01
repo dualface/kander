@@ -103,7 +103,7 @@ In-flight work is any of:
 - A `pending` or `accepted` start order.
 - A coordinator checkpoint with at least one member outside `done`, `archived` and `trash`. Empty membership does not block. Every member must be readable; missing or damaged members fail the check instead of being treated as busy or complete.
 
-`binding_busy` is HTTP 409. Its message lists each blocking category, its IDs and a remedy: complete, archive or move active cards to todo/backlog; complete or release integrations; end orchestration or run `kander coordinator release`; wait for or cancel orders with `kander order cancel`; complete or archive the remaining checkpoint members. This same inspection is reusable for explicit rebind operations.
+`binding_busy` is HTTP 409. Its message lists each blocking category, its IDs and a remedy: complete active cards, or archive or trash them on the user's decision; complete or release integrations; end orchestration or run `kander coordinator release`; wait for or cancel orders with `kander order cancel`; complete or archive the remaining checkpoint members. This same inspection is reusable for explicit rebind operations.
 
 A local project's start order can target only the host whose `ClientID` matches its identity. An unknown host still gives `host_unknown`; an existing host with another client ID gives `remote_required` before any service record, including an idempotency receipt, is written. A matching host proceeds through the ordinary availability and capability checks. Worker-side repository validation and local Git evidence transport are separate layers.
 

@@ -1,11 +1,11 @@
 # Structured JSON output
 
-Every command except the bare `kander` and the internal `worker` accepts the global flag `--json`. It is declared once, on the root command, next to `--lang`; no command declares it again and no Syntax line of a contract lists it. The result of a command with `--json` is for an agent or a program to parse, never for a person to read.
+Every command except the bare `kander` and the internal `worker` accepts the global flag `--json`. It is declared once, on the root command, next to `--lang`; no command declares it again and no Syntax line of a contract lists it. The result of a command with `--json` is for an agent or a program to parse, never for a person to read. Non-exempt commands bind the configured language before startup notices and their command body. Argument errors occur before that binding and keep their existing flag/environment language; `version`, `help`, `install`, `uninstall`, `worker`, `guard-write` and foreground server commands keep their existing language handling.
 
 ## Output convention
 
 - **Success.** Standard output holds one JSON object and a newline: the result object of the command form. Standard error is empty. Field names are `snake_case`. There is no common wrapper, so the object is the object the contract `## Output` section of the command describes.
-- **Failure.** Standard output is empty. Standard error holds one object and a newline: `{"error":{"code":"...","message":"..."}}`. The exit status is the same as without `--json`. `code` is a stable English value from the table below. `message` is the localized text of the failure and follows `--lang`; the service text of a board rejection is the one exception, see "Code priority".
+- **Failure.** Standard output is empty. Standard error holds one object and a newline: `{"error":{"code":"...","message":"..."}}`. The exit status is the same as without `--json`. `code` is a stable English value from the table below. `message` is the localized text of the failure and follows the interface language (`--lang`, then the valid initialized configuration's `language`, then the environment locale); the service text of a board rejection is the one exception, see "Code priority".
 - **Notices.** A command that prints a remark on standard error without `--json` puts it in the result object as `notices`, an array of `{"code":"...","message":"..."}` (the field is left out when there is no remark). A failure that came with remarks carries them as `notices` beside `error`. `move` puts the completion report template in the field `completion_report` instead.
 - **One shape.** The forms that always print JSON (`dispatch`, `coordinator`, `notify`, bound `move`, `request show`, `subscribe`) print the same object with and without `--json`; only the place of the notices differs.
 - **A finished analysis is a result.** A command whose contract ties an exit status to a completed analysis writes the result object to standard output and exits with that status. Standard error stays empty. These are `check` (exit 1 for findings), `check delivery` and `check overlap` (exit 1), `coordinator reconcile` (exit 1 or 3), `doctor` (exit 1 for an unhealthy installation), `terminal list` and `terminal test` (exit 1), `server gc` (exit 1 when a candidate was kept or a category failed), `gc` (exit 1 when a candidate was kept, a client project directory was unverified, the server part was refused or failed, or a category failed), `start --host` (the start order object: exit 1 for a final state other than `started`, exit 3 when `--timeout` passed while the order was open), and a `review` run whose evidence reached every card (the exit status of the run). A check that could not finish is a failure.
@@ -13,7 +13,7 @@ Every command except the bare `kander` and the internal `worker` accepts the glo
 
 ## Launch diagnostics notices
 
-A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` with the stable launch failure code and the absolute path of the host-private diagnostic. Error fields and exit statuses are unchanged. A failed diagnostic write adds `launch_warning` only. See [Launch failure diagnostics](launch-and-delivery.md#launch-failure-diagnostics).
+A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` with the stable launch failure code and the absolute path of the host-private diagnostic. Error fields and exit statuses are unchanged. A failure screen matching a configured startup dialog rule adds `launch_blocked_dialog` before `launch_diagnostics`, unless readiness already recorded a blocker. The reason and remedy come from the agent definition. Rolled-back launches use the remedy or ask for a manual run and retry; unresolved launches ask the user to answer in the retained pane and follow the listed next steps. A failed diagnostic write still emits this dialog notice and adds `launch_warning`; only the diagnostic path hint is omitted. See [Launch failure diagnostics](launch-and-delivery.md#launch-failure-diagnostics).
 
 `gc` counts eligible diagnostics in the existing `journal` category and identifies retained records in `journal.kept`. Notice `gc_journal` names each removed or dry-run candidate as `launch-failures/<task-id>/<execution-id>.json`, without adding a category field.
 
@@ -31,7 +31,7 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 | `check_<kind>` | 2 or 3 | An analysis of `check delivery` or `check overlap` that could not finish: `check_invalid_ref`, `check_not_ancestor`, `check_not_repository`, `check_git_unavailable`, `check_no_merge_base`, `check_output_limit`, `check_parse`, `check_internal` |
 | `review_failed` | 1, 2 | A review that failed before it published evidence; the message holds the messages of the run |
 | `launch_unresolved` | 3 | A start or a takeover that failed late with executor evidence; the message holds the next steps |
-| `rules_reference_missing` | 1 | `start`: the start base does not reference the Kander rules in the executing agent's project rules file, or in an `AGENTS.override.md` that shadows it; the message names the file, the start branch, and the commit. Run `kander init`, then commit and push |
+| `rules_reference_missing` | 1 | `start`: the start base does not reference the Kander rules in the executing agent's project rules file, or in an `AGENTS.override.md` that shadows it; the message names the file, the start branch, and the commit. Run `kander init`, then commit to the start branch and push only for an origin binding |
 | `main_worktree_missing` | 1 | `start`: the repository the start runs in has no main worktree (a bare repository), so the task worktree has no `<main worktree>/worktrees/` to live in; the message names the repository. Start from a checkout of a repository with a main worktree |
 | `executable_not_found` | 1 | `start` and the other launch forms: the execution agent, its session allocator, or the launcher's terminal program is not on `PATH`; the message names the program. Any error that wraps `process.ErrExecutableNotFound` has this code. A missing environment variable that a terminal definition requires is not this code |
 | `start_order_unsupported` | 1 | `start --host`, `host list`, `order show`, `order cancel`: the server has no host and start order routes; upgrade the server |
@@ -46,7 +46,7 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 | `integration_target_checkout_blocked` | 1 | Local target advancement is blocked by its checked-out worktree; preserve changes and resolve the obstruction before retrying the same integration operation |
 | `failed` | 1 | A failure without a more specific class |
 
-`binding_busy` is HTTP 409 for a repository binding blocked by in-flight work. The existing error envelope has no extra blocker field: `message` contains `repository binding has in-flight work; <category> [<ID>, ...]: <action>`, with populated categories separated by semicolons. Categories are cards, integrations, group leases, start orders, and groups; IDs within a category are sorted. Each category includes an action to end its work. It follows the ordinary service-code priority below.
+`binding_busy` is HTTP 409 for a repository binding blocked by in-flight work. The existing error envelope has no extra blocker field: `message` contains `<category> [<ID>, ...]: <action>`, with populated categories separated by semicolons. Categories are cards, integrations, group leases, start orders, and groups; IDs within a category are sorted. Each category includes an action to end its work. It follows the ordinary service-code priority below.
 
 ### Code priority
 
@@ -79,8 +79,9 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `binding_change` | `init --rebind` | The current and target repository bindings of the requested change |
 | `binding_sync_missing`, `binding_sync_unchecked` | `init --rebind` | A mainline branch lacks commits in the stated direction, or comparison is unavailable; warnings do not block a confirmed change |
 | `project_policy_init_failed` | `init` | The policy step of `init` failed; the binding stands |
-| `project_rules_commit` | `init` | `init` wrote project rules files (listed in `rules_files`); commit and push them |
+| `project_rules_commit` | `init` | `init` wrote project rules files (listed in `rules_files`); commit them to the start branch; push only for an origin binding |
 | `project_rules_not_written`, `project_rules_not_git` | `init` | A project rules file was not written: an error, or a directory outside Git; the binding stands |
+| `launch_blocked_dialog` | failed `start` or takeover `resume` | A failure screen matches a startup dialog rule; gives its reason and outcome-specific next step, even if the diagnostic cannot be saved |
 | `project_rules_check_skipped` | `start` | The executing agent is not checked for the project reference: it is not a built-in agent with a project rules file |
 | `project_install_retired` | every command except `version`, `help`, `install`, `uninstall`, `worker`, the foreground server, and `guard-write` | The binary runs from a retired project install; it uses the global paths, and `kander doctor` cleans up |
 | `check_diagnostic` | `check` | A diagnostic line of the structural check |

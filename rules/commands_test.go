@@ -127,10 +127,10 @@ func TestCommandIndexWordLimits(t *testing.T) {
 	// only (kander server gc: 13; kander gc: 8, plus 9 for its table row in the README; kander
 	// policy: 11, plus 8 for its table row; kander review --requirement-decision: 2; kander
 	// service: 24, plus 9 for its table row; kander start --host: 11; kander host and kander
-	// order: 11, plus 19 for their table rows; kander residual: 59, plus 10 for its table row; kander doctor --files: 1; kander init --local: 1; kander init --rebind/--yes: 2).
+	// order: 11, plus 19 for their table rows; kander residual: 59, plus 10 for its table row; kander doctor --files: 1; kander init --local: 1; kander init --rebind/--yes: 2; kander request: 11 for its table row).
 	readme, _ := File("snippets/commands/README.md")
-	if n := len(strings.Fields(string(readme))); n > 1000 {
-		t.Fatalf("README has %d words, limit 1000", n)
+	if n := len(strings.Fields(string(readme))); n > 1011 {
+		t.Fatalf("README has %d words, limit 1011", n)
 	}
 	kanban, _ := File("KANDER-KANBAN-RULES.md")
 	text := string(kanban)

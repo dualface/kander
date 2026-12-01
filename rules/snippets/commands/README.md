@@ -34,6 +34,7 @@ Global flags: `--lang`, `--json`.
 | `orchestrate` | Orchestration | creator | `snippets/commands/orchestrate.md` |
 | `resume` | Resume | orchestrator (notify)/user | `snippets/commands/resume.md` |
 | `notify` | Notification | orchestrator | `snippets/commands/notify.md` |
+| `request` | Requests | orchestrator/executor | `snippets/commands/notify.md` "Request command" |
 | `dispatch` | Dispatch | orchestrator | `snippets/commands/dispatch.md` |
 | `dismiss` | Dismiss | orchestrator/user | `snippets/commands/dismiss.md` |
 | `check` | Validate | executor/orchestrator | `snippets/commands/check.md` |
