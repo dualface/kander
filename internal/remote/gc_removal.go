@@ -183,14 +183,20 @@ func (r *gcRun) finishRemoval(ctx context.Context, task string, record gcRemoval
 // worktree; until then it stays with the branch and the intent.
 func (r *gcRun) resumeRemovals(ctx context.Context, repos map[string]*gcRepository) {
 	dir := filepath.Join(r.root, "gc-removals")
-	for _, task := range r.listTaskDirectories(dir) {
+	tasks, complete := r.listTaskDirectories(dir, true)
+	r.localKnown = r.localKnown && complete
+	for _, task := range tasks {
 		entries, err := fs.ListDirectory(r.s.Home, filepath.Join(dir, task))
 		if err != nil {
 			r.fail(err)
+			r.unsure[task] = true
 			continue
 		}
 		for _, entry := range entries {
 			generation, ok := intentGeneration(entry)
+			if !ok && strings.HasPrefix(entry.Name, "g") && strings.HasSuffix(entry.Name, ".json") {
+				r.unsure[task] = true
+			}
 			if ok {
 				r.resumeRemoval(ctx, task, generation, filepath.Join(dir, task, entry.Name), repos)
 			}
@@ -202,6 +208,12 @@ func (r *gcRun) resumeRemovals(ctx context.Context, repos map[string]*gcReposito
 }
 
 func (r *gcRun) resumeRemoval(ctx context.Context, task string, generation uint64, path string, repos map[string]*gcRepository) {
+	keptWorktrees, keptBranches := len(r.report.Worktrees.Kept), len(r.report.Branches.Kept)
+	defer func() {
+		if len(r.report.Worktrees.Kept) > keptWorktrees || len(r.report.Branches.Kept) > keptBranches {
+			r.unsure[task] = true
+		}
+	}()
 	id := fmt.Sprintf("%s/g%d", task, generation)
 	var record gcRemoval
 	data, err := fs.ReadRegularFile(r.s.Home, path)

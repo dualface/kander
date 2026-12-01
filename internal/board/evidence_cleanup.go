@@ -6,7 +6,7 @@ import (
 )
 
 // GroupEvidenceSettlement says whether the Git evidence of a task group has no
-// reader left, and which members reached done.
+// reader left, and which members reached done or were terminated.
 type GroupEvidenceSettlement struct {
 	// Settled holds when every member is in done, archived, or trash and, for a
 	// group with a checkpoint, every completed wrap-up of a done member has its
@@ -14,9 +14,11 @@ type GroupEvidenceSettlement struct {
 	// once, against the deliveries of every member and the integration source;
 	// the record ends that need.
 	Settled bool
-	// Done lists the members in done, sorted. Only their task evidence is
-	// cleaned; archived and trash members keep theirs.
+	// Done lists the members in done, sorted. Completion cleanup deletes
+	// their task evidence.
 	Done []string
+	// Terminated lists the archived and trash members, sorted, for kander gc.
+	Terminated []string
 }
 
 // GroupEvidenceSettled reads whether the Git evidence of group can go. A group
@@ -45,11 +47,13 @@ func GroupEvidenceSettled(ctx context.Context, root, group string) (GroupEvidenc
 		case "done":
 			out.Done = append(out.Done, id)
 		case "archived", "trash":
+			out.Terminated = append(out.Terminated, id)
 		default:
 			return GroupEvidenceSettlement{}, nil
 		}
 	}
 	slices.Sort(out.Done)
+	slices.Sort(out.Terminated)
 	scope := LockScope{Groups: []string{group, dispatchRegistry}, Tasks: out.Done, ReadOnly: true}
 	err = WithTransactionContext(ctx, root, scope, func(tx *Transaction) error {
 		_, exists, err := readCheckpoint(tx, group)

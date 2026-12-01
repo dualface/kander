@@ -349,12 +349,16 @@ func (r *gcRun) collectEvidenceRefs(ctx context.Context) {
 	for _, task := range slices.Sorted(maps.Keys(tasks)) {
 		r.evidenceScope(ctx, refs, counted, func(ctx context.Context) (api.EvidenceCleanup, error) {
 			return r.s.Project.TaskEvidenceCleanup(ctx, task)
-		}, func(ctx context.Context) EvidenceCleanupReport { return r.s.CleanTaskEvidence(ctx, task, dir) })
+		}, func(ctx context.Context) EvidenceCleanupReport {
+			return r.s.cleanTaskEvidenceFor(ctx, task, dir, r.evidenceOptions())
+		})
 	}
 	for _, group := range slices.Sorted(maps.Keys(groups)) {
 		r.evidenceScope(ctx, refs, counted, func(ctx context.Context) (api.EvidenceCleanup, error) {
 			return r.s.Project.GroupEvidenceCleanup(ctx, group)
-		}, func(ctx context.Context) EvidenceCleanupReport { return r.s.CleanGroupEvidence(ctx, group, dir) })
+		}, func(ctx context.Context) EvidenceCleanupReport {
+			return r.s.cleanGroupEvidenceFor(ctx, group, dir, r.evidenceOptions())
+		})
 	}
 	remaining := map[string]bool{}
 	if !r.opts.DryRun && len(counted) > 0 {
@@ -435,7 +439,7 @@ func (r *gcRun) evidenceScope(ctx context.Context, listed []string, counted map[
 		return
 	}
 	if r.opts.DryRun {
-		ownership, err := newEvidenceOwnership(r.s.Info.ID, value)
+		ownership, err := newEvidenceOwnership(r.s.Info.ID, value, r.evidenceOptions())
 		if err != nil {
 			r.fail(err)
 			return

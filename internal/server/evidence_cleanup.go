@@ -13,7 +13,7 @@ import (
 )
 
 // evidenceCleanupRoutes serve the read-only cleanup scope of the Git evidence
-// of a done card and of a finished task group. The server runs no Git; the
+// of a terminal card (done, archived or trash) and of a settled task group. The server runs no Git; the
 // client deletes the refs.
 func (s *Server) evidenceCleanupRoutes(mux *routeTable) {
 	s.projectRoute(mux, "GET /api/v1/projects/{project}/tasks/{task}/evidence-cleanup", func(p *project, r *http.Request) outcome {
@@ -31,7 +31,7 @@ func (s *Server) evidenceCleanupRoutes(mux *routeTable) {
 }
 
 // taskEvidenceCleanup answers for a card. A card of a task group answers with
-// its group, whose evidence goes only once the whole group is finished.
+// its group, whose evidence goes only once the whole group is settled.
 func (p *project) taskEvidenceCleanup(ctx context.Context, task string) (api.EvidenceCleanup, error) {
 	id, err := board.NormalizeTaskID(task)
 	if err != nil {
@@ -44,7 +44,7 @@ func (p *project) taskEvidenceCleanup(ctx context.Context, task string) (api.Evi
 	if group := board.TaskGroupFrom(s.Text); group != "" {
 		return p.groupEvidenceCleanup(ctx, group)
 	}
-	if s.Entry.State != "done" {
+	if s.Entry.State != "done" && s.Entry.State != "archived" && s.Entry.State != "trash" {
 		return api.EvidenceCleanup{}, nil
 	}
 	// A standalone integration names no task: its only member is the card.
@@ -54,7 +54,13 @@ func (p *project) taskEvidenceCleanup(ctx context.Context, task string) (api.Evi
 	if err != nil {
 		return api.EvidenceCleanup{}, err
 	}
-	return api.EvidenceCleanup{Ready: true, Tasks: []string{id}, Sources: sources}, nil
+	scope := api.EvidenceCleanup{Ready: true, Sources: sources}
+	if s.Entry.State == "done" {
+		scope.Tasks = []string{id}
+	} else {
+		scope.Terminated = []string{id}
+	}
+	return scope, nil
 }
 
 func (p *project) groupEvidenceCleanup(ctx context.Context, group string) (api.EvidenceCleanup, error) {
@@ -66,7 +72,7 @@ func (p *project) groupEvidenceCleanup(ctx context.Context, group string) (api.E
 	if err != nil {
 		return api.EvidenceCleanup{}, err
 	}
-	return api.EvidenceCleanup{Ready: true, Tasks: settlement.Done, Sources: sources}, nil
+	return api.EvidenceCleanup{Ready: true, Tasks: settlement.Done, Terminated: settlement.Terminated, Sources: sources}, nil
 }
 
 // integrationSources scans every recorded integration execution of every

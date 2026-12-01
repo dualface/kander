@@ -105,7 +105,7 @@ func TestGroupEvidenceSettlesOnTheLastMoveAfterTheRecords(t *testing.T) {
 }
 
 // Archived and trash members are finished members, but only done members
-// contribute their task evidence. A group without a checkpoint needs no
+// contribute to Done; terminated members are listed separately. A group without a checkpoint needs no
 // wrap-up record.
 func TestGroupEvidenceWithoutCheckpointCountsFinishedMembers(t *testing.T) {
 	root := tempBoard(t)
@@ -125,6 +125,9 @@ func TestGroupEvidenceWithoutCheckpointCountsFinishedMembers(t *testing.T) {
 		t.Fatalf("a member in flight settled the group: %+v", got)
 	}
 	deadEndExit(t, root, c, "trash")
+	if got := groupSettlement(t, root); !slices.Equal(got.Terminated, []string{b, c}) {
+		t.Fatalf("terminated members: %+v", got)
+	}
 	if got := groupSettlement(t, root); !got.Settled || !slices.Equal(got.Done, []string{a}) {
 		t.Fatalf("settlement: %+v", got)
 	}

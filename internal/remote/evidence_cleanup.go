@@ -111,10 +111,14 @@ func (s *Session) recordedWorktree(task string) string {
 }
 
 // CleanTaskEvidence deletes the Git evidence of a card once it no longer has a
-// reader: a standalone card once it is done, the cards of a task group once the
-// group is settled. recorded is the worktree of the execution credential;
+// reader: a standalone card once it is done, or the done members and sources
+// of a settled task group. Terminated cards' task evidence is left for gc. recorded is the worktree of the execution credential;
 // the current directory is the fallback checkout.
 func (s *Session) CleanTaskEvidence(ctx context.Context, task, recorded string) EvidenceCleanupReport {
+	return s.cleanTaskEvidenceFor(ctx, task, recorded, evidenceCleanupOptions{})
+}
+
+func (s *Session) cleanTaskEvidenceFor(ctx context.Context, task, recorded string, opts evidenceCleanupOptions) EvidenceCleanupReport {
 	if s.Info.Remote == "" {
 		return EvidenceCleanupReport{}
 	}
@@ -124,12 +128,16 @@ func (s *Session) CleanTaskEvidence(ctx context.Context, task, recorded string) 
 	if err != nil {
 		return EvidenceCleanupReport{Err: err}
 	}
-	return s.cleanEvidence(ctx, scope, recorded)
+	return s.cleanEvidence(ctx, scope, recorded, opts)
 }
 
-// CleanGroupEvidence deletes the Git evidence of a settled task group, in the
-// checkout dir.
+// CleanGroupEvidence deletes done members' task evidence and integration
+// sources of a settled task group, in checkout dir. Terminated task refs stay.
 func (s *Session) CleanGroupEvidence(ctx context.Context, group, dir string) EvidenceCleanupReport {
+	return s.cleanGroupEvidenceFor(ctx, group, dir, evidenceCleanupOptions{})
+}
+
+func (s *Session) cleanGroupEvidenceFor(ctx context.Context, group, dir string, opts evidenceCleanupOptions) EvidenceCleanupReport {
 	if s.Info.Remote == "" {
 		return EvidenceCleanupReport{}
 	}
@@ -139,13 +147,20 @@ func (s *Session) CleanGroupEvidence(ctx context.Context, group, dir string) Evi
 	if err != nil {
 		return EvidenceCleanupReport{Err: err}
 	}
-	return s.cleanEvidence(ctx, scope, dir)
+	return s.cleanEvidence(ctx, scope, dir, opts)
+}
+
+// evidenceCleanupOptions widens completion cleanup only for kander gc.
+type evidenceCleanupOptions struct {
+	terminated bool
+	// confirmed reports that this pass found no retained worktree of the card.
+	confirmed func(task string) bool
 }
 
 // evidenceOwnership says which refs of the common remote a cleanup scope owns:
-// every generation below the task prefix of a done card, and exactly the source
-// ref of each recorded integration execution. Nothing is owned by prefix
-// below integrations/.
+// every generation below the task prefix of an eligible terminal card, and
+// exactly the source ref of each recorded integration execution. Nothing is
+// owned by prefix below integrations/.
 type evidenceOwnership struct {
 	project  string
 	tasks    map[string]bool
@@ -153,7 +168,7 @@ type evidenceOwnership struct {
 	patterns []string
 }
 
-func newEvidenceOwnership(project string, scope api.EvidenceCleanup) (evidenceOwnership, error) {
+func newEvidenceOwnership(project string, scope api.EvidenceCleanup, opts evidenceCleanupOptions) (evidenceOwnership, error) {
 	invalid := errors.New(config.Text("remote.evidence_cleanup_scope_invalid"))
 	o := evidenceOwnership{project: project, tasks: map[string]bool{}, sources: map[string]bool{}}
 	if !api.ValidIdentity(project) || strings.ContainsAny(project, "*?[\\") {
@@ -161,11 +176,21 @@ func newEvidenceOwnership(project string, scope api.EvidenceCleanup) (evidenceOw
 	}
 	for _, task := range scope.Tasks {
 		id, err := board.NormalizeTaskID(task)
-		if err != nil || id != task {
+		if err != nil || id != task || strings.ContainsAny(task, "*?[\\") {
 			return o, invalid
 		}
 		o.tasks[id] = true
 		o.patterns = append(o.patterns, taskEvidencePrefix(project, id)+"*")
+	}
+	for _, task := range scope.Terminated {
+		id, err := board.NormalizeTaskID(task)
+		if err != nil || id != task || strings.ContainsAny(task, "*?[\\") || slices.Contains(scope.Tasks, task) {
+			return o, invalid
+		}
+		if opts.terminated && opts.confirmed != nil && opts.confirmed(id) && !o.tasks[id] {
+			o.tasks[id] = true
+			o.patterns = append(o.patterns, taskEvidencePrefix(project, id)+"*")
+		}
 	}
 	for _, source := range scope.Sources {
 		if !api.ValidIdentity(source.ExecutionID) || strings.ContainsAny(source.ExecutionID, "*?[\\") || !api.CommitSHA(source.Commit) {
@@ -185,7 +210,7 @@ func taskEvidencePrefix(project, task string) string {
 }
 
 // owns accepts a listed ref only in its exact form: a task evidence ref must
-// be what DeliveryRef builds for one of the done cards.
+// be what DeliveryRef builds for one of the owned cards.
 func (o evidenceOwnership) owns(ref string) bool {
 	if o.sources[ref] {
 		return true
@@ -204,13 +229,16 @@ func (o evidenceOwnership) owns(ref string) bool {
 	return false
 }
 
-func (s *Session) cleanEvidence(ctx context.Context, scope api.EvidenceCleanup, recorded string) EvidenceCleanupReport {
-	if !scope.Ready || len(scope.Tasks) == 0 && len(scope.Sources) == 0 {
+func (s *Session) cleanEvidence(ctx context.Context, scope api.EvidenceCleanup, recorded string, opts evidenceCleanupOptions) EvidenceCleanupReport {
+	if !scope.Ready {
 		return EvidenceCleanupReport{}
 	}
-	ownership, err := newEvidenceOwnership(s.Info.ID, scope)
+	ownership, err := newEvidenceOwnership(s.Info.ID, scope, opts)
 	if err != nil {
 		return EvidenceCleanupReport{Err: err}
+	}
+	if len(ownership.patterns) == 0 {
+		return EvidenceCleanupReport{}
 	}
 	unknown := func(err error) EvidenceCleanupReport {
 		return EvidenceCleanupReport{Err: err, Scope: ownership.patterns}
