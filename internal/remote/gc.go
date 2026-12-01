@@ -138,6 +138,9 @@ type gcRun struct {
 	// repository is the first main repository a worktree of this project
 	// named; the evidence category uses it when no checkout was given.
 	repository string
+	// localKnown requires a complete worktree scan, or no client project directory.
+	localKnown bool
+	unsure     map[string]bool
 }
 
 func (r *gcRun) fail(err error) { r.report.Errors = append(r.report.Errors, err.Error()) }
@@ -247,7 +250,7 @@ func (s *Session) CollectGarbage(ctx context.Context, opts GCOptions) GCProject 
 		report.Errors = append(report.Errors, err.Error())
 		return report
 	}
-	r := &gcRun{s: s, opts: opts, root: root, cutoff: opts.Now.Add(-opts.OlderThan), tasks: map[string]api.TaskSummary{}, report: &report}
+	r := &gcRun{s: s, opts: opts, root: root, cutoff: opts.Now.Add(-opts.OlderThan), tasks: map[string]api.TaskSummary{}, report: &report, localKnown: !exists, unsure: map[string]bool{}}
 	for _, task := range list.Tasks {
 		r.tasks[task.TaskID] = task
 	}
@@ -314,6 +317,17 @@ func (r *gcRun) checkIdentity() error {
 func (r *gcRun) terminalTask(id string) (api.TaskSummary, bool) {
 	task, found := r.tasks[id]
 	return task, found && gcTerminalState(task.State)
+}
+
+// confirmedTerminated reports that the initial terminal snapshot and this
+// pass agree there is no worktree left in this client home.
+func (r *gcRun) confirmedTerminated(task string) bool {
+	state := r.tasks[task].State
+	return r.localKnown && !r.unsure[task] && (state == "archived" || state == "trash")
+}
+
+func (r *gcRun) evidenceOptions() evidenceCleanupOptions {
+	return evidenceCleanupOptions{terminated: true, confirmed: r.confirmedTerminated}
 }
 
 // cardTime parses a card timestamp, which the board writes in local time.

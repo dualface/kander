@@ -65,11 +65,14 @@ type gcWorktree struct {
 // then its intent record, the emptied task directories, and prunes Git's
 // worktree registry once per repository.
 func (r *gcRun) collectWorktrees(ctx context.Context) {
+	r.localKnown = true
 	repos := map[string]*gcRepository{}
 	evidence := map[string][]string{}
 	r.resumeRemovals(ctx, repos)
 	intents := filepath.Join(r.root, "worktree-intents")
-	for _, task := range r.listTaskDirectories(intents) {
+	tasks, complete := r.listTaskDirectories(intents, true)
+	r.localKnown = r.localKnown && complete
+	for _, task := range tasks {
 		summary, ok := r.terminalTask(task)
 		if !ok {
 			continue
@@ -77,11 +80,15 @@ func (r *gcRun) collectWorktrees(ctx context.Context) {
 		entries, err := fs.ListDirectory(r.s.Home, filepath.Join(intents, task))
 		if err != nil {
 			r.fail(err)
+			r.unsure[task] = true
 			continue
 		}
 		for _, entry := range entries {
 			generation, ok := intentGeneration(entry)
 			if !ok {
+				if strings.HasPrefix(entry.Name, "g") && strings.HasSuffix(entry.Name, ".json") {
+					r.unsure[task] = true
+				}
 				continue
 			}
 			r.collectWorktree(ctx, summary, generation, filepath.Join(intents, task, entry.Name), repos, evidence)
@@ -89,7 +96,8 @@ func (r *gcRun) collectWorktrees(ctx context.Context) {
 		r.removeEmptyDirectory(filepath.Join(intents, task))
 	}
 	worktrees := filepath.Join(r.root, "worktrees")
-	for _, task := range r.listTaskDirectories(worktrees) {
+	tasks, _ = r.listTaskDirectories(worktrees, false)
+	for _, task := range tasks {
 		if _, ok := r.terminalTask(task); ok {
 			r.removeEmptyDirectory(filepath.Join(worktrees, task))
 		}
@@ -104,24 +112,27 @@ func (r *gcRun) collectWorktrees(ctx context.Context) {
 }
 
 // listTaskDirectories lists the task directories below dir, sorted; a missing
-// dir has none.
-func (r *gcRun) listTaskDirectories(dir string) []string {
+// dir has none. For record directories, a non-directory task entry prevents
+// confirmation that the card has no retained worktree.
+func (r *gcRun) listTaskDirectories(dir string, records bool) ([]string, bool) {
 	entries, err := fs.ListDirectory(r.s.Home, dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return nil, true
 	}
 	if err != nil {
 		r.fail(err)
-		return nil
+		return nil, false
 	}
 	var tasks []string
 	for _, entry := range entries {
 		if entry.Kind == fs.KindDirectory && api.ValidIdentity(entry.Name) {
 			tasks = append(tasks, entry.Name)
+		} else if records && api.ValidIdentity(entry.Name) {
+			r.unsure[entry.Name] = true
 		}
 	}
 	slices.Sort(tasks)
-	return tasks
+	return tasks, true
 }
 
 // removeEmptyDirectory removes dir below the client home when it holds
@@ -187,6 +198,12 @@ func intentGeneration(entry fs.DirEntry) (uint64, bool) {
 // than the retention period make it a candidate; every later condition that
 // fails keeps it with the reason.
 func (r *gcRun) collectWorktree(ctx context.Context, summary api.TaskSummary, generation uint64, intentPath string, repos map[string]*gcRepository, evidence map[string][]string) {
+	absent := false
+	defer func() {
+		if !absent {
+			r.unsure[summary.TaskID] = true
+		}
+	}()
 	w := gcWorktree{id: fmt.Sprintf("%s/g%d", summary.TaskID, generation), task: summary.TaskID, intentPath: intentPath}
 	data, err := fs.ReadRegularFile(r.s.Home, intentPath)
 	if err == nil {
@@ -207,6 +224,7 @@ func (r *gcRun) collectWorktree(ctx context.Context, summary api.TaskSummary, ge
 		return
 	}
 	if !exists {
+		absent = true
 		return
 	}
 	finished, ok := cardTime(summary.CompletedAt)
@@ -264,10 +282,12 @@ func (r *gcRun) collectWorktree(ctx context.Context, summary api.TaskSummary, ge
 	if r.opts.DryRun {
 		r.report.Worktrees.add(size)
 		r.report.Branches.add(0)
+		absent = true
 		return
 	}
 	if r.removeWorktree(ctx, w, repo, repos) {
 		r.report.Worktrees.add(size)
+		absent = true
 	}
 }
 

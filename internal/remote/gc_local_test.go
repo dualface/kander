@@ -41,3 +41,29 @@ func TestGCLocalEvidenceSkipsTrackingRefs(t *testing.T) {
 		t.Fatalf("local GC changed tracking refs: %s", refs)
 	}
 }
+
+func TestGCLocalTerminatedEvidence(t *testing.T) {
+	f := newGCFixture(t)
+	if err := os.WriteFile(filepath.Join(f.s.Home, "client-id"), []byte(f.s.Client.ClientID()+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	binding, err := ResolveRepositoryBinding(t.Context(), f.s.Home, f.repo, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s.Info.Remote = binding.Local
+	gcGit(t, f.repo, "remote", "remove", "origin")
+	f.card(gcTask, "trash")
+	f.svc.taskScopes[gcTask] = api.EvidenceCleanup{Ready: true, Terminated: []string{gcTask}}
+	ref := localPhysicalRef(api.DeliveryRef(f.s.Info.ID, gcTask, 1, f.base))
+	gcGit(t, f.repo, "update-ref", ref, f.base)
+	if got := f.run(true); got.EvidenceRefs.Count != 1 {
+		t.Fatalf("plan %+v", got)
+	}
+	if got := f.run(false); got.EvidenceRefs.Count != 1 || got.Incomplete() {
+		t.Fatalf("result %+v", got)
+	}
+	if got := gcGit(t, f.repo, "for-each-ref", "--format=%(refname)", ref); got != "" {
+		t.Fatal(got)
+	}
+}
