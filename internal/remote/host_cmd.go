@@ -38,14 +38,14 @@ func HostRouteError(err error) error {
 	return err
 }
 
-// NewHostCommand builds kander host, which lists the hosts of the configured server.
+// NewHostCommand builds kander host, which lists hosts and forgets retired servers.
 func NewHostCommand() *cobra.Command {
 	list := &cobra.Command{
 		Use:  "list",
 		Args: command.Args(0, 0),
 		RunE: func(*cobra.Command, []string) error { return runHostList() },
 	}
-	return command.Group("host", list)
+	return command.Group("host", list, newHostForgetCommand())
 }
 
 // NewOrderCommand builds kander order, which reads and withdraws start orders.

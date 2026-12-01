@@ -70,6 +70,7 @@ kander policy show
 kander policy init [--yes]
 kander policy set <key> <value>
 kander host list
+kander host forget <server-url> [--dry-run] [--yes]
 kander order show <order-id>
 kander order cancel <order-id>
 kander list [--agent-status] [backlog|todo|working|review|done|archived|trash]

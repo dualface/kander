@@ -42,6 +42,13 @@ func TestStartupMaintenanceExemptions(t *testing.T) {
 	if startupExempt(root) {
 		t.Fatal("bare kander must run the startup maintenance")
 	}
+	host := &cobra.Command{Use: "host"}
+	forget := &cobra.Command{Use: "forget"}
+	host.AddCommand(forget)
+	root.AddCommand(host)
+	if !startupExempt(forget) {
+		t.Fatal("host forget must not run automatic writes")
+	}
 	// The server group and the worker come from other packages; their shape decides.
 	server := &cobra.Command{Use: "server"}
 	start := &cobra.Command{Use: "start", RunE: func(*cobra.Command, []string) error { return nil }}
@@ -247,5 +254,44 @@ func TestStartupBindsEffectiveLanguage(t *testing.T) {
 				t.Fatal("exempt command bound the language")
 			}
 		})
+	}
+}
+
+// host forget has its own no-write validation and planning contract, including when invoked
+// through the full command tree rather than commandtest's smaller implementation tree.
+func TestHostForgetSkipsStartupWrites(t *testing.T) {
+	resetLang(t)
+	t.Chdir(t.TempDir())
+	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
+	home := filepath.Join(t.TempDir(), "absent-client")
+	t.Setenv(config.EnvClientHome, home)
+	cfg := config.DefaultConfig()
+	cfg.WelcomeComplete = true
+	cfg.Server.URL = "http://127.0.0.1:7979"
+	if _, err := config.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	calls := stubRefresh(t, menu.VersionRefresh{Status: menu.VersionRefreshDone})
+	for _, tc := range []struct {
+		args []string
+		code int
+	}{
+		{[]string{"host", "forget", "--json"}, 2},
+		{[]string{"host", "forget", "file:///invalid", "--yes", "--json"}, 2},
+		{[]string{"host", "forget", "http://127.0.0.1:17881", "--json"}, 2},
+		{[]string{"host", "forget", "http://127.0.0.1:17881", "--dry-run", "--json"}, 0},
+		{[]string{"host", "--help"}, 0},
+		{[]string{"help", "--json", "host"}, 0},
+	} {
+		code, out, errOut := captureRun(t, append([]string{"kander"}, tc.args...))
+		if code != tc.code || *calls != 0 {
+			t.Fatalf("%v: code %d refresh %d %s %s", tc.args, code, *calls, out, errOut)
+		}
+		if _, err := os.Stat(home); !os.IsNotExist(err) {
+			t.Fatal("host forget created client home", err)
+		}
+		if tc.code == 0 && tc.args[0] == "help" && !strings.Contains(out, "forget <server-url>") {
+			t.Fatal(out)
+		}
 	}
 }

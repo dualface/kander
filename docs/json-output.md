@@ -8,7 +8,7 @@ Every command except the bare `kander` and the internal `worker` accepts the glo
 - **Failure.** Standard output is empty. Standard error holds one object and a newline: `{"error":{"code":"...","message":"..."}}`. The exit status is the same as without `--json`. `code` is a stable English value from the table below. `message` is the localized text of the failure and follows the interface language (`--lang`, then the valid initialized configuration's `language`, then the environment locale); the service text of a board rejection is the one exception, see "Code priority".
 - **Notices.** A command that prints a remark on standard error without `--json` puts it in the result object as `notices`, an array of `{"code":"...","message":"..."}` (the field is left out when there is no remark). A failure that came with remarks carries them as `notices` beside `error`. `move` puts the completion report template in the field `completion_report` instead.
 - **One shape.** The forms that always print JSON (`dispatch`, `coordinator`, `notify`, bound `move`, `request show`, `subscribe`) print the same object with and without `--json`; only the place of the notices differs.
-- **A finished analysis is a result.** A command whose contract ties an exit status to a completed analysis writes the result object to standard output and exits with that status. Standard error stays empty. These are `check` (exit 1 for findings), `check delivery` and `check overlap` (exit 1), `coordinator reconcile` (exit 1 or 3), `doctor` (exit 1 for an unhealthy installation), `terminal list` and `terminal test` (exit 1), `server gc` (exit 1 when a candidate was kept or a category failed), `gc` (exit 1 when a candidate was kept, a client project directory was unverified, the server part was refused or failed, or a category failed), `start --host` (the start order object: exit 1 for a final state other than `started`, exit 3 when `--timeout` passed while the order was open), and a `review` run whose evidence reached every card (the exit status of the run). A check that could not finish is a failure.
+- **A finished analysis is a result.** A command whose contract ties an exit status to a completed analysis writes the result object to standard output and exits with that status. Standard error stays empty. These are `check` (exit 1 for findings), `check delivery` and `check overlap` (exit 1), `coordinator reconcile` (exit 1 or 3), `doctor` (exit 1 for an unhealthy installation), `terminal list` and `terminal test` (exit 1), `server gc` (exit 1 when a candidate was kept or a category failed), `gc` (exit 1 when a candidate was kept, a client project directory was unverified, the server part was refused or failed, or a category failed), `host forget` (exit 1 when any item was kept or a deletion failed), `start --host` (the start order object: exit 1 for a final state other than `started`, exit 3 when `--timeout` passed while the order was open), and a `review` run whose evidence reached every card (the exit status of the run). A check that could not finish is a failure.
 - **Not in scope.** The bare `kander` (the board) and `worker` reject `--json` as an argument error. Help is out of scope here: `--help` and `kander help` are described in [Command help](command-help.md).
 
 ## Launch diagnostics notices
@@ -34,6 +34,8 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 | `rules_reference_missing` | 1 | `start`: the start base does not reference the Kander rules in the executing agent's project rules file, or in an `AGENTS.override.md` that shadows it; the message names the file, the start branch, and the commit. Run `kander init`, then commit to the start branch and push only for an origin binding |
 | `main_worktree_missing` | 1 | `start`: the repository the start runs in has no main worktree (a bare repository), so the task worktree has no `<main worktree>/worktrees/` to live in; the message names the repository. Start from a checkout of a repository with a main worktree |
 | `executable_not_found` | 1 | `start` and the other launch forms: the execution agent, its session allocator, or the launcher's terminal program is not on `PATH`; the message names the program. Any error that wraps `process.ErrExecutableNotFound` has this code. A missing environment variable that a terminal definition requires is not this code |
+| `server_reachable` | 1 | `host forget`: the target answered, a connection was established, a proxy is configured, or connectivity could not be safely classified |
+| `server_configured` | 1 | `host forget`: the target is the current directory's effective configured server |
 | `start_order_unsupported` | 1 | `start --host`, `host list`, `order show`, `order cancel`: the server has no host and start order routes; upgrade the server |
 | `server_not_running` | 1 | `server status` found no server |
 | `cancelled` | 130 | `server import` was interrupted |
@@ -52,7 +54,7 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 
 The code of a failure is the first of these that applies:
 
-1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `cancelled`, `gc_timeout`, `integration_target_checkout_blocked`.
+1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `server_reachable`, `server_configured`, `cancelled`, `gc_timeout`, `integration_target_checkout_blocked`.
 2. A service error: the board code when the service reports one, otherwise the service code. The message of a service error that carries a board code is the text the service sent; its language is decided by the service, not by `--lang`. Any other service error has a message of the client (`--lang`) followed by the service text.
 3. An unreachable service: `unreachable`.
 4. A checkout without a binding: `not_configured`.
@@ -108,6 +110,8 @@ A command that makes a remark has to put it through the notice function of `inte
 - `server start --foreground --json` writes one line to standard output as soon as the server can serve: `listen`, `data_dir`, `pid`, `version`. `subscribe` writes its event lines as described in its contract.
 
 ## Interactive forms
+
+`host forget` requires `--yes` or `--dry-run` with JSON; without either it fails with `interactive_required` before reading the client directory.
 
 A form that needs an answer in a terminal, or hands the terminal to an agent, is refused with `interactive_required` and exit status 2. The refusal comes before any side effect: no configuration is written, no container is created, no agent is started, no card is claimed.
 

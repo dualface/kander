@@ -186,9 +186,23 @@ func WriteCredential(home string, c Credential) error {
 	})
 }
 
-// RemoveCredential leaves a release tombstone before removing the secret. A
-// late write cannot resurrect the credential, even after a worker restart.
-func RemoveCredential(home string, c Credential) error {
+// CredentialRemovalOptions specializes removal for offline cleanup without changing normal
+// release semantics. Check runs under both credential locks against the latest saved record.
+type CredentialRemovalOptions struct {
+	Check            func(Credential) error
+	PreserveRetained bool
+}
+
+// RemoveCredential leaves a release tombstone before removing the secret. A late write cannot
+// resurrect the credential, even after a worker restart. At most one options value is allowed.
+func RemoveCredential(home string, c Credential, options ...CredentialRemovalOptions) error {
+	if len(options) > 1 {
+		return errors.New(config.Text("host.forget_removal_options"))
+	}
+	var opts CredentialRemovalOptions
+	if len(options) == 1 {
+		opts = options[0]
+	}
 	return withCredentialLock(home, c, "registry", func() error {
 		return withCredentialLock(home, c, c.ExecutionID, func() error {
 			dir := credentialDir(home, c.ServerURL, c.ProjectID, c.TaskID)
@@ -205,7 +219,12 @@ func RemoveCredential(home string, c Credential) error {
 					return errors.New("execution history identity conflict")
 				}
 			}
-			if err := retainExecution(home, retained, found); err != nil {
+			if opts.Check != nil {
+				if err := opts.Check(retained); err != nil {
+					return err
+				}
+			}
+			if err := retainExecution(home, retained, found && !opts.PreserveRetained); err != nil {
 				return err
 			}
 			if err := fs.WriteTextAtomic(home, filepath.Join(dir, c.ExecutionID+".released"), "released\n", true); err != nil {

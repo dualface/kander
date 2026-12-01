@@ -100,6 +100,7 @@ var samplePositionals = map[string][]string{
 	"notify":                       {sampleTask},
 	"orchestrate":                  {sampleTask},
 	"pick":                         {sampleTask},
+	"host forget":                  {"http://127.0.0.1:17881"},
 	"host list":                    {},
 	"order cancel":                 {"so-0123456789abcdef"},
 	"order show":                   {"so-0123456789abcdef"},

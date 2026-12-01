@@ -54,8 +54,12 @@ func startupMaintenance(c *cobra.Command) {
 // confirmation page and then runs the install steps itself, uninstall, which removes the global
 // injection itself, the background worker and the foreground server (a managed service runs it
 // too), which other kander commands start, and guard-write, which agent hooks call before every
-// write.
+// write. host forget owns its no-write preflight and skips maintenance as well.
 func startupExempt(c *cobra.Command) bool {
+	// Forget must remain read-only until its own validation, probe and confirmation finish.
+	if c.Name() == "forget" && c.HasParent() && c.Parent().Name() == "host" {
+		return true
+	}
 	top := c
 	for top.HasParent() && top.Parent().HasParent() {
 		top = top.Parent()

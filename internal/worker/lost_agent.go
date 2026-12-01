@@ -2,9 +2,6 @@ package worker
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -130,14 +127,5 @@ func parseNotRun(result, target string) (instance string, generation int, ok boo
 }
 
 func stopTarget(c remote.Credential) string {
-	window, session := c.Window, c.Session
-	if c.AgentPID > 0 {
-		window, session = "", ""
-	}
-	material, _ := json.Marshal(struct {
-		PID                          int
-		Start, Boot, Window, Session string
-	}{c.AgentPID, c.AgentStart, c.BootID, window, session})
-	hash := sha256.Sum256(material)
-	return hex.EncodeToString(hash[:])
+	return c.StopTarget()
 }

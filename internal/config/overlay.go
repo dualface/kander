@@ -222,7 +222,8 @@ var emptyOverlayKept atomic.Bool
 
 // KeepEmptyOverlay makes every later read leave an empty overlay in place instead of removing
 // it, for the rest of the process: a run that promised to write nothing (another binary beside a
-// Homebrew kander) reads the configuration only. restore undoes it; only tests call it.
+// Homebrew kander, or host forget planning) reads the configuration only. restore ends a bounded
+// read-only operation or restores a test's earlier state.
 func KeepEmptyOverlay() (restore func()) {
 	previous := emptyOverlayKept.Swap(true)
 	return func() { emptyOverlayKept.Store(previous) }

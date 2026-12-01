@@ -247,9 +247,13 @@ func RegisterProjectIfMissing(home, serverURL, project, root string, now time.Ti
 // errUnchanged ends an update that writes nothing.
 var errUnchanged = errors.New("unchanged")
 
-// StoreHostScan replaces the scan of host.json.
+// StoreHostScan replaces the scan, retaining only projects still registered under the lock.
 func StoreHostScan(home string, scan HostScan) error {
 	return UpdateHostRecord(home, func(r *HostRecord) error {
+		scan.Projects = slices.DeleteFunc(slices.Clone(scan.Projects), func(p ProjectScan) bool {
+			_, registered := r.Registration(p.ServerURL, p.Project)
+			return !registered
+		})
 		r.Scan = &scan
 		return nil
 	})
@@ -326,4 +330,36 @@ func RegistrationRoot(dir string) (root string, ok bool) {
 		return "", false
 	}
 	return ProjectDir(dir), true
+}
+
+// ForgetHostServer removes matching registrations and scan entries under host.json.lock.
+func ForgetHostServer(home, serverURL string) error {
+	match := func(raw string) bool { return config.PolicyOrigin(raw) == config.PolicyOrigin(serverURL) }
+	err := UpdateHostRecord(home, func(r *HostRecord) error {
+		changed := false
+		r.Projects = slices.DeleteFunc(r.Projects, func(p ProjectRegistration) bool {
+			if match(p.ServerURL) {
+				changed = true
+				return true
+			}
+			return false
+		})
+		if r.Scan != nil {
+			r.Scan.Projects = slices.DeleteFunc(r.Scan.Projects, func(p ProjectScan) bool {
+				if match(p.ServerURL) {
+					changed = true
+					return true
+				}
+				return false
+			})
+		}
+		if !changed {
+			return errUnchanged
+		}
+		return nil
+	})
+	if errors.Is(err, errUnchanged) {
+		return nil
+	}
+	return err
 }
