@@ -6,10 +6,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
+	"github.com/dualface/kander/v2/internal/remote"
 )
 
 // A start base without the project reference of the executing agent is refused before the
@@ -209,15 +211,42 @@ func TestStartReferenceMessagesForLocalAndUnboundMainOnly(t *testing.T) {
 				cfg := config.DefaultConfig()
 				cfg.Git.BranchMode = config.GitBranchModeMainOnly
 				putTestPolicy(t, f.session, cfg)
-				if mode == "local" {
+				if mode == "unbound" {
+					name := "unbound-start-rules"
+					info, err := f.session.Client.Register(t.Context(), name, "")
+					if err != nil {
+						t.Fatal(err)
+					}
+					f.cfg.Project.Name = name
+					if _, err := config.Update(func(scope *config.Config) error { scope.Project.Name = name; return nil }); err != nil {
+						t.Fatal(err)
+					}
+					f.session = &remote.Session{Client: f.session.Client, Project: f.session.Client.Project(info.ID), Info: info, Home: f.session.Home, ServerURL: f.session.ServerURL}
+					blocker := f.todo(t, "binding-blocker", "")
+					_, err = f.session.Project.Claim(t.Context(), "", blocker.TaskID, api.ClaimRequest{ClientID: f.session.Client.ClientID(), ExecutionID: "busy-execution", Owner: "codex", BranchMode: config.GitBranchModeMainOnly})
+					if err != nil {
+						t.Fatal(err)
+					}
+					putTestPolicy(t, f.session, cfg)
+					f.session, err = remote.Open(t.Context(), f.cfg, f.cwd)
+					if err != nil {
+						t.Fatal(err)
+					}
+					lifecycleGit(t, f.cwd, "checkout", "main")
+				}
+				if mode != "origin" {
 					card := f.todo(t, "local-rules-main", "")
 					_, err := StartRemote("claude", "tmux", card.TaskID)
-					if err == nil || !strings.Contains(err.Error(), "main") || strings.Contains(err.Error(), "push") {
-						t.Fatalf("local main-only: %v", err)
+					branch := "main"
+					if mode == "unbound" {
+						branch = "HEAD"
+					}
+					if err == nil || !strings.Contains(err.Error(), branch) || strings.Contains(err.Error(), "push") {
+						t.Fatalf("%s: %v", mode, err)
 					}
 					f.refused(t, card.TaskID, err, "kander init")
 				} else {
-					check := startReferenceCheck{cwd: f.cwd, agent: "claude", local: mode == "unbound"}
+					check := startReferenceCheck{cwd: f.cwd, agent: "claude", local: false}
 					err := check.check(t.Context(), stripped, "main")
 					if err == nil || !strings.Contains(err.Error(), "main") || strings.Contains(err.Error(), "push") != (mode == "origin") {
 						t.Fatalf("%s: %v", mode, err)
