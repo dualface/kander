@@ -44,7 +44,7 @@ kander orchestrate --agent claude --launcher tmux --message "Run the cards in or
 
 ## Rejections
 
-- A launch failure closes the container and changes no card.
+- A launch failure changes no card. It closes the container it created, removes the task file, and allows the same request again only when session rename moved the instruction to pane delivery, sending was never attempted, the delivery outcome is known, and that container was successfully closed. Every other failure keeps any created container, the task file, and the launch receipt; repeating the same request starts no agent (see Distributed launch receipts).
 - A missing message, both message forms, no task IDs, or an unknown option is a usage error.
 
 ## Additional Syntax

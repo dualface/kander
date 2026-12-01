@@ -65,7 +65,7 @@ func bindRemoteOrchestrator(plan *LaunchPlan, inv process.ProcessInvocation, ses
 		return inv, nil, nil, err
 	}
 	launchFacts := sessionLaunch{
-		TaskID: task, Prompt: prompt, CWD: project, Program: program,
+		TaskID: task, Kind: sessionKindOrchestrate, Prompt: prompt, CWD: project, Program: program,
 		Definition: definition, Budget: plan.launchTimeout,
 	}
 	previous, err := snapshotSessions(provider, launchFacts, session.Reference == "" && sessionDiscovers(provider))

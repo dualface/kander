@@ -25,6 +25,45 @@ func codexScanFixture(t *testing.T) (root, cwd string) {
 	return root, filepath.Dir(board)
 }
 
+func TestCodexOrchestratorDiscoveryMatchesOnlyThisInstruction(t *testing.T) {
+	const instruction = "Orchestrate 1 Kanban tasks as the plan orchestrator; full instructions are in the UTF-8 task file at /tmp/this-launch.md; read the complete file first and follow it exactly."
+	const otherInstruction = "Orchestrate 1 Kanban tasks as the plan orchestrator; full instructions are in the UTF-8 task file at /tmp/other-launch.md; read the complete file first and follow it exactly."
+	for _, test := range []struct {
+		name, kind, prompt, message string
+		want                        bool
+	}{
+		{"this orchestrator", sessionKindOrchestrate, instruction, instruction, true},
+		{"instruction prefix", sessionKindOrchestrate, instruction, instruction + "\nMore context", true},
+		{"another task file", sessionKindOrchestrate, instruction, otherInstruction, false},
+		{"first card", sessionKindOrchestrate, instruction, codexPromptPrefixes("task-1")[0], false},
+		{"empty instruction", sessionKindOrchestrate, "", instruction, false},
+		{"card ignores orchestrator", "", instruction, instruction, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, cwd := codexScanFixture(t)
+			start := nowFn().UTC()
+			writeTestRollout(t, "candidate-session", cwd, test.message, start)
+			scan, err := (codexSessionProvider{}).Scan(sessionLaunch{
+				Kind: test.kind, TaskID: "task-1", Prompt: test.prompt, CWD: cwd, Start: start,
+			}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := scan.Candidates(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.want {
+				if len(got) != 1 || got[0] != "candidate-session" {
+					t.Fatalf("candidates=%v, want candidate-session", got)
+				}
+			} else if len(got) != 0 {
+				t.Fatalf("unexpected candidates=%v", got)
+			}
+		})
+	}
+}
+
 func TestCodexSnapshotReadsNoRollout(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("needs POSIX permissions enforced for the current user")

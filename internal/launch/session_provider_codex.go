@@ -19,8 +19,10 @@ import (
 // codexSessionProvider finds the Codex session a launch created. Codex writes
 // one rollout file per session below $CODEX_HOME/sessions; a rollout names its
 // session, its launch directory and its creation time, and its first user
-// message starts with this task's prompt. The same facts let a later adoption
-// find the session again (AdoptionScan).
+// message starts with this task's prompt. Orchestrator launches instead match
+// the complete instruction, whose unique task file path identifies the launch
+// without a card task ID. The card facts also let a later adoption find the
+// session again (AdoptionScan).
 type codexSessionProvider struct{}
 
 func init() { registerSessionProvider(codexSessionProvider{}) }
@@ -56,10 +58,18 @@ func (codexSessionProvider) Snapshot(sessionLaunch) (map[string]struct{}, error)
 
 // Scan selects the rollouts created at or after the launch whose header names
 // the launch directory and whose user prompt carries this task's prompt prefix.
+// An orchestrator uses its complete instruction with the unique task file path,
+// because its prompt head carries no card task ID.
 func (p codexSessionProvider) Scan(l sessionLaunch, _ map[string]struct{}) (sessionScan, error) {
 	scan, err := p.rolloutScan(l.TaskID, l.CWD, l.Start)
 	if err != nil {
 		return nil, err
+	}
+	if l.Kind == sessionKindOrchestrate {
+		scan.prefixes = nil
+		if l.Prompt != "" {
+			scan.prefixes = []string{l.Prompt}
+		}
 	}
 	return codexScanner{scan}, nil
 }

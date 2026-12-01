@@ -23,9 +23,13 @@ import (
 // Session allocation preflight and rediscovery for remote adoption are
 // optional capabilities.
 
+const sessionKindOrchestrate = "orchestrate"
+
 // sessionLaunch carries the facts a provider may use for one launch.
 type sessionLaunch struct {
 	TaskID string
+	// Kind is the prompt head kind; its zero value denotes a card launch.
+	Kind string
 	// Prompt is the instruction this launch sends to the agent. It is empty
 	// before the instruction exists, for example while the pre-launch snapshot
 	// is taken.

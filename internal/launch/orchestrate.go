@@ -52,8 +52,11 @@ type OrchestrateResult struct {
 
 // StartOrchestrator starts one orchestrator session for one or more cards. It
 // writes no board state: the orchestrator picks and starts the cards itself
-// under the rules. A failed start closes the container it created and removes
-// its temporary task file.
+// under the rules. A failed start permits retry and removes its task file only
+// when session rename moved the instruction to pane delivery, delivery was
+// never attempted and its outcome is known, and the created container was
+// successfully closed. Other failures retain the container, task file and
+// receipt; repeating the same request starts no agent. No failure changes cards.
 func StartOrchestrator(request OrchestrateRequest) (OrchestrateResult, error) {
 	cfg, err := loadEffective()
 	if err != nil {
