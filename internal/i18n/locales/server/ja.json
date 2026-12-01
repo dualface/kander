@@ -83,6 +83,7 @@
   "remote.git_commit_unavailable": "公開済みコミットを共通リモートから取得できません",
   "remote.git_evidence_sha": "Git 証拠には完全なコミット SHA が必要です",
   "remote.git_unsafe_origin": "Git origin が曖昧か資格情報を含んでいます。資格情報のないプロジェクトリモートを使用してください",
+  "remote.git_unsafe_origin_unbound": "Git origin が曖昧か資格情報を含んでいます。資格情報のない origin URL を 1 つだけ使用するか、kander init --local でこの checkout をローカルリポジトリに設定してください。",
   "remote.delivery_card_changed": "配信公開前にカードが変更されました",
   "remote.delivery_holder_required": "配信には現在の所有者が必要です",
   "remote.dispatch_holder_required": "有効な所有者だけがディスパッチ記録を作成できます",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -20,10 +21,19 @@ type RepositoryBinding struct{ Origin, Local string }
 
 // ResolveRepositoryBinding never edits Git configuration. In read-only mode a
 // missing client home or identity produces an empty Local without creating it.
+// An unsafe origin leaves Origin empty, but Local is still resolved alongside
+// ErrUnsafeOrigin. Callers may ignore that error only when origin is not needed.
 func ResolveRepositoryBinding(ctx context.Context, home, dir string, readOnly bool) (RepositoryBinding, error) {
 	origin, err := ResolveGitRemote(ctx, dir)
 	result := RepositoryBinding{Origin: origin}
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrUnsafeOrigin) {
+		return result, err
+	}
+	originErr := err
+	done := func(err error) (RepositoryBinding, error) {
+		if err == nil {
+			err = originErr
+		}
 		return result, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -33,14 +43,14 @@ func ResolveRepositoryBinding(ctx context.Context, home, dir string, readOnly bo
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
-		return result, nil
+		return done(nil)
 	}
 	if strings.TrimSpace(string(out)) != "false" {
-		return result, nil
+		return done(nil)
 	}
 	out, err = gitProcess(ctx, "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
 	if err != nil {
-		return result, err
+		return done(err)
 	}
 	common, err := filepath.EvalSymlinks(strings.TrimSpace(string(out)))
 	if err != nil {
@@ -57,10 +67,10 @@ func ResolveRepositoryBinding(ctx context.Context, home, dir string, readOnly bo
 		id, err = ClientID(home)
 	}
 	if err != nil || id == "" {
-		return result, err
+		return done(err)
 	}
 	result.Local = api.LocalRemote(id, repositoryPathDigest(common, runtime.GOOS))
-	return result, nil
+	return done(nil)
 }
 
 func repositoryPathDigest(path, goos string) string {

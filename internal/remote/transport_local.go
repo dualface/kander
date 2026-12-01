@@ -58,7 +58,7 @@ func (t localTransport) Verify(ctx context.Context, dir string) error {
 		}
 	}
 	binding, err := ResolveRepositoryBinding(ctx, home, dir, true)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrUnsafeOrigin) {
 		return err
 	}
 	if binding.Local != t.expected {

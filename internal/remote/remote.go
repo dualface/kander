@@ -43,6 +43,20 @@ type bindingError struct{}
 
 func (bindingError) Error() string { return config.Text("remote.not_configured") }
 
+// ErrUnsafeOrigin reports an origin that is ambiguous or carries credentials.
+var ErrUnsafeOrigin error = unsafeOriginError{}
+
+type unsafeOriginError struct{}
+
+func (unsafeOriginError) Error() string { return config.Text("remote.git_unsafe_origin") }
+
+type unsafeUnboundOriginError struct{}
+
+func (unsafeUnboundOriginError) Error() string {
+	return config.Text("remote.git_unsafe_origin_unbound")
+}
+func (unsafeUnboundOriginError) Is(target error) bool { return target == ErrUnsafeOrigin }
+
 // RequireBinding validates the mandatory runtime service boundary: a client
 // without a project binding reaches no board command.
 func RequireBinding(cfg *config.Config) error {
@@ -130,15 +144,9 @@ func sanitize(value string) string {
 	return strings.Trim(b.String(), "-")
 }
 
-// GitRemote returns the origin URL of the repository at dir, or "" when there
-// is none. It binds the project name to one repository on the server.
-func GitRemote(ctx context.Context, dir string) string {
-	remote, _ := ResolveGitRemote(ctx, dir)
-	return remote
-}
-
 // ResolveGitRemote permits board reads outside a checkout, but refuses remote
 // values that would leak credentials or ambiguously identify several origins.
+// An unsafe origin returns an empty string and ErrUnsafeOrigin.
 func ResolveGitRemote(ctx context.Context, dir string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -151,7 +159,7 @@ func ResolveGitRemote(ctx context.Context, dir string) (string, error) {
 	}
 	value := strings.TrimSpace(string(out))
 	if !api.SafeGitRemote(value) {
-		return "", errors.New(config.Text("remote.git_unsafe_origin"))
+		return "", ErrUnsafeOrigin
 	}
 	return value, nil
 }
@@ -250,8 +258,22 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 		remark("worker_start_failed", config.Text("remote.worker_start_failed", err.Error()))
 	}
 	repository, err := ResolveRepositoryBinding(ctx, home, dir, false)
-	if err != nil {
+	unsafeOrigin := errors.Is(err, ErrUnsafeOrigin)
+	if err != nil && !unsafeOrigin {
 		return nil, err
+	}
+	if unsafeOrigin && !options.LocalBinding {
+		current, lookupErr := c.ProjectByName(ctx, cfg.Project.Name)
+		switch {
+		case lookupErr == nil && api.IsLocalRemote(current.Remote):
+			// Only an existing local binding can register without a safe origin.
+		case lookupErr == nil && current.Remote != "":
+			return nil, ErrUnsafeOrigin
+		case lookupErr == nil || api.IsCode(lookupErr, api.CodeNotFound):
+			return nil, unsafeUnboundOriginError{}
+		default:
+			return nil, lookupErr
+		}
 	}
 	if options.LocalBinding && repository.Local == "" {
 		return nil, errors.New(config.Text("remote.local_requires_checkout"))
@@ -273,6 +295,13 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 			return nil, errors.New(config.Text("remote.local_server_old"))
 		}
 		return nil, localizedBindingMismatch(ctx, c, cfg.Project.Name, err)
+	}
+	// A concurrent rebind may have changed the binding after the lookup.
+	if unsafeOrigin && !api.IsLocalRemote(info.Remote) {
+		if info.Remote == "" {
+			return nil, unsafeUnboundOriginError{}
+		}
+		return nil, ErrUnsafeOrigin
 	}
 	applySessionPolicy(cfg, info, cacheErr, options.QuietPolicy)
 	return &Session{afterQuestion: prompted, operationBudget: operationBudget, ServerURL: config.ServerURL(cfg), Client: c, Project: c.Project(info.ID), Info: info, Home: home, config: cfg, localBindingDeferred: c.Protocol() >= 6 && repository.Local != "" && info.Remote == ""}, nil

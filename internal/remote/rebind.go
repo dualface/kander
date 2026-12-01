@@ -43,7 +43,7 @@ func rebindCheckout(ctx context.Context, cfg *config.Config, dir string, local, 
 		return unreachableWithSources(err, cfg, dir)
 	}
 	repository, err := ResolveRepositoryBinding(ctx, home, dir, true)
-	if err != nil {
+	if err != nil && !(local && errors.Is(err, ErrUnsafeOrigin)) {
 		return err
 	}
 	target := repository.Origin
@@ -75,7 +75,7 @@ func rebindCheckout(ctx context.Context, cfg *config.Config, dir string, local, 
 	// can be inspected without writing anything in a new client home.
 	if local && target == "" {
 		repository, err = ResolveRepositoryBinding(ctx, home, dir, false)
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrUnsafeOrigin) {
 			return err
 		}
 		target = repository.Local

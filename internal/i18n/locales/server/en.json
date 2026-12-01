@@ -83,6 +83,7 @@
   "remote.git_commit_unavailable": "published commit is unavailable from the common remote",
   "remote.git_evidence_sha": "Git evidence requires a full commit SHA",
   "remote.git_unsafe_origin": "Git origin is ambiguous or contains credentials; use a credential-free project remote",
+  "remote.git_unsafe_origin_unbound": "Git origin is ambiguous or contains credentials. Use one credential-free origin URL, or use kander init --local to bind this checkout to a local repository.",
   "remote.delivery_card_changed": "card changed before delivery publication",
   "remote.delivery_holder_required": "delivery requires the current holder",
   "remote.dispatch_holder_required": "only the live holder may produce dispatch records",

@@ -31,7 +31,7 @@ kander host list --json
 ## Effects
 
 - Read-only. The server decides on its own clock: a host whose last heartbeat is older than 60 seconds is offline.
-- A host reports only the projects whose registration on that host passes its check: the directory exists, it is a Git checkout, its configuration binds the same server and project, and its repository matches the service binding: origin projects compare the origin URL; local projects compare the canonical local identity using the worker's client home. `kander init` registers a checkout, and `kander doctor` scans the agents and launchers (`snippets/commands/doctor.md`).
+- A host reports only the projects whose registration on that host passes its check: the directory exists, it is a Git checkout, its configuration binds the same server and project, and its repository matches the service binding: origin projects compare the origin URL; local projects compare the canonical local identity using the worker's client home. A locally bound project's check compares only the canonical local identity and ignores origin: an ambiguous origin or one with credentials does not change the result. `kander init` registers a checkout, and `kander doctor` scans the agents and launchers (`snippets/commands/doctor.md`).
 
 ## Output
 

@@ -268,7 +268,7 @@ func checkRegistrationFor(ctx context.Context, c *client.Client, reg remote.Proj
 	}
 	if api.IsLocalRemote(project.Remote) {
 		binding, bindingErr := remote.ResolveRepositoryBinding(ctx, home, reg.Root, true)
-		if bindingErr != nil {
+		if bindingErr != nil && !errors.Is(bindingErr, remote.ErrUnsafeOrigin) {
 			return bindingErr
 		}
 		if binding.Local != project.Remote {

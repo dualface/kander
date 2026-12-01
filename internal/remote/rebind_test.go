@@ -375,3 +375,39 @@ func TestBindingBusyHasOnlyOneLocalizedPrefix(t *testing.T) {
 		t.Fatalf("code=%s text=%s", code, text)
 	}
 }
+
+func TestRebindUnsafeOrigin(t *testing.T) {
+	for _, local := range []bool{false, true} {
+		t.Run(map[bool]string{false: "origin", true: "local"}[local], func(t *testing.T) {
+			stub, repo := rebindSetup(t)
+			rebindGit(t, repo, "remote", "set-url", "origin", "https://kander-secret-user:kander-secret-token@example.invalid/x.git")
+			args := []string{"--rebind", "--yes", "--json"}
+			if local {
+				args = append(args, "--local")
+			}
+			code, out, errOut := runCommand(NewInitCommand, args...)
+			if local {
+				if code != 0 || stub.posts.Load() != 1 || !api.IsLocalRemote(stub.remote) {
+					t.Fatalf("local: %d %s %s", code, out, errOut)
+				}
+			} else {
+				var result struct {
+					Error struct {
+						Message string `json:"message"`
+					} `json:"error"`
+				}
+				if err := json.Unmarshal([]byte(errOut), &result); err != nil {
+					t.Fatal(err)
+				}
+				if code != 1 || stub.posts.Load() != 0 || result.Error.Message != config.Text("remote.git_unsafe_origin") {
+					t.Fatalf("origin: %d %s %s", code, out, errOut)
+				}
+			}
+			for _, secret := range []string{"kander-secret-user", "kander-secret-token"} {
+				if strings.Contains(out+errOut, secret) {
+					t.Fatal("leaked origin credentials")
+				}
+			}
+		})
+	}
+}

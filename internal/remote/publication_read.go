@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	"github.com/dualface/kander/v2/api"
@@ -41,7 +42,7 @@ func OpenReadOnly(ctx context.Context, cfg *config.Config, dir string) (*Session
 			return nil, err
 		}
 		repository, err := ResolveRepositoryBinding(ctx, home, dir, true)
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrUnsafeOrigin) {
 			return nil, err
 		}
 		binding = repository.Local

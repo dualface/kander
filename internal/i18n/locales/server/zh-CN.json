@@ -83,6 +83,7 @@
   "remote.git_commit_unavailable": "无法从共同远端获取已发布提交",
   "remote.git_evidence_sha": "Git 证据需要完整提交 SHA",
   "remote.git_unsafe_origin": "Git origin 不唯一或包含凭据；请使用不含凭据的项目远端",
+  "remote.git_unsafe_origin_unbound": "Git origin 不唯一或包含凭据。请改用一个不含凭据的 origin URL，或使用 kander init --local 把当前 checkout 绑定到本地仓库。",
   "remote.delivery_card_changed": "发布交付前卡片已变化",
   "remote.delivery_holder_required": "交付需要当前持有者",
   "remote.dispatch_holder_required": "只有当前有效持有者可以提交派发记录",

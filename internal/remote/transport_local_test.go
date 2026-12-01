@@ -233,3 +233,27 @@ func requireLocalFailureClass(t *testing.T, err error, originID string) {
 		t.Fatalf("failure class %s, origin class %s: %v", got, want, err)
 	}
 }
+
+func TestLocalTransportUnsafeOrigin(t *testing.T) {
+	transport, dir, base, _ := localTransportFixture(t)
+	localTestGit(t, dir, "remote", "add", "origin", "https://kander-secret-user:kander-secret-token@example.invalid/x.git")
+	if err := transport.Verify(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	ref := api.DeliveryRef("project", "20261201-unsafe-task", 1, base)
+	if err := transport.CreateRef(t.Context(), dir, ref, base, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := localTestGit(t, dir, "show-ref", "--verify", localPhysicalRef(ref)); got != base+" "+localPhysicalRef(ref) {
+		t.Fatal(got)
+	}
+	if err := transport.VerifyDeletion(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := transport.DeleteRefs(t.Context(), dir, []string{ref}); err != nil {
+		t.Fatal(err)
+	}
+	if got := localTestGit(t, dir, "for-each-ref", "--format=%(refname)", localEvidencePrefix); got != "" {
+		t.Fatal(got)
+	}
+}
