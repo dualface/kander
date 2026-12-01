@@ -1,7 +1,9 @@
 package worker
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -122,5 +124,40 @@ func TestWorkerStopsIntegrationCommandOnRevisionConflict(t *testing.T) {
 	}
 	if got := h.credential(); !got.Lost || got.AuthorityExecutionID != c.AuthorityExecutionID || len(h.stopped) != 1 || h.stopped[0] != 4242 {
 		t.Fatalf("revision conflict: %+v %v", got, h.stopped)
+	}
+}
+
+func TestWorkerEndsStoppedIntegrationWithoutLeaseWarningOrAgentStop(t *testing.T) {
+	for _, released := range []bool{false, true} {
+		t.Run(map[bool]string{false: "recorded", true: "released"}[released], func(t *testing.T) {
+			h := newHarness(t)
+			_, c := h.integration()
+			var logs bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			h.loop.o.Observe = func(context.Context, remote.Credential) api.AgentObservation {
+				return api.AgentObservation{Status: "stopped", Reason: "process exited"}
+			}
+			if released {
+				if err := remote.RemoveCredential(h.home, c); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if h.loop.integrationWork(t.Context(), log, c) {
+				t.Fatal("ended command remained live")
+			}
+			if !released {
+				got := h.credential()
+				if !got.Lost || !strings.Contains(got.LostReason, "process exited") || !strings.HasPrefix(got.StopResult, "ended: ") {
+					t.Fatalf("credential=%+v", got)
+				}
+				h.loop.stopLost(t.Context(), log, got)
+				if !strings.Contains(logs.String(), "level=INFO") || !strings.Contains(logs.String(), "lease no longer renewed") || !strings.Contains(logs.String(), "process exited") {
+					t.Fatalf("logs=%s", &logs)
+				}
+			}
+			if len(h.stopped) > 0 || strings.Contains(logs.String(), "level=WARN") || strings.Contains(logs.String(), "level=ERROR") || strings.Contains(logs.String(), "lost execution agent stopped") {
+				t.Fatalf("stopped=%v logs=%s", h.stopped, &logs)
+			}
+		})
 	}
 }

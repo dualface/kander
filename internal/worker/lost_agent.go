@@ -38,16 +38,7 @@ func (w *loop) stopLost(ctx context.Context, log *slog.Logger, c remote.Credenti
 	if c.AgentPID == 0 && (c.Window == "" || c.Session == "") {
 		return
 	}
-	window, session := c.Window, c.Session
-	if c.AgentPID > 0 {
-		window, session = "", ""
-	}
-	material, _ := json.Marshal(struct {
-		PID                          int
-		Start, Boot, Window, Session string
-	}{c.AgentPID, c.AgentStart, c.BootID, window, session})
-	hash := sha256.Sum256(material)
-	target := hex.EncodeToString(hash[:])
+	target := stopTarget(c)
 	if slices.Contains(c.StopAttempts, target) {
 		return
 	}
@@ -136,4 +127,17 @@ func parseNotRun(result, target string) (instance string, generation int, ok boo
 		return "", 0, false
 	}
 	return instance, generation, true
+}
+
+func stopTarget(c remote.Credential) string {
+	window, session := c.Window, c.Session
+	if c.AgentPID > 0 {
+		window, session = "", ""
+	}
+	material, _ := json.Marshal(struct {
+		PID                          int
+		Start, Boot, Window, Session string
+	}{c.AgentPID, c.AgentStart, c.BootID, window, session})
+	hash := sha256.Sum256(material)
+	return hex.EncodeToString(hash[:])
 }
