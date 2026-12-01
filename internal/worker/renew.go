@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
@@ -106,7 +107,18 @@ func (w *loop) renewRound(ctx context.Context) {
 			due = append(due, c)
 		}
 	}
-	renewBounded(ctx, due, w.renewOne)
+	due = w.gateRenewals(due, started)
+	var resultsMu sync.Mutex
+	var results []renewalResult
+	renewBounded(ctx, due, func(ctx context.Context, c remote.Credential) {
+		result := w.renewOne(ctx, c)
+		resultsMu.Lock()
+		results = append(results, result)
+		resultsMu.Unlock()
+	})
+	if ctx.Err() == nil {
+		w.recordRenewalResults(started, credentials, results)
+	}
 	if ctx.Err() == nil {
 		w.warnSlow("renewal round exceeded the renewal interval", started, credentials)
 	}
@@ -126,12 +138,10 @@ func renewBounded(ctx context.Context, due []remote.Credential, renew func(conte
 			wg.Wait()
 			return
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			defer func() { <-slots }()
 			renew(ctx, c)
-		}()
+		})
 	}
 	wg.Wait()
 }
@@ -151,7 +161,8 @@ func (w *loop) renewDue(c remote.Credential, now time.Time) bool {
 
 // renewOne renews one credential and acts on the answer of the server. Only
 // the answer of the server ends an execution.
-func (w *loop) renewOne(ctx context.Context, c remote.Credential) {
+func (w *loop) renewOne(ctx context.Context, c remote.Credential) (result renewalResult) {
+	result.credential = c
 	if ctx.Err() != nil {
 		return
 	}
@@ -160,11 +171,19 @@ func (w *loop) renewOne(ctx context.Context, c remote.Credential) {
 	log := w.credentialLog(c)
 	cl, err := w.client(c)
 	if err != nil {
-		w.retry(log, c, now, err)
+		w.retry(c, now, err, false)
+		result.kind = renewalLocal
 		return
 	}
 	callCtx, cancel := context.WithTimeout(ctx, min(interval, 10*time.Second))
 	defer cancel()
+	w.mu.Lock()
+	if s := w.servers[c.ServerURL]; s != nil {
+		o, failed := w.disconnected[keyOf(c)]
+		result.probe = failed && !o.last.Before(s.since)
+		s.attempts++
+	}
+	w.mu.Unlock()
 	project := cl.Project(c.ProjectID)
 	var renewal api.Renewal
 	if c.ResourceKind == "integration" {
@@ -177,6 +196,12 @@ func (w *loop) renewOne(ctx context.Context, c remote.Credential) {
 	if err != nil && ctx.Err() != nil {
 		// The renewal loop was stopped: the call was cancelled, not refused.
 		return
+	}
+	result.kind = renewalAnswered
+	if client.IsUnreachable(err) {
+		result.kind, result.err = renewalTransport, err
+	} else {
+		w.serverAnswered(c.ServerURL, w.o.Now())
 	}
 	switch {
 	case err == nil:
@@ -223,7 +248,7 @@ func (w *loop) renewOne(ctx context.Context, c remote.Credential) {
 		switch {
 		case lookupErr != nil && !api.IsCode(lookupErr, api.CodeNotFound):
 			// The refusal cannot be read against the server's view yet.
-			w.retry(log, c, now, errors.Join(err, lookupErr))
+			w.retry(c, now, errors.Join(err, lookupErr), false)
 		case claim != nil && claim.Generation == c.Generation && claim.Status == api.ClaimReleased:
 			// The owed work goes first: a log call can block, and the work loop
 			// must not start a step for a claim the server released.
@@ -237,7 +262,7 @@ func (w *loop) renewOne(ctx context.Context, c remote.Credential) {
 			// this generation, so it is retried every renewal interval like an
 			// outage; without a disconnect record it would be retried every tick.
 			// The wait starts at the refusal, not at the start of the call.
-			w.retry(log, c, w.o.Now(), fmt.Errorf("%w; the server still shows generation %d %s", err, claim.Generation, claim.Status))
+			w.retry(c, w.o.Now(), fmt.Errorf("%w; the server still shows generation %d %s", err, claim.Generation, claim.Status), false)
 		default:
 			w.markLost(log, c, err.Error())
 		}
@@ -245,8 +270,9 @@ func (w *loop) renewOne(ctx context.Context, c remote.Credential) {
 		// The server is unreachable or failing. Only the server decides the
 		// lease: a lapsed lease is renewed when the server is back, and only a
 		// takeover ends this execution, so the agent keeps working.
-		w.retry(log, c, now, err)
+		w.retry(c, now, err, client.IsUnreachable(err))
 	}
+	return
 }
 
 // withdrawWork cancels the work step a credential is owed. A renewal that the
@@ -262,7 +288,7 @@ func (w *loop) withdrawWork(c remote.Credential) {
 // next attempt waits one renewal interval, and the work owed from an earlier
 // confirmation is withdrawn. It never marks the credential lost or stops the
 // agent.
-func (w *loop) retry(log *slog.Logger, c remote.Credential, now time.Time, err error) {
+func (w *loop) retry(c remote.Credential, now time.Time, err error, deferLog bool) {
 	w.mu.Lock()
 	key := keyOf(c)
 	delete(w.owed, key)
@@ -271,9 +297,14 @@ func (w *loop) retry(log *slog.Logger, c remote.Credential, now time.Time, err e
 		o.since = now
 	}
 	o.last = now
+	o.attempts++
+	o.reason = err.Error()
 	w.disconnected[key] = o
 	w.mu.Unlock()
-	log.Warn("renewal failed; retrying", "error", err, "disconnected_since", o.since)
+	// Transport failures are logged only after the whole round is classified.
+	if !deferLog {
+		w.logRetry(c, now)
+	}
 }
 
 // reconnected logs the first confirmed renewal after failed ones.

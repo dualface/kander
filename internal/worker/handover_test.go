@@ -42,6 +42,8 @@ func TestMain(m *testing.M) {
 
 func playProbeTarget(mode string) int {
 	switch mode {
+	case "log-cap":
+		return serveLogCapChild()
 	case "ok":
 		fmt.Println("kander v-test")
 		return 0

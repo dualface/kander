@@ -239,6 +239,7 @@ func (w *loop) tryHandover(ctx context.Context, h *handover, lock *workerLock) (
 	// The refresh supervisor writes worker.json: paused before the release, it cannot overwrite
 	// the record of the successor with this worker's pid, version, and managed flag.
 	w.env.stopRefresh()
+	w.stopLogCap()
 	lock.release()
 	if w.o.ExitOnHandover {
 		// The service manager starts the replaced binary once this process exits.
@@ -263,6 +264,7 @@ func (w *loop) tryHandover(ctx context.Context, h *handover, lock *workerLock) (
 	} else if err != nil {
 		return handoverNone, err
 	}
+	w.startLogCap(ctx)
 	w.startRenewals(ctx)
 	w.env.startRefresh(ctx)
 	return handoverNone, nil

@@ -151,12 +151,17 @@ func (h *hostAgent) heartbeats(ctx context.Context, url string) {
 	defer h.wg.Done()
 	log := h.log.With("server", url)
 	backoff := time.Duration(0)
+	var failures heartbeatFailures
+	after := h.o.After
+	if after == nil {
+		after = time.After
+	}
 	for ctx.Err() == nil {
 		if backoff > 0 {
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(backoff):
+			case <-after(backoff):
 			}
 		}
 		result, c, err := h.beat(ctx, url)
@@ -165,13 +170,10 @@ func (h *hostAgent) heartbeats(ctx context.Context, url string) {
 				return
 			}
 			backoff = min(max(2*backoff, 5*time.Second), maxHeartbeatBackoff)
-			if api.IsCode(err, api.CodeHostNameConflict) {
-				log.Error("the server refused the host name: another client uses it; set host.name in config.json", "error", err)
-			} else {
-				log.Warn("host heartbeat failed", "error", err, "retry_in", backoff)
-			}
+			failures.record(log, h.now(), err, backoff, h.o.OutageSummary, c != nil)
 			continue
 		}
+		failures.record(log, h.now(), nil, 0, h.o.OutageSummary)
 		backoff = 0
 		if result.Host.Conflict != "" {
 			log.Error("the server saw two workers of this client ID", "conflict", result.Host.Conflict)

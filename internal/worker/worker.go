@@ -29,6 +29,7 @@ import (
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/version"
 )
 
@@ -41,6 +42,15 @@ type Options struct {
 	Home     string
 	Tick     time.Duration
 	IdleExit time.Duration
+	// OutageSummary and RenewBackoffCap default to ten minutes and five minutes.
+	OutageSummary   time.Duration
+	RenewBackoffCap time.Duration
+	// After supplies heartbeat waits; the default is time.After.
+	After func(time.Duration) <-chan time.Time
+	// LogWriter is shared with the logger so trimming holds back this worker's lines.
+	LogWriter   *servicectl.LogWriter
+	LogLimit    int64
+	LogInterval time.Duration
 	// Managed marks a worker a service manager started (KANDER_MANAGED=1): it stays without
 	// live claims, records the flag in worker.json, and passes it to a successor it starts.
 	Managed bool
@@ -186,7 +196,7 @@ func run() int {
 	config.BindEffectiveLanguage()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return runWorker(ctx, home, os.Stderr)
+	return runWorker(ctx, home, servicectl.NewLogWriter(os.Stderr))
 }
 
 // managedOptions are the options of a worker whose managed mode is managed.
@@ -211,6 +221,7 @@ func runWorker(ctx context.Context, home string, logOut io.Writer) int {
 	logger := slog.New(slog.NewJSONHandler(logOut, nil))
 	logIgnoredConfig(logger)
 	opts := Options{Home: home, Logger: logger, ResolveEnvironment: platformResolver(), WatchEnvironment: platformWatcher()}
+	opts.LogWriter, _ = logOut.(*servicectl.LogWriter)
 	err := Serve(ctx, managedOptions(opts, process.Managed(), runtime.GOOS))
 	if errors.Is(err, ErrRunning) {
 		return 0
@@ -333,6 +344,8 @@ func Serve(ctx context.Context, o Options) error {
 		}
 	}
 	writeRecord()
+	w.startLogCap(ctx)
+	defer w.stopLogCap()
 	o.Logger.Info("worker started", "version", o.Version(), "pid", o.PID(), "executable", self.path(), "managed", o.Managed)
 	// Registered after the lock release, so it runs first: only the worker that
 	// holds worker.lock acts on credentials.
@@ -411,6 +424,8 @@ type loop struct {
 	env *environment
 	// instance names this worker process in the not-run record of an agent stop (lost_agent.go).
 	instance string
+	// logCap belongs to Serve and its synchronous handover calls.
+	logCap *renewals
 
 	// mu guards every field below. It is held for map reads and writes only,
 	// never across a call to the server or the file system.
@@ -420,6 +435,8 @@ type loop struct {
 	// attempt that reached no decision of the server since the last confirmed
 	// renewal: retries are paced by the renewal interval and logged.
 	disconnected map[credentialKey]outage
+	servers      map[string]*serverOutage
+	serverLogs   map[string]*serverLogState
 	// owed holds the credentials whose renewal was confirmed and whose work has
 	// not run since. A credential gets one work step per confirmed renewal, so
 	// nothing is observed, reported or delivered for a lease the server did not
@@ -444,7 +461,11 @@ type loop struct {
 	policies   *renewals
 }
 
-type outage struct{ since, last time.Time }
+type outage struct {
+	since, last, lastLog time.Time
+	attempts             int
+	reason               string
+}
 
 func newLoop(o Options) *loop {
 	if o.CreateRequestFile == nil {
@@ -458,6 +479,8 @@ func newLoop(o Options) *loop {
 		scan:         remote.Credentials,
 		clients:      map[string]*client.Client{},
 		disconnected: map[credentialKey]outage{},
+		servers:      map[string]*serverOutage{},
+		serverLogs:   map[string]*serverLogState{},
 		owed:         map[credentialKey]struct{}{},
 		lostMarks:    map[credentialKey]struct{}{},
 		blocked:      map[credentialKey]blockState{},
@@ -580,6 +603,7 @@ func (w *loop) forgetAbsent(credentials []remote.Credential) {
 			live[keyOf(c)] = struct{}{}
 		}
 	}
+	w.forgetServers(credentials)
 	w.forgetBlocks(live)
 	for key := range w.deliveries {
 		if _, ok := live[key]; !ok {
