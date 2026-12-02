@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"context"
+	"fmt"
 	"os/exec"
 	"runtime"
 	"slices"
@@ -52,21 +53,30 @@ func withoutEnv(environ, unset []string, foldCase bool) []string {
 }
 
 // SpawnRunner runs a plain child process. It enforces only a deadline present
-// on the context, by killing the child when it expires; a context without a
-// deadline never times out.
+// on the context: when the deadline has already passed it starts no process and
+// returns an error wrapping context.DeadlineExceeded, and a deadline that
+// expires while the child runs kills it. A context without a deadline never
+// times out.
 func SpawnRunner(ctx context.Context, program string, args []string) (probe.Result, error) {
+	deadline, bounded := ctx.Deadline()
+	if bounded && time.Until(deadline) <= 0 {
+		return probe.Result{}, fmt.Errorf("%s: %w", program, context.DeadlineExceeded)
+	}
 	cmd := exec.Command(program, args...)
 	cmd.Env = process.Environ()
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if deadline, ok := ctx.Deadline(); ok {
-		if timeout := time.Until(deadline); timeout > 0 {
-			timer := time.AfterFunc(timeout, func() { _ = cmd.Process.Kill() })
-			defer timer.Stop()
-		}
+	if err := cmd.Start(); err != nil {
+		return probe.Result{}, err
 	}
-	err := cmd.Run()
+	// Arm the timer only now that Start has set cmd.Process. A deadline that
+	// passed during the start fires it at once.
+	if bounded {
+		timer := time.AfterFunc(time.Until(deadline), func() { _ = cmd.Process.Kill() })
+		defer timer.Stop()
+	}
+	err := cmd.Wait()
 	res := probe.Result{Stdout: stdout.String(), Stderr: stderr.String()}
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
