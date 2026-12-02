@@ -146,7 +146,7 @@ func (e *diagnosticFailure) notify() {
 
 func (d *launchDiagnostics) rollbackReason(cause error) string {
 	code, summary := launchFailureIdentity(cause)
-	return issue.TruncateUTF8(issue.Sanitize(issue.RedactText(code+" ("+d.phase+"): "+summary)), 300)
+	return issue.SanitizeWithin(issue.RedactText(code+" ("+d.phase+"): "+summary), 300)
 }
 
 func (d *launchDiagnostics) persist(session *remote.Session, credential remote.Credential, plan LaunchPlan, outcome LaunchOutcome, verb string, takeover bool, result string, cause error, warnings *[]string) *diagnosticFailure {

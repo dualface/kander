@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
@@ -59,6 +60,17 @@ func TestLaunchDiagnosticIdentityAndSummary(t *testing.T) {
 		if code, _ := launchFailureIdentity(tc.err); code != tc.want {
 			t.Fatalf("code=%s want %s", code, tc.want)
 		}
+	}
+}
+
+func TestRollbackReasonKeepsTruncationMarker(t *testing.T) {
+	for name, summary := range map[string]string{"ascii": strings.Repeat("x", 400), "multibyte": "a" + strings.Repeat("界", 200)} {
+		t.Run(name, func(t *testing.T) {
+			got := (&launchDiagnostics{phase: "prompt"}).rollbackReason(&Error{Code: "launch.example", Message: summary})
+			if len(got) > 300 || !utf8.ValidString(got) || !strings.HasSuffix(got, "...") {
+				t.Fatalf("rollback reason: %d bytes %q", len(got), got)
+			}
+		})
 	}
 }
 

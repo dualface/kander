@@ -11,7 +11,7 @@ import (
 )
 
 func TestExecutionRollbackReasonIsOptionalSanitizedAndBounded(t *testing.T) {
-	for _, reason := range []string{"", "launch.pane_ready_timeout (rename-complete): timed out", "\x1b[31mtoken=abcdef123456\x1b[0m\x00" + strings.Repeat("界", 150)} {
+	for _, reason := range []string{"", "launch.pane_ready_timeout (rename-complete): timed out", "\x1b[31mtoken=abcdef123456\x1b[0m\x00 " + strings.Repeat("界", 150), strings.Repeat("x", 400)} {
 		t.Run(reason[:min(len(reason), 20)], func(t *testing.T) {
 			f := newFixture(t)
 			p := f.project("host")
@@ -34,6 +34,9 @@ func TestExecutionRollbackReasonIsOptionalSanitizedAndBounded(t *testing.T) {
 			}
 			if len(record.Failure) > 300 || !utf8.ValidString(record.Failure) || strings.ContainsAny(record.Failure, "\x1b\x00") || strings.Contains(record.Failure, "abcdef123456") {
 				t.Fatalf("unsafe failure: %q", record.Failure)
+			}
+			if len(reason) > 300 && !strings.HasSuffix(record.Failure, "...") {
+				t.Fatalf("lost truncation marker: %q", record.Failure)
 			}
 			if reason == "" && record.Failure != "" {
 				t.Fatalf("old client: %q", record.Failure)

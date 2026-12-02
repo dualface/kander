@@ -2,9 +2,11 @@ package remote
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +74,75 @@ func TestLaunchFailurePrivateBoundsAndRetention(t *testing.T) {
 	}
 }
 
+func TestLaunchFailureRetentionSkipsInvalidRecords(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	record := func(n int) LaunchFailureRecord {
+		return LaunchFailureRecord{TaskID: "task", ExecutionID: fmt.Sprintf("valid-%02d", n), CreatedAt: at.Add(time.Duration(n) * time.Minute)}
+	}
+	foreign, err := encodeLaunchFailure(LaunchFailureRecord{TaskID: "other", ExecutionID: "foreign", CreatedAt: at})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, invalid := range map[string]map[string]string{
+		"unparsable":   {"corrupt.json": "{"},
+		"empty object": {"empty.json": "{}"},
+		"several":      {"corrupt.json": "{", "empty.json": "{}", "foreign.json": string(foreign)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := diagnosticSession(t)
+			first, err := WriteLaunchFailure(s, record(0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Dir(first)
+			// Plant the eleventh valid record directly: the writer would prune it.
+			for n := 1; n < 11; n++ {
+				data, err := encodeLaunchFailure(record(n))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, record(n).ExecutionID+".json"), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for file, content := range invalid {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path, err := WriteLaunchFailure(s, record(11))
+			if path != filepath.Join(dir, "valid-11.json") || err == nil {
+				t.Fatalf("write: %q %v", path, err)
+			}
+			want := []string{}
+			for file, content := range invalid {
+				want = append(want, file)
+				if !strings.Contains(err.Error(), file) {
+					t.Fatalf("%s not reported: %v", file, err)
+				}
+				if data, err := os.ReadFile(filepath.Join(dir, file)); err != nil || string(data) != content {
+					t.Fatalf("%s changed: %q %v", file, data, err)
+				}
+			}
+			for n := 2; n < 12; n++ {
+				want = append(want, record(n).ExecutionID+".json")
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := []string{}
+			for _, entry := range entries {
+				got = append(got, entry.Name())
+			}
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Fatalf("retained %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 func TestLaunchFailureEncodedByteLimit(t *testing.T) {
 	// Tabs and angle brackets expand during JSON encoding. Metadata and error
 	// text deliberately fill the remaining budget to exercise both reductions.
@@ -111,7 +182,7 @@ func TestGCLaunchFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	invalid, err := WriteLaunchFailure(s, LaunchFailureRecord{TaskID: "damaged", ExecutionID: "invalid"})
+	invalid, err := WriteLaunchFailure(s, LaunchFailureRecord{TaskID: "damaged", ExecutionID: "invalid", CreatedAt: at})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +190,15 @@ func TestGCLaunchFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Damage both records only after the writes: the writer reports invalid neighbors.
 	if err := os.WriteFile(corrupt, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	undated, err := encodeLaunchFailure(LaunchFailureRecord{TaskID: "damaged", ExecutionID: "invalid"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(invalid, undated, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	empty, err := WriteLaunchFailure(s, LaunchFailureRecord{TaskID: "archived", ExecutionID: "only", CreatedAt: at})
