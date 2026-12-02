@@ -274,14 +274,18 @@ func TestPolicyCommandsReportAServerWithoutPolicies(t *testing.T) {
 	isolatePolicyCommands(t)
 	fake := &fakePolicyServer{project: false}
 	newPolicyClient(t, fake.serve(t), nil)
-	var remarks bytes.Buffer
-	stderr = &remarks
-	cfg, err := config.Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Open(t.Context(), cfg, t.TempDir()); err != nil || !strings.Contains(remarks.String(), "kander policy init") {
-		t.Fatalf("open: err=%v remarks=%q", err, remarks.String())
+	// The remark is made once per command run, and only a run resets the keys it has seen: an
+	// Open outside a command would depend on the sessions earlier tests opened.
+	open := &cobra.Command{Use: "open", RunE: func(c *cobra.Command, _ []string) error {
+		cfg, err := config.Load(false)
+		if err != nil {
+			return err
+		}
+		_, err = Open(c.Context(), cfg, t.TempDir())
+		return err
+	}}
+	if code, _, errOut := runCommand(func() *cobra.Command { return open }); code != 0 || !strings.Contains(errOut, "kander policy init") {
+		t.Fatalf("open: code=%d remarks=%q", code, errOut)
 	}
 	for _, args := range [][]string{{"show", "--json"}, {"init", "--yes", "--json"}, {"set", "--json", "agent_language", "en"}} {
 		code, _, errOut := runCommand(NewPolicyCommand, args...)
