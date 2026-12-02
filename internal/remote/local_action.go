@@ -63,6 +63,17 @@ type ActionJournal struct {
 func (a *ActionJournal) Save() error  { return a.save() }
 func (a *ActionJournal) Close() error { return a.close() }
 
+// syncActionFile flushes a saved receipt; UseActionSyncForTest replaces it.
+var syncActionFile = fs.SyncFile
+
+// UseActionSyncForTest replaces the flush of SaveDurable until restore is called, so a test
+// binary of another package can make the flush fail.
+func UseActionSyncForTest(sync func(root, path string) error) (restore func()) {
+	previous := syncActionFile
+	syncActionFile = sync
+	return func() { syncActionFile = previous }
+}
+
 // SaveDurable is Save that also flushes the receipt and its directory entry to stable storage
 // before it returns, so the saved value survives a system crash or a power loss. A caller that
 // acts on the saved value only after it returned nil never acts on a value a crash can undo.
@@ -293,7 +304,7 @@ func (s *Session) beginActionGated(kind string, logical any, retryFailed bool, g
 		}
 		return fs.WriteTextAtomic(s.Home, path, string(raw), true)
 	}
-	journal.sync = func() error { return fs.SyncTree(s.Home, dir, []string{name}, nil) }
+	journal.sync = func() error { return syncActionFile(s.Home, path) }
 	previous, found, err := fs.ReadRegularFileIfExists(s.Home, path)
 	if err != nil {
 		_ = journal.Close()

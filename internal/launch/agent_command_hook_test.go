@@ -149,3 +149,33 @@ func TestRemoteStartRecordsTheAgentCommandBeforeSendingIt(t *testing.T) {
 		t.Fatalf("receipts when the agent command was sent: %q", seen)
 	}
 }
+
+// A server-mode start flushes the sent mark before it sends the agent command: when the flush
+// fails, the command is never sent.
+func TestRemoteStartSendsNothingWhenTheSentMarkCannotBeFlushed(t *testing.T) {
+	skipOnWindows(t)
+	t.Setenv(remote.EnvExecutionID, "")
+	_, session, card, _, _ := remoteLifecycleFixture(t, "receipt-flush-failure")
+	tmux, ok := terminal.Lookup("tmux")
+	if !ok {
+		t.Fatal("tmux backend is not registered")
+	}
+	var seen []string
+	launcher := "receipt-flush-" + terminal.ProjectKey(t.TempDir())
+	terminal.Register(receiptReadingLauncher{capsBackend: capsBackend{Backend: tmux, name: launcher, caps: tmux.Capabilities()}, home: session.Home, seen: &seen})
+	flushErr := errors.New("flush refused by the test")
+	var flushed []string
+	t.Cleanup(remote.UseActionSyncForTest(func(root, path string) error {
+		flushed = append(flushed, path)
+		return flushErr
+	}))
+	if _, err := StartRemote("claude", launcher, card.TaskID); err == nil {
+		t.Fatal("the start succeeded although the sent mark was not flushed")
+	}
+	if len(flushed) == 0 {
+		t.Fatal("the start never flushed the sent mark")
+	}
+	if len(seen) != 0 {
+		t.Fatalf("the agent command was sent after a failed flush: %q", seen)
+	}
+}
