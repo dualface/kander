@@ -338,6 +338,7 @@
   "launch.message_must_not_be_empty": "{{.V0}} 消息不得为空",
   "launch.multiple_new_codex_sessions_appeared_during_launch": "本次启动发现多个新 Codex 会话: {{.V0}}",
   "launch.multiple_new_sessions_appeared_during_launch": "本次启动发现多个新会话: {{.V0}}",
+  "launch.native_resume_new_session": "Agent {{.V0}} 使用 session.mode=none：本次 resume 开了一个新会话，不带原会话的上下文。",
   "launch.no_project_session_name_is_available_and_its_numbered": "没有可用的项目 session 名: {{.V0}} 及其序号候选都属于其他项目",
   "launch.no_tasks_in_todo": "todo 中没有任务",
   "launch.not_currently_in_a_tmux_session_run": "当前不在 tmux session. 先运行: {{.V0}}",

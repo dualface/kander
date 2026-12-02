@@ -314,7 +314,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		return result, err
 	}
 	launchFacts.Prompt = prompt
-	args, err := execArguments(choice, agentSession, input.Native && provider.Resumable(), cfg)
+	args, err := execArguments(choice, agentSession, input.Native, cfg)
 	if err != nil {
 		return result, err
 	}
@@ -599,6 +599,9 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		return result, diagnostic
 	}
 	taskFileHandedOff = true
+	if input.Native && !provider.Resumable() {
+		result.Warnings = append(result.Warnings, t("launch.native_resume_new_session", agentName)+"\n")
+	}
 	if outcome.Process != nil {
 		credential.AgentPID = outcome.Process.Pid
 		if facts, observeErr := process.ObserveProcess(context.Background(), credential.AgentPID); observeErr == nil {
