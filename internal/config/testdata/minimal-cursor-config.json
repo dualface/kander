@@ -28,6 +28,10 @@
       "Security": "auto"
     }
   },
+  "review_mode": {
+    "large": "separate",
+    "small": "separate"
+  },
   "models": {
     "kanban": {
       "agy": {

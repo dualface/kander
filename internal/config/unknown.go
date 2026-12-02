@@ -109,6 +109,7 @@ func scanIgnored(root map[string]any, defs map[string]AgentDefinition, unusable 
 		}
 	}
 	scanKeys(root["kanban_agents"], reviewScaleSet(), add, "kanban_agents")
+	scanKeys(root["review_mode"], reviewScaleSet(), add, "review_mode")
 	scanStructSection(root["tui"], reflect.TypeOf(TUI{}), add, "tui")
 	scanStructSection(root["issue"], reflect.TypeOf(Issue{}), add, "issue")
 	scanStructSection(root["git"], reflect.TypeOf(Git{}), add, "git")

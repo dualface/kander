@@ -140,6 +140,7 @@ type Config struct {
 	Launcher        string                       `json:"launcher"`
 	Reviewers       map[string]map[string]string `json:"reviewers"`
 	ReviewStages    map[string]map[string]string `json:"review_stages"`
+	ReviewMode      map[string]string            `json:"review_mode"`
 	Models          Models                       `json:"models"`
 	TUI             TUI                          `json:"tui"`
 	Issue           Issue                        `json:"issue"`
@@ -193,6 +194,9 @@ func Clone(src *Config) *Config {
 	out.ChatAgent = src.ChatAgent
 	out.Reviewers = cloneNested(src.Reviewers)
 	out.ReviewStages = cloneNested(src.ReviewStages)
+	if src.ReviewMode != nil {
+		out.ReviewMode = cloneStringMap(src.ReviewMode)
+	}
 	out.Models = Models{
 		Kanban:      cloneNested(src.Models.Kanban),
 		Review:      cloneNested(src.Models.Review),
@@ -304,6 +308,7 @@ func DefaultConfig() *Config {
 		Launcher:        DefaultLauncher(),
 		Reviewers:       DefaultReviewers(),
 		ReviewStages:    DefaultReviewStages(),
+		ReviewMode:      DefaultReviewMode(),
 		Models:          DefaultModels(),
 		TUI:             DefaultTUI(),
 		Issue:           DefaultIssue(),
@@ -804,6 +809,12 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 	} else {
 		stages = DefaultReviewStages()
 	}
+	reviewMode := DefaultReviewMode()
+	if _, exists := obj["review_mode"]; exists {
+		if reviewMode, err = validateReviewMode(obj["review_mode"]); err != nil {
+			return nil, err
+		}
+	}
 	var models Models
 	if _, exists := obj["models"]; exists {
 		models, err = validateModels(obj["models"], probe)
@@ -879,6 +890,7 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 		Launcher:        launcher,
 		Reviewers:       reviewers,
 		ReviewStages:    stages,
+		ReviewMode:      reviewMode,
 		Models:          models,
 		TUI:             tui,
 		Issue:           issue,
