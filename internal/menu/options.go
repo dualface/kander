@@ -100,6 +100,9 @@ type Session struct {
 	// modelMemory holds the latest model values per position and agent; it lives
 	// and ends with the session.
 	modelMemory map[modelMemoryKey]string
+	// passing holds what the Global tab's selected agents had before the selector
+	// reached them, until the user edits their models or saves.
+	passing map[positionAgent]priorModels
 }
 
 // NewSession probes agents and launchers, and prepares the editable config from existing.
@@ -316,7 +319,8 @@ func (s *Session) ReviewerChoicesFor(current string) []Choice {
 
 // SetExecutionAgent sets the execution agent of one task scale (large/small).
 // A change of agent also sets that scale's model fields, see switchedModels. On
-// the Project tab the choice is written as an override and the model fields are
+// the Global tab an agent that is switched away from unedited gets its previous
+// values back, see moveSelector. On the Project tab the choice is written as an override and the model fields are
 // copied into the overlay so they stop showing as inherited globals.
 func (s *Session) SetExecutionAgent(scale, agent string) {
 	prev := ""
@@ -343,6 +347,7 @@ func (s *Session) SetExecutionAgent(scale, agent string) {
 		if !switched {
 			return
 		}
+		s.moveSelector(position, prev, agent)
 		for _, field := range s.ExecutionModelFieldsFor(scale) {
 			// An unchanged value stays as stored, so no empty effort key appears.
 			if value := picked.forField(field.field); value != field.Value() {
@@ -599,7 +604,8 @@ func (s *Session) ExecutionModelFields() []ModelField {
 }
 
 // SetChatAgent sets the TUI chat execution agent. A change of agent also sets
-// the Chat model fields, see switchedModels. Project edits write chat_agent, and
+// the Chat model fields, see switchedModels, and on the Global tab gives an agent
+// that is switched away from unedited its previous entry back. Project edits write chat_agent, and
 // a model field only where it differs from the inherited value.
 func (s *Session) SetChatAgent(agent string) {
 	if s == nil || s.Config == nil {
@@ -617,6 +623,9 @@ func (s *Session) SetChatAgent(agent string) {
 	var picked modelPair
 	if switched {
 		picked = s.switchedModels(position, agent)
+		if !s.EditingOverlay() {
+			s.moveSelector(position, previous, agent)
+		}
 	}
 	s.materializeChatEntry(agent)
 	s.Config.ChatAgent = agent

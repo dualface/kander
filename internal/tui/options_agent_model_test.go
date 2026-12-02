@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -156,5 +157,37 @@ func TestReviewModelEditRefreshesCoupledInheritance(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestOptionsPassingOverAnAgentKeepsItsSavedModels(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.WelcomeComplete = true
+	cfg.KanbanAgent, cfg.KanbanAgents["large"] = "codex", "codex"
+	cfg.Models.Kanban["claude"]["large_model"] = ""
+	cfg.Models.Kanban["claude"]["large_effort"] = ""
+	_, panel := openPanel(t, cfg)
+	attachTempOverlay(t, panel.session)
+	storedClaude := func() any {
+		t.Helper()
+		raw, err := config.LoadScopeDocument(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry, _ := config.OverlayGet(raw, "models", "kanban", "claude")
+		return entry
+	}
+	before := storedClaude()
+	pumpPanel(panel, panel.openSection(sectionExecution))
+	panel.bind.large = "claude"
+	panel.bind.apply(panel)
+	pumpPanel(panel, panel.rebuildSection())
+	panel.bind.large = "grok"
+	panel.bind.apply(panel)
+	if err := panel.persistNow(); err != nil {
+		t.Fatal(err)
+	}
+	if after := storedClaude(); !reflect.DeepEqual(after, before) {
+		t.Fatalf("saved %#v, was %#v", after, before)
 	}
 }

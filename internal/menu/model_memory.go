@@ -83,6 +83,7 @@ func (s *Session) rememberShownModels(position modelPosition, agent string, show
 func (s *Session) rememberModelEdit(field ModelField, value string) {
 	position := modelPosition{kind: field.Kind()}
 	if position.kind == "chat" {
+		s.chooseAgent(position, field.Agent)
 		s.rememberModel(modelMemoryKey{position, field.Agent, field.field, ""}, value)
 		return
 	}
@@ -96,6 +97,7 @@ func (s *Session) rememberModelEdit(field ModelField, value string) {
 		position.kind, position.role = "review", field.Agent
 		agent = config.ReviewerFor(s.Config, position.scale, position.role)
 	}
+	s.chooseAgent(position, agent)
 	s.rememberModel(modelMemoryKey{position, agent, strings.TrimPrefix(field.field, position.scale+"_"), ""}, value)
 }
 

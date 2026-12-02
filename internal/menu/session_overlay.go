@@ -649,6 +649,8 @@ func (s *Session) saveScope() (string, error) {
 		} else {
 			s.setConfig(cfg)
 		}
+		// What the selectors show is saved now, so none of it is merely passed.
+		s.passing = nil
 		s.ScopeDirty = false
 	}
 	return path, err
