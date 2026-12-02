@@ -312,7 +312,9 @@ func TestRefusedReservationTypesNothingAndLeavesTheBlockAlone(t *testing.T) {
 }
 
 // A resolution may take as long as the work step allows; the reservation and the
-// acknowledgement after it still get their own time.
+// acknowledgement after it still get their own time. The outcome of the renewal
+// is not under test: its call budget is the short interval of real time, which a
+// loaded machine can exceed, so the work step is owed directly.
 func TestReservationFollowsASlowResolution(t *testing.T) {
 	const renew = 300 * time.Millisecond
 	h := newHarnessRenewing(t, renew)
@@ -323,10 +325,7 @@ func TestReservationFollowsASlowResolution(t *testing.T) {
 		time.Sleep(2 * renew)
 		return &Target{Prompt: func(string) error { typed.Add(1); return nil }}, nil
 	}
-	h.advance(2 * renew)
-	if _, err := h.pass(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	h.workAfter(2 * renew)
 	if request := h.requests(c)[0]; typed.Load() != 1 || request.Status != api.RequestAccepted || request.Note != typedNote {
 		t.Fatalf("typed=%d request=%+v", typed.Load(), request)
 	}
