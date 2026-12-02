@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix (v2, options) — Saving the Global page of Options no longer drops values it does not edit from the global `config.json`. The edit buffer started from the defaults and copied only some sections, so a save deleted `server.url`, `project.name`, and `host.name`, and, when no server policy applied, reset `git.branch_mode` and `issue.result_on_done` to their defaults, which the panel also showed. The buffer now carries `server`, `project`, `host`, `git`, and `issue` over from the file, and only the values you change in the panel change.
+
 ## v2.0.0-beta.11 — 2026-12-01
 
 - Fix (v2, init, local repository) — In a checkout of a project bound to a local repository, an `origin` that `api.SafeGitRemote` refuses no longer makes almost every command fail with `remote.git_unsafe_origin`. Such an origin is the trimmed output of `git remote get-url --all origin`, `url.<base>.insteadOf` rewrites included, when it holds several URLs, a password, HTTP user information, a query or a fragment; the SSH user forms `ssh://git@host/x` and `git@host:x` stay safe. A session of a locally bound project now ignores the unsafe origin: it never sends it to the server, registers with the local identity and an empty `remote`, and checks that the answer still names a local binding. The worker's host check of a local project compares only the local identity, so it ignores the origin too. Origin-bound projects still refuse an unsafe origin. Unbound and missing projects refuse it before any registration request, and the message suggests one credential-free origin URL or `kander init --local`. `kander init --local` and `kander init --rebind --local` ignore it, while `kander init --rebind` to the origin still refuses it before any request. The wire protocol is unchanged. The failure came with the local bindings of beta.10.

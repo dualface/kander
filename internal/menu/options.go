@@ -201,6 +201,7 @@ func (s *Session) prepare(configValid bool) error {
 			}
 		}
 	}
+	copyScopeSections(cfg, s.existing)
 	cfg.Launcher = s.existing.Launcher
 	s.normalizeLauncher(cfg)
 	cfg.ExtendedLaunchTimeouts = s.existing.ExtendedLaunchTimeouts
@@ -796,6 +797,7 @@ func NewSessionForTest(existing *config.Config) (*Session, error) {
 	}
 	cfg.Reviewers = cloneReviewStages(existing.Reviewers)
 	cfg.ReviewStages = cloneReviewStages(existing.ReviewStages)
+	copyScopeSections(cfg, existing)
 	cfg.Launcher = existing.Launcher
 	cfg.ExtendedLaunchTimeouts = existing.ExtendedLaunchTimeouts
 	cfg.TUI = existing.TUI
@@ -807,6 +809,21 @@ func NewSessionForTest(existing *config.Config) (*Session, error) {
 		session.BasePath = path
 	}
 	return session, nil
+}
+
+// copyScopeSections carries the sections that Options has no page for, or that it
+// edits only through a setter, from the loaded scope file into a new edit buffer.
+// The buffer starts from config.DefaultConfig, so a section left out here is saved
+// as empty or default: the omitzero server, project, and host sections vanish from
+// the file, and git and issue fall back to their defaults. Every buffer builder
+// calls this one function, so the list cannot drift between them. The sections hold
+// plain strings only, so a value copy shares nothing with src.
+func copyScopeSections(dst, src *config.Config) {
+	dst.Server = src.Server
+	dst.Project = src.Project
+	dst.Host = src.Host
+	dst.Git = src.Git
+	dst.Issue = src.Issue
 }
 
 func cloneStrings(src map[string]string) map[string]string {
