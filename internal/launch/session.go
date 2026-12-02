@@ -99,14 +99,11 @@ func expandAgentInvocation(agent, modelID, effort string, session AgentSession, 
 	if err != nil {
 		return nil, err
 	}
-	if resume && !provider.Resumable() {
-		return nil, config.AgentResumeError(agent)
-	}
 	if definition.Args == nil {
 		return nil, launchError("launch.unsupported_agent", agent)
 	}
 	template := definition.Args.Start
-	if resume {
+	if resume && provider.Resumable() {
 		template = definition.Args.Resume
 	}
 	reference := session.Reference

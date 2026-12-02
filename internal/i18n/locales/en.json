@@ -338,6 +338,7 @@
   "launch.message_must_not_be_empty": "{{.V0}} message must not be empty",
   "launch.multiple_new_codex_sessions_appeared_during_launch": "Multiple new Codex sessions appeared during launch: {{.V0}}",
   "launch.multiple_new_sessions_appeared_during_launch": "Multiple new sessions appeared during launch: {{.V0}}",
+  "launch.native_resume_new_session": "Agent {{.V0}} uses session.mode=none: this resume started a new session without the previous context.",
   "launch.no_project_session_name_is_available_and_its_numbered": "No project session name is available: {{.V0}} and its numbered candidates belong to other projects",
   "launch.no_tasks_in_todo": "No tasks in todo",
   "launch.not_currently_in_a_tmux_session_run": "Not currently in a tmux session. Run: {{.V0}}",

@@ -580,6 +580,3 @@ func customModelDefaults(definitions map[string]AgentDefinition, models *Models)
 		}
 	}
 }
-
-// AgentResumeError explains why a non-resumable agent cannot accept resume.
-func AgentResumeError(name string) error { return configErrorf("config.agent_no_resume", name) }
