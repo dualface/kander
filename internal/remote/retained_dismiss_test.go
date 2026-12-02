@@ -10,6 +10,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/i18n"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 )
 
 const (
@@ -42,9 +43,20 @@ func bindProcess(t *testing.T, execution, coordinator string) {
 // useLanguage selects the language config.Text renders in: en, cn or ja.
 func useLanguage(t *testing.T, lang string) {
 	t.Helper()
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	t.Setenv(config.EnvLang, lang)
 	t.Setenv(config.EnvLangCLI, "1")
 	config.ApplyLanguageArgument([]string{"kander", "--lang", lang})
+}
+
+func TestUseLanguageRestoresTheSelection(t *testing.T) {
+	// Start from a known empty override, whatever ran before this test.
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
+	config.ApplyLanguageArgument(nil)
+	t.Run("select", func(t *testing.T) { useLanguage(t, "ja") })
+	if got := config.CLILanguage(); got != "" {
+		t.Fatalf("CLILanguage() = %q after the subtest, want empty", got)
+	}
 }
 
 // wantRefusal renders the whole refusal the way LocalExecutionRefused must,
