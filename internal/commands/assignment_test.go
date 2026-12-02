@@ -17,6 +17,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/version"
@@ -24,6 +25,7 @@ import (
 
 func boundCardCLI(t *testing.T) (runGit func(...string), run func(...string) string, project *client.Project) {
 	t.Helper()
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	t.Cleanup(func() { config.BindConfigLanguage(nil) })
 	git, err := exec.LookPath("git")
 	if err != nil {

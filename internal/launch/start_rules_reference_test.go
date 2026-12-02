@@ -10,6 +10,7 @@ import (
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/remote"
 )
@@ -199,6 +200,7 @@ func TestStartReferenceMessagesForLocalAndUnboundMainOnly(t *testing.T) {
 	for _, mode := range []string{"local", "unbound", "origin"} {
 		for _, absent := range []bool{false, true} {
 			t.Run(mode+map[bool]string{false: "-reference", true: "-files"}[absent], func(t *testing.T) {
+				langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 				f, _ := localLaunchFixture(t)
 				config.ApplyLanguageArgument([]string{"--lang", "en"})
 				base := f.commits["v2"]

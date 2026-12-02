@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 )
 
 func TestDoctorLuvusLauncher(t *testing.T) {
@@ -69,7 +70,7 @@ func TestDoctorRepairsUnavailableLuvus(t *testing.T) {
 func TestLauncherChoicesOfferLuvus(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Setenv("KANDER_LANG", "en")
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true

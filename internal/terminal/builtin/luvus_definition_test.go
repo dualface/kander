@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 	"github.com/dualface/kander/v2/internal/probe"
 	"github.com/dualface/kander/v2/internal/terminal"
 )
@@ -201,6 +202,7 @@ func TestLuvusDefinitionCreatePollsForCwd(t *testing.T) {
 // definition closes that pane and fails with the upgrade hint before the
 // pane is moved, named or handed a command.
 func TestLuvusDefinitionCreateRejectsIgnoredCwd(t *testing.T) {
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
 	cwd := t.TempDir()
 	anchor := t.TempDir()
@@ -237,6 +239,7 @@ func TestLuvusDefinitionCreateRejectsIgnoredCwd(t *testing.T) {
 }
 
 func TestLuvusDefinitionCreateClosesPaneWithUnreadableCwd(t *testing.T) {
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
 	cwd := t.TempDir()
 	reply := luvusReply(cwd)

@@ -16,6 +16,7 @@ import (
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/focus"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 	"github.com/dualface/kander/v2/internal/install/installtest"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/terminal"
@@ -169,6 +170,7 @@ func runKander(t *testing.T, args ...string) commandResult {
 // start with the --lang marker of this one.
 func runCLI(t *testing.T, args ...string) commandResult {
 	t.Helper()
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	t.Cleanup(func() { config.ApplyLanguageArgument(nil); config.BindConfigLanguage(nil) })
 	help := slices.Contains(args, "--help") || slices.Contains(args, "-h") || slices.Contains(args, "help")
 	if os.Getenv(config.EnvConfig) == "" && !help {

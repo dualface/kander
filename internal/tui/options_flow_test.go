@@ -14,6 +14,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/flow"
 	"github.com/dualface/kander/v2/internal/i18n"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 )
 
 func TestFlowRootAndReadOnlySession(t *testing.T) {
@@ -102,8 +103,8 @@ func TestFlowScaleTabsAndChart(t *testing.T) {
 func TestFlowNarrowReportScrolling(t *testing.T) {
 	for _, lang := range []string{"en", "cn", "ja"} {
 		t.Run(lang, func(t *testing.T) {
+			langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 			config.ApplyLanguageArgument([]string{"--lang", lang})
-			defer config.ApplyLanguageArgument(nil)
 			app, panel := openPanel(t)
 			app.Width, app.Height = 72, 12
 			panel.session.Config.Models.Kanban["codex"]["large_model"] = strings.Repeat("model-", 8)
@@ -253,8 +254,8 @@ func TestFlowMainPathOrder(t *testing.T) {
 func TestFlowWidthsAndLocales(t *testing.T) {
 	for _, lang := range []string{"en", "cn", "ja"} {
 		t.Run(lang, func(t *testing.T) {
+			langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 			config.ApplyLanguageArgument([]string{"--lang", lang})
-			defer config.ApplyLanguageArgument(nil)
 			cfg := config.DefaultConfig()
 			agent := cfg.KanbanAgents["large"]
 			cfg.Models.Kanban[agent]["large_model"] = strings.Repeat("model-長い-", 12)

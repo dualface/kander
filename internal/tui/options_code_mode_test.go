@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 )
 
 // The Global tab shows the Code Mode switch below the launch switches and saves
@@ -49,11 +50,11 @@ func TestCodeModeSwitchOnTheGlobalTabOnly(t *testing.T) {
 }
 
 func TestCodeModeSwitchTitles(t *testing.T) {
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	for lang, want := range map[string]string{"en": "Claude executor Code Mode", "cn": "Claude 执行 Agent 的 Code Mode", "ja": "Claude 実行 Agent の Code Mode"} {
 		config.ApplyLanguageArgument([]string{"--lang", lang})
 		if got := uiText("tui.executor_code_mode"); got != want {
 			t.Errorf("%s title=%q", lang, got)
 		}
 	}
-	config.ApplyLanguageArgument(nil)
 }

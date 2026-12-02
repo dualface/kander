@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 )
 
 func TestExtendedLaunchTimeoutsSwitchFollowsLauncherAndSaves(t *testing.T) {
@@ -39,16 +40,16 @@ func TestExtendedLaunchTimeoutsSwitchFollowsLauncherAndSaves(t *testing.T) {
 }
 
 func TestExtendedLaunchTimeoutsChineseTitle(t *testing.T) {
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	config.ApplyLanguageArgument([]string{"--lang", "cn"})
-	defer config.ApplyLanguageArgument(nil)
 	if got := uiText("tui.extended_launch_timeouts"); got != "延长启动超时" {
 		t.Fatalf("cn title=%q", got)
 	}
 }
 
 func TestExtendedLaunchTimeoutsSeparatedByBlankLines(t *testing.T) {
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	config.ApplyLanguageArgument([]string{"--lang", "cn"})
-	defer config.ApplyLanguageArgument(nil)
 	if got := uiText("tui.extended_launch_timeouts_tip"); got != "延长启动超时为 120s" {
 		t.Fatalf("cn tip=%q", got)
 	}
