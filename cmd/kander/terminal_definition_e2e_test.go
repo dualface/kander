@@ -170,7 +170,7 @@ func runKander(t *testing.T, args ...string) commandResult {
 // start with the --lang marker of this one.
 func runCLI(t *testing.T, args ...string) commandResult {
 	t.Helper()
-	langtest.Preserve(t)
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	t.Cleanup(func() { config.ApplyLanguageArgument(nil); config.BindConfigLanguage(nil) })
 	help := slices.Contains(args, "--help") || slices.Contains(args, "-h") || slices.Contains(args, "help")
 	if os.Getenv(config.EnvConfig) == "" && !help {

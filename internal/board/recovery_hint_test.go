@@ -50,8 +50,7 @@ func TestMissingHandoffBlockNamesTheRecoverExit(t *testing.T) {
 	for lang, ask := range map[string]string{"en": "ask the user", "cn": "先请示用户", "ja": "まずユーザーに報告して判断を仰ぎ"} {
 		t.Run(lang, func(t *testing.T) {
 			root := tempBoard(t)
-			langtest.Preserve(t)
-			t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+			langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 			config.ApplyLanguageArgument([]string{"kander", "--lang", lang})
 			ids, c := blockedGroup(t, root)
 			reason := c.Members[ids[0]].Blocked.Reason

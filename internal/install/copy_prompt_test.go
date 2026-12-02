@@ -32,8 +32,7 @@ func TestParseCopyAnswer(t *testing.T) {
 }
 
 func TestRunCopyYesNoLineInput(t *testing.T) {
-	langtest.Preserve(t)
-	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
 	previousIn, previousOut := copyPromptIn, copyPromptOut
 	t.Cleanup(func() { copyPromptIn, copyPromptOut = previousIn, previousOut })

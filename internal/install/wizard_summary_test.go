@@ -14,8 +14,7 @@ import (
 // continues, in every interface language, and the every-interface warning shows only for a
 // listen address that other hosts can reach.
 func TestConfirmSummaryAlignsContinuationLines(t *testing.T) {
-	langtest.Preserve(t)
-	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	config.ApplyLanguageArgument(nil)
 	in := WizardInput{Manager: "systemd", Upgrades: []ProcessUpgrade{
 		{Name: "server", Version: "2.0.0-beta.4", PID: 400923},

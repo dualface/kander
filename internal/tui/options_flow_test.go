@@ -103,8 +103,7 @@ func TestFlowScaleTabsAndChart(t *testing.T) {
 func TestFlowNarrowReportScrolling(t *testing.T) {
 	for _, lang := range []string{"en", "cn", "ja"} {
 		t.Run(lang, func(t *testing.T) {
-			langtest.Preserve(t)
-			t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+			langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 			config.ApplyLanguageArgument([]string{"--lang", lang})
 			app, panel := openPanel(t)
 			app.Width, app.Height = 72, 12
@@ -255,8 +254,7 @@ func TestFlowMainPathOrder(t *testing.T) {
 func TestFlowWidthsAndLocales(t *testing.T) {
 	for _, lang := range []string{"en", "cn", "ja"} {
 		t.Run(lang, func(t *testing.T) {
-			langtest.Preserve(t)
-			t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+			langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 			config.ApplyLanguageArgument([]string{"--lang", lang})
 			cfg := config.DefaultConfig()
 			agent := cfg.KanbanAgents["large"]

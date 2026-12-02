@@ -40,8 +40,7 @@ func TestExtendedLaunchTimeoutsSwitchFollowsLauncherAndSaves(t *testing.T) {
 }
 
 func TestExtendedLaunchTimeoutsChineseTitle(t *testing.T) {
-	langtest.Preserve(t)
-	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	config.ApplyLanguageArgument([]string{"--lang", "cn"})
 	if got := uiText("tui.extended_launch_timeouts"); got != "延长启动超时" {
 		t.Fatalf("cn title=%q", got)
@@ -49,8 +48,7 @@ func TestExtendedLaunchTimeoutsChineseTitle(t *testing.T) {
 }
 
 func TestExtendedLaunchTimeoutsSeparatedByBlankLines(t *testing.T) {
-	langtest.Preserve(t)
-	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	config.ApplyLanguageArgument([]string{"--lang", "cn"})
 	if got := uiText("tui.extended_launch_timeouts_tip"); got != "延长启动超时为 120s" {
 		t.Fatalf("cn tip=%q", got)

@@ -50,8 +50,7 @@ func TestStoreInstallRefusesApplyUpdate(t *testing.T) {
 		t.Skipf("no release asset for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
 	stubPackaged(t, true)
-	langtest.Preserve(t)
-	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
 	oldClient, oldRun := updateDownloadHTTPClient, runBrew
 	t.Cleanup(func() { updateDownloadHTTPClient, runBrew = oldClient, oldRun })

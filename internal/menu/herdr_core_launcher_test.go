@@ -105,8 +105,7 @@ func TestDoctorListsHerdrCoreAgentsWithoutProgramStatus(t *testing.T) {
 func TestLauncherChoicesOfferHerdrCore(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	langtest.Preserve(t)
-	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true

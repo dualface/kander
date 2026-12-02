@@ -50,8 +50,7 @@ func TestCodeModeSwitchOnTheGlobalTabOnly(t *testing.T) {
 }
 
 func TestCodeModeSwitchTitles(t *testing.T) {
-	langtest.Preserve(t)
-	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	for lang, want := range map[string]string{"en": "Claude executor Code Mode", "cn": "Claude 执行 Agent 的 Code Mode", "ja": "Claude 実行 Agent の Code Mode"} {
 		config.ApplyLanguageArgument([]string{"--lang", lang})
 		if got := uiText("tui.executor_code_mode"); got != want {

@@ -200,8 +200,7 @@ func TestStartReferenceMessagesForLocalAndUnboundMainOnly(t *testing.T) {
 	for _, mode := range []string{"local", "unbound", "origin"} {
 		for _, absent := range []bool{false, true} {
 			t.Run(mode+map[bool]string{false: "-reference", true: "-files"}[absent], func(t *testing.T) {
-				langtest.Preserve(t)
-				t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+				langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 				f, _ := localLaunchFixture(t)
 				config.ApplyLanguageArgument([]string{"--lang", "en"})
 				base := f.commits["v2"]

@@ -25,8 +25,7 @@ import (
 
 func boundCardCLI(t *testing.T) (runGit func(...string), run func(...string) string, project *client.Project) {
 	t.Helper()
-	langtest.Preserve(t)
-	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	t.Cleanup(func() { config.BindConfigLanguage(nil) })
 	git, err := exec.LookPath("git")
 	if err != nil {

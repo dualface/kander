@@ -10,8 +10,7 @@ import (
 )
 
 func TestDispatchPromptTranslations(t *testing.T) {
-	langtest.Preserve(t)
-	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	for _, lang := range []string{"en", "cn", "ja"} {
 		config.ApplyLanguageArgument([]string{"kander", "--lang", lang})
 		d := board.Dispatch{Input: board.DispatchInput{ID: "prompt-one", TaskID: "20260908-prompt-task", Kind: "fix"}, Authorization: board.ExecutionAuthorization{DispatchID: "prompt-one", Epoch: 4}}

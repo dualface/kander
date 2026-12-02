@@ -30,9 +30,9 @@ func Clear() {
 }
 
 // Preserve restores KANDER_LANG and KANDER_LANG_CLI when t ends: --lang sets
-// both for the whole process. Call it before the first language selection of t
-// and register the reset of the in-process override after it, so that cleanup
-// runs first. Like t.Setenv, it cannot be used in a parallel test.
+// both for the whole process. Call it before the first language selection of t;
+// a test that also leaves the in-process override of --lang behind uses
+// PreserveSelection. Like t.Setenv, it cannot be used in a parallel test.
 func Preserve(t testing.TB) {
 	t.Helper()
 	for _, name := range []string{"KANDER_LANG", "KANDER_LANG_CLI"} {
@@ -44,4 +44,32 @@ func Preserve(t testing.TB) {
 			}
 		}
 	}
+}
+
+// PreserveSelection is Preserve plus the in-process override that --lang keeps:
+// both are restored when t ends. internal/config uses this package in its own
+// tests, so the caller passes config.CLILanguage as selected and
+// config.ApplyLanguageArgument as apply.
+func PreserveSelection(t testing.TB, selected func() string, apply func([]string)) {
+	t.Helper()
+	Preserve(t)
+	// Without the marker, selected reports the override alone and not KANDER_LANG.
+	marker, marked := os.LookupEnv("KANDER_LANG_CLI")
+	if err := os.Unsetenv("KANDER_LANG_CLI"); err != nil {
+		t.Fatal(err)
+	}
+	previous := selected()
+	if marked {
+		if err := os.Setenv("KANDER_LANG_CLI", marker); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// This cleanup runs before the one of Preserve, which then restores the variables.
+	t.Cleanup(func() {
+		if previous == "" {
+			apply(nil)
+			return
+		}
+		apply([]string{"--lang", previous})
+	})
 }

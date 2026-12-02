@@ -202,8 +202,7 @@ func TestLuvusDefinitionCreatePollsForCwd(t *testing.T) {
 // definition closes that pane and fails with the upgrade hint before the
 // pane is moved, named or handed a command.
 func TestLuvusDefinitionCreateRejectsIgnoredCwd(t *testing.T) {
-	langtest.Preserve(t)
-	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
 	cwd := t.TempDir()
 	anchor := t.TempDir()
@@ -240,8 +239,7 @@ func TestLuvusDefinitionCreateRejectsIgnoredCwd(t *testing.T) {
 }
 
 func TestLuvusDefinitionCreateClosesPaneWithUnreadableCwd(t *testing.T) {
-	langtest.Preserve(t)
-	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
 	cwd := t.TempDir()
 	reply := luvusReply(cwd)
