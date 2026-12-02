@@ -28,7 +28,7 @@
   "board.takeover_decision_required": "{{.V0}} の開始試行は未完了です（状態 {{.V1}}）。takeover にはユーザーの決定が必要です。次の手順: --decision <参照> を付けてください。",
   "board.adopt_decision_required": "{{.V0}} の executor の引き取りにはユーザーの決定が必要です。次の手順: --decision <参照> を付けてください。",
   "board.adopt_needs_unfinished_start": "{{.V0}} は引き取れません: 現在の実行記録は {{.V1}} です。引き取れるのは pending または unresolved だけです。",
-  "launch.adopt_liveness_unconfirmed": "{{.V0}} は引き取れません: executor の生存を確認できません（{{.V1}}: {{.V2}}）。次の手順: kander resume {{.V0}} --agent <agent> --decision <参照> --message <メッセージ> を使ってください。",
+  "launch.adopt_liveness_unconfirmed": "{{.V0}} は引き取れません: executor の生存を確認できません（{{.V1}}: {{.V2}}）。次の手順: kander resume {{.V0}} --agent <agent> --decision <参照> --message <メッセージ> を使ってください。リポジトリに紐付いたプロジェクトでカードに基点も配信も記録されていない場合は、--base <完全な SHA> --kind sync も指定してください。",
   "launch.adopt_takes_only_a_decision": "--adopt に指定できるのはタスク ID と --decision だけです",
   "launch.unresolved_next_steps": "executor が作業中の可能性があります。kander start を再実行しないでください。次の手順はどちらか一方です:",
   "launch.superseded": "superseded: {{.V0}}: takeover または引き取りがこの開始試行を終わらせました。コンテナとカードは変更していません",

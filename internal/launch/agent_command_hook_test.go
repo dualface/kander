@@ -139,7 +139,8 @@ func TestRemoteStartRecordsTheAgentCommandBeforeSendingIt(t *testing.T) {
 		t.Fatal("tmux backend is not registered")
 	}
 	var seen []string
-	const launcher = "receipt-reading-tmux"
+	// The backend registry keeps the first backend of a name, so every run registers its own.
+	launcher := "receipt-reading-" + terminal.ProjectKey(t.TempDir())
 	terminal.Register(receiptReadingLauncher{capsBackend: capsBackend{Backend: tmux, name: launcher, caps: tmux.Capabilities()}, home: session.Home, seen: &seen})
 	if _, err := StartRemote("claude", launcher, card.TaskID); err != nil {
 		t.Fatal(err)

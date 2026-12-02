@@ -467,7 +467,12 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	}
 	promptAttempted := false
 	plan.beforePrompt = func() error { promptAttempted = true; journal.Value.Phase = "prompt-attempted"; return journal.Save() }
-	plan.beforeAgentCommand = func() error { journal.Value.AgentCommand = remote.AgentCommandSent; return journal.Save() }
+	// The receipt must say sent before the command goes out, also after a system crash: the
+	// receipt stop proof reads a pending value as a command that was never sent.
+	plan.beforeAgentCommand = func() error {
+		journal.Value.AgentCommand = remote.AgentCommandSent
+		return journal.SaveDurable()
+	}
 	plan.judge = func() launchVerdict {
 		ctx, cancel := call()
 		defer cancel()

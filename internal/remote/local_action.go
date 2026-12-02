@@ -56,11 +56,22 @@ type ActionJournal struct {
 	Value LocalAction
 	Path  string
 	save  func() error
+	sync  func() error
 	close func() error
 }
 
 func (a *ActionJournal) Save() error  { return a.save() }
 func (a *ActionJournal) Close() error { return a.close() }
+
+// SaveDurable is Save that also flushes the receipt and its directory entry to stable storage
+// before it returns, so the saved value survives a system crash or a power loss. A caller that
+// acts on the saved value only after it returned nil never acts on a value a crash can undo.
+func (a *ActionJournal) SaveDurable() error {
+	if err := a.save(); err != nil {
+		return err
+	}
+	return a.sync()
+}
 
 // BeginAction serializes one logical invocation and starts a new attempt over a failed receipt.
 // Callers must inspect existing receipts before changing central state or performing any
@@ -282,6 +293,7 @@ func (s *Session) beginActionGated(kind string, logical any, retryFailed bool, g
 		}
 		return fs.WriteTextAtomic(s.Home, path, string(raw), true)
 	}
+	journal.sync = func() error { return fs.SyncTree(s.Home, dir, []string{name}, nil) }
 	previous, found, err := fs.ReadRegularFileIfExists(s.Home, path)
 	if err != nil {
 		_ = journal.Close()
