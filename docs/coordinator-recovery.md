@@ -168,7 +168,9 @@ Checkpoint schema 3 adds `blocked`, `confirmed` and `recoveries`. Schema 4 adds 
 }
 ```
 
-Every field is required, and the member must be blocked. The request runs under the exclusive board lock with a CAS on the checkpoint revision and the coordinator epoch, so concurrent recoveries have one winner. A retry is not idempotent: it fails on the revision. After a lost response, read `recoveries` with `show`.
+Every field is required, and the member must be blocked. The request runs under the exclusive board lock with a CAS on the checkpoint revision and the coordinator epoch, so concurrent recoveries have one winner.
+
+The client keeps a private receipt on its host for each request and freezes the call in it before transport (`recoverRemoteCoordinatorMember` in `internal/launch/remote_group_recovery.go`). When the same host retries with the same request file and the receipt holds a frozen call without a result, the client resends that request under the same idempotency key. A retry of a completed recovery returns the stored checkpoint and does not reset again. An attempt that the service refused with a client error starts anew on the next retry. Another host, or a request file with a changed field, has no such receipt and makes a new request. When the first request committed, a new request that reaches the service with the same `expected_revision` fails on the checkpoint CAS. After a lost response, `show` lists a committed recovery under `recoveries`.
 
 The column of the member selects the mode:
 

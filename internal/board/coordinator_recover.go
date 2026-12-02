@@ -176,7 +176,7 @@ func RecoverCoordinatorWithTransaction(ctx context.Context, root string, r Coord
 
 // stageRecoverReset gives the member a new execution cycle. Its column returns to
 // working, because a delivery of the old cycle is void. OWNER, SESSION and WINDOW
-// stay: the takeover that follows replaces them and closes the old container.
+// stay: the takeover that follows replaces them and leaves the old container open.
 func stageRecoverReset(tx *Transaction, s Snapshot, r CoordinatorRecover, record *CoordinatorRecovery) (m CoordinatorMember, err error) {
 	id := s.Entry.TaskID
 	unbound := authFrom(s.Text) == (ExecutionAuthorization{})
