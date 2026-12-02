@@ -240,6 +240,8 @@ Project role-model edits also pin the corresponding reviewer. A project reviewer
 
 Compatible legacy shared Project values continue to fill empty Global scale fields when the Global scale acquires an owner binding. A nonempty scale value still takes precedence over a legacy shared value. Opening the review page displays effective values without overwriting stored overrides owned by a different reviewer; an explicit model edit or reviewer switch establishes the new ownership.
 
+The model and effort fields offer predefined values when the built-in definition of the field's agent lists them (`model_choices` and `effort_choices`, see [Embedded-Only Fields](#embedded-only-fields)); a review field takes the lists of its reviewer. Such a field is a selector whose options are, in order: the CLI default (the empty value, which passes no argument to the agent), the listed values in definition order, the current value when it is not listed, and `Custom…`. An effort field lists the efforts of the current model when the definition gives that model efforts, and the agent's `effort_choices` otherwise; it follows a model change and keeps its current value. `Custom…` turns the field into a text input that starts from the current value: leaving the field or Enter applies the text like any other text input, and Esc drops it and returns to the selector without leaving the page. A field with nothing listed stays a plain text input. On the Project tab an inherited selector shows the inherited value on its label; choosing the CLI default there is not an edit and the field stays inherited, while on an overridden field it writes an empty override. The lists only suggest values: Options never rewrites a value outside them, and no command checks a model against them. A custom agent has no lists, even with `dialect` set to a built-in agent, because its executable may accept other models; its model and effort fields are free text.
+
 A reviewer is any configured agent that declares `args.review` together with `review.*`. The built-in names keep that pair in their embedded definitions. A custom name becomes a reviewer only by declaring that pair; inheriting `args.review` / `review.*` from a dialect does not make a path+dialect execution wrapper a reviewer. `args.review` and `review` must be declared together. Dialect defaults supply the built-in pair only when neither is declared; after the pair is declared, omitted review fields are not filled from the dialect. An agent that only has start/resume templates, or only `path` plus `dialect`, cannot be stored in `reviewers.<role>`; `kander config --json` reports the missing review template and `kander doctor` leaves that value unchanged.
 
 Review invocation is declared, not hard-coded:
@@ -290,6 +292,18 @@ On Windows, Kander appends the review worktree to the reviewer's `GIT_CONFIG_PAR
 ```
 
 The value is read from the built-in definition of the agent with exactly that name, through `config.EmbeddedReviewLastMessageReport`. It never comes from a user overlay and is not inherited through `dialect`. A user definition that overrides `agents.claude.review` therefore keeps the output contract, and a custom agent with `dialect: claude` does not get it; such an agent that needs the convention writes it in its own prompt text. The field lives only on the embedded wrapper of the review object, not on `AgentReview`, so a user `agents.<name>.review.last_message_report` is an ignored key: the configuration stays valid, `kander config` and `kander doctor` list the key as ignored, and the contract does not change. Opening the field to user definitions is a separate decision that needs a minimum-version note in `CHANGELOG.md`.
+
+`model_choices` and `effort_choices` hold the predefined values of the options panel (see [Panel and Review Boundaries](#panel-and-review-boundaries)):
+
+```json
+"model_choices": [
+  {"id": "opus[1m]", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+  {"id": "haiku"}
+],
+"effort_choices": ["low", "medium", "high", "xhigh", "max"]
+```
+
+Each `model_choices` entry has a required `id` and an optional `efforts` list of the efforts that model accepts. `effort_choices` is the agent's general effort list, used for a model the definition lists without efforts or does not list. Values are non-empty single-line strings without surrounding spaces, unique in their list; both efforts lists are allowed only with `supports_effort: true`. A defect fails the embedded definition load. Every model default of a definition (`large_model`, `small_model`, `model`) appears in its `model_choices`, and every effort default in its `effort_choices`. The built-in claude, codex, opencode, grok, pi, cursor, kimi, and agy definitions declare lists, taken from a static copy of the quicktui agent wizard data; devin and droid declare none. The lists are read only by the built-in name through `config.ModelChoices` and `config.EffortChoices`; a user `agents.<name>` entry that writes either key gets an ignored-key notice, and the lists stay as built in.
 
 ### Rules integration providers
 
