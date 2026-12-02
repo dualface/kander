@@ -184,7 +184,7 @@ func TestCommandStartUsesShellInvocationForHerdr(t *testing.T) {
 }
 
 // launchInvocation is the only place allowed to call newInvocation directly: the
-// three agent launch points (start / resume / notify recovery) must route through
+// card launch points (start / resume / takeover) must route through
 // it so the form follows the launcher, or a Windows herdr pane goes back to
 // receiving native argv that PowerShell cannot reassemble.
 // Watching that invariant with the AST is cheaper than writing one integration

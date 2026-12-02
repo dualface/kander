@@ -23,7 +23,7 @@ const (
 	execStart execMode = iota
 	// execTakeover takes the explicit --agent of `resume --agent`.
 	execTakeover
-	// execContinue relaunches the agent recorded on the card (plain resume, notify recovery).
+	// execContinue relaunches the agent recorded on the card (plain resume).
 	execContinue
 )
 
