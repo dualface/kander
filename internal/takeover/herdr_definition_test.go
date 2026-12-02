@@ -56,7 +56,8 @@ func TestHerdrStringResultStillRetainsContainer(t *testing.T) {
 		original := *command
 		original.Kind = kind
 		fake := &exitResponseBackend{Backend: backend, failure: &original}
-		_, err := cleanupAgentContainer(fake, terminal.Address{Container: "w1:t1", Pane: "w1:p1"}, "herdr:w1:t1:w1:p1", launch.AgentSession{Agent: "claude", Reference: "s1"}, 61)
+		exit := paneExit{backend: fake, target: terminal.Address{Container: "w1:t1", Pane: "w1:p1"}, agentAware: true}
+		err := exit.send(launch.AgentSession{Agent: "claude", Reference: "s1"}, "/exit", 61)
 		if err == nil || !fake.prompted || fake.closed {
 			t.Fatalf("kind=%v error=%v prompted=%v closed=%v", kind, err, fake.prompted, fake.closed)
 		}

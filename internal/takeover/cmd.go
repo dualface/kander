@@ -7,13 +7,11 @@ import (
 	"github.com/dualface/kander/v2/internal/cli"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
-	"github.com/dualface/kander/v2/internal/launch"
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
 func init() {
 	cli.Register(NewCommand)
-	launch.CleanupTakeover = Cleanup
 }
 
 func fail(err error) int { return command.Fail(err) }

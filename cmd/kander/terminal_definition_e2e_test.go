@@ -266,7 +266,7 @@ func TestTerminalDefinitionLifecycle(t *testing.T) {
 		t.Fatalf("takeover WINDOW=%q\n%s", got, resume.stdout)
 	}
 	if _, err := os.Stat(filepath.Join(state, "panes", "p1")); !os.IsNotExist(err) || !strings.Contains(resume.stdout, "window=w2") {
-		t.Fatalf("original container kept after takeover:\n%s", resume.stdout)
+		t.Fatalf("takeover did not open a new window or the deleted pane p1 reappeared:\n%s", resume.stdout)
 	}
 
 	if result := focus.Window(context.Background(), "fakemux:w2:p2"); !result.Success {

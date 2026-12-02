@@ -441,3 +441,69 @@ func TestRemoteDismissRecordsAnAbsentTerminalAsComplete(t *testing.T) {
 		t.Fatalf("replay exit %d: %s", code, out)
 	}
 }
+
+// A process-identified pane that proves the execution gets the exit command,
+// and its window is closed once the agent is gone.
+func TestRemoteDismissClosesTheProcessPaneWindow(t *testing.T) {
+	d := newRemoteDismissAt(t, "process-closed", "tmux:$88:@8:%8")
+	d.retain(t, nil)
+	bindDismissProcess(t, "", "")
+	code, out, stderr := d.run(t)
+	if code != 0 || !strings.Contains(out, t_("remote.execution_dismissed", d.task)) {
+		t.Fatalf("exit %d: %s %s", code, out, stderr)
+	}
+	sent, err := os.ReadFile(filepath.Join(d.root, "tmux.log.instruction"))
+	if err != nil || !strings.Contains(string(sent), "%8") || !strings.Contains(string(sent), "/exit") {
+		t.Fatalf("exit command: %q %v", sent, err)
+	}
+	if _, err := os.Stat(filepath.Join(d.root, "tmux.log.kill")); err != nil {
+		t.Fatalf("the window was not closed: %v", err)
+	}
+}
+
+// piPathDismiss is a done card of a pi execution whose pane reports its
+// session as the path of file.
+func piPathDismiss(t *testing.T, slug, file string) *remoteDismiss {
+	t.Helper()
+	d := newRemoteDismiss(t, slug)
+	d.card.Text = strings.Replace(d.card.Text, "- OWNER: claude", "- OWNER: pi", 1)
+	d.card.Text = strings.Replace(d.card.Text, "- SESSION: claude session-1", "- SESSION: pi session-1", 1)
+	d.record.Owner, d.record.Session = "pi", "pi session-1"
+	d.retain(t, nil)
+	t.Setenv("KANBAN_HERDR_AGENT", "pi")
+	t.Setenv("KANBAN_HERDR_SESSION_KIND", "path")
+	t.Setenv("KANBAN_HERDR_SESSION", file)
+	bindDismissProcess(t, "", "")
+	return d
+}
+
+// A path-kind pane identity that resolves to the retained session proves the
+// pane like an id match.
+func TestRemoteDismissAcceptsAPathSessionIdentity(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "session.jsonl")
+	if err := os.WriteFile(file, []byte(`{"type":"session","version":3,"id":"session-1"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := piPathDismiss(t, "path-identity", file)
+	if code, out, stderr := d.run(t); code != 0 || !strings.Contains(out, t_("remote.execution_dismissed", d.task)) {
+		t.Fatalf("exit %d: %s %s", code, out, stderr)
+	}
+	prompt, err := os.ReadFile(filepath.Join(d.root, "herdr.log.prompt"))
+	if err != nil || !strings.Contains(string(prompt), "/quit") || !d.terminalLog("close") {
+		t.Fatalf("the agent was not told to exit and closed: %q %v", prompt, err)
+	}
+}
+
+// A path-kind identity that cannot be resolved proves nothing, so nothing is
+// sent and the container stays.
+func TestRemoteDismissRefusesAnUnverifiableSessionIdentity(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "gone.jsonl")
+	d := piPathDismiss(t, "path-uncertain", missing)
+	code, _, stderr := d.run(t)
+	if code == 0 || !strings.Contains(stderr, "pane no longer proves the lost execution session") || !strings.Contains(stderr, missing) {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if d.terminalLog("prompt") || d.terminalLog("close") {
+		t.Fatal("a terminal operation ran against an unverified pane")
+	}
+}

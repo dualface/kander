@@ -4,7 +4,6 @@
   "liveness.session_identity_uncertain": "セッション識別を確認できません: {{.V0}}",
   "liveness.session_identity_uncertain_reverse": "逆引きした pane のセッション識別を確認できません: {{.V0}}",
   "notify.session_uncertain_task_pane": "セッション識別を確認できません: {{.V0}}",
-  "takeover.the_old_pane_session_identity_uncertain": "旧 pane のセッション識別を確認できません: {{.V0}}",
   "takeover.the_pane_session_uncertain_while_waiting_for_exit": "終了待機中にセッション識別を確認できません: {{.V0}}",
   "terminal.session_file_agent_error": "agent 定義を読み込めません: {{.V0}}",
   "terminal.session_file_format_unknown": "agent {{.V0}} は path 識別のセッションファイル形式を宣言していません",

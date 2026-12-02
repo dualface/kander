@@ -12,7 +12,6 @@ import (
 
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
-	"github.com/dualface/kander/v2/internal/launch"
 )
 
 func resetLang(t *testing.T) {
@@ -97,7 +96,7 @@ if [ "$1" = "pane" ] && [ "$2" = "get" ]; then
   fi
   agent="${KANBAN_HERDR_AGENT:-claude}"
   status="${KANBAN_HERDR_STATUS:-idle}"
-  tab="${KANBAN_HERDR_TAB_ID:-w1:t8}"
+  tab="w1:t8"
   session="${KANBAN_HERDR_SESSION:-session-1}"
   kind="${KANBAN_HERDR_SESSION_KIND:-}"
   if [ -f "$log.prompt" ]; then
@@ -112,10 +111,6 @@ if [ "$1" = "pane" ] && [ "$2" = "get" ]; then
   exit 0
 fi
 if [ "$1" = "pane" ] && [ "$2" = "list" ]; then
-  if [ -n "${KANBAN_HERDR_LIST_JSON:-}" ]; then
-    printf '%s\n' "$KANBAN_HERDR_LIST_JSON"
-    exit 0
-  fi
   session="${KANBAN_HERDR_SESSION:-session-1}"
   printf '%s\n' "{\"id\":\"cli:pane:list\",\"result\":{\"panes\":[{\"pane_id\":\"w1:p8\",\"tab_id\":\"w1:t8\",\"agent\":\"claude\",\"agent_status\":\"idle\",\"agent_session\":{\"value\":\"$session\"}}]}}"
   exit 0
@@ -158,7 +153,7 @@ if [ "$1" = "display-message" ]; then
       exit 0
       ;;
     *session_id*session_name*window_id*window_panes*)
-      printf '%s\t%s\t%s\t%s\n' "${KANBAN_TMUX_TARGET_SESSION:-\$88}" "${KANBAN_TMUX_TARGET_SESSION_NAME:-relocated}" "${KANBAN_TMUX_TARGET_WINDOW:-@8}" "${KANBAN_TMUX_WINDOW_PANES:-1}"
+      printf '%s\t%s\t%s\t%s\n' '$88' "${KANBAN_TMUX_TARGET_SESSION_NAME:-relocated}" '@8' "${KANBAN_TMUX_WINDOW_PANES:-1}"
       exit 0
       ;;
     '#{window_id}')
@@ -245,7 +240,7 @@ func makeDoneAfter(t *testing.T, root, slug, window string, during func(board.En
 	// Dismissal fixtures record review as explicitly inapplicable before completion.
 	requirements := map[string]string{"PMQA": "N/A: dismissal fixture", "Security": "N/A: dismissal fixture"}
 	batchID := "dismiss-" + slug
-	p := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: batchID, Author: "fixture", Basis: "container cleanup test", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{review.TaskID}, Batches: []board.ReviewPlanBatch{{BatchID: batchID, TaskIDs: []string{review.TaskID}, Base: strings.Repeat("a", 40), TargetCommit: strings.Repeat("b", 40), Requirements: requirements}}}
+	p := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: batchID, Author: "fixture", Basis: "dismissal test", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{review.TaskID}, Batches: []board.ReviewPlanBatch{{BatchID: batchID, TaskIDs: []string{review.TaskID}, Base: strings.Repeat("a", 40), TargetCommit: strings.Repeat("b", 40), Requirements: requirements}}}
 	if err = board.CreateReviewPlan(root, p); err != nil {
 		t.Fatal(err)
 	}
@@ -272,83 +267,6 @@ func makeDoneAfter(t *testing.T, root, slug, window string, during func(board.En
 	return done.TaskID, done.Document
 }
 
-func TestCleanupRetainsMismatchedHerdr(t *testing.T) {
-	_, _ = setupBoard(t)
-	t.Setenv("KANBAN_HERDR_SESSION", "other")
-	t.Setenv("KANBAN_HERDR_TAB_ID", "w1:t1")
-	t.Setenv("KANBAN_HERDR_LIST_JSON", `{"result":{"panes":[{"pane_id":"w1:p1","tab_id":"w1:t1","agent":"claude","agent_status":"idle","agent_session":{"value":"other"}}]}}`)
-	result := Cleanup("herdr:w1:t1:w1:p1", launch.AgentSession{Agent: "claude", Reference: "old"}, "herdr:w1:t2:w1:p2", 61)
-	if result.Cleaned {
-		t.Fatalf("%+v", result)
-	}
-	if !strings.Contains(result.Detail, "身份不匹配") {
-		t.Fatalf("detail=%s", result.Detail)
-	}
-}
-
-// An undecidable old-pane identity is never cleanup proof: the container
-// stays open instead of closing a pane that cannot be confirmed.
-func TestCleanupRetainsUncertainHerdr(t *testing.T) {
-	_, _ = setupBoard(t)
-	missing := filepath.Join(t.TempDir(), "gone.jsonl")
-	t.Setenv("KANBAN_HERDR_SESSION_KIND", "path")
-	t.Setenv("KANBAN_HERDR_SESSION", missing)
-	t.Setenv("KANBAN_HERDR_TAB_ID", "w1:t1")
-	t.Setenv("KANBAN_HERDR_LIST_JSON", `{"result":{"panes":[{"pane_id":"w1:p1","tab_id":"w1:t1","agent":"claude","agent_status":"idle","agent_session":{"kind":"path","value":"`+missing+`"}}]}}`)
-	result := Cleanup("herdr:w1:t1:w1:p1", launch.AgentSession{Agent: "claude", Reference: "old"}, "herdr:w1:t2:w1:p2", 61)
-	if result.Cleaned {
-		t.Fatalf("%+v", result)
-	}
-	if !strings.Contains(result.Detail, "无法核实") {
-		t.Fatalf("detail=%s", result.Detail)
-	}
-}
-
-// A path-kind old-pane identity resolving to the card session is a proven
-// match: cleanup exits the agent and closes the container like an id match.
-func TestCleanupClosesPathIdentityHerdr(t *testing.T) {
-	root, _ := setupBoard(t)
-	file := filepath.Join(t.TempDir(), "session.jsonl")
-	if err := os.WriteFile(file, []byte(`{"type":"session","version":3,"id":"old"}`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("KANBAN_HERDR_AGENT", "pi")
-	t.Setenv("KANBAN_HERDR_SESSION_KIND", "path")
-	t.Setenv("KANBAN_HERDR_SESSION", file)
-	t.Setenv("KANBAN_HERDR_TAB_ID", "w1:t1")
-	t.Setenv("KANBAN_HERDR_LIST_JSON", `{"result":{"panes":[{"pane_id":"w1:p1","tab_id":"w1:t1","agent":"pi","agent_status":"idle","agent_session":{"kind":"path","value":"`+file+`"}}]}}`)
-	result := Cleanup("herdr:w1:t1:w1:p1", launch.AgentSession{Agent: "pi", Reference: "old"}, "herdr:w1:t2:w1:p2", 61)
-	if !result.Cleaned {
-		t.Fatalf("%+v", result)
-	}
-	prompt, _ := os.ReadFile(filepath.Join(root, "herdr.log.prompt"))
-	if !strings.Contains(string(prompt), "/quit") {
-		t.Fatalf("prompt=%s", prompt)
-	}
-}
-
-func TestCleanupClosesMatchingHerdr(t *testing.T) {
-	root, _ := setupBoard(t)
-	t.Setenv("KANBAN_HERDR_SESSION", "old")
-	t.Setenv("KANBAN_HERDR_TAB_ID", "w1:t1")
-	t.Setenv("KANBAN_HERDR_LIST_JSON", `{"result":{"panes":[{"pane_id":"w1:p1","tab_id":"w1:t1","agent":"claude","agent_status":"idle","agent_session":{"value":"old"}}]}}`)
-	result := Cleanup("herdr:w1:t1:w1:p1", launch.AgentSession{Agent: "claude", Reference: "old"}, "herdr:w1:t2:w1:p2", 61)
-	if !result.Cleaned {
-		t.Fatalf("%+v", result)
-	}
-	prompt, _ := os.ReadFile(filepath.Join(root, "herdr.log.prompt"))
-	if !strings.Contains(string(prompt), "/exit") {
-		t.Fatalf("prompt=%s", prompt)
-	}
-}
-
-func TestCleanupForegroundIsNA(t *testing.T) {
-	result := Cleanup("foreground", launch.AgentSession{Agent: "claude", Reference: "x"}, "tmux:$1:@1:%1", 61)
-	if !result.Cleaned || result.Channel != "N/A" {
-		t.Fatalf("%+v", result)
-	}
-}
-
 func TestAgentExitCommands(t *testing.T) {
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
 	cfg := config.DefaultConfig()
@@ -367,34 +285,5 @@ func TestAgentExitCommands(t *testing.T) {
 		if err != nil || quit != "/quit" {
 			t.Fatal(agent, quit, err)
 		}
-	}
-}
-
-// A drifted pane is what the search found, so the cleanup ends it there.
-func TestCleanupEndsTheDriftedTmuxPane(t *testing.T) {
-	root, _ := setupBoard(t)
-	t.Setenv("KANBAN_TMUX_TARGET_SESSION", "$5")
-	t.Setenv("KANBAN_TMUX_TARGET_WINDOW", "@5")
-	result := Cleanup("tmux:$5:@5:%5", launch.AgentSession{Agent: "claude", Reference: "session-1"}, "tmux:$1:@1:%1", 61)
-	if !result.Cleaned || result.OldWindow != "tmux:$5:@5:%5" {
-		t.Fatalf("%+v", result)
-	}
-	sent, err := os.ReadFile(filepath.Join(root, "tmux.log.instruction"))
-	if err != nil || !strings.Contains(string(sent), "%5") {
-		t.Fatalf("%s %v", sent, err)
-	}
-}
-
-func TestCleanupReportsADriftedPaneItKeeps(t *testing.T) {
-	root, _ := setupBoard(t)
-	t.Setenv("KANBAN_TMUX_TARGET_SESSION", "$5")
-	t.Setenv("KANBAN_TMUX_TARGET_WINDOW", "@5")
-	t.Setenv("KANBAN_TMUX_WINDOW_PANES", "2")
-	result := Cleanup("tmux:$5:@5:%5", launch.AgentSession{Agent: "claude", Reference: "session-1"}, "tmux:$1:@1:%1", 61)
-	if result.Cleaned || result.OldWindow != "tmux:$5:@5:%5" || result.Detail == "" {
-		t.Fatalf("%+v", result)
-	}
-	if _, err := os.Stat(filepath.Join(root, "tmux.log.instruction")); err == nil {
-		t.Fatal("exit sent to a shared window")
 	}
 }
