@@ -100,6 +100,8 @@ func renderedPrompts(t *testing.T) map[string]string {
 	must("start member", text, err)
 	text, err = takeoverAgentPrompt(task, "continue the work", goldenPaths, "codex", "working", single)
 	must("takeover", text, err)
+	text, err = resumeAgentPrompt(task, "continue the work", goldenPaths, "working", single)
+	must("resume", text, err)
 	text, err = SelfMoveInstruction(goldenPaths, task, "review")
 	must("self move", text, err)
 	for _, kind := range []string{"fix", "sync", "wrap-up"} {
@@ -174,14 +176,12 @@ func TestRenderedPromptCommandLinesAreAccepted(t *testing.T) {
 }
 
 // Every prompt template that names a command is rendered by a production renderer above, so its
-// command lines are tested. resume.md names commands but no renderer uses it, so it is listed
-// as unrendered: a template added without a renderer in this test fails here.
+// command lines are tested: a template added without a renderer in this test fails here.
 func TestEveryPromptTemplateThatNamesACommandIsRendered(t *testing.T) {
 	rendered := map[string]bool{
-		"dispatch.md": true, "refine.md": true, "reporting.md": true, "result.md": true, "rule-loading.md": true,
+		"dispatch.md": true, "refine.md": true, "reporting.md": true, "result.md": true, "resume.md": true, "rule-loading.md": true,
 		"self-move-review.md": true, "start.md": true, "takeover.md": true, "triage.md": true, "orchestrate.md": true,
 	}
-	unrendered := map[string]bool{"resume.md": true}
 	files, err := filepath.Glob(filepath.Join("..", "..", "rules", "templates", "prompt", "*.md"))
 	if err != nil || len(files) == 0 {
 		t.Fatalf("prompt templates: %v %v", files, err)
@@ -195,7 +195,7 @@ func TestEveryPromptTemplateThatNamesACommandIsRendered(t *testing.T) {
 		if !strings.Contains(string(data), "{{.Command}}") && !strings.Contains(string(data), "kander ") {
 			continue
 		}
-		if !rendered[name] && !unrendered[name] {
+		if !rendered[name] {
 			t.Errorf("%s names a command but no test renders it", name)
 		}
 	}

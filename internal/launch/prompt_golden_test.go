@@ -69,7 +69,7 @@ func waitingReminder(t *testing.T) string {
 	return string(data)
 }
 
-// The start and takeover prompts carry the preamble, the report reminder, the waiting reminder,
+// The start, resume, and takeover prompts carry the preamble, the report reminder, the waiting reminder,
 // and the SIZE sentence in this order, and read no configuration for it.
 func TestExecutionPromptsCarryTheReportAndWaitingReminders(t *testing.T) {
 	waiting := waitingReminder(t)
@@ -91,6 +91,9 @@ func TestExecutionPromptsCarryTheReportAndWaitingReminders(t *testing.T) {
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "missing", "config.json"))
 	prompts := map[string]func() (string, error){
 		"start": func() (string, error) { return startAgentPrompt("20260101-golden-task", goldenPaths, "", card) },
+		"resume": func() (string, error) {
+			return resumeAgentPrompt("20260101-golden-task", "continue", goldenPaths, "working", card)
+		},
 		"takeover": func() (string, error) {
 			return takeoverAgentPrompt("20260101-golden-task", "continue", goldenPaths, "codex", "working", card)
 		},

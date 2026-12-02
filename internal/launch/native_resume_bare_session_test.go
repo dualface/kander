@@ -236,6 +236,7 @@ func TestNativeResumeContinuesTheProvenBareCodexSession(t *testing.T) {
 		t.Fatalf("the agent command does not resume the proven session: %s", resumed.command)
 	}
 	requireNoEmptyArgument(t, resumed.command)
+	requireLaunchPrompt(t, task, true)
 	requireResumedSession(t, session, task, old, "codex proven-codex-session")
 	if found := resumed.newSessionWarnings(task); len(found) != 0 {
 		t.Fatalf("a proven session warned about a new session: %q", found)
@@ -260,6 +261,7 @@ func TestNativeResumeOfAnUnmatchedBareSessionStartsANewSession(t *testing.T) {
 	resumed := resumeNatively(t, task, "caps-unmarked-bare", "g2")
 	resumed.requireNewSessionCommand(t)
 	resumed.requireWarning(t, task, config.Text(bareResumeUnmatchedKey, task, "codex"))
+	requireLaunchPrompt(t, task, false)
 	requireResumedSession(t, session, task, old, "codex")
 	second := taskWorktreePath(t, task, "g2")
 	if actual := lifecycleGit(t, second, "show", ":staged.txt"); actual != "staged version" {
