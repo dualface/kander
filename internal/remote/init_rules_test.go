@@ -280,7 +280,8 @@ type initNotice struct {
 	Message string `json:"message"`
 }
 
-// runInitJSON runs kander init --json and returns its notices.
+// runInitJSON runs kander init --json and returns its notices. The tests compare the notice
+// codes with the literal values of the released contract, not with the constants of the code.
 func runInitJSON(t *testing.T) []initNotice {
 	t.Helper()
 	code, out, errOut := runCommand(NewInitCommand, "--json")
@@ -320,12 +321,12 @@ func TestInitJSONTellsAFailedWriteFromTheFallbackWarning(t *testing.T) {
 	}
 	claude, agents := filepath.Join(repo, "CLAUDE.md"), filepath.Join(repo, "AGENTS.md")
 	notices := runInitJSON(t)
-	requireNotice(t, notices, noticeRulesFallbackUnloaded, config.Text("projectrules.init_fallback_unloaded", claude, agents))
+	requireNotice(t, notices, "project_rules_fallback_unloaded", config.Text("projectrules.init_fallback_unloaded", claude, agents))
 	// The write error text depends on the platform; the message is init_failed with it.
 	failure := strings.TrimSuffix(config.Text("projectrules.init_failed", agents, ""), " ")
 	failed := 0
 	for _, notice := range notices {
-		if notice.Code == noticeRulesNotWritten {
+		if notice.Code == "project_rules_not_written" {
 			failed++
 			if !strings.HasPrefix(notice.Message, failure) {
 				t.Fatalf("project_rules_not_written is not the write failure: %+v", notice)
@@ -347,9 +348,9 @@ func TestInitJSONReportsTheDuplicateWarningWithItsOwnCode(t *testing.T) {
 	claude, agents := filepath.Join(repo, "CLAUDE.md"), filepath.Join(repo, "AGENTS.md")
 	writeFile(t, claude, "@AGENTS.md\n@~/.agents/kander/KANDER-AGENTS.md\nRead ~/.agents/kander/KANDER-AGENTS.md first.\n")
 	notices := runInitJSON(t)
-	requireNotice(t, notices, noticeRulesDuplicateLeft, config.Text("projectrules.init_duplicate_left", claude, agents))
+	requireNotice(t, notices, "project_rules_duplicate_left", config.Text("projectrules.init_duplicate_left", claude, agents))
 	for _, notice := range notices {
-		if notice.Code == noticeRulesNotWritten {
+		if notice.Code == "project_rules_not_written" {
 			t.Fatalf("warning reported as a failed write: %+v", notices)
 		}
 	}
@@ -366,10 +367,10 @@ func TestInitJSONReportsTheInactiveReferenceWarningsWithTheirOwnCodes(t *testing
 	writeFile(t, agents, "<!-- ~/.agents/kander/KANDER-AGENTS.md -->\n")
 	writeFile(t, claude, "@AGENTS.md\n")
 	notices := runInitJSON(t)
-	requireNotice(t, notices, noticeRulesImportInactive, config.Text("projectrules.init_import_inactive", claude, agents))
-	requireNotice(t, notices, noticeRulesReferenceInactive, config.Text("menu.rules_reference_inactive", install.AgentLabelList([]string{"codex"}), agents))
+	requireNotice(t, notices, "project_rules_import_inactive", config.Text("projectrules.init_import_inactive", claude, agents))
+	requireNotice(t, notices, "project_rules_reference_inactive", config.Text("menu.rules_reference_inactive", install.AgentLabelList([]string{"codex"}), agents))
 	for _, notice := range notices {
-		if notice.Code == noticeRulesNotWritten {
+		if notice.Code == "project_rules_not_written" {
 			t.Fatalf("warning reported as a failed write: %+v", notices)
 		}
 	}
