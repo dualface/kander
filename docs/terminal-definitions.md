@@ -268,7 +268,7 @@ The herdr definition uses `pane get` for identity facts and checks the returned 
 
 The herdr definition uses the original catalog messages for JSON failures, command failures and tab-close cleanup. Topology wraps list-response failures, while reverse lookup preserves their unwrapped detail; runner failures on either list path retain their original detail.
 
-For a malformed response with a string-valued `result`, the definition rejects the pane as `KindInvalidResponse`; the former Go backend used `KindMissingResult`. Both stop takeover's exit wait before container close, with different diagnostics. A valid pane response and the normal missing-result, not-object and not-JSON classifications are unchanged.
+For a malformed response with a string-valued `result`, the definition rejects the pane as `KindInvalidResponse`; the former Go backend used `KindMissingResult`. Both stop the exit wait of `kander dismiss` before container close, with different diagnostics. A valid pane response and the normal missing-result, not-object and not-JSON classifications are unchanged.
 
 The herdr launch requirements preserve the former backend's order and messages: `HERDR_ENV=1` is checked before PATH, then the workspace is trimmed and checked for emptiness. The workspace requirement is excluded from auto detection, so a missing workspace is diagnosed after selecting herdr. The prepare operation guards and returns that normalized workspace without running a command; tab creation also expands the trimmed environment value. Topology checks first that each row is an object, then that its IDs are present, preserving the separate diagnostics for these failures.
 

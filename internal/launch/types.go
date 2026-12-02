@@ -208,19 +208,6 @@ func (f *LaunchFailure) Unwrap() error {
 	return f.Err
 }
 
-// CleanupResult is the outcome of cleaning up the old container after a takeover. The dismiss/takeover package fills in the hook.
-type CleanupResult struct {
-	Cleaned   bool
-	OldWindow string
-	Channel   string
-	Container string
-	Detail    string
-}
-
-// CleanupTakeover is assigned by the dismiss package once it exposes its API; while unset, start/resume report N/A.
-// oldWindow is the address locateOldExecutor found, not always the recorded WINDOW.
-var CleanupTakeover func(oldWindow string, oldSession AgentSession, newWindow string, timeout float64) CleanupResult
-
 var (
 	spawnRunnerWithin   = terminal.SpawnRunnerWithin
 	lookPath            = lookPathExec

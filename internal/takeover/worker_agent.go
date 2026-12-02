@@ -143,7 +143,7 @@ func stopWorkerPane(ctx context.Context, backend terminal.Backend, program strin
 			return err
 		}
 	}
-	// Exit observation does not call the container cleanup routines.
+	// The wait only observes the exit; the worker keeps the container.
 	if backend.Capabilities().AgentIdentity {
 		_, err = agentWaitExit(backend, program, address, session, 10, lookup)
 	} else {
