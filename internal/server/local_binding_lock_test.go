@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -191,24 +192,36 @@ func TestLocalBindingWriteRacesNoRegistryReader(t *testing.T) {
 	done := registerLocal(f, api.RegisterProject{Name: "golf", Local: bindingLocal()})
 	g.waitScan(t)
 	stop := make(chan struct{})
+	started := make(chan struct{})
 	reader := make(chan struct{})
 	go func() {
 		defer close(reader)
-		for {
+		for reads := 0; ; reads++ {
+			// Read once before checking stop, so the reader covers the
+			// whole span from the release to the answer.
+			for _, info := range f.srv.projectInfos() {
+				_ = info.Remote
+			}
+			if reads == 0 {
+				close(started)
+			}
 			select {
 			case <-stop:
 				return
 			default:
 			}
-			for _, info := range f.srv.projectInfos() {
-				_ = info.Remote
-			}
 		}
 	}()
+	var stopOnce sync.Once
+	stopReader := func() {
+		stopOnce.Do(func() { close(stop) })
+		<-reader
+	}
+	t.Cleanup(stopReader)
+	<-started
 	g.open()
 	answer := awaitBinding(t, done)
-	close(stop)
-	<-reader
+	stopReader()
 	if answer.status != http.StatusOK || answer.project(t).Remote != bindingLocal() {
 		t.Fatalf("registration: %d %s", answer.status, answer.body)
 	}
@@ -274,7 +287,15 @@ func TestLocalBindingScanAllowsNewProjectRegistration(t *testing.T) {
 }
 
 func TestLocalBindingScanSerializesRebind(t *testing.T) {
-	f := newPolicyFixture(t, Hooks{})
+	// Authorize runs in the server before the rebind takes the project lock,
+	// so its signal proves the rebind reached the server during the scan.
+	rebindArrived := make(chan struct{}, 1)
+	f := newPolicyFixture(t, Hooks{Authorize: func(_ context.Context, r Request) error {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.Pattern, "/binding") {
+			record(rebindArrived, struct{}{})
+		}
+		return nil
+	}})
 	g := installBindingGate(f)
 	done := registerLocal(f, api.RegisterProject{Name: "golf", Local: bindingLocal()})
 	g.waitScan(t)
@@ -282,6 +303,13 @@ func TestLocalBindingScanSerializesRebind(t *testing.T) {
 	rebound := bindingAsync(func() bindingAnswer {
 		return bindingCall(f, 30*time.Second, http.MethodPost, "/api/v1/projects/"+f.info.ID+"/binding", api.ProjectBindingUpdate{ExpectedRemote: bindingLocal(), Remote: target}, "rebind-during-scan")
 	})
+	select {
+	case <-rebindArrived:
+	case answer := <-rebound:
+		t.Fatalf("rebind answered before it reached the server: %d %s %v", answer.status, answer.body, answer.err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("rebind never reached the server")
+	}
 	select {
 	case answer := <-rebound:
 		t.Fatalf("rebind answered while the registration held the project: %d %s %v", answer.status, answer.body, answer.err)
@@ -310,13 +338,16 @@ func TestLocalBindingShutdownDuringScan(t *testing.T) {
 	}()
 	g.waitScan(t)
 	closed := make(chan error, 1)
+	// One deadline from the start of Close bounds the whole shutdown.
+	limit := time.NewTimer(10 * time.Second)
+	defer limit.Stop()
 	go func() { closed <- s.Close() }()
-	deadline := time.Now().Add(10 * time.Second)
 	for !s.closing.Load() {
-		if time.Now().After(deadline) {
+		select {
+		case <-limit.C:
 			t.Fatal("shutdown never started")
+		case <-time.After(time.Millisecond):
 		}
-		time.Sleep(time.Millisecond)
 	}
 	g.open()
 	select {
@@ -324,7 +355,7 @@ func TestLocalBindingShutdownDuringScan(t *testing.T) {
 		if !api.IsCode(r.err, api.CodeNotReady) {
 			t.Fatalf("registration during shutdown: %v", r.err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-limit.C:
 		t.Fatal("registration did not return")
 	}
 	select {
@@ -332,8 +363,8 @@ func TestLocalBindingShutdownDuringScan(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("shutdown did not finish")
+	case <-limit.C:
+		t.Fatal("shutdown did not finish within 10 seconds")
 	}
 	var reg registry
 	if err := json.Unmarshal(bindingRegistryBytes(t, f), &reg); err != nil {
