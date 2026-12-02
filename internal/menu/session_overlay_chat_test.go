@@ -91,7 +91,7 @@ func TestCursorChatFieldsOmitEffort(t *testing.T) {
 	}
 }
 
-func TestGlobalChatAgentSwitchFallsBackToKanbanLarge(t *testing.T) {
+func TestGlobalChatAgentSwitchWithoutAnEntryUsesTheBuiltinDefault(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
 	cfg.ChatAgent = "codex"
@@ -104,16 +104,23 @@ func TestGlobalChatAgentSwitchFallsBackToKanbanLarge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Without a switch, Chat on claude would run the large execution values.
+	unswitched := config.Clone(session.Config)
+	unswitched.ChatAgent = "claude"
+	if got := config.ChatSettingsFor(unswitched); got.Model != "custom-claude-large" || got.Effort != "high" {
+		t.Fatalf("unswitched chat settings=%+v", got)
+	}
 	session.SetChatAgent("claude")
+	want := config.DefaultModels().Chat["claude"]
 	got := config.ChatSettingsFor(session.Config)
-	if got.Agent != "claude" || got.Model != "custom-claude-large" || got.Effort != "high" {
+	if got.Agent != "claude" || got.Model != want["model"] || got.Effort != want["effort"] {
 		t.Fatalf("chat settings=%+v", got)
 	}
 	fields := session.ChatModelFieldsFor()
 	if len(fields) == 0 {
 		t.Fatal("no chat model fields after agent switch")
 	}
-	if fields[0].Value() != "custom-claude-large" {
+	if fields[0].Value() != want["model"] {
 		t.Fatalf("displayed model=%q", fields[0].Value())
 	}
 }

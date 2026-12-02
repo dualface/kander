@@ -315,7 +315,8 @@ func TestProjectChatSwitchWritesOnlyValuesThatDifferFromInherited(t *testing.T) 
 			cfg.ChatAgent = "claude"
 			cfg.Models.Chat["claude"]["model"] = "global-model"
 		}, overlay)
-		// Leaving claude on the Global tab remembers the global value.
+		// A model typed on the Global tab is session input for both tabs.
+		typeModel(s, chatPosition(), 0, "global-model")
 		s.SetChatAgent("codex")
 		if err := s.SetTarget(config.TargetOverlay); err != nil {
 			t.Fatal(err)
@@ -359,5 +360,122 @@ func TestSessionModelMemoryIsNotPersisted(t *testing.T) {
 	position.setAgent(reopened, "claude")
 	if got := position.fields(reopened)[0].Value(); got != stored.Models.Kanban["claude"]["large_model"] {
 		t.Fatalf("reopened panel shows %q", got)
+	}
+}
+
+// A tab that only showed a value must not replace what the user typed on the
+// other tab.
+func TestShownValueDoesNotReplaceTypedInputOnTheOtherTab(t *testing.T) {
+	for _, position := range []switchPosition{executionPosition(), reviewPosition(), chatPosition()} {
+		t.Run(position.name, func(t *testing.T) {
+			s, path := sessionWith(t, config.TargetOverlay, func(cfg *config.Config) {
+				cfg.KanbanAgents["large"], cfg.ChatAgent, cfg.Reviewers["large"]["PMQA"] = "claude", "claude", "claude"
+			}, nil)
+			typeModel(s, position, 0, "typed-model")
+			position.setAgent(s, "codex")
+			setTarget(t, s, config.TargetScope)
+			position.setAgent(s, "codex")
+			setTarget(t, s, config.TargetOverlay)
+			position.setAgent(s, "claude")
+			if got := position.fields(s)[0].Value(); got != "typed-model" {
+				t.Fatalf("shown model=%q", got)
+			}
+			if got, _ := position.effective(savedConfig(t, s, path)); got != "typed-model" {
+				t.Fatalf("saved model=%q", got)
+			}
+		})
+	}
+}
+
+// Without typed input, what one tab showed stays on that tab.
+func TestShownValueStaysOnItsTab(t *testing.T) {
+	for _, position := range []switchPosition{executionPosition(), reviewPosition(), chatPosition()} {
+		t.Run(position.name, func(t *testing.T) {
+			overlay := map[string]any{}
+			var path []string
+			switch position.name {
+			case "execution":
+				path = []string{"models", "kanban", "claude", "large_model"}
+			case "review":
+				path = []string{"models", "review_roles", "PMQA", "large_model"}
+				config.OverlaySet(overlay, "claude", "models", "review_roles", "PMQA", "large_agent")
+			case "chat":
+				path = []string{"models", "chat", "claude", "model"}
+			}
+			config.OverlaySet(overlay, "project-model", path...)
+			s, _ := sessionWith(t, config.TargetOverlay, func(cfg *config.Config) {
+				cfg.KanbanAgents["large"], cfg.ChatAgent, cfg.Reviewers["large"]["PMQA"] = "claude", "claude", "claude"
+			}, overlay)
+			position.setAgent(s, "codex")
+			setTarget(t, s, config.TargetScope)
+			position.setAgent(s, "codex")
+			setTarget(t, s, config.TargetOverlay)
+			position.setAgent(s, "claude")
+			if got := position.fields(s)[0].Value(); got != "project-model" {
+				t.Fatalf("shown model=%q", got)
+			}
+			if got, _ := config.OverlayGet(s.overlayRaw, path...); got != "project-model" {
+				t.Fatalf("overlay model=%v", got)
+			}
+		})
+	}
+}
+
+// A models.chat section without the target agent has nothing saved for it, so the
+// built-in Chat default comes before the large execution values Chat runs with.
+func TestChatSwitchWithoutASavedEntryUsesTheBuiltinDefault(t *testing.T) {
+	builtin := config.DefaultModels().Chat["claude"]
+	for _, target := range []string{config.TargetScope, config.TargetOverlay} {
+		t.Run(target, func(t *testing.T) {
+			s, path := sessionWith(t, target, func(cfg *config.Config) {
+				cfg.ChatAgent = "codex"
+				delete(cfg.Models.Chat, "claude")
+				cfg.Models.Kanban["claude"]["large_model"] = "custom-large"
+				cfg.Models.Kanban["claude"]["large_effort"] = "low"
+			}, nil)
+			s.SetChatAgent("claude")
+			wantShown(t, s, chatPosition(), builtin["model"], builtin["effort"])
+			model, effort := chatPosition().effective(savedConfig(t, s, path))
+			if model != builtin["model"] || effort != builtin["effort"] {
+				t.Fatalf("saved=%q/%q", model, effort)
+			}
+		})
+	}
+	t.Run("a saved field of a partial entry wins", func(t *testing.T) {
+		s, _ := sessionWith(t, config.TargetScope, func(cfg *config.Config) {
+			cfg.ChatAgent = "codex"
+			cfg.Models.Chat["claude"] = map[string]string{"model": "saved-chat"}
+			cfg.Models.Kanban["claude"]["large_effort"] = "low"
+		}, nil)
+		s.SetChatAgent("claude")
+		wantShown(t, s, chatPosition(), "saved-chat", builtin["effort"])
+	})
+	// A custom agent has no built-in default: the model stays empty, and the
+	// effort, which Chat cannot store empty, stays at what it inherits.
+	for _, target := range []string{config.TargetScope, config.TargetOverlay} {
+		t.Run("custom agent/"+target, func(t *testing.T) {
+			s, path := sessionWith(t, target, func(cfg *config.Config) {
+				cfg.ChatAgent = "codex"
+				cfg.Agents = map[string]config.AgentDefinition{"helper": {Path: "helper-cli", Dialect: "claude"}}
+				cfg.Models.Kanban["helper"] = map[string]string{
+					"large_model": "helper-large", "small_model": "helper-small",
+					"large_effort": "low", "small_effort": "low",
+				}
+				delete(cfg.Models.Chat, "helper")
+			}, nil)
+			s.SetChatAgent("helper")
+			wantShown(t, s, chatPosition(), "", "low")
+			model, effort := chatPosition().effective(savedConfig(t, s, path))
+			if model != "" || effort != "low" {
+				t.Fatalf("saved=%q/%q", model, effort)
+			}
+		})
+	}
+}
+
+func setTarget(t *testing.T, s *Session, target string) {
+	t.Helper()
+	if err := s.SetTarget(target); err != nil {
+		t.Fatal(err)
 	}
 }

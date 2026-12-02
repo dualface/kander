@@ -597,11 +597,13 @@ func (s *Session) SetChatAgent(agent string) {
 		_, model, effort := config.ResolveChat(s.Config)
 		s.rememberShownModels(position, previous, modelPair{model, effort})
 	}
-	s.materializeChatEntry(agent)
+	// Pick before materializing: the entry filled there holds the large execution
+	// values, which are not saved Chat values.
 	var picked modelPair
 	if switched {
 		picked = s.switchedModels(position, agent)
 	}
+	s.materializeChatEntry(agent)
 	s.Config.ChatAgent = agent
 	s.noteOverride([]string{"chat_agent"}, agent)
 	if switched {

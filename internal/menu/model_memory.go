@@ -15,11 +15,13 @@ type modelPosition struct {
 	role  string // review role; empty otherwise
 }
 
-// modelMemoryKey is one remembered field of one agent at one position.
+// modelMemoryKey is one remembered field of one agent at one position. Input the
+// user gave is shared by both tabs; a value a tab only showed belongs to that tab.
 type modelMemoryKey struct {
 	position modelPosition
 	agent    string
 	field    string // "model" or "effort"
+	shownOn  string // tab that showed the value; empty for user input
 }
 
 // modelPair is the model and reasoning effort of one position.
@@ -45,12 +47,22 @@ func (s *Session) takesEffort(position modelPosition, agent string) bool {
 }
 
 // rememberModel keeps the latest value of one field for this session only; it
-// never reaches a file. An empty value is the user's CLI default and is kept too.
-func (s *Session) rememberModel(position modelPosition, agent, field, value string) {
+// never reaches a file. An empty value is the CLI default and is kept too.
+func (s *Session) rememberModel(key modelMemoryKey, value string) {
 	if s.modelMemory == nil {
 		s.modelMemory = map[modelMemoryKey]string{}
 	}
-	s.modelMemory[modelMemoryKey{position, agent, field}] = value
+	s.modelMemory[key] = value
+}
+
+// recalledModel returns the value the session holds for a field on the active
+// tab: the user's input, and without one, what this tab last showed.
+func (s *Session) recalledModel(position modelPosition, agent, field string) (string, bool) {
+	if value, ok := s.modelMemory[modelMemoryKey{position, agent, field, ""}]; ok {
+		return value, true
+	}
+	value, ok := s.modelMemory[modelMemoryKey{position, agent, field, s.Target}]
+	return value, ok
 }
 
 // rememberShownModels records what a position shows before its agent changes, so
@@ -60,10 +72,10 @@ func (s *Session) rememberShownModels(position modelPosition, agent string, show
 		return
 	}
 	if s.takesModel(position, agent) {
-		s.rememberModel(position, agent, "model", shown.model)
+		s.rememberModel(modelMemoryKey{position, agent, "model", s.Target}, shown.model)
 	}
 	if s.takesEffort(position, agent) {
-		s.rememberModel(position, agent, "effort", shown.effort)
+		s.rememberModel(modelMemoryKey{position, agent, "effort", s.Target}, shown.effort)
 	}
 }
 
@@ -71,7 +83,7 @@ func (s *Session) rememberShownModels(position modelPosition, agent string, show
 func (s *Session) rememberModelEdit(field ModelField, value string) {
 	position := modelPosition{kind: field.Kind()}
 	if position.kind == "chat" {
-		s.rememberModel(position, field.Agent, field.field, value)
+		s.rememberModel(modelMemoryKey{position, field.Agent, field.field, ""}, value)
 		return
 	}
 	position.scale = kanbanScaleForField(field.field)
@@ -84,7 +96,7 @@ func (s *Session) rememberModelEdit(field ModelField, value string) {
 		position.kind, position.role = "review", field.Agent
 		agent = config.ReviewerFor(s.Config, position.scale, position.role)
 	}
-	s.rememberModel(position, agent, strings.TrimPrefix(field.field, position.scale+"_"), value)
+	s.rememberModel(modelMemoryKey{position, agent, strings.TrimPrefix(field.field, position.scale+"_"), ""}, value)
 }
 
 // savedModels reads the values the edit buffer holds for agent at a position. A
@@ -119,19 +131,24 @@ func positionModels(models config.Models, position modelPosition, agent string) 
 
 // switchedModels picks the values a position takes when it switches to agent: the
 // session memory, then the saved value, then the built-in default. A remembered
-// empty value does not fall back.
+// empty value does not fall back. Chat cannot store an empty effort, so without a
+// saved or built-in one it keeps the large execution effort it inherits.
 func (s *Session) switchedModels(position modelPosition, agent string) modelPair {
 	saved := s.savedModels(position, agent)
 	builtin := positionModels(config.DefaultModels(), position, agent)
 	pick := func(field, saved, builtin string) string {
-		if value, ok := s.modelMemory[modelMemoryKey{position, agent, field}]; ok {
+		if value, ok := s.recalledModel(position, agent, field); ok {
 			return value
 		}
 		return cmp.Or(saved, builtin)
 	}
 	picked := modelPair{model: pick("model", saved.model, builtin.model)}
 	if s.takesEffort(position, agent) {
-		picked.effort = pick("effort", saved.effort, builtin.effort)
+		fallback := builtin.effort
+		if position.kind == "chat" {
+			fallback = cmp.Or(fallback, s.Config.Models.Kanban[agent]["large_effort"])
+		}
+		picked.effort = pick("effort", saved.effort, fallback)
 	}
 	return picked
 }
