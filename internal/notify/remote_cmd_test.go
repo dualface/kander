@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http/httptest"
@@ -18,10 +19,13 @@ import (
 	"github.com/dualface/kander/v2/internal/server"
 )
 
-func TestRemoteNotifyCommandQueuesWithoutLocalBoardOrTerminal(t *testing.T) {
-	root, _ := setupBoard(t)
+// remoteNotifyFixture serves a project with one todo card and binds this client to it. project
+// acts as the client "holder", so a claim made through it is never held by this client.
+func remoteNotifyFixture(t *testing.T, slug string) (project *client.Project, card api.Task, root, forbidden string) {
+	t.Helper()
+	root, _ = setupBoard(t)
 	t.Chdir(t.TempDir())
-	forbidden := filepath.Join(t.TempDir(), "forbidden-board")
+	forbidden = filepath.Join(t.TempDir(), "forbidden-board")
 	t.Setenv(board.EnvBoardDir, forbidden)
 	t.Setenv(remote.EnvClientHome, filepath.Join(t.TempDir(), "client"))
 	srv, err := server.Open(server.Options{DataDir: filepath.Join(t.TempDir(), "server"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
@@ -34,7 +38,7 @@ func TestRemoteNotifyCommandQueuesWithoutLocalBoardOrTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Server.URL, cfg.Project.Name = httpServer.URL, "notify-command"
+	cfg.Server.URL, cfg.Project.Name = httpServer.URL, slug
 	if _, err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -46,8 +50,8 @@ func TestRemoteNotifyCommandQueuesWithoutLocalBoardOrTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	project := connection.Project(info.ID)
-	card, err := project.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "notify-command", Title: "Notify a remote holder", Language: "en"})
+	project = connection.Project(info.ID)
+	card, err = project.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: slug, Title: "Notify a remote holder", Language: "en"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +64,16 @@ func TestRemoteNotifyCommandQueuesWithoutLocalBoardOrTerminal(t *testing.T) {
 	if _, err := project.Move(t.Context(), "", card.TaskID, api.Move{State: "todo"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := project.Claim(t.Context(), "", card.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "holder", ExecutionID: "notify-holder", Owner: "claude"}); err != nil {
+	return project, card, root, forbidden
+}
+
+func TestRemoteNotifyCommandQueuesWithoutLocalBoardOrTerminal(t *testing.T) {
+	project, card, root, forbidden := remoteNotifyFixture(t, "notify-command")
+	grant, err := project.Claim(t.Context(), "", card.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "holder", ExecutionID: "notify-holder", Owner: "claude", Start: &api.StartInput{Session: "claude notify", Window: "tmux:$1:@1:%1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := project.Execution(t.Context(), "", card.TaskID, api.ExecutionUpdate{Action: api.ExecutionConfirm}, client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}); err != nil {
 		t.Fatal(err)
 	}
 	if code := commandtest.Run(NewCommand(), "--message", "queued remotely", card.TaskID); code != 0 {
@@ -76,5 +89,38 @@ func TestRemoteNotifyCommandQueuesWithoutLocalBoardOrTerminal(t *testing.T) {
 	}
 	if _, err := os.Stat(forbidden); !os.IsNotExist(err) {
 		t.Fatalf("command created a local board: %v", err)
+	}
+}
+
+// The refusals of notify keep their codes with --json: an unfinished start has the board code that
+// kander dispatch prepare gives it, a self-claimed execution the generic failure.
+func TestRemoteNotifyCommandRefusalsWithJSON(t *testing.T) {
+	for _, tc := range []struct {
+		slug  string
+		start *api.StartInput
+		code  string
+	}{
+		{"notify-json-pending", &api.StartInput{Session: "claude notify", Window: "tmux:$1:@1:%1"}, "board.dispatch_start_unfinished"},
+		{"notify-json-claim", nil, "failed"},
+	} {
+		t.Run(tc.slug, func(t *testing.T) {
+			project, card, _, _ := remoteNotifyFixture(t, tc.slug)
+			if _, err := project.Claim(t.Context(), "", card.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "holder", ExecutionID: "notify-holder", Owner: "claude", Start: tc.start}); err != nil {
+				t.Fatal(err)
+			}
+			code, stdout, stderr := commandtest.Capture(func() int {
+				return commandtest.Run(NewCommand(), "--json", "--message", "refused", card.TaskID)
+			})
+			var refusal struct {
+				Error struct{ Code string } `json:"error"`
+			}
+			if code != 1 || stdout != "" || json.Unmarshal([]byte(stderr), &refusal) != nil || refusal.Error.Code != tc.code {
+				t.Fatalf("exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
+			}
+			requests, err := project.Requests(t.Context(), card.TaskID)
+			if err != nil || len(requests) != 0 {
+				t.Fatalf("requests: %+v %v", requests, err)
+			}
+		})
 	}
 }

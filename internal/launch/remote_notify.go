@@ -105,9 +105,9 @@ func notifyRemoteRequest(task, message, messageFile, pane string, messageSet boo
 		return out, launchError("launch.review_dispatch_required", card.TaskID)
 	}
 	request := api.NewCollabRequest{Kind: api.RequestNote, Message: message}
+	var evidence board.DispatchEvidence
 	if durable {
-		evidence, err := readDispatchEvidence(options.EvidenceFile)
-		if err != nil {
+		if evidence, err = readDispatchEvidence(options.EvidenceFile); err != nil {
 			return out, err
 		}
 		if options.ID != "" {
@@ -126,6 +126,21 @@ func notifyRemoteRequest(task, message, messageFile, pane string, messageSet boo
 				return candidate, nil
 			}
 		}
+	}
+	// A replay above returned the request that exists. A new one is refused for an execution no
+	// message can reach, before a dispatch ID is chosen or the dispatch input is completed. A
+	// caller that names the execution it expects queues for a successor it just started.
+	if expectedExecution == "" {
+		record, err := currentExecutionRecord(ctx, session, card.TaskID)
+		if err != nil {
+			return out, err
+		}
+		probe := func() localObservation { return observeExecution(ctx, session, credential) }
+		if err := refuseUnresumable(card, record, holdsExecution(session, card, credential, local), probe); err != nil {
+			return out, err
+		}
+	}
+	if durable {
 		if options.ID == "" {
 			options.ID, err = board.NewDispatchID()
 			if err != nil {

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/process"
@@ -114,6 +115,14 @@ func TestImplicitNativeResumeReopensFrozenHandoffAfterUnknownResponse(t *testing
 		t.Fatalf("handoff=%+v %v", current, err)
 	}
 	frozen := current.Claim.ExecutionID
+	// The new generation's start has not ended. The retry still reconciles the pending receipt of
+	// this command instead of meeting the refusal of an unfinished start.
+	if record, err := direct.Project.ExecutionRecord(t.Context(), task.TaskID); err != nil || record.Status != board.ExecutionPending {
+		t.Fatalf("record after the hidden handoff: %+v %v", record, err)
+	}
+	if receipt, found, err := local.PeekAction("native-resume-command", nativeResumeReceipt{Task: task.TaskID, Message: args[2]}); err != nil || !found || receipt.Phase != "pending" {
+		t.Fatalf("command receipt: %+v %t %v", receipt, found, err)
+	}
 	hide.Store(false)
 	// Reopening the command happens after the current generation has changed.
 	// It must reconcile the old frozen handoff, not queue a new proposal.

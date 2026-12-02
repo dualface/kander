@@ -39,13 +39,27 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 	}
 	// One probe of the executor serves every decision below. A second probe could see a process
 	// that exited in between and send the command down another branch.
-	var probed, stopped bool
-	ownedStopped := func() bool {
+	holder := holdsExecution(session, card, credential, found)
+	var observed localObservation
+	var probed bool
+	probe := func() localObservation {
 		if !probed {
 			probed = true
-			stopped = found && !credential.Lost && card.Claim != nil && api.ClaimStands(card.Claim.Status) && card.Claim.ClientID == session.Client.ClientID() && card.Claim.ExecutionID == credential.ExecutionID && observeLocalExecution(ctx, session, credential).Status == "stopped"
+			observed = observeExecution(ctx, session, credential)
 		}
-		return stopped
+		return observed
+	}
+	ownedStopped := func() bool { return holder && probe().Presence.Status == "stopped" }
+	// One read of the current execution record serves the refusal and the continuation.
+	var record board.ExecutionRecord
+	var recordErr error
+	var recordRead bool
+	readRecord := func() (board.ExecutionRecord, error) {
+		if !recordRead {
+			recordRead = true
+			record, recordErr = session.Project.ExecutionRecord(ctx, card.TaskID)
+		}
+		return record, recordErr
 	}
 	var continuable, continuableKnown bool
 	var continuableErr error
@@ -54,12 +68,29 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 			continuableKnown = true
 			continuable = ownedStopped()
 			if continuable {
-				var record board.ExecutionRecord
-				record, continuableErr = session.Project.ExecutionRecord(ctx, card.TaskID)
-				continuable = continuableErr == nil && !record.StartUnfinished()
+				var read board.ExecutionRecord
+				read, continuableErr = readRecord()
+				continuable = continuableErr == nil && !read.StartUnfinished() && !read.SelfClaimed()
 			}
 		}
 		return continuable
+	}
+	// refuse is the refusal notify shares (refuseUnresumable). A receipt of this command in the
+	// pending or complete phase is decided from that receipt: an earlier invocation already
+	// started its continuation or finished, and its retry must reconcile it. The refusal writes
+	// no receipt: it is taken before the receipt writer, and again under the receipt lock.
+	refuse := func(existing *remote.LocalAction) error {
+		if card.State != "working" && card.State != "review" {
+			return nil
+		}
+		if existing != nil && (existing.Phase == "pending" || existing.Phase == "complete") {
+			return nil
+		}
+		read, err := withoutRecordRoute(readRecord())
+		if err != nil {
+			return err
+		}
+		return refuseUnresumable(card, read, holder, probe)
 	}
 	// With --json a launcher that takes the terminal is refused where this command would start an
 	// agent (launchWouldStart): the receipt of the command and, for a pending command, the receipt
@@ -77,6 +108,9 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 		return nativeResumeWouldStart(existing, child, canContinue(), credential.ExecutionID)
 	}
 	gate := func(existing *remote.LocalAction) error {
+		if err := refuse(existing); err != nil {
+			return err
+		}
 		if !command.JSON() {
 			return nil
 		}
@@ -85,16 +119,14 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 		}
 		return RefuseTerminalLauncher(launcher)
 	}
-	if command.JSON() {
-		var current *remote.LocalAction
-		if stored, exists, err := session.PeekAction("native-resume-command", logical); err != nil {
-			return fail(err)
-		} else if exists {
-			current = &stored
-		}
-		if err := gate(current); err != nil {
-			return fail(err)
-		}
+	var current *remote.LocalAction
+	if stored, exists, err := session.PeekAction("native-resume-command", logical); err != nil {
+		return fail(err)
+	} else if exists {
+		current = &stored
+	}
+	if err := gate(current); err != nil {
+		return fail(err)
 	}
 	afterEarlyNativeGate()
 	journal, _, err := session.BeginActionGated("native-resume-command", logical, false, gate)

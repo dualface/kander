@@ -1,0 +1,85 @@
+package launch
+
+import (
+	"context"
+	"errors"
+
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/remote"
+)
+
+// observeExecution is the local probe the refusals of notify and a plain resume use. Tests
+// replace it to count the probes or to fake their result.
+var observeExecution = observeLocalExecutionEvidence
+
+// holdsExecution reports whether this host holds the card's current execution: the claim stands
+// on this client, and the local credential names that execution and is not lost.
+func holdsExecution(session *remote.Session, card api.Task, credential remote.Credential, found bool) bool {
+	return found && !credential.Lost && card.Claim != nil && api.ClaimStands(card.Claim.Status) &&
+		card.Claim.ClientID == session.Client.ClientID() && card.Claim.ExecutionID == credential.ExecutionID
+}
+
+// currentExecutionRecord reads the card's current execution record for refuseUnresumable.
+func currentExecutionRecord(ctx context.Context, session *remote.Session, task string) (board.ExecutionRecord, error) {
+	return withoutRecordRoute(session.Project.ExecutionRecord(ctx, task))
+}
+
+// withoutRecordRoute reads a not_found answer to the execution record route as no record: a
+// server that predates the route keeps the behavior notify and a plain resume had with it.
+func withoutRecordRoute(record board.ExecutionRecord, err error) (board.ExecutionRecord, error) {
+	var apiErr *api.Error
+	if errors.As(err, &apiErr) && apiErr.Code == api.CodeNotFound {
+		return board.ExecutionRecord{}, nil
+	}
+	return record, err
+}
+
+// refuseUnresumable is the shared check of notify and a plain resume: neither may queue a
+// message for, or continue, an execution that has no executor session (a self-claimed record) or
+// a start that has not ended. A message for such a card can never reach an executor, and a second
+// process on an unfinished start would rewrite WINDOW under its launcher, adoption and takeover.
+// The error names only the next steps that can work. It runs no session discovery and writes
+// nothing; probe is called at most once, and only for the holder of an unfinished start.
+func refuseUnresumable(card api.Task, record board.ExecutionRecord, holder bool, probe func() localObservation) error {
+	if record.ExecutionTerminal() {
+		return nil
+	}
+	if record.SelfClaimed() {
+		if record.Kind == board.ExecutionRecover {
+			return launchError("launch.recovered_execution_has_no_session", card.TaskID)
+		}
+		return launchError("launch.execution_has_no_session", card.TaskID, record.Kind)
+	}
+	if !record.StartUnfinished() {
+		return nil
+	}
+	return startUnfinishedError(card, record, holder, probe)
+}
+
+// startUnfinishedError refuses a card whose start attempt has not ended. The error is a board
+// error, which no other client path builds: its code is board.dispatch_start_unfinished, the
+// code kander dispatch prepare gives the same refusal, so a script tells an unfinished start by
+// one code whichever command met it. Only the text differs with the ways out.
+func startUnfinishedError(card api.Task, record board.ExecutionRecord, holder bool, probe func() localObservation) error {
+	const code = "board.dispatch_start_unfinished"
+	refuse := func(message string) error { return &board.Error{Code: code, Message: message} }
+	snapshot := board.Snapshot{Entry: board.Entry{TaskID: card.TaskID, State: card.State}, Text: card.Text, Revision: card.Revision}
+	if board.StartIdentityChanged(snapshot, record) {
+		return refuse(t("launch.dispatch_start_unfinished_takeover", card.TaskID, record.Status, t("launch.start_identity_changed")))
+	}
+	if !holder {
+		// Adoption and the probe that could narrow the ways out run only on the holding host.
+		return refuse(t(code, card.TaskID, record.Status) + " " + t("launch.adopt_runs_on_holder"))
+	}
+	observed := probe()
+	if observed.Presence.Status == "stopped" {
+		// Adoption needs a live executor, so it cannot end this attempt.
+		return refuse(t("launch.start_unfinished_stopped", card.TaskID, record.Status))
+	}
+	if observed.Unmarked && !markerRepairable(board.MetadataFrom(card.Text, board.FieldSession)) {
+		window := board.MetadataFrom(card.Text, board.FieldWindow)
+		return refuse(t("launch.dispatch_start_unfinished_takeover", card.TaskID, record.Status, t("launch.unmarked_pane_cannot_adopt", orNA(window))))
+	}
+	return refuse(t(code, card.TaskID, record.Status))
+}
