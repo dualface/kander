@@ -38,7 +38,7 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 | `server_configured` | 1 | `host forget`: the target is the current directory's effective configured server |
 | `start_order_unsupported` | 1 | `start --host`, `host list`, `order show`, `order cancel`: the server has no host and start order routes; upgrade the server |
 | `server_not_running` | 1 | `server status` found no server |
-| `cancelled` | 130 | `server import` was interrupted |
+| `cancelled` | 130, 1 | `server import` was interrupted (130); `host forget` was cancelled during a probe or the confirmation (1), nothing is removed |
 | `gc_timeout` | 1 | The `server gc` call timed out; the server may still run the gc |
 | the service code | 2 | `server gc` refused by the service: `invalid_request`, `not_found`, `gc_running`, or the refused administration check (HTTP 403, code `invalid_request`) |
 | `policy_unsupported` | 1 | `policy`: the server keeps no project policies |

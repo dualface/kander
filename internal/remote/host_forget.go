@@ -80,7 +80,13 @@ func runHostForget(ctx context.Context, target string, o forgetOptions, out io.W
 	probe := func() bool {
 		result := o.probe(ctx, target, o.timeout)
 		plan.Probe = &result
-		if result.Result == "not_connected" && ctx.Err() == nil {
+		// A probe that returns after the user cancelled says nothing about the server: report
+		// the cancellation, not a reachable server. The probe's own timeout never ends ctx.
+		if ctx.Err() != nil {
+			command.Fail(command.Coded("cancelled", fmt.Errorf("%s", config.Text("host.forget_cancelled"))))
+			return false
+		}
+		if result.Result == "not_connected" {
 			return true
 		}
 		command.Fail(command.Coded("server_reachable", fmt.Errorf("%s", config.Text("host.forget_reachable", target, result.Result, result.Error))))

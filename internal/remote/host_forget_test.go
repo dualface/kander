@@ -351,6 +351,81 @@ func TestHostForgetSecondProbeCancellationAndYes(t *testing.T) {
 	}
 }
 
+// runForgetContext runs the forget command under ctx, the parent context the command reports
+// a cancellation for.
+func runForgetContext(t *testing.T, ctx context.Context, o forgetOptions, args ...string) (int, string, string) {
+	t.Helper()
+	return runCommand(func() *cobra.Command {
+		c := commandGroupForget(o)
+		for _, sub := range c.Commands() {
+			if sub.Name() == "forget" {
+				sub.SetContext(ctx)
+			}
+		}
+		return c
+	}, args...)
+}
+
+func TestHostForgetProbeCancelledIsNotReachable(t *testing.T) {
+	cancelledText := config.Text("host.forget_cancelled")
+	for _, tc := range []struct {
+		name   string
+		cancel int // the probe call that ends the parent context
+		json   bool
+		result string
+	}{
+		{"first text not connected", 1, false, "not_connected"},
+		{"first text connected", 1, false, "connected"},
+		{"first json refused", 1, true, "refused"},
+		{"first json not connected", 1, true, "not_connected"},
+		{"second text not connected", 2, false, "not_connected"},
+		{"second text connected", 2, false, "connected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := forgetSetup(t)
+			target := closedForgetURL(t)
+			forgetCredential(t, home, target, "one", nil)
+			before := forgetSnapshot(t, home)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			o := forgetOpts()
+			var probes int
+			o.probe = func(context.Context, string, time.Duration) ForgetProbe {
+				probes++
+				if probes == tc.cancel {
+					cancel()
+					return ForgetProbe{Result: tc.result}
+				}
+				return ForgetProbe{Result: "not_connected"}
+			}
+			args := []string{"forget", target}
+			if tc.json {
+				args = append(args, "--yes", "--json")
+			} else {
+				o.terminal = func() bool { return true }
+				o.confirm = func(context.Context) (bool, error) { return true, nil }
+			}
+			code, out, errOut := runForgetContext(t, ctx, o, args...)
+			if code != 1 || probes != tc.cancel {
+				t.Fatalf("code %d probes %d: %s", code, probes, errOut)
+			}
+			if !reflect.DeepEqual(before, forgetSnapshot(t, home)) {
+				t.Fatal("cancellation changed records")
+			}
+			if tc.json {
+				var failure struct{ Error struct{ Code string } }
+				if err := json.Unmarshal([]byte(strings.TrimSpace(errOut)), &failure); err != nil || failure.Error.Code != "cancelled" || out != "" {
+					t.Fatalf("stdout %q stderr %q", out, errOut)
+				}
+				return
+			}
+			if !strings.Contains(errOut, cancelledText) || strings.Contains(errOut, "server_reachable") || strings.Contains(errOut, config.Text("host.forget_reachable", target, tc.result, "")) {
+				t.Fatalf("stderr %q", errOut)
+			}
+		})
+	}
+}
+
 func TestHostForgetDamagedAndGeneralFailures(t *testing.T) {
 	for _, kind := range []string{"host", "schema", "root", "config", "record"} {
 		t.Run(kind, func(t *testing.T) {
