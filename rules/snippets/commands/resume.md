@@ -56,8 +56,7 @@ kander resume --decision "user 2026-11-19: continue the stopped session" --messa
 
 **Resuming the Original Session**
 
-- While the executor runs, or its state is unknown, a plain `resume` queues the message as a request, as `notify` does. It starts nothing and refuses `--launcher`.
-- A native continuation resumes the session that the card `SESSION` records and keeps its context. The exception is an agent whose `session.mode` is `none`: it starts a new session of the same agent, without the previous context. The launcher is chosen as for `start`.
+- While the executor runs, or its state is unknown, a plain `resume` queues the message as a request, as `notify` does. It starts nothing and refuses `--launcher`. A native continuation resumes the session that the card `SESSION` records and keeps its context. The exception is an agent whose `session.mode` is `none`: it starts a new session of the same agent, without the previous context. The launcher is chosen as for `start`.
 - `resume` does not move the card. The prompt of a launched agent for a `review/` card without a dispatch binding asks it to perform the `review -> working` move before handling the items. With a binding, the prompt tells it to follow the dispatch instructions instead; a move under an unfinished dispatch carries its ID and epoch.
 - A launch (a native continuation or a takeover) reports success once its launch steps and the start confirmation succeeded. That does not prove that the agent stays alive afterwards. A failed launch follows the judgement of `snippets/commands/start.md` "Late Failures", with the results under "Taking Over with a New Session".
 - The full prompt of a launch is written to a UTF-8 temporary task file as described in `snippets/commands/start.md` "Start Parameters and Metadata". A launch into a terminal container writes the new address to the card `WINDOW` once the container is ready; with `prompt_delivery.mode` `pane`, once the prompt was delivered.
