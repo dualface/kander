@@ -367,7 +367,6 @@ func runForgetContext(t *testing.T, ctx context.Context, o forgetOptions, args .
 }
 
 func TestHostForgetProbeCancelledIsNotReachable(t *testing.T) {
-	cancelledText := config.Text("host.forget_cancelled")
 	for _, tc := range []struct {
 		name   string
 		cancel int // the probe call that ends the parent context
@@ -419,7 +418,9 @@ func TestHostForgetProbeCancelledIsNotReachable(t *testing.T) {
 				}
 				return
 			}
-			if !strings.Contains(errOut, cancelledText) || strings.Contains(errOut, "server_reachable") || strings.Contains(errOut, config.Text("host.forget_reachable", target, tc.result, "")) {
+			// The command binds the configuration language while it runs, so the expected text is
+			// resolved only after the run, the same way as the reachable text below.
+			if !strings.Contains(errOut, config.Text("host.forget_cancelled")) || strings.Contains(errOut, "server_reachable") || strings.Contains(errOut, config.Text("host.forget_reachable", target, tc.result, "")) {
 				t.Fatalf("stderr %q", errOut)
 			}
 		})
