@@ -92,7 +92,8 @@ func TestRemoteCombinedReviewPublishesBothRuns(t *testing.T) {
 		t.Fatalf("replay: %d launches=%d %s", code, launchCount(t, launches), stderr)
 	}
 	// Each run is bound to its own writer secret, so a single-role replay of either run, which
-	// locks that run alone, still recovers it.
+	// locks that run alone, still recovers it. Both roles share their settings in this fixture,
+	// so each single-role invocation rebuilds the archived input.
 	for _, item := range []struct{ id, role string }{{"combined-pmqa", "PMQA"}, {"combined-security", "Security"}} {
 		single := append([]string(nil), args...)
 		single[4], single[12] = item.id, item.role
@@ -102,7 +103,7 @@ func TestRemoteCombinedReviewPublishesBothRuns(t *testing.T) {
 	}
 }
 
-func TestRemoteCombinedReviewResumesAPreparedPMQARun(t *testing.T) {
+func TestRemoteCombinedReviewRefusesALonePreparedPMQARun(t *testing.T) {
 	var fail atomic.Bool
 	fail.Store(true)
 	session, task, args, launches := remoteCombinedHarness(t, &fail)
@@ -110,18 +111,44 @@ func TestRemoteCombinedReviewResumesAPreparedPMQARun(t *testing.T) {
 	if code, _, stderr := captureRun(t, args); code == 0 || launchCount(t, launches) != 0 {
 		t.Fatalf("%d launches=%d %s", code, launchCount(t, launches), stderr)
 	}
-	raw, err := session.Project.ReviewResource(t.Context(), "runs", "combined-pmqa")
-	if err != nil {
-		t.Fatal(err)
+	readRun := func(id string) board.ReviewRun {
+		t.Helper()
+		raw, err := session.Project.ReviewResource(t.Context(), "runs", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var run board.ReviewRun
+		if err := json.Unmarshal(raw, &run); err != nil {
+			t.Fatal(err)
+		}
+		return run
 	}
-	var run board.ReviewRun
-	if err := json.Unmarshal(raw, &run); err != nil || run.Phase != "prepared" {
-		t.Fatalf("PMQA run %+v: %v", run, err)
+	if run := readRun("combined-pmqa"); run.Phase != "prepared" {
+		t.Fatalf("PMQA run %+v", run)
 	}
-	// The same run ID resumes the prepared PMQA run with one reviewer launch.
+	// The same run ID is refused with status 2 and starts no reviewer, even once the service
+	// accepts the Security prepare again.
 	fail.Store(false)
-	if code, _, stderr := captureRun(t, args); code != 0 || launchCount(t, launches) != 1 {
-		t.Fatalf("resume: %d launches=%d %s", code, launchCount(t, launches), stderr)
+	code, _, stderr := captureRun(t, args)
+	if code != 2 || launchCount(t, launches) != 0 || !strings.Contains(stderr, "combined review run combined-pmqa exists but combined-security does not") {
+		t.Fatalf("retry: %d launches=%d %s", code, launchCount(t, launches), stderr)
 	}
-	requireRemoteCombinedRuns(t, session, task)
+	// The recovery the message gives: a single-role review of the lone run records it as
+	// interrupted without a launch, and a combined review with a new run ID runs once.
+	single := append([]string(nil), args...)
+	single[4], single[12] = "combined-pmqa", "PMQA"
+	captureRun(t, single)
+	if run := readRun("combined-pmqa"); run.Phase != "finalized" || run.ExecutionStatus != "interrupted" || launchCount(t, launches) != 0 {
+		t.Fatalf("settled PMQA run %+v launches=%d", run, launchCount(t, launches))
+	}
+	again := append([]string(nil), args...)
+	again[4] = "combined2"
+	if code, _, stderr := captureRun(t, again); code != 0 || launchCount(t, launches) != 1 {
+		t.Fatalf("new run ID: %d launches=%d %s", code, launchCount(t, launches), stderr)
+	}
+	for _, id := range []string{"combined2-pmqa", "combined2-security"} {
+		if run := readRun(id); run.ExecutionStatus != "ok" || !run.Published[task.TaskID] {
+			t.Fatalf("%s: %+v", id, run)
+		}
+	}
 }

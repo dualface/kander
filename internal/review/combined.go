@@ -76,11 +76,9 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 		}()
 		existing[i], exists[i] = run, found
 	}
-	// A PMQA run that was prepared but whose Security run was not, because the Security prepare
-	// waited for holder confirmation or the process ended between the two, never launched a
-	// reviewer: the same run ID resumes it. Any other lone run is an orphan.
-	resume := exists[0] && !exists[1] && existing[0].Role == combinedRoles[0] && existing[0].Phase == "prepared"
-	if exists[0] != exists[1] && !resume {
+	// A lone run is refused, also a PMQA run that was prepared while the Security prepare waited
+	// for holder confirmation or failed: the message says how to settle it.
+	if exists[0] != exists[1] {
 		found, missing := runIDs[0], runIDs[1]
 		if exists[1] {
 			found, missing = missing, found
@@ -88,7 +86,7 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 		userError(config.Text("review.combined_orphan_run", found, missing))
 		return 2
 	}
-	replay := exists[0] && exists[1]
+	replay := exists[0]
 	if err := requireCombinedRequirements(store, options); err != nil {
 		return setupFailure(err)
 	}
@@ -119,23 +117,36 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 		return 2
 	}
 	ctx, err := validateContextMode(agents[0], rest, replay, pinnings[0].scale)
+	var pmqa, security board.Resolution
 	if err == nil {
-		ctx.resolved, err = applyReviewPin(&ctx, pinnings[0], combinedRoles[0], sources[0], scale)
+		pmqa, err = resolveReviewPin(&ctx, pinnings[0], combinedRoles[0], sources[0], scale)
 	}
 	if err == nil {
 		err = requireSecurityPinAgreement(ctx, pinnings[1].pin)
 	}
-	// The Security run records its own pins and their sources, over the values the reviewer
-	// runs with, which the agreement check above made equal to any Security pin.
-	var resolved [2]string
 	if err == nil {
-		security := ctx
-		resolved[0] = ctx.resolved
-		resolved[1], err = applyReviewPin(&security, pinnings[1], combinedRoles[1], sources[1], scale)
+		// The Security run records its own agent and pins. A model or effort it does not pin is
+		// the value PMQA runs with, recorded with the source PMQA has for it.
+		securityCtx := ctx
+		security, err = resolveReviewPin(&securityCtx, pinnings[1], combinedRoles[1], sources[1], scale)
+		if pinnings[1].pin.Model == "" {
+			security.Model = pmqa.Model
+		}
+		if pinnings[1].pin.Effort == "" {
+			security.Effort = pmqa.Effort
+		}
 	}
 	if err != nil {
 		return setupFailure(err)
 	}
+	var resolved [2]string
+	if pinnings[0].any {
+		resolved[0] = pmqa.Render()
+	}
+	if pinnings[1].any {
+		resolved[1] = security.Render()
+	}
+	ctx.resolved = resolved[0]
 	// Both runs are prepared before the reviewer starts, so an interrupted execution leaves both
 	// for the same recovery.
 	var executions [2]*archiveExecution
@@ -147,14 +158,14 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 			runOptions.advanceFile = ""
 		}
 		findingsSchema := board.FindingsSchemaReceiver
-		if exists[i] {
+		if replay {
 			findingsSchema = existing[i].FindingsSchema
 		}
 		runCtx := ctx
 		runCtx.role = role
 		runCtx.resolved = resolved[i]
 		fresh, err := archiveInvocation(&runCtx, runOptions, rest, root, findingsSchema, store)
-		if err == nil && fresh == exists[i] {
+		if err == nil && fresh == replay {
 			err = archiveError("combined run state mismatch")
 		}
 		if err != nil {
@@ -265,9 +276,14 @@ func (a *archiveExecution) finishCombined(code int) int {
 		if ok {
 			a.report, partner.report = parts[0], parts[1]
 		} else {
-			// The recorded reason is fixed text, whatever the language of the client.
+			// The recorded reason is fixed text, whatever the language of the client and whether
+			// process evidence was kept; the evidence note only goes to stderr.
 			a.reason = combinedMarkersInvalid
 			userError(config.Text("review.combined_report_markers_invalid"))
+			if a.processEvidence {
+				userError(processEvidenceNote(a.run.RunID))
+				a.processEvidence = false
+			}
 			a.report = nil
 			code = 1
 		}

@@ -83,30 +83,40 @@ func pinnedReviewer(pinning reviewPinning, role, cliAgent string) (string, strin
 // <AGENT>_REVIEW_REASONING_EFFORT environment overrides act as command-line
 // values: they must agree with a pin and otherwise are recorded as `cli`.
 func applyReviewPin(ctx *reviewContext, pinning reviewPinning, role, agentSource, scale string) (string, error) {
+	resolution, err := resolveReviewPin(ctx, pinning, role, agentSource, scale)
+	if err != nil || !pinning.any {
+		return "", err
+	}
+	return resolution.Render(), nil
+}
+
+// resolveReviewPin is applyReviewPin without the rendering: it applies the pins to ctx and returns
+// the resolution of the role, which the record holds only when a bound card pins anything.
+func resolveReviewPin(ctx *reviewContext, pinning reviewPinning, role, agentSource, scale string) (board.Resolution, error) {
 	prefix := strings.ToUpper(ctx.agent)
 	configSource := board.PinSourceConfig(scale)
 	model, err := pinnedReviewValue(ctx.settings.model, pinning.pin.Model, os.Getenv(prefix+"_REVIEW_MODEL"), board.ReviewPinField(role, "MODEL"), configSource)
 	if err != nil {
-		return "", err
+		return board.Resolution{}, err
 	}
 	effort, err := pinnedReviewValue(ctx.settings.effort, pinning.pin.Effort, os.Getenv(prefix+"_REVIEW_REASONING_EFFORT"), board.ReviewPinField(role, "EFFORT"), configSource)
 	if err != nil {
-		return "", err
+		return board.Resolution{}, err
 	}
 	ctx.settings.model, ctx.settings.effort = model.Value, effort.Value
 	if !pinning.any {
-		return "", nil
+		return board.Resolution{}, nil
 	}
 	if agentSource == "" {
 		agentSource = configSource
 	}
 	cfg, err := config.Effective(nil)
 	if err != nil {
-		return "", err
+		return board.Resolution{}, err
 	}
 	effort.NotApplicable = !board.ReviewTakesEffort(cfg, ctx.agent)
 	agent := board.ResolvedItem{Value: ctx.agent, Source: agentSource}
-	return board.Resolution{Agent: agent, Model: model, Effort: effort}.Render(), nil
+	return board.Resolution{Agent: agent, Model: model, Effort: effort}, nil
 }
 
 func pinnedReviewValue(configured, pinned, env, field, configSource string) (board.ResolvedItem, error) {

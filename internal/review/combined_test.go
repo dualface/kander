@@ -305,6 +305,51 @@ func TestCombinedReviewRecordsEachRolesPinSources(t *testing.T) {
 	}
 }
 
+// TestCombinedReviewKeepsTheFixedMarkerReasonWithProcessEvidence uses a reviewer child that exits
+// during the recheck, so process evidence is kept while the report itself lacks its markers.
+func TestCombinedReviewKeepsTheFixedMarkerReasonWithProcessEvidence(t *testing.T) {
+	h, root, args := archiveHarness(t)
+	if err := os.WriteFile(args[10], []byte(`{"PMQA":"required","Security":"required"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args[14] = "PMQA+Security"
+	reviewerChild(t, h, "(sleep 0.7) >/dev/null 2>&1 &")
+	t.Setenv("FAKE_CODEX_REPORT", emptyStructuredReview)
+	code, _, stderr := captureRun(t, args)
+	if code == 0 || !strings.Contains(stderr, "reviews/stable-pmqa/"+board.ReviewProcessEvidence) {
+		t.Fatalf("%d %s", code, stderr)
+	}
+	for _, id := range []string{"stable-pmqa", "stable-security"} {
+		run, err := board.ReadReviewRun(root, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.ExecutionStatus != "failed" || run.FailureReason != combinedMarkersInvalid {
+			t.Fatalf("%s: %+v", id, run)
+		}
+		if evidence, err := board.ReadReviewOriginal(root, id, board.ReviewProcessEvidence); err != nil || len(evidence) == 0 {
+			t.Fatalf("%s evidence %q: %v", id, evidence, err)
+		}
+	}
+}
+
+func TestCombinedReviewSecurityInheritsThePMQAPinSource(t *testing.T) {
+	_, root, args, _ := combinedHarness(t)
+	// Only PMQA pins its model; the Security run records the value it ran with as forced.
+	pinCard(t, root, args[2], "- REVIEW_PMQA_AGENT: codex\n- REVIEW_PMQA_MODEL: pmqa-model\n")
+	report, _, _ := combinedReport(t, board.ReviewFindings{}, board.ReviewFindings{})
+	t.Setenv("FAKE_CODEX_REPORT", report)
+	if code, _, stderr := captureRun(t, args); code != 0 {
+		t.Fatalf("%d %s", code, stderr)
+	}
+	text := readFile(t, filepath.Join(root, "working", args[2], "spec.md"))
+	for _, field := range []string{"REVIEW_PMQA_RESOLVED", "REVIEW_SECURITY_RESOLVED"} {
+		if line := resolvedLine(text, field); !strings.Contains(line, "model=pmqa-model(forced)") {
+			t.Fatalf("%s %q:\n%s", field, line, text)
+		}
+	}
+}
+
 func resolvedLine(text, field string) string {
 	for _, line := range strings.Split(text, "\n") {
 		if strings.HasPrefix(line, "- "+field+":") {
