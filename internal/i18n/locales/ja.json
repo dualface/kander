@@ -52,7 +52,7 @@
   "config.agent_discovery_only": "session.discovery は mode discovered 専用です。",
   "config.agent_session_required": "カスタム argv テンプレートには明示的な session.mode が必要です。",
   "config.agent_resume": "args.resume を指定するか session.mode=none を宣言してください。",
-  "config.agent_no_resume": "Agent {{.V0}} は session.mode=none です。resume と直接通知は不可。notify は復旧経路で新しいプロセスを起動します。",
+  "config.agent_no_resume": "Agent {{.V0}} は session.mode=none です。kander resume は元のセッションを再開できません。停止した実行に対して kander resume は以前のコンテキストを持たない新しいセッションを開始します。kander resume --agent で引き継ぐこともできます。",
   "config.agent_review_pair": "args.review と review は同時に宣言してください。",
   "config.agent_review_field": "{{.V0}} が無効です: {{.V1}}",
   "config.agent_review_reserved_path": "{{.V0}} は予約済みのレビューランタイムパス {{.V1}} と競合します。",

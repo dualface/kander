@@ -50,7 +50,7 @@ kander start --host build-b 20261118-example-task
 **Configured Execution Agents**
 
 - Execution agents come from the configuration (`agents`); a custom agent may also be a reviewer when it declares `args.review` and `review.*`. Templates replace `{model}`, `{effort}`, `{session}` within argv elements; Kander appends the prompt last. No shell interpolation is used. When `prompt_delivery.mode` is `pane`, the prompt is not appended to argv: it is delivered into the agent TUI after it is ready, with the same primitives as notify.
-- An agent whose session mode is `none` cannot be resumed; `notify` then uses fresh-process recovery without direct delivery, under the existing stopped-observation and receipt gates.
+- The original session of an agent whose session mode is `none` cannot be restored. On a stopped execution, `kander resume` starts a new session from the start template, without the previous context, in a new execution generation that keeps the worktree changes; `kander resume --agent` can also take the card over (`snippets/commands/resume.md`). `notify` starts no process.
 
 **Start Parameters and Metadata**
 
