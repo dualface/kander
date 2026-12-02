@@ -2,7 +2,7 @@
   "config.review_mode": "审核模式",
   "config.review_mode_must_be_a_json_object": "review_mode 必须是 JSON object",
   "review.combined_incremental_refused": "合并审核只用于首轮；请按角色分别复审（--previous-run-id <ID>-pmqa 或 <ID>-security）",
-  "review.combined_orphan_run": "合并审核 run {{.V0}} 已存在，但 {{.V1}} 不存在；先用 kander review abandon 处理 {{.V0}}，再用新的 --run-id 重新合并审核，或用单角色审核补齐缺少的角色",
+  "review.combined_orphan_run": "合并审核 run {{.V0}} 已存在，但 {{.V1}} 不存在；{{.V0}} 已 finalized 时，用 kander review abandon 处理它后以新的 --run-id 重新合并审核，或用单角色审核补齐缺少的角色；否则先以 {{.V0}} 自己的 run ID 和角色运行单角色审核把它完成",
   "review.combined_pin_conflict": "{{.V0}} 指定了 {{.V1}}，但合并审核使用 PMQA 的值 {{.V2}}；请分开审核",
   "review.combined_report_markers_invalid": "合并报告的角色标记无效",
   "review.combined_reviewer_mismatch": "合并审核要求两个角色使用同一个审核者，但 PMQA 选择了 {{.V0}}，Security 选择了 {{.V1}}；请分开审核，或指定一个审核者",

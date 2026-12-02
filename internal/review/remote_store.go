@@ -21,7 +21,9 @@ import (
 type remoteReviewStore struct {
 	session *remote.Session
 	root    string
-	writer  string
+	// writers holds the private writer secret of each run this store locked. A combined review
+	// locks two runs on one store, so each run keeps its own secret.
+	writers map[string]string
 	// decisions are the --requirement-decision values: the decision record
 	// that justifies each role the project policy requires but the
 	// requirements of a new batch mark N/A.
@@ -91,7 +93,10 @@ func (s *remoteReviewStore) Lock(id string) (func() error, error) {
 	if err != nil {
 		return nil, errors.Join(err, unlock())
 	}
-	s.writer = string(data)
+	if s.writers == nil {
+		s.writers = map[string]string{}
+	}
+	s.writers[id] = string(data)
 	return unlock, nil
 }
 func (s *remoteReviewStore) Lookup(id string) (board.ReviewRun, bool, error) {
@@ -123,7 +128,7 @@ func (s *remoteReviewStore) Snapshot(id string) (board.Snapshot, error) {
 }
 func (s *remoteReviewStore) Prepare(input board.ReviewInput, requirements map[string]string, advance *board.ReviewAdvance, originals map[string][]byte, version string) (board.ReviewRun, bool, error) {
 	input.CWD = "project:" + s.session.Info.ID
-	request := api.ReviewPrepare{Input: input, Requirements: requirements, RequirementDecisions: s.decisions, Advance: advance, Originals: originals, Version: version, WriterHash: board.ReviewDigest([]byte(s.writer))}
+	request := api.ReviewPrepare{Input: input, Requirements: requirements, RequirementDecisions: s.decisions, Advance: advance, Originals: originals, Version: version, WriterHash: board.ReviewDigest([]byte(s.writers[input.RunID]))}
 	ids := input.TaskIDs
 	if batch, err := s.Batch(input.BatchID); err == nil && batch.PlanID != "" {
 		raw, err := s.session.Project.ReviewResource(context.Background(), "plans", batch.PlanID)
@@ -151,7 +156,7 @@ func (s *remoteReviewStore) Prepare(input board.ReviewInput, requirements map[st
 	if proof == nil {
 		proof = &client.Claim{}
 	}
-	proof.ReviewWriter = s.writer
+	proof.ReviewWriter = s.writers[input.RunID]
 	// The holders confirmed the request without a policy revision, which is
 	// not part of the run identity; it goes only on the wire, on the frozen
 	// payload of a joint publication too. A run that creates its batch is
@@ -206,7 +211,7 @@ func (s *remoteReviewStore) Staging(id string) (string, error) {
 	return dir, nil
 }
 func (s *remoteReviewStore) runtime(run, action string, payload any, out any) error {
-	raw, err := s.session.Project.ReviewRuntime(context.Background(), client.NewKey(), run, action, payload, &client.Claim{ReviewWriter: s.writer})
+	raw, err := s.session.Project.ReviewRuntime(context.Background(), client.NewKey(), run, action, payload, &client.Claim{ReviewWriter: s.writers[run]})
 	if err == nil && out != nil {
 		err = json.Unmarshal(raw, out)
 	}
@@ -298,7 +303,7 @@ func (s *remoteReviewStore) Publish(id string) (board.ReviewRun, map[string]erro
 	if proof == nil {
 		proof = &client.Claim{}
 	}
-	proof.ReviewWriter = s.writer
+	proof.ReviewWriter = s.writers[id]
 	raw, err := s.session.Project.ReviewRuntime(context.Background(), client.NewKey(), id, "publish", map[string]string{}, proof)
 	if err == nil {
 		err = json.Unmarshal(raw, &run)

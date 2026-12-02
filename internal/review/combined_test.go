@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/config"
 )
 
 // combinedHarness is the archive harness for a combined review: both roles required, the role
@@ -146,6 +147,12 @@ func TestCombinedReviewFailsBothRunsTogether(t *testing.T) {
 		"marker missing": func(t *testing.T) {
 			t.Setenv("FAKE_CODEX_REPORT", emptyStructuredReview)
 		},
+		"markers invalid in another language": func(t *testing.T) {
+			t.Setenv(config.EnvLang, "cn")
+			config.BindConfigLanguage(nil)
+			t.Cleanup(func() { config.BindConfigLanguage(nil) })
+			t.Setenv("FAKE_CODEX_REPORT", emptyStructuredReview)
+		},
 		"reviewer failed": func(t *testing.T) {
 			t.Setenv("FAKE_CODEX_FAIL", "1")
 		},
@@ -268,6 +275,43 @@ func TestCombinedReviewUsesThePMQAModel(t *testing.T) {
 			t.Fatalf("%s: %+v %v", id, run, err)
 		}
 	}
+}
+
+func TestCombinedReviewRecordsEachRolesPinSources(t *testing.T) {
+	_, root, args, _ := combinedHarness(t)
+	cfg, err := config.Effective(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, _ := config.ReviewModelFor(cfg, "codex", "PMQA", "small")
+	if model == "" {
+		t.Fatal("the harness configures no PMQA review model")
+	}
+	// Security pins the model PMQA takes from the configuration: the review is valid, and each
+	// role records where its own value came from.
+	pinCard(t, root, args[2], "- REVIEW_SECURITY_AGENT: codex\n- REVIEW_SECURITY_MODEL: "+model+"\n")
+	report, _, _ := combinedReport(t, board.ReviewFindings{}, board.ReviewFindings{})
+	t.Setenv("FAKE_CODEX_REPORT", report)
+	if code, _, stderr := captureRun(t, args); code != 0 {
+		t.Fatalf("%d %s", code, stderr)
+	}
+	text := readFile(t, filepath.Join(root, "working", args[2], "spec.md"))
+	security, pmqa := resolvedLine(text, "REVIEW_SECURITY_RESOLVED"), resolvedLine(text, "REVIEW_PMQA_RESOLVED")
+	if !strings.Contains(security, "model="+model+"(forced)") {
+		t.Fatalf("Security record %q:\n%s", security, text)
+	}
+	if !strings.Contains(pmqa, "model="+model+"(config:small)") {
+		t.Fatalf("PMQA record %q:\n%s", pmqa, text)
+	}
+}
+
+func resolvedLine(text, field string) string {
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "- "+field+":") {
+			return line
+		}
+	}
+	return ""
 }
 
 func TestCombinedReviewAdvancesTheBatchOnce(t *testing.T) {

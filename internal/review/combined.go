@@ -16,6 +16,10 @@ var combinedRoles = [2]string{"PMQA", "Security"}
 // gives with --run-id or --previous-run-id.
 func combinedRunID(base, role string) string { return base + "-" + strings.ToLower(role) }
 
+// combinedMarkersInvalid is the failure reason both runs record for a report whose role markers
+// are invalid.
+const combinedMarkersInvalid = "combined report role markers invalid"
+
 // combinedRoleMarker is the line that opens the part of role in a combined report.
 func combinedRoleMarker(role string) string { return "<!-- kander-role: " + role + " -->" }
 
@@ -72,7 +76,11 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 		}()
 		existing[i], exists[i] = run, found
 	}
-	if exists[0] != exists[1] {
+	// A PMQA run that was prepared but whose Security run was not, because the Security prepare
+	// waited for holder confirmation or the process ended between the two, never launched a
+	// reviewer: the same run ID resumes it. Any other lone run is an orphan.
+	resume := exists[0] && !exists[1] && existing[0].Role == combinedRoles[0] && existing[0].Phase == "prepared"
+	if exists[0] != exists[1] && !resume {
 		found, missing := runIDs[0], runIDs[1]
 		if exists[1] {
 			found, missing = missing, found
@@ -80,7 +88,7 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 		userError(config.Text("review.combined_orphan_run", found, missing))
 		return 2
 	}
-	replay := exists[0]
+	replay := exists[0] && exists[1]
 	if err := requireCombinedRequirements(store, options); err != nil {
 		return setupFailure(err)
 	}
@@ -117,6 +125,14 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 	if err == nil {
 		err = requireSecurityPinAgreement(ctx, pinnings[1].pin)
 	}
+	// The Security run records its own pins and their sources, over the values the reviewer
+	// runs with, which the agreement check above made equal to any Security pin.
+	var resolved [2]string
+	if err == nil {
+		security := ctx
+		resolved[0] = ctx.resolved
+		resolved[1], err = applyReviewPin(&security, pinnings[1], combinedRoles[1], sources[1], scale)
+	}
 	if err != nil {
 		return setupFailure(err)
 	}
@@ -131,13 +147,14 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 			runOptions.advanceFile = ""
 		}
 		findingsSchema := board.FindingsSchemaReceiver
-		if replay {
+		if exists[i] {
 			findingsSchema = existing[i].FindingsSchema
 		}
 		runCtx := ctx
 		runCtx.role = role
+		runCtx.resolved = resolved[i]
 		fresh, err := archiveInvocation(&runCtx, runOptions, rest, root, findingsSchema, store)
-		if err == nil && fresh == replay {
+		if err == nil && fresh == exists[i] {
 			err = archiveError("combined run state mismatch")
 		}
 		if err != nil {
@@ -248,15 +265,28 @@ func (a *archiveExecution) finishCombined(code int) int {
 		if ok {
 			a.report, partner.report = parts[0], parts[1]
 		} else {
-			a.reason = config.Text("review.combined_report_markers_invalid")
-			userError(a.reason)
+			// The recorded reason is fixed text, whatever the language of the client.
+			a.reason = combinedMarkersInvalid
+			userError(config.Text("review.combined_report_markers_invalid"))
 			a.report = nil
 			code = 1
 		}
 	}
+	// Both runs record the same failure reason. The process evidence note names the PMQA run,
+	// whose copy is the original; the Security run holds the same file.
+	if code != 0 {
+		if a.reason == "" {
+			a.reason = config.Text("review.archive_execution_failed", code)
+		}
+		if a.processEvidence {
+			note := processEvidenceNote(a.run.RunID)
+			a.reason += "; " + note
+			userError(note)
+			a.processEvidence = false
+		}
+	}
 	partner.run.LaunchStatus = a.run.LaunchStatus
 	partner.reason = a.reason
-	partner.processEvidence = a.processEvidence
 	partnerCode := code
 	if err := copyStaging(a.staging, partner.staging); err != nil {
 		partner.reason = err.Error()

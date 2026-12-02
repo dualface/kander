@@ -2,7 +2,7 @@
   "config.review_mode": "レビューモード",
   "config.review_mode_must_be_a_json_object": "review_mode は JSON オブジェクトでなければなりません",
   "review.combined_incremental_refused": "統合レビューは初回のみです。ロールごとに個別の run で再レビューしてください（--previous-run-id <ID>-pmqa または <ID>-security）",
-  "review.combined_orphan_run": "統合レビューの run {{.V0}} は存在しますが {{.V1}} は存在しません。{{.V0}} を kander review abandon で処理してから新しい --run-id で統合レビューをやり直すか、不足するロールを単一ロールのレビューで補ってください",
+  "review.combined_orphan_run": "統合レビューの run {{.V0}} は存在しますが {{.V1}} は存在しません。{{.V0}} が finalized なら kander review abandon で処理してから新しい --run-id で統合レビューをやり直すか、不足するロールを単一ロールのレビューで補ってください。そうでなければ、まず {{.V0}} 自身の run ID とロールで単一ロールのレビューを実行して完了させてください",
   "review.combined_pin_conflict": "{{.V0}} は {{.V1}} を指定していますが、統合レビューは PMQA の値 {{.V2}} で実行されます。ロールを分けて実行してください",
   "review.combined_report_markers_invalid": "統合レポートのロールマーカーが無効です",
   "review.combined_reviewer_mismatch": "統合レビューには両ロールで同じ reviewer が必要ですが、PMQA は {{.V0}}、Security は {{.V1}} を選択しています。ロールを分けて実行するか、reviewer を 1 つ指定してください",

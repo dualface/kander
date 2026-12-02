@@ -133,7 +133,7 @@ func TestEvidenceRemoteArtifactLimitMatchesHandler(t *testing.T) {
 	}
 	// Bypass the preflight to pin the actual handler's limit independently.
 	_, err = session.Project.ReviewRuntime(t.Context(), client.NewKey(), input.RunID, "artifact",
-		json.RawMessage(body), &client.Claim{ReviewWriter: store.writer})
+		json.RawMessage(body), &client.Claim{ReviewWriter: store.writers[input.RunID]})
 	if !api.IsCode(err, api.CodeInvalidRequest) || !strings.Contains(err.Error(), "request body is too large") {
 		t.Fatalf("request beyond the mirror was not rejected at the body boundary: %v", err)
 	}

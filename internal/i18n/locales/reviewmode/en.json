@@ -2,7 +2,7 @@
   "config.review_mode": "review mode",
   "config.review_mode_must_be_a_json_object": "review_mode must be a JSON object",
   "review.combined_incremental_refused": "a combined review is a first round only; re-review each role with its own run (--previous-run-id <ID>-pmqa or <ID>-security)",
-  "review.combined_orphan_run": "combined review run {{.V0}} exists but {{.V1}} does not; retire {{.V0}} with kander review abandon and run the combined review again with a new --run-id, or complete the missing role with a single-role review",
+  "review.combined_orphan_run": "combined review run {{.V0}} exists but {{.V1}} does not; when {{.V0}} is finalized, retire it with kander review abandon and run the combined review again with a new --run-id, or complete the missing role with a single-role review; otherwise first finish {{.V0}} with a single-role review of its own run ID and role",
   "review.combined_pin_conflict": "{{.V0}} pins {{.V1}} but a combined review runs with the PMQA value {{.V2}}; run the roles separately",
   "review.combined_report_markers_invalid": "combined report role markers invalid",
   "review.combined_reviewer_mismatch": "a combined review needs one reviewer for both roles, but PMQA selects {{.V0}} and Security selects {{.V1}}; run the roles separately or name one reviewer",

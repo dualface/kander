@@ -32,7 +32,7 @@ These rules decide when a review is triggered and how it runs. Arguments and the
 
 ## Review Roles
 
-The only runnable roles are `PMQA` (stage one) and `Security` (stage two), both defaulting to `auto`. `skip` means N/A unless a higher-precedence source requires the role; `required` means the role runs once review is triggered unless a higher-precedence source skips it. New invocations and two-key batches accept only these two names and their case aliases.
+The only runnable roles are `PMQA` (stage one) and `Security` (stage two), both defaulting to `auto`. `skip` means N/A unless a higher-precedence source requires the role; `required` means the role runs once review is triggered unless a higher-precedence source skips it. New invocations and two-key batches accept only these two names and their case aliases; the command role `PMQA+Security` of a combined review is not a batch role and records one run of each (see "Combined Review").
 
 - `PMQA` first checks whether the delivery meets the confirmed commitments in the task context, including explicit performance targets and required implementation constraints. Each PM finding cites the commitment and the observable shortfall. An alternative implementation that satisfies the commitments passes PM acceptance. QA then checks architecture, correctness, regressions, testing, and code quality under "Goals and Boundaries". Finding IDs use the `PMQA-` prefix.
 - `Security` first traces untrusted inputs across trust boundaries, then verifies realistic end-to-end exploit chains, reporting each root cause once and stating explicitly when no qualifying vulnerability was found. Finding IDs use the `Security-` prefix.
@@ -183,7 +183,7 @@ Example policy requiring PMQA and leaving Security to auto at both scales:
 
 ### Combined Review
 
-The configuration's `review_mode.large` and `review_mode.small` are `separate` (the default) or `combined`; view them with `kander config`. Under `combined`, when the batch marks both `PMQA` and `Security` `required` and both roles resolve to the same reviewer per "Reviewer Selection", run the first round of both roles as one review with the role `PMQA+Security` (`snippets/commands/review.md`). Otherwise, and whenever `review_mode` is `separate`, run the roles separately as above.
+The configuration's `review_mode.large` and `review_mode.small` are `separate` (the default) or `combined`; view them with `kander config`. Under `combined`, when the batch marks both `PMQA` and `Security` `required`, both roles resolve to the same reviewer per "Reviewer Selection", and no card pins a `Security` model or effort that differs from the value `PMQA` runs with, run the first round of both roles as one review with the role `PMQA+Security` (`snippets/commands/review.md`). Otherwise, and whenever `review_mode` is `separate`, run the roles separately as above.
 
 - The combined review records two ordinary runs, `<run-id>-pmqa` and `<run-id>-security`, in the same batch. Assign, dispose, interpret, aggregate, and close them as two runs; each role keeps its own stage rules, tiers, and conclusion, so `PMQA` must-fix findings and `Security` decisions are handled exactly as in the separate flow.
 - It is a first round only. Fix rounds are incremental re-reviews of the role that reported the finding, run on their own with `--previous-run-id <run-id>-pmqa` or `<run-id>-security`.

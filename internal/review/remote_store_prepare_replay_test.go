@@ -215,7 +215,7 @@ func TestPrepareAfterUpgradeReusesJointPublication(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				request := api.ReviewPrepare{Input: input, Requirements: requirements, Originals: originals, Version: "v-a", WriterHash: board.ReviewDigest([]byte(store.writer))}
+				request := api.ReviewPrepare{Input: input, Requirements: requirements, Originals: originals, Version: "v-a", WriterHash: board.ReviewDigest([]byte(store.writers[input.RunID]))}
 				request.Input.CWD = "project:" + info.ID
 				legacyPath = filepath.Join(history, legacyHistoryName(t, request))
 				if err := os.WriteFile(legacyPath, older, 0o600); err != nil {
