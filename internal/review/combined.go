@@ -1,0 +1,319 @@
+package review
+
+import (
+	"path/filepath"
+	"strings"
+
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/fs"
+)
+
+// combinedRoles are the roles of a combined review in report order.
+var combinedRoles = [2]string{"PMQA", "Security"}
+
+// combinedRunID is the run ID a combined review derives for role from the base ID the caller
+// gives with --run-id or --previous-run-id.
+func combinedRunID(base, role string) string { return base + "-" + strings.ToLower(role) }
+
+// combinedRoleMarker is the line that opens the part of role in a combined report.
+func combinedRoleMarker(role string) string { return "<!-- kander-role: " + role + " -->" }
+
+// runCombinedReview runs one reviewer for PMQA and Security. Bound to cards it records the
+// execution as one run of each role, with IDs derived from the base run ID; unbound it prints the
+// whole report. Any condition it cannot meet refuses the review before the reviewer starts.
+//
+// A combined review is a first round only. The board prepares an incremental run only while every
+// other run of its batch is published and assigned, which the two runs of one execution can never
+// be for each other, so each role re-reviews on its own.
+func runCombinedReview(options archiveOptions, cliAgent string, positional []string) (exitCode int) {
+	jsonRun.combined = true
+	if options.previousID != "" || len(positional) == 7 && positional[6] != "" {
+		userError(config.Text("review.combined_incremental_refused"))
+		return 2
+	}
+	rest := append([]string(nil), positional...)
+	// The reviewer runs with the settings of the PMQA role.
+	rest[3] = combinedRoles[0]
+	if len(options.tasks) == 0 {
+		return runUnboundCombinedReview(cliAgent, rest)
+	}
+	runIDs, ok := combinedRunIDs(options.runID)
+	if !ok {
+		userError(config.Text("review.combined_run_id_too_long", "--run-id", options.runID))
+		return 2
+	}
+	cfg, err := config.Effective(nil)
+	if err != nil {
+		userError(err.Error())
+		return 2
+	}
+	store, err := openReviewStore(cfg, rest[0], rest[1], rest[2])
+	if err != nil {
+		userError(err.Error())
+		return 2
+	}
+	root := store.Root()
+	// The two runs are locked in report order, so two combined reviews never wait on each other
+	// crosswise.
+	var existing [2]board.ReviewRun
+	var exists [2]bool
+	for i, id := range runIDs {
+		unlock, run, found, err := lockReviewRun(store, id, options)
+		if err != nil {
+			userError(err.Error())
+			return 2
+		}
+		defer func() {
+			if e := unlock(); e != nil {
+				exitCode = 2
+				userError(e.Error())
+			}
+		}()
+		existing[i], exists[i] = run, found
+	}
+	if exists[0] != exists[1] {
+		found, missing := runIDs[0], runIDs[1]
+		if exists[1] {
+			found, missing = missing, found
+		}
+		userError(config.Text("review.combined_orphan_run", found, missing))
+		return 2
+	}
+	replay := exists[0]
+	if err := requireCombinedRequirements(store, options); err != nil {
+		return setupFailure(err)
+	}
+	var pinnings [2]reviewPinning
+	var agents, sources [2]string
+	for i, role := range combinedRoles {
+		if pinnings[i], err = boundReviewPinning(root, options.tasks, role, store); err != nil {
+			return setupFailure(err)
+		}
+		if agents[i], sources[i], err = pinnedReviewer(pinnings[i], role, cliAgent); err != nil {
+			return setupFailure(err)
+		}
+	}
+	scale := pinnings[0].scale
+	if scale == "" {
+		scale = reviewScaleFromTask(rest[4])
+	}
+	for i, role := range combinedRoles {
+		if agents[i] == "" {
+			if agents[i], err = reviewerFromConfig(role, scale); err != nil {
+				userError(err.Error())
+				return 1
+			}
+		}
+	}
+	if agents[0] != agents[1] {
+		userError(config.Text("review.combined_reviewer_mismatch", agents[0], agents[1]))
+		return 2
+	}
+	ctx, err := validateContextMode(agents[0], rest, replay, pinnings[0].scale)
+	if err == nil {
+		ctx.resolved, err = applyReviewPin(&ctx, pinnings[0], combinedRoles[0], sources[0], scale)
+	}
+	if err == nil {
+		err = requireSecurityPinAgreement(ctx, pinnings[1].pin)
+	}
+	if err != nil {
+		return setupFailure(err)
+	}
+	// Both runs are prepared before the reviewer starts, so an interrupted execution leaves both
+	// for the same recovery.
+	var executions [2]*archiveExecution
+	for i, role := range combinedRoles {
+		runOptions := options
+		runOptions.runID = runIDs[i]
+		if i > 0 {
+			// The batch target advances once, with the PMQA run; a replay maps it the same way.
+			runOptions.advanceFile = ""
+		}
+		findingsSchema := board.FindingsSchemaReceiver
+		if replay {
+			findingsSchema = existing[i].FindingsSchema
+		}
+		runCtx := ctx
+		runCtx.role = role
+		fresh, err := archiveInvocation(&runCtx, runOptions, rest, root, findingsSchema, store)
+		if err == nil && fresh == replay {
+			err = archiveError("combined run state mismatch")
+		}
+		if err != nil {
+			userError(err.Error())
+			return 2
+		}
+		executions[i] = runCtx.archive
+		ctx.reportLanguage = runCtx.reportLanguage
+	}
+	if replay {
+		return firstFailure(executions[0].recover(), executions[1].recover())
+	}
+	ctx.archive = executions[0]
+	ctx.archive.partner = executions[1]
+	ctx.role = combinedReviewRole
+	return executeInterruptible(ctx)
+}
+
+// runUnboundCombinedReview runs one reviewer for both roles and prints its whole report. Both
+// roles must select the same reviewer.
+func runUnboundCombinedReview(cliAgent string, rest []string) int {
+	agent := cliAgent
+	scale := reviewScaleFromTask(rest[4])
+	if agent == "" {
+		var agents [2]string
+		for i, role := range combinedRoles {
+			var err error
+			if agents[i], err = reviewerFromConfig(role, scale); err != nil {
+				userError(err.Error())
+				return 1
+			}
+		}
+		if agents[0] != agents[1] {
+			userError(config.Text("review.combined_reviewer_mismatch", agents[0], agents[1]))
+			return 2
+		}
+		agent = agents[0]
+	}
+	ctx, err := validateContextMode(agent, rest, false, "")
+	if err == nil {
+		_, err = applyReviewPin(&ctx, reviewPinning{}, combinedRoles[0], "", scale)
+	}
+	if err != nil {
+		return setupFailure(err)
+	}
+	ctx.role = combinedReviewRole
+	return executeInterruptible(ctx)
+}
+
+// combinedRunIDs derives the run IDs of both roles from base; it fails when a derived ID is not a
+// valid review ID.
+func combinedRunIDs(base string) ([2]string, bool) {
+	var ids [2]string
+	for i, role := range combinedRoles {
+		ids[i] = combinedRunID(base, role)
+		if !board.ValidReviewID(ids[i]) {
+			return ids, false
+		}
+	}
+	return ids, true
+}
+
+// requireCombinedRequirements requires the batch to mark both roles required: the requirements
+// of a new batch from --requirements-file, otherwise those the batch froze.
+func requireCombinedRequirements(store reviewStore, options archiveOptions) error {
+	requirements := map[string]string{}
+	if options.requirementsFile != "" {
+		if err := readArchiveJSON(options.requirementsFile, &requirements); err != nil {
+			return err
+		}
+	} else {
+		batch, err := store.Batch(options.batchID)
+		if err != nil {
+			return err
+		}
+		requirements = batch.Requirements
+	}
+	for _, role := range combinedRoles {
+		if requirements[role] != "required" {
+			return newGate(2, "review.combined_role_not_required", role, options.batchID)
+		}
+	}
+	return nil
+}
+
+// requireSecurityPinAgreement refuses a Security model or effort pin that differs from the values
+// the reviewer runs with, which are PMQA's: a pin never falls back silently.
+func requireSecurityPinAgreement(ctx reviewContext, pin board.StagePin) error {
+	for _, item := range []struct{ field, pinned, used string }{
+		{"MODEL", pin.Model, ctx.settings.model},
+		{"EFFORT", pin.Effort, ctx.settings.effort},
+	} {
+		if item.pinned != "" && item.pinned != item.used {
+			return newGate(2, "review.combined_pin_conflict", board.ReviewPinField(combinedRoles[1], item.field), item.pinned, item.used)
+		}
+	}
+	return nil
+}
+
+// finishCombined records the end of a combined review on both runs. A successful report is split
+// at the role markers, each run keeping its own part; a report whose markers are missing,
+// repeated or out of order fails both runs, because either part could hold the other role's
+// findings. Both runs keep the complete process records of the one execution.
+func (a *archiveExecution) finishCombined(code int) int {
+	partner := a.partner
+	if code == 0 {
+		parts, ok := splitCombinedReport(a.report)
+		if ok {
+			a.report, partner.report = parts[0], parts[1]
+		} else {
+			a.reason = config.Text("review.combined_report_markers_invalid")
+			userError(a.reason)
+			a.report = nil
+			code = 1
+		}
+	}
+	partner.run.LaunchStatus = a.run.LaunchStatus
+	partner.reason = a.reason
+	partner.processEvidence = a.processEvidence
+	partnerCode := code
+	if err := copyStaging(a.staging, partner.staging); err != nil {
+		partner.reason = err.Error()
+		partner.report = nil
+		partnerCode = 2
+	}
+	return firstFailure(a.finishRun(code), partner.finishRun(partnerCode))
+}
+
+// splitCombinedReport splits report at the role marker lines. Each marker must stand on its own
+// line exactly once, PMQA before Security; the part of a role runs from its marker to the next
+// marker or the end, and text before the first marker belongs to neither.
+func splitCombinedReport(report []byte) ([2][]byte, bool) {
+	starts := [2]int{-1, -1}
+	offset := 0
+	for _, line := range strings.SplitAfter(string(report), "\n") {
+		for i, role := range combinedRoles {
+			if strings.TrimSpace(line) != combinedRoleMarker(role) {
+				continue
+			}
+			if starts[i] >= 0 {
+				return [2][]byte{}, false
+			}
+			starts[i] = offset
+		}
+		offset += len(line)
+	}
+	if starts[0] < 0 || starts[1] < starts[0] {
+		return [2][]byte{}, false
+	}
+	return [2][]byte{report[starts[0]:starts[1]], report[starts[1]:]}, true
+}
+
+// copyStaging copies the process records of the reviewer execution into the staging directory of
+// the partner run.
+func copyStaging(from, to string) error {
+	for _, name := range []string{"output.raw", "stdout.log", "error.log", board.ReviewProcessEvidence} {
+		data, found, err := fs.ReadRegularFileIfExists(from, filepath.Join(from, name))
+		if err != nil {
+			return err
+		}
+		if !found {
+			continue
+		}
+		if err := fs.WriteTextAtomic(to, filepath.Join(to, name), string(data), true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// firstFailure returns the first nonzero exit status, or 0.
+func firstFailure(codes ...int) int {
+	for _, code := range codes {
+		if code != 0 {
+			return code
+		}
+	}
+	return 0
+}

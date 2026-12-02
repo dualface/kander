@@ -79,8 +79,16 @@ func lastMessageOutputContract() (string, error) {
 	return strings.TrimSpace(text), err
 }
 
-func buildReviewContract(ctx reviewContext) (string, error) {
-	qualityReview := ctx.role == "PMQA" || ctx.role == "QA"
+// roleContract is the part of a review contract that depends on the role: its scope, its review
+// focus, and its tier rules.
+type roleContract struct {
+	Scope     string
+	RoleRules string
+	TierRules string
+}
+
+func buildRoleContract(ctx reviewContext, role string) (roleContract, error) {
+	qualityReview := role == "PMQA" || role == "QA"
 	scopeTemplate := "scope-full.md"
 	if ctx.reviewed != "" {
 		scopeTemplate = "scope-incremental.md"
@@ -94,41 +102,110 @@ func buildReviewContract(ctx reviewContext) (string, error) {
 		Commit:   ctx.commit,
 	})
 	if err != nil {
-		return "", err
+		return roleContract{}, err
 	}
-	outputContract := ""
-	if config.EmbeddedReviewLastMessageReport(ctx.agent) {
-		if outputContract, err = lastMessageOutputContract(); err != nil {
-			return "", err
-		}
-	}
-	roles, err := roleRules(ctx.role)
+	roles, err := roleRules(role)
 	if err != nil {
-		return "", err
+		return roleContract{}, err
 	}
 	tiers, err := renderReviewTemplate("tiers.md", qualityReview)
 	if err != nil {
-		return "", err
+		return roleContract{}, err
+	}
+	return roleContract{Scope: scope, RoleRules: roles, TierRules: tiers}, nil
+}
+
+// sharedContract is the part of a review contract every role shares.
+type sharedContract struct {
+	StructuredFindingRules    string
+	ReportLanguageRule        string
+	LastMessageOutputContract string
+}
+
+func buildSharedContract(ctx reviewContext) (sharedContract, error) {
+	outputContract := ""
+	var err error
+	if config.EmbeddedReviewLastMessageReport(ctx.agent) {
+		if outputContract, err = lastMessageOutputContract(); err != nil {
+			return sharedContract{}, err
+		}
 	}
 	findings, err := renderReviewTemplate("structured-findings.md", nil)
 	if err != nil {
-		return "", err
+		return sharedContract{}, err
 	}
 	language, err := reportLanguageRule(ctx.reportLanguage)
+	if err != nil {
+		return sharedContract{}, err
+	}
+	return sharedContract{StructuredFindingRules: findings, ReportLanguageRule: language, LastMessageOutputContract: outputContract}, nil
+}
+
+func buildReviewContract(ctx reviewContext) (string, error) {
+	if ctx.role == combinedReviewRole {
+		return buildCombinedReviewContract(ctx)
+	}
+	role, err := buildRoleContract(ctx, ctx.role)
+	if err != nil {
+		return "", err
+	}
+	shared, err := buildSharedContract(ctx)
 	if err != nil {
 		return "", err
 	}
 	return renderReviewTemplate("review-contract.md", reviewContractData{
 		OmittedDiffs:              false,
 		Role:                      ctx.role,
-		Scope:                     scope,
-		RoleRules:                 roles,
-		TierRules:                 tiers,
-		StructuredFindingRules:    findings,
+		Scope:                     role.Scope,
+		RoleRules:                 role.RoleRules,
+		TierRules:                 role.TierRules,
+		StructuredFindingRules:    shared.StructuredFindingRules,
 		InspectionRules:           ctx.settings.inspectionRules,
-		ReportLanguageRule:        language,
-		LastMessageOutputContract: outputContract,
+		ReportLanguageRule:        shared.ReportLanguageRule,
+		LastMessageOutputContract: shared.LastMessageOutputContract,
 	})
+}
+
+// combinedContractData fills review-contract-combined.md.
+type combinedContractData struct {
+	Scope                     string
+	Roles                     []combinedRoleContractData
+	StructuredFindingRules    string
+	InspectionRules           string
+	ReportLanguageRule        string
+	LastMessageOutputContract string
+}
+
+type combinedRoleContractData struct {
+	Role      string
+	Marker    string
+	RoleRules string
+	TierRules string
+}
+
+// buildCombinedReviewContract renders the contract of a combined review: the rules of both roles
+// and the report layout that splits it into one part per role. A combined review is a first round,
+// so both roles share the full-review scope.
+func buildCombinedReviewContract(ctx reviewContext) (string, error) {
+	shared, err := buildSharedContract(ctx)
+	if err != nil {
+		return "", err
+	}
+	data := combinedContractData{
+		StructuredFindingRules:    shared.StructuredFindingRules,
+		InspectionRules:           ctx.settings.inspectionRules,
+		ReportLanguageRule:        shared.ReportLanguageRule,
+		LastMessageOutputContract: shared.LastMessageOutputContract,
+	}
+	for _, name := range combinedRoles {
+		role, err := buildRoleContract(ctx, name)
+		if err != nil {
+			return "", err
+		}
+		data.Scope = role.Scope
+		data.Roles = append(data.Roles, combinedRoleContractData{Role: name, Marker: combinedRoleMarker(name), RoleRules: role.RoleRules, TierRules: role.TierRules})
+	}
+	return renderReviewTemplate("review-contract-combined.md", data)
 }
 
 func reportLanguageRule(language string) (string, error) {

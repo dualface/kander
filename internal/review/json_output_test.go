@@ -98,7 +98,7 @@ func TestReviewExitSeparatesPreparedFromPublished(t *testing.T) {
 			run.RunID, run.BatchID, run.ExecutionStatus = "early-run", "batch", "ok"
 			recordRun(run)
 			if publish {
-				markPublished()
+				markPublished(run.RunID)
 			}
 			userError("publication failed")
 			return command.Exit(reviewExit(code))

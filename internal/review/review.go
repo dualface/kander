@@ -43,6 +43,9 @@ func runReview(options archiveOptions, args []string) (exitCode int) {
 	resetJSONRun()
 	// The command checked the arguments before the review started.
 	agent, rest, _ := splitAgentArgs(args)
+	if role, _ := parseReviewRole(rest[3]); role == combinedReviewRole {
+		return runCombinedReview(options, agent, rest)
+	}
 	archiveRoot := ""
 	var stores []reviewStore
 	replay := false
@@ -60,7 +63,7 @@ func runReview(options archiveOptions, args []string) (exitCode int) {
 		}
 		archiveRoot = store.Root()
 		stores = []reviewStore{store}
-		unlock, e := store.Lock(options.runID)
+		unlock, old, exists, e := lockReviewRun(store, options.runID, options)
 		if e != nil {
 			userError(e.Error())
 			return 2
@@ -71,27 +74,6 @@ func runReview(options archiveOptions, args []string) (exitCode int) {
 				userError(e.Error())
 			}
 		}()
-		old, exists, e := store.Lookup(options.runID)
-		if e != nil {
-			userError(e.Error())
-			return 2
-		}
-		if exists && !sameReplayTarget(old, options) {
-			userError(config.Text("review.archive_invalid", "run identity conflict"))
-			return 2
-		}
-		if exists {
-			// A compacted run lost the inputs a replay compares, so it is refused
-			// before any authority, pin or Git check, and no reviewer starts.
-			compacted, e := store.Compacted(options.runID)
-			if e == nil && compacted {
-				e = errors.New(config.Text("board.review_run_compacted", options.runID))
-			}
-			if e != nil {
-				userError(e.Error())
-				return 2
-			}
-		}
 		replay = exists
 		existing = old
 	}
@@ -142,15 +124,7 @@ func runReview(options archiveOptions, args []string) (exitCode int) {
 		ctx.resolved, err = applyReviewPin(&ctx, pinning, pinRole, agentSource, scale)
 	}
 	if err != nil {
-		var ge *gateError
-		if errors.As(err, &ge) {
-			if ge.message != "" {
-				userError(ge.message)
-			}
-			return ge.code
-		}
-		userError(err.Error())
-		return 2
+		return setupFailure(err)
 	}
 	if len(options.tasks) > 0 {
 		findingsSchema := board.FindingsSchemaReceiver
@@ -166,8 +140,53 @@ func runReview(options archiveOptions, args []string) (exitCode int) {
 			return ctx.archive.recover()
 		}
 	}
+	return executeInterruptible(ctx)
+}
+
+// executeInterruptible runs the reviewer of ctx and ends it like a timeout on SIGINT or SIGTERM.
+func executeInterruptible(ctx reviewContext) int {
 	interrupt := make(chan os.Signal, 1)
 	signal.Notify(interrupt, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(interrupt)
 	return executeReview(ctx, interrupt)
+}
+
+// setupFailure reports an error found before the reviewer starts and returns its exit status.
+func setupFailure(err error) int {
+	var ge *gateError
+	if errors.As(err, &ge) {
+		if ge.message != "" {
+			userError(ge.message)
+		}
+		return ge.code
+	}
+	userError(err.Error())
+	return 2
+}
+
+// lockReviewRun locks runID and reads its run. An existing run must belong to the batch and
+// members of this invocation and still hold the inputs a replay compares; the lock is released
+// when it does not.
+func lockReviewRun(store reviewStore, runID string, options archiveOptions) (func() error, board.ReviewRun, bool, error) {
+	unlock, err := store.Lock(runID)
+	if err != nil {
+		return nil, board.ReviewRun{}, false, err
+	}
+	old, exists, err := store.Lookup(runID)
+	if err == nil && exists && !sameReplayTarget(old, options) {
+		err = errors.New(config.Text("review.archive_invalid", "run identity conflict"))
+	}
+	if err == nil && exists {
+		// A compacted run lost the inputs a replay compares, so it is refused
+		// before any authority, pin or Git check, and no reviewer starts.
+		var compacted bool
+		compacted, err = store.Compacted(runID)
+		if err == nil && compacted {
+			err = errors.New(config.Text("board.review_run_compacted", runID))
+		}
+	}
+	if err != nil {
+		return nil, board.ReviewRun{}, false, errors.Join(err, unlock())
+	}
+	return unlock, old, exists, nil
 }

@@ -35,6 +35,9 @@ type archiveExecution struct {
 	reason       string
 	// processEvidence is true once this process stored the evidence in staging.
 	processEvidence bool
+	// partner is the Security run of a combined review. This PMQA run executes the reviewer and
+	// writes every record of that execution to its partner as well.
+	partner *archiveExecution
 }
 
 func archiveError(detail string) error { return newGate(2, "review.archive_invalid", detail) }
@@ -257,12 +260,35 @@ func validateReviewAdvance(ctx reviewContext, advance board.ReviewAdvance, tasks
 	}
 	return nil
 }
-func (a *archiveExecution) phase(phase, launch string) error {
-	a.run.Phase = phase
-	a.run.LaunchStatus = launch
-	return a.backend().Update(a.run)
+
+// executions returns the runs one reviewer execution records: this run, and its partner in a
+// combined review.
+func (a *archiveExecution) executions() []*archiveExecution {
+	if a.partner != nil {
+		return []*archiveExecution{a, a.partner}
+	}
+	return []*archiveExecution{a}
 }
+func (a *archiveExecution) phase(phase, launch string) error {
+	for _, execution := range a.executions() {
+		execution.run.Phase = phase
+		execution.run.LaunchStatus = launch
+		if err := execution.backend().Update(execution.run); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// finish records the end of the reviewer execution with its exit code and publishes the run, or
+// both runs of a combined review.
 func (a *archiveExecution) finish(code int) int {
+	if a.partner != nil {
+		return a.finishCombined(code)
+	}
+	return a.finishRun(code)
+}
+func (a *archiveExecution) finishRun(code int) int {
 	a.run.ExitCode = code
 	switch {
 	case code == 0:
@@ -340,7 +366,7 @@ func (a *archiveExecution) publish() int {
 	if len(failures) > 0 {
 		return 2
 	}
-	markPublished()
+	markPublished(run.RunID)
 	if err = a.backend().Complete(run.RunID); err != nil {
 		userError(err.Error())
 		return 2
@@ -361,7 +387,12 @@ func (a *archiveExecution) snapshotRuntime(runtime, largestEvidenceSection strin
 		if err != nil {
 			return err
 		}
-		if err = a.backend().Artifact(a.run.RunID, name, data); err != nil {
+		for _, execution := range a.executions() {
+			if err = execution.backend().Artifact(execution.run.RunID, name, data); err != nil {
+				break
+			}
+		}
+		if err != nil {
 			var size *artifactTooLargeError
 			if errors.As(err, &size) {
 				source := ""
