@@ -82,7 +82,12 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `binding_sync_missing`, `binding_sync_unchecked` | `init --rebind` | A mainline branch lacks commits in the stated direction, or comparison is unavailable; warnings do not block a confirmed change |
 | `project_policy_init_failed` | `init` | The policy step of `init` failed; the binding stands |
 | `project_rules_commit` | `init` | `init` wrote project rules files (listed in `rules_files`); commit them to the start branch; push only for an origin binding |
-| `project_rules_not_written`, `project_rules_not_git` | `init` | A project rules file was not written: an error, or a directory outside Git; the binding stands |
+| `project_rules_not_written` | `init` | A project rules file could not be written: an error; the binding stands |
+| `project_rules_not_git` | `init` | No project rules file was written: the directory is outside Git; the binding stands |
+| `project_rules_fallback_unloaded` | `init` | Warning: Claude has no `CLAUDE.md` and the `AGENTS.md` it reads instead has no active reference, so Claude starts without the Kander rules; the binding stands |
+| `project_rules_reference_inactive` | `init` | Warning: a project rules file mentions the entry only in an HTML comment, a code block, or a negated sentence, so the reference has no effect; the binding stands |
+| `project_rules_import_inactive` | `init` | Warning: the `AGENTS.md` that `CLAUDE.md` imports has no active reference or was not written, so `CLAUDE.md` keeps its own reference; the binding stands |
+| `project_rules_duplicate_left` | `init` | Warning: `CLAUDE.md` imports `AGENTS.md` and still mentions the entry in a sentence, so the rules may load twice; remove that sentence by hand; the binding stands |
 | `launch_blocked_dialog` | failed `start` or takeover `resume` | A failure screen matches a startup dialog rule; gives its reason and outcome-specific next step, even if the diagnostic cannot be saved |
 | `project_rules_check_skipped` | `start` | The executing agent is not checked for the project reference: it is not a built-in agent with a project rules file |
 | `project_install_retired` | every command except `version`, `help`, `install`, `uninstall`, `worker`, the foreground server, and `guard-write` | The binary runs from a retired project install; it uses the global paths, and `kander doctor` cleans up |
