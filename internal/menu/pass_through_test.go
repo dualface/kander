@@ -1,6 +1,8 @@
 package menu
 
 import (
+	"encoding/json"
+	"os"
 	"reflect"
 	"testing"
 
@@ -91,10 +93,6 @@ func TestPassingOverTheChatAgentKeepsItsEntry(t *testing.T) {
 			if got, _ := storedObject(t, "chat_agent"); got != "grok" {
 				t.Fatalf("chat_agent=%v", got)
 			}
-			// The Project tab builds on the same values the Global tab saved.
-			if _, present := config.OverlayGet(s.scopeRaw, "models", "chat", "claude"); present != (name != "no entry") {
-				t.Fatalf("project base entry present=%v", present)
-			}
 		})
 	}
 }
@@ -133,6 +131,59 @@ func TestReturningToTheOriginalAgentChangesNothing(t *testing.T) {
 			s.SetExecutionAgent("large", agent)
 		}
 	}, []string{"models", "kanban", "claude"}, []string{"models", "kanban", "codex"})
+}
+
+// A config.json without models.chat derives every Chat entry from the execution
+// models, project overrides included. Passing over an agent must leave the
+// Project tab, before any save, deriving them still.
+func TestPassingOverKeepsTheProjectTabInheritingTheChatModel(t *testing.T) {
+	for name, globalModel := range map[string]string{"nothing written": "opus", "a value written and taken back": ""} {
+		t.Run(name, func(t *testing.T) {
+			base, _ := sessionWith(t, config.TargetScope, func(cfg *config.Config) {
+				cfg.ChatAgent = "codex"
+				cfg.Models.Kanban["claude"]["large_model"] = globalModel
+			}, nil)
+			raw, err := config.LoadScopeDocument(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			config.OverlayDelete(raw, "models", "chat")
+			data, err := json.Marshal(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path, err := config.ConfigPath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stored, err := config.LoadScope(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := NewSessionForTest(stored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			overlay := map[string]any{}
+			config.OverlaySet(overlay, "claude", "chat_agent")
+			config.OverlaySet(overlay, "sonnet", "models", "kanban", "claude", "large_model")
+			if err := s.AttachOverlay(base.OverlayLocation, overlay); err != nil {
+				t.Fatal(err)
+			}
+			s.SetChatAgent("claude")
+			s.SetChatAgent("grok")
+			setTarget(t, s, config.TargetOverlay)
+			if _, model, _ := config.ResolveChat(s.Config); model != "sonnet" {
+				t.Fatalf("project chat model=%q want sonnet", model)
+			}
+			if config.OverlayHas(s.scopeRaw, "models", "chat") {
+				t.Fatalf("project base gained %#v", s.scopeRaw["models"])
+			}
+		})
+	}
 }
 
 // A save commits what the selector shows, so a later switch does not take the

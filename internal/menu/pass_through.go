@@ -12,11 +12,30 @@ type positionAgent struct {
 	agent    string
 }
 
-// priorModels is what the Global edit buffer held for an agent at a kanban or Chat
-// position before the selector switched to it.
+// priorModels is what an agent held at a kanban or Chat position before the Global
+// selector switched to it. The edit buffer fills values the file lacks, so it and
+// the base document of the Project tab are each put back to their own state.
 type priorModels struct {
+	buffer heldModels[string]
+	base   heldModels[any]
+	// hasBaseSection is false when the base document had no models.<kind>.
+	hasBaseSection bool
+}
+
+// heldModels is the part of one agent entry a switch can write.
+type heldModels[V any] struct {
 	hasEntry bool
-	values   map[string]string // only the keys that were present
+	values   map[string]V // only the keys that were present
+}
+
+func holdModels[V any](entry map[string]V, hasEntry bool, fields []string) heldModels[V] {
+	held := heldModels[V]{hasEntry: hasEntry, values: map[string]V{}}
+	for _, field := range fields {
+		if value, ok := entry[field]; ok {
+			held.values[field] = value
+		}
+	}
+	return held
 }
 
 func positionFields(position modelPosition) []string {
@@ -33,21 +52,29 @@ func (s *Session) positionEntries(position modelPosition) map[string]map[string]
 	return s.Config.Models.Kanban
 }
 
+// baseModels returns models.<kind> of the base document, nil when it has none.
+func (s *Session) baseModels(position modelPosition) map[string]any {
+	value, _ := config.OverlayGet(s.scopeRaw, "models", position.kind)
+	section, _ := value.(map[string]any)
+	return section
+}
+
 // moveSelector follows the selector of a Global position from one agent to
 // another. It must run before anything is written for the new agent.
 func (s *Session) moveSelector(position modelPosition, from, to string) {
 	s.restorePriorModels(position, from)
+	fields := positionFields(position)
 	entry, hasEntry := s.positionEntries(position)[to]
-	prior := priorModels{hasEntry: hasEntry, values: map[string]string{}}
-	for _, field := range positionFields(position) {
-		if value, ok := entry[field]; ok {
-			prior.values[field] = value
-		}
-	}
+	section := s.baseModels(position)
+	baseEntry, hasBaseEntry := section[to].(map[string]any)
 	if s.passing == nil {
 		s.passing = map[positionAgent]priorModels{}
 	}
-	s.passing[positionAgent{position, to}] = prior
+	s.passing[positionAgent{position, to}] = priorModels{
+		buffer:         holdModels(entry, hasEntry, fields),
+		base:           holdModels(baseEntry, hasBaseEntry, fields),
+		hasBaseSection: section != nil,
+	}
 }
 
 // restorePriorModels puts a passed agent back, in the edit buffer and in the base
@@ -59,24 +86,40 @@ func (s *Session) restorePriorModels(position modelPosition, agent string) {
 		return
 	}
 	delete(s.passing, key)
+	fields := positionFields(position)
 	entries := s.positionEntries(position)
 	entry := entries[agent]
-	baseSection, _ := config.OverlayGet(s.scopeRaw, "models", position.kind)
-	base, _ := baseSection.(map[string]any)
-	baseEntry, _ := base[agent].(map[string]any)
-	for _, field := range positionFields(position) {
-		if value, had := prior.values[field]; had {
+	for _, field := range fields {
+		if value, had := prior.buffer.values[field]; had {
 			entry[field] = value
-			s.syncScopeRaw([]string{"models", position.kind, agent, field}, value)
-			continue
+		} else {
+			delete(entry, field)
 		}
-		delete(entry, field)
-		delete(baseEntry, field)
 	}
-	// The section stays even when empty: a missing models.chat loads differently.
-	if !prior.hasEntry && len(entry) == 0 {
+	if !prior.buffer.hasEntry && len(entry) == 0 {
 		delete(entries, agent)
-		delete(base, agent)
+	}
+	s.restoreBaseModels(position, agent, prior)
+}
+
+// restoreBaseModels takes back only what a switch added to or changed in the base
+// document: a value it did not have must stay derived on the Project tab.
+func (s *Session) restoreBaseModels(position modelPosition, agent string, prior priorModels) {
+	section := s.baseModels(position)
+	entry, _ := section[agent].(map[string]any)
+	for _, field := range positionFields(position) {
+		if value, had := prior.base.values[field]; had {
+			config.OverlaySet(s.scopeRaw, value, "models", position.kind, agent, field)
+		} else {
+			delete(entry, field)
+		}
+	}
+	if !prior.base.hasEntry && entry != nil && len(entry) == 0 {
+		delete(section, agent)
+	}
+	// An empty models.chat loads differently from a missing one.
+	if !prior.hasBaseSection && section != nil && len(section) == 0 {
+		config.OverlayDelete(s.scopeRaw, "models", position.kind)
 	}
 }
 
