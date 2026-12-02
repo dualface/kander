@@ -130,9 +130,8 @@ func positionModels(models config.Models, position modelPosition, agent string) 
 }
 
 // switchedModels picks the values a position takes when it switches to agent: the
-// session memory, then the saved value, then the built-in default. A remembered
-// empty value does not fall back. Chat cannot store an empty effort, so without a
-// saved or built-in one it keeps the large execution effort it inherits.
+// session memory, then the saved value, then the built-in default, and otherwise
+// empty (the CLI default). A remembered empty value does not fall back.
 func (s *Session) switchedModels(position modelPosition, agent string) modelPair {
 	saved := s.savedModels(position, agent)
 	builtin := positionModels(config.DefaultModels(), position, agent)
@@ -144,11 +143,7 @@ func (s *Session) switchedModels(position modelPosition, agent string) modelPair
 	}
 	picked := modelPair{model: pick("model", saved.model, builtin.model)}
 	if s.takesEffort(position, agent) {
-		fallback := builtin.effort
-		if position.kind == "chat" {
-			fallback = cmp.Or(fallback, s.Config.Models.Kanban[agent]["large_effort"])
-		}
-		picked.effort = pick("effort", saved.effort, fallback)
+		picked.effort = pick("effort", saved.effort, builtin.effort)
 	}
 	return picked
 }

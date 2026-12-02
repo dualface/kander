@@ -450,8 +450,8 @@ func TestChatSwitchWithoutASavedEntryUsesTheBuiltinDefault(t *testing.T) {
 		s.SetChatAgent("claude")
 		wantShown(t, s, chatPosition(), "saved-chat", builtin["effort"])
 	})
-	// A custom agent has no built-in default: the model stays empty, and the
-	// effort, which Chat cannot store empty, stays at what it inherits.
+	// A custom agent has no built-in default: model and effort are the CLI default,
+	// while Chat on it without a switch still runs the large execution values.
 	for _, target := range []string{config.TargetScope, config.TargetOverlay} {
 		t.Run("custom agent/"+target, func(t *testing.T) {
 			s, path := sessionWith(t, target, func(cfg *config.Config) {
@@ -463,10 +463,22 @@ func TestChatSwitchWithoutASavedEntryUsesTheBuiltinDefault(t *testing.T) {
 				}
 				delete(cfg.Models.Chat, "helper")
 			}, nil)
+			unswitched := config.Clone(s.Config)
+			unswitched.ChatAgent = "helper"
+			if _, model, effort := config.ResolveChat(unswitched); model != "helper-large" || effort != "low" {
+				t.Fatalf("unswitched=%q/%q", model, effort)
+			}
 			s.SetChatAgent("helper")
-			wantShown(t, s, chatPosition(), "", "low")
+			wantShown(t, s, chatPosition(), "", "")
+			if target == config.TargetOverlay {
+				for _, field := range []string{"model", "effort"} {
+					if got, ok := config.OverlayGet(s.overlayRaw, "models", "chat", "helper", field); !ok || got != "" {
+						t.Fatalf("overlay %s=%v present=%v", field, got, ok)
+					}
+				}
+			}
 			model, effort := chatPosition().effective(savedConfig(t, s, path))
-			if model != "" || effort != "low" {
+			if model != "" || effort != "" {
 				t.Fatalf("saved=%q/%q", model, effort)
 			}
 		})
