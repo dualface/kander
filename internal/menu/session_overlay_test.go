@@ -592,7 +592,7 @@ func TestUnsavedGlobalLauncherUpdatesProjectInherit(t *testing.T) {
 	}
 }
 
-func TestResetReviewRoleOnOverlayBindsAgentDefaults(t *testing.T) {
+func TestReviewerSwitchOnOverlayBindsAgentDefaults(t *testing.T) {
 	session, _ := tempOverlaySession(t)
 	if err := session.SetTarget(config.TargetOverlay); err != nil {
 		t.Fatal(err)
@@ -600,18 +600,18 @@ func TestResetReviewRoleOnOverlayBindsAgentDefaults(t *testing.T) {
 	session.overlayRaw["models"] = map[string]any{"review_roles": map[string]any{"PM": map[string]any{
 		"model": "old", "large_model": "old-large",
 	}}}
-	session.ResetReviewRoleModel("PMQA", "large")
+	session.SetReviewer("large", "PMQA", "claude")
 	if !session.FieldOverridden("models", "review_roles", "PMQA", "large_model") {
-		t.Fatalf("reset did not replace large_model: %#v", session.overlayRaw)
+		t.Fatalf("switch did not replace large_model: %#v", session.overlayRaw)
 	}
 	reviewer := config.ReviewerFor(session.Config, "large", "PMQA")
 	model, effort := config.ReviewModelFor(session.Config, reviewer, "PMQA", "large")
 	defaults := session.Config.Models.Review[reviewer]
 	if model != defaults["model"] || effort != defaults["effort"] || session.Config.Models.ReviewRoles["PMQA"]["large_agent"] != reviewer {
-		t.Fatalf("reset kept old role values: %s/%s", model, effort)
+		t.Fatalf("switch kept old role values: %s/%s", model, effort)
 	}
 	if !session.FieldOverridden("models", "review_roles", "PMQA", "model") {
-		t.Fatal("reset must not clear unrelated shared model override")
+		t.Fatal("switch must not clear unrelated shared model override")
 	}
 }
 
@@ -805,13 +805,12 @@ func TestDraftProjectionPreservesExplicitLanguage(t *testing.T) {
 	}
 }
 
-func TestGlobalReviewerResetUpdatesProjectModelInheritance(t *testing.T) {
+func TestGlobalReviewerSwitchUpdatesProjectModelInheritance(t *testing.T) {
 	session, _ := tempOverlaySession(t)
 	session.Config.Models.Review["claude"] = map[string]string{"model": "claude-model", "effort": "high"}
 	session.Config.Models.ReviewRoles["PMQA"] = map[string]string{"model": "old-codex", "effort": "low"}
 	session.scopeRaw, _ = config.DocumentFromConfig(session.Config)
 	session.SetReviewer("large", "PMQA", "claude")
-	session.ResetReviewRoleModel("PMQA", "large")
 	if err := session.SetTarget(config.TargetOverlay); err != nil {
 		t.Fatal(err)
 	}
@@ -820,7 +819,7 @@ func TestGlobalReviewerResetUpdatesProjectModelInheritance(t *testing.T) {
 		t.Fatalf("inherited stale role defaults: %#v", entry)
 	}
 	if session.FieldOverridden("models") {
-		t.Fatal("reset created project overrides")
+		t.Fatal("global switch created project overrides")
 	}
 	fields := session.ReviewModelFieldsFor("PMQA", "large")
 	fields[0].Set("project-model")

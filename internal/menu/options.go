@@ -92,6 +92,9 @@ type Session struct {
 	exec            []Choice
 	review          []Choice
 	policy          sessionPolicy
+	// modelMemory holds the latest model values per position and agent; it lives
+	// and ends with the session.
+	modelMemory map[modelMemoryKey]string
 }
 
 // NewSession probes agents and launchers, and prepares the editable config from existing.
@@ -306,12 +309,20 @@ func (s *Session) ReviewerChoicesFor(current string) []Choice {
 }
 
 // SetExecutionAgent sets the execution agent of one task scale (large/small).
-// On the Project tab the choice is written as an override and that scale's model
-// fields are copied into the overlay so they stop showing as inherited globals.
+// A change of agent also sets that scale's model fields, see switchedModels. On
+// the Project tab the choice is written as an override and the model fields are
+// copied into the overlay so they stop showing as inherited globals.
 func (s *Session) SetExecutionAgent(scale, agent string) {
 	prev := ""
 	if s.Config != nil && s.Config.KanbanAgents != nil {
 		prev = s.Config.KanbanAgents[scale]
+	}
+	position := modelPosition{kind: "kanban", scale: scale}
+	switched := prev != agent
+	var picked modelPair
+	if switched {
+		s.rememberShownModels(position, prev, s.savedModels(position, prev))
+		picked = s.switchedModels(position, agent)
 	}
 	s.Config.KanbanAgents[scale] = agent
 	// kanban_agent is the legacy mirror of the large scale: it follows an edit of the
@@ -323,6 +334,16 @@ func (s *Session) SetExecutionAgent(scale, agent string) {
 	}
 	if !s.EditingOverlay() {
 		s.noteOverride([]string{"kanban_agents", scale}, agent)
+		if !switched {
+			return
+		}
+		for _, field := range s.ExecutionModelFieldsFor(scale) {
+			// An unchanged value stays as stored, so no empty effort key appears.
+			if value := picked.forField(field.field); value != field.Value() {
+				field.Set(value)
+				s.writeModelOverride(field, value)
+			}
+		}
 		return
 	}
 	_ = s.applyOverlayEdit(func(candidate map[string]any) {
@@ -333,15 +354,26 @@ func (s *Session) SetExecutionAgent(scale, agent string) {
 		config.OverlaySet(candidate, agent, "kanban_agents", scale)
 	})
 	for _, field := range s.ExecutionModelFieldsFor(scale) {
-		s.NoteModelOverride(field, field.Value())
+		value := field.Value()
+		if switched {
+			value = picked.forField(field.field)
+		}
+		s.writeModelOverride(field, value)
 	}
 }
 
-// SetReviewer changes a role's reviewer and adopts that agent's model settings.
+// SetReviewer changes a role's reviewer and sets the role's model fields at that
+// scale, see switchedModels. The old values belong to the old reviewer and would
+// otherwise be misattributed.
 func (s *Session) SetReviewer(scale, role, agent string) {
-	if config.ReviewerFor(s.Config, scale, role) == agent {
+	previous := config.ReviewerFor(s.Config, scale, role)
+	if previous == agent {
 		return
 	}
+	position := modelPosition{kind: "review", scale: scale, role: role}
+	model, effort := config.ReviewModelFor(s.Config, previous, role, scale)
+	s.rememberShownModels(position, previous, modelPair{model, effort})
+	picked := s.switchedModels(position, agent)
 	if s.Config.Reviewers == nil {
 		s.Config.Reviewers = map[string]map[string]string{}
 	}
@@ -353,7 +385,7 @@ func (s *Session) SetReviewer(scale, role, agent string) {
 		s.expandOverlayReviewers()
 	}
 	s.noteOverride([]string{"reviewers", scale, role}, agent)
-	s.ResetReviewRoleModel(role, scale)
+	s.setReviewRoleSelection(role, scale, agent, picked.model, picked.effort)
 }
 
 // SetReviewStage sets the stage policy of one review role for one task scale.
@@ -549,15 +581,30 @@ func (s *Session) ExecutionModelFields() []ModelField {
 	return out
 }
 
-// SetChatAgent sets the TUI chat execution agent. Project edits write only
-// chat_agent; model fields stay inherited until the user edits them.
+// SetChatAgent sets the TUI chat execution agent. A change of agent also sets
+// the Chat model fields, see switchedModels. Project edits write chat_agent, and
+// a model field only where it differs from the inherited value.
 func (s *Session) SetChatAgent(agent string) {
 	if s == nil || s.Config == nil {
 		return
 	}
+	previous := config.ChatAgentFor(s.Config)
+	position := modelPosition{kind: "chat"}
+	switched := previous != agent
+	if switched {
+		_, model, effort := config.ResolveChat(s.Config)
+		s.rememberShownModels(position, previous, modelPair{model, effort})
+	}
 	s.materializeChatEntry(agent)
+	var picked modelPair
+	if switched {
+		picked = s.switchedModels(position, agent)
+	}
 	s.Config.ChatAgent = agent
 	s.noteOverride([]string{"chat_agent"}, agent)
+	if switched {
+		s.applyChatModels(picked)
+	}
 }
 
 func (s *Session) materializeChatEntry(agent string) {
@@ -662,16 +709,6 @@ func (s *Session) seedReviewRole(role, scale, reviewer string) map[string]string
 	entry[scale+"_model"] = model
 	entry[scale+"_effort"] = effort
 	return entry
-}
-
-// ResetReviewRoleModel resets the model and reasoning effort of one role at one
-// scale to the defaults of its new reviewer. Call it when a role changes
-// reviewer: the old values were configured for the old reviewer and would
-// otherwise be misattributed.
-func (s *Session) ResetReviewRoleModel(role, scale string) {
-	reviewer := config.ReviewerFor(s.Config, scale, role)
-	agentEntry := s.Config.Models.Review[reviewer]
-	s.setReviewRoleSelection(role, scale, reviewer, agentEntry["model"], agentEntry["effort"])
 }
 
 // ReviewModelFields is the flattened, order-preserving deduplication of the per-role fields, for the line-based menu.

@@ -67,6 +67,54 @@ func TestOptionsAgentSwitchDoesNotReplayOldModelDraft(t *testing.T) {
 	}
 }
 
+func TestOptionsSwitchingBackRestoresTheTypedModel(t *testing.T) {
+	for _, project := range []bool{false, true} {
+		name := "global"
+		if project {
+			name = "project"
+		}
+		t.Run(name, func(t *testing.T) {
+			_, panel := openPanel(t)
+			attachTempOverlay(t, panel.session)
+			if project {
+				if err := panel.session.SetTarget(config.TargetOverlay); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pumpPanel(panel, panel.openSection(sectionReview))
+			modelIndex := func() int {
+				for i, field := range panel.bind.modelFields {
+					if field.Agent == "PMQA" && field.FieldName() == "large_model" {
+						return i
+					}
+				}
+				t.Fatal("no PMQA large model input")
+				return -1
+			}
+			choose := func(agent string) {
+				*panel.bind.reviewers[reviewerFocusKey("PMQA", "large")] = agent
+				panel.bind.apply(panel)
+				pumpPanel(panel, panel.rebuildSection())
+			}
+			original := config.ReviewerFor(panel.session.Config, "large", "PMQA")
+			i := modelIndex()
+			*panel.bind.modelValues[i] = "typed-model"
+			// A real keystroke updates the widget together with its bound value.
+			panel.bind.modelInputs[panel.bind.modelFields[i].Key()].input.Value(panel.bind.modelValues[i])
+			panel.bind.apply(panel)
+			pumpPanel(panel, panel.rebuildSection())
+			choose("grok")
+			choose(original)
+			if got := *panel.bind.modelValues[modelIndex()]; got != "typed-model" {
+				t.Fatalf("input shows %q", got)
+			}
+			if model, _ := config.ReviewModelFor(panel.session.Config, original, "PMQA", "large"); model != "typed-model" {
+				t.Fatalf("effective model=%q", model)
+			}
+		})
+	}
+}
+
 func TestReviewModelEditRefreshesCoupledInheritance(t *testing.T) {
 	for _, pinned := range []bool{false, true} {
 		name := "inherited-reviewer"

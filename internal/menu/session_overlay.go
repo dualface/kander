@@ -442,6 +442,13 @@ func (s *Session) NoteModelOverride(field ModelField, value string) {
 		// Agents definitions are hand-edited only; Options must not write them.
 		return
 	}
+	s.rememberModelEdit(field, value)
+	s.writeModelOverride(field, value)
+}
+
+// writeModelOverride stores a model value in the active tab without recording it
+// as a user edit.
+func (s *Session) writeModelOverride(field ModelField, value string) {
 	switch field.Kind() {
 	case "chat":
 		s.noteOverride([]string{"models", "chat", field.Agent, field.field}, value)

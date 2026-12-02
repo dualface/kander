@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Change (v2, options) — Switching an agent in Options now keeps the model you last entered for it. This covers the execution agent of each task scale, each review role at each scale, and the Chat Agent, on both pages. Model and effort come from the first of: what this panel session last showed or you typed for that agent in that place (an empty value, the CLI default, included), the agent's saved value, and its built-in default; otherwise they stay empty. As a result, switching to an agent whose saved value is empty now shows and saves its built-in default. Opening Options changes nothing, and the session values are never written to a file. On the Project page, switching the Chat Agent writes a Chat model field only where it differs from the inherited value.
+
 - Change (v2, options) — Options now opens on the Project page only when `.kander-config.json` holds a project customization. A file that has only the `server` and `project` keys that `kander init` writes, with or without retired keys such as `rules` or `install_rules`, opens on the Global page. Any other key, for example `kanban_agents`, `models`, or `review_stages`, still opens the Project page, and you can still switch to it by hand.
 
 - Fix (v2, options) — Saving the Global page of Options no longer drops values it does not edit from the global `config.json`. The edit buffer started from the defaults and copied only some sections, so a save deleted `server.url`, `project.name`, and `host.name`, and, when no server policy applied, reset `git.branch_mode` and `issue.result_on_done` to their defaults, which the panel also showed. The buffer now carries `server`, `project`, `host`, `git`, and `issue` over from the file, and only the values you change in the panel change.
