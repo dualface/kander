@@ -212,18 +212,25 @@ func (s *Session) noteOverride(path []string, value any) error {
 	}
 	err := s.applyOverlaySet(path, value)
 	if err != nil {
-		// Keep invalid edits visible and dirty. Save validates this same candidate
-		// and reports the error instead of silently publishing the old overlay.
-		config.OverlaySet(s.overlayRaw, value, path...)
-		s.OverlayDirty = true
-		s.overlayDraft = true
-		// Model inputs may still reference a map replaced by a previous merge.
-		// Rebuild the visible draft from raw edits rather than that old map.
-		if draft, draftErr := s.previewOverlayDraft(s.overlayRaw); draftErr == nil {
-			s.setConfig(draft)
-		}
+		s.keepOverlayDraft(func(overlay map[string]any) {
+			config.OverlaySet(overlay, value, path...)
+		})
 	}
 	return err
+}
+
+// keepOverlayDraft applies an edit the merge refused to the Project buffer, so it
+// stays visible and dirty. Save validates the same candidate and reports the error
+// instead of silently publishing the old overlay.
+func (s *Session) keepOverlayDraft(edit func(map[string]any)) {
+	edit(s.overlayRaw)
+	s.OverlayDirty = true
+	s.overlayDraft = true
+	// Model inputs may still reference a map replaced by a previous merge.
+	// Rebuild the visible draft from raw edits rather than that old map.
+	if draft, err := s.previewOverlayDraft(s.overlayRaw); err == nil {
+		s.setConfig(draft)
+	}
 }
 
 // OptionsSectionOverlayRoots lists the overlay paths owned by one Options page.

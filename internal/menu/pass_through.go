@@ -165,29 +165,43 @@ func (s *Session) holdOverlay(position modelPosition, agent string) {
 	s.passingOverlay[positionAgent{position, agent}] = prior
 }
 
-// restorePriorOverlay puts a passed agent back in a Project overlay and reports
-// whether the agent was passed.
-func (s *Session) restorePriorOverlay(overlay map[string]any, position modelPosition, agent string) bool {
+// takeBackOverlay edits the Project buffer for a selector that leaves a passed
+// agent: its keys are put back, then also applies the rest of the switch. It
+// reports false, changing nothing, when the agent was not passed. An invalid draft
+// takes the edit too, because repairing the draft must not save what the pass wrote.
+func (s *Session) takeBackOverlay(position modelPosition, agent string, also func(map[string]any)) bool {
 	key := positionAgent{position, agent}
 	prior, ok := s.passingOverlay[key]
 	if !ok {
 		return false
 	}
+	edit := func(overlay map[string]any) {
+		prior.putBack(overlay, key)
+		if also != nil {
+			also(overlay)
+		}
+	}
+	if err := s.applyOverlayEdit(edit); err != nil {
+		s.keepOverlayDraft(edit)
+	}
 	delete(s.passingOverlay, key)
-	for _, field := range positionFields(position) {
-		path := []string{"models", position.kind, agent, field}
-		if value, had := prior.values[field]; had {
+	return true
+}
+
+func (p priorOverlay) putBack(overlay map[string]any, key positionAgent) {
+	for _, field := range positionFields(key.position) {
+		path := []string{"models", key.position.kind, key.agent, field}
+		if value, had := p.values[field]; had {
 			config.OverlaySet(overlay, value, path...)
 		} else {
 			config.OverlayDelete(overlay, path...)
 		}
 	}
-	for _, path := range prior.emptyObjects {
+	for _, path := range p.emptyObjects {
 		if !config.OverlayHas(overlay, path...) {
 			config.OverlaySet(overlay, map[string]any{}, path...)
 		}
 	}
-	return true
 }
 
 // overlayPaths are the Project overlay paths a position of an agent is stored at:

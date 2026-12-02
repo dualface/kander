@@ -259,6 +259,46 @@ func TestProjectSaveKeepsTheGlobalTabPassing(t *testing.T) {
 	}, []string{"models", "kanban", "claude"})
 }
 
+// A Project overlay that does not merge stays a draft until it is repaired, and a
+// selector that leaves a passed agent meanwhile must still take its keys back.
+func TestProjectTabTakesPassedKeysBackFromAnInvalidDraft(t *testing.T) {
+	for _, position := range []switchPosition{executionPosition(), chatPosition()} {
+		t.Run(position.name, func(t *testing.T) {
+			// A TUI key edited over a config.json without a tui section does not merge.
+			s := sessionOnTrimmedConfig(t, func(cfg *config.Config) {
+				codexChatWithClaudeDefaults(cfg)
+				claudeWithCLIDefaults(cfg)
+			}, nil, "tui")
+			setTarget(t, s, config.TargetOverlay)
+			position.setAgent(s, "claude")
+			if err := s.SetTUIField("theme", "dark"); err == nil {
+				t.Fatal("fixture needs an invalid draft")
+			}
+			position.setAgent(s, "grok")
+			if err := s.RestoreSection("interface"); err != nil {
+				t.Fatal(err)
+			}
+			overlay := savedOverlay(t, s, s.OverlayLocation.Path)
+			for _, kind := range []string{"kanban", "chat"} {
+				if config.OverlayHas(overlay, "models", kind, "claude") {
+					t.Fatalf("passed keys reached the file: %#v", overlay)
+				}
+			}
+			cfg, err := config.MergeOverlayOnRaw(s.scopeRaw, overlay)
+			if err != nil {
+				t.Fatal(err)
+			}
+			selected := cfg.ChatAgent
+			if position.name == "execution" {
+				selected = cfg.KanbanAgents["large"]
+			}
+			if selected != "grok" {
+				t.Fatalf("selected=%q overlay=%#v", selected, overlay)
+			}
+		})
+	}
+}
+
 func TestRestoringInheritanceEndsPassing(t *testing.T) {
 	restores := map[string]func(*Session) error{
 		"one field": func(s *Session) error { return s.RestoreInherit("kanban_agents", "large") },

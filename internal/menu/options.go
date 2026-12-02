@@ -360,13 +360,18 @@ func (s *Session) SetExecutionAgent(scale, agent string) {
 		}
 		return
 	}
-	_ = s.applyOverlayEdit(func(candidate map[string]any) {
-		// An agent this version does not know keeps its model overrides.
-		if prev != "" && switched && !s.restorePriorOverlay(candidate, position, prev) && config.HasAgent(s.Config, prev) {
-			deleteKanbanScaleModelKeys(candidate, prev, scale)
-		}
+	pin := func(candidate map[string]any) {
 		config.OverlaySet(candidate, agent, "kanban_agents", scale)
-	})
+	}
+	if !switched || !s.takeBackOverlay(position, prev, pin) {
+		_ = s.applyOverlayEdit(func(candidate map[string]any) {
+			// An agent this version does not know keeps its model overrides.
+			if prev != "" && switched && config.HasAgent(s.Config, prev) {
+				deleteKanbanScaleModelKeys(candidate, prev, scale)
+			}
+			pin(candidate)
+		})
+	}
 	if switched {
 		s.holdOverlay(position, agent)
 	}
@@ -632,9 +637,7 @@ func (s *Session) SetChatAgent(agent string) {
 		// agent has saved: without a models.chat section in config.json, one
 		// Project Chat override ends the derived entries of every other agent.
 		if s.EditingOverlay() {
-			_ = s.applyOverlayEdit(func(candidate map[string]any) {
-				s.restorePriorOverlay(candidate, position, previous)
-			})
+			s.takeBackOverlay(position, previous, nil)
 		}
 		picked = s.switchedModels(position, agent)
 		if s.EditingOverlay() {
