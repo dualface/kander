@@ -10,8 +10,24 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
+// preserveBoundLanguage restores the bound config language when t ends:
+// Session.SetLanguage and the commands run in this process bind it for the whole
+// process.
+func preserveBoundLanguage(t *testing.T) {
+	t.Helper()
+	bound := config.BoundConfigLanguage()
+	t.Cleanup(func() {
+		if bound == "" {
+			config.BindConfigLanguage(nil)
+			return
+		}
+		config.BindConfigLanguage(&config.Config{Language: bound})
+	})
+}
+
 func tempOverlaySession(t *testing.T) (*Session, string) {
 	t.Helper()
+	preserveBoundLanguage(t)
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
@@ -30,6 +46,19 @@ func tempOverlaySession(t *testing.T) (*Session, string) {
 		t.Fatal(err)
 	}
 	return session, loc.Path
+}
+
+func TestTempOverlaySessionRestoresTheBoundLanguage(t *testing.T) {
+	// Start from a known binding, whatever ran before this test.
+	preserveBoundLanguage(t)
+	config.BindConfigLanguage(&config.Config{Language: "en"})
+	t.Run("switch", func(t *testing.T) {
+		session, _ := tempOverlaySession(t)
+		session.SetLanguage("ja")
+	})
+	if got := config.BoundConfigLanguage(); got != "en" {
+		t.Fatalf("BoundConfigLanguage() = %q after the subtest, want en", got)
+	}
 }
 
 // tempProjectTabSession is tempOverlaySession switched to the Project tab.

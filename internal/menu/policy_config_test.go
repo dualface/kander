@@ -52,6 +52,7 @@ type policyConfigResult struct {
 
 func runPolicyConfigJSON(t *testing.T) policyConfigResult {
 	t.Helper()
+	preserveBoundLanguage(t)
 	code, stdout, stderr := commandtest.Capture(func() int { return commandtest.Run(NewConfigCommand(), "--json") })
 	if code != 0 || stderr != "" {
 		t.Fatalf("code=%d stderr=%q", code, stderr)

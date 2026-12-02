@@ -71,6 +71,7 @@ type configRun struct {
 
 func runConfigCommand(t *testing.T, args ...string) configRun {
 	t.Helper()
+	preserveBoundLanguage(t)
 	code, stdout, stderr := commandtest.Capture(func() int { return commandtest.Run(NewConfigCommand(), args...) })
 	return configRun{code, stdout, stderr}
 }
@@ -459,6 +460,7 @@ func TestDoctorListsIgnoredContentAndStaysHealthy(t *testing.T) {
 }
 
 func TestDoctorTextListsIgnoredContent(t *testing.T) {
+	preserveBoundLanguage(t)
 	h := newHarness(t)
 	doc := forwardCompatDocument(t, true)
 	doc["launcher"] = "foreground"

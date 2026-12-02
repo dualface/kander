@@ -19,6 +19,7 @@ import (
 
 func runDoctorJSON(t *testing.T) (int, string, string) {
 	t.Helper()
+	preserveBoundLanguage(t)
 	return commandtest.Capture(func() int { return commandtest.Run(NewDoctorCommand(), "--json") })
 }
 
