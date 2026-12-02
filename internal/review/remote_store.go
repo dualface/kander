@@ -127,6 +127,26 @@ func (s *remoteReviewStore) Snapshot(id string) (board.Snapshot, error) {
 	return board.Snapshot{Entry: board.Entry{TaskID: id, State: value.State, Kind: board.MetadataFrom(value.Text, board.FieldSize)}, Text: value.Text, Revision: value.Revision, OperationID: value.OperationID}, err
 }
 
+// AdvanceBatch advances a planned batch with the authority of every plan member, as the
+// advance action of `kander review` does.
+func (s *remoteReviewStore) AdvanceBatch(request board.ReviewBatchAdvance) error {
+	ctx := context.Background()
+	batch, err := s.Batch(request.BatchID)
+	if err != nil {
+		return err
+	}
+	var plan board.ReviewPlan
+	if err := readRemoteResource(ctx, s.session, "plans", batch.PlanID, &plan); err != nil {
+		return err
+	}
+	proof, err := s.session.ReviewAuthority(ctx, "review-advance", request, plan.TaskIDs)
+	if err != nil {
+		return err
+	}
+	_, err = s.session.Project.ReviewAction(ctx, client.NewKey(), "advance", request, proof)
+	return err
+}
+
 // Authorize obtains the authority a prepare of input needs, holder confirmation included, and
 // writes no run. A later Prepare of the same input finds the authority already given.
 func (s *remoteReviewStore) Authorize(input board.ReviewInput, requirements map[string]string, advance *board.ReviewAdvance, originals map[string][]byte, version string) error {

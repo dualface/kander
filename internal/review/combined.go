@@ -2,6 +2,7 @@ package review
 
 import (
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/board"
@@ -147,6 +148,17 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 		resolved[1] = security.Render()
 	}
 	ctx.resolved = resolved[0]
+	// A replay recognizes the advance it made before writing the runs, so it sends what they recorded.
+	if options.advanceFile != "" {
+		advanced, err := advanceCombinedBatch(ctx, store, options)
+		if err != nil {
+			userError(err.Error())
+			return 2
+		}
+		if advanced {
+			options.advanceFile = ""
+		}
+	}
 	// Both runs are prepared before the reviewer starts, so an interrupted execution leaves both
 	// for the same recovery. Before either is written, the authority of both prepares is
 	// obtained: when holders must confirm, a wait for either confirmation leaves no run behind,
@@ -371,4 +383,45 @@ func firstFailure(codes ...int) int {
 		}
 	}
 	return 0
+}
+
+// reviewBatchAdvancer is a store that advances a planned batch on its own, with the authority of
+// every plan member, as `kander review advance` does.
+type reviewBatchAdvancer interface {
+	AdvanceBatch(request board.ReviewBatchAdvance) error
+}
+
+// advanceCombinedBatch moves the target of a planned batch before either combined run is written.
+// The advance rewrites the plan copy of every member card, which changes the card revisions that
+// holder confirmations bind; done with the PMQA prepare, it would leave the Security prepare
+// waiting for a confirmation of the new revisions behind a lone PMQA run. A batch that already
+// ends with this very advance, from an earlier attempt, is not advanced again. advanced reports
+// that the prepares go without the advance; an unplanned batch, a store without the operation,
+// and a batch on another target leave the advance to the PMQA prepare, which decides as before.
+func advanceCombinedBatch(ctx reviewContext, store reviewStore, options archiveOptions) (advanced bool, err error) {
+	advancer, ok := store.(reviewBatchAdvancer)
+	if !ok {
+		return false, nil
+	}
+	var advance board.ReviewAdvance
+	if err := readArchiveJSON(options.advanceFile, &advance); err != nil {
+		return false, err
+	}
+	batch, err := store.Batch(options.batchID)
+	if err != nil || batch.PlanID == "" {
+		return false, nil
+	}
+	switch {
+	case batch.TargetCommit == advance.Target && len(batch.Advances) > 0 && reflect.DeepEqual(batch.Advances[len(batch.Advances)-1], advance):
+		return true, nil
+	case batch.TargetCommit != advance.PreviousTarget:
+		return false, nil
+	}
+	if err := validateReviewAdvance(ctx, advance, batch.TaskIDs); err != nil {
+		return false, err
+	}
+	if err := advancer.AdvanceBatch(board.ReviewBatchAdvance{BatchID: batch.BatchID, ExpectedRevision: batch.Revision, Advance: advance}); err != nil {
+		return false, err
+	}
+	return true, nil
 }
