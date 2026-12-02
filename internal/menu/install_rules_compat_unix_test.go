@@ -19,6 +19,7 @@ import (
 // custom agents usable, and are dropped on Options scope and overlay saves without writing
 // anything into agent directories.
 func TestOptionsAndDoctorCompatWithLegacyInstallRules(t *testing.T) {
+	preserveBoundLanguage(t)
 	isolateOverlay(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)

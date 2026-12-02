@@ -124,6 +124,7 @@ func TestDoctorJSONCarriesTheOtherBinaryWarning(t *testing.T) {
 
 // kander install run by another binary writes nothing and exits non-zero with the brew command.
 func TestInstallWithAnotherBinaryStops(t *testing.T) {
+	preserveBoundLanguage(t)
 	env := newSetupEnv(t)
 	stubOtherBinary(t, install.BrewFormulaBeta)
 	order := flowSeams(t)
@@ -144,6 +145,7 @@ func TestInstallWithAnotherBinaryStops(t *testing.T) {
 
 // Reading the language for the refusal leaves an empty project overlay and takes no lock.
 func TestInstallWithAnotherBinaryKeepsAnEmptyOverlay(t *testing.T) {
+	preserveBoundLanguage(t)
 	env := newSetupEnv(t)
 	writeScopeConfig(t, map[string]any{"language": "en"})
 	project := t.TempDir()

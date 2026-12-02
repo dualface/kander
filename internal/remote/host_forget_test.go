@@ -28,6 +28,15 @@ import (
 
 func forgetSetup(t *testing.T) string {
 	t.Helper()
+	// host forget binds the configuration language for the whole process.
+	bound := config.BoundConfigLanguage()
+	t.Cleanup(func() {
+		if bound == "" {
+			config.BindConfigLanguage(nil)
+			return
+		}
+		config.BindConfigLanguage(&config.Config{Language: bound})
+	})
 	isolatePolicyCommands(t)
 	c := newPolicyClient(t, "http://configured.invalid:7979", func(c *config.Config) { c.Project.Name = "" })
 	t.Setenv("HTTP_PROXY", "")
