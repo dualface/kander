@@ -189,12 +189,18 @@ func TestRemoteCombinedReviewWaitsForEveryConfirmationBeforeWriting(t *testing.T
 // client's session and the card.
 func addRemoteHolderCard(t *testing.T, session *remote.Session, group string) (*remote.Session, api.Task) {
 	t.Helper()
-	other, err := client.New(session.ServerURL, "host-b")
+	return addRemoteHolderCardAs(t, session, group, "host-b", "remote-review-two", "review-execution-two")
+}
+
+// addRemoteHolderCardAs is addRemoteHolderCard for the client clientID, a card slug and an execution.
+func addRemoteHolderCardAs(t *testing.T, session *remote.Session, group, clientID, slug, execution string) (*remote.Session, api.Task) {
+	t.Helper()
+	other, err := client.New(session.ServerURL, clientID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	holder := &remote.Session{Client: other, Project: other.Project(session.Info.ID), Info: session.Info, ServerURL: session.ServerURL, Home: t.TempDir()}
-	second, err := holder.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "remote-review-two", Title: "Remote review two", Language: "en"})
+	second, err := holder.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: slug, Title: "Remote review " + slug, Language: "en"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +213,7 @@ func addRemoteHolderCard(t *testing.T, session *remote.Session, group string) (*
 	if _, err := holder.Project.Move(t.Context(), "", second.TaskID, api.Move{State: "todo"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	grant, err := holder.Project.Claim(t.Context(), "", second.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: other.ClientID(), ExecutionID: "review-execution-two", Owner: "codex"})
+	grant, err := holder.Project.Claim(t.Context(), "", second.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: other.ClientID(), ExecutionID: execution, Owner: "codex"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,11 +279,11 @@ func TestRemoteCombinedReviewAdvancesAPlannedBatchBeforeWriting(t *testing.T) {
 	ids := []string{task.TaskID, second.TaskID}
 	plan := board.ReviewPlan{Schema: 1, PlanID: "combined-plan", Author: "coordinator", Basis: "combined advance", CWD: "project:" + session.Info.ID, ReportLanguage: "en", TaskIDs: ids,
 		Batches: []board.ReviewPlanBatch{{BatchID: "combined-batch", TaskIDs: ids, Base: base, TargetCommit: head, Requirements: map[string]string{"PMQA": "required", "Security": "required"}}}}
-	planned := false
-	for attempt := 0; attempt < 3 && !planned; attempt++ {
+	created := false
+	for attempt := 0; attempt < 3 && !created; attempt++ {
 		_, err := sendReviewPlan(t.Context(), session, plan)
 		if err == nil {
-			planned = true
+			created = true
 			break
 		}
 		id := regexp.MustCompile(`review-[0-9a-f]{64}`).FindString(err.Error())
@@ -288,7 +294,7 @@ func TestRemoteCombinedReviewAdvancesAPlannedBatchBeforeWriting(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !planned {
+	if !created {
 		t.Fatal("plan not created")
 	}
 	next := commitFile(t, repo, "fix.txt", "fix", "fix")
@@ -350,5 +356,46 @@ func TestRemoteCombinedReviewAdvancesAPlannedBatchBeforeWriting(t *testing.T) {
 	}
 	if batch := readBatch(); len(batch.Advances) != 1 {
 		t.Fatalf("batch after replay %+v", batch)
+	}
+}
+
+// TestRemoteCombinedReplayKeepsTheRecordedAdvanceShape advances an unplanned batch with the PMQA
+// prepare from a file with an explicit empty foreign_commits; a plan then adopts the batch. A
+// replay of the same invocation sends the advance the PMQA run recorded and launches nothing, and a
+// replay with a different advance file is refused.
+func TestRemoteCombinedReplayKeepsTheRecordedAdvanceShape(t *testing.T) {
+	session, task, args, launches := remoteCombinedHarness(t, nil)
+	repo, base, head := args[9], args[10], args[11]
+	// A first attempt fails on its markers; both failed runs settle the batch at the head.
+	t.Setenv("FAKE_CODEX_REPORT", emptyStructuredReview)
+	if code, _, stderr := captureRun(t, args); code == 0 {
+		t.Fatalf("first attempt %d %s", code, stderr)
+	}
+	report, _, _ := combinedReport(t, board.ReviewFindings{}, board.ReviewFindings{})
+	t.Setenv("FAKE_CODEX_REPORT", report)
+	next := commitFile(t, repo, "fix.txt", "fix", "fix")
+	dir := t.TempDir()
+	advance := filepath.Join(dir, "advance.json")
+	if err := os.WriteFile(advance, []byte(`{"previous_target":"`+head+`","target":"`+next+`","reason":"retarget","deliveries":{"`+next+`":"`+task.TaskID+`"},"foreign_commits":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	retry := []string{"codex", "--task", task.TaskID, "--run-id", "retry", "--batch-id", "combined-batch", "--advance-file", advance, repo, base, next, "PMQA+Security", "Frozen remote task"}
+	if code, _, stderr := captureRun(t, retry); code != 0 {
+		t.Fatalf("advance %d %s", code, stderr)
+	}
+	launched := launchCount(t, launches)
+	plan := board.ReviewPlan{Schema: 1, PlanID: "adopting-plan", Author: "coordinator", Basis: "adopt", CWD: "project:" + session.Info.ID, ReportLanguage: "en", TaskIDs: []string{task.TaskID},
+		Batches: []board.ReviewPlanBatch{{BatchID: "combined-batch", TaskIDs: []string{task.TaskID}, Base: base, TargetCommit: next, Requirements: map[string]string{"PMQA": "required", "Security": "required"}}}}
+	if _, err := sendReviewPlan(t.Context(), session, plan); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := captureRun(t, retry); code != 0 || launchCount(t, launches) != launched {
+		t.Fatalf("replay after adoption: %d launches=%d %s", code, launchCount(t, launches), stderr)
+	}
+	other := writeEvidenceTestJSON(t, dir, "other.json", board.ReviewAdvance{PreviousTarget: head, Target: next, Reason: "another reason", Deliveries: map[string]string{next: task.TaskID}})
+	changed := append([]string(nil), retry...)
+	changed[8] = other
+	if code, _, stderr := captureRun(t, changed); code == 0 || launchCount(t, launches) != launched {
+		t.Fatalf("replay with another advance: %d %s", code, stderr)
 	}
 }

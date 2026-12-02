@@ -446,3 +446,40 @@ func TestSplitCombinedReport(t *testing.T) {
 		}
 	}
 }
+
+// advanceGateStore is a store whose planned batch already ends with an advance, so
+// advanceCombinedBatch decides only on the member set.
+type advanceGateStore struct {
+	reviewStore
+	batch     board.ReviewBatch
+	remaining []string
+}
+
+func (s advanceGateStore) Batch(string) (board.ReviewBatch, error)     { return s.batch, nil }
+func (s advanceGateStore) Remaining([]string) ([]string, error)        { return s.remaining, nil }
+func (s advanceGateStore) AdvanceBatch(board.ReviewBatchAdvance) error { return nil }
+
+func TestCombinedAdvanceGateDropsExcludedMembers(t *testing.T) {
+	head, next := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	advance := board.ReviewAdvance{PreviousTarget: head, Target: next, Reason: "retarget", Deliveries: map[string]string{next: "one"}}
+	file := filepath.Join(t.TempDir(), "advance.json")
+	if err := os.WriteFile(file, []byte(`{"previous_target":"`+head+`","target":"`+next+`","reason":"retarget","deliveries":{"`+next+`":"one"},"foreign_commits":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	batch := board.ReviewBatch{PlanID: "plan", BatchID: "batch", TaskIDs: []string{"one", "two", "left"}, TargetCommit: next, Advances: []board.ReviewAdvance{advance}}
+	options := archiveOptions{tasks: []string{"two", "one"}, batchID: "batch", advanceFile: file}
+	for _, tc := range []struct {
+		remaining []string
+		want      bool
+	}{
+		// "left" has an audited exclusion: the two remaining members are the whole member set.
+		{[]string{"one", "two"}, true},
+		// Without the exclusion the invocation leaves out a member; the prepare decides.
+		{[]string{"one", "two", "left"}, false},
+	} {
+		got, err := advanceCombinedBatch(reviewContext{}, advanceGateStore{batch: batch, remaining: tc.remaining}, options, false, board.ReviewRun{})
+		if err != nil || got != tc.want {
+			t.Fatalf("remaining %v: advanced=%v err=%v", tc.remaining, got, err)
+		}
+	}
+}

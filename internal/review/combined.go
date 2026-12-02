@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
@@ -152,7 +151,7 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 	}
 	ctx.resolved = resolved[0]
 	if options.advanceFile != "" {
-		advanced, err := advanceCombinedBatch(ctx, store, options, replay)
+		advanced, err := advanceCombinedBatch(ctx, store, options, replay, existing[0])
 		if err != nil {
 			userError(err.Error())
 			return 2
@@ -162,13 +161,6 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 		}
 	}
 	executions, err := prepareCombinedRuns(ctx, options, rest, root, store, runIDs, existing, replay, resolved)
-	if replay && options.advanceFile != "" && api.IsCode(err, api.CodeIdempotencyMismatch) {
-		// The runs were prepared without the advance: their batch was adopted by a plan after an
-		// earlier attempt advanced it on its own. The other request shape is the recorded one or
-		// none is.
-		options.advanceFile = ""
-		executions, err = prepareCombinedRuns(ctx, options, rest, root, store, runIDs, existing, replay, resolved)
-	}
 	if err != nil {
 		userError(err.Error())
 		return 2
@@ -414,14 +406,33 @@ type reviewBatchAdvancer interface {
 // waiting for a confirmation of the new revisions behind a lone PMQA run. advanced reports that
 // the prepares go without the advance.
 //
-// The request shape depends only on facts that do not change between attempts: a planned batch
-// never sends the advance with a prepare, so a replay of its runs never does either, whatever the
-// batch target is now. Before the runs exist, a batch that already ends with this very advance
-// (compared in its wire form) is not advanced again. The advance goes with the PMQA prepare, which
-// checks it with the members in one transaction, for an unplanned batch, for a store without the
-// operation, for a batch on another target, and for a member set that is not exactly the batch's,
-// so a refused invocation never moves the target.
-func advanceCombinedBatch(ctx reviewContext, store reviewStore, options archiveOptions, replay bool) (advanced bool, err error) {
+// A replay sends what the PMQA run recorded: the advance when its input holds one, which the
+// identity check then compares; otherwise none, and the file must be the advance of the batch
+// history that moved the target to the recorded commit. Before the runs exist, a batch that
+// already ends with this very advance (compared in its wire form) is not advanced again. The
+// advance goes with the PMQA prepare, which checks it with the members in one transaction, for an
+// unplanned batch, for a store without the operation, for a batch on another target, and for a
+// member set the board would refuse, so a refused invocation never moves the target.
+func advanceCombinedBatch(ctx reviewContext, store reviewStore, options archiveOptions, replay bool, recorded board.ReviewRun) (advanced bool, err error) {
+	var advance board.ReviewAdvance
+	if err := readArchiveJSON(options.advanceFile, &advance); err != nil {
+		return false, err
+	}
+	if replay {
+		if recorded.Advance != nil {
+			return false, nil
+		}
+		batch, err := store.Batch(options.batchID)
+		if err != nil {
+			return false, err
+		}
+		for _, item := range batch.Advances {
+			if item.Target == recorded.Commit && sameAdvance(item, advance) {
+				return true, nil
+			}
+		}
+		return false, archiveError("combined advance file does not match the recorded runs")
+	}
 	advancer, ok := store.(reviewBatchAdvancer)
 	if !ok {
 		return false, nil
@@ -430,14 +441,13 @@ func advanceCombinedBatch(ctx reviewContext, store reviewStore, options archiveO
 	if err != nil || batch.PlanID == "" {
 		return false, nil
 	}
-	if replay {
-		return true, nil
-	}
-	var advance board.ReviewAdvance
-	if err := readArchiveJSON(options.advanceFile, &advance); err != nil {
+	// The members that left with an audited exclusion are dropped, as the board does when it
+	// checks the members a run names.
+	remaining, err := store.Remaining(batch.TaskIDs)
+	if err != nil {
 		return false, err
 	}
-	if !sameMembers(batch.TaskIDs, options.tasks) {
+	if !sameMembers(remaining, options.tasks) {
 		return false, nil
 	}
 	switch {
