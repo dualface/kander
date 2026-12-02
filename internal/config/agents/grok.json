@@ -106,5 +106,9 @@
   "large_effort": "xhigh",
   "small_effort": "high",
   "model": "",
-  "effort": "high"
+  "effort": "high",
+  "model_choices": [
+    {"id": "grok-4.7", "efforts": ["low", "medium", "high", "xhigh"]}
+  ],
+  "effort_choices": ["low", "medium", "high", "xhigh"]
 }

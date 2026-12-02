@@ -109,5 +109,13 @@
   "large_effort": "high",
   "small_effort": "medium",
   "model": "opus",
-  "effort": "high"
+  "effort": "high",
+  "model_choices": [
+    {"id": "fable[1m]", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+    {"id": "opus[1m]", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+    {"id": "sonnet[1m]", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+    {"id": "haiku"},
+    {"id": "opus"}
+  ],
+  "effort_choices": ["low", "medium", "high", "xhigh", "max"]
 }

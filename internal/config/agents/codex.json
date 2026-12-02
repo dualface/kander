@@ -97,5 +97,12 @@
   "large_effort": "high",
   "small_effort": "medium",
   "model": "gpt-5.6-sol",
-  "effort": "high"
+  "effort": "high",
+  "model_choices": [
+    {"id": "gpt-6.2-astra", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"]},
+    {"id": "gpt-6.2-sol", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"]},
+    {"id": "gpt-6-luna", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+    {"id": "gpt-5.6-sol"}
+  ],
+  "effort_choices": ["low", "medium", "high", "xhigh", "max", "ultra"]
 }

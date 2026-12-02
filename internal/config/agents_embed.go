@@ -109,6 +109,10 @@ type embeddedAgent struct {
 	SmallEffort      string   `json:"small_effort"`
 	Model            string   `json:"model"`
 	Effort           string   `json:"effort"`
+	// ModelChoices and EffortChoices are the predefined values the options panel
+	// offers; only built-in definitions declare them, see agents_choices.go.
+	ModelChoices  []ModelChoice `json:"model_choices"`
+	EffortChoices []string      `json:"effort_choices"`
 }
 
 var embeddedAgents = map[string]embeddedAgent{}
@@ -251,6 +255,9 @@ func parseEmbeddedAgentFile(fileName string, data []byte) (embeddedAgent, error)
 		return embeddedAgent{}, embedAgentError(fileName, "model")
 	}
 	if err := validateReviewDefinition(fileName, AgentDefinition{Args: &agent.Args, Review: &agent.Review.AgentReview}); err != nil {
+		return embeddedAgent{}, err
+	}
+	if err := validateChoices(fileName, agent); err != nil {
 		return embeddedAgent{}, err
 	}
 	return agent, nil

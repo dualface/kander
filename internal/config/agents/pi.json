@@ -78,5 +78,9 @@
   "large_effort": "high",
   "small_effort": "medium",
   "model": "",
-  "effort": "high"
+  "effort": "high",
+  "model_choices": [
+    {"id": "deepseek-flash", "efforts": ["low", "high", "max"]}
+  ],
+  "effort_choices": ["low", "medium", "high", "max"]
 }
