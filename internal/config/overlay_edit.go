@@ -48,7 +48,11 @@ var overlayBindingKeys = []string{"server", "project"}
 // customization: at least one top-level key left after the binding keys and the
 // retired keys are set aside. The input is never modified.
 func OverlayHasCustomization(overlay map[string]any) bool {
-	for key := range withoutRetiredKeys(overlay) {
+	// DropRetiredKeys also removes an agents object it leaves or finds empty, which
+	// withoutRetiredKeys skips when no retired field is present.
+	cleaned := CloneOverlay(overlay)
+	DropRetiredKeys(cleaned)
+	for key := range cleaned {
 		if !slices.Contains(overlayBindingKeys, key) {
 			return true
 		}

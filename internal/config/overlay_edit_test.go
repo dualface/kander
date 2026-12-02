@@ -329,6 +329,10 @@ func TestOverlayHasCustomization(t *testing.T) {
 			"project": map[string]any{"name": "x"},
 			"agents":  map[string]any{"helper": map[string]any{"install_rules": true}},
 		}, false},
+		{"binding and empty agents", map[string]any{
+			"project": map[string]any{"name": "x"},
+			"agents":  map[string]any{},
+		}, false},
 		{"kanban_agents", map[string]any{
 			"project":       map[string]any{"name": "x"},
 			"kanban_agents": map[string]any{"large": "codex"},
