@@ -292,7 +292,41 @@ func TestRemoteCombinedReviewAdvancesAPlannedBatchBeforeWriting(t *testing.T) {
 		t.Fatal("plan not created")
 	}
 	next := commitFile(t, repo, "fix.txt", "fix", "fix")
-	advance := writeEvidenceTestJSON(t, t.TempDir(), "advance.json", board.ReviewAdvance{PreviousTarget: head, Target: next, Reason: "retarget", Deliveries: map[string]string{next: task.TaskID}})
+	// An explicit empty foreign_commits is a valid advance file that the wire form omits.
+	advance := filepath.Join(t.TempDir(), "advance.json")
+	if err := os.WriteFile(advance, []byte(`{"previous_target":"`+head+`","target":"`+next+`","reason":"retarget","deliveries":{"`+next+`":"`+task.TaskID+`"},"foreign_commits":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	readBatch := func() board.ReviewBatch {
+		t.Helper()
+		var batch board.ReviewBatch
+		if err := readRemoteResource(t.Context(), session, "batches", "combined-batch", &batch); err != nil {
+			t.Fatal(err)
+		}
+		return batch
+	}
+	// An invocation that leaves out a member is refused and never moves the batch target, also
+	// once the other holder confirmed every publication it asked for.
+	partial := []string{"codex", "--task", task.TaskID, "--run-id", "partial", "--batch-id", "combined-batch", "--advance-file", advance, repo, base, next, "PMQA+Security", "Frozen remote task"}
+	publication := regexp.MustCompile(`review-[0-9a-f]{64}`)
+	for attempt := 0; ; attempt++ {
+		code, _, stderr := captureRun(t, partial)
+		if code == 0 || launchCount(t, launches) != 0 || attempt > 4 {
+			t.Fatalf("partial: %d %s", code, stderr)
+		}
+		ids := publication.FindAllString(stderr, -1)
+		if len(ids) == 0 {
+			break
+		}
+		for _, id := range ids {
+			if _, err := holder.ConfirmReviewPublication(t.Context(), id, second.TaskID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if batch := readBatch(); batch.TargetCommit != head || len(batch.Advances) != 0 {
+		t.Fatalf("partial moved the batch: %+v", batch)
+	}
 	combined := []string{"codex", "--task", task.TaskID, "--task", second.TaskID, "--run-id", "combined", "--batch-id", "combined-batch", "--advance-file", advance, repo, base, next, "PMQA+Security", "Frozen remote task"}
 	confirmRemoteAttempts(t, session, holder, second.TaskID, combined, launches, "combined-pmqa", "combined-security")
 	if launchCount(t, launches) != 1 {
@@ -307,18 +341,14 @@ func TestRemoteCombinedReviewAdvancesAPlannedBatchBeforeWriting(t *testing.T) {
 			t.Fatalf("%s: %+v", id, run)
 		}
 	}
-	var batch board.ReviewBatch
-	if err := readRemoteResource(t.Context(), session, "batches", "combined-batch", &batch); err != nil {
-		t.Fatal(err)
-	}
-	if batch.TargetCommit != next || len(batch.Advances) != 1 {
+	if batch := readBatch(); batch.TargetCommit != next || len(batch.Advances) != 1 {
 		t.Fatalf("batch %+v", batch)
 	}
 	// The same run ID replays both runs: no launch and no second advance.
 	if code, _, stderr := captureRun(t, combined); code != 0 || launchCount(t, launches) != 1 {
 		t.Fatalf("replay: %d launches=%d %s", code, launchCount(t, launches), stderr)
 	}
-	if err := readRemoteResource(t.Context(), session, "batches", "combined-batch", &batch); err != nil || len(batch.Advances) != 1 {
-		t.Fatalf("batch after replay %+v %v", batch, err)
+	if batch := readBatch(); len(batch.Advances) != 1 {
+		t.Fatalf("batch after replay %+v", batch)
 	}
 }

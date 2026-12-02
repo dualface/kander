@@ -1,10 +1,13 @@
 package review
 
 import (
+	"bytes"
+	"encoding/json"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"strings"
 
+	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
@@ -148,9 +151,8 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 		resolved[1] = security.Render()
 	}
 	ctx.resolved = resolved[0]
-	// A replay recognizes the advance it made before writing the runs, so it sends what they recorded.
 	if options.advanceFile != "" {
-		advanced, err := advanceCombinedBatch(ctx, store, options)
+		advanced, err := advanceCombinedBatch(ctx, store, options, replay)
 		if err != nil {
 			userError(err.Error())
 			return 2
@@ -159,41 +161,17 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 			options.advanceFile = ""
 		}
 	}
-	// Both runs are prepared before the reviewer starts, so an interrupted execution leaves both
-	// for the same recovery. Before either is written, the authority of both prepares is
-	// obtained: when holders must confirm, a wait for either confirmation leaves no run behind,
-	// and the same run ID goes on once both are given.
-	var executions [2]*archiveExecution
-	for _, authorizeOnly := range []bool{true, false} {
-		for i, role := range combinedRoles {
-			runOptions := options
-			runOptions.runID = runIDs[i]
-			runOptions.authorizeOnly = authorizeOnly
-			if i > 0 {
-				// The batch target advances once, with the PMQA run; a replay maps it the same way.
-				runOptions.advanceFile = ""
-			}
-			findingsSchema := board.FindingsSchemaReceiver
-			if replay {
-				findingsSchema = existing[i].FindingsSchema
-			}
-			// Both requests carry the same report language in both passes, so the material the
-			// holders confirm is the material sent; the board resolves the language of each run.
-			runCtx := ctx
-			runCtx.role = role
-			runCtx.resolved = resolved[i]
-			fresh, err := archiveInvocation(&runCtx, runOptions, rest, root, findingsSchema, store)
-			if err == nil && !authorizeOnly && fresh == replay {
-				err = archiveError("combined run state mismatch")
-			}
-			if err != nil {
-				userError(err.Error())
-				return 2
-			}
-			if !authorizeOnly {
-				executions[i] = runCtx.archive
-			}
-		}
+	executions, err := prepareCombinedRuns(ctx, options, rest, root, store, runIDs, existing, replay, resolved)
+	if replay && options.advanceFile != "" && api.IsCode(err, api.CodeIdempotencyMismatch) {
+		// The runs were prepared without the advance: their batch was adopted by a plan after an
+		// earlier attempt advanced it on its own. The other request shape is the recorded one or
+		// none is.
+		options.advanceFile = ""
+		executions, err = prepareCombinedRuns(ctx, options, rest, root, store, runIDs, existing, replay, resolved)
+	}
+	if err != nil {
+		userError(err.Error())
+		return 2
 	}
 	ctx.reportLanguage = executions[0].run.ReportLanguage
 	if replay {
@@ -385,6 +363,45 @@ func firstFailure(codes ...int) int {
 	return 0
 }
 
+// prepareCombinedRuns prepares both runs before the reviewer starts, so an interrupted execution
+// leaves both for the same recovery. Before either is written, the authority of both prepares is
+// obtained: when holders must confirm, a wait for either confirmation leaves no run behind, and the
+// same run ID goes on once both are given.
+func prepareCombinedRuns(ctx reviewContext, options archiveOptions, rest []string, root string, store reviewStore, runIDs [2]string, existing [2]board.ReviewRun, replay bool, resolved [2]string) ([2]*archiveExecution, error) {
+	var executions [2]*archiveExecution
+	for _, authorizeOnly := range []bool{true, false} {
+		for i, role := range combinedRoles {
+			runOptions := options
+			runOptions.runID = runIDs[i]
+			runOptions.authorizeOnly = authorizeOnly
+			if i > 0 {
+				// The batch target advances once, with the PMQA run; a replay maps it the same way.
+				runOptions.advanceFile = ""
+			}
+			findingsSchema := board.FindingsSchemaReceiver
+			if replay {
+				findingsSchema = existing[i].FindingsSchema
+			}
+			// Both requests carry the same report language in both passes, so the material the
+			// holders confirm is the material sent; the board resolves the language of each run.
+			runCtx := ctx
+			runCtx.role = role
+			runCtx.resolved = resolved[i]
+			fresh, err := archiveInvocation(&runCtx, runOptions, rest, root, findingsSchema, store)
+			if err == nil && !authorizeOnly && fresh == replay {
+				err = archiveError("combined run state mismatch")
+			}
+			if err != nil {
+				return executions, err
+			}
+			if !authorizeOnly {
+				executions[i] = runCtx.archive
+			}
+		}
+	}
+	return executions, nil
+}
+
 // reviewBatchAdvancer is a store that advances a planned batch on its own, with the authority of
 // every plan member, as `kander review advance` does.
 type reviewBatchAdvancer interface {
@@ -394,25 +411,37 @@ type reviewBatchAdvancer interface {
 // advanceCombinedBatch moves the target of a planned batch before either combined run is written.
 // The advance rewrites the plan copy of every member card, which changes the card revisions that
 // holder confirmations bind; done with the PMQA prepare, it would leave the Security prepare
-// waiting for a confirmation of the new revisions behind a lone PMQA run. A batch that already
-// ends with this very advance, from an earlier attempt, is not advanced again. advanced reports
-// that the prepares go without the advance; an unplanned batch, a store without the operation,
-// and a batch on another target leave the advance to the PMQA prepare, which decides as before.
-func advanceCombinedBatch(ctx reviewContext, store reviewStore, options archiveOptions) (advanced bool, err error) {
+// waiting for a confirmation of the new revisions behind a lone PMQA run. advanced reports that
+// the prepares go without the advance.
+//
+// The request shape depends only on facts that do not change between attempts: a planned batch
+// never sends the advance with a prepare, so a replay of its runs never does either, whatever the
+// batch target is now. Before the runs exist, a batch that already ends with this very advance
+// (compared in its wire form) is not advanced again. The advance goes with the PMQA prepare, which
+// checks it with the members in one transaction, for an unplanned batch, for a store without the
+// operation, for a batch on another target, and for a member set that is not exactly the batch's,
+// so a refused invocation never moves the target.
+func advanceCombinedBatch(ctx reviewContext, store reviewStore, options archiveOptions, replay bool) (advanced bool, err error) {
 	advancer, ok := store.(reviewBatchAdvancer)
 	if !ok {
 		return false, nil
-	}
-	var advance board.ReviewAdvance
-	if err := readArchiveJSON(options.advanceFile, &advance); err != nil {
-		return false, err
 	}
 	batch, err := store.Batch(options.batchID)
 	if err != nil || batch.PlanID == "" {
 		return false, nil
 	}
+	if replay {
+		return true, nil
+	}
+	var advance board.ReviewAdvance
+	if err := readArchiveJSON(options.advanceFile, &advance); err != nil {
+		return false, err
+	}
+	if !sameMembers(batch.TaskIDs, options.tasks) {
+		return false, nil
+	}
 	switch {
-	case batch.TargetCommit == advance.Target && len(batch.Advances) > 0 && reflect.DeepEqual(batch.Advances[len(batch.Advances)-1], advance):
+	case batch.TargetCommit == advance.Target && len(batch.Advances) > 0 && sameAdvance(batch.Advances[len(batch.Advances)-1], advance):
 		return true, nil
 	case batch.TargetCommit != advance.PreviousTarget:
 		return false, nil
@@ -424,4 +453,24 @@ func advanceCombinedBatch(ctx reviewContext, store reviewStore, options archiveO
 		return false, err
 	}
 	return true, nil
+}
+
+// sameAdvance compares two advances in their wire form, where an empty foreign_commits is omitted.
+func sameAdvance(a, b board.ReviewAdvance) bool {
+	x, errA := json.Marshal(a)
+	y, errB := json.Marshal(b)
+	return errA == nil && errB == nil && bytes.Equal(x, y)
+}
+
+// sameMembers reports whether two task ID lists hold the same IDs.
+func sameMembers(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for _, id := range b {
+		if !slices.Contains(a, id) {
+			return false
+		}
+	}
+	return true
 }
