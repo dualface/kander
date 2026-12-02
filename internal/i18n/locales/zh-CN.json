@@ -52,7 +52,7 @@
   "config.agent_discovery_only": "session.discovery 仅适用于 mode discovered。",
   "config.agent_session_required": "自定义 argv 模板必须显式设置 session.mode。",
   "config.agent_resume": "请提供 args.resume 或声明 session.mode=none。",
-  "config.agent_no_resume": "Agent {{.V0}} 使用 session.mode=none：kander resume 不能原生续跑原会话。对已停止的执行，kander resume 会开一个不带原上下文的新会话；也可用 kander resume --agent 接管。",
+  "config.agent_no_resume": "Agent {{.V0}} 使用 session.mode=none：kander resume 不能原生续跑原会话。本机确认执行在启动完成后已停止时，kander resume 会开一个不带原上下文的新会话，但 foreground 与 console 启动方式除外；这两种方式请用 kander resume --agent 接管，其他情况也可以接管。",
   "config.agent_review_pair": "args.review 与 review 必须同时声明。",
   "config.agent_review_field": "{{.V0}} 无效：{{.V1}}",
   "config.agent_review_reserved_path": "{{.V0}} 与保留的审核运行时路径 {{.V1}} 冲突。",

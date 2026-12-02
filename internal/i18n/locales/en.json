@@ -52,7 +52,7 @@
   "config.agent_discovery_only": "session.discovery is only valid with mode discovered.",
   "config.agent_session_required": "Custom argv templates require an explicit session.mode.",
   "config.agent_resume": "Provide args.resume or declare session.mode=none.",
-  "config.agent_no_resume": "Agent {{.V0}} uses session.mode=none: kander resume cannot restore its original session. On a stopped execution, kander resume starts a new session without the previous context; kander resume --agent can also take the card over.",
+  "config.agent_no_resume": "Agent {{.V0}} uses session.mode=none: kander resume cannot restore its original session. If this host confirmed the execution stopped after a finished start, kander resume starts a new session without the previous context, but not with the foreground or console launcher; there, take the card over with kander resume --agent, which is also possible otherwise.",
   "config.agent_review_pair": "args.review and review must be declared together.",
   "config.agent_review_field": "{{.V0}} is invalid: {{.V1}}",
   "config.agent_review_reserved_path": "{{.V0}} conflicts with reserved review runtime path {{.V1}}.",
