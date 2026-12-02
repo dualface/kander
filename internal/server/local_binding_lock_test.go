@@ -191,6 +191,11 @@ func TestLocalBindingWriteRacesNoRegistryReader(t *testing.T) {
 	g := installBindingGate(f)
 	done := registerLocal(f, api.RegisterProject{Name: "golf", Local: bindingLocal()})
 	g.waitScan(t)
+	// A scan under Server.mu would block the reader below until the release
+	// it waits for; fail at once instead (the gate cleanup releases the scan).
+	if !<-g.scanFree {
+		t.Fatal("the in-flight work scan ran under Server.mu")
+	}
 	stop := make(chan struct{})
 	started := make(chan struct{})
 	reader := make(chan struct{})
@@ -217,8 +222,16 @@ func TestLocalBindingWriteRacesNoRegistryReader(t *testing.T) {
 		stopOnce.Do(func() { close(stop) })
 		<-reader
 	}
-	t.Cleanup(stopReader)
-	<-started
+	// Release the scan before waiting for the reader: it may wait for Server.mu.
+	t.Cleanup(func() {
+		g.open()
+		stopReader()
+	})
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the registry reader never completed a read during the scan")
+	}
 	g.open()
 	answer := awaitBinding(t, done)
 	stopReader()
