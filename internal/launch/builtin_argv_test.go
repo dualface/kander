@@ -137,6 +137,13 @@ func TestBuiltinAgentArgumentsMatchPreChangeOutput(t *testing.T) {
 					}
 					t.Run(name, func(t *testing.T) {
 						got, err := agentArguments(agent, model, kind, AgentSession{Agent: agent, Reference: ref}, resume, cfg)
+						if resume && !hasSession && resumableAgent(t, cfg, agent) {
+							// Resuming without a session ID continues no session.
+							if err == nil || got != nil {
+								t.Fatalf("args=%q err=%v, want an error and no arguments", got, err)
+							}
+							return
+						}
 						if err != nil {
 							t.Fatal(err)
 						}

@@ -2,6 +2,7 @@ package launch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -117,9 +118,26 @@ func probeRemoteAdoptPane(ctx context.Context, backend terminal.Backend, pane st
 
 func scanRemoteAdoptSession(ctx context.Context, repairer sessionMarkerRepairer, service *remote.Session, credential remote.Credential, state api.ExecutionState, cwd, stop string) (string, error) {
 	task := credential.TaskID
-	floor, err := remoteAdoptSessionFloor(board.MetadataFrom(state.Task.Text, board.FieldStartedAt))
+	candidates, err := proveLaunchSession(ctx, repairer, service, credential, board.MetadataFrom(state.Task.Text, board.FieldStartedAt), cwd)
 	if err != nil {
 		return "", launchError("launch.adopt_session_scan_failed", task, err.Error(), stop)
+	}
+	if len(candidates) != 1 {
+		return "", launchError("launch.adopt_session_unproven", task, strconv.Itoa(len(candidates)), stop)
+	}
+	return candidates[0], nil
+}
+
+// proveLaunchSession lists the sessions that the launch of the credential's
+// execution may have created: those the provider finds in the launch
+// directory, created no earlier than the card's STARTED_AT allows, whose first
+// user message is this task's instruction. Exactly one candidate proves the
+// session. Adoption and the native resume of a bare session share it, so both
+// prove a session under the same conditions.
+func proveLaunchSession(ctx context.Context, repairer sessionMarkerRepairer, service *remote.Session, credential remote.Credential, startedAt, cwd string) ([]string, error) {
+	floor, err := remoteAdoptSessionFloor(startedAt)
+	if err != nil {
+		return nil, err
 	}
 	launchDir := credential.Worktree
 	var taskFile string
@@ -130,24 +148,17 @@ func scanRemoteAdoptSession(ctx context.Context, repairer sessionMarkerRepairer,
 		// current execution's prompt distinguishes them.
 		taskFile, err = service.TaskLaunchFile(ctx, credential)
 		if err != nil {
-			return "", launchError("launch.adopt_session_scan_failed", task, err.Error(), stop)
+			return nil, err
 		}
 		if taskFile == "" {
-			return "", launchError("launch.adopt_session_scan_failed", task, t("launch.adopt_launch_receipt_missing"), stop)
+			return nil, errors.New(t("launch.adopt_launch_receipt_missing"))
 		}
 	}
-	scan, err := repairer.AdoptionScan(task, launchDir, taskFile, floor)
+	scan, err := repairer.AdoptionScan(credential.TaskID, launchDir, taskFile, floor)
 	if err != nil {
-		return "", launchError("launch.adopt_session_scan_failed", task, err.Error(), stop)
+		return nil, err
 	}
-	candidates, err := scan.Candidates(ctx)
-	if err != nil {
-		return "", launchError("launch.adopt_session_scan_failed", task, err.Error(), stop)
-	}
-	if len(candidates) != 1 {
-		return "", launchError("launch.adopt_session_unproven", task, strconv.Itoa(len(candidates)), stop)
-	}
-	return candidates[0], nil
+	return scan.Candidates(ctx)
 }
 
 func remoteAdoptSessionFloor(startedAt string) (time.Time, error) {

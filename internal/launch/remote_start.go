@@ -245,13 +245,22 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if err != nil {
 		return result, err
 	}
+	// A native resume of a bare session proves the session first; when it
+	// cannot, it starts a new session and records it as a start does.
+	newSessionWarning := ""
+	if input.Native && provider.Resumable() && agentSession.Reference == "" {
+		ctx, cancel := call()
+		agentSession, newSessionWarning = proveNativeResumeSession(ctx, provider, session, *restart.Subject, agentSession, board.MetadataFrom(original, board.FieldStartedAt), cwd)
+		cancel()
+	}
+	resumeSession := input.Native && newSessionWarning == ""
 	initialSession := agentSession.Render()
 	// A launch that discovers the session on a launcher that marks or reports
 	// it records the discovered id on the server card, the execution record,
 	// the journal, and the credential alike. Otherwise routing, dismiss, and
 	// native resume compare a bare agent name against the full identity.
 	caps := plan.capabilities()
-	persistSession := !input.Native && sessionDiscovers(provider) && (sessionPersists(provider) || caps.SessionReport || caps.PaneMetadata)
+	persistSession := !resumeSession && sessionDiscovers(provider) && (sessionPersists(provider) || caps.SessionReport || caps.PaneMetadata)
 	discoverSession := caps.PaneMetadata || persistSession
 	launchFacts := sessionLaunch{
 		TaskID: task.TaskID, CWD: projectDir, Program: program,
@@ -314,7 +323,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		return result, err
 	}
 	launchFacts.Prompt = prompt
-	args, err := execArguments(choice, agentSession, input.Native, cfg)
+	args, err := execArguments(choice, agentSession, resumeSession, cfg)
 	if err != nil {
 		return result, err
 	}
@@ -601,6 +610,9 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	taskFileHandedOff = true
 	if input.Native && !provider.Resumable() {
 		result.Warnings = append(result.Warnings, t("launch.native_resume_new_session", agentName)+"\n")
+	}
+	if newSessionWarning != "" {
+		result.Warnings = append(result.Warnings, newSessionWarning+"\n")
 	}
 	if outcome.Process != nil {
 		credential.AgentPID = outcome.Process.Pid

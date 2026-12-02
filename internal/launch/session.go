@@ -102,6 +102,11 @@ func expandAgentInvocation(agent, modelID, effort string, session AgentSession, 
 	if definition.Args == nil {
 		return nil, launchError("launch.unsupported_agent", agent)
 	}
+	// Resuming without a session ID either passes an empty session argument or
+	// drops the session flag, and neither continues a session.
+	if resume && provider.Resumable() && session.Reference == "" {
+		return nil, launchError("launch.resume_session_reference_missing", agent)
+	}
 	template := definition.Args.Start
 	if resume && provider.Resumable() {
 		template = definition.Args.Resume
