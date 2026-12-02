@@ -100,9 +100,11 @@ type Session struct {
 	// modelMemory holds the latest model values per position and agent; it lives
 	// and ends with the session.
 	modelMemory map[modelMemoryKey]string
-	// passing holds what the Global tab's selected agents had before the selector
-	// reached them, until the user edits their models or saves.
-	passing map[positionAgent]priorModels
+	// passing and passingOverlay hold what the selected agents of the Global and
+	// the Project tab had before the selector reached them, until the user edits
+	// their models or saves that tab.
+	passing        map[positionAgent]priorModels
+	passingOverlay map[positionAgent]priorOverlay
 }
 
 // NewSession probes agents and launchers, and prepares the editable config from existing.
@@ -318,10 +320,11 @@ func (s *Session) ReviewerChoicesFor(current string) []Choice {
 }
 
 // SetExecutionAgent sets the execution agent of one task scale (large/small).
-// A change of agent also sets that scale's model fields, see switchedModels. On
-// the Global tab an agent that is switched away from unedited gets its previous
-// values back, see moveSelector. On the Project tab the choice is written as an override and the model fields are
-// copied into the overlay so they stop showing as inherited globals.
+// A change of agent also sets that scale's model fields, see switchedModels. An
+// agent that is switched away from unedited and unsaved gets back what it had. On
+// the Project tab the choice is written as an override and the model fields are
+// copied into the overlay so they stop showing as inherited globals; any other
+// agent that is switched away from loses its overrides of that scale.
 func (s *Session) SetExecutionAgent(scale, agent string) {
 	prev := ""
 	if s.Config != nil && s.Config.KanbanAgents != nil {
@@ -359,11 +362,14 @@ func (s *Session) SetExecutionAgent(scale, agent string) {
 	}
 	_ = s.applyOverlayEdit(func(candidate map[string]any) {
 		// An agent this version does not know keeps its model overrides.
-		if prev != "" && prev != agent && config.HasAgent(s.Config, prev) {
+		if prev != "" && switched && !s.restorePriorOverlay(candidate, position, prev) && config.HasAgent(s.Config, prev) {
 			deleteKanbanScaleModelKeys(candidate, prev, scale)
 		}
 		config.OverlaySet(candidate, agent, "kanban_agents", scale)
 	})
+	if switched {
+		s.holdOverlay(position, agent)
+	}
 	for _, field := range s.ExecutionModelFieldsFor(scale) {
 		value := field.Value()
 		if switched {
@@ -604,9 +610,9 @@ func (s *Session) ExecutionModelFields() []ModelField {
 }
 
 // SetChatAgent sets the TUI chat execution agent. A change of agent also sets
-// the Chat model fields, see switchedModels, and on the Global tab gives an agent
-// that is switched away from unedited its previous entry back. Project edits write chat_agent, and
-// a model field only where it differs from the inherited value.
+// the Chat model fields, see switchedModels, and gives an agent that is switched
+// away from unedited and unsaved back what it had. Project edits write chat_agent,
+// and a model field only where it differs from the inherited value.
 func (s *Session) SetChatAgent(agent string) {
 	if s == nil || s.Config == nil {
 		return
@@ -622,8 +628,18 @@ func (s *Session) SetChatAgent(agent string) {
 	// values, which are not saved Chat values.
 	var picked modelPair
 	if switched {
+		// What the switch to a passed agent wrote must not decide what the new
+		// agent has saved: without a models.chat section in config.json, one
+		// Project Chat override ends the derived entries of every other agent.
+		if s.EditingOverlay() {
+			_ = s.applyOverlayEdit(func(candidate map[string]any) {
+				s.restorePriorOverlay(candidate, position, previous)
+			})
+		}
 		picked = s.switchedModels(position, agent)
-		if !s.EditingOverlay() {
+		if s.EditingOverlay() {
+			s.holdOverlay(position, agent)
+		} else {
 			s.moveSelector(position, previous, agent)
 		}
 	}

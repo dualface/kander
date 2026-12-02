@@ -1,10 +1,15 @@
 package menu
 
-import "github.com/dualface/kander/v2/internal/config"
+import (
+	"slices"
+
+	"github.com/dualface/kander/v2/internal/config"
+)
 
 // The agent selectors of the options panel apply every step of the arrow keys, so
-// a switch fills the models of agents the user only passes over. The Global tab
-// saves the entry of every agent, so a passed agent gets back what it held.
+// a switch writes the models of agents the user only passes over. Both tabs give
+// such an agent back what it held when the selector leaves it. Each tab keeps its
+// own records, and a save of a tab ends only that tab's.
 
 // positionAgent names one agent at one position.
 type positionAgent struct {
@@ -129,10 +134,94 @@ func (s *Session) restoreBaseModels(position modelPosition, agent string, prior 
 	}
 }
 
-// chooseAgent ends the passing of an agent on the Global tab: its models are no
+// priorOverlay is what the Project buffer held for an agent at a position before
+// the selector switched to it.
+type priorOverlay struct {
+	values map[string]any // only the position keys that were present
+	// emptyObjects are the paths above those keys that were present and that the
+	// project file holds as empty objects. Deleting the last key below one prunes
+	// it. Whether the file holds it empty matters because another position may
+	// have filled or created a shared parent before this record was taken.
+	emptyObjects [][]string
+}
+
+// holdOverlay records a Project position of agent. It must run before anything is
+// written for that agent.
+func (s *Session) holdOverlay(position modelPosition, agent string) {
+	path := []string{"models", position.kind, agent}
+	value, _ := config.OverlayGet(s.overlayRaw, path...)
+	entry, hasEntry := value.(map[string]any)
+	prior := priorOverlay{values: holdModels(entry, hasEntry, positionFields(position)).values}
+	for depth := 1; depth <= len(path); depth++ {
+		saved, _ := config.OverlayGet(s.overlayExisting, path[:depth]...)
+		object, isObject := saved.(map[string]any)
+		if isObject && len(object) == 0 && config.OverlayHas(s.overlayRaw, path[:depth]...) {
+			prior.emptyObjects = append(prior.emptyObjects, path[:depth])
+		}
+	}
+	if s.passingOverlay == nil {
+		s.passingOverlay = map[positionAgent]priorOverlay{}
+	}
+	s.passingOverlay[positionAgent{position, agent}] = prior
+}
+
+// restorePriorOverlay puts a passed agent back in a Project overlay and reports
+// whether the agent was passed.
+func (s *Session) restorePriorOverlay(overlay map[string]any, position modelPosition, agent string) bool {
+	key := positionAgent{position, agent}
+	prior, ok := s.passingOverlay[key]
+	if !ok {
+		return false
+	}
+	delete(s.passingOverlay, key)
+	for _, field := range positionFields(position) {
+		path := []string{"models", position.kind, agent, field}
+		if value, had := prior.values[field]; had {
+			config.OverlaySet(overlay, value, path...)
+		} else {
+			config.OverlayDelete(overlay, path...)
+		}
+	}
+	for _, path := range prior.emptyObjects {
+		if !config.OverlayHas(overlay, path...) {
+			config.OverlaySet(overlay, map[string]any{}, path...)
+		}
+	}
+	return true
+}
+
+// overlayPaths are the Project overlay paths a position of an agent is stored at:
+// the selector and the two model keys.
+func (p positionAgent) overlayPaths() [][]string {
+	selector := []string{"chat_agent"}
+	if p.position.kind == "kanban" {
+		selector = []string{"kanban_agents", p.position.scale}
+	}
+	paths := [][]string{selector}
+	for _, field := range positionFields(p.position) {
+		paths = append(paths, []string{"models", p.position.kind, p.agent, field})
+	}
+	return paths
+}
+
+// forgetRestoredOverlay ends the passing of every Project position that restoring
+// root to inheritance clears, so a later switch cannot write its keys back.
+func (s *Session) forgetRestoredOverlay(root []string) {
+	for key := range s.passingOverlay {
+		if slices.ContainsFunc(key.overlayPaths(), func(path []string) bool {
+			return len(root) <= len(path) && slices.Equal(root, path[:len(root)])
+		}) {
+			delete(s.passingOverlay, key)
+		}
+	}
+}
+
+// chooseAgent ends the passing of an agent on the active tab: its models are no
 // longer taken back when the selector leaves.
 func (s *Session) chooseAgent(position modelPosition, agent string) {
-	if !s.EditingOverlay() {
-		delete(s.passing, positionAgent{position, agent})
+	if s.EditingOverlay() {
+		delete(s.passingOverlay, positionAgent{position, agent})
+		return
 	}
+	delete(s.passing, positionAgent{position, agent})
 }

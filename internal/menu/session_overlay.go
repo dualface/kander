@@ -294,6 +294,9 @@ func (s *Session) RestoreSection(section string) error {
 	}
 	s.overlayRaw = candidate
 	s.OverlayDirty = true
+	for _, path := range roots {
+		s.forgetRestoredOverlay(path)
+	}
 	if s.EditingOverlay() {
 		s.setConfig(merged)
 	}
@@ -357,6 +360,7 @@ func (s *Session) RestoreInherit(path ...string) error {
 	}
 	s.overlayRaw = candidate
 	s.OverlayDirty = true
+	s.forgetRestoredOverlay(path)
 	if s.EditingOverlay() {
 		s.setConfig(merged)
 	}
@@ -649,7 +653,7 @@ func (s *Session) saveScope() (string, error) {
 		} else {
 			s.setConfig(cfg)
 		}
-		// What the selectors show is saved now, so none of it is merely passed.
+		// What the Global selectors show is saved now, so none of it is merely passed.
 		s.passing = nil
 		s.ScopeDirty = false
 	}
@@ -694,6 +698,8 @@ func (s *Session) saveOverlay() (string, error) {
 		s.OverlayLocation.Exists = len(s.overlayRaw) > 0
 		s.OverlayDirty = false
 		s.overlayDraft = false
+		// What the Project selectors show is saved now, so none of it is merely passed.
+		s.passingOverlay = nil
 	}
 	return path, err
 }

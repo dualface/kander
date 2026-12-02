@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -176,6 +177,49 @@ func TestOptionsPassingOverAnAgentKeepsItsSavedModels(t *testing.T) {
 		}
 		entry, _ := config.OverlayGet(raw, "models", "kanban", "claude")
 		return entry
+	}
+	before := storedClaude()
+	pumpPanel(panel, panel.openSection(sectionExecution))
+	panel.bind.large = "claude"
+	panel.bind.apply(panel)
+	pumpPanel(panel, panel.rebuildSection())
+	panel.bind.large = "grok"
+	panel.bind.apply(panel)
+	if err := panel.persistNow(); err != nil {
+		t.Fatal(err)
+	}
+	if after := storedClaude(); !reflect.DeepEqual(after, before) {
+		t.Fatalf("saved %#v, was %#v", after, before)
+	}
+}
+
+func TestOptionsPassingOverAnAgentKeepsItsProjectOverrides(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.WelcomeComplete = true
+	cfg.KanbanAgent, cfg.KanbanAgents["large"] = "codex", "codex"
+	_, panel := openPanel(t, cfg)
+	dir, path := attachTempOverlay(t, panel.session)
+	if err := os.WriteFile(path, []byte(`{"models":{"kanban":{"claude":{"large_model":"hand-model"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	storedClaude := func() any {
+		t.Helper()
+		overlay, err := config.ReadOverlayFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry, _ := config.OverlayGet(overlay, "models", "kanban", "claude")
+		return entry
+	}
+	overlay, err := config.ReadOverlayFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := panel.session.AttachOverlay(config.OverlayLocation{ProjectRoot: dir, Path: path, Exists: true}, overlay); err != nil {
+		t.Fatal(err)
+	}
+	if err := panel.session.SetTarget(config.TargetOverlay); err != nil {
+		t.Fatal(err)
 	}
 	before := storedClaude()
 	pumpPanel(panel, panel.openSection(sectionExecution))
