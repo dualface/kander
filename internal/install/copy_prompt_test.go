@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 )
 
 func TestParseCopyAnswer(t *testing.T) {
@@ -31,6 +32,8 @@ func TestParseCopyAnswer(t *testing.T) {
 }
 
 func TestRunCopyYesNoLineInput(t *testing.T) {
+	langtest.Preserve(t)
+	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
 	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
 	previousIn, previousOut := copyPromptIn, copyPromptOut
 	t.Cleanup(func() { copyPromptIn, copyPromptOut = previousIn, previousOut })

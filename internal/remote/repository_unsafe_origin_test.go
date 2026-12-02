@@ -10,6 +10,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 )
 
 func TestRepositoryBindingUnsafeOrigin(t *testing.T) {
@@ -108,6 +109,7 @@ func TestRepositoryBindingSSHOrigin(t *testing.T) {
 }
 
 func TestUnsafeOriginErrorUsesCurrentLanguage(t *testing.T) {
+	langtest.Preserve(t)
 	old := config.CLILanguage()
 	t.Cleanup(func() { config.ApplyLanguageArgument([]string{"--lang", old}) })
 	for _, lang := range []string{"en", "cn", "ja"} {

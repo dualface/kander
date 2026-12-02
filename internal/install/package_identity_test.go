@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 	"github.com/dualface/kander/v2/internal/version"
 )
 
@@ -49,6 +50,8 @@ func TestStoreInstallRefusesApplyUpdate(t *testing.T) {
 		t.Skipf("no release asset for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
 	stubPackaged(t, true)
+	langtest.Preserve(t)
+	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
 	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
 	oldClient, oldRun := updateDownloadHTTPClient, runBrew
 	t.Cleanup(func() { updateDownloadHTTPClient, runBrew = oldClient, oldRun })

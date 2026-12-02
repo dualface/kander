@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 )
 
 // fakeHC answers --version only: doctor must not ask hc about the core,
@@ -104,7 +105,8 @@ func TestDoctorListsHerdrCoreAgentsWithoutProgramStatus(t *testing.T) {
 func TestLauncherChoicesOfferHerdrCore(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Setenv("KANDER_LANG", "en")
+	langtest.Preserve(t)
+	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
 	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true

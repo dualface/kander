@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 )
 
 // A takeover of 1.0.0 left the start attempt pending under a card that names the
@@ -49,7 +50,8 @@ func TestMissingHandoffBlockNamesTheRecoverExit(t *testing.T) {
 	for lang, ask := range map[string]string{"en": "ask the user", "cn": "先请示用户", "ja": "まずユーザーに報告して判断を仰ぎ"} {
 		t.Run(lang, func(t *testing.T) {
 			root := tempBoard(t)
-			t.Setenv(config.EnvLang, lang)
+			langtest.Preserve(t)
+			t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
 			config.ApplyLanguageArgument([]string{"kander", "--lang", lang})
 			ids, c := blockedGroup(t, root)
 			reason := c.Members[ids[0]].Blocked.Reason

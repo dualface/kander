@@ -6,7 +6,10 @@
 // rather than the constants of internal/config.
 package langtest
 
-import "os"
+import (
+	"os"
+	"testing"
+)
 
 // languageEnv names every variable the interface language is resolved from:
 // the --lang override and its marker, then the locale chain of
@@ -22,6 +25,23 @@ func Clear() {
 	for _, name := range languageEnv {
 		if err := os.Unsetenv(name); err != nil {
 			panic(err)
+		}
+	}
+}
+
+// Preserve restores KANDER_LANG and KANDER_LANG_CLI when t ends: --lang sets
+// both for the whole process. Call it before the first language selection of t
+// and register the reset of the in-process override after it, so that cleanup
+// runs first. Like t.Setenv, it cannot be used in a parallel test.
+func Preserve(t testing.TB) {
+	t.Helper()
+	for _, name := range []string{"KANDER_LANG", "KANDER_LANG_CLI"} {
+		value, set := os.LookupEnv(name)
+		t.Setenv(name, value)
+		if !set {
+			if err := os.Unsetenv(name); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }

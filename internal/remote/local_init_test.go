@@ -16,6 +16,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/version"
@@ -262,6 +263,7 @@ func TestLocalReadOnlyWithoutClientHome(t *testing.T) {
 
 func localInitIsolation(t *testing.T) {
 	t.Helper()
+	langtest.Preserve(t)
 	previousLanguage := config.CLILanguage()
 	t.Cleanup(func() {
 		if previousLanguage == "" {

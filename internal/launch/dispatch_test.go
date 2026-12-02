@@ -6,13 +6,14 @@ import (
 
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 )
 
 func TestDispatchPromptTranslations(t *testing.T) {
+	langtest.Preserve(t)
+	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
 	for _, lang := range []string{"en", "cn", "ja"} {
 		config.ApplyLanguageArgument([]string{"kander", "--lang", lang})
-		t.Setenv(config.EnvLang, lang)
-		t.Setenv(config.EnvLangCLI, "1")
 		d := board.Dispatch{Input: board.DispatchInput{ID: "prompt-one", TaskID: "20260908-prompt-task", Kind: "fix"}, Authorization: board.ExecutionAuthorization{DispatchID: "prompt-one", Epoch: 4}}
 		prompt, err := DispatchInstruction(config.InstallPaths{}, d)
 		if err != nil {

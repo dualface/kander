@@ -7,14 +7,16 @@ import (
 	"github.com/mattn/go-runewidth"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 )
 
 // Every continuation line of the confirmation summary starts at the value column of the line it
 // continues, in every interface language, and the every-interface warning shows only for a
 // listen address that other hosts can reach.
 func TestConfirmSummaryAlignsContinuationLines(t *testing.T) {
-	config.ApplyLanguageArgument(nil)
+	langtest.Preserve(t)
 	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	config.ApplyLanguageArgument(nil)
 	in := WizardInput{Manager: "systemd", Upgrades: []ProcessUpgrade{
 		{Name: "server", Version: "2.0.0-beta.4", PID: 400923},
 		{Name: "worker", Version: "2.0.0-beta.4", PID: 398255},
