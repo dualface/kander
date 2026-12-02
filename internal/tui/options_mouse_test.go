@@ -394,7 +394,7 @@ func useTrueColor(t *testing.T) {
 }
 
 func TestOptionsMouseMenuHitsRenderedOption(t *testing.T) {
-	preserveDismissalLanguage(t)
+	preserveLanguageSelection(t)
 	useTrueColor(t)
 	for _, language := range []string{"en", "cn", "ja"} {
 		for _, width := range []int{80, 120} {
@@ -423,7 +423,7 @@ func TestOptionsMouseMenuHitsRenderedOption(t *testing.T) {
 }
 
 func TestOptionsMouseTrueColorConfirmAndFields(t *testing.T) {
-	preserveDismissalLanguage(t)
+	preserveLanguageSelection(t)
 	useTrueColor(t)
 	app, panel := openPanel(t)
 	app.dismissWelcome()
