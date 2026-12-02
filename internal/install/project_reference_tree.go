@@ -12,12 +12,18 @@ const maxTreeLinks = 8
 
 // TreeFile is one path of a commit tree as Git stores it: a regular file with its content, or
 // a symlink whose content is the link target. Found is false for a missing path or one that is
-// not a file.
+// not a file. NotFile is set when the path holds an entry that is neither a file nor a symlink
+// (a directory or a submodule): such a path exists, as os.Lstat sees it in the worktree, but
+// carries no reference. A path exists when Found or NotFile is set.
 type TreeFile struct {
 	Data    []byte
 	Symlink bool
 	Found   bool
+	NotFile bool
 }
+
+// exists reports whether the path holds an entry of any kind.
+func (f TreeFile) exists() bool { return f.Found || f.NotFile }
 
 // TreeReader reads one slash-separated path, relative to the root, from a commit tree.
 type TreeReader func(rel string) (TreeFile, error)
@@ -54,8 +60,9 @@ type TreeReferenceGap struct {
 // own file does not exist in the tree and the agent declares a fallback (Claude reads AGENTS.md
 // without a CLAUDE.md), the fallback is judged in the style of its native reader instead; an
 // AGENTS.override.md is not consulted then, as for a CLAUDE.md that imports AGENTS.md.
-// Existence is the first read of a path: a symlink that exists but resolves nowhere counts as a
-// file without the reference. baseDir is the main worktree the tree belongs to.
+// Existence is the first read of a path and covers an entry of any kind, as in the worktree: a
+// symlink that exists but resolves nowhere, a directory, and a submodule count as a file without
+// the reference, so the agent does not fall back. baseDir is the main worktree the tree belongs to.
 func MissingProjectReferenceInTree(agent string, paths config.InstallPaths, baseDir string, read TreeReader) (TreeReferenceGap, error) {
 	rel := ProjectRulesRelative(agent)
 	if rel == "" {
@@ -66,7 +73,7 @@ func MissingProjectReferenceInTree(agent string, paths config.InstallPaths, base
 		if err != nil {
 			return TreeReferenceGap{File: rel}, err
 		}
-		if !own.Found {
+		if !own.exists() {
 			return fallbackTreeReference(rel, fallback, native, paths, baseDir, read)
 		}
 	}
@@ -93,13 +100,15 @@ func MissingProjectReferenceInTree(agent string, paths config.InstallPaths, base
 }
 
 // fallbackTreeReference judges the fallback file of an agent whose own project rules file rel
-// does not exist in the tree, in the reference style of the fallback's native reader.
+// does not exist in the tree, in the reference style of the fallback's native reader. Absent is
+// set only when the fallback path holds no entry at all; a directory or submodule there is a
+// fallback without the reference.
 func fallbackTreeReference(rel, fallback, native string, paths config.InstallPaths, baseDir string, read TreeReader) (TreeReferenceGap, error) {
 	file, err := read(fallback)
 	if err != nil {
 		return TreeReferenceGap{File: fallback, Fallback: fallback}, err
 	}
-	if !file.Found {
+	if !file.exists() {
 		return TreeReferenceGap{File: rel, Fallback: fallback, Absent: true}, nil
 	}
 	_, text, found, err := readTreeFollowing(fallback, read)

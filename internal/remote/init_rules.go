@@ -10,11 +10,17 @@ import (
 	"github.com/dualface/kander/v2/internal/install"
 )
 
-// Notice codes of the project reference step of kander init.
+// Notice codes of the project reference step of kander init. noticeRulesNotWritten is only a
+// failed write; each warning about a file left in an unintended state has its own code, so a
+// --json consumer tells them apart without reading the localized text.
 const (
-	noticeRulesCommit     = "project_rules_commit"
-	noticeRulesNotGit     = "project_rules_not_git"
-	noticeRulesNotWritten = "project_rules_not_written"
+	noticeRulesCommit            = "project_rules_commit"
+	noticeRulesNotGit            = "project_rules_not_git"
+	noticeRulesNotWritten        = "project_rules_not_written"
+	noticeRulesFallbackUnloaded  = "project_rules_fallback_unloaded"
+	noticeRulesReferenceInactive = "project_rules_reference_inactive"
+	noticeRulesImportInactive    = "project_rules_import_inactive"
+	noticeRulesDuplicateLeft     = "project_rules_duplicate_left"
 )
 
 // initRules is what the project reference step of kander init did.
@@ -96,7 +102,7 @@ func (r *initRules) add(label string, outcome install.IntegrationOutcome) {
 		// A fallback file without an active reference only gets the warning: saying that
 		// Claude loads the rules through it would contradict that warning.
 		if outcome.Inactive {
-			remark(noticeRulesNotWritten, config.Text("projectrules.init_fallback_unloaded", filepath.Clean(outcome.Declared), filepath.Clean(outcome.Target)))
+			remark(noticeRulesFallbackUnloaded, config.Text("projectrules.init_fallback_unloaded", filepath.Clean(outcome.Declared), filepath.Clean(outcome.Target)))
 			return
 		}
 		r.Fallback = append(r.Fallback, initRulesFallback{Declared: outcome.Declared, Target: outcome.Target})
@@ -108,14 +114,14 @@ func (r *initRules) add(label string, outcome install.IntegrationOutcome) {
 		r.Written = append(r.Written, outcome.Target)
 	}
 	if outcome.Inactive {
-		remark(noticeRulesNotWritten, config.Text("menu.rules_reference_inactive", label, outcome.Target))
+		remark(noticeRulesReferenceInactive, config.Text("menu.rules_reference_inactive", label, outcome.Target))
 	}
 	// Both remarks name a rules file Kander could not put into its intended state.
 	if outcome.Kept {
-		remark(noticeRulesNotWritten, config.Text("projectrules.init_import_inactive", filepath.Clean(outcome.Target), filepath.Clean(outcome.Imports)))
+		remark(noticeRulesImportInactive, config.Text("projectrules.init_import_inactive", filepath.Clean(outcome.Target), filepath.Clean(outcome.Imports)))
 	}
 	if outcome.Duplicate {
-		remark(noticeRulesNotWritten, config.Text("projectrules.init_duplicate_left", filepath.Clean(outcome.Target), filepath.Clean(outcome.Imports)))
+		remark(noticeRulesDuplicateLeft, config.Text("projectrules.init_duplicate_left", filepath.Clean(outcome.Target), filepath.Clean(outcome.Imports)))
 	}
 }
 

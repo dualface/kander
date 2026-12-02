@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/install"
 )
 
 // initRulesRepository is a Git checkout with an origin and one commit, in a temporary home.
@@ -270,5 +271,107 @@ func TestInitKeepsTheCLAUDEMDReferenceWhenAGENTSMDHasNoActiveOne(t *testing.T) {
 	}
 	if got := readFile(t, claude); got != "@AGENTS.md\n\n@~/.agents/kander/KANDER-AGENTS.md\n" {
 		t.Fatalf("CLAUDE.md=%q", got)
+	}
+}
+
+// initNotice is one entry of the notices of a kander init --json result.
+type initNotice struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// runInitJSON runs kander init --json and returns its notices. The tests compare the notice
+// codes with the literal values of the released contract, not with the constants of the code.
+func runInitJSON(t *testing.T) []initNotice {
+	t.Helper()
+	code, out, errOut := runCommand(NewInitCommand, "--json")
+	var result struct {
+		Notices []initNotice `json:"notices"`
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &result) != nil {
+		t.Fatalf("json init: code=%d out=%q err=%q", code, out, errOut)
+	}
+	return result.Notices
+}
+
+// requireNotice fails unless notices hold an entry with code and message.
+func requireNotice(t *testing.T, notices []initNotice, code, message string) {
+	t.Helper()
+	for _, notice := range notices {
+		if notice.Code == code && notice.Message == message {
+			return
+		}
+	}
+	t.Fatalf("no notice %s %q in %+v", code, message, notices)
+}
+
+// A failed write keeps project_rules_not_written, and the warning that Claude reads an
+// AGENTS.md without a reference has its own code.
+func TestInitJSONTellsAFailedWriteFromTheFallbackWarning(t *testing.T) {
+	isolatePolicyCommands(t)
+	fake := &fakePolicyServer{project: true, remote: "https://example.invalid/app.git"}
+	url := fake.serve(t)
+	newPolicyClient(t, url, nil)
+	repo := initRulesRepository(t)
+	t.Chdir(repo)
+	outside := filepath.Join(t.TempDir(), "dotfiles.md")
+	writeFile(t, outside, "# dotfiles\n")
+	if err := os.Symlink(outside, filepath.Join(repo, "AGENTS.md")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	claude, agents := filepath.Join(repo, "CLAUDE.md"), filepath.Join(repo, "AGENTS.md")
+	notices := runInitJSON(t)
+	requireNotice(t, notices, "project_rules_fallback_unloaded", config.Text("projectrules.init_fallback_unloaded", claude, agents))
+	// The write error text depends on the platform; the message is init_failed with it.
+	failure := strings.TrimSuffix(config.Text("projectrules.init_failed", agents, ""), " ")
+	failed := 0
+	for _, notice := range notices {
+		if notice.Code == "project_rules_not_written" {
+			failed++
+			if !strings.HasPrefix(notice.Message, failure) {
+				t.Fatalf("project_rules_not_written is not the write failure: %+v", notice)
+			}
+		}
+	}
+	if failed != 1 {
+		t.Fatalf("want one write failure notice: %+v", notices)
+	}
+}
+
+func TestInitJSONReportsTheDuplicateWarningWithItsOwnCode(t *testing.T) {
+	isolatePolicyCommands(t)
+	fake := &fakePolicyServer{project: true, remote: "https://example.invalid/app.git"}
+	url := fake.serve(t)
+	newPolicyClient(t, url, nil)
+	repo := initRulesRepository(t)
+	t.Chdir(repo)
+	claude, agents := filepath.Join(repo, "CLAUDE.md"), filepath.Join(repo, "AGENTS.md")
+	writeFile(t, claude, "@AGENTS.md\n@~/.agents/kander/KANDER-AGENTS.md\nRead ~/.agents/kander/KANDER-AGENTS.md first.\n")
+	notices := runInitJSON(t)
+	requireNotice(t, notices, "project_rules_duplicate_left", config.Text("projectrules.init_duplicate_left", claude, agents))
+	for _, notice := range notices {
+		if notice.Code == "project_rules_not_written" {
+			t.Fatalf("warning reported as a failed write: %+v", notices)
+		}
+	}
+}
+
+func TestInitJSONReportsTheInactiveReferenceWarningsWithTheirOwnCodes(t *testing.T) {
+	isolatePolicyCommands(t)
+	fake := &fakePolicyServer{project: true, remote: "https://example.invalid/app.git"}
+	url := fake.serve(t)
+	newPolicyClient(t, url, nil)
+	repo := initRulesRepository(t)
+	t.Chdir(repo)
+	claude, agents := filepath.Join(repo, "CLAUDE.md"), filepath.Join(repo, "AGENTS.md")
+	writeFile(t, agents, "<!-- ~/.agents/kander/KANDER-AGENTS.md -->\n")
+	writeFile(t, claude, "@AGENTS.md\n")
+	notices := runInitJSON(t)
+	requireNotice(t, notices, "project_rules_import_inactive", config.Text("projectrules.init_import_inactive", claude, agents))
+	requireNotice(t, notices, "project_rules_reference_inactive", config.Text("menu.rules_reference_inactive", install.AgentLabelList([]string{"codex"}), agents))
+	for _, notice := range notices {
+		if notice.Code == "project_rules_not_written" {
+			t.Fatalf("warning reported as a failed write: %+v", notices)
+		}
 	}
 }

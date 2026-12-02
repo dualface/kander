@@ -112,3 +112,32 @@ func TestProjectRulesApplicable(t *testing.T) {
 		t.Fatalf("custom agent rel=%q ok=%v", rel, ok)
 	}
 }
+
+// A directory or submodule at a path exists, as os.Lstat sees it in the worktree: CLAUDE.md
+// there keeps Claude on CLAUDE.md, and AGENTS.md there is a fallback without the reference,
+// not an absent one.
+func TestMissingProjectReferenceInTreeCountsNonFileEntriesAsExisting(t *testing.T) {
+	project, _ := projectFixture(t)
+	for _, tt := range []struct {
+		name    string
+		notFile string
+		tree    fakeTree
+		want    TreeReferenceGap
+	}{
+		{"CLAUDE.md is a directory or submodule", "CLAUDE.md", fakeTree{files: map[string]string{"AGENTS.md": zosGoKanderSection}}, TreeReferenceGap{File: "CLAUDE.md"}},
+		{"AGENTS.md is a directory or submodule", "AGENTS.md", fakeTree{files: map[string]string{"README.md": "# Readme\n"}}, TreeReferenceGap{File: "AGENTS.md", Fallback: "AGENTS.md"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			read := func(rel string) (TreeFile, error) {
+				if rel == tt.notFile {
+					return TreeFile{NotFile: true}, nil
+				}
+				return tt.tree.read(rel)
+			}
+			gap, err := MissingProjectReferenceInTree("claude", project.Paths, project.Root, read)
+			if err != nil || gap != tt.want {
+				t.Fatalf("gap=%+v err=%v, want %+v", gap, err, tt.want)
+			}
+		})
+	}
+}

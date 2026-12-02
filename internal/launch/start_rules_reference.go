@@ -86,7 +86,15 @@ func commitTreeReader(ctx context.Context, dir, commit string) install.TreeReade
 		}
 		meta, name, ok := strings.Cut(strings.TrimSuffix(string(out), "\x00"), "\t")
 		fields := strings.Fields(meta)
-		if !ok || name != rel || len(fields) != 3 || fields[1] != "blob" {
+		if !ok || name != rel || len(fields) != 3 {
+			return install.TreeFile{}, nil
+		}
+		// A directory (tree) or a submodule (commit) exists without being a file, as os.Lstat
+		// sees it in the worktree; the agent then does not fall back.
+		if fields[1] == "tree" || fields[1] == "commit" {
+			return install.TreeFile{NotFile: true}, nil
+		}
+		if fields[1] != "blob" {
 			return install.TreeFile{}, nil
 		}
 		data, err := gitTreeOutput(ctx, dir, "cat-file", "blob", fields[2])

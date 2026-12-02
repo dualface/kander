@@ -142,6 +142,53 @@ func TestRemoteStartChecksEveryBuiltinAgentAndSkipsCustomAgent(t *testing.T) {
 	}
 }
 
+// A CLAUDE.md that is a directory or a submodule exists, as kander init and doctor see it in
+// the worktree: Claude does not fall back to the AGENTS.md that references the entry, and the
+// start is refused naming CLAUDE.md.
+func TestRemoteStartRefusesACLAUDEmdThatIsNotAFile(t *testing.T) {
+	skipOnWindows(t)
+	f := newStartBaseFixture(t)
+	develop := f.commits["develop"]
+	blob := lifecycleGitInput(t, f.bare, "# Notes\n", "hash-object", "-w", "--stdin")
+	directory := lifecycleGitInput(t, f.bare, "100644 blob "+blob+"\tnotes.md\n", "mktree")
+	for _, tt := range []struct {
+		name  string
+		entry string
+	}{
+		{"directory", "040000 tree " + directory},
+		{"submodule", "160000 commit " + develop},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tree := treeWithEntry(t, f.bare, develop, tt.entry+"\tCLAUDE.md")
+			commit := lifecycleGit(t, f.bare, "commit-tree", "-p", develop, "-m", "CLAUDE.md as a "+tt.name, tree)
+			lifecycleGit(t, f.bare, "update-ref", "refs/heads/develop", commit)
+			card := f.todo(t, "start-rules-claude-"+tt.name, "- INTEGRATION_TARGET: develop")
+			t.Setenv("KANBAN_LAUNCH_CWD", f.worktree(t, card.TaskID))
+			_, err := StartRemote("claude", "tmux", card.TaskID)
+			f.refused(t, card.TaskID, err, config.Text("projectrules.start_reference_missing", "CLAUDE.md", "develop", commit))
+			var failure *command.Failure
+			if !errors.As(err, &failure) || failure.Code != CodeRulesReferenceMissing {
+				t.Fatalf("refusal=%v", err)
+			}
+		})
+	}
+}
+
+// treeWithEntry returns the tree of commit with the top-level entry of the same name replaced
+// by entry, an ls-tree line.
+func treeWithEntry(t *testing.T, repo, commit, entry string) string {
+	t.Helper()
+	_, name, _ := strings.Cut(entry, "\t")
+	listing := lifecycleGit(t, repo, "ls-tree", commit)
+	kept := []string{entry}
+	for _, line := range strings.Split(listing, "\n") {
+		if line != "" && !strings.HasSuffix(line, "\t"+name) {
+			kept = append(kept, line)
+		}
+	}
+	return lifecycleGitInput(t, repo, strings.Join(kept, "\n")+"\n", "mktree")
+}
+
 // lifecycleGitInput runs Git in dir with input on standard input.
 func lifecycleGitInput(t *testing.T, dir, input string, args ...string) string {
 	t.Helper()
