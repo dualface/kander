@@ -34,6 +34,9 @@ type ModelField struct {
 	Placeholder string
 	// reviewer is the agent a review field configures; Agent holds its role.
 	reviewer string
+	// emptyInherits marks a field whose stored empty value takes another value
+	// instead of leaving the setting to the agent CLI, see Choices.
+	emptyInherits bool
 }
 
 // Key uniquely identifies one config item. When two task scales or two review roles pick the same agent,
@@ -684,6 +687,9 @@ func (s *Session) ReviewModelFieldsFor(role, scale string) []ModelField {
 		Prompt:   config.Text("menu.which_model_should_use", role),
 		entry:    entry,
 		field:    scale + "_model",
+		// An empty role model inherits the reviewer's model, which is the CLI
+		// default only when that model is empty too.
+		emptyInherits: s.Config.Models.Review[reviewer]["model"] != "",
 	}}
 	if !config.ReviewModelSupportsEffort(s.Config, reviewer) {
 		return fields
@@ -697,6 +703,9 @@ func (s *Session) ReviewModelFieldsFor(role, scale string) []ModelField {
 		Prompt:   config.Text("menu.reasoning_effort_for", role),
 		entry:    entry,
 		field:    scale + "_effort",
+		// An empty role effort inherits the reviewer's effort, and the review
+		// runner replaces an empty one, so it never means the CLI default.
+		emptyInherits: true,
 	})
 }
 

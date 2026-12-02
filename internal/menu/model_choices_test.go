@@ -23,6 +23,11 @@ func TestModelChoicesOrderForEveryPosition(t *testing.T) {
 			typeModel(s, position, 0, "gpt-6-luna")
 			fields := position.fields(s)
 			want := []string{"", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5.6-sol", CustomChoiceValue}
+			efforts := []string{"", "low", "medium", "high", "xhigh", "max", CustomChoiceValue}
+			if position.name == "review" {
+				// An empty role value inherits the reviewer's, so review offers no CLI default.
+				want, efforts = want[1:], efforts[1:]
+			}
 			if got := choiceValues(fields[0].Choices()); !slices.Equal(got, want) {
 				t.Fatalf("model choices=%q", got)
 			}
@@ -30,11 +35,11 @@ func TestModelChoicesOrderForEveryPosition(t *testing.T) {
 				t.Fatal("field kinds")
 			}
 			choices := fields[0].Choices()
-			if choices[0].Label != config.Text("config.cli_default") || choices[len(choices)-1].Label != config.Text("menu.custom_value") {
+			if (position.name != "review" && choices[0].Label != config.Text("config.cli_default")) || choices[len(choices)-1].Label != config.Text("menu.custom_value") {
 				t.Fatalf("labels=%v", choices)
 			}
 			// gpt-6-luna lists its own efforts, without ultra.
-			if got := choiceValues(fields[1].Choices()); !slices.Equal(got, []string{"", "low", "medium", "high", "xhigh", "max", CustomChoiceValue}) {
+			if got := choiceValues(fields[1].Choices()); !slices.Equal(got, efforts) {
 				t.Fatalf("effort choices=%q", got)
 			}
 			// A model outside the list is offered as the current value, and the
@@ -46,7 +51,11 @@ func TestModelChoicesOrderForEveryPosition(t *testing.T) {
 			if model[len(model)-2] != "my-model" || slices.Index(model, "my-model") != len(model)-2 {
 				t.Fatalf("model choices=%q", model)
 			}
-			if got := choiceValues(fields[1].Choices()); !slices.Equal(got, []string{"", "low", "medium", "high", "xhigh", "max", "ultra", "turbo", CustomChoiceValue}) {
+			agentEfforts := []string{"", "low", "medium", "high", "xhigh", "max", "ultra", "turbo", CustomChoiceValue}
+			if position.name == "review" {
+				agentEfforts = agentEfforts[1:]
+			}
+			if got := choiceValues(fields[1].Choices()); !slices.Equal(got, agentEfforts) {
 				t.Fatalf("effort choices=%q", got)
 			}
 			// The current effort survives a model change.
@@ -88,5 +97,32 @@ func TestFieldsWithoutListsHaveNoChoices(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// An empty review role value inherits the reviewer's value, so the review
+// fields offer the CLI default only where the inherited value is empty too.
+func TestReviewChoicesOfferTheCLIDefaultOnlyWhenItRuns(t *testing.T) {
+	s, _ := sessionWith(t, config.TargetScope, nil, nil)
+	s.SetReviewer("large", "PMQA", "claude")
+	fields := s.ReviewModelFieldsFor("PMQA", "large")
+	if s.Config.Models.Review["claude"]["model"] == "" {
+		t.Fatal("setup: the claude review default must be a model")
+	}
+	for _, field := range fields {
+		if slices.Contains(choiceValues(field.Choices()), "") {
+			t.Fatalf("%s offers a CLI default that resolves to the reviewer's value", field.FieldName())
+		}
+	}
+	s.SetReviewer("large", "PMQA", "grok")
+	fields = s.ReviewModelFieldsFor("PMQA", "large")
+	if s.Config.Models.Review["grok"]["model"] != "" || fields[0].Value() != "" {
+		t.Fatalf("setup: grok review model=%q", fields[0].Value())
+	}
+	if got := choiceValues(fields[0].Choices()); got[0] != "" {
+		t.Fatalf("model choices=%q", got)
+	}
+	if model, _ := config.ReviewModelFor(s.Config, "grok", "PMQA", "large"); model != "" {
+		t.Fatalf("an empty grok role model resolves to %q", model)
 	}
 }

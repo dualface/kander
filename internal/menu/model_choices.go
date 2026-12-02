@@ -37,7 +37,9 @@ func (f ModelField) modelValue() string {
 // (CustomChoiceValue). It returns nil when the definition predefines nothing for
 // the field, which then stays a text input. An effort field lists the efforts of
 // its current model, or the agent's general efforts when the definition gives the
-// model none.
+// model none. A field whose empty value inherits another value (a review role
+// field) offers no CLI default, because choosing it would not run the CLI
+// default; an empty current value is still listed, under the CLI default label.
 func (f ModelField) Choices() []Choice {
 	agent := f.choiceAgent()
 	var listed []string
@@ -52,7 +54,9 @@ func (f ModelField) Choices() []Choice {
 		return nil
 	}
 	out := make([]Choice, 0, len(listed)+3)
-	out = append(out, Choice{Value: "", Label: config.Text("config.cli_default")})
+	if !f.emptyInherits || f.Value() == "" {
+		out = append(out, Choice{Value: "", Label: config.Text("config.cli_default")})
+	}
 	for _, value := range listed {
 		out = append(out, Choice{Value: value, Label: value})
 	}
