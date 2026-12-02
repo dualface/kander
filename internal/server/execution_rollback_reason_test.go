@@ -8,10 +8,15 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/issue"
 )
 
 func TestExecutionRollbackReasonIsOptionalSanitizedAndBounded(t *testing.T) {
-	for _, reason := range []string{"", "launch.pane_ready_timeout (rename-complete): timed out", "\x1b[31mtoken=abcdef123456\x1b[0m\x00 " + strings.Repeat("界", 150), strings.Repeat("x", 400)} {
+	// A client-bounded reason cut right after a short bearer value: the service redacts it again.
+	cut := " bearer example123"
+	prefix := "launch.example (prompt): "
+	bounded := issue.SanitizeWithin(prefix+strings.Repeat("x", 297-len(prefix)-len(cut))+cut+" rejected", 300)
+	for _, reason := range []string{"", "launch.pane_ready_timeout (rename-complete): timed out", "\x1b[31mtoken=abcdef123456\x1b[0m\x00 " + strings.Repeat("界", 150), strings.Repeat("x", 400), bounded} {
 		t.Run(reason[:min(len(reason), 20)], func(t *testing.T) {
 			f := newFixture(t)
 			p := f.project("host")

@@ -65,3 +65,11 @@ func TestSanitizeWithinKeepsMarkerInsideLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizeWithinMarkerSurvivesAnotherPass(t *testing.T) {
+	// "bearer example123..." would be long enough to redact, marker and all.
+	got := SanitizeWithin("bearer example123 and more", 20)
+	if got != "bearer example12 ..." || SanitizeWithin(got, 20) != got {
+		t.Fatalf("got %q, second pass %q", got, SanitizeWithin(got, 20))
+	}
+}

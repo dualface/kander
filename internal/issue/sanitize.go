@@ -39,13 +39,20 @@ func Sanitize(text string) string {
 
 // SanitizeWithin cleans text like Sanitize and keeps the whole result,
 // truncation marker included, within limit bytes. limit must leave room for
-// the marker.
+// a space and the marker.
 func SanitizeWithin(text string, limit int) string {
 	line := sanitizeLine(text)
 	if len(line) <= limit {
 		return line
 	}
-	return prefixUTF8(line, limit-len(truncationMarker)) + truncationMarker
+	room := limit - len(truncationMarker)
+	bounded := prefixUTF8(line, room) + truncationMarker
+	if redact(bounded) != bounded {
+		// The marker completed a token shape, so the next pass over this
+		// result would redact the marker away with it: set it apart.
+		bounded = prefixUTF8(line, room-1) + " " + truncationMarker
+	}
+	return bounded
 }
 
 func sanitizeLine(text string) string {
