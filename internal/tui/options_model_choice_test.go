@@ -348,3 +348,45 @@ func TestEffortCLIDefaultSaves(t *testing.T) {
 	})
 }
 
+// A click on the reviewer selector while a custom model is typed applies the
+// text to the reviewer it was typed for, before the reviewer changes.
+func TestCustomModelCommitsBeforeAClickedReviewerSwitch(t *testing.T) {
+	useInterfaceLanguage(t, "en")
+	app, panel := openPanel(t)
+	pumpPanel(panel, panel.dispatch(sectionReview))
+	focusModel(t, panel, "review", "large_model")
+	if got := panel.bind.modelFields[0].Value(); got != "gpt-5.6-sol" {
+		t.Fatalf("setup: model=%q", got)
+	}
+	// gpt-5.6-sol is the last listed codex model, so the custom option follows it.
+	drivePanel(panel, keyMsg("right"))
+	if panel.custom == nil {
+		t.Fatal("custom input did not open")
+	}
+	typeRune(panel, 'X')
+	app.View()
+	clicked := false
+	for y, line := range strings.Split(ansi.Strip(app.View()), "\n") {
+		if i := strings.Index(line, "← Codex →"); i >= 0 {
+			arrow := i + strings.Index(line[i:], "→")
+			clickOptions(t, app, displayWidth(line[:arrow]), y)
+			clicked = true
+			break
+		}
+	}
+	if !clicked {
+		t.Fatalf("no reviewer selector:\n%s", ansi.Strip(app.View()))
+	}
+	reviewer := config.ReviewerFor(panel.session.Config, "large", "PMQA")
+	if reviewer == "codex" || panel.custom != nil {
+		t.Fatalf("reviewer=%q custom=%v", reviewer, panel.custom)
+	}
+	if model, _ := config.ReviewModelFor(panel.session.Config, reviewer, "PMQA", "large"); model == "gpt-5.6-solX" {
+		t.Fatalf("the text typed for codex went to %s", reviewer)
+	}
+	// Switching back shows the text typed for codex.
+	panel.session.SetReviewer("large", "PMQA", "codex")
+	if model, _ := config.ReviewModelFor(panel.session.Config, "codex", "PMQA", "large"); model != "gpt-5.6-solX" {
+		t.Fatalf("codex model=%q", model)
+	}
+}

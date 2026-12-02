@@ -297,18 +297,25 @@ func (p *optionsPanel) clickField(x, row int) tea.Cmd {
 		}
 	}
 	p.followFocus = true
+	// A click that moved focus off a custom input applies it, as leaving by key
+	// does, before the clicked control acts: a reviewer or agent switch must not
+	// take the text typed for the previous one.
+	settled := p.settleCustom()
+	acted := false
 	switch field := clicked.(type) {
 	case *huh.Select[string], *huh.Select[int]:
 		if key, ok := selectorClick(line, x); ok {
 			cmds = append(cmds, p.updateForm(tea.KeyMsg{Type: key}))
+			acted = true
 		}
 	case *huh.Confirm:
 		if value, ok := confirmClick(field, fieldRow, x); ok && value != field.GetValue() {
 			cmds = append(cmds, p.updateForm(tea.KeyMsg{Type: tea.KeyRight}))
+			acted = true
 		}
 	}
-	// A click that moved focus off a custom input applies it, as leaving by key does.
-	if p.settleCustom() {
+	// updateForm already ran the rebuild the settlement asked for.
+	if settled && !acted {
 		cmds = append(cmds, p.rebuildSection())
 	}
 	return tea.Batch(cmds...)
