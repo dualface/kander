@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -951,20 +952,43 @@ func TestCoordinatorReviewRefusesMixedProofsWhenRecoveringAPreparedRun(t *testin
 	}
 }
 
+// statusRecorder records the status of every plan write it carries.
+type statusRecorder struct {
+	mu       sync.Mutex
+	statuses []int
+}
+
+func (r *statusRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := http.DefaultTransport.RoundTrip(req)
+	if err == nil && strings.HasSuffix(req.URL.Path, "/reviews/plan") {
+		r.mu.Lock()
+		r.statuses = append(r.statuses, resp.StatusCode)
+		r.mu.Unlock()
+	}
+	return resp, err
+}
+
 // TestReviewPlanWithUnorderedMembersReplays writes a plan whose batch lists its members in
 // reverse order. The board records them sorted; the receipt still binds the request as sent, so
-// the write answers once and the same key replays that answer.
+// the write answers 200 once and the same key replays that answer.
 func TestReviewPlanWithUnorderedMembersReplays(t *testing.T) {
 	w := newCoordWorld(t)
+	recorder := &statusRecorder{}
+	client.SetDefaultTransport(recorder)
+	coordinator := w.f.project("coordinator")
+	client.SetDefaultTransport(nil)
 	ids := slices.Sorted(slices.Values(w.tasks[:]))
 	slices.Reverse(ids)
 	plan := w.plan("unordered-plan", notApplicable(), "N/A", "N/A", ids...)
-	first, err := w.coordinator.ReviewPlan(t.Context(), "unordered-plan", plan, w.proof())
+	first, err := coordinator.ReviewPlan(t.Context(), "unordered-plan", plan, w.proof())
 	if err != nil {
 		t.Fatalf("the plan was refused: %v", err)
 	}
-	again, err := w.coordinator.ReviewPlan(t.Context(), "unordered-plan", plan, w.proof())
+	again, err := coordinator.ReviewPlan(t.Context(), "unordered-plan", plan, w.proof())
 	if err != nil || !bytes.Equal(first, again) {
 		t.Fatalf("replay: %s %v, first %s", again, err, first)
+	}
+	if !slices.Equal(recorder.statuses, []int{http.StatusOK, http.StatusOK}) {
+		t.Fatalf("statuses %v", recorder.statuses)
 	}
 }
