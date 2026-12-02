@@ -69,7 +69,7 @@ func (r *gcRun) collectLaunchFailure(id, path, task, execution string) {
 		r.report.Journal.keep(id, fmt.Sprintf("%s: %v", path, err))
 		return
 	}
-	if record.Schema != 1 || record.CreatedAt.IsZero() || record.TaskID != task || record.ExecutionID != execution {
+	if !validLaunchFailure(record, task, execution) {
 		r.report.Journal.keep(id, config.Text("gc.launch_failure_invalid"))
 		return
 	}

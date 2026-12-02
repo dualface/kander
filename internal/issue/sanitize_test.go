@@ -3,6 +3,7 @@ package issue
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestSanitizeStripsTerminalControlSequences(t *testing.T) {
@@ -41,5 +42,34 @@ func TestSanitizeBoundsLength(t *testing.T) {
 	}
 	if !strings.HasSuffix(got, "...") {
 		t.Fatalf("missing truncation marker: %q", got)
+	}
+}
+
+func TestSanitizeTruncatesOnRuneBoundary(t *testing.T) {
+	got := Sanitize("a" + strings.Repeat("界", 200))
+	body, marked := strings.CutSuffix(got, "...")
+	if !utf8.ValidString(got) || !marked || len(body) > sanitizeMaxLength {
+		t.Fatalf("truncated: %d bytes %q", len(got), got)
+	}
+}
+
+func TestSanitizeWithinKeepsMarkerInsideLimit(t *testing.T) {
+	for _, tc := range []struct{ text, want string }{
+		{"\x1b[31mshort\x1b[0m\nline", "short line"},
+		{"abcdefghij", "abcdefghij"},
+		{"abcdefghijk", "abcdefg..."},
+		{"ab界界界界", "ab界..."},
+	} {
+		if got := SanitizeWithin(tc.text, 10); got != tc.want {
+			t.Fatalf("SanitizeWithin(%q) = %q, want %q", tc.text, got, tc.want)
+		}
+	}
+}
+
+func TestSanitizeWithinMarkerSurvivesAnotherPass(t *testing.T) {
+	// "bearer example123..." would be long enough to redact, marker and all.
+	got := SanitizeWithin("bearer example123 and more", 20)
+	if got != "bearer example12 ..." || SanitizeWithin(got, 20) != got {
+		t.Fatalf("got %q, second pass %q", got, SanitizeWithin(got, 20))
 	}
 }

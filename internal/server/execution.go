@@ -250,7 +250,7 @@ func (p *project) execution(scope receiptScope, id string, u api.ExecutionUpdate
 			if claim.OriginalText == "" {
 				return outcome{err: apiError(api.CodeInvalidRequest, "only a launcher start can be rolled back")}
 			}
-			if err = board.RollbackDocumentWithReason(p.board, entry, claim.OriginalText, "todo", issue.TruncateUTF8(issue.Sanitize(issue.RedactText(u.Reason)), 300), extension); err == nil {
+			if err = board.RollbackDocumentWithReason(p.board, entry, claim.OriginalText, "todo", issue.SanitizeWithin(issue.RedactText(u.Reason), 300), extension); err == nil {
 				delete(p.starts, id)
 				_ = p.events.append(api.Event{Kind: api.EventClaimChanged, TaskID: id, Generation: claim.Generation})
 			}

@@ -128,7 +128,8 @@ func encodeLaunchFailure(record LaunchFailureRecord) ([]byte, error) {
 }
 
 // WriteLaunchFailure writes an already sanitized, bounded private record and keeps the newest ten
-// records of the card. A failure is advisory to the launch caller.
+// valid records of the card. Invalid records stay and are reported in the error. A failure is
+// advisory to the launch caller.
 func WriteLaunchFailure(session *Session, record LaunchFailureRecord) (string, error) {
 	if !api.ValidIdentity(record.TaskID) || !api.ValidIdentity(record.ExecutionID) || len(record.TaskID) > 255 || len(record.ExecutionID) > 255 {
 		return "", errors.New("invalid launch diagnostic identity")
@@ -149,10 +150,16 @@ func WriteLaunchFailure(session *Session, record LaunchFailureRecord) (string, e
 	if err := fs.WriteTextAtomicPrivate(session.Home, path, string(data), true); err != nil {
 		return "", err
 	}
-	return path, pruneLaunchFailures(session.Home, dir)
+	return path, pruneLaunchFailures(session.Home, dir, record.TaskID)
 }
 
-func pruneLaunchFailures(home, dir string) error {
+// validLaunchFailure reports whether record is what the writer stored for task and execution.
+// Retention and gc never delete other files: nothing in them can be trusted as a creation time.
+func validLaunchFailure(record LaunchFailureRecord, task, execution string) bool {
+	return record.Schema == 1 && !record.CreatedAt.IsZero() && record.TaskID == task && record.ExecutionID == execution
+}
+
+func pruneLaunchFailures(home, dir, task string) error {
 	entries, err := fs.ListDirectory(home, dir)
 	if err != nil {
 		return err
@@ -162,20 +169,23 @@ func pruneLaunchFailures(home, dir string) error {
 		at   time.Time
 	}
 	var records []retained
+	var invalid []string
 	for _, entry := range entries {
 		if entry.Kind != fs.KindFile || !strings.HasSuffix(entry.Name, ".json") {
 			continue
 		}
 		data, found, err := fs.ReadRegularFileIfExists(home, filepath.Join(dir, entry.Name))
 		if err != nil {
-			return err
+			invalid = append(invalid, entry.Name)
+			continue
 		}
 		if !found {
 			continue
 		}
 		var record LaunchFailureRecord
-		if err := json.Unmarshal(data, &record); err != nil {
-			return fmt.Errorf("%s: %w", entry.Name, err)
+		if json.Unmarshal(data, &record) != nil || !validLaunchFailure(record, task, strings.TrimSuffix(entry.Name, ".json")) {
+			invalid = append(invalid, entry.Name)
+			continue
 		}
 		records = append(records, retained{entry.Name, record.CreatedAt})
 	}
@@ -184,6 +194,10 @@ func pruneLaunchFailures(home, dir string) error {
 		if _, err := fs.RemoveRegularFileIfExists(home, filepath.Join(dir, record.name)); err != nil {
 			return err
 		}
+	}
+	if len(invalid) > 0 {
+		slices.Sort(invalid)
+		return fmt.Errorf("launch diagnostics: kept invalid records: %s", strings.Join(invalid, ", "))
 	}
 	return nil
 }
