@@ -133,57 +133,86 @@ func TestReturningToTheOriginalAgentChangesNothing(t *testing.T) {
 	}, []string{"models", "kanban", "claude"}, []string{"models", "kanban", "codex"})
 }
 
-// A config.json without models.chat derives every Chat entry from the execution
-// models, project overrides included. Passing over an agent must leave the
-// Project tab, before any save, deriving them still.
+// sessionOnTrimmedConfig opens a session on a config.json that lacks the section
+// at path, as a hand-written or older file does.
+func sessionOnTrimmedConfig(t *testing.T, edit func(*config.Config), overlay map[string]any, path ...string) *Session {
+	t.Helper()
+	base, _ := sessionWith(t, config.TargetScope, edit, nil)
+	raw, err := config.LoadScopeDocument(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.OverlayDelete(raw, path...)
+	data, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := config.ConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := config.LoadScope(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewSessionForTest(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AttachOverlay(base.OverlayLocation, overlay); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// A config.json without Chat entries derives them from the execution models,
+// project overrides included. Passing over an agent must leave the Project tab,
+// before any save, deriving them still.
 func TestPassingOverKeepsTheProjectTabInheritingTheChatModel(t *testing.T) {
+	codex := func(globalModel string) func(*config.Config) {
+		return func(cfg *config.Config) {
+			cfg.KanbanAgent, cfg.KanbanAgents["large"], cfg.ChatAgent = "codex", "codex", "codex"
+			cfg.Models.Kanban["claude"]["large_model"] = globalModel
+		}
+	}
+	overlay := func() map[string]any {
+		out := map[string]any{}
+		config.OverlaySet(out, "claude", "chat_agent")
+		config.OverlaySet(out, "sonnet", "models", "kanban", "claude", "large_model")
+		return out
+	}
+	wantInherited := func(t *testing.T, s *Session) {
+		t.Helper()
+		setTarget(t, s, config.TargetOverlay)
+		if _, model, _ := config.ResolveChat(s.Config); model != "sonnet" {
+			t.Fatalf("project chat model=%q want sonnet", model)
+		}
+		if config.OverlayHas(s.scopeRaw, "models", "chat") {
+			t.Fatalf("project base gained %#v", s.scopeRaw["models"])
+		}
+	}
 	for name, globalModel := range map[string]string{"nothing written": "opus", "a value written and taken back": ""} {
-		t.Run(name, func(t *testing.T) {
-			base, _ := sessionWith(t, config.TargetScope, func(cfg *config.Config) {
-				cfg.ChatAgent = "codex"
-				cfg.Models.Kanban["claude"]["large_model"] = globalModel
-			}, nil)
-			raw, err := config.LoadScopeDocument(false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			config.OverlayDelete(raw, "models", "chat")
-			data, err := json.Marshal(raw)
-			if err != nil {
-				t.Fatal(err)
-			}
-			path, err := config.ConfigPath()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, data, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			stored, err := config.LoadScope(false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			s, err := NewSessionForTest(stored)
-			if err != nil {
-				t.Fatal(err)
-			}
-			overlay := map[string]any{}
-			config.OverlaySet(overlay, "claude", "chat_agent")
-			config.OverlaySet(overlay, "sonnet", "models", "kanban", "claude", "large_model")
-			if err := s.AttachOverlay(base.OverlayLocation, overlay); err != nil {
-				t.Fatal(err)
-			}
+		t.Run("Chat Agent/"+name, func(t *testing.T) {
+			s := sessionOnTrimmedConfig(t, codex(globalModel), overlay(), "models", "chat")
 			s.SetChatAgent("claude")
 			s.SetChatAgent("grok")
-			setTarget(t, s, config.TargetOverlay)
-			if _, model, _ := config.ResolveChat(s.Config); model != "sonnet" {
-				t.Fatalf("project chat model=%q want sonnet", model)
-			}
-			if config.OverlayHas(s.scopeRaw, "models", "chat") {
-				t.Fatalf("project base gained %#v", s.scopeRaw["models"])
-			}
+			wantInherited(t, s)
 		})
 	}
+	t.Run("execution agent/no models section", func(t *testing.T) {
+		s := sessionOnTrimmedConfig(t, codex("opus"), overlay(), "models")
+		// A model typed on the Project tab is what the Global switch writes.
+		setTarget(t, s, config.TargetOverlay)
+		s.SetExecutionAgent("large", "claude")
+		typeModel(s, executionPosition(), 0, "sonnet")
+		setTarget(t, s, config.TargetScope)
+		s.SetExecutionAgent("large", "claude")
+		s.SetExecutionAgent("large", "codex")
+		wantInherited(t, s)
+	})
 }
 
 // A save commits what the selector shows, so a later switch does not take the

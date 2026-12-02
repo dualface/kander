@@ -63,6 +63,12 @@ func (s *Session) baseModels(position modelPosition) map[string]any {
 // another. It must run before anything is written for the new agent.
 func (s *Session) moveSelector(position modelPosition, from, to string) {
 	s.restorePriorModels(position, from)
+	// A write below a missing section copies the whole filled section into the base
+	// document. An empty models loads like a missing one and keeps each write of the
+	// switch to its own path.
+	if s.scopeRaw != nil && !config.OverlayHas(s.scopeRaw, "models") {
+		config.OverlaySet(s.scopeRaw, map[string]any{}, "models")
+	}
 	fields := positionFields(position)
 	entry, hasEntry := s.positionEntries(position)[to]
 	section := s.baseModels(position)
