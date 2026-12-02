@@ -107,5 +107,5 @@
   "remote.launch_proof_command_sent": "没有记录地址，且启动回执表明代理命令已发出",
   "remote.launch_proof_command_unrecorded": "没有记录地址，且启动回执没有记录代理命令是否已发出",
   "remote.launch_proof_receipts_unavailable": "没有记录地址，且无法读取本机的启动回执",
-  "remote.native_unlaunched_requires_takeover": "{{.V0}} 不能原生续跑：它的启动在发出代理命令之前已结束，没有可续的会话。下一步：用 kander resume {{.V0}} --agent <agent> --decision <引用> --message <消息> 接管；在绑定仓库的项目中还要给出 --base <完整 SHA>。"
+  "remote.native_unlaunched_requires_takeover": "{{.V0}} 不能原生续跑：它的启动在发出代理命令之前已结束，没有可续的会话。下一步：用 kander resume {{.V0}} --agent <agent> --decision <引用> --message <消息> 接管；在绑定仓库的项目中还要给出 --base <完整 SHA> --kind sync。"
 }

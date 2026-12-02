@@ -98,3 +98,53 @@ func TestLaunchAgentRecordsTheAgentCommandBeforeSendingIt(t *testing.T) {
 		})
 	}
 }
+
+// receiptReadingLauncher is tmux whose RunCommand first reads the task-launch receipts of the
+// client home from disk.
+type receiptReadingLauncher struct {
+	capsBackend
+	home string
+	seen *[]string
+}
+
+func (b receiptReadingLauncher) RunCommand(conn terminal.Conn, pane, cwd, command string, posix bool) error {
+	paths, err := filepath.Glob(filepath.Join(b.home, "projects", "*", "launch-actions", "*.json"))
+	if err != nil {
+		return err
+	}
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var action remote.LocalAction
+		if err := json.Unmarshal(data, &action); err != nil {
+			return err
+		}
+		if action.Kind == "task-launch" {
+			*b.seen = append(*b.seen, action.AgentCommand)
+		}
+	}
+	return b.capsBackend.RunCommand(conn, pane, cwd, command, posix)
+}
+
+// A server-mode start binds the hook: when the agent command is sent, the receipt on disk
+// already records it.
+func TestRemoteStartRecordsTheAgentCommandBeforeSendingIt(t *testing.T) {
+	skipOnWindows(t)
+	t.Setenv(remote.EnvExecutionID, "")
+	_, session, card, _, _ := remoteLifecycleFixture(t, "receipt-agent-command")
+	tmux, ok := terminal.Lookup("tmux")
+	if !ok {
+		t.Fatal("tmux backend is not registered")
+	}
+	var seen []string
+	const launcher = "receipt-reading-tmux"
+	terminal.Register(receiptReadingLauncher{capsBackend: capsBackend{Backend: tmux, name: launcher, caps: tmux.Capabilities()}, home: session.Home, seen: &seen})
+	if _, err := StartRemote("claude", launcher, card.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 1 || seen[0] != remote.AgentCommandSent {
+		t.Fatalf("receipts when the agent command was sent: %q", seen)
+	}
+}

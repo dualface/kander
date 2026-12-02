@@ -183,6 +183,7 @@ func TestReceiptProofReleasesADeadStart(t *testing.T) {
 }
 
 func TestReceiptProofLetsATakeoverReplaceADeadStart(t *testing.T) {
+	skipOnWindows(t)
 	d := newDeadStart(t, "receipt-proof-takeover", nil)
 	if code, stdout, stderr := commandtest.Capture(func() int {
 		return RunResumeRemote([]string{d.task, "--agent", "claude", "--decision", "the starter died before the agent command", "--message", "Take over"})

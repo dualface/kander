@@ -114,7 +114,7 @@
   "remote.takeover_decision_required": "後続の実行を開始するには明示的な --decision 参照が必要です",
   "remote.native_requires_local_execution": "ネイティブ再開にはこのホストの正確な以前の実行が必要です。別ホストからは実行エージェントを指定して引き継いでください",
   "remote.restart_needs_stopped": "以前の実行が停止したことを確認できません。状態を保持してローカルのプロセスまたはセッションを確認してください",
-  "remote.takeover_source_missing": "共有済みの基点または配信が記録されていません。共通リモートから取得できる完全な SHA を --base で指定してください",
+  "remote.takeover_source_missing": "共有済みの基点または配信が記録されていません。共通リモートから取得できる完全な SHA を --base で指定し、--base が始めるラウンドには --kind sync も指定してください",
   "remote.launcher_requires_takeover": "ランチャーの変更には明示的な実行の引き継ぎが必要です",
   "remote.finish_dispatch_before_restart": "未完了のディスパッチがタスクを所有しています。記録を確認して同じ ID を使うか、明示的に終了してから新しいラウンドを提案してください",
   "remote.continuation_recovery_required": "ローカル変更を安全に移行できません。両方のワークツリーを保持し、再試行前に非公開の継続記録を確認してください。",
@@ -252,6 +252,6 @@
   "remote.local_integration_auto_merge_git_version": "対象ブランチがレビュー済みコミットより先に進んでおり、ローカルでマージするには Git {{.V0}} 以降（git merge-tree --write-tree）が必要です。Git を更新するか、自分のブランチへ対象ブランチをマージして、ローカルの via_commit で統合してください。",
   "remote.local_integration_auto_merge_identity": "対象ブランチがレビュー済みコミットより先に進んでおり、ローカルでマージするにはリポジトリ設定に Git の author と committer の ID（user.name と user.email）が必要です。Git はホストから ID を推測しません。ID を設定するか、自分のブランチへ対象ブランチをマージして、ローカルの via_commit で統合してください。",
   "remote.local_wrap_up_checkout_required": "完了を検証できるこのプロジェクトの checkout がありません: 記録されたワークツリー {{.V0}} と現在のディレクトリは、バインドされたローカルリポジトリの checkout ではありません。プロジェクトの checkout で kander move を実行してください。",
-  "remote.local_takeover_source_missing": "基点または配信が記録されていません。ローカルリポジトリに存在する完全な SHA を --base で指定してください",
+  "remote.local_takeover_source_missing": "基点または配信が記録されていません。ローカルリポジトリに存在する完全な SHA を --base で指定し、--base が始めるラウンドには --kind sync も指定してください",
   "remote.local_reconcile_verify_interrupted": "{{.V0}} のローカル Git 検証が完了しませんでした: {{.V1}}。検証の期限は {{.V2}} です。reconcile リクエストは送信しておらず、verdict もこのマシンから出ていません。ローカルリポジトリと Git を確認してから、同じリクエストファイルで再実行してください: kander coordinator reconcile {{.V3}}"
 }

@@ -114,7 +114,7 @@
   "remote.takeover_decision_required": "A new execution requires an explicit --decision reference",
   "remote.native_requires_local_execution": "Native resume requires this host's exact previous execution; use an explicit takeover for another host",
   "remote.restart_needs_stopped": "The previous executor is not confirmed stopped; preserve it and inspect its local process or session",
-  "remote.takeover_source_missing": "No shared baseline or delivery is recorded; provide a full --base SHA available from the common remote",
+  "remote.takeover_source_missing": "No shared baseline or delivery is recorded; provide a full --base SHA available from the common remote, together with --kind sync for the round that --base starts",
   "remote.launcher_requires_takeover": "Changing a launcher requires an explicit execution takeover",
   "remote.finish_dispatch_before_restart": "An unfinished dispatch already owns the task; inspect its receipt and reuse that ID or explicitly end it before proposing another round",
   "remote.continuation_recovery_required": "Local changes could not be transferred safely. Preserve both worktrees and inspect the private continuation intent before retrying.",
@@ -252,6 +252,6 @@
   "remote.local_integration_auto_merge_git_version": "The target branch moved past the reviewed commit, and merging them locally needs Git {{.V0}} or later (git merge-tree --write-tree). Upgrade Git, or merge the target branch into your own branch and integrate with a local via_commit.",
   "remote.local_integration_auto_merge_identity": "The target branch moved past the reviewed commit, and merging them locally needs a Git author and committer identity in the repository configuration (user.name and user.email); Git never guesses one from the host. Configure the identity, or merge the target branch into your own branch and integrate with a local via_commit.",
   "remote.local_wrap_up_checkout_required": "No checkout of this project can verify the completion: the recorded worktree {{.V0}} and the current directory are not checkouts of the bound local repository. Run kander move from a checkout of the project.",
-  "remote.local_takeover_source_missing": "No baseline or delivery is recorded; provide a full --base SHA that exists in the local repository",
+  "remote.local_takeover_source_missing": "No baseline or delivery is recorded; provide a full --base SHA that exists in the local repository, together with --kind sync for the round that --base starts",
   "remote.local_reconcile_verify_interrupted": "The local Git verification of {{.V0}} did not finish: {{.V1}}. The verification deadline is {{.V2}}. No reconcile request was sent, and no verdict left this machine. Check the local repository and Git, then run the same request file again: kander coordinator reconcile {{.V3}}"
 }

@@ -107,5 +107,5 @@
   "remote.launch_proof_command_sent": "no address is recorded and the launch receipt shows the agent command was sent",
   "remote.launch_proof_command_unrecorded": "no address is recorded and the launch receipt does not record whether the agent command was sent",
   "remote.launch_proof_receipts_unavailable": "no address is recorded and the launch receipts on this host could not be read",
-  "remote.native_unlaunched_requires_takeover": "{{.V0}} cannot be continued natively: its start ended before the agent command was sent, so there is no session to continue. Next step: take it over with kander resume {{.V0}} --agent <agent> --decision <reference> --message <message>; in a project bound to a repository, also give --base <full SHA>."
+  "remote.native_unlaunched_requires_takeover": "{{.V0}} cannot be continued natively: its start ended before the agent command was sent, so there is no session to continue. Next step: take it over with kander resume {{.V0}} --agent <agent> --decision <reference> --message <message>; in a project bound to a repository, also give --base <full SHA> --kind sync."
 }
