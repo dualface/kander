@@ -950,3 +950,21 @@ func TestCoordinatorReviewRefusesMixedProofsWhenRecoveringAPreparedRun(t *testin
 		})
 	}
 }
+
+// TestReviewPlanWithUnorderedMembersReplays writes a plan whose batch lists its members in
+// reverse order. The board records them sorted; the receipt still binds the request as sent, so
+// the write answers once and the same key replays that answer.
+func TestReviewPlanWithUnorderedMembersReplays(t *testing.T) {
+	w := newCoordWorld(t)
+	ids := slices.Sorted(slices.Values(w.tasks[:]))
+	slices.Reverse(ids)
+	plan := w.plan("unordered-plan", notApplicable(), "N/A", "N/A", ids...)
+	first, err := w.coordinator.ReviewPlan(t.Context(), "unordered-plan", plan, w.proof())
+	if err != nil {
+		t.Fatalf("the plan was refused: %v", err)
+	}
+	again, err := w.coordinator.ReviewPlan(t.Context(), "unordered-plan", plan, w.proof())
+	if err != nil || !bytes.Equal(first, again) {
+		t.Fatalf("replay: %s %v, first %s", again, err, first)
+	}
+}

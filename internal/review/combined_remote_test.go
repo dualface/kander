@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -397,5 +398,114 @@ func TestRemoteCombinedReplayKeepsTheRecordedAdvanceShape(t *testing.T) {
 	changed[8] = other
 	if code, _, stderr := captureRun(t, changed); code == 0 || launchCount(t, launches) != launched {
 		t.Fatalf("replay with another advance: %d %s", code, stderr)
+	}
+}
+
+// addThirdHolder adds a third card of group, held by a third client, to a combined harness.
+func addThirdHolder(t *testing.T, session *remote.Session, group string) (*remote.Session, api.Task) {
+	t.Helper()
+	return addRemoteHolderCardAs(t, session, group, "host-c", "remote-review-three", "review-execution-three")
+}
+
+// createRemotePlan sends plan until it is created, confirming as each holder every joint
+// publication a send waits for. holders maps each held task to its holder.
+func createRemotePlan(t *testing.T, session *remote.Session, plan board.ReviewPlan, holders map[string]*remote.Session) {
+	t.Helper()
+	publication := regexp.MustCompile(`review-[0-9a-f]{64}`)
+	for attempt := 0; attempt < 3; attempt++ {
+		_, err := sendReviewPlan(t.Context(), session, plan)
+		if err == nil {
+			return
+		}
+		ids := publication.FindAllString(err.Error(), -1)
+		if len(ids) == 0 {
+			t.Fatalf("attempt %d: %v", attempt, err)
+		}
+		for _, id := range ids {
+			for task, holder := range holders {
+				if _, err := holder.ConfirmReviewPublication(t.Context(), id, task); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	t.Fatal("plan not created")
+}
+
+// TestRemoteReviewPlanOfThreeHoldersWithUnorderedMembers creates a plan whose batch lists the
+// cards of three clients out of order. Once both other holders confirmed the joint publication,
+// the same request creates the plan.
+func TestRemoteReviewPlanOfThreeHoldersWithUnorderedMembers(t *testing.T) {
+	const group = "20261202-three-holder-group"
+	remoteHarnessGroup = group
+	t.Cleanup(func() { remoteHarnessGroup = "" })
+	session, task, args, _ := remoteCombinedHarness(t, nil)
+	two, second := addRemoteHolderCard(t, session, group)
+	three, third := addThirdHolder(t, session, group)
+	base, head := args[10], args[11]
+	ids := []string{task.TaskID, second.TaskID, third.TaskID}
+	if slices.IsSorted(ids) {
+		t.Fatalf("fixture members are in order: %v", ids)
+	}
+	plan := board.ReviewPlan{Schema: 1, PlanID: "three-plan", Author: "coordinator", Basis: "three holders", CWD: "project:" + session.Info.ID, ReportLanguage: "en", TaskIDs: ids,
+		Batches: []board.ReviewPlanBatch{{BatchID: "three-batch", TaskIDs: ids, Base: base, TargetCommit: head, Requirements: map[string]string{"PMQA": "required", "Security": "required"}}}}
+	createRemotePlan(t, session, plan, map[string]*remote.Session{second.TaskID: two, third.TaskID: three})
+	var recorded board.ReviewBatch
+	if err := readRemoteResource(t.Context(), session, "batches", "three-batch", &recorded); err != nil {
+		t.Fatal(err)
+	}
+	if recorded.PlanID != "three-plan" || len(recorded.TaskIDs) != 3 {
+		t.Fatalf("batch %+v", recorded)
+	}
+}
+
+// TestRemoteCombinedReviewAdvancesWithoutAnExcludedMember plans a batch of three cards held by
+// three clients; the third card then leaves to trash/ with a member exclusion. A combined review
+// with an advance file that names only the two remaining cards advances the batch once, launches
+// once, and publishes both runs to both remaining cards.
+func TestRemoteCombinedReviewAdvancesWithoutAnExcludedMember(t *testing.T) {
+	const group = "20261202-excluded-advance-group"
+	remoteHarnessGroup = group
+	t.Cleanup(func() { remoteHarnessGroup = "" })
+	session, task, args, launches := remoteCombinedHarness(t, nil)
+	holder, second := addRemoteHolderCard(t, session, group)
+	three, third := addThirdHolder(t, session, group)
+	repo, base, head := args[9], args[10], args[11]
+	ids := []string{task.TaskID, second.TaskID, third.TaskID}
+	plan := board.ReviewPlan{Schema: 1, PlanID: "excluded-plan", Author: "coordinator", Basis: "excluded advance", CWD: "project:" + session.Info.ID, ReportLanguage: "en", TaskIDs: ids,
+		Batches: []board.ReviewPlanBatch{{BatchID: "combined-batch", TaskIDs: ids, Base: base, TargetCommit: head, Requirements: map[string]string{"PMQA": "required", "Security": "required"}}}}
+	createRemotePlan(t, session, plan, map[string]*remote.Session{second.TaskID: holder, third.TaskID: three})
+	credential, found, err := three.Credential(third.TaskID)
+	if err != nil || !found {
+		t.Fatalf("third credential: %v %v", found, err)
+	}
+	if _, err := three.Project.Move(t.Context(), "", third.TaskID, api.Move{State: "trash", Result: "trashed", Reason: "left the group", Decision: "test fixture"}, credential.Claim()); err != nil {
+		t.Fatal(err)
+	}
+	next := commitFile(t, repo, "fix.txt", "fix", "fix")
+	advance := filepath.Join(t.TempDir(), "advance.json")
+	if err := os.WriteFile(advance, []byte(`{"previous_target":"`+head+`","target":"`+next+`","reason":"retarget","deliveries":{"`+next+`":"`+task.TaskID+`"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	combined := []string{"codex", "--task", task.TaskID, "--task", second.TaskID, "--run-id", "combined", "--batch-id", "combined-batch", "--advance-file", advance, repo, base, next, "PMQA+Security", "Frozen remote task"}
+	confirmRemoteAttempts(t, session, holder, second.TaskID, combined, launches, "combined-pmqa", "combined-security")
+	if launchCount(t, launches) != 1 {
+		t.Fatalf("launches=%d", launchCount(t, launches))
+	}
+	for _, id := range []string{"combined-pmqa", "combined-security"} {
+		var run board.ReviewRun
+		if err := readRemoteResource(t.Context(), session, "runs", id, &run); err != nil {
+			t.Fatal(err)
+		}
+		if run.ExecutionStatus != "ok" || run.Commit != next || !run.Published[task.TaskID] || !run.Published[second.TaskID] || run.Published[third.TaskID] {
+			t.Fatalf("%s: %+v", id, run)
+		}
+	}
+	var batch board.ReviewBatch
+	if err := readRemoteResource(t.Context(), session, "batches", "combined-batch", &batch); err != nil {
+		t.Fatal(err)
+	}
+	if batch.TargetCommit != next || len(batch.Advances) != 1 {
+		t.Fatalf("batch %+v", batch)
 	}
 }

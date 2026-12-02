@@ -121,6 +121,10 @@ func CreateHistoricalReviewPlan(root string, p ReviewPlan) error {
 // createReviewPlan records p; attest is recorded on each batch the plan
 // creates.
 func createReviewPlan(root string, p ReviewPlan, restrictNewShape bool, attest BatchAttestations, extensions ...TransactionExtension) error {
+	// p.Batches shares its array with the caller, which may still digest the
+	// request it sent (the service receipt does); the member sort below writes
+	// into the batches, so it works on a copy.
+	p.Batches = slices.Clone(p.Batches)
 	p.PolicyRevision = 0
 	if p.Schema != 1 || !ValidReviewID(p.PlanID) || strings.TrimSpace(p.Author) == "" || strings.TrimSpace(p.Basis) == "" || p.CWD == "" || len(p.Batches) == 0 {
 		return reviewError("review plan identity/provenance")
