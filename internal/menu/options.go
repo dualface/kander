@@ -364,13 +364,17 @@ func (s *Session) SetExecutionAgent(scale, agent string) {
 		config.OverlaySet(candidate, agent, "kanban_agents", scale)
 	}
 	if !switched || !s.takeBackOverlay(position, prev, pin) {
-		_ = s.applyOverlayEdit(func(candidate map[string]any) {
+		leave := func(candidate map[string]any) {
 			// An agent this version does not know keeps its model overrides.
 			if prev != "" && switched && config.HasAgent(s.Config, prev) {
 				deleteKanbanScaleModelKeys(candidate, prev, scale)
 			}
 			pin(candidate)
-		})
+		}
+		// An invalid draft takes the switch too, or the selector would jump back.
+		if err := s.applyOverlayEdit(leave); err != nil {
+			s.keepOverlayDraft(leave)
+		}
 	}
 	if switched {
 		s.holdOverlay(position, agent)

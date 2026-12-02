@@ -14,21 +14,27 @@ func projectSession(t *testing.T, edit func(*config.Config), overlayJSON string)
 	t.Helper()
 	s, path := sessionWith(t, config.TargetScope, edit, nil)
 	if overlayJSON != "" {
-		if err := os.WriteFile(path, []byte(overlayJSON), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		overlay, err := config.ReadOverlayFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		location := s.OverlayLocation
-		location.Exists = true
-		if err := s.AttachOverlay(location, overlay); err != nil {
-			t.Fatal(err)
-		}
+		attachProjectFile(t, s, path, overlayJSON)
 	}
 	setTarget(t, s, config.TargetOverlay)
 	return s, path
+}
+
+// attachProjectFile writes overlayJSON as the project file and attaches it to s.
+func attachProjectFile(t *testing.T, s *Session, path, overlayJSON string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(overlayJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	overlay, err := config.ReadOverlayFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	location := s.OverlayLocation
+	location.Exists = true
+	if err := s.AttachOverlay(location, overlay); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // savedOverlay saves the active tab and reads the project file back.
@@ -318,5 +324,77 @@ func TestRestoringInheritanceEndsPassing(t *testing.T) {
 				t.Fatalf("restored override came back: %#v", after)
 			}
 		})
+	}
+}
+
+// untabledProjectSession opens the Project tab on codex at both scales over a
+// config.json without a tui section, where a TUI key edited there does not merge.
+func untabledProjectSession(t *testing.T, overlayJSON string) *Session {
+	t.Helper()
+	s := sessionOnTrimmedConfig(t, codexLargeAndSmall, nil, "tui")
+	attachProjectFile(t, s, s.OverlayLocation.Path, overlayJSON)
+	setTarget(t, s, config.TargetOverlay)
+	return s
+}
+
+func makeInvalidDraft(t *testing.T, s *Session) {
+	t.Helper()
+	if err := s.SetTUIField("theme", "dark"); err == nil {
+		t.Fatal("fixture needs an invalid draft")
+	}
+}
+
+func pinnedCodexOverlay(scale string) string {
+	return `{"kanban_agents":{"` + scale + `":"codex"},"models":{"kanban":{"codex":{"` + scale + `_model":"codex-hand"}}}}`
+}
+
+func TestProjectTabShowsTheExecutionAgentChosenInAnInvalidDraft(t *testing.T) {
+	for _, scale := range config.TaskScales {
+		t.Run(scale, func(t *testing.T) {
+			s := untabledProjectSession(t, pinnedCodexOverlay(scale))
+			makeInvalidDraft(t, s)
+			s.SetExecutionAgent(scale, "grok")
+			if got := s.Config.KanbanAgents[scale]; got != "grok" {
+				t.Fatalf("shown agent=%q overlay=%#v", got, s.overlayRaw)
+			}
+		})
+	}
+}
+
+func TestProjectTabSwitchInAnInvalidDraftSavesAsInAValidOne(t *testing.T) {
+	cases := []struct{ name, scale, overlay string }{
+		{"pinned large", "large", pinnedCodexOverlay("large")},
+		{"pinned small", "small", pinnedCodexOverlay("small")},
+		{"unpinned large", "large", `{"models":{"kanban":{"codex":{"large_model":"codex-hand"}}}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			valid := untabledProjectSession(t, tc.overlay)
+			valid.SetExecutionAgent(tc.scale, "grok")
+			want := savedOverlay(t, valid, valid.OverlayLocation.Path)
+
+			s := untabledProjectSession(t, tc.overlay)
+			makeInvalidDraft(t, s)
+			s.SetExecutionAgent(tc.scale, "grok")
+			if err := s.RestoreInherit("tui", "theme"); err != nil {
+				t.Fatal(err)
+			}
+			if got := savedOverlay(t, s, s.OverlayLocation.Path); !reflect.DeepEqual(got, want) {
+				t.Fatalf("saved %#v, want %#v", got, want)
+			}
+		})
+	}
+}
+
+func TestProjectTabSwitchLeavesAnInvalidDraftUnsaved(t *testing.T) {
+	s := untabledProjectSession(t, pinnedCodexOverlay("large"))
+	before := readProjectFile(t, s.OverlayLocation.Path)
+	makeInvalidDraft(t, s)
+	s.SetExecutionAgent("large", "grok")
+	if _, err := s.Save(); err == nil {
+		t.Fatal("invalid draft reported saved")
+	}
+	if after := readProjectFile(t, s.OverlayLocation.Path); !reflect.DeepEqual(after, before) {
+		t.Fatalf("project file changed: %#v, want %#v", after, before)
 	}
 }

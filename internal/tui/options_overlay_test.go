@@ -641,8 +641,10 @@ func TestAppUpdateRoutesOptionsClick(t *testing.T) {
 	}
 }
 
-func TestInvalidProjectInterfaceEditReportsAndKeepsInput(t *testing.T) {
-	_, panel := openPanel(t)
+// useSessionWithoutTUISection gives panel a session on a config.json without a
+// tui section, where a TUI key edited on the Project tab does not merge.
+func useSessionWithoutTUISection(t *testing.T, panel *optionsPanel) *menu.Session {
+	t.Helper()
 	raw, err := config.LoadScopeDocument(true)
 	if err != nil {
 		t.Fatal(err)
@@ -657,8 +659,12 @@ func TestInvalidProjectInterfaceEditReportsAndKeepsInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	panel.session = session
-	_, path := attachProjectTab(t, session)
-	panel.syncAppFromSession()
+	return session
+}
+
+// editThemeIntoInvalidDraft changes the theme on the Interface page and returns it.
+func editThemeIntoInvalidDraft(t *testing.T, panel *optionsPanel) string {
+	t.Helper()
 	pumpPanel(panel, panel.openSection(sectionInterface))
 	want := "dark"
 	if panel.bind.theme == want {
@@ -669,6 +675,15 @@ func TestInvalidProjectInterfaceEditReportsAndKeepsInput(t *testing.T) {
 	if panel.report == nil || panel.report.extra == "" {
 		t.Fatal("missing edit validation error")
 	}
+	return want
+}
+
+func TestInvalidProjectInterfaceEditReportsAndKeepsInput(t *testing.T) {
+	_, panel := openPanel(t)
+	session := useSessionWithoutTUISection(t, panel)
+	_, path := attachProjectTab(t, session)
+	panel.syncAppFromSession()
+	want := editThemeIntoInvalidDraft(t, panel)
 	if panel.bind.theme != want || !session.OverlayDirty {
 		t.Fatal("failed edit discarded")
 	}
@@ -677,6 +692,39 @@ func TestInvalidProjectInterfaceEditReportsAndKeepsInput(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("invalid candidate created overlay")
+	}
+}
+
+func TestInvalidProjectDraftKeepsTheChosenExecutionAgent(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.WelcomeComplete = true
+	cfg.KanbanAgent, cfg.KanbanAgents["large"] = "codex", "codex"
+	_, panel := openPanel(t, cfg)
+	session := useSessionWithoutTUISection(t, panel)
+	dir := t.TempDir()
+	path := filepath.Join(dir, config.OverlayFilename)
+	if err := os.WriteFile(path, []byte(`{"kanban_agents":{"large":"codex"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	overlay, err := config.ReadOverlayFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	location := config.OverlayLocation{ProjectRoot: dir, Path: path, Exists: true}
+	if err := session.AttachOverlay(location, overlay); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.SetTarget(config.TargetOverlay); err != nil {
+		t.Fatal(err)
+	}
+	panel.syncAppFromSession()
+	editThemeIntoInvalidDraft(t, panel)
+	pumpPanel(panel, panel.openSection(sectionExecution))
+	panel.bind.large = "grok"
+	panel.bind.apply(panel)
+	pumpPanel(panel, panel.rebuildSection())
+	if got, shown := session.Config.KanbanAgents["large"], panel.bind.large; got != "grok" || shown != "grok" {
+		t.Fatalf("session=%q selector=%q", got, shown)
 	}
 }
 
