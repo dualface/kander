@@ -61,7 +61,8 @@ func commandRemoteAdopt(cfg *config.Config, task, decision string) error {
 			return launchError("launch.start_identity_changed")
 		}
 	}
-	presence, unmarked := observeLocalExecutionEvidence(ctx, credential)
+	observed := observeLocalExecutionEvidence(ctx, session, credential)
+	presence, unmarked := observed.Presence, observed.Unmarked
 	if presence.Status != "alive" && !unmarked {
 		return launchError("launch.adopt_liveness_unconfirmed", task, presence.Status, presence.Reason)
 	}
@@ -74,7 +75,7 @@ func commandRemoteAdopt(cfg *config.Config, task, decision string) error {
 		if err != nil {
 			return err
 		}
-		presence = observeLocalExecution(ctx, credential)
+		presence = observeLocalExecution(ctx, session, credential)
 	}
 	if presence.Status != "alive" {
 		return launchError("launch.adopt_liveness_unconfirmed", task, presence.Status, presence.Reason)
@@ -89,27 +90,41 @@ func commandRemoteAdopt(cfg *config.Config, task, decision string) error {
 	return nil
 }
 
-// observeLocalExecution never reads a card path or searches a foreign pane.
-func observeLocalExecution(ctx context.Context, credential remote.Credential) api.AgentObservation {
-	presence, _ := observeLocalExecutionEvidence(ctx, credential)
-	return presence
+// localObservation is the local probe of an execution with the facts that stay on this host:
+// they never enter the api.AgentObservation sent to the service.
+type localObservation struct {
+	Presence api.AgentObservation
+	// Unmarked preserves the narrow proof that a foreground-process backend
+	// found the right agent but lacks the pane marker.
+	Unmarked bool
+	// ReceiptProof marks a stopped presence that only the launch receipt
+	// proves: the starter ended before it sent the agent command, so the
+	// session never ran. It allows a takeover or a release, never a native
+	// continuation.
+	ReceiptProof bool
 }
 
-// observeLocalExecutionEvidence also preserves the narrow proof that a
-// foreground-process backend found the right agent but lacks the pane marker.
-func observeLocalExecutionEvidence(ctx context.Context, credential remote.Credential) (api.AgentObservation, bool) {
+// observeLocalExecution never reads a card path or searches a foreign pane.
+func observeLocalExecution(ctx context.Context, session *remote.Session, credential remote.Credential) api.AgentObservation {
+	return observeLocalExecutionEvidence(ctx, session, credential).Presence
+}
+
+// observeLocalExecutionEvidence probes the execution of credential on this host. An execution
+// with neither a window nor an agent process records no address, which no terminal can be asked
+// about; its launch receipt decides instead (remote.Session.TaskLaunchStopProof).
+func observeLocalExecutionEvidence(ctx context.Context, session *remote.Session, credential remote.Credential) localObservation {
 	result := api.AgentObservation{Status: "unknown", ObservedAt: time.Now().UTC()}
 	if credential.AgentPID > 0 {
 		if credential.AgentStart == "" || credential.BootID == "" {
-			return result, false
+			return localObservation{Presence: result}
 		}
 		boot, err := process.BootIdentity()
 		if err != nil {
-			return result, false
+			return localObservation{Presence: result}
 		}
 		if !process.SameBoot(credential.BootID, boot) {
 			result.Status = "stopped"
-			return result, false
+			return localObservation{Presence: result}
 		}
 		facts, err := process.ObserveProcess(ctx, credential.AgentPID)
 		if errors.Is(err, process.ErrProcessGone) || err == nil && facts.Start != credential.AgentStart {
@@ -117,7 +132,17 @@ func observeLocalExecutionEvidence(ctx context.Context, credential remote.Creden
 		} else if err == nil {
 			result.Status = "alive"
 		}
-		return result, false
+		return localObservation{Presence: result}
+	}
+	if credential.Window == "" {
+		// An error leaves the observation unknown with a fixed reason: the error
+		// text may name local paths, and the reason is sent to the service.
+		proof, _ := session.TaskLaunchStopProof(ctx, credential)
+		result.Reason = t(proof.Reason)
+		if proof.Stopped {
+			result.Status = "stopped"
+		}
+		return localObservation{Presence: result, ReceiptProof: proof.Stopped}
 	}
 	reports := liveness.ObserveAgentStatus(ctx, []liveness.AgentStatusInput{{TaskID: credential.TaskID, Session: credential.Session, Window: credential.Window}}, liveness.BatchOptions{})
 	if len(reports) == 1 {
@@ -129,7 +154,7 @@ func observeLocalExecutionEvidence(ctx context.Context, credential remote.Creden
 		if report.Status == liveness.Stopped || report.Status == liveness.IdentityMismatch {
 			result.Status = "stopped"
 		}
-		return result, report.Status == liveness.Unknown && report.Evidence != nil && report.Evidence.Unmarked
+		return localObservation{Presence: result, Unmarked: report.Status == liveness.Unknown && report.Evidence != nil && report.Evidence.Unmarked}
 	}
-	return result, false
+	return localObservation{Presence: result}
 }

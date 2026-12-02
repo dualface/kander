@@ -39,7 +39,18 @@ type LocalAction struct {
 	// the stored value, never of the receipt key, so a replay finds the receipt and
 	// starts with the same intent.
 	CodeMode string `json:"code_mode,omitempty"`
+	// AgentCommand records whether the launch sent the agent command: freezing the launch writes
+	// AgentCommandPending, and the launch writes AgentCommandSent before it sends the command.
+	// It is independent of Phase, whose values other readers interpret. Empty means a version
+	// that did not record it wrote the receipt, which proves nothing.
+	AgentCommand string `json:"agent_command,omitempty"`
 }
+
+// The values of LocalAction.AgentCommand.
+const (
+	AgentCommandPending = "pending"
+	AgentCommandSent    = "sent"
+)
 
 type ActionJournal struct {
 	Value LocalAction
@@ -94,43 +105,65 @@ func (s *Session) PeekAction(kind string, logical any) (action LocalAction, foun
 // the prompt to this execution. The lookup neither opens the task file nor
 // returns the claim data stored in the receipt.
 func (s *Session) TaskLaunchFile(ctx context.Context, credential Credential) (string, error) {
-	dir := filepath.Join(s.Home, "projects", projectNamespace(s.ServerURL, s.Info.ID), "launch-actions")
-	entries, err := fs.ListDirectory(s.Home, dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", nil
-	}
+	var taskFile string
+	err := s.readLaunchActions(ctx, func(_ string, data []byte) error {
+		var action LocalAction
+		if err := json.Unmarshal(data, &action); err != nil {
+			return errors.New(config.Text("remote.launch_receipt_damaged"))
+		}
+		if action.Kind != "task-launch" || action.ExecutionID != credential.ExecutionID {
+			return nil
+		}
+		if taskFile != "" || action.Schema != 1 || action.TaskID != credential.TaskID ||
+			action.Window != credential.Window || !filepath.IsAbs(action.TaskFile) {
+			return errors.New(config.Text("remote.launch_receipt_damaged"))
+		}
+		taskFile = action.TaskFile
+		return nil
+	})
 	if err != nil {
 		return "", err
 	}
-	var taskFile string
+	return taskFile, nil
+}
+
+// launchActionsDir is the directory of the launch receipts of this project. Reading it never
+// creates it.
+func (s *Session) launchActionsDir() string {
+	return filepath.Join(s.Home, "projects", projectNamespace(s.ServerURL, s.Info.ID), "launch-actions")
+}
+
+// readLaunchActions calls visit with the file name and content of every stored receipt of this
+// project, without locking, creating, or changing anything. A missing directory has no receipts.
+// An error of visit ends the walk and is returned.
+func (s *Session) readLaunchActions(ctx context.Context, visit func(name string, data []byte) error) error {
+	dir := s.launchActionsDir()
+	entries, err := fs.ListDirectory(s.Home, dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return err
 		}
 		if !strings.HasSuffix(entry.Name, ".json") {
 			continue
 		}
 		data, found, err := fs.ReadRegularFileIfExists(s.Home, filepath.Join(dir, entry.Name))
 		if err != nil {
-			return "", err
+			return err
 		}
 		if !found {
 			continue
 		}
-		var action LocalAction
-		if err := json.Unmarshal(data, &action); err != nil {
-			return "", errors.New(config.Text("remote.launch_receipt_damaged"))
+		if err := visit(entry.Name, data); err != nil {
+			return err
 		}
-		if action.Kind != "task-launch" || action.ExecutionID != credential.ExecutionID {
-			continue
-		}
-		if taskFile != "" || action.Schema != 1 || action.TaskID != credential.TaskID ||
-			action.Window != credential.Window || !filepath.IsAbs(action.TaskFile) {
-			return "", errors.New(config.Text("remote.launch_receipt_damaged"))
-		}
-		taskFile = action.TaskFile
 	}
-	return taskFile, nil
+	return nil
 }
 
 func peekAction(home, root, kind string, logical any) (action LocalAction, found bool, err error) {

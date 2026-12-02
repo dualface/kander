@@ -96,6 +96,9 @@ func freezeRemoteLaunch(journal *remote.ActionJournal, task string, input api.Cl
 		journal.Value.Session, journal.Value.Window = input.Start.Session, input.Start.Window
 	}
 	journal.Value.Phase = "claim-pending"
+	// Frozen before the claim: until the launch records that it sent the agent
+	// command, the receipt proves the command was never sent.
+	journal.Value.AgentCommand = remote.AgentCommandPending
 	return journal.Save()
 }
 

@@ -69,8 +69,13 @@ type LaunchPlan struct {
 	Target           terminal.Target
 	PromptDelivery   config.PromptDelivery
 	beforePrompt     func() error
-	Prompt           string
-	rename           sessionRename
+	// beforeAgentCommand, when set, runs right before launchAgent sends the
+	// agent command (the pane command or the agent process). An error stops
+	// the launch before the command is sent. Only a server-mode launch binds
+	// it, to record in its launch receipt that the command was sent.
+	beforeAgentCommand func() error
+	Prompt             string
+	rename             sessionRename
 
 	// extendedTimeouts carries extended_launch_timeouts into the launch-time
 	// waits; see launchTimeout.

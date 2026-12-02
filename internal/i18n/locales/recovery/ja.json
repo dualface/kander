@@ -97,5 +97,15 @@
   "launch.unresolved_pane_status": "; pane の状態: {{.V0}}",
   "launch.unresolved_pane_blocked_hint": "（Agent が確認ダイアログまたは権限プロンプトで止まっている可能性があります）",
   "board.coordinator_missing_handoff": "コーディネーターのチェックポイント競合、または事実が無効です: execution cycle changed without lifecycle handoff",
-  "board.coordinator_missing_handoff_next_step": "次の手順: reconcile はこのメンバーを受け入れられません。まずユーザーに報告して判断を仰ぎ、ユーザーが決めた後で kander coordinator recover を実行してください（snippets/failure-recovery.md「Blocked Group Members」）。"
+  "board.coordinator_missing_handoff_next_step": "次の手順: reconcile はこのメンバーを受け入れられません。まずユーザーに報告して判断を仰ぎ、ユーザーが決めた後で kander coordinator recover を実行してください（snippets/failure-recovery.md「Blocked Group Members」）。",
+  "remote.launch_proof_stopped": "起動者はエージェントコマンドを送る前に終了しました（このホストの起動レシートで証明）",
+  "remote.launch_proof_no_receipt": "アドレスが記録されておらず、このホストにはこの実行の起動レシートがありません",
+  "remote.launch_proof_ambiguous": "アドレスが記録されておらず、この実行の起動レシートを一つに特定できません",
+  "remote.launch_proof_lock_missing": "アドレスが記録されておらず、この実行の起動レシートにロックがありません",
+  "remote.launch_proof_starter_running": "アドレスが記録されておらず、起動者がまだ起動レシートを保持しています。実行中か、Windows がまだロックを解放していません。後で再試行してください",
+  "remote.launch_proof_window_recorded": "資格情報にアドレスは記録されていませんが、起動レシートにはウィンドウが記録されています",
+  "remote.launch_proof_command_sent": "アドレスが記録されておらず、起動レシートはエージェントコマンドが送信済みであることを示しています",
+  "remote.launch_proof_command_unrecorded": "アドレスが記録されておらず、起動レシートはエージェントコマンドを送ったかどうかを記録していません",
+  "remote.launch_proof_receipts_unavailable": "アドレスが記録されておらず、このホストの起動レシートを読めません",
+  "remote.native_unlaunched_requires_takeover": "{{.V0}} はネイティブに継続できません: 起動がエージェントコマンドを送る前に終了したため、継続するセッションがありません。次の手順: kander resume {{.V0}} --agent <agent> --decision <参照> --message <メッセージ> で引き継いでください。リポジトリに紐づいたプロジェクトでは --base <完全な SHA> も指定してください。"
 }

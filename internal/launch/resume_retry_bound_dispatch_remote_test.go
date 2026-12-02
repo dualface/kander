@@ -89,7 +89,7 @@ func markRemoteExecutorAlive(t *testing.T, session *remote.Session, task string)
 	if err := remote.WriteCredential(session.Home, credential); err != nil {
 		t.Fatal(err)
 	}
-	if got := observeLocalExecution(t.Context(), credential); got.Status != "alive" {
+	if got := observeLocalExecution(t.Context(), session, credential); got.Status != "alive" {
 		t.Fatalf("presence: %+v", got)
 	}
 }

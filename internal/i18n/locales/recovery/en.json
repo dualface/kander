@@ -97,5 +97,15 @@
   "launch.unresolved_pane_status": "; pane status: {{.V0}}",
   "launch.unresolved_pane_blocked_hint": " (the agent may be stopped at a confirmation dialog or a permission prompt)",
   "board.coordinator_missing_handoff": "Coordinator checkpoint conflict or invalid facts: execution cycle changed without lifecycle handoff",
-  "board.coordinator_missing_handoff_next_step": "Next step: reconcile cannot accept this member. Report it and ask the user first; only after the user decides, run kander coordinator recover (snippets/failure-recovery.md \"Blocked Group Members\")."
+  "board.coordinator_missing_handoff_next_step": "Next step: reconcile cannot accept this member. Report it and ask the user first; only after the user decides, run kander coordinator recover (snippets/failure-recovery.md \"Blocked Group Members\").",
+  "remote.launch_proof_stopped": "the starter ended before it sent the agent command (proven by the launch receipt on this host)",
+  "remote.launch_proof_no_receipt": "no address is recorded and this host has no launch receipt of the execution",
+  "remote.launch_proof_ambiguous": "no address is recorded and the launch receipt of the execution cannot be identified uniquely",
+  "remote.launch_proof_lock_missing": "no address is recorded and the launch receipt of the execution has no lock",
+  "remote.launch_proof_starter_running": "no address is recorded and the starter still holds the launch receipt; it may be running, or Windows has not released the lock yet, so retry later",
+  "remote.launch_proof_window_recorded": "no address is recorded in the credential, but the launch receipt records a window",
+  "remote.launch_proof_command_sent": "no address is recorded and the launch receipt shows the agent command was sent",
+  "remote.launch_proof_command_unrecorded": "no address is recorded and the launch receipt does not record whether the agent command was sent",
+  "remote.launch_proof_receipts_unavailable": "no address is recorded and the launch receipts on this host could not be read",
+  "remote.native_unlaunched_requires_takeover": "{{.V0}} cannot be continued natively: its start ended before the agent command was sent, so there is no session to continue. Next step: take it over with kander resume {{.V0}} --agent <agent> --decision <reference> --message <message>; in a project bound to a repository, also give --base <full SHA>."
 }

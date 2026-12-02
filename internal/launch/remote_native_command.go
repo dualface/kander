@@ -43,7 +43,7 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 	ownedStopped := func() bool {
 		if !probed {
 			probed = true
-			stopped = found && !credential.Lost && card.Claim != nil && api.ClaimStands(card.Claim.Status) && card.Claim.ClientID == session.Client.ClientID() && card.Claim.ExecutionID == credential.ExecutionID && observeLocalExecution(ctx, credential).Status == "stopped"
+			stopped = found && !credential.Lost && card.Claim != nil && api.ClaimStands(card.Claim.Status) && card.Claim.ClientID == session.Client.ClientID() && card.Claim.ExecutionID == credential.ExecutionID && observeLocalExecution(ctx, session, credential).Status == "stopped"
 		}
 		return stopped
 	}

@@ -47,6 +47,9 @@ func launchAgent(
 		return &LaunchFailure{Err: err, CloseError: stop(), Outcome: running}
 	}
 	if !caps.Container {
+		if err := plan.agentCommandSending(); err != nil {
+			return LaunchOutcome{}, fail(err)
+		}
 		handle, err := startProcessFn(invocation.Argv, invocation.Env, filepath.Dir(root), caps.Detached)
 		if err != nil {
 			return LaunchOutcome{}, fail(launchError("launch.failed_to_start_agent", err.Error()))
@@ -128,6 +131,9 @@ func launchAgent(
 		}
 	}
 	plan.diagnostics.at(phaseContainer)
+	if err := plan.agentCommandSending(); err != nil {
+		return LaunchOutcome{}, fail(err)
+	}
 	sendAttempted = true
 	if err := backend.RunCommand(conn, address.Pane, quotedPaneCwd(startupDir), command, !runtimeWindows()); err != nil {
 		return LaunchOutcome{}, fail(err)
@@ -187,6 +193,16 @@ func launchAgent(
 		reportAgentSession(plan, address.Pane, *agentSession, plan.warn)
 	}
 	return outcome, nil
+}
+
+// agentCommandSending runs the beforeAgentCommand hook of the plan, if any.
+// The command is sent only after it returned nil, so a receipt that the hook
+// did not update proves the command was never sent.
+func (plan LaunchPlan) agentCommandSending() error {
+	if plan.beforeAgentCommand == nil {
+		return nil
+	}
+	return plan.beforeAgentCommand()
 }
 
 // reportAgentSession reports the session identity out of band within a short

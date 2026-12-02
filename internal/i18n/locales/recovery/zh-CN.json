@@ -97,5 +97,15 @@
   "launch.unresolved_pane_status": "；pane 状态：{{.V0}}",
   "launch.unresolved_pane_blocked_hint": "（Agent 可能停在确认框或权限提示上）",
   "board.coordinator_missing_handoff": "编排检查点冲突或事实无效：execution cycle changed without lifecycle handoff",
-  "board.coordinator_missing_handoff_next_step": "下一步：reconcile 无法接受这个成员。先请示用户并报告；用户决定后，再执行 kander coordinator recover（snippets/failure-recovery.md「Blocked Group Members」）。"
+  "board.coordinator_missing_handoff_next_step": "下一步：reconcile 无法接受这个成员。先请示用户并报告；用户决定后，再执行 kander coordinator recover（snippets/failure-recovery.md「Blocked Group Members」）。",
+  "remote.launch_proof_stopped": "启动者在发出代理命令之前已结束（由本机启动回执证明）",
+  "remote.launch_proof_no_receipt": "没有记录地址，本机也没有该执行的启动回执",
+  "remote.launch_proof_ambiguous": "没有记录地址，且无法唯一确定该执行的启动回执",
+  "remote.launch_proof_lock_missing": "没有记录地址，且该执行的启动回执没有锁文件",
+  "remote.launch_proof_starter_running": "没有记录地址，且启动者仍持有启动回执；它可能仍在运行，或 Windows 尚未释放锁，请稍后重试",
+  "remote.launch_proof_window_recorded": "凭据没有记录地址，但启动回执记录了窗口",
+  "remote.launch_proof_command_sent": "没有记录地址，且启动回执表明代理命令已发出",
+  "remote.launch_proof_command_unrecorded": "没有记录地址，且启动回执没有记录代理命令是否已发出",
+  "remote.launch_proof_receipts_unavailable": "没有记录地址，且无法读取本机的启动回执",
+  "remote.native_unlaunched_requires_takeover": "{{.V0}} 不能原生续跑：它的启动在发出代理命令之前已结束，没有可续的会话。下一步：用 kander resume {{.V0}} --agent <agent> --decision <引用> --message <消息> 接管；在绑定仓库的项目中还要给出 --base <完整 SHA>。"
 }

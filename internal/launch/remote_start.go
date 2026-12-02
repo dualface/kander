@@ -352,11 +352,12 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			cancel()
 			return result, &api.Error{Code: api.CodeRevisionConflict, Message: t("remote.delivery_card_changed")}
 		}
-		presence := observeLocalExecution(ctx, *restart.Subject)
-		if presence.Status != "stopped" {
+		observed := observeLocalExecutionEvidence(ctx, session, *restart.Subject)
+		if err := refuseUnprovenStop(task.TaskID, observed, input.Native); err != nil {
 			cancel()
-			return result, launchError("remote.restart_needs_stopped")
+			return result, err
 		}
+		presence := observed.Presence
 		restart.Request.ObservationTicket, restart.Request.PreviousPresence = state.ObservationTicket, &presence
 	}
 	request := api.ClaimRequest{ClientID: session.Client.ClientID(), ExecutionID: execution, Owner: agentName, ExpectedRevision: task.Revision, Start: &api.StartInput{Session: initialSession, Window: window, ExecResolved: choice.record}, PolicyRevision: session.PolicyRevision(), BranchMode: session.BranchMode(), StartOrderID: input.StartOrder}
@@ -466,6 +467,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	}
 	promptAttempted := false
 	plan.beforePrompt = func() error { promptAttempted = true; journal.Value.Phase = "prompt-attempted"; return journal.Save() }
+	plan.beforeAgentCommand = func() error { journal.Value.AgentCommand = remote.AgentCommandSent; return journal.Save() }
 	plan.judge = func() launchVerdict {
 		ctx, cancel := call()
 		defer cancel()

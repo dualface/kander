@@ -93,7 +93,7 @@ func markRemoteExecutorStopped(t *testing.T, session *remote.Session, task strin
 	if err := remote.WriteCredential(session.Home, credential); err != nil {
 		t.Fatal(err)
 	}
-	if got := observeLocalExecution(t.Context(), credential); got.Status != "stopped" {
+	if got := observeLocalExecution(t.Context(), session, credential); got.Status != "stopped" {
 		t.Fatalf("presence: %+v", got)
 	}
 	return credential

@@ -47,7 +47,7 @@ func prepareRemoteGroupRecovery(ctx context.Context, session *remote.Session, re
 			if !found || credential.Lost || credential.Generation != task.Claim.Generation || credential.ExecutionID != task.Claim.ExecutionID {
 				return input, client.Claim{}, launchError("remote.coordinator_holder_recovery_required")
 			}
-			input.Observation = observeLocalExecution(ctx, credential)
+			input.Observation = observeLocalExecution(ctx, session, credential)
 			if input.Observation.Status != "stopped" {
 				return input, client.Claim{}, launchError("remote.coordinator_stopped_required")
 			}

@@ -70,10 +70,11 @@ func prepareRemoteRestart(ctx context.Context, session *remote.Session, task api
 		if err != nil {
 			return out, err
 		}
-		presence := observeLocalExecution(ctx, credential)
-		if presence.Status != "stopped" {
-			return out, launchError("remote.restart_needs_stopped")
+		observed := observeLocalExecutionEvidence(ctx, session, credential)
+		if err := refuseUnprovenStop(task.TaskID, observed, input.Native); err != nil {
+			return out, err
 		}
+		presence := observed.Presence
 		out.Request.ObservationTicket, out.Request.PreviousPresence, out.Proof = state.ObservationTicket, &presence, credential.Claim()
 	}
 	if input.Native {
@@ -84,8 +85,8 @@ func prepareRemoteRestart(ctx context.Context, session *remote.Session, task api
 		if credential.Session != out.Session.Render() || credential.Window != board.MetadataFrom(task.Text, board.FieldWindow) {
 			return out, launchError("launch.start_identity_changed")
 		}
-		if observeLocalExecution(ctx, credential).Status != "stopped" {
-			return out, launchError("remote.restart_needs_stopped")
+		if err := refuseUnprovenStop(task.TaskID, observeLocalExecutionEvidence(ctx, session, credential), input.Native); err != nil {
+			return out, err
 		}
 	}
 	if id := board.MetadataFrom(task.Text, "DISPATCH_ID"); id != "" {
@@ -159,4 +160,18 @@ func prepareRemoteRestart(ctx context.Context, session *remote.Session, task api
 		return out, launchError("remote.git_evidence_sha")
 	}
 	return out, nil
+}
+
+// refuseUnprovenStop refuses a restart unless the local probe read the previous executor as
+// stopped. A native continuation also refuses a stop only the launch receipt proves: the agent
+// command was never sent, so the session it would continue never ran. A takeover or a release
+// accepts that proof.
+func refuseUnprovenStop(task string, observed localObservation, native bool) error {
+	if observed.Presence.Status != "stopped" {
+		return launchError("remote.restart_needs_stopped")
+	}
+	if native && observed.ReceiptProof {
+		return launchError("remote.native_unlaunched_requires_takeover", task)
+	}
+	return nil
 }

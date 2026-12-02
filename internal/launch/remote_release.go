@@ -37,7 +37,7 @@ func commandRemoteRelease(cfg *config.Config, task, decision string) error {
 	if err != nil {
 		return err
 	}
-	presence := observeLocalExecution(ctx, credential)
+	presence := observeLocalExecution(ctx, session, credential)
 	if presence.Status != "stopped" {
 		return launchError("remote.restart_needs_stopped")
 	}
