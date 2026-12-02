@@ -215,6 +215,7 @@ func (s *Session) prepare(configValid bool) error {
 	cfg.ExtendedLaunchTimeouts = s.existing.ExtendedLaunchTimeouts
 	cfg.TUI = s.existing.TUI
 	cfg.ReviewStages = cloneReviewStages(s.existing.ReviewStages)
+	cfg.ReviewMode = cloneStrings(s.existing.ReviewMode)
 	if configValid {
 		if stored := config.ConfiguredScopeLanguage(); stored != "" {
 			cfg.Language = stored
@@ -391,6 +392,17 @@ func (s *Session) SetReviewer(scale, role, agent string) {
 	}
 	s.noteOverride([]string{"reviewers", scale, role}, agent)
 	s.setReviewRoleSelection(role, scale, agent, picked.model, picked.effort)
+}
+
+// SetReviewMode sets whether the reviews of one task scale run PMQA and Security separately or
+// as one combined review. Like the reviewers it is client configuration and never project
+// policy: the Project tab writes it to the overlay.
+func (s *Session) SetReviewMode(scale, mode string) {
+	if s.Config.ReviewMode == nil {
+		s.Config.ReviewMode = config.DefaultReviewMode()
+	}
+	s.Config.ReviewMode[scale] = mode
+	s.noteOverride([]string{"review_mode", scale}, mode)
 }
 
 // SetReviewStage sets the stage policy of one review role for one task scale.
@@ -849,6 +861,7 @@ func NewSessionForTest(existing *config.Config) (*Session, error) {
 	}
 	cfg.Reviewers = cloneReviewStages(existing.Reviewers)
 	cfg.ReviewStages = cloneReviewStages(existing.ReviewStages)
+	cfg.ReviewMode = cloneStrings(existing.ReviewMode)
 	copyScopeSections(cfg, existing)
 	cfg.Launcher = existing.Launcher
 	cfg.ExtendedLaunchTimeouts = existing.ExtendedLaunchTimeouts

@@ -7,5 +7,9 @@
   "review.combined_report_markers_invalid": "combined report role markers invalid",
   "review.combined_reviewer_mismatch": "a combined review needs one reviewer for both roles, but PMQA selects {{.V0}} and Security selects {{.V1}}; run the roles separately or name one reviewer",
   "review.combined_role_not_required": "a combined review needs PMQA and Security required in batch {{.V1}}, but {{.V0}} is not; run the required role alone",
-  "review.combined_run_id_too_long": "{{.V0}} {{.V1}} is too long for a combined review: the derived run IDs <ID>-pmqa and <ID>-security must stay valid review IDs, so the base ID has at most 55 characters"
+  "review.combined_run_id_too_long": "{{.V0}} {{.V1}} is too long for a combined review: the derived run IDs <ID>-pmqa and <ID>-security must stay valid review IDs, so the base ID has at most 55 characters",
+  "tui.review_mode": "Review mode",
+  "tui.review_mode_combined": "combined",
+  "tui.review_mode_separate": "separate",
+  "tui.review_mode_tip": "Combined: one review for both roles"
 }

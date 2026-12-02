@@ -34,8 +34,9 @@ type formBinding struct {
 	// launchTimeouts and codeMode bind extended_launch_timeouts and agents.claude.executor_code_mode.
 	launchTimeouts, codeMode bool
 
-	reviewers map[string]*string
-	stages    map[string]*string
+	reviewers   map[string]*string
+	reviewModes map[string]*string
+	stages      map[string]*string
 
 	language      string
 	agentLanguage string
@@ -411,6 +412,7 @@ func (p *optionsPanel) openSectionWithInputs(section string, inputs map[string]m
 		compact:     tui.Compact,
 		archived:    p.app.Model.ShowArchived,
 		reviewers:   map[string]*string{},
+		reviewModes: map[string]*string{},
 		stages:      map[string]*string{},
 	}
 	p.bind = bind
@@ -659,6 +661,7 @@ func (p *optionsPanel) reviewGroup(bind *formBinding) *huh.Group {
 
 			p.addModelInputs(bind, session.ReviewModelFieldsFor(role, scale))
 		}
+		bind.addReviewModeField(p, scale)
 	}
 	bind.addPageRestore(p)
 	return huh.NewGroup(bind.formFields...)
@@ -772,6 +775,7 @@ func (b *formBinding) apply(p *optionsPanel) {
 	case sectionReview:
 		session := p.session
 		b.applyModels(p)
+		b.applyReviewModes(p)
 		for _, role := range config.ReviewRoles {
 			for _, scale := range config.TaskScales {
 				focus := reviewerFocusKey(role, scale)

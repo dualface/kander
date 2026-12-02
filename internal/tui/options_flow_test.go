@@ -379,3 +379,22 @@ func flowReportText(panel *optionsPanel) string {
 	}
 	return text
 }
+
+func TestFlowCombinedReviewIsOneNode(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.ReviewMode["large"] = config.ReviewModeCombined
+	cfg.ReviewStages["large"] = map[string]string{"PMQA": "required", "Security": "required"}
+	text := newFlowText()
+	joined := strings.Join(renderFlowChart(flow.BuildChart(cfg, "large"), 120, text), "\n")
+	if !strings.Contains(joined, flow.CombinedRole) || strings.Count(joined, "◀") != 1 || strings.Contains(joined, text.securityFix) {
+		t.Fatalf("combined chart:\n%s", joined)
+	}
+	previous := -1
+	for _, label := range []string{text.plan, text.execute, flow.CombinedRole, text.integrate, text.done} {
+		index := strings.Index(joined, label)
+		if index <= previous {
+			t.Fatalf("main path out of order at %q:\n%s", label, joined)
+		}
+		previous = index
+	}
+}

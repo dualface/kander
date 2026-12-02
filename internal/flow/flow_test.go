@@ -108,3 +108,43 @@ func TestEmptyModelsRetainCLIDefaultSemantics(t *testing.T) {
 		t.Fatalf("review=%+v", got.Stages)
 	}
 }
+
+func TestBuildChartCombinedReview(t *testing.T) {
+	base := func() *config.Config {
+		cfg := config.DefaultConfig()
+		cfg.ReviewMode["large"] = config.ReviewModeCombined
+		cfg.Reviewers["large"]["PMQA"], cfg.Reviewers["large"]["Security"] = "claude", "claude"
+		cfg.ReviewStages["large"] = map[string]string{"PMQA": "required", "Security": "required"}
+		cfg.Models.ReviewRoles["PMQA"] = map[string]string{"large_model": "pm-large"}
+		cfg.Models.ReviewRoles["Security"] = map[string]string{"large_model": "sec-large"}
+		return cfg
+	}
+	got := BuildChart(base(), "large")
+	if len(got.Stages) != 1 || got.Stages[0].Name != StageCombined || len(got.Stages[0].Nodes) != 1 {
+		t.Fatalf("stages=%+v", got.Stages)
+	}
+	if node := got.Stages[0].Nodes[0]; node.Role != CombinedRole || node.Mode != "required" || node.Model != "pm-large" {
+		t.Fatalf("node=%+v", node)
+	}
+	auto := base()
+	auto.ReviewStages["large"]["Security"] = "auto"
+	if node := BuildChart(auto, "large").Stages[0].Nodes[0]; node.Mode != "auto" {
+		t.Fatalf("auto node=%+v", node)
+	}
+	// The small scale keeps its separate stages.
+	if small := BuildChart(base(), "small"); len(small.Stages) != 2 {
+		t.Fatalf("small stages=%+v", small.Stages)
+	}
+	for name, change := range map[string]func(*config.Config){
+		"separate":          func(cfg *config.Config) { cfg.ReviewMode["large"] = config.ReviewModeSeparate },
+		"security skipped":  func(cfg *config.Config) { cfg.ReviewStages["large"]["Security"] = "skip" },
+		"pmqa skipped":      func(cfg *config.Config) { cfg.ReviewStages["large"]["PMQA"] = "skip" },
+		"different reviews": func(cfg *config.Config) { cfg.Reviewers["large"]["Security"] = "codex" },
+	} {
+		cfg := base()
+		change(cfg)
+		if stages := BuildChart(cfg, "large").Stages; len(stages) != 2 || stages[0].Name != StagePrimary {
+			t.Fatalf("%s: stages=%+v", name, stages)
+		}
+	}
+}

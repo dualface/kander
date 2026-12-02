@@ -234,7 +234,7 @@ func OptionsSectionOverlayRoots(section string) [][]string {
 	case "execution":
 		return [][]string{{"kanban_agents"}, {"chat_agent"}, {"launcher"}, {"extended_launch_timeouts"}, {"models", "kanban"}, {"models", "chat"}}
 	case "review":
-		return [][]string{{"reviewers"}, {"models", "review_roles"}}
+		return [][]string{{"reviewers"}, {"review_mode"}, {"models", "review_roles"}}
 	case "review_stages":
 		return [][]string{{"review_stages"}}
 	case "workflow":

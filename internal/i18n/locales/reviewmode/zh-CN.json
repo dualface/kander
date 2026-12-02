@@ -7,5 +7,9 @@
   "review.combined_report_markers_invalid": "合并报告的角色标记无效",
   "review.combined_reviewer_mismatch": "合并审核要求两个角色使用同一个审核者，但 PMQA 选择了 {{.V0}}，Security 选择了 {{.V1}}；请分开审核，或指定一个审核者",
   "review.combined_role_not_required": "合并审核要求批次 {{.V1}} 中 PMQA 和 Security 都是 required，但 {{.V0}} 不是；请只运行 required 的角色",
-  "review.combined_run_id_too_long": "{{.V0}} {{.V1}} 对合并审核过长：派生的 run ID <ID>-pmqa 和 <ID>-security 必须仍是合法的审核 ID，因此基础 ID 最多 55 个字符"
+  "review.combined_run_id_too_long": "{{.V0}} {{.V1}} 对合并审核过长：派生的 run ID <ID>-pmqa 和 <ID>-security 必须仍是合法的审核 ID，因此基础 ID 最多 55 个字符",
+  "tui.review_mode": "审核模式",
+  "tui.review_mode_combined": "合并",
+  "tui.review_mode_separate": "分开",
+  "tui.review_mode_tip": "合并：一次审核承担两个角色"
 }

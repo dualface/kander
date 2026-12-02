@@ -7,7 +7,12 @@ import "github.com/dualface/kander/v2/internal/config"
 const (
 	StagePrimary  = "primary"  // PMQA
 	StageSecurity = "security" // Security, after stage one
+	// StageCombined replaces both stages when one review runs PMQA and Security together.
+	StageCombined = "combined"
 )
+
+// CombinedRole is the role of the node of a combined review stage.
+const CombinedRole = "PMQA+Security"
 
 // Node is one process block. Role and Mode are empty for the execution node;
 // Mode is the review stage policy ("required" or "auto") for review roles.
@@ -29,7 +34,8 @@ type Stage struct {
 type Chart struct {
 	Scale     string
 	Execution Node
-	// Stages holds both review stages in order (primary, then security).
+	// Stages holds both review stages in order (primary, then security), or the one
+	// combined stage when the scale runs PMQA and Security as one review.
 	Stages []Stage
 }
 
@@ -38,6 +44,10 @@ func BuildChart(cfg *config.Config, scale string) Chart {
 	chart := Chart{
 		Scale:     scale,
 		Execution: executionNode(cfg, scale),
+	}
+	if node, ok := combinedNode(cfg, scale); ok {
+		chart.Stages = []Stage{{Name: StageCombined, Nodes: []Node{node}}}
+		return chart
 	}
 	for _, stage := range []struct {
 		name  string
@@ -85,4 +95,32 @@ func reviewNode(cfg *config.Config, scale, role string) Node {
 		effort = ""
 	}
 	return Node{Role: role, Model: model, Effort: effort}
+}
+
+// combinedNode returns the node of a combined review stage. The scale runs one combined review
+// when its review mode is combined, neither role is skipped, and both roles select the same
+// reviewer; otherwise the two stages stay separate. The node shows the PMQA settings, which the
+// combined reviewer runs with, and is required only when both roles are.
+func combinedNode(cfg *config.Config, scale string) (Node, bool) {
+	if config.ReviewModeFor(cfg, scale) != config.ReviewModeCombined {
+		return Node{}, false
+	}
+	required := true
+	for _, role := range config.ReviewRoles {
+		mode, err := config.ReviewStageFor(cfg, scale, role)
+		if err != nil || mode == "skip" {
+			return Node{}, false
+		}
+		required = required && mode == "required"
+	}
+	if config.ReviewerFor(cfg, scale, "PMQA") != config.ReviewerFor(cfg, scale, "Security") {
+		return Node{}, false
+	}
+	node := reviewNode(cfg, scale, "PMQA")
+	node.Role = CombinedRole
+	node.Mode = "auto"
+	if required {
+		node.Mode = "required"
+	}
+	return node, true
 }

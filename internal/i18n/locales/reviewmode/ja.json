@@ -7,5 +7,9 @@
   "review.combined_report_markers_invalid": "統合レポートのロールマーカーが無効です",
   "review.combined_reviewer_mismatch": "統合レビューには両ロールで同じ reviewer が必要ですが、PMQA は {{.V0}}、Security は {{.V1}} を選択しています。ロールを分けて実行するか、reviewer を 1 つ指定してください",
   "review.combined_role_not_required": "統合レビューにはバッチ {{.V1}} で PMQA と Security の両方が required である必要がありますが、{{.V0}} はそうではありません。required のロールだけを実行してください",
-  "review.combined_run_id_too_long": "{{.V0}} {{.V1}} は統合レビューには長すぎます。派生する run ID <ID>-pmqa と <ID>-security が有効なレビュー ID である必要があるため、基礎 ID は最大 55 文字です"
+  "review.combined_run_id_too_long": "{{.V0}} {{.V1}} は統合レビューには長すぎます。派生する run ID <ID>-pmqa と <ID>-security が有効なレビュー ID である必要があるため、基礎 ID は最大 55 文字です",
+  "tui.review_mode": "レビューモード",
+  "tui.review_mode_combined": "統合",
+  "tui.review_mode_separate": "分離",
+  "tui.review_mode_tip": "統合: 1 回のレビューで両ロールを担当"
 }
