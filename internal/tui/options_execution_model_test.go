@@ -8,7 +8,7 @@ import (
 func TestExecutionModelInputSavesWhenAgentsMatch(t *testing.T) {
 	// This scope-save assertion must not inherit the developer project overlay.
 	t.Chdir(t.TempDir())
-	_, panel := openPanel(t)
+	_, panel := openPanel(t, freeTextConfig())
 	pumpPanel(panel, panel.dispatch(sectionExecution))
 	large := panel.session.Config.KanbanAgents["large"]
 	small := panel.session.Config.KanbanAgents["small"]

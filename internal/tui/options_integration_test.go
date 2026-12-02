@@ -154,16 +154,13 @@ func TestModelDraftSurvivesConfigReplacementAndFormRebuild(t *testing.T) {
 		t.Fatalf("missing field %s", key)
 		return -1
 	}
-	*panel.bind.modelValues[find(model.Key())] = "second-model"
-	panel.bind.modelInputs[model.Key()].input.Value(panel.bind.modelValues[find(model.Key())])
+	setModelValue(panel, find(model.Key()), "second-model")
 	panel.bind.apply(panel)
-	// Inherited effort inputs show "(inherited …)"; set a concrete override first so clearing
-	// to empty is a real edit that must stay visible and block Save.
-	*panel.bind.modelValues[find(effort.Key())] = "high"
-	panel.bind.modelInputs[effort.Key()].input.Value(panel.bind.modelValues[find(effort.Key())])
+	// An inherited effort is not overridden by an empty value; set a concrete override first
+	// so clearing to empty is a real edit that must stay visible and block Save.
+	setModelValue(panel, find(effort.Key()), "low")
 	panel.bind.apply(panel)
-	*panel.bind.modelValues[find(effort.Key())] = ""
-	panel.bind.modelInputs[effort.Key()].input.Value(panel.bind.modelValues[find(effort.Key())])
+	setModelValue(panel, find(effort.Key()), "")
 	panel.bind.apply(panel)
 	pumpPanel(panel, panel.rebuildSection())
 	if got := *panel.bind.modelValues[find(effort.Key())]; got != "" {
@@ -172,8 +169,7 @@ func TestModelDraftSurvivesConfigReplacementAndFormRebuild(t *testing.T) {
 	if _, err := panel.session.Save(); err == nil {
 		t.Fatal("invalid effort saved")
 	}
-	*panel.bind.modelValues[find(effort.Key())] = "high"
-	panel.bind.modelInputs[effort.Key()].input.Value(panel.bind.modelValues[find(effort.Key())])
+	setModelValue(panel, find(effort.Key()), "high")
 	panel.bind.apply(panel)
 	if _, err := panel.session.Save(); err != nil {
 		t.Fatal(err)

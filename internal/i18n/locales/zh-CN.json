@@ -443,6 +443,7 @@
   "menu.current": " (当前)",
   "menu.current_configuration": "当前配置",
   "menu.currently_unavailable": "当前不可用",
+  "menu.custom_value": "自定义…",
   "menu.default_language": "界面和提示语言",
   "menu.agent_language": "Agent 沟通语言",
   "menu.default_output_language": "默认输出语言?",

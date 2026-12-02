@@ -177,7 +177,7 @@ func TestOptionsMouseSelectAndInput(t *testing.T) {
 	for _, section := range []string{sectionInterface, sectionExecution, sectionReview, sectionReviewStages, sectionWorkflow} {
 		t.Run(section, func(t *testing.T) {
 			useInterfaceLanguage(t, "en")
-			app, panel := openPanel(t)
+			app, panel := openPanel(t, freeTextConfig())
 			pumpPanel(panel, panel.openSection(section))
 			app.View()
 			field := panel.form.GetFocusedField()

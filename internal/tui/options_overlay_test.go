@@ -257,7 +257,7 @@ func TestProjectInstallInheritPrefixUsesDefault(t *testing.T) {
 }
 
 func TestModelInputShowsInheritedValue(t *testing.T) {
-	_, panel := openPanel(t)
+	_, panel := openPanel(t, freeTextConfig())
 	attachTempOverlay(t, panel.session)
 	if err := panel.session.SetTarget(config.TargetOverlay); err != nil {
 		t.Fatal(err)
@@ -505,9 +505,7 @@ func TestModelEditPinsAgentOnProjectTab(t *testing.T) {
 	if panel.session.FieldOverridden("kanban_agents", "large") {
 		t.Fatal("agent already overridden")
 	}
-	field := panel.bind.modelFields[0]
-	*panel.bind.modelValues[0] = "project-model"
-	panel.bind.modelInputs[field.Key()].input.Value(panel.bind.modelValues[0])
+	setModelValue(panel, 0, "project-model")
 	panel.bind.apply(panel)
 	pumpPanel(panel, panel.rebuildSection())
 	if !panel.session.FieldOverridden("kanban_agents", "large") {
@@ -524,7 +522,7 @@ func TestModelEditPinsAgentOnProjectTab(t *testing.T) {
 }
 
 func TestModelOverrideRefreshKeepsCursorAndRestore(t *testing.T) {
-	_, panel := openPanel(t)
+	_, panel := openPanel(t, freeTextConfig())
 	attachTempOverlay(t, panel.session)
 	if err := panel.session.SetTarget(config.TargetOverlay); err != nil {
 		t.Fatal(err)

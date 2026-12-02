@@ -98,9 +98,7 @@ func TestOptionsSwitchingBackRestoresTheTypedModel(t *testing.T) {
 			}
 			original := config.ReviewerFor(panel.session.Config, "large", "PMQA")
 			i := modelIndex()
-			*panel.bind.modelValues[i] = "typed-model"
-			// A real keystroke updates the widget together with its bound value.
-			panel.bind.modelInputs[panel.bind.modelFields[i].Key()].input.Value(panel.bind.modelValues[i])
+			setModelValue(panel, i, "typed-model")
 			panel.bind.apply(panel)
 			pumpPanel(panel, panel.rebuildSection())
 			choose("grok")

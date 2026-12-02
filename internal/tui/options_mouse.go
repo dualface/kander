@@ -307,6 +307,10 @@ func (p *optionsPanel) clickField(x, row int) tea.Cmd {
 			cmds = append(cmds, p.updateForm(tea.KeyMsg{Type: tea.KeyRight}))
 		}
 	}
+	// A click that moved focus off a custom input applies it, as leaving by key does.
+	if p.settleCustom() {
+		cmds = append(cmds, p.rebuildSection())
+	}
 	return tea.Batch(cmds...)
 }
 

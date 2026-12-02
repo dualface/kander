@@ -443,6 +443,7 @@
   "menu.current": " (現在)",
   "menu.current_configuration": "現在の設定",
   "menu.currently_unavailable": "現在利用できません",
+  "menu.custom_value": "カスタム…",
   "menu.default_language": "UI とプロンプト言語",
   "menu.agent_language": "Agent 言語",
   "menu.default_output_language": "既定の出力言語は?",

@@ -68,6 +68,7 @@ func (p *optionsPanel) switchTab(target string) tea.Cmd {
 	if p.session == nil || p.session.Target == target {
 		return nil
 	}
+	p.commitCustom()
 	if p.bind != nil {
 		p.bind.apply(p)
 	}

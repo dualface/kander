@@ -81,6 +81,10 @@ type optionsPanel struct {
 	// It records the selector's identifier rather than a line number: a rebuild may change the field count (different agents have
 	// different numbers of model fields), so the line number has to be looked up again in the new form.
 	rebuildFocus string
+	// rebuildFallback is the focus position of a rebuild whose key the new form does not hold.
+	rebuildFallback int
+	// custom is the model or effort field being typed as a custom value; nil when none.
+	custom *customModel
 	// languageBase is the interface language restored when edits are cancelled; nil while nothing is unsaved.
 	languageBase *languageBaseline
 	bind         *formBinding
@@ -498,6 +502,7 @@ func (p *optionsPanel) acceptsText() bool {
 // When the execution agent or the reviewer changes, the model fields on the same screen belong to a different object and must be rebuilt.
 func (p *optionsPanel) rebuildAt(key string) {
 	p.rebuildFocus = key
+	p.rebuildFallback = 0
 }
 
 // rebuildSection rebuilds the current section and moves focus back to the original field.
@@ -516,9 +521,11 @@ func (p *optionsPanel) rebuildSection() tea.Cmd {
 	}
 	cmd := p.openSectionWithInputs(section, inputs)
 	// openSection rebuilt bind, so only now is it known which position that selector holds in the new form.
-	index := 0
+	index := p.rebuildFallback
 	if p.bind != nil {
-		index = p.bind.fieldIndex[key]
+		if position, ok := p.bind.fieldIndex[key]; ok {
+			index = position
+		}
 	}
 	return tea.Batch(cmd, repeatCmd(index, huh.NextField))
 }
@@ -573,7 +580,11 @@ func (p *optionsPanel) updateForm(msg tea.Msg) tea.Cmd {
 	before := p.form.GetFocusedField()
 	// Inside the panel Enter always means "submit the current form", no matter which field the cursor is on;
 	// Huh treats Enter as "move to the next field" by default, so it is intercepted here first.
+	if event, ok := msg.(tea.KeyMsg); ok && mapKey(event) == "esc" && p.customFocused() {
+		return p.cancelCustom()
+	}
 	if event, ok := msg.(tea.KeyMsg); ok && mapKey(event) == "enter" {
+		p.commitCustom()
 		if p.bind != nil {
 			p.bind.apply(p)
 		}
@@ -601,6 +612,7 @@ func (p *optionsPanel) updateForm(msg tea.Msg) tea.Cmd {
 	if p.bind != nil {
 		p.bind.apply(p)
 	}
+	p.settleCustom()
 	if p.wantRestoreConfirm {
 		p.wantRestoreConfirm = false
 		return tea.Batch(cmd, p.openRestoreConfirm())
@@ -712,6 +724,7 @@ func (p *optionsPanel) abortSection() tea.Cmd {
 // leaveSection is the outside-click form of Back. Unlike Esc it keeps an interface
 // language edit pending, so every mouse edit reaches the unsaved-close confirmation.
 func (p *optionsPanel) leaveSection() tea.Cmd {
+	p.commitCustom()
 	p.current = ""
 	return p.openRoot()
 }

@@ -32,6 +32,8 @@ type ModelField struct {
 	get         func() string
 	set         func(string)
 	Placeholder string
+	// reviewer is the agent a review field configures; Agent holds its role.
+	reviewer string
 }
 
 // Key uniquely identifies one config item. When two task scales or two review roles pick the same agent,
@@ -672,25 +674,27 @@ func (s *Session) ReviewModelFieldsFor(role, scale string) []ModelField {
 		scaleLabel = config.Text("menu.small_task")
 	}
 	fields := []ModelField{{
-		Label:  config.Text("menu.review_model", role) + " (" + scaleLabel + ")",
-		Short:  config.Text("menu.field_model"),
-		Agent:  role,
-		kind:   "review",
-		Prompt: config.Text("menu.which_model_should_use", role),
-		entry:  entry,
-		field:  scale + "_model",
+		Label:    config.Text("menu.review_model", role) + " (" + scaleLabel + ")",
+		Short:    config.Text("menu.field_model"),
+		Agent:    role,
+		reviewer: reviewer,
+		kind:     "review",
+		Prompt:   config.Text("menu.which_model_should_use", role),
+		entry:    entry,
+		field:    scale + "_model",
 	}}
 	if !config.ReviewModelSupportsEffort(s.Config, reviewer) {
 		return fields
 	}
 	return append(fields, ModelField{
-		Label:  config.Text("menu.review_reasoning_effort", role) + " (" + scaleLabel + ")",
-		Short:  config.Text("menu.field_effort"),
-		Agent:  role,
-		kind:   "review",
-		Prompt: config.Text("menu.reasoning_effort_for", role),
-		entry:  entry,
-		field:  scale + "_effort",
+		Label:    config.Text("menu.review_reasoning_effort", role) + " (" + scaleLabel + ")",
+		Short:    config.Text("menu.field_effort"),
+		Agent:    role,
+		reviewer: reviewer,
+		kind:     "review",
+		Prompt:   config.Text("menu.reasoning_effort_for", role),
+		entry:    entry,
+		field:    scale + "_effort",
 	})
 }
 

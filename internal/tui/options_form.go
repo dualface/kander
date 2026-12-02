@@ -41,7 +41,9 @@ type formBinding struct {
 	agentLanguage string
 	workflowChoices
 
-	modelFields  []menu.ModelField
+	modelFields []menu.ModelField
+	// modelSelects marks, per model field, the fields shown as a Select of predefined values.
+	modelSelects []bool
 	modelInputs  map[string]modelInput
 	reuseInputs  map[string]modelInput
 	modelApplied []string
@@ -75,6 +77,7 @@ func (b *formBinding) addSpacer() {
 // reset clears the model fields left by the previous build so the same binding struct can be reused when rebuilding the form.
 func (b *formBinding) reset() {
 	b.modelFields = nil
+	b.modelSelects = nil
 	b.modelValues = nil
 	b.modelApplied = nil
 	b.modelInputs = map[string]modelInput{}
@@ -249,6 +252,7 @@ func (p *optionsPanel) newForm(keys *huh.KeyMap, group *huh.Group) *huh.Form {
 // from a child land on the item entered from. On the first open it is still empty and Huh falls to the first item.
 func (p *optionsPanel) openRoot() tea.Cmd {
 	p.current = ""
+	p.custom = nil
 	p.bind = nil
 	options := []huh.Option[string]{
 		huh.NewOption(p.rootLabel(t("tui.interface"), p.interfaceSummary()), sectionInterface),
@@ -605,43 +609,6 @@ func (p *optionsPanel) executionGroup(bind *formBinding) *huh.Group {
 	return huh.NewGroup(bind.formFields...)
 }
 
-// modelInputs turns a set of model fields into indented text inputs.
-// When one agent is shared by two scales or two roles they point at the same config entry, which is shown only once.
-func (p *optionsPanel) addModelInputs(bind *formBinding, fields []menu.ModelField) {
-	for _, field := range fields {
-		if _, ok := bind.modelSeen[field.Key()]; ok {
-			continue
-		}
-		bind.modelSeen[field.Key()] = struct{}{}
-		bind.modelFields = append(bind.modelFields, field)
-		value := field.Value()
-		placeholder := field.Placeholder
-		if placeholder == "" {
-			placeholder = t("tui.empty_means_cli_default")
-		}
-		// Inline puts the title and the value on one line, compressing the block of one role/scale from 7 lines to 4.
-		path := modelOverlayPath(field)
-		title := optionTitle(modelIndent + field.Short)
-		display := value
-		if len(path) > 0 && p.session != nil && p.session.EditingOverlay() && !p.session.FieldOverridden(path...) {
-			// Selects annotate inheritance on the label; Inputs keep a plain label and
-			// put "(inherited …)" inside the field so the control itself shows the source.
-			display = p.session.FormatInherited(value)
-			placeholder = ""
-		}
-		bind.fieldIndex[modelFocusKey(field)] = bind.focusable
-		input, ok := bind.reuseInputs[field.Key()]
-		if !ok || *input.value != display {
-			displayCopy := display
-			input = modelInput{input: huh.NewInput().Value(&displayCopy), value: &displayCopy}
-		}
-		bind.modelValues = append(bind.modelValues, input.value)
-		bind.modelApplied = append(bind.modelApplied, display)
-		bind.modelInputs[field.Key()] = input
-		bind.addField(input.input.Title(title).Prompt("").Inline(true).Placeholder(placeholder))
-	}
-}
-
 func modelOverlayPath(field menu.ModelField) []string {
 	if field.Agent == "" || field.FieldName() == "" {
 		return nil
@@ -849,8 +816,15 @@ func (b *formBinding) applyModels(p *optionsPanel) {
 		if i >= len(b.modelValues) || b.modelValues[i] == nil {
 			continue
 		}
+		if p.editingCustom(field) {
+			continue
+		}
 		next := *b.modelValues[i]
 		if b.modelApplied[i] == next {
+			continue
+		}
+		if next == menu.CustomChoiceValue {
+			p.startCustom(field, b.modelApplied[i])
 			continue
 		}
 		path := modelOverlayPath(field)
@@ -872,6 +846,8 @@ func (b *formBinding) applyModels(p *optionsPanel) {
 		// Keep focus on the model being typed. Pinning the Agent must not move
 		// rebuild focus onto the Agent selector mid-keystroke.
 		needRebuild := before != p.overridePresence(path...) || selectionBefore != p.modelSelectionOverrides(field)
+		// The effort options follow the model, so a model chosen from a Select rebuilds the page.
+		needRebuild = needRebuild || (b.modelSelects[i] && !field.IsEffort())
 		if needRebuild {
 			p.rebuildAt(modelFocusKey(field))
 		}

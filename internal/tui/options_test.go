@@ -58,7 +58,8 @@ func newPanelApp(t *testing.T) *App {
 		func() (BoardPayload, error) { return BoardPayload{}, nil },
 		func(string) (Task, error) { return Task{}, nil },
 		"dark", 40, func(int) (config.TUI, error) { return config.TUI{}, nil }, func(string) (bool, string) { return true, "" })
-	app.Width, app.Height = 120, 32
+	// Tall enough for the execution page, whose model and effort Selects take two lines each.
+	app.Width, app.Height = 120, 44
 	return app
 }
 
@@ -757,7 +758,7 @@ func assertTypedIntoView(t *testing.T, panel *optionsPanel, want string) {
 }
 
 func TestReviewModelInputSavesPMRole(t *testing.T) {
-	_, panel := openPanel(t)
+	_, panel := openPanel(t, freeTextConfig())
 	pumpPanel(panel, panel.dispatch(sectionReview))
 	if len(panel.bind.formFields) < 2 {
 		t.Fatal("review section should have reviewer and model fields per scale")

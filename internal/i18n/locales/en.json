@@ -443,6 +443,7 @@
   "menu.current": " (current)",
   "menu.current_configuration": "Current configuration",
   "menu.currently_unavailable": "currently unavailable",
+  "menu.custom_value": "Custom…",
   "menu.default_language": "Interface and prompt language",
   "menu.agent_language": "Agent language",
   "menu.default_output_language": "Default output language?",
