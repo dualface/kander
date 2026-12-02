@@ -57,7 +57,8 @@ func validateChatModels(provided map[string]any, names []string, probe *Config) 
 			}
 			text, ok := value.(string)
 			_, modelID := modelIDFields[field]
-			if !ok || (!modelID && strings.TrimSpace(text) == "") {
+			// An empty effort is the CLI default, as in models.kanban.
+			if !ok || (!modelID && text != "" && strings.TrimSpace(text) == "") {
 				kind := Text("config.non_empty_string")
 				if modelID {
 					kind = Text("config.string")

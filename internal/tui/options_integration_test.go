@@ -156,14 +156,14 @@ func TestModelDraftSurvivesConfigReplacementAndFormRebuild(t *testing.T) {
 	}
 	setModelValue(panel, find(model.Key()), "second-model")
 	panel.bind.apply(panel)
-	// An inherited effort is not overridden by an empty value; set a concrete override first
-	// so clearing to empty is a real edit that must stay visible and block Save.
+	// An effort of only spaces is invalid (an empty one is the CLI default); set a concrete
+	// override first so the invalid draft is a real edit that must stay visible and block Save.
 	setModelValue(panel, find(effort.Key()), "low")
 	panel.bind.apply(panel)
-	setModelValue(panel, find(effort.Key()), "")
+	setModelValue(panel, find(effort.Key()), " ")
 	panel.bind.apply(panel)
 	pumpPanel(panel, panel.rebuildSection())
-	if got := *panel.bind.modelValues[find(effort.Key())]; got != "" {
+	if got := *panel.bind.modelValues[find(effort.Key())]; got != " " {
 		t.Fatalf("invalid draft hidden by stale map: %q", got)
 	}
 	if _, err := panel.session.Save(); err == nil {

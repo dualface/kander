@@ -571,7 +571,10 @@ func validateModels(raw any, probe *Config) (Models, error) {
 				if section.allowEmpty {
 					modelID = true
 				}
-				if !ok || (!modelID && strings.TrimSpace(text) == "") {
+				// An empty kanban effort is the CLI default: the launch drops the flag.
+				// The review runner replaces an empty effort, so review keeps rejecting it.
+				emptyAllowed := text == "" && section.name == "kanban"
+				if !ok || (!modelID && !emptyAllowed && strings.TrimSpace(text) == "") {
 					kind := Text("config.non_empty_string")
 					if modelID {
 						kind = Text("config.string")

@@ -177,3 +177,41 @@ func TestUserAgentEntryDoesNotTakeChoices(t *testing.T) {
 		}
 	}
 }
+
+// The CLI default of an execution or Chat effort is an empty value: it loads,
+// and the launch drops the effort flag. Review efforts stay non-empty because
+// the review runner replaces an empty one.
+func TestEmptyEffortIsTheCLIDefault(t *testing.T) {
+	setupHome(t)
+	doc := scopeDocument(t)
+	doc["models"] = map[string]any{
+		"kanban": map[string]any{"codex": map[string]any{"large_effort": "", "small_effort": "high"}},
+		"chat":   map[string]any{"codex": map[string]any{"model": "gpt-6-luna", "effort": ""}},
+	}
+	writeScope(t, doc)
+	cfg, err := Load(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := cfg.Models.Kanban["codex"]["large_effort"]; !ok || got != "" {
+		t.Fatalf("kanban effort=%q %v", got, ok)
+	}
+	cfg.ChatAgent = "codex"
+	if _, _, effort := ResolveChat(cfg); effort != "" {
+		t.Fatalf("chat effort=%q", effort)
+	}
+	if got := ExpandAgentArgs([]string{"--model", "{model}", "--effort", "{effort}"}, "gpt-6-luna", "", ""); !slices.Equal(got, []string{"--model", "gpt-6-luna"}) {
+		t.Fatalf("argv=%q", got)
+	}
+	for name, models := range map[string]map[string]any{
+		"spaces":       {"kanban": map[string]any{"codex": map[string]any{"large_effort": " "}}},
+		"review empty": {"review": map[string]any{"codex": map[string]any{"effort": ""}}},
+	} {
+		doc := scopeDocument(t)
+		doc["models"] = models
+		writeScope(t, doc)
+		if _, err := Load(false); err == nil {
+			t.Fatalf("%s: accepted", name)
+		}
+	}
+}

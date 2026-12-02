@@ -293,3 +293,58 @@ func TestCustomAgentModelStaysInput(t *testing.T) {
 	}
 	t.Fatal("no my-claude field")
 }
+
+func TestEffortCLIDefaultSaves(t *testing.T) {
+	t.Run("global", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		_, panel := openPanel(t)
+		pumpPanel(panel, panel.dispatch(sectionExecution))
+		focusModel(t, panel, "kanban", "large_effort")
+		// high, medium, low, then the CLI default.
+		for range 3 {
+			drivePanel(panel, keyMsg("left"))
+		}
+		if got := panel.session.Config.Models.Kanban["codex"]["large_effort"]; got != "" {
+			t.Fatalf("effort=%q", got)
+		}
+		i, _ := modelAt(t, panel, "chat", "effort")
+		setModelValue(panel, i, "")
+		panel.bind.apply(panel)
+		drivePanel(panel, keyMsg("enter"))
+		if panel.report != nil {
+			t.Fatalf("save failed: %+v", panel.report)
+		}
+		loaded, err := config.Load(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := loaded.Models.Kanban["codex"]["large_effort"]; !ok || got != "" {
+			t.Fatalf("saved effort=%q %v", got, ok)
+		}
+		if got, ok := loaded.Models.Chat["codex"]["effort"]; !ok || got != "" {
+			t.Fatalf("saved chat effort=%q %v", got, ok)
+		}
+	})
+	t.Run("project override", func(t *testing.T) {
+		_, panel := openPanel(t)
+		_, path := attachProjectTab(t, panel.session)
+		pumpPanel(panel, panel.dispatch(sectionExecution))
+		for _, value := range []string{"low", ""} {
+			i, _ := modelAt(t, panel, "kanban", "large_effort")
+			setModelValue(panel, i, value)
+			panel.bind.apply(panel)
+			pumpPanel(panel, panel.rebuildSection())
+		}
+		if _, err := panel.session.Save(); err != nil {
+			t.Fatal(err)
+		}
+		overlay, err := config.ReadOverlayFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := config.OverlayGet(overlay, "models", "kanban", "codex", "large_effort"); !ok || got != "" {
+			t.Fatalf("override=%v %v", got, ok)
+		}
+	})
+}
+
