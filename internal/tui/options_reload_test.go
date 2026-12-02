@@ -527,3 +527,49 @@ func TestOpenOptionsPersistsSingleWhenAppAlreadyMatches(t *testing.T) {
 		t.Fatal("scope TUI single should be persisted as false")
 	}
 }
+
+// The panel opens on Project only when the overlay customizes the project; a
+// file that holds just the server binding keeps Global.
+func TestOpenOptionsInitialTabFollowsOverlayContent(t *testing.T) {
+	cases := []struct {
+		name    string
+		overlay map[string]any
+		want    string
+	}{
+		{"binding only", map[string]any{
+			"server":  map[string]any{"url": "http://127.0.0.1:7878"},
+			"project": map[string]any{"name": "x"},
+		}, config.TargetScope},
+		{"binding and kanban_agents", map[string]any{
+			"project":       map[string]any{"name": "x"},
+			"kanban_agents": map[string]any{"large": "codex"},
+		}, config.TargetOverlay},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			initial := config.DefaultConfig()
+			initial.WelcomeComplete = true
+			app := newPanelApp(t)
+			_ = newTestSession(t, initial)
+			raw := tc.overlay
+			writeTempOverlay(t, dir, raw)
+			original := newOptionsSession
+			newOptionsSession = func(existing *config.Config, _ bool) (*menu.Session, error) {
+				session, err := menu.NewSessionForTest(existing)
+				if err != nil {
+					return nil, err
+				}
+				loc := config.OverlayLocation{ProjectRoot: dir, Path: filepath.Join(dir, config.OverlayFilename), Exists: true}
+				return session, session.AttachOverlay(loc, raw)
+			}
+			t.Cleanup(func() { newOptionsSession = original; config.BindConfigLanguage(nil) })
+			app.openOptions()
+			finishOptionsLoad(t, app)
+			if app.Session.Target != tc.want {
+				t.Fatalf("initial tab=%s want %s", app.Session.Target, tc.want)
+			}
+		})
+	}
+}

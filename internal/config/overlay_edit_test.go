@@ -303,3 +303,58 @@ func TestSaveOverlayRejectsPartialTUIOnLegacyScope(t *testing.T) {
 		t.Fatalf("legacy scope without tui should still load: %v", err)
 	}
 }
+
+func TestOverlayHasCustomization(t *testing.T) {
+	cases := []struct {
+		name    string
+		overlay map[string]any
+		want    bool
+	}{
+		{"nil", nil, false},
+		{"empty", map[string]any{}, false},
+		{"project only", map[string]any{"project": map[string]any{"name": "x"}}, false},
+		{"server and project", map[string]any{
+			"server":  map[string]any{"url": "http://127.0.0.1:7878"},
+			"project": map[string]any{"name": "x"},
+		}, false},
+		{"binding and retired rules", map[string]any{
+			"project": map[string]any{"name": "x"},
+			"rules":   map[string]any{"code": false},
+		}, false},
+		{"binding and retired install_rules", map[string]any{
+			"project":       map[string]any{"name": "x"},
+			"install_rules": true,
+		}, false},
+		{"retired agent field only", map[string]any{
+			"project": map[string]any{"name": "x"},
+			"agents":  map[string]any{"helper": map[string]any{"install_rules": true}},
+		}, false},
+		{"kanban_agents", map[string]any{
+			"project":       map[string]any{"name": "x"},
+			"kanban_agents": map[string]any{"large": "codex"},
+		}, true},
+		{"models", map[string]any{
+			"project": map[string]any{"name": "x"},
+			"models":  map[string]any{"kanban": map[string]any{}},
+		}, true},
+		{"review_stages", map[string]any{
+			"project":       map[string]any{"name": "x"},
+			"review_stages": map[string]any{"large": map[string]any{"PMQA": "skip"}},
+		}, true},
+		{"agent with real field", map[string]any{
+			"agents": map[string]any{"helper": map[string]any{"path": "helper", "install_rules": true}},
+		}, true},
+		{"customization without binding", map[string]any{"language": "ja"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := CloneOverlay(tc.overlay)
+			if got := OverlayHasCustomization(tc.overlay); got != tc.want {
+				t.Fatalf("got %v want %v", got, tc.want)
+			}
+			if !overlayMapsEqual(before, CloneOverlay(tc.overlay)) {
+				t.Fatalf("overlay modified: %#v", tc.overlay)
+			}
+		})
+	}
+}

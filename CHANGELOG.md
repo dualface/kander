@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Change (v2, options) — Options now opens on the Project page only when `.kander-config.json` holds a project customization. A file that has only the `server` and `project` keys that `kander init` writes, with or without retired keys such as `rules` or `install_rules`, opens on the Global page. Any other key, for example `kanban_agents`, `models`, or `review_stages`, still opens the Project page, and you can still switch to it by hand.
+
 - Fix (v2, options) — Saving the Global page of Options no longer drops values it does not edit from the global `config.json`. The edit buffer started from the defaults and copied only some sections, so a save deleted `server.url`, `project.name`, and `host.name`, and, when no server policy applied, reset `git.branch_mode` and `issue.result_on_done` to their defaults, which the panel also showed. The buffer now carries `server`, `project`, `host`, `git`, and `issue` over from the file, and only the values you change in the panel change.
 
 ## v2.0.0-beta.11 — 2026-12-01

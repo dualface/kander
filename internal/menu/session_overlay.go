@@ -79,13 +79,13 @@ func (s *Session) AttachOverlay(loc config.OverlayLocation, raw map[string]any) 
 }
 
 // PreferProjectTabIfPresent switches Options to the Project tab when the
-// project overlay already has settings. Doctor and other callers keep the
+// project overlay holds a customization beyond the server binding and retired keys. Doctor and other callers keep the
 // Global buffer until they opt in through the Options panel.
 func (s *Session) PreferProjectTabIfPresent() error {
 	if s == nil {
 		return nil
 	}
-	if len(s.overlayRaw) == 0 || s.Target == config.TargetOverlay {
+	if !config.OverlayHasCustomization(s.overlayRaw) || s.Target == config.TargetOverlay {
 		return nil
 	}
 	return s.SetTarget(config.TargetOverlay)

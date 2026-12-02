@@ -292,7 +292,7 @@ func (a *App) applyWork(payload any) tea.Cmd {
 		// The policy this process knows now, not when the load started: a refresh that
 		// finished while the session loaded found no session to update.
 		a.attachKnownPolicy(panel.session)
-		// Prefer the Project tab when an overlay already has settings; an invalid
+		// Prefer the Project tab when the overlay customizes the project; an invalid
 		// overlay merge stays on Global so Options can still open.
 		_ = panel.session.PreferProjectTabIfPresent()
 		panel.loadedTUI = result.session.Config.TUI

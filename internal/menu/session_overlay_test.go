@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
@@ -829,5 +830,60 @@ func TestGlobalReviewerResetUpdatesProjectModelInheritance(t *testing.T) {
 	}
 	if got := session.Config.Models.ReviewRoles["PMQA"]["large_model"]; got != "claude-model" {
 		t.Fatalf("restore used old reviewer defaults: %q", got)
+	}
+}
+
+func TestPreferProjectTabIfPresentByOverlayContent(t *testing.T) {
+	binding := map[string]any{
+		"server":  map[string]any{"url": "http://127.0.0.1:7878"},
+		"project": map[string]any{"name": "x"},
+	}
+	with := func(key string, value any) map[string]any {
+		raw := config.CloneOverlay(binding)
+		raw[key] = value
+		return raw
+	}
+	cases := []struct {
+		name string
+		raw  map[string]any
+		want string
+	}{
+		{"missing", nil, config.TargetScope},
+		{"empty object", map[string]any{}, config.TargetScope},
+		{"project binding only", map[string]any{"project": map[string]any{"name": "x"}}, config.TargetScope},
+		{"server and project binding", binding, config.TargetScope},
+		{"binding and retired rules", with("rules", map[string]any{"code": false}), config.TargetScope},
+		{"binding and kanban_agents", with("kanban_agents", map[string]any{"large": "codex"}), config.TargetOverlay},
+		{"binding and models", with("models", map[string]any{"kanban": map[string]any{"claude": map[string]any{"large_model": "opus"}}}), config.TargetOverlay},
+		{"binding and review_stages", with("review_stages", map[string]any{"large": map[string]any{"PMQA": "skip"}}), config.TargetOverlay},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
+			cfg := config.DefaultConfig()
+			cfg.WelcomeComplete = true
+			if _, err := config.Save(cfg); err != nil {
+				t.Fatal(err)
+			}
+			session, err := NewSessionForTest(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			loc := config.OverlayLocation{ProjectRoot: dir, Path: filepath.Join(dir, config.OverlayFilename)}
+			if err := session.AttachOverlay(loc, tc.raw); err != nil {
+				t.Fatal(err)
+			}
+			before := config.CloneOverlay(session.overlayRaw)
+			if err := session.PreferProjectTabIfPresent(); err != nil {
+				t.Fatal(err)
+			}
+			if session.Target != tc.want {
+				t.Fatalf("target=%s want %s", session.Target, tc.want)
+			}
+			if tc.want == config.TargetScope && !reflect.DeepEqual(before, session.overlayRaw) {
+				t.Fatalf("overlayRaw changed: %#v -> %#v", before, session.overlayRaw)
+			}
+		})
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 
 	"github.com/dualface/kander/v2/internal/fs"
@@ -37,6 +38,22 @@ func CloneOverlay(src map[string]any) map[string]any {
 		return map[string]any{}
 	}
 	return cloneRawObjectDeep(src)
+}
+
+// overlayBindingKeys are the top-level overlay keys `kander init` writes to bind
+// a service project. They are not user choices about agents, models, or rules.
+var overlayBindingKeys = []string{"server", "project"}
+
+// OverlayHasCustomization reports whether a project overlay holds a project
+// customization: at least one top-level key left after the binding keys and the
+// retired keys are set aside. The input is never modified.
+func OverlayHasCustomization(overlay map[string]any) bool {
+	for key := range withoutRetiredKeys(overlay) {
+		if !slices.Contains(overlayBindingKeys, key) {
+			return true
+		}
+	}
+	return false
 }
 
 // OverlayHas reports whether every path segment exists. A present false, empty
