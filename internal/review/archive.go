@@ -24,7 +24,18 @@ type archiveOptions struct {
 	// decisions maps a role to the decision record that justifies marking it
 	// N/A while the project policy requires it (--requirement-decision).
 	decisions map[string]string
+	// authorizeOnly obtains the authority the prepare of the run needs and writes nothing; see
+	// reviewAuthorizer.
+	authorizeOnly bool
 }
+
+// reviewAuthorizer is a store whose prepare may need holder confirmation. Authorize obtains that
+// authority without writing the run, so a combined review can hold the authority of both runs
+// before it writes either.
+type reviewAuthorizer interface {
+	Authorize(input board.ReviewInput, requirements map[string]string, advance *board.ReviewAdvance, originals map[string][]byte, version string) error
+}
+
 type archiveExecution struct {
 	store        reviewStore
 	root         string
@@ -185,7 +196,14 @@ func archiveInvocation(ctx *reviewContext, options archiveOptions, arguments []s
 		reviewContext = []byte(arguments[5])
 	}
 	input := board.ReviewInput{FindingsSchema: findingsSchema, RunID: options.runID, BatchID: options.batchID, PreviousRunID: options.previousID, TaskIDs: options.tasks, Role: ctx.role, Reviewer: ctx.agent, Model: ctx.settings.model, Effort: ctx.settings.effort, CWD: ctx.root, Base: ctx.base, Commit: ctx.commit, ReviewedCommit: ctx.reviewed, ReportLanguage: ctx.reportLanguage, Resolved: ctx.resolved}
-	run, fresh, err := store.Prepare(input, requirements, advance, map[string][]byte{"task-context.md": task, "review-context.md": reviewContext}, version.String())
+	originals := map[string][]byte{"task-context.md": task, "review-context.md": reviewContext}
+	if options.authorizeOnly {
+		if authorizer, ok := store.(reviewAuthorizer); ok {
+			return false, authorizer.Authorize(input, requirements, advance, originals, version.String())
+		}
+		return false, nil
+	}
+	run, fresh, err := store.Prepare(input, requirements, advance, originals, version.String())
 	if err != nil {
 		return false, err
 	}

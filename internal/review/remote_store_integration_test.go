@@ -104,6 +104,9 @@ func remoteArchiveCLI(t *testing.T, interrupted bool) {
 	}
 }
 
+// remoteHarnessGroup is the task group the card of remoteReviewHarness joins; empty for none.
+var remoteHarnessGroup string
+
 func remoteReviewHarness(t *testing.T, intercept func(http.ResponseWriter, *http.Request) bool, local ...bool) (*reviewHarness, *remote.Session, api.Task, string) {
 	t.Helper()
 	h := newCodexHarness(t)
@@ -157,6 +160,10 @@ func remoteReviewHarness(t *testing.T, intercept func(http.ResponseWriter, *http
 	}
 	text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\n", 1)
+	if remoteHarnessGroup != "" {
+		text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: "+remoteHarnessGroup, 1)
+		text = strings.Replace(text, "SELF_REVIEW: PASS\n", "SELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
+	}
 	if _, err := session.Project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil); err != nil {
 		t.Fatal(err)
 	}

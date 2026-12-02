@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
@@ -148,6 +150,92 @@ func TestRemoteCombinedReviewRefusesALonePreparedPMQARun(t *testing.T) {
 	}
 	for _, id := range []string{"combined2-pmqa", "combined2-security"} {
 		if run := readRun(id); run.ExecutionStatus != "ok" || !run.Published[task.TaskID] {
+			t.Fatalf("%s: %+v", id, run)
+		}
+	}
+}
+
+// TestRemoteCombinedReviewWaitsForEveryConfirmationBeforeWriting binds a second card held by another
+// client. Each prepare needs that holder's confirmation; no run is written until both are given,
+// and the same run ID then launches once and publishes both runs.
+func TestRemoteCombinedReviewWaitsForEveryConfirmationBeforeWriting(t *testing.T) {
+	const group = "20261202-combined-holders-group"
+	remoteHarnessGroup = group
+	t.Cleanup(func() { remoteHarnessGroup = "" })
+	session, task, args, launches := remoteCombinedHarness(t, nil)
+	other, err := client.New(session.ServerURL, "host-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder := &remote.Session{Client: other, Project: other.Project(session.Info.ID), Info: session.Info, ServerURL: session.ServerURL, Home: t.TempDir()}
+	second, err := holder.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "remote-review-two", Title: "Remote review two", Language: "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.ReplaceAll(second.Text, "<FILL_IN>", "filled")
+	text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: "+group, 1)
+	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
+	if second, err = holder.Project.PutDocument(t.Context(), "", second.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: second.Revision}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Project.Move(t.Context(), "", second.TaskID, api.Move{State: "todo"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	grant, err := holder.Project.Claim(t.Context(), "", second.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: other.ClientID(), ExecutionID: "review-execution-two", Owner: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.SaveCredential(remote.Credential{ServerURL: session.ServerURL, ClientID: other.ClientID(), ProjectID: session.Info.ID, TaskID: second.TaskID, ExecutionID: grant.Claim.ExecutionID, Generation: grant.Claim.Generation, Token: grant.Token}); err != nil {
+		t.Fatal(err)
+	}
+	args = append(args[:3:3], append([]string{"--task", second.TaskID}, args[3:]...)...)
+	runExists := func(id string) bool {
+		t.Helper()
+		_, err := session.Project.ReviewResource(t.Context(), "runs", id)
+		if err != nil && !api.IsCode(err, api.CodeNotFound) {
+			t.Fatal(err)
+		}
+		return err == nil
+	}
+	// Until the reviewer launches, every attempt waits for one prepare confirmation and writes no
+	// run; the publication of both runs then waits for the holder as for any joint review.
+	publication := regexp.MustCompile(`review-[0-9a-f]{64}`)
+	beforeLaunch, done := 0, false
+	for attempt := 0; attempt < 8 && !done; attempt++ {
+		code, _, stderr := captureRun(t, args)
+		if code == 0 {
+			done = true
+			break
+		}
+		if launchCount(t, launches) == 0 {
+			if runExists("combined-pmqa") || runExists("combined-security") {
+				t.Fatalf("attempt %d wrote a run before both confirmations: %d %s", attempt, code, stderr)
+			}
+			beforeLaunch++
+		}
+		ids := publication.FindAllString(stderr, -1)
+		if len(ids) == 0 {
+			t.Fatalf("attempt %d: %d %s", attempt, code, stderr)
+		}
+		for _, id := range ids {
+			if _, err := holder.ConfirmReviewPublication(t.Context(), id, second.TaskID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if !done || beforeLaunch != 2 || launchCount(t, launches) != 1 {
+		t.Fatalf("done=%v waits before launch=%d launches=%d", done, beforeLaunch, launchCount(t, launches))
+	}
+	for _, id := range []string{"combined-pmqa", "combined-security"} {
+		raw, err := session.Project.ReviewResource(t.Context(), "runs", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var run board.ReviewRun
+		if err := json.Unmarshal(raw, &run); err != nil {
+			t.Fatal(err)
+		}
+		if run.ExecutionStatus != "ok" || !run.Published[task.TaskID] || !run.Published[second.TaskID] {
 			t.Fatalf("%s: %+v", id, run)
 		}
 	}

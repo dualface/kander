@@ -126,37 +126,19 @@ func (s *remoteReviewStore) Snapshot(id string) (board.Snapshot, error) {
 	value, err := s.session.Project.Show(context.Background(), id)
 	return board.Snapshot{Entry: board.Entry{TaskID: id, State: value.State, Kind: board.MetadataFrom(value.Text, board.FieldSize)}, Text: value.Text, Revision: value.Revision, OperationID: value.OperationID}, err
 }
+
+// Authorize obtains the authority a prepare of input needs, holder confirmation included, and
+// writes no run. A later Prepare of the same input finds the authority already given.
+func (s *remoteReviewStore) Authorize(input board.ReviewInput, requirements map[string]string, advance *board.ReviewAdvance, originals map[string][]byte, version string) error {
+	_, _, err := s.prepareAuthority(input, requirements, advance, originals, version)
+	return err
+}
+
 func (s *remoteReviewStore) Prepare(input board.ReviewInput, requirements map[string]string, advance *board.ReviewAdvance, originals map[string][]byte, version string) (board.ReviewRun, bool, error) {
-	input.CWD = "project:" + s.session.Info.ID
-	request := api.ReviewPrepare{Input: input, Requirements: requirements, RequirementDecisions: s.decisions, Advance: advance, Originals: originals, Version: version, WriterHash: board.ReviewDigest([]byte(s.writers[input.RunID]))}
-	ids := input.TaskIDs
-	if batch, err := s.Batch(input.BatchID); err == nil && batch.PlanID != "" {
-		raw, err := s.session.Project.ReviewResource(context.Background(), "plans", batch.PlanID)
-		if err != nil {
-			return board.ReviewRun{}, false, err
-		}
-		var plan board.ReviewPlan
-		if err := json.Unmarshal(raw, &plan); err != nil {
-			return board.ReviewRun{}, false, err
-		}
-		ids = plan.TaskIDs
-	}
-	// The run may exist from a client of another version, which keyed its joint
-	// publication by that version.
-	var recorded string
-	if existing, found, err := s.Lookup(input.RunID); err != nil {
-		return board.ReviewRun{}, false, err
-	} else if found {
-		recorded = existing.KanderVersion
-	}
-	proof, err := s.session.PrepareReviewAuthority(context.Background(), request, ids, recorded)
+	request, proof, err := s.prepareAuthority(input, requirements, advance, originals, version)
 	if err != nil {
-		return board.ReviewRun{}, false, awaitingRun(input.RunID, err)
+		return board.ReviewRun{}, false, err
 	}
-	if proof == nil {
-		proof = &client.Claim{}
-	}
-	proof.ReviewWriter = s.writers[input.RunID]
 	// The holders confirmed the request without a policy revision, which is
 	// not part of the run identity; it goes only on the wire, on the frozen
 	// payload of a joint publication too. A run that creates its batch is
@@ -170,7 +152,7 @@ func (s *remoteReviewStore) Prepare(input board.ReviewInput, requirements map[st
 		if sendErr != nil {
 			return sendErr
 		}
-		raw, sendErr = s.session.Project.ReviewRuntime(ctx, key, input.RunID, "prepare", request, sent)
+		raw, sendErr = s.session.Project.ReviewRuntime(ctx, key, request.Input.RunID, "prepare", request, sent)
 		return sendErr
 	}, nil)
 	var result board.ReviewPreparation
@@ -178,6 +160,42 @@ func (s *remoteReviewStore) Prepare(input board.ReviewInput, requirements map[st
 		err = json.Unmarshal(raw, &result)
 	}
 	return result.Run, result.Fresh, err
+}
+
+// prepareAuthority builds the prepare request of input and obtains its authority: the proof of
+// the caller's own claim, a coordinator write, or the confirmation of every holder.
+func (s *remoteReviewStore) prepareAuthority(input board.ReviewInput, requirements map[string]string, advance *board.ReviewAdvance, originals map[string][]byte, version string) (api.ReviewPrepare, *client.Claim, error) {
+	input.CWD = "project:" + s.session.Info.ID
+	request := api.ReviewPrepare{Input: input, Requirements: requirements, RequirementDecisions: s.decisions, Advance: advance, Originals: originals, Version: version, WriterHash: board.ReviewDigest([]byte(s.writers[input.RunID]))}
+	ids := input.TaskIDs
+	if batch, err := s.Batch(input.BatchID); err == nil && batch.PlanID != "" {
+		raw, err := s.session.Project.ReviewResource(context.Background(), "plans", batch.PlanID)
+		if err != nil {
+			return request, nil, err
+		}
+		var plan board.ReviewPlan
+		if err := json.Unmarshal(raw, &plan); err != nil {
+			return request, nil, err
+		}
+		ids = plan.TaskIDs
+	}
+	// The run may exist from a client of another version, which keyed its joint
+	// publication by that version.
+	var recorded string
+	if existing, found, err := s.Lookup(input.RunID); err != nil {
+		return request, nil, err
+	} else if found {
+		recorded = existing.KanderVersion
+	}
+	proof, err := s.session.PrepareReviewAuthority(context.Background(), request, ids, recorded)
+	if err != nil {
+		return request, nil, awaitingRun(input.RunID, err)
+	}
+	if proof == nil {
+		proof = &client.Claim{}
+	}
+	proof.ReviewWriter = s.writers[input.RunID]
+	return request, proof, nil
 }
 
 // awaitingRun names the run in a wait for holder confirmation. A review that

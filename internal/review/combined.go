@@ -148,33 +148,42 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 	}
 	ctx.resolved = resolved[0]
 	// Both runs are prepared before the reviewer starts, so an interrupted execution leaves both
-	// for the same recovery.
+	// for the same recovery. Before either is written, the authority of both prepares is
+	// obtained: when holders must confirm, a wait for either confirmation leaves no run behind,
+	// and the same run ID goes on once both are given.
 	var executions [2]*archiveExecution
-	for i, role := range combinedRoles {
-		runOptions := options
-		runOptions.runID = runIDs[i]
-		if i > 0 {
-			// The batch target advances once, with the PMQA run; a replay maps it the same way.
-			runOptions.advanceFile = ""
+	for _, authorizeOnly := range []bool{true, false} {
+		for i, role := range combinedRoles {
+			runOptions := options
+			runOptions.runID = runIDs[i]
+			runOptions.authorizeOnly = authorizeOnly
+			if i > 0 {
+				// The batch target advances once, with the PMQA run; a replay maps it the same way.
+				runOptions.advanceFile = ""
+			}
+			findingsSchema := board.FindingsSchemaReceiver
+			if replay {
+				findingsSchema = existing[i].FindingsSchema
+			}
+			// Both requests carry the same report language in both passes, so the material the
+			// holders confirm is the material sent; the board resolves the language of each run.
+			runCtx := ctx
+			runCtx.role = role
+			runCtx.resolved = resolved[i]
+			fresh, err := archiveInvocation(&runCtx, runOptions, rest, root, findingsSchema, store)
+			if err == nil && !authorizeOnly && fresh == replay {
+				err = archiveError("combined run state mismatch")
+			}
+			if err != nil {
+				userError(err.Error())
+				return 2
+			}
+			if !authorizeOnly {
+				executions[i] = runCtx.archive
+			}
 		}
-		findingsSchema := board.FindingsSchemaReceiver
-		if replay {
-			findingsSchema = existing[i].FindingsSchema
-		}
-		runCtx := ctx
-		runCtx.role = role
-		runCtx.resolved = resolved[i]
-		fresh, err := archiveInvocation(&runCtx, runOptions, rest, root, findingsSchema, store)
-		if err == nil && fresh == replay {
-			err = archiveError("combined run state mismatch")
-		}
-		if err != nil {
-			userError(err.Error())
-			return 2
-		}
-		executions[i] = runCtx.archive
-		ctx.reportLanguage = runCtx.reportLanguage
 	}
+	ctx.reportLanguage = executions[0].run.ReportLanguage
 	if replay {
 		return firstFailure(executions[0].recover(), executions[1].recover())
 	}
