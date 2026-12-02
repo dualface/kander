@@ -23,13 +23,14 @@ The main path means that the applicable release conditions have been satisfied. 
 
 - The plan-confirmation, delivery-and-integration, and completion nodes are always visible, because every rule file applies.
 - A role with policy `skip` has no visible node or loop; the surrounding main-path nodes connect directly. `auto` remains visible as conditional because the options page has no concrete task to classify. `required` applies only when review is triggered, subject to higher-precedence instructions.
+- A scale whose `review_mode` is `combined` shows one `PMQA+Security` node with one repair loop in place of the two review nodes, when neither role is `skip` and `config.ReviewerFor` selects the same reviewer for both. The node shows the PMQA model and effort, which the combined reviewer runs with, and is `required` only when both roles are. Otherwise the chart keeps the two nodes, because the combined review cannot run. The loop stands for the incremental re-review of each role on its own, which follows the combined first round.
 - Self-check, reporting details, collaboration rules, and task-group orchestration do not add nodes. The chart is a main-path overview, not a complete task-group state machine.
 
 This preview does not infer natural-language project exceptions, user instructions, review-trigger facts, or live execution status. A repository-specific exemption still takes precedence during execution even when its configured role is visible here.
 
 ## Model and rendering
 
-`Chart` carries the scale, execution node, review-disabled flag, plan-confirmation and integration flags, and ordered review stages. `Node` carries model and effort plus role and policy for review nodes. `Stage` keeps stable PMQA/Security positions in the model; empty stages are omitted by the renderer. As before, an unresolvable role policy contributes no node.
+`Chart` carries the scale, execution node, review-disabled flag, plan-confirmation and integration flags, and ordered review stages. `Node` carries model and effort plus role and policy for review nodes. `Stage` keeps stable PMQA/Security positions in the model, or holds the single `combined` stage (`flow.StageCombined`); empty stages are omitted by the renderer. As before, an unresolvable role policy contributes no node.
 
 Execution and review models reuse the existing configuration resolution helpers, including per-scale overrides. Effort appears only for agents that support it; empty models use the localized CLI-default label. Each visible role has one box, with its model below its role and policy title.
 

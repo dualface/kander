@@ -80,7 +80,7 @@ The only runnable roles are `PMQA` (stage one) and `Security` (stage two), both 
 - The base of a dedicated task branch is the full mainline branch SHA (`KANDER-GIT-RULES.md` "Branches and Worktrees") most recently used to create it from the mainline branch or rebase it onto the mainline branch. Fixes under the same base do not change it.
 - The base is frozen once review starts; never chase the mainline branch by rebasing before the loop ends. After a clean integration rebase, the base moves to the new base point; an integration merge commit keeps the reviewed history unchanged. Whether to re-review follows the one-time gate in `snippets/git-integrate.md` "Integration and Cleanup".
 
-A standard review has two stages. Whether each role runs is resolved per "Review Stages" and its focus per "Review Profiles"; skipped roles are marked N/A. Stage one is `PMQA`; stage two is `Security` after stage one passes. Non-mechanical fixes receive incremental re-review by the role that reported them. Security fixes do not reopen PMQA:
+A standard review has two stages. Whether each role runs is resolved per "Review Stages" and its focus per "Review Profiles"; skipped roles are marked N/A. Stage one is `PMQA`; stage two is `Security` after stage one passes, except that a combined first round runs both at once (see "Combined Review"). Non-mechanical fixes receive incremental re-review by the role that reported them. Security fixes do not reopen PMQA:
 
 ```text
 [1] PMQA   First round. Contract portion: whether the implementation fully meets the task context;
@@ -180,6 +180,15 @@ Example policy requiring PMQA and leaving Security to auto at both scales:
   }
 }
 ```
+
+### Combined Review
+
+The configuration's `review_mode.large` and `review_mode.small` are `separate` (the default) or `combined`; view them with `kander config`. Under `combined`, when the batch marks both `PMQA` and `Security` `required` and both roles resolve to the same reviewer per "Reviewer Selection", run the first round of both roles as one review with the role `PMQA+Security` (`snippets/commands/review.md`). Otherwise, and whenever `review_mode` is `separate`, run the roles separately as above.
+
+- The combined review records two ordinary runs, `<run-id>-pmqa` and `<run-id>-security`, in the same batch. Assign, dispose, interpret, aggregate, and close them as two runs; each role keeps its own stage rules, tiers, and conclusion, so `PMQA` must-fix findings and `Security` decisions are handled exactly as in the separate flow.
+- It is a first round only. Fix rounds are incremental re-reviews of the role that reported the finding, run on their own with `--previous-run-id <run-id>-pmqa` or `<run-id>-security`.
+- A combined report whose role markers are invalid fails both runs; retry with a new run ID, or run the roles separately.
+- `review_mode` is client configuration, never project policy: it does not change which roles are required, only how a first round of two required roles runs.
 
 ## Review Profiles
 
