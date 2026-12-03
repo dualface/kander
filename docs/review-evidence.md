@@ -165,7 +165,7 @@ The same run ID with different inputs is a hash conflict. A retry with the same 
 
 After the gate is killed, the OS execution lock is released; an identical invocation marks the not-yet-finalized intent as interrupted, keeps the staged output, and does not fabricate process reaping, cleanup, or a final report. Recovery does not confirm whether a leftover Reviewer is still running; it does not kill processes on its own based on an old PID, nor delete unknown runtimes. Abnormal runtime leftovers should be diagnosed and handled by the operator.
 
-When an S multi-file transaction is interrupted, readers first report pending recovery. Pause writes, satisfy the maintenance conditions, run init, then retry with the same run ID. Do not manually patch the index, delete successful cards, recreate old paths, or switch IDs to bypass an incomplete publication.
+When an S multi-file transaction is interrupted, readers report that it is pending. The running server completes it once the cause of the write failure is fixed. It also replays unfinished transactions at startup. After recovery, retry with the same run ID. If the failure persists, report it and direct the service operator to `server.log`. When the log reports a replay conflict, the service operator must inspect the preserved evidence. Do not manually patch the index, delete successful cards, recreate old paths, or switch IDs to bypass an incomplete publication.
 
 All writes go through internal/fs, keeping POSIX private permissions and Windows creation-time protections (DACL/reparse denial). Binary original artifacts are recovered losslessly via the log's base64 byte fields; ordinary text keeps a compatible log format.
 

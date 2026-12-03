@@ -241,12 +241,17 @@ func assertMigrationRecovery(t *testing.T, root, stage string) {
 	t.Helper()
 	id := "20260907-migration-crash-task"
 	if stage != "committed" {
-		if _, err := Scan(root); err == nil || !strings.Contains(err.Error(), "kander server maintain --project NAME") {
-			t.Fatalf("scan did not diagnose recovery: %v", err)
+		checkPending := func(view string, err error) {
+			t.Helper()
+			var pending *Error
+			if !errors.As(err, &pending) || pending.Code != "board.transaction_pending" || !strings.Contains(pending.Message, "migration-crash") {
+				t.Fatalf("%s did not identify the prepared migration operation: %v", view, err)
+			}
 		}
-		if _, err := ScanTargets(root, []string{id}); err == nil || !strings.Contains(err.Error(), "kander server maintain --project NAME") {
-			t.Fatalf("target did not diagnose recovery: %v", err)
-		}
+		_, err := Scan(root)
+		checkPending("scan", err)
+		_, err = ScanTargets(root, []string{id})
+		checkPending("targeted scan", err)
 	}
 	if _, err := MigrateCards(root, InitOptions{}); err != nil {
 		t.Fatal(err)

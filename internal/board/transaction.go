@@ -175,9 +175,12 @@ func withTransactionCheckpoint(ctx context.Context, root string, scope LockScope
 		return err
 	}
 	if checkpoint == nil {
-		return applyRecord(root, path, &tx.record, scope.warnings)
+		checkpoint = publicationCheckpoint(extensions)
 	}
-	return applyRecordWithCheckpoint(root, path, &tx.record, checkpoint, scope.warnings)
+	if checkpoint != nil {
+		return applyRecordWithCheckpoint(root, path, &tx.record, checkpoint, scope.warnings)
+	}
+	return applyRecord(root, path, &tx.record, scope.warnings)
 }
 func (tx *Transaction) owns(id string) bool {
 	for _, v := range tx.scope.Tasks {

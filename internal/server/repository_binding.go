@@ -40,6 +40,12 @@ func (s *Server) bindRepository(p *project, req api.RegisterProject) (api.Projec
 			p.bindingFault("local-scan")
 			blockers, err := p.bindingBlockers()
 			if err != nil {
+				// Registration has no projectRoute wrapper. The locked
+				// scan already found a prepared record, so let unlockBoard
+				// start recovery just as after a failed publication.
+				if isPendingBoardTransaction(err) {
+					p.invalidateIndex(err)
+				}
 				var incomplete *bindingScanError
 				if req.Mode == "" && errors.As(err, &incomplete) {
 					return p.view(), false, nil

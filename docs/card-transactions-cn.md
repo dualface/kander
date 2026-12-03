@@ -29,7 +29,7 @@ kander move <task-id> trash --result trashed --reason <原因> --decision <决�
 2. **乐观并发控制（CAS）**：修改卡片必须传入 `--expect-revision`。每次成功写入将版本号严格自增 1。
 3. **状态唯一事实源**：任务状态完全且仅由其所在的物理目录决定（`backlog/`、`todo/`、`working/`、`review/`、`done/`、`archived/`、`trash/`）。
 4. **合约冻结机制**：卡片移出 `todo` 之后，任务规模（SIZE）、任务组归属及核心契约被严格冻结，如需修改必须通过 `--contract-decision-file` 记录显式决策。唯一例外：`working` 或 `review` 中的卡片可以把 `ACCEPTANCE_CRITERIA` 顶层条目行首的 `- [ ]` 与 `- [x]` 互相切换，不需要决策记录。`kander move` 的迁移表、这一冻结规则以及迁入 `archived` 或 `trash` 时的成员排除由生成的 `cardlifecycle` 决策核判定，执行账本的转换由 `executionledger` 决策核判定（[形式化验证](formal-verification.md#card-lifecycle-execution-ownership-and-server-claims-m1-m2)）。
-5. **archived 是最终态**：`archived` 没有任何出边。`Transaction.Put`、`PutBytes` 和 `Relocate` 会拒绝已提交状态为 `archived` 的卡片（`board.archived_final`），因此 update、迁移、审核发布与 interpret、disposition、派发记录以及 WINDOW/SESSION 回写都会在暂存任何内容之前失败。迁入 `archived/` 的那次 move 看到的仍是原状态；`init` 恢复和旧版卡片迁移重放的是各自的记录，不受影响。唯一的例外是 [审核证据](review-evidence.md#pruning-on-archive) 中的 archive 清理：它在排他看板锁下、在卡片事务之外删除 archived 卡片下的审核副本，从不改写卡片文档。
+5. **archived 是最终态**：`archived` 没有任何出边。`Transaction.Put`、`PutBytes` 和 `Relocate` 会拒绝已提交状态为 `archived` 的卡片（`board.archived_final`），因此 update、迁移、审核发布与 interpret、disposition、派发记录以及 WINDOW/SESSION 回写都会在暂存任何内容之前失败。迁入 `archived/` 的那次 move 看到的仍是原状态。服务端在启动时或运行中恢复未完成的记录。旧版卡片迁移由离线维护处理。无法重放的记录保留给服务操作员检查。唯一的例外是 [审核证据](review-evidence.md#pruning-on-archive) 中的 archive 清理：它在排他看板锁下、在卡片事务之外删除 archived 卡片下的审核副本，从不改写卡片文档。
 
 ---
 
@@ -81,12 +81,13 @@ kander move <task-id> trash --result trashed --reason <原因> --decision <决�
    原子重命名：pending/<id>.json -> committed/<id>.json
 ```
 
-### 崩溃场景与 `kander init` 恢复
+### 发布中断及恢复
 
-若进程意外中断或被 kill：
-- **处于 `"prepared"` 阶段的 pending 记录**：后续普通读命令会立即抛出明确的 `pending-recovery` 错误并阻断，读者绝不自动修复。
-- **恢复命令**：运行 `kander init` 获取独占的 `board.lock`，解析 pending 记录并重放未完成的文件与目录操作，直到恢复完毕。
-- **处于 `"committed"` 阶段的 pending 记录**：说明实际数据与版本号已提交，仅重命名未完成。`kander init` 仅补齐重命名，不再重复执行修改。
+- 阶段为 `"prepared"` 的待处理记录会阻止其范围内的读写，并返回 `board.transaction_pending`。受影响的服务请求收到 HTTP 503 `not_ready`。读取方不修复日志。
+- 服务端在启动时重放未完成的事务，然后才就绪。运行中的服务端由索引重建工作者持项目锁和独占的 `board.lock` 重放。每次尝试只要完成了至少一条 prepared 记录，就清空启动缓存、重置事件流并通知主机。没有 prepared 记录后，工作者为本次恢复结算一次认领并延长活跃租约，然后对齐索引。
+- 阶段为 `"committed"` 的待处理记录已经应用。恢复时只补齐到 `committed/` 的重命名，不重复写入旧内容。
+- 离线运行 `kander server maintain --project NAME` 也会重放日志。普通写入和移动不需要运行该命令。离线选项 `--maintenance` 用于旧版卡片迁移，包括恢复有活跃卡片时被中断的迁移。
+- 如果 `server.log` 报告某个事务无法重放（`board.transaction_conflict`），由服务操作员检查保留的证据。服务端不会自行完成该事务。
 
 ---
 

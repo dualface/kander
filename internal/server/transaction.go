@@ -10,11 +10,11 @@ import (
 )
 
 func (p *project) boardTransaction(scope board.LockScope, fn func(*board.Transaction) error, extensions ...board.TransactionExtension) error {
-	return board.WithTransaction(p.board, scope, fn, append(extensions, board.TransactionExtension{Published: p.indexPublication})...)
+	return board.WithTransaction(p.board, scope, fn, append(extensions, board.TransactionExtension{Published: p.indexPublication, Checkpoint: p.server.publicationFault})...)
 }
 
 func (p *project) boardTransactionContext(ctx context.Context, scope board.LockScope, fn func(*board.Transaction) error, extensions ...board.TransactionExtension) error {
-	return board.WithTransactionContext(ctx, p.board, scope, fn, append(extensions, board.TransactionExtension{Published: p.indexPublication})...)
+	return board.WithTransactionContext(ctx, p.board, scope, fn, append(extensions, board.TransactionExtension{Published: p.indexPublication, Checkpoint: p.server.publicationFault})...)
 }
 
 // serviceGroup shares the board redo journal with cards and execution records.
@@ -63,7 +63,7 @@ func (p *project) taskFromTransaction(tx *board.Transaction, id string, claim *c
 // transaction. A crash at any publication step rolls all of them forward.
 func (p *project) taskTransaction(scope receiptScope, operation string, request any, id string, validate func(*board.Transaction) error, claim *claimRecord, grant bool, decorate ...func(*board.Transaction, *api.Task) error) board.TransactionExtension {
 	return board.TransactionExtension{
-		Groups: []string{serviceGroup}, Before: validate, Published: p.indexPublication,
+		Groups: []string{serviceGroup}, Before: validate, Published: p.indexPublication, Checkpoint: p.server.publicationFault,
 		After: func(tx *board.Transaction) error {
 			if validate != nil {
 				if err := validate(tx); err != nil {

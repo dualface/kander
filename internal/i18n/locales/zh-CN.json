@@ -821,7 +821,7 @@
   "board.journal_legacy": "发现旧布局事务记录；请服务操作员停止服务端并运行 kander server maintain --project NAME 分拣日志。",
   "board.journal_partitioned": "事务日志已分拣：{{.V0}} 条。",
   "board.journal_cleanup_warning": "警告：已提交日志清理失败：{{.V0}}。事务仍已提交。",
-  "board.transaction_pending": "事务 {{.V0}} 尚未完成；请服务操作员停止服务端并运行 kander server maintain --project NAME 恢复。",
+  "board.transaction_pending": "看板事务 {{.V0}} 尚未完成，本操作被拒绝。请稍后重试。运行中的 Kander 服务端会在写入失败的原因消除后自行完成该事务，也会在启动时重放未完成的事务。原因见 server.log（例如磁盘已满）。如果 server.log 报告该事务无法重放，需由服务操作员检查现场证据。",
   "board.transaction_invalid": "事务输入无效：{{.V0}}",
   "board.transaction_directory_required": "附件需要目录卡。",
   "board.transaction_decision_required": "必须提供明确决定引用及终止原因，或契约修订决定。",

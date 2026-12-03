@@ -821,7 +821,7 @@
   "board.journal_legacy": "Legacy journal records found; ask the service operator to stop the server and run kander server maintain --project NAME to partition the journal.",
   "board.journal_partitioned": "Journal records partitioned: {{.V0}}.",
   "board.journal_cleanup_warning": "Warning: committed journal cleanup failed: {{.V0}}. The transaction remains committed.",
-  "board.transaction_pending": "Unfinished transaction {{.V0}}; ask the service operator to stop the server and run kander server maintain --project NAME to recover.",
+  "board.transaction_pending": "Board transaction {{.V0}} is unfinished, so this operation was refused. Retry later. The running Kander server finishes it once the cause of the failed write is fixed. It also replays unfinished transactions at startup. See server.log for the cause, such as a full disk. If server.log reports that the transaction cannot be replayed, the service operator must inspect the evidence.",
   "board.transaction_invalid": "Invalid transaction input: {{.V0}}",
   "board.transaction_directory_required": "Attachments require a directory card.",
   "board.transaction_decision_required": "An explicit decision reference and termination reason or contract decision are required.",

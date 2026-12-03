@@ -300,13 +300,23 @@ func (s *Server) projectRoute(mux *routeTable, pattern string, fn func(*project,
 		if err != nil {
 			return outcome{err: err}
 		}
-		if read {
+		out := func() outcome {
+			if !read {
+				return fn(p, r)
+			}
 			if err := p.lockBoard(); err != nil {
 				return outcome{err: err}
 			}
 			defer p.unlockBoard()
+			return fn(p, r)
+		}()
+		if isPendingBoardTransaction(out.err) {
+			if err := p.lockBoard(); err == nil {
+				p.handOffPreparedRecords(out.err)
+				p.unlockBoard()
+			}
 		}
-		return fn(p, r)
+		return out
 	}))
 }
 

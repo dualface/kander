@@ -29,7 +29,7 @@ kander move <task-id> trash --result trashed --reason <理由> --decision <決�
 2. **楽観的排他制御（CAS）**：変更には `--expect-revision` が必須です。書き込みが成功するごとに版数が 1 ずつインクリメントされます。
 3. **状態の唯一の事実源**：タスクの状態は、それが存在する物理ディレクトリ（`backlog/`, `todo/`, `working/`, `review/`, `done/`, `archived/`, `trash/`）のみによって決定されます。
 4. **契約の凍結**：`todo` を超えて移動した後は、タスクサイズ、グループ所属、コア契約の変更が禁止されます。変更には `--contract-decision-file` による決定記録が必須です。唯一の例外として、`working` または `review` のカードは `ACCEPTANCE_CRITERIA` のトップレベル項目の行頭マーカーを `- [ ]` と `- [x]` の間で切り替えられ、決定記録は不要です。`kander move` の遷移表、この凍結、`archived` または `trash` への移動時のメンバー除外は生成された `cardlifecycle` 決定カーネルが判定し、実行台帳の遷移は `executionledger` 決定カーネルが判定します（[形式検証](formal-verification.md#card-lifecycle-execution-ownership-and-server-claims-m1-m2)）。
-5. **archived は最終状態**：`archived` からの遷移はありません。`Transaction.Put`、`PutBytes`、`Relocate` はコミット済み状態が `archived` のカードを拒否する（`board.archived_final`）ため、update、移動、レビューの公開と interpret、disposition、ディスパッチ記録、WINDOW/SESSION の書き戻しはすべて何もステージングする前に失敗します。`archived/` への移動自体は移動前の状態を参照し、`init` のリカバリと旧形式カードの移行はそれぞれの記録を再生するため影響を受けません。唯一の例外は [レビュー証跡](review-evidence.md#pruning-on-archive) の archive クリーンアップで、排他ボードロックの下、カードのトランザクションの外で archived カード配下のレビューコピーを削除し、カード文書は書き換えません。
+5. **archived は最終状態**：`archived` からの遷移はありません。`Transaction.Put`、`PutBytes`、`Relocate` はコミット済み状態が `archived` のカードを拒否する（`board.archived_final`）ため、update、移動、レビューの公開と interpret、disposition、ディスパッチ記録、WINDOW/SESSION の書き戻しはすべて何もステージングする前に失敗します。`archived/` への移動自体は移動前の状態を参照します。サーバーは起動時または稼働中の復旧で未完了のレコードを再適用します。旧形式カードの移行にはオフライン保守を使います。再適用できないレコードはサービス運用者が確認できるように残します。唯一の例外は [レビュー証跡](review-evidence.md#pruning-on-archive) の archive クリーンアップで、排他ボードロックの下、カードのトランザクションの外で archived カード配下のレビューコピーを削除し、カード文書は書き換えません。
 
 ---
 
@@ -81,12 +81,13 @@ kander move <task-id> trash --result trashed --reason <理由> --decision <決�
    アトミックなリネーム：pending/<id>.json -> committed/<id>.json
 ```
 
-### クラッシュシナリオと `kander init` による復旧
+### 公開の中断と復旧
 
-プロセスキル等で中断された場合：
-- **`"prepared"` の pending レコード**：通常の読み取りコマンドは `pending-recovery` エラーを返し、処理を中断します。リーダーが自動修復することはありません。
-- **復旧コマンド**：`kander init` が排他的 `board.lock` を取得し、pending レコードを解析して未完了の操作を最後まで再実行します。
-- **`"committed"` の pending レコード**：実データと版数はコミット済みでリネームのみ未完了の状態です。`kander init` はリネームのみを完了させます。
+- フェーズが `"prepared"` の保留レコードがあると、その対象範囲の読み書きは `board.transaction_pending` で拒否されます。対象のリクエストには HTTP 503 `not_ready` が返ります。読み取り処理はジャーナルを修復しません。
+- サーバーは起動時に未完了のトランザクションを再適用してからリクエストを受け付けます。稼働中は、インデックス再構築ワーカーがプロジェクトロックと排他的な `board.lock` を取得して再適用します。少なくとも 1 件の prepared レコードが完了するたびに、起動キャッシュを消去し、イベントストリームをリセットしてホストに通知します。prepared レコードがなくなったら、復旧ごとに 1 回だけクレームを確定し、アクティブなリースを延長します。その後、インデックスを同期します。
+- フェーズが `"committed"` の保留レコードは適用済みです。復旧時には古い内容を再適用せず、`committed/` への名前変更だけを完了します。
+- オフラインの `kander server maintain --project NAME` でもジャーナルを再適用します。通常の書き込みや移動には不要です。オフラインの `--maintenance` オプションは旧形式カードの移行用です。アクティブなカードがある状態で中断された移行の復旧にも使います。
+- 再適用できないトランザクション（`board.transaction_conflict`）が `server.log` に記録された場合は、サービス運用者が保存された証拠を確認します。サーバーはそのトランザクションを自動で完了しません。
 
 ---
 

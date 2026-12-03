@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/dualface/kander/v2/internal/fs"
 )
@@ -42,6 +43,29 @@ func operationID() (string, error) {
 
 func pending(root string, ids []string) error {
 	return pendingContext(nil, root, ids)
+}
+
+// PreparedOperationIDs returns sorted IDs of unfinished operations. It takes
+// only the shared journal lock and does not validate or repair staged files.
+func PreparedOperationIDs(root string) ([]string, error) {
+	var ids []string
+	err := withJournalLock(root, true, func() error {
+		records, err := readPendingRecords(root)
+		if err != nil {
+			return err
+		}
+		for _, record := range records {
+			if record.Phase == "prepared" {
+				ids = append(ids, record.ID)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(ids)
+	return ids, nil
 }
 
 // RequireNoPendingFor fails with board.transaction_pending while an operation

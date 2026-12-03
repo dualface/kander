@@ -109,7 +109,7 @@ A local project's start order can target only the host whose `ClientID` matches 
 
 Without a remote, the user accepts four consequences: no off-host backup, operation on one host only, no PR or external CI, and one fewer independent comparison against a remote. Kander supplies no substitute for those facilities. Worktree isolation, task-group integration and completion gates remain required; local transport is implemented separately from binding.
 
-`kander server` opens the data directory, takes `server.lock`, recovers every project's interrupted board transactions (`board.RecoverTransactions`), settles claims from the committed card state, extends their startup leases, reconciles the task index, logs one `project` line per project with its name, ID and board path, and only then reports ready. Until ready, domain routes answer `not_ready` (503).
+`kander server` opens the data directory, takes `server.lock`, recovers every project's interrupted board transactions (`board.RecoverTransactions`), settles claims from the committed card state, extends their startup leases, reconciles the task index, logs one `project` line per project with its name, ID and board path, and only then reports ready. Until ready, domain routes answer `not_ready` (503). The running server also recovers unfinished board transactions, as described under [Task query index](#task-query-index).
 
 ### Explicit repository rebinding
 
@@ -161,9 +161,44 @@ both the REST list and the embedded `Server.TaskAccess` return
 `index_rebuilding` (HTTP 503 for REST) immediately, with no result. The
 background worker retries failed reconciliation automatically, even without
 requests. Its delay starts at 1 second and doubles after each failure up to
-1 minute. A project operation such as a write can wake a waiting worker for
-an immediate retry. Retries stop on success, service shutdown, or an
-unfinished board import that requires a restart to recover.
+1 minute. Requests do not wake a worker during backoff. Retries stop on
+success, service shutdown, or an unfinished board import that requires a
+restart to recover.
+
+The index rebuild worker also recovers unfinished board transactions. A
+publication failure starts the worker when the request releases the project
+lock. As a fallback, any project route that sees `board.transaction_pending`
+checks for prepared records and starts the worker if necessary. The
+registration route also starts the worker if a prepared record blocks its
+local binding check. The worker
+holds the project lock and replays under the exclusive board lock. If even
+one prepared record finishes, the worker immediately clears the start cursor
+and open start order caches, resets the event stream, and notifies waiting
+hosts. This happens even if replay stops on another record. An attempt with
+records still prepared counts as a failure. An attempt with no replay
+progress does not clear caches, reset events, or notify hosts for progress.
+
+Only after replay has made progress and no prepared records remain does the
+worker settle claims and extend active task, group, and integration leases
+to at least the settlement time plus their TTL, without changing
+`RenewedAt`. Successful settlement resets the event stream and notifies
+hosts once more. Later index retry attempts do not repeat settlement. The
+worker then reconciles the index.
+
+Affected reads and writes return `not_ready` (503) with board code
+`board.transaction_pending`. A prepared record that names the service group
+blocks every journaled project write, including renewals. Lists and
+`TaskAccess` return `index_rebuilding` while the index is untrusted. Once the
+cause of a failed write is fixed, the worker can finish recovery without a
+restart. If `server.log` reports that a transaction cannot be replayed
+(`board.transaction_conflict`), the service operator must inspect the
+evidence. The server does not resolve that conflict on its own.
+
+The worker logs the first failure and changes in the error at ERROR.
+An unchanged error produces one ERROR summary after each 10 minutes
+of continued failure. Other failed attempts log at DEBUG. Replay progress
+logs the completed operation IDs at WARN. Recovery after failed attempts
+logs once at INFO, with the attempt count.
 
 Startup reconciles every row against the canonical board after file
 transaction recovery, claim reconciliation and startup lease extension,
