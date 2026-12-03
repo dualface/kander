@@ -204,7 +204,7 @@ func CompactedReviewRuns(root string, ids []string) (map[string][]string, error)
 		failures = e
 		for _, runID := range candidates {
 			var run ReviewRun
-			exists, e := readReviewJSON(tx, reviewRunName(runID), &run)
+			_, exists, e := readListedReviewRun(tx, runID, &run)
 			if e != nil || !exists || !slices.ContainsFunc(run.TaskIDs, func(id string) bool { return slices.Contains(ids, id) }) {
 				continue
 			}

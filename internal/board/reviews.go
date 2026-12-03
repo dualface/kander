@@ -150,14 +150,8 @@ func reviewScope(ids []string, readOnly bool) LockScope {
 	return LockScope{Groups: []string{reviewControlGroup}, Tasks: ids, ReadOnly: readOnly}
 }
 func readReviewJSON(tx *Transaction, name string, value any) (bool, error) {
-	b, exists, err := tx.ReadGroup(reviewControlGroup, name)
-	if err != nil || !exists {
-		return exists, err
-	}
-	if err := DecodeReviewJSON(b, value); err != nil {
-		return true, reviewError(name + ": " + err.Error())
-	}
-	return true, nil
+	_, exists, err := readReviewJSONBytes(tx, name, value, false)
+	return exists, err
 }
 
 // LockReviewRun serializes retries across processes without holding board,

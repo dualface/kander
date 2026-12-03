@@ -81,6 +81,9 @@ type Transaction struct {
 	root   string
 	scope  LockScope
 	record OperationRecord
+
+	// runs belongs to this locked transaction and its read-only views.
+	runs *reviewRunIndex
 }
 
 // WithTransaction commits all staged writes, or leaves a prepared recovery record

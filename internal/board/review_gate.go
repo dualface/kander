@@ -3,7 +3,6 @@ package board
 import (
 	"errors"
 	"fmt"
-	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewobligation"
 	"os"
 	"reflect"
@@ -438,13 +437,12 @@ func ReviewTaskProgress(root, id string) (p ReviewProgress, err error) {
 // CheckReviewGate reports structural damage, while pending conclusions remain
 // ordinary execution progress. The exact same validator enforces move done.
 func CheckReviewGate(root string, ids []string) []Problem {
-	var problems []Problem
-	for _, id := range ids {
+	return reviewGateProblems(root, ids, false, func(id string) *Problem {
 		if _, err := ReviewTaskProgress(root, id); err != nil {
-			problems = append(problems, Problem{Path: id, Message: err.Error()})
+			return &Problem{Path: id, Message: err.Error()}
 		}
-	}
-	return problems
+		return nil
+	})
 }
 
 // checkUnplannedReviewRuns is the admission of a new plan: every run record of a
@@ -490,25 +488,26 @@ func unplannedReviewRun(tx *Transaction, p ReviewPlan, ids []string, enforce, sk
 	for _, b := range p.Batches {
 		planned[b.BatchID] = true
 	}
-	entries, err := fs.ListDirectory(tx.root, control(tx.root, "groups", reviewControlGroup, "runs"))
-	if errors.Is(err, os.ErrNotExist) {
+	index := tx.reviewRuns()
+	if errors.Is(index.err, os.ErrNotExist) {
 		return "", false, nil
 	}
-	if err != nil {
-		return "", false, err
+	if index.err != nil {
+		return "", false, index.err
 	}
-	for _, entry := range entries {
-		if !ValidReviewID(entry.Name) || entry.Kind != fs.KindDirectory {
+	for i := range index.entries {
+		entry := &index.entries[i]
+		if !entry.valid {
 			return "", true, reviewError("invalid run entry")
 		}
-		var run ReviewRun
-		ok, e := readReviewJSON(tx, reviewRunName(entry.Name), &run)
-		if e != nil {
-			return "", true, e
+		entry.load(tx)
+		if entry.err != nil {
+			return "", true, entry.err
 		}
-		if !ok {
+		if !entry.exists {
 			return "", true, reviewError("missing run")
 		}
+		run := entry.run
 		if skipAbandoned && reviewRunAbandoned(run) {
 			continue
 		}
