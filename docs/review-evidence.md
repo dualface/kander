@@ -206,6 +206,8 @@ An older server rejects the `abandon` action (`unsupported review action`), and 
 - `kander check`: checks both intents and indexes; a successful zero-card publication does not disappear either. It reports incomplete publications, duplicate/missing/conflicting entries, and hash, language, membership, and predecessor errors, while keeping its original state scope.
 - `board.CompactReviewRuns` / `ReviewRunCompacted` / `CompactedReviewRuns`: compaction of settled runs and its state (see "Review Run Compaction").
 
+Writers that add or remove entries in `runs/` or rewrite a `run.json` must hold the exclusive review control group lock for a transactional write, or the exclusive board lock for pruning, compaction, migration, or recovery. Reviewers write only to `runs/<run>/staging/`. A transaction whose lock scope includes the review control group scans `runs/` at most once for batch and unplanned-run lookups and reuses that scan for the rest of the transaction. A writer that bypasses these locks can make the scan stale. Server import replaces the entire board directory and is outside this lock rule.
+
 Evidence lives in the local kanban board; it does not enter Git and is not deleted when temporary reports are cleaned up.
 
 ## Pruning on Archive

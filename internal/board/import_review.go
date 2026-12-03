@@ -35,27 +35,28 @@ func reviewProblem(tx *Transaction, id, message string, err error) Problem {
 	return problem
 }
 
-func checkImportReviewGate(root string, ids []string) (problems []Problem) {
-	for _, id := range ids {
-		var problem *Problem
-		scope, err := reviewGateScope(root, id, false)
-		if err == nil {
-			scope.ReadOnly = true
-			err = WithTransaction(root, scope, func(tx *Transaction) error {
-				_, err := validateTaskReviewMode(tx, id, false, true)
-				if err != nil {
-					found := reviewProblem(tx, id, err.Error(), err)
-					problem = &found
-				}
-				return err
-			})
-		}
-		if err != nil {
-			if problem == nil {
-				problem = &Problem{Path: id, Message: err.Error()}
+func checkImportReviewGate(root string, ids []string) []Problem {
+	return reviewGateProblems(root, ids, true, func(id string) *Problem {
+		return importReviewGateProblem(root, id)
+	})
+}
+
+func importReviewGateProblem(root, id string) *Problem {
+	var problem *Problem
+	scope, err := reviewGateScope(root, id, false)
+	if err == nil {
+		scope.ReadOnly = true
+		err = WithTransaction(root, scope, func(tx *Transaction) error {
+			_, err := validateTaskReviewMode(tx, id, false, true)
+			if err != nil {
+				found := reviewProblem(tx, id, err.Error(), err)
+				problem = &found
 			}
-			problems = append(problems, *problem)
-		}
+			return err
+		})
 	}
-	return problems
+	if err != nil && problem == nil {
+		return &Problem{Path: id, Message: err.Error()}
+	}
+	return problem
 }

@@ -42,7 +42,7 @@ func CheckReviewEvidence(root string, ids []string) (problems []Problem, err err
 				continue
 			}
 			var run ReviewRun
-			ok, e := readReviewJSON(tx, reviewRunName(entry.Name), &run)
+			_, ok, e := readListedReviewRun(tx, entry.Name, &run)
 			if e != nil {
 				add(entry.Name, e)
 				continue
@@ -53,6 +53,7 @@ func CheckReviewEvidence(root string, ids []string) (problems []Problem, err err
 			}
 			runs[entry.Name] = run
 		}
+		runIDs := slices.Sorted(maps.Keys(runs))
 		for _, id := range ids {
 			s, e := tx.Snapshot(id)
 			if e != nil {
@@ -99,7 +100,7 @@ func CheckReviewEvidence(root string, ids []string) (problems []Problem, err err
 					add(id, reviewError(entry.Name+": unindexed archive"))
 				}
 			}
-			for _, runID := range slices.Sorted(maps.Keys(runs)) {
+			for _, runID := range runIDs {
 				run := runs[runID]
 				if !containsID(run.TaskIDs, id) || pruned[runID] {
 					continue

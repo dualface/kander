@@ -18,6 +18,10 @@ For every card the no-mode form selects (`backlog/`, `todo/`, `working/`, `revie
 - the value is not a valid branch name;
 - the members of one `TASK_GROUP` do not all have the same value; a member with no line counts as a value of its own. One problem is reported per group, and the comparison reads every card of the group on the board except those in `trash/`, so naming a single member still compares the whole group.
 
+## Full-board review gate
+
+The review gate checks all selected cards in one read-only transaction. It holds shared locks on the review control group, the selected cards, and the other members their plans name. Each card is checked with its original lock scope. The gate scans `runs/` at most once per transaction and reuses the results across cards and batches. If the combined transaction cannot run, the gate checks each card in a separate transaction and reports the same problems.
+
 ## Liveness results
 
 The no-mode form probes `working/` cards and prints one line per card with its status and reason. `internal/liveness` classifies the card; `kander subscribe` reuses the same classifier and result set.

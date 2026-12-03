@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewobligation"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 )
@@ -100,27 +99,32 @@ type ReviewClosure struct {
 
 func ReviewViewDigest(v ReviewBatchView) string { return ReviewDigest([]byte(reviewJSON(v))) }
 func batchRuns(tx *Transaction, b ReviewBatch) ([]ReviewRun, error) {
-	entries, err := fs.ListDirectory(tx.root, control(tx.root, "groups", reviewControlGroup, "runs"))
-	if errors.Is(err, os.ErrNotExist) {
+	index := tx.reviewRuns()
+	if errors.Is(index.err, os.ErrNotExist) {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, err
+	if index.err != nil {
+		return nil, index.err
 	}
 	var result []ReviewRun
-	for _, entry := range entries {
-		if !ValidReviewID(entry.Name) || entry.Kind != fs.KindDirectory {
+	for i := range index.entries {
+		entry := &index.entries[i]
+		if !entry.valid {
 			return nil, reviewError("invalid run entry")
 		}
-		var run ReviewRun
-		exists, err := readReviewJSON(tx, reviewRunName(entry.Name), &run)
-		if err != nil {
-			return nil, err
+		entry.load(tx)
+		if entry.err != nil {
+			return nil, entry.err
 		}
-		if !exists || run.RunID != entry.Name {
+		if !entry.exists || entry.run.RunID != entry.name {
 			return nil, reviewError("invalid run identity")
 		}
-		if run.BatchID == b.BatchID {
+		if entry.run.BatchID == b.BatchID {
+			// Callers own their returned runs, including maps, slices and pointers.
+			var run ReviewRun
+			if err := decodeReviewDocument(reviewRunName(entry.name), entry.data, &run); err != nil {
+				return nil, err
+			}
 			result = append(result, run)
 		}
 	}
