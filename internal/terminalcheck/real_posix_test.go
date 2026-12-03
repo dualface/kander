@@ -193,7 +193,8 @@ func tmuxServerRunning(ctx context.Context, server int, socket string) bool {
 	if syscall.Kill(server, 0) != nil {
 		return false
 	}
-	out, err := exec.CommandContext(ctx, "ps", "-o", "args=", "-p", strconv.Itoa(server)).Output()
+	// A narrow COLUMNS can otherwise truncate the socket argument.
+	out, err := exec.CommandContext(ctx, "ps", "-o", "args=", "-p", strconv.Itoa(server), "-ww").Output()
 	return err == nil && strings.Contains(string(out), socket)
 }
 
@@ -238,6 +239,7 @@ func TestTmuxWatchdog(t *testing.T) {
 		t.Setenv("SHELL", "/bin/sh")
 		t.Setenv("TMUX", "")
 		t.Setenv("TMUX_PANE", "")
+		t.Setenv("COLUMNS", "40")
 		_, server := startIsolatedTmux(t, tmux, socket, watch, lifetime)
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
@@ -270,9 +272,14 @@ func TestTmuxWatchdog(t *testing.T) {
 	})
 
 	t.Run("lifetime", func(t *testing.T) {
-		socket, server := start(t, os.Getpid(), 2*time.Second)
+		const lifetime = 2 * time.Second
+		started := time.Now()
+		socket, server := start(t, os.Getpid(), lifetime)
 		if !waitForTmuxServerExit(t.Context(), server, socket, 15*time.Second) {
 			t.Fatalf("watchdog left tmux server %d on %s after its lifetime expired", server, socket)
+		}
+		if elapsed := time.Since(started); elapsed < lifetime {
+			t.Fatalf("watchdog stopped tmux server %d on %s after %s, before its %s lifetime", server, socket, elapsed, lifetime)
 		}
 	})
 }
