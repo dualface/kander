@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Fix (v2, server) — `kander server maintain`, `kander server import`, and `kander check` scan the review run directory once per check step when the combined review transaction opens, regardless of how many cards or batches are checked. The reported problems are unchanged. On a synthetic board of 2,700 cards and 3,060 review runs, the import check went from minutes to seconds.
+- Fix (v2, server) — `kander server maintain`, `kander server import`, and `kander check` scan the review run directory once per check step when the combined review transaction opens, regardless of how many cards or batches are checked. The reported problems are unchanged. On a synthetic board of 2,700 cards and 3,060 review runs, scan reads fell from 16,530,120 to 9,180. The import check took 20 minutes before the change and 53 to 98 seconds after it across runs at different shared-host loads.
 
 - Fix (v2, docs, rules) — The `kander coordinator` contract now says, as the failure recovery rules do, that a review batch the plan already had at a recovery does not discharge the re-review requirement, also when it closes later, and that `kander review progress` lists `append-cycle-batch` for the member while a role is missing. No behavior changes.
 
