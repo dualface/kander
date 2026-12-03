@@ -7,6 +7,7 @@ import (
 	"github.com/dualface/kander/v2/internal/i18n/langtest"
 	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/terminal/terminaltest"
+	"github.com/dualface/kander/v2/internal/testtemp"
 	"github.com/mattn/go-runewidth"
 )
 
@@ -20,5 +21,5 @@ func TestMain(m *testing.M) {
 	runewidth.DefaultCondition = runewidth.NewCondition()
 	// No test of this package sees the Homebrew kander of the host.
 	install.HideBrewKanderForTests()
-	os.Exit(m.Run())
+	os.Exit(testtemp.Run(m))
 }

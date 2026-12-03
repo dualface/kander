@@ -20,6 +20,7 @@ import (
 	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/install/installtest"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/testtemp"
 )
 
 func TestMain(m *testing.M) {
@@ -42,7 +43,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(cli.Execute(root, os.Args))
 	}
-	os.Exit(m.Run())
+	os.Exit(testtemp.Run(m))
 }
 
 func TestInstallControlsApplyOnlyAfterSuccessfulNewRoot(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/terminal/terminaltest"
+	"github.com/dualface/kander/v2/internal/testtemp"
 )
 
 func TestMain(m *testing.M) {
@@ -15,7 +16,7 @@ func TestMain(m *testing.M) {
 	terminaltest.Main()
 	terminaltest.ClearEnv()
 	clearExecutionEnv()
-	os.Exit(m.Run())
+	os.Exit(testtemp.Run(m))
 }
 
 // clearExecutionEnv drops the execution identity an executing agent session

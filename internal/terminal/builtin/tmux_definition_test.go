@@ -13,6 +13,7 @@ import (
 	"github.com/dualface/kander/v2/internal/probe"
 	"github.com/dualface/kander/v2/internal/terminal"
 	"github.com/dualface/kander/v2/internal/terminal/terminaltest"
+	"github.com/dualface/kander/v2/internal/testtemp"
 )
 
 // recorder is a fake tmux: it records every argv and answers by a reply
@@ -230,7 +231,7 @@ func TestTmuxDefinitionDeliverTextWaitsBeforeEnter(t *testing.T) {
 func TestMain(m *testing.M) {
 	terminaltest.Main()
 	terminaltest.ClearEnv()
-	os.Exit(m.Run())
+	os.Exit(testtemp.Run(m))
 }
 
 func prepareRequest(fake *terminaltest.Fake, project string, env map[string]string) terminal.PrepareRequest {

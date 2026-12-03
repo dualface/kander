@@ -28,6 +28,7 @@ import (
 	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/terminal/terminaltest"
+	"github.com/dualface/kander/v2/internal/testtemp"
 )
 
 // Re-enter the real command implementation in a child process. The child is
@@ -59,7 +60,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	terminaltest.ClearEnv()
-	os.Exit(m.Run())
+	os.Exit(testtemp.Run(m))
 }
 
 var runForegroundServer = server.RunForeground
