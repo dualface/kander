@@ -31,7 +31,7 @@
   "launch.adopt_liveness_unconfirmed": "{{.V0}} cannot be adopted: the executor is not confirmed alive ({{.V1}}: {{.V2}}). Next step: use kander resume {{.V0}} --agent <agent> --decision <reference> --message <message>; in a project bound to a repository whose card records no baseline or delivery, also give --base <full SHA> --kind sync.",
   "launch.adopt_takes_only_a_decision": "--adopt takes only the task ID and --decision",
   "launch.unresolved_next_steps": "The executor may be working. Do not run kander start again. Next step, one of:",
-  "launch.superseded": "superseded: {{.V0}}: a takeover or an adoption ended this start attempt; its container and card are untouched",
+  "launch.superseded": "superseded: {{.V0}}: a takeover, an adoption, or a release (kander resume --agent, --adopt, or --release) ended this start attempt; its container and card are untouched",
   "launch.adopted": "adopted: {{.V0}} window={{.V1}}",
   "liveness.process_identity_legacy": "old card has no process identity",
   "liveness.process_identity_unrecorded": "the launcher recorded no process identity; it records one once the executor reads its task file",

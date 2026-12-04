@@ -31,7 +31,7 @@
   "launch.adopt_liveness_unconfirmed": "{{.V0}} は引き取れません: executor の生存を確認できません（{{.V1}}: {{.V2}}）。次の手順: kander resume {{.V0}} --agent <agent> --decision <参照> --message <メッセージ> を使ってください。リポジトリに紐付いたプロジェクトでカードに基点も配信も記録されていない場合は、--base <完全な SHA> --kind sync も指定してください。",
   "launch.adopt_takes_only_a_decision": "--adopt に指定できるのはタスク ID と --decision だけです",
   "launch.unresolved_next_steps": "executor が作業中の可能性があります。kander start を再実行しないでください。次の手順はどちらか一方です:",
-  "launch.superseded": "superseded: {{.V0}}: takeover または引き取りがこの開始試行を終わらせました。コンテナとカードは変更していません",
+  "launch.superseded": "superseded: {{.V0}}: 引き継ぎ、採用、または解放（kander resume --agent、--adopt、--release）がこの開始試行を終わらせました。コンテナとカードは変更していません",
   "launch.adopted": "adopted: {{.V0}} window={{.V1}}",
   "liveness.process_identity_legacy": "古いカードにはプロセス ID 情報がありません",
   "liveness.process_identity_unrecorded": "起動側がプロセス ID 情報を記録していません。executor がタスクファイルを読んだ後に記録されます",
