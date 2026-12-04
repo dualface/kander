@@ -20,6 +20,28 @@ func holdsExecution(session *remote.Session, card api.Task, credential remote.Cr
 		card.Claim.ClientID == session.Client.ClientID() && card.Claim.ExecutionID == credential.ExecutionID
 }
 
+// selfClaimReleasable reports whether the card's current execution is a self-claim that the
+// holding host may release on the user's decision: an unfinished claim or reclaim record of a card
+// outside a task group, with no session and no window recorded. v2 creates only claim records
+// (kander move --owner); reclaim is kept defensively. A recover record is excluded because
+// coordinator recover already released its claim, and a takeover or pending record is excluded
+// because a launcher started it. Group members keep the probe: their recovery follows the group
+// rules. A server that answers without a record yields the zero record, which never qualifies.
+func selfClaimReleasable(card api.Task, record board.ExecutionRecord) bool {
+	return !record.ExecutionTerminal() &&
+		(record.Kind == board.ExecutionClaim || record.Kind == board.ExecutionReclaim) &&
+		record.Session == "" && record.Window == "" &&
+		board.TaskGroupFrom(card.Text) == ""
+}
+
+// declaredSelfClaimStop adds the local credential to selfClaimReleasable: it records no agent
+// process, window, or session, so no probe and no launch receipt can observe the execution, and
+// only the user's decision can declare that the claiming session ended.
+func declaredSelfClaimStop(card api.Task, record board.ExecutionRecord, credential remote.Credential) bool {
+	return selfClaimReleasable(card, record) &&
+		credential.AgentPID == 0 && credential.Window == "" && credential.Session == ""
+}
+
 // currentExecutionRecord reads the card's current execution record for refuseUnresumable.
 func currentExecutionRecord(ctx context.Context, session *remote.Session, task string) (board.ExecutionRecord, error) {
 	return withoutRecordRoute(session.Project.ExecutionRecord(ctx, task))
@@ -48,6 +70,14 @@ func refuseUnresumable(card api.Task, record board.ExecutionRecord, holder bool,
 	if record.SelfClaimed() {
 		if record.Kind == board.ExecutionRecover {
 			return launchError("launch.recovered_execution_has_no_session", card.TaskID)
+		}
+		if selfClaimReleasable(card, record) {
+			// The text follows the claim, never the holder: while the claim is active only its
+			// holder may release it; once it is lapsed, lost or released any host may take over.
+			if card.Claim != nil && card.Claim.Status == api.ClaimActive {
+				return launchError("launch.self_claim_has_no_session", card.TaskID, record.Kind)
+			}
+			return launchError("launch.self_claim_take_over", card.TaskID, record.Kind)
 		}
 		return launchError("launch.execution_has_no_session", card.TaskID, record.Kind)
 	}

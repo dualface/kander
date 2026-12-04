@@ -2,6 +2,7 @@ package notify
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http/httptest"
@@ -128,9 +129,12 @@ func TestRemoteNotifyCommandRefusalsWithJSON(t *testing.T) {
 		slug  string
 		start *api.StartInput
 		code  string
+		// next lists the commands the message names: the active self-claim of this host is
+		// released on its holder and taken over afterwards.
+		next []string
 	}{
-		{"notify-json-pending", &api.StartInput{Session: "claude notify", Window: "tmux:$1:@1:%1"}, "board.dispatch_start_unfinished"},
-		{"notify-json-claim", nil, "failed"},
+		{"notify-json-pending", &api.StartInput{Session: "claude notify", Window: "tmux:$1:@1:%1"}, "board.dispatch_start_unfinished", nil},
+		{"notify-json-claim", nil, "failed", []string{"kander resume %s --release --decision", "kander resume %s --agent <agent> --decision"}},
 	} {
 		t.Run(tc.slug, func(t *testing.T) {
 			project, card, _, _ := remoteNotifyFixture(t, tc.slug)
@@ -141,10 +145,15 @@ func TestRemoteNotifyCommandRefusalsWithJSON(t *testing.T) {
 				return commandtest.Run(NewCommand(), "--json", "--message", "refused", card.TaskID)
 			})
 			var refusal struct {
-				Error struct{ Code string } `json:"error"`
+				Error struct{ Code, Message string } `json:"error"`
 			}
 			if code != 1 || stdout != "" || json.Unmarshal([]byte(stderr), &refusal) != nil || refusal.Error.Code != tc.code {
 				t.Fatalf("exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
+			}
+			for _, next := range tc.next {
+				if want := fmt.Sprintf(next, card.TaskID); !strings.Contains(refusal.Error.Message, want) {
+					t.Fatalf("the refusal misses %q: %s", want, refusal.Error.Message)
+				}
 			}
 			requests, err := project.Requests(t.Context(), card.TaskID)
 			if err != nil || len(requests) != 0 {

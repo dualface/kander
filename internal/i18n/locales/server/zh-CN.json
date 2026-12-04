@@ -114,6 +114,8 @@
   "remote.takeover_decision_required": "启动后继执行需要明确的 --decision 引用",
   "remote.native_requires_local_execution": "原生恢复需要本机的精确旧执行；接管其他主机请显式选择执行 Agent",
   "remote.restart_needs_stopped": "尚未确认旧执行者停止；请保留现场并检查本机进程或会话",
+  "remote.self_claim_stop_declared": "自认领执行：Kander 没有可探测的执行者；由用户的释放决定声明认领会话已结束",
+  "remote.self_claim_release_first": "{{.V0}} 是自认领执行（{{.V1}} 记录）：Kander 观察不到认领它的会话，所以不在本机接管它。用户决定后：关闭该会话；用 kander decision record 记录「会话已结束」的决定；在本机用 kander resume {{.V0}} --release --decision <记录> 释放认领；再用 kander resume {{.V0}} --agent <agent> --decision <引用> --message <消息> 接管卡片，会话无法关闭时到另一台主机运行这一步。",
   "remote.takeover_source_missing": "没有已记录的共享基线或交付；请通过 --base 提供共同远端可获取的完整 SHA，并为 --base 开启的那一轮加上 --kind sync",
   "remote.launcher_requires_takeover": "变更启动器需要显式接管执行",
   "remote.finish_dispatch_before_restart": "任务已有未完成派发；请检查回执并复用原 ID，或明确结束原轮次后再提出新轮次",

@@ -236,7 +236,7 @@ func TestPendingUnhandedNativeResumeRefusesSelfClaimWithoutWriting(t *testing.T)
 	}
 	probe := stubProbe(t, observedAs("stopped", false))
 	code, _, stderr := commandtest.Capture(func() int { return RunResumeRemote([]string{logical.Task, "--message", logical.Message}) })
-	if code != 1 || strings.TrimSpace(stderr) != "kander: "+config.Text("launch.execution_has_no_session", logical.Task, board.ExecutionClaim) || probe.calls.Load() != 0 {
+	if code != 1 || strings.TrimSpace(stderr) != "kander: "+config.Text("launch.self_claim_has_no_session", logical.Task, board.ExecutionClaim) || probe.calls.Load() != 0 {
 		t.Fatalf("refusal: exit=%d probes=%d stderr=%s", code, probe.calls.Load(), stderr)
 	}
 	command, _, err := f.session.PeekAction("native-resume-command", logical)

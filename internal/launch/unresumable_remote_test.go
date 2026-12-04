@@ -26,10 +26,13 @@ import (
 // recordRoute changes what the test server answers on the execution record route, and can lose
 // the responses of request creation after the server committed them.
 type recordRoute struct {
-	mu     sync.Mutex
-	edit   func(*board.ExecutionRecord)
-	status int
-	code   string
+	mu   sync.Mutex
+	edit func(*board.ExecutionRecord)
+	// stateEdit changes the record of the execution state route, which a release and a takeover
+	// read.
+	stateEdit func(*board.ExecutionRecord)
+	status    int
+	code      string
 	// loseRequests commits every request creation and answers it, and every read of the
 	// requests, with a server error.
 	loseRequests atomic.Bool
@@ -57,8 +60,23 @@ func (r *recordRoute) middleware(next http.Handler) http.Handler {
 			return
 		}
 		r.mu.Lock()
-		edit, status, code := r.edit, r.status, r.code
+		edit, status, code, stateEdit := r.edit, r.status, r.code, r.stateEdit
 		r.mu.Unlock()
+		if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/execution") && stateEdit != nil {
+			recorded := httptest.NewRecorder()
+			next.ServeHTTP(recorded, req)
+			var state api.ExecutionState
+			if recorded.Code != http.StatusOK || json.Unmarshal(recorded.Body.Bytes(), &state) != nil {
+				panic("execution state route: " + recorded.Body.String())
+			}
+			stateEdit(&state.Record)
+			for key, values := range recorded.Header() {
+				w.Header()[key] = values
+			}
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(state)
+			return
+		}
 		if req.Method != http.MethodGet || !strings.HasSuffix(req.URL.Path, "/execution/record") || edit == nil && status == 0 {
 			next.ServeHTTP(w, req)
 			return
@@ -263,9 +281,12 @@ func TestNotifyRefusesAClaimRecord(t *testing.T) {
 	if record := f.record(t); record.Kind != board.ExecutionClaim {
 		t.Fatalf("record: %+v", record)
 	}
-	want := config.Text("launch.execution_has_no_session", f.card.TaskID, board.ExecutionClaim)
-	if !strings.Contains(want, "failure-recovery.md") || strings.Contains(want, "--agent") {
-		t.Fatalf("claim refusal names the wrong next step: %s", want)
+	want := config.Text("launch.self_claim_has_no_session", f.card.TaskID, board.ExecutionClaim)
+	task := f.card.TaskID
+	for _, next := range []string{"failure-recovery.md", "kander decision record", "kander resume " + task + " --release --decision", "kander resume " + task + " --agent <agent> --decision"} {
+		if !strings.Contains(want, next) {
+			t.Fatalf("claim refusal misses %q: %s", next, want)
+		}
 	}
 	f.refusedNotify(t, want)
 	if probe.calls.Load() != 0 {
@@ -426,7 +447,7 @@ func TestPlainResumeRefusesSelfClaimedRecordsWithoutAProbe(t *testing.T) {
 		f := newUnresumableFixture(t, "unresumable-resume-claim")
 		f.claim(t, nil)
 		probe := stubProbe(t, observedAs("stopped", false))
-		f.refusedResume(t, config.Text("launch.execution_has_no_session", f.card.TaskID, board.ExecutionClaim))
+		f.refusedResume(t, config.Text("launch.self_claim_has_no_session", f.card.TaskID, board.ExecutionClaim))
 		if probe.calls.Load() != 0 {
 			t.Fatal("a self-claimed record was probed")
 		}

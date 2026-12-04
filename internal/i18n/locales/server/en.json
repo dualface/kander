@@ -114,6 +114,8 @@
   "remote.takeover_decision_required": "A new execution requires an explicit --decision reference",
   "remote.native_requires_local_execution": "Native resume requires this host's exact previous execution; use an explicit takeover for another host",
   "remote.restart_needs_stopped": "The previous executor is not confirmed stopped; preserve it and inspect its local process or session",
+  "remote.self_claim_stop_declared": "Self-claimed execution: Kander has no executor to probe; the user's release decision declares that the claiming session ended",
+  "remote.self_claim_release_first": "{{.V0}} is a self-claimed execution ({{.V1}} record): Kander cannot observe the session that claimed it, so it does not take it over on this host. After the user decides: close that session; record the decision that it ended with kander decision record; release the claim on this host with kander resume {{.V0}} --release --decision <record>; then take the card over with kander resume {{.V0}} --agent <agent> --decision <reference> --message <message>, on another host if the session could not be closed.",
   "remote.takeover_source_missing": "No shared baseline or delivery is recorded; provide a full --base SHA available from the common remote, together with --kind sync for the round that --base starts",
   "remote.launcher_requires_takeover": "Changing a launcher requires an explicit execution takeover",
   "remote.finish_dispatch_before_restart": "An unfinished dispatch already owns the task; inspect its receipt and reuse that ID or explicitly end it before proposing another round",

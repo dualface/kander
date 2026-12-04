@@ -114,6 +114,8 @@
   "remote.takeover_decision_required": "後続の実行を開始するには明示的な --decision 参照が必要です",
   "remote.native_requires_local_execution": "ネイティブ再開にはこのホストの正確な以前の実行が必要です。別ホストからは実行エージェントを指定して引き継いでください",
   "remote.restart_needs_stopped": "以前の実行が停止したことを確認できません。状態を保持してローカルのプロセスまたはセッションを確認してください",
+  "remote.self_claim_stop_declared": "自己 claim の実行: Kander には調べる実行者がありません。ユーザーの解放の決定が、claim したセッションの終了を宣言します",
+  "remote.self_claim_release_first": "{{.V0}} は自己 claim の実行です（{{.V1}} の記録）: Kander は claim したセッションを観測できないため、このホストでは引き継ぎません。ユーザーの決定後: そのセッションを閉じ、kander decision record でセッションが終了したという決定を記録し、このホストで kander resume {{.V0}} --release --decision <記録> により claim を解放してから、kander resume {{.V0}} --agent <agent> --decision <参照> --message <メッセージ> でカードを引き継いでください。セッションを閉じられない場合は、この手順を別のホストで実行してください。",
   "remote.takeover_source_missing": "共有済みの基点または配信が記録されていません。共通リモートから取得できる完全な SHA を --base で指定し、--base が始めるラウンドには --kind sync も指定してください",
   "remote.launcher_requires_takeover": "ランチャーの変更には明示的な実行の引き継ぎが必要です",
   "remote.finish_dispatch_before_restart": "未完了のディスパッチがタスクを所有しています。記録を確認して同じ ID を使うか、明示的に終了してから新しいラウンドを提案してください",

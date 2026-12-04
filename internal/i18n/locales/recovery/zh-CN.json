@@ -110,6 +110,8 @@
   "remote.native_unlaunched_requires_takeover": "{{.V0}} 不能原生续跑：它的启动在发出代理命令之前已结束，没有可续的会话。下一步：用 kander resume {{.V0}} --agent <agent> --decision <引用> --message <消息> 接管；在绑定仓库的项目中还要给出 --base <完整 SHA> --kind sync。",
   "launch.execution_has_no_session": "{{.V0}} 没有执行者会话：它的当前执行是 {{.V1}} 记录，不是启动器启动的。下一步：由认领该卡的会话在持有认领的主机上继续（见 snippets/failure-recovery.md）。",
   "launch.recovered_execution_has_no_session": "{{.V0}} 没有执行者会话：它的当前执行是 recover 记录。下一步：用 kander resume {{.V0}} --agent <agent> --decision <引用> --message <消息> 接管。",
+  "launch.self_claim_has_no_session": "{{.V0}} 没有执行者会话：它的当前执行是 {{.V1}} 记录，不是启动器启动的。下一步：由认领该卡的会话在持有认领的主机上继续（见 snippets/failure-recovery.md）。要在用户决定后交给另一个会话：关闭认领会话；用 kander decision record 记录「会话已结束」的决定；在持有主机上用 kander resume {{.V0}} --release --decision <记录> 释放认领；再用 kander resume {{.V0}} --agent <agent> --decision <引用> --message <消息> 接管，会话无法关闭时到另一台主机运行这一步。",
+  "launch.self_claim_take_over": "{{.V0}} 没有执行者会话：它的当前执行是 {{.V1}} 记录，认领已不再有效。下一步：认领它的会话结束后，在任何主机用 kander resume {{.V0}} --agent <agent> --decision <引用> --message <消息> 接管。认领为 lapsed 时，到另一台主机运行这条命令：在持有认领的主机上，Kander 命令会重启 worker，worker 把认领续回 active，这时按 snippets/failure-recovery.md 的四步释放处理。",
   "launch.dispatch_start_unfinished_takeover": "{{.V0}} 的启动尝试尚未结束（状态 {{.V1}}）。{{.V2}} 下一步：启动者还在运行时等待它；否则用 kander resume {{.V0}} --agent <agent> --decision <引用> --message <消息> 结束启动尝试。",
   "launch.adopt_runs_on_holder": "kander resume --adopt 要在持有该执行的主机上运行。",
   "launch.start_unfinished_stopped": "{{.V0}} 的启动尝试尚未结束（状态 {{.V1}}），而它的执行者在本机已停止，所以采用无法结束它。下一步：用 kander resume {{.V0}} --agent <agent> --decision <引用> --message <消息> 接管，或用 kander resume {{.V0}} --release --decision <引用> 释放。在绑定仓库的项目中，没有交付的卡片接管时还要给出 --base <完整 SHA> --kind sync。",

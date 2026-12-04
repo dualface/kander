@@ -73,7 +73,12 @@ func prepareRemoteRestart(ctx context.Context, session *remote.Session, task api
 		if err != nil {
 			return out, err
 		}
-		observed := observeLocalExecutionEvidence(ctx, session, credential)
+		if declaredSelfClaimStop(state.Task, state.Record, credential) {
+			// Nothing can observe a self-claim, so neither a takeover nor a native continuation
+			// replaces it on this host: the user releases it first, with the decision as the stop.
+			return out, launchError("remote.self_claim_release_first", task.TaskID, state.Record.Kind)
+		}
+		observed := observeExecution(ctx, session, credential)
 		if err := refuseUnprovenStop(task.TaskID, observed, input.Native); err != nil {
 			return out, err
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
@@ -37,9 +38,16 @@ func commandRemoteRelease(cfg *config.Config, task, decision string) error {
 	if err != nil {
 		return err
 	}
-	presence := observeLocalExecution(ctx, session, credential)
-	if presence.Status != "stopped" {
-		return launchError("remote.restart_needs_stopped")
+	var presence api.AgentObservation
+	if declaredSelfClaimStop(state.Task, state.Record, credential) {
+		// No probe and no launch receipt can observe a self-claim: the user's decision declares
+		// the stop. The reason is a fixed text because it is sent to the service.
+		presence = api.AgentObservation{Status: "stopped", Reason: t("remote.self_claim_stop_declared"), ObservedAt: time.Now().UTC()}
+	} else {
+		presence = observeExecution(ctx, session, credential).Presence
+		if presence.Status != "stopped" {
+			return launchError("remote.restart_needs_stopped")
+		}
 	}
 	if _, err := session.Project.Execution(ctx, client.NewKey(), task, api.ExecutionUpdate{Action: api.ExecutionRelease, ExpectedRevision: state.Task.Revision, ObservationTicket: state.ObservationTicket, Presence: &presence, Decision: decision}, *credential.Claim()); err != nil {
 		return err
