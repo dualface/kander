@@ -10,6 +10,7 @@ import (
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/i18n"
+	"github.com/dualface/kander/v2/internal/remote"
 )
 
 const nativeResumeNewSessionKey = "launch.native_resume_new_session"
@@ -27,8 +28,9 @@ func TestNativeResumeNewSessionTextNamesTheAgent(t *testing.T) {
 
 // resumeStoppedExecutor starts a card with the given claude session definition,
 // marks its executor stopped, resumes it natively with --json, and returns the
-// launch_warning messages of the resume.
-func resumeStoppedExecutor(t *testing.T, slug string, session *config.AgentSessionDefinition) []string {
+// launch_warning messages of the resume and the credential of the stopped
+// execution.
+func resumeStoppedExecutor(t *testing.T, slug string, session *config.AgentSessionDefinition) ([]string, remote.Credential) {
 	t.Helper()
 	service, card, _ := remoteGitFixture(t, slug)
 	cfg, err := loadEffective()
@@ -66,12 +68,12 @@ func resumeStoppedExecutor(t *testing.T, slug string, session *config.AgentSessi
 			warnings = append(warnings, notice.Message)
 		}
 	}
-	return warnings
+	return warnings, prior
 }
 
 func TestNativeResumeOfNoneSessionAgentWarnsAboutTheNewSession(t *testing.T) {
 	skipOnWindows(t)
-	warnings := resumeStoppedExecutor(t, "native-resume-none", &config.AgentSessionDefinition{Mode: "none"})
+	warnings, _ := resumeStoppedExecutor(t, "native-resume-none", &config.AgentSessionDefinition{Mode: "none"})
 	want := config.Text(nativeResumeNewSessionKey, "claude")
 	count := 0
 	for _, message := range warnings {
@@ -86,7 +88,7 @@ func TestNativeResumeOfNoneSessionAgentWarnsAboutTheNewSession(t *testing.T) {
 
 func TestNativeResumeOfResumableAgentDoesNotWarnAboutANewSession(t *testing.T) {
 	skipOnWindows(t)
-	warnings := resumeStoppedExecutor(t, "native-resume-resumable", nil)
+	warnings, _ := resumeStoppedExecutor(t, "native-resume-resumable", nil)
 	if want := config.Text(nativeResumeNewSessionKey, "claude"); slices.Contains(warnings, want) {
 		t.Fatalf("a resumable agent warned about a new session: %q", warnings)
 	}

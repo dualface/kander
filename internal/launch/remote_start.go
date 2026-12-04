@@ -253,7 +253,9 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		agentSession, newSessionWarning = proveNativeResumeSession(ctx, provider, session, *restart.Subject, agentSession, board.MetadataFrom(original, board.FieldStartedAt), cwd)
 		cancel()
 	}
-	resumeSession := input.Native && newSessionWarning == ""
+	// resumeSession says that this launch continues the recorded session with its
+	// context. It selects both the resume argv template and the resume prompt.
+	resumeSession := input.Native && provider.Resumable() && newSessionWarning == ""
 	initialSession := agentSession.Render()
 	// A launch that discovers the session on a launcher that marks or reports
 	// it records the discovered id on the server card, the execution record,
@@ -279,9 +281,12 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		return result, err
 	}
 	var body string
-	if input.Takeover {
+	switch {
+	case resumeSession:
+		body, err = resumeAgentPrompt(task.TaskID, input.Message, paths, task.State, original)
+	case input.Takeover:
 		body, err = takeoverAgentPrompt(task.TaskID, input.Message, paths, board.MetadataFrom(original, board.FieldOwner), task.State, original)
-	} else {
+	default:
 		body, err = startAgentPrompt(task.TaskID, paths, taskGroupFrom(original), original)
 	}
 	if err != nil {
@@ -306,6 +311,9 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	}
 	if session.Info.Remote != "" {
 		body += "\n\nThe current directory is the worktree and branch prepared for this execution generation. Use this worktree for implementation and keep all predecessor worktrees intact. Task documents and execution authority belong to the configured server project; do not create a local kanban directory.\n"
+		if resumeSession {
+			body += "Your earlier context may name the worktree and branch of an earlier generation; keep them intact and work only in the current directory.\n"
+		}
 	}
 	body += localRepositoryPrompt(session.Info.Remote)
 	taskFile, err := createTaskFile(body, "kander-"+task.TaskID+"-"+verb+"-", taskFileTrailer(paths))

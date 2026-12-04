@@ -290,6 +290,15 @@ func resumeData(taskID, message string, paths config.InstallPaths, state, cardTe
 	}, nil
 }
 
+// resumeAgentPrompt is the body for a session that continues with its context.
+func resumeAgentPrompt(taskID, message string, paths config.InstallPaths, state, cardText string) (string, error) {
+	data, err := resumeData(taskID, message, paths, state, cardText, "resume")
+	if err != nil {
+		return "", err
+	}
+	return render(paths, "resume.md", data)
+}
+
 func takeoverAgentPrompt(taskID, message string, paths config.InstallPaths, previous, state, cardText string) (string, error) {
 	data, err := resumeData(taskID, message, paths, state, cardText, "takeover")
 	if err != nil {
