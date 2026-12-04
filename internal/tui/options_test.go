@@ -66,9 +66,11 @@ func newPanelApp(t *testing.T) *App {
 // newTestSession builds a config session directly, without any environment probing.
 // It overrides KANDER_CONFIG and every agent config directory variable with a
 // missing directory, so saving options cannot reach the user's config or the
-// rules of an agent that honors one of those variables.
+// rules of an agent that honors one of those variables. It restores the language
+// selection when t ends, because loading and saving the panel bind a language.
 func newTestSession(t *testing.T, initial ...*config.Config) *menu.Session {
 	t.Helper()
+	preserveLanguageSelection(t)
 	isolateTestConfig(t)
 	missing := t.TempDir()
 	for _, name := range installtest.AgentConfigEnvNames() {

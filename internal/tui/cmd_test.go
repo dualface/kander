@@ -43,6 +43,7 @@ func stubDoctorAck(t *testing.T) {
 }
 
 func TestPostInstallOpensInterfaceWithoutBoard(t *testing.T) {
+	preserveLanguageSelection(t)
 	previousCheck := checkStartupCopy
 	checkStartupCopy = func() (bool, int) { t.Fatal("post-install startup repeated PATH confirmation"); return true, 1 }
 	t.Cleanup(func() { checkStartupCopy = previousCheck })
@@ -204,6 +205,7 @@ func TestMissingConfigOpensInterfaceWithoutWizard(t *testing.T) {
 // scope config already present but no kanban/ in the CWD: the TUI must still
 // start and show the empty-board welcome instead of exiting.
 func TestExistingConfigWithEmptyServiceShowsWelcome(t *testing.T) {
+	preserveLanguageSelection(t)
 	previousCheck := checkStartupCopy
 	checkStartupCopy = func() (bool, int) { return false, 0 }
 	t.Cleanup(func() { checkStartupCopy = previousCheck })
@@ -278,6 +280,7 @@ func TestExistingConfigWithEmptyServiceShowsWelcome(t *testing.T) {
 // TestExistingConfigDoesNotOpenOptions keeps the normal board entry when a scope
 // config already exists and this is not a post-install handoff.
 func TestExistingConfigDoesNotOpenOptions(t *testing.T) {
+	preserveLanguageSelection(t)
 	previousCheck := checkStartupCopy
 	checkStartupCopy = func() (bool, int) { return false, 0 }
 	t.Cleanup(func() { checkStartupCopy = previousCheck })
@@ -348,6 +351,7 @@ func TestExistingConfigDoesNotOpenOptions(t *testing.T) {
 // whether the startup doctor and the report acknowledgement ran.
 func startupGateTestEnv(t *testing.T) (doctorRan, ackRan *bool) {
 	t.Helper()
+	preserveLanguageSelection(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
