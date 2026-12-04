@@ -857,7 +857,7 @@
   "board.import_contract_section_must_not_carry_records": "インポート契約のセクションにレビューまたは前提タスクの記録を含めることはできません: {{.V0}}",
   "board.import_acceptance_criteria_requires_items": "インポートの受け入れ条件には少なくとも 1 つのチェック項目が必要です",
   "tui.start_unresolved": "{{.V0}}。executor が作業中の可能性があります。再度開始しないでください。次の手順: {{.V1}}",
-  "tui.start_superseded": "{{.V0}}: takeover または引き取りがこの開始試行を終わらせました",
+  "tui.start_superseded": "{{.V0}}: 引き継ぎ、採用、または解放がこの開始試行を終わらせました",
   "review.worktree_overlaps_temp_dir": "worktree {{.V0}} が、{{.V2}} レビュアーの書き込み可能な一時ディレクトリ {{.V1}} と重なっています。リポジトリを移動するか、TMPDIR（Windows では TMP/TEMP）を worktree の内部でも worktree を含む場所でもないディレクトリに設定してください。",
   "review.worktree_overlaps_review_home": "worktree {{.V0}} が {{.V1}} レビュアーのホーム {{.V2}}（{{.V3}} で選択）と重なっています。リポジトリを移動するか、{{.V3}} を worktree の内部でも worktree を含む場所でもないディレクトリに設定してください。"
 }

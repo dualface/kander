@@ -857,7 +857,7 @@
   "board.import_contract_section_must_not_carry_records": "import contract section must not carry review or prerequisite records: {{.V0}}",
   "board.import_acceptance_criteria_requires_items": "import acceptance criteria require at least one checklist item",
   "tui.start_unresolved": "{{.V0}}. The executor may be working; do not start again. Next step: {{.V1}}",
-  "tui.start_superseded": "{{.V0}}: a takeover or an adoption ended this start attempt",
+  "tui.start_superseded": "{{.V0}}: a takeover, an adoption, or a release ended this start attempt",
   "review.worktree_overlaps_temp_dir": "worktree {{.V0}} overlaps the temporary directory {{.V1}}, which the {{.V2}} reviewer can write. Move the repository out of it, or set TMPDIR (TMP and TEMP on Windows) to a directory that neither is inside the worktree nor contains it.",
   "review.worktree_overlaps_review_home": "worktree {{.V0}} overlaps the {{.V1}} reviewer home {{.V2}} (selected by {{.V3}}). Move the repository or set {{.V3}} to a directory that neither is inside the worktree nor contains it."
 }
