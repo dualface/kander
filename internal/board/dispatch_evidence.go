@@ -97,22 +97,35 @@ func refuseBlockedWrapUp(tx *Transaction, in DispatchInput) error {
 	return nil
 }
 
-func validateDispatchEvidence(tx *Transaction, in DispatchInput, initial bool) error {
-	switch in.Kind {
+// CheckDispatchEvidenceShape checks only the kind and binding structure. It reads no
+// board state; semantic validation still belongs to dispatch preparation.
+func CheckDispatchEvidenceShape(kind string, evidence DispatchEvidence) error {
+	switch kind {
 	case "fix":
-		if in.Evidence.Fix == nil || in.Evidence.WrapUp != nil {
+		if evidence.Fix == nil || evidence.WrapUp != nil {
 			return dispatchEvidenceError("fix binding required")
 		}
-		return validateDispatchFix(tx, in, initial)
 	case "wrap-up":
-		if in.Evidence.WrapUp == nil || in.Evidence.Fix != nil {
+		if evidence.WrapUp == nil || evidence.Fix != nil {
 			return dispatchEvidenceError("wrap-up binding required")
 		}
-		return validateDispatchWrapUp(tx, in, !initial, false)
 	case "sync":
-		if in.Evidence != (DispatchEvidence{}) {
+		if evidence != (DispatchEvidence{}) {
 			return dispatchEvidenceError("sync cannot carry fix/wrap-up evidence")
 		}
+	}
+	return nil
+}
+
+func validateDispatchEvidence(tx *Transaction, in DispatchInput, initial bool) error {
+	if err := CheckDispatchEvidenceShape(in.Kind, in.Evidence); err != nil {
+		return err
+	}
+	switch in.Kind {
+	case "fix":
+		return validateDispatchFix(tx, in, initial)
+	case "wrap-up":
+		return validateDispatchWrapUp(tx, in, !initial, false)
 	}
 	return nil
 }

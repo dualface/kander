@@ -253,5 +253,17 @@
   "remote.local_integration_auto_merge_identity": "対象ブランチがレビュー済みコミットより先に進んでおり、ローカルでマージするにはリポジトリ設定に Git の author と committer の ID（user.name と user.email）が必要です。Git はホストから ID を推測しません。ID を設定するか、自分のブランチへ対象ブランチをマージして、ローカルの via_commit で統合してください。",
   "remote.local_wrap_up_checkout_required": "完了を検証できるこのプロジェクトの checkout がありません: 記録されたワークツリー {{.V0}} と現在のディレクトリは、バインドされたローカルリポジトリの checkout ではありません。プロジェクトの checkout で kander move を実行してください。",
   "remote.local_takeover_source_missing": "基点または配信が記録されていません。ローカルリポジトリに存在する完全な SHA を --base で指定し、--base が始めるラウンドには --kind sync も指定してください",
-  "remote.local_reconcile_verify_interrupted": "{{.V0}} のローカル Git 検証が完了しませんでした: {{.V1}}。検証の期限は {{.V2}} です。reconcile リクエストは送信しておらず、verdict もこのマシンから出ていません。ローカルリポジトリと Git を確認してから、同じリクエストファイルで再実行してください: kander coordinator reconcile {{.V3}}"
+  "remote.local_reconcile_verify_interrupted": "{{.V0}} のローカル Git 検証が完了しませんでした: {{.V1}}。検証の期限は {{.V2}} です。reconcile リクエストは送信しておらず、verdict もこのマシンから出ていません。ローカルリポジトリと Git を確認してから、同じリクエストファイルで再実行してください: kander coordinator reconcile {{.V3}}",
+  "remote.resume_round_default_fix": "--kind を省略すると、この resume は fix ラウンドを開始します。--evidence-file に fix バインディングが必要で、wrap-up バインディングは指定できません。コマンドは引き継ぎ前に停止しました。変更はありません。レビュー証拠のないラウンドには --kind sync を追加し、レビュー指摘には --evidence-file で fix 証拠ファイルを指定してください。",
+  "remote.resume_round_shape_fix": "有効な kind は fix です。fix バインディングが必要で、wrap-up バインディングは指定できません。コマンドは引き継ぎ前に停止しました。変更はありません。レビュー証拠のないラウンドには --kind sync を追加し、レビュー指摘には --evidence-file で fix 証拠ファイルを指定してください。",
+  "remote.resume_round_shape_wrap-up": "有効な kind は wrap-up です。wrap-up バインディングが必要で、fix バインディングは指定できません。コマンドは引き継ぎ前に停止しました。変更はありません。--evidence-file で wrap-up バインディングを指定してください。",
+  "remote.resume_round_shape_sync": "有効な kind は sync です。fix や wrap-up の証拠は指定できません。コマンドは引き継ぎ前に停止しました。変更はありません。--evidence-file を省略してください。",
+  "remote.resume_round_next_steps": "resume ラウンドの次の手順：",
+  "remote.resume_round_waiting": "引き継ぎは完了しました。新しい世代の実行が {{.V0}} でカードを保持し、リクエスト {{.V1}} を待っています。このコマンドはキューへの登録を確認できませんでした。採用や再引き継ぎはしないでください。",
+  "remote.resume_round_inspect": "リクエストが存在し、受理可能な状態で新しい世代を対象としていれば、ラウンドは登録済みです。追加の操作は不要です。",
+  "remote.resume_round_resend": "リクエストが存在しない、拒否済み、置換済み、または別の世代を対象とする場合は、入力を修正し、次のコマンドで新しいリクエストを送信してください：",
+  "remote.resume_round_claim_moved": "このコマンドが開始した実行はカードを保持していません。このラウンドは登録されませんでした。次のコマンドで現在のクレームと実行状態を確認し、ユーザーに報告してください。",
+  "remote.resume_round_evidence_file": "<修正した証拠.json>",
+  "remote.resume_round_message_file": "<メッセージファイル>",
+  "remote.resume_round_save_message": "送信前に、同じメッセージをメッセージファイルに保存してください。"
 }
