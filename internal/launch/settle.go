@@ -46,10 +46,11 @@ func lateFailureJudge(root string, entry board.Entry) func() launchVerdict {
 // UnresolvedError is the third result of a start: the launch failed late and an
 // executor may be working, so nothing was closed or rolled back.
 type UnresolvedError struct {
-	TaskID  string
-	Window  string
-	Reason  string
-	Command string
+	TaskID      string
+	Window      string
+	Reason      string
+	Command     string
+	resumeRound *resumeRoundFailure
 	// Unmarked: the pane at Window carries no session marker, so no probe can
 	// prove its executor alive and a takeover leaves that executor running.
 	Unmarked bool
@@ -73,6 +74,9 @@ func (e *UnresolvedError) adoptBlocked() bool {
 // NextSteps names the ways out that can work. A retried start is not one of
 // them, and adoption is not one for a pane it can neither prove nor mark.
 func (e *UnresolvedError) NextSteps() []string {
+	if e.resumeRound != nil {
+		return e.resumeRound.nextSteps(e)
+	}
 	takeover := fmt.Sprintf("%s resume %s --agent <agent> --decision <reference> --message <message>", e.Command, e.TaskID)
 	if e.adoptBlocked() {
 		return []string{t("launch.unmarked_executor_stop_first", e.Window), takeover}
@@ -173,11 +177,7 @@ func exitLaunch(err error) int {
 		return command.FailStatus(exitUnresolved, unresolvedFailure(unresolved))
 	}
 	fmt.Println(unresolved.Error())
-	header := "launch.unresolved_next_steps"
-	if unresolved.adoptBlocked() {
-		header = "launch.unresolved_unmarked_next_steps"
-	}
-	fmt.Println(t(header))
+	fmt.Println(t(unresolved.nextStepsHeader()))
 	for _, step := range unresolved.NextSteps() {
 		fmt.Println("  " + step)
 	}

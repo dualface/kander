@@ -253,5 +253,17 @@
   "remote.local_integration_auto_merge_identity": "The target branch moved past the reviewed commit, and merging them locally needs a Git author and committer identity in the repository configuration (user.name and user.email); Git never guesses one from the host. Configure the identity, or merge the target branch into your own branch and integrate with a local via_commit.",
   "remote.local_wrap_up_checkout_required": "No checkout of this project can verify the completion: the recorded worktree {{.V0}} and the current directory are not checkouts of the bound local repository. Run kander move from a checkout of the project.",
   "remote.local_takeover_source_missing": "No baseline or delivery is recorded; provide a full --base SHA that exists in the local repository, together with --kind sync for the round that --base starts",
-  "remote.local_reconcile_verify_interrupted": "The local Git verification of {{.V0}} did not finish: {{.V1}}. The verification deadline is {{.V2}}. No reconcile request was sent, and no verdict left this machine. Check the local repository and Git, then run the same request file again: kander coordinator reconcile {{.V3}}"
+  "remote.local_reconcile_verify_interrupted": "The local Git verification of {{.V0}} did not finish: {{.V1}}. The verification deadline is {{.V2}}. No reconcile request was sent, and no verdict left this machine. Check the local repository and Git, then run the same request file again: kander coordinator reconcile {{.V3}}",
+  "remote.resume_round_default_fix": "Without --kind this resume starts a fix round, which needs --evidence-file with a fix binding and no wrap-up binding. The command stopped before the handover; nothing changed. For a round without review evidence add --kind sync; for review findings pass the fix evidence file with --evidence-file.",
+  "remote.resume_round_shape_fix": "The effective kind is fix: a fix binding is required and a wrap-up binding is forbidden. The command stopped before the handover; nothing changed. For a round without review evidence add --kind sync; for review findings pass the fix evidence file with --evidence-file.",
+  "remote.resume_round_shape_wrap-up": "The effective kind is wrap-up: a wrap-up binding is required and a fix binding is forbidden. The command stopped before the handover; nothing changed. Pass --evidence-file with a wrap-up binding.",
+  "remote.resume_round_shape_sync": "The effective kind is sync: fix and wrap-up evidence are forbidden. The command stopped before the handover; nothing changed. Omit --evidence-file.",
+  "remote.resume_round_next_steps": "Next steps for the resume round:",
+  "remote.resume_round_waiting": "The handover completed. The new generation holds the card at {{.V0}} and waits for request {{.V1}}. This command did not confirm the request was queued. Do not adopt or take over.",
+  "remote.resume_round_inspect": "If the request exists, has an acceptable status and targets the new generation, the round is queued; no further action is needed.",
+  "remote.resume_round_resend": "If the request is missing, rejected, superseded or targets another generation, correct the inputs and send a new request with:",
+  "remote.resume_round_claim_moved": "The execution started by this command no longer holds the card; this round was not queued. Inspect the current claim and execution status with the commands below, then report to the user.",
+  "remote.resume_round_evidence_file": "<corrected-evidence.json>",
+  "remote.resume_round_message_file": "<message-file>",
+  "remote.resume_round_save_message": "Save the same message in the message file before sending it."
 }

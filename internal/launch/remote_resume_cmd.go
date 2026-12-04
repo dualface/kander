@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"time"
@@ -56,9 +57,9 @@ func runRemoteResume(cfg *config.Config, agent *string, launcher, task, message,
 		return fail(err)
 	}
 	if agent == nil && options.Decision == "" {
-		return runImplicitNativeResume(ctx, session, card, launcher, text, timeout, options)
+		return runImplicitNativeResume(ctx, session, card, launcher, text, messageFile, timeout, options)
 	}
-	return runRemoteResumeLaunch(ctx, session, card, agent, launcher, text, timeout, options, nil)
+	return runRemoteResumeLaunch(ctx, session, card, agent, launcher, text, messageFile, timeout, options, nil)
 }
 
 // takeoverInput is the launch input of a takeover. runRemoteResumeLaunch and the check before the
@@ -85,7 +86,7 @@ func takeoverRounds(options DispatchOptions) []bool {
 	return []bool{false}
 }
 
-func runRemoteResumeLaunch(ctx context.Context, session *remote.Session, card api.Task, agent *string, launcher, text string, timeout float64, options DispatchOptions, journal *remote.ActionJournal) int {
+func runRemoteResumeLaunch(ctx context.Context, session *remote.Session, card api.Task, agent *string, launcher, text, messageFile string, timeout float64, options DispatchOptions, journal *remote.ActionJournal) int {
 	var err error
 	if strings.TrimSpace(options.Decision) == "" {
 		return fail(launchError("remote.takeover_decision_required"))
@@ -131,6 +132,11 @@ func runRemoteResumeLaunch(ctx context.Context, session *remote.Session, card ap
 	if newRound && options.ID != "" && bound != options.ID && !retry.replay && retry.request != nil {
 		return fail(launchError("remote.dispatch_proposal_superseded_by_handoff", options.ID, retry.request.TargetGeneration))
 	}
+	if newRound && retry.request == nil {
+		if err := checkResumeRound(options, text, messageFile, timeout); err != nil {
+			return fail(err)
+		}
+	}
 	if newRound && options.ID == "" {
 		options.ID, err = board.NewDispatchID()
 		if err != nil {
@@ -149,12 +155,12 @@ func runRemoteResumeLaunch(ctx context.Context, session *remote.Session, card ap
 			return fail(err)
 		}
 	}
-	return executeRemoteResume(input, options, newRound, timeout, journal)
+	return executeRemoteResume(input, options, newRound, messageFile, timeout, journal)
 }
 
 // executeRemoteResume runs after the session of the host was opened, so the launch skips the
 // check that precedes the session.
-func executeRemoteResume(input remoteLaunchInput, options DispatchOptions, newRound bool, timeout float64, journal *remote.ActionJournal) int {
+func executeRemoteResume(input remoteLaunchInput, options DispatchOptions, newRound bool, messageFile string, timeout float64, journal *remote.ActionJournal) int {
 	input.SessionChecked = true
 	result, err := launchRemote(input)
 	for _, warning := range result.Warnings {
@@ -173,7 +179,10 @@ func executeRemoteResume(input remoteLaunchInput, options DispatchOptions, newRo
 			err = checkResumeRequest(request, generation)
 		}
 		if err != nil {
-			return exitLaunch(&UnresolvedError{TaskID: input.TaskID, Window: locationOf(result.Plan, result.Outcome), Reason: err.Error(), Command: "kander"})
+			var serviceError *api.Error
+			moved := errors.As(err, &serviceError) && serviceError.Code == api.CodeLeaseInvalid
+			return exitLaunch(&UnresolvedError{TaskID: input.TaskID, Window: locationOf(result.Plan, result.Outcome), Reason: err.Error(), Command: "kander",
+				resumeRound: &resumeRoundFailure{RequestID: input.PendingRequest, Options: options, MessageFile: messageFile, Timeout: timeout, ClaimMoved: moved}})
 		}
 		queued = &request
 	}

@@ -31,7 +31,7 @@ type nativeResumeReceipt struct {
 
 // The implicit decision must be durable before a handoff can change the current
 // generation. A new invocation reads this command record before agent probing.
-func runImplicitNativeResume(ctx context.Context, session *remote.Session, card api.Task, launcher, text string, timeout float64, options DispatchOptions) int {
+func runImplicitNativeResume(ctx context.Context, session *remote.Session, card api.Task, launcher, text, messageFile string, timeout float64, options DispatchOptions) int {
 	logical := nativeResumeReceipt{card.TaskID, launcher, text, options}
 	credential, found, err := session.Credential(card.TaskID)
 	if err != nil {
@@ -139,7 +139,7 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 			return fail(err)
 		}
 		if !launchWouldStart(child, false) {
-			return executeRemoteResume(saved.Input, saved.Options, saved.NewRound, timeout, journal)
+			return executeRemoteResume(saved.Input, saved.Options, saved.NewRound, messageFile, timeout, journal)
 		}
 	}
 	if journal.Value.Phase == "complete" {
@@ -182,7 +182,7 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 		return 0
 	}
 	options.Decision = "native-resume:" + journal.Value.ExecutionID
-	return runRemoteResumeLaunch(ctx, session, card, nil, launcher, text, timeout, options, journal)
+	return runRemoteResumeLaunch(ctx, session, card, nil, launcher, text, messageFile, timeout, options, journal)
 }
 
 func reportNativeReceipt(task string) int {

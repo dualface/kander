@@ -253,5 +253,17 @@
   "remote.local_integration_auto_merge_identity": "目标分支已超过审核目标，在本地合并它们需要仓库配置里有 Git 作者与提交者身份（user.name 与 user.email）；Git 不会按主机猜测身份。请配置身份，或在自己的分支里合入目标分支，再用本地 via_commit 集成。",
   "remote.local_wrap_up_checkout_required": "没有可校验完成的本项目 checkout：记录的工作树 {{.V0}} 与当前目录都不是所绑定本地仓库的检出。请在本项目的 checkout 中运行 kander move。",
   "remote.local_takeover_source_missing": "没有已记录的基线或交付；请通过 --base 提供本地仓库中存在的完整 SHA，并为 --base 开启的那一轮加上 --kind sync",
-  "remote.local_reconcile_verify_interrupted": "对 {{.V0}} 的本地 Git 核对没有完成：{{.V1}}。核对期限是 {{.V2}}。没有发出 reconcile 请求，也没有 verdict 离开本机。检查本地仓库与 Git 后，用同一请求文件重跑：kander coordinator reconcile {{.V3}}"
+  "remote.local_reconcile_verify_interrupted": "对 {{.V0}} 的本地 Git 核对没有完成：{{.V1}}。核对期限是 {{.V2}}。没有发出 reconcile 请求，也没有 verdict 离开本机。检查本地仓库与 Git 后，用同一请求文件重跑：kander coordinator reconcile {{.V3}}",
+  "remote.resume_round_default_fix": "未指定 --kind 时，此 resume 开始 fix 轮次，需要 --evidence-file 提供 fix 绑定，且不能带 wrap-up 绑定。命令已在交接之前停止，没有任何改变。无需审查证据的轮次请加 --kind sync；处理审查发现请用 --evidence-file 提供 fix 证据文件。",
+  "remote.resume_round_shape_fix": "有效 kind 为 fix：需要 fix 绑定，不能带 wrap-up 绑定。命令已在交接之前停止，没有任何改变。无需审查证据的轮次请加 --kind sync；处理审查发现请用 --evidence-file 提供 fix 证据文件。",
+  "remote.resume_round_shape_wrap-up": "有效 kind 为 wrap-up：需要 wrap-up 绑定，不能带 fix 绑定。命令已在交接之前停止，没有任何改变。请用 --evidence-file 提供 wrap-up 绑定。",
+  "remote.resume_round_shape_sync": "有效 kind 为 sync：不能带 fix 或 wrap-up 证据。命令已在交接之前停止，没有任何改变。请省略 --evidence-file。",
+  "remote.resume_round_next_steps": "resume 轮次的下一步：",
+  "remote.resume_round_waiting": "交接已完成。新代次的执行在 {{.V0}} 持有卡片并等待请求 {{.V1}}。本命令未确认该请求已排入。不要采用或接管。",
+  "remote.resume_round_inspect": "如果请求存在、状态可接受且指向新代次，这一轮已排入，无需进一步操作。",
+  "remote.resume_round_resend": "如果请求不存在、被拒绝、被取代或指向其他代次，请改正输入并用以下命令发新请求：",
+  "remote.resume_round_claim_moved": "本命令启动的执行已不持有卡片，这一轮没有排入。请用以下命令查看当前认领与执行状态，然后报告用户。",
+  "remote.resume_round_evidence_file": "<改正后的证据.json>",
+  "remote.resume_round_message_file": "<消息文件>",
+  "remote.resume_round_save_message": "发送前，将同一消息保存到消息文件。"
 }

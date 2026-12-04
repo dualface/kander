@@ -101,11 +101,7 @@ func refuseConfiguredLauncher(cfg *config.Config, requested string) error {
 // unresolvedFailure is the error of a late launch failure that left an executor behind, with
 // the next steps in its text.
 func unresolvedFailure(unresolved *UnresolvedError) error {
-	header := "launch.unresolved_next_steps"
-	if unresolved.adoptBlocked() {
-		header = "launch.unresolved_unmarked_next_steps"
-	}
-	lines := []string{unresolved.Error(), t(header)}
+	lines := []string{unresolved.Error(), t(unresolved.nextStepsHeader())}
 	for _, step := range unresolved.NextSteps() {
 		lines = append(lines, "  "+step)
 	}
