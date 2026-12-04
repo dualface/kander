@@ -162,16 +162,35 @@ func runRemoteResumeLaunch(ctx context.Context, session *remote.Session, card ap
 // check that precedes the session.
 func executeRemoteResume(input remoteLaunchInput, options DispatchOptions, newRound bool, messageFile string, timeout float64, journal *remote.ActionJournal) int {
 	input.SessionChecked = true
+	interrupt := installLaunchInterrupt()
+	defer interrupt.close()
+	input.Interrupt = interrupt
 	result, err := launchRemote(input)
 	for _, warning := range result.Warnings {
 		command.Notify("launch_warning", warning)
 	}
 	if err != nil {
+		interrupt.finish()
 		return exitLaunch(err)
 	}
+	// The new execution may work on the task already: a signal from here on lets the command
+	// queue the new round and complete its receipt, and the result comes after both.
+	interrupt.passDelivery()
 	if result.Superseded {
+		interrupt.finish()
 		return supersededExit("resume", result.TaskID, result.Plan, result.Outcome)
 	}
+	code, queued := queueResumeRound(input, options, newRound, messageFile, timeout, journal, result)
+	interrupt.finish()
+	if code >= 0 {
+		return code
+	}
+	return startedExit("resume", board.Entry{TaskID: result.TaskID, Kind: result.Size}, result.Agent, result.Plan, result.Outcome, queued)
+}
+
+// queueResumeRound queues the new round of a resume and completes its command receipt. It
+// returns the exit status of a failure, or -1 with the queued request when both succeeded.
+func queueResumeRound(input remoteLaunchInput, options DispatchOptions, newRound bool, messageFile string, timeout float64, journal *remote.ActionJournal, result StartResult) (int, *api.CollabRequest) {
 	var queued *api.CollabRequest
 	if newRound {
 		request, generation, err := queueResumeRequest(input.TaskID, input.Message, timeout, options, result.executionID)
@@ -182,26 +201,26 @@ func executeRemoteResume(input remoteLaunchInput, options DispatchOptions, newRo
 			var serviceError *api.Error
 			moved := errors.As(err, &serviceError) && serviceError.Code == api.CodeLeaseInvalid
 			return exitLaunch(&UnresolvedError{TaskID: input.TaskID, Window: locationOf(result.Plan, result.Outcome), Reason: err.Error(), Command: "kander",
-				resumeRound: &resumeRoundFailure{RequestID: input.PendingRequest, Options: options, MessageFile: messageFile, Timeout: timeout, ClaimMoved: moved}})
+				resumeRound: &resumeRoundFailure{RequestID: input.PendingRequest, Options: options, MessageFile: messageFile, Timeout: timeout, ClaimMoved: moved}}), nil
 		}
 		queued = &request
 	}
 	if journal != nil {
 		var state nativeResumeIntent
 		if err := json.Unmarshal(journal.Value.Result, &state); err != nil {
-			return fail(err)
+			return fail(err), nil
 		}
 		state.CompletedExecution = result.executionID
 		data, err := json.Marshal(state)
 		if err != nil {
-			return fail(err)
+			return fail(err), nil
 		}
 		journal.Value.Result, journal.Value.Phase = data, "complete"
 		if err := journal.Save(); err != nil {
-			return fail(err)
+			return fail(err), nil
 		}
 	}
-	return startedExit("resume", board.Entry{TaskID: result.TaskID, Kind: result.Size}, result.Agent, result.Plan, result.Outcome, queued)
+	return -1, queued
 }
 
 // takeoverRetry is what reconcileTakeoverRetry found: the proposal of the dispatch ID, if any,

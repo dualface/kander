@@ -111,8 +111,7 @@ func waitBaselinePaneDelivery(plan LaunchPlan, outcome LaunchOutcome) error {
 	if err != nil {
 		return err
 	}
-	waitAgentRecognized(plan, outcome, deadline)
-	return nil
+	return waitAgentRecognized(plan, outcome, deadline)
 }
 
 // waitAgentRecognized waits, within the ready deadline, until a backend that
@@ -120,12 +119,16 @@ func waitBaselinePaneDelivery(plan LaunchPlan, outcome LaunchOutcome) error {
 // prompt` only to panes it has recognized, which can lag behind the TUI ready
 // mark. A pane that stays unrecognized is delivered to anyway, so the delivery
 // primitive reports its own error. A program status terminal names no agent
-// for an agent that does not report, so there is nothing to wait for.
-func waitAgentRecognized(plan LaunchPlan, outcome LaunchOutcome, deadline time.Time) {
+// for an agent that does not report, so there is nothing to wait for. Only
+// the interrupted hook of the plan fails the wait.
+func waitAgentRecognized(plan LaunchPlan, outcome LaunchOutcome, deadline time.Time) error {
 	if caps := plan.capabilities(); !caps.AgentIdentity || caps.ProgramStatus {
-		return
+		return nil
 	}
 	for nowFn().Before(deadline) {
+		if err := plan.interruption(); err != nil {
+			return err
+		}
 		ctx, cancel := commandContext(deadline)
 		if ctx.Err() != nil {
 			cancel()
@@ -136,11 +139,11 @@ func waitAgentRecognized(plan LaunchPlan, outcome LaunchOutcome, deadline time.T
 		plan.diagnostics.observe(nil)
 		plan.diagnostics.facts(facts, err)
 		if err == nil && (facts.Gone || facts.Agent != "") {
-			return
+			return nil
 		}
 		remaining := deadline.Sub(nowFn())
 		if remaining <= 0 {
-			return
+			return nil
 		}
 		slice := notifyPollInterval
 		if remaining < slice {
@@ -148,6 +151,7 @@ func waitAgentRecognized(plan LaunchPlan, outcome LaunchOutcome, deadline time.T
 		}
 		sleepFn(slice)
 	}
+	return nil
 }
 
 // waitProgramStatus is the delivery readiness of a program status terminal:
@@ -162,6 +166,9 @@ func waitProgramStatus(plan LaunchPlan, outcome LaunchOutcome) error {
 	}
 	deadline := nowFn().Add(plan.launchTimeout(timeout))
 	for nowFn().Before(deadline) {
+		if err := plan.interruption(); err != nil {
+			return err
+		}
 		ctx, cancel := commandContext(deadline)
 		if ctx.Err() != nil {
 			cancel()
@@ -208,6 +215,9 @@ func waitAgentTUI(plan LaunchPlan, outcome LaunchOutcome) (time.Time, error) {
 	}
 	var lastOutput string
 	for nowFn().Before(deadline) {
+		if err := plan.interruption(); err != nil {
+			return time.Time{}, err
+		}
 		ctx, cancel := commandContext(deadline)
 		if ctx.Err() != nil {
 			cancel()

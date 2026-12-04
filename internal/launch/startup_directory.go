@@ -58,12 +58,13 @@ const (
 // merely open proves nothing while a slow shell has not reached cd yet. A
 // backend that cannot report the directory has nothing to watch. A probe can
 // fail while the pane closes, so an error only leaves the decision to the next
-// poll. One deadline bounds the probes and the waits together.
-func watchPaneEntry(plan LaunchPlan, pane, dir string) paneEntry {
+// poll. One deadline bounds the probes and the waits together. An error of
+// the interrupted hook of the plan, checked in every round, ends the watch.
+func watchPaneEntry(plan LaunchPlan, pane, dir string) (paneEntry, error) {
 	backend := plan.backend()
 	reader, ok := backend.(terminal.PaneDirectoryReader)
 	if !ok {
-		return paneEntered
+		return paneEntered, nil
 	}
 	timeout := plan.launchTimeout(paneEntryTimeout)
 	deadline := time.Now().Add(timeout)
@@ -71,26 +72,29 @@ func watchPaneEntry(plan LaunchPlan, pane, dir string) paneEntry {
 	defer cancel()
 	conn := probeConn(plan)
 	for {
+		if err := plan.interruption(); err != nil {
+			return paneUnconfirmed, err
+		}
 		directory, err := reader.PaneDirectory(ctx, conn, pane)
 		if errors.Is(err, terminal.ErrUnsupported) {
-			return paneEntered
+			return paneEntered, nil
 		}
 		if err == nil && matchesSessionDirectory(directory, dir) {
-			return paneEntered
+			return paneEntered, nil
 		}
 		facts, err := backend.PaneFacts(ctx, conn, pane)
 		switch {
 		case err != nil:
 		case facts.Gone:
-			return paneGone
+			return paneGone, nil
 		case facts.Dead == "1":
-			return paneDead
+			return paneDead, nil
 		case plan.processName != "" && facts.Command == plan.processName:
-			return paneEntered
+			return paneEntered, nil
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return paneUnconfirmed
+			return paneUnconfirmed, nil
 		}
 		sleepFn(min(notifyPollInterval, remaining))
 	}

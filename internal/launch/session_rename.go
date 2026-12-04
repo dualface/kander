@@ -115,7 +115,7 @@ func renameAgentSession(plan LaunchPlan, outcome LaunchOutcome, label string) er
 		before, err = probe.waitReady(plan.renameMovesPrompt(), nil)
 	}
 	if err != nil {
-		if plan.renameMovesPrompt() {
+		if plan.renameMovesPrompt() || interruption(err) != nil {
 			return err
 		}
 		plan.warn(t("launch.rename_not_ready"))
@@ -139,7 +139,10 @@ func renameAgentSession(plan LaunchPlan, outcome LaunchOutcome, label string) er
 	plan.diagnostics.at(phaseRenameComplete)
 	cancel()
 	sent := err == nil
-	confirmed, clean, output, blocked := probe.waitComplete(command, before, sent)
+	confirmed, clean, output, blocked, err := probe.waitComplete(command, before, sent)
+	if err != nil {
+		return err
+	}
 	if !confirmed {
 		plan.warn(t("launch.rename_unconfirmed"))
 	}
@@ -171,6 +174,9 @@ func (p renameProbe) waitReady(waitBlocked bool, clean func(string) bool) (strin
 	var output string
 	var blocked *blockedRule
 	for deadline.After(nowFn()) && ctx.Err() == nil {
+		if err := p.plan.interruption(); err != nil {
+			return "", err
+		}
 		observationCtx, observationCancel := commandContext(deadline)
 		if observationCtx.Err() != nil {
 			observationCancel()
@@ -201,8 +207,9 @@ func (p renameProbe) waitReady(waitBlocked bool, clean func(string) bool) (strin
 // A delivery error can leave the command in the composer (for example, tmux
 // types the text and then sends Enter). Never append the task prompt to that
 // draft. A new acknowledgement can explain an adjacent echo of the executed
-// command, but it cannot make the rest of the screen safe on its own.
-func (p renameProbe) waitComplete(command, before string, sent bool) (confirmed, clean bool, output string, blocked *blockedRule) {
+// command, but it cannot make the rest of the screen safe on its own. Only the
+// interrupted hook of the plan, checked in every round, returns an error.
+func (p renameProbe) waitComplete(command, before string, sent bool) (confirmed, clean bool, output string, blocked *blockedRule, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), renameCompletionBudget)
 	defer cancel()
 	deadline := nowFn().Add(renameCompletionBudget)
@@ -214,6 +221,9 @@ func (p renameProbe) waitComplete(command, before string, sent bool) (confirmed,
 		oldAcknowledgements = p.acknowledgements(before, command)
 	}
 	for deadline.After(nowFn()) && ctx.Err() == nil {
+		if err := p.plan.interruption(); err != nil {
+			return false, false, output, blocked, err
+		}
 		clean = false
 		if view, ready, blocker, ok := p.observe(ctx); ok {
 			output, blocked = view, blocker
@@ -222,7 +232,7 @@ func (p renameProbe) waitComplete(command, before string, sent bool) (confirmed,
 				var fresh bool
 				clean, fresh = p.cleanRenameScreen(before, view, command, sent, oldAcknowledgements)
 				if clean && (!sent || p.complete == nil || fresh) {
-					return sent, true, output, nil
+					return sent, true, output, nil, nil
 				}
 			}
 		}
@@ -230,7 +240,7 @@ func (p renameProbe) waitComplete(command, before string, sent bool) (confirmed,
 			break
 		}
 	}
-	return false, clean, output, blocked
+	return false, clean, output, blocked, nil
 }
 
 // Only a successful send can explain a visible command as the echo next to

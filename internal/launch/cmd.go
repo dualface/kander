@@ -206,7 +206,12 @@ func runStart(agent, launcher string, rest []string) int {
 	} else {
 		taskID = rest[0]
 	}
-	result, err := launchRemote(remoteLaunchInput{Agent: agent, Launcher: launcher, TaskID: taskID, StartOrder: order})
+	// The signal handling lasts until the command ends; a foreground agent keeps its SIGINT
+	// caught until then, while every other signal gets its default disposition with the result.
+	interrupt := installLaunchInterrupt()
+	defer interrupt.close()
+	result, err := launchRemote(remoteLaunchInput{Agent: agent, Launcher: launcher, TaskID: taskID, StartOrder: order, Interrupt: interrupt})
+	interrupt.finish()
 	for _, warning := range result.Warnings {
 		command.Notify("launch_warning", warning)
 	}

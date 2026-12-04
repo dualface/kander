@@ -77,6 +77,11 @@ type LaunchPlan struct {
 	Prompt             string
 	rename             sessionRename
 
+	// interrupted, when set, reports a signal that stops the launch before the delivery point:
+	// launchAgent calls it between its steps and in every round of a wait before the delivery
+	// point, and fails with its error. Only a server-mode start or resume binds it.
+	interrupted func() error
+
 	// extendedTimeouts carries extended_launch_timeouts into the launch-time
 	// waits; see launchTimeout.
 	extendedTimeouts bool
@@ -111,6 +116,14 @@ func (p LaunchPlan) warn(message string) {
 		return
 	}
 	command.Notify("launch_warning", message)
+}
+
+// interruption runs the interrupted hook of the plan, if any.
+func (p LaunchPlan) interruption() error {
+	if p.interrupted == nil {
+		return nil
+	}
+	return p.interrupted()
 }
 
 func (p LaunchPlan) judgeFailure() launchVerdict {

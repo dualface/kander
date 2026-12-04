@@ -182,7 +182,7 @@ func TestWatchPaneEntry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			paneEntryScript.directories, paneEntryScript.facts, paneEntryScript.factsErr = tc.directories, tc.facts, tc.factsErr
 			paneEntryScript.polls, paneEntryScript.blocked = 0, false
-			got := watchPaneEntry(LaunchPlan{Launcher: "pane-entry-test", processName: "agent"}, "%1", dir)
+			got, _ := watchPaneEntry(LaunchPlan{Launcher: "pane-entry-test", processName: "agent"}, "%1", dir)
 			if got != tc.want || (tc.wantPolls != 0 && paneEntryScript.polls != tc.wantPolls) {
 				t.Fatalf("entry=%d polls=%d", got, paneEntryScript.polls)
 			}
@@ -199,7 +199,7 @@ func TestWatchPaneEntryStaysWithinOneBudget(t *testing.T) {
 	paneEntryScript.blocked = true
 	t.Cleanup(func() { paneEntryScript.blocked = false })
 	started := time.Now()
-	if got := watchPaneEntry(LaunchPlan{Launcher: "pane-entry-test"}, "%1", t.TempDir()); got != paneUnconfirmed {
+	if got, _ := watchPaneEntry(LaunchPlan{Launcher: "pane-entry-test"}, "%1", t.TempDir()); got != paneUnconfirmed {
 		t.Fatalf("entry=%d", got)
 	}
 	if elapsed := time.Since(started); elapsed > 2*time.Second {
