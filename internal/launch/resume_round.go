@@ -29,10 +29,13 @@ func checkResumeRound(options DispatchOptions, message, messageFile string, time
 	}
 	kind := cmp.Or(options.Kind, "fix")
 	if err := board.CheckDispatchEvidenceShape(kind, evidence); err != nil {
+		key := "remote.resume_round_shape_" + kind
 		if options.Kind == "" {
-			return launchError("remote.resume_round_default_fix")
+			key = "remote.resume_round_default_fix"
 		}
-		return launchError("remote.resume_round_shape_" + kind)
+		// The board error gives the JSON code notify gives for the same input; the message
+		// stays the resume text, so the plain output does not change.
+		return &board.Error{Code: "board.dispatch_evidence_invalid", Message: t(key)}
 	}
 	return nil
 }
