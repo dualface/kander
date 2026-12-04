@@ -75,15 +75,13 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 		}
 		return continuable
 	}
-	// refuse is the refusal notify shares (refuseUnresumable). A receipt of this command in the
-	// pending or complete phase is decided from that receipt: an earlier invocation already
-	// started its continuation or finished, and its retry must reconcile it. The refusal writes
-	// no receipt: it is taken before the receipt writer, and again under the receipt lock.
-	refuse := func(existing *remote.LocalAction) error {
+	// Only a pending command whose launch handed off bypasses the current execution checks.
+	// A refusal before handoff must be decided again, without changing its decision identity.
+	refuse := func(existing, child *remote.LocalAction) error {
 		if card.State != "working" && card.State != "review" {
 			return nil
 		}
-		if existing != nil && (existing.Phase == "pending" || existing.Phase == "complete") {
+		if existing != nil && (existing.Phase == "complete" || existing.Phase == "pending" && !launchWouldStart(child, false)) {
 			return nil
 		}
 		read, err := withoutRecordRoute(readRecord())
@@ -92,29 +90,24 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 		}
 		return refuseUnresumable(card, read, holder, probe)
 	}
-	// With --json a launcher that takes the terminal is refused where this command would start an
-	// agent (launchWouldStart): the receipt of the command and, for a pending command, the receipt
-	// of its launch are read without writing, and the same decision is taken again under the lock
-	// of the command receipt, before anything is written.
-	wouldStart := func(existing *remote.LocalAction) bool {
-		var child *remote.LocalAction
-		if existing != nil && existing.Phase == "pending" {
-			var saved nativeResumeIntent
-			_ = json.Unmarshal(existing.Result, &saved)
-			if stored, found, err := session.PeekAction("task-launch", launchReceiptInput{card.TaskID, saved.Input}); err == nil && found {
-				child = &stored
-			}
-		}
-		return nativeResumeWouldStart(existing, child, canContinue(), credential.ExecutionID)
-	}
+	// Read the launch receipt before the read-only gate and again under the command lock.
+	// A damaged receipt cannot prove the claim was never sent.
 	gate := func(existing *remote.LocalAction) error {
-		if err := refuse(existing); err != nil {
+		child, err := nativeResumeLaunchReceipt(session, card.TaskID, existing)
+		if err != nil {
+			return err
+		}
+		if err := refuse(existing, child); err != nil {
 			return err
 		}
 		if !command.JSON() {
 			return nil
 		}
-		if !wouldStart(existing) {
+		var continuation bool
+		if existing == nil || existing.Phase != "pending" || launchWouldStart(child, false) {
+			continuation = canContinue()
+		}
+		if !nativeResumeWouldStart(existing, child, continuation, credential.ExecutionID) {
 			return nil
 		}
 		return RefuseTerminalLauncher(launcher)
@@ -141,7 +134,13 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 		}
 	}
 	if journal.Value.Phase == "pending" {
-		return executeRemoteResume(saved.Input, saved.Options, saved.NewRound, messageFile, timeout, journal)
+		child, err := nativeResumeLaunchReceipt(session, card.TaskID, &journal.Value)
+		if err != nil {
+			return fail(err)
+		}
+		if !launchWouldStart(child, false) {
+			return executeRemoteResume(saved.Input, saved.Options, saved.NewRound, messageFile, timeout, journal)
+		}
 	}
 	if journal.Value.Phase == "complete" {
 		if !ownedStopped() || saved.CompletedExecution == "" || saved.CompletedExecution != credential.ExecutionID {
@@ -156,13 +155,23 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 			return fail(err)
 		}
 	}
-	if !canContinue() {
+	continuation := canContinue()
+	if !continuation {
 		if continuableErr != nil {
 			return fail(continuableErr)
 		}
 		if launcher != "" {
 			return fail(launchError("remote.launcher_requires_takeover"))
 		}
+	}
+	if journal.Value.Phase == "pending" {
+		// Keep ExecutionID so the next native decision reuses the unhanded launch receipt.
+		journal.Value.Result, journal.Value.Phase = nil, "prepared"
+		if err := journal.Save(); err != nil {
+			return fail(err)
+		}
+	}
+	if !continuation {
 		request, err := NotifyRemote(card.TaskID, text, "", "", true, timeout, options)
 		if err != nil {
 			return fail(err)
@@ -178,4 +187,20 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 
 func reportNativeReceipt(task string) int {
 	return startedExit("resume", board.Entry{TaskID: task}, "", LaunchPlan{}, LaunchOutcome{Replayed: true}, nil)
+}
+
+// nativeResumeLaunchReceipt reads the launch named by a pending command, including read errors.
+func nativeResumeLaunchReceipt(reader receiptReader, task string, existing *remote.LocalAction) (*remote.LocalAction, error) {
+	if existing == nil || existing.Phase != "pending" {
+		return nil, nil
+	}
+	var saved nativeResumeIntent
+	if err := json.Unmarshal(existing.Result, &saved); err != nil {
+		return nil, err
+	}
+	child, found, err := reader.PeekAction("task-launch", launchReceiptInput{task, saved.Input})
+	if err != nil || !found {
+		return nil, err
+	}
+	return &child, nil
 }

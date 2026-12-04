@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix (v2, resume) — A plain `kander resume` refused before its handoff now decides again when the same command is retried. It can queue a request for an executor that is running again and applies the checks of a first attempt. A retry after the handoff started still reconciles that attempt.
+
 - Fix (v2, resume) — New dispatch rounds check the timeout, message, evidence file and kind/binding shape before the handoff, without changing same-ID replays. `--base` alone defaults to `fix` and is refused before the handoff without fix evidence; use `--kind sync` for a round without review evidence. If the handoff succeeds but the round is not confirmed queued, exit 3 now names request inspection and a fresh `notify`; if the claim moved, it names only card and execution inspection and reporting to the user.
 
 - Fix (v2, resume) — A native continuation that resumes the recorded session now gets the resume prompt: it tells the agent that its session continues with its context in a new execution generation, to check the Git history and status of the current worktree, and to keep the worktrees of earlier generations intact. It no longer tells the agent that it is a fresh session without context. A takeover, a `session.mode: none` agent, and a fallback to a new session keep the takeover prompt. The one-line instruction is unchanged.

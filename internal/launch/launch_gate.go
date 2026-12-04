@@ -61,6 +61,9 @@ func nativeResumeWouldStart(existing, child *remote.LocalAction, canContinue boo
 	}
 	switch existing.Phase {
 	case "pending":
+		if launchWouldStart(child, false) {
+			return canContinue
+		}
 		return launchWouldStart(child, !saved.Input.Native)
 	case "complete":
 		// The receipt of an older execution is replayed; a later confirmed stop continues anew.
