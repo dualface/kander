@@ -452,7 +452,7 @@ The private credential registry retains a monotonic generation head even after r
 
 ### Optional launch rollback reason
 
-A client may send `Reason` with `ExecutionRollback`. The launcher constructs it from a stable failure code, phase and error summary, excluding the screen snapshot. Client and server each sanitize and truncate it on UTF-8 boundaries to at most 300 bytes; a shortened reason ends with `...` inside that bound. The server saves the result in the rolled-back execution record's `failure` field. Omitted reasons remain empty, preserving old-client behavior. Workspace preparation and receipt-recovery rollbacks send empty reasons. Takeover rollback uses `ExecutionRelease` without changing its decision text; existing unresolved reasons are unchanged. Screens remain in [private client diagnostics](launch-and-delivery.md#launch-failure-diagnostics), never in this new rollback reason.
+A client may send `Reason` with `ExecutionRollback`. The launcher constructs it from a stable failure code, phase and error summary, excluding the screen snapshot. Client and server each sanitize and truncate it on UTF-8 boundaries to at most 300 bytes; a shortened reason ends with `...` inside that bound. The server saves the result in the rolled-back execution record's `failure` field. Omitted reasons remain empty, preserving old-client behavior. Workspace preparation, receipt-recovery, and signal cancellations before `launchAgent` send empty rollback reasons. Takeover rollback uses `ExecutionRelease` without changing its decision text; existing unresolved reasons are unchanged. Screens remain in [private client diagnostics](launch-and-delivery.md#launch-failure-diagnostics), never in this new rollback reason.
 
 ## Hosts and start orders
 
