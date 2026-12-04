@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -126,6 +127,9 @@ func notifyRemoteRequest(task, message, messageFile, pane string, messageSet boo
 				return candidate, nil
 			}
 		}
+		if err := checkNotifyRoundShape(options.Kind, evidence); err != nil {
+			return out, err
+		}
 	}
 	// A replay above returned the request that exists. A new one is refused for an execution no
 	// message can reach, before a dispatch ID is chosen or the dispatch input is completed. A
@@ -179,4 +183,20 @@ func notifyRemoteRequest(task, message, messageFile, pane string, messageSet boo
 		key = "dispatch-proposal-" + hex.EncodeToString(digest[:])
 	}
 	return session.SendRequest(ctx, key, card.TaskID, request, logical)
+}
+
+// checkNotifyRoundShape refuses a new dispatch proposal whose evidence does not match its
+// effective kind before anything is sent, so the refusal leaves no request and no stored
+// refusal under the dispatch ID. Replays return before this check: a same-ID retry may omit
+// --kind and --evidence-file. Unknown kinds pass here and are refused by api.DispatchRequestKind.
+func checkNotifyRoundShape(kind string, evidence board.DispatchEvidence) error {
+	effective := cmp.Or(kind, "fix")
+	if board.CheckDispatchEvidenceShape(effective, evidence) == nil {
+		return nil
+	}
+	key := "remote.notify_round_shape_" + effective
+	if kind == "" {
+		key = "remote.notify_round_default_fix"
+	}
+	return &board.Error{Code: "board.dispatch_evidence_invalid", Message: config.Text(key)}
 }

@@ -265,5 +265,12 @@
   "remote.resume_round_claim_moved": "このコマンドが開始した実行はカードを保持していません。このラウンドは登録されませんでした。次のコマンドで現在のクレームと実行状態を確認し、ユーザーに報告してください。",
   "remote.resume_round_evidence_file": "<修正した証拠.json>",
   "remote.resume_round_message_file": "<メッセージファイル>",
-  "remote.resume_round_save_message": "送信前に、同じメッセージをメッセージファイルに保存してください。"
+  "remote.resume_round_save_message": "送信前に、同じメッセージをメッセージファイルに保存してください。",
+  "remote.notify_round_default_fix": "--kind を省略すると、このディスパッチラウンドは fix ラウンドです。--evidence-file に fix バインディングが必要で、wrap-up バインディングは指定できません。リクエストは送信されていないため、この拒否はディスパッチ ID を使用しません。レビュー証拠のないラウンドには --kind sync を追加し、レビュー指摘には --evidence-file で fix 証拠ファイルを指定してください。",
+  "remote.notify_round_shape_fix": "有効な kind は fix です。fix バインディングが必要で、wrap-up バインディングは指定できません。リクエストは送信されていないため、この拒否はディスパッチ ID を使用しません。レビュー証拠のないラウンドには --kind sync を使用し、レビュー指摘には --evidence-file で fix 証拠ファイルを指定してください。",
+  "remote.notify_round_shape_wrap-up": "有効な kind は wrap-up です。wrap-up バインディングが必要で、fix バインディングは指定できません。リクエストは送信されていないため、この拒否はディスパッチ ID を使用しません。--evidence-file で wrap-up バインディングを指定してください。",
+  "remote.notify_round_shape_sync": "有効な kind は sync です。fix や wrap-up の証拠は指定できません。リクエストは送信されていないため、この拒否はディスパッチ ID を使用しません。--evidence-file を省略してください。",
+  "remote.dispatch_proposal_shape_fix": "kind が fix の意図には evidence.fix が必要で、evidence.wrap_up は指定できません。提案は作成されていないため、この拒否はディスパッチ ID を使用しません。レビュー証拠がない場合は kind を sync に変更し、それ以外は evidence.fix を追加してください。意図ファイルの created_at と confirm_by を更新または削除し、kander dispatch prepare を再実行してください。",
+  "remote.dispatch_proposal_shape_wrap-up": "kind が wrap-up の意図には evidence.wrap_up が必要で、evidence.fix は指定できません。提案は作成されていないため、この拒否はディスパッチ ID を使用しません。意図ファイルに evidence.wrap_up を追加し、created_at と confirm_by を更新または削除して、kander dispatch prepare を再実行してください。",
+  "remote.dispatch_proposal_shape_sync": "kind が sync の意図には evidence を指定できません。提案は作成されていないため、この拒否はディスパッチ ID を使用しません。意図ファイルから evidence を削除し、created_at と confirm_by を更新または削除して、kander dispatch prepare を再実行してください。"
 }

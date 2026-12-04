@@ -324,6 +324,9 @@ func TestGitlessServiceCompletesDistributedWrapUpFromAnotherCheckout(t *testing.
 		t.Fatalf("proposal=%s requests=%+v", out.stdout, requests)
 	}
 	proposal := requests[0]
+	if proposal.Kind != api.RequestWrapUp || proposal.Dispatch.Kind != "wrap-up" {
+		t.Fatalf("proposal kind %q, dispatch kind %q", proposal.Kind, proposal.Dispatch.Kind)
+	}
 	prepared, err := s.holder.Project.DispatchAction(ctx, "prepare-published-wrap", s.task, "prepare", api.DispatchCommand{Input: proposal.Dispatch, CardRevision: proposal.CardRevision}, *s.credential.Claim())
 	if err != nil {
 		t.Fatal(err)

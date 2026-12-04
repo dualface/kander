@@ -100,6 +100,7 @@ kander resume --decision "user 2026-11-19: continue the stopped session" --messa
 ## Rejections
 
 - A resume that starts a new round and fails a local round precheck is refused before the handoff.
+- A resume that only queues (the executor is alive or its status is unknown) with dispatch options checks the evidence shape before sending, as `notify` does; a mismatch has the JSON code `board.dispatch_evidence_invalid`. For the same input, the round precheck of a resume that starts a new round gives the JSON code `failed`.
 
 - A task group `review/` card without a dispatch option, unless the takeover ends an unfinished start.
 - A card outside `review/` or `working/`, a native continuation of a card without a `SESSION` record, a launch that violates a card pin, a failed launch ("Taking Over with a New Session"), or a dispatch conflict.

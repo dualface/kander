@@ -265,5 +265,12 @@
   "remote.resume_round_claim_moved": "The execution started by this command no longer holds the card; this round was not queued. Inspect the current claim and execution status with the commands below, then report to the user.",
   "remote.resume_round_evidence_file": "<corrected-evidence.json>",
   "remote.resume_round_message_file": "<message-file>",
-  "remote.resume_round_save_message": "Save the same message in the message file before sending it."
+  "remote.resume_round_save_message": "Save the same message in the message file before sending it.",
+  "remote.notify_round_default_fix": "Without --kind this dispatch round is a fix round, which needs --evidence-file with a fix binding and no wrap-up binding. No request was sent, so this refusal does not use the dispatch ID. For a round without review evidence add --kind sync; for review findings pass the fix evidence file with --evidence-file.",
+  "remote.notify_round_shape_fix": "The effective kind is fix: a fix binding is required and a wrap-up binding is forbidden. No request was sent, so this refusal does not use the dispatch ID. For a round without review evidence use --kind sync; for review findings pass the fix evidence file with --evidence-file.",
+  "remote.notify_round_shape_wrap-up": "The effective kind is wrap-up: a wrap-up binding is required and a fix binding is forbidden. No request was sent, so this refusal does not use the dispatch ID. Pass --evidence-file with a wrap-up binding.",
+  "remote.notify_round_shape_sync": "The effective kind is sync: fix and wrap-up evidence are forbidden. No request was sent, so this refusal does not use the dispatch ID. Omit --evidence-file.",
+  "remote.dispatch_proposal_shape_fix": "A fix intent needs evidence.fix and no evidence.wrap_up. No proposal was created, so this refusal does not use the dispatch ID. For a round without review evidence change kind to sync; otherwise add evidence.fix. Update or remove created_at and confirm_by in the intent file, and run kander dispatch prepare again.",
+  "remote.dispatch_proposal_shape_wrap-up": "A wrap-up intent needs evidence.wrap_up and no evidence.fix. No proposal was created, so this refusal does not use the dispatch ID. Add evidence.wrap_up to the intent file, update or remove its created_at and confirm_by, and run kander dispatch prepare again.",
+  "remote.dispatch_proposal_shape_sync": "A sync intent cannot carry evidence. No proposal was created, so this refusal does not use the dispatch ID. Remove evidence from the intent file, update or remove its created_at and confirm_by, and run kander dispatch prepare again."
 }

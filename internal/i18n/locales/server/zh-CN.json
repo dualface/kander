@@ -265,5 +265,12 @@
   "remote.resume_round_claim_moved": "本命令启动的执行已不持有卡片，这一轮没有排入。请用以下命令查看当前认领与执行状态，然后报告用户。",
   "remote.resume_round_evidence_file": "<改正后的证据.json>",
   "remote.resume_round_message_file": "<消息文件>",
-  "remote.resume_round_save_message": "发送前，将同一消息保存到消息文件。"
+  "remote.resume_round_save_message": "发送前，将同一消息保存到消息文件。",
+  "remote.notify_round_default_fix": "未指定 --kind 时，此派发轮次为 fix 轮次，需要 --evidence-file 提供 fix 绑定，且不能带 wrap-up 绑定。本次拒绝没有发出请求，不占用派发 ID。无需审查证据的轮次请加 --kind sync；处理审查发现请用 --evidence-file 提供 fix 证据文件。",
+  "remote.notify_round_shape_fix": "有效 kind 为 fix：需要 fix 绑定，不能带 wrap-up 绑定。本次拒绝没有发出请求，不占用派发 ID。无需审查证据的轮次请改用 --kind sync；处理审查发现请用 --evidence-file 提供 fix 证据文件。",
+  "remote.notify_round_shape_wrap-up": "有效 kind 为 wrap-up：需要 wrap-up 绑定，不能带 fix 绑定。本次拒绝没有发出请求，不占用派发 ID。请用 --evidence-file 提供 wrap-up 绑定。",
+  "remote.notify_round_shape_sync": "有效 kind 为 sync：不能带 fix 或 wrap-up 证据。本次拒绝没有发出请求，不占用派发 ID。请省略 --evidence-file。",
+  "remote.dispatch_proposal_shape_fix": "kind 为 fix 的意图需要 evidence.fix，不能带 evidence.wrap_up。本次拒绝没有创建提案，不占用派发 ID。没有审查证据时请把 kind 改为 sync，否则请补 evidence.fix。请更新或删去意图文件中的 created_at 与 confirm_by，再运行 kander dispatch prepare。",
+  "remote.dispatch_proposal_shape_wrap-up": "kind 为 wrap-up 的意图需要 evidence.wrap_up，不能带 evidence.fix。本次拒绝没有创建提案，不占用派发 ID。请在意图文件中补 evidence.wrap_up，更新或删去其中的 created_at 与 confirm_by，再运行 kander dispatch prepare。",
+  "remote.dispatch_proposal_shape_sync": "kind 为 sync 的意图不能带 evidence。本次拒绝没有创建提案，不占用派发 ID。请删去意图文件中的 evidence，更新或删去其中的 created_at 与 confirm_by，再运行 kander dispatch prepare。"
 }

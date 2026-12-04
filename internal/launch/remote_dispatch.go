@@ -154,6 +154,11 @@ func runRemoteDispatch(a dispatchArguments, cfg *config.Config) int {
 		if err := remote.CheckRequestMessage(act.Input.Message); err != nil {
 			return fail(err)
 		}
+		// A new proposal only: the replay above returns the stored proposal unchecked. A
+		// refusal here creates nothing, so it does not use the dispatch ID.
+		if board.CheckDispatchEvidenceShape(act.Input.Kind, act.Input.Evidence) != nil {
+			return fail(&board.Error{Code: "board.dispatch_evidence_invalid", Message: config.Text("remote.dispatch_proposal_shape_" + act.Input.Kind)})
+		}
 		kind, err := api.DispatchRequestKind(act.Input.Kind)
 		if err != nil {
 			return fail(err)
