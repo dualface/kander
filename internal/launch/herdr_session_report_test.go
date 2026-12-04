@@ -20,7 +20,7 @@ func TestHerdrCodexDiscoversAndPersistsWithoutNativeHook(t *testing.T) {
 	}
 	for _, reportAvailable := range []bool{true, false} {
 		t.Run(fmtBool(reportAvailable), func(t *testing.T) {
-			freezeClock(t)
+			realTimeVirtualSleepClock(t)
 			root, home, bin := setupBoard(t)
 			log := installHerdr(t, root, bin)
 			t.Setenv("CODEX_THREAD_ID", "orchestrator-session")
@@ -73,6 +73,23 @@ func TestHerdrCodexDiscoversAndPersistsWithoutNativeHook(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Session-report deadlines use the injected clock but are consumed as real time
+// by the terminal layer, so this clock must not fall behind real time.
+func realTimeVirtualSleepClock(t *testing.T) {
+	t.Helper()
+	var extra time.Duration
+	nowFn = func() time.Time { return time.Now().Add(extra) }
+	sleepFn = func(d time.Duration) {
+		if d > 0 {
+			extra += d
+		}
+	}
+	t.Cleanup(func() {
+		nowFn = time.Now
+		sleepFn = time.Sleep
+	})
 }
 
 func fmtBool(value bool) string {
