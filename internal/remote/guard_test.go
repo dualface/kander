@@ -380,40 +380,53 @@ func TestGuardWriteAllowsAnExecutionWithoutTaskCredential(t *testing.T) {
 		g.silent()
 		absent(t, filepath.Join(g.home, "client-id"))
 	})
-	for name, edit := range map[string]func(*remote.Credential){
-		"coordinator credential":     func(c *remote.Credential) { c.ResourceKind = "group" },
-		"another project credential": func(c *remote.Credential) { c.ProjectID = config.ProjectIDForName("another-project") },
-	} {
+	// Each credential matches the checkout in every field but the one under test, server URL
+	// included, so only that field keeps it from being a task credential. The control case
+	// without an edit is a task credential and is refused while the service is unreachable.
+	cases := map[string]struct {
+		edit    func(*remote.Credential)
+		release bool
+	}{
+		"coordinator credential":     {edit: func(c *remote.Credential) { c.ResourceKind = "group" }},
+		"another project credential": {edit: func(c *remote.Credential) { c.ProjectID = config.ProjectIDForName("another-project") }},
+		"released credential":        {release: true},
+		"control: task credential":   {},
+	}
+	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {
 			g := newGuardCheckout(t, guardProject)
 			claims := g.claims()
-			claims.credential(claims.claim("other", claims.clientID, execution), execution, edit)
-			g.writeConfig(guardProject, closedURL(t))
+			closed := closedURL(t)
+			claims.credential(claims.claim("other", claims.clientID, execution), execution, func(c *remote.Credential) {
+				c.ServerURL = closed
+				if test.edit != nil {
+					test.edit(c)
+				}
+			})
+			if test.release {
+				// The release marker beside a credential file is what Credentials skips.
+				marked := false
+				_ = filepath.WalkDir(filepath.Join(g.home, "executions"), func(path string, entry os.DirEntry, err error) error {
+					if err == nil && !entry.IsDir() && strings.HasSuffix(path, ".json") {
+						marked = os.WriteFile(strings.TrimSuffix(path, ".json")+".released", []byte("released\n"), 0o600) == nil
+					}
+					return nil
+				})
+				if !marked {
+					t.Fatal("no credential file to mark")
+				}
+			}
+			g.writeConfig(guardProject, closed)
 			t.Setenv(remote.EnvExecutionID, execution)
-			g.run("--json", "source.go").allowed(t, filepath.Join(g.dir, "source.go"))
+			result := g.run("--json", "source.go")
+			if test.edit == nil && !test.release {
+				result.refused(t, remote.CodeUnreachable)
+				return
+			}
+			result.allowed(t, filepath.Join(g.dir, "source.go"))
 			g.silent()
 		})
 	}
-	t.Run("released credential", func(t *testing.T) {
-		g := newGuardCheckout(t, guardProject)
-		claims := g.claims()
-		claims.held("released", execution)
-		// The release marker beside a credential file is what Credentials skips.
-		marked := false
-		_ = filepath.WalkDir(filepath.Join(g.home, "executions"), func(path string, entry os.DirEntry, err error) error {
-			if err == nil && !entry.IsDir() && strings.HasSuffix(path, ".json") {
-				marked = os.WriteFile(strings.TrimSuffix(path, ".json")+".released", []byte("released\n"), 0o600) == nil
-			}
-			return nil
-		})
-		if !marked {
-			t.Fatal("no credential file to mark")
-		}
-		g.writeConfig(guardProject, closedURL(t))
-		t.Setenv(remote.EnvExecutionID, execution)
-		g.run("--json", "source.go").allowed(t, filepath.Join(g.dir, "source.go"))
-		g.silent()
-	})
 }
 
 // B6: local data that cannot be read fails without asking the service.
