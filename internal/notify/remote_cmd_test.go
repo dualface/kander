@@ -92,6 +92,35 @@ func TestRemoteNotifyCommandQueuesWithoutLocalBoardOrTerminal(t *testing.T) {
 	}
 }
 
+// A dispatch round whose evidence does not match its kind is refused before anything is sent.
+func TestRemoteNotifyCommandRefusesAMismatchedShapeWithJSON(t *testing.T) {
+	project, card, _, _ := remoteNotifyFixture(t, "notify-json-shape")
+	grant, err := project.Claim(t.Context(), "", card.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "holder", ExecutionID: "notify-holder", Owner: "claude", Start: &api.StartInput{Session: "claude notify", Window: "tmux:$1:@1:%1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := project.Execution(t.Context(), "", card.TaskID, api.ExecutionUpdate{Action: api.ExecutionConfirm}, client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}); err != nil {
+		t.Fatal(err)
+	}
+	evidence := filepath.Join(t.TempDir(), "fix.json")
+	if err := os.WriteFile(evidence, []byte(`{"fix":{"batch_id":"x"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := commandtest.Capture(func() int {
+		return commandtest.Run(NewCommand(), "--json", "--kind", "sync", "--base", strings.Repeat("a", 40), "--evidence-file", evidence, "--message", "Sync", card.TaskID)
+	})
+	var refusal struct {
+		Error struct{ Code string } `json:"error"`
+	}
+	if code != 1 || stdout != "" || json.Unmarshal([]byte(stderr), &refusal) != nil || refusal.Error.Code != "board.dispatch_evidence_invalid" {
+		t.Fatalf("exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
+	}
+	requests, err := project.Requests(t.Context(), card.TaskID)
+	if err != nil || len(requests) != 0 {
+		t.Fatalf("requests: %+v %v", requests, err)
+	}
+}
+
 // The refusals of notify keep their codes with --json: an unfinished start has the board code that
 // kander dispatch prepare gives it, a self-claimed execution the generic failure.
 func TestRemoteNotifyCommandRefusalsWithJSON(t *testing.T) {

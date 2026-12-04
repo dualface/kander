@@ -103,7 +103,6 @@ func TestRemoteNotifyRequestKindFollowsTheDispatch(t *testing.T) {
 		{"fix", "Fix the finding", DispatchOptions{ID: "kind-fix", Kind: "fix", Base: f.reviewed.Commit, EvidenceFile: f.evidence}, api.RequestFix, "fix"},
 		{"default kind", "Fix by default", DispatchOptions{ID: "kind-default", Base: f.reviewed.Commit, EvidenceFile: f.evidence}, api.RequestFix, "fix"},
 		{"sync", "Sync the branch", DispatchOptions{ID: "kind-sync", Kind: "sync", Base: sha}, api.RequestSync, "sync"},
-		{"wrap-up", "Wrap up the delivery", DispatchOptions{ID: "kind-wrap-up", Kind: "wrap-up", Base: sha}, api.RequestWrapUp, "wrap-up"},
 	} {
 		request, err := NotifyRemote(f.task, tc.message, "", "", true, 120, tc.options)
 		if err != nil || request.Kind != tc.kind {
@@ -131,7 +130,6 @@ func TestRemoteDispatchProposalKindEqualsTheDispatchKind(t *testing.T) {
 	}{
 		{"fix", f.reviewed.Commit, fix},
 		{"sync", strings.Repeat("a", 40), board.DispatchEvidence{}},
-		{"wrap-up", strings.Repeat("a", 40), board.DispatchEvidence{}},
 	} {
 		input := board.DispatchInput{ID: "proposal-" + tc.kind, TaskID: f.task, Kind: tc.kind, Base: tc.base, Message: "Propose " + tc.kind, Evidence: tc.evidence}
 		raw, err := json.Marshal(input)
@@ -248,7 +246,14 @@ func TestRequestCommandPrintsNoteAndWrapUpKinds(t *testing.T) {
 	if code := runRequest([]string{f.task, "note", "status", "only"}); code != 0 {
 		t.Fatalf("request note: exit %d", code)
 	}
-	if _, err := NotifyRemote(f.task, "Deliver it", "", "", true, 120, DispatchOptions{ID: "output-wrap-up", Kind: "wrap-up", Base: strings.Repeat("a", 40)}); err != nil {
+	// The server does not check wrap-up evidence when a proposal is created, so a minimal
+	// wrap-up binding gives a stored wrap-up request.
+	card, err := f.session.Project.Show(t.Context(), f.task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := board.DispatchInput{ID: "output-wrap-up", TaskID: f.task, Kind: "wrap-up", Base: strings.Repeat("a", 40), Message: "Deliver it", Evidence: board.DispatchEvidence{WrapUp: &board.DispatchWrapUpBinding{}}}
+	if _, err := f.session.Project.CreateRequest(t.Context(), "output-wrap-up", f.task, api.NewCollabRequest{Kind: api.RequestWrapUp, Message: input.Message, Dispatch: &input, CardRevision: card.Revision, TargetGeneration: card.Claim.Generation}); err != nil {
 		t.Fatal(err)
 	}
 	stored := f.requests(t)
@@ -294,7 +299,6 @@ func TestRemoteResumeThatBecomesANotifyKeepsTheRequestKind(t *testing.T) {
 	}{
 		{"plain", []string{"--message", "Continue with the group branch"}, api.RequestNote},
 		{"sync", []string{"--message", "Sync the branch", "--dispatch-id", "resume-sync", "--kind", "sync", "--base", strings.Repeat("a", 40)}, api.RequestSync},
-		{"wrap-up", []string{"--message", "Wrap up", "--dispatch-id", "resume-wrap-up", "--kind", "wrap-up", "--base", strings.Repeat("a", 40)}, api.RequestWrapUp},
 	} {
 		code, out := captureStdout(t, func() int { return RunResumeRemote(append(tc.args, f.task)) })
 		var request api.CollabRequest
