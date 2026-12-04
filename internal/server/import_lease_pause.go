@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/fs"
 )
 
@@ -35,7 +36,12 @@ func (p *project) takeImportPause() time.Time {
 // the same as if every holder had renewed throughout. A lease that had lapsed
 // before the import took the lock stays lapsed. While the publication intent
 // remains, the board must keep the digest the intent names for its recovery,
-// so nothing is written and the restart settles the leases instead. A failed
+// so nothing is written and the restart settles the leases instead. Nothing is
+// written either while a prepared board transaction names the service group,
+// or when the unfinished transactions cannot be read: such a transaction may
+// have staged one of these lease files, and its replay needs the bytes it
+// recorded. The recovery that replays it, in process or at the next start,
+// settles the claims and gives every active lease at least one TTL. A failed
 // write is logged and never changes the import result, which may already be
 // published.
 func (p *project) pauseImportLeases(lockedAt time.Time) {
@@ -50,6 +56,16 @@ func (p *project) pauseImportLeases(lockedAt time.Time) {
 	}
 	if pending {
 		p.log().Warn("board import left leases unpaused until its publication is recovered", "held", held)
+		return
+	}
+	// Every board transaction starts under mu, so none can become prepared
+	// between this check and the writes below.
+	if err := board.RequireNoPendingFor(p.board, serviceGroup); err != nil {
+		if isPendingBoardTransaction(err) {
+			p.log().Warn("board import left leases unpaused until the unfinished board transaction is recovered", "held", held, "error", err)
+		} else {
+			p.log().Error("board import left leases unpaused: unfinished board transactions unreadable", "held", held, "error", err)
+		}
 		return
 	}
 	_ = p.extendActiveLeases(func(expires time.Time) (time.Time, bool) {

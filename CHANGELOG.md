@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix (v2, server) — A board import into a project with an unfinished board transaction that names the service group no longer moves the lease expiries when it releases the project lock. The pause rewrote lease files that the transaction had staged, so the transaction could not be replayed: the project refused claims and renewals and did not open after a restart until the files were repaired by hand. The server now logs a warning and leaves the leases to the recovery that replays the transaction, which gives every active lease at least one TTL; when the unfinished transactions cannot be read, it logs an error and the next start settles the leases.
+
 - Fix (v2, start, resume) — A start, native continuation, or takeover through the service now reports `superseded` and exits 0 when an adoption or takeover ended its attempt first, including delivery unknown after the launch command was sent, an attempted pane prompt, and a refused start confirmation after the agent launched. These cases no longer print `started-unresolved` with exit status 3 or ask to stop an adopted executor by hand. A rejected pane prompt now asks to answer the dialog in the kept pane and follow the next steps printed, or to run the agent CLI once when the pane was closed; it no longer asks to retry `kander start`. The custom-agent documentation now distinguishes pane and discovery failures that roll back from those that keep the executor.
 
 - Fix (v2, resume) — A plain `kander resume` refused before its handoff now decides again when the same command is retried. It can queue a request for an executor that is running again and applies the checks of a first attempt. A retry after the handoff started still reconciles that attempt.
