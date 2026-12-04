@@ -2,7 +2,7 @@
 
 In v2 the board lives in the server's data directory, and a task document reaches it only through `kander update` sent to the service. A `kanban/` directory in a project checkout is at most a legacy v1 board, which is migration input only; a file written there changes nothing on the board.
 
-`kander guard-write` is a check for the pre-write hooks of an agent (PreToolUse, etc.) to call. It refuses a write to the `kanban/` directory of the main worktree before it happens. In a task process (`KANDER_EXECUTION_ID` is set) it also checks that the card's claim still belongs to that execution. A race still exists between the check and the external write, so it is only an auxiliary check. Agents publish card documents with `kander update` through the service ([Card transactions](card-transactions.md)); a hook pass must not be treated as an atomic write guarantee.
+`kander guard-write` is a check for the pre-write hooks of an agent (PreToolUse, etc.) to call. In a checkout bound to a service project it refuses a write to the `kanban/` directory of the main worktree before it happens. In a task process (`KANDER_EXECUTION_ID` is set and this host holds a task credential of that execution) it also confirms with the service that the card's claim still belongs to that execution. An unbound checkout and a process that is not a task process are decided from local facts only: the guard sends no request, starts no server or worker, and creates no file in the client directory, so the hook keeps working while the service is down for everything that has no claim to lose. A race still exists between the check and the external write, so it is only an auxiliary check. Agents publish card documents with `kander update` through the service ([Card transactions](card-transactions.md)); a hook pass must not be treated as an atomic write guarantee.
 
 ## Commands
 
@@ -11,23 +11,27 @@ kander guard-write <path>
 ```
 
 - Exit code `0`: pass. Standard output is empty; with `--json`, it is one object with `path` (absolute) and `allowed` (true).
-- Exit code `1`: reject, or the check could not run. The reason is on stderr; with `--json`, it is the error object.
+- Exit code `1`: reject, or the check could not run, including a task process whose claim cannot be confirmed because the service is unreachable. The reason and the next step are on stderr; with `--json`, it is the error object.
 - Exit code `2`: usage error.
 
-Decision rules, in order; the first row that applies decides:
+Decision rules, in order; the first row that applies decides. Every row before the last one uses local facts only and never contacts the service:
 
-| Situation | Result |
-| --- | --- |
-| An argument error | Exit 2, `usage` |
-| The checkout is not bound to a service project | Exit 1, `not_configured` |
-| The service session cannot be opened (the service is unreachable, or it refuses the project registration) | Exit 1, `unreachable` or the service code |
-| The target, made absolute against the current directory, is the main worktree's `kanban/` or below it | Reject, exit 1: "Publish task documents with kander update through the service." This also applies to an execution that holds its claim |
-| `KANDER_EXECUTION_ID` is set, and the local credentials of this host cannot be read | Exit 1 |
-| `KANDER_EXECUTION_ID` names a task credential that is not lost, and the card's claim still stands and names its generation, execution, and client | Pass |
-| `KANDER_EXECUTION_ID` names a task credential, but the credential is lost, or the card's claim no longer stands or names another generation, execution, or client | Reject, exit 1, `lease_invalid` (a failed card read reports its own code) |
-| `KANDER_EXECUTION_ID` is unset, or names no task credential (chat, issue takeover, and orchestrator sessions) | Pass |
+| Step | Situation | Result |
+| --- | --- | --- |
+| 1 | An argument error | Exit 2, `usage` |
+| 2 | The configuration cannot be read: a scope `config.json` or project overlay exists but is unreadable or invalid. A missing scope file is no error; the project overlay may still bind the checkout | Exit 1 |
+| 3 | The checkout is not bound: the effective configuration has no `project.name` | Pass, for every path, the main worktree's `kanban/` included |
+| 4 | The target, made absolute against the current directory, is the main worktree's `kanban/` or below it | Reject, exit 1: "Publish task documents with kander update through the service." This also applies to a task process whose claim stands |
+| 5 | `KANDER_EXECUTION_ID` is unset or empty | Pass |
+| 6 | The local data is read in this order: the client directory path cannot be determined (for example a relative `KANDER_CLIENT_HOME`): exit 1. The client directory does not exist: pass. Its `client-id` does not exist: pass. `client-id` is damaged: exit 1. A credential file cannot be read or is damaged: exit 1. No task credential matches (chat, issue takeover, and orchestrator sessions): pass | As listed; nothing is created |
+| 7 | A matching task credential is marked lost on this host | Reject, exit 1, `lease_invalid`; the message names the first lost task, the execution, and the recorded reason, says that the execution lost the claim, and asks to stop writing and report to the user |
+| 8 | Otherwise the guard opens a service session with the configuration of step 2 and confirms every matching task credential in task ID order; the first failure decides | The service is unreachable: reject, exit 1, `unreachable`, with a message that names the task and the service URL, says that the claim cannot be confirmed and that an execution that was taken over must not write, and gives the next step (`kander server status` for a local server, otherwise the service operator; retry once it is back, stop writing if the task was taken over). Another refusal of the service: exit 1 with its code. A card whose claim no longer stands or names another generation, execution, or client: exit 1, `lease_invalid`. Every claim still belongs to the execution: pass |
 
-A task credential is one in the client directory of this host with that execution ID, no resource kind, and the project, server URL, and client ID of the current session.
+A task credential is a credential record in the client directory of this host with the execution ID of `KANDER_EXECUTION_ID`, no resource kind, the project ID derived from `project.name`, the server URL of the configuration, and the client ID read from the client directory's `client-id`. A credential with a `.released` marker does not count. One execution may hold task credentials for several cards, because a task process that claims another card keeps its execution ID; each of them must pass, so the process may write in the worktree of any of them.
+
+An unbound checkout does not protect the main worktree's `kanban/`: a project that is not bound may not use Kander at all, and a v1 board there is only input for `kander server import`.
+
+Confirming the claims of a task process uses an ordinary service session with the command's budget of 2 minutes. A refused connection fails after about 1.4 seconds of client retries, but a service that drops packets may keep the guard waiting for up to about 2 minutes, which can exceed the timeout of an agent hook; what happens after a hook timeout depends on the agent.
 
 The guard locates no board: it never reads `KANBAN_DIR`, a state directory, a card, or a legacy `<task-id>.md` file. The `kanban/` it refuses is the one in the main worktree of the repository of the current directory (the first entry of `git worktree list`), or the one in the current directory when that is not in a Git repository. A `kanban/` in a task worktree or in another repository is not refused.
 
@@ -54,7 +58,7 @@ The repository provides the sample script [`scripts/guard-kanban-write.sh`](../s
 
 The script reads the hook JSON from stdin and hands `tool_input.file_path` to `kander guard-write`; on rejection, it blocks the current tool call with exit code 2 and echoes the reason back to the Agent.
 
-The script turns every non-zero exit of `kander guard-write` into exit code 2. In an unbound checkout, or while the service is unreachable, it therefore blocks every `Write` and `Edit` call. Register the hook only in a checkout bound with `kander init`.
+The script turns every non-zero exit of `kander guard-write` into exit code 2. It does not block writes in an unbound checkout, and while the service is unreachable it does not block a process that is not a task process. It does block a task process while the service is unreachable, because the claim cannot be confirmed; the refusal names the reason and the next step.
 
 Write mechanisms in `Bash` such as redirection, heredocs, and `sed -i` cannot have their target paths reliably reconstructed from the tool arguments, so the hook does not cover them; Kander's internal writes also do not go through this hook. Concurrency and recovery guarantees are carried by the per-task-ID controlled write transactions.
 
