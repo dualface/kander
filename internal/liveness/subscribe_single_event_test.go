@@ -645,6 +645,12 @@ func TestSingleEventTerminalEventsMatchFollow(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run(test.event, func(t *testing.T) {
+			if test.readStatus == "recoverable" {
+				// The unfinished transaction is retried within the unavailable
+				// window; crossing the window on each failure lets the second
+				// read end the subscription without a 30-second wait.
+				installFailureCrossesWindow(t)
+			}
 			run := func(follow bool) ([]groupEvent, string) {
 				root, opts, id := factsMember(t)
 				opts.Refresh, opts.Heartbeat = .25, 3600

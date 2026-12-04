@@ -10,17 +10,17 @@ import (
 	"time"
 )
 
-// contentionStep scripts one read: a lock wait timeout that first advances the
-// fake clock by advance, or a real read when timeout is false.
+// contentionStep scripts one read: a failure that first advances the fake
+// clock by advance and then returns fail, or a real read when fail is nil.
 type contentionStep struct {
-	timeout bool
+	fail    error
 	advance time.Duration
 }
 
 func readOK() contentionStep { return contentionStep{} }
 
 func lockTimeout(advance time.Duration) contentionStep {
-	return contentionStep{timeout: true, advance: advance}
+	return contentionStep{fail: fmt.Errorf("board lock: %w", context.DeadlineExceeded), advance: advance}
 }
 
 type contentionScript struct {
@@ -60,7 +60,7 @@ func installContention(t *testing.T, script *contentionScript) {
 		if call <= len(script.steps) {
 			step = script.steps[call-1]
 		}
-		if step.timeout {
+		if step.fail != nil {
 			script.clock = script.clock.Add(step.advance)
 		}
 		hook := script.onCall
@@ -68,12 +68,32 @@ func installContention(t *testing.T, script *contentionScript) {
 		if hook != nil {
 			hook(call)
 		}
-		if step.timeout {
-			return subscriptionFacts{observedAt: script.now().UTC()}, fmt.Errorf("board lock: %w", context.DeadlineExceeded)
+		if step.fail != nil {
+			return subscriptionFacts{observedAt: script.now().UTC()}, step.fail
 		}
 		return oldRead(s, ctx, root)
 	}
 	t.Cleanup(func() { nowFn, readSubscriptionFacts = oldNow, oldRead })
+}
+
+// installFailureCrossesWindow keeps real reads but advances the fake clock by
+// the whole unavailable window after each failed one, so a tolerated failure
+// earns exactly one retry and the second one ends the subscription.
+func installFailureCrossesWindow(t *testing.T) *contentionScript {
+	t.Helper()
+	script := &contentionScript{}
+	installContention(t, script)
+	realRead := readSubscriptionFacts
+	readSubscriptionFacts = func(s *subscription, ctx context.Context, root string) (subscriptionFacts, error) {
+		facts, err := realRead(s, ctx, root)
+		if err != nil {
+			script.mu.Lock()
+			script.clock = script.clock.Add(subscriptionContentionLimit)
+			script.mu.Unlock()
+		}
+		return facts, err
+	}
+	return script
 }
 
 func noReadError(t *testing.T, events runtimeEvents) {
