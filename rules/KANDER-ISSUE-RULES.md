@@ -14,7 +14,7 @@ It complements `KANDER-KANBAN-RULES.md`, which owns the board, and `KANDER-TASK-
 
 ## Takeover Sequence
 
-A takeover session investigates before anything is written. The evidence files are local copies under `kanban/.kander/caches/triage/<owner>-<repo>-<number>/`: the machine-readable `issue.json` and the readable `issue.md`.
+A takeover session investigates before anything is written. The evidence files are local copies in this host's private client data for the project; the takeover prompt gives their absolute paths: the machine-readable `issue.json` and the readable `issue.md`.
 
 1. Read the evidence, then investigate against the current repository: reproduce, refute, or bound the report. Never change code; a takeover is investigation and card creation, not implementation.
 2. Present the findings and a proposed scope to the user, and wait for the user's response.
@@ -82,7 +82,7 @@ After a published or equivalent result, ask about closing per step 4 in every mo
 Constraints on writes and recovery:
 
 - All writes go through these controlled commands, never direct `gh api`, `gh issue comment`, or `gh issue close`.
-- Private durable records under `kanban/.kander/issue-results/v1/` coordinate local sessions and survive restarts. Never delete, edit, prune, or clear them to unblock a retry.
+- The service keeps the durable result records of the project (inspection, publication intents, decisions), and this host keeps private receipts that recover an interrupted save. Never delete, edit, prune, or clear either to unblock a retry.
 - Unchanged completion documents (SUMMARY, acceptance, report) plus unchanged delivery SHAs prohibit another publication even if the assessment changes; reference the existing comment instead. Review old records when assessing and preserve unchanged criterion outcomes.
 - An interrupted or failed send whose comment cannot be matched remotely stays uncertain and blocks further publication; transport errors, timeouts, and response mismatches stay uncertain even when a later read still shows the issue open. Report the uncertainty; absence is not proof of failure. An explicit provider rejection is recorded as `rejected`: fix the cause, inspect again, and retry. A rejected close needs fresh explicit reconsideration (`reconsider:true`); a new yes that overrides a prior no without that flag is an error.
 - Independent machines or boards share no locks, so cross-machine writes can duplicate and a remote change between the final check and the mutation stays a race. Never claim exactly-once or atomic conditional closure; report actual outcomes and uncertainties truthfully.

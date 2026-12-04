@@ -38,7 +38,7 @@ kander check overlap --source origin/develop --json
 
 ## Preconditions
 
-- `check` needs a located board. `delivery` and `overlap` are board-free and run in any Git worktree; `delivery` rejects a non-ancestor base.
+- `check` needs a checkout bound to a service project (`kander init`) and a reachable service. `delivery` and `overlap` are board-free and run in any Git worktree; `delivery` rejects a non-ancestor base.
 
 ## Effects
 

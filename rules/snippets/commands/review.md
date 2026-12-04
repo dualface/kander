@@ -100,7 +100,7 @@ kander review confirm /tmp/worktree publication-1 20261118-example-task
 ## Preconditions
 
 - The target must be a clean Git worktree, and base must be an ancestor of commit.
-- Without `--task`, no board is located. With `--task`, flags precede CWD, repeated task IDs are deduplicated, and the board is located from the target CWD. Cards must be working/review directory cards with one language and compatible task group membership.
+- Every form needs a checkout bound to a service project (`kander init`), except an evidence subcommand that only prints its schema (`--schema`). Without `--task`, no card is read. With `--task`, flags precede CWD, repeated task IDs are deduplicated, the cards are read through the bound service project, and the session opens with the repository of the target CWD, which receives the reviewed commits when the project has a Git remote. Cards must be working/review directory cards with one language and compatible task group membership.
 - Task-bound review requires an explicit batch ID. A new batch also requires a JSON requirements file with exactly the keys `PMQA` and `Security`, each valued `required` or `N/A: <reason>`. Resolve these from user/project rules and stage policies; the file records that decision and grants no approval.
 - When the project policy has a revision above 0, a new batch that writes `N/A: <reason>` for a role whose `review_stages.<scale>.<role>` is `required` must name, for that role, a decision record on one of its members: `--requirement-decision`, or `requirement_decisions` in `plan`/`extend-plan`. The scale is `large` when any member is `SIZE: large` (a card without `SIZE`: small for a file card, large for a directory card). A `skip` role written `required` and an `auto` role need no decision.
 

@@ -39,7 +39,7 @@ kander new --large --language en bug example-slug Fix the example
 
 ## Preconditions
 
-- A located board; the task ID must be unique across the board.
+- A checkout bound to a service project (`kander init`) and a reachable service; the task ID must be unique across the board.
 
 ## Effects
 

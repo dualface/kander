@@ -32,7 +32,7 @@ kander show --document plan.md 20261118-example-task
 
 ## Preconditions
 
-- A located board that contains the card, in any state.
+- A checkout bound to a service project (`kander init`) and a reachable service; the project holds the card, in any state.
 - A legacy file card has only `spec.md`; any other document reports as missing until offline `kander server maintain --project NAME` migrates the card.
 
 ## Effects

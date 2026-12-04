@@ -45,7 +45,7 @@ kander list --json --agent-status
 
 ## Preconditions
 
-- A located board.
+- A checkout bound to a service project (`kander init`) and a reachable service.
 
 ## Effects
 
@@ -55,7 +55,7 @@ kander list --json --agent-status
 
 - Without `--json`: one row per card: state, task ID, title, and owner or current claim. When another page exists, stderr prints its cursor.
 - With `--json`: one object, `schema_version` 1:
-  - Top level: `schema_version` (integer), `change_token` (string), `generated_at` (string, RFC 3339, UTC), `root` (string, absolute board directory), `tasks` (array).
+  - Top level: `schema_version` (integer), `change_token` (string), `generated_at` (string, RFC 3339, UTC), `root` (string, the service location of the project, `kander-server:<project>/`), `tasks` (array).
   - The server event position is `cursor`. With another page, `next_cursor` is the token for `--cursor`. It is not an event cursor.
   - Each task: `task_id`, `title`, `state`, `size`, `type`, `task_group`, `owner`, `submitter`, `assignee`, `session`, `window`, `launcher`, `created_at`, `started_at`, `finished_at`, `result` (strings; a missing value is `""`, never an omitted key), `revision` (integer, the revision of `kander show --json`), `agent` (object or `null`).
   - `owner` is the executing agent, `submitter` is the submission identity, and `assignee` is the person currently responsible.

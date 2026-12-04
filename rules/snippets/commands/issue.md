@@ -53,7 +53,7 @@ kander issue result 42 --card 20261118-example-task --action inspect
 
 ## Preconditions
 
-- The GitHub CLI is installed and authenticated; `--repo` or a resolvable repository. `import`, `triage`, and `result` need a located board.
+- The GitHub CLI is installed and authenticated; `--repo` or a resolvable repository. `import`, `triage`, and `result` need a checkout bound to a service project (`kander init`) and a reachable service.
 - `result`: the issue's work set is ready, meaning every member is in `done/` or in `archived/` with `RESULT: completed`.
 
 ## Effects

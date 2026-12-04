@@ -8,15 +8,11 @@
 
 ## Storage and Location
 
-- `kanban/` is machine-local shared data, not committed to Git; its single instance lives in the main worktree root and serves only agents on the same host and file system. Task worktrees create no copies, mirrors, or symlinks; remote agents cannot see it. Symlinks, junctions, and other reparse points are always unsafe entries, and any failed safety check stops the operation; bypassing it with a file manager or plain path APIs is forbidden.
-- Lookup order: `KANBAN_DIR` (tests, non-Git projects, explicit overrides only), then `kanban/` in the main worktree of the current Git repository, then upward search from the current directory. From any worktree of a Git project:
-
-```sh
-MAIN_WORKTREE="$(git worktree list --porcelain | sed -n '1s/^worktree //p')"
-KANBAN_DIR="$MAIN_WORKTREE/kanban"
-```
-
-- Board operations create no branches, commits, pushes, or reviews; the code task a card represents still follows project rules. Committing `kanban/` or modifying the project `.gitignore` to propagate it is forbidden.
+- The board of a project lives in the data directory of its server, one board per project. It is not part of any checkout and is never committed to Git. A checkout reaches it only through the service: `kander init` binds the checkout to a service project (`snippets/commands/init.md`), and every board command sends its request to that service. No board command reads or writes a board directory on the client; `KANBAN_DIR` selects no client board.
+- Host-private client data (execution credentials, receipts, caches, issue takeover evidence) lives in this host's client directory, never in a checkout. Task worktrees create no copies, mirrors, or symlinks of it.
+- Symlinks, junctions, and other reparse points are always unsafe entries, and any failed safety check stops the operation; bypassing it with a file manager or plain path APIs is forbidden.
+- A `kanban/` directory in a checkout is at most a paused v1 board: explicit input for `kander server import` only (`snippets/commands/server.md`). The v1 lookup order (`KANBAN_DIR`, then `kanban/` in the main worktree, then an upward search) only selects the default source of that import. Never commit it or add it to the project `.gitignore`.
+- Board operations create no branches, commits, pushes, or reviews; the code task a card represents still follows project rules.
 
 ## Command Contract
 
