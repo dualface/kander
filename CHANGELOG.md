@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix (v2, docs, rules) — The rules now distinguish the two completion paths for explicit N/A review plans. A plan whose roles are all N/A but whose base and target are full SHAs, such as a change to Markdown files only, closes on its target and integrates from `review/` like a reviewed plan. Only a plan whose base and target are `N/A` completes from `working/` without publishing a delivery. In a project bound to a repository, a card without a delivery commit uses that N/A target plan; other cards need a final integration receipt for their current generation. No behavior changes.
+
 - Fix (v2, server) — A same-key retry of a pending receipt now returns `not_ready` while a prepared board transaction names the service group, without running the operation or replacing its staged receipt. Previously a retry could make recovery fail with `board.transaction_conflict` and prevent the project from opening on restart.
 
 - Fix (v2, server) — A project that fails to open no longer prevents server startup or service to other projects. It remains registered, answers `not_ready`, and is retried in the background with backoff up to 10 minutes for a repeated error. Offline `kander server import` and `kander server maintain` fail with the original opening error only for their target project; other failed projects are skipped and retained in the registry.
