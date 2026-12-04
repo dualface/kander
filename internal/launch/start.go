@@ -16,8 +16,8 @@ type StartResult struct {
 	Agent       string
 	Plan        LaunchPlan
 	Outcome     LaunchOutcome
-	// Superseded: a takeover or an adoption ended this start attempt first. The
-	// start stepped aside and that is not a failure.
+	// Superseded: a takeover, an adoption, or a release ended this start attempt
+	// first. The start stepped aside and that is not a failure.
 	Superseded bool
 	Warnings   []string
 }

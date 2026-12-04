@@ -650,7 +650,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			return result, err
 		}
 		if err := executionUpdate(api.ExecutionUpdate{Action: api.ExecutionConfirm}); err != nil {
-			// A takeover or an adoption that ended this attempt first owns the card.
+			// A takeover, an adoption, or a release ended this attempt first.
 			if plan.judgeFailure() == verdictSuperseded {
 				result.Superseded = true
 				return result, nil

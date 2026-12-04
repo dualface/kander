@@ -148,8 +148,8 @@ func settleAfterLaunch(root string, plan LaunchPlan, entry board.Entry, state st
 	return settleFailedLaunch(root, plan, entry, state, failure, original)
 }
 
-// stepAside reports a launcher a takeover or an adoption overtook. That is a normal
-// exit. A foreground executor keeps the terminal until it ends.
+// stepAside reports a launch ended by a takeover, an adoption, or a release.
+// That is a normal exit. A foreground executor keeps the terminal until it ends.
 func stepAside(task string, plan LaunchPlan, outcome LaunchOutcome) {
 	fmt.Println(t("launch.superseded", task))
 	if plan.OccupiesTerminal() && outcome.Wait != nil {

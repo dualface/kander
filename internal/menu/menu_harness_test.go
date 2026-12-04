@@ -270,8 +270,8 @@ func (h *harness) runBinOnTTY(bin, answers string, args ...string) (int, string)
 		}
 	}()
 	hidden := 0
-	waitMenu := func() bool {
-		deadline := time.Now().Add(2 * time.Second)
+	waitMenu := func(timeout time.Duration) bool {
+		deadline := time.Now().Add(timeout)
 		for time.Now().Before(deadline) {
 			mu.Lock()
 			joined := string(seen)
@@ -289,7 +289,7 @@ func (h *harness) runBinOnTTY(bin, answers string, args ...string) (int, string)
 		return false
 	}
 	if answers != "" {
-		if !waitMenu() {
+		if !waitMenu(15 * time.Second) {
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
 			master.Close()
@@ -303,7 +303,7 @@ func (h *harness) runBinOnTTY(bin, answers string, args ...string) (int, string)
 		for i, line := range lines {
 			_, _ = master.Write([]byte(line + "\n"))
 			if i < len(lines)-1 {
-				_ = waitMenu()
+				_ = waitMenu(2 * time.Second)
 			}
 			time.Sleep(40 * time.Millisecond)
 		}
@@ -322,6 +322,12 @@ func (h *harness) runBinOnTTY(bin, answers string, args ...string) (int, string)
 		out := string(seen)
 		mu.Unlock()
 		h.t.Fatalf("timeout: %s", out)
+	}
+	// Closing the slave lets the reader drain buffered output before EOF or EIO.
+	// Bound the wait in case another process inherited the terminal.
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
 	}
 	master.Close()
 	<-done

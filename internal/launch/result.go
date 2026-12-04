@@ -49,7 +49,7 @@ func startedExit(action string, entry board.Entry, agentName string, plan Launch
 	return 0
 }
 
-// supersededExit ends a launch that a takeover or an adoption overtook: a normal exit.
+// supersededExit ends a launch superseded by a takeover, an adoption, or a release.
 func supersededExit(action, task string, plan LaunchPlan, outcome LaunchOutcome) int {
 	if command.JSON() {
 		return command.Result(launchResult{Action: action, TaskID: task, Superseded: true})
