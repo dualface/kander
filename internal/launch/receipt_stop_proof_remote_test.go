@@ -228,15 +228,11 @@ func TestReceiptProofRefusesANativeContinuation(t *testing.T) {
 	d.refused(t, []string{"--decision", "continue natively", "--message", "Continue"}, config.Text("remote.native_unlaunched_requires_takeover", d.task))
 }
 
-func TestReceiptProofKeepsPlainResumeAndAdoption(t *testing.T) {
+// A plain resume refuses the unfinished start like notify, and names the takeover and the
+// release; adoption needs a live executor.
+func TestReceiptProofRefusesPlainResumeAndAdoption(t *testing.T) {
 	d := newDeadStart(t, "receipt-proof-plain", nil)
-	before := d.state(t)
-	if code, stdout, stderr := commandtest.Capture(func() int { return RunResumeRemote([]string{d.task, "--message", "Continue"}) }); code != 0 {
-		t.Fatalf("plain resume exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-	}
-	if after := d.state(t); !reflect.DeepEqual(before.Claim, after.Claim) || before.Record != after.Record || before.State != after.State || !reflect.DeepEqual(before.Credential, after.Credential) {
-		t.Fatalf("plain resume changed the execution:\nbefore %+v\nafter  %+v", before, after)
-	}
+	d.refused(t, []string{"--message", "Continue"}, config.Text("launch.start_unfinished_stopped", d.task, board.ExecutionPending))
 	d.refused(t, []string{"--adopt", "--decision", "adopt the dead start"},
 		config.Text("launch.adopt_liveness_unconfirmed", d.task, "stopped", config.Text(remote.LaunchProofStopped)))
 }

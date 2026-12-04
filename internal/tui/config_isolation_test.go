@@ -7,7 +7,18 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 )
+
+// preserveLanguageSelection restores the bound configuration language and the --lang selection
+// when t ends. Both are process-wide, and the options panel and the startup path replace them.
+// Call it before the first language selection of t.
+func preserveLanguageSelection(t *testing.T) {
+	t.Helper()
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
+	bound := config.BoundConfigLanguage()
+	t.Cleanup(func() { config.BindConfigLanguage(&config.Config{Language: bound}) })
+}
 
 // isolateTestConfig redirects scope writes to a temporary file and keeps explicit
 // standalone fixture directories, including their overlays. An inherited overlay

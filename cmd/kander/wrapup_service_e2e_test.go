@@ -175,12 +175,17 @@ func newWrapUpScenario(t *testing.T, targetBranch string) *wrapUpScenario {
 		}
 	}
 	s.task = task.TaskID
-	grant, err := s.holder.Project.Claim(ctx, "", s.task, api.ClaimRequest{BranchMode: "main-develop", ClientID: s.holder.Client.ClientID(), ExecutionID: "gitless-wrap-executor", Owner: "codex"})
+	grant, err := s.holder.Project.Claim(ctx, "", s.task, api.ClaimRequest{BranchMode: "main-develop", ClientID: s.holder.Client.ClientID(), ExecutionID: "gitless-wrap-executor", Owner: "codex",
+		Start: &api.StartInput{Session: "codex gitless-wrap", Window: "tmux:$1:@1:%1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.credential = remote.Credential{ServerURL: s.holder.ServerURL, ClientID: s.holder.Client.ClientID(), ProjectID: s.holder.Info.ID, TaskID: s.task, ExecutionID: grant.Claim.ExecutionID, Generation: grant.Claim.Generation, Token: grant.Token, Worktree: s.exec}
+	s.credential = remote.Credential{ServerURL: s.holder.ServerURL, ClientID: s.holder.Client.ClientID(), ProjectID: s.holder.Info.ID, TaskID: s.task, ExecutionID: grant.Claim.ExecutionID, Generation: grant.Claim.Generation, Token: grant.Token, Worktree: s.exec, Session: "codex gitless-wrap", Window: "tmux:$1:@1:%1"}
 	if err := s.holder.SaveCredential(s.credential); err != nil {
+		t.Fatal(err)
+	}
+	// A wrap-up notify reaches only an executor a launcher started whose start ended.
+	if _, err := s.holder.Project.Execution(ctx, "", s.task, api.ExecutionUpdate{Action: api.ExecutionConfirm}, *s.credential.Claim()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.coordinator.AcquireCoordinator(ctx, board.CoordinatorClaim{GroupID: s.group, Owner: "coordinator", Token: "gitless-wrap-session", Basis: "coordinate the confirmed group", Members: []string{s.task}}, "explicit group coordination"); err != nil {

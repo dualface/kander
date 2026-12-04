@@ -27,6 +27,10 @@ func TestRemoteNotifyRefusesWrongFixEvidenceAndAcceptsTheCorrection(t *testing.T
 	if err := session.SaveCredential(credential); err != nil {
 		t.Fatal(err)
 	}
+	// A notify is refused while the start has not ended.
+	if _, err := session.Project.Execution(t.Context(), "", card.TaskID, api.ExecutionUpdate{Action: api.ExecutionConfirm}, *credential.Claim()); err != nil {
+		t.Fatal(err)
+	}
 	if session.Info.BoardPath == "" {
 		t.Fatal("the session does not name the board of the test server")
 	}
