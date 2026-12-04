@@ -485,7 +485,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		ctx, cancel := call()
 		defer cancel()
 		state, err := session.Project.ExecutionState(ctx, task.TaskID, own)
-		if api.IsCode(err, api.CodeHeldByOther) || api.IsCode(err, api.CodeLeaseInvalid) {
+		if api.IsCode(err, api.CodeHeldByOther) || api.IsCode(err, api.CodeLeaseInvalid) || api.IsCode(err, api.CodeTakenOver) {
 			return verdictSuperseded
 		}
 		if err != nil {
@@ -650,6 +650,11 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			return result, err
 		}
 		if err := executionUpdate(api.ExecutionUpdate{Action: api.ExecutionConfirm}); err != nil {
+			// A takeover or an adoption that ended this attempt first owns the card.
+			if plan.judgeFailure() == verdictSuperseded {
+				result.Superseded = true
+				return result, nil
+			}
 			reason := issue.Sanitize(err.Error())
 			if recordErr := executionUpdate(api.ExecutionUpdate{Action: api.ExecutionUnresolve, Window: credential.Window, Reason: reason}); recordErr != nil {
 				result.Warnings = append(result.Warnings, recordErr.Error()+"\n")

@@ -239,3 +239,40 @@ func TestUnconfirmedPaneKeepsADurableDelivery(t *testing.T) {
 		t.Fatalf("window not closed: %v", statErr)
 	}
 }
+
+func TestDeliveryUnknownOnlyAcceptsSupersededJudge(t *testing.T) {
+	skipOnWindows(t)
+	for _, tc := range []struct {
+		name       string
+		judge      func() launchVerdict
+		superseded bool
+	}{
+		{name: "no-judge"},
+		{name: "keep", judge: func() launchVerdict { return verdictKeep }},
+		{name: "cleanup", judge: func() launchVerdict { return verdictCleanup }},
+		{name: "superseded", judge: func() launchVerdict { return verdictSuperseded }, superseded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, _, bin := setupBoard(t)
+			shortPaneEntryTimeout(t, 200*time.Millisecond)
+			t.Setenv("KANBAN_TMUX_PANE_CWD", "/")
+			t.Setenv("KANBAN_TMUX_CURRENT_COMMAND", "sh")
+			calls := 0
+			plan := LaunchPlan{Launcher: "tmux", processName: "agent", Target: terminal.Target{Program: filepath.Join(bin, "tmux"), Session: "test"}}
+			if tc.judge != nil {
+				plan.judge = func() launchVerdict { calls++; return tc.judge() }
+			}
+			_, err := launchAgent(plan, filepath.Join(t.TempDir(), "kanban"), "task", process.ProcessInvocation{Argv: []string{"agent"}}, nil, nil, nil, true)
+			failure := asLaunchFailure(err)
+			if err == nil || failure.DeliveryUnknown == tc.superseded || (tc.superseded && failure.Verdict != verdictSuperseded) {
+				t.Fatalf("failure=%+v err=%v", failure, err)
+			}
+			if tc.judge != nil && calls != 1 {
+				t.Fatalf("judge calls=%d, want 1", calls)
+			}
+			if containerClosed(root) {
+				t.Fatal("delivery unknown closed the window")
+			}
+		})
+	}
+}

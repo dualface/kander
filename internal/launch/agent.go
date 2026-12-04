@@ -37,6 +37,11 @@ func launchAgent(
 		// timeout). That outcome is known, so close the container even on a
 		// durable dispatch instead of leaving a stuck tab and an unrolled card.
 		if sendAttempted && len(durable) > 0 && durable[0] && !plan.usesPanePrompt() {
+			// The agent may hold the task, so nothing is closed. A successor that
+			// ended this attempt first owns the card: report the start superseded.
+			if plan.judgeFailure() == verdictSuperseded {
+				return &LaunchFailure{Err: err, Verdict: verdictSuperseded, Outcome: running}
+			}
 			return &LaunchFailure{Err: err, DeliveryUnknown: true, Outcome: running}
 		}
 		// This is the last moment the judgement can change anything: past it the

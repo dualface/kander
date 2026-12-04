@@ -258,3 +258,30 @@ func TestUnresolvedPaneStatusTimeoutStaysWithinTheProbeBudget(t *testing.T) {
 		t.Fatalf("timeout=%v, probe budget=%v", unresolvedPaneStatusTimeout, probe.DefaultCommandTimeout)
 	}
 }
+
+func TestRejectedPanePromptGuidanceSurvivesBlockedSuffix(t *testing.T) {
+	t.Cleanup(func() { config.ApplyLanguageArgument([]string{"kander", "--lang", "cn"}) })
+	for _, tc := range []struct {
+		lang     string
+		guidance string
+		limit    int
+	}{
+		{"en", "If the agent's pane was kept, answer the dialog there and follow the next steps printed.", 203},
+		{"cn", "pane 保留时，在 pane 中回答对话框，再按输出的下一步处理。", 225},
+		{"ja", "pane が残っていればそこでダイアログに答え、次の手順に従ってください。", 164},
+	} {
+		t.Run(tc.lang, func(t *testing.T) {
+			config.ApplyLanguageArgument([]string{"kander", "--lang", tc.lang})
+			message := config.Text("launch.pane_prompt_rejected", strings.Repeat("e", 400), strings.Repeat("p", 400))
+			suffix := config.Text("launch.unresolved_pane_status", "blocked") + config.Text("launch.unresolved_pane_blocked_hint")
+			reason := unresolvedReason(message, suffix)
+			if !strings.Contains(reason, tc.guidance) || strings.Contains(reason, "kander start") || !strings.HasSuffix(reason, suffix) {
+				t.Fatalf("reason=%q", reason)
+			}
+			end := strings.Index(message, tc.guidance) + len(tc.guidance)
+			if end > tc.limit {
+				t.Fatalf("guidance ends at byte %d, limit %d", end, tc.limit)
+			}
+		})
+	}
+}

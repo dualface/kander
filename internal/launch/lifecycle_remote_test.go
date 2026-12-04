@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
@@ -25,6 +26,9 @@ import (
 // handler of the fixture server so a test can observe or refuse its requests.
 var remoteFixtureMiddleware func(http.Handler) http.Handler
 
+// remoteFixtureNow, when set before remoteLifecycleFixture, is the fixture server clock.
+var remoteFixtureNow func() time.Time
+
 func remoteLifecycleFixture(t *testing.T, slug string, origin ...string) (*config.Config, *remote.Session, api.Task, string, string) {
 	t.Helper()
 	fakeRoot, _, _ := setupBoard(t)
@@ -37,7 +41,7 @@ func remoteLifecycleFixture(t *testing.T, slug string, origin ...string) (*confi
 	forbidden := filepath.Join(cwd, "forbidden-board")
 	t.Setenv(board.EnvBoardDir, forbidden)
 	t.Setenv(remote.EnvClientHome, filepath.Join(t.TempDir(), "client"))
-	srv, err := server.Open(server.Options{DataDir: filepath.Join(t.TempDir(), "server"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	srv, err := server.Open(server.Options{Now: remoteFixtureNow, DataDir: filepath.Join(t.TempDir(), "server"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +145,9 @@ func TestRemoteLateLaunchFailureKeepsExecutorProgressAndRefusesRelaunch(t *testi
 	})
 	result, err := StartRemote("devin", "tmux", card.TaskID)
 	requireUnresolved(t, err)
+	if exitLaunch(err) != 3 {
+		t.Fatalf("late failure exit: %v", err)
+	}
 	if containerClosed(fakeRoot) {
 		t.Fatal("remote launch closed an executor after progress")
 	}

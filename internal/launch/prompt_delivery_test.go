@@ -254,7 +254,7 @@ func TestPaneDeliveryHerdrPromptRejected(t *testing.T) {
 	id, path := makeTodo(t, root, "pane-reject")
 	original, _ := os.ReadFile(path)
 	_, _, err := capture(t, func() error { return commandStart(root, "panecli", "herdr", id) })
-	if err == nil || !strings.Contains(err.Error(), "手动跑一次该 CLI 回答对话框后重试 `kander start`") {
+	if err == nil || !strings.Contains(err.Error(), "在终端中手动运行一次该 CLI 回答对话框") || strings.Contains(err.Error(), "kander start") {
 		t.Fatalf("err=%v", err)
 	}
 	if !strings.Contains(err.Error(), "TUI_READY") {

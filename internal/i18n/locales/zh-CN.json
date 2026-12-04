@@ -61,7 +61,7 @@
   "config.reviewer_missing_template": "{{.V0}} 为 {{.V1}}，该 agent 未定义审核模板 (args.review)。",
   "launch.pane_delivery_requires_tmux_or_herdr": "该 agent 通过终端 pane 投递提示词，需要 tmux、herdr 或 luvus。",
   "launch.pane_ready_blocked": "该 CLI 停在需要人回答的对话框（{{.V0}}）。请手动跑一次该 CLI 回答对话框后重试 `kander start`。Pane 输出：\n{{.V1}}",
-  "launch.pane_prompt_rejected": "投递提示词被拒绝（{{.V0}}）。请手动跑一次该 CLI 回答对话框后重试 `kander start`。Pane 输出：\n{{.V1}}",
+  "launch.pane_prompt_rejected": "投递提示词被拒绝。pane 保留时，在 pane 中回答对话框，再按输出的下一步处理。pane 已关闭时，在终端中手动运行一次该 CLI 回答对话框。错误：{{.V0}}。Pane 输出：\n{{.V1}}",
   "launch.pane_ready_timeout": "等待 agent TUI 就绪超时。Pane 输出：\n{{.V0}}",
   "launch.rename_no_pane": "未改名：启动器不能向窗格输入。",
   "launch.rename_no_status": "终端不上报 agent 状态，未给 agent 会话改名。",

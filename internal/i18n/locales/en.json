@@ -61,7 +61,7 @@
   "config.reviewer_missing_template": "{{.V0}} is {{.V1}}, which does not define a review template (args.review).",
   "launch.pane_delivery_requires_tmux_or_herdr": "This agent delivers the prompt through the terminal pane and requires tmux, herdr, or luvus.",
   "launch.pane_ready_blocked": "This CLI is stopped on a dialog that needs a person ({{.V0}}). Run that CLI once in a terminal to answer the dialog, then retry `kander start`. Pane output:\n{{.V1}}",
-  "launch.pane_prompt_rejected": "Prompt delivery was rejected ({{.V0}}). Run that CLI once in a terminal to answer the dialog, then retry `kander start`. Pane output:\n{{.V1}}",
+  "launch.pane_prompt_rejected": "Prompt delivery was rejected. If the agent's pane was kept, answer the dialog there and follow the next steps printed. If the pane was closed, run that CLI once in a terminal to answer the dialog. Error: {{.V0}}. Pane output:\n{{.V1}}",
   "launch.pane_ready_timeout": "Timed out waiting for the agent TUI. Pane output:\n{{.V0}}",
   "launch.rename_no_pane": "Agent session was not renamed because the launcher cannot type into a pane.",
   "launch.rename_no_status": "Agent session was not renamed because the terminal does not report the agent's state.",
