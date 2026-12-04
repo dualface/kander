@@ -99,9 +99,8 @@ kander resume --decision "user 2026-11-19: continue the stopped session" --messa
 
 ## Rejections
 
-- A resume that starts a new round and fails a local round precheck is refused before the handoff.
-- A resume that only queues (the executor is alive or its status is unknown) with dispatch options checks the evidence shape before sending, as `notify` does; a mismatch has the JSON code `board.dispatch_evidence_invalid`. For the same input, the round precheck of a resume that starts a new round gives the JSON code `failed`.
-
+- A resume that starts a new round and fails a local round precheck is refused before the handoff. An evidence shape mismatch exits 1 with `board.dispatch_evidence_invalid`, as for `notify`.
+- A resume that only queues (the executor is alive or its status is unknown) with dispatch options checks the evidence shape before sending, as `notify` does; a mismatch has the JSON code `board.dispatch_evidence_invalid`. For the same input, the round precheck of a resume that starts a new round gives the same code.
 - A task group `review/` card without a dispatch option, unless the takeover ends an unfinished start.
 - A card outside `review/` or `working/`, a native continuation of a card without a `SESSION` record, a launch that violates a card pin, a failed launch ("Taking Over with a New Session"), or a dispatch conflict.
 - A plain `resume` on a `pending` or `unresolved` record: the error names adoption and takeover, or only the takeover for an old card shape or for an unmarked pane that adoption cannot mark. For an executor the holding host reads as stopped it names the takeover and the release; on another host it adds that adoption runs on the holding host. Whether adoption can mark the pane is judged from static facts only (a session in `SESSION`, or a `codex` card). The holding host probes the executor at most once, as for any plain `resume`; the error never runs session discovery and writes nothing. With `--json` the error code is `board.dispatch_start_unfinished`, as for `kander dispatch prepare`.
