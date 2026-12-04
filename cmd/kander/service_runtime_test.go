@@ -33,11 +33,18 @@ func TestClientRuntimeNeverFallsBackToLocalBoard(t *testing.T) {
 	if err := os.WriteFile(input, []byte("content"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	calls := [][]string{{"list"}, {"show", "absent"}, {"new", "chore", "unbound", "Unbound task"}, {"update", "absent", "--document", "progress.md", "--file", input, "--expect-revision", "1"}, {"move", "absent", "todo"}, {"pick", "absent"}, {"start", "absent"}, {"resume", "absent", "--message", "continue"}, {"notify", "absent", "--message", "continue"}, {"dismiss", "absent"}, {"check"}, {"subscribe", "--watch", "absent"}, {"dispatch", "show", "absent", "round"}, {"coordinator", "show", "group"}, {"orchestrate", "--message", "handover", "absent"}, {"issue", "import", "42"}, {"issue", "triage", "42"}, {"issue", "result", "42", "--card", "absent"}, {"review", "progress", "/tmp", "absent"}, {"guard-write", "source.go"}, {"init"}}
+	calls := [][]string{{"list"}, {"show", "absent"}, {"new", "chore", "unbound", "Unbound task"}, {"update", "absent", "--document", "progress.md", "--file", input, "--expect-revision", "1"}, {"move", "absent", "todo"}, {"pick", "absent"}, {"start", "absent"}, {"resume", "absent", "--message", "continue"}, {"notify", "absent", "--message", "continue"}, {"dismiss", "absent"}, {"check"}, {"subscribe", "--watch", "absent"}, {"dispatch", "show", "absent", "round"}, {"coordinator", "show", "group"}, {"orchestrate", "--message", "handover", "absent"}, {"issue", "import", "42"}, {"issue", "triage", "42"}, {"issue", "result", "42", "--card", "absent"}, {"review", "progress", "/tmp", "absent"}, {"init"}}
 	for _, args := range calls {
 		result := runKander(t, args...)
 		if result.code == 0 || !strings.Contains(result.stderr, "kander init --project <name>") {
 			t.Fatalf("unbound command %v: %+v", args, result)
+		}
+	}
+	// B1 of 20261205-guard-write-fail-open-v2-task: guard-write declares no binding and allows
+	// every path of an unbound checkout, kanban/ included, without touching any storage.
+	for _, target := range []string{"source.go", "kanban", filepath.Join("kanban", "backlog", "x", "spec.md")} {
+		if result := runKander(t, "guard-write", target); result.code != 0 {
+			t.Fatalf("unbound guard-write %s: %+v", target, result)
 		}
 	}
 	if _, err := os.Lstat(forbidden); !os.IsNotExist(err) {

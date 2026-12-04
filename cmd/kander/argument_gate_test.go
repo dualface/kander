@@ -118,7 +118,6 @@ func TestProjectGateStandsBehindArgumentsAndBeforeTheWork(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"update", sampleTask, "--document", "spec.md", "--file", "/nonexistent/input.md", "--expect-revision", "1"},
-		{"guard-write", "somewhere"},
 		{"pick", sampleTask},
 		{"start", sampleTask},
 	} {
@@ -126,6 +125,14 @@ func TestProjectGateStandsBehindArgumentsAndBeforeTheWork(t *testing.T) {
 		if result.code != 1 || !strings.Contains(result.stderr, config.Text("remote.not_configured")) {
 			t.Errorf("%v: exit=%d stderr=%s", args, result.code, result.stderr)
 		}
+	}
+	// guard-write needs no binding (B1 and B13 of 20261205-guard-write-fail-open-v2-task): an
+	// unbound checkout allows the write, and an argument error still exits 2 before the body.
+	if result := runKander(t, "guard-write", "somewhere"); result.code != 0 {
+		t.Errorf("unbound guard-write: exit=%d stderr=%s", result.code, result.stderr)
+	}
+	if result := runKander(t, "guard-write"); result.code != 2 {
+		t.Errorf("guard-write without a path: exit=%d stderr=%s", result.code, result.stderr)
 	}
 	// A schema is static text: it needs no binding, and an explicit false does not lift it. Every
 	// review subcommand that has a schema is read from the tree, so a new one is covered too and
