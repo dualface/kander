@@ -375,6 +375,15 @@ func TestLivenessSlotWaitsForThePreparedTransactionThatStagesIt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(pendingDir, record.ID+".json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Keep the write failure in place until restart. Otherwise the refused
+	// observation starts in-process recovery and the client's retry can
+	// legitimately succeed before this test can inspect the old slot.
+	f.s.indexFault = func(_ *project, phase string) error {
+		if phase == "recover" {
+			return errors.New("write failure persists until restart")
+		}
+		return nil
+	}
 
 	// B of the same execution waits for the recovery and leaves the slot alone.
 	if _, err := f.p.ObserveAgent(ctx, "observe-b", f.task, alive("b"), f.taskProof); !api.IsCode(err, api.CodeNotReady) {

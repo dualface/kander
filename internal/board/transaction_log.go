@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/dualface/kander/v2/internal/fs"
 )
@@ -42,6 +43,53 @@ func operationID() (string, error) {
 
 func pending(root string, ids []string) error {
 	return pendingContext(nil, root, ids)
+}
+
+// PreparedOperationIDs returns sorted IDs of unfinished operations. It takes
+// only the shared journal lock and does not validate or repair staged files.
+func PreparedOperationIDs(root string) ([]string, error) {
+	pending, err := PendingOperationIDs(root)
+	return pending.Prepared, err
+}
+
+// PendingOperations separates operations that still need replay from those
+// that committed but still need to be moved out of the pending partition.
+type PendingOperations struct {
+	Prepared, Unpartitioned []string
+}
+
+// PendingOperationIDs reports both sets in sorted order under the shared
+// journal lock. A legacy committed record is a migration matter, not an
+// interrupted publication in the pending partition.
+func PendingOperationIDs(root string) (PendingOperations, error) {
+	var pending PendingOperations
+	err := withJournalLock(root, true, func() error {
+		records, err := readPendingRecords(root)
+		if err != nil {
+			return err
+		}
+		for _, record := range records {
+			if record.Phase == "prepared" {
+				pending.Prepared = append(pending.Prepared, record.ID)
+				continue
+			}
+			path := control(root, "operations", "pending", record.ID+".json")
+			exists, err := fs.RegularFileExists(root, path)
+			if err != nil {
+				return err
+			}
+			if exists {
+				pending.Unpartitioned = append(pending.Unpartitioned, record.ID)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return PendingOperations{}, err
+	}
+	slices.Sort(pending.Prepared)
+	slices.Sort(pending.Unpartitioned)
+	return pending, nil
 }
 
 // RequireNoPendingFor fails with board.transaction_pending while an operation

@@ -19,6 +19,7 @@ const (
 	indexIOTimeout    = 2 * time.Minute
 	indexRetryInitial = time.Second
 	indexRetryMax     = time.Minute
+	indexLogInterval  = 10 * time.Minute
 )
 
 func rebuildingError() *api.Error {
@@ -102,7 +103,7 @@ func (p *project) unlockBoard() {
 
 func (p *project) invalidateIndex(err error) {
 	if !p.indexRebuilding.Swap(true) {
-		p.log().Error("task index is untrusted", "error", err)
+		p.log().Warn("task index is untrusted", "error", err)
 	}
 }
 
@@ -111,7 +112,6 @@ func (p *project) startIndexRebuild() {
 		return
 	}
 	if p.indexWake != nil {
-		p.wakeIndexRebuild()
 		return
 	}
 	wake := make(chan struct{}, 1)
@@ -119,8 +119,8 @@ func (p *project) startIndexRebuild() {
 	p.server.indexWorkers.Go(func() { p.rebuildIndex(wake) })
 }
 
-// wakeIndexRebuild coalesces requests arriving while a rebuild is in progress.
-// The caller holds the project lock.
+// wakeIndexRebuild lets a worker observe a full import or an unusable board.
+// Ordinary requests do not interrupt its backoff. The caller holds p.mu.
 func (p *project) wakeIndexRebuild() {
 	select {
 	case p.indexWake <- struct{}{}:
@@ -129,12 +129,16 @@ func (p *project) wakeIndexRebuild() {
 }
 
 func (p *project) rebuildIndex(wake <-chan struct{}) {
+	var failure indexRebuildFailure
 	for attempt, delay := 1, indexRetryInitial; ; attempt, delay = attempt+1, min(delay*2, indexRetryMax) {
-		err := p.tryIndexRebuild()
+		rebuilt, err := p.tryIndexRebuild()
 		if err == nil {
+			if rebuilt && attempt > 1 {
+				p.log().Info("task index rebuild recovered", "attempts", attempt, "failing_since", failure.since)
+			}
 			return
 		}
-		p.log().Error("task index rebuild failed", "attempt", attempt, "error", err)
+		failure.logAttempt(p, attempt, err)
 		wait := delay
 		if retryDelay := p.server.indexRetryDelay; retryDelay != nil {
 			wait = retryDelay(attempt)
@@ -154,18 +158,51 @@ func (p *project) rebuildIndex(wake <-chan struct{}) {
 	}
 }
 
+type indexRebuildFailure struct {
+	since, lastErrorAt time.Time
+	lastMessage        string
+}
+
+func (f *indexRebuildFailure) logAttempt(p *project, attempt int, err error) {
+	now, message := p.server.now(), err.Error()
+	first := attempt == 1
+	if first {
+		f.since = now
+	}
+	log := p.log()
+	switch {
+	case first || f.lastMessage != message:
+		var conflict *boardReplayConflict
+		if errors.As(err, &conflict) {
+			log.Error("unfinished board transaction cannot be replayed; the service operator must inspect the evidence", "operations", conflict.operations, "error", err)
+		} else {
+			log.Error("task index rebuild failed", "attempt", attempt, "error", err)
+		}
+	case now.Sub(f.lastErrorAt) >= indexLogInterval:
+		log.Error("task index rebuild still failing", "attempts", attempt, "failing_since", f.since, "error", err)
+	default:
+		log.Debug("task index rebuild retry failed", "attempt", attempt, "error", err)
+		return
+	}
+	f.lastErrorAt, f.lastMessage = now, message
+}
+
 // A nil result ends this worker's ownership of retries while it still holds
 // the project lock. A subsequent invalidation can then start a new worker.
-func (p *project) tryIndexRebuild() error {
+func (p *project) tryIndexRebuild() (bool, error) {
 	var err error
 	if fault := p.server.indexFault; fault != nil && p.server.shutdown.Err() == nil {
 		err = fault(p, "rebuild")
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.server.closing.Load() || p.server.shutdown.Err() != nil || !p.indexRebuilding.Load() || p.importBroken {
+	if p.server.closing.Load() || p.server.shutdown.Err() != nil || p.importBroken ||
+		(!p.indexRebuilding.Load() && !p.recoverySettle) {
 		p.indexWake = nil
-		return nil
+		return false, nil
+	}
+	if err == nil {
+		err = p.recoverBoardTransactions()
 	}
 	if err == nil {
 		err = p.reconcileIndex()
@@ -174,7 +211,7 @@ func (p *project) tryIndexRebuild() error {
 		p.indexRebuilding.Store(false)
 		p.indexWake = nil
 	}
-	return err
+	return err == nil, err
 }
 
 func (p *project) refreshIndex() error {

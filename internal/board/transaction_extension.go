@@ -19,6 +19,9 @@ type TransactionExtension struct {
 	// Published runs after the publication attempt and release of board locks.
 	// It cannot roll back the journal. An error means the outcome is uncertain.
 	Published func(TransactionChanges, error)
+	// Checkpoint interrupts publication at a named stage in tests. It runs
+	// under the transaction locks and must not reenter the board.
+	Checkpoint func(stage string) error
 }
 
 // TransactionChanges identifies card revisions and board-relative files in a
@@ -89,7 +92,7 @@ func (tx *Transaction) SetOperationResult(value any) { tx.result = value }
 func (tx *Transaction) OperationResult() any { return tx.result }
 
 func combineExtensions(extensions []TransactionExtension) TransactionExtension {
-	var combined TransactionExtension
+	combined := TransactionExtension{Checkpoint: publicationCheckpoint(extensions)}
 	for _, extension := range extensions {
 		combined.Groups = append(combined.Groups, extension.Groups...)
 		combined.Tasks = append(combined.Tasks, extension.Tasks...)
@@ -122,6 +125,22 @@ func combineExtensions(extensions []TransactionExtension) TransactionExtension {
 		}
 	}
 	return combined
+}
+
+func publicationCheckpoint(extensions []TransactionExtension) func(string) error {
+	if !slices.ContainsFunc(extensions, func(ext TransactionExtension) bool { return ext.Checkpoint != nil }) {
+		return nil
+	}
+	return func(stage string) error {
+		for _, ext := range extensions {
+			if ext.Checkpoint != nil {
+				if err := ext.Checkpoint(stage); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
 }
 
 func extendTransaction(scope LockScope, fn func(*Transaction) error, extensions []TransactionExtension) (LockScope, func(*Transaction) error) {

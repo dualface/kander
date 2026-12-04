@@ -69,6 +69,7 @@ type Server struct {
 	createFault        func(api.Task)
 	registryFault      func() error
 	indexFault         func(*project, string) error
+	publicationFault   func(stage string) error // Interrupts a board publication in tests.
 	indexRetryDelay    func(attempt int) time.Duration
 	data               string
 	ttl                time.Duration

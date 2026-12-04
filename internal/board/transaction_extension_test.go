@@ -2,8 +2,54 @@ package board
 
 import (
 	"errors"
+	"slices"
 	"testing"
 )
+
+func TestTransactionExtensionLeavesPreparedOperation(t *testing.T) {
+	root := tempBoard(t)
+	s := transactionCard(t, root, "extension-checkpoint", false)
+	checkIDs := func(want []string) {
+		t.Helper()
+		got, err := PreparedOperationIDs(root)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("prepared IDs = %v, %v; want %v", got, err, want)
+		}
+	}
+	checkIDs(nil)
+	stop := errors.New("prepared publication interrupted")
+	text := s.Text + "\nchange\n"
+	extension := combineExtensions([]TransactionExtension{
+		{Checkpoint: func(stage string) error {
+			if stage != "prepared" {
+				t.Fatalf("first checkpoint = %q", stage)
+			}
+			return stop
+		}},
+		{Checkpoint: func(stage string) error {
+			t.Errorf("checkpoint called after the first error: %s", stage)
+			return nil
+		}},
+	})
+	err := WithTransaction(root, LockScope{Tasks: []string{s.Entry.TaskID}}, func(tx *Transaction) error {
+		return tx.Put(s.Entry.TaskID, "spec.md", text)
+	}, extension)
+	if !errors.Is(err, stop) {
+		t.Fatalf("publication = %v; want %v", err, stop)
+	}
+	ids, err := PreparedOperationIDs(root)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("prepared IDs = %v, %v; want one operation", ids, err)
+	}
+	if err := RecoverTransactions(root); err != nil {
+		t.Fatal(err)
+	}
+	got := transactionSnapshot(t, root, s.Entry.TaskID)
+	if got.OperationID != ids[0] || got.Text != text || got.Revision != s.Revision+1 {
+		t.Fatalf("recovered snapshot = %+v", got)
+	}
+	checkIDs(nil) // The committed operation is not prepared.
+}
 
 func TestTransactionExtensionGuardAndAtomicRecovery(t *testing.T) {
 	const group = "00000000-test-service-group"

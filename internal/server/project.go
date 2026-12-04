@@ -53,6 +53,8 @@ type project struct {
 	indexFull       bool
 	indexWake       chan struct{} // Non-nil while a rebuild worker owns retries.
 	indexRebuilding atomic.Bool
+	// recoverySettle records replay progress not yet followed by claim settlement. Guarded by mu.
+	recoverySettle bool
 	// policy is the current project policy (see policy.go). Writes replace it
 	// under mu after the file is written; reads load it without a lock.
 	policy atomic.Pointer[api.ProjectPolicy]

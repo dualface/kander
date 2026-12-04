@@ -53,7 +53,9 @@ func (s *Server) issueRoutes(mux *routeTable) {
 		run := func() outcome {
 			imported, err := issue.PublishImport(p.board, record, issue.ImportOptions{
 				Type: request.Type, Language: request.Language, Large: request.Large, Submitter: submitter,
-			}, board.TransactionExtension{Published: p.indexPublication})
+			}, board.TransactionExtension{
+				Groups: []string{serviceGroup}, Published: p.indexPublication, Checkpoint: p.server.publicationFault,
+			})
 			if err != nil {
 				return outcome{err: err}
 			}

@@ -552,7 +552,7 @@ func writeReceiptIntent(root string, intent receiptIntent) error {
 }
 
 func gcPendingTransaction(err error) error {
-	return errors.New("receipts kept while a board transaction waits for recovery; start the server to recover it, then run gc again: " + err.Error())
+	return errors.New("receipts kept while a board transaction waits for recovery. The running server finishes it once the cause is fixed, or replays it at its next start if stopped. If server.log reports that it cannot be replayed, the service operator must inspect the evidence. Run gc again after recovery: " + err.Error())
 }
 
 func contentHash(data []byte) string {

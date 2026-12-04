@@ -30,7 +30,7 @@ kander move <task-id> trash --result trashed --reason <reason> --decision <decis
 3. **State Source of Truth**: State is solely determined by the card's residence directory (`backlog/`, `todo/`, `working/`, `review/`, `done/`, `archived/`, `trash/`).
 4. **Contract Freeze**: After moving past `todo`, task size, groups, and core contracts cannot be modified without an explicit `--contract-decision-file` revision record. The one exception: a `working` or `review` card may toggle line-start markers of top-level `ACCEPTANCE_CRITERIA` items between `- [ ]` and `- [x]` without a decision record. The transition table of `kander move`, this freeze, and the member exclusion of a move into `archived` or `trash` are decided by the generated `cardlifecycle` kernel, and the execution ledger's transitions by the `executionledger` kernel ([Formal verification](formal-verification.md#card-lifecycle-execution-ownership-and-server-claims-m1-m2)).
 5. **Line Endings of the Body**: `kander update --document spec.md` replaces every CRLF with LF in the stored body and in the submission before it compares managed fields, managed sections, and the frozen contract. A difference in line endings alone is therefore never a change, and a real change is still refused. The accepted body is stored with the line ending of the card: CRLF when the stored body contains a CRLF, LF otherwise, so it never mixes the two. An LF submission to an LF card is stored byte for byte. Other documents and attachments keep their bytes.
-6. **Archived Is Final**: `archived` has no outgoing transition. `Transaction.Put`, `PutBytes`, and `Relocate` reject a card whose committed state is `archived` (`board.archived_final`), so update, moves, review publication and interpretation, dispositions, dispatch records, and WINDOW/SESSION write-back all fail before staging anything. The move into `archived/` still sees the previous state, and `init` recovery and legacy-card migration replay their own records. The archive cleanup of [Review evidence](review-evidence.md#pruning-on-archive) is the one exception: it deletes review copies under archived cards outside any card transaction, under the exclusive board lock, and never rewrites a card document.
+6. **Archived Is Final**: `archived` has no outgoing transition. `Transaction.Put`, `PutBytes`, and `Relocate` reject a card whose committed state is `archived` (`board.archived_final`), so update, moves, review publication and interpretation, dispositions, dispatch records, and WINDOW/SESSION write-back all fail before staging anything. The move into `archived/` still sees the previous state. Server startup and in-process recovery replay unfinished records. Offline maintenance handles legacy card migration. An unreplayable record remains for the service operator to inspect. The archive cleanup of [Review evidence](review-evidence.md#pruning-on-archive) is the one exception: it deletes review copies under archived cards outside any card transaction, under the exclusive board lock, and never rewrites a card document.
 
 ---
 
@@ -82,12 +82,13 @@ Multi-file updates (e.g. updating task specs, moving state folders, writing revi
    Atomic rename: pending/<id>.json -> committed/<id>.json
 ```
 
-### Crash Scenarios & `kander init` Redo
+### Interrupted Publication and Recovery
 
-If a crash or kill signal interrupts an operation:
-- **Pending Record with phase `"prepared"`**: Reader operations will fail closed with a `pending-recovery` error. Readers never automatically repair.
-- **Recovery Command**: Running `kander init` acquires the exclusive `board.lock`, reads the pending journal, and replays unfinished file copies and directory relocations until complete.
-- **Pending Record with phase `"committed"`**: The commit succeeded before the final rename. `kander init` completes the rename into `committed/` without re-applying old disk images.
+- A pending record in phase `"prepared"` blocks reads and writes in its scope with `board.transaction_pending`. Affected requests receive HTTP 503 `not_ready`. Readers never repair the journal.
+- The server replays unfinished transactions before it reports ready at startup. A running server uses the index rebuild worker to replay them under the project lock and exclusive `board.lock`. Each replay attempt that finishes any prepared record clears the start caches, resets the event stream, and notifies hosts. Once no prepared records remain, the worker settles claims and extends active leases once for that recovery. It then reconciles the index.
+- A pending record in phase `"committed"` is already applied. Recovery completes its rename into `committed/` without reapplying old disk images. In process, that progress also clears the start caches, resets events, and notifies hosts. A rename alone does not trigger claim settlement.
+- Offline `kander server maintain --project NAME` also replays the journal. Normal writes and moves do not require it. The offline `--maintenance` option is for legacy card migration, including recovery of an interrupted card migration with active cards.
+- If `server.log` reports a transaction that cannot be replayed (`board.transaction_conflict`), the service operator inspects the preserved evidence. The server does not finish that transaction on its own.
 
 ---
 
