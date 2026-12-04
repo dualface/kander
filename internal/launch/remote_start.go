@@ -93,16 +93,6 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if err := gateLaunch(cfg, launcherOverride, launchWouldStart(current, retryFailed)); err != nil {
 		return result, err
 	}
-	// stopBeforeClaim is a checkpoint before the claim request: the server has no change, so the
-	// interruption proves the card unclaimed. The deferred removal deletes the task file.
-	stopBeforeClaim := func() error {
-		err := input.Interrupt.checkpoint()
-		proveCancelled(err, task.TaskID, cancelUnclaimed)
-		return err
-	}
-	if err := stopBeforeClaim(); err != nil {
-		return result, err
-	}
 	journal, fresh, err := session.BeginActionGated("task-launch", launchReceiptInput{task.TaskID, input}, retryFailed, actionGate(cfg, launcherOverride, retryFailed))
 	if err != nil {
 		return result, err
@@ -118,6 +108,18 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		ctx, cancel := call()
 		defer cancel()
 		return result, recoverRemoteLaunch(ctx, session, journal)
+	}
+	// stopBeforeClaim is a checkpoint before the claim request of this attempt. The receipt was
+	// classified first: a replayed, settled, or recovered earlier attempt keeps its own result, so
+	// from here the server has no change of this attempt and the interruption proves the card
+	// unclaimed. The deferred removal deletes the task file.
+	stopBeforeClaim := func() error {
+		err := input.Interrupt.checkpoint()
+		proveCancelled(err, task.TaskID, cancelUnclaimed)
+		return err
+	}
+	if err := stopBeforeClaim(); err != nil {
+		return result, err
 	}
 	if !input.Takeover && task.State != "todo" {
 		return result, launchError("launch.start_only_accepts_tasks_in_todo_is_in", task.TaskID, task.State)

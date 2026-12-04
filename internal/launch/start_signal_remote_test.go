@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -635,5 +637,55 @@ func TestForegroundStartLeavesSIGINTToTheAgent(t *testing.T) {
 	requireCardState(t, session, card.TaskID, "working")
 	if _, _, exits := r.recorded(); len(exits) != 0 {
 		t.Fatalf("exits %v", exits)
+	}
+}
+
+// A retry whose receipt holds an earlier attempt with a committed claim recovers that attempt
+// even when a signal came before the first checkpoint: the recovery keeps its result, and the
+// interruption never claims an unclaimed card.
+func TestStartSignalBeforeTheFirstCheckpointKeepsTheReceiptRecovery(t *testing.T) {
+	skipOnWindows(t)
+	var hide atomic.Bool
+	hide.Store(true)
+	remoteFixtureMiddleware = func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/claim") && hide.Load() {
+				next.ServeHTTP(httptest.NewRecorder(), req)
+				http.Error(w, "hidden committed response", http.StatusServiceUnavailable)
+				return
+			}
+			next.ServeHTTP(w, req)
+		})
+	}
+	t.Cleanup(func() { remoteFixtureMiddleware = nil })
+	_, session, card, _, _ := remoteLifecycleFixture(t, "signal-receipt-recovery")
+	b := registerSignalBackend(t, unmarkedCaps)
+	if code, out, _, _ := startSignalCommand(t, card.TaskID, b.Name()); code == 0 || out.Error.Code == "cancelled" {
+		t.Fatalf("hidden claim: exit %d error %+v", code, out.Error)
+	}
+	if receipt := startReceipt(t, session, card.TaskID, b.Name()); receipt.Phase != "claim-pending" {
+		t.Fatalf("receipt phase %q", receipt.Phase)
+	}
+	hide.Store(false)
+	stubLaunchSignals(t)
+	install := installLaunchInterrupt
+	installLaunchInterrupt = func() *launchInterrupt {
+		li := install()
+		li.receive(os.Interrupt)
+		return li
+	}
+	code, out, _, _ := startSignalCommand(t, card.TaskID, b.Name())
+	if code == 0 || code == 130 || out.Error.Code == "cancelled" {
+		t.Fatalf("retry: exit %d error %+v", code, out.Error)
+	}
+	if !strings.HasPrefix(out.Error.Message, config.Text("remote.launch_no_executor_reconciled", "")) {
+		t.Fatalf("retry message %q", out.Error.Message)
+	}
+	recovered := requireCardState(t, session, card.TaskID, "todo")
+	if recovered.Claim == nil || recovered.Claim.Status != "released" {
+		t.Fatalf("claim %+v", recovered.Claim)
+	}
+	if created, _, _, _ := b.calls(); len(created) != 0 {
+		t.Fatalf("containers %v", created)
 	}
 }
