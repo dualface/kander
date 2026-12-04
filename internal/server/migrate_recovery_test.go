@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,9 +103,11 @@ func TestImportRefusesTamperedPreparedSnapshotBeforeReadiness(t *testing.T) {
 	if err := srv.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if next, err := Open(Options{DataDir: data}); err == nil {
-		next.Close()
-		t.Fatal("tampered staging was served")
+	before := dataFiles(t, p.root)
+	next := waitForUnopenedRetry(t, Options{DataDir: data}, "tampered")
+	defer next.Close()
+	if !maps.Equal(before, dataFiles(t, p.root)) {
+		t.Fatal("tampered import evidence changed after retries")
 	}
 }
 func TestImportHoldsSourceBoardExclusiveWhileCopying(t *testing.T) {

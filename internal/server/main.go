@@ -307,7 +307,7 @@ var importOpen = Open
 // importBoard imports offline under the data directory lock, or through the
 // running server that holds it, and says which one it used.
 func importBoard(ctx context.Context, target, dir string, request api.ImportRequest, run importRun) (result api.ImportResult, online bool, err error) {
-	s, err := importOpen(Options{DataDir: dir, Logger: run.logger, Version: version.String()})
+	s, err := importOpen(Options{DataDir: dir, Logger: run.logger, Version: version.String(), offlineImportProject: request.Project})
 	if err == nil {
 		defer s.Close()
 		if run.offline != nil {

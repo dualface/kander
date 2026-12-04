@@ -749,9 +749,17 @@ func (s *Server) gcRoute(r *http.Request) outcome {
 	if err := decode(r, &req); err != nil {
 		return outcome{err: err}
 	}
-	o, err := validGC(req, func(name string) bool { _, err := s.projectByName(name); return err == nil })
+	o, err := validGC(req, func(name string) bool {
+		_, err := s.projectByName(name)
+		return err == nil || api.IsCode(err, api.CodeNotReady)
+	})
 	if err != nil {
 		return outcome{err: err}
+	}
+	if req.Project != "" {
+		if _, err := s.projectByName(req.Project); err != nil {
+			return outcome{err: err}
+		}
 	}
 	if !s.gcBusy.CompareAndSwap(false, true) {
 		return outcome{err: apiError(api.CodeGCRunning, "another gc is running in this server")}

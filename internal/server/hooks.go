@@ -68,6 +68,8 @@ func (s *Server) requestScope(r *http.Request) Request {
 		s.mu.Lock()
 		if p := s.projects[req.ProjectID]; p != nil {
 			req.Project = p.info.Name
+		} else if u := s.unopened[req.ProjectID]; u != nil {
+			req.Project = u.info.Name
 		}
 		s.mu.Unlock()
 	}

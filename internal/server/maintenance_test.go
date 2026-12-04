@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -256,9 +257,13 @@ func TestOfflineMaintenanceRecoversARealMigrationRedoBeforeReadiness(t *testing.
 	if err := os.Rename(filepath.Join(fixture.board, first.From), stage); err != nil {
 		t.Fatal(err)
 	}
-	if server, err := Open(maintenanceOptions(fixture.data)); err == nil {
-		_ = server.Close()
-		t.Fatal("normal startup bypassed an unfinished active migration")
+	before := dataFiles(t, fixture.board)
+	server := waitForUnopenedRetry(t, maintenanceOptions(fixture.data), "legacy")
+	if !maps.Equal(before, dataFiles(t, fixture.board)) {
+		t.Fatal("normal startup changed migration evidence after retries")
+	}
+	if err := server.Close(); err != nil {
+		t.Fatal(err)
 	}
 	result, err := Maintain(maintenanceOptions(fixture.data), "legacy", true)
 	if err != nil || result.ChangedTasks != 2 {

@@ -90,10 +90,8 @@ func TestImportMergePreservesOriginalsWhenRecoveryIsImpossible(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if reopened, err := Open(Options{DataDir: dir}); err == nil {
-		reopened.Close()
-		t.Fatal("opened with an invalid prepared merged board")
-	}
+	reopened := waitForUnopenedRetry(t, Options{DataDir: dir}, "demo")
+	defer reopened.Close()
 	if got := scanImportTestTree(t, filepath.Join(p.root, "board.before-import")); got.digest != before.digest {
 		t.Fatal("backup was changed")
 	}

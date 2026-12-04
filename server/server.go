@@ -119,7 +119,9 @@ type Server struct {
 }
 
 // Open locks the data directory and recovers its projects. It does not listen
-// on a socket, register signal handlers, or manage the host process.
+// on a socket, register signal handlers, or manage the host process. One project
+// failing to open does not make Open fail: its cause goes to Options.Logger,
+// background retries continue, and requests and calls naming it return not_ready.
 func Open(options Options) (*Server, error) {
 	hooks := core.Hooks{Attribution: options.Hooks.Attribution}
 	if authorize := options.Hooks.Authorize; authorize != nil {
@@ -160,7 +162,8 @@ func (s *Server) Handler() http.Handler { return s.impl.Handler() }
 // TaskAccess returns current attribution, state and revision for a task in a
 // project identified by its ID. It does not invoke authorization hooks and can
 // be called from one. A missing resource returns api.CodeNotFound, and an
-// untrusted index returns api.CodeIndexRebuilding. Hosts should deny on errors.
+// untrusted index returns api.CodeIndexRebuilding. A registered project that
+// failed to open returns api.CodeNotReady. Hosts should deny on errors.
 func (s *Server) TaskAccess(ctx context.Context, projectID, taskID string) (api.TaskAccess, error) {
 	return s.impl.TaskAccess(ctx, projectID, taskID)
 }
@@ -168,7 +171,8 @@ func (s *Server) TaskAccess(ctx context.Context, projectID, taskID string) (api.
 // Subscribe streams events for a registered project by ID, after the given
 // /events or snapshot cursor. A stale or empty cursor starts with a reset.
 // A slow reader can also receive a reset and should refresh its board view.
-// The channel closes on context cancellation or service shutdown.
+// The channel closes on context cancellation or service shutdown. A registered
+// project that failed to open returns api.CodeNotReady.
 func (s *Server) Subscribe(ctx context.Context, projectID, cursor string) (<-chan Notification, error) {
 	return core.Subscribe(ctx, s.impl, projectID, cursor, func(event api.Event, cursor string, reset bool) Notification {
 		return Notification{Event: event, Cursor: cursor, Reset: reset}

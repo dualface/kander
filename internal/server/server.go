@@ -36,14 +36,16 @@ const (
 
 // Options configure one server instance.
 type Options struct {
-	maintenance     *maintenanceRequest
-	indexFault      func(*project, string) error
-	indexRetryDelay func(attempt int) time.Duration
-	DataDir         string
-	TTL             time.Duration
-	RenewInterval   time.Duration
-	Logger          *slog.Logger
-	Hooks           Hooks
+	offlineImportProject string
+	maintenance          *maintenanceRequest
+	indexFault           func(*project, string) error
+	indexRetryDelay      func(attempt int) time.Duration
+	openRetryDelay       func(attempt int, computed time.Duration) time.Duration
+	DataDir              string
+	TTL                  time.Duration
+	RenewInterval        time.Duration
+	Logger               *slog.Logger
+	Hooks                Hooks
 	// Remarks receives board remarks for this instance when set.
 	Remarks func(code, text string)
 	// Now overrides the clock in tests.
@@ -59,40 +61,43 @@ type Options struct {
 // Server is one opened data directory. Open takes its exclusive lock; Close
 // releases it.
 type Server struct {
-	maintenance        *maintenanceRequest
-	maintenanceChanged int
-	importFault        func(string) error
-	importLockWait     time.Duration // ImportTimeout; tests shorten it
-	removeUploadStage  func(*fs.TempDir) error
-	syncImportStage    func(root, dir string, files, dirs []string) error
-	upload             uploadLimits
-	createFault        func(api.Task)
-	registryFault      func() error
-	indexFault         func(*project, string) error
-	publicationFault   func(stage string) error // Interrupts a board publication in tests.
-	indexRetryDelay    func(attempt int) time.Duration
-	data               string
-	ttl                time.Duration
-	renew              time.Duration
-	log                *slog.Logger
-	remarks            func(code, text string)
-	clock              func() time.Time
-	version            string
-	hooks              Hooks
-	listen             string
-	startedAt          time.Time
-	adminToken         string
-	shutdown           context.Context
-	shutdownCancel     context.CancelFunc
-	secret             []byte
-	lock               *fs.ExclusiveLock
-	lockFile           *os.File
-	ready              atomic.Bool
-	closing            atomic.Bool
-	closeOnce          func() error
-	indexWorkers       sync.WaitGroup
-	uploadWorkers      sync.WaitGroup
-	uploadSlots        chan struct{}
+	offlineImportProject string
+	openRetryDelay       func(attempt int, computed time.Duration) time.Duration
+	openWorkers          sync.WaitGroup
+	maintenance          *maintenanceRequest
+	maintenanceChanged   int
+	importFault          func(string) error
+	importLockWait       time.Duration // ImportTimeout; tests shorten it
+	removeUploadStage    func(*fs.TempDir) error
+	syncImportStage      func(root, dir string, files, dirs []string) error
+	upload               uploadLimits
+	createFault          func(api.Task)
+	registryFault        func() error
+	indexFault           func(*project, string) error
+	publicationFault     func(stage string) error // Interrupts a board publication in tests.
+	indexRetryDelay      func(attempt int) time.Duration
+	data                 string
+	ttl                  time.Duration
+	renew                time.Duration
+	log                  *slog.Logger
+	remarks              func(code, text string)
+	clock                func() time.Time
+	version              string
+	hooks                Hooks
+	listen               string
+	startedAt            time.Time
+	adminToken           string
+	shutdown             context.Context
+	shutdownCancel       context.CancelFunc
+	secret               []byte
+	lock                 *fs.ExclusiveLock
+	lockFile             *os.File
+	ready                atomic.Bool
+	closing              atomic.Bool
+	closeOnce            func() error
+	indexWorkers         sync.WaitGroup
+	uploadWorkers        sync.WaitGroup
+	uploadSlots          chan struct{}
 	// gcBusy admits one gc at a time; gcWorkers lets Close wait for it.
 	gcBusy    atomic.Bool
 	gcWorkers sync.WaitGroup
@@ -108,6 +113,7 @@ type Server struct {
 	bindingRevisions map[string]uint64
 	projects         map[string]*project
 	byName           map[string]string
+	unopened         map[string]*unopenedProject
 }
 
 func (s *Server) now() time.Time { return s.clock().UTC() }
@@ -117,7 +123,8 @@ func (s *Server) now() time.Time { return s.clock().UTC() }
 var ErrDataDirInUse = errors.New("data directory lock is held")
 
 // Open locks the data directory against a second instance, then recovers
-// every project before reporting ready.
+// registered projects before reporting ready. A project that fails to open
+// remains unavailable with not_ready while the server retries it in the background.
 func Open(o Options) (*Server, error) {
 	if !filepath.IsAbs(o.DataDir) {
 		return nil, errors.New("server data directory must be an absolute path")
@@ -132,12 +139,15 @@ func Open(o Options) (*Server, error) {
 	s := &Server{
 		maintenance: o.maintenance, indexFault: o.indexFault, data: o.DataDir, ttl: o.TTL, renew: o.RenewInterval, log: o.Logger, clock: o.Now, version: o.Version, hooks: o.Hooks,
 		projects: map[string]*project{}, byName: map[string]string{}, shutdown: shutdown, shutdownCancel: shutdownCancel, startedAt: time.Now().UTC(),
-		indexRetryDelay:   o.indexRetryDelay,
-		remarks:           o.Remarks,
-		uploadSlots:       make(chan struct{}, maxImportUploads),
-		importLockWait:    ImportTimeout,
-		removeUploadStage: removeUploadStaging,
-		syncImportStage:   fs.SyncTree,
+		indexRetryDelay:      o.indexRetryDelay,
+		openRetryDelay:       o.openRetryDelay,
+		offlineImportProject: o.offlineImportProject,
+		unopened:             map[string]*unopenedProject{},
+		remarks:              o.Remarks,
+		uploadSlots:          make(chan struct{}, maxImportUploads),
+		importLockWait:       ImportTimeout,
+		removeUploadStage:    removeUploadStaging,
+		syncImportStage:      fs.SyncTree,
 	}
 	s.closeOnce = sync.OnceValue(s.close)
 	upload := api.DefaultImportUploadLimits()
@@ -203,10 +213,18 @@ func Open(o Options) (*Server, error) {
 		s.ready.Store(true)
 		s.sweepWorkers.Add(1)
 		go s.runStartOrderSweeps()
-		for _, info := range s.projectInfos() {
+		for _, p := range s.projects {
+			info := p.info
 			s.log.Info("project", "name", info.Name, "id", info.ID, "board", info.BoardPath)
 		}
-		s.log.Info("server ready", "data", s.data, "projects", len(s.projects))
+		s.log.Info("server ready", "data", s.data, "projects", len(s.projects)+len(s.unopened), "unavailable", len(s.unopened))
+		if s.offlineImportProject == "" {
+			s.mu.Lock()
+			for _, u := range s.unopened {
+				s.openWorkers.Go(func() { s.reopenProject(u) })
+			}
+			s.mu.Unlock()
+		}
 	}
 	opened = true
 	return s, nil
@@ -220,6 +238,8 @@ func (s *Server) close() error {
 	s.closing.Store(true)
 	s.ready.Store(false)
 	s.shutdownCancel()
+	// An opener either published before closing or discards its private project.
+	s.openWorkers.Wait()
 	// Registration holds mu through publication. Snapshot its projects, then
 	// release mu before taking project locks because bindRepository takes them first.
 	s.mu.Lock()
@@ -304,7 +324,12 @@ func (s *Server) load() error {
 	}
 	for _, info := range projects {
 		if err := s.attach(info); err != nil {
-			return err
+			if (s.maintenance != nil && s.maintenance.Project == info.Name) || s.offlineImportProject == info.Name {
+				return err
+			}
+			u := &unopenedProject{info: info, err: err, since: s.now(), attempts: 1}
+			s.unopened[info.ID] = u
+			s.logOpenFailure(u)
 		}
 	}
 	return nil
@@ -337,18 +362,38 @@ func projectBoardPath(data, name string) string {
 }
 
 func (s *Server) attach(info api.Project) error {
-	root := projectRoot(s.data, info.Name)
-	if err := ensureDir(s.data, filepath.Join("projects", api.ProjectDirName(info.Name))); err != nil {
-		return err
-	}
-	info.BoardPath = filepath.Join(root, "board")
-	p := &project{server: s, info: info, root: root, board: info.BoardPath, releaseRemarks: s.routeBoardRemarks(info.BoardPath)}
-	if err := p.open(); err != nil {
-		p.releaseRemarks()
+	p, err := s.openProject(info, s.bindingRevisions[info.ID])
+	if err != nil {
 		return err
 	}
 	s.projects[info.ID] = p
 	s.byName[info.Name] = info.ID
+	return nil
+}
+
+// openProject owns an unpublished project until it succeeds. The caller reads
+// bindingRevision under s.mu, or during the single-threaded initial load.
+func (s *Server) openProject(info api.Project, bindingRevision uint64) (*project, error) {
+	root := projectRoot(s.data, info.Name)
+	if err := ensureDir(s.data, filepath.Join("projects", api.ProjectDirName(info.Name))); err != nil {
+		return nil, err
+	}
+	info.BoardPath = filepath.Join(root, "board")
+	p := &project{server: s, info: info, root: root, board: info.BoardPath, bindingRevision: bindingRevision, releaseRemarks: s.routeBoardRemarks(info.BoardPath)}
+	if err := p.open(); err != nil {
+		if closeErr := p.discardOpen(); closeErr != nil {
+			return nil, errors.Join(err, closeErr)
+		}
+		return nil, err
+	}
+	return p, nil
+}
+
+func (p *project) discardOpen() error {
+	p.releaseRemarks()
+	if p.index != nil {
+		return p.index.Close()
+	}
 	return nil
 }
 
@@ -382,8 +427,14 @@ func (s *Server) register(req api.RegisterProject) (api.Project, bool, error) {
 		return s.bindRepository(p, req)
 	}
 	defer s.mu.Unlock()
+	if u := s.unopened[api.ProjectID(req.Name)]; u != nil && u.info.Name == req.Name {
+		return api.Project{}, false, unopenedError(u.info.Name)
+	}
 	id := projectIDFor(req.Name)
 	if other, ok := s.projects[id]; ok {
+		return api.Project{}, false, apiError(api.CodeProjectMismatch, "project "+req.Name+" derives ID "+id+", which project "+other.info.Name+" already uses")
+	}
+	if other := s.unopened[id]; other != nil {
 		return api.Project{}, false, apiError(api.CodeProjectMismatch, "project "+req.Name+" derives ID "+id+", which project "+other.info.Name+" already uses")
 	}
 	if err := refuseOccupiedProjectDir(s.data, req.Name); err != nil {
@@ -423,6 +474,11 @@ func (s *Server) writeRegistry() error {
 		stored.BoardPath = ""
 		reg.Projects = append(reg.Projects, stored)
 	}
+	for _, u := range s.unopened {
+		stored := u.info
+		stored.BoardPath = ""
+		reg.Projects = append(reg.Projects, stored)
+	}
 	slices.SortFunc(reg.Projects, func(a, b api.Project) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	return writeJSON(s.data, "projects.json", reg)
 }
@@ -455,6 +511,9 @@ func (s *Server) projectInfos() []api.Project {
 	for _, p := range s.projects {
 		infos = append(infos, p.info)
 	}
+	for _, u := range s.unopened {
+		infos = append(infos, u.info)
+	}
 	slices.SortFunc(infos, func(a, b api.Project) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	return infos
 }
@@ -464,6 +523,9 @@ func (s *Server) project(id string) (*project, error) {
 	defer s.mu.Unlock()
 	p, ok := s.projects[id]
 	if !ok {
+		if u := s.unopened[id]; u != nil {
+			return nil, unopenedError(u.info.Name)
+		}
 		return nil, apiError(api.CodeNotFound, "project "+id+" does not exist")
 	}
 	return p, nil
@@ -474,6 +536,9 @@ func (s *Server) projectByName(name string) (api.Project, error) {
 	defer s.mu.Unlock()
 	id, ok := s.byName[name]
 	if !ok {
+		if u := s.unopened[api.ProjectID(name)]; u != nil && u.info.Name == name {
+			return api.Project{}, unopenedError(name)
+		}
 		return api.Project{}, apiError(api.CodeNotFound, "project "+name+" is not registered")
 	}
 	return s.projects[id].view(), nil

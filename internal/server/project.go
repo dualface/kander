@@ -64,6 +64,8 @@ type project struct {
 	policyBroken bool
 	// Binding audit failures stop further changes until startup recovery.
 	bindingBroken bool
+	// bindingRevision is the registry cursor captured before this open attempt.
+	bindingRevision uint64
 	// bindingFaultHook interrupts a binding write at a named stage in tests.
 	bindingFaultHook func(string)
 	// policyFaultHook interrupts a policy write at a named stage in tests.

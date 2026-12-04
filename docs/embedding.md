@@ -4,7 +4,7 @@ Another Go module can import `github.com/dualface/kander/v2/api`, `github.com/du
 
 ## Open the server
 
-Call `server.Open(server.Options{DataDir: absolutePath, Hooks: hooks})`. It takes the exclusive data-directory lock and recovers projects before returning. It does not start a listener, register signals, or exit the process. Zero lease durations use the normal service defaults. Set `Version` if the host needs to identify its embedded build in the version response.
+Call `server.Open(server.Options{DataDir: absolutePath, Hooks: hooks})`. It takes the exclusive data-directory lock and attempts to recover projects before returning. One project failing to open does not make `Open` fail: the service retries it in the background, reports the cause through `Options.Logger`, and answers requests and calls naming that project with `not_ready`. It does not start a listener, register signals, or exit the process. Zero lease durations use the normal service defaults. Set `Version` if the host needs to identify its embedded build in the version response.
 
 Board remarks from opening and registering projects, serving requests, and online imports go to the instance's `Options.Logger`. Each record has the message `board remark` and the attributes `code` and `text`. The text has trailing line breaks removed. The code `board_journal_partitioned` logs at Info, and all other remark codes log at Warn. A nil logger uses the default JSON logger on stderr.
 
@@ -82,7 +82,7 @@ Classify `POST /api/v1/projects/{project}/tasks/{task}/confirm` separately from 
 assignee, decision mode, state, revision, and whether it is a request card
 (`TaskAccess.Request`). It may be called from either
 authorization hook without invoking the hooks again or reading the card files. A missing
-project or task returns `not_found`. An untrusted index refuses the
+project or task returns `not_found`. A registered project that failed to open returns `not_ready`. An untrusted index refuses the
 query with `index_rebuilding` until reconciliation succeeds. Host
 policy should deny access when the query returns any error.
 
@@ -91,6 +91,8 @@ including whether to recheck permission or disconnect an existing
 connection when the task changes.
 
 ## Subscribe in process
+
+`service.Subscribe` returns `not_ready` for a registered project that failed to open.
 
 `service.Subscribe(ctx, projectID, cursor)` uses the same project events and cursors as HTTP `GET …/events`. Use a cursor from a list or snapshot for a race-free start after that board view. Events include their task IDs and revisions when present in the HTTP stream and arrive in order until a reset.
 

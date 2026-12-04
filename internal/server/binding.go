@@ -180,7 +180,7 @@ func (p *project) openBindingAudit() error {
 	}
 	voided := bindingVoids(records)
 	for _, r := range records {
-		if r.Void == "" && !voided[r.Attempt] && r.Revision > p.server.bindingRevisions[p.info.ID] {
+		if r.Void == "" && !voided[r.Attempt] && r.Revision > p.bindingRevision {
 			if err := p.appendBindingAudit(bindingAudit{At: p.server.now(), Void: r.Attempt}); err != nil {
 				return err
 			}

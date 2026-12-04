@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix (v2, server) — A same-key retry of a pending receipt now returns `not_ready` while a prepared board transaction names the service group, without running the operation or replacing its staged receipt. Previously a retry could make recovery fail with `board.transaction_conflict` and prevent the project from opening on restart.
+
+- Fix (v2, server) — A project that fails to open no longer prevents server startup or service to other projects. It remains registered, answers `not_ready`, and is retried in the background with backoff up to 10 minutes for a repeated error. Offline `kander server import` and `kander server maintain` fail with the original opening error only for their target project; other failed projects are skipped and retained in the registry.
+
 - Fix (v2, server) — `kander server maintain`, `kander server import`, and `kander check` scan the review run directory once per check step when the combined review transaction opens, regardless of how many cards or batches are checked. The reported problems are unchanged. On a synthetic board of 2,700 cards and 3,060 review runs, scan reads fell from 16,530,120 to 9,180. The fully grouped fixture took about 20 minutes before the change and 53 to 129 seconds after it across runs at different shared-host loads.
 
 - Fix (v2, server, docs, rules) — The running server now replays unfinished board transactions and restores the affected project without a restart once the cause of a failed write is fixed. Index rebuild retries keep their backoff under request traffic and summarize persistent failures. Messages and recovery instructions distinguish automatic replay from transactions whose evidence the service operator must inspect.
