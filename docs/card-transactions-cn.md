@@ -85,7 +85,7 @@ kander move <task-id> trash --result trashed --reason <原因> --decision <决�
 
 - 阶段为 `"prepared"` 的待处理记录会阻止其范围内的读写，并返回 `board.transaction_pending`。受影响的服务请求收到 HTTP 503 `not_ready`。读取方不修复日志。
 - 服务端在启动时重放未完成的事务，然后才就绪。运行中的服务端由索引重建工作者持项目锁和独占的 `board.lock` 重放。每次尝试只要完成了至少一条 prepared 记录，就清空启动缓存、重置事件流并通知主机。没有 prepared 记录后，工作者为本次恢复结算一次认领并延长活跃租约，然后对齐索引。
-- 阶段为 `"committed"` 的待处理记录已经应用。恢复时只补齐到 `committed/` 的重命名，不重复写入旧内容。
+- 阶段为 `"committed"` 的待处理记录已经应用。恢复时只补齐到 `committed/` 的重命名，不重复写入旧内容。运行中补齐重命名也会清空启动缓存、重置事件流并通知主机。只有重命名不会触发认领结算。
 - 离线运行 `kander server maintain --project NAME` 也会重放日志。普通写入和移动不需要运行该命令。离线选项 `--maintenance` 用于旧版卡片迁移，包括恢复有活跃卡片时被中断的迁移。
 - 如果 `server.log` 报告某个事务无法重放（`board.transaction_conflict`），由服务操作员检查保留的证据。服务端不会自行完成该事务。
 

@@ -175,8 +175,11 @@ holds the project lock and replays under the exclusive board lock. If even
 one prepared record finishes, the worker immediately clears the start cursor
 and open start order caches, resets the event stream, and notifies waiting
 hosts. This happens even if replay stops on another record. An attempt with
-records still prepared counts as a failure. An attempt with no replay
-progress does not clear caches, reset events, or notify hosts for progress.
+records still prepared counts as a failure. The worker also finishes moving
+any committed records left in the pending partition. A completed move of
+that kind clears the same caches, resets events, and notifies hosts, but does
+not trigger claim settlement on its own. Attempts with neither kind of
+progress do not clear caches, reset events, or notify hosts for progress.
 
 Only after replay has made progress and no prepared records remain does the
 worker settle claims and extend active task, group, and integration leases

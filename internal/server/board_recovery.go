@@ -41,41 +41,43 @@ func (e *boardReplayConflict) Unwrap() error { return e.err }
 // recoverBoardTransactions runs under p.mu. Replay uses exclusive board
 // access. Settlement runs only when no prepared operation can still publish.
 func (p *project) recoverBoardTransactions() error {
-	before, err := board.PreparedOperationIDs(p.board)
+	before, err := board.PendingOperationIDs(p.board)
 	if err != nil {
 		return err
 	}
 	var replayErr error
-	if len(before) > 0 {
+	if len(before.Prepared)+len(before.Unpartitioned) > 0 {
 		replayErr = p.replayBoardTransactions()
-		after, err := board.PreparedOperationIDs(p.board)
+		after, err := board.PendingOperationIDs(p.board)
 		if err != nil {
 			return errors.Join(replayErr, err)
 		}
-		// The IDs are sorted. An attempt may commit some records before
-		// hitting a conflict on another, so compare even when replay failed.
-		var recovered []string
-		for _, id := range before {
-			if _, found := slices.BinarySearch(after, id); !found {
-				recovered = append(recovered, id)
-			}
+		// An attempt may make progress before hitting a conflict on another
+		// record. Partitioning alone can leave stale caches after a failed
+		// publication, but it does not require claim or lease settlement.
+		replayed := departedOperations(before.Prepared, after.Prepared)
+		partitioned := departedOperations(before.Unpartitioned, after.Unpartitioned)
+		if len(replayed) > 0 {
+			p.recoverySettle = true
 		}
-		if len(recovered) > 0 {
+		if len(replayed)+len(partitioned) > 0 {
 			clear(p.starts)
 			p.openOrders = nil
 			p.notifyBoardRecovery()
-			p.recoverySettle = true
-			p.log().Warn("unfinished board transaction recovered in process", "operations", recovered)
+			p.log().Warn("unfinished board transaction recovered in process", "operations", append(replayed, partitioned...))
 		}
-		if len(after) > 0 {
+		if len(after.Prepared) > 0 {
 			var conflict *board.Error
 			if errors.As(replayErr, &conflict) && conflict.Code == "board.transaction_conflict" {
-				return &boardReplayConflict{err: replayErr, operations: after}
+				return &boardReplayConflict{err: replayErr, operations: after.Prepared}
 			}
 			if replayErr != nil {
 				return replayErr
 			}
-			return fmt.Errorf("unfinished board transactions remain after recovery: %v", after)
+			return fmt.Errorf("unfinished board transactions remain after recovery: %v", after.Prepared)
+		}
+		if len(after.Unpartitioned) > 0 && replayErr == nil {
+			replayErr = fmt.Errorf("committed board transactions still await partitioning: %v", after.Unpartitioned)
 		}
 	}
 	if p.recoverySettle {
@@ -86,6 +88,16 @@ func (p *project) recoverBoardTransactions() error {
 		p.recoverySettle = false
 	}
 	return replayErr
+}
+
+func departedOperations(before, after []string) []string {
+	var departed []string
+	for _, id := range before {
+		if _, found := slices.BinarySearch(after, id); !found {
+			departed = append(departed, id)
+		}
+	}
+	return departed
 }
 
 func (p *project) replayBoardTransactions() error {

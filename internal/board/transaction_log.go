@@ -48,7 +48,21 @@ func pending(root string, ids []string) error {
 // PreparedOperationIDs returns sorted IDs of unfinished operations. It takes
 // only the shared journal lock and does not validate or repair staged files.
 func PreparedOperationIDs(root string) ([]string, error) {
-	var ids []string
+	pending, err := PendingOperationIDs(root)
+	return pending.Prepared, err
+}
+
+// PendingOperations separates operations that still need replay from those
+// that committed but still need to be moved out of the pending partition.
+type PendingOperations struct {
+	Prepared, Unpartitioned []string
+}
+
+// PendingOperationIDs reports both sets in sorted order under the shared
+// journal lock. A legacy committed record is a migration matter, not an
+// interrupted publication in the pending partition.
+func PendingOperationIDs(root string) (PendingOperations, error) {
+	var pending PendingOperations
 	err := withJournalLock(root, true, func() error {
 		records, err := readPendingRecords(root)
 		if err != nil {
@@ -56,16 +70,26 @@ func PreparedOperationIDs(root string) ([]string, error) {
 		}
 		for _, record := range records {
 			if record.Phase == "prepared" {
-				ids = append(ids, record.ID)
+				pending.Prepared = append(pending.Prepared, record.ID)
+				continue
+			}
+			path := control(root, "operations", "pending", record.ID+".json")
+			exists, err := fs.RegularFileExists(root, path)
+			if err != nil {
+				return err
+			}
+			if exists {
+				pending.Unpartitioned = append(pending.Unpartitioned, record.ID)
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return PendingOperations{}, err
 	}
-	slices.Sort(ids)
-	return ids, nil
+	slices.Sort(pending.Prepared)
+	slices.Sort(pending.Unpartitioned)
+	return pending, nil
 }
 
 // RequireNoPendingFor fails with board.transaction_pending while an operation

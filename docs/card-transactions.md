@@ -86,7 +86,7 @@ Multi-file updates (e.g. updating task specs, moving state folders, writing revi
 
 - A pending record in phase `"prepared"` blocks reads and writes in its scope with `board.transaction_pending`. Affected requests receive HTTP 503 `not_ready`. Readers never repair the journal.
 - The server replays unfinished transactions before it reports ready at startup. A running server uses the index rebuild worker to replay them under the project lock and exclusive `board.lock`. Each replay attempt that finishes any prepared record clears the start caches, resets the event stream, and notifies hosts. Once no prepared records remain, the worker settles claims and extends active leases once for that recovery. It then reconciles the index.
-- A pending record in phase `"committed"` is already applied. Recovery completes its rename into `committed/` without reapplying old disk images.
+- A pending record in phase `"committed"` is already applied. Recovery completes its rename into `committed/` without reapplying old disk images. In process, that progress also clears the start caches, resets events, and notifies hosts. A rename alone does not trigger claim settlement.
 - Offline `kander server maintain --project NAME` also replays the journal. Normal writes and moves do not require it. The offline `--maintenance` option is for legacy card migration, including recovery of an interrupted card migration with active cards.
 - If `server.log` reports a transaction that cannot be replayed (`board.transaction_conflict`), the service operator inspects the preserved evidence. The server does not finish that transaction on its own.
 
