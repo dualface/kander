@@ -149,6 +149,12 @@ func (p *project) idempotentAt(at receiptAt, scope receiptScope, operation strin
 		if r.Status == receiptDone {
 			return p.replayReceipt(r)
 		}
+		// A pending receipt may be the before image of a staged done receipt.
+		// Only transactions holding the service group can stage its files.
+		// Preserve those bytes until recovery, before inspecting domain state.
+		if err := board.RequireNoPendingFor(p.board, serviceGroup); err != nil {
+			return outcome{err: err}
+		}
 		// Earlier creation intents did not bind a result to the card redo.
 		// Their mutable board state cannot prove whether creation committed.
 		// Preserve that uncertain intent for inspection instead of guessing.
