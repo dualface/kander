@@ -49,7 +49,7 @@ Steps:
 
 A plain `kander move <task-id> working`, with no `--owner` and no dispatch binding, returns the card from `review/` to `working/` for the same holder; the claim generation and the execution stay. A later `move review --delivery-commit` publishes the next delivery. The return does not reopen the review: a closed batch cannot advance and a sealed plan takes no further batch, so a code change that needs review belongs to a new card with its own plan.
 
-A card whose review plan is the explicit N/A plan has no `C`. It never moves into `review/`: a published delivery makes completion require an integration, which that plan cannot provide. It completes from `working/`.
+An explicit N/A review plan with full SHAs for `base` and `target_commit` closes on its target `C` and follows the same steps above, even though every role is N/A. A card that changes only Markdown files uses this path. Only an explicit N/A plan with `base` and `target_commit` both `N/A` has no `C`: it never moves into `review/` and completes from `working/` without publishing a delivery. In a project bound to a repository (a common remote or a local binding), a card with no delivery commit, such as a research or verification card, uses that N/A target plan. The service refuses `move done` without a final integration receipt for the current generation unless the plan is closed, its target is the literal `N/A`, and the card has published no delivery (a baseline alone is allowed).
 
 ## Source publication and target update
 
