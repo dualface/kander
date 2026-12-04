@@ -186,7 +186,7 @@ func TestRecoverySettlesLeasesAnImportLeftUnpaused(t *testing.T) {
 			t.Fatal("import over an unfinished transaction published")
 		}
 		r.release()
-		r.requireNoLog("ERROR", "unfinished board transaction cannot be replayed")
+		r.requireNoLog("ERROR", replayConflictMessage)
 		r.requireSettledLease()
 		if _, err := r.remote.Renew(t.Context(), r.task, r.holder()); err != nil {
 			t.Fatalf("renew after recovery: %v", err)
