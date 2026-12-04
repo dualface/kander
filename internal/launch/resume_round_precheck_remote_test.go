@@ -47,16 +47,38 @@ func takeoverRoundArgs(d deadStart, head string) []string {
 
 func assertRoundRefused(t *testing.T, d deadStart, args []string, want string) {
 	t.Helper()
+	assertRoundRefusedWith(t, d, args, func(code int, stdout, stderr string) {
+		if code != 1 || !strings.Contains(stderr, want) {
+			t.Fatalf("resume %q exit %d\nstdout=%s\nstderr=%s\nwant %q", args, code, stdout, stderr, want)
+		}
+	})
+}
+
+// assertRoundShapeRefusedJSON checks that a --json resume refuses a shape mismatch with the
+// code notify gives for the same input, and with the resume text of key.
+func assertRoundShapeRefusedJSON(t *testing.T, d deadStart, args []string, key string) {
+	t.Helper()
+	assertRoundRefusedWith(t, d, args, func(code int, stdout, stderr string) {
+		if code != 1 || stdout != "" {
+			t.Fatalf("resume %q exit %d\nstdout=%s\nstderr=%s", args, code, stdout, stderr)
+		}
+		if got := jsonError(t, stderr); got.Code != "board.dispatch_evidence_invalid" || got.Message != config.Text(key) {
+			t.Fatalf("resume %q JSON error %+v, want board.dispatch_evidence_invalid with %q", args, got, config.Text(key))
+		}
+	})
+}
+
+// assertRoundRefusedWith runs a refused resume, passes its result to check, and checks that
+// the refusal changed no card, request, agent launch or worktree.
+func assertRoundRefusedWith(t *testing.T, d deadStart, args []string, check func(code int, stdout, stderr string)) {
+	t.Helper()
 	before := d.state(t)
 	requests, err := d.session.Project.Requests(t.Context(), d.task)
 	if err != nil {
 		t.Fatal(err)
 	}
 	log := tmuxLog(t)
-	code, stdout, stderr := commandtest.Capture(func() int { return RunResumeRemote(args) })
-	if code != 1 || !strings.Contains(stderr, want) {
-		t.Fatalf("resume %q exit %d\nstdout=%s\nstderr=%s\nwant %q", args, code, stdout, stderr, want)
-	}
+	check(commandtest.Capture(func() int { return RunResumeRemote(args) }))
 	if after := d.state(t); !reflect.DeepEqual(before, after) {
 		t.Fatalf("state changed: before %+v\nafter %+v", before, after)
 	}
@@ -96,6 +118,11 @@ func TestResumeRoundPrecheckDefaultFixBeforeHandoff(t *testing.T) {
 			assertRoundRefused(t, d, args, config.Text("remote.resume_round_default_fix"))
 			if entry == "plain" {
 				assertRoundRefused(t, d, args, config.Text("remote.resume_round_default_fix"))
+			}
+			if entry == "plain" || entry == "native" {
+				// With --json the launcher check runs first; a container launcher lets the
+				// resume reach the round precheck.
+				assertRoundShapeRefusedJSON(t, d, append(args, "--json"), "remote.resume_round_default_fix")
 			}
 		})
 	}
@@ -155,6 +182,24 @@ func TestResumeRoundPrecheckInvalidInputsLeaveStateUnchanged(t *testing.T) {
 				want = config.Text(tc.want, messageFile)
 			}
 			assertRoundRefused(t, d, args, want)
+		})
+	}
+}
+
+func TestResumeRoundPrecheckShapeRefusalJSONCode(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		extra []string
+		key   string
+	}{
+		{"wrap-up", []string{"--kind", "wrap-up"}, "remote.resume_round_shape_wrap-up"},
+		{"default-fix", nil, "remote.resume_round_default_fix"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, head := boundRoundStart(t, "round-json-"+tc.name)
+			args := append(takeoverRoundArgs(d, head), tc.extra...)
+			args = append(args, "--json", "--message", "Take over")
+			assertRoundShapeRefusedJSON(t, d, args, tc.key)
 		})
 	}
 }
