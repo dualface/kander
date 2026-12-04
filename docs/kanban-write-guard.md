@@ -1,8 +1,8 @@
 # Kanban Write Guard (kander guard-write)
 
-A common source of duplicate cards on the kanban board is creating new direct children under the state directories (`backlog/`, `todo/`, `working/`, `review/`, `done/`, `archived/`, `trash/`). The only legitimate creation entry point is `kander new`; when an Agent writes using the old path of an already-migrated card, editing tools silently recreate the file, resurrecting a cross-state copy at the original location.
+In v2 the board lives in the server's data directory, and a task document reaches it only through `kander update` sent to the service. A `kanban/` directory in a project checkout is at most a legacy v1 board, which is migration input only; a file written there changes nothing on the board.
 
-`kander guard-write` errors out explicitly when it finds an old path at check time, for the host project's pre-write hooks (PreToolUse, etc.) to invoke. A race still exists between the check and the subsequent external write, so it is only an auxiliary check. Agents must write cards through the controlled update transactions of [Card transactions](card-transactions.md); a hook pass must not be treated as an atomic write guarantee.
+`kander guard-write` is a check for the pre-write hooks of an agent (PreToolUse, etc.) to call. It refuses a write to the `kanban/` directory of the main worktree before it happens. In a task process (`KANDER_EXECUTION_ID` is set) it also checks that the card's claim still belongs to that execution. A race still exists between the check and the external write, so it is only an auxiliary check. Agents publish card documents with `kander update` through the service ([Card transactions](card-transactions.md)); a hook pass must not be treated as an atomic write guarantee.
 
 ## Commands
 
@@ -10,24 +10,26 @@ A common source of duplicate cards on the kanban board is creating new direct ch
 kander guard-write <path>
 ```
 
-- Exit code `0`: pass.
-- Exit code `1`: reject, with the reason on stderr; when the same ID already exists in another state directory, the card's current state is pointed out.
+- Exit code `0`: pass. Standard output is empty; with `--json`, it is one object with `path` (absolute) and `allowed` (true).
+- Exit code `1`: reject, or the check could not run. The reason is on stderr; with `--json`, it is the error object.
 - Exit code `2`: usage error.
 
-Decision rules:
+Decision rules, in order; the first row that applies decides:
 
-| Target path | Result |
+| Situation | Result |
 | --- | --- |
-| Not under the current board's `kanban/` | Pass |
-| Inside the board but not state-directory content | Pass |
-| Direct child of a state directory, file or directory already exists | Pass (normal editing) |
-| Same-state legacy `<task-id>.md` spelling, directory card already exists | Reject, pointing to the current spec.md path and the update entry point |
-| Direct child of a state directory, currently nonexistent | Reject (new cards only through `kander new`; writing to an old path resurrects a copy) |
-| File inside a directory card (`spec.md`, `plan.md`, `report.md`, etc.), directory card entry exists | Pass |
-| File inside a directory card, that ID is still a same-state legacy `.md` | Reject, asking the service operator to pause writers, stop the server, and run `kander server maintain --project NAME` first |
-| File inside a directory card, directory card entry does not exist | Reject (the write would silently recreate the whole directory card) |
+| An argument error | Exit 2, `usage` |
+| The checkout is not bound to a service project | Exit 1, `not_configured` |
+| The service session cannot be opened (the service is unreachable, or it refuses the project registration) | Exit 1, `unreachable` or the service code |
+| The target, made absolute against the current directory, is the main worktree's `kanban/` or below it | Reject, exit 1: "Publish task documents with kander update through the service." This also applies to an execution that holds its claim |
+| `KANDER_EXECUTION_ID` is set, and the local credentials of this host cannot be read | Exit 1 |
+| `KANDER_EXECUTION_ID` names a task credential that is not lost, and the card's claim still stands and names its generation, execution, and client | Pass |
+| `KANDER_EXECUTION_ID` names a task credential, but the credential is lost, or the card's claim no longer stands or names another generation, execution, or client | Reject, exit 1, `lease_invalid` (a failed card read reports its own code) |
+| `KANDER_EXECUTION_ID` is unset, or names no task credential (chat, issue takeover, and orchestrator sessions) | Pass |
 
-Board location follows the existing order: `KANBAN_DIR` -> `kanban/` in the current Git repository's main worktree -> upward search. When no board can be located (a non-Git project with `KANBAN_DIR` unset), it passes and does not block non-kanban projects; other location errors still fail.
+A task credential is one in the client directory of this host with that execution ID, no resource kind, and the project, server URL, and client ID of the current session.
+
+The guard locates no board: it never reads `KANBAN_DIR`, a state directory, a card, or a legacy `<task-id>.md` file. The `kanban/` it refuses is the one in the main worktree of the repository of the current directory (the first entry of `git worktree list`), or the one in the current directory when that is not in a Git repository. A `kanban/` in a task worktree or in another repository is not refused.
 
 The guard only prevents accidental writes by same-user Agents; it is not a security boundary against malicious processes.
 
@@ -51,6 +53,8 @@ The repository provides the sample script [`scripts/guard-kanban-write.sh`](../s
 ```
 
 The script reads the hook JSON from stdin and hands `tool_input.file_path` to `kander guard-write`; on rejection, it blocks the current tool call with exit code 2 and echoes the reason back to the Agent.
+
+The script turns every non-zero exit of `kander guard-write` into exit code 2. In an unbound checkout, or while the service is unreachable, it therefore blocks every `Write` and `Edit` call. Register the hook only in a checkout bound with `kander init`.
 
 Write mechanisms in `Bash` such as redirection, heredocs, and `sed -i` cannot have their target paths reliably reconstructed from the tool arguments, so the hook does not cover them; Kander's internal writes also do not go through this hook. Concurrency and recovery guarantees are carried by the per-task-ID controlled write transactions.
 

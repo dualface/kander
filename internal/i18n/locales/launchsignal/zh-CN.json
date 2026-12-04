@@ -1,0 +1,8 @@
+{
+  "launchsignal.interrupted": "启动在代理收到任务之前被 {{.V0}} 停止",
+  "launchsignal.warning_stopping": "收到 {{.V0}}：正在停止启动并清理；再发一次信号可立即结束",
+  "launchsignal.warning_continuing": "收到 {{.V0}}：代理可能已收到任务，启动继续到得出结果；再发一次信号可立即结束",
+  "launchsignal.cancelled_unclaimed": "{{.V0}} 的启动在认领之前被 {{.V1}} 取消；卡片未被认领",
+  "launchsignal.cancelled_rolled_back": "{{.V0}} 的启动被 {{.V1}} 取消；认领已回滚，卡片已回到 todo/",
+  "launchsignal.cancelled_released": "{{.V0}} 的启动被 {{.V1}} 取消；新代次已释放，其认领已失效"
+}

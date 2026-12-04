@@ -1,0 +1,8 @@
+{
+  "launchsignal.interrupted": "エージェントがタスクを受け取る前に、起動が {{.V0}} で停止されました",
+  "launchsignal.warning_stopping": "{{.V0}} を受信しました：起動を停止してクリーンアップしています。もう一度シグナルを送ると直ちに終了します",
+  "launchsignal.warning_continuing": "{{.V0}} を受信しました：エージェントがすでにタスクを受け取っている可能性があるため、結果が出るまで起動を続けます。もう一度シグナルを送ると直ちに終了します",
+  "launchsignal.cancelled_unclaimed": "{{.V0}} の起動は取得の前に {{.V1}} で取り消されました。カードは取得されていません",
+  "launchsignal.cancelled_rolled_back": "{{.V0}} の起動は {{.V1}} で取り消されました。取得はロールバックされ、カードは todo/ に戻りました",
+  "launchsignal.cancelled_released": "{{.V0}} の起動は {{.V1}} で取り消されました。新しい世代は解放され、その取得は失効しました"
+}

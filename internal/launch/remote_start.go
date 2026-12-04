@@ -109,6 +109,18 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		defer cancel()
 		return result, recoverRemoteLaunch(ctx, session, journal)
 	}
+	// stopBeforeClaim is a checkpoint before the claim request of this attempt. The receipt was
+	// classified first: a replayed, settled, or recovered earlier attempt keeps its own result, so
+	// from here the server has no change of this attempt and the interruption proves the card
+	// unclaimed. The deferred removal deletes the task file.
+	stopBeforeClaim := func() error {
+		err := input.Interrupt.checkpoint()
+		proveCancelled(err, task.TaskID, cancelUnclaimed)
+		return err
+	}
+	if err := stopBeforeClaim(); err != nil {
+		return result, err
+	}
 	if !input.Takeover && task.State != "todo" {
 		return result, launchError("launch.start_only_accepts_tasks_in_todo_is_in", task.TaskID, task.State)
 	}
@@ -228,6 +240,9 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	// The Code Mode intent is decided before the claim and frozen with the
 	// session; every invocation of this launch below injects the same value.
 	codeMode := launchCodeMode(journal, input.Native, restart.Subject, agentName, program, cfg, func(message string) { result.Warnings = append(result.Warnings, message+"\n") })
+	if err := stopBeforeClaim(); err != nil {
+		return result, err
+	}
 	agentSession := restart.Session
 	if !input.Native {
 		agentSession, err = journalAgentSession(journal, agentName, program, cfg)
@@ -238,6 +253,9 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		}
 	}
 	if err != nil {
+		return result, err
+	}
+	if err := stopBeforeClaim(); err != nil {
 		return result, err
 	}
 	sessionDef := config.AgentFor(cfg, agentName).Session
@@ -368,6 +386,11 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		presence := observed.Presence
 		restart.Request.ObservationTicket, restart.Request.PreviousPresence = state.ObservationTicket, &presence
 	}
+	// The last checkpoint before the claim, handoff, or takeover request.
+	if err := stopBeforeClaim(); err != nil {
+		cancel()
+		return result, err
+	}
 	request := api.ClaimRequest{ClientID: session.Client.ClientID(), ExecutionID: execution, Owner: agentName, ExpectedRevision: task.Revision, Start: &api.StartInput{Session: initialSession, Window: window, ExecResolved: choice.record}, PolicyRevision: session.PolicyRevision(), BranchMode: session.BranchMode(), StartOrderID: input.StartOrder}
 	var grant api.ClaimGrant
 	if input.Takeover {
@@ -409,6 +432,26 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	} else if notice != "" {
 		result.Warnings = append(result.Warnings, notice+"\n")
 	}
+	// stopAfterClaim is a checkpoint after the claim and before launchAgent: like a failed
+	// workspace preparation it abandons the unlaunched generation with an empty reason. Only a
+	// successful rollback or release proves the card state; a failed one keeps the joined error.
+	stopAfterClaim := func() error {
+		err := input.Interrupt.checkpoint()
+		if err == nil {
+			return nil
+		}
+		ctx, cancel := call()
+		rollbackErr := abandonUnlaunchedGeneration(ctx, session, credential, input.Takeover, journal, "")
+		cancel()
+		if rollbackErr != nil {
+			return errors.Join(err, rollbackErr)
+		}
+		proveCancelled(err, task.TaskID, releasedOutcome(input.Takeover))
+		return err
+	}
+	if err := stopAfterClaim(); err != nil {
+		return result, err
+	}
 	own := *credential.Claim()
 	executionUpdate := func(u api.ExecutionUpdate) error {
 		ctx, cancel := call()
@@ -427,13 +470,24 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		if !input.Takeover {
 			base = startBase
 		}
+		// A checkpoint follows every workspace step; its interruption takes the failure path of
+		// the steps below, which abandons the generation.
 		baseline, workspaceErr := session.PublishBaseline(ctx, sourceDir, task.TaskID, base, credential)
+		if workspaceErr == nil {
+			workspaceErr = input.Interrupt.checkpoint()
+		}
 		var workspace remote.ExecutionWorktree
 		if workspaceErr == nil {
 			workspace, workspaceErr = session.PrepareWorktree(ctx, sourceDir, baseline.Commit, credential)
 		}
+		if workspaceErr == nil {
+			workspaceErr = input.Interrupt.checkpoint()
+		}
 		if workspaceErr == nil && restart.Continuation != nil {
 			workspaceErr = session.RestoreContinuation(ctx, workspace, *restart.Continuation, credential)
+			if workspaceErr == nil {
+				workspaceErr = input.Interrupt.checkpoint()
+			}
 		}
 		cancel()
 		if workspaceErr == nil {
@@ -459,8 +513,14 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			workspaceErr = executionUpdate(api.ExecutionUpdate{Action: api.ExecutionWorkspace, Branch: workspace.Branch, ExpectedRevision: grant.Task.Revision})
 		}
 		if workspaceErr == nil {
+			workspaceErr = input.Interrupt.checkpoint()
+		}
+		if workspaceErr == nil {
 			launchFacts.CWD, launchFacts.Budget = launchDir, plan.launchTimeout
 			previous, workspaceErr = snapshotSessions(provider, launchFacts, discoverSession)
+		}
+		if workspaceErr == nil {
+			workspaceErr = input.Interrupt.checkpoint()
 		}
 		if workspaceErr != nil {
 			ctx, cancel := call()
@@ -470,16 +530,39 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			if rollbackErr != nil {
 				return result, errors.Join(workspaceErr, rollbackErr)
 			}
+			// Only an interruption is proved cancelled here; a step's own error keeps its result.
+			proveCancelled(workspaceErr, task.TaskID, releasedOutcome(input.Takeover))
 			return result, workspaceErr
 		}
 	}
 	promptAttempted := false
-	plan.beforePrompt = func() error { promptAttempted = true; journal.Value.Phase = "prompt-attempted"; return journal.Save() }
+	// The delivery point is the first moment the agent may receive the task: the prompt of a
+	// pane delivery, otherwise the agent command that carries it in argv. A signal that came
+	// first fails the hook, so nothing is sent and the judgement below cleans up.
+	panePrompt, foreground := plan.usesPanePrompt(), plan.OccupiesTerminal()
+	plan.beforePrompt = func() error {
+		if err := input.Interrupt.deliver(false); err != nil {
+			return err
+		}
+		promptAttempted = true
+		journal.Value.Phase = "prompt-attempted"
+		return journal.Save()
+	}
 	// The receipt must say sent before the command goes out, also after a system crash: the
 	// receipt stop proof reads a pending value as a command that was never sent.
 	plan.beforeAgentCommand = func() error {
+		check := input.Interrupt.checkpoint
+		if !panePrompt {
+			check = func() error { return input.Interrupt.deliver(foreground) }
+		}
+		if err := check(); err != nil {
+			return err
+		}
 		journal.Value.AgentCommand = remote.AgentCommandSent
 		return journal.SaveDurable()
+	}
+	if input.Interrupt != nil {
+		plan.interrupted = input.Interrupt.checkpoint
 	}
 	plan.judge = func() launchVerdict {
 		ctx, cancel := call()
@@ -562,6 +645,9 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			return executionUpdate(api.ExecutionUpdate{Action: api.ExecutionWindow, Window: credential.Window})
 		}
 	}
+	if err := stopAfterClaim(); err != nil {
+		return result, err
+	}
 	journal.Value.Phase = "launching"
 	if err := journal.Save(); err != nil {
 		return result, err
@@ -588,6 +674,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			rollbackErr := abandonUnlaunchedGeneration(ctx, session, credential, input.Takeover, journal, plan.diagnostics.rollbackReason(failure.Err))
 			cancel()
 			if rollbackErr == nil {
+				proveCancelled(failure.Err, task.TaskID, releasedOutcome(input.Takeover))
 				diagnostic := plan.diagnostics.persist(session, credential, plan, failure.Outcome, verb, input.Takeover, "rolled_back", failure.Err, &result.Warnings)
 				diagnostic.err = failure.Err
 				return result, diagnostic

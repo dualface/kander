@@ -23,6 +23,9 @@ type remoteLaunchInput struct {
 	// decides. It is not part of the logical input, so it stays out of the receipt key and of the
 	// intent a command receipt stores.
 	SessionChecked bool `json:"-"`
+	// Interrupt is the signal handling of the command that runs the launch; nil (the TUI) handles
+	// no signal. Like SessionChecked it is not part of the logical input.
+	Interrupt *launchInterrupt `json:"-"`
 }
 
 type remoteRestart struct {

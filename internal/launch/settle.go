@@ -166,6 +166,13 @@ func exitLaunch(err error) int {
 		diagnostic.notify()
 	}
 	var unresolved *UnresolvedError
+	if status, cancelled := cancelledFailure(err); cancelled != nil && !errors.As(err, &unresolved) {
+		code := command.FailStatus(status, cancelled)
+		if !command.JSON() {
+			diagnostic.notify()
+		}
+		return code
+	}
 	if !errors.As(err, &unresolved) {
 		code := fail(err)
 		if !command.JSON() {

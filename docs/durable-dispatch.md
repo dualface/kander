@@ -83,7 +83,7 @@ kander dispatch show <task-id> <id>
 | `sync` | `working` $\to$ `review` | Used for branch/rebase synchronization. Does not accept review finding bindings. An accepted sync round still authorizes the current `OWNER` to append author records with the `authorization` of that round. The owner uses this to correct records whose `fix_commit` a rebase rewrote, and a round for corrections only needs no rebase ([Review Disposition](review-disposition.md#fix-commits-must-stay-in-the-batch-history)). |
 | `wrap-up` | `working` $\to$ `done` | Binds closed review target SHA, Git integration commit, and integration target ref. |
 
-The evidence shape follows the kind: `fix` carries only a fix binding, `wrap-up` only a wrap-up binding, and `sync` carries no evidence. `kander notify` (also for a resume that only queues) and a non-holder `kander dispatch prepare` check the shape before they send a new proposal; the holder's `prepare` checks it again.
+The evidence shape follows the kind: `fix` carries only a fix binding, `wrap-up` only a wrap-up binding, and `sync` carries no evidence. `kander notify` (also for a resume that only queues) and a non-holder `kander dispatch prepare` check the shape before they send a new proposal, and a `kander resume` that starts a new round checks it before the handoff; each of them refuses a mismatch with exit status 1 and `board.dispatch_evidence_invalid`. The holder's `prepare` checks it again.
 
 ---
 

@@ -96,13 +96,14 @@ Source: moved from `KANDER-KANBAN-RULES.md` "Claiming, Starting, and Coordinatio
 
 **Late Failures**
 
-A start has three results:
+A start has four results:
 
 | Result | Exit status | Output | Card | Container |
 | --- | --- | --- | --- | --- |
 | Success | 0 | the started lines | stays in `working/` | kept |
 | Failed, rolled back | 1 | `kander: <error>` | back in `todo/` | closed |
 | Unresolved | 3 | `started-unresolved: ...` | keeps its column | kept |
+| Cancelled by a signal ("Signals") | 128 + signal (130 SIGINT, 143 SIGTERM, 129 SIGHUP) | `kander: <error>` | unchanged in `todo/`, or back in `todo/` | closed |
 
 - Before it closes anything, the starter judges executor evidence: the card moved past the starter's own last write, by revision or by column.
   - No evidence, and none of the delivery facts of the next item: it closes the container and rolls back.
@@ -133,6 +134,22 @@ started-unresolved: <task-id> window=<address> reason=<reason>
 - After `started-unresolved`, never retry `kander start`. The card is no longer in `todo/`, and a second executor could overwrite the first. Report to the user and let the user choose among the next steps printed.
 - When a takeover, an adoption, or a release ended the attempt first, the starter prints `superseded: <task-id> ...` and exits 0. It closes nothing and rolls back nothing.
 
+**Signals**
+
+- `start` handles SIGINT (Ctrl+C), SIGTERM, and SIGHUP on Linux and macOS. On Windows it handles Ctrl+C and Ctrl+Break as SIGINT, and a console close, a logoff, or a shutdown as SIGTERM. Other signals keep their default effect.
+- The delivery point is the first moment the agent may receive the task: the agent command that carries the prompt, or the first prompt that pane prompt delivery types.
+- The first signal before the delivery point stops the start at its next check: between two steps, or in the next round of a wait. A step that runs (a server request, a Git command, a terminal command) is not interrupted and ends within its own limit. The start then takes the failure path of that position:
+  - Before the claim: nothing changed on the server. The card stays in `todo/`.
+  - After the claim: the claim is rolled back. The card is back in `todo/`, and a container the start created is closed.
+  - These two cases are the cancelled result: exit status 128 plus the signal number, and `kander: <error>` with the signal and the card state.
+  - When the failure path cannot prove the card state, the result is that path's own: a rollback that fails exits 1; executor evidence, a failed close, or a refused rollback in the launch is unresolved (exit status 3); a takeover, an adoption, or a release that came first is superseded (exit status 0). A claim request that got no answer leaves the receipt for the next run of the same command, as without a signal.
+  - A step that fails by itself is not a cancellation, even when it ends because of the same Ctrl+C (for example a terminal command or a session allocation command in the same process group).
+- The first signal after the delivery point stops nothing: the agent may already have the task. The start continues to its result and exits with that result's status. A `launch_warning` says so.
+- A second signal ends the process at once. The state it leaves is the state of a killed starter, which "Late Failures" and `snippets/failure-recovery.md` cover.
+- `foreground`: once the agent process exists, SIGINT belongs to the agent. The starter ignores every SIGINT until the command ends, so from then on Ctrl+C cannot interrupt Kander. SIGTERM and SIGHUP before the result count as after the delivery point, without a warning.
+- A start that a worker runs for a start order (`--host`) is detached from every terminal, so it only receives SIGTERM (a system shutdown or a manual `kill`) on Linux and macOS; on Windows it receives none of these events. A cancellation before the claim fails the order with the reason `cancelled`; after the claim the rollback fails it, as any rollback does.
+- A cancelled start can be retried with the same command.
+
 **Start Checks and Rollback**
 
 - `start` checks the agent, launcher, and TTY before launching. `auto` resolves only among container launchers per `snippets/commands/start.md` "Launchers". The actual launcher's preconditions (its definition's `requires`; `HERDR_ENV=1`, herdr on PATH, and `HERDR_WORKSPACE_ID` for herdr; three TTY standard streams for `foreground`; native Windows for `console`) are checked first. A failed precondition does not claim.
@@ -151,7 +168,7 @@ started-unresolved: <task-id> window=<address> reason=<reason>
 
 - When the execution agent fails inside the remote launcher, a private local diagnostic records the stable failure code, launch phase, observations, error summary and bounded screen text. The final text hint on stderr names the failure code and the absolute diagnostic path, after the error or unresolved next steps and before any foreground wait. With `--json`, notice `launch_diagnostics` carries that code and path; the error object keeps its existing fields. A failure screen matching a configured startup dialog rule adds notice `launch_blocked_dialog` before the diagnostic hint and records its reason when no blocker was already reported. A rolled-back launch gives the rule remedy, or asks for one manual agent run and a retry; an unresolved launch asks the user to answer in the retained pane and follow the listed next steps. This dialog notice still appears if writing the diagnostic fails; only the path hint is omitted. A diagnostic write failure also adds `launch_warning` and does not change the launch result or exit status. See [Launch failure diagnostics](../../../docs/launch-and-delivery.md#launch-failure-diagnostics).
 
-- The scale, the actual agent, the resolved launcher, and the container address; `tmux-session` also prints the session name, window id, and an attach hint. With `--json`: `action` (`start`), `task_id`, `size`, `agent`, `launcher`, `address` (the complete container address), `replayed` (a receipt of an earlier confirmed start), and `superseded` (a takeover, an adoption, or a release ended the start attempt). A `foreground` or `console` launcher, and a missing task ID that needs the selection prompt, are refused with `interactive_required` and exit status 2 before the card is claimed; when the service project lookup that precedes the refusal gets no answer, the call ends with that error (`unreachable` or `not_ready`, exit status 1) instead, still before the card is claimed, and repeating it once the service answers gives the refusal. Launch warnings are notices with the code `launch_warning`. A late failure that ends unresolved ("Late Failures") is the error object with the code `launch_unresolved` and exit status 3; its message holds the next steps. An execution agent, its session allocator, or the launcher's terminal program that is not on `PATH` is the error object with the code `executable_not_found` and exit status 1, whatever the language of the message; a missing environment variable the launcher requires has another code.
+- The scale, the actual agent, the resolved launcher, and the container address; `tmux-session` also prints the session name, window id, and an attach hint. With `--json`: `action` (`start`), `task_id`, `size`, `agent`, `launcher`, `address` (the complete container address), `replayed` (a receipt of an earlier confirmed start), and `superseded` (a takeover, an adoption, or a release ended the start attempt). A `foreground` or `console` launcher, and a missing task ID that needs the selection prompt, are refused with `interactive_required` and exit status 2 before the card is claimed; when the service project lookup that precedes the refusal gets no answer, the call ends with that error (`unreachable` or `not_ready`, exit status 1) instead, still before the card is claimed, and repeating it once the service answers gives the refusal. Launch warnings are notices with the code `launch_warning`. A late failure that ends unresolved ("Late Failures") is the error object with the code `launch_unresolved` and exit status 3; its message holds the next steps. A start cancelled by a signal ("Signals") is the error object with the code `cancelled` and exit status 128 plus the signal number (130 for SIGINT, 143 for SIGTERM, 129 for SIGHUP). An execution agent, its session allocator, or the launcher's terminal program that is not on `PATH` is the error object with the code `executable_not_found` and exit status 1, whatever the language of the message; a missing environment variable the launcher requires has another code.
 - `--host`: the order is created first, and its ID goes to stderr. With `--json` the result is the order object of `snippets/commands/order.md`, with exit status 0 for `started`, 1 for another final state, and 3 when `--timeout` passed while the order was not final. A server without start orders fails with `start_order_unsupported`.
 
 ## Rejections

@@ -117,21 +117,33 @@ func launchAgent(
 		}
 		return ""
 	}
+	if err := plan.interruption(); err != nil {
+		return LaunchOutcome{}, fail(err)
+	}
 	// Placement only warns: a terminal that sits in no tab, or in a tab with the
 	// default name, still runs the agent.
 	if placer, ok := backend.(terminal.ContainerPlacer); ok {
 		if note := placer.PlaceContainer(conn, address, plan.Target, name); note != "" {
 			plan.warn(t("launch.warning_container_placement", note))
 		}
+		if err := plan.interruption(); err != nil {
+			return LaunchOutcome{}, fail(err)
+		}
 	}
 	readyTimeout := plan.launchTimeout(terminal.DefaultReadyTimeout)
 	if err := backend.WaitReady(conn, address.Pane, int(readyTimeout/time.Millisecond)); err != nil {
+		return LaunchOutcome{}, fail(err)
+	}
+	if err := plan.interruption(); err != nil {
 		return LaunchOutcome{}, fail(err)
 	}
 	outcome := LaunchOutcome{Container: address.Container, Pane: address.Pane}
 	if locateNow != nil {
 		plan.diagnostics.at(phaseLocation)
 		if err := locateNow(outcome); err != nil {
+			return LaunchOutcome{}, fail(err)
+		}
+		if err := plan.interruption(); err != nil {
 			return LaunchOutcome{}, fail(err)
 		}
 	}
@@ -143,7 +155,11 @@ func launchAgent(
 	if err := backend.RunCommand(conn, address.Pane, quotedPaneCwd(startupDir), command, !runtimeWindows()); err != nil {
 		return LaunchOutcome{}, fail(err)
 	}
-	switch watchPaneEntry(plan, address.Pane, startupDir) {
+	entry, err := watchPaneEntry(plan, address.Pane, startupDir)
+	if err != nil {
+		return LaunchOutcome{}, fail(err)
+	}
+	switch entry {
 	case paneUnconfirmed:
 		// The agent may be running, so a durable dispatch stays DeliveryUnknown.
 		return LaunchOutcome{}, fail(launchError("launch.agent_start_unconfirmed", startupDir))
