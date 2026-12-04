@@ -117,7 +117,7 @@ CARD_REVIEW should focus on requirement completeness, acceptance-criteria qualit
 
 Multi-model routing is most useful when disagreement is treated as information rather than noise.
 
-When an author rejects a must-fix reviewer finding, require a factual basis that falsifies a material premise. If neither side can establish the decisive runtime fact, prefer `unverifiable` over an unsupported rejection.
+When an author rejects a must-fix reviewer finding, require a factual basis that falsifies a material premise, or a scope ground. One scope ground covers over-grading: a stage-one `medium` finding whose realistic trigger and consequence meet the `low` tier may be rejected with that evidence and goes to the residual ledger. If neither side can establish the decisive runtime fact, prefer `unverifiable` over an unsupported rejection.
 
 Kander has no arbitration stage today: an `unverifiable` must-fix item goes to the user. One possible future direction, not a shipped feature, is to route only the disputed finding to a third model instead of running another full review. Such a model would come from a family different from both the author and the PMQA reviewer, and would receive the task contract, relevant code/diff, reviewer finding and evidence, author rejection basis, and objective verification evidence, never hidden chain-of-thought from either model.
 

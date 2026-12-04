@@ -437,7 +437,7 @@ The orchestrator carries the correction in a `--kind sync` dispatch without evid
 | `confirmed` | Blocking | **Yes** | Awaiting fix. |
 | `unverifiable` | Blocking | **Yes** | Cannot reproduce. |
 | `fixed` | Blocking / Non-blocking | No | Must supply `fix_commit` (strictly later than target) and `verification`. |
-| `rejected` | Blocking / Non-blocking | Enters unresolved list | Must state factual basis. |
+| `rejected` | Blocking / Non-blocking | Enters unresolved list | Must state its `ground` and basis: `factual` falsifies a material premise; `scope` cites one of the scope grounds of `rules/snippets/fix-round.md`, including the low-tier ground for a stage-one `medium` finding whose realistic trigger and consequence meet the `low` tier. |
 | `waived` | Security only | No | The executing agent records its decision to retain the risk (`accepted-risk`) and the basis. |
 | `deferred` | Non-blocking only | No | Must state rationale. |
 | `withdrawn` | Excluded member only | No | Written by the orchestrator. Requires `withdrawal.exclusion_id` and `withdrawal.decision`. Not a fix. |
