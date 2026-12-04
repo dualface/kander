@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"errors"
+	"log/slog"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -29,11 +30,19 @@ type pauseRig struct {
 	task   string
 	grant  api.ClaimGrant
 	remote *client.Project
+	// logs receives the JSON log of every server the rig opens; nil discards
+	// it.
+	logs *syncBuffer
 }
 
 func newPauseRig(t *testing.T) *pauseRig {
 	t.Helper()
-	r := &pauseRig{t: t, dir: t.TempDir(), now: &atomic.Int64{}}
+	return newPauseRigLogging(t, nil)
+}
+
+func newPauseRigLogging(t *testing.T, logs *syncBuffer) *pauseRig {
+	t.Helper()
+	r := &pauseRig{t: t, dir: t.TempDir(), now: &atomic.Int64{}, logs: logs}
 	r.now.Store(time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC).UnixNano())
 	r.open()
 	target := v1Board(t)
@@ -57,7 +66,16 @@ func (r *pauseRig) clock() time.Time { return time.Unix(0, r.now.Load()) }
 // open starts a server on the rig's data directory; the test closes it.
 func (r *pauseRig) open() {
 	r.t.Helper()
-	r.s, r.h = openTest(r.t, r.dir, r.clock)
+	if r.logs == nil {
+		r.s, r.h = openTest(r.t, r.dir, r.clock)
+	} else {
+		var err error
+		r.s, err = Open(Options{DataDir: r.dir, Now: r.clock, Logger: slog.New(slog.NewJSONHandler(r.logs, nil))})
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		r.h = httptest.NewServer(r.s.Handler())
+	}
 	s, h := r.s, r.h
 	r.t.Cleanup(func() {
 		h.Close()

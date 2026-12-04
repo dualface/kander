@@ -305,7 +305,7 @@ func (s *subscription) unavailable(w io.Writer, facts subscriptionFacts, cause e
 	}
 	facts.observedAt = observed
 	event := "read-error"
-	status := board.SnapshotReadStatus(cause)
+	status := subscriptionReadStatus(cause)
 	if status == "invalid" {
 		event = "membership-unknown"
 	}

@@ -1,7 +1,6 @@
 package liveness
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -44,19 +43,9 @@ func TestSubscribeUnavailableCommittedFacts(t *testing.T) {
 				}
 			}
 			// Real reads; each failure advances the clock past the contention
-			// limit, so only a lock wait timeout earns exactly one retry.
-			script := &contentionScript{}
-			installContention(t, script)
-			realRead := readSubscriptionFacts
-			readSubscriptionFacts = func(s *subscription, ctx context.Context, root string) (subscriptionFacts, error) {
-				facts, err := realRead(s, ctx, root)
-				if err != nil {
-					script.mu.Lock()
-					script.clock = script.clock.Add(subscriptionContentionLimit)
-					script.mu.Unlock()
-				}
-				return facts, err
-			}
+			// limit, so only a tolerated failure (a lock wait timeout or an
+			// unfinished transaction) earns exactly one retry.
+			script := installFailureCrossesWindow(t)
 			start := time.Now()
 			events, err := factsEvents(t, root, opts, nil)
 			if err == nil || len(events) != 1 {
@@ -73,7 +62,7 @@ func TestSubscribeUnavailableCommittedFacts(t *testing.T) {
 				t.Fatalf("unsafe failure: %+v", events[0])
 			}
 			reads := 1
-			if mode == "maintenance" {
+			if mode == "maintenance" || mode == "prepared" {
 				reads = 2
 			}
 			if calls := script.callCount(); calls != reads {
