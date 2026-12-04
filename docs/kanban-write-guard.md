@@ -24,7 +24,7 @@ Decision rules:
 | Same-state legacy `<task-id>.md` spelling, directory card already exists | Reject, pointing to the current spec.md path and the update entry point |
 | Direct child of a state directory, currently nonexistent | Reject (new cards only through `kander new`; writing to an old path resurrects a copy) |
 | File inside a directory card (`spec.md`, `plan.md`, `report.md`, etc.), directory card entry exists | Pass |
-| File inside a directory card, that ID is still a same-state legacy `.md` | Reject, prompting to pause writes and run `kander init` first |
+| File inside a directory card, that ID is still a same-state legacy `.md` | Reject, asking the service operator to pause writers, stop the server, and run `kander server maintain --project NAME` first |
 | File inside a directory card, directory card entry does not exist | Reject (the write would silently recreate the whole directory card) |
 
 Board location follows the existing order: `KANBAN_DIR` -> `kanban/` in the current Git repository's main worktree -> upward search. When no board can be located (a non-Git project with `KANBAN_DIR` unset), it passes and does not block non-kanban projects; other location errors still fail.
