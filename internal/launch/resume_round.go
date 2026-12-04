@@ -8,6 +8,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/terminal"
 )
 
 // checkResumeRound checks command input only, before a handoff or pending receipt.
@@ -71,7 +72,10 @@ func (r *resumeRoundFailure) nextSteps(e *UnresolvedError) []string {
 	}
 	messageFile := t("remote.resume_round_message_file")
 	if r.MessageFile != "" {
-		messageFile = quotedPaneCwd(r.MessageFile)
+		messageFile = posixQuote(r.MessageFile)
+		if runtimeWindows() {
+			messageFile = terminal.PowerShellQuote(r.MessageFile)
+		}
 	}
 	args = append(args, "--message-file", messageFile)
 	if r.Timeout != 120 {

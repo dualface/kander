@@ -298,7 +298,7 @@ func TestResumeRoundUnqueuedRecoverySteps(t *testing.T) {
 					t.Fatalf("steps missing %s: %s", present, steps)
 				}
 			}
-			if name != "json" && !strings.Contains(steps, quotedPaneCwd(messageFile)) {
+			if name != "json" && !strings.Contains(steps, posixQuote(messageFile)) {
 				t.Fatalf("message file missing: %s", steps)
 			}
 			if strings.Contains(steps, "--evidence-file") != semantic {
