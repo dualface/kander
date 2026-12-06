@@ -27,7 +27,8 @@ var vectorEvents = []Event{
 	Publish{Holder: true, Exec: true, Baseline: false, Gen: 1, Cgen: 1, Rev: 1, Card: 2},
 	Publish{Holder: true, Exec: true, Baseline: false, Gen: 0, Cgen: 0, Rev: 1, Card: 1},
 	Publish{Holder: true, Exec: true, Baseline: false, Gen: 1, Cgen: 1, Rev: 0, Card: 0},
-	Other{},
+	Other{Baseline: false},
+	Other{Baseline: true},
 	Guard{Holder: true, Exec: true, Cgen: 1, Card: 1},
 	Guard{Holder: true, Exec: true, Cgen: 2, Card: 1},
 	Guard{Holder: true, Exec: true, Cgen: 1, Card: 2},
@@ -49,6 +50,7 @@ func encodeState(s State) string {
 		"rgen", vectortest.Uint(s.Rgen),
 		"rrev", vectortest.Uint(s.Rrev),
 		"latest", vectortest.Str(latestNames[s.Latest]),
+		"everDelivered", vectortest.Bool(s.EverDelivered),
 	)
 }
 
@@ -57,7 +59,7 @@ func encodeEvent(e Event) string {
 	case Publish:
 		return vectortest.Event("publish", "holder", vectortest.Bool(ev.Holder), "exec", vectortest.Bool(ev.Exec), "baseline", vectortest.Bool(ev.Baseline), "gen", vectortest.Uint(ev.Gen), "cgen", vectortest.Uint(ev.Cgen), "rev", vectortest.Uint(ev.Rev), "card", vectortest.Uint(ev.Card))
 	case Other:
-		return vectortest.Event("other")
+		return vectortest.Event("other", "baseline", vectortest.Bool(ev.Baseline))
 	case Guard:
 		return vectortest.Event("guard", "holder", vectortest.Bool(ev.Holder), "exec", vectortest.Bool(ev.Exec), "cgen", vectortest.Uint(ev.Cgen), "card", vectortest.Uint(ev.Card))
 	}
@@ -76,11 +78,16 @@ func encodeQueryDelivered(s State, p Params) string {
 	return vectortest.Bool(Delivered(s, p))
 }
 
+func encodeQueryHasDelivery(s State, p Params) string {
+	return vectortest.Bool(HasDelivery(s, p))
+}
+
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
 		"keeps", encodeQueryKeeps(s, p),
 		"isLatest", encodeQueryIsLatest(s, p),
 		"delivered", encodeQueryDelivered(s, p),
+		"hasDelivery", encodeQueryHasDelivery(s, p),
 	)
 }
 

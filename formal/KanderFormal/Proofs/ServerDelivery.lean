@@ -40,7 +40,7 @@ types. -/
 theorem accepted_cases {p : Params} {s s' : State} {e : Event} (h : step M p s e = some s') :
     (∃ ho ex ba g cg r ca,
       e = ⟨"publish", [boolV ho, boolV ex, boolV ba, natV g, natV cg, natV r, natV ca]⟩) ∨
-    e = ⟨"other", []⟩ ∨
+    (∃ ba, e = ⟨"other", [boolV ba]⟩) ∨
     (∃ ho ex cg ca, e = ⟨"guard", [boolV ho, boolV ex, natV cg, natV ca]⟩) := by
   obtain ⟨ev, args, hmem, hname, hb⟩ := accepted_event h
   obtain ⟨n, vs⟩ := e
@@ -56,8 +56,9 @@ theorem accepted_cases {p : Params} {s s' : State} {e : Event} (h : step M p s e
     obtain ⟨ca, vs7, a7, rfl, h7⟩ := rev_cons h6
     obtain ⟨rfl, -⟩ := bindArgs_nil h7
     exact .inl ⟨ho, ex, ba, g, cg, r, ca, rfl⟩
-  · obtain ⟨rfl, -⟩ := bindArgs_nil hb
-    exact .inr (.inl rfl)
+  · obtain ⟨ba, vs1, a1, rfl, h1⟩ := bool_cons hb
+    obtain ⟨rfl, -⟩ := bindArgs_nil h1
+    exact .inr (.inl ⟨ba, rfl⟩)
   · obtain ⟨ho, vs1, a1, rfl, h1⟩ := bool_cons hb
     obtain ⟨ex, vs2, a2, rfl, h2⟩ := bool_cons h1
     obtain ⟨cg, vs3, a3, rfl, h3⟩ := gen_cons h2
@@ -96,7 +97,7 @@ revision of its publish, replaces the commit's record with the purpose it
 names, and becomes the task's latest delivery. -/
 theorem publish_result (p : Params) (x : Dl) (ho ex ba : Bool) (g cg r ca : Nat) {s' : State}
     (h : step M p (enc x) ⟨"publish", [boolV ho, boolV ex, boolV ba, natV g, natV cg, natV r, natV ca]⟩ =
-      some s') : s' = enc ⟨if ba = true then 2 else 1, g, r, 1⟩ := by
+      some s') : s' = enc ⟨if ba = true then 2 else 1, g, r, 1, x.everDelivered || !ba⟩ := by
   rw [step_publish] at h
   exact (ite_some_enc h).2
 
@@ -152,10 +153,49 @@ theorem publish_latest (p : Params) (x : Dl) (ho ex ba : Bool) (g cg r ca : Nat)
   simp [evalQuery, latestHereQuery, eval, latestIs, eq, f, enc, lookup, indexOf, evalCmp, enumV, boolV, M,
     serverDeliveryMachine, Machine.ctorsOf]
 
-/-- Theorem 2: the publish of another commit moves the latest index away and
-keeps this commit's record. -/
-theorem other_spec (p : Params) (x : Dl) :
-    step M p (enc x) ⟨"other", []⟩ = some (enc { x with latest := 2 }) := step_other p x
+/-- Theorem 2: the publish of another commit moves the latest index away, keeps
+this commit's record, and sets `everDelivered` iff that publish is not a
+baseline (preserving a true `everDelivered`). -/
+theorem other_spec (p : Params) (x : Dl) (ba : Bool) :
+    step M p (enc x) ⟨"other", [boolV ba]⟩ =
+      some (enc { x with latest := 2, everDelivered := x.everDelivered || !ba }) := step_other p x ba
+
+/-- Theorem 2: the query `hasDelivery` says whether any non-baseline delivery
+was ever published for the task. -/
+theorem hasDelivery_query (p : Params) (x : Dl) :
+    evalQuery M p (enc x) hasDeliveryQuery = some (boolV x.everDelivered) := by
+  simp [evalQuery, hasDeliveryQuery, eval, f, enc, lookup]
+
+/-- Theorem 2: publishing a non-baseline delivery sets `everDelivered` and makes
+`hasDelivery` true. -/
+theorem publish_delivery_sets_everDelivered (p : Params) (x : Dl) (ho ex : Bool) (g cg r ca : Nat) {s' : State}
+    (h : step M p (enc x) ⟨"publish", [boolV ho, boolV ex, boolV false, natV g, natV cg, natV r, natV ca]⟩ =
+      some s') : ∃ y, s' = enc y ∧ y.everDelivered = true ∧ evalQuery M p s' hasDeliveryQuery = some (boolV true) := by
+  refine ⟨_, publish_result p x ho ex false g cg r ca h, by simp, ?_⟩
+  rw [publish_result p x ho ex false g cg r ca h, hasDelivery_query]
+  simp
+
+/-- Theorem 2: once `everDelivered` is true, no accepted event (including a
+same-commit or another-commit baseline publish) clears it. -/
+theorem baseline_never_clears_delivery {p : Params} {x y : Dl} {e : Event}
+    (hx : x.everDelivered = true) (h : step M p (enc x) e = some (enc y)) :
+    y.everDelivered = true := by
+  rcases accepted_cases h with ⟨ho, ex, ba, g, cg, r, ca, rfl⟩ | ⟨ba, rfl⟩ | ⟨ho, ex, cg, ca, rfl⟩
+  · rw [step_publish] at h
+    obtain ⟨-, hs⟩ := ite_some_enc h
+    have hy := enc_inj hs
+    subst hy
+    simp [hx]
+  · rw [step_other] at h
+    injection h with hs
+    have hy := enc_inj hs.symm
+    subst hy
+    simp [hx]
+  · rw [step_guard] at h
+    obtain ⟨-, hs⟩ := ite_some_enc h
+    have hy := enc_inj hs
+    subst hy
+    exact hx
 
 /-! ## Theorem 3: the delivery guard -/
 
@@ -208,16 +248,17 @@ theorem baseline_never_guards (p : Params) (x : Dl) (ho ex : Bool) (g cg r ca : 
       some s') (ho' ex' : Bool) (cg' ca' : Nat) :
     step M p s' ⟨"guard", [boolV ho', boolV ex', natV cg', natV ca']⟩ = none := by
   rw [publish_result p x ho ex true g cg r ca h]
-  exact (guard_refused p ⟨2, g, r, 1⟩ ho' ex' cg' ca').1 rfl
+  exact (guard_refused p ⟨2, g, r, 1, x.everDelivered || !true⟩ ho' ex' cg' ca').1 rfl
 
 /-! ## Theorem 4: the invariant -/
 
 /-- The safety properties of a commit's record: a commit without a record has
 no generation, no revision, and is not the latest; a record binds a generation
-and a revision that are not zero. -/
+and a revision that are not zero; a delivery record implies `everDelivered`. -/
 structure Props (x : Dl) : Prop where
   noneEmpty : x.pur = 0 → x.rgen = 0 ∧ x.rrev = 0 ∧ x.latest ≠ 1
   bound : x.pur ≠ 0 → x.rgen ≠ 0 ∧ x.rrev ≠ 0
+  deliveredRecorded : x.pur = 1 → x.everDelivered = true
 
 def Inv (p : Params) (s : State) : Prop :=
   M.StateConforms p s ∧ ∀ x, s = enc x → Props x
@@ -225,34 +266,34 @@ def Inv (p : Params) (s : State) : Prop :=
 theorem init (p : Params) : Inv p (initial M p) := by
   refine ⟨initial_conforms wellTyped p, ?_⟩
   intro x hx
-  have : x = ⟨0, 0, 0, 0⟩ := enc_inj (hx.symm.trans rfl)
+  have : x = ⟨0, 0, 0, 0, false⟩ := enc_inj (hx.symm.trans rfl)
   subst this
-  exact ⟨by simp, by simp⟩
+  exact ⟨by simp, by simp, by simp⟩
 
 theorem step_inv (p : Params) (s s' : State) (e : Event) (hi : Inv p s)
     (h : KanderFormal.step M p s e = some s') : Inv p s' := by
   obtain ⟨hc, hp⟩ := hi
   refine ⟨step_preserves_conforms hc h, ?_⟩
   obtain ⟨x, rfl, hs, hg⟩ := shape hc
-  obtain ⟨P1, P2⟩ := hp x rfl
+  obtain ⟨P1, P2, P3⟩ := hp x rfl
   intro y hy
-  rcases accepted_cases h with ⟨ho, ex, ba, g, cg, r, ca, rfl⟩ | rfl | ⟨ho, ex, cg, ca, rfl⟩
+  rcases accepted_cases h with ⟨ho, ex, ba, g, cg, r, ca, rfl⟩ | ⟨ba, rfl⟩ | ⟨ho, ex, cg, ca, rfl⟩
   · rw [step_publish] at h
     obtain ⟨hc, rfl⟩ := ite_some_enc h
     have := enc_inj hy
     subst this
     obtain ⟨-, -, -, -, -, -, hg0, -, hr0, -⟩ := hc
-    cases ba <;> exact ⟨by simp, fun _ => ⟨hg0, hr0⟩⟩
+    cases ba <;> exact ⟨by simp, fun _ => ⟨hg0, hr0⟩, by simp⟩
   · rw [step_other] at h
     cases h
     have := enc_inj hy
     subst this
-    exact ⟨fun h0 => ⟨(P1 h0).1, (P1 h0).2.1, by simp⟩, P2⟩
+    exact ⟨fun h0 => ⟨(P1 h0).1, (P1 h0).2.1, by simp⟩, P2, fun h1 => by simp [P3 h1]⟩
   · rw [step_guard] at h
     obtain ⟨-, rfl⟩ := ite_some_enc h
     have := enc_inj hy
     subst this
-    exact ⟨P1, P2⟩
+    exact ⟨P1, P2, P3⟩
 
 /-- The server delivery machine's proof obligation certificate. -/
 def cert : SafetyCert M where
@@ -273,5 +314,10 @@ theorem reachable_bound {p : Params} {x : Dl} (hr : Reachable M p (enc x)) (hx :
 record. -/
 theorem reachable_latest_record {p : Params} {x : Dl} (hr : Reachable M p (enc x)) (hl : x.latest = 1) :
     x.pur ≠ 0 := fun h0 => ((reachable_inv hr).2 x rfl).noneEmpty h0 |>.2.2 hl
+
+/-- Theorem 4: whenever this commit's record is a delivery in a reachable state,
+`everDelivered` is true. -/
+theorem reachable_delivery_has_everDelivered {p : Params} {x : Dl} (hr : Reachable M p (enc x)) (hd : x.pur = 1) :
+    x.everDelivered = true := ((reachable_inv hr).2 x rfl).deliveredRecorded hd
 
 end KanderFormal.Proofs.ServerDelivery

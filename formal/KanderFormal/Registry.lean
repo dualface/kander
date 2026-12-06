@@ -217,7 +217,7 @@ def deliveryEvents : List Event :=
     ⟨"publish", [x, t, x, n 1, n 1, n 1, n 1]⟩, ⟨"publish", [t, x, x, n 1, n 1, n 1, n 1]⟩,
     ⟨"publish", [t, t, x, n 1, n 2, n 1, n 1]⟩, ⟨"publish", [t, t, x, n 1, n 1, n 1, n 2]⟩,
     ⟨"publish", [t, t, x, n 0, n 0, n 1, n 1]⟩, ⟨"publish", [t, t, x, n 1, n 1, n 0, n 0]⟩,
-    ⟨"other", []⟩,
+    ⟨"other", [x]⟩, ⟨"other", [t]⟩,
     ⟨"guard", [t, t, n 1, n 1]⟩, ⟨"guard", [t, t, n 2, n 1]⟩, ⟨"guard", [t, t, n 1, n 2]⟩,
     ⟨"guard", [t, t, n 2, n 2]⟩, ⟨"guard", [x, t, n 1, n 1]⟩, ⟨"guard", [t, x, n 1, n 1]⟩ ]
 
@@ -578,6 +578,9 @@ def entries : List Entry := [
       ``KanderFormal.Proofs.ServerDelivery.publish_first_keeps_nothing,
       ``KanderFormal.Proofs.ServerDelivery.publish_latest,
       ``KanderFormal.Proofs.ServerDelivery.other_spec,
+      ``KanderFormal.Proofs.ServerDelivery.hasDelivery_query,
+      ``KanderFormal.Proofs.ServerDelivery.publish_delivery_sets_everDelivered,
+      ``KanderFormal.Proofs.ServerDelivery.baseline_never_clears_delivery,
       ``KanderFormal.Proofs.ServerDelivery.guard_spec,
       ``KanderFormal.Proofs.ServerDelivery.guard_keeps,
       ``KanderFormal.Proofs.ServerDelivery.guard_refused,
@@ -587,7 +590,8 @@ def entries : List Entry := [
       ``KanderFormal.Proofs.ServerDelivery.step_inv,
       ``KanderFormal.Proofs.ServerDelivery.reachable_inv,
       ``KanderFormal.Proofs.ServerDelivery.reachable_bound,
-      ``KanderFormal.Proofs.ServerDelivery.reachable_latest_record
+      ``KanderFormal.Proofs.ServerDelivery.reachable_latest_record,
+      ``KanderFormal.Proofs.ServerDelivery.reachable_delivery_has_everDelivered
     ] },
   { machine := Machines.ServerProposal.serverProposalMachine
     source := "KanderFormal/Machines/ServerProposal.lean"
