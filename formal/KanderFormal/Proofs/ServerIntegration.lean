@@ -350,23 +350,24 @@ theorem facts_ticket_refused (p : Params) (x : It) (hdr : Bool) (g tg : Nat) (cl
 /-! ## Theorem 6: the completion evidence of a task -/
 
 /-- Theorem 6: the evidence of a move into `done` is accepted exactly when the
-integration is not applicable, or the receipt (the state) is `integrated`,
-`released`, for the purpose `deliver`, and observed a commit SHA, lists the
-task's generation with a delivery commit, and the review is closed with the
-receipt's commit as its plan target. -/
-theorem completion_spec (p : Params) (x : It) (cl pn nd me pc : Bool) :
-    step M p (enc x) ⟨"completion", [boolV cl, boolV pn, boolV nd, boolV me, boolV pc]⟩ ≠ none ↔
-      (cl = true ∧ pn = true ∧ nd = true) ∨
+integration is not applicable (closed review, either `N/A` target or a same-SHA
+empty-range no-delivery plan, and no delivery beyond the baseline), or the
+receipt (the state) is `integrated`, `released`, for the purpose `deliver`, and
+observed a commit SHA, lists the task's generation with a delivery commit, and
+the review is closed with the receipt's commit as its plan target. -/
+theorem completion_spec (p : Params) (x : It) (cl pn er nd me pc : Bool) :
+    step M p (enc x) ⟨"completion", [boolV cl, boolV pn, boolV er, boolV nd, boolV me, boolV pc]⟩ ≠ none ↔
+      (cl = true ∧ (pn = true ∨ er = true) ∧ nd = true) ∨
         (x.ph = 3 ∧ x.st = 3 ∧ x.pu = 3 ∧ x.ob = true ∧ me = true ∧ cl = true ∧ pc = true) := by
   rw [step_completion]
-  by_cases h : (cl = true ∧ pn = true ∧ nd = true) ∨
+  by_cases h : (cl = true ∧ (pn = true ∨ er = true) ∧ nd = true) ∨
     (x.ph = 3 ∧ x.st = 3 ∧ x.pu = 3 ∧ x.ob = true ∧ me = true ∧ cl = true ∧ pc = true) <;> simp [h]
 
 /-- Theorem 6: unless the integration is not applicable, the evidence needs the
 published receipt of a final delivery. -/
-theorem completion_needs_receipt (p : Params) (x : It) (cl pn nd me pc : Bool)
-    (hna : ¬(cl = true ∧ pn = true ∧ nd = true))
-    (h : step M p (enc x) ⟨"completion", [boolV cl, boolV pn, boolV nd, boolV me, boolV pc]⟩ ≠ none) :
+theorem completion_needs_receipt (p : Params) (x : It) (cl pn er nd me pc : Bool)
+    (hna : ¬(cl = true ∧ (pn = true ∨ er = true) ∧ nd = true))
+    (h : step M p (enc x) ⟨"completion", [boolV cl, boolV pn, boolV er, boolV nd, boolV me, boolV pc]⟩ ≠ none) :
     x.ph = 3 ∧ x.st = 3 ∧ x.pu = 3 ∧ x.ob = true ∧ me = true ∧ cl = true ∧ pc = true := by
   rw [completion_spec] at h
   rcases h with h | h
@@ -376,14 +377,22 @@ theorem completion_needs_receipt (p : Params) (x : It) (cl pn nd me pc : Bool)
 /-- Theorem 6: a receipt whose phase is not `integrated`, whose lease is not
 `released`, or whose purpose is not `deliver` is never evidence, unless the
 integration is not applicable. -/
-theorem completion_wrong_receipt_refused (p : Params) (x : It) (cl pn nd me pc : Bool)
-    (hna : ¬(cl = true ∧ pn = true ∧ nd = true)) (hw : x.ph ≠ 3 ∨ x.st ≠ 3 ∨ x.pu ≠ 3 ∨ x.ob = false) :
-    step M p (enc x) ⟨"completion", [boolV cl, boolV pn, boolV nd, boolV me, boolV pc]⟩ = none := by
+theorem completion_wrong_receipt_refused (p : Params) (x : It) (cl pn er nd me pc : Bool)
+    (hna : ¬(cl = true ∧ (pn = true ∨ er = true) ∧ nd = true)) (hw : x.ph ≠ 3 ∨ x.st ≠ 3 ∨ x.pu ≠ 3 ∨ x.ob = false) :
+    step M p (enc x) ⟨"completion", [boolV cl, boolV pn, boolV er, boolV nd, boolV me, boolV pc]⟩ = none := by
   rw [step_completion]; apply ite_none; intro c
   rcases c with c | c
   · exact hna c
   · obtain ⟨h1, h2, h3, h4, -⟩ := c
     rcases hw with hw | hw | hw | hw <;> simp_all
+
+/-- Theorem 6: once a delivery beyond the baseline has been published
+(`noDelivery = false`), any plan — including an `N/A` plan or a same-SHA
+empty-range plan — still needs the published receipt of a final delivery. -/
+theorem completion_delivery_needs_receipt (p : Params) (x : It) (cl pn er me pc : Bool)
+    (h : step M p (enc x) ⟨"completion", [boolV cl, boolV pn, boolV er, boolV false, boolV me, boolV pc]⟩ ≠ none) :
+    x.ph = 3 ∧ x.st = 3 ∧ x.pu = 3 ∧ x.ob = true ∧ me = true ∧ cl = true ∧ pc = true := by
+  exact completion_needs_receipt p x cl pn er false me pc (by simp) h
 
 /-! ## Theorem 7: the integration evidence of a wrap-up -/
 

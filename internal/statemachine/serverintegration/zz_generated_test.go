@@ -78,10 +78,13 @@ var vectorEvents = []Event{
 	Guard{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, Ticket: false, Facts: true},
 	GuardRelease{Hdr: true, G: 1, Tg: 1, Client: true, Ticket: true},
 	GuardRelease{Hdr: true, G: 1, Tg: 1, Client: true, Ticket: false},
-	Completion{Closed: true, PlanNA: false, NoDelivery: false, Member: true, PlanIsCommit: true},
-	Completion{Closed: true, PlanNA: true, NoDelivery: true, Member: false, PlanIsCommit: false},
-	Completion{Closed: false, PlanNA: true, NoDelivery: true, Member: true, PlanIsCommit: true},
-	Completion{Closed: true, PlanNA: false, NoDelivery: false, Member: false, PlanIsCommit: true},
+	Completion{Closed: true, PlanNA: false, EmptyRange: false, NoDelivery: false, Member: true, PlanIsCommit: true},
+	Completion{Closed: true, PlanNA: true, EmptyRange: false, NoDelivery: true, Member: false, PlanIsCommit: false},
+	Completion{Closed: false, PlanNA: true, EmptyRange: false, NoDelivery: true, Member: true, PlanIsCommit: true},
+	Completion{Closed: true, PlanNA: false, EmptyRange: false, NoDelivery: false, Member: false, PlanIsCommit: true},
+	Completion{Closed: true, PlanNA: false, EmptyRange: true, NoDelivery: true, Member: false, PlanIsCommit: false},
+	Completion{Closed: true, PlanNA: false, EmptyRange: true, NoDelivery: false, Member: false, PlanIsCommit: false},
+	Completion{Closed: false, PlanNA: false, EmptyRange: true, NoDelivery: true, Member: false, PlanIsCommit: false},
 	WrapUp{NotRequired: true, IdGiven: false, IdMatch: false, Igen: 0, SrcMatch: false, TgtMatch: false, CwdMatch: false, Member: false, Closed: false, PlanIsSrc: false, ReviewIsSrc: false},
 	WrapUp{NotRequired: false, IdGiven: true, IdMatch: true, Igen: 1, SrcMatch: true, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
 	WrapUp{NotRequired: false, IdGiven: true, IdMatch: true, Igen: 2, SrcMatch: true, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
@@ -144,7 +147,7 @@ func encodeEvent(e Event) string {
 	case GuardRelease:
 		return vectortest.Event("guardRelease", "hdr", vectortest.Bool(ev.Hdr), "g", vectortest.Uint(ev.G), "tg", vectortest.Uint(ev.Tg), "client", vectortest.Bool(ev.Client), "ticket", vectortest.Bool(ev.Ticket))
 	case Completion:
-		return vectortest.Event("completion", "closed", vectortest.Bool(ev.Closed), "planNA", vectortest.Bool(ev.PlanNA), "noDelivery", vectortest.Bool(ev.NoDelivery), "member", vectortest.Bool(ev.Member), "planIsCommit", vectortest.Bool(ev.PlanIsCommit))
+		return vectortest.Event("completion", "closed", vectortest.Bool(ev.Closed), "planNA", vectortest.Bool(ev.PlanNA), "emptyRange", vectortest.Bool(ev.EmptyRange), "noDelivery", vectortest.Bool(ev.NoDelivery), "member", vectortest.Bool(ev.Member), "planIsCommit", vectortest.Bool(ev.PlanIsCommit))
 	case WrapUp:
 		return vectortest.Event("wrapUp", "notRequired", vectortest.Bool(ev.NotRequired), "idGiven", vectortest.Bool(ev.IdGiven), "idMatch", vectortest.Bool(ev.IdMatch), "igen", vectortest.Uint(ev.Igen), "srcMatch", vectortest.Bool(ev.SrcMatch), "tgtMatch", vectortest.Bool(ev.TgtMatch), "cwdMatch", vectortest.Bool(ev.CwdMatch), "member", vectortest.Bool(ev.Member), "closed", vectortest.Bool(ev.Closed), "planIsSrc", vectortest.Bool(ev.PlanIsSrc), "reviewIsSrc", vectortest.Bool(ev.ReviewIsSrc))
 	case Expire:

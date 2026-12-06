@@ -269,10 +269,10 @@ theorem step_claim (p : Params) (x : It) (eg er : Nat) (roomGen roomRev sameExec
     by_cases h4 : pu < 4 <;> by_cases h5 : x.gen + 1 ≤ p "maxGen" <;> by_cases h6 : x.rev + 1 ≤ p "maxRev" <;>
     it_simp [h1, h2, h3, h4, h5, h6, Valid] <;> ite_close
 
-theorem step_completion (p : Params) (x : It) (closed planNA noDelivery member planIsCommit : Bool) :
-    step M p (enc x) ⟨"completion", [boolV closed, boolV planNA, boolV noDelivery, boolV member,
-        boolV planIsCommit]⟩ =
-      if (closed = true ∧ planNA = true ∧ noDelivery = true) ∨
+theorem step_completion (p : Params) (x : It) (closed planNA emptyRange noDelivery member planIsCommit : Bool) :
+    step M p (enc x) ⟨"completion", [boolV closed, boolV planNA, boolV emptyRange, boolV noDelivery,
+        boolV member, boolV planIsCommit]⟩ =
+      if (closed = true ∧ (planNA = true ∨ emptyRange = true) ∧ noDelivery = true) ∨
           (x.ph = 3 ∧ x.st = 3 ∧ x.pu = 3 ∧ x.ob = true ∧ member = true ∧ closed = true ∧
             planIsCommit = true) then some (enc x) else none := by
   it_simp [] <;> ite_close

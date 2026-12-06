@@ -46,7 +46,10 @@ range the way the claim kernel does (`internal/server/claim_kernel.go`).
 The completion evidence events (`completion`, `wrapUp`) read a published
 integration receipt, which has the shape of the record. The shell projects the
 receipt into the state (or the empty state when no receipt exists) and passes the
-facts about the task and the review as arguments.
+facts about the task and the review as arguments. `completion` accepts the empty
+state only when integration is not applicable (a closed `N/A` plan or a closed
+same-SHA no-delivery plan, with no delivery beyond the baseline); otherwise it
+requires a published final delivery receipt.
 -/
 namespace KanderFormal.Machines.ServerIntegration
 
@@ -228,17 +231,19 @@ def guardReleaseEvent : EventDecl where
   assigns := []
 
 /-- `completionIntegration` (the move of a card into `done` on a project with a
-common remote): the integration is not applicable (the review is closed, its
-plan target is `N/A`, and no delivery beyond the baseline exists), or the
-published receipt of the task's generation (the state) is `integrated`,
+common remote): the integration is not applicable (the review is closed, either
+its plan target is `N/A` (`planNA`) or every non-void batch of the plan is a
+no-delivery batch whose base and target are the same full SHA with no `required`
+role (`emptyRange`), and no delivery beyond the baseline exists (`noDelivery`)),
+or the published receipt of the task's generation (the state) is `integrated`,
 `released`, for the purpose `deliver`, observed a commit SHA, lists the task's
 generation with a delivery commit (`member`), and the review is still closed with
 the receipt's commit as its plan target. The state stays. -/
 def completionEvent : EventDecl where
   name := "completion"
-  args := [boolArg "closed", boolArg "planNA", boolArg "noDelivery", boolArg "member",
-    boolArg "planIsCommit"]
-  guard := orE (andE (a "closed") (andE (a "planNA") (a "noDelivery")))
+  args := [boolArg "closed", boolArg "planNA", boolArg "emptyRange", boolArg "noDelivery",
+    boolArg "member", boolArg "planIsCommit"]
+  guard := orE (andE (a "closed") (andE (orE (a "planNA") (a "emptyRange")) (a "noDelivery")))
     (andE (phaseIs "integrated") (andE (statusIs "released") (andE (purposeIs "deliver") (andE (f "obs")
       (andE (a "member") (andE (a "closed") (a "planIsCommit")))))))
   assigns := []

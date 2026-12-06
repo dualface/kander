@@ -25,7 +25,7 @@ inductive Ev where
   | release (hdr : Bool) (g tg : Nat) (client : Bool) (er : Nat) (room decision obsEmpty obsSha : Bool)
   | guard (hdr : Bool) (g tg : Nat) (client al : Bool) (ag : Nat) (ae ac ticket facts : Bool)
   | guardRelease (hdr : Bool) (g tg : Nat) (client ticket : Bool)
-  | completion (closed planNA noDelivery member planIsCommit : Bool)
+  | completion (closed planNA emptyRange noDelivery member planIsCommit : Bool)
   | wrapUp (notRequired idGiven idMatch : Bool) (ig : Nat)
       (srcMatch tgtMatch cwdMatch member closed planIsSrc reviewIsSrc : Bool)
   | expire
@@ -54,7 +54,8 @@ def Ev.toEvent : Ev → Event
   | .guard hdr g tg c al ag ae ac t fa =>
     ⟨"guard", [boolV hdr, natV g, natV tg, boolV c, boolV al, natV ag, boolV ae, boolV ac, boolV t, boolV fa]⟩
   | .guardRelease hdr g tg c t => ⟨"guardRelease", [boolV hdr, natV g, natV tg, boolV c, boolV t]⟩
-  | .completion cl pn nd me pc => ⟨"completion", [boolV cl, boolV pn, boolV nd, boolV me, boolV pc]⟩
+  | .completion cl pn er nd me pc =>
+    ⟨"completion", [boolV cl, boolV pn, boolV er, boolV nd, boolV me, boolV pc]⟩
   | .wrapUp nr ig idm ig' sm tm cm me cl ps rs =>
     ⟨"wrapUp", [boolV nr, boolV ig, boolV idm, natV ig', boolV sm, boolV tm, boolV cm, boolV me, boolV cl,
       boolV ps, boolV rs]⟩
@@ -213,11 +214,12 @@ theorem accepted_ev {p : Params} {s s' : State} {e : Event} (h : step M p s e = 
     exact ⟨.guardRelease hdr g tg c t, rfl⟩
   · obtain ⟨cl, vs1, a1, rfl, h1⟩ := bool_cons hb
     obtain ⟨pn, vs2, a2, rfl, h2⟩ := bool_cons h1
-    obtain ⟨nd, vs3, a3, rfl, h3⟩ := bool_cons h2
-    obtain ⟨me, vs4, a4, rfl, h4⟩ := bool_cons h3
-    obtain ⟨pc, vs5, a5, rfl, h5⟩ := bool_cons h4
-    obtain ⟨rfl, -⟩ := bindArgs_nil h5
-    exact ⟨.completion cl pn nd me pc, rfl⟩
+    obtain ⟨er, vs3, a3, rfl, h3⟩ := bool_cons h2
+    obtain ⟨nd, vs4, a4, rfl, h4⟩ := bool_cons h3
+    obtain ⟨me, vs5, a5, rfl, h5⟩ := bool_cons h4
+    obtain ⟨pc, vs6, a6, rfl, h6⟩ := bool_cons h5
+    obtain ⟨rfl, -⟩ := bindArgs_nil h6
+    exact ⟨.completion cl pn er nd me pc, rfl⟩
   · obtain ⟨nr, vs1, a1, rfl, h1⟩ := bool_cons hb
     obtain ⟨ig, vs2, a2, rfl, h2⟩ := bool_cons h1
     obtain ⟨idm, vs3, a3, rfl, h3⟩ := bool_cons h2

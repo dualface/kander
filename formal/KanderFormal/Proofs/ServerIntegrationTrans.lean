@@ -130,7 +130,7 @@ theorem accepted_trans {p : Params} {x : It} {s' : State} {v : Ev}
     rw [step_guardRelease] at h
     obtain ⟨-, rfl⟩ := ite_some_enc h
     exact ⟨_, rfl, .keep, rfl⟩
-  | completion cl pn nd me pc =>
+  | completion cl pn er nd me pc =>
     simp only [Ev.toEvent] at h
     rw [step_completion] at h
     obtain ⟨-, rfl⟩ := ite_some_enc h
