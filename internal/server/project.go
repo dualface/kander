@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -835,4 +836,148 @@ func (p *project) takeover(scope receiptScope, id string, req api.ClaimRequest, 
 		return outcome{status: http.StatusOK, body: g}, true
 	}
 	return p.withToken(p.idempotent(scope, "takeover:"+id, req, run, applied))
+}
+
+// reclaim atomically moves an unbound review card back into working for a new
+// execution after its previous lease ended, advancing the review cycle,
+// recording the protected LIFECYCLE_DECISION handoff, and clearing stale
+// SESSION and WINDOW header fields.
+func (p *project) reclaim(scope receiptScope, id string, req api.ClaimRequest) outcome {
+	normalized, err := board.NormalizeTaskID(id)
+	if err != nil {
+		return outcome{err: err}
+	}
+	id = normalized
+	if err := validClaimRequest(req); err != nil {
+		return outcome{err: err}
+	}
+	if strings.TrimSpace(req.Decision) == "" {
+		return outcome{err: apiError(api.CodeInvalidRequest, "a reclaim needs a decision reference")}
+	}
+	if req.Start != nil {
+		return outcome{err: apiError(api.CodeInvalidRequest, "a reclaim never carries start input")}
+	}
+	if req.StartOrderID != "" {
+		return outcome{err: apiError(api.CodeInvalidRequest, "a reclaim never runs for a start order")}
+	}
+	if req.Dispatch != nil {
+		return outcome{err: apiError(api.CodeInvalidRequest, "a reclaim never takes dispatch takeover input; end or settle the dispatch binding first")}
+	}
+	if req.PreviousPresence != nil || req.ObservationTicket != "" {
+		return outcome{err: apiError(api.CodeInvalidRequest, "a reclaim never performs an owned restart")}
+	}
+	// A reclaim keeps the branch snapshot the card already has and creates none,
+	// so it depends on no policy: the policy context is only validated.
+	if err := validReportedBranchMode(req.BranchMode); err != nil {
+		return outcome{err: err}
+	}
+	req.PolicyRevision, req.BranchMode = 0, ""
+	if err := p.lockBoard(); err != nil {
+		return outcome{err: err}
+	}
+	defer p.unlockBoard()
+	run := func() outcome {
+		t, err := p.show(id)
+		if err != nil {
+			return outcome{err: err}
+		}
+		// Check the source column before the lease so a working card does not
+		// report lease_active and mislead the caller into releasing before
+		// learning that working cards use resume --agent instead.
+		if t.State == "working" {
+			return outcome{err: apiError(api.CodeInvalidRequest, "task "+t.TaskID+" is in working; reclaim applies only to review cards. Use kander resume "+t.TaskID+" --agent <agent> --decision <reference> instead")}
+		}
+		if !claimedState(t.State) {
+			return outcome{err: apiError(api.CodeClaimRequired, "task "+t.TaskID+" is not in review; reclaim applies only to review cards (claim a todo card without --decision)")}
+		}
+		if req.ExpectedRevision == 0 || req.ExpectedRevision != t.Revision {
+			return outcome{err: apiError(api.CodeRevisionConflict, "reclaim requires the inspected card revision")}
+		}
+		previous, found, err := p.readClaim(t.TaskID)
+		if err != nil {
+			return outcome{err: err}
+		}
+		now := p.server.now()
+		k, err := p.projectClaim(previous, found, true)
+		if err != nil {
+			return outcome{err: err}
+		}
+		var refusal error
+		if serverclaim.Valid(k.state, k.params) {
+			refusal = apiError(api.CodeLeaseActive, "the lease of task "+t.TaskID+" is still active")
+		}
+		if refusal == nil && previous.Generation != req.ExpectedGeneration {
+			refusal = apiError(api.CodeLeaseInvalid, "the observed generation is not current")
+		}
+		fresh := !(previous.Generation == ^uint64(0) || previous.ExecutionID != "" && previous.ExecutionID == req.ExecutionID)
+		if refusal == nil && !fresh {
+			refusal = apiError(api.CodeLeaseInvalid, "reclaim requires a fresh execution identity and generation")
+		}
+		expected := k.state.Gen
+		if req.ExpectedGeneration != previous.Generation {
+			expected = k.state.Gen + 1
+		}
+		other := k.state.Gen + 1
+		if !k.step(serverclaim.Takeover{Expected: expected, Fresh: fresh, Restart: false, G: other, Tg: other}) {
+			if refusal == nil {
+				refusal = apiError(api.CodeLeaseInvalid, "the observed generation is not current")
+			}
+			return outcome{err: refusal}
+		}
+
+		r := claimRecord{
+			TaskID: t.TaskID, ClientID: req.ClientID, ExecutionID: req.ExecutionID, Owner: req.Owner,
+			Generation: previous.Generation + 1, Status: api.ClaimActive, RenewedAt: now, ExpiresAt: now.Add(p.server.ttl),
+			BranchSnapshot: previous.BranchSnapshot,
+			Handoffs: append(slices.Clone(previous.Handoffs), api.Handoff{
+				At: now, FromGeneration: previous.Generation, ToGeneration: previous.Generation + 1,
+				FromClient: previous.ClientID, ToClient: req.ClientID, Owner: req.Owner, Decision: req.Decision,
+			}),
+		}
+		r.TokenHash = tokenHash(p.server.token(p.info.ID, r.TaskID, r.ExecutionID, r.Generation))
+		orders, err := p.supersedeOrders(previous, "a reclaim")
+		if err != nil {
+			return outcome{err: err}
+		}
+		snapshot, err := board.ReadSnapshot(p.board, t.TaskID)
+		if err != nil {
+			return outcome{err: err}
+		}
+		if _, err := board.MoveWithOptions(snapshot.Entry, p.board, "working", board.MoveOptions{
+			Owner:    req.Owner,
+			Decision: req.Decision,
+			Transaction: p.taskTransaction(scope, "reclaim:"+id, req, r.TaskID, func(tx *board.Transaction) error {
+				_, err := tx.Expect(r.TaskID, "review", snapshot.Revision)
+				return err
+			}, &r, true, orderDecorator(orders), func(tx *board.Transaction, _ *api.Task) error {
+				return p.stageSupersedeRequests(tx, r.TaskID, r.Generation)
+			}),
+		}); err != nil {
+			return outcome{err: err}
+		}
+		delete(p.starts, r.TaskID)
+		p.orderPublished(orders)
+		p.log().Info("claim reclaimed", "task", r.TaskID, "from_generation", previous.Generation, "generation", r.Generation, "client", r.ClientID)
+		_ = p.events.append(api.Event{Kind: api.EventClaimChanged, TaskID: r.TaskID, Generation: r.Generation})
+		p.changed(r.TaskID, r.Generation)
+		g, err := p.grant(r)
+		if err != nil {
+			return outcome{err: err}
+		}
+		g.Token = ""
+		return outcome{status: http.StatusOK, body: g}
+	}
+	applied := func() (outcome, bool) {
+		r, found, err := p.readClaim(id)
+		if err != nil || !found || r.ExecutionID != req.ExecutionID || r.Generation != req.ExpectedGeneration+1 {
+			return outcome{}, false
+		}
+		g, err := p.grant(r)
+		if err != nil {
+			return outcome{}, false
+		}
+		g.Token = ""
+		return outcome{status: http.StatusOK, body: g}, true
+	}
+	return p.withToken(p.idempotent(scope, "reclaim:"+id, req, run, applied))
 }

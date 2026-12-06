@@ -193,6 +193,13 @@ func (s *Server) registerRoutes(mux *routeTable) {
 		}
 		return p.takeover(scopeOf(r), r.PathValue("task"), req, holderOf(r))
 	})
+	s.projectRoute(mux, "POST "+task+"/reclaim", func(p *project, r *http.Request) outcome {
+		var req api.ClaimRequest
+		if err := decode(r, &req); err != nil {
+			return outcome{err: err}
+		}
+		return p.reclaim(scopeOf(r), r.PathValue("task"), req)
+	})
 	s.projectRoute(mux, "GET "+task+"/execution/record", func(p *project, r *http.Request) outcome {
 		record, _, err := board.CurrentExecution(p.board, r.PathValue("task"))
 		return result(http.StatusOK, record, err)
