@@ -2,6 +2,7 @@ package launch
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/config"
@@ -105,18 +106,29 @@ func StartChat(request ChatRequest) (result ChatResult, err error) {
 	if err != nil {
 		return result, err
 	}
-	args, err := chatAgentArguments(agent, settings.Model, settings.Effort, session, cfg)
+	window := chatWindowName()
+	args, settingsFile, err := prepareAgentArguments(agent, settings.Model, settings.Effort, session, false, cfg, sessionSettingsSpec{
+		LaunchDir: filepath.Dir(request.Root),
+		Prefix:    window,
+	})
 	if err != nil {
 		return result, err
 	}
+	keepSessionSettings := false
+	defer func() {
+		if !keepSessionSettings {
+			removeSessionSettingsFile(settingsFile)
+		}
+	}()
 	inv, err := launchInvocation(plan, *program, attachPrompt(&plan, args, prompt))
 	if err != nil {
 		return result, err
 	}
 	// A chat session owns no card, so it records no pane session marker and
 	// reports no Herdr agent session; those identities belong to card launches.
-	outcome, err := launchAgent(plan, request.Root, chatWindowName(), inv, nil, nil, nil)
+	outcome, err := launchAgent(plan, request.Root, window, inv, nil, nil, nil)
 	if err != nil {
+		keepSessionSettings = !shouldRemoveSessionSettings(err)
 		// A container that could not be closed is left behind, so its close
 		// error is reported next to the start error.
 		var failure *LaunchFailure
@@ -126,6 +138,7 @@ func StartChat(request ChatRequest) (result ChatResult, err error) {
 		return result, err
 	}
 	handedOff = true
+	keepSessionSettings = true
 	result.Agent, result.Launcher = agent, plan.Launcher
 	result.Address = terminal.FormatAddress(plan.backend(), plan.address(outcome))
 	return result, nil
@@ -149,10 +162,6 @@ func chatDefaults(cfg *config.Config) (config.ChatSettings, string, error) {
 		return config.ChatSettings{}, "", launchError("launch.chat_requires_container_launcher", launcher)
 	}
 	return settings, launcher, nil
-}
-
-func chatAgentArguments(agent, model, effort string, session AgentSession, cfg *config.Config) ([]string, error) {
-	return expandAgentInvocation(agent, model, effort, session, false, cfg)
 }
 
 // chatWindowName names the container after the local start time, so repeated

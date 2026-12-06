@@ -17,18 +17,19 @@ import (
 // declare args.review and review.* to act as reviewers. The map key in
 // Config.Agents is the stable agent name stored on task cards.
 type AgentDefinition struct {
-	SchemaVersion  int                     `json:"schema_version,omitempty"`
-	Path           string                  `json:"path,omitempty"`
-	ProcessName    string                  `json:"process_name,omitempty"`
-	Dialect        string                  `json:"dialect,omitempty"`
-	Args           *AgentArgs              `json:"args,omitempty"`
-	Session        *AgentSessionDefinition `json:"session,omitempty"`
-	PromptDelivery *PromptDelivery         `json:"prompt_delivery,omitempty"`
-	Review         *AgentReview            `json:"review,omitempty"`
-	ExitCommand    *string                 `json:"exit_command,omitempty"`
-	RenameCommand  *string                 `json:"rename_command,omitempty"`
-	RenameDelivery *RenameDelivery         `json:"rename_delivery,omitempty"`
-	ProgramStatus  *ProgramStatus          `json:"program_status,omitempty"`
+	SchemaVersion   int                     `json:"schema_version,omitempty"`
+	Path            string                  `json:"path,omitempty"`
+	ProcessName     string                  `json:"process_name,omitempty"`
+	Dialect         string                  `json:"dialect,omitempty"`
+	Args            *AgentArgs              `json:"args,omitempty"`
+	Session         *AgentSessionDefinition `json:"session,omitempty"`
+	PromptDelivery  *PromptDelivery         `json:"prompt_delivery,omitempty"`
+	Review          *AgentReview            `json:"review,omitempty"`
+	ExitCommand     *string                 `json:"exit_command,omitempty"`
+	RenameCommand   *string                 `json:"rename_command,omitempty"`
+	RenameDelivery  *RenameDelivery         `json:"rename_delivery,omitempty"`
+	ProgramStatus   *ProgramStatus          `json:"program_status,omitempty"`
+	SessionSettings map[string]any          `json:"session_settings,omitzero"`
 	// ConfigDir relocates a built-in agent's global config directory for legacy
 	// cleanup; only the scope config file's value takes effect.
 	ConfigDir string `json:"config_dir,omitempty"`
@@ -193,7 +194,16 @@ func AgentFor(cfg *Config, name string) AgentDefinition {
 			d.ProgramStatus = cloneProgramStatus(emb.ProgramStatus)
 		}
 	}
+	if d.SessionSettings == nil {
+		if emb, ok := embeddedByName(d.Dialect); ok && emb.SessionSettings != nil {
+			d.SessionSettings = cloneSessionSettings(map[string]any(emb.SessionSettings))
+		}
+	}
 	return d
+}
+
+func (d AgentDefinition) isZero() bool {
+	return reflect.ValueOf(d).IsZero()
 }
 
 func AgentPath(cfg *Config, name string) string        { return AgentFor(cfg, name).Path }
@@ -224,6 +234,7 @@ func cloneAgent(d AgentDefinition) AgentDefinition {
 	d.RenameCommand = cloneCommandText(d.RenameCommand)
 	d.RenameDelivery = cloneRenameDelivery(d.RenameDelivery)
 	d.ProgramStatus = cloneProgramStatus(d.ProgramStatus)
+	d.SessionSettings = cloneSessionSettings(d.SessionSettings)
 	return d
 }
 
@@ -351,8 +362,10 @@ func validateAgentEntry(name string, value any) (d AgentDefinition, reason strin
 	// Decode only the keys the definition declares, matched exactly: the standard
 	// decoder also matches keys that differ in case, which would let a key the scanner
 	// reports as ignored change the definition.
-	data, _ := json.Marshal(pruneToStruct(fields, reflect.TypeOf(AgentDefinition{})))
-	if err := json.NewDecoder(bytes.NewReader(data)).Decode(&d); err != nil {
+	data, _ := json.Marshal(pruneToStruct(fields, reflect.TypeFor[AgentDefinition]()))
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&d); err != nil {
 		return d, "", agentDefinitionError(name, err.Error())
 	}
 	if name != CodeModeAgent {
@@ -376,7 +389,7 @@ func validateAgentEntry(name string, value any) (d AgentDefinition, reason strin
 			return d, "", agentDefinitionError(name, Text("config.agent_config_dir_fixed"))
 		}
 	}
-	for _, key := range []string{"args", "session", "prompt_delivery", "review", "program_status", "rename_delivery"} {
+	for _, key := range []string{"args", "session", "prompt_delivery", "review", "program_status", "rename_delivery", "session_settings"} {
 		if v, exists := fields[key]; exists {
 			if _, ok := asObject(v); !ok {
 				return d, "", agentDefinitionError(name, Text("config.agent_object"))
@@ -420,6 +433,9 @@ func validateAgentEntry(name string, value any) (d AgentDefinition, reason strin
 		}
 	}
 	if err := validateRenameDelivery(name, d.RenameDelivery); err != nil {
+		return d, "", err
+	}
+	if err := validateSessionSettings(name, d.SessionSettings); err != nil {
 		return d, "", err
 	}
 	if d.Session != nil && d.Session.Mode == "" {
@@ -491,20 +507,35 @@ func validateAgentEntry(name string, value any) (d AgentDefinition, reason strin
 	if d.Args != nil && resolved.Session.Mode != "none" && d.Args.Resume == nil {
 		return d, "", agentDefinitionError(name, Text("config.agent_resume"))
 	}
+	if argsUseSessionSettings(resolved.Args) && resolved.SessionSettings == nil {
+		return d, "", AgentSessionSettingsRequiredError(name)
+	}
 	return d, "", nil
 }
 
 func invalidPlaceholder(arg string) bool {
-	rest := strings.NewReplacer("{model}", "", "{effort}", "", "{session=}", "", "{session}", "").Replace(arg)
+	rest := strings.NewReplacer(
+		"{model}", "",
+		"{effort}", "",
+		"{session=}", "",
+		"{session}", "",
+		"{session_settings}", "",
+	).Replace(arg)
 	return strings.ContainsAny(rest, "{}")
 }
 
 // ExpandAgentArgs replaces text within individual argv elements, never shell text.
-// An empty {model}, {effort}, or {session} removes its element and its immediately
-// preceding literal flag. {session=} always substitutes, including an empty value,
-// so a session flag can stay present when the id is not yet known.
-func ExpandAgentArgs(template []string, model, effort, session string) []string {
-	values := map[string]string{"{model}": model, "{effort}": effort, "{session}": session}
+// An empty {model}, {effort}, {session}, or {session_settings} removes its element
+// and its immediately preceding literal flag. {session=} always substitutes,
+// including an empty value, so a session flag can stay present when the id is not
+// yet known.
+func ExpandAgentArgs(template []string, model, effort, session, sessionSettings string) []string {
+	values := map[string]string{
+		"{model}":            model,
+		"{effort}":           effort,
+		"{session}":          session,
+		"{session_settings}": sessionSettings,
+	}
 	var out []string
 	for i, arg := range template {
 		omit := false
@@ -523,7 +554,13 @@ func ExpandAgentArgs(template []string, model, effort, session string) []string 
 			}
 			continue
 		}
-		out = append(out, strings.NewReplacer("{session=}", session, "{model}", model, "{effort}", effort, "{session}", session).Replace(arg))
+		out = append(out, strings.NewReplacer(
+			"{session=}", session,
+			"{model}", model,
+			"{effort}", effort,
+			"{session}", session,
+			"{session_settings}", sessionSettings,
+		).Replace(arg))
 	}
 	return out
 }

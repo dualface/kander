@@ -38,7 +38,7 @@
   "config.agent_dialect": "dialect must be codex, claude, grok, cursor, pi, devin, opencode, kimi, droid or agy.",
   "config.agent_adapter": "Set dialect or args.start/args.resume for the custom agent.",
   "config.agent_start": "Provide args.start as an argv array (an empty array is allowed).",
-  "config.agent_template": "Use nonempty argv elements without control characters; only {model}, {effort}, {session}, and {session=} placeholders are supported.",
+  "config.agent_template": "Use nonempty argv elements without control characters; only {model}, {effort}, {session}, {session=}, and {session_settings} placeholders are supported.",
   "config.agent_prompt_delivery": "prompt_delivery.{{.V0}} is invalid.",
   "config.agent_schema_version": "schema_version must be 1.",
   "config.agent_embed_invalid": "Invalid embedded agent definition {{.V0}}: {{.V1}}",

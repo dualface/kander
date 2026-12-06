@@ -1,5 +1,7 @@
 {
   "config.agent_session_file": "session.file 必须声明 format=jsonl_header、合法的 id_field、成对的 type_field/type_value 以及 1 MiB 以内的 max_bytes。",
+  "config.agent_session_settings": "session_settings 的字符串值只允许使用 {cwd} 占位符，不得包含其他占位符或落单的花括号。",
+  "config.agent_session_settings_required": "args.start 或 args.resume 使用了 {session_settings}，但合并后的定义未声明 session_settings。",
   "liveness.herdr_session_lookup_incomplete": "herdr 会话反查无法判定: {{.V0}}",
   "liveness.session_identity_uncertain": "会话身份无法核实: {{.V0}}",
   "liveness.session_identity_uncertain_reverse": "反查所得 pane 的会话身份无法核实: {{.V0}}",

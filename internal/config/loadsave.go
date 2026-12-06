@@ -520,7 +520,7 @@ func SetLanguageIfPresent(path, lang string) error {
 func nonZeroAgents(m map[string]AgentDefinition) map[string]AgentDefinition {
 	out := map[string]AgentDefinition{}
 	for name, def := range m {
-		if def != (AgentDefinition{}) {
+		if !def.isZero() {
 			out[name] = def
 		}
 	}

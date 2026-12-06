@@ -93,19 +93,19 @@ func agentArguments(agent string, model map[string]string, kind string, session 
 	return expandAgentInvocation(agent, modelID, model[scale+"_effort"], session, resume, cfg)
 }
 
-func expandAgentInvocation(agent, modelID, effort string, session AgentSession, resume bool, cfg *config.Config) ([]string, error) {
+func resolveAgentTemplate(agent string, session AgentSession, resume bool, cfg *config.Config) (config.AgentDefinition, []string, string, error) {
 	definition := config.AgentFor(cfg, agent)
 	provider, err := sessionProviderFor(cfg, agent, definition.Session)
 	if err != nil {
-		return nil, err
+		return config.AgentDefinition{}, nil, "", err
 	}
 	if definition.Args == nil {
-		return nil, launchError("launch.unsupported_agent", agent)
+		return config.AgentDefinition{}, nil, "", launchError("launch.unsupported_agent", agent)
 	}
 	// Resuming without a session ID either passes an empty session argument or
 	// drops the session flag, and neither continues a session.
 	if resume && provider.Resumable() && session.Reference == "" {
-		return nil, launchError("launch.resume_session_reference_missing", agent)
+		return config.AgentDefinition{}, nil, "", launchError("launch.resume_session_reference_missing", agent)
 	}
 	template := definition.Args.Start
 	if resume && provider.Resumable() {
@@ -116,7 +116,18 @@ func expandAgentInvocation(agent, modelID, effort string, session AgentSession, 
 		reference = ""
 		template = config.RewriteKeepSession(template, true)
 	}
-	return config.ExpandAgentArgs(template, modelID, effort, reference), nil
+	if config.TemplateUsesSessionSettings(template) && definition.SessionSettings == nil {
+		return config.AgentDefinition{}, nil, "", config.AgentSessionSettingsRequiredError(agent)
+	}
+	return definition, template, reference, nil
+}
+
+func expandAgentInvocation(agent, modelID, effort string, session AgentSession, resume bool, cfg *config.Config) ([]string, error) {
+	_, template, reference, err := resolveAgentTemplate(agent, session, resume, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return config.ExpandAgentArgs(template, modelID, effort, reference, ""), nil
 }
 
 func requireAgentProgram(agentName string, configs ...*config.Config) (*process.AgentProgram, error) {

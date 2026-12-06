@@ -108,6 +108,7 @@ func setupBoard(t *testing.T) (root, home, fakeBin string) {
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
 	t.Setenv("KANDER_CONFIG", filepath.Join(home, "config.json"))
+	t.Setenv(config.EnvClientHome, filepath.Join(home, "client"))
 	cfg := envConfig("codex", "tmux", nil)
 	cfg.Language = "cn"
 	cfg.AgentLanguage = "zh-CN"

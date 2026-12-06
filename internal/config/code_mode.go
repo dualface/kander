@@ -26,7 +26,7 @@ func SetExecutorCodeMode(cfg *Config, on bool) {
 	}
 	entry := cfg.Agents[CodeModeAgent]
 	entry.ExecutorCodeMode = on
-	if entry == (AgentDefinition{}) {
+	if entry.isZero() {
 		delete(cfg.Agents, CodeModeAgent)
 		return
 	}

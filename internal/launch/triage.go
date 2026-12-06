@@ -124,10 +124,21 @@ func StartTriage(request issue.TriageLaunch) (result issue.TriageOutcome, err er
 	if err != nil {
 		return result, err
 	}
-	args, err := agentArguments(agent, cfg.Models.Kanban[agent], "small", session, false, cfg)
+	launchRoot := filepath.Join(projectDir, "task-context")
+	window := triageWindowName(request.Repository, request.Number)
+	args, settingsFile, err := prepareKanbanArguments(agent, cfg.Models.Kanban[agent], "small", session, false, cfg, sessionSettingsSpec{
+		LaunchDir: filepath.Dir(launchRoot),
+		Prefix:    window,
+	})
 	if err != nil {
 		return result, err
 	}
+	keepSessionSettings := false
+	defer func() {
+		if !keepSessionSettings {
+			removeSessionSettingsFile(settingsFile)
+		}
+	}()
 	inv, err := launchInvocation(plan, *program, attachPrompt(&plan, args, prompt))
 	if err != nil {
 		return result, err
@@ -165,14 +176,16 @@ func StartTriage(request issue.TriageLaunch) (result issue.TriageOutcome, err er
 	}
 	// A takeover session owns no card, so it records no pane session marker and
 	// reports no Herdr agent session; those identities belong to card launches.
-	outcome, err := launchAgent(plan, filepath.Join(projectDir, "task-context"), triageWindowName(request.Repository, request.Number), inv, location, nil, nil)
+	outcome, err := launchAgent(plan, launchRoot, window, inv, location, nil, nil)
 	if err != nil {
+		keepSessionSettings = !shouldRemoveSessionSettings(err)
 		if request.Action != nil {
 			handedOff, err = recordLaunchPromptFailure(plan, request.Action, err)
 		}
 		return result, err
 	}
 	handedOff = true
+	keepSessionSettings = true
 	if request.Action != nil {
 		request.Action.Value.Window, request.Action.Value.Phase = OpaqueAddress(plan, outcome), "launched"
 		if err := request.Action.Save(); err != nil {

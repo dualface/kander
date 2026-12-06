@@ -50,10 +50,10 @@ func TestDroidPaneDeliveryDeclaresReadyAndTrustBlock(t *testing.T) {
 
 func TestDroidArgvCarriesNoModelOrEffort(t *testing.T) {
 	d := AgentFor(nil, "droid")
-	if got := ExpandAgentArgs(d.Args.Start, "ignored", "high", ""); strings.Join(got, " ") != "--auto high" {
+	if got := ExpandAgentArgs(d.Args.Start, "ignored", "high", "", ""); strings.Join(got, " ") != "--auto high" {
 		t.Fatalf("start=%q", got)
 	}
-	if got := ExpandAgentArgs(d.Args.Resume, "ignored", "high", "1a2b"); strings.Join(got, " ") != "--auto high --resume 1a2b" {
+	if got := ExpandAgentArgs(d.Args.Resume, "ignored", "high", "1a2b", ""); strings.Join(got, " ") != "--auto high --resume 1a2b" {
 		t.Fatalf("resume=%q", got)
 	}
 	// Interactive droid has no model or effort flag, and review leaves effort to
@@ -69,7 +69,7 @@ func TestDroidArgvCarriesNoModelOrEffort(t *testing.T) {
 			t.Fatalf("review args must stay read-only and fresh: %v", d.Args.Review)
 		}
 	}
-	if got := ExpandAgentArgs(d.Args.Review, "", "", ""); strings.Contains(strings.Join(got, " "), "--model") {
+	if got := ExpandAgentArgs(d.Args.Review, "", "", "", ""); strings.Contains(strings.Join(got, " "), "--model") {
 		t.Fatalf("empty review model must drop --model: %q", got)
 	}
 }

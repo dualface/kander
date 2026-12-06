@@ -59,13 +59,13 @@ func TestOpenCodeIsAnExecutionAndReviewAgent(t *testing.T) {
 
 func TestOpenCodeStartArgvKeepsTopLevelFlags(t *testing.T) {
 	d := AgentFor(nil, "opencode")
-	if got := ExpandAgentArgs(d.Args.Start, "provider/model", "high", ""); strings.Join(got, " ") != "--model provider/model --auto --prompt" {
+	if got := ExpandAgentArgs(d.Args.Start, "provider/model", "high", "", ""); strings.Join(got, " ") != "--model provider/model --auto --prompt" {
 		t.Fatalf("start=%q", got)
 	}
-	if got := ExpandAgentArgs(d.Args.Resume, "provider/model", "high", "ses_1"); strings.Join(got, " ") != "--model provider/model --session ses_1 --auto --prompt" {
+	if got := ExpandAgentArgs(d.Args.Resume, "provider/model", "high", "ses_1", ""); strings.Join(got, " ") != "--model provider/model --session ses_1 --auto --prompt" {
 		t.Fatalf("resume=%q", got)
 	}
-	if got := ExpandAgentArgs(d.Args.Start, "", "", ""); strings.Join(got, " ") != "--auto --prompt" {
+	if got := ExpandAgentArgs(d.Args.Start, "", "", "", ""); strings.Join(got, " ") != "--auto --prompt" {
 		t.Fatalf("empty start=%q", got)
 	}
 	// The TUI has no --variant: effort must never reach start or resume argv.

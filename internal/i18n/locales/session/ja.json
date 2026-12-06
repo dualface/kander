@@ -1,5 +1,7 @@
 {
   "config.agent_session_file": "session.file は format=jsonl_header、有効な id_field、対になった type_field/type_value、1 MiB 以内の max_bytes を宣言してください。",
+  "config.agent_session_settings": "session_settings の文字列値では {cwd} プレースホルダーのみ使用でき、他のプレースホルダーや単独の波括弧は指定できません。",
+  "config.agent_session_settings_required": "args.start または args.resume に {session_settings} がありますが、マージ後の定義に session_settings が宣言されていません。",
   "liveness.herdr_session_lookup_incomplete": "herdr セッション逆引きを判定できません: {{.V0}}",
   "liveness.session_identity_uncertain": "セッション識別を確認できません: {{.V0}}",
   "liveness.session_identity_uncertain_reverse": "逆引きした pane のセッション識別を確認できません: {{.V0}}",

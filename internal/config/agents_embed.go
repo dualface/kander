@@ -85,22 +85,23 @@ type embeddedReview struct {
 }
 
 type embeddedAgent struct {
-	SchemaVersion    int                    `json:"schema_version"`
-	Path             string                 `json:"path"`
-	ProcessName      string                 `json:"process_name"`
-	Args             AgentArgs              `json:"args"`
-	Session          AgentSessionDefinition `json:"session"`
-	DisplayName      string                 `json:"display_name"`
-	SupportsEffort   bool                   `json:"supports_effort"`
-	PromptDelivery   PromptDelivery         `json:"prompt_delivery"`
-	ExitCommand      string                 `json:"exit_command"`
-	RenameCommand    embeddedRenameCommand  `json:"rename_command"`
-	RenameDelivery   *RenameDelivery        `json:"rename_delivery"`
-	ProgramStatus    *ProgramStatus         `json:"program_status"`
-	Review           embeddedReview         `json:"review"`
-	RulesTarget      agentRulesTarget       `json:"rules_target"`
-	ConfigHome       agentConfigHome        `json:"config_home"`
-	RulesIntegration string                 `json:"rules_integration"`
+	SchemaVersion    int                     `json:"schema_version"`
+	Path             string                  `json:"path"`
+	ProcessName      string                  `json:"process_name"`
+	Args             AgentArgs               `json:"args"`
+	Session          AgentSessionDefinition  `json:"session"`
+	DisplayName      string                  `json:"display_name"`
+	SupportsEffort   bool                    `json:"supports_effort"`
+	PromptDelivery   PromptDelivery          `json:"prompt_delivery"`
+	ExitCommand      string                  `json:"exit_command"`
+	RenameCommand    embeddedRenameCommand   `json:"rename_command"`
+	RenameDelivery   *RenameDelivery         `json:"rename_delivery"`
+	ProgramStatus    *ProgramStatus          `json:"program_status"`
+	SessionSettings  embeddedSessionSettings `json:"session_settings"`
+	Review           embeddedReview          `json:"review"`
+	RulesTarget      agentRulesTarget        `json:"rules_target"`
+	ConfigHome       agentConfigHome         `json:"config_home"`
+	RulesIntegration string                  `json:"rules_integration"`
 	// ReviewReadGroups names local groups granted read-only access to the review runtime on Windows.
 	ReviewReadGroups []string `json:"review_windows_read_groups"`
 	LargeModel       string   `json:"large_model"`
@@ -198,6 +199,12 @@ func parseEmbeddedAgentFile(fileName string, data []byte) (embeddedAgent, error)
 				return embeddedAgent{}, embedAgentError(fileName, "args")
 			}
 		}
+	}
+	if agent.SessionSettings != nil && !validateSessionSettingsValue(map[string]any(agent.SessionSettings)) {
+		return embeddedAgent{}, embedAgentError(fileName, "session_settings")
+	}
+	if argsUseSessionSettings(&agent.Args) && agent.SessionSettings == nil {
+		return embeddedAgent{}, embedAgentError(fileName, "args")
 	}
 	if !validDeclaredSessionMode(agent.Session.Mode) {
 		return embeddedAgent{}, embedAgentError(fileName, "session.mode: "+agent.Session.Mode)
