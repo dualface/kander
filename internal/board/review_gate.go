@@ -27,6 +27,10 @@ type ReviewProgress struct {
 	// project policy to what it recorded then; batches without a record are
 	// left out, and so is the field when none has one.
 	BatchPolicies map[string]ReviewBatchPolicy `json:"batch_policies,omitempty"`
+	// EmptyRange reports that every batch of the plan up to the last non-void
+	// batch is a no-delivery batch on the same full SHA. Populated by
+	// IntegrationReview and omitted from review progress JSON.
+	EmptyRange bool `json:"-"`
 }
 
 // ReviewBatchPolicy is the policy record of one batch in review progress.

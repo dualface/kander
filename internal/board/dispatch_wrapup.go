@@ -332,24 +332,14 @@ func dispatchReviewRange(tx *Transaction, task string) (ReviewGitEdge, error) {
 	if _, err := validateTaskReview(tx, task, true); err != nil {
 		return ReviewGitEdge{}, err
 	}
-	plan, exists, err := readTaskPlan(tx, task)
+	batches, ok, err := activePlanBatches(tx, task)
 	if err != nil {
 		return ReviewGitEdge{}, err
 	}
-	if !exists || len(plan.Batches) == 0 {
+	if !ok {
 		return ReviewGitEdge{}, dispatchEvidenceError("sealed review plan required")
 	}
-	// A batch with no member left never closes, so the plan ends before it.
-	for _, b := range slices.Backward(plan.Batches) {
-		void, err := voidReviewBatch(tx, b.TaskIDs)
-		if err != nil {
-			return ReviewGitEdge{}, err
-		}
-		if !void {
-			return ReviewGitEdge{Ancestor: plan.Batches[0].Base, Descendant: b.TargetCommit}, nil
-		}
-	}
-	return ReviewGitEdge{}, dispatchEvidenceError("sealed review plan required")
+	return ReviewGitEdge{Ancestor: batches[0].Base, Descendant: batches[len(batches)-1].TargetCommit}, nil
 }
 
 // DispatchReviewRange identifies the closed plan range to bind into Git evidence.

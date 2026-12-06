@@ -12,6 +12,37 @@ import (
 func taskIntegrationName(task string, generation uint64) string {
 	return servicePath("task-integrations", task, strconv.FormatUint(generation, 10)+".json")
 }
+
+// completionNotApplicable checks through the integration kernel whether task
+// needs no final integration receipt: the review is closed, the plan is either
+// an explicit N/A plan or a same-SHA no-delivery plan, and no delivery beyond
+// the baseline was published.
+func (p *project) completionNotApplicable(task string, progress board.ReviewProgress) (bool, error) {
+	closed := progress.Status == "closed"
+	planNA := progress.PlanTarget == "N/A"
+	emptyRange := progress.EmptyRange
+	noDelivery := false
+	if closed && (planNA || emptyRange) {
+		delivery, err := p.latestDelivery(task)
+		if err != nil {
+			return false, err
+		}
+		noDelivery = delivery == nil || delivery.Purpose == "baseline"
+	}
+	// Without a receipt the kernel state is empty, so the event accepts only the
+	// case that needs no integration.
+	empty, err := p.projectIntegration(api.Integration{}, false, nil)
+	if err != nil {
+		return false, err
+	}
+	return empty.accepts(serverintegration.Completion{
+		Closed:     closed,
+		PlanNA:     planNA,
+		EmptyRange: emptyRange,
+		NoDelivery: noDelivery,
+	}), nil
+}
+
 func (p *project) taskIntegration(task string) (api.Integration, error) {
 	id, err := board.NormalizeTaskID(task)
 	if err != nil {
@@ -30,17 +61,8 @@ func (p *project) taskIntegration(task string) (api.Integration, error) {
 		return value, err
 	}
 	if !found {
-		progress, reviewErr := board.IntegrationReviewProgress(p.board, id)
-		delivery, deliveryErr := p.latestDelivery(id)
-		if reviewErr == nil && deliveryErr == nil {
-			// Without a receipt the kernel state is empty, so the event accepts only
-			// the case that needs no integration.
-			empty, err := p.projectIntegration(api.Integration{}, false, nil)
-			if err != nil {
-				return value, err
-			}
-			notApplicable := serverintegration.Completion{Closed: progress.Status == "closed", PlanNA: progress.PlanTarget == "N/A", NoDelivery: delivery == nil || delivery.Purpose == "baseline"}
-			if empty.accepts(notApplicable) {
+		if progress, reviewErr := board.IntegrationReviewProgress(p.board, id); reviewErr == nil {
+			if ok, err := p.completionNotApplicable(id, progress); err == nil && ok {
 				return api.Integration{Phase: "not-applicable", Request: api.IntegrationRequest{Purpose: "deliver", Commit: "N/A", Members: []api.IntegrationMember{{TaskID: id, Generation: claim.Generation}}}}, nil
 			}
 		}
@@ -53,21 +75,11 @@ func (p *project) completionIntegration(tx *board.Transaction, task string, gene
 	if err != nil {
 		return api.Integration{}, err
 	}
-	closed, planNA, noDelivery := progress.Status == "closed", progress.PlanTarget == "N/A", false
-	if closed && planNA {
-		delivery, err := p.latestDelivery(task)
-		if err != nil {
-			return api.Integration{}, err
-		}
-		noDelivery = delivery == nil || delivery.Purpose == "baseline"
-	}
-	// Without a receipt the kernel state is empty, so the event accepts only the
-	// case that needs no integration.
-	empty, err := p.projectIntegration(api.Integration{}, false, nil)
+	notApplicable, err := p.completionNotApplicable(task, progress)
 	if err != nil {
 		return api.Integration{}, err
 	}
-	if empty.accepts(serverintegration.Completion{Closed: closed, PlanNA: planNA, NoDelivery: noDelivery}) {
+	if notApplicable {
 		return api.Integration{Phase: "not-applicable"}, nil
 	}
 	var value api.Integration

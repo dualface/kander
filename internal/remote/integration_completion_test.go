@@ -1,6 +1,7 @@
 package remote_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -127,5 +128,114 @@ func TestPortableWrapUpAcceptsAlreadyContainedReceipt(t *testing.T) {
 	g.IntegrationExecution = ""
 	if err := f.b.VerifyWrapUpIntegration(t.Context(), f.second, g); !api.IsCode(err, api.CodeEvidenceIncomplete) || !strings.Contains(err.Error(), "integration_execution") {
 		t.Fatalf("missing execution diagnostic: %v", err)
+	}
+}
+
+// closeSameSHANoDeliveryPlan seals a one-batch plan whose base and target are
+// both f.base with every role N/A and closes it with no_delivery evidence.
+func (f *integrationFixture) closeSameSHANoDeliveryPlan(task api.Task) {
+	t, s := f.t, f.a
+	t.Helper()
+	own := f.credential.Claim()
+	plan := board.ReviewPlan{
+		Schema: 1, PlanID: "same-sha-plan", Sealed: true, Author: "coordinator",
+		Basis: "no delivery commit", CWD: "project:" + s.Info.ID, ReportLanguage: "en",
+		TaskIDs: []string{task.TaskID},
+		Batches: []board.ReviewPlanBatch{{
+			BatchID: "same-sha-batch", TaskIDs: []string{task.TaskID},
+			Base: f.base, TargetCommit: f.base,
+			Requirements: map[string]string{"PMQA": "N/A: no delivery commit", "Security": "N/A: repository policy"},
+		}},
+	}
+	if _, err := s.Project.ReviewPlan(t.Context(), "", plan, own); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := s.Project.ReviewBatchView(t.Context(), "same-sha-batch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var view board.ReviewBatchView
+	if err := json.Unmarshal(raw, &view); err != nil {
+		t.Fatal(err)
+	}
+	request := board.ReviewCloseRequest{
+		BatchID: view.Batch.BatchID, ExpectedRevision: view.Batch.Revision,
+		ViewHash: board.ReviewViewDigest(view), Author: "coordinator",
+		Roles: map[string]board.ReviewRoleConclusion{},
+	}
+	edges, _, err := board.ReviewClosureEdges(view, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := board.ReviewGitEvidence{
+		CWD: plan.CWD, Head: f.base, NoDelivery: true, ObservedHead: f.commit,
+		VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges,
+	}
+	if _, err := s.Project.ReviewClose(t.Context(), "", map[string]any{"request": request, "evidence": evidence}, own); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSameSHANoDeliveryPlanCompletesFromWorkingWithoutReceipt(t *testing.T) {
+	f := newIntegrationGitFixture(t)
+	task := f.claimedTask()
+	if _, err := f.a.PublishBaseline(t.Context(), f.first, task.TaskID, f.base, f.credential); err != nil {
+		t.Fatal(err)
+	}
+	f.closeSameSHANoDeliveryPlan(task)
+	done, err := f.a.MoveTask(t.Context(), task.TaskID, api.Move{State: "done", Result: "completed"})
+	if err != nil {
+		t.Fatalf("same-SHA no-delivery plan completion: %v", err)
+	}
+	if done.State != "done" {
+		t.Fatalf("expected card state done, got %q", done.State)
+	}
+}
+
+func TestSameSHANoDeliveryPlanWithPublishedDeliveryStillNeedsReceipt(t *testing.T) {
+	f := newIntegrationGitFixture(t)
+	task := f.claimedTask()
+	if _, err := f.a.PublishBaseline(t.Context(), f.first, task.TaskID, f.base, f.credential); err != nil {
+		t.Fatal(err)
+	}
+	f.closeSameSHANoDeliveryPlan(task)
+	delivery, err := f.a.PublishCommit(t.Context(), f.first, task.TaskID, f.commit, f.credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if delivery.Purpose != "delivery" {
+		t.Fatalf("expected delivery purpose, got %q", delivery.Purpose)
+	}
+	if _, err := f.a.MoveTask(t.Context(), task.TaskID, api.Move{State: "done", Result: "completed"}); !api.IsCode(err, api.CodeNotFound) {
+		t.Fatalf("done with published delivery: %v", err)
+	}
+	if _, err := f.a.Project.Move(t.Context(), "direct-done-with-delivery", task.TaskID, api.Move{State: "done", Result: "completed"}, f.credential.Claim()); !api.IsCode(err, api.CodeNotFound) {
+		t.Fatalf("server move done with published delivery: %v", err)
+	}
+	shown, err := f.a.Project.Show(t.Context(), task.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shown.State != "working" {
+		t.Fatalf("expected card to remain in working, got %q", shown.State)
+	}
+}
+
+func TestDifferentSHAAllNAPlanStillNeedsReceipt(t *testing.T) {
+	f := newIntegrationGitFixture(t)
+	task := f.claimedTask()
+	f.closeReviewPlan(task)
+	if _, err := f.a.MoveTask(t.Context(), task.TaskID, api.Move{State: "done", Result: "completed"}); !api.IsCode(err, api.CodeNotFound) {
+		t.Fatalf("done with different-SHA all-N/A plan: %v", err)
+	}
+	if _, err := f.a.Project.Move(t.Context(), "direct-done-different-sha", task.TaskID, api.Move{State: "done", Result: "completed"}, f.credential.Claim()); !api.IsCode(err, api.CodeNotFound) {
+		t.Fatalf("server move done with different-SHA all-N/A plan: %v", err)
+	}
+	shown, err := f.a.Project.Show(t.Context(), task.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shown.State != "working" {
+		t.Fatalf("expected card to remain in working, got %q", shown.State)
 	}
 }

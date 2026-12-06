@@ -1,5 +1,7 @@
 package board
 
+import "slices"
+
 // IntegrationScope locks review originals, execution facts and complete group
 // topology for a service-owned integration record. It grants no task write.
 func IntegrationScope(ids []string, group string) LockScope {
@@ -16,6 +18,42 @@ func IntegrationGroupMembers(tx *Transaction, group string, ids []string) error 
 	return coordinatorMembership(tx, group, ids)
 }
 
+// activePlanBatches returns the plan batches from the first batch through the
+// last non-void batch (a batch with no member left never closes, so the plan
+// ends before it). It reports ok=false when task has no plan, no batches, or
+// no non-void batch.
+func activePlanBatches(tx *Transaction, task string) ([]ReviewPlanBatch, bool, error) {
+	plan, exists, err := readTaskPlan(tx, task)
+	if err != nil || !exists || len(plan.Batches) == 0 {
+		return nil, false, err
+	}
+	for i, b := range slices.Backward(plan.Batches) {
+		void, err := voidReviewBatch(tx, b.TaskIDs)
+		if err != nil {
+			return nil, false, err
+		}
+		if !void {
+			return plan.Batches[:i+1], true, nil
+		}
+	}
+	return nil, false, nil
+}
+
+// batchesEmptyRange reports whether a non-empty active batch span is a same-SHA
+// no-delivery plan: every batch satisfies ReviewNoDelivery on the same full SHA.
+func batchesEmptyRange(batches []ReviewPlanBatch) bool {
+	if len(batches) == 0 {
+		return false
+	}
+	base := batches[0].Base
+	for _, b := range batches {
+		if !ReviewNoDelivery(b) || b.Base != base {
+			return false
+		}
+	}
+	return true
+}
+
 // IntegrationReview requires the same completion gate used by done. The caller
 // binds its code target separately and does not infer success from card prose.
 func IntegrationReview(tx *Transaction, id string) (ReviewProgress, error) {
@@ -23,11 +61,15 @@ func IntegrationReview(tx *Transaction, id string) (ReviewProgress, error) {
 	if err != nil || progress.Status == "excluded" {
 		return progress, err
 	}
-	range_, err := dispatchReviewRange(tx, id)
+	batches, ok, err := activePlanBatches(tx, id)
 	if err != nil {
 		return progress, err
 	}
-	progress.PlanTarget = range_.Descendant
+	if !ok {
+		return progress, dispatchEvidenceError("sealed review plan required")
+	}
+	progress.PlanTarget = batches[len(batches)-1].TargetCommit
+	progress.EmptyRange = batchesEmptyRange(batches)
 	return progress, nil
 }
 

@@ -758,3 +758,72 @@ func TestIntegrationCompletionNeedsNoReceiptWhenNotApplicable(t *testing.T) {
 		t.Fatalf("completion evidence of a task that needs no integration: %+v %v", got, err)
 	}
 }
+
+// A task whose closed review plan is a same-SHA no-delivery plan and that has
+// no published delivery beyond the baseline needs no integration: the completion
+// evidence accepts the empty state, matching an N/A plan.
+func TestIntegrationCompletionNeedsNoReceiptForSameSHANoDeliveryPlan(t *testing.T) {
+	f := newFixture(t)
+	a := f.project("host-a")
+	ctx := t.Context()
+	task := todoTask(t, a, "same-sha-no-delivery")
+	g, err := claim(t, a, task.TaskID, "host-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := &client.Claim{Token: g.Token, Generation: g.Claim.Generation}
+	cwd := t.TempDir()
+	baseSHA := strings.Repeat("a", 40)
+	observedHead := strings.Repeat("b", 40)
+	plan := map[string]any{
+		"schema": 1, "sealed": true, "plan_id": "plan-same-sha", "author": "claude", "basis": "test", "cwd": cwd, "report_language": "en",
+		"task_ids": []string{task.TaskID},
+		"batches": []map[string]any{{"batch_id": "batch-same-sha", "task_ids": []string{task.TaskID}, "base": baseSHA, "target_commit": baseSHA,
+			"requirements": map[string]string{"PMQA": "N/A: test", "Security": "N/A: test"}}},
+	}
+	if _, err := a.ReviewPlan(ctx, "", plan, own); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.srv.CompletionEvidence(a.ID(), task.TaskID, g.Claim.Generation); err == nil {
+		t.Fatalf("an open same-SHA plan needs no receipt: %+v", got)
+	}
+	if _, err := a.TaskIntegration(ctx, task.TaskID); !api.IsCode(err, api.CodeNotFound) {
+		t.Fatalf("task integration of an open same-SHA plan: %v", err)
+	}
+	raw, err := a.ReviewAggregate(ctx, "", "batch-same-sha", own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var view board.ReviewBatchView
+	if err := json.Unmarshal(raw, &view); err != nil {
+		t.Fatal(err)
+	}
+	request := board.ReviewCloseRequest{
+		BatchID: "batch-same-sha", ExpectedRevision: view.Batch.Revision, ViewHash: board.ReviewViewDigest(view),
+		Author: "claude", Roles: map[string]board.ReviewRoleConclusion{}, ResolvedFailures: map[string]string{}, Opinions: []board.ReviewOpinion{},
+	}
+	edges, _, err := board.ReviewClosureEdges(view, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := board.ReviewGitEvidence{
+		CWD: cwd, Head: baseSHA, NoDelivery: true, ObservedHead: observedHead,
+		VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges,
+	}
+	if _, err := a.ReviewClose(ctx, "", map[string]any{"request": request, "evidence": evidence}, own); err != nil {
+		t.Fatal(err)
+	}
+	empty, err := f.srv.ReceiptState(a.ID(), task.TaskID, g.Claim.Generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := serverintegration.Step(empty, serverintegration.Completion{Closed: true, EmptyRange: true, NoDelivery: true}, integrationParams(empty)); !ok {
+		t.Fatal("the kernel refused a closed same-SHA no-delivery plan")
+	}
+	if view, err := a.TaskIntegration(ctx, task.TaskID); err != nil || view.Phase != "not-applicable" || len(view.Request.Members) != 1 || view.Request.Members[0].Generation != g.Claim.Generation {
+		t.Fatalf("task integration of a same-SHA no-delivery plan: %+v %v", view, err)
+	}
+	if got, err := f.srv.CompletionEvidence(a.ID(), task.TaskID, g.Claim.Generation); err != nil || got.Phase != "not-applicable" {
+		t.Fatalf("completion evidence of a same-SHA no-delivery plan: %+v %v", got, err)
+	}
+}

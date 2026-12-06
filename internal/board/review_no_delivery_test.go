@@ -1,6 +1,7 @@
 package board
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -229,5 +230,264 @@ func TestClosureWithoutNoDeliveryFieldsReencodesUnchanged(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func closeNamedBatch(t *testing.T, root, batchID string, roles map[string]ReviewRoleConclusion, mark func(*ReviewGitEvidence)) {
+	t.Helper()
+	v, err := ReadReviewBatchView(root, batchID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := ReviewCloseRequest{
+		BatchID:          batchID,
+		ExpectedRevision: v.Batch.Revision,
+		ViewHash:         ReviewViewDigest(v),
+		Author:           "coordinator",
+		Roles:            roles,
+	}
+	edges, _, err := ReviewClosureEdges(v, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := ReviewGitEvidence{
+		CWD:        "/repo",
+		Head:       v.Batch.TargetCommit,
+		VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		Edges:      edges,
+	}
+	if mark != nil {
+		mark(&evidence)
+	}
+	if _, err := CloseReviewBatch(root, r, evidence); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReviewPlanEmptyRange(t *testing.T) {
+	noDelivery := func(e *ReviewGitEvidence) { e.NoDelivery, e.ObservedHead = true, sha("c") }
+	cases := []struct {
+		name      string
+		setup     func(t *testing.T, root, id string)
+		want      bool
+		wantError bool
+		wantExcl  bool
+	}{
+		{
+			name: "single same-SHA no-delivery batch",
+			setup: func(t *testing.T, root, id string) {
+				noDeliveryPlan(t, root, id)
+				closeNamedBatch(t, root, "batch", map[string]ReviewRoleConclusion{}, noDelivery)
+			},
+			want: true,
+		},
+		{
+			name: "different base and target SHAs",
+			setup: func(t *testing.T, root, id string) {
+				gatePlan(t, root, []string{id}, noReviewRequirements())
+				closeNamedBatch(t, root, "batch", map[string]ReviewRoleConclusion{}, nil)
+			},
+			want: false,
+		},
+		{
+			name: "same SHA with a required role",
+			setup: func(t *testing.T, root, id string) {
+				p := ReviewPlan{
+					Schema: 1, Sealed: true, PlanID: "plan-" + id, Author: "coordinator", Basis: "fixture",
+					CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id},
+					Batches: []ReviewPlanBatch{{
+						BatchID: "batch", TaskIDs: []string{id}, Base: sha("a"), TargetCommit: sha("a"),
+						Requirements: archiveRequirements(),
+					}},
+				}
+				if err := CreateReviewPlan(root, p); err != nil {
+					t.Fatal(err)
+				}
+				run := gateRun(t, root, ReviewInput{
+					RunID: "r1", BatchID: "batch", TaskIDs: []string{id}, Role: "PMQA",
+					Reviewer: "codex", Model: "model", Effort: "high", CWD: "/repo",
+					Base: sha("a"), Commit: sha("a"), ReportLanguage: "en",
+				}, emptyFindings())
+				assignGate(t, root, run, map[string][]string{})
+				closeNamedBatch(t, root, "batch", map[string]ReviewRoleConclusion{"PMQA": passRole(run)}, nil)
+			},
+			want: false,
+		},
+		{
+			name: "explicit N/A plan",
+			setup: func(t *testing.T, root, id string) {
+				p := ReviewPlan{
+					Schema: 1, Sealed: true, PlanID: "plan-" + id, Author: "coordinator", Basis: "non-Git",
+					CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id},
+					Batches: []ReviewPlanBatch{{
+						BatchID: "batch", TaskIDs: []string{id}, Base: "N/A", TargetCommit: "N/A",
+						Requirements: noReviewRequirements(),
+					}},
+				}
+				if err := CreateReviewPlan(root, p); err != nil {
+					t.Fatal(err)
+				}
+				closeNamedBatch(t, root, "batch", map[string]ReviewRoleConclusion{}, func(e *ReviewGitEvidence) {
+					e.NotApplicable = "non-Git"
+				})
+			},
+			want: false,
+		},
+		{
+			name: "two consecutive same-SHA no-delivery batches",
+			setup: func(t *testing.T, root, id string) {
+				p := ReviewPlan{
+					Schema: 1, Sealed: true, PlanID: "plan-" + id, Author: "coordinator", Basis: "no delivery commit",
+					CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id},
+					Batches: []ReviewPlanBatch{
+						{BatchID: "b1", TaskIDs: []string{id}, Base: sha("a"), TargetCommit: sha("a"), Requirements: noReviewRequirements()},
+						{BatchID: "b2", PreviousBatchID: "b1", TaskIDs: []string{id}, Base: sha("a"), TargetCommit: sha("a"), Requirements: noReviewRequirements()},
+					},
+				}
+				if err := CreateReviewPlan(root, p); err != nil {
+					t.Fatal(err)
+				}
+				closeNamedBatch(t, root, "b1", map[string]ReviewRoleConclusion{}, noDelivery)
+				closeNamedBatch(t, root, "b2", map[string]ReviewRoleConclusion{}, noDelivery)
+			},
+			want: true,
+		},
+		{
+			name: "first batch A->B, second batch B->B",
+			setup: func(t *testing.T, root, id string) {
+				p := ReviewPlan{
+					Schema: 1, Sealed: true, PlanID: "plan-" + id, Author: "coordinator", Basis: "fixture",
+					CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id},
+					Batches: []ReviewPlanBatch{
+						{BatchID: "b1", TaskIDs: []string{id}, Base: sha("a"), TargetCommit: sha("b"), Requirements: noReviewRequirements()},
+						{BatchID: "b2", PreviousBatchID: "b1", TaskIDs: []string{id}, Base: sha("b"), TargetCommit: sha("b"), Requirements: noReviewRequirements()},
+					},
+				}
+				if err := CreateReviewPlan(root, p); err != nil {
+					t.Fatal(err)
+				}
+				closeNamedBatch(t, root, "b1", map[string]ReviewRoleConclusion{}, nil)
+				closeNamedBatch(t, root, "b2", map[string]ReviewRoleConclusion{}, noDelivery)
+			},
+			want: false,
+		},
+		{
+			name: "first batch A->A, second batch A->B",
+			setup: func(t *testing.T, root, id string) {
+				p := ReviewPlan{
+					Schema: 1, Sealed: true, PlanID: "plan-" + id, Author: "coordinator", Basis: "fixture",
+					CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id},
+					Batches: []ReviewPlanBatch{
+						{BatchID: "b1", TaskIDs: []string{id}, Base: sha("a"), TargetCommit: sha("a"), Requirements: noReviewRequirements()},
+						{BatchID: "b2", PreviousBatchID: "b1", TaskIDs: []string{id}, Base: sha("a"), TargetCommit: sha("b"), Requirements: noReviewRequirements()},
+					},
+				}
+				if err := CreateReviewPlan(root, p); err != nil {
+					t.Fatal(err)
+				}
+				closeNamedBatch(t, root, "b1", map[string]ReviewRoleConclusion{}, noDelivery)
+				closeNamedBatch(t, root, "b2", map[string]ReviewRoleConclusion{}, nil)
+			},
+			want: false,
+		},
+		{
+			name:      "no plan",
+			setup:     func(*testing.T, string, string) {},
+			want:      false,
+			wantError: true,
+		},
+		{
+			name: "no non-void batches",
+			setup: func(t *testing.T, root, id string) {
+				noDeliveryPlan(t, root, id)
+				s := transactionSnapshot(t, root, id)
+				if _, err := MoveWithOptions(s.Entry, root, "trash", MoveOptions{
+					Result: "trashed", Reason: "fixture", Decision: "user-decision",
+				}); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want:     false,
+			wantExcl: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := tempBoard(t)
+			id := gateCard(t, root, "empty-range")
+			tc.setup(t, root, id)
+
+			scope, err := reviewGateScope(root, id, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scope.ReadOnly = true
+
+			var helperGot bool
+			var planExists bool
+			var txProgress ReviewProgress
+			var txErr error
+			if err := WithTransaction(root, scope, func(tx *Transaction) error {
+				var e error
+				_, planExists, e = readTaskPlan(tx, id)
+				if e != nil {
+					return e
+				}
+				batches, ok, e := activePlanBatches(tx, id)
+				if e != nil {
+					return e
+				}
+				helperGot = ok && batchesEmptyRange(batches)
+				txProgress, txErr = IntegrationReview(tx, id)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantExcl && !planExists {
+				t.Fatal("expected plan to still exist with only void batches")
+			}
+			if helperGot != tc.want {
+				t.Fatalf("activePlanBatches/batchesEmptyRange: got %v, want %v", helperGot, tc.want)
+			}
+
+			rootProgress, rootErr := IntegrationReviewProgress(root, id)
+			if tc.wantError {
+				if txErr == nil || rootErr == nil {
+					t.Fatalf("expected integration review error, got txErr=%v rootErr=%v", txErr, rootErr)
+				}
+				if txProgress.EmptyRange || rootProgress.EmptyRange {
+					t.Fatalf("expected EmptyRange=false on error, got tx=%v root=%v", txProgress.EmptyRange, rootProgress.EmptyRange)
+				}
+				return
+			}
+			if txErr != nil || rootErr != nil {
+				t.Fatalf("unexpected error: txErr=%v rootErr=%v", txErr, rootErr)
+			}
+			if tc.wantExcl && (txProgress.Status != "excluded" || rootProgress.Status != "excluded") {
+				t.Fatalf("expected excluded status, got tx=%q root=%q", txProgress.Status, rootProgress.Status)
+			}
+			if txProgress.EmptyRange != tc.want || rootProgress.EmptyRange != tc.want {
+				t.Fatalf("EmptyRange mismatch: tx=%v root=%v want=%v", txProgress.EmptyRange, rootProgress.EmptyRange, tc.want)
+			}
+			if txProgress.PlanTarget != rootProgress.PlanTarget {
+				t.Fatalf("PlanTarget mismatch: tx=%q root=%q", txProgress.PlanTarget, rootProgress.PlanTarget)
+			}
+
+			// EmptyRange must not appear in ReviewProgress JSON output.
+			raw, err := json.Marshal(rootProgress)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]any
+			if err := json.Unmarshal(raw, &fields); err != nil {
+				t.Fatal(err)
+			}
+			for key := range fields {
+				if strings.Contains(strings.ToLower(key), "empty") {
+					t.Fatalf("unexpected JSON field %q in ReviewProgress: %s", key, raw)
+				}
+			}
+		})
 	}
 }
