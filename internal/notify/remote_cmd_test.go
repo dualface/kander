@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
@@ -22,14 +24,18 @@ import (
 
 // remoteNotifyFixture serves a project with one todo card and binds this client to it. project
 // acts as the client "holder", so a claim made through it is never held by this client.
-func remoteNotifyFixture(t *testing.T, slug string) (project *client.Project, card api.Task, root, forbidden string) {
+func remoteNotifyFixture(t *testing.T, slug string, now ...func() time.Time) (project *client.Project, card api.Task, root, forbidden string) {
 	t.Helper()
 	root, _ = setupBoard(t)
 	t.Chdir(t.TempDir())
 	forbidden = filepath.Join(t.TempDir(), "forbidden-board")
 	t.Setenv(board.EnvBoardDir, forbidden)
 	t.Setenv(remote.EnvClientHome, filepath.Join(t.TempDir(), "client"))
-	srv, err := server.Open(server.Options{DataDir: filepath.Join(t.TempDir(), "server"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	var clock func() time.Time
+	if len(now) != 0 {
+		clock = now[0]
+	}
+	srv, err := server.Open(server.Options{Now: clock, DataDir: filepath.Join(t.TempDir(), "server"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,20 +132,32 @@ func TestRemoteNotifyCommandRefusesAMismatchedShapeWithJSON(t *testing.T) {
 // kander dispatch prepare gives it, a self-claimed execution the generic failure.
 func TestRemoteNotifyCommandRefusalsWithJSON(t *testing.T) {
 	for _, tc := range []struct {
-		slug  string
-		start *api.StartInput
-		code  string
-		// next lists the commands the message names: the active self-claim of this host is
-		// released on its holder and taken over afterwards.
+		slug                 string
+		start                *api.StartInput
+		launcherlessTakeover bool
+		code                 string
+		// next lists the commands the message names: the active self-claim or launcherless
+		// takeover is released on its holder and taken over afterwards.
 		next []string
 	}{
-		{"notify-json-pending", &api.StartInput{Session: "claude notify", Window: "tmux:$1:@1:%1"}, "board.dispatch_start_unfinished", nil},
-		{"notify-json-claim", nil, "failed", []string{"kander resume %s --release --decision", "kander resume %s --agent <agent> --decision"}},
+		{"notify-json-pending", &api.StartInput{Session: "claude notify", Window: "tmux:$1:@1:%1"}, false, "board.dispatch_start_unfinished", nil},
+		{"notify-json-claim", nil, false, "failed", []string{"kander resume %s --release --decision", "kander resume %s --agent <agent> --decision"}},
+		{"notify-json-takeover-pending", nil, true, "board.dispatch_start_unfinished", []string{"kander resume %s --release --decision", "kander resume %s --agent <agent> --decision"}},
 	} {
 		t.Run(tc.slug, func(t *testing.T) {
-			project, card, _, _ := remoteNotifyFixture(t, tc.slug)
+			var offset atomic.Int64
+			project, card, _, _ := remoteNotifyFixture(t, tc.slug, func() time.Time { return time.Now().Add(time.Duration(offset.Load())) })
 			if _, err := project.Claim(t.Context(), "", card.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "holder", ExecutionID: "notify-holder", Owner: "claude", Start: tc.start}); err != nil {
 				t.Fatal(err)
+			}
+			if tc.launcherlessTakeover {
+				t.Setenv(remote.EnvExecutionID, "")
+				offset.Store(int64(api.DefaultTTL + time.Minute))
+				if code, stdout, stderr := commandtest.Capture(func() int {
+					return commandtest.Run(remote.NewMoveCommand(), card.TaskID, "working", "--owner", "claude", "--decision", "user: launcherless takeover")
+				}); code != 0 {
+					t.Fatalf("move --owner --decision: exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
+				}
 			}
 			code, stdout, stderr := commandtest.Capture(func() int {
 				return commandtest.Run(NewCommand(), "--json", "--message", "refused", card.TaskID)

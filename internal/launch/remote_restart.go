@@ -78,6 +78,12 @@ func prepareRemoteRestart(ctx context.Context, session *remote.Session, task api
 			// replaces it on this host: the user releases it first, with the decision as the stop.
 			return out, launchError("remote.self_claim_release_first", task.TaskID, state.Record.Kind)
 		}
+		if declaredTakeoverStop(ctx, session, state.Task, state.Record, credential) {
+			// Nothing can observe a launcherless takeover, so neither a takeover nor a native
+			// continuation replaces it on this host: the user releases it first, with the decision
+			// as the stop.
+			return out, launchError("remote.launcherless_takeover_release_first", task.TaskID)
+		}
 		observed := observeExecution(ctx, session, credential)
 		if err := refuseUnprovenStop(task.TaskID, observed, input.Native); err != nil {
 			return out, err

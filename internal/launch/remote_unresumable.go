@@ -25,8 +25,9 @@ func holdsExecution(session *remote.Session, card api.Task, credential remote.Cr
 // outside a task group, with no session and no window recorded. v2 creates only claim records
 // (kander move --owner); reclaim is kept defensively. A recover record is excluded because
 // coordinator recover already released its claim, and a takeover or pending record is excluded
-// because a launcher started it. Group members keep the probe: their recovery follows the group
-// rules. A server that answers without a record yields the zero record, which never qualifies.
+// here (launcherless takeover/pending records are handled separately by launcherlessTakeover and
+// declaredTakeoverStop). Group members keep the probe: their recovery follows the group rules. A
+// server that answers without a record yields the zero record, which never qualifies.
 func selfClaimReleasable(card api.Task, record board.ExecutionRecord) bool {
 	return !record.ExecutionTerminal() &&
 		(record.Kind == board.ExecutionClaim || record.Kind == board.ExecutionReclaim) &&
@@ -40,6 +41,36 @@ func selfClaimReleasable(card api.Task, record board.ExecutionRecord) bool {
 func declaredSelfClaimStop(card api.Task, record board.ExecutionRecord, credential remote.Credential) bool {
 	return selfClaimReleasable(card, record) &&
 		credential.AgentPID == 0 && credential.Window == "" && credential.Session == ""
+}
+
+// launcherlessTakeover reports whether the card's current execution is a launcherless takeover
+// recorded by kander move --owner --decision without a Start input: a pending takeover outside a
+// task group whose record and card header name neither a session nor a window. Every launcher
+// takeover sends a non-empty Session in its claim request, so an empty session separates the two
+// on the server side. Group members keep the probe.
+func launcherlessTakeover(card api.Task, record board.ExecutionRecord) bool {
+	return record.Kind == board.ExecutionTakeover &&
+		record.Status == board.ExecutionPending &&
+		record.Session == "" && record.Window == "" &&
+		board.MetadataFrom(card.Text, board.FieldSession) == "" &&
+		board.MetadataFrom(card.Text, board.FieldWindow) == "" &&
+		board.TaskGroupFrom(card.Text) == ""
+}
+
+// declaredTakeoverStop adds the holding host's local facts to launcherlessTakeover: the local
+// credential records no agent process, window, or session, and this host has no launch receipt
+// for the execution. Because a launcher freezes its launch receipt before sending a claim request
+// and always writes a non-empty Session into both the claim and the credential, these three
+// independent facts distinguish a launcherless takeover (kander move --owner --decision) from a
+// launcher takeover. Receipt read errors, ambiguity, or an existing receipt all return false and
+// keep the ordinary probe. Group members keep the probe.
+func declaredTakeoverStop(ctx context.Context, session *remote.Session, card api.Task, record board.ExecutionRecord, credential remote.Credential) bool {
+	if !launcherlessTakeover(card, record) ||
+		credential.AgentPID != 0 || credential.Window != "" || credential.Session != "" {
+		return false
+	}
+	proof, err := session.TaskLaunchStopProof(ctx, credential)
+	return err == nil && proof.Reason == remote.LaunchProofNoReceipt
 }
 
 // currentExecutionRecord reads the card's current execution record for refuseUnresumable.
@@ -62,7 +93,8 @@ func withoutRecordRoute(record board.ExecutionRecord, err error) (board.Executio
 // a start that has not ended. A message for such a card can never reach an executor, and a second
 // process on an unfinished start would rewrite WINDOW under its launcher, adoption and takeover.
 // The error names only the next steps that can work. It runs no session discovery and writes
-// nothing; probe is called at most once, and only for the holder of an unfinished start.
+// nothing; probe is called at most once, and only for the holder of a launcher-started unfinished
+// start (not a launcherless takeover).
 func refuseUnresumable(card api.Task, record board.ExecutionRecord, holder bool, probe func() localObservation) error {
 	if record.ExecutionTerminal() {
 		return nil
@@ -83,6 +115,15 @@ func refuseUnresumable(card api.Task, record board.ExecutionRecord, holder bool,
 	}
 	if !record.StartUnfinished() {
 		return nil
+	}
+	if launcherlessTakeover(card, record) {
+		// The text follows the claim, never the holder: while the claim is active only its holder
+		// may release it; once it is lapsed, lost or released any host may take over. Keep the
+		// board.dispatch_start_unfinished code so callers identify an unfinished start by one code.
+		if card.Claim != nil && card.Claim.Status == api.ClaimActive {
+			return &board.Error{Code: "board.dispatch_start_unfinished", Message: t("launch.launcherless_takeover_active", card.TaskID)}
+		}
+		return &board.Error{Code: "board.dispatch_start_unfinished", Message: t("launch.launcherless_takeover_take_over", card.TaskID)}
 	}
 	return startUnfinishedError(card, record, holder, probe)
 }

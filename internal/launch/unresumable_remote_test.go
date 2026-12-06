@@ -31,8 +31,11 @@ type recordRoute struct {
 	// stateEdit changes the record of the execution state route, which a release and a takeover
 	// read.
 	stateEdit func(*board.ExecutionRecord)
-	status    int
-	code      string
+	// stateTaskEdit changes the task of the execution state route, which a release and a takeover
+	// read.
+	stateTaskEdit func(*api.Task)
+	status        int
+	code          string
 	// loseRequests commits every request creation and answers it, and every read of the
 	// requests, with a server error.
 	loseRequests atomic.Bool
@@ -60,16 +63,21 @@ func (r *recordRoute) middleware(next http.Handler) http.Handler {
 			return
 		}
 		r.mu.Lock()
-		edit, status, code, stateEdit := r.edit, r.status, r.code, r.stateEdit
+		edit, status, code, stateEdit, stateTaskEdit := r.edit, r.status, r.code, r.stateEdit, r.stateTaskEdit
 		r.mu.Unlock()
-		if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/execution") && stateEdit != nil {
+		if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/execution") && (stateEdit != nil || stateTaskEdit != nil) {
 			recorded := httptest.NewRecorder()
 			next.ServeHTTP(recorded, req)
 			var state api.ExecutionState
 			if recorded.Code != http.StatusOK || json.Unmarshal(recorded.Body.Bytes(), &state) != nil {
 				panic("execution state route: " + recorded.Body.String())
 			}
-			stateEdit(&state.Record)
+			if stateEdit != nil {
+				stateEdit(&state.Record)
+			}
+			if stateTaskEdit != nil {
+				stateTaskEdit(&state.Task)
+			}
 			for key, values := range recorded.Header() {
 				w.Header()[key] = values
 			}
