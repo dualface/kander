@@ -239,3 +239,105 @@ func TestDifferentSHAAllNAPlanStillNeedsReceipt(t *testing.T) {
 		t.Fatalf("expected card to remain in working, got %q", shown.State)
 	}
 }
+
+func TestBaselineAfterTakeoverDoesNotMaskPriorDelivery(t *testing.T) {
+	for _, sameSHA := range []bool{false, true} {
+		name := "different_sha_baseline"
+		if sameSHA {
+			name = "same_sha_baseline"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newIntegrationGitFixture(t)
+			task := f.claimedTask()
+			ctx := t.Context()
+
+			// Generation 1 publishes a real delivery on f.commit.
+			delivery, err := f.a.PublishCommit(ctx, f.first, task.TaskID, f.commit, f.credential)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if delivery.Purpose != "delivery" {
+				t.Fatalf("expected delivery purpose, got %q", delivery.Purpose)
+			}
+
+			// Generation 1 releases so host-b takes over in generation 2.
+			own := *f.credential.Claim()
+			state, err := f.a.Project.ExecutionState(ctx, task.TaskID, own)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.a.Project.Execution(ctx, "release-for-takeover", task.TaskID, api.ExecutionUpdate{
+				Action:            api.ExecutionRelease,
+				ExpectedRevision:  state.Task.Revision,
+				ObservationTicket: state.ObservationTicket,
+				Decision:          "release for explicit takeover",
+				Presence:          &api.AgentObservation{Status: "stopped"},
+			}, own); err != nil {
+				t.Fatal(err)
+			}
+			successor, err := f.b.Project.Takeover(ctx, "takeover-gen2", task.TaskID, api.ClaimRequest{
+				BranchMode:         "main-develop",
+				ClientID:           "host-b",
+				ExecutionID:        "task-integration-successor",
+				Owner:              "codex",
+				Decision:           "explicit takeover after prior delivery",
+				ExpectedGeneration: f.credential.Generation,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := remote.Credential{
+				ServerURL:   f.b.ServerURL,
+				ClientID:    "host-b",
+				ProjectID:   f.b.Info.ID,
+				TaskID:      task.TaskID,
+				ExecutionID: successor.Claim.ExecutionID,
+				Generation:  successor.Claim.Generation,
+				Token:       successor.Token,
+				Worktree:    f.second,
+			}
+			if err := f.b.SaveCredential(next); err != nil {
+				t.Fatal(err)
+			}
+
+			baselineCommit := f.base
+			if sameSHA {
+				if _, err := f.b.FetchDelivery(ctx, f.second, task.TaskID, f.commit); err != nil {
+					t.Fatal(err)
+				}
+				baselineCommit = f.commit
+			}
+			baseline, err := f.b.PublishBaseline(ctx, f.second, task.TaskID, baselineCommit, next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if baseline.Purpose != "baseline" || baseline.Commit != baselineCommit {
+				t.Fatalf("unexpected gen 2 baseline: %+v", baseline)
+			}
+
+			// Close a same-SHA no-delivery plan under generation 2.
+			f.a, f.credential = f.b, next
+			f.closeSameSHANoDeliveryPlan(successor.Task)
+
+			if view, err := f.b.Project.TaskIntegration(ctx, task.TaskID); !api.IsCode(err, api.CodeNotFound) {
+				t.Fatalf("taskIntegration should not return not-applicable: view=%+v err=%v", view, err)
+			}
+			if _, err := f.b.MoveTask(ctx, task.TaskID, api.Move{State: "done", Result: "completed"}); !api.IsCode(err, api.CodeNotFound) {
+				t.Fatalf("client move done after baseline masking should fail with not_found: %v", err)
+			}
+			if _, err := f.b.Project.Move(ctx, "server-done-masked", task.TaskID, api.Move{State: "done", Result: "completed"}, next.Claim()); !api.IsCode(err, api.CodeNotFound) {
+				t.Fatalf("server move done after baseline masking should fail with not_found: %v", err)
+			}
+			shown, err := f.b.Project.Show(ctx, task.TaskID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if shown.State != "working" {
+				t.Fatalf("expected card to remain in working, got %q", shown.State)
+			}
+			if shown.Delivery == nil || shown.Delivery.Purpose != "baseline" || shown.Delivery.Commit != baselineCommit {
+				t.Fatalf("task.Delivery should still point at gen 2 baseline: %+v", shown.Delivery)
+			}
+		})
+	}
+}

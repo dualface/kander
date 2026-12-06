@@ -4,14 +4,34 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
+	"strings"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/serverdelivery"
 )
 
 func deliveryPath(task, commit string) string {
 	return filepath.Join("deliveries", task, commit+".json")
+}
+
+func deliveredPath(task string) string {
+	return filepath.Join("delivered", task+".json")
+}
+
+func validDeliveryPurpose(purpose string) bool {
+	return purpose == "" || purpose == "delivery" || purpose == "baseline"
+}
+
+func (p *project) validateDeliveryEvidence(task string, value api.DeliveryEvidence, requireDelivery bool) error {
+	if !validDeliveryPurpose(value.Purpose) || (requireDelivery && value.Purpose == "baseline") ||
+		value.TaskID != task || !api.CommitSHA(value.Commit) || value.Generation == 0 ||
+		value.Remote == "" || value.Remote != p.info.Remote ||
+		value.Ref != api.DeliveryRef(p.info.ID, task, value.Generation, value.Commit) {
+		return apiError(api.CodeEvidenceIncomplete, "delivery evidence does not match its project, task, and purpose")
+	}
+	return nil
 }
 
 func (p *project) readDelivery(task, commit string) (api.DeliveryEvidence, error) {
@@ -27,7 +47,7 @@ func (p *project) readDelivery(task, commit string) (api.DeliveryEvidence, error
 }
 
 func (p *project) publishDelivery(scope receiptScope, task string, input api.DeliveryEvidence, h holder) outcome {
-	if (input.Purpose != "" && input.Purpose != "delivery" && input.Purpose != "baseline") || input.TaskID != task || !api.CommitSHA(input.Commit) || !api.ValidIdentity(input.ExecutionID) || input.Generation == 0 || input.CardRevision == 0 || input.Ref != api.DeliveryRef(p.info.ID, task, input.Generation, input.Commit) || input.Remote == "" || input.ObservedAt.IsZero() {
+	if !validDeliveryPurpose(input.Purpose) || input.TaskID != task || !api.CommitSHA(input.Commit) || !api.ValidIdentity(input.ExecutionID) || input.Generation == 0 || input.CardRevision == 0 || input.Ref != api.DeliveryRef(p.info.ID, task, input.Generation, input.Commit) || input.Remote == "" || input.ObservedAt.IsZero() {
 		return outcome{err: apiError(api.CodeEvidenceIncomplete, "delivery must bind the registered remote, exact commit, card version and generation")}
 	}
 	if err := p.lockBoard(); err != nil {
@@ -92,6 +112,11 @@ func (p *project) publishDelivery(scope receiptScope, task string, input api.Del
 			if err := stageJSON(tx, deliveryPath(task, "latest"), input); err != nil {
 				return err
 			}
+			if input.Purpose != "baseline" {
+				if err := stageJSON(tx, deliveredPath(task), input); err != nil {
+					return err
+				}
+			}
 			return p.stageOperationReceipt(tx, scope, operation, input, input)
 		})
 		return result(http.StatusOK, input, err)
@@ -108,6 +133,84 @@ func (p *project) latestDelivery(task string) (*api.DeliveryEvidence, error) {
 		return nil, apiError(api.CodeEvidenceIncomplete, "latest delivery index does not match its project and commit")
 	}
 	return &value, nil
+}
+
+// hasPublishedDelivery reports whether task has ever published a non-baseline
+// delivery. It checks the monotonic index first, then falls back to latest,
+// per-commit deliveries, and delivery-history for pre-upgrade disks. Any
+// damaged, unreadable, invalid, or non-regular JSON entry fails closed.
+func (p *project) hasPublishedDelivery(task string) (bool, error) {
+	var value api.DeliveryEvidence
+	found, err := readJSON(p.root, servicePath(deliveredPath(task)), &value)
+	if err != nil {
+		return false, err
+	}
+	if found {
+		if err := p.validateDeliveryEvidence(task, value, true); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	latest, err := p.latestDelivery(task)
+	if err != nil {
+		return false, err
+	}
+	if latest != nil {
+		if err := p.validateDeliveryEvidence(task, *latest, false); err != nil {
+			return false, err
+		}
+		if latest.Purpose != "baseline" {
+			return true, nil
+		}
+	}
+	for _, scan := range []struct {
+		dir      string
+		skipName string
+	}{
+		{dir: servicePath("deliveries", task), skipName: "latest.json"},
+		{dir: servicePath("delivery-history", task)},
+	} {
+		delivered, err := p.scanDeliveryDir(task, scan.dir, scan.skipName)
+		if err != nil || delivered {
+			return delivered, err
+		}
+	}
+	return false, nil
+}
+
+func (p *project) scanDeliveryDir(task, relDir, skipName string) (bool, error) {
+	dir := filepath.Join(p.root, relDir)
+	exists, err := fs.DirectoryExists(p.root, dir)
+	if err != nil || !exists {
+		return false, err
+	}
+	entries, err := fs.ListDirectory(p.root, dir)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if entry.Name == skipName || !strings.HasSuffix(entry.Name, ".json") {
+			continue
+		}
+		if entry.Kind != fs.KindFile {
+			return false, apiError(api.CodeEvidenceIncomplete, "delivery directory contains a non-file json entry")
+		}
+		var value api.DeliveryEvidence
+		found, err := readJSON(p.root, filepath.Join(relDir, entry.Name), &value)
+		if err != nil {
+			return false, err
+		}
+		if !found {
+			return false, apiError(api.CodeEvidenceIncomplete, "delivery evidence entry is missing during scan")
+		}
+		if err := p.validateDeliveryEvidence(task, value, false); err != nil {
+			return false, err
+		}
+		if value.Purpose != "baseline" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // deliveryGuard runs in the state-changing transaction, including its final

@@ -104,8 +104,8 @@ func TestDeliveryEntrancesRefineTheKernel(t *testing.T) {
 	value.Purpose = "baseline"
 	d.refines(commitB, gen, first, baseline, "", send("publish-b", value))
 	afterA := d.state(commitA, gen, first)
-	if want, _ := serverdelivery.Step(beforeA, serverdelivery.Other{}, deliveryParams); afterA != want || afterA.Latest != serverdelivery.LatestOther {
-		t.Fatalf("commit A is still the latest: projection %+v, kernel %+v", afterA, want)
+	if want, _ := serverdelivery.Step(beforeA, serverdelivery.Other{Baseline: true}, deliveryParams); afterA != want || afterA.Latest != serverdelivery.LatestOther || !afterA.EverDelivered || !serverdelivery.HasDelivery(afterA, deliveryParams) {
+		t.Fatalf("commit A after baseline of commit B: projection %+v, kernel %+v", afterA, want)
 	}
 
 	// Every fact of a publish decides: another execution, another generation, and
@@ -196,5 +196,116 @@ func TestDeliveryGuardRefusesAnotherExecutionThroughTheKernel(t *testing.T) {
 	d.refines(commit, successor.Claim.Generation, successor.Task.Revision, serverdelivery.Guard{Holder: true, Exec: false, Cgen: 1, Card: 1}, api.CodeEvidenceIncomplete, func() error {
 		_, err := b.Move(t.Context(), "old-execution", card.TaskID, api.Move{State: "review", DeliveryCommit: commit}, &proof)
 		return err
+	})
+}
+
+// Monotonic everDelivered refines the kernel across same-SHA baseline
+// overwrites, different-SHA baseline publishes, and baseline-only tasks.
+func TestDeliveryMonotonicEverDeliveredRefinesTheKernel(t *testing.T) {
+	commitA := strings.Repeat("a", 40)
+	commitB := strings.Repeat("b", 40)
+
+	newTask := func(t *testing.T, slug string) (*fixture, *client.Project, *client.Project, deliveryProbe, api.ClaimGrant, client.Claim) {
+		t.Helper()
+		f := newFixture(t)
+		a, b := f.project("host-a"), f.project("host-b")
+		card := withTaskBranch(t, a, todoTask(t, a, slug))
+		grant, err := claim(t, a, card.TaskID, "host-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		proof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
+		return f, a, b, deliveryProbe{t: t, f: f, p: a, task: card.TaskID}, grant, proof
+	}
+	takeover := func(t *testing.T, f *fixture, b *client.Project, taskID string, expectedGen uint64) (api.ClaimGrant, client.Claim) {
+		t.Helper()
+		f.clock.advance(91 * time.Second)
+		grant, err := b.Takeover(t.Context(), "", taskID, api.ClaimRequest{
+			BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "successor",
+			Owner: "codex", Decision: "explicit takeover", ExpectedGeneration: expectedGen,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return grant, client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
+	}
+
+	t.Run("real_delivery_then_same_sha_baseline", func(t *testing.T) {
+		f, a, b, d, g1, p1 := newTask(t, "refine-same-sha")
+		ctx := t.Context()
+		deliv := d.evidence(g1, commitA, g1.Task.Revision)
+		deliv.Purpose = "delivery"
+		d.refines(commitA, g1.Claim.Generation, g1.Task.Revision, serverdelivery.Publish{Holder: true, Exec: true, Gen: 1, Cgen: 1, Rev: 1, Card: 1}, "", func() error {
+			_, err := a.PublishDelivery(ctx, "g1-delivery", deliv, p1)
+			return err
+		})
+		g2, p2 := takeover(t, f, b, d.task, g1.Claim.Generation)
+		base := d.evidence(g2, commitA, g2.Task.Revision)
+		base.Purpose = "baseline"
+		d.refines(commitA, g2.Claim.Generation, g2.Task.Revision, serverdelivery.Publish{Holder: true, Exec: true, Baseline: true, Gen: 1, Cgen: 1, Rev: 1, Card: 1}, "", func() error {
+			_, err := b.PublishDelivery(ctx, "g2-same-sha-baseline", base, p2)
+			return err
+		})
+		got := d.state(commitA, g2.Claim.Generation, g2.Task.Revision)
+		if got.Rec != serverdelivery.RecBaseline || got.Latest != serverdelivery.LatestHere || !got.EverDelivered || !serverdelivery.HasDelivery(got, deliveryParams) {
+			t.Fatalf("after same-SHA baseline overwrite: %+v", got)
+		}
+	})
+
+	t.Run("real_delivery_then_different_sha_baseline", func(t *testing.T) {
+		f, a, b, d, g1, p1 := newTask(t, "refine-diff-sha")
+		ctx := t.Context()
+		deliv := d.evidence(g1, commitA, g1.Task.Revision)
+		deliv.Purpose = "delivery"
+		d.refines(commitA, g1.Claim.Generation, g1.Task.Revision, serverdelivery.Publish{Holder: true, Exec: true, Gen: 1, Cgen: 1, Rev: 1, Card: 1}, "", func() error {
+			_, err := a.PublishDelivery(ctx, "g1-delivery", deliv, p1)
+			return err
+		})
+		g2, p2 := takeover(t, f, b, d.task, g1.Claim.Generation)
+		beforeA := d.state(commitA, g2.Claim.Generation, g2.Task.Revision)
+		base := d.evidence(g2, commitB, g2.Task.Revision)
+		base.Purpose = "baseline"
+		d.refines(commitB, g2.Claim.Generation, g2.Task.Revision, serverdelivery.Publish{Holder: true, Exec: true, Baseline: true, Gen: 1, Cgen: 1, Rev: 1, Card: 1}, "", func() error {
+			_, err := b.PublishDelivery(ctx, "g2-diff-sha-baseline", base, p2)
+			return err
+		})
+		afterA := d.state(commitA, g2.Claim.Generation, g2.Task.Revision)
+		if want, _ := serverdelivery.Step(beforeA, serverdelivery.Other{Baseline: true}, deliveryParams); afterA != want || !afterA.EverDelivered || !serverdelivery.HasDelivery(afterA, deliveryParams) {
+			t.Fatalf("commit A after different-SHA baseline: projection %+v, kernel %+v", afterA, want)
+		}
+	})
+
+	t.Run("baseline_only_stays_undelivered_until_real_delivery", func(t *testing.T) {
+		f, a, b, d, g1, p1 := newTask(t, "refine-baseline-only")
+		ctx := t.Context()
+		baseA := d.evidence(g1, commitA, g1.Task.Revision)
+		baseA.Purpose = "baseline"
+		d.refines(commitA, g1.Claim.Generation, g1.Task.Revision, serverdelivery.Publish{Holder: true, Exec: true, Baseline: true, Gen: 1, Cgen: 1, Rev: 1, Card: 1}, "", func() error {
+			_, err := a.PublishDelivery(ctx, "g1-baseline-a", baseA, p1)
+			return err
+		})
+		g2, p2 := takeover(t, f, b, d.task, g1.Claim.Generation)
+		beforeA := d.state(commitA, g2.Claim.Generation, g2.Task.Revision)
+		baseB := d.evidence(g2, commitB, g2.Task.Revision)
+		baseB.Purpose = "baseline"
+		d.refines(commitB, g2.Claim.Generation, g2.Task.Revision, serverdelivery.Publish{Holder: true, Exec: true, Baseline: true, Gen: 1, Cgen: 1, Rev: 1, Card: 1}, "", func() error {
+			_, err := b.PublishDelivery(ctx, "g2-baseline-b", baseB, p2)
+			return err
+		})
+		afterA := d.state(commitA, g2.Claim.Generation, g2.Task.Revision)
+		if want, _ := serverdelivery.Step(beforeA, serverdelivery.Other{Baseline: true}, deliveryParams); afterA != want || afterA.EverDelivered || serverdelivery.HasDelivery(afterA, deliveryParams) {
+			t.Fatalf("commit A after baseline-only other publish: projection %+v, kernel %+v", afterA, want)
+		}
+		// A real delivery on commitB flips everDelivered for commitA via Other{Baseline: false}.
+		delivB := d.evidence(g2, commitB, g2.Task.Revision)
+		delivB.Purpose = "delivery"
+		d.refines(commitB, g2.Claim.Generation, g2.Task.Revision, serverdelivery.Publish{Holder: true, Exec: true, Gen: 1, Cgen: 1, Rev: 1, Card: 1}, "", func() error {
+			_, err := b.PublishDelivery(ctx, "g2-delivery-b", delivB, p2)
+			return err
+		})
+		afterRealA := d.state(commitA, g2.Claim.Generation, g2.Task.Revision)
+		if want, _ := serverdelivery.Step(afterA, serverdelivery.Other{Baseline: false}, deliveryParams); afterRealA != want || !afterRealA.EverDelivered || !serverdelivery.HasDelivery(afterRealA, deliveryParams) {
+			t.Fatalf("commit A after real delivery on commit B: projection %+v, kernel %+v", afterRealA, want)
+		}
 	})
 }

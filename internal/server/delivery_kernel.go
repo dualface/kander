@@ -38,8 +38,9 @@ func bucket(v, ref uint64) uint64 {
 var deliveryParams = serverdelivery.Params{MaxGen: 2, MaxRev: 2}
 
 // project is the kernel state of the record of a commit, or of a commit
-// without one when record is nil. The latest index does not decide anything and
-// stays empty; the refinement tests project it from the stored index.
+// without one when record is nil. The latest index and everDelivered do not
+// decide publish or guard acceptance and stay empty here; the refinement tests
+// project both from the stored indices.
 func (f deliveryFrame) project(record *api.DeliveryEvidence) serverdelivery.State {
 	if record == nil {
 		return serverdelivery.State{}

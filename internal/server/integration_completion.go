@@ -16,18 +16,18 @@ func taskIntegrationName(task string, generation uint64) string {
 // completionNotApplicable checks through the integration kernel whether task
 // needs no final integration receipt: the review is closed, the plan is either
 // an explicit N/A plan or a same-SHA no-delivery plan, and no delivery beyond
-// the baseline was published.
+// baseline records was ever published.
 func (p *project) completionNotApplicable(task string, progress board.ReviewProgress) (bool, error) {
 	closed := progress.Status == "closed"
 	planNA := progress.PlanTarget == "N/A"
 	emptyRange := progress.EmptyRange
 	noDelivery := false
 	if closed && (planNA || emptyRange) {
-		delivery, err := p.latestDelivery(task)
+		delivered, err := p.hasPublishedDelivery(task)
 		if err != nil {
 			return false, err
 		}
-		noDelivery = delivery == nil || delivery.Purpose == "baseline"
+		noDelivery = !delivered
 	}
 	// Without a receipt the kernel state is empty, so the event accepts only the
 	// case that needs no integration.

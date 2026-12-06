@@ -127,8 +127,8 @@ func (s *Server) SeedRequest(id string, request api.CollabRequest) error {
 
 // DeliveryState projects the record of a commit of a task the way an operation
 // does, with the generation and the card revision it compares the record with,
-// and the latest index: the stored index names this commit (here), another
-// (other), or does not exist (none).
+// the latest index (here, other, or none), and everDelivered from
+// hasPublishedDelivery.
 func (s *Server) DeliveryState(id, task, commit string, gen, card uint64) (serverdelivery.State, error) {
 	p, err := s.project(id)
 	if err != nil {
@@ -154,6 +154,11 @@ func (s *Server) DeliveryState(id, task, commit string, gen, card uint64) (serve
 	case indexed:
 		state.Latest = serverdelivery.LatestOther
 	}
+	everDelivered, err := p.hasPublishedDelivery(task)
+	if err != nil {
+		return serverdelivery.State{}, err
+	}
+	state.EverDelivered = everDelivered
 	return state, nil
 }
 
