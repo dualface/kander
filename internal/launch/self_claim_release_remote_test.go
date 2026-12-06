@@ -132,7 +132,7 @@ func TestSelfClaimReleaseDeclaresTheStop(t *testing.T) {
 	f.release(t)
 }
 
-// v2 never writes a reclaim record; the release accepts it defensively, like a claim.
+// Release accepts a reclaim record the same way it accepts a claim record.
 func TestSelfClaimReleaseAcceptsAReclaimRecord(t *testing.T) {
 	f := newUnresumableFixture(t, "self-claim-release-reclaim")
 	f.claim(t, nil)

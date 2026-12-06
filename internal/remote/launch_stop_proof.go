@@ -15,6 +15,7 @@ import (
 const (
 	LaunchProofStopped             = "remote.launch_proof_stopped"
 	LaunchProofNoReceipt           = "remote.launch_proof_no_receipt"
+	LaunchProofOtherTask           = "remote.launch_proof_other_task"
 	LaunchProofAmbiguous           = "remote.launch_proof_ambiguous"
 	LaunchProofLockMissing         = "remote.launch_proof_lock_missing"
 	LaunchProofStarterRunning      = "remote.launch_proof_starter_running"
@@ -52,7 +53,7 @@ type LaunchStopProof struct {
 // nothing.
 func (s *Session) TaskLaunchStopProof(ctx context.Context, credential Credential) (LaunchStopProof, error) {
 	refuse := func(reason string) (LaunchStopProof, error) { return LaunchStopProof{Reason: reason}, nil }
-	name, ambiguous := "", false
+	name, ambiguous, otherTask := "", false, false
 	err := s.readLaunchActions(ctx, func(entry string, data []byte) error {
 		var action LocalAction
 		if err := json.Unmarshal(data, &action); err != nil {
@@ -61,6 +62,16 @@ func (s *Session) TaskLaunchStopProof(ctx context.Context, credential Credential
 			return nil
 		}
 		if action.Kind != "task-launch" || action.ExecutionID != credential.ExecutionID {
+			return nil
+		}
+		if action.Schema != 1 || action.TaskID == "" {
+			ambiguous = true
+			return nil
+		}
+		if action.TaskID != credential.TaskID {
+			// A valid schema-1 receipt for another task that shared the same
+			// execution ID is never locked or treated as this task's launch.
+			otherTask = true
 			return nil
 		}
 		if name != "" {
@@ -76,6 +87,9 @@ func (s *Session) TaskLaunchStopProof(ctx context.Context, credential Credential
 		return refuse(LaunchProofAmbiguous)
 	}
 	if name == "" {
+		if otherTask {
+			return refuse(LaunchProofOtherTask)
+		}
 		return refuse(LaunchProofNoReceipt)
 	}
 	path := filepath.Join(s.launchActionsDir(), name)

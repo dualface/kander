@@ -112,7 +112,9 @@ func TestTaskLaunchStopProofRefusesWhatTheReceiptDoesNotProve(t *testing.T) {
 		}, remote.LaunchProofCommandSent},
 		{"written by an older version", func(a *remote.LocalAction) { a.AgentCommand = "" }, remote.LaunchProofCommandUnrecorded},
 		{"window recorded", func(a *remote.LocalAction) { a.Window = "tmux:%1" }, remote.LaunchProofWindowRecorded},
-		{"other task", func(a *remote.LocalAction) { a.TaskID = "20261203-other-task" }, remote.LaunchProofAmbiguous},
+		{"other task", func(a *remote.LocalAction) { a.TaskID = "20261203-other-task" }, remote.LaunchProofOtherTask},
+		{"empty task id", func(a *remote.LocalAction) { a.TaskID = "" }, remote.LaunchProofAmbiguous},
+		{"unknown schema", func(a *remote.LocalAction) { a.Schema = 2 }, remote.LaunchProofAmbiguous},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			newProofFixture(t, tc.edit).prove(t, false, tc.reason)
@@ -148,4 +150,49 @@ func TestTaskLaunchStopProofNeverCreatesAMissingLockOrDirectory(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(empty.Home, "projects")); !os.IsNotExist(err) {
 		t.Fatalf("the proof created the project directory: %v", err)
 	}
+}
+
+func TestTaskLaunchStopProofScopesReceiptsByTaskWithoutLockingOtherTask(t *testing.T) {
+	t.Run("locked other-task receipt returns LaunchProofOtherTask", func(t *testing.T) {
+		f := newProofFixture(t, func(a *remote.LocalAction) { a.TaskID = "20261203-other-task" })
+		file, err := fs.OpenLockFile(f.session.Home, f.path+".lock")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		lock, err := fs.LockExclusive(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Unlock()
+		// Even while the other task's starter holds its lock, proof must not try to lock it.
+		f.prove(t, false, remote.LaunchProofOtherTask)
+	})
+
+	t.Run("other-task receipt plus corrupt json stays ambiguous", func(t *testing.T) {
+		f := newProofFixture(t, func(a *remote.LocalAction) { a.TaskID = "20261203-other-task" })
+		if err := os.WriteFile(filepath.Join(filepath.Dir(f.path), "damaged.json"), []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.prove(t, false, remote.LaunchProofAmbiguous)
+	})
+
+	t.Run("this-task receipt coexisting with locked other-task receipt still reads this task", func(t *testing.T) {
+		f := newProofFixture(t, nil)
+		otherPath := writeLaunchReceipt(t, f.session, f.credential, "other-task-launch", func(a *remote.LocalAction) {
+			a.TaskID = "20261203-other-task"
+			a.AgentCommand = remote.AgentCommandSent
+		})
+		file, err := fs.OpenLockFile(f.session.Home, otherPath+".lock")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		lock, err := fs.LockExclusive(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Unlock()
+		f.prove(t, true, remote.LaunchProofStopped)
+	})
 }

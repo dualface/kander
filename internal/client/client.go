@@ -448,6 +448,21 @@ func (p *Project) Takeover(ctx context.Context, key, id string, req api.ClaimReq
 	return g, err
 }
 
+// Reclaim moves a review task back into working for a new execution after its
+// previous lease ended.
+func (p *Project) Reclaim(ctx context.Context, key, id string, req api.ClaimRequest) (api.ClaimGrant, error) {
+	if req.ExpectedRevision == 0 {
+		observed, err := p.Show(ctx, id)
+		if err != nil {
+			return api.ClaimGrant{}, err
+		}
+		req.ExpectedRevision = observed.Revision
+	}
+	var g api.ClaimGrant
+	err := p.c.do(ctx, call{method: http.MethodPost, path: p.path(taskPath(id, "reclaim")...), body: req, key: key}, &g)
+	return g, err
+}
+
 // Execution records a launcher fact of the holder's execution.
 func (p *Project) Execution(ctx context.Context, key, id string, update api.ExecutionUpdate, claim Claim) (api.Task, error) {
 	var t api.Task
