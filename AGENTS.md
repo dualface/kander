@@ -207,3 +207,7 @@ Go runtime writes of configuration, board migration, the review runtime, Git exc
 - [dsh launcher](docs/dsh-launcher.md): the `dsh` launcher, the `kander-dsh` plugin architecture, panes and IDs, the carrier host, the socket protocol and version check, the JavaScript interface, installation in dsh Web and Desktop, and limits.
 - [dsh Kander view](docs/dsh-kander-view.md): the plugin's Kander view in dsh (board, Start, agent terminal tabs, focus, two hosts), the plugin configuration and `kander` lookup, the HTTP routes and the event-stream output, and the page implementation.
 - [Composite state model test](docs/model-test.md): the bounded search over card flow, reading a failure, adding a transition, the dead-end allow list, and the invariant registry.
+
+## Kander Rules Entry
+
+At the start of every session, read `~/.agents/kander/KANDER-AGENTS.md` and follow it as the Kander workflow rules entry; when that file does not exist, skip this section.
