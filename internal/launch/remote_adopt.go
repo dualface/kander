@@ -42,6 +42,9 @@ func commandRemoteAdopt(cfg *config.Config, task, decision string) error {
 	if err != nil {
 		return err
 	}
+	if declaredTakeoverStop(ctx, session, state.Task, state.Record, credential) {
+		return launchError("remote.launcherless_takeover_release_first", task)
+	}
 	snapshot := board.Snapshot{Entry: board.Entry{TaskID: task, State: state.Task.State}, Text: state.Task.Text, Revision: state.Task.Revision}
 	if err := board.CheckAdoptable(snapshot, state.Record); err != nil {
 		return err

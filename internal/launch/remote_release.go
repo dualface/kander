@@ -39,9 +39,11 @@ func commandRemoteRelease(cfg *config.Config, task, decision string) error {
 		return err
 	}
 	var presence api.AgentObservation
-	if declaredSelfClaimStop(state.Task, state.Record, credential) {
-		// No probe and no launch receipt can observe a self-claim: the user's decision declares
-		// the stop. The reason is a fixed text because it is sent to the service.
+	if declaredSelfClaimStop(state.Task, state.Record, credential) ||
+		declaredTakeoverStop(ctx, session, state.Task, state.Record, credential) {
+		// No probe and no launch receipt can observe a self-claim or a launcherless takeover: the
+		// user's decision declares the stop. The reason is a fixed text because it is sent to the
+		// service.
 		presence = api.AgentObservation{Status: "stopped", Reason: t("remote.self_claim_stop_declared"), ObservedAt: time.Now().UTC()}
 	} else {
 		presence = observeExecution(ctx, session, credential).Presence
