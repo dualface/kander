@@ -102,7 +102,18 @@ func TestLedgerRecordsEveryOwnershipChange(t *testing.T) {
 	if l.current.Kind != ExecutionReclaim || l.current.Status != ExecutionRunning {
 		t.Fatalf("current %+v", l.current)
 	}
-	if err := l.assertCard(transactionSnapshot(t, root, id)); err != nil {
+	if l.current.Session != "" || l.current.Window != "" {
+		t.Fatalf("reclaim kept stale session/window in current record: %+v", l.current)
+	}
+	after := transactionSnapshot(t, root, id)
+	if MetadataFrom(after.Text, FieldSession) != "" || MetadataFrom(after.Text, FieldWindow) != "" {
+		t.Fatalf("reclaim kept stale SESSION/WINDOW in card header:\n%s", after.Text)
+	}
+	last := l.chain[len(l.chain)-1]
+	if last.OldSession != "claude next" || last.OldWindow != "foreground" || last.NewSession != "" || last.NewWindow != "" {
+		t.Fatalf("reclaim transition did not audit cleared SESSION/WINDOW: %+v", last)
+	}
+	if err := l.assertCard(after); err != nil {
 		t.Fatal(err)
 	}
 	stored := filepath.Join(control(root, "groups", taskStartGroup, id), "transitions", "8.json")
