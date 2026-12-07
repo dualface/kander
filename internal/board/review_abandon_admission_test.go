@@ -178,7 +178,8 @@ func TestAbandonedOffPlanRunAndAddMembers(t *testing.T) {
 			if !abandon {
 				return
 			}
-			// The refused card still gets a plan of its own that names the stray batch.
+			// Once the group has no active parallel unsealed plan, the refused card still gets a plan of its own that names the stray batch.
+			w.relocate(t, w.first, "archived")
 			if err := CreateReviewPlan(w.root, strayAdoptingPlan(w.second, "probe-own")); err != nil {
 				t.Fatalf("the card got no plan of its own: %v", err)
 			}
