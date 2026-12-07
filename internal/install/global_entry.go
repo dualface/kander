@@ -15,11 +15,16 @@ var ErrNoGlobalEntry = errors.New("no global kander entry")
 // worker start. A Homebrew kander wins wherever PATH puts it (FindBrewKander), so another
 // binary earlier on PATH never becomes the entry; otherwise it is the entry the installer
 // copied. A Homebrew entry is the link in the Homebrew bin directory, never its Cellar target, so
-// the definition still names the current version after an upgrade. The caller refuses a
-// Microsoft Store install before: its executable lives in a versioned package directory.
+// the definition still names the current version after an upgrade. A WinGet kander comes next:
+// WinGet replaces its package executable in place, so that path names the current version too.
+// The caller refuses a Microsoft Store install before: its executable lives in a versioned
+// package directory.
 func GlobalEntry() (string, error) {
 	if brew, ok := lookupBrewKander(); ok {
 		return brew.Link, nil
+	}
+	if winget, ok := FindWingetKander(); ok {
+		return winget.Exe, nil
 	}
 	paths, err := config.GlobalInstallPaths()
 	if err != nil {

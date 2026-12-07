@@ -112,3 +112,20 @@ func TestUpdateBesideHomebrewOnlyNamesBrew(t *testing.T) {
 		t.Fatalf("y applied or kept the dialog: cmd=%v dialog=%+v", cmd != nil, app.UpdateDialog)
 	}
 }
+
+// An update for a WinGet kander names the winget command and offers no replacement: no key
+// applies it.
+func TestUpdateOfWingetKanderOnlyNamesWinget(t *testing.T) {
+	app := updateTestApp()
+	app.updateApply = func(context.Context, install.UpdateInfo) (install.UpdateResult, error) {
+		t.Error("applied the update")
+		return install.UpdateResult{}, nil
+	}
+	app.receiveUpdateCheck(&install.UpdateInfo{Current: "2.0.0-beta.4", Version: "2.0.0-beta.5", Winget: install.WingetPackageBeta}, nil)
+	if app.UpdateDialog == nil || !strings.Contains(app.UpdateDialog.message, "winget upgrade --id Dualface.Kander.Beta") {
+		t.Fatalf("dialog=%+v", app.UpdateDialog)
+	}
+	if cmd := app.handleUpdateKey("y"); cmd != nil || app.UpdateDialog != nil {
+		t.Fatalf("y applied or kept the dialog: cmd=%v dialog=%+v", cmd != nil, app.UpdateDialog)
+	}
+}

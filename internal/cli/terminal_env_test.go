@@ -12,5 +12,6 @@ func TestMain(m *testing.M) {
 	terminaltest.ClearEnv()
 	// No test of this package sees the Homebrew kander of the host.
 	install.HideBrewKanderForTests()
+	install.HideWingetKanderForTests()
 	os.Exit(m.Run())
 }

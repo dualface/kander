@@ -38,6 +38,13 @@ func (a *App) activatePendingUpdate() {
 	}
 	info := *a.pendingUpdate
 	a.pendingUpdate = nil
+	if info.Winget != "" {
+		// WinGet owns a WinGet kander: the dialog only names the winget command, and any key
+		// closes it.
+		message := t("update.use_winget", info.Version, install.WingetUpgradeCommand(info.Winget))
+		a.UpdateDialog = &updateDialog{confirmDialog: confirmDialog{phase: confirmFinished, failed: true, message: message}, info: info}
+		return
+	}
 	if info.UpgradeWithBrew != "" {
 		// Another binary beside a Homebrew kander never replaces itself: the dialog only names
 		// the brew command, and any key closes it.

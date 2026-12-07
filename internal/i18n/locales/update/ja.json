@@ -7,5 +7,6 @@
   "update.running": "Kander {{.V0}} をインストールしています…",
   "update.success": "Kander {{.V0}} をインストールしました。",
   "update.title": "Kander の更新",
-  "update.use_brew": "新しいバージョン {{.V0}} があります。brew でアップグレードしてください：{{.V1}}"
+  "update.use_brew": "新しいバージョン {{.V0}} があります。brew でアップグレードしてください：{{.V1}}",
+  "update.use_winget": "新しいバージョン {{.V0}} があります。winget でアップグレードしてください：{{.V1}}。kander.exe が実行中だと更新できません。先に kander を終了し、kander service uninstall worker(と server)でサービスを外し、更新後に kander doctor を実行してください。"
 }

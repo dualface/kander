@@ -28,5 +28,6 @@
   "install.brew_suggest_upgrade": "Upgrade with brew",
   "install.brew_suggest_remove": "Delete this binary when you no longer need it",
   "install.brew_press_enter": "Press Enter to open the board.",
-  "install.update_use_brew": "the running kander is not the Homebrew kander; upgrade with brew: {{.V0}}"
+  "install.update_use_brew": "the running kander is not the Homebrew kander; upgrade with brew: {{.V0}}",
+  "install.update_use_winget": "kander was installed by WinGet; upgrade with winget: {{.V0}}"
 }

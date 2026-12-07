@@ -67,9 +67,10 @@ func runCopyYesNo(check pathCheck, dest string) (bool, error) {
 // without asking. A Microsoft Store install never copies: its execution alias
 // is already on PATH and a copy would leave the Store's update channel. A host
 // with a Homebrew kander never copies either: the Homebrew kander is the global
-// entry, wherever PATH puts it.
+// entry, wherever PATH puts it, and neither does a host with a WinGet kander, for the same
+// reason.
 func offerCopy() bool {
-	return !Packaged() && !homebrewInstalled() && !inspectPath("").Matches
+	return !Packaged() && !homebrewInstalled() && !wingetInstalled() && !inspectPath("").Matches
 }
 
 // InstallRequest is the binary installation kander install performs: the copy when the running
@@ -102,10 +103,10 @@ func warnPath(current string) {
 // a handoff, cancellation, or error). Missing-config bare launches skip this
 // prompt and open the board options panel after doctor; post-install startup
 // also skips it so declining or copying cannot cause a prompt loop in one launch.
-// A Microsoft Store install and a host with a Homebrew kander skip it as well;
-// see offerCopy.
+// A Microsoft Store install and a host with a Homebrew or WinGet kander skip it
+// as well; see offerCopy.
 func CheckStartupCopy() (handled bool, code int) {
-	if Packaged() || os.Getenv(EnvSkipInstall) != "" || startupInteractive() != nil || inSourceTree() || homebrewInstalled() {
+	if Packaged() || os.Getenv(EnvSkipInstall) != "" || startupInteractive() != nil || inSourceTree() || homebrewInstalled() || wingetInstalled() {
 		return false, 0
 	}
 	entry, err := lookupExecutable()

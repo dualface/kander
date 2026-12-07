@@ -28,5 +28,6 @@
   "install.brew_suggest_upgrade": "brew でアップグレードする",
   "install.brew_suggest_remove": "不要になったら削除できます",
   "install.brew_press_enter": "Enter キーでボードを開きます。",
-  "install.update_use_brew": "実行中の kander は Homebrew 版ではありません。brew でアップグレードしてください：{{.V0}}"
+  "install.update_use_brew": "実行中の kander は Homebrew 版ではありません。brew でアップグレードしてください：{{.V0}}",
+  "install.update_use_winget": "kander は WinGet でインストールされています。winget でアップグレードしてください：{{.V0}}"
 }

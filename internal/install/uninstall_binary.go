@@ -21,8 +21,8 @@ import (
 )
 
 // The global entry is the kander the user runs from PATH. A direct install copies it into the
-// global bin directory, which uninstall deletes. Homebrew links it from the Cellar and the
-// Microsoft Store installs it inside a package: uninstall leaves those to their package manager.
+// global bin directory, which uninstall deletes. Homebrew links it from the Cellar, and WinGet and
+// the Microsoft Store install it inside a package: uninstall leaves those to their package manager.
 var (
 	// uninstallPackaged reports a Microsoft Store (MSIX) install.
 	uninstallPackaged = Packaged
@@ -37,8 +37,8 @@ var (
 )
 
 // planBinaryRemoval plans the global entry: deleted when it is a kander binary the installer
-// copied, skipped with the package manager's uninstall when Homebrew or the Microsoft Store
-// owns it, and kept with the reason otherwise.
+// copied, skipped with the package manager's uninstall when Homebrew, WinGet, or the Microsoft
+// Store owns it, and kept with the reason otherwise.
 func planBinaryRemoval(paths config.InstallPaths) []UninstallItem {
 	if uninstallPackaged() {
 		exe, _ := uninstallExecutable()
@@ -78,6 +78,9 @@ func planBinaryRemoval(paths config.InstallPaths) []UninstallItem {
 	}
 	if brew != "" {
 		items = append(items, UninstallItem{Action: UninstallSkip, Path: brew, Reason: config.Text("install.uninstall_binary_brew", BrewFormulaName(brewResolved))})
+	}
+	if winget, ok := FindWingetKander(); ok {
+		items = append(items, UninstallItem{Action: UninstallSkip, Path: winget.Exe, Reason: config.Text("install.uninstall_binary_winget", WingetUninstallCommand(winget.PackageID))})
 	}
 	return items
 }

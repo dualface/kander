@@ -7,5 +7,6 @@
   "update.running": "正在安装 Kander {{.V0}}……",
   "update.success": "Kander {{.V0}} 安装成功。",
   "update.title": "Kander 更新",
-  "update.use_brew": "有新版本 {{.V0}}，请用 brew 升级：{{.V1}}"
+  "update.use_brew": "有新版本 {{.V0}}，请用 brew 升级：{{.V1}}",
+  "update.use_winget": "有新版本 {{.V0}}，请用 winget 升级：{{.V1}}。升级时 kander.exe 不能在运行：先退出 kander，并用 kander service uninstall worker(以及 server)移除服务，升级后运行 kander doctor。"
 }

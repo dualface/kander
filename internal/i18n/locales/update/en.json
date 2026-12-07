@@ -7,5 +7,6 @@
   "update.running": "Installing Kander {{.V0}}...",
   "update.success": "Kander {{.V0}} was installed successfully.",
   "update.title": "Kander update",
-  "update.use_brew": "Version {{.V0}} is available. Upgrade with brew: {{.V1}}"
+  "update.use_brew": "Version {{.V0}} is available. Upgrade with brew: {{.V1}}",
+  "update.use_winget": "Version {{.V0}} is available. Upgrade with winget: {{.V1}}. kander.exe must not be running: quit kander and remove its services with kander service uninstall worker (and server) first, then run kander doctor afterwards."
 }

@@ -28,5 +28,6 @@
   "install.brew_suggest_upgrade": "用 brew 升级",
   "install.brew_suggest_remove": "不再需要时，可以删除",
   "install.brew_press_enter": "按 Enter 打开看板。",
-  "install.update_use_brew": "当前运行的不是 Homebrew 版 kander，请用 brew 升级：{{.V0}}"
+  "install.update_use_brew": "当前运行的不是 Homebrew 版 kander，请用 brew 升级：{{.V0}}",
+  "install.update_use_winget": "kander 由 WinGet 安装，请用 winget 升级：{{.V0}}"
 }

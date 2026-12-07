@@ -21,5 +21,6 @@ func TestMain(m *testing.M) {
 	runewidth.DefaultCondition = runewidth.NewCondition()
 	// No test of this package sees the Homebrew kander of the host.
 	install.HideBrewKanderForTests()
+	install.HideWingetKanderForTests()
 	os.Exit(testtemp.Run(m))
 }

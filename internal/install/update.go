@@ -52,6 +52,9 @@ type UpdateInfo struct {
 	// UpgradeWithBrew is the formula of the Homebrew kander when another binary runs beside it:
 	// the update is announced with the brew command and never applied to this binary.
 	UpgradeWithBrew string
+	// Winget is the WinGet package of the running binary: the update is announced with the winget
+	// command and never applied by kander.
+	Winget string
 }
 
 // UpdateResult records the verified binary to restart and bounded command output.
@@ -137,7 +140,10 @@ func updateAssetName(goos, goarch string) (string, bool) {
 // formula publishes that channel (kander for releases, kander-beta for
 // prereleases). Another binary in a channel beside a Homebrew kander checks
 // for that kander instead: its Cellar version and formula decide, and the
-// result names the formula to upgrade with brew (UpgradeWithBrew).
+// result names the formula to upgrade with brew (UpgradeWithBrew). A WinGet
+// install checks only when its package publishes that channel (Dualface.Kander
+// for releases, Dualface.Kander.Beta for prereleases), and the result names
+// the package to upgrade with winget (Winget).
 func CheckUpdate(ctx context.Context) (*UpdateInfo, error) {
 	if Packaged() {
 		return nil, nil
@@ -154,13 +160,17 @@ func CheckUpdate(ctx context.Context) (*UpdateInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	winget, wingetManaged := wingetPackageOf(resolved)
+	if wingetManaged && !wingetPackageMatchesChannel(winget, channelOf(current)) {
+		return nil, nil
+	}
 	brew := isBrewManaged(resolved)
 	formula := ""
 	if brew {
 		formula = BrewFormulaName(resolved)
 	}
 	var upgradeWithBrew string
-	if other, ok := otherThanBrewKander(resolved); ok && !brew {
+	if other, ok := otherThanBrewKander(resolved); ok && !brew && !wingetManaged {
 		formula, upgradeWithBrew = other.Formula, other.Formula
 		current = cellarReleaseVersion(other.Version)
 	}
@@ -181,7 +191,7 @@ func CheckUpdate(ctx context.Context) (*UpdateInfo, error) {
 	if err != nil || target == "" {
 		return nil, err
 	}
-	return &UpdateInfo{Current: current, Version: target, AssetName: asset, Brew: brew, UpgradeWithBrew: upgradeWithBrew}, nil
+	return &UpdateInfo{Current: current, Version: target, AssetName: asset, Brew: brew, UpgradeWithBrew: upgradeWithBrew, Winget: winget}, nil
 }
 
 // otherThanBrewKander reports the Homebrew kander of this host when the resolved running binary
@@ -247,10 +257,14 @@ func updateGet(ctx context.Context, client *http.Client, rawURL string, limit in
 
 // ApplyUpdate installs info and returns the verified executable path.
 // A Microsoft Store install refuses before any download or file write, and so
-// does another binary beside a Homebrew kander: brew upgrades that kander.
+// do a WinGet install, which winget upgrades, and another binary beside a
+// Homebrew kander: brew upgrades that kander.
 func ApplyUpdate(ctx context.Context, info UpdateInfo) (UpdateResult, error) {
 	if Packaged() {
 		return UpdateResult{}, errStoreManaged()
+	}
+	if id, ok := runningWingetPackage(); ok {
+		return UpdateResult{}, errors.New(config.Text("install.update_use_winget", WingetUpgradeCommand(id)))
 	}
 	if resolved, err := resolvedExecutable(); err == nil && !isBrewManaged(resolved) {
 		if other, ok := otherThanBrewKander(resolved); ok {
