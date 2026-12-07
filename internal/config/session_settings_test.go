@@ -525,6 +525,51 @@ func TestSessionSettingsOverlayCompletesGlobalTemplate(t *testing.T) {
 	if !reflect.DeepEqual(AgentFor(layered.Loaded, "wrapper").SessionSettings, want) {
 		t.Fatalf("LoadWithDisplay session_settings=%#v, want %#v", AgentFor(layered.Loaded, "wrapper").SessionSettings, want)
 	}
+
+	// Project-level init/merge path (LoadScopeDocument + MergeOverlayOnRaw) succeeds when
+	// the overlay supplies session_settings and still rejects overlays that omit it.
+	scopeDoc, err := LoadScopeDocument(false)
+	if err != nil {
+		t.Fatalf("LoadScopeDocument failed for global template completed by overlay: %v", err)
+	}
+	if _, err := MergeOverlayOnRaw(scopeDoc, map[string]any{"project": map[string]any{"name": "demo"}}); err == nil {
+		t.Fatal("MergeOverlayOnRaw without session_settings must fail")
+	}
+	completedOverlay := map[string]any{
+		"project": map[string]any{"name": "demo"},
+		"agents": map[string]any{
+			"wrapper": map[string]any{
+				"session_settings": map[string]any{
+					"trustedWorkspaces": []any{"{cwd}"},
+				},
+			},
+		},
+	}
+	merged, err := MergeOverlayOnRaw(scopeDoc, completedOverlay)
+	if err != nil {
+		t.Fatalf("MergeOverlayOnRaw with overlay supplying session_settings failed: %v", err)
+	}
+	if !reflect.DeepEqual(AgentFor(merged, "wrapper").SessionSettings, want) {
+		t.Fatalf("MergeOverlayOnRaw session_settings=%#v, want %#v", AgentFor(merged, "wrapper").SessionSettings, want)
+	}
+
+	// Project-level overlay save (SaveOverlayIfUnchanged) accepts saving an overlay that
+	// supplies session_settings and rejects saving one that omits it.
+	saveDir := t.TempDir()
+	savePath := filepath.Join(saveDir, OverlayFilename)
+	if _, err := SaveOverlayIfUnchanged(savePath, map[string]any{"project": map[string]any{"name": "demo"}}, map[string]any{}); err == nil {
+		t.Fatal("SaveOverlayIfUnchanged without session_settings must fail")
+	}
+	if _, err := SaveOverlayIfUnchanged(savePath, completedOverlay, map[string]any{}); err != nil {
+		t.Fatalf("SaveOverlayIfUnchanged with overlay supplying session_settings failed: %v", err)
+	}
+	savedCfg, err := LoadFor(saveDir)
+	if err != nil {
+		t.Fatalf("LoadFor after SaveOverlayIfUnchanged failed: %v", err)
+	}
+	if !reflect.DeepEqual(AgentFor(savedCfg, "wrapper").SessionSettings, want) {
+		t.Fatalf("saved overlay session_settings=%#v, want %#v", AgentFor(savedCfg, "wrapper").SessionSettings, want)
+	}
 }
 
 func TestSessionSettingsOverlayReplacesGlobalAtomically(t *testing.T) {

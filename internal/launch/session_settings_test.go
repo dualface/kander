@@ -1,9 +1,12 @@
 package launch
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -503,12 +506,80 @@ func TestSessionSettingsCleanupAndRetentionOnFailure(t *testing.T) {
 		}
 	})
 
-	t.Run("remote rollback failure returning started-unresolved keeps settings file", func(t *testing.T) {
-		_, _, task, _, _ := remoteLifecycleFixture(t, "agy-rollback-fail-settings")
-		t.Setenv("KANBAN_TMUX_RESPAWN_FAIL", "1")
+	failWindowExecution := func(t *testing.T) {
+		t.Helper()
+		prev := remoteFixtureMiddleware
+		remoteFixtureMiddleware = func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/execution") && r.Method == http.MethodPost {
+					body, _ := io.ReadAll(r.Body)
+					r.Body = io.NopCloser(bytes.NewReader(body))
+					if strings.Contains(string(body), `"action":"window"`) {
+						http.Error(w, "simulated window update failure", http.StatusInternalServerError)
+						return
+					}
+				}
+				next.ServeHTTP(w, r)
+			})
+		}
+		t.Cleanup(func() { remoteFixtureMiddleware = prev })
+	}
 
+	t.Run("remote cleanup before command send with rollback success deletes settings file", func(t *testing.T) {
+		failWindowExecution(t)
+		_, _, task, _, _ := remoteLifecycleFixture(t, "agy-rollback-ok-settings")
+		tmuxLog := filepath.Join(t.TempDir(), "tmux")
+		t.Setenv("KANBAN_TMUX_LOG", tmuxLog)
+
+		rollbackCalled := false
 		prevAbandon := abandonUnlaunchedGenerationFn
 		abandonUnlaunchedGenerationFn = func(ctx context.Context, service *remote.Session, credential remote.Credential, takeover bool, journal *remote.ActionJournal, reason string) error {
+			rollbackCalled = true
+			return prevAbandon(ctx, service, credential, takeover, journal, reason)
+		}
+		t.Cleanup(func() { abandonUnlaunchedGenerationFn = prevAbandon })
+
+		var captured []string
+		prevShell := newShellInvocation
+		newShellInvocation = func(p process.AgentProgram, args []string, env map[string]string) (process.ProcessInvocation, error) {
+			captured = slices.Clone(args)
+			return prevShell(p, args, env)
+		}
+		t.Cleanup(func() { newShellInvocation = prevShell })
+
+		_, err := StartRemote("agy", "tmux", task.TaskID)
+		if err == nil {
+			t.Fatal("expected remote launch failure")
+		}
+		var unresolved *UnresolvedError
+		if errors.As(err, &unresolved) {
+			t.Fatalf("clean rollback must not return UnresolvedError, got %v", err)
+		}
+		if _, statErr := os.Stat(tmuxLog + ".command"); !os.IsNotExist(statErr) {
+			t.Fatalf("expected failure before command send, but %s.command exists", tmuxLog)
+		}
+		if _, statErr := os.Stat(tmuxLog + ".kill"); statErr != nil {
+			t.Fatalf("expected container close (%s.kill), got %v", tmuxLog, statErr)
+		}
+		if !rollbackCalled {
+			t.Fatal("expected server rollback to be invoked")
+		}
+		settingsPath := extractSettingsFlag(t, captured)
+		if _, err := os.Stat(settingsPath); !os.IsNotExist(err) {
+			t.Fatalf("settings file %s must be removed after clean rollback: %v", settingsPath, err)
+		}
+	})
+
+	t.Run("remote rollback failure returning started-unresolved keeps settings file", func(t *testing.T) {
+		failWindowExecution(t)
+		_, _, task, _, _ := remoteLifecycleFixture(t, "agy-rollback-fail-settings")
+		tmuxLog := filepath.Join(t.TempDir(), "tmux")
+		t.Setenv("KANBAN_TMUX_LOG", tmuxLog)
+
+		rollbackCalled := false
+		prevAbandon := abandonUnlaunchedGenerationFn
+		abandonUnlaunchedGenerationFn = func(ctx context.Context, service *remote.Session, credential remote.Credential, takeover bool, journal *remote.ActionJournal, reason string) error {
+			rollbackCalled = true
 			return errors.New("simulated rollback timeout")
 		}
 		t.Cleanup(func() { abandonUnlaunchedGenerationFn = prevAbandon })
@@ -525,6 +596,15 @@ func TestSessionSettingsCleanupAndRetentionOnFailure(t *testing.T) {
 		var unresolved *UnresolvedError
 		if !errors.As(err, &unresolved) {
 			t.Fatalf("err=%v, want UnresolvedError", err)
+		}
+		if _, statErr := os.Stat(tmuxLog + ".command"); !os.IsNotExist(statErr) {
+			t.Fatalf("expected failure before command send, but %s.command exists", tmuxLog)
+		}
+		if _, statErr := os.Stat(tmuxLog + ".kill"); statErr != nil {
+			t.Fatalf("expected container close (%s.kill), got %v", tmuxLog, statErr)
+		}
+		if !rollbackCalled {
+			t.Fatal("expected server rollback to be invoked")
 		}
 		settingsPath := extractSettingsFlag(t, captured)
 		if _, err := os.Stat(settingsPath); err != nil {

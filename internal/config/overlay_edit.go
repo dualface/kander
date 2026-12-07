@@ -271,13 +271,20 @@ func DocumentFromConfig(cfg *Config) (map[string]any, error) {
 }
 
 // LoadScopeDocument returns the raw scope JSON object used by overlay merge.
+// Cross-field {session_settings} checks are deferred until the caller merges and
+// validates the effective configuration, so project-level flows such as kander
+// init and SaveOverlayIfUnchanged accept overlays that supply session_settings
+// for a global template.
 func LoadScopeDocument(missingOK bool) (map[string]any, error) {
 	path, err := ConfigPath()
 	if err != nil {
 		return nil, err
 	}
-	_, raw, err := loadScopeRawAt(path, missingOK)
+	raw, err := readScopeRawObjectAt(path, missingOK)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := validateScopeForOverlay(cloneRawObjectDeep(raw)); err != nil {
 		return nil, err
 	}
 	return raw, nil
