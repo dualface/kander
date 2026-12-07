@@ -1,6 +1,9 @@
 package launch
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -18,15 +21,17 @@ const reclaimDecision = "decision-20261206: the user authorized reclaiming the r
 
 func TestStandaloneReviewReclaimEndToEnd(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		launcherStart  bool
-		releaseInstead bool // true: release prior claim to lost; false: let lease lapse
-		borrowExecID   bool // true: carry another task's KANDER_EXECUTION_ID with a locked receipt
+		name          string
+		launcherStart bool
+		priorLease    string // api.ClaimLapsed, api.ClaimLost, or api.ClaimReleased
+		borrowExecID  bool   // true: carry another task's KANDER_EXECUTION_ID with a locked receipt
 	}{
-		{"launcher-started-lapsed", true, false, false},
-		{"launcher-started-lost-with-borrowed-exec", true, true, true},
-		{"manual-claimed-lapsed", false, false, false},
-		{"manual-claimed-lost", false, true, false},
+		{"launcher-started-lapsed", true, api.ClaimLapsed, false},
+		{"launcher-started-lost-with-borrowed-exec", true, api.ClaimLost, true},
+		{"launcher-started-released", true, api.ClaimReleased, false},
+		{"manual-claimed-lapsed", false, api.ClaimLapsed, false},
+		{"manual-claimed-lost", false, api.ClaimLost, false},
+		{"manual-claimed-released", false, api.ClaimReleased, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			offset := lateFailureClock(t)
@@ -59,7 +64,8 @@ func TestStandaloneReviewReclaimEndToEnd(t *testing.T) {
 			}
 			beforeClaimLines := strings.Count(reviewCard.Text, `"kind":"claim"`)
 
-			if tc.releaseInstead {
+			switch tc.priorLease {
+			case api.ClaimLost:
 				state, err := otherProj.ExecutionState(t.Context(), f.card.TaskID, proof1)
 				if err != nil {
 					t.Fatal(err)
@@ -73,8 +79,37 @@ func TestStandaloneReviewReclaimEndToEnd(t *testing.T) {
 				}, proof1); err != nil {
 					t.Fatal(err)
 				}
-			} else {
+			case api.ClaimReleased:
+				// Seed the prior server claim record into released (matching server-side
+				// released status before CLI reclaim).
+				claimFile := filepath.Join(f.session.Info.BoardPath, ".kander", "groups", "00000000-service-group", "claims", f.card.TaskID+".json")
+				raw, err := os.ReadFile(claimFile)
+				if err != nil {
+					t.Fatalf("read claim record: %v", err)
+				}
+				var stored map[string]any
+				if err := json.Unmarshal(raw, &stored); err != nil {
+					t.Fatalf("unmarshal claim record: %v", err)
+				}
+				stored["status"] = api.ClaimReleased
+				stored["expires_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+				updated, err := json.MarshalIndent(stored, "", "  ")
+				if err != nil {
+					t.Fatalf("marshal claim record: %v", err)
+				}
+				if err := os.WriteFile(claimFile, updated, 0o600); err != nil {
+					t.Fatalf("write released claim record: %v", err)
+				}
+			default:
 				offset.Store(int64(api.DefaultTTL + time.Minute))
+			}
+
+			prior, err := f.session.Project.Show(t.Context(), f.card.TaskID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if prior.Claim == nil || prior.Claim.Status != tc.priorLease {
+				t.Fatalf("prior lease status = %+v, want %q", prior.Claim, tc.priorLease)
 			}
 
 			if tc.borrowExecID {

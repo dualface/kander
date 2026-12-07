@@ -967,17 +967,8 @@ func (p *project) reclaim(scope receiptScope, id string, req api.ClaimRequest) o
 		g.Token = ""
 		return outcome{status: http.StatusOK, body: g}
 	}
-	applied := func() (outcome, bool) {
-		r, found, err := p.readClaim(id)
-		if err != nil || !found || r.ExecutionID != req.ExecutionID || r.Generation != req.ExpectedGeneration+1 {
-			return outcome{}, false
-		}
-		g, err := p.grant(r)
-		if err != nil {
-			return outcome{}, false
-		}
-		g.Token = ""
-		return outcome{status: http.StatusOK, body: g}, true
-	}
-	return p.withToken(p.idempotent(scope, "reclaim:"+id, req, run, applied))
+	// The completed receipt is staged in the same board transaction as the
+	// reclaim move and claim record, so a pending receipt has no mutation to
+	// infer from a later claim record (such as an intervening /takeover).
+	return p.withToken(p.idempotent(scope, "reclaim:"+id, req, run, func() (outcome, bool) { return outcome{}, false }))
 }

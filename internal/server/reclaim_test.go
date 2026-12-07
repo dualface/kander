@@ -230,7 +230,16 @@ func TestReclaimMovesReviewCardClearsSessionAndSupersedesPriorWork(t *testing.T)
 		t.Fatalf("requests after reclaim: %+v %v", reqs, err)
 	}
 
-	// Same idempotency key replays the exact same generation and a valid derived token.
+	// Same idempotency key replays the exact same generation and a valid derived token,
+	// even after a subsequent edit advances the card's revision.
+	proof2 := client.Claim{Token: grant2.Token, Generation: grant2.Claim.Generation}
+	if _, err := pB.PutDocument(ctx, "", card.TaskID, api.Document{
+		Path:             "spec.md",
+		Text:             grant2.Task.Text + "\n- replay-check\n",
+		ExpectedRevision: grant2.Task.Revision,
+	}, &proof2); err != nil {
+		t.Fatalf("advance card revision before replay: %v", err)
+	}
 	replayed, err := pB.Reclaim(ctx, reclaimKey, card.TaskID, reclaimReq)
 	if err != nil {
 		t.Fatalf("idempotent replay: %v", err)
@@ -239,8 +248,7 @@ func TestReclaimMovesReviewCardClearsSessionAndSupersedesPriorWork(t *testing.T)
 		t.Fatalf("replay mismatch:\ngot  %+v\nwant %+v", replayed, grant2)
 	}
 	// Derived token works for holder writes.
-	proof2 := client.Claim{Token: replayed.Token, Generation: replayed.Claim.Generation}
-	if _, err := pB.Renew(ctx, card.TaskID, proof2); err != nil {
+	if _, err := pB.Renew(ctx, card.TaskID, client.Claim{Token: replayed.Token, Generation: replayed.Claim.Generation}); err != nil {
 		t.Fatalf("renew with replayed token: %v", err)
 	}
 }
@@ -329,7 +337,15 @@ func TestReclaimRefusalsAndMigratedReviewCard(t *testing.T) {
 		})
 	}
 
-	// Missing ExpectedRevision over raw HTTP returns revision_conflict.
+	// Project.Reclaim requires callers to supply ExpectedRevision (never auto-fills
+	// from Show, which would break cross-call idempotent retries).
+	zeroRevReq := baseValid
+	zeroRevReq.ExpectedRevision = 0
+	if _, err := pB.Reclaim(ctx, client.NewKey(), reviewSource.TaskID, zeroRevReq); !api.IsCode(err, api.CodeRevisionConflict) {
+		t.Fatalf("zero expected_revision via Project.Reclaim: want revision_conflict, got %v", err)
+	}
+
+	// Missing ExpectedRevision over raw HTTP also returns revision_conflict.
 	rawReq := baseValid
 	rawReq.ExpectedRevision = 0
 	body, _ := json.Marshal(rawReq)
@@ -606,3 +622,134 @@ func TestReclaimGroupMemberDispatchAndReconcile(t *testing.T) {
 }
 
 func (f *reclaimTestServer) atTime() time.Time { return time.Unix(0, f.at.Load()) }
+
+func TestReclaimPendingReceiptRecovery(t *testing.T) {
+	t.Run("intervening takeover with same execution ID is never mistaken for committed reclaim", func(t *testing.T) {
+		f := newReclaimTestServer(t)
+		ctx := t.Context()
+		_, pA := f.client("host-a")
+		_, pB := f.client("host-b")
+
+		card := f.todo(pA, "pending-takeover", "")
+		grant1, err := pA.Claim(ctx, "", card.TaskID, api.ClaimRequest{
+			BranchMode: "main-develop", ClientID: "host-a", ExecutionID: "exec-1", Owner: "claude",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		proof1 := client.Claim{Token: grant1.Token, Generation: grant1.Claim.Generation}
+		inReview, err := pA.Move(ctx, "", card.TaskID, api.Move{State: "review"}, &proof1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.advance(95 * time.Second)
+
+		// Simulate crash after writing the pending reclaim receipt, before redo staging.
+		proj, err := f.s.project(pB.ID())
+		if err != nil {
+			t.Fatal(err)
+		}
+		const key = "reclaim-pending-takeover-key"
+		req := api.ClaimRequest{
+			BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "exec-shared", Owner: "codex",
+			Decision: "user: reclaim", ExpectedRevision: inReview.Revision, ExpectedGeneration: grant1.Claim.Generation,
+		}
+		digestReq := req
+		digestReq.PolicyRevision, digestReq.BranchMode = 0, ""
+		op := "reclaim:" + card.TaskID
+		pending := receipt{
+			Schema: receiptSchema, Key: key, Operation: op,
+			Digest: requestDigest(op, digestReq), Status: receiptPending, CreatedAt: f.atTime().UTC(),
+		}
+		scope := receiptScope{key: key}
+		if err := writeJSON(proj.root, scope.receipt(op).rel(), pending); err != nil {
+			t.Fatal(err)
+		}
+
+		// A compatible client performs an in-place /takeover with the exact same ExecutionID,
+		// advancing generation to ExpectedGeneration+1 while leaving the card in review.
+		takeoverGrant, err := pB.Takeover(ctx, client.NewKey(), card.TaskID, api.ClaimRequest{
+			BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "exec-shared", Owner: "codex",
+			Decision: "user: legacy takeover", ExpectedRevision: inReview.Revision, ExpectedGeneration: grant1.Claim.Generation,
+		})
+		if err != nil {
+			t.Fatalf("intervening takeover: %v", err)
+		}
+		if takeoverGrant.Task.State != "review" || takeoverGrant.Claim.Generation != 2 {
+			t.Fatalf("unexpected takeover result: %+v", takeoverGrant)
+		}
+
+		// Retrying the interrupted /reclaim must NOT mistake the takeover claim for its own commit.
+		if _, err := pB.Reclaim(ctx, key, card.TaskID, req); !api.IsCode(err, api.CodeRevisionConflict) {
+			t.Fatalf("pending reclaim retry after takeover: want revision_conflict, got %v", err)
+		}
+		shown, err := pB.Show(ctx, card.TaskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if shown.State != "review" || strings.Contains(shown.Text, `"kind":"reclaim"`) {
+			t.Fatalf("card mutated on refused pending reclaim retry:\n%s", shown.Text)
+		}
+	})
+
+	t.Run("uncommitted pending receipt completes cleanly on retry", func(t *testing.T) {
+		f := newReclaimTestServer(t)
+		ctx := t.Context()
+		_, pA := f.client("host-a")
+		_, pB := f.client("host-b")
+
+		card := f.todo(pA, "pending-retry", "")
+		grant1, err := pA.Claim(ctx, "", card.TaskID, api.ClaimRequest{
+			BranchMode: "main-develop", ClientID: "host-a", ExecutionID: "exec-1", Owner: "claude",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		proof1 := client.Claim{Token: grant1.Token, Generation: grant1.Claim.Generation}
+		inReview, err := pA.Move(ctx, "", card.TaskID, api.Move{State: "review"}, &proof1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.advance(95 * time.Second)
+
+		proj, err := f.s.project(pB.ID())
+		if err != nil {
+			t.Fatal(err)
+		}
+		const key = "reclaim-pending-retry-key"
+		req := api.ClaimRequest{
+			BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "exec-2", Owner: "codex",
+			Decision: "user: reclaim retry", ExpectedRevision: inReview.Revision, ExpectedGeneration: grant1.Claim.Generation,
+		}
+		digestReq := req
+		digestReq.PolicyRevision, digestReq.BranchMode = 0, ""
+		op := "reclaim:" + card.TaskID
+		pending := receipt{
+			Schema: receiptSchema, Key: key, Operation: op,
+			Digest: requestDigest(op, digestReq), Status: receiptPending, CreatedAt: f.atTime().UTC(),
+		}
+		scope := receiptScope{key: key}
+		if err := writeJSON(proj.root, scope.receipt(op).rel(), pending); err != nil {
+			t.Fatal(err)
+		}
+
+		grant2, err := pB.Reclaim(ctx, key, card.TaskID, req)
+		if err != nil {
+			t.Fatalf("pending reclaim retry: %v", err)
+		}
+		if grant2.Task.State != "working" || grant2.Claim.Generation != 2 || grant2.Token == "" {
+			t.Fatalf("unexpected retry grant: %+v", grant2)
+		}
+		// Replay after completion returns the same grant and valid derived token.
+		replayed, err := pB.Reclaim(ctx, key, card.TaskID, req)
+		if err != nil {
+			t.Fatalf("replay after pending recovery: %v", err)
+		}
+		if replayed.Claim.Generation != grant2.Claim.Generation || replayed.Token != grant2.Token || replayed.Task.Revision != grant2.Task.Revision {
+			t.Fatalf("replay mismatch:\ngot  %+v\nwant %+v", replayed, grant2)
+		}
+		if _, err := pB.Renew(ctx, card.TaskID, client.Claim{Token: replayed.Token, Generation: replayed.Claim.Generation}); err != nil {
+			t.Fatalf("renew with recovered token: %v", err)
+		}
+	})
+}
