@@ -127,11 +127,13 @@ kander
 
 リリースノートは [CHANGELOG.md](CHANGELOG.md) を参照してください。
 
-## 8. 作者のその他のプロジェクト
+## 8. 作者とその他のプロジェクト
 
-作者 [dualface](https://dualface.dev/) のその他のプロジェクトもぜひお試しください：
+作者：**dualface** — [ホームページ](https://dualface.dev/) | [X (@dualface)](https://x.com/dualface) | [メール](mailto:dualface@gmail.com)
 
-- [Ullage](https://github.com/dualface/ullage-cli)：Claude、ChatGPT、Grok、Cursor などのサブスクリプション使用量を確認するローカルデーモン + CLI。
-- [ste-zh](https://github.com/dualface/ste-zh)：ASD-STE100 の原則に沿って Agent に中国語で結果を報告させるスキル。結論を先に、状態語を固定し、検証の有無を明記。
-- [ask-user-question](https://github.com/dualface/ask-user-question)：ユーザーに判断を求めるときに構造化質問ツールを使わせるスキル。ツールが使えない場合は固定の番号形式で選択肢を示す。
 - [QuickTUI](https://quicktui.ai/)：あらゆるコーディング Agent のための、スマホ上の完全なターミナル。セルフホストで直接接続。1 台のホストまで無料。
+- [craft-skills](https://github.com/dualface/craft-skills)：コードの正確性監査、UI コピー改善、プロダクション品質の UI 実装を支援する純テキスト Agent Skills。
+- [ste-zh](https://github.com/dualface/ste-zh)：ASD-STE100 の原則に沿って Agent に簡体字中国語で結果を報告させるスキル。結論を先に、状態語を固定し、検証の有無を明記。
+- [ste-zht](https://github.com/dualface/ste-zht)：ASD-STE100 に基づく Agent 報告スキルの繁体字中国語版。
+- [Ullage](https://github.com/dualface/ullage-cli)：Claude、ChatGPT、Grok、Cursor などのサブスクリプション使用量を確認するローカルデーモン + CLI。
+- [ask-user-question](https://github.com/dualface/ask-user-question)：ユーザーに判断を求めるときに構造化質問ツールを使わせるスキル。ツールが使えない場合は固定の番号形式で選択肢を示す。
