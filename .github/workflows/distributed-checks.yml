@@ -89,3 +89,35 @@ jobs:
       - name: Plugin tests
         working-directory: integrations/kander-dsh
         run: node --test "test/*.test.mjs"
+      # scripts/sync-winget.sh runs only after a release tag; check its
+      # manifests and channel choice here with fake checksums, offline.
+      - name: WinGet manifest template
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/winget"
+          mkdir -p "$work/beta-only/manifests/d/Dualface/Kander/Beta/2.0.0-beta.1" \
+            "$work/released/manifests/d/Dualface/Kander/2.0.0"
+          zero=0000000000000000000000000000000000000000000000000000000000000000
+          printf '%s  kander-windows-amd64.zip\n%s  kander-windows-arm64.zip\n' "$zero" "$zero" > "$work/checksums.txt"
+          dry() { ./scripts/sync-winget.sh --dry-run --checksums "$work/checksums.txt" --release-date 2026-01-01 "$@"; }
+          for tag in v2.1.0 v2.1.0-beta.3; do
+            out="$(dry "$tag")"
+            for want in 'InstallerType: zip' 'NestedInstallerType: portable' 'RelativeFilePath: kander.exe' \
+              'PortableCommandAlias: kander' 'kander-windows-amd64.zip' 'kander-windows-arm64.zip'; do
+              grep -qF "$want" <<< "$out" || { echo "::error::$tag manifests lack: $want" >&2; exit 1; }
+            done
+          done
+          stable="$(dry --existing-tree "$work/beta-only" v2.1.0)"
+          grep -qx 'path: manifests/d/Dualface/Kander/2.1.0' <<< "$stable"
+          grep -qx 'PackageIdentifier: Dualface.Kander' <<< "$stable"
+          grep -qx 'pr_kind: New package' <<< "$stable"
+          grep -qx 'pr_kind: New version' <<< "$(dry --existing-tree "$work/released" v2.1.0)"
+          beta="$(dry --existing-tree "$work/beta-only" v2.1.0-beta.3)"
+          grep -qx 'path: manifests/d/Dualface/Kander/Beta/2.1.0-beta.3' <<< "$beta"
+          grep -qx 'PackageIdentifier: Dualface.Kander.Beta' <<< "$beta"
+          grep -qx 'pr_kind: New version' <<< "$beta"
+          grep -qx 'ReleaseNotes: Prerelease build of Kander 2.x. Stable releases are published as Dualface.Kander.' <<< "$beta"
+          if dry v1.2.3 > /dev/null 2>&1; then
+            echo "::error::scripts/sync-winget.sh accepted the 1.x tag v1.2.3" >&2
+            exit 1
+          fi

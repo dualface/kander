@@ -2,24 +2,38 @@
 # Generate WinGet manifests for a GitHub Release and open a PR against
 # microsoft/winget-pkgs.
 #
-#   scripts/sync-winget.sh v0.1.2
+#   scripts/sync-winget.sh v2.1.0
+#   scripts/sync-winget.sh v2.1.0-beta.3
+#
+# A release (v2.Y.Z) goes to the package Dualface.Kander, a prerelease
+# (v2.Y.Z-(alpha|beta|rc).N) to Dualface.Kander.Beta, so a prerelease never
+# replaces a release for `winget install Dualface.Kander`. This mirrors the
+# Homebrew formulas kander and kander-beta.
 #
 # The Release workflow runs this after publishing archives when WINGET_TOKEN
-# is set. That secret must be a PAT that can fork microsoft/winget-pkgs and
-# open a pull request (GITHUB_TOKEN cannot). Without it, repair by hand:
+# is set. That secret must be a classic PAT with the public_repo and workflow
+# scopes: it forks microsoft/winget-pkgs, syncs the fork (which may carry
+# upstream workflow changes), and opens a pull request. GITHUB_TOKEN cannot,
+# and a fine-grained PAT cannot open a PR on another owner's repository.
+# Without it, or when the workflow step fails, repair by hand:
 #
-#   scripts/sync-winget.sh v0.1.2
+#   scripts/sync-winget.sh v2.1.0
 #
-# kander is a single self-contained binary with no install-time setup, so
-# the manifests point at the release zips as portable nested installers.
+# kander is a single self-contained binary; the installer wizard runs on its
+# first launch, so the manifests point at the release zips as portable nested
+# installers.
 
 set -euo pipefail
 
 REPO_SLUG=dualface/kander
 WINGET_UPSTREAM=microsoft/winget-pkgs
 WINGET_FORK=dualface/winget-pkgs
-PACKAGE_ID=Dualface.Kander
-PACKAGE_PATH=manifests/d/Dualface/Kander
+STABLE_PACKAGE_ID=Dualface.Kander
+BETA_PACKAGE_ID=Dualface.Kander.Beta
+# Dualface.Kander.Beta lives below Dualface.Kander, as winget-pkgs nests
+# channel packages (manifests/g/Google/Chrome/Beta).
+STABLE_PACKAGE_PATH=manifests/d/Dualface/Kander
+BETA_PACKAGE_PATH=manifests/d/Dualface/Kander/Beta
 ZIP_AMD64=kander-windows-amd64.zip
 ZIP_ARM64=kander-windows-arm64.zip
 MANIFEST_VERSION=1.10.0
@@ -28,18 +42,23 @@ skip_wait=0
 dry_run=0
 checksums_file=
 release_date=
+existing_tree=
 
 usage() {
 	cat >&2 <<EOF
 usage: scripts/sync-winget.sh [options] <version>
 
-  <version>      release tag, e.g. v0.1.2
+  <version>      release tag: v2.Y.Z, or v2.Y.Z-(alpha|beta|rc).N
 
 options:
   --skip-wait      do not wait for checksums.txt on the GitHub Release
-  --dry-run        print the manifests; do not fork or open a PR
+  --dry-run        print the manifest path and the manifests on stdout; do not
+                   fork or open a PR
   --checksums F    read checksums from local file F instead of the release
   --release-date D YYYY-MM-DD for ReleaseDate (default: the GitHub Release day)
+  --existing-tree DIR
+                   with --dry-run: also print the PR kind that a winget-pkgs
+                   checkout at DIR would give (pr_kind: New package|New version)
   -h, --help       show this message
 EOF
 	exit 2
@@ -69,6 +88,11 @@ while [ $# -gt 0 ]; do
 		[ $# -gt 0 ] || die "--release-date needs YYYY-MM-DD"
 		release_date="$1"
 		;;
+	--existing-tree)
+		shift
+		[ $# -gt 0 ] || die "--existing-tree needs a directory"
+		existing_tree="$1"
+		;;
 	-h | --help) usage ;;
 	-*) die "unknown option: $1" ;;
 	*)
@@ -81,10 +105,48 @@ done
 
 [ -n "$version" ] || usage
 
-if ! printf '%s' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-	die "version must look like v0.1.2, got: $version"
+# The same tag pattern as the Release workflow and scripts/release.sh.
+if ! [[ "$version" =~ ^v2\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$ ]]; then
+	die "version must look like v2.1.0 or v2.1.0-beta.3, got: $version"
 fi
 bare_version="${version#v}"
+if [ -n "$existing_tree" ] && [ "$dry_run" -ne 1 ]; then
+	die "--existing-tree needs --dry-run"
+fi
+
+if [[ "$version" == *-* ]]; then
+	prerelease=1
+	PACKAGE_ID=$BETA_PACKAGE_ID
+	PACKAGE_PATH=$BETA_PACKAGE_PATH
+	PACKAGE_NAME="Kander Beta"
+	MONIKER=kander-beta
+else
+	prerelease=0
+	PACKAGE_ID=$STABLE_PACKAGE_ID
+	PACKAGE_PATH=$STABLE_PACKAGE_PATH
+	PACKAGE_NAME=Kander
+	MONIKER=kander
+fi
+
+# package_kind prints the PR kind for a winget-pkgs tree at $1: New version
+# when the package already has a version directory there. The stable package
+# directory also holds Beta/, the Dualface.Kander.Beta package, which is not a
+# version of Dualface.Kander.
+package_kind() {
+	local dir="$1/${PACKAGE_PATH}" entry name
+	if [ -d "$dir" ]; then
+		for entry in "$dir"/*/; do
+			[ -d "$entry" ] || continue
+			name="$(basename "$entry")"
+			if [ "$prerelease" -eq 0 ] && [ "$name" = Beta ]; then
+				continue
+			fi
+			printf 'New version'
+			return
+		done
+	fi
+	printf 'New package'
+}
 
 for tool in git awk; do
 	command -v "$tool" >/dev/null 2>&1 || die "missing required tool: $tool"
@@ -164,6 +226,11 @@ if ! printf '%s' "$release_date" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'; then
 fi
 
 asset_base="https://github.com/${REPO_SLUG}/releases/download/${version}"
+release_notes_line=
+if [ "$prerelease" -eq 1 ]; then
+	release_notes_line="ReleaseNotes: Prerelease build of Kander 2.x. Stable releases are published as ${STABLE_PACKAGE_ID}.
+"
+fi
 manifest_dir="$workdir/manifests"
 mkdir -p "$manifest_dir"
 
@@ -207,27 +274,33 @@ Publisher: dualface
 PublisherUrl: https://github.com/dualface
 PublisherSupportUrl: https://github.com/dualface/kander/issues
 Author: dualface
-PackageName: Kander
+PackageName: ${PACKAGE_NAME}
 PackageUrl: https://github.com/dualface/kander
 License: MIT
 LicenseUrl: https://github.com/dualface/kander/blob/main/LICENSE
 Copyright: Copyright (c) 2026 dualface
 ShortDescription: Kanban orchestration for multiple AI coding agents
 Description: Kander runs rule-driven parallel development across multiple AI coding agents, with built-in independent review and delivery gates.
-Moniker: kander
+Moniker: ${MONIKER}
 Tags:
   - ai
   - agent
   - cli
   - kanban
   - orchestration
-ReleaseNotesUrl: https://github.com/dualface/kander/releases/tag/${version}
+InstallationNotes: Run kander once to finish setup; the installer wizard starts on its first launch.
+${release_notes_line}ReleaseNotesUrl: https://github.com/${REPO_SLUG}/releases/tag/${version}
 ManifestType: defaultLocale
 ManifestVersion: ${MANIFEST_VERSION}
 EOF
 
 if [ "$dry_run" -eq 1 ]; then
 	step "manifests that would be submitted to $WINGET_UPSTREAM"
+	printf 'path: %s/%s\n' "$PACKAGE_PATH" "$bare_version"
+	if [ -n "$existing_tree" ]; then
+		[ -d "$existing_tree" ] || die "no such directory: $existing_tree"
+		printf 'pr_kind: %s\n' "$(package_kind "$existing_tree")"
+	fi
 	for file in "$manifest_dir"/*.yaml; do
 		printf '\n----- %s -----\n' "$(basename "$file")"
 		cat "$file"
@@ -257,10 +330,7 @@ for _ in 1 2 3 4 5 6; do
 done
 [ "$cloned" -eq 1 ] || die "could not clone $WINGET_FORK"
 git -C "$pkgs" sparse-checkout set "$PACKAGE_PATH"
-pr_kind="New package"
-if [ -d "$pkgs/${PACKAGE_PATH}" ]; then
-	pr_kind="New version"
-fi
+pr_kind="$(package_kind "$pkgs")"
 dest="$pkgs/${PACKAGE_PATH}/${bare_version}"
 mkdir -p "$dest"
 cp "$manifest_dir"/*.yaml "$dest/"
@@ -272,8 +342,19 @@ if git -C "$pkgs" diff --cached --quiet; then
 	exit 0
 fi
 
+# A rerun for the same tag finds the PR it opened before: report it instead of
+# opening another one.
+existing_pr="$(gh pr list --repo "$WINGET_UPSTREAM" --head "${branch}" --author dualface --state open \
+	--json url --jq '.[0].url // empty')"
+if [ -n "$existing_pr" ]; then
+	printf 'a pull request for %s %s is already open: %s\n' "$PACKAGE_ID" "$bare_version" "$existing_pr" >&2
+	exit 0
+fi
+
 git -C "$pkgs" commit --quiet -m "${PACKAGE_ID} version ${bare_version}"
-git -C "$pkgs" push --quiet --set-upstream origin "$branch"
+# The branch belongs to this package version alone; a failed earlier run may
+# have pushed it already.
+git -C "$pkgs" push --quiet --force --set-upstream origin "$branch"
 
 pr_url="$(
 	gh pr create --repo "$WINGET_UPSTREAM" \

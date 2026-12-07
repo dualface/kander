@@ -112,6 +112,42 @@ jobs:
     with:
       tag: ${{ github.ref_name }}
 
+  # Opens a pull request against microsoft/winget-pkgs with portable manifests
+  # for the release zips: Dualface.Kander for a release, Dualface.Kander.Beta
+  # for a prerelease (scripts/sync-winget.sh picks the package from the tag).
+  # The script reads checksums.txt from the published release. Needs
+  # WINGET_TOKEN: a classic PAT with the public_repo and workflow scopes, which
+  # can fork microsoft/winget-pkgs, sync the fork, and open the pull request
+  # (GITHUB_TOKEN and fine-grained PATs cannot). The release is already
+  # published here, so a missing secret skips with a notice and a failed
+  # submission only warns; repair by hand with scripts/sync-winget.sh <tag>.
+  winget:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Submit WinGet package
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [ -z "${WINGET_TOKEN}" ]; then
+            echo "::notice::WINGET_TOKEN is not set; no WinGet pull request is opened for this release."
+            exit 0
+          fi
+          export GH_TOKEN="${WINGET_TOKEN}"
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          gh auth setup-git
+          status=0
+          ./scripts/sync-winget.sh --skip-wait "${GITHUB_REF_NAME}" || status=$?
+          if [ "${status}" -ne 0 ]; then
+            echo "::warning::Submitting the WinGet package failed (exit ${status}, see the log above). Check whether WINGET_TOKEN has expired or lacks the public_repo and workflow scopes, then run scripts/sync-winget.sh ${GITHUB_REF_NAME} by hand."
+            exit 0
+          fi
+
   # Tells dualface/kander-commercial about the published v2 tag with a
   # repository_dispatch event, so its CI builds, tests, and packages the commit
   # the tag points at. Runs after every successful release job, prereleases
