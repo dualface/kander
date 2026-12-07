@@ -75,15 +75,44 @@ func nameMember(id string, err error) error {
 	return &named
 }
 
-// closedTargetMismatch states both commits the refusal compares, plus the
-// review status in the rare case it is not closed.
-func closedTargetMismatch(id string, progress board.ReviewProgress, requested string) string {
+// closedTargetMismatch states both commits the refusal compares, the member's
+// review plan facts (plan ID, members, and closed target), and the supported
+// next steps by cause and execution kind. The server does not run Git and does
+// not infer which plan is the group plan, so post-closure causes are stated as
+// parallel conditional steps.
+func closedTargetMismatch(id, groupID string, progress board.ReviewProgress, requested string) string {
 	target := cmp.Or(progress.PlanTarget, "none")
 	message := fmt.Sprintf("integration requires the closed review target %s of member %s; the request names %s", target, id, requested)
 	if progress.Status != "closed" {
 		message += fmt.Sprintf(" (review status %s)", progress.Status)
 	}
-	return message
+	planID := cmp.Or(progress.PlanID, "none")
+	members := "none"
+	if len(progress.PlanMembers) > 0 {
+		members = strings.Join(progress.PlanMembers, ", ")
+	}
+	message += fmt.Sprintf(". Member %s belongs to review plan %s (members: %s; closed target: %s)", id, planID, members, target)
+	if progress.Status != "closed" {
+		return message + ". Next steps: this plan is not closed yet; finish and close its open batches (and resolve any pending review requirements) before running delivery again."
+	}
+	if groupID == "" {
+		return message + fmt.Sprintf(
+			". Next steps: if the intended delivery commit is %s, rerun delivery with commit %s; "+
+				"if the branch has new commits after %s to deliver, append a batch targeting %s with kander review extend-plan and close its review when the plan is not sealed, or carry the new commits in a new card with its own plan when the plan is sealed.",
+			target, target, target, requested,
+		)
+	}
+	return message + fmt.Sprintf(
+		". Next steps: "+
+			"if plan %s already covers all members of this delivery and the intended delivery commit is %s, rerun group delivery with commit %s; "+
+			"if plan %s already covers all members of this delivery and the group branch has new commits after %s to deliver, append a batch targeting %s with kander review extend-plan and close its review when the plan is not sealed, or open a new execution cycle as below when the plan is sealed. "+
+			"If member %s has a separate plan (or needs a new cycle under a sealed plan): "+
+			"(1) for a launcher-started execution, on the holding host after confirming the executor stopped, run `kander resume %s --release --decision <reference>`, then from a process with a different execution ID than the released execution (reusing the released execution ID is refused) run `kander move %s working --owner <agent> --decision <reference>`, rebind with `rebind_cycles` from `kander review progress`, and append a batch targeting %s with `append-cycle-batch` (`kander review extend-plan`) and complete its review; "+
+			"(2) for a `claim`, `reclaim`, or legacy launcherless `takeover` execution, this version has no release path for a group member — archive the member under a user decision (an excluded member is skipped by group delivery; while the lease is active, archiving must be done by the holding execution on the holding host); see snippets/failure-recovery.md \"Failure Recovery\" (group-member entry).",
+		planID, target, target,
+		planID, target, requested,
+		id, id, id, requested,
+	)
 }
 
 func (p *project) integrationFacts(tx *board.Transaction, input api.IntegrationRequest, exactVersions bool) error {
@@ -132,7 +161,7 @@ func (p *project) integrationFacts(tx *board.Transaction, input api.IntegrationR
 				continue
 			}
 			if progress.Status != "closed" || progress.PlanTarget != input.Commit {
-				return apiError(api.CodeEvidenceIncomplete, closedTargetMismatch(member.TaskID, progress, input.Commit))
+				return apiError(api.CodeEvidenceIncomplete, closedTargetMismatch(member.TaskID, input.GroupID, progress, input.Commit))
 			}
 			// A done group member completed with an earlier receipt and stays in
 			// the topology without contributing, so a member taken over after
