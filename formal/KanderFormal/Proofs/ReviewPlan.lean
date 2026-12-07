@@ -253,6 +253,87 @@ theorem addMembers_refused {p : Params} {s : State} {e : Event}
         simp [h1, h2, h3, h4, h5, h6, boolV] at hf
   exact ⟨hn, by simp [run, hn]⟩
 
+/-! ## Group plan exclusivity and coverage -/
+
+theorem find_create : M.findEvent "create" = some createEvent := rfl
+
+/-- Creating a plan is refused when a parallel active unsealed plan already
+exists for the same task group (`groupFree = false`). -/
+theorem create_groupFree_refused {p : Params} {s : State} {batches seal_ coversAll chain noUnplanned membersFree groupCovered : Val} :
+    step M p s ⟨"create", [batches, seal_, coversAll, chain, noUnplanned, membersFree, boolV false, groupCovered]⟩ = none := by
+  cases h : step M p s ⟨"create", [batches, seal_, coversAll, chain, noUnplanned, membersFree, boolV false, groupCovered]⟩ with
+  | none => rfl
+  | some s' =>
+    obtain ⟨args, hb, hg⟩ := accepted_args find_create h
+    have hf := allArgs_true (eval_and_true (eval_and_true (eval_and_true hg).2).2).2
+    rw [bind_pairs hb] at hf
+    have hgf := hf "groupFree" (by decide)
+    simp [createEvent, createFacts, boolArgs, lookup, boolV] at hgf
+
+/-- Creating a sealed plan is refused when the task group still has an unplanned
+non-terminal member outside the plan (`groupCovered = false`). -/
+theorem create_seal_groupCovered_refused {p : Params} {s : State} {batches coversAll chain noUnplanned membersFree groupFree : Val} :
+    step M p s ⟨"create", [batches, boolV true, coversAll, chain, noUnplanned, membersFree, groupFree, boolV false]⟩ = none := by
+  cases h : step M p s ⟨"create", [batches, boolV true, coversAll, chain, noUnplanned, membersFree, groupFree, boolV false]⟩ with
+  | none => rfl
+  | some s' =>
+    obtain ⟨args, hb, hg⟩ := accepted_args find_create h
+    have hb' := bind_pairs hb
+    obtain ⟨-, g⟩ := eval_and_true hg
+    obtain ⟨-, g⟩ := eval_and_true g
+    obtain ⟨g, -⟩ := eval_and_true g
+    obtain ⟨x, y, hx, hy, hc⟩ := eval_or_parts g
+    have hseal : eval ⟨M, p, s, args, []⟩ (notE (a "seal")) = some (boolV false) := by
+      rw [hb']; simp [notE, a, eval, createEvent, createFacts, boolArgs, lookup, boolV, boolNot]
+    rw [hseal] at hx
+    cases Option.some.inj hx
+    simp only [Bool.false_or] at hc
+    subst hc
+    obtain ⟨-, hgc⟩ := eval_and_true hy
+    have hgc' := arg_true hgc
+    rw [hb'] at hgc'
+    simp [createEvent, createFacts, boolArgs, lookup, boolV] at hgc'
+
+/-- Sealing a plan alone is refused when the task group still has an unplanned
+non-terminal member outside the plan (`groupCovered = false`). -/
+theorem seal_groupCovered_refused {p : Params} {s : State} {cas allAssigned noDropOwed : Val} :
+    step M p s ⟨"seal", [cas, allAssigned, noDropOwed, boolV false]⟩ = none := by
+  cases h : step M p s ⟨"seal", [cas, allAssigned, noDropOwed, boolV false]⟩ with
+  | none => rfl
+  | some s' =>
+    obtain ⟨args, hb, hg⟩ := accepted_args find_seal h
+    have hf := allArgs_true (eval_and_true (eval_and_true hg).2).2
+    rw [bind_pairs hb] at hf
+    have hgc := hf "groupCovered" (by decide)
+    simp [sealEvent, boolArgs, lookup, boolV] at hgc
+
+/-- Appending a batch with `seal = true` is refused when the task group still has
+an unplanned non-terminal member outside the plan (`groupCovered = false`). -/
+theorem append_seal_groupCovered_refused {p : Params} {s : State}
+    {owed cas binding membersActive previousClosed requirements allAssigned noDropOwed : Val} :
+    step M p s ⟨"append", [boolV true, owed, cas, binding, membersActive, previousClosed, requirements, allAssigned, noDropOwed, boolV false]⟩ = none := by
+  cases h : step M p s ⟨"append", [boolV true, owed, cas, binding, membersActive, previousClosed, requirements, allAssigned, noDropOwed, boolV false]⟩ with
+  | none => rfl
+  | some s' =>
+    obtain ⟨args, hb, hg⟩ := accepted_args find_append h
+    have hb' := bind_pairs hb
+    obtain ⟨-, g⟩ := eval_and_true hg
+    obtain ⟨-, g⟩ := eval_and_true g
+    obtain ⟨-, g⟩ := eval_and_true g
+    obtain ⟨-, g⟩ := eval_and_true g
+    obtain ⟨x, y, hx, hy, hc⟩ := eval_or_parts g
+    have hseal : eval ⟨M, p, s, args, []⟩ (notE (a "seal")) = some (boolV false) := by
+      rw [hb']; simp [notE, a, eval, appendEvent, appendFacts, boolArgs, lookup, boolV, boolNot]
+    rw [hseal] at hx
+    cases Option.some.inj hx
+    simp only [Bool.false_or] at hc
+    subst hc
+    obtain ⟨-, g2⟩ := eval_and_true hy
+    obtain ⟨-, hgc⟩ := eval_and_true g2
+    have hgc' := arg_true hgc
+    rw [hb'] at hgc'
+    simp [appendEvent, appendFacts, boolArgs, lookup, boolV] at hgc'
+
 /-! ## Theorem 6: invariant -/
 
 /-- A state without a plan is the initial state: no batch, closure, or seal

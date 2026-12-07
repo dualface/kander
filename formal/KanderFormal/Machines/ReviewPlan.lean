@@ -47,17 +47,19 @@ def openAt : Expr := andE (lt (a "at") count) (notE (.aget (f "closed") (a "at")
 
 /-! ## Plan creation -/
 
-def createFacts : List String := ["coversAll", "chain", "noUnplannedRuns", "membersFree"]
+def createFacts : List String := ["coversAll", "chain", "noUnplannedRuns", "membersFree", "groupFree"]
 
 /-- `CreateReviewPlan`: a plan with `batches` batches. A sealed plan must cover
-every member; the batch chain must be explicit and continuous, no run of a
-member may sit in an unplanned batch, and no member may already have a plan. -/
+every plan member and leave no unplanned non-terminal group member outside it;
+the batch chain must be explicit and continuous, no run of a member may sit in
+an unplanned batch, no member may already have a plan, and a group card may not
+open a plan parallel to an unsealed active plan of its group. -/
 def createEvent : EventDecl where
   name := "create"
   args := [{ name := "batches", ty := .scalar (.nat "maxBatch") }, { name := "seal", ty := .scalar .bool }] ++
-    boolArgs createFacts
+    boolArgs (createFacts ++ ["groupCovered"])
   guard := andE (notE (f "planned")) (andE (le (nat 1) (a "batches"))
-    (andE (orE (notE (a "seal")) (a "coversAll")) (allArgs (createFacts.drop 1))))
+    (andE (orE (notE (a "seal")) (andE (a "coversAll") (a "groupCovered"))) (allArgs (createFacts.drop 1))))
   assigns := [("planned", tt), ("sealed", a "seal"), ("count", a "batches")]
 
 /-! ## Plan extension (`ExtendReviewPlanWithTransaction`, `ResolveReviewBatch`) -/
@@ -110,19 +112,20 @@ def addMembersEvent : EventDecl where
   assigns := []
 
 def appendFacts : List String :=
-  ["cas", "binding", "membersActive", "previousClosed", "requirements", "allAssigned", "noDropOwed"]
+  ["cas", "binding", "membersActive", "previousClosed", "requirements", "allAssigned", "noDropOwed", "groupCovered"]
 
 /-- A batch is appended, and sealed with it when `seal`. A sealed plan takes a
 batch only for a member whose rebound cycle has none or whose recovery still
 owes a review (`owed`), and never with another seal. The seal needs every
-member assigned and no drop obligation without a batch. -/
+member assigned, no drop obligation without a batch, and no unplanned
+non-terminal group member outside the plan. -/
 def appendEvent : EventDecl where
   name := "append"
   args := boolArgs (["seal", "owed"] ++ appendFacts)
   guard := andE (f "planned") (andE (lt count (.param "maxBatch"))
     (andE (allArgs (appendFacts.take 5))
       (andE (orE (notE (f "sealed")) (andE (notE (a "seal")) (a "owed")))
-        (orE (notE (a "seal")) (andE (a "allAssigned") (a "noDropOwed"))))))
+        (orE (notE (a "seal")) (andE (a "allAssigned") (andE (a "noDropOwed") (a "groupCovered")))))))
   assigns := [
     ("count", .add count (nat 1)),
     ("closed", .aput (f "closed") count ff),
@@ -133,8 +136,8 @@ def appendEvent : EventDecl where
 /-- The plan is sealed alone. -/
 def sealEvent : EventDecl where
   name := "seal"
-  args := boolArgs ["cas", "allAssigned", "noDropOwed"]
-  guard := andE (f "planned") (andE (notE (f "sealed")) (allArgs ["cas", "allAssigned", "noDropOwed"]))
+  args := boolArgs ["cas", "allAssigned", "noDropOwed", "groupCovered"]
+  guard := andE (f "planned") (andE (notE (f "sealed")) (allArgs ["cas", "allAssigned", "noDropOwed", "groupCovered"]))
   assigns := [("sealed", tt)]
 
 /-- `rebind_cycles` names exactly the members whose cycle changed, and none of

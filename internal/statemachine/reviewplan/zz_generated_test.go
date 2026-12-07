@@ -21,9 +21,12 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Create{Batches: 1, Seal: false, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true},
-	Create{Batches: 2, Seal: true, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true},
-	Create{Batches: 1, Seal: true, CoversAll: false, Chain: true, NoUnplannedRuns: true, MembersFree: true},
+	Create{Batches: 1, Seal: false, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true, GroupFree: true, GroupCovered: true},
+	Create{Batches: 2, Seal: true, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true, GroupFree: true, GroupCovered: true},
+	Create{Batches: 1, Seal: true, CoversAll: false, Chain: true, NoUnplannedRuns: true, MembersFree: true, GroupFree: true, GroupCovered: true},
+	Create{Batches: 1, Seal: false, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true, GroupFree: false, GroupCovered: true},
+	Create{Batches: 1, Seal: true, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true, GroupFree: true, GroupCovered: false},
+	Create{Batches: 1, Seal: false, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true, GroupFree: true, GroupCovered: false},
 	Extend{Rebind: true, Sync: false, Batch: false, Drop: false, Release: false, Resolve: false, Retarget: false, AddMembers: false, Decision: false},
 	Extend{Rebind: true, Sync: true, Batch: false, Drop: false, Release: false, Resolve: false, Retarget: false, AddMembers: false, Decision: false},
 	Extend{Rebind: false, Sync: false, Batch: false, Drop: false, Release: true, Resolve: false, Retarget: false, AddMembers: false, Decision: true},
@@ -33,10 +36,13 @@ var vectorEvents = []Event{
 	Extend{Rebind: false, Sync: false, Batch: true, Drop: false, Release: false, Resolve: false, Retarget: false, AddMembers: true, Decision: false},
 	Admit{Cas: true, OtherOp: false, BatchOnly: true, Owed: true},
 	Admit{Cas: true, OtherOp: false, BatchOnly: true, Owed: false},
-	Append{Seal: false, Owed: false, Cas: true, Binding: true, MembersActive: true, PreviousClosed: true, Requirements: true, AllAssigned: true, NoDropOwed: true},
-	Append{Seal: false, Owed: true, Cas: true, Binding: true, MembersActive: true, PreviousClosed: true, Requirements: true, AllAssigned: true, NoDropOwed: true},
-	Append{Seal: true, Owed: false, Cas: true, Binding: true, MembersActive: true, PreviousClosed: true, Requirements: true, AllAssigned: true, NoDropOwed: true},
-	Seal{Cas: true, AllAssigned: true, NoDropOwed: true},
+	Append{Seal: false, Owed: false, Cas: true, Binding: true, MembersActive: true, PreviousClosed: true, Requirements: true, AllAssigned: true, NoDropOwed: true, GroupCovered: true},
+	Append{Seal: false, Owed: true, Cas: true, Binding: true, MembersActive: true, PreviousClosed: true, Requirements: true, AllAssigned: true, NoDropOwed: true, GroupCovered: true},
+	Append{Seal: true, Owed: false, Cas: true, Binding: true, MembersActive: true, PreviousClosed: true, Requirements: true, AllAssigned: true, NoDropOwed: true, GroupCovered: true},
+	Append{Seal: true, Owed: false, Cas: true, Binding: true, MembersActive: true, PreviousClosed: true, Requirements: true, AllAssigned: true, NoDropOwed: true, GroupCovered: false},
+	Append{Seal: false, Owed: false, Cas: true, Binding: true, MembersActive: true, PreviousClosed: true, Requirements: true, AllAssigned: true, NoDropOwed: true, GroupCovered: false},
+	Seal{Cas: true, AllAssigned: true, NoDropOwed: true, GroupCovered: true},
+	Seal{Cas: true, AllAssigned: true, NoDropOwed: true, GroupCovered: false},
 	Rebind{Cas: true, Exact: true, MembersActive: true},
 	Sync{Cas: true, CyclesCurrent: true, Targets: true},
 	Retarget{At: 0, Cas: true, Binding: true, Chain: true, TargetKept: true},
@@ -75,15 +81,15 @@ func encodeState(s State) string {
 func encodeEvent(e Event) string {
 	switch ev := e.(type) {
 	case Create:
-		return vectortest.Event("create", "batches", vectortest.Uint(ev.Batches), "seal", vectortest.Bool(ev.Seal), "coversAll", vectortest.Bool(ev.CoversAll), "chain", vectortest.Bool(ev.Chain), "noUnplannedRuns", vectortest.Bool(ev.NoUnplannedRuns), "membersFree", vectortest.Bool(ev.MembersFree))
+		return vectortest.Event("create", "batches", vectortest.Uint(ev.Batches), "seal", vectortest.Bool(ev.Seal), "coversAll", vectortest.Bool(ev.CoversAll), "chain", vectortest.Bool(ev.Chain), "noUnplannedRuns", vectortest.Bool(ev.NoUnplannedRuns), "membersFree", vectortest.Bool(ev.MembersFree), "groupFree", vectortest.Bool(ev.GroupFree), "groupCovered", vectortest.Bool(ev.GroupCovered))
 	case Extend:
 		return vectortest.Event("extend", "rebind", vectortest.Bool(ev.Rebind), "sync", vectortest.Bool(ev.Sync), "batch", vectortest.Bool(ev.Batch), "drop", vectortest.Bool(ev.Drop), "release", vectortest.Bool(ev.Release), "resolve", vectortest.Bool(ev.Resolve), "retarget", vectortest.Bool(ev.Retarget), "addMembers", vectortest.Bool(ev.AddMembers), "decision", vectortest.Bool(ev.Decision))
 	case Admit:
 		return vectortest.Event("admit", "cas", vectortest.Bool(ev.Cas), "otherOp", vectortest.Bool(ev.OtherOp), "batchOnly", vectortest.Bool(ev.BatchOnly), "owed", vectortest.Bool(ev.Owed))
 	case Append:
-		return vectortest.Event("append", "seal", vectortest.Bool(ev.Seal), "owed", vectortest.Bool(ev.Owed), "cas", vectortest.Bool(ev.Cas), "binding", vectortest.Bool(ev.Binding), "membersActive", vectortest.Bool(ev.MembersActive), "previousClosed", vectortest.Bool(ev.PreviousClosed), "requirements", vectortest.Bool(ev.Requirements), "allAssigned", vectortest.Bool(ev.AllAssigned), "noDropOwed", vectortest.Bool(ev.NoDropOwed))
+		return vectortest.Event("append", "seal", vectortest.Bool(ev.Seal), "owed", vectortest.Bool(ev.Owed), "cas", vectortest.Bool(ev.Cas), "binding", vectortest.Bool(ev.Binding), "membersActive", vectortest.Bool(ev.MembersActive), "previousClosed", vectortest.Bool(ev.PreviousClosed), "requirements", vectortest.Bool(ev.Requirements), "allAssigned", vectortest.Bool(ev.AllAssigned), "noDropOwed", vectortest.Bool(ev.NoDropOwed), "groupCovered", vectortest.Bool(ev.GroupCovered))
 	case Seal:
-		return vectortest.Event("seal", "cas", vectortest.Bool(ev.Cas), "allAssigned", vectortest.Bool(ev.AllAssigned), "noDropOwed", vectortest.Bool(ev.NoDropOwed))
+		return vectortest.Event("seal", "cas", vectortest.Bool(ev.Cas), "allAssigned", vectortest.Bool(ev.AllAssigned), "noDropOwed", vectortest.Bool(ev.NoDropOwed), "groupCovered", vectortest.Bool(ev.GroupCovered))
 	case Rebind:
 		return vectortest.Event("rebind", "cas", vectortest.Bool(ev.Cas), "exact", vectortest.Bool(ev.Exact), "membersActive", vectortest.Bool(ev.MembersActive))
 	case Sync:
