@@ -413,7 +413,7 @@ func TestGroupDeliveryRefusalReasonA1PlanNotClosed(t *testing.T) {
 			m1.taskID,
 			m2.taskID,
 			"closed target: " + first,
-			"this plan is not closed yet; finish and close its open batches",
+			"rebind with `rebind_cycles` from `kander review progress`",
 		},
 		[]string{
 			"kander resume",
@@ -543,6 +543,7 @@ func TestGroupDeliveryRefusalReasonBByExecutionKind(t *testing.T) {
 				"review plan plan-separate-" + name,
 				"members: " + m2.taskID,
 				"closed target: " + earlyTarget,
+				"settle or end any active or completed dispatch binding (`kander dispatch settle` or `kander dispatch fail|cancel --decision <reference>`) while still holding the lease",
 				"on the holding host after confirming the executor stopped",
 				"kander resume " + m2.taskID + " --release --decision <reference>",
 				"reusing the released execution ID is refused",

@@ -47,6 +47,8 @@ func TestGroupMemberPlanAndRecoveryRulesAreExplicitAndNonCircular(t *testing.T) 
 	recovery := read("snippets/failure-recovery.md")
 	for _, want := range []string{
 		"Group members are excluded from this declared-stop release",
+		"kander dispatch settle",
+		"while still holding the lease",
 		"kander resume <task-id> --release --decision <reference>",
 		"different execution ID",
 		"kander coordinator recover",

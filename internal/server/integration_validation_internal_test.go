@@ -29,6 +29,25 @@ func TestClosedTargetMismatchFormatting(t *testing.T) {
 		}
 	})
 
+	t.Run("rebind_cycles_reports_rebind_remedy", func(t *testing.T) {
+		msg := closedTargetMismatch("20261207-m1-task", "20261207-g-group", board.ReviewProgress{
+			Status:       "requirements-needed",
+			PlanID:       "plan-rebind",
+			PlanMembers:  []string{"20261207-m1-task", "20261207-m2-task"},
+			PlanTarget:   closed,
+			RebindCycles: map[string]string{"20261207-m2-task": "cycle-2"},
+		}, requested)
+		for _, want := range []string{
+			"(review status requirements-needed)",
+			"review plan plan-rebind",
+			"rebind with `rebind_cycles` from `kander review progress`",
+		} {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("missing %q in %q", want, msg)
+			}
+		}
+	})
+
 	t.Run("standalone_closed_mismatch_omits_group_only_remedies", func(t *testing.T) {
 		msg := closedTargetMismatch("20261207-solo-task", "", board.ReviewProgress{
 			Status:      "closed",

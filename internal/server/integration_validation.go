@@ -62,16 +62,55 @@ func normalizedIntegrationEdges(edges []api.IntegrationEdge) []api.IntegrationEd
 	return slices.Compact(value)
 }
 
-// nameMember prefixes a member review refusal with the member it belongs to.
-// The board error keeps its code, so the API code and board_code stay the same;
-// the board never returns an api.Error, and any other error passes unchanged.
-func nameMember(id string, err error) error {
+// nameMember prefixes a member review refusal with the member it belongs to
+// and appends the member's review plan facts and concrete next steps when a
+// plan is known. The board error keeps its code, so the API code and
+// board_code stay the same; any other error passes unchanged.
+func nameMember(id, groupID string, progress board.ReviewProgress, requested string, err error) error {
 	var b *board.Error
 	if !errors.As(err, &b) {
 		return err
 	}
 	named := *b
 	named.Message = "member " + id + ": " + b.Message
+	if progress.PlanID == "" && len(progress.RebindCycles) == 0 {
+		return &named
+	}
+	planID := cmp.Or(progress.PlanID, "none")
+	members := "none"
+	if len(progress.PlanMembers) > 0 {
+		members = strings.Join(progress.PlanMembers, ", ")
+	}
+	target := cmp.Or(progress.PlanTarget, "none")
+	named.Message += fmt.Sprintf(". Member %s belongs to review plan %s (members: %s; target: %s)", id, planID, members, target)
+	switch {
+	case len(progress.RebindCycles) > 0:
+		named.Message += ". Next steps: an execution cycle changed; rebind the plan with `rebind_cycles` from `kander review progress` via `kander review extend-plan`, complete any required cycle batch, and close and seal the plan before running delivery again."
+	case slices.ContainsFunc(progress.Pending, func(item string) bool { return item != "unsealed-plan" }):
+		if slices.Contains(progress.Pending, "unsealed-plan") {
+			named.Message += ". Next steps: this plan is not closed yet; finish and close its open batches (and resolve any pending review requirements), then seal the plan with `kander review extend-plan` before running delivery again."
+		} else {
+			named.Message += ". Next steps: this plan is not closed yet; finish and close its open batches (and resolve any pending review requirements) before running delivery again."
+		}
+	case slices.Contains(progress.Pending, "unsealed-plan"):
+		if progress.PlanTarget != "" && progress.PlanTarget != requested {
+			if groupID != "" {
+				named.Message += fmt.Sprintf(
+					". Next steps: plan %s is unsealed and its closed target %s differs from requested commit %s. If the group branch has new commits after %s to deliver, append a batch targeting %s with `kander review extend-plan`, close its review, and seal the plan; if the intended delivery commit is %s, seal plan %s with `kander review extend-plan` and rerun group delivery with commit %s.",
+					planID, target, requested, target, requested, target, planID, target,
+				)
+			} else {
+				named.Message += fmt.Sprintf(
+					". Next steps: plan %s is unsealed and its closed target %s differs from requested commit %s. If the branch has new commits after %s to deliver, append a batch targeting %s with `kander review extend-plan`, close its review, and seal the plan; if the intended delivery commit is %s, seal plan %s with `kander review extend-plan` and rerun delivery with commit %s.",
+					planID, target, requested, target, requested, target, planID, target,
+				)
+			}
+		} else if groupID != "" {
+			named.Message += fmt.Sprintf(". Next steps: plan %s is not sealed yet; join any remaining started group members with `add_members` (or remove unstarted ones with `kander coordinator remove-member` after a user decision), then seal plan %s with `kander review extend-plan` before running group delivery again.", planID, planID)
+		} else {
+			named.Message += fmt.Sprintf(". Next steps: plan %s is not sealed yet; seal it with `kander review extend-plan` before running delivery again.", planID)
+		}
+	}
 	return &named
 }
 
@@ -93,6 +132,9 @@ func closedTargetMismatch(id, groupID string, progress board.ReviewProgress, req
 	}
 	message += fmt.Sprintf(". Member %s belongs to review plan %s (members: %s; closed target: %s)", id, planID, members, target)
 	if progress.Status != "closed" {
+		if len(progress.RebindCycles) > 0 {
+			return message + ". Next steps: an execution cycle changed on this plan; rebind with `rebind_cycles` from `kander review progress` via `kander review extend-plan`, complete and close any required cycle batch before running delivery again."
+		}
 		return message + ". Next steps: this plan is not closed yet; finish and close its open batches (and resolve any pending review requirements) before running delivery again."
 	}
 	if groupID == "" {
@@ -107,7 +149,7 @@ func closedTargetMismatch(id, groupID string, progress board.ReviewProgress, req
 			"if plan %s already covers all members of this delivery and the intended delivery commit is %s, rerun group delivery with commit %s; "+
 			"if plan %s already covers all members of this delivery and the group branch has new commits after %s to deliver, append a batch targeting %s with kander review extend-plan and close its review when the plan is not sealed, or open a new execution cycle as below when the plan is sealed. "+
 			"If member %s has a separate plan (or needs a new cycle under a sealed plan): "+
-			"(1) for a launcher-started execution, on the holding host after confirming the executor stopped, run `kander resume %s --release --decision <reference>`, then from a process with a different execution ID than the released execution (reusing the released execution ID is refused) run `kander move %s working --owner <agent> --decision <reference>`, rebind with `rebind_cycles` from `kander review progress`, and append a batch targeting %s with `append-cycle-batch` (`kander review extend-plan`) and complete its review; "+
+			"(1) for a launcher-started execution, first check for and settle or end any active or completed dispatch binding (`kander dispatch settle` or `kander dispatch fail|cancel --decision <reference>`) while still holding the lease, then on the holding host after confirming the executor stopped run `kander resume %s --release --decision <reference>`, then from a process with a different execution ID than the released execution (reusing the released execution ID is refused) run `kander move %s working --owner <agent> --decision <reference>`, rebind with `rebind_cycles` from `kander review progress`, and append a batch targeting %s with `append-cycle-batch` (`kander review extend-plan`) and complete its review; "+
 			"(2) for a `claim`, `reclaim`, or legacy launcherless `takeover` execution, this version has no release path for a group member — archive the member under a user decision (an excluded member is skipped by group delivery; while the lease is active, archiving must be done by the holding execution on the holding host); see snippets/failure-recovery.md \"Failure Recovery\" (group-member entry).",
 		planID, target, target,
 		planID, target, requested,
@@ -155,7 +197,7 @@ func (p *project) integrationFacts(tx *board.Transaction, input api.IntegrationR
 		if input.Purpose == "deliver" {
 			progress, err := board.IntegrationReview(tx, member.TaskID)
 			if err != nil {
-				return nameMember(member.TaskID, err)
+				return nameMember(member.TaskID, input.GroupID, progress, input.Commit, err)
 			}
 			if progress.Status == "excluded" {
 				continue
