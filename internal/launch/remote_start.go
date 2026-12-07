@@ -693,10 +693,10 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	result.TaskID, result.Size, result.Agent = task.TaskID, kind, agentName
 	result.Plan, result.Outcome = plan, outcome
 	if err != nil {
-		keepSessionSettings = !shouldRemoveSessionSettings(err)
 		failure := asLaunchFailure(err)
 		result.Outcome = failure.Outcome
 		if failure.Verdict == verdictSuperseded {
+			keepSessionSettings = true
 			result.Superseded = true
 			taskFileHandedOff = true
 			return result, nil
@@ -704,7 +704,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		diagnosticOutcome := "unresolved"
 		if !failure.DeliveryUnknown && failure.Verdict == verdictCleanup && failure.CloseError == "" {
 			ctx, cancel := call()
-			rollbackErr := abandonUnlaunchedGeneration(ctx, session, credential, input.Takeover, journal, plan.diagnostics.rollbackReason(failure.Err))
+			rollbackErr := abandonUnlaunchedGenerationFn(ctx, session, credential, input.Takeover, journal, plan.diagnostics.rollbackReason(failure.Err))
 			cancel()
 			if rollbackErr == nil {
 				proveCancelled(failure.Err, task.TaskID, releasedOutcome(input.Takeover))
@@ -715,6 +715,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			diagnosticOutcome = "rollback_failed"
 			err = errors.Join(failure.Err, rollbackErr)
 		}
+		keepSessionSettings = true
 		taskFileHandedOff = true
 		if failure.CloseError != "" {
 			diagnosticOutcome = "rollback_failed"

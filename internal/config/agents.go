@@ -307,6 +307,10 @@ func validateAgentDefinitions(raw any) (map[string]AgentDefinition, error) {
 // other problem is a hard error; the first one in name order is returned, and the
 // valid entries are still returned for tolerant callers.
 func agentEntries(raw any) (map[string]AgentDefinition, map[string]unusableAgent, error) {
+	return agentEntriesWithOptions(raw, true)
+}
+
+func agentEntriesWithOptions(raw any, checkSessionSettingsRef bool) (map[string]AgentDefinition, map[string]unusableAgent, error) {
 	obj, ok := asObject(raw)
 	if !ok {
 		return nil, nil, agentDefinitionError("agents", Text("config.agent_object"))
@@ -320,7 +324,7 @@ func agentEntries(raw any) (map[string]AgentDefinition, map[string]unusableAgent
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		d, reason, err := validateAgentEntry(name, obj[name])
+		d, reason, err := validateAgentEntryWithOptions(name, obj[name], checkSessionSettingsRef)
 		switch {
 		case err != nil:
 			if firstErr == nil {
@@ -348,6 +352,10 @@ func agentEntries(raw any) (map[string]AgentDefinition, map[string]unusableAgent
 // before any reason too; only the checks that need the dialect wait for an entry that
 // is otherwise usable.
 func validateAgentEntry(name string, value any) (d AgentDefinition, reason string, err error) {
+	return validateAgentEntryWithOptions(name, value, true)
+}
+
+func validateAgentEntryWithOptions(name string, value any, checkSessionSettingsRef bool) (d AgentDefinition, reason string, err error) {
 	if !ValidAgentName(name) {
 		return d, "", agentDefinitionError(name, Text("config.agent_name"))
 	}
@@ -507,7 +515,7 @@ func validateAgentEntry(name string, value any) (d AgentDefinition, reason strin
 	if d.Args != nil && resolved.Session.Mode != "none" && d.Args.Resume == nil {
 		return d, "", agentDefinitionError(name, Text("config.agent_resume"))
 	}
-	if argsUseSessionSettings(resolved.Args) && resolved.SessionSettings == nil {
+	if checkSessionSettingsRef && argsUseSessionSettings(resolved.Args) && resolved.SessionSettings == nil {
 		return d, "", AgentSessionSettingsRequiredError(name)
 	}
 	return d, "", nil

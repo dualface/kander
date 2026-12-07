@@ -42,8 +42,14 @@ func LoadWithDisplay(missingOK bool) (LayeredConfig, error) {
 	// files are not read again.
 	language := explicitConfigLanguage(merged)
 	bindLanguage(language)
-	if layers.scopeConfig, err = Validate(cloneRawObjectDeep(layers.scope)); err != nil {
-		return LayeredConfig{}, err
+	if layers.overlay == nil {
+		if layers.scopeConfig, err = Validate(cloneRawObjectDeep(layers.scope)); err != nil {
+			return LayeredConfig{}, err
+		}
+	} else {
+		if layers.scopeConfig, err = validateScopeForOverlay(cloneRawObjectDeep(layers.scope)); err != nil {
+			return LayeredConfig{}, err
+		}
 	}
 	loaded, merged, err := layers.effective()
 	if err != nil {

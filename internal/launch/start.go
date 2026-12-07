@@ -180,12 +180,12 @@ func Start(root, agentOverride, launcherOverride, taskID string) (result StartRe
 	result.TaskID, result.Size, result.Agent = moved.TaskID, moved.Kind, agentName
 	result.Plan, result.Outcome = plan, outcome
 	if err != nil {
-		keepSessionSettings = !shouldRemoveSessionSettings(err)
 		failure := asLaunchFailure(err)
 		result.Outcome = failure.Outcome
 		err = settleFailedLaunch(root, plan, moved, entry.State, failure, original)
 		// Only a finished rollback leaves no executor to read the task file.
 		taskFileHandedOff = err != failure.Err
+		keepSessionSettings = !shouldRemoveSessionSettings(failure) || taskFileHandedOff
 	} else {
 		taskFileHandedOff = true
 		keepSessionSettings = true

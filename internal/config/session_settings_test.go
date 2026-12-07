@@ -461,3 +461,145 @@ func TestSessionSettingsRoundTripAndDeepClone(t *testing.T) {
 		t.Fatal("Clone shared session_settings slice")
 	}
 }
+
+func TestSessionSettingsOverlayCompletesGlobalTemplate(t *testing.T) {
+	setupHome(t)
+	scope := scopeDocument(t)
+	scope["agents"] = map[string]any{
+		"wrapper": map[string]any{
+			"path":    "wrapper-bin",
+			"dialect": "claude",
+			"args": map[string]any{
+				"start":  []string{"--settings", "{session_settings}", "--model", "{model}"},
+				"resume": []string{"--resume", "{session}", "--settings", "{session_settings}"},
+			},
+		},
+	}
+	writeScope(t, scope)
+
+	// Standalone global read remains strict and rejects the incomplete template.
+	if _, err := LoadScope(false); err == nil {
+		t.Fatal("LoadScope must reject global template missing session_settings")
+	}
+	noOverlayDir := t.TempDir()
+	if _, err := LoadFor(noOverlayDir); err == nil {
+		t.Fatal("LoadFor without project overlay must reject template missing session_settings")
+	}
+
+	// Project overlay without session_settings for wrapper still fails after merge.
+	unrelatedDir := t.TempDir()
+	writeJSONFile(t, filepath.Join(unrelatedDir, OverlayFilename), map[string]any{
+		"project": map[string]any{"name": "demo"},
+	})
+	if _, err := LoadFor(unrelatedDir); err == nil {
+		t.Fatal("LoadFor with overlay not supplying session_settings must fail")
+	}
+
+	// Project overlay supplying session_settings completes the merged definition.
+	completedDir := t.TempDir()
+	writeJSONFile(t, filepath.Join(completedDir, OverlayFilename), map[string]any{
+		"agents": map[string]any{
+			"wrapper": map[string]any{
+				"session_settings": map[string]any{
+					"trustedWorkspaces": []any{"{cwd}"},
+				},
+			},
+		},
+	})
+	cfg, err := LoadFor(completedDir)
+	if err != nil {
+		t.Fatalf("LoadFor with overlay supplying session_settings failed: %v", err)
+	}
+	d := AgentFor(cfg, "wrapper")
+	want := map[string]any{"trustedWorkspaces": []any{"{cwd}"}}
+	if !reflect.DeepEqual(d.SessionSettings, want) {
+		t.Fatalf("resolved session_settings=%#v, want %#v", d.SessionSettings, want)
+	}
+
+	// LoadWithDisplay in that project directory must also succeed.
+	t.Chdir(completedDir)
+	layered, err := LoadWithDisplay(false)
+	if err != nil {
+		t.Fatalf("LoadWithDisplay with overlay supplying session_settings failed: %v", err)
+	}
+	if !reflect.DeepEqual(AgentFor(layered.Loaded, "wrapper").SessionSettings, want) {
+		t.Fatalf("LoadWithDisplay session_settings=%#v, want %#v", AgentFor(layered.Loaded, "wrapper").SessionSettings, want)
+	}
+}
+
+func TestSessionSettingsOverlayReplacesGlobalAtomically(t *testing.T) {
+	setupHome(t)
+	scope := scopeDocument(t)
+	scope["agents"] = map[string]any{
+		"agy": map[string]any{
+			"session_settings": map[string]any{
+				"trustedWorkspaces": []any{"{cwd}"},
+				"globalOnly":        "keep-out",
+			},
+		},
+	}
+	writeScope(t, scope)
+
+	// Explicit empty object {} in project overlay clears global keys and does not fall back to embedded agy.
+	emptyDir := t.TempDir()
+	writeJSONFile(t, filepath.Join(emptyDir, OverlayFilename), map[string]any{
+		"agents": map[string]any{
+			"agy": map[string]any{
+				"session_settings": map[string]any{},
+			},
+		},
+	})
+	emptyCfg, err := LoadFor(emptyDir)
+	if err != nil {
+		t.Fatalf("LoadFor with empty overlay session_settings failed: %v", err)
+	}
+	emptyResolved := AgentFor(emptyCfg, "agy")
+	if emptyResolved.SessionSettings == nil || len(emptyResolved.SessionSettings) != 0 {
+		t.Fatalf("empty overlay session_settings=%#v, want non-nil empty map", emptyResolved.SessionSettings)
+	}
+
+	// Disjoint keys in project overlay replace global keys instead of merging them.
+	disjointDir := t.TempDir()
+	writeJSONFile(t, filepath.Join(disjointDir, OverlayFilename), map[string]any{
+		"agents": map[string]any{
+			"agy": map[string]any{
+				"session_settings": map[string]any{
+					"projectOnly": "{cwd}",
+				},
+			},
+		},
+	})
+	disjointCfg, err := LoadFor(disjointDir)
+	if err != nil {
+		t.Fatalf("LoadFor with disjoint overlay session_settings failed: %v", err)
+	}
+	disjointResolved := AgentFor(disjointCfg, "agy")
+	wantDisjoint := map[string]any{"projectOnly": "{cwd}"}
+	if !reflect.DeepEqual(disjointResolved.SessionSettings, wantDisjoint) {
+		t.Fatalf("disjoint overlay session_settings=%#v, want %#v", disjointResolved.SessionSettings, wantDisjoint)
+	}
+
+	// Overlay that omits session_settings keeps global session_settings.
+	argsOnlyDir := t.TempDir()
+	writeJSONFile(t, filepath.Join(argsOnlyDir, OverlayFilename), map[string]any{
+		"agents": map[string]any{
+			"agy": map[string]any{
+				"args": map[string]any{
+					"start":  []string{"--settings", "{session_settings}", "--prompt-interactive"},
+					"resume": []string{"--conversation", "{session}", "--settings", "{session_settings}", "--prompt-interactive"},
+				},
+			},
+		},
+	})
+	argsOnlyCfg, err := LoadFor(argsOnlyDir)
+	if err != nil {
+		t.Fatalf("LoadFor with args-only overlay failed: %v", err)
+	}
+	wantGlobal := map[string]any{
+		"trustedWorkspaces": []any{"{cwd}"},
+		"globalOnly":        "keep-out",
+	}
+	if !reflect.DeepEqual(AgentFor(argsOnlyCfg, "agy").SessionSettings, wantGlobal) {
+		t.Fatalf("args-only overlay session_settings=%#v, want %#v", AgentFor(argsOnlyCfg, "agy").SessionSettings, wantGlobal)
+	}
+}

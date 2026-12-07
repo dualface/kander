@@ -55,42 +55,50 @@ func loadValidated(path string, missingOK bool) (*Config, error) {
 }
 
 func loadScopeRawAt(path string, missingOK bool) (*Config, map[string]any, error) {
+	raw, err := readScopeRawObjectAt(path, missingOK)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg, err := Validate(cloneRawObjectDeep(raw))
+	if err != nil {
+		return nil, nil, err
+	}
+	return cfg, raw, nil
+}
+
+func readScopeRawObjectAt(path string, missingOK bool) (map[string]any, error) {
 	data, err := readConfigBytes(path)
 	if err != nil {
-		return nil, nil, configErrorfWrap(err, "config.failed_to_read_config", path, err.Error())
+		return nil, configErrorfWrap(err, "config.failed_to_read_config", path, err.Error())
 	}
 	if data == nil {
 		if !missingOK {
-			return nil, nil, configErrorf("config.config_does_not_exist", path)
+			return nil, configErrorf("config.config_does_not_exist", path)
 		}
 		cfg := DefaultConfig()
 		encoded, err := json.Marshal(cfg)
 		if err != nil {
-			return nil, nil, configErrorfWrap(err, "config.failed_to_read_config_2", err.Error())
+			return nil, configErrorfWrap(err, "config.failed_to_read_config_2", err.Error())
 		}
 		raw, err := decodeJSON(encoded)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		obj, ok := raw.(map[string]any)
 		if !ok {
-			return nil, nil, configErrorf("config.config_root_must_be_a_json_object")
+			return nil, configErrorf("config.config_root_must_be_a_json_object")
 		}
-		return cfg, cloneRawObjectDeep(obj), nil
+		return cloneRawObjectDeep(obj), nil
 	}
 	raw, err := decodeJSON(data)
 	if err != nil {
-		return nil, nil, configErrorfWrap(err, "config.failed_to_read_config", path, err.Error())
-	}
-	cfg, err := Validate(raw)
-	if err != nil {
-		return nil, nil, err
+		return nil, configErrorfWrap(err, "config.failed_to_read_config", path, err.Error())
 	}
 	obj, ok := raw.(map[string]any)
 	if !ok {
-		return nil, nil, configErrorf("config.config_root_must_be_a_json_object")
+		return nil, configErrorf("config.config_root_must_be_a_json_object")
 	}
-	return cfg, cloneRawObjectDeep(obj), nil
+	return cloneRawObjectDeep(obj), nil
 }
 
 func loadEffective(cwd string, missingOK bool) (*Config, error) {
@@ -132,19 +140,30 @@ type layerDocuments struct {
 }
 
 // readLayers reads the scope file and the project overlay of cwd (the process working
-// directory when empty).
+// directory when empty). When a project overlay exists, cross-field {session_settings}
+// checks are deferred until the layers are merged so the overlay can supply
+// session_settings for a global template; standalone scope reads stay strict.
 func readLayers(cwd string, missingOK bool) (layerDocuments, error) {
 	path, err := ConfigPath()
 	if err != nil {
 		return layerDocuments{}, err
 	}
-	cfg, raw, err := loadScopeRawAt(path, missingOK)
+	raw, err := readScopeRawObjectAt(path, missingOK)
+	if err != nil {
+		return layerDocuments{}, err
+	}
+	cfg, err := validateScopeForOverlay(cloneRawObjectDeep(raw))
 	if err != nil {
 		return layerDocuments{}, err
 	}
 	overlayPath, overlayRaw, err := readOverlay(cwd)
 	if err != nil {
 		return layerDocuments{}, err
+	}
+	if overlayRaw == nil {
+		if cfg, err = Validate(cloneRawObjectDeep(raw)); err != nil {
+			return layerDocuments{}, err
+		}
 	}
 	return layerDocuments{scopeConfig: cfg, scope: raw, overlayPath: overlayPath, overlay: overlayRaw}, nil
 }

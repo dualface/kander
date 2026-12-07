@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -499,6 +500,35 @@ func TestSessionSettingsCleanupAndRetentionOnFailure(t *testing.T) {
 		settingsPath := extractSettingsFlag(t, captured)
 		if _, err := os.Stat(settingsPath); err != nil {
 			t.Fatalf("settings file %s must be kept when superseded: %v", settingsPath, err)
+		}
+	})
+
+	t.Run("remote rollback failure returning started-unresolved keeps settings file", func(t *testing.T) {
+		_, _, task, _, _ := remoteLifecycleFixture(t, "agy-rollback-fail-settings")
+		t.Setenv("KANBAN_TMUX_RESPAWN_FAIL", "1")
+
+		prevAbandon := abandonUnlaunchedGenerationFn
+		abandonUnlaunchedGenerationFn = func(ctx context.Context, service *remote.Session, credential remote.Credential, takeover bool, journal *remote.ActionJournal, reason string) error {
+			return errors.New("simulated rollback timeout")
+		}
+		t.Cleanup(func() { abandonUnlaunchedGenerationFn = prevAbandon })
+
+		var captured []string
+		prevShell := newShellInvocation
+		newShellInvocation = func(p process.AgentProgram, args []string, env map[string]string) (process.ProcessInvocation, error) {
+			captured = slices.Clone(args)
+			return prevShell(p, args, env)
+		}
+		t.Cleanup(func() { newShellInvocation = prevShell })
+
+		_, err := StartRemote("agy", "tmux", task.TaskID)
+		var unresolved *UnresolvedError
+		if !errors.As(err, &unresolved) {
+			t.Fatalf("err=%v, want UnresolvedError", err)
+		}
+		settingsPath := extractSettingsFlag(t, captured)
+		if _, err := os.Stat(settingsPath); err != nil {
+			t.Fatalf("settings file %s must be kept when rollback fails and returns started-unresolved: %v", settingsPath, err)
 		}
 	})
 }

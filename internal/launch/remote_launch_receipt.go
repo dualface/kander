@@ -105,6 +105,8 @@ func freezeRemoteLaunch(journal *remote.ActionJournal, task string, input api.Cl
 // abandonUnlaunchedGeneration is used only after the launcher proves that no
 // executor was delivered and cleanup succeeded. Takeovers never restore an old
 // card snapshot; they audit-release the failed new generation instead.
+var abandonUnlaunchedGenerationFn = abandonUnlaunchedGeneration
+
 func abandonUnlaunchedGeneration(ctx context.Context, service *remote.Session, credential remote.Credential, takeover bool, journal *remote.ActionJournal, reason string) error {
 	var err error
 	if takeover {
