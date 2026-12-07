@@ -510,3 +510,116 @@ func TestGroupPlanKernelRefusalMappings(t *testing.T) {
 		t.Fatalf("unexpected false fact in appendRefusal: %v", err)
 	}
 }
+
+func TestGroupPlanOffPlanRunRefusalAndControlledStrayAdoption(t *testing.T) {
+	useEnglish(t)
+
+	t.Run("new_off_plan_run_refused_while_unsealed_group_plan_exists", func(t *testing.T) {
+		const group = "20261207-stray-block-group"
+		root := tempBoard(t)
+		a := planGroupCard(t, root, "sb-a", group)
+		b := planGroupCard(t, root, "sb-b", group)
+		if err := CreateReviewPlan(root, simpleNAPlan("plan-sb", "batch-sb", false, sha("a"), sha("b"), a)); err != nil {
+			t.Fatal(err)
+		}
+		in := archiveInput([]string{b}, "sb-stray-run", "PMQA")
+		in.BatchID, in.Base, in.Commit = "sb-stray-batch", sha("a"), sha("b")
+		_, _, err := PrepareReviewRun(root, in, archiveRequirements(), nil, archiveOriginals(), "test")
+		requireRefusal(t, err, "board.review_evidence_invalid", []string{group, "plan-sb", "add_members"})
+		if got := controlFiles(t, root, reviewRunName(in.RunID), reviewBatchName(in.BatchID)); got[reviewRunName(in.RunID)] != absent || got[reviewBatchName(in.BatchID)] != absent {
+			t.Fatalf("refused off-plan run wrote records: %+v", got)
+		}
+	})
+
+	t.Run("pre_existing_stray_run_controlled_adoption_keeps_both_active_cards", func(t *testing.T) {
+		const group = "20261207-stray-adopt-group"
+		root := tempBoard(t)
+		a := planGroupCard(t, root, "sa-a", group)
+		b := planGroupCard(t, root, "sa-b", group)
+		// Pre-existing off-plan run created before the group plan exists.
+		in := archiveInput([]string{b}, "sa-stray-run", "PMQA")
+		in.BatchID, in.Base, in.Commit = "sa-stray", sha("a"), sha("b")
+		run, _, err := PrepareReviewRun(root, in, archiveRequirements(), nil, archiveOriginals(), "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		run.LaunchStatus, run.ExecutionStatus = "started", "ok"
+		if run, err = FinalizeReviewRun(root, run, structuredReport(emptyFindings())); err != nil {
+			t.Fatal(err)
+		}
+		run = publishRun(t, root, run.RunID)
+		strayBefore := controlFiles(t, root, reviewRunName(run.RunID))
+
+		// Group plan for a is created unsealed and its batch closes; add_members refuses b.
+		if err := CreateReviewPlan(root, simpleNAPlan("plan-sa-group", "batch-sa-group", false, sha("a"), sha("b"), a)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := deadEndClose(t, root, "batch-sa-group", map[string]ReviewRoleConclusion{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		gp := readOwedPlan(t, root, "plan-sa-group")
+		if err := ExtendReviewPlan(root, ReviewPlanExtension{
+			PlanID: gp.PlanID, ExpectedRevision: gp.Revision, AddMembers: []string{b}, Author: "coordinator", Basis: "join b",
+		}); err == nil || !strings.Contains(err.Error(), "sa-stray") {
+			t.Fatalf("add_members should refuse stray run: %v", err)
+		}
+
+		// Sealed adoption or mixed adoption with an extra batch are still refused by GroupFree.
+		sealedAdopt := ReviewPlan{
+			Schema: 1, Sealed: true, PlanID: "plan-sa-b-sealed", Author: "coordinator", Basis: "sealed adopt",
+			CWD: "/repo", ReportLanguage: "zh-CN", TaskIDs: []string{b},
+			Batches: []ReviewPlanBatch{{BatchID: "sa-stray", TaskIDs: []string{b}, Base: sha("a"), TargetCommit: sha("b"), Requirements: archiveRequirements()}},
+		}
+		err = CreateReviewPlan(root, sealedAdopt)
+		requireRefusal(t, err, "board.review_evidence_invalid", []string{group, "plan-sa-group", "add_members"})
+
+		mixedAdopt := sealedAdopt
+		mixedAdopt.PlanID, mixedAdopt.Sealed = "plan-sa-b-mixed", false
+		mixedAdopt.Batches = append(mixedAdopt.Batches, ReviewPlanBatch{
+			BatchID: "sa-extra", PreviousBatchID: "sa-stray", TaskIDs: []string{b}, Base: sha("b"), TargetCommit: sha("c"), Requirements: noReviewRequirements(),
+		})
+		err = CreateReviewPlan(root, mixedAdopt)
+		requireRefusal(t, err, "board.review_evidence_invalid", []string{group, "plan-sa-group", "add_members"})
+
+		// Narrow unsealed adoption exclusively naming the recorded stray batch succeeds while both cards stay active.
+		adopt := ReviewPlan{
+			Schema: 1, Sealed: false, PlanID: "plan-sa-b", Author: "coordinator", Basis: "adopt pre-existing stray batch",
+			CWD: "/repo", ReportLanguage: "zh-CN", TaskIDs: []string{b},
+			Batches: []ReviewPlanBatch{{BatchID: "sa-stray", TaskIDs: []string{b}, Base: sha("a"), TargetCommit: sha("b"), Requirements: archiveRequirements()}},
+		}
+		if err := CreateReviewPlan(root, adopt); err != nil {
+			t.Fatalf("controlled unsealed stray adoption failed: %v", err)
+		}
+		// Original stray run record is preserved untouched.
+		if got := controlFiles(t, root, reviewRunName(run.RunID))[reviewRunName(run.RunID)]; got != strayBefore[reviewRunName(run.RunID)] {
+			t.Fatal("stray run record changed during adoption")
+		}
+		// Review obligations are NOT excused: b still requires closing sa-stray with PMQA before done.
+		if progress, err := ReviewTaskProgress(root, b); err != nil || progress.Status != "pending" || !slices.Contains(progress.Pending, "sa-stray") {
+			t.Fatalf("adopted stray plan did not keep sa-stray pending: %+v %v", progress, err)
+		}
+		if err := deadEndDone(t, root, b); err == nil || !strings.Contains(err.Error(), "sa-stray") {
+			t.Fatalf("adopted stray plan excused required PMQA review on done: %v", err)
+		}
+		// Both cards remain active: seal group plan for a, close sa-stray with PMQA and seal b's plan.
+		gp = readOwedPlan(t, root, "plan-sa-group")
+		if err := ExtendReviewPlan(root, ReviewPlanExtension{
+			PlanID: gp.PlanID, ExpectedRevision: gp.Revision, Seal: true, Author: "coordinator", Basis: "seal group plan after b adopted stray",
+		}); err != nil {
+			t.Fatalf("group plan failed to seal after b adopted stray: %v", err)
+		}
+		assignGate(t, root, run, map[string][]string{})
+		if _, err := deadEndClose(t, root, "sa-stray", map[string]ReviewRoleConclusion{"PMQA": passRole(run)}, nil); err != nil {
+			t.Fatal(err)
+		}
+		bp := readOwedPlan(t, root, "plan-sa-b")
+		if err := ExtendReviewPlan(root, ReviewPlanExtension{
+			PlanID: bp.PlanID, ExpectedRevision: bp.Revision, Seal: true, Author: "coordinator", Basis: "seal adopted plan after PMQA close",
+		}); err != nil {
+			t.Fatalf("adopted plan failed to seal: %v", err)
+		}
+		if problems := CheckReviewGate(root, []string{a, b}); len(problems) != 0 {
+			t.Fatalf("review gate problems with both active cards preserved: %v", problems)
+		}
+	})
+}

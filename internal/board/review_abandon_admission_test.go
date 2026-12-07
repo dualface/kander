@@ -150,8 +150,10 @@ func TestAbandonedOffPlanRunAndAddMembers(t *testing.T) {
 			name = "abandoned"
 		}
 		t.Run(name, func(t *testing.T) {
-			w := newMembersWorld(t, "probe-join-"+name, false)
-			run := strayFinished(t, w.root, w.second, "stray")
+			var run ReviewRun
+			w := newMembersWorldWithPrePlan(t, "probe-join-"+name, false, func(root, second string) {
+				run = strayFinished(t, root, second, "stray")
+			})
 			if abandon {
 				if err := AbandonReviewRunWithTransaction(w.root, abandonRequest(run.RunID)); err != nil {
 					t.Fatal(err)
@@ -176,8 +178,7 @@ func TestAbandonedOffPlanRunAndAddMembers(t *testing.T) {
 			if !abandon {
 				return
 			}
-			// Once the group has no active parallel unsealed plan, the refused card still gets a plan of its own that names the stray batch.
-			w.relocate(t, w.first, "archived")
+			// The refused card still gets a plan of its own that names the stray batch.
 			if err := CreateReviewPlan(w.root, strayAdoptingPlan(w.second, "probe-own")); err != nil {
 				t.Fatalf("the card got no plan of its own: %v", err)
 			}
@@ -191,8 +192,10 @@ func TestAbandonedOffPlanRunAndAddMembers(t *testing.T) {
 // A resolution on the plan cannot excuse the run of an added member: the facts of
 // the addition ignore every resolution of the plan.
 func TestAbandonedOffPlanResolutionDoesNotExcuseAnAddedMember(t *testing.T) {
-	w := newMembersWorld(t, "probe-resolved", false)
-	run := strayFinished(t, w.root, w.second, "stray")
+	var run ReviewRun
+	w := newMembersWorldWithPrePlan(t, "probe-resolved", false, func(root, second string) {
+		run = strayFinished(t, root, second, "stray")
+	})
 	if err := AbandonReviewRunWithTransaction(w.root, abandonRequest(run.RunID)); err != nil {
 		t.Fatal(err)
 	}

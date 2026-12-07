@@ -170,8 +170,9 @@ func requireRunMembers(tx *Transaction, batch ReviewBatch, ids []string) error {
 }
 
 // requireNoStrayBatch refuses a batch outside the plan of a member before the batch
-// exists. The done gate rejects such a run until extend-plan resolves its batch, and
-// the batch can never join the chain of the plan.
+// exists. It also refuses creating or running an off-plan batch for unplanned
+// members of a task group that already has an unsealed active plan, directing
+// them to join that plan with add_members instead.
 func requireNoStrayBatch(tx *Transaction, ids []string, batchID string) error {
 	for _, id := range ids {
 		p, exists, err := readTaskPlan(tx, id)
@@ -181,6 +182,13 @@ func requireNoStrayBatch(tx *Transaction, ids []string, batchID string) error {
 		if exists {
 			return reviewError(t("board.review_batch_outside_plan", batchID, id, p.PlanID))
 		}
+	}
+	group, free, _, parallel, _, err := groupPlanFacts(tx, ReviewPlan{TaskIDs: ids})
+	if err != nil {
+		return err
+	}
+	if group != "" && !free {
+		return parallelGroupPlanRefusal(group, parallel)
 	}
 	return nil
 }

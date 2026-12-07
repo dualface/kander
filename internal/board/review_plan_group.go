@@ -1,6 +1,8 @@
 package board
 
 import (
+	"errors"
+	"os"
 	"slices"
 	"strings"
 )
@@ -132,6 +134,64 @@ func planHasActiveMember(tx *Transaction, b Board, p ReviewPlan) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// adoptsPreExistingStrayBatches reports whether p is an unsealed plan that
+// exclusively adopts pre-existing unplanned batches (PlanID == "") whose
+// recorded bindings match p.Batches and that cover every member of p.
+// New off-plan runs while an unsealed active group plan exists are blocked up
+// front by requireNoStrayBatch; this narrow admission prevents a deadlock when
+// a pre-existing off-plan run already blocks add_members while preserving every
+// original record and keeping all review obligations in force.
+func adoptsPreExistingStrayBatches(tx *Transaction, p ReviewPlan) (bool, error) {
+	if p.Sealed || len(p.Batches) == 0 || len(p.TaskIDs) == 0 {
+		return false, nil
+	}
+	adopted := map[string]bool{}
+	for _, b := range p.Batches {
+		var existing ReviewBatch
+		exists, err := readReviewJSON(tx, reviewBatchName(b.BatchID), &existing)
+		if err != nil {
+			return false, err
+		}
+		if !exists || existing.PlanID != "" {
+			return false, nil
+		}
+		if len(differingBatchFields(existing, b, p.ReportLanguage)) > 0 {
+			return false, nil
+		}
+		adopted[b.BatchID] = true
+	}
+	index := tx.reviewRuns()
+	if errors.Is(index.err, os.ErrNotExist) {
+		return false, nil
+	}
+	if index.err != nil {
+		return false, index.err
+	}
+	hasStrayRun := map[string]bool{}
+	for i := range index.entries {
+		entry := &index.entries[i]
+		if !entry.valid {
+			return false, reviewError("invalid run entry")
+		}
+		entry.load(tx)
+		if entry.err != nil {
+			return false, entry.err
+		}
+		if !entry.exists {
+			return false, reviewError("missing run")
+		}
+		if !adopted[entry.run.BatchID] {
+			continue
+		}
+		for _, id := range p.TaskIDs {
+			if containsID(entry.run.TaskIDs, id) {
+				hasStrayRun[id] = true
+			}
+		}
+	}
+	return len(hasStrayRun) == len(p.TaskIDs), nil
 }
 
 func parallelGroupPlanRefusal(group string, parallel []string) error {

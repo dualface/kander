@@ -260,8 +260,17 @@ func createReviewPlan(root string, p ReviewPlan, restrictNewShape bool, attest B
 				return err
 			}
 			if !groupFree {
-				refusal = parallelGroupPlanRefusal(group, parallel)
-			} else if p.Sealed && !groupCovered {
+				adopts, e := adoptsPreExistingStrayBatches(tx, p)
+				if e != nil {
+					return e
+				}
+				if adopts {
+					groupFree = true
+				} else {
+					refusal = parallelGroupPlanRefusal(group, parallel)
+				}
+			}
+			if groupFree && p.Sealed && !groupCovered {
 				refusal = unplannedGroupMembersRefusal(group, unplanned)
 			}
 		}

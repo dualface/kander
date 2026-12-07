@@ -27,10 +27,18 @@ type membersWorld struct {
 }
 
 func newMembersWorld(t *testing.T, slug string, sealed bool) *membersWorld {
+	return newMembersWorldWithPrePlan(t, slug, sealed, nil)
+}
+
+func newMembersWorldWithPrePlan(t *testing.T, slug string, sealed bool, beforePlan func(root, second string)) *membersWorld {
 	t.Helper()
 	useEnglish(t)
 	root := tempBoard(t)
 	w := &membersWorld{root: root, first: gateCard(t, root, slug+"-a")}
+	if beforePlan != nil {
+		w.second = gateCard(t, root, slug+"-b")
+		beforePlan(root, w.second)
+	}
 	p := ReviewPlan{Schema: 1, Sealed: sealed, PlanID: "plan-" + slug, Author: "coordinator", Basis: "fixture", CWD: "/repo", TaskIDs: []string{w.first}, Batches: []ReviewPlanBatch{
 		{BatchID: "first", TaskIDs: []string{w.first}, Base: sha("a"), TargetCommit: sha("b"), Requirements: noReviewRequirements()},
 	}}
@@ -40,7 +48,9 @@ func newMembersWorld(t *testing.T, slug string, sealed bool) *membersWorld {
 	if _, err := deadEndClose(t, root, "first", map[string]ReviewRoleConclusion{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	w.second = gateCard(t, root, slug+"-b")
+	if w.second == "" {
+		w.second = gateCard(t, root, slug+"-b")
+	}
 	w.candidate = w.second
 	w.plan.PlanID = p.PlanID
 	w.refresh(t)
@@ -336,26 +346,27 @@ func TestAddMembersTakesABatchBeforeTheSeal(t *testing.T) {
 }
 
 func TestAddMembersRefusals(t *testing.T) {
-	stray := func(t *testing.T, w *membersWorld) {
-		in := archiveInput([]string{w.second}, "stray-run", "PMQA")
+	stray := func(t *testing.T, root, second string) {
+		in := archiveInput([]string{second}, "stray-run", "PMQA")
 		in.BatchID, in.Base, in.Commit = "stray", sha("b"), sha("c")
-		run, _, err := PrepareReviewRun(w.root, in, archiveRequirements(), nil, archiveOriginals(), "test")
+		run, _, err := PrepareReviewRun(root, in, archiveRequirements(), nil, archiveOriginals(), "test")
 		if err != nil {
 			t.Fatal(err)
 		}
 		run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-		if run, err = FinalizeReviewRun(w.root, run, structuredReport(emptyFindings())); err != nil {
+		if run, err = FinalizeReviewRun(root, run, structuredReport(emptyFindings())); err != nil {
 			t.Fatal(err)
 		}
-		publishRun(t, w.root, run.RunID)
+		publishRun(t, root, run.RunID)
 	}
 	cases := []struct {
-		name    string
-		sealed  bool
-		pointer string
-		setup   func(t *testing.T, w *membersWorld)
-		add     func(w *membersWorld) []string
-		want    func(w *membersWorld) []string
+		name       string
+		sealed     bool
+		pointer    string
+		beforePlan func(t *testing.T, root, second string)
+		setup      func(t *testing.T, w *membersWorld)
+		add        func(w *membersWorld) []string
+		want       func(w *membersWorld) []string
 	}{
 		{name: "sealed plan", sealed: true, want: func(w *membersWorld) []string { return []string{w.plan.PlanID, "is sealed"} }},
 		{name: "backlog", setup: func(t *testing.T, w *membersWorld) { w.relocate(t, w.second, "backlog") }, want: func(w *membersWorld) []string { return []string{w.second, "is in backlog"} }},
@@ -384,7 +395,7 @@ func TestAddMembersRefusals(t *testing.T) {
 		{name: "member exclusion", setup: func(t *testing.T, w *membersWorld) {
 			w.writeGroup(t, exclusionName(w.second), ReviewExclusion{Schema: 1, ExclusionID: "exclusion-1", TaskID: w.second})
 		}, want: func(w *membersWorld) []string { return []string{w.second, "member exclusion record"} }},
-		{name: "run outside the plan", setup: stray, want: func(w *membersWorld) []string { return []string{w.second, "batch stray"} }},
+		{name: "run outside the plan", beforePlan: stray, want: func(w *membersWorld) []string { return []string{w.second, "batch stray"} }},
 		{name: "another report language", setup: func(t *testing.T, w *membersWorld) { w.setMetadata(t, w.second, FieldLanguage, "en") }, want: func(w *membersWorld) []string {
 			return []string{w.second, "reports in en", "reports in zh-CN"}
 		}},
@@ -393,7 +404,11 @@ func TestAddMembersRefusals(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			w := newMembersWorld(t, "members-refuse", c.sealed)
+			var pre func(root, second string)
+			if c.beforePlan != nil {
+				pre = func(root, second string) { c.beforePlan(t, root, second) }
+			}
+			w := newMembersWorldWithPrePlan(t, "members-refuse", c.sealed, pre)
 			if c.setup != nil {
 				c.setup(t, w)
 			}
