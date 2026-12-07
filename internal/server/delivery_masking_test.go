@@ -388,6 +388,17 @@ func TestHasPublishedDeliveryFailsClosedOnInvalidOrDamagedRecords(t *testing.T) 
 		}
 		return out
 	}
+	// injectRawFields inserts raw JSON key/value fragments at the start of the
+	// serialized object (used to construct duplicate-key JSON payloads).
+	injectRawFields := func(t *testing.T, v api.DeliveryEvidence, prefix string) []byte {
+		t.Helper()
+		v.Purpose = ""
+		raw := marshalJSON(t, v)
+		if len(raw) < 2 || raw[0] != '{' {
+			t.Fatalf("unexpected JSON object: %s", raw)
+		}
+		return append([]byte("{"+prefix+","), raw[1:]...)
+	}
 
 	cases := []struct {
 		name     string
@@ -487,6 +498,42 @@ func TestHasPublishedDeliveryFailsClosedOnInvalidOrDamagedRecords(t *testing.T) 
 			corrupt: func(t *testing.T, groupDir, projectID, taskID string) {
 				v := validBaseline(projectID, taskID, commitA, 1)
 				writeRaw(t, filepath.Join(groupDir, "deliveries", taskID, "latest.json"), marshalNullPurpose(t, v))
+			},
+		},
+		{
+			name:     "latest_duplicate_null_then_baseline",
+			wantCode: api.CodeEvidenceIncomplete,
+			corrupt: func(t *testing.T, groupDir, projectID, taskID string) {
+				v := validBaseline(projectID, taskID, commitA, 1)
+				raw := injectRawFields(t, v, `"purpose":null,"purpose":"baseline"`)
+				writeRaw(t, filepath.Join(groupDir, "deliveries", taskID, "latest.json"), raw)
+			},
+		},
+		{
+			name:     "latest_duplicate_baseline_then_null",
+			wantCode: api.CodeEvidenceIncomplete,
+			corrupt: func(t *testing.T, groupDir, projectID, taskID string) {
+				v := validBaseline(projectID, taskID, commitA, 1)
+				raw := injectRawFields(t, v, `"purpose":"baseline","purpose":null`)
+				writeRaw(t, filepath.Join(groupDir, "deliveries", taskID, "latest.json"), raw)
+			},
+		},
+		{
+			name:     "latest_duplicate_delivery_then_baseline",
+			wantCode: api.CodeEvidenceIncomplete,
+			corrupt: func(t *testing.T, groupDir, projectID, taskID string) {
+				v := validBaseline(projectID, taskID, commitA, 1)
+				raw := injectRawFields(t, v, `"purpose":"delivery","purpose":"baseline"`)
+				writeRaw(t, filepath.Join(groupDir, "deliveries", taskID, "latest.json"), raw)
+			},
+		},
+		{
+			name:     "latest_dup_case_null_baseline",
+			wantCode: api.CodeEvidenceIncomplete,
+			corrupt: func(t *testing.T, groupDir, projectID, taskID string) {
+				v := validBaseline(projectID, taskID, commitA, 1)
+				raw := injectRawFields(t, v, `"Purpose":null,"purpose":"baseline"`)
+				writeRaw(t, filepath.Join(groupDir, "deliveries", taskID, "latest.json"), raw)
 			},
 		},
 		{

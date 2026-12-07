@@ -149,25 +149,48 @@ func (p *project) readDeliveryEvidence(rel string) (api.DeliveryEvidence, bool, 
 	return value, true, nil
 }
 
-// decodeDeliveryEvidence distinguishes an omitted purpose or empty string
-// (accepted for historical records) from an explicit JSON null (rejected).
+type strictDeliveryPurpose struct {
+	value string
+	seen  bool
+}
+
+func (p *strictDeliveryPurpose) UnmarshalJSON(data []byte) error {
+	if p.seen {
+		return apiError(api.CodeEvidenceIncomplete, "delivery evidence contains duplicate purpose fields")
+	}
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return apiError(api.CodeEvidenceIncomplete, "delivery evidence purpose must not be null")
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return err
+	}
+	if !validDeliveryPurpose(s) {
+		return apiError(api.CodeEvidenceIncomplete, "delivery evidence purpose is invalid")
+	}
+	p.value = s
+	p.seen = true
+	return nil
+}
+
+// decodeDeliveryEvidence validates every occurrence of purpose during JSON
+// decoding so an explicit null, duplicate purpose field, or invalid value
+// cannot be masked by a later valid value, while keeping omitted purpose and
+// empty string compatible for historical records.
 func decodeDeliveryEvidence(rel string, data []byte) (api.DeliveryEvidence, error) {
 	var raw struct {
 		api.DeliveryEvidence
-		RawPurpose json.RawMessage `json:"purpose"`
+		Purpose strictDeliveryPurpose `json:"purpose"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
+		var apiErr *api.Error
+		if errors.As(err, &apiErr) {
+			return api.DeliveryEvidence{}, err
+		}
 		return api.DeliveryEvidence{}, errors.Join(errors.New("control record "+rel+" is damaged"), err)
 	}
 	value := raw.DeliveryEvidence
-	if len(raw.RawPurpose) > 0 {
-		if bytes.Equal(bytes.TrimSpace(raw.RawPurpose), []byte("null")) {
-			return api.DeliveryEvidence{}, apiError(api.CodeEvidenceIncomplete, "delivery evidence purpose must not be null")
-		}
-		if err := json.Unmarshal(raw.RawPurpose, &value.Purpose); err != nil {
-			return api.DeliveryEvidence{}, errors.Join(errors.New("control record "+rel+" is damaged"), err)
-		}
-	}
+	value.Purpose = raw.Purpose.value
 	return value, nil
 }
 

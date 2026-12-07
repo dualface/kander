@@ -3,6 +3,7 @@
 package server_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,34 +39,62 @@ func TestDeliveredIndexFIFOFailsClosedWithoutBlocking(t *testing.T) {
 		t.Skip(err)
 	}
 
-	runBounded := func(label string, fn func() error) {
+	unblockFIFO := func() {
+		// Opening the write end non-blocking wakes a reader blocked in O_RDONLY
+		// open (or returns ENXIO when none is waiting) so the handler releases
+		// the project lock and exits before httptest.Server.Close runs.
+		if fd, err := unix.Open(fifo, unix.O_WRONLY|unix.O_NONBLOCK, 0); err == nil {
+			_ = unix.Close(fd)
+		}
+	}
+	// Registered after newFixture so LIFO cleanup runs it before f.http.Close.
+	t.Cleanup(unblockFIFO)
+
+	runBounded := func(label string, fn func(context.Context) error) {
 		t.Helper()
+		reqCtx, cancel := context.WithCancel(t.Context())
+		defer cancel()
 		done := make(chan error, 1)
-		go func() { done <- fn() }()
+		go func() { done <- fn(reqCtx) }()
 		select {
 		case err := <-done:
 			if err == nil {
 				t.Fatalf("%s must fail closed when delivered index is a FIFO", label)
 			}
 		case <-time.After(5 * time.Second):
+			// Wake the blocked FIFO open before canceling reqCtx so waiting on
+			// done confirms the server handler actually exited.
+			deadline := time.NewTimer(5 * time.Second)
+			defer deadline.Stop()
+			tick := time.NewTicker(20 * time.Millisecond)
+			defer tick.Stop()
+			unblockFIFO()
+		drain:
+			for {
+				select {
+				case <-done:
+					break drain
+				case <-tick.C:
+					unblockFIFO()
+				case <-deadline.C:
+					cancel()
+					break drain
+				}
+			}
 			t.Fatalf("%s blocked past the bound on a FIFO delivered index", label)
 		}
 	}
 
-	ctx := t.Context()
-	runBounded("taskIntegration", func() error {
-		view, err := a.TaskIntegration(ctx, card.TaskID)
-		if err == nil && view.Phase == "not-applicable" {
-			return nil
-		}
+	runBounded("taskIntegration", func(ctx context.Context) error {
+		_, err := a.TaskIntegration(ctx, card.TaskID)
 		return err
 	})
-	runBounded("completionIntegration", func() error {
+	runBounded("completionIntegration", func(ctx context.Context) error {
 		_, err := f.srv.CompletionEvidence(a.ID(), card.TaskID, g1.Claim.Generation)
 		return err
 	})
 	proof := &client.Claim{Token: g1.Token, Generation: g1.Claim.Generation}
-	runBounded("move done", func() error {
+	runBounded("move done", func(ctx context.Context) error {
 		_, err := a.Move(ctx, "fifo-done", card.TaskID, api.Move{State: "done", Result: "completed"}, proof)
 		return err
 	})
