@@ -46,6 +46,13 @@ kander install
 - On a host with a Homebrew kander, its link is the global entry: the services and a detached background worker start it, the binary copy is never offered or performed, and the version refresh and the startup install check run only from it.
 - Another binary beside a Homebrew kander (any other file, including `~/.local/bin/kander`) stops `kander install` before the wizard, also without a terminal: it prints the running binary and the Homebrew kander with their versions, `brew update && brew upgrade <formula>` (`kander` or `kander-beta`), and `<Homebrew link> install`, writes nothing (it also leaves an empty project overlay in place while it reads the language), and exits with status 1. The board's update check names the same brew command and never replaces that binary. Without a Homebrew kander, install, the copy, and the self-update are unchanged.
 
+### WinGet Kander
+
+- A WinGet kander is the `kander.exe` of the portable package `Dualface.Kander` (releases) or `Dualface.Kander.Beta` (prereleases) in a package directory `<package ID>_<source ID>` directly below a default WinGet package root: `%LOCALAPPDATA%\Microsoft\WinGet\Packages` or `%ProgramFiles%\WinGet\Packages`. The running binary counts when it resolves there (for example through the `kander` alias in `WinGet\Links`); otherwise Kander searches the roots, `Dualface.Kander` before `Dualface.Kander.Beta`, reading only file metadata; it never runs the binary or `winget`. A root moved with `winget install --location` or the `portablePackageUserRoot`/`portablePackageMachineRoot` settings is not recognized, and such a kander counts as a direct install. Only Windows has one.
+- On a host with a WinGet kander, after a Homebrew kander, its package executable is the global entry: the services and a detached background worker start it, and the binary copy is never offered or performed.
+- A running WinGet kander never replaces itself. The board's update check announces a newer release of its package's channel with `winget upgrade --id <package ID>`, no key applies it, and a package that does not publish the running version's channel never checks. Another binary beside a WinGet kander keeps its own update behavior.
+- `winget` cannot replace or remove `kander.exe` while a kander process runs it: before `winget upgrade` or `winget uninstall`, quit every kander and remove the services with `kander service uninstall worker` (and `server`); after an upgrade, `kander doctor` installs them again. Run `kander uninstall` before `winget uninstall`.
+
 ## Output
 
 - Interactive prompts, then the doctor report (with the `kander init` example in its result) and the global entry. `--json` is refused with `interactive_required` and exit status 2 before anything is written.
