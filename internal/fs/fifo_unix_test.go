@@ -76,3 +76,10 @@ func TestRemoveRegularFileIfExistsRefusesFIFOWithoutBlocking(t *testing.T) {
 		return err
 	})
 }
+
+func TestReadRegularFileRefusesFIFOWithoutBlocking(t *testing.T) {
+	requireFIFORefusal(t, func(root, path string) error {
+		_, err := ReadRegularFile(root, path)
+		return err
+	})
+}

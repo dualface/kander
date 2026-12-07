@@ -198,13 +198,16 @@ func writeAllFD(fd int, data []byte) error {
 }
 
 // ReadRegularFile reads a regular file relative to a protected root without following links.
+// The leaf opens non-blocking so a FIFO or another special file fails
+// requireRegular instead of hanging the caller; O_NONBLOCK is a no-op on
+// regular files.
 func ReadRegularFile(root, path string) ([]byte, error) {
 	parent, err := openPosixParent(root, path)
 	if err != nil {
 		return nil, err
 	}
 	defer parent.close()
-	fd, err := openat(parent.parentFD, parent.name, unix.O_RDONLY, 0)
+	fd, err := openat(parent.parentFD, parent.name, unix.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, mapOpenErr("read", parent.path, err)
 	}

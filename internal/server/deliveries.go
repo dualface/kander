@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -135,13 +137,46 @@ func (p *project) latestDelivery(task string) (*api.DeliveryEvidence, error) {
 	return &value, nil
 }
 
+func (p *project) readDeliveryEvidence(rel string) (api.DeliveryEvidence, bool, error) {
+	data, ok, err := fs.ReadRegularFileIfExists(p.root, filepath.Join(p.root, rel))
+	if err != nil || !ok {
+		return api.DeliveryEvidence{}, false, err
+	}
+	value, err := decodeDeliveryEvidence(rel, data)
+	if err != nil {
+		return api.DeliveryEvidence{}, true, err
+	}
+	return value, true, nil
+}
+
+// decodeDeliveryEvidence distinguishes an omitted purpose or empty string
+// (accepted for historical records) from an explicit JSON null (rejected).
+func decodeDeliveryEvidence(rel string, data []byte) (api.DeliveryEvidence, error) {
+	var raw struct {
+		api.DeliveryEvidence
+		RawPurpose json.RawMessage `json:"purpose"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return api.DeliveryEvidence{}, errors.Join(errors.New("control record "+rel+" is damaged"), err)
+	}
+	value := raw.DeliveryEvidence
+	if len(raw.RawPurpose) > 0 {
+		if bytes.Equal(bytes.TrimSpace(raw.RawPurpose), []byte("null")) {
+			return api.DeliveryEvidence{}, apiError(api.CodeEvidenceIncomplete, "delivery evidence purpose must not be null")
+		}
+		if err := json.Unmarshal(raw.RawPurpose, &value.Purpose); err != nil {
+			return api.DeliveryEvidence{}, errors.Join(errors.New("control record "+rel+" is damaged"), err)
+		}
+	}
+	return value, nil
+}
+
 // hasPublishedDelivery reports whether task has ever published a non-baseline
 // delivery. It checks the monotonic index first, then falls back to latest,
 // per-commit deliveries, and delivery-history for pre-upgrade disks. Any
 // damaged, unreadable, invalid, or non-regular JSON entry fails closed.
 func (p *project) hasPublishedDelivery(task string) (bool, error) {
-	var value api.DeliveryEvidence
-	found, err := readJSON(p.root, servicePath(deliveredPath(task)), &value)
+	value, found, err := p.readDeliveryEvidence(servicePath(deliveredPath(task)))
 	if err != nil {
 		return false, err
 	}
@@ -151,12 +186,12 @@ func (p *project) hasPublishedDelivery(task string) (bool, error) {
 		}
 		return true, nil
 	}
-	latest, err := p.latestDelivery(task)
+	latest, found, err := p.readDeliveryEvidence(servicePath(deliveryPath(task, "latest")))
 	if err != nil {
 		return false, err
 	}
-	if latest != nil {
-		if err := p.validateDeliveryEvidence(task, *latest, false); err != nil {
+	if found {
+		if err := p.validateDeliveryEvidence(task, latest, false); err != nil {
 			return false, err
 		}
 		if latest.Purpose != "baseline" {
@@ -195,8 +230,7 @@ func (p *project) scanDeliveryDir(task, relDir, skipName string) (bool, error) {
 		if entry.Kind != fs.KindFile {
 			return false, apiError(api.CodeEvidenceIncomplete, "delivery directory contains a non-file json entry")
 		}
-		var value api.DeliveryEvidence
-		found, err := readJSON(p.root, filepath.Join(relDir, entry.Name), &value)
+		value, found, err := p.readDeliveryEvidence(filepath.Join(relDir, entry.Name))
 		if err != nil {
 			return false, err
 		}

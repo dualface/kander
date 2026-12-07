@@ -253,14 +253,17 @@ func TestLegacyDiskWithoutDeliveredIndexBlocksNoDeliveryCompletion(t *testing.T)
 	commitB := strings.Repeat("b", 40)
 
 	cases := []struct {
-		name         string
-		firstPurpose string
-		secondCommit string
-		sameSHABase  string
+		name               string
+		firstPurpose       string
+		secondCommit       string
+		sameSHABase        string
+		isolateLatestOnly  bool
+		explicitEmptyField bool
 	}{
 		{name: "prior_delivery_in_deliveries_dir", firstPurpose: "delivery", secondCommit: commitB, sameSHABase: commitB},
 		{name: "prior_delivery_in_history_dir", firstPurpose: "delivery", secondCommit: commitA},
-		{name: "prior_empty_purpose_in_latest_only", firstPurpose: "", secondCommit: ""},
+		{name: "prior_empty_purpose_in_latest_only", firstPurpose: "", isolateLatestOnly: true},
+		{name: "prior_explicit_empty_string_in_latest_only", firstPurpose: "", isolateLatestOnly: true, explicitEmptyField: true},
 	}
 
 	for _, tc := range cases {
@@ -280,14 +283,50 @@ func TestLegacyDiskWithoutDeliveredIndexBlocksNoDeliveryCompletion(t *testing.T)
 				publishEvidence(t, b, g2, tc.secondCommit, "baseline", "g2-baseline")
 				activeProject, activeGrant = b, g2
 			}
+			prepareCompletableCard(t, activeProject, activeGrant)
+			closeNoDeliveryPlan(t, activeProject, activeGrant, tc.sameSHABase)
+
+			groupDir := serviceGroupDir(t, f, a.ID())
 			// Simulate a pre-upgrade server disk by removing delivered/<task>.json.
-			deliveredFile := filepath.Join(serviceGroupDir(t, f, a.ID()), "delivered", card.TaskID+".json")
+			deliveredFile := filepath.Join(groupDir, "delivered", card.TaskID+".json")
 			if err := os.Remove(deliveredFile); err != nil {
 				t.Fatal(err)
 			}
-
-			prepareCompletableCard(t, activeProject, activeGrant)
-			closeNoDeliveryPlan(t, activeProject, activeGrant, tc.sameSHABase)
+			if tc.isolateLatestOnly {
+				// Remove the per-commit copy so latest.json is the sole real-delivery source on disk.
+				if err := os.Remove(filepath.Join(groupDir, "deliveries", card.TaskID, commitA+".json")); err != nil {
+					t.Fatal(err)
+				}
+				if tc.explicitEmptyField {
+					latestPath := filepath.Join(groupDir, "deliveries", card.TaskID, "latest.json")
+					raw, err := os.ReadFile(latestPath)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var obj map[string]any
+					if err := json.Unmarshal(raw, &obj); err != nil {
+						t.Fatal(err)
+					}
+					obj["purpose"] = ""
+					updated, err := json.MarshalIndent(obj, "", "  ")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(latestPath, append(updated, '\n'), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				entries, err := os.ReadDir(filepath.Join(groupDir, "deliveries", card.TaskID))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(entries) != 1 || entries[0].Name() != "latest.json" {
+					t.Fatalf("expected latest.json as sole file in deliveries/%s, got %d entries", card.TaskID, len(entries))
+				}
+				if _, err := os.Stat(filepath.Join(groupDir, "delivery-history", card.TaskID)); !os.IsNotExist(err) {
+					t.Fatalf("expected no delivery-history for latest-only isolation, got %v", err)
+				}
+			}
 
 			ctx := t.Context()
 			if view, err := activeProject.TaskIntegration(ctx, card.TaskID); !api.IsCode(err, api.CodeNotFound) {
@@ -335,6 +374,20 @@ func TestHasPublishedDeliveryFailsClosedOnInvalidOrDamagedRecords(t *testing.T) 
 		}
 		return raw
 	}
+	marshalNullPurpose := func(t *testing.T, v api.DeliveryEvidence) []byte {
+		t.Helper()
+		raw := marshalJSON(t, v)
+		var obj map[string]any
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			t.Fatal(err)
+		}
+		obj["purpose"] = nil
+		out, err := json.Marshal(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
 
 	cases := []struct {
 		name     string
@@ -361,6 +414,14 @@ func TestHasPublishedDeliveryFailsClosedOnInvalidOrDamagedRecords(t *testing.T) 
 				v := validBaseline(projectID, taskID, commitA, 1)
 				v.Purpose = "unexpected"
 				writeRaw(t, filepath.Join(groupDir, "delivered", taskID+".json"), marshalJSON(t, v))
+			},
+		},
+		{
+			name:     "delivered_null_purpose",
+			wantCode: api.CodeEvidenceIncomplete,
+			corrupt: func(t *testing.T, groupDir, projectID, taskID string) {
+				v := validBaseline(projectID, taskID, commitA, 1)
+				writeRaw(t, filepath.Join(groupDir, "delivered", taskID+".json"), marshalNullPurpose(t, v))
 			},
 		},
 		{
@@ -421,6 +482,14 @@ func TestHasPublishedDeliveryFailsClosedOnInvalidOrDamagedRecords(t *testing.T) 
 			},
 		},
 		{
+			name:     "latest_null_purpose",
+			wantCode: api.CodeEvidenceIncomplete,
+			corrupt: func(t *testing.T, groupDir, projectID, taskID string) {
+				v := validBaseline(projectID, taskID, commitA, 1)
+				writeRaw(t, filepath.Join(groupDir, "deliveries", taskID, "latest.json"), marshalNullPurpose(t, v))
+			},
+		},
+		{
 			name: "deliveries_corrupt_json",
 			corrupt: func(t *testing.T, groupDir, _, taskID string) {
 				writeRaw(t, filepath.Join(groupDir, "deliveries", taskID, commitB+".json"), []byte("{corrupt"))
@@ -433,6 +502,14 @@ func TestHasPublishedDeliveryFailsClosedOnInvalidOrDamagedRecords(t *testing.T) 
 				v := validBaseline(projectID, taskID, commitB, 1)
 				v.Purpose = "mystery"
 				writeRaw(t, filepath.Join(groupDir, "deliveries", taskID, commitB+".json"), marshalJSON(t, v))
+			},
+		},
+		{
+			name:     "deliveries_null_purpose",
+			wantCode: api.CodeEvidenceIncomplete,
+			corrupt: func(t *testing.T, groupDir, projectID, taskID string) {
+				v := validBaseline(projectID, taskID, commitB, 1)
+				writeRaw(t, filepath.Join(groupDir, "deliveries", taskID, commitB+".json"), marshalNullPurpose(t, v))
 			},
 		},
 		{
@@ -457,6 +534,14 @@ func TestHasPublishedDeliveryFailsClosedOnInvalidOrDamagedRecords(t *testing.T) 
 				v := validBaseline(projectID, taskID, commitB, 1)
 				v.Purpose = "mystery"
 				writeRaw(t, filepath.Join(groupDir, "delivery-history", taskID, "unknown.json"), marshalJSON(t, v))
+			},
+		},
+		{
+			name:     "history_null_purpose",
+			wantCode: api.CodeEvidenceIncomplete,
+			corrupt: func(t *testing.T, groupDir, projectID, taskID string) {
+				v := validBaseline(projectID, taskID, commitB, 1)
+				writeRaw(t, filepath.Join(groupDir, "delivery-history", taskID, "null-purpose.json"), marshalNullPurpose(t, v))
 			},
 		},
 		{
