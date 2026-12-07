@@ -136,4 +136,5 @@ kander
 - [ste-zh](https://github.com/dualface/ste-zh)：ASD-STE100 の原則に沿って Agent に簡体字中国語で結果を報告させるスキル。結論を先に、状態語を固定し、検証の有無を明記。
 - [ste-zht](https://github.com/dualface/ste-zht)：ASD-STE100 に基づく Agent 報告スキルの繁体字中国語版。
 - [Ullage](https://github.com/dualface/ullage-cli)：Claude、ChatGPT、Grok、Cursor などのサブスクリプション使用量を確認するローカルデーモン + CLI。
+- [ullage-win](https://github.com/dualface/ullage-win)：Ullage デーモンから取得したサブスクリプション残量を常時表示する Windows フローティングウィジェット。
 - [ask-user-question](https://github.com/dualface/ask-user-question)：ユーザーに判断を求めるときに構造化質問ツールを使わせるスキル。ツールが使えない場合は固定の番号形式で選択肢を示す。

@@ -136,4 +136,5 @@ Created by **dualface** — [Homepage](https://dualface.dev/) | [X (@dualface)](
 - [ste-zh](https://github.com/dualface/ste-zh): an agent skill that makes agents report results in Simplified Chinese by ASD-STE100 principles: conclusion first, fixed status words, explicit verification state.
 - [ste-zht](https://github.com/dualface/ste-zht): Traditional Chinese (繁體中文) edition of the ASD-STE100 agent reporting skill.
 - [Ullage](https://github.com/dualface/ullage-cli): a local daemon and CLI that shows subscription usage for Claude, ChatGPT, Grok, Cursor, and more.
+- [ullage-win](https://github.com/dualface/ullage-win): a floating Windows desktop widget that displays subscription usage from your Ullage daemon.
 - [ask-user-question](https://github.com/dualface/ask-user-question): an agent skill that makes agents ask you to decide through their structured question tool, with a numbered text format as the fallback.
