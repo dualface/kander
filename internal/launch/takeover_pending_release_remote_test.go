@@ -13,8 +13,8 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
-	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/i18n"
 	"github.com/dualface/kander/v2/internal/remote"
 )
@@ -29,8 +29,48 @@ func (f *unresumableFixture) editStateTask(edit func(*api.Task)) {
 	f.route.stateTaskEdit = edit
 }
 
-// newLauncherlessTakeoverFixture builds a standalone card whose current execution is a
-// launcherless takeover/pending recorded by kander move --owner --decision on this host.
+// takeOverWithoutLauncher records a legacy launcherless takeover/pending directly via
+// Project.Takeover (with Start == nil) and saves the local credential on this host, matching what
+// earlier v2 clients left behind before real /reclaim existed.
+func (f *unresumableFixture) takeOverWithoutLauncher(t *testing.T, executionID string) remote.Credential {
+	t.Helper()
+	if executionID == "" {
+		executionID = remote.NewExecutionID()
+	}
+	current, err := f.session.Project.Show(t.Context(), f.card.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expectedGen uint64
+	if current.Claim != nil {
+		expectedGen = current.Claim.Generation
+	}
+	grant, err := f.session.Project.Takeover(t.Context(), client.NewKey(), f.card.TaskID, api.ClaimRequest{
+		BranchMode:         "main-develop",
+		PolicyRevision:     f.session.PolicyRevision(),
+		ClientID:           f.session.Client.ClientID(),
+		ExecutionID:        executionID,
+		Owner:              "claude",
+		Decision:           launcherlessTakeoverDecision,
+		ExpectedRevision:   current.Revision,
+		ExpectedGeneration: expectedGen,
+	})
+	if err != nil {
+		t.Fatalf("Project.Takeover without Start: %v", err)
+	}
+	credential := remote.Credential{
+		ServerURL: f.session.ServerURL, ClientID: f.session.Client.ClientID(), ProjectID: f.session.Info.ID,
+		TaskID: grant.Task.TaskID, ExecutionID: executionID, Generation: grant.Claim.Generation, Token: grant.Token,
+		RenewInterval: grant.RenewInterval, TTL: grant.TTL, RenewedAt: time.Now().UTC(),
+	}
+	if err := f.session.SaveCredential(credential); err != nil {
+		t.Fatal(err)
+	}
+	return credential
+}
+
+// newLauncherlessTakeoverFixture builds a standalone card whose current execution is a legacy
+// launcherless takeover/pending recorded via Project.Takeover without Start on this host.
 func newLauncherlessTakeoverFixture(t *testing.T, slug string, beforeLapse func(*unresumableFixture, *client.Project, client.Claim)) (*unresumableFixture, remote.Credential) {
 	t.Helper()
 	offset := lateFailureClock(t)
@@ -40,23 +80,18 @@ func newLauncherlessTakeoverFixture(t *testing.T, slug string, beforeLapse func(
 		beforeLapse(f, otherProject, otherProof)
 	}
 	offset.Store(int64(api.DefaultTTL + time.Minute))
-	code, stdout, stderr := commandtest.Capture(func() int {
-		return commandtest.Run(remote.NewMoveCommand(), f.card.TaskID, "working", "--owner", "claude", "--decision", launcherlessTakeoverDecision)
-	})
-	if code != 0 {
-		t.Fatalf("move --owner --decision: exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-	}
+	credential := f.takeOverWithoutLauncher(t, "")
 	record := f.record(t)
 	if record.Kind != board.ExecutionTakeover || record.Status != board.ExecutionPending || record.Session != "" || record.Window != "" {
-		t.Fatalf("record after move --owner --decision: %+v", record)
+		t.Fatalf("record after launcherless takeover: %+v", record)
 	}
 	claim := claimOf(t, f.session, f.card.TaskID)
 	if claim.Status != api.ClaimActive || claim.ClientID != f.session.Client.ClientID() {
-		t.Fatalf("claim after move --owner --decision: %+v", claim)
+		t.Fatalf("claim after launcherless takeover: %+v", claim)
 	}
-	credential, found, err := f.session.Credential(f.card.TaskID)
-	if err != nil || !found || credential.Window != "" || credential.Session != "" || credential.AgentPID != 0 {
-		t.Fatalf("credential after move --owner --decision: found=%t err=%v %+v", found, err, credential)
+	loaded, found, err := f.session.Credential(f.card.TaskID)
+	if err != nil || !found || loaded.Window != "" || loaded.Session != "" || loaded.AgentPID != 0 {
+		t.Fatalf("credential after launcherless takeover: found=%t err=%v %+v", found, err, loaded)
 	}
 	return f, credential
 }
@@ -329,6 +364,76 @@ func TestLauncherlessTakeoverReleaseCounterExamples(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "launch-receipt-empty-task-id",
+			breakCondition: func(t *testing.T, f *unresumableFixture, c remote.Credential) {
+				journal, _, err := f.session.BeginActionGated("task-launch", "empty-task-id-receipt", true, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				journal.Value.ExecutionID, journal.Value.TaskID = c.ExecutionID, ""
+				journal.Value.Phase, journal.Value.AgentCommand = "launching", remote.AgentCommandPending
+				if err := journal.Save(); err != nil {
+					t.Fatal(err)
+				}
+				if err := journal.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if proof, err := f.session.TaskLaunchStopProof(t.Context(), c); err != nil || proof.Reason != remote.LaunchProofAmbiguous {
+					t.Fatalf("unexpected receipt proof: %+v %v", proof, err)
+				}
+			},
+		},
+		{
+			name: "launch-receipt-other-task-plus-corrupt",
+			breakCondition: func(t *testing.T, f *unresumableFixture, c remote.Credential) {
+				journal, _, err := f.session.BeginActionGated("task-launch", "other-task-corrupt-sibling", true, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				journal.Value.ExecutionID, journal.Value.TaskID = c.ExecutionID, "20261205-other-card-task"
+				journal.Value.Phase, journal.Value.AgentCommand = "complete", remote.AgentCommandSent
+				if err := journal.Save(); err != nil {
+					t.Fatal(err)
+				}
+				if err := journal.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(filepath.Dir(journal.Path), "corrupt.json"), []byte("{invalid"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if proof, err := f.session.TaskLaunchStopProof(t.Context(), c); err != nil || proof.Reason != remote.LaunchProofAmbiguous {
+					t.Fatalf("unexpected receipt proof: %+v %v", proof, err)
+				}
+			},
+		},
+		{
+			name: "launch-receipt-this-and-other-task",
+			breakCondition: func(t *testing.T, f *unresumableFixture, c remote.Credential) {
+				for _, item := range []struct {
+					logical, taskID string
+				}{
+					{"other-task-shared-exec", "20261205-other-card-task"},
+					{"this-task-shared-exec", f.card.TaskID},
+				} {
+					journal, _, err := f.session.BeginActionGated("task-launch", item.logical, true, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					journal.Value.ExecutionID, journal.Value.TaskID = c.ExecutionID, item.taskID
+					journal.Value.Phase, journal.Value.AgentCommand = "launching", remote.AgentCommandSent
+					if err := journal.Save(); err != nil {
+						t.Fatal(err)
+					}
+					if err := journal.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if proof, err := f.session.TaskLaunchStopProof(t.Context(), c); err != nil || proof.Reason != remote.LaunchProofCommandSent {
+					t.Fatalf("unexpected receipt proof: %+v %v", proof, err)
+				}
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, credential := newLauncherlessTakeoverFixture(t, "takeover-ce-"+tc.name, nil)
@@ -342,17 +447,81 @@ func TestLauncherlessTakeoverReleaseCounterExamples(t *testing.T) {
 	}
 }
 
+func TestLauncherlessTakeoverWithOtherTaskLaunchReceipt(t *testing.T) {
+	for _, locked := range []bool{false, true} {
+		name := "unlocked"
+		if locked {
+			name = "locked"
+		}
+		t.Run(name, func(t *testing.T) {
+			f, cred := newLauncherlessTakeoverFixture(t, "takeover-other-receipt-"+name, nil)
+			// Simulate a launch receipt on this host belonging to another task that
+			// shared KANDER_EXECUTION_ID with this legacy launcherless takeover.
+			t.Setenv(remote.EnvExecutionID, cred.ExecutionID)
+			journal, _, err := f.session.BeginActionGated("task-launch", "other-task-"+name, true, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			journal.Value.ExecutionID = cred.ExecutionID
+			journal.Value.TaskID = "20261205-other-card-task"
+			journal.Value.Phase = "launching"
+			journal.Value.AgentCommand = remote.AgentCommandSent
+			if err := journal.Save(); err != nil {
+				t.Fatal(err)
+			}
+			receiptPath := journal.Path
+			if err := journal.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if locked {
+				lockFile, err := fs.OpenLockFile(f.session.Home, receiptPath+".lock")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lockFile.Close()
+				held, err := fs.LockExclusive(lockFile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer held.Unlock()
+			}
+			// TaskLaunchStopProof itself always remains fail-closed (Stopped == false).
+			proof, err := f.session.TaskLaunchStopProof(t.Context(), cred)
+			if err != nil || proof.Stopped || proof.Reason != remote.LaunchProofOtherTask {
+				t.Fatalf("TaskLaunchStopProof: %+v %v", proof, err)
+			}
+
+			// --adopt, --agent, and native resume all recognize the legacy launcherless takeover
+			// and give the 4-step release-first refusal without probing.
+			want := config.Text("remote.launcherless_takeover_release_first", f.card.TaskID)
+			for _, args := range [][]string{
+				{"--adopt", "--decision", launcherlessTakeoverDecision},
+				{"--agent", "codex", "--decision", launcherlessTakeoverDecision, "--message", "Take over"},
+				{"--decision", launcherlessTakeoverDecision, "--message", "Continue"},
+			} {
+				probe := stubProbe(t, observedAs("stopped", false))
+				code, stdout, stderr := f.resume(args...)
+				if code != 1 || strings.TrimSpace(stderr) != "kander: "+want {
+					t.Fatalf("resume %q: exit %d\nstdout=%s\nstderr=%s", args, code, stdout, stderr)
+				}
+				if probe.calls.Load() != 0 {
+					t.Fatalf("resume %q ran %d probes", args, probe.calls.Load())
+				}
+			}
+
+			// --release succeeds despite the other task's launch receipt (unlocked or locked).
+			f.release(t)
+		})
+	}
+}
+
 func TestLauncherlessTakeoverGroupMemberKeepsTheProbe(t *testing.T) {
 	offset := lateFailureClock(t)
 	f := newUnresumableFixture(t, "takeover-pending-group-fixture")
 	f.useGroupMember(t, "takeover-pending-group-member")
 	f.otherHostSelfClaim(t)
 	offset.Store(int64(api.DefaultTTL + time.Minute))
-	if code, stdout, stderr := commandtest.Capture(func() int {
-		return commandtest.Run(remote.NewMoveCommand(), f.card.TaskID, "working", "--owner", "claude", "--decision", launcherlessTakeoverDecision)
-	}); code != 0 {
-		t.Fatalf("move --owner --decision on group member: exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-	}
+	f.takeOverWithoutLauncher(t, "")
 	if record := f.record(t); record.Kind != board.ExecutionTakeover || record.Status != board.ExecutionPending {
 		t.Fatalf("record: %+v", record)
 	}

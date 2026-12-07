@@ -178,3 +178,92 @@ func TestPeekActionCreatesNothingAndChecksLikeBegin(t *testing.T) {
 		t.Fatal("begin accepted a receipt without an execution identity")
 	}
 }
+
+func TestTaskLaunchFileScopesByTaskAndFailsClosed(t *testing.T) {
+	newSession := func(t *testing.T) (*Session, Credential) {
+		t.Helper()
+		return &Session{Home: t.TempDir(), ServerURL: "http://127.0.0.1:1", Info: api.Project{ID: "p"}},
+			Credential{TaskID: "20261206-this-task", ExecutionID: NewExecutionID(), Window: "tmux:$1:@1:%1"}
+	}
+	writeReceipt := func(t *testing.T, s *Session, logical string, action LocalAction) string {
+		t.Helper()
+		j, _, err := s.BeginAction("task-launch", logical)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j.Value = action
+		if err := j.Save(); err != nil {
+			t.Fatal(err)
+		}
+		if err := j.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return j.Path
+	}
+
+	t.Run("skips valid other-task receipt and finds this task receipt", func(t *testing.T) {
+		s, cred := newSession(t)
+		otherFile := filepath.Join(t.TempDir(), "other-task.md")
+		thisFile := filepath.Join(t.TempDir(), "this-task.md")
+		writeReceipt(t, s, "other", LocalAction{
+			Schema: 1, Kind: "task-launch", ExecutionID: cred.ExecutionID, Phase: "complete",
+			TaskID: "20261206-other-task", Window: "tmux:$9:@9:%9", TaskFile: otherFile,
+		})
+		got, err := s.TaskLaunchFile(t.Context(), cred)
+		if err != nil || got != "" {
+			t.Fatalf("only other-task receipt: got=%q err=%v", got, err)
+		}
+		writeReceipt(t, s, "this", LocalAction{
+			Schema: 1, Kind: "task-launch", ExecutionID: cred.ExecutionID, Phase: "complete",
+			TaskID: cred.TaskID, Window: cred.Window, TaskFile: thisFile,
+		})
+		got, err = s.TaskLaunchFile(t.Context(), cred)
+		if err != nil || got != thisFile {
+			t.Fatalf("coexisting receipts: got=%q want=%q err=%v", got, thisFile, err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		write func(t *testing.T, s *Session, cred Credential)
+	}{
+		{
+			name: "empty task id",
+			write: func(t *testing.T, s *Session, cred Credential) {
+				writeReceipt(t, s, "empty-task", LocalAction{
+					Schema: 1, Kind: "task-launch", ExecutionID: cred.ExecutionID, Phase: "complete",
+					TaskID: "", Window: cred.Window, TaskFile: filepath.Join(t.TempDir(), "a.md"),
+				})
+			},
+		},
+		{
+			name: "non-schema-1",
+			write: func(t *testing.T, s *Session, cred Credential) {
+				writeReceipt(t, s, "schema-2", LocalAction{
+					Schema: 2, Kind: "task-launch", ExecutionID: cred.ExecutionID, Phase: "complete",
+					TaskID: "20261206-other-task", Window: cred.Window, TaskFile: filepath.Join(t.TempDir(), "a.md"),
+				})
+			},
+		},
+		{
+			name: "corrupt json",
+			write: func(t *testing.T, s *Session, cred Credential) {
+				p := writeReceipt(t, s, "corrupt", LocalAction{
+					Schema: 1, Kind: "task-launch", ExecutionID: cred.ExecutionID, Phase: "complete",
+					TaskID: "20261206-other-task", Window: cred.Window, TaskFile: filepath.Join(t.TempDir(), "a.md"),
+				})
+				if err := os.WriteFile(filepath.Join(filepath.Dir(p), "broken.json"), []byte("{invalid"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, cred := newSession(t)
+			tc.write(t, s, cred)
+			if got, err := s.TaskLaunchFile(t.Context(), cred); err == nil || got != "" {
+				t.Fatalf("%s: want error, got file=%q err=%v", tc.name, got, err)
+			}
+		})
+	}
+}

@@ -593,7 +593,7 @@ type receiptBinding struct {
 // the lease record is active, whatever its members' states, and a run receipt
 // binds a run that archive pruning removes with its archived cards.
 var receiptOperations = map[string]string{
-	"move": "task", "put": "task", "claim": "task", "takeover": "task", "execution": "task",
+	"move": "task", "put": "task", "claim": "task", "takeover": "task", "reclaim": "task", "execution": "task",
 	"dispatch": "task", "delivery": "task", "assign": "task", "confirm": "task", "request": "task",
 	"answer": "task", "decision-human": "task", "decision-leader": "task", "decision-mode": "task",
 }
@@ -612,16 +612,16 @@ func bindingOf(operation string) receiptBinding {
 }
 
 // refusedOnceTerminal are the task operations whose replay a done or trashed
-// card refuses: a claim needs todo, a takeover working or review, and a
-// confirmation backlog. Every other task operation can still change a done or
-// trashed card (assignment, decision mode and records, documents, requests,
-// moves to archived or trash, execution and dispatch records), and only an
-// archived card refuses every write.
-var refusedOnceTerminal = map[string]bool{"claim": true, "takeover": true, "confirm": true}
+// card refuses: a claim needs todo, a takeover working or review, a reclaim
+// review, and a confirmation backlog. Every other task operation can still
+// change a done or trashed card (assignment, decision mode and records,
+// documents, requests, moves to archived or trash, execution and dispatch
+// records), and only an archived card refuses every write.
+var refusedOnceTerminal = map[string]bool{"claim": true, "takeover": true, "reclaim": true, "confirm": true}
 
 // receiptDue reports whether a gc removes r. A done liveness receipt goes
 // after gcLivenessAge. Any other done receipt goes after the retention period
-// once a late retry of it can no longer write: a claim, takeover, or
+// once a late retry of it can no longer write: a claim, takeover, reclaim, or
 // confirmation when its card is terminal; any other card operation when its
 // card is archived; a group release under groupReleaseDue. Receipts that
 // cannot be bound stay. A busy board lock fails with board.lock_busy.

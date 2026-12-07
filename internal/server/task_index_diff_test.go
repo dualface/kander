@@ -144,6 +144,7 @@ func indexWriteRoutes() map[string]string {
 		"POST " + task + "/decision-mode":                         "card",
 		"POST " + task + "/claim":                                 "card and claim",
 		"POST " + task + "/takeover":                              "card and claim",
+		"POST " + task + "/reclaim":                               "card and claim",
 		"POST " + task + "/execution":                             "card and claim",
 		"POST " + task + "/renew":                                 "claim",
 		"POST " + task + "/observation":                           "claim",

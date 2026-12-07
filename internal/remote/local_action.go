@@ -136,8 +136,13 @@ func (s *Session) TaskLaunchFile(ctx context.Context, credential Credential) (st
 		if action.Kind != "task-launch" || action.ExecutionID != credential.ExecutionID {
 			return nil
 		}
-		if taskFile != "" || action.Schema != 1 || action.TaskID != credential.TaskID ||
-			action.Window != credential.Window || !filepath.IsAbs(action.TaskFile) {
+		if action.Schema != 1 || action.TaskID == "" {
+			return errors.New(config.Text("remote.launch_receipt_damaged"))
+		}
+		if action.TaskID != credential.TaskID {
+			return nil
+		}
+		if taskFile != "" || action.Window != credential.Window || !filepath.IsAbs(action.TaskFile) {
 			return errors.New(config.Text("remote.launch_receipt_damaged"))
 		}
 		taskFile = action.TaskFile
