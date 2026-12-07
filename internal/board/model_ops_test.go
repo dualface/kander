@@ -52,28 +52,6 @@ func modelLive(f *modelFacts, i int) bool {
 	return m.executor || m.self
 }
 
-// groupReadyToPlan reports whether a group card without a plan can open a
-// sealed group N/A plan: every non-terminal, non-excluded member of its task
-// group must already be in working or review.
-func (f *modelFacts) groupReadyToPlan(i int) bool {
-	if !f.world.group || f.review.planned() {
-		return true
-	}
-	group := MetadataFrom(f.cards[i].Text, FieldTaskGroup)
-	if group == "" {
-		return true
-	}
-	for j, s := range f.cards {
-		if MetadataFrom(s.Text, FieldTaskGroup) != group || modelTerminal(s.Entry.State) || f.excluded[j] {
-			continue
-		}
-		if s.Entry.State != "working" && s.Entry.State != "review" {
-			return false
-		}
-	}
-	return true
-}
-
 // modelLauncherFail is launchAgent's fail() and settleFailedLaunch: the launcher
 // judges first. A superseded launcher touches nothing. Evidence keeps the executor
 // and ends the attempt as unresolved. Without evidence the container closes and
@@ -912,43 +890,6 @@ func (w *modelWorld) firstWrite(m *modelMember, write func(Snapshot) error) erro
 		return err
 	}
 	return write(s)
-}
-
-// startGroupTodoSiblings claims any unstarted todo sibling in m's task group
-// before the completion tail creates a sealed group N/A plan, because a group
-// plan cannot seal while an unplanned sibling remains in todo.
-func (w *modelWorld) startGroupTodoSiblings(m *modelMember) error {
-	if !w.group {
-		return nil
-	}
-	p, err := ReviewTaskProgress(w.root, m.id)
-	if err != nil || p.PlanID != "" {
-		return err
-	}
-	ms, err := w.snapshot(m)
-	if err != nil {
-		return err
-	}
-	group := MetadataFrom(ms.Text, FieldTaskGroup)
-	if group == "" {
-		return nil
-	}
-	for _, other := range w.members {
-		if other.id == m.id || other.launcher != nil {
-			continue
-		}
-		osnap, err := w.snapshot(other)
-		if err != nil {
-			return err
-		}
-		if osnap.Entry.State != "todo" || MetadataFrom(osnap.Text, FieldTaskGroup) != group {
-			continue
-		}
-		if err := modelClaim(w, other, MoveOptions{Owner: modelTaker}); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // finishMember is the completion tail of one card: claim an unstarted card, let

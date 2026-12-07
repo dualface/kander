@@ -560,6 +560,65 @@ func (w *modelWorld) sealPlan(id string) error {
 	return ExtendReviewPlan(w.root, ReviewPlanExtension{PlanID: plan.PlanID, ExpectedRevision: plan.Revision, Seal: true, Author: "coordinator", Basis: "model seal"})
 }
 
+// groupReadyToPlan reports whether a group card without a plan can open a
+// sealed group N/A plan: every non-terminal, non-excluded member of its task
+// group must already be in working or review.
+func (f *modelFacts) groupReadyToPlan(i int) bool {
+	if !f.world.group || f.review.planned() {
+		return true
+	}
+	group := MetadataFrom(f.cards[i].Text, FieldTaskGroup)
+	if group == "" {
+		return true
+	}
+	for j, s := range f.cards {
+		if MetadataFrom(s.Text, FieldTaskGroup) != group || modelTerminal(s.Entry.State) || f.excluded[j] {
+			continue
+		}
+		if s.Entry.State != "working" && s.Entry.State != "review" {
+			return false
+		}
+	}
+	return true
+}
+
+// startGroupTodoSiblings claims any unstarted todo sibling in m's task group
+// before the completion tail creates a sealed group N/A plan, because a group
+// plan cannot seal while an unplanned sibling remains in todo.
+func (w *modelWorld) startGroupTodoSiblings(m *modelMember) error {
+	if !w.group {
+		return nil
+	}
+	p, err := ReviewTaskProgress(w.root, m.id)
+	if err != nil || p.PlanID != "" {
+		return err
+	}
+	ms, err := w.snapshot(m)
+	if err != nil {
+		return err
+	}
+	group := MetadataFrom(ms.Text, FieldTaskGroup)
+	if group == "" {
+		return nil
+	}
+	for _, other := range w.members {
+		if other.id == m.id || other.launcher != nil {
+			continue
+		}
+		osnap, err := w.snapshot(other)
+		if err != nil {
+			return err
+		}
+		if osnap.Entry.State != "todo" || MetadataFrom(osnap.Text, FieldTaskGroup) != group {
+			continue
+		}
+		if err := modelClaim(w, other, MoveOptions{Owner: modelTaker}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // unplannedPlanMembers returns the non-terminal, non-excluded members in m's
 // task group that do not yet belong to a review plan (or just m for a single
 // card), so settleReview creates one group plan instead of per-member plans.
