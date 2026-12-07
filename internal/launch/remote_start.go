@@ -349,17 +349,17 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		return result, err
 	}
 	launchFacts.Prompt = prompt
-	args, err := execArguments(choice, agentSession, resumeSession, cfg)
+	// Validate the template and invocation before claiming; the real session
+	// settings file and final argv are built below once launchDir is final.
+	previewArgs, err := execArguments(choice, agentSession, resumeSession, cfg)
 	if err != nil {
 		return result, err
 	}
-	inv, err := launchInvocation(plan, *program, attachPrompt(&plan, args, prompt))
-	if err != nil {
+	if _, err := launchInvocation(plan, *program, attachPrompt(&plan, previewArgs, prompt)); err != nil {
 		return result, err
 	}
 	execution := journal.Value.ExecutionID
 	result.executionID = execution
-	inv = withInvocationEnvironment(plan, inv, agentStartEnvironment(execution, input.StartOrder, agentName, codeMode))
 
 	ctx, cancel = call()
 	if restart.Continuation != nil {
@@ -506,8 +506,6 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		}
 		if workspaceErr == nil {
 			plan.warning = func(message string) { result.Warnings = append(result.Warnings, message) }
-			inv, workspaceErr = launchInvocation(plan, *program, attachPrompt(&plan, args, prompt))
-			inv = withInvocationEnvironment(plan, inv, agentStartEnvironment(execution, input.StartOrder, agentName, codeMode))
 		}
 		if workspaceErr == nil {
 			workspaceErr = executionUpdate(api.ExecutionUpdate{Action: api.ExecutionWorkspace, Branch: workspace.Branch, ExpectedRevision: grant.Task.Revision})
@@ -648,22 +646,57 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if err := stopAfterClaim(); err != nil {
 		return result, err
 	}
+	// launchAgent starts the agent in the parent of root; the server-mode
+	// root is only that anchor, never a board. Render session_settings only now
+	// that launchDir equals the generation worktree (or projectDir without a
+	// remote) so the settings file carries the actual launch directory.
+	launchRoot := filepath.Join(launchDir, "task-context")
+	args, settingsFile, err := prepareExecArguments(choice, agentSession, resumeSession, cfg, sessionSettingsSpec{
+		LaunchDir:  filepath.Dir(launchRoot),
+		Prefix:     task.TaskID,
+		ClientHome: session.Home,
+	})
+	if err != nil {
+		ctx, cancel := call()
+		rollbackErr := abandonUnlaunchedGeneration(ctx, session, credential, input.Takeover, journal, "")
+		cancel()
+		if rollbackErr != nil {
+			return result, errors.Join(err, rollbackErr)
+		}
+		return result, err
+	}
+	keepSessionSettings := false
+	defer func() {
+		if !keepSessionSettings {
+			removeSessionSettingsFile(settingsFile)
+		}
+	}()
+	inv, err := launchInvocation(plan, *program, attachPrompt(&plan, args, prompt))
+	if err != nil {
+		ctx, cancel := call()
+		rollbackErr := abandonUnlaunchedGeneration(ctx, session, credential, input.Takeover, journal, "")
+		cancel()
+		if rollbackErr != nil {
+			return result, errors.Join(err, rollbackErr)
+		}
+		return result, err
+	}
+	inv = withInvocationEnvironment(plan, inv, agentStartEnvironment(execution, input.StartOrder, agentName, codeMode))
 	journal.Value.Phase = "launching"
 	if err := journal.Save(); err != nil {
 		return result, err
 	}
 	name := windowName(board.Entry{TaskID: task.TaskID}, original)
 	launchStart = nowFn()
-	// launchAgent starts the agent in the parent of root; the server-mode
-	// root is only that anchor, never a board.
 	plan.diagnostics = &launchDiagnostics{}
-	outcome, err := launchAgent(plan, filepath.Join(launchDir, "task-context"), name, inv, location, paneCB, &agentSession, true)
+	outcome, err := launchAgent(plan, launchRoot, name, inv, location, paneCB, &agentSession, true)
 	result.TaskID, result.Size, result.Agent = task.TaskID, kind, agentName
 	result.Plan, result.Outcome = plan, outcome
 	if err != nil {
 		failure := asLaunchFailure(err)
 		result.Outcome = failure.Outcome
 		if failure.Verdict == verdictSuperseded {
+			keepSessionSettings = true
 			result.Superseded = true
 			taskFileHandedOff = true
 			return result, nil
@@ -671,7 +704,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		diagnosticOutcome := "unresolved"
 		if !failure.DeliveryUnknown && failure.Verdict == verdictCleanup && failure.CloseError == "" {
 			ctx, cancel := call()
-			rollbackErr := abandonUnlaunchedGeneration(ctx, session, credential, input.Takeover, journal, plan.diagnostics.rollbackReason(failure.Err))
+			rollbackErr := abandonUnlaunchedGenerationFn(ctx, session, credential, input.Takeover, journal, plan.diagnostics.rollbackReason(failure.Err))
 			cancel()
 			if rollbackErr == nil {
 				proveCancelled(failure.Err, task.TaskID, releasedOutcome(input.Takeover))
@@ -682,6 +715,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			diagnosticOutcome = "rollback_failed"
 			err = errors.Join(failure.Err, rollbackErr)
 		}
+		keepSessionSettings = true
 		taskFileHandedOff = true
 		if failure.CloseError != "" {
 			diagnosticOutcome = "rollback_failed"
@@ -710,6 +744,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		return result, diagnostic
 	}
 	taskFileHandedOff = true
+	keepSessionSettings = true
 	if input.Native && !provider.Resumable() {
 		result.Warnings = append(result.Warnings, t("launch.native_resume_new_session", agentName)+"\n")
 	}

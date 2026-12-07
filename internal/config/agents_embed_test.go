@@ -150,12 +150,12 @@ func TestPromptDeliveryValidation(t *testing.T) {
 }
 
 func TestExpandAgentArgsKeepsEmptySessionEquals(t *testing.T) {
-	got := ExpandAgentArgs([]string{"--resume", "{session=}"}, "", "", "")
+	got := ExpandAgentArgs([]string{"--resume", "{session=}"}, "", "", "", "")
 	if !reflect.DeepEqual(got, []string{"--resume", ""}) {
 		t.Fatalf("%q", got)
 	}
 	dropped := RewriteKeepSession([]string{"--resume", "{session=}"}, true)
-	got = ExpandAgentArgs(dropped, "", "", "")
+	got = ExpandAgentArgs(dropped, "", "", "", "")
 	if !reflect.DeepEqual(got, []string{}) {
 		t.Fatalf("%q", got)
 	}

@@ -199,7 +199,7 @@ func TestExpandAgentArgs(t *testing.T) {
 		{"literal-injection", []string{"--model", "{model}", "{effort}"}, "$(touch /tmp/no); ' \" {effort}", "high", "", []string{"--model", "$(touch /tmp/no); ' \" {effort}", "high"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got := ExpandAgentArgs(test.args, test.model, test.effort, test.session)
+			got := ExpandAgentArgs(test.args, test.model, test.effort, test.session, "")
 			if !reflect.DeepEqual(got, test.want) {
 				t.Fatalf("%q != %q", got, test.want)
 			}

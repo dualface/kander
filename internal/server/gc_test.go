@@ -316,6 +316,7 @@ func TestServerGCCompactsWithTheRetentionAndReportsKeptRuns(t *testing.T) {
 func TestReceiptBindings(t *testing.T) {
 	for operation, want := range map[string]receiptBinding{
 		"move:20261101-a-task":                 {"task", "20261101-a-task"},
+		"reclaim:20261101-a-task":              {"task", "20261101-a-task"},
 		"put:20261101-a-task:spec.md":          {"task", "20261101-a-task"},
 		"dispatch:20261101-a-task:accept":      {"task", "20261101-a-task"},
 		"answer:20261101-a-task:req-1":         {"task", "20261101-a-task"},
@@ -524,5 +525,72 @@ func TestOfflineGCHoldsTheDataDirectoryLock(t *testing.T) {
 	after := dataFiles(t, dir)
 	if !mapsEqual(before, after) {
 		t.Fatal("an offline dry run must not change any data file")
+	}
+}
+
+func TestServerGCExpiresReclaimReceiptForTerminalCard(t *testing.T) {
+	f := newGCFixture(t)
+	p := f.project("demo")
+	ctx := t.Context()
+
+	card := gcTodoTask(t, p, "reclaim-gc", "")
+	grant1, err := p.Claim(ctx, "", card.TaskID, api.ClaimRequest{
+		BranchMode: "main-develop", ClientID: "gc-host", ExecutionID: "exec-1", Owner: "claude",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof1 := client.Claim{Token: grant1.Token, Generation: grant1.Claim.Generation}
+	text := strings.Replace(grant1.Task.Text, "- TASK_BRANCH:", "- TASK_BRANCH: feat/reclaim-gc", 1)
+	if _, err := p.PutDocument(ctx, "", card.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: grant1.Task.Revision}, &proof1); err != nil {
+		t.Fatal(err)
+	}
+	revCard, err := p.Move(ctx, "", card.TaskID, api.Move{State: "review"}, &proof1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.clock.advance(DefaultTTL + time.Minute)
+	grant2, err := p.Reclaim(ctx, "reclaim-gc-key", card.TaskID, api.ClaimRequest{
+		BranchMode: "main-develop", ClientID: "gc-host", ExecutionID: "exec-2", Owner: "codex",
+		Decision: "user: reclaim", ExpectedRevision: revCard.Revision, ExpectedGeneration: grant1.Claim.Generation,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof2 := client.Claim{Token: grant2.Token, Generation: grant2.Claim.Generation}
+
+	hasReclaimReceipt := func() bool {
+		for _, v := range receiptFiles(t, f.s, "demo") {
+			if v == "done reclaim:"+card.TaskID {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasReclaimReceipt() {
+		t.Fatalf("expected reclaim receipt after reclaim, got %v", receiptFiles(t, f.s, "demo"))
+	}
+
+	// While the card is still working, server gc keeps the reclaim receipt even after retention.
+	f.clock.advance(49 * time.Hour)
+	if _, err := f.gc(api.ServerGCRequest{OlderThan: "48h", LogKeep: 1 << 20}); err != nil {
+		t.Fatal(err)
+	}
+	if !hasReclaimReceipt() {
+		t.Fatal("gc removed reclaim receipt while card was still working")
+	}
+
+	// Once the card enters a terminal state (trash), server gc removes the expired reclaim receipt.
+	if _, err := p.Renew(ctx, card.TaskID, proof2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Move(ctx, "", card.TaskID, api.Move{State: "trash", Result: "trashed", Reason: "done test", Decision: "user"}, &proof2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.gc(api.ServerGCRequest{OlderThan: "48h", LogKeep: 1 << 20}); err != nil {
+		t.Fatal(err)
+	}
+	if hasReclaimReceipt() {
+		t.Fatalf("gc kept expired reclaim receipt of terminal card: %v", receiptFiles(t, f.s, "demo"))
 	}
 }

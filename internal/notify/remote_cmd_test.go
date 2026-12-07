@@ -153,10 +153,45 @@ func TestRemoteNotifyCommandRefusalsWithJSON(t *testing.T) {
 			if tc.launcherlessTakeover {
 				t.Setenv(remote.EnvExecutionID, "")
 				offset.Store(int64(api.DefaultTTL + time.Minute))
-				if code, stdout, stderr := commandtest.Capture(func() int {
-					return commandtest.Run(remote.NewMoveCommand(), card.TaskID, "working", "--owner", "claude", "--decision", "user: launcherless takeover")
-				}); code != 0 {
-					t.Fatalf("move --owner --decision: exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
+				cfg, err := config.Load(false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				session, err := remote.Open(t.Context(), cfg, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				shown, err := session.Project.Show(t.Context(), card.TaskID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				execID := remote.NewExecutionID()
+				grant, err := session.Project.Takeover(t.Context(), "", card.TaskID, api.ClaimRequest{
+					BranchMode:         "main-develop",
+					PolicyRevision:     session.PolicyRevision(),
+					ClientID:           session.Client.ClientID(),
+					ExecutionID:        execID,
+					Owner:              "claude",
+					Decision:           "user: launcherless takeover",
+					ExpectedRevision:   shown.Revision,
+					ExpectedGeneration: shown.Claim.Generation,
+				})
+				if err != nil {
+					t.Fatalf("legacy launcherless takeover: %v", err)
+				}
+				if err := session.SaveCredential(remote.Credential{
+					ServerURL:     session.ServerURL,
+					ClientID:      session.Client.ClientID(),
+					ProjectID:     session.Info.ID,
+					TaskID:        card.TaskID,
+					ExecutionID:   execID,
+					Generation:    grant.Claim.Generation,
+					Token:         grant.Token,
+					RenewInterval: grant.RenewInterval,
+					TTL:           grant.TTL,
+					RenewedAt:     time.Now().UTC(),
+				}); err != nil {
+					t.Fatal(err)
 				}
 			}
 			code, stdout, stderr := commandtest.Capture(func() int {

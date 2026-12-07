@@ -38,7 +38,7 @@
   "config.agent_dialect": "dialect は codex、claude、grok、cursor、pi、devin、opencode、kimi、droid、agy のいずれかです。",
   "config.agent_adapter": "カスタム agent に dialect または args.start/args.resume を設定してください。",
   "config.agent_start": "args.start に argv 配列を指定してください（空配列可）。",
-  "config.agent_template": "argv 要素は空や制御文字を含めず、置換は {model}、{effort}、{session}、{session=} のみ使用してください。",
+  "config.agent_template": "argv 要素は空や制御文字を含めず、置換は {model}、{effort}、{session}、{session=}、{session_settings} のみ使用してください。",
   "config.agent_prompt_delivery": "prompt_delivery.{{.V0}} が無効です。",
   "config.agent_schema_version": "schema_version は 1 である必要があります。",
   "config.agent_embed_invalid": "埋め込み agent 定義 {{.V0}} が無効です: {{.V1}}",

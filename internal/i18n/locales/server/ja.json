@@ -250,6 +250,8 @@
   "remote.error_binding_busy": "進行中の作業によりリポジトリの設定ができません",
   "remote.local_requires_checkout": "ローカル設定には bare でない Git checkout が必要です。",
   "remote.local_server_old": "サーバーのバージョンが古いためローカル設定を使用できません。先にサーバーを更新してください。",
+  "remote.reclaim_server_old": "サーバーのバージョンが古いため review カードの再取得を使用できません。先にサーバーを更新してください。",
+  "remote.reclaim_decision_required": "review カードの再取得には空でない --decision の参照が必要です。",
   "remote.local_binding_deferred": "進行中の作業があるか、作業がないことを確認できないため、設定を保留します。作業またはボードの問題を解決した後の登録でローカルリポジトリを設定できます。",
   "remote.binding_mismatch_local": "プロジェクト {{.V0}} は別のローカルリポジトリに設定されています。 kander init --rebind --local で明示的に変更できます。",
   "remote.binding_mismatch_origin": "プロジェクト {{.V0}} は別の origin リポジトリに設定されています。 kander init --rebind で明示的に変更できます。",

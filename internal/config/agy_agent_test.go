@@ -2,6 +2,7 @@ package config
 
 import (
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -59,14 +60,26 @@ func TestAgyConfigDirIsRejected(t *testing.T) {
 
 func TestAgyArgvExpansion(t *testing.T) {
 	d := AgentFor(nil, "agy")
-	if got := strings.Join(ExpandAgentArgs(d.Args.Start, "m1", "high", ""), " "); got != "--model m1 --effort high --dangerously-skip-permissions --prompt-interactive" {
+	wantSettings := map[string]any{"trustedWorkspaces": []any{"{cwd}"}}
+	if !reflect.DeepEqual(d.SessionSettings, wantSettings) {
+		t.Fatalf("session_settings=%#v, want %#v", d.SessionSettings, wantSettings)
+	}
+	const settingsFile = "/tmp/client/launch-settings/task-abc.json"
+	if got := strings.Join(ExpandAgentArgs(d.Args.Start, "m1", "high", "", settingsFile), " "); got != "--model m1 --effort high --dangerously-skip-permissions --settings "+settingsFile+" --prompt-interactive" {
+		t.Fatalf("start with settings=%q", got)
+	}
+	if got := strings.Join(ExpandAgentArgs(d.Args.Resume, "m1", "high", "conv-1", settingsFile), " "); got != "--conversation conv-1 --model m1 --effort high --dangerously-skip-permissions --settings "+settingsFile+" --prompt-interactive" {
+		t.Fatalf("resume with settings=%q", got)
+	}
+	// An empty settings path drops --settings together with its placeholder.
+	if got := strings.Join(ExpandAgentArgs(d.Args.Start, "m1", "high", "", ""), " "); got != "--model m1 --effort high --dangerously-skip-permissions --prompt-interactive" {
 		t.Fatalf("start=%q", got)
 	}
-	if got := strings.Join(ExpandAgentArgs(d.Args.Resume, "m1", "high", "conv-1"), " "); got != "--conversation conv-1 --model m1 --effort high --dangerously-skip-permissions --prompt-interactive" {
+	if got := strings.Join(ExpandAgentArgs(d.Args.Resume, "m1", "high", "conv-1", ""), " "); got != "--conversation conv-1 --model m1 --effort high --dangerously-skip-permissions --prompt-interactive" {
 		t.Fatalf("resume=%q", got)
 	}
 	// An empty model drops its flag, so agy keeps its own default model.
-	if got := strings.Join(ExpandAgentArgs(d.Args.Start, "", "high", ""), " "); got != "--effort high --dangerously-skip-permissions --prompt-interactive" {
+	if got := strings.Join(ExpandAgentArgs(d.Args.Start, "", "high", "", settingsFile), " "); got != "--effort high --dangerously-skip-permissions --settings "+settingsFile+" --prompt-interactive" {
 		t.Fatalf("start without a model=%q", got)
 	}
 }

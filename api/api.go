@@ -30,8 +30,10 @@ import (
 // which now has four values. A protocol 4 client requires that value in every
 // policy it reads, so it is refused at the handshake.
 // Protocol 6 adds local repository identities and explicit local registration mode.
+// Protocol 7 adds POST /api/v1/projects/{project}/tasks/{task}/reclaim for
+// review-card reclaim.
 const (
-	ProtocolVersion    = 6
+	ProtocolVersion    = 7
 	MinProtocolVersion = 5
 )
 
@@ -319,6 +321,8 @@ type Confirm struct {
 // ClaimRequest is POST .../tasks/{task}/claim: an atomic todo -> working
 // claim. Takeover is POST .../tasks/{task}/takeover with the generation the
 // caller observed as lost, and a decision reference for the handoff record.
+// Reclaim is POST .../tasks/{task}/reclaim: an atomic review -> working
+// reclaim with a decision reference after the previous lease ended.
 type ClaimRequest struct {
 	ExpectedRevision   uint64                  `json:"expected_revision,omitzero"`
 	ObservationTicket  string                  `json:"observation_ticket,omitempty"`

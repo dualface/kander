@@ -134,25 +134,15 @@ func ConfiguredScopeLanguage() string {
 // ConfiguredLanguage returns the language explicitly saved in a valid
 // config.json after applying the project overlay, otherwise an empty string.
 func ConfiguredLanguage() string {
-	obj := configuredScopeObject()
-	if obj == nil {
-		return ""
-	}
-	_, overlayRaw, err := readOverlay("")
+	layers, err := readLayers("", false)
 	if err != nil {
 		return ""
 	}
-	if overlayRaw != nil {
-		merged, err := mergeOverlayRaw(cloneRawObjectDeep(obj), overlayRaw)
-		if err != nil {
-			return ""
-		}
-		if _, err := Validate(merged); err != nil {
-			return ""
-		}
-		obj = merged
+	_, merged, err := layers.effective()
+	if err != nil {
+		return ""
 	}
-	return explicitConfigLanguage(obj)
+	return explicitConfigLanguage(merged)
 }
 
 func effectiveLocale() string {

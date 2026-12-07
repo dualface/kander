@@ -71,6 +71,7 @@ type ProjectService interface {
 	Move(context.Context, string, string, api.Move, *client.Claim) (api.Task, error)
 	Claim(context.Context, string, string, api.ClaimRequest) (api.ClaimGrant, error)
 	Takeover(context.Context, string, string, api.ClaimRequest) (api.ClaimGrant, error)
+	Reclaim(context.Context, string, string, api.ClaimRequest) (api.ClaimGrant, error)
 	Execution(context.Context, string, string, api.ExecutionUpdate, client.Claim) (api.Task, error)
 	Renew(context.Context, string, client.Claim) (api.Renewal, error)
 	Requests(context.Context, string) ([]api.CollabRequest, error)

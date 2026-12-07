@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -183,10 +184,25 @@ func startOrchestrator(request OrchestrateRequest, cfg *config.Config, loaded bo
 	if err != nil {
 		return result, err
 	}
-	args, err := agentArguments(agent, cfg.Models.Kanban[agent], "large", session, false, cfg)
+	window := orchestratorWindowName(tasks[0].TaskID)
+	clientHome := ""
+	if service != nil {
+		clientHome = service.Home
+	}
+	args, settingsFile, err := prepareKanbanArguments(agent, cfg.Models.Kanban[agent], "large", session, false, cfg, sessionSettingsSpec{
+		LaunchDir:  filepath.Dir(request.Root),
+		Prefix:     window,
+		ClientHome: clientHome,
+	})
 	if err != nil {
 		return result, err
 	}
+	keepSessionSettings := false
+	defer func() {
+		if !keepSessionSettings {
+			removeSessionSettingsFile(settingsFile)
+		}
+	}()
 	inv, err := launchInvocation(plan, *program, attachPrompt(&plan, args, prompt))
 	if err != nil {
 		return result, err
@@ -208,14 +224,16 @@ func startOrchestrator(request OrchestrateRequest, cfg *config.Config, loaded bo
 	}
 	// Local legacy orchestration has no card identity. Distributed sessions keep
 	// their identity in private launcher context for later coordinator leases.
-	outcome, err := launchAgent(plan, request.Root, orchestratorWindowName(tasks[0].TaskID), inv, location, paneSession, &session, service != nil)
+	outcome, err := launchAgent(plan, request.Root, window, inv, location, paneSession, &session, service != nil)
 	if err != nil {
+		keepSessionSettings = !shouldRemoveSessionSettings(err)
 		if journal != nil {
 			handedOff, err = recordLaunchPromptFailure(plan, journal, err)
 		}
 		return result, err
 	}
 	handedOff = true
+	keepSessionSettings = true
 	if plan.Launcher == "foreground" {
 		code, waitErr := outcome.Wait()
 		if waitErr != nil {

@@ -2,6 +2,7 @@ package launch
 
 import (
 	"errors"
+	"path/filepath"
 	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
@@ -121,10 +122,19 @@ func Start(root, agentOverride, launcherOverride, taskID string) (result StartRe
 		return result, err
 	}
 	launchFacts.Prompt = prompt
-	args, err := execArguments(choice, session, false, cfg)
+	args, settingsFile, err := prepareExecArguments(choice, session, false, cfg, sessionSettingsSpec{
+		LaunchDir: filepath.Dir(root),
+		Prefix:    entry.TaskID,
+	})
 	if err != nil {
 		return result, err
 	}
+	keepSessionSettings := false
+	defer func() {
+		if !keepSessionSettings {
+			removeSessionSettingsFile(settingsFile)
+		}
+	}()
 	inv, err := launchInvocation(plan, *program, attachPrompt(&plan, args, prompt))
 	if err != nil {
 		return result, err
@@ -175,8 +185,10 @@ func Start(root, agentOverride, launcherOverride, taskID string) (result StartRe
 		err = settleFailedLaunch(root, plan, moved, entry.State, failure, original)
 		// Only a finished rollback leaves no executor to read the task file.
 		taskFileHandedOff = err != failure.Err
+		keepSessionSettings = !shouldRemoveSessionSettings(failure) || taskFileHandedOff
 	} else {
 		taskFileHandedOff = true
+		keepSessionSettings = true
 		if !persistSession {
 			if err = confirmStartFn(root, moved); err != nil {
 				err = settleAfterLaunch(root, plan, moved, entry.State, outcome, err, original)

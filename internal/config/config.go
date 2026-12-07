@@ -734,6 +734,17 @@ func Validate(raw any) (*Config, error) {
 // validateWithLaunchers is Validate with the launcher checked against the
 // names that launchers returns.
 func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) {
+	return validateWithOptions(raw, launchers, true)
+}
+
+// validateScopeForOverlay validates the scope document before a project overlay
+// is merged, deferring only the cross-field {session_settings} requirement that
+// the overlay may satisfy.
+func validateScopeForOverlay(raw any) (*Config, error) {
+	return validateWithOptions(raw, LauncherNames, false)
+}
+
+func validateWithOptions(raw any, launchers func() []string, checkSessionSettingsRef bool) (*Config, error) {
 	obj, ok := asObject(raw)
 	if !ok {
 		return nil, configErrorf("config.config_root_must_be_a_json_object")
@@ -753,7 +764,7 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 	var unusable map[string]unusableAgent
 	var err error
 	if raw, exists := obj["agents"]; exists {
-		definitions, unusable, err = agentEntries(raw)
+		definitions, unusable, err = agentEntriesWithOptions(raw, checkSessionSettingsRef)
 		if err != nil {
 			return nil, err
 		}

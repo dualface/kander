@@ -54,6 +54,20 @@ func moveMetadata(text, from, to string, o MoveOptions) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		// Manual claim/reclaim starts no launcher session; clear stale SESSION/WINDOW
+		// only when non-empty so minimal cards without those header lines stay untouched.
+		if MetadataFrom(text, FieldSession) != "" {
+			text, err = setMetadata(text, FieldSession, "")
+			if err != nil {
+				return "", err
+			}
+		}
+		if MetadataFrom(text, FieldWindow) != "" {
+			text, err = setMetadata(text, FieldWindow, "")
+			if err != nil {
+				return "", err
+			}
+		}
 		text, err = setMetadata(text, FieldStartedAt, nowStamp())
 		if err != nil {
 			return "", err

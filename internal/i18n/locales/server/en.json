@@ -250,6 +250,8 @@
   "remote.error_binding_busy": "repository binding is blocked by in-flight work",
   "remote.local_requires_checkout": "Local binding requires a non-bare Git checkout.",
   "remote.local_server_old": "The server version is too old for local binding. Upgrade the server first.",
+  "remote.reclaim_server_old": "The server version is too old for reclaiming a review card. Upgrade the server first.",
+  "remote.reclaim_decision_required": "Reclaiming a review card requires a non-empty --decision reference.",
   "remote.local_binding_deferred": "The project has in-flight work or its absence could not be verified, so it remains unbound for now. A later registration can bind the local repository after the work or board problems are resolved.",
   "remote.binding_mismatch_local": "Project {{.V0}} is bound to a different local repository. Use kander init --rebind --local to change it explicitly.",
   "remote.binding_mismatch_origin": "Project {{.V0}} is bound to a different origin repository. Use kander init --rebind to change it explicitly.",

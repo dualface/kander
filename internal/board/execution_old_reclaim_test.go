@@ -12,9 +12,18 @@ import (
 )
 
 // writeOldReclaim writes what kander move <id> working --owner <agent> of 1.0.0 left
-// on a review card no release preceded: the move metadata, no handoff, no ledger link.
+// on a review card no release preceded: the old move metadata (which kept SESSION and
+// WINDOW), no handoff, no ledger link.
 func writeOldReclaim(root string, s Snapshot, owner string) error {
-	text, err := moveMetadata(s.Text, "review", "working", MoveOptions{Owner: owner})
+	text, err := setMetadata(s.Text, FieldOwner, owner)
+	if err != nil {
+		return err
+	}
+	text, err = setMetadata(text, FieldStartedAt, nowStamp())
+	if err != nil {
+		return err
+	}
+	text, err = NewClaimMetadata(text)
 	if err != nil {
 		return err
 	}

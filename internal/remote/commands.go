@@ -530,7 +530,7 @@ func runMove(task, state string, o moveOptions) error {
 	defer finishOperation()
 	ctx = operationCtx
 	if state == "working" && o.owner != "" {
-		return claim(ctx, s, task, o.owner, o.decision)
+		return claim(ctx, s, task, o.owner, o.decision, o.cmd.Flags().Changed("decision"))
 	}
 	req := api.Move{Authorization: authorization, DeliveryCommit: o.deliveryCommit, State: state, Result: o.result, Reason: o.reason, Decision: o.decision, DuplicateOf: o.duplicateOf}
 	if path := o.disposition; path != "" {
@@ -598,8 +598,9 @@ func reclaimRefusal(current *api.ClaimView, execution string) error {
 	return &api.Error{Code: api.CodeLeaseInvalid, Message: config.Text(key)}
 }
 
-// claim takes a todo task, or with a decision takes over a lost claim.
-func claim(ctx context.Context, s *Session, task, owner, decision string) error {
+// claim takes a todo task, or with --decision reclaims a review task whose
+// previous lease ended.
+func claim(ctx context.Context, s *Session, task, owner, decision string, decisionGiven bool) error {
 	execution := os.Getenv(EnvExecutionID)
 	if execution == "" {
 		execution = NewExecutionID()
@@ -607,7 +608,7 @@ func claim(ctx context.Context, s *Session, task, owner, decision string) error 
 	req := api.ClaimRequest{ClientID: s.Client.ClientID(), ExecutionID: execution, Owner: owner, Decision: decision}
 	var grant api.ClaimGrant
 	var err error
-	if decision == "" {
+	if !decisionGiven {
 		// The first claim of a card fixes its branch snapshot from the policy;
 		// a stale revision is refreshed and the same key sent once more.
 		key := client.NewKey()
@@ -618,30 +619,25 @@ func claim(ctx context.Context, s *Session, task, owner, decision string) error 
 			return sendErr
 		}, nil)
 	} else {
+		if strings.TrimSpace(decision) == "" {
+			return fail(&api.Error{Code: api.CodeInvalidRequest, Message: config.Text("remote.reclaim_decision_required")})
+		}
+		if s.Client.Protocol() < 7 {
+			return fail(&api.Error{Code: api.CodeProtocolIncompatible, Message: config.Text("remote.reclaim_server_old")})
+		}
 		current, serr := s.Project.Show(ctx, task)
 		if serr != nil {
 			return fail(serr)
 		}
+		req.ExpectedRevision = current.Revision
 		if current.Claim != nil {
 			req.ExpectedGeneration = current.Claim.Generation
 		}
 		if err := reclaimRefusal(current.Claim, execution); err != nil {
 			return fail(err)
 		}
-		if id := board.MetadataFrom(current.Text, "DISPATCH_ID"); id != "" {
-			dispatch, err := s.Project.Dispatch(ctx, current.TaskID, id)
-			if err != nil {
-				return fail(err)
-			}
-			mode := "retain"
-			if dispatch.State == board.DispatchCompleted {
-				mode = "settle-completed"
-			}
-			req.Dispatch = &board.DispatchTakeover{Authorization: dispatch.Authorization, Revision: dispatch.Revision, Mode: mode}
-		}
-
 		req.PolicyRevision, req.BranchMode = s.PolicyRevision(), s.BranchMode()
-		grant, err = s.Project.Takeover(ctx, client.NewKey(), task, req)
+		grant, err = s.Project.Reclaim(ctx, client.NewKey(), task, req)
 	}
 	if err != nil {
 		return fail(err)

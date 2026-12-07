@@ -100,6 +100,7 @@
   "board.coordinator_missing_handoff_next_step": "下一步：reconcile 无法接受这个成员。先请示用户并报告；用户决定后，再执行 kander coordinator recover（snippets/failure-recovery.md「Blocked Group Members」）。",
   "remote.launch_proof_stopped": "启动者在发出代理命令之前已结束（由本机启动回执证明）",
   "remote.launch_proof_no_receipt": "没有记录地址，本机也没有该执行的启动回执",
+  "remote.launch_proof_other_task": "没有记录地址，且该执行 ID 的启动回执属于其他任务",
   "remote.launch_proof_ambiguous": "没有记录地址，且无法唯一确定该执行的启动回执",
   "remote.launch_proof_lock_missing": "没有记录地址，且该执行的启动回执没有锁文件",
   "remote.launch_proof_starter_running": "没有记录地址，且启动者仍持有启动回执；它可能仍在运行，或 Windows 尚未释放锁，请稍后重试",
@@ -116,7 +117,7 @@
   "launch.adopt_runs_on_holder": "kander resume --adopt 要在持有该执行的主机上运行。",
   "launch.start_unfinished_stopped": "{{.V0}} 的启动尝试尚未结束（状态 {{.V1}}），而它的执行者在本机已停止，所以采用无法结束它。下一步：用 kander resume {{.V0}} --agent <agent> --decision <引用> --message <消息> 接管，或用 kander resume {{.V0}} --release --decision <引用> 释放。在绑定仓库的项目中，没有交付的卡片接管时还要给出 --base <完整 SHA> --kind sync。",
   "launch.unmarked_pane_cannot_adopt": "kander resume --adopt 无法结束它：{{.V0}} 的 pane 没有会话标记。用 --agent 接管会留下其中的旧执行者继续运行，所以先手动停止它。",
-  "remote.launcherless_takeover_release_first": "{{.V0}} 的当前执行是 kander move --owner --decision 记录的 takeover，没有启动器：Kander 观察不到认领它的会话，请先在本机释放认领。用户决定后：关闭该会话；用 kander decision record 记录「会话已结束」的决定；在本机用 kander resume {{.V0}} --release --decision <记录> 释放认领；再用 kander resume {{.V0}} --agent <agent> --decision <引用> --message <消息> 接管卡片，会话无法关闭时到另一台主机运行这一步。",
-  "launch.launcherless_takeover_active": "{{.V0}} 的启动尝试尚未结束（状态 pending），它由 kander move --owner --decision 的接管产生，没有启动器，不会自行结束。下一步：由认领该卡的会话在持有认领的主机上继续（见 snippets/failure-recovery.md）。要在用户决定后交给另一个会话：关闭认领会话；用 kander decision record 记录「会话已结束」的决定；在持有主机上用 kander resume {{.V0}} --release --decision <记录> 释放认领；再用 kander resume {{.V0}} --agent <agent> --decision <引用> --message <消息> 接管，会话无法关闭时到另一台主机运行这一步。",
-  "launch.launcherless_takeover_take_over": "{{.V0}} 的启动尝试尚未结束（状态 pending），它由 kander move --owner --decision 的接管产生，没有启动器，且认领已不再有效。下一步：认领它的会话结束后，在任何主机用 kander resume {{.V0}} --agent <agent> --decision <引用> --message <消息> 接管。认领为 lapsed 时，到另一台主机运行这条命令：在持有认领的主机上，Kander 命令会重启 worker，worker 把认领续回 active，这时按 snippets/failure-recovery.md 的四步释放处理。"
+  "remote.launcherless_takeover_release_first": "{{.V0}} 的当前执行是无启动器的 takeover（例如早期 v2 的 kander move --owner --decision 遗留记录）：Kander 观察不到认领它的会话，请先在本机释放认领。用户决定后：关闭该会话；用 kander decision record 记录「会话已结束」的决定；在本机用 kander resume {{.V0}} --release --decision <记录> 释放认领；再用 kander resume {{.V0}} --agent <agent> --decision <引用> --message <消息> 接管卡片，会话无法关闭时到另一台主机运行这一步。",
+  "launch.launcherless_takeover_active": "{{.V0}} 的启动尝试尚未结束（状态 pending），它来自无启动器的 takeover（例如早期 v2 的 kander move --owner --decision 遗留记录），不会自行结束。下一步：由认领该卡的会话在持有认领的主机上继续（见 snippets/failure-recovery.md）。要在用户决定后交给另一个会话：关闭认领会话；用 kander decision record 记录「会话已结束」的决定；在持有主机上用 kander resume {{.V0}} --release --decision <记录> 释放认领；再用 kander resume {{.V0}} --agent <agent> --decision <引用> --message <消息> 接管，会话无法关闭时到另一台主机运行这一步。",
+  "launch.launcherless_takeover_take_over": "{{.V0}} 的启动尝试尚未结束（状态 pending），它来自无启动器的 takeover（例如早期 v2 的 kander move --owner --decision 遗留记录），且认领已不再有效。下一步：认领它的会话结束后，在任何主机用 kander resume {{.V0}} --agent <agent> --decision <引用> --message <消息> 接管。认领为 lapsed 时，到另一台主机运行这条命令：在持有认领的主机上，Kander 命令会重启 worker，worker 把认领续回 active，这时按 snippets/failure-recovery.md 的四步释放处理。"
 }

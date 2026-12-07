@@ -133,7 +133,7 @@ type addFunc func(kind string, value any, path ...string)
 func unusablePolicies(unusable map[string]unusableAgent) map[string]AgentDefinition {
 	var out map[string]AgentDefinition
 	for name, entry := range unusable {
-		if entry.Policy == (AgentDefinition{}) {
+		if entry.Policy.isZero() {
 			continue
 		}
 		if out == nil {

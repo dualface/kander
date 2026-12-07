@@ -3,14 +3,17 @@
   "path": "agy",
   "process_name": "agy",
   "args": {
-    "start": ["--model", "{model}", "--effort", "{effort}", "--dangerously-skip-permissions", "--prompt-interactive"],
-    "resume": ["--conversation", "{session}", "--model", "{model}", "--effort", "{effort}", "--dangerously-skip-permissions", "--prompt-interactive"],
+    "start": ["--model", "{model}", "--effort", "{effort}", "--dangerously-skip-permissions", "--settings", "{session_settings}", "--prompt-interactive"],
+    "resume": ["--conversation", "{session}", "--model", "{model}", "--effort", "{effort}", "--dangerously-skip-permissions", "--settings", "{session_settings}", "--prompt-interactive"],
     "review": [
       "--model", "{model}", "--effort", "{effort}",
       "--add-dir", "{runtime}", "--add-dir", "{rules_dir}",
       "--settings", "{{\"permissions\":{{\"allow\":[\"command(*)\"],\"deny\":[\"write_file(*)\",\"mcp(*)\",\"read_url(*)\",\"execute_url(*)\"]}}}}",
       "--output-format", "json", "--print", "{instruction} This is an isolated reviewer session. Use the supplied bootstrap and review contract as your instructions. Read the provided Git evidence and worktree, then return the complete report as your final answer. Skip executor setup, global workflow files, and planning artifacts."
     ]
+  },
+  "session_settings": {
+    "trustedWorkspaces": ["{cwd}"]
   },
   "session": {"mode": "hook:agy-transcript"},
   "exit_command": "/exit",
