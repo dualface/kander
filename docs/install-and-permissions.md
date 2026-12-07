@@ -6,7 +6,7 @@ How the binary installs itself and which filesystem boundaries the configuration
 
 ### Upgrades
 
-Kander never looks for or installs a newer release by itself: neither bare `kander` nor any subcommand sends a request to GitHub, and no kander replaces its own executable. The package manager that installed it upgrades it:
+Kander never looks for or installs a newer release of itself: neither bare `kander` nor any subcommand asks GitHub for a newer Kander release, and no kander replaces its own executable. The package manager that installed it upgrades it:
 
 - Homebrew: `brew update && brew upgrade dualface/tap/kander` for releases (`Formula/kander.rb`), `dualface/tap/kander-beta` for 2.x prereleases (`Formula/kander-beta.rb`).
 - WinGet: `winget upgrade --id Dualface.Kander` for releases, `Dualface.Kander.Beta` for 2.x prereleases, in the order "WinGet kander" below gives.

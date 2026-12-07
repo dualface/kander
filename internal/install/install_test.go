@@ -575,6 +575,35 @@ func TestWriteBinaryBusyRenameAside(t *testing.T) {
 	}
 }
 
+// A busy target renamed aside comes back to its path when writing the replacement fails, so
+// the install never leaves the entry missing.
+func TestWriteBinaryRestoresBusyOriginalAfterReplacementFailure(t *testing.T) {
+	home := setupInstallHome(t)
+	dest := filepath.Join(home, "kander")
+	if err := os.WriteFile(dest, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origAside, origBusy, origWrite := asideOnBusy, fileIsBusy, writeExec
+	t.Cleanup(func() { asideOnBusy, fileIsBusy, writeExec = origAside, origBusy, origWrite })
+	calls := 0
+	asideOnBusy = func() bool { return true }
+	fileIsBusy = func(error) bool { return true }
+	writeExec = func(string, string, []byte, bool) error {
+		calls++
+		if calls == 1 {
+			return errors.New("busy")
+		}
+		return errors.New("write failed")
+	}
+	if err := writeBinary(dest, []byte("new")); err == nil {
+		t.Fatal("expected replacement failure")
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || string(got) != "old" {
+		t.Fatalf("restored=%q err=%v", got, err)
+	}
+}
+
 func TestHandoffStartsTheInstalledEntry(t *testing.T) {
 	home := setupInstallHome(t)
 	src := stubBinary(t)
