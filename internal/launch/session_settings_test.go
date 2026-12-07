@@ -31,6 +31,29 @@ func extractSettingsFlag(t *testing.T, args []string) string {
 	return args[idx+1]
 }
 
+// cmdArguments returns the argument list that a Windows cmd.exe invocation
+// carries in KANDER_CMD_ variables (see process.NewProcessInvocation), so a
+// test can read the flags of a batch or shell launch. Any other argv is
+// returned as it is.
+func cmdArguments(argv []string, env map[string]string) []string {
+	if len(argv) != 6 || argv[4] != "/c" {
+		return argv
+	}
+	var out []string
+	for _, ref := range strings.Fields(argv[5]) {
+		name := strings.Trim(ref, "%!")
+		value, ok := env[name]
+		if !ok || len(name) == len(ref) {
+			return argv
+		}
+		if len(value) >= 2 && strings.HasPrefix(value, `"`) && strings.HasSuffix(value, `"`) {
+			value = strings.ReplaceAll(value[1:len(value)-1], `""`, `"`)
+		}
+		out = append(out, value)
+	}
+	return out
+}
+
 func readSettingsObject(t *testing.T, path string) map[string]any {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -630,7 +653,7 @@ func TestSessionSettingsRemovedOnFailedDirectProcessLaunch(t *testing.T) {
 	prevStart := startProcessFn
 	var captured []string
 	startProcessFn = func(argv []string, env map[string]string, dir string, detached bool) (*startedProc, error) {
-		captured = slices.Clone(argv)
+		captured = cmdArguments(argv, env)
 		return nil, errors.New("exec failed")
 	}
 	t.Cleanup(func() { startProcessFn = prevStart })
@@ -669,4 +692,21 @@ func TestRemoteStartRefusesSessionSettingsPlaceholderWithoutDefinitionBeforeClai
 	t.Setenv("KANBAN_LAUNCH_CWD", f.worktree(t, card.TaskID))
 	_, err := StartRemote("claude", "tmux", card.TaskID)
 	f.refused(t, card.TaskID, err, "claude")
+}
+
+func TestCmdArgumentsDecodesWindowsInvocation(t *testing.T) {
+	argv := []string{`C:\Windows\system32\cmd.exe`, "/d", "/s", "/v:off", "/c", "%KANDER_CMD_AB_0% %KANDER_CMD_AB_1% %KANDER_CMD_AB_2%"}
+	env := map[string]string{
+		"KANDER_CMD_AB_0": `"C:\Program Files\agy\agy.cmd"`,
+		"KANDER_CMD_AB_1": "--settings",
+		"KANDER_CMD_AB_2": `"C:\Temp\a ""b"".json"`,
+	}
+	want := []string{`C:\Program Files\agy\agy.cmd`, "--settings", `C:\Temp\a "b".json`}
+	if got := cmdArguments(argv, env); !slices.Equal(got, want) {
+		t.Fatalf("cmdArguments = %q, want %q", got, want)
+	}
+	plain := []string{"agy", "--settings", "/tmp/s.json"}
+	if got := cmdArguments(plain, nil); !slices.Equal(got, plain) {
+		t.Fatalf("plain argv changed: %q", got)
+	}
 }

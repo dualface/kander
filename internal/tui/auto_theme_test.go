@@ -52,7 +52,7 @@ func TestProbeTickSwitchesToConfiguredDarkVariant(t *testing.T) {
 	bp, qr, _ := testProbe(t, time.Millisecond, 5*time.Second)
 	app.probe = bp
 	app.probeTick()
-	if got := drainQueries(qr); got != backgroundOSCQuery {
+	if got := drainQueries(qr, backgroundOSCQuery); got != backgroundOSCQuery {
 		t.Fatalf("auto theme must probe, wrote %q", got)
 	}
 	bp.capture(true, true)

@@ -108,7 +108,11 @@ func (bp *backgroundProbe) armOpenRound(d time.Duration) {
 // pipes do not support read deadlines, so drains wait on a channel instead.
 var queryPumps sync.Map
 
-func drainQueries(f *os.File) string {
+// drainQueries collects what the probe wrote to f. When want is empty it waits
+// briefly and returns whatever arrived; otherwise it waits until at least
+// len(want) bytes arrived or two seconds passed, because the probe writes
+// asynchronously and a Windows pipe can take longer than a few milliseconds.
+func drainQueries(f *os.File, want string) string {
 	pump, loaded := queryPumps.LoadOrStore(f, make(chan []byte, 64))
 	ch := pump.(chan []byte)
 	if !loaded {
@@ -127,8 +131,15 @@ func drainQueries(f *os.File) string {
 		}()
 	}
 	out := ""
-	timeout := time.After(5 * time.Millisecond)
+	wait := 5 * time.Millisecond
+	if want != "" {
+		wait = 2 * time.Second
+	}
+	timeout := time.After(wait)
 	for {
+		if want != "" && len(out) >= len(want) {
+			return out
+		}
 		select {
 		case data, ok := <-ch:
 			if !ok {
@@ -146,18 +157,18 @@ func TestProbeTickIssuesQueryAtPeriod(t *testing.T) {
 	bp.enabled.Store(true)
 	now := time.Now()
 	bp.tick(now)
-	if got := drainQueries(qr); got != backgroundOSCQuery {
+	if got := drainQueries(qr, backgroundOSCQuery); got != backgroundOSCQuery {
 		t.Fatalf("first tick must issue one query, wrote %q", got)
 	}
 	// While the round is outstanding, later ticks issue nothing.
 	bp.tick(now.Add(10 * time.Millisecond))
-	if got := drainQueries(qr); got != "" {
+	if got := drainQueries(qr, ""); got != "" {
 		t.Fatalf("outstanding round must not issue another query, wrote %q", got)
 	}
 	// After the timeout the round expires and the next due tick issues again.
 	bp.tick(now.Add(40 * time.Millisecond))
 	bp.tick(now.Add(60 * time.Millisecond))
-	if got := drainQueries(qr); got != backgroundOSCQuery {
+	if got := drainQueries(qr, backgroundOSCQuery); got != backgroundOSCQuery {
 		t.Fatalf("expired round must allow a new query, wrote %q", got)
 	}
 }
@@ -212,7 +223,7 @@ func TestProbeTickDropsStaleAndInvalidResults(t *testing.T) {
 func TestProbeDisabledIssuesNothing(t *testing.T) {
 	bp, qr, _ := testProbe(t, time.Millisecond, time.Second)
 	bp.tick(time.Now())
-	if got := drainQueries(qr); got != "" {
+	if got := drainQueries(qr, ""); got != "" {
 		t.Fatalf("disabled probe must not query, wrote %q", got)
 	}
 }
@@ -394,7 +405,7 @@ func TestProbeTickSwitchesResolvedTheme(t *testing.T) {
 		app.resolvedTheme = resolveTheme(app.Theme)
 	}
 	app.probeTick()
-	if got := drainQueries(qr); got != backgroundOSCQuery {
+	if got := drainQueries(qr, backgroundOSCQuery); got != backgroundOSCQuery {
 		t.Fatalf("auto theme must probe, wrote %q", got)
 	}
 	bp.capture(true, true)
@@ -410,7 +421,7 @@ func TestProbeTickSkipsNamedTheme(t *testing.T) {
 	bp, qr, _ := testProbe(t, time.Millisecond, 5*time.Second)
 	app.probe = bp
 	app.probeTick()
-	if got := drainQueries(qr); got != "" {
+	if got := drainQueries(qr, ""); got != "" {
 		t.Fatalf("named theme must not probe, wrote %q", got)
 	}
 	if app.resolvedTheme != "dark" {
