@@ -16,6 +16,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
+	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/svcinstall"
 )
 
@@ -350,7 +351,12 @@ func TestWizardServerPlanFollowsTheServicesOfThisHost(t *testing.T) {
 			if !slices.Contains(ui.shown, "select:"+config.Text("install.choose_language")) {
 				t.Fatalf("no language question: %v", ui.shown)
 			}
-			confirm := ui.bodies[config.Text("setup.wizard_confirm")]
+			// A defined service makes the wizard upgrade an earlier install.
+			title := config.Text("setup.wizard_confirm")
+			if tc.worker || tc.server {
+				title = config.Text("setup.wizard_confirm_upgrade")
+			}
+			confirm := ui.bodies[title]
 			if row := install.PadLabel(config.Text("setup.wizard_summary_services"), 10) + tc.services + " ("; !strings.Contains(confirm, row) {
 				t.Fatalf("services want %q:\n%s", tc.services, confirm)
 			}
@@ -388,8 +394,8 @@ func TestWizardRetriesAFailingConfiguredServer(t *testing.T) {
 	if slices.Contains(ui.shown, "select:"+config.Text("setup.wizard_server_mode")) {
 		t.Fatalf("asked the server mode: %v", ui.shown)
 	}
-	if !strings.Contains(ui.bodies[config.Text("setup.wizard_confirm")], "192.0.2.11") {
-		t.Fatalf("confirmation: %s", ui.bodies[config.Text("setup.wizard_confirm")])
+	if confirm := ui.bodies[config.Text("setup.wizard_confirm_upgrade")]; !strings.Contains(confirm, "192.0.2.11") {
+		t.Fatalf("confirmation: %s", confirm)
 	}
 }
 
@@ -406,5 +412,38 @@ func TestInstallFlowOrder(t *testing.T) {
 	}
 	if !slices.Equal(*order, []string{"copy", "steps", "report", "steps-end", "handoff"}) {
 		t.Fatalf("order=%v", *order)
+	}
+}
+
+// The wizard upgrades when host.json records an install, a Kander service is defined, or a
+// local process runs an older version; otherwise it installs.
+func TestWizardInputUpgradeFollowsAnEarlierInstall(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		recorded  bool
+		services  *fakeServices
+		upgrading bool
+	}{
+		{"nothing", false, &fakeServices{}, false},
+		{"recorded install", true, &fakeServices{}, true},
+		{"worker service", false, &fakeServices{defined: map[svcinstall.Kind]bool{svcinstall.KindWorker: true}}, true},
+		{"server service", false, &fakeServices{defined: map[svcinstall.Kind]bool{svcinstall.KindServer: true}}, true},
+		{"older worker", false, &fakeServices{worker: []processVersion{{Running: true, Version: "2.0.0-beta.3", PID: 7}}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newSetupEnv(t)
+			stubServices(t, tc.services)
+			if tc.recorded {
+				if err := remote.UpdateHostRecord(env.client, func(r *remote.HostRecord) error {
+					r.InstalledVersion = "2.0.0-beta.3"
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := wizardInput().Upgrade; got != tc.upgrading {
+				t.Fatalf("Upgrade=%v, want %v", got, tc.upgrading)
+			}
+		})
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
+	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/svcinstall"
 	"github.com/dualface/kander/v2/internal/version"
@@ -72,9 +73,10 @@ var (
 // with their report, and with handoff the start of the installed entry. confirmed is false when
 // the person cancelled; nothing was written then.
 func runInstallFlow(ui install.WizardUI, handoff bool) (code int, confirmed bool) {
-	choice, err := installWizard(ui, wizardInput())
+	in := wizardInput()
+	choice, err := installWizard(ui, in)
 	if errors.Is(err, install.ErrWizardCancelled) {
-		fmt.Fprintln(os.Stderr, config.Text("setup.install_cancelled"))
+		fmt.Fprintln(os.Stderr, upgradeText(in.Upgrade, "setup.install_cancelled", "setup.upgrade_cancelled"))
 		return 1, false
 	}
 	if err != nil {
@@ -96,7 +98,7 @@ func runInstallFlow(ui install.WizardUI, handoff bool) (code int, confirmed bool
 	// The report shows each line while doctor runs; the entry follows it.
 	installDoctor(doctorRun{Source: SetupInstall, Language: choice.Language, Server: server,
 		Interactive: true, Tools: installTools(), Binaries: pathKanderBinaries()}, installReport)
-	printBinaryResult(result)
+	printBinaryResult(result, in.Upgrade)
 	if !handoff {
 		return 0, true
 	}
@@ -107,9 +109,17 @@ func runInstallFlow(ui install.WizardUI, handoff bool) (code int, confirmed bool
 	return 0, true
 }
 
+// upgradeText is the text of key, or of upgradeKey when the flow upgrades an earlier install.
+func upgradeText(upgrade bool, key, upgradeKey string) string {
+	if upgrade {
+		return config.Text(upgradeKey)
+	}
+	return config.Text(key)
+}
+
 // printBinaryResult reports the global entry after the report.
-func printBinaryResult(result install.Result) {
-	fmt.Fprintln(os.Stderr, config.Text("install.installed"))
+func printBinaryResult(result install.Result, upgrade bool) {
+	fmt.Fprintln(os.Stderr, upgradeText(upgrade, "install.installed", "install.upgraded"))
 	fmt.Fprintln(os.Stderr, "  "+config.Text("setup.entry_label")+"  "+tildePath(result.RunBinary)+" ("+version.String()+")")
 	if result.LegacyRemoved {
 		fmt.Fprintln(os.Stderr, config.Text("install.legacy_removed"))
@@ -153,6 +163,7 @@ func wizardInput() install.WizardInput {
 		in.WorkerService = true
 	}
 	in.Upgrades = pendingUpgrades(in.ServerURL)
+	in.Upgrade = in.WorkerService || in.ServerService || len(in.Upgrades) > 0 || installRecorded()
 	if !in.NoServer {
 		in.TestServer = func(url string) (install.ServerProbe, error) {
 			info, err := probeServer(url)
@@ -160,6 +171,17 @@ func wizardInput() install.WizardInput {
 		}
 	}
 	return in
+}
+
+// installRecorded reports whether host.json records a completed install of any version. A
+// client home or host.json that cannot be read counts as no record.
+func installRecorded() bool {
+	home, err := remote.Home()
+	if err != nil {
+		return false
+	}
+	record, err := remote.ReadHostRecord(home)
+	return err == nil && record.InstalledVersion != ""
 }
 
 // pendingUpgrades lists the local worker and server that run an older or development version.

@@ -200,6 +200,7 @@
   "install.language_en": "English",
   "install.language_ja": "Japanese",
   "install.installed": "Kander installed",
+  "install.upgraded": "Kander upgraded",
   "install.target_is_directory": "error: installation target is a directory: {{.V0}}",
   "install.target_is_symlink": "error: installation target is a symlink: {{.V0}}",
   "install.source_is_symlink": "error: installation source is a symlink: {{.V0}}",

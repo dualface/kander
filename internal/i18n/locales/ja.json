@@ -200,6 +200,7 @@
   "install.language_en": "英語",
   "install.language_ja": "日本語",
   "install.installed": "Kander をインストールしました",
+  "install.upgraded": "Kander をアップグレードしました",
   "install.target_is_directory": "エラー: インストール先がディレクトリです: {{.V0}}",
   "install.target_is_symlink": "エラー: インストール先がシンボリックリンクです: {{.V0}}",
   "install.source_is_symlink": "エラー: インストール元がシンボリックリンクです: {{.V0}}",

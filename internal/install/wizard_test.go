@@ -18,6 +18,7 @@ type recordingWizardUI struct {
 
 type wizardPage struct {
 	kind, title, body string
+	labels            []string
 }
 
 func (u *recordingWizardUI) Note(title, body string) error {
@@ -28,8 +29,12 @@ func (u *recordingWizardUI) Note(title, body string) error {
 	return nil
 }
 
-func (u *recordingWizardUI) Select(title, body string, _ []WizardOption, value string) (string, error) {
-	u.pages = append(u.pages, wizardPage{kind: "select", title: title, body: body})
+func (u *recordingWizardUI) Select(title, body string, options []WizardOption, value string) (string, error) {
+	page := wizardPage{kind: "select", title: title, body: body}
+	for _, option := range options {
+		page.labels = append(page.labels, option.Label)
+	}
+	u.pages = append(u.pages, page)
 	if title == u.cancelAt {
 		return "", ErrWizardCancelled
 	}
@@ -117,5 +122,50 @@ func TestRunWizardCancelBeforeTheNotice(t *testing.T) {
 	}
 	if len(ui.pages) != 2 || ui.pages[1].kind != "note" {
 		t.Fatalf("cancelled notice: pages %+v", ui.pages)
+	}
+}
+
+// An upgrade of an earlier install names the title, the confirmation page, its confirm option,
+// and the cancel option of a failed connection test as an upgrade; a first install keeps the
+// installation texts.
+func TestRunWizardSpeaksOfAnUpgrade(t *testing.T) {
+	isolateLanguage(t)
+	useLanguage(t, "en")
+	for _, upgrade := range []bool{false, true} {
+		key := func(installKey, upgradeKey string) string {
+			if upgrade {
+				return upgradeKey
+			}
+			return installKey
+		}
+		in := upgradeBothInput()
+		in.Upgrade = upgrade
+		ui := &recordingWizardUI{language: "en"}
+		if _, err := RunWizard(ui, in); err != nil {
+			t.Fatalf("upgrade %v: %v", upgrade, err)
+		}
+		if want := config.Text(key("setup.wizard_title", "setup.wizard_title_upgrade"), in.Version); ui.pages[1].title != want {
+			t.Fatalf("upgrade %v: title %q, want %q", upgrade, ui.pages[1].title, want)
+		}
+		confirm := ui.pages[len(ui.pages)-1]
+		if want := config.Text(key("setup.wizard_confirm", "setup.wizard_confirm_upgrade")); confirm.title != want {
+			t.Fatalf("upgrade %v: confirmation title %q, want %q", upgrade, confirm.title, want)
+		}
+		if want := config.Text(key("setup.wizard_install", "setup.wizard_upgrade")); len(confirm.labels) == 0 || confirm.labels[0] != want {
+			t.Fatalf("upgrade %v: confirmation options %q, want %q first", upgrade, confirm.labels, want)
+		}
+
+		failing := WizardInput{Version: "2.0.0-test", Language: "en", WorkerService: true, RemoteDefault: true,
+			ServerURL: "http://192.0.2.10:7878", Upgrade: upgrade,
+			TestServer: func(string) (ServerProbe, error) { return ServerProbe{}, errors.New("connection refused") }}
+		failed := config.Text("setup.wizard_test_failed")
+		ui = &recordingWizardUI{language: "en", cancelAt: failed}
+		if _, err := RunWizard(ui, failing); !errors.Is(err, ErrWizardCancelled) {
+			t.Fatalf("upgrade %v: failed test: err %v", upgrade, err)
+		}
+		page := ui.pages[len(ui.pages)-1]
+		if want := config.Text(key("setup.wizard_cancel_install", "setup.wizard_cancel_upgrade")); page.title != failed || len(page.labels) != 2 || page.labels[1] != want {
+			t.Fatalf("upgrade %v: failed test page %+v, want cancel option %q", upgrade, page, want)
+		}
 	}
 }

@@ -118,6 +118,17 @@ type WizardInput struct {
 	Upgrades []ProcessUpgrade
 	// TestServer sends the version request to a server address and checks the protocol.
 	TestServer func(serverURL string) (ServerProbe, error)
+	// Upgrade makes the wizard speak of an upgrade instead of an installation: the caller found
+	// an earlier install on this host.
+	Upgrade bool
+}
+
+// text is the wizard text of key, or of upgradeKey when the wizard upgrades an earlier install.
+func (in WizardInput) text(key, upgradeKey string, args ...any) string {
+	if in.Upgrade {
+		key = upgradeKey
+	}
+	return config.Text(key, args...)
 }
 
 // WizardChoice is what the person confirmed.
@@ -153,7 +164,7 @@ func RunWizard(ui WizardUI, in WizardInput) (WizardChoice, error) {
 	}
 	applyWizardLanguage(lang)
 	choice.Language = lang
-	if err := ui.Note(config.Text("setup.wizard_title", in.Version), wizardNotice(in)); err != nil {
+	if err := ui.Note(in.text("setup.wizard_title", "setup.wizard_title_upgrade", in.Version), wizardNotice(in)); err != nil {
 		return choice, err
 	}
 	if !in.NoServer {
@@ -161,8 +172,8 @@ func RunWizard(ui WizardUI, in WizardInput) (WizardChoice, error) {
 			return choice, err
 		}
 	}
-	confirm, err := ui.Select(config.Text("setup.wizard_confirm"), confirmSummary(in, choice), []WizardOption{
-		{Label: config.Text("setup.wizard_install"), Value: "install"},
+	confirm, err := ui.Select(in.text("setup.wizard_confirm", "setup.wizard_confirm_upgrade"), confirmSummary(in, choice), []WizardOption{
+		{Label: in.text("setup.wizard_install", "setup.wizard_upgrade"), Value: "install"},
 		{Label: config.Text("setup.wizard_cancel"), Value: "cancel"},
 	}, "install")
 	if err != nil {
@@ -271,7 +282,7 @@ func testConfiguredServer(ui WizardUI, in WizardInput, choice *WizardChoice) err
 		choice.URL, choice.Server = address, probe
 		return nil
 	}
-	if err := offerRetry(ui, testErr); err != nil {
+	if err := offerRetry(ui, in, testErr); err != nil {
 		return err
 	}
 	return askServer(ui, in, choice)
@@ -293,17 +304,17 @@ func askServer(ui WizardUI, in WizardInput, choice *WizardChoice) error {
 			choice.URL, choice.Server = address, probe
 			return nil
 		}
-		if err := offerRetry(ui, testErr); err != nil {
+		if err := offerRetry(ui, in, testErr); err != nil {
 			return err
 		}
 	}
 }
 
 // offerRetry shows why the connection test failed and returns nil when the person tries again.
-func offerRetry(ui WizardUI, testErr error) error {
+func offerRetry(ui WizardUI, in WizardInput, testErr error) error {
 	next, err := ui.Select(config.Text("setup.wizard_test_failed"), config.Text("setup.wizard_test_reason", testErr.Error()), []WizardOption{
 		{Label: config.Text("setup.wizard_retry"), Value: "retry"},
-		{Label: config.Text("setup.wizard_cancel_install"), Value: "cancel"},
+		{Label: in.text("setup.wizard_cancel_install", "setup.wizard_cancel_upgrade"), Value: "cancel"},
 	}, "retry")
 	if err != nil {
 		return err

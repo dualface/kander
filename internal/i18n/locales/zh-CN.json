@@ -200,6 +200,7 @@
   "install.language_en": "English",
   "install.language_ja": "日本語",
   "install.installed": "Kander 已安装",
+  "install.upgraded": "Kander 已升级",
   "install.target_is_directory": "错误: 安装目标是目录: {{.V0}}",
   "install.target_is_symlink": "错误: 安装目标是符号链接: {{.V0}}",
   "install.source_is_symlink": "错误: 安装源是符号链接: {{.V0}}",
