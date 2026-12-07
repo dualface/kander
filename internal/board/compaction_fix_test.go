@@ -23,8 +23,8 @@ func groupedCompactionBoard(t *testing.T, slug string) (root string, run ReviewR
 	root = tempBoard(t)
 	group := "20261127-" + slug + "-group"
 	id := pruneCard(t, root, slug, group)
-	sibling = pruneCard(t, root, slug+"-sibling", group)
 	run = settledCompactionRun(t, root, slug+"-run", id)
+	sibling = pruneCard(t, root, slug+"-sibling", group)
 	relocateCards(t, root, "done", id)
 	return root, run, sibling
 }

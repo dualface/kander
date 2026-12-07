@@ -9,6 +9,8 @@
   "board.review_plan_batch_planned": "batch {{.V0}} is already in plan {{.V1}} (members: {{.V2}}).",
   "board.review_plan_conflict": "plan {{.V0}} already exists (members: {{.V1}}), and the new plan differs from it in: {{.V2}}.",
   "board.review_plan_member_planned": "(it belongs to plan {{.V0}})",
+  "board.review_plan_parallel_group": "task group {{.V0}} already has an unsealed review plan ({{.V1}}). A group member must not create a parallel plan: join the existing plan with kander review extend-plan and add_members",
+  "board.review_seal_unplanned_group": "cannot seal: task group {{.V0}} still has unplanned members outside this plan ({{.V1}}). Join started members with kander review extend-plan and add_members, or remove unstarted members that should not hold the group up with kander coordinator remove-member after a user decision",
   "board.review_plan_id_hint": "Batch and plan IDs are unique across the whole project, not per task group: use another ID that starts with the task group ID (or the task ID for a single card).",
   "board.review_plan_worktree_mismatch": "run worktree {{.V0}} differs from {{.V1}} of plan {{.V2}}. A plan never moves: recreate the worktree at {{.V1}} and run there",
   "board.review_run_input_conflict": "a run replays only with byte-identical inputs. Restore the configuration and pass the frozen task context, or use a new --run-id in the same batch",

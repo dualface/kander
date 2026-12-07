@@ -15,6 +15,7 @@ func staleUnplannedRun(t *testing.T, root string) (string, ReviewRun) {
 	run := preparedRun(t, root, archiveInput(ids[:1], "old-run", "PMQA"), archiveRequirements(), nil, false)
 	staleReclaim(t, root, ids[0])
 	recoverMember(t, root, coordinatorRequestAfter(t, root, c), ids[0])
+	deadEndExit(t, root, ids[1], "archived")
 	return ids[0], run
 }
 
@@ -217,6 +218,7 @@ func recoveredWithoutPlan(t *testing.T, root string) string {
 	t.Helper()
 	ids, c := blockedGroup(t, root)
 	recoverMember(t, root, c, ids[0])
+	deadEndExit(t, root, ids[1], "archived")
 	return ids[0]
 }
 
@@ -328,6 +330,7 @@ func TestSecondResetKeepsTheRolesADropLeftOnTheRecovery(t *testing.T) {
 	root := tempBoard(t)
 	ids, c := blockedGroup(t, root)
 	c = recoverMember(t, root, c, ids[0])
+	deadEndExit(t, root, ids[1], "archived")
 	id := ids[0]
 	a, b, d := owedCommit(0), owedCommit(1), owedCommit(2)
 	security := map[string]string{"PMQA": "N/A: fixture", "Security": "required"}

@@ -148,6 +148,23 @@ func closeRefusal(planID, batchID string, at uint64, f reviewplan.Close, st revi
 	}, conditions)
 }
 
+// createRefusal is the refusal of a plan creation the kernel refused although
+// the shell found no cause.
+func createRefusal(planID string, ev reviewplan.Create) error {
+	facts := []refusalFact{
+		{"Chain", ev.Chain}, {"NoUnplannedRuns", ev.NoUnplannedRuns},
+		{"MembersFree", ev.MembersFree}, {"GroupFree", ev.GroupFree},
+	}
+	if ev.Seal {
+		facts = append(facts, refusalFact{"CoversAll", ev.CoversAll}, refusalFact{"GroupCovered", ev.GroupCovered})
+	}
+	var conditions []string
+	if ev.Batches == 0 {
+		conditions = append(conditions, t("board.refusal_state_unplanned", planID))
+	}
+	return kernelRefusal("review plan creation refused", "create", facts, conditions)
+}
+
 // sealRefusal is the refusal of a seal the kernel refused although the shell
 // found no cause. `stepSeal` also needs a plan that is planned and not sealed.
 func sealRefusal(planID string, st reviewplan.State, ev reviewplan.Seal) error {
@@ -159,14 +176,14 @@ func sealRefusal(planID string, st reviewplan.State, ev reviewplan.Seal) error {
 		conditions = append(conditions, t("board.refusal_state_sealed", planID))
 	}
 	return kernelRefusal("plan extension refused", "seal", []refusalFact{
-		{"AllAssigned", ev.AllAssigned}, {"NoDropOwed", ev.NoDropOwed},
+		{"AllAssigned", ev.AllAssigned}, {"NoDropOwed", ev.NoDropOwed}, {"GroupCovered", ev.GroupCovered},
 	}, conditions)
 }
 
 // appendRefusal is the refusal of a batch append the kernel refused although the
 // shell found no cause. `stepAppend` needs room for one more batch, and a plan
 // that is not sealed unless the batch is owed to a member; a sealing append also
-// needs every finding assigned and no owed drop.
+// needs every member assigned, no owed drop, and group coverage.
 func appendRefusal(planID string, st reviewplan.State, params reviewplan.Params, ev reviewplan.Append) error {
 	var conditions []string
 	if !st.Planned {
@@ -183,7 +200,11 @@ func appendRefusal(planID string, st reviewplan.State, params reviewplan.Params,
 		{"Requirements", ev.Requirements},
 	}
 	if ev.Seal {
-		facts = append(facts, refusalFact{"AllAssigned", ev.AllAssigned}, refusalFact{"NoDropOwed", ev.NoDropOwed})
+		facts = append(facts,
+			refusalFact{"AllAssigned", ev.AllAssigned},
+			refusalFact{"NoDropOwed", ev.NoDropOwed},
+			refusalFact{"GroupCovered", ev.GroupCovered},
+		)
 	}
 	return kernelRefusal("plan extension refused", "append", facts, conditions)
 }

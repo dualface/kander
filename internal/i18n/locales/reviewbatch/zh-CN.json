@@ -9,6 +9,8 @@
   "board.review_plan_batch_planned": "批次 {{.V0}} 已属于计划 {{.V1}}（成员：{{.V2}}）。",
   "board.review_plan_conflict": "计划 {{.V0}} 已存在（成员：{{.V1}}），新计划与它不一致的字段：{{.V2}}。",
   "board.review_plan_member_planned": "（它已属于计划 {{.V0}}）",
+  "board.review_plan_parallel_group": "任务组 {{.V0}} 已有未封存的审查计划（{{.V1}}）。组成员不能另建并行计划：用 kander review extend-plan 的 add_members 加入已有计划",
+  "board.review_seal_unplanned_group": "不能封存：任务组 {{.V0}} 还有不在此计划中的未计划成员（{{.V1}}）。已启动的成员用 kander review extend-plan 的 add_members 加入；未启动且不应等待的成员按用户决定用 kander coordinator remove-member 移出",
   "board.review_plan_id_hint": "批次和计划 ID 在整个项目内唯一，不按任务组区分：换一个以任务组 ID（单卡用任务 ID）开头的 ID。",
   "board.review_plan_worktree_mismatch": "run 的 worktree {{.V0}} 与 plan {{.V2}} 的 {{.V1}} 不同。plan 不能迁移：在 {{.V1}} 重建 worktree，然后在那里运行",
   "board.review_run_input_conflict": "run 只接受字节一致的输入重放。恢复原配置并传入冻结的 task context，或者在同一批次用新的 --run-id",

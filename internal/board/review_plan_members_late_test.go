@@ -55,6 +55,7 @@ func (w *membersWorld) putFile(t *testing.T, id, name, text string) {
 // wrote, takes its own batch, and the plan seals with no cycle rebind.
 func TestAddMembersAfterALateStart(t *testing.T) {
 	w := newMembersWorld(t, "members-late", false)
+	w.relocate(t, w.second, "archived")
 	late := modelTodoCard(t, w.root, "members-late-c", evidenceGroup)
 	id := late.Entry.TaskID
 	w.candidate = id
@@ -131,6 +132,7 @@ func TestAddMembersCaptureSeesEachFile(t *testing.T) {
 // start finishes through unresolve and adopt, and the plan seals with no rebind.
 func TestAddMembersThenStartRollback(t *testing.T) {
 	w := newMembersWorld(t, "members-rollback", false)
+	w.relocate(t, w.second, "archived")
 	late := modelTodoCard(t, w.root, "members-rollback-c", evidenceGroup)
 	id := late.Entry.TaskID
 	w.candidate = id

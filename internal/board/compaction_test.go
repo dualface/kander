@@ -288,8 +288,8 @@ func TestCompactionKeepsRunsThatAreNotSettled(t *testing.T) {
 			root := tempBoard(t)
 			group := "20261127-compact-group"
 			id := pruneCard(t, root, "compact-grouped", group)
-			pruneCard(t, root, "compact-sibling", group)
 			run := settledCompactionRun(t, root, "compact-grouped-run", id)
+			pruneCard(t, root, "compact-sibling", group)
 			relocateCards(t, root, "done", id)
 			return root, run.RunID, time.Time{}
 		}},

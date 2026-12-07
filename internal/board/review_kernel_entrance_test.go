@@ -25,7 +25,7 @@ func closeFacts(at uint64) reviewplan.Close {
 }
 
 func appendFacts(seal, owed bool) reviewplan.Append {
-	return reviewplan.Append{Seal: seal, Owed: owed, Cas: true, Binding: true, MembersActive: true, PreviousClosed: true, Requirements: true, AllAssigned: true, NoDropOwed: true}
+	return reviewplan.Append{Seal: seal, Owed: owed, Cas: true, Binding: true, MembersActive: true, PreviousClosed: true, Requirements: true, AllAssigned: true, NoDropOwed: true, GroupCovered: true}
 }
 
 func bothMembers(ids []string, e ...reviewobligation.Event) map[string][]reviewobligation.Event {
@@ -50,7 +50,7 @@ func TestReviewEntrancesRefineKernels(t *testing.T) {
 	}}
 	refines(t, root, ids, kernelSteps{
 		members: bothMembers(ids, reviewobligation.Create{}, reviewobligation.AddBatch{Member: true, Roles: pmqaRoles}, reviewobligation.AddBatch{Member: true, Roles: pmqaRoles}),
-		plan:    []reviewplan.Event{reviewplan.Create{Batches: 2, Seal: false, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true}},
+		plan:    []reviewplan.Event{reviewplan.Create{Batches: 2, Seal: false, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true, GroupFree: true, GroupCovered: true}},
 	}, false, func() error { return CreateReviewPlan(root, p) })
 
 	var run ReviewRun
@@ -113,7 +113,7 @@ func TestReviewEntrancesRefineKernels(t *testing.T) {
 	p = readOwedPlan(t, root, p.PlanID)
 
 	refines(t, root, ids, kernelSteps{
-		plan: extendSteps(reviewplan.Extend{Batch: true}, reviewplan.Admit{Cas: true}, reviewplan.Seal{Cas: true, AllAssigned: true, NoDropOwed: true}),
+		plan: extendSteps(reviewplan.Extend{Batch: true}, reviewplan.Admit{Cas: true}, reviewplan.Seal{Cas: true, AllAssigned: true, NoDropOwed: true, GroupCovered: true}),
 	}, false, func() error { return tryExtendOwed(root, p, ReviewPlanExtension{Seal: true}) })
 	p = readOwedPlan(t, root, p.PlanID)
 	refines(t, root, ids, kernelSteps{}, true, func() error { return tryExtendOwed(root, p, ReviewPlanExtension{Seal: true}) })
@@ -170,7 +170,7 @@ func TestCycleEntrancesRefineKernels(t *testing.T) {
 	}}
 	refines(t, root, ids[:1], kernelSteps{
 		members: bothMembers(ids[:1], reviewobligation.Create{}, reviewobligation.AddBatch{Member: true, Roles: noRoles}),
-		plan:    []reviewplan.Event{reviewplan.Create{Batches: 1, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true}},
+		plan:    []reviewplan.Event{reviewplan.Create{Batches: 1, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true, GroupFree: true, GroupCovered: true}},
 	}, false, func() error { return CreateReviewPlan(root, p) })
 	refines(t, root, ids[:1], kernelSteps{members: bothMembers(ids[:1], reviewobligation.NewCycle{})}, false, func() error {
 		deadEndReclaim(t, root, ids[0])
@@ -199,7 +199,7 @@ func TestReleasedRecoveryRefinesKernels(t *testing.T) {
 			}}
 			refines(t, root, ids, kernelSteps{
 				members: bothMembers(ids, reviewobligation.Create{}, reviewobligation.AddBatch{Member: true, Roles: noRoles}),
-				plan:    []reviewplan.Event{reviewplan.Create{Batches: 1, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true}},
+				plan:    []reviewplan.Event{reviewplan.Create{Batches: 1, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true, GroupFree: true, GroupCovered: true}},
 			}, false, func() error { return CreateReviewPlan(root, p) })
 			refines(t, root, ids, kernelSteps{
 				members: bothMembers(ids, reviewobligation.Close{At: 0, Current: noRoles, Covered: noRoles}),

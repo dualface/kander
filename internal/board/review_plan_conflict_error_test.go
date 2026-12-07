@@ -39,6 +39,19 @@ func TestPlanIDConflictsNameTheHolderAndTheFields(t *testing.T) {
 		useEnglish(t)
 		root := tempBoard(t)
 		first, second := gateCard(t, root, "conflict-first"), gateCard(t, root, "conflict-second")
+		if err := WithTransaction(root, LockScope{Tasks: []string{second}, ExclusiveBoard: true}, func(tx *Transaction) error {
+			s, err := tx.Snapshot(second)
+			if err != nil {
+				return err
+			}
+			text, err := setMetadata(s.Text, FieldTaskGroup, "")
+			if err != nil {
+				return err
+			}
+			return tx.Put(second, "spec.md", text)
+		}); err != nil {
+			t.Fatal(err)
+		}
 		if err := CreateReviewPlan(root, conflictPlan("plan-one", "shared", sha("a"), sha("b"), first)); err != nil {
 			t.Fatal(err)
 		}

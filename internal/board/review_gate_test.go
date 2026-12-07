@@ -422,6 +422,7 @@ func TestPlanCannotHideUnplannedRunsOrDeletedPointer(t *testing.T) {
 		t.Fatalf("N/A plan hid existing unplanned runs: %v", err)
 	}
 
+	root = tempBoard(t)
 	id = gateCard(t, root, "pointer")
 	exemptReviewFixture(t, root, id)
 	if err := os.Remove(control(root, "groups", reviewControlGroup, "task-plans", id+".json")); err != nil {

@@ -52,6 +52,28 @@ func modelLive(f *modelFacts, i int) bool {
 	return m.executor || m.self
 }
 
+// groupReadyToPlan reports whether a group card without a plan can open a
+// sealed group N/A plan: every non-terminal, non-excluded member of its task
+// group must already be in working or review.
+func (f *modelFacts) groupReadyToPlan(i int) bool {
+	if !f.world.group || f.review.planned() {
+		return true
+	}
+	group := MetadataFrom(f.cards[i].Text, FieldTaskGroup)
+	if group == "" {
+		return true
+	}
+	for j, s := range f.cards {
+		if MetadataFrom(s.Text, FieldTaskGroup) != group || modelTerminal(s.Entry.State) || f.excluded[j] {
+			continue
+		}
+		if s.Entry.State != "working" && s.Entry.State != "review" {
+			return false
+		}
+	}
+	return true
+}
+
 // modelLauncherFail is launchAgent's fail() and settleFailedLaunch: the launcher
 // judges first. A superseded launcher touches nothing. Evidence keeps the executor
 // and ends the attempt as unresolved. Without evidence the container closes and
@@ -203,7 +225,7 @@ func modelLifecycleOps() []modelOp {
 			}},
 		{name: "X.done", cli: "kander move <id> done --result completed, with no dispatch",
 			guard: func(f *modelFacts, i int) bool {
-				return f.world.group && modelLive(f, i) && f.cards[i].Entry.State == "working" && f.bound[i] == nil
+				return f.world.group && modelLive(f, i) && f.cards[i].Entry.State == "working" && f.bound[i] == nil && f.groupReadyToPlan(i)
 			},
 			apply: func(w *modelWorld, m *modelMember, _ *modelFacts) error { return w.plainDone(m) }},
 		{name: "X.review", cli: "executor: kander move <id> review",
@@ -892,6 +914,43 @@ func (w *modelWorld) firstWrite(m *modelMember, write func(Snapshot) error) erro
 	return write(s)
 }
 
+// startGroupTodoSiblings claims any unstarted todo sibling in m's task group
+// before the completion tail creates a sealed group N/A plan, because a group
+// plan cannot seal while an unplanned sibling remains in todo.
+func (w *modelWorld) startGroupTodoSiblings(m *modelMember) error {
+	if !w.group {
+		return nil
+	}
+	p, err := ReviewTaskProgress(w.root, m.id)
+	if err != nil || p.PlanID != "" {
+		return err
+	}
+	ms, err := w.snapshot(m)
+	if err != nil {
+		return err
+	}
+	group := MetadataFrom(ms.Text, FieldTaskGroup)
+	if group == "" {
+		return nil
+	}
+	for _, other := range w.members {
+		if other.id == m.id || other.launcher != nil {
+			continue
+		}
+		osnap, err := w.snapshot(other)
+		if err != nil {
+			return err
+		}
+		if osnap.Entry.State != "todo" || MetadataFrom(osnap.Text, FieldTaskGroup) != group {
+			continue
+		}
+		if err := modelClaim(w, other, MoveOptions{Owner: modelTaker}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // finishMember is the completion tail of one card: claim an unstarted card, let
 // a running launcher confirm, take over a card with no live owner, then deliver.
 // A single card ends with a plain move done; a member goes through review and a
@@ -965,8 +1024,10 @@ func (w *modelWorld) finishMember(m *modelMember) error {
 			if d.Input.Kind == "wrap-up" {
 				return w.completeDispatch(m, d)
 			}
-			if err = w.settleReview(m); err == nil {
-				err = w.completeDispatch(m, d)
+			if err = w.startGroupTodoSiblings(m); err == nil {
+				if err = w.settleReview(m); err == nil {
+					err = w.completeDispatch(m, d)
+				}
 			}
 		case s.Entry.State == "working" && !w.group:
 			return w.plainDone(m)
@@ -976,10 +1037,12 @@ func (w *modelWorld) finishMember(m *modelMember) error {
 			_, err = MoveEntry(s.Entry, w.root, "working")
 		default:
 			var in DispatchInput
-			if in, err = w.nextRoundInput(m); err == nil {
-				// A rebind for the plan ended the block of a member on it.
-				if err = w.reconcile(); err == nil {
-					_, err = PrepareDispatch(w.root, in)
+			if err = w.startGroupTodoSiblings(m); err == nil {
+				if in, err = w.nextRoundInput(m); err == nil {
+					// A rebind for the plan ended the block of a member on it.
+					if err = w.reconcile(); err == nil {
+						_, err = PrepareDispatch(w.root, in)
+					}
 				}
 			}
 		}

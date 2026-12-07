@@ -18,14 +18,12 @@ func IntegrationGroupMembers(tx *Transaction, group string, ids []string) error 
 	return coordinatorMembership(tx, group, ids)
 }
 
-// activePlanBatches returns the plan batches from the first batch through the
-// last non-void batch (a batch with no member left never closes, so the plan
-// ends before it). It reports ok=false when task has no plan, no batches, or
-// no non-void batch.
-func activePlanBatches(tx *Transaction, task string) ([]ReviewPlanBatch, bool, error) {
-	plan, exists, err := readTaskPlan(tx, task)
-	if err != nil || !exists || len(plan.Batches) == 0 {
-		return nil, false, err
+// activePlanBatchesFrom returns the plan batches from the first batch through
+// the last non-void batch (a batch with no member left never closes, so the
+// plan ends before it).
+func activePlanBatchesFrom(tx *Transaction, plan ReviewPlan) ([]ReviewPlanBatch, bool, error) {
+	if len(plan.Batches) == 0 {
+		return nil, false, nil
 	}
 	for i, b := range slices.Backward(plan.Batches) {
 		void, err := voidReviewBatch(tx, b.TaskIDs)
@@ -37,6 +35,18 @@ func activePlanBatches(tx *Transaction, task string) ([]ReviewPlanBatch, bool, e
 		}
 	}
 	return nil, false, nil
+}
+
+// activePlanBatches returns the plan batches from the first batch through the
+// last non-void batch (a batch with no member left never closes, so the plan
+// ends before it). It reports ok=false when task has no plan, no batches, or
+// no non-void batch.
+func activePlanBatches(tx *Transaction, task string) ([]ReviewPlanBatch, bool, error) {
+	plan, exists, err := readTaskPlan(tx, task)
+	if err != nil || !exists {
+		return nil, false, err
+	}
+	return activePlanBatchesFrom(tx, plan)
 }
 
 // batchesEmptyRange reports whether a non-empty active batch span is a same-SHA
@@ -61,13 +71,21 @@ func IntegrationReview(tx *Transaction, id string) (ReviewProgress, error) {
 	if err != nil || progress.Status == "excluded" {
 		return progress, err
 	}
-	batches, ok, err := activePlanBatches(tx, id)
+	plan, exists, err := readTaskPlan(tx, id)
+	if err != nil {
+		return progress, err
+	}
+	if !exists {
+		return progress, dispatchEvidenceError("sealed review plan required")
+	}
+	batches, ok, err := activePlanBatchesFrom(tx, plan)
 	if err != nil {
 		return progress, err
 	}
 	if !ok {
 		return progress, dispatchEvidenceError("sealed review plan required")
 	}
+	progress.PlanMembers = slices.Clone(plan.TaskIDs)
 	progress.PlanTarget = batches[len(batches)-1].TargetCommit
 	progress.EmptyRange = batchesEmptyRange(batches)
 	return progress, nil

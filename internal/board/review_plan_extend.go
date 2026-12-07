@@ -175,11 +175,11 @@ func ExtendReviewPlanWithTransaction(root string, x ReviewPlanExtension, attest 
 				return err
 			}
 		} else if x.Seal {
-			assigned, noDropOwed, refusal, e := sealFacts(tx, p)
+			assigned, noDropOwed, groupCovered, refusal, e := sealFacts(tx, p)
 			if e != nil {
 				return e
 			}
-			seal := reviewplan.Seal{Cas: true, AllAssigned: assigned, NoDropOwed: noDropOwed}
+			seal := reviewplan.Seal{Cas: true, AllAssigned: assigned, NoDropOwed: noDropOwed, GroupCovered: groupCovered}
 			sealState := pk.state
 			if !pk.step(seal) {
 				return firstError(refusal, sealRefusal(p.PlanID, sealState, seal))
@@ -267,39 +267,47 @@ func rebindPlanCycles(tx *Transaction, pk *planKernel, p *ReviewPlan, changed, r
 }
 
 // sealFacts computes the seal conditions on the plan as it stands: every member
-// that is not excluded is in a batch, and every drop obligation has a planned
-// batch. An excluded member can never be named by a batch again, and the
-// completion gate already exempts it.
-func sealFacts(tx *Transaction, p ReviewPlan) (assigned, noDropOwed bool, refusal error, err error) {
+// that is not excluded is in a batch, every drop obligation has a planned
+// batch, and for a group plan no non-terminal, non-excluded group card outside
+// the plan lacks a plan pointer. An excluded member can never be named by a
+// batch again, and the completion gate already exempts it.
+func sealFacts(tx *Transaction, p ReviewPlan) (assigned, noDropOwed, groupCovered bool, refusal error, err error) {
 	assigned = true
 	for _, id := range p.TaskIDs {
 		excluded, e := memberExcluded(tx, id)
 		if e != nil {
-			return false, false, nil, e
+			return false, false, false, nil, e
 		}
 		if excluded {
 			continue
 		}
 		k, e := loadMemberKernel(tx, p, true, id, kernelBound(p))
 		if e != nil {
-			return false, false, nil, e
+			return false, false, false, nil, e
 		}
 		in, e := queryKernel(k, reviewobligation.Assigned)
 		if e != nil {
-			return false, false, nil, e
+			return false, false, false, nil, e
 		}
 		if !in {
-			return false, false, reviewError("seal requires every member assigned"), nil
+			return false, false, false, reviewError("seal requires every member assigned"), nil
 		}
 	}
 	owed, err := dropObligationsOwed(tx, p, false)
 	if err != nil {
-		return false, false, nil, err
+		return false, false, false, nil, err
 	}
 	if len(owed) > 0 {
-		return assigned, false, reviewError(t("board.review_seal_dropped", strings.Join(owed, ", "))), nil
+		return assigned, false, false, reviewError(t("board.review_seal_dropped", strings.Join(owed, ", "))), nil
 	}
-	return assigned, true, nil, nil
+	group, _, covered, _, unplanned, err := groupPlanFacts(tx, p)
+	if err != nil {
+		return false, false, false, nil, err
+	}
+	if !covered {
+		return assigned, true, false, unplannedGroupMembersRefusal(group, unplanned), nil
+	}
+	return assigned, true, true, nil, nil
 }
 
 // syncPlanTargets moves recorded plan targets to the runtime batches and
@@ -441,17 +449,17 @@ func appendPlanBatch(tx *Transaction, pk *planKernel, p *ReviewPlan, b ReviewPla
 			actual = old
 		}
 	}
-	assigned, noDropOwed := true, true
+	assigned, noDropOwed, groupCovered := true, true, true
 	if refusal == nil {
 		p.Batches = append(p.Batches, b)
 		if seal {
 			var e error
-			if assigned, noDropOwed, refusal, e = sealFacts(tx, *p); e != nil {
+			if assigned, noDropOwed, groupCovered, refusal, e = sealFacts(tx, *p); e != nil {
 				return e
 			}
 		}
 	}
-	appendEvent := reviewplan.Append{Seal: seal, Owed: owed, Cas: true, Binding: binding, MembersActive: membersActive, PreviousClosed: previousClosed, Requirements: requirements, AllAssigned: assigned, NoDropOwed: noDropOwed}
+	appendEvent := reviewplan.Append{Seal: seal, Owed: owed, Cas: true, Binding: binding, MembersActive: membersActive, PreviousClosed: previousClosed, Requirements: requirements, AllAssigned: assigned, NoDropOwed: noDropOwed, GroupCovered: groupCovered}
 	appendState := pk.state
 	if !pk.step(appendEvent) {
 		return firstError(refusal, appendRefusal(p.PlanID, appendState, pk.params, appendEvent))

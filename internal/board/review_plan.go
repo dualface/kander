@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 )
 
 type ReviewPlanBatch struct {
@@ -176,8 +178,10 @@ func createReviewPlan(root string, p ReviewPlan, restrictNewShape bool, attest B
 				return err
 			}
 		}
-		if p.Sealed && len(covered) != len(ids) {
-			return reviewError("plan must cover every member")
+		coversAll := len(covered) == len(ids)
+		var refusal error
+		if p.Sealed && !coversAll {
+			refusal = reviewError("plan must cover every member")
 		}
 		var old ReviewPlan
 		exists, err := readReviewJSON(tx, planName(p.PlanID), &old)
@@ -185,6 +189,9 @@ func createReviewPlan(root string, p ReviewPlan, restrictNewShape bool, attest B
 			return err
 		}
 		if exists {
+			if refusal != nil {
+				return refusal
+			}
 			p.RecordedAt = old.RecordedAt
 			p.Revision = old.Revision
 			p.CycleBatchFrom = old.CycleBatchFrom
@@ -200,35 +207,80 @@ func createReviewPlan(root string, p ReviewPlan, restrictNewShape bool, attest B
 			}
 			return verifyPlanCopies(tx, p)
 		}
-		for _, b := range p.Batches {
-			if restrictNewShape {
-				if err = validateNewRequirements(b.Requirements); err != nil {
-					return err
+		if refusal == nil {
+			for _, b := range p.Batches {
+				if restrictNewShape {
+					if err = validateNewRequirements(b.Requirements); err != nil {
+						return err
+					}
 				}
 			}
 		}
-		for i, b := range p.Batches[1:] {
-			if previous := p.Batches[i]; b.Base != previous.TargetCommit {
-				return reviewError(t("board.review_plan_chain_gap", b.BatchID, b.Base, previous.BatchID, previous.TargetCommit))
+		chain := true
+		if refusal == nil {
+			for i, b := range p.Batches[1:] {
+				if previous := p.Batches[i]; b.Base != previous.TargetCommit {
+					chain, refusal = false, reviewError(t("board.review_plan_chain_gap", b.BatchID, b.Base, previous.BatchID, previous.TargetCommit))
+					break
+				}
 			}
 		}
-		if err = checkUnplannedReviewRuns(tx, p); err != nil {
-			return err
-		}
-		p.Revision = 1
-		p.RecordedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		for _, id := range ids {
-			var pointer struct {
-				PlanID string `json:"plan_id"`
-			}
-			exists, err := readReviewJSON(tx, taskPlanName(id), &pointer)
+		noUnplannedRuns := true
+		if refusal == nil {
+			unplannedBatch, _, err := unplannedReviewRun(tx, p, p.TaskIDs, true, false)
 			if err != nil {
 				return err
 			}
-			if exists {
-				return reviewError("execution already has a review plan: " + id + " " + t("board.review_plan_member_planned", pointer.PlanID))
+			if unplannedBatch != "" {
+				noUnplannedRuns, refusal = false, reviewError("unplanned execution batch: "+unplannedBatch)
 			}
 		}
+		membersFree := true
+		if refusal == nil {
+			for _, id := range ids {
+				var pointer struct {
+					PlanID string `json:"plan_id"`
+				}
+				planned, err := readReviewJSON(tx, taskPlanName(id), &pointer)
+				if err != nil {
+					return err
+				}
+				if planned {
+					membersFree, refusal = false, reviewError("execution already has a review plan: "+id+" "+t("board.review_plan_member_planned", pointer.PlanID))
+					break
+				}
+			}
+		}
+		groupFree, groupCovered := true, true
+		if refusal == nil && restrictNewShape {
+			var group string
+			var parallel, unplanned []string
+			group, groupFree, groupCovered, parallel, unplanned, err = groupPlanFacts(tx, p)
+			if err != nil {
+				return err
+			}
+			if !groupFree {
+				refusal = parallelGroupPlanRefusal(group, parallel)
+			} else if p.Sealed && !groupCovered {
+				refusal = unplannedGroupMembersRefusal(group, unplanned)
+			}
+		}
+		params := reviewplan.Params{MaxBatch: kernelBound(p)}
+		createEv := reviewplan.Create{
+			Batches:         uint64(len(p.Batches)),
+			Seal:            p.Sealed,
+			CoversAll:       coversAll,
+			Chain:           chain,
+			NoUnplannedRuns: noUnplannedRuns,
+			MembersFree:     membersFree,
+			GroupFree:       groupFree,
+			GroupCovered:    groupCovered,
+		}
+		if _, ok := reviewplan.Step(reviewplan.Initial(params), createEv, params); !ok {
+			return firstError(refusal, createRefusal(p.PlanID, createEv))
+		}
+		p.Revision = 1
+		p.RecordedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		for _, b := range p.Batches {
 			var existing ReviewBatch
 			exists, err := readReviewJSON(tx, reviewBatchName(b.BatchID), &existing)

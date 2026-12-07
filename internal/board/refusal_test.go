@@ -111,7 +111,7 @@ func TestSealAndAppendKernelRefusal(t *testing.T) {
 	state := reviewplan.State{Planned: true, Sealed: true, Count: 3, Closed: make([]bool, 3), Touched: make([]bool, 3)}
 	params := reviewplan.Params{MaxBatch: 3}
 
-	requireRefusal(t, sealRefusal("plan-1", state, reviewplan.Seal{Cas: true, AllAssigned: true, NoDropOwed: true}), "board.review_evidence_invalid",
+	requireRefusal(t, sealRefusal("plan-1", state, reviewplan.Seal{Cas: true, AllAssigned: true, NoDropOwed: true, GroupCovered: true}), "board.review_evidence_invalid",
 		[]string{"plan extension refused", "seal", "plan plan-1 is sealed"}, "CAS")
 	requireRefusal(t, sealRefusal("plan-1", state, reviewplan.Seal{Cas: true, NoDropOwed: true}), "board.review_evidence_invalid",
 		[]string{"AllAssigned"}, "CAS", "NoDropOwed")

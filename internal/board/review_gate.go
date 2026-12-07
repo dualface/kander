@@ -31,6 +31,10 @@ type ReviewProgress struct {
 	// batch is a no-delivery batch on the same full SHA. Populated by
 	// IntegrationReview and omitted from review progress JSON.
 	EmptyRange bool `json:"-"`
+	// PlanMembers holds the task IDs listed on the member's review plan.
+	// Populated by IntegrationReview for delivery diagnostics and omitted from
+	// review progress JSON.
+	PlanMembers []string `json:"-"`
 }
 
 // ReviewBatchPolicy is the policy record of one batch in review progress.

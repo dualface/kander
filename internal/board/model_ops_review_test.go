@@ -560,18 +560,73 @@ func (w *modelWorld) sealPlan(id string) error {
 	return ExtendReviewPlan(w.root, ReviewPlanExtension{PlanID: plan.PlanID, ExpectedRevision: plan.Revision, Seal: true, Author: "coordinator", Basis: "model seal"})
 }
 
+// unplannedPlanMembers returns the non-terminal, non-excluded members in m's
+// task group that do not yet belong to a review plan (or just m for a single
+// card), so settleReview creates one group plan instead of per-member plans.
+func (w *modelWorld) unplannedPlanMembers(m *modelMember) ([]string, error) {
+	if !w.group {
+		return []string{m.id}, nil
+	}
+	var ids []string
+	err := WithTransaction(w.root, reviewLedgerScope(w.memberIDs(), true), func(tx *Transaction) error {
+		ms, e := tx.Snapshot(m.id)
+		if e != nil {
+			return e
+		}
+		group := MetadataFrom(ms.Text, FieldTaskGroup)
+		if group == "" {
+			ids = []string{m.id}
+			return nil
+		}
+		for _, member := range w.members {
+			s, e := tx.Snapshot(member.id)
+			if e != nil {
+				return e
+			}
+			if MetadataFrom(s.Text, FieldTaskGroup) != group || terminalCardState(s.Entry.State) {
+				continue
+			}
+			excluded, e := memberExcluded(tx, member.id)
+			if e != nil {
+				return e
+			}
+			if excluded {
+				continue
+			}
+			_, planned, e := readTaskPlan(tx, member.id)
+			if e != nil {
+				return e
+			}
+			if !planned {
+				ids = append(ids, member.id)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, modelInfra(err)
+	}
+	slices.Sort(ids)
+	return ids, nil
+}
+
 // settleReview finishes the review evidence one card needs for completion: it
-// creates an N/A plan when none exists, rebinds a changed cycle, names the members
-// no batch names yet, and closes each open batch of the plan. An unassigned finding goes to this card; a finding
-// assigned to another card that has no record refuses the close.
+// creates an N/A plan (for the whole unplanned group in a group world) when
+// none exists, rebinds a changed cycle, names the members no batch names yet,
+// and closes each open batch of the plan. An unassigned finding goes to this
+// card; a finding assigned to another card that has no record refuses the close.
 func (w *modelWorld) settleReview(m *modelMember) error {
 	p, err := ReviewTaskProgress(w.root, m.id)
 	if err != nil {
 		return err
 	}
 	if p.PlanID == "" {
+		ids, err := w.unplannedPlanMembers(m)
+		if err != nil {
+			return err
+		}
 		id := "model-na-" + strings.ToLower(m.label)
-		if err := w.createPlan(id, []string{m.id}, true, modelPlanBatch(id, "", []string{m.id}, modelCommit(0), modelCommit(1), noReviewRequirements())); err != nil {
+		if err := w.createPlan(id, ids, true, modelPlanBatch(id, "", ids, modelCommit(0), modelCommit(1), noReviewRequirements())); err != nil {
 			return err
 		}
 	} else if len(p.RebindCycles) > 0 {

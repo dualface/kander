@@ -9,6 +9,8 @@
   "board.review_plan_batch_planned": "バッチ {{.V0}} は既にプラン {{.V1}}（メンバー: {{.V2}}）に属しています。",
   "board.review_plan_conflict": "プラン {{.V0}} は既に存在し（メンバー: {{.V1}}）、新しいプランと一致しないフィールド: {{.V2}}。",
   "board.review_plan_member_planned": "（プラン {{.V0}} に属しています）",
+  "board.review_plan_parallel_group": "タスクグループ {{.V0}} には未封印のレビュー計画（{{.V1}}）がすでにあります。グループメンバーは並行する計画を別に作れません。kander review extend-plan の add_members で既存の計画に加わってください",
+  "board.review_seal_unplanned_group": "封印できません。タスクグループ {{.V0}} にはこの計画に含まれていない未計画メンバー（{{.V1}}）が残っています。開始済みのメンバーは kander review extend-plan の add_members で加え、未開始で待つべきでないメンバーはユーザー決定のうえで kander coordinator remove-member により外してください",
   "board.review_plan_id_hint": "バッチ ID とプラン ID はタスクグループ単位ではなくプロジェクト全体で一意です。タスクグループ ID（単一カードではタスク ID）で始まる別の ID を使ってください。",
   "board.review_plan_worktree_mismatch": "run の worktree {{.V0}} はプラン {{.V2}} の {{.V1}} と異なります。プランは移動できません。{{.V1}} に worktree を作り直してそこで実行してください",
   "board.review_run_input_conflict": "run はバイト単位で同一の入力でのみ再実行できます。元の設定に戻して凍結済み task context を渡すか、同じバッチで新しい --run-id を使ってください",

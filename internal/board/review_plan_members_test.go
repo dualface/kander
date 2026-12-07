@@ -30,8 +30,7 @@ func newMembersWorld(t *testing.T, slug string, sealed bool) *membersWorld {
 	t.Helper()
 	useEnglish(t)
 	root := tempBoard(t)
-	w := &membersWorld{root: root, first: gateCard(t, root, slug+"-a"), second: gateCard(t, root, slug+"-b")}
-	w.candidate = w.second
+	w := &membersWorld{root: root, first: gateCard(t, root, slug+"-a")}
 	p := ReviewPlan{Schema: 1, Sealed: sealed, PlanID: "plan-" + slug, Author: "coordinator", Basis: "fixture", CWD: "/repo", TaskIDs: []string{w.first}, Batches: []ReviewPlanBatch{
 		{BatchID: "first", TaskIDs: []string{w.first}, Base: sha("a"), TargetCommit: sha("b"), Requirements: noReviewRequirements()},
 	}}
@@ -41,6 +40,8 @@ func newMembersWorld(t *testing.T, slug string, sealed bool) *membersWorld {
 	if _, err := deadEndClose(t, root, "first", map[string]ReviewRoleConclusion{}, nil); err != nil {
 		t.Fatal(err)
 	}
+	w.second = gateCard(t, root, slug+"-b")
+	w.candidate = w.second
 	w.plan.PlanID = p.PlanID
 	w.refresh(t)
 	return w
@@ -376,7 +377,7 @@ func TestAddMembersRefusals(t *testing.T) {
 			other := ReviewPlan{Schema: 1, PlanID: "plan-other", Author: "coordinator", Basis: "fixture", CWD: "/repo", TaskIDs: []string{w.second}, Batches: []ReviewPlanBatch{
 				{BatchID: "other", TaskIDs: []string{w.second}, Base: sha("a"), TargetCommit: sha("b"), Requirements: noReviewRequirements()},
 			}}
-			if err := CreateReviewPlan(w.root, other); err != nil {
+			if err := CreateHistoricalReviewPlan(w.root, other); err != nil {
 				t.Fatal(err)
 			}
 		}, want: func(w *membersWorld) []string { return []string{w.second, "already belongs to review plan plan-other"} }},
