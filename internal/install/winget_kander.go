@@ -102,15 +102,6 @@ func sameDirectory(left, right string) bool {
 	return sameFile(left, right)
 }
 
-// runningWingetPackage reports the WinGet package of the running binary.
-func runningWingetPackage() (string, bool) {
-	resolved, err := resolvedExecutable()
-	if err != nil {
-		return "", false
-	}
-	return wingetPackageOf(resolved)
-}
-
 // FindWingetKander reports the WinGet kander of this host, whatever runs. The running binary
 // wins when WinGet installed it; otherwise the package roots are searched, the release package
 // before the prerelease one. It only reads file metadata; it never runs a binary it finds, nor
@@ -159,23 +150,6 @@ func wingetKanderIn(root, id string) (WingetKander, bool) {
 func wingetInstalled() bool {
 	_, ok := FindWingetKander()
 	return ok
-}
-
-// wingetPackageMatchesChannel reports whether package id publishes channel.
-func wingetPackageMatchesChannel(id string, channel updateChannel) bool {
-	switch channel {
-	case channelRelease:
-		return id == WingetPackageStable
-	case channelPrerelease:
-		return id == WingetPackageBeta
-	default:
-		return false
-	}
-}
-
-// WingetUpgradeCommand is the command that upgrades the WinGet kander of package id.
-func WingetUpgradeCommand(id string) string {
-	return "winget upgrade --id " + id
 }
 
 // WingetUninstallCommand is the command that removes the WinGet kander of package id.

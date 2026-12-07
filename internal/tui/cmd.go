@@ -181,8 +181,6 @@ func Run() int {
 	app.Compact = prefs.Compact
 	app.AutoThemes = autoThemes{Light: prefs.ThemeLight, Dark: prefs.ThemeDark}
 	app.resolvedTheme = app.themeName()
-	app.updateCheck = install.CheckUpdate
-	app.updateApply = install.ApplyUpdate
 	app.IssueProvider = cli.IssueProvider
 	app.ObserveAgents = observeAgentStatus
 	attachRemoteBoard(app, serverSession)
@@ -198,11 +196,6 @@ func Run() int {
 	}
 	if err := runBoardTUI(app); err != nil {
 		return fail(err)
-	}
-	if app.RestartPath != "" {
-		if err := install.RestartUpdatedBinary(app.RestartPath); err != nil {
-			return fail(fmt.Errorf("%s", t("update.restart_failed", err.Error())))
-		}
 	}
 	return 0
 }

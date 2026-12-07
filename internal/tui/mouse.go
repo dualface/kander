@@ -373,10 +373,6 @@ func layoutPanelForState(layout []boardLayout, state string) *boardLayout {
 }
 
 func (a *App) HandleMouse(x, y, bstate int) {
-	if a.UpdateDialog != nil {
-		a.UpdateDialog.scroll(mouseWheelDelta(bstate))
-		return
-	}
 	if a.StartConfirmation != nil {
 		a.handleStartMouse(x, y, bstate)
 		return

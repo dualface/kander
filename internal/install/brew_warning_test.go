@@ -1,10 +1,7 @@
 package install
 
 import (
-	"errors"
-	"net/http"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -83,35 +80,5 @@ func TestOtherBinaryWarningText(t *testing.T) {
 		if strings.Contains(text, "shellenv") || !strings.Contains(text, "brew update && brew upgrade kander\n") {
 			t.Fatalf("%s with Homebrew on PATH:\n%s", name, text)
 		}
-	}
-}
-
-// Another binary beside a Homebrew kander announces the release of that kander with the brew
-// command and never replaces itself.
-func TestUpdateBesideHomebrewUsesBrew(t *testing.T) {
-	asset, ok := updateAssetName(runtime.GOOS, runtime.GOARCH)
-	if !ok || runtime.GOOS == "windows" {
-		t.Skip("no release asset or no Homebrew")
-	}
-	direct := writeFakeKander(t, t.TempDir())
-	requests := stubUpdateCheck(t, "2.0.0-beta.5", direct, releaseList("v2.0.0-beta.6 pre", "v2.0.0-beta.5 pre"))
-	useBrewLookup(t)
-	t.Setenv("PATH", t.TempDir())
-	prefix, _ := brewFixture(t, BrewFormulaBeta, "2.0.0-beta.4_1")
-	t.Setenv("HOMEBREW_PREFIX", prefix)
-	info, err := CheckUpdate(t.Context())
-	if err != nil || info == nil || info.UpgradeWithBrew != BrewFormulaBeta || info.Brew || info.Current != "2.0.0-beta.4" || info.Version != "2.0.0-beta.6" || *requests != 1 {
-		t.Fatalf("info=%+v err=%v requests=%d", info, err, *requests)
-	}
-	calls := stubBrew(t, "", "2.0.0-beta.6", nil)
-	oldDownload := updateDownloadHTTPClient
-	t.Cleanup(func() { updateDownloadHTTPClient = oldDownload })
-	updateDownloadHTTPClient = &http.Client{Transport: updateRoundTrip(func(*http.Request) (*http.Response, error) {
-		t.Error("downloaded a release")
-		return nil, errors.New("must not download")
-	})}
-	_, err = ApplyUpdate(t.Context(), UpdateInfo{Current: "2.0.0-beta.5", Version: "2.0.0-beta.6", AssetName: asset})
-	if err == nil || !strings.Contains(err.Error(), "brew update && brew upgrade kander-beta") || len(*calls) != 0 {
-		t.Fatalf("apply: err=%v brew=%v", err, *calls)
 	}
 }

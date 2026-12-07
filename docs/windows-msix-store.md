@@ -24,7 +24,7 @@ The approach follows the QuickTUI server Store package: an MSIX bundle for x64 a
 
 All of this applies only while `install.Packaged()` is true; every other install behaves as before.
 
-- Updates belong to the Store. The bare-TUI startup check (`install.CheckUpdate`) returns no update without any network request, so no update dialog appears. `install.ApplyUpdate` refuses before any download or file write with `install.update_store_managed` ("kander was installed from Microsoft Store; updates are managed by Microsoft Store").
+- Updates belong to the Store. Kander has no update check or self-update of its own.
 - No PATH copy. The bare-TUI startup copy question (`install.CheckStartupCopy`) is skipped, and `kander install` does not copy the binary and prints no PATH hint: the execution alias is already on PATH, and a copy outside the package would leave the Store's update channel. Kander has no project install, so the Store package is the only `kander` of such a machine.
 
 ## Build
@@ -94,7 +94,7 @@ Record each result:
 
 1. `kander version` through the alias prints the build version; `(Get-Process kander).Path` is under `WindowsApps`.
 2. The Start menu entry opens the board in a terminal window.
-3. Bare `kander` shows no PATH copy question and no update dialog, even when a newer GitHub release exists.
+3. Bare `kander` shows no PATH copy question.
 4. `kander install` (global) copies no binary and prints no PATH hint.
 5. `kander start` on a test card: the agent outside the package reads the task file under `%TEMP%`.
 6. `kander review` on a test card: the reviewer starts, finishes, and its processes are collected.
@@ -130,4 +130,4 @@ Record each result:
 
 ## v2 service component
 
-The v2 bundle contains only `kander.exe` for both architectures. One application and one execution alias expose client commands and `kander server`. The Store owns replacement; packaged processes refuse self-copy and self-update. `kander server start` can detach a background process, with authenticated loopback HTTP stop and logs in the private data directory. The package installs no boot service. Alpha release tags skip MSIX, preserving the v1 stable channel.
+The v2 bundle contains only `kander.exe` for both architectures. One application and one execution alias expose client commands and `kander server`. The Store owns replacement; packaged processes refuse self-copy, and Kander has no self-update. `kander server start` can detach a background process, with authenticated loopback HTTP stop and logs in the private data directory. The package installs no boot service. Alpha release tags skip MSIX, preserving the v1 stable channel.

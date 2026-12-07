@@ -48,7 +48,6 @@ var testCatalogFiles = []string{
 	"locales/check/%s.json",
 	"locales/flow/%s.json",
 	"locales/session/%s.json",
-	"locales/update/%s.json",
 	"locales/reviewinterpretation/%s.json",
 	"locales/reviewschema/%s.json",
 	"locales/reviewbatch/%s.json",

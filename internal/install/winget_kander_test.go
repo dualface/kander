@@ -1,14 +1,8 @@
 package install
 
 import (
-	"context"
-	"errors"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
@@ -156,75 +150,5 @@ func TestUninstallPlanSkipsWingetKander(t *testing.T) {
 	want := config.Text("install.uninstall_binary_winget", "winget uninstall --id Dualface.Kander.Beta")
 	if skipped == nil || skipped.Action != UninstallSkip || skipped.Reason != want {
 		t.Fatalf("plan: %+v", planBinaryRemoval(paths))
-	}
-}
-
-// A running WinGet kander checks its own channel and announces the update with winget; a package
-// that does not publish the running channel never checks.
-func TestWingetUpdateCheck(t *testing.T) {
-	if _, ok := updateAssetName(runtime.GOOS, runtime.GOARCH); !ok {
-		t.Skipf("no release asset for %s/%s", runtime.GOOS, runtime.GOARCH)
-	}
-	stableRoot, stable := wingetFixture(t, WingetPackageStable)
-	betaRoot, beta := wingetFixture(t, WingetPackageBeta)
-	body := releaseList("v2.1.0", "v2.0.0", "v2.1.0-beta.2 pre", "v2.1.0-beta.1 pre")
-	cases := []struct {
-		name, current, exe, wantVersion, wantPackage string
-		wantRequests                                 int
-	}{
-		{"release package", "2.0.0", stable, "2.1.0", WingetPackageStable, 1},
-		{"beta package", "2.1.0-beta.1", beta, "2.1.0-beta.2", WingetPackageBeta, 1},
-		{"prerelease in the release package", "2.1.0-beta.1", stable, "", "", 0},
-		{"release in the beta package", "2.0.0", beta, "", "", 0},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			requests := stubUpdateCheck(t, tc.current, tc.exe, body)
-			SetWingetPackageRootsForTest(t, stableRoot, betaRoot)
-			info, err := CheckUpdate(t.Context())
-			if err != nil || *requests != tc.wantRequests {
-				t.Fatalf("err=%v requests=%d", err, *requests)
-			}
-			if tc.wantVersion == "" {
-				if info != nil {
-					t.Fatalf("info=%+v, want no update", info)
-				}
-				return
-			}
-			if info == nil || info.Version != tc.wantVersion || info.Winget != tc.wantPackage || info.Brew || info.UpgradeWithBrew != "" {
-				t.Fatalf("info=%+v", info)
-			}
-		})
-	}
-}
-
-// A running WinGet kander never replaces itself: ApplyUpdate refuses before any download.
-func TestWingetRefusesApplyUpdate(t *testing.T) {
-	asset, ok := updateAssetName(runtime.GOOS, runtime.GOARCH)
-	if !ok {
-		t.Skipf("no release asset for %s/%s", runtime.GOOS, runtime.GOARCH)
-	}
-	root, exe := wingetFixture(t, WingetPackageStable)
-	stubUpdateCheck(t, "2.0.0", exe, releaseList())
-	SetWingetPackageRootsForTest(t, root)
-	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
-	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
-	oldClient, oldRun := updateDownloadHTTPClient, runBrew
-	t.Cleanup(func() { updateDownloadHTTPClient, runBrew = oldClient, oldRun })
-	var requests int
-	updateDownloadHTTPClient = &http.Client{Transport: updateRoundTrip(func(*http.Request) (*http.Response, error) {
-		requests++
-		return nil, errors.New("must not download")
-	})}
-	runBrew = func(context.Context, string, io.Writer, ...string) error {
-		t.Error("ran brew")
-		return errors.New("must not run brew")
-	}
-	result, err := ApplyUpdate(t.Context(), UpdateInfo{Current: "2.0.0", Version: "2.1.0", AssetName: asset, Winget: WingetPackageStable})
-	if err == nil || !strings.Contains(err.Error(), "winget upgrade --id Dualface.Kander") {
-		t.Fatalf("err=%v", err)
-	}
-	if result != (UpdateResult{}) || requests != 0 {
-		t.Fatalf("result=%+v requests=%d", result, requests)
 	}
 }

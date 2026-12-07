@@ -12,7 +12,6 @@
   "install.rule_replace_failed": "failed to replace modified rule file {{.V0}}: {{.V1}}",
   "install.rule_backup_refused_link": "rule file is a link and was not replaced: {{.V0}}",
   "install.rule_replace_missing": "rule file is no longer present: {{.V0}}",
-  "install.update_store_managed": "kander was installed from Microsoft Store; updates are managed by Microsoft Store",
   "install.brew_label_running": "Running",
   "install.brew_label_homebrew": "Homebrew",
   "install.brew_other_title": "The running kander is not the Homebrew kander",
@@ -27,7 +26,5 @@
   "install.brew_suggest_install": "Install with the Homebrew kander",
   "install.brew_suggest_upgrade": "Upgrade with brew",
   "install.brew_suggest_remove": "Delete this binary when you no longer need it",
-  "install.brew_press_enter": "Press Enter to open the board.",
-  "install.update_use_brew": "the running kander is not the Homebrew kander; upgrade with brew: {{.V0}}",
-  "install.update_use_winget": "kander was installed by WinGet; upgrade with winget: {{.V0}}"
+  "install.brew_press_enter": "Press Enter to open the board."
 }

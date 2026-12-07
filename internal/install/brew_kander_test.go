@@ -1,8 +1,6 @@
 package install
 
 import (
-	"context"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -119,20 +117,14 @@ func TestFindBrewKanderRunsNothing(t *testing.T) {
 	prefix, link := brewFixture(t, BrewFormulaBeta, "2.0.0-beta.4")
 	t.Setenv("HOMEBREW_PREFIX", prefix)
 	t.Setenv("PATH", filepath.Dir(link))
-	saved := []any{pathKanderVersion, uninstallVersion, runBrew, probeBinary, updateLookPath}
+	saved := []any{pathKanderVersion, uninstallVersion}
 	t.Cleanup(func() {
 		pathKanderVersion = saved[0].(func(string) string)
 		uninstallVersion = saved[1].(func(string) (string, error))
-		runBrew = saved[2].(func(context.Context, string, io.Writer, ...string) error)
-		probeBinary = saved[3].(func(context.Context, string) (string, error))
-		updateLookPath = saved[4].(func(string) (string, error))
 	})
 	ran := func(what string) { t.Errorf("the lookup ran %s", what) }
 	pathKanderVersion = func(string) string { ran("kander version"); return "" }
 	uninstallVersion = func(string) (string, error) { ran("kander version"); return "", nil }
-	runBrew = func(context.Context, string, io.Writer, ...string) error { ran("brew"); return nil }
-	probeBinary = func(context.Context, string) (string, error) { ran("the binary"); return "", nil }
-	updateLookPath = func(name string) (string, error) { ran("a lookup of " + name); return "", nil }
 	if _, ok := FindBrewKander(); !ok {
 		t.Fatal("fixture not found")
 	}
