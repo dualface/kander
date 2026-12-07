@@ -335,21 +335,24 @@ func TestPrepareOfAnAbandonedRunSaysSoAfterTheMembersFinished(t *testing.T) {
 // added member still see the run record of a card: the admission of a card
 // that ran outside every plan does not change.
 func TestAbandonedRunStaysAnUnplannedRunForAddMembers(t *testing.T) {
-	w := newMembersWorld(t, "abandoned-join", false)
-	in := archiveInput([]string{w.second}, "stray-lost", "PMQA")
-	in.BatchID, in.Base, in.Commit = "stray", sha("b"), sha("c")
-	run, _, err := PrepareReviewRun(w.root, in, archiveRequirements(), nil, archiveOriginals(), "test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-	if run, err = FinalizeReviewRun(w.root, run, structuredReport(emptyFindings())); err != nil {
-		t.Fatal(err)
-	}
+	var run ReviewRun
+	w := newMembersWorldWithPrePlan(t, "abandoned-join", false, func(root, second string) {
+		in := archiveInput([]string{second}, "stray-lost", "PMQA")
+		in.BatchID, in.Base, in.Commit = "stray", sha("b"), sha("c")
+		var err error
+		run, _, err = PrepareReviewRun(root, in, archiveRequirements(), nil, archiveOriginals(), "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		run.LaunchStatus, run.ExecutionStatus = "started", "ok"
+		if run, err = FinalizeReviewRun(root, run, structuredReport(emptyFindings())); err != nil {
+			t.Fatal(err)
+		}
+	})
 	if err := AbandonReviewRunWithTransaction(w.root, ReviewAbandonRequest{RunID: run.RunID, Decision: "d", Reason: "r"}); err != nil {
 		t.Fatal(err)
 	}
-	err = w.extend(ReviewPlanExtension{AddMembers: []string{w.second}})
+	err := w.extend(ReviewPlanExtension{AddMembers: []string{w.second}})
 	if err == nil || !strings.Contains(err.Error(), w.second) || !strings.Contains(err.Error(), "stray") {
 		t.Fatalf("an abandoned run let its card join the plan: %v", err)
 	}

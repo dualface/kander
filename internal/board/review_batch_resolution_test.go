@@ -484,7 +484,7 @@ func TestResolutionNeedsEveryRemainingMemberInTheCover(t *testing.T) {
 
 func TestResolutionRefusesABatchWithNoPlanMember(t *testing.T) {
 	s := defaultStrayBoard(t, "no-member")
-	other := gateCard(t, s.root, "foreign")
+	other := planGroupCard(t, s.root, "foreign", "")
 	in := strayRunInput([]string{other}, "foreign-batch", "foreign-run")
 	run, _, err := PrepareReviewRun(s.root, in, archiveRequirements(), nil, archiveOriginals(), "test")
 	if err != nil {
