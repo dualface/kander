@@ -516,7 +516,7 @@ func TestSessionSettingsOverlayCompletesGlobalTemplate(t *testing.T) {
 		t.Fatalf("resolved session_settings=%#v, want %#v", d.SessionSettings, want)
 	}
 
-	// LoadWithDisplay in that project directory must also succeed.
+	// LoadWithDisplay, LoadOptionsLayers, and ConfiguredLanguage in that project directory must also succeed.
 	t.Chdir(completedDir)
 	layered, err := LoadWithDisplay(false)
 	if err != nil {
@@ -524,6 +524,16 @@ func TestSessionSettingsOverlayCompletesGlobalTemplate(t *testing.T) {
 	}
 	if !reflect.DeepEqual(AgentFor(layered.Loaded, "wrapper").SessionSettings, want) {
 		t.Fatalf("LoadWithDisplay session_settings=%#v, want %#v", AgentFor(layered.Loaded, "wrapper").SessionSettings, want)
+	}
+	scopeCfg, _, optOverlayPath, optOverlayRaw, err := LoadOptionsLayers()
+	if err != nil {
+		t.Fatalf("LoadOptionsLayers with overlay supplying session_settings failed: %v", err)
+	}
+	if scopeCfg == nil || optOverlayPath == "" || optOverlayRaw == nil {
+		t.Fatalf("LoadOptionsLayers returned incomplete layers: scope=%v path=%q overlay=%v", scopeCfg != nil, optOverlayPath, optOverlayRaw != nil)
+	}
+	if gotLang := ConfiguredLanguage(); gotLang != "en" {
+		t.Fatalf("ConfiguredLanguage()=%q, want en", gotLang)
 	}
 
 	// Project-level init/merge path (LoadScopeDocument + MergeOverlayOnRaw) succeeds when

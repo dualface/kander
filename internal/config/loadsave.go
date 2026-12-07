@@ -289,6 +289,21 @@ func LoadScopeRaw(missingOK bool) (*Config, map[string]any, error) {
 	return loadScopeRawAt(path, missingOK)
 }
 
+// LoadOptionsLayers reads the scope file and current project overlay once for
+// interactive Options editing, validates the merged effective configuration
+// strictly, and returns the scope buffer, raw scope document, overlay path, and
+// raw overlay. Standalone scope reads (LoadScope / LoadScopeRaw) remain strict.
+func LoadOptionsLayers() (scope *Config, scopeRaw map[string]any, overlayPath string, overlayRaw map[string]any, err error) {
+	layers, err := readLayers("", false)
+	if err != nil {
+		return nil, nil, "", nil, err
+	}
+	if _, _, err := layers.effective(); err != nil {
+		return nil, nil, "", nil, err
+	}
+	return layers.scopeConfig, layers.scope, layers.overlayPath, layers.overlay, nil
+}
+
 // Exists reports whether config.json exists in the current scope, reusing the safety checks of config reads.
 func Exists() (bool, error) {
 	path, err := ConfigPath()

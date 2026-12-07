@@ -159,21 +159,9 @@ func (p *optionsPanel) requestSession() {
 }
 
 func loadOptionsSession() sessionResult {
-	if _, err := config.Load(false); err != nil {
-		return sessionResult{err: err}
-	}
-	existing, scopeRaw, err := config.LoadScopeRaw(true)
+	existing, scopeRaw, overlayPath, overlayRaw, err := config.LoadOptionsLayers()
 	if err != nil {
 		return sessionResult{err: err}
-	}
-	overlayPath, overlayRaw, err := config.ReadOverlay("")
-	if err != nil {
-		return sessionResult{err: err}
-	}
-	if overlayRaw != nil {
-		if err := config.ValidateOverlayMerge(scopeRaw, overlayRaw); err != nil {
-			return sessionResult{err: err}
-		}
 	}
 	language := ""
 	if existing.WelcomeComplete {
