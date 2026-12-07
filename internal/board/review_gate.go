@@ -35,6 +35,10 @@ type ReviewProgress struct {
 	// Populated by IntegrationReview for delivery diagnostics and omitted from
 	// review progress JSON.
 	PlanMembers []string `json:"-"`
+	// PlanSealed reports whether the member's review plan is already sealed.
+	// Populated by IntegrationReview for delivery diagnostics and omitted from
+	// review progress JSON.
+	PlanSealed bool `json:"-"`
 }
 
 // ReviewBatchPolicy is the policy record of one batch in review progress.

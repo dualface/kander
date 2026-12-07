@@ -85,7 +85,11 @@ func nameMember(id, groupID string, progress board.ReviewProgress, requested str
 	named.Message += fmt.Sprintf(". Member %s belongs to review plan %s (members: %s; target: %s)", id, planID, members, target)
 	switch {
 	case len(progress.RebindCycles) > 0:
-		named.Message += ". Next steps: an execution cycle changed; rebind the plan with `rebind_cycles` from `kander review progress` via `kander review extend-plan`, complete any required cycle batch, and close and seal the plan before running delivery again."
+		if progress.PlanSealed {
+			named.Message += ". Next steps: an execution cycle changed; rebind the plan with `rebind_cycles` from `kander review progress` via `kander review extend-plan`, then append and close any required cycle batch (keep the plan sealed; do not pass `seal: true`) before running delivery again."
+		} else {
+			named.Message += ". Next steps: an execution cycle changed; rebind the plan with `rebind_cycles` from `kander review progress` via `kander review extend-plan`, complete any required cycle batch, and close and seal the plan before running delivery again."
+		}
 	case slices.ContainsFunc(progress.Pending, func(item string) bool { return item != "unsealed-plan" }):
 		if slices.Contains(progress.Pending, "unsealed-plan") {
 			named.Message += ". Next steps: this plan is not closed yet; finish and close its open batches (and resolve any pending review requirements), then seal the plan with `kander review extend-plan` before running delivery again."

@@ -111,77 +111,98 @@ func TestGroupDeliveryRefusalActiveMemberReviewStatesOverHTTP(t *testing.T) {
 		}
 	})
 
-	t.Run("active_member_with_changed_cycle_gives_rebind_cycles_guidance", func(t *testing.T) {
-		f := newFixture(t)
-		coordinator := f.project("coordinator")
-		host1, host2 := f.project("host-1"), f.project("host-2")
-		const group = "20261207-active-rebind-group"
-		m1 := startGroupMember(t, f, host1, "host-1", "ar-c1", group, first, false)
-		m2 := startGroupMember(t, f, host2, "host-2", "ar-c2", group, first, true)
-		coordReq, lease := claimGroupCoordinator(t, coordinator, group, []string{m1.taskID, m2.taskID})
-		cwd := "project:" + coordinator.ID()
-		plan := board.ReviewPlan{
-			Schema: 1, PlanID: "plan-active-rebind", Sealed: true, Author: "coordinator", Basis: "rebind fixture",
-			CWD: cwd, ReportLanguage: "en", TaskIDs: []string{m1.taskID, m2.taskID},
-			Batches: []board.ReviewPlanBatch{{BatchID: "batch-active-rebind", TaskIDs: []string{m1.taskID, m2.taskID}, Base: base, TargetCommit: first, Requirements: naReqs}},
+	for _, sealed := range []bool{true, false} {
+		name := "active_member_on_sealed_plan_with_changed_cycle_omits_seal_step"
+		if !sealed {
+			name = "active_member_on_unsealed_plan_with_changed_cycle_instructs_rebind_and_seal"
 		}
-		proof := &client.Claim{Token: lease.Token, Generation: lease.Claim.Generation, CoordinatorBasis: coordBasis(t, coordinator, m1.taskID, m2.taskID)}
-		if _, err := coordinator.ReviewPlan(t.Context(), "ar-plan", plan, proof); err != nil {
-			t.Fatal(err)
-		}
-		proof.CoordinatorBasis = coordBasis(t, coordinator, m1.taskID, m2.taskID)
-		closeNABatchOverHTTP(t, coordinator, "batch-active-rebind", cwd, first, proof)
-
-		// Release launcher-started m2 and reclaim with a new execution ID so the cycle changes.
-		m2Claim := m2.claim()
-		execState, err := host2.ExecutionState(t.Context(), m2.taskID, m2Claim)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := host2.Execution(t.Context(), "ar-release-m2", m2.taskID, api.ExecutionUpdate{
-			Action: api.ExecutionRelease, ExpectedRevision: execState.Task.Revision,
-			ObservationTicket: execState.ObservationTicket, Decision: "user:reopen-m2",
-			Presence: &api.AgentObservation{Status: "stopped"},
-		}, m2Claim); err != nil {
-			t.Fatal(err)
-		}
-		m2After, err := host2.Show(t.Context(), m2.taskID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		reclaimed, err := host2.Reclaim(t.Context(), "ar-reclaim-m2", m2.taskID, api.ClaimRequest{
-			BranchMode: "main-develop", ClientID: "host-2", ExecutionID: "exec-ar-c2-gen2", Owner: "codex",
-			Decision: "user:reopen-m2", ExpectedRevision: m2After.Revision, ExpectedGeneration: m2After.Claim.Generation,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		m2.grant = reclaimed
-		m2.delivery = second
-		stageDelivery(t, host2, reclaimed, second)
-		m2Claim = m2.claim()
-		if _, err := host2.Move(t.Context(), "ar-m2-review", m2.taskID, api.Move{State: "review", DeliveryCommit: second}, &m2Claim); err != nil {
-			t.Fatal(err)
-		}
-
-		input := groupDeliverInput(t, coordinator, group, coordReq.ExecutionID, "ar-deliver", base, second, []groupDeliveryMember{m1, m2})
-		_, err = coordinator.ClaimIntegration(t.Context(), "ar-deliver", input, client.Claim{Token: lease.Token, Generation: lease.Claim.Generation})
-		var apiErr *api.Error
-		if !errors.As(err, &apiErr) || apiErr.Code != api.CodeBoardRejected || apiErr.BoardCode != "board.review_evidence_invalid" {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		for _, want := range []string{
-			"member " + m1.taskID + ": ",
-			"review plan plan-active-rebind",
-			"rebind_cycles",
-			"kander review progress",
-			"kander review extend-plan",
-		} {
-			if !strings.Contains(apiErr.Message, want) {
-				t.Fatalf("active rebind refusal missing %q:\n%s", want, apiErr.Message)
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			coordinator := f.project("coordinator")
+			host1, host2 := f.project("host-1"), f.project("host-2")
+			const group = "20261207-active-rebind-group"
+			m1 := startGroupMember(t, f, host1, "host-1", "ar-c1", group, first, false)
+			m2 := startGroupMember(t, f, host2, "host-2", "ar-c2", group, first, true)
+			coordReq, lease := claimGroupCoordinator(t, coordinator, group, []string{m1.taskID, m2.taskID})
+			cwd := "project:" + coordinator.ID()
+			plan := board.ReviewPlan{
+				Schema: 1, PlanID: "plan-active-rebind", Sealed: sealed, Author: "coordinator", Basis: "rebind fixture",
+				CWD: cwd, ReportLanguage: "en", TaskIDs: []string{m1.taskID, m2.taskID},
+				Batches: []board.ReviewPlanBatch{{BatchID: "batch-active-rebind", TaskIDs: []string{m1.taskID, m2.taskID}, Base: base, TargetCommit: first, Requirements: naReqs}},
 			}
-		}
-	})
+			proof := &client.Claim{Token: lease.Token, Generation: lease.Claim.Generation, CoordinatorBasis: coordBasis(t, coordinator, m1.taskID, m2.taskID)}
+			if _, err := coordinator.ReviewPlan(t.Context(), "ar-plan", plan, proof); err != nil {
+				t.Fatal(err)
+			}
+			proof.CoordinatorBasis = coordBasis(t, coordinator, m1.taskID, m2.taskID)
+			closeNABatchOverHTTP(t, coordinator, "batch-active-rebind", cwd, first, proof)
+
+			// Release launcher-started m2 and reclaim with a new execution ID so the cycle changes.
+			m2Claim := m2.claim()
+			execState, err := host2.ExecutionState(t.Context(), m2.taskID, m2Claim)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := host2.Execution(t.Context(), "ar-release-m2", m2.taskID, api.ExecutionUpdate{
+				Action: api.ExecutionRelease, ExpectedRevision: execState.Task.Revision,
+				ObservationTicket: execState.ObservationTicket, Decision: "user:reopen-m2",
+				Presence: &api.AgentObservation{Status: "stopped"},
+			}, m2Claim); err != nil {
+				t.Fatal(err)
+			}
+			m2After, err := host2.Show(t.Context(), m2.taskID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reclaimed, err := host2.Reclaim(t.Context(), "ar-reclaim-m2", m2.taskID, api.ClaimRequest{
+				BranchMode: "main-develop", ClientID: "host-2", ExecutionID: "exec-ar-c2-gen2", Owner: "codex",
+				Decision: "user:reopen-m2", ExpectedRevision: m2After.Revision, ExpectedGeneration: m2After.Claim.Generation,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			m2.grant = reclaimed
+			m2.delivery = second
+			stageDelivery(t, host2, reclaimed, second)
+			m2Claim = m2.claim()
+			if _, err := host2.Move(t.Context(), "ar-m2-review", m2.taskID, api.Move{State: "review", DeliveryCommit: second}, &m2Claim); err != nil {
+				t.Fatal(err)
+			}
+
+			input := groupDeliverInput(t, coordinator, group, coordReq.ExecutionID, "ar-deliver", base, second, []groupDeliveryMember{m1, m2})
+			_, err = coordinator.ClaimIntegration(t.Context(), "ar-deliver", input, client.Claim{Token: lease.Token, Generation: lease.Claim.Generation})
+			var apiErr *api.Error
+			if !errors.As(err, &apiErr) || apiErr.Code != api.CodeBoardRejected || apiErr.BoardCode != "board.review_evidence_invalid" {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			for _, want := range []string{
+				"member " + m1.taskID + ": ",
+				"review plan plan-active-rebind",
+				"rebind_cycles",
+				"kander review progress",
+				"kander review extend-plan",
+			} {
+				if !strings.Contains(apiErr.Message, want) {
+					t.Fatalf("active rebind refusal missing %q:\n%s", want, apiErr.Message)
+				}
+			}
+			if sealed {
+				if !strings.Contains(apiErr.Message, "keep the plan sealed; do not pass `seal: true`") {
+					t.Fatalf("sealed active rebind refusal should explain keeping the plan sealed:\n%s", apiErr.Message)
+				}
+				if strings.Contains(apiErr.Message, "close and seal the plan") {
+					t.Fatalf("sealed active rebind refusal must not instruct sealing again:\n%s", apiErr.Message)
+				}
+			} else {
+				if !strings.Contains(apiErr.Message, "close and seal the plan") {
+					t.Fatalf("unsealed active rebind refusal should instruct sealing the plan:\n%s", apiErr.Message)
+				}
+				if strings.Contains(apiErr.Message, "keep the plan sealed") {
+					t.Fatalf("unsealed active rebind refusal must not claim the plan is sealed:\n%s", apiErr.Message)
+				}
+			}
+		})
+	}
 }
 
 // Launcher-started member carrying an unsettled completed dispatch binding in

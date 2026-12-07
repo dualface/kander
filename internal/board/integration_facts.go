@@ -67,8 +67,9 @@ func batchesEmptyRange(batches []ReviewPlanBatch) bool {
 // IntegrationReview requires the same completion gate used by done. The caller
 // binds its code target separately and does not infer success from card prose.
 // Even when validation fails with a recoverable review error, plan facts
-// (PlanID, PlanMembers, PlanTarget) are populated when a readable plan exists
-// so the server can explain concrete next steps without changing the error.
+// (PlanID, PlanMembers, PlanSealed, PlanTarget) are populated when a readable
+// plan exists so the server can explain concrete next steps without changing
+// the error.
 func IntegrationReview(tx *Transaction, id string) (ReviewProgress, error) {
 	progress, err := validateTaskReview(tx, id, true)
 	if progress.Status == "excluded" {
@@ -79,6 +80,7 @@ func IntegrationReview(tx *Transaction, id string) (ReviewProgress, error) {
 		if planErr == nil && exists {
 			progress.PlanID = plan.PlanID
 			progress.PlanMembers = slices.Clone(plan.TaskIDs)
+			progress.PlanSealed = plan.Sealed
 			if batches, ok, batchErr := activePlanBatchesFrom(tx, plan); batchErr == nil && ok {
 				progress.PlanTarget = batches[len(batches)-1].TargetCommit
 				progress.EmptyRange = batchesEmptyRange(batches)
@@ -100,6 +102,7 @@ func IntegrationReview(tx *Transaction, id string) (ReviewProgress, error) {
 		return progress, dispatchEvidenceError("sealed review plan required")
 	}
 	progress.PlanMembers = slices.Clone(plan.TaskIDs)
+	progress.PlanSealed = plan.Sealed
 	progress.PlanTarget = batches[len(batches)-1].TargetCommit
 	progress.EmptyRange = batchesEmptyRange(batches)
 	return progress, nil
