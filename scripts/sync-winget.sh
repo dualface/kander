@@ -308,6 +308,19 @@ if [ "$dry_run" -eq 1 ]; then
 	exit 0
 fi
 
+branch="${PACKAGE_ID}-${bare_version}"
+
+# A rerun for the same tag finds the open PR from this fork branch, whoever
+# opened it, before the fork is touched: report it instead of opening another
+# one or pushing over its branch.
+step "looking for an open pull request from ${WINGET_FORK%%/*}:${branch}"
+existing_pr="$(gh api "repos/${WINGET_UPSTREAM}/pulls?state=open&head=${WINGET_FORK%%/*}:${branch}" \
+	--jq '.[0].html_url // empty')"
+if [ -n "$existing_pr" ]; then
+	printf 'a pull request for %s %s is already open: %s\n' "$PACKAGE_ID" "$bare_version" "$existing_pr" >&2
+	exit 0
+fi
+
 step "preparing $WINGET_FORK"
 if ! gh repo view "$WINGET_FORK" >/dev/null 2>&1; then
 	gh repo fork "$WINGET_UPSTREAM" --clone=false --default-branch-only
@@ -317,7 +330,6 @@ fi
 gh repo sync "$WINGET_FORK" --source "$WINGET_UPSTREAM"
 
 pkgs="$workdir/winget-pkgs"
-branch="${PACKAGE_ID}-${bare_version}"
 cloned=0
 for _ in 1 2 3 4 5 6; do
 	if gh repo clone "$WINGET_FORK" "$pkgs" -- --depth 1 --filter=blob:none --sparse --quiet; then
@@ -339,15 +351,6 @@ git -C "$pkgs" checkout -B "$branch"
 git -C "$pkgs" add "${PACKAGE_PATH}/${bare_version}"
 if git -C "$pkgs" diff --cached --quiet; then
 	printf 'manifests already match %s; nothing to push\n' "$bare_version" >&2
-	exit 0
-fi
-
-# A rerun for the same tag finds the PR it opened before: report it instead of
-# opening another one.
-existing_pr="$(gh pr list --repo "$WINGET_UPSTREAM" --head "${branch}" --author dualface --state open \
-	--json url --jq '.[0].url // empty')"
-if [ -n "$existing_pr" ]; then
-	printf 'a pull request for %s %s is already open: %s\n' "$PACKAGE_ID" "$bare_version" "$existing_pr" >&2
 	exit 0
 fi
 

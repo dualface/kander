@@ -92,12 +92,15 @@ func StartWorker(home, executable string, extraEnv ...string) (*WorkerProcess, e
 	return p, nil
 }
 
-// detachedWorkerExecutable is the kander a detached worker runs: the Homebrew link
-// when this host has a Homebrew kander, as a worker service would, otherwise the
-// running binary.
+// detachedWorkerExecutable is the kander a detached worker runs, as a worker
+// service would: the Homebrew link when this host has a Homebrew kander, then the
+// package executable of a WinGet kander, otherwise the running binary.
 func detachedWorkerExecutable() (string, error) {
 	if brew, ok := install.FindBrewKander(); ok {
 		return brew.Link, nil
+	}
+	if winget, ok := install.FindWingetKander(); ok {
+		return winget.Exe, nil
 	}
 	return os.Executable()
 }
