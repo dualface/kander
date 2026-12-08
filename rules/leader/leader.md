@@ -112,8 +112,9 @@ Apply the existing execution choice to the confirmed plan. Obtain a choice befor
 | 2 · Delegate exactly one standalone card | Finish card checks in `backlog`. | The creator picks the card and runs `kander start` for a separate executor. |
 | 2 · Delegate multiple cards or any group | Leave checked cards in `backlog`. Hand the ordered plan and IDs to one session via `kander orchestrate`. | That orchestrator picks and starts all covered cards in order, including standalone cards. Keep the plan reference, covered IDs, and verified contact while active. |
 | 3 · Create only | Leave every card in `backlog` with the prescribed `EXECUTION_MODE: self` line. | Wait. On a later ordinary start, the receiving session follows option 1. Explicit delegation selects the applicable option 2 row. |
-| 4 · Direct execution | Skip card creation. | The session that asked the intake question implements the plan directly, including when that session is the leader. |
-| 5 · Revise the plan | Rework the proposal before creating cards. | Await the execution choice for the revised plan. |
+| 4 · Direct execution | Skip card-specific work. | The session that asked the intake question follows the same delivery flow as option 1, including verification, applicable code review, merge-back, and cleanup. This also applies when that session is the leader. |
+
+If the user does not select an execution option, leave intake pending. Continue discussing or revising the proposal as needed without creating cards or starting implementation.
 
 Report which cards can start and what each waiting card needs. Compare planned writes with active work across sessions. Coordinate cross-plan conflicts through the owners in the table.
 
