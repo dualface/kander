@@ -1,11 +1,19 @@
 import KanderFormal.Machines.Containment
-import KanderFormal.Typing
+import KanderFormal.Obligations
 
 namespace KanderFormal.Proofs.Containment
 open KanderFormal KanderFormal.Machines.Containment
 private abbrev M := containmentMachine
 
 theorem wellTyped : M.wellTyped = true := by decide
+
+def cert : SafetyCert M where
+  Inv := M.StateConforms
+  init := initial_conforms wellTyped
+  step := fun _ _ _ _ h hs => step_preserves_conforms h hs
+
+theorem reachable_inv {p : Params} {s : State} (h : Reachable M p s) :
+    M.StateConforms p s := cert.reachable h
 
 private def routeOn (direct forward replay : Nat) :=
   eval ⟨M, fun _ => 0, [("deliver", boolV true), ("via", boolV false), ("direct", enumV direct),
@@ -22,5 +30,5 @@ theorem legacy (flag : Bool) :
     eval ⟨M, fun _ => 0, [("declared", enumV 0), ("contained", boolV flag)], [], []⟩ effective =
       some (enumV (if flag then 2 else 1)) := by cases flag <;> rfl
 
-def audited := [``wellTyped, ``observations, ``legacy]
+def audited := [``reachable_inv, ``wellTyped, ``observations, ``legacy]
 end KanderFormal.Proofs.Containment

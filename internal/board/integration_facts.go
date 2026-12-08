@@ -1,6 +1,10 @@
 package board
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
+)
 
 // IntegrationScope locks review originals, execution facts and complete group
 // topology for a service-owned integration record. It grants no task write.
@@ -30,7 +34,7 @@ func activePlanBatchesFrom(tx *Transaction, plan ReviewPlan) ([]ReviewPlanBatch,
 		if err != nil {
 			return nil, false, err
 		}
-		if !void {
+		if allowsPlanEvidence(planevidence.ActiveBatch{Members: len(b.TaskIDs) != 0, Voided: void}) {
 			return plan.Batches[:i+1], true, nil
 		}
 	}

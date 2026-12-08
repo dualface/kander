@@ -1,5 +1,5 @@
 import KanderFormal.Machines.MemberDelivery
-import KanderFormal.Typing
+import KanderFormal.Obligations
 
 namespace KanderFormal.Proofs.MemberDelivery
 
@@ -10,6 +10,14 @@ private def runFacts (name : String) (facts : List Bool) :=
   run M (fun _ => 0) (initial M (fun _ => 0)) ⟨name, facts.map boolV⟩
 
 theorem wellTyped : M.wellTyped = true := by decide
+
+def cert : SafetyCert M where
+  Inv := M.StateConforms
+  init := initial_conforms wellTyped
+  step := fun _ _ _ _ h hs => step_preserves_conforms h hs
+
+theorem reachable_inv {p : Params} {s : State} (h : Reachable M p s) :
+    M.StateConforms p s := cert.reachable h
 
 theorem review_entry (plan tracked excluded completion done archived : Bool) :
     (runFacts "reviewEntry" [plan, tracked, excluded, completion, done, archived]).1 =
@@ -64,7 +72,7 @@ theorem receipt_member (integrated deliver named : Bool) :
     (runFacts "receiptMember" [integrated, deliver, named]).2 = (integrated && deliver && named) := by
   cases integrated <;> cases deliver <;> cases named <;> rfl
 
-def audited := [``wellTyped, ``review_entry, ``historical_archive, ``group_contribution, ``publication_exact, ``exact_edge,
+def audited := [``reachable_inv, ``wellTyped, ``review_entry, ``historical_archive, ``group_contribution, ``publication_exact, ``exact_edge,
   ``exclusion_binding, ``closed_target, ``contributor_required, ``receipt_member, ``excluded_contribution, ``historical_delivery]
 
 end KanderFormal.Proofs.MemberDelivery

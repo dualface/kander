@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/statemachine/cardlifecycle"
+	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewobligation"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 )
@@ -97,7 +98,7 @@ func reviewCopyTargets(tx *Transaction, ids []string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if s.Entry.State != "archived" {
+		if allowsPlanEvidence(planevidence.CopyMember{Excluded: excluded, Archived: s.Entry.State == "archived"}) {
 			targets = append(targets, id)
 		}
 	}
@@ -108,13 +109,18 @@ func reviewCopyTargets(tx *Transaction, ids []string) ([]string, error) {
 // never closes and the chain continues over it. Only the withdrawn records it owes
 // still bind the members that remain.
 func voidReviewBatch(tx *Transaction, ids []string) (bool, error) {
+	allExcluded := true
 	for _, id := range ids {
 		excluded, err := memberExcluded(tx, id)
-		if err != nil || !excluded {
+		if err != nil {
 			return false, err
 		}
+		if !excluded {
+			allExcluded = false
+			break
+		}
 	}
-	return len(ids) > 0, nil
+	return allowsPlanEvidence(planevidence.VoidBatch{Nonempty: len(ids) > 0, AllExcluded: allExcluded}), nil
 }
 
 // ReviewRemainingMembers returns ids without the members that left.
@@ -275,7 +281,12 @@ func withdrawalsOwed(tx *Transaction, b ReviewBatch) ([]string, error) {
 					return nil, err
 				}
 				status, recorded := latest[finding+"/"+id]
-				if excluded && (!recorded || status == "confirmed" || status == "unverifiable") {
+				if allowsPlanEvidence(planevidence.Withdrawal{
+					Excluded:     excluded,
+					Recorded:     recorded,
+					Confirmed:    status == "confirmed",
+					Unverifiable: status == "unverifiable",
+				}) {
 					owed = append(owed, fmt.Sprintf("withdrawal:%s/%s/%s", run.RunID, finding, id))
 				}
 			}

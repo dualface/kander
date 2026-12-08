@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewobligation"
 )
 
@@ -98,5 +99,14 @@ func recoveryReviewOwed(tx *Transaction, p ReviewPlan, id string) (missing []str
 func closedInCycle(c ReviewClosure, role, id, cycle string) bool {
 	run := c.Request.Roles[role].RunID
 	at := slices.IndexFunc(c.View.Runs, func(rv ReviewRunView) bool { return rv.Run.RunID == run })
-	return at >= 0 && c.View.Runs[at].Run.MemberCycles[id] == cycle
+	var bound string
+	if at >= 0 {
+		bound = c.View.Runs[at].Run.MemberCycles[id]
+	}
+	return allowsPlanEvidence(planevidence.CycleConclusion{
+		Named:   run != "",
+		Found:   at >= 0,
+		Bound:   bound != "",
+		Matches: bound == cycle,
+	})
 }

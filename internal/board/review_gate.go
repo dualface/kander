@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/statemachine/memberdelivery"
+	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewobligation"
 )
 
@@ -129,18 +130,19 @@ func validateTaskReviewMode(tx *Transaction, id string, completion, importHistor
 			progress.RebindCycles[member] = planCycle(card)
 		}
 	}
+	historical := HistoricalDelivery(s.Entry.State, s.Text)
 	if len(progress.RebindCycles) > 0 {
 		progress.Status = "requirements-needed"
-		if completion && s.Entry.State != "done" {
+		if allowsPlanEvidence(planevidence.NeedsCurrentCycle{Completion: completion, Historical: historical}) {
 			return progress, reviewError("execution cycle changed; extend-plan with rebind_cycles retains all existing requirements and failures")
 		}
 		return progress, nil
 	}
-	if !p.Sealed && s.Entry.State != "done" {
+	if allowsPlanEvidence(planevidence.NeedsSeal{Sealed: p.Sealed, Historical: historical}) {
 		progress.Pending = append(progress.Pending, "unsealed-plan")
 	}
 	for _, member := range sortedKeys(p.CycleBatchFrom) {
-		open, e := memberObligationsOpen(tx, s, member)
+		open, e := memberObligationsOpen(tx, historical, member)
 		if e != nil {
 			return progress, e
 		}
@@ -157,7 +159,7 @@ func validateTaskReviewMode(tx *Transaction, id string, completion, importHistor
 		}
 	}
 	for _, member := range p.TaskIDs {
-		open, e := memberObligationsOpen(tx, s, member)
+		open, e := memberObligationsOpen(tx, historical, member)
 		if e != nil {
 			return progress, e
 		}
@@ -176,7 +178,7 @@ func validateTaskReviewMode(tx *Transaction, id string, completion, importHistor
 			progress.NextActions = append(progress.NextActions, ReviewNextAction{Action: "append-cycle-batch", RunIDs: []string{}, TaskID: member})
 		}
 	}
-	if s.Entry.State != "done" {
+	if !historical {
 		owed, e := dropObligationsOwed(tx, p, true)
 		if e != nil {
 			return progress, e
@@ -198,7 +200,7 @@ func validateTaskReviewMode(tx *Transaction, id string, completion, importHistor
 	if !covered {
 		progress.Pending = append(progress.Pending, "unassigned-member")
 	}
-	previous := ""
+	previous, previousID := "", ""
 	for i, pb := range p.Batches {
 		var b ReviewBatch
 		ok, e := readReviewJSON(tx, reviewBatchName(pb.BatchID), &b)
@@ -224,9 +226,15 @@ func validateTaskReviewMode(tx *Transaction, id string, completion, importHistor
 		if _, e = batchPlan(tx, b); e != nil {
 			return progress, e
 		}
-		if i > 0 && (b.PreviousBatchID != p.Batches[i-1].BatchID || previous != "" && b.Base != previous) {
+		if allowsPlanEvidence(planevidence.BrokenChain{
+			First:        i == 0,
+			SamePrevious: b.PreviousBatchID == previousID,
+			HasTarget:    previous != "",
+			SameBase:     b.Base == previous,
+		}) {
 			return progress, reviewError("closed batch chain mismatch")
 		}
+		previousID = pb.BatchID
 		var c ReviewClosure
 		closed, e := readReviewJSON(tx, closureName(b.BatchID), &c)
 		if e != nil {
@@ -238,7 +246,7 @@ func validateTaskReviewMode(tx *Transaction, id string, completion, importHistor
 				return progress, e
 			}
 			// A later batch of other members leaves a delivered card as it was.
-			delivered := s.Entry.State == "done" && !containsID(b.TaskIDs, id)
+			delivered := allowsPlanEvidence(planevidence.IgnorePeerBatch{Historical: historical, Listed: containsID(b.TaskIDs, id)})
 			if !delivered {
 				owed, e := withdrawalsOwed(tx, b)
 				if e != nil {
@@ -277,7 +285,7 @@ func validateTaskReviewMode(tx *Transaction, id string, completion, importHistor
 			previous = ""
 			continue
 		}
-		if i > 0 && previous == "" {
+		if !allowsPlanEvidence(planevidence.ClosedPredecessor{First: i == 0, HasTarget: previous != ""}) {
 			return progress, reviewError("closed batch has unclosed predecessor")
 		}
 		if noGitReviewBatch(b.Base, b.TargetCommit, b.Requirements) != (strings.TrimSpace(c.Git.NotApplicable) != "") {
@@ -286,7 +294,14 @@ func validateTaskReviewMode(tx *Transaction, id string, completion, importHistor
 		if e := verifyNoDeliveryEvidence(b, c.Git); e != nil {
 			return progress, e
 		}
-		if c.Schema != 1 || c.PlanID != p.PlanID || c.BatchID != b.BatchID || c.TargetCommit != b.TargetCommit || c.Git.Head != b.TargetCommit || !SameReviewCWD(c.Git.CWD, p.CWD) {
+		if !allowsPlanEvidence(planevidence.ClosureBinding{
+			Schema: c.Schema == 1,
+			Plan:   c.PlanID == p.PlanID,
+			Batch:  c.BatchID == b.BatchID,
+			Target: c.TargetCommit == b.TargetCommit,
+			Head:   c.Git.Head == b.TargetCommit,
+			Cwd:    SameReviewCWD(c.Git.CWD, p.CWD),
+		}) {
 			return progress, reviewError("closed target binding")
 		}
 		v, e := aggregateReviewBatch(tx, b)
@@ -320,7 +335,7 @@ func validateTaskReviewMode(tx *Transaction, id string, completion, importHistor
 	progress.Status = "closed"
 	if len(progress.Pending) > 0 {
 		progress.Status = "pending"
-		if completion || s.Entry.State == "done" {
+		if allowsPlanEvidence(planevidence.RejectPending{Completion: completion, Historical: historical}) {
 			return progress, reviewError(unclosedReviewError(progress.Pending))
 		}
 	}
@@ -331,11 +346,10 @@ func validateTaskReviewMode(tx *Transaction, id string, completion, importHistor
 	return progress, nil
 }
 
-// memberObligationsOpen reports whether the obligations of member bind the gate of
-// card s. A delivered card answers for nobody else. A member that left owes nothing,
+// memberObligationsOpen reports whether the member still binds the subject of the gate. A delivered card answers for nobody else. A member that left owes nothing,
 // and a member that reached done passed this gate itself and can take no new batch.
-func memberObligationsOpen(tx *Transaction, s Snapshot, member string) (bool, error) {
-	if s.Entry.State == "done" {
+func memberObligationsOpen(tx *Transaction, historical bool, member string) (bool, error) {
+	if historical {
 		return false, nil
 	}
 	excluded, err := memberExcluded(tx, member)
@@ -346,7 +360,7 @@ func memberObligationsOpen(tx *Transaction, s Snapshot, member string) (bool, er
 	if err != nil {
 		return false, err
 	}
-	return card.Entry.State != "done" && card.Entry.State != "archived", nil
+	return allowsPlanEvidence(planevidence.MemberOpen{Done: card.Entry.State == "done", Archived: card.Entry.State == "archived"}), nil
 }
 
 func unclosedReviewError(pending []string) string {
@@ -519,7 +533,12 @@ func unplannedReviewRun(tx *Transaction, p ReviewPlan, ids []string, enforce, sk
 			continue
 		}
 		for _, id := range ids {
-			if enforce && containsID(run.TaskIDs, id) && !planned[run.BatchID] && resolvedBatch(p, run.BatchID) == nil {
+			if allowsPlanEvidence(planevidence.UnplannedRun{
+				Enforce:  enforce,
+				Member:   containsID(run.TaskIDs, id),
+				Planned:  planned[run.BatchID],
+				Resolved: resolvedBatch(p, run.BatchID) != nil,
+			}) {
 				return run.BatchID, true, nil
 			}
 		}

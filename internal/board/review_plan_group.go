@@ -3,10 +3,12 @@ package board
 import (
 	"slices"
 	"strings"
+
+	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
 )
 
 func terminalCardState(state string) bool {
-	return state == "done" || state == "archived" || state == "trash"
+	return allowsPlanEvidence(planevidence.Terminal{Done: state == "done", Archived: state == "archived", Trash: state == "trash"})
 }
 
 // reviewPlanGroup returns the common non-empty TASK_GROUP shared by every member
@@ -87,12 +89,12 @@ func groupPlanFacts(tx *Transaction, p ReviewPlan) (group string, free, covered 
 			return "", false, false, nil, nil, e
 		}
 		if !pointed {
-			if !slices.Contains(p.TaskIDs, id) && !terminal && !excluded {
+			if allowsPlanEvidence(planevidence.Uncovered{Listed: slices.Contains(p.TaskIDs, id), Terminal: terminal, Excluded: excluded}) {
 				unplanned = append(unplanned, id)
 			}
 			continue
 		}
-		if pointer.PlanID == p.PlanID || seenPlans[pointer.PlanID] {
+		if !allowsPlanEvidence(planevidence.InspectForeignPlan{Own: pointer.PlanID == p.PlanID, Seen: seenPlans[pointer.PlanID]}) {
 			continue
 		}
 		seenPlans[pointer.PlanID] = true
@@ -120,7 +122,7 @@ func groupPlanFacts(tx *Transaction, p ReviewPlan) (group string, free, covered 
 func planHasActiveMember(tx *Transaction, b Board, p ReviewPlan) (bool, error) {
 	for _, id := range p.TaskIDs {
 		entry, ok := b.Entries[id]
-		if !ok || terminalCardState(entry.State) {
+		if !allowsPlanEvidence(planevidence.ActiveCandidate{Found: ok, Terminal: terminalCardState(entry.State)}) {
 			continue
 		}
 		excluded, err := memberExcluded(tx, id)

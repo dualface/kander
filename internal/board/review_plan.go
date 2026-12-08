@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 )
 
@@ -156,7 +157,11 @@ func createReviewPlan(root string, p ReviewPlan, restrictNewShape bool, attest B
 		}
 		seen, covered := map[string]bool{}, map[string]bool{}
 		for i, b := range p.Batches {
-			if !ValidReviewID(b.BatchID) || seen[b.BatchID] || !validReviewTargets(b.Base, b.TargetCommit, b.Requirements) {
+			if !allowsPlanEvidence(planevidence.NewBatch{
+				ValidID:   ValidReviewID(b.BatchID),
+				Duplicate: seen[b.BatchID],
+				Targets:   validReviewTargets(b.Base, b.TargetCommit, b.Requirements),
+			}) {
 				return reviewError("plan batch identity/version")
 			}
 			seen[b.BatchID] = true
@@ -180,7 +185,7 @@ func createReviewPlan(root string, p ReviewPlan, restrictNewShape bool, attest B
 		}
 		coversAll := len(covered) == len(ids)
 		var refusal error
-		if p.Sealed && !coversAll {
+		if !allowsPlanEvidence(planevidence.CoveredAtCreation{Sealed: p.Sealed, Covered: coversAll}) {
 			refusal = reviewError("plan must cover every member")
 		}
 		var old ReviewPlan
@@ -417,7 +422,11 @@ func verifyPlanCopies(tx *Transaction, p ReviewPlan) error {
 	return verifyPlanCopiesFor(tx, p, true)
 }
 func verifyPlanCopiesFor(tx *Transaction, p ReviewPlan, currentCycle bool) error {
-	if p.Schema != 1 || !ValidReviewID(p.PlanID) || len(p.Batches) == 0 {
+	if !allowsPlanEvidence(planevidence.PlanRecord{
+		Schema:   p.Schema == 1,
+		Identity: ValidReviewID(p.PlanID),
+		Batches:  len(p.Batches) != 0,
+	}) {
 		return reviewError("plan schema")
 	}
 	for _, id := range p.TaskIDs {
@@ -439,14 +448,14 @@ func verifyPlanCopiesFor(tx *Transaction, p ReviewPlan, currentCycle bool) error
 		if e != nil {
 			return e
 		}
-		if !ok || tracked.Cycle != p.Cycles[id] {
+		if !allowsPlanEvidence(planevidence.TrackedCycle{Found: ok, Matches: tracked.Cycle == p.Cycles[id]}) {
 			return reviewError("tracked cycle/plan mismatch: " + id)
 		}
 		if currentCycle && p.Cycles[id] != planCycle(s) {
 			return reviewError("plan execution cycle mismatch")
 		}
 		// An archived card is final, so plan writes leave its copy behind.
-		if s.Entry.State != "archived" {
+		if allowsPlanEvidence(planevidence.CopyMember{Excluded: excluded, Archived: s.Entry.State == "archived"}) {
 			text, err := tx.Read(id, "reviews/plan.json")
 			if err != nil {
 				return err
@@ -510,7 +519,13 @@ func batchPlan(tx *Transaction, b ReviewBatch) (ReviewPlan, error) {
 	}
 	for _, pb := range p.Batches {
 		if pb.BatchID == b.BatchID {
-			if pb.Base != b.Base || !slices.Equal(pb.TaskIDs, b.TaskIDs) || !reflect.DeepEqual(pb.Requirements, b.Requirements) || pb.PreviousBatchID != b.PreviousBatchID || p.ReportLanguage != b.ReportLanguage {
+			if !allowsPlanEvidence(planevidence.BatchCopy{
+				Base:         pb.Base == b.Base,
+				Members:      slices.Equal(pb.TaskIDs, b.TaskIDs),
+				Requirements: reflect.DeepEqual(pb.Requirements, b.Requirements),
+				Predecessor:  pb.PreviousBatchID == b.PreviousBatchID,
+				Language:     p.ReportLanguage == b.ReportLanguage,
+			}) {
 				return p, reviewError("batch plan binding")
 			}
 			if pb.TargetCommit != b.TargetCommit {
@@ -539,7 +554,11 @@ func validatePreviousClosure(tx *Transaction, b ReviewBatch) error {
 			if err != nil {
 				return err
 			}
-			if found && void.PlanID == b.PlanID && void.TargetCommit == b.Base {
+			if allowsPlanEvidence(planevidence.VoidPredecessor{
+				Found:    found,
+				SamePlan: void.PlanID == b.PlanID,
+				SameBase: void.TargetCommit == b.Base,
+			}) {
 				skip, err := voidReviewBatch(tx, void.TaskIDs)
 				if err != nil {
 					return err
@@ -550,7 +569,12 @@ func validatePreviousClosure(tx *Transaction, b ReviewBatch) error {
 				}
 			}
 		}
-		if !ok || previous.BatchID != b.PreviousBatchID || previous.PlanID != b.PlanID || previous.TargetCommit != b.Base {
+		if !allowsPlanEvidence(planevidence.ClosedBinding{
+			Found:     ok,
+			SameBatch: previous.BatchID == b.PreviousBatchID,
+			SamePlan:  previous.PlanID == b.PlanID,
+			SameBase:  previous.TargetCommit == b.Base,
+		}) {
 			return reviewError(fmt.Sprintf("previous closed batch required: %s", b.PreviousBatchID))
 		}
 		if err = verifyClosureIntegrity(tx, previous); err != nil {

@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 )
 
@@ -58,7 +59,7 @@ func memberAdditionFacts(tx *Transaction, p ReviewPlan, group, id string, cas bo
 		return
 	}
 	ev.Cas = cas
-	if ev.Active = s.Entry.State == "working" || s.Entry.State == "review"; !ev.Active {
+	if ev.Active = allowsPlanEvidence(planevidence.TakesBatches{Working: s.Entry.State == "working", Review: s.Entry.State == "review"}); !ev.Active {
 		parts = append(parts, t("board.review_add_member_state", id, s.Entry.State))
 	}
 	var pointer struct {
@@ -82,9 +83,9 @@ func memberAdditionFacts(tx *Transaction, p ReviewPlan, group, id string, cas bo
 	if excluded {
 		parts = append(parts, t("board.review_add_member_excluded", id))
 	}
-	ev.Free = !listed && !pointed && !excluded
+	ev.Free = allowsPlanEvidence(planevidence.FreeMember{Listed: listed, Pointed: pointed, Excluded: excluded})
 	cardGroup := TaskGroupFrom(s.Text)
-	switch ev.Group = group != "" && cardGroup == group; {
+	switch ev.Group = allowsPlanEvidence(planevidence.SameGroup{Grouped: group != "", Matches: cardGroup == group}); {
 	case ev.Group:
 	case group == "":
 		parts = append(parts, t("board.review_add_member_no_group", id, p.PlanID))
