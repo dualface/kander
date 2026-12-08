@@ -371,14 +371,14 @@ func dispatchReviewRange(tx *Transaction, task string) (ReviewGitEdge, error) {
 	if _, err := validateTaskReview(tx, task, true); err != nil {
 		return ReviewGitEdge{}, err
 	}
-	batches, ok, err := activePlanBatches(tx, task)
+	span, ok, err := taskPlanSpan(tx, task)
 	if err != nil {
 		return ReviewGitEdge{}, err
 	}
 	if !ok {
 		return ReviewGitEdge{}, dispatchEvidenceError("sealed review plan required")
 	}
-	return ReviewGitEdge{Ancestor: batches[0].Base, Descendant: batches[len(batches)-1].TargetCommit}, nil
+	return ReviewGitEdge{Ancestor: span.base, Descendant: span.target()}, nil
 }
 
 // DispatchReviewRange identifies the closed plan range to bind into Git evidence.

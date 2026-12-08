@@ -66,9 +66,9 @@ func TestIntegrationTargetFollowsLastBatchWithMembers(t *testing.T) {
 	}
 	deadEndExit(t, root, first, "archived")
 	err = WithTransaction(root, reviewScope(ids, true), func(tx *Transaction) error {
-		batches, found, err := activePlanBatches(tx, first)
-		if found || len(batches) != 0 {
-			t.Errorf("all members withdrew but span survives: %+v", batches)
+		span, found, err := taskPlanSpan(tx, first)
+		if found || len(span.active) != 0 {
+			t.Errorf("all members withdrew but span survives: %+v", span)
 		}
 		return err
 	})

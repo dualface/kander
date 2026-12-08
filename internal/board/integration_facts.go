@@ -24,35 +24,40 @@ func IntegrationGroupMembers(tx *Transaction, group string, ids []string) error 
 	return coordinatorMembership(tx, group, ids)
 }
 
-// activePlanBatchesFrom returns the plan batches from the first batch through
-// the last non-void batch (a batch with no member left never closes, so the
-// plan ends before it).
-func activePlanBatchesFrom(tx *Transaction, plan ReviewPlan) ([]ReviewPlanBatch, bool, error) {
-	if len(plan.Batches) == 0 {
-		return nil, false, nil
-	}
-	for i, b := range slices.Backward(plan.Batches) {
-		void, err := voidReviewBatch(tx, b.TaskIDs)
-		if err != nil {
-			return nil, false, err
-		}
-		if allowsPlanEvidence(planevidence.ActiveBatch{Members: len(b.TaskIDs) != 0, Voided: void}) {
-			return plan.Batches[:i+1], true, nil
-		}
-	}
-	return nil, false, nil
+// The Git range starts at the original plan base. Only batches with at least
+// one remaining member contribute a target or a no-delivery requirement.
+type integrationPlanSpan struct {
+	base   string
+	active []ReviewPlanBatch
 }
 
-// activePlanBatches returns the plan batches from the first batch through the
-// last non-void batch (a batch with no member left never closes, so the plan
-// ends before it). It reports ok=false when task has no plan, no batches, or
-// no non-void batch.
-func activePlanBatches(tx *Transaction, task string) ([]ReviewPlanBatch, bool, error) {
+func effectivePlanSpan(tx *Transaction, plan ReviewPlan) (integrationPlanSpan, bool, error) {
+	var span integrationPlanSpan
+	for i, batch := range plan.Batches {
+		if i == 0 {
+			span.base = batch.Base
+		}
+		void, err := voidReviewBatch(tx, batch.TaskIDs)
+		if err != nil {
+			return integrationPlanSpan{}, false, err
+		}
+		if allowsPlanEvidence(planevidence.ActiveBatch{Members: len(batch.TaskIDs) != 0, Voided: void}) {
+			span.active = append(span.active, batch)
+		}
+	}
+	return span, len(span.active) != 0, nil
+}
+
+func taskPlanSpan(tx *Transaction, task string) (integrationPlanSpan, bool, error) {
 	plan, exists, err := readTaskPlan(tx, task)
 	if err != nil || !exists {
-		return nil, false, err
+		return integrationPlanSpan{}, false, err
 	}
-	return activePlanBatchesFrom(tx, plan)
+	return effectivePlanSpan(tx, plan)
+}
+
+func (s integrationPlanSpan) target() string {
+	return s.active[len(s.active)-1].TargetCommit
 }
 
 // batchesEmptyRange reports whether a non-empty active batch span is a same-SHA
@@ -87,9 +92,9 @@ func IntegrationReview(tx *Transaction, id string) (ReviewProgress, error) {
 			progress.PlanID = plan.PlanID
 			progress.PlanMembers = slices.Clone(plan.TaskIDs)
 			progress.PlanSealed = plan.Sealed
-			if batches, ok, batchErr := activePlanBatchesFrom(tx, plan); batchErr == nil && ok {
-				progress.PlanTarget = batches[len(batches)-1].TargetCommit
-				progress.EmptyRange = batchesEmptyRange(batches)
+			if span, ok, batchErr := effectivePlanSpan(tx, plan); batchErr == nil && ok {
+				progress.PlanTarget = span.target()
+				progress.EmptyRange = batchesEmptyRange(span.active)
 			}
 		}
 		return progress, err
@@ -100,7 +105,7 @@ func IntegrationReview(tx *Transaction, id string) (ReviewProgress, error) {
 	if !exists {
 		return progress, dispatchEvidenceError("sealed review plan required")
 	}
-	batches, ok, err := activePlanBatchesFrom(tx, plan)
+	span, ok, err := effectivePlanSpan(tx, plan)
 	if err != nil {
 		return progress, err
 	}
@@ -109,8 +114,8 @@ func IntegrationReview(tx *Transaction, id string) (ReviewProgress, error) {
 	}
 	progress.PlanMembers = slices.Clone(plan.TaskIDs)
 	progress.PlanSealed = plan.Sealed
-	progress.PlanTarget = batches[len(batches)-1].TargetCommit
-	progress.EmptyRange = batchesEmptyRange(batches)
+	progress.PlanTarget = span.target()
+	progress.EmptyRange = batchesEmptyRange(span.active)
 	return progress, nil
 }
 
