@@ -98,6 +98,22 @@ theorem removal_requires_authority (group rev epoch decision reason : Bool) :
       (group && rev && epoch && decision && reason) := by
   cases group <;> cases rev <;> cases epoch <;> cases decision <;> cases reason <;> rfl
 
-def audited := [``write_snapshot, ``removal_requires_authority, ``reachable_inv, ``wellTyped, ``review_scope, ``member_set, ``no_mixed_proofs, ``unused_header, ``recover_mode, ``fix_shape, ``terminal_original, ``current_receipt, ``exact_dispatch, ``completion_record, ``dispatch_monotone, ``standing_holder, ``claimed_member, ``historical_fix, ``exact_original, ``grant_bound, ``completed_receipts]
+theorem removal_history (current transition rounds reviews plan excluded : Bool) :
+    choice "removal" "removalHistory" [current, transition, rounds, reviews, plan, excluded] =
+      some (enumV (if current || transition then 5 else if rounds then 6 else if reviews then 7
+        else if plan then 8 else if excluded then 9 else 0)) := by
+  cases current <;> cases transition <;> cases rounds <;> cases reviews <;> cases plan <;> cases excluded <;> rfl
+
+theorem fix_original (known recorded afterBase prev member : Bool) :
+    choice "chain" "fixRunBinding" [known, recorded, afterBase, prev, member] =
+      some (enumV (if !known then 0 else if !recorded then 1 else if afterBase then 0 else 2)) ∧
+    choice "predecessor" "fixRunBinding" [known, recorded, afterBase, prev, member] = some (boolV prev) ∧
+    choice "member" "fixRunBinding" [known, recorded, afterBase, prev, member] = some (boolV member) := by
+  cases known <;> cases recorded <;> cases afterBase <;> cases prev <;> cases member <;> decide
+
+theorem foreign_original (found same : Bool) :
+    accepts "lookupFixRun" [found, same] = (!found || same) := by cases found <;> cases same <;> rfl
+
+def audited := [``removal_history, ``fix_original, ``foreign_original, ``write_snapshot, ``removal_requires_authority, ``reachable_inv, ``wellTyped, ``review_scope, ``member_set, ``no_mixed_proofs, ``unused_header, ``recover_mode, ``fix_shape, ``terminal_original, ``current_receipt, ``exact_dispatch, ``completion_record, ``dispatch_monotone, ``standing_holder, ``claimed_member, ``historical_fix, ``exact_original, ``grant_bound, ``completed_receipts]
 
 end KanderFormal.Proofs.CoordinatorEvidence

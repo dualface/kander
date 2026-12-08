@@ -46,12 +46,20 @@ func removeSnapshot(t *testing.T, root, group string, ids ...string) map[string]
 	}
 	out["checkpoint"] = string(b)
 	for _, id := range ids {
-		out[id] = transactionSnapshot(t, root, id).Text
+		snapshot := transactionSnapshot(t, root, id)
+		out[id] = snapshot.Text
+		out["revision/"+id] = strconv.FormatUint(snapshot.Revision, 10)
 	}
 	if entries, err := os.ReadDir(control(root, "groups", group, "removals")); err == nil {
 		for _, e := range entries {
-			out["removals/"+e.Name()] = e.Name()
+			data, err := os.ReadFile(control(root, "groups", group, "removals", e.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out["removals/"+e.Name()] = string(data)
 		}
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
 	}
 	return out
 }

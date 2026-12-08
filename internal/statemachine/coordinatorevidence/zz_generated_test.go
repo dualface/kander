@@ -8,7 +8,9 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/vectortest"
 )
 
-var removalNames = [RemovalCount]string{"allow", "state", "started", "mirror", "dispatch"}
+var chainNames = [ChainCount]string{"valid", "offChain", "afterBase"}
+
+var removalNames = [RemovalCount]string{"allow", "state", "started", "mirror", "dispatch", "execution", "rounds", "reviews", "plan", "excluded"}
 
 var recoveryNames = [RecoveryCount]string{"refuse", "reset", "confirm"}
 
@@ -19,6 +21,110 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
+	RemovalHistory{Current: false, Transition: false, Rounds: false, Reviews: false, Plan: false, Excluded: false},
+	RemovalHistory{Current: false, Transition: false, Rounds: false, Reviews: false, Plan: false, Excluded: true},
+	RemovalHistory{Current: false, Transition: false, Rounds: false, Reviews: false, Plan: true, Excluded: false},
+	RemovalHistory{Current: false, Transition: false, Rounds: false, Reviews: false, Plan: true, Excluded: true},
+	RemovalHistory{Current: false, Transition: false, Rounds: false, Reviews: true, Plan: false, Excluded: false},
+	RemovalHistory{Current: false, Transition: false, Rounds: false, Reviews: true, Plan: false, Excluded: true},
+	RemovalHistory{Current: false, Transition: false, Rounds: false, Reviews: true, Plan: true, Excluded: false},
+	RemovalHistory{Current: false, Transition: false, Rounds: false, Reviews: true, Plan: true, Excluded: true},
+	RemovalHistory{Current: false, Transition: false, Rounds: true, Reviews: false, Plan: false, Excluded: false},
+	RemovalHistory{Current: false, Transition: false, Rounds: true, Reviews: false, Plan: false, Excluded: true},
+	RemovalHistory{Current: false, Transition: false, Rounds: true, Reviews: false, Plan: true, Excluded: false},
+	RemovalHistory{Current: false, Transition: false, Rounds: true, Reviews: false, Plan: true, Excluded: true},
+	RemovalHistory{Current: false, Transition: false, Rounds: true, Reviews: true, Plan: false, Excluded: false},
+	RemovalHistory{Current: false, Transition: false, Rounds: true, Reviews: true, Plan: false, Excluded: true},
+	RemovalHistory{Current: false, Transition: false, Rounds: true, Reviews: true, Plan: true, Excluded: false},
+	RemovalHistory{Current: false, Transition: false, Rounds: true, Reviews: true, Plan: true, Excluded: true},
+	RemovalHistory{Current: false, Transition: true, Rounds: false, Reviews: false, Plan: false, Excluded: false},
+	RemovalHistory{Current: false, Transition: true, Rounds: false, Reviews: false, Plan: false, Excluded: true},
+	RemovalHistory{Current: false, Transition: true, Rounds: false, Reviews: false, Plan: true, Excluded: false},
+	RemovalHistory{Current: false, Transition: true, Rounds: false, Reviews: false, Plan: true, Excluded: true},
+	RemovalHistory{Current: false, Transition: true, Rounds: false, Reviews: true, Plan: false, Excluded: false},
+	RemovalHistory{Current: false, Transition: true, Rounds: false, Reviews: true, Plan: false, Excluded: true},
+	RemovalHistory{Current: false, Transition: true, Rounds: false, Reviews: true, Plan: true, Excluded: false},
+	RemovalHistory{Current: false, Transition: true, Rounds: false, Reviews: true, Plan: true, Excluded: true},
+	RemovalHistory{Current: false, Transition: true, Rounds: true, Reviews: false, Plan: false, Excluded: false},
+	RemovalHistory{Current: false, Transition: true, Rounds: true, Reviews: false, Plan: false, Excluded: true},
+	RemovalHistory{Current: false, Transition: true, Rounds: true, Reviews: false, Plan: true, Excluded: false},
+	RemovalHistory{Current: false, Transition: true, Rounds: true, Reviews: false, Plan: true, Excluded: true},
+	RemovalHistory{Current: false, Transition: true, Rounds: true, Reviews: true, Plan: false, Excluded: false},
+	RemovalHistory{Current: false, Transition: true, Rounds: true, Reviews: true, Plan: false, Excluded: true},
+	RemovalHistory{Current: false, Transition: true, Rounds: true, Reviews: true, Plan: true, Excluded: false},
+	RemovalHistory{Current: false, Transition: true, Rounds: true, Reviews: true, Plan: true, Excluded: true},
+	RemovalHistory{Current: true, Transition: false, Rounds: false, Reviews: false, Plan: false, Excluded: false},
+	RemovalHistory{Current: true, Transition: false, Rounds: false, Reviews: false, Plan: false, Excluded: true},
+	RemovalHistory{Current: true, Transition: false, Rounds: false, Reviews: false, Plan: true, Excluded: false},
+	RemovalHistory{Current: true, Transition: false, Rounds: false, Reviews: false, Plan: true, Excluded: true},
+	RemovalHistory{Current: true, Transition: false, Rounds: false, Reviews: true, Plan: false, Excluded: false},
+	RemovalHistory{Current: true, Transition: false, Rounds: false, Reviews: true, Plan: false, Excluded: true},
+	RemovalHistory{Current: true, Transition: false, Rounds: false, Reviews: true, Plan: true, Excluded: false},
+	RemovalHistory{Current: true, Transition: false, Rounds: false, Reviews: true, Plan: true, Excluded: true},
+	RemovalHistory{Current: true, Transition: false, Rounds: true, Reviews: false, Plan: false, Excluded: false},
+	RemovalHistory{Current: true, Transition: false, Rounds: true, Reviews: false, Plan: false, Excluded: true},
+	RemovalHistory{Current: true, Transition: false, Rounds: true, Reviews: false, Plan: true, Excluded: false},
+	RemovalHistory{Current: true, Transition: false, Rounds: true, Reviews: false, Plan: true, Excluded: true},
+	RemovalHistory{Current: true, Transition: false, Rounds: true, Reviews: true, Plan: false, Excluded: false},
+	RemovalHistory{Current: true, Transition: false, Rounds: true, Reviews: true, Plan: false, Excluded: true},
+	RemovalHistory{Current: true, Transition: false, Rounds: true, Reviews: true, Plan: true, Excluded: false},
+	RemovalHistory{Current: true, Transition: false, Rounds: true, Reviews: true, Plan: true, Excluded: true},
+	RemovalHistory{Current: true, Transition: true, Rounds: false, Reviews: false, Plan: false, Excluded: false},
+	RemovalHistory{Current: true, Transition: true, Rounds: false, Reviews: false, Plan: false, Excluded: true},
+	RemovalHistory{Current: true, Transition: true, Rounds: false, Reviews: false, Plan: true, Excluded: false},
+	RemovalHistory{Current: true, Transition: true, Rounds: false, Reviews: false, Plan: true, Excluded: true},
+	RemovalHistory{Current: true, Transition: true, Rounds: false, Reviews: true, Plan: false, Excluded: false},
+	RemovalHistory{Current: true, Transition: true, Rounds: false, Reviews: true, Plan: false, Excluded: true},
+	RemovalHistory{Current: true, Transition: true, Rounds: false, Reviews: true, Plan: true, Excluded: false},
+	RemovalHistory{Current: true, Transition: true, Rounds: false, Reviews: true, Plan: true, Excluded: true},
+	RemovalHistory{Current: true, Transition: true, Rounds: true, Reviews: false, Plan: false, Excluded: false},
+	RemovalHistory{Current: true, Transition: true, Rounds: true, Reviews: false, Plan: false, Excluded: true},
+	RemovalHistory{Current: true, Transition: true, Rounds: true, Reviews: false, Plan: true, Excluded: false},
+	RemovalHistory{Current: true, Transition: true, Rounds: true, Reviews: false, Plan: true, Excluded: true},
+	RemovalHistory{Current: true, Transition: true, Rounds: true, Reviews: true, Plan: false, Excluded: false},
+	RemovalHistory{Current: true, Transition: true, Rounds: true, Reviews: true, Plan: false, Excluded: true},
+	RemovalHistory{Current: true, Transition: true, Rounds: true, Reviews: true, Plan: true, Excluded: false},
+	RemovalHistory{Current: true, Transition: true, Rounds: true, Reviews: true, Plan: true, Excluded: true},
+	FixBatchMember{Member: false},
+	FixBatchMember{Member: true},
+	FixReferences{Nonempty: false},
+	FixReferences{Nonempty: true},
+	LookupFixRun{Found: false, SameBatch: false},
+	LookupFixRun{Found: false, SameBatch: true},
+	LookupFixRun{Found: true, SameBatch: false},
+	LookupFixRun{Found: true, SameBatch: true},
+	FixRunBinding{ChainKnown: false, Recorded: false, BaseAtOrAfter: false, Predecessor: false, Member: false},
+	FixRunBinding{ChainKnown: false, Recorded: false, BaseAtOrAfter: false, Predecessor: false, Member: true},
+	FixRunBinding{ChainKnown: false, Recorded: false, BaseAtOrAfter: false, Predecessor: true, Member: false},
+	FixRunBinding{ChainKnown: false, Recorded: false, BaseAtOrAfter: false, Predecessor: true, Member: true},
+	FixRunBinding{ChainKnown: false, Recorded: false, BaseAtOrAfter: true, Predecessor: false, Member: false},
+	FixRunBinding{ChainKnown: false, Recorded: false, BaseAtOrAfter: true, Predecessor: false, Member: true},
+	FixRunBinding{ChainKnown: false, Recorded: false, BaseAtOrAfter: true, Predecessor: true, Member: false},
+	FixRunBinding{ChainKnown: false, Recorded: false, BaseAtOrAfter: true, Predecessor: true, Member: true},
+	FixRunBinding{ChainKnown: false, Recorded: true, BaseAtOrAfter: false, Predecessor: false, Member: false},
+	FixRunBinding{ChainKnown: false, Recorded: true, BaseAtOrAfter: false, Predecessor: false, Member: true},
+	FixRunBinding{ChainKnown: false, Recorded: true, BaseAtOrAfter: false, Predecessor: true, Member: false},
+	FixRunBinding{ChainKnown: false, Recorded: true, BaseAtOrAfter: false, Predecessor: true, Member: true},
+	FixRunBinding{ChainKnown: false, Recorded: true, BaseAtOrAfter: true, Predecessor: false, Member: false},
+	FixRunBinding{ChainKnown: false, Recorded: true, BaseAtOrAfter: true, Predecessor: false, Member: true},
+	FixRunBinding{ChainKnown: false, Recorded: true, BaseAtOrAfter: true, Predecessor: true, Member: false},
+	FixRunBinding{ChainKnown: false, Recorded: true, BaseAtOrAfter: true, Predecessor: true, Member: true},
+	FixRunBinding{ChainKnown: true, Recorded: false, BaseAtOrAfter: false, Predecessor: false, Member: false},
+	FixRunBinding{ChainKnown: true, Recorded: false, BaseAtOrAfter: false, Predecessor: false, Member: true},
+	FixRunBinding{ChainKnown: true, Recorded: false, BaseAtOrAfter: false, Predecessor: true, Member: false},
+	FixRunBinding{ChainKnown: true, Recorded: false, BaseAtOrAfter: false, Predecessor: true, Member: true},
+	FixRunBinding{ChainKnown: true, Recorded: false, BaseAtOrAfter: true, Predecessor: false, Member: false},
+	FixRunBinding{ChainKnown: true, Recorded: false, BaseAtOrAfter: true, Predecessor: false, Member: true},
+	FixRunBinding{ChainKnown: true, Recorded: false, BaseAtOrAfter: true, Predecessor: true, Member: false},
+	FixRunBinding{ChainKnown: true, Recorded: false, BaseAtOrAfter: true, Predecessor: true, Member: true},
+	FixRunBinding{ChainKnown: true, Recorded: true, BaseAtOrAfter: false, Predecessor: false, Member: false},
+	FixRunBinding{ChainKnown: true, Recorded: true, BaseAtOrAfter: false, Predecessor: false, Member: true},
+	FixRunBinding{ChainKnown: true, Recorded: true, BaseAtOrAfter: false, Predecessor: true, Member: false},
+	FixRunBinding{ChainKnown: true, Recorded: true, BaseAtOrAfter: false, Predecessor: true, Member: true},
+	FixRunBinding{ChainKnown: true, Recorded: true, BaseAtOrAfter: true, Predecessor: false, Member: false},
+	FixRunBinding{ChainKnown: true, Recorded: true, BaseAtOrAfter: true, Predecessor: false, Member: true},
+	FixRunBinding{ChainKnown: true, Recorded: true, BaseAtOrAfter: true, Predecessor: true, Member: false},
+	FixRunBinding{ChainKnown: true, Recorded: true, BaseAtOrAfter: true, Predecessor: true, Member: true},
 	RemovalRequest{Group: false, Revision: false, Epoch: false, Decision: false, Reason: false},
 	RemovalRequest{Group: false, Revision: false, Epoch: false, Decision: false, Reason: true},
 	RemovalRequest{Group: false, Revision: false, Epoch: false, Decision: true, Reason: false},
@@ -145,10 +251,6 @@ var vectorEvents = []Event{
 	UnusedMirror{Awaiting: true, Dispatch: false, Review: true},
 	UnusedMirror{Awaiting: true, Dispatch: true, Review: false},
 	UnusedMirror{Awaiting: true, Dispatch: true, Review: true},
-	EmptyLedger{Current: false, Transitions: false},
-	EmptyLedger{Current: false, Transitions: true},
-	EmptyLedger{Current: true, Transitions: false},
-	EmptyLedger{Current: true, Transitions: true},
 	MemberReviewed{Found: false, Member: false},
 	MemberReviewed{Found: false, Member: true},
 	MemberReviewed{Found: true, Member: false},
@@ -721,6 +823,9 @@ func encodeParams(p Params) string {
 
 func encodeState(s State) string {
 	return vectortest.Object(
+		"chain", vectortest.Str(chainNames[s.Chain]),
+		"predecessor", vectortest.Bool(s.Predecessor),
+		"member", vectortest.Bool(s.Member),
 		"removal", vectortest.Str(removalNames[s.Removal]),
 		"recovery", vectortest.Str(recoveryNames[s.Recovery]),
 		"shape", vectortest.Str(shapeNames[s.Shape]),
@@ -729,6 +834,16 @@ func encodeState(s State) string {
 
 func encodeEvent(e Event) string {
 	switch ev := e.(type) {
+	case RemovalHistory:
+		return vectortest.Event("removalHistory", "current", vectortest.Bool(ev.Current), "transition", vectortest.Bool(ev.Transition), "rounds", vectortest.Bool(ev.Rounds), "reviews", vectortest.Bool(ev.Reviews), "plan", vectortest.Bool(ev.Plan), "excluded", vectortest.Bool(ev.Excluded))
+	case FixBatchMember:
+		return vectortest.Event("fixBatchMember", "member", vectortest.Bool(ev.Member))
+	case FixReferences:
+		return vectortest.Event("fixReferences", "nonempty", vectortest.Bool(ev.Nonempty))
+	case LookupFixRun:
+		return vectortest.Event("lookupFixRun", "found", vectortest.Bool(ev.Found), "sameBatch", vectortest.Bool(ev.SameBatch))
+	case FixRunBinding:
+		return vectortest.Event("fixRunBinding", "chainKnown", vectortest.Bool(ev.ChainKnown), "recorded", vectortest.Bool(ev.Recorded), "baseAtOrAfter", vectortest.Bool(ev.BaseAtOrAfter), "predecessor", vectortest.Bool(ev.Predecessor), "member", vectortest.Bool(ev.Member))
 	case RemovalRequest:
 		return vectortest.Event("removalRequest", "group", vectortest.Bool(ev.Group), "revision", vectortest.Bool(ev.Revision), "epoch", vectortest.Bool(ev.Epoch), "decision", vectortest.Bool(ev.Decision), "reason", vectortest.Bool(ev.Reason))
 	case SameRevision:
@@ -755,8 +870,6 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("earlyColumn", "backlog", vectortest.Bool(ev.Backlog), "todo", vectortest.Bool(ev.Todo))
 	case UnusedMirror:
 		return vectortest.Event("unusedMirror", "awaiting", vectortest.Bool(ev.Awaiting), "dispatch", vectortest.Bool(ev.Dispatch), "review", vectortest.Bool(ev.Review))
-	case EmptyLedger:
-		return vectortest.Event("emptyLedger", "current", vectortest.Bool(ev.Current), "transitions", vectortest.Bool(ev.Transitions))
 	case MemberReviewed:
 		return vectortest.Event("memberReviewed", "found", vectortest.Bool(ev.Found), "member", vectortest.Bool(ev.Member))
 	case CanReset:

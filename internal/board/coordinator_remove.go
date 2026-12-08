@@ -241,29 +241,44 @@ func startedReason(tx *Transaction, s Snapshot, m CoordinatorMember) (string, er
 	if err != nil {
 		return "", err
 	}
-	if !workflow.CoordinatorAllows(coordinatorevidence.EmptyLedger{Current: l.current != nil, Transitions: len(l.chain) != 0}) {
+	facts := coordinatorevidence.RemovalHistory{Current: l.current != nil, Transition: len(l.chain) != 0}
+	result := func() coordinatorevidence.Removal {
+		next, _ := coordinatorevidence.Step(header, facts, coordinatorevidence.Params{})
+		return next.Removal
+	}
+	// Probe after each read so a later unreadable original cannot hide an earlier refusal.
+	if result() == coordinatorevidence.RemovalAllow {
+		rounds, err := dispatchRounds(tx, s)
+		if err != nil {
+			return "", err
+		}
+		facts.Rounds = len(rounds) != 0
+	}
+	if result() == coordinatorevidence.RemovalAllow {
+		if facts.Reviews, err = memberReviewed(tx, s); err != nil {
+			return "", err
+		}
+	}
+	if result() == coordinatorevidence.RemovalAllow {
+		if _, facts.Plan, err = readTaskPlan(tx, s.Entry.TaskID); err != nil {
+			return "", err
+		}
+	}
+	if result() == coordinatorevidence.RemovalAllow {
+		if facts.Excluded, err = memberExcluded(tx, s.Entry.TaskID); err != nil {
+			return "", err
+		}
+	}
+	switch result() {
+	case coordinatorevidence.RemovalExecution:
 		return t("board.remove_member_reason_execution"), nil
-	}
-	rounds, err := dispatchRounds(tx, s)
-	if err != nil {
-		return "", err
-	}
-	if len(rounds) > 0 {
+	case coordinatorevidence.RemovalRounds:
 		return t("board.remove_member_reason_rounds"), nil
-	}
-	if reviewed, err := memberReviewed(tx, s); err != nil {
-		return "", err
-	} else if reviewed {
+	case coordinatorevidence.RemovalReviews:
 		return t("board.remove_member_reason_reviews"), nil
-	}
-	if _, planned, err := readTaskPlan(tx, s.Entry.TaskID); err != nil {
-		return "", err
-	} else if planned {
+	case coordinatorevidence.RemovalPlan:
 		return t("board.remove_member_reason_plan"), nil
-	}
-	if excluded, err := memberExcluded(tx, s.Entry.TaskID); err != nil {
-		return "", err
-	} else if excluded {
+	case coordinatorevidence.RemovalExcluded:
 		return t("board.remove_member_reason_excluded"), nil
 	}
 	return "", nil
