@@ -189,6 +189,20 @@ Independent breadth-first exploration finds 36 reachable snapshots. Its dead-end
 
 Each case closes the service and opens a new instance on the same directory. The HTTP address and holder process identity are stable. The test uses fresh client transports and the existing private journals. After Git advances and before confirmation, both authorized holders attempt to finish and the service refuses each move for missing integration evidence. The cards keep their revisions and content. The test checks the bare target's reflog, the member receipts, the full replayed integration result and each replayed completion response against its first success. The two contributors use the same reviewed commit and the fixture supplies a closed plan. The scope begins after review and reservation and ends with completion. Lease takeover, a competing Git ref update, torn storage writes and progress under indefinitely repeated interruptions require separate arguments.
 
+### Delivery after a lease handoff
+
+`GroupDeliveryHandoff.all_three_handoffs_finish` constructs a successful continuation from each of three specific cuts in a fast-forward group delivery. A different host takes the coordinator lease, one of the two contributing members changes execution, and the third, archived member stays excluded. The other contributor keeps its execution. The service uses separate generations for the coordinator, the integration at the target ref and each member. A deadline passing opens the lease for a competing claim; a standing execution can still renew until it is replaced. The model uses the production lease, membership, receipt and lifecycle transitions and counts target advances along each witness.
+
+| State when the old operation stops | Successor's path | Late result under the original identity |
+| --- | --- | --- |
+| Push intent committed, target at base | Obtain a new reservation, record intent, advance the target and confirm | The original push-intent key returns its saved response. Resuming the unfinished operation cannot write. |
+| Target advanced, confirmation uncommitted | Claim the target as already containing the reviewed commit and confirm | The uncommitted confirmation is refused after the target generation changes. |
+| Confirmation committed, response lost | Read the old execution; republish for the changed member and confirm the new reservation against the existing ref | The original confirmation key and original operation return the original committed result. |
+
+In `TestGroupDeliveryLeaseHandoff`, the original process stops at the selected boundary. The test advances the running service's clock, claims the coordinator from the second host, and retries the predecessor before replacing the target generation. The member explicitly releases its old execution, is taken over, republishes the same reviewed commit in a sync round and completes through a wrap-up bound to the new receipt. The other member completes on its own receipt. Every cut checks both card outcomes, the archived card and absence of its receipt, exact stored results for committed calls, refusal of the former member's move, and one actual advance in the bare target's reflog.
+
+These are finite witnesses for one authorized handoff from each named cut. They assume a reachable remote, stable reviewed content and roster, intact records and sufficient generation/revision space. The predecessor has stopped or retries through the service. A Git command already in flight at the instant of takeover, concurrent unrelated ref writes, repeated handoffs and progress under infinite interruptions are outside these witnesses.
+
 ## Adding a State Machine
 
 1. Write `formal/KanderFormal/Machines/<Name>.lean` with one `Machine` value. Prefer one `def` per event so proofs can case on them.

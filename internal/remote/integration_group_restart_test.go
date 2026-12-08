@@ -31,11 +31,13 @@ func TestGroupDeliverySurvivesServerRestart(t *testing.T) {
 	}
 }
 
-func testGroupRestart(t *testing.T, cut integrationCut) {
+func (f *integrationFixture) targetLog(ref string) []string {
+	return strings.Fields(deliveryGit(f.t, f.bare, "reflog", "show", "--format=%H", ref))
+}
+
+func interruptReviewedGroup(t *testing.T, g *redeliverGroup, cut integrationCut, observe func(string, api.IntegrationCommand)) (api.Task, api.Integration, []string) {
 	t.Helper()
-	ctx := t.Context()
-	g := newClaimedDeliveryGroup(t, "20261208-restart-group")
-	f := g.f
+	ctx, f := t.Context(), g.f
 	archived, err := f.a.Project.Move(ctx, "", g.ids[2], api.Move{State: "archived", Result: "cancelled", Reason: "member withdrawn", Decision: "fixture decision"}, g.owners[2].Claim())
 	if err != nil {
 		t.Fatal(err)
@@ -48,14 +50,11 @@ func testGroupRestart(t *testing.T, cut integrationCut) {
 		g.prepareCompletion(t, i)
 	}
 	deliveryGit(t, f.bare, "config", "core.logAllRefUpdates", "true")
-	refLog := func() []string {
-		return strings.Fields(deliveryGit(t, f.bare, "reflog", "show", "--format=%H", g.options.TargetRef))
-	}
-	initialLog := refLog()
+	initialLog := f.targetLog(g.options.TargetRef)
 	pushedLog := append([]string{f.commit}, initialLog...)
 	var enabled atomic.Bool
 	enabled.Store(true)
-	fault := interruptIntegrationAction(t, cut.action, cut.committed, &enabled)
+	fault := interruptIntegrationAction(t, cut.action, cut.committed, &enabled, observe)
 	var interrupted atomic.Bool
 	f.intercept = func(w http.ResponseWriter, r *http.Request, next http.Handler) bool {
 		if !fault(w, r, next) {
@@ -78,11 +77,20 @@ func testGroupRestart(t *testing.T, cut integrationCut) {
 	if cut.pushed {
 		wantHead, wantLog = f.commit, pushedLog
 	}
-	if head, log := f.targetHead(), refLog(); head != wantHead || !slices.Equal(log, wantLog) {
+	if head, log := f.targetHead(), f.targetLog(g.options.TargetRef); head != wantHead || !slices.Equal(log, wantLog) {
 		t.Fatalf("at interruption head=%s reflog=%v", head, log)
 	}
 	checkRestartReceipts(t, g, before, cut.phase == "integrated")
 
+	return archived, before, pushedLog
+}
+
+func testGroupRestart(t *testing.T, cut integrationCut) {
+	t.Helper()
+	ctx := t.Context()
+	g := newClaimedDeliveryGroup(t, "20261208-restart-group")
+	f := g.f
+	archived, before, pushedLog := interruptReviewedGroup(t, g, cut, nil)
 	// Keep the address and private journals. Reopen the board on disk and
 	// build fresh client transports without retaining an in-memory result.
 	f.restartServer(cut.downtime)
@@ -117,7 +125,7 @@ func testGroupRestart(t *testing.T, cut integrationCut) {
 		t.Fatalf("confirmed roster: %+v", final.Request.Members)
 	}
 	checkCompletionReplay(t, g, final, archived)
-	if head, log := f.targetHead(), refLog(); head != f.commit || !slices.Equal(log, pushedLog) {
+	if head, log := f.targetHead(), f.targetLog(g.options.TargetRef); head != f.commit || !slices.Equal(log, pushedLog) {
 		t.Fatalf("expected one target advance: head=%s log=%v", head, log)
 	}
 }

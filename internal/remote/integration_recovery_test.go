@@ -19,10 +19,10 @@ import (
 )
 
 func integrationDropAction(t *testing.T, action string, enabled *atomic.Bool) func(http.ResponseWriter, *http.Request, http.Handler) bool {
-	return interruptIntegrationAction(t, action, true, enabled)
+	return interruptIntegrationAction(t, action, true, enabled, nil)
 }
 
-func interruptIntegrationAction(t *testing.T, action string, committed bool, enabled *atomic.Bool) func(http.ResponseWriter, *http.Request, http.Handler) bool {
+func interruptIntegrationAction(t *testing.T, action string, committed bool, enabled *atomic.Bool, observe func(string, api.IntegrationCommand)) func(http.ResponseWriter, *http.Request, http.Handler) bool {
 	return func(w http.ResponseWriter, r *http.Request, next http.Handler) bool {
 		if !enabled.Load() || r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, api.IntegrationID("refs/heads/v2")) {
 			return false
@@ -36,6 +36,9 @@ func interruptIntegrationAction(t *testing.T, action string, committed bool, ena
 		var command api.IntegrationCommand
 		if json.Unmarshal(data, &command) != nil || command.Action != action {
 			return false
+		}
+		if observe != nil {
+			observe(r.Header.Get(api.HeaderIdempotencyKey), command)
 		}
 		if committed {
 			response := httptest.NewRecorder()

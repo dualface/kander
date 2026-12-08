@@ -44,7 +44,7 @@ private def standing := do
 
 -- Compute the fixed roster's membership from the production exclusion, review
 -- entry and member action. A refused check cannot become an unnamed member.
-private def selected (withdrawn : Bool) := do
+def fixedContributor (withdrawn : Bool) := do
   let col ← move (← standing) (if withdrawn then 5 else 3)
   let archived := flags col "column" (enumV 5)
   let excluded := flags col "excluded" y && (act member (initial member bounds) "exclusionBinding"
@@ -61,7 +61,7 @@ private def selected (withdrawn : Bool) := do
 
 private def reserve := do
   let checked ← act integ (initial integ bounds) "claimGuard"
-    [y, y, boolV (selected false == some true && selected true == some false)]
+    [y, y, boolV (fixedContributor false == some true && fixedContributor true == some false)]
   act integ checked "claim" [natV 0, natV 0, y, y, n, y, y, one, enumV 3, n]
 
 private def intent (s : State) := act integ s "pushing" (lease ++ [one, y, y, y])
@@ -76,7 +76,7 @@ private def record : Phase → Option State
 
 -- The confirm transaction atomically stages one receipt for each named member.
 private def receipt (s : State) (withdrawn : Bool) := (do
-  let named ← selected withdrawn
+  let named ← fixedContributor withdrawn
   act member (initial member bounds) "receiptMember"
     [boolV (flags s "phase" (enumV 3)), boolV (flags s "purpose" (enumV 3)), boolV named]).isSome
 

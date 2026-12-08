@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ type integrationFixture struct {
 	// legacyBranch makes the card record the task branch name of earlier releases.
 	legacyBranch  bool
 	restartServer func(time.Duration)
+	advanceClock  func(time.Duration)
 	intercept     func(http.ResponseWriter, *http.Request, http.Handler) bool
 }
 
@@ -99,7 +101,9 @@ func newIntegrationGitFixture(t *testing.T) *integrationFixture {
 	}
 	deliveryGit(t, f.first, "commit", "-am", "Deliver reviewed work")
 	f.commit = deliveryGit(t, f.first, "rev-parse", "HEAD")
-	options := server.Options{DataDir: filepath.Join(f.root, "server"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	var offset atomic.Int64
+	f.advanceClock = func(delta time.Duration) { offset.Add(int64(delta)) }
+	options := server.Options{Now: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }, DataDir: filepath.Join(f.root, "server"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	srv, err := server.Open(options)
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +117,7 @@ func newIntegrationGitFixture(t *testing.T) *integrationFixture {
 		if err := srv.Close(); err != nil {
 			t.Fatal(err)
 		}
-		options.Now = func() time.Time { return time.Now().Add(downtime) }
+		f.advanceClock(downtime)
 		reopened, err := server.Open(options)
 		if err != nil {
 			t.Fatal(err)

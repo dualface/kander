@@ -193,34 +193,42 @@ func TestIntegrationGroupReintegratesATakenOverMemberAfterSiblingsAreDone(t *tes
 		}
 	}
 
-	proof := *next.Claim()
-	card, err := f.b.Project.Show(ctx, ids[2])
-	if err != nil {
-		t.Fatal(err)
-	}
-	wrap := board.DispatchIntegration{IntegrationID: second.ID, IntegrationExecution: second.Request.ExecutionID, IntegrationGeneration: second.Generation, DispatchID: "redeliver-wrap-up", TaskID: ids[2], CWD: "project:" + f.a.Info.ID, SourceCommit: f.commit, ReviewTarget: f.commit, ReviewBase: f.base, TargetCommit: second.ObservedTarget, TargetRef: second.Request.TargetRef, Author: "coordinator", Basis: "receipt of the new generation", VerifiedAt: time.Now().UTC()}
-	input := board.DispatchInput{ID: wrap.DispatchID, TaskID: ids[2], Kind: "wrap-up", Message: "Record completion and clean the execution workspace", Base: f.commit, Evidence: board.DispatchEvidence{WrapUp: &board.DispatchWrapUpBinding{Artifact: board.ArtifactReference{TaskID: ids[2], Path: "dispatches/" + wrap.DispatchID + "/integration.json"}, Git: wrap}}}
-	prepared, err := f.b.Project.DispatchAction(ctx, "", ids[2], "prepare", api.DispatchCommand{Input: &input, CardRevision: card.Revision}, proof)
-	if err != nil {
-		t.Fatalf("wrap-up on the new receipt: %v", err)
-	}
-	accepted, err := f.b.Project.Move(ctx, "", ids[2], api.Move{State: "working", Authorization: prepared.Authorization}, &proof)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.b.Project.PutDocument(ctx, "", ids[2], api.Document{Path: "report.md", Text: "Completed by the new generation.", ExpectedRevision: accepted.Revision, Authorization: prepared.Authorization}, &proof); err != nil {
-		t.Fatal(err)
-	}
-	done, err := f.b.MoveTask(ctx, ids[2], api.Move{State: "done", Result: "completed", Authorization: prepared.Authorization, DeliveryCommit: second.Request.Commit})
-	if err != nil || done.State != "done" {
-		t.Fatalf("completion of the taken-over member: %+v %v", done, err)
-	}
+	g.finishRedelivery(t, ids[2], next, second)
 	for _, id := range ids[:2] {
 		value, err := f.b.Project.TaskIntegration(ctx, id)
 		if err != nil || value.Request.ExecutionID != first.Request.ExecutionID {
 			t.Fatalf("receipt of done member %s changed: %+v %v", id, value.Request, err)
 		}
 	}
+}
+
+// finishRedelivery wraps the sync delivery up under its new generation.
+func (g *redeliverGroup) finishRedelivery(t *testing.T, id string, next remote.Credential, second api.Integration) api.Task {
+	t.Helper()
+	f, ctx := g.f, t.Context()
+	proof := *next.Claim()
+	card, err := f.b.Project.Show(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrap := board.DispatchIntegration{IntegrationID: second.ID, IntegrationExecution: second.Request.ExecutionID, IntegrationGeneration: second.Generation, DispatchID: "redeliver-wrap-up", TaskID: id, CWD: "project:" + f.a.Info.ID, SourceCommit: f.commit, ReviewTarget: f.commit, ReviewBase: f.base, TargetCommit: second.ObservedTarget, TargetRef: second.Request.TargetRef, Author: "coordinator", Basis: "receipt of the new generation", VerifiedAt: time.Now().UTC()}
+	input := board.DispatchInput{ID: wrap.DispatchID, TaskID: id, Kind: "wrap-up", Message: "Record completion and clean the execution workspace", Base: f.commit, Evidence: board.DispatchEvidence{WrapUp: &board.DispatchWrapUpBinding{Artifact: board.ArtifactReference{TaskID: id, Path: "dispatches/" + wrap.DispatchID + "/integration.json"}, Git: wrap}}}
+	prepared, err := f.b.Project.DispatchAction(ctx, "", id, "prepare", api.DispatchCommand{Input: &input, CardRevision: card.Revision}, proof)
+	if err != nil {
+		t.Fatalf("wrap-up on the new receipt: %v", err)
+	}
+	accepted, err := f.b.Project.Move(ctx, "", id, api.Move{State: "working", Authorization: prepared.Authorization}, &proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.b.Project.PutDocument(ctx, "", id, api.Document{Path: "report.md", Text: "Completed by the new generation.", ExpectedRevision: accepted.Revision, Authorization: prepared.Authorization}, &proof); err != nil {
+		t.Fatal(err)
+	}
+	done, err := f.b.MoveTask(ctx, id, api.Move{State: "done", Result: "completed", Authorization: prepared.Authorization, DeliveryCommit: second.Request.Commit})
+	if err != nil || done.State != "done" {
+		t.Fatalf("completion of the taken-over member: %+v %v", done, err)
+	}
+	return done
 }
 
 // A done member still needs its closed review target to equal the commit
