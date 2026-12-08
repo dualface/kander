@@ -71,6 +71,8 @@ type worldSpec struct {
 	groups [2]string
 	// working keeps a member in working instead of moving it to review.
 	working [2]bool
+	// additionalMember creates a group member outside the two-card review plan.
+	additionalMember func(*client.Project) string
 }
 
 // coordWorld is a group of two members, each claimed by its own host and moved
@@ -111,6 +113,9 @@ func newCoordWorld(t *testing.T, mutate ...func(*worldSpec)) *coordWorld {
 		if spec.groups[i] == coordGroup {
 			grouped = append(grouped, card.TaskID)
 		}
+	}
+	if spec.additionalMember != nil {
+		grouped = append(grouped, spec.additionalMember(w.coordinator))
 	}
 	w.request = api.GroupClaim{BranchMode: "main-develop", ExecutionID: "coordinator-execution", Request: board.CoordinatorClaim{GroupID: coordGroup, Owner: "codex", Token: "public-session", Basis: "coordinated review fixture", Members: grouped}}
 	lease, err := w.coordinator.ClaimGroup(t.Context(), "", coordGroup, w.request, nil)
@@ -664,16 +669,7 @@ func (w *coordWorld) prepareRequest(runID, batchID string, schema int, requireme
 // a plan holds batchID.
 func (w *coordWorld) prepareRun(runID, batchID string, schema int, requirements map[string]string) board.ReviewRun {
 	w.t.Helper()
-	request := w.prepareRequest(runID, batchID, schema, requirements)
-	raw, err := w.coordinator.ReviewRuntime(w.t.Context(), "prepare-"+runID, runID, "prepare", request, w.writerProof())
-	if err != nil {
-		w.t.Fatalf("the coordinator prepare was refused: %v", err)
-	}
-	var prepared board.ReviewPreparation
-	if err := json.Unmarshal(raw, &prepared); err != nil || !prepared.Fresh {
-		w.t.Fatalf("prepare: %+v %v", prepared, err)
-	}
-	return prepared.Run
+	return w.prepare(w.prepareRequest(runID, batchID, schema, requirements))
 }
 
 // finalize uploads the collected output of a prepared run with the given report.
@@ -843,7 +839,7 @@ func (w *coordWorld) closeBatch(batch string, roles map[string]board.ReviewRoleC
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	evidence := board.ReviewGitEvidence{CWD: "project:" + w.coordinator.ID(), Head: coordTarget, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges}
+	evidence := board.ReviewGitEvidence{CWD: "project:" + w.coordinator.ID(), Head: view.Batch.TargetCommit, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges}
 	if _, err := w.coordinator.ReviewClose(w.t.Context(), "close-"+batch, map[string]any{"request": request, "evidence": evidence}, w.proof()); err != nil {
 		w.t.Fatal(err)
 	}

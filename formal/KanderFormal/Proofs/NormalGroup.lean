@@ -1,6 +1,8 @@
 import KanderFormal.Machines.CardLifecycle
 import KanderFormal.Machines.Dispatch
 import KanderFormal.Machines.MemberDelivery
+import KanderFormal.Machines.ReviewDisposition
+import KanderFormal.Machines.ReviewFindings
 import KanderFormal.Machines.ReviewObligation
 import KanderFormal.Machines.ReviewPlan
 import KanderFormal.Machines.ReviewRun
@@ -19,6 +21,8 @@ open KanderFormal Machines
 
 private abbrev card := CardLifecycle.cardLifecycleMachine
 private abbrev delivery := ServerDelivery.serverDeliveryMachine
+private abbrev findings := ReviewFindings.reviewFindingsMachine
+private abbrev disposition := ReviewDisposition.reviewDispositionMachine
 private abbrev obligation := ReviewObligation.reviewObligationMachine
 private abbrev plan := ReviewPlan.reviewPlanMachine
 private abbrev review := ReviewRun.reviewRunMachine
@@ -66,7 +70,8 @@ private def enroll (c : Contributor) : Option Contributor := do
   let roles ← act obligation bound "addBatch" [yes, .set [true, false]]
   return {c with roles}
 
-private def passedRun : Option State := do
+-- Finalization records a successful reviewer process. Findings are consumed separately.
+private def successfulRun : Option State := do
   let prepared ← act review (fresh review) "create" (facts [true, true, true, true])
   act review prepared "finalize" ([enumV 2, enumV 1] ++ facts [true, true, false, false, true, true])
 
@@ -147,7 +152,7 @@ def execute (count : Nat) : Option (List Outcome) := do
   let members ← (List.replicate count ()).mapM (fun _ => contribute)
   let touched ← startBatch
   let assigned ← members.mapM enroll
-  let run ← passedRun
+  let run ← successfulRun
   let published ← assigned.mapM (publishCopy run)
   let copies ← published.mapM closeMember
   let sealedPlan ← closeAndSeal touched copies
@@ -163,7 +168,7 @@ private theorem mapM_replicate {α β : Type} (n : Nat) (x : α) (f : α → Opt
 -- These names denote the concrete intermediate records only in the proof. The equations
 -- below check success at each stage independently of these auxiliary default values.
 private def submitted := contribute.getD ⟨[], [], [], []⟩
-private def runState := passedRun.getD []
+private def runState := successfulRun.getD []
 private def enrolled := (enroll submitted).getD submitted
 private def published := (publishCopy runState enrolled).getD enrolled
 private def copy := (closeMember published).getD published
@@ -191,7 +196,7 @@ receipt and witness. This is an existence witness under the normal environment. 
 theorem normal_group_reaches_done (n : Nat) :
     execute (n + 1) = some (List.replicate (n + 1) completed) := by
   have hc : contribute = some submitted := by decide
-  have hr : passedRun = some runState := by decide
+  have hr : successfulRun = some runState := by decide
   have he : enroll submitted = some enrolled := by decide
   have hp : publishCopy runState enrolled = some published := by decide
   have ho : closeMember published = some copy := by decide
@@ -218,8 +223,122 @@ theorem unlisted_card_refuses_completion : finish sealedPlan integrated false co
 
 theorem empty_group_refused : execute 0 = none := by decide
 
+-- A roster position either holds a reviewed contributor or the card left by an
+-- unplanned group withdrawal. Its index remains its identity after selection.
+private inductive Slot where
+  | live (c : Contributor)
+  | unplanned (lifecycle : State)
+
+private def unplannedChoice (s : State) (named : Bool) := do
+  let archived := has s "column" (enumV 5)
+  let bound := has s "excluded" yes && (act member (fresh member) "exclusionBinding"
+    (facts [true, archived, true, true, true, true, false, true])).isSome
+  let entry ← act member (fresh member) "reviewEntry" (facts [false, false, bound, true, false, archived])
+  guard (has entry "gate" (enumV 2))
+  act member entry "memberAction" ([enumV 2] ++ facts [named, has entry "gate" (enumV 2), false, false, true, false])
+
+private def selectSlot (p : State) : Slot × Nat → Option (Option (Nat × Contributor))
+  | (.live c, i) => do
+    guard (eligible p c)
+    return some (i, c)
+  | (.unplanned s, _) => do
+    let choice ← unplannedChoice s false
+    guard (has choice "action" (enumV 0))
+    return none
+
+private def reviewedPair (p : State) (a b : Contributor) := do
+  let run ← successfulRun
+  let a ← (publishCopy run a).bind closeMember
+  let b ← (publishCopy run b).bind closeMember
+  return (← closeAndSeal p [a, b], a, b)
+
+private def archiveWorking := do
+  let todo ← move (fresh card) 1
+  let working ← move todo 2
+  move working 5
+
+/-- One unplanned working member leaves a three-member group. The group request
+uses the whole roster. The confirmed execution and the selected positions decide
+receipt visibility for both remaining holders and the archived member. -/
+private def withdrawnTrace := do
+  let a ← contribute
+  let b ← contribute
+  let p ← startBatch
+  let a ← enroll a
+  let b ← enroll b
+  let archived ← archiveWorking
+  let (p, a, b) ← reviewedPair p a b
+  let slots := [Slot.live a, .unplanned archived, .live b]
+  let choices ← slots.zipIdx.mapM (selectSlot p)
+  let selected := choices.reduceOption
+  let receipt ← deliver p (selected.map Prod.snd)
+  let listed := fun i => (selected.map Prod.fst).contains i
+  let first ← finish p receipt.record (listed 0) a
+  let middle ← lookup "column" b.lifecycle
+  let last ← finish p receipt.record (listed 2) b
+  let archiveReceipt := act member (fresh member) "receiptMember"
+    (facts [has receipt.record "phase" (enumV 3), has receipt.record "purpose" (enumV 3), listed 1])
+  return (first, middle, last, ← lookup "column" archived, archiveReceipt.isSome)
+
+set_option maxHeartbeats 600000 in
+theorem withdrawn_peer_group_reaches_done :
+    withdrawnTrace = some (completed, enumV 3, completed, enumV 5, false) := by decide
+
+theorem named_withdrawal_rejected :
+    (archiveWorking.bind (fun s => unplannedChoice s true)).any
+      (fun choice => has choice "action" (enumV 2)) = true := by decide
+
+-- An archived card without a bound record must not be silently skipped.
+theorem unplanned_without_exclusion_refused :
+    ∃ archived, act card (fresh card) "move" [enumV 5, no] = some archived ∧
+      unplannedChoice archived false = none := by
+  exact ⟨(act card (fresh card) "move" [enumV 5, no]).getD [], by decide, by decide⟩
+
+-- The advance guard consumes attribution, settled rounds and disposition evidence.
+-- HTTP separately exercises the concrete finding, correction and incremental run.
+private def advanceForFix (p : State) (recorded : Bool) :=
+  act plan p "advance" ([zero] ++ facts [true, true, true, true, true, recorded])
+
+theorem missing_disposition_refuses_advance :
+    startBatch.bind (fun p => advanceForFix p false) = none := by decide
+
+private def recordFix (c : Contributor) (assigned : State) := do
+  guard (has assigned "assigned" yes)
+  let chain ← act disposition (fresh disposition) "assign" []
+  let working ← move c.lifecycle 2
+  let record ← act disposition chain "submit" ([enumV 1, enumV 0, enumV 0] ++
+    facts [true, false, true, has working "column" (enumV 2), true, true, true,
+      queried findings assigned "available", true, true, true, true, true, true])
+  let replacement ← act delivery (fresh delivery) "publish" [yes, yes, no, one, one, natV 2, natV 2]
+  let returned ← move working 3
+  return (record, {c with lifecycle := returned, publication := replacement})
+
+private def fixedTrace := do
+  let c ← contribute
+  let d ← contribute
+  let batch ← startBatch
+  let c ← enroll c
+  let d ← enroll d
+  let firstRun ← successfulRun
+  let c ← publishCopy firstRun c
+  let d ← publishCopy firstRun d
+  let published := queried review c.reviewCopy "consumable" && queried review d.reviewCopy "consumable"
+  let report ← act findings (fresh findings) "open" [enumV 1, yes, yes, boolV published]
+  let assigned ← act findings report "assign" (facts [true, true, true, true, true, true, false])
+  let (record, c) ← recordFix c assigned
+  let advanced ← advanceForFix batch (queried disposition record "recorded")
+  let rerun ← act plan advanced "run" [zero]
+  let (p, c, d) ← reviewedPair rerun c d
+  let receipt ← deliver p [c, d]
+  receipt.contributors.mapM (finish p receipt.record true)
+
+set_option maxHeartbeats 2000000 in
+theorem advanced_batch_reaches_done : fixedTrace = some [completed, completed] := by decide +kernel
+
 def audited := [``normal_group_reaches_done, ``open_batch_refuses_delivery,
   ``missing_receipt_refuses_completion, ``unpublished_copy_refuses_close,
-  ``unlisted_card_refuses_completion, ``empty_group_refused]
+  ``unlisted_card_refuses_completion, ``empty_group_refused,
+  ``withdrawn_peer_group_reaches_done, ``named_withdrawal_rejected, ``unplanned_without_exclusion_refused,
+  ``missing_disposition_refuses_advance, ``advanced_batch_reaches_done]
 
 end KanderFormal.Proofs.NormalGroup

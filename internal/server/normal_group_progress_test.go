@@ -1,17 +1,51 @@
 package server_test
 
 import (
+	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/client"
 )
 
 // Two independent holders use one required review, a shared final integration,
 // and a separate wrap-up authorization for each member.
 func TestNormalGroupDeliveryReachesDone(t *testing.T) {
+	testGroupProgress(t, false, false)
+}
+
+func TestGroupProgressAfterWithdrawal(t *testing.T) {
+	testGroupProgress(t, true, false)
+}
+
+func TestGroupProgressAfterReviewFix(t *testing.T) {
+	testGroupProgress(t, false, true)
+}
+
+func testGroupProgress(t *testing.T, withdraw, rework bool) {
+	t.Helper()
 	ctx := t.Context()
-	w := newCoordWorld(t, func(s *worldSpec) { s.working = [2]bool{true, true} })
+	var extra api.Task
+	w := newCoordWorld(t, func(s *worldSpec) {
+		s.working = [2]bool{true, true}
+		if withdraw {
+			s.additionalMember = func(p *client.Project) string {
+				extra = withTaskBranch(t, p, todoTask(t, p, "unplanned", coordGroup))
+				return extra.TaskID
+			}
+		}
+	})
+	var extraProof client.Claim
+	if withdraw {
+		grant, err := claim(t, w.f.project("host-c"), extra.TaskID, "host-c")
+		if err != nil {
+			t.Fatal(err)
+		}
+		extraProof = client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
+	}
 	var members []groupDeliveryMember
 	for i, id := range w.tasks {
 		host, holder := w.hosts[i], w.holder(i)
@@ -29,16 +63,23 @@ func TestNormalGroupDeliveryReachesDone(t *testing.T) {
 	if err := w.writePlan(plan, "normal-plan", w.proof()); err != nil {
 		t.Fatal(err)
 	}
-	request := func() api.IntegrationRequest {
-		input := groupDeliverInput(t, w.coordinator, coordGroup, w.request.ExecutionID, "normal-delivery", coordBase, coordTarget, members)
+	if withdraw {
+		withdrawWorkingMember(t, w, extra.TaskID, extraProof)
+		members = append(members, groupDeliveryMember{taskID: extra.TaskID, done: true})
+	}
+	target := coordTarget
+	request := func(target string) api.IntegrationRequest {
+		input := groupDeliverInput(t, w.coordinator, coordGroup, w.request.ExecutionID, "normal-delivery", coordBase, target, members)
 		input.Containment = api.IntegrationFastForward
-		input.Edges = []api.IntegrationEdge{edge(coordBase, coordTarget)}
+		input.Edges = []api.IntegrationEdge{edge(coordBase, target)}
 		for _, m := range members {
-			input.Edges = append(input.Edges, edge(m.delivery, coordTarget))
+			if !m.done {
+				input.Edges = append(input.Edges, edge(m.delivery, target))
+			}
 		}
 		return input
 	}
-	_, err := w.coordinator.ClaimIntegration(ctx, "", request(), *w.proof())
+	_, err := w.coordinator.ClaimIntegration(ctx, "", request(target), *w.proof())
 	requireMessageParts(t, err, api.CodeBoardRejected, []string{plan.Batches[0].BatchID, "open batches"}, nil)
 	for _, id := range w.tasks {
 		if card := w.show(id); card.State != "review" {
@@ -49,26 +90,93 @@ func TestNormalGroupDeliveryReachesDone(t *testing.T) {
 	}
 
 	batch := plan.Batches[0].BatchID
-	run := w.finalize(w.prepareRun("normal-pmqa", batch, 0, required()), "PASS\n```kander-findings\n{\"FINDINGS\":[],\"NON_BLOCKING\":[]}\n```\n")
-	if err := w.publish(run); err != nil {
-		t.Fatal(err)
+	clean := w.prepareRequest("normal-pmqa", batch, 0, required())
+	if rework {
+		clean = reviewFixAndResubmit(t, w, batch)
+		target = clean.Input.Commit
+		card := w.show(w.tasks[0])
+		if card.Delivery == nil || card.Delivery.Commit != target {
+			t.Fatalf("fix delivery: %+v", card.Delivery)
+		}
+		members[0].delivery = card.Delivery.Commit
 	}
-	assignment := board.ReviewAssignment{RunID: run.RunID, BatchID: batch, Author: "coordinator", Basis: "no findings", Items: map[string][]string{}}
-	if _, err := w.coordinator.ReviewAction(ctx, "", "assign", assignment, w.proof()); err != nil {
-		t.Fatal(err)
-	}
-	w.closeBatch(batch, map[string]board.ReviewRoleConclusion{"PMQA": {RunID: run.RunID, PassedAt: coordTarget, Basis: "reviewed group target"}})
+	run := w.finalize(w.prepare(clean), cleanReviewReport)
+	publishAssigned(t, w, run, map[string][]string{})
+	w.closeBatch(batch, map[string]board.ReviewRoleConclusion{"PMQA": {RunID: run.RunID, PassedAt: target, Basis: "reviewed group target"}})
 	seal := board.ReviewPlanExtension{PlanID: plan.PlanID, ExpectedRevision: readPlan(t, w.coordinator, plan.PlanID).Revision, Seal: true, Author: "coordinator", Basis: "review complete"}
 	if _, err := w.coordinator.ReviewAction(ctx, "", "extend-plan", seal, w.proof()); err != nil {
 		t.Fatal(err)
 	}
-	input := request()
+	if rework {
+		_, err := w.coordinator.ClaimIntegration(ctx, "", request(coordTarget), *w.proof())
+		requireMessageParts(t, err, api.CodeEvidenceIncomplete, []string{"closed review target", target, coordTarget}, nil)
+	}
+	input := request(target)
+	if withdraw {
+		forged := request(target)
+		forged.Members[len(members)-1].DeliveryCommit = target
+		_, err := w.coordinator.ClaimIntegration(ctx, "", forged, *w.proof())
+		requireMessageParts(t, err, api.CodeEvidenceIncomplete, []string{"excluded member cannot contribute"}, nil)
+	}
 	final := integrate(t, w.coordinator, input, "normal", *w.proof())
-	for i, member := range input.Members {
+	var confirmed []string
+	for _, m := range final.Request.Members {
+		confirmed = append(confirmed, m.TaskID)
+	}
+	if !slices.Equal(slices.Sorted(slices.Values(confirmed)), slices.Sorted(slices.Values(w.request.Request.Members))) {
+		t.Fatalf("confirmed roster: %v", confirmed)
+	}
+	finishGroupMembers(t, w, final)
+	if withdraw {
+		card := w.show(extra.TaskID)
+		if card.State != "archived" || !strings.Contains(card.Text, "- RESULT: cancelled") {
+			t.Fatalf("withdrawn card: %s", card.Text)
+		}
+		_, err := w.coordinator.TaskIntegration(ctx, extra.TaskID)
+		expectCode(t, err, api.CodeNotFound)
+	}
+}
+
+func withdrawWorkingMember(t *testing.T, w *coordWorld, id string, holder client.Claim) {
+	t.Helper()
+	ctx := t.Context()
+	if w.show(id).State != "working" {
+		t.Fatal("unplanned member never started")
+	}
+	_, err := w.f.project("host-c").Move(ctx, "", id, api.Move{State: "archived", Result: "cancelled", Reason: "scope withdrawn", Decision: "fixture"}, &holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := w.coordinator.ReviewProgress(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var progress board.ReviewProgress
+	if err := json.Unmarshal(raw, &progress); err != nil {
+		t.Fatal(err)
+	}
+	if progress.Status != "excluded" || progress.PlanID != "" || progress.Exclusion == nil || progress.Exclusion.FromState != "working" || progress.Exclusion.State != "archived" {
+		t.Fatalf("withdrawal evidence: %+v", progress)
+	}
+	remaining, err := w.coordinator.ReviewRemaining(ctx, w.request.Request.Members)
+	if err != nil || !slices.Equal(slices.Sorted(slices.Values(remaining)), slices.Sorted(slices.Values(w.tasks[:]))) {
+		t.Fatalf("remaining %v: %v", remaining, err)
+	}
+}
+
+func finishGroupMembers(t *testing.T, w *coordWorld, final api.Integration) {
+	t.Helper()
+	ctx := t.Context()
+	byID := make(map[string]api.IntegrationMember, len(final.Request.Members))
+	for _, member := range final.Request.Members {
+		byID[member.TaskID] = member
+	}
+	var firstDone api.Task
+	for i, id := range w.tasks {
+		member := byID[id]
 		host, holder := w.hosts[i], w.holder(i)
-		id := member.TaskID
 		receipt, err := host.TaskIntegration(ctx, id)
-		if err != nil || receipt.Request.ExecutionID != final.Request.ExecutionID || receipt.ObservedTarget != coordTarget {
+		if err != nil || receipt.Request.ExecutionID != final.Request.ExecutionID || receipt.ObservedTarget != final.Request.Commit {
 			t.Fatalf("receipt for %s: %+v, %v", id, receipt, err)
 		}
 		wrap := wrapUpRound(t, host, member, receipt, "wrap-"+id)
@@ -83,6 +191,15 @@ func TestNormalGroupDeliveryReachesDone(t *testing.T) {
 		if err != nil || done.MoveReceipt == nil || done.MoveReceipt.Dispatch == nil || done.MoveReceipt.Dispatch.State != board.DispatchCompleted {
 			t.Fatalf("wrap-up for %s: %+v, %v", id, done.MoveReceipt, err)
 		}
+		if i == 0 {
+			firstDone = w.show(id)
+			if firstDone.State != "done" || w.show(w.tasks[1]).State != "review" {
+				t.Fatal("expected one completed and one pending wrap-up")
+			}
+		}
+	}
+	if first := w.show(w.tasks[0]); first.Revision != firstDone.Revision || first.Text != firstDone.Text || first.State != "done" {
+		t.Fatalf("second wrap-up changed the first card: %v", first)
 	}
 	for _, id := range w.tasks {
 		if card := w.show(id); card.State != "done" {
