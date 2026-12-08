@@ -130,10 +130,10 @@ private def transition (k : Checks) (s : Snapshot) : Op → Option Snapshot
     guard (s.online && (s.phase == Phase.pushing) && s.targetAdvanced &&
       (s.call == Call.idle || s.call == Call.failed))
     return {s with call := .prepared}
-  -- A saved confirmation is submitted again with its original key and input.
-  -- A transport failure preserves it. The service looks up a committed receipt
-  -- before checking ticket freshness. A known refusal must be journaled before
-  -- the client can obtain another ticket.
+  -- Integrate reads an already committed execution before resending anything.
+  -- If uncommitted, the client reuses the saved confirmation key and input.
+  -- A transport failure preserves the call. A known refusal must be journaled
+  -- before the client can obtain another ticket.
   | .replay => do
     match s.call with
     | .idle | .failed => none
