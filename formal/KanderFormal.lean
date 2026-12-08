@@ -2,3 +2,4 @@ import KanderFormal.Registry
 import KanderFormal.Gen.Sha256
 import KanderFormal.Gen.Vectors
 import KanderFormal.Gen.GoTest
+import KanderFormal.Proofs.NormalGroup

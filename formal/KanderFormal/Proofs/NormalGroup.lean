@@ -1,0 +1,225 @@
+import KanderFormal.Machines.CardLifecycle
+import KanderFormal.Machines.Dispatch
+import KanderFormal.Machines.MemberDelivery
+import KanderFormal.Machines.ReviewObligation
+import KanderFormal.Machines.ReviewPlan
+import KanderFormal.Machines.ReviewRun
+import KanderFormal.Machines.ServerDelivery
+import KanderFormal.Machines.ServerIntegration
+import KanderFormal.Machines.WrapUpWitness
+
+/-! A constructive trace through the normal, single-batch group workflow.
+Each position in the member list is a distinct card, with its own card, publication and
+dispatch. Plan and integration records belong to the whole group. Every kernel refusal
+propagates through Option. Stable credentials, a passing external review with no findings,
+matching Git observations, and successful file transactions are the environment inputs. -/
+namespace KanderFormal.Proofs.NormalGroup
+
+open KanderFormal Machines
+
+private abbrev card := CardLifecycle.cardLifecycleMachine
+private abbrev delivery := ServerDelivery.serverDeliveryMachine
+private abbrev obligation := ReviewObligation.reviewObligationMachine
+private abbrev plan := ReviewPlan.reviewPlanMachine
+private abbrev review := ReviewRun.reviewRunMachine
+private abbrev integration := ServerIntegration.serverIntegrationMachine
+private abbrev member := MemberDelivery.memberDeliveryMachine
+private abbrev dispatch := Dispatch.dispatchMachine
+private abbrev witness := WrapUpWitness.wrapUpWitnessMachine
+
+-- One batch, one generation and enough revision space for reserve, push and confirm.
+private def limits : Params := fun key => if key == "maxRev" then 3 else 1
+private def fresh (m : Machine) := initial m limits
+private def act (m : Machine) (s : State) (name : String) (args : List Val) :=
+  step m limits s ⟨name, args⟩
+private def queried (m : Machine) (s : State) (name : String) : Bool :=
+  ((m.queries.find? (fun q => q.name == name)).bind (evalQuery m limits s)) == some (boolV true)
+private def has (s : State) (key : String) (v : Val) := lookup key s == some v
+private def facts (xs : List Bool) := xs.map boolV
+private abbrev yes := boolV true
+private abbrev no := boolV false
+private abbrev one := natV 1
+private abbrev zero := natV 0
+
+private structure Contributor where
+  lifecycle : State
+  publication : State
+  roles : State
+  reviewCopy : State
+  deriving DecidableEq
+
+private def move (s : State) (column : Nat) := act card s "move" [enumV column, yes]
+
+private def contribute : Option Contributor := do
+  let todo ← move (fresh card) 1
+  let working ← move todo 2
+  let publication ← act delivery (fresh delivery) "publish" [yes, yes, no, one, one, one, one]
+  let submitted ← move working 3
+  return ⟨submitted, publication, fresh obligation, fresh review⟩
+
+private def openPlan := act plan (fresh plan) "create" ([one, no] ++ facts [true, true, true, true, true, true])
+
+private def startBatch := openPlan.bind fun p => act plan p "run" [zero]
+
+private def enroll (c : Contributor) : Option Contributor := do
+  let bound ← act obligation c.roles "create" []
+  let roles ← act obligation bound "addBatch" [yes, .set [true, false]]
+  return {c with roles}
+
+private def passedRun : Option State := do
+  let prepared ← act review (fresh review) "create" (facts [true, true, true, true])
+  act review prepared "finalize" ([enumV 2, enumV 1] ++ facts [true, true, false, false, true, true])
+
+private def publishCopy (run : State) (c : Contributor) : Option Contributor := do
+  let copy ← act review run "stage" (facts [true, true, false, has c.lifecycle "column" (enumV 3), true])
+  return {c with reviewCopy := copy}
+
+private def closeMember (c : Contributor) : Option Contributor := do
+  let pmqa := queried review c.reviewCopy "consumable"
+  let conclusions := Val.set [pmqa, false]
+  let roles ← act obligation c.roles "close" [zero, conclusions, conclusions]
+  return {c with roles}
+
+private def closeAndSeal (p : State) (copies : List Contributor) : Option State := do
+  let published := !copies.isEmpty && copies.all (fun c => queried review c.reviewCopy "consumable")
+  let current := copies.all (fun c => queried obligation c.roles "doneReady")
+  let view ← act plan p "aggregate" ([zero] ++ facts [published, true, true])
+  let closed ← act plan view "close" ([zero] ++ facts [true, true, published, true, current, true, true])
+  act plan closed "seal" (facts [true, true, true, true])
+
+private def closed (p : State) :=
+  has p "planned" yes && has p "sealed" yes && queried plan p "allClosed"
+
+private def eligible (p : State) (c : Contributor) : Bool := (do
+  let entry ← act member (fresh member) "reviewEntry"
+    (facts [has p "planned" yes, true, has c.lifecycle "excluded" yes, true, false, false])
+  guard (has entry "gate" (enumV 0))
+  let choice ← act member entry "memberAction"
+    ([enumV 2] ++ facts [true, false, closed p, true, true, false])
+  guard (has choice "action" (enumV 5))
+  let _ ← act member choice "contributorStanding" (facts [has c.lifecycle "column" (enumV 3), true])
+  act member choice "publication" (facts [queried delivery c.publication "delivered", false, true,
+    has c.publication "rgen" one, true])).isSome
+
+private def leaseArgs := [yes, one, one, yes, yes, one, yes, yes]
+private def integrate (p : State) (cs : List Contributor) : Option State := do
+  let _ ← act member (fresh member) "sufficientDeliveries" [no, boolV (!cs.isEmpty)]
+  let checked ← act integration (fresh integration) "claimGuard" [yes, yes, boolV (cs.all (eligible p))]
+  let reserved ← act integration checked "claim" [zero, zero, yes, yes, no, yes, yes, one, enumV 3, no]
+  let pushing ← act integration reserved "pushing" (leaseArgs ++ [one, yes, yes, yes])
+  act integration pushing "confirm" (leaseArgs ++ [natV 2, yes, yes, yes, yes])
+
+/-- Observations read from the resulting card, dispatch and witness records. -/
+structure Outcome where
+  column : Val
+  completedReceipt : Val
+  writtenWitness : Val
+  deriving DecidableEq
+
+private def finish (p result : State) (listed : Bool) (c : Contributor) : Option Outcome := do
+  let _ ← act member (fresh member) "receiptMember"
+    (facts [has result "phase" (enumV 3), has result "purpose" (enumV 3), listed])
+  let verified ← act integration result "wrapUp"
+    ([no, yes, yes, one] ++ facts [true, true, true, listed, closed p, true, true])
+  let col := if has c.lifecycle "column" (enumV 3) then 1 else 2
+  let round ← act dispatch (fresh dispatch) "prepare" [enumV 2, enumV col, yes, yes]
+  let accepted ← act dispatch round "accept" [one, one, yes, yes, yes]
+  let working ← move c.lifecycle 2
+  let _ ← act integration verified "completion" (facts [closed p, false, false, false, listed, true])
+  let workingCol := if has working "column" (enumV 2) then 0 else 2
+  let settled ← act dispatch accepted "complete" [one, one, yes, yes, yes, yes, yes, yes, no, enumV workingCol]
+  let _ ← act obligation c.roles "done" [boolV (closed p)]
+  let written ← act witness (fresh witness) "complete" [yes, boolV (has settled "completedReceipt" yes)]
+  let doneCard ← move working 4
+  return ⟨← lookup "column" doneCard, ← lookup "completedReceipt" settled, ← lookup "written" written⟩
+
+/-- The immutable roster supplied to the successful integration claim. A receipt is
+constructed only after the confirmation step accepts the observed target. -/
+private structure GroupReceipt where
+  record : State
+  contributors : List Contributor
+
+private def deliver (p : State) (cs : List Contributor) : Option GroupReceipt := do
+  return ⟨← integrate p cs, cs⟩
+
+/-- A concrete execution from fresh records. The same roster is carried through every stage. -/
+def execute (count : Nat) : Option (List Outcome) := do
+  let members ← (List.replicate count ()).mapM (fun _ => contribute)
+  let touched ← startBatch
+  let assigned ← members.mapM enroll
+  let run ← passedRun
+  let published ← assigned.mapM (publishCopy run)
+  let copies ← published.mapM closeMember
+  let sealedPlan ← closeAndSeal touched copies
+  let receipt ← deliver sealedPlan copies
+  receipt.contributors.mapM (finish sealedPlan receipt.record true)
+
+private theorem mapM_replicate {α β : Type} (n : Nat) (x : α) (f : α → Option β) {y : β}
+    (h : f x = some y) : (List.replicate n x).mapM f = some (List.replicate n y) := by
+  induction n with
+  | zero => rfl
+  | succ n ih => simp [List.replicate_succ, List.mapM_cons, h, ih]
+
+-- These names denote the concrete intermediate records only in the proof. The equations
+-- below check success at each stage independently of these auxiliary default values.
+private def submitted := contribute.getD ⟨[], [], [], []⟩
+private def runState := passedRun.getD []
+private def enrolled := (enroll submitted).getD submitted
+private def published := (publishCopy runState enrolled).getD enrolled
+private def copy := (closeMember published).getD published
+private def touched := startBatch.getD []
+private def sealedPlan := (closeAndSeal touched [copy]).getD []
+private def integrated := (integrate sealedPlan [copy]).getD []
+
+private theorem close_many (n : Nat) :
+    closeAndSeal touched (List.replicate (n + 1) copy) = some sealedPlan := by
+  have h : queried review copy.reviewCopy "consumable" = true := by decide
+  have hr : queried obligation copy.roles "doneReady" = true := by decide
+  simp [closeAndSeal, List.all_replicate, List.replicate_succ, h, hr]
+  rfl
+
+private theorem integrate_many (n : Nat) :
+    integrate sealedPlan (List.replicate (n + 1) copy) = some integrated := by
+  have h : eligible sealedPlan copy = true := by decide
+  simp [integrate, List.all_replicate, List.replicate_succ, h]
+  rfl
+
+def completed : Outcome := ⟨enumV 4, yes, yes⟩
+
+/-- Every member of any nonempty finite roster reaches done with its own completion
+receipt and witness. This is an existence witness under the normal environment. -/
+theorem normal_group_reaches_done (n : Nat) :
+    execute (n + 1) = some (List.replicate (n + 1) completed) := by
+  have hc : contribute = some submitted := by decide
+  have hr : passedRun = some runState := by decide
+  have he : enroll submitted = some enrolled := by decide
+  have hp : publishCopy runState enrolled = some published := by decide
+  have ho : closeMember published = some copy := by decide
+  have hf : finish sealedPlan integrated true copy = some completed := by decide
+  have hb : startBatch = some touched := by decide
+  simp [execute, mapM_replicate (n + 1) () (fun _ => contribute) hc, hb, hr,
+    mapM_replicate _ _ enroll he, mapM_replicate _ _ (publishCopy runState) hp,
+    mapM_replicate _ _ closeMember ho,
+    close_many, deliver, integrate_many, mapM_replicate _ _ (finish sealedPlan integrated true) hf]
+
+/-- An open batch cannot reserve the target even with a valid published delivery. -/
+theorem open_batch_refuses_delivery :
+    ∃ sealedOpen, act plan touched "seal" [yes, yes, yes, yes] = some sealedOpen ∧
+      integrate sealedOpen [copy] = none := by
+  exact ⟨(act plan touched "seal" [yes, yes, yes, yes]).getD [], by decide, by decide⟩
+
+/-- The card cannot finish before the final integration record exists. -/
+theorem missing_receipt_refuses_completion :
+    finish sealedPlan (fresh integration) true copy = none := by decide
+
+theorem unpublished_copy_refuses_close : closeMember enrolled = none := by decide
+
+theorem unlisted_card_refuses_completion : finish sealedPlan integrated false copy = none := by decide
+
+theorem empty_group_refused : execute 0 = none := by decide
+
+def audited := [``normal_group_reaches_done, ``open_batch_refuses_delivery,
+  ``missing_receipt_refuses_completion, ``unpublished_copy_refuses_close,
+  ``unlisted_card_refuses_completion, ``empty_group_refused]
+
+end KanderFormal.Proofs.NormalGroup
