@@ -61,14 +61,24 @@ private def firstRecord (cut : Cut) := do
   let pushing ← pushIntent initialTarget g 1
   if cut == Cut.responseLost then confirm pushing g 1 else pure pushing
 
-private def replacementInput (cut : Cut) := do
-  let s ← firstRecord cut
-  if cut == Cut.responseLost then pure s else run target s "expire" []
+-- stageIntegration upserts the execution-specific record along with the
+-- current target. The two execution IDs are distinct in this finite trace.
+-- Disk persistence is an assumption here and is exercised by the restart test.
+private inductive Execution | original | successor deriving DecidableEq
+private abbrev Executions := Execution → Option State
 
-private def oldResult (cut : Cut) := do
-  let s ← firstRecord cut
+private def publish (rows : Executions) (id : Execution) (s : State) : Executions :=
+  fun key => if key == id then some s else rows key
+
+private def committed (rows : Executions) (id : Execution) := do
+  let s ← rows id
   guard (fieldIs s "phase" (enumV 3))
   return s
+
+private def afterLapse (cut : Cut) (s : State) :=
+  if cut == Cut.responseLost then some s else run target s "expire" []
+
+private def replacementInput (cut : Cut) := (firstRecord cut).bind (afterLapse cut)
 
 private def firstMember := run task (empty task) "claim" [y]
 private def successorMember := do
@@ -105,6 +115,7 @@ private def finishCard (s holder : State) (wrapped : Bool) (publishedGen : Val) 
   move fromState 4
 
 private structure Outcome where
+  executions : Executions
   nextRecord : State
   replacedDone : State
   unchangedDone : State
@@ -114,7 +125,9 @@ private structure Outcome where
 -- Otherwise the successor must obtain a push intent and advance the bare ref.
 private def deliver (cut : Cut) : Option Outcome := do
   let g ← successorGroup
-  let previous ← replacementInput cut
+  let first ← firstRecord cut
+  let original := publish (fun _ => none) .original first
+  let previous ← afterLapse cut (← original .original)
   let priorAdvances := if cut == Cut.beforePush then 0 else 1
   let replaced ← successorMember
   let unchanged ← firstMember
@@ -128,8 +141,11 @@ private def deliver (cut : Cut) : Option Outcome := do
   let reserved ← reserve previous g 2 contained
   let (ready, advances) ← if contained then pure (reserved, priorAdvances)
     else do pure (← pushIntent reserved g 2, priorAdvances + 1)
-  let s ← confirm ready g 2
-  return ⟨s, ← finishCard s replaced true pub, ← finishCard s unchanged false siblingPub, advances⟩
+  let reservedRows := publish original .successor reserved
+  let readyRows := publish reservedRows .successor ready
+  let s ← confirm (← readyRows .successor) g 2
+  let finalRows := publish readyRows .successor s
+  return ⟨finalRows, s, ← finishCard s replaced true pub, ← finishCard s unchanged false siblingPub, advances⟩
 
 theorem all_three_handoffs_finish (cut : Cut) :
     (deliver cut).any (fun o => fieldIs o.nextRecord "phase" (enumV 3) &&
@@ -144,10 +160,8 @@ theorem lapse_and_replacement_differ :
     successorGroup.any (fun g => !stands g 1 && stands g 2) = true := by decide +kernel
 
 -- Evaluate the actor gate while the target still has its original generation.
--- At a committed cut the durable result remains available independently.
 theorem old_confirmation_fenced (cut : Cut) :
-    (do let g ← successorGroup; let s ← replacementInput cut; confirm s g 1) = none ∧
-    (oldResult cut).isSome = (cut == Cut.responseLost) := by cases cut <;> decide +kernel
+    (do let g ← successorGroup; let s ← replacementInput cut; confirm s g 1) = none := by cases cut <;> decide +kernel
 
 -- Even the correct successor actor cannot confirm using the old target
 -- generation. Use a ready-to-confirm state so phase cannot cause the refusal.
@@ -170,11 +184,20 @@ theorem old_member_cannot_finish :
     (successorMember.bind (fun s => run task s "leave" [natV 1, natV 1, n])) = none ∧
     (successorMember.bind (fun s => run task s "write" [natV 1, natV 1, n])) = none := by decide +kernel
 
+-- Both reads use the final execution table after the new record was committed.
+-- Only the committed cut can return the full predecessor result.
+theorem historical_result_after_handoff (cut : Cut) :
+    (deliver cut).any (fun o =>
+      (committed o.executions .original == (if cut == Cut.responseLost then firstRecord cut else none)) &&
+      (committed o.executions .successor == some o.nextRecord)) = true := by
+  cases cut <;> decide +kernel
+
 theorem old_member_receipt_cannot_transfer :
-    (oldResult .responseLost).any (fun s => namedReceipt s true (natV 1) (natV 1) &&
-      !namedReceipt s true (natV 1) (natV 2)) = true := by decide +kernel
+    ((deliver .responseLost).bind (fun o => committed o.executions .original)).any
+      (fun s => namedReceipt s true (natV 1) (natV 1) && !namedReceipt s true (natV 1) (natV 2)) = true := by
+  decide +kernel
 
 def audited := [``all_three_handoffs_finish, ``lapse_and_replacement_differ, ``old_confirmation_fenced,
   ``old_target_generation_fenced, ``republication_requires_current_generation,
-  ``old_member_cannot_finish, ``old_member_receipt_cannot_transfer]
+  ``old_member_cannot_finish, ``historical_result_after_handoff, ``old_member_receipt_cannot_transfer]
 end KanderFormal.Proofs.GroupDeliveryHandoff

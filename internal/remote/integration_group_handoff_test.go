@@ -1,9 +1,11 @@
 package remote_test
 
 import (
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
@@ -58,13 +60,10 @@ func testDeliveryHandoff(t *testing.T, cut integrationCut) {
 	prior := currentIntegration(t, g)
 	// Retry while the service still has the original target generation. This
 	// isolates loss of the coordinator from subsequent target replacement.
-	late, err := f.a.Integrate(ctx, f.first, g.options)
-	if cut.phase == "integrated" {
-		if err != nil || !reflect.DeepEqual(late, first) {
-			t.Fatalf("committed result before replacement: %+v %v", late, err)
+	if cut.phase != "integrated" {
+		if _, err := f.a.Integrate(ctx, f.first, g.options); !api.IsCode(err, api.CodeLeaseInvalid) {
+			t.Fatalf("former coordinator retry before replacement: %v", err)
 		}
-	} else if !api.IsCode(err, api.CodeLeaseInvalid) {
-		t.Fatalf("former coordinator retry before replacement: %v", err)
 	}
 	if got := currentIntegration(t, g); !reflect.DeepEqual(got, prior) || !slices.Equal(f.targetLog(ref), beforeHandoffLog) {
 		t.Fatalf("former coordinator changed the original delivery: %+v", got)
@@ -106,6 +105,28 @@ func testDeliveryHandoff(t *testing.T, cut integrationCut) {
 		t.Fatalf("successor roster: %+v", final.Request.Members)
 	}
 
+	// The disconnected predecessor first recovers its committed result after
+	// replacement and a restart. Record the history GET to rule out a local hit.
+	if cut.phase == "integrated" {
+		f.restartServer(0)
+	}
+	var historyReads atomic.Int32
+	historyPath := "/integrations/" + first.ID + "/executions/" + first.Request.ExecutionID
+	f.intercept = func(_ http.ResponseWriter, r *http.Request, _ http.Handler) bool {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, historyPath) {
+			historyReads.Add(1)
+		}
+		return false
+	}
+	late, err := f.a.Integrate(ctx, f.first, g.options)
+	f.intercept = nil
+	if cut.phase == "integrated" {
+		if err != nil || historyReads.Load() == 0 || !reflect.DeepEqual(late, first) {
+			t.Fatalf("historical restart recovery: reads=%d result=%+v error=%v", historyReads.Load(), late, err)
+		}
+	} else if err == nil || err.Error() != config.Text("remote.integration_members_changed") {
+		t.Fatalf("replaced operation: %+v %v", late, err)
+	}
 	// Replay exactly the request that was interrupted, including its original
 	// idempotency key. A committed push intent or confirmation has an immutable
 	// response. An uncommitted command belongs to the predecessor generation.
@@ -118,16 +139,6 @@ func testDeliveryHandoff(t *testing.T, cut integrationCut) {
 		t.Fatalf("superseded confirmation: %v", err)
 	}
 
-	// Retry the original coordination operation from its own private journal.
-	// A committed execution is historical evidence under the original identity.
-	late, err = f.a.Integrate(ctx, f.first, g.options)
-	if cut.phase == "integrated" {
-		if err != nil || !reflect.DeepEqual(late, first) {
-			t.Fatalf("committed receipt recovery: %+v %v", late, err)
-		}
-	} else if err == nil || err.Error() != config.Text("remote.integration_members_changed") {
-		t.Fatalf("replaced operation: %+v %v", late, err)
-	}
 	if got := currentIntegration(t, g); !reflect.DeepEqual(got, final) {
 		t.Fatalf("late operation changed the target record")
 	}
