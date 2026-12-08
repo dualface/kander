@@ -16,7 +16,8 @@ A reconcile judges the member alone: it accepts a new mirror (`accept`,
 The instance depends on nothing outside itself, so a block of one member does
 not change what another member's instance decides.
 
-Facts the shell computes and the kernel does not: `ok` (every other check of the
+The shell projects the CoordinatorEvidence decisions and observed Git facts into
+this machine: `ok` (every other check of the
 path passed: handoffs, originals, review projection, dispatch facts, delivery,
 Git), `missing` (the chain does not carry the cycle the mirror recorded, with no
 handoff record: `missingHandoffError`), `cycSame` (the confirmed cycle equals the

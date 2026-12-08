@@ -1,9 +1,12 @@
 package board
 
 import (
+	"github.com/dualface/kander/v2/internal/statemachine/completionevidence"
+
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/dualface/kander/v2/internal/workflow"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -91,25 +94,45 @@ func validateDispatchWrapUp(tx *Transaction, in DispatchInput, published, histor
 	if err != nil {
 		return err
 	}
-	if w.Artifact != (ArtifactReference{in.TaskID, dispatchPath(in.ID, "integration")}) || g.DispatchID != in.ID || g.TaskID != in.TaskID || !validDispatchLocation(g.CWD) || g.SourceCommit != in.Base || !dispatchCommitPattern.MatchString(g.TargetCommit) || !validWrapUpTarget(g, target) || strings.TrimSpace(g.Author) == "" || strings.TrimSpace(g.Basis) == "" || g.VerifiedAt.IsZero() || g.VerifiedAt.After(time.Now()) {
+	if !workflow.CompletionAllows(completionevidence.SourceRecord{
+		Artifact:    w.Artifact == (ArtifactReference{in.TaskID, dispatchPath(in.ID, "integration")}),
+		Dispatch:    g.DispatchID == in.ID,
+		Task:        g.TaskID == in.TaskID,
+		Location:    validDispatchLocation(g.CWD),
+		Source:      g.SourceCommit == in.Base,
+		Target:      dispatchCommitPattern.MatchString(g.TargetCommit),
+		Destination: validWrapUpTarget(g, target),
+	}) || !workflow.CompletionAllows(completionevidence.Attested{
+		Author: strings.TrimSpace(g.Author) != "",
+		Basis:  strings.TrimSpace(g.Basis) != "",
+		Dated:  !g.VerifiedAt.IsZero(),
+		Future: g.VerifiedAt.After(time.Now()),
+	}) {
 		return dispatchEvidenceError("integration binding")
 	}
 	var reviewRange ReviewGitEdge
 	if historical {
-		plan, _, err := readTaskPlan(tx, in.TaskID)
+		plan, planned, err := readTaskPlan(tx, in.TaskID)
 		if err != nil {
 			return err
 		}
-		reviewRange.Descendant = g.ReviewTarget
-		if slices.ContainsFunc(plan.Batches, func(b ReviewPlanBatch) bool { return b.TargetCommit == g.ReviewTarget }) {
-			reviewRange.Ancestor = plan.Batches[0].Base
+		matches := slices.ContainsFunc(plan.Batches, func(b ReviewPlanBatch) bool { return b.TargetCommit == g.ReviewTarget })
+		if !workflow.CompletionAllows(completionevidence.HistoricalTarget{Planned: planned, Matches: matches}) {
+			return dispatchEvidenceError("historical review target missing from the plan")
 		}
+		reviewRange = ReviewGitEdge{Ancestor: plan.Batches[0].Base, Descendant: g.ReviewTarget}
 	} else {
 		if reviewRange, err = dispatchReviewRange(tx, in.TaskID); err != nil {
 			return err
 		}
 	}
-	if g.RebasedBase == "" && g.SourceCommit != g.ReviewTarget || g.ReviewTarget != reviewRange.Descendant || g.ReviewBase != reviewRange.Ancestor || g.RebasedBase != "" && !dispatchCommitPattern.MatchString(g.RebasedBase) {
+	if !workflow.CompletionAllows(completionevidence.ReviewRange{
+		Target:      g.ReviewTarget == reviewRange.Descendant,
+		Base:        g.ReviewBase == reviewRange.Ancestor,
+		Rebased:     g.RebasedBase != "",
+		Source:      g.SourceCommit == g.ReviewTarget,
+		ValidRebase: dispatchCommitPattern.MatchString(g.RebasedBase),
+	}) {
 		return dispatchEvidenceError("integration does not bind final review target " + reviewRange.Descendant)
 	}
 	if published {
@@ -232,7 +255,18 @@ func validateWrapUpAuthority(tx *Transaction, d Dispatch) error {
 	if a == nil {
 		return nil
 	}
-	if d.Input.Kind != "wrap-up" || a.Epoch != d.Authorization.Epoch || a.Previous.DispatchID != d.Input.ID || a.Previous.Epoch == ^uint64(0) || a.Previous.Epoch+1 != a.Epoch || a.Author == "" || a.Reason == "" || a.IssuedAt.IsZero() || !a.ConfirmBy.After(a.IssuedAt) {
+	if !workflow.CompletionAllows(completionevidence.AuthorityRound{
+		Wrap:  d.Input.Kind == "wrap-up",
+		Epoch: a.Epoch == d.Authorization.Epoch,
+		Round: a.Previous.DispatchID == d.Input.ID,
+		Room:  a.Previous.Epoch != ^uint64(0),
+		Next:  a.Previous.Epoch+1 == a.Epoch,
+	}) || !workflow.CompletionAllows(completionevidence.AuthorityStamp{
+		Author:    a.Author != "",
+		Reason:    a.Reason != "",
+		Issued:    !a.IssuedAt.IsZero(),
+		ConfirmBy: a.ConfirmBy.After(a.IssuedAt),
+	}) {
 		return dispatchEvidenceError("wrap-up authority binding")
 	}
 	raw, err := tx.Read(d.Input.TaskID, dispatchPath(d.Input.ID, "wrap-up-authority-"+strconv.FormatUint(a.Epoch, 10)))
@@ -247,7 +281,12 @@ func validateWrapUpAuthority(tx *Transaction, d Dispatch) error {
 	if err != nil {
 		return err
 	}
-	if json.Unmarshal([]byte(raw), &previous) != nil || previous.Authorization != a.Previous || !reflect.DeepEqual(previous.Input, d.Input) {
+	decoded := json.Unmarshal([]byte(raw), &previous) == nil
+	if !workflow.CompletionAllows(completionevidence.EpochRecord{
+		Decoded:       decoded,
+		Authorization: previous.Authorization == a.Previous,
+		Input:         reflect.DeepEqual(previous.Input, d.Input),
+	}) {
 		return dispatchEvidenceError("isolated epoch original mismatch")
 	}
 	return nil
@@ -332,14 +371,14 @@ func dispatchReviewRange(tx *Transaction, task string) (ReviewGitEdge, error) {
 	if _, err := validateTaskReview(tx, task, true); err != nil {
 		return ReviewGitEdge{}, err
 	}
-	batches, ok, err := activePlanBatches(tx, task)
+	span, ok, err := taskPlanSpan(tx, task)
 	if err != nil {
 		return ReviewGitEdge{}, err
 	}
 	if !ok {
 		return ReviewGitEdge{}, dispatchEvidenceError("sealed review plan required")
 	}
-	return ReviewGitEdge{Ancestor: batches[0].Base, Descendant: batches[len(batches)-1].TargetCommit}, nil
+	return ReviewGitEdge{Ancestor: span.base, Descendant: span.target()}, nil
 }
 
 // DispatchReviewRange identifies the closed plan range to bind into Git evidence.
@@ -365,13 +404,24 @@ func validDispatchLocation(value string) bool {
 // Portable targets require a service identity and a complete receipt binding.
 // The service independently checks the published immutable integration record.
 func validWrapUpTarget(g DispatchIntegration, target string) bool {
-	hasReceipt := g.IntegrationID != "" || g.IntegrationExecution != "" || g.IntegrationGeneration != 0
+	hasReceipt := workflow.CompletionAllows(completionevidence.HasReceipt{
+		Identity:   g.IntegrationID != "",
+		Execution:  g.IntegrationExecution != "",
+		Generation: g.IntegrationGeneration != 0,
+	})
 	if !hasReceipt {
 		return integrationTargetRef(g.TargetRef, target)
 	}
-	if target != "" && g.TargetRef != "refs/heads/"+target {
+	if !workflow.CompletionAllows(completionevidence.ReceiptTarget{Named: target != "", Matches: g.TargetRef == "refs/heads/"+target}) {
 		return false
 	}
 	project, portable := strings.CutPrefix(g.CWD, "project:")
-	return portable && ValidReviewID(project) && strings.HasPrefix(g.TargetRef, "refs/heads/") && strings.HasPrefix(g.IntegrationID, "i-") && len(g.IntegrationID) == 66 && commitPattern.MatchString(strings.TrimPrefix(g.IntegrationID, "i-")) && len(g.IntegrationExecution) > 0 && len(g.IntegrationExecution) <= 128 && g.IntegrationGeneration > 0
+	return workflow.CompletionAllows(completionevidence.PortableReceipt{
+		Portable:   portable,
+		Project:    ValidReviewID(project),
+		Target:     strings.HasPrefix(g.TargetRef, "refs/heads/"),
+		Identity:   strings.HasPrefix(g.IntegrationID, "i-") && len(g.IntegrationID) == 66 && commitPattern.MatchString(strings.TrimPrefix(g.IntegrationID, "i-")),
+		Execution:  len(g.IntegrationExecution) > 0 && len(g.IntegrationExecution) <= 128,
+		Generation: g.IntegrationGeneration > 0,
+	})
 }

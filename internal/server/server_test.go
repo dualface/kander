@@ -92,6 +92,16 @@ func (f *fixture) project(clientID string) *client.Project {
 // todoTask creates a task with a complete contract and moves it to todo.
 func todoTask(t *testing.T, p *client.Project, slug string, group ...string) api.Task {
 	t.Helper()
+	task := backlogTask(t, p, slug, group...)
+	task, err := p.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return task
+}
+
+func backlogTask(t *testing.T, p *client.Project, slug string, group ...string) api.Task {
+	t.Helper()
 	ctx := t.Context()
 	task, err := p.NewTask(ctx, "", api.NewTask{Type: "feature", Slug: slug, Title: "Demo " + slug, Language: "en"})
 	if err != nil {
@@ -104,9 +114,6 @@ func todoTask(t *testing.T, p *client.Project, slug string, group ...string) api
 	}
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\n", 1)
 	if task, err = p.PutDocument(ctx, "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if task, err = p.Move(ctx, "", task.TaskID, api.Move{State: "todo"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	return task

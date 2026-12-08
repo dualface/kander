@@ -3,6 +3,7 @@ package board
 import (
 	"slices"
 
+	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewobligation"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 )
@@ -86,7 +87,11 @@ func projectObligation(tx *Transaction, p ReviewPlan, planned bool, id string, b
 	if err != nil {
 		return st, err
 	}
-	st.Done = excluded || s.Entry.State != "working" && s.Entry.State != "review"
+	st.Done = !allowsPlanEvidence(planevidence.TakesObligations{
+		Excluded: excluded,
+		Working:  s.Entry.State == "working",
+		Review:   s.Entry.State == "review",
+	})
 	if planned {
 		if len(p.Batches) >= int(bound) {
 			return st, errKernelState(id)
@@ -131,7 +136,12 @@ func projectObligation(tx *Transaction, p ReviewPlan, planned bool, id string, b
 	if err != nil || !exists {
 		return st, err
 	}
-	if o.Schema != 1 || o.TaskID != id || o.PlanID != "" && len(o.Roles) == 0 {
+	if !allowsPlanEvidence(planevidence.RecoveryRecord{
+		Schema:  o.Schema == 1,
+		Task:    o.TaskID == id,
+		Planned: o.PlanID != "",
+		Roles:   len(o.Roles) != 0,
+	}) {
 		return st, reviewError("invalid recovery review: " + id)
 	}
 	if st.RecRoles, err = kernelRoleSet(o.Roles); err != nil {

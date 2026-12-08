@@ -9,13 +9,15 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/statemachine/memberdelivery"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 func integrationIDs(input api.IntegrationRequest) ([]string, error) {
 	if !api.IntegrationTarget(input.TargetRef) || !api.CommitSHA(input.BaseCommit) || !api.CommitSHA(input.Commit) || input.ExpectedTarget != "" && !api.CommitSHA(input.ExpectedTarget) || !api.ValidIdentity(input.ExecutionID) || !api.ValidIdentity(input.ActorExecutionID) || strings.TrimSpace(input.Decision) == "" || len(input.Members) == 0 || len(input.Members) > 256 {
 		return nil, apiError(api.CodeInvalidRequest, "integration requires a target, exact commits, fixed execution, decision and complete member set")
 	}
-	if input.Purpose != "initialize" && input.Purpose != "assemble" && input.Purpose != "deliver" {
+	if _, known := workflow.Purpose(input.Purpose); !known {
 		return nil, apiError(api.CodeInvalidRequest, "invalid integration purpose")
 	}
 	if input.GroupID != "" && !board.ValidTaskGroup(input.GroupID) {
@@ -24,17 +26,17 @@ func integrationIDs(input api.IntegrationRequest) ([]string, error) {
 	if _, err := integrationContainmentEdges(input); err != nil {
 		return nil, err
 	}
-	if input.Purpose != "deliver" && (input.GroupID == "" || input.TargetRef != "refs/heads/group/"+input.GroupID) {
+	if !workflow.Allows(memberdelivery.TargetScope{Deliver: input.Purpose == "deliver", Grouped: input.GroupID != "", GroupTarget: strings.HasPrefix(input.TargetRef, "refs/heads/group/"), OwnBranch: input.TargetRef == "refs/heads/group/"+input.GroupID}) {
+		if input.Purpose == "deliver" {
+			return nil, apiError(api.CodeEvidenceIncomplete, "group branch writes require its own coordinator authority")
+		}
 		return nil, apiError(api.CodeEvidenceIncomplete, "group initialization and assembly require that group's exact branch")
 	}
-	if input.Purpose == "deliver" && strings.HasPrefix(input.TargetRef, "refs/heads/group/") {
-		return nil, apiError(api.CodeEvidenceIncomplete, "group branch writes require its own coordinator authority")
-	}
-	if input.Purpose == "initialize" {
-		if input.Commit != input.BaseCommit || input.ExpectedTarget != "" && input.ExpectedTarget != input.Commit {
+	if !workflow.Allows(memberdelivery.BaseBinding{Initialize: input.Purpose == "initialize", Expected: input.ExpectedTarget != "", BaseMatchesExpected: input.BaseCommit == input.ExpectedTarget,
+		Anchor: input.Commit == input.BaseCommit, ExpectedMatchesAnchor: input.ExpectedTarget == input.Commit}) {
+		if input.Purpose == "initialize" {
 			return nil, apiError(api.CodeEvidenceIncomplete, "initialization only publishes or adopts the exact anchor")
 		}
-	} else if input.ExpectedTarget == "" || input.BaseCommit != input.ExpectedTarget {
 		return nil, apiError(api.CodeEvidenceIncomplete, "integration must bind the observed existing target as its fast-forward base")
 	}
 	ids := make([]string, 0, len(input.Members))
@@ -48,7 +50,7 @@ func integrationIDs(input api.IntegrationRequest) ([]string, error) {
 	if len(slices.Compact(slices.Clone(ids))) != len(ids) {
 		return nil, apiError(api.CodeInvalidRequest, "duplicate integration member")
 	}
-	if input.GroupID == "" && len(ids) != 1 {
+	if !workflow.Allows(memberdelivery.Topology{Grouped: input.GroupID != "", Single: len(ids) == 1}) {
 		return nil, apiError(api.CodeEvidenceIncomplete, "several members require coordinator authority")
 	}
 	return ids, nil
@@ -175,6 +177,7 @@ func (p *project) integrationFacts(tx *board.Transaction, input api.IntegrationR
 	if err != nil {
 		return err
 	}
+	purpose, _ := workflow.Purpose(input.Purpose)
 	var deliveries []string
 	for _, member := range input.Members {
 		snapshot, err := tx.Snapshot(member.TaskID)
@@ -188,59 +191,51 @@ func (p *project) integrationFacts(tx *board.Transaction, input api.IntegrationR
 		if err != nil {
 			return err
 		}
-		binds := exactVersions || input.Purpose == "deliver" || member.DeliveryCommit != ""
-		if binds && (snapshot.Revision != member.Revision || claim.Generation != member.Generation) {
+		binds := workflow.Allows(memberdelivery.VersionBound{Exact: exactVersions, Deliver: input.Purpose == "deliver", Named: member.DeliveryCommit != ""})
+		if !workflow.Allows(memberdelivery.SameVersion{Bound: binds, Revision: snapshot.Revision == member.Revision, Generation: claim.Generation == member.Generation}) {
 			return apiError(api.CodeRevisionConflict, "integration member version or execution changed")
 		}
-		if input.Purpose == "initialize" {
-			if member.DeliveryCommit != "" {
-				return apiError(api.CodeEvidenceIncomplete, "initialization is not a task delivery")
-			}
-			continue
-		}
-		if input.Purpose == "deliver" {
-			progress, err := board.IntegrationReview(tx, member.TaskID)
+		var progress board.ReviewProgress
+		if purpose == memberdelivery.PurposeDeliver {
+			progress, err = board.IntegrationReview(tx, member.TaskID)
 			if err != nil {
 				return nameMember(member.TaskID, input.GroupID, progress, input.Commit, err)
 			}
-			if progress.Status == "excluded" {
-				continue
-			}
-			if progress.Status != "closed" || progress.PlanTarget != input.Commit {
-				return apiError(api.CodeEvidenceIncomplete, closedTargetMismatch(member.TaskID, input.GroupID, progress, input.Commit))
-			}
-			// A done group member completed with an earlier receipt and stays in
-			// the topology without contributing, so a member taken over after
-			// that receipt can still be integrated for its new generation. A
-			// done member that names a delivery falls through and is refused as
-			// a contributor below.
-			if input.GroupID != "" && snapshot.Entry.State == "done" && member.DeliveryCommit == "" {
-				continue
-			}
-			if member.DeliveryCommit == "" {
-				return apiError(api.CodeEvidenceIncomplete, "a remaining member has no frozen delivery")
-			}
 		}
-		if member.DeliveryCommit == "" {
+		next, _ := memberdelivery.Step(memberdelivery.State{}, memberdelivery.MemberAction{
+			Purpose: purpose, Named: member.DeliveryCommit != "", Excluded: progress.Status == "excluded",
+			Closed: progress.Status == "closed", SameTarget: progress.PlanTarget == input.Commit,
+			Grouped: input.GroupID != "", Historical: board.HistoricalDelivery(snapshot.Entry.State, snapshot.Text),
+		}, memberdelivery.Params{})
+		switch next.Action {
+		case memberdelivery.ActionSkip:
 			continue
+		case memberdelivery.ActionUnexpectedInit:
+			return apiError(api.CodeEvidenceIncomplete, "initialization is not a task delivery")
+		case memberdelivery.ActionUnexpectedExcluded:
+			return apiError(api.CodeEvidenceIncomplete, "excluded member cannot contribute a delivery")
+		case memberdelivery.ActionWrongTarget:
+			return apiError(api.CodeEvidenceIncomplete, closedTargetMismatch(member.TaskID, input.GroupID, progress, input.Commit))
+		case memberdelivery.ActionMissingDelivery:
+			return apiError(api.CodeEvidenceIncomplete, "a remaining member has no frozen delivery")
 		}
 		standing, err := p.hasStanding(claim, found)
 		if err != nil {
 			return err
 		}
-		if snapshot.Entry.State != "review" || !standing {
+		if !workflow.Allows(memberdelivery.ContributorStanding{InReview: snapshot.Entry.State == "review", Standing: standing}) {
 			return apiError(api.CodeLeaseInvalid, "contributor must have an active review execution")
 		}
 		delivery, err := p.latestDelivery(member.TaskID)
 		if err != nil {
 			return err
 		}
-		if delivery == nil || delivery.Purpose == "baseline" || delivery.Commit != member.DeliveryCommit || delivery.Generation != member.Generation || delivery.ExecutionID != claim.ExecutionID {
+		if !delivery.MatchesContribution(member.DeliveryCommit, claim.ExecutionID, member.Generation) {
 			return apiError(api.CodeEvidenceIncomplete, "contributor does not match its latest published delivery")
 		}
 		deliveries = append(deliveries, member.DeliveryCommit)
 	}
-	if input.Purpose != "initialize" && len(deliveries) == 0 {
+	if !workflow.Allows(memberdelivery.SufficientDeliveries{Initialize: input.Purpose == "initialize", HasContributor: len(deliveries) > 0}) {
 		return apiError(api.CodeEvidenceIncomplete, "integration needs at least one delivered member")
 	}
 	if !integrationEdgesMatch(input, edges, deliveries) {

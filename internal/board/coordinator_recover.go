@@ -7,7 +7,9 @@ import (
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/statemachine/cardlifecycle"
+	"github.com/dualface/kander/v2/internal/statemachine/coordinatorevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/executionledger"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 // Recovery modes. The column of the member selects the mode.
@@ -81,7 +83,11 @@ func verifyCoordinatorRecoveries(tx *Transaction, c CoordinatorCheckpoint) error
 		if err = DecodeReviewJSON(b, &stored); err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(stored, r) || r.Schema != recoverySchema || r.GroupID != c.GroupID {
+		if !workflow.CoordinatorAllows(coordinatorevidence.AuditOriginal{
+			Same:   reflect.DeepEqual(stored, r),
+			Schema: r.Schema == recoverySchema,
+			Group:  r.GroupID == c.GroupID,
+		}) {
 			return coordinatorError("recovery record changed: " + r.RecoveryID)
 		}
 	}
@@ -141,8 +147,12 @@ func RecoverCoordinatorWithTransaction(ctx context.Context, root string, r Coord
 		}
 		record := CoordinatorRecovery{Schema: recoverySchema, RecoveryID: tx.record.ID, GroupID: r.GroupID, TaskID: id, CheckpointRevision: c.Revision, CoordinatorEpoch: c.Authority.Epoch, Decision: r.Decision, Reason: r.Reason, BlockedReason: old.Blocked.Reason, FromState: s.Entry.State, FromCycle: planCycle(s), RecordedAt: nowStamp()}
 		var m CoordinatorMember
-		switch s.Entry.State {
-		case "working", "review":
+		mode, _ := coordinatorevidence.Step(coordinatorevidence.State{}, coordinatorevidence.RecoverMode{
+			Active:   workflow.CoordinatorAllows(coordinatorevidence.CanReset{Working: s.Entry.State == "working", Review: s.Entry.State == "review"}),
+			Finished: workflow.CoordinatorAllows(coordinatorevidence.CanConfirm{Done: s.Entry.State == "done", Archive: s.Entry.State == "archived", Trash: s.Entry.State == "trash"}),
+		}, coordinatorevidence.Params{})
+		switch mode.Recovery {
+		case coordinatorevidence.RecoveryReset:
 			record.Mode = RecoverReset
 			if m, e = stageRecoverReset(tx, s, r, &record); e != nil {
 				return e
@@ -150,7 +160,7 @@ func RecoverCoordinatorWithTransaction(ctx context.Context, root string, r Coord
 			if _, ok := mk.recoverReset(s, m, true); !ok {
 				return kanbanError("board.recover_state", id, s.Entry.State)
 			}
-		case "done", "archived", "trash":
+		case coordinatorevidence.RecoveryConfirm:
 			record.Mode = RecoverConfirm
 			if m, e = confirmedMirror(tx, mk, s, old, &record); e != nil {
 				return e

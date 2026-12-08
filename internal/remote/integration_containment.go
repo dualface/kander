@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/statemachine/containment"
 )
 
 // integrationContainment decides how the reviewed commit reaches the observed
@@ -16,39 +17,48 @@ import (
 // contained or fast-forward decision.
 func (s *Session) integrationContainment(ctx context.Context, dir string, options IntegrationOptions, request *api.IntegrationRequest, carried *api.IntegrationRequest) error {
 	target := request.ExpectedTarget
-	if options.Purpose != "deliver" {
-		contained, err := s.integrationContains(ctx, dir, options.Commit, target)
-		request.AlreadyContained = contained
-		return err
+	facts := containment.State{Deliver: options.Purpose == "deliver", Via: options.ViaCommit != ""}
+	var replay *api.IntegrationReplay
+	for {
+		var err error
+		switch containment.SelectRoute(facts, containment.Params{}) {
+		case containment.RouteLegacy:
+			request.AlreadyContained, err = s.integrationContains(ctx, dir, options.Commit, target)
+			return err
+		case containment.RouteCarrier:
+			return s.viaContainment(ctx, dir, options, request, carried)
+		case containment.RouteCheckDirect:
+			facts.Direct, err = ancestryAnswer(s.integrationContains(ctx, dir, options.Commit, target))
+		case containment.RouteCheckForward:
+			facts.Forward, err = ancestryAnswer(gitAncestor(ctx, dir, target, options.Commit))
+		case containment.RouteCheckReplay:
+			replay, err = s.reviewReplay(ctx, dir, request, target)
+			facts.Replayed, err = ancestryAnswer(replay != nil, err)
+		case containment.RouteContained:
+			request.Containment, request.AlreadyContained = api.IntegrationContained, true
+			return nil
+		case containment.RouteForward:
+			request.Containment = api.IntegrationFastForward
+			return nil
+		case containment.RouteReplay:
+			request.Containment, request.AlreadyContained, request.Replay = api.IntegrationReplayed, true, replay
+			return nil
+		case containment.RouteMerge:
+			return s.autoMerge(ctx, dir, options, request, options.Commit, carried)
+		default:
+			return integrationFailure("remote.integration_input_required")
+		}
+		if err != nil {
+			return err
+		}
 	}
-	if options.ViaCommit != "" {
-		return s.viaContainment(ctx, dir, options, request, carried)
+}
+
+func ancestryAnswer(found bool, err error) (containment.Answer, error) {
+	if found {
+		return containment.AnswerYes, err
 	}
-	contained, err := s.integrationContains(ctx, dir, options.Commit, target)
-	if err != nil {
-		return err
-	}
-	if contained {
-		request.Containment, request.AlreadyContained = api.IntegrationContained, true
-		return nil
-	}
-	forward, err := gitAncestor(ctx, dir, target, options.Commit)
-	if err != nil {
-		return err
-	}
-	if forward {
-		request.Containment = api.IntegrationFastForward
-		return nil
-	}
-	replay, err := s.reviewReplay(ctx, dir, request, target)
-	if err != nil {
-		return err
-	}
-	if replay == nil {
-		return s.autoMerge(ctx, dir, options, request, options.Commit, carried)
-	}
-	request.Containment, request.AlreadyContained, request.Replay = api.IntegrationReplayed, true, replay
-	return nil
+	return containment.AnswerNo, err
 }
 
 // viaContainment accepts a carrier commit only when the common remote has it
@@ -71,30 +81,31 @@ func (s *Session) viaContainment(ctx context.Context, dir string, options Integr
 			return errors.Join(err, s.transportFailure("integration_via_unavailable"))
 		}
 	}
-	reviewed, err := gitAncestor(ctx, dir, options.Commit, via)
-	if err != nil {
-		return err
+	var facts containment.State
+	for {
+		var err error
+		switch containment.CarrierRoute(facts, containment.Params{}) {
+		case containment.RouteCheckDirect:
+			facts.Direct, err = ancestryAnswer(gitAncestor(ctx, dir, options.Commit, via))
+		case containment.RouteCheckForward:
+			facts.Forward, err = ancestryAnswer(gitAncestor(ctx, dir, target, via))
+		case containment.RouteCheckKept:
+			facts.Kept, err = ancestryAnswer(gitAncestor(ctx, dir, via, target))
+		case containment.RouteForward:
+			request.Containment, request.ViaCommit, request.AlreadyContained = api.IntegrationVia, via, via == target
+			return nil
+		case containment.RouteContained:
+			request.Containment, request.ViaCommit, request.AlreadyContained, request.ViaSource = api.IntegrationVia, target, true, via
+			return nil
+		case containment.RouteMerge:
+			return s.autoMerge(ctx, dir, options, request, via, carried)
+		default:
+			return integrationFailure("remote.integration_via_invalid")
+		}
+		if err != nil {
+			return err
+		}
 	}
-	if !reviewed {
-		return integrationFailure("remote.integration_via_invalid")
-	}
-	forward, err := gitAncestor(ctx, dir, target, via)
-	if err != nil {
-		return err
-	}
-	if forward {
-		request.Containment, request.ViaCommit, request.AlreadyContained = api.IntegrationVia, via, via == target
-		return nil
-	}
-	contained, err := gitAncestor(ctx, dir, via, target)
-	if err != nil {
-		return err
-	}
-	if contained {
-		request.Containment, request.ViaCommit, request.AlreadyContained, request.ViaSource = api.IntegrationVia, target, true, via
-		return nil
-	}
-	return s.autoMerge(ctx, dir, options, request, via, carried)
 }
 
 // reviewReplay finds the commits of the target that repeat the closed review

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/completionevidence"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 // pruneControlGroup holds archive cleanup intents and per-card receipts.
@@ -426,11 +428,13 @@ func planPrune(root string, report *PruneReport, keep map[string]bool) (*prunePl
 	// A group settles once no member can move again: every member is archived
 	// or in trash. Until then the coordinator may still read the records of
 	// its archived members, so they are kept.
-	settledGroup := func(g string) bool {
-		members := groupMembers[g]
-		return len(unreadable) == 0 && len(members) > 0 && !slices.ContainsFunc(members, func(id string) bool {
-			return state(id) != "archived" && state(id) != "trash"
+	settledGroups := make(map[string]bool, len(groupMembers))
+	for g, members := range groupMembers {
+		allEnded := !slices.ContainsFunc(members, func(id string) bool {
+			column := state(id)
+			return !workflow.CompletionAllows(completionevidence.PruneTerminal{Archive: column == "archived", Trash: column == "trash"})
 		})
+		settledGroups[g] = workflow.CompletionAllows(completionevidence.SettledGroup{Readable: len(unreadable) == 0, Nonempty: len(members) != 0, AllEnded: allEnded})
 	}
 	invalid := map[string]bool{}
 	settled := func(id string) bool {
@@ -438,14 +442,19 @@ func planPrune(root string, report *PruneReport, keep map[string]bool) (*prunePl
 			invalid[id] = true
 			return false
 		}
-		if state(id) != "archived" || unreadable[id] {
-			return false
-		}
 		g := groupOf[id]
-		return g == "" || settledGroup(g)
+		return workflow.CompletionAllows(completionevidence.SettledCard{
+			Archive:  state(id) == "archived",
+			Readable: !unreadable[id],
+			Grouped:  g != "",
+			Settled:  settledGroups[g],
+		})
 	}
 	allSettled := func(ids []string) bool {
-		return len(ids) > 0 && !slices.ContainsFunc(ids, func(id string) bool { return !settled(id) })
+		return workflow.CompletionAllows(completionevidence.AllOwners{
+			Nonempty: len(ids) != 0,
+			Settled:  !slices.ContainsFunc(ids, func(id string) bool { return !settled(id) }),
+		})
 	}
 
 	review := func(parts ...string) string {
@@ -485,7 +494,12 @@ func planPrune(root string, report *PruneReport, keep map[string]bool) (*prunePl
 	}
 	for id, v := range batches {
 		_, hasPlan := plans[v.PlanID]
-		plan.batches[id] = allSettled(v.TaskIDs) && (!hasPlan || plan.plans[v.PlanID])
+		plan.batches[id] = workflow.CompletionAllows(completionevidence.PruneCandidate{
+			Held:            false,
+			Owners:          allSettled(v.TaskIDs),
+			Parent:          hasPlan,
+			ParentCandidate: plan.plans[v.PlanID],
+		})
 	}
 	plan.readRuns = map[string]bool{}
 	for id, v := range runs {
@@ -493,7 +507,12 @@ func planPrune(root string, report *PruneReport, keep map[string]bool) (*prunePl
 		_, hasBatch := batches[v.BatchID]
 		// Unfinished runs of final cards can never complete, so they go too,
 		// unless a review gate still holds the run's execution lock.
-		plan.runs[id] = !keep[id] && allSettled(v.TaskIDs) && (!hasBatch || plan.batches[v.BatchID])
+		plan.runs[id] = workflow.CompletionAllows(completionevidence.PruneCandidate{
+			Held:            keep[id],
+			Owners:          allSettled(v.TaskIDs),
+			Parent:          hasBatch,
+			ParentCandidate: plan.batches[v.BatchID],
+		})
 	}
 	for _, id := range sortedKeys(plan.runs) {
 		if !plan.runs[id] {
@@ -506,54 +525,7 @@ func planPrune(root string, report *PruneReport, keep map[string]bool) (*prunePl
 	}
 	// A kept record must keep its whole predecessor chain, its batch and its
 	// plan readable.
-	for changed := true; changed; {
-		changed = false
-		for id, v := range runs {
-			if !plan.runs[id] && plan.batches[v.BatchID] {
-				plan.batches[v.BatchID], changed = false, true
-			}
-		}
-		for id, v := range runs {
-			if !plan.runs[id] && plan.runs[v.PreviousRunID] {
-				plan.runs[v.PreviousRunID], changed = false, true
-			}
-		}
-		for id, v := range batches {
-			if !plan.batches[id] && plan.batches[v.PreviousBatchID] {
-				plan.batches[v.PreviousBatchID], changed = false, true
-			}
-		}
-		for id, v := range runs {
-			if plan.runs[id] && !plan.batches[v.BatchID] {
-				if _, hasBatch := batches[v.BatchID]; hasBatch {
-					plan.runs[id], changed = false, true
-				}
-			}
-		}
-		for id, v := range batches {
-			if !plan.batches[id] && plan.plans[v.PlanID] {
-				plan.plans[v.PlanID], changed = false, true
-			}
-		}
-		// A resolved batch has no PlanID, and a kept plan revalidates it.
-		for id, p := range plans {
-			if plan.plans[id] {
-				continue
-			}
-			for _, r := range p.ResolvedBatches {
-				if plan.batches[r.Request.BatchID] {
-					plan.batches[r.Request.BatchID], changed = false, true
-				}
-			}
-		}
-		for id, v := range batches {
-			if plan.batches[id] && !plan.plans[v.PlanID] {
-				if _, hasPlan := plans[v.PlanID]; hasPlan {
-					plan.batches[id], changed = false, true
-				}
-			}
-		}
-	}
+	retainReviewDependencies(plan, runs, batches, plans)
 	dropFalse(plan.runs)
 	dropFalse(plan.batches)
 	dropFalse(plan.plans)
@@ -568,13 +540,18 @@ func planPrune(root string, report *PruneReport, keep map[string]bool) (*prunePl
 			warn("task-plans/"+name, e)
 			continue
 		}
-		if _, live := plans[v.PlanID]; settled(name) && (!live || plan.plans[v.PlanID]) {
+		if _, live := plans[v.PlanID]; workflow.CompletionAllows(completionevidence.PruneCandidate{
+			Held:            false,
+			Owners:          settled(name),
+			Parent:          live,
+			ParentCandidate: plan.plans[v.PlanID],
+		}) {
 			plan.taskPlans[name] = true
 		}
 	}
 	// A reset of a member with no plan leaves a record no plan pointer names.
 	for _, name := range jsonNames(root, review("recovery-reviews"), warn) {
-		if !pointed[name] && settled(name) {
+		if workflow.CompletionAllows(completionevidence.OrphanRecovery{Pointed: pointed[name], Settled: settled(name)}) {
 			plan.recoveries[name] = true
 		}
 	}
@@ -586,7 +563,12 @@ func planPrune(root string, report *PruneReport, keep map[string]bool) (*prunePl
 			warn("exclusions/"+name, errors.Join(e, reviewError("invalid member exclusion")))
 			continue
 		}
-		if _, live := plans[v.PlanID]; settled(name) && (!live || plan.plans[v.PlanID]) {
+		if _, live := plans[v.PlanID]; workflow.CompletionAllows(completionevidence.PruneCandidate{
+			Held:            false,
+			Owners:          settled(name),
+			Parent:          live,
+			ParentCandidate: plan.plans[v.PlanID],
+		}) {
 			plan.exclusions[name] = true
 		}
 	}
@@ -621,7 +603,7 @@ func planPrune(root string, report *PruneReport, keep map[string]bool) (*prunePl
 			}
 			continue
 		}
-		if allSettled(slices.Collect(maps.Keys(v.Members))) && settledGroup(name) {
+		if workflow.CompletionAllows(completionevidence.CheckpointEligible{Owners: allSettled(slices.Collect(maps.Keys(v.Members))), Members: settledGroups[name]}) {
 			plan.groups[name] = true
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewobligation"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 )
@@ -96,13 +97,19 @@ func ExtendReviewPlanWithTransaction(root string, x ReviewPlanExtension, attest 
 			return err
 		}
 		cycleBatch := false
-		if x.Batch != nil && !x.Seal {
+		if allowsPlanEvidence(planevidence.BatchOnly{Batch: x.Batch != nil, Seal: x.Seal}) {
 			if cycleBatch, err = cycleBatchOwed(tx, p, x.Batch.TaskIDs); err != nil {
 				return err
 			}
 		}
-		otherOp := len(x.RebindCycles) > 0 || len(x.SyncTargets) > 0 || len(x.RetargetBatches) > 0 || len(x.DropBatches) > 0 || x.ReleaseObligation != nil
-		admit := reviewplan.Admit{Cas: p.Revision == x.ExpectedRevision, OtherOp: otherOp, BatchOnly: x.Batch != nil && !x.Seal, Owed: cycleBatch}
+		otherOp := allowsPlanEvidence(planevidence.Amendment{
+			Rebind:   len(x.RebindCycles) > 0,
+			Sync:     len(x.SyncTargets) > 0,
+			Retarget: len(x.RetargetBatches) > 0,
+			Drop:     len(x.DropBatches) > 0,
+			Release:  x.ReleaseObligation != nil,
+		})
+		admit := reviewplan.Admit{Cas: p.Revision == x.ExpectedRevision, OtherOp: otherOp, BatchOnly: allowsPlanEvidence(planevidence.BatchOnly{Batch: x.Batch != nil, Seal: x.Seal}), Owed: cycleBatch}
 		admitState := pk.state
 		if !pk.step(admit) {
 			return admitRefusal(p, admitState, x, admit)
@@ -130,7 +137,7 @@ func ExtendReviewPlanWithTransaction(root string, x ReviewPlanExtension, attest 
 				continue
 			}
 			// A terminal card keeps the cycle it ended with, so a drift is damage.
-			if s.Entry.State != "working" && s.Entry.State != "review" {
+			if !allowsPlanEvidence(planevidence.TakesBatches{Working: s.Entry.State == "working", Review: s.Entry.State == "review"}) {
 				return reviewError("plan member is terminal")
 			}
 			changed[id] = planCycle(s)
@@ -333,7 +340,7 @@ func syncPlanTargets(tx *Transaction, pk *planKernel, p ReviewPlan, x ReviewPlan
 		}
 		index := slices.IndexFunc(p.Batches, func(pb ReviewPlanBatch) bool { return pb.BatchID == batchID })
 		switch {
-		case !found || b.PlanID != p.PlanID || b.BatchID != batchID:
+		case !allowsPlanEvidence(planevidence.BatchRecord{Found: found, SamePlan: b.PlanID == p.PlanID, SameBatch: b.BatchID == batchID}):
 			refusal = reviewError("sync target batch missing")
 		case b.TargetCommit != expected:
 			refusal = reviewRefusal("sync target CAS requires the current batch target", t("board.refusal_next_sync"), t("board.refusal_sync_target", batchID, shown(expected, validCommit), b.TargetCommit))
@@ -377,7 +384,11 @@ func syncPlanTargets(tx *Transaction, pk *planKernel, p ReviewPlan, x ReviewPlan
 // decides the append from the batch facts and, under a seal, the seal facts of
 // the plan with the batch; each member's kernel takes the batch.
 func appendPlanBatch(tx *Transaction, pk *planKernel, p *ReviewPlan, b ReviewPlanBatch, seal, owed bool, attest BatchAttestations) error {
-	binding := ValidReviewID(b.BatchID) && validReviewTargets(b.Base, b.TargetCommit, b.Requirements) && b.PreviousBatchID == p.Batches[len(p.Batches)-1].BatchID
+	binding := allowsPlanEvidence(planevidence.AppendBinding{
+		ValidID:     ValidReviewID(b.BatchID),
+		Targets:     validReviewTargets(b.Base, b.TargetCommit, b.Requirements),
+		Predecessor: b.PreviousBatchID == p.Batches[len(p.Batches)-1].BatchID,
+	})
 	var refusal error
 	if !binding {
 		refusal = reviewError("extension batch binding")

@@ -197,6 +197,30 @@ func groupDeliverInput(t *testing.T, coordinator *client.Project, group, actorEx
 	return req
 }
 
+func confirmGroupIntegration(t *testing.T, f *fixture, coordinator *client.Project, grant api.IntegrationGrant, base, target string) {
+	t.Helper()
+	intProof := client.Claim{Token: grant.Token, Generation: grant.Integration.Generation}
+	obs, err := coordinator.IntegrationObservation(t.Context(), grant.Integration.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coordinator.IntegrationAction(t.Context(), "", grant.Integration.ID, api.IntegrationCommand{
+		Action: "pushing", ExpectedRevision: grant.Integration.Revision, ObservedTarget: base, ObservationTicket: obs.Ticket,
+	}, intProof); err != nil {
+		t.Fatal(err)
+	}
+	obs, err = coordinator.IntegrationObservation(t.Context(), grant.Integration.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coordinator.IntegrationAction(t.Context(), "", grant.Integration.ID, api.IntegrationCommand{
+		Action: "confirm", ExpectedRevision: grant.Integration.Revision + 1, ObservedTarget: target, ObservedAt: f.clock.now(),
+		ObservationTicket: obs.Ticket, Edges: []api.IntegrationEdge{{Ancestor: target, Descendant: target}},
+	}, intProof); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func coordBasis(t *testing.T, p *client.Project, ids ...string) api.CoordinatorBasis {
 	t.Helper()
 	basis := make(api.CoordinatorBasis, 0, len(ids))
@@ -344,26 +368,7 @@ func TestGroupDeliveryRefusalReasonA1PlanNotClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	intProof := client.Claim{Token: grant.Token, Generation: grant.Integration.Generation}
-	obs, err := coordinator.IntegrationObservation(t.Context(), grant.Integration.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := coordinator.IntegrationAction(t.Context(), "a1-push", grant.Integration.ID, api.IntegrationCommand{
-		Action: "pushing", ExpectedRevision: grant.Integration.Revision, ObservedTarget: base, ObservationTicket: obs.Ticket,
-	}, intProof); err != nil {
-		t.Fatal(err)
-	}
-	obs, err = coordinator.IntegrationObservation(t.Context(), grant.Integration.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := coordinator.IntegrationAction(t.Context(), "a1-confirm", grant.Integration.ID, api.IntegrationCommand{
-		Action: "confirm", ExpectedRevision: grant.Integration.Revision + 1, ObservedTarget: first, ObservedAt: f.clock.now(),
-		ObservationTicket: obs.Ticket, Edges: []api.IntegrationEdge{{Ancestor: first, Descendant: first}},
-	}, intProof); err != nil {
-		t.Fatal(err)
-	}
+	confirmGroupIntegration(t, f, coordinator, grant, base, first)
 	m1Claim := m1.claim()
 	if _, err := host1.Move(t.Context(), "a1-m1-done", m1.taskID, api.Move{State: "done", Result: "completed"}, &m1Claim); err != nil {
 		t.Fatal(err)

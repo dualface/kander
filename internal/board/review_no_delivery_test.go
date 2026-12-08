@@ -434,11 +434,11 @@ func TestReviewPlanEmptyRange(t *testing.T) {
 				if e != nil {
 					return e
 				}
-				batches, ok, e := activePlanBatches(tx, id)
+				span, ok, e := taskPlanSpan(tx, id)
 				if e != nil {
 					return e
 				}
-				helperGot = ok && batchesEmptyRange(batches)
+				helperGot = ok && batchesEmptyRange(span.active)
 				txProgress, txErr = IntegrationReview(tx, id)
 				return nil
 			}); err != nil {

@@ -11,7 +11,9 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/completionevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/serverdelivery"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 func deliveryPath(task, commit string) string {
@@ -27,10 +29,18 @@ func validDeliveryPurpose(purpose string) bool {
 }
 
 func (p *project) validateDeliveryEvidence(task string, value api.DeliveryEvidence, requireDelivery bool) error {
-	if !validDeliveryPurpose(value.Purpose) || (requireDelivery && value.Purpose == "baseline") ||
-		value.TaskID != task || !api.CommitSHA(value.Commit) || value.Generation == 0 ||
-		value.Remote == "" || value.Remote != p.info.Remote ||
-		value.Ref != api.DeliveryRef(p.info.ID, task, value.Generation, value.Commit) {
+	if !workflow.CompletionAllows(completionevidence.PublicationSubject{
+		Task:       value.TaskID == task,
+		Commit:     api.CommitSHA(value.Commit),
+		Generation: value.Generation != 0,
+		Repository: value.Remote != "",
+		Ref:        value.Ref == api.DeliveryRef(p.info.ID, task, value.Generation, value.Commit),
+	}) || !workflow.CompletionAllows(completionevidence.PublicationOriginal{
+		ValidPurpose:     validDeliveryPurpose(value.Purpose),
+		DeliveryRequired: requireDelivery,
+		Baseline:         value.Purpose == "baseline",
+		Repository:       value.Remote == p.info.Remote,
+	}) {
 		return apiError(api.CodeEvidenceIncomplete, "delivery evidence does not match its project, task, and purpose")
 	}
 	return nil
@@ -49,7 +59,18 @@ func (p *project) readDelivery(task, commit string) (api.DeliveryEvidence, error
 }
 
 func (p *project) publishDelivery(scope receiptScope, task string, input api.DeliveryEvidence, h holder) outcome {
-	if !validDeliveryPurpose(input.Purpose) || input.TaskID != task || !api.CommitSHA(input.Commit) || !api.ValidIdentity(input.ExecutionID) || input.Generation == 0 || input.CardRevision == 0 || input.Ref != api.DeliveryRef(p.info.ID, task, input.Generation, input.Commit) || input.Remote == "" || input.ObservedAt.IsZero() {
+	if !workflow.CompletionAllows(completionevidence.PublicationSubject{
+		Task:       input.TaskID == task,
+		Commit:     api.CommitSHA(input.Commit),
+		Generation: input.Generation != 0,
+		Repository: input.Remote != "",
+		Ref:        input.Ref == api.DeliveryRef(p.info.ID, task, input.Generation, input.Commit),
+	}) || !workflow.CompletionAllows(completionevidence.PublicationInput{
+		Purpose:   validDeliveryPurpose(input.Purpose),
+		Execution: api.ValidIdentity(input.ExecutionID),
+		Revision:  input.CardRevision != 0,
+		Dated:     !input.ObservedAt.IsZero(),
+	}) {
 		return outcome{err: apiError(api.CodeEvidenceIncomplete, "delivery must bind the registered remote, exact commit, card version and generation")}
 	}
 	if err := p.lockBoard(); err != nil {
@@ -217,7 +238,7 @@ func (p *project) hasPublishedDelivery(task string) (bool, error) {
 		if err := p.validateDeliveryEvidence(task, latest, false); err != nil {
 			return false, err
 		}
-		if latest.Purpose != "baseline" {
+		if workflow.CompletionAllows(completionevidence.RealDelivery{Found: found, Baseline: latest.Purpose == "baseline"}) {
 			return true, nil
 		}
 	}
@@ -263,7 +284,7 @@ func (p *project) scanDeliveryDir(task, relDir, skipName string) (bool, error) {
 		if err := p.validateDeliveryEvidence(task, value, false); err != nil {
 			return false, err
 		}
-		if value.Purpose != "baseline" {
+		if workflow.CompletionAllows(completionevidence.RealDelivery{Found: found, Baseline: value.Purpose == "baseline"}) {
 			return true, nil
 		}
 	}

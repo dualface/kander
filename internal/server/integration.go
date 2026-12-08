@@ -9,7 +9,9 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/statemachine/memberdelivery"
 	"github.com/dualface/kander/v2/internal/statemachine/serverintegration"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 type integrationRecord struct {
@@ -74,12 +76,10 @@ func (p *project) stageIntegration(tx *board.Transaction, previous *integrationR
 	if err := stageJSON(tx, filepath.Join("integrations", next.Value.ID, "executions", next.Value.Request.ExecutionID+".json"), next.Value); err != nil {
 		return err
 	}
-	if next.Value.Phase == "integrated" && next.Value.Request.Purpose == "deliver" {
-		for _, member := range next.Value.Request.Members {
-			if member.DeliveryCommit != "" {
-				if err := stageJSON(tx, "task-integrations/"+member.TaskID+"/"+strconv.FormatUint(member.Generation, 10)+".json", next.Value); err != nil {
-					return err
-				}
+	for _, member := range next.Value.Request.Members {
+		if workflow.Allows(memberdelivery.ReceiptMember{Integrated: next.Value.Phase == "integrated", Deliver: next.Value.Request.Purpose == "deliver", Named: member.DeliveryCommit != ""}) {
+			if err := stageJSON(tx, "task-integrations/"+member.TaskID+"/"+strconv.FormatUint(member.Generation, 10)+".json", next.Value); err != nil {
+				return err
 			}
 		}
 	}

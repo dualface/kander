@@ -3,6 +3,9 @@ package board
 import (
 	"strings"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/statemachine/completionevidence"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 // stageResidualCompletion runs inside the transaction of a move into done. A
@@ -31,7 +34,7 @@ func stageResidualCompletion(tx *Transaction, id, text, activation string) error
 		if err != nil {
 			return err
 		}
-		if !found || !c.Recorded {
+		if !workflow.CompletionAllows(completionevidence.ResidualRecord{Found: found, Recorded: c != nil && c.Recorded}) {
 			return kanbanError("board.residual_record_required", id)
 		}
 	}
@@ -45,31 +48,31 @@ func stageResidualCompletion(tx *Transaction, id, text, activation string) error
 // completion record under the activation at activated.
 func residualGateApplies(started, activated string) bool {
 	const layout = "2006-01-02 15:04"
-	start, err := time.ParseInLocation(layout, strings.TrimSpace(started), time.Local)
-	if err != nil {
-		return false
-	}
-	at, err := time.ParseInLocation(layout, activated, time.Local)
-	if err != nil {
-		return false
-	}
-	return !start.Before(at)
+	start, startErr := time.ParseInLocation(layout, strings.TrimSpace(started), time.Local)
+	at, activationErr := time.ParseInLocation(layout, activated, time.Local)
+	return workflow.CompletionAllows(completionevidence.ResidualApplies{
+		StartValid:      startErr == nil,
+		ActivationValid: activationErr == nil,
+		Before:          start.Before(at),
+	})
 }
 
 // ResidualReviewCategory is the selection rule of the review snapshot: it
 // returns the category of a disposition the ledger keeps, or false.
 func ResidualReviewCategory(d ReviewDisposition) (string, bool) {
-	switch d.Status {
-	case "unverifiable":
+	next, _ := completionevidence.Step(completionevidence.State{}, completionevidence.ResidualDisposition{
+		Unverifiable: d.Status == "unverifiable", Waived: d.Status == "waived", Deferred: d.Status == "deferred",
+		Rejected: d.Status == "rejected", Scope: d.Ground == DispositionGroundScope,
+	}, completionevidence.Params{})
+	switch next.Category {
+	case completionevidence.CategoryUnverifiable:
 		return ResidualCategoryReviewUnverifiable, true
-	case "waived":
+	case completionevidence.CategoryWaived:
 		return ResidualCategoryAcceptedRisk, true
-	case "deferred":
+	case completionevidence.CategoryDeferred:
 		return ResidualCategoryReviewDeferred, true
-	case "rejected":
-		if d.Ground == DispositionGroundScope {
-			return ResidualCategoryOutOfScopeFinding, true
-		}
+	case completionevidence.CategoryOutOfScope:
+		return ResidualCategoryOutOfScopeFinding, true
 	}
 	return "", false
 }
@@ -140,7 +143,11 @@ func snapshotReviewResiduals(l *residualLedger, id, group string, now time.Time)
 
 func residualHasReview(c *residualCard, run, finding string) bool {
 	for _, item := range c.Items {
-		if item.Source.Kind == ResidualSourceReview && item.Source.RunID == run && item.Source.FindingID == finding {
+		if workflow.CompletionAllows(completionevidence.SameResidual{
+			Review:  item.Source.Kind == ResidualSourceReview,
+			Run:     item.Source.RunID == run,
+			Finding: item.Source.FindingID == finding,
+		}) {
 			return true
 		}
 	}

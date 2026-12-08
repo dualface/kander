@@ -9,6 +9,8 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/statemachine/memberdelivery"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 // IntegrationOptions is one intentionally named operation. Retrying its ID
@@ -34,24 +36,17 @@ func validateIntegrationOptions(options IntegrationOptions) error {
 	if !api.ValidIdentity(options.OperationID) || !api.IntegrationTarget(options.TargetRef) || !api.CommitSHA(options.Commit) || strings.TrimSpace(options.Decision) == "" {
 		return integrationFailure("remote.integration_input_required")
 	}
-	if options.Purpose != "initialize" && options.Purpose != "assemble" && options.Purpose != "deliver" {
+	purpose, known := workflow.Purpose(options.Purpose)
+	if !known {
 		return integrationFailure("remote.integration_input_required")
 	}
-	if options.ViaCommit != "" && (options.Purpose != "deliver" || !api.CommitSHA(options.ViaCommit)) {
-		return integrationFailure("remote.integration_input_required")
-	}
-	if options.GroupID == "" {
-		id, err := board.NormalizeTaskID(options.TaskID)
-		if err != nil || id != options.TaskID || options.Purpose != "deliver" || len(options.Contributors) != 0 {
-			return integrationFailure("remote.integration_input_required")
-		}
-	} else if !board.ValidTaskGroup(options.GroupID) || options.TaskID != "" {
-		return integrationFailure("remote.integration_input_required")
-	}
-	if options.Purpose == "assemble" && len(options.Contributors) == 0 {
-		return integrationFailure("remote.integration_input_required")
-	}
-	if options.Purpose != "assemble" && len(options.Contributors) != 0 {
+	deliver := purpose == memberdelivery.PurposeDeliver
+	id, err := board.NormalizeTaskID(options.TaskID)
+	subject := memberdelivery.OptionSubject{Grouped: options.GroupID != "", ValidGroup: board.ValidTaskGroup(options.GroupID),
+		HasTask: options.TaskID != "", CanonicalTask: err == nil && id == options.TaskID, Deliver: deliver}
+	if !workflow.Allows(subject) ||
+		!workflow.Allows(memberdelivery.OptionVia{Via: options.ViaCommit != "", ValidVia: api.CommitSHA(options.ViaCommit), Deliver: deliver}) ||
+		!workflow.Allows(memberdelivery.OptionContributors{Assemble: purpose == memberdelivery.PurposeAssemble, HasContributors: len(options.Contributors) > 0}) {
 		return integrationFailure("remote.integration_input_required")
 	}
 	return nil
@@ -68,7 +63,7 @@ func (s *Session) integrationRole(options IntegrationOptions) (Credential, error
 	if err != nil {
 		return value, err
 	}
-	if !found || value.Lost || options.GroupID != "" && value.ResourceKind != "group" || options.GroupID == "" && value.ResourceKind != "" {
+	if !workflow.Allows(memberdelivery.Credential{Found: found, Lost: value.Lost, Grouped: options.GroupID != "", GroupCredential: value.ResourceKind == "group", CardCredential: value.ResourceKind == ""}) {
 		return value, integrationFailure("remote.execution_holder_required")
 	}
 	return value, nil
@@ -99,7 +94,7 @@ func (s *Session) integrationMembers(ctx context.Context, options IntegrationOpt
 	}
 	selected := map[string]bool{}
 	for _, id := range options.Contributors {
-		if !slices.Contains(ids, id) || selected[id] {
+		if !workflow.Allows(memberdelivery.Selection{Member: slices.Contains(ids, id), Duplicate: selected[id]}) {
 			return nil, integrationFailure("remote.integration_members_changed")
 		}
 		selected[id] = true
@@ -118,24 +113,30 @@ func (s *Session) integrationMembers(ctx context.Context, options IntegrationOpt
 		if task.Claim != nil {
 			member.Generation = task.Claim.Generation
 		}
-		// A done group member already completed with an earlier receipt, so a
-		// later group deliver (such as the re-integration a takeover needs)
-		// lists it without a delivery; the service still requires its closed
-		// review target to equal the requested commit.
-		contributes := selected[id] || options.Purpose == "deliver" && slices.Contains(remaining, id) && (options.GroupID == "" || task.State != "done")
+		contributes := workflow.Allows(memberdelivery.Contributes{
+			Selected: selected[id], Deliver: options.Purpose == "deliver", Remaining: slices.Contains(remaining, id),
+			Grouped: options.GroupID != "", Historical: board.HistoricalDelivery(task.State, task.Text),
+		})
 		if contributes {
-			if task.State != "review" || task.Claim == nil || !api.ClaimStands(task.Claim.Status) || task.Delivery == nil || task.Delivery.Purpose == "baseline" || task.Delivery.Generation != task.Claim.Generation || task.Delivery.ExecutionID != task.Claim.ExecutionID {
+			var standing bool
+			if task.Claim != nil {
+				standing = api.ClaimStands(task.Claim.Status)
+			}
+			if !workflow.Allows(memberdelivery.ContributorStanding{InReview: task.State == "review", Standing: standing}) {
 				if task.State == "review" {
 					return nil, integrationFailure("remote.integration_delivery_stale", task.TaskID, options.Commit)
 				}
 				return nil, integrationFailure("remote.integration_delivery_required", task.TaskID, task.State, options.Commit)
+			}
+			if task.Delivery == nil || !task.Delivery.MatchesContribution(task.Delivery.Commit, task.Claim.ExecutionID, member.Generation) {
+				return nil, integrationFailure("remote.integration_delivery_stale", task.TaskID, options.Commit)
 			}
 			member.DeliveryCommit = task.Delivery.Commit
 		}
 		members = append(members, member)
 		delivered = delivered || member.DeliveryCommit != ""
 	}
-	if options.Purpose == "deliver" && options.GroupID != "" && !delivered {
+	if !workflow.Allows(memberdelivery.ClientDeliveries{Deliver: options.Purpose == "deliver", Grouped: options.GroupID != "", HasContributor: delivered}) {
 		return nil, integrationFailure("remote.integration_no_contributor", options.GroupID)
 	}
 	return members, nil

@@ -1,3 +1,7 @@
+import KanderFormal.Alphabets.CompletionEvidence
+import KanderFormal.Alphabets.CoordinatorEvidence
+import KanderFormal.Alphabets.PlanEvidence
+import KanderFormal.Alphabets.MemberDelivery
 import KanderFormal.Proofs.Example
 import KanderFormal.Proofs.ReviewObligation
 import KanderFormal.Proofs.ReviewPlan
@@ -35,29 +39,6 @@ added here (see docs/formal-verification.md).
 namespace KanderFormal.Registry
 
 open Lean (Name)
-
-/-- Bounds of the differential vectors. The Go replay walks every event
-sequence of length `depth` over `events` from the initial state of each
-parameter set. -/
-structure VectorBounds where
-  depth : Nat
-  paramSets : List (List (String × Nat))
-  /-- Values tried for every `nat` event argument. -/
-  natDomain : List Nat
-  /-- When not empty, the event alphabet, replacing every event with every
-  argument combination; for machines whose full alphabet is too large to walk. -/
-  events : List Event := []
-  deriving Inhabited
-
-structure Entry where
-  machine : Machine
-  /-- The definition file, relative to `formal/`; its SHA-256 goes into the
-  generated file header. -/
-  source : String
-  vectors : VectorBounds
-  /-- Machine-specific theorems: well-typedness and the proof obligations. -/
-  theorems : List Name
-  deriving Inhabited
 
 /-- Theorems that hold for every machine (`Semantics.lean`, `Typing.lean`,
 `Obligations.lean`). -/
@@ -385,7 +366,7 @@ def memberEvents : List Event :=
     rcf 3 2 true 2 true 1, rcf 4 3 false 0 false 0, rcf 5 3 true 2 false 1, rcf 1 2 true 2 true 1,
     rcf 0 2 true 2 true 1 ]
 
-def entries : List Entry := [
+def entries : List Entry := completionEvidenceEntries ++ coordinatorEvidenceEntries ++ planEvidenceEntries ++ memberDeliveryEntries ++ [
   { machine := Machines.exampleMachine
     source := "KanderFormal/Machines/Example.lean"
     vectors := { depth := 4, paramSets := [[("maxEpoch", 0)], [("maxEpoch", 1)], [("maxEpoch", 2)]],

@@ -6,7 +6,9 @@ import (
 	"reflect"
 	"strconv"
 
+	"github.com/dualface/kander/v2/internal/statemachine/coordinatorevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/wrapupwitness"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 // reconcileCoordinatorMember judges one member alone. The mirror kernel decides
@@ -29,7 +31,7 @@ func reconcileCoordinatorMember(ctx context.Context, tx *Transaction, pass *coor
 		m.Revision, m.State, m.Blocked = s.Revision, s.Entry.State, nil
 		return m, nil
 	}
-	if s.Entry.State == "archived" || s.Entry.State == "trash" {
+	if workflow.CoordinatorAllows(coordinatorevidence.TerminalExit{Archive: s.Entry.State == "archived", Trash: s.Entry.State == "trash"}) {
 		return reconcileTerminalMember(ctx, tx, s, old, o)
 	}
 	if m, err = walkCoordinatorMember(ctx, tx, pass, s, old, o); err != nil {
@@ -64,12 +66,17 @@ func walkCoordinatorMember(ctx context.Context, tx *Transaction, pass *coordinat
 	}
 	m.Handoffs = append(m.Handoffs, handoffs...)
 	m.UnrecordedReclaims = mirrorUnrecorded(l)
-	if walk.cycle != old.Cycle && !walk.awaiting && !old.AwaitingStart && old.Cycle != emptyCycle(id) {
+	if workflow.CoordinatorAllows(coordinatorevidence.ForgetDelivery{
+		Changed:     walk.cycle != old.Cycle,
+		Awaiting:    walk.awaiting,
+		OldAwaiting: old.AwaitingStart,
+		OldEmpty:    old.Cycle == emptyCycle(id),
+	}) {
 		// A previous cycle's delivery is history, never this executor's delivery.
 		m.DeliveryCommit = ""
 	}
 	unconfirmed := l.current != nil && !l.current.ExecutionTerminal() && l.current.Status != ExecutionRunning
-	if unconfirmed && o.DeliveryCommit != "" {
+	if !workflow.CoordinatorAllows(coordinatorevidence.ObserveDelivery{Unconfirmed: unconfirmed, Delivered: o.DeliveryCommit != ""}) {
 		return m, coordinatorError("unconfirmed start cannot establish delivery")
 	}
 	p, err := validateTaskReview(tx, id, false)
@@ -96,7 +103,7 @@ func walkCoordinatorMember(ctx context.Context, tx *Transaction, pass *coordinat
 				return m, e
 			}
 			for _, run := range runs {
-				if !reviewRunComplete(run) || reviewRunAbandoned(run) {
+				if !workflow.CoordinatorAllows(coordinatorevidence.PublishedReview{Complete: reviewRunComplete(run), Abandoned: reviewRunAbandoned(run)}) {
 					continue
 				}
 				if e = verifyPublishedReview(tx, run); e != nil {
@@ -121,12 +128,17 @@ func walkCoordinatorMember(ctx context.Context, tx *Transaction, pass *coordinat
 		return m, err
 	}
 	if a == (ExecutionAuthorization{}) {
-		if o.DispatchID != "" || o.Epoch != 0 || o.Base != "" {
+		if !workflow.CoordinatorAllows(coordinatorevidence.UnboundObservation{Dispatch: o.DispatchID != "", Epoch: o.Epoch != 0, Base: o.Base != ""}) {
 			return m, roundRefusal("unbound member cannot acknowledge a dispatch: ", s, o, true)
 		}
 		if o.DeliveryCommit != "" {
 			branch := MetadataFrom(s.Text, "TASK_BRANCH")
-			if s.Entry.State != "review" || branch == "" || !dispatchCommitPattern.MatchString(o.DeliveryCommit) || verify == nil {
+			if !workflow.CoordinatorAllows(coordinatorevidence.FirstDelivery{
+				Review:   s.Entry.State == "review",
+				Branch:   branch != "",
+				Commit:   dispatchCommitPattern.MatchString(o.DeliveryCommit),
+				Verifier: verify != nil,
+			}) {
 				return m, coordinatorError("first delivery requires review state, task branch and Git verification")
 			}
 			target, targetErr := IntegrationTargetOf(s.Text)
@@ -151,7 +163,7 @@ func walkCoordinatorMember(ctx context.Context, tx *Transaction, pass *coordinat
 	if err != nil {
 		return m, err
 	}
-	if d.Authorization != a || d.Input.Base != o.Base {
+	if !workflow.CoordinatorAllows(coordinatorevidence.DispatchBinding{Authorization: d.Authorization == a, Base: d.Input.Base == o.Base}) {
 		return m, dispatchBaseRefusal(s, d, o)
 	}
 	if d.Input.Kind == "fix" && d.State == DispatchCompleted {
@@ -175,7 +187,12 @@ func walkCoordinatorMember(ctx context.Context, tx *Transaction, pass *coordinat
 	}
 	m.Dispatch = mirrorDispatch(id, d)
 	if d.Completed != nil {
-		if d.Completed.DeliveryCommit != o.DeliveryCommit || !dispatchCommitPattern.MatchString(o.DeliveryCommit) || d.Completed.State != "review" && d.Completed.State != "done" {
+		if !workflow.CoordinatorAllows(coordinatorevidence.CompletionRecord{
+			Commit: d.Completed.DeliveryCommit == o.DeliveryCommit,
+			Valid:  dispatchCommitPattern.MatchString(o.DeliveryCommit),
+			Review: d.Completed.State == "review",
+			Done:   d.Completed.State == "done",
+		}) {
 			return m, coordinatorError("completion delivery mismatch: " + id)
 		}
 		m.DeliveryCommit = d.Completed.DeliveryCommit
@@ -184,7 +201,12 @@ func walkCoordinatorMember(ctx context.Context, tx *Transaction, pass *coordinat
 	}
 	if w := d.Input.Evidence.WrapUp; w != nil {
 		completed := d.State == DispatchCompleted
-		if completed && (s.Entry.State != "done" && s.Entry.State != "archived" || MetadataFrom(s.Text, "RESULT") != "completed") {
+		if !workflow.CoordinatorAllows(coordinatorevidence.WrapUpResult{
+			Completed: completed,
+			Done:      s.Entry.State == "done",
+			Archive:   s.Entry.State == "archived",
+			Result:    MetadataFrom(s.Text, FieldResult) == "completed",
+		}) {
 			return m, coordinatorError("wrap-up completion state: " + id)
 		}
 		recorded, e := readWrapUpEvidence(tx, pass.group, d)
@@ -239,13 +261,20 @@ func coordinatorDispatchAdvance(tx *Transaction, id string, old CoordinatorDispa
 		if err != nil {
 			return err
 		}
-		if previous.Authorization.Epoch < old.Epoch || !coordinatorDispatchTerminal(previous.State) {
+		if !workflow.CoordinatorAllows(coordinatorevidence.PreviousRound{
+			Epoch:    previous.Authorization.Epoch >= old.Epoch,
+			Terminal: coordinatorDispatchTerminal(previous.State),
+		}) {
 			return coordinatorError("unfinished previous dispatch: " + id)
 		}
 		return nil
 	}
 	if old.Epoch == d.Authorization.Epoch {
-		if d.Revision < old.Revision || coordinatorDispatchTerminal(old.State) && d.State != old.State {
+		if !workflow.CoordinatorAllows(coordinatorevidence.SameRound{
+			Monotone:  d.Revision >= old.Revision,
+			Terminal:  coordinatorDispatchTerminal(old.State),
+			SameState: d.State == old.State,
+		}) {
 			return coordinatorError("dispatch facts regressed: " + id)
 		}
 		return nil
@@ -267,5 +296,9 @@ func coordinatorDispatchAdvance(tx *Transaction, id string, old CoordinatorDispa
 }
 
 func coordinatorDispatchTerminal(state DispatchState) bool {
-	return state == DispatchCompleted || state == DispatchFailed || state == DispatchCancelled
+	return workflow.CoordinatorAllows(coordinatorevidence.RoundTerminal{
+		Completed: state == DispatchCompleted,
+		Failed:    state == DispatchFailed,
+		Cancelled: state == DispatchCancelled,
+	})
 }

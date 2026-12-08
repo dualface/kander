@@ -396,3 +396,33 @@ func TestIntegrationGroupDeliverWithExcludedAndDoneMembers(t *testing.T) {
 		t.Fatalf("receipt of the done member changed: %+v %v", value.Request, err)
 	}
 }
+
+func TestIntegrationGroupRedeliveryAfterCompletedArchive(t *testing.T) {
+	g := newRedeliverGroup(t, "20261208-completed-archive-group")
+	f, ctx := g.f, t.Context()
+	first, err := f.a.Integrate(ctx, f.first, g.options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.complete(t, 0)
+	id := g.ids[0]
+	if _, err := f.a.Project.Move(ctx, "", id, api.Move{State: "archived", Result: "completed", Reason: "completed work", Decision: "fixture"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	g.options.OperationID = "deliver-after-archive"
+	next, err := f.a.Integrate(ctx, f.first, g.options)
+	if err != nil || next.Phase != "integrated" {
+		t.Fatalf("redelivery after archive: %v %v", next.Phase, err)
+	}
+	if len(next.Request.Members) != len(g.ids) {
+		t.Fatalf("members: %+v", next.Request.Members)
+	}
+	for _, member := range next.Request.Members {
+		if (member.DeliveryCommit != "") != (member.TaskID != id) {
+			t.Fatalf("contribution: %+v", member)
+		}
+	}
+	if receipt, err := f.a.Project.TaskIntegration(ctx, id); err != nil || receipt.Request.ExecutionID != first.Request.ExecutionID {
+		t.Fatalf("archived receipt: %s %v", receipt.Request.ExecutionID, err)
+	}
+}

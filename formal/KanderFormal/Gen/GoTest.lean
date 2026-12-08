@@ -53,6 +53,10 @@ def goParamsLit (m : Machine) (ps : List (String × Nat)) : String :=
   let p := paramsOf ps
   "{" ++ ", ".intercalate (m.params.map fun x => capitalize x ++ ": " ++ toString (p x)) ++ "}"
 
+private def returnObject (fields : List String) : List String :=
+  if fields.isEmpty then ["\treturn vectortest.Object()"]
+  else ["\treturn vectortest.Object("] ++ fields ++ ["\t)"]
+
 def testFile (en : Entry) : String :=
   let m := en.machine
   let events := vectorAlphabet en
@@ -77,13 +81,10 @@ def testFile (en : Entry) : String :=
     ["var vectorParams = []Params{"] ++ en.vectors.paramSets.map (fun ps => "\t" ++ goParamsLit m ps ++ ",") ++
     ["}", "", "var vectorEvents = []Event{"] ++ events.map (fun e => "\t" ++ goEventLit m e ++ ",") ++
     ["}", "", "func encodeParams(p Params) string {"] ++
-    (if m.params.isEmpty then ["\treturn vectortest.Object()"] else
-      ["\treturn vectortest.Object("] ++
-      m.params.map (fun x => "\t\t" ++ jsonStr x ++ ", vectortest.Uint(uint64(p." ++ capitalize x ++ ")),") ++
-      ["\t)"]) ++
-    ["}", "", "func encodeState(s State) string {", "\treturn vectortest.Object("] ++
-    m.fields.map (fun d => "\t\t" ++ jsonStr d.name ++ ", " ++ goEncode m ("s." ++ capitalize d.name) d.ty.erase ++ ",") ++
-    ["\t)", "}", "", "func encodeEvent(e Event) string {",
+    returnObject (m.params.map fun x => "\t\t" ++ jsonStr x ++ ", vectortest.Uint(uint64(p." ++ capitalize x ++ ")),") ++
+    ["}", "", "func encodeState(s State) string {"] ++
+    returnObject (m.fields.map fun d => "\t\t" ++ jsonStr d.name ++ ", " ++ goEncode m ("s." ++ capitalize d.name) d.ty.erase ++ ",") ++
+    ["}", "", "func encodeEvent(e Event) string {",
       if anyArgs then "\tswitch ev := e.(type) {" else "\tswitch e.(type) {"] ++
     m.events.flatMap (fun ev =>
       ["\tcase " ++ capitalize ev.name ++ ":",
@@ -98,9 +99,9 @@ def testFile (en : Entry) : String :=
       else
         ["func encodeQuery" ++ n ++ "(s State, p Params) string {",
           "\treturn " ++ goEncode m (n ++ "(s, p)") q.ty, "}", ""]) ++
-    ["func encodeQueries(s State, p Params) string {", "\treturn vectortest.Object("] ++
-    m.queries.map (fun q => "\t\t" ++ jsonStr q.name ++ ", encodeQuery" ++ capitalize q.name ++ "(s, p),") ++
-    ["\t)", "}", "",
+    ["func encodeQueries(s State, p Params) string {"] ++
+    returnObject (m.queries.map fun q => "\t\t" ++ jsonStr q.name ++ ", encodeQuery" ++ capitalize q.name ++ "(s, p),") ++
+    ["}", "",
       "func TestVectors(t *testing.T) {",
       "\tvar m vectortest.Machine[Params, State, Event]",
       "\tm.Name = " ++ jsonStr m.name,

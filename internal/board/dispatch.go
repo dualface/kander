@@ -1,9 +1,12 @@
 package board
 
 import (
+	"github.com/dualface/kander/v2/internal/statemachine/coordinatorevidence"
+
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/dualface/kander/v2/internal/workflow"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -31,11 +34,11 @@ const (
 // this version does not know, is not in progress. A caller that cannot read
 // the dispatch decides on its own how to treat it.
 func DispatchInProgress(state DispatchState) bool {
-	switch state {
-	case DispatchPrepared, DispatchUnknown, DispatchAccepted:
-		return true
-	}
-	return false
+	return workflow.CoordinatorAllows(coordinatorevidence.InProgress{
+		Prepared:  state == DispatchPrepared,
+		Uncertain: state == DispatchUnknown,
+		Accepted:  state == DispatchAccepted,
+	})
 }
 
 // ArtifactReference survives card moves; Path is relative to the named card.
@@ -121,7 +124,13 @@ func validReference(r ArtifactReference) bool {
 	return err == nil
 }
 func validateDispatchInput(in DispatchInput) error {
-	if !validDispatchID(in.ID) || !taskIDRe.MatchString(in.TaskID) || (in.Kind != "fix" && in.Kind != "sync" && in.Kind != "wrap-up") || strings.TrimSpace(in.Message) == "" || !utf8.ValidString(in.Message) || !dispatchCommitPattern.MatchString(in.Base) {
+	if !workflow.CoordinatorAllows(coordinatorevidence.IntentKind{Fix: in.Kind == "fix", Sync: in.Kind == "sync", Wrap: in.Kind == "wrap-up"}) || !workflow.CoordinatorAllows(coordinatorevidence.IntentInput{
+		Round:   validDispatchID(in.ID),
+		Task:    taskIDRe.MatchString(in.TaskID),
+		Message: strings.TrimSpace(in.Message) != "",
+		Utf:     utf8.ValidString(in.Message),
+		Base:    dispatchCommitPattern.MatchString(in.Base),
+	}) {
 		return dispatchError(in.ID)
 	}
 	for _, ref := range in.References {
@@ -184,7 +193,23 @@ func readDispatch(tx *Transaction, task, id string) (Dispatch, error) {
 	if err = json.Unmarshal([]byte(intent), &original); err != nil {
 		return d, err
 	}
-	if (d.Schema != 1 && d.Schema != dispatchSchema) || d.Schema == dispatchSchema && d.Cycle == "" || original.Cycle != d.Cycle || original.PreviousID != d.PreviousID || d.Input.TaskID != task || d.Input.ID != id || validateDispatchInput(d.Input) != nil || d.MessageHash != messageHash(d.Input.Message) || !reflect.DeepEqual(original.Input, d.Input) || original.MessageHash != d.MessageHash || d.Authorization.DispatchID != id || d.Authorization.Epoch == 0 || d.Revision == 0 || d.Input.CreatedAt.IsZero() || !d.Input.ConfirmBy.After(d.Input.CreatedAt) {
+	if !workflow.CoordinatorAllows(coordinatorevidence.DispatchSchema{Legacy: d.Schema == 1, Current: d.Schema == dispatchSchema, Cycle: d.Cycle != ""}) || !workflow.CoordinatorAllows(coordinatorevidence.DispatchSubject{
+		SameCycle: original.Cycle == d.Cycle,
+		Previous:  original.PreviousID == d.PreviousID,
+		Member:    d.Input.TaskID == task,
+		Round:     d.Input.ID == id,
+		Input:     validateDispatchInput(d.Input) == nil,
+	}) || !workflow.CoordinatorAllows(coordinatorevidence.ImmutableIntent{
+		Hash:         d.MessageHash == messageHash(d.Input.Message),
+		Input:        reflect.DeepEqual(original.Input, d.Input),
+		OriginalHash: original.MessageHash == d.MessageHash,
+	}) || !workflow.CoordinatorAllows(coordinatorevidence.RoundGrant{
+		Round:    d.Authorization.DispatchID == id,
+		Epoch:    d.Authorization.Epoch != 0,
+		Revision: d.Revision != 0,
+		Created:  !d.Input.CreatedAt.IsZero(),
+		Deadline: d.Input.ConfirmBy.After(d.Input.CreatedAt),
+	}) {
 		return d, dispatchError(id)
 	}
 	switch d.State {
@@ -205,7 +230,12 @@ func readDispatch(tx *Transaction, task, id string) (Dispatch, error) {
 			return d, dispatchError(id)
 		}
 	}
-	if (d.State == DispatchAccepted || d.State == DispatchCompleted) && d.Accepted == nil || d.State == DispatchCompleted && d.Completed == nil {
+	if !workflow.CoordinatorAllows(coordinatorevidence.StateReceipts{
+		Accepted:         d.State == DispatchAccepted,
+		Completed:        d.State == DispatchCompleted,
+		AcceptedReceipt:  d.Accepted != nil,
+		CompletedReceipt: d.Completed != nil,
+	}) {
 		return d, dispatchError(id)
 	}
 	if err := validateDispatchExecution(tx, d); err != nil {
@@ -227,7 +257,7 @@ func readDispatch(tx *Transaction, task, id string) (Dispatch, error) {
 // schema 1 record has no cycle and stays usable, so a dispatch in flight across
 // the upgrade does not become a dead end.
 func requireDispatchCycle(d Dispatch, s Snapshot) error {
-	if d.Cycle != "" && d.Cycle != planCycle(s) {
+	if !workflow.CoordinatorAllows(coordinatorevidence.DispatchCycle{Legacy: d.Cycle == "", Matches: d.Cycle == planCycle(s)}) {
 		return kanbanError("board.dispatch_cycle_changed", d.Input.ID)
 	}
 	return nil

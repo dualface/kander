@@ -7,6 +7,9 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/dualface/kander/v2/internal/statemachine/coordinatorevidence"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 // evidenceProblem tells a failure of the evidence itself from any other error.
@@ -106,13 +109,13 @@ func collectDispatchFix(tx *Transaction, in DispatchInput, initial, completed bo
 		}
 		return nil, problems, err
 	}
-	if !completed && batch.TargetCommit != in.Base {
+	if !workflow.CoordinatorAllows(coordinatorevidence.CurrentFixTarget{Completed: completed, Matches: batch.TargetCommit == in.Base}) {
 		problems = append(problems, t("board.dispatch_problem_base_not_target", in.Base, batch.TargetCommit, batch.BatchID))
 	}
-	if !containsID(batch.TaskIDs, in.TaskID) {
+	if !workflow.CoordinatorAllows(coordinatorevidence.FixBatchMember{Member: containsID(batch.TaskIDs, in.TaskID)}) {
 		problems = append(problems, t("board.dispatch_problem_not_member", in.TaskID, batch.BatchID, strings.Join(batch.TaskIDs, ", ")))
 	}
-	if len(binding.Findings) == 0 {
+	if !workflow.CoordinatorAllows(coordinatorevidence.FixReferences{Nonempty: len(binding.Findings) != 0}) {
 		problems = append(problems, t("board.dispatch_problem_findings_empty"))
 	}
 	targets, err := reviewBatchTargets(batch)
@@ -176,7 +179,7 @@ func collectDispatchFix(tx *Transaction, in DispatchInput, initial, completed bo
 			return nil, nil, err
 		case problem != "":
 			problems = append(problems, problem)
-		case ref.Section != "" && ref.Section != section:
+		case !workflow.CoordinatorAllows(coordinatorevidence.SectionBinding{Given: ref.Section != "", Matches: ref.Section == section}):
 			problems = append(problems, t("board.dispatch_problem_section_mismatch", plain(label), ref.Section, section))
 		default:
 			stamped[i].Section = section
@@ -237,7 +240,7 @@ func (c fixRunCheck) earlyProblem(tx *Transaction, ref DispatchFindingReference)
 		return "", err
 	}
 	batchID := c.in.Evidence.Fix.BatchID
-	if found && run.BatchID != batchID {
+	if !workflow.CoordinatorAllows(coordinatorevidence.LookupFixRun{Found: found, SameBatch: run.BatchID == batchID}) {
 		return t("board.dispatch_problem_run_other_batch", plain(ref.key()), run.BatchID, batchID), nil
 	}
 	return "", nil
@@ -249,22 +252,40 @@ func (c fixRunCheck) problems(run ReviewRun, ref DispatchFindingReference) (prob
 	label := plain(ref.key())
 	// A batch advanced before this round leaves the run behind the base; the
 	// recorded chain still ties the two together, also on historical replay.
-	if len(c.targets) > 0 {
-		if commitAt := slices.Index(c.targets, run.Commit); commitAt < 0 {
-			problems = append(problems, t("board.dispatch_problem_run_off_chain", label, run.Commit, strings.Join(c.targets, ", ")))
-		} else if !slices.Contains(c.targets[commitAt:], c.in.Base) {
-			problems = append(problems, t("board.dispatch_problem_base_before_run", label, plain(c.in.Base), run.Commit))
+	// One-based positions keep zero available for a missing commit. Repeated
+	// targets retain both the earliest run and the latest occurrence of the base.
+	firstRun := uint64(slices.Index(c.targets, run.Commit) + 1)
+	var lastBase uint64
+	for i, target := range c.targets {
+		if target == c.in.Base {
+			lastBase = uint64(i + 1)
 		}
 	}
-	if run.PreviousRunID != ref.PreviousRunID {
+	binding, _ := coordinatorevidence.Step(coordinatorevidence.State{}, coordinatorevidence.FixRunBinding{
+		ChainKnown: len(c.targets) != 0,
+		RunHigh:    firstRun >> 32, RunLow: firstRun & kernelMax,
+		BaseHigh: lastBase >> 32, BaseLow: lastBase & kernelMax,
+		Predecessor: run.PreviousRunID == ref.PreviousRunID, Member: containsID(run.TaskIDs, c.in.TaskID),
+	}, coordinatorevidence.Params{MaxWord: kernelMax})
+	switch binding.Chain {
+	case coordinatorevidence.ChainOffChain:
+		problems = append(problems, t("board.dispatch_problem_run_off_chain", label, run.Commit, strings.Join(c.targets, ", ")))
+	case coordinatorevidence.ChainAfterBase:
+		problems = append(problems, t("board.dispatch_problem_base_before_run", label, plain(c.in.Base), run.Commit))
+	}
+	if !binding.Predecessor {
 		problems = append(problems, t("board.dispatch_problem_previous_run_mismatch", label, ref.PreviousRunID, run.PreviousRunID))
 	}
-	if !containsID(run.TaskIDs, c.in.TaskID) {
+	if !binding.Member {
 		problems = append(problems, t("board.dispatch_problem_task_not_in_run", label, c.in.TaskID, strings.Join(run.TaskIDs, ", ")))
 	}
 	var successors []string
 	for _, other := range c.runs {
-		if !c.completed && other.PreviousRunID == run.RunID && !reviewRunAbandoned(other) {
+		if workflow.CoordinatorAllows(coordinatorevidence.SupersededFix{
+			Completed: c.completed,
+			Successor: other.PreviousRunID == run.RunID,
+			Abandoned: reviewRunAbandoned(other),
+		}) {
 			successors = append(successors, other.RunID)
 		}
 	}

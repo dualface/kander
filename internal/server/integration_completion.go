@@ -6,7 +6,9 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/statemachine/completionevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/serverintegration"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 func taskIntegrationName(task string, generation uint64) string {
@@ -18,29 +20,24 @@ func taskIntegrationName(task string, generation uint64) string {
 // an explicit N/A plan or a same-SHA no-delivery plan, and no delivery beyond
 // baseline records was ever published.
 func (p *project) completionNotApplicable(task string, progress board.ReviewProgress) (bool, error) {
-	closed := progress.Status == "closed"
-	planNA := progress.PlanTarget == "N/A"
-	emptyRange := progress.EmptyRange
-	noDelivery := false
-	if closed && (planNA || emptyRange) {
-		delivered, err := p.hasPublishedDelivery(task)
-		if err != nil {
-			return false, err
-		}
-		noDelivery = !delivered
-	}
-	// Without a receipt the kernel state is empty, so the event accepts only the
-	// case that needs no integration.
 	empty, err := p.projectIntegration(api.Integration{}, false, nil)
 	if err != nil {
 		return false, err
 	}
-	return empty.accepts(serverintegration.Completion{
-		Closed:     closed,
-		PlanNA:     planNA,
-		EmptyRange: emptyRange,
-		NoDelivery: noDelivery,
-	}), nil
+	// Probe with an empty delivery history before scanning publications.
+	event := serverintegration.Completion{
+		Closed: progress.Status == "closed", PlanNA: progress.PlanTarget == "N/A",
+		EmptyRange: progress.EmptyRange, NoDelivery: true,
+	}
+	if !empty.accepts(event) {
+		return false, nil
+	}
+	delivered, err := p.hasPublishedDelivery(task)
+	if err != nil {
+		return false, err
+	}
+	event.NoDelivery = !delivered
+	return empty.accepts(event), nil
 }
 
 func (p *project) taskIntegration(task string) (api.Integration, error) {
@@ -70,6 +67,17 @@ func (p *project) taskIntegration(task string) (api.Integration, error) {
 	}
 	return value, nil
 }
+func hasReceiptMember(members []api.IntegrationMember, task string, generation uint64) bool {
+	for _, m := range members {
+		if workflow.CompletionAllows(completionevidence.ReceiptMember{
+			Task: m.TaskID == task, Generation: m.Generation == generation, Commit: m.DeliveryCommit != "",
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *project) completionIntegration(tx *board.Transaction, task string, generation uint64) (api.Integration, error) {
 	progress, err := board.IntegrationReview(tx, task)
 	if err != nil {
@@ -94,23 +102,13 @@ func (p *project) completionIntegration(tx *board.Transaction, task string, gene
 	if err != nil {
 		return value, err
 	}
-	member := false
-	for _, m := range value.Request.Members {
-		if m.TaskID == task && m.Generation == generation && m.DeliveryCommit != "" {
-			member = true
-		}
+	member := hasReceiptMember(value.Request.Members, task, generation)
+	event := serverintegration.Completion{
+		Closed: progress.Status == "closed", Member: member, PlanIsCommit: progress.PlanTarget == value.Request.Commit,
 	}
-	// The review is read again only when the receipt and the member pass, so a
-	// refused receipt answers its own error first.
-	receipt := k.state.Phase == serverintegration.PhaseIntegrated && k.state.Status == serverintegration.StatusReleased && k.state.Purpose == serverintegration.PurposeDeliver && k.state.Obs
-	closed, planIsCommit := false, false
-	if receipt && member {
-		if progress, err = board.IntegrationReview(tx, task); err != nil {
-			return value, err
-		}
-		closed, planIsCommit = progress.Status == "closed", progress.PlanTarget == value.Request.Commit
-	}
-	if !k.accepts(serverintegration.Completion{Closed: closed, Member: member, PlanIsCommit: planIsCommit}) {
+	if !k.accepts(event) {
+		// Probe just the receipt to select the original refusal reason.
+		receipt := k.accepts(serverintegration.Completion{Closed: true, Member: true, PlanIsCommit: true})
 		switch {
 		case !receipt:
 			return value, apiError(api.CodeEvidenceIncomplete, "task needs a published final integration receipt")
@@ -122,8 +120,13 @@ func (p *project) completionIntegration(tx *board.Transaction, task string, gene
 	return value, nil
 }
 func (p *project) wrapUpIntegration(tx *board.Transaction, task string, generation uint64, g board.DispatchIntegration) error {
-	notRequired := p.info.Remote == "" && g.IntegrationID == ""
-	if !notRequired && (g.IntegrationID == "" || g.IntegrationExecution == "" || g.IntegrationGeneration == 0) {
+	notRequired := workflow.CompletionAllows(completionevidence.LocalWrap{Local: p.info.Remote == "", Identity: g.IntegrationID != ""})
+	if !workflow.CompletionAllows(completionevidence.WrapIdentity{
+		Local:      notRequired,
+		Identity:   g.IntegrationID != "",
+		Execution:  g.IntegrationExecution != "",
+		Generation: g.IntegrationGeneration != 0,
+	}) {
 		return apiError(api.CodeEvidenceIncomplete, "distributed wrap-up requires the published integration identity")
 	}
 	var value api.Integration
@@ -137,20 +140,17 @@ func (p *project) wrapUpIntegration(tx *board.Transaction, task string, generati
 	if err != nil {
 		return err
 	}
-	member := false
-	for _, m := range value.Request.Members {
-		if m.TaskID == task && m.Generation == generation && m.DeliveryCommit != "" {
-			member = true
-		}
-	}
+	member := hasReceiptMember(value.Request.Members, task, generation)
 	event := serverintegration.WrapUp{
 		NotRequired: notRequired, IdGiven: g.IntegrationID != "" && g.IntegrationExecution != "", IdMatch: value.ID == api.IntegrationID(g.TargetRef), Igen: k.generation(g.IntegrationGeneration, value.Generation),
 		SrcMatch: value.Request.Commit == g.SourceCommit, TgtMatch: value.ObservedTarget == g.TargetCommit, CwdMatch: g.CWD == "project:"+p.info.ID, Member: member,
 	}
 	// The published execution must match before the review is read, and the
 	// member after it, so a refused execution answers its own error first.
-	matches := k.accepts(serverintegration.WrapUp{NotRequired: event.NotRequired, IdGiven: event.IdGiven, IdMatch: event.IdMatch, Igen: event.Igen, SrcMatch: event.SrcMatch, TgtMatch: event.TgtMatch, CwdMatch: event.CwdMatch, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true})
-	if matches && member && !notRequired {
+	probe := event
+	probe.Member, probe.Closed, probe.PlanIsSrc, probe.ReviewIsSrc = true, true, true, true
+	matches := k.accepts(probe)
+	if workflow.CompletionAllows(completionevidence.ReadWrapReview{Matches: matches, Member: member, Local: notRequired}) {
 		progress, err := board.IntegrationReview(tx, task)
 		if err != nil {
 			return err

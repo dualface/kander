@@ -5,6 +5,10 @@ import (
 	"reflect"
 	"strconv"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/statemachine/completionevidence"
+	"github.com/dualface/kander/v2/internal/statemachine/coordinatorevidence"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 // DispatchExecution records the current epoch's acceptance budget. Legacy
@@ -29,13 +33,18 @@ func (d Dispatch) AcceptBefore() time.Time {
 }
 
 func validDispatchExit(s Snapshot, exit WrapUpExitEvidence, now time.Time) bool {
-	return exit.CardRevision == s.Revision && exit.Session != "" &&
-		exit.Session == MetadataFrom(s.Text, FieldSession) &&
-		exit.Window == MetadataFrom(s.Text, FieldWindow) &&
-		exit.Owner == MetadataFrom(s.Text, FieldOwner) &&
-		exit.StartedAt == MetadataFrom(s.Text, FieldStartedAt) &&
-		!exit.ObservedAt.IsZero() && !exit.ObservedAt.After(now) &&
-		now.Sub(exit.ObservedAt) <= 30*time.Second
+	return workflow.CompletionAllows(completionevidence.ExitBinding{
+		Revision:    exit.CardRevision == s.Revision,
+		Session:     exit.Session != "",
+		SameSession: exit.Session == MetadataFrom(s.Text, FieldSession),
+		Window:      exit.Window == MetadataFrom(s.Text, FieldWindow),
+		Owner:       exit.Owner == MetadataFrom(s.Text, FieldOwner),
+		Started:     exit.StartedAt == MetadataFrom(s.Text, FieldStartedAt),
+	}) && workflow.CompletionAllows(completionevidence.ExitTime{
+		Dated:  !exit.ObservedAt.IsZero(),
+		Future: exit.ObservedAt.After(now),
+		Recent: now.Sub(exit.ObservedAt) <= 30*time.Second,
+	})
 }
 
 func validateDispatchExecution(tx *Transaction, d Dispatch) error {
@@ -43,7 +52,12 @@ func validateDispatchExecution(tx *Transaction, d Dispatch) error {
 	if e == nil {
 		return nil
 	}
-	if d.WrapUpAuthority != nil || e.Epoch != d.Authorization.Epoch || e.IssuedAt.IsZero() || !e.ConfirmBy.After(e.IssuedAt) {
+	if !workflow.CoordinatorAllows(coordinatorevidence.ExecutionDeadline{
+		WrapGrant: d.WrapUpAuthority != nil,
+		SameEpoch: e.Epoch == d.Authorization.Epoch,
+		Issued:    !e.IssuedAt.IsZero(),
+		Deadline:  e.ConfirmBy.After(e.IssuedAt),
+	}) {
 		return dispatchEvidenceError("execution deadline binding")
 	}
 	raw, err := tx.Read(d.Input.TaskID, dispatchPath(d.Input.ID, "execution-"+strconv.FormatUint(e.Epoch, 10)))
@@ -51,7 +65,13 @@ func validateDispatchExecution(tx *Transaction, d Dispatch) error {
 		return err
 	}
 	var original Dispatch
-	if json.Unmarshal([]byte(raw), &original) != nil || original.Authorization != d.Authorization || !reflect.DeepEqual(original.Input, d.Input) || !reflect.DeepEqual(original.Execution, e) {
+	decoded := json.Unmarshal([]byte(raw), &original) == nil
+	if !workflow.CoordinatorAllows(coordinatorevidence.ExecutionOriginal{
+		Decoded:       decoded,
+		Authorization: original.Authorization == d.Authorization,
+		Input:         reflect.DeepEqual(original.Input, d.Input),
+		Execution:     reflect.DeepEqual(original.Execution, e),
+	}) {
 		return dispatchEvidenceError("execution original mismatch")
 	}
 	return nil

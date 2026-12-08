@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 )
 
@@ -84,10 +85,15 @@ func retargetBinding(id string, b ReviewBatch, planned ReviewPlanBatch, r Review
 			return false, reviewError(t("board.review_retarget_sha", id))
 		}
 	}
-	if r.PreviousBase != b.Base || r.PreviousTarget != b.TargetCommit || planned.Base != b.Base || planned.TargetCommit != b.TargetCommit {
+	if !allowsPlanEvidence(planevidence.RetargetCAS{
+		PreviousBase:   r.PreviousBase == b.Base,
+		PreviousTarget: r.PreviousTarget == b.TargetCommit,
+		PlanBase:       planned.Base == b.Base,
+		PlanTarget:     planned.TargetCommit == b.TargetCommit,
+	}) {
 		return false, reviewError(t("board.review_retarget_cas", id))
 	}
-	if r.Base == b.Base && r.Target == b.TargetCommit {
+	if !allowsPlanEvidence(planevidence.RetargetChange{SameBase: r.Base == b.Base, SameTarget: r.Target == b.TargetCommit}) {
 		return false, reviewError(t("board.review_retarget_same", id))
 	}
 	return true, nil
