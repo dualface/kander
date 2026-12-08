@@ -1,0 +1,70 @@
+import KanderFormal.Machines.MemberDelivery
+import KanderFormal.Typing
+
+namespace KanderFormal.Proofs.MemberDelivery
+
+open KanderFormal KanderFormal.Machines.MemberDelivery
+
+private abbrev M := memberDeliveryMachine
+private def runFacts (name : String) (facts : List Bool) :=
+  run M (fun _ => 0) (initial M (fun _ => 0)) ⟨name, facts.map boolV⟩
+
+theorem wellTyped : M.wellTyped = true := by decide
+
+theorem review_entry (plan tracked excluded completion done archived : Bool) :
+    (runFacts "reviewEntry" [plan, tracked, excluded, completion, done, archived]).1 =
+      [("gate", enumV (if !plan && tracked then 1 else if excluded then 2 else if plan then 0
+        else if completion then 3 else if done || archived then 4 else 5)), ("action", enumV 0)] := by
+  cases plan <;> cases tracked <;> cases excluded <;> cases completion <;> cases done <;> cases archived <;> rfl
+
+theorem historical_archive (completed finished : Bool) :
+    (runFacts "historical" [false, true, completed, finished]).2 = (completed && finished) := by
+  cases completed <;> cases finished <;> rfl
+
+theorem group_contribution (remaining historical : Bool) :
+    (runFacts "contributes" [false, true, remaining, true, historical]).2 = (remaining && !historical) := by
+  cases remaining <;> cases historical <;> rfl
+
+theorem publication_exact (found baseline commit generation execution : Bool) :
+    (runFacts "publication" [found, baseline, commit, generation, execution]).2 =
+      (found && !baseline && commit && generation && execution) := by
+  cases found <;> cases baseline <;> cases commit <;> cases generation <;> cases execution <;> rfl
+
+theorem exact_edge (reviewed final : Bool) :
+    ((runFacts "reviewEdge" [true, reviewed, true, final]).2 ||
+      (runFacts "finalEdge" [true, reviewed, true, final]).2) = (reviewed != final) := by
+  cases reviewed <;> cases final <;> rfl
+
+theorem exclusion_binding (moved state result cycle group plan planned grouped : Bool) :
+    (runFacts "exclusionBinding" [moved, state, result, cycle, group, plan, planned, grouped]).2 =
+      (moved && state && result && cycle && group && plan && (planned || grouped)) := by
+  cases moved <;> cases state <;> cases result <;> cases cycle <;> cases group <;> cases plan <;> cases planned <;> cases grouped <;> rfl
+
+private def decideMember (purpose : Nat) (facts : List Bool) :=
+  lookup "action" (run M (fun _ => 0) (initial M (fun _ => 0))
+    ⟨"memberAction", enumV purpose :: facts.map boolV⟩).1
+
+theorem closed_target (historical : Bool) :
+    decideMember 2 [false, false, true, false, true, historical] = some (enumV 3) := by
+  cases historical <;> rfl
+
+theorem excluded_contribution (named closed same : Bool) :
+    decideMember 2 [named, true, closed, same, true, false] =
+      some (enumV (if named then 2 else 0)) := by cases named <;> cases closed <;> cases same <;> rfl
+
+theorem historical_delivery (named : Bool) :
+    decideMember 2 [named, false, true, true, true, true] =
+      some (enumV (if named then 5 else 0)) := by cases named <;> rfl
+
+theorem contributor_required (initializing present : Bool) :
+    (runFacts "sufficientDeliveries" [initializing, present]).2 = (initializing || present) := by
+  cases initializing <;> cases present <;> rfl
+
+theorem receipt_member (integrated deliver named : Bool) :
+    (runFacts "receiptMember" [integrated, deliver, named]).2 = (integrated && deliver && named) := by
+  cases integrated <;> cases deliver <;> cases named <;> rfl
+
+def audited := [``wellTyped, ``review_entry, ``historical_archive, ``group_contribution, ``publication_exact, ``exact_edge,
+  ``exclusion_binding, ``closed_target, ``contributor_required, ``receipt_member, ``excluded_contribution, ``historical_delivery]
+
+end KanderFormal.Proofs.MemberDelivery

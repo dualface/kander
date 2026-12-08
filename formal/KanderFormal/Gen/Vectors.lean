@@ -1,4 +1,4 @@
-import KanderFormal.Registry
+import KanderFormal.RegistryTypes
 import KanderFormal.Gen.Json
 
 /-

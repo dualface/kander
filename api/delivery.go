@@ -5,6 +5,9 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/statemachine/memberdelivery"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 // DeliveryEvidence records an authenticated holder's successful push and exact
@@ -19,6 +22,18 @@ type DeliveryEvidence struct {
 	Ref          string    `json:"ref"`
 	Remote       string    `json:"remote"`
 	ObservedAt   time.Time `json:"observed_at"`
+}
+
+// MatchesContribution checks the latest publication against the frozen contribution.
+func (d *DeliveryEvidence) MatchesContribution(commit, execution string, generation uint64) bool {
+	facts := memberdelivery.Publication{Found: d != nil}
+	if d != nil {
+		facts.Baseline = d.Purpose == "baseline"
+		facts.SameCommit = d.Commit == commit
+		facts.SameExecution = d.ExecutionID == execution
+		facts.SameGeneration = d.Generation == generation
+	}
+	return workflow.Allows(facts)
 }
 
 func CommitSHA(value string) bool {

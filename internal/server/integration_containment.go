@@ -4,6 +4,8 @@ import (
 	"reflect"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/statemachine/memberdelivery"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 // integrationContainmentEdges checks that the containment fields of a request
@@ -12,46 +14,38 @@ import (
 // service only requires the exact set a containment kind needs.
 func integrationContainmentEdges(input api.IntegrationRequest) ([]api.IntegrationEdge, error) {
 	invalid := apiError(api.CodeInvalidRequest, "integration containment fields disagree")
-	if input.Purpose != "deliver" && (input.Containment != "" || input.ViaCommit != "" || input.ViaAutoMerge || input.ViaSource != "" || input.Replay != nil) {
+	kind := input.EffectiveContainment()
+	if !workflow.Allows(memberdelivery.ContainmentFields{
+		Deliver: input.Purpose == "deliver", ExplicitKind: input.Containment != "", HasVia: input.ViaCommit != "",
+		AutoMerge: input.ViaAutoMerge, HasSource: input.ViaSource != "", Replay: input.Replay != nil, Via: kind == api.IntegrationVia,
+	}) {
 		return nil, invalid
 	}
-	containment := input.EffectiveContainment()
-	if containment != api.IntegrationVia && (input.ViaAutoMerge || input.ViaSource != "") {
-		return nil, invalid
-	}
-	switch containment {
-	case api.IntegrationFastForward:
-		if input.AlreadyContained || input.ViaCommit != "" || input.Replay != nil {
+	switch kind {
+	case api.IntegrationFastForward, api.IntegrationContained:
+		if !workflow.Allows(memberdelivery.DirectFields{ContainedKind: kind == api.IntegrationContained, Contained: input.AlreadyContained, HasVia: input.ViaCommit != "", Replay: input.Replay != nil}) {
 			return nil, invalid
 		}
-	case api.IntegrationContained:
-		if !input.AlreadyContained || input.ViaCommit != "" || input.Replay != nil {
-			return nil, invalid
-		}
-		if input.ExpectedTarget == "" {
+		if kind == api.IntegrationContained && input.ExpectedTarget == "" {
 			return nil, apiError(api.CodeEvidenceIncomplete, "contained-source reconciliation requires an existing target")
 		}
 	case api.IntegrationVia:
-		if !api.CommitSHA(input.ViaCommit) || input.AlreadyContained != (input.ViaCommit == input.ExpectedTarget) || input.Replay != nil {
+		if !workflow.Allows(memberdelivery.ViaFields{ValidCommit: api.CommitSHA(input.ViaCommit), Contained: input.AlreadyContained, AtTarget: input.ViaCommit == input.ExpectedTarget, Replay: input.Replay != nil, AutoMerge: input.ViaAutoMerge}) {
 			return nil, invalid
 		}
-		if input.ViaAutoMerge && input.AlreadyContained {
-			return nil, invalid
-		}
-		// A source needs a via commit the caller did not give: the generated
-		// merge, or the target that already contains the caller's commit.
-		if input.ViaSource != "" && (!api.CommitSHA(input.ViaSource) || input.ViaSource == input.ViaCommit || !input.ViaAutoMerge && !input.AlreadyContained) {
+		if !workflow.Allows(memberdelivery.ViaSource{Present: input.ViaSource != "", ValidCommit: api.CommitSHA(input.ViaSource), SameVia: input.ViaSource == input.ViaCommit, AutoMerge: input.ViaAutoMerge, Contained: input.AlreadyContained}) {
 			return nil, invalid
 		}
 	case api.IntegrationReplayed:
-		replay := input.Replay
-		if replay == nil || !input.AlreadyContained || input.ViaCommit != "" || replay.ReviewTarget != input.Commit {
-			return nil, invalid
+		r := input.Replay
+		facts := memberdelivery.ReplayFields{Present: r != nil, Contained: input.AlreadyContained, HasVia: input.ViaCommit != ""}
+		if r != nil {
+			facts.SameTarget = r.ReviewTarget == input.Commit
+			facts.ReviewBase, facts.ReviewTarget = api.CommitSHA(r.ReviewBase), api.CommitSHA(r.ReviewTarget)
+			facts.ReplayBase, facts.ReplayTarget = api.CommitSHA(r.ReplayBase), api.CommitSHA(r.ReplayTarget)
 		}
-		for _, commit := range []string{replay.ReviewBase, replay.ReviewTarget, replay.ReplayBase, replay.ReplayTarget} {
-			if !api.CommitSHA(commit) {
-				return nil, invalid
-			}
+		if !workflow.Allows(facts) {
+			return nil, invalid
 		}
 	default:
 		return nil, invalid
@@ -74,24 +68,17 @@ func integrationEdgesMatch(input api.IntegrationRequest, containment []api.Integ
 	required := append([]api.IntegrationEdge(nil), containment...)
 	final := input.FinalCommit()
 	for _, delivery := range deliveries {
-		options := []api.IntegrationEdge{{Ancestor: delivery, Descendant: input.Commit}}
-		if input.Containment == "" {
-			required = append(required, options...)
-			continue
-		}
-		if final != input.Commit {
-			options = append(options, api.IntegrationEdge{Ancestor: delivery, Descendant: final})
-		}
-		var present []api.IntegrationEdge
-		for _, option := range options {
-			if given[option] {
-				present = append(present, option)
-			}
-		}
-		if len(present) != 1 {
+		reviewEdge := api.IntegrationEdge{Ancestor: delivery, Descendant: input.Commit}
+		finalEdge := api.IntegrationEdge{Ancestor: delivery, Descendant: final}
+		facts := memberdelivery.ReviewEdge{ExplicitKind: input.Containment != "", Reviewed: given[reviewEdge], DifferentFinal: final != input.Commit, Final: given[finalEdge]}
+		switch {
+		case workflow.Allows(facts):
+			required = append(required, reviewEdge)
+		case workflow.Allows(memberdelivery.FinalEdge(facts)):
+			required = append(required, finalEdge)
+		default:
 			return false
 		}
-		required = append(required, present...)
 	}
 	return reflect.DeepEqual(normalizedIntegrationEdges(required), normalizedIntegrationEdges(input.Edges))
 }

@@ -3,12 +3,14 @@ package board
 import (
 	"errors"
 	"fmt"
-	"github.com/dualface/kander/v2/internal/statemachine/reviewobligation"
 	"os"
 	"reflect"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/statemachine/memberdelivery"
+	"github.com/dualface/kander/v2/internal/statemachine/reviewobligation"
 )
 
 type ReviewProgress struct {
@@ -82,31 +84,24 @@ func validateTaskReviewMode(tx *Transaction, id string, completion, importHistor
 	if err != nil {
 		return progress, err
 	}
-	if !exists {
-		_, tracked, e := tx.ReadGroup(reviewControlGroup, "tracked-cycles/"+id+".json")
-		if e != nil {
-			return progress, e
-		}
-		if tracked {
-			return progress, reviewError("tracked execution plan missing")
-		}
-		if !completion && (s.Entry.State == "done" || s.Entry.State == "archived") {
-			progress.Status = "legacy-untracked"
-			return progress, nil
-		}
-		progress.Status = "requirements-needed"
-		if completion {
-			return progress, reviewError("review plan required for execution cycle")
-		}
-		return progress, nil
-	}
 	progress.PlanID = p.PlanID
-	exclusion, excluded, err := readMemberExclusion(tx, id)
+	exclusion, excluded, readErr := readMemberExclusion(tx, id)
+	gate, err := memberReviewGate(tx, s, p, exists, completion, exclusion, excluded, readErr)
 	if err != nil {
 		return progress, err
 	}
-	if excluded {
+	switch gate {
+	case memberdelivery.GateWithdrawn:
 		return excludedProgress(tx, progress, p, exclusion)
+	case memberdelivery.GateLegacy:
+		progress.Status = "legacy-untracked"
+		return progress, nil
+	case memberdelivery.GateNeedsPlan, memberdelivery.GateMissingRequired:
+		progress.Status = "requirements-needed"
+		if gate == memberdelivery.GateMissingRequired {
+			return progress, reviewError("review plan required for execution cycle")
+		}
+		return progress, nil
 	}
 	if err = checkUnplannedReviewRunsMode(tx, p, importHistory); err != nil {
 		return progress, err

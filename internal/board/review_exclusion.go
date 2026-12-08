@@ -1,6 +1,7 @@
 package board
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -118,10 +119,35 @@ func voidReviewBatch(tx *Transaction, ids []string) (bool, error) {
 
 // ReviewRemainingMembers returns ids without the members that left.
 func ReviewRemainingMembers(root string, ids []string) (remaining []string, err error) {
-	err = WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
-		var e error
-		remaining, e = withoutExcluded(tx, ids)
-		return e
+	err = WithTransaction(root, reviewScope(ids, true), func(tx *Transaction) error {
+		remaining = make([]string, 0, len(ids))
+		for _, id := range ids {
+			e, found, err := readMemberExclusion(tx, id)
+			if err != nil {
+				return err
+			}
+			if !found {
+				remaining = append(remaining, id)
+				continue
+			}
+			s, err := tx.Snapshot(id)
+			if err != nil {
+				// A removed trash card can still have an original bound to a review run.
+				var missing *Error
+				if errors.As(err, &missing) && missing.Code == "board.task_does_not_exist" && e.State == "trash" {
+					continue
+				}
+				return err
+			}
+			p, planned, err := readTaskPlan(tx, id)
+			if err != nil {
+				return err
+			}
+			if _, err = memberReviewGate(tx, s, p, planned, false, e, true, nil); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	return remaining, err
 }
