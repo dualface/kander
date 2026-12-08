@@ -19,6 +19,10 @@ import (
 )
 
 func integrationDropAction(t *testing.T, action string, enabled *atomic.Bool) func(http.ResponseWriter, *http.Request, http.Handler) bool {
+	return interruptIntegrationAction(t, action, true, enabled)
+}
+
+func interruptIntegrationAction(t *testing.T, action string, committed bool, enabled *atomic.Bool) func(http.ResponseWriter, *http.Request, http.Handler) bool {
 	return func(w http.ResponseWriter, r *http.Request, next http.Handler) bool {
 		if !enabled.Load() || r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, api.IntegrationID("refs/heads/v2")) {
 			return false
@@ -33,10 +37,12 @@ func integrationDropAction(t *testing.T, action string, enabled *atomic.Bool) fu
 		if json.Unmarshal(data, &command) != nil || command.Action != action {
 			return false
 		}
-		response := httptest.NewRecorder()
-		next.ServeHTTP(response, r)
-		if response.Code != http.StatusOK {
-			t.Errorf("action %s before dropped response: %d %s", action, response.Code, response.Body.String())
+		if committed {
+			response := httptest.NewRecorder()
+			next.ServeHTTP(response, r)
+			if response.Code != http.StatusOK {
+				t.Errorf("action %s before dropped response: %d %s", action, response.Code, response.Body.String())
+			}
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return true

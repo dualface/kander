@@ -13,9 +13,8 @@ import (
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
-// redeliverGroup is a reviewed group of three members whose deliveries all
-// name the fixture commit: the first two are held by host-a and host-b, the
-// third by host-a.
+// The first two members are held by host-a and host-b. The third is held by
+// host-a. Contributors publish the fixture commit from their own clones.
 type redeliverGroup struct {
 	f       *integrationFixture
 	group   string
@@ -26,16 +25,31 @@ type redeliverGroup struct {
 
 func newRedeliverGroup(t *testing.T, group string) *redeliverGroup {
 	t.Helper()
+	g := newClaimedDeliveryGroup(t, group)
+	g.reviewContributors(t, len(g.ids))
+	return g
+}
+
+func newClaimedDeliveryGroup(t *testing.T, group string) *redeliverGroup {
+	t.Helper()
 	f := newIntegrationGitFixture(t)
 	g := &redeliverGroup{f: f, group: group}
 	g.ids, g.owners = integrationGroupCardsOf(t, f, group, []*remote.Session{f.a, f.b, f.a})
 	if _, err := f.a.AcquireCoordinator(t.Context(), board.CoordinatorClaim{GroupID: group, Owner: "coordinator", Token: "redeliver-session", Basis: "explicitly coordinate the complete group", Members: g.ids}, "explicit group coordination"); err != nil {
 		t.Fatal(err)
 	}
+	g.options = remote.IntegrationOptions{OperationID: "deliver-redeliver-group", Purpose: "deliver", TargetRef: "refs/heads/v2", Commit: f.commit, GroupID: group, Decision: "integrate the reviewed group into v2"}
+	return g
+}
+
+func (g *redeliverGroup) reviewContributors(t *testing.T, count int) {
+	t.Helper()
+	f := g.f
+	ids := g.ids[:count]
 	// host-b publishes the same commit from its own clone.
 	deliveryGit(t, f.first, "push", "origin", f.commit+":refs/heads/redeliver-carrier")
 	deliveryGit(t, f.second, "fetch", "-q", "origin", "refs/heads/redeliver-carrier")
-	for i, id := range g.ids {
+	for i, id := range ids {
 		session, dir := g.session(i), g.dir(i)
 		if _, err := session.PublishCommit(t.Context(), dir, id, f.commit, g.owners[i]); err != nil {
 			t.Fatal(err)
@@ -44,9 +58,8 @@ func newRedeliverGroup(t *testing.T, group string) *redeliverGroup {
 			t.Fatal(err)
 		}
 	}
-	integrationJointClose(t, f, g.ids, f.commit)
-	g.options = remote.IntegrationOptions{OperationID: "deliver-redeliver-group", Purpose: "deliver", TargetRef: "refs/heads/v2", Commit: f.commit, GroupID: group, Decision: "integrate the reviewed group into v2"}
-	return g
+	integrationJointClose(t, f, ids, f.commit)
+
 }
 
 func (g *redeliverGroup) session(i int) *remote.Session {

@@ -173,6 +173,20 @@ The witness uses a fresh plan, one stable generation per actor, a fixed target, 
 
 These are finite witnesses for two contributing holders, one required batch, stable authority and fixture Git observations. An operational termination property would quantify over every reachable **combined** state of the cards, plan, dispatches and integration. It would require an authorized path to a terminal outcome from each state, and a path to `done` when delivery is still intended and its external prerequisites can be satisfied. Cancellation records and discarded cards serve different user decisions. Progress on every fair execution would additionally require assumptions about external reviews, retries, recovery and scheduling.
 
+### Recovery between a Git push and service confirmation
+
+`KanderFormal/Proofs/GroupPushRecovery.lean` starts with a closed review, two contributing cards in review, a third member already archived, and one reserved fast-forward delivery. The state records the service phase and availability, whether the Git ref advanced, the pending or received confirmation, and each contributor's completion separately. Receipt visibility comes from the integration phase and the roster checked by the member kernel. Confirmation stages both contributors' receipts in one transaction. The immutable archived card holds none. The model checks the production guards for push intent, current observations, startup, confirmation, membership and completion. A member's authorized final move projects to a single completion step.
+
+`every_reachable_state_can_finish` quantifies over traces of arbitrary length in this model. It gives a finite continuation for each reachable snapshot under stable authority, an accessible remote, an intact server data directory and client journal, and no other writer of the target. Either holder may finish first. Once a ref advancement or a card completion succeeds, the same write is disabled. Independent breadth-first exploration finds 34 reachable snapshots. It computes which can reach a terminal state through any sequence of allowed steps. If one cannot, the build prints a shortest prefix from the initial state, counting modeled operations. A diagnostic test disables restart after a push and checks the three-step prefix `intent → push → interrupt`, even though the interrupted state can still retry.
+
+| Interruption in `TestGroupDeliverySurvivesServerRestart` | Persisted state | Recovery observed through HTTP and Git |
+| --- | --- | --- |
+| Push intent committed, response lost before Git runs | Pushing, target at base, no member receipts | Resume the same attempt, advance the target and confirm. |
+| Git advanced, confirmation request did not reach the service | Pushing, target at reviewed commit, no member receipts | The same client operation observes the ref and confirms without another advancement. With one minute of downtime the old observation is refused first. Retrying obtains a fresh ticket. |
+| Confirmation committed, response lost | Integrated, reviewed commit on the remote, receipts for the two contributors | Recover the committed integration and finish both cards. |
+
+Each case closes the service and opens a new instance on the same directory. The HTTP address and holder process identity are stable. The test uses fresh client transports and the existing private journals. It checks the bare target's reflog, member receipts, and both cards' revisions and operation IDs on replay of their original completion requests. The two contributors use the same reviewed commit and the fixture supplies a closed plan. The scope begins after review and reservation and ends with completion. Lease takeover, a competing Git ref update, torn storage writes and progress under indefinitely repeated interruptions require separate arguments.
+
 ## Adding a State Machine
 
 1. Write `formal/KanderFormal/Machines/<Name>.lean` with one `Machine` value. Prefer one `def` per event so proofs can case on them.

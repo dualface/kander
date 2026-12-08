@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,8 +27,9 @@ type integrationFixture struct {
 	task                                    api.Task
 	credential                              remote.Credential
 	// legacyBranch makes the card record the task branch name of earlier releases.
-	legacyBranch bool
-	intercept    func(http.ResponseWriter, *http.Request, http.Handler) bool
+	legacyBranch  bool
+	restartServer func(time.Duration)
+	intercept     func(http.ResponseWriter, *http.Request, http.Handler) bool
 }
 
 // isolateGit keeps the tests away from the developer's own Git configuration
@@ -97,12 +99,30 @@ func newIntegrationGitFixture(t *testing.T) *integrationFixture {
 	}
 	deliveryGit(t, f.first, "commit", "-am", "Deliver reviewed work")
 	f.commit = deliveryGit(t, f.first, "rev-parse", "HEAD")
-	srv, err := server.Open(server.Options{DataDir: filepath.Join(f.root, "server"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	options := server.Options{DataDir: filepath.Join(f.root, "server"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	srv, err := server.Open(options)
 	if err != nil {
 		t.Fatal(err)
 	}
 	handler := srv.Handler()
+	var serving sync.RWMutex
+	f.restartServer = func(downtime time.Duration) {
+		t.Helper()
+		serving.Lock()
+		defer serving.Unlock()
+		if err := srv.Close(); err != nil {
+			t.Fatal(err)
+		}
+		options.Now = func() time.Time { return time.Now().Add(downtime) }
+		reopened, err := server.Open(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, handler = reopened, reopened.Handler()
+	}
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serving.RLock()
+		defer serving.RUnlock()
 		if f.intercept != nil && f.intercept(w, r, handler) {
 			return
 		}
