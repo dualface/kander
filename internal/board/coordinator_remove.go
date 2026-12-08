@@ -12,6 +12,8 @@ import (
 
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/cardlifecycle"
+	"github.com/dualface/kander/v2/internal/statemachine/coordinatorevidence"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 const removalSchema = 1
@@ -62,7 +64,11 @@ func verifyCoordinatorRemovals(tx *Transaction, c CoordinatorCheckpoint) error {
 		if err = DecodeReviewJSON(b, &stored); err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(stored, r) || r.Schema != removalSchema || r.GroupID != c.GroupID {
+		if !workflow.CoordinatorAllows(coordinatorevidence.AuditOriginal{
+			Same:   reflect.DeepEqual(stored, r),
+			Schema: r.Schema == removalSchema,
+			Group:  r.GroupID == c.GroupID,
+		}) {
 			return coordinatorError("removal record changed: " + r.RemovalID)
 		}
 		if _, member := c.Members[r.TaskID]; member {
@@ -86,7 +92,13 @@ type removeFacts struct {
 // written. The request is refused as a whole, with nothing written, when any
 // condition fails.
 func RemoveCoordinatorMemberWithTransaction(ctx context.Context, root string, r CoordinatorRemoveMember, extensions ...TransactionExtension) (c CoordinatorCheckpoint, err error) {
-	if !taskGroupRe.MatchString(r.GroupID) || r.ExpectedRevision == 0 || r.ExpectedEpoch == 0 || strings.TrimSpace(r.Decision) == "" || strings.TrimSpace(r.Reason) == "" {
+	if !workflow.CoordinatorAllows(coordinatorevidence.RemovalRequest{
+		Group:    taskGroupRe.MatchString(r.GroupID),
+		Revision: r.ExpectedRevision != 0,
+		Epoch:    r.ExpectedEpoch != 0,
+		Decision: strings.TrimSpace(r.Decision) != "",
+		Reason:   strings.TrimSpace(r.Reason) != "",
+	}) {
 		return c, kanbanError("board.remove_member_request_invalid")
 	}
 	id, err := NormalizeTaskID(r.Member)
@@ -209,21 +221,27 @@ func collectRemoveFacts(tx *Transaction, c CoordinatorCheckpoint, r CoordinatorR
 // execution record, start attempt, dispatch, review plan, review run, or member
 // exclusion exists for it. The server claim is the service's to check.
 func startedReason(tx *Transaction, s Snapshot, m CoordinatorMember) (string, error) {
-	switch {
-	case s.Entry.State != "backlog" && s.Entry.State != "todo":
+	header, _ := coordinatorevidence.Step(coordinatorevidence.State{}, coordinatorevidence.RemovalHeader{
+		Early:       workflow.CoordinatorAllows(coordinatorevidence.EarlyColumn{Backlog: s.Entry.State == "backlog", Todo: s.Entry.State == "todo"}),
+		Started:     MetadataFrom(s.Text, FieldStartedAt) != "",
+		MirrorClear: workflow.CoordinatorAllows(coordinatorevidence.UnusedMirror{Awaiting: m.AwaitingStart, Dispatch: m.Dispatch != nil, Review: m.Review != nil}),
+		Authorized:  authFrom(s.Text) != (ExecutionAuthorization{}),
+	}, coordinatorevidence.Params{})
+	switch header.Removal {
+	case coordinatorevidence.RemovalState:
 		return t("board.remove_member_reason_state", s.Entry.State), nil
-	case MetadataFrom(s.Text, FieldStartedAt) != "":
+	case coordinatorevidence.RemovalStarted:
 		return t("board.remove_member_reason_started_at"), nil
-	case !m.AwaitingStart || m.Dispatch != nil || m.Review != nil:
+	case coordinatorevidence.RemovalMirror:
 		return t("board.remove_member_reason_mirror"), nil
-	case authFrom(s.Text) != (ExecutionAuthorization{}):
+	case coordinatorevidence.RemovalDispatch:
 		return t("board.remove_member_reason_dispatch"), nil
 	}
 	l, err := readExecutionLedger(tx, s)
 	if err != nil {
 		return "", err
 	}
-	if l.current != nil || len(l.chain) > 0 {
+	if !workflow.CoordinatorAllows(coordinatorevidence.EmptyLedger{Current: l.current != nil, Transitions: len(l.chain) != 0}) {
 		return t("board.remove_member_reason_execution"), nil
 	}
 	rounds, err := dispatchRounds(tx, s)
@@ -270,7 +288,7 @@ func memberReviewed(tx *Transaction, s Snapshot) (bool, error) {
 		var run ReviewRun
 		if ok, err := readReviewJSON(tx, reviewRunName(entry.Name), &run); err != nil {
 			return false, err
-		} else if ok && containsID(run.TaskIDs, s.Entry.TaskID) {
+		} else if workflow.CoordinatorAllows(coordinatorevidence.MemberReviewed{Found: ok, Member: containsID(run.TaskIDs, s.Entry.TaskID)}) {
 			return true, nil
 		}
 	}

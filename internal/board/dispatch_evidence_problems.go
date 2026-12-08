@@ -7,6 +7,9 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/dualface/kander/v2/internal/statemachine/coordinatorevidence"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 // evidenceProblem tells a failure of the evidence itself from any other error.
@@ -106,7 +109,7 @@ func collectDispatchFix(tx *Transaction, in DispatchInput, initial, completed bo
 		}
 		return nil, problems, err
 	}
-	if !completed && batch.TargetCommit != in.Base {
+	if !workflow.CoordinatorAllows(coordinatorevidence.CurrentFixTarget{Completed: completed, Matches: batch.TargetCommit == in.Base}) {
 		problems = append(problems, t("board.dispatch_problem_base_not_target", in.Base, batch.TargetCommit, batch.BatchID))
 	}
 	if !containsID(batch.TaskIDs, in.TaskID) {
@@ -176,7 +179,7 @@ func collectDispatchFix(tx *Transaction, in DispatchInput, initial, completed bo
 			return nil, nil, err
 		case problem != "":
 			problems = append(problems, problem)
-		case ref.Section != "" && ref.Section != section:
+		case !workflow.CoordinatorAllows(coordinatorevidence.SectionBinding{Given: ref.Section != "", Matches: ref.Section == section}):
 			problems = append(problems, t("board.dispatch_problem_section_mismatch", plain(label), ref.Section, section))
 		default:
 			stamped[i].Section = section
@@ -264,7 +267,11 @@ func (c fixRunCheck) problems(run ReviewRun, ref DispatchFindingReference) (prob
 	}
 	var successors []string
 	for _, other := range c.runs {
-		if !c.completed && other.PreviousRunID == run.RunID && !reviewRunAbandoned(other) {
+		if workflow.CoordinatorAllows(coordinatorevidence.SupersededFix{
+			Completed: c.completed,
+			Successor: other.PreviousRunID == run.RunID,
+			Abandoned: reviewRunAbandoned(other),
+		}) {
 			successors = append(successors, other.RunID)
 		}
 	}

@@ -3,6 +3,9 @@ package board
 import (
 	"context"
 	"slices"
+
+	"github.com/dualface/kander/v2/internal/statemachine/coordinatorevidence"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 // coordinatorWalk is what one member's chain says since its mirror was written.
@@ -42,7 +45,7 @@ func coordinatorChainPosition(l executionLedger, old CoordinatorMember) (uint64,
 	if old.StartAttempt != "" && !slices.ContainsFunc(l.chain, func(t ExecutionTransition) bool { return t.ToRecord == old.StartAttempt }) {
 		return 0, coordinatorError("observed start missing from retry lineage")
 	}
-	if old.AwaitingStart || old.Cycle == emptyCycle(l.task) {
+	if workflow.CoordinatorAllows(coordinatorevidence.LookupAttempt{Awaiting: old.AwaitingStart, EmptyCycle: old.Cycle == emptyCycle(l.task)}) {
 		for i, t := range l.chain {
 			if t.ToRecord == old.StartAttempt {
 				return uint64(i), nil
@@ -118,7 +121,15 @@ func coordinatorWalkChain(ctx context.Context, tx *Transaction, s Snapshot, old 
 	for _, t := range w.segment {
 		// A checkpoint from before the ledger can hold the cycle of a start that
 		// was only ever pending. Only the exact rollback revokes such a cursor.
-		if t.Kind == TransitionRollback && t.FromCycle == old.Cycle && t.ToCycle != old.Cycle && !old.AwaitingStart && (old.Review != nil || old.Dispatch != nil || old.DeliveryCommit != "") {
+		if workflow.CoordinatorAllows(coordinatorevidence.RollbackConflict{
+			Rollback:  t.Kind == TransitionRollback,
+			FromOld:   t.FromCycle == old.Cycle,
+			ToOld:     t.ToCycle == old.Cycle,
+			Awaiting:  old.AwaitingStart,
+			Review:    old.Review != nil,
+			Dispatch:  old.Dispatch != nil,
+			Delivered: old.DeliveryCommit != "",
+		}) {
 			return l, w, coordinatorError("rollback cannot replace confirmed cycle")
 		}
 	}
@@ -133,7 +144,7 @@ func coordinatorWalkChain(ctx context.Context, tx *Transaction, s Snapshot, old 
 		// Metadata is only an attempt: the mirror keeps the cycle it confirmed,
 		// and a first start keeps the unbound cycle until a durable result exists.
 		w.awaiting = true
-		if old.Cycle != cur.Cycle || old.AwaitingStart {
+		if !workflow.CoordinatorAllows(coordinatorevidence.RetainCycle{Same: old.Cycle == cur.Cycle, Awaiting: old.AwaitingStart}) {
 			w.cycle = empty
 		}
 	}
@@ -164,8 +175,8 @@ func mirrorUnrecorded(l executionLedger) []CoordinatorUnrecordedReclaim {
 // result. Any other member needs the exclusion record of that same move.
 func verifyTerminalExit(tx *Transaction, s Snapshot, l executionLedger) error {
 	id, result := s.Entry.TaskID, MetadataFrom(s.Text, FieldResult)
-	if s.Entry.State == "archived" && result == "completed" {
-		if MetadataFrom(s.Text, FieldFinishedAt) == "" {
+	if workflow.CoordinatorAllows(coordinatorevidence.CompletedArchive{Archive: s.Entry.State == "archived", Completed: result == "completed"}) {
+		if !HistoricalDelivery(s.Entry.State, s.Text) {
 			return coordinatorError("completed member has no finish time: " + id)
 		}
 		return nil
@@ -175,12 +186,16 @@ func verifyTerminalExit(tx *Transaction, s Snapshot, l executionLedger) error {
 		return err
 	}
 	if !excluded {
-		if len(l.chain) > l.synthesized {
+		if !workflow.CoordinatorAllows(coordinatorevidence.TerminalOriginal{Excluded: excluded, Durable: len(l.chain) > l.synthesized}) {
 			return coordinatorError("terminal member has no exclusion record: " + id)
 		}
 		return nil
 	}
-	if e.State != s.Entry.State || e.Result != result || e.Cycle != planCycle(s) {
+	if !workflow.CoordinatorAllows(coordinatorevidence.TerminalRecord{
+		State:  e.State == s.Entry.State,
+		Result: e.Result == result,
+		Cycle:  e.Cycle == planCycle(s),
+	}) {
 		return coordinatorError("member exclusion does not match the card: " + id)
 	}
 	return nil
@@ -246,7 +261,11 @@ func walkTerminalMember(ctx context.Context, tx *Transaction, s Snapshot, old Co
 	*hasRounds = true
 	last := rounds[len(rounds)-1]
 	m.Dispatch, m.DispatchSeq = mirrorDispatch(id, last), uint64(len(rounds))
-	if last.Completed != nil && (last.Cycle == "" || last.Cycle == m.Cycle) {
+	if workflow.CoordinatorAllows(coordinatorevidence.LastReceipt{
+		Completed: last.Completed != nil,
+		Legacy:    last.Cycle == "",
+		SameCycle: last.Cycle == m.Cycle,
+	}) {
 		m.DeliveryCommit = last.Completed.DeliveryCommit
 	}
 	return m, nil
@@ -263,7 +282,7 @@ func coordinatorAdvanceRounds(tx *Transaction, s Snapshot, m *CoordinatorMember,
 		if at < 0 {
 			return coordinatorError("unbound member lacks dispatch termination and release originals")
 		}
-		if d := rounds[at]; d.Input.Base != old.Dispatch.Base || d.Input.Kind != old.Dispatch.Kind {
+		if d := rounds[at]; !workflow.CoordinatorAllows(coordinatorevidence.RoundOriginal{Base: d.Input.Base == old.Dispatch.Base, Kind: d.Input.Kind == old.Dispatch.Kind}) {
 			return coordinatorError("released dispatch facts changed")
 		}
 		if err := coordinatorDispatchAdvance(tx, id, *old.Dispatch, rounds[at]); err != nil {
@@ -290,11 +309,11 @@ func coordinatorAdvanceRounds(tx *Transaction, s Snapshot, m *CoordinatorMember,
 			m.ReleasedDispatches = appendReference(m.ReleasedDispatches, ArtifactReference{id, dispatchPath(d.Input.ID, "release")})
 		case d.Settlement != nil:
 			m.ReleasedDispatches = appendReference(m.ReleasedDispatches, ArtifactReference{id, dispatchPath(d.Input.ID, "settlement")})
-		case i+1 < len(rounds) && coordinatorDispatchTerminal(d.State):
+		case workflow.CoordinatorAllows(coordinatorevidence.MaySkipRound{Successor: i+1 < len(rounds), Terminal: coordinatorDispatchTerminal(d.State)}):
 		default:
 			return coordinatorError("unbound member lacks dispatch termination and release originals")
 		}
-		if d.Completed != nil && d.Cycle == m.Cycle {
+		if workflow.CoordinatorAllows(coordinatorevidence.CurrentReceipt{Completed: d.Completed != nil, SameCycle: d.Cycle == m.Cycle}) {
 			m.DeliveryCommit = d.Completed.DeliveryCommit
 		}
 	}

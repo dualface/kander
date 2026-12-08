@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/dualface/kander/v2/internal/statemachine/coordinatorevidence"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 // DispatchAuthorReference preserves the original author and producer-owned ID.
@@ -100,19 +103,17 @@ func refuseBlockedWrapUp(tx *Transaction, in DispatchInput) error {
 // CheckDispatchEvidenceShape checks only the kind and binding structure. It reads no
 // board state; semantic validation still belongs to dispatch preparation.
 func CheckDispatchEvidenceShape(kind string, evidence DispatchEvidence) error {
-	switch kind {
-	case "fix":
-		if evidence.Fix == nil || evidence.WrapUp != nil {
-			return dispatchEvidenceError("fix binding required")
-		}
-	case "wrap-up":
-		if evidence.WrapUp == nil || evidence.Fix != nil {
-			return dispatchEvidenceError("wrap-up binding required")
-		}
-	case "sync":
-		if evidence != (DispatchEvidence{}) {
-			return dispatchEvidenceError("sync cannot carry fix/wrap-up evidence")
-		}
+	shape, _ := coordinatorevidence.Step(coordinatorevidence.State{}, coordinatorevidence.EvidenceShape{
+		Fix: kind == "fix", Wrap: kind == "wrap-up", Sync: kind == "sync",
+		HasFix: evidence.Fix != nil, HasWrap: evidence.WrapUp != nil,
+	}, coordinatorevidence.Params{})
+	switch shape.Shape {
+	case coordinatorevidence.ShapeMissingFix:
+		return dispatchEvidenceError("fix binding required")
+	case coordinatorevidence.ShapeMissingWrap:
+		return dispatchEvidenceError("wrap-up binding required")
+	case coordinatorevidence.ShapeUnexpected:
+		return dispatchEvidenceError("sync cannot carry fix/wrap-up evidence")
 	}
 	return nil
 }
@@ -209,7 +210,7 @@ func collectDispatchAuthors(tx *Transaction, run ReviewRun, findingID, task, ori
 		return "", t("board.dispatch_problem_finding_unassigned", label, task, who), nil
 	}
 	for _, record := range ledger.Records {
-		if record.TaskID != task || record.FindingID != findingID {
+		if !workflow.CoordinatorAllows(coordinatorevidence.AuthorSubject{Task: record.TaskID == task, Finding: record.FindingID == findingID}) {
 			continue
 		}
 		refs[key+"/"+record.RecordID] = DispatchAuthorReference{Finding: FindingRef{run.RunID, findingID}, RecordID: record.RecordID, Author: record.Author, Artifact: ArtifactReference{task, dispositionPath(record)}}
@@ -223,7 +224,11 @@ func collectDispatchAuthors(tx *Transaction, run ReviewRun, findingID, task, ori
 		if !ok {
 			return "", t("board.dispatch_problem_lineage_run_missing", label, item.Lineage.key()), nil
 		}
-		if previous.BatchID != run.BatchID || previous.Role != run.Role || !slices.Equal(previous.TaskIDs, run.TaskIDs) {
+		if !workflow.CoordinatorAllows(coordinatorevidence.FindingLineage{
+			Batch:   previous.BatchID == run.BatchID,
+			Role:    previous.Role == run.Role,
+			Members: slices.Equal(previous.TaskIDs, run.TaskIDs),
+		}) {
 			return "", t("board.dispatch_problem_lineage_foreign", label, item.Lineage.key()), nil
 		}
 		if _, problem, e = collectDispatchAuthors(tx, previous, item.Lineage.FindingID, task, origin, refs, seen); e != nil || problem != "" {

@@ -5,6 +5,9 @@ import (
 	"reflect"
 	"strconv"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/statemachine/coordinatorevidence"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 // DispatchExecution records the current epoch's acceptance budget. Legacy
@@ -43,7 +46,12 @@ func validateDispatchExecution(tx *Transaction, d Dispatch) error {
 	if e == nil {
 		return nil
 	}
-	if d.WrapUpAuthority != nil || e.Epoch != d.Authorization.Epoch || e.IssuedAt.IsZero() || !e.ConfirmBy.After(e.IssuedAt) {
+	if !workflow.CoordinatorAllows(coordinatorevidence.ExecutionDeadline{
+		WrapGrant: d.WrapUpAuthority != nil,
+		SameEpoch: e.Epoch == d.Authorization.Epoch,
+		Issued:    !e.IssuedAt.IsZero(),
+		Deadline:  e.ConfirmBy.After(e.IssuedAt),
+	}) {
 		return dispatchEvidenceError("execution deadline binding")
 	}
 	raw, err := tx.Read(d.Input.TaskID, dispatchPath(d.Input.ID, "execution-"+strconv.FormatUint(e.Epoch, 10)))
@@ -51,7 +59,13 @@ func validateDispatchExecution(tx *Transaction, d Dispatch) error {
 		return err
 	}
 	var original Dispatch
-	if json.Unmarshal([]byte(raw), &original) != nil || original.Authorization != d.Authorization || !reflect.DeepEqual(original.Input, d.Input) || !reflect.DeepEqual(original.Execution, e) {
+	decoded := json.Unmarshal([]byte(raw), &original) == nil
+	if !workflow.CoordinatorAllows(coordinatorevidence.ExecutionOriginal{
+		Decoded:       decoded,
+		Authorization: original.Authorization == d.Authorization,
+		Input:         reflect.DeepEqual(original.Input, d.Input),
+		Execution:     reflect.DeepEqual(original.Execution, e),
+	}) {
 		return dispatchEvidenceError("execution original mismatch")
 	}
 	return nil

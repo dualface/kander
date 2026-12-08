@@ -8,6 +8,8 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/statemachine/coordinatorevidence"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 func (p *project) groupWrite(scope receiptScope, operation, group string, request any, h holder, apply func(board.TransactionExtension) (board.CoordinatorCheckpoint, error)) outcome {
@@ -56,7 +58,7 @@ func (p *project) memberUnclaimed(member string) board.TransactionExtension {
 	return board.TransactionExtension{Before: func(*board.Transaction) error {
 		if _, found, err := p.readClaim(member); err != nil {
 			return err
-		} else if found {
+		} else if !workflow.CoordinatorAllows(coordinatorevidence.Unclaimed{Found: found}) {
 			return apiError(api.CodeBoardRejected, member+" has a server claim record, so it has started and cannot leave the group; archive or trash it, or use kander coordinator recover for a blocked member")
 		}
 		return nil

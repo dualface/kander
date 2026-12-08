@@ -7,14 +7,15 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/statemachine/coordinatorevidence"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 // A group coordinator writes the review evidence of review-state members
 // without the holders' confirmation when every condition of
-// coordinatorAuthority holds for the whole operation. The decision is not a
-// kernel event of its own: the group lease check is requireGroup (the group
-// kernel's require event), the member execution check is standing (the claim
-// kernel's standing event), and the rest are card and dispatch facts. See
+// coordinatorAuthority holds for the whole operation. CoordinatorEvidence
+// checks the scope, card and dispatch facts alongside the group lease and
+// execution claim kernels. See
 // docs/distributed-server.md "Review gate".
 
 // coordinatorBasis is the parsed Kander-Coordinator-Basis header of a request.
@@ -43,7 +44,12 @@ func coordinatorBasisOf(r *http.Request) *coordinatorBasis {
 	}
 	seen := map[string]bool{}
 	for _, member := range members {
-		if !api.ValidIdentity(member.TaskID) || member.Revision == 0 || member.Generation == 0 || seen[member.TaskID] {
+		if !workflow.CoordinatorAllows(coordinatorevidence.BasisMember{
+			Identity:   api.ValidIdentity(member.TaskID),
+			Revision:   member.Revision != 0,
+			Generation: member.Generation != 0,
+			Duplicate:  seen[member.TaskID],
+		}) {
 			return invalid("each member needs a distinct valid task ID, revision and generation")
 		}
 		seen[member.TaskID] = true
@@ -60,7 +66,7 @@ func (h holder) coordinatorConflict() error {
 	if h.basis == nil {
 		return nil
 	}
-	if h.publication != "" || h.members != nil || h.invalid != nil {
+	if !workflow.CoordinatorAllows(coordinatorevidence.ExclusiveProof{Publication: h.publication != "", Claims: h.members != nil, Invalid: h.invalid != nil}) {
 		return apiError(api.CodeInvalidRequest, "a coordinator basis cannot accompany a publication or multi-task claim proofs")
 	}
 	return h.basis.err
@@ -90,35 +96,53 @@ func coordinatorRefused(task, reason string) error {
 // dispatch reads a dispatch record and is nil inside a transaction, where the
 // revision check already fixes the card header the binding comes from.
 func (p *project) coordinatorAuthority(operation string, live []string, h holder, read func(string) (board.Snapshot, error), dispatch func(task, id string) (board.Dispatch, error)) (string, error) {
-	if operation == "review-disposition" {
+	if !workflow.CoordinatorAllows(coordinatorevidence.Operation{Disposition: operation == "review-disposition"}) {
 		return "", apiError(api.CodeHeldByOther, "a review disposition needs the card holder; the coordinator write authority does not cover it")
 	}
 	declared := make(map[string]api.PublicationMember, len(h.basis.members))
 	for _, member := range h.basis.members {
 		declared[member.TaskID] = member
 	}
-	if len(declared) != len(live) {
+	seen := make(map[string]bool, len(live))
+	allPresent, unique := true, true
+	for _, id := range live {
+		_, present := declared[id]
+		allPresent = allPresent && present
+		unique = unique && !seen[id]
+		seen[id] = true
+	}
+	if !workflow.CoordinatorAllows(coordinatorevidence.ExactMembers{
+		Nonempty:  len(live) != 0,
+		SameCount: len(h.basis.members) == len(live),
+		Present:   allPresent,
+		Unique:    unique,
+	}) {
 		return "", apiError(api.CodeEvidenceIncomplete, "the coordinator basis does not name exactly the live members of the operation")
 	}
 	snapshots := make(map[string]board.Snapshot, len(live))
 	group := ""
 	for _, id := range live {
-		if _, ok := declared[id]; !ok {
-			return "", apiError(api.CodeEvidenceIncomplete, "the coordinator basis does not name exactly the live members of the operation")
-		}
 		snapshot, err := read(id)
 		if err != nil {
 			return "", err
 		}
 		snapshots[id] = snapshot
-		switch cardGroup := board.TaskGroupFrom(snapshot.Text); {
+		cardGroup := board.TaskGroupFrom(snapshot.Text)
+		if workflow.CoordinatorAllows(coordinatorevidence.ReviewMember{
+			Review:    snapshot.Entry.State == "review",
+			Grouped:   cardGroup != "",
+			First:     group == "",
+			SameGroup: group == cardGroup,
+		}) {
+			group = cardGroup
+			continue
+		}
+		switch {
 		case snapshot.Entry.State != "review":
 			return "", coordinatorRefused(id, "the card is in "+snapshot.Entry.State+", not review")
 		case cardGroup == "":
 			return "", coordinatorRefused(id, "the card belongs to no task group")
-		case group == "":
-			group = cardGroup
-		case group != cardGroup:
+		default:
 			return "", coordinatorRefused(id, "the live members belong to different task groups")
 		}
 	}
@@ -127,7 +151,7 @@ func (p *project) coordinatorAuthority(operation string, live []string, h holder
 	}
 	for _, id := range live {
 		member, snapshot := declared[id], snapshots[id]
-		if snapshot.Revision != member.Revision {
+		if !workflow.CoordinatorAllows(coordinatorevidence.SameRevision{Same: snapshot.Revision == member.Revision}) {
 			return "", apiError(api.CodeRevisionConflict, "task "+id+" is at revision "+strconv.FormatUint(snapshot.Revision, 10)+", not the declared "+strconv.FormatUint(member.Revision, 10))
 		}
 		claim, found, err := p.readClaim(id)

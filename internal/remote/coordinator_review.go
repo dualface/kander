@@ -7,6 +7,8 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/statemachine/coordinatorevidence"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 // coordinatorAuthority returns the proof of a review write that the group
@@ -25,14 +27,22 @@ import (
 // it nor falls back to a joint publication, because the state it was decided
 // on has changed.
 func (s *Session) coordinatorAuthority(ctx context.Context, operation string, members []api.PublicationMember, shown map[string]api.Task) (*client.Claim, error) {
-	if operation == "review-disposition" || len(members) == 0 {
+	if !workflow.CoordinatorAllows(coordinatorevidence.CoordinatorScope{
+		Nonempty: len(members) != 0,
+		Write:    workflow.CoordinatorAllows(coordinatorevidence.Operation{Disposition: operation == "review-disposition"}),
+	}) {
 		return nil, nil
 	}
 	group := ""
 	for _, member := range members {
 		task := shown[member.TaskID]
 		cardGroup := board.TaskGroupFrom(task.Text)
-		if task.State != "review" || cardGroup == "" || group != "" && cardGroup != group {
+		if !workflow.CoordinatorAllows(coordinatorevidence.ReviewMember{
+			Review:    task.State == "review",
+			Grouped:   cardGroup != "",
+			First:     group == "",
+			SameGroup: group == cardGroup,
+		}) {
 			return nil, nil
 		}
 		group = cardGroup
@@ -40,7 +50,11 @@ func (s *Session) coordinatorAuthority(ctx context.Context, operation string, me
 		if err != nil {
 			return nil, err
 		}
-		if found && !credential.Lost && credential.Generation == member.Generation {
+		if workflow.CoordinatorAllows(coordinatorevidence.LocalHolder{
+			Found:          found,
+			Lost:           credential.Lost,
+			SameGeneration: credential.Generation == member.Generation,
+		}) {
 			return nil, nil
 		}
 	}
@@ -48,7 +62,7 @@ func (s *Session) coordinatorAuthority(ctx context.Context, operation string, me
 	if err != nil {
 		return nil, err
 	}
-	if !found || credential.Lost || credential.ResourceKind != "group" {
+	if !workflow.CoordinatorAllows(coordinatorevidence.GroupHolder{Found: found, Lost: credential.Lost, Group: credential.ResourceKind == "group"}) {
 		return nil, nil
 	}
 	for _, member := range members {
