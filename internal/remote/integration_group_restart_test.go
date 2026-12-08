@@ -2,6 +2,7 @@ package remote_test
 
 import (
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -43,6 +44,9 @@ func testGroupRestart(t *testing.T, cut integrationCut) {
 		t.Fatalf("withdrawn card: %+v", archived)
 	}
 	g.reviewContributors(t, 2)
+	for i := range 2 {
+		g.prepareCompletion(t, i)
+	}
 	deliveryGit(t, f.bare, "config", "core.logAllRefUpdates", "true")
 	refLog := func() []string {
 		return strings.Fields(deliveryGit(t, f.bare, "reflog", "show", "--format=%H", g.options.TargetRef))
@@ -95,6 +99,9 @@ func testGroupRestart(t *testing.T, cut integrationCut) {
 		t.Fatalf("persisted interruption changed: %+v -> %+v", before, restored)
 	}
 	checkRestartReceipts(t, g, restored, cut.phase == "integrated")
+	if cut.pushed && restored.Phase == "pushing" {
+		checkPrematureCompletion(t, g)
+	}
 	if cut.downtime > 0 && !cut.committed {
 		_, err := f.a.Integrate(ctx, f.first, g.options)
 		if !api.IsCode(err, api.CodeEvidenceIncomplete) || !strings.Contains(err.Error(), "observation is stale") {
@@ -112,6 +119,26 @@ func testGroupRestart(t *testing.T, cut integrationCut) {
 	checkCompletionReplay(t, g, final, archived)
 	if head, log := f.targetHead(), refLog(); head != f.commit || !slices.Equal(log, pushedLog) {
 		t.Fatalf("expected one target advance: head=%s log=%v", head, log)
+	}
+}
+
+func checkPrematureCompletion(t *testing.T, g *redeliverGroup) {
+	t.Helper()
+	ctx := t.Context()
+	for i := range 2 {
+		project, id := g.session(i).Project, g.ids[i]
+		before, err := project.Show(ctx, id)
+		if err != nil || before.State != "review" {
+			t.Fatalf("expected reviewed member: %+v %v", before, err)
+		}
+		_, err = project.Move(ctx, "", id, api.Move{State: "done", Result: "completed"}, g.owners[i].Claim())
+		if !api.IsCode(err, api.CodeNotFound) || !strings.Contains(err.Error(), "no published final integration") {
+			t.Fatalf("expected refusal for missing confirmation of %s: %v", id, err)
+		}
+		after, err := project.Show(ctx, id)
+		if err != nil || after.State != before.State || after.Revision != before.Revision || after.Text != before.Text {
+			t.Fatalf("premature completion changed %s: %+v %v", id, after, err)
+		}
 	}
 }
 
@@ -159,7 +186,7 @@ func checkCompletionReplay(t *testing.T, g *redeliverGroup, final api.Integratio
 	var done [2]api.Task
 	var moveKeys [2]string
 	for i := range done {
-		g.complete(t, i)
+		done[i] = g.moveDone(t, i)
 		select {
 		case moveKeys[i] = <-keys:
 		default:
@@ -168,21 +195,20 @@ func checkCompletionReplay(t *testing.T, g *redeliverGroup, final api.Integratio
 		if moveKeys[i] == "" {
 			t.Fatal("completion key missing")
 		}
-		card, err := f.b.Project.Show(ctx, g.ids[i])
-		if err != nil || card.State != "done" {
-			t.Fatalf("completion: %+v %v", card, err)
+		if done[i].OperationID == "" || !strings.Contains(done[i].Text, "- RESULT: completed") || done[i].MoveReceipt == nil {
+			t.Fatalf("incomplete move result: %+v", done[i])
 		}
-		done[i] = card
 	}
 	f.intercept = nil
 	replayed, err := f.a.Integrate(ctx, f.first, g.options)
-	if err != nil || replayed.Generation != final.Generation || replayed.Revision != final.Revision || replayed.Request.ExecutionID != final.Request.ExecutionID || replayed.ObservedTarget != f.commit {
+	if err != nil || !reflect.DeepEqual(replayed, final) {
 		t.Fatalf("replayed integration: %+v %v", replayed, err)
 	}
 	checkRestartReceipts(t, g, replayed, true)
 	for i, card := range done {
 		got, err := g.session(i).Project.Move(ctx, moveKeys[i], card.TaskID, api.Move{State: "done", Result: "completed"}, g.owners[i].Claim())
-		if err != nil || got.Revision != card.Revision || got.OperationID != card.OperationID {
+		if err != nil || got.TaskID != card.TaskID || got.State != card.State || got.Text != card.Text ||
+			got.Revision != card.Revision || got.OperationID != card.OperationID || !reflect.DeepEqual(got.MoveReceipt, card.MoveReceipt) {
 			t.Fatalf("replayed completion: %+v %v", got, err)
 		}
 	}

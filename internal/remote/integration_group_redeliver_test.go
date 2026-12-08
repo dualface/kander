@@ -67,8 +67,7 @@ func (g *redeliverGroup) session(i int) *remote.Session {
 }
 func (g *redeliverGroup) dir(i int) string { return []string{g.f.first, g.f.second, g.f.first}[i] }
 
-// complete moves member i to done on its current receipt.
-func (g *redeliverGroup) complete(t *testing.T, i int) {
+func (g *redeliverGroup) prepareCompletion(t *testing.T, i int) {
 	t.Helper()
 	session, id := g.session(i), g.ids[i]
 	g.owners[i].Worktree = g.dir(i)
@@ -82,9 +81,23 @@ func (g *redeliverGroup) complete(t *testing.T, i int) {
 	if _, err := session.Project.PutDocument(t.Context(), "", id, api.Document{Path: "report.md", Text: "Completed through a group integration.", ExpectedRevision: current.Revision}, g.owners[i].Claim()); err != nil {
 		t.Fatal(err)
 	}
-	if done, err := session.MoveTask(t.Context(), id, api.Move{State: "done", Result: "completed"}); err != nil || done.State != "done" {
+}
+
+// complete moves member i to done on its current receipt.
+func (g *redeliverGroup) complete(t *testing.T, i int) {
+	t.Helper()
+	g.prepareCompletion(t, i)
+	g.moveDone(t, i)
+}
+
+func (g *redeliverGroup) moveDone(t *testing.T, i int) api.Task {
+	t.Helper()
+	id := g.ids[i]
+	done, err := g.session(i).MoveTask(t.Context(), id, api.Move{State: "done", Result: "completed"})
+	if err != nil || done.State != "done" {
 		t.Fatalf("completion of %s: %+v %v", id, done, err)
 	}
+	return done
 }
 
 // takeOver releases member i and hands it to a new execution on host-b; the

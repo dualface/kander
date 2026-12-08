@@ -11,9 +11,9 @@ namespace KanderFormal.Proofs.GroupPushRecovery
 open KanderFormal Machines
 
 inductive Phase | reserved | pushing | integrated deriving DecidableEq, Repr
-inductive Call | idle | prepared | stale | received deriving DecidableEq, Repr
-inductive Op | interrupt | restart | expire | intent | push | prepare | confirm
-  | rejectStale | recoverReceipt | finishA | finishB | retry deriving DecidableEq, Repr
+inductive Call | idle | prepared | stale | failed | received deriving DecidableEq, Repr
+inductive Op | interrupt | restart | expire | intent | push | prepare | replay
+  | finishA | finishB deriving DecidableEq, Repr
 
 structure Snapshot where
   phase : Phase
@@ -89,6 +89,7 @@ private def finish (s : State) := (do
 structure Checks where
   intent : Bool
   confirm : Bool
+  staleRefused : Bool
   restart : Bool
   namedReceipt : Bool
   withdrawnReceipt : Bool
@@ -97,18 +98,18 @@ structure Checks where
 
 private def checks (p : Phase) : Checks :=
   match record p with
-  | none => ⟨false, false, false, false, false, false⟩
+  | none => ⟨false, false, false, false, false, false, false⟩
   | some s =>
-    ⟨(intent s).isSome, (confirm s true true).isSome,
+    ⟨(intent s).isSome, (confirm s true true).isSome, (confirm s true false).isNone,
       if flags s "status" (enumV 1) then act integ s "startup" [] == some s
       else flags s "status" (enumV 3),
       receipt s false, receipt s true, finish s⟩
 
 -- Reduce the production predicates once, without native evaluation axioms.
 private def table : Phase → Checks
-  | .reserved => ⟨true, false, true, false, false, false⟩
-  | .pushing => ⟨false, true, true, false, false, false⟩
-  | .integrated => ⟨false, false, true, true, false, true⟩
+  | .reserved => ⟨true, false, true, true, false, false, false⟩
+  | .pushing => ⟨false, true, true, true, false, false, false⟩
+  | .integrated => ⟨false, false, true, true, true, false, true⟩
 
 private theorem checked (p : Phase) : checks p = table p := by
   cases p <;> decide +kernel
@@ -117,8 +118,7 @@ theorem unobserved_or_stale_refused :
     ((record .pushing).bind (fun s => confirm s false true)) = none ∧
     ((record .pushing).bind (fun s => confirm s true false)) = none := by decide +kernel
 
-private def operations := [Op.interrupt, .restart, .expire, .intent, .push, .prepare, .confirm,
-  .rejectStale, .recoverReceipt, .finishA, .finishB, .retry]
+private def operations := [Op.interrupt, .restart, .expire, .intent, .push, .prepare, .replay, .finishA, .finishB]
 
 private def transition (k : Checks) (s : Snapshot) : Op → Option Snapshot
   | .interrupt => do guard s.online; return {s with online := false}
@@ -127,18 +127,28 @@ private def transition (k : Checks) (s : Snapshot) : Op → Option Snapshot
   | .intent => do guard (s.online && !s.targetAdvanced && k.intent); return {s with phase := .pushing}
   | .push => do guard (s.online && (s.phase == Phase.pushing) && !s.targetAdvanced); return {s with targetAdvanced := true}
   | .prepare => do
-    guard (s.online && (s.phase == Phase.pushing) && s.targetAdvanced && (s.call == Call.idle))
+    guard (s.online && (s.phase == Phase.pushing) && s.targetAdvanced &&
+      (s.call == Call.idle || s.call == Call.failed))
     return {s with call := .prepared}
-  | .confirm => do
-    guard (s.online && k.confirm && s.targetAdvanced && (s.call == Call.prepared))
-    return {s with phase := .integrated}
-  | .rejectStale => do
-    guard (s.online && (s.phase == Phase.pushing) && (s.call == Call.stale))
-    return {s with call := .idle}
-  | .recoverReceipt => do guard (s.online && k.namedReceipt); return {s with call := .received}
+  -- A saved confirmation is submitted again with its original key and input.
+  -- A transport failure preserves it. The service looks up a committed receipt
+  -- before checking ticket freshness. A known refusal must be journaled before
+  -- the client can obtain another ticket.
+  | .replay => do
+    match s.call with
+    | .idle | .failed => none
+    | .received => return s
+    | .prepared | .stale =>
+      if !s.online then return s
+      if k.namedReceipt then return {s with call := .received}
+      guard (s.phase == Phase.pushing && s.targetAdvanced)
+      if s.call == Call.stale then
+        guard k.staleRefused
+        return {s with call := .failed}
+      guard k.confirm
+      return {s with phase := .integrated}
   | .finishA => do guard (s.online && k.finish && !s.doneA); return {s with doneA := true}
   | .finishB => do guard (s.online && k.finish && !s.doneB); return {s with doneB := true}
-  | .retry => some s
 
 def next (s : Snapshot) := transition (checks s.phase) s
 private def fast (s : Snapshot) := transition (table s.phase) s
@@ -146,22 +156,24 @@ private def fast (s : Snapshot) := transition (table s.phase) s
 private theorem fast_eq : next = fast := by
   funext s; simp [next, fast, checked]
 
+private def membersDone (s : Snapshot) := s.doneA && s.doneB
+
 private def terminal (s : Snapshot) :=
-  (s.phase == Phase.integrated) && s.targetAdvanced && (s.call == Call.received) && s.doneA && s.doneB
+  (s.phase == Phase.integrated) && s.targetAdvanced && (s.call == Call.received) && membersDone s
 
 private def valid (s : Snapshot) :=
   match s.phase with
   | .reserved => !s.targetAdvanced && (s.call == Call.idle) && !s.doneA && !s.doneB
   | .pushing => !s.doneA && !s.doneB && (s.call != Call.received) && (s.targetAdvanced || (s.call == Call.idle))
-  | .integrated => s.targetAdvanced && (s.call != Call.idle)
+  | .integrated => s.targetAdvanced && (s.call != Call.idle) && (s.call != Call.failed)
 
 private def continuation (s : Snapshot) : List Op :=
   (if s.online then [] else [.restart]) ++
   (if (s.phase == Phase.reserved) then [.intent] else []) ++
   (if s.targetAdvanced then [] else [.push]) ++
   (if (s.phase == Phase.integrated) then [] else
-    (match s.call with | .stale => [.rejectStale, .prepare] | .idle => [.prepare] | _ => []) ++ [.confirm]) ++
-  (if (s.call == Call.received) then [] else [.recoverReceipt]) ++
+    (match s.call with | .stale => [.replay, .prepare] | .idle | .failed => [.prepare] | _ => []) ++ [.replay]) ++
+  (if (s.call == Call.received) then [] else [.replay]) ++
   (if s.doneA then [] else [.finishA]) ++ (if s.doneB then [] else [.finishB])
 
 inductive Reachable : Snapshot → Prop
@@ -170,7 +182,7 @@ inductive Reachable : Snapshot → Prop
 
 private def bits := [false, true]
 private def phases := [Phase.reserved, .pushing, .integrated]
-private def calls := [Call.idle, .prepared, .stale, .received]
+private def calls := [Call.idle, .prepared, .stale, .failed, .received]
 private def states : List Snapshot :=
   phases.flatMap fun p => bits.flatMap fun t => bits.flatMap fun u =>
     calls.flatMap fun c => bits.flatMap fun a => bits.map fun b => ⟨p, t, u, c, a, b⟩
@@ -272,10 +284,10 @@ private def discover (edge : Edge) : List Node := Id.run do
     frontier := layer.reverse
   return seen.reverse
 
--- Compute all states from which some suffix reaches a terminal state. This
+-- Compute all states from which some suffix reaches both completed members. This
 -- uses every allowed edge, independently of the constructive proof's strategy.
 private def firstDeadEnd (edge : Edge) (nodes : List Node) : Option (List Op) := Id.run do
-  let mut good := (nodes.filter (fun n => terminal n.state)).map Node.state
+  let mut good := (nodes.filter (fun n => membersDone n.state)).map Node.state
   for _ in [:nodes.length] do
     let previous := good
     for n in nodes do
@@ -285,20 +297,30 @@ private def firstDeadEnd (edge : Edge) (nodes : List Node) : Option (List Op) :=
     if good.length == previous.length then break
   return (nodes.find? (fun n => !good.contains n.state)).map fun n => n.prefixRev.reverse
 
--- Run the diagnostic even when a changed transition invalidates the proof.
--- With restart disabled after a successful push, the earliest unrecoverable
--- state takes three operations to reach and still admits retry indefinitely.
+-- Mutants exercise both lost recoverability and loss of a client response
+-- that leaves the contributors free to finish against committed receipts.
 #eval show IO Unit from do
   let nodes := discover next
   if let some path := firstDeadEnd next nodes then
     throw (IO.userError s!"group push recovery: shortest dead-end prefix {repr path}")
-  let broken : Edge := fun s op =>
+  let check (edge : Edge) (expected : Option (List Op)) : IO Unit := do
+    let observed := firstDeadEnd edge (discover edge)
+    unless observed == expected do
+      throw (IO.userError s!"group push recovery: expected {repr expected}, got {repr observed}")
+  let noRestart : Edge := fun s op =>
     if op == .restart && s.phase == Phase.pushing && s.targetAdvanced then none else next s op
-  let expected := [Op.intent, .push, .interrupt]
-  let observed := firstDeadEnd broken (discover broken)
-  unless observed == some expected do
-    throw (IO.userError s!"group push recovery: expected {repr expected}, got {repr observed}")
-  IO.println s!"group push recovery: {nodes.length} reachable snapshots; fault prefix {repr expected}"
+  let lostFailure : Edge := fun s op => do
+    let t ← next s op
+    return if op == .replay && t.call == Call.failed then s else t
+  let lostResponse : Edge := fun s op => do
+    let t ← next s op
+    return if op == .replay && t.call == Call.received then s else t
+  let restartPrefix := [Op.intent, .push, .interrupt]
+  let stalePrefix := [Op.intent, .push, .prepare, .expire]
+  check noRestart (some restartPrefix)
+  check lostFailure (some stalePrefix)
+  check lostResponse none
+  IO.println s!"group push recovery: {nodes.length} reachable snapshots; fault prefixes {repr restartPrefix}, {repr stalePrefix}"
 
 def audited := [``every_reachable_state_can_finish, ``effects_persist, ``archived_member_has_no_receipt,
   ``unobserved_or_stale_refused, ``effects_require_first_write, ``named_receipts_only_after_confirmation]
