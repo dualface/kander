@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/statemachine/completionevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/coordinatorevidence"
 	"github.com/dualface/kander/v2/internal/workflow"
 )
@@ -32,13 +33,18 @@ func (d Dispatch) AcceptBefore() time.Time {
 }
 
 func validDispatchExit(s Snapshot, exit WrapUpExitEvidence, now time.Time) bool {
-	return exit.CardRevision == s.Revision && exit.Session != "" &&
-		exit.Session == MetadataFrom(s.Text, FieldSession) &&
-		exit.Window == MetadataFrom(s.Text, FieldWindow) &&
-		exit.Owner == MetadataFrom(s.Text, FieldOwner) &&
-		exit.StartedAt == MetadataFrom(s.Text, FieldStartedAt) &&
-		!exit.ObservedAt.IsZero() && !exit.ObservedAt.After(now) &&
-		now.Sub(exit.ObservedAt) <= 30*time.Second
+	return workflow.CompletionAllows(completionevidence.ExitBinding{
+		Revision:    exit.CardRevision == s.Revision,
+		Session:     exit.Session != "",
+		SameSession: exit.Session == MetadataFrom(s.Text, FieldSession),
+		Window:      exit.Window == MetadataFrom(s.Text, FieldWindow),
+		Owner:       exit.Owner == MetadataFrom(s.Text, FieldOwner),
+		Started:     exit.StartedAt == MetadataFrom(s.Text, FieldStartedAt),
+	}) && workflow.CompletionAllows(completionevidence.ExitTime{
+		Dated:  !exit.ObservedAt.IsZero(),
+		Future: exit.ObservedAt.After(now),
+		Recent: now.Sub(exit.ObservedAt) <= 30*time.Second,
+	})
 }
 
 func validateDispatchExecution(tx *Transaction, d Dispatch) error {

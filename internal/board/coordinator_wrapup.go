@@ -6,7 +6,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/statemachine/completionevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/wrapupwitness"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 // WrapUpGitEvidence records that the Git facts of one wrap-up held once. It lives
@@ -48,7 +50,7 @@ func newWrapUpEvidence(d Dispatch, by string) WrapUpGitEvidence {
 // readWrapUpEvidence reports whether the wrap-up has its record, and checks the
 // structure of that record against the dispatch. Reconcile reads no Git here.
 func readWrapUpEvidence(tx *Transaction, group string, d Dispatch) (bool, error) {
-	if group == "" {
+	if !workflow.CompletionAllows(completionevidence.WitnessInput{Grouped: group != "", Bound: d.Input.Evidence.WrapUp != nil}) {
 		return false, nil
 	}
 	b, ok, err := tx.ReadGroup(group, wrapUpEvidenceName(d.Input.ID))
@@ -59,7 +61,18 @@ func readWrapUpEvidence(tx *Transaction, group string, d Dispatch) (bool, error)
 	if err = DecodeReviewJSON(b, &e); err != nil {
 		return true, err
 	}
-	if _, err = time.Parse(time.RFC3339Nano, e.VerifiedAt); err != nil || e.Schema != wrapUpEvidenceSchema || e.DispatchID != d.Input.ID || e.TaskID != d.Input.TaskID || e.Epoch != d.Authorization.Epoch || !reflect.DeepEqual(e.Integration, d.Input.Evidence.WrapUp.Git) || e.VerifiedBy != wrapUpVerifiedByCompletion && e.VerifiedBy != wrapUpVerifiedByReconcile {
+	_, err = time.Parse(time.RFC3339Nano, e.VerifiedAt)
+	if !workflow.CompletionAllows(completionevidence.WitnessSubject{
+		Dated:    err == nil,
+		Schema:   e.Schema == wrapUpEvidenceSchema,
+		Dispatch: e.DispatchID == d.Input.ID,
+		Task:     e.TaskID == d.Input.TaskID,
+		Epoch:    e.Epoch == d.Authorization.Epoch,
+	}) || !workflow.CompletionAllows(completionevidence.WitnessSource{
+		Same:       reflect.DeepEqual(e.Integration, d.Input.Evidence.WrapUp.Git),
+		Completed:  e.VerifiedBy == wrapUpVerifiedByCompletion,
+		Reconciled: e.VerifiedBy == wrapUpVerifiedByReconcile,
+	}) {
 		return true, dispatchEvidenceError("wrap-up Git evidence does not match its dispatch")
 	}
 	return true, nil
@@ -95,7 +108,7 @@ func wrapUpGitFacts(tx *Transaction, id string, d Dispatch) (CoordinatorGitFacts
 		return facts, err
 	}
 	for _, b := range plan.Batches {
-		if d.State == DispatchCompleted && !containsID(b.TaskIDs, id) {
+		if !workflow.CompletionAllows(completionevidence.WitnessBatch{Historical: d.State == DispatchCompleted, Member: containsID(b.TaskIDs, id)}) {
 			continue
 		}
 		var closure ReviewClosure
@@ -139,7 +152,12 @@ func verifyWrapUpCompletion(root string, entry Entry, o MoveOptions) (*wrapUpCom
 			return e
 		}
 		group := TaskGroupFrom(s.Text)
-		if d.Input.Kind != "wrap-up" || d.Input.Evidence.WrapUp == nil || d.State == DispatchCompleted || group == "" {
+		if !workflow.CompletionAllows(completionevidence.VerifyNewWrap{
+			Wrap:      d.Input.Kind == "wrap-up",
+			Binding:   d.Input.Evidence.WrapUp != nil,
+			Completed: d.State == DispatchCompleted,
+			Grouped:   group != "",
+		}) {
 			return nil
 		}
 		facts, e = wrapUpGitFacts(tx, entry.TaskID, d)

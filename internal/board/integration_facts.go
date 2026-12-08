@@ -3,7 +3,9 @@ package board
 import (
 	"slices"
 
+	"github.com/dualface/kander/v2/internal/statemachine/completionevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 // IntegrationScope locks review originals, execution facts and complete group
@@ -56,12 +58,12 @@ func activePlanBatches(tx *Transaction, task string) ([]ReviewPlanBatch, bool, e
 // batchesEmptyRange reports whether a non-empty active batch span is a same-SHA
 // no-delivery plan: every batch satisfies ReviewNoDelivery on the same full SHA.
 func batchesEmptyRange(batches []ReviewPlanBatch) bool {
-	if len(batches) == 0 {
+	if !workflow.CompletionAllows(completionevidence.NonemptySpan{Nonempty: len(batches) != 0}) {
 		return false
 	}
 	base := batches[0].Base
 	for _, b := range batches {
-		if !ReviewNoDelivery(b) || b.Base != base {
+		if !workflow.CompletionAllows(completionevidence.NoDeliverySpan{NoDelivery: ReviewNoDelivery(b), SameBase: b.Base == base}) {
 			return false
 		}
 	}

@@ -27,6 +27,13 @@ func TestUnplannedExclusionRequiresProducerBinding(t *testing.T) {
 			if _, err := ReviewRemainingMembers(w.root, []string{w.first, w.second}); err == nil || !strings.Contains(err.Error(), "exclusion does not match") {
 				t.Fatalf("remaining members accepted mismatched exclusion: %v", err)
 			}
+			err := WithTransaction(w.root, reviewScope([]string{w.first, w.second}, true), func(tx *Transaction) error {
+				_, err := ReviewRemainingMembersInTransaction(tx, []string{w.first, w.second})
+				return err
+			})
+			if err == nil || !strings.Contains(err.Error(), "exclusion does not match") {
+				t.Fatalf("transaction accepted mismatched exclusion: %v", err)
+			}
 			p, err := ReviewTaskProgress(w.root, w.second)
 			if err == nil || !strings.Contains(err.Error(), "exclusion does not match") || p.Status == "excluded" {
 				t.Fatalf("mismatched exclusion: %+v %v", p, err)

@@ -320,7 +320,7 @@ func PrepareReviewRunWithTransaction(root string, input ReviewInput, requirement
 		// A replay finishes a run for the members that remain.
 		cards, e := input.TaskIDs, error(nil)
 		if exists {
-			cards, e = withoutExcluded(tx, cards)
+			cards, e = ReviewRemainingMembersInTransaction(tx, cards)
 		}
 		if e != nil {
 			return e

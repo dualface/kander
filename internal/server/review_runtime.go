@@ -203,7 +203,7 @@ func (s *Server) reviewRuntimeRoutes(mux *routeTable) {
 				if err != nil {
 					return nil, err
 				}
-				guard := board.TransactionExtension{Before: func(tx *board.Transaction) error { return p.validateWriter(tx, writer) }}
+				guard := board.TransactionExtension{Tasks: slices.Sorted(maps.Keys(writer.Generations)), Before: func(tx *board.Transaction) error { return p.validateWriter(tx, writer) }}
 				return board.PublishReviewRunAtomic(p.board, id, guard, extension)
 			})
 		}

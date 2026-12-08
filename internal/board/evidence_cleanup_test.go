@@ -2,6 +2,7 @@ package board
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"testing"
 )
@@ -63,6 +64,32 @@ func TestGroupEvidenceSettlesAfterTheLastWrapUpRecord(t *testing.T) {
 	slices.Sort(want)
 	if !got.Settled || !slices.Equal(got.Done, want) {
 		t.Fatalf("settlement after the record: %+v", got)
+	}
+	// Even an existing witness cannot stand for a completed round whose
+	// original binding is no longer readable.
+	scope := LockScope{Tasks: []string{a}}
+	if err := WithTransaction(root, scope, func(tx *Transaction) error {
+		for _, name := range []string{"state", "intent"} {
+			path := dispatchPath(d.Input.ID, name)
+			raw, err := tx.Read(a, path)
+			if err != nil {
+				return err
+			}
+			var record Dispatch
+			if err := json.Unmarshal([]byte(raw), &record); err != nil {
+				return err
+			}
+			record.Input.Evidence.WrapUp = nil
+			if err := tx.Put(a, path, reviewJSON(record)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := groupSettlement(t, root); got.Settled {
+		t.Fatalf("a completed wrap-up without a binding settled the group: %+v", got)
 	}
 }
 

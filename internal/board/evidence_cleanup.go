@@ -3,6 +3,9 @@ package board
 import (
 	"context"
 	"slices"
+
+	"github.com/dualface/kander/v2/internal/statemachine/completionevidence"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 // GroupEvidenceSettlement says whether the Git evidence of a task group has no
@@ -35,18 +38,19 @@ func GroupEvidenceSettled(ctx context.Context, root, group string) (GroupEvidenc
 		return out, err
 	}
 	membership := scanned.GroupMembership()
-	if membership.ErrFor(group) != nil {
-		return out, nil
-	}
 	members := membership.Groups[group]
-	if len(members) == 0 {
+	if !workflow.CompletionAllows(completionevidence.KnownGroup{Readable: membership.ErrFor(group) == nil, Members: len(members) > 0}) {
 		return out, nil
 	}
 	for _, id := range members {
-		switch scanned.Entries[id].State {
-		case "done":
+		state := scanned.Entries[id].State
+		next, _ := completionevidence.Step(completionevidence.State{}, completionevidence.EvidenceMember{
+			Done: state == "done", Archive: state == "archived", Trash: state == "trash",
+		}, completionevidence.Params{})
+		switch next.Settlement {
+		case completionevidence.SettlementDone:
 			out.Done = append(out.Done, id)
-		case "archived", "trash":
+		case completionevidence.SettlementEnded:
 			out.Terminated = append(out.Terminated, id)
 		default:
 			return GroupEvidenceSettlement{}, nil
@@ -88,7 +92,7 @@ func wrapUpsWitnessed(tx *Transaction, group, id string) (bool, error) {
 		return false, err
 	}
 	for _, d := range rounds {
-		if d.Input.Kind != "wrap-up" || d.State != DispatchCompleted || d.Input.Evidence.WrapUp == nil {
+		if !workflow.CompletionAllows(completionevidence.NeedsWitness{Wrap: d.Input.Kind == "wrap-up", Completed: d.State == DispatchCompleted}) {
 			continue
 		}
 		recorded, err := readWrapUpEvidence(tx, group, d)

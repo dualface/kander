@@ -8,8 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/statemachine/completionevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 type ReviewPlanBatch struct {
@@ -585,19 +587,29 @@ func validatePreviousClosure(tx *Transaction, b ReviewBatch) error {
 	return nil
 }
 
-func noGitReviewBatch(base, target string, requirements map[string]string) bool {
-	if base != "N/A" || target != "N/A" || validateRequirements(requirements) != nil {
-		return false
-	}
+func hasRequiredReview(requirements map[string]string) bool {
 	for _, value := range requirements {
 		if value == "required" {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
+}
+
+func noGitReviewBatch(base, target string, requirements map[string]string) bool {
+	return workflow.CompletionAllows(completionevidence.NonGitBatch{
+		BaseNA:       base == "N/A",
+		TargetNA:     target == "N/A",
+		Requirements: validateRequirements(requirements) == nil,
+		Required:     hasRequiredReview(requirements),
+	})
 }
 func validReviewTargets(base, target string, requirements map[string]string) bool {
-	return validCommit(base) && validCommit(target) || noGitReviewBatch(base, target, requirements)
+	return workflow.CompletionAllows(completionevidence.TargetPair{
+		Base:   validCommit(base),
+		Target: validCommit(target),
+		Exempt: noGitReviewBatch(base, target, requirements),
+	})
 }
 
 // ReviewNeedsGit separates explicit non-Git N/A plans from commit-bound batches.
@@ -616,13 +628,10 @@ func CreateReviewPlanWithTransaction(root string, plan ReviewPlan, attest BatchA
 // closing it needs only a target that the client repository still holds, not a
 // HEAD that equals it. The explicit non-Git N/A batch is no such batch.
 func ReviewNoDelivery(b ReviewPlanBatch) bool {
-	if !validCommit(b.Base) || b.Base != b.TargetCommit || validateRequirements(b.Requirements) != nil {
-		return false
-	}
-	for _, value := range b.Requirements {
-		if value == "required" {
-			return false
-		}
-	}
-	return true
+	return workflow.CompletionAllows(completionevidence.NoDeliveryBatch{
+		Commit:       validCommit(b.Base),
+		Same:         b.Base == b.TargetCommit,
+		Requirements: validateRequirements(b.Requirements) == nil,
+		Required:     hasRequiredReview(b.Requirements),
+	})
 }
