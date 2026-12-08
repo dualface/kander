@@ -104,18 +104,18 @@
     ]
   },
   "rules_integration": "claude-import",
-  "large_model": "opus",
-  "small_model": "opus",
+  "large_model": "sonnet",
+  "small_model": "sonnet",
   "large_effort": "high",
   "small_effort": "medium",
-  "model": "opus",
+  "model": "sonnet",
   "effort": "high",
   "model_choices": [
     {"id": "fable[1m]", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+    {"id": "opus"},
     {"id": "opus[1m]", "efforts": ["low", "medium", "high", "xhigh", "max"]},
-    {"id": "sonnet[1m]", "efforts": ["low", "medium", "high", "xhigh", "max"]},
-    {"id": "haiku"},
-    {"id": "opus"}
+    {"id": "sonnet"},
+    {"id": "sonnet[1m]", "efforts": ["low", "medium", "high", "xhigh", "max"]}
   ],
   "effort_choices": ["low", "medium", "high", "xhigh", "max"]
 }

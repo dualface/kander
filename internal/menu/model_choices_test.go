@@ -19,11 +19,11 @@ func TestModelChoicesOrderForEveryPosition(t *testing.T) {
 	for _, position := range []switchPosition{executionPosition(), reviewPosition(), chatPosition()} {
 		t.Run(position.name, func(t *testing.T) {
 			s, _ := sessionWith(t, config.TargetScope, nil, nil)
-			position.setAgent(s, "codex")
-			typeModel(s, position, 0, "gpt-6-luna")
+			position.setAgent(s, "agy")
+			typeModel(s, position, 0, "gemini-4-carbon")
 			fields := position.fields(s)
-			want := []string{"", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5.6-sol", CustomChoiceValue}
-			efforts := []string{"", "low", "medium", "high", "xhigh", "max", CustomChoiceValue}
+			want := []string{"", "claude-opus-5-5", "claude-sonnet-5-5", "gemini-4-carbon", "gemini-4-neon", CustomChoiceValue}
+			efforts := []string{"", "low", "medium", "high", CustomChoiceValue}
 			if position.name == "review" {
 				// An empty role value inherits the reviewer's, so review offers no CLI default.
 				want, efforts = want[1:], efforts[1:]
@@ -38,7 +38,7 @@ func TestModelChoicesOrderForEveryPosition(t *testing.T) {
 			if (position.name != "review" && choices[0].Label != config.Text("config.cli_default")) || choices[len(choices)-1].Label != config.Text("menu.custom_value") {
 				t.Fatalf("labels=%v", choices)
 			}
-			// gpt-6-luna lists its own efforts, without ultra.
+			// gemini-4-carbon lists its own efforts, without xhigh.
 			if got := choiceValues(fields[1].Choices()); !slices.Equal(got, efforts) {
 				t.Fatalf("effort choices=%q", got)
 			}
@@ -51,7 +51,7 @@ func TestModelChoicesOrderForEveryPosition(t *testing.T) {
 			if model[len(model)-2] != "my-model" || slices.Index(model, "my-model") != len(model)-2 {
 				t.Fatalf("model choices=%q", model)
 			}
-			agentEfforts := []string{"", "low", "medium", "high", "xhigh", "max", "ultra", "turbo", CustomChoiceValue}
+			agentEfforts := []string{"", "low", "medium", "high", "xhigh", "turbo", CustomChoiceValue}
 			if position.name == "review" {
 				agentEfforts = agentEfforts[1:]
 			}
@@ -59,7 +59,7 @@ func TestModelChoicesOrderForEveryPosition(t *testing.T) {
 				t.Fatalf("effort choices=%q", got)
 			}
 			// The current effort survives a model change.
-			typeModel(s, position, 0, "gpt-6.2-sol")
+			typeModel(s, position, 0, "gemini-4-neon")
 			if got := position.fields(s)[1].Value(); got != "turbo" {
 				t.Fatalf("effort=%q", got)
 			}
@@ -81,7 +81,7 @@ func TestFieldsWithoutListsHaveNoChoices(t *testing.T) {
 	edit := func(cfg *config.Config) {
 		cfg.Agents = map[string]config.AgentDefinition{"my-claude": {Path: "claude", Dialect: "claude"}}
 	}
-	for _, agent := range []string{"devin", "my-claude"} {
+	for _, agent := range []string{"my-claude"} {
 		for _, position := range []switchPosition{executionPosition(), chatPosition()} {
 			t.Run(agent+"/"+position.name, func(t *testing.T) {
 				s, _ := sessionWith(t, config.TargetScope, edit, nil)

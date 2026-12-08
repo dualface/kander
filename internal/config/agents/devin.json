@@ -81,7 +81,10 @@
     ]
   },
   "rules_integration": "markdown-reference",
-  "large_model": "swe-2-max",
-  "small_model": "swe-2-max",
-  "model": "swe-2-max"
+  "large_model": "swe-2.1",
+  "small_model": "swe-2.1",
+  "model": "swe-2.1",
+  "model_choices": [
+    {"id": "swe-2.1"}
+  ]
 }

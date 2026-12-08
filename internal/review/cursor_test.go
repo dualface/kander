@@ -118,7 +118,7 @@ func TestCursorIsolationFlags(t *testing.T) {
 		t.Fatalf("argv=%v", argv)
 	}
 	assertArg(t, argv, "--add-dir", h.repoReal)
-	assertArg(t, argv, "--model", "cursor-grok-4.6-xhigh")
+	assertArg(t, argv, "--model", "grok-4.7-xhigh")
 	for _, banned := range []string{"--sandbox", "--mode", "--effort", "--force"} {
 		if contains(argv, banned) {
 			t.Fatalf("unexpected %s", banned)

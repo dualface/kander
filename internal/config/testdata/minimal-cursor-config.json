@@ -36,32 +36,32 @@
     "kanban": {
       "agy": {
         "large_effort": "high",
-        "large_model": "",
+        "large_model": "gemini-4-neon",
         "model": "",
         "small_effort": "medium",
-        "small_model": ""
+        "small_model": "gemini-4-neon"
       },
       "claude": {
         "large_effort": "high",
-        "large_model": "opus",
+        "large_model": "sonnet",
         "model": "",
         "small_effort": "medium",
-        "small_model": "opus"
+        "small_model": "sonnet"
       },
       "codex": {
         "large_effort": "high",
-        "large_model": "gpt-5.6-sol",
+        "large_model": "gpt-6.2-sol",
         "model": "",
         "small_effort": "medium",
-        "small_model": "gpt-5.6-sol"
+        "small_model": "gpt-6.2-sol"
       },
       "cursor": {
-        "large_model": "cursor-grok-4.6-xhigh",
-        "small_model": "cursor-grok-4.6-high"
+        "large_model": "grok-4.7-xhigh",
+        "small_model": "grok-4.7-high"
       },
       "devin": {
-        "large_model": "swe-2-max",
-        "small_model": "swe-2-max"
+        "large_model": "swe-2.1",
+        "small_model": "swe-2.1"
       },
       "droid": {
         "large_model": "",
@@ -96,21 +96,21 @@
     "review": {
       "agy": {
         "effort": "high",
-        "model": ""
+        "model": "gemini-4-neon"
       },
       "claude": {
         "effort": "high",
-        "model": "opus"
+        "model": "sonnet"
       },
       "codex": {
         "effort": "high",
-        "model": "gpt-5.6-sol"
+        "model": "gpt-6.2-sol"
       },
       "cursor": {
-        "model": "cursor-grok-4.6-xhigh"
+        "model": "grok-4.7-xhigh"
       },
       "devin": {
-        "model": "swe-2-max"
+        "model": "swe-2.1"
       },
       "droid": {
         "model": ""
@@ -156,21 +156,21 @@
     "chat": {
       "agy": {
         "effort": "high",
-        "model": ""
+        "model": "gemini-4-neon"
       },
       "claude": {
         "effort": "high",
-        "model": "opus"
+        "model": "sonnet"
       },
       "codex": {
         "effort": "high",
-        "model": "gpt-5.6-sol"
+        "model": "gpt-6.2-sol"
       },
       "cursor": {
-        "model": "cursor-grok-4.6-xhigh"
+        "model": "grok-4.7-xhigh"
       },
       "devin": {
-        "model": "swe-2-max"
+        "model": "swe-2.1"
       },
       "droid": {
         "model": ""

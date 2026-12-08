@@ -11,7 +11,7 @@ import (
 // Every built-in model default must be offered by the options panel, so the
 // panel never shows a built-in default as a foreign value.
 func TestModelChoicesCoverBuiltinDefaults(t *testing.T) {
-	listed := []string{"claude", "codex", "opencode", "grok", "pi", "cursor", "kimi", "agy"}
+	listed := []string{"claude", "codex", "opencode", "grok", "pi", "cursor", "devin", "kimi", "agy"}
 	for _, name := range ExecutionAgents {
 		emb, _ := embeddedByName(name)
 		choices := ModelChoices(name)
@@ -22,7 +22,11 @@ func TestModelChoicesCoverBuiltinDefaults(t *testing.T) {
 		for _, choice := range choices {
 			ids = append(ids, choice.ID)
 		}
-		// devin and droid have no list, so their fields stay free text.
+		// The panel keeps the definition order, so each list is sorted by ID.
+		if !slices.IsSorted(ids) {
+			t.Fatalf("%s: model_choices are not sorted: %v", name, ids)
+		}
+		// droid has no list, so its model field stays free text.
 		for _, model := range []string{emb.LargeModel, emb.SmallModel, emb.Model} {
 			if len(ids) > 0 && model != "" && !slices.Contains(ids, model) {
 				t.Fatalf("%s: default model %q is not in model_choices %v", name, model, ids)
@@ -43,14 +47,17 @@ func TestModelChoicesCoverBuiltinDefaults(t *testing.T) {
 }
 
 func TestEffortChoicesFollowTheModel(t *testing.T) {
-	if got := EffortChoices("codex", "gpt-6-luna"); !slices.Equal(got, []string{"low", "medium", "high", "xhigh", "max"}) {
+	if got := EffortChoices("agy", "gemini-4-carbon"); !slices.Equal(got, []string{"low", "medium", "high"}) {
 		t.Fatalf("listed model efforts=%v", got)
 	}
 	if got := EffortChoices("codex", "gpt-6.2-sol"); !slices.Contains(got, "ultra") {
 		t.Fatalf("listed model efforts=%v", got)
 	}
 	// A listed model without efforts and an unlisted model use the agent list.
-	for _, model := range []string{"gpt-5.6-sol", "someone-else", ""} {
+	if got := EffortChoices("claude", "sonnet"); !slices.Equal(got, []string{"low", "medium", "high", "xhigh", "max"}) {
+		t.Fatalf("listed model without efforts=%v", got)
+	}
+	for _, model := range []string{"someone-else", ""} {
 		if got := EffortChoices("codex", model); !slices.Equal(got, []string{"low", "medium", "high", "xhigh", "max", "ultra"}) {
 			t.Fatalf("%q: efforts=%v", model, got)
 		}

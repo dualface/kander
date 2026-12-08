@@ -153,7 +153,7 @@ func TestCustomAgentsModelsAndRepair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Models.Kanban["helper"]["large_model"] != "opus" || got.Models.Kanban["plain"] == nil {
+	if got.Models.Kanban["helper"]["large_model"] != "sonnet" || got.Models.Kanban["plain"] == nil {
 		t.Fatal(got.Models)
 	}
 	if len(AgentWarnings(got)) != 1 {

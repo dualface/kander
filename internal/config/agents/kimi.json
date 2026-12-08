@@ -102,9 +102,9 @@
   "small_model": "",
   "model": "",
   "model_choices": [
-    {"id": "k3-256k"},
-    {"id": "kimi-for-coding-highspeed"},
     {"id": "k3"},
-    {"id": "kimi-for-coding"}
+    {"id": "k3-256k"},
+    {"id": "kimi-for-coding"},
+    {"id": "kimi-for-coding-highspeed"}
   ]
 }

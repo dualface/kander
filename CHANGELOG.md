@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Change (v2, config) — The built-in model choices are trimmed and sorted by model ID: codex offers `gpt-6.2-astra` and `gpt-6.2-sol`; claude `fable[1m]`, `opus`, `opus[1m]`, `sonnet`, and `sonnet[1m]`; agy `claude-opus-5-5`, `claude-sonnet-5-5`, `gemini-4-carbon`, and `gemini-4-neon`; opencode `opencode-go/deepseek-v4.1-flash`, `opencode/gpt-6.2-astra`, `opencode/gpt-6.2-sol`, and `opencode/grok-4.7`; cursor `auto` and `grok-4.7-high`, `-medium`, and `-xhigh`; devin now offers `swe-2.1`. Default models change to `gpt-6.2-sol` for codex, `sonnet` for claude, `gemini-4-neon` for agy (previously the CLI default), `grok-4.7-xhigh` (small tasks `grok-4.7-high`) for cursor, and `swe-2.1` for devin. Models already saved in `config.json` or a project overlay are kept; a position that has no saved value takes the new default.
+
 ## v2.0.0-beta.15 — 2026-12-08
 
 - Fix (v2, install) — The install and upgrade wizard no longer offers to install Herdr when `herdr-core` is already available, even if Herdr, tmux, and luvus are absent.

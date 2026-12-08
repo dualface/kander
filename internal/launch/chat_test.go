@@ -213,7 +213,7 @@ func TestStartChatUsesChatModelNotKanbanLarge(t *testing.T) {
 	if !strings.Contains(command, "chat-only-model") || !strings.Contains(command, "low") {
 		t.Fatalf("chat argv missing dedicated model/effort: %s", command)
 	}
-	if strings.Contains(command, "kanban-large") || strings.Contains(command, "gpt-5.6-sol") {
+	if strings.Contains(command, "kanban-large") || strings.Contains(command, "gpt-6.2-sol") {
 		t.Fatalf("kanban large leaked into chat argv: %s", command)
 	}
 }

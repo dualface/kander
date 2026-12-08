@@ -39,21 +39,17 @@
   "rules_target": {"global": ".gemini/AGENTS.md", "project": "AGENTS.md"},
   "config_home": {"default": ".gemini", "fixed": true},
   "rules_integration": "markdown-reference",
-  "large_model": "",
-  "small_model": "",
+  "large_model": "gemini-4-neon",
+  "small_model": "gemini-4-neon",
   "large_effort": "high",
   "small_effort": "medium",
-  "model": "",
+  "model": "gemini-4-neon",
   "effort": "high",
   "model_choices": [
-    {"id": "gemini-4-neon", "efforts": ["low", "medium", "high", "xhigh"]},
-    {"id": "gemini-4-hydrogen", "efforts": ["low", "medium", "high", "xhigh"]},
-    {"id": "gemini-4-carbon", "efforts": ["low", "medium", "high"]},
-    {"id": "gemini-4-argon", "efforts": ["low", "medium", "high"]},
-    {"id": "gemini-3.8-flash", "efforts": ["low", "medium", "high"]},
     {"id": "claude-opus-5-5", "efforts": ["low", "medium", "high"]},
     {"id": "claude-sonnet-5-5", "efforts": ["low", "medium", "high"]},
-    {"id": "gpt-oss-120b", "efforts": ["medium"]}
+    {"id": "gemini-4-carbon", "efforts": ["low", "medium", "high"]},
+    {"id": "gemini-4-neon", "efforts": ["low", "medium", "high", "xhigh"]}
   ],
   "effort_choices": ["low", "medium", "high", "xhigh"]
 }
