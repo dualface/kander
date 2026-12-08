@@ -114,6 +114,35 @@ private def finishCard (s holder : State) (wrapped : Bool) (publishedGen : Val) 
   let fromState ← if wrapped then move reviewed 2 else pure reviewed
   move fromState 4
 
+-- If another submitted push wins after reservation, the successor observes
+-- the reviewed commit again. Its recorded intent is still ready to confirm.
+private def readyForConfirmation (reserved g : State) (contains : Bool) : Option State :=
+  if contains then pure reserved else pushIntent reserved g 2
+
+-- Bridge the external Git schedule to the production transitions. The
+-- observed target contains the reviewed commit in both reservation modes.
+def inFlightConfirmation (containedAtReservation : Bool) : Bool := (do
+  let g ← successorGroup
+  let previous ← replacementInput .beforePush
+  let replaced ← successorMember
+  let unchanged ← firstMember
+  let pub ← field replaced "gen"
+  let siblingPub ← field unchanged "gen"
+  let _ ← publication replaced pub
+  let _ ← publication unchanged siblingPub
+  guard (GroupPushRecovery.fixedContributor false == some true &&
+    GroupPushRecovery.fixedContributor true == some false)
+  let reserved ← reserve previous g 2 containedAtReservation
+  let ready ← readyForConfirmation reserved g containedAtReservation
+  guard ((confirm previous g 1).isNone && (confirm ready g 1).isNone)
+  let final ← confirm ready g 2
+  let doneA ← finishCard final replaced true pub
+  let doneB ← finishCard final unchanged false siblingPub
+  return fieldIs final "phase" (enumV 3) && fieldIs final "gen" (natV 2) &&
+    fieldIs final "auth" (natV 2) && fieldIs doneA "column" (enumV 4) &&
+    fieldIs doneB "column" (enumV 4) && !namedReceipt final false siblingPub siblingPub
+  ).getD false
+
 private structure Outcome where
   executions : Executions
   nextRecord : State
@@ -139,8 +168,8 @@ private def deliver (cut : Cut) : Option Outcome := do
     GroupPushRecovery.fixedContributor true == some false)
   let contained := priorAdvances == 1
   let reserved ← reserve previous g 2 contained
-  let (ready, advances) ← if contained then pure (reserved, priorAdvances)
-    else do pure (← pushIntent reserved g 2, priorAdvances + 1)
+  let ready ← readyForConfirmation reserved g contained
+  let advances := if contained then priorAdvances else priorAdvances + 1
   let reservedRows := publish original .successor reserved
   let readyRows := publish reservedRows .successor ready
   let s ← confirm (← readyRows .successor) g 2

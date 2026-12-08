@@ -35,7 +35,7 @@ func (f *integrationFixture) targetLog(ref string) []string {
 	return strings.Fields(deliveryGit(f.t, f.bare, "reflog", "show", "--format=%H", ref))
 }
 
-func interruptReviewedGroup(t *testing.T, g *redeliverGroup, cut integrationCut, observe func(string, api.IntegrationCommand)) (api.Task, api.Integration, []string) {
+func prepareReviewedGroup(t *testing.T, g *redeliverGroup) (api.Task, []string) {
 	t.Helper()
 	ctx, f := t.Context(), g.f
 	archived, err := f.a.Project.Move(ctx, "", g.ids[2], api.Move{State: "archived", Result: "cancelled", Reason: "member withdrawn", Decision: "fixture decision"}, g.owners[2].Claim())
@@ -50,7 +50,13 @@ func interruptReviewedGroup(t *testing.T, g *redeliverGroup, cut integrationCut,
 		g.prepareCompletion(t, i)
 	}
 	deliveryGit(t, f.bare, "config", "core.logAllRefUpdates", "true")
-	initialLog := f.targetLog(g.options.TargetRef)
+	return archived, f.targetLog(g.options.TargetRef)
+}
+
+func interruptReviewedGroup(t *testing.T, g *redeliverGroup, cut integrationCut, observe func(string, api.IntegrationCommand)) (api.Task, api.Integration, []string) {
+	t.Helper()
+	ctx, f := t.Context(), g.f
+	archived, initialLog := prepareReviewedGroup(t, g)
 	pushedLog := append([]string{f.commit}, initialLog...)
 	var enabled atomic.Bool
 	enabled.Store(true)
@@ -63,7 +69,7 @@ func interruptReviewedGroup(t *testing.T, g *redeliverGroup, cut integrationCut,
 		interrupted.Store(true)
 		return true
 	}
-	_, err = f.a.Integrate(ctx, f.first, g.options)
+	_, err := f.a.Integrate(ctx, f.first, g.options)
 	if err == nil || !interrupted.Load() {
 		t.Fatalf("did not interrupt %s: %v", cut.action, err)
 	}

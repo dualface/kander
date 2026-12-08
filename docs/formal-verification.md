@@ -201,7 +201,21 @@ Each case closes the service and opens a new instance on the same directory. The
 
 In `TestGroupDeliveryLeaseHandoff`, the original process stops at the selected boundary. The test advances the running service's clock, claims the coordinator from the second host, and retries each unfinished operation before replacing the target generation. In the committed cut the old client stays offline through replacement and service restart. Its first retry must issue a GET for the old execution and return its full original result. The Lean witness reads both identities from the final execution table. The test separately checks the original HTTP key. The member explicitly releases its old execution, is taken over, republishes the same reviewed commit in a sync round and completes through a wrap-up bound to the new receipt. The other member completes on its own receipt. Every cut checks both card outcomes, the archived card and absence of its receipt, exact stored results for committed calls, refusal of the former member's move, and one actual advance in the bare target's reflog.
 
-These are finite witnesses for one authorized handoff from each named cut. They assume a reachable remote, stable reviewed content and roster, intact records and sufficient generation/revision space. The predecessor has stopped or retries through the service. A Git command already in flight at the instant of takeover, concurrent unrelated ref writes, repeated handoffs and progress under infinite interruptions are outside these witnesses.
+These are finite witnesses for one authorized handoff from each named cut. They assume a reachable remote, stable reviewed content and roster, intact records and sufficient generation/revision space. The predecessor has stopped or retries through the service. The following check starts while the predecessor’s Git command is still running.
+
+### Takeover while Git is applying a group delivery
+
+One coordinator takes over while the bare remote holds the original compare-and-swap from the base to the reviewed commit. Both clients deliver that same commit. The remote compares the expected OID when it updates the target. `InFlightPush.advances_match_ref` proves that, after every finite sequence of modeled actions, the ref has advanced zero times at the base and exactly once at the reviewed commit. `every_prefix_can_finish` supplies a continuation for each such prefix that settles the old command and completes both contributing cards through the successor. It uses the production lease, confirmation, publication, receipt and card transitions for both successor reservation modes. The scheduling actions cover the old write, the successor observing containment or submitting its write, the successor write taking effect or losing the comparison, and confirmation. Disabled or repeated actions leave the model in its current state.
+
+`TestGroupDeliveryWithPushInFlight` holds the actual receive-pack processes at the bare repository’s pre-receive hook. It checks the old and new OIDs received, releases each writer explicitly and reads Git’s report-status packets for that clone.
+
+| Order at the remote | Git result | Service outcome |
+| --- | --- | --- |
+| Old push lands before the successor inspects the target | Old succeeds. The successor sends no target update. | The old confirmation is refused on its coordinator lease. The successor confirms containment. |
+| Both pushes have arrived, old lands first | Old succeeds. Git rejects the successor’s stale expected OID. | The successor re-observes the reviewed commit and confirms its own pending integration. |
+| Both pushes have arrived, successor lands first | Successor succeeds. Git rejects the old expected OID. | The successor confirms before the old operation returns. Its record and member receipts survive that return. |
+
+Once the target execution has been replaced, the old client observes the change and returns its recovery-required error. Each case checks one actual reflog advance, both contributors completing on the successor integration with their respective task generations, and the archived member retaining its state without a receipt. The proof gives an available completion path under a responsive service and Git. Unrelated target commits, repeated coordinator replacements and an indefinitely blocked process need separate analyses.
 
 ## Adding a State Machine
 
