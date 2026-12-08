@@ -44,7 +44,7 @@ type TerminalTools struct {
 }
 
 func (t TerminalTools) NeedsHerdrInstall() bool {
-	return !t.Herdr.Available() && t.Herdr.OffPath == "" && !t.Tmux.Available() && !t.Luvus.Available()
+	return !t.Herdr.Installed() && !t.Tmux.Available() && !t.Luvus.Available() && !t.HerdrCore.Available()
 }
 
 func defaultToolBinary(name string) string {

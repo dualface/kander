@@ -12,19 +12,22 @@ import (
 
 func TestTerminalToolsProbe(t *testing.T) {
 	for _, tc := range []struct {
-		name, herdr, tmux string
-		wantInstall       bool
+		name, herdr, tmux, hc string
+		wantInstall           bool
 	}{
-		{"missing", "", "", true},
-		{"herdr", "echo herdr-version", "", false},
-		{"tmux", "", "echo tmux-version", false},
-		{"broken", "exit 1", "exit 1", true},
-		{"empty", "exit 0", "exit 0", true},
+		{"missing", "", "", "", true},
+		{"herdr", "echo herdr-version", "", "", false},
+		{"tmux", "", "echo tmux-version", "", false},
+		{"herdr-core-not-running", "", "", "echo hc-version", false},
+		{"broken", "exit 1", "exit 1", "", true},
+		{"broken-herdr-core", "", "", "exit 1", true},
+		{"empty", "exit 0", "exit 0", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			t.Setenv("PATH", h.fakeBin)
-			for name, script := range map[string]string{"herdr": tc.herdr, "tmux": tc.tmux} {
+			t.Setenv("HC_SOCKET", filepath.Join(h.root, "absent.sock"))
+			for name, script := range map[string]string{"herdr": tc.herdr, "tmux": tc.tmux, "hc": tc.hc} {
 				if script != "" {
 					flag := "--version"
 					if name == "tmux" {
@@ -37,6 +40,22 @@ func TestTerminalToolsProbe(t *testing.T) {
 				t.Fatalf("tools=%+v, want recommendation=%v", got, tc.wantInstall)
 			}
 		})
+	}
+}
+
+func TestDoctorDoesNotRecommendHerdrWhenHerdrCoreIsRunning(t *testing.T) {
+	h := newHarness(t)
+	h.installFake(false)
+	h.fakeCommand("hc", fakeHC)
+	h.setenv("HC_SOCKET", listenCore(t))
+	h.writeConfig(defaultPayload(map[string]any{"launcher": "foreground", "language": "en", "welcome_complete": true}))
+
+	code, _, out := h.run("doctor")
+	if code != 0 || !strings.Contains(out, "herdr-core: running") {
+		t.Fatalf("doctor did not detect a running herdr-core: code=%d output=%s", code, out)
+	}
+	if strings.Contains(out, HerdrInstallCommand()) {
+		t.Fatalf("doctor recommended installing herdr with herdr-core running: %s", out)
 	}
 }
 
