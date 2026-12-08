@@ -505,6 +505,22 @@ func ExecutionAgentsInUse(cfg *Config) []string {
 	return out
 }
 
+// sharedOnlyModelKeys names the size models that a saved kanban entry leaves out
+// while it writes the legacy shared model. Their built-in defaults must stay
+// empty, so that KanbanModelFor falls back to the shared value.
+func sharedOnlyModelKeys(saved map[string]any) []string {
+	if shared, _ := saved["model"].(string); shared == "" {
+		return nil
+	}
+	var keys []string
+	for _, scale := range TaskScales {
+		if _, ok := saved[scale+"_model"]; !ok {
+			keys = append(keys, scale+"_model")
+		}
+	}
+	return keys
+}
+
 func validateModels(raw any, probe *Config) (Models, error) {
 	models := DefaultModels()
 	customModelDefaults(probe.Agents, &models)
@@ -597,6 +613,12 @@ func validateModels(raw any, probe *Config) (Models, error) {
 					return Models{}, agentDefinitionError("models.review_roles."+agent+"."+field, Text("config.agent_name"))
 				}
 				fields[field] = text
+			}
+			// An agent without a shared model field ignores the saved key.
+			if _, shared := fields["model"]; shared && section.name == "kanban" {
+				for _, key := range sharedOnlyModelKeys(entry) {
+					fields[key] = ""
+				}
 			}
 		}
 	}

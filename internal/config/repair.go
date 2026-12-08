@@ -175,6 +175,7 @@ func repairValues(raw any) (*Config, error) {
 	FoldLegacyReviewRoleKeys(provided)
 	seedOmittedSections(root, provided)
 	recoverConfigFields(root, provided, root)
+	keepSharedKanbanModels(root, provided)
 	fillMissingChatRaw(root, provided)
 	cfg, err := Validate(root)
 	if err != nil {
@@ -185,6 +186,28 @@ func repairValues(raw any) (*Config, error) {
 	cfg.UnusableAgents, cfg.UnusablePolicy = defaults.UnusableAgents, defaults.UnusablePolicy
 	pruneUnusableModels(&cfg.Models, cfg)
 	return cfg, nil
+}
+
+// keepSharedKanbanModels clears the default size models that recovery left beside
+// a saved legacy shared model; see sharedOnlyModelKeys.
+func keepSharedKanbanModels(root, provided map[string]any) {
+	models, _ := asObject(provided["models"])
+	saved, _ := asObject(models["kanban"])
+	repairedModels, _ := asObject(root["models"])
+	repaired, _ := asObject(repairedModels["kanban"])
+	defaults := DefaultModels().Kanban
+	for agent, raw := range saved {
+		entry, _ := asObject(raw)
+		target, ok := asObject(repaired[agent])
+		// An agent without a shared model field ignores the saved key. Only the
+		// defaults tell: recovery copies the saved key into root either way.
+		if _, shared := defaults[agent]["model"]; !ok || !shared {
+			continue
+		}
+		for _, key := range sharedOnlyModelKeys(entry) {
+			target[key] = ""
+		}
+	}
 }
 
 // omittedSections lists the JSON names of the Config sections whose encoding drops

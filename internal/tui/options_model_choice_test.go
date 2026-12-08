@@ -94,24 +94,29 @@ func TestModelSelectChoosesListedModelAndEffortsFollow(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
 	cfg.KanbanAgents["large"] = "agy"
+	cfg.Models.Kanban["agy"]["large_effort"] = "medium"
 	_, panel := openPanel(t, cfg)
 	pumpPanel(panel, panel.dispatch(sectionExecution))
 	focusModel(t, panel, "kanban", "large_model")
 	// gemini-4-carbon is listed before gemini-4-neon.
 	drivePanel(panel, keyMsg("left"))
 	entry := panel.session.Config.Models.Kanban["agy"]
-	if entry["large_model"] != "gemini-4-carbon" || entry["large_effort"] != "high" {
+	if entry["large_model"] != "gemini-4-carbon" || entry["large_effort"] != "medium" {
 		t.Fatalf("entry=%v", entry)
 	}
 	if !strings.Contains(pageView(panel), "← gemini-4-carbon →") {
 		t.Fatalf("view:\n%s", pageView(panel))
 	}
-	// gemini-4-carbon stops at high, so one step right from high is the custom
-	// option; the agent list would offer xhigh there. The rebuild kept focus on
-	// the model.
+	// A listed effort applies directly. gemini-4-carbon stops at high, so the step
+	// after high is the custom option; the agent list would offer xhigh there.
+	// The rebuild kept focus on the model.
 	drivePanel(panel, keyMsg("down"))
 	if _, effort := modelAt(t, panel, "kanban", "large_effort"); panel.form.GetFocusedField() != effort {
 		t.Fatal("focus did not stay on the model across the rebuild")
+	}
+	drivePanel(panel, keyMsg("right"))
+	if entry["large_effort"] != "high" || panel.custom != nil {
+		t.Fatalf("effort=%q custom=%v", entry["large_effort"], panel.custom)
 	}
 	drivePanel(panel, keyMsg("right"))
 	if panel.custom == nil || entry["large_effort"] != "high" {
