@@ -66,3 +66,31 @@ func TestFixRefusesFutureRunInPreparationAndReconcile(t *testing.T) {
 		t.Fatalf("blocked reconcile changed the round or the card: %v", err)
 	}
 }
+
+func TestFixRunChronologyWithRepeatedTargets(t *testing.T) {
+	useEnglish(t)
+	run := ReviewRun{ReviewInput: ReviewInput{RunID: "run", Commit: "r", TaskIDs: []string{"task"}}}
+	ref := DispatchFindingReference{FindingRef: FindingRef{RunID: "run", FindingID: "finding"}}
+	for _, tc := range []struct {
+		name    string
+		targets []string
+		base    string
+		want    string
+	}{
+		{"base on both sides", []string{"b", "r", "b"}, "b", ""},
+		{"run on both sides", []string{"r", "b", "r"}, "b", ""},
+		{"equal positions", []string{"b", "r", "r"}, "r", ""},
+		{"all base occurrences precede run", []string{"b", "b", "r"}, "b", "not at or after"},
+		{"base absent", []string{"r", "r"}, "b", "not at or after"},
+		{"run absent", []string{"b", "b"}, "b", "not on the advance chain"},
+		{"chain unavailable", nil, "b", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := fixRunCheck{in: DispatchInput{TaskID: "task", Base: tc.base}, targets: tc.targets}
+			got := check.problems(run, ref)
+			if tc.want == "" && len(got) != 0 || tc.want != "" && (len(got) != 1 || !strings.Contains(got[0], tc.want)) {
+				t.Fatalf("unexpected chronology diagnostics: %v (want %q)", got, tc.want)
+			}
+		})
+	}
+}

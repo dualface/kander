@@ -9,10 +9,26 @@ private def a := Expr.arg
 private def guardEvent (name : String) (args : List String) (guard : Expr) : EventDecl :=
   { name, args := args.map fun n => ⟨n, .scalar .bool⟩, guard, assigns := [] }
 
+/-- Go bound parameters are 32 bits wide. Represent each one-based position with two
+words so every Go slice index fits. Both words zero denotes absence. -/
+def fixRunBinding : EventDecl where
+  name := "fixRunBinding"
+  args := [⟨"chainKnown", .scalar .bool⟩, ⟨"runHigh", .scalar (.nat "maxWord")⟩,
+    ⟨"runLow", .scalar (.nat "maxWord")⟩, ⟨"baseHigh", .scalar (.nat "maxWord")⟩,
+    ⟨"baseLow", .scalar (.nat "maxWord")⟩, ⟨"predecessor", .scalar .bool⟩, ⟨"member", .scalar .bool⟩]
+  guard := .boolLit true
+  assigns := [("chain", .ite (.not (.arg "chainKnown")) (.enumLit "chain" "valid")
+    (.ite (.and (.cmp .eq (.arg "runHigh") (.natLit 0)) (.cmp .eq (.arg "runLow") (.natLit 0)))
+      (.enumLit "chain" "offChain")
+      (.ite (.or (.cmp .lt (.arg "runHigh") (.arg "baseHigh"))
+        (.and (.cmp .eq (.arg "runHigh") (.arg "baseHigh")) (.cmp .le (.arg "runLow") (.arg "baseLow"))))
+        (.enumLit "chain" "valid") (.enumLit "chain" "afterBase")))),
+    ("predecessor", .arg "predecessor"), ("member", .arg "member")]
+
 def coordinatorEvidenceMachine : Machine where
   name := "coordinatorevidence"
   enums := [⟨"chain", ["valid", "offChain", "afterBase"]⟩, ⟨"removal", ["allow", "state", "started", "mirror", "dispatch", "execution", "rounds", "reviews", "plan", "excluded"]⟩, ⟨"recovery", ["refuse", "reset", "confirm"]⟩, ⟨"shape", ["valid", "missingFix", "missingWrap", "unexpected"]⟩]
-  params := []
+  params := ["maxWord"]
   fields := [⟨"chain", .scalar (.enum "chain"), enumV 0⟩, ⟨"predecessor", .scalar .bool, boolV false⟩, ⟨"member", .scalar .bool, boolV false⟩, ⟨"removal", .scalar (.enum "removal"), enumV 0⟩, ⟨"recovery", .scalar (.enum "recovery"), enumV 0⟩, ⟨"shape", .scalar (.enum "shape"), enumV 0⟩]
   events := [
     { guardEvent "removalHistory" ["current", "transition", "rounds", "reviews", "plan", "excluded"] (.boolLit true) with
@@ -25,11 +41,7 @@ def coordinatorEvidenceMachine : Machine where
     guardEvent "fixBatchMember" ["member"] (a "member"),
     guardEvent "fixReferences" ["nonempty"] (a "nonempty"),
     guardEvent "lookupFixRun" ["found", "sameBatch"] (.or (.not (a "found")) (a "sameBatch")),
-    { guardEvent "fixRunBinding" ["chainKnown", "recorded", "baseAtOrAfter", "predecessor", "member"] (.boolLit true) with
-      assigns := [("chain", .ite (.not (a "chainKnown")) (.enumLit "chain" "valid")
-        (.ite (.not (a "recorded")) (.enumLit "chain" "offChain")
-          (.ite (a "baseAtOrAfter") (.enumLit "chain" "valid") (.enumLit "chain" "afterBase")))),
-        ("predecessor", a "predecessor"), ("member", a "member")] },
+    fixRunBinding,
     guardEvent "removalRequest" ["group", "revision", "epoch", "decision", "reason"]
       (.and (a "group") (.and (a "revision") (.and (a "epoch") (.and (a "decision") (a "reason"))))),
     guardEvent "sameRevision" ["same"]

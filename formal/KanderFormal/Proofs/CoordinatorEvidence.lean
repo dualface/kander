@@ -104,16 +104,51 @@ theorem removal_history (current transition rounds reviews plan excluded : Bool)
         else if plan then 8 else if excluded then 9 else 0)) := by
   cases current <;> cases transition <;> cases rounds <;> cases reviews <;> cases plan <;> cases excluded <;> rfl
 
-theorem fix_original (known recorded afterBase prev member : Bool) :
-    choice "chain" "fixRunBinding" [known, recorded, afterBase, prev, member] =
-      some (enumV (if !known then 0 else if !recorded then 1 else if afterBase then 0 else 2)) ∧
-    choice "predecessor" "fixRunBinding" [known, recorded, afterBase, prev, member] = some (boolV prev) ∧
-    choice "member" "fixRunBinding" [known, recorded, afterBase, prev, member] = some (boolV member) := by
-  cases known <;> cases recorded <;> cases afterBase <;> cases prev <;> cases member <;> decide
+private theorem find_binding : M.findEvent "fixRunBinding" = some fixRunBinding := rfl
+private theorem chain_ctors : M.ctorsOf "chain" = some ["valid", "offChain", "afterBase"] := rfl
+
+private theorem initial_fields (p : Params) : initial M p =
+    [("chain", enumV 0), ("predecessor", boolV false), ("member", boolV false),
+     ("removal", enumV 0), ("recovery", enumV 0), ("shape", enumV 0)] := rfl
+private theorem chain_ty : M.fieldTy "chain" = some (.scalar (.enum "chain")) := rfl
+private theorem predecessor_ty : M.fieldTy "predecessor" = some (.scalar .bool) := rfl
+private theorem member_ty : M.fieldTy "member" = some (.scalar .bool) := rfl
+private theorem chain_size : M.enumSize "chain" = some 3 := rfl
+
+private def wordPosition (high low : Nat) := high * 4294967296 + low
+
+theorem fix_original (p : Params) (known prev member : Bool) (rh rl bh bl : Nat)
+    (hrh : rh ≤ p "maxWord") (hrl : rl ≤ p "maxWord") (hbh : bh ≤ p "maxWord") (hbl : bl ≤ p "maxWord")
+    (rw : rl < 4294967296) (bw : bl < 4294967296) :
+    let next := (run M p (initial M p) ⟨"fixRunBinding",
+      [boolV known, natV rh, natV rl, natV bh, natV bl, boolV prev, boolV member]⟩).1
+    lookup "chain" next = some (enumV (if !known then 0 else if wordPosition rh rl = 0 then 1
+      else if wordPosition rh rl ≤ wordPosition bh bl then 0 else 2)) ∧
+    lookup "predecessor" next = some (boolV prev) ∧ lookup "member" next = some (boolV member) := by
+  have zero : wordPosition rh rl = 0 ↔ rh = 0 ∧ rl = 0 := by unfold wordPosition; omega
+  have order : wordPosition rh rl ≤ wordPosition bh bl ↔ rh < bh ∨ rh = bh ∧ rl ≤ bl := by
+    unfold wordPosition; omega
+  simp only [zero, order]
+  cases known <;> by_cases z : rh = 0 ∧ rl = 0 <;> by_cases o : rh < bh ∨ rh = bh ∧ rl ≤ bl <;>
+    simp [run, step, find_binding, fixRunBinding, bindArgs, Ty.conforms, STy.conforms, eval, evalCmp,
+      chain_ctors, lookup, evalAssigns, initial_fields, chain_ty, predecessor_ty, member_ty,
+      boolNot, boolAnd, boolOr, indexOf, boolV, enumV, natV, applyUpdates, chain_size,
+      hrh, hrl, hbh, hbl, ← Bool.decide_and, ← Bool.decide_or, z, o]
+
+/-- First and last occurrences decide whether any matching run precedes or coincides with a base. -/
+theorem fix_occurrence_order (runs bases : List Nat) (first last : Nat)
+    (hr : first ∈ runs) (hb : last ∈ bases)
+    (lo : ∀ r ∈ runs, first ≤ r) (hi : ∀ b ∈ bases, b ≤ last) :
+    first ≤ last ↔ ∃ r ∈ runs, ∃ b ∈ bases, r ≤ b := by
+  constructor
+  · intro h
+    exact ⟨first, hr, last, hb, h⟩
+  · rintro ⟨r, rmem, b, bmem, h⟩
+    exact Nat.le_trans (lo r rmem) (Nat.le_trans h (hi b bmem))
 
 theorem foreign_original (found same : Bool) :
     accepts "lookupFixRun" [found, same] = (!found || same) := by cases found <;> cases same <;> rfl
 
-def audited := [``removal_history, ``fix_original, ``foreign_original, ``write_snapshot, ``removal_requires_authority, ``reachable_inv, ``wellTyped, ``review_scope, ``member_set, ``no_mixed_proofs, ``unused_header, ``recover_mode, ``fix_shape, ``terminal_original, ``current_receipt, ``exact_dispatch, ``completion_record, ``dispatch_monotone, ``standing_holder, ``claimed_member, ``historical_fix, ``exact_original, ``grant_bound, ``completed_receipts]
+def audited := [``fix_occurrence_order, ``removal_history, ``fix_original, ``foreign_original, ``write_snapshot, ``removal_requires_authority, ``reachable_inv, ``wellTyped, ``review_scope, ``member_set, ``no_mixed_proofs, ``unused_header, ``recover_mode, ``fix_shape, ``terminal_original, ``current_receipt, ``exact_dispatch, ``completion_record, ``dispatch_monotone, ``standing_holder, ``claimed_member, ``historical_fix, ``exact_original, ``grant_bound, ``completed_receipts]
 
 end KanderFormal.Proofs.CoordinatorEvidence

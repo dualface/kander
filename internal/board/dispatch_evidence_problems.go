@@ -252,12 +252,21 @@ func (c fixRunCheck) problems(run ReviewRun, ref DispatchFindingReference) (prob
 	label := plain(ref.key())
 	// A batch advanced before this round leaves the run behind the base; the
 	// recorded chain still ties the two together, also on historical replay.
-	at := slices.Index(c.targets, run.Commit)
+	// One-based positions keep zero available for a missing commit. Repeated
+	// targets retain both the earliest run and the latest occurrence of the base.
+	firstRun := uint64(slices.Index(c.targets, run.Commit) + 1)
+	var lastBase uint64
+	for i, target := range c.targets {
+		if target == c.in.Base {
+			lastBase = uint64(i + 1)
+		}
+	}
 	binding, _ := coordinatorevidence.Step(coordinatorevidence.State{}, coordinatorevidence.FixRunBinding{
-		ChainKnown: len(c.targets) != 0, Recorded: at >= 0,
-		BaseAtOrAfter: at >= 0 && slices.Contains(c.targets[at:], c.in.Base),
-		Predecessor:   run.PreviousRunID == ref.PreviousRunID, Member: containsID(run.TaskIDs, c.in.TaskID),
-	}, coordinatorevidence.Params{})
+		ChainKnown: len(c.targets) != 0,
+		RunHigh:    firstRun >> 32, RunLow: firstRun & kernelMax,
+		BaseHigh: lastBase >> 32, BaseLow: lastBase & kernelMax,
+		Predecessor: run.PreviousRunID == ref.PreviousRunID, Member: containsID(run.TaskIDs, c.in.TaskID),
+	}, coordinatorevidence.Params{MaxWord: kernelMax})
 	switch binding.Chain {
 	case coordinatorevidence.ChainOffChain:
 		problems = append(problems, t("board.dispatch_problem_run_off_chain", label, run.Commit, strings.Join(c.targets, ", ")))
