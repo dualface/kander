@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.0.0-beta.15 — 2026-12-08
+
+- Fix (v2, install) — The install and upgrade wizard no longer offers to install Herdr when `herdr-core` is already available, even if Herdr, tmux, and luvus are absent.
+- Change (v2, rules) — Intake now offers four execution choices. With no choice, planning may continue without creating or starting cards or writing code. Option 4 follows the same implementation, verification, applicable code review, merge-back, and cleanup steps as option 1, without card-specific work. Choosing option 4 authorizes merge-back after the delivery gates pass, with no separate confirmation.
+
 ## v2.0.0-beta.14 — 2026-12-07
 
 - Change (v2, install, tui) — Kander no longer checks GitHub for a newer release or updates itself: bare `kander` sends no release request at startup, shows no update dialog, and never downloads, replaces, or restarts its own executable. Upgrade with the package manager that installed it: `brew update && brew upgrade dualface/tap/kander` (or `kander-beta`), `winget upgrade --id Dualface.Kander` (or `Dualface.Kander.Beta`), or the Microsoft Store; a direct install from a release archive is upgraded by running the newer archive's `kander install`.
