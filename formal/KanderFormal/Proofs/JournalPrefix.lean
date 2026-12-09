@@ -89,7 +89,7 @@ inductive Publish [DecidableEq α] (j : Journal α) : Cut j → Cut j → Prop w
   | commit : Publish j (.versions []) .committed
   | restart (s : Cut j) : Publish j s s
 
-private theorem file_accept [DecidableEq α] (j : Journal α) (n : Nat) (h : n < j.files.length) :
+theorem file_accept [DecidableEq α] (j : Journal α) (n : Nat) (h : n < j.files.length) :
     Publish j (.files ⟨n+1, by omega⟩) (.files ⟨n, by omega⟩) := by
   apply Publish.file n h
   dsimp only

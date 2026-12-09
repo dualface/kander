@@ -262,7 +262,7 @@ func (p *project) newTask(scope receiptScope, req api.NewTask, submitter string)
 	defer p.unlockBoard()
 	run := func() outcome {
 		var created api.Task
-		extension := board.TransactionExtension{Groups: []string{serviceGroup}, Published: p.indexPublication, After: func(tx *board.Transaction) error {
+		extension := board.TransactionExtension{Groups: []string{serviceGroup}, Published: p.indexPublication, Checkpoint: p.server.publicationFault, After: func(tx *board.Transaction) error {
 			snapshot, ok := tx.OperationResult().(board.Snapshot)
 			if !ok {
 				return apiError(api.CodeInternal, "creation did not stage its initial snapshot")

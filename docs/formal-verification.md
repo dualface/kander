@@ -315,7 +315,13 @@ record. `producer_text` derives the final entry document from the original
 bytes and staged writes. The create, rename and version lemmas apply the
 recovery guards to those reads. Reading a control receipt after a card rename
 returns its originally staged bytes. Go supplies safe paths, locks, initial
-bytes, distinct writes and unoccupied destinations. The theorem allows any order of the versions. It covers ordinary prepared
+bytes, distinct writes and unoccupied destinations. `JournalDisk.disk_prefix_finishes` connects these writes to one production-ordered
+cut. The durable relation updates the addressed file map, creates the document
+or moves the entire entry, and writes the version selected by its task key. Each
+transition checks the generated decision against the addressed bytes. An absent
+version file decodes to revision zero and an empty operation ID. Every reachable
+disk agrees with its cut and has a suffix to the same committed image, including
+the receipt. The theorem allows any order of the versions. It covers ordinary prepared
 records through the last version write. Directory creation, filesystem
 atomicity, the committed journal marker, journal partitioning, migrations
 and the server's availability during recovery lie outside this theorem.
@@ -325,9 +331,12 @@ board at five publication boundaries and checks the moved cards, binary data,
 frozen contracts and both versions. Its recovery pass reads the serialized
 record and stops at a second, later boundary before restart completes it.
 `TestJournalMovesTwoMembersWithOriginalReceipt` stages two relocations and
-the production response receipt in one journal. It stops after the first
-rename, reopens the server, reads the two task revisions, and replays the same
-request key twice through the service receipt implementation.
+the production response receipt in one journal. It stops after preparation, the first file write, the first rename, the first
+version write and the committed marker in separate runs. It checks the moved
+documents, both revisions, the pending or completed receipt bytes, and two
+replays of the original key after reopening. `TestNewCardDocumentBeforeFirstVersion`
+reopens a prepared creation after the document write and before its first
+version file, then checks the original creation response and revision one.
 `TestJointReviewReceiptAcrossJournalCuts` uses the two-holder review endpoint,
 which stages both members and the real HTTP response. It checks the raw
 persisted prefix, restarts the service, and submits the same request twice.

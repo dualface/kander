@@ -175,6 +175,9 @@ func applyRecordWithCheckpoint(root, path string, r *OperationRecord, checkpoint
 				if err = fs.WriteTextAtomic(root, to, e.Text, false); err != nil {
 					return err
 				}
+				if err := checkpoint("entry-created"); err != nil {
+					return err
+				}
 			case journalreplay.ActionKeep:
 			default:
 				return kanbanError("board.transaction_conflict", e.To)

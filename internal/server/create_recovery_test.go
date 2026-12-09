@@ -2,10 +2,12 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"log/slog"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -181,5 +183,45 @@ func TestLegacyPendingCreationRequiresInspectionInsteadOfGuessing(t *testing.T) 
 	created, err := project.NewTask(t.Context(), pending.Key, request)
 	if err != nil || created.TaskID == "" {
 		t.Fatalf("uncommitted current intent did not resume: %v", err)
+	}
+}
+
+func TestNewCardDocumentBeforeFirstVersion(t *testing.T) {
+	data := t.TempDir()
+	s, h, remote := openCreationServer(t, data, time.Now)
+	defer func() { h.Close(); _ = s.Close() }()
+	root, err := s.BoardRoot(remote.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := api.NewTask{Type: "feature", Slug: "first-version", Title: "Observe the initial version", Language: "en"}
+	s.InterruptBoardPublication("entry-created")
+	created, err := remote.NewTask(t.Context(), "first-version-key", req)
+	if err != nil || created.Revision != 1 {
+		t.Fatalf("staged creation receipt: %+v, %v", created, err)
+	}
+	h.Close()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(filepath.Join(root, "backlog", created.TaskID, "spec.md"))
+	if err != nil || string(body) != created.Text {
+		t.Fatalf("created document: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".kander", "versions", created.TaskID+".json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected initial version file: %v", err)
+	}
+	pending, err := board.PendingOperationIDs(root)
+	if err != nil || len(pending.Prepared) != 1 || pending.Prepared[0] != created.OperationID {
+		t.Fatalf("prepared creation: %v, %v", pending, err)
+	}
+	s, h, remote = openCreationServer(t, data, time.Now)
+	replayed, err := remote.NewTask(t.Context(), "first-version-key", req)
+	if err != nil || !reflect.DeepEqual(replayed, created) {
+		t.Fatalf("changed creation receipt: %+v, %v", replayed, err)
+	}
+	card, err := remote.Show(t.Context(), created.TaskID)
+	if err != nil || card.Revision != 1 || card.OperationID != created.OperationID || card.Text != created.Text {
+		t.Fatalf("reopened creation: %+v, %v", card, err)
 	}
 }

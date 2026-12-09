@@ -112,14 +112,17 @@ theorem physical_unwritten_file [DecidableEq α] (d : Disk Address α) (ws : Lis
     publishFile before after (observe (writeAll d ws) m tail) = some ⟨some after, none⟩ := by
   simp [observe, unwritten _ _ earlier, unwritten _ _ unused, src, dst, prepared_file]
 
+/-- readVersion returns the zero-value Go record when the file is absent. -/
+def readVersion (raw : Option (Nat × String)) : Nat × String := raw.getD (0, "")
+
 /-- A version write is indexed by the task ID, so reordering other version
 writes on restart leaves this member's revision and operation owner intact. -/
 theorem physical_version_prefix (d : Disk String (Nat × String)) (id operation : String)
     (n : Nat) (oldOwner : String) (prior rest : List (String × (Nat × String)))
-    (old : d id = some (n,oldOwner))
+    (old : readVersion (d id) = (n,oldOwner))
     (a : ∀ w ∈ prior, id ≠ w.1) (b : ∀ w ∈ rest, id ≠ w.1) :
-    (writeAll d prior id).bind (publishVersion (n+1) operation) = some (n+1,operation) ∧
-    (writeAll d (prior ++ (id,(n+1,operation)) :: rest) id).bind (publishVersion (n+1) operation) =
+    publishVersion (n+1) operation (readVersion (writeAll d prior id)) = some (n+1,operation) ∧
+    publishVersion (n+1) operation (readVersion (writeAll d (prior ++ (id,(n+1,operation)) :: rest) id)) =
       some (n+1,operation) := by
   rw [unwritten prior id a, old, written prior rest id _ b]
   exact ⟨each_version_finishes operation ⟨n,oldOwner,false⟩, each_version_finishes operation ⟨n,oldOwner,true⟩⟩
