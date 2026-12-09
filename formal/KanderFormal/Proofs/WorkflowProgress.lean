@@ -512,6 +512,55 @@ theorem paged_terminal_path (gs : List Goal) (p : Path (Step true) (initial gs) 
     ∃ t, Path (Step true) s t ∧ outcomes t = some gs :=
   every_reachable_board_can_finish gs (fun _ => Or.inr rfl) p
 
+/-- Each reserved contributor has its own projected lifecycle and delivery.
+An archived position retains its authorized cancellation as the roster is
+frozen. The upload carries the same versioned IDs in the same order. -/
+structure ReviewedRow where
+  version : RosterAssembly.VersionedMember
+  member : Cancellation ⊕ NormalGroup.Contributor
+
+def ReviewedRow.goal (r : ReviewedRow) : Goal :=
+  match r.member with | .inl _ => .cancel | .inr _ => .deliver
+
+def ReviewedRow.contributor (r : ReviewedRow) : Option NormalGroup.Contributor :=
+  match r.member with | .inl _ => none | .inr c => some c
+
+/-- An already sealed plan may have multiple business batches. Its actual
+contributor states produce the same reservation consumed by the joint
+transport proof. Large rosters start with the supplied versioned pages. -/
+theorem reviewed_roster_terminal_path (p : State) (rows : List ReviewedRow) (pages : List UploadPage)
+    (closedPlan : NormalGroup.closed p = true)
+    (standing : ∀ c ∈ rows.filterMap ReviewedRow.contributor, NormalGroup.DeliveredMember c)
+    (live : 0 < (rows.map ReviewedRow.goal).count .deliver)
+    (frozen : pages.flatMap (fun page => page.members) = rows.map fun r => (r.version, r.goal))
+    (ordered : Ordered pages) :
+    NormalGroup.reserveGroup p (rows.filterMap ReviewedRow.contributor) = GroupPushRecovery.record .reserved ∧
+      ∃ t, Path (Step true) (.review (rows.map ReviewedRow.goal) .sealed) t ∧
+        outcomes t = some (rows.map ReviewedRow.goal) := by
+  have count : (rows.filterMap ReviewedRow.contributor).length = (rows.map ReviewedRow.goal).count .deliver := by
+    clear standing live frozen ordered
+    induction rows with
+    | nil => rfl
+    | cons r rs ih =>
+      cases r with | mk version m =>
+        cases m <;> simp [List.filterMap_cons, ReviewedRow.contributor, ReviewedRow.goal, ih]
+  have nonempty : rows.filterMap ReviewedRow.contributor ≠ [] := by
+    intro empty
+    rw [empty, List.length_nil] at count
+    omega
+  constructor
+  · rw [NormalGroup.closed_plan_reserves p _ closedPlan nonempty standing]
+    decide +kernel
+  · have goalEq : pageGoals pages = rows.map ReviewedRow.goal := by
+      simpa [pageGoals, List.map_flatMap, List.map_map, Function.comp_def] using congrArg (List.map Prod.snd) frozen
+    by_cases small : fits (rows.map ReviewedRow.goal)
+    · obtain ⟨n, hn⟩ : ∃ n, (rows.map ReviewedRow.goal).count .deliver = n+1 :=
+        ⟨(rows.map ReviewedRow.goal).count .deliver - 1, by omega⟩
+      exact before (.cons (.reserve small (hn ▸ (count_checked n).2)) (.nil _)) (finish_transfer _ .initial)
+    · have start := @Step.startUpload true pages rfl (by simpa [goalEq] using small) ordered
+      rw [← goalEq]
+      exact before (.cons start (.nil _)) (finish_upload [] pages (by simpa [goalEq] using live) (by simpa using ordered))
+
 /-- A concrete implementation may use multiple operations per modeled edge.
 Local forward simulations of these *chosen* edges must work from each
 represented concrete state, including after a different abstract prefix. -/
@@ -547,7 +596,7 @@ theorem expiry_can_restart_then_complete :
     .cons (.holder (.first (.advance wrap_checked.2.1))) <|
     .cons (.holder (.first (.advance wrap_checked.2.2.1))) (.nil _)
 
-def audited := [``stale_upload_cannot_reserve, ``expiry_preserves_upload, ``send_prefix, ``paged_terminal_path, ``expiry_can_restart_then_complete, ``WorkflowRecords.other_archive_is_not_cancellation, ``WorkflowRecords.expired_checked,
+def audited := [``reviewed_roster_terminal_path, ``stale_upload_cannot_reserve, ``expiry_preserves_upload, ``send_prefix, ``paged_terminal_path, ``expiry_can_restart_then_complete, ``WorkflowRecords.other_archive_is_not_cancellation, ``WorkflowRecords.expired_checked,
   ``intent_alone_cannot_enter_inflight_race, ``terminal_path_iff, ``every_reachable_board_can_finish, ``step_preserves_intent,
   ``oversized_roster_cannot_deliver, ``roster_257_is_a_counterexample, ``mixed_handoff_reachable,
   ``lift_terminal_path]

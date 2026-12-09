@@ -9,7 +9,6 @@ import KanderFormal.Proofs.ReviewObligation
 import KanderFormal.Proofs.ReviewPlan
 import KanderFormal.Proofs.ReviewBatchDispositions
 import KanderFormal.Proofs.ReviewReclaimCycle
-import KanderFormal.Proofs.ReviewTailRecovery
 import KanderFormal.Proofs.CardLifecycle
 import KanderFormal.Proofs.ExecutionLedger
 import KanderFormal.Proofs.ServerClaim
@@ -404,17 +403,8 @@ def entries : List Entry := journalReplayEntries ++ rosterAssemblyEntries ++ com
   { machine := Machines.ReviewPlan.reviewPlanMachine
     source := "KanderFormal/Machines/ReviewPlan.lean"
     vectors := { depth := 5, paramSets := [[("maxBatch", 2)]], natDomain := [], events := planEvents }
-    theorems := [
+    theorems := Proofs.ReviewReclaimCycle.audited ++ [
       ``KanderFormal.Proofs.ReviewPlan.wellTyped,
-      ``KanderFormal.Proofs.ReviewReclaimCycle.rebound_floor,
-      ``KanderFormal.Proofs.ReviewReclaimCycle.appended_member_covers_cycle,
-      ``KanderFormal.Proofs.ReviewReclaimCycle.other_member_still_owes,
-      ``KanderFormal.Proofs.ReviewReclaimCycle.sealed_append_depends_on_reclaim,
-      ``KanderFormal.Proofs.ReviewReclaimCycle.successor_requires_current_review,
-      ``KanderFormal.Proofs.ReviewTailRecovery.early_advance_blocks_predecessor,
-      ``KanderFormal.Proofs.ReviewTailRecovery.only_unreviewed_without_waiver,
-      ``KanderFormal.Proofs.ReviewTailRecovery.closed_predecessor_blocks_exception,
-      ``KanderFormal.Proofs.ReviewTailRecovery.replan_restores_advance,
       ``KanderFormal.Proofs.ReviewPlan.integrity_refused,
       ``KanderFormal.Proofs.ReviewPlan.sealed_append,
       ``KanderFormal.Proofs.ReviewPlan.sealed_seal,
@@ -735,17 +725,7 @@ def entries : List Entry := journalReplayEntries ++ rosterAssemblyEntries ++ com
   { machine := Machines.ReviewDisposition.reviewDispositionMachine
     source := "KanderFormal/Machines/ReviewDisposition.lean"
     vectors := { depth := 4, paramSets := [[]], natDomain := [], events := dispositionEvents }
-    theorems := [
-      ``KanderFormal.Proofs.ReviewBatchDispositions.finish_batch,
-      ``KanderFormal.Proofs.ReviewBatchDispositions.finish_and_advance,
-      ``KanderFormal.Proofs.ReviewReworkProgress.original_records_survive,
-      ``KanderFormal.Proofs.ReviewReworkProgress.stale_claim_refused,
-      ``KanderFormal.Proofs.ReviewReworkProgress.stale_revision_refused,
-      ``KanderFormal.Proofs.ReviewReworkProgress.foreign_batch_refused,
-      ``KanderFormal.Proofs.ReviewReworkProgress.missing_pair_blocks,
-      ``KanderFormal.Proofs.ReviewReworkProgress.finish_author_records,
-      ``KanderFormal.Proofs.ReviewReworkProgress.finish_schedule,
-      ``KanderFormal.Proofs.ReviewReworkProgress.all_assignments_can_finish,
+    theorems := Proofs.ReviewBatchDispositions.audited ++ [
       ``KanderFormal.Proofs.ReviewDisposition.wellTyped,
       ``KanderFormal.Proofs.ReviewDisposition.reachable_chain_assigned,
       ``KanderFormal.Proofs.ReviewDisposition.assign_once,

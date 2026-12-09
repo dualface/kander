@@ -80,6 +80,39 @@ func requireAuthorDispositions(tx *Transaction, b ReviewBatch) error {
 	return nil
 }
 
+// targetAccepted checks an advance against the observed batch head. A standalone
+// command validates its supplied commit; a review run binds it to the run input.
+func (a ReviewAdvance) targetAccepted(head string, targetOK bool) bool {
+	return allowsPlanEvidence(planevidence.AdvanceTarget{
+		Previous: a.PreviousTarget == head, Unchanged: a.Target == a.PreviousTarget,
+		Valid: targetOK, Reason: strings.TrimSpace(a.Reason) != "",
+	})
+}
+
+func collectAdvanceFacts(tx *Transaction, b ReviewBatch, a ReviewAdvance, f *reviewplan.Advance) error {
+	for _, check := range []struct {
+		fact *bool
+		run  func() error
+	}{
+		{&f.NoSuccessor, func() error { return requireNoSuccessorBatch(tx, b) }},
+		{&f.Attribution, func() error { return validateReviewAdvanceAttribution(a, b.TaskIDs) }},
+		{&f.Settled, func() error { return settledReviewBatch(tx, b.BatchID) }},
+		{&f.Dispositions, func() error { return requireAuthorDispositions(tx, b) }},
+	} {
+		if err := check.run(); err != nil {
+			return err
+		}
+		*check.fact = true
+	}
+	return nil
+}
+
+func (b *ReviewBatch) recordAdvance(a ReviewAdvance) {
+	b.Advances = append(b.Advances, a)
+	b.TargetCommit = a.Target
+	b.Revision++
+}
+
 // AdvanceReviewBatch receives a verified in-batch delivery without starting a
 // reviewer. Mechanical-only fixes need this same CAS to close at their new HEAD.
 // Planned batches also rewrite the plan's recorded target in the same transaction.
@@ -138,35 +171,18 @@ func AdvanceReviewBatchWithTransaction(root string, x ReviewBatchAdvance, extens
 			refusal = reviewError("batch already closed")
 		}
 		if refusal == nil {
-			f.Target = allowsPlanEvidence(planevidence.AdvanceTarget{
-				Previous: a.PreviousTarget == b.TargetCommit, Unchanged: a.Target == a.PreviousTarget,
-				Valid: validCommit(a.Target), Reason: strings.TrimSpace(a.Reason) != "",
-			})
+			f.Target = a.targetAccepted(b.TargetCommit, validCommit(a.Target))
 			if !f.Target {
 				refusal = advanceRefusal(a, b)
 			}
 		}
-		for _, check := range []struct {
-			fact *bool
-			run  func() error
-		}{
-			{&f.NoSuccessor, func() error { return requireNoSuccessorBatch(tx, b) }},
-			{&f.Attribution, func() error { return validateReviewAdvanceAttribution(a, b.TaskIDs) }},
-			{&f.Settled, func() error { return settledReviewBatch(tx, b.BatchID) }},
-			{&f.Dispositions, func() error { return requireAuthorDispositions(tx, b) }},
-		} {
-			if refusal != nil {
-				break
-			}
-			refusal = check.run()
-			*check.fact = refusal == nil
+		if refusal == nil {
+			refusal = collectAdvanceFacts(tx, b, a, &f)
 		}
 		if !k.step(f) {
 			return firstError(refusal, reviewError("batch advance refused"))
 		}
-		b.Advances = append(b.Advances, a)
-		b.TargetCommit = a.Target
-		b.Revision++
+		b.recordAdvance(a)
 		if err = tx.PutGroup(reviewControlGroup, reviewBatchName(b.BatchID), reviewJSON(b)); err != nil {
 			return err
 		}
