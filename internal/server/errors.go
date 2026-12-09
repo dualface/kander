@@ -40,6 +40,7 @@ var codeStatus = map[string]int{
 	api.CodeLeaseInvalid:            http.StatusConflict,
 	api.CodeLeaseActive:             http.StatusConflict,
 	api.CodeClaimRequired:           http.StatusConflict,
+	api.CodeRosterIncomplete:        http.StatusConflict,
 	api.CodeEvidenceIncomplete:      http.StatusUnprocessableEntity,
 	api.CodeProtocolIncompatible:    http.StatusPreconditionFailed,
 	api.CodeIdempotencyMismatch:     http.StatusUnprocessableEntity,

@@ -76,9 +76,22 @@ func (p *project) stageIntegration(tx *board.Transaction, previous *integrationR
 	if err := stageJSON(tx, filepath.Join("integrations", next.Value.ID, "executions", next.Value.Request.ExecutionID+".json"), next.Value); err != nil {
 		return err
 	}
+	var memberReceipt any = next.Value
+	if next.Value.Phase == "integrated" && next.Value.Request.Purpose == "deliver" && len(next.Value.Request.Members) > api.RosterPartLimit {
+		hash, err := payloadDigest(next.Value)
+		if err != nil {
+			return err
+		}
+		ref := integrationReceiptRef{Digest: hash, TargetRef: next.Value.Request.TargetRef, ExecutionID: next.Value.Request.ExecutionID,
+			Generation: next.Value.Generation, Revision: next.Value.Revision}
+		if err := stageJSON(tx, ref.name(), next.Value); err != nil {
+			return err
+		}
+		memberReceipt = memberReceiptLink{Receipt: &ref}
+	}
 	for _, member := range next.Value.Request.Members {
 		if workflow.Allows(memberdelivery.ReceiptMember{Integrated: next.Value.Phase == "integrated", Deliver: next.Value.Request.Purpose == "deliver", Named: member.DeliveryCommit != ""}) {
-			if err := stageJSON(tx, "task-integrations/"+member.TaskID+"/"+strconv.FormatUint(member.Generation, 10)+".json", next.Value); err != nil {
+			if err := stageJSON(tx, "task-integrations/"+member.TaskID+"/"+strconv.FormatUint(member.Generation, 10)+".json", memberReceipt); err != nil {
 				return err
 			}
 		}
@@ -303,6 +316,7 @@ func (p *project) integrationAction(scope receiptScope, id string, input api.Int
 }
 func (s *Server) integrationRoutes(mux *routeTable) {
 	const base = "/api/v1/projects/{project}/integrations/{integration}"
+	s.integrationRosterRoutes(mux, base)
 	s.projectRoute(mux, "GET "+base, func(p *project, r *http.Request) outcome {
 		value, err := p.integrationView(r.PathValue("integration"))
 		return result(http.StatusOK, value, err)
@@ -319,6 +333,9 @@ func (s *Server) integrationRoutes(mux *routeTable) {
 		var input api.IntegrationRequest
 		if err := decode(r, &input); err != nil {
 			return outcome{err: err}
+		}
+		if len(input.Members) > api.RosterPartLimit {
+			return outcome{err: apiError(api.CodeInvalidRequest, "integration requires a target, exact commits, fixed execution, decision and complete member set")}
 		}
 		return p.claimIntegration(scopeOf(r), r.PathValue("integration"), input, holderOf(r))
 	})

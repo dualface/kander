@@ -32,8 +32,9 @@ import (
 // Protocol 6 adds local repository identities and explicit local registration mode.
 // Protocol 7 adds POST /api/v1/projects/{project}/tasks/{task}/reclaim for
 // review-card reclaim.
+// Protocol 8 adds paged integration and joint review rosters.
 const (
-	ProtocolVersion    = 7
+	ProtocolVersion    = 8
 	MinProtocolVersion = 5
 )
 
@@ -66,6 +67,7 @@ const (
 	CodeLeaseActive          = "lease_active"
 	CodeTakenOver            = "taken_over"
 	CodeClaimRequired        = "claim_required"
+	CodeRosterIncomplete     = "roster_incomplete"
 	CodeEvidenceIncomplete   = "evidence_incomplete"
 	CodeProtocolIncompatible = "protocol_incompatible"
 	CodeIdempotencyMismatch  = "idempotency_mismatch"

@@ -20,6 +20,24 @@ permissions:
   contents: read
 
 jobs:
+  large-roster:
+    name: Full 257-contributor delivery
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+      - name: Review, reserve and complete every contributor
+        run: |
+          mkdir -p "$RUNNER_TEMP/roster-build"
+          roster_tmp=$(mktemp -d /dev/shm/kander-roster.XXXXXX)
+          trap 'rm -rf "$roster_tmp"' EXIT
+          export GOTMPDIR="$RUNNER_TEMP/roster-build" TMPDIR="$roster_tmp"
+          go test -tags kander_large_roster -list '^TestLargeReviewRosterRequiresEveryHolder$' ./internal/server | grep -Fx TestLargeReviewRosterRequiresEveryHolder
+          go test -tags kander_large_roster -count=1 -timeout=40m -run '^TestLargeReviewRosterRequiresEveryHolder$' ./internal/server
+
   basic:
     name: Basic checks
     runs-on: ubuntu-latest

@@ -1,9 +1,11 @@
 package server
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
@@ -21,6 +23,7 @@ import (
 // coordinatorBasis is the parsed Kander-Coordinator-Basis header of a request.
 // err keeps the refusal of a malformed header until reviewWrite answers it.
 type coordinatorBasis struct {
+	digest  string
 	members api.CoordinatorBasis
 	err     error
 }
@@ -37,6 +40,13 @@ func coordinatorBasisOf(r *http.Request) *coordinatorBasis {
 	}
 	if len(values) != 1 || len(values[0]) > 64<<10 {
 		return invalid("one header of at most 64 KiB is required")
+	}
+	if hash, ok := strings.CutPrefix(values[0], "sha256:"); ok {
+		protocol, _ := strconv.Atoi(r.Header.Get(api.HeaderProtocol))
+		if _, err := hex.DecodeString(hash); err != nil || protocol < 8 || len(hash) != 64 || strings.ToLower(hash) != hash {
+			return invalid("a protocol 8 SHA-256 roster digest is required")
+		}
+		return &coordinatorBasis{digest: values[0]}
 	}
 	var members api.CoordinatorBasis
 	if err := json.Unmarshal([]byte(values[0]), &members); err != nil || len(members) == 0 || len(members) > 256 {
@@ -72,6 +82,36 @@ func (h holder) coordinatorConflict() error {
 	return h.basis.err
 }
 
+// expandBasis reads the versions in the service's own operation scope. The
+// ordinary coordinator rules check group authority, standing and dispatches
+// against these same versions, including the second check in the transaction.
+func (p *project) expandBasis(basis *coordinatorBasis, live []string, read func(string) (board.Snapshot, error)) error {
+	if basis.digest == "" {
+		return nil
+	}
+	members := make(api.CoordinatorBasis, 0, len(live))
+	for _, id := range live {
+		card, err := read(id)
+		if err != nil {
+			return err
+		}
+		claim, _, err := p.readClaim(id)
+		if err != nil {
+			return err
+		}
+		members = append(members, api.PublicationMember{TaskID: id, Revision: card.Revision, Generation: claim.Generation})
+	}
+	digest, err := api.CoordinatorRosterDigest(members)
+	if err != nil {
+		return err
+	}
+	if !workflow.CoordinatorAllows(coordinatorevidence.SameRevision{Same: digest == basis.digest}) {
+		return apiError(api.CodeRevisionConflict, "the coordinator roster no longer matches the declared members, revisions and generations")
+	}
+	basis.members = members
+	return nil
+}
+
 // coordinatorRefused is the answer to a coordinator write that the conditions
 // do not allow. The request is not retried as a joint publication; the client
 // reads the cards again and selects the flow anew.
@@ -98,6 +138,9 @@ func coordinatorRefused(task, reason string) error {
 func (p *project) coordinatorAuthority(operation string, live []string, h holder, read func(string) (board.Snapshot, error), dispatch func(task, id string) (board.Dispatch, error)) (string, error) {
 	if !workflow.CoordinatorAllows(coordinatorevidence.Operation{Disposition: operation == "review-disposition"}) {
 		return "", apiError(api.CodeHeldByOther, "a review disposition needs the card holder; the coordinator write authority does not cover it")
+	}
+	if err := p.expandBasis(h.basis, live, read); err != nil {
+		return "", err
 	}
 	declared := make(map[string]api.PublicationMember, len(h.basis.members))
 	for _, member := range h.basis.members {

@@ -103,10 +103,11 @@ func projectObligation(tx *Transaction, p ReviewPlan, planned bool, id string, b
 			if st.Req[i], err = batchRequiredSet(b); err != nil {
 				return st, err
 			}
-			var c ReviewClosure
-			if st.Closed[i], err = readReviewJSON(tx, closureName(b.BatchID), &c); err != nil {
+			c, closed, err := obligationClosure(tx, b.BatchID)
+			if err != nil {
 				return st, err
 			}
+			st.Closed[i] = closed
 			if st.Cur[i], err = currentRoles(b, c, st.Closed[i], id, cycle); err != nil {
 				return st, err
 			}
@@ -156,6 +157,20 @@ func projectObligation(tx *Transaction, p ReviewPlan, planned bool, id string, b
 		}
 	}
 	return st, nil
+}
+
+func obligationClosure(tx *Transaction, batch string) (ReviewClosure, bool, error) {
+	if tx.reviewReads != nil {
+		if c, ok := tx.reviewReads.closures[batch]; ok {
+			return c, true, nil
+		}
+	}
+	var c ReviewClosure
+	closed, err := readReviewJSON(tx, closureName(batch), &c)
+	if tx.reviewReads != nil && closed && err == nil {
+		tx.reviewReads.closures[batch] = c
+	}
+	return c, closed, err
 }
 
 // currentRoles lists the roles of closed batch b whose conclusion run reviewed

@@ -5,6 +5,34 @@ import (
 	"slices"
 )
 
+// lockedReviewReads is private to a read-only validation pass. Its consumers
+// never mutate the projected records or version cursors. The underlying board
+// and task locks are held from the first read until the pass returns.
+type lockedReviewReads struct {
+	snapshots map[string]Snapshot
+	plans     map[string]ReviewPlan
+	closures  map[string]ReviewClosure
+}
+
+func (tx *Transaction) reviewReadView() *Transaction {
+	if tx.reviewReads != nil {
+		return tx
+	}
+	scope := tx.scope
+	scope.validateMutable = scope.validateMutable || !scope.ReadOnly
+	scope.ReadOnly = true
+	view := &Transaction{root: tx.root, scope: scope, record: tx.record, result: tx.result}
+	view.reviewReads = &lockedReviewReads{
+		snapshots: make(map[string]Snapshot),
+		plans:     make(map[string]ReviewPlan),
+		closures:  make(map[string]ReviewClosure),
+	}
+	if slices.Contains(scope.Groups, reviewControlGroup) {
+		view.runs = tx.sharedReviewRuns()
+	}
+	return view
+}
+
 // view does not acquire locks. It keeps the original per-card access checks
 // under a transaction whose locks cover the whole selection.
 func (tx *Transaction) view(scope LockScope) (*Transaction, error) {

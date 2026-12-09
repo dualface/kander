@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/dualface/kander/v2/api"
@@ -115,65 +116,31 @@ func (s *Server) publicationRoutes(mux *routeTable) {
 		}
 		return result(http.StatusOK, value, err)
 	})
+	s.publicationRosterRoute(mux, base)
 	s.projectRoute(mux, "POST "+base, func(p *project, r *http.Request) outcome {
 		var request api.PublicationPrepare
 		if err := decode(r, &request); err != nil {
 			return outcome{err: err}
 		}
-		if !api.ValidIdentity(request.ID) || !strings.HasPrefix(request.Operation, "review-") || len(request.Members) == 0 || len(request.Members) > 256 || len(request.Payload) == 0 {
+		if len(request.Members) > api.RosterPartLimit {
 			return outcome{err: apiError(api.CodeInvalidRequest, "invalid publication identity or members")}
-		}
-		digest, err := payloadDigest(request.Payload)
-		if err != nil {
-			return outcome{err: apiError(api.CodeInvalidRequest, "invalid publication material")}
-		}
-		ids, seen := []string{}, map[string]bool{}
-		for _, member := range request.Members {
-			if !api.ValidIdentity(member.TaskID) || seen[member.TaskID] || member.Revision == 0 || member.Generation == 0 {
-				return outcome{err: apiError(api.CodeInvalidRequest, "invalid publication member version")}
-			}
-			seen[member.TaskID] = true
-			ids = append(ids, member.TaskID)
 		}
 		if err := p.lockBoard(); err != nil {
 			return outcome{err: err}
 		}
 		defer p.unlockBoard()
-		value := api.Publication{PublicationPrepare: request, Digest: digest, Status: "prepared", Approvals: map[string]api.PublicationApproval{}, CreatedAt: p.server.now()}
-		err = p.boardTransaction(board.LockScope{Tasks: ids, Groups: []string{serviceGroup}}, func(tx *board.Transaction) error {
-			existing, err := p.readPublication(request.ID)
-			if err == nil {
-				oldDigest, _ := payloadDigest(existing.PublicationPrepare)
-				newDigest, _ := payloadDigest(request)
-				if oldDigest != newDigest {
-					return apiError(api.CodeIdempotencyMismatch, "publication ID reused with different material")
-				}
-				value = existing
-				return nil
+		if request.Roster != nil {
+			peer, _ := strconv.Atoi(r.Header.Get(api.HeaderProtocol))
+			if peer < 8 || len(request.Members) != 0 {
+				return outcome{err: apiError(api.CodeInvalidRequest, "invalid publication roster reference")}
 			}
-			if !api.IsCode(err, api.CodeNotFound) {
-				return err
+			var err error
+			request, err = p.readPublicationRoster(request, holderOf(r).clientID)
+			if err != nil {
+				return outcome{err: err}
 			}
-			for _, member := range request.Members {
-				snapshot, err := tx.Expect(member.TaskID, "", member.Revision)
-				if err != nil {
-					return err
-				}
-				claim, found, err := p.readClaim(member.TaskID)
-				if err != nil {
-					return err
-				}
-				standing, err := p.standing(claim, found, member.Generation)
-				if err != nil {
-					return err
-				}
-				if !claimedState(snapshot.Entry.State) || !standing {
-					return apiError(api.CodeLeaseInvalid, "publication member is not the observed execution")
-				}
-			}
-			return stageJSON(tx, publicationName(request.ID), value)
-		})
-		return result(http.StatusOK, value, err)
+		}
+		return p.preparePublication(request)
 	})
 	s.projectRoute(mux, "POST "+base+"/{publication}/confirm", func(p *project, r *http.Request) outcome {
 		var request api.PublicationApproval
@@ -297,4 +264,58 @@ func publicationRunReferences(value any, parent string, ids map[string]bool) {
 			publicationRunReferences(item, key, ids)
 		}
 	}
+}
+
+// preparePublication revalidates all member versions under the project lock.
+func (p *project) preparePublication(request api.PublicationPrepare) outcome {
+	if !api.ValidIdentity(request.ID) || !strings.HasPrefix(request.Operation, "review-") || len(request.Members) == 0 || len(request.Payload) == 0 {
+		return outcome{err: apiError(api.CodeInvalidRequest, "invalid publication identity or members")}
+	}
+	digest, err := payloadDigest(request.Payload)
+	if err != nil {
+		return outcome{err: apiError(api.CodeInvalidRequest, "invalid publication material")}
+	}
+	ids, seen := []string{}, map[string]bool{}
+	for _, member := range request.Members {
+		if !api.ValidIdentity(member.TaskID) || seen[member.TaskID] || member.Revision == 0 || member.Generation == 0 {
+			return outcome{err: apiError(api.CodeInvalidRequest, "invalid publication member version")}
+		}
+		seen[member.TaskID] = true
+		ids = append(ids, member.TaskID)
+	}
+	value := api.Publication{PublicationPrepare: request, Digest: digest, Status: "prepared", Approvals: map[string]api.PublicationApproval{}, CreatedAt: p.server.now()}
+	err = p.boardTransaction(board.LockScope{Tasks: ids, Groups: []string{serviceGroup}}, func(tx *board.Transaction) error {
+		existing, err := p.readPublication(request.ID)
+		if err == nil {
+			oldDigest, _ := payloadDigest(existing.PublicationPrepare)
+			newDigest, _ := payloadDigest(request)
+			if oldDigest != newDigest {
+				return apiError(api.CodeIdempotencyMismatch, "publication ID reused with different material")
+			}
+			value = existing
+			return nil
+		}
+		if !api.IsCode(err, api.CodeNotFound) {
+			return err
+		}
+		for _, member := range request.Members {
+			snapshot, err := tx.Expect(member.TaskID, "", member.Revision)
+			if err != nil {
+				return err
+			}
+			claim, found, err := p.readClaim(member.TaskID)
+			if err != nil {
+				return err
+			}
+			standing, err := p.standing(claim, found, member.Generation)
+			if err != nil {
+				return err
+			}
+			if !claimedState(snapshot.Entry.State) || !standing {
+				return apiError(api.CodeLeaseInvalid, "publication member is not the observed execution")
+			}
+		}
+		return stageJSON(tx, publicationName(request.ID), value)
+	})
+	return result(http.StatusOK, value, err)
 }
