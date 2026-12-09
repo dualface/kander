@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -15,6 +16,27 @@ import (
 	"github.com/dualface/kander/v2/internal/issue"
 	"github.com/dualface/kander/v2/internal/remote"
 )
+
+func restartIssueResultServer(t *testing.T, f *issueResultFixture) (context.Context, *remote.Session) {
+	t.Helper()
+	data := f.srv.data
+	f.http.Close()
+	if err := f.srv.Close(); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := Open(Options{DataDir: data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv = srv
+	f.http = httptest.NewServer(srv.Handler())
+	cl, err := client.New(f.http.URL, "result-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened := &remote.Session{Client: cl, Project: cl.Project(f.infoID), Info: f.b.Info, ServerURL: f.http.URL, Home: f.b.Home}
+	return issue.WithRemoteResult(t.Context(), reopened, t.TempDir()), reopened
+}
 
 func TestIssueResultPublishedReceiptSurvivesResponseLossAndServerRestart(t *testing.T) {
 	f := newIssueResultFixture(t)
@@ -55,23 +77,7 @@ func TestIssueResultPublishedReceiptSurvivesResponseLossAndServerRestart(t *test
 		t.Fatal("published result response was not lost")
 	}
 	hide.Store(false)
-	data := f.srv.data
-	f.http.Close()
-	if err := f.srv.Close(); err != nil {
-		t.Fatal(err)
-	}
-	srv, err := Open(Options{DataDir: data})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.srv = srv
-	f.http = httptest.NewServer(srv.Handler())
-	cl, err := client.New(f.http.URL, "result-b")
-	if err != nil {
-		t.Fatal(err)
-	}
-	reopened := &remote.Session{Client: cl, Project: cl.Project(f.infoID), Info: f.b.Info, ServerURL: f.http.URL, Home: f.b.Home}
-	ctx := issue.WithRemoteResult(t.Context(), reopened, t.TempDir())
+	ctx, reopened := restartIssueResultServer(t, f)
 	after := f.inspect(ctx, f.rootB)
 	if len(after.Records) != 1 || f.provider.posts != 1 {
 		t.Fatal("restart duplicated result publication")
