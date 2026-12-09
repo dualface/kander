@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
 )
 
 // CheckReviewEvidence checks both indexes and intents, so a run that failed
@@ -111,7 +112,7 @@ func CheckReviewEvidence(root string, ids []string) (problems []Problem, err err
 					add(id, e)
 					continue
 				}
-				if run.Phase != "finalized" || !allPublished(run) {
+				if !reviewRunComplete(run) {
 					add(id, incompletePublication(run))
 					continue
 				}
@@ -313,7 +314,7 @@ func reviewBatchTargets(batch ReviewBatch) ([]string, error) {
 	target := batch.TargetCommit
 	targets := []string{target}
 	for _, a := range slices.Backward(batch.Advances) {
-		if a.Target != target || strings.TrimSpace(a.Reason) == "" {
+		if !allowsPlanEvidence(planevidence.AdvanceHistory{MatchesTarget: a.Target == target, Reason: strings.TrimSpace(a.Reason) != ""}) {
 			return nil, reviewError("batch advance chain")
 		}
 		if err := validateReviewAdvanceAttribution(a, batch.TaskIDs); err != nil {
@@ -343,7 +344,7 @@ func settledReviewBatch(tx *Transaction, batchID string) error {
 		if !ok {
 			return reviewError("missing run")
 		}
-		if run.BatchID == batchID && (run.Phase != "finalized" || !allPublished(run)) {
+		if run.BatchID == batchID && !reviewRunComplete(run) {
 			return reviewError("unsettled batch run: " + run.RunID)
 		}
 	}

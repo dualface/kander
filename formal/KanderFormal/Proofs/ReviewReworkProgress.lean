@@ -1,4 +1,5 @@
 import KanderFormal.Proofs.ReviewDispositionStep
+import KanderFormal.Proofs.ReviewAdvanceEvidence
 
 /-! Completion of the fixed dispositions of an open, assigned review run.
 Record IDs stand for distinct serializable identifiers. The ledger is read
@@ -40,7 +41,6 @@ structure Window where
   working : Nat → Bool
   fullLease : Nat → Bool
   fix : Pair → Evidence
-  validCommit : String → Bool
 
 structure Record where
   id : Nat
@@ -89,8 +89,8 @@ def latestRef (last previous : Option Nat) : Nat :=
   | none => 0
   | some _ => if previous = last then 1 else 2
 
-def evidenceOK (w : Window) (e : Evidence) : Bool :=
-  w.validCommit e.fixCommit && !e.verification.trimAscii.isEmpty
+def evidenceOK (e : Evidence) : Bool :=
+  ReviewAdvanceEvidence.validCommit e.fixCommit && ReviewAdvanceEvidence.nonblank e.verification
 
 /-- Fresh author submissions only. A same-ID replay adds no record and is not
 needed by this continuation. A stored ID cannot introduce a new record. -/
@@ -105,16 +105,16 @@ def submit (w : Window) (run : Run) (s : Ledger) (r : Record) :=
       boolV (w.working k.task && decide (r.revision = s.revision k.task)),
       boolV (decide (r.holder.execution = holder.execution ∧ r.holder.generation = holder.generation)),
       boolV (w.fullLease k.task), boolV (decide (r.holder.owner = holder.owner)),
-      boolV true, boolV true, boolV r.fixed, boolV true, boolV (!r.evidence.basis.trimAscii.isEmpty),
+      boolV true, boolV true, boolV r.fixed, boolV true, boolV (ReviewAdvanceEvidence.nonblank r.evidence.basis),
       boolV (decide (r.run = run.id ∧ r.batch = run.batch ∧ r.reportHash = run.reportHash ∧
-        r.original = run.original k.finding)), boolV (evidenceOK w r.evidence), boolV true]⟩
+        r.original = run.original k.finding)), boolV (evidenceOK r.evidence), boolV true]⟩
 
 def write (s : Ledger) (r : Record) : Ledger :=
   ⟨r :: s.records, fun task => if task = r.pair.task then s.revision task + 1 else s.revision task⟩
 
 def Ready (w : Window) (k : Pair) : Prop :=
-  w.working k.task = true ∧ w.fullLease k.task = true ∧ evidenceOK w (w.fix k) = true ∧
-    (w.fix k).basis.trimAscii.isEmpty = false
+  w.working k.task = true ∧ w.fullLease k.task = true ∧ evidenceOK (w.fix k) = true ∧
+    ReviewAdvanceEvidence.nonblank (w.fix k).basis = true
 
 theorem submit_fresh {run : Run} {s : Ledger} (member : k ∈ run.assigned) (ready : Ready w k) :
     submit w run s (makeFix w run s k) = some (enc ⟨true, true, false⟩) := by
@@ -146,30 +146,36 @@ require an available holder and verifiable fix. -/
 theorem finish_schedule (needsFix : Bool) (w : Window) (run : Run) (s : Ledger) (order : List Pair)
     (available : ∀ k ∈ order, settled needsFix s k = false → k ∈ run.assigned ∧ Ready w k) :
     ∃ t, Commands w run s t ∧ (∀ k ∈ order, settled needsFix t k = true) ∧
-      (∀ k, settled needsFix s k = true → settled needsFix t k = true) := by
+      (∀ k, settled needsFix s k = true → settled needsFix t k = true) ∧
+      (∀ task, t.revision task ≤ s.revision task + order.length) := by
   induction order generalizing s with
-  | nil => exact ⟨s, .stop s, by simp, fun _ h => h⟩
+  | nil => exact ⟨s, .stop s, by simp, fun _ h => h, by simp⟩
   | cons k ks ih =>
     by_cases done : settled needsFix s k = true
-    · obtain ⟨t, steps, rest, keep⟩ := ih s (fun j hj => available j (List.mem_cons_of_mem _ hj))
-      exact ⟨t, steps, fun j hj => (List.mem_cons.mp hj).elim (fun e => e ▸ keep k done) (rest j), keep⟩
+    · obtain ⟨t, steps, rest, keep, bound⟩ := ih s (fun j hj => available j (List.mem_cons_of_mem _ hj))
+      exact ⟨t, steps, fun j hj => (List.mem_cons.mp hj).elim (fun e => e ▸ keep k done) (rest j), keep,
+        fun task => Nat.le_trans (bound task) (by simp)⟩
     · have pending := Bool.eq_false_iff.mpr done
       obtain ⟨assigned, ready⟩ := available k (by simp) pending
       let r := makeFix w run s k
       have updated (j : Pair) : settled needsFix (write s r) j = if k = j then true else settled needsFix s j := by
         simpa [r, makeFix] using after_write needsFix s r j
       have preserves (j : Pair) (h : settled needsFix s j = true) : settled needsFix (write s r) j = true := by simp [updated, h]
-      obtain ⟨t, steps, rest, keep⟩ := ih (write s r) (by
+      obtain ⟨t, steps, rest, keep, bound⟩ := ih (write s r) (by
         intro j hj still
         apply available j (List.mem_cons_of_mem _ hj)
         cases prev : settled needsFix s j
         · rfl
         · simp [preserves j prev] at still)
-      refine ⟨t, .submitFix r (submit_fresh assigned ready) steps, ?_, fun j h => keep j (preserves j h)⟩
-      intro j hj
-      rcases List.mem_cons.mp hj with rfl | h
-      · exact keep j (by simp [updated])
-      · exact rest j h
+      refine ⟨t, .submitFix r (submit_fresh assigned ready) steps, ?_, fun j h => keep j (preserves j h), ?_⟩
+      · intro j hj
+        rcases List.mem_cons.mp hj with rfl | h
+        · exact keep j (by simp [updated])
+        · exact rest j h
+      · intro task
+        apply Nat.le_trans (bound task)
+        simp [write, r, makeFix]
+        split <;> omega
 
 theorem all_assignments_can_finish (w : Window) (run : Run) (s : Ledger)
     (available : ∀ k ∈ run.assigned, fixed s k = false → Ready w k) :
@@ -211,13 +217,14 @@ condition of advance. Only a missing record needs a current holder. -/
 theorem finish_author_records (w : Window) (run : Run) (s : Ledger)
     (available : ∀ k ∈ run.assigned, latest s k = none → Ready w k) :
     ∃ t, Commands w run s t ∧ dispositionsPresent t run = true ∧
-      ∃ added, t.records = added ++ s.records := by
-  obtain ⟨t, path, all, _⟩ := finish_schedule false w run s run.assigned (by
+      (∃ added, t.records = added ++ s.records) ∧
+      (∀ task, t.revision task ≤ s.revision task + run.assigned.length) := by
+  obtain ⟨t, path, all, _, bound⟩ := finish_schedule false w run s run.assigned (by
     intro k hk pending
     refine ⟨hk, available k hk ?_⟩
     cases h : latest s k with
     | none => rfl
     | some r => simp [settled, h] at pending)
-  exact ⟨t, path, List.all_eq_true.mpr all, original_records_survive path⟩
+  exact ⟨t, path, List.all_eq_true.mpr all, original_records_survive path, bound⟩
 
 end KanderFormal.Proofs.ReviewReworkProgress

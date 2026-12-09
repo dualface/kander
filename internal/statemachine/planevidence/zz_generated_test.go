@@ -9,10 +9,19 @@ import (
 )
 
 var vectorParams = []Params{
-	{},
+	{MaxWord: 2},
 }
 
 var vectorEvents = []Event{
+	RevisionWrite{High: 0, Low: 0},
+	RevisionWrite{High: 0, Low: 1},
+	RevisionWrite{High: 0, Low: 2},
+	RevisionWrite{High: 1, Low: 0},
+	RevisionWrite{High: 1, Low: 1},
+	RevisionWrite{High: 1, Low: 2},
+	RevisionWrite{High: 2, Low: 0},
+	RevisionWrite{High: 2, Low: 1},
+	RevisionWrite{High: 2, Low: 2},
 	NeedsCurrentCycle{Completion: false, Historical: false},
 	NeedsCurrentCycle{Completion: false, Historical: true},
 	NeedsCurrentCycle{Completion: true, Historical: false},
@@ -325,6 +334,18 @@ var vectorEvents = []Event{
 	AdvanceTarget{Previous: true, Unchanged: true, Valid: false, Reason: true},
 	AdvanceTarget{Previous: true, Unchanged: true, Valid: true, Reason: false},
 	AdvanceTarget{Previous: true, Unchanged: true, Valid: true, Reason: true},
+	MemberDelivery{ValidCommit: false, Member: false},
+	MemberDelivery{ValidCommit: false, Member: true},
+	MemberDelivery{ValidCommit: true, Member: false},
+	MemberDelivery{ValidCommit: true, Member: true},
+	ForeignAttribution{ValidCommit: false, Reason: false},
+	ForeignAttribution{ValidCommit: false, Reason: true},
+	ForeignAttribution{ValidCommit: true, Reason: false},
+	ForeignAttribution{ValidCommit: true, Reason: true},
+	AdvanceHistory{MatchesTarget: false, Reason: false},
+	AdvanceHistory{MatchesTarget: false, Reason: true},
+	AdvanceHistory{MatchesTarget: true, Reason: false},
+	AdvanceHistory{MatchesTarget: true, Reason: true},
 	DispositionAuthor{Submitted: false, SameOwner: false},
 	DispositionAuthor{Submitted: false, SameOwner: true},
 	DispositionAuthor{Submitted: true, SameOwner: false},
@@ -498,7 +519,9 @@ var vectorEvents = []Event{
 }
 
 func encodeParams(p Params) string {
-	return vectortest.Object()
+	return vectortest.Object(
+		"maxWord", vectortest.Uint(uint64(p.MaxWord)),
+	)
 }
 
 func encodeState(s State) string {
@@ -507,6 +530,8 @@ func encodeState(s State) string {
 
 func encodeEvent(e Event) string {
 	switch ev := e.(type) {
+	case RevisionWrite:
+		return vectortest.Event("revisionWrite", "high", vectortest.Uint(ev.High), "low", vectortest.Uint(ev.Low))
 	case NeedsCurrentCycle:
 		return vectortest.Event("needsCurrentCycle", "completion", vectortest.Bool(ev.Completion), "historical", vectortest.Bool(ev.Historical))
 	case NeedsSeal:
@@ -563,6 +588,12 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("planPredecessor", "first", vectortest.Bool(ev.First), "empty", vectortest.Bool(ev.Empty), "samePrevious", vectortest.Bool(ev.SamePrevious))
 	case AdvanceTarget:
 		return vectortest.Event("advanceTarget", "previous", vectortest.Bool(ev.Previous), "unchanged", vectortest.Bool(ev.Unchanged), "valid", vectortest.Bool(ev.Valid), "reason", vectortest.Bool(ev.Reason))
+	case MemberDelivery:
+		return vectortest.Event("memberDelivery", "validCommit", vectortest.Bool(ev.ValidCommit), "member", vectortest.Bool(ev.Member))
+	case ForeignAttribution:
+		return vectortest.Event("foreignAttribution", "validCommit", vectortest.Bool(ev.ValidCommit), "reason", vectortest.Bool(ev.Reason))
+	case AdvanceHistory:
+		return vectortest.Event("advanceHistory", "matchesTarget", vectortest.Bool(ev.MatchesTarget), "reason", vectortest.Bool(ev.Reason))
 	case DispositionAuthor:
 		return vectortest.Event("dispositionAuthor", "submitted", vectortest.Bool(ev.Submitted), "sameOwner", vectortest.Bool(ev.SameOwner))
 	case PreviousPair:

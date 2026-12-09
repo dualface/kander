@@ -7,7 +7,7 @@ import KanderFormal.Alphabets.MemberDelivery
 import KanderFormal.Proofs.Example
 import KanderFormal.Proofs.ReviewObligation
 import KanderFormal.Proofs.ReviewPlan
-import KanderFormal.Proofs.ReviewBatchDispositions
+import KanderFormal.Proofs.ReviewAdvanceRounds
 import KanderFormal.Proofs.ReviewReclaimCycle
 import KanderFormal.Proofs.CardLifecycle
 import KanderFormal.Proofs.ExecutionLedger
@@ -725,7 +725,7 @@ def entries : List Entry := journalReplayEntries ++ rosterAssemblyEntries ++ com
   { machine := Machines.ReviewDisposition.reviewDispositionMachine
     source := "KanderFormal/Machines/ReviewDisposition.lean"
     vectors := { depth := 4, paramSets := [[]], natDomain := [], events := dispositionEvents }
-    theorems := Proofs.ReviewBatchDispositions.audited ++ [
+    theorems := Proofs.ReviewAdvanceRounds.audited ++ Proofs.ReviewBatchDispositions.audited ++ [
       ``KanderFormal.Proofs.ReviewDisposition.wellTyped,
       ``KanderFormal.Proofs.ReviewDisposition.reachable_chain_assigned,
       ``KanderFormal.Proofs.ReviewDisposition.assign_once,

@@ -358,7 +358,7 @@ func TestReviewAdvanceAttributionValidation(t *testing.T) {
 		t.Fatalf("duplicate attribution accepted: %v", err)
 	}
 	delete(valid.ForeignCommits, delivery)
-	valid.ForeignCommits[foreign] = " "
+	valid.ForeignCommits[foreign] = "\u0085\u00a0\u2003\u202f\u3000"
 	if err := validateReviewAdvanceAttribution(valid, []string{taskID}); err == nil || !strings.Contains(err.Error(), "invalid foreign commit attribution") {
 		t.Fatalf("empty foreign reason accepted: %v", err)
 	}

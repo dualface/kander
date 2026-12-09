@@ -213,7 +213,9 @@ func ResolveReviewBatchWithTransaction(root string, x ReviewPlanExtension, git R
 		now := time.Now().UTC().Format(time.RFC3339Nano)
 		record := ReviewBatchResolution{Request: *x.ResolveBatch, Author: x.Author, Basis: x.Basis, BatchRevision: facts.batch.Revision, Runs: facts.bound, Git: git, RecordedAt: now}
 		p.ResolvedBatches = append(slices.Clone(p.ResolvedBatches), record)
-		p.Revision++
+		if err := advanceReviewRevision(&p.Revision); err != nil {
+			return err
+		}
 		if err = putPlanCopies(tx, p); err != nil {
 			return err
 		}

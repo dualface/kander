@@ -193,7 +193,9 @@ func ExtendReviewPlanWithTransaction(root string, x ReviewPlanExtension, attest 
 			}
 			p.Sealed = pk.state.Sealed
 		}
-		p.Revision++
+		if err := advanceReviewRevision(&p.Revision); err != nil {
+			return err
+		}
 		for _, id := range p.TaskIDs {
 			if err = tx.PutGroup(reviewControlGroup, "tracked-cycles/"+id+".json", reviewJSON(map[string]string{"cycle": p.Cycles[id]})); err != nil {
 				return err
@@ -365,7 +367,9 @@ func syncPlanTargets(tx *Transaction, pk *planKernel, p ReviewPlan, x ReviewPlan
 	if !pk.step(reviewplan.Sync{Cas: true, CyclesCurrent: cyclesCurrent, Targets: targets}) {
 		return firstError(refusal, reviewError("sync_targets refused"))
 	}
-	p.Revision++
+	if err := advanceReviewRevision(&p.Revision); err != nil {
+		return err
+	}
 	if err := putPlanCopies(tx, p); err != nil {
 		return err
 	}

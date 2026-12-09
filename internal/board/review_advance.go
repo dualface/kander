@@ -22,12 +22,12 @@ func validateReviewAdvanceAttribution(advance ReviewAdvance, taskIDs []string) e
 		return reviewError("member delivery required")
 	}
 	for commit, id := range advance.Deliveries {
-		if !validCommit(commit) || !containsID(taskIDs, id) {
+		if !allowsPlanEvidence(planevidence.MemberDelivery{ValidCommit: validCommit(commit), Member: containsID(taskIDs, id)}) {
 			return reviewError("foreign delivery")
 		}
 	}
 	for commit, reason := range advance.ForeignCommits {
-		if !validCommit(commit) || strings.TrimSpace(reason) == "" {
+		if !allowsPlanEvidence(planevidence.ForeignAttribution{ValidCommit: validCommit(commit), Reason: strings.TrimSpace(reason) != ""}) {
 			return reviewError("invalid foreign commit attribution")
 		}
 		if _, exists := advance.Deliveries[commit]; exists {
@@ -107,10 +107,13 @@ func collectAdvanceFacts(tx *Transaction, b ReviewBatch, a ReviewAdvance, f *rev
 	return nil
 }
 
-func (b *ReviewBatch) recordAdvance(a ReviewAdvance) {
+func (b *ReviewBatch) recordAdvance(a ReviewAdvance) error {
+	if err := advanceReviewRevision(&b.Revision); err != nil {
+		return err
+	}
 	b.Advances = append(b.Advances, a)
 	b.TargetCommit = a.Target
-	b.Revision++
+	return nil
 }
 
 // AdvanceReviewBatch receives a verified in-batch delivery without starting a
@@ -182,7 +185,9 @@ func AdvanceReviewBatchWithTransaction(root string, x ReviewBatchAdvance, extens
 		if !k.step(f) {
 			return firstError(refusal, reviewError("batch advance refused"))
 		}
-		b.recordAdvance(a)
+		if err := b.recordAdvance(a); err != nil {
+			return err
+		}
 		if err = tx.PutGroup(reviewControlGroup, reviewBatchName(b.BatchID), reviewJSON(b)); err != nil {
 			return err
 		}
@@ -232,7 +237,9 @@ func syncPlannedBatchTarget(tx *Transaction, batch ReviewBatch, request reviewPl
 	previous := p
 	previous.Batches = slices.Clone(p.Batches)
 	p.Batches[index].TargetCommit = batch.TargetCommit
-	p.Revision++
+	if err := advanceReviewRevision(&p.Revision); err != nil {
+		return err
+	}
 	if err = putPlanCopies(tx, p); err != nil {
 		return err
 	}

@@ -398,7 +398,9 @@ func PrepareReviewRunWithTransaction(root string, input ReviewInput, requirement
 				if e = collectAdvanceFacts(tx, batch, *advance, runAdvance); e != nil {
 					return e
 				}
-				batch.recordAdvance(*advance)
+				if e = batch.recordAdvance(*advance); e != nil {
+					return e
+				}
 				if e = syncPlannedBatchTarget(tx, batch, reviewPlanTargetSyncRequest{
 					Kind:           "advance-file",
 					PreviousTarget: advance.PreviousTarget,
