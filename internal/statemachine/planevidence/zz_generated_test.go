@@ -309,6 +309,26 @@ var vectorEvents = []Event{
 	PlanPredecessor{First: true, Empty: false, SamePrevious: true},
 	PlanPredecessor{First: true, Empty: true, SamePrevious: false},
 	PlanPredecessor{First: true, Empty: true, SamePrevious: true},
+	AdvanceTarget{Previous: false, Unchanged: false, Valid: false, Reason: false},
+	AdvanceTarget{Previous: false, Unchanged: false, Valid: false, Reason: true},
+	AdvanceTarget{Previous: false, Unchanged: false, Valid: true, Reason: false},
+	AdvanceTarget{Previous: false, Unchanged: false, Valid: true, Reason: true},
+	AdvanceTarget{Previous: false, Unchanged: true, Valid: false, Reason: false},
+	AdvanceTarget{Previous: false, Unchanged: true, Valid: false, Reason: true},
+	AdvanceTarget{Previous: false, Unchanged: true, Valid: true, Reason: false},
+	AdvanceTarget{Previous: false, Unchanged: true, Valid: true, Reason: true},
+	AdvanceTarget{Previous: true, Unchanged: false, Valid: false, Reason: false},
+	AdvanceTarget{Previous: true, Unchanged: false, Valid: false, Reason: true},
+	AdvanceTarget{Previous: true, Unchanged: false, Valid: true, Reason: false},
+	AdvanceTarget{Previous: true, Unchanged: false, Valid: true, Reason: true},
+	AdvanceTarget{Previous: true, Unchanged: true, Valid: false, Reason: false},
+	AdvanceTarget{Previous: true, Unchanged: true, Valid: false, Reason: true},
+	AdvanceTarget{Previous: true, Unchanged: true, Valid: true, Reason: false},
+	AdvanceTarget{Previous: true, Unchanged: true, Valid: true, Reason: true},
+	DispositionAuthor{Submitted: false, SameOwner: false},
+	DispositionAuthor{Submitted: false, SameOwner: true},
+	DispositionAuthor{Submitted: true, SameOwner: false},
+	DispositionAuthor{Submitted: true, SameOwner: true},
 	NewFinding{PreviouslyReported: false},
 	NewFinding{PreviouslyReported: true},
 	LineageIdentity{SameRun: false, AlreadyUsed: false},
@@ -473,6 +493,10 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("retargetCAS", "previousBase", vectortest.Bool(ev.PreviousBase), "previousTarget", vectortest.Bool(ev.PreviousTarget), "planBase", vectortest.Bool(ev.PlanBase), "planTarget", vectortest.Bool(ev.PlanTarget))
 	case PlanPredecessor:
 		return vectortest.Event("planPredecessor", "first", vectortest.Bool(ev.First), "empty", vectortest.Bool(ev.Empty), "samePrevious", vectortest.Bool(ev.SamePrevious))
+	case AdvanceTarget:
+		return vectortest.Event("advanceTarget", "previous", vectortest.Bool(ev.Previous), "unchanged", vectortest.Bool(ev.Unchanged), "valid", vectortest.Bool(ev.Valid), "reason", vectortest.Bool(ev.Reason))
+	case DispositionAuthor:
+		return vectortest.Event("dispositionAuthor", "submitted", vectortest.Bool(ev.Submitted), "sameOwner", vectortest.Bool(ev.SameOwner))
 	case NewFinding:
 		return vectortest.Event("newFinding", "previouslyReported", vectortest.Bool(ev.PreviouslyReported))
 	case LineageIdentity:

@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -43,7 +44,26 @@ func TestGroupDeliveryAfterTwoBatchesAndTwoReworkRounds(t *testing.T) {
 	checkOpen(batch.TargetCommit)
 	start := w.prepareRequest("second-batch-finding", batch.BatchID, 0, required())
 	start.Input.Base, start.Input.Commit = batch.Base, batch.TargetCommit
-	next := fixFinding(t, w, start, 0, "PM-01", "fix-one", strings.Repeat("e", 40), "still-needs-fix")
+	shared := w.finalize(w.prepare(start), findingReport)
+	publishAssigned(t, w, shared, map[string][]string{"PM-01": w.tasks})
+	firstFix := strings.Repeat("d", 40)
+	submitAssignedFix(t, w, shared, findingReport, 0, "PM-01", "fix-shared-first", firstFix)
+	raw, err := w.coordinator.ReviewResource(ctx, "batches", batch.BatchID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var current board.ReviewBatch
+	if err := json.Unmarshal(raw, &current); err != nil {
+		t.Fatal(err)
+	}
+	advance := board.ReviewBatchAdvance{BatchID: batch.BatchID, ExpectedRevision: current.Revision,
+		Advance: board.ReviewAdvance{PreviousTarget: shared.Commit, Target: firstFix,
+			Reason: "first holder submitted", Deliveries: map[string]string{firstFix: w.tasks[0]}}}
+	_, err = w.coordinator.ReviewAction(ctx, "", "advance", advance, w.proof())
+	suffix := "/" + shared.RunID + "/PM-01"
+	requireMessageParts(t, err, api.CodeBoardRejected, []string{w.tasks[1] + suffix}, []string{w.tasks[0] + suffix})
+	next := fixAssignedFinding(t, w, shared, findingReport, 1, "PM-01", "fix-shared-second", strings.Repeat("e", 40), "still-needs-fix")
+	next.Advance.Deliveries[firstFix] = w.tasks[0]
 	checkOpen(next.Input.Commit)
 	changeGroupHolderDuringReview(t, w)
 	last := fixFinding(t, w, next, 1, "PM-02", "fix-two", strings.Repeat("f", 40), "second-batch-clean")
@@ -149,9 +169,8 @@ func TestReviewAdvanceBeforePredecessorClosure(t *testing.T) {
 	clean := w.finalize(w.prepare(afterFix), cleanReviewReport)
 	publishAssigned(t, w, clean, map[string][]string{})
 	w.closeBatch(clean.BatchID, map[string]board.ReviewRoleConclusion{"PMQA": {RunID: clean.RunID, PassedAt: clean.Commit, Basis: "earlier findings fixed"}})
-	if err := extend(board.ReviewPlanExtension{Seal: true}); err == nil {
-		t.Fatal("sealed with outstanding successor obligations")
-	}
+	err := extend(board.ReviewPlanExtension{Seal: true})
+	requireMessageParts(t, err, api.CodeBoardRejected, []string{w.tasks[0] + "/PMQA", w.tasks[1] + "/PMQA"}, nil)
 	for _, id := range w.tasks {
 		_, err := w.coordinator.TaskIntegration(ctx, id)
 		expectCode(t, err, api.CodeNotFound)

@@ -7,6 +7,7 @@ import KanderFormal.Alphabets.MemberDelivery
 import KanderFormal.Proofs.Example
 import KanderFormal.Proofs.ReviewObligation
 import KanderFormal.Proofs.ReviewPlan
+import KanderFormal.Proofs.ReviewBatchDispositions
 import KanderFormal.Proofs.ReviewTailRecovery
 import KanderFormal.Proofs.CardLifecycle
 import KanderFormal.Proofs.ExecutionLedger
@@ -729,6 +730,16 @@ def entries : List Entry := journalReplayEntries ++ rosterAssemblyEntries ++ com
     source := "KanderFormal/Machines/ReviewDisposition.lean"
     vectors := { depth := 4, paramSets := [[]], natDomain := [], events := dispositionEvents }
     theorems := [
+      ``KanderFormal.Proofs.ReviewBatchDispositions.finish_batch,
+      ``KanderFormal.Proofs.ReviewBatchDispositions.finish_and_advance,
+      ``KanderFormal.Proofs.ReviewReworkProgress.original_records_survive,
+      ``KanderFormal.Proofs.ReviewReworkProgress.stale_claim_refused,
+      ``KanderFormal.Proofs.ReviewReworkProgress.stale_revision_refused,
+      ``KanderFormal.Proofs.ReviewReworkProgress.foreign_batch_refused,
+      ``KanderFormal.Proofs.ReviewReworkProgress.missing_pair_blocks,
+      ``KanderFormal.Proofs.ReviewReworkProgress.finish_author_records,
+      ``KanderFormal.Proofs.ReviewReworkProgress.finish_schedule,
+      ``KanderFormal.Proofs.ReviewReworkProgress.all_assignments_can_finish,
       ``KanderFormal.Proofs.ReviewDisposition.wellTyped,
       ``KanderFormal.Proofs.ReviewDisposition.reachable_chain_assigned,
       ``KanderFormal.Proofs.ReviewDisposition.assign_once,

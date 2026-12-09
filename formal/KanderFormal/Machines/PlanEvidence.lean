@@ -69,6 +69,9 @@ def planEvidenceMachine : Machine where
       (.and (a "previousBase") (.and (a "previousTarget") (.and (a "planBase") (a "planTarget")))),
     guardEvent "planPredecessor" ["first", "empty", "samePrevious"]
       (.ite (a "first") (a "empty") (a "samePrevious")),
+    guardEvent "advanceTarget" ["previous", "unchanged", "valid", "reason"]
+      (.and (a "previous") (.and (.not (a "unchanged")) (.and (a "valid") (a "reason")))),
+    guardEvent "dispositionAuthor" ["submitted", "sameOwner"] (.or (a "submitted") (a "sameOwner")),
     guardEvent "newFinding" ["previouslyReported"] (.not (a "previouslyReported")),
     guardEvent "lineageIdentity" ["sameRun", "alreadyUsed"]
       (.and (a "sameRun") (.not (a "alreadyUsed"))),
