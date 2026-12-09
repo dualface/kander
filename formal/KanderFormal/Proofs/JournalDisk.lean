@@ -23,25 +23,25 @@ structure Layout (j : Journal α) where
 
 variable {α : Type} {j : Journal α}
 
-private def fileWrite (l : Layout j) (i : Fin j.files.length) (d : Disk Address α) :=
+def fileWrite (l : Layout j) (i : Fin j.files.length) (d : Disk Address α) :=
   put d (l.file i, j.files[i].after)
 
-private def entryWrite (l : Layout j) (i : Fin j.entries.length) (d : Disk Address α) :=
+def entryWrite (l : Layout j) (i : Fin j.entries.length) (d : Disk Address α) :=
   match j.entries[i] with
   | .create body => put d (l.create i, body)
   | .rename _ => relocate d (l.move i)
 
-private def runPrefix (f : Fin n → β → β) (k : Nat) (d : β) :=
+def runPrefix (f : Fin n → β → β) (k : Nat) (d : β) :=
   ((List.finRange n).take k).foldl (fun b i => f i b) d
 
 @[simp] private theorem prefix_zero (f : Fin n → β → β) (d : β) : runPrefix f 0 d = d := rfl
 
-private theorem next_prefix (f : Fin n → β → β) (k : Nat) (h : k < n) (d : β) :
+theorem next_prefix (f : Fin n → β → β) (k : Nat) (h : k < n) (d : β) :
     runPrefix f (k+1) d = f ⟨k,h⟩ (runPrefix f k d) := by
   simp [runPrefix, List.take_succ_eq_append_getElem (show k < (List.finRange n).length by simpa),
     List.foldl_append]
 
-private def finalRevision (j : Journal α) (i : Fin j.versions.length) := (j.versions[i].1+1, j.operation)
+def finalRevision (j : Journal α) (i : Fin j.versions.length) := (j.versions[i].1+1, j.operation)
 
 /-- Independently evaluate the bytes on disk after the durable prefix. The
 version directory is keyed by card ID: only the complement of the remaining
@@ -61,16 +61,16 @@ private theorem at_start (l : Layout j) (d : Storage α) (pending : d.committed 
     cases e : l.index k <;> simp [atCut, prepared, versionDone, e]
   · exact pending.symm
 
-private def destination (l : Layout j) (i : Fin j.files.length) :=
+def destination (l : Layout j) (i : Fin j.files.length) :=
   j.files[i].rename.map fun owner => (l.move owner).dstPath (l.file i).suffix
 
-private def fileView (l : Layout j) (i : Fin j.files.length) (d : Disk Address α) : FileImage α :=
+def fileView (l : Layout j) (i : Fin j.files.length) (d : Disk Address α) : FileImage α :=
   ⟨d (l.file i), (destination l i).bind d⟩
 
 private def fileReady [DecidableEq α] (l : Layout j) (i : Fin j.files.length) (d : Disk Address α) :=
   publishFile j.files[i].before j.files[i].after (fileView l i d) = some ⟨some j.files[i].after, none⟩
 
-private def entryName (l : Layout j) (i : Fin j.entries.length) :=
+def entryName (l : Layout j) (i : Fin j.entries.length) :=
   match j.entries[i] with | .create _ => (l.create i).name | .rename _ => (l.move i).name
 
 private def entryReady [DecidableEq α] (l : Layout j) (i : Fin j.entries.length) (d : Disk Address α) :=
@@ -93,7 +93,7 @@ structure Prepared (l : Layout j) (d : Storage α) : Prop where
     | .create _ => files (l.create i) = none
     | .rename v => observe files (l.move i) (l.doc i) = ⟨some v,none⟩
 
-private theorem untouched (f : Fin n → Disk κ α → Disk κ α) (k : Nat) (hk : k ≤ n)
+theorem untouched (f : Fin n → Disk κ α → Disk κ α) (k : Nat) (hk : k ≤ n)
     (a : κ) (d : Disk κ α) (keep : ∀ i : Fin n, i.val < k → ∀ b, f i b a = b a) :
     runPrefix f k d a = d a := by
   induction k with
@@ -123,7 +123,7 @@ private theorem valid_file [DecidableEq α] (l : Layout j) (d : Storage α) (goo
   rw [src, dst, good.before]
   exact prepared_file _ _
 
-private theorem entry_preserves_other (l : Layout j) (i : Fin j.entries.length) (a : Address)
+theorem entry_preserves_other (l : Layout j) (i : Fin j.entries.length) (a : Address)
     (diff : a.name ≠ entryName l i) (b : Disk Address α) : entryWrite l i b a = b a := by
   cases h : j.entries[i] with
   | create v =>
@@ -316,6 +316,19 @@ theorem disk_prefix_finishes [DecidableEq α] (l : Layout j) (d : Storage α)
 theorem committed_disk_stable [DecidableEq α] (l : Layout j) (d : Storage α) (e : Durable l (.committed,d) t) :
     t = (.committed,d) := by cases e; rfl
 
+theorem scan_written (l : Layout j) (d : Storage α) (good : Prepared l d)
+    (i : Fin j.files.length) (n : Nat) (within : n ≤ j.files.length) (past : i.val < n) :
+    runPrefix (fileWrite l) n d.bytes (l.file i) = some j.files[i].after := by
+  induction n with
+  | zero => omega
+  | succ n ih =>
+    rw [next_prefix _ n (by omega)]
+    by_cases last : i = ⟨n,by omega⟩
+    · simp [fileWrite, put, ← last]
+    · have distinct : l.file i ≠ l.file ⟨n,by omega⟩ := fun eq => last (good.uniqueFiles _ _ eq)
+      have ne : i.val ≠ n := fun h => last (Fin.ext h)
+      simpa [fileWrite, put, distinct] using ih (by omega) (by omega)
+
 /-- A stationary file such as a completed service receipt is read at its real
 address after all the other effects in this very operation have finished. -/
 theorem final_receipt (l : Layout j) (d : Storage α) (good : Prepared l d) (i : Fin j.files.length)
@@ -323,18 +336,7 @@ theorem final_receipt (l : Layout j) (d : Storage α) (good : Prepared l d) (i :
     (atCut l d .committed).bytes (l.file i) = some j.files[i].after := by
   change runPrefix (entryWrite l) j.entries.length _ (l.file i) = _
   rw [untouched (entryWrite l) _ (by omega) _ _ (fun k _ => entry_preserves_other l k _ (separate k))]
-  have body (n : Nat) (within : n ≤ j.files.length) (past : i.val < n) :
-      runPrefix (fileWrite l) n d.bytes (l.file i) = some j.files[i].after := by
-    induction n with
-    | zero => omega
-    | succ n ih =>
-      rw [next_prefix _ n (by omega)]
-      by_cases last : i = ⟨n,by omega⟩
-      · simp [fileWrite, put, ← last]
-      · have distinct : l.file i ≠ l.file ⟨n,by omega⟩ := fun eq => last (good.uniqueFiles _ _ eq)
-        have ne : i.val ≠ n := fun h => last (Fin.ext h)
-        simpa [fileWrite, put, distinct] using ih (by omega) (by omega)
-  exact body j.files.length (Nat.le_refl _) i.isLt
+  exact scan_written l d good i j.files.length (Nat.le_refl _) i.isLt
 
 theorem final_version (l : Layout j) (d : Storage α) (i : Fin j.versions.length) :
     (atCut l d .committed).revisions (l.key i) = some (j.versions[i].1+1, j.operation) := by

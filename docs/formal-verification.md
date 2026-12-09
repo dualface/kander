@@ -321,7 +321,15 @@ or moves the entire entry, and writes the version selected by its task key. Each
 transition checks the generated decision against the addressed bytes. An absent
 version file decodes to revision zero and an empty operation ID. Every reachable
 disk agrees with its cut and has a suffix to the same committed image, including
-the receipt. The theorem allows any order of the versions. It covers ordinary prepared
+the receipt. `JournalRescan.every_restart_finishes` first rechecks the disk
+prefix in publication order. Version preflight decodes missing files, checks
+the operation ID and rejects duplicate homes across the seven columns and both
+card shapes. A file already moved is read at its recorded destination. Earlier
+entry renames and already-written versions must pass their read-only checks.
+The remaining guarded writes then reach the original committed image. Two
+negative theorems reject a wrong version owner and an altered file in the
+visited prefix. The model assumes the Go stat observations match these names,
+including an empty newly created directory. The theorem allows any order of the versions. It covers ordinary prepared
 records through the last version write. Directory creation, filesystem
 atomicity, the committed journal marker, journal partitioning, migrations
 and the server's availability during recovery lie outside this theorem.
