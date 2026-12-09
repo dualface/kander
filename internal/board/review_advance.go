@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
+	"github.com/dualface/kander/v2/internal/statemachine/reviewadvance"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 )
 
@@ -22,12 +22,12 @@ func validateReviewAdvanceAttribution(advance ReviewAdvance, taskIDs []string) e
 		return reviewError("member delivery required")
 	}
 	for commit, id := range advance.Deliveries {
-		if !allowsPlanEvidence(planevidence.MemberDelivery{ValidCommit: validCommit(commit), Member: containsID(taskIDs, id)}) {
+		if !allowsReviewAdvance(reviewadvance.MemberDelivery{ValidCommit: validCommit(commit), Member: containsID(taskIDs, id)}) {
 			return reviewError("foreign delivery")
 		}
 	}
 	for commit, reason := range advance.ForeignCommits {
-		if !allowsPlanEvidence(planevidence.ForeignAttribution{ValidCommit: validCommit(commit), Reason: strings.TrimSpace(reason) != ""}) {
+		if !allowsReviewAdvance(reviewadvance.ForeignAttribution{ValidCommit: validCommit(commit), Reason: strings.TrimSpace(reason) != ""}) {
 			return reviewError("invalid foreign commit attribution")
 		}
 		if _, exists := advance.Deliveries[commit]; exists {
@@ -83,7 +83,7 @@ func requireAuthorDispositions(tx *Transaction, b ReviewBatch) error {
 // targetAccepted checks an advance against the observed batch head. A standalone
 // command validates its supplied commit; a review run binds it to the run input.
 func (a ReviewAdvance) targetAccepted(head string, targetOK bool) bool {
-	return allowsPlanEvidence(planevidence.AdvanceTarget{
+	return allowsReviewAdvance(reviewadvance.AdvanceTarget{
 		Previous: a.PreviousTarget == head, Unchanged: a.Target == a.PreviousTarget,
 		Valid: targetOK, Reason: strings.TrimSpace(a.Reason) != "",
 	})

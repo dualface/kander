@@ -204,6 +204,14 @@ def consumableQuery : QueryDecl where
   body := andE (phaseIs "finalized") (andE (f "published")
     (andE (eq (f "exec") (.enumLit "exec" "ok")) (notE (f "abandoned"))))
 
+/-- The publication driver reads exclusion only for a member that needs its
+first copy. A retry verifies the original copy or keeps a prior skip. -/
+def selectCopy : QueryDecl where
+  name := "selectCopy"
+  ty := .base (.enum "copyAction")
+  body := .ite (f "skipped") (.enumLit "copyAction" "keepSkip")
+    (.ite (f "published") (.enumLit "copyAction" "verify") (.enumLit "copyAction" "inspectMember"))
+
 /-! ## Machine -/
 
 def reviewRunMachine : Machine where
@@ -211,7 +219,8 @@ def reviewRunMachine : Machine where
   enums := [
     { name := "phase", ctors := ["none", "prepared", "launching", "running", "collecting", "cleaning", "finalized", "other"] },
     { name := "launch", ctors := ["notStarted", "unknown", "started", "other"] },
-    { name := "exec", ctors := ["incomplete", "ok", "notStarted", "failed", "interrupted", "other"] }
+    { name := "exec", ctors := ["incomplete", "ok", "notStarted", "failed", "interrupted", "other"] },
+    { name := "copyAction", ctors := ["inspectMember", "verify", "keepSkip"] }
   ]
   params := []
   fields := [
@@ -232,7 +241,7 @@ def reviewRunMachine : Machine where
   queries := [
     { name := "final", ty := .base .bool, body := phaseIs "finalized" },
     { name := "complete", ty := .base .bool, body := andE (phaseIs "finalized") (f "published") },
-    consumableQuery,
+    consumableQuery, selectCopy,
     { name := "abandoned", ty := .base .bool, body := f "abandoned" }
   ]
 

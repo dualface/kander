@@ -13,7 +13,7 @@ import (
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/fs"
-	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
+	"github.com/dualface/kander/v2/internal/statemachine/reviewadvance"
 )
 
 // CheckReviewEvidence checks both indexes and intents, so a run that failed
@@ -314,7 +314,7 @@ func reviewBatchTargets(batch ReviewBatch) ([]string, error) {
 	target := batch.TargetCommit
 	targets := []string{target}
 	for _, a := range slices.Backward(batch.Advances) {
-		if !allowsPlanEvidence(planevidence.AdvanceHistory{MatchesTarget: a.Target == target, Reason: strings.TrimSpace(a.Reason) != ""}) {
+		if !allowsReviewAdvance(reviewadvance.AdvanceHistory{MatchesTarget: a.Target == target, Reason: strings.TrimSpace(a.Reason) != ""}) {
 			return nil, reviewError("batch advance chain")
 		}
 		if err := validateReviewAdvanceAttribution(a, batch.TaskIDs); err != nil {

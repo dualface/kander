@@ -7,7 +7,7 @@ import KanderFormal.Alphabets.MemberDelivery
 import KanderFormal.Proofs.Example
 import KanderFormal.Proofs.ReviewObligation
 import KanderFormal.Proofs.ReviewPlan
-import KanderFormal.Proofs.ReviewAdvanceRounds
+import KanderFormal.Proofs.ReviewCopyProgress
 import KanderFormal.Proofs.ReviewReclaimCycle
 import KanderFormal.Proofs.CardLifecycle
 import KanderFormal.Proofs.ExecutionLedger
@@ -371,6 +371,10 @@ def memberEvents : List Event :=
     rcf 0 2 true 2 true 1 ]
 
 def entries : List Entry := journalReplayEntries ++ rosterAssemblyEntries ++ completionEvidenceEntries ++ coordinatorEvidenceEntries ++ planEvidenceEntries ++ memberDeliveryEntries ++ [
+  { machine := Machines.ReviewAdvance.reviewAdvanceMachine, source := "KanderFormal/Machines/ReviewAdvance.lean"
+    vectors := { depth := 1, paramSets := [[("maxWord", 2)]], natDomain := [0, 1, 2] }
+    theorems := [``Proofs.ReviewAdvanceEvidence.wellTyped, ``Proofs.ReviewAdvanceEvidence.reachable_inv,
+      ``Proofs.ReviewAdvanceEvidence.advance_target] },
   { machine := Machines.exampleMachine
     source := "KanderFormal/Machines/Example.lean"
     vectors := { depth := 4, paramSets := [[("maxEpoch", 0)], [("maxEpoch", 1)], [("maxEpoch", 2)]],
@@ -725,7 +729,7 @@ def entries : List Entry := journalReplayEntries ++ rosterAssemblyEntries ++ com
   { machine := Machines.ReviewDisposition.reviewDispositionMachine
     source := "KanderFormal/Machines/ReviewDisposition.lean"
     vectors := { depth := 4, paramSets := [[]], natDomain := [], events := dispositionEvents }
-    theorems := Proofs.ReviewAdvanceRounds.audited ++ Proofs.ReviewBatchDispositions.audited ++ [
+    theorems := Proofs.ReviewCopyProgress.audited ++ Proofs.ReviewAdvanceRounds.audited ++ Proofs.ReviewBatchDispositions.audited ++ [
       ``KanderFormal.Proofs.ReviewDisposition.wellTyped,
       ``KanderFormal.Proofs.ReviewDisposition.reachable_chain_assigned,
       ``KanderFormal.Proofs.ReviewDisposition.assign_once,
