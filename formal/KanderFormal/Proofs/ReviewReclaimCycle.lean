@@ -1,3 +1,4 @@
+import KanderFormal.Proofs.ReviewTailRecovery
 import KanderFormal.Proofs.ReviewObligation
 import KanderFormal.Proofs.ReviewPlan
 
@@ -68,5 +69,16 @@ private def reviewNewCycle (current : Val) := rebound.bind fun (p, m) => do
 theorem successor_requires_current_review :
     (reviewNewCycle (rolesV false false)) = none ∧
     (reviewNewCycle role).isSome = true := by decide
+
+def audited := [
+  ``ReviewReclaimCycle.rebound_floor,
+  ``ReviewReclaimCycle.appended_member_covers_cycle,
+  ``ReviewReclaimCycle.other_member_still_owes,
+  ``ReviewReclaimCycle.sealed_append_depends_on_reclaim,
+  ``ReviewReclaimCycle.successor_requires_current_review,
+  ``ReviewTailRecovery.early_advance_blocks_predecessor,
+  ``ReviewTailRecovery.only_unreviewed_without_waiver,
+  ``ReviewTailRecovery.closed_predecessor_blocks_exception,
+  ``ReviewTailRecovery.replan_restores_advance]
 
 end KanderFormal.Proofs.ReviewReclaimCycle

@@ -18,6 +18,8 @@ import (
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
+	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 )
 
 const reviewControlGroup = "00000000-review-archive-group"
@@ -339,6 +341,7 @@ func PrepareReviewRunWithTransaction(root string, input ReviewInput, requirement
 			return retryReviewRun(tx, run, input, requirements)
 		}
 		var batch ReviewBatch
+		var runAdvance *reviewplan.Advance
 		exists, e = readReviewJSON(tx, reviewBatchName(input.BatchID), &batch)
 		if e != nil {
 			return e
@@ -387,24 +390,15 @@ func PrepareReviewRunWithTransaction(root string, input ReviewInput, requirement
 				}
 			}
 			if batch.TargetCommit != input.Commit {
-				if advance == nil || advance.PreviousTarget != batch.TargetCommit || advance.Target != input.Commit || strings.TrimSpace(advance.Reason) == "" {
+				if advance == nil || !advance.targetAccepted(batch.TargetCommit, advance.Target == input.Commit) {
 					return runAdvanceRefusal(batch, input.Commit, advance)
 				}
-				if e = requireNoSuccessorBatch(tx, batch); e != nil {
+				// The run carries a target CAS and holds the batch transaction.
+				runAdvance = &reviewplan.Advance{Revision: true, Target: true}
+				if e = collectAdvanceFacts(tx, batch, *advance, runAdvance); e != nil {
 					return e
 				}
-				if e = validateReviewAdvanceAttribution(*advance, batch.TaskIDs); e != nil {
-					return e
-				}
-				if e = settledReviewBatch(tx, input.BatchID); e != nil {
-					return e
-				}
-				if e = requireAuthorDispositions(tx, batch); e != nil {
-					return e
-				}
-				batch.Advances = append(batch.Advances, *advance)
-				batch.TargetCommit = input.Commit
-				batch.Revision++
+				batch.recordAdvance(*advance)
 				if e = syncPlannedBatchTarget(tx, batch, reviewPlanTargetSyncRequest{
 					Kind:           "advance-file",
 					PreviousTarget: advance.PreviousTarget,
@@ -421,10 +415,15 @@ func PrepareReviewRunWithTransaction(root string, input ReviewInput, requirement
 		} else if ok {
 			return reviewError("batch already closed")
 		}
+		// This batch is present and open. The advance reads its successor
+		// condition from the plan and otherwise uses only the batch slot.
+		if runAdvance != nil && !batchViewKernel().step(*runAdvance) {
+			return reviewError("batch advance refused")
+		}
 		if batch.Requirements[input.Role] != "required" {
 			return reviewError("role is not required")
 		}
-		if input.ReviewedCommit != "" && input.PreviousRunID == "" || input.ReviewedCommit == "" && input.PreviousRunID != "" {
+		if !allowsPlanEvidence(planevidence.PreviousPair{Previous: input.PreviousRunID != "", Reviewed: input.ReviewedCommit != ""}) {
 			return reviewError("previous_run_id/reviewed_commit")
 		}
 		if input.PreviousRunID != "" {
@@ -433,7 +432,10 @@ func PrepareReviewRunWithTransaction(root string, input ReviewInput, requirement
 			if e != nil {
 				return e
 			}
-			if !ok || previous.BatchID != input.BatchID || previous.Role != input.Role || previous.Reviewer != input.Reviewer || previous.Base != input.Base || previous.Commit != input.ReviewedCommit || !reviewRunComplete(previous) {
+			if !allowsPlanEvidence(planevidence.PreviousRun{
+				Found: ok, Batch: previous.BatchID == input.BatchID, Role: previous.Role == input.Role,
+				Reviewer: previous.Reviewer == input.Reviewer, Base: previous.Base == input.Base, Commit: previous.Commit == input.ReviewedCommit,
+			}) || !reviewRunComplete(previous) {
 				return reviewError("previous run mismatch or incomplete publication")
 			}
 			if e = verifyPublishedReview(tx, previous); e != nil {

@@ -178,4 +178,16 @@ theorem finish_and_advance (w : Run → Window) (runs : List Run) (b : Board)
   simpa [advance, PlanEvidence.advance_target, revision, previous, different, valid, reason, last,
     attributed, rounds, List.all_eq_true.mpr covered] using advance_open p slot (by omega) limit sameSize unclosed
 
+def audited := [
+  ``ReviewBatchDispositions.finish_batch,
+  ``ReviewBatchDispositions.finish_and_advance,
+  ``ReviewReworkProgress.original_records_survive,
+  ``ReviewReworkProgress.stale_claim_refused,
+  ``ReviewReworkProgress.stale_revision_refused,
+  ``ReviewReworkProgress.foreign_batch_refused,
+  ``ReviewReworkProgress.missing_pair_blocks,
+  ``ReviewReworkProgress.finish_author_records,
+  ``ReviewReworkProgress.finish_schedule,
+  ``ReviewReworkProgress.all_assignments_can_finish]
+
 end KanderFormal.Proofs.ReviewBatchDispositions

@@ -103,7 +103,7 @@ private def eligible (p : State) (c : Contributor) : Bool := (do
     (facts [has p "planned" yes, true, has c.lifecycle "excluded" yes, true, false, false])
   guard (has entry "gate" (enumV 0))
   let choice ← act member entry "memberAction"
-    ([enumV 2] ++ facts [true, false, closed p, true, true, false])
+    ([enumV 2] ++ facts [true, false, closed p && queried obligation c.roles "doneReady", true, true, false])
   guard (has choice "action" (enumV 5))
   let _ ← act member choice "contributorStanding" (facts [has c.lifecycle "column" (enumV 3), true])
   act member choice "publication" (facts [queried delivery c.publication "delivered", false, true,
@@ -219,6 +219,34 @@ theorem reserve_same_group (n : Nat) :
     reserveGroup sealedPlan (List.replicate (n+1) copy) = reserveGroup sealedPlan [copy] := by
   have h : eligible sealedPlan copy = true := by decide
   simp [reserveGroup, List.all_replicate, List.replicate_succ, h]
+
+/-- Live observations used when a completed plan submits its contributors for
+reservation. The shell normalizes the current claim generation to one in this
+projection. Each card carries its own execution and publication states. -/
+structure DeliveredMember (c : Contributor) : Prop where
+  inReview : has c.lifecycle "column" (enumV 3) = true
+  included : has c.lifecycle "excluded" yes = false
+  reviewSatisfied : queried obligation c.roles "doneReady" = true
+  delivered : queried delivery c.publication "delivered" = true
+  current : has c.publication "rgen" one = true
+
+theorem closed_plan_reserves (p : State) (cs : List Contributor) (allClosed : closed p = true)
+    (nonempty : cs ≠ []) (members : ∀ c ∈ cs, DeliveredMember c) :
+    reserveGroup p cs = reserveGroup sealedPlan [copy] := by
+  have planned : has p "planned" yes = true := by
+    have facts := allClosed
+    unfold closed at facts
+    simp only [Bool.and_eq_true] at facts
+    exact facts.1.1
+  have good : cs.all (eligible p) = true := List.all_eq_true.mpr (by
+    intro c h
+    obtain ⟨inReview, included, ready, delivered, current⟩ := members c h
+    simp only [eligible, planned, allClosed, included, inReview, ready, delivered, current, Bool.and_self]
+    decide +kernel)
+  have canonical : eligible sealedPlan copy = true := by decide +kernel
+  cases cs with
+  | nil => contradiction
+  | cons c cs => simp [reserveGroup, good, canonical] at *
 
 private theorem integrate_many (n : Nat) :
     integrate sealedPlan (List.replicate (n + 1) copy) = some integrated := by
