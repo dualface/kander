@@ -288,6 +288,18 @@ Background: the TLA+ and Python prototype `experiments/review-obligations/` expl
 
 ## Card Lifecycle, Execution Ownership, and Server Claims (M1, M2)
 
+The move transaction uses `CompletionEvidence` for its owner, explicit result,
+decision, duplicate target requirement and final stored result. An omitted
+result preserves the field of a legacy card. The final check reads that field
+after any metadata update. A move from `done` to `archived`, for example,
+accepts only `completed` as an explicit result, while an inherited `wontfix`
+satisfies the existing archived-column check. Go parses the card and validates
+the spelling of a required duplicate task ID. The cancellation path in
+`WorkflowRecords.archiveWrite` uses the same result and decision guards.
+`explicit_result_matrix` and `stored_result_matrix` cover the recognized
+wire values and the projection for unknown strings. The board move tests
+also check error precedence and the stored revision after refusal.
+
 Three machines replace the hand-written decisions of card columns, contract freezing, member exclusion, the execution ledger, and the v2 server claim record:
 
 | Machine | Definition | Kernel | Scope |

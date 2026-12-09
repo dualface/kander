@@ -9,12 +9,45 @@ private def a := Expr.arg
 private def guardEvent (name : String) (args : List String) (guard : Expr) : EventDecl :=
   { name, args := args.map fun n => ⟨n, .scalar .bool⟩, guard, assigns := [] }
 
+private def eqArg (arg ty value : String) : Expr := .cmp .eq (a arg) (.enumLit ty value)
+private def targetIs := eqArg "target" "moveTarget"
+private def resultIs := eqArg "result" "moveResult"
+private def targetArg : ArgDecl := ⟨"target", .scalar (.enum "moveTarget")⟩
+private def resultArg : ArgDecl := ⟨"result", .scalar (.enum "moveResult")⟩
+private def flag (name : String) : ArgDecl := ⟨name, .scalar .bool⟩
+private def terminating : Expr := .or (targetIs "archived") (targetIs "trash")
+private def withdrawal : Expr := .or (resultIs "cancelled") (.or (resultIs "duplicate") (resultIs "wontfix"))
+private def doneResult : Expr := .and (targetIs "done") (resultIs "completed")
+private def trashResult : Expr := .and (targetIs "trash") (resultIs "trashed")
+
+private def explicitResult : EventDecl where
+  name := "explicitResult"
+  args := [targetArg, resultArg, flag "fromDone"]
+  guard := .or doneResult (.or trashResult
+    (.and (targetIs "archived") (.ite (a "fromDone") (resultIs "completed") withdrawal)))
+  assigns := []
+
 def completionEvidenceMachine : Machine where
   name := "completionevidence"
-  enums := [⟨"settlement", ["active", "done", "ended"]⟩, ⟨"category", ["omit", "unverifiable", "waived", "deferred", "outOfScope"]⟩]
+  enums := [⟨"moveTarget", ["other", "working", "done", "archived", "trash"]⟩,
+    ⟨"moveResult", ["other", "completed", "trashed", "cancelled", "duplicate", "wontfix"]⟩,
+    ⟨"settlement", ["active", "done", "ended"]⟩, ⟨"category", ["omit", "unverifiable", "waived", "deferred", "outOfScope"]⟩]
   params := []
   fields := [⟨"settlement", .scalar (.enum "settlement"), enumV 0⟩, ⟨"category", .scalar (.enum "category"), enumV 0⟩]
   events := [
+    ⟨"moveOwner", [targetArg, flag "owner"], .or (.not (a "owner")) (targetIs "working"), []⟩,
+    explicitResult,
+    ⟨"storedTerminalResult", [targetArg, resultArg], .or doneResult (.or trashResult
+      (.and (targetIs "archived") (.or (resultIs "completed") withdrawal))), []⟩,
+    ⟨"terminationRecord", [targetArg], terminating, []⟩,
+    guardEvent "terminationDecision" ["reason", "decision"] (.and (a "reason") (a "decision")),
+    ⟨"archiveStanding", [targetArg, resultArg, flag "fromDone"],
+      .not (.and (targetIs "archived") (.and (.not (a "fromDone")) (resultIs "completed"))), []⟩,
+    ⟨"needsDuplicateTarget", [resultArg], resultIs "duplicate", []⟩,
+    ⟨"ordinaryMoveOptions", [targetArg, flag "fromReview", flag "owner", flag "reason",
+        flag "duplicate", flag "decision"],
+      .and (.not (.or (a "reason") (a "duplicate")))
+        (.or (.not (a "decision")) (.and (a "fromReview") (.and (targetIs "working") (a "owner")))), []⟩,
     guardEvent "receiptMember" ["task", "generation", "commit"]
       (.and (a "task") (.and (a "generation") (a "commit"))),
     guardEvent "localWrap" ["local", "identity"]
