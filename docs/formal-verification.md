@@ -150,6 +150,8 @@ Both scripts put `~/.elan/bin` on `PATH` when it exists. To install the pinned t
 
 ## Trust Boundary
 
+The [production workflow entry inventory](workflow-entry-coverage.md) traces service routes and selected background operations to their current evidence and outstanding obligations.
+
 - **Trusted:** the Lean 4 kernel and the statement of each theorem. The theorems are about the semantics in `Semantics.lean`.
 - **Not proved, compensated:** the generators (Go emitter, test emitter, vector emitter) are ordinary Lean programs without a correctness proof. The differential vectors check the generated Go against the Lean semantics on every event sequence within the registered bounds, and the freshness check ensures the checked-in Go is exactly what the current definitions produce. Behavior outside the bounds relies on the emitter mirroring the semantics construct by construct.
 - **Covered by refinement tests:** the correspondence between a hand-written shell and its kernel. For a production entry that goes through a kernel, a refinement test asserts `projection(after write) = Step(projection(before write), event)` for an accepted event, and that the projection is unchanged for a refused one. Later cards write these tests per entry.
