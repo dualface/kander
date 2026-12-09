@@ -409,7 +409,7 @@ theorem lift_terminal_path {σ : Type} (command : σ → σ → Prop) (project :
   exact ⟨b, result, by rw [read, hb, done]⟩
 
 /-- The two sides of the Git receive boundary have different enabled actions. -/
-theorem intent_alone_cannot_take_over (s : GroupPushRecovery.Snapshot) :
+theorem intent_alone_cannot_enter_inflight_race (s : GroupPushRecovery.Snapshot) :
     ¬ Step (.transfer handoffRoster s) (.racing []) := by intro h; cases h
 
 theorem expiry_can_restart_then_complete :
@@ -421,7 +421,7 @@ theorem expiry_can_restart_then_complete :
     .cons (.holder (.first (.advance wrap_checked.2.2.1))) (.nil _)
 
 def audited := [``expiry_can_restart_then_complete, ``WorkflowRecords.other_archive_is_not_cancellation, ``WorkflowRecords.expired_checked,
-  ``intent_alone_cannot_take_over, ``terminal_path_iff, ``every_reachable_board_can_finish, ``step_preserves_intent,
+  ``intent_alone_cannot_enter_inflight_race, ``terminal_path_iff, ``every_reachable_board_can_finish, ``step_preserves_intent,
   ``oversized_roster_cannot_deliver, ``roster_257_is_a_counterexample, ``mixed_handoff_reachable,
   ``lift_terminal_path]
 
