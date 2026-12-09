@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## v2.0.0-beta.16 — 2026-12-09
+
+- Fix (v2, group delivery) — When a group member starts work and is archived before joining a review plan, its recorded withdrawal now appears as `excluded` in review progress. The remaining members can deliver. Reopening the group after archive cleanup preserves the original cancellation.
+- Change (v2, protocol 8) — Large joint reviews and group deliveries can send their member lists in pages of up to 256. Each contributing holder still approves its own review publication. Retrying an interrupted upload reuses its recorded pages, and a change to a member's revision or execution generation requires a fresh observation before reservation.
+- Fix (v2, review and coordination) — A batch whose members have all withdrawn can precede a no-delivery batch. Completion uses the surviving batch for the receipt exemption and retains the original Git review range. Coordinator recovery also checks dispatch chronology and the evidence required to remove an unstarted member.
 
 - Change (v2, config) — The built-in model choices are trimmed and sorted by model ID: codex offers `gpt-6.2-astra` and `gpt-6.2-sol`; claude `fable[1m]`, `opus`, `opus[1m]`, `sonnet`, and `sonnet[1m]`; agy `claude-opus-5-5`, `claude-sonnet-5-5`, `gemini-4-carbon`, and `gemini-4-neon`; opencode `opencode-go/deepseek-v4.1-flash`, `opencode/gpt-6.2-astra`, `opencode/gpt-6.2-sol`, and `opencode/grok-4.7`; cursor `auto` and `grok-4.7-high`, `-medium`, and `-xhigh`; devin now offers `swe-2.1`. Default models change to `gpt-6.2-sol` for codex, `sonnet` for claude, `gemini-4-neon` for agy (previously the CLI default), `grok-4.7-xhigh` (small tasks `grok-4.7-high`) for cursor, and `swe-2.1` for devin. Models already saved in `config.json` or a project overlay are kept, including a field saved empty; a position takes the new default only when it has no saved value and inherits none (Chat still inherits the large-task model).
 - Fix (v2, config) — A kanban model entry that writes only the legacy shared `model` is no longer hidden by the built-in per-size defaults, on load or after a `kander doctor` repair.
