@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/statemachine/memberdelivery"
 	"github.com/dualface/kander/v2/internal/statemachine/rosterassembly"
@@ -48,26 +49,62 @@ func (s *Session) rosterVersionsCurrent(ctx context.Context, req api.Integration
 	for _, m := range req.Members {
 		expected[m.TaskID] = m
 	}
+	if len(expected) != len(req.Members) {
+		return false, nil
+	}
+	matches := func(observed api.TaskSummary) bool {
+		m, found := expected[observed.TaskID]
+		if !found || observed.TaskGroup != req.GroupID {
+			return false
+		}
+		var gen uint64
+		if observed.Claim != nil {
+			gen = observed.Claim.Generation
+		}
+		bound := workflow.Allows(memberdelivery.VersionBound{Exact: exact, Deliver: req.Purpose == "deliver", Named: m.DeliveryCommit != ""})
+		if !workflow.Allows(memberdelivery.SameVersion{Bound: bound, Revision: observed.Revision == m.Revision, Generation: gen == m.Generation}) {
+			return false
+		}
+		delete(expected, m.TaskID)
+		return true
+	}
 	query := api.TaskListOptions{Group: req.GroupID, Limit: api.RosterPartLimit}
 	for {
 		page, err := s.Project.ListWithOptions(ctx, query)
+		if api.IsCode(err, api.CodeForbidden) {
+			// The host can authorize the group snapshot and individual cards
+			// independently of project enumeration. Recheck the whole roster.
+			ids, err := s.integrationGroupIDs(ctx, req.GroupID)
+			if err != nil {
+				return false, err
+			}
+			if len(ids) != len(req.Members) {
+				return false, nil
+			}
+			for _, m := range req.Members {
+				expected[m.TaskID] = m
+			}
+			for _, id := range ids {
+				if _, ok := expected[id]; !ok {
+					return false, nil
+				}
+				task, err := s.Project.Show(ctx, id)
+				if err != nil {
+					return false, err
+				}
+				if task.TaskID != id || !matches(api.TaskSummary{TaskID: id, TaskGroup: board.TaskGroupFrom(task.Text), Revision: task.Revision, Claim: task.Claim}) {
+					return false, nil
+				}
+			}
+			return len(expected) == 0, nil
+		}
 		if err != nil {
 			return false, err
 		}
 		for _, observed := range page.Tasks {
-			m, found := expected[observed.TaskID]
-			if !found || observed.TaskGroup != req.GroupID {
+			if !matches(observed) {
 				return false, nil
 			}
-			var gen uint64
-			if observed.Claim != nil {
-				gen = observed.Claim.Generation
-			}
-			bound := workflow.Allows(memberdelivery.VersionBound{Exact: exact, Deliver: req.Purpose == "deliver", Named: m.DeliveryCommit != ""})
-			if !workflow.Allows(memberdelivery.SameVersion{Bound: bound, Revision: observed.Revision == m.Revision, Generation: gen == m.Generation}) {
-				return false, nil
-			}
-			delete(expected, m.TaskID)
 		}
 		if page.NextCursor == "" {
 			return len(expected) == 0, nil

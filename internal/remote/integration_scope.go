@@ -68,22 +68,30 @@ func (s *Session) integrationRole(options IntegrationOptions) (Credential, error
 	}
 	return value, nil
 }
+func (s *Session) integrationGroupIDs(ctx context.Context, group string) ([]string, error) {
+	snapshot, err := s.Project.Snapshot(ctx, api.SnapshotQuery{Groups: []string{group}})
+	if err != nil {
+		return nil, err
+	}
+	view, err := board.RestoreView(snapshot.View)
+	if err != nil {
+		return nil, err
+	}
+	membership := view.GroupMembership()
+	if err := membership.ErrFor(group); err != nil {
+		return nil, err
+	}
+	return membership.Groups[group], nil
+}
+
 func (s *Session) integrationMembers(ctx context.Context, options IntegrationOptions) ([]api.IntegrationMember, error) {
 	ids := []string{options.TaskID}
 	if options.GroupID != "" {
-		snapshot, err := s.Project.Snapshot(ctx, api.SnapshotQuery{Groups: []string{options.GroupID}})
+		var err error
+		ids, err = s.integrationGroupIDs(ctx, options.GroupID)
 		if err != nil {
 			return nil, err
 		}
-		view, err := board.RestoreView(snapshot.View)
-		if err != nil {
-			return nil, err
-		}
-		membership := view.GroupMembership()
-		if err := membership.ErrFor(options.GroupID); err != nil {
-			return nil, err
-		}
-		ids = membership.Groups[options.GroupID]
 	}
 	if len(ids) == 0 {
 		return nil, integrationFailure("remote.integration_members_changed")

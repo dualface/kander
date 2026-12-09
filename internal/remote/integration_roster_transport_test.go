@@ -1,17 +1,21 @@
 package remote_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/server"
 )
 
 // A group with one reviewed commit still freezes the entire roster. Run the
@@ -20,10 +24,18 @@ func TestPagedGroupDeliveryThroughGitTransports(t *testing.T) {
 	for _, transport := range []string{"origin", "local"} {
 		t.Run(transport, func(t *testing.T) {
 			var f *integrationFixture
+			var restrictListing atomic.Bool
+			var denials atomic.Int32
 			if transport == "local" {
 				f = newLocalIntegrationFixture(t, true)
 			} else {
-				f = newIntegrationGitFixture(t)
+				f = newIntegrationGitFixtureWithHooks(t, server.Hooks{Authorize: func(_ context.Context, req server.Request) error {
+					if restrictListing.Load() && req.Pattern == "GET /api/v1/projects/{project}/tasks" {
+						denials.Add(1)
+						return errors.New("project enumeration disabled")
+					}
+					return nil
+				}})
 			}
 			s, ctx := f.a, t.Context()
 			const group = "20261209-paged-delivery-group"
@@ -87,11 +99,16 @@ func TestPagedGroupDeliveryThroughGitTransports(t *testing.T) {
 					t.Fatalf("expected interrupted second page: %v", err)
 				}
 				f.restartServer(31 * time.Second)
+				restrictListing.Store(true)
 			}
 			result, err := s.Integrate(ctx, f.first, opts)
 			if err != nil || result.Phase != "integrated" || result.ObservedTarget != f.commit {
 				t.Fatalf("integration %s %s: %v", result.Phase, result.ObservedTarget, err)
 			}
+			if transport == "origin" && denials.Load() < 2 {
+				t.Fatalf("expected restricted reads during ticket refresh and after grant, got %d", denials.Load())
+			}
+			restrictListing.Store(false)
 			var roster []string
 			for _, m := range result.Request.Members {
 				roster = append(roster, m.TaskID)
