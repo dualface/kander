@@ -1,5 +1,6 @@
 import KanderFormal.Proofs.ReviewBatchDispositions
 import KanderFormal.Proofs.ReviewConclusion
+import KanderFormal.Proofs.ReviewCycle
 import KanderFormal.Proofs.ReviewObligationModel
 import KanderFormal.Proofs.NormalGroup
 import KanderFormal.EvalLemmas
@@ -18,11 +19,13 @@ structure Batch where
   target : String
   revision : Nat
   members : List Nat
+  required : List ReviewCycle.Role
   deriving DecidableEq
 
 structure Receipt where
   batch : Batch
   verified : Bool
+  originals : ReviewCycle.Conclusions
 
 /-- Receipts are read starting with the immediate predecessor. Each verified
 closure contains the frozen batch that identifies the next predecessor. -/
@@ -47,7 +50,9 @@ structure ViewRun where
   lineage : Bool
   assignment : Option ReviewReworkProgress.Run
   ledger : ReviewReworkProgress.Ledger
-  successful : Bool
+  original : ReviewCycle.Run
+
+def ViewRun.successful (r : ViewRun) := r.original.successful
 
 def ViewRun.readable (r : ViewRun) :=
   !r.successful || r.assignment.any (ReviewReworkProgress.dispositionsPresent r.ledger)
@@ -84,8 +89,16 @@ structure Materials where
   digest : String
   conclusions : Bool
   git : Bool
-  current : Bool
+  selected : ReviewCycle.Role → String
+  snapshot : Nat → ReviewCycle.Snapshot
+  excluded : Nat → Bool
   bound : Bool
+
+def Materials.originals (v : Materials) : ReviewCycle.Conclusions :=
+  ⟨v.selected, v.runs.map ViewRun.original⟩
+
+def Materials.current (v : Materials) (b : Batch) :=
+  ReviewCycle.accepted v.originals b.id b.required b.members v.snapshot v.excluded
 
 def rawClose (p : Plan) (slot : Nat) (revision digest conclusions git current previous bound : Bool) :=
   step reviewPlanMachine (fun _ => p.closed.length) p.state ⟨"close", natV slot ::
@@ -96,7 +109,7 @@ def close (p : Plan) (slot : Nat) (history : List Receipt) (b : Batch) (v : Mate
   guard (ReviewConclusion.accepts "closeRequest" [r.batchID == b.id, r.revision == b.revision,
     r.viewDigest == v.digest, ReviewAdvanceEvidence.nonblank r.author])
   rawClose p slot (r.batchID == b.id && r.revision == b.revision) (r.viewDigest == v.digest)
-    v.conclusions v.git v.current (predecessors b history) v.bound
+    v.conclusions v.git (v.current b) (predecessors b history) v.bound
 
 def mark (p : Plan) (slot : Nat) : Plan := {p with closed := p.closed.set slot true}
 
@@ -170,12 +183,12 @@ def Linked (b : Batch) (history : List Receipt) : Prop :=
 
 inductive History : List Receipt → Prop
   | root : History []
-  | record (h : History rs) (link : Linked b rs) : History (⟨b, true⟩ :: rs)
+  | record (h : History rs) (link : Linked b rs) (originals : ReviewCycle.Conclusions) : History (⟨b, true, originals⟩ :: rs)
 
 private theorem read_history (h : History rs) (link : Linked b rs) : predecessors b rs = true := by
   induction h generalizing b with
   | root => simp [predecessors, link.2.2]
-  | @record rs prev _ prevLink ih =>
+  | @record rs prev _ prevLink originals ih =>
     obtain ⟨id, plan, base⟩ := link.2.2
     have nonempty := prevLink.1
     have bound : PlanEvidence.accepts "closedBinding" [true, true, true, true] = true := by decide
@@ -188,24 +201,26 @@ structure Entry where
 
 def Entry.request (e : Entry) : Request := ⟨e.batch.id, e.batch.revision, e.view.digest, e.author⟩
 
-structure Validated (v : Materials) : Prop where
+def Entry.receipt (e : Entry) : Receipt := ⟨e.batch, true, e.view.originals⟩
+
+structure Validated (b : Batch) (v : Materials) : Prop where
   published : ∀ r ∈ v.runs, r.published = true
   lineage : ∀ r ∈ v.runs, (!r.successful || r.lineage) = true
   assigned : ∀ r ∈ v.runs, r.readable = true
   conclusions : v.conclusions = true
   git : v.git = true
-  current : v.current = true
+  current : ReviewCycle.Current v.originals b.id b.required b.members v.snapshot v.excluded
   bound : v.bound = true
 
 inductive Inputs : List Receipt → List Entry → Prop
   | nil : Inputs rs []
-  | cons (link : Linked e.batch rs) (author : ReviewAdvanceEvidence.nonblank e.author = true) (localChecks : Validated e.view)
-      (tail : Inputs (⟨e.batch, true⟩ :: rs) es) : Inputs rs (e :: es)
+  | cons (link : Linked e.batch rs) (author : ReviewAdvanceEvidence.nonblank e.author = true) (localChecks : Validated e.batch e.view)
+      (tail : Inputs (e.receipt :: rs) es) : Inputs rs (e :: es)
 
 inductive Closures : Plan → List Receipt → List Entry → Plan → Prop
   | stop : Closures p rs [] p
   | record (accepted : close p rs.length rs e.batch e.view e.request = some (mark p rs.length).state)
-      (rest : Closures (mark p rs.length) (⟨e.batch, true⟩ :: rs) es final) :
+      (rest : Closures (mark p rs.length) (e.receipt :: rs) es final) :
       Closures p rs (e :: es) final
 
 theorem capacity_preserved (path : Closures p rs es final) : final.closed.length = p.closed.length := by
@@ -234,10 +249,10 @@ theorem close_remaining {rs : List Receipt} {es : List Entry} (history : History
     have act := close_slot p rs.length inside (Nat.le_of_lt room) wasOpen
     have view := (aggregate_iff e.view.runs).2 ⟨valid.published, valid.lineage, valid.assigned⟩
     have accepted : close p rs.length rs e.batch e.view e.request = some (mark p rs.length).state := by
-      simpa [close, guard, Entry.request, view, ReviewConclusion.close_request, author, valid.conclusions, valid.git, valid.current, valid.bound,
+      simpa [close, guard, Entry.request, view, ReviewConclusion.close_request, author, valid.conclusions, valid.git, Materials.current, ReviewCycle.accepted_iff.mpr valid.current, valid.bound,
         read_history history link] using act
     obtain ⟨final, actions, sealed, size, touched, complete⟩ :=
-      ih (.record history link) (mark p rs.length) (by simp only [mark, List.length_cons] at count ⊢; omega)
+      ih (.record history link e.view.originals) (mark p rs.length) (by simp only [mark, List.length_cons] at count ⊢; omega)
         (by simpa [mark] using room) (by
           intro i hi
           change i < p.count at hi

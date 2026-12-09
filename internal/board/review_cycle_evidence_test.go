@@ -189,6 +189,51 @@ func TestUnboundRunIsNoEvidenceAfterACycleChange(t *testing.T) {
 	}
 }
 
+func TestSharedLegacyReviewAfterOneMemberChangesCycle(t *testing.T) {
+	root := tempBoard(t)
+	ids := []string{recoveryMember(t, root, "stable-cycle"), recoveryMember(t, root, "changed-cycle")}
+	gatePlan(t, root, ids, archiveRequirements())
+	old := preparedRun(t, root, archiveInput(ids, "legacy", "PMQA"), nil, nil, true)
+	deadEndReclaim(t, root, ids[1])
+	deadEndRebind(t, root, ids[1])
+	requireStaleRefusal(t, root, ids[1], old)
+	progress, err := ReviewTaskProgress(root, ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(progress.NextActions, func(a ReviewNextAction) bool {
+		return a.Action == "rerun-current-cycle" && a.TaskID == ids[0]
+	}) {
+		t.Fatalf("the unchanged member lost its own review evidence: %+v", progress.NextActions)
+	}
+	err = WithTransaction(root, reviewLedgerScope(ids, true), func(tx *Transaction) error {
+		for i, id := range ids {
+			covers, err := runCoversCycle(tx, old, id)
+			if err != nil {
+				return err
+			}
+			if covers != (i == 0) {
+				t.Errorf("legacy coverage of %s = %v", id, covers)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := preparedRun(t, root, archiveInput(ids, "current", "PMQA"), nil, nil, false)
+	assignGate(t, root, next, map[string][]string{})
+	superseded := map[string]ReviewSupersededRun{old.RunID: {Replacement: next.RunID, Basis: "current member cycles"}}
+	if _, err := deadEndClose(t, root, "batch", map[string]ReviewRoleConclusion{"PMQA": passRole(next)}, superseded); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if err := deadEndDone(t, root, id); err != nil {
+			t.Fatalf("completing %s: %v", id, err)
+		}
+	}
+}
+
 func TestClosedBatchKeepsItsRunsAfterTheCycleChanges(t *testing.T) {
 	for name, strip := range map[string]bool{"bound": false, "unbound": true} {
 		t.Run(name, func(t *testing.T) {

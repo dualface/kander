@@ -29,6 +29,18 @@ def row (p : Plan) (w : SealWindow) (r : SourceRow) : ReviewedRow :=
     ⟨d.lifecycle, d.publication,
       ReviewObligation.enc 2 p.closed.length (ReviewClosureMembers.project p (w.member r.version.id)), d.reviewCopy⟩⟩
 
+/-- The service reads batch assignment, required roles and current-cycle roles
+from the plan and its closure receipts in chronological order. -/
+def recordedWindow (w : SealWindow) (rs : List Receipt) (es : List Entry)
+    (cycle : Nat → String) : SealWindow :=
+  let receipts := rs.reverse ++ es.map Entry.receipt
+  {w with member := fun id => {w.member id with
+    count := receipts.length
+    has := fun i => receipts[i]?.any fun r => r.batch.members.contains id
+    req := fun i k => receipts[i]?.any fun r => r.batch.required.any fun role => role.index == k
+    cur := fun i k => receipts[i]?.any fun r => r.batch.required.any fun role =>
+      role.index == k && ReviewCycle.explicitCycle r.originals role id (cycle id)}}
+
 structure Standing (count : Nat) (w : SealWindow) (r : SourceRow) (d : DeliverySnapshot) : Prop where
   listed : r.version.id ∈ w.memberIDs
   included : w.excluded r.version.id = false
@@ -98,26 +110,31 @@ def reserve (p : Plan) (sealed : State) (w : SealWindow) (o : Observation)
 completion gate, then reserve and finish the original versioned roster. Local
 review/Git validation, member and group observations, authorization and the
 final stable I/O window are inputs to this conditional continuation. -/
-theorem finish (history : History rs) (inputs : Inputs rs es) (p : Plan) (w : SealWindow)
+theorem finish (history : History rs) (inputs : Inputs rs es) (p : Plan) (source : SealWindow) (cycle : Nat → String)
     (count : p.count = rs.length + es.length) (nonempty : 0 < p.count)
     (capacity : p.closed.length = p.count + 1) (representable : p.closed.length < 2^32)
     (slots : ∀ i, i < p.count → p.closed[i]? = some (decide (i < rs.length)))
-    (ready : p.sealed = false → CanSeal w) (rows : List SourceRow) (pages : List UploadPage)
-    (o : Observation) (target : effectiveTarget w rs es = some o.target)
-    (roster : rows.map (fun (r : SourceRow) => r.version.id) = w.peers.map Peer.id)
+    (ready : p.sealed = false → CanSeal (recordedWindow source rs es cycle)) (rows : List SourceRow) (pages : List UploadPage)
+    (o : Observation) (target : effectiveTarget source rs es = some o.target)
+    (roster : rows.map (fun (r : SourceRow) => r.version.id) = source.peers.map Peer.id)
     (versions : ∀ r ∈ rows, o.revision r.version.id = r.version.revision ∧
       o.generation r.version.id = r.version.generation)
-    (withdrawn : ∀ r ∈ rows, ∀ c, r.member = .inl c → w.excluded r.version.id = true)
-    (members : ∀ r ∈ rows, ∀ d, r.member = .inr d → Standing p.count w r d)
+    (withdrawn : ∀ r ∈ rows, ∀ c, r.member = .inl c → source.excluded r.version.id = true)
+    (members : ∀ r ∈ rows, ∀ d, r.member = .inr d → Standing p.count (recordedWindow source rs es cycle) r d)
     (live : 0 < (rows.map SourceRow.goal).count .deliver)
     (frozen : pages.flatMap (fun page => page.members) = rows.map fun r => (r.version, r.goal))
     (ordered : Ordered pages) :
     ∃ final, Closures p rs es final ∧ ∃ sealed,
-      finishSeal final w = some sealed ∧
-      reserve final sealed w o rs es rows =
+      finishSeal final (recordedWindow source rs es cycle) = some sealed ∧
+      reserve final sealed (recordedWindow source rs es cycle) o rs es rows =
         GroupPushRecovery.record .reserved ∧
       ∃ t, Path (Step true) (.review (rows.map SourceRow.goal) .sealed) t ∧
         outcomes t = some (rows.map SourceRow.goal) := by
+  let w := recordedWindow source rs es cycle
+  change ∀ r ∈ rows, ∀ d, r.member = .inr d → Standing p.count w r d at members
+  change effectiveTarget w rs es = some o.target at target
+  change rows.map _ = w.peers.map Peer.id at roster
+  change ∀ r ∈ rows, ∀ c, r.member = .inl c → w.excluded r.version.id = true at withdrawn
   have room : p.count < p.closed.length := by omega
   obtain ⟨final, path, already, size, _, complete⟩ := close_remaining history inputs p count room slots
   have bounds := capacity_preserved path
@@ -157,6 +174,7 @@ theorem finish (history : History rs) (inputs : Inputs rs es) (p : Plan) (w : Se
     | inl c => simp [rowOK, hm, withdrawn r hr c hm, rev, gen, version_facts, target, closed]; decide
     | inr d => simp [rowOK, hm, (members r hr d hm).included, rev, gen, version_facts, target, closed]; decide
   refine ⟨final, path, sealed.state, finish_seal final w (already ▸ ready), ?_, goals ▸ terminal⟩
+  change reserve final sealed.state w o rs es rows = _
   simpa [reserve, guard, size, bounds, nonempty, representable, roster, allRows] using reserved
 
 def audited := [``finish, ``stale_member, ``wrong_target, ``ReviewClosureMembers.member_ready, ``ReviewClosureMembers.projected_query,

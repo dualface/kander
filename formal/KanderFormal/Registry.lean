@@ -8,6 +8,7 @@ import KanderFormal.Proofs.Example
 import KanderFormal.Proofs.ReviewObligation
 import KanderFormal.Proofs.ReviewPlan
 import KanderFormal.Proofs.ReviewCopyProgress
+import KanderFormal.Proofs.ReviewCycle
 import KanderFormal.Proofs.ReviewConclusion
 import KanderFormal.Proofs.ReviewReclaimCycle
 import KanderFormal.Proofs.CardLifecycle
@@ -372,6 +373,8 @@ def memberEvents : List Event :=
     rcf 0 2 true 2 true 1 ]
 
 def entries : List Entry := journalReplayEntries ++ rosterAssemblyEntries ++ completionEvidenceEntries ++ coordinatorEvidenceEntries ++ planEvidenceEntries ++ memberDeliveryEntries ++ [
+  { machine := Machines.ReviewCycle.machine, source := "KanderFormal/Machines/ReviewCycle.lean"
+    vectors := { depth := 2, paramSets := [[]], natDomain := [] }, theorems := Proofs.ReviewCycle.audited },
   { machine := Machines.ReviewConclusion.machine, source := "KanderFormal/Machines/ReviewConclusion.lean"
     vectors := { depth := 1, paramSets := [[]], natDomain := [] }, theorems := Proofs.ReviewConclusion.audited },
   { machine := Machines.ReviewAdvance.reviewAdvanceMachine, source := "KanderFormal/Machines/ReviewAdvance.lean"
