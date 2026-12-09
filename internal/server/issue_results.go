@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	assessment "github.com/dualface/kander/v2/internal/statemachine/issueassessment"
 	"net/http"
 	"reflect"
 	"slices"
@@ -153,7 +154,10 @@ func (p *project) saveIssueResult(ctx context.Context, scope receiptScope, input
 			if err != nil {
 				return err
 			}
-			if current.Digest != work.Digest || !reflect.DeepEqual(current.Excluded, work.Excluded) {
+			_, ok := assessment.Step(assessment.State{}, assessment.CurrentWork{
+				Digest: current.Digest == work.Digest, Members: reflect.DeepEqual(current.Excluded, work.Excluded),
+			}, assessment.Params{})
+			if !ok {
 				return apiError(api.CodeRevisionConflict, "issue result membership or evidence changed")
 			}
 			return nil

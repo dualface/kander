@@ -77,6 +77,13 @@ func TestIssueResultCommandUsesServiceWithoutLocalBoard(t *testing.T) {
 	if code != 0 || f.provider.posts != 1 {
 		t.Fatalf("remote apply: %d %s posts=%d", code, data, f.provider.posts)
 	}
+	var published issue.ResultRecord
+	if err := json.Unmarshal(data, &published); err != nil {
+		t.Fatal(err)
+	}
+	verifyIssueCloseCommands(t, f, path, published.Version, func(args ...string) (int, []byte) {
+		return captureIssueResultCommand(t, func() int { return run(append(base, args...)) })
+	})
 	for _, path := range []string{forbidden, filepath.Join(cwd, "kanban")} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("command used local board: %s %v", path, err)
@@ -91,5 +98,55 @@ func TestIssueResultCommandUsesServiceWithoutLocalBoard(t *testing.T) {
 	}
 	if f.provider.posts != 1 {
 		t.Fatal("invalid input published another result")
+	}
+}
+
+// The resource keeps the first decision when the provider reopens the issue.
+// The restarted command may record a new decision only against a fresh view.
+func verifyIssueCloseCommands(t *testing.T, f *issueResultFixture, path, version string, command func(...string) (int, []byte)) {
+	t.Helper()
+	inspect := func() issue.ResultInspection {
+		t.Helper()
+		code, raw := command("--action", "inspect")
+		var view issue.ResultInspection
+		if err := json.Unmarshal(raw, &view); code != 0 || err != nil || view.Records[version] == nil {
+			t.Fatalf("inspect: code=%d data=%s err=%v", code, raw, err)
+		}
+		return view
+	}
+	decide := func(input issue.ResultDecision, want int) {
+		t.Helper()
+		raw, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if code, data := command("--action", "decide", "--file", path); code != want {
+			t.Fatalf("decide %s: code=%d data=%s", input.Decision, code, data)
+		}
+	}
+	first := inspect()
+	yes := issue.ResultDecision{Token: first.Token, Version: version, Decision: "yes", UserReference: "approval for initial target"}
+	decide(yes, 0)
+	closed := inspect()
+	if list := closed.Records[version].Decisions; closed.Remote.State != "closed" || len(list) != 1 || list[0].Status != "closed" || list[0].UserReference != yes.UserReference {
+		t.Fatalf("first decision: %+v", closed)
+	}
+	f.provider.value.State, f.provider.value.StateVersion = "open", "42:reopened"
+	decide(yes, 1)
+	reopened := inspect()
+	if reopened.Token == first.Token || f.provider.closes != 1 || len(reopened.Records[version].Decisions) != 1 {
+		t.Fatal("stale token changed the reopened target")
+	}
+	no := issue.ResultDecision{Token: reopened.Token, Version: version, Decision: "no", UserReference: "leave reopened target open"}
+	decide(no, 0)
+	final := inspect()
+	history := final.Records[version].Decisions
+	if final.Remote.State != "open" || len(history) != 2 || history[0] != closed.Records[version].Decisions[0] ||
+		history[1].Status != "declined" || history[1].UserReference != no.UserReference || history[1].StateVersion != reopened.Remote.StateVersion ||
+		f.provider.posts != 1 || f.provider.closes != 1 {
+		t.Fatalf("final issue state: %+v posts=%d closes=%d", final, f.provider.posts, f.provider.closes)
 	}
 }

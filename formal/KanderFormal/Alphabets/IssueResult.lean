@@ -1,10 +1,21 @@
-import KanderFormal.Semantics
+import KanderFormal.RegistryTypes
+import KanderFormal.Proofs.IssueWorkAdmission
 
 /-
 The differential vector alphabets of the issue result machines. They live in
 their own file so that the registry stays below the file size limit.
 -/
 namespace KanderFormal.Registry
+
+def issueAssessmentEntries : List Entry := [
+  { machine := Machines.IssueAssessment.machine, source := "KanderFormal/Machines/IssueAssessment.lean",
+    vectors := { depth := 1, paramSets := [[]], natDomain := [] },
+    theorems := [``Proofs.IssueWorkAdmission.delivery_admits_issue_read, ``Proofs.IssueWorkAdmission.withdrawn_anchor_stops_read,
+      ``Proofs.IssueAssessment.wellTyped, ``Proofs.IssueAssessment.comment_identity,
+      ``Proofs.IssueAssessment.complete_card, ``Proofs.IssueAssessment.withdrawn_card,
+      ``Proofs.IssueProviderObservation.saved_intent_reachable,
+      ``Proofs.IssueProviderObservation.matches_iff, ``Proofs.IssueProviderObservation.visible_publication_finishes,
+      ``Proofs.IssueProviderObservation.no_safe_retry_from_listing, ``Proofs.IssueProviderObservation.unseen_inspections_preserve] }]
 
 /-- The issue result vector alphabet. Each event is tried with every fact holding and with one fact failing; the
 statuses are `none` 0, `uncertain` 1, `published` 2, `equivalent` 3, `rejected` 4, and `other` 5; the scan classes are

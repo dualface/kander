@@ -1,17 +1,18 @@
 package issue
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/dualface/kander/v2/internal/board"
+	assessment "github.com/dualface/kander/v2/internal/statemachine/issueassessment"
 	rk "github.com/dualface/kander/v2/internal/statemachine/issueresult"
 	dk "github.com/dualface/kander/v2/internal/statemachine/issueresultdecision"
 )
@@ -30,7 +31,7 @@ func InspectResult(ctx context.Context, provider ResultProvider, root string, re
 		for version, record := range store.Records {
 			if record.Status == "uncertain" {
 				for _, comment := range remote.Comments {
-					if comment.AuthorID == record.ActorID && comment.Body == record.Body && comment.ID > 0 {
+					if matchesPublication(comment, record) {
 						next, ok := resultStep(projectRecord(*store, version, ids, work), rk.Reconcile{Found: true, Ncid: ids.comment(comment.ID)})
 						if !ok {
 							return errResultInconsistent()
@@ -64,7 +65,7 @@ func proposalVersion(work ResultWork, proposal ResultProposal) (string, error) {
 	var documents, completion []string
 	for _, card := range work.Cards {
 		acceptance, _ := board.SectionBody(card.Spec, "ACCEPTANCE_CRITERIA")
-		for _, line := range strings.Split(acceptance, "\n") {
+		for line := range strings.SplitSeq(acceptance, "\n") {
 			if strings.HasPrefix(line, "- [ ] ") || strings.HasPrefix(line, "- [x] ") {
 				count++
 			}
@@ -73,33 +74,37 @@ func proposalVersion(work ResultWork, proposal ResultProposal) (string, error) {
 		documents = append(documents, card.Spec, card.Report)
 		completion = append(completion, summary, card.Report)
 	}
-	if count == 0 || len(proposal.Outcomes) != count {
+	if !assessmentAccepts(assessment.Criteria{Nonempty: count > 0, SameCount: len(proposal.Outcomes) == count}) {
 		return "", resultError("assess every acceptance criterion of every card in order")
 	}
 	for _, outcome := range proposal.Outcomes {
-		if outcome != "met" && outcome != "unmet" && outcome != "unknown" {
+		if !knownOutcome(outcome) {
 			return "", resultError("invalid criterion outcome")
 		}
-		if proposal.FullyResolved && outcome != "met" {
+		if !assessmentAccepts(assessment.Resolution{Full: proposal.FullyResolved, Met: outcome == "met"}) {
 			return "", resultError("incomplete criteria cannot authorize closure")
 		}
 	}
 	// Evidence may come from any member: a sibling can carry the verification
 	// or the completion statement for the whole issue.
-	if proposal.FullyResolved {
-		if strings.TrimSpace(proposal.ResolutionEvidence) == "" || !containsInAny(completion, proposal.ResolutionEvidence) {
-			return "", resultError("full resolution needs an exact completion-document quotation")
-		}
+	if !assessmentAccepts(assessment.Citation{
+		Full: proposal.FullyResolved, Nonblank: strings.TrimSpace(proposal.ResolutionEvidence) != "",
+		InCompletion: containsInAny(completion, proposal.ResolutionEvidence),
+	}) {
+		return "", resultError("full resolution needs an exact completion-document quotation")
 	}
 	checks := append([]ResultCheck{}, proposal.Checks...)
 	for _, check := range checks {
-		if strings.TrimSpace(check.Command) == "" || !containsInAny(documents, check.Command) || (check.Status != "pass" && check.Status != "fail" && check.Status != "not-run" && check.Status != "N/A") {
+		if !assessmentAccepts(assessment.Verification{
+			Nonblank: strings.TrimSpace(check.Command) != "", InDocument: containsInAny(documents, check.Command),
+			Passed: check.Status == "pass", Failed: check.Status == "fail", NotRun: check.Status == "not-run", Na: check.Status == "N/A",
+		}) {
 			return "", resultError("verification must cite a recorded command and pass/fail/not-run/N/A")
 		}
 	}
-	sort.Slice(checks, func(i, j int) bool { return checks[i].Command < checks[j].Command })
+	slices.SortFunc(checks, func(a, b ResultCheck) int { return cmp.Compare(a.Command, b.Command) })
 	for i := 1; i < len(checks); i++ {
-		if checks[i].Command == checks[i-1].Command {
+		if !assessmentAccepts(assessment.UniqueCommand{Duplicate: checks[i].Command == checks[i-1].Command}) {
 			return "", resultError("duplicate verification command")
 		}
 	}
@@ -175,7 +180,7 @@ func ApplyResult(ctx context.Context, provider ResultProvider, root string, repo
 			return uncertain
 		}
 		checks := append([]ResultCheck{}, proposal.Checks...)
-		sort.Slice(checks, func(i, j int) bool { return checks[i].Command < checks[j].Command })
+		slices.SortFunc(checks, func(a, b ResultCheck) int { return cmp.Compare(a.Command, b.Command) })
 		record := &ResultRecord{TaskIDs: work.taskIDs(), EvidenceVersion: work.EvidenceVersion, Commits: work.Commits, Outcomes: proposal.Outcomes, Checks: checks, Version: version, CardDigest: work.Digest, ActorID: remote.ActorID, FullyResolved: proposal.FullyResolved, ResolutionEvidence: proposal.ResolutionEvidence}
 		if previous := store.Records[version]; previous != nil {
 			record.Failures = previous.Failures
@@ -207,7 +212,7 @@ func ApplyResult(ctx context.Context, provider ResultProvider, root string, repo
 		}
 		duplicate := false
 		for _, previous := range store.Records {
-			if (previous.Status == "published" || previous.Status == "equivalent") && previous.EvidenceVersion == work.EvidenceVersion && resultHash(previous.Commits) == resultHash(work.Commits) {
+			if publishedEvidence(previous, work.EvidenceVersion) && resultHash(previous.Commits) == resultHash(work.Commits) {
 				duplicate = true
 				break
 			}
@@ -251,7 +256,7 @@ func ApplyResult(ctx context.Context, provider ResultProvider, root string, repo
 			}
 			return err
 		}
-		next, ok = resultStep(projectRecord(*store, version, ids, work), rk.Publish{Ok: comment.ID > 0 && comment.AuthorID == record.ActorID && comment.Body == record.Body, Ncid: ids.comment(comment.ID)})
+		next, ok = resultStep(projectRecord(*store, version, ids, work), rk.Publish{Ok: matchesPublication(comment, record), Ncid: ids.comment(comment.ID)})
 		if !ok {
 			return resultError("publication response mismatch; outcome remains uncertain")
 		}
@@ -303,7 +308,7 @@ func DecideResult(ctx context.Context, provider ResultProvider, root string, rep
 		case rk.ScanConsent:
 			return resultError("old close consent cannot be reused")
 		}
-		fieldsOk := (decision.Decision == "yes" || decision.Decision == "no") && strings.TrimSpace(decision.UserReference) != ""
+		fieldsOk := assessmentAccepts(assessment.DecisionFields{Yes: decision.Decision == "yes", No: decision.Decision == "no", Reference: strings.TrimSpace(decision.UserReference) != ""})
 		if _, ok := resultStep(state, rk.Decide{DigestOk: digestOk, Scan: scan, FieldsOk: fieldsOk}); !ok {
 			return resultError("explicit user decision and reference required")
 		}

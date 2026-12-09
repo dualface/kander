@@ -2,6 +2,7 @@ package issue
 
 import (
 	"encoding/json"
+	assessment "github.com/dualface/kander/v2/internal/statemachine/issueassessment"
 	"math"
 	"reflect"
 	"slices"
@@ -83,8 +84,10 @@ func (t *identities) decision(d ResultCloseRecord) uint64 {
 // soundRecord is whether a record's author is positive, its outcomes are known,
 // and its version is the one its assessment computes.
 func soundRecord(record *ResultRecord, taskID string) bool {
-	return record.ActorID > 0 && outcomesKnown(record.Outcomes) &&
-		resultVersion(record.taskKey(taskID), record.Commits, record.Outcomes, record.FullyResolved) == record.Version
+	return assessmentAccepts(assessment.Sound{
+		PositiveActor: record.ActorID > 0, KnownOutcomes: outcomesKnown(record.Outcomes),
+		Version: resultVersion(record.taskKey(taskID), record.Commits, record.Outcomes, record.FullyResolved) == record.Version,
+	})
 }
 
 func resultCount(n int) uint64 { return min(uint64(n), math.MaxUint32) }
@@ -176,7 +179,7 @@ func allMet(outcomes []string) bool {
 
 func outcomesKnown(outcomes []string) bool {
 	for _, outcome := range outcomes {
-		if outcome != "met" && outcome != "unmet" && outcome != "unknown" {
+		if !knownOutcome(outcome) {
 			return false
 		}
 	}

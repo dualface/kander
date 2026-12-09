@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	assessment "github.com/dualface/kander/v2/internal/statemachine/issueassessment"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -45,7 +46,7 @@ func (r *ResultRecord) taskKey(anchor string) string {
 }
 
 func recordTaskKeyValid(record *ResultRecord, anchor string) bool {
-	return len(record.TaskIDs) == 0 || (len(record.TaskIDs) > 1 && record.TaskIDs[0] == anchor)
+	return assessmentAccepts(assessment.TaskKey{Legacy: len(record.TaskIDs) == 0, Multiple: len(record.TaskIDs) > 1, FirstAnchor: len(record.TaskIDs) > 0 && record.TaskIDs[0] == anchor})
 }
 
 // withResultStore serializes all local writers, including recovery, for an
@@ -233,7 +234,7 @@ func resultEvidence(snapshot board.Snapshot, key string, repository Repository, 
 	if err != nil {
 		return ResultCard{}, err
 	}
-	if snapshot.Entry.Kind == "large" && (!hasReport || strings.TrimSpace(string(report)) == "") {
+	if !assessmentAccepts(assessment.Report{Large: snapshot.Entry.Kind == "large", Found: hasReport, Nonblank: strings.TrimSpace(string(report)) != ""}) {
 		return ResultCard{}, resultError("large card " + taskID + " has no completion report")
 	}
 	summary, _ := board.SectionBody(snapshot.Text, "SUMMARY")
@@ -303,7 +304,10 @@ func readResult(ctx context.Context, provider ResultProvider, root string, repos
 	if err != nil {
 		return work, remote, err
 	}
-	remoteOk := remote.SourceKey == store.SourceKey && remote.IssueID > 0 && remote.ActorID > 0 && remote.Revision != "" && remote.StateVersion != "" && (remote.State == "open" || remote.State == "closed")
+	remoteOk := assessmentAccepts(assessment.Remote{
+		SameSource: remote.SourceKey == store.SourceKey, IssueId: remote.IssueID > 0, ActorId: remote.ActorID > 0,
+		Revision: remote.Revision != "", StateVersion: remote.StateVersion != "", IsOpen: remote.State == "open", IsClosed: remote.State == "closed",
+	})
 	if _, ok := resultStep(rk.State{Iid: store.IssueID > 0}, rk.Read{RemoteOk: remoteOk, Same: store.IssueID == remote.IssueID, Nw: newIdentities().work(work)}); !ok {
 		return work, remote, resultError("remote identity or state mismatch")
 	}
