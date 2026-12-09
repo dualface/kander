@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
+	"github.com/dualface/kander/v2/internal/statemachine/reviewconclusion"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewobligation"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 )
@@ -308,6 +309,11 @@ func PublishReviewDispositionWithTransaction(root, id string, extensions ...Tran
 	return
 }
 
+func allowsReviewConclusion(event reviewconclusion.Event) bool {
+	_, ok := reviewconclusion.Step(reviewconclusion.State{}, event, reviewconclusion.Params{})
+	return ok
+}
+
 // supersededReplacement admits a successful run outside the conclusion chain
 // as a parallel duplicate: a chain run with the same commit and reviewer shares
 // its predecessor, or its predecessor is itself superseded and it matches the
@@ -327,19 +333,24 @@ func supersededReplacement(runs map[string]ReviewRunView, chain map[string]bool,
 		return "", reviewError("superseded_runs decision is blank: " + run.RunID)
 	}
 	replacement, ok := runs[s.Replacement]
-	if !ok || !chain[s.Replacement] || replacement.Run.ExecutionStatus != "ok" {
+	if !allowsReviewConclusion(reviewconclusion.Replacement{Found: ok, OnChain: chain[s.Replacement], Success: replacement.Run.ExecutionStatus == "ok"}) {
 		return "", reviewError("superseded_runs replacement must be a successful run on the conclusion chain of " + conclusion.RunID + ": " + run.RunID)
 	}
+	facts := reviewconclusion.Supersede{
+		Commit: run.Commit == conclusion.Commit, Reviewer: run.Reviewer == conclusion.Reviewer,
+		Decision: s.Decision != "", Root: run.PreviousRunID == "",
+	}
+	previous, listed := superseded[run.PreviousRunID]
+	facts.RetiredPrevious, facts.PreviousDecision = listed, previous.Decision != ""
 	for id := range chain {
 		twin := runs[id].Run
-		if twin.Commit == run.Commit && twin.Reviewer == run.Reviewer && twin.PreviousRunID == run.PreviousRunID {
-			return replacement.Run.Commit, nil
+		if allowsReviewConclusion(reviewconclusion.Twin{Commit: twin.Commit == run.Commit,
+			Reviewer: twin.Reviewer == run.Reviewer, Previous: twin.PreviousRunID == run.PreviousRunID}) {
+			facts.Twin = true
+			break
 		}
 	}
-	if _, ok := superseded[run.PreviousRunID]; ok && run.Commit == conclusion.Commit && run.Reviewer == conclusion.Reviewer {
-		return replacement.Run.Commit, nil
-	}
-	if s.Decision != "" && (run.PreviousRunID == "" || superseded[run.PreviousRunID].Decision != "") {
+	if allowsReviewConclusion(facts) {
 		return replacement.Run.Commit, nil
 	}
 	return "", reviewError("superseded_runs entry has no parallel twin (same commit, reviewer and predecessor) on the conclusion chain: " + run.RunID + "; " + t("board.review_superseded_decision_hint"))
@@ -445,13 +456,13 @@ func reviewClosureEdges(v ReviewBatchView, r ReviewCloseRequest, keepEqualFix bo
 		required++
 		c, ok := r.Roles[role]
 		rv, found := runs[c.RunID]
-		if !ok || !found || rv.Run.Role != role || rv.Run.ExecutionStatus != "ok" || strings.TrimSpace(c.Basis) == "" {
+		if !allowsReviewConclusion(reviewconclusion.RoleCandidate{Supplied: ok, Found: found, Role: rv.Run.Role == role, Success: rv.Run.ExecutionStatus == "ok", Basis: strings.TrimSpace(c.Basis) != ""}) {
 			return nil, nil, nil, reviewError("required successful role conclusion: " + role)
 		}
 		if !validCommit(c.PassedAt) {
 			return nil, nil, nil, reviewError("role " + role + " passed_at must be a 40 or 64 character lowercase hex commit, not a timestamp")
 		}
-		if referenced[c.RunID] {
+		if !allowsReviewConclusion(reviewconclusion.Tip{Referenced: referenced[c.RunID]}) {
 			return nil, nil, nil, reviewError("old role conclusion selected")
 		}
 		chain := map[string]bool{}
@@ -485,7 +496,7 @@ func reviewClosureEdges(v ReviewBatchView, r ReviewCloseRequest, keepEqualFix bo
 			}
 			if other.Run.ExecutionStatus != "ok" {
 				replacement, ok := runs[r.ResolvedFailures[other.Run.RunID]]
-				if !ok || !chain[replacement.Run.RunID] || replacement.Run.ExecutionStatus != "ok" {
+				if !allowsReviewConclusion(reviewconclusion.Replacement{Found: ok, OnChain: chain[replacement.Run.RunID], Success: replacement.Run.ExecutionStatus == "ok"}) {
 					return nil, nil, nil, reviewError("failed run requires explicit successful replacement")
 				}
 				add(other.Run.Commit, replacement.Run.Commit)
