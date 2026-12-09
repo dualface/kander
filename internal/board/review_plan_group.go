@@ -97,11 +97,14 @@ func groupPlanFacts(tx *Transaction, p ReviewPlan) (group string, free, covered 
 		if !allowsPlanEvidence(planevidence.InspectForeignPlan{Own: pointer.PlanID == p.PlanID, Seen: seenPlans[pointer.PlanID]}) {
 			continue
 		}
-		seenPlans[pointer.PlanID] = true
-		other, _, e := readTaskPlan(tx, id)
+		other, exists, e := readTaskPlan(tx, id)
 		if e != nil {
 			return "", false, false, nil, nil, e
 		}
+		if !exists {
+			continue
+		}
+		seenPlans[other.PlanID] = true
 		if other.Sealed {
 			continue
 		}
