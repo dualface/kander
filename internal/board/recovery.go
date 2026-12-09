@@ -4,11 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/dualface/kander/v2/internal/fs"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/journalreplay"
 )
+
+func replayAction(event journalreplay.Event) journalreplay.Action {
+	next, _ := journalreplay.Step(journalreplay.State{}, event, journalreplay.Params{})
+	return next.Action
+}
 
 func safeRecordPath(root, path string) (string, error) {
 	if filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsAny(path, "\x00") {
@@ -89,13 +96,16 @@ func applyRecordWithCheckpoint(root, path string, r *OperationRecord, checkpoint
 		if err != nil {
 			return err
 		}
-		if exists && string(b) == f.After {
+		action := replayAction(journalreplay.FileOrigin{
+			Present: exists, AfterMatches: string(b) == f.After, BeforeMatches: f.Before != nil && string(b) == *f.Before,
+		})
+		if action == journalreplay.ActionKeep {
 			continue
 		}
 		// Files precede renames. A completed rename means the matching final file
 		// must already contain the staged bytes; never recreate its source path.
-		moved := false
-		if !exists {
+		if action == journalreplay.ActionInspect {
+			moved := false
 			for _, e := range r.Entries {
 				if e.From != "" && (f.Path == e.From || strings.HasPrefix(f.Path, e.From+string(os.PathSeparator))) {
 					q := filepath.Join(root, e.To+strings.TrimPrefix(f.Path, e.From))
@@ -109,14 +119,18 @@ func applyRecordWithCheckpoint(root, path string, r *OperationRecord, checkpoint
 					}
 				}
 			}
+			action = replayAction(journalreplay.FileMissing{Relocated: moved, Expected: f.Before != nil})
+			if action == journalreplay.ActionKeep {
+				continue
+			}
 		}
-		if moved {
-			continue
-		}
-		if (f.Before == nil && exists) || (f.Before != nil && (!exists || string(b) != *f.Before)) {
+		if action != journalreplay.ActionWrite {
 			return kanbanError("board.transaction_conflict", f.Path)
 		}
 		if err = fs.WriteTextAtomic(root, p, f.After, f.Before != nil); err != nil {
+			return err
+		}
+		if err := checkpoint("file-written"); err != nil {
 			return err
 		}
 		if r.Purpose == "migration" {
@@ -156,12 +170,14 @@ func applyRecordWithCheckpoint(root, path string, r *OperationRecord, checkpoint
 			if err != nil {
 				return err
 			}
-			if exists {
-				if string(data) != e.Text {
-					return kanbanError("board.transaction_conflict", e.To)
+			switch replayAction(journalreplay.CreateEntry{Present: exists, AfterMatches: string(data) == e.Text}) {
+			case journalreplay.ActionWrite:
+				if err = fs.WriteTextAtomic(root, to, e.Text, false); err != nil {
+					return err
 				}
-			} else if err = fs.WriteTextAtomic(root, to, e.Text, false); err != nil {
-				return err
+			case journalreplay.ActionKeep:
+			default:
+				return kanbanError("board.transaction_conflict", e.To)
 			}
 			continue
 		}
@@ -185,7 +201,8 @@ func applyRecordWithCheckpoint(root, path string, r *OperationRecord, checkpoint
 		if err != nil {
 			return err
 		}
-		if !source && target {
+		switch replayAction(journalreplay.RenameEntry{Source: source, Target: target}) {
+		case journalreplay.ActionInspect:
 			document := to
 			if e.Kind == "large" {
 				document = filepath.Join(to, "spec.md")
@@ -194,16 +211,18 @@ func applyRecordWithCheckpoint(root, path string, r *OperationRecord, checkpoint
 			if err != nil {
 				return err
 			}
-			if string(data) != e.Text {
+			if replayAction(journalreplay.RelocatedEntry{AfterMatches: string(data) == e.Text}) != journalreplay.ActionKeep {
 				return kanbanError("board.transaction_conflict", e.To)
 			}
-			continue
-		}
-		if !source || target {
+		case journalreplay.ActionWrite:
+			if err = fs.Rename(root, from, to); err != nil {
+				return err
+			}
+			if err := checkpoint("entry-renamed"); err != nil {
+				return err
+			}
+		default:
 			return kanbanError("board.transaction_conflict", e.From)
-		}
-		if err = fs.Rename(root, from, to); err != nil {
-			return err
 		}
 	}
 	for _, migration := range r.Migrations {
@@ -215,18 +234,16 @@ func applyRecordWithCheckpoint(root, path string, r *OperationRecord, checkpoint
 		if !taskIDRe.MatchString(id) || v == 0 {
 			return kanbanError("board.transaction_invalid", id)
 		}
-		old, err := revision(root, id)
+		prior, err := readVersion(root, id)
 		if err != nil {
 			return err
 		}
-		if old != v && old != v-1 {
+		action := replayAction(journalreplay.Version{Previous: prior.Revision == v-1,
+			Current: prior.Revision == v, SameOperation: prior.OperationID == r.ID})
+		if action == journalreplay.ActionConflict {
 			return kanbanError("board.transaction_conflict", id)
 		}
-		if old != v {
-			prior, err := readVersion(root, id)
-			if err != nil {
-				return err
-			}
+		if action == journalreplay.ActionWrite {
 			prior.Revision = v
 			prior.OperationID = r.ID
 			for _, entry := range r.Entries {
@@ -235,6 +252,9 @@ func applyRecordWithCheckpoint(root, path string, r *OperationRecord, checkpoint
 				}
 			}
 			if err = writeJSON(root, control(root, "versions", id+".json"), prior, true); err != nil {
+				return err
+			}
+			if err := checkpoint("version-written"); err != nil {
 				return err
 			}
 		}
@@ -333,7 +353,8 @@ func validateRecord(root string, r *OperationRecord) error {
 		if err != nil {
 			return err
 		}
-		if current.Revision != v-1 && (current.Revision != v || current.OperationID != r.ID) {
+		if replayAction(journalreplay.Version{Previous: current.Revision == v-1, Current: current.Revision == v,
+			SameOperation: current.OperationID == r.ID}) == journalreplay.ActionConflict {
 			return kanbanError("board.transaction_conflict", id)
 		}
 		// A true duplicate blocks recovery before any bytes are changed.

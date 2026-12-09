@@ -1,4 +1,5 @@
 import KanderFormal.Alphabets.CompletionEvidence
+import KanderFormal.Alphabets.JournalReplay
 import KanderFormal.Alphabets.CoordinatorEvidence
 import KanderFormal.Alphabets.PlanEvidence
 import KanderFormal.Alphabets.MemberDelivery
@@ -366,7 +367,7 @@ def memberEvents : List Event :=
     rcf 3 2 true 2 true 1, rcf 4 3 false 0 false 0, rcf 5 3 true 2 false 1, rcf 1 2 true 2 true 1,
     rcf 0 2 true 2 true 1 ]
 
-def entries : List Entry := completionEvidenceEntries ++ coordinatorEvidenceEntries ++ planEvidenceEntries ++ memberDeliveryEntries ++ [
+def entries : List Entry := journalReplayEntries ++ completionEvidenceEntries ++ coordinatorEvidenceEntries ++ planEvidenceEntries ++ memberDeliveryEntries ++ [
   { machine := Machines.exampleMachine
     source := "KanderFormal/Machines/Example.lean"
     vectors := { depth := 4, paramSets := [[("maxEpoch", 0)], [("maxEpoch", 1)], [("maxEpoch", 2)]],

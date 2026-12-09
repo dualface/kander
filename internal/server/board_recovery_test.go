@@ -144,7 +144,7 @@ func waitForRecoveryList(t *testing.T, p *client.Project) {
 }
 
 func TestBoardPublicationRecoversInProcess(t *testing.T) {
-	for _, stage := range []string{"prepared", "files", "revision"} {
+	for _, stage := range []string{"prepared", "file-written", "files", "version-written", "revision"} {
 		t.Run(stage, func(t *testing.T) {
 			s, h, clock := openRecoveryTest(t, quietIndexLogger())
 			proj, p, id := recoveryProject(t, s, h)
@@ -165,10 +165,11 @@ func TestBoardPublicationRecoversInProcess(t *testing.T) {
 			const key = "interrupted-put"
 			doc := api.Document{Path: "spec.md", Text: task.Text + "\nRecovery test.\n", ExpectedRevision: task.Revision}
 			first, err := p.PutDocument(t.Context(), key, id, doc, &holder)
-			if stage == "prepared" {
+			receiptPublished := stage != "prepared" && stage != "file-written"
+			if !receiptPublished {
 				var failure *api.Error
 				if !errors.As(err, &failure) || failure.Status < 500 || failure.Code != api.CodeInternal {
-					t.Fatalf("put at prepared: want an internal failure, got %+v, %v", first, err)
+					t.Fatalf("put at %s: want an internal failure, got %+v, %v", stage, first, err)
 				}
 			} else if err != nil {
 				t.Fatalf("put at %s must replay its staged response: %v", stage, err)
@@ -200,7 +201,7 @@ func TestBoardPublicationRecoversInProcess(t *testing.T) {
 			if err != nil || retry.Revision != shown.Revision || retry.OperationID != shown.OperationID {
 				t.Fatalf("receipt after recovery = %+v, %v", retry, err)
 			}
-			if stage != "prepared" && (first.Revision != retry.Revision || first.OperationID != retry.OperationID) {
+			if receiptPublished && (first.Revision != retry.Revision || first.OperationID != retry.OperationID) {
 				t.Fatalf("first response and recovered receipt differ: %+v and %+v", first, retry)
 			}
 			next := api.Document{Path: "report.md", Text: "fresh write", ExpectedRevision: shown.Revision}
