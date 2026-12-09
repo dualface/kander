@@ -177,6 +177,22 @@ var vectorEvents = []Event{
 	ClassifyRecord{Status: StatusFixed, EqualFix: true, KeepEqual: true, MustFix: true, Conclusion: false, Mechanical: true},
 	ClassifyRecord{Status: StatusFixed, EqualFix: true, KeepEqual: true, MustFix: true, Conclusion: true, Mechanical: false},
 	ClassifyRecord{Status: StatusFixed, EqualFix: true, KeepEqual: true, MustFix: true, Conclusion: true, Mechanical: true},
+	CloseRequest{Batch: false, Revision: false, View: false, Author: false},
+	CloseRequest{Batch: false, Revision: false, View: false, Author: true},
+	CloseRequest{Batch: false, Revision: false, View: true, Author: false},
+	CloseRequest{Batch: false, Revision: false, View: true, Author: true},
+	CloseRequest{Batch: false, Revision: true, View: false, Author: false},
+	CloseRequest{Batch: false, Revision: true, View: false, Author: true},
+	CloseRequest{Batch: false, Revision: true, View: true, Author: false},
+	CloseRequest{Batch: false, Revision: true, View: true, Author: true},
+	CloseRequest{Batch: true, Revision: false, View: false, Author: false},
+	CloseRequest{Batch: true, Revision: false, View: false, Author: true},
+	CloseRequest{Batch: true, Revision: false, View: true, Author: false},
+	CloseRequest{Batch: true, Revision: false, View: true, Author: true},
+	CloseRequest{Batch: true, Revision: true, View: false, Author: false},
+	CloseRequest{Batch: true, Revision: true, View: false, Author: true},
+	CloseRequest{Batch: true, Revision: true, View: true, Author: false},
+	CloseRequest{Batch: true, Revision: true, View: true, Author: true},
 	PassTarget{Equal: false, Mechanical: false},
 	PassTarget{Equal: false, Mechanical: true},
 	PassTarget{Equal: true, Mechanical: false},
@@ -375,6 +391,8 @@ func encodeEvent(e Event) string {
 	switch ev := e.(type) {
 	case ClassifyRecord:
 		return vectortest.Event("classifyRecord", "status", vectortest.Str(statusNames[ev.Status]), "equalFix", vectortest.Bool(ev.EqualFix), "keepEqual", vectortest.Bool(ev.KeepEqual), "mustFix", vectortest.Bool(ev.MustFix), "conclusion", vectortest.Bool(ev.Conclusion), "mechanical", vectortest.Bool(ev.Mechanical))
+	case CloseRequest:
+		return vectortest.Event("closeRequest", "batch", vectortest.Bool(ev.Batch), "revision", vectortest.Bool(ev.Revision), "view", vectortest.Bool(ev.View), "author", vectortest.Bool(ev.Author))
 	case PassTarget:
 		return vectortest.Event("passTarget", "equal", vectortest.Bool(ev.Equal), "mechanical", vectortest.Bool(ev.Mechanical))
 	case RoleCandidate:

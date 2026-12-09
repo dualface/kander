@@ -36,6 +36,10 @@ theorem classify_spec (status : Fin 5) (equal keep must tip mechanical : Bool) :
   rcases choices with h | h | h | h | h <;> subst s <;>
     cases equal <;> cases keep <;> cases must <;> cases tip <;> cases mechanical <;> decide +revert
 
+theorem close_request (batch revision view author : Bool) :
+    accepts "closeRequest" [batch, revision, view, author] = (batch && revision && view && author) := by
+  cases batch <;> cases revision <;> cases view <;> cases author <;> decide
+
 theorem pass_target (equal mechanical : Bool) :
     accepts "passTarget" [equal, mechanical] = (equal || mechanical) := by
   cases equal <;> cases mechanical <;> decide
@@ -259,6 +263,6 @@ theorem publish_successor (n r : Node) (rs : List Node) (history : Chain (r :: r
 theorem unpublished_parent_refused (n : Node) (nodes : List Node) (intact context : Bool) :
     executeFollowup n nodes head batch excluded false intact context = none := by simp [executeFollowup]
 
-def audited := [``unresolved_blocks_closure, ``settle_prior_records, ``classify_spec, ``pass_target, ``publish_successor, ``unpublished_parent_refused, ``wellTyped, ``reachable_inv, ``role_candidate, ``replacement, ``supersede,
+def audited := [``close_request, ``unresolved_blocks_closure, ``settle_prior_records, ``classify_spec, ``pass_target, ``publish_successor, ``unpublished_parent_refused, ``wellTyped, ``reachable_inv, ``role_candidate, ``replacement, ``supersede,
   ``tip_unreferenced, ``older_is_referenced, ``tip_can_be_selected, ``old_conclusion_refused]
 end KanderFormal.Proofs.ReviewConclusion
