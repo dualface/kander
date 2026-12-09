@@ -38,6 +38,16 @@ private def act (m : Machine) (s : State) (name : String) (args : List Val) :=
   step m limits s ⟨name, args⟩
 private def queried (m : Machine) (s : State) (name : String) : Bool :=
   ((m.queries.find? (fun q => q.name == name)).bind (evalQuery m limits s)) == some (boolV true)
+/-- Read the obligation projection at its actual capacity, including plans
+with multiple business batches and the board's spare slot. -/
+def roleReady (s : State) : Bool :=
+  match lookup "has" s with
+  | some (.arr slots) =>
+      let params : Params := fun _ => slots.length
+      ((obligation.queries.find? (fun q => q.name == "doneReady")).bind (evalQuery obligation params s)) ==
+        some (boolV true)
+  | _ => false
+
 private def has (s : State) (key : String) (v : Val) := lookup key s == some v
 private def facts (xs : List Bool) := xs.map boolV
 private abbrev yes := boolV true
@@ -87,7 +97,7 @@ def closeMember (c : Contributor) : Option Contributor := do
 
 def closeBatch (p : State) (copies : List Contributor) : Option State := do
   let published := !copies.isEmpty && copies.all (fun c => queried review c.reviewCopy "consumable")
-  let current := copies.all (fun c => queried obligation c.roles "doneReady")
+  let current := copies.all (fun c => roleReady c.roles)
   let view ← act plan p "aggregate" ([zero] ++ facts [published, true, true])
   act plan view "close" ([zero] ++ facts [true, true, published, true, current, true, true])
 
@@ -103,7 +113,7 @@ private def eligible (p : State) (c : Contributor) : Bool := (do
     (facts [has p "planned" yes, true, has c.lifecycle "excluded" yes, true, false, false])
   guard (has entry "gate" (enumV 0))
   let choice ← act member entry "memberAction"
-    ([enumV 2] ++ facts [true, false, closed p && queried obligation c.roles "doneReady", true, true, false])
+    ([enumV 2] ++ facts [true, false, closed p && roleReady c.roles, true, true, false])
   guard (has choice "action" (enumV 5))
   let _ ← act member choice "contributorStanding" (facts [has c.lifecycle "column" (enumV 3), true])
   act member choice "publication" (facts [queried delivery c.publication "delivered", false, true,
@@ -205,14 +215,14 @@ def integrated := (integrate sealedPlan [copy]).getD []
 private theorem close_many (n : Nat) :
     closeAndSeal touched (List.replicate (n + 1) copy) = some sealedPlan := by
   have h : queried review copy.reviewCopy "consumable" = true := by decide
-  have hr : queried obligation copy.roles "doneReady" = true := by decide
+  have hr : roleReady copy.roles = true := by decide
   simp [closeAndSeal, closeBatch, List.all_replicate, List.replicate_succ, h, hr]
   rfl
 
 theorem close_same_batch (n : Nat) :
     closeBatch touched (List.replicate (n+1) copy) = closeBatch touched [copy] := by
   have h : queried review copy.reviewCopy "consumable" = true := by decide
-  have hr : queried obligation copy.roles "doneReady" = true := by decide
+  have hr : roleReady copy.roles = true := by decide
   simp [closeBatch, List.all_replicate, List.replicate_succ, h, hr]
 
 theorem reserve_same_group (n : Nat) :
@@ -226,7 +236,7 @@ projection. Each card carries its own execution and publication states. -/
 structure DeliveredMember (c : Contributor) : Prop where
   inReview : has c.lifecycle "column" (enumV 3) = true
   included : has c.lifecycle "excluded" yes = false
-  reviewSatisfied : queried obligation c.roles "doneReady" = true
+  reviewSatisfied : roleReady c.roles = true
   delivered : queried delivery c.publication "delivered" = true
   current : has c.publication "rgen" one = true
 

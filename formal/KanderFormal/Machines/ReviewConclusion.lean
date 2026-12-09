@@ -39,6 +39,7 @@ def machine : Machine where
   fields := [⟨"action", .scalar (.enum "recordAction"), enumV 0⟩]
   events := [
     classifyRecord,
+    required "closeRequest" ["batch", "revision", "view", "author"],
     gate "passTarget" ["equal", "mechanical"] (.or (a "equal") (a "mechanical")),
     required "roleCandidate" ["supplied", "found", "role", "success", "basis"],
     gate "tip" ["referenced"] (.not (a "referenced")),

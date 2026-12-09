@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/dualface/kander/v2/internal/statemachine/reviewconclusion"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 )
 
@@ -253,23 +254,26 @@ func batchRevisionRefusal(label string, b ReviewBatch, expected uint64) error {
 // view it closes: another batch, another revision, another view hash, or no author.
 func closeRequestRefusal(v ReviewBatchView, r ReviewCloseRequest) error {
 	b := v.Batch
+	hash := ReviewViewDigest(v)
+	facts := reviewconclusion.CloseRequest{Batch: r.BatchID == b.BatchID, Revision: r.ExpectedRevision == b.Revision,
+		View: r.ViewHash == hash, Author: strings.TrimSpace(r.Author) != ""}
+	if allowsReviewConclusion(facts) {
+		return nil
+	}
 	var parts []string
-	if r.BatchID != b.BatchID {
+	if !facts.Batch {
 		parts = append(parts, t("board.refusal_close_batch_id", shown(r.BatchID, ValidReviewID), b.BatchID))
 	}
-	if r.ExpectedRevision != b.Revision {
+	if !facts.Revision {
 		parts = append(parts, t("board.refusal_revision_batch", b.BatchID, r.ExpectedRevision, b.Revision))
 	}
-	if hash := ReviewViewDigest(v); r.ViewHash != hash {
+	if !facts.View {
 		parts = append(parts, t("board.refusal_view_hash", shown(r.ViewHash, isDigest), hash))
 	}
 	if len(parts) > 0 {
 		return reviewRefusal("close target/revision/view CAS", t("board.refusal_next_close", b.BatchID), parts...)
 	}
-	if strings.TrimSpace(r.Author) == "" {
-		return reviewRefusal("close author required", "", t("board.refusal_author_required"))
-	}
-	return nil
+	return reviewRefusal("close author required", "", t("board.refusal_author_required"))
 }
 
 // advanceRefusal is the refusal of an advance whose target conditions fail: the

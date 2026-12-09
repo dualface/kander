@@ -668,3 +668,68 @@ func TestIncrementalIDsRequireActualPredecessorLineage(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBatchCloseVerifiesEveryPredecessorCopy(t *testing.T) {
+	root := tempBoard(t)
+	member := gateCard(t, root, "chain-member")
+	ids := []string{member}
+	plan := ReviewPlan{Schema: 1, PlanID: "chain", TaskIDs: ids, Sealed: true, Author: "coordinator",
+		Basis: "Three consecutive member reviews", CWD: "/repo", ReportLanguage: "en"}
+	previous, base := "", sha("a")
+	for _, name := range []string{"b", "c", "d"} {
+		b := ReviewPlanBatch{BatchID: name, PreviousBatchID: previous, Base: base, TargetCommit: sha(name),
+			TaskIDs: ids, Requirements: archiveRequirements()}
+		plan.Batches = append(plan.Batches, b)
+		previous, base = b.BatchID, b.TargetCommit
+	}
+	if err := CreateReviewPlan(root, plan); err != nil {
+		t.Fatal(err)
+	}
+	for i, b := range plan.Batches {
+		input := archiveInput(ids, "review-"+b.BatchID, "PMQA")
+		input.BatchID, input.Base, input.Commit = b.BatchID, b.Base, b.TargetCommit
+		run := gateRun(t, root, input, emptyFindings())
+		assignGate(t, root, run, map[string][]string{})
+		roles := map[string]ReviewRoleConclusion{"PMQA": passRole(run)}
+		if i < 2 {
+			closeNamedBatch(t, root, b.BatchID, roles, nil)
+			continue
+		}
+		view, err := ReadReviewBatchView(root, b.BatchID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := ReviewCloseRequest{BatchID: b.BatchID, ExpectedRevision: view.Batch.Revision, ViewHash: ReviewViewDigest(view),
+			Author: "coordinator", Roles: roles}
+		edges, _, err := ReviewClosureEdges(view, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		git := ReviewGitEvidence{CWD: plan.CWD, Head: b.TargetCommit, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges}
+		before := transactionSnapshot(t, root, member)
+		original := filepath.Join(before.Entry.Path, "reviews", "batches", plan.Batches[0].BatchID, "closed.json")
+		saved, err := os.ReadFile(original)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(original, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := CloseReviewBatch(root, req, git); err == nil || !strings.Contains(err.Error(), "partial or conflicting closure publication") {
+			t.Fatalf("last batch accepted a damaged first closure or failed at a different gate: %v", err)
+		}
+		if after := transactionSnapshot(t, root, member); after.Revision != before.Revision {
+			t.Fatalf("refused close changed member revision from %d to %d", before.Revision, after.Revision)
+		}
+		if err := os.WriteFile(original, saved, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := CloseReviewBatch(root, req, git); err != nil {
+			t.Fatal(err)
+		}
+	}
+	progress, err := ReviewTaskProgress(root, member)
+	if err != nil || progress.Status != "closed" {
+		t.Fatalf("member after three batches: %+v, %v", progress, err)
+	}
+}
