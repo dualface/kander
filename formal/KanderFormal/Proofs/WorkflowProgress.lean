@@ -528,13 +528,12 @@ def ReviewedRow.contributor (r : ReviewedRow) : Option NormalGroup.Contributor :
 /-- An already sealed plan may have multiple business batches. Its actual
 contributor states produce the same reservation consumed by the joint
 transport proof. Large rosters start with the supplied versioned pages. -/
-theorem reviewed_roster_terminal_path (p : State) (rows : List ReviewedRow) (pages : List UploadPage)
-    (closedPlan : NormalGroup.closed p = true)
+theorem reviewed_progress_terminal_path (rows : List ReviewedRow) (pages : List UploadPage)
     (standing : ∀ c ∈ rows.filterMap ReviewedRow.contributor, NormalGroup.DeliveredMember c)
     (live : 0 < (rows.map ReviewedRow.goal).count .deliver)
     (frozen : pages.flatMap (fun page => page.members) = rows.map fun r => (r.version, r.goal))
     (ordered : Ordered pages) :
-    NormalGroup.reserveGroup p (rows.filterMap ReviewedRow.contributor) = GroupPushRecovery.record .reserved ∧
+    NormalGroup.reserveWithProgress true true (rows.filterMap ReviewedRow.contributor) = GroupPushRecovery.record .reserved ∧
       ∃ t, Path (Step true) (.review (rows.map ReviewedRow.goal) .sealed) t ∧
         outcomes t = some (rows.map ReviewedRow.goal) := by
   have count : (rows.filterMap ReviewedRow.contributor).length = (rows.map ReviewedRow.goal).count .deliver := by
@@ -549,7 +548,7 @@ theorem reviewed_roster_terminal_path (p : State) (rows : List ReviewedRow) (pag
     rw [empty, List.length_nil] at count
     omega
   constructor
-  · rw [NormalGroup.closed_plan_reserves p _ closedPlan nonempty standing]
+  · rw [NormalGroup.progress_reserves _ nonempty standing]
     decide +kernel
   · have goalEq : pageGoals pages = rows.map ReviewedRow.goal := by
       simpa [pageGoals, List.map_flatMap, List.map_map, Function.comp_def] using congrArg (List.map Prod.snd) frozen
@@ -560,6 +559,23 @@ theorem reviewed_roster_terminal_path (p : State) (rows : List ReviewedRow) (pag
     · have start := @Step.startUpload true pages rfl (by simpa [goalEq] using small) ordered
       rw [← goalEq]
       exact before (.cons start (.nil _)) (finish_upload [] pages (by simpa [goalEq] using live) (by simpa using ordered))
+
+theorem reviewed_roster_terminal_path (p : State) (rows : List ReviewedRow) (pages : List UploadPage)
+    (closedPlan : NormalGroup.closed p = true)
+    (standing : ∀ c ∈ rows.filterMap ReviewedRow.contributor, NormalGroup.DeliveredMember c)
+    (live : 0 < (rows.map ReviewedRow.goal).count .deliver)
+    (frozen : pages.flatMap (fun page => page.members) = rows.map fun r => (r.version, r.goal))
+    (ordered : Ordered pages) :
+    NormalGroup.reserveGroup p (rows.filterMap ReviewedRow.contributor) = GroupPushRecovery.record .reserved ∧
+      ∃ t, Path (Step true) (.review (rows.map ReviewedRow.goal) .sealed) t ∧
+        outcomes t = some (rows.map ReviewedRow.goal) := by
+  have planned : (lookup "planned" p == some (boolV true)) = true := by
+    unfold NormalGroup.closed at closedPlan
+    simp only [Bool.and_eq_true] at closedPlan
+    exact closedPlan.1.1
+  change NormalGroup.reserveWithProgress (lookup "planned" p == some (boolV true)) (NormalGroup.closed p) _ = _ ∧ _
+  rw [planned, closedPlan]
+  exact reviewed_progress_terminal_path rows pages standing live frozen ordered
 
 /-- A concrete implementation may use multiple operations per modeled edge.
 Local forward simulations of these *chosen* edges must work from each

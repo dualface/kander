@@ -633,7 +633,7 @@ func CloseReviewBatchWithTransaction(root string, r ReviewCloseRequest, evidence
 		}
 		hold(&f.Bound, verifyPlanCopies(tx, p))
 		if refusal == nil {
-			hold(&f.PreviousClosed, validatePreviousClosure(tx, b))
+			hold(&f.PreviousClosed, validatePreviousClosure(tx, p, b))
 		}
 		var v ReviewBatchView
 		if refusal == nil {

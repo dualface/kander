@@ -33,17 +33,17 @@ private theorem assigned_from {p : Plan} (w : AssignedAt p.count st lo) : anyFro
   obtain ⟨i, lower, upper, yes⟩ := w
   exact List.any_eq_true.mpr ⟨i, mem_indexRange.mpr ⟨lower, upper⟩, yes⟩
 
-private theorem has_review {p : Plan} (closed : ∀ i, i < p.count → p.closed[i]? = some true)
+private theorem has_review {p : Plan} (closed : ∀ i, i < p.count → st.has i = true → p.closed[i]? = some true)
     (w : ReviewedAt p.count st lo r false) : closedReq (project p st) lo r = true := by
   obtain ⟨i, lower, upper, member, req, _⟩ := w
-  exact List.any_eq_true.mpr ⟨i, mem_indexRange.mpr ⟨lower, upper⟩, by simp [project, member, req, closed i upper]⟩
+  exact List.any_eq_true.mpr ⟨i, mem_indexRange.mpr ⟨lower, upper⟩, by simp [project, member, req, closed i upper member]⟩
 
-private theorem has_current {p : Plan} (closed : ∀ i, i < p.count → p.closed[i]? = some true)
+private theorem has_current {p : Plan} (closed : ∀ i, i < p.count → st.has i = true → p.closed[i]? = some true)
     (w : ReviewedAt p.count st 0 r true) : closedCur (project p st) r = true := by
   obtain ⟨i, lower, upper, member, req, current⟩ := w
-  exact List.any_eq_true.mpr ⟨i, mem_indexRange.mpr ⟨lower, upper⟩, by simp [project, member, req, closed i upper, current rfl]⟩
+  exact List.any_eq_true.mpr ⟨i, mem_indexRange.mpr ⟨lower, upper⟩, by simp [project, member, req, closed i upper member, current rfl]⟩
 
-theorem member_ready {p : Plan} (closed : ∀ i, i < p.count → p.closed[i]? = some true) (w : Evidence p.count st) :
+theorem member_ready {p : Plan} (closed : ∀ i, i < p.count → st.has i = true → p.closed[i]? = some true) (w : Evidence p.count st) :
     doneReadyS 2 (project p st) = true := by
   let s := project p st
   have own : ownClosedS s = true := by
@@ -52,7 +52,9 @@ theorem member_ready {p : Plan} (closed : ∀ i, i < p.count → p.closed[i]? = 
     apply Bool.eq_false_iff.mpr
     intro any
     obtain ⟨i, hi, bad⟩ := List.any_eq_true.mp any
-    simp [s, project, closed i (mem_indexRange.mp hi).2] at bad
+    simp only [Bool.and_eq_true] at bad
+    obtain ⟨has, openSlot⟩ := bad
+    simp [s, project, closed i (mem_indexRange.mp hi).2 has] at openSlot
   have cycle : cycMissing s = false := by
     cases h : st.cycNeed
     · simp [cycMissing, s, project, h]

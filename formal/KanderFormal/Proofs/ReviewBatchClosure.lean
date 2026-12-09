@@ -19,8 +19,13 @@ structure Batch where
   target : String
   revision : Nat
   members : List Nat
-  required : List ReviewCycle.Role
+  /-- Role names and requirements in canonical key order. -/
+  requirements : List (ReviewCycle.Role × String)
+  language : String
   deriving DecidableEq
+
+def Batch.required (b : Batch) := b.requirements.filterMap fun (role, requirement) =>
+  if requirement = "required" then some role else none
 
 structure Receipt where
   batch : Batch
@@ -104,12 +109,15 @@ def rawClose (p : Plan) (slot : Nat) (revision digest conclusions git current pr
   step reviewPlanMachine (fun _ => p.closed.length) p.state ⟨"close", natV slot ::
     ([revision, digest, conclusions, git, current, previous, bound].map boolV)⟩
 
-def close (p : Plan) (slot : Nat) (history : List Receipt) (b : Batch) (v : Materials) (r : Request) := do
+def closeWithPrevious (p : Plan) (slot : Nat) (previous : Bool) (b : Batch) (v : Materials) (r : Request) := do
   let _ ← aggregate v.runs
   guard (ReviewConclusion.accepts "closeRequest" [r.batchID == b.id, r.revision == b.revision,
     r.viewDigest == v.digest, ReviewAdvanceEvidence.nonblank r.author])
   rawClose p slot (r.batchID == b.id && r.revision == b.revision) (r.viewDigest == v.digest)
-    v.conclusions v.git (v.current b) (predecessors b history) v.bound
+    v.conclusions v.git (v.current b) previous v.bound
+
+def close (p : Plan) (slot : Nat) (history : List Receipt) (b : Batch) (v : Materials) (r : Request) :=
+  closeWithPrevious p slot (predecessors b history) b v r
 
 def mark (p : Plan) (slot : Nat) : Plan := {p with closed := p.closed.set slot true}
 
@@ -249,7 +257,7 @@ theorem close_remaining {rs : List Receipt} {es : List Entry} (history : History
     have act := close_slot p rs.length inside (Nat.le_of_lt room) wasOpen
     have view := (aggregate_iff e.view.runs).2 ⟨valid.published, valid.lineage, valid.assigned⟩
     have accepted : close p rs.length rs e.batch e.view e.request = some (mark p rs.length).state := by
-      simpa [close, guard, Entry.request, view, ReviewConclusion.close_request, author, valid.conclusions, valid.git, Materials.current, ReviewCycle.accepted_iff.mpr valid.current, valid.bound,
+      simpa [close, closeWithPrevious, guard, Entry.request, view, ReviewConclusion.close_request, author, valid.conclusions, valid.git, Materials.current, ReviewCycle.accepted_iff.mpr valid.current, valid.bound,
         read_history history link] using act
     obtain ⟨final, actions, sealed, size, touched, complete⟩ :=
       ih (.record history link e.view.originals) (mark p rs.length) (by simp only [mark, List.length_cons] at count ⊢; omega)

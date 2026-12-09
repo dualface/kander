@@ -395,14 +395,6 @@ var vectorEvents = []Event{
 	NewBatch{ValidID: true, Duplicate: false, Targets: true},
 	NewBatch{ValidID: true, Duplicate: true, Targets: false},
 	NewBatch{ValidID: true, Duplicate: true, Targets: true},
-	VoidPredecessor{Found: false, SamePlan: false, SameBase: false},
-	VoidPredecessor{Found: false, SamePlan: false, SameBase: true},
-	VoidPredecessor{Found: false, SamePlan: true, SameBase: false},
-	VoidPredecessor{Found: false, SamePlan: true, SameBase: true},
-	VoidPredecessor{Found: true, SamePlan: false, SameBase: false},
-	VoidPredecessor{Found: true, SamePlan: false, SameBase: true},
-	VoidPredecessor{Found: true, SamePlan: true, SameBase: false},
-	VoidPredecessor{Found: true, SamePlan: true, SameBase: true},
 	ClosedBinding{Found: false, SameBatch: false, SamePlan: false, SameBase: false},
 	ClosedBinding{Found: false, SameBatch: false, SamePlan: false, SameBase: true},
 	ClosedBinding{Found: false, SameBatch: false, SamePlan: true, SameBase: false},
@@ -557,8 +549,6 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("lineageIdentity", "sameRun", vectortest.Bool(ev.SameRun), "alreadyUsed", vectortest.Bool(ev.AlreadyUsed))
 	case NewBatch:
 		return vectortest.Event("newBatch", "validID", vectortest.Bool(ev.ValidID), "duplicate", vectortest.Bool(ev.Duplicate), "targets", vectortest.Bool(ev.Targets))
-	case VoidPredecessor:
-		return vectortest.Event("voidPredecessor", "found", vectortest.Bool(ev.Found), "samePlan", vectortest.Bool(ev.SamePlan), "sameBase", vectortest.Bool(ev.SameBase))
 	case ClosedBinding:
 		return vectortest.Event("closedBinding", "found", vectortest.Bool(ev.Found), "sameBatch", vectortest.Bool(ev.SameBatch), "samePlan", vectortest.Bool(ev.SamePlan), "sameBase", vectortest.Bool(ev.SameBase))
 	case PlanRecord:

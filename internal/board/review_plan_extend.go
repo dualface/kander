@@ -441,7 +441,7 @@ func appendPlanBatch(tx *Transaction, pk *planKernel, p *ReviewPlan, b ReviewPla
 	actual := ReviewBatch{Schema: 1, PlanID: p.PlanID, BatchID: b.BatchID, PreviousBatchID: b.PreviousBatchID, TaskIDs: b.TaskIDs, Base: b.Base, TargetCommit: b.TargetCommit, Requirements: b.Requirements, ReportLanguage: p.ReportLanguage, Revision: 1}
 	previousClosed := refusal == nil
 	if previousClosed {
-		if e := validatePreviousClosure(tx, actual); e != nil {
+		if e := validatePreviousClosure(tx, *p, actual); e != nil {
 			previousClosed, refusal = false, e
 		}
 	}

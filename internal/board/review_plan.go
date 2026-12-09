@@ -553,6 +553,10 @@ func batchPlan(tx *Transaction, b ReviewBatch) (ReviewPlan, error) {
 	if !ok || p.PlanID != b.PlanID {
 		return p, reviewError("batch review plan required")
 	}
+	return p, validatePlanBatchCopy(p, b)
+}
+
+func validatePlanBatchCopy(p ReviewPlan, b ReviewBatch) error {
 	for _, pb := range p.Batches {
 		if pb.BatchID == b.BatchID {
 			if !allowsPlanEvidence(planevidence.BatchCopy{
@@ -562,17 +566,17 @@ func batchPlan(tx *Transaction, b ReviewBatch) (ReviewPlan, error) {
 				Predecessor:  pb.PreviousBatchID == b.PreviousBatchID,
 				Language:     p.ReportLanguage == b.ReportLanguage,
 			}) {
-				return p, reviewError("batch plan binding")
+				return reviewError("batch plan binding")
 			}
 			if pb.TargetCommit != b.TargetCommit {
-				return p, planBatchTargetMismatch(pb.TargetCommit, b.TargetCommit, b.BatchID)
+				return planBatchTargetMismatch(pb.TargetCommit, b.TargetCommit, b.BatchID)
 			}
-			return p, nil
+			return nil
 		}
 	}
-	return p, reviewError("unplanned batch")
+	return reviewError("unplanned batch")
 }
-func validatePreviousClosure(tx *Transaction, b ReviewBatch) error {
+func validatePreviousClosure(tx *Transaction, p ReviewPlan, b ReviewBatch) error {
 	seen := map[string]bool{b.BatchID: true}
 	for b.PreviousBatchID != "" {
 		if seen[b.PreviousBatchID] {
@@ -590,16 +594,20 @@ func validatePreviousClosure(tx *Transaction, b ReviewBatch) error {
 			if err != nil {
 				return err
 			}
-			if allowsPlanEvidence(planevidence.VoidPredecessor{
-				Found:    found,
-				SamePlan: void.PlanID == b.PlanID,
-				SameBase: void.TargetCommit == b.Base,
+			if allowsPlanEvidence(planevidence.ClosedBinding{
+				Found:     found,
+				SameBatch: void.BatchID == b.PreviousBatchID,
+				SamePlan:  void.PlanID == b.PlanID,
+				SameBase:  void.TargetCommit == b.Base,
 			}) {
 				skip, err := voidReviewBatch(tx, void.TaskIDs)
 				if err != nil {
 					return err
 				}
 				if skip {
+					if err := validatePlanBatchCopy(p, void); err != nil {
+						return err
+					}
 					b = void
 					continue
 				}

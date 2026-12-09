@@ -380,12 +380,13 @@ func PrepareReviewRunWithTransaction(root string, input ReviewInput, requirement
 				return frozenTaskContextError(tx, batch, input.PreviousRunID)
 			}
 			if batch.PlanID != "" {
-				if p, e := batchPlan(tx, batch); e != nil {
+				p, e := batchPlan(tx, batch)
+				if e != nil {
 					return e
 				} else if !SameReviewCWD(p.CWD, input.CWD) {
 					return reviewError("run/plan worktree mismatch: " + t("board.review_plan_worktree_mismatch", input.CWD, p.CWD, p.PlanID))
 				}
-				if e := validatePreviousClosure(tx, batch); e != nil {
+				if e := validatePreviousClosure(tx, p, batch); e != nil {
 					return e
 				}
 			}

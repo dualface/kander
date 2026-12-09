@@ -1,9 +1,11 @@
 import KanderFormal.Proofs.MemberDelivery
 import KanderFormal.Proofs.WorkflowProgress
+import KanderFormal.Proofs.ReviewBatchSchedule
 import KanderFormal.Proofs.ReviewClosureMembers
 
 namespace KanderFormal.Proofs.ReviewedDelivery
 open WorkflowProgress ReviewBatchClosure ReviewBatchDispositions
+open ReviewBatchSchedule (Slot Action order)
 
 /-- Delivery facts read separately from the review obligation projection. -/
 structure DeliverySnapshot where
@@ -31,15 +33,14 @@ def row (p : Plan) (w : SealWindow) (r : SourceRow) : ReviewedRow :=
 
 /-- The service reads batch assignment, required roles and current-cycle roles
 from the plan and its closure receipts in chronological order. -/
-def recordedWindow (w : SealWindow) (rs : List Receipt) (es : List Entry)
+def recordedWindow (w : SealWindow) (slots : List Slot)
     (cycle : Nat → String) : SealWindow :=
-  let receipts := rs.reverse ++ es.map Entry.receipt
   {w with member := fun id => {w.member id with
-    count := receipts.length
-    has := fun i => receipts[i]?.any fun r => r.batch.members.contains id
-    req := fun i k => receipts[i]?.any fun r => r.batch.required.any fun role => role.index == k
-    cur := fun i k => receipts[i]?.any fun r => r.batch.required.any fun role =>
-      role.index == k && ReviewCycle.explicitCycle r.originals role id (cycle id)}}
+    count := slots.length
+    has := fun i => slots[i]?.any fun r => r.batch.members.contains id
+    req := fun i k => slots[i]?.any fun r => r.batch.required.any fun role => role.index == k
+    cur := fun i k => slots[i]?.any fun r => r.batch.required.any fun role =>
+      role.index == k && r.originals.any (fun originals => ReviewCycle.explicitCycle originals role id (cycle id))}}
 
 structure Standing (count : Nat) (w : SealWindow) (r : SourceRow) (d : DeliverySnapshot) : Prop where
   listed : r.version.id ∈ w.memberIDs
@@ -56,8 +57,8 @@ private theorem version_row (p : Plan) (w : SealWindow) (r : SourceRow) :
 private theorem goal_row (p : Plan) (w : SealWindow) (r : SourceRow) :
     (row p w r).goal = r.goal := by cases r with | mk v m => cases m <;> rfl
 
-def effectiveTarget (w : SealWindow) (rs : List Receipt) (es : List Entry) : Option String :=
-  let batches := (rs.map Receipt.batch).reverse ++ es.map Entry.batch
+def effectiveTarget (w : SealWindow) (slots : List Slot) : Option String :=
+  let batches := slots.map Slot.batch
   let active := batches.filter fun b =>
     let nonempty := !b.members.isEmpty
     let void := PlanEvidence.accepts "voidBatch" [nonempty, b.members.all w.excluded]
@@ -99,48 +100,73 @@ theorem wrong_target (w : SealWindow) (o : Observation) (r : SourceRow) (d : Del
   simp only [rowOK, live, Sum.isRight, included, wrong, action]
   simp [enumV]
 
+/-- Reading delivery progress allows a void batch without a closure, after
+checking its surviving withdrawal duties. The physical closure bits still
+govern each member's individual review obligation. -/
+def progressReady (sealed : State) (w : SealWindow) (slots : List Slot) :=
+  (lookup "sealed" sealed == some (boolV true)) &&
+    slots.all (fun s => s.usable w.excluded && s.clear w.excluded)
+
+theorem pending_withdrawal_blocks (s : Slot) (member : s ∈ slots)
+    (pending : ¬ ReviewBatchSchedule.WithdrawalsSettled w.excluded s) :
+    progressReady sealed w slots = false := by
+  apply Bool.eq_false_iff.mpr
+  intro passed
+  simp only [progressReady, Bool.and_eq_true, List.all_eq_true] at passed
+  exact pending ((ReviewBatchSchedule.clear_iff _ _).mp (passed.2 s member).2)
+
 def reserve (p : Plan) (sealed : State) (w : SealWindow) (o : Observation)
-    (rs : List Receipt) (es : List Entry) (rows : List SourceRow) := do
+    (slots : List Slot) (rows : List SourceRow) := do
   guard (p.count > 0 && p.closed.length < 2^32)
   guard (rows.map (fun (r : SourceRow) => r.version.id) == w.peers.map Peer.id)
-  guard (rows.all (rowOK w o (effectiveTarget w rs es) (NormalGroup.closed sealed)))
-  NormalGroup.reserveGroup sealed ((rows.map (row p w)).filterMap ReviewedRow.contributor)
+  guard (rows.all (rowOK w o (effectiveTarget w slots) (progressReady sealed w slots)))
+  NormalGroup.reserveWithProgress (lookup "planned" sealed == some (boolV true)) (progressReady sealed w slots) ((rows.map (row p w)).filterMap ReviewedRow.contributor)
 
 /-- Close every remaining batch, seal when required, read each member's own
 completion gate, then reserve and finish the original versioned roster. Local
 review/Git validation, member and group observations, authorization and the
 final stable I/O window are inputs to this conditional continuation. -/
-theorem finish (history : History rs) (inputs : Inputs rs es) (p : Plan) (source : SealWindow) (cycle : Nat → String)
-    (count : p.count = rs.length + es.length) (nonempty : 0 < p.count)
-    (capacity : p.closed.length = p.count + 1) (representable : p.closed.length < 2^32)
-    (slots : ∀ i, i < p.count → p.closed[i]? = some (decide (i < rs.length)))
-    (ready : p.sealed = false → CanSeal (recordedWindow source rs es cycle)) (rows : List SourceRow) (pages : List UploadPage)
-    (o : Observation) (target : effectiveTarget source rs es = some o.target)
+theorem finish (source : SealWindow) (cycle : Nat → String)
+    (history : ReviewBatchSchedule.History source.excluded rs) (inputs : ReviewBatchSchedule.Inputs source.excluded rs es)
+    (p : Plan) (count : p.count = rs.length + es.length) (nonempty : 0 < p.count)
+    (slots : p.closed = ReviewBatchSchedule.layout rs es.length) (representable : p.closed.length < 2^32)
+    (debts : ∀ s ∈ order rs es, ReviewBatchSchedule.WithdrawalsSettled source.excluded s)
+    (ready : p.sealed = false → CanSeal (recordedWindow source (order rs es) cycle)) (rows : List SourceRow) (pages : List UploadPage)
+    (o : Observation) (target : effectiveTarget source (order rs es) = some o.target)
     (roster : rows.map (fun (r : SourceRow) => r.version.id) = source.peers.map Peer.id)
     (versions : ∀ r ∈ rows, o.revision r.version.id = r.version.revision ∧
       o.generation r.version.id = r.version.generation)
     (withdrawn : ∀ r ∈ rows, ∀ c, r.member = .inl c → source.excluded r.version.id = true)
-    (members : ∀ r ∈ rows, ∀ d, r.member = .inr d → Standing p.count (recordedWindow source rs es cycle) r d)
+    (members : ∀ r ∈ rows, ∀ d, r.member = .inr d → Standing p.count (recordedWindow source (order rs es) cycle) r d)
     (live : 0 < (rows.map SourceRow.goal).count .deliver)
     (frozen : pages.flatMap (fun page => page.members) = rows.map fun r => (r.version, r.goal))
     (ordered : Ordered pages) :
-    ∃ final, Closures p rs es final ∧ ∃ sealed,
-      finishSeal final (recordedWindow source rs es cycle) = some sealed ∧
-      reserve final sealed (recordedWindow source rs es cycle) o rs es rows =
+    ∃ final, ReviewBatchSchedule.Steps source.excluded p rs es final ∧ ∃ sealed,
+      finishSeal final (recordedWindow source (order rs es) cycle) = some sealed ∧
+      reserve final sealed (recordedWindow source (order rs es) cycle) o (order rs es) rows =
         GroupPushRecovery.record .reserved ∧
       ∃ t, Path (Step true) (.review (rows.map SourceRow.goal) .sealed) t ∧
         outcomes t = some (rows.map SourceRow.goal) := by
-  let w := recordedWindow source rs es cycle
+  let w := recordedWindow source (order rs es) cycle
   change ∀ r ∈ rows, ∀ d, r.member = .inr d → Standing p.count w r d at members
-  change effectiveTarget w rs es = some o.target at target
+  change effectiveTarget w (order rs es) = some o.target at target
   change rows.map _ = w.peers.map Peer.id at roster
   change ∀ r ∈ rows, ∀ c, r.member = .inl c → w.excluded r.version.id = true at withdrawn
-  have room : p.count < p.closed.length := by omega
-  obtain ⟨final, path, already, size, _, complete⟩ := close_remaining history inputs p count room slots
-  have bounds := capacity_preserved path
+  obtain ⟨final, path, already, size, bits, records⟩ := ReviewBatchSchedule.complete history inputs p count slots
+  have actualSize : (order rs es).length = p.count := by simp [order, count]
+  have capacity : p.closed.length = p.count + 1 := by simp [slots, ReviewBatchSchedule.layout, count, Nat.add_assoc]
+  have bounds : final.closed.length = p.closed.length := by simp [bits, actualSize, capacity]
   have finalRoom : final.count < final.closed.length := by omega
   let sealed := {final with sealed := true}
-  have closed := closed_query sealed rfl complete
+  have valid : ∀ s ∈ order rs es, s.usable source.excluded = true := by
+    simpa using ReviewBatchSchedule.history_usable records
+  have allSlots : (order rs es).all (fun s => s.usable w.excluded && s.clear w.excluded) = true := by
+    apply List.all_eq_true.mpr
+    intro s h
+    change (s.usable source.excluded && s.clear source.excluded) = true
+    simp [valid s h, (ReviewBatchSchedule.clear_iff _ _).2 (debts s h)]
+  have passed : progressReady sealed.state w (order rs es) = true := by
+    simp [progressReady, sealed, Plan.state, lookup, allSlots]
   have each : ∀ c ∈ (rows.map (row final w)).filterMap ReviewedRow.contributor, NormalGroup.DeliveredMember c := by
     intro c hc
     obtain ⟨r', hr', rc⟩ := List.mem_filterMap.mp hc
@@ -156,7 +182,16 @@ theorem finish (history : History rs) (inputs : Inputs rs es) (p : Plan) (source
       · change (lookup "column" d.lifecycle == some (enumV 3)) = true
         simp [obs.inReview]
       · rw [ReviewClosureMembers.projected_query _ _ finalRoom]
-        exact ReviewClosureMembers.member_ready complete evidence
+        apply ReviewClosureMembers.member_ready _ evidence
+        intro i hi assigned
+        have inside : i < (order rs es).length := by omega
+        let slot := (order rs es)[i]
+        have actual : (order rs es)[i]? = some slot := List.getElem?_eq_some_iff.mpr ⟨inside, rfl⟩
+        have listed : r.version.id ∈ slot.batch.members := by
+          simpa [w, recordedWindow, actual] using assigned
+        have stored := ReviewBatchSchedule.assigned_slot_stored (valid slot (List.getElem_mem ..)) obs.included listed
+        rw [bits, List.getElem?_append_left (by simpa using inside), List.getElem?_map, actual]
+        simp [stored]
       · change (lookup "rgen" d.publication == some (natV 1)) = true
         simp [obs.current]
   have goals : (rows.map (row final w)).map ReviewedRow.goal = rows.map SourceRow.goal := by
@@ -164,20 +199,24 @@ theorem finish (history : History rs) (inputs : Inputs rs es) (p : Plan) (source
   have pagesMatch : pages.flatMap (fun page => page.members) =
       (rows.map (row final w)).map fun r => (r.version, r.goal) := by
     simpa [List.map_map, Function.comp_def, goal_row, version_row] using frozen
-  obtain ⟨reserved, terminal⟩ := reviewed_roster_terminal_path sealed.state _ pages closed each
+  obtain ⟨reserved, terminal⟩ := reviewed_progress_terminal_path _ pages each
     (goals ▸ live) pagesMatch ordered
-  have allRows : rows.all (rowOK w o (effectiveTarget w rs es) (NormalGroup.closed sealed.state)) = true := by
+  have allRows : rows.all (rowOK w o (effectiveTarget w (order rs es)) (progressReady sealed.state w (order rs es))) = true := by
     apply List.all_eq_true.mpr
     intro r hr
     obtain ⟨rev, gen⟩ := versions r hr
     cases hm : r.member with
-    | inl c => simp [rowOK, hm, withdrawn r hr c hm, rev, gen, version_facts, target, closed]; decide
-    | inr d => simp [rowOK, hm, (members r hr d hm).included, rev, gen, version_facts, target, closed]; decide
+    | inl c => simp [rowOK, hm, withdrawn r hr c hm, rev, gen, version_facts, target, passed]; decide
+    | inr d => simp [rowOK, hm, (members r hr d hm).included, rev, gen, version_facts, target, passed]; decide
   refine ⟨final, path, sealed.state, finish_seal final w (already ▸ ready), ?_, goals ▸ terminal⟩
-  change reserve final sealed.state w o rs es rows = _
-  simpa [reserve, guard, size, bounds, nonempty, representable, roster, allRows] using reserved
+  change reserve final sealed.state w o (order rs es) rows = _
+  have planned : (lookup "planned" sealed.state == some (boolV true)) = true := rfl
+  unfold reserve
+  rw [allRows, passed, planned]
+  simpa [guard, size, bounds, nonempty, representable, roster] using reserved
 
-def audited := [``finish, ``stale_member, ``wrong_target, ``ReviewClosureMembers.member_ready, ``ReviewClosureMembers.projected_query,
+def audited := [``finish, ``pending_withdrawal_blocks, ``ReviewBatchSchedule.complete, ``ReviewBatchSchedule.clear_iff,
+  ``ReviewBatchSchedule.usable_unclosed, ``ReviewBatchSchedule.unusable_blocks, ``ReviewBatchSchedule.assigned_slot_stored, ``stale_member, ``wrong_target, ``ReviewClosureMembers.member_ready, ``ReviewClosureMembers.projected_query,
   ``ReviewBatchClosure.closed_query, ``ReviewBatchClosure.close_remaining, ``ReviewBatchClosure.reach_closed_plan,
   ``ReviewBatchClosure.aggregate_iff, ``ReviewBatchClosure.damaged_history, ``ReviewBatchClosure.finish_seal]
 
