@@ -8,6 +8,7 @@ import KanderFormal.Proofs.Example
 import KanderFormal.Proofs.ReviewObligation
 import KanderFormal.Proofs.ReviewPlan
 import KanderFormal.Proofs.ReviewBatchDispositions
+import KanderFormal.Proofs.ReviewReclaimCycle
 import KanderFormal.Proofs.ReviewTailRecovery
 import KanderFormal.Proofs.CardLifecycle
 import KanderFormal.Proofs.ExecutionLedger
@@ -405,6 +406,11 @@ def entries : List Entry := journalReplayEntries ++ rosterAssemblyEntries ++ com
     vectors := { depth := 5, paramSets := [[("maxBatch", 2)]], natDomain := [], events := planEvents }
     theorems := [
       ``KanderFormal.Proofs.ReviewPlan.wellTyped,
+      ``KanderFormal.Proofs.ReviewReclaimCycle.rebound_floor,
+      ``KanderFormal.Proofs.ReviewReclaimCycle.appended_member_covers_cycle,
+      ``KanderFormal.Proofs.ReviewReclaimCycle.other_member_still_owes,
+      ``KanderFormal.Proofs.ReviewReclaimCycle.sealed_append_depends_on_reclaim,
+      ``KanderFormal.Proofs.ReviewReclaimCycle.successor_requires_current_review,
       ``KanderFormal.Proofs.ReviewTailRecovery.early_advance_blocks_predecessor,
       ``KanderFormal.Proofs.ReviewTailRecovery.only_unreviewed_without_waiver,
       ``KanderFormal.Proofs.ReviewTailRecovery.closed_predecessor_blocks_exception,

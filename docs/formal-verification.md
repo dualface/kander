@@ -248,6 +248,8 @@ One changing-roster case has a separate proof. Starting with a recorded cancella
 
 [The shared-finding service test](../internal/server/group_review_batches_test.go) binds two independent holders to the same finding. After the first submits, the advance refusal identifies only the second. Both deliveries contribute to the next review, a second correction follows a coordinator handoff, and both members finish against the final group receipt.
 
+[Reclaim after sealing](../formal/KanderFormal/Proofs/ReviewReclaimCycle.lean) covers a member whose earlier assigned batches have all closed. Its rebind sets the first eligible position just past the last batch. Appending a batch for someone else leaves the obligation outstanding. In the checked two-batch trace the plan accepts the append on the actual member-query result and the member can finish only with a current conclusion. The [service regression](../internal/server/group_review_cycle_progress_test.go) reclaims an expired member while renewing its peer and coordinator, checks the new generation, rejects the old cycle and premature integration, and reads both completed cards and the original published view after the new batch.
+
 ## Adding a State Machine
 
 1. Write `formal/KanderFormal/Machines/<Name>.lean` with one `Machine` value. Prefer one `def` per event so proofs can case on them.
