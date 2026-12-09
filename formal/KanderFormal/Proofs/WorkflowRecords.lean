@@ -61,7 +61,9 @@ def archiveWrite (src : Intake) (result : Result) (reason : Bool) (ref : Referen
   let accepts := fun name args => (run policy bounds (initial policy bounds) ⟨name, args⟩).2
   let code := match result with | .cancelled => 3 | .wontfix => 5 | .duplicate => 4 | .completed => 1
   guard (accepts "explicitResult" [enumV 3, enumV code, boolV false])
+  guard (accepts "terminationRecord" [enumV 3])
   guard (accepts "terminationDecision" [boolV reason, boolV (ref != .missing)])
+  guard (accepts "archiveStanding" [enumV 3, enumV code, boolV false])
   -- This command carries no duplicate target.
   guard (!(accepts "needsDuplicateTarget" [enumV code]))
   guard (accepts "storedTerminalResult" [enumV 3, enumV code])
