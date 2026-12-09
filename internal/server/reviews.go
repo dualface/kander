@@ -107,7 +107,7 @@ func (p *project) reviewWriteChecked(scope receiptScope, operation string, reque
 			}
 		}
 
-		extension := board.TransactionExtension{Groups: []string{serviceGroup}, Published: p.indexPublication, Tasks: ids, Before: func(tx *board.Transaction) error {
+		extension := board.TransactionExtension{Groups: []string{serviceGroup}, Published: p.indexPublication, Checkpoint: p.server.publicationFault, Tasks: ids, Before: func(tx *board.Transaction) error {
 			if publication != nil {
 				return p.validatePublication(tx, *publication)
 			}

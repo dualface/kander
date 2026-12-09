@@ -54,6 +54,28 @@ func TestJournalReplayAcrossMemberMoves(t *testing.T) {
 			if len(ids) != 1 {
 				t.Fatalf("missing interrupted operation: %+v", pending)
 			}
+			if cut != "journal-committed-phase" {
+				nextCut := map[string]string{"prepared": "file-written", "file-written": "entry-renamed",
+					"entry-renamed": "version-written", "version-written": "revision"}[cut]
+				checkMemberMoveCut(t, root, cut, ids[0], dir, peer)
+				file := journalFile{name: ids[0] + ".json", partition: "pending"}
+				r, err := readJournalRecord(root, file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Resume using only the on-disk record. The publication holds no
+				// locks now and this isolated board has no other users.
+				err = applyRecordWithCheckpoint(root, file.path(root), &r, func(at string) error {
+					if at == nextCut {
+						return stop
+					}
+					return nil
+				})
+				if !errors.Is(err, stop) {
+					t.Fatalf("second cut %s after %s: %v", nextCut, cut, err)
+				}
+				checkMemberMoveCut(t, root, nextCut, ids[0], dir, peer)
+			}
 			for range 2 {
 				if err := RecoverTransactions(root); err != nil {
 					t.Fatal(err)
@@ -78,6 +100,45 @@ func TestJournalReplayAcrossMemberMoves(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func checkMemberMoveCut(t *testing.T, root, cut, op string, first, second Snapshot) {
+	t.Helper()
+	moved := map[string]int{"entry-renamed": 1, "version-written": 2, "revision": 2}[cut]
+	advanced := 0
+	for i, card := range []Snapshot{first, second} {
+		want := card.Entry.Path
+		other := filepath.Join(root, "todo", filepath.Base(want))
+		if i < moved {
+			want, other = other, want
+		}
+		if _, err := os.Stat(other); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unexpected duplicate at %s, cut %s: %v", other, cut, err)
+		}
+		if card.Entry.IsDirectory() {
+			want = filepath.Join(want, "spec.md")
+		}
+		data, err := os.ReadFile(want)
+		text := card.Text
+		if cut != "prepared" && (cut != "file-written" || i == 0) {
+			text += "\nupdated\n"
+		}
+		if err != nil || string(data) != text {
+			t.Fatalf("member %s bytes at %s: %v", card.Entry.TaskID, cut, err)
+		}
+		v, err := readVersion(root, card.Entry.TaskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Revision == card.Revision+1 && v.OperationID == op && v.ContractFrozen {
+			advanced++
+		} else if v.Revision != card.Revision || v.OperationID != card.OperationID {
+			t.Fatalf("partial revision at %s: %+v", cut, v)
+		}
+	}
+	if want := map[string]int{"version-written": 1, "revision": 2}[cut]; advanced != want {
+		t.Fatalf("%d revisions advanced at %s, want %d", advanced, cut, want)
 	}
 }
 

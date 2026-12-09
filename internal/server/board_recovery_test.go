@@ -268,3 +268,15 @@ func TestBoardRecoverySerializesWrites(t *testing.T) {
 		t.Fatalf("write must see the replayed card: %+v", got)
 	}
 }
+
+// InterruptBoardPublication leaves the persisted cut for a restart test to
+// inspect. A background index retry must not finish the pending operation.
+func (s *Server) InterruptBoardPublication(stage string) {
+	s.indexFault = func(_ *project, phase string) error {
+		if phase == "recover" {
+			return errInterruptedPublication
+		}
+		return nil
+	}
+	failPublicationOnce(s, stage)
+}
