@@ -6,7 +6,7 @@ namespace KanderFormal.Proofs.PlanEvidence
 open KanderFormal KanderFormal.Machines.PlanEvidence
 
 private abbrev M := planEvidenceMachine
-private def accepts (name : String) (facts : List Bool) :=
+def accepts (name : String) (facts : List Bool) :=
   (run M (fun _ => 0) (initial M (fun _ => 0)) ⟨name, facts.map boolV⟩).2
 
 theorem wellTyped : M.wellTyped = true := by decide
@@ -80,6 +80,14 @@ theorem finding_source (prior same seen : Bool) :
     accepts "lineageIdentity" [same, seen] = (same && !seen) := by
   cases prior <;> cases same <;> cases seen <;> decide
 
-def audited := [``plan_predecessor, ``finding_source, ``reachable_inv, ``wellTyped, ``delivered_peer, ``live_peer, ``cycle_error, ``seal_needed, ``pending_blocks, ``batch_void_and_target, ``withdrawal_still_owed, ``missing_conclusion, ``matching_conclusion, ``active_uncovered, ``member_free, ``retarget_snapshot, ``obligations_after_exit]
+theorem advance_target (previous unchanged valid reason : Bool) :
+    accepts "advanceTarget" [previous, unchanged, valid, reason] = (previous && !unchanged && valid && reason) := by
+  cases previous <;> cases unchanged <;> cases valid <;> cases reason <;> decide
+
+theorem disposition_author (submitted sameOwner : Bool) :
+    accepts "dispositionAuthor" [submitted, sameOwner] = (submitted || sameOwner) := by
+  cases submitted <;> cases sameOwner <;> decide
+
+def audited := [``advance_target, ``disposition_author, ``plan_predecessor, ``finding_source, ``reachable_inv, ``wellTyped, ``delivered_peer, ``live_peer, ``cycle_error, ``seal_needed, ``pending_blocks, ``batch_void_and_target, ``withdrawal_still_owed, ``missing_conclusion, ``matching_conclusion, ``active_uncovered, ``member_free, ``retarget_snapshot, ``obligations_after_exit]
 
 end KanderFormal.Proofs.PlanEvidence

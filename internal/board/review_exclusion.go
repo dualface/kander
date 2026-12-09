@@ -374,8 +374,7 @@ func putPlanCopies(tx *Transaction, p ReviewPlan) error {
 // predecessor can advance. The batch records stay, so a dropped ID cannot come
 // back with another base, and the plan reopens: only a later seal ends it. The
 // plan kernel decides the drop; each member's kernel decides what it leaves on
-// the member: a dropped required batch stays owed unless a user decision comes
-// with the drop.
+// the member. Replanning an advanced tail always retains its required roles.
 func dropPlanBatches(tx *Transaction, pk *planKernel, p *ReviewPlan, ids []string, decision string) error {
 	n := len(ids)
 	trailing := n < len(p.Batches)

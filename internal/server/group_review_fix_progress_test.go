@@ -57,6 +57,16 @@ func fixFinding(t *testing.T, w *coordWorld, request api.ReviewPrepare, member i
 
 func fixAssignedFinding(t *testing.T, w *coordWorld, run board.ReviewRun, report string, member int, findingID, dispatchID, fix, nextRun string) api.ReviewPrepare {
 	t.Helper()
+	advance := submitAssignedFix(t, w, run, report, member, findingID, dispatchID, fix)
+	next := w.prepareRequest(nextRun, run.BatchID, 0, required())
+	next.Input.Base = run.Base
+	next.Input.PreviousRunID, next.Input.ReviewedCommit, next.Input.Commit = run.RunID, run.Commit, fix
+	next.Advance = &advance
+	return next
+}
+
+func submitAssignedFix(t *testing.T, w *coordWorld, run board.ReviewRun, report string, member int, findingID, dispatchID, fix string) board.ReviewAdvance {
+	t.Helper()
 	ctx := t.Context()
 	batch := run.BatchID
 	host, holder, id := w.hosts[member], w.holder(member), w.tasks[member]
@@ -92,9 +102,5 @@ func fixAssignedFinding(t *testing.T, w *coordWorld, run board.ReviewRun, report
 	if _, err := host.Move(ctx, "", id, api.Move{State: "review", DeliveryCommit: fix, Authorization: round.Authorization}, &holder); err != nil {
 		t.Fatal(err)
 	}
-	next := w.prepareRequest(nextRun, batch, 0, required())
-	next.Input.Base = run.Base
-	next.Input.PreviousRunID, next.Input.ReviewedCommit, next.Input.Commit = run.RunID, run.Commit, fix
-	next.Advance = &advance
-	return next
+	return advance
 }

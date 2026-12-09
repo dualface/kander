@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewdisposition"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewfindings"
 )
@@ -310,7 +311,7 @@ func validateDisposition(d ReviewDisposition, run ReviewRun, item ReviewFinding,
 		return reviewError("disposition finding_id must equal the finding")
 	case !allows(reviewdisposition.StatusConfirmed, true, true):
 		return reviewError("disposition task_id is not assigned finding " + d.FindingID)
-	case d.Author != a.Owners[d.TaskID] && d.SubmittedRevision == 0:
+	case !allowsPlanEvidence(planevidence.DispositionAuthor{Submitted: d.SubmittedRevision != 0, SameOwner: d.Author == a.Owners[d.TaskID]}):
 		return reviewError(fmt.Sprintf("disposition author %q is not assignment owner %q for task %s", d.Author, a.Owners[d.TaskID], d.TaskID))
 	case d.Author == "":
 		return reviewError("disposition author is required")

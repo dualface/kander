@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 )
 
@@ -137,7 +138,11 @@ func AdvanceReviewBatchWithTransaction(root string, x ReviewBatchAdvance, extens
 			refusal = reviewError("batch already closed")
 		}
 		if refusal == nil {
-			if f.Target = a.PreviousTarget == b.TargetCommit && a.Target != a.PreviousTarget && validCommit(a.Target) && strings.TrimSpace(a.Reason) != ""; !f.Target {
+			f.Target = allowsPlanEvidence(planevidence.AdvanceTarget{
+				Previous: a.PreviousTarget == b.TargetCommit, Unchanged: a.Target == a.PreviousTarget,
+				Valid: validCommit(a.Target), Reason: strings.TrimSpace(a.Reason) != "",
+			})
+			if !f.Target {
 				refusal = advanceRefusal(a, b)
 			}
 		}
