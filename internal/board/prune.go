@@ -85,6 +85,16 @@ func readPruneReceipt(root, id string) (pruneReceipt, error) {
 	return r, nil
 }
 
+// The card version and the list of removed plans come from different
+// producer records than the withdrawal whose authority is being checked.
+func receiptBindsWithdrawal(r pruneReceipt, operation string) bool {
+	e := r.Withdrawal
+	return workflow.Allows(memberdelivery.StoredWithdrawal{
+		Operation: e.ExclusionID != "" && e.ExclusionID == operation,
+		Named:     e.PlanID != "", NamedPlan: len(r.Plans) == 1 && r.Plans[0] == e.PlanID, NoPlan: len(r.Plans) == 0,
+	})
+}
+
 // prunePlan is the complete deletion set computed from one board snapshot.
 type prunePlan struct {
 	runs, batches, plans, taskPlans, recoveries, exclusions, starts, dispatches, groups map[string]bool
@@ -691,6 +701,15 @@ func writePruneReceipts(root string, plan *prunePlan) error {
 		r.Runs = mergeIDs(previous.Runs, r.Runs)
 		r.Batches = mergeIDs(previous.Batches, r.Batches)
 		r.Plans = mergeIDs(previous.Plans, r.Plans)
+		if r.Withdrawal != nil {
+			v, err := readVersion(root, id)
+			if err != nil {
+				return err
+			}
+			if !receiptBindsWithdrawal(*r, v.OperationID) {
+				return reviewError(id + ": archived withdrawal operation or plan changed")
+			}
+		}
 		r.PrunedAt = time.Now().UTC().Format(time.RFC3339)
 		if err = writeJSON(root, control(root, "groups", pruneControlGroup, pruneReceiptName(id)), r, true); err != nil {
 			return err

@@ -94,7 +94,30 @@ theorem receipt_member (integrated deliver named : Bool) :
     (runFacts "receiptMember" [integrated, deliver, named]).2 = (integrated && deliver && named) := by
   cases integrated <;> cases deliver <;> cases named <;> rfl
 
-def audited := [``archive_decision, ``archive_version, ``archive_original, ``retain_withdrawal, ``withdrawal_plan, ``reachable_inv, ``wellTyped, ``review_entry, ``historical_archive, ``group_contribution, ``publication_exact, ``exact_edge,
+theorem stored_withdrawal (op named matched absent : Bool) :
+    (runFacts "storedWithdrawal" [op, named, matched, absent]).2 =
+      (op && (if named then matched else absent)) := by
+  cases op <;> cases named <;> cases matched <;> cases absent <;> rfl
+
+theorem retired_marker (retired cycle archived missing : Bool) :
+    (runFacts "retiredMarker" [retired,cycle,archived,missing]).2 = (retired && cycle && archived && missing) := by
+  cases retired <;> cases cycle <;> cases archived <;> cases missing <;> rfl
+
+theorem archive_sources (committed schema identity owner : Bool) :
+    (runFacts "archiveJournal" [committed, schema, identity, owner]).2 =
+      (committed && schema && identity && owner) := by
+  cases committed <;> cases schema <;> cases identity <;> cases owner <;> rfl
+
+theorem archive_history (receipt unique created complete : Bool) :
+    (runFacts "archivePlanHistory" [receipt, unique, created, complete]).2 =
+      (if receipt then unique else created && complete) := by
+  cases receipt <;> cases unique <;> cases created <;> cases complete <;> rfl
+
+theorem retired_pointer (retired matchesPlan missing : Bool) :
+    (runFacts "retiredPointer" [retired, matchesPlan, missing]).2 = (retired && matchesPlan && missing) := by
+  cases retired <;> cases matchesPlan <;> cases missing <;> rfl
+
+def audited := [``archive_sources, ``archive_history, ``retired_pointer, ``stored_withdrawal, ``retired_marker, ``archive_decision, ``archive_version, ``archive_original, ``retain_withdrawal, ``withdrawal_plan, ``reachable_inv, ``wellTyped, ``review_entry, ``historical_archive, ``group_contribution, ``publication_exact, ``exact_edge,
   ``exclusion_binding, ``closed_target, ``contributor_required, ``receipt_member, ``excluded_contribution, ``historical_delivery]
 
 end KanderFormal.Proofs.MemberDelivery

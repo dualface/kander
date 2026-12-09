@@ -63,6 +63,16 @@ def memberDeliveryMachine : Machine where
       (.or (.not (.and (a "deliver") (a "grouped"))) (a "hasContributor")),
     guardEvent "archiveDecision" ["reason", "sameReason", "reference", "sameReference"]
       (allOf [a "reason", a "sameReason", a "reference", a "sameReference"]),
+    guardEvent "storedWithdrawal" ["operation", "named", "namedPlan", "noPlan"]
+      (.and (a "operation") (.ite (a "named") (a "namedPlan") (a "noPlan"))),
+    guardEvent "retiredMarker" ["retired", "matchingCycle", "archived", "planAbsent"]
+      (allOf [a "retired", a "matchingCycle", a "archived", a "planAbsent"]),
+    guardEvent "archiveJournal" ["committed", "schema", "identity", "ownsReview"]
+      (allOf [a "committed", a "schema", a "identity", a "ownsReview"]),
+    guardEvent "archivePlanHistory" ["hasReceipt", "uniqueValidPlan", "created", "complete"]
+      (.ite (a "hasReceipt") (a "uniqueValidPlan") (.and (a "created") (a "complete"))),
+    guardEvent "retiredPointer" ["retired", "matches", "missing"]
+      (allOf [a "retired", a "matches", a "missing"]),
     guardEvent "archiveVersion" ["operation", "revision"] (.and (a "operation") (a "revision")),
     guardEvent "archiveOriginal" ["image", "schema", "task", "write", "source"]
       (allOf [a "image", a "schema", a "task", a "write", a "source"]),

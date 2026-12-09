@@ -4,19 +4,33 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
-// This fixture contains the card move and exclusion originally written by
-// v2 at 5a1c1453. Other writes in the same transaction are immaterial here.
+// The started members were archived by the service at 43850583. The fixtures
+// preserve their archive image, exclusion, revisions, entry moves and plan
+// pointer writes. The older backlog fixture contains only the archive record.
 func TestRecoverLegacyGroupWithdrawal(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		change  func(*OperationRecord, *ReviewExclusion)
-		recover bool
+		name          string
+		history       string
+		dropRevision  uint64
+		clearCreation bool
+		badReceipt    bool
+		change        func(*OperationRecord, *ReviewExclusion)
+		recover       bool
 	}{
-		{name: "original", recover: true},
+		{name: "unplanned original", recover: true},
+		{name: "planned original", history: "planned", recover: true},
+		{name: "planned missing identity", history: "planned", change: func(_ *OperationRecord, e *ReviewExclusion) { e.PlanID = "" }},
+		{name: "planned wrong identity", history: "planned", change: func(_ *OperationRecord, e *ReviewExclusion) { e.PlanID = "other-plan" }},
+		{name: "absent earlier revision", dropRevision: 2},
+		{name: "revision one lacks creation", clearCreation: true},
+		{name: "archive alone", history: "backlog"},
+		{name: "damaged compact receipt", badReceipt: true},
+		{name: "invented plan", change: func(_ *OperationRecord, e *ReviewExclusion) { e.PlanID = "unrelated-plan" }},
 		{name: "wrong group", change: func(_ *OperationRecord, e *ReviewExclusion) { e.TaskGroup = "20261209-other-group" }},
 		{name: "wrong decision", change: func(_ *OperationRecord, e *ReviewExclusion) { e.Decision = "elsewhere" }},
 		{name: "wrong cycle", change: func(_ *OperationRecord, e *ReviewExclusion) { e.Cycle = "other" }},
@@ -26,18 +40,41 @@ func TestRecoverLegacyGroupWithdrawal(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := tempBoard(t)
-			data, err := os.ReadFile(filepath.Join("testdata", "reopened-group-archive.json"))
+			fixture := struct {
+				Archive OperationRecord
+				History []OperationRecord
+			}{}
+			name := "reopened-unplanned-history.json"
+			if tc.history == "planned" {
+				name = "reopened-planned-history.json"
+			}
+			if tc.history == "backlog" {
+				name = "reopened-group-archive.json"
+			}
+			data, err := os.ReadFile(filepath.Join("testdata", name))
 			if err != nil {
 				t.Fatal(err)
 			}
-			var r OperationRecord
-			if err = json.Unmarshal(data, &r); err != nil {
+			if tc.history == "backlog" {
+				err = json.Unmarshal(data, &fixture.Archive)
+			} else {
+				err = json.Unmarshal(data, &fixture)
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
-			orig := &r.Entries[0]
-			orig.From, orig.To = filepath.FromSlash(orig.From), filepath.FromSlash(orig.To)
-			f := &r.Files[0]
-			f.Path = filepath.FromSlash(f.Path)
+			normalize := func(r *OperationRecord) {
+				for i := range r.Entries {
+					entry := &r.Entries[i]
+					entry.From, entry.To = filepath.FromSlash(entry.From), filepath.FromSlash(entry.To)
+				}
+				for i := range r.Files {
+					r.Files[i].Path = filepath.FromSlash(r.Files[i].Path)
+				}
+			}
+			r := fixture.Archive
+			normalize(&r)
+			orig, f := &r.Entries[0], &r.Files[0]
 			var e ReviewExclusion
 			if err = json.Unmarshal([]byte(f.After), &e); err != nil {
 				t.Fatal(err)
@@ -49,6 +86,23 @@ func TestRecoverLegacyGroupWithdrawal(t *testing.T) {
 			}
 			if err = writeJSON(root, control(root, "versions", id+".json"), versionRecord{Revision: r.Revisions[id], OperationID: r.ID, ContractFrozen: true}, true); err != nil {
 				t.Fatal(err)
+			}
+			for i := range fixture.History {
+				prior := &fixture.History[i]
+				if prior.Revisions[id] == tc.dropRevision {
+					continue
+				}
+				if tc.clearCreation && prior.Revisions[id] == 1 {
+					prior.Entries = nil
+				}
+				normalize(prior)
+				if err := writeJSON(root, control(root, "operations", "committed", prior.ID+".json"), prior, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			receiptPath := control(root, "groups", pruneControlGroup, pruneReceiptName(id))
+			if tc.badReceipt {
+				writeControl(t, receiptPath, "{bad")
 			}
 			if tc.change != nil {
 				tc.change(&r, &e)
@@ -67,11 +121,27 @@ func TestRecoverLegacyGroupWithdrawal(t *testing.T) {
 				}
 				p, err := IntegrationReviewProgress(root, id)
 				if tc.recover {
-					if err != nil || p.Status != "excluded" || p.Exclusion == nil || p.Exclusion.Decision != "withdraw-old" {
+					if err != nil || p.Status != "excluded" || p.Exclusion == nil || (reviewJSON(p.Exclusion) != reviewJSON(e) || p.Exclusion.Decision != "withdraw-old") {
 						t.Fatalf("original not recovered: %+v %v", p, err)
 					}
 				} else if err == nil || p.Status == "excluded" || !strings.Contains(err.Error(), id) {
 					t.Fatalf("invalid withdrawal accepted or unnamed: %+v, %v", p, err)
+				}
+				if tc.badReceipt {
+					raw, err := os.ReadFile(receiptPath)
+					if err != nil || string(raw) != "{bad" {
+						t.Fatalf("damaged receipt changed: %q %v", raw, err)
+					}
+				} else if !tc.recover {
+					if _, err := os.Stat(receiptPath); !os.IsNotExist(err) {
+						t.Fatalf("wrote an unverified withdrawal: %v", err)
+					}
+				}
+				if tc.recover && tc.history == "planned" {
+					saved, err := readPruneReceipt(root, id)
+					if err != nil || !slices.Equal(saved.Plans, []string{"old-plan"}) {
+						t.Fatalf("lost independently recovered plan: %v %v", saved.Plans, err)
+					}
 				}
 			}
 		})
@@ -91,6 +161,56 @@ func TestGroupWithdrawalAfterPlanPruning(t *testing.T) {
 		t.Fatalf("prune receipt: %+v %v", receipt, err)
 	}
 	original := *receipt.Withdrawal
+	for _, left := range []string{"pointer and marker", "marker only"} {
+		pointer := reviewPath(root, "task-plans", id+".json")
+		marker := reviewPath(root, "tracked-cycles", id+".json")
+		if left == "pointer and marker" {
+			writeControl(t, pointer, reviewJSON(map[string]string{"plan_id": plan.PlanID}))
+		} else if err := os.Remove(pointer); err != nil {
+			t.Fatal(err)
+		}
+		writeControl(t, marker, reviewJSON(map[string]string{"cycle": original.Cycle}))
+		progress, err := IntegrationReviewProgress(root, id)
+		if err != nil || progress.Status != "excluded" {
+			t.Fatalf("%s blocked original withdrawal: %s, %v", left, progress.Status, err)
+		}
+		if err := os.Remove(marker); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ dir, name, text string }{
+		{"task-plans", id, reviewJSON(map[string]string{"plan_id": "unrelated-plan"})},
+		{"tracked-cycles", id, reviewJSON(map[string]string{"cycle": "stale-cycle"})},
+		{"plans", plan.PlanID, reviewJSON(plan)},
+	} {
+		path := reviewPath(root, tc.dir, tc.name+".json")
+		writeControl(t, path, tc.text)
+		if p, err := IntegrationReviewProgress(root, id); err == nil || p.Status == "excluded" {
+			t.Fatalf("accepted conflicting %s: %+v %v", tc.dir, p, err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, change := range []func(*ReviewExclusion){
+		func(e *ReviewExclusion) { e.PlanID = "" },
+		func(e *ReviewExclusion) { e.ExclusionID = "another-operation" },
+	} {
+		edited := original
+		change(&edited)
+		receipt.Withdrawal = &edited
+		if err := writeJSON(root, control(root, "groups", pruneControlGroup, pruneReceiptName(id)), receipt, true); err != nil {
+			t.Fatal(err)
+		}
+		if p, err := IntegrationReviewProgress(root, id); err == nil || p.Status == "excluded" {
+			t.Fatalf("accepted changed original %+v", edited)
+		}
+	}
+	receipt.Withdrawal = &original
+	if err := writeJSON(root, control(root, "groups", pruneControlGroup, pruneReceiptName(id)), receipt, true); err != nil {
+		t.Fatal(err)
+	}
+
 	for _, cut := range []string{"complete", "original still present"} {
 		if cut == "original still present" {
 			if err = writeJSON(root, reviewPath(root, "exclusions", id+".json"), original, true); err != nil {

@@ -1,0 +1,131 @@
+{
+  "archive": {
+    "schema": 1,
+    "operation_id": "7935a0a2d255d9070c10e89a4b31c3bf",
+    "phase": "committed",
+    "revisions": {
+      "20261209-old-member-task": 7
+    },
+    "groups": [
+      "00000000-prune-group",
+      "00000000-review-archive-group",
+      "00000000-service-group"
+    ],
+    "directories": [
+      ".kander/groups/00000000-review-archive-group",
+      ".kander/groups/00000000-review-archive-group/exclusions",
+      ".kander/groups/00000000-prune-group",
+      ".kander/groups/00000000-prune-group/pending"
+    ],
+    "files": [
+      {
+        "path": ".kander/groups/00000000-review-archive-group/exclusions/20261209-old-member-task.json",
+        "after": "{\n  \"schema\": 1,\n  \"exclusion_id\": \"7935a0a2d255d9070c10e89a4b31c3bf\",\n  \"task_id\": \"20261209-old-member-task\",\n  \"task_group\": \"20261209-reopened-group\",\n  \"from_state\": \"review\",\n  \"state\": \"archived\",\n  \"result\": \"cancelled\",\n  \"cycle\": \"6af489cd911dc685be53321a21bb0e1d56ec0c4d1c99421c9d48e93e13da6b34\",\n  \"reason\": \"withdraw scope\",\n  \"decision\": \"withdraw-old\",\n  \"recorded_at\": \"2026-12-09 11:48\"\n}\n"
+      }
+    ],
+    "entries": [
+      {
+        "from": "review/20261209-old-member-task",
+        "to": "archived/20261209-old-member-task",
+        "kind": "large",
+        "text": "# Demo old-member\n\n- TYPE: Feature\n- SIZE: small\n- TASK_GROUP: 20261209-reopened-group\n- LANGUAGE: en\n- CREATED_AT: 2026-12-09 11:48\n- SUBMITTER:\n- ASSIGNEE:\n- DECISION_MODE: leader\n- OWNER: codex\n- SESSION:\n- WINDOW:\n- STARTED_AT: 2026-12-09 11:48\n- FINISHED_AT:\n- TASK_BRANCH: task/20261209-old-member-task\n- RESULT: cancelled\n\n## LIFECYCLE_DECISION\n\n{\"kind\":\"claim\",\"claim_id\":\"d9458e3db3d2645a17cee88e9bcdff36\"}\n\n{\"at\":\"2026-12-09 11:48\",\"decision_reference\":\"withdraw-old\",\"duplicate_of\":\"\",\"reason\":\"withdraw scope\"}\n\n## GOAL\n\n- Hard requirement for every conversation related to this task: communicate with the user in \"en\".\n\nfilled\n\n## USER_DECISIONS\n\nN/A\n\n## EXPECTED_OUTCOME\n\nfilled\n\n## ACCEPTANCE_CRITERIA\n\n- [ ] filled\n\n## THREAT_MODEL\n\nN/A\n\n## OUT_OF_SCOPE\n\n- filled\n\n## DISCUSSION\n\nSELF_REVIEW: PASS\n\nCARD_REVIEW: PASS\n\n## IMPLEMENTATION\n\nfilled\n\n## SUMMARY\n\nfilled\n"
+      }
+    ]
+  },
+  "history": [
+    {
+      "schema": 1,
+      "operation_id": "1f087f2647d846ca491c98cdbecf9984",
+      "phase": "committed",
+      "revisions": {
+        "20261209-old-member-task": 4
+      },
+      "groups": [
+        "00000000-service-group"
+      ]
+    },
+    {
+      "schema": 1,
+      "operation_id": "4a1a0c742edc4d06522bc8ee4fca8a86",
+      "phase": "committed",
+      "revisions": {
+        "20261209-old-member-task": 1
+      },
+      "groups": [
+        "00000000-service-group"
+      ],
+      "entries": [
+        {
+          "to": "backlog/20261209-old-member-task",
+          "kind": "large"
+        }
+      ]
+    },
+    {
+      "schema": 1,
+      "operation_id": "6a769c93793dcc4c372f715c78f2fa08",
+      "phase": "committed",
+      "revisions": {
+        "20261209-old-member-task": 5
+      },
+      "groups": [
+        "00000000-start-group",
+        "00000000-service-group"
+      ],
+      "entries": [
+        {
+          "from": "todo/20261209-old-member-task",
+          "to": "working/20261209-old-member-task",
+          "kind": "large"
+        }
+      ]
+    },
+    {
+      "schema": 1,
+      "operation_id": "92e396ccbec4c8f040022e9eb57be1ca",
+      "phase": "committed",
+      "revisions": {
+        "20261209-old-member-task": 3
+      },
+      "groups": [
+        "00000000-service-group"
+      ],
+      "entries": [
+        {
+          "from": "backlog/20261209-old-member-task",
+          "to": "todo/20261209-old-member-task",
+          "kind": "large"
+        }
+      ]
+    },
+    {
+      "schema": 1,
+      "operation_id": "bf304e4bc9a925ae73bf98f4f472546d",
+      "phase": "committed",
+      "revisions": {
+        "20261209-old-member-task": 6
+      },
+      "groups": [
+        "00000000-service-group"
+      ],
+      "entries": [
+        {
+          "from": "working/20261209-old-member-task",
+          "to": "review/20261209-old-member-task",
+          "kind": "large"
+        }
+      ]
+    },
+    {
+      "schema": 1,
+      "operation_id": "e5eb3b8af4557705c0f271a8b5f42c9b",
+      "phase": "committed",
+      "revisions": {
+        "20261209-old-member-task": 2
+      },
+      "groups": [
+        "00000000-service-group"
+      ]
+    }
+  ]
+}

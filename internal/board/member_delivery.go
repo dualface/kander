@@ -1,6 +1,8 @@
 package board
 
 import (
+	"encoding/json"
+
 	"github.com/dualface/kander/v2/internal/statemachine/cardlifecycle"
 	"github.com/dualface/kander/v2/internal/statemachine/memberdelivery"
 	"github.com/dualface/kander/v2/internal/workflow"
@@ -44,9 +46,26 @@ func memberReviewGate(tx *Transaction, s Snapshot, p ReviewPlan, planned, comple
 	var tracked bool
 	if !planned {
 		var err error
-		_, tracked, err = tx.ReadGroup(reviewControlGroup, "tracked-cycles/"+s.Entry.TaskID+".json")
+		var data []byte
+		data, tracked, err = tx.ReadGroup(reviewControlGroup, "tracked-cycles/"+s.Entry.TaskID+".json")
 		if err != nil {
 			return 0, err
+		}
+		if excluded && e.retiredPlan {
+			_, live, err := tx.ReadGroup(reviewControlGroup, planName(e.PlanID))
+			if err != nil {
+				return 0, err
+			}
+			if live {
+				return 0, reviewError("live withdrawal plan lacks its task pointer: " + s.Entry.TaskID)
+			}
+			var marker struct {
+				Cycle string `json:"cycle"`
+			}
+			if tracked && workflow.Allows(memberdelivery.RetiredMarker{Retired: e.retiredPlan,
+				MatchingCycle: json.Unmarshal(data, &marker) == nil && marker.Cycle == e.Cycle, Archived: s.Entry.State == "archived", PlanAbsent: !live}) {
+				tracked = false
+			}
 		}
 	}
 	entry, _ := memberdelivery.Step(memberdelivery.State{}, memberdelivery.ReviewEntry{

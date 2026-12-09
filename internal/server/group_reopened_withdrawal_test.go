@@ -2,27 +2,80 @@ package server_test
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
-	"slices"
-	"testing"
 )
 
 func TestGroupCanDeliverAfterReopeningPrunedWithdrawal(t *testing.T) {
+	for _, cut := range []string{"unplanned", "retired plan pointer and marker", "retired marker only"} {
+		t.Run(cut, func(t *testing.T) { checkReopenedGroupDelivery(t, cut) })
+	}
+}
+
+func checkReopenedGroupDelivery(t *testing.T, cut string) {
+	t.Helper()
 	f := newFixture(t)
 	p, ctx := f.project("member"), t.Context()
 	const group = "20261209-reopened-group"
-	old := backlogTask(t, p, "old-member", group)
-	exit, err := p.Move(ctx, "", old.TaskID, api.Move{State: "archived", Result: "cancelled", Reason: "withdraw scope", Decision: "withdraw-old"}, nil)
+	var oldID string
+	var claim *client.Claim
+	interruptedFiles := map[string][]byte{}
+	if cut == "unplanned" {
+		oldID = backlogTask(t, p, "old-member", group).TaskID
+	} else {
+		first := startGroupMember(t, f, p, "member", "old-member", group, coordTarget, false)
+		oldID = first.taskID
+		c := first.claim()
+		claim = &c
+		ids := []string{oldID}
+		plan := board.ReviewPlan{Schema: 1, PlanID: "retired-plan", Author: "member", Basis: "prior review",
+			CWD: "project:" + p.ID(), ReportLanguage: "en", TaskIDs: ids, Batches: []board.ReviewPlanBatch{{BatchID: "retired-batch", TaskIDs: ids, Base: coordBase, TargetCommit: coordTarget, Requirements: notApplicable()}}}
+		if _, err := p.ReviewPlan(ctx, "", plan, claim); err != nil {
+			t.Fatal(err)
+		}
+		root, err := f.srv.BoardRoot(p.ID())
+		if err != nil {
+			t.Fatal(err)
+		}
+		dirs := []string{"tracked-cycles"}
+		if cut == "retired plan pointer and marker" {
+			dirs = append(dirs, "task-plans")
+		}
+		for _, dir := range dirs {
+			path := filepath.Join(root, ".kander", "groups", "00000000-review-archive-group", dir, oldID+".json")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			interruptedFiles[path] = data
+		}
+	}
+	exit, err := p.Move(ctx, "", oldID, api.Move{State: "archived", Result: "cancelled", Reason: "withdraw scope", Decision: "withdraw-old"}, claim)
 	if err != nil || exit.State != "archived" || board.MetadataFrom(exit.Text, board.FieldResult) != "cancelled" {
 		t.Fatalf("authorized withdrawal: %+v %v", exit, err)
 	}
+	peer := startGroupMember(t, f, p, "member", "new-member", group, coordTarget, false)
 	f.stop()
+	for path, data := range interruptedFiles {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("file survived ordinary cleanup: %s %v", path, err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	f = start(t, f.dir, f.clock)
 	p = f.project("member")
-	peer := startGroupMember(t, f, p, "member", "new-member", group, coordTarget, false)
-	raw, err := p.ReviewProgress(ctx, old.TaskID)
+	raw, err := p.ReviewProgress(ctx, oldID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +86,7 @@ func TestGroupCanDeliverAfterReopeningPrunedWithdrawal(t *testing.T) {
 	if progress.Status != "excluded" || progress.Exclusion == nil || progress.Exclusion.Decision != "withdraw-old" {
 		t.Fatalf("lost authorized withdrawal: %+v", progress)
 	}
-	remaining, err := p.ReviewRemaining(ctx, []string{old.TaskID, peer.taskID})
+	remaining, err := p.ReviewRemaining(ctx, []string{oldID, peer.taskID})
 	if err != nil || !slices.Equal(remaining, []string{peer.taskID}) {
 		t.Fatalf("remaining: %v %v", remaining, err)
 	}
@@ -44,8 +97,8 @@ func TestGroupCanDeliverAfterReopeningPrunedWithdrawal(t *testing.T) {
 		t.Fatal(err)
 	}
 	closeNABatchOverHTTP(t, p, "reopened-batch", cwd, coordTarget, &holder)
-	req, lease := claimGroupCoordinator(t, p, group, []string{old.TaskID, peer.taskID})
-	in := groupDeliverInput(t, p, group, req.ExecutionID, "reopen-delivery", coordBase, coordTarget, []groupDeliveryMember{{taskID: old.TaskID, done: true}, peer})
+	req, lease := claimGroupCoordinator(t, p, group, []string{oldID, peer.taskID})
+	in := groupDeliverInput(t, p, group, req.ExecutionID, "reopen-delivery", coordBase, coordTarget, []groupDeliveryMember{{taskID: oldID, done: true}, peer})
 	grant, err := p.ClaimIntegration(ctx, "reopen", in, client.Claim{Generation: lease.Claim.Generation, Token: lease.Token})
 	if err != nil {
 		t.Fatalf("cannot deliver reopened group: %v", err)
@@ -68,7 +121,7 @@ func TestGroupCanDeliverAfterReopeningPrunedWithdrawal(t *testing.T) {
 	if err != nil || done.State != "done" {
 		t.Fatalf("completion: %s %v", done.State, err)
 	}
-	original, err := p.Show(ctx, old.TaskID)
+	original, err := p.Show(ctx, oldID)
 	if err != nil || original.State != "archived" || original.Revision != exit.Revision || original.Text != exit.Text {
 		t.Fatal("group delivery changed the cancelled card", err)
 	}

@@ -52,6 +52,13 @@ func readMemberExclusion(tx *Transaction, id string) (e ReviewExclusion, exists 
 			if exists && e != *receipt.Withdrawal {
 				return e, true, reviewError(id + ": conflicting archived withdrawal evidence")
 			}
+			version, err := readVersion(tx.root, id)
+			if err != nil {
+				return e, true, err
+			}
+			if !receiptBindsWithdrawal(receipt, version.OperationID) {
+				return e, true, reviewError(id + ": archived withdrawal operation or plan changed")
+			}
 			e, exists = *receipt.Withdrawal, true
 			e.compacted = true
 			e.retiredPlan = e.PlanID != "" && slices.Contains(receipt.Plans, e.PlanID)

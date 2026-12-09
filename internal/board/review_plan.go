@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/statemachine/completionevidence"
+	"github.com/dualface/kander/v2/internal/statemachine/memberdelivery"
 	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 	"github.com/dualface/kander/v2/internal/workflow"
@@ -414,6 +415,17 @@ func readTaskPlan(tx *Transaction, id string) (p ReviewPlan, exists bool, err er
 	found, e := readReviewJSON(tx, planName(pointer.PlanID), &p)
 	if e != nil {
 		return p, true, e
+	}
+	if !found {
+		e, ok, err := readMemberExclusion(tx, id)
+		if err != nil {
+			return p, true, err
+		}
+		if workflow.Allows(memberdelivery.RetiredPointer{Retired: ok && e.retiredPlan, Matches: pointer.PlanID == e.PlanID, Missing: !found}) {
+			// The receipt was durable before cleanup removed the plan.
+			// Its task pointer may still be on disk until the next unlink.
+			return ReviewPlan{}, false, nil
+		}
 	}
 	if !found || p.Schema != 1 || p.PlanID != pointer.PlanID || !containsID(p.TaskIDs, id) {
 		return p, true, reviewError("missing/invalid plan")
