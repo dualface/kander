@@ -143,6 +143,10 @@ A recovery binds its member. A member in `done/`, or one that moved from `done/`
 
 ### Member Exclusion
 
+A task group can receive new members after all its previous members have been archived. Before archive cleanup removes a grouped member's exclusion, it copies that exclusion into the member's prune receipt. Review and integration can then verify the recorded withdrawal after the service restarts or the group grows.
+
+On boards cleaned by an earlier version, startup can recover the original exclusion from a retained, committed archive transaction. The archived card, revision, operation, decision and exclusion must agree. If both the evidence and the transaction have expired, recovery requires an independent copy of the original evidence.
+
 A `kander move` into `archived/` or `trash/` of a plan or task group member writes `exclusions/<task-id>.json` in the same transaction: exclusion ID, plan, task group, source and target state, result, cycle, reason, and decision reference. Only that move writes the record, and neither state has a way back, so an exclusion cannot be forged to escape a review. A move from `done/` into `archived/` writes none. A move from `done/` into `trash/` does, because the card no longer counts as delivered.
 
 - Plan, batch, closure, assignment, interpretation, and legacy-map writes skip the copies of excluded members and of every archived member, and the validators stop comparing those copies. A copy that exists stays as it is.

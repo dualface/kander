@@ -108,6 +108,9 @@ func validateReviewMember(tx *Transaction, id string, completion, importHistory 
 	case memberdelivery.GateNeedsPlan, memberdelivery.GateMissingRequired:
 		progress.Status = "requirements-needed"
 		if gate == memberdelivery.GateMissingRequired {
+			if s.Entry.State == "archived" && TaskGroupFrom(s.Text) != "" && MetadataFrom(s.Text, FieldResult) == "cancelled" {
+				return progress, reviewError(t("board.review_archived_withdrawal_missing", id))
+			}
 			return progress, reviewError("review plan required for execution cycle")
 		}
 		return progress, nil

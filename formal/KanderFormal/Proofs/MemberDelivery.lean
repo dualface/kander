@@ -6,7 +6,7 @@ namespace KanderFormal.Proofs.MemberDelivery
 open KanderFormal KanderFormal.Machines.MemberDelivery
 
 private abbrev M := memberDeliveryMachine
-private def runFacts (name : String) (facts : List Bool) :=
+def runFacts (name : String) (facts : List Bool) :=
   run M (fun _ => 0) (initial M (fun _ => 0)) ⟨name, facts.map boolV⟩
 
 theorem wellTyped : M.wellTyped = true := by decide
@@ -43,6 +43,28 @@ theorem exact_edge (reviewed final : Bool) :
       (runFacts "finalEdge" [true, reviewed, true, final]).2) = (reviewed != final) := by
   cases reviewed <;> cases final <;> rfl
 
+theorem archive_decision (reason sameReason reference sameReference : Bool) :
+    (runFacts "archiveDecision" [reason, sameReason, reference, sameReference]).2 =
+      (reason && sameReason && reference && sameReference) := by
+  cases reason <;> cases sameReason <;> cases reference <;> cases sameReference <;> rfl
+
+theorem archive_version (operation revision : Bool) :
+    (runFacts "archiveVersion" [operation, revision]).2 = (operation && revision) := by
+  cases operation <;> cases revision <;> rfl
+
+theorem archive_original (image schema task write source : Bool) :
+    (runFacts "archiveOriginal" [image, schema, task, write, source]).2 =
+      (image && schema && task && write && source) := by
+  cases image <;> cases schema <;> cases task <;> cases write <;> cases source <;> rfl
+
+theorem retain_withdrawal (grouped archived : Bool) :
+    (runFacts "retainWithdrawal" [grouped, archived]).2 = (grouped && archived) := by
+  cases grouped <;> cases archived <;> rfl
+
+theorem withdrawal_plan (same absent retired : Bool) :
+    (runFacts "withdrawalPlan" [same, absent, retired]).2 = (same || (absent && retired)) := by
+  cases same <;> cases absent <;> cases retired <;> rfl
+
 theorem exclusion_binding (moved state result cycle group plan planned grouped : Bool) :
     (runFacts "exclusionBinding" [moved, state, result, cycle, group, plan, planned, grouped]).2 =
       (moved && state && result && cycle && group && plan && (planned || grouped)) := by
@@ -72,7 +94,40 @@ theorem receipt_member (integrated deliver named : Bool) :
     (runFacts "receiptMember" [integrated, deliver, named]).2 = (integrated && deliver && named) := by
   cases integrated <;> cases deliver <;> cases named <;> rfl
 
-def audited := [``reachable_inv, ``wellTyped, ``review_entry, ``historical_archive, ``group_contribution, ``publication_exact, ``exact_edge,
+theorem stored_withdrawal (op named matched absent : Bool) :
+    (runFacts "storedWithdrawal" [op, named, matched, absent]).2 =
+      (op && (if named then matched else absent)) := by
+  cases op <;> cases named <;> cases matched <;> cases absent <;> rfl
+
+theorem retired_marker (retired cycle archived missing : Bool) :
+    (runFacts "retiredMarker" [retired,cycle,archived,missing]).2 = (retired && cycle && archived && missing) := by
+  cases retired <;> cases cycle <;> cases archived <;> cases missing <;> rfl
+
+theorem archive_sources (committed schema identity owner : Bool) :
+    (runFacts "archiveJournal" [committed, schema, identity, owner]).2 =
+      (committed && schema && identity && owner) := by
+  cases committed <;> cases schema <;> cases identity <;> cases owner <;> rfl
+
+theorem archive_history (receipt unique created complete : Bool) :
+    (runFacts "archivePlanHistory" [receipt, unique, created, complete]).2 =
+      (if receipt then unique else created && complete) := by
+  cases receipt <;> cases unique <;> cases created <;> cases complete <;> rfl
+
+theorem retired_pointer (retired matchesPlan missing : Bool) :
+    (runFacts "retiredPointer" [retired, matchesPlan, missing]).2 = (retired && matchesPlan && missing) := by
+  cases retired <;> cases matchesPlan <;> cases missing <;> rfl
+
+theorem retired_instance (found valid member cycleEntry : Bool) :
+    (runFacts "retiredInstance" [found, valid, member, cycleEntry]).2 =
+      (!found || (valid && !member && !cycleEntry)) := by
+  cases found <;> cases valid <;> cases member <;> cases cycleEntry <;> rfl
+
+theorem legacy_withdrawal (present receipt sameOriginal : Bool) :
+    (runFacts "legacyWithdrawal" [present, receipt, sameOriginal]).2 =
+      (!present || (receipt && sameOriginal)) := by
+  cases present <;> cases receipt <;> cases sameOriginal <;> rfl
+
+def audited := [``retired_instance, ``legacy_withdrawal, ``archive_sources, ``archive_history, ``retired_pointer, ``stored_withdrawal, ``retired_marker, ``archive_decision, ``archive_version, ``archive_original, ``retain_withdrawal, ``withdrawal_plan, ``reachable_inv, ``wellTyped, ``review_entry, ``historical_archive, ``group_contribution, ``publication_exact, ``exact_edge,
   ``exclusion_binding, ``closed_target, ``contributor_required, ``receipt_member, ``excluded_contribution, ``historical_delivery]
 
 end KanderFormal.Proofs.MemberDelivery

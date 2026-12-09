@@ -294,6 +294,9 @@ func recoverMigrationRecords(root string, options InitOptions) (int, error) {
 			count += len(record.Revisions)
 		}
 	}
+	if err := recoverArchivedWithdrawals(root, records); err != nil {
+		return count, err
+	}
 	pruneJournal(root)
 	return count, nil
 }
