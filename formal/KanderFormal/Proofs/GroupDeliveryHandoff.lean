@@ -119,29 +119,38 @@ private def finishCard (s holder : State) (wrapped : Bool) (publishedGen : Val) 
 private def readyForConfirmation (reserved g : State) (contains : Bool) : Option State :=
   if contains then pure reserved else pushIntent reserved g 2
 
--- Bridge the external Git schedule to the production transitions. The
--- observed target contains the reviewed commit in both reservation modes.
-def inFlightConfirmation (containedAtReservation : Bool) : Bool := (do
+/-- The new holder may take over an outstanding push with this exact original
+target record. Both source proofs use independent projections of the record. -/
+def handoffSource := (firstRecord .beforePush).any fun first =>
+  GroupPushRecovery.record .pushing == some first && successorGroup.isSome
+
+private def handoffRecord (contained : Bool) := do
   let g ← successorGroup
   let previous ← replacementInput .beforePush
   let replaced ← successorMember
   let unchanged ← firstMember
-  let pub ← field replaced "gen"
-  let siblingPub ← field unchanged "gen"
-  let _ ← publication replaced pub
-  let _ ← publication unchanged siblingPub
+  let _ ← publication replaced (← field replaced "gen")
+  let _ ← publication unchanged (← field unchanged "gen")
   guard (GroupPushRecovery.fixedContributor false == some true &&
     GroupPushRecovery.fixedContributor true == some false)
-  let reserved ← reserve previous g 2 containedAtReservation
-  let ready ← readyForConfirmation reserved g containedAtReservation
+  let reserved ← reserve previous g 2 contained
+  let ready ← readyForConfirmation reserved g contained
   guard ((confirm previous g 1).isNone && (confirm ready g 1).isNone)
   let final ← confirm ready g 2
-  let doneA ← finishCard final replaced true pub
-  let doneB ← finishCard final unchanged false siblingPub
-  return fieldIs final "phase" (enumV 3) && fieldIs final "gen" (natV 2) &&
-    fieldIs final "auth" (natV 2) && fieldIs doneA "column" (enumV 4) &&
-    fieldIs doneB "column" (enumV 4) && !namedReceipt final false siblingPub siblingPub
-  ).getD false
+  guard (fieldIs final "phase" (enumV 3) && fieldIs final "gen" (natV 2) &&
+    fieldIs final "auth" (natV 2) && !namedReceipt final false (natV 1) (natV 1))
+  return final
+
+def successorConfirmed (contained : Bool) := (handoffRecord contained).isSome
+
+def memberCompleted (contained replaced : Bool) : Bool := (do
+  let final ← handoffRecord contained
+  let holder ← if replaced then successorMember else firstMember
+  let done ← finishCard final holder replaced (← field holder "gen")
+  return fieldIs done "column" (enumV 4)).getD false
+
+def inFlightConfirmation (contained : Bool) :=
+  successorConfirmed contained && memberCompleted contained true && memberCompleted contained false
 
 private structure Outcome where
   executions : Executions

@@ -69,7 +69,7 @@ private def confirm (s : State) (atHead fresh : Bool) := do
   let checked ← act integ s "guard" (lease ++ [boolV fresh, y])
   act integ checked "confirm" (lease ++ [natV 2, y, y, y, boolV atHead])
 
-private def record : Phase → Option State
+def record : Phase → Option State
   | .reserved => reserve
   | .pushing => reserve.bind intent
   | .integrated => (reserve.bind intent).bind (fun s => confirm s true true)
@@ -232,6 +232,32 @@ theorem every_reachable_state_can_finish {s : Snapshot} (h : Reachable s) :
   cases he : (continuation s).foldlM fast s with
   | none => simp [he] at hc
   | some t => exact ⟨continuation s, t, he, by simpa [he] using hc⟩
+
+/-- Transport only. Per-member wrap-ups belong to the caller's actual roster. -/
+def transferNext (s : Snapshot) (op : Op) :=
+  if op == .finishA || op == .finishB then none else next s op
+
+def receiptReady (s : Snapshot) :=
+  s.online && s.phase == .integrated && s.targetAdvanced && s.call == .received
+
+theorem transfer_reachable {s t : Snapshot} (h : Reachable s) (op : Op)
+    (ht : transferNext s op = some t) : Reachable t := by
+  unfold transferNext at ht
+  split at ht
+  · contradiction
+  · exact .step h op ht
+
+theorem transfer_can_confirm {s : Snapshot} (h : Reachable s) :
+    ∃ (ops : List Op) (t : Snapshot), ops.foldlM transferNext s = some t ∧ receiptReady t = true := by
+  let suffix := fun u => (continuation u).filter (fun op => op != .finishA && op != .finishB)
+  have chk : states.all (fun u => !valid u ||
+      ((suffix u).foldlM (fun a e => if e == .finishA || e == .finishB then none else fast a e) u).any
+        receiptReady) = true := by decide +kernel
+  have ok := List.all_eq_true.mp chk s (mem_states s)
+  simp only [valid_of_reachable h, Bool.not_true, Bool.false_or] at ok
+  unfold transferNext
+  rw [fast_eq]
+  exact (Option.any_eq_true _ _).mp ok |> fun ⟨t, ht, hr⟩ => ⟨suffix s, t, ht, hr⟩
 
 theorem effects_persist {s t : Snapshot} (h : Reachable s) (op : Op) (step : next s op = some t) :
     (s.doneA → t.doneA) ∧ (s.doneB → t.doneB) ∧ (s.targetAdvanced → t.targetAdvanced) :=

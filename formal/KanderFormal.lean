@@ -6,3 +6,4 @@ import KanderFormal.Proofs.NormalGroup
 import KanderFormal.Proofs.GroupPushRecovery
 import KanderFormal.Proofs.GroupDeliveryHandoff
 import KanderFormal.Proofs.InFlightPush
+import KanderFormal.Proofs.WorkflowProgress

@@ -83,6 +83,23 @@ theorem every_prefix_can_finish (events : List Event) :
   simpa [replay, List.foldl_append] using
     finish_from_healthy (replay events) (healthy_trace events {} (by simp [healthy]))
 
+/-- Project the reservation's containment fact only after Git and the successor
+confirmation have settled. Each member still has its own completion step. -/
+def confirmedMode (s : Snapshot) : Option Bool := do
+  guard (!s.oldPending && s.reviewed && s.advances == 1)
+  let .confirmed c := s.stage | none
+  guard (GroupDeliveryHandoff.successorConfirmed c)
+  return c
+
+theorem every_prefix_can_settle (events : List Event) :
+    ∃ (suffix : List Event) (c : Bool), confirmedMode (replay (events ++ suffix)) = some c := by
+  have h := every_prefix_can_finish events
+  refine ⟨finish, ?_⟩
+  generalize replay (events ++ finish) = s at h ⊢
+  cases hs : s.stage <;> simp [finished, hs] at h
+  case confirmed c =>
+    exact ⟨c, by simp_all [confirmedMode, GroupDeliveryHandoff.inFlightConfirmation, guard]⟩
+
 -- Check all three observable orders also finish directly, without scheduling
 -- a recovery suffix. Only the first reservation observes containment.
 theorem receive_orders :

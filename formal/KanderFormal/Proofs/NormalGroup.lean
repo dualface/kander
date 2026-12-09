@@ -45,7 +45,7 @@ private abbrev no := boolV false
 private abbrev one := natV 1
 private abbrev zero := natV 0
 
-private structure Contributor where
+structure Contributor where
   lifecycle : State
   publication : State
   roles : State
@@ -54,7 +54,7 @@ private structure Contributor where
 
 private def move (s : State) (column : Nat) := act card s "move" [enumV column, yes]
 
-private def contribute : Option Contributor := do
+def contribute : Option Contributor := do
   let todo ← move (fresh card) 1
   let working ← move todo 2
   let publication ← act delivery (fresh delivery) "publish" [yes, yes, no, one, one, one, one]
@@ -63,36 +63,39 @@ private def contribute : Option Contributor := do
 
 private def openPlan := act plan (fresh plan) "create" ([one, no] ++ facts [true, true, true, true, true, true])
 
-private def startBatch := openPlan.bind fun p => act plan p "run" [zero]
+def startBatch := openPlan.bind fun p => act plan p "run" [zero]
 
-private def enroll (c : Contributor) : Option Contributor := do
+def enroll (c : Contributor) : Option Contributor := do
   let bound ← act obligation c.roles "create" []
   let roles ← act obligation bound "addBatch" [yes, .set [true, false]]
   return {c with roles}
 
 -- Finalization records a successful reviewer process. Findings are consumed separately.
-private def successfulRun : Option State := do
+def successfulRun : Option State := do
   let prepared ← act review (fresh review) "create" (facts [true, true, true, true])
   act review prepared "finalize" ([enumV 2, enumV 1] ++ facts [true, true, false, false, true, true])
 
-private def publishCopy (run : State) (c : Contributor) : Option Contributor := do
+def publishCopy (run : State) (c : Contributor) : Option Contributor := do
   let copy ← act review run "stage" (facts [true, true, false, has c.lifecycle "column" (enumV 3), true])
   return {c with reviewCopy := copy}
 
-private def closeMember (c : Contributor) : Option Contributor := do
+def closeMember (c : Contributor) : Option Contributor := do
   let pmqa := queried review c.reviewCopy "consumable"
   let conclusions := Val.set [pmqa, false]
   let roles ← act obligation c.roles "close" [zero, conclusions, conclusions]
   return {c with roles}
 
-private def closeAndSeal (p : State) (copies : List Contributor) : Option State := do
+def closeBatch (p : State) (copies : List Contributor) : Option State := do
   let published := !copies.isEmpty && copies.all (fun c => queried review c.reviewCopy "consumable")
   let current := copies.all (fun c => queried obligation c.roles "doneReady")
   let view ← act plan p "aggregate" ([zero] ++ facts [published, true, true])
-  let closed ← act plan view "close" ([zero] ++ facts [true, true, published, true, current, true, true])
-  act plan closed "seal" (facts [true, true, true, true])
+  act plan view "close" ([zero] ++ facts [true, true, published, true, current, true, true])
 
-private def closed (p : State) :=
+def sealBatch (closed : State) := act plan closed "seal" (facts [true, true, true, true])
+
+private def closeAndSeal (p : State) (copies : List Contributor) := (closeBatch p copies).bind sealBatch
+
+def closed (p : State) :=
   has p "planned" yes && has p "sealed" yes && queried plan p "allClosed"
 
 private def eligible (p : State) (c : Contributor) : Bool := (do
@@ -107,10 +110,13 @@ private def eligible (p : State) (c : Contributor) : Bool := (do
     has c.publication "rgen" one, true])).isSome
 
 private def leaseArgs := [yes, one, one, yes, yes, one, yes, yes]
-private def integrate (p : State) (cs : List Contributor) : Option State := do
+def reserveGroup (p : State) (cs : List Contributor) : Option State := do
   let _ ← act member (fresh member) "sufficientDeliveries" [no, boolV (!cs.isEmpty)]
   let checked ← act integration (fresh integration) "claimGuard" [yes, yes, boolV (cs.all (eligible p))]
-  let reserved ← act integration checked "claim" [zero, zero, yes, yes, no, yes, yes, one, enumV 3, no]
+  act integration checked "claim" [zero, zero, yes, yes, no, yes, yes, one, enumV 3, no]
+
+private def integrate (p : State) (cs : List Contributor) : Option State := do
+  let reserved ← reserveGroup p cs
   let pushing ← act integration reserved "pushing" (leaseArgs ++ [one, yes, yes, yes])
   act integration pushing "confirm" (leaseArgs ++ [natV 2, yes, yes, yes, yes])
 
@@ -121,15 +127,21 @@ structure Outcome where
   writtenWitness : Val
   deriving DecidableEq
 
-private def finish (p result : State) (listed : Bool) (c : Contributor) : Option Outcome := do
+def prepareWrap (p result : State) (listed : Bool) (c : Contributor) := do
   let _ ← act member (fresh member) "receiptMember"
     (facts [has result "phase" (enumV 3), has result "purpose" (enumV 3), listed])
   let verified ← act integration result "wrapUp"
     ([no, yes, yes, one] ++ facts [true, true, true, listed, closed p, true, true])
   let col := if has c.lifecycle "column" (enumV 3) then 1 else 2
   let round ← act dispatch (fresh dispatch) "prepare" [enumV 2, enumV col, yes, yes]
+  return (verified, round)
+
+def acceptWrap (round : State) (c : Contributor) := do
   let accepted ← act dispatch round "accept" [one, one, yes, yes, yes]
   let working ← move c.lifecycle 2
+  return (accepted, working)
+
+def completeWrap (p verified accepted working : State) (listed : Bool) (c : Contributor) : Option Outcome := do
   let _ ← act integration verified "completion" (facts [closed p, false, false, false, listed, true])
   let workingCol := if has working "column" (enumV 2) then 0 else 2
   let settled ← act dispatch accepted "complete" [one, one, yes, yes, yes, yes, yes, yes, no, enumV workingCol]
@@ -137,6 +149,11 @@ private def finish (p result : State) (listed : Bool) (c : Contributor) : Option
   let written ← act witness (fresh witness) "complete" [yes, boolV (has settled "completedReceipt" yes)]
   let doneCard ← move working 4
   return ⟨← lookup "column" doneCard, ← lookup "completedReceipt" settled, ← lookup "written" written⟩
+
+private def finish (p result : State) (listed : Bool) (c : Contributor) : Option Outcome := do
+  let (verified, round) ← prepareWrap p result listed c
+  let (accepted, working) ← acceptWrap round c
+  completeWrap p verified accepted working listed c
 
 /-- The immutable roster supplied to the successful integration claim. A receipt is
 constructed only after the confirmation step accepts the observed target. -/
@@ -167,26 +184,37 @@ private theorem mapM_replicate {α β : Type} (n : Nat) (x : α) (f : α → Opt
 
 -- These names denote the concrete intermediate records only in the proof. The equations
 -- below check success at each stage independently of these auxiliary default values.
-private def submitted := contribute.getD ⟨[], [], [], []⟩
+def submitted := contribute.getD ⟨[], [], [], []⟩
 private def runState := successfulRun.getD []
-private def enrolled := (enroll submitted).getD submitted
-private def published := (publishCopy runState enrolled).getD enrolled
-private def copy := (closeMember published).getD published
-private def touched := startBatch.getD []
-private def sealedPlan := (closeAndSeal touched [copy]).getD []
-private def integrated := (integrate sealedPlan [copy]).getD []
+def enrolled := (enroll submitted).getD submitted
+def published := (publishCopy runState enrolled).getD enrolled
+def copy := (closeMember published).getD published
+def touched := startBatch.getD []
+def sealedPlan := (closeAndSeal touched [copy]).getD []
+def integrated := (integrate sealedPlan [copy]).getD []
 
 private theorem close_many (n : Nat) :
     closeAndSeal touched (List.replicate (n + 1) copy) = some sealedPlan := by
   have h : queried review copy.reviewCopy "consumable" = true := by decide
   have hr : queried obligation copy.roles "doneReady" = true := by decide
-  simp [closeAndSeal, List.all_replicate, List.replicate_succ, h, hr]
+  simp [closeAndSeal, closeBatch, List.all_replicate, List.replicate_succ, h, hr]
   rfl
+
+theorem close_same_batch (n : Nat) :
+    closeBatch touched (List.replicate (n+1) copy) = closeBatch touched [copy] := by
+  have h : queried review copy.reviewCopy "consumable" = true := by decide
+  have hr : queried obligation copy.roles "doneReady" = true := by decide
+  simp [closeBatch, List.all_replicate, List.replicate_succ, h, hr]
+
+theorem reserve_same_group (n : Nat) :
+    reserveGroup sealedPlan (List.replicate (n+1) copy) = reserveGroup sealedPlan [copy] := by
+  have h : eligible sealedPlan copy = true := by decide
+  simp [reserveGroup, List.all_replicate, List.replicate_succ, h]
 
 private theorem integrate_many (n : Nat) :
     integrate sealedPlan (List.replicate (n + 1) copy) = some integrated := by
   have h : eligible sealedPlan copy = true := by decide
-  simp [integrate, List.all_replicate, List.replicate_succ, h]
+  simp [integrate, reserveGroup, List.all_replicate, List.replicate_succ, h]
   rfl
 
 def completed : Outcome := ⟨enumV 4, yes, yes⟩
@@ -229,7 +257,7 @@ private inductive Slot where
   | live (c : Contributor)
   | unplanned (lifecycle : State)
 
-private def unplannedChoice (s : State) (named : Bool) := do
+def unplannedChoice (s : State) (named : Bool) := do
   let archived := has s "column" (enumV 5)
   let bound := has s "excluded" yes && (act member (fresh member) "exclusionBinding"
     (facts [true, archived, true, true, true, true, false, true])).isSome
