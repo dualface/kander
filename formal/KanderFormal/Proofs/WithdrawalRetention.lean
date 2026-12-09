@@ -40,14 +40,14 @@ private theorem can_reopen (s : Store) :
 with the same authorized withdrawal at the old position. The founder does not
 need another archive command. Identity and persistence are assumptions of the
 record projection; service tests exercise actual files after process restart. -/
-theorem reopened_delivery (p : Path Command ⟨some authorized.val, none, false⟩ s) :
+theorem reopened_delivery (paged : Bool) (p : Path Command ⟨some authorized.val, none, false⟩ s) :
     ∃ t, Path Command s t ∧ t.reopened = true ∧
       ∃ stored : Cancellation, read t = some stored.val ∧
-      ∃ b, Path Step (.intake [.archived stored, .task .deliver .backlog]) b ∧
+      ∃ b, Path (Step paged) (.intake [.archived stored, .task .deliver .backlog]) b ∧
         outcomes b = some [.cancel, .deliver] := by
   obtain ⟨t, extension, active⟩ := can_reopen s
   refine ⟨t, extension, active, authorized, (preserves_original extension).symm.trans (preserves_original p).symm, ?_⟩
-  apply every_reachable_board_can_finish [.cancel,.deliver] (by unfold fits; decide)
+  apply every_reachable_board_can_finish [.cancel,.deliver] (fun _ => Or.inl (by unfold fits; decide))
   exact .cons (.member (.first (.archive authorized (withdrawal_checked .backlog)))) (.nil _)
 
 def audited := [``preserves_original, ``cleanup_reopen, ``reopened_delivery]
