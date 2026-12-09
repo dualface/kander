@@ -212,7 +212,32 @@ func TestSharedFindingRequiresEachAuthorAndNoFindingMemberNeedsNoRecord(t *testi
 	if _, err := ReadReviewBatchView(root, "batch"); err == nil {
 		t.Fatal("missing cross-card author passed")
 	}
-	gateRecord(t, root, pm, b, f, "rejected")
+	pending := gateRecord(t, root, pm, b, f, "confirmed")
+	view, err := ReadReviewBatchView(root, "batch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := map[string]uint64{}
+	for _, id := range ids {
+		versions[id] = transactionSnapshot(t, root, id).Revision
+	}
+	req := ReviewCloseRequest{BatchID: "batch", ExpectedRevision: view.Batch.Revision, ViewHash: ReviewViewDigest(view),
+		Author: "coordinator", Roles: map[string]ReviewRoleConclusion{"PMQA": passRole(pm)}}
+	gitEvidence := ReviewGitEvidence{CWD: pm.CWD, Head: pm.Commit, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		Edges: []ReviewGitEdge{{pm.Base, pm.Commit}, {pm.Commit, pm.Commit}}}
+	if _, err = CloseReviewBatch(root, req, gitEvidence); err == nil || !strings.Contains(err.Error(), "unresolved must-fix: "+pm.RunID+"/"+f.ID) {
+		t.Fatalf("another author's settled record hid the pending finding: %v", err)
+	}
+	for id, revision := range versions {
+		if got := transactionSnapshot(t, root, id).Revision; got != revision {
+			t.Fatalf("refused closure changed %s revision from %d to %d", id, revision, got)
+		}
+	}
+	pending.PreviousRecordID, pending.RecordID = pending.RecordID, "reassess-"+b
+	pending.Status, pending.Basis = "rejected", "Rechecked the referenced code and reproduced the expected behavior"
+	if err := SubmitReviewDisposition(root, pending, versions[b]); err != nil {
+		t.Fatal(err)
+	}
 	before := transactionSnapshot(t, root, c)
 	closed, err := gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(pm)})
 	if err != nil {

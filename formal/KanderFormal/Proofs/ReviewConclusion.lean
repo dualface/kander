@@ -8,12 +8,90 @@ import KanderFormal.Proofs.ReviewRun
 namespace KanderFormal.Proofs.ReviewConclusion
 open KanderFormal Machines.ReviewConclusion
 
-def accepts (name : String) (facts : List Bool) := (run machine (fun _ => 0) [] ⟨name, facts.map boolV⟩).2
+def accepts (name : String) (facts : List Bool) := (run machine (fun _ => 0) (initial machine (fun _ => 0)) ⟨name, facts.map boolV⟩).2
 
 theorem wellTyped : machine.wellTyped = true := by decide
 theorem reachable_inv {p : Params} {s : State} (h : Reachable machine p s) : machine.StateConforms p s :=
   (SafetyCert.mk _ (initial_conforms wellTyped)
     (fun _ _ _ _ ok hs => step_preserves_conforms ok hs)).reachable h
+
+def classify (status : Nat) (equal keep must tip mechanical : Bool) :=
+  let p : Params := fun _ => 0
+  step machine p (initial machine p) ⟨"classifyRecord", enumV status ::
+    [equal, keep, must, tip, mechanical].map boolV⟩
+
+/-- The generated step for all record categories, including conflicting fix
+facts. The equality refusal precedes a request for a new reviewer run. -/
+theorem classify_spec (status : Fin 5) (equal keep must tip mechanical : Bool) :
+    classify status.val equal keep must tip mechanical = some [("action", enumV
+      (match status.val with
+      | 1 | 2 => 1
+      | 3 => 2
+      | 4 => if equal && !keep then 3 else if !must then 4 else if !tip then 5
+          else if mechanical then 6 else 7
+      | _ => 0))] := by
+  obtain ⟨s, h⟩ := status
+  change classify s equal keep must tip mechanical = some [("action", enumV _)]
+  have choices : s = 0 ∨ s = 1 ∨ s = 2 ∨ s = 3 ∨ s = 4 := by omega
+  rcases choices with h | h | h | h | h <;> subst s <;>
+    cases equal <;> cases keep <;> cases must <;> cases tip <;> cases mechanical <;> decide +revert
+
+theorem pass_target (equal mechanical : Bool) :
+    accepts "passTarget" [equal, mechanical] = (equal || mechanical) := by
+  cases equal <;> cases mechanical <;> decide
+
+section
+open ReviewReworkProgress
+
+private def statusIndex : RecordStatus → Fin 5
+  | .confirmed => 1
+  | .unverifiable => 2
+  | .waived => 3
+  | .fixed => 4
+  | .rejected | .deferred | .withdrawn => 0
+
+def latestAction (s : Ledger) (k : Pair) (reviewed : String) (must tip : Bool) : Option State := do
+  let r ← latest s k
+  classify (statusIndex r.status) (r.evidence.fixCommit == reviewed) false must tip (r.mechanical != "")
+
+/-- Each holder's latest record is consulted even when the same finding has
+other assigned holders. A missing record is distinct from a settled non-fix. -/
+theorem unresolved_blocks_closure (s : Ledger) (assigned : List Pair) (k : Pair) (reviewed : String)
+    (must : Pair → Bool) (tip : Bool) (member : k ∈ assigned) (seen : latest s k = some r)
+    (pending : r.status = .confirmed ∨ r.status = .unverifiable) :
+    (assigned.any fun p => decide (latestAction s p reviewed (must p) tip =
+      some [("action", enumV 1)])) = true := by
+  apply List.any_eq_true.mpr
+  refine ⟨k, member, decide_eq_true ?_⟩
+  simp only [latestAction, seen, bind, Option.bind]
+  rw [classify_spec]
+  rcases pending with h | h <;> simp [h, statusIndex]
+
+/-- From any existing author ledger, real submit steps can obtain fixed records
+for every assignment. Closing a prior run then checks the actual fix SHA of
+each latest record, including ones already fixed before these commands. -/
+theorem settle_prior_records (w : Window) (runInfo : ReviewReworkProgress.Run) (s : Ledger)
+    (available : ∀ k ∈ runInfo.assigned, fixed s k = false → Ready w k) :
+    ∃ t, Commands w runInfo s t ∧ ∀ k ∈ runInfo.assigned, ∃ r, latest t k = some r ∧
+      ∀ reviewed, latestAction t k reviewed (runInfo.gate k.finding) false =
+        some [("action", enumV (if r.evidence.fixCommit == reviewed then 3 else
+          if runInfo.gate k.finding then 5 else 4))] := by
+  obtain ⟨t, steps, settled⟩ := all_assignments_can_finish w runInfo s available
+  refine ⟨t, steps, ?_⟩
+  intro k hk
+  have done := settled k hk
+  cases h : latest t k with
+  | none => simp [fixed, ReviewReworkProgress.settled, h] at done
+  | some r =>
+    have st : r.status = .fixed := by
+      simpa [fixed, ReviewReworkProgress.settled, h, Record.fixed] using done
+    refine ⟨r, rfl, ?_⟩
+    intro reviewed
+    simp only [latestAction, h, bind, Option.bind]
+    rw [classify_spec]
+    cases e : r.evidence.fixCommit == reviewed <;> cases g : runInfo.gate k.finding <;> simp [st, statusIndex] <;> rfl
+
+end
 
 theorem role_candidate (supplied found role success basis : Bool) :
     accepts "roleCandidate" [supplied, found, role, success, basis] =
@@ -181,6 +259,6 @@ theorem publish_successor (n r : Node) (rs : List Node) (history : Chain (r :: r
 theorem unpublished_parent_refused (n : Node) (nodes : List Node) (intact context : Bool) :
     executeFollowup n nodes head batch excluded false intact context = none := by simp [executeFollowup]
 
-def audited := [``publish_successor, ``unpublished_parent_refused, ``wellTyped, ``reachable_inv, ``role_candidate, ``replacement, ``supersede,
+def audited := [``unresolved_blocks_closure, ``settle_prior_records, ``classify_spec, ``pass_target, ``publish_successor, ``unpublished_parent_refused, ``wellTyped, ``reachable_inv, ``role_candidate, ``replacement, ``supersede,
   ``tip_unreferenced, ``older_is_referenced, ``tip_can_be_selected, ``old_conclusion_refused]
 end KanderFormal.Proofs.ReviewConclusion
