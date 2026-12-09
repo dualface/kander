@@ -38,10 +38,7 @@ var (
 		"research": "Research",
 	}
 
-	readySections  = []string{SectionGoal, SectionExpectedOutcome, SectionAcceptanceCriteria, SectionOutOfScope}
-	archiveResults = map[string]struct{}{
-		"completed": {}, "cancelled": {}, "duplicate": {}, "wontfix": {},
-	}
+	readySections = []string{SectionGoal, SectionExpectedOutcome, SectionAcceptanceCriteria, SectionOutOfScope}
 
 	stateSet = func() map[string]struct{} {
 		out := make(map[string]struct{}, len(States))
