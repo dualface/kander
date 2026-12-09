@@ -1,5 +1,6 @@
 import KanderFormal.Machines.RosterAssembly
 import KanderFormal.Machines.MemberDelivery
+import KanderFormal.Machines.ServerIntegration
 import KanderFormal.Obligations
 
 namespace KanderFormal.Proofs.RosterAssembly
@@ -204,15 +205,24 @@ theorem stale_refused_fresh_available (old current : List VersionedMember)
   simpa [acceptsSnapshot,complete_claim,stale,fresh] using
     complete_members_and_edges current edges
 
+def freshClaim (ticket : Bool) :=
+  let m := Machines.ServerIntegration.serverIntegrationMachine
+  let bounds : Params := fun _ => 1
+  (run m bounds (initial m bounds) ⟨"claimGuard", [boolV ticket, boolV true, boolV true]⟩).2
+
+theorem fresh_claim (ticket : Bool) : freshClaim ticket = ticket := by cases ticket <;> rfl
+
+def refresh (u t r g m : Bool) := check "refresh" [u,t,r,g,m]
+
 theorem refresh_binding (u t r g m : Bool) :
-    check "refresh" [u,t,r,g,m] = (u && t && r && g && m) := by
+    refresh u t r g m = (u && t && r && g && m) := by
   cases u <;> cases t <;> cases r <;> cases g <;> cases m <;> rfl
 
 theorem confirm_replay_binding (p o t m : Bool) :
     check "confirmReplay" [p,o,t,m] = (p && o && t && m) := by
   cases p <;> cases o <;> cases t <;> cases m <;> rfl
 
-def audited := [``refresh_binding, ``confirm_replay_binding, ``wellTyped, ``part_size, ``boundaries, ``bounded_suffix,
+def audited := [``fresh_claim, ``refresh_binding, ``confirm_replay_binding, ``wellTyped, ``part_size, ``boundaries, ``bounded_suffix,
   ``complete_members_and_edges, ``preserves_payload, ``ready_binding, ``part_binding, ``claim_binding, ``receipt_binding, ``publication_page,
   ``repeat_page_iff, ``append_page_iff, ``complete_claim, ``same_members_iff, ``stale_refused_fresh_available]
 

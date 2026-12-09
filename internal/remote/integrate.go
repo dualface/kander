@@ -102,6 +102,9 @@ func (s *Session) prepareIntegration(ctx context.Context, dir string, options In
 	return request, nil
 }
 func (s *Session) integrationScopeCurrent(ctx context.Context, input api.IntegrationRequest) (bool, error) {
+	if input.GroupID != "" && len(input.Members) > api.RosterPartLimit {
+		return s.rosterVersionsCurrent(ctx, input, false)
+	}
 	for _, member := range input.Members {
 		if input.Purpose != "deliver" && member.DeliveryCommit == "" {
 			continue

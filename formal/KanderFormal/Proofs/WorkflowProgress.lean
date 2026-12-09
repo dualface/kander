@@ -99,7 +99,7 @@ private theorem ordered_front (ps rest : List UploadPage) (h : Ordered (ps ++ re
 inductive Board where
   | intake (rows : List Member)
   | review (roster : List Goal) (phase : Review)
-  | uploading (stored remaining : List UploadPage)
+  | uploading (stored remaining : List UploadPage) (fresh : Bool)
   | transfer (roster : List Goal) (git : GroupPushRecovery.Snapshot)
   | wrap (rows : List (Option Wrap))
   | received
@@ -109,7 +109,7 @@ inductive Board where
 
 def goals : Board → List Goal
   | .intake xs => xs.map Member.goal
-  | .uploading stored remaining => pageGoals (stored ++ remaining)
+  | .uploading stored remaining _ => pageGoals (stored ++ remaining)
   | .review gs _ | .transfer gs _ => gs
   | .wrap xs => xs.map wrapGoal
   | .received | .racing _ | .replacement .. => handoffRoster
@@ -130,15 +130,20 @@ inductive Step (paged : Bool) : Board → Board → Prop
   | reserve (bounded : fits gs) (ok : reserveOK (gs.count .deliver) = true) :
       Step paged (.review gs .sealed) (.transfer gs GroupPushRecovery.start)
   | startUpload (wire : paged = true) (large : ¬ fits (pageGoals pages)) (sorted : Ordered pages) :
-      Step paged (.review (pageGoals pages) .sealed) (.uploading [] pages)
+      Step paged (.review (pageGoals pages) .sealed) (.uploading [] pages true)
   | storePart (index : Nat) (ok : RosterAssembly.appendPage index stored.length
         (stored.length + (page :: rest).length) (decide (Ordered (stored ++ [page]))) = true) :
-      Step paged (.uploading stored (page :: rest)) (.uploading (stored ++ [page]) rest)
+      Step paged (.uploading stored (page :: rest) fresh) (.uploading (stored ++ [page]) rest fresh)
   | repeatPart (index : Nat) (page : UploadPage) (ok : RosterAssembly.repeatPage stored index page = true) :
-      Step paged (.uploading stored rest) (.uploading stored rest)
-  | claimUpload (ready : RosterAssembly.claimReady true (!stored.isEmpty) true true true = true)
+      Step paged (.uploading stored rest fresh) (.uploading stored rest fresh)
+  | expireUpload : Step paged (.uploading stored rest true) (.uploading stored rest false)
+  | refreshUpload (current : List RosterAssembly.VersionedMember) (target revision generation : Bool)
+      (ok : RosterAssembly.refresh true target revision generation
+        (RosterAssembly.sameMembers ((stored ++ rest).flatMap (fun p => p.members.map Prod.fst)) current) = true) :
+      Step paged (.uploading stored rest false) (.uploading stored rest true)
+  | claimUpload (ticket : RosterAssembly.freshClaim fresh = true) (ready : RosterAssembly.claimReady true (!stored.isEmpty) true true true = true)
       (ok : reserveOK ((pageGoals stored).count .deliver) = true) :
-      Step paged (.uploading stored []) (.transfer (pageGoals stored) GroupPushRecovery.start)
+      Step paged (.uploading stored [] fresh) (.transfer (pageGoals stored) GroupPushRecovery.start)
   | transport (op : GroupPushRecovery.Op) (ok : GroupPushRecovery.transferNext s op = some t) :
       Step paged (.transfer gs s) (.transfer gs t)
   | receipts (confirmed : GroupPushRecovery.receiptReady s = true) :
@@ -244,7 +249,7 @@ private theorem cancelled_outcomes (gs : List Goal) (h : gs.count .deliver = 0) 
 
 private def coherent : Board → Prop
   | .intake _ | .wrap _ | .received | .racing _ | .replacement .. => True
-  | .uploading stored rest => 0 < (pageGoals (stored ++ rest)).count .deliver ∧ Ordered (stored ++ rest)
+  | .uploading stored rest _ => 0 < (pageGoals (stored ++ rest)).count .deliver ∧ Ordered (stored ++ rest)
   | .review gs _ => 0 < gs.count .deliver
   | .transfer gs s => 0 < gs.count .deliver ∧ GroupPushRecovery.Reachable s
 
@@ -294,7 +299,7 @@ private theorem finish_transfer (gs : List Goal) (h : GroupPushRecovery.Reachabl
 /-- Any whole-page prefix of the frozen payload can be persisted. The
 remaining pages keep the original Count even when earlier pages were short. -/
 theorem send_prefix (stored front suffix : List UploadPage) (sorted : Ordered (stored ++ front ++ suffix)) :
-    Path (Step paged) (.uploading stored (front ++ suffix)) (.uploading (stored ++ front) suffix) := by
+    Path (Step paged) (.uploading stored (front ++ suffix) fresh) (.uploading (stored ++ front) suffix fresh) := by
   induction front generalizing stored with
   | nil => simp; exact .nil _
   | cons page rest ih =>
@@ -305,15 +310,23 @@ theorem send_prefix (stored front suffix : List UploadPage) (sorted : Ordered (s
 
 private theorem finish_upload (stored rest : List UploadPage) (live : 0 < (pageGoals (stored ++ rest)).count .deliver)
     (sorted : Ordered (stored ++ rest)) :
-    CanFinish paged (.uploading stored rest) := by
+    CanFinish paged (.uploading stored rest fresh) := by
   obtain ⟨n, hn⟩ : ∃ n, (pageGoals (stored ++ rest)).count .deliver = n+1 := ⟨_, (Nat.sub_add_cancel live).symm⟩
   have ok := hn ▸ (count_checked n).2
   have nonempty : stored ++ rest ≠ [] := by intro h; simp [h, pageGoals] at live
   have ready : RosterAssembly.claimReady true (!(stored ++ rest).isEmpty) true true true = true := by
     simpa [RosterAssembly.complete_claim] using nonempty
-  have send : Path (Step paged) (.uploading stored rest) (.uploading (stored ++ rest) []) := by
+  have send : Path (Step paged) (.uploading stored rest fresh) (.uploading (stored ++ rest) [] fresh) := by
     simpa using (send_prefix (paged := paged) stored rest [] (by simpa using sorted))
-  exact before (send.append (.cons (.claimUpload ready ok) (.nil _))) (finish_transfer _ .initial)
+  let ps := stored ++ rest
+  have ticket : Path (Step paged) (.uploading ps [] fresh) (.uploading ps [] true) := by
+    cases fresh with
+    | true => exact .nil _
+    | false =>
+      let frozen := (ps ++ []).flatMap (fun (p : UploadPage) => p.members.map Prod.fst)
+      exact .cons (.refreshUpload frozen true true true (by
+        rw [RosterAssembly.refresh_binding, (RosterAssembly.same_members_iff _ frozen).mpr rfl]; rfl)) (.nil _)
+  exact before ((send.append ticket).append (.cons (.claimUpload (by decide +kernel) ready ok) (.nil _))) (finish_transfer _ .initial)
 
 private theorem finish_review (gs : List Goal) (q : Review) (live : 0 < gs.count .deliver)
     (limit : fits gs ∨ paged = true) : CanFinish paged (.review gs q) := by
@@ -367,7 +380,7 @@ theorem every_reachable_board_can_finish (gs : List Goal) (limit : Goal.deliver 
   have h : coherent s := coherent_path p trivial
   suffices CanFinish paged s by simpa [CanFinish, eq] using this
   cases s with
-  | uploading stored rest => exact finish_upload stored rest h.1 h.2
+  | uploading stored rest fresh => exact finish_upload stored rest h.1 h.2
   | received =>
     let applied := {oldIntent with targetAdvanced := true}
     have push : Step paged .received (.transfer handoffRoster applied) := .applyReceived (by decide +kernel)
@@ -413,7 +426,7 @@ private theorem oversized_stays_before (p : Path (Step false) s t) (hs : beforeR
     cases e with
     | reserve bounded _ => exact False.elim (limit bounded)
     | startUpload wire _ => contradiction
-    | storePart | repeatPart | claimUpload | transport | receipts | holder | receiveOld | applyReceived | takeover | race | replacementReceipt | replacedMember | unchangedMember => contradiction
+    | storePart | repeatPart | expireUpload | refreshUpload | claimUpload | transport | receipts | holder | receiveOld | applyReceived | takeover | race | replacementReceipt | replacedMember | unchangedMember => contradiction
     | _ => trivial
 
 private theorem intake_cannot_deliver (xs : List Member) (h : outcomes (.intake xs) = some os) :
@@ -477,6 +490,22 @@ theorem mixed_handoff_reachable : Path (Step false) (initial handoffRoster) (.re
     (.cons intent (.cons received (.cons take ?_)))))))
   exact (race_path [] overlap).append (.cons commit (.cons (.replacedMember (by decide +kernel)) (.nil _)))
 
+/-- A complete upload cannot use an expired observation to acquire a lease. -/
+theorem stale_upload_cannot_reserve (pages : List UploadPage) :
+    ¬ Step paged (.uploading pages [] false) (.transfer (pageGoals pages) GroupPushRecovery.start) := by
+  intro h
+  cases h with
+  | claimUpload ticket _ _ => simp [RosterAssembly.fresh_claim] at ticket
+
+/-- Expiry at any cut and a fresh observation of identical subject versions
+leave all persisted pages in place, including their exact member and edge bytes. -/
+theorem expiry_preserves_upload (stored rest : List UploadPage) :
+    Path (Step true) (.uploading stored rest true) (.uploading stored rest false) ∧
+    Step true (.uploading stored rest false) (.uploading stored rest true) := by
+  let frozen := (stored ++ rest).flatMap (fun p => p.members.map Prod.fst)
+  refine ⟨.cons .expireUpload (.nil _), .refreshUpload frozen true true true ?_⟩
+  rw [RosterAssembly.refresh_binding, (RosterAssembly.same_members_iff _ frozen).mpr rfl]; rfl
+
 /-- Protocol 8 can complete a fixed finite roster from any reachable prefix,
 including a prefix stopped between durable roster parts. -/
 theorem paged_terminal_path (gs : List Goal) (p : Path (Step true) (initial gs) s) :
@@ -518,7 +547,7 @@ theorem expiry_can_restart_then_complete :
     .cons (.holder (.first (.advance wrap_checked.2.1))) <|
     .cons (.holder (.first (.advance wrap_checked.2.2.1))) (.nil _)
 
-def audited := [``send_prefix, ``paged_terminal_path, ``expiry_can_restart_then_complete, ``WorkflowRecords.other_archive_is_not_cancellation, ``WorkflowRecords.expired_checked,
+def audited := [``stale_upload_cannot_reserve, ``expiry_preserves_upload, ``send_prefix, ``paged_terminal_path, ``expiry_can_restart_then_complete, ``WorkflowRecords.other_archive_is_not_cancellation, ``WorkflowRecords.expired_checked,
   ``intent_alone_cannot_enter_inflight_race, ``terminal_path_iff, ``every_reachable_board_can_finish, ``step_preserves_intent,
   ``oversized_roster_cannot_deliver, ``roster_257_is_a_counterexample, ``mixed_handoff_reachable,
   ``lift_terminal_path]
