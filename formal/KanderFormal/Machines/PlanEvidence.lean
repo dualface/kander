@@ -78,8 +78,6 @@ def planEvidenceMachine : Machine where
       (.and (a "sameRun") (.not (a "alreadyUsed"))),
     guardEvent "newBatch" ["validID", "duplicate", "targets"]
       (.and (a "validID") (.and (.not (a "duplicate")) (a "targets"))),
-    guardEvent "voidPredecessor" ["found", "samePlan", "sameBase"]
-      (.and (a "found") (.and (a "samePlan") (a "sameBase"))),
     guardEvent "closedBinding" ["found", "sameBatch", "samePlan", "sameBase"]
       (.and (a "found") (.and (a "sameBatch") (.and (a "samePlan") (a "sameBase")))),
     guardEvent "planRecord" ["schema", "identity", "batches"]

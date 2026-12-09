@@ -338,3 +338,41 @@ func TestLaterExclusionLeavesADeliveredCardValid(t *testing.T) {
 		t.Fatalf("%+v %v", progress, err)
 	}
 }
+
+func TestVoidPredecessorMustMatchTheStoredPlan(t *testing.T) {
+	root := tempBoard(t)
+	ids, run := voidedFinding(t, root, "")
+	original, err := ReadReviewBatch(root, run.BatchID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replace := func(batch ReviewBatch) {
+		t.Helper()
+		err := WithTransaction(root, reviewScope(nil, false), func(tx *Transaction) error {
+			return tx.PutGroup(reviewControlGroup, reviewBatchName(original.BatchID), reviewJSON(batch))
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := transactionSnapshot(t, root, ids[0]).Revision
+	for _, change := range []func(*ReviewBatch){
+		func(b *ReviewBatch) { b.BatchID = "different" },
+		func(b *ReviewBatch) { b.Base = owedCommit(7) },
+		func(b *ReviewBatch) { b.Requirements = noReviewRequirements() },
+	} {
+		damaged := original
+		change(&damaged)
+		replace(damaged)
+		if _, err := deadEndClose(t, root, "rest", map[string]ReviewRoleConclusion{}, nil); err == nil {
+			t.Fatalf("a misbound void predecessor allowed closure: %+v", damaged)
+		}
+		if got := transactionSnapshot(t, root, ids[0]).Revision; got != before {
+			t.Fatalf("refused close changed member revision from %d to %d", before, got)
+		}
+	}
+	replace(original)
+	if _, err := deadEndClose(t, root, "rest", map[string]ReviewRoleConclusion{}, nil); err != nil {
+		t.Fatal(err)
+	}
+}
