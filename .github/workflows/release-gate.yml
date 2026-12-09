@@ -164,11 +164,11 @@ jobs:
   race:
     name: race (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    # Each shard leaves room for one package to reach the 20-minute go test
-    # timeout and still print its panic before the job is canceled. With -p 1
+    # Leave room for a package timeout to print its diagnostics. The server
+    # package includes full-roster delivery and large import tests. With -p 1
     # the packages run in the listed order, so the slowest come last: a hang
     # then waits only for the faster packages before it.
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.shard == 'server' && 45 || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -189,10 +189,11 @@ jobs:
       - name: Distributed and lifecycle race tests
         env:
           PACKAGES: ${{ matrix.packages }}
+          PACKAGE_TIMEOUT: ${{ matrix.shard == 'server' && '35m' || '20m' }}
         # PACKAGES is a space-separated list; bash splits it into arguments.
         run: |
           # shellcheck disable=SC2086
-          bash scripts/go-test-json.sh "$RUNNER_TEMP/test-json/race.json" -race -p 1 -count=1 -timeout 20m $PACKAGES
+          bash scripts/go-test-json.sh "$RUNNER_TEMP/test-json/race.json" -race -p 1 -count=1 -timeout "$PACKAGE_TIMEOUT" $PACKAGES
       - name: Upload test timings
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
