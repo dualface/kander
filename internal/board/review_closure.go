@@ -373,17 +373,21 @@ type ReviewFixCommitClaim struct {
 	Edges    []ReviewGitEdge
 }
 
+var closureRecordStatuses = map[string]reviewconclusion.Status{
+	"confirmed": reviewconclusion.StatusConfirmed, "unverifiable": reviewconclusion.StatusUnverifiable,
+	"waived": reviewconclusion.StatusWaived, "fixed": reviewconclusion.StatusFixed,
+}
+
 // fixedRecordEdges lists the Git edges one latest fixed record adds to a closure:
 // the fix follows the reviewed commit and precedes the batch target. A must-fix
 // finding of the conclusion run is a mechanical fix and precedes passed_at; one of
 // an earlier run precedes the conclusion run's commit.
-func fixedRecordEdges(prior ReviewRunView, d ReviewDisposition, mustFixItem bool, conclusion ReviewRunView, passedAt, target string) []ReviewGitEdge {
+func fixedRecordEdges(prior ReviewRunView, d ReviewDisposition, action reviewconclusion.RecordAction, conclusion ReviewRunView, passedAt, target string) []ReviewGitEdge {
 	edges := []ReviewGitEdge{{prior.Run.Commit, d.FixCommit}, {d.FixCommit, target}}
-	switch {
-	case !mustFixItem:
-	case prior.Run.RunID == conclusion.Run.RunID:
+	switch action {
+	case reviewconclusion.RecordActionMechanicalFix:
 		edges = append(edges, ReviewGitEdge{d.FixCommit, passedAt})
-	default:
+	case reviewconclusion.RecordActionPriorFix:
 		edges = append(edges, ReviewGitEdge{d.FixCommit, conclusion.Run.Commit})
 	}
 	return edges
@@ -519,31 +523,32 @@ func reviewClosureEdges(v ReviewBatchView, r ReviewCloseRequest, keepEqualFix bo
 			}
 			for _, d := range latestViewRecords(prior) {
 				item := items[d.FindingID]
-				if d.Status == "confirmed" || d.Status == "unverifiable" {
+				record, _ := reviewconclusion.Step(reviewconclusion.State{}, reviewconclusion.ClassifyRecord{
+					Status: closureRecordStatuses[d.Status], EqualFix: d.FixCommit == prior.Run.Commit,
+					KeepEqual: keepEqualFix, MustFix: mustFix(item.Tier), Conclusion: prior.Run.RunID == c.RunID,
+					Mechanical: d.Mechanical != "",
+				}, reviewconclusion.Params{})
+				switch record.Action {
+				case reviewconclusion.RecordActionUnresolved:
 					return nil, nil, nil, reviewError("unresolved must-fix: " + d.RunID + "/" + d.FindingID)
-				}
-				if d.Status == "waived" {
+				case reviewconclusion.RecordActionWaiver:
 					statuses[role] = d.Waiver.Policy
-				}
-				if d.Status != "fixed" {
 					continue
-				}
-				if d.FixCommit == prior.Run.Commit && !keepEqualFix {
+				case reviewconclusion.RecordActionIgnore:
+					continue
+				case reviewconclusion.RecordActionEqualFix:
 					return nil, nil, nil, reviewError("fix must follow reviewed commit")
-				}
-				must := mustFix(item.Tier)
-				if must && prior.Run.RunID == c.RunID {
-					if d.Mechanical == "" {
-						return nil, nil, nil, reviewError("same-run must-fix " + d.FindingID + " needs disposition.mechanical or a new review run")
-					}
+				case reviewconclusion.RecordActionNeedsReview:
+					return nil, nil, nil, reviewError("same-run must-fix " + d.FindingID + " needs disposition.mechanical or a new review run")
+				case reviewconclusion.RecordActionMechanicalFix:
 					mechanicalFix = true
 				}
-				recordEdges := fixedRecordEdges(prior, d, must, rv, c.PassedAt, b.TargetCommit)
+				recordEdges := fixedRecordEdges(prior, d, record.Action, rv, c.PassedAt, b.TargetCommit)
 				edges = append(edges, recordEdges...)
 				claims = append(claims, ReviewFixCommitClaim{TaskID: d.TaskID, RunID: d.RunID, FindingID: d.FindingID, RecordID: d.RecordID, FixCommit: d.FixCommit, Reviewed: prior.Run.Commit, Edges: recordEdges})
 			}
 		}
-		if !mechanicalFix && c.PassedAt != rv.Run.Commit {
+		if !allowsReviewConclusion(reviewconclusion.PassTarget{Equal: c.PassedAt == rv.Run.Commit, Mechanical: mechanicalFix}) {
 			return nil, nil, nil, reviewError("PASSED_AT advance requires mechanical fixes")
 		}
 	}

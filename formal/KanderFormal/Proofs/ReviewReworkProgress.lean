@@ -42,6 +42,10 @@ structure Window where
   fullLease : Nat → Bool
   fix : Pair → Evidence
 
+inductive RecordStatus where
+  | confirmed | fixed | rejected | unverifiable | waived | deferred | withdrawn
+  deriving DecidableEq
+
 structure Record where
   id : Nat
   previous : Option Nat
@@ -52,8 +56,11 @@ structure Record where
   original : Nat
   holder : Holder
   revision : Nat
-  fixed : Bool
+  status : RecordStatus
+  mechanical : String
   evidence : Evidence
+
+def Record.fixed (r : Record) := decide (r.status = .fixed)
 
 structure Ledger where
   records : List Record
@@ -82,7 +89,7 @@ private theorem below_fresh (h : r ∈ rs) : r.id < fresh rs := by
 
 def makeFix (w : Window) (run : Run) (s : Ledger) (k : Pair) : Record :=
   ⟨fresh s.records, lastID s k, k, run.id, run.batch, run.reportHash, run.original k.finding,
-    w.holder k.task, s.revision k.task, true, w.fix k⟩
+    w.holder k.task, s.revision k.task, .fixed, "", w.fix k⟩
 
 def latestRef (last previous : Option Nat) : Nat :=
   match previous with
@@ -125,7 +132,7 @@ theorem submit_fresh {run : Run} {s : Ledger} (member : k ∈ run.assigned) (rea
     obtain ⟨a, ha, eq⟩ := List.any_eq_true.mp h
     exact (Nat.ne_of_lt (below_fresh ha)) (by simpa using eq)
   unfold submit
-  simp only [makeFix, unique, Bool.false_eq_true, ite_false, step_submit]
+  simp only [makeFix, Record.fixed, unique, Bool.false_eq_true, ite_false, step_submit]
   cases h : lastID s k <;> cases hg : run.gate k.finding <;>
     simp [latestRef, member, working, full, evidence, basis, StatusOk, ChainOk]
 
@@ -159,7 +166,7 @@ theorem finish_schedule (needsFix : Bool) (w : Window) (run : Run) (s : Ledger) 
       obtain ⟨assigned, ready⟩ := available k (by simp) pending
       let r := makeFix w run s k
       have updated (j : Pair) : settled needsFix (write s r) j = if k = j then true else settled needsFix s j := by
-        simpa [r, makeFix] using after_write needsFix s r j
+        simpa [r, makeFix, Record.fixed] using after_write needsFix s r j
       have preserves (j : Pair) (h : settled needsFix s j = true) : settled needsFix (write s r) j = true := by simp [updated, h]
       obtain ⟨t, steps, rest, keep, bound⟩ := ih (write s r) (by
         intro j hj still
