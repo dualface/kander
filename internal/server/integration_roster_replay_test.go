@@ -9,8 +9,10 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/client"
 )
 
 // The small two-page request exposes every transport cut without relying on a
@@ -131,7 +133,46 @@ func TestIntegrationRosterResumesAfterRestart(t *testing.T) {
 	if json.Unmarshal(answers[0].body, &a) != nil || json.Unmarshal(answers[1].body, &b) != nil || a.Token == "" || !reflect.DeepEqual(a, b) || !reflect.DeepEqual(a.Integration.Request.Members, input.Members) {
 		t.Fatal("concurrent grant did not return one complete authorized execution")
 	}
-	confirmGroupIntegration(t, f, p, a, coordBase, coordTarget)
+	cmd := groupConfirmCommand(t, f, p, a, coordBase, coordTarget)
+	proof := client.Claim{Token: a.Token, Generation: a.Integration.Generation}
+	var receipts [2]api.Integration
+	var failures [2]error
+	for i := range receipts {
+		groupCalls.Go(func() {
+			receipts[i], failures[i] = p.IntegrationAction(ctx, fmt.Sprintf("confirmation-%d", i), a.Integration.ID, cmd, proof)
+		})
+	}
+	groupCalls.Wait()
+	if failures[0] != nil || failures[1] != nil || receipts[0].Phase != "integrated" || !reflect.DeepEqual(receipts[0], receipts[1]) {
+		t.Fatalf("concurrent confirmation returned different outcomes: %v", failures)
+	}
+	f.stop()
+	f.clock.advance(31 * time.Second)
+	f = start(t, dir, clock)
+	p = f.project(actor)
+	equivalent := cmd
+	equivalent.ObservedAt = cmd.ObservedAt.Add(time.Millisecond)
+	equivalent.Edges = append([]api.IntegrationEdge{}, cmd.Edges...)
+	equivalent.Edges = append(equivalent.Edges, cmd.Edges...)
+	original, err := p.IntegrationAction(ctx, "confirm-after-restart", a.Integration.ID, equivalent, proof)
+	if err != nil || !reflect.DeepEqual(original, receipts[0]) {
+		t.Fatal("equivalent confirmation lost the original after restart and ticket expiry", err)
+	}
+	wrongTicket := cmd
+	wrongTicket.ObservationTicket = "wrong"
+	if _, err := p.IntegrationAction(ctx, "wrong-ticket", a.Integration.ID, wrongTicket, proof); err == nil {
+		t.Fatal("replayed a confirmation without a signed observation of that revision")
+	}
+	changedCmd := cmd
+	changedCmd.ObservedTarget = coordBase
+	if _, err := p.IntegrationAction(ctx, "changed-target", a.Integration.ID, changedCmd, proof); err == nil {
+		t.Fatal("replayed a confirmation of different material")
+	}
+	badProof := proof
+	badProof.Token = "wrong-token"
+	if _, err := p.IntegrationAction(ctx, "wrong-authority", a.Integration.ID, cmd, badProof); err == nil {
+		t.Fatal("replayed a confirmation for the wrong authority")
+	}
 	for _, id := range ids {
 		got, err := p.TaskIntegration(ctx, id)
 		if err != nil || got.Phase != "integrated" || got.Request.ExecutionID != input.ExecutionID || len(got.Request.Members) != 2 {

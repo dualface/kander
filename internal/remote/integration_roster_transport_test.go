@@ -2,9 +2,12 @@ package remote_test
 
 import (
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
@@ -57,6 +60,34 @@ func TestPagedGroupDeliveryThroughGitTransports(t *testing.T) {
 				t.Fatal(err)
 			}
 			opts := remote.IntegrationOptions{OperationID: "paged-real-git", Purpose: "deliver", TargetRef: "refs/heads/v2", Commit: f.commit, GroupID: group, Decision: "publish reviewed work"}
+			if transport == "origin" {
+				var mu sync.Mutex
+				parts := 0
+				upload := ""
+				f.intercept = func(w http.ResponseWriter, r *http.Request, _ http.Handler) bool {
+					if !strings.HasSuffix(r.URL.Path, "/parts") {
+						return false
+					}
+					mu.Lock()
+					defer mu.Unlock()
+					if upload == "" {
+						upload = r.URL.Path
+					} else if upload != r.URL.Path {
+						t.Errorf("resume changed frozen upload: %s", r.URL.Path)
+					}
+					parts++
+					if parts == 2 {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						fmt.Fprint(w, `{"code":"not_ready","message":"upload interrupted"}`)
+						return true
+					}
+					return false
+				}
+				if _, err := s.Integrate(ctx, f.first, opts); !api.IsCode(err, api.CodeNotReady) {
+					t.Fatalf("expected interrupted second page: %v", err)
+				}
+				f.restartServer(31 * time.Second)
+			}
 			result, err := s.Integrate(ctx, f.first, opts)
 			if err != nil || result.Phase != "integrated" || result.ObservedTarget != f.commit {
 				t.Fatalf("integration %s %s: %v", result.Phase, result.ObservedTarget, err)

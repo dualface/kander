@@ -26,6 +26,8 @@ def rosterAssemblyMachine : Machine where
     flags "ready" ["stored", "nonempty", "complete"],
     flags "partBinding" ["index", "count", "subject"],
     flags "material" ["digest"],
+    flags "refresh" ["unclaimed", "target", "revision", "generation", "members"],
+    flags "confirmReplay" ["published", "observed", "ticket", "material"],
     flags "claim" ["digest", "subject"],
     flags "receiptRef" ["target", "execution", "generation", "revision"],
     flags "receiptVersion" ["target", "execution", "generation", "revision"],

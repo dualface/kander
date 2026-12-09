@@ -199,6 +199,14 @@ func groupDeliverInput(t *testing.T, coordinator *client.Project, group, actorEx
 
 func confirmGroupIntegration(t *testing.T, f *fixture, coordinator *client.Project, grant api.IntegrationGrant, base, target string) {
 	t.Helper()
+	cmd, proof := groupConfirmCommand(t, f, coordinator, grant, base, target), client.Claim{Token: grant.Token, Generation: grant.Integration.Generation}
+	if _, err := coordinator.IntegrationAction(t.Context(), "", grant.Integration.ID, cmd, proof); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func groupConfirmCommand(t *testing.T, f *fixture, coordinator *client.Project, grant api.IntegrationGrant, base, target string) api.IntegrationCommand {
+	t.Helper()
 	intProof := client.Claim{Token: grant.Token, Generation: grant.Integration.Generation}
 	obs, err := coordinator.IntegrationObservation(t.Context(), grant.Integration.ID)
 	if err != nil {
@@ -213,11 +221,9 @@ func confirmGroupIntegration(t *testing.T, f *fixture, coordinator *client.Proje
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := coordinator.IntegrationAction(t.Context(), "", grant.Integration.ID, api.IntegrationCommand{
+	return api.IntegrationCommand{
 		Action: "confirm", ExpectedRevision: grant.Integration.Revision + 1, ObservedTarget: target, ObservedAt: f.clock.now(),
 		ObservationTicket: obs.Ticket, Edges: []api.IntegrationEdge{{Ancestor: target, Descendant: target}},
-	}, intProof); err != nil {
-		t.Fatal(err)
 	}
 }
 

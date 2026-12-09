@@ -161,6 +161,9 @@ func (p *project) claimIntegration(scope receiptScope, id string, input api.Inte
 			}
 			switch {
 			case !ticket:
+				if len(input.Members) > api.RosterPartLimit && input.GroupID != "" {
+					return apiError(api.CodeRosterObservationExpired, "integration roster requires a fresh target observation")
+				}
 				return apiError(api.CodeEvidenceIncomplete, "integration target observation expired or changed")
 			case guardErr != nil:
 				return guardErr
@@ -234,6 +237,12 @@ func (p *project) integrationAction(scope receiptScope, id string, input api.Int
 	defer p.unlockBoard()
 	operation := "integration-action:" + id
 	return p.idempotent(scope, operation, input, func() outcome {
+		confirm := integrationConfirmReceipt(scope, id, h, input)
+		if input.Action == "confirm" {
+			if out, found := p.replayIntegrationConfirm(confirm, input, id, h); found {
+				return out
+			}
+		}
 		release := input.Action == "release"
 		lease := p.integrationHolder
 		if release {
@@ -305,6 +314,11 @@ func (p *project) integrationAction(scope receiptScope, id string, input api.Int
 			}
 			if err := p.stageIntegration(tx, &record, next); err != nil {
 				return err
+			}
+			if input.Action == "confirm" {
+				if err := p.stageOperationReceipt(tx, confirm, confirmIntegrationOperation, confirmMaterial(input), next.Value); err != nil {
+					return err
+				}
 			}
 			return p.stageOperationReceipt(tx, scope, operation, input, next.Value)
 		}, board.TransactionExtension{After: guard})

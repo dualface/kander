@@ -51,13 +51,21 @@ func (p *project) observationSignature(id string, revision, generation uint64, s
 // The service-clock ticket bounds a client probe without comparing host clocks.
 // It is bound to the version and generation the probe must still observe.
 func (p *project) validObservationTicket(id string, revision, generation uint64, ticket string) bool {
+	at, ok := p.authenticatedObservationTime(id, revision, generation, ticket)
+	age := p.server.now().Sub(at)
+	return ok && age >= 0 && age <= 30*time.Second
+}
+
+// A readback of an already committed action can authenticate the version of a
+// past observation after its authority to start a new write has expired.
+func (p *project) authenticatedObservationTime(id string, revision, generation uint64, ticket string) (time.Time, bool) {
 	stamp, signature, ok := strings.Cut(ticket, ".")
 	at, err := strconv.ParseInt(stamp, 10, 64)
 	if !ok || err != nil {
-		return false
+		return time.Time{}, false
 	}
-	age := p.server.now().Sub(time.Unix(0, at))
-	return age >= 0 && age <= 30*time.Second && subtle.ConstantTimeCompare([]byte(signature), []byte(p.observationSignature(id, revision, generation, stamp))) == 1
+	expected := p.observationSignature(id, revision, generation, stamp)
+	return time.Unix(0, at), subtle.ConstantTimeCompare([]byte(signature), []byte(expected)) == 1
 }
 
 // startCursor is the board cursor a launcher start holds between its claim

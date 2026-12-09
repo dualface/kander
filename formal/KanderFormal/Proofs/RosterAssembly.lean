@@ -124,7 +124,35 @@ structure VersionedMember where
   id : Nat
   revision : Nat
   generation : Nat
-  deriving DecidableEq
+  deriving DecidableEq, Repr
+
+/-- A sender fixes its part count when it writes the first header. The split
+may be uneven; either payload can be empty on a particular page. -/
+structure Page (α : Type) where
+  members : List α
+  edges : List (Nat × Nat)
+  bounded : partOK members.length edges.length = true
+  deriving DecidableEq, Repr
+
+def repeatPage [DecidableEq α] (stored : List (Page α)) (index : Nat) (page : Page α) : Bool :=
+  let original := stored[index]?
+  check "repeat" [original.isSome, decide (original = some page)]
+
+theorem repeat_page_iff [DecidableEq α] (stored : List (Page α)) (index : Nat) (page : Page α) :
+    repeatPage stored index page = true ↔ stored[index]? = some page := by
+  have kernel (a b : Bool) : check "repeat" [a,b] = (a && b) := by
+    cases a <;> cases b <;> rfl
+  simp only [repeatPage, kernel, Bool.and_eq_true, decide_eq_true_eq]
+  exact ⟨And.right, fun h => ⟨by simp [h], h⟩⟩
+
+def appendPage (index next total : Nat) (ordered : Bool) : Bool :=
+  check "append" [decide (index = next), decide (index < total), ordered]
+
+theorem append_page_iff (index next total : Nat) (ordered : Bool) :
+    appendPage index next total ordered = true ↔ index = next ∧ index < total ∧ ordered = true := by
+  have kernel (a b c : Bool) : check "append" [a,b,c] = (a && b && c) := by
+    cases a <;> cases b <;> cases c <;> rfl
+  simp [appendPage, kernel, and_assoc]
 
 private def memberVersion (revision generation : Bool) : Bool :=
   let m := Machines.MemberDelivery.memberDeliveryMachine
@@ -176,8 +204,16 @@ theorem stale_refused_fresh_available (old current : List VersionedMember)
   simpa [acceptsSnapshot,complete_claim,stale,fresh] using
     complete_members_and_edges current edges
 
-def audited := [``wellTyped, ``part_size, ``boundaries, ``bounded_suffix,
+theorem refresh_binding (u t r g m : Bool) :
+    check "refresh" [u,t,r,g,m] = (u && t && r && g && m) := by
+  cases u <;> cases t <;> cases r <;> cases g <;> cases m <;> rfl
+
+theorem confirm_replay_binding (p o t m : Bool) :
+    check "confirmReplay" [p,o,t,m] = (p && o && t && m) := by
+  cases p <;> cases o <;> cases t <;> cases m <;> rfl
+
+def audited := [``refresh_binding, ``confirm_replay_binding, ``wellTyped, ``part_size, ``boundaries, ``bounded_suffix,
   ``complete_members_and_edges, ``preserves_payload, ``ready_binding, ``part_binding, ``claim_binding, ``receipt_binding, ``publication_page,
-  ``complete_claim, ``same_members_iff, ``stale_refused_fresh_available]
+  ``repeat_page_iff, ``append_page_iff, ``complete_claim, ``same_members_iff, ``stale_refused_fresh_available]
 
 end KanderFormal.Proofs.RosterAssembly
