@@ -43,8 +43,8 @@ func recoverArchivedWithdrawals(root string, records []OperationRecord) error {
 }
 
 func recoverArchivedWithdrawal(root, id string, move EntryChange, record OperationRecord, file FileChange, history []OperationRecord) error {
-	original, err := fs.RegularFileExists(root, filepath.Join(root, file.Path))
-	if err != nil || original {
+	original, present, err := fs.ReadRegularFileIfExists(root, filepath.Join(root, file.Path))
+	if err != nil {
 		return err
 	}
 	receipt, err := readPruneReceipt(root, id)
@@ -70,6 +70,13 @@ func recoverArchivedWithdrawal(root, id string, move EntryChange, record Operati
 	var e ReviewExclusion
 	if err := json.Unmarshal([]byte(file.After), &e); err != nil {
 		// An unreadable historical payload cannot establish a withdrawal.
+		return nil
+	}
+	var live ReviewExclusion
+	if !workflow.Allows(memberdelivery.LegacyWithdrawal{
+		Present: present, Receipt: len(receipt.Plans) > 0,
+		SameOriginal: present && json.Unmarshal(original, &live) == nil && live == e,
+	}) {
 		return nil
 	}
 	if !workflow.Allows(memberdelivery.RetainWithdrawal{Grouped: e.TaskGroup != "", Archived: e.State == "archived"}) {

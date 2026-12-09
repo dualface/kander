@@ -14,16 +14,20 @@ import (
 // pointer writes. The older backlog fixture contains only the archive record.
 func TestRecoverLegacyGroupWithdrawal(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		history       string
-		dropRevision  uint64
-		clearCreation bool
-		badReceipt    bool
-		change        func(*OperationRecord, *ReviewExclusion)
-		recover       bool
+		name            string
+		history         string
+		legacyOriginal  bool
+		corruptOriginal bool
+		dropRevision    uint64
+		clearCreation   bool
+		badReceipt      bool
+		change          func(*OperationRecord, *ReviewExclusion)
+		recover         bool
 	}{
 		{name: "unplanned original", recover: true},
 		{name: "planned original", history: "planned", recover: true},
+		{name: "legacy matching live original", history: "planned", legacyOriginal: true, recover: true},
+		{name: "legacy conflicting live original", history: "planned", legacyOriginal: true, corruptOriginal: true},
 		{name: "planned missing identity", history: "planned", change: func(_ *OperationRecord, e *ReviewExclusion) { e.PlanID = "" }},
 		{name: "planned wrong identity", history: "planned", change: func(_ *OperationRecord, e *ReviewExclusion) { e.PlanID = "other-plan" }},
 		{name: "absent earlier revision", dropRevision: 2},
@@ -101,6 +105,15 @@ func TestRecoverLegacyGroupWithdrawal(t *testing.T) {
 				}
 			}
 			receiptPath := control(root, "groups", pruneControlGroup, pruneReceiptName(id))
+			if tc.legacyOriginal {
+				receipt := pruneReceipt{Schema: 1, TaskID: id, Plans: []string{"old-plan"}}
+				writeControl(t, receiptPath, reviewJSON(receipt))
+				live := e
+				if tc.corruptOriginal {
+					live.PlanID = ""
+				}
+				writeControl(t, filepath.Join(root, f.Path), reviewJSON(live))
+			}
 			if tc.badReceipt {
 				writeControl(t, receiptPath, "{bad")
 			}
@@ -131,6 +144,11 @@ func TestRecoverLegacyGroupWithdrawal(t *testing.T) {
 					raw, err := os.ReadFile(receiptPath)
 					if err != nil || string(raw) != "{bad" {
 						t.Fatalf("damaged receipt changed: %q %v", raw, err)
+					}
+				} else if !tc.recover && tc.legacyOriginal {
+					saved, err := readPruneReceipt(root, id)
+					if err != nil || saved.Withdrawal != nil || !slices.Equal(saved.Plans, []string{"old-plan"}) {
+						t.Fatal("legacy conflicting receipt changed", err)
 					}
 				} else if !tc.recover {
 					if _, err := os.Stat(receiptPath); !os.IsNotExist(err) {

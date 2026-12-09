@@ -52,18 +52,20 @@ func memberReviewGate(tx *Transaction, s Snapshot, p ReviewPlan, planned, comple
 			return 0, err
 		}
 		if excluded && e.retiredPlan {
-			_, live, err := tx.ReadGroup(reviewControlGroup, planName(e.PlanID))
+			var current ReviewPlan
+			found, err := readReviewJSON(tx, planName(e.PlanID), &current)
 			if err != nil {
 				return 0, err
 			}
-			if live {
+			retired := retiredPlanInstance(current, found, s.Entry.TaskID, e.PlanID)
+			if !retired {
 				return 0, reviewError("live withdrawal plan lacks its task pointer: " + s.Entry.TaskID)
 			}
 			var marker struct {
 				Cycle string `json:"cycle"`
 			}
 			if tracked && workflow.Allows(memberdelivery.RetiredMarker{Retired: e.retiredPlan,
-				MatchingCycle: json.Unmarshal(data, &marker) == nil && marker.Cycle == e.Cycle, Archived: s.Entry.State == "archived", PlanAbsent: !live}) {
+				MatchingCycle: json.Unmarshal(data, &marker) == nil && marker.Cycle == e.Cycle, Archived: s.Entry.State == "archived", PlanAbsent: retired}) {
 				tracked = false
 			}
 		}

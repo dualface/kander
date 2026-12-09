@@ -401,6 +401,15 @@ func planRecordKeys(p ReviewPlan) (map[string]json.RawMessage, error) {
 	return keys, nil
 }
 
+// The same plan ID may be allocated again after cleanup. A well-formed
+// replacement has neither the archived card nor an entry for its cycle.
+func retiredPlanInstance(p ReviewPlan, found bool, id, planID string) bool {
+	_, cycle := p.Cycles[id]
+	return workflow.Allows(memberdelivery.RetiredInstance{Found: found,
+		Valid:  p.Schema == 1 && p.PlanID == planID && len(p.TaskIDs) > 0,
+		Member: containsID(p.TaskIDs, id), CycleEntry: cycle})
+}
+
 func readTaskPlan(tx *Transaction, id string) (p ReviewPlan, exists bool, err error) {
 	var pointer struct {
 		PlanID string `json:"plan_id"`
@@ -416,14 +425,15 @@ func readTaskPlan(tx *Transaction, id string) (p ReviewPlan, exists bool, err er
 	if e != nil {
 		return p, true, e
 	}
-	if !found {
+	retired := retiredPlanInstance(p, found, id, pointer.PlanID)
+	if retired {
 		e, ok, err := readMemberExclusion(tx, id)
 		if err != nil {
 			return p, true, err
 		}
-		if workflow.Allows(memberdelivery.RetiredPointer{Retired: ok && e.retiredPlan, Matches: pointer.PlanID == e.PlanID, Missing: !found}) {
+		if workflow.Allows(memberdelivery.RetiredPointer{Retired: ok && e.retiredPlan, Matches: pointer.PlanID == e.PlanID, Missing: retired}) {
 			// The receipt was durable before cleanup removed the plan.
-			// Its task pointer may still be on disk until the next unlink.
+			// Its task pointer may outlive the removal or reuse of that ID.
 			return ReviewPlan{}, false, nil
 		}
 	}

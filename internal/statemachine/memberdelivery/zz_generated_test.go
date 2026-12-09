@@ -463,6 +463,30 @@ var vectorEvents = []Event{
 	ArchivePlanHistory{HasReceipt: true, UniqueValidPlan: true, Created: false, Complete: true},
 	ArchivePlanHistory{HasReceipt: true, UniqueValidPlan: true, Created: true, Complete: false},
 	ArchivePlanHistory{HasReceipt: true, UniqueValidPlan: true, Created: true, Complete: true},
+	RetiredInstance{Found: false, Valid: false, Member: false, CycleEntry: false},
+	RetiredInstance{Found: false, Valid: false, Member: false, CycleEntry: true},
+	RetiredInstance{Found: false, Valid: false, Member: true, CycleEntry: false},
+	RetiredInstance{Found: false, Valid: false, Member: true, CycleEntry: true},
+	RetiredInstance{Found: false, Valid: true, Member: false, CycleEntry: false},
+	RetiredInstance{Found: false, Valid: true, Member: false, CycleEntry: true},
+	RetiredInstance{Found: false, Valid: true, Member: true, CycleEntry: false},
+	RetiredInstance{Found: false, Valid: true, Member: true, CycleEntry: true},
+	RetiredInstance{Found: true, Valid: false, Member: false, CycleEntry: false},
+	RetiredInstance{Found: true, Valid: false, Member: false, CycleEntry: true},
+	RetiredInstance{Found: true, Valid: false, Member: true, CycleEntry: false},
+	RetiredInstance{Found: true, Valid: false, Member: true, CycleEntry: true},
+	RetiredInstance{Found: true, Valid: true, Member: false, CycleEntry: false},
+	RetiredInstance{Found: true, Valid: true, Member: false, CycleEntry: true},
+	RetiredInstance{Found: true, Valid: true, Member: true, CycleEntry: false},
+	RetiredInstance{Found: true, Valid: true, Member: true, CycleEntry: true},
+	LegacyWithdrawal{Present: false, Receipt: false, SameOriginal: false},
+	LegacyWithdrawal{Present: false, Receipt: false, SameOriginal: true},
+	LegacyWithdrawal{Present: false, Receipt: true, SameOriginal: false},
+	LegacyWithdrawal{Present: false, Receipt: true, SameOriginal: true},
+	LegacyWithdrawal{Present: true, Receipt: false, SameOriginal: false},
+	LegacyWithdrawal{Present: true, Receipt: false, SameOriginal: true},
+	LegacyWithdrawal{Present: true, Receipt: true, SameOriginal: false},
+	LegacyWithdrawal{Present: true, Receipt: true, SameOriginal: true},
 	RetiredPointer{Retired: false, Matches: false, Missing: false},
 	RetiredPointer{Retired: false, Matches: false, Missing: true},
 	RetiredPointer{Retired: false, Matches: true, Missing: false},
@@ -1460,6 +1484,10 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("archiveJournal", "committed", vectortest.Bool(ev.Committed), "schema", vectortest.Bool(ev.Schema), "identity", vectortest.Bool(ev.Identity), "ownsReview", vectortest.Bool(ev.OwnsReview))
 	case ArchivePlanHistory:
 		return vectortest.Event("archivePlanHistory", "hasReceipt", vectortest.Bool(ev.HasReceipt), "uniqueValidPlan", vectortest.Bool(ev.UniqueValidPlan), "created", vectortest.Bool(ev.Created), "complete", vectortest.Bool(ev.Complete))
+	case RetiredInstance:
+		return vectortest.Event("retiredInstance", "found", vectortest.Bool(ev.Found), "valid", vectortest.Bool(ev.Valid), "member", vectortest.Bool(ev.Member), "cycleEntry", vectortest.Bool(ev.CycleEntry))
+	case LegacyWithdrawal:
+		return vectortest.Event("legacyWithdrawal", "present", vectortest.Bool(ev.Present), "receipt", vectortest.Bool(ev.Receipt), "sameOriginal", vectortest.Bool(ev.SameOriginal))
 	case RetiredPointer:
 		return vectortest.Event("retiredPointer", "retired", vectortest.Bool(ev.Retired), "matches", vectortest.Bool(ev.Matches), "missing", vectortest.Bool(ev.Missing))
 	case ArchiveVersion:

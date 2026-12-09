@@ -117,7 +117,17 @@ theorem retired_pointer (retired matchesPlan missing : Bool) :
     (runFacts "retiredPointer" [retired, matchesPlan, missing]).2 = (retired && matchesPlan && missing) := by
   cases retired <;> cases matchesPlan <;> cases missing <;> rfl
 
-def audited := [``archive_sources, ``archive_history, ``retired_pointer, ``stored_withdrawal, ``retired_marker, ``archive_decision, ``archive_version, ``archive_original, ``retain_withdrawal, ``withdrawal_plan, ``reachable_inv, ``wellTyped, ``review_entry, ``historical_archive, ``group_contribution, ``publication_exact, ``exact_edge,
+theorem retired_instance (found valid member cycleEntry : Bool) :
+    (runFacts "retiredInstance" [found, valid, member, cycleEntry]).2 =
+      (!found || (valid && !member && !cycleEntry)) := by
+  cases found <;> cases valid <;> cases member <;> cases cycleEntry <;> rfl
+
+theorem legacy_withdrawal (present receipt sameOriginal : Bool) :
+    (runFacts "legacyWithdrawal" [present, receipt, sameOriginal]).2 =
+      (!present || (receipt && sameOriginal)) := by
+  cases present <;> cases receipt <;> cases sameOriginal <;> rfl
+
+def audited := [``retired_instance, ``legacy_withdrawal, ``archive_sources, ``archive_history, ``retired_pointer, ``stored_withdrawal, ``retired_marker, ``archive_decision, ``archive_version, ``archive_original, ``retain_withdrawal, ``withdrawal_plan, ``reachable_inv, ``wellTyped, ``review_entry, ``historical_archive, ``group_contribution, ``publication_exact, ``exact_edge,
   ``exclusion_binding, ``closed_target, ``contributor_required, ``receipt_member, ``excluded_contribution, ``historical_delivery]
 
 end KanderFormal.Proofs.MemberDelivery

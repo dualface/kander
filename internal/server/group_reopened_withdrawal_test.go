@@ -13,7 +13,7 @@ import (
 )
 
 func TestGroupCanDeliverAfterReopeningPrunedWithdrawal(t *testing.T) {
-	for _, cut := range []string{"unplanned", "retired plan pointer and marker", "retired marker only"} {
+	for _, cut := range []string{"unplanned", "retired plan pointer and marker", "retired marker only", "legacy partial cleanup", "reuse retired plan ID", "reuse with retired pointer"} {
 		t.Run(cut, func(t *testing.T) { checkReopenedGroupDelivery(t, cut) })
 	}
 }
@@ -44,7 +44,10 @@ func checkReopenedGroupDelivery(t *testing.T, cut string) {
 			t.Fatal(err)
 		}
 		dirs := []string{"tracked-cycles"}
-		if cut == "retired plan pointer and marker" {
+		if cut == "reuse retired plan ID" {
+			dirs = nil
+		}
+		if cut == "retired plan pointer and marker" || cut == "legacy partial cleanup" || cut == "reuse with retired pointer" {
 			dirs = append(dirs, "task-plans")
 		}
 		for _, dir := range dirs {
@@ -61,7 +64,38 @@ func checkReopenedGroupDelivery(t *testing.T, cut string) {
 		t.Fatalf("authorized withdrawal: %+v %v", exit, err)
 	}
 	peer := startGroupMember(t, f, p, "member", "new-member", group, coordTarget, false)
+	root, err := f.srv.BoardRoot(p.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
 	f.stop()
+	if cut == "legacy partial cleanup" {
+		// An older release wrote the removed plan names before unlinking
+		// the pointer, marker and exclusion. Restore that exact disk shape.
+		groups := filepath.Join(root, ".kander", "groups")
+		path := filepath.Join(groups, "00000000-prune-group", "receipts", oldID+".json")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var receipt map[string]json.RawMessage
+		if err = json.Unmarshal(raw, &receipt); err != nil {
+			t.Fatal(err)
+		}
+		withdrawal, ok := receipt["withdrawal"]
+		if !ok {
+			t.Fatal("fixture has no original withdrawal")
+		}
+		delete(receipt, "withdrawal")
+		legacy, err := json.Marshal(receipt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(path, legacy, 0600); err != nil {
+			t.Fatal(err)
+		}
+		interruptedFiles[filepath.Join(groups, "00000000-review-archive-group", "exclusions", oldID+".json")] = withdrawal
+	}
 	for path, data := range interruptedFiles {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("file survived ordinary cleanup: %s %v", path, err)
@@ -93,6 +127,9 @@ func checkReopenedGroupDelivery(t *testing.T, cut string) {
 	members := []string{peer.taskID}
 	cwd, holder := "project:"+p.ID(), peer.claim()
 	plan := board.ReviewPlan{Schema: 1, PlanID: "reopened-plan", Sealed: true, Author: "codex", Basis: "review contributor", CWD: cwd, ReportLanguage: "en", TaskIDs: members, Batches: []board.ReviewPlanBatch{{BatchID: "reopened-batch", TaskIDs: members, Base: coordBase, TargetCommit: coordTarget, Requirements: map[string]string{"PMQA": "N/A: fixture", "Security": "N/A: repository"}}}}
+	if cut == "reuse retired plan ID" || cut == "reuse with retired pointer" {
+		plan.PlanID = "retired-plan"
+	}
 	if _, err = p.ReviewPlan(ctx, "", plan, &holder); err != nil {
 		t.Fatal(err)
 	}

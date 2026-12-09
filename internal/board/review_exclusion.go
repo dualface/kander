@@ -48,6 +48,11 @@ func readMemberExclusion(tx *Transaction, id string) (e ReviewExclusion, exists 
 		if err != nil {
 			return e, exists, err
 		}
+		if exists && receipt.Withdrawal == nil && len(receipt.Plans) > 0 {
+			// Startup promotes a matching legacy original before opening the
+			// project. A surviving unverified pair cannot authorize a skip.
+			return e, true, reviewError(id + ": unverified original for a retired review plan")
+		}
 		if receipt.Withdrawal != nil {
 			if exists && e != *receipt.Withdrawal {
 				return e, true, reviewError(id + ": conflicting archived withdrawal evidence")

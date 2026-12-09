@@ -71,6 +71,10 @@ def memberDeliveryMachine : Machine where
       (allOf [a "committed", a "schema", a "identity", a "ownsReview"]),
     guardEvent "archivePlanHistory" ["hasReceipt", "uniqueValidPlan", "created", "complete"]
       (.ite (a "hasReceipt") (a "uniqueValidPlan") (.and (a "created") (a "complete"))),
+    guardEvent "retiredInstance" ["found", "valid", "member", "cycleEntry"]
+      (.or (.not (a "found")) (allOf [a "valid", .not (a "member"), .not (a "cycleEntry")])),
+    guardEvent "legacyWithdrawal" ["present", "receipt", "sameOriginal"]
+      (.or (.not (a "present")) (.and (a "receipt") (a "sameOriginal"))),
     guardEvent "retiredPointer" ["retired", "matches", "missing"]
       (allOf [a "retired", a "matches", a "missing"]),
     guardEvent "archiveVersion" ["operation", "revision"] (.and (a "operation") (a "revision")),
