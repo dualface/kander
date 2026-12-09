@@ -14,6 +14,8 @@ var launchNames = [LaunchCount]string{"notStarted", "unknown", "started", "other
 
 var execNames = [ExecCount]string{"incomplete", "ok", "notStarted", "failed", "interrupted", "other"}
 
+var copyActionNames = [CopyActionCount]string{"inspectMember", "verify", "keepSkip"}
+
 var vectorParams = []Params{
 	{},
 }
@@ -133,6 +135,10 @@ func encodeQueryConsumable(s State, p Params) string {
 	return vectortest.Bool(Consumable(s, p))
 }
 
+func encodeQuerySelectCopy(s State, p Params) string {
+	return vectortest.Str(copyActionNames[SelectCopy(s, p)])
+}
+
 func encodeQueryAbandoned(s State, p Params) string {
 	return vectortest.Bool(Abandoned(s, p))
 }
@@ -142,6 +148,7 @@ func encodeQueries(s State, p Params) string {
 		"final", encodeQueryFinal(s, p),
 		"complete", encodeQueryComplete(s, p),
 		"consumable", encodeQueryConsumable(s, p),
+		"selectCopy", encodeQuerySelectCopy(s, p),
 		"abandoned", encodeQueryAbandoned(s, p),
 	)
 }

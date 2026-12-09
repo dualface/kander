@@ -1,16 +1,31 @@
-import KanderFormal.Proofs.PlanEvidence
+import KanderFormal.Machines.ReviewAdvance
+import KanderFormal.Obligations
 
 /-! Values decoded from review JSON. A commit uses the board's lowercase
 40/64-digit grammar. Go strings.TrimSpace uses Unicode White_Space. -/
 namespace KanderFormal.Proofs.ReviewAdvanceEvidence
 
-open KanderFormal Machines.PlanEvidence
+open KanderFormal Machines.ReviewAdvance
+
+def accepts (name : String) (facts : List Bool) :=
+  (run reviewAdvanceMachine (fun _ => 0) [] ⟨name, facts.map boolV⟩).2
+
+theorem wellTyped : reviewAdvanceMachine.wellTyped = true := by decide
+
+theorem reachable_inv {p : Params} {s : State} (h : Reachable reviewAdvanceMachine p s) :
+    reviewAdvanceMachine.StateConforms p s :=
+  (SafetyCert.mk _ (initial_conforms wellTyped)
+    (fun _ _ _ _ ok hs => step_preserves_conforms ok hs)).reachable h
+
+theorem advance_target (previous unchanged valid reason : Bool) :
+    accepts "advanceTarget" [previous, unchanged, valid, reason] = (previous && !unchanged && valid && reason) := by
+  cases previous <;> cases unchanged <;> cases valid <;> cases reason <;> decide
 
 def revisionWritable (n : Nat) :=
-  (run planEvidenceMachine (fun _ => 4294967295) []
+  (run reviewAdvanceMachine (fun _ => 4294967295) []
     ⟨"revisionWrite", [natV (n / 4294967296), natV (n % 4294967296)]⟩).2
 
-private theorem findRevision : planEvidenceMachine.findEvent "revisionWrite" = some revisionWrite := rfl
+private theorem findRevision : reviewAdvanceMachine.findEvent "revisionWrite" = some revisionWrite := rfl
 
 theorem revision_writable (n : Nat) (inRange : n < 2^64) :
     revisionWritable n = decide (n + 1 < 2^64) := by
@@ -47,9 +62,9 @@ structure Change where
 def attributed (members : List String) (change : Change) : Bool :=
   !change.deliveries.isEmpty &&
     change.deliveries.all (fun (commit, task) =>
-      PlanEvidence.accepts "memberDelivery" [validCommit commit, members.contains task]) &&
+      accepts "memberDelivery" [validCommit commit, members.contains task]) &&
     change.foreignCommits.all (fun (commit, reason) =>
-      PlanEvidence.accepts "foreignAttribution" [validCommit commit, nonblank reason] &&
+      accepts "foreignAttribution" [validCommit commit, nonblank reason] &&
       !change.deliveries.any (fun d => d.1 == commit))
 
 /-- Advances are read newest first, starting from the stored target.
@@ -57,13 +72,13 @@ Each entry contributes its previous target only after attribution is checked. -/
 def readTargets (members : List String) (head : String) : List Change → Option (List String)
   | [] => some [head]
   | c :: cs => do
-    guard (PlanEvidence.accepts "advanceHistory" [c.target == head, nonblank c.reason])
+    guard (accepts "advanceHistory" [c.target == head, nonblank c.reason])
     guard (attributed members c)
     let older ← readTargets members c.previous cs
     return older ++ [head]
 
 theorem history_guard (same reason : Bool) :
-    PlanEvidence.accepts "advanceHistory" [same, reason] = (same && reason) := by
+    accepts "advanceHistory" [same, reason] = (same && reason) := by
   cases same <;> cases reason <;> decide
 
 theorem append_readback (members : List String) (c : Change)

@@ -97,7 +97,8 @@ func stageReviewRunCard(tx *Transaction, current *ReviewRun, run ReviewRun, id s
 		return reviewError("card group binding")
 	}
 	state := projectReviewRun(*current, true, id)
-	if state.Skipped {
+	action := reviewrun.SelectCopy(state, reviewrun.Params{})
+	if action == reviewrun.CopyActionKeepSkip {
 		if _, ok := stepReviewRun(state, reviewrun.PassSkipped{SameInput: true, GroupOk: true}); !ok {
 			if state.Abandoned {
 				return abandonedRunError(runID)
@@ -106,7 +107,7 @@ func stageReviewRunCard(tx *Transaction, current *ReviewRun, run ReviewRun, id s
 		}
 		return nil
 	}
-	if !state.Published {
+	if action == reviewrun.CopyActionInspectMember {
 		excluded, e := memberExcluded(tx, id)
 		if e != nil {
 			return e
@@ -164,7 +165,7 @@ func stageReviewRunCard(tx *Transaction, current *ReviewRun, run ReviewRun, id s
 	}
 	manifest := ReviewManifest{Schema: 1, Input: run.ReviewInput, SidecarHash: ReviewDigest(sidecar), Hashes: run.Hashes}
 	prefix := "reviews/" + runID + "/"
-	if state.Published {
+	if action == reviewrun.CopyActionVerify {
 		verified := verifyCardReview(tx, id, manifest, sidecar)
 		if _, ok := stepReviewRun(state, reviewrun.Verify{SameInput: true, GroupOk: true, Integrity: true, Verified: verified == nil}); !ok {
 			return firstError(verified, reviewError("intent conflict"))

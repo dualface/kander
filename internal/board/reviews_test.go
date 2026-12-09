@@ -174,7 +174,27 @@ func TestReviewPartialPublicationAndRetry(t *testing.T) {
 	if err = os.Remove(filepath.Join(s.Entry.Path, "reviews")); err != nil {
 		t.Fatal(err)
 	}
-	publishRun(t, root, run.RunID)
+	manifest := filepath.Join(before.Entry.Path, "reviews", run.RunID, "manifest.json")
+	original, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(manifest, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = PublishReviewRunAtomic(root, run.RunID); err == nil || !strings.Contains(err.Error(), "manifest conflict") {
+		t.Fatalf("atomic retry with a damaged published copy: %v", err)
+	}
+	pending, err := ReadReviewRun(root, run.RunID)
+	if err != nil || !pending.Published[a] || pending.Published[b] || transactionSnapshot(t, root, b).Revision != s.Revision {
+		t.Fatalf("failed retry changed the publication: %+v, %v", pending.Published, err)
+	}
+	if err = os.WriteFile(manifest, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = PublishReviewRunAtomic(root, run.RunID); err != nil {
+		t.Fatal(err)
+	}
 	after := transactionSnapshot(t, root, a)
 	if before.Revision != after.Revision || before.Text != after.Text {
 		t.Fatal("published card rewritten")

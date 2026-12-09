@@ -80,10 +80,6 @@ theorem finding_source (prior same seen : Bool) :
     accepts "lineageIdentity" [same, seen] = (same && !seen) := by
   cases prior <;> cases same <;> cases seen <;> decide
 
-theorem advance_target (previous unchanged valid reason : Bool) :
-    accepts "advanceTarget" [previous, unchanged, valid, reason] = (previous && !unchanged && valid && reason) := by
-  cases previous <;> cases unchanged <;> cases valid <;> cases reason <;> decide
-
 theorem disposition_author (submitted sameOwner : Bool) :
     accepts "dispositionAuthor" [submitted, sameOwner] = (submitted || sameOwner) := by
   cases submitted <;> cases sameOwner <;> decide
@@ -97,6 +93,6 @@ theorem previous_run (found batch role reviewer base commit : Bool) :
       (found && batch && role && reviewer && base && commit) := by
   cases found <;> cases batch <;> cases role <;> cases reviewer <;> cases base <;> cases commit <;> decide
 
-def audited := [``previous_pair, ``previous_run, ``advance_target, ``disposition_author, ``plan_predecessor, ``finding_source, ``reachable_inv, ``wellTyped, ``delivered_peer, ``live_peer, ``cycle_error, ``seal_needed, ``pending_blocks, ``batch_void_and_target, ``withdrawal_still_owed, ``missing_conclusion, ``matching_conclusion, ``active_uncovered, ``member_free, ``retarget_snapshot, ``obligations_after_exit]
+def audited := [``previous_pair, ``previous_run, ``disposition_author, ``plan_predecessor, ``finding_source, ``reachable_inv, ``wellTyped, ``delivered_peer, ``live_peer, ``cycle_error, ``seal_needed, ``pending_blocks, ``batch_void_and_target, ``withdrawal_still_owed, ``missing_conclusion, ``matching_conclusion, ``active_uncovered, ``member_free, ``retarget_snapshot, ``obligations_after_exit]
 
 end KanderFormal.Proofs.PlanEvidence

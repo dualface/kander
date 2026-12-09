@@ -1,6 +1,5 @@
 import KanderFormal.Proofs.ReviewReworkProgress
 import KanderFormal.Proofs.ReviewPlan
-import KanderFormal.Proofs.PlanEvidence
 
 /-! One batch can contain a finite history of successful runs with shared
 member tasks. Each run owns its disposition ledger. The task revision used
@@ -200,7 +199,7 @@ def Attempt.change (a : Attempt) : ReviewAdvanceEvidence.Change :=
 
 def advance (p : Plan) (slot : Nat) (a : Attempt) (present : Bool) :=
   rawAdvance p slot (decide (a.requestedRevision = a.observedRevision))
-    (PlanEvidence.accepts "advanceTarget" [decide (a.previousTarget = a.observedTarget),
+    (ReviewAdvanceEvidence.accepts "advanceTarget" [decide (a.previousTarget = a.observedTarget),
       decide (a.newTarget = a.previousTarget), ReviewAdvanceEvidence.validCommit a.newTarget, ReviewAdvanceEvidence.nonblank a.reason])
     (decide (slot+1 = p.count)) (ReviewAdvanceEvidence.attributed a.members a.change) a.roundsSettled present
 
@@ -221,7 +220,7 @@ theorem finish_and_advance (w : Run → Window) (runs : List Run) (b : Board)
   obtain ⟨t, path, covered, extended, bound⟩ := finish_batch w runs b ready
   refine ⟨t, path, ?_, covered, extended, bound⟩
   have different : a.newTarget ≠ a.observedTarget := previous ▸ changed
-  simpa [advance, PlanEvidence.advance_target, revision, previous, different, valid, reason, last,
+  simpa [advance, ReviewAdvanceEvidence.advance_target, revision, previous, different, valid, reason, last,
     attributed, rounds, List.all_eq_true.mpr covered] using advance_open p slot (by omega) limit sameSize unclosed
 
 def audited := [
