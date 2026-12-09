@@ -8,6 +8,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/completionevidence"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 var (
@@ -253,6 +255,12 @@ func validateReviewRecords(entry Entry, text string) error {
 	return nil
 }
 
+func storedTerminalResult(target, text string) bool {
+	return workflow.CompletionAllows(completionevidence.StoredTerminalResult{
+		Target: moveTargets[target], Result: moveResults[resultFrom(text)],
+	})
+}
+
 func validateTarget(entry Entry, targetState, text string) error {
 	switch targetState {
 	case "todo":
@@ -271,7 +279,7 @@ func validateTarget(entry Entry, targetState, text string) error {
 			return kanbanError("board.before_moving_to_review_set")
 		}
 	case "done":
-		if resultFrom(text) != "completed" {
+		if !storedTerminalResult(targetState, text) {
 			return kanbanError("board.before_moving_to_done_set_completed")
 		}
 		if entry.Kind == "small" {
@@ -296,13 +304,12 @@ func validateTarget(entry Entry, targetState, text string) error {
 			}
 		}
 	case "archived":
-		result := resultFrom(text)
-		if _, ok := archiveResults[result]; !ok {
+		if !storedTerminalResult(targetState, text) {
 			allowed := "cancelled, completed, duplicate, wontfix"
 			return kanbanError("board.before_moving_to_archived_set_a_valid_result", allowed)
 		}
 	case "trash":
-		if resultFrom(text) != "trashed" {
+		if !storedTerminalResult(targetState, text) {
 			return kanbanError("board.before_moving_to_trash_set_trashed")
 		}
 	}

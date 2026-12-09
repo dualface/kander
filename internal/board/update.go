@@ -10,6 +10,8 @@ import (
 
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/cardlifecycle"
+	"github.com/dualface/kander/v2/internal/statemachine/completionevidence"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 func baseEntryName(e Entry) string { return filepath.Base(e.Path) }
@@ -40,9 +42,27 @@ func setMetadata(text, field, value string) (string, error) {
 	}
 	return text[:at] + ending + line + ending + text[at:], nil
 }
+
+// Unknown and absent strings project to Other. A missing result preserves the
+// existing metadata, which is checked after any explicit result is written.
+var moveTargets = map[string]completionevidence.MoveTarget{
+	"working":  completionevidence.MoveTargetWorking,
+	"done":     completionevidence.MoveTargetDone,
+	"archived": completionevidence.MoveTargetArchived,
+	"trash":    completionevidence.MoveTargetTrash,
+}
+var moveResults = map[string]completionevidence.MoveResult{
+	"completed": completionevidence.MoveResultCompleted,
+	"trashed":   completionevidence.MoveResultTrashed,
+	"cancelled": completionevidence.MoveResultCancelled,
+	"duplicate": completionevidence.MoveResultDuplicate,
+	"wontfix":   completionevidence.MoveResultWontfix,
+}
+
 func moveMetadata(text, from, to string, o MoveOptions) (string, error) {
 	var err error
-	if o.Owner != "" && to != "working" {
+	target := moveTargets[to]
+	if !workflow.CompletionAllows(completionevidence.MoveOwner{Target: target, Owner: o.Owner != ""}) {
 		return "", kanbanError("board.transaction_invalid", "--owner")
 	}
 	if o.start != nil {
@@ -78,8 +98,7 @@ func moveMetadata(text, from, to string, o MoveOptions) (string, error) {
 		}
 	}
 	if o.Result != "" {
-		valid := to == "done" && o.Result == "completed" || to == "trash" && o.Result == "trashed" || to == "archived" && (from == "done" && o.Result == "completed" || from != "done" && (o.Result == "cancelled" || o.Result == "duplicate" || o.Result == "wontfix"))
-		if !valid {
+		if !workflow.CompletionAllows(completionevidence.ExplicitResult{Target: target, Result: moveResults[o.Result], FromDone: from == "done"}) {
 			return "", kanbanError("board.transaction_invalid", "--result")
 		}
 		text, err = setMetadata(text, FieldResult, o.Result)
@@ -87,14 +106,15 @@ func moveMetadata(text, from, to string, o MoveOptions) (string, error) {
 			return "", err
 		}
 	}
-	if to == "trash" || to == "archived" {
-		if strings.TrimSpace(o.Reason) == "" || strings.TrimSpace(o.Decision) == "" {
+	if workflow.CompletionAllows(completionevidence.TerminationRecord{Target: target}) {
+		if !workflow.CompletionAllows(completionevidence.TerminationDecision{Reason: strings.TrimSpace(o.Reason) != "", Decision: strings.TrimSpace(o.Decision) != ""}) {
 			return "", kanbanError("board.transaction_decision_required")
 		}
-		if to == "archived" && from != "done" && MetadataFrom(text, FieldResult) == "completed" {
+		result := moveResults[MetadataFrom(text, FieldResult)]
+		if !workflow.CompletionAllows(completionevidence.ArchiveStanding{Target: target, Result: result, FromDone: from == "done"}) {
 			return "", kanbanError("board.transaction_invalid", "completed")
 		}
-		if MetadataFrom(text, FieldResult) == "duplicate" {
+		if workflow.CompletionAllows(completionevidence.NeedsDuplicateTarget{Result: result}) {
 			if _, err = NormalizeTaskID(o.DuplicateOf); err != nil {
 				return "", err
 			}
@@ -102,7 +122,10 @@ func moveMetadata(text, from, to string, o MoveOptions) (string, error) {
 		record := map[string]string{"at": nowStamp(), "reason": o.Reason, "decision_reference": o.Decision, "duplicate_of": o.DuplicateOf}
 		b, _ := json.Marshal(record)
 		text = appendRecordSection(text, "LIFECYCLE_DECISION", string(b))
-	} else if o.Reason != "" || o.DuplicateOf != "" || o.Decision != "" && !(from == "review" && to == "working" && o.Owner != "") {
+	} else if !workflow.CompletionAllows(completionevidence.OrdinaryMoveOptions{
+		Target: target, FromReview: from == "review", Owner: o.Owner != "",
+		Reason: o.Reason != "", Duplicate: o.DuplicateOf != "", Decision: o.Decision != "",
+	}) {
 		return "", kanbanError("board.transaction_invalid", "termination options")
 	}
 	return text, nil

@@ -114,6 +114,34 @@ theorem retained_path {α : Type} (edge : α → α → Prop) (drop : α → Boo
   | direct he => exact one _ _ he
   | extend _ he ih => exact fun hk => one _ _ he (ih hk)
 
-def audited := [``reachable_inv, ``retained_path, ``wellTyped, ``receipt_owner, ``no_baseline, ``no_delivery_batch, ``span_member, ``range_binding, ``receipt_identity, ``residual_activation, ``residual_scope, ``cleanup_group, ``git_membership, ``retain_reader, ``owner_direction, ``held_run, ``active_parent, ``witness_reader, ``bound_witness, ``actual_publication, ``original_target]
+/-- Exhaust the wire projection, including an unrecognized explicit result. -/
+theorem explicit_result_matrix :
+    ((M.enums.find? (·.name == "moveTarget")).map (·.ctors)) =
+      some ["other", "working", "done", "archived", "trash"] ∧
+    ((M.enums.find? (·.name == "moveResult")).map (·.ctors)) =
+      some ["other", "completed", "trashed", "cancelled", "duplicate", "wontfix"] ∧
+    (List.range 5).all (fun target => (List.range 6).all (fun result =>
+      [false, true].all fun fromDone =>
+        let accepted := (run M (fun _ => 0) (initial M (fun _ => 0))
+          ⟨"explicitResult", [enumV target, enumV result, boolV fromDone]⟩).2
+        accepted == (match target with
+          | 2 => result == 1
+          | 3 => if fromDone then result == 1 else [3, 4, 5].contains result
+          | 4 => result == 2
+          | _ => false))) = true := by decide +kernel
+
+/-- A stored result also goes through the final column validation, including
+when the caller inherits it from an older card. -/
+theorem stored_result_matrix :
+    (List.range 5).all (fun target => (List.range 6).all (fun result =>
+      (run M (fun _ => 0) (initial M (fun _ => 0))
+        ⟨"storedTerminalResult", [enumV target, enumV result]⟩).2 ==
+        (match target with
+        | 2 => result == 1
+        | 3 => [1, 3, 4, 5].contains result
+        | 4 => result == 2
+        | _ => false))) = true := by decide +kernel
+
+def audited := [``explicit_result_matrix, ``stored_result_matrix, ``reachable_inv, ``retained_path, ``wellTyped, ``receipt_owner, ``no_baseline, ``no_delivery_batch, ``span_member, ``range_binding, ``receipt_identity, ``residual_activation, ``residual_scope, ``cleanup_group, ``git_membership, ``retain_reader, ``owner_direction, ``held_run, ``active_parent, ``witness_reader, ``bound_witness, ``actual_publication, ``original_target]
 
 end KanderFormal.Proofs.CompletionEvidence
