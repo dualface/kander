@@ -421,17 +421,15 @@ func readTaskPlan(tx *Transaction, id string) (p ReviewPlan, exists bool, err er
 	if !ValidReviewID(pointer.PlanID) {
 		return p, true, reviewError("plan pointer")
 	}
+	var found bool
 	if tx.reviewReads != nil {
-		if cached, ok := tx.reviewReads.plans[pointer.PlanID]; ok {
-			if !containsID(cached.TaskIDs, id) {
-				return cached, true, reviewError("missing/invalid plan")
-			}
-			return cached, true, nil
-		}
+		p, found = tx.reviewReads.plans[pointer.PlanID]
 	}
-	found, e := readReviewJSON(tx, planName(pointer.PlanID), &p)
-	if e != nil {
-		return p, true, e
+	if !found {
+		found, err = readReviewJSON(tx, planName(pointer.PlanID), &p)
+		if err != nil {
+			return p, true, err
+		}
 	}
 	retired := retiredPlanInstance(p, found, id, pointer.PlanID)
 	if retired {

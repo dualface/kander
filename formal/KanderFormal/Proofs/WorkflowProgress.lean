@@ -70,6 +70,32 @@ private theorem single_goals (gs : List Goal) (i : Nat) : pageGoals (singlePages
   | nil => rfl
   | cons g gs ih => simpa [singlePages, pageGoals] using congrArg (g :: ·) (ih (i+1))
 
+/-- IDs are their ranks in the service's strict task-name order. -/
+def pageIDs (ps : List UploadPage) : List Nat :=
+  ps.flatMap (fun p => p.members.map (fun m => m.1.id))
+
+abbrev Ordered (ps : List UploadPage) := (pageIDs ps).Pairwise (· < ·)
+
+private theorem single_order (gs : List Goal) (i : Nat) :
+    Ordered (singlePages gs i) ∧ ∀ j ∈ pageIDs (singlePages gs i), i ≤ j := by
+  induction gs generalizing i with
+  | nil => simp [singlePages, Ordered, pageIDs]
+  | cons g gs ih =>
+    obtain ⟨tail, bound⟩ := ih (i+1)
+    change (i :: pageIDs (singlePages gs (i+1))).Pairwise (· < ·) ∧ _
+    constructor
+    · exact .cons bound tail
+    · intro j h
+      change j ∈ i :: pageIDs (singlePages gs (i+1)) at h
+      rcases List.mem_cons.mp h with rfl | hj
+      · exact Nat.le_refl _
+      · exact Nat.le_trans (Nat.le_succ _) (bound j hj)
+
+private theorem ordered_front (ps rest : List UploadPage) (h : Ordered (ps ++ rest)) : Ordered ps := by
+  have append : (pageIDs ps ++ pageIDs rest).Pairwise (· < ·) := by
+    simpa [Ordered, pageIDs] using h
+  exact (List.pairwise_append.mp append).1
+
 inductive Board where
   | intake (rows : List Member)
   | review (roster : List Goal) (phase : Review)
@@ -103,10 +129,10 @@ inductive Step (paged : Bool) : Board → Board → Prop
   | seal (ok : sealOK = true) : Step paged (.review gs .closed) (.review gs .sealed)
   | reserve (bounded : fits gs) (ok : reserveOK (gs.count .deliver) = true) :
       Step paged (.review gs .sealed) (.transfer gs GroupPushRecovery.start)
-  | startUpload (wire : paged = true) (large : ¬ fits (pageGoals pages)) :
+  | startUpload (wire : paged = true) (large : ¬ fits (pageGoals pages)) (sorted : Ordered pages) :
       Step paged (.review (pageGoals pages) .sealed) (.uploading [] pages)
   | storePart (index : Nat) (ok : RosterAssembly.appendPage index stored.length
-        (stored.length + (page :: rest).length) true = true) :
+        (stored.length + (page :: rest).length) (decide (Ordered (stored ++ [page]))) = true) :
       Step paged (.uploading stored (page :: rest)) (.uploading (stored ++ [page]) rest)
   | repeatPart (index : Nat) (page : UploadPage) (ok : RosterAssembly.repeatPage stored index page = true) :
       Step paged (.uploading stored rest) (.uploading stored rest)
@@ -218,16 +244,16 @@ private theorem cancelled_outcomes (gs : List Goal) (h : gs.count .deliver = 0) 
 
 private def coherent : Board → Prop
   | .intake _ | .wrap _ | .received | .racing _ | .replacement .. => True
-  | .uploading stored rest => 0 < (pageGoals (stored ++ rest)).count .deliver
+  | .uploading stored rest => 0 < (pageGoals (stored ++ rest)).count .deliver ∧ Ordered (stored ++ rest)
   | .review gs _ => 0 < gs.count .deliver
   | .transfer gs s => 0 < gs.count .deliver ∧ GroupPushRecovery.Reachable s
 
 private theorem coherent_step (h : Step paged s t) (hs : coherent s) : coherent t := by
   cases h with
   | openPlan _ live _ => exact live
-  | startUpload => exact hs
+  | startUpload _ _ sorted => exact ⟨hs, sorted⟩
   | storePart => simpa [coherent, List.append_assoc] using hs
-  | claimUpload => exact ⟨by simpa [coherent] using hs, .initial⟩
+  | claimUpload => exact ⟨by simpa using hs.1, .initial⟩
   | reserve => exact ⟨hs, .initial⟩
   | transport op ok => exact ⟨hs.1, GroupPushRecovery.transfer_reachable hs.2 op ok⟩
   | applyReceived ok => exact ⟨by decide, GroupPushRecovery.transfer_reachable
@@ -267,16 +293,18 @@ private theorem finish_transfer (gs : List Goal) (h : GroupPushRecovery.Reachabl
 
 /-- Any whole-page prefix of the frozen payload can be persisted. The
 remaining pages keep the original Count even when earlier pages were short. -/
-theorem send_prefix (stored front suffix : List UploadPage) :
+theorem send_prefix (stored front suffix : List UploadPage) (sorted : Ordered (stored ++ front ++ suffix)) :
     Path (Step paged) (.uploading stored (front ++ suffix)) (.uploading (stored ++ front) suffix) := by
   induction front generalizing stored with
   | nil => simp; exact .nil _
   | cons page rest ih =>
+    have ord := ordered_front (stored ++ [page]) (rest ++ suffix) (by simpa [List.append_assoc] using sorted)
     have ok := (RosterAssembly.append_page_iff stored.length stored.length
-      (stored.length + (page :: (rest ++ suffix)).length) true).mpr ⟨rfl, by simp, rfl⟩
-    exact .cons (.storePart _ ok) (by simpa using ih (stored ++ [page]))
+      (stored.length + (page :: (rest ++ suffix)).length) (decide (Ordered (stored ++ [page])))).mpr ⟨rfl, by simp, decide_eq_true ord⟩
+    exact .cons (.storePart _ ok) (by simpa using ih (stored ++ [page]) (by simpa [List.append_assoc] using sorted))
 
-private theorem finish_upload (stored rest : List UploadPage) (live : 0 < (pageGoals (stored ++ rest)).count .deliver) :
+private theorem finish_upload (stored rest : List UploadPage) (live : 0 < (pageGoals (stored ++ rest)).count .deliver)
+    (sorted : Ordered (stored ++ rest)) :
     CanFinish paged (.uploading stored rest) := by
   obtain ⟨n, hn⟩ : ∃ n, (pageGoals (stored ++ rest)).count .deliver = n+1 := ⟨_, (Nat.sub_add_cancel live).symm⟩
   have ok := hn ▸ (count_checked n).2
@@ -284,7 +312,7 @@ private theorem finish_upload (stored rest : List UploadPage) (live : 0 < (pageG
   have ready : RosterAssembly.claimReady true (!(stored ++ rest).isEmpty) true true true = true := by
     simpa [RosterAssembly.complete_claim] using nonempty
   have send : Path (Step paged) (.uploading stored rest) (.uploading (stored ++ rest) []) := by
-    simpa using (send_prefix (paged := paged) stored rest [])
+    simpa using (send_prefix (paged := paged) stored rest [] (by simpa using sorted))
   exact before (send.append (.cons (.claimUpload ready ok) (.nil _))) (finish_transfer _ .initial)
 
 private theorem finish_review (gs : List Goal) (q : Review) (live : 0 < gs.count .deliver)
@@ -297,8 +325,8 @@ by
     · exact before (.cons (.reserve small reserve) (.nil _)) (finish_transfer gs .initial)
     · let ps := singlePages gs 0
       have same : pageGoals ps = gs := single_goals gs 0
-      have start := @Step.startUpload paged ps (limit.resolve_left small) (same ▸ small)
-      exact same ▸ before (.cons start (.nil _)) (finish_upload [] ps (by simpa [same] using live))
+      have start := @Step.startUpload paged ps (limit.resolve_left small) (same ▸ small) (single_order gs 0).1
+      exact same ▸ before (.cons start (.nil _)) (finish_upload [] ps (by simpa [same] using live) (single_order gs 0).1)
   have closedPath := before (.cons (.seal review_checked.2.2) (.nil _)) sealedPath
   have publishedPath := before (.cons (.close close) (.nil _)) closedPath
   cases q with
@@ -339,7 +367,7 @@ theorem every_reachable_board_can_finish (gs : List Goal) (limit : Goal.deliver 
   have h : coherent s := coherent_path p trivial
   suffices CanFinish paged s by simpa [CanFinish, eq] using this
   cases s with
-  | uploading stored rest => exact finish_upload stored rest h
+  | uploading stored rest => exact finish_upload stored rest h.1 h.2
   | received =>
     let applied := {oldIntent with targetAdvanced := true}
     have push : Step paged .received (.transfer handoffRoster applied) := .applyReceived (by decide +kernel)

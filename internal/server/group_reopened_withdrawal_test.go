@@ -159,6 +159,10 @@ func checkReopenedGroupDelivery(t *testing.T, cut string) {
 	closeNABatchOverHTTP(t, p, "reopened-batch", cwd, coordTarget, &holder)
 	req, lease := claimGroupCoordinator(t, p, group, []string{oldID, peer.taskID})
 	in := groupDeliverInput(t, p, group, req.ExecutionID, "reopen-delivery", coordBase, coordTarget, []groupDeliveryMember{{taskID: oldID, done: true}, peer})
+	contributor := in.Members[1]
+	if cut == "reuse with retired pointer" {
+		slices.Reverse(in.Members)
+	}
 	grant, err := p.ClaimIntegration(ctx, "reopen", in, client.Claim{Generation: lease.Claim.Generation, Token: lease.Token})
 	if err != nil {
 		t.Fatalf("cannot deliver reopened group: %v", err)
@@ -168,7 +172,6 @@ func checkReopenedGroupDelivery(t *testing.T, cut string) {
 	if err != nil || receipt.Phase != "integrated" {
 		t.Fatalf("missing receipt: %s %v", receipt.Phase, err)
 	}
-	contributor := in.Members[1]
 	wrap := wrapUpRound(t, p, contributor, receipt, "reopened-wrap")
 	prepared, err := p.DispatchAction(ctx, "", peer.taskID, "prepare", api.DispatchCommand{Input: &wrap, CardRevision: contributor.Revision}, holder)
 	if err != nil {
