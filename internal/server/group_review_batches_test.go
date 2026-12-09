@@ -70,7 +70,26 @@ func TestGroupDeliveryAfterTwoBatchesAndTwoReworkRounds(t *testing.T) {
 	checkOpen(last.Input.Commit)
 	clean := w.finalize(w.prepare(last), cleanReviewReport)
 	publishAssigned(t, w, clean, map[string][]string{})
-	w.closeBatch(batch.BatchID, map[string]board.ReviewRoleConclusion{"PMQA": {RunID: clean.RunID, PassedAt: clean.Commit, Basis: "both members fixed the findings"}})
+	roles := map[string]board.ReviewRoleConclusion{"PMQA": {RunID: clean.RunID, PassedAt: clean.Commit, Basis: "both members fixed the findings"}}
+	if _, err := w.coordinator.ReviewAggregate(ctx, "", batch.BatchID, w.proof()); err != nil {
+		t.Fatal(err)
+	}
+	view := w.batchView(batch.BatchID)
+	request := board.ReviewCloseRequest{BatchID: batch.BatchID, ExpectedRevision: view.Batch.Revision,
+		ViewHash: board.ReviewViewDigest(view), Author: "coordinator", Roles: roles}
+	edges, _, err := board.ReviewClosureEdges(view, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := board.ReviewGitEvidence{CWD: "project:" + w.coordinator.ID(), Head: clean.Commit,
+		VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges}
+	for _, old := range []string{shared.RunID, next.Input.RunID} {
+		request.Roles = map[string]board.ReviewRoleConclusion{"PMQA": {RunID: old, PassedAt: clean.Commit, Basis: "same current target"}}
+		_, err := w.coordinator.ReviewClose(ctx, "", map[string]any{"request": request, "evidence": evidence}, w.proof())
+		requireMessageParts(t, err, api.CodeBoardRejected, []string{"old role conclusion selected"}, nil)
+	}
+	checkOpen(clean.Commit)
+	w.closeBatch(batch.BatchID, roles)
 	seal := board.ReviewPlanExtension{PlanID: plan.PlanID, ExpectedRevision: readPlan(t, w.coordinator, plan.PlanID).Revision, Seal: true, Author: "coordinator", Basis: "all batches passed"}
 	if _, err := w.coordinator.ReviewAction(ctx, "", "extend-plan", seal, w.proof()); err != nil {
 		t.Fatal(err)

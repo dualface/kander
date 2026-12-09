@@ -8,6 +8,7 @@ import KanderFormal.Proofs.Example
 import KanderFormal.Proofs.ReviewObligation
 import KanderFormal.Proofs.ReviewPlan
 import KanderFormal.Proofs.ReviewCopyProgress
+import KanderFormal.Proofs.ReviewConclusion
 import KanderFormal.Proofs.ReviewReclaimCycle
 import KanderFormal.Proofs.CardLifecycle
 import KanderFormal.Proofs.ExecutionLedger
@@ -371,6 +372,8 @@ def memberEvents : List Event :=
     rcf 0 2 true 2 true 1 ]
 
 def entries : List Entry := journalReplayEntries ++ rosterAssemblyEntries ++ completionEvidenceEntries ++ coordinatorEvidenceEntries ++ planEvidenceEntries ++ memberDeliveryEntries ++ [
+  { machine := Machines.ReviewConclusion.machine, source := "KanderFormal/Machines/ReviewConclusion.lean"
+    vectors := { depth := 1, paramSets := [[]], natDomain := [] }, theorems := Proofs.ReviewConclusion.audited },
   { machine := Machines.ReviewAdvance.reviewAdvanceMachine, source := "KanderFormal/Machines/ReviewAdvance.lean"
     vectors := { depth := 1, paramSets := [[("maxWord", 2)]], natDomain := [0, 1, 2] }
     theorems := [``Proofs.ReviewAdvanceEvidence.wellTyped, ``Proofs.ReviewAdvanceEvidence.reachable_inv,
