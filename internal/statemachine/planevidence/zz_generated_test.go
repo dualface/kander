@@ -301,6 +301,20 @@ var vectorEvents = []Event{
 	RetargetCAS{PreviousBase: true, PreviousTarget: true, PlanBase: false, PlanTarget: true},
 	RetargetCAS{PreviousBase: true, PreviousTarget: true, PlanBase: true, PlanTarget: false},
 	RetargetCAS{PreviousBase: true, PreviousTarget: true, PlanBase: true, PlanTarget: true},
+	PlanPredecessor{First: false, Empty: false, SamePrevious: false},
+	PlanPredecessor{First: false, Empty: false, SamePrevious: true},
+	PlanPredecessor{First: false, Empty: true, SamePrevious: false},
+	PlanPredecessor{First: false, Empty: true, SamePrevious: true},
+	PlanPredecessor{First: true, Empty: false, SamePrevious: false},
+	PlanPredecessor{First: true, Empty: false, SamePrevious: true},
+	PlanPredecessor{First: true, Empty: true, SamePrevious: false},
+	PlanPredecessor{First: true, Empty: true, SamePrevious: true},
+	NewFinding{PreviouslyReported: false},
+	NewFinding{PreviouslyReported: true},
+	LineageIdentity{SameRun: false, AlreadyUsed: false},
+	LineageIdentity{SameRun: false, AlreadyUsed: true},
+	LineageIdentity{SameRun: true, AlreadyUsed: false},
+	LineageIdentity{SameRun: true, AlreadyUsed: true},
 	NewBatch{ValidID: false, Duplicate: false, Targets: false},
 	NewBatch{ValidID: false, Duplicate: false, Targets: true},
 	NewBatch{ValidID: false, Duplicate: true, Targets: false},
@@ -457,6 +471,12 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("appendBinding", "validID", vectortest.Bool(ev.ValidID), "targets", vectortest.Bool(ev.Targets), "predecessor", vectortest.Bool(ev.Predecessor))
 	case RetargetCAS:
 		return vectortest.Event("retargetCAS", "previousBase", vectortest.Bool(ev.PreviousBase), "previousTarget", vectortest.Bool(ev.PreviousTarget), "planBase", vectortest.Bool(ev.PlanBase), "planTarget", vectortest.Bool(ev.PlanTarget))
+	case PlanPredecessor:
+		return vectortest.Event("planPredecessor", "first", vectortest.Bool(ev.First), "empty", vectortest.Bool(ev.Empty), "samePrevious", vectortest.Bool(ev.SamePrevious))
+	case NewFinding:
+		return vectortest.Event("newFinding", "previouslyReported", vectortest.Bool(ev.PreviouslyReported))
+	case LineageIdentity:
+		return vectortest.Event("lineageIdentity", "sameRun", vectortest.Bool(ev.SameRun), "alreadyUsed", vectortest.Bool(ev.AlreadyUsed))
 	case NewBatch:
 		return vectortest.Event("newBatch", "validID", vectortest.Bool(ev.ValidID), "duplicate", vectortest.Bool(ev.Duplicate), "targets", vectortest.Bool(ev.Targets))
 	case VoidPredecessor:

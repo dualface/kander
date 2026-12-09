@@ -67,6 +67,11 @@ def planEvidenceMachine : Machine where
       (.and (a "validID") (.and (a "targets") (a "predecessor"))),
     guardEvent "retargetCAS" ["previousBase", "previousTarget", "planBase", "planTarget"]
       (.and (a "previousBase") (.and (a "previousTarget") (.and (a "planBase") (a "planTarget")))),
+    guardEvent "planPredecessor" ["first", "empty", "samePrevious"]
+      (.ite (a "first") (a "empty") (a "samePrevious")),
+    guardEvent "newFinding" ["previouslyReported"] (.not (a "previouslyReported")),
+    guardEvent "lineageIdentity" ["sameRun", "alreadyUsed"]
+      (.and (a "sameRun") (.not (a "alreadyUsed"))),
     guardEvent "newBatch" ["validID", "duplicate", "targets"]
       (.and (a "validID") (.and (.not (a "duplicate")) (a "targets"))),
     guardEvent "voidPredecessor" ["found", "samePlan", "sameBase"]

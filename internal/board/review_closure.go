@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewobligation"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 )
@@ -224,12 +225,12 @@ func validateFindingLineage(tx *Transaction, run ReviewRun, f ReviewFindings) er
 	seen := map[string]bool{}
 	for _, item := range f.all() {
 		if item.Lineage == nil {
-			if previousItems[item.ID] {
+			if !allowsPlanEvidence(planevidence.NewFinding{PreviouslyReported: previousItems[item.ID]}) {
 				return reviewError("reused finding ID requires explicit lineage")
 			}
 			continue
 		}
-		if item.Lineage.RunID != run.PreviousRunID || seen[item.Lineage.key()] {
+		if !allowsPlanEvidence(planevidence.LineageIdentity{SameRun: item.Lineage.RunID == run.PreviousRunID, AlreadyUsed: seen[item.Lineage.key()]}) {
 			return reviewError("finding lineage must reference unique immediate predecessor item")
 		}
 		seen[item.Lineage.key()] = true

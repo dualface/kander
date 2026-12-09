@@ -71,6 +71,15 @@ theorem obligations_after_exit (working review : Bool) :
     accepts "takesObligations" [true, working, review] = false := by
   cases working <;> cases review <;> rfl
 
-def audited := [``reachable_inv, ``wellTyped, ``delivered_peer, ``live_peer, ``cycle_error, ``seal_needed, ``pending_blocks, ``batch_void_and_target, ``withdrawal_still_owed, ``missing_conclusion, ``matching_conclusion, ``active_uncovered, ``member_free, ``retarget_snapshot, ``obligations_after_exit]
+theorem plan_predecessor (first empty same : Bool) :
+    accepts "planPredecessor" [first, empty, same] = (if first then empty else same) := by
+  cases first <;> cases empty <;> cases same <;> decide
+
+theorem finding_source (prior same seen : Bool) :
+    accepts "newFinding" [prior] = !prior ∧
+    accepts "lineageIdentity" [same, seen] = (same && !seen) := by
+  cases prior <;> cases same <;> cases seen <;> decide
+
+def audited := [``plan_predecessor, ``finding_source, ``reachable_inv, ``wellTyped, ``delivered_peer, ``live_peer, ``cycle_error, ``seal_needed, ``pending_blocks, ``batch_void_and_target, ``withdrawal_still_owed, ``missing_conclusion, ``matching_conclusion, ``active_uncovered, ``member_free, ``retarget_snapshot, ``obligations_after_exit]
 
 end KanderFormal.Proofs.PlanEvidence

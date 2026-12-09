@@ -394,6 +394,7 @@ func dropPlanBatches(tx *Transaction, pk *planKernel, p *ReviewPlan, ids []strin
 		}
 	}
 	keep := len(p.Batches) - n
+	reviewed, advanced := false, false
 	if trailing {
 		for i, pb := range tail {
 			var b ReviewBatch
@@ -404,12 +405,30 @@ func dropPlanBatches(tx *Transaction, pk *planKernel, p *ReviewPlan, ids []strin
 			if !ok {
 				return reviewError("planned batch missing")
 			}
-			if at := keep + i; pk.state.Closed[at] || pk.state.Touched[at] {
+			at := keep + i
+			if pk.state.Touched[at] && !pk.state.Closed[at] {
+				// On this recovery path an advance is evidence, but carries no verdict.
+				if len(b.Advances) == 0 {
+					reviewed = true
+				} else {
+					advanced = true
+					runs, err := batchRuns(tx, b)
+					if err != nil {
+						return err
+					}
+					reviewed = reviewed || len(runs) != 0
+				}
+			}
+			if pk.state.Closed[at] || pk.state.Touched[at] {
 				refusal = firstError(refusal, reviewError("drop_batches accepts only a batch with no run: "+pb.BatchID))
 			}
 		}
 	}
-	if !pk.step(reviewplan.Drop{N: uint64(n), Cas: true, Trailing: trailing}) {
+	drop := reviewplan.Drop{N: uint64(n), Cas: true, Trailing: trailing}
+	if advanced {
+		drop.WithoutRuns, drop.RetainRoles = !reviewed, decision == ""
+	}
+	if !pk.step(drop) {
 		return firstError(refusal, reviewError("drop_batches refused"))
 	}
 	var before, after []*memberKernel
