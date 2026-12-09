@@ -155,7 +155,7 @@ The [production workflow entry inventory](workflow-entry-coverage.md) traces ser
 - **Trusted:** the Lean 4 kernel and the statement of each theorem. The theorems are about the semantics in `Semantics.lean`.
 - **Not proved, compensated:** the generators (Go emitter, test emitter, vector emitter) are ordinary Lean programs without a correctness proof. The differential vectors check the generated Go against the Lean semantics on every event sequence within the registered bounds, and the freshness check ensures the checked-in Go is exactly what the current definitions produce. Behavior outside the bounds relies on the emitter mirroring the semantics construct by construct.
 - **Covered by refinement tests:** the correspondence between a hand-written shell and its kernel. For a production entry that goes through a kernel, a refinement test asserts `projection(after write) = Step(projection(before write), event)` for an accepted event, and that the projection is unchanged for a refused one. Later cards write these tests per entry.
-- **Assumptions, not proved:** M13 (board multi-file transactions, revisions, and form migration recovery) and the file operations of M14 (archive evidence cleanup) are treated as file-system level assumptions. The eligibility and dependency-closure decisions of M14 use the generated completion evidence kernel. Eventual completion under fair scheduling, failures and recovery remains open.
+- **Storage assumptions.** The M13 journal kernel governs ordinary file, entry and revision replay. Its proofs assume exclusive access, accurate byte observations and successful atomic filesystem operations during the final attempt. Form migration, committing and partitioning the journal, and the file operations of M14 remain filesystem-level assumptions. The M14 eligibility and dependency decisions use the completion evidence kernel. Eventual completion under fair scheduling, failures and recovery remains open.
 
 ### Normal group delivery
 
@@ -287,6 +287,77 @@ The hand-written shell is `internal/board/review_kernel.go`: it projects the pla
 The differential vectors of both machines use an explicit alphabet and depth 5: the full alphabet of every Boolean fact combination is too large to walk, and depth 5 keeps the replay within a few seconds.
 
 Background: the TLA+ and Python prototype `experiments/review-obligations/` explored these obligations with bounded model checking. It is replaced by the machines above and removed; its counterexample and witness traces are Lean theorems now.
+
+## Ordinary journal replay (M13)
+
+`JournalReplay.prepared_stages_can_finish` evaluates the continuation over
+finite lists of staged files, created or moved entries, and versions. A file
+may still contain its original bytes, already contain the staged bytes, or
+have moved with its enclosing card. The model distinguishes missing files
+from files containing zero bytes. A repeated file pass preserves the completed
+images. A present source that differs from both the old and new bytes causes
+a conflict. The earlier files in the same pass may already have been written.
+A replay at the requested revision must observe the same operation ID.
+
+`JournalPrefix.reachable_finishes` starts at the prepared record, visits files
+and entries in producer order and allows any pending version key to be written
+next. A file associated with a renamed entry moves with that entry. A receipt
+has no owning rename. After any finite prefix, including repeated interruptions,
+the generated decisions admit a suffix to commit. `same_publication` and
+`completed_replay_idempotent` give the same final bytes, locations, versions and
+operation IDs on subsequent passes. The model represents the committed marker
+as one atomic step.
+
+The file list assumes distinct logical paths. Both card and group staging
+reject repeated paths when constructing the redo record. The path model in `JournalPaths` writes exact bytes at a column,
+entry basename and suffix, then renames the whole subtree. For any split of
+the ordered moves, `file_image_at_entry_cut` derives the written or relocated
+file observation from these effects and the unique names in the producer
+record. `producer_text` derives the final entry document from the original
+bytes and staged writes. The create, rename and version lemmas apply the
+recovery guards to those reads. Reading a control receipt after a card rename
+returns its originally staged bytes. Go supplies safe paths, locks, initial
+bytes, distinct writes and unoccupied destinations. `JournalDisk.disk_prefix_finishes` connects these writes to one production-ordered
+cut. The durable relation updates the addressed file map, creates the document
+or moves the entire entry, and writes the version selected by its task key. Each
+transition checks the generated decision against the addressed bytes. An absent
+version file decodes to revision zero and an empty operation ID. Every reachable
+disk agrees with its cut and has a suffix to the same committed image, including
+the receipt. `JournalRescan.every_restart_finishes` first rechecks the disk
+prefix in publication order. Version preflight decodes missing files, checks
+the operation ID and rejects duplicate homes across the seven columns and both
+card shapes. A file already moved is read at its recorded destination. Earlier
+entry renames and already-written versions must pass their read-only checks.
+The remaining guarded writes then reach the original committed image. Two
+negative theorems reject a wrong version owner and an altered file in the
+visited prefix. The model assumes the Go stat observations match these names,
+including an empty newly created directory. The theorem allows any order of the versions. It covers ordinary prepared
+records through the last version write. Directory creation, filesystem
+atomicity, the committed journal marker, journal partitioning, migrations
+and the server's availability during recovery lie outside this theorem.
+
+`TestJournalReplayAcrossMemberMoves` interrupts a transaction generated by the
+board at five publication boundaries and checks the moved cards, binary data,
+frozen contracts and both versions. Its recovery pass reads the serialized
+record and stops at a second, later boundary before restart completes it.
+`TestJournalMovesTwoMembersWithOriginalReceipt` stages two relocations and
+the production response receipt in one journal. It stops after preparation, the first file write, the first rename, the first
+version write and the committed marker in separate runs. It checks the moved
+documents, both revisions, the pending or completed receipt bytes, and two
+replays of the original key after reopening. `TestNewCardDocumentBeforeFirstVersion`
+reopens a prepared creation after the document write and before its first
+version file, then checks the original creation response and revision one.
+`TestJointReviewReceiptAcrossJournalCuts` uses the two-holder review endpoint,
+which stages both members and the real HTTP response. It checks the raw
+persisted prefix, restarts the service, and submits the same request twice.
+The prepared case interrupts the first recovery with a conflicting image before
+reopening. Review updates both cards in place. The board move fixture tests
+the additional directory-rename stage.
+`TestJournalReplayConflictOrder` checks the first incompatible file, the
+preceding writes, the untouched suffix and the unordered version preflight.
+`TestJournalReplayLegacyRelocation` loads prepared records from a flat-card
+layout. `TestBoardPublicationRecoversInProcess` checks when a client with the
+original idempotency key can read its receipt across an interrupted write.
 
 ## Card Lifecycle, Execution Ownership, and Server Claims (M1, M2)
 
@@ -749,7 +820,7 @@ M1 to M14 are the machines of `20261103-state-machine-simplification-audit-task`
 | M10 | Review plan, cycle binding, unplanned batch admission | Proved and generated: `reviewplan`, `reviewobligation` (A, `20261114-formal-review-obligations-task`) |
 | M11 | Review obligations: new cycle, drop, reset | Proved and generated: `reviewobligation` (A, `20261114-formal-review-obligations-task`) |
 | M12 | Coordinator authority, mirror, recovery, Git witnesses | Proved and generated: `coordinator`, `coordmember`, `wrapupwitness` (C, `20261116-formal-coordinator-task`) |
-| M13 | Board multi-file transactions, revisions, form migration recovery | Assumption, not proved |
+| M13 | Board multi-file transactions, revisions, form migration recovery | Ordinary replay decisions and conditional completion of the file, entry and version stages are proved by JournalReplay. Durability, directory and form migration, partitioning and recovery of the surrounding service remain assumptions. |
 | M14 | Archive evidence cleanup | Retention guards and reachability proved. Filesystem visibility, locks and replay remain assumptions. |
 | v2 server group leases (`internal/server/group_leases.go`, `group_observation.go`, `groups.go`, `group_recovery.go`) | Group coordination leases | Proved and generated: `servergrouplease`, and the `audit` event of `serverclaim` (D1, `20261117-formal-server-group-lease-task`) |
 | v2 server integration operation (`internal/server/integration*.go`) | Group integration | Proved and generated: `serverintegration` (D4, `20261117-formal-server-integration-task`) |

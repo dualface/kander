@@ -46,14 +46,15 @@ func (l *lockedBuffer) String() string {
 func startLogged(t *testing.T, c *clock) (*fixture, *lockedBuffer) {
 	t.Helper()
 	logs := &lockedBuffer{}
+	dir := t.TempDir()
 	s, err := server.Open(server.Options{
-		DataDir: t.TempDir(), TTL: 90 * time.Second, RenewInterval: 15 * time.Second, Now: c.now,
+		DataDir: dir, TTL: 90 * time.Second, RenewInterval: 15 * time.Second, Now: c.now,
 		Logger: slog.New(slog.NewTextHandler(logs, nil)), Version: "test",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{t: t, dir: "", clock: c, srv: s, http: httptest.NewServer(s.IndexDifferentialHandler(t))}
+	f := &fixture{t: t, dir: dir, clock: c, srv: s, http: httptest.NewServer(s.IndexDifferentialHandler(t))}
 	t.Cleanup(f.stop)
 	return f, logs
 }
