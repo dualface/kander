@@ -84,7 +84,7 @@ type coordWorld struct {
 	logs        *lockedBuffer
 	coordinator *client.Project
 	hosts       [2]*client.Project
-	tasks       [2]string
+	tasks       []string
 	grants      [2]api.ClaimGrant
 	lease       api.GroupGrant
 	request     api.GroupClaim
@@ -99,7 +99,7 @@ func newCoordWorld(t *testing.T, mutate ...func(*worldSpec)) *coordWorld {
 	c := &clock{}
 	c.at.Store(time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC).UnixNano())
 	f, logs := startLogged(t, c)
-	w := &coordWorld{t: t, f: f, logs: logs, coordinator: f.project("coordinator"), hosts: [2]*client.Project{f.project("host-a"), f.project("host-b")}}
+	w := &coordWorld{t: t, f: f, logs: logs, tasks: make([]string, 2), coordinator: f.project("coordinator"), hosts: [2]*client.Project{f.project("host-a"), f.project("host-b")}}
 	slugs := [2]string{"coord-one", "coord-two"}
 	var grouped []string
 	for i := range w.tasks {

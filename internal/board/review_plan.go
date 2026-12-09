@@ -421,9 +421,15 @@ func readTaskPlan(tx *Transaction, id string) (p ReviewPlan, exists bool, err er
 	if !ValidReviewID(pointer.PlanID) {
 		return p, true, reviewError("plan pointer")
 	}
-	found, e := readReviewJSON(tx, planName(pointer.PlanID), &p)
-	if e != nil {
-		return p, true, e
+	var found bool
+	if tx.reviewReads != nil {
+		p, found = tx.reviewReads.plans[pointer.PlanID]
+	}
+	if !found {
+		found, err = readReviewJSON(tx, planName(pointer.PlanID), &p)
+		if err != nil {
+			return p, true, err
+		}
 	}
 	retired := retiredPlanInstance(p, found, id, pointer.PlanID)
 	if retired {
@@ -440,6 +446,9 @@ func readTaskPlan(tx *Transaction, id string) (p ReviewPlan, exists bool, err er
 	if !found || p.Schema != 1 || p.PlanID != pointer.PlanID || !containsID(p.TaskIDs, id) {
 		return p, true, reviewError("missing/invalid plan")
 	}
+	if tx.reviewReads != nil {
+		tx.reviewReads.plans[p.PlanID] = p
+	}
 	return
 }
 func verifyPlanCopies(tx *Transaction, p ReviewPlan) error {
@@ -453,6 +462,7 @@ func verifyPlanCopiesFor(tx *Transaction, p ReviewPlan, currentCycle bool) error
 	}) {
 		return reviewError("plan schema")
 	}
+	expectedCopy := reviewJSON(p)
 	for _, id := range p.TaskIDs {
 		excluded, err := memberExcluded(tx, id)
 		if err != nil {
@@ -484,7 +494,7 @@ func verifyPlanCopiesFor(tx *Transaction, p ReviewPlan, currentCycle bool) error
 			if err != nil {
 				return err
 			}
-			if text != reviewJSON(p) {
+			if text != expectedCopy {
 				return reviewError("plan copy mismatch: " + id)
 			}
 		}

@@ -52,8 +52,7 @@ func (p *project) taskIntegration(task string) (api.Integration, error) {
 	if !found {
 		return api.Integration{}, apiError(api.CodeNotFound, "task has no execution integration")
 	}
-	var value api.Integration
-	found, err = readJSON(p.root, taskIntegrationName(id, claim.Generation), &value)
+	value, found, err := p.readMemberReceipt(id, claim.Generation)
 	if err != nil {
 		return value, err
 	}
@@ -90,8 +89,7 @@ func (p *project) completionIntegration(tx *board.Transaction, task string, gene
 	if notApplicable {
 		return api.Integration{Phase: "not-applicable"}, nil
 	}
-	var value api.Integration
-	found, err := readJSON(p.root, taskIntegrationName(task, generation), &value)
+	value, found, err := p.readMemberReceipt(task, generation)
 	if err == nil && !found {
 		err = apiError(api.CodeNotFound, "task generation has no published final integration")
 	}

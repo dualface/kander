@@ -82,7 +82,19 @@ func batchesEmptyRange(batches []ReviewPlanBatch) bool {
 // plan exists so the server can explain concrete next steps without changing
 // the error.
 func IntegrationReview(tx *Transaction, id string) (ReviewProgress, error) {
-	progress, err := validateTaskReview(tx, id, true)
+	return integrationReview(tx, id, nil)
+}
+
+// GroupIntegrationReview returns the per-member gate for one read-only pass
+// over a frozen roster under IntegrationScope. Discard it before any mutation.
+func GroupIntegrationReview(tx *Transaction) func(string) (ReviewProgress, error) {
+	tx = tx.reviewReadView()
+	closedPlans := make(map[string]ReviewProgress)
+	return func(id string) (ReviewProgress, error) { return integrationReview(tx, id, closedPlans) }
+}
+
+func integrationReview(tx *Transaction, id string, closedPlans map[string]ReviewProgress) (ReviewProgress, error) {
+	progress, err := validateReviewMember(tx, id, true, false, closedPlans)
 	if progress.Status == "excluded" {
 		return progress, err
 	}

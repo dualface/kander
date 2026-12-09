@@ -76,9 +76,22 @@ func (p *project) stageIntegration(tx *board.Transaction, previous *integrationR
 	if err := stageJSON(tx, filepath.Join("integrations", next.Value.ID, "executions", next.Value.Request.ExecutionID+".json"), next.Value); err != nil {
 		return err
 	}
+	var memberReceipt any = next.Value
+	if next.Value.Phase == "integrated" && next.Value.Request.Purpose == "deliver" && len(next.Value.Request.Members) > api.RosterPartLimit {
+		hash, err := payloadDigest(next.Value)
+		if err != nil {
+			return err
+		}
+		ref := integrationReceiptRef{Digest: hash, TargetRef: next.Value.Request.TargetRef, ExecutionID: next.Value.Request.ExecutionID,
+			Generation: next.Value.Generation, Revision: next.Value.Revision}
+		if err := stageJSON(tx, ref.name(), next.Value); err != nil {
+			return err
+		}
+		memberReceipt = memberReceiptLink{Receipt: &ref}
+	}
 	for _, member := range next.Value.Request.Members {
 		if workflow.Allows(memberdelivery.ReceiptMember{Integrated: next.Value.Phase == "integrated", Deliver: next.Value.Request.Purpose == "deliver", Named: member.DeliveryCommit != ""}) {
-			if err := stageJSON(tx, "task-integrations/"+member.TaskID+"/"+strconv.FormatUint(member.Generation, 10)+".json", next.Value); err != nil {
+			if err := stageJSON(tx, "task-integrations/"+member.TaskID+"/"+strconv.FormatUint(member.Generation, 10)+".json", memberReceipt); err != nil {
 				return err
 			}
 		}
@@ -148,6 +161,9 @@ func (p *project) claimIntegration(scope receiptScope, id string, input api.Inte
 			}
 			switch {
 			case !ticket:
+				if len(input.Members) > api.RosterPartLimit && input.GroupID != "" {
+					return apiError(api.CodeRosterObservationExpired, "integration roster requires a fresh target observation")
+				}
 				return apiError(api.CodeEvidenceIncomplete, "integration target observation expired or changed")
 			case guardErr != nil:
 				return guardErr
@@ -221,6 +237,12 @@ func (p *project) integrationAction(scope receiptScope, id string, input api.Int
 	defer p.unlockBoard()
 	operation := "integration-action:" + id
 	return p.idempotent(scope, operation, input, func() outcome {
+		confirm := integrationConfirmReceipt(scope, id, h, input)
+		if input.Action == "confirm" {
+			if out, found := p.replayIntegrationConfirm(confirm, input, id, h); found {
+				return out
+			}
+		}
 		release := input.Action == "release"
 		lease := p.integrationHolder
 		if release {
@@ -293,6 +315,11 @@ func (p *project) integrationAction(scope receiptScope, id string, input api.Int
 			if err := p.stageIntegration(tx, &record, next); err != nil {
 				return err
 			}
+			if input.Action == "confirm" {
+				if err := p.stageOperationReceipt(tx, confirm, confirmIntegrationOperation, confirmMaterial(input), next.Value); err != nil {
+					return err
+				}
+			}
 			return p.stageOperationReceipt(tx, scope, operation, input, next.Value)
 		}, board.TransactionExtension{After: guard})
 		if err == nil {
@@ -303,6 +330,7 @@ func (p *project) integrationAction(scope receiptScope, id string, input api.Int
 }
 func (s *Server) integrationRoutes(mux *routeTable) {
 	const base = "/api/v1/projects/{project}/integrations/{integration}"
+	s.integrationRosterRoutes(mux, base)
 	s.projectRoute(mux, "GET "+base, func(p *project, r *http.Request) outcome {
 		value, err := p.integrationView(r.PathValue("integration"))
 		return result(http.StatusOK, value, err)
@@ -319,6 +347,9 @@ func (s *Server) integrationRoutes(mux *routeTable) {
 		var input api.IntegrationRequest
 		if err := decode(r, &input); err != nil {
 			return outcome{err: err}
+		}
+		if len(input.Members) > api.RosterPartLimit {
+			return outcome{err: apiError(api.CodeInvalidRequest, "integration requires a target, exact commits, fixed execution, decision and complete member set")}
 		}
 		return p.claimIntegration(scopeOf(r), r.PathValue("integration"), input, holderOf(r))
 	})

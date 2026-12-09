@@ -83,7 +83,8 @@ type Transaction struct {
 	record OperationRecord
 
 	// runs belongs to this locked transaction and its read-only views.
-	runs *reviewRunIndex
+	runs        *reviewRunIndex
+	reviewReads *lockedReviewReads
 }
 
 // WithTransaction commits all staged writes, or leaves a prepared recovery record
@@ -212,6 +213,11 @@ func (tx *Transaction) Snapshot(id string) (Snapshot, error) {
 	if !tx.owns(id) {
 		return Snapshot{}, kanbanError("board.transaction_invalid", id)
 	}
+	if tx.reviewReads != nil {
+		if cached, ok := tx.reviewReads.snapshots[id]; ok {
+			return cached, nil
+		}
+	}
 	b, _ := scanTargetsOnce(tx.root, []string{id})
 	e, err := Locate(b, id)
 	if err != nil {
@@ -236,7 +242,11 @@ func (tx *Transaction) Snapshot(id string) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
-	return Snapshot{Entry: e, Revision: v, Text: text, OperationID: last.OperationID, legacy: legacy}, nil
+	snapshot := Snapshot{Entry: e, Revision: v, Text: text, OperationID: last.OperationID, legacy: legacy}
+	if tx.reviewReads != nil {
+		tx.reviewReads.snapshots[id] = snapshot
+	}
+	return snapshot, nil
 }
 
 // Expect rejects stale revisions and states before staging a mutation.

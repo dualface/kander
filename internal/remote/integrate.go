@@ -102,6 +102,9 @@ func (s *Session) prepareIntegration(ctx context.Context, dir string, options In
 	return request, nil
 }
 func (s *Session) integrationScopeCurrent(ctx context.Context, input api.IntegrationRequest) (bool, error) {
+	if input.GroupID != "" && len(input.Members) > api.RosterPartLimit {
+		return s.rosterVersionsCurrent(ctx, input, false)
+	}
 	for _, member := range input.Members {
 		if input.Purpose != "deliver" && member.DeliveryCommit == "" {
 			continue
@@ -173,6 +176,7 @@ func (s *Session) Integrate(ctx context.Context, dir string, options Integration
 	// of passes while the target keeps moving says so; any other reason leaves
 	// the unresolved-integration error.
 	last := ""
+	refreshed := false
 	for range 3 {
 		var attempt *integrationAttempt
 		if len(state.Attempts) > 0 {
@@ -211,6 +215,20 @@ func (s *Session) Integrate(ctx context.Context, dir string, options Integration
 		}
 		knownClaim := attempt.Claimed
 		grant, err := s.Project.ClaimIntegration(ctx, attempt.Key, attempt.Request, *actor.Claim())
+		if api.IsCode(err, api.CodeRosterObservationExpired) && !refreshed {
+			refreshed = true
+			ok, refreshErr := s.refreshRosterObservation(ctx, dir, attempt)
+			if refreshErr != nil {
+				return api.Integration{}, refreshErr
+			}
+			attempt.Failed = !ok
+			if saveErr := storeIntegrationOperation(journal, &state); saveErr != nil {
+				return api.Integration{}, saveErr
+			}
+			if ok {
+				grant, err = s.Project.ClaimIntegration(ctx, attempt.Key, attempt.Request, *actor.Claim())
+			}
+		}
 		if err != nil {
 			if requestFailureKnown(err) {
 				attempt.Failed = true

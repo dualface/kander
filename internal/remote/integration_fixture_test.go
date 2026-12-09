@@ -79,6 +79,10 @@ func newIntegrationFixture(t *testing.T) *integrationFixture {
 }
 func newIntegrationGitFixture(t *testing.T) *integrationFixture {
 	t.Helper()
+	return newIntegrationGitFixtureWithHooks(t, server.Hooks{})
+}
+func newIntegrationGitFixtureWithHooks(t *testing.T, hooks server.Hooks) *integrationFixture {
+	t.Helper()
 	t.Setenv(remote.EnvExecutionID, "")
 	f := &integrationFixture{t: t, root: t.TempDir()}
 	// The tests must not read the developer's user-level or system-level Git
@@ -103,7 +107,7 @@ func newIntegrationGitFixture(t *testing.T) *integrationFixture {
 	f.commit = deliveryGit(t, f.first, "rev-parse", "HEAD")
 	var offset atomic.Int64
 	f.advanceClock = func(delta time.Duration) { offset.Add(int64(delta)) }
-	options := server.Options{Now: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }, DataDir: filepath.Join(f.root, "server"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	options := server.Options{Hooks: hooks, Now: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }, DataDir: filepath.Join(f.root, "server"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	srv, err := server.Open(options)
 	if err != nil {
 		t.Fatal(err)

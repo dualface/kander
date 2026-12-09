@@ -14,7 +14,7 @@ import (
 )
 
 func integrationIDs(input api.IntegrationRequest) ([]string, error) {
-	if !api.IntegrationTarget(input.TargetRef) || !api.CommitSHA(input.BaseCommit) || !api.CommitSHA(input.Commit) || input.ExpectedTarget != "" && !api.CommitSHA(input.ExpectedTarget) || !api.ValidIdentity(input.ExecutionID) || !api.ValidIdentity(input.ActorExecutionID) || strings.TrimSpace(input.Decision) == "" || len(input.Members) == 0 || len(input.Members) > 256 {
+	if !api.IntegrationTarget(input.TargetRef) || !api.CommitSHA(input.BaseCommit) || !api.CommitSHA(input.Commit) || input.ExpectedTarget != "" && !api.CommitSHA(input.ExpectedTarget) || !api.ValidIdentity(input.ExecutionID) || !api.ValidIdentity(input.ActorExecutionID) || strings.TrimSpace(input.Decision) == "" || len(input.Members) == 0 {
 		return nil, apiError(api.CodeInvalidRequest, "integration requires a target, exact commits, fixed execution, decision and complete member set")
 	}
 	if _, known := workflow.Purpose(input.Purpose); !known {
@@ -41,8 +41,8 @@ func integrationIDs(input api.IntegrationRequest) ([]string, error) {
 	}
 	ids := make([]string, 0, len(input.Members))
 	for _, member := range input.Members {
-		if canonical, err := board.NormalizeTaskID(member.TaskID); err != nil || canonical != member.TaskID || member.Revision == 0 || member.DeliveryCommit != "" && !api.CommitSHA(member.DeliveryCommit) {
-			return nil, apiError(api.CodeInvalidRequest, "invalid integration member")
+		if err := validIntegrationMember(member); err != nil {
+			return nil, err
 		}
 		ids = append(ids, member.TaskID)
 	}
@@ -54,6 +54,13 @@ func integrationIDs(input api.IntegrationRequest) ([]string, error) {
 		return nil, apiError(api.CodeEvidenceIncomplete, "several members require coordinator authority")
 	}
 	return ids, nil
+}
+
+func validIntegrationMember(member api.IntegrationMember) error {
+	if canonical, err := board.NormalizeTaskID(member.TaskID); err != nil || canonical != member.TaskID || member.Revision == 0 || member.DeliveryCommit != "" && !api.CommitSHA(member.DeliveryCommit) {
+		return apiError(api.CodeInvalidRequest, "invalid integration member")
+	}
+	return nil
 }
 
 func normalizedIntegrationEdges(edges []api.IntegrationEdge) []api.IntegrationEdge {
@@ -179,6 +186,7 @@ func (p *project) integrationFacts(tx *board.Transaction, input api.IntegrationR
 	}
 	purpose, _ := workflow.Purpose(input.Purpose)
 	var deliveries []string
+	review := board.GroupIntegrationReview(tx)
 	for _, member := range input.Members {
 		snapshot, err := tx.Snapshot(member.TaskID)
 		if err != nil {
@@ -197,7 +205,7 @@ func (p *project) integrationFacts(tx *board.Transaction, input api.IntegrationR
 		}
 		var progress board.ReviewProgress
 		if purpose == memberdelivery.PurposeDeliver {
-			progress, err = board.IntegrationReview(tx, member.TaskID)
+			progress, err = review(member.TaskID)
 			if err != nil {
 				return nameMember(member.TaskID, input.GroupID, progress, input.Commit, err)
 			}

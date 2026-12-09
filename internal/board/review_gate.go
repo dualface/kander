@@ -75,7 +75,15 @@ func reviewGateScope(root, id string, exclusive bool, warnings ...*WarningLog) (
 func validateTaskReview(tx *Transaction, id string, completion bool) (progress ReviewProgress, err error) {
 	return validateTaskReviewMode(tx, id, completion, false)
 }
-func validateTaskReviewMode(tx *Transaction, id string, completion, importHistory bool) (progress ReviewProgress, err error) {
+func validateTaskReviewMode(tx *Transaction, id string, completion, importHistory bool) (ReviewProgress, error) {
+	return validateReviewMember(tx, id, completion, importHistory, nil)
+}
+
+// A group delivery reads one locked board snapshot. A closed, nonhistorical
+// member establishes the plan-wide evidence for the remaining current members.
+// Each member must still enter the gate, be assigned and pass its own Done step.
+func validateReviewMember(tx *Transaction, id string, completion, importHistory bool, closedPlans map[string]ReviewProgress) (progress ReviewProgress, err error) {
+	tx = tx.reviewReadView()
 	progress.TaskID = id
 	s, err := tx.Snapshot(id)
 	if err != nil {
@@ -107,6 +115,15 @@ func validateTaskReviewMode(tx *Transaction, id string, completion, importHistor
 		}
 		return progress, nil
 	}
+	historical := HistoricalDelivery(s.Entry.State, s.Text)
+	if shared, ok := closedPlans[p.PlanID]; ok && !historical {
+		shared.TaskID = id
+		own, err := assignedReviewMember(tx, p, id, &shared)
+		if err != nil {
+			return shared, err
+		}
+		return finishReviewMember(shared, own, completion, historical)
+	}
 	if err = checkUnplannedReviewRunsMode(tx, p, importHistory); err != nil {
 		return progress, err
 	}
@@ -133,7 +150,6 @@ func validateTaskReviewMode(tx *Transaction, id string, completion, importHistor
 			progress.RebindCycles[member] = planCycle(card)
 		}
 	}
-	historical := HistoricalDelivery(s.Entry.State, s.Text)
 	if len(progress.RebindCycles) > 0 {
 		progress.Status = "requirements-needed"
 		if allowsPlanEvidence(planevidence.NeedsCurrentCycle{Completion: completion, Historical: historical}) {
@@ -192,16 +208,9 @@ func validateTaskReviewMode(tx *Transaction, id string, completion, importHistor
 			progress.NextActions = append(progress.NextActions, ReviewNextAction{Action: "append-required-batch", Role: role, RunIDs: []string{}, TaskID: member})
 		}
 	}
-	own, err := loadMemberKernel(tx, p, true, id, kernelBound(p))
+	own, err := assignedReviewMember(tx, p, id, &progress)
 	if err != nil {
 		return progress, err
-	}
-	covered, err := queryKernel(own, reviewobligation.Assigned)
-	if err != nil {
-		return progress, err
-	}
-	if !covered {
-		progress.Pending = append(progress.Pending, "unassigned-member")
 	}
 	previous, previousID := "", ""
 	for i, pb := range p.Batches {
@@ -335,6 +344,29 @@ func validateTaskReviewMode(tx *Transaction, id string, completion, importHistor
 		}
 		previous = b.TargetCommit
 	}
+	progress, err = finishReviewMember(progress, own, completion, historical)
+	if err == nil && closedPlans != nil && !historical && progress.Status == "closed" {
+		closedPlans[p.PlanID] = progress
+	}
+	return progress, err
+}
+
+func assignedReviewMember(tx *Transaction, p ReviewPlan, id string, progress *ReviewProgress) (*memberKernel, error) {
+	own, err := loadMemberKernel(tx, p, true, id, kernelBound(p))
+	if err != nil {
+		return nil, err
+	}
+	covered, err := queryKernel(own, reviewobligation.Assigned)
+	if err != nil {
+		return nil, err
+	}
+	if !covered {
+		progress.Pending = append(progress.Pending, "unassigned-member")
+	}
+	return own, nil
+}
+
+func finishReviewMember(progress ReviewProgress, own *memberKernel, completion, historical bool) (ReviewProgress, error) {
 	progress.Status = "closed"
 	if len(progress.Pending) > 0 {
 		progress.Status = "pending"
@@ -344,7 +376,7 @@ func validateTaskReviewMode(tx *Transaction, id string, completion, importHistor
 	}
 	// A card that already took no obligation has no completion to enter.
 	if completion && reviewobligation.TakesObligations(own.state, own.params) && !own.step(reviewobligation.Done{PlanClear: true}) {
-		return progress, reviewError("review obligations refuse completion: " + id)
+		return progress, reviewError("review obligations refuse completion: " + own.id)
 	}
 	return progress, nil
 }

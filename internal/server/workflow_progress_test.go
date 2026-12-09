@@ -1,11 +1,15 @@
 package server_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -78,8 +82,30 @@ func TestGroupRosterCanExceedIntegrationLimit(t *testing.T) {
 		ObservationTicket: obs.Ticket, Decision: "deliver the fixed roster", Members: members,
 		Containment: api.IntegrationFastForward, Edges: []api.IntegrationEdge{edge(coordBase, coordTarget)}}
 	proof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
-	_, err = host.ClaimIntegration(ctx, "", input, proof)
-	requireMessageParts(t, err, api.CodeInvalidRequest, []string{"complete member set"}, nil)
+	data, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/projects/"+host.ID()+"/integrations/"+id+"/claim", bytes.NewReader(data))
+	req.Header.Set(api.HeaderProtocol, "7")
+	req.Header.Set(api.HeaderClientID, "coordinator")
+	req.Header.Set(api.HeaderIdempotencyKey, "legacy-large")
+	req.Header.Set(api.HeaderClaimToken, proof.Token)
+	req.Header.Set(api.HeaderClaimGen, strconv.FormatUint(proof.Generation, 10))
+	resp := httptest.NewRecorder()
+	f.http.Config.Handler.ServeHTTP(resp, req)
+	var refusal api.Error
+	if err := json.Unmarshal(resp.Body.Bytes(), &refusal); err != nil || resp.Code != http.StatusBadRequest ||
+		refusal.Code != api.CodeInvalidRequest || !strings.Contains(refusal.Message, "complete member set") {
+		t.Fatalf("legacy inline roster: status=%d, refusal=%+v, err=%v", resp.Code, refusal, err)
+	}
+	// Protocol 8 carries all 257 entries into the ordinary board checks. This
+	// fixture deliberately includes unready members; staging must not reserve
+	// the target or publish a member receipt.
+	_, err = host.ClaimIntegration(ctx, "bounded-large", input, proof)
+	if !api.IsCode(err, api.CodeRevisionConflict) && !api.IsCode(err, api.CodeBoardRejected) {
+		t.Fatalf("bounded full roster should reach the board checks: %v", err)
+	}
 	input.Members = members[:256]
 	_, err = host.ClaimIntegration(ctx, "", input, proof)
 	requireMessageParts(t, err, api.CodeBoardRejected, []string{"group membership changed"}, nil)

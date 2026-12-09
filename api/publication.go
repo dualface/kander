@@ -24,10 +24,11 @@ type CoordinatorBasis []PublicationMember
 
 // PublicationPrepare saves immutable material before any holder confirms it.
 type PublicationPrepare struct {
-	ID        string              `json:"id"`
-	Operation string              `json:"operation"`
-	Payload   json.RawMessage     `json:"payload"`
-	Members   []PublicationMember `json:"members"`
+	ID        string                    `json:"id"`
+	Operation string                    `json:"operation"`
+	Payload   json.RawMessage           `json:"payload"`
+	Members   []PublicationMember       `json:"members"`
+	Roster    *PublicationRosterBinding `json:"roster,omitempty"`
 }
 
 // PublicationApproval is a holder's confirmation of the material and version.

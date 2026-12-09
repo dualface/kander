@@ -187,7 +187,18 @@ func (c *Client) once(ctx context.Context, in call, target string, payload []byt
 			if err != nil {
 				return false, err
 			}
-			req.Header.Set(api.HeaderCoordinatorBasis, string(basis))
+			if len(in.claim.CoordinatorBasis) > api.RosterPartLimit || len(basis) > 64<<10 {
+				if c.requestProtocol() < 8 {
+					return false, &api.Error{Code: api.CodeProtocolIncompatible, Message: "large coordinator review rosters require server protocol 8"}
+				}
+				digest, err := api.CoordinatorRosterDigest(in.claim.CoordinatorBasis)
+				if err != nil {
+					return false, err
+				}
+				req.Header.Set(api.HeaderCoordinatorBasis, digest)
+			} else {
+				req.Header.Set(api.HeaderCoordinatorBasis, string(basis))
+			}
 		}
 		req.Header.Set(api.HeaderClaimToken, in.claim.Token)
 		req.Header.Set(api.HeaderClaimGen, strconv.FormatUint(in.claim.Generation, 10))
@@ -569,6 +580,9 @@ func (p *Project) ReviewResource(ctx context.Context, kind, id string) (json.Raw
 
 // PreparePublication stores immutable material before holder confirmation.
 func (p *Project) PreparePublication(ctx context.Context, request api.PublicationPrepare) (api.Publication, error) {
+	if len(request.Members) > api.RosterPartLimit && request.Roster == nil {
+		return p.preparePublicationRoster(ctx, request)
+	}
 	var out api.Publication
 	err := p.c.do(ctx, call{method: http.MethodPost, path: p.path("publications"), body: request}, &out)
 	return out, err

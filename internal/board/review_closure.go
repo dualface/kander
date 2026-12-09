@@ -791,19 +791,20 @@ func verifyClosureCopies(tx *Transaction, c ReviewClosure) error {
 	if err != nil {
 		return err
 	}
+	closure, disposition := reviewJSON(c), reviewJSON(c.View)
 	for _, id := range targets {
 		text, err := tx.Read(id, "reviews/batches/"+c.BatchID+"/closed.json")
 		if err != nil {
 			return err
 		}
-		if text != reviewJSON(c) {
+		if text != closure {
 			return reviewError("partial or conflicting closure publication")
 		}
 		text, err = tx.Read(id, "reviews/batches/"+c.BatchID+"/disposition.json")
 		if err != nil {
 			return err
 		}
-		if text != reviewJSON(c.View) {
+		if text != disposition {
 			return reviewError("disposition publication mismatch")
 		}
 	}
