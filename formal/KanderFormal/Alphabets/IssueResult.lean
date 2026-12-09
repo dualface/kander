@@ -1,5 +1,6 @@
 import KanderFormal.RegistryTypes
 import KanderFormal.Proofs.IssueWorkAdmission
+import KanderFormal.Proofs.IssueDecisionProgress
 
 /-
 The differential vector alphabets of the issue result machines. They live in
@@ -10,7 +11,14 @@ namespace KanderFormal.Registry
 def issueAssessmentEntries : List Entry := [
   { machine := Machines.IssueAssessment.machine, source := "KanderFormal/Machines/IssueAssessment.lean",
     vectors := { depth := 1, paramSets := [[]], natDomain := [] },
-    theorems := [``Proofs.IssueWorkAdmission.delivery_admits_issue_read, ``Proofs.IssueWorkAdmission.withdrawn_anchor_stops_read,
+    theorems := [``Proofs.IssueDecisionProgress.blocker_forbids_append, ``Proofs.IssueDecisionProgress.already_closed_returns_original,
+      ``Proofs.IssueDecisionProgress.repeat_no_returns_original, ``Proofs.IssueDecisionProgress.scan_current, ``Proofs.IssueDecisionProgress.changed_snapshot_refused,
+      ``Proofs.IssueDecisionProgress.fresh_decision_appends, ``Proofs.IssueDecisionProgress.reconcile_status,
+      ``Proofs.IssueDecisionProgress.consent_history_preserved, ``Proofs.IssueDecisionProgress.appended_effect,
+      ``Proofs.IssueDecisionProgress.open_uncertain_stays, ``Proofs.IssueDecisionProgress.fresh_effect,
+      ``Proofs.IssueDecisionProgress.observed_close_settles, ``Proofs.IssueDecisionProgress.reopened_excludes_old,
+      ``Proofs.IssueAssessment.close_after_append, ``Proofs.IssueAssessment.current_observation,
+      ``Proofs.IssueWorkAdmission.delivery_admits_issue_read, ``Proofs.IssueWorkAdmission.withdrawn_anchor_stops_read,
       ``Proofs.IssueAssessment.wellTyped, ``Proofs.IssueAssessment.comment_identity,
       ``Proofs.IssueAssessment.complete_card, ``Proofs.IssueAssessment.withdrawn_card,
       ``Proofs.IssueProviderObservation.saved_intent_reachable,

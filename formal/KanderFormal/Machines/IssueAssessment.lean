@@ -35,6 +35,8 @@ def machine : Machine where
     accepts "uniqueCommand" ["duplicate"] (.not (arg "duplicate")),
     accepts "publishedEvidence" ["published", "equivalent", "sameEvidence"]
       (.and (anyOf ["published", "equivalent"]) (arg "sameEvidence")),
+    required "closeAfterAppend" ["consent", "uncertain"],
+    required "currentObservation" ["matches"],
     accepts "decisionFields" ["yes", "no", "reference"] (.and (anyOf ["yes", "no"]) (arg "reference")),
     accepts "remote" ["sameSource", "issueId", "actorId", "revision", "stateVersion", "isOpen", "isClosed"]
       (.and (all ["sameSource", "issueId", "actorId", "revision", "stateVersion"]) (anyOf ["isOpen", "isClosed"])),

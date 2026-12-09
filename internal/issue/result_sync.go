@@ -152,7 +152,7 @@ func ApplyResult(ctx context.Context, provider ResultProvider, root string, repo
 			return err
 		}
 		ids := newIdentities()
-		if proposal.Token != resultToken(work.Digest, remote) {
+		if !assessmentAccepts(assessment.CurrentObservation{Matches: proposal.Token == resultToken(work.Digest, remote)}) {
 			return resultError("inspection changed; inspect and assess again")
 		}
 		version, err := proposalVersion(work, proposal)
@@ -281,7 +281,7 @@ func DecideResult(ctx context.Context, provider ResultProvider, root string, rep
 			return err
 		}
 		ids := newIdentities()
-		if decision.Token != resultToken(work.Digest, remote) {
+		if !assessmentAccepts(assessment.CurrentObservation{Matches: decision.Token == resultToken(work.Digest, remote)}) {
 			return resultError("close target changed; inspect and request a new decision")
 		}
 		record := store.Records[decision.Version]
@@ -312,21 +312,26 @@ func DecideResult(ctx context.Context, provider ResultProvider, root string, rep
 		if _, ok := resultStep(state, rk.Decide{DigestOk: digestOk, Scan: scan, FieldsOk: fieldsOk}); !ok {
 			return resultError("explicit user decision and reference required")
 		}
-		var appended dk.State
+		entry := ResultCloseRecord{StateVersion: remote.StateVersion, Decision: decision.Decision, UserReference: decision.UserReference}
+		id := ids.decision(entry)
+		var event dk.Event = dk.AppendNo{Ndid: id}
 		if decision.Decision == "yes" {
-			appended, _ = decisionStep(dk.Initial(decisionKernelParams), dk.AppendYes{Ndid: ids.decision(ResultCloseRecord{StateVersion: remote.StateVersion, Decision: decision.Decision, UserReference: decision.UserReference})})
-		} else {
-			appended, _ = decisionStep(dk.Initial(decisionKernelParams), dk.AppendNo{Ndid: ids.decision(ResultCloseRecord{StateVersion: remote.StateVersion, Decision: decision.Decision, UserReference: decision.UserReference})})
+			event = dk.AppendYes{Ndid: id}
 		}
-		record.Decisions = append(record.Decisions, ResultCloseRecord{StateVersion: remote.StateVersion, Decision: decision.Decision, UserReference: decision.UserReference, Status: decisionStatusOf(appended.Ds)})
+		appended, ok := decisionStep(dk.Initial(decisionKernelParams), event)
+		if !ok {
+			return errResultInconsistent()
+		}
+		entry.Status = decisionStatusOf(appended.Ds)
+		record.Decisions = append(record.Decisions, entry)
 		if err := save(); err != nil {
 			return err
 		}
-		if decision.Decision == "no" {
+		last := &record.Decisions[len(record.Decisions)-1]
+		if !assessmentAccepts(assessment.CloseAfterAppend{Consent: last.Decision == "yes", Uncertain: last.Status == "uncertain"}) {
 			out = *record
 			return nil
 		}
-		last := &record.Decisions[len(record.Decisions)-1]
 		if err := provider.CloseResult(ctx, repository, number); err != nil {
 			var rejected *ResultWriteRejection
 			if errors.As(err, &rejected) {

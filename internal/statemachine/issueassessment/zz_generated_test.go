@@ -127,6 +127,12 @@ var vectorEvents = []Event{
 	PublishedEvidence{Published: true, Equivalent: false, SameEvidence: true},
 	PublishedEvidence{Published: true, Equivalent: true, SameEvidence: false},
 	PublishedEvidence{Published: true, Equivalent: true, SameEvidence: true},
+	CloseAfterAppend{Consent: false, Uncertain: false},
+	CloseAfterAppend{Consent: false, Uncertain: true},
+	CloseAfterAppend{Consent: true, Uncertain: false},
+	CloseAfterAppend{Consent: true, Uncertain: true},
+	CurrentObservation{Matches: false},
+	CurrentObservation{Matches: true},
 	DecisionFields{Yes: false, No: false, Reference: false},
 	DecisionFields{Yes: false, No: false, Reference: true},
 	DecisionFields{Yes: false, No: true, Reference: false},
@@ -369,6 +375,10 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("uniqueCommand", "duplicate", vectortest.Bool(ev.Duplicate))
 	case PublishedEvidence:
 		return vectortest.Event("publishedEvidence", "published", vectortest.Bool(ev.Published), "equivalent", vectortest.Bool(ev.Equivalent), "sameEvidence", vectortest.Bool(ev.SameEvidence))
+	case CloseAfterAppend:
+		return vectortest.Event("closeAfterAppend", "consent", vectortest.Bool(ev.Consent), "uncertain", vectortest.Bool(ev.Uncertain))
+	case CurrentObservation:
+		return vectortest.Event("currentObservation", "matches", vectortest.Bool(ev.Matches))
 	case DecisionFields:
 		return vectortest.Event("decisionFields", "yes", vectortest.Bool(ev.Yes), "no", vectortest.Bool(ev.No), "reference", vectortest.Bool(ev.Reference))
 	case Remote:

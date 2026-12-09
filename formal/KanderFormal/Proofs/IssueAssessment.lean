@@ -23,4 +23,11 @@ theorem withdrawn_card (trash archived completed : Bool) :
     accepts "withdrawn" [trash, archived, completed] = (trash || archived && !completed) := by
   cases trash <;> cases archived <;> cases completed <;> decide
 
+theorem close_after_append (consent uncertain : Bool) :
+    accepts "closeAfterAppend" [consent, uncertain] = (consent && uncertain) := by
+  cases consent <;> cases uncertain <;> decide
+
+theorem current_observation (same : Bool) :
+    accepts "currentObservation" [same] = same := by cases same <;> decide
+
 end KanderFormal.Proofs.IssueAssessment
