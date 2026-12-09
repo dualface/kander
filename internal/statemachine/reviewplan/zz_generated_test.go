@@ -49,7 +49,8 @@ var vectorEvents = []Event{
 	Retarget{At: 0, Cas: true, Binding: true, Chain: true, TargetKept: false},
 	AddMembers{Cas: true, Active: true, Free: true, Group: true, Language: true, NoUnplannedRuns: true},
 	AddMembers{Cas: true, Active: true, Free: true, Group: true, Language: true, NoUnplannedRuns: false},
-	Drop{N: 1, Cas: true, Trailing: true},
+	Drop{N: 1, Cas: true, Trailing: true, WithoutRuns: false, RetainRoles: false},
+	Drop{N: 1, Cas: true, Trailing: true, WithoutRuns: true, RetainRoles: true},
 	Release{Cas: true, Decision: true, Members: true, Accepted: true},
 	Resolve{Cas: true, Fresh: true, Covered: true, Published: true, Git: true},
 	Resolve{Cas: true, Fresh: true, Covered: true, Published: true, Git: false},
@@ -99,7 +100,7 @@ func encodeEvent(e Event) string {
 	case AddMembers:
 		return vectortest.Event("addMembers", "cas", vectortest.Bool(ev.Cas), "active", vectortest.Bool(ev.Active), "free", vectortest.Bool(ev.Free), "group", vectortest.Bool(ev.Group), "language", vectortest.Bool(ev.Language), "noUnplannedRuns", vectortest.Bool(ev.NoUnplannedRuns))
 	case Drop:
-		return vectortest.Event("drop", "n", vectortest.Uint(ev.N), "cas", vectortest.Bool(ev.Cas), "trailing", vectortest.Bool(ev.Trailing))
+		return vectortest.Event("drop", "n", vectortest.Uint(ev.N), "cas", vectortest.Bool(ev.Cas), "trailing", vectortest.Bool(ev.Trailing), "withoutRuns", vectortest.Bool(ev.WithoutRuns), "retainRoles", vectortest.Bool(ev.RetainRoles))
 	case Release:
 		return vectortest.Event("release", "cas", vectortest.Bool(ev.Cas), "decision", vectortest.Bool(ev.Decision), "members", vectortest.Bool(ev.Members), "accepted", vectortest.Bool(ev.Accepted))
 	case Resolve:

@@ -7,6 +7,7 @@ import KanderFormal.Alphabets.MemberDelivery
 import KanderFormal.Proofs.Example
 import KanderFormal.Proofs.ReviewObligation
 import KanderFormal.Proofs.ReviewPlan
+import KanderFormal.Proofs.ReviewTailRecovery
 import KanderFormal.Proofs.CardLifecycle
 import KanderFormal.Proofs.ExecutionLedger
 import KanderFormal.Proofs.ServerClaim
@@ -119,7 +120,7 @@ def planEvents : List Event :=
     ⟨"retarget", [natV 0, t, t, t, x]⟩,
     ⟨"addMembers", [t, t, t, t, t, t]⟩,
     ⟨"addMembers", [t, t, t, t, t, x]⟩,
-    ⟨"drop", [natV 1, t, t]⟩,
+    ⟨"drop", [natV 1, t, t, x, x]⟩, ⟨"drop", [natV 1, t, t, t, t]⟩,
     ⟨"release", [t, t, t, t]⟩,
     ⟨"resolve", [t, t, t, t, t]⟩,
     ⟨"resolve", [t, t, t, t, x]⟩,
@@ -403,6 +404,10 @@ def entries : List Entry := journalReplayEntries ++ rosterAssemblyEntries ++ com
     vectors := { depth := 5, paramSets := [[("maxBatch", 2)]], natDomain := [], events := planEvents }
     theorems := [
       ``KanderFormal.Proofs.ReviewPlan.wellTyped,
+      ``KanderFormal.Proofs.ReviewTailRecovery.early_advance_blocks_predecessor,
+      ``KanderFormal.Proofs.ReviewTailRecovery.only_unreviewed_without_waiver,
+      ``KanderFormal.Proofs.ReviewTailRecovery.closed_predecessor_blocks_exception,
+      ``KanderFormal.Proofs.ReviewTailRecovery.replan_restores_advance,
       ``KanderFormal.Proofs.ReviewPlan.integrity_refused,
       ``KanderFormal.Proofs.ReviewPlan.sealed_append,
       ``KanderFormal.Proofs.ReviewPlan.sealed_seal,

@@ -156,15 +156,22 @@ def syncEvent : EventDecl where
   guard := andE (f "planned") (allArgs ["cas", "cyclesCurrent", "targets"])
   assigns := []
 
-/-- `drop_batches` removes the trailing `n` batches, which no run, advance, or
-closure reached; at least one batch stays, and the plan reopens. -/
+/-- A target advance alone can strand a pending predecessor that needs to
+advance. Its successor can be planned again with a fresh ID if it has no run
+or closure, the immediate retained predecessor is open, and every obligation
+is retained. Original batch and advance records stay on disk. -/
+def recoverUnreviewedTail : Expr :=
+  andE (a "withoutRuns") (andE (a "retainRoles")
+    (notE (.aget (f "closed") (.sub (.sub count (a "n")) (nat 1)))))
+
 def dropEvent : EventDecl where
   name := "drop"
-  args := [{ name := "n", ty := .scalar (.nat "maxBatch") }] ++ boolArgs ["cas", "trailing"]
+  args := [{ name := "n", ty := .scalar (.nat "maxBatch") }] ++ boolArgs ["cas", "trailing", "withoutRuns", "retainRoles"]
   guard := andE (f "planned") (andE (allArgs ["cas", "trailing"]) (andE (le (nat 1) (a "n"))
     (andE (lt (a "n") count)
       (notE (.any (.sub count (a "n")) count
-        (orE (.aget (f "closed") (.bvar 0)) (.aget (f "touched") (.bvar 0))))))))
+        (orE (.aget (f "closed") (.bvar 0))
+          (andE (.aget (f "touched") (.bvar 0)) (notE recoverUnreviewedTail))))))))
   assigns := [
     ("count", .sub count (a "n")),
     ("sealed", ff),

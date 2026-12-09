@@ -1,0 +1,197 @@
+package server_test
+
+import (
+	"bytes"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
+)
+
+func TestGroupDeliveryAfterTwoBatchesAndTwoReworkRounds(t *testing.T) {
+	ctx := t.Context()
+	w := newCoordWorld(t, func(spec *worldSpec) { spec.working = [2]bool{true, true} })
+	for i, id := range w.tasks {
+		recordNoResiduals(t, w.hosts[i], id, w.holder(i))
+		w.toReview(i)
+	}
+	plan := w.plan("two-batches", required(), coordBase, coordTarget)
+	first := plan.Batches[0].BatchID
+	batch := board.ReviewPlanBatch{BatchID: "remaining-review", PreviousBatchID: first, TaskIDs: w.tasks,
+		Base: coordTarget, TargetCommit: strings.Repeat("4", 40), Requirements: required()}
+	plan.Batches = append(plan.Batches, batch)
+	plan.Sealed = false
+	if err := w.writePlan(plan, "", w.proof()); err != nil {
+		t.Fatal(err)
+	}
+	pass := w.finalize(w.prepareRun("first-batch-clean", first, 0, required()), cleanReviewReport)
+	publishAssigned(t, w, pass, map[string][]string{})
+	w.closeBatch(first, map[string]board.ReviewRoleConclusion{"PMQA": {RunID: pass.RunID, PassedAt: pass.Commit, Basis: "first batch reviewed"}})
+
+	checkOpen := func(target string) {
+		t.Helper()
+		_, err := w.coordinator.ClaimIntegration(ctx, "", reviewDelivery(t, w, target), *w.proof())
+		requireMessageParts(t, err, api.CodeBoardRejected, []string{batch.BatchID, "open batches"}, nil)
+		for _, id := range w.tasks {
+			_, err := w.coordinator.TaskIntegration(ctx, id)
+			expectCode(t, err, api.CodeNotFound)
+		}
+	}
+	checkOpen(batch.TargetCommit)
+	start := w.prepareRequest("second-batch-finding", batch.BatchID, 0, required())
+	start.Input.Base, start.Input.Commit = batch.Base, batch.TargetCommit
+	next := fixFinding(t, w, start, 0, "PM-01", "fix-one", strings.Repeat("e", 40), "still-needs-fix")
+	checkOpen(next.Input.Commit)
+	changeGroupHolderDuringReview(t, w)
+	last := fixFinding(t, w, next, 1, "PM-02", "fix-two", strings.Repeat("f", 40), "second-batch-clean")
+	checkOpen(last.Input.Commit)
+	clean := w.finalize(w.prepare(last), cleanReviewReport)
+	publishAssigned(t, w, clean, map[string][]string{})
+	w.closeBatch(batch.BatchID, map[string]board.ReviewRoleConclusion{"PMQA": {RunID: clean.RunID, PassedAt: clean.Commit, Basis: "both members fixed the findings"}})
+	seal := board.ReviewPlanExtension{PlanID: plan.PlanID, ExpectedRevision: readPlan(t, w.coordinator, plan.PlanID).Revision, Seal: true, Author: "coordinator", Basis: "all batches passed"}
+	if _, err := w.coordinator.ReviewAction(ctx, "", "extend-plan", seal, w.proof()); err != nil {
+		t.Fatal(err)
+	}
+	final := integrate(t, w.coordinator, reviewDelivery(t, w, clean.Commit), "twice-reviewed", *w.proof())
+	finishGroupMembers(t, w, final)
+}
+
+func changeGroupHolderDuringReview(t *testing.T, w *coordWorld) {
+	t.Helper()
+	ctx := t.Context()
+	w.f.clock.advance(60 * time.Second)
+	for i, id := range w.tasks {
+		if _, err := w.hosts[i].Renew(ctx, id, w.holder(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.f.clock.advance(31 * time.Second)
+	old, proof := w.coordinator, w.proof()
+	previous, err := old.Group(ctx, coordGroup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := w.request
+	next.ExecutionID = "successor-review-coordinator"
+	next.ExpectedGeneration = w.lease.Claim.Generation
+	next.Decision = "authorized group handoff after expiry"
+	next.Request.ExpectedRevision = previous.Checkpoint.Revision
+	next.Request.ExpectedEpoch = previous.Checkpoint.Authority.Epoch
+	successor := w.f.project("successor-coordinator")
+	grant, err := successor.ClaimGroup(ctx, "", coordGroup, next, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = old.RenewGroup(ctx, coordGroup, *proof)
+	expectCode(t, err, api.CodeTakenOver)
+	w.coordinator, w.lease, w.request = successor, grant, next
+}
+
+// A target-only advance on the last batch is a service write, even while the
+// first batch is open. Its advance record survives replanning and the replacement
+// batch must discharge the original obligations before the members can finish.
+func TestReviewAdvanceBeforePredecessorClosure(t *testing.T) {
+	w := newCoordWorld(t, func(spec *worldSpec) { spec.working = [2]bool{true, true} })
+	for i, id := range w.tasks {
+		recordNoResiduals(t, w.hosts[i], id, w.holder(i))
+		w.toReview(i)
+	}
+	ctx := t.Context()
+	p := w.plan("early-advance", required(), coordBase, coordTarget)
+	last := board.ReviewPlanBatch{BatchID: "later-batch", PreviousBatchID: p.Batches[0].BatchID, TaskIDs: w.tasks,
+		Base: coordTarget, TargetCommit: strings.Repeat("3", 40), Requirements: required()}
+	p.Batches = append(p.Batches, last)
+	if err := w.writePlan(p, "", w.proof()); err != nil {
+		t.Fatal(err)
+	}
+	advance := func(id, old, next string) error {
+		req := board.ReviewBatchAdvance{BatchID: id, ExpectedRevision: 1, Advance: board.ReviewAdvance{PreviousTarget: old, Target: next, Reason: "updated delivery", Deliveries: map[string]string{next: w.tasks[0]}}}
+		_, err := w.coordinator.ReviewAction(ctx, "", "advance", req, w.proof())
+		return err
+	}
+	if err := advance(last.BatchID, last.TargetCommit, strings.Repeat("4", 40)); err != nil {
+		t.Fatal(err)
+	}
+	first := w.finalize(w.prepareRun("first-finding", p.Batches[0].BatchID, 0, required()), findingReport)
+	publishAssigned(t, w, first, map[string][]string{"PM-01": {w.tasks[0]}})
+	requireMessageParts(t, advance(p.Batches[0].BatchID, coordTarget, strings.Repeat("e", 40)), api.CodeBoardRejected, []string{last.BatchID}, nil)
+	rawBatch := func() []byte {
+		t.Helper()
+		raw, err := w.coordinator.ReviewResource(ctx, "batches", last.BatchID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	original := rawBatch()
+	extend := func(change board.ReviewPlanExtension) error {
+		change.PlanID = p.PlanID
+		change.ExpectedRevision = readPlan(t, w.coordinator, p.PlanID).Revision
+		change.Author, change.Basis = "coordinator", "retain all review obligations"
+		_, err := w.coordinator.ReviewAction(ctx, "", "extend-plan", change, w.proof())
+		return err
+	}
+	if err := extend(board.ReviewPlanExtension{DropBatches: []string{last.BatchID}}); err != nil {
+		t.Fatal(err)
+	}
+	replanned := readPlan(t, w.coordinator, p.PlanID)
+	if replanned.Sealed || len(replanned.DropObligations) != 1 {
+		t.Fatalf("replanned: %+v", replanned)
+	}
+	owed := replanned.DropObligations[0]
+	if owed.BatchID != last.BatchID || !slices.Equal(owed.Roles, []string{"PMQA"}) || !slices.Equal(owed.TaskIDs, w.tasks) || !bytes.Equal(original, rawBatch()) {
+		t.Fatalf("lost batch evidence/obligations: %+v", owed)
+	}
+	afterFix := fixAssignedFinding(t, w, first, findingReport, 0, "PM-01", "earlier-fix", strings.Repeat("e", 40), "fixed-first")
+	clean := w.finalize(w.prepare(afterFix), cleanReviewReport)
+	publishAssigned(t, w, clean, map[string][]string{})
+	w.closeBatch(clean.BatchID, map[string]board.ReviewRoleConclusion{"PMQA": {RunID: clean.RunID, PassedAt: clean.Commit, Basis: "earlier findings fixed"}})
+	if err := extend(board.ReviewPlanExtension{Seal: true}); err == nil {
+		t.Fatal("sealed with outstanding successor obligations")
+	}
+	for _, id := range w.tasks {
+		_, err := w.coordinator.TaskIntegration(ctx, id)
+		expectCode(t, err, api.CodeNotFound)
+	}
+	replacement := last
+	replacement.BatchID, replacement.Base, replacement.TargetCommit = "replanned-successor", clean.Commit, strings.Repeat("4", 40)
+	if err := extend(board.ReviewPlanExtension{Batch: &replacement}); err != nil {
+		t.Fatal(err)
+	}
+	run := w.prepareRequest("replacement-pass", replacement.BatchID, 0, required())
+	run.Input.Base, run.Input.Commit = replacement.Base, replacement.TargetCommit
+	passed := w.finalize(w.prepare(run), cleanReviewReport)
+	publishAssigned(t, w, passed, map[string][]string{})
+	w.closeBatch(replacement.BatchID, map[string]board.ReviewRoleConclusion{"PMQA": {RunID: passed.RunID, PassedAt: passed.Commit, Basis: "all retained reviews passed"}})
+	if err := extend(board.ReviewPlanExtension{Seal: true}); err != nil {
+		t.Fatal(err)
+	}
+	final := integrate(t, w.coordinator, reviewDelivery(t, w, passed.Commit), "replanned", *w.proof())
+	finishGroupMembers(t, w, final)
+	if !bytes.Equal(original, rawBatch()) {
+		t.Fatal("delivery changed the retired batch")
+	}
+
+}
+
+func reviewDelivery(t *testing.T, w *coordWorld, target string) api.IntegrationRequest {
+	t.Helper()
+	var members []groupDeliveryMember
+	for _, id := range w.tasks {
+		card := w.show(id)
+		if card.Delivery == nil {
+			t.Fatalf("missing delivery for %s", id)
+		}
+		members = append(members, groupDeliveryMember{taskID: id, delivery: card.Delivery.Commit})
+	}
+	input := groupDeliverInput(t, w.coordinator, coordGroup, w.request.ExecutionID, "joint-delivery", coordBase, target, members)
+	input.Containment = api.IntegrationFastForward
+	input.Edges = []api.IntegrationEdge{edge(coordBase, target)}
+	for _, m := range members {
+		input.Edges = append(input.Edges, edge(m.delivery, target))
+	}
+	return input
+}

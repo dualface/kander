@@ -168,7 +168,9 @@ func createReviewPlan(root string, p ReviewPlan, restrictNewShape bool, attest B
 				return reviewError("plan batch identity/version")
 			}
 			seen[b.BatchID] = true
-			if i == 0 && b.PreviousBatchID != "" || i > 0 && b.PreviousBatchID != p.Batches[i-1].BatchID {
+			if !allowsPlanEvidence(planevidence.PlanPredecessor{
+				First: i == 0, Empty: b.PreviousBatchID == "", SamePrevious: i > 0 && b.PreviousBatchID == p.Batches[i-1].BatchID,
+			}) {
 				return reviewError("explicit previous batch chain required")
 			}
 			members, err := normalizedReviewTasks(b.TaskIDs)
