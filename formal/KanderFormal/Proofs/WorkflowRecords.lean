@@ -11,7 +11,7 @@ open KanderFormal Machines NormalGroup
 
 inductive Intake | backlog | todo | working | review deriving DecidableEq, Repr
 inductive Review | running | published | closed | sealed deriving DecidableEq, Repr
-inductive Wrap | waiting | prepared | accepted | done deriving DecidableEq, Repr
+inductive Wrap | waiting | prepared | expired | accepted | done deriving DecidableEq, Repr
 
 private abbrev card := CardLifecycle.cardLifecycleMachine
 private def bounds : Params := fun key => if key == "maxRev" then 3 else 1
@@ -38,10 +38,42 @@ def admission (src dst : Intake) : Bool :=
     contribute == some submitted
   | _, _ => false
 
-def withdraw (src : Intake) : Bool :=
-  ((cardAt src).bind (move · 5)).any fun s =>
-    lookup "column" s == some (enumV 5) && lookup "excluded" s == some (boolV true) &&
-    (unplannedChoice s false).any (fun selection => lookup "action" selection == some (enumV 0))
+/-- The reference is compared with the decision supplied for this member.
+The projection keeps equality with that reference, even for same-column writes. -/
+inductive Reference | authorized | different | missing deriving DecidableEq, Repr
+inductive Result | cancelled | wontfix | duplicate | completed deriving DecidableEq, Repr
+
+structure ArchiveRecord where
+  column : Nat
+  result : Result
+  reason : Bool
+  reference : Reference
+  deriving DecidableEq, Repr
+
+def cancelledRecord : ArchiveRecord := ⟨5, .cancelled, true, .authorized⟩
+def readsCancelled (r : ArchiveRecord) : Bool := r == cancelledRecord
+
+/-- The service writes RESULT and a LIFECYCLE_DECISION alongside the move.
+The scope here uses cancellation and wontfix, which need no duplicate target. -/
+def archiveWrite (src : Intake) (result : Result) (reason : Bool) (ref : Reference) : Option ArchiveRecord := do
+  guard (reason && ref != .missing && (result == .cancelled || result == .wontfix))
+  let s ← (cardAt src).bind (move · 5)
+  let .scalar (.enum col) ← lookup "column" s | none
+  guard (lookup "excluded" s == some (boolV true))
+  let selection ← unplannedChoice s false
+  guard (lookup "action" selection == some (enumV 0))
+  return ⟨col, result, reason, ref⟩
+
+def Cancellation := { r : ArchiveRecord // r = cancelledRecord }
+  deriving DecidableEq, Repr
+def authorized : Cancellation := ⟨cancelledRecord, rfl⟩
+
+theorem other_archive_is_not_cancellation :
+    (archiveWrite .working .wontfix true .authorized).any readsCancelled = false ∧
+    (archiveWrite .working .wontfix true .authorized).isSome ∧
+    (archiveWrite .working .cancelled true .different).any readsCancelled = false ∧
+    (archiveWrite .working .cancelled true .different).isSome ∧
+    archiveWrite .working .cancelled true .missing = none := by decide +kernel
 
 def openReview := startBatch == some touched && enroll submitted == some enrolled
 
@@ -62,6 +94,8 @@ def wrapStep (src dst : Wrap) : Bool :=
   match src, dst with
   | .waiting, .prepared => GroupPushRecovery.record .integrated == some integrated &&
     prepareWrap sealedPlan integrated true copy == some round
+  | .prepared, .expired => lateWrapRefused round.2
+  | .expired, .waiting => releaseWrap round.2 && GroupPushRecovery.record .integrated == some integrated
   | .prepared, .accepted => acceptWrap round.2 copy == some active
   | .accepted, .done => completeWrap sealedPlan round.1 active.1 active.2 true copy == some completed
   | _, _ => false
@@ -69,9 +103,11 @@ def wrapStep (src dst : Wrap) : Bool :=
 def written := (completeWrap sealedPlan round.1 active.1 active.2 true copy).any (· == completed)
 
 theorem intake_checked : admission .backlog .todo ∧ admission .todo .working ∧ admission .working .review := by decide +kernel
-theorem withdrawal_checked (i : Intake) : withdraw i = true := by cases i <;> decide +kernel
+theorem withdrawal_checked (i : Intake) : archiveWrite i .cancelled true .authorized = some authorized.val := by cases i <;> decide +kernel
 theorem review_checked : openReview ∧ publicationOK ∧ sealOK := by decide +kernel
 theorem wrap_checked : wrapStep .waiting .prepared ∧ wrapStep .prepared .accepted ∧ wrapStep .accepted .done ∧ written := by decide +kernel
+
+theorem expired_checked : wrapStep .prepared .expired ∧ wrapStep .expired .waiting := by decide +kernel
 
 theorem count_checked (n : Nat) : closeOK (n+1) ∧ reserveOK (n+1) := by
   unfold closeOK reserveOK

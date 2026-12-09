@@ -136,6 +136,15 @@ def prepareWrap (p result : State) (listed : Bool) (c : Contributor) := do
   let round ← act dispatch (fresh dispatch) "prepare" [enumV 2, enumV col, yes, yes]
   return (verified, round)
 
+def lateWrapRefused (round : State) :=
+  (act dispatch round "accept" [one, one, yes, yes, no]).isNone
+
+/-- End the expired binding. The next fresh dispatch ID is projected from
+the now-unbound card, independently of the retained integration receipt. -/
+def releaseWrap (round : State) :=
+  (act dispatch round "end" [one, one, yes, yes, yes, no, yes]).any fun released =>
+    has released "phase" (enumV 5) && has released "released" yes && has released "bound" no
+
 def acceptWrap (round : State) (c : Contributor) := do
   let accepted ← act dispatch round "accept" [one, one, yes, yes, yes]
   let working ← move c.lifecycle 2

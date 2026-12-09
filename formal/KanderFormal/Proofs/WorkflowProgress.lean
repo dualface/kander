@@ -8,10 +8,10 @@ namespace KanderFormal.Proofs.WorkflowProgress
 open WorkflowRecords
 
 inductive Goal | deliver | cancel deriving DecidableEq, Repr
-inductive Member | task (goal : Goal) (stage : Intake) | archived deriving DecidableEq, Repr
+inductive Member | task (goal : Goal) (stage : Intake) | archived (stored : Cancellation) deriving DecidableEq, Repr
 
-def Member.goal : Member → Goal | .task g _ => g | .archived => .cancel
-def expected : Goal → Member | .deliver => .task .deliver .review | .cancel => .archived
+def Member.goal : Member → Goal | .task g _ => g | .archived _ => .cancel
+def expected : Goal → Member | .deliver => .task .deliver .review | .cancel => .archived authorized
 
 /-- Each edge changes one position without reordering or dropping its siblings. -/
 inductive One (r : α → α → Prop) : List α → List α → Prop
@@ -44,7 +44,8 @@ theorem One.map_eq {xs ys : List α} {r : α → α → Prop} (h : One r xs ys) 
 
 inductive Admit : Member → Member → Prop
   | advance : admission i j = true → Admit (.task g i) (.task g j)
-  | archive : withdraw i = true → Admit (.task .cancel i) .archived
+  | archive (stored : Cancellation) : archiveWrite i .cancelled true .authorized = some stored.val →
+      Admit (.task .cancel i) (.archived stored)
 
 inductive Finish : Option Wrap → Option Wrap → Prop
   | advance : wrapStep i j = true → Finish (some i) (some j)
@@ -59,6 +60,7 @@ inductive Board where
   | review (roster : List Goal) (phase : Review)
   | transfer (roster : List Goal) (git : GroupPushRecovery.Snapshot)
   | wrap (rows : List (Option Wrap))
+  | received
   | racing (history : List InFlightPush.Event)
   | replacement (contained doneA doneB : Bool)
   deriving DecidableEq, Repr
@@ -67,10 +69,12 @@ def goals : Board → List Goal
   | .intake xs => xs.map Member.goal
   | .review gs _ | .transfer gs _ => gs
   | .wrap xs => xs.map wrapGoal
-  | .racing _ | .replacement .. => handoffRoster
+  | .received | .racing _ | .replacement .. => handoffRoster
 
 def initial (gs : List Goal) : Board := .intake (gs.map (.task · .backlog))
 def fits (gs : List Goal) := gs.length ≤ 256
+
+private def oldIntent := {GroupPushRecovery.start with phase := GroupPushRecovery.Phase.pushing}
 
 inductive Step : Board → Board → Prop
   | member : One Admit xs ys → Step (.intake xs) (.intake ys)
@@ -88,9 +92,10 @@ inductive Step : Board → Board → Prop
       Step (.transfer gs s) (.wrap (gs.map waiting))
   | holder : One Finish xs ys → Step (.wrap xs) (.wrap ys)
 
-  | takeover (pending : s.phase = .pushing ∧ s.online ∧ !s.targetAdvanced ∧ s.call = .idle)
-      (source : GroupDeliveryHandoff.handoffSource = true) :
-      Step (.transfer handoffRoster s) (.racing [])
+  | receiveOld : Step (.transfer handoffRoster oldIntent) .received
+  | applyReceived (ok : GroupPushRecovery.transferNext oldIntent .push = some t) :
+      Step .received (.transfer handoffRoster t)
+  | takeover (source : GroupDeliveryHandoff.handoffSource = true) : Step .received (.racing [])
   | race (e : InFlightPush.Event) : Step (.racing es) (.racing (es ++ [e]))
   | replacementReceipt (ok : InFlightPush.confirmedMode (InFlightPush.replay es) = some c) :
       Step (.racing es) (.replacement c false false)
@@ -99,14 +104,20 @@ inductive Step : Board → Board → Prop
   | unchangedMember (ok : GroupDeliveryHandoff.memberCompleted c false = true) :
       Step (.replacement c a false) (.replacement c a true)
 
-/-- Outcomes read only after archival or completion. A passing plan or confirmed
-target on its own does not satisfy any outstanding contributor. -/
+private def archivedAsAuthorized : Member → Bool
+  | .archived stored => readsCancelled stored.val
+  | .task .. => false
+
+private def cancelledOutcome := if readsCancelled authorized.val then some Goal.cancel else none
+
+/-- Plan admission recognizes the unique proven cancellation projection, so
+later phases losslessly encode that record in the withdrawn roster position. -/
 def outcomes : Board → Option (List Goal)
-  | .intake xs => if xs.all (· == .archived) then some (List.replicate xs.length .cancel) else none
-  | .review .. | .transfer .. | .racing .. => none
-  | .replacement c a b => if a && b && GroupDeliveryHandoff.inFlightConfirmation c then some handoffRoster else none
+  | .intake xs => if xs.all archivedAsAuthorized then some (List.replicate xs.length .cancel) else none
+  | .review .. | .transfer .. | .received | .racing .. => none
+  | .replacement c a b => if a && b && GroupDeliveryHandoff.inFlightConfirmation c && readsCancelled authorized.val then some handoffRoster else none
   | .wrap xs => xs.mapM fun
-      | none => some .cancel
+      | none => cancelledOutcome
       | some .done => if written then some .deliver else none
       | _ => none
 
@@ -126,7 +137,7 @@ private theorem path_preserves_intent (h : Path Step s t) : goals s = goals t :=
 private theorem intake_can_finish (x : Member) : Path Admit x (expected x.goal) := by
   rcases x with ⟨g, i⟩ | _
   · cases g with
-    | cancel => exact .cons (.archive (withdrawal_checked i)) (.nil _)
+    | cancel => exact .cons (.archive authorized (withdrawal_checked i)) (.nil _)
     | deliver =>
       obtain ⟨a, b, c⟩ := intake_checked
       cases i with
@@ -134,7 +145,9 @@ private theorem intake_can_finish (x : Member) : Path Admit x (expected x.goal) 
       | todo => exact .cons (.advance b) (.cons (.advance c) (.nil _))
       | working => exact .cons (.advance c) (.nil _)
       | review => exact .nil _
-  · exact .nil _
+  · rename_i stored
+    obtain ⟨_, rfl⟩ := stored
+    exact .nil _
 
 private def finished : Option Wrap → Option Wrap | some _ => some .done | none => none
 
@@ -144,6 +157,7 @@ private theorem wrap_can_finish (x : Option Wrap) : Path Finish x (finished x) :
   · exact .nil _
   · cases i with
     | waiting => exact .cons (.advance a) (.cons (.advance b) (.cons (.advance c) (.nil _)))
+    | expired => exact .cons (.advance expired_checked.2) (.cons (.advance a) (.cons (.advance b) (.cons (.advance c) (.nil _))))
     | prepared => exact .cons (.advance b) (.cons (.advance c) (.nil _))
     | accepted => exact .cons (.advance c) (.nil _)
     | done => exact .nil _
@@ -154,7 +168,7 @@ private theorem wrap_outcomes (xs : List (Option Wrap)) :
   | nil => rfl
   | cons a xs ih =>
     cases a <;> simp only [outcomes, List.map_cons, List.mapM_cons, finished, wrapGoal,
-      wrap_checked.2.2.2, ite_true] at * <;> simp_all
+      wrap_checked.2.2.2, cancelledOutcome, readsCancelled, authorized, ite_true] at * <;> simp_all
 
 private theorem cancelled_outcomes (gs : List Goal) (h : gs.count .deliver = 0) :
     outcomes (.intake (gs.map expected)) = some gs := by
@@ -163,7 +177,7 @@ private theorem cancelled_outcomes (gs : List Goal) (h : gs.count .deliver = 0) 
     | cancel => rfl
     | deliver => have := List.count_pos_iff.mpr hg; omega
   have eq : gs = List.replicate gs.length .cancel := List.eq_replicate_iff.mpr ⟨rfl, onlyCancel⟩
-  have allArchived : (gs.map expected).all (· == .archived) = true := by
+  have allArchived : (gs.map expected).all archivedAsAuthorized = true := by
     apply List.all_eq_true.mpr
     intro x hx
     obtain ⟨g, hg, rfl⟩ := List.mem_map.mp hx
@@ -173,7 +187,7 @@ private theorem cancelled_outcomes (gs : List Goal) (h : gs.count .deliver = 0) 
   exact eq.symm
 
 private def coherent : Board → Prop
-  | .intake _ | .wrap _ | .racing _ | .replacement .. => True
+  | .intake _ | .wrap _ | .received | .racing _ | .replacement .. => True
   | .review gs _ => 0 < gs.count .deliver
   | .transfer gs s => 0 < gs.count .deliver ∧ GroupPushRecovery.Reachable s
 
@@ -182,7 +196,9 @@ private theorem coherent_step (h : Step s t) (hs : coherent s) : coherent t := b
   | openPlan _ live _ => exact live
   | reserve => exact ⟨hs, .initial⟩
   | transport op ok => exact ⟨hs.1, GroupPushRecovery.transfer_reachable hs.2 op ok⟩
-  | member | receipts | holder | takeover | race | replacementReceipt | replacedMember | unchangedMember => trivial
+  | applyReceived ok => exact ⟨by decide, GroupPushRecovery.transfer_reachable
+      (.step .initial .intent (by decide +kernel)) .push ok⟩
+  | member | receipts | holder | receiveOld | takeover | race | replacementReceipt | replacedMember | unchangedMember => trivial
   | _ => exact hs
 
 private theorem coherent_path (p : Path Step s t) (hs : coherent s) : coherent t := by
@@ -232,7 +248,7 @@ private theorem finish_review (gs : List Goal) (q : Review) (live : 0 < gs.count
 private theorem finish_replacement (c a b : Bool) : CanFinish (.replacement c a b) := by
   have ok (r : Bool) : GroupDeliveryHandoff.memberCompleted c r = true := by cases c <;> cases r <;> decide +kernel
   have confirmed : GroupDeliveryHandoff.inFlightConfirmation c = true := by cases c <;> decide +kernel
-  refine ⟨.replacement c true true, ?_, by simp [outcomes, goals, confirmed]⟩
+  refine ⟨.replacement c true true, ?_, by simp [outcomes, goals, confirmed, readsCancelled, authorized]⟩
   cases a <;> cases b
   · exact .cons (.replacedMember (ok true)) (.cons (.unchangedMember (ok false)) (.nil _))
   · exact .cons (.replacedMember (ok true)) (.nil _)
@@ -261,6 +277,10 @@ theorem every_reachable_board_can_finish (gs : List Goal) (limit : Goal.deliver 
   have h : coherent s := coherent_path p trivial
   suffices CanFinish s by simpa [CanFinish, eq] using this
   cases s with
+  | received =>
+    let applied := {oldIntent with targetAdvanced := true}
+    have push : Step .received (.transfer handoffRoster applied) := .applyReceived (by decide +kernel)
+    exact before (.cons push (.nil _)) (finish_transfer _ (coherent_step push trivial).2)
   | racing es => exact finish_race es
   | replacement c a b => exact finish_replacement c a b
   | wrap xs => exact finish_wrap xs
@@ -301,12 +321,12 @@ private theorem oversized_stays_before (p : Path Step s t) (hs : beforeReservati
     apply ih _ ((step_preserves_intent e) ▸ limit)
     cases e with
     | reserve bounded _ => exact False.elim (limit bounded)
-    | transport | receipts | holder | takeover | race | replacementReceipt | replacedMember | unchangedMember => contradiction
+    | transport | receipts | holder | receiveOld | applyReceived | takeover | race | replacementReceipt | replacedMember | unchangedMember => contradiction
     | _ => trivial
 
 private theorem intake_cannot_deliver (xs : List Member) (h : outcomes (.intake xs) = some os) :
     Goal.deliver ∉ os := by
-  change (if xs.all (· == .archived) then some (List.replicate xs.length .cancel) else none) = some os at h
+  change (if xs.all archivedAsAuthorized then some (List.replicate xs.length .cancel) else none) = some os at h
   split at h
   · cases h; simp
   · contradiction
@@ -355,13 +375,14 @@ theorem mixed_handoff_reachable : Path Step (initial handoffRoster) (.replacemen
   let pushed := {GroupPushRecovery.start with phase := .pushing}
   have intent : Step (.transfer handoffRoster GroupPushRecovery.start) (.transfer handoffRoster pushed) :=
     .transport .intent (by decide +kernel)
-  have take : Step (.transfer handoffRoster pushed) (.racing []) := .takeover (by decide) (by decide +kernel)
+  have received : Step (.transfer handoffRoster pushed) .received := .receiveOld
+  have take : Step .received (.racing []) := .takeover (by decide +kernel)
   let overlap := [InFlightPush.Event.observe, .applyOld, .applyNew, .confirm]
   have commit : Step (.racing overlap) (.replacement false false false) := .replacementReceipt (by decide +kernel)
   apply intake.append
   refine .cons openP (.cons (.publish review_checked.2.1) (.cons (.close (count_checked 1).1)
     (.cons (.seal review_checked.2.2) (.cons (.reserve (by unfold fits; decide) (count_checked 1).2)
-    (.cons intent (.cons take ?_))))))
+    (.cons intent (.cons received (.cons take ?_)))))))
   exact (race_path [] overlap).append (.cons commit (.cons (.replacedMember (by decide +kernel)) (.nil _)))
 
 /-- A concrete implementation may use multiple operations per modeled edge.
@@ -387,7 +408,20 @@ theorem lift_terminal_path {σ : Type} (command : σ → σ → Prop) (project :
   obtain ⟨b, result, hb⟩ := liftPath path a rfl
   exact ⟨b, result, by rw [read, hb, done]⟩
 
-def audited := [``terminal_path_iff, ``every_reachable_board_can_finish, ``step_preserves_intent,
+/-- The two sides of the Git receive boundary have different enabled actions. -/
+theorem intent_alone_cannot_take_over (s : GroupPushRecovery.Snapshot) :
+    ¬ Step (.transfer handoffRoster s) (.racing []) := by intro h; cases h
+
+theorem expiry_can_restart_then_complete :
+    Path Step (.wrap [some .prepared]) (.wrap [some .done]) := by
+  exact .cons (.holder (.first (.advance expired_checked.1))) <|
+    .cons (.holder (.first (.advance expired_checked.2))) <|
+    .cons (.holder (.first (.advance wrap_checked.1))) <|
+    .cons (.holder (.first (.advance wrap_checked.2.1))) <|
+    .cons (.holder (.first (.advance wrap_checked.2.2.1))) (.nil _)
+
+def audited := [``expiry_can_restart_then_complete, ``WorkflowRecords.other_archive_is_not_cancellation, ``WorkflowRecords.expired_checked,
+  ``intent_alone_cannot_take_over, ``terminal_path_iff, ``every_reachable_board_can_finish, ``step_preserves_intent,
   ``oversized_roster_cannot_deliver, ``roster_257_is_a_counterexample, ``mixed_handoff_reachable,
   ``lift_terminal_path]
 
