@@ -28,10 +28,13 @@ func exclusionMatchesCard(s Snapshot, p ReviewPlan, e ReviewExclusion) bool {
 		return false
 	}
 	group := TaskGroupFrom(s.Text)
+	planBound := workflow.Allows(memberdelivery.WithdrawalPlan{
+		Same: p.PlanID == e.PlanID, Absent: p.PlanID == "", Retired: e.retiredPlan,
+	})
 	return workflow.Allows(memberdelivery.ExclusionBinding{
 		ProducerMove: moved.Excluded, SameState: e.State == s.Entry.State,
 		SameResult: e.Result == MetadataFrom(s.Text, FieldResult), SameCycle: e.Cycle == planCycle(s),
-		SameGroup: e.TaskGroup == group, SamePlan: e.PlanID == p.PlanID, Planned: p.PlanID != "", Grouped: group != "",
+		SameGroup: e.TaskGroup == group, SamePlan: planBound, Planned: p.PlanID != "", Grouped: group != "",
 	})
 }
 
@@ -56,7 +59,7 @@ func memberReviewGate(tx *Transaction, s Snapshot, p ReviewPlan, planned, comple
 	if readErr != nil {
 		return entry.Gate, readErr
 	}
-	if entry.Gate == memberdelivery.GateWithdrawn && !exclusionMatchesCard(s, p, e) {
+	if entry.Gate == memberdelivery.GateWithdrawn && (!exclusionMatchesCard(s, p, e) || e.compacted && !archiveDecisionMatches(s.Text, e)) {
 		return entry.Gate, reviewError("member exclusion does not match the card: " + s.Entry.TaskID)
 	}
 	return entry.Gate, nil

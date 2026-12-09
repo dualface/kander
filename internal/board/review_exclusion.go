@@ -18,6 +18,8 @@ import (
 // the move, and neither state has a way back, so it cannot be forged to escape a
 // review. A card that reached done is not excluded when it is archived later.
 type ReviewExclusion struct {
+	compacted   bool   // The prune receipt now supplies the withdrawal original.
+	retiredPlan bool   // Set only by a prune receipt naming this exact former plan.
 	Schema      int    `json:"schema"`
 	ExclusionID string `json:"exclusion_id"`
 	TaskID      string `json:"task_id"`
@@ -36,8 +38,27 @@ func exclusionName(id string) string { return "exclusions/" + id + ".json" }
 
 func readMemberExclusion(tx *Transaction, id string) (e ReviewExclusion, exists bool, err error) {
 	exists, err = readReviewJSON(tx, exclusionName(id), &e)
-	if err != nil || !exists {
+	if err != nil {
 		return e, exists, err
+	}
+	// Cleanup may have written its receipt before removing the original.
+	// Both copies must attest the same withdrawal throughout that interval.
+	if !exists || e.TaskGroup != "" && e.State == "archived" {
+		receipt, err := readPruneReceipt(tx.root, id)
+		if err != nil {
+			return e, exists, err
+		}
+		if receipt.Withdrawal != nil {
+			if exists && e != *receipt.Withdrawal {
+				return e, true, reviewError(id + ": conflicting archived withdrawal evidence")
+			}
+			e, exists = *receipt.Withdrawal, true
+			e.compacted = true
+			e.retiredPlan = e.PlanID != "" && slices.Contains(receipt.Plans, e.PlanID)
+		}
+	}
+	if !exists {
+		return e, false, nil
 	}
 	if e.Schema != 1 || e.TaskID != id || e.ExclusionID == "" {
 		return e, true, reviewError("invalid member exclusion: " + id)

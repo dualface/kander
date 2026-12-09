@@ -61,6 +61,14 @@ def memberDeliveryMachine : Machine where
     guardEvent "topology" ["grouped", "single"] (.or (a "grouped") (a "single")),
     guardEvent "clientDeliveries" ["deliver", "grouped", "hasContributor"]
       (.or (.not (.and (a "deliver") (a "grouped"))) (a "hasContributor")),
+    guardEvent "archiveDecision" ["reason", "sameReason", "reference", "sameReference"]
+      (allOf [a "reason", a "sameReason", a "reference", a "sameReference"]),
+    guardEvent "archiveVersion" ["operation", "revision"] (.and (a "operation") (a "revision")),
+    guardEvent "archiveOriginal" ["image", "schema", "task", "write", "source"]
+      (allOf [a "image", a "schema", a "task", a "write", a "source"]),
+    guardEvent "retainWithdrawal" ["grouped", "archived"] (.and (a "grouped") (a "archived")),
+    guardEvent "withdrawalPlan" ["same", "absent", "retired"]
+      (.or (a "same") (.and (a "absent") (a "retired"))),
     guardEvent "exclusionBinding" ["producerMove", "sameState", "sameResult", "sameCycle", "sameGroup", "samePlan", "planned", "grouped"]
       (allOf [a "producerMove", a "sameState", a "sameResult", a "sameCycle", a "sameGroup", a "samePlan", .or (a "planned") (a "grouped")]),
     guardEvent "contributes" ["selected", "deliver", "remaining", "grouped", "historical"]

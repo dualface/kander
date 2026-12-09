@@ -383,6 +383,70 @@ var vectorEvents = []Event{
 	ClientDeliveries{Deliver: true, Grouped: false, HasContributor: true},
 	ClientDeliveries{Deliver: true, Grouped: true, HasContributor: false},
 	ClientDeliveries{Deliver: true, Grouped: true, HasContributor: true},
+	ArchiveDecision{Reason: false, SameReason: false, Reference: false, SameReference: false},
+	ArchiveDecision{Reason: false, SameReason: false, Reference: false, SameReference: true},
+	ArchiveDecision{Reason: false, SameReason: false, Reference: true, SameReference: false},
+	ArchiveDecision{Reason: false, SameReason: false, Reference: true, SameReference: true},
+	ArchiveDecision{Reason: false, SameReason: true, Reference: false, SameReference: false},
+	ArchiveDecision{Reason: false, SameReason: true, Reference: false, SameReference: true},
+	ArchiveDecision{Reason: false, SameReason: true, Reference: true, SameReference: false},
+	ArchiveDecision{Reason: false, SameReason: true, Reference: true, SameReference: true},
+	ArchiveDecision{Reason: true, SameReason: false, Reference: false, SameReference: false},
+	ArchiveDecision{Reason: true, SameReason: false, Reference: false, SameReference: true},
+	ArchiveDecision{Reason: true, SameReason: false, Reference: true, SameReference: false},
+	ArchiveDecision{Reason: true, SameReason: false, Reference: true, SameReference: true},
+	ArchiveDecision{Reason: true, SameReason: true, Reference: false, SameReference: false},
+	ArchiveDecision{Reason: true, SameReason: true, Reference: false, SameReference: true},
+	ArchiveDecision{Reason: true, SameReason: true, Reference: true, SameReference: false},
+	ArchiveDecision{Reason: true, SameReason: true, Reference: true, SameReference: true},
+	ArchiveVersion{Operation: false, Revision: false},
+	ArchiveVersion{Operation: false, Revision: true},
+	ArchiveVersion{Operation: true, Revision: false},
+	ArchiveVersion{Operation: true, Revision: true},
+	ArchiveOriginal{Image: false, Schema: false, Task: false, Write: false, Source: false},
+	ArchiveOriginal{Image: false, Schema: false, Task: false, Write: false, Source: true},
+	ArchiveOriginal{Image: false, Schema: false, Task: false, Write: true, Source: false},
+	ArchiveOriginal{Image: false, Schema: false, Task: false, Write: true, Source: true},
+	ArchiveOriginal{Image: false, Schema: false, Task: true, Write: false, Source: false},
+	ArchiveOriginal{Image: false, Schema: false, Task: true, Write: false, Source: true},
+	ArchiveOriginal{Image: false, Schema: false, Task: true, Write: true, Source: false},
+	ArchiveOriginal{Image: false, Schema: false, Task: true, Write: true, Source: true},
+	ArchiveOriginal{Image: false, Schema: true, Task: false, Write: false, Source: false},
+	ArchiveOriginal{Image: false, Schema: true, Task: false, Write: false, Source: true},
+	ArchiveOriginal{Image: false, Schema: true, Task: false, Write: true, Source: false},
+	ArchiveOriginal{Image: false, Schema: true, Task: false, Write: true, Source: true},
+	ArchiveOriginal{Image: false, Schema: true, Task: true, Write: false, Source: false},
+	ArchiveOriginal{Image: false, Schema: true, Task: true, Write: false, Source: true},
+	ArchiveOriginal{Image: false, Schema: true, Task: true, Write: true, Source: false},
+	ArchiveOriginal{Image: false, Schema: true, Task: true, Write: true, Source: true},
+	ArchiveOriginal{Image: true, Schema: false, Task: false, Write: false, Source: false},
+	ArchiveOriginal{Image: true, Schema: false, Task: false, Write: false, Source: true},
+	ArchiveOriginal{Image: true, Schema: false, Task: false, Write: true, Source: false},
+	ArchiveOriginal{Image: true, Schema: false, Task: false, Write: true, Source: true},
+	ArchiveOriginal{Image: true, Schema: false, Task: true, Write: false, Source: false},
+	ArchiveOriginal{Image: true, Schema: false, Task: true, Write: false, Source: true},
+	ArchiveOriginal{Image: true, Schema: false, Task: true, Write: true, Source: false},
+	ArchiveOriginal{Image: true, Schema: false, Task: true, Write: true, Source: true},
+	ArchiveOriginal{Image: true, Schema: true, Task: false, Write: false, Source: false},
+	ArchiveOriginal{Image: true, Schema: true, Task: false, Write: false, Source: true},
+	ArchiveOriginal{Image: true, Schema: true, Task: false, Write: true, Source: false},
+	ArchiveOriginal{Image: true, Schema: true, Task: false, Write: true, Source: true},
+	ArchiveOriginal{Image: true, Schema: true, Task: true, Write: false, Source: false},
+	ArchiveOriginal{Image: true, Schema: true, Task: true, Write: false, Source: true},
+	ArchiveOriginal{Image: true, Schema: true, Task: true, Write: true, Source: false},
+	ArchiveOriginal{Image: true, Schema: true, Task: true, Write: true, Source: true},
+	RetainWithdrawal{Grouped: false, Archived: false},
+	RetainWithdrawal{Grouped: false, Archived: true},
+	RetainWithdrawal{Grouped: true, Archived: false},
+	RetainWithdrawal{Grouped: true, Archived: true},
+	WithdrawalPlan{Same: false, Absent: false, Retired: false},
+	WithdrawalPlan{Same: false, Absent: false, Retired: true},
+	WithdrawalPlan{Same: false, Absent: true, Retired: false},
+	WithdrawalPlan{Same: false, Absent: true, Retired: true},
+	WithdrawalPlan{Same: true, Absent: false, Retired: false},
+	WithdrawalPlan{Same: true, Absent: false, Retired: true},
+	WithdrawalPlan{Same: true, Absent: true, Retired: false},
+	WithdrawalPlan{Same: true, Absent: true, Retired: true},
 	ExclusionBinding{ProducerMove: false, SameState: false, SameResult: false, SameCycle: false, SameGroup: false, SamePlan: false, Planned: false, Grouped: false},
 	ExclusionBinding{ProducerMove: false, SameState: false, SameResult: false, SameCycle: false, SameGroup: false, SamePlan: false, Planned: false, Grouped: true},
 	ExclusionBinding{ProducerMove: false, SameState: false, SameResult: false, SameCycle: false, SameGroup: false, SamePlan: false, Planned: true, Grouped: false},
@@ -1314,6 +1378,16 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("topology", "grouped", vectortest.Bool(ev.Grouped), "single", vectortest.Bool(ev.Single))
 	case ClientDeliveries:
 		return vectortest.Event("clientDeliveries", "deliver", vectortest.Bool(ev.Deliver), "grouped", vectortest.Bool(ev.Grouped), "hasContributor", vectortest.Bool(ev.HasContributor))
+	case ArchiveDecision:
+		return vectortest.Event("archiveDecision", "reason", vectortest.Bool(ev.Reason), "sameReason", vectortest.Bool(ev.SameReason), "reference", vectortest.Bool(ev.Reference), "sameReference", vectortest.Bool(ev.SameReference))
+	case ArchiveVersion:
+		return vectortest.Event("archiveVersion", "operation", vectortest.Bool(ev.Operation), "revision", vectortest.Bool(ev.Revision))
+	case ArchiveOriginal:
+		return vectortest.Event("archiveOriginal", "image", vectortest.Bool(ev.Image), "schema", vectortest.Bool(ev.Schema), "task", vectortest.Bool(ev.Task), "write", vectortest.Bool(ev.Write), "source", vectortest.Bool(ev.Source))
+	case RetainWithdrawal:
+		return vectortest.Event("retainWithdrawal", "grouped", vectortest.Bool(ev.Grouped), "archived", vectortest.Bool(ev.Archived))
+	case WithdrawalPlan:
+		return vectortest.Event("withdrawalPlan", "same", vectortest.Bool(ev.Same), "absent", vectortest.Bool(ev.Absent), "retired", vectortest.Bool(ev.Retired))
 	case ExclusionBinding:
 		return vectortest.Event("exclusionBinding", "producerMove", vectortest.Bool(ev.ProducerMove), "sameState", vectortest.Bool(ev.SameState), "sameResult", vectortest.Bool(ev.SameResult), "sameCycle", vectortest.Bool(ev.SameCycle), "sameGroup", vectortest.Bool(ev.SameGroup), "samePlan", vectortest.Bool(ev.SamePlan), "planned", vectortest.Bool(ev.Planned), "grouped", vectortest.Bool(ev.Grouped))
 	case Contributes:

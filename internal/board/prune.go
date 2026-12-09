@@ -13,6 +13,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/completionevidence"
+	"github.com/dualface/kander/v2/internal/statemachine/memberdelivery"
 	"github.com/dualface/kander/v2/internal/workflow"
 )
 
@@ -43,12 +44,13 @@ func (r PruneReport) Empty() bool {
 // pruneReceipt records, per card, which review evidence was removed so check
 // does not report the missing originals of a final card as damage.
 type pruneReceipt struct {
-	Schema   int      `json:"schema"`
-	TaskID   string   `json:"task_id"`
-	Runs     []string `json:"runs"`
-	Batches  []string `json:"batches"`
-	Plans    []string `json:"plans"`
-	PrunedAt string   `json:"pruned_at"`
+	Schema     int              `json:"schema"`
+	TaskID     string           `json:"task_id"`
+	Runs       []string         `json:"runs"`
+	Batches    []string         `json:"batches"`
+	Plans      []string         `json:"plans"`
+	PrunedAt   string           `json:"pruned_at"`
+	Withdrawal *ReviewExclusion `json:"withdrawal,omitempty"`
 }
 
 type pruneIntent struct {
@@ -555,6 +557,12 @@ func planPrune(root string, report *PruneReport, keep map[string]bool) (*prunePl
 			plan.recoveries[name] = true
 		}
 	}
+	receipt := func(id string) *pruneReceipt {
+		if plan.receipts[id] == nil {
+			plan.receipts[id] = &pruneReceipt{Schema: 1, TaskID: id}
+		}
+		return plan.receipts[id]
+	}
 	// A withdrawn record reads the exclusion of its member, so the exclusion goes
 	// only with the plan; a member of no plan has nothing left to bind.
 	for _, name := range jsonNames(root, review("exclusions"), warn) {
@@ -569,6 +577,9 @@ func planPrune(root string, report *PruneReport, keep map[string]bool) (*prunePl
 			Parent:          live,
 			ParentCandidate: plan.plans[v.PlanID],
 		}) {
+			if workflow.Allows(memberdelivery.RetainWithdrawal{Grouped: v.TaskGroup != "", Archived: v.State == "archived"}) {
+				receipt(name).Withdrawal = &v
+			}
 			plan.exclusions[name] = true
 		}
 	}
@@ -608,12 +619,6 @@ func planPrune(root string, report *PruneReport, keep map[string]bool) (*prunePl
 		}
 	}
 
-	receipt := func(id string) *pruneReceipt {
-		if plan.receipts[id] == nil {
-			plan.receipts[id] = &pruneReceipt{Schema: 1, TaskID: id}
-		}
-		return plan.receipts[id]
-	}
 	// Only review artifacts are eligible here. Decision audit records stay
 	// with the card, along with their managed index in spec.md.
 	cardReviews := func(id string) string {
@@ -677,6 +682,11 @@ func writePruneReceipts(root string, plan *prunePlan) error {
 		previous, err := readPruneReceipt(root, id)
 		if err != nil {
 			return err
+		}
+		if r.Withdrawal == nil {
+			r.Withdrawal = previous.Withdrawal
+		} else if previous.Withdrawal != nil && *r.Withdrawal != *previous.Withdrawal {
+			return reviewError(id + ": conflicting archived withdrawal evidence")
 		}
 		r.Runs = mergeIDs(previous.Runs, r.Runs)
 		r.Batches = mergeIDs(previous.Batches, r.Batches)
