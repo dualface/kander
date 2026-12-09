@@ -40,6 +40,8 @@ jobs:
             echo "$unformatted" >&2
             exit 1
           fi
+      - name: Check workflow entry coverage against registered routes
+        run: go test ./server -run "^TestWorkflowEntryCoverageMatchesRoutes$" -count=1
       # The repository has no cgo, so vet and the build of every platform run
       # here. vet type-checks the test files too, so a test that does not
       # compile on macOS or Windows fails in this step. The platform-neutral
