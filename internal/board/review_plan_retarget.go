@@ -64,7 +64,9 @@ func retargetPlanBatches(tx *Transaction, pk *planKernel, p *ReviewPlan, retarge
 		}
 		p.Batches[at].Base, p.Batches[at].TargetCommit = r.Base, r.Target
 		b.Base, b.TargetCommit = r.Base, r.Target
-		b.Revision++
+		if err := advanceReviewRevision(&b.Revision); err != nil {
+			return err
+		}
 		if err = tx.PutGroup(reviewControlGroup, reviewBatchName(id), reviewJSON(b)); err != nil {
 			return err
 		}

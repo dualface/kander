@@ -3,6 +3,8 @@ package board
 import (
 	"encoding/json"
 	"fmt"
+	"math"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -195,5 +197,71 @@ func TestPlanTargetMismatchProgressCheckAndExtendSync(t *testing.T) {
 	}
 	if problems = CheckReviewGate(root, []string{id}); len(problems) > 0 {
 		t.Fatalf("%v", problems)
+	}
+}
+
+// A plan sync and its batch advance commit together at the uint64 boundary.
+func TestReviewAdvanceAtRevisionCeiling(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		batch, plan uint64
+	}{
+		{"batch", math.MaxUint64 - 1, 10}, {"plan", 10, math.MaxUint64 - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := tempBoard(t)
+			id := gateCard(t, root, "advance-limit")
+			gatePlan(t, root, []string{id}, noReviewRequirements())
+			plan := readPlanCopy(t, root, id)
+			batch, err := ReadReviewBatch(root, "batch")
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan.Revision, batch.Revision = tc.plan, tc.batch
+			if err := WithTransaction(root, reviewScope([]string{id}, false), func(tx *Transaction) error {
+				if e := putPlanCopies(tx, plan); e != nil {
+					return e
+				}
+				if e := tx.PutGroup(reviewControlGroup, planName(plan.PlanID), reviewJSON(plan)); e != nil {
+					return e
+				}
+				return tx.PutGroup(reviewControlGroup, reviewBatchName(batch.BatchID), reviewJSON(batch))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			advance := func(from ReviewBatch, target string) error {
+				return AdvanceReviewBatch(root, ReviewBatchAdvance{BatchID: from.BatchID, ExpectedRevision: from.Revision,
+					Advance: ReviewAdvance{PreviousTarget: from.TargetCommit, Target: target, Reason: "member fix", Deliveries: map[string]string{target: id}}})
+			}
+			cardRevision := transactionSnapshot(t, root, id).Revision
+			if err := advance(batch, strings.Repeat("c", 40)); err != nil {
+				t.Fatal(err)
+			}
+			before, err := ReadReviewBatch(root, "batch")
+			if err != nil {
+				t.Fatal(err)
+			}
+			beforePlan := readPlanCopy(t, root, id)
+			if wrote := transactionSnapshot(t, root, id).Revision; wrote != cardRevision+1 {
+				t.Fatalf("plan copy should advance the card once: %d to %d", cardRevision, wrote)
+			}
+			if before.Revision != tc.batch+1 || beforePlan.Revision != tc.plan+1 {
+				t.Fatalf("last accepted revisions: batch %d, plan %d", before.Revision, beforePlan.Revision)
+			}
+			if err := advance(before, strings.Repeat("d", 40)); err == nil || !strings.Contains(err.Error(), "revision overflow") {
+				t.Fatalf("advance beyond %s ceiling: %v", tc.name, err)
+			}
+			after, err := ReadReviewBatch(root, "batch")
+			if err != nil || !reflect.DeepEqual(before, after) || !reflect.DeepEqual(beforePlan, readPlanCopy(t, root, id)) {
+				t.Fatalf("refusal changed review records: %v", err)
+			}
+			if wrote := transactionSnapshot(t, root, id).Revision; wrote != cardRevision+1 {
+				t.Fatalf("refused advance changed the card revision to %d", wrote)
+			}
+			central, err := ReadReviewPlan(root, beforePlan.PlanID)
+			if err != nil || !reflect.DeepEqual(beforePlan, central) {
+				t.Fatalf("stored plan after refusal: %+v, %v", central, err)
+			}
+		})
 	}
 }

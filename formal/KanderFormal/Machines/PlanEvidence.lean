@@ -9,12 +9,18 @@ private def a := Expr.arg
 private def guardEvent (name : String) (args : List String) (guard : Expr) : EventDecl :=
   { name, args := args.map fun n => ⟨n, .scalar .bool⟩, guard, assigns := [] }
 
+def revisionWrite : EventDecl where
+  name := "revisionWrite"
+  args := [⟨"high", .scalar (.nat "maxWord")⟩, ⟨"low", .scalar (.nat "maxWord")⟩]
+  guard := .or (.cmp .lt (.arg "high") (.param "maxWord")) (.cmp .lt (.arg "low") (.param "maxWord"))
+  assigns := []
+
 def planEvidenceMachine : Machine where
   name := "planevidence"
   enums := []
-  params := []
+  params := ["maxWord"]
   fields := []
-  events := [
+  events := [revisionWrite,
     guardEvent "needsCurrentCycle" ["completion", "historical"]
       (.and (a "completion") (.not (a "historical"))),
     guardEvent "needsSeal" ["sealed", "historical"]
@@ -71,6 +77,9 @@ def planEvidenceMachine : Machine where
       (.ite (a "first") (a "empty") (a "samePrevious")),
     guardEvent "advanceTarget" ["previous", "unchanged", "valid", "reason"]
       (.and (a "previous") (.and (.not (a "unchanged")) (.and (a "valid") (a "reason")))),
+    guardEvent "memberDelivery" ["validCommit", "member"] (.and (a "validCommit") (a "member")),
+    guardEvent "foreignAttribution" ["validCommit", "reason"] (.and (a "validCommit") (a "reason")),
+    guardEvent "advanceHistory" ["matchesTarget", "reason"] (.and (a "matchesTarget") (a "reason")),
     guardEvent "dispositionAuthor" ["submitted", "sameOwner"] (.or (a "submitted") (a "sameOwner")),
     guardEvent "previousPair" ["previous", "reviewed"] (.cmp .eq (a "previous") (a "reviewed")),
     guardEvent "previousRun" ["found", "batch", "role", "reviewer", "base", "commit"]
