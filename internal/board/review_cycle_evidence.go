@@ -1,5 +1,7 @@
 package board
 
+import "github.com/dualface/kander/v2/internal/statemachine/reviewcycle"
+
 // reviewLedgerScope is the review scope of an operation that reads the execution
 // ledger of a member.
 func reviewLedgerScope(ids []string, readOnly bool) LockScope {
@@ -30,12 +32,25 @@ func cycleUnchanged(tx *Transaction, s Snapshot) (bool, error) {
 		return false, err
 	}
 	empty := emptyCycle(s.Entry.TaskID)
-	cycles := map[string]bool{planCycle(s): true}
-	for _, t := range l.chain {
-		cycles[t.FromCycle], cycles[t.ToCycle] = true, true
+	state := reviewcycle.Initial(reviewcycle.Params{})
+	var anchor string
+	observe := func(cycle string) bool {
+		next, ok := reviewcycle.Step(state, reviewcycle.Observe{Empty: cycle == empty, Matches: cycle == anchor}, reviewcycle.Params{})
+		if ok && next.Remember {
+			anchor = cycle
+		}
+		state = next
+		return ok
 	}
-	delete(cycles, empty)
-	return len(cycles) <= 1, nil
+	if !observe(planCycle(s)) {
+		return false, nil
+	}
+	for _, link := range l.chain {
+		if !observe(link.FromCycle) || !observe(link.ToCycle) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // runCoversCycle reports a run that reviewed the current cycle of a member. A run
@@ -45,10 +60,16 @@ func runCoversCycle(tx *Transaction, run ReviewRun, id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if run.MemberCycles != nil {
-		return run.MemberCycles[id] == planCycle(s), nil
+	recorded, listed := run.MemberCycles[id]
+	facts := reviewcycle.Coverage{Bound: run.MemberCycles != nil, Listed: listed, Matches: recorded == planCycle(s)}
+	if !facts.Bound {
+		facts.Legacy, err = cycleUnchanged(tx, s)
+		if err != nil {
+			return false, err
+		}
 	}
-	return cycleUnchanged(tx, s)
+	_, ok := reviewcycle.Step(reviewcycle.Initial(reviewcycle.Params{}), facts, reviewcycle.Params{})
+	return ok, nil
 }
 
 // requireCurrentConclusions refuses a new closure on the evidence of another
