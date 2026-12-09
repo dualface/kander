@@ -307,11 +307,15 @@ operation IDs on subsequent passes. The model represents the committed marker
 as one atomic step.
 
 The file list assumes distinct logical paths. Both card and group staging
-reject repeated paths when constructing the redo record. The model assumes
-that an entry about to move contains its final staged document and that files
-observed at a moved location refer to that entry. Go establishes the relative
-path, reads the bytes, stages the final document identity and holds the lock.
-The theorem allows any order of the versions. It covers ordinary prepared
+reject repeated paths when constructing the redo record. The path model in `JournalPaths` writes exact bytes at a column,
+entry basename and suffix, then renames the whole subtree. For any split of
+the ordered moves, `file_image_at_entry_cut` derives the written or relocated
+file observation from these effects and the unique names in the producer
+record. `producer_text` derives the final entry document from the original
+bytes and staged writes. The create, rename and version lemmas apply the
+recovery guards to those reads. Reading a control receipt after a card rename
+returns its originally staged bytes. Go supplies safe paths, locks, initial
+bytes, distinct writes and unoccupied destinations. The theorem allows any order of the versions. It covers ordinary prepared
 records through the last version write. Directory creation, filesystem
 atomicity, the committed journal marker, journal partitioning, migrations
 and the server's availability during recovery lie outside this theorem.
@@ -320,6 +324,10 @@ and the server's availability during recovery lie outside this theorem.
 board at five publication boundaries and checks the moved cards, binary data,
 frozen contracts and both versions. Its recovery pass reads the serialized
 record and stops at a second, later boundary before restart completes it.
+`TestJournalMovesTwoMembersWithOriginalReceipt` stages two relocations and
+the production response receipt in one journal. It stops after the first
+rename, reopens the server, reads the two task revisions, and replays the same
+request key twice through the service receipt implementation.
 `TestJointReviewReceiptAcrossJournalCuts` uses the two-holder review endpoint,
 which stages both members and the real HTTP response. It checks the raw
 persisted prefix, restarts the service, and submits the same request twice.
