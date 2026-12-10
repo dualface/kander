@@ -526,4 +526,84 @@ func TestServerReceiptKernelNegativeControls(t *testing.T) {
 	if sLive.SlotStatus != serverreceipt.SlotStatusDone || sLive.SlotOverwritten || sLive.LastAction != serverreceipt.ActionRefuseCheck {
 		t.Fatalf("negative control 4: liveSlot corrupted on GateCheckNew(false): %+v", sLive)
 	}
+
+	// Negative control 5 (PMQA-001): after Key A completes and Key B takes over liveSlot,
+	// CommitCount resets to 0 for Key B, Key B applies and crashes, and Key B's faithful
+	// same-key retry converges to done with CommitCount == 1 and PostCommitRuns == 0.
+	sKeyB := stepReceiptSeq(t, sLive,
+		serverreceipt.Lookup{Mode: serverreceipt.SlotModeLiveSlot, KeyValid: true, SlotKeyMatch: false, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
+		serverreceipt.GateCheckNew{CheckOk: true},
+		serverreceipt.SlotPendingTxCheck{HasPreparedServiceTx: false},
+	)
+	if !sKeyB.SlotOverwritten || sKeyB.CommitCount != 0 || sKeyB.PostCommitRuns != 0 {
+		t.Fatalf("negative control 5a: Key B takeover did not reset per-key counters: %+v", sKeyB)
+	}
+	sKeyBCrash := stepReceiptSeq(t, sKeyB,
+		serverreceipt.CrashInRunning{DomainApplied: true},
+		serverreceipt.Lookup{Mode: serverreceipt.SlotModeLiveSlot, KeyValid: true, SlotKeyMatch: true, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
+		serverreceipt.PendingTxCheck{HasPreparedServiceTx: false},
+		serverreceipt.InspectApplied{AppliedOk: true},
+		serverreceipt.Finish{OutKind: serverreceipt.OutKindOk, ConfirmPublished: true},
+		serverreceipt.Lookup{Mode: serverreceipt.SlotModeLiveSlot, KeyValid: true, SlotKeyMatch: true, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
+	)
+	if sKeyBCrash.SlotStatus != serverreceipt.SlotStatusDone || sKeyBCrash.LastAction != serverreceipt.ActionReplay ||
+		sKeyBCrash.CommitCount != 1 || sKeyBCrash.PostCommitRuns != 0 {
+		t.Fatalf("negative control 5b: Key B crash-retry failed to converge cleanly: %+v", sKeyBCrash)
+	}
+}
+
+// Shell refinement test for PMQA-001: Key A commits in liveSlot, Key B takes over
+// the same slot, Key B crashes with a lost response or pending-after-apply cut, and
+// Key B's same-key retries converge without re-running run().
+func TestServerReceiptLiveSlotKeyBCrashRetryRefinement(t *testing.T) {
+	f := newLiveFixture(t)
+	p := f.proj
+	op := "observation:" + f.task
+	slot := liveReceipt(op, f.taskProof.Token)
+
+	// Key A commits in liveSlot.
+	outA := p.idempotentAt(slot, receiptScope{key: "obs-key-a"}, op, alive("a"), nil,
+		func() outcome { return outcome{status: http.StatusOK, body: map[string]string{"key": "a"}} },
+		nil,
+	)
+	if outA.err != nil || outA.status != http.StatusOK {
+		t.Fatalf("Key A failed: %+v", outA)
+	}
+
+	// Key B takes over liveSlot and simulates a crash after non-staged apply (transient error leaves pending).
+	var runsB int
+	outB1 := p.idempotentAt(slot, receiptScope{key: "obs-key-b"}, op, alive("b"), nil,
+		func() outcome {
+			runsB++
+			return outcome{err: apiError(api.CodeInternal, "crashed after apply")}
+		},
+		func() (outcome, bool) { return outcome{}, false },
+	)
+	if outB1.err == nil || runsB != 1 {
+		t.Fatalf("Key B initial attempt = (%v, runs=%d), want transient error and runs=1", outB1.err, runsB)
+	}
+
+	// Key B retries with the same key; applied() hits, skipping check() and run(), committing done.
+	var appliedB int
+	outB2 := p.idempotentAt(slot, receiptScope{key: "obs-key-b"}, op, alive("b"),
+		func() error { t.Fatal("check must be skipped when Key B applied() hits"); return nil },
+		func() outcome { t.Fatal("run must not re-execute on Key B retry"); return outcome{} },
+		func() (outcome, bool) {
+			appliedB++
+			return outcome{status: http.StatusOK, body: map[string]string{"key": "b"}}, true
+		},
+	)
+	if outB2.err != nil || outB2.status != http.StatusOK || appliedB != 1 || runsB != 1 {
+		t.Fatalf("Key B crash retry = (%+v, applied=%d, runs=%d)", outB2, appliedB, runsB)
+	}
+
+	// Key B retries again after lost response: immediate replay with 0 run() and 0 applied() calls.
+	outB3 := p.idempotentAt(slot, receiptScope{key: "obs-key-b"}, op, alive("b"),
+		func() error { t.Fatal("check must not run on Key B replay"); return nil },
+		func() outcome { t.Fatal("run must not execute on Key B replay"); return outcome{} },
+		func() (outcome, bool) { t.Fatal("applied must not run on Key B replay"); return outcome{}, false },
+	)
+	if outB3.err != nil || outB3.status != http.StatusOK {
+		t.Fatalf("Key B lost-response replay = %+v", outB3)
+	}
 }

@@ -153,8 +153,8 @@ func decisionWritable(s Snapshot) error {
 // SetDecisionMode stages only the managed policy field, independently of the
 // task contract and execution claim.
 func (tx *Transaction) SetDecisionMode(id string, mode DecisionMode) error {
-	if !mode.Valid() {
-		return kanbanError("board.decision_invalid", "mode")
+	if err := checkSetDecisionModeInputGuard(mode); err != nil {
+		return err
 	}
 	s, err := tx.Snapshot(id)
 	if err != nil {

@@ -378,10 +378,12 @@ def nextSlotPendingTxCheck (x : RS) (argPrepared : Bool) : RS :=
     committedMatch := if !eff then false else x.committedMatch
     confirmPublished := if !eff then false else x.confirmPublished
     domainCommitted := if !eff && over then false else x.domainCommitted
+    commitCount := if !eff && over then 0 else x.commitCount
     phase := if eff then 0 else 6
     lastAction := if eff then 3 else 14
     postCommitRuns :=
-      if !eff && (x.slotStatus == 0) && x.domainCommitted then x.postCommitRuns + 1
+      if !eff && over then 0
+      else if !eff && (x.slotStatus == 0) && x.domainCommitted then x.postCommitRuns + 1
       else x.postCommitRuns }
 
 def nextStageTxCommit (x : RS) (committedMatch isConfirm200 published : Bool) : RS :=

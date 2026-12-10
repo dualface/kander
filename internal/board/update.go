@@ -296,8 +296,8 @@ func UpdateDocument(root, id string, o UpdateOptions) error {
 	if err != nil {
 		return err
 	}
-	if !utf8.ValidString(o.Text) || !utf8.ValidString(o.ContractDecision) {
-		return kanbanError("board.task_document_is_not_valid_utf_8", o.Document)
+	if err := checkPutDocumentUTF8Guard(utf8.ValidString(o.Text) && utf8.ValidString(o.ContractDecision), o.Document); err != nil {
+		return err
 	}
 	return WithTransaction(root, LockScope{Tasks: []string{id}}, func(tx *Transaction) error {
 		s, err := tx.Expect(id, "", o.ExpectedRevision)
@@ -318,19 +318,19 @@ func UpdateDocument(root, id string, o UpdateOptions) error {
 			// same way, so both sides of every comparison below agree.
 			o.Text = normalizeLegacyInput(o.Text, s.legacy)
 		}
-		if err = tx.requireExecution(s, o.Authorization, true); err != nil {
-			return err
+		execErr := tx.requireExecution(s, o.Authorization, true)
+		var wrapErr, pathErr error
+		if execErr == nil {
+			wrapErr = tx.validateWrapUpUpdate(s, o)
 		}
-		if err = tx.validateWrapUpUpdate(s, o); err != nil {
-			return err
+		if execErr == nil && wrapErr == nil {
+			_, pathErr = documentPath(s.Entry, o.Document)
 		}
-		if _, err = documentPath(s.Entry, o.Document); err != nil {
-			return err
-		}
-		if err = checkPutDocumentPathGuard(s, o.Document, o.ContractDecision != ""); err != nil {
+		if err = checkPutDocumentPathGuard(s, o.Document, o.ContractDecision != "", execErr, wrapErr, pathErr); err != nil {
 			return err
 		}
 		text := o.Text
+		var specErr error
 		if o.Document == "spec.md" {
 			state := s.Entry.State
 			version, err := readVersion(root, id)
@@ -340,27 +340,30 @@ func UpdateDocument(root, id string, o UpdateOptions) error {
 			if version.ContractFrozen && state == "backlog" {
 				state = "frozen"
 			}
-			if err = rejectCheckpointedRegroup(tx, s.Text, text); err != nil {
-				return err
+			specErr = rejectCheckpointedRegroup(tx, s.Text, text)
+			if specErr == nil && len(fieldLines(s.Text, FieldSize)) > 0 && len(fieldLines(text, FieldSize)) == 0 {
+				specErr = kanbanError("board.size_invalid", id)
 			}
-			if len(fieldLines(s.Text, FieldSize)) > 0 && len(fieldLines(text, FieldSize)) == 0 {
-				return kanbanError("board.size_invalid", id)
-			}
-			text, err = validSpecUpdate(id, s.Text, text, state, o.ContractDecision)
-			if err != nil {
-				return err
-			}
-			if s.legacy && text == s.Text {
-				// Nothing changed, so the card keeps the bytes it has; the write
-				// still publishes a new revision.
-				if text, err = readDocument(s.Entry); err != nil {
-					return err
+			if specErr == nil {
+				if validated, err := validSpecUpdate(id, s.Text, text, state, o.ContractDecision); err != nil {
+					specErr = err
+				} else {
+					text = validated
 				}
-			} else if crlfCard {
-				text = strings.ReplaceAll(text, "\n", "\r\n")
+			}
+			if specErr == nil {
+				if s.legacy && text == s.Text {
+					// Nothing changed, so the card keeps the bytes it has; the write
+					// still publishes a new revision.
+					if text, err = readDocument(s.Entry); err != nil {
+						return err
+					}
+				} else if crlfCard {
+					text = strings.ReplaceAll(text, "\n", "\r\n")
+				}
 			}
 		}
-		if err = checkPutDocumentCommitGuard(s, o.Document, o.ContractDecision != ""); err != nil {
+		if err = checkPutDocumentCommitGuard(s, o.Document, o.ContractDecision != "", specErr); err != nil {
 			return err
 		}
 		return tx.Put(id, o.Document, text)

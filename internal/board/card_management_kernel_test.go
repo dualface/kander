@@ -452,3 +452,143 @@ func TestCardManagementKernelNegativeControls(t *testing.T) {
 		}
 	}
 }
+
+// Production-entry negative controls verifying that weakening individual
+// cardmanagement kernel guards directly changes the production entry outcomes
+// of NewTaskWithTransaction, UpdateDocument, and Assign (PMQA-003).
+func TestCardManagementProductionEntryNegativeControls(t *testing.T) {
+	withWeakenedKernel := func(t *testing.T, fn func(cardmanagement.State, cardmanagement.Event) (cardmanagement.State, bool)) {
+		t.Helper()
+		orig := cardManagementStep
+		cardManagementStep = fn
+		t.Cleanup(func() { cardManagementStep = orig })
+	}
+
+	// 1. NewTaskWithTransaction rejects empty/newline titles via CreateCard.TitleValid;
+	// dropping TitleValid in the kernel makes NewTaskWithTransaction accept it.
+	t.Run("create_title_guard", func(t *testing.T) {
+		root := tempBoard(t)
+		_, err := NewTaskWithTransaction(root, NewTaskInput{Kind: "feature", Slug: "bad-title", Title: "line1\nline2", Language: "en"})
+		assertBoardErrorCode(t, err, "board.title_must_not_be_empty_or_contain_newlines")
+
+		withWeakenedKernel(t, func(s cardmanagement.State, e cardmanagement.Event) (cardmanagement.State, bool) {
+			if ev, ok := e.(cardmanagement.CreateCard); ok {
+				ev.TitleValid = true
+				return defaultCardManagementStep(s, ev)
+			}
+			return defaultCardManagementStep(s, e)
+		})
+		if _, err := NewTaskWithTransaction(root, NewTaskInput{Kind: "feature", Slug: "bad-title", Title: "line1\nline2", Language: "en"}); err != nil {
+			t.Fatalf("dropping TitleValid did not bypass NewTaskWithTransaction guard: %v", err)
+		}
+	})
+
+	// 2. UpdateDocument rejects managed-field edits via PutDocument.SpecContentOk;
+	// dropping SpecContentOk in the kernel lets UpdateDocument write the edited OWNER.
+	t.Run("update_managed_field_guard", func(t *testing.T) {
+		root := tempBoard(t)
+		target, err := NewTaskWithTransaction(root, NewTaskInput{Kind: "feature", Slug: "managed-owner", Title: "Managed", Language: "en"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := filepath.Base(target)
+		snap, _ := projectSnapshot(t, root, id)
+		edited := strings.Replace(snap.Text, "- OWNER:", "- OWNER: spoofed-agent", 1)
+		err = UpdateDocument(root, id, UpdateOptions{Document: "spec.md", Text: edited, ExpectedRevision: snap.Revision})
+		assertBoardErrorCode(t, err, "board.transaction_managed")
+
+		withWeakenedKernel(t, func(s cardmanagement.State, e cardmanagement.Event) (cardmanagement.State, bool) {
+			if ev, ok := e.(cardmanagement.PutDocument); ok {
+				ev.SpecContentOk = true
+				return defaultCardManagementStep(s, ev)
+			}
+			return defaultCardManagementStep(s, e)
+		})
+		if err := UpdateDocument(root, id, UpdateOptions{Document: "spec.md", Text: edited, ExpectedRevision: snap.Revision}); err != nil {
+			t.Fatalf("dropping SpecContentOk did not bypass managed-field guard: %v", err)
+		}
+	})
+
+	// 3. UpdateDocument rejects checkpointed TASK_GROUP changes via PutDocument.SpecContentOk;
+	// dropping SpecContentOk lets UpdateDocument write the regrouped spec.md.
+	t.Run("update_checkpointed_regroup_guard", func(t *testing.T) {
+		root := tempBoard(t)
+		const groupID = "20261210-cp-group"
+		target, err := NewTaskWithTransaction(root, NewTaskInput{Kind: "feature", Slug: "regroup-card", Title: "Grouped", Language: "en"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := filepath.Base(target)
+		snap, _ := projectSnapshot(t, root, id)
+		cpPath := control(root, "groups", groupID, "checkpoint.json")
+		if err := os.MkdirAll(filepath.Dir(cpPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cpPath, []byte(`{"schema":1}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		regrouped := strings.Replace(snap.Text, "- TASK_GROUP:", "- TASK_GROUP: "+groupID, 1)
+		err = UpdateDocument(root, id, UpdateOptions{Document: "spec.md", Text: regrouped, ExpectedRevision: snap.Revision})
+		assertBoardErrorCode(t, err, "board.update_group_checkpointed")
+
+		withWeakenedKernel(t, func(s cardmanagement.State, e cardmanagement.Event) (cardmanagement.State, bool) {
+			if ev, ok := e.(cardmanagement.PutDocument); ok {
+				ev.SpecContentOk = true
+				return defaultCardManagementStep(s, ev)
+			}
+			return defaultCardManagementStep(s, e)
+		})
+		if err := UpdateDocument(root, id, UpdateOptions{Document: "spec.md", Text: regrouped, ExpectedRevision: snap.Revision}); err != nil {
+			t.Fatalf("dropping SpecContentOk did not bypass checkpointed regroup guard: %v", err)
+		}
+	})
+
+	// 4. UpdateDocument rejects producer-owned paths via PutDocument.PathKind;
+	// dropping PathKind to ordinary lets UpdateDocument write reviews/r1.json.
+	t.Run("update_producer_path_guard", func(t *testing.T) {
+		root := tempBoard(t)
+		target, err := NewTaskWithTransaction(root, NewTaskInput{Kind: "feature", Slug: "prod-path", Title: "Prod", Language: "en", Large: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := filepath.Base(target)
+		snap, _ := projectSnapshot(t, root, id)
+		err = UpdateDocument(root, id, UpdateOptions{Document: "reviews/r1.json", Text: "{}", ExpectedRevision: snap.Revision})
+		assertBoardErrorCode(t, err, "board.transaction_managed")
+
+		withWeakenedKernel(t, func(s cardmanagement.State, e cardmanagement.Event) (cardmanagement.State, bool) {
+			if ev, ok := e.(cardmanagement.PutDocument); ok {
+				ev.PathKind = cardmanagement.DocPathKindOrdinary
+				return defaultCardManagementStep(s, ev)
+			}
+			return defaultCardManagementStep(s, e)
+		})
+		if err := UpdateDocument(root, id, UpdateOptions{Document: "reviews/r1.json", Text: "{}", ExpectedRevision: snap.Revision}); err != nil {
+			t.Fatalf("dropping PathKind did not bypass producer-owned path guard: %v", err)
+		}
+	})
+
+	// 5. Assign rejects invalid assignee names via AssignCard.AssigneeValid;
+	// dropping AssigneeValid lets Assign proceed past the input guard.
+	t.Run("assign_input_guard", func(t *testing.T) {
+		root := tempBoard(t)
+		target, err := NewTaskWithTransaction(root, NewTaskInput{Kind: "feature", Slug: "assign-ctl", Title: "Assign", Language: "en"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := filepath.Base(target)
+		err = Assign(root, id, "bad\nname", nil, TransactionExtension{})
+		assertBoardErrorCode(t, err, "board.person_field_invalid")
+
+		withWeakenedKernel(t, func(s cardmanagement.State, e cardmanagement.Event) (cardmanagement.State, bool) {
+			if ev, ok := e.(cardmanagement.AssignCard); ok {
+				ev.AssigneeValid = true
+				return defaultCardManagementStep(s, ev)
+			}
+			return defaultCardManagementStep(s, e)
+		})
+		if err := Assign(root, id, "bad\nname", nil, TransactionExtension{}); err != nil {
+			t.Fatalf("dropping AssigneeValid did not bypass Assign input guard: %v", err)
+		}
+	})
+}

@@ -565,19 +565,28 @@ theorem step_slotPendingTxCheck (p : Params) (x : RS) (hb : Bounds p x) (argPrep
     have h10 : eval env (.ite (andE (notE effPreparedExpr) (statusNe (f "slotStatus") "none")) ff (f "domainCommitted")) =
         some (boolV (nextSlotPendingTxCheck x argPrepared).domainCommitted) :=
       eval_ite_bool (eval_and_bool hneff hover) (by rfl) (by rfl)
+    have h10b : eval env (.ite (andE (notE effPreparedExpr) (statusNe (f "slotStatus") "none")) (.natLit 0) (f "commitCount")) =
+        some (natV (nextSlotPendingTxCheck x argPrepared).commitCount) :=
+      eval_ite_nat (eval_and_bool hneff hover) (by rfl) (by rfl)
     have h11 : eval env (.ite effPreparedExpr (phaseLit "idle") (phaseLit "running")) =
         some (enumV (nextSlotPendingTxCheck x argPrepared).phase) :=
       eval_ite_enum heff (by rfl) (by rfl)
     have h12 : eval env (.ite effPreparedExpr (actLit "refusePendingTx") (actLit "runDomain")) =
         some (enumV (nextSlotPendingTxCheck x argPrepared).lastAction) :=
       eval_ite_enum heff (by rfl) (by rfl)
-    have h13 : eval env (.ite (andE (notE effPreparedExpr) (andE (statusIs (f "slotStatus") "none") (f "domainCommitted")))
-        (incNat "postCommitRuns") (f "postCommitRuns")) =
+    have h13 : eval env (.ite (andE (notE effPreparedExpr) (statusNe (f "slotStatus") "none")) (.natLit 0)
+        (.ite (andE (notE effPreparedExpr) (andE (statusIs (f "slotStatus") "none") (f "domainCommitted")))
+          (incNat "postCommitRuns") (f "postCommitRuns"))) =
         some (natV (nextSlotPendingTxCheck x argPrepared).postCommitRuns) := by
       dsimp [nextSlotPendingTxCheck]
       rw [Bool.and_assoc]
-      exact eval_ite_nat (eval_and_bool hneff (eval_and_bool (eval_eq_enum (by rfl) (by rfl)) (by rfl)))
-        (eval_add_nat (by rfl) (by rfl)) (by rfl)
+      exact eval_ite_nat (eval_and_bool hneff hover) (by rfl)
+        (eval_ite_nat (eval_and_bool hneff (eval_and_bool (eval_eq_enum (by rfl) (by rfl)) (by rfl)))
+          (eval_add_nat (by rfl) (by rfl)) (by rfl))
+    have hcc' : (nextSlotPendingTxCheck x argPrepared).commitCount ≤ p "maxOps" := by
+      dsimp [nextSlotPendingTxCheck]; split
+      · exact Nat.zero_le _
+      · exact hb.commits
     have hst' : (nextSlotPendingTxCheck x argPrepared).slotStatus < 3 := by
       dsimp [nextSlotPendingTxCheck]; exact cond_lt_of_ite (by omega) hb.status
     have hph' : (nextSlotPendingTxCheck x argPrepared).phase < 7 := by dsimp [nextSlotPendingTxCheck]; split <;> omega
@@ -592,8 +601,10 @@ theorem step_slotPendingTxCheck (p : Params) (x : RS) (hb : Bounds p x) (argPrep
       rw [ite_eq_left_of_eq_true _ _ (eq_true hcond)]
       have hpr' : (nextSlotPendingTxCheck x argPrepared).postCommitRuns ≤ p "maxOps" := by
         dsimp [nextSlotPendingTxCheck]; split
-        · rename_i hc; exact hpr hc
-        · exact hb.postRuns
+        · exact Nat.zero_le _
+        · split
+          · rename_i _ hc; exact hpr hc
+          · exact hb.postRuns
       rw [step, findEvent_slotPendingTxCheck]
       simp only [slotPendingTxCheckEvent, flag, bindArgs, Ty.conforms, STy.conforms,
         boolV, Option.bind_some, Option.map_some, ↓reduceIte]
@@ -601,21 +612,26 @@ theorem step_slotPendingTxCheck (p : Params) (x : RS) (hb : Bounds p x) (argPrep
         if g = boolV true then Option.map (applyUpdates (enc x)) (evalAssigns env slotPendingTxCheckEvent.assigns) else none) = _
       rw [hg]
       simp only [Option.bind_some, ↓reduceIte, slotPendingTxCheckEvent, evalAssigns,
-        h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13]
+        h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h10b, h11, h12, h13]
       dsimp only [env]
       simp only [fieldTy_slotOverwritten, fieldTy_slotStatus, fieldTy_slotKeyMatch, fieldTy_slotOpDigestMatch,
         fieldTy_slotSchemaCurrent, fieldTy_slotIsConfirm200, fieldTy_committedDone, fieldTy_committedMatch,
-        fieldTy_confirmPublished, fieldTy_domainCommitted, fieldTy_phase, fieldTy_lastAction, fieldTy_postCommitRuns,
+        fieldTy_confirmPublished, fieldTy_domainCommitted, fieldTy_commitCount, fieldTy_phase, fieldTy_lastAction, fieldTy_postCommitRuns,
         Ty.conforms, STy.conforms, enumSize_slotStatus, enumSize_phase, enumSize_action,
-        enumV, boolV, natV, hst', hph', hact', hpr', decide_true, Option.bind_some, Option.map_some, ↓reduceIte]
+        enumV, boolV, natV, hst', hph', hact', hcc', hpr', decide_true, Option.bind_some, Option.map_some, ↓reduceIte]
       rfl
     · have hnot : ¬(x.phase = 5 ∧ ((!(x.hasPreparedServiceTx || argPrepared) && (x.slotStatus == 0) && x.domainCommitted) = true →
           x.postCommitRuns + 1 ≤ p "maxOps")) := fun h => hpr h.2
       simp only [hnot, ↓reduceIte]
       have hpr' : ¬((nextSlotPendingTxCheck x argPrepared).postCommitRuns ≤ p "maxOps") := by
         dsimp [nextSlotPendingTxCheck]; split
-        · rename_i hc; intro hle; exact hpr (fun _ => hle)
-        · rename_i hc; exact absurd (fun h => absurd h hc) hpr
+        · rename_i hover_t
+          have : (!(x.hasPreparedServiceTx || argPrepared) && (x.slotStatus == 0) && x.domainCommitted) = false := by
+            cases hst : x.slotStatus <;> simp [hst] at hover_t ⊢
+          exact absurd (fun h => by rw [this] at h; cases h) hpr
+        · split
+          · rename_i _ hc; intro hle; exact hpr (fun _ => hle)
+          · rename_i _ hc; exact absurd (fun h => absurd h hc) hpr
       rw [step, findEvent_slotPendingTxCheck]
       simp only [slotPendingTxCheckEvent, flag, bindArgs, Ty.conforms, STy.conforms,
         boolV, Option.bind_some, Option.map_some, ↓reduceIte]
@@ -623,13 +639,13 @@ theorem step_slotPendingTxCheck (p : Params) (x : RS) (hb : Bounds p x) (argPrep
         if g = boolV true then Option.map (applyUpdates (enc x)) (evalAssigns env slotPendingTxCheckEvent.assigns) else none) = none
       rw [hg]
       simp only [Option.bind_some, ↓reduceIte, slotPendingTxCheckEvent, evalAssigns,
-        h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13]
+        h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h10b, h11, h12, h13]
       dsimp only [env]
       simp only [fieldTy_slotOverwritten, fieldTy_slotStatus, fieldTy_slotKeyMatch, fieldTy_slotOpDigestMatch,
         fieldTy_slotSchemaCurrent, fieldTy_slotIsConfirm200, fieldTy_committedDone, fieldTy_committedMatch,
-        fieldTy_confirmPublished, fieldTy_domainCommitted, fieldTy_phase, fieldTy_lastAction, fieldTy_postCommitRuns,
+        fieldTy_confirmPublished, fieldTy_domainCommitted, fieldTy_commitCount, fieldTy_phase, fieldTy_lastAction, fieldTy_postCommitRuns,
         Ty.conforms, STy.conforms, enumSize_slotStatus, enumSize_phase, enumSize_action,
-        enumV, boolV, natV, hst', hph', hact', hpr', decide_true, decide_false, Option.bind_some, Option.map_some, ↓reduceIte]
+        enumV, boolV, natV, hst', hph', hact', hcc', hpr', decide_true, decide_false, Option.bind_some, Option.map_some, ↓reduceIte]
       rfl
   · have hnot : ¬(x.phase = 5 ∧ ((!(x.hasPreparedServiceTx || argPrepared) && (x.slotStatus == 0) && x.domainCommitted) = true →
         x.postCommitRuns + 1 ≤ p "maxOps")) := fun h => hp h.1

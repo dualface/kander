@@ -23,16 +23,15 @@ func newTask(tx *Transaction, root string, input NewTaskInput) (string, error) {
 	_, kindValid := typeNames[kind]
 	submitter, submitterErr := personField(FieldSubmitter, input.Submitter)
 	description, descErr := normalizeRequestDescription(input.Description)
-	if !slugValid || !titleValid || !kindValid || submitterErr != nil || descErr != nil {
-		checkCreateCardGuard(cardmanagement.CreateCard{
-			SlugValid:      slugValid,
-			TitleValid:     titleValid,
-			KindValid:      kindValid,
-			SubmitterValid: submitterErr == nil,
-			DescValid:      descErr == nil,
-			IdFree:         true,
-			HasRequestDesc: description != "",
-		})
+	if _, accepted := checkCreateCardGuard(cardmanagement.CreateCard{
+		SlugValid:      slugValid,
+		TitleValid:     titleValid,
+		KindValid:      kindValid,
+		SubmitterValid: submitterErr == nil,
+		DescValid:      descErr == nil,
+		IdFree:         true,
+		HasRequestDesc: description != "",
+	}); !accepted {
 		if !slugValid {
 			return "", kanbanError("board.slug_may_contain_only_lowercase_ascii_letters_digits_and")
 		}
@@ -55,11 +54,11 @@ func newTask(tx *Transaction, root string, input NewTaskInput) (string, error) {
 	_, inEntries := board.Entries[taskID]
 	_, inBlocked := board.Blocked[taskID]
 	if _, accepted := checkCreateCardGuard(cardmanagement.CreateCard{
-		SlugValid:      true,
-		TitleValid:     true,
-		KindValid:      true,
-		SubmitterValid: true,
-		DescValid:      true,
+		SlugValid:      slugValid,
+		TitleValid:     titleValid,
+		KindValid:      kindValid,
+		SubmitterValid: submitterErr == nil,
+		DescValid:      descErr == nil,
 		IdFree:         !inEntries && !inBlocked,
 		HasRequestDesc: description != "",
 	}); !accepted {

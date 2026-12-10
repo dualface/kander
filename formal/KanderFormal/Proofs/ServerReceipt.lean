@@ -24,7 +24,7 @@ structure Props (x : RS) : Prop where
   scopedNeverOverwritten : x.slotMode = 0 → x.slotOverwritten = false
   emptyNeverOverwritten : x.slotStatus = 0 → x.slotOverwritten = false
   liveNoLegacy : x.slotMode = 1 → x.legacyActive = false
-  preOverwriteCount : x.slotOverwritten = false →
+  currentKeyCount :
     x.commitCount = (if x.domainCommitted then 1 else 0) ∧ x.postCommitRuns = 0
   needCheckPendingUncommitted : x.phase = 3 → x.domainCommitted = false
   emptyUncommitted : x.slotStatus = 0 → x.legacyActive = false →
@@ -60,7 +60,7 @@ theorem init (p : Params) : Inv p (initial M p) := by
     scopedNeverOverwritten := by simp [initRS]
     emptyNeverOverwritten := by simp [initRS]
     liveNoLegacy := by simp [initRS]
-    preOverwriteCount := by simp [initRS]
+    currentKeyCount := by simp [initRS]
     needCheckPendingUncommitted := by simp [initRS]
     emptyUncommitted := by simp [initRS]
     needCheckNewClean := by simp [initRS]
@@ -86,7 +86,7 @@ private theorem props_lookup {p : Params} {x : RS} (P : Props x) (hb : Bounds p 
       scopedNeverOverwritten := P.scopedNeverOverwritten
       emptyNeverOverwritten := P.emptyNeverOverwritten
       liveNoLegacy := P.liveNoLegacy
-      preOverwriteCount := P.preOverwriteCount
+      currentKeyCount := P.currentKeyCount
       needCheckPendingUncommitted := by simp
       emptyUncommitted := P.emptyUncommitted
       needCheckNewClean := by simp
@@ -130,7 +130,7 @@ private theorem props_lookup {p : Params} {x : RS} (P : Props x) (hb : Bounds p 
       scopedNeverOverwritten := by simpa [nextLookup] using hsm
       emptyNeverOverwritten := by simpa [nextLookup] using P.emptyNeverOverwritten
       liveNoLegacy := by simpa [nextLookup, lph] using hlive
-      preOverwriteCount := by simpa [nextLookup] using P.preOverwriteCount
+      currentKeyCount := by simpa [nextLookup] using P.currentKeyCount
       needCheckPendingUncommitted := fun h => by
         rcases hph_cases _ rfl with h0 | h1 | h4 <;> omega
       emptyUncommitted := fun hs0 hla => by
@@ -237,7 +237,7 @@ private theorem props_pendingTxCheck {x : RS} (P : Props x) (hp : x.phase = 1) (
     scopedNeverOverwritten := P.scopedNeverOverwritten
     emptyNeverOverwritten := P.emptyNeverOverwritten
     liveNoLegacy := P.liveNoLegacy
-    preOverwriteCount := P.preOverwriteCount
+    currentKeyCount := P.currentKeyCount
     needCheckPendingUncommitted := fun h => by
       cases h1 : (x.hasPreparedServiceTx || argPrepared) <;>
         cases h2 : (x.slotIsNew && !x.slotSchemaCurrent) <;> simp [h1, h2] at h
@@ -279,8 +279,8 @@ private theorem props_inspectApplied {x : RS} (P : Props x) (hp : x.phase = 2) (
     scopedNeverOverwritten := P.scopedNeverOverwritten
     emptyNeverOverwritten := P.emptyNeverOverwritten
     liveNoLegacy := P.liveNoLegacy
-    preOverwriteCount := fun hno => by
-      obtain ⟨hcc, hpr⟩ := P.preOverwriteCount hno
+    currentKeyCount := by
+      obtain ⟨hcc, hpr⟩ := P.currentKeyCount
       cases hdc : x.domainCommitted <;> cases appliedOk <;> simp [hdc, hcc, hpr]
     needCheckPendingUncommitted := fun h => by
       cases hdc : x.domainCommitted <;> cases appliedOk <;> simp [hdc] at h ⊢
@@ -315,8 +315,8 @@ private theorem props_gateCheckPending {x : RS} (P : Props x) (hp : x.phase = 3)
     scopedNeverOverwritten := P.scopedNeverOverwritten
     emptyNeverOverwritten := P.emptyNeverOverwritten
     liveNoLegacy := P.liveNoLegacy
-    preOverwriteCount := fun hno => by
-      obtain ⟨hcc, hpr⟩ := P.preOverwriteCount hno
+    currentKeyCount := by
+      obtain ⟨hcc, hpr⟩ := P.currentKeyCount
       simp [huncomm, hcc, hpr]
     needCheckPendingUncommitted := fun h => by cases checkOk <;> simp at h
     emptyUncommitted := fun hs0 hla => by rcases hbacked with hs1 | hla1 <;> simp_all
@@ -343,7 +343,7 @@ private theorem props_gateCheckNew {p : Params} {x : RS} (P : Props x) (hb : Bou
       scopedNeverOverwritten := P.scopedNeverOverwritten
       emptyNeverOverwritten := P.emptyNeverOverwritten
       liveNoLegacy := P.liveNoLegacy
-      preOverwriteCount := P.preOverwriteCount
+      currentKeyCount := P.currentKeyCount
       needCheckPendingUncommitted := by simp
       emptyUncommitted := P.emptyUncommitted
       needCheckNewClean := by simp
@@ -367,7 +367,7 @@ private theorem props_gateCheckNew {p : Params} {x : RS} (P : Props x) (hb : Bou
         scopedNeverOverwritten := fun _ => P.scopedNeverOverwritten hm0
         emptyNeverOverwritten := by simp
         liveNoLegacy := fun h => by simp at h
-        preOverwriteCount := fun hno => by simpa [hdc] using P.preOverwriteCount hno
+        currentKeyCount := by simpa [hdc] using P.currentKeyCount
         needCheckPendingUncommitted := by simp
         emptyUncommitted := by simp
         needCheckNewClean := by simp
@@ -386,7 +386,7 @@ private theorem props_gateCheckNew {p : Params} {x : RS} (P : Props x) (hb : Bou
         scopedNeverOverwritten := fun h => by simp at h
         emptyNeverOverwritten := P.emptyNeverOverwritten
         liveNoLegacy := fun _ => P.liveNoLegacy hm1
-        preOverwriteCount := P.preOverwriteCount
+        currentKeyCount := P.currentKeyCount
         needCheckPendingUncommitted := by simp
         emptyUncommitted := P.emptyUncommitted
         needCheckNewClean := by simp
@@ -414,12 +414,12 @@ private theorem props_slotPendingTxCheck {x : RS} (P : Props x) (hp : x.phase = 
     simp only [Bool.not_false, ↓reduceIte, Bool.true_and, Bool.false_eq_true]
     cases hs0 : (x.slotStatus == 0)
     · have hne0 : (x.slotStatus != 0) = true := by simp [bne, hs0]
-      simp only [hne0, Bool.or_true, ↓reduceIte, Bool.false_and]
+      simp only [hne0, Bool.or_true, ↓reduceIte]
       exact {
         scopedNeverOverwritten := fun h => by simp [hm1] at h
         emptyNeverOverwritten := by simp
         liveNoLegacy := P.liveNoLegacy
-        preOverwriteCount := by simp
+        currentKeyCount := by simp
         needCheckPendingUncommitted := by simp
         emptyUncommitted := by simp
         needCheckNewClean := by simp
@@ -440,7 +440,7 @@ private theorem props_slotPendingTxCheck {x : RS} (P : Props x) (hp : x.phase = 
         scopedNeverOverwritten := fun h => by simp [hm1] at h
         emptyNeverOverwritten := by simp
         liveNoLegacy := P.liveNoLegacy
-        preOverwriteCount := fun hno => by simpa [hdc] using P.preOverwriteCount hno
+        currentKeyCount := by simpa [hdc] using P.currentKeyCount
         needCheckPendingUncommitted := by simp
         emptyUncommitted := by simp
         needCheckNewClean := by simp
@@ -458,7 +458,7 @@ private theorem props_slotPendingTxCheck {x : RS} (P : Props x) (hp : x.phase = 
       scopedNeverOverwritten := P.scopedNeverOverwritten
       emptyNeverOverwritten := P.emptyNeverOverwritten
       liveNoLegacy := P.liveNoLegacy
-      preOverwriteCount := P.preOverwriteCount
+      currentKeyCount := P.currentKeyCount
       needCheckPendingUncommitted := by simp
       emptyUncommitted := P.emptyUncommitted
       needCheckNewClean := by simp
@@ -485,8 +485,8 @@ private theorem props_stageTxCommit {x : RS} (P : Props x)
     scopedNeverOverwritten := P.scopedNeverOverwritten
     emptyNeverOverwritten := by simp
     liveNoLegacy := P.liveNoLegacy
-    preOverwriteCount := fun hno => by
-      obtain ⟨hcc, hpr⟩ := P.preOverwriteCount hno
+    currentKeyCount := by
+      obtain ⟨hcc, hpr⟩ := P.currentKeyCount
       cases cm <;> simp [hdc, hcc, hpr]
     needCheckPendingUncommitted := by simp [hp]
     emptyUncommitted := by simp
@@ -513,8 +513,8 @@ private theorem props_crashInRunning {x : RS} (P : Props x) (hp : x.phase = 6)
     scopedNeverOverwritten := P.scopedNeverOverwritten
     emptyNeverOverwritten := P.emptyNeverOverwritten
     liveNoLegacy := P.liveNoLegacy
-    preOverwriteCount := fun hno => by
-      obtain ⟨hcc, hpr⟩ := P.preOverwriteCount hno
+    currentKeyCount := by
+      obtain ⟨hcc, hpr⟩ := P.currentKeyCount
       cases hcd : x.committedDone <;> cases hact : (x.lastAction == 14) <;> cases da <;>
         cases hdc : x.domainCommitted <;> simp [hdc, hcc, hpr]
     needCheckPendingUncommitted := by simp
@@ -550,8 +550,8 @@ private theorem props_recoverBoardTx {x : RS} (P : Props x) (hp : x.phase = 0) :
     scopedNeverOverwritten := P.scopedNeverOverwritten
     emptyNeverOverwritten := by simp
     liveNoLegacy := P.liveNoLegacy
-    preOverwriteCount := fun hno => by
-      obtain ⟨hcc, hpr⟩ := P.preOverwriteCount hno
+    currentKeyCount := by
+      obtain ⟨hcc, hpr⟩ := P.currentKeyCount
       cases hdc : x.domainCommitted <;> simp [hdc, hcc, hpr]
     needCheckPendingUncommitted := by simp [hp]
     emptyUncommitted := by simp
@@ -585,8 +585,8 @@ private theorem props_finish {x : RS} (P : Props x) (hp : x.phase = 6)
           · cases hs0
       exact P.emptyNeverOverwritten hx0
     liveNoLegacy := P.liveNoLegacy
-    preOverwriteCount := fun hno => by
-      obtain ⟨hcc, hpr⟩ := P.preOverwriteCount hno
+    currentKeyCount := by
+      obtain ⟨hcc, hpr⟩ := P.currentKeyCount
       cases hok : ((!(x.committedDone || cd) && (ok == 0)) ||
           ((x.committedDone || cd) && (if x.committedDone then x.committedMatch else cm))) <;>
         cases hdc : x.domainCommitted <;> simp [hdc, hcc, hpr]
@@ -653,7 +653,7 @@ theorem step_inv (p : Params) (s s' : State) (e : Event) (hi : Inv p s)
         scopedNeverOverwritten := P.scopedNeverOverwritten
         emptyNeverOverwritten := P.emptyNeverOverwritten
         liveNoLegacy := P.liveNoLegacy
-        preOverwriteCount := P.preOverwriteCount
+        currentKeyCount := P.currentKeyCount
         needCheckPendingUncommitted := P.needCheckPendingUncommitted
         emptyUncommitted := P.emptyUncommitted
         needCheckNewClean := P.needCheckNewClean
@@ -693,7 +693,7 @@ theorem step_inv (p : Params) (s s' : State) (e : Event) (hi : Inv p s)
         scopedNeverOverwritten := P.scopedNeverOverwritten
         emptyNeverOverwritten := P.emptyNeverOverwritten
         liveNoLegacy := P.liveNoLegacy
-        preOverwriteCount := P.preOverwriteCount
+        currentKeyCount := P.currentKeyCount
         needCheckPendingUncommitted := P.needCheckPendingUncommitted
         emptyUncommitted := P.emptyUncommitted
         needCheckNewClean := P.needCheckNewClean
@@ -721,25 +721,26 @@ theorem reachable_inv {p : Params} {s : State} (h : Reachable M p s) : Inv p s :
 
 /-! ## Core safety theorems -/
 
-/-- No double domain effect:
+/-- No double domain effect for EVERY currently occupying key:
 1. A `scoped` receipt is never overwritten by another key (`slotOverwritten = false`),
-   so `commitCount <= 1` and `postCommitRuns = 0` hold permanently.
-2. A `liveSlot` receipt satisfies `commitCount <= 1` and `postCommitRuns = 0`
-   until a different key for the same execution overwrites the slot
-   (`slotOverwritten = true`). -/
+   so `commitCount ≤ 1` and `postCommitRuns = 0` hold permanently.
+2. In `liveSlot` mode, each key occupying the slot (initial key A, subsequent key B,
+   key C, ...) starts with `commitCount = 0` and `postCommitRuns = 0` on slot takeover
+   and satisfies `commitCount ≤ 1` and `postCommitRuns = 0` unconditionally across all
+   reachable states until a later key takes over the slot. -/
 theorem no_double_domain_effect {p : Params} {x : RS} (hr : Reachable M p (enc x)) :
     (x.slotMode = 0 → x.slotOverwritten = false) ∧
-    (x.slotOverwritten = false → x.commitCount ≤ 1 ∧ x.postCommitRuns = 0) := by
+    x.commitCount ≤ 1 ∧ x.postCommitRuns = 0 := by
   have P := (reachable_inv hr).2 x rfl
-  refine ⟨P.scopedNeverOverwritten, fun hno => ?_⟩
-  obtain ⟨hcc, hpr⟩ := P.preOverwriteCount hno
-  exact ⟨by cases hdc : x.domainCommitted <;> simp [hdc] at hcc <;> omega, hpr⟩
+  obtain ⟨hcc, hpr⟩ := P.currentKeyCount
+  refine ⟨P.scopedNeverOverwritten, ?_, hpr⟩
+  cases hdc : x.domainCommitted <;> simp [hdc] at hcc <;> omega
 
 theorem scoped_no_double_domain_effect {p : Params} {x : RS}
     (hr : Reachable M p (enc x)) (hscoped : x.slotMode = 0) :
-    x.commitCount ≤ 1 ∧ x.postCommitRuns = 0 := by
-  obtain ⟨h1, h2⟩ := no_double_domain_effect hr
-  exact h2 (h1 hscoped)
+    x.slotOverwritten = false ∧ x.commitCount ≤ 1 ∧ x.postCommitRuns = 0 := by
+  obtain ⟨h1, h2, h3⟩ := no_double_domain_effect hr
+  exact ⟨h1 hscoped, h2, h3⟩
 
 /-- A prepared `serviceGroup` board transaction blocks both pending inspection
 (`pendingTxCheck`) and `liveSlot` overwrite (`slotPendingTxCheck`), leaving the

@@ -43,8 +43,8 @@ func Assign(root, id, assignee string, expected *uint64, extension TransactionEx
 	if err != nil {
 		return err
 	}
-	assignee, err = NormalizeAssignee(assignee)
-	if err != nil {
+	assignee, assignErr := NormalizeAssignee(assignee)
+	if err := checkAssignInputGuard(assignErr); err != nil {
 		return err
 	}
 	return WithTransaction(root, LockScope{Tasks: []string{id}}, func(tx *Transaction) error {

@@ -1,6 +1,7 @@
 import KanderFormal.RegistryTypes
 import KanderFormal.Proofs.ServerReceipt
 import KanderFormal.Proofs.ServerReceiptRecovery
+import KanderFormal.Proofs.ServerReceiptWitnesses
 
 /-! Differential vector alphabet and registry entry for `Machines.ServerReceipt` (E6). -/
 namespace KanderFormal.Registry
@@ -67,7 +68,8 @@ def serverReceiptEntries : List Entry := [
     source := "KanderFormal/Machines/ServerReceipt.lean"
     vectors := { depth := 4, paramSets := [[("maxOps", 2)]], natDomain := [],
                  events := serverReceiptEvents }
-    theorems := Proofs.ServerReceipt.audited ++ Proofs.ServerReceiptRecovery.audited }
+    theorems := Proofs.ServerReceipt.audited ++ Proofs.ServerReceiptRecovery.audited ++
+      Proofs.ServerReceiptWitnesses.audited }
 ]
 
 end KanderFormal.Registry

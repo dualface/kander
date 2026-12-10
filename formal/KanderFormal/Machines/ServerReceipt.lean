@@ -277,13 +277,16 @@ def slotPendingTxCheckEvent : EventDecl where
       .ite (notE effPreparedExpr) ff (f "confirmPublished")),
     ("domainCommitted",
       .ite (andE (notE effPreparedExpr) (statusNe (f "slotStatus") "none")) ff (f "domainCommitted")),
+    ("commitCount",
+      .ite (andE (notE effPreparedExpr) (statusNe (f "slotStatus") "none")) (.natLit 0) (f "commitCount")),
     ("phase",
       .ite effPreparedExpr (phaseLit "idle") (phaseLit "running")),
     ("lastAction",
       .ite effPreparedExpr (actLit "refusePendingTx") (actLit "runDomain")),
     ("postCommitRuns",
-      .ite (andE (notE effPreparedExpr) (andE (statusIs (f "slotStatus") "none") (f "domainCommitted")))
-        (incNat "postCommitRuns") (f "postCommitRuns"))
+      .ite (andE (notE effPreparedExpr) (statusNe (f "slotStatus") "none")) (.natLit 0)
+        (.ite (andE (notE effPreparedExpr) (andE (statusIs (f "slotStatus") "none") (f "domainCommitted")))
+          (incNat "postCommitRuns") (f "postCommitRuns")))
   ]
 
 /-- Another `(operation, holder, caller)` scope writes the same key: strictly

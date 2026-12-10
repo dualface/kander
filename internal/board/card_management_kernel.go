@@ -86,7 +86,9 @@ func cardManagementParams(s cardmanagement.State) cardmanagement.Params {
 	}
 }
 
-func cardManagementStep(s cardmanagement.State, e cardmanagement.Event) (cardmanagement.State, bool) {
+var cardManagementStep = defaultCardManagementStep
+
+func defaultCardManagementStep(s cardmanagement.State, e cardmanagement.Event) (cardmanagement.State, bool) {
 	return cardmanagement.Step(s, e, cardManagementParams(s))
 }
 
@@ -106,35 +108,70 @@ func classifyDocPathKind(doc string) cardmanagement.DocPathKind {
 }
 
 // checkCreateCardGuard steps cardmanagement.CreateCard from the initial
-// non-existent card state.
+// non-existent card state via cardManagementStep.
 func checkCreateCardGuard(ev cardmanagement.CreateCard) (cardmanagement.State, bool) {
 	p := cardmanagement.Params{MaxConfirm: 1, MaxDecision: 1}
-	return cardmanagement.Step(cardmanagement.Initial(p), ev, p)
+	return cardManagementStep(cardmanagement.Initial(p), ev)
 }
 
-// checkPutDocumentPathGuard enforces producer-owned paths, request.md on
-// request cards, and non-spec contract decision refusal via cardmanagement
-// before archived checks so existing error priorities and hints stay unchanged.
-func checkPutDocumentPathGuard(s Snapshot, doc string, hasContractDecision bool) error {
-	ks, ok := projectCardManagement(s)
-	if !ok {
-		return kanbanError("board.transaction_invalid", s.Entry.State)
-	}
-	kind := classifyDocPathKind(doc)
+func checkPutDocumentUTF8Guard(utf8Valid bool, doc string) error {
+	ks := cardmanagement.State{Exists: true, Column: cardmanagement.ColumnBacklog}
 	_, accepted := cardManagementStep(ks, cardmanagement.PutDocument{
 		PathMatch:           true,
 		DigestMatch:         true,
-		Utf8Valid:           true,
+		Utf8Valid:           utf8Valid,
 		RevisionMatch:       true,
 		ClaimHolderOk:       true,
 		WrapUpOk:            true,
 		PathSafe:            true,
+		PathKind:            cardmanagement.DocPathKindOrdinary,
+		HasContractDecision: false,
+		SpecContentOk:       true,
+	})
+	if !accepted {
+		return kanbanError("board.task_document_is_not_valid_utf_8", doc)
+	}
+	return nil
+}
+
+// checkPutDocumentPathGuard enforces execution, wrap-up, path safety,
+// producer-owned paths, request.md on request cards, and non-spec contract
+// decision refusal via cardmanagement before spec validation and archived
+// checks so existing error priorities and hints stay unchanged.
+func checkPutDocumentPathGuard(s Snapshot, doc string, hasContractDecision bool, execErr, wrapErr, pathErr error) error {
+	ks, ok := projectCardManagement(s)
+	if !ok {
+		return kanbanError("board.transaction_invalid", s.Entry.State)
+	}
+	// Evaluate pre-spec guards independently of archived finality so spec
+	// validation and non-spec contract-decision errors retain exact priority;
+	// archived finality is enforced by checkPutDocumentCommitGuard on real ks.
+	preState := ks
+	preState.Column = cardmanagement.ColumnBacklog
+	kind := classifyDocPathKind(doc)
+	_, accepted := cardManagementStep(preState, cardmanagement.PutDocument{
+		PathMatch:           true,
+		DigestMatch:         true,
+		Utf8Valid:           true,
+		RevisionMatch:       true,
+		ClaimHolderOk:       execErr == nil,
+		WrapUpOk:            wrapErr == nil,
+		PathSafe:            pathErr == nil,
 		PathKind:            kind,
 		HasContractDecision: hasContractDecision,
 		SpecContentOk:       true,
 	})
 	if accepted {
 		return nil
+	}
+	if execErr != nil {
+		return execErr
+	}
+	if wrapErr != nil {
+		return wrapErr
+	}
+	if pathErr != nil {
+		return pathErr
 	}
 	if kind == cardmanagement.DocPathKindRequestMd && ks.IsRequest {
 		return withUpdateHint(kanbanError("board.transaction_managed", doc), "board.update_hint_request")
@@ -145,15 +182,12 @@ func checkPutDocumentPathGuard(s Snapshot, doc string, hasContractDecision bool)
 	if kind != cardmanagement.DocPathKindSpec && hasContractDecision {
 		return kanbanError("board.transaction_invalid", "--contract-decision-file")
 	}
-	// Archived refusals are left to validSpecUpdate (for spec.md) or tx.Put
-	// (for attachments) so spec validation and contract-decision error priority
-	// remain identical.
-	return nil
+	return kanbanError("board.transaction_invalid", doc)
 }
 
 // checkPutDocumentCommitGuard runs the final cardmanagement.PutDocument gate
-// after spec validation and before tx.Put.
-func checkPutDocumentCommitGuard(s Snapshot, doc string, hasContractDecision bool) error {
+// with the real snapshot column and spec validation verdict before tx.Put.
+func checkPutDocumentCommitGuard(s Snapshot, doc string, hasContractDecision bool, specErr error) error {
 	ks, ok := projectCardManagement(s)
 	if !ok {
 		return kanbanError("board.transaction_invalid", s.Entry.State)
@@ -168,10 +202,42 @@ func checkPutDocumentCommitGuard(s Snapshot, doc string, hasContractDecision boo
 		PathSafe:            true,
 		PathKind:            classifyDocPathKind(doc),
 		HasContractDecision: hasContractDecision,
-		SpecContentOk:       true,
+		SpecContentOk:       specErr == nil,
 	})
 	if !accepted {
+		if specErr != nil {
+			return specErr
+		}
 		return kanbanError("board.archived_final", s.Entry.TaskID)
+	}
+	return nil
+}
+
+func checkAssignInputGuard(assigneeErr error) error {
+	ks := cardmanagement.State{Exists: true, Column: cardmanagement.ColumnBacklog}
+	_, accepted := cardManagementStep(ks, cardmanagement.AssignCard{
+		CanonicalID:   true,
+		AssigneeValid: assigneeErr == nil,
+		AuthAllowed:   true,
+		RevisionMatch: true,
+		DupAssignee:   false,
+	})
+	if !accepted {
+		return assigneeErr
+	}
+	return nil
+}
+
+func checkSetDecisionModeInputGuard(mode DecisionMode) error {
+	ks := cardmanagement.State{Exists: true, Column: cardmanagement.ColumnBacklog}
+	_, accepted := cardManagementStep(ks, cardmanagement.SetDecisionMode{
+		CanonicalID:     true,
+		ModeValid:       mode.Valid(),
+		Mode:            managementDecisionMode(mode),
+		DupDecisionMode: false,
+	})
+	if !accepted {
+		return kanbanError("board.decision_invalid", "mode")
 	}
 	return nil
 }
