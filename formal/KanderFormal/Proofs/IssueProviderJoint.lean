@@ -3,33 +3,63 @@ import KanderFormal.Proofs.IssueProviderProgress
 /-! Joint coupling from `WorkflowProgress` group delivery to the authorized
 issue result workflow: models concrete reachable group delivery via `GroupStep`
 over `BoardGroup` starting from `initGroup a sibs gs` (locking the group's
-anchor and sibling identities/digests across every delivery step), projects
+anchor and sibling identities across every delivery step), derives each card's
+`reportFound`, `reportNonblank`, and `deliveryDigest` deterministically from a
+single completion snapshot `(specDigest, report : Option String)` so
+`GroupStep.attachSiblingReport` cannot supply an arbitrary digest, projects
 ONLY the completed (`.deliver`) siblings from `WorkflowProgress.outcomes` into
 `WorkSetIdentity` while excluding withdrawn (`.cancel`) siblings (mirroring
 production `WorkSet.Excluded` and `ResultWork.combine()`), proves non-vacuous
-admissibility for both a 2-delivered-sibling group and a mixed group with a
-withdrawn sibling, proves negative controls for Group A terminal rejecting
-same-size Group B evidence, missing anchor reports, and missing delivered
-sibling large-card reports, proves distinct groups yield distinct
-`WorkSetIdentity` values, and verifies separate durable read-back of board
-completion (`WorkflowProgress.outcomes`) and committed central issue state
-(`PersistedStore` via `durableReadBack`). -/
+admissibility for a 2-delivered-sibling group, a mixed group with a withdrawn
+sibling, and a same-group report-completion transition (including rejecting
+both forged evidence before report attachment and stale pre-report digests
+after attachment), proves negative controls for Group A terminal rejecting
+same-size Group B evidence and missing anchor/sibling reports, proves distinct
+groups yield distinct `WorkSetIdentity` values, and verifies separate durable
+read-back of board completion (`WorkflowProgress.outcomes`) and committed
+central issue state (`PersistedStore` via `durableReadBack`). -/
 namespace KanderFormal.Proofs.IssueProviderJoint
 
 open KanderFormal IssueProviderModel IssueProviderInvariant IssueProviderProgress
 
-/-- Per-card evidence read from a completed board member before admitting the
-issue result workflow, including its concrete task identity, delivery digest,
-and anchor binding. -/
+/-- Concrete completion snapshot of one board card: task ID, spec digest,
+issue-binding metadata, size flag, and optional `report.md` content. Both the
+report-eligibility flags (`reportFound`, `reportNonblank`) and the card's
+`deliveryDigest` are deterministically derived from this single snapshot. -/
 structure MemberEvidence where
   taskID : Nat
-  deliveryDigest : Nat
+  specDigest : Nat
   boundToIssue : Bool
   anchorTaskID : Nat
   isLarge : Bool
-  reportFound : Bool
-  reportNonblank : Bool
+  report : Option String
   deriving DecidableEq, Repr
+
+/-- Whether `report.md` is present in the card snapshot. -/
+def MemberEvidence.reportFound (m : MemberEvidence) : Bool := m.report.isSome
+
+/-- Whether `report.md` is present and non-blank (under the same Unicode
+`consentRefKey` whitespace predicate as Go's `strings.TrimSpace`). -/
+def MemberEvidence.reportNonblank (m : MemberEvidence) : Bool :=
+  match m.report with
+  | some text => !(IssueDecisionProgress.consentRefKey text).isEmpty
+  | none => false
+
+/-- Deterministic card digest derived from `(specDigest, report)`: even when
+`report = none`, odd when `report = some text`, so adding a report always
+produces a distinct digest from the pre-report snapshot. -/
+def MemberEvidence.deliveryDigest (m : MemberEvidence) : Nat :=
+  match m.report with
+  | none => 2 * m.specDigest
+  | some text => 2 * (m.specDigest + 1 + text.length) + 1
+
+/-- Adding a `report.md` to a card snapshot that lacked one strictly changes
+its derived `deliveryDigest` (even vs odd parity). -/
+theorem deliveryDigest_changes_on_report_attach (m : MemberEvidence) (text : String)
+    (hnone : m.report = none) :
+    ({ m with report := some text } : MemberEvidence).deliveryDigest ≠ m.deliveryDigest := by
+  simp only [MemberEvidence.deliveryDigest, hnone]
+  omega
 
 /-- Full group work-set evidence read from the completed board: anchor card plus
 one `MemberEvidence` entry per completed (non-withdrawn) sibling card. -/
@@ -53,18 +83,19 @@ def initGroup (anchor : MemberEvidence) (siblings : List MemberEvidence)
 
 /-- Reachable group-delivery transition on `BoardGroup`: either advances the
 underlying `WorkflowProgress.Board` by `WorkflowProgress.Step true` (preserving
-all card snapshots), or attaches/updates a sibling's completion report on the
-board (`reportFound`, `reportNonblank`, and recomputed `deliveryDigest`,
-preserving the sibling's `taskID`, `boundToIssue`, `anchorTaskID`, `isLarge`). -/
+all card snapshots), or updates a sibling's `report.md` snapshot on the board
+(deterministically recomputing `reportFound`, `reportNonblank`, and
+`deliveryDigest` from the new `report`, while preserving `taskID`, `specDigest`,
+`boundToIssue`, `anchorTaskID`, `isLarge`). -/
 inductive GroupStep : BoardGroup → BoardGroup → Prop
   | board {b b' : WorkflowProgress.Board} {a : MemberEvidence} {sibs : List MemberEvidence}
       (h : WorkflowProgress.Step true b b') :
       GroupStep ⟨b, a, sibs⟩ ⟨b', a, sibs⟩
   | attachSiblingReport {b : WorkflowProgress.Board} {a : MemberEvidence}
       {before after : List MemberEvidence} {m : MemberEvidence}
-      (newDigest : Nat) (found nonblank : Bool) :
+      (report : Option String) :
       GroupStep ⟨b, a, before ++ [m] ++ after⟩
-        ⟨b, a, before ++ [{ m with deliveryDigest := newDigest, reportFound := found, reportNonblank := nonblank }] ++ after⟩
+        ⟨b, a, before ++ [{ m with report := report }] ++ after⟩
 
 /-- Project only the completed (`.deliver`) siblings from the paired terminal
 board outcomes `gs` and group sibling cards `ms`, excluding withdrawn
@@ -77,7 +108,7 @@ def deliveredSiblings : List WorkflowProgress.Goal → List MemberEvidence → L
   | .cancel :: gs, _ :: ms => deliveredSiblings gs ms
 
 /-- Extract the concrete `WorkSetIdentity` (anchor + sibling task IDs and
-delivery digests) from group evidence. -/
+snapshot-derived delivery digests) from group evidence. -/
 def workSetOf (ev : GroupWorkEvidence) : WorkSetIdentity :=
   ⟨⟨ev.anchor.taskID, ev.anchor.deliveryDigest⟩,
     ev.siblings.map (fun m => ⟨m.taskID, m.deliveryDigest⟩)⟩
@@ -113,7 +144,7 @@ theorem groupPath_preserves_identities {bg0 bg : BoardGroup} (h : WorkflowProgre
   | cons e _ ih =>
     cases e with
     | board _ => exact ih
-    | attachSiblingReport _ _ _ =>
+    | attachSiblingReport _ =>
       obtain ⟨ha, hids, hlen⟩ := ih
       refine ⟨ha, ?_, ?_⟩
       · simpa [List.map_append] using hids
@@ -127,7 +158,7 @@ theorem groupPath_board {bg0 bg : BoardGroup} (h : WorkflowProgress.Path GroupSt
   | cons e _ ih =>
     cases e with
     | board hb => exact .cons hb ih
-    | attachSiblingReport _ _ _ => exact ih
+    | attachSiblingReport _ => exact ih
 
 /-- Lift a `WorkflowProgress.Path` on `bg.board` into a `GroupStep` path
 preserving `bg.anchor` and `bg.siblings`. -/
@@ -165,12 +196,12 @@ private theorem allMembersAdmitted_append_false (anchorTaskID : Nat) (seen : Lis
 Consumes `WorkflowProgress.outcomes bg.board`, projects ONLY the completed
 (`.deliver`) siblings via `deliveredSiblings gs' bg.siblings` (excluding
 withdrawn `.cancel` cards), requires `ev = ⟨bg.anchor, delivered⟩` directly
-from the board's actual card snapshots (preventing forged `reportFound` or
-wrong-group evidence), checks `IssueWorkAdmission.ready`,
-`IssueAssessment.workAdmission`, anchor `IssueAssessment.report`, and
-per-delivered-sibling 3-argument `siblingInclusion` + `report`, and constructs
-the initial `Sys` carrying `workSetOf ev` and `workVer = 1 + delivered.length`
-with `persisted = none`. -/
+from the board's actual card snapshots (so both report flags and delivery
+digests are deterministically derived from the board's completion snapshots),
+checks `IssueWorkAdmission.ready`, `IssueAssessment.workAdmission`, anchor
+`IssueAssessment.report`, and per-delivered-sibling 3-argument
+`siblingInclusion` + `report`, and constructs the initial `Sys` carrying
+`workSetOf ev` and `workVer = 1 + delivered.length` with `persisted = none`. -/
 def admitFromBoard (gs : List WorkflowProgress.Goal) (bg : BoardGroup)
     (ev : GroupWorkEvidence) : Option Sys :=
   match WorkflowProgress.outcomes bg.board with
@@ -199,18 +230,18 @@ satisfies the 3-argument `allMembersAdmitted` check, and is admitted by
 theorem nonempty_group_admissible :
     ∃ (bg' : BoardGroup) (s0 : Sys),
       let gs : List WorkflowProgress.Goal := [.deliver, .deliver]
-      let anchor : MemberEvidence := ⟨1, 101, true, 1, true, true, true⟩
-      let sib1 : MemberEvidence := ⟨2, 102, true, 1, true, true, true⟩
-      let sib2 : MemberEvidence := ⟨3, 103, true, 1, true, true, true⟩
+      let anchor : MemberEvidence := ⟨1, 101, true, 1, true, some "anchor report"⟩
+      let sib1 : MemberEvidence := ⟨2, 102, true, 1, true, some "sib1 report"⟩
+      let sib2 : MemberEvidence := ⟨3, 103, true, 1, true, some "sib2 report"⟩
       WorkflowProgress.Path GroupStep (initGroup anchor [sib1, sib2] gs) bg' ∧
       WorkflowProgress.outcomes bg'.board = some (.deliver :: gs) ∧
       allMembersAdmitted anchor.taskID [anchor.taskID] [sib1, sib2] = true ∧
       admitFromBoard gs bg' ⟨bg'.anchor, deliveredSiblings gs bg'.siblings⟩ = some s0 ∧
       s0.workSet = some (workSetOf ⟨anchor, [sib1, sib2]⟩) := by
   let gs : List WorkflowProgress.Goal := [.deliver, .deliver]
-  let anchor : MemberEvidence := ⟨1, 101, true, 1, true, true, true⟩
-  let sib1 : MemberEvidence := ⟨2, 102, true, 1, true, true, true⟩
-  let sib2 : MemberEvidence := ⟨3, 103, true, 1, true, true, true⟩
+  let anchor : MemberEvidence := ⟨1, 101, true, 1, true, some "anchor report"⟩
+  let sib1 : MemberEvidence := ⟨2, 102, true, 1, true, some "sib1 report"⟩
+  let sib2 : MemberEvidence := ⟨3, 103, true, 1, true, some "sib2 report"⟩
   obtain ⟨b', hbpath, hbout, _⟩ :=
     IssueWorkAdmission.delivery_admits_issue_read gs (WorkflowProgress.initial (.deliver :: gs)) (.nil _)
   let bg' : BoardGroup := ⟨b', anchor, [sib1, sib2]⟩
@@ -224,7 +255,8 @@ theorem nonempty_group_admissible :
     unfold admitFromBoard
     rw [hbout]
     have hwa : IssueAssessment.accepts "workAdmission" [true, true, true] = true := by decide
-    have hrep : IssueAssessment.accepts "report" [true, true, true] = true := by decide
+    have hrep : IssueAssessment.accepts "report" [anchor.isLarge, anchor.reportFound, anchor.reportNonblank] = true := by
+      decide
     dsimp only
     rw [hready]
     simp [bg', anchor, sib1, sib2, gs, deliveredSiblings, hwa, hrep, hall]
@@ -233,16 +265,16 @@ theorem nonempty_group_admissible :
 
 /-- Mixed delivered + withdrawn group witness (PMQA-003): when a group has a
 delivered anchor, one delivered sibling (`sib1`), and one withdrawn (`.cancel`)
-large sibling (`sibWithdrawn`, even with `reportFound = false`), the reachable
+large sibling (`sibWithdrawn`, with `report = none`), the reachable
 `GroupStep` terminal state excludes `sibWithdrawn` from `deliveredSiblings` and
 `WorkSetIdentity`, admits `⟨anchor, [sib1]⟩`, and rejects any `ev` that tries
 to include `sibWithdrawn`. -/
 theorem withdrawn_sibling_excluded_from_workset :
     ∃ (bg' : BoardGroup) (s0 : Sys),
       let gs : List WorkflowProgress.Goal := [.deliver, .cancel]
-      let anchor : MemberEvidence := ⟨1, 101, true, 1, true, true, true⟩
-      let sib1 : MemberEvidence := ⟨2, 102, true, 1, true, true, true⟩
-      let sibWithdrawn : MemberEvidence := ⟨3, 999, true, 1, true, false, false⟩
+      let anchor : MemberEvidence := ⟨1, 101, true, 1, true, some "anchor report"⟩
+      let sib1 : MemberEvidence := ⟨2, 102, true, 1, true, some "sib1 report"⟩
+      let sibWithdrawn : MemberEvidence := ⟨3, 999, true, 1, true, none⟩
       WorkflowProgress.Path GroupStep (initGroup anchor [sib1, sibWithdrawn] gs) bg' ∧
       WorkflowProgress.outcomes bg'.board = some (.deliver :: gs) ∧
       deliveredSiblings gs bg'.siblings = [sib1] ∧
@@ -250,9 +282,9 @@ theorem withdrawn_sibling_excluded_from_workset :
       s0.workSet = some (workSetOf ⟨anchor, [sib1]⟩) ∧
       admitFromBoard gs bg' ⟨anchor, [sib1, sibWithdrawn]⟩ = none := by
   let gs : List WorkflowProgress.Goal := [.deliver, .cancel]
-  let anchor : MemberEvidence := ⟨1, 101, true, 1, true, true, true⟩
-  let sib1 : MemberEvidence := ⟨2, 102, true, 1, true, true, true⟩
-  let sibWithdrawn : MemberEvidence := ⟨3, 999, true, 1, true, false, false⟩
+  let anchor : MemberEvidence := ⟨1, 101, true, 1, true, some "anchor report"⟩
+  let sib1 : MemberEvidence := ⟨2, 102, true, 1, true, some "sib1 report"⟩
+  let sibWithdrawn : MemberEvidence := ⟨3, 999, true, 1, true, none⟩
   obtain ⟨b', hbpath, hbout, _⟩ :=
     IssueWorkAdmission.delivery_admits_issue_read gs (WorkflowProgress.initial (.deliver :: gs)) (.nil _)
   let bg' : BoardGroup := ⟨b', anchor, [sib1, sibWithdrawn]⟩
@@ -266,7 +298,8 @@ theorem withdrawn_sibling_excluded_from_workset :
     unfold admitFromBoard
     rw [hbout]
     have hwa : IssueAssessment.accepts "workAdmission" [true, true, true] = true := by decide
-    have hrep : IssueAssessment.accepts "report" [true, true, true] = true := by decide
+    have hrep : IssueAssessment.accepts "report" [anchor.isLarge, anchor.reportFound, anchor.reportNonblank] = true := by
+      decide
     dsimp only
     rw [hready]
     simp [bg', anchor, sib1, sibWithdrawn, gs, deliveredSiblings, hwa, hrep, hall]
@@ -277,31 +310,33 @@ theorem withdrawn_sibling_excluded_from_workset :
   exact ⟨bg', initForWork (1 + 1) (some (workSetOf ⟨anchor, [sib1]⟩)),
     hgpath, hbout, rfl, hadm, rfl, hrej⟩
 
-/-- Same-group report-completion witness (PMQA-003): on a single reachable
-group whose delivered large sibling initially lacks `report.md` (`bgBefore`),
-BOTH the real board snapshot AND a forged `evForged` claiming `reportFound = true`
-with the same `taskID` and `deliveryDigest` are REFUSED by `admitFromBoard`.
-After `GroupStep.attachSiblingReport` adds `report.md` on the SAME group
-(producing `bgAfter` with updated digest), `admitFromBoard` admits `bgAfter`
-with the updated `WorkSetIdentity`. -/
+/-- Same-group report-completion witness with stale-digest negative control
+(PMQA-003): on a single reachable group whose delivered large sibling initially
+lacks `report.md` (`bgBefore`), BOTH the real board snapshot AND any forged
+`evForged` claiming a report are REFUSED by `admitFromBoard`. After
+`GroupStep.attachSiblingReport (some "sib1 report")` updates the snapshot on
+the SAME group (`bgAfter`), the sibling's derived `deliveryDigest` strictly
+changes (`sibWithReport.deliveryDigest ≠ sibMissing.deliveryDigest`),
+`admitFromBoard` admits `bgAfter` with the new digest, and any `evStale`
+carrying the old pre-report snapshot/digest is REFUSED (`= none`). -/
 theorem same_group_report_completion_transitions_refused_to_admitted :
     ∃ (bgBefore bgAfter : BoardGroup) (s0 : Sys),
       let gs : List WorkflowProgress.Goal := [.deliver]
-      let anchor : MemberEvidence := ⟨1, 101, true, 1, true, true, true⟩
-      let sibMissing : MemberEvidence := ⟨2, 102, true, 1, true, false, false⟩
-      let sibForged : MemberEvidence := ⟨2, 102, true, 1, true, true, true⟩
-      let sibWithReport : MemberEvidence := ⟨2, 202, true, 1, true, true, true⟩
+      let anchor : MemberEvidence := ⟨1, 101, true, 1, true, some "anchor report"⟩
+      let sibMissing : MemberEvidence := ⟨2, 102, true, 1, true, none⟩
+      let sibWithReport : MemberEvidence := ⟨2, 102, true, 1, true, some "sib1 report"⟩
       WorkflowProgress.Path GroupStep (initGroup anchor [sibMissing] gs) bgBefore ∧
       admitFromBoard gs bgBefore ⟨bgBefore.anchor, deliveredSiblings gs bgBefore.siblings⟩ = none ∧
-      admitFromBoard gs bgBefore ⟨anchor, [sibForged]⟩ = none ∧
+      admitFromBoard gs bgBefore ⟨anchor, [sibWithReport]⟩ = none ∧
       GroupStep bgBefore bgAfter ∧
+      sibWithReport.deliveryDigest ≠ sibMissing.deliveryDigest ∧
+      admitFromBoard gs bgAfter ⟨anchor, [sibMissing]⟩ = none ∧
       admitFromBoard gs bgAfter ⟨bgAfter.anchor, deliveredSiblings gs bgAfter.siblings⟩ = some s0 ∧
       s0.workSet = some (workSetOf ⟨anchor, [sibWithReport]⟩) := by
   let gs : List WorkflowProgress.Goal := [.deliver]
-  let anchor : MemberEvidence := ⟨1, 101, true, 1, true, true, true⟩
-  let sibMissing : MemberEvidence := ⟨2, 102, true, 1, true, false, false⟩
-  let sibForged : MemberEvidence := ⟨2, 102, true, 1, true, true, true⟩
-  let sibWithReport : MemberEvidence := ⟨2, 202, true, 1, true, true, true⟩
+  let anchor : MemberEvidence := ⟨1, 101, true, 1, true, some "anchor report"⟩
+  let sibMissing : MemberEvidence := ⟨2, 102, true, 1, true, none⟩
+  let sibWithReport : MemberEvidence := ⟨2, 102, true, 1, true, some "sib1 report"⟩
   obtain ⟨b', hbpath, hbout, _⟩ :=
     IssueWorkAdmission.delivery_admits_issue_read gs (WorkflowProgress.initial (.deliver :: gs)) (.nil _)
   let bgBefore : BoardGroup := ⟨b', anchor, [sibMissing]⟩
@@ -313,13 +348,20 @@ theorem same_group_report_completion_transitions_refused_to_admitted :
     rw [hbout]
     have hall : allMembersAdmitted 1 [1] [sibMissing] = false := by decide
     simp [bgBefore, anchor, sibMissing, gs, deliveredSiblings, hall]
-  have hrefForged : admitFromBoard gs bgBefore ⟨anchor, [sibForged]⟩ = none := by
+  have hrefForged : admitFromBoard gs bgBefore ⟨anchor, [sibWithReport]⟩ = none := by
     unfold admitFromBoard
     rw [hbout]
-    have hne : (⟨anchor, [sibForged]⟩ : GroupWorkEvidence) ≠ ⟨anchor, [sibMissing]⟩ := by decide
-    simp [bgBefore, anchor, sibMissing, sibForged, gs, deliveredSiblings, hne]
+    have hne : (⟨anchor, [sibWithReport]⟩ : GroupWorkEvidence) ≠ ⟨anchor, [sibMissing]⟩ := by decide
+    simp [bgBefore, anchor, sibMissing, sibWithReport, gs, deliveredSiblings, hne]
   have hattach : GroupStep bgBefore bgAfter :=
-    GroupStep.attachSiblingReport (before := []) (after := []) (m := sibMissing) 202 true true
+    GroupStep.attachSiblingReport (before := []) (after := []) (m := sibMissing) (some "sib1 report")
+  have hdigNe : sibWithReport.deliveryDigest ≠ sibMissing.deliveryDigest :=
+    deliveryDigest_changes_on_report_attach sibMissing "sib1 report" rfl
+  have hrefStaleAfter : admitFromBoard gs bgAfter ⟨anchor, [sibMissing]⟩ = none := by
+    unfold admitFromBoard
+    rw [hbout]
+    have hne : (⟨anchor, [sibMissing]⟩ : GroupWorkEvidence) ≠ ⟨anchor, [sibWithReport]⟩ := by decide
+    simp [bgAfter, anchor, sibMissing, sibWithReport, gs, deliveredSiblings, hne]
   have hallAfter : allMembersAdmitted 1 [1] [sibWithReport] = true := by decide
   have hready : IssueWorkAdmission.ready (IssueWorkAdmission.header .deliver)
       (gs.map IssueWorkAdmission.header) = true := by
@@ -329,12 +371,13 @@ theorem same_group_report_completion_transitions_refused_to_admitted :
     unfold admitFromBoard
     rw [hbout]
     have hwa : IssueAssessment.accepts "workAdmission" [true, true, true] = true := by decide
-    have hrep : IssueAssessment.accepts "report" [true, true, true] = true := by decide
+    have hrep : IssueAssessment.accepts "report" [anchor.isLarge, anchor.reportFound, anchor.reportNonblank] = true := by
+      decide
     dsimp only
     rw [hready]
     simp [bgAfter, anchor, sibWithReport, gs, deliveredSiblings, hwa, hrep, hallAfter]
   exact ⟨bgBefore, bgAfter, initForWork (1 + 1) (some (workSetOf ⟨anchor, [sibWithReport]⟩)),
-    hreachBefore, hrefReal, hrefForged, hattach, hadmAfter, rfl⟩
+    hreachBefore, hrefReal, hrefForged, hattach, hdigNe, hrefStaleAfter, hadmAfter, rfl⟩
 
 /-- Negative control (PMQA-003): given ANY terminal `bgA` reached by Group A
 (`WorkflowProgress.Path GroupStep (initGroup aA sibsA gs) bgA`), substituting
@@ -392,12 +435,12 @@ theorem distinct_groups_yield_distinct_worksets (gs : List WorkflowProgress.Goal
   · cases h1
 
 /-- Negative control (PMQA-003a): when the anchor is a large card missing its
-completion report (`isLarge = true, reportFound = false`), `admitFromBoard`
+completion report (`isLarge = true, report = none`), `admitFromBoard`
 returns `none` even if the board completed delivery. -/
 theorem missing_anchor_report_blocks_admission (gs : List WorkflowProgress.Goal)
-    (bg : BoardGroup) (tid dig anchorTid : Nat) (anchorBound reportNonblank : Bool)
+    (bg : BoardGroup) (tid specDig anchorTid : Nat) (anchorBound : Bool)
     (siblings : List MemberEvidence) :
-    admitFromBoard gs bg ⟨⟨tid, dig, anchorBound, anchorTid, true, false, reportNonblank⟩, siblings⟩ = none := by
+    admitFromBoard gs bg ⟨⟨tid, specDig, anchorBound, anchorTid, true, none⟩, siblings⟩ = none := by
   unfold admitFromBoard
   cases WorkflowProgress.outcomes bg.board with
   | none => rfl
@@ -408,19 +451,18 @@ theorem missing_anchor_report_blocks_admission (gs : List WorkflowProgress.Goal)
       cases h with
       | cancel => rfl
       | deliver =>
-        have hrep : IssueAssessment.accepts "report" [true, false, reportNonblank] = false := by
-          cases reportNonblank <;> decide
-        simp [hrep]
+        have hrep : IssueAssessment.accepts "report" [true, false, false] = false := by decide
+        simp [MemberEvidence.reportFound, MemberEvidence.reportNonblank, hrep]
 
 /-- Negative control (PMQA-003b): even when the anchor card has a valid
 completion report AND the group completed delivery, if ANY delivered sibling
-large card lacks its completion report (`isLarge = true, reportFound = false`),
+large card lacks its completion report (`isLarge = true, report = none`),
 `allMembersAdmitted` rejects the work set and `admitFromBoard` returns `none`. -/
 theorem missing_sibling_report_blocks_admission (gs : List WorkflowProgress.Goal)
     (bg : BoardGroup) (anchor : MemberEvidence)
-    (before after : List MemberEvidence) (tid dig anchorTid : Nat) (sibBound sibNonblank : Bool) :
+    (before after : List MemberEvidence) (tid specDig anchorTid : Nat) (sibBound : Bool) :
     admitFromBoard gs bg
-      ⟨anchor, before ++ [⟨tid, dig, sibBound, anchorTid, true, false, sibNonblank⟩] ++ after⟩ = none := by
+      ⟨anchor, before ++ [⟨tid, specDig, sibBound, anchorTid, true, none⟩] ++ after⟩ = none := by
   unfold admitFromBoard
   cases WorkflowProgress.outcomes bg.board with
   | none => rfl
@@ -431,10 +473,9 @@ theorem missing_sibling_report_blocks_admission (gs : List WorkflowProgress.Goal
       cases h with
       | cancel => rfl
       | deliver =>
-        have hrep : IssueAssessment.accepts "report" [true, false, sibNonblank] = false := by
-          cases sibNonblank <;> decide
+        have hrep : IssueAssessment.accepts "report" [true, false, false] = false := by decide
         have hall : allMembersAdmitted anchor.taskID [anchor.taskID]
-            (before ++ [⟨tid, dig, sibBound, anchorTid, true, false, sibNonblank⟩] ++ after) = false :=
+            (before ++ [⟨tid, specDig, sibBound, anchorTid, true, none⟩] ++ after) = false :=
           allMembersAdmitted_append_false anchor.taskID [anchor.taskID] before after _ hrep
         simp only [hall, Bool.false_eq_true, and_false, ↓reduceIte]
 
@@ -444,19 +485,20 @@ theorem missing_sibling_report_blocks_admission (gs : List WorkflowProgress.Goal
 1. Any reachable prefix `WorkflowProgress.Path GroupStep (initGroup a sibs gs) bg`
    completes via `WorkflowProgress.Path GroupStep bg bg'` with
    `WorkflowProgress.outcomes bg'.board = some (.deliver :: gs)`, preserving
-   `bg'.anchor = a` and `bg'.siblings = sibs`.
+   `bg'.anchor = a` and `bg'.siblings.map (·.taskID) = sibs.map (·.taskID)`.
 2. `admitFromBoard` projects ONLY the delivered siblings
-   `delivered := deliveredSiblings gs sibs` (excluding withdrawn `.cancel`
-   siblings), checks `IssueWorkAdmission.ready`, `IssueAssessment.workAdmission`,
-   anchor `IssueAssessment.report`, and every delivered sibling's 3-argument
-   `siblingInclusion` + `report` to construct
-   `s0 = initForWork (1 + delivered.length) (some (workSetOf ⟨a, delivered⟩))`
+   `delivered := deliveredSiblings gs bg'.siblings` (excluding withdrawn
+   `.cancel` siblings), derives both report flags and `deliveryDigest` from the
+   actual board snapshots, checks `IssueWorkAdmission.ready`,
+   `IssueAssessment.workAdmission`, anchor `IssueAssessment.report`, and every
+   delivered sibling's 3-argument `siblingInclusion` + `report` to construct
+   `s0 = initForWork (1 + delivered.length) (some (projectedWorkSet gs bg'))`
    with `durableReadBack p s0 = none`.
 3. From `s0`, whenever the sourced inputs for `goal` are present (`¬ MissingInput`),
    real `ClientStep` commands (preserving `workVer`, `stateVer`, and `workSet`)
    reach `satisfies goal t` with independent durable read-back
    `durableReadBack p t = some store` whose
-   `store.workSet = some (workSetOf ⟨a, delivered⟩)`. -/
+   `store.workSet = some (projectedWorkSet gs bg')`. -/
 theorem joint_group_delivery_to_issue_outcome (gs : List WorkflowProgress.Goal)
     (a : MemberEvidence) (sibs : List MemberEvidence) (bg : BoardGroup)
     (prefixPath : WorkflowProgress.Path GroupStep (initGroup a sibs gs) bg)
@@ -523,6 +565,7 @@ theorem joint_group_delivery_to_issue_outcome (gs : List WorkflowProgress.Goal)
     htpath, hwkT, hwsT, hsat, hrb, hwsT, rfl, rfl, rfl⟩
 
 def audited : List Lean.Name := [
+  ``deliveryDigest_changes_on_report_attach,
   ``groupPath_preserves_identities,
   ``nonempty_group_admissible,
   ``withdrawn_sibling_excluded_from_workset,
