@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/journalpartition"
 )
 
 // Keep 100 recent commits for local diagnosis while bounding normal journal
@@ -38,6 +39,11 @@ func pruneCommitted(root string, checkpoint func(string) error) error {
 	protected := map[string]bool{}
 	for _, entry := range staging {
 		if entry.Kind != fs.KindDirectory {
+			_, _ = journalpartition.Step(
+				journalpartition.State{Slot: journalpartition.SlotCommitted, Published: true},
+				journalpartition.Prune{StagingValid: false, WithinRetention: false},
+				journalpartition.Params{},
+			)
 			return kanbanError("board.transaction_invalid", entry.Name)
 		}
 		protected[entry.Name+".json"] = true
@@ -70,12 +76,23 @@ func pruneCommitted(root string, checkpoint func(string) error) error {
 		}
 		return committed[i].time.After(committed[j].time)
 	})
-	for i := committedJournalRetention; i < len(committed); i++ {
-		file := committed[i].file
-		if protected[file.name] {
+	for i, c := range committed {
+		state := journalpartition.State{
+			Slot:            journalpartition.SlotCommitted,
+			StagedMigration: protected[c.file.name],
+			Published:       true,
+		}
+		if _, allow := journalpartition.Step(
+			state,
+			journalpartition.Prune{
+				StagingValid:    true,
+				WithinRetention: i < committedJournalRetention,
+			},
+			journalpartition.Params{},
+		); !allow {
 			continue
 		}
-		if _, err := fs.RemoveRegularFileIfExists(root, file.path(root)); err != nil {
+		if _, err := fs.RemoveRegularFileIfExists(root, c.file.path(root)); err != nil {
 			return err
 		}
 		if err := checkpoint("journal-pruned"); err != nil {

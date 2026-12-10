@@ -3,11 +3,17 @@ package board
 import (
 	"errors"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/formmigration"
 )
+
+func formMigrationAction(event formmigration.Event) formmigration.MigrationAction {
+	next, _ := formmigration.Step(formmigration.State{}, event, formmigration.Params{})
+	return next.Action
+}
 
 // FormMigration is a redo operation owned by the normal board journal. Staging
 // lives on the same volume under .kander/migrations/<operation>/<task>/spec.md.
@@ -60,17 +66,21 @@ func MigrateCards(root string, options InitOptions) (count int, err error) {
 	}
 	// Even an unchanged active card can have an in-flight legacy writer. Require
 	// the whole board's execution/delivery window to be quiet before migration.
+	var active []string
 	if !options.Maintenance {
-		var active []string
 		for _, e := range b.Entries {
 			if maintenanceRequired(e.State) {
 				active = append(active, e.TaskID)
 			}
 		}
-		sort.Strings(active)
-		if len(active) > 0 {
-			return count, kanbanError("board.migration_maintenance", strings.Join(active, ", "))
-		}
+	}
+	if formMigrationAction(formmigration.WindowDecision{
+		Acknowledged:   options.Maintenance,
+		NeedsWindow:    len(record.Revisions) > 0,
+		HasActiveCards: len(active) > 0,
+	}) == formmigration.MigrationActionRejectMaintenance {
+		slices.Sort(active)
+		return count, kanbanError("board.migration_maintenance", strings.Join(active, ", "))
 	}
 	path := control(root, "operations", "pending", record.ID+".json")
 	if err = validateRecord(root, &record); err != nil {
@@ -105,64 +115,106 @@ func applyMigration(root string, record *OperationRecord, m FormMigration, check
 	if err != nil {
 		return err
 	}
+	srcState := formmigration.SrcStateAbsent
+	if sourceExists {
+		if string(source) == m.Before {
+			srcState = formmigration.SrcStateBefore
+		} else {
+			srcState = formmigration.SrcStateOther
+		}
+	}
+	tgtState := formmigration.TgtStateAbsent
 	if targetExists {
-		if sourceExists || stageExists {
-			return kanbanError("board.transaction_conflict", m.To)
+		if !sourceExists && !stageExists {
+			text, err := fs.ReadRegularFile(root, filepath.Join(to, "spec.md"))
+			if err != nil {
+				return err
+			}
+			if string(text) == m.After {
+				tgtState = formmigration.TgtStateAfter
+			} else {
+				tgtState = formmigration.TgtStateOther
+			}
+		} else {
+			// Target coexists with source or stage; kernel refuses without reading to/spec.md.
+			tgtState = formmigration.TgtStateOther
 		}
-		text, err := fs.ReadRegularFile(root, filepath.Join(to, "spec.md"))
-		if err != nil {
-			return err
-		}
-		if string(text) != m.After {
-			return kanbanError("board.transaction_conflict", m.To)
-		}
-		return nil
 	}
-	if sourceExists && string(source) != m.Before {
-		return kanbanError("board.transaction_conflict", m.From)
-	}
+	stageState := formmigration.StageStateAbsent
 	if stageExists {
-		items, err := fs.ListDirectory(root, stage)
-		if err != nil {
-			return err
-		}
-		for _, item := range items {
-			if (item.Name != "spec.md" && item.Name != rewrite && item.Name != original) || item.Kind != fs.KindFile {
-				return kanbanError("board.transaction_conflict", stage)
+		stageState = formmigration.StageStateValid
+		if !targetExists && srcState != formmigration.SrcStateOther {
+			items, err := fs.ListDirectory(root, stage)
+			if err != nil {
+				return err
+			}
+			for _, item := range items {
+				if (item.Name != "spec.md" && item.Name != rewrite && item.Name != original) || item.Kind != fs.KindFile {
+					stageState = formmigration.StageStateInvalid
+					break
+				}
 			}
 		}
-	} else {
-		if !sourceExists {
-			return kanbanError("board.transaction_conflict", m.From)
-		}
+	}
+	switch formMigrationAction(formmigration.ApplyDecision{
+		Source:       srcState,
+		Target:       tgtState,
+		Stage:        stageState,
+		StageHasFile: false,
+	}) {
+	case formmigration.MigrationActionDone:
+		return nil
+	case formmigration.MigrationActionCreateStage:
 		if err = fs.EnsurePrivateDirectory(root, stageParent, true); err != nil {
 			return err
 		}
 		if err = fs.CreatePrivateDirectory(root, stage); err != nil {
 			return err
 		}
+		stageState = formmigration.StageStateValid
+	case formmigration.MigrationActionMoveSource, formmigration.MigrationActionRewrite:
+		// Stage directory already exists and passed listing validation.
+	default:
+		if targetExists {
+			return kanbanError("board.transaction_conflict", m.To)
+		}
+		if stageState == formmigration.StageStateInvalid {
+			return kanbanError("board.transaction_conflict", stage)
+		}
+		return kanbanError("board.transaction_conflict", m.From)
 	}
 	if err := checkpoint("migration-stage"); err != nil {
 		return err
 	}
-	_, exists, err := fs.ReadRegularFileIfExists(root, stagedSpec)
+	_, specExists, err := fs.ReadRegularFileIfExists(root, stagedSpec)
 	if err != nil {
 		return err
 	}
-	if sourceExists {
-		if exists {
-			return kanbanError("board.transaction_conflict", m.From)
-		}
+	stageHasFile := specExists
+	if sourceExists && !stageHasFile {
 		for _, name := range []string{rewrite, original} {
 			if present, err := fs.RegularFileExists(root, filepath.Join(stage, name)); err != nil {
 				return err
 			} else if present {
-				return kanbanError("board.transaction_conflict", m.From)
+				stageHasFile = true
+				break
 			}
 		}
+	}
+	switch formMigrationAction(formmigration.ApplyDecision{
+		Source:       srcState,
+		Target:       formmigration.TgtStateAbsent,
+		Stage:        stageState,
+		StageHasFile: stageHasFile,
+	}) {
+	case formmigration.MigrationActionMoveSource:
 		if err = fs.Rename(root, from, stagedSpec); err != nil {
 			return err
 		}
+	case formmigration.MigrationActionRewrite:
+		// Source was already moved into staging on an earlier attempt.
+	default:
+		return kanbanError("board.transaction_conflict", m.From)
 	}
 	if err := checkpoint("migration-source"); err != nil {
 		return err
@@ -214,11 +266,9 @@ func validateMigration(root string, record *OperationRecord, m FormMigration) er
 }
 
 func validateMigrationStaging(root string, records []OperationRecord) error {
-	known := map[string]OperationRecord{}
+	known := make(map[string]OperationRecord, len(records))
 	for _, record := range records {
-		if len(record.Migrations) > 0 {
-			known[record.ID] = record
-		}
+		known[record.ID] = record
 	}
 	items, err := fs.ListDirectory(root, control(root, "migrations"))
 	if err != nil {
@@ -226,7 +276,11 @@ func validateMigrationStaging(root string, records []OperationRecord) error {
 	}
 	for _, item := range items {
 		record, ok := known[item.Name]
-		if !ok || item.Kind != fs.KindDirectory {
+		if formMigrationAction(formmigration.StagingParentDecision{
+			RecordKnown:   ok,
+			HasMigrations: ok && len(record.Migrations) > 0,
+			IsDirectory:   item.Kind == fs.KindDirectory,
+		}) != formmigration.MigrationActionAllow {
 			return kanbanError("board.transaction_invalid", item.Name)
 		}
 		stages, err := fs.ListDirectory(root, control(root, "migrations", item.Name))
@@ -234,13 +288,18 @@ func validateMigrationStaging(root string, records []OperationRecord) error {
 			return err
 		}
 		for _, stage := range stages {
-			matched := false
+			matchesTarget := false
 			for _, migration := range record.Migrations {
-				if stage.Name == filepath.Base(migration.To) && stage.Kind == fs.KindDirectory && record.Phase == "prepared" {
-					matched = true
+				if stage.Name == filepath.Base(migration.To) {
+					matchesTarget = true
+					break
 				}
 			}
-			if !matched {
+			if formMigrationAction(formmigration.StagingChildDecision{
+				MatchesTarget:  matchesTarget,
+				IsDirectory:    stage.Kind == fs.KindDirectory,
+				RecordPrepared: record.Phase == "prepared",
+			}) != formmigration.MigrationActionAllow {
 				return kanbanError("board.transaction_conflict", stage.Name)
 			}
 		}
@@ -249,28 +308,31 @@ func validateMigrationStaging(root string, records []OperationRecord) error {
 }
 
 func requireMigrationWindow(root string, records []OperationRecord, acknowledged bool) error {
-	if acknowledged {
-		return nil
-	}
 	needsWindow := false
 	var active []string
-	for _, record := range records {
-		if record.Phase != "prepared" || (record.Purpose != "migration" && len(record.Migrations) == 0) {
-			continue
-		}
-		needsWindow = true
-		for _, migration := range record.Migrations {
-			if maintenanceRequired(strings.Split(filepath.ToSlash(migration.From), "/")[0]) {
-				active = append(active, migration.From)
+	if !acknowledged {
+		for _, record := range records {
+			if record.Phase != "prepared" || (record.Purpose != "migration" && len(record.Migrations) == 0) {
+				continue
 			}
-		}
-		for _, file := range record.Files {
-			if maintenanceRequired(strings.Split(filepath.ToSlash(file.Path), "/")[0]) {
-				active = append(active, file.Path)
+			needsWindow = true
+			for _, migration := range record.Migrations {
+				if maintenanceRequired(strings.Split(filepath.ToSlash(migration.From), "/")[0]) {
+					active = append(active, migration.From)
+				}
+			}
+			for _, file := range record.Files {
+				if maintenanceRequired(strings.Split(filepath.ToSlash(file.Path), "/")[0]) {
+					active = append(active, file.Path)
+				}
 			}
 		}
 	}
-	if !needsWindow {
+	if formMigrationAction(formmigration.WindowDecision{
+		Acknowledged:   acknowledged,
+		NeedsWindow:    needsWindow,
+		HasActiveCards: true,
+	}) == formmigration.MigrationActionAllow {
 		return nil
 	}
 	b, err := scan(root)
@@ -282,8 +344,12 @@ func requireMigrationWindow(root string, records []OperationRecord, acknowledged
 			active = append(active, e.TaskID)
 		}
 	}
-	if len(active) > 0 {
-		sort.Strings(active)
+	if formMigrationAction(formmigration.WindowDecision{
+		Acknowledged:   acknowledged,
+		NeedsWindow:    needsWindow,
+		HasActiveCards: len(active) > 0,
+	}) == formmigration.MigrationActionRejectMaintenance {
+		slices.Sort(active)
 		return kanbanError("board.migration_maintenance", strings.Join(uniqueKeepOrder(active), ", "))
 	}
 	return nil

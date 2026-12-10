@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/formmigration"
 )
 
 // Schema-1 records without explicit names use these operation-bound defaults.
@@ -42,28 +43,63 @@ func rewriteMigrationDocument(root, stage, id string, m FormMigration, checkpoin
 	if err != nil {
 		return err
 	}
-	if beforeExists && string(before) != m.Before {
-		return kanbanError("board.transaction_conflict", original)
-	}
-	if currentExists && string(current) == m.After {
-		if outputExists {
-			return kanbanError("board.transaction_conflict", rewrite)
+	// Match m.After before m.Before so After == Before selects the no-op fast path.
+	specState := formmigration.SpecStateAbsent
+	if currentExists {
+		switch string(current) {
+		case m.After:
+			specState = formmigration.SpecStateAfter
+		case m.Before:
+			specState = formmigration.SpecStateBefore
+		default:
+			specState = formmigration.SpecStateOther
 		}
-		if beforeExists {
-			if _, err := fs.RemoveRegularFileIfExists(root, original); err != nil {
-				return err
-			}
+	}
+	origState := formmigration.OrigStateAbsent
+	if beforeExists {
+		if string(before) == m.Before {
+			origState = formmigration.OrigStateBefore
+		} else {
+			origState = formmigration.OrigStateOther
+		}
+	}
+	rewriteState := formmigration.RewriteStateAbsent
+	if outputExists {
+		if string(output) == m.After {
+			rewriteState = formmigration.RewriteStateFullAfter
+		} else if strings.HasPrefix(m.After, string(output)) {
+			rewriteState = formmigration.RewriteStatePrefix
+		} else {
+			rewriteState = formmigration.RewriteStateOther
+		}
+	}
+	action := formMigrationAction(formmigration.RewriteDecision{
+		Spec:     specState,
+		Rewrite:  rewriteState,
+		Original: origState,
+	})
+	switch action {
+	case formmigration.MigrationActionDone:
+		return nil
+	case formmigration.MigrationActionRemoveOriginal:
+		if _, err := fs.RemoveRegularFileIfExists(root, original); err != nil {
+			return err
 		}
 		return nil
-	}
-	if currentExists {
-		if string(current) != m.Before || beforeExists {
+	case formmigration.MigrationActionAppendAndSave, formmigration.MigrationActionAppendAndPublish:
+		// Proceed with named redo steps below.
+	default:
+		if origState == formmigration.OrigStateOther {
+			return kanbanError("board.transaction_conflict", original)
+		}
+		if specState == formmigration.SpecStateAfter && rewriteState != formmigration.RewriteStateAbsent {
+			return kanbanError("board.transaction_conflict", rewrite)
+		}
+		if specState == formmigration.SpecStateOther ||
+			(specState == formmigration.SpecStateBefore && origState == formmigration.OrigStateBefore) ||
+			(specState == formmigration.SpecStateAbsent && origState == formmigration.OrigStateAbsent) {
 			return kanbanError("board.transaction_conflict", spec)
 		}
-	} else if !beforeExists {
-		return kanbanError("board.transaction_conflict", spec)
-	}
-	if outputExists && !strings.HasPrefix(m.After, string(output)) {
 		return kanbanError("board.transaction_conflict", rewrite)
 	}
 	file, err := fs.OpenAppendFile(root, rewrite)
@@ -83,7 +119,7 @@ func rewriteMigrationDocument(root, stage, id string, m FormMigration, checkpoin
 	if err := checkpoint("migration-write-synced"); err != nil {
 		return err
 	}
-	if currentExists {
+	if action == formmigration.MigrationActionAppendAndSave {
 		if err := fs.Rename(root, spec, original); err != nil {
 			return err
 		}

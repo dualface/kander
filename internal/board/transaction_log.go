@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/journalpartition"
 )
 
 // versionRecord persists the last commit identity and never unfreezes a contract.
@@ -69,16 +70,27 @@ func PendingOperationIDs(root string) (PendingOperations, error) {
 			return err
 		}
 		for _, record := range records {
+			partition := ""
 			if record.Phase == "prepared" {
+				partition = "pending"
+			} else {
+				path := control(root, "operations", "pending", record.ID+".json")
+				exists, err := fs.RegularFileExists(root, path)
+				if err != nil {
+					return err
+				}
+				if exists {
+					partition = "pending"
+				}
+			}
+			state, ok := journalSlotState(partition, record.Phase, false)
+			if !ok {
+				return kanbanError("board.transaction_invalid", record.ID)
+			}
+			switch journalpartition.ClassifyPending(state, journalpartition.Params{}) {
+			case journalpartition.PendingKindPrepared:
 				pending.Prepared = append(pending.Prepared, record.ID)
-				continue
-			}
-			path := control(root, "operations", "pending", record.ID+".json")
-			exists, err := fs.RegularFileExists(root, path)
-			if err != nil {
-				return err
-			}
-			if exists {
+			case journalpartition.PendingKindUnpartitioned:
 				pending.Unpartitioned = append(pending.Unpartitioned, record.ID)
 			}
 		}
