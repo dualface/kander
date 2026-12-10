@@ -139,6 +139,9 @@ func batchRuns(tx *Transaction, b ReviewBatch) ([]ReviewRun, error) {
 // lineage holds, and every disposition ledger reads; the first that failed names
 // the refusal. The view reads no plan state, so the batch is projected alone.
 func aggregateReviewBatch(tx *Transaction, b ReviewBatch) (ReviewBatchView, error) {
+	// Exclude delivery_stats from the view so protocol 5-7 clients that ignore
+	// unknown fields still compute the same view_hash as a protocol 8 server.
+	b.DeliveryStats = nil
 	view := ReviewBatchView{Schema: 1, Batch: b, Runs: []ReviewRunView{}}
 	runs, err := batchRuns(tx, b)
 	if err != nil {

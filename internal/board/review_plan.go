@@ -26,6 +26,10 @@ type ReviewPlanBatch struct {
 	// member that justifies marking N/A a role the project policy requires.
 	// The server checks it when the plan creates the batch.
 	RequirementDecisions map[string]string `json:"requirement_decisions,omitempty"`
+	// DeliveryStats is the client-measured delivery size for this batch. The
+	// server validates its shape and stores it only on the batch record, never
+	// on the plan record.
+	DeliveryStats *ReviewDeliveryStats `json:"delivery_stats,omitempty"`
 }
 
 // ReviewPlan freezes the execution cycle and every intended batch before closure.
@@ -159,6 +163,8 @@ func createReviewPlan(root string, p ReviewPlan, restrictNewShape bool, attest B
 			p.Cycles[id] = planCycle(s)
 		}
 		seen, covered := map[string]bool{}, map[string]bool{}
+		deliveryStats := map[string]ReviewDeliveryStats{}
+		rangeBase := p.Batches[0].Base
 		for i, b := range p.Batches {
 			if !allowsPlanEvidence(planevidence.NewBatch{
 				ValidID:   ValidReviewID(b.BatchID),
@@ -186,6 +192,13 @@ func createReviewPlan(root string, p ReviewPlan, restrictNewShape bool, attest B
 			}
 			if err = validateRequirements(b.Requirements); err != nil {
 				return err
+			}
+			if b.DeliveryStats != nil {
+				if err = validateDeliveryStats(*b.DeliveryStats, rangeBase, b); err != nil {
+					return err
+				}
+				deliveryStats[b.BatchID] = *b.DeliveryStats
+				p.Batches[i].DeliveryStats = nil
 			}
 		}
 		coversAll := len(covered) == len(ids)
@@ -302,6 +315,9 @@ func createReviewPlan(root string, p ReviewPlan, restrictNewShape bool, attest B
 			}
 			if !exists {
 				existing = ReviewBatch{Schema: 1, BatchID: b.BatchID, TaskIDs: b.TaskIDs, Base: b.Base, TargetCommit: b.TargetCommit, Requirements: b.Requirements, ReportLanguage: p.ReportLanguage, Revision: 1}
+				if stats, ok := deliveryStats[b.BatchID]; ok {
+					existing.DeliveryStats = &stats
+				}
 				attest.attest(&existing)
 			}
 			if existing.PlanID != "" {
