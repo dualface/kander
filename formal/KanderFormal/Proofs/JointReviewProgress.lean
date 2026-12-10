@@ -65,11 +65,12 @@ structure UploadHeader where
   deriving DecidableEq
 
 /-- Complete semantic request hashed by `api.IntegrationRosterDigest` (header +
-actor + reassembled versioned members + reassembled containment edges). -/
+actor + reassembled versioned members with `DeliveryCommit` + reassembled
+containment edges). Only `ObservationTicket` is excluded. -/
 structure UploadRequest where
   header : UploadHeader
   actor : UploadActor
-  members : List RosterAssembly.VersionedMember
+  members : List (RosterAssembly.VersionedMember × String)
   edges : List (Nat × Nat)
   deriving DecidableEq
 
@@ -146,33 +147,46 @@ def addBatchMembers (source : SealWindow) (members : List Nat) (roles : Nat → 
   {source with member := fun k => ReviewObligation.addBatchS (source.member k) (decide (k ∈ members)) roles}
 
 /-- Advance a reclaimed member's revision and generation strictly (`+ 1` each,
-matching `internal/server/project.go`) while preserving every member's `Goal`. -/
-def advanceRowVersion (rows : List SourceRow) (id : Nat) : List SourceRow :=
+matching `internal/server/project.go`) and move its delivery snapshot from
+`review` (`column = 3`) back to `working` (`column = 2`) with unpublished
+current-generation evidence (`rgen = 0`), preserving every member's `Goal`. -/
+def advanceRowVersion (rows : List SourceRow) (memberID : Nat) : List SourceRow :=
   rows.map fun r =>
-    if r.version.id = id then
-      {r with version := {r.version with revision := r.version.revision + 1, generation := r.version.generation + 1}}
+    if r.version.id = memberID then
+      {r with
+        version := {r.version with revision := r.version.revision + 1, generation := r.version.generation + 1}
+        member := r.member.map id fun d => {d with lifecycle := [("column", enumV 2)], publication := [("rgen", natV 0)]}}
     else r
 
 theorem advanceRowVersion_goals (rows : List SourceRow) (id : Nat) :
     (advanceRowVersion rows id).map SourceRow.goal = rows.map SourceRow.goal := by
   simp only [advanceRowVersion, List.map_map, Function.comp_def]
   apply List.map_congr_left
-  intro r _; split <;> rfl
+  intro r _
+  split
+  · cases hM : r.member <;> simp [SourceRow.goal, hM]
+  · rfl
 
-/-- Advance a member's card revision by `delta` (`0 < delta`) after post-reclaim
-card writes (e.g., delivery and moving back from `working` to `review`, which
-advances revision to at least `R + 2`) while keeping `generation` and `Goal`. -/
-def advanceRowRevisionBy (rows : List SourceRow) (id delta : Nat) : List SourceRow :=
+/-- Update a reclaimed member's card revision by `delta` (`0 < delta`, e.g.
+moving from `working` back to `review` at `R + 2` or later) and install its
+verified new-execution `DeliverySnapshot` while preserving `generation` and
+every member's `Goal`. -/
+def applyReclaimedDelivery (rows : List SourceRow) (memberID delta : Nat) (d' : DeliverySnapshot) : List SourceRow :=
   rows.map fun r =>
-    if r.version.id = id then
-      {r with version := {r.version with revision := r.version.revision + delta}}
+    if r.version.id = memberID then
+      {r with
+        version := {r.version with revision := r.version.revision + delta}
+        member := r.member.map id fun _ => d'}
     else r
 
-theorem advanceRowRevisionBy_goals (rows : List SourceRow) (id delta : Nat) :
-    (advanceRowRevisionBy rows id delta).map SourceRow.goal = rows.map SourceRow.goal := by
-  simp only [advanceRowRevisionBy, List.map_map, Function.comp_def]
+theorem applyReclaimedDelivery_goals (rows : List SourceRow) (id delta : Nat) (d' : DeliverySnapshot) :
+    (applyReclaimedDelivery rows id delta d').map SourceRow.goal = rows.map SourceRow.goal := by
+  simp only [applyReclaimedDelivery, List.map_map, Function.comp_def]
   apply List.map_congr_left
-  intro r _; split <;> rfl
+  intro r _
+  split
+  · cases hM : r.member <;> simp [SourceRow.goal, hM]
+  · rfl
 
 /-- Whether `ReviewConclusion.latestAction` blocks batch closure: missing record
 (`none`), `unresolved` (`confirmed`/`unverifiable` = 1), `equalFix` (3), or
@@ -184,16 +198,21 @@ def actionBlocksClose (act : Option State) : Bool :=
   act == some [("action", enumV 7)]
 
 /-- Closure disposition check using the production `ReviewConclusion.classify`
-kernel (`latestAction`) for every assigned finding-member pair in `run`. -/
+kernel (`latestAction`) for every assigned finding-member pair in `run`,
+evaluated against `run`'s own reviewed commit (`reviewed`). -/
 def runConclusionReady (s : ReviewReworkProgress.Ledger) (run : ReviewReworkProgress.Run)
     (reviewed : String) (isTip : Bool) : Bool :=
   run.assigned.all fun k =>
     !actionBlocksClose (ReviewConclusion.latestAction s k reviewed (run.gate k.finding) isTip)
 
 /-- Semantic request reassembled at paged-upload claim time from the request
-header, actor, and both `members` and `edges` stored in the uploaded pages. -/
-def reassembleRequest (header : UploadHeader) (actor : UploadActor) (stored : List UploadPage) : UploadRequest :=
-  ⟨header, actor, stored.flatMap (fun p => p.members.map Prod.fst), stored.flatMap (fun p => p.edges)⟩
+header, actor, stored versioned members paired with their `DeliveryCommit`, and
+stored containment `edges`. -/
+def reassembleRequest (header : UploadHeader) (actor : UploadActor)
+    (memberCommit : Nat → String) (stored : List UploadPage) : UploadRequest :=
+  ⟨header, actor,
+    stored.flatMap (fun p => p.members.map fun m => (m.1, memberCommit m.1.id)),
+    stored.flatMap (fun p => p.edges)⟩
 
 /-- One unified transition relation covering rework (copy publication,
 dispositions, target advances, mid-rework member reclaim updating member
@@ -256,13 +275,17 @@ inductive JointStep : JointState → JointState → Prop
                   copies chain (rebindMembers source pending)
                   cycle rows pages [])
   | refreshReworkMemberRevision
-      (id delta : Nat)
+      (id delta : Nat) (d' : DeliverySnapshot)
       (listed : id ∈ source.memberIDs)
       (included : source.excluded id = false)
-      (advanced : 0 < delta) :
+      (advanced : 0 < delta)
+      (inReview : lookup "column" d'.lifecycle = some (enumV 3))
+      (live : (lookup "excluded" d'.lifecycle == some (boolV true)) = false)
+      (pub : ReviewedDelivery.published d'.publication = true)
+      (currentGen : lookup "rgen" d'.publication = some (natV 1)) :
       JointStep (.rework plan completed remaining active copies chain source cycle rows pages pending)
                 (.rework plan completed remaining active copies chain source cycle
-                  (advanceRowRevisionBy rows id delta) pages pending)
+                  (applyReclaimedDelivery rows id delta d') pages pending)
   | followupRun
       (n : ReviewConclusion.Node) (runAssign : ReviewReworkProgress.Run)
       (members : List String) (excluded : String → Bool)
@@ -290,9 +313,11 @@ inductive JointStep : JointState → JointState → Prop
           runConclusionReady (ledger active.board r.id) r n.commit true = true ∧
           (∀ id ∈ n.taskIDs, completeCopy (ReviewRun.enc (copies r.id id)) = true))
       (ledgersBound : ∀ r ∈ active.runs,
-        ∃ vr ∈ e.view.runs, vr.assignment = some r ∧
+        ∃ vr ∈ e.view.runs, ∃ reviewed : String,
+          vr.assignment = some r ∧
+          (∀ n ∈ chain, vr.original.id = n.id → n.commit = reviewed) ∧
           vr.ledger = ledger active.board r.id ∧ vr.readable = true ∧
-          runConclusionReady (ledger active.board r.id) r active.head false = true) :
+          runConclusionReady (ledger active.board r.id) r reviewed false = true) :
       JointStep (.rework plan completed (Action.close e :: rest) active copies chain source cycle rows pages [])
                 (.schedule plan completed (Action.close e :: rest) source cycle rows pages)
   | stepBatch
@@ -356,14 +381,14 @@ inductive JointStep : JointState → JointState → Prop
       JointStep (.sealed plan completed sealedState source cycle rows pages [])
                 (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start))
   | startPagedUpload
-      (header : UploadHeader) (actor : UploadActor)
+      (header : UploadHeader) (actor : UploadActor) (memberCommit : Nat → String)
       (large : ¬ WorkflowProgress.fits (rows.map SourceRow.goal))
       (sorted : Ordered pages)
       (bound : pages.flatMap (fun p => p.members) = rows.map fun r => (r.version, r.goal))
       (live : 0 < (rows.map SourceRow.goal).count .deliver) :
       JointStep (.sealed plan completed sealedState source cycle rows pages [])
                 (.pagedUpload plan completed sealedState source cycle rows
-                  (reassembleRequest header actor pages) actor [] pages true)
+                  (reassembleRequest header actor memberCommit pages) actor [] pages true)
   | storeUploadPart
       (index : Nat) (page : UploadPage) (rest : List UploadPage)
       (ok : RosterAssembly.appendPage index stored.length
@@ -390,11 +415,12 @@ inductive JointStep : JointState → JointState → Prop
                 (.pagedUpload plan completed sealedState source cycle rows uReq nextCoord stored rest fresh)
   | claimPagedUpload
       (o : ReviewedDelivery.Observation) (header : UploadHeader) (reqActor : UploadActor)
-      (targetOK : header.targetRef = o.target)
+      (memberCommit : Nat → String)
+      (commitOK : header.commit = o.target)
       (leaseOK : reqActor = liveCoord)
       (ticket : RosterAssembly.freshClaim fresh = true)
       (snapshotOK : RosterAssembly.acceptsSnapshot true (!stored.isEmpty) true
-        (decide (reassembleRequest header reqActor stored = uReq))
+        (decide (reassembleRequest header reqActor memberCommit stored = uReq))
         (decide (reqActor = uReq.actor))
         (stored.flatMap (fun p => p.members.map Prod.fst)) (rows.map SourceRow.version) = true)
       (reserved : ReviewedDelivery.reserve plan sealedState
@@ -410,7 +436,7 @@ inductive JointStep : JointState → JointState → Prop
 theorem step_preserves_intent (h : JointStep s t) : goals s = goals t := by
   cases h with
   | reclaimDuringRework _ _ _ _ _ => exact (advanceRowVersion_goals _ _).symm
-  | refreshReworkMemberRevision _ _ _ _ _ => exact (advanceRowRevisionBy_goals _ _ _).symm
+  | refreshReworkMemberRevision _ _ _ _ _ _ _ _ _ _ => exact (applyReclaimedDelivery_goals _ _ _ _).symm
   | deliverStep ok => exact WorkflowProgress.step_preserves_intent ok
   | _ => rfl
 
@@ -526,31 +552,6 @@ theorem unrebound_reclaim_blocks_finish_rework
     ¬ JointStep (.rework plan completed (Action.close e :: rest) active copies chain source cycle rows pages pending)
                 (.schedule plan completed (Action.close e :: rest) source cycle rows pages) := by
   intro h; cases h; exact nonempty rfl
-
-theorem stale_entry_target_cannot_finish_rework
-    (plan : Plan) (completed : List Slot) (e : ReviewBatchClosure.Entry) (rest : List Action)
-    (active : ReviewAdvanceRounds.Batch) (copies : Copies) (chain : List ReviewConclusion.Node)
-    (source : SealWindow) (cycle : Nat → String) (rows : List SourceRow) (pages : List UploadPage)
-    (mismatch : e.batch.target ≠ active.head) :
-    ¬ JointStep (.rework plan completed (Action.close e :: rest) active copies chain source cycle rows pages [])
-                (.schedule plan completed (Action.close e :: rest) source cycle rows pages) := by
-  intro h
-  cases h with
-  | finishRework _ _ _ targetMatch _ _ _ => exact mismatch targetMatch
-
-theorem unsettled_disposition_cannot_finish_rework
-    (plan : Plan) (completed : List Slot) (e : ReviewBatchClosure.Entry) (rest : List Action)
-    (active : ReviewAdvanceRounds.Batch) (copies : Copies) (chain : List ReviewConclusion.Node)
-    (source : SealWindow) (cycle : Nat → String) (rows : List SourceRow) (pages : List UploadPage)
-    (r : ReviewReworkProgress.Run) (hr : r ∈ active.runs)
-    (unsettled : runConclusionReady (ledger active.board r.id) r active.head false = false) :
-    ¬ JointStep (.rework plan completed (Action.close e :: rest) active copies chain source cycle rows pages [])
-                (.schedule plan completed (Action.close e :: rest) source cycle rows pages) := by
-  intro h
-  cases h with
-  | finishRework _ _ _ _ _ _ ledgersBound =>
-    obtain ⟨_, _, _, _, _, dispOK⟩ := ledgersBound r hr
-    exact Bool.false_ne_true (unsettled.symm.trans dispOK)
 
 private theorem not_ready_row_false
     (w : SealWindow) (o : ReviewedDelivery.Observation) (t : Option String)
@@ -752,7 +753,8 @@ private theorem sealed_to_delivery
     (source : SealWindow) (cycle : Nat → String)
     (rows : List SourceRow) (pages : List UploadPage)
     (o : ReviewedDelivery.Observation) (header : UploadHeader) (actor : UploadActor)
-    (headerTarget : header.targetRef = o.target)
+    (memberCommit : Nat → String)
+    (headerCommit : header.commit = o.target)
     (reserved : ReviewedDelivery.reserve plan sealedState
       (recordedWindow source completed.reverse cycle) o completed.reverse rows =
       GroupPushRecovery.record .reserved)
@@ -774,16 +776,16 @@ private theorem sealed_to_delivery
       intro hEmpty; subst hEmpty
       have hRowsNil : rows = [] := by cases rows with | nil => rfl | cons _ _ => simp at frozen
       subst hRowsNil; simp at live
-    let uReq : UploadRequest := reassembleRequest header actor pages
+    let uReq : UploadRequest := reassembleRequest header actor memberCommit pages
     have snapOK : RosterAssembly.acceptsSnapshot true (!pages.isEmpty) true
-        (decide (reassembleRequest header actor pages = uReq))
+        (decide (reassembleRequest header actor memberCommit pages = uReq))
         (decide (actor = uReq.actor))
         (pages.flatMap (fun p => p.members.map Prod.fst)) (rows.map SourceRow.version) = true := by
       simp [RosterAssembly.acceptsSnapshot, RosterAssembly.complete_claim, nonempty, sameRoster, uReq, reassembleRequest]
     have ticket : RosterAssembly.freshClaim true = true := by decide
     have pStart : JointStep (.sealed plan completed sealedState source cycle rows pages [])
         (.pagedUpload plan completed sealedState source cycle rows uReq actor [] pages true) :=
-      .startPagedUpload header actor hFits ordered frozen live
+      .startPagedUpload header actor memberCommit hFits ordered frozen live
     have pSend : Path JointStep
         (.pagedUpload plan completed sealedState source cycle rows uReq actor [] pages true)
         (.pagedUpload plan completed sealedState source cycle rows uReq actor pages [] true) :=
@@ -791,7 +793,7 @@ private theorem sealed_to_delivery
     have pClaim : JointStep
         (.pagedUpload plan completed sealedState source cycle rows uReq actor pages [] true)
         (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start)) :=
-      .claimPagedUpload o header actor headerTarget rfl ticket snapOK reserved live
+      .claimPagedUpload o header actor memberCommit headerCommit rfl ticket snapOK reserved live
     exact ⟨.delivery term, .cons pStart (pSend.append (.cons pClaim (lift_delivery delivPath))), termOut⟩
 
 /-! ## Unified progress theorems -/
@@ -807,7 +809,8 @@ theorem schedule_prefix_can_finish
     (ready : p.sealed = false → CanSeal (recordedWindow source (order rs es) cycle))
     (rows : List SourceRow) (pages : List UploadPage)
     (o : ReviewedDelivery.Observation) (header : UploadHeader) (actor : UploadActor)
-    (headerTarget : header.targetRef = o.target)
+    (memberCommit : Nat → String)
+    (headerCommit : header.commit = o.target)
     (target : effectiveTarget source (order rs es) = some o.target)
     (roster : rows.map (fun (r : SourceRow) => r.version.id) = source.peers.map Peer.id)
     (versions : ∀ r ∈ rows, o.revision r.version.id = r.version.revision ∧
@@ -830,7 +833,7 @@ theorem schedule_prefix_can_finish
       (.sealed final (order rs es).reverse sealedState source cycle rows pages []) :=
     .sealPlan sealedState (by simpa [revEq] using sealedOK)
   obtain ⟨term, p3, out⟩ := sealed_to_delivery final (order rs es).reverse sealedState source cycle
-    rows pages o header actor headerTarget (by simpa [revEq] using reservedOK) live frozen ordered
+    rows pages o header actor memberCommit headerCommit (by simpa [revEq] using reservedOK) live frozen ordered
   exact ⟨term, p1.append (.cons p2 p3), out⟩
 
 theorem rework_prefix_can_finish
@@ -875,13 +878,15 @@ theorem rework_prefix_can_finish
         vr.assignment = some followupAssign ∧ vr.ledger = ledger finalActive.board followupAssign.id ∧
         vr.readable = true ∧
         runConclusionReady (ledger finalActive.board followupAssign.id) followupAssign followup.commit true = true ∧
-        runConclusionReady (ledger finalActive.board followupAssign.id) followupAssign finalActive.head false = true)
+        runConclusionReady (ledger finalActive.board followupAssign.id) followupAssign followup.commit false = true)
     (entryLedgers : ∀ finalActive : ReviewAdvanceRounds.Batch,
       ReviewAdvanceRounds.Steps members slot active cs finalActive →
       ∀ r ∈ finalActive.runs,
-        ∃ vr ∈ e.view.runs, vr.assignment = some r ∧
+        ∃ vr ∈ e.view.runs, ∃ reviewed : String,
+          vr.assignment = some r ∧
+          (∀ n ∈ followup :: headNode :: olderNodes, vr.original.id = n.id → n.commit = reviewed) ∧
           vr.ledger = ledger finalActive.board r.id ∧ vr.readable = true ∧
-          runConclusionReady (ledger finalActive.board r.id) r finalActive.head false = true)
+          runConclusionReady (ledger finalActive.board r.id) r reviewed false = true)
     (source : SealWindow) (cycle : Nat → String)
     (history : ReviewBatchSchedule.History source.excluded rs)
     (inputs : ReviewBatchSchedule.Inputs source.excluded rs (Action.close e :: rest))
@@ -892,7 +897,8 @@ theorem rework_prefix_can_finish
     (ready : p.sealed = false → CanSeal (recordedWindow source (order rs (Action.close e :: rest)) cycle))
     (rows : List SourceRow) (pages : List UploadPage)
     (o : ReviewedDelivery.Observation) (header : UploadHeader) (actor : UploadActor)
-    (headerTarget : header.targetRef = o.target)
+    (memberCommit : Nat → String)
+    (headerCommit : header.commit = o.target)
     (target : effectiveTarget source (order rs (Action.close e :: rest)) = some o.target)
     (roster : rows.map (fun (r : SourceRow) => r.version.id) = source.peers.map Peer.id)
     (versions : ∀ r ∈ rows, o.revision r.version.id = r.version.revision ∧
@@ -945,12 +951,18 @@ theorem rework_prefix_can_finish
       vrF, hVrFMem, entrySelectsAll role hReq, tipOK, followupCommit.trans headEq.symm,
       hVrFId, hVrFSucc, hVrFAssign, hVrFLedger, hVrFRead, hVrFTip, copiesSaved⟩
   have allLedgers : ∀ r ∈ withFollowup.runs,
-      ∃ vr ∈ e.view.runs, vr.assignment = some r ∧
+      ∃ vr ∈ e.view.runs, ∃ reviewed : String,
+        vr.assignment = some r ∧
+        (∀ n ∈ followup :: headNode :: olderNodes, vr.original.id = n.id → n.commit = reviewed) ∧
         vr.ledger = ledger withFollowup.board r.id ∧ vr.readable = true ∧
-        runConclusionReady (ledger withFollowup.board r.id) r withFollowup.head false = true := by
+        runConclusionReady (ledger withFollowup.board r.id) r reviewed false = true := by
     intro r hr
     rcases List.mem_cons.mp hr with rfl | hrOld
-    · exact ⟨vrF, hVrFMem, hVrFAssign, hVrFLedger, hVrFRead, hVrFPrior⟩
+    · refine ⟨vrF, hVrFMem, followup.commit, hVrFAssign, ?_, hVrFLedger, hVrFRead, hVrFPrior⟩
+      intro n hnMem hnId
+      rcases List.mem_cons.mp hnMem with rfl | hnOld
+      · rfl
+      · exact False.elim (fresh n hnOld (hnId.symm.trans hVrFId))
     · exact entryLedgers finalActive reworkSteps r hrOld
   have pFinish : JointStep
       (.rework p rs (Action.close e :: rest) withFollowup (saveCopies copies followupAssign.id nextTable)
@@ -958,13 +970,13 @@ theorem rework_prefix_can_finish
       (.schedule p rs (Action.close e :: rest) source cycle rows pages) :=
     .finishRework e rest basis (entryTarget.trans headEq.symm) (entryRev.trans revEq.symm) reqConcl allLedgers
   obtain ⟨term, pSched, out⟩ := schedule_prefix_can_finish source cycle history inputs p count nonempty
-    slots representable debts ready rows pages o header actor headerTarget target roster versions
+    slots representable debts ready rows pages o header actor memberCommit headerCommit target roster versions
     withdrawn memberStanding live frozen ordered
   exact ⟨term, pRework.append (.cons pFollowup (.cons pFinish pSched)), out⟩
 
 def audited := [
   ``advanceRowVersion_goals,
-  ``advanceRowRevisionBy_goals,
+  ``applyReclaimedDelivery_goals,
   ``step_preserves_intent,
   ``path_preserves_intent,
   ``deliver_intent_cannot_borrow_archive,
@@ -975,8 +987,6 @@ def audited := [
   ``batch_slot_ceiling_refuses_reserve,
   ``required_role_old_run_cannot_finish_rework,
   ``unrebound_reclaim_blocks_finish_rework,
-  ``stale_entry_target_cannot_finish_rework,
-  ``unsettled_disposition_cannot_finish_rework,
   ``stale_member_cannot_reserve,
   ``stale_member_cannot_claim_paged_upload,
   ``wrong_target_cannot_reserve,
