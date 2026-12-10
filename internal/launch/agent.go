@@ -198,7 +198,7 @@ func launchAgent(
 		if agentSession != nil {
 			*agentSession = sess
 		}
-		if caps.PaneMetadata {
+		if !plan.skipSessionMarker && caps.PaneMetadata {
 			if err := backend.SetSessionMarker(conn, address.Pane, sess.Reference); err != nil {
 				return LaunchOutcome{}, fail(err)
 			}

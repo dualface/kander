@@ -79,7 +79,7 @@ func TestOptionsBeforeWelcomeFallsBackToAnInstalledAgentAndKeepsTheUnknownMirror
 	if saved.KanbanAgent != "futureagent" || saved.KanbanAgents["large"] != "codex" {
 		t.Fatalf("the unknown mirror or the installed large agent changed: %q %v", saved.KanbanAgent, saved.KanbanAgents)
 	}
-	if small := saved.KanbanAgents["small"]; !config.HasAgent(saved, small) || small == "claude" {
+	if small := saved.KanbanAgents["small"]; !config.HasAgent(small) || small == "claude" {
 		t.Fatalf("small must fall back to an installed agent, got %q", small)
 	}
 }

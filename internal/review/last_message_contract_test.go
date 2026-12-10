@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -79,21 +78,45 @@ func jsonObjectOf(t *testing.T, value any) map[string]any {
 	return out
 }
 
-// reviewOverlay is the args and review of a built-in agent in the form a user
-// definition declares them; the loader requires the two together.
-func reviewOverlay(t *testing.T, agent string, review map[string]any) map[string]any {
+func installGlobalAgentDefs(t *testing.T, defs map[string]map[string]any) {
 	t.Helper()
-	def := config.AgentFor(nil, agent)
-	if review == nil {
-		review = jsonObjectOf(t, def.Review)
+	dir := t.TempDir()
+	for name, doc := range defs {
+		doc["schema_version"] = 2
+		doc["name"] = name
+		data, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name+".json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	return map[string]any{"args": jsonObjectOf(t, def.Args), "review": review}
+	prev := config.AgentDefinitionDirs
+	config.AgentDefinitionDirs = func() []config.AgentDefinitionDir {
+		return []config.AgentDefinitionDir{{Source: config.AgentSourceGlobal, Path: dir}}
+	}
+	config.ReloadAgentDefinitions()
+	t.Cleanup(func() {
+		config.AgentDefinitionDirs = prev
+		config.ReloadAgentDefinitions()
+	})
+}
+
+// clonedAgentDef clones a built-in agent definition as a JSON object for global override tests.
+func clonedAgentDef(t *testing.T, agent string, mutate func(doc map[string]any)) map[string]any {
+	t.Helper()
+	doc := jsonObjectOf(t, config.AgentFor(agent))
+	if mutate != nil {
+		mutate(doc)
+	}
+	return doc
 }
 
 func TestBuiltinReviewContractsMatchBaseline(t *testing.T) {
 	isolateBuiltinConfig(t)
 	dir := filepath.Join("testdata", "review-contract")
-	agents := config.ReviewAgentNames(nil)
+	agents := config.ReviewAgentNames()
 	files, err := filepath.Glob(filepath.Join(dir, "*.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -114,60 +137,41 @@ func TestBuiltinReviewContractsMatchBaseline(t *testing.T) {
 	}
 }
 
-func TestUserReviewOverrideKeepsTheOutputContract(t *testing.T) {
-	review := jsonObjectOf(t, config.AgentFor(nil, "claude").Review)
-	review["inspection"] = "Inspect read-only, as the user wrote."
-	writeUserConfig(t, map[string]any{"claude": reviewOverlay(t, "claude", review)})
-	ctx := contractVariants(t, "claude")["full-PMQA"]
-	if !strings.Contains(ctx.settings.inspectionRules, "as the user wrote") {
-		t.Fatalf("the user review definition was not applied: %q", ctx.settings.inspectionRules)
-	}
-	if !strings.Contains(mustBuildContract(t, ctx), mustLastMessageContract(t)) {
-		t.Fatal("overriding agents.claude.review dropped the output contract")
-	}
-}
-
-func TestCustomAgentWithClaudeDialectGetsNoOutputContract(t *testing.T) {
-	custom := reviewOverlay(t, "claude", nil)
-	custom["dialect"] = "claude"
-	custom["path"] = "sh"
-	writeUserConfig(t, map[string]any{"myreviewer": custom})
-	if config.EmbeddedReviewLastMessageReport("myreviewer") {
-		t.Fatal("a custom agent inherited last_message_report through its dialect")
-	}
-	ctx := contractVariants(t, "myreviewer")["full-PMQA"]
-	if strings.Contains(mustBuildContract(t, ctx), mustLastMessageContract(t)) {
-		t.Fatal("a custom agent with dialect claude got the output contract")
-	}
-}
-
-func TestUserLastMessageReportIsIgnoredAndHasNoEffect(t *testing.T) {
-	codex := jsonObjectOf(t, config.AgentFor(nil, "codex").Review)
-	codex["last_message_report"] = true
-	claude := jsonObjectOf(t, config.AgentFor(nil, "claude").Review)
-	claude["last_message_report"] = false
-	writeUserConfig(t, map[string]any{
-		"codex":  reviewOverlay(t, "codex", codex),
-		"claude": reviewOverlay(t, "claude", claude),
+func TestGlobalReviewOverrideHonorsLastMessageReport(t *testing.T) {
+	isolateBuiltinConfig(t)
+	claudeOverride := clonedAgentDef(t, "claude", func(doc map[string]any) {
+		rev := doc["review"].(map[string]any)
+		rev["inspection"] = "Inspect read-only, as the user wrote."
 	})
-	cfg, err := config.Effective(nil)
-	if err != nil {
-		t.Fatalf("a configuration that writes last_message_report must stay valid: %v", err)
-	}
-	var ignored []string
-	for _, item := range cfg.Ignored {
-		ignored = append(ignored, item.PathString())
-	}
-	slices.Sort(ignored)
-	want := []string{"agents.claude.review.last_message_report", "agents.codex.review.last_message_report"}
-	if !slices.Equal(ignored, want) {
-		t.Fatalf("ignored = %v, want %v", ignored, want)
-	}
+	codexOverride := clonedAgentDef(t, "codex", func(doc map[string]any) {
+		rev := doc["review"].(map[string]any)
+		rev["last_message_report"] = true
+	})
+	customNoContract := clonedAgentDef(t, "claude", func(doc map[string]any) {
+		doc["path"] = "sh"
+		rev := doc["review"].(map[string]any)
+		rev["last_message_report"] = false
+	})
+	installGlobalAgentDefs(t, map[string]map[string]any{
+		"claude":     claudeOverride,
+		"codex":      codexOverride,
+		"myreviewer": customNoContract,
+	})
 	marker := mustLastMessageContract(t)
-	if strings.Contains(mustBuildContract(t, contractVariants(t, "codex")["full-PMQA"]), marker) {
-		t.Fatal("a user last_message_report added the output contract to codex")
+	claudeCtx := contractVariants(t, "claude")["full-PMQA"]
+	if !strings.Contains(claudeCtx.settings.inspectionRules, "as the user wrote") {
+		t.Fatalf("the global review definition was not applied: %q", claudeCtx.settings.inspectionRules)
 	}
-	if !strings.Contains(mustBuildContract(t, contractVariants(t, "claude")["full-PMQA"]), marker) {
-		t.Fatal("a user last_message_report=false removed the output contract from claude")
+	if !strings.Contains(mustBuildContract(t, claudeCtx), marker) {
+		t.Fatal("overriding claude review dropped the output contract")
+	}
+	if !strings.Contains(mustBuildContract(t, contractVariants(t, "codex")["full-PMQA"]), marker) {
+		t.Fatal("global last_message_report=true did not add the output contract to codex")
+	}
+	if config.ReviewLastMessageReport("myreviewer") {
+		t.Fatal("myreviewer with last_message_report=false reported true")
+	}
+	if strings.Contains(mustBuildContract(t, contractVariants(t, "myreviewer")["full-PMQA"]), marker) {
+		t.Fatal("myreviewer with last_message_report=false got the output contract")
 	}
 }

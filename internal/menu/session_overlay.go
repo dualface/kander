@@ -345,7 +345,7 @@ func (s *Session) RestoreInherit(path ...string) error {
 		agent, _ := overlayStringAt(candidate, path...)
 		config.OverlayDelete(candidate, path...)
 		// An agent this version does not know keeps its model overrides.
-		if agent != "" && config.HasAgent(s.Config, agent) {
+		if agent != "" && config.HasAgent(agent) {
 			deleteKanbanScaleModelKeys(candidate, agent, path[1])
 		}
 	} else if !(len(path) == 3 && (path[0] == "review_stages" || path[0] == "reviewers") || len(path) >= 3 && path[0] == "models" && path[1] == "review_roles") {
@@ -632,7 +632,7 @@ func (s *Session) saveScope() (string, error) {
 	// hand-edited path/process_name/templates.
 	if baseline != nil {
 		codeMode := config.ExecutorCodeMode(cfg)
-		cfg.Agents = config.CloneAgents(baseline.Agents)
+		cfg.Agents = config.CloneAgentHostSettings(baseline.Agents)
 		if codeMode != config.ExecutorCodeMode(baseline) {
 			config.SetExecutorCodeMode(cfg, codeMode)
 		}

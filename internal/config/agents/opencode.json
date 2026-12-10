@@ -1,5 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "name": "opencode",
+  "display_name": "OpenCode",
   "path": "opencode",
   "process_name": "opencode",
   "args": {
@@ -33,7 +35,7 @@
   "session": {
     "mode": "discovered",
     "discovery": {
-      "args": ["session", "list", "--format", "json"],
+      "command": ["{path}", "session", "list", "--format", "json"],
       "format": "json",
       "id_field": "id",
       "match": [{"field": "directory", "equals": "{cwd}"}]
@@ -41,8 +43,6 @@
   },
   "exit_command": "/exit",
   "program_status": {"reports": false},
-  "display_name": "OpenCode",
-  "supports_effort": true,
   "prompt_delivery": {
     "mode": "argv"
   },
@@ -79,9 +79,9 @@
       ]
     }
   },
-  "rules_target": {
-    "global": ".config/opencode/AGENTS.md",
-    "project": "AGENTS.md"
+  "rules": {
+    "project": "AGENTS.md",
+    "integration": "markdown-reference"
   },
   "config_home": {
     "default": ".config/opencode",
@@ -96,18 +96,22 @@
       }
     ]
   },
-  "rules_integration": "markdown-reference",
-  "large_model": "opencode-go/deepseek-v4.1-flash",
-  "small_model": "opencode-go/deepseek-v4.1-flash",
-  "large_effort": "high",
-  "small_effort": "medium",
-  "model": "opencode-go/deepseek-v4.1-flash",
-  "effort": "high",
-  "model_choices": [
-    {"id": "opencode-go/deepseek-v4.1-flash"},
-    {"id": "opencode/gpt-6.2-astra"},
-    {"id": "opencode/gpt-6.2-sol"},
-    {"id": "opencode/grok-4.7"}
-  ],
-  "effort_choices": ["medium", "high"]
+  "models": {
+    "supports_effort": true,
+    "defaults": {
+      "large_model": "opencode-go/deepseek-v4.1-flash",
+      "small_model": "opencode-go/deepseek-v4.1-flash",
+      "large_effort": "high",
+      "small_effort": "medium",
+      "review_model": "opencode-go/deepseek-v4.1-flash",
+      "review_effort": "high"
+    },
+    "choices": [
+      {"id": "opencode-go/deepseek-v4.1-flash"},
+      {"id": "opencode/gpt-6.2-astra"},
+      {"id": "opencode/gpt-6.2-sol"},
+      {"id": "opencode/grok-4.7"}
+    ],
+    "effort_choices": ["medium", "high"]
+  }
 }

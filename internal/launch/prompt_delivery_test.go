@@ -16,11 +16,11 @@ import (
 func paneAgentDef(path string) config.AgentDefinition {
 	return config.AgentDefinition{
 		Path: path,
-		Args: &config.AgentArgs{
+		Args: config.AgentArgs{
 			Start:  []string{"--interactive"},
 			Resume: []string{"--interactive", "--resume", "{session=}"},
 		},
-		Session: &config.AgentSessionDefinition{Mode: "generated"},
+		Session: config.AgentSessionDefinition{Mode: "generated"},
 		PromptDelivery: &config.PromptDelivery{
 			Mode:  "pane",
 			Ready: &config.PromptReady{Match: "TUI_READY", TimeoutMS: 2000},
@@ -34,8 +34,8 @@ func paneAgentDef(path string) config.AgentDefinition {
 
 func usePaneAgent(t *testing.T, root, bin, launcher string) *config.Config {
 	t.Helper()
+	installGlobalAgentDef(t, "panecli", paneAgentDef(filepath.Join(bin, "claude")))
 	cfg := envConfig("panecli", launcher, nil)
-	cfg.Agents = map[string]config.AgentDefinition{"panecli": paneAgentDef(filepath.Join(bin, "claude"))}
 	loadEffective = func() (*config.Config, error) { return cfg, nil }
 	return cfg
 }
@@ -211,10 +211,10 @@ func TestPaneDeliveryBlockedWinsBeforeTimeout(t *testing.T) {
 		t.Skip("POSIX fakes")
 	}
 	root, _, bin := setupBoard(t)
-	cfg := usePaneAgent(t, root, bin, "herdr")
-	def := cfg.Agents["panecli"]
+	_ = usePaneAgent(t, root, bin, "herdr")
+	def := config.AgentFor("panecli")
 	def.PromptDelivery.Ready.TimeoutMS = 5000
-	cfg.Agents["panecli"] = def
+	installGlobalAgentDef(t, "panecli", def)
 	log := filepath.Join(root, "herdr-block.log")
 	t.Setenv("KANBAN_HERDR_LOG", log)
 	t.Setenv("HERDR_ENV", "1")
@@ -268,10 +268,10 @@ func TestPaneDeliveryReadyTimeout(t *testing.T) {
 		t.Skip("POSIX fakes")
 	}
 	root, _, bin := setupBoard(t)
-	cfg := usePaneAgent(t, root, bin, "herdr")
-	def := cfg.Agents["panecli"]
+	_ = usePaneAgent(t, root, bin, "herdr")
+	def := config.AgentFor("panecli")
 	def.PromptDelivery.Ready.TimeoutMS = 250
-	cfg.Agents["panecli"] = def
+	installGlobalAgentDef(t, "panecli", def)
 	log := filepath.Join(root, "herdr-timeout.log")
 	t.Setenv("KANBAN_HERDR_LOG", log)
 	t.Setenv("HERDR_ENV", "1")

@@ -42,11 +42,22 @@ func startupMaintenance(c *cobra.Command) {
 	if root, ok := config.LegacyProjectInstallRoot(); ok {
 		command.Notify(NoticeProjectInstallRetired, config.Text("projectrules.legacy_entry_notice", root))
 	}
-	if c.HasParent() {
+	if c.HasParent() && !skipsVersionRefresh(c) {
 		for _, notice := range refreshForVersion().Notices() {
 			command.Notify(notice.Code, notice.Text)
 		}
 	}
+}
+
+// skipsVersionRefresh reports commands that keep language binding and notices
+// from startupMaintenance but must stay strictly read-only and never trigger
+// write-side version refresh (rule sync / config repair).
+func skipsVersionRefresh(c *cobra.Command) bool {
+	top := c
+	for top.HasParent() && top.Parent().HasParent() {
+		top = top.Parent()
+	}
+	return top.Name() == "agent"
 }
 
 // startupExempt reports the commands that skip startupMaintenance, the version refresh included:

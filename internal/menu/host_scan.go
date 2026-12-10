@@ -30,7 +30,7 @@ type projectScanProblem struct {
 // launcher requires.
 type scanEnvironment struct {
 	path        string
-	resolve     func(name string) *process.AgentProgram
+	resolve     func(def config.AgentDefinition) (*process.AgentProgram, error)
 	lookPath    func(name string) (string, error)
 	agentEnv    func(name string) string
 	launcherEnv func(name string) string
@@ -43,7 +43,7 @@ type scanEnvironment struct {
 func processScanEnvironment() scanEnvironment {
 	return scanEnvironment{
 		path:        os.Getenv("PATH"),
-		resolve:     process.ResolveAgentProgram,
+		resolve:     config.ResolveAgentProgram,
 		lookPath:    exec.LookPath,
 		agentEnv:    os.Getenv,
 		launcherEnv: os.Getenv,
@@ -71,7 +71,7 @@ func recordedScanEnvironment(record remote.HostRecord) (scanEnvironment, bool) {
 	maps.Copy(values, record.Scan.Env)
 	return scanEnvironment{
 		path:        path,
-		resolve:     func(name string) *process.AgentProgram { return process.ResolveAgentProgramIn(name, path) },
+		resolve:     func(def config.AgentDefinition) (*process.AgentProgram, error) { return config.ResolveAgentProgramIn(def, path) },
 		lookPath:    func(name string) (string, error) { return process.LookPathIn(path, name) },
 		agentEnv:    func(name string) string { return values[name] },
 		launcherEnv: os.Getenv,
@@ -127,7 +127,7 @@ func scanHost(home string, now time.Time, env scanEnvironment) (remote.HostScan,
 // recordConfigEnv adds to into the config_home.env values getenv has for every agent of cfg,
 // whether its executable resolves or not.
 func recordConfigEnv(cfg *config.Config, getenv func(string) string, into map[string]string) {
-	for _, name := range config.AgentNames(cfg) {
+	for _, name := range config.AgentNames() {
 		spec, ok := config.RulesSpec(name)
 		if !ok {
 			continue
@@ -144,9 +144,9 @@ func recordConfigEnv(cfg *config.Config, getenv func(string) string, into map[st
 // only the config_home.env variables of its definition that are set.
 func scanAgents(cfg *config.Config, env scanEnvironment) []remote.AgentScan {
 	agents := []remote.AgentScan{}
-	for _, name := range config.AgentNames(cfg) {
-		program := env.resolve(config.AgentPath(cfg, name))
-		if program == nil {
+	for _, name := range config.AgentNames() {
+		program, err := env.resolve(config.AgentFor(name))
+		if err != nil || program == nil {
 			continue
 		}
 		path, err := filepath.Abs(program.Path)

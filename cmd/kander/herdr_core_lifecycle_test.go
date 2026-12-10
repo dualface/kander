@@ -170,8 +170,7 @@ func TestWindowsHerdrCoreLifecycle(t *testing.T) {
 	cfg.KanbanAgents = map[string]string{"large": "claude", "small": "claude"}
 	cfg.Launcher = "herdr-core"
 	// The fake pane reports process status but does not render a composer.
-	renameDisabled := ""
-	cfg.Agents = map[string]config.AgentDefinition{"claude": {Path: agent, RenameCommand: &renameDisabled}}
+	overrideGlobalClaudeForTest(t, agent)
 	service := commandService(t, cfg)
 	if _, err := config.Save(cfg); err != nil {
 		t.Fatal(err)

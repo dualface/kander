@@ -1,7 +1,5 @@
 {
   "config.agent_session_file": "session.file must declare format jsonl_header, a valid id_field, type_field and type_value together, and max_bytes within 1 MiB.",
-  "config.agent_session_settings": "session_settings string values only accept the {cwd} placeholder and no other braces.",
-  "config.agent_session_settings_required": "args.start or args.resume uses {session_settings}, but the resolved definition declares no session_settings.",
   "liveness.herdr_session_lookup_incomplete": "herdr session lookup could not decide: {{.V0}}",
   "liveness.session_identity_uncertain": "session identity could not be verified: {{.V0}}",
   "liveness.session_identity_uncertain_reverse": "reverse-looked-up pane session identity could not be verified: {{.V0}}",

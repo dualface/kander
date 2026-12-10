@@ -1,5 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "name": "kimi",
+  "display_name": "Kimi",
   "path": "kimi",
   "process_name": "kimi",
   "args": {
@@ -31,7 +33,7 @@
   "session": {
     "mode": "discovered",
     "discovery": {
-      "args": ["session", "list", "--json", "--all"],
+      "command": ["{path}", "session", "list", "--json", "--all"],
       "format": "json",
       "id_field": "id",
       "match": [{"field": "workDir", "equals": "{cwd}"}]
@@ -39,8 +41,6 @@
   },
   "exit_command": "/exit",
   "program_status": {"reports": true, "app": "kimi-code"},
-  "display_name": "Kimi",
-  "supports_effort": false,
   "prompt_delivery": {
     "mode": "pane",
     "ready": {
@@ -85,9 +85,9 @@
       ]
     }
   },
-  "rules_target": {
-    "global": ".kimi-code/AGENTS.md",
-    "project": "AGENTS.md"
+  "rules": {
+    "project": "AGENTS.md",
+    "integration": "markdown-reference"
   },
   "config_home": {
     "default": ".kimi-code",
@@ -97,14 +97,13 @@
       }
     ]
   },
-  "rules_integration": "markdown-reference",
-  "large_model": "",
-  "small_model": "",
-  "model": "",
-  "model_choices": [
-    {"id": "k3"},
-    {"id": "k3-256k"},
-    {"id": "kimi-for-coding"},
-    {"id": "kimi-for-coding-highspeed"}
-  ]
+  "models": {
+    "supports_effort": false,
+    "choices": [
+      {"id": "k3"},
+      {"id": "k3-256k"},
+      {"id": "kimi-for-coding"},
+      {"id": "kimi-for-coding-highspeed"}
+    ]
+  }
 }

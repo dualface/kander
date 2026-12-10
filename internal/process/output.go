@@ -19,7 +19,8 @@ const (
 	FormatJSON   = "json"
 	FormatNDJSON = "ndjson"
 
-	ParseRaw = "raw"
+	ParseRaw      = "raw"
+	ParseLastLine = "last_line"
 
 	parsePrefixJSONField = "json_field:"
 	parsePrefixRegex     = "regex:"
@@ -142,6 +143,17 @@ func ValidateTerminalOutput(spec OutputSpec) error {
 	return nil
 }
 
+// ValidateAllocateOutput allows only source=stdout.
+func ValidateAllocateOutput(spec OutputSpec) error {
+	if err := ValidateOutput(spec); err != nil {
+		return err
+	}
+	if spec.Source != SourceStdout {
+		return specErrorf("source", spec.Source, "not allowed for allocate")
+	}
+	return nil
+}
+
 func (s OutputSpec) effectiveFormat() string {
 	if s.Format == "" {
 		return FormatJSON
@@ -163,6 +175,11 @@ func validateParse(parse, format string) error {
 			return specErrorf("parse", parse, "raw is not valid with format ndjson")
 		}
 		return nil
+	case parse == ParseLastLine:
+		if format == FormatNDJSON {
+			return specErrorf("parse", parse, "last_line is not valid with format ndjson")
+		}
+		return nil
 	case strings.HasPrefix(parse, parsePrefixJSONField):
 		path := strings.TrimPrefix(parse, parsePrefixJSONField)
 		if err := validateDottedPath(path); err != nil {
@@ -180,7 +197,7 @@ func validateParse(parse, format string) error {
 		}
 		return nil
 	default:
-		return specErrorf("parse", parse, "must be raw, json_field:<dotted.path>, or regex:<pattern>")
+		return specErrorf("parse", parse, "must be raw, last_line, json_field:<dotted.path>, or regex:<pattern>")
 	}
 }
 
@@ -270,6 +287,14 @@ func ParseReviewOutput(spec OutputSpec, data string) (string, error) {
 // ParseTerminalOutput is the terminal-subset entry: source file is rejected.
 func ParseTerminalOutput(spec OutputSpec, data string) (string, error) {
 	if err := ValidateTerminalOutput(spec); err != nil {
+		return "", err
+	}
+	return evaluateOutput(spec, data)
+}
+
+// ParseAllocateOutput is the allocate-subset entry: only source stdout is allowed.
+func ParseAllocateOutput(spec OutputSpec, data string) (string, error) {
+	if err := ValidateAllocateOutput(spec); err != nil {
 		return "", err
 	}
 	return evaluateOutput(spec, data)
@@ -444,6 +469,14 @@ func extractText(parse, raw string, doc any, decodeErr error) (string, error) {
 	switch {
 	case parse == ParseRaw:
 		return raw, nil
+	case parse == ParseLastLine:
+		lines := splitOutputLines(raw)
+		for i := len(lines) - 1; i >= 0; i-- {
+			if trimmed := strings.TrimSpace(lines[i]); trimmed != "" {
+				return trimmed, nil
+			}
+		}
+		return "", specErrorf("parse", parse, "no non-empty line found")
 	case strings.HasPrefix(parse, parsePrefixJSONField):
 		if decodeErr != nil {
 			return "", decodeErr

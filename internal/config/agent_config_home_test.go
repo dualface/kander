@@ -21,39 +21,39 @@ func TestAgentConfigDirValidation(t *testing.T) {
 		{"tilde prefix", "pi", "~/.config/pi", true, ""},
 		{"relative", "codex", "codex", false, ""},
 		{"control", "codex", "/tmp/a\nb", false, ""},
-		{"fixed directory", "cursor", filepath.Join(t.TempDir(), "cursor"), false, Text("config.agent_config_dir_fixed")},
+		{"fixed directory", "cursor", filepath.Join(t.TempDir(), "cursor"), true, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fields := map[string]any{"config_dir": tt.value}
-			_, err := validateAgentDefinitions(map[string]any{tt.agent: fields})
+			got, err := agentHostEntries(map[string]any{tt.agent: fields})
 			if tt.ok != (err == nil) {
 				t.Fatalf("err=%v want ok=%v", err, tt.ok)
 			}
 			if err != nil && !strings.Contains(err.Error(), tt.agent) {
 				t.Fatalf("error does not name the agent: %v", err)
 			}
-			if tt.want != "" && !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("error does not give the expected reason %q: %v", tt.want, err)
+			if tt.agent == "cursor" && got["cursor"].ConfigDir != "" {
+				t.Fatalf("fixed cursor config_dir should be ignored, got %+v", got["cursor"])
 			}
 		})
 	}
 }
 
 func TestEmbeddedConfigHomeValidation(t *testing.T) {
-	load := func(home map[string]any, global string) error {
+	load := func(home map[string]any) error {
 		def := map[string]any{
-			"schema_version":    1,
-			"path":              "demo",
-			"process_name":      "demo",
-			"args":              map[string]any{"start": []string{}, "resume": []string{}, "review": []string{"-"}},
-			"review":            map[string]any{"cwd": "root", "output_name": "output.txt", "inspection": "read-only", "output": map[string]any{"source": "stdout", "parse": "raw"}},
-			"session":           map[string]any{"mode": "generated"},
-			"display_name":      "Demo",
-			"program_status":    map[string]any{"reports": false},
-			"prompt_delivery":   map[string]any{"mode": "argv"},
-			"rules_target":      map[string]any{"global": global, "project": "AGENTS.md"},
-			"config_home":       home,
-			"rules_integration": "markdown-reference",
+			"schema_version":  2,
+			"name":            "demo",
+			"path":            "demo",
+			"process_name":    "demo",
+			"args":            map[string]any{"start": []string{}, "resume": []string{}, "review": []string{"-"}},
+			"review":          map[string]any{"cwd": "root", "output_name": "output.txt", "inspection": "read-only", "output": map[string]any{"source": "stdout", "parse": "raw"}},
+			"session":         map[string]any{"mode": "generated"},
+			"display_name":    "Demo",
+			"program_status":  map[string]any{"reports": false},
+			"prompt_delivery": map[string]any{"mode": "argv"},
+			"rules":           map[string]any{"project": "AGENTS.md", "integration": "markdown-reference"},
+			"config_home":     home,
 		}
 		data, _ := json.Marshal(def)
 		_, _, err := loadEmbeddedAgentsFrom(fstest.MapFS{
@@ -62,24 +62,21 @@ func TestEmbeddedConfigHomeValidation(t *testing.T) {
 		})
 		return err
 	}
-	if err := load(map[string]any{"default": ".demo", "env": []any{map[string]any{"name": "DEMO_HOME"}}}, ".demo/AGENTS.md"); err != nil {
+	if err := load(map[string]any{"default": ".demo", "env": []any{map[string]any{"name": "DEMO_HOME"}}}); err != nil {
 		t.Fatalf("valid declaration rejected: %v", err)
 	}
 	for _, tt := range []struct {
-		name   string
-		home   map[string]any
-		global string
-		want   string
+		name string
+		home map[string]any
+		want string
 	}{
-		{"missing default", map[string]any{"env": []any{}}, ".demo/AGENTS.md", "config_home.default"},
-		{"absolute default", map[string]any{"default": "/demo"}, ".demo/AGENTS.md", "config_home.default"},
-		{"bad env name", map[string]any{"default": ".demo", "env": []any{map[string]any{"name": "demo-home"}}}, ".demo/AGENTS.md", "config_home.env.name"},
-		{"escaping join", map[string]any{"default": ".demo", "env": []any{map[string]any{"name": "XDG", "join": "../x"}}}, ".demo/AGENTS.md", "config_home.env.join"},
-		{"global outside", map[string]any{"default": ".demo"}, ".other/AGENTS.md", "rules_target.global"},
-		{"fixed with env", map[string]any{"default": ".demo", "fixed": true, "env": []any{map[string]any{"name": "DEMO_HOME"}}}, ".demo/AGENTS.md", "config_home.fixed"},
+		{"absolute default", map[string]any{"default": "/demo"}, "config_home.default"},
+		{"bad env name", map[string]any{"default": ".demo", "env": []any{map[string]any{"name": "demo-home"}}}, "config_home.env.name"},
+		{"escaping join", map[string]any{"default": ".demo", "env": []any{map[string]any{"name": "XDG", "join": "../x"}}}, "config_home.env.join"},
+		{"fixed with env", map[string]any{"default": ".demo", "fixed": true, "env": []any{map[string]any{"name": "DEMO_HOME"}}}, "config_home.fixed"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := load(tt.home, tt.global); err == nil || !strings.Contains(err.Error(), tt.want) {
+			if err := load(tt.home); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("err=%v want %s", err, tt.want)
 			}
 		})

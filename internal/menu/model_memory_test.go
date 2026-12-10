@@ -452,11 +452,17 @@ func TestChatSwitchWithoutASavedEntryUsesTheBuiltinDefault(t *testing.T) {
 	})
 	// A custom agent has no built-in default: model and effort are the CLI default,
 	// while Chat on it without a switch still runs the large execution values.
+	installGlobalAgentDefs(t, map[string]map[string]any{
+		"helper": {
+			"path":    "helper-cli",
+			"args":    map[string]any{"start": []string{"--model", "{model}", "--effort", "{effort}", "--session-id", "{session}"}, "resume": []string{"--resume", "{session}"}},
+			"session": map[string]any{"mode": "generated"},
+		},
+	})
 	for _, target := range []string{config.TargetScope, config.TargetOverlay} {
 		t.Run("custom agent/"+target, func(t *testing.T) {
 			s, path := sessionWith(t, target, func(cfg *config.Config) {
 				cfg.ChatAgent = "codex"
-				cfg.Agents = map[string]config.AgentDefinition{"helper": {Path: "helper-cli", Dialect: "claude"}}
 				cfg.Models.Kanban["helper"] = map[string]string{
 					"large_model": "helper-large", "small_model": "helper-small",
 					"large_effort": "low", "small_effort": "low",

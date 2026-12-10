@@ -193,16 +193,9 @@ func (r *VersionRefresh) runSteps(record remote.HostRecord) {
 	r.addPending(record)
 }
 
-// addPending lists what an interactive doctor would ask about: the session file stores and the
-// cleanup of other kander executables on PATH.
+// addPending lists what an interactive doctor would ask about: the cleanup of
+// other kander executables on PATH.
 func (r *VersionRefresh) addPending(record remote.HostRecord) {
-	if scope, err := config.LoadScope(true); err == nil {
-		for _, name := range config.AgentNames(scope) {
-			if _, _, ok := sessionFileInheritSpec(scope, name); ok {
-				r.Pending = append(r.Pending, config.Text("menu.doctor_confirm_session_file", name))
-			}
-		}
-	}
 	pathList := os.Getenv("PATH")
 	if record.Scan != nil && record.Scan.Path != "" {
 		pathList = record.Scan.Path

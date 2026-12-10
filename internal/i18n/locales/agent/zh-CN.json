@@ -1,0 +1,23 @@
+{
+  "agent.definition_invalid": "Agent 定义被拒绝：{{.V0}}",
+  "agent.definition_loaded": "Agent 定义 {{.V0}}（{{.V1}}）",
+  "agent.definition_loaded_override": "Agent 定义 {{.V0}}（{{.V1}}；覆盖内置 {{.V2}}）",
+  "agent.definition_overridden": "Agent 定义 {{.V0}} 已被更高优先级的 {{.V1}} 覆盖",
+  "agent.list_entry": "{{.V0}} [{{.V1}}] {{.V2}}: {{.V3}}",
+  "agent.unknown": "未找到已加载的 Agent 定义：{{.V0}}",
+  "agent.unknown_builtin": "未找到内置 Agent 定义：{{.V0}}",
+  "agent.override_invalid": "全局 Agent 定义 {{.V0}} 无效（{{.V1}}）：{{.V2}}",
+  "agent.check_step": "{{.V0}} {{.V1}} {{.V2}}",
+  "agent.check_definition_ok": "schema v2 有效（{{.V0}}：{{.V1}}）",
+  "agent.check_exec_missing": "未找到 {{.V0}} 可执行文件：{{.V1}}",
+  "agent.check_exec_ok": "{{.V0}}",
+  "agent.check_templates_ok": "{{.V0}}",
+  "agent.check_discovery_skip": "session.mode={{.V0}}；不适用发现探针",
+  "agent.check_discovery_ok": "snapshot 成功（发现 {{.V0}} 个会话）",
+  "agent.check_discovery_overflow": "发现命令输出超过字节上限",
+  "agent.check_discovery_failed": "发现命令失败：{{.V0}}",
+  "agent.check_preview_line": "  {{.V0}}: {{.V1}}",
+  "agent.helper_binary_missing": "已配置的 Agent {{.V0}} 需要 {{.V1}} 辅助程序 {{.V2}}，但未找到",
+  "agent.helper_binary_invalid": "已配置的 Agent {{.V0}} 的 {{.V1}} 辅助程序 {{.V2}} 无效：{{.V3}}",
+  "agent.helper_binary_ok": "{{.V0}}（{{.V1}} 辅助程序）  {{.V2}}"
+}

@@ -119,7 +119,7 @@ func runConfig() int {
 	notifyForwardCompat(cfg)
 	notifyPolicy(cfg)
 	if command.JSON() {
-		for _, warning := range config.AgentWarnings(shown) {
+		for _, warning := range config.AgentWarnings() {
 			command.Notify("agent_warning", warning)
 		}
 		return command.Result(configResult{Config: shown, Agents: displayAgents(shown), ProjectPolicy: cfg.Policy.Status()})
@@ -141,10 +141,10 @@ type configResult struct {
 	ProjectPolicy config.PolicyStatus `json:"project_policy"`
 }
 
-// claudeDisplay is the claude entry of kander config --json: the definition with
-// executor_code_mode always present.
+// claudeDisplay is the claude entry of kander config --json: the host settings
+// with executor_code_mode always present.
 type claudeDisplay struct {
-	config.AgentDefinition
+	config.AgentHostSettings
 	ExecutorCodeMode bool `json:"executor_code_mode"`
 }
 
@@ -152,11 +152,11 @@ type claudeDisplay struct {
 // cfg, and a claude entry with its executor_code_mode while claude is available.
 func displayAgents(cfg *config.Config) map[string]any {
 	out := make(map[string]any, len(cfg.Agents)+1)
-	for name, definition := range cfg.Agents {
-		out[name] = definition
+	for name, settings := range cfg.Agents {
+		out[name] = settings
 	}
-	if config.HasAgent(cfg, config.CodeModeAgent) {
-		out[config.CodeModeAgent] = claudeDisplay{AgentDefinition: cfg.Agents[config.CodeModeAgent], ExecutorCodeMode: config.ExecutorCodeMode(cfg)}
+	if config.HasAgent(config.CodeModeAgent) {
+		out[config.CodeModeAgent] = claudeDisplay{AgentHostSettings: cfg.Agents[config.CodeModeAgent], ExecutorCodeMode: config.ExecutorCodeMode(cfg)}
 	}
 	return out
 }
@@ -180,11 +180,7 @@ func notifyForwardCompat(cfg *config.Config) {
 		return
 	}
 	for _, item := range cfg.Ignored {
-		code := "config_ignored"
-		if item.Kind == config.IgnoredUnusableAgent {
-			code = "agent_unusable"
-		}
-		command.Notify(code, config.IgnoredNotice(item))
+		command.Notify("config_ignored", config.IgnoredNotice(item))
 	}
 	for _, notice := range config.UnknownAgentRefNotices(cfg) {
 		command.Notify("agent_unusable", notice)

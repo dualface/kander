@@ -19,10 +19,9 @@ import (
 // (including one in the v2-only server section), an agents entry this version cannot use, and
 // roles that name an agent it does not know.
 const (
-	ignoredFieldCount  = 3 // future_top, tui.future, server.token
-	ignoredAgentCount  = 1 // models.kanban.newagent
-	unusableEntryCount = 1 // agents.badagent
-	unknownRefCount    = 4 // kanban_agent, kanban_agents.large, chat_agent, reviewers.large.PMQA
+	ignoredFieldCount = 5 // future_top, tui.future, server.token, agents.badagent.path, agents.badagent.dialect
+	ignoredAgentCount = 1 // models.kanban.newagent
+	unknownRefCount   = 4 // kanban_agent, kanban_agents.large, chat_agent, reviewers.large.PMQA
 )
 
 func forwardCompatDocument(t *testing.T, withRefs bool) map[string]any {
@@ -100,9 +99,9 @@ func TestConfigJSONReportsIgnoredContentAsNotices(t *testing.T) {
 		t.Fatal(err)
 	}
 	counts := noticeCounts(t, result.Notices)
-	// Every item is one notice: an unusable agents entry and an unknown agent reference are
-	// agent_unusable, every other ignored item is config_ignored.
-	if counts["config_ignored"] != ignoredFieldCount+ignoredAgentCount || counts["agent_unusable"] != unusableEntryCount+unknownRefCount {
+	// Every item is one notice: an unknown agent reference is agent_unusable,
+	// every other ignored item is config_ignored.
+	if counts["config_ignored"] != ignoredFieldCount+ignoredAgentCount || counts["agent_unusable"] != unknownRefCount {
 		t.Fatalf("notices=%+v", result.Notices)
 	}
 	text := ""
@@ -112,12 +111,6 @@ func TestConfigJSONReportsIgnoredContentAsNotices(t *testing.T) {
 	for _, want := range []string{"future_top", "tui.future", "server.token", "models.kanban.newagent", "agents.badagent", "kanban_agent", "kanban_agents.large", "chat_agent", "reviewers.large.PMQA"} {
 		if strings.Count(text, want) < 1 {
 			t.Fatalf("no notice names %q:\n%s", want, text)
-		}
-	}
-	// One notice per item: the unusable agents entry is not also a config_ignored notice.
-	for _, notice := range result.Notices {
-		if notice.Code == "config_ignored" && strings.Contains(notice.Message, "agents.badagent") {
-			t.Fatalf("an unusable agent is reported twice: %+v", result.Notices)
 		}
 	}
 }
@@ -180,10 +173,8 @@ func TestConfigOutputEqualsThatWithoutTheIgnoredContent(t *testing.T) {
 		// with an overlay both have one, so the printed overlay path is the same.
 		dirtyOverlay, cleanOverlay map[string]any
 	}{
-		{name: "unknown keys and an unusable custom agent", dirty: func(t *testing.T) map[string]any { return forwardCompatDocument(t, false) }, clean: cleanTwin, notices: ignoredFieldCount + ignoredAgentCount + unusableEntryCount},
-		// The entry, the three models.* entries of codex it takes out, and the eight roles that name codex.
-		{name: "an unusable built-in agent", dirty: func(t *testing.T) map[string]any { return unusableBuiltinDocument(t, true) }, clean: func(t *testing.T) map[string]any { return unusableBuiltinDocument(t, false) }, notices: 12},
-		{name: "unknown agent references and the rest", dirty: func(t *testing.T) map[string]any { return forwardCompatDocument(t, true) }, clean: cleanTwin, notices: ignoredFieldCount + ignoredAgentCount + unusableEntryCount + unknownRefCount},
+		{name: "unknown keys", dirty: func(t *testing.T) map[string]any { return forwardCompatDocument(t, false) }, clean: cleanTwin, notices: ignoredFieldCount + ignoredAgentCount},
+		{name: "unknown agent references and the rest", dirty: func(t *testing.T) map[string]any { return forwardCompatDocument(t, true) }, clean: cleanTwin, notices: ignoredFieldCount + ignoredAgentCount + unknownRefCount},
 		// A scope reviewers object that holds only roles of a newer version stays a reviewers
 		// object: the twin has empty role objects.
 		{name: "reviewers with only roles of a newer version", notices: 1,
@@ -230,13 +221,6 @@ func TestConfigOutputEqualsThatWithoutTheIgnoredContent(t *testing.T) {
 				delete(doc, "tui")
 				return doc
 			}},
-		// An empty program_status declares that the agent reports no status, so it is a setting:
-		// removing the overlay's unknown key inside it must leave the scope's declaration alone.
-		{name: "an unknown key in a program_status the scope declares empty", notices: 1,
-			dirty:        func(t *testing.T) map[string]any { return withEmptyProgramStatus(t) },
-			clean:        func(t *testing.T) map[string]any { return withEmptyProgramStatus(t) },
-			dirtyOverlay: map[string]any{"agents": map[string]any{"codex": map[string]any{"program_status": map[string]any{"future_key": 1}}}, "tui": map[string]any{"refresh": 45}},
-			cleanOverlay: map[string]any{"tui": map[string]any{"refresh": 45}}},
 		// Both layers name an unknown agent for small; the overlay's wins, and removing it must
 		// not show the scope's.
 		{name: "unknown agents in both layers", notices: 1,
@@ -285,19 +269,6 @@ func TestConfigOutputEqualsThatWithoutTheIgnoredContent(t *testing.T) {
 			clean: func(t *testing.T) map[string]any {
 				doc := cleanTwin(t)
 				delete(doc, "agents")
-				return doc
-			}},
-		// The same layer declares an empty program_status next to an unknown key: the entry is
-		// not empty and keeps the declaration.
-		{name: "an unknown key next to an empty program_status in one entry", notices: 1,
-			dirty: func(t *testing.T) map[string]any {
-				doc := cleanTwin(t)
-				doc["agents"] = map[string]any{"codex": map[string]any{"program_status": map[string]any{}, "future_key": 1}}
-				return doc
-			},
-			clean: func(t *testing.T) map[string]any {
-				doc := cleanTwin(t)
-				doc["agents"] = map[string]any{"codex": map[string]any{"program_status": map[string]any{}}}
 				return doc
 			}},
 	} {
@@ -451,7 +422,7 @@ func TestDoctorListsIgnoredContentAndStaysHealthy(t *testing.T) {
 			}
 		}
 	}
-	if levels["future_top"] != LevelInfo || levels["agents.badagent"] != LevelWarning || levels["reviewers.large.PMQA"] != LevelWarning {
+	if levels["future_top"] != LevelInfo || levels["agents.badagent"] != LevelInfo || levels["reviewers.large.PMQA"] != LevelWarning {
 		t.Fatalf("levels=%v\n%s", levels, joined)
 	}
 	if !slices.ContainsFunc(dirty.lines, func(l doctorLine) bool { return l.Level == LevelOK }) {

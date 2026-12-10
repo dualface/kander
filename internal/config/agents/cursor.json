@@ -1,5 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "name": "cursor",
+  "display_name": "Cursor",
   "path": "cursor-agent",
   "process_name": "cursor-agent",
   "args": {
@@ -32,7 +34,17 @@
     ]
   },
   "session": {
-    "mode": "hook:cursor-create-chat"
+    "mode": "allocated",
+    "allocate": {
+      "command": [
+        "{path}",
+        "create-chat"
+      ],
+      "output": {
+        "source": "stdout",
+        "parse": "last_line"
+      }
+    }
   },
   "exit_command": "/quit",
   "rename_command": "/rename {name}",
@@ -40,8 +52,6 @@
     "complete": "Renamed chat to {name}"
   },
   "program_status": {"reports": false},
-  "display_name": "Cursor",
-  "supports_effort": false,
   "prompt_delivery": {
     "mode": "argv"
   },
@@ -69,23 +79,26 @@
       ]
     }
   },
-  "rules_target": {
-    "global": ".cursor/rules/kander.mdc",
-    "project": "AGENTS.md"
+  "rules": {
+    "project": "AGENTS.md",
+    "integration": "markdown-reference"
   },
   "config_home": {
     "default": ".cursor",
-    "env": [],
     "fixed": true
   },
-  "rules_integration": "markdown-reference",
-  "large_model": "grok-4.7-xhigh",
-  "small_model": "grok-4.7-high",
-  "model": "grok-4.7-xhigh",
-  "model_choices": [
-    {"id": "auto"},
-    {"id": "grok-4.7-high"},
-    {"id": "grok-4.7-medium"},
-    {"id": "grok-4.7-xhigh"}
-  ]
+  "models": {
+    "supports_effort": false,
+    "defaults": {
+      "large_model": "grok-4.7-xhigh",
+      "small_model": "grok-4.7-high",
+      "review_model": "grok-4.7-xhigh"
+    },
+    "choices": [
+      {"id": "auto"},
+      {"id": "grok-4.7-high"},
+      {"id": "grok-4.7-medium"},
+      {"id": "grok-4.7-xhigh"}
+    ]
+  }
 }

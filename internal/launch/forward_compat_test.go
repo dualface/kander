@@ -13,10 +13,9 @@ func TestUnavailableAgentsFailOnUse(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.KanbanAgents["large"] = "newagent"
 	cfg.ChatAgent = "newagent"
-	cfg.UnusableAgents = map[string]string{"futureagent": "session.mode \"future\" is not registered in this version"}
 
 	if _, err := requireAgentProgram("newagent", cfg); err == nil || !strings.Contains(err.Error(), "newagent") ||
-		err.Error() != config.UnavailableAgentError(cfg, "newagent").Error() {
+		err.Error() != config.UnavailableAgentError("newagent").Error() {
 		t.Fatalf("an unknown agent reference: %v", err)
 	}
 	if _, _, err := sessionDefaults(cfg, "large", "", ""); err == nil || !strings.Contains(err.Error(), "newagent") {
@@ -25,12 +24,8 @@ func TestUnavailableAgentsFailOnUse(t *testing.T) {
 	if _, _, err := chatDefaults(cfg); err == nil || !strings.Contains(err.Error(), "newagent") {
 		t.Fatalf("chat with an unknown Chat Agent: %v", err)
 	}
-	_, err := requireAgentProgram("futureagent", cfg)
-	if err == nil || !strings.Contains(err.Error(), "futureagent") || !strings.Contains(err.Error(), "future") {
-		t.Fatalf("an unusable agent must be reported with its reason: %v", err)
-	}
 	if _, _, err := sessionDefaults(cfg, "small", "futureagent", ""); err == nil || !strings.Contains(err.Error(), "futureagent") {
-		t.Fatalf("an explicit unusable agent: %v", err)
+		t.Fatalf("an explicit unknown agent: %v", err)
 	}
 }
 

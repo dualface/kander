@@ -111,15 +111,15 @@ type AgentIntegration struct {
 // reads AGENTS.md) writes nothing: its own file is not created, and it is settled last with
 // IntegrationFallback, marked Inactive when the fallback file ends without an active reference.
 // The results keep the order of ProjectReferenceAgents.
-func EnsureProjectReferences(project ProjectRules) []AgentIntegration {
-	imports, importing := projectRulesImport(project)
+func EnsureProjectReferences(project ProjectRules, cfg *config.Config) []AgentIntegration {
+	imports, importing := projectRulesImport(project, cfg)
 	var out []AgentIntegration
 	importer := -1
 	importedFailed := false
 	fallbacks := map[int]projectFallback{}
 	seen := map[string]struct{}{}
-	for _, agent := range ProjectReferenceAgents() {
-		fallback, falls, err := projectRulesFallback(agent, project)
+	for _, agent := range ProjectReferenceAgents(cfg) {
+		fallback, falls, err := projectRulesFallback(agent, project, cfg)
 		if err != nil {
 			out = append(out, AgentIntegration{IntegrationOutcome: IntegrationOutcome{Agent: agent, Target: ProjectRulesTarget(agent, project.Root)}, Err: err})
 			continue
@@ -213,12 +213,43 @@ func rulesFileKey(target string) string {
 	return target
 }
 
-// ProjectReferenceAgents lists the embedded agents that declare a project rules file. The
-// agents whose style imports another file come first, so a file such as CLAUDE.md that may
-// import AGENTS.md is settled before the files it imports.
-func ProjectReferenceAgents() []string {
+// ProjectReferenceAgents lists the built-in agents and any external agents
+// selected by cfg (kanban_agents, chat_agent, reviewers) that declare a
+// project rules file. Agents whose style imports another file come first, so a
+// file such as CLAUDE.md that may import AGENTS.md is settled before the files
+// it imports.
+func ProjectReferenceAgents(cfg *config.Config) []string {
+	candidates := config.EmbeddedAgentNames()
+	seen := make(map[string]struct{}, len(candidates))
+	for _, agent := range candidates {
+		seen[agent] = struct{}{}
+	}
+	if cfg != nil {
+		addSelected := func(agent string) {
+			if agent == "" {
+				return
+			}
+			if _, ok := seen[agent]; ok {
+				return
+			}
+			if !config.HasAgent(agent) {
+				return
+			}
+			seen[agent] = struct{}{}
+			candidates = append(candidates, agent)
+		}
+		for _, scale := range config.TaskScales {
+			addSelected(cfg.KanbanAgents[scale])
+		}
+		addSelected(config.ChatAgentFor(cfg))
+		for _, scale := range config.TaskScales {
+			for _, role := range config.ReviewRoles {
+				addSelected(config.ReviewerFor(cfg, scale, role))
+			}
+		}
+	}
 	var importFirst, rest []string
-	for _, agent := range config.ExecutionAgents {
+	for _, agent := range candidates {
 		spec, ok := config.RulesSpec(agent)
 		if !ok || strings.TrimSpace(spec.Project) == "" {
 			continue

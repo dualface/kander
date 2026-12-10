@@ -32,6 +32,7 @@ func TestValidateOutputRejectsIllegalCombinations(t *testing.T) {
 		{"empty-select-on-json", OutputSpec{Source: SourceStdout, Parse: ParseRaw, Select: []LineCondition{}}, "select", "present"},
 		{"join-on-json", OutputSpec{Source: SourceStdout, Parse: ParseRaw, Join: joinPtr("|")}, "join", "|"},
 		{"ndjson-raw", OutputSpec{Source: SourceStdout, Format: FormatNDJSON, Parse: ParseRaw}, "parse", "raw"},
+		{"ndjson-last-line", OutputSpec{Source: SourceStdout, Format: FormatNDJSON, Parse: ParseLastLine}, "parse", "last_line"},
 		{"bad-regex", OutputSpec{Source: SourceStdout, Parse: "regex:("}, "parse", "regex:("},
 		{"regex-no-group", OutputSpec{Source: SourceStdout, Parse: "regex:abc"}, "parse", "regex:abc"},
 		{"empty-path", OutputSpec{Source: SourceStdout, Parse: "json_field:"}, "parse", "json_field:"},
@@ -165,6 +166,49 @@ func TestReviewAndTerminalSourceSubsets(t *testing.T) {
 	}
 	if err := ValidateTerminalOutput(OutputSpec{Source: SourceStderr, Parse: ParseRaw}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAllocateOutputSourceSubsetAndLastLine(t *testing.T) {
+	for _, source := range []string{SourceStderr, SourceFile} {
+		spec := OutputSpec{Source: source, Parse: ParseLastLine}
+		if err := ValidateAllocateOutput(spec); err == nil || !strings.Contains(err.Error(), "source") || !strings.Contains(err.Error(), source) {
+			t.Fatalf("allocate must reject source %s: %v", source, err)
+		}
+		if _, err := ParseAllocateOutput(spec, "chat-1"); err == nil || !strings.Contains(err.Error(), source) {
+			t.Fatalf("ParseAllocateOutput must reject source %s: %v", source, err)
+		}
+	}
+
+	spec := OutputSpec{Source: SourceStdout, Parse: ParseLastLine}
+	if err := ValidateAllocateOutput(spec); err != nil {
+		t.Fatalf("ValidateAllocateOutput(last_line): %v", err)
+	}
+
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"single-line", "chat-123", "chat-123"},
+		{"warnings-and-trailing-blanks", "warn: deprecations\r\n  chat-456  \r\n\n  \t \r\n", "chat-456"},
+		{"cr-only-lines", "noise\r\tchat-789 \r", "chat-789"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseAllocateOutput(spec, tc.in)
+			if err != nil || got != tc.want {
+				t.Fatalf("ParseAllocateOutput(%q) = %q, %v; want %q", tc.in, got, err, tc.want)
+			}
+		})
+	}
+
+	for _, blank := range []string{"", "   ", "\n\r\n\t \n"} {
+		_, err := ParseAllocateOutput(spec, blank)
+		var specErr *SpecError
+		if !errors.As(err, &specErr) || specErr.Field != "parse" {
+			t.Fatalf("ParseAllocateOutput(%q) = %v; want *SpecError on parse", blank, err)
+		}
 	}
 }
 

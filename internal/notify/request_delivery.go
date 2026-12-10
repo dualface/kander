@@ -39,7 +39,7 @@ func resolveRequest(address worker.AgentAddress) (*worker.Target, error) {
 	if window == "" {
 		return nil, errors.New("the card records no WINDOW to deliver to")
 	}
-	lookup := config.AgentLookupIn(address.ConfigDir)
+	var lookup config.AgentLookup
 	agent, reference, _ := strings.Cut(address.Session, " ")
 	if _, _, parsed := terminal.ParseWindow(window); parsed && reference == "" {
 		// Without a session ID no pane can prove it runs this card's

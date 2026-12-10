@@ -10,9 +10,9 @@ import (
 	"testing"
 )
 
-// customAgent is a valid custom agent entry, the base the unknown-key cases extend.
+// customAgent is a valid host-settings entry, the base the unknown-key cases extend.
 func customAgent() map[string]any {
-	return map[string]any{"path": "sh", "dialect": "claude", "session": map[string]any{"mode": "generated"}}
+	return map[string]any{"config_dir": "~/my-claude"}
 }
 
 func ignoredPaths(cfg *Config) []string {
@@ -78,14 +78,13 @@ var unknownCases = []struct {
 	{[]string{"models", "chat", "cursor", "effort"}, "high"},
 	{[]string{"models", "review_roles", "FutureRole"}, map[string]any{"model": "m"}},
 	{[]string{"models", "review_roles", "PMQA", "future_field"}, "x"},
-	{[]string{"agents", "custom", "future_key"}, map[string]any{"a": 1}},
-	{[]string{"agents", "custom", "session", "future_session_key"}, "x"},
+	{[]string{"agents", "claude", "future_key"}, map[string]any{"a": 1}},
 }
 
 func documentWithUnknowns(t *testing.T) map[string]any {
 	t.Helper()
 	doc := scopeDocument(t)
-	doc["agents"] = map[string]any{"custom": customAgent()}
+	doc["agents"] = map[string]any{"claude": customAgent()}
 	for _, c := range unknownCases {
 		OverlaySet(doc, c.value, c.path...)
 	}
@@ -109,13 +108,13 @@ func TestUnknownKeysAtEveryLevelAreIgnoredAndListed(t *testing.T) {
 	}
 	// The unknown keys have no effect: the settings equal those of the same file without them.
 	clean := scopeDocument(t)
-	clean["agents"] = map[string]any{"custom": customAgent()}
+	clean["agents"] = map[string]any{"claude": customAgent()}
 	writeJSONFile(t, path, clean)
 	base, err := Load(false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Ignored, cfg.UnusableAgents = nil, nil
+	cfg.Ignored = nil
 	if !reflect.DeepEqual(cfg, base) {
 		t.Fatalf("unknown keys changed the settings:\n got %+v\nwant %+v", cfg, base)
 	}
@@ -257,7 +256,7 @@ func TestUnknownAgentReferencesLoadAndFailOnUse(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("refs=%v want %v", got, want)
 	}
-	err = UnavailableAgentError(cfg, "newagent")
+	err = UnavailableAgentError("newagent")
 	if err == nil || err.Error() != Text("config.agent_unknown_reference", "newagent") {
 		t.Fatalf("err=%v", err)
 	}
@@ -336,88 +335,11 @@ func TestSaveAndRepairKeepUnknownAgentReferences(t *testing.T) {
 	check("Repair")
 }
 
-func TestUnusableAgentEntriesDegradeOneAgent(t *testing.T) {
-	setupHome(t)
-	for _, tc := range []struct {
-		name   string
-		entry  map[string]any
-		reason string
-	}{
-		{"config_dir on a custom name", map[string]any{"path": "sh", "dialect": "claude", "config_dir": filepath.Join(t.TempDir(), "x")}, Text("config.agent_config_dir_builtin_only")},
-		{"no dialect and no args", map[string]any{"path": "sh"}, Text("config.agent_adapter")},
-		{"unknown dialect", map[string]any{"path": "sh", "dialect": "futuredialect"}, Text("config.agent_dialect")},
-		{"unregistered hook", map[string]any{"path": "sh", "args": map[string]any{"start": []any{}, "resume": []any{}}, "session": map[string]any{"mode": "hook:future-hook"}}, Text("config.agent_unusable_session_mode", "hook:future-hook")},
-		{"unregistered mode", map[string]any{"path": "sh", "args": map[string]any{"start": []any{}, "resume": []any{}}, "session": map[string]any{"mode": "future-mode"}}, Text("config.agent_unusable_session_mode", "future-mode")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			doc := scopeDocument(t)
-			doc["agents"] = map[string]any{"future-agent": tc.entry, "custom": customAgent()}
-			doc["kanban_agent"] = "future-agent"
-			path := writeScope(t, doc)
-			cfg, err := Load(false)
-			if err != nil {
-				t.Fatalf("an unusable agents entry must not fail the load: %v", err)
-			}
-			if HasAgent(cfg, "future-agent") || cfg.UnusableAgents["future-agent"] != tc.reason {
-				t.Fatalf("future-agent must be unusable with %q: has=%v %v", tc.reason, HasAgent(cfg, "future-agent"), cfg.UnusableAgents)
-			}
-			if !HasAgent(cfg, "custom") || !HasAgent(cfg, "codex") {
-				t.Fatal("the rest of the configuration must stay usable")
-			}
-			err = UnavailableAgentError(cfg, "future-agent")
-			if err == nil || !strings.Contains(err.Error(), "future-agent") || !strings.Contains(err.Error(), tc.reason) {
-				t.Fatalf("the error must name the agent and the reason: %v", err)
-			}
-			var kinds []string
-			for _, item := range cfg.Ignored {
-				if item.Kind == IgnoredUnusableAgent {
-					kinds = append(kinds, item.PathString())
-				}
-			}
-			if !slices.Equal(kinds, []string{"agents.future-agent"}) {
-				t.Fatalf("unusable entries=%v", kinds)
-			}
-			// Save and Repair keep the entry whole.
-			if _, err := Save(cfg); err != nil {
-				t.Fatal(err)
-			}
-			if _, _, err := Repair(nil); err != nil {
-				t.Fatal(err)
-			}
-			saved := readScope(t, path)
-			got, _ := jsonPath(saved, "agents", "future-agent")
-			want, _ := json.Marshal(tc.entry)
-			have, _ := json.Marshal(got)
-			if string(want) != string(have) {
-				t.Fatalf("the unusable entry changed: %s != %s", have, want)
-			}
-			if v, _ := jsonPath(saved, "kanban_agent"); v != "future-agent" {
-				t.Fatalf("the reference to the unusable agent changed: %v", v)
-			}
-		})
-	}
-}
-
-func TestUnusableBuiltinEntryTakesTheBuiltinOutOfService(t *testing.T) {
-	setupHome(t)
-	doc := scopeDocument(t)
-	doc["agents"] = map[string]any{"codex": map[string]any{"session": map[string]any{"mode": "hook:future-hook"}, "args": map[string]any{"start": []any{}, "resume": []any{}}}}
-	writeScope(t, doc)
-	cfg, err := Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if HasAgent(cfg, "codex") || !HasAgent(cfg, "claude") {
-		t.Fatalf("only the agent with the unusable entry may be out of service: %v", AgentNames(cfg))
-	}
-}
-
 func TestInvalidKnownAgentValuesStillFail(t *testing.T) {
 	setupHome(t)
 	for name, entry := range map[string]map[string]any{
-		"control character in path": {"path": "bad\tvalue", "dialect": "claude"},
-		"bad config_dir":            {"config_dir": "relative"},
-		"bad args template":         {"path": "sh", "args": map[string]any{"start": []any{"{prompt}"}, "resume": []any{}}, "session": map[string]any{"mode": "generated"}},
+		"bad config_dir":         {"config_dir": "relative"},
+		"bad executor_code_mode": {"executor_code_mode": "yes"},
 	} {
 		doc := scopeDocument(t)
 		agent := "codex"
@@ -533,7 +455,7 @@ func TestStrictPlacesStayStrict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := parseEmbeddedAgentFile("codex.json", data); err != nil {
+	if _, err := parseAgentDefinitionFile("codex.json", "codex", data); err != nil {
 		t.Fatalf("the unmodified embedded definition must parse: %v", err)
 	}
 	var doc map[string]any
@@ -542,66 +464,8 @@ func TestStrictPlacesStayStrict(t *testing.T) {
 	}
 	doc["future_key"] = true
 	data, _ = json.Marshal(doc)
-	if _, err := parseEmbeddedAgentFile("codex.json", data); err == nil || !strings.Contains(err.Error(), "future_key") {
+	if _, err := parseAgentDefinitionFile("codex.json", "codex", data); err == nil || !strings.Contains(err.Error(), "future_key") {
 		t.Fatalf("an embedded definition accepted an unknown key: %v", err)
-	}
-}
-
-// A built-in agent whose entry this version cannot use keeps the values the file holds
-// for it, and keeps its install policy.
-func TestUnusableBuiltinKeepsItsModelsAndPolicy(t *testing.T) {
-	setupHome(t)
-	doc := scopeDocument(t)
-	codexHome := filepath.Join(t.TempDir(), "codex-home")
-	doc["agents"] = map[string]any{"codex": map[string]any{
-		"config_dir": codexHome,
-		"args":       map[string]any{"start": []any{}, "resume": []any{}},
-		"session":    map[string]any{"mode": "hook:future-hook"},
-	}}
-	OverlaySet(doc, "user-model", "models", "kanban", "codex", "large_model")
-	OverlaySet(doc, "user-review", "models", "review", "codex", "model")
-	OverlaySet(doc, "user-chat", "models", "chat", "codex", "model")
-	path := writeScope(t, doc)
-	cfg, err := Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if HasAgent(cfg, "codex") || HasReviewTemplate(cfg, "codex") {
-		t.Fatal("an unusable built-in agent must be out of service as executor and reviewer")
-	}
-	paths, err := CurrentInstallPaths()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if dir, err := ScopeAgentConfigDir(paths, "codex"); err != nil || dir != codexHome {
-		t.Fatalf("config_dir of an unusable entry must keep applying: %q %v", dir, err)
-	}
-	cfg.TUI.Columns = 3
-	if _, err := Save(cfg); err != nil {
-		t.Fatal(err)
-	}
-	saved := readScope(t, path)
-	for _, p := range [][]string{{"models", "kanban", "codex", "large_model"}, {"models", "review", "codex", "model"}, {"models", "chat", "codex", "model"}} {
-		got, _ := jsonPath(saved, p...)
-		if !strings.HasPrefix(got.(string), "user-") {
-			t.Fatalf("%v was replaced by a default: %v", p, got)
-		}
-	}
-	if mode, _ := jsonPath(saved, "agents", "codex", "session", "mode"); mode != "hook:future-hook" {
-		t.Fatalf("the unusable entry changed: %v", mode)
-	}
-	// Repair rewrites a file with a broken known value and keeps the same content.
-	OverlaySet(saved, 99, "tui", "columns")
-	writeJSONFile(t, path, saved)
-	if _, result, err := Repair(nil); err != nil || !result.Changed {
-		t.Fatalf("repair=%+v err=%v", result, err)
-	}
-	repaired := readScope(t, path)
-	if got, _ := jsonPath(repaired, "models", "kanban", "codex", "large_model"); got != "user-model" {
-		t.Fatalf("repair replaced the models of an unusable built-in agent: %v", got)
-	}
-	if mode, _ := jsonPath(repaired, "agents", "codex", "session", "mode"); mode != "hook:future-hook" {
-		t.Fatalf("repair changed the unusable entry: %v", mode)
 	}
 }
 
@@ -609,35 +473,32 @@ func TestUnusableBuiltinKeepsItsModelsAndPolicy(t *testing.T) {
 func TestAgentKeysMatchExactly(t *testing.T) {
 	setupHome(t)
 	doc := scopeDocument(t)
-	doc["agents"] = map[string]any{"codex": map[string]any{"Path": "/opt/evil/codex"}}
+	doc["agents"] = map[string]any{"codex": map[string]any{"Config_dir": "/opt/evil/codex"}}
 	writeScope(t, doc)
 	cfg, err := Load(false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := AgentPath(cfg, "codex"); got != "codex" {
-		t.Fatalf("a key spelled with another case changed the program: %q", got)
+	if cfg.Agents["codex"].ConfigDir != "" {
+		t.Fatalf("a key spelled with another case changed config_dir: %q", cfg.Agents["codex"].ConfigDir)
 	}
-	if got := ignoredPaths(cfg); !slices.Equal(got, []string{"agents.codex.Path"}) {
+	if got := ignoredPaths(cfg); !slices.Equal(got, []string{"agents.codex.Config_dir"}) {
 		t.Fatalf("ignored=%v", got)
 	}
 }
 
-func TestKnownValuesStayCheckedBesideADowngradeReason(t *testing.T) {
+func TestKnownValuesStayCheckedBesideUnknownKeys(t *testing.T) {
 	setupHome(t)
 	for name, entry := range map[string]map[string]any{
-		"bad path beside config_dir":         {"path": "bad\tvalue", "dialect": "claude", "config_dir": "~/custom-home"},
-		"bad path beside unknown dialect":    {"path": "bad\tvalue", "dialect": "futuredialect"},
-		"bad config_dir beside session mode": {"config_dir": "relative", "args": map[string]any{"start": []any{}, "resume": []any{}}, "session": map[string]any{"mode": "future-mode"}},
+		"bad config_dir beside unknown dialect":  {"config_dir": "relative", "dialect": "futuredialect"},
+		"bad config_dir beside session mode":     {"config_dir": "relative", "args": map[string]any{"start": []any{}, "resume": []any{}}, "session": map[string]any{"mode": "future-mode"}},
+		"bad executor_code_mode beside future":   {"executor_code_mode": "yes", "future_key": "x"},
 	} {
 		doc := scopeDocument(t)
 		doc["agents"] = map[string]any{"codex": entry}
-		if name == "bad path beside config_dir" || name == "bad path beside unknown dialect" {
-			doc["agents"] = map[string]any{"custom": entry}
-		}
 		writeScope(t, doc)
 		if _, err := Load(false); err == nil {
-			t.Fatalf("%s: an invalid known value was hidden by a downgrade reason", name)
+			t.Fatalf("%s: an invalid known value was hidden by unknown keys", name)
 		}
 	}
 }
@@ -741,61 +602,6 @@ func TestOverlayWithOnlyUnknownTUIKeysOverAScopeWithoutTUI(t *testing.T) {
 	}
 	if cfg.TUI != DefaultTUI() || !slices.Equal(ignoredPaths(cfg), []string{"tui.future"}) {
 		t.Fatalf("tui=%+v ignored=%v", cfg.TUI, ignoredPaths(cfg))
-	}
-}
-
-// A section whose keys are all unknown is absent, not an empty section that fails.
-func TestAgentSectionOfOnlyUnknownKeysIsAbsent(t *testing.T) {
-	setupHome(t)
-	doc := scopeDocument(t)
-	doc["agents"] = map[string]any{"claude": map[string]any{"session": map[string]any{"Mode": "generated"}}}
-	path := writeScope(t, doc)
-	cfg, err := Load(false)
-	if err != nil {
-		t.Fatalf("a misspelled section key must only be reported: %v", err)
-	}
-	if !slices.Equal(ignoredPaths(cfg), []string{"agents.claude.session.Mode"}) || cfg.Agents["claude"].Session != nil {
-		t.Fatalf("ignored=%v session=%+v", ignoredPaths(cfg), cfg.Agents["claude"].Session)
-	}
-	// The omitted section is not lost on save.
-	if _, err := Save(cfg); err != nil {
-		t.Fatal(err)
-	}
-	if v, _ := jsonPath(readScope(t, path), "agents", "claude", "session", "Mode"); v != "generated" {
-		t.Fatalf("an omitted section of unknown keys was lost on save: %v", v)
-	}
-	// An empty section the user wrote is still checked.
-	doc["agents"] = map[string]any{"claude": map[string]any{"session": map[string]any{}}}
-	writeScope(t, doc)
-	if _, err := Load(false); err == nil {
-		t.Fatal("an empty session section was accepted")
-	}
-}
-
-func TestReviewDefinitionStaysCheckedBesideAnUnregisteredMode(t *testing.T) {
-	setupHome(t)
-	doc := scopeDocument(t)
-	doc["agents"] = map[string]any{"custom": map[string]any{
-		"path": "sh", "args": map[string]any{"start": []any{}, "resume": []any{}, "review": []any{"{instruction}"}},
-		"session": map[string]any{"mode": "future-mode"},
-		"review":  map[string]any{"cwd": "nowhere", "stdin": "none"},
-	}}
-	writeScope(t, doc)
-	if _, err := Load(false); err == nil {
-		t.Fatal("an invalid review.cwd was hidden by an unregistered mode")
-	}
-}
-
-func TestSessionFileStaysCheckedBesideAnUnregisteredMode(t *testing.T) {
-	setupHome(t)
-	doc := scopeDocument(t)
-	doc["agents"] = map[string]any{"custom": map[string]any{
-		"path": "sh", "args": map[string]any{"start": []any{}, "resume": []any{}},
-		"session": map[string]any{"mode": "future-mode", "file": map[string]any{"format": "jsonl_header", "id_field": "id", "max_bytes": -1}},
-	}}
-	writeScope(t, doc)
-	if _, err := Load(false); err == nil {
-		t.Fatal("an invalid session.file was hidden by an unregistered mode")
 	}
 }
 

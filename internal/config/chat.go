@@ -9,17 +9,17 @@ type ChatSettings struct {
 	Effort string
 }
 
-func chatAllowedFields(cfg *Config, agent string) map[string]struct{} {
+func chatAllowedFields(agent string) map[string]struct{} {
 	allowed := map[string]struct{}{"model": {}}
-	if AgentSupportsEffort(cfg, agent) {
+	if AgentSupportsEffort(agent) {
 		allowed["effort"] = struct{}{}
 	}
 	return allowed
 }
 
-func chatFieldsFromKanban(cfg *Config, agent string, kanban map[string]string) map[string]string {
+func chatFieldsFromKanban(agent string, kanban map[string]string) map[string]string {
 	out := map[string]string{"model": KanbanModelFor(kanban, "large")}
-	if AgentSupportsEffort(cfg, agent) {
+	if AgentSupportsEffort(agent) {
 		out["effort"] = kanban["large_effort"]
 	}
 	return out
@@ -27,14 +27,15 @@ func chatFieldsFromKanban(cfg *Config, agent string, kanban map[string]string) m
 
 func chatModelDefaults() map[string]map[string]string {
 	kanban := kanbanModelDefaults()
-	out := make(map[string]map[string]string, len(ExecutionAgents))
-	for _, name := range ExecutionAgents {
-		out[name] = chatFieldsFromKanban(nil, name, kanban[name])
+	names := AgentNames()
+	out := make(map[string]map[string]string, len(names))
+	for _, name := range names {
+		out[name] = chatFieldsFromKanban(name, kanban[name])
 	}
 	return out
 }
 
-func validateChatModels(provided map[string]any, names []string, probe *Config) (map[string]map[string]string, error) {
+func validateChatModels(provided map[string]any, names []string) (map[string]map[string]string, error) {
 	allowedAgents := map[string]struct{}{}
 	for _, name := range names {
 		allowedAgents[name] = struct{}{}
@@ -49,7 +50,7 @@ func validateChatModels(provided map[string]any, names []string, probe *Config) 
 		if !ok {
 			return nil, configErrorf("config.models_must_be_a_json_object_3", "chat", agent)
 		}
-		allowedFields := chatAllowedFields(probe, agent)
+		allowedFields := chatAllowedFields(agent)
 		fields := map[string]string{}
 		for field, value := range entry {
 			if _, known := allowedFields[field]; !known {
@@ -80,7 +81,7 @@ func validateChatModels(provided map[string]any, names []string, probe *Config) 
 func fillChatAgentFromKanban(cfg *Config, agent string) {
 	// An agent this version does not know has no Chat entry to fill; creating one
 	// would shadow the entry a newer version wrote for it.
-	if cfg == nil || agent == "" || !HasAgent(cfg, agent) {
+	if cfg == nil || agent == "" || !HasAgent(agent) {
 		return
 	}
 	if cfg.Models.Chat == nil {
@@ -94,7 +95,7 @@ func fillChatAgentFromKanban(cfg *Config, agent string) {
 	if _, ok := entry["model"]; !ok {
 		entry["model"] = KanbanModelFor(cfg.Models.Kanban[agent], "large")
 	}
-	if AgentSupportsEffort(cfg, agent) {
+	if AgentSupportsEffort(agent) {
 		if _, ok := entry["effort"]; !ok {
 			entry["effort"] = cfg.Models.Kanban[agent]["large_effort"]
 		}
@@ -120,7 +121,7 @@ func applyChatFallbacks(cfg *Config, raw map[string]any) {
 	modelsRaw, _ := asObject(raw["models"])
 	_, hasChat := modelsRaw["chat"]
 	if !hasChat {
-		for _, agent := range AgentNames(cfg) {
+		for _, agent := range AgentNames() {
 			fillChatAgentFromKanban(cfg, agent)
 		}
 		return
@@ -128,12 +129,12 @@ func applyChatFallbacks(cfg *Config, raw map[string]any) {
 	fillChatAgentFromKanban(cfg, cfg.ChatAgent)
 }
 
-func derivedChatObject(cfgProbe *Config, kanban map[string]any) map[string]any {
+func derivedChatObject(kanban map[string]any) map[string]any {
 	out := map[string]any{}
 	for agent, entryRaw := range kanban {
 		entry, _ := asObject(entryRaw)
 		fields := map[string]any{"model": KanbanModelFor(stringMapFromRaw(entry), "large")}
-		if AgentSupportsEffort(cfgProbe, agent) {
+		if AgentSupportsEffort(agent) {
 			fields["effort"] = entry["large_effort"]
 			if fields["effort"] == nil {
 				fields["effort"] = ""
@@ -182,12 +183,7 @@ func fillMissingChatRaw(root, provided map[string]any) {
 		return
 	}
 	kanban, _ := asObject(modelsRoot["kanban"])
-	probe := &Config{}
-	if agents, unusable, err := agentEntries(root["agents"]); err == nil {
-		probe.Agents = agents
-		probe.UnusableAgents = unusableReasons(unusable)
-	}
-	modelsRoot["chat"] = derivedChatObject(probe, kanban)
+	modelsRoot["chat"] = derivedChatObject(kanban)
 }
 
 func chatAgentFromRaw(root map[string]any) string {
@@ -227,7 +223,7 @@ func ResolveChat(cfg *Config) (agent, model, effort string) {
 	} else {
 		model = KanbanModelFor(cfg.Models.Kanban[agent], "large")
 	}
-	if AgentSupportsEffort(cfg, agent) {
+	if AgentSupportsEffort(agent) {
 		if _, ok := entry["effort"]; ok {
 			effort = entry["effort"]
 		} else {
@@ -252,7 +248,7 @@ func FormatChatModelSummary(cfg *Config, agent string, entry map[string]string) 
 	if model == "" {
 		model = Text("config.cli_default")
 	}
-	if !AgentSupportsEffort(cfg, agent) {
+	if !AgentSupportsEffort(agent) {
 		return model
 	}
 	effort := ""

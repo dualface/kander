@@ -78,13 +78,17 @@ func TestReviewChoicesUseTheReviewer(t *testing.T) {
 }
 
 func TestFieldsWithoutListsHaveNoChoices(t *testing.T) {
-	edit := func(cfg *config.Config) {
-		cfg.Agents = map[string]config.AgentDefinition{"my-claude": {Path: "claude", Dialect: "claude"}}
-	}
+	installGlobalAgentDefs(t, map[string]map[string]any{
+		"my-claude": {
+			"path":    "claude",
+			"args":    map[string]any{"start": []string{"--model", "{model}", "--session-id", "{session}"}, "resume": []string{"--resume", "{session}"}},
+			"session": map[string]any{"mode": "generated"},
+		},
+	})
 	for _, agent := range []string{"my-claude"} {
 		for _, position := range []switchPosition{executionPosition(), chatPosition()} {
 			t.Run(agent+"/"+position.name, func(t *testing.T) {
-				s, _ := sessionWith(t, config.TargetScope, edit, nil)
+				s, _ := sessionWith(t, config.TargetScope, nil, nil)
 				position.setAgent(s, agent)
 				fields := position.fields(s)
 				if len(fields) == 0 {

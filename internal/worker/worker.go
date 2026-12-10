@@ -135,11 +135,9 @@ type Target struct {
 }
 
 // AgentAddress names the agent of an execution for a terminal hook: the
-// WINDOW and SESSION values, and the directory whose project overlay the
-// agent definition is read with. An empty ConfigDir reads the configuration
-// of the worker's own directory.
+// WINDOW and SESSION values.
 type AgentAddress struct {
-	Window, Session, ConfigDir string
+	Window, Session string
 }
 
 // Resolve is the terminal side of the delivery of collaboration requests. It
@@ -450,9 +448,6 @@ type loop struct {
 	blocked  map[credentialKey]blockState
 	renewing *renewals
 
-	// missingDirs holds, per credential, the recorded agent configuration
-	// directory last found missing (agent_config.go).
-	missingDirs map[credentialKey]string
 	// policyHints holds, per project, the policy version the last confirmed
 	// renewal answered and the work loop has not compared yet (policy.go).
 	policyHints map[policyProject]policyHint
@@ -486,7 +481,6 @@ func newLoop(o Options) *loop {
 		blocked:      map[credentialKey]blockState{},
 		deliveries:   map[credentialKey]*deliveryScope{},
 		replays:      map[credentialKey]*replayTable{},
-		missingDirs:  map[credentialKey]string{},
 		policyHints:  map[policyProject]policyHint{},
 		policyWake:   make(chan struct{}, 1),
 		instance:     newWorkerID(),
@@ -630,11 +624,6 @@ func (w *loop) forgetAbsent(credentials []remote.Credential) {
 	for key := range w.disconnected {
 		if _, ok := present[key]; !ok {
 			delete(w.disconnected, key)
-		}
-	}
-	for key := range w.missingDirs {
-		if _, ok := present[key]; !ok {
-			delete(w.missingDirs, key)
 		}
 	}
 }

@@ -29,14 +29,13 @@ func doctorConfigAdjust(agents map[string]agentState, tools TerminalTools, inter
 	// automatic first-usable choice. The raw document also says whether chat_agent is set
 	// explicitly: a derived value follows the repaired large-scale agent instead of being
 	// prompted or auto-picked.
-	decisions := toolRepairDecisions{fields: map[string]string{}, chatExplicit: true, sessionFiles: map[string]bool{}}
+	decisions := toolRepairDecisions{fields: map[string]string{}, chatExplicit: true}
 	if scope, raw, loadErr := config.LoadScopeRaw(true); loadErr == nil {
 		chatValue, _ := raw["chat_agent"].(string)
 		decisions.chatExplicit = chatValue != ""
 		if interactive {
 			language = scope.Language
 			decisions.fields = collectToolReplacements(planToolReplacements(scope, agents, decisions.chatExplicit), text)
-			decisions.sessionFiles = collectSessionFileStores(scope, text)
 		}
 	}
 	var mergeErr error
@@ -97,23 +96,22 @@ type toolReplacement struct {
 type toolRepairDecisions struct {
 	fields       map[string]string
 	chatExplicit bool
-	sessionFiles map[string]bool
 }
 
 // planToolReplacements mirrors the field scan of repairConfiguredTools on a
 // config loaded outside the repair lock, so the interactive path can collect
 // every decision before any write begins.
 func planToolReplacements(cfg *config.Config, agents map[string]agentState, chatExplicit bool) []toolReplacement {
-	execution := usableAgentNames(config.AgentNames(cfg), agents, false)
-	reviewers := usableAgentNames(config.ReviewAgentNames(cfg), agents, true)
+	execution := usableAgentNames(config.AgentNames(), agents, false)
+	reviewers := usableAgentNames(config.ReviewAgentNames(), agents, true)
 	var plans []toolReplacement
 	// An agent this version does not know is a reference a newer version wrote;
 	// repair never replaces it, since the agent may be fine where it was written.
-	if config.HasAgent(cfg, cfg.KanbanAgent) && !agentUsable(agents[cfg.KanbanAgent]) {
+	if config.HasAgent(cfg.KanbanAgent) && !agentUsable(agents[cfg.KanbanAgent]) {
 		plans = append(plans, toolReplacement{field: "kanban_agent", current: cfg.KanbanAgent, candidates: execution})
 	}
 	for _, scale := range config.TaskScales {
-		if selected := cfg.KanbanAgents[scale]; config.HasAgent(cfg, selected) && !agentUsable(agents[selected]) {
+		if selected := cfg.KanbanAgents[scale]; config.HasAgent(selected) && !agentUsable(agents[selected]) {
 			plans = append(plans, toolReplacement{
 				field: "kanban_agents." + scale, current: selected, candidates: execution,
 				defaultFrom: "kanban_agent", fallback: cfg.KanbanAgent,
@@ -122,7 +120,7 @@ func planToolReplacements(cfg *config.Config, agents map[string]agentState, chat
 	}
 	// A chat_agent absent from the document inherits the repaired large-scale
 	// agent at apply time, so only an explicitly configured value prompts.
-	if chatExplicit && cfg.ChatAgent != "" && config.HasAgent(cfg, cfg.ChatAgent) && !agentUsable(agents[cfg.ChatAgent]) {
+	if chatExplicit && cfg.ChatAgent != "" && config.HasAgent(cfg.ChatAgent) && !agentUsable(agents[cfg.ChatAgent]) {
 		plans = append(plans, toolReplacement{
 			field: "chat_agent", current: cfg.ChatAgent, candidates: execution,
 			defaultFrom: "kanban_agents.large",
@@ -130,7 +128,7 @@ func planToolReplacements(cfg *config.Config, agents map[string]agentState, chat
 	}
 	for _, scale := range config.TaskScales {
 		for _, role := range config.ReviewRoles {
-			if selected := cfg.Reviewers[scale][role]; config.HasAgent(cfg, selected) && !reviewerUsable(agents[selected]) {
+			if selected := cfg.Reviewers[scale][role]; config.HasAgent(selected) && !reviewerUsable(agents[selected]) {
 				plans = append(plans, toolReplacement{
 					field: "reviewers." + scale + "." + role, current: selected, candidates: reviewers,
 				})
@@ -177,34 +175,6 @@ func collectToolReplacements(plans []toolReplacement, text func(string, ...any) 
 	return decisions
 }
 
-// collectSessionFileStores asks once per scope agent whose session overlay
-// omits the embedded file declaration it inherits; storing is opt-in, so the
-// default keeps the overlay untouched and a skipped answer means keep. Only
-// the scope document is scanned: a session overlay living in the project
-// .kander-config.json is never written into the scope file. An input error
-// stops the collection; agents left without a decision keep inheriting.
-func collectSessionFileStores(scope *config.Config, text func(string, ...any) string) map[string]bool {
-	stores := map[string]bool{}
-	for _, name := range config.AgentNames(scope) {
-		if _, _, ok := sessionFileInheritSpec(scope, name); !ok {
-			continue
-		}
-		selected, err := askDoctorAgentChoice(
-			text("menu.agent_session_file_store", name),
-			[]choice{
-				{Value: "store", Label: text("menu.agent_session_file_store_yes")},
-				{Value: "keep", Label: text("menu.agent_session_file_store_no")},
-			},
-			"keep",
-		)
-		if err != nil {
-			break
-		}
-		stores[name] = selected == "store"
-	}
-	return stores
-}
-
 // usableAgentNames filters the candidate list down to the agents that probed
 // usable, keeping the declaration order for the prompt and the automatic pick.
 func usableAgentNames(names []string, agents map[string]agentState, review bool) []string {
@@ -221,8 +191,8 @@ func repairConfiguredTools(cfg, policy *config.Config, agents map[string]agentSt
 	if text == nil {
 		text = func(id string, args ...any) string { return i18n.Text("en", id, args...) }
 	}
-	execution := usableAgentNames(config.AgentNames(cfg), agents, false)
-	reviewers := usableAgentNames(config.ReviewAgentNames(cfg), agents, true)
+	execution := usableAgentNames(config.AgentNames(), agents, false)
+	reviewers := usableAgentNames(config.ReviewAgentNames(), agents, true)
 	// A collected decision wins; otherwise the preferred field value (the
 	// already repaired kanban_agent for the scale fields), then the first
 	// usable candidate, matching the previous automatic repair.
@@ -248,7 +218,7 @@ func repairConfiguredTools(cfg, policy *config.Config, agents map[string]agentSt
 	noCandidate := func(field, current string) {
 		warnings = append(warnings, text("menu.no_usable_agent_replacement_for_keeping", field, current))
 	}
-	if config.HasAgent(cfg, cfg.KanbanAgent) && !agentUsable(agents[cfg.KanbanAgent]) {
+	if config.HasAgent(cfg.KanbanAgent) && !agentUsable(agents[cfg.KanbanAgent]) {
 		replacement := pick("kanban_agent", execution, "")
 		if replacement == "" {
 			noCandidate("kanban_agent", cfg.KanbanAgent)
@@ -257,7 +227,7 @@ func repairConfiguredTools(cfg, policy *config.Config, agents map[string]agentSt
 	}
 	for _, scale := range config.TaskScales {
 		selected := cfg.KanbanAgents[scale]
-		if agentUsable(agents[selected]) || !config.HasAgent(cfg, selected) {
+		if agentUsable(agents[selected]) || !config.HasAgent(selected) {
 			continue
 		}
 		replacement := pick("kanban_agents."+scale, execution, cfg.KanbanAgent)
@@ -271,7 +241,7 @@ func repairConfiguredTools(cfg, policy *config.Config, agents map[string]agentSt
 	if cfg.ChatAgent == "" {
 		cfg.ChatAgent = cfg.KanbanAgents["large"]
 	}
-	if config.HasAgent(cfg, cfg.ChatAgent) && !agentUsable(agents[cfg.ChatAgent]) {
+	if config.HasAgent(cfg.ChatAgent) && !agentUsable(agents[cfg.ChatAgent]) {
 		preferred := ""
 		if !decisions.chatExplicit {
 			// A derived chat_agent follows the repaired large-scale agent.
@@ -289,7 +259,7 @@ func repairConfiguredTools(cfg, policy *config.Config, agents map[string]agentSt
 		}
 		for _, role := range config.ReviewRoles {
 			selected := cfg.Reviewers[scale][role]
-			if reviewerUsable(agents[selected]) || !config.HasAgent(cfg, selected) {
+			if reviewerUsable(agents[selected]) || !config.HasAgent(selected) {
 				continue
 			}
 			replacement := pick("reviewers."+scale+"."+role, reviewers, "")
@@ -322,24 +292,6 @@ func repairConfiguredTools(cfg, policy *config.Config, agents map[string]agentSt
 			replacement = builtin.TmuxSession
 		}
 		set("launcher", &cfg.Launcher, replacement)
-	}
-	// Confirmed session.file stores write only the file key into the scope
-	// overlay; every other overlay field stays untouched, and the written
-	// declaration is the same embedded spec the overlay already inherits.
-	for _, name := range config.AgentNames(cfg) {
-		if !decisions.sessionFiles[name] {
-			continue
-		}
-		dialect, file, ok := sessionFileInheritSpec(cfg, name)
-		if !ok {
-			continue
-		}
-		agent := cfg.Agents[name]
-		session := *agent.Session
-		session.File = file
-		agent.Session = &session
-		cfg.Agents[name] = agent
-		changes = append(changes, "agents."+name+".session.file: inherited -> "+file.Format+" ("+dialect+")")
 	}
 	// Once an execution agent and a reviewer exist, the repaired choices should immediately become the effective config.
 	if len(execution) > 0 && len(reviewers) > 0 {

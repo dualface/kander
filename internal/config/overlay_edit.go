@@ -284,7 +284,7 @@ func LoadScopeDocument(missingOK bool) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := validateScopeForOverlay(cloneRawObjectDeep(raw)); err != nil {
+	if _, err := Validate(cloneRawObjectDeep(raw)); err != nil {
 		return nil, err
 	}
 	return raw, nil

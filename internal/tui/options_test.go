@@ -760,7 +760,7 @@ func assertTypedIntoView(t *testing.T, panel *optionsPanel, want string) {
 }
 
 func TestReviewModelInputSavesPMRole(t *testing.T) {
-	_, panel := openPanel(t, freeTextConfig())
+	_, panel := openPanel(t, freeTextConfig(t))
 	pumpPanel(panel, panel.dispatch(sectionReview))
 	if len(panel.bind.formFields) < 2 {
 		t.Fatal("review section should have reviewer and model fields per scale")

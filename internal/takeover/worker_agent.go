@@ -48,7 +48,7 @@ func stopWorkerAgent(ctx context.Context, target worker.AgentAddress) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	return stopWorkerPane(ctx, backend, program, address, launch.AgentSession{Agent: agent, Reference: reference}, config.AgentLookupIn(target.ConfigDir))
+	return stopWorkerPane(ctx, backend, program, address, launch.AgentSession{Agent: agent, Reference: reference}, nil)
 }
 func sameWorkerPane(ctx context.Context, backend terminal.Backend, pane terminal.PaneFacts, session launch.AgentSession, lookup config.AgentLookup) error {
 	if backend.Capabilities().AgentIdentity {

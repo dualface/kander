@@ -70,7 +70,7 @@ func TestEmbeddedDefinitionsLoadWithoutLookPath(t *testing.T) {
 	if AgentExecutableName("cursor") != "cursor-agent" {
 		t.Fatal(AgentExecutableName("cursor"))
 	}
-	d := AgentFor(nil, "codex")
+	d := AgentFor("codex")
 	if d.Session.Mode != "hook:codex-rollout" || d.PromptDelivery.Mode != "argv" {
 		t.Fatalf("%+v", d)
 	}
@@ -86,29 +86,9 @@ func TestEmbeddedUnknownSessionHookNamesAgentAndHook(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw = []byte(strings.Replace(string(raw), "hook:codex-rollout", "hook:missing-hook", 1))
-	_, err = parseEmbeddedAgentFile("codex.json", raw)
+	_, err = parseAgentDefinitionFile("codex.json", "codex", raw)
 	if err == nil || !strings.Contains(err.Error(), "codex") || !strings.Contains(err.Error(), "missing-hook") {
 		t.Fatalf("error must name the agent and unknown hook: %v", err)
-	}
-}
-
-func TestUserDiscoveredStillRejectedAndMissingSchemaIsOne(t *testing.T) {
-	base, _ := json.Marshal(DefaultConfig())
-	var root map[string]any
-	json.Unmarshal(base, &root)
-	root["agents"] = map[string]any{"claude": map[string]any{"session": map[string]any{"mode": "discovered"}}}
-	data, _ := json.Marshal(root)
-	if _, err := ValidateJSON(data); err == nil {
-		t.Fatal("user discovered accepted")
-	}
-	root["agents"] = map[string]any{"helper": map[string]any{"dialect": "claude"}}
-	data, _ = json.Marshal(root)
-	got, err := ValidateJSON(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Agents["helper"].SchemaVersion != 0 {
-		t.Fatalf("missing schema_version should stay omitted: %+v", got.Agents["helper"])
 	}
 }
 
@@ -117,28 +97,31 @@ func TestPromptDeliveryValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	base, _ := json.Marshal(DefaultConfig())
 	for _, test := range []struct {
 		name string
-		def  map[string]any
+		pd   map[string]any
 		bad  bool
 	}{
-		{"argv", map[string]any{"path": exe, "dialect": "claude", "prompt_delivery": map[string]any{"mode": "argv"}}, false},
-		{"argv-ready", map[string]any{"path": exe, "dialect": "claude", "prompt_delivery": map[string]any{"mode": "argv", "ready": map[string]any{"match": "x", "timeout_ms": 1}}}, true},
-		{"pane", map[string]any{"path": exe, "args": map[string]any{"start": []string{}, "resume": []string{}}, "session": map[string]any{"mode": "generated"}, "prompt_delivery": map[string]any{"mode": "pane", "ready": map[string]any{"match": "READY", "timeout_ms": 1000}}}, false},
-		{"pane-regex", map[string]any{"path": exe, "args": map[string]any{"start": []string{}, "resume": []string{}}, "session": map[string]any{"mode": "generated"}, "prompt_delivery": map[string]any{"mode": "pane", "ready": map[string]any{"match": "regex:READY", "timeout_ms": 1000}, "blocked": []any{map[string]any{"match": "regex:TRUST", "reason": "trust"}}}}, false},
-		{"pane-bad-regex", map[string]any{"path": exe, "args": map[string]any{"start": []string{}, "resume": []string{}}, "session": map[string]any{"mode": "generated"}, "prompt_delivery": map[string]any{"mode": "pane", "ready": map[string]any{"match": "regex:[", "timeout_ms": 1000}}}, true},
-		{"pane-timeout", map[string]any{"path": exe, "args": map[string]any{"start": []string{}, "resume": []string{}}, "session": map[string]any{"mode": "generated"}, "prompt_delivery": map[string]any{"mode": "pane", "ready": map[string]any{"match": "READY", "timeout_ms": 0}}}, true},
-		{"pane-reason", map[string]any{"path": exe, "args": map[string]any{"start": []string{}, "resume": []string{}}, "session": map[string]any{"mode": "generated"}, "prompt_delivery": map[string]any{"mode": "pane", "ready": map[string]any{"match": "READY", "timeout_ms": 1}, "blocked": []any{map[string]any{"match": "X", "reason": "bad\nline"}}}}, true},
-		{"bad-mode", map[string]any{"path": exe, "dialect": "claude", "prompt_delivery": map[string]any{"mode": "stdin"}}, true},
-		{"schema-2", map[string]any{"path": exe, "dialect": "claude", "schema_version": 2}, true},
+		{"argv", map[string]any{"mode": "argv"}, false},
+		{"argv-ready", map[string]any{"mode": "argv", "ready": map[string]any{"match": "x", "timeout_ms": 1}}, true},
+		{"pane", map[string]any{"mode": "pane", "ready": map[string]any{"match": "READY", "timeout_ms": 1000}}, false},
+		{"pane-regex", map[string]any{"mode": "pane", "ready": map[string]any{"match": "regex:READY", "timeout_ms": 1000}, "blocked": []any{map[string]any{"match": "regex:TRUST", "reason": "trust"}}}, false},
+		{"pane-bad-regex", map[string]any{"mode": "pane", "ready": map[string]any{"match": "regex:[", "timeout_ms": 1000}}, true},
+		{"pane-timeout", map[string]any{"mode": "pane", "ready": map[string]any{"match": "READY", "timeout_ms": 0}}, true},
+		{"pane-reason", map[string]any{"mode": "pane", "ready": map[string]any{"match": "READY", "timeout_ms": 1}, "blocked": []any{map[string]any{"match": "X", "reason": "bad\nline"}}}, true},
+		{"bad-mode", map[string]any{"mode": "stdin"}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			var root map[string]any
-			json.Unmarshal(base, &root)
-			root["agents"] = map[string]any{"helper": test.def}
-			data, _ := json.Marshal(root)
-			_, err := ValidateJSON(data)
+			doc := map[string]any{
+				"schema_version":  2,
+				"name":            "helper",
+				"path":            exe,
+				"args":            map[string]any{"start": []string{}, "resume": []string{}},
+				"session":         map[string]any{"mode": "generated"},
+				"prompt_delivery": test.pd,
+			}
+			data, _ := json.Marshal(doc)
+			_, err := parseAgentDefinitionFile("helper.json", "helper", data)
 			if (err != nil) != test.bad {
 				t.Fatalf("err=%v", err)
 			}
@@ -150,12 +133,12 @@ func TestPromptDeliveryValidation(t *testing.T) {
 }
 
 func TestExpandAgentArgsKeepsEmptySessionEquals(t *testing.T) {
-	got := ExpandAgentArgs([]string{"--resume", "{session=}"}, "", "", "", "")
+	got := ExpandAgentArgs([]string{"--resume", "{session=}"}, AgentArgValues{})
 	if !reflect.DeepEqual(got, []string{"--resume", ""}) {
 		t.Fatalf("%q", got)
 	}
 	dropped := RewriteKeepSession([]string{"--resume", "{session=}"}, true)
-	got = ExpandAgentArgs(dropped, "", "", "", "")
+	got = ExpandAgentArgs(dropped, AgentArgValues{})
 	if !reflect.DeepEqual(got, []string{}) {
 		t.Fatalf("%q", got)
 	}
@@ -166,21 +149,12 @@ func TestEmbeddedUnknownSchemaRejected(t *testing.T) {
 		"index.json": {Data: []byte(`["demo"]`)},
 		"demo.json": {Data: []byte(`{
   "schema_version": 99,
+  "name": "demo",
   "path": "demo",
   "process_name": "demo",
   "args": {"start": [], "resume": []},
   "session": {"mode": "generated"},
-  "display_name": "Demo",
-  "supports_effort": true,
-  "prompt_delivery": {"mode": "argv"},
-  "rules_target": {"global": ".demo/AGENTS.md", "project": "AGENTS.md"},
-  "rules_integration": "markdown-reference",
-  "large_model": "",
-  "small_model": "",
-  "large_effort": "high",
-  "small_effort": "high",
-  "model": "",
-  "effort": "high"
+  "display_name": "Demo"
 }`)},
 	})
 	if err == nil || !strings.Contains(err.Error(), "demo.json") || !strings.Contains(err.Error(), "schema_version") {
@@ -203,9 +177,9 @@ func TestEmbeddedInvalidStructureNamesFileAndField(t *testing.T) {
 		{"args", map[string]any{"resume": []string{}}, "args.start"},
 		{"session", map[string]any{"mode": "unknown"}, "session.mode"},
 		{"prompt_delivery", map[string]any{"mode": "pane"}, "prompt_delivery.ready"},
-		{"rules_integration", "shell", "rules_integration"},
-		{"rules_target", map[string]any{"global": ".codex/AGENTS.md", "project": "AGENTS.md", "project_fallback": "AGENTS.md"}, "rules_target.project_fallback"},
-		{"rules_target", map[string]any{"global": ".codex/AGENTS.md", "project_fallback": "AGENTS.md"}, "rules_target.project_fallback"},
+		{"rules", map[string]any{"project": "AGENTS.md", "integration": "shell"}, "rules.integration"},
+		{"rules", map[string]any{"project": "AGENTS.md", "project_fallback": "AGENTS.md"}, "rules.project_fallback"},
+		{"rules", map[string]any{"project_fallback": "AGENTS.md"}, "rules.project_fallback"},
 	} {
 		t.Run(test.field, func(t *testing.T) {
 			var definition map[string]any
@@ -229,19 +203,11 @@ func TestEmbeddedInvalidStructureNamesFileAndField(t *testing.T) {
 }
 
 func TestAgentSupportsEffortUsesDefinition(t *testing.T) {
-	if AgentSupportsEffort(nil, "cursor") {
+	if AgentSupportsEffort("cursor") {
 		t.Fatal("cursor should hide effort")
 	}
-	if !AgentSupportsEffort(nil, "claude") {
+	if !AgentSupportsEffort("claude") {
 		t.Fatal("claude should show effort")
-	}
-	cfg := DefaultConfig()
-	cfg.Agents = map[string]AgentDefinition{"cursor": {Args: &AgentArgs{Start: []string{"{effort}"}, Resume: []string{}}}}
-	if !AgentSupportsEffort(cfg, "cursor") {
-		t.Fatal("custom cursor args should show effort")
-	}
-	if ReviewModelSupportsEffort(cfg, "cursor") {
-		t.Fatal("cursor review model has no effort key")
 	}
 	if !ReviewModelSupportsEffort(nil, "claude") || ReviewModelSupportsEffort(nil, "cursor") {
 		t.Fatal("embedded review effort keys")

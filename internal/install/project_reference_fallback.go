@@ -24,10 +24,10 @@ func ProjectRulesFallbackRelative(agent string) string {
 	return strings.TrimSpace(spec.ProjectFallback)
 }
 
-// fallbackNativeAgent returns the first built-in agent whose own project rules file is rel and
+// fallbackNativeAgent returns the first agent whose own project rules file is rel and
 // that declares no fallback itself.
-func fallbackNativeAgent(rel string) (string, bool) {
-	for _, agent := range ProjectReferenceAgents() {
+func fallbackNativeAgent(rel string, cfg *config.Config) (string, bool) {
+	for _, agent := range ProjectReferenceAgents(cfg) {
 		if ProjectRulesRelative(agent) == rel && ProjectRulesFallbackRelative(agent) == "" {
 			return agent, true
 		}
@@ -36,13 +36,13 @@ func fallbackNativeAgent(rel string) (string, bool) {
 }
 
 // agentFallback returns the fallback file of agent relative to the root and its native reader;
-// ok is false when the agent declares no fallback or no built-in agent reads that file natively.
-func agentFallback(agent string) (rel, native string, ok bool) {
+// ok is false when the agent declares no fallback or no agent reads that file natively.
+func agentFallback(agent string, cfg *config.Config) (rel, native string, ok bool) {
 	rel = ProjectRulesFallbackRelative(agent)
 	if rel == "" {
 		return "", "", false
 	}
-	native, ok = fallbackNativeAgent(rel)
+	native, ok = fallbackNativeAgent(rel, cfg)
 	return rel, native, ok
 }
 
@@ -57,11 +57,11 @@ type projectFallback struct {
 
 // projectRulesFallback reports whether the agent reads its fallback file in the main worktree:
 // its own project rules file does not exist (os.Lstat reports it missing; a dangling symlink
-// exists), and it declares a fallback that a built-in agent reads natively. Any other Lstat
+// exists), and it declares a fallback that another agent reads natively. Any other Lstat
 // error is returned and the agent does not fall back.
-func projectRulesFallback(agent string, project ProjectRules) (projectFallback, bool, error) {
+func projectRulesFallback(agent string, project ProjectRules, cfg *config.Config) (projectFallback, bool, error) {
 	declared := ProjectRulesTarget(agent, project.Root)
-	rel, native, ok := agentFallback(agent)
+	rel, native, ok := agentFallback(agent, cfg)
 	if declared == "" || !ok {
 		return projectFallback{}, false, nil
 	}

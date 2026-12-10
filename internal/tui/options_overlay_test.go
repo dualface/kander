@@ -257,7 +257,7 @@ func TestProjectInstallInheritPrefixUsesDefault(t *testing.T) {
 }
 
 func TestModelInputShowsInheritedValue(t *testing.T) {
-	_, panel := openPanel(t, freeTextConfig())
+	_, panel := openPanel(t, freeTextConfig(t))
 	attachTempOverlay(t, panel.session)
 	if err := panel.session.SetTarget(config.TargetOverlay); err != nil {
 		t.Fatal(err)
@@ -522,7 +522,7 @@ func TestModelEditPinsAgentOnProjectTab(t *testing.T) {
 }
 
 func TestModelOverrideRefreshKeepsCursorAndRestore(t *testing.T) {
-	_, panel := openPanel(t, freeTextConfig())
+	_, panel := openPanel(t, freeTextConfig(t))
 	attachTempOverlay(t, panel.session)
 	if err := panel.session.SetTarget(config.TargetOverlay); err != nil {
 		t.Fatal(err)

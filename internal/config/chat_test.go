@@ -23,7 +23,7 @@ func TestDefaultChatSettingsMatchLargeFallbacks(t *testing.T) {
 		if entry["model"] != wantModel {
 			t.Fatalf("%s model=%q want %s", agent, entry["model"], wantModel)
 		}
-		if AgentSupportsEffort(cfg, agent) {
+		if AgentSupportsEffort(agent) {
 			if entry["effort"] != cfg.Models.Kanban[agent]["large_effort"] {
 				t.Fatalf("%s effort=%q", agent, entry["effort"])
 			}

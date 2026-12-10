@@ -31,12 +31,20 @@ func newAgentSession(agent string, program *process.AgentProgram, configs ...*co
 	if len(configs) > 0 {
 		cfg = configs[0]
 	}
-	definition := config.AgentFor(cfg, agent)
-	provider, err := sessionProviderFor(cfg, agent, definition.Session)
+	return newAgentSessionWithContext(sessionLaunch{AgentName: agent, Program: program}, cfg)
+}
+
+func newAgentSessionWithContext(l sessionLaunch, cfg *config.Config) (AgentSession, error) {
+	agent := l.agentName()
+	provider, err := sessionProviderOf(cfg, agent)
 	if err != nil {
 		return AgentSession{}, err
 	}
-	id, err := allocateSession(provider, sessionLaunch{Program: program, Definition: definition.Session})
+	definition := config.AgentFor(agent)
+	l.AgentName = agent
+	l.AgentDef = definition
+	l.Definition = &definition.Session
+	id, err := allocateSession(provider, l)
 	return AgentSession{Agent: agent, Reference: id}, err
 }
 
@@ -94,12 +102,12 @@ func agentArguments(agent string, model map[string]string, kind string, session 
 }
 
 func resolveAgentTemplate(agent string, session AgentSession, resume bool, cfg *config.Config) (config.AgentDefinition, []string, string, error) {
-	definition := config.AgentFor(cfg, agent)
-	provider, err := sessionProviderFor(cfg, agent, definition.Session)
+	provider, err := sessionProviderOf(cfg, agent)
 	if err != nil {
 		return config.AgentDefinition{}, nil, "", err
 	}
-	if definition.Args == nil {
+	definition := config.AgentFor(agent)
+	if definition.Args.Start == nil {
 		return config.AgentDefinition{}, nil, "", launchError("launch.unsupported_agent", agent)
 	}
 	// Resuming without a session ID either passes an empty session argument or
@@ -116,34 +124,46 @@ func resolveAgentTemplate(agent string, session AgentSession, resume bool, cfg *
 		reference = ""
 		template = config.RewriteKeepSession(template, true)
 	}
-	if config.TemplateUsesSessionSettings(template) && definition.SessionSettings == nil {
-		return config.AgentDefinition{}, nil, "", config.AgentSessionSettingsRequiredError(agent)
-	}
 	return definition, template, reference, nil
 }
 
 func expandAgentInvocation(agent, modelID, effort string, session AgentSession, resume bool, cfg *config.Config) ([]string, error) {
-	_, template, reference, err := resolveAgentTemplate(agent, session, resume, cfg)
+	definition, template, reference, err := resolveAgentTemplate(agent, session, resume, cfg)
 	if err != nil {
 		return nil, err
 	}
-	return config.ExpandAgentArgs(template, modelID, effort, reference, ""), nil
+	values := config.AgentArgValues{
+		Model:   modelID,
+		Effort:  effort,
+		Session: reference,
+		DefDir:  definition.DefinitionDir,
+	}
+	if config.TemplateUsesPromptFile(template) {
+		values.PromptFile = "preview-prompt-file"
+	}
+	return config.ExpandAgentArgs(template, values), nil
 }
 
 func requireAgentProgram(agentName string, configs ...*config.Config) (*process.AgentProgram, error) {
-	var cfg *config.Config
-	if len(configs) > 0 {
-		cfg = configs[0]
+	if !config.HasAgent(agentName) {
+		return nil, unavailableAgentError(nil, agentName)
 	}
-	if cfg != nil && !config.HasAgent(cfg, agentName) {
-		return nil, unavailableAgentError(cfg, agentName)
+	def := config.AgentFor(agentName)
+	if strings.Contains(def.Path, "{def_dir}") {
+		program, err := config.ResolveAgentProgram(def)
+		if err != nil {
+			return nil, err
+		}
+		if program != nil {
+			return program, nil
+		}
+		return nil, agentNotInPathError(def.Path)
 	}
-	executable := config.AgentPath(cfg, agentName)
-	program := resolveAgent(executable)
+	program := resolveAgent(def.Path)
 	if program != nil {
 		return program, nil
 	}
-	return nil, agentNotInPathError(executable)
+	return nil, agentNotInPathError(def.Path)
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }

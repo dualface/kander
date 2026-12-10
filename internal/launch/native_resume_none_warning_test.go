@@ -33,12 +33,10 @@ func TestNativeResumeNewSessionTextNamesTheAgent(t *testing.T) {
 func resumeStoppedExecutor(t *testing.T, slug string, session *config.AgentSessionDefinition) ([]string, remote.Credential) {
 	t.Helper()
 	service, card, _ := remoteGitFixture(t, slug)
-	cfg, err := loadEffective()
-	if err != nil {
-		t.Fatal(err)
-	}
 	if session != nil {
-		cfg.Agents = map[string]config.AgentDefinition{"claude": {Session: session}}
+		def := config.AgentFor("claude")
+		def.Session = *session
+		installGlobalAgentDef(t, "claude", def)
 	}
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, card.TaskID, "g1"))
 	if _, err := StartRemote("claude", "tmux", card.TaskID); err != nil {
@@ -97,8 +95,10 @@ func TestNativeResumeOfResumableAgentDoesNotWarnAboutANewSession(t *testing.T) {
 // A resume request for an agent without a restorable session expands the start
 // template without a session reference instead of failing.
 func TestResumeArgumentsOfNoneSessionAgentUseTheStartTemplate(t *testing.T) {
+	def := config.AgentFor("claude")
+	def.Session = config.AgentSessionDefinition{Mode: "none"}
+	installGlobalAgentDef(t, "claude", def)
 	cfg := config.DefaultConfig()
-	cfg.Agents = map[string]config.AgentDefinition{"claude": {Session: &config.AgentSessionDefinition{Mode: "none"}}}
 	session := AgentSession{Agent: "claude", Reference: "terminal-marker"}
 	start, err := expandAgentInvocation("claude", "model", "high", session, false, cfg)
 	if err != nil {

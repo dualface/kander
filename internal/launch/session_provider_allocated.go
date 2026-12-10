@@ -10,7 +10,7 @@ func (allocatedSessionProvider) Mode() string    { return "allocated" }
 func (allocatedSessionProvider) Resumable() bool { return true }
 
 func (allocatedSessionProvider) Allocate(l sessionLaunch) (string, error) {
-	return allocateAgentSession(l.Definition)
+	return allocateAgentSession(l)
 }
 
 // RequireAllocator resolves the allocator without running it. Config loading
@@ -18,8 +18,13 @@ func (allocatedSessionProvider) Allocate(l sessionLaunch) (string, error) {
 // allocation as an external effect checks it first and leaves a missing
 // allocator as a plain, retryable refusal.
 func (allocatedSessionProvider) RequireAllocator(l sessionLaunch) error {
-	if resolveAgent(l.Definition.Allocate[0]) == nil {
-		return agentNotInPathError(l.Definition.Allocate[0])
+	cmd0 := l.Definition.Allocate.Command[0]
+	prog, err := resolveHelperProgram(l, cmd0)
+	if err != nil {
+		return err
+	}
+	if prog == nil {
+		return agentNotInPathError(cmd0)
 	}
 	return nil
 }

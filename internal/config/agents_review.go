@@ -24,18 +24,21 @@ const (
 
 // AgentReview is the reviewer invocation declared next to args.review.
 type AgentReview struct {
-	Env           map[string]string   `json:"env,omitempty"`
-	CWD           string              `json:"cwd,omitempty"`
-	HomeEnv       string              `json:"home_env,omitempty"`
-	HomePolicy    string              `json:"home_policy,omitempty"`
-	OutputName    string              `json:"output_name,omitempty"`
-	Inspection    string              `json:"inspection,omitempty"`
-	SpawnsHelpers bool                `json:"spawns_helpers,omitempty"`
-	SnapshotSpec  bool                `json:"snapshot_spec,omitempty"`
-	Path          string              `json:"path,omitempty"`
-	Stdin         string              `json:"stdin,omitempty"`
-	PromptFiles   []ReviewPromptFile  `json:"prompt_files,omitempty"`
-	Output        *process.OutputSpec `json:"output,omitempty"`
+	// LastMessageReport marks a reviewer whose final message is the complete
+	// report, so its review contract adds the output convention for that.
+	LastMessageReport bool                `json:"last_message_report,omitzero"`
+	Env               map[string]string   `json:"env,omitempty"`
+	CWD               string              `json:"cwd,omitempty"`
+	HomeEnv           string              `json:"home_env,omitempty"`
+	HomePolicy        string              `json:"home_policy,omitempty"`
+	OutputName        string              `json:"output_name,omitempty"`
+	Inspection        string              `json:"inspection,omitempty"`
+	SpawnsHelpers     bool                `json:"spawns_helpers,omitzero"`
+	SnapshotSpec      bool                `json:"snapshot_spec,omitzero"`
+	Path              string              `json:"path,omitempty"`
+	Stdin             string              `json:"stdin,omitempty"`
+	PromptFiles       []ReviewPromptFile  `json:"prompt_files,omitempty"`
+	Output            *process.OutputSpec `json:"output,omitempty"`
 }
 
 // ReviewPromptFile is one extra prompt rendered into the review runtime.
@@ -49,7 +52,7 @@ type ReviewPromptFile struct {
 // is the installed rules directory, empty (so its element and the flag before
 // it are dropped) when that directory does not exist; it is valid only here.
 func ReviewArgvPlaceholders(files []ReviewPromptFile) []string {
-	names := []string{"model", "effort", "root", "runtime", "home", "output", "prompt_file", "instruction", "rules_dir"}
+	names := []string{"model", "effort", "root", "runtime", "home", "output", "prompt_file", "instruction", "rules_dir", "def_dir"}
 	for _, file := range files {
 		names = append(names, "prompt_file:"+file.Name)
 	}
@@ -57,19 +60,19 @@ func ReviewArgvPlaceholders(files []ReviewPromptFile) []string {
 }
 
 func ReviewEnvPlaceholders() []string {
-	return []string{"model", "effort", "root", "runtime", "home", "output"}
+	return []string{"model", "effort", "root", "runtime", "home", "output", "def_dir"}
 }
 
 func ReviewPromptFilePlaceholders() []string {
 	return []string{"inspection", "prompt", "role", "report_language", "root", "runtime", "output"}
 }
 
-func validateReviewerChoice(value any, cfg *Config, field string, reviewNames []string) (string, error) {
+func validateReviewerChoice(value any, field string, reviewNames []string) (string, error) {
 	text, ok := value.(string)
 	if !ok {
 		return "", choiceError(field, strings.Join(reviewNames, ", "))
 	}
-	if HasAgent(cfg, text) && !HasReviewTemplate(cfg, text) {
+	if HasAgent(text) && !HasReviewTemplate(text) {
 		return "", configErrorf("config.reviewer_missing_template", field, text)
 	}
 	// A well-formed name this version does not know may come from a newer version;
@@ -80,35 +83,18 @@ func validateReviewerChoice(value any, cfg *Config, field string, reviewNames []
 	return text, nil
 }
 
-func userDeclaredReviewTemplate(d AgentDefinition) bool {
-	return d.Review != nil || (d.Args != nil && d.Args.Review != nil)
+// HasReviewTemplate reports whether the active definition of name declares a
+// review argv template and review object.
+func HasReviewTemplate(name string) bool {
+	def, ok := LookupAgent(name)
+	return ok && def.Args.Review != nil && def.Review != nil
 }
 
-// HasReviewTemplate reports whether the agent may be selected as a reviewer.
-// Built-in names keep the embedded args.review. A custom name must declare
-// args.review or review itself; dialect backfill is not a declaration.
-func HasReviewTemplate(cfg *Config, name string) bool {
-	if cfg != nil {
-		// An unusable entry takes its built-in namesake out of service as a reviewer too.
-		if _, unusable := cfg.UnusableAgents[name]; unusable {
-			return false
-		}
-	}
-	if contains(ExecutionAgents, name) {
-		emb, ok := embeddedByName(name)
-		return ok && emb.Args.Review != nil
-	}
-	if cfg == nil {
-		return false
-	}
-	return userDeclaredReviewTemplate(cfg.Agents[name])
-}
-
-// ReviewAgentNames lists agents that declare a review argv template.
-func ReviewAgentNames(cfg *Config) []string {
+// ReviewAgentNames lists active agents that declare a review argv template.
+func ReviewAgentNames() []string {
 	var out []string
-	for _, name := range AgentNames(cfg) {
-		if HasReviewTemplate(cfg, name) {
+	for _, name := range AgentNames() {
+		if HasReviewTemplate(name) {
 			out = append(out, name)
 		}
 	}
@@ -116,16 +102,12 @@ func ReviewAgentNames(cfg *Config) []string {
 }
 
 // ReviewExecutable is the program used for review, not task execution.
-// Built-in names keep *_REVIEW_BIN then the embedded path. Custom names use
-// review.path and fall back to path.
-func ReviewExecutable(cfg *Config, name string) string {
-	if contains(ExecutionAgents, name) {
-		if override := getenvReviewBin(name); override != "" {
-			return override
-		}
-		return AgentExecutableName(name)
+// Precedence: <NAME>_REVIEW_BIN env > active review.path > active path.
+func ReviewExecutable(name string) string {
+	if override := getenvReviewBin(name); override != "" {
+		return override
 	}
-	d := AgentFor(cfg, name)
+	d := AgentFor(name)
 	if d.Review != nil && d.Review.Path != "" {
 		return d.Review.Path
 	}
@@ -147,25 +129,12 @@ func cloneReview(src *AgentReview) *AgentReview {
 	if src.PromptFiles != nil {
 		out.PromptFiles = append([]ReviewPromptFile{}, src.PromptFiles...)
 	}
-	if src.Output != nil {
-		cp := *src.Output
-		if src.Output.Select != nil {
-			cp.Select = append([]process.LineCondition{}, src.Output.Select...)
-		}
-		if src.Output.Success != nil {
-			cp.Success = append([]process.LineCondition{}, src.Output.Success...)
-		}
-		if src.Output.Join != nil {
-			join := *src.Output.Join
-			cp.Join = &join
-		}
-		out.Output = &cp
-	}
+	out.Output = cloneOutputSpec(src.Output)
 	return &out
 }
 
 func validateReviewDefinition(name string, d AgentDefinition) error {
-	hasArgs := d.Args != nil && d.Args.Review != nil
+	hasArgs := d.Args.Review != nil
 	hasReview := d.Review != nil
 	if !hasArgs && !hasReview {
 		return nil
@@ -176,6 +145,15 @@ func validateReviewDefinition(name string, d AgentDefinition) error {
 	review := d.Review
 	if err := process.ValidateArgv(d.Args.Review, ReviewArgvPlaceholders(review.PromptFiles), process.TemplateArgv); err != nil {
 		return agentDefinitionError(name, Text("config.agent_review_field", "args.review", err.Error()))
+	}
+	if d.DefinitionDir == "" {
+		hasDefDir, err := argvHasPlaceholder(d.Args.Review, "def_dir")
+		if err != nil {
+			return agentDefinitionError(name, Text("config.agent_review_field", "args.review", err.Error()))
+		}
+		if hasDefDir {
+			return agentDefinitionError(name, Text("config.agent_review_field", "args.review", "{def_dir} is not allowed in built-in agent definitions"))
+		}
 	}
 	switch review.CWD {
 	case ReviewCWDRoot, ReviewCWDRuntime:
@@ -220,7 +198,7 @@ func validateReviewDefinition(name string, d AgentDefinition) error {
 	}) >= 0 {
 		return agentDefinitionError(name, Text("config.agent_review_field", "review.inspection", "control"))
 	}
-	if review.Path != "" && !validateAgentProgram(review.Path) {
+	if review.Path != "" && !validateAgentProgramForDef(review.Path, d.DefinitionDir, false) {
 		return agentDefinitionError(name, Text("config.agent_path", review.Path))
 	}
 	if review.Output == nil {
@@ -235,6 +213,12 @@ func validateReviewDefinition(name string, d AgentDefinition) error {
 		}
 		if err := process.ValidateTemplate(value, ReviewEnvPlaceholders(), process.TemplateArgv); err != nil {
 			return agentDefinitionError(name, Text("config.agent_review_field", "review.env."+key, err.Error()))
+		}
+		if d.DefinitionDir == "" {
+			hasDefDir, err := templateHasName(value, "def_dir")
+			if err != nil || hasDefDir {
+				return agentDefinitionError(name, Text("config.agent_review_field", "review.env."+key, "{def_dir} is not allowed in built-in agent definitions"))
+			}
 		}
 	}
 	seen := map[string]struct{}{}

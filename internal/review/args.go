@@ -70,6 +70,7 @@ func reviewerArguments(ctx reviewContext, runtime, outputFile, promptFile string
 		"prompt_file": promptFile,
 		"instruction": ctx.instruction,
 		"rules_dir":   ctx.rulesDir,
+		"def_dir":     settings.def.DefinitionDir,
 	}
 	for name, path := range ctx.promptFilePaths {
 		values["prompt_file:"+name] = path

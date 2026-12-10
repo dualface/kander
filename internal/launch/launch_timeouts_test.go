@@ -21,9 +21,9 @@ func startPaneTimeout(t *testing.T, extended bool) (time.Duration, string) {
 	root, _, bin := setupBoard(t)
 	cfg := usePaneAgent(t, root, bin, "herdr")
 	cfg.ExtendedLaunchTimeouts = extended
-	def := cfg.Agents["panecli"]
+	def := config.AgentFor("panecli")
 	def.PromptDelivery.Ready.TimeoutMS = 30000
-	cfg.Agents["panecli"] = def
+	installGlobalAgentDef(t, "panecli", def)
 	log := filepath.Join(root, "herdr-extended.log")
 	t.Setenv("KANBAN_HERDR_LOG", log)
 	t.Setenv("HERDR_ENV", "1")
