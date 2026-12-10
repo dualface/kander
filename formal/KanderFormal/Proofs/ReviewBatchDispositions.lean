@@ -229,9 +229,12 @@ under predicate `ok`: every assigned pair has a latest record satisfying `ok`
 blocking records such as `confirmed`), already-`ok` latest records are never
 overwritten, every run ledger only prepends records, and every task revision
 grows by at most `assignmentCount runs`. -/
-def AdvanceProduced (ok : Nat → Pair → Record → Bool) (runs : List Run) (b t : Board) : Prop :=
+def AdvanceProduced (ok : Nat → Pair → Record → Bool) (w : Run → Window) (runs : List Run) (b t : Board) : Prop :=
   (∀ r ∈ runs, dispositionsPresent (ledger t r.id) r = true) ∧
   (∀ r ∈ runs, ∀ k ∈ r.assigned, ∃ rec, latest (ledger t r.id) k = some rec ∧ ok r.id k rec = true) ∧
+  (∀ id k rec, latest (ledger t id) k = some rec →
+    latest (ledger b id) k = some rec ∨
+      (rec.status = .fixed ∧ ∃ r' ∈ runs, r'.id = id ∧ k ∈ r'.assigned ∧ rec.evidence = (w r').fix k)) ∧
   (∀ id k rec, latest (ledger b id) k = some rec → ok id k rec = true → latest (ledger t id) k = some rec) ∧
   (∀ id, ∃ added, t.records id = added ++ b.records id) ∧
   (∀ task, t.revision task ≤ b.revision task + assignmentCount runs)
@@ -242,12 +245,14 @@ private theorem finish_ledger_produced (ok : Pair → Record → Bool) (w : Wind
     (fixOK : ∀ k ∈ order, ∀ rec : Record, rec.status = .fixed → rec.evidence = w.fix k → ok k rec = true) :
     ∃ l, Commands w run s l ∧
       (∀ k ∈ order, ∃ rec, latest l k = some rec ∧ ok k rec = true) ∧
+      (∀ k rec, latest l k = some rec →
+        latest s k = some rec ∨ (rec.status = .fixed ∧ k ∈ run.assigned ∧ rec.evidence = w.fix k)) ∧
       (∀ k rec, latest s k = some rec → ok k rec = true → latest l k = some rec) ∧
       (∀ k, (latest l k).any (ok k) = false → (latest s k).any (ok k) = false) ∧
       (∃ added, l.records = added ++ s.records) ∧
       (∀ task, l.revision task ≤ s.revision task + order.length) := by
   induction order generalizing s with
-  | nil => exact ⟨s, .stop s, by simp, fun _ _ h _ => h, fun _ h => h, ⟨[], rfl⟩, by simp⟩
+  | nil => exact ⟨s, .stop s, by simp, fun _ _ h => Or.inl h, fun _ _ h _ => h, fun _ h => h, ⟨[], rfl⟩, by simp⟩
   | cons k ks ih =>
     cases hAny : (latest s k).any (ok k) with
     | true =>
@@ -256,10 +261,10 @@ private theorem finish_ledger_produced (ok : Pair → Record → Bool) (w : Wind
         | none => simp [hCur] at hAny
         | some r0 => exact ⟨r0, rfl, by simpa [hCur] using hAny⟩
       obtain ⟨r0, hCur, hOk0⟩ := hSome
-      obtain ⟨l, cmds, hOrd, hKeep, hNotOk, hExt, hBnd⟩ :=
+      obtain ⟨l, cmds, hOrd, hAll, hKeep, hNotOk, hExt, hBnd⟩ :=
         ih s (fun j hj => available j (List.mem_cons_of_mem _ hj))
           (fun j hj => fixOK j (List.mem_cons_of_mem _ hj))
-      refine ⟨l, cmds, ?_, hKeep, hNotOk, hExt, fun task => Nat.le_trans (hBnd task) (by simp)⟩
+      refine ⟨l, cmds, ?_, hAll, hKeep, hNotOk, hExt, fun task => Nat.le_trans (hBnd task) (by simp)⟩
       intro j hj
       rcases List.mem_cons.mp hj with rfl | hj'
       · exact ⟨r0, hKeep j r0 hCur hOk0, hOk0⟩
@@ -277,15 +282,23 @@ private theorem finish_ledger_produced (ok : Pair → Record → Bool) (w : Wind
         by_cases hjk : j = k
         · subst hjk; simp [hWriteSelf, hOkR] at hj
         · rwa [← hWriteOther j hjk]
-      obtain ⟨l, cmds, hOrd, hKeep, hNotOk, ⟨added, hExt⟩, hBnd⟩ :=
+      obtain ⟨l, cmds, hOrd, hAll, hKeep, hNotOk, ⟨added, hExt⟩, hBnd⟩ :=
         ih s' (fun j hj hF => available j (List.mem_cons_of_mem _ hj) (hNotOkPrev j hF))
           (fun j hj => fixOK j (List.mem_cons_of_mem _ hj))
-      refine ⟨l, .submitFix r (submit_fresh hMem hReady) cmds, ?_, ?_, fun j hj => hNotOkPrev j (hNotOk j hj),
+      refine ⟨l, .submitFix r (submit_fresh hMem hReady) cmds, ?_, ?_, ?_, fun j hj => hNotOkPrev j (hNotOk j hj),
         ⟨added ++ [r], by simpa [s', write, List.append_assoc] using hExt⟩, ?_⟩
       · intro j hj
         rcases List.mem_cons.mp hj with rfl | hj'
         · exact ⟨r, hKeep j r hWriteSelf hOkR, hOkR⟩
         · exact hOrd j hj'
+      · intro j rec hL
+        rcases hAll j rec hL with hInS' | hFix
+        · by_cases hjk : j = k
+          · subst hjk; rw [hWriteSelf] at hInS'
+            have hEq : rec = r := (Option.some.inj hInS').symm
+            exact Or.inr ⟨hEq ▸ rfl, hMem, hEq ▸ rfl⟩
+          · rw [hWriteOther j hjk] at hInS'; exact Or.inl hInS'
+        · exact Or.inr hFix
       · intro j rec hInS hOkRec
         have hne : j ≠ k := by intro h; subst h; simp [hInS, hOkRec] at hAny
         exact hKeep j rec (by rwa [hWriteOther j hne]) hOkRec
@@ -296,12 +309,15 @@ private theorem finish_ledger_produced (ok : Pair → Record → Bool) (w : Wind
 theorem finish_batch_produced (ok : Nat → Pair → Record → Bool) (w : Run → Window) (runs : List Run) (b : Board)
     (ready : ∀ r ∈ runs, ∀ k ∈ r.assigned, (latest (ledger b r.id) k).any (ok r.id k) = false → Ready (w r) k)
     (fixOK : ∀ r ∈ runs, ∀ k ∈ r.assigned, ∀ rec : Record, rec.status = .fixed → rec.evidence = (w r).fix k → ok r.id k rec = true) :
-    ∃ t, Actions w runs b t ∧ AdvanceProduced ok runs b t := by
+    ∃ t, Actions w runs b t ∧ AdvanceProduced ok w runs b t := by
   suffices h : ∀ (order : List Run) (b : Board), (∀ r ∈ order, r ∈ runs) →
       (∀ r ∈ order, ∀ k ∈ r.assigned, (latest (ledger b r.id) k).any (ok r.id k) = false → Ready (w r) k) →
       ∃ t, Actions w runs b t ∧
         (∀ r ∈ order, dispositionsPresent (ledger t r.id) r = true) ∧
         (∀ r ∈ order, ∀ k ∈ r.assigned, ∃ rec, latest (ledger t r.id) k = some rec ∧ ok r.id k rec = true) ∧
+        (∀ id k rec, latest (ledger t id) k = some rec →
+          latest (ledger b id) k = some rec ∨
+            (rec.status = .fixed ∧ ∃ r' ∈ runs, r'.id = id ∧ k ∈ r'.assigned ∧ rec.evidence = (w r').fix k)) ∧
         (∀ id k rec, latest (ledger b id) k = some rec → ok id k rec = true → latest (ledger t id) k = some rec) ∧
         (∀ id, ∃ added, t.records id = added ++ b.records id) ∧
         (∀ task, t.revision task ≤ b.revision task + assignmentCount order) by
@@ -310,10 +326,10 @@ theorem finish_batch_produced (ok : Nat → Pair → Record → Bool) (w : Run �
   induction order with
   | nil =>
     intro b _ _
-    exact ⟨b, .stop _, by simp, by simp, fun _ _ _ h _ => h, fun _ => ⟨[], rfl⟩, by simp [assignmentCount]⟩
+    exact ⟨b, .stop _, by simp, by simp, fun _ _ _ h => Or.inl h, fun _ _ _ h _ => h, fun _ => ⟨[], rfl⟩, by simp [assignmentCount]⟩
   | cons r rs ih =>
     intro b included conditions
-    obtain ⟨l, commands, hAssigned, hKeepL, hNotOkL, ⟨added, history⟩, bound⟩ :=
+    obtain ⟨l, commands, hAssigned, hAllL, hKeepL, hNotOkL, ⟨added, history⟩, bound⟩ :=
       finish_ledger_produced (ok r.id) (w r) r (ledger b r.id) r.assigned
         (fun k hk h => ⟨hk, conditions r (by simp) k hk h⟩)
         (fun k hk => fixOK r (included r (by simp)) k hk)
@@ -332,7 +348,7 @@ theorem finish_batch_produced (ok : Nat → Pair → Record → Bool) (w : Run �
       by_cases eq : id = r.id
       · subst eq; exact ⟨added, by simpa [next, store, ledger] using history⟩
       · exact ⟨[], by simp [next, store, eq]⟩
-    obtain ⟨t, rest, all, hOkAll, hKeepT, later, finalBound⟩ :=
+    obtain ⟨t, rest, all, hOkAll, hProv, hKeepT, later, finalBound⟩ :=
       ih next (fun j hj => included j (by simp [hj]))
         (fun j hj k hk hF => conditions j (by simp [hj]) k hk (hNextNotOk j.id k hF))
     have hOkR : ∀ k ∈ r.assigned, ∃ rec, latest (ledger t r.id) k = some rec ∧ ok r.id k rec = true := by
@@ -344,7 +360,7 @@ theorem finish_batch_produced (ok : Nat → Pair → Record → Bool) (w : Run �
       intro k hk
       obtain ⟨rec, hT, _⟩ := hOkR k hk
       simp [settled, hT]
-    refine ⟨t, append_actions (lift_commands (included r (by simp)) commands b rfl) rest, ?_, ?_,
+    refine ⟨t, append_actions (lift_commands (included r (by simp)) commands b rfl) rest, ?_, ?_, ?_,
       fun id k rec h hOk => hKeepT id k rec (hNextKeep id k rec h hOk) hOk, ?_, ?_⟩
     · intro j hj
       rcases List.mem_cons.mp hj with rfl | h
@@ -354,6 +370,15 @@ theorem finish_batch_produced (ok : Nat → Pair → Record → Bool) (w : Run �
       rcases List.mem_cons.mp hj with rfl | h
       · exact hOkR
       · exact hOkAll j h
+    · intro id k rec hT
+      rcases hProv id k rec hT with hInNext | hFix
+      · by_cases eq : id = r.id
+        · subst eq
+          rcases hAllL k rec (by simpa [next, same_ledger] using hInNext) with hInB | ⟨hSt, hMem, hEv⟩
+          · exact Or.inl hInB
+          · exact Or.inr ⟨hSt, r, included r (by simp), rfl, hMem, hEv⟩
+        · exact Or.inl (by simpa [next, store, ledger, latest, eq] using hInNext)
+      · exact Or.inr hFix
     · intro id
       obtain ⟨xs, hx⟩ := grows id
       obtain ⟨ys, hy⟩ := later id
@@ -378,7 +403,7 @@ theorem finish_and_advance_produced (ok : Nat → Pair → Record → Bool) (w :
     ∃ t, Actions w runs b t ∧
       advance p slot a (runs.all fun r => dispositionsPresent (ledger t r.id) r) =
         some ({p with touched := p.touched.set slot true}.state) ∧
-      AdvanceProduced ok runs b t := by
+      AdvanceProduced ok w runs b t := by
   obtain ⟨t, path, prod⟩ := finish_batch_produced ok w runs b ready fixOK
   refine ⟨t, path, ?_, prod⟩
   have different : a.newTarget ≠ a.observedTarget := previous ▸ changed
