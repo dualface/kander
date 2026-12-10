@@ -640,4 +640,240 @@ theorem applySharedRecords_no_change_rec (inp : MergeInput C R) (ident : Fin C �
       rw [hst] at hno
       exact ih blk hno htail
 
+/-! ## Arbitrary per-round traversal schedules and confluence (Go map iteration) -/
+
+/-- A per-round traversal schedule is complete when every round visits every
+record in `Fin R` in any order (modeling Go's randomized map iteration across
+the direct-conflict pass and each round of the closure loop). -/
+def CompleteSchedule (R : Nat) (sched : Nat → List (Fin R)) : Prop :=
+  ∀ round (r : Fin R), r ∈ sched round
+
+def directStateWith (inp : MergeInput C R) (rs : List (Fin R)) :
+    (Fin C → Bool) × (Fin C → Bool) :=
+  applyDirectRecords inp rs (initIdentical inp, initBlocked0 inp)
+
+def closureRoundWith (inp : MergeInput C R) (ident : Fin C → Bool)
+    (rs : List (Fin R)) (blk : Fin C → Bool) : (Fin C → Bool) × Bool :=
+  applySharedRecords inp ident rs (blk, false)
+
+def closureIterWith (sched : Nat → List (Fin R)) :
+    Nat → Nat → MergeInput C R → (Fin C → Bool) → (Fin C → Bool) → Fin C → Bool
+  | _, 0, _, _, blk => blk
+  | round, k' + 1, inp, ident, blk =>
+    let res := closureRoundWith inp ident (sched round) blk
+    if res.2 then closureIterWith sched (round + 1) k' inp ident res.1 else res.1
+
+/-- Semantic fixed-point completeness predicate for a blocked map `blk`. -/
+def IsClosed (inp : MergeInput C R) (ident blk : Fin C → Bool) : Prop :=
+  ∀ (r : Fin R) (u v : Fin C),
+    recSame inp r = false →
+    inp.recIsOperation r = false →
+    u ∈ inp.recOwners r →
+    v ∈ inp.recOwners r →
+    blk u = true →
+    inp.inSource v = true →
+    blk v = true ∨ ident v = true
+
+private theorem applyDirectOwners_iff (inp : MergeInput C R) (owners : List (Fin C))
+    (ident blk : Fin C → Bool) (c : Fin C) :
+    (applyDirectOwners inp owners (ident, blk)).2 c = true ↔
+      blk c = true ∨ (c ∈ owners ∧ inp.inSource c = true) := by
+  induction owners generalizing ident blk with
+  | nil => simp [applyDirectOwners]
+  | cons o os ih =>
+    simp only [applyDirectOwners, boolField_direct_ident, boolField_direct_blk]
+    rw [ih]
+    constructor
+    · intro h
+      rcases h with h1 | ⟨hmem, hsrc⟩
+      · by_cases hco : c = o
+        · subst hco
+          simp only [↓reduceIte] at h1
+          cases hs : inp.inSource c with
+          | true => exact Or.inr ⟨List.mem_cons_self, rfl⟩
+          | false => simp [hs] at h1; exact Or.inl h1
+        · simp [hco] at h1; exact Or.inl h1
+      · exact Or.inr ⟨List.mem_cons_of_mem o hmem, hsrc⟩
+    · intro h
+      rcases h with hblk | ⟨hmem, hsrc⟩
+      · left
+        by_cases hco : c = o
+        · subst hco; simp only [↓reduceIte]; cases inp.inSource c <;> simp [hblk]
+        · simp [hco, hblk]
+      · rcases List.mem_cons.mp hmem with rfl | htail
+        · left; simp [hsrc]
+        · exact Or.inr ⟨htail, hsrc⟩
+
+private theorem applyDirectRecords_iff (inp : MergeInput C R) (rs : List (Fin R))
+    (ident blk : Fin C → Bool) (c : Fin C) :
+    (applyDirectRecords inp rs (ident, blk)).2 c = true ↔
+      blk c = true ∨
+        ∃ r ∈ rs, recPropagateOwners inp r = true ∧ c ∈ inp.recOwners r ∧ inp.inSource c = true := by
+  induction rs generalizing ident blk with
+  | nil => simp [applyDirectRecords]
+  | cons r rs ih =>
+    simp only [applyDirectRecords]
+    cases hp : recPropagateOwners inp r with
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      rw [ih]
+      constructor
+      · intro h; rcases h with hb | ⟨r', hr', hpr', hm, hs⟩
+        · exact Or.inl hb
+        · exact Or.inr ⟨r', List.mem_cons_of_mem r hr', hpr', hm, hs⟩
+      · intro h; rcases h with hb | ⟨r', hr', hpr', hm, hs⟩
+        · exact Or.inl hb
+        · rcases List.mem_cons.mp hr' with rfl | htail
+          · rw [hp] at hpr'; cases hpr'
+          · exact Or.inr ⟨r', htail, hpr', hm, hs⟩
+    | true =>
+      simp only [↓reduceIte]
+      let st := applyDirectOwners inp (inp.recOwners r) (ident, blk)
+      have hfst : st.1 = ident := applyDirectOwners_preserves_ident inp (inp.recOwners r) ident blk
+      have hst : st = (st.1, st.2) := Prod.eta st
+      rw [show applyDirectOwners inp (inp.recOwners r) (ident, blk) = (st.1, st.2) from hst, ih,
+        applyDirectOwners_iff]
+      constructor
+      · intro h; rcases h with (hb | ⟨hm, hs⟩) | ⟨r', hr', hpr', hm, hs⟩
+        · exact Or.inl hb
+        · exact Or.inr ⟨r, List.mem_cons_self, hp, hm, hs⟩
+        · exact Or.inr ⟨r', List.mem_cons_of_mem r hr', hpr', hm, hs⟩
+      · intro h; rcases h with hb | ⟨r', hr', hpr', hm, hs⟩
+        · exact Or.inl (Or.inl hb)
+        · rcases List.mem_cons.mp hr' with rfl | htail
+          · exact Or.inl (Or.inr ⟨hm, hs⟩)
+          · exact Or.inr ⟨r', htail, hpr', hm, hs⟩
+
+theorem directStateWith_eq_directState (inp : MergeInput C R) (rs : List (Fin R))
+    (hfull : ∀ r : Fin R, r ∈ rs) :
+    directStateWith inp rs = directState inp := by
+  unfold directStateWith directState
+  apply Prod.ext
+  · rw [applyDirectRecords_preserves_ident, applyDirectRecords_preserves_ident]
+  · funext c
+    apply Bool.eq_iff_iff.mpr
+    rw [applyDirectRecords_iff, applyDirectRecords_iff]
+    constructor
+    · intro h; rcases h with hb | ⟨r, _, hpr, hm, hs⟩
+      · exact Or.inl hb
+      · exact Or.inr ⟨r, List.mem_finRange r, hpr, hm, hs⟩
+    · intro h; rcases h with hb | ⟨r, _, hpr, hm, hs⟩
+      · exact Or.inl hb
+      · exact Or.inr ⟨r, hfull r, hpr, hm, hs⟩
+
+theorem applySharedOwners_closed_invariant (inp : MergeInput C R) (ident blk : Fin C → Bool)
+    (hclosed : IsClosed inp ident blk) (r : Fin R) (owners : List (Fin C))
+    (hsub : ∀ v ∈ owners, v ∈ inp.recOwners r) (chg : Bool) :
+    applySharedOwners inp ident r ((inp.recOwners r).any blk) owners (blk, chg) = (blk, chg) := by
+  induction owners with
+  | nil => rfl
+  | cons v vs ih =>
+    simp only [applySharedOwners, boolField_shared_blk, boolField_shared_chg]
+    have hvmem : v ∈ inp.recOwners r := hsub v List.mem_cons_self
+    have htrig : (!recSame inp r && !inp.recIsOperation r && (inp.recOwners r).any blk &&
+        inp.inSource v && !ident v && !blk v) = false := by
+      cases hs : recSame inp r <;> cases ho : inp.recIsOperation r <;>
+        cases ha : (inp.recOwners r).any blk <;> cases hsrc : inp.inSource v <;>
+        cases hi : ident v <;> cases hb : blk v <;> simp
+      obtain ⟨u, hu, hublk⟩ := List.any_eq_true.mp ha
+      rcases hclosed r u v hs ho hu hvmem hublk hsrc with hbv | hiv
+      · rw [hb] at hbv; cases hbv
+      · rw [hi] at hiv; cases hiv
+    have hfn : (fun x => if x = v then (blk v || (!recSame inp r && !inp.recIsOperation r &&
+        (inp.recOwners r).any blk && inp.inSource v && !ident v && !blk v)) else blk x) = blk := by
+      funext x; rw [htrig, Bool.or_false]; split <;> simp_all
+    rw [hfn, htrig, Bool.or_false]
+    exact ih (fun w hw => hsub w (List.mem_cons_of_mem v hw))
+
+theorem applySharedRecords_closed_invariant (inp : MergeInput C R) (ident blk : Fin C → Bool)
+    (hclosed : IsClosed inp ident blk) (rs : List (Fin R)) (chg : Bool) :
+    applySharedRecords inp ident rs (blk, chg) = (blk, chg) := by
+  induction rs with
+  | nil => rfl
+  | cons r rs ih =>
+    simp only [applySharedRecords]
+    rw [applySharedOwners_closed_invariant inp ident blk hclosed r (inp.recOwners r) (fun _ h => h) chg]
+    exact ih
+
+theorem closed_of_complete_no_change (inp : MergeInput C R) (ident blk : Fin C → Bool)
+    (rs : List (Fin R)) (hfull : ∀ r : Fin R, r ∈ rs)
+    (hno : (closureRoundWith inp ident rs blk).2 = false) :
+    IsClosed inp ident blk := by
+  intro r u v hnsame hnop hu hv hublk hvsrc
+  have hnc := applySharedRecords_no_change_rec inp ident rs blk hno r (hfull r) v hv
+  have hany : (inp.recOwners r).any blk = true := List.any_eq_true.mpr ⟨u, hu, hublk⟩
+  cases hbv : blk v with
+  | true => exact Or.inl rfl
+  | false =>
+    cases hiv : ident v with
+    | true => exact Or.inr rfl
+    | false => simp [hnsame, hnop, hany, hvsrc, hiv, hbv] at hnc
+
+theorem closureIterWith_inflationary (sched : Nat → List (Fin R)) (round k : Nat)
+    (inp : MergeInput C R) (ident blk : Fin C → Bool) :
+    leBlk blk (closureIterWith sched round k inp ident blk) := by
+  induction k generalizing round blk with
+  | zero => intro c hc; exact hc
+  | succ k' ih =>
+    unfold closureIterWith
+    cases hc : (closureRoundWith inp ident (sched round) blk).2 with
+    | true =>
+      simp only [hc, ↓reduceIte]
+      intro c hbc
+      exact ih (round + 1) _ c (applySharedRecords_inflationary inp ident (sched round) blk false c hbc)
+    | false =>
+      simp only [hc, Bool.false_eq_true, ↓reduceIte]
+      intro c hbc
+      exact applySharedRecords_inflationary inp ident (sched round) blk false c hbc
+
+theorem closureIterWith_le_closed (sched : Nat → List (Fin R)) (round k : Nat)
+    (inp : MergeInput C R) (ident blk f : Fin C → Bool)
+    (hclosed : IsClosed inp ident f) (hle : leBlk blk f) :
+    leBlk (closureIterWith sched round k inp ident blk) f := by
+  induction k generalizing round blk with
+  | zero => exact hle
+  | succ k' ih =>
+    unfold closureIterWith
+    have hstepLe : leBlk (closureRoundWith inp ident (sched round) blk).1 f := by
+      intro c hc
+      have hm := applySharedRecords_monotone inp ident (sched round) blk f hle false false c hc
+      rw [applySharedRecords_closed_invariant inp ident f hclosed (sched round) false] at hm
+      exact hm
+    cases hc : (closureRoundWith inp ident (sched round) blk).2 with
+    | true =>
+      simp only [hc, ↓reduceIte]
+      exact ih (round + 1) _ hstepLe
+    | false =>
+      simp only [hc, Bool.false_eq_true, ↓reduceIte]
+      exact hstepLe
+
+theorem closureIterWith_isClosed (sched : Nat → List (Fin R)) (hfull : CompleteSchedule R sched)
+    (round k : Nat) (inp : MergeInput C R) (ident blk : Fin C → Bool)
+    (hroom : C - blockedCount blk ≤ k) :
+    IsClosed inp ident (closureIterWith sched round k inp ident blk) := by
+  induction k generalizing round blk with
+  | zero =>
+    have hle := blockedCount_le blk
+    cases hc : (closureRoundWith inp ident (sched round) blk).2 with
+    | false => exact closed_of_complete_no_change inp ident blk (sched round) (hfull round) hc
+    | true =>
+      have hgt : blockedCount blk < blockedCount (closureRoundWith inp ident (sched round) blk).1 :=
+        (applySharedRecords_progress inp ident (sched round) blk false).1 rfl hc
+      have hle' := blockedCount_le (closureRoundWith inp ident (sched round) blk).1
+      omega
+  | succ k' ih =>
+    unfold closureIterWith
+    cases hc : (closureRoundWith inp ident (sched round) blk).2 with
+    | false =>
+      simp only [hc, Bool.false_eq_true, ↓reduceIte]
+      have heq : (closureRoundWith inp ident (sched round) blk).1 = blk :=
+        ((applySharedRecords_progress inp ident (sched round) blk false).2.1 hc).1
+      rw [heq]
+      exact closed_of_complete_no_change inp ident blk (sched round) (hfull round) hc
+    | true =>
+      simp only [hc, ↓reduceIte]
+      have hgt : blockedCount blk < blockedCount (closureRoundWith inp ident (sched round) blk).1 :=
+        (applySharedRecords_progress inp ident (sched round) blk false).1 rfl hc
+      exact ih (round + 1) (closureRoundWith inp ident (sched round) blk).1 (by omega)
+
 end KanderFormal.Proofs.BoardImport

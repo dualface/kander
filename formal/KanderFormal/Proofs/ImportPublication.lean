@@ -59,11 +59,12 @@ def runValidateIntent (schema : Fin 3)
     boolV countsValid
   ]⟩).2
 
-def runDecideStep (intentPresent intentValid : Bool)
+def runDecideStep (intentPresent intentValid sameDigest : Bool)
     (board staging backup : Fin 4) (receipt : Fin 3) : Nat :=
   match lookup "action" (run M p0 (initial M p0) ⟨"decideStep", [
     boolV intentPresent,
     boolV intentValid,
+    boolV sameDigest,
     enumV board.val,
     enumV staging.val,
     enumV backup.val,
@@ -109,7 +110,7 @@ theorem validateIntent_spec (schema : Fin 3)
 8=rejectInvalidIntent, 9=rejectBoardDigest, 10=rejectRecordConflict,
 11=rejectRecordedWithoutPublished, 12=rejectBackupConflict,
 13=rejectMissingStaging, 14=rejectStagingDigest, 15=rejectMissingBoard. -/
-def expectedDecideStep (intentPresent intentValid : Bool)
+def expectedDecideStep (intentPresent intentValid sameDigest : Bool)
     (board staging backup : Fin 4) (receipt : Fin 3) : Nat :=
   if !intentPresent then
     if staging.val != 0 then 1 else 0
@@ -117,23 +118,45 @@ def expectedDecideStep (intentPresent intentValid : Bool)
   else if board.val == 3 then 9
   else if receipt.val == 2 then 10
   else if receipt.val == 1 && board.val != 2 then 11
-  else if receipt.val == 0 && backup.val != 0 && (backup.val != 1 || board.val == 1) then 12
+  else if receipt.val == 0 && backup.val != 0 && (backup.val != 1 || board.val == 1 || sameDigest) then 12
   else if board.val != 2 && staging.val == 0 then 13
   else if receipt.val == 0 && staging.val != 0 && staging.val != 1 then 14
   else if board.val != 2 then
-    if backup.val == 0 then
+    if sameDigest then
+      if board.val == 0 then 15 else 9
+    else if backup.val == 0 then
       if board.val == 0 then 15 else 2
     else 3
-  else if receipt.val == 0 then 4
+  else if receipt.val == 0 then
+    if sameDigest then
+      if staging.val == 0 then 13 else 4
+    else if staging.val != 0 then 9
+    else if backup.val != 1 then 12
+    else 4
   else if staging.val != 0 then 5
   else if backup.val != 0 then 6
   else 7
 
-theorem decideStep_spec (intentPresent intentValid : Bool)
+theorem decideStep_spec (intentPresent intentValid sameDigest : Bool)
     (board staging backup : Fin 4) (receipt : Fin 3) :
-    runDecideStep intentPresent intentValid board staging backup receipt =
-    expectedDecideStep intentPresent intentValid board staging backup receipt := by
-  revert intentPresent intentValid board staging backup receipt
+    runDecideStep intentPresent intentValid sameDigest board staging backup receipt =
+    expectedDecideStep intentPresent intentValid sameDigest board staging backup receipt := by
+  revert intentPresent intentValid sameDigest board staging backup receipt
+  decide
+
+/-- Before `recorded` (`receipt = absent`), `decideStep` admits a non-reject
+action (`< 8`) if and only if the projected disk state is one of the exact four
+canonical reachable pre-recorded cuts (`prepared`, `backup-renamed`, `published`
+for `sameDigest = false`, or `prepared` for `sameDigest = true`). -/
+theorem pre_recorded_only_canonical_cuts_advance (sameDigest : Bool)
+    (board staging backup : Fin 4) :
+    runDecideStep true true sameDigest board staging backup ⟨0, by decide⟩ < 8 ↔
+      (sameDigest = false ∧ board.val = 1 ∧ staging.val = 1 ∧ backup.val = 0) ∨
+      (sameDigest = false ∧ board.val = 0 ∧ staging.val = 1 ∧ backup.val = 1) ∨
+      (sameDigest = false ∧ board.val = 2 ∧ staging.val = 0 ∧ backup.val = 1) ∨
+      (sameDigest = true  ∧ board.val = 2 ∧ staging.val = 1 ∧ backup.val = 0) := by
+  rw [decideStep_spec]
+  revert sameDigest board staging backup
   decide
 
 /-- Closed-form specification of `settleFailure`:
@@ -152,30 +175,34 @@ theorem settleFailure_spec (simulatedCrash intentReadErr intentPresent recoverEr
 
 /-! ## Lazy-observation independence lemmas for the server shell -/
 
-theorem decide_no_intent_spec (intentValid : Bool) (board staging backup : Fin 4) (receipt : Fin 3) :
-    runDecideStep false intentValid board staging backup receipt =
+theorem decide_no_intent_spec (intentValid sameDigest : Bool)
+    (board staging backup : Fin 4) (receipt : Fin 3) :
+    runDecideStep false intentValid sameDigest board staging backup receipt =
       if staging.val != 0 then 1 else 0 := by
   rw [decideStep_spec]; rfl
 
-theorem decide_invalid_intent_independent (board staging backup : Fin 4) (receipt : Fin 3) :
-    runDecideStep true false board staging backup receipt = 8 := by
+theorem decide_invalid_intent_independent (sameDigest : Bool)
+    (board staging backup : Fin 4) (receipt : Fin 3) :
+    runDecideStep true false sameDigest board staging backup receipt = 8 := by
   rw [decideStep_spec]; rfl
 
-theorem decide_board_other_independent (staging backup : Fin 4) (receipt : Fin 3) :
-    runDecideStep true true ⟨3, by decide⟩ staging backup receipt = 9 := by
+theorem decide_board_other_independent (sameDigest : Bool)
+    (staging backup : Fin 4) (receipt : Fin 3) :
+    runDecideStep true true sameDigest ⟨3, by decide⟩ staging backup receipt = 9 := by
   rw [decideStep_spec]; rfl
 
-theorem decide_record_conflict_independent (board staging backup : Fin 4) (hboard : board.val ≠ 3) :
-    runDecideStep true true board staging backup ⟨2, by decide⟩ = 10 := by
+theorem decide_record_conflict_independent (sameDigest : Bool)
+    (board staging backup : Fin 4) (hboard : board.val ≠ 3) :
+    runDecideStep true true sameDigest board staging backup ⟨2, by decide⟩ = 10 := by
   rw [decideStep_spec]
-  revert board staging backup hboard
+  revert sameDigest board staging backup hboard
   decide
 
-theorem decide_recorded_without_published_independent (board staging backup : Fin 4)
-    (hother : board.val ≠ 3) (hpub : board.val ≠ 2) :
-    runDecideStep true true board staging backup ⟨1, by decide⟩ = 11 := by
+theorem decide_recorded_without_published_independent (sameDigest : Bool)
+    (board staging backup : Fin 4) (hother : board.val ≠ 3) (hpub : board.val ≠ 2) :
+    runDecideStep true true sameDigest board staging backup ⟨1, by decide⟩ = 11 := by
   rw [decideStep_spec]
-  revert board staging backup hother hpub
+  revert sameDigest board staging backup hother hpub
   decide
 
 theorem settle_crash_independent (intentReadErr intentPresent recoverErr : Bool) :
@@ -201,6 +228,7 @@ def audited : List Lean.Name := [
   ``reachable_inv,
   ``validateIntent_spec,
   ``decideStep_spec,
+  ``pre_recorded_only_canonical_cuts_advance,
   ``settleFailure_spec,
   ``decide_no_intent_spec,
   ``decide_invalid_intent_independent,

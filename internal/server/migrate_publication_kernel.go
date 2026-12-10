@@ -16,6 +16,7 @@ import (
 type importPubProjection struct {
 	intentPresent bool
 	intentValid   bool
+	sameDigest    bool
 	board         importpublication.BoardState
 	staging       importpublication.StagingState
 	backup        importpublication.BackupState
@@ -58,6 +59,7 @@ func decideImportPublicationStep(proj importPubProjection) importpublication.Pub
 	next, _ := stepImportPublication(importpublication.DecideStep{
 		IntentPresent: proj.intentPresent,
 		IntentValid:   proj.intentValid,
+		SameDigest:    proj.sameDigest,
 		Board:         proj.board,
 		Staging:       proj.staging,
 		Backup:        proj.backup,
@@ -108,6 +110,7 @@ func (p *project) observeImportPublication(pending importPublication) (importPub
 	if !proj.intentValid {
 		return proj, nil
 	}
+	proj.sameDigest = pending.targetDigest() == pending.stagedDigest()
 	staging, backup := filepath.Join(p.root, "board.import"), filepath.Join(p.root, "board.before-import")
 	boardExists, err := importDirectoryExists(p.root, p.board)
 	if err != nil {

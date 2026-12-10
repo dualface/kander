@@ -54,20 +54,33 @@ private def decideStepExpr : Expr :=
           (.ite (.and (receiptIs "matches") (boardNe "staged"))
             (act "rejectRecordedWithoutPublished")
             (.ite (.and (receiptIs "absent")
-                (.and (backupNe "absent") (.or (backupNe "target") (boardIs "target"))))
+                (.and (backupNe "absent")
+                  (.or (backupNe "target") (.or (boardIs "target") (a "sameDigest")))))
               (act "rejectBackupConflict")
               (.ite (.and (boardNe "staged") (stagingIs "absent"))
                 (act "rejectMissingStaging")
                 (.ite (.and (receiptIs "absent") (.and (stagingNe "absent") (stagingNe "staged")))
                   (act "rejectStagingDigest")
                   (.ite (boardNe "staged")
-                    (.ite (backupIs "absent")
+                    (.ite (a "sameDigest")
                       (.ite (boardIs "absent")
                         (act "rejectMissingBoard")
-                        (act "renameBoardToBackup"))
-                      (act "renameStagingToBoard"))
+                        (act "rejectBoardDigest"))
+                      (.ite (backupIs "absent")
+                        (.ite (boardIs "absent")
+                          (act "rejectMissingBoard")
+                          (act "renameBoardToBackup"))
+                        (act "renameStagingToBoard")))
                     (.ite (receiptIs "absent")
-                      (act "writeRecord")
+                      (.ite (a "sameDigest")
+                        (.ite (stagingIs "absent")
+                          (act "rejectMissingStaging")
+                          (act "writeRecord"))
+                        (.ite (stagingNe "absent")
+                          (act "rejectBoardDigest")
+                          (.ite (backupNe "target")
+                            (act "rejectBackupConflict")
+                            (act "writeRecord"))))
                       (.ite (stagingNe "absent")
                         (act "removeStaging")
                         (.ite (backupNe "absent")
@@ -136,6 +149,7 @@ def importPublicationMachine : Machine where
       args := [
         flag "intentPresent",
         flag "intentValid",
+        flag "sameDigest",
         ⟨"board", .scalar (.enum "boardState")⟩,
         ⟨"staging", .scalar (.enum "stagingState")⟩,
         ⟨"backup", .scalar (.enum "backupState")⟩,

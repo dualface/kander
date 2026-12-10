@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/statemachine/importpublication"
 )
 
@@ -259,6 +260,84 @@ func TestImportPublicationSchema1Recovery(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("omitted-staged-same-digest-fast-path", func(t *testing.T) {
+		emptySrc := filepath.Join(t.TempDir(), "kanban")
+		if err := board.InitStorage(emptySrc); err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		s, err := Open(Options{DataDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.importFault = func(step string) error {
+			if step == "prepared" {
+				return errImportCrash
+			}
+			return nil
+		}
+		if _, err := s.Import("demo", "", emptySrc); !errors.Is(err, errImportCrash) {
+			t.Fatalf("simulated crash: %v", err)
+		}
+		info, err := s.projectByName("demo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := s.project(info.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pending importPublication
+		found, err := readJSON(p.root, filepath.Join("control", "import-pending.json"), &pending)
+		if err != nil || !found {
+			t.Fatalf("read pending: found=%v err=%v", found, err)
+		}
+		if pending.TargetDigest != pending.StagedDigest {
+			t.Fatalf("expected equal empty digests, got %s vs %s", pending.TargetDigest, pending.StagedDigest)
+		}
+		s1 := importPublication{
+			Schema:      1,
+			Record:      pending.Record,
+			EmptyDigest: pending.TargetDigest,
+		}
+		s1.Record.Snapshot = pending.StagedDigest
+		s1.StagedDigest = ""
+		if err := writeJSON(p.root, filepath.Join("control", "import-pending.json"), s1); err != nil {
+			t.Fatal(err)
+		}
+		// Replay through publishImport and prove no backup-renamed or published step runs.
+		probeServer := &Server{
+			importFault: func(step string) error {
+				if step == "backup-renamed" || step == "published" {
+					t.Errorf("zero-rename Schema 1 fast path unexpectedly triggered %s", step)
+				}
+				return nil
+			},
+		}
+		probe := &project{server: probeServer, root: p.root, board: p.board}
+		if err := probe.publishImport(s1); err != nil {
+			t.Fatalf("Schema 1 same-digest replay failed: %v", err)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := Open(Options{DataDir: dir})
+		if err != nil {
+			t.Fatalf("post-recovery reopen: %v", err)
+		}
+		defer reopened.Close()
+		var rec importRecord
+		ok, err := readJSON(p.root, importRecordPath(s1.Record.Snapshot), &rec)
+		if err != nil || !ok || rec.Snapshot != s1.Record.Snapshot {
+			t.Fatalf("receipt: ok=%v rec=%+v err=%v", ok, rec, err)
+		}
+		for _, artifact := range []string{"board.import", "board.before-import", filepath.Join("control", "import-pending.json")} {
+			if _, err := os.Lstat(filepath.Join(p.root, artifact)); !os.IsNotExist(err) {
+				t.Fatalf("leftover %s: %v", artifact, err)
+			}
+		}
+	})
 }
 
 // TestImportPublicationZeroAddMergeSameDigestRecovery exercises the
@@ -556,6 +635,36 @@ func TestImportPublicationFailClosedOnTamperedOrMissingDirs(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "copied-staging-over-board-before-recorded", cut: "prepared",
+			wantErr: "import destination differs",
+			corruptFn: func(t *testing.T, pRoot, _ string) {
+				if err := os.RemoveAll(filepath.Join(pRoot, "board")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.CopyFS(filepath.Join(pRoot, "board"), os.DirFS(filepath.Join(pRoot, "board.import"))); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "missing-backup-at-published-before-recorded", cut: "published",
+			wantErr: "import backup conflicts",
+			corruptFn: func(t *testing.T, pRoot, _ string) {
+				if err := os.RemoveAll(filepath.Join(pRoot, "board.before-import")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "missing-staging-zero-add-before-recorded", cut: "prepared", zeroAdd: true,
+			wantErr: "prepared import staging directory is missing",
+			corruptFn: func(t *testing.T, pRoot, _ string) {
+				if err := os.RemoveAll(filepath.Join(pRoot, "board.import")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -613,14 +722,14 @@ func TestImportPublicationNegativeControls(t *testing.T) {
 
 	// 2. Zero-add merge: after recorded, partial staging -> RemoveStaging; before recorded -> RejectStagingDigest.
 	afterStg := decideImportPublicationStep(importPubProjection{
-		intentPresent: true, intentValid: true,
+		intentPresent: true, intentValid: true, sameDigest: true,
 		board:   importpublication.BoardStateStaged,
 		staging: importpublication.StagingStatePartial,
 		backup:  importpublication.BackupStateAbsent,
 		receipt: importpublication.ReceiptStateMatches,
 	})
 	beforeStg := decideImportPublicationStep(importPubProjection{
-		intentPresent: true, intentValid: true,
+		intentPresent: true, intentValid: true, sameDigest: true,
 		board:   importpublication.BoardStateStaged,
 		staging: importpublication.StagingStatePartial,
 		backup:  importpublication.BackupStateAbsent,
@@ -630,7 +739,27 @@ func TestImportPublicationNegativeControls(t *testing.T) {
 		t.Fatalf("staging recorded guard failed: after=%v before=%v", afterStg, beforeStg)
 	}
 
-	// 3. Even after recorded, missing or tampered board is still rejected.
+	// 3. SameDigest guard: board==staged && staging==staged && backup==absent before recorded
+	// advances only when SameDigest=true; on distinct-digest imports it is rejected.
+	zeroAddWrite := decideImportPublicationStep(importPubProjection{
+		intentPresent: true, intentValid: true, sameDigest: true,
+		board:   importpublication.BoardStateStaged,
+		staging: importpublication.StagingStateStaged,
+		backup:  importpublication.BackupStateAbsent,
+		receipt: importpublication.ReceiptStateAbsent,
+	})
+	distinctCopiedBoard := decideImportPublicationStep(importPubProjection{
+		intentPresent: true, intentValid: true, sameDigest: false,
+		board:   importpublication.BoardStateStaged,
+		staging: importpublication.StagingStateStaged,
+		backup:  importpublication.BackupStateAbsent,
+		receipt: importpublication.ReceiptStateAbsent,
+	})
+	if zeroAddWrite != importpublication.PubActionWriteRecord || distinctCopiedBoard != importpublication.PubActionRejectBoardDigest {
+		t.Fatalf("sameDigest guard failed: zeroAdd=%v distinctCopied=%v", zeroAddWrite, distinctCopiedBoard)
+	}
+
+	// 4. Even after recorded, missing or tampered board is still rejected.
 	missingBoardAfterRec := decideImportPublicationStep(importPubProjection{
 		intentPresent: true, intentValid: true,
 		board:   importpublication.BoardStateAbsent,

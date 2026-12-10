@@ -235,17 +235,74 @@ theorem closure_fixedpoint_complete (inp : MergeInput C R) (r : Fin R) (u v : Fi
     (hublk : finalBlocked inp u = true) (hvsrc : inp.inSource v = true) :
     finalBlocked inp v = true ∨ finalIdentical inp v = true := by
   have hfix := closure_terminates_in_n_steps inp
-  have hnc := applySharedRecords_no_change_rec inp (finalIdentical inp) (List.finRange R)
-    (finalBlocked inp) hfix r (List.mem_finRange r) v hv
-  have hany : (inp.recOwners r).any (finalBlocked inp) = true :=
-    List.any_eq_true.mpr ⟨u, hu, hublk⟩
-  cases hbv : finalBlocked inp v with
-  | true => exact Or.inl rfl
-  | false =>
-    cases hiv : finalIdentical inp v with
-    | true => exact Or.inr rfl
-    | false =>
-      simp [hnsame, hnop, hany, hvsrc, hiv, hbv] at hnc
+  exact closed_of_complete_no_change inp (finalIdentical inp) (finalBlocked inp)
+    (List.finRange R) List.mem_finRange hfix r u v hnsame hnop hu hv hublk hvsrc
+
+/-- Arbitrary per-round traversal schedule termination, fixed-point completeness,
+and confluence (matching Go's randomized `for key := range` map iteration in both
+the direct-conflict pass and every round of the closure loop): for ANY complete
+direct-pass order `rs0` and ANY per-round complete schedule `sched`, the closure
+terminates in at most `C` rounds at the EXACT SAME unique least fixed point as
+`finalBlocked`, satisfies `IsClosed`, and leaves every subsequent sweep unchanged. -/
+theorem closure_arbitrary_schedule_confluence (inp : MergeInput C R)
+    (rs0 : List (Fin R)) (hfull0 : ∀ r : Fin R, r ∈ rs0)
+    (sched : Nat → List (Fin R)) (hsched : CompleteSchedule R sched) :
+    let ds := directStateWith inp rs0
+    let out := closureIterWith sched 0 C inp ds.1 ds.2
+    ds.1 = finalIdentical inp ∧
+    out = finalBlocked inp ∧
+    IsClosed inp (finalIdentical inp) out ∧
+    (∀ rs : List (Fin R), (closureRoundWith inp (finalIdentical inp) rs out).2 = false) := by
+  intro ds out
+  have hds : ds = directState inp := directStateWith_eq_directState inp rs0 hfull0
+  have hident : ds.1 = finalIdentical inp := by rw [hds]; rfl
+  have houtDef : out = closureIterWith sched 0 C inp (directState inp).1 (directState inp).2 := by
+    simp only [out, hds]
+  have hclosedOut : IsClosed inp (finalIdentical inp) out := by
+    rw [houtDef]
+    exact closureIterWith_isClosed sched hsched 0 C inp (directState inp).1 (directState inp).2 (Nat.sub_le C _)
+  have hclosedFinal : IsClosed inp (finalIdentical inp) (finalBlocked inp) :=
+    fun r u v hns hno hu hv hub hvs =>
+      closure_fixedpoint_complete inp r u v hns hno hu hv hub hvs
+  have hleOutFinal : leBlk out (finalBlocked inp) := by
+    rw [houtDef]
+    have hbase : leBlk (directState inp).2 (finalBlocked inp) :=
+      closureIter_inflationary C inp (directState inp).1 (directState inp).2
+    exact closureIterWith_le_closed sched 0 C inp (directState inp).1 (directState inp).2 (finalBlocked inp)
+      hclosedFinal hbase
+  have hleFinalOut : leBlk (finalBlocked inp) out := by
+    have hbase : leBlk (directState inp).2 out := by
+      rw [houtDef]
+      exact closureIterWith_inflationary sched 0 C inp (directState inp).1 (directState inp).2
+    have hfixed : finalBlocked inp = closureIterWith (fun _ => List.finRange R) 0 C inp (directState inp).1 (directState inp).2 := by
+      have haux : ∀ k round blk,
+          closureIter k inp (directState inp).1 blk =
+            closureIterWith (fun _ => List.finRange R) round k inp (directState inp).1 blk := by
+        intro k
+        induction k with
+        | zero => intro _ _; rfl
+        | succ k' ih =>
+          intro round blk
+          unfold closureIter closureIterWith closureRound closureRoundWith
+          dsimp only
+          split
+          · exact ih (round + 1) _
+          · rfl
+      exact haux C 0 (directState inp).2
+    rw [hfixed]
+    exact closureIterWith_le_closed (fun _ => List.finRange R) 0 C inp (directState inp).1 (directState inp).2 out
+      hclosedOut hbase
+  have houtEq : out = finalBlocked inp := by
+    funext c
+    cases h1 : out c <;> cases h2 : finalBlocked inp c
+    · rfl
+    · have := hleFinalOut c h2; rw [h1] at this; cases this
+    · have := hleOutFinal c h1; rw [h2] at this; cases this
+    · rfl
+  refine ⟨hident, houtEq, hclosedOut, ?_⟩
+  intro rs
+  unfold closureRoundWith
+  rw [applySharedRecords_closed_invariant inp (finalIdentical inp) out hclosedOut rs false]
 
 /-- No non-`operation` record that has any blocked owner is ever selected for copy. -/
 theorem shared_evidence_never_copied_with_blocked_owner (inp : MergeInput C R) (r : Fin R)
@@ -512,6 +569,8 @@ def audited : List Lean.Name := [
   ``closure_step_monotone,
   ``closure_terminates_in_n_steps,
   ``closure_fixedpoint_complete,
+  ``directStateWith_eq_directState,
+  ``closure_arbitrary_schedule_confluence,
   ``shared_evidence_never_copied_with_blocked_owner,
   ``strict_mode_no_conflict_writes,
   ``skip_mode_preserves_target_and_isolates_conflicts,
