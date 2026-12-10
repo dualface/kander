@@ -211,6 +211,9 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 	if !reportTerminalDefinitions() {
 		healthy = false
 	}
+	if !reportAgentDefinitions() {
+		healthy = false
+	}
 	reportGitHubCLI()
 	healthy = reportLauncherHints(tools) && healthy
 	reportOverlayScopeOnlyFields()
@@ -232,6 +235,7 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 	healthy = validateConfiguredResources(loaded, agents, tools) && healthy
 	enterSection(sectionAgents)
 	healthy = reportAgentTable(agentConfig, agents) && healthy
+	healthy = reportConfiguredAgentHelpers(agentConfig) && healthy
 	initProjects = projectsMissingReferences(paths)
 	init = init || len(initProjects) > 0 || steps.Cleanup.GlobalRulesChanged
 	return healthy, init, initProjects
