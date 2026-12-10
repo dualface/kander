@@ -5,10 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/importpublication"
 )
 
 // importPublication is control/import-pending.json. StagedDigest is the digest
@@ -55,20 +55,6 @@ func (p *project) readImportRecord(snapshot string) (importRecord, error) {
 
 func importRecordPath(snapshot string) string {
 	return filepath.Join("control", "imports", snapshot+".json")
-}
-
-func (p *project) importAlreadyRecorded(record importRecord) (bool, error) {
-	var present importRecord
-	found, err := readJSON(p.root, importRecordPath(record.Snapshot), &present)
-	if err != nil || !found {
-		return found, err
-	}
-	sameTime := record.ImportedAt.Equal(present.ImportedAt)
-	present.ImportedAt = record.ImportedAt
-	if !sameTime || !reflect.DeepEqual(record, present) {
-		return true, errors.New("import record conflicts with the publication intent")
-	}
-	return true, nil
 }
 
 func (p importPublication) stagedDigest() string {
@@ -160,8 +146,16 @@ func (p *project) recoverImport() error {
 		return err
 	}
 	if !found {
-		p.discardImportStaging()
-		return nil
+		stageExists, err := importDirectoryExists(p.root, filepath.Join(p.root, "board.import"))
+		if err != nil {
+			p.log().Error("remove board import staging", "error", err)
+			return nil
+		}
+		proj := importPubProjection{intentPresent: false}
+		if stageExists {
+			proj.staging = importpublication.StagingStatePartial
+		}
+		return p.executeImportPublication(importPublication{}, proj)
 	}
 	return p.publishImport(pending)
 }
@@ -174,101 +168,11 @@ func (p *project) discardImportStaging() {
 		p.log().Error("remove board import staging", "error", err)
 	}
 }
+
 func (p *project) publishImport(pending importPublication) error {
-	if (pending.Schema != 1 && pending.Schema != 2) || !validImportDigest(pending.Record.Snapshot) ||
-		!validImportDigest(pending.targetDigest()) || !validImportDigest(pending.stagedDigest()) ||
-		(pending.Schema == 2 && pending.StagedDigest == "") ||
-		pending.Record.Source == "" || pending.Record.Files < 0 || pending.Record.Tasks < 0 ||
-		pending.Record.AddedTasks < 0 || pending.Record.AddedTasks > pending.Record.Tasks {
-		return errors.New("invalid import publication intent")
-	}
-	staging, backup := filepath.Join(p.root, "board.import"), filepath.Join(p.root, "board.before-import")
-	boardExists, err := importDirectoryExists(p.root, p.board)
+	proj, err := p.observeImportPublication(pending)
 	if err != nil {
 		return err
 	}
-	published := false
-	if boardExists {
-		_, digest, err := snapshotTree(p.board)
-		if err != nil {
-			return err
-		}
-		published = digest == pending.stagedDigest()
-		if !published && digest != pending.targetDigest() {
-			return errors.New("import destination differs from both the original board and the prepared snapshot")
-		}
-	}
-	recorded, err := p.importAlreadyRecorded(pending.Record)
-	if err != nil {
-		return err
-	}
-	if recorded && !published {
-		return errors.New("recorded import is missing its published board")
-	}
-	backupExists, err := importDirectoryExists(p.root, backup)
-	if err != nil {
-		return err
-	}
-	if backupExists && !recorded {
-		_, digest, err := snapshotTree(backup)
-		if err != nil {
-			return err
-		}
-		if digest != pending.targetDigest() || (boardExists && !published) {
-			return errors.New("import backup conflicts with the publication intent")
-		}
-	}
-	stageExists, err := importDirectoryExists(p.root, staging)
-	if err != nil {
-		return err
-	}
-	if !published && !stageExists {
-		return errors.New("prepared import staging directory is missing")
-	}
-	if stageExists && !recorded {
-		_, digest, err := snapshotTree(staging)
-		if err != nil {
-			return err
-		}
-		if digest != pending.stagedDigest() {
-			return errors.New("prepared import staging digest changed")
-		}
-	}
-	if !published {
-		if !backupExists {
-			if !boardExists {
-				return errors.New("import lost its original board")
-			}
-			if err := os.Rename(p.board, backup); err != nil {
-				return err
-			}
-			if err := p.server.importCheckpoint("backup-renamed"); err != nil {
-				return err
-			}
-		}
-		if err := os.Rename(staging, p.board); err != nil {
-			return err
-		}
-		if err := p.server.importCheckpoint("published"); err != nil {
-			return err
-		}
-	}
-	if !recorded {
-		if err := writeJSON(p.root, importRecordPath(pending.Record.Snapshot), pending.Record); err != nil {
-			return err
-		}
-	}
-	if err := p.server.importCheckpoint("recorded"); err != nil {
-		return err
-	}
-	// A matching receipt and the published digest are enough to resume even
-	// if a crash left these directories only partly removed.
-	if err := removeImportDirectory(p.root, staging); err != nil {
-		return err
-	}
-	if err := removeImportDirectory(p.root, backup); err != nil {
-		return err
-	}
-	_, err = fs.RemoveRegularFileIfExists(p.root, filepath.Join(p.root, "control", "import-pending.json"))
-	return err
+	return p.executeImportPublication(pending, proj)
 }

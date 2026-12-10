@@ -15,6 +15,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/boardimport"
 )
 
 func (p *project) planImport(source, displaySource string, src treeScan, skipConflicts, uploaded bool) (importStage, error) {
@@ -47,7 +48,7 @@ func (p *project) planImportFiles(source, displaySource string, src treeScan, sk
 	// An earlier empty import may have left runtime files but no board
 	// records. Do not discard surviving evidence in an otherwise empty board.
 	persistent := slices.ContainsFunc(dst.files, func(path string) bool { return board.ImportRecord(path).Kind != "runtime" })
-	if len(targetView.Entries) == 0 && len(targetView.Problems) == 0 && !persistent {
+	if boardImportChooseMode(len(targetView.Entries) != 0, len(targetView.Problems) != 0, persistent) == boardimport.ImportModeDirectCopy {
 		return importStage{source: src, target: dst, sourceFiles: src.files}, nil
 	}
 	sourceView, err := board.InspectImportCards(source)
