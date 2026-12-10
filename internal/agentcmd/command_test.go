@@ -362,3 +362,124 @@ func TestAgentCheckAndDiscoveryProbe(t *testing.T) {
 		t.Fatalf("expected passed=false for missing executable: %+v", missRes)
 	}
 }
+
+func TestAgentShowStrictRoundTripPreservesEmptyArgSlices(t *testing.T) {
+	shareDir := t.TempDir()
+	agentsDir := filepath.Join(shareDir, "agents")
+	isolateAgentDirs(t, shareDir)
+
+	// Explicit empty resume: [] and review: [] (with review.stdin=instruction so empty review argv is valid).
+	srcJSON := `{
+  "schema_version": 2,
+  "name": "emptyargs",
+  "path": "emptyargs",
+  "args": {
+    "start": ["--model", "{model}"],
+    "resume": [],
+    "review": []
+  },
+  "session": { "mode": "none" },
+  "review": {
+    "cwd": "root",
+    "output_name": "out.txt",
+    "inspection": "read-only",
+    "stdin": "instruction",
+    "output": { "source": "stdout", "parse": "raw" }
+  }
+}`
+	writeCustomAgentDef(t, agentsDir, "emptyargs", srcJSON)
+	config.ReloadAgentDefinitions()
+
+	code, exported, errOut := runAgentCmd(t, "show", "emptyargs")
+	if code != 0 {
+		t.Fatalf("show emptyargs exit=%d, want 0; err=%s", code, errOut)
+	}
+	if !strings.Contains(exported, `"resume": []`) || !strings.Contains(exported, `"review": []`) {
+		t.Fatalf("exported JSON dropped explicit empty slices:\n%s", exported)
+	}
+
+	// Re-import the exported JSON under a new global file and verify strict loading succeeds.
+	reimported := strings.Replace(exported, `"name": "emptyargs"`, `"name": "emptyargs2"`, 1)
+	writeCustomAgentDef(t, agentsDir, "emptyargs2", reimported)
+	config.ReloadAgentDefinitions()
+
+	for _, rep := range config.AgentDefinitionInventory() {
+		if rep.Err != nil {
+			t.Fatalf("re-imported definition failed strict load: %s: %v", rep.Path, rep.Err)
+		}
+	}
+	def, ok := config.LookupAgent("emptyargs2")
+	if !ok {
+		t.Fatal("re-imported emptyargs2 not found in registry")
+	}
+	if def.Args.Resume == nil || len(def.Args.Resume) != 0 {
+		t.Fatalf("re-imported resume slice=%#v, want non-nil empty slice", def.Args.Resume)
+	}
+	if def.Args.Review == nil || len(def.Args.Review) != 0 {
+		t.Fatalf("re-imported review slice=%#v, want non-nil empty slice", def.Args.Review)
+	}
+}
+
+func TestAgentCheckReviewEscapedBracesMatchProduction(t *testing.T) {
+	shareDir := t.TempDir()
+	agentsDir := filepath.Join(shareDir, "agents")
+	helperDir := filepath.Join(agentsDir, "braceagent")
+	if err := os.MkdirAll(helperDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	buildHelperBinary(t, helperDir, "cli")
+	isolateAgentDirs(t, shareDir)
+
+	defJSON := `{
+  "schema_version": 2,
+  "name": "braceagent",
+  "path": "{def_dir}/braceagent/cli",
+  "args": {
+    "start": ["--model", "{model}"],
+    "review": ["--json", "{{\"role\":\"review\",\"model\":\"{model}\"}}", "--prompt", "{prompt_file:sys}", "{instruction}"]
+  },
+  "session": { "mode": "none" },
+  "review": {
+    "cwd": "root",
+    "output_name": "out.txt",
+    "inspection": "read-only",
+    "stdin": "none",
+    "env": {
+      "POLICY": "{{\"allow\":\"{root}\"}}"
+    },
+    "prompt_files": [
+      {
+        "name": "sys",
+        "path": "sys.md",
+        "template": "Role={role} literal={{\"ok\":true}}"
+      }
+    ],
+    "output": { "source": "stdout", "parse": "raw" }
+  }
+}`
+	writeCustomAgentDef(t, agentsDir, "braceagent", defJSON)
+	config.ReloadAgentDefinitions()
+
+	code, out, errOut := runAgentCmd(t, "check", "braceagent", "--json")
+	if code != 0 {
+		t.Fatalf("check braceagent --json exit=%d, want 0; out=%s; err=%s", code, out, errOut)
+	}
+	var res checkResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatalf("unmarshal check json: %v\n%s", err, out)
+	}
+	if !res.Passed {
+		t.Fatalf("expected passed=true: %+v", res)
+	}
+	wantArg := `{"role":"review","model":"example-model"}`
+	if len(res.Preview.ReviewArgs) < 2 || res.Preview.ReviewArgs[1] != wantArg {
+		t.Fatalf("review_args[1]=%q, want %q (full=%v)", res.Preview.ReviewArgs[1], wantArg, res.Preview.ReviewArgs)
+	}
+	if got := res.Preview.ReviewEnv["POLICY"]; !strings.HasPrefix(got, `{"allow":"`) || !strings.HasSuffix(got, `"}`) {
+		t.Fatalf("review_env[POLICY]=%q, want unescaped single braces", got)
+	}
+	wantPF := `Role=PMQA literal={"ok":true}`
+	if got := res.Preview.ReviewPromptFiles["sys"]; got != wantPF {
+		t.Fatalf("review_prompt_files[sys]=%q, want %q", got, wantPF)
+	}
+}

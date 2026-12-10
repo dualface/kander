@@ -67,7 +67,7 @@ describes the filter and matching rules.
 Renaming needs a terminal that reports when the agent can take input: a
 program-status launcher (herdr-core), where the pane reports the app the agent
 declares, or an agent-identity launcher (herdr, luvus), where the terminal
-recognizes the agent by its name or by the name of its dialect. The agent is
+recognizes the agent by its name. The agent is
 ready when that pane reports the agent idle or done. The composer text is
 never read for readiness: agents fill an empty composer with placeholder
 suggestions that change from session to session. On a container launcher
@@ -299,13 +299,13 @@ Each execution generation has an injection intent, decided once per launch:
 | `off` | `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0` |
 | `none` | nothing; the variable of the launching environment, if any, stays as it is |
 
-- A new start (`kander start`, a TUI start, a task group member, a start order the worker runs on the target host) and a takeover (`kander resume --agent claude`, always a new session) read the switch of the host that launches. `false` gives `off`, which turns Code Mode off whatever the shell or `~/.claude/settings.json` says. `true` gives `on` after Kander runs the resolved claude program (`agents.claude.path` when set) with `--version`: a version older than v2.1.323, output without a `major.minor.patch` version, or a failed run gives `off` and a warning that names the program and the version or the failure.
+- A new start (`kander start`, a TUI start, a task group member, a start order the worker runs on the target host) and a takeover (`kander resume --agent claude`, always a new session) read the switch of the host that launches. `false` gives `off`, which turns Code Mode off whatever the shell or `~/.claude/settings.json` says. `true` gives `on` after Kander runs the resolved claude program (from the active `claude` definition's `path`) with `--version`: a version older than v2.1.323, output without a `major.minor.patch` version, or a failed run gives `off` and a warning that names the program and the version or the failure.
 - A native resume (`kander resume` without `--agent`, including `--decision` and dispatch rounds) reuses the intent the previous generation recorded, without reading the switch and without a version check: a session started in Code Mode can only resume in Code Mode, and a session started without it resumes normally. A generation with no record (started before this setting existed, or whose record was lost) gives `none`.
 - A takeover by another agent, a custom agent included, records `none`, so the native resumes after it pass nothing.
 - The intent is decided before the claim and frozen in the value of the launch receipt together with the session id; the receipt key does not include it. A replay of the same launch after a crash uses the frozen intent and neither reads the switch nor probes the version again, and the recovery of a launch that crashed after its claim writes the frozen intent into the credential it rebuilds.
 - The credential of the execution (`executions/<namespace>/<task>/<execution>.json` in the client home) records the intent as `code_mode` before the agent starts; a failed save stops the launch. A rewrite of the credential that does not carry the field (lease renewal, delivery, the worker's other writes) keeps it.
 - The variable reaches the agent the way the execution identity does: the process environment of a direct start, an `env NAME=value` prefix in a POSIX terminal container, and the PowerShell assignments of a Windows terminal container.
-- Only the built-in `claude` executor takes part. Review (`--print`), Chat, orchestrator sessions, issue triage and result sessions, the local start without a server, other built-in agents, and custom agents, `dialect: claude` wrappers included (Kander cannot tell what such a wrapper runs), never get the variable from this setting.
+- Only the `claude` executor takes part. Review (`--print`), Chat, orchestrator sessions, issue triage and result sessions, the local start without a server, other built-in agents, and custom external agents never get the variable from this setting.
 
 The first time Code Mode is turned on for a Claude configuration directory (`~/.claude` or `CLAUDE_CONFIG_DIR`), Claude Code asks whether to turn it on, with "No, start without it" as the default. The built-in claude definition lists the dialog's "Yes, turn on Code Mode" among its `rename_delivery.blocked` rules, so on an observable terminal (herdr, herdr-core, luvus) the launch stops as blocked and the report gives the steps: with the same `CLAUDE_CONFIG_DIR`, run `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude` in a terminal, choose "Yes, turn on Code Mode", exit, then retry `kander start` for a new start or `kander resume` for a resume. Kander never answers the dialog. tmux and the direct launchers do no rename or blocked detection, so the dialog is not recognized there.
 

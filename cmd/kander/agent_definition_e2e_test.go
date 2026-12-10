@@ -19,9 +19,12 @@ import (
 const agentPluginHelperSource = `package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -68,6 +71,9 @@ func runMux(args []string) {
 		_ = os.WriteFile(filepath.Join(dir, "command"), []byte("fakeagent"), 0o600)
 		_ = os.WriteFile(filepath.Join(dir, "dead"), []byte("0"), 0o600)
 		_ = os.WriteFile(filepath.Join(dir, "output"), nil, 0o600)
+		if len(args) > 1 {
+			_ = os.WriteFile(filepath.Join(dir, "cwd"), []byte(args[1]), 0o600)
+		}
 		fmt.Printf("%s\t%s\n", w, p)
 	case "run":
 		if len(args) < 3 {
@@ -80,6 +86,19 @@ func runMux(args []string) {
 		}
 		_ = os.WriteFile(filepath.Join(dir, "launched"), []byte(args[2]), 0o600)
 		_ = os.WriteFile(filepath.Join(dir, "command"), []byte("fakeagent"), 0o600)
+		var cmd *exec.Cmd
+		if runtime.GOOS == "windows" {
+			cmd = exec.Command("cmd.exe", "/d", "/s", "/c", args[2])
+		} else {
+			cmd = exec.Command("sh", "-c", args[2])
+		}
+		if cwdBytes, err := os.ReadFile(filepath.Join(dir, "cwd")); err == nil && strings.TrimSpace(string(cwdBytes)) != "" {
+			cmd.Dir = strings.TrimSpace(string(cwdBytes))
+		}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			fmt.Fprintf(os.Stderr, "fakeagent child failed: %v\n%s\n", err, string(out))
+			os.Exit(1)
+		}
 	case "meta-set":
 		dir := paneDir(args[1])
 		_ = os.WriteFile(filepath.Join(dir, "marker"), []byte(args[2]), 0o600)
@@ -193,6 +212,41 @@ func runCLI(args []string) {
 		}
 		fmt.Println("Review complete.\n\n` + "```" + `kander-findings\n{\"status\":\"PASS\",\"findings\":[]}\n` + "```" + `")
 		return
+	}
+	runState := os.Getenv("FAKEAGENT_RUN_STATE")
+	if runState != "" {
+		rec := map[string]any{
+			"args": args,
+			"env": map[string]string{
+				"FAKEAGENT_MARKER":   os.Getenv("FAKEAGENT_MARKER"),
+				"FAKEAGENT_TASK":     os.Getenv("FAKEAGENT_TASK"),
+				"KANDER_AGENT":       os.Getenv("KANDER_AGENT"),
+				"KANDER_AGENT_BIN":   os.Getenv("KANDER_AGENT_BIN"),
+				"KANDER_LAUNCH_CWD":  os.Getenv("KANDER_LAUNCH_CWD"),
+				"KANDER_LAUNCH_KIND": os.Getenv("KANDER_LAUNCH_KIND"),
+				"KANDER_TASK_ID":     os.Getenv("KANDER_TASK_ID"),
+				"KANDER_SESSION_ID":  os.Getenv("KANDER_SESSION_ID"),
+			},
+		}
+		kind := "start"
+		for i := 0; i < len(args)-1; i++ {
+			switch args[i] {
+			case "--prompt-file":
+				pf := args[i+1]
+				data, err := os.ReadFile(pf)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "failed reading prompt_file %s: %v\n", pf, err)
+					os.Exit(7)
+				}
+				rec["prompt_file"] = pf
+				rec["prompt_content"] = string(data)
+			case "--resume":
+				kind = "resume"
+				rec["resume_id"] = args[i+1]
+			}
+		}
+		payload, _ := json.Marshal(rec)
+		_ = os.WriteFile(filepath.Join(runState, kind+"-record.json"), payload, 0o600)
 	}
 	fmt.Println("fakeagent ok")
 }
@@ -429,8 +483,10 @@ func TestAgentPluginLifecycleEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	discState := t.TempDir()
+	runState := t.TempDir()
 	t.Setenv("FAKEMUX_STATE", state)
 	t.Setenv("FAKEAGENT_DISCOVERY_STATE", discState)
+	t.Setenv("FAKEAGENT_RUN_STATE", runState)
 	for _, name := range []string{"TMUX", "TMUX_PANE", "HERDR_ENV"} {
 		t.Setenv(name, "")
 	}
@@ -567,19 +623,33 @@ func TestAgentPluginLifecycleEndToEnd(t *testing.T) {
 	if sessionField != "fakeagent fake-sess-001" {
 		t.Fatalf("SESSION=%q, want %q", sessionField, "fakeagent fake-sess-001")
 	}
-	launchedCmd, err := os.ReadFile(filepath.Join(state, "panes", "p1", "launched"))
-	if err != nil {
-		t.Fatal(err)
+	type childRunRecord struct {
+		Args          []string          `json:"args"`
+		Env           map[string]string `json:"env"`
+		PromptFile    string            `json:"prompt_file"`
+		PromptContent string            `json:"prompt_content"`
+		ResumeID      string            `json:"resume_id"`
 	}
-	if !strings.Contains(string(launchedCmd), "FAKEAGENT_MARKER") || !strings.Contains(string(launchedCmd), "--prompt-file") {
-		t.Fatalf("launched command missing env or --prompt-file: %s", string(launchedCmd))
+	startRaw, err := os.ReadFile(filepath.Join(runState, "start-record.json"))
+	if err != nil {
+		t.Fatalf("fakeagent child did not execute on start: %v", err)
+	}
+	var startRec childRunRecord
+	if err := json.Unmarshal(startRaw, &startRec); err != nil {
+		t.Fatalf("unmarshal start-record.json: %v", err)
+	}
+	if startRec.Env["FAKEAGENT_MARKER"] != "plugin-env-ok" || startRec.Env["FAKEAGENT_TASK"] != id || startRec.Env["KANDER_AGENT"] != "fakeagent" || startRec.Env["KANDER_TASK_ID"] != id {
+		t.Fatalf("child start env mismatch: %+v", startRec.Env)
+	}
+	if startRec.PromptFile == "" || !strings.Contains(startRec.PromptContent, id) {
+		t.Fatalf("child start prompt_file=%q content missing task id %q: %q", startRec.PromptFile, id, startRec.PromptContent)
 	}
 	discLog, err := os.ReadFile(filepath.Join(discState, "discovery.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(discLog), "phase=snapshot") || !strings.Contains(string(discLog), "phase=scan prompt_file=") {
-		t.Fatalf("discovery log missing snapshot->scan with prompt_file:\n%s", string(discLog))
+	if !strings.Contains(string(discLog), "phase=snapshot") || !strings.Contains(string(discLog), "phase=scan prompt_file="+startRec.PromptFile) {
+		t.Fatalf("discovery log missing snapshot->scan with exact prompt_file %s:\n%s", startRec.PromptFile, string(discLog))
 	}
 
 	// Simulate pane stop so resume opens a new pane with --resume fake-sess-001.
@@ -591,12 +661,16 @@ func TestAgentPluginLifecycleEndToEnd(t *testing.T) {
 		return err == nil && task.Claim.Observation != nil && task.Claim.Observation.Status == "stopped"
 	})
 	runKander(t, "resume", "--launcher", "fakemux", "--timeout", "61", "--message", "continue work", id).require(t, "resume fakeagent")
-	resumedCmd, err := os.ReadFile(filepath.Join(state, "panes", "p2", "launched"))
+	resumeRaw, err := os.ReadFile(filepath.Join(runState, "resume-record.json"))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("fakeagent child did not execute on resume: %v", err)
 	}
-	if !strings.Contains(string(resumedCmd), "--resume") || !strings.Contains(string(resumedCmd), "fake-sess-001") {
-		t.Fatalf("resumed command missing --resume fake-sess-001: %s", string(resumedCmd))
+	var resumeRec childRunRecord
+	if err := json.Unmarshal(resumeRaw, &resumeRec); err != nil {
+		t.Fatalf("unmarshal resume-record.json: %v", err)
+	}
+	if resumeRec.ResumeID != "fake-sess-001" || resumeRec.Env["FAKEAGENT_MARKER"] != "plugin-env-ok" || resumeRec.Env["KANDER_SESSION_ID"] != "fake-sess-001" {
+		t.Fatalf("child resume record mismatch: %+v", resumeRec)
 	}
 
 	// Standalone review using fakeagent (verifies review-contract.md has last-message-output).

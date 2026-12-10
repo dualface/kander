@@ -53,7 +53,7 @@ An agent definition is a standalone Schema v2 JSON file that declares how Kander
 Argv templates are expanded in a single non-recursive pass directly into process argv arrays (never via a shell). An element referencing an empty placeholder (other than `{session=}`) is dropped together with its immediately preceding literal flag.
 
 - `args.start` / `args.resume` placeholders: `{model}`, `{effort}`, `{session}`, `{session=}`, `{session_settings}`, `{cwd}`, `{task_id}`, `{def_dir}`, `{prompt}`, `{prompt_file}`.
-- When `args.start` or `args.resume` references `{prompt_file}`, Kander writes the launch instruction to a private UTF-8 temporary file under `<client home>/launch-prompts/` and passes its path via `{prompt_file}` and `KANDER_PROMPT_FILE` (instead of appending the instruction as an extra trailing argument).
+- When `args.start` or `args.resume` references `{prompt_file}`, Kander writes the launch instruction to a private UTF-8 temporary file under `<client home>/launch-prompts/` and passes its path via `{prompt_file}` in the argv template (instead of appending the instruction as an extra trailing argument). When `session.mode` is `"discovered"`, the same prompt file path is also passed to `session.discovery.command` via `KANDER_PROMPT_FILE` and `{prompt_file}`.
 - `args.review` placeholders: `{model}`, `{effort}`, `{root}`, `{runtime}`, `{home}`, `{output}`, `{prompt_file}`, `{instruction}`, `{rules_dir}`, `{def_dir}`, and `{prompt_file:<name>}` for declared `review.prompt_files`.
 - `review.last_message_report: true` adds the `last-message-output` contract to `review-contract.md` when the reviewer's final message is the complete report.
 
@@ -79,21 +79,35 @@ When a terminal reports a session file path instead of a raw session ID, `sessio
 
 ## Wrapper Script Contract (`KANDER_*`)
 
-External `session.allocate.command` and `session.discovery.command` scripts (as well as wrapper binaries referenced via `{def_dir}/...`) are invoked directly with no shell. Kander passes the following standard environment variables:
+Agent launches and helper commands (`session.allocate.command` and `session.discovery.command`, including binaries referenced via `{def_dir}/...`) are invoked directly with no shell. Kander passes environment variables and argument placeholders strictly by consumer:
+
+### Main Agent Launch (`start` / `resume`)
+
+Environment variables injected after `def.Env` (taking precedence over `def.Env`):
 
 | Variable | Description |
 | --- | --- |
 | `KANDER_AGENT` | Agent name |
 | `KANDER_AGENT_BIN` | Resolved path to the agent executable |
 | `KANDER_LAUNCH_CWD` | Working directory of the launch (worktree or project directory) |
-| `KANDER_TASK_ID` | Task card ID (empty for non-card launches or `kander agent check`) |
-| `KANDER_LAUNCH_KIND` | Launch kind (`card`, `triage`, `orchestrate`, `chat`, `check`) |
-| `KANDER_SESSION_ID` | Known session ID if already allocated/generated |
-| `KANDER_DISCOVERY_PHASE` | Discovery phase: `snapshot` (pre-launch or `agent check --probe-discovery`) or `scan` (post-launch polling) |
-| `KANDER_LAUNCH_START` | RFC 3339 UTC timestamp recorded immediately before launching the agent |
-| `KANDER_PROMPT_FILE` | Absolute path to the launch prompt file when `{prompt_file}` or discovery binding is active |
+| `KANDER_TASK_ID` | Task card ID (empty for non-card launches) |
+| `KANDER_LAUNCH_KIND` | Launch kind (`card`, `triage`, `orchestrate`, `chat`) |
+| `KANDER_SESSION_ID` | Known session ID if already allocated/generated (empty before discovery) |
 
-Discovery and allocation command arguments (`command[1:]`) also support single-pass placeholders: `{cwd}`, `{task_id}`, `{agent}`, `{phase}`, `{launch_start}`, `{prompt_file}`, and `{def_dir}`.
+(`KANDER_DISCOVERY_PHASE`, `KANDER_LAUNCH_START`, and `KANDER_PROMPT_FILE` are **not** passed to the main agent process; main launches receive the prompt file path through `{prompt_file}` in `args.start` / `args.resume`.)
+
+### Session Allocation (`session.allocate.command`)
+
+- **Environment**: `KANDER_AGENT`, `KANDER_AGENT_BIN`, `KANDER_LAUNCH_CWD`, `KANDER_TASK_ID`, `KANDER_LAUNCH_KIND`.
+- **`command[1:]` placeholders**: `{cwd}`, `{task_id}`, `{model}`, `{effort}`, `{agent}`, `{def_dir}`.
+
+### Session Discovery (`session.discovery.command`)
+
+- **Environment**: `KANDER_AGENT`, `KANDER_AGENT_BIN`, `KANDER_LAUNCH_CWD`, `KANDER_TASK_ID`, `KANDER_LAUNCH_KIND` (`check` during `kander agent check --probe-discovery`), plus:
+  - `KANDER_DISCOVERY_PHASE`: `snapshot` (pre-launch or `kander agent check --probe-discovery`) or `scan` (post-launch polling)
+  - `KANDER_LAUNCH_START`: RFC 3339 UTC timestamp recorded immediately before launching the agent (empty during `snapshot`)
+  - `KANDER_PROMPT_FILE`: Absolute path to the launch prompt file during `scan` when a prompt file is active (empty during `snapshot`)
+- **`command[1:]` placeholders**: `{cwd}`, `{task_id}`, `{agent}`, `{phase}`, `{launch_start}`, `{prompt_file}`, `{def_dir}`.
 
 ## Program Status (OSC 7501)
 

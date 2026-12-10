@@ -300,9 +300,21 @@ func checkTemplatesStep(def config.AgentDefinition, cwd string, agentProg *proce
 		for _, pf := range def.Review.PromptFiles {
 			reviewVals["prompt_file:"+pf.Name] = "<runtime>/" + pf.Path
 		}
-		preview.ReviewArgs = config.ExpandHelperArgs(def.Args.Review, reviewVals)
+		reviewArgs, err := process.ExpandArgvOmitEmpty(def.Args.Review, reviewVals, config.ReviewArgvPlaceholders(def.Review.PromptFiles))
+		if err != nil {
+			return checkStep{Name: "templates", Status: "fail", Detail: fmt.Sprintf("args.review: %v", err)}, preview
+		}
+		preview.ReviewArgs = reviewArgs
 		if len(def.Review.Env) > 0 {
-			preview.ReviewEnv = expandStringMap(def.Review.Env, reviewVals)
+			envPlaceholders := config.ReviewEnvPlaceholders()
+			preview.ReviewEnv = make(map[string]string, len(def.Review.Env))
+			for _, k := range slices.Sorted(maps.Keys(def.Review.Env)) {
+				expanded, expErr := process.ExpandTemplate(def.Review.Env[k], reviewVals, envPlaceholders)
+				if expErr != nil {
+					return checkStep{Name: "templates", Status: "fail", Detail: fmt.Sprintf("review.env.%s: %v", k, expErr)}, preview
+				}
+				preview.ReviewEnv[k] = expanded
+			}
 		}
 		if len(def.Review.PromptFiles) > 0 {
 			pfVals := map[string]string{
@@ -314,9 +326,14 @@ func checkTemplatesStep(def config.AgentDefinition, cwd string, agentProg *proce
 				"runtime":         "<runtime>",
 				"output":          "<runtime>/" + def.Review.OutputName,
 			}
+			pfPlaceholders := config.ReviewPromptFilePlaceholders()
 			preview.ReviewPromptFiles = make(map[string]string, len(def.Review.PromptFiles))
 			for _, pf := range def.Review.PromptFiles {
-				preview.ReviewPromptFiles[pf.Name] = expandSinglePass(pf.Template, pfVals)
+				expanded, expErr := process.ExpandTemplate(pf.Template, pfVals, pfPlaceholders)
+				if expErr != nil {
+					return checkStep{Name: "templates", Status: "fail", Detail: fmt.Sprintf("review.prompt_files.%s: %v", pf.Name, expErr)}, preview
+				}
+				preview.ReviewPromptFiles[pf.Name] = expanded
 			}
 		}
 		parts = append(parts, "review")
@@ -327,22 +344,6 @@ func checkTemplatesStep(def config.AgentDefinition, cwd string, agentProg *proce
 		Status: "pass",
 		Detail: config.Text("agent.check_templates_ok", strings.Join(parts, ", ")),
 	}, preview
-}
-
-func expandSinglePass(template string, values map[string]string) string {
-	pairs := make([]string, 0, len(values)*2)
-	for k, v := range values {
-		pairs = append(pairs, "{"+k+"}", v)
-	}
-	return strings.NewReplacer(pairs...).Replace(template)
-}
-
-func expandStringMap(template, values map[string]string) map[string]string {
-	out := make(map[string]string, len(template))
-	for k, raw := range template {
-		out[k] = expandSinglePass(raw, values)
-	}
-	return out
 }
 
 func checkDiscoveryProbeStep(def config.AgentDefinition, cwd string, agentProg *process.AgentProgram) checkStep {
