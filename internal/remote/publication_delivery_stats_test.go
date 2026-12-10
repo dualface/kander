@@ -103,35 +103,53 @@ func TestMaterialIdentityExcludesDeliveryStats(t *testing.T) {
 	}
 }
 
-// P2: After a joint publication is published, rerunning with different or
-// missing delivery_stats finds the completed publication via
-// completedReviewPublication without creating a new publication.
-func TestCompletedReviewPublicationFindsPublishedAcrossDeliveryStatsChanges(t *testing.T) {
+// P2: Through ReviewAuthority (the actual decision entry point), rerunning
+// review-plan or review-extend-plan with different or missing delivery_stats
+// finds an already-published joint publication without issuing any POST or
+// requiring re-confirmation, and freezePublicationMaterial keeps the first
+// frozen payload (including when the first measurement failed and omitted
+// delivery_stats).
+func TestReviewAuthorityReusesPublishedAndFrozenMaterialAcrossDeliveryStats(t *testing.T) {
 	base := strings.Repeat("a", 40)
 	target := strings.Repeat("b", 40)
-	firstRaw := json.RawMessage(`{"plan_id":"p1","batches":[{"batch_id":"b1","base":"` + base + `","target_commit":"` + target + `","delivery_stats":{"schema":1,"base":"` + base + `","target":"` + target + `","changed_files":5,"markdown_files":1,"generated_files":0,"counted_files":4,"added_lines":10,"deleted_lines":2}}]}`)
-	secondRaw := json.RawMessage(`{"plan_id":"p1","batches":[{"batch_id":"b1","base":"` + base + `","target_commit":"` + target + `","delivery_stats":{"schema":1,"base":"` + base + `","target":"` + target + `","changed_files":9,"markdown_files":0,"generated_files":0,"counted_files":9,"added_lines":99,"deleted_lines":11}}]}`)
-	missingRaw := json.RawMessage(`{"plan_id":"p1","batches":[{"batch_id":"b1","base":"` + base + `","target_commit":"` + target + `"}]}`)
+	tasks := []string{"20261208-task-a", "20261208-task-b"}
 
-	const pubID = "pub-dstats-1"
+	planFirst := json.RawMessage(`{"cwd":"project:proj","plan_id":"p1","batches":[{"batch_id":"b1","base":"` + base + `","target_commit":"` + target + `","delivery_stats":{"schema":1,"base":"` + base + `","target":"` + target + `","changed_files":5,"markdown_files":1,"generated_files":0,"counted_files":4,"added_lines":10,"deleted_lines":2}}]}`)
+	planSecond := json.RawMessage(`{"cwd":"project:proj","plan_id":"p1","batches":[{"batch_id":"b1","base":"` + base + `","target_commit":"` + target + `","delivery_stats":{"schema":1,"base":"` + base + `","target":"` + target + `","changed_files":9,"markdown_files":0,"generated_files":0,"counted_files":9,"added_lines":99,"deleted_lines":11}}]}`)
+	planMissing := json.RawMessage(`{"cwd":"project:proj","plan_id":"p1","batches":[{"batch_id":"b1","base":"` + base + `","target_commit":"` + target + `"}]}`)
+
+	extFirst := json.RawMessage(`{"plan_id":"p1","expected_revision":1,"batch":{"batch_id":"b2","base":"` + base + `","target_commit":"` + target + `","delivery_stats":{"schema":1,"base":"` + base + `","target":"` + target + `","changed_files":3,"markdown_files":0,"generated_files":0,"counted_files":3,"added_lines":20,"deleted_lines":5}}}`)
+	extSecond := json.RawMessage(`{"plan_id":"p1","expected_revision":1,"batch":{"batch_id":"b2","base":"` + base + `","target_commit":"` + target + `","delivery_stats":{"schema":1,"base":"` + base + `","target":"` + target + `","changed_files":8,"markdown_files":1,"generated_files":0,"counted_files":7,"added_lines":70,"deleted_lines":15}}}`)
+
+	const planPubID = "pub-dstats-plan"
+	const extPubID = "pub-dstats-ext"
 	postCount := 0
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 		if r.Method == http.MethodPost {
 			postCount++
-			http.Error(w, "unexpected POST", http.StatusInternalServerError)
+			http.Error(w, "unexpected POST "+r.URL.Path, http.StatusInternalServerError)
 			return
 		}
 		switch r.URL.Path {
 		case "/api/v1/version":
 			_ = json.NewEncoder(w).Encode(api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "test"})
-		case "/api/v1/projects/proj/publications/" + pubID:
+		case "/api/v1/projects/proj/publications/" + planPubID:
 			_ = json.NewEncoder(w).Encode(api.Publication{
 				PublicationPrepare: api.PublicationPrepare{
-					ID:        pubID,
+					ID:        planPubID,
 					Operation: "review-plan",
-					Payload:   firstRaw,
+					Payload:   planFirst,
+				},
+				Status: "published",
+			})
+		case "/api/v1/projects/proj/publications/" + extPubID:
+			_ = json.NewEncoder(w).Encode(api.Publication{
+				PublicationPrepare: api.PublicationPrepare{
+					ID:        extPubID,
+					Operation: "review-extend-plan",
+					Payload:   extFirst,
 				},
 				Status: "published",
 			})
@@ -156,32 +174,76 @@ func TestCompletedReviewPublicationFindsPublishedAcrossDeliveryStatsChanges(t *t
 		Project:   c.Project("proj"),
 	}
 
-	replayKey := "20261208-task-a"
-	if _, err := s.publicationHistory("review-plan", replayKey, firstRaw, pubID); err != nil {
+	// Record published joint publications for both operations (keyed by operation,
+	// matching ReviewAuthority's replay key).
+	if _, err := s.publicationHistory("review-plan", "review-plan", planFirst, planPubID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.publicationHistory("review-extend-plan", "review-extend-plan", extFirst, extPubID); err != nil {
 		t.Fatal(err)
 	}
 
+	// Call ReviewAuthority (not the read-only helper) with different/missing stats.
 	for _, tc := range []struct {
-		name string
-		raw  json.RawMessage
+		name    string
+		op      string
+		payload json.RawMessage
+		wantID  string
+		wantRaw json.RawMessage
 	}{
-		{"different delivery_stats", secondRaw},
-		{"missing delivery_stats", missingRaw},
+		{"review-plan different stats", "review-plan", planSecond, planPubID, planFirst},
+		{"review-plan missing stats", "review-plan", planMissing, planPubID, planFirst},
+		{"review-extend-plan different stats", "review-extend-plan", extSecond, extPubID, extFirst},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			proof, pub, err := s.completedReviewPublication(t.Context(), "review-plan", replayKey, tc.raw, "")
+			proof, err := s.ReviewAuthority(t.Context(), tc.op, tc.payload, tasks)
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("ReviewAuthority(%s): %v", tc.name, err)
 			}
-			if proof == nil || proof.PublicationID != pubID {
-				t.Fatalf("proof = %+v, want publication %s", proof, pubID)
+			if proof == nil || proof.PublicationID != tc.wantID {
+				t.Fatalf("proof = %+v, want publication %s", proof, tc.wantID)
 			}
-			if pub.ID != pubID || !bytes.Equal(pub.Payload, firstRaw) {
-				t.Fatalf("pub = %+v, want original payload", pub)
+			if !bytes.Equal(proof.PublicationPayload, tc.wantRaw) {
+				t.Fatalf("payload = %s, want original %s", proof.PublicationPayload, tc.wantRaw)
 			}
 		})
 	}
 	if postCount != 0 {
-		t.Fatalf("expected no new publication POSTs, got %d", postCount)
+		t.Fatalf("ReviewAuthority issued %d POSTs when published publication existed", postCount)
 	}
+
+	// Pending publication material freeze: first frozen payload wins, both when
+	// first run had delivery_stats and when first run failed measurement (no stats).
+	members := []api.PublicationMember{
+		{TaskID: tasks[0], Revision: 1, Generation: 1},
+		{TaskID: tasks[1], Revision: 1, Generation: 1},
+	}
+	t.Run("freeze keeps first measured payload", func(t *testing.T) {
+		fs := &Session{Home: t.TempDir(), ServerURL: ts.URL, Info: api.Project{ID: "proj"}}
+		frozen1, err := fs.freezePublicationMaterial("review-plan", planFirst, members)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frozen2, err := fs.freezePublicationMaterial("review-plan", planSecond, members)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(frozen1, planFirst) || !bytes.Equal(frozen2, planFirst) {
+			t.Fatalf("frozen payloads = %s / %s, want %s", frozen1, frozen2, planFirst)
+		}
+	})
+	t.Run("freeze keeps first unmeasured payload when measurement failed", func(t *testing.T) {
+		fs := &Session{Home: t.TempDir(), ServerURL: ts.URL, Info: api.Project{ID: "proj"}}
+		frozen1, err := fs.freezePublicationMaterial("review-plan", planMissing, members)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frozen2, err := fs.freezePublicationMaterial("review-plan", planSecond, members)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(frozen1, planMissing) || !bytes.Equal(frozen2, planMissing) {
+			t.Fatalf("frozen payloads = %s / %s, want %s", frozen1, frozen2, planMissing)
+		}
+	})
 }

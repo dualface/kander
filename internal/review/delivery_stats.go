@@ -3,8 +3,10 @@ package review
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,17 +20,17 @@ import (
 )
 
 const (
-	deliveryStatsProtocol    = 9
-	deliveryStatsNoticeCode  = "review_delivery_stats"
-	deliveryStatsStdoutLimit = 16 << 20
-	deliveryStatsStderrLimit = 64 << 10
-	deliveryStatsWaitDelay   = 2 * time.Second
+	deliveryStatsProtocol   = 9
+	deliveryStatsNoticeCode = "review_delivery_stats"
+	deliveryStatsWaitDelay  = 2 * time.Second
 )
 
 var (
-	deliveryStatsBudget         = 30 * time.Second
-	errDeliveryStatsOutputLimit = errors.New("git output limit exceeded")
-	errDeliveryStatsTimeout     = errors.New("git command deadline exceeded")
+	deliveryStatsStdoutLimit    int64 = 16 << 20
+	deliveryStatsStderrLimit    int64 = 64 << 10
+	deliveryStatsBudget               = 30 * time.Second
+	errDeliveryStatsOutputLimit       = errors.New("git output limit exceeded")
+	errDeliveryStatsTimeout           = errors.New("git command deadline exceeded")
 )
 
 type deliveryStatsGitExec func(ctx context.Context, cwd string, env []string, stdin []byte, args ...string) (stdout, stderr []byte, code int, err error)
@@ -388,4 +390,48 @@ func attachExtensionDeliveryStats(ctx context.Context, cwd string, plan board.Re
 		return
 	}
 	x.Batch.DeliveryStats = &stats
+}
+
+func readPlanArchiveJSON(path string, value *board.ReviewPlan) error {
+	return readArchiveJSONWithoutDeliveryStats(path, true, value)
+}
+
+func readExtensionArchiveJSON(path string, value *board.ReviewPlanExtension) error {
+	return readArchiveJSONWithoutDeliveryStats(path, false, value)
+}
+
+// readArchiveJSONWithoutDeliveryStats strips any caller-supplied delivery_stats
+// before strict decoding so malformed input values are replaced by client
+// measurement instead of failing JSON unmarshaling.
+func readArchiveJSONWithoutDeliveryStats(path string, isPlan bool, value any) error {
+	if !filepath.IsAbs(path) {
+		return archiveError("absolute JSON file path required")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var root map[string]any
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&root); err == nil && root != nil {
+		if isPlan {
+			if batches, ok := root["batches"].([]any); ok {
+				for _, item := range batches {
+					if batch, ok := item.(map[string]any); ok {
+						delete(batch, "delivery_stats")
+					}
+				}
+			}
+		} else if batch, ok := root["batch"].(map[string]any); ok {
+			delete(batch, "delivery_stats")
+		}
+		var trailing any
+		if errors.Is(dec.Decode(&trailing), io.EOF) {
+			if cleaned, err := json.Marshal(root); err == nil {
+				data = cleaned
+			}
+		}
+	}
+	return board.DecodeReviewJSON(data, value)
 }

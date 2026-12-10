@@ -309,14 +309,12 @@ func TestMeasureDeliveryStatsFailureModes(t *testing.T) {
 	})
 
 	t.Run("output limit exceeded", func(t *testing.T) {
-		oldExec := runDeliveryStatsGit
-		t.Cleanup(func() { runDeliveryStatsGit = oldExec })
-		runDeliveryStatsGit = func(context.Context, string, []string, []byte, ...string) ([]byte, []byte, int, error) {
-			return nil, nil, 0, errDeliveryStatsOutputLimit
-		}
+		oldLimit := deliveryStatsStdoutLimit
+		t.Cleanup(func() { deliveryStatsStdoutLimit = oldLimit })
+		deliveryStatsStdoutLimit = 8
 		_, err := measureDeliveryStats(t.Context(), repo, base, target)
 		if !errors.Is(err, errDeliveryStatsOutputLimit) {
-			t.Fatalf("expected output limit error, got %v", err)
+			t.Fatalf("expected output limit error from real limitedBuffer, got %v", err)
 		}
 	})
 
@@ -382,15 +380,24 @@ func TestLocalPlanAndExtendCumulativeAndInputReplaced(t *testing.T) {
 		ChangedFiles: 999, CountedFiles: 999,
 	}
 	planFile := filepath.Join(t.TempDir(), "plan.json")
-	planPayload := board.ReviewPlan{
-		Schema: 1, PlanID: "plan-cum", Author: "codex", Basis: "test", CWD: repo, ReportLanguage: "en",
-		TaskIDs: []string{cardID},
-		Batches: []board.ReviewPlanBatch{
-			{BatchID: "b1", TaskIDs: []string{cardID}, Base: base, TargetCommit: c1, Requirements: reqs, DeliveryStats: &fake},
-			{BatchID: "b2", PreviousBatchID: "b1", TaskIDs: []string{cardID}, Base: c1, TargetCommit: c2, Requirements: reqs},
+	// Include malformed delivery_stats (negative counted_files) in the input file
+	// to prove CLI parsing strips it before strict decoding and replaces it with
+	// the measured value.
+	rawPlan := map[string]any{
+		"schema": 1, "plan_id": "plan-cum", "author": "codex", "basis": "test", "cwd": repo, "report_language": "en",
+		"task_ids": []string{cardID},
+		"batches": []map[string]any{
+			{
+				"batch_id": "b1", "task_ids": []string{cardID}, "base": base, "target_commit": c1, "requirements": reqs,
+				"delivery_stats": map[string]any{"schema": 1, "base": base, "target": c1, "counted_files": -1},
+			},
+			{
+				"batch_id": "b2", "previous_batch_id": "b1", "task_ids": []string{cardID}, "base": c1, "target_commit": c2, "requirements": reqs,
+				"delivery_stats": fake,
+			},
 		},
 	}
-	data, err := json.Marshal(planPayload)
+	data, err := json.Marshal(rawPlan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,14 +450,15 @@ func TestLocalPlanAndExtendCumulativeAndInputReplaced(t *testing.T) {
 	writeRepoFile(t, repo, "c.go", []byte("package p\nvar c = 3\n"))
 	c3 := commitAll(t, repo, "c3")
 	extFile := filepath.Join(t.TempDir(), "extend.json")
-	extPayload := board.ReviewPlanExtension{
-		PlanID: "plan-cum", ExpectedRevision: 1, Author: "codex", Basis: "extend",
-		Batch: &board.ReviewPlanBatch{
-			BatchID: "b3", PreviousBatchID: "b2", TaskIDs: []string{cardID},
-			Base: c2, TargetCommit: c3, Requirements: reqs, DeliveryStats: &fake,
+	rawExt := map[string]any{
+		"plan_id": "plan-cum", "expected_revision": 1, "author": "codex", "basis": "extend",
+		"batch": map[string]any{
+			"batch_id": "b3", "previous_batch_id": "b2", "task_ids": []string{cardID},
+			"base": c2, "target_commit": c3, "requirements": reqs,
+			"delivery_stats": map[string]any{"schema": 1, "counted_files": -1},
 		},
 	}
-	ed, _ := json.Marshal(extPayload)
+	ed, _ := json.Marshal(rawExt)
 	if err := os.WriteFile(extFile, ed, 0o644); err != nil {
 		t.Fatal(err)
 	}

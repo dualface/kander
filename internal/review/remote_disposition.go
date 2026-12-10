@@ -76,7 +76,7 @@ func runRemoteDisposition(cfg *config.Config, args []string) int {
 
 	case "plan":
 		var p board.ReviewPlan
-		if err = readArchiveJSON(input, &p); err == nil {
+		if err = readPlanArchiveJSON(input, &p); err == nil {
 			if !filepath.IsAbs(p.CWD) || !board.SameReviewCWD(canonicalEvidenceCWD(p.CWD), cwd) {
 				err = archiveError("plan CWD mismatch")
 			} else {
@@ -221,7 +221,7 @@ func remoteEvidenceAction(ctx context.Context, session *remote.Session, cwd, act
 	switch action {
 	case "extend-plan":
 		var request board.ReviewPlanExtension
-		if err := readArchiveJSON(input, &request); err != nil {
+		if err := readExtensionArchiveJSON(input, &request); err != nil {
 			return nil, err
 		}
 		var plan board.ReviewPlan

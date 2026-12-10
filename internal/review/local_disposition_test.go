@@ -54,7 +54,7 @@ func runLocalDisposition(_ *config.Config, args []string) int {
 	switch action {
 	case "plan":
 		var p board.ReviewPlan
-		if err = readArchiveJSON(input, &p); err == nil {
+		if err = readPlanArchiveJSON(input, &p); err == nil {
 			if !filepath.IsAbs(p.CWD) || !board.SameReviewCWD(canonicalEvidenceCWD(p.CWD), cwd) {
 				err = archiveError("plan CWD mismatch")
 			} else {
@@ -92,7 +92,7 @@ func runLocalDisposition(_ *config.Config, args []string) int {
 		result = map[string]string{"batch_id": x.BatchID}
 	case "extend-plan":
 		var x board.ReviewPlanExtension
-		if err = readArchiveJSON(input, &x); err == nil {
+		if err = readExtensionArchiveJSON(input, &x); err == nil {
 			err = verifyPlanCWD(root, x.PlanID, cwd)
 			if err == nil && x.ResolveBatch != nil {
 				err = resolveBatchWithGit(root, cwd, x)

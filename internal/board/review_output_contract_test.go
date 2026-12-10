@@ -43,10 +43,11 @@ var reviewOutputObjects = []struct {
 }
 
 // Fields of a type that the line of its object does not define as a field:
-// - ReviewRun.Abandonment: an abandoned run is listed in abandoned_runs and never in runs, so no
-//   run of a view has it; the contract describes it in a sentence about the stored run record.
-// - ReviewBatch.DeliveryStats: stored on the batch record only and omitted from aggregate.batch
-//   and close.view.batch so older clients compute the same view_hash.
+//   - ReviewRun.Abandonment: an abandoned run is listed in abandoned_runs and never in runs, so no
+//     run of a view has it; the contract describes it in a sentence about the stored run record.
+//   - ReviewBatch.DeliveryStats: stored on the batch record only and omitted from aggregate.batch
+//     and close.view.batch so older clients compute the same view_hash.
+//
 // The placement tests below check both sentences. A missing field of any other object still fails.
 var reviewOutputUndefinedFields = map[string]bool{
 	"ReviewRun.Abandonment":     true,

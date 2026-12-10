@@ -309,9 +309,68 @@ func TestRemoteDeliveryStatsOlderServerProtocolGate(t *testing.T) {
 		t.Fatalf("wire body to protocol 8 server must omit delivery_stats: %s", planBody)
 	}
 
+	// Close s2-b1 and verify extend-plan WITH a Git batch against protocol 8
+	// also skips measurement, omits delivery_stats on the wire, and emits one notice.
+	gitRepo(t, env.repo, "checkout", "-q", env.c1)
+	b1 := env.readBatch(t, "s2-b1")
+	code, aggOut, errText := captureRun(t, []string{"--json", "aggregate", env.repo, "s2-b1"})
+	if code != 0 {
+		t.Fatalf("aggregate failed (%d): %s %s", code, aggOut, errText)
+	}
+	var aggResp struct {
+		ViewHash string `json:"view_hash"`
+	}
+	if err := json.Unmarshal([]byte(aggOut), &aggResp); err != nil {
+		t.Fatal(err)
+	}
+	closeFile := env.writeJSON(t, "close-s2.json", board.ReviewCloseRequest{
+		BatchID: "s2-b1", ExpectedRevision: b1.Revision, ViewHash: aggResp.ViewHash, Author: "codex",
+		Roles: map[string]board.ReviewRoleConclusion{}, ResolvedFailures: map[string]string{}, Opinions: []board.ReviewOpinion{},
+	})
+	code, out, errText = captureRun(t, []string{"--json", "close", env.repo, closeFile})
+	if code != 0 {
+		t.Fatalf("close s2-b1 failed (%d): %s %s", code, out, errText)
+	}
+	extFile := env.writeJSON(t, "extend-old.json", board.ReviewPlanExtension{
+		PlanID: "plan-s2", ExpectedRevision: 1, Author: "codex", Basis: "s2 extend",
+		Batch: &board.ReviewPlanBatch{
+			BatchID: "s2-b2", PreviousBatchID: "s2-b1", TaskIDs: []string{env.task},
+			Base: env.c1, TargetCommit: env.c2, Requirements: reqs,
+		},
+	})
+	code, out, errText = captureRun(t, []string{"--json", "extend-plan", env.repo, extFile})
+	if code != 0 {
+		t.Fatalf("extend-plan against protocol 8 failed (%d): stdout=%s stderr=%s", code, out, errText)
+	}
+	if gitCalls != 0 {
+		t.Fatalf("expected 0 git calls after extend-plan against protocol 8, got %d", gitCalls)
+	}
+	resp.Notices = nil
+	if err := json.Unmarshal([]byte(out), &resp); err != nil {
+		t.Fatalf("unmarshal extend stdout %q: %v", out, err)
+	}
+	dsNotices = nil
+	for _, n := range resp.Notices {
+		if n.Code == deliveryStatsNoticeCode {
+			dsNotices = append(dsNotices, n.Message)
+		}
+	}
+	if len(dsNotices) != 1 {
+		t.Fatalf("expected 1 %s notice on extend-plan against protocol 8, got %+v", deliveryStatsNoticeCode, resp.Notices)
+	}
+	env.mu.Lock()
+	extBody := env.bodies["/api/v1/projects/"+env.session.Info.ID+"/reviews/actions/extend-plan"]
+	env.mu.Unlock()
+	if bytes.Contains(extBody, []byte("delivery_stats")) {
+		t.Fatalf("extend-plan wire body to protocol 8 server must omit delivery_stats: %s", extBody)
+	}
+	if b2 := env.readBatch(t, "s2-b2"); b2.DeliveryStats != nil {
+		t.Fatalf("s2-b2 delivery_stats = %+v, want nil", b2.DeliveryStats)
+	}
+
 	// Seal without batch must emit no review_delivery_stats notice.
 	sealFile := env.writeJSON(t, "seal-old.json", board.ReviewPlanExtension{
-		PlanID: "plan-s2", ExpectedRevision: 1, Author: "codex", Basis: "seal", Seal: true,
+		PlanID: "plan-s2", ExpectedRevision: 2, Author: "codex", Basis: "seal", Seal: true,
 	})
 	code, out, errText = captureRun(t, []string{"--json", "extend-plan", env.repo, sealFile})
 	if code != 0 {
@@ -346,6 +405,43 @@ func TestRemoteDeliveryStatsOlderClientAndMalformedRejection(t *testing.T) {
 		if b.DeliveryStats != nil {
 			t.Fatalf("expected nil delivery_stats, got %+v", b.DeliveryStats)
 		}
+
+		// Close s3-b1 and send extend-plan without delivery_stats (older client).
+		gitRepo(t, env.repo, "checkout", "-q", env.c1)
+		code, aggOut, errText := captureRun(t, []string{"--json", "aggregate", env.repo, "s3-b1"})
+		if code != 0 {
+			t.Fatalf("aggregate s3-b1 failed (%d): %s %s", code, aggOut, errText)
+		}
+		var aggResp struct {
+			ViewHash string `json:"view_hash"`
+		}
+		if err := json.Unmarshal([]byte(aggOut), &aggResp); err != nil {
+			t.Fatal(err)
+		}
+		closeFile := env.writeJSON(t, "close-s3.json", board.ReviewCloseRequest{
+			BatchID: "s3-b1", ExpectedRevision: b.Revision, ViewHash: aggResp.ViewHash, Author: "codex",
+			Roles: map[string]board.ReviewRoleConclusion{}, ResolvedFailures: map[string]string{}, Opinions: []board.ReviewOpinion{},
+		})
+		if code, out, errText := captureRun(t, []string{"--json", "close", env.repo, closeFile}); code != 0 {
+			t.Fatalf("close s3-b1 failed (%d): %s %s", code, out, errText)
+		}
+		ext := board.ReviewPlanExtension{
+			PlanID: "plan-s3", ExpectedRevision: 1, Author: "codex", Basis: "s3 extend",
+			Batch: &board.ReviewPlanBatch{
+				BatchID: "s3-b2", PreviousBatchID: "s3-b1", TaskIDs: []string{env.task},
+				Base: env.c1, TargetCommit: env.c2, Requirements: reqs,
+			},
+		}
+		extProof, err := env.session.ReviewAuthority(t.Context(), "review-extend-plan", ext, plan.TaskIDs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.session.Project.ReviewAction(t.Context(), client.NewKey(), "extend-plan", ext, extProof); err != nil {
+			t.Fatalf("extend-plan without delivery_stats failed: %v", err)
+		}
+		if b2 := env.readBatch(t, "s3-b2"); b2.DeliveryStats != nil {
+			t.Fatalf("s3-b2 delivery_stats = %+v, want nil", b2.DeliveryStats)
+		}
 	})
 
 	t.Run("malformed delivery_stats rejected cleanly", func(t *testing.T) {
@@ -377,6 +473,36 @@ func TestRemoteDeliveryStatsOlderClientAndMalformedRejection(t *testing.T) {
 		}
 		if _, err := env.session.Project.ReviewResource(t.Context(), "batches", "s4-bad"); err == nil {
 			t.Fatalf("s4-bad was written on rejection")
+		}
+	})
+
+	t.Run("incomplete delivery_stats JSON rejected cleanly", func(t *testing.T) {
+		env := newDeliveryStatsRemoteEnv(t, 0)
+		reqs := map[string]string{"PMQA": "N/A: fixture", "Security": "N/A: fixture"}
+		rawPlan := map[string]any{
+			"schema": 1, "plan_id": "plan-s4-inc", "author": "codex", "basis": "s4-inc", "cwd": env.repo, "report_language": "en",
+			"task_ids": []string{env.task},
+			"batches": []map[string]any{{
+				"batch_id": "s4-inc", "task_ids": []string{env.task}, "base": env.base, "target_commit": env.c1, "requirements": reqs,
+				"delivery_stats": map[string]any{"schema": 1, "base": env.base, "target": env.c1},
+			}},
+		}
+		proof, err := env.session.ReviewAuthority(t.Context(), "review-plan", rawPlan, []string{env.task})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = env.session.Project.ReviewPlan(t.Context(), client.NewKey(), rawPlan, proof)
+		if err == nil {
+			t.Fatalf("expected server to reject incomplete delivery_stats")
+		}
+		if !strings.Contains(err.Error(), "delivery_stats") || !strings.Contains(err.Error(), "s4-inc") {
+			t.Fatalf("error %q must contain delivery_stats and s4-inc", err.Error())
+		}
+		if _, err := env.session.Project.ReviewResource(t.Context(), "plans", "plan-s4-inc"); err == nil {
+			t.Fatalf("plan-s4-inc was written on rejection")
+		}
+		if _, err := env.session.Project.ReviewResource(t.Context(), "batches", "s4-inc"); err == nil {
+			t.Fatalf("s4-inc was written on rejection")
 		}
 	})
 }

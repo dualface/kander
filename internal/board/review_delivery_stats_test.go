@@ -383,6 +383,16 @@ func TestReviewDeliveryStatsValidationRejections(t *testing.T) {
 				return []ReviewPlanBatch{{BatchID: "b-nongit", TaskIDs: []string{id}, Base: "N/A", TargetCommit: "N/A", Requirements: naReqs, DeliveryStats: &s}}
 			},
 		},
+		{
+			name: "missing count keys from JSON", batchID: "b-missingkeys",
+			batches: func(id string) []ReviewPlanBatch {
+				var s ReviewDeliveryStats
+				if err := json.Unmarshal([]byte(`{"schema":1,"base":"`+base+`","target":"`+mid+`"}`), &s); err != nil {
+					t.Fatal(err)
+				}
+				return []ReviewPlanBatch{{BatchID: "b-missingkeys", TaskIDs: []string{id}, Base: base, TargetCommit: mid, Requirements: reqs, DeliveryStats: &s}}
+			},
+		},
 	}
 
 	for _, tc := range cases {
