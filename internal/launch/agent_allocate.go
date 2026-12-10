@@ -2,7 +2,6 @@ package launch
 
 import (
 	"context"
-	"maps"
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/config"
@@ -55,14 +54,11 @@ func allocateAgentSession(l sessionLaunch) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if inv.Env == nil {
-		inv.Env = map[string]string{}
-	}
 	agentBin := program.Path
 	if l.Program != nil && l.Program.Path != "" {
 		agentBin = l.Program.Path
 	}
-	maps.Copy(inv.Env, helperContextEnv(l.agentName(), agentBin, l.CWD, l.TaskID, l.kindValue()))
+	inv.Env = mergeEnvLayer(inv.Env, helperContextEnv(l.agentName(), agentBin, l.CWD, l.TaskID, l.kindValue()))
 	ctx, cancel := context.WithTimeout(context.Background(), l.budget(alloc.Timeout()))
 	defer cancel()
 	result, err := probe.CaptureWithEnvDirLimit(ctx, inv.Argv[0], inv.Argv[1:], envSlice(inv.Env), l.CWD, allocateOutputLimit)

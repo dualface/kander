@@ -92,18 +92,34 @@ func StartTriage(request issue.TriageLaunch) (result issue.TriageOutcome, err er
 		return result, err
 	}
 	triageModels := cfg.Models.Kanban[agent]
-	session, err := journalAgentSession(request.Action, sessionLaunch{
-		AgentName: agent,
-		AgentDef:  config.AgentFor(agent),
-		Kind:      launchKindTriage,
-		Model:     config.KanbanModelFor(triageModels, "small"),
-		Effort:    triageModels["small_effort"],
-		CWD:       projectDir,
-		Program:   program,
-		Budget:    plan.launchTimeout,
-	}, cfg)
+	agentDef := config.AgentFor(agent)
+	sessionVal := agentDef.Session
+	launchFacts := sessionLaunch{
+		AgentName:  agent,
+		AgentDef:   agentDef,
+		Kind:       launchKindTriage,
+		Model:      config.KanbanModelFor(triageModels, "small"),
+		Effort:     triageModels["small_effort"],
+		CWD:        projectDir,
+		Program:    program,
+		Definition: &sessionVal,
+		Budget:     plan.launchTimeout,
+	}
+	session, err := journalAgentSession(request.Action, launchFacts, cfg)
 	if err != nil {
 		return result, err
+	}
+	var discoverProvider sessionProvider
+	var previous map[string]struct{}
+	if agentDef.Session.Mode == "discovered" && session.Reference == "" {
+		discoverProvider, err = sessionProviderFor(cfg, agent, launchFacts.Definition)
+		if err != nil {
+			return result, err
+		}
+		previous, err = snapshotSessions(discoverProvider, launchFacts, true)
+		if err != nil {
+			return result, err
+		}
 	}
 	paths, err := currentInstallPaths()
 	if err != nil {
@@ -191,9 +207,24 @@ func StartTriage(request issue.TriageLaunch) (result issue.TriageOutcome, err er
 		inv = withExecutionIdentity(plan, inv, request.Action.Value.ExecutionID)
 		bindLaunchPromptReceipt(&plan, request.Action)
 	}
+	var paneSession func() (AgentSession, error)
+	if discoverProvider != nil {
+		launchFacts.Prompt = prompt
+		launchFacts.PromptFile = prepared.PromptFile
+		launchStart := nowFn()
+		paneSession = func() (AgentSession, error) {
+			launchFacts.Start = launchStart
+			ref, err := discoverLaunchSession(discoverProvider, launchFacts, previous)
+			if err != nil {
+				return AgentSession{}, err
+			}
+			return AgentSession{Agent: agent, Reference: ref}, nil
+		}
+	}
 	// A takeover session owns no card, so it records no pane session marker and
 	// reports no Herdr agent session; those identities belong to card launches.
-	outcome, err := launchAgent(plan, launchRoot, window, inv, location, nil, nil)
+	plan.skipSessionMarker = true
+	outcome, err := launchAgent(plan, launchRoot, window, inv, location, paneSession, nil)
 	if err != nil {
 		keepSessionSettings = !shouldRemoveSessionSettings(err)
 		if request.Action != nil {

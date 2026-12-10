@@ -243,9 +243,16 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		return result, err
 	}
 	agentDef := config.AgentFor(agentName)
+	sessionVal := agentDef.Session
+	sessionDef := &sessionVal
+	provider, err := sessionProviderFor(cfg, agentName, sessionDef)
+	if err != nil {
+		return result, err
+	}
+	deferAllocate := !input.Native && session.Info.Remote != "" && agentDef.Session.Mode == "allocated"
 	agentSession := restart.Session
 	if !input.Native {
-		agentSession, err = journalAgentSession(journal, sessionLaunch{
+		allocLaunch := sessionLaunch{
 			AgentName:  agentName,
 			AgentDef:   agentDef,
 			TaskID:     task.TaskID,
@@ -255,8 +262,19 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			CWD:        projectDir,
 			ClientHome: session.Home,
 			Program:    program,
+			Definition: sessionDef,
 			Budget:     plan.launchTimeout,
-		}, cfg)
+		}
+		if deferAllocate {
+			// Preflight the allocator before claiming; the actual allocation
+			// runs once PrepareWorktree establishes the final launchDir so
+			// cwd-bound allocators bind to the generation worktree.
+			if err = requireSessionAllocator(provider, allocLaunch); err == nil {
+				agentSession = AgentSession{Agent: agentName}
+			}
+		} else {
+			agentSession, err = journalAgentSession(journal, allocLaunch, cfg)
+		}
 	}
 	if input.Native {
 		if err := refuseNativeResume(task.TaskID, original, plan); err != nil {
@@ -267,12 +285,6 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		return result, err
 	}
 	if err := stopBeforeClaim(); err != nil {
-		return result, err
-	}
-	sessionVal := config.AgentFor(agentName).Session
-	sessionDef := &sessionVal
-	provider, err := sessionProviderFor(cfg, agentName, sessionDef)
-	if err != nil {
 		return result, err
 	}
 	// A native resume of a bare session proves the session first; when it
@@ -533,6 +545,15 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		}
 		if workspaceErr == nil {
 			launchFacts.CWD, launchFacts.Budget = launchDir, plan.launchTimeout
+			if deferAllocate {
+				agentSession, workspaceErr = journalAgentSession(journal, launchFacts, cfg)
+				if workspaceErr == nil {
+					credential.Session = agentSession.Render()
+					workspaceErr = remote.WriteCredential(session.Home, credential)
+				}
+			}
+		}
+		if workspaceErr == nil {
 			previous, workspaceErr = snapshotSessions(provider, launchFacts, discoverSession)
 		}
 		if workspaceErr == nil {
@@ -798,7 +819,12 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		if err := remote.WriteCredential(session.Home, credential); err != nil {
 			return result, err
 		}
-		if err := executionUpdate(api.ExecutionUpdate{Action: api.ExecutionConfirm}); err != nil {
+		confirm := api.ExecutionUpdate{Action: api.ExecutionConfirm}
+		if deferAllocate && agentSession.Render() != initialSession {
+			confirm.SessionBefore = initialSession
+			confirm.SessionAfter = agentSession.Render()
+		}
+		if err := executionUpdate(confirm); err != nil {
 			// A takeover, an adoption, or a release ended this attempt first.
 			if plan.judgeFailure() == verdictSuperseded {
 				result.Superseded = true
@@ -859,19 +885,11 @@ func agentStartEnvironment(execution, order, agent, codeMode string) map[string]
 	return values
 }
 func withInvocationEnvironment(plan LaunchPlan, inv process.ProcessInvocation, values map[string]string) process.ProcessInvocation {
-	inv.Env = maps.Clone(inv.Env)
-	if inv.Env == nil {
-		inv.Env = map[string]string{}
-	}
-	maps.Copy(inv.Env, values)
+	inv.Env = mergeEnvLayer(maps.Clone(inv.Env), values)
 	if !plan.capabilities().Container {
 		return inv
 	}
-	inv.ShellEnv = maps.Clone(inv.ShellEnv)
-	if inv.ShellEnv == nil {
-		inv.ShellEnv = map[string]string{}
-	}
-	maps.Copy(inv.ShellEnv, values)
+	inv.ShellEnv = mergeEnvLayer(maps.Clone(inv.ShellEnv), values)
 	return inv
 }
 

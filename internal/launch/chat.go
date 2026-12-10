@@ -80,18 +80,34 @@ func StartChat(request ChatRequest) (result ChatResult, err error) {
 	if err != nil {
 		return result, err
 	}
-	session, err := newAgentSessionWithContext(sessionLaunch{
-		AgentName: agent,
-		AgentDef:  config.AgentFor(agent),
-		Kind:      launchKindChat,
-		Model:     settings.Model,
-		Effort:    settings.Effort,
-		CWD:       filepath.Dir(request.Root),
-		Program:   program,
-		Budget:    plan.launchTimeout,
-	}, cfg)
+	agentDef := config.AgentFor(agent)
+	sessionVal := agentDef.Session
+	launchFacts := sessionLaunch{
+		AgentName:  agent,
+		AgentDef:   agentDef,
+		Kind:       launchKindChat,
+		Model:      settings.Model,
+		Effort:     settings.Effort,
+		CWD:        filepath.Dir(request.Root),
+		Program:    program,
+		Definition: &sessionVal,
+		Budget:     plan.launchTimeout,
+	}
+	session, err := newAgentSessionWithContext(launchFacts, cfg)
 	if err != nil {
 		return result, err
+	}
+	var discoverProvider sessionProvider
+	var previous map[string]struct{}
+	if agentDef.Session.Mode == "discovered" && session.Reference == "" {
+		discoverProvider, err = sessionProviderFor(cfg, agent, launchFacts.Definition)
+		if err != nil {
+			return result, err
+		}
+		previous, err = snapshotSessions(discoverProvider, launchFacts, true)
+		if err != nil {
+			return result, err
+		}
 	}
 	paths, err := currentInstallPaths()
 	if err != nil {
@@ -137,12 +153,27 @@ func StartChat(request ChatRequest) (result ChatResult, err error) {
 		return result, err
 	}
 	inv = withInvocationEnvironment(plan, inv, agentLaunchEnvironment(
-		config.AgentFor(agent), *program, filepath.Dir(request.Root), "", launchKindChat,
+		agentDef, *program, filepath.Dir(request.Root), "", launchKindChat,
 		session.Reference, settings.Model, settings.Effort, prepared.SettingsFile,
 	))
+	var paneSession func() (AgentSession, error)
+	if discoverProvider != nil {
+		launchFacts.Prompt = prompt
+		launchFacts.PromptFile = prepared.PromptFile
+		launchStart := nowFn()
+		paneSession = func() (AgentSession, error) {
+			launchFacts.Start = launchStart
+			ref, err := discoverLaunchSession(discoverProvider, launchFacts, previous)
+			if err != nil {
+				return AgentSession{}, err
+			}
+			return AgentSession{Agent: agent, Reference: ref}, nil
+		}
+	}
 	// A chat session owns no card, so it records no pane session marker and
 	// reports no Herdr agent session; those identities belong to card launches.
-	outcome, err := launchAgent(plan, request.Root, window, inv, nil, nil, nil)
+	plan.skipSessionMarker = true
+	outcome, err := launchAgent(plan, request.Root, window, inv, nil, paneSession, nil)
 	if err != nil {
 		keepSessionSettings = !shouldRemoveSessionSettings(err)
 		// A container that could not be closed is left behind, so its close

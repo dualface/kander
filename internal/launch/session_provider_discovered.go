@@ -3,7 +3,6 @@ package launch
 import (
 	"cmp"
 	"context"
-	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -154,17 +153,16 @@ func enumerateAgentSessionsWithLaunch(ctx context.Context, l sessionLaunch, phas
 	if err != nil {
 		return nil, launchError("launch.session_list_failed", err.Error())
 	}
-	if inv.Env == nil {
-		inv.Env = map[string]string{}
-	}
 	agentBin := execProgram.Path
 	if l.Program != nil && l.Program.Path != "" {
 		agentBin = l.Program.Path
 	}
-	maps.Copy(inv.Env, helperContextEnv(l.agentName(), agentBin, l.CWD, l.TaskID, l.kindValue()))
-	inv.Env[envKanderDiscoveryPhase] = phase
-	inv.Env[envKanderLaunchStart] = launchStart
-	inv.Env[envKanderPromptFile] = promptFile
+	inv.Env = mergeEnvLayer(inv.Env, helperContextEnv(l.agentName(), agentBin, l.CWD, l.TaskID, l.kindValue()))
+	inv.Env = mergeEnvLayer(inv.Env, map[string]string{
+		envKanderDiscoveryPhase: phase,
+		envKanderLaunchStart:    launchStart,
+		envKanderPromptFile:     promptFile,
+	})
 
 	result, err := probe.CaptureWithEnvDirLimit(ctx, inv.Argv[0], inv.Argv[1:], envSlice(inv.Env), l.CWD, disc.OutputLimit())
 	if err != nil {

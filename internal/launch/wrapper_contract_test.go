@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -72,6 +73,13 @@ func main() {
 	if outPath := os.Getenv("TEST_REPORT_FILE"); outPath != "" {
 		data, _ := json.Marshal(rep)
 		_ = os.WriteFile(outPath, data, 0o600)
+	}
+	if logPath := os.Getenv("TEST_PHASE_LOG"); logPath != "" {
+		f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err == nil {
+			fmt.Fprintf(f, "%s:%s\n", env["KANDER_LAUNCH_KIND"], env["KANDER_DISCOVERY_PHASE"])
+			_ = f.Close()
+		}
 	}
 	switch os.Getenv("TEST_HELPER_MODE") {
 	case "allocate":
@@ -474,5 +482,261 @@ func TestPromptPlaceholdersRenameMovesPromptAndPruning(t *testing.T) {
 	}
 	if _, err := os.Stat(prepared.PromptFile); err != nil {
 		t.Fatalf("fresh prompt file %q should remain: %v", prepared.PromptFile, err)
+	}
+}
+
+func TestWindowsCaseInsensitiveEnvMergeContainerAndDirect(t *testing.T) {
+	t.Cleanup(func() { runtimeWindows = func() bool { return isWindowsGOOS() } })
+	runtimeWindows = func() bool { return true }
+
+	def := config.AgentDefinition{
+		Name:          "plug",
+		Path:          `C:\bin\plug.exe`,
+		DefinitionDir: `C:\share\agents`,
+		Env: map[string]string{
+			"Path":              `C:\plugin-low`,
+			"kander_agent":      "spoofed-agent",
+			"claude_config_dir": `C:\spoofed-claude`,
+			"CUSTOM_ONLY":       "kept",
+		},
+	}
+	prog := process.AgentProgram{Path: `C:\bin\plug.exe`}
+	layer1 := agentLaunchEnvironment(def, prog, `C:\work`, "task-1", launchKindCard, "sess-1", "m1", "high", "")
+	layer2 := map[string]string{
+		"PATH":                `C:\start-order-high`,
+		"CLAUDE_CONFIG_DIR":   `C:\real-claude`,
+		remote.EnvExecutionID: "exec-1",
+	}
+	layer3 := map[string]string{
+		remote.EnvExecutionID: "exec-final",
+	}
+
+	// Direct launch: inv.Env and envSlice must retain only the highest-priority casing.
+	directInv := process.ProcessInvocation{Argv: []string{`C:\bin\plug.exe`}}
+	directInv = withInvocationEnvironment(LaunchPlan{Launcher: direct.Foreground}, directInv, layer1)
+	directInv = withInvocationEnvironment(LaunchPlan{Launcher: direct.Foreground}, directInv, layer2)
+	directInv = withInvocationEnvironment(LaunchPlan{Launcher: direct.Foreground}, directInv, layer3)
+	if directInv.Env["PATH"] != `C:\start-order-high` || directInv.Env[envKanderAgent] != "plug" ||
+		directInv.Env["CLAUDE_CONFIG_DIR"] != `C:\real-claude` || directInv.Env[remote.EnvExecutionID] != "exec-final" ||
+		directInv.Env["CUSTOM_ONLY"] != "kept" {
+		t.Fatalf("direct env = %#v", directInv.Env)
+	}
+	for _, banned := range []string{"Path", "kander_agent", "claude_config_dir"} {
+		if _, found := directInv.Env[banned]; found {
+			t.Fatalf("lower-priority case variant %q survived in direct env: %#v", banned, directInv.Env)
+		}
+	}
+	serialized := strings.Join(envSlice(directInv.Env), "\n")
+	if strings.Contains(serialized, "plugin-low") || strings.Contains(serialized, "spoofed-") {
+		t.Fatalf("lower-priority value leaked into envSlice:\n%s", serialized)
+	}
+
+	// Windows PowerShell container: paneCommand must emit only the winning key/value.
+	winInv := process.ProcessInvocation{Argv: []string{`C:\bin\plug.exe`, "--flag"}}
+	winInv = withInvocationEnvironment(LaunchPlan{Launcher: "tmux"}, winInv, layer1)
+	winInv = withInvocationEnvironment(LaunchPlan{Launcher: "tmux"}, winInv, layer2)
+	winInv = withInvocationEnvironment(LaunchPlan{Launcher: "tmux"}, winInv, layer3)
+	psLine, err := paneCommand(winInv)
+	if err != nil {
+		t.Fatalf("windows paneCommand: %v", err)
+	}
+	for _, want := range []string{
+		`$env:PATH='C:\start-order-high';`,
+		`$env:KANDER_AGENT='plug';`,
+		`$env:CLAUDE_CONFIG_DIR='C:\real-claude';`,
+		`$env:KANDER_EXECUTION_ID='exec-final';`,
+	} {
+		if !strings.Contains(psLine, want) {
+			t.Fatalf("PowerShell command missing %q: %q", want, psLine)
+		}
+	}
+	for _, unwanted := range []string{"$env:Path=", "$env:kander_agent=", "$env:claude_config_dir=", "plugin-low", "spoofed-"} {
+		if strings.Contains(psLine, unwanted) {
+			t.Fatalf("PowerShell command leaked %q: %q", unwanted, psLine)
+		}
+	}
+}
+
+func TestRemoteStartDeferredAllocateUsesGenerationWorktreeCWD(t *testing.T) {
+	skipOnWindows(t)
+	source, head := integrationGit(t)
+	lifecycleGit(t, source, "branch", "v2", head)
+	bare := filepath.Join(t.TempDir(), "common.git")
+	lifecycleGit(t, source, "clone", "--bare", source, bare)
+	_, session, task, _, _ := remoteLifecycleFixture(t, "deferred-alloc", bare)
+	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g1"))
+
+	defDir := t.TempDir()
+	scriptsDir := filepath.Join(defDir, "scripts")
+	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	helperBin := buildCrossPlatformHelper(t, scriptsDir, "alloc-wt-helper", wrapperContractHelperSrc)
+	relHelper := "scripts/" + filepath.Base(helperBin)
+
+	agentDef := map[string]any{
+		"schema_version": config.AgentSchemaVersion,
+		"name":           "allocplug",
+		"path":           "{def_dir}/" + relHelper,
+		"args":           map[string]any{"start": []string{"--session", "{session}"}, "resume": []string{"--resume", "{session}"}},
+		"session": map[string]any{
+			"mode": "allocated",
+			"allocate": map[string]any{
+				"command": []string{"{def_dir}/" + relHelper, "alloc"},
+				"output":  map[string]any{"source": "stdout", "parse": "last_line"},
+			},
+		},
+	}
+	rawDef, err := json.Marshal(agentDef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(defDir, "allocplug.json"), rawDef, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previousDirs := config.AgentDefinitionDirs
+	config.AgentDefinitionDirs = func() []config.AgentDefinitionDir {
+		return []config.AgentDefinitionDir{{Source: config.AgentSourceGlobal, Root: defDir, Path: defDir}}
+	}
+	config.ReloadAgentDefinitions()
+	t.Cleanup(func() {
+		config.AgentDefinitionDirs = previousDirs
+		config.ReloadAgentDefinitions()
+	})
+
+	reportFile := filepath.Join(t.TempDir(), "alloc-wt-report.json")
+	t.Setenv("TEST_HELPER_MODE", "allocate")
+	t.Setenv("TEST_REPORT_FILE", reportFile)
+
+	if _, err := StartRemote("allocplug", "tmux", task.TaskID); err != nil {
+		t.Fatalf("StartRemote: %v", err)
+	}
+
+	creds, err := remote.Credentials(session.Home)
+	if err != nil || len(creds) != 1 {
+		t.Fatalf("credentials = %+v, err = %v", creds, err)
+	}
+	worktree := creds[0].Worktree
+	if worktree == "" {
+		t.Fatal("expected generation worktree to be created")
+	}
+
+	raw, err := os.ReadFile(reportFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		CWD string            `json:"cwd"`
+		Env map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	wantWT, _ := filepath.EvalSymlinks(worktree)
+	gotWT, _ := filepath.EvalSymlinks(got.CWD)
+	if gotWT != wantWT {
+		t.Fatalf("allocate helper CWD = %q, want generation worktree %q", gotWT, wantWT)
+	}
+	if got.Env[envKanderLaunchCWD] != worktree {
+		t.Fatalf("KANDER_LAUNCH_CWD = %q, want %q", got.Env[envKanderLaunchCWD], worktree)
+	}
+
+	updated, err := session.Project.Show(t.Context(), task.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotSession := board.MetadataFrom(updated.Text, board.FieldSession); gotSession != "allocplug chat-allocated-01" {
+		t.Fatalf("card SESSION = %q, want %q", gotSession, "allocplug chat-allocated-01")
+	}
+	if creds[0].Session != "allocplug chat-allocated-01" {
+		t.Fatalf("credential Session = %q, want %q", creds[0].Session, "allocplug chat-allocated-01")
+	}
+}
+
+func TestChatAndTriageInvokeDiscoveredSnapshotAndScanWithoutCardMarker(t *testing.T) {
+	skipOnWindows(t)
+	root, _, _ := setupBoard(t)
+
+	defDir := t.TempDir()
+	scriptsDir := filepath.Join(defDir, "scripts")
+	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	helperBin := buildCrossPlatformHelper(t, scriptsDir, "chat-triage-disc", wrapperContractHelperSrc)
+	relHelper := "scripts/" + filepath.Base(helperBin)
+
+	agentDef := map[string]any{
+		"schema_version": config.AgentSchemaVersion,
+		"name":           "discwrap",
+		"path":           "{def_dir}/" + relHelper,
+		"args":           map[string]any{"start": []string{}, "resume": []string{"--resume", "{session}"}},
+		"session": map[string]any{
+			"mode": "discovered",
+			"discovery": map[string]any{
+				"command":     []string{"{def_dir}/" + relHelper, "--phase", "{phase}"},
+				"format":      "lines",
+				"timeout_ms":  5000,
+				"interval_ms": 50,
+			},
+		},
+	}
+	rawDef, err := json.Marshal(agentDef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(defDir, "discwrap.json"), rawDef, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previousDirs := config.AgentDefinitionDirs
+	config.AgentDefinitionDirs = func() []config.AgentDefinitionDir {
+		return []config.AgentDefinitionDir{{Source: config.AgentSourceGlobal, Root: defDir, Path: defDir}}
+	}
+	config.ReloadAgentDefinitions()
+	t.Cleanup(func() {
+		config.AgentDefinitionDirs = previousDirs
+		config.ReloadAgentDefinitions()
+	})
+
+	cfg := envConfig("discwrap", "tmux", nil)
+	cfg.ChatAgent = "discwrap"
+	loadEffective = func() (*config.Config, error) { return cfg, nil }
+
+	t.Setenv("TEST_HELPER_MODE", "discover")
+
+	// 1. Chat launch must run snapshot then scan with KANDER_LAUNCH_KIND=chat and write no pane marker.
+	chatLog := filepath.Join(t.TempDir(), "chat-phases.log")
+	t.Setenv("TEST_PHASE_LOG", chatLog)
+	if _, err := StartChat(ChatRequest{Root: root, Message: "hello chat"}); err != nil {
+		t.Fatalf("StartChat: %v", err)
+	}
+	chatPhases, err := os.ReadFile(chatLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Fields(string(chatPhases)); !slices.Equal(got, []string{"chat:snapshot", "chat:scan"}) {
+		t.Fatalf("chat discovery phases = %q, want [chat:snapshot chat:scan]", got)
+	}
+	if _, err := os.Stat(filepath.Join(root, "tmux.log.pane-setopt")); !os.IsNotExist(err) {
+		t.Fatalf("chat launch must not set card pane session marker: %v", err)
+	}
+
+	// 2. Triage launch must run snapshot then scan with KANDER_LAUNCH_KIND=triage and write no pane marker.
+	triageLog := filepath.Join(t.TempDir(), "triage-phases.log")
+	t.Setenv("TEST_PHASE_LOG", triageLog)
+	req := triageRequest(t, root)
+	req.Agent = "discwrap"
+	req.Launcher = "tmux"
+	if _, err := StartTriage(req); err != nil {
+		t.Fatalf("StartTriage: %v", err)
+	}
+	triagePhases, err := os.ReadFile(triageLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Fields(string(triagePhases)); !slices.Equal(got, []string{"triage:snapshot", "triage:scan"}) {
+		t.Fatalf("triage discovery phases = %q, want [triage:snapshot triage:scan]", got)
+	}
+	if _, err := os.Stat(filepath.Join(root, "tmux.log.pane-setopt")); !os.IsNotExist(err) {
+		t.Fatalf("triage launch must not set card pane session marker: %v", err)
 	}
 }
