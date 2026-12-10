@@ -229,7 +229,7 @@ func (s *Server) recordHeartbeat(hb api.HostHeartbeat) (api.Host, error) {
 		recent = recentWorkers(previous, found, now)
 		_, inPrunedRecent = recent[hb.WorkerID]
 		sameWorker = found && previous.WorkerID == hb.WorkerID
-		prunedCount = min(uint64(len(recent)), uint64(maxRecentWorkers))
+		prunedCount = uint64(len(recent))
 	}
 	staged, ok := hostregistry.Step(state, hostregistry.BeginHeartbeat{
 		NameUsedByOther: nameUsedByOther,
@@ -249,7 +249,7 @@ func (s *Server) recordHeartbeat(hb api.HostHeartbeat) (api.Host, error) {
 		s.log.Warn("two workers use one client ID", "client", hb.ClientID, "worker", hb.WorkerID, "previous_worker", previous.WorkerID)
 	}
 	recent[hb.WorkerID] = now
-	record.RecentWorkers = capRecentWorkers(recent)
+	record.RecentWorkers = capRecentWorkers(recent, int(staged.RecentCount))
 	s.hosts.hosts[hb.ClientID] = record
 	if err := s.writeHostsLocked(); err != nil {
 		rolled, _ := hostregistry.Step(staged, hostregistry.RollbackWrite{}, hostRegistryParams)
@@ -260,7 +260,10 @@ func (s *Server) recordHeartbeat(hb api.HostHeartbeat) (api.Host, error) {
 		}
 		return api.Host{}, err
 	}
-	_, _ = hostregistry.Step(staged, hostregistry.CommitWrite{}, hostRegistryParams)
+	committed, ok := hostregistry.Step(staged, hostregistry.CommitWrite{}, hostRegistryParams)
+	if !ok || projectHostRecord(record, true) != committed {
+		return api.Host{}, apiError(api.CodeInternal, "host heartbeat commit diverged from kernel")
+	}
 	return hostView(record, now), nil
 }
 
@@ -284,10 +287,11 @@ func recentWorkers(previous hostRecord, found bool, now time.Time) map[string]ti
 }
 
 // capRecentWorkers drops the entries with the oldest last heartbeat until at
-// most maxRecentWorkers remain; of two entries with the same time the smaller
-// worker ID goes first, so the result does not depend on map order.
-func capRecentWorkers(recent map[string]time.Time) map[string]time.Time {
-	for len(recent) > maxRecentWorkers {
+// most limit remain (driven by the hostregistry kernel's target RecentCount);
+// of two entries with the same time the smaller worker ID goes first, so the
+// result does not depend on map order.
+func capRecentWorkers(recent map[string]time.Time, limit int) map[string]time.Time {
+	for len(recent) > limit {
 		var oldest string
 		first := true
 		for id, at := range recent {

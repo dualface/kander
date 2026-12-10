@@ -152,6 +152,120 @@ func TestIssueImportRefinesKernelEndToEnd(t *testing.T) {
 		}
 	})
 
+	t.Run("missing_source_key_attachment_refuses_fail_closed", func(t *testing.T) {
+		root := importTestBoard(t)
+		repo := importTestRepository()
+		snap42, err := BuildImportSnapshot(importTestSnapshot(repo, 42))
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, err := PublishImport(root, snap42, ImportOptions{Language: "en"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Valid JSON lacking source_key must fail closed instead of being skipped as ValidOtherKey.
+		sourcePath := filepath.Join(root, "backlog", first.TaskID, "source", "github-issue.json")
+		if err := os.WriteFile(sourcePath, []byte(`{"schema_version":2}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		view, err := board.Scan(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, st, err := scanImportedCard(view, snap42.SourceKey)
+		var issueErr *Error
+		if !errors.As(err, &issueErr) || issueErr.Kind != ErrorImportConflict || st.ScanState != issueimport.ScanStateScanError {
+			t.Fatalf("missing source_key scan = (%+v, %v), want ErrorImportConflict + ScanStateScanError", st, err)
+		}
+		if _, err := PublishImport(root, snap42, ImportOptions{Language: "en"}); err == nil {
+			t.Fatal("PublishImport created a duplicate despite missing source_key attachment")
+		}
+		entries, err := os.ReadDir(filepath.Join(root, "backlog"))
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("missing source_key refusal created extra cards: %d (%v)", len(entries), err)
+		}
+	})
+
+	t.Run("mixed_corrupt_and_anchor_both_orders", func(t *testing.T) {
+		repo := importTestRepository()
+		snap42, err := BuildImportSnapshot(importTestSnapshot(repo, 42))
+		if err != nil {
+			t.Fatal(err)
+		}
+		v2 := snap42
+		v2.SchemaVersion = ImportSchema + 1
+		rawV2, err := json.Marshal(v2)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Create the exact same two cards (one valid schema-2 anchor for issue #42,
+		// one unrelated card with a corrupt attachment) in both lexicographical orders.
+		seedTwoCards := func(t *testing.T, root, anchorID, corruptID string) {
+			t.Helper()
+			for _, card := range []struct {
+				id   string
+				data []byte
+			}{
+				{anchorID, rawV2},
+				{corruptID, []byte("{corrupt")},
+			} {
+				dir := filepath.Join(root, "backlog", card.id)
+				if err := os.MkdirAll(filepath.Join(dir, "source"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "spec.md"), []byte("# Seed "+card.id+"\n\n- TYPE: Feature\n- SIZE: small\n- LANGUAGE: en\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "source", "github-issue.json"), card.data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+
+		t.Run("corrupt_before_anchor_refuses", func(t *testing.T) {
+			root := importTestBoard(t)
+			seedTwoCards(t, root, "20260101-zzz-anchor-task", "20260101-aaa-corrupt-task")
+			view, err := board.Scan(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, st, err := scanImportedCard(view, snap42.SourceKey)
+			if err == nil || st.ScanState != issueimport.ScanStateScanError {
+				t.Fatalf("corrupt-first scan = (%+v, %v), want ScanStateScanError", st, err)
+			}
+			if _, err := PublishImport(root, snap42, ImportOptions{Language: "en"}); err == nil {
+				t.Fatal("PublishImport did not refuse when corrupt card preceded anchor")
+			}
+			entries, err := os.ReadDir(filepath.Join(root, "backlog"))
+			if err != nil || len(entries) != 2 {
+				t.Fatalf("expected 2 cards after refusal, got %d (%v)", len(entries), err)
+			}
+		})
+
+		t.Run("anchor_before_corrupt_reuses", func(t *testing.T) {
+			root := importTestBoard(t)
+			const anchorID = "20260101-aaa-anchor-task"
+			seedTwoCards(t, root, anchorID, "20260101-zzz-corrupt-task")
+			view, err := board.Scan(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			matched, st, err := scanImportedCard(view, snap42.SourceKey)
+			if err != nil || matched.TaskID != anchorID || st.ScanState != issueimport.ScanStateMatchedExisting {
+				t.Fatalf("anchor-first scan = (%+v, %+v, %v), want %s", matched, st, err, anchorID)
+			}
+			res, err := PublishImport(root, snap42, ImportOptions{Language: "en"})
+			if err != nil || !res.Existing || res.TaskID != anchorID {
+				t.Fatalf("PublishImport anchor-first = (%+v, %v), want existing %s", res, err, anchorID)
+			}
+			entries, err := os.ReadDir(filepath.Join(root, "backlog"))
+			if err != nil || len(entries) != 2 {
+				t.Fatalf("expected 2 cards after reuse, got %d (%v)", len(entries), err)
+			}
+		})
+	})
+
 	t.Run("canonical_alternative_fallback_and_both_occupied_refusal", func(t *testing.T) {
 		root := importTestBoard(t)
 		repoA := importTestRepository()

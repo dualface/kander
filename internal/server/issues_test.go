@@ -12,6 +12,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/issue"
+	"github.com/dualface/kander/v2/internal/remote"
 )
 
 func TestRemoteIssueImportIsAtomicAndUniqueAcrossClients(t *testing.T) {
@@ -225,9 +226,101 @@ func TestRemoteIssueImportRefusesCorruptAttachmentAndIdentityMismatch(t *testing
 		if _, err := proj.ImportIssue(t.Context(), "retry-42-corrupt", api.IssueImport{Snapshot: raw42, Language: "en"}); !api.IsCode(err, api.CodeInvalidRequest) {
 			t.Fatalf("expected CodeInvalidRequest on corrupt board, got %v", err)
 		}
+		// Valid JSON lacking source_key also fails closed with zero new cards.
+		if err := os.WriteFile(sourcePath, []byte(`{"schema_version":2}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := proj.ImportIssue(t.Context(), "retry-42-missing-key", api.IssueImport{Snapshot: raw42, Language: "en"}); !api.IsCode(err, api.CodeInvalidRequest) {
+			t.Fatalf("expected CodeInvalidRequest on missing source_key, got %v", err)
+		}
 		list, err := proj.List(t.Context(), "")
 		if err != nil || len(list.Tasks) != 1 {
 			t.Fatalf("corrupt attachment created extra cards: %+v %v", list, err)
 		}
 	})
+}
+
+type countingIssueProvider struct {
+	repo     issue.Repository
+	snapshot issue.IssueSnapshot
+	calls    int
+}
+
+func (p *countingIssueProvider) ResolveRepository(context.Context, string, string) (issue.Repository, error) {
+	return p.repo, nil
+}
+
+func (p *countingIssueProvider) ListIssues(context.Context, issue.Repository, issue.IssueQuery) (issue.IssuePage, error) {
+	return issue.IssuePage{Repository: p.repo}, nil
+}
+
+func (p *countingIssueProvider) GetIssue(_ context.Context, _ issue.Repository, _ int, _ bool) (issue.IssueSnapshot, error) {
+	p.calls++
+	return p.snapshot, nil
+}
+
+func TestRemoteIssueImportFastPathAndServerFallback(t *testing.T) {
+	fixture := newFixture(t)
+	proj := fixture.project("host-a")
+	session := &remote.Session{Project: proj}
+	repository := issue.Repository{Host: "github.com", Owner: "test", Name: "repo", URL: "https://github.com/test/repo"}
+	now := fixture.clock.now()
+	provider := &countingIssueProvider{
+		repo: repository,
+		snapshot: issue.IssueSnapshot{
+			Repository: repository, Number: 42, Title: "Remote fast-path check", State: "open",
+			CreatedAt: now, UpdatedAt: now, FetchedAt: now,
+		},
+	}
+
+	// 1. Index miss falls through FastPathReuse{false} to provider + server publish.
+	first, err := issue.ImportRemote(t.Context(), session, provider, repository, 42, issue.ImportOptions{Language: "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Existing || provider.calls != 1 {
+		t.Fatalf("first ImportRemote = %+v, calls=%d", first, provider.calls)
+	}
+
+	// 2. Known schema v1 hit uses FastPathReuse{true} with zero provider calls.
+	second, err := issue.ImportRemote(t.Context(), session, provider, repository, 42, issue.ImportOptions{Language: "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.Existing || second.TaskID != first.TaskID || provider.calls != 1 {
+		t.Fatalf("fast-path ImportRemote = %+v, calls=%d, want existing %s with 1 call", second, provider.calls, first.TaskID)
+	}
+
+	// 3. Upgrade stored attachment to future schema_version=2: remote index skips it
+	//    (FastPathReuse{false}), ImportRemote calls provider and publishes to server,
+	//    and server cross-schema scan still reuses the existing card with zero new cards.
+	sourcePath := filepath.Join(fixture.dir, "projects", api.ProjectDirName("demo"), "board", "backlog", first.TaskID, "source", "github-issue.json")
+	rawV1, err := os.ReadFile(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snap issue.ImportSnapshot
+	if err := json.Unmarshal(rawV1, &snap); err != nil {
+		t.Fatal(err)
+	}
+	snap.SchemaVersion = issue.ImportSchema + 1
+	rawV2, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sourcePath, rawV2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	third, err := issue.ImportRemote(t.Context(), session, provider, repository, 42, issue.ImportOptions{Language: "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !third.Existing || third.TaskID != first.TaskID || provider.calls != 2 {
+		t.Fatalf("v2 fallback ImportRemote = %+v, calls=%d, want existing %s with 2 calls", third, provider.calls, first.TaskID)
+	}
+	list, err := proj.List(t.Context(), "")
+	if err != nil || len(list.Tasks) != 1 {
+		t.Fatalf("expected 1 task after remote fast-path & fallback, got %+v %v", list, err)
+	}
 }

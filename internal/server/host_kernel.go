@@ -15,13 +15,15 @@ import (
 
 var hostRegistryParams = hostregistry.Params{MaxRecent: maxRecentWorkers}
 
-// projectHostRecord projects a stored host entry into the idle kernel state.
+// projectHostRecord projects a stored host entry into the idle kernel state
+// without clamping RecentWorkers length, so any persistence overflow above
+// maxRecentWorkers diverges from the kernel state rather than being masked.
 func projectHostRecord(h hostRecord, found bool) hostregistry.State {
 	st := hostregistry.Initial(hostRegistryParams)
 	if found {
 		st.Found = true
 		st.ConflictActive = !h.ConflictAt.IsZero()
-		st.RecentCount = min(uint64(len(h.RecentWorkers)), uint64(maxRecentWorkers))
+		st.RecentCount = uint64(len(h.RecentWorkers))
 	}
 	return st
 }

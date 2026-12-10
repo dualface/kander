@@ -343,6 +343,17 @@ func indexFrom(view board.Board) Index {
 	return index
 }
 
+// fastPathIndexMatch evaluates the read-only fast-path reuse guard through the
+// issueimport kernel. Both local Import and server-bound ImportRemote call this
+// helper before contacting the remote issue provider.
+func fastPathIndexMatch(index Index, sourceKey string) (LocalCard, bool) {
+	local, inIndex := index[sourceKey]
+	_, reuse := issueimport.Step(issueimport.Initial(issueImportParams), issueimport.FastPathReuse{
+		InKnownSchemaIndex: inIndex,
+	}, issueImportParams)
+	return local, reuse
+}
+
 // Import imports one issue as a backlog card. The source-key uniqueness check
 // and the card publication share one exclusive-board transaction, so
 // concurrent or repeated imports of the same issue all return the same card.
@@ -379,10 +390,7 @@ func Import(ctx context.Context, provider IssueProvider, root string, repository
 	// The fast path avoids a network call for an issue that is already imported;
 	// the transaction below re-checks the binding under the exclusive board lock.
 	if index, indexErr := LoadIndex(root); indexErr == nil {
-		local, inIndex := index[sourceKey]
-		if _, reuse := issueimport.Step(issueimport.Initial(issueImportParams), issueimport.FastPathReuse{
-			InKnownSchemaIndex: inIndex,
-		}, issueImportParams); reuse {
+		if local, reuse := fastPathIndexMatch(index, sourceKey); reuse {
 			return ImportResult{
 				TaskID: local.TaskID, State: local.State, Path: local.Path, Existing: true,
 				SourceKey: sourceKey, SourceURL: sourceURL, CommentsLoaded: local.CommentsLoaded,
@@ -607,7 +615,7 @@ func scanImportedCard(view board.Board, sourceKey string) (board.Entry, issueimp
 			SchemaVersion int    `json:"schema_version"`
 			SourceKey     string `json:"source_key"`
 		}
-		if err := json.Unmarshal(data, &header); err != nil {
+		if err := json.Unmarshal(data, &header); err != nil || strings.TrimSpace(header.SourceKey) == "" {
 			st, _ = issueimport.Step(st, issueimport.InspectCard{Kind: issueimport.CardKindCorruptOrReadError}, issueImportParams)
 			return board.Entry{}, st, NewError(ErrorImportConflict, "import", Sanitize(entry.TaskID))
 		}

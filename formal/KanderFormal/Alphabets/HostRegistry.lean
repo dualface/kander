@@ -66,6 +66,7 @@ def hostRegistryTheorems : List Name := [
   ``KanderFormal.Proofs.HostRegistry.evict_order_unique_min,
   ``KanderFormal.Proofs.HostRegistry.registry_name_conflict_unchanged,
   ``KanderFormal.Proofs.HostRegistry.registry_write_failure_exact_rollback,
+  ``KanderFormal.Proofs.HostRegistry.registry_commit_recent_matches_kernel,
   ``KanderFormal.Proofs.HostRegistry.registry_host_name_unique,
   ``KanderFormal.Proofs.HostRegistry.registry_recent_bounded,
   ``KanderFormal.Proofs.HostRegistry.neg_control_drop_name_conflict_guard,

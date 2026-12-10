@@ -504,18 +504,41 @@ def hasCorrupt (cards : BoardCards) : Bool :=
     | .corrupt | .readError => true
     | _ => false
 
+/-- The first decisive card in deterministic scan order (`sortedTaskIDs`):
+either a card bound to `sourceKey` (of any schema version) or a corrupt/unreadable
+attachment. Cards without an attachment or bound to another key are skipped. -/
+inductive FirstDecisive where
+  | none
+  | matched (taskID : String)
+  | error (taskID : String)
+  deriving DecidableEq, Repr
+
+def firstDecisive (sourceKey : String) : BoardCards → FirstDecisive
+  | [] => .none
+  | c :: rest =>
+    match c.attachment with
+    | .valid _ key =>
+      if key = sourceKey then .matched c.taskID else firstDecisive sourceKey rest
+    | .corrupt | .readError => .error c.taskID
+    | .absent => firstDecisive sourceKey rest
+
 /-- Scans a board list in deterministic order by stepping `inspectCard` on the
-`issueImportMachine` kernel (stopping at the first match or scan error, matching
-`findImportedCard`). -/
-def scanBoard (pr : Params) (sourceKey : String) (st : State) : BoardCards → State
-  | [] => st
+`issueImportMachine` kernel (stopping at the first match or scan error, and
+recording the matched `taskID`, matching `scanImportedCard`). -/
+def scanBoard (pr : Params) (sourceKey : String) (st : State) (matched : Option String) : BoardCards → State × Option String
+  | [] => (st, matched)
   | card :: rest =>
     match lookup "scanState" st with
     | some (.scalar (.enum 0)) =>
       match step M pr st ⟨"inspectCard", [enumV (classifyAttachment sourceKey card.attachment)]⟩ with
-      | some st' => scanBoard pr sourceKey st' rest
-      | none => st
-    | _ => st
+      | some st' =>
+        let matched' :=
+          match lookup "scanState" st' with
+          | some (.scalar (.enum 1)) => some card.taskID
+          | _ => matched
+        scanBoard pr sourceKey st' matched' rest
+      | none => (st, matched)
+    | _ => (st, matched)
 
 structure BoardImportOp where
   repoValid : Bool
@@ -529,28 +552,29 @@ structure BoardImportOp where
   alternativeFree : Bool
 
 /-- Executes one exclusive-board import transaction for `sourceKey` driven by
-`issueImportMachine`: validates identity, scans all board cards via
-`inspectCard`, and applies `decide` to reuse, create (`canonical` or
-`alternative`), or refuse. -/
-def boardImportStep (sourceKey : String) (cards : BoardCards) (op : BoardImportOp) : BoardCards × Nat :=
+`issueImportMachine`: validates identity, scans board cards via `inspectCard`,
+and applies `decide` to reuse (returning the exact matched task ID), create
+(`canonical` or `alternative`), or refuse (`none`). -/
+def boardImportStep (sourceKey : String) (cards : BoardCards) (op : BoardImportOp) : BoardCards × Nat × Option String :=
   let pr : Params := fun _ => 2
   let idOk := (step M pr (initial M pr)
     ⟨"validateIdentity", [boolV op.repoValid, boolV op.numberPositive, boolV op.keyMatches,
                           boolV op.urlMatches, boolV op.replyMatches]⟩).isSome
-  let stScan := scanBoard pr sourceKey (initial M pr) cards
+  let (stScan, matchedID) := scanBoard pr sourceKey (initial M pr) none cards
   match step M pr stScan ⟨"decide", [boolV idOk, boolV op.canonicalFree, boolV op.alternativeFree]⟩ with
-  | none => (cards, 4)
+  | none => (cards, 4, none)
   | some stDec =>
     match lookup "decision" stDec with
-    | some (.scalar (.enum 1)) => (cards, 1)
+    | some (.scalar (.enum 1)) => (cards, 1, matchedID)
     | some (.scalar (.enum 2)) =>
-      (cards ++ [⟨op.canonicalID, .valid knownSchemaVersion sourceKey⟩], 2)
+      (cards ++ [⟨op.canonicalID, .valid knownSchemaVersion sourceKey⟩], 2, some op.canonicalID)
     | some (.scalar (.enum 3)) =>
-      (cards ++ [⟨op.alternativeID, .valid knownSchemaVersion sourceKey⟩], 3)
-    | _ => (cards, 4)
+      (cards ++ [⟨op.alternativeID, .valid knownSchemaVersion sourceKey⟩], 3, some op.alternativeID)
+    | _ => (cards, 4, none)
 
-private theorem scanBoard_already_stopped (pr : Params) (sourceKey : String) (x : ISt) (hne : x.scanState ≠ 0) :
-    ∀ cards, scanBoard pr sourceKey (enc x) cards = enc x
+private theorem scanBoard_already_stopped (pr : Params) (sourceKey : String) (x : ISt) (hne : x.scanState ≠ 0)
+    (matched : Option String) :
+    ∀ cards, scanBoard pr sourceKey (enc x) matched cards = (enc x, matched)
   | [] => rfl
   | _ :: _ => by
     unfold scanBoard
@@ -560,15 +584,17 @@ private theorem scanBoard_already_stopped (pr : Params) (sourceKey : String) (x 
 
 private theorem scanBoard_enc (sourceKey : String) (cards : BoardCards) :
     ∀ (ac : Nat), ac ≤ 2 →
-      ∃ ss ac', scanBoard (fun _ => 2) sourceKey (enc ⟨ac, 0, 0⟩) cards = enc ⟨ac', ss, 0⟩ ∧
+      ∃ ss ac' matched,
+        scanBoard (fun _ => 2) sourceKey (enc ⟨ac, 0, 0⟩) none cards = (enc ⟨ac', ss, 0⟩, matched) ∧
         ss < 3 ∧ ac' ≤ 2 ∧
-        (ss = 0 → countBoundCards sourceKey cards = 0 ∧ hasCorrupt cards = false ∧ ac' = ac) ∧
-        (ss = 1 → countBoundCards sourceKey cards ≥ 1) ∧
-        (ss = 2 → hasCorrupt cards = true) := by
+        (ss = 0 → firstDecisive sourceKey cards = .none ∧ countBoundCards sourceKey cards = 0 ∧ hasCorrupt cards = false ∧ ac' = ac) ∧
+        (∀ tid, firstDecisive sourceKey cards = .matched tid → ss = 1 ∧ matched = some tid) ∧
+        (∀ tid, firstDecisive sourceKey cards = .error tid → ss = 2 ∧ matched = none) := by
   induction cards with
   | nil =>
     intro ac hac
-    exact ⟨0, ac, rfl, by omega, hac, fun _ => ⟨rfl, rfl, rfl⟩, by simp, by simp⟩
+    exact ⟨0, ac, none, rfl, by omega, hac, fun _ => ⟨rfl, rfl, rfl, rfl⟩,
+      fun _ h => (by cases h), fun _ h => (by cases h)⟩
   | cons card rest ih =>
     intro ac hac
     have hcls : classifyAttachment sourceKey card.attachment < 5 := by
@@ -585,33 +611,38 @@ private theorem scanBoard_enc (sourceKey : String) (cards : BoardCards) :
                    inspectNextScan 0 (classifyAttachment sourceKey card.attachment), 0⟩) := by
       rw [step_inspectCard (fun _ => 2) ⟨ac, 0, 0⟩ hac (by dsimp only; omega) (classifyAttachment sourceKey card.attachment)]
       simp [hcls]
-    have hscanStep : scanBoard (fun _ => 2) sourceKey (enc ⟨ac, 0, 0⟩) (card :: rest) =
+    have hscanStep : scanBoard (fun _ => 2) sourceKey (enc ⟨ac, 0, 0⟩) none (card :: rest) =
         scanBoard (fun _ => 2) sourceKey
           (enc ⟨inspectNextAnchor 2 ⟨ac, 0, 0⟩ (classifyAttachment sourceKey card.attachment),
-                inspectNextScan 0 (classifyAttachment sourceKey card.attachment), 0⟩) rest := by
+                inspectNextScan 0 (classifyAttachment sourceKey card.attachment), 0⟩)
+          (if inspectNextScan 0 (classifyAttachment sourceKey card.attachment) = 1 then some card.taskID else none)
+          rest := by
       have hl : lookup "scanState" (enc ⟨ac, 0, 0⟩) = some (.scalar (.enum 0)) := rfl
       conv => lhs; rw [scanBoard, hl, hstep]
-      rfl
+      dsimp only
+      cases hns : inspectNextScan 0 (classifyAttachment sourceKey card.attachment) with
+      | zero => rfl
+      | succ n =>
+        cases n with
+        | zero => rfl
+        | succ _ => rfl
     rw [hscanStep]
     cases hat : card.attachment with
     | absent =>
       have hns : inspectNextScan 0 (classifyAttachment sourceKey .absent) = 0 := rfl
       have hna : inspectNextAnchor 2 ⟨ac, 0, 0⟩ (classifyAttachment sourceKey .absent) = ac := by
         simp [classifyAttachment, inspectNextAnchor]
-      rw [hns, hna]
-      obtain ⟨ss, ac', hsc, hss, hac', h0, h1, h2⟩ := ih ac hac
-      refine ⟨ss, ac', hsc, hss, hac', ?_, ?_, ?_⟩
+      rw [hns, hna]; simp only [Nat.reduceEqDiff, ↓reduceIte]
+      obtain ⟨ss, ac', matched, hsc, hss, hac', h0, hm, he⟩ := ih ac hac
+      refine ⟨ss, ac', matched, hsc, hss, hac', ?_, ?_, ?_⟩
       · intro hs0
-        obtain ⟨hc0, hcr, heq⟩ := h0 hs0
-        refine ⟨?_, ?_, heq⟩
+        obtain ⟨hfd, hc0, hcr, heq⟩ := h0 hs0
+        refine ⟨?_, ?_, ?_, heq⟩
+        · simp [firstDecisive, hat, hfd]
         · unfold countBoundCards; rw [List.filter_cons, hat]; exact hc0
         · unfold hasCorrupt; rw [List.any_cons, hat]; exact hcr
-      · intro hs1
-        have := h1 hs1
-        unfold countBoundCards; rw [List.filter_cons, hat]; exact this
-      · intro hs2
-        have := h2 hs2
-        unfold hasCorrupt; rw [List.any_cons, hat]; exact this
+      · intro tid hfd; simp only [firstDecisive, hat] at hfd; exact hm tid hfd
+      · intro tid hfd; simp only [firstDecisive, hat] at hfd; exact he tid hfd
     | valid ver key =>
       by_cases hkey : key = sourceKey
       · subst hkey
@@ -621,118 +652,166 @@ private theorem scanBoard_enc (sourceKey : String) (cards : BoardCards) :
           unfold inspectNextScan; rcases hck with h | h <;> simp [h]
         have hna : inspectNextAnchor 2 ⟨ac, 0, 0⟩ (classifyAttachment key (.valid ver key)) ≤ 2 := by
           unfold inspectNextAnchor; split <;> omega
-        rw [hns, scanBoard_already_stopped _ _ _ (by dsimp only; omega)]
-        refine ⟨1, inspectNextAnchor 2 ⟨ac, 0, 0⟩ (classifyAttachment key (.valid ver key)), rfl, by omega, hna,
-          by simp, ?_, by simp⟩
-        intro _
-        unfold countBoundCards; rw [List.filter_cons, hat]; simp
+        rw [hns]; simp only [↓reduceIte]
+        rw [scanBoard_already_stopped _ _ _ (by dsimp only; omega)]
+        refine ⟨1, inspectNextAnchor 2 ⟨ac, 0, 0⟩ (classifyAttachment key (.valid ver key)), some card.taskID,
+          rfl, by omega, hna, by simp, ?_, ?_⟩
+        · intro tid hfd
+          simp only [firstDecisive, hat, ↓reduceIte, FirstDecisive.matched.injEq] at hfd
+          exact ⟨rfl, by rw [hfd]⟩
+        · intro tid hfd; simp [firstDecisive, hat] at hfd
       · have hck : classifyAttachment sourceKey (.valid ver key) = 3 := by
           simp [classifyAttachment, hkey]
-        simp only [hck, inspectNextScan, inspectNextAnchor, ↓reduceIte,
-          Nat.reduceEqDiff, or_self]
-        obtain ⟨ss, ac', hsc, hss, hac', h0, h1, h2⟩ := ih ac hac
-        refine ⟨ss, ac', hsc, hss, hac', ?_, ?_, ?_⟩
+        simp only [hck, inspectNextScan, inspectNextAnchor, ↓reduceIte, Nat.reduceEqDiff, or_self]
+        obtain ⟨ss, ac', matched, hsc, hss, hac', h0, hm, he⟩ := ih ac hac
+        refine ⟨ss, ac', matched, hsc, hss, hac', ?_, ?_, ?_⟩
         · intro hs0
-          obtain ⟨hc0, hcr, heq⟩ := h0 hs0
-          refine ⟨?_, ?_, heq⟩
+          obtain ⟨hfd, hc0, hcr, heq⟩ := h0 hs0
+          refine ⟨?_, ?_, ?_, heq⟩
+          · simp [firstDecisive, hat, hkey, hfd]
           · unfold countBoundCards; rw [List.filter_cons, hat]; simp only [hkey, decide_false, Bool.false_eq_true, ↓reduceIte]; exact hc0
           · unfold hasCorrupt; rw [List.any_cons, hat]; exact hcr
-        · intro hs1
-          have := h1 hs1
-          unfold countBoundCards; rw [List.filter_cons, hat]; simp only [hkey, decide_false, Bool.false_eq_true, ↓reduceIte]; exact this
-        · intro hs2
-          have := h2 hs2
-          unfold hasCorrupt; rw [List.any_cons, hat]; exact this
+        · intro tid hfd; simp only [firstDecisive, hat, hkey, ↓reduceIte] at hfd; exact hm tid hfd
+        · intro tid hfd; simp only [firstDecisive, hat, hkey, ↓reduceIte] at hfd; exact he tid hfd
     | corrupt =>
-      simp only [classifyAttachment, inspectNextScan, inspectNextAnchor, ↓reduceIte,
-        Nat.reduceEqDiff, or_self]
+      simp only [classifyAttachment, inspectNextScan, inspectNextAnchor, ↓reduceIte, Nat.reduceEqDiff, or_self]
       rw [scanBoard_already_stopped _ _ _ (by dsimp only; omega)]
-      refine ⟨2, ac, rfl, by omega, hac, by simp, by simp, ?_⟩
-      intro _; unfold hasCorrupt; rw [List.any_cons, hat]; rfl
+      refine ⟨2, ac, none, rfl, by omega, hac, by simp, ?_, ?_⟩
+      · intro tid hfd; simp [firstDecisive, hat] at hfd
+      · intro tid hfd; exact ⟨rfl, rfl⟩
     | readError =>
-      simp only [classifyAttachment, inspectNextScan, inspectNextAnchor, ↓reduceIte,
-        Nat.reduceEqDiff, or_self]
+      simp only [classifyAttachment, inspectNextScan, inspectNextAnchor, ↓reduceIte, Nat.reduceEqDiff, or_self]
       rw [scanBoard_already_stopped _ _ _ (by dsimp only; omega)]
-      refine ⟨2, ac, rfl, by omega, hac, by simp, by simp, ?_⟩
-      intro _; unfold hasCorrupt; rw [List.any_cons, hat]; rfl
+      refine ⟨2, ac, none, rfl, by omega, hac, by simp, ?_, ?_⟩
+      · intro tid hfd; simp [firstDecisive, hat] at hfd
+      · intro tid hfd; exact ⟨rfl, rfl⟩
+
+private theorem firstDecisive_of_bound_clean (sourceKey : String) :
+    ∀ cards, countBoundCards sourceKey cards ≥ 1 → hasCorrupt cards = false →
+      ∃ tid, firstDecisive sourceKey cards = .matched tid
+  | [], hb, _ => by simp [countBoundCards] at hb
+  | c :: rest, hb, hc => by
+    cases hat : c.attachment with
+    | absent =>
+      simp only [countBoundCards, List.filter_cons, hat] at hb
+      simp only [hasCorrupt, List.any_cons, hat] at hc
+      simpa [firstDecisive, hat] using firstDecisive_of_bound_clean sourceKey rest hb hc
+    | valid ver key =>
+      by_cases hkey : key = sourceKey
+      · exact ⟨c.taskID, by simp [firstDecisive, hat, hkey]⟩
+      · simp only [countBoundCards, List.filter_cons, hat, hkey, decide_false, Bool.false_eq_true, ↓reduceIte] at hb
+        simp only [hasCorrupt, List.any_cons, hat] at hc
+        simpa [firstDecisive, hat, hkey] using firstDecisive_of_bound_clean sourceKey rest hb hc
+    | corrupt => simp [hasCorrupt, hat] at hc
+    | readError => simp [hasCorrupt, hat] at hc
+
+private theorem firstDecisive_of_corrupt_no_bound (sourceKey : String) :
+    ∀ cards, countBoundCards sourceKey cards = 0 → hasCorrupt cards = true →
+      ∃ tid, firstDecisive sourceKey cards = .error tid
+  | [], _, hc => by simp [hasCorrupt] at hc
+  | c :: rest, hb, hc => by
+    cases hat : c.attachment with
+    | absent =>
+      simp only [countBoundCards, List.filter_cons, hat] at hb
+      simp only [hasCorrupt, List.any_cons, hat] at hc
+      simpa [firstDecisive, hat] using firstDecisive_of_corrupt_no_bound sourceKey rest hb hc
+    | valid ver key =>
+      by_cases hkey : key = sourceKey
+      · simp [countBoundCards, hat, hkey] at hb
+      · simp only [countBoundCards, List.filter_cons, hat, hkey, decide_false, Bool.false_eq_true, ↓reduceIte] at hb
+        simp only [hasCorrupt, List.any_cons, hat] at hc
+        simpa [firstDecisive, hat, hkey] using firstDecisive_of_corrupt_no_bound sourceKey rest hb hc
+    | corrupt => exact ⟨c.taskID, by simp [firstDecisive, hat]⟩
+    | readError => exact ⟨c.taskID, by simp [firstDecisive, hat]⟩
 
 private theorem countBoundCards_append (sourceKey : String) (cards : BoardCards) (c : BoardCard) :
     countBoundCards sourceKey (cards ++ [c]) = countBoundCards sourceKey cards + countBoundCards sourceKey [c] := by
   simp [countBoundCards, List.filter_append]
 
-/-- If a board already contains an anchor for `sourceKey` (with any schema
-version, including unknown future versions) and has no corrupt/unreadable
-attachments, any valid import always returns `reuse` (1) and leaves the board
-unchanged (zero newly created cards). -/
-theorem board_existing_any_schema_reuses (sourceKey : String) (cards : BoardCards) (op : BoardImportOp)
-    (hexists : countBoundCards sourceKey cards ≥ 1) (hclean : hasCorrupt cards = false)
+/-- First-decisive match theorem (covers mixed boards containing both an anchor
+and a later corrupt/unreadable card): whenever the first decisive card in scan
+order matches `sourceKey` (of any schema version, including unknown future
+versions), any valid import returns `reuse` (1) with that exact anchor `tid`
+and leaves the board unchanged. -/
+theorem board_first_match_reuses (sourceKey : String) (cards : BoardCards) (op : BoardImportOp) (tid : String)
+    (hfirst : firstDecisive sourceKey cards = .matched tid)
     (hrv : op.repoValid = true) (hnp : op.numberPositive = true)
     (hkm : op.keyMatches = true) (hum : op.urlMatches = true) (hrm : op.replyMatches = true) :
-    boardImportStep sourceKey cards op = (cards, 1) := by
+    boardImportStep sourceKey cards op = (cards, 1, some tid) := by
   unfold boardImportStep
   dsimp only
   have hinit : initial M (fun _ => 2) = enc ⟨0, 0, 0⟩ := rfl
   rw [hinit, step_validateIdentity]
   simp only [hrv, hnp, hkm, hum, hrm, and_self, ↓reduceIte, Option.isSome_some]
-  obtain ⟨ss, ac', hsc, hss, hac', h0, _, h2⟩ := scanBoard_enc sourceKey cards 0 (by omega)
-  rw [hsc]
-  have hss1 : ss = 1 := by
-    by_cases h0c : ss = 0
-    · obtain ⟨hc0, -, -⟩ := h0 h0c; omega
-    · by_cases h2c : ss = 2
-      · have := h2 h2c; simp [hclean] at this
-      · omega
-  subst hss1
-  rw [step_decide (fun _ => 2) ⟨ac', 1, 0⟩ hac']
+  obtain ⟨ss, ac', matched, hsc, _, hac', _, hm, _⟩ := scanBoard_enc sourceKey cards 0 (by omega)
+  obtain ⟨hss1, hmt⟩ := hm tid hfirst
+  subst hss1; subst hmt
+  rw [hsc, step_decide (fun _ => 2) ⟨ac', 1, 0⟩ hac']
   simp [decideNextDecision, decideNextAnchor, decideWillCreate, enc, lookup, enumV]
 
-/-- If a board contains a corrupt or unreadable attachment and no bound card
-for `sourceKey` precedes it (e.g. `countBoundCards = 0`), importing always
-refuses (`4`) and leaves the board unchanged. -/
-theorem board_corrupt_fails_closed (sourceKey : String) (cards : BoardCards) (op : BoardImportOp)
-    (hnone : countBoundCards sourceKey cards = 0) (hbad : hasCorrupt cards = true) :
-    boardImportStep sourceKey cards op = (cards, 4) := by
+/-- First-decisive error theorem (covers mixed boards containing a corrupt or
+unreadable attachment before a later valid schema-1 or schema-2 anchor):
+whenever the first decisive card in scan order is corrupt or unreadable,
+importing always refuses (`4`, `none`) and leaves the board unchanged. -/
+theorem board_first_error_refuses (sourceKey : String) (cards : BoardCards) (op : BoardImportOp) (tid : String)
+    (hfirst : firstDecisive sourceKey cards = .error tid) :
+    boardImportStep sourceKey cards op = (cards, 4, none) := by
   unfold boardImportStep
   dsimp only
   have hinit : initial M (fun _ => 2) = enc ⟨0, 0, 0⟩ := rfl
   rw [hinit]
-  obtain ⟨ss, ac', hsc, hss, hac', h0, h1, _⟩ := scanBoard_enc sourceKey cards 0 (by omega)
-  rw [hsc]
-  have hss2 : ss = 2 := by
-    by_cases h0c : ss = 0
-    · obtain ⟨-, hcr, -⟩ := h0 h0c; simp [hbad] at hcr
-    · by_cases h1c : ss = 1
-      · have := h1 h1c; omega
-      · omega
-  subst hss2
-  rw [step_decide (fun _ => 2) ⟨ac', 2, 0⟩ hac']
+  obtain ⟨ss, ac', matched, hsc, _, hac', _, _, he⟩ := scanBoard_enc sourceKey cards 0 (by omega)
+  obtain ⟨hss2, hmt⟩ := he tid hfirst
+  subst hss2; subst hmt
+  rw [hsc, step_decide (fun _ => 2) ⟨ac', 2, 0⟩ hac']
   simp [decideNextDecision, decideNextAnchor, decideWillCreate, enc, lookup, enumV]
 
-/-- If any identity flag is false, `boardImportStep` always refuses (`4`) and
-leaves the board unchanged. -/
+/-- Corollary: on a clean board that already contains an anchor for `sourceKey`
+(of any schema version), any valid import reuses an existing anchor and leaves
+the board unchanged. -/
+theorem board_existing_any_schema_reuses (sourceKey : String) (cards : BoardCards) (op : BoardImportOp)
+    (hexists : countBoundCards sourceKey cards ≥ 1) (hclean : hasCorrupt cards = false)
+    (hrv : op.repoValid = true) (hnp : op.numberPositive = true)
+    (hkm : op.keyMatches = true) (hum : op.urlMatches = true) (hrm : op.replyMatches = true) :
+    ∃ tid, boardImportStep sourceKey cards op = (cards, 1, some tid) := by
+  obtain ⟨tid, hfirst⟩ := firstDecisive_of_bound_clean sourceKey cards hexists hclean
+  exact ⟨tid, board_first_match_reuses sourceKey cards op tid hfirst hrv hnp hkm hum hrm⟩
+
+/-- Corollary: on a board with no bound card for `sourceKey` and a corrupt or
+unreadable attachment, importing always refuses (`4`, `none`) and leaves the
+board unchanged. -/
+theorem board_corrupt_fails_closed (sourceKey : String) (cards : BoardCards) (op : BoardImportOp)
+    (hnone : countBoundCards sourceKey cards = 0) (hbad : hasCorrupt cards = true) :
+    boardImportStep sourceKey cards op = (cards, 4, none) := by
+  obtain ⟨tid, hfirst⟩ := firstDecisive_of_corrupt_no_bound sourceKey cards hnone hbad
+  exact board_first_error_refuses sourceKey cards op tid hfirst
+
+/-- If any identity flag is false, `boardImportStep` always refuses (`4`, `none`)
+and leaves the board unchanged. -/
 theorem board_invalid_identity_refuses (sourceKey : String) (cards : BoardCards) (op : BoardImportOp)
     (hinvalid : ¬ (op.repoValid = true ∧ op.numberPositive = true ∧ op.keyMatches = true ∧
                    op.urlMatches = true ∧ op.replyMatches = true)) :
-    boardImportStep sourceKey cards op = (cards, 4) := by
+    boardImportStep sourceKey cards op = (cards, 4, none) := by
   unfold boardImportStep
   dsimp only
   have hinit : initial M (fun _ => 2) = enc ⟨0, 0, 0⟩ := rfl
   rw [hinit, step_validateIdentity]
   simp only [hinvalid, ↓reduceIte, Option.isSome_none]
-  obtain ⟨ss, ac', hsc, -, hac', -, -, -⟩ := scanBoard_enc sourceKey cards 0 (by omega)
+  obtain ⟨ss, ac', matched, hsc, -, hac', -, -, -⟩ := scanBoard_enc sourceKey cards 0 (by omega)
   rw [hsc, step_decide (fun _ => 2) ⟨ac', ss, 0⟩ hac']
   simp [decideNextDecision, decideNextAnchor, decideWillCreate, enc, lookup, enumV]
 
 /-- Every `boardImportStep` preserves `countBoundCards sourceKey ≤ 1`. -/
-theorem boardImportStep_preserves_unique (sourceKey : String) {cards cards' : BoardCards} {op : BoardImportOp} {dec : Nat}
+theorem boardImportStep_preserves_unique (sourceKey : String) {cards cards' : BoardCards} {op : BoardImportOp}
+    {dec : Nat} {ret : Option String}
     (hu : countBoundCards sourceKey cards ≤ 1)
-    (hs : boardImportStep sourceKey cards op = (cards', dec)) :
+    (hs : boardImportStep sourceKey cards op = (cards', dec, ret)) :
     countBoundCards sourceKey cards' ≤ 1 := by
   unfold boardImportStep at hs
   dsimp only at hs
   have hinit : initial M (fun _ => 2) = enc ⟨0, 0, 0⟩ := rfl
   rw [hinit] at hs
-  obtain ⟨ss, ac', hsc, hss, hac', h0, _, _⟩ := scanBoard_enc sourceKey cards 0 (by omega)
+  obtain ⟨ss, ac', matched, hsc, hss, hac', h0, _, _⟩ := scanBoard_enc sourceKey cards 0 (by omega)
   rw [hsc, step_decide (fun _ => 2) ⟨ac', ss, 0⟩ hac'] at hs
   generalize (step M (fun _ => 2) (enc ⟨0, 0, 0⟩)
     ⟨"validateIdentity", [boolV op.repoValid, boolV op.numberPositive, boolV op.keyMatches,
@@ -741,21 +820,21 @@ theorem boardImportStep_preserves_unique (sourceKey : String) {cards cards' : Bo
     ⟨rfl, .inr (by omega)⟩
   simp only [hcond, enc, enumV] at hs
   by_cases hss0 : ss = 0
-  · obtain ⟨hc0, -, -⟩ := h0 hss0
+  · obtain ⟨_, hc0, _, _⟩ := h0 hss0
     subst hss0
     dsimp only [decideNextDecision] at hs
     cases idOk
-    · simp [lookup] at hs; obtain ⟨rfl, rfl⟩ := hs; exact hu
+    · simp [lookup] at hs; obtain ⟨rfl, rfl, rfl⟩ := hs; exact hu
     · by_cases hcf : ac' = 0 ∧ op.canonicalFree = true
       · simp [hcf, lookup] at hs
-        obtain ⟨rfl, rfl⟩ := hs
+        obtain ⟨rfl, rfl, rfl⟩ := hs
         rw [countBoundCards_append, hc0]; simp [countBoundCards]
       · by_cases haf : ac' = 0 ∧ op.alternativeFree = true
         · have hcfF : op.canonicalFree = false := by cases h : op.canonicalFree <;> simp_all
           simp [hcfF, haf, lookup] at hs
-          obtain ⟨rfl, rfl⟩ := hs
+          obtain ⟨rfl, rfl, rfl⟩ := hs
           rw [countBoundCards_append, hc0]; simp [countBoundCards]
-        · simp [hcf, haf, lookup] at hs; obtain ⟨rfl, rfl⟩ := hs; exact hu
+        · simp [hcf, haf, lookup] at hs; obtain ⟨rfl, rfl, rfl⟩ := hs; exact hu
   · have hdec : decideNextDecision ⟨ac', ss, 0⟩ idOk op.canonicalFree op.alternativeFree = 1 ∨
                 decideNextDecision ⟨ac', ss, 0⟩ idOk op.canonicalFree op.alternativeFree = 4 := by
       dsimp only [decideNextDecision]
@@ -763,13 +842,13 @@ theorem boardImportStep_preserves_unique (sourceKey : String) {cards cards' : Bo
       · simp [hbad]
       · have hs1 : ss = 1 := by omega
         simp [hs1]
-    rcases hdec with hd | hd <;> (rw [hd] at hs; simp [lookup] at hs; obtain ⟨rfl, rfl⟩ := hs; exact hu)
+    rcases hdec with hd | hd <;> (rw [hd] at hs; simp [lookup] at hs; obtain ⟨rfl, rfl, rfl⟩ := hs; exact hu)
 
 inductive BoardReachable (sourceKey : String) (initCards : BoardCards) : BoardCards → Prop where
   | init : BoardReachable sourceKey initCards initCards
-  | step (op : BoardImportOp) {cards cards' : BoardCards} {dec : Nat} :
+  | step (op : BoardImportOp) {cards cards' : BoardCards} {dec : Nat} {ret : Option String} :
       BoardReachable sourceKey initCards cards →
-      boardImportStep sourceKey cards op = (cards', dec) →
+      boardImportStep sourceKey cards op = (cards', dec, ret) →
       BoardReachable sourceKey initCards cards'
 
 /-- Across any finite sequence of imports for `sourceKey` starting from any
@@ -832,7 +911,7 @@ theorem neg_control_drop_corrupt_refusal :
     let stBuggy := (step M pr (initial M pr) ⟨"inspectCard", [enumV buggyKind]⟩).getD (initial M pr)
     let stBuggyDec := (step M pr stBuggy ⟨"decide", [boolV true, boolV true, boolV true]⟩).getD stBuggy
     lookup "decision" stBuggyDec = some (enumV 2) ∧
-    boardImportStep key corruptBoard ⟨true, true, true, true, true, "c", "a", true, true⟩ = (corruptBoard, 4) := by
+    boardImportStep key corruptBoard ⟨true, true, true, true, true, "c", "a", true, true⟩ = (corruptBoard, 4, none) := by
   decide
 
 end KanderFormal.Proofs.IssueImport

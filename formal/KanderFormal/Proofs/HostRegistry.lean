@@ -346,6 +346,10 @@ def setHost (cid : String) (e : HostEntry) : HostTable → HostTable
   | [] => [(cid, e)]
   | (c, e') :: rest => if cid = c then (c, e) :: rest else (c, e') :: setHost cid e rest
 
+def deleteHost (cid : String) : HostTable → HostTable
+  | [] => []
+  | (c, e) :: rest => if cid = c then rest else (c, e) :: deleteHost cid rest
+
 def nameUsedByOther (reg : HostTable) (cid name : String) : Bool :=
   reg.any fun (c, e) => decide (e.name = name ∧ c ≠ cid)
 
@@ -371,6 +375,29 @@ private theorem lookupHost_setHost_ne {c1 c2 : String} (hne : c1 ≠ c2) (e : Ho
       · subst h1; simp [setHost, lookupHost, h2]
       · simp [setHost, lookupHost, h1, h2, lookupHost_setHost_ne hne]
 
+private theorem setHost_restore (cid : String) (e p : HostEntry) :
+    ∀ reg, lookupHost cid reg = some p → setHost cid p (setHost cid e reg) = reg
+  | [], h => by simp [lookupHost] at h
+  | (c, e') :: rest, h => by
+    simp only [lookupHost] at h
+    by_cases hc : cid = c
+    · subst hc
+      simp only [↓reduceIte, Option.some.injEq] at h
+      subst h
+      simp [setHost]
+    · simp only [hc, ↓reduceIte] at h
+      simp [setHost, hc, setHost_restore cid e p rest h]
+
+private theorem deleteHost_setHost_absent (cid : String) (e : HostEntry) :
+    ∀ reg, lookupHost cid reg = none → deleteHost cid (setHost cid e reg) = reg
+  | [], _ => by simp [setHost, deleteHost]
+  | (c, e') :: rest, h => by
+    simp only [lookupHost] at h
+    by_cases hc : cid = c
+    · subst hc; simp at h
+    · simp only [hc, ↓reduceIte] at h
+      simp [setHost, deleteHost, hc, deleteHost_setHost_absent cid e rest h]
+
 private theorem nameUsedByOther_false_iff {reg : HostTable} {cid name : String}
     (h : nameUsedByOther reg cid name = false) :
     ∀ c e, lookupHost c reg = some e → e.name = name → c = cid := by
@@ -390,9 +417,11 @@ private theorem nameUsedByOther_false_iff {reg : HostTable} {cid name : String}
       · exact absurd hne (h.1 hnm)
     · exact ih h.2 c e hl hnm
 
-def projectHostEntry (maxR : Nat) : Option HostEntry → HSt
+/-- Projects a stored host entry into the idle kernel state without clamping
+`recent.length`, matching `projectHostRecord` in `internal/server/host_kernel.go`. -/
+def projectHostEntry : Option HostEntry → HSt
   | none => ⟨0, false, false, false, 0, false, false, 0, false, false⟩
-  | some e => ⟨0, true, e.conflictAt.isSome, false, min e.recent.length maxR, false, false, 0, false, false⟩
+  | some e => ⟨0, true, e.conflictAt.isSome, false, e.recent.length, false, false, 0, false, false⟩
 
 /-- Heartbeat input for the multi-host registry model. -/
 structure HeartbeatInput where
@@ -501,7 +530,11 @@ theorem capRecentList_length_le (pr : Params) (maxR : Nat) (xs : List (String ×
         have hlt := removeWorker_length_lt hmem
         exact ih (removeWorker v.1 cur) (by omega)
 
-/-- Multi-host registry heartbeat step driven directly by `hostRegistryMachine`. -/
+/-- Multi-host registry heartbeat step driven directly by `hostRegistryMachine`.
+Consumes the kernel's `recentCount` as the eviction cap, checks the untruncated
+post-write projection against `commitWrite`, and restores or deletes the staged
+entry according to `rollbackWrite`'s `found` bit on write failure (mirroring
+`recordHeartbeat` in `internal/server/hosts.go`). -/
 def registryStep (maxR : Nat) (reg : HostTable) (hb : HeartbeatInput) : HostTable × Bool :=
   let pr : Params := fun _ => maxR
   let prev := lookupHost hb.clientID reg
@@ -514,16 +547,19 @@ def registryStep (maxR : Nat) (reg : HostTable) (hb : HeartbeatInput) : HostTabl
   let sameW := match prev with
     | none => false
     | some e => decide (e.workerID = hb.workerID)
-  let pc := min pruned.length maxR
-  let st0 := projectHostEntry maxR prev
+  let pc := pruned.length
+  let st0 := projectHostEntry prev
   match step M pr (enc st0) ⟨"beginHeartbeat", [boolV nu, boolV sameW, boolV inRecent, natV pc]⟩ with
   | none => (reg, false)
   | some s1 =>
     let triggered := match lookup "conflictTriggered" s1 with
       | some (.scalar (.bool b)) => b
       | _ => false
+    let targetCap := match lookup "recentCount" s1 with
+      | some (.scalar (.nat n)) => n
+      | _ => 0
     let conflictAt := if triggered then some hb.now else prev.bind HostEntry.conflictAt
-    let capped := capRecentList pr maxR (upsertWorker hb.workerID hb.now pruned)
+    let capped := capRecentList pr targetCap (upsertWorker hb.workerID hb.now pruned)
     let newEntry : HostEntry := {
       name := hb.name
       workerID := hb.workerID
@@ -534,17 +570,63 @@ def registryStep (maxR : Nat) (reg : HostTable) (hb : HeartbeatInput) : HostTabl
     let staged := setHost hb.clientID newEntry reg
     if hb.writeOk then
       match step M pr s1 ⟨"commitWrite", []⟩ with
-      | some _ => (staged, true)
+      | some sCommit =>
+        match decide (enc (projectHostEntry (some newEntry)) = sCommit) with
+        | true => (staged, true)
+        | false => (reg, false)
       | none => (reg, false)
     else
       match step M pr s1 ⟨"rollbackWrite", []⟩ with
-      | some _ => (reg, false)
-      | none => (reg, false)
+      | some s2 =>
+        let isReg := match lookup "found" s2 with
+          | some (.scalar (.bool b)) => b
+          | _ => false
+        let rolledReg :=
+          if isReg then
+            match prev with
+            | some p => setHost hb.clientID p staged
+            | none => staged
+          else
+            deleteHost hb.clientID staged
+        (rolledReg, false)
+      | none => (staged, false)
 
 inductive RegistryReachable (maxR : Nat) : HostTable → Prop where
   | init : RegistryReachable maxR []
   | step (hb : HeartbeatInput) {reg reg' : HostTable} {ok : Bool} :
       RegistryReachable maxR reg → registryStep maxR reg hb = (reg', ok) → RegistryReachable maxR reg'
+
+private theorem beginHeartbeat_implies_rc_le (pr : Params) (x : HSt)
+    (nu sw ir : Bool) (pc : Nat) {s1 : State}
+    (hs : step M pr (enc x) ⟨"beginHeartbeat", [boolV nu, boolV sw, boolV ir, natV pc]⟩ = some s1) :
+    x.recentCount ≤ pr "maxRecent" := by
+  by_cases hle : x.recentCount ≤ pr "maxRecent"
+  · exact hle
+  · obtain ⟨ev, args, _, hev, hargs, _, _, _⟩ := step_accepted hs
+    have hev0 : M.findEvent "beginHeartbeat" = some Machines.HostRegistry.beginHeartbeatEvent := rfl
+    rw [hev0] at hev; cases hev
+    have hnone := step_refuses_out_of_bound (m := M) (p := pr) (s := enc x)
+      (e := ⟨"beginHeartbeat", [boolV nu, boolV sw, boolV ir, natV pc]⟩)
+      (ev := Machines.HostRegistry.beginHeartbeatEvent) (args := args)
+      (f := "prevRecentCount") (x := .field "recentCount") (v := natV x.recentCount)
+      (t := .scalar (.nat "maxRecent"))
+      hev0 hargs (by simp [Machines.HostRegistry.beginHeartbeatEvent, Machines.HostRegistry.f])
+      (by rfl) (by decide)
+      (by simp [Ty.conforms, STy.conforms, natV, hle])
+    rw [hnone] at hs; cases hs
+
+private theorem beginHeartbeat_some_elim (pr : Params) (x : HSt)
+    (nu sw ir : Bool) (pc : Nat) {s1 : State}
+    (hs : step M pr (enc x) ⟨"beginHeartbeat", [boolV nu, boolV sw, boolV ir, natV pc]⟩ = some s1) :
+    x.recentCount ≤ pr "maxRecent" ∧ pc ≤ pr "maxRecent" ∧
+    s1 = enc (beginNextState (pr "maxRecent") x sw ir pc) := by
+  have hrc := beginHeartbeat_implies_rc_le pr x nu sw ir pc hs
+  rw [step_beginHeartbeat pr x hrc nu sw ir pc] at hs
+  split at hs
+  · rename_i hok
+    cases hs
+    exact ⟨hrc, hok.1, rfl⟩
+  · cases hs
 
 theorem registry_name_conflict_unchanged (maxR : Nat) (reg : HostTable) (hb : HeartbeatInput)
     (hc : nameUsedByOther reg hb.clientID hb.name = true) :
@@ -552,15 +634,18 @@ theorem registry_name_conflict_unchanged (maxR : Nat) (reg : HostTable) (hb : He
   unfold registryStep
   dsimp only
   simp only [hc]
-  have href := (name_conflict_refused_unchanged (fun _ => maxR) (enc (projectHostEntry maxR (lookupHost hb.clientID reg)))
+  have href := (name_conflict_refused_unchanged (fun _ => maxR) (enc (projectHostEntry (lookupHost hb.clientID reg)))
     (match lookupHost hb.clientID reg with | none => false | some e => decide (e.workerID = hb.workerID))
     ((pruneRecentList (fun _ => maxR) hb.window hb.now
       (match lookupHost hb.clientID reg with | none => [] | some e => upsertWorker e.workerID e.lastHeartbeat e.recent)).any
         fun (w, _) => decide (w = hb.workerID))
-    (min (pruneRecentList (fun _ => maxR) hb.window hb.now
-      (match lookupHost hb.clientID reg with | none => [] | some e => upsertWorker e.workerID e.lastHeartbeat e.recent)).length maxR)).1
+    (pruneRecentList (fun _ => maxR) hb.window hb.now
+      (match lookupHost hb.clientID reg with | none => [] | some e => upsertWorker e.workerID e.lastHeartbeat e.recent)).length).1
   rw [href]
 
+/-- On `writeHostsLocked` failure (`hb.writeOk = false`), mutating `staged` via
+`setHost` (when `rollbackWrite` yields `found = true`) or `deleteHost` (when
+`rollbackWrite` yields `found = false`) restores the exact prior `HostTable`. -/
 theorem registry_write_failure_exact_rollback (maxR : Nat) (reg : HostTable) (hb : HeartbeatInput)
     (hf : hb.writeOk = false) :
     registryStep maxR reg hb = (reg, false) := by
@@ -569,7 +654,19 @@ theorem registry_write_failure_exact_rollback (maxR : Nat) (reg : HostTable) (hb
   simp only [hf, Bool.false_eq_true, ↓reduceIte]
   split
   · rfl
-  · split <;> rfl
+  · rename_i s1 hs1
+    obtain ⟨hrcLe, _, hs1Eq⟩ := beginHeartbeat_some_elim (fun _ => maxR)
+      (projectHostEntry (lookupHost hb.clientID reg)) _ _ _ _ hs1
+    subst hs1Eq
+    rw [step_rollbackWrite (fun _ => maxR) _ (by simpa [beginNextState] using hrcLe)]
+    simp [beginNextState, enc, lookup, boolV]
+    cases hprev : lookupHost hb.clientID reg with
+    | none =>
+      simp only [projectHostEntry, Bool.false_eq_true, ↓reduceIte]
+      rw [deleteHost_setHost_absent hb.clientID _ reg hprev]
+    | some p =>
+      simp only [projectHostEntry, ↓reduceIte]
+      rw [setHost_restore hb.clientID _ p reg hprev]
 
 theorem registryStep_preserves_unique {maxR : Nat} {reg reg' : HostTable} {hb : HeartbeatInput} {ok : Bool}
     (hu : HostNameUnique reg) (hs : registryStep maxR reg hb = (reg', ok)) :
@@ -577,32 +674,36 @@ theorem registryStep_preserves_unique {maxR : Nat} {reg reg' : HostTable} {hb : 
   by_cases hnu : nameUsedByOther reg hb.clientID hb.name = true
   · rw [registry_name_conflict_unchanged maxR reg hb hnu] at hs
     cases hs; exact hu
-  · have hnuF : nameUsedByOther reg hb.clientID hb.name = false := by
-      cases h : nameUsedByOther reg hb.clientID hb.name <;> simp_all
-    unfold registryStep at hs
-    dsimp only at hs
-    simp only [hnuF] at hs
-    split at hs
-    · cases hs; exact hu
-    · split at hs
+  · by_cases hwo : hb.writeOk = false
+    · rw [registry_write_failure_exact_rollback maxR reg hb hwo] at hs
+      cases hs; exact hu
+    · have hnuF : nameUsedByOther reg hb.clientID hb.name = false := by
+        cases h : nameUsedByOther reg hb.clientID hb.name <;> simp_all
+      have hwoT : hb.writeOk = true := by cases h : hb.writeOk <;> simp_all
+      unfold registryStep at hs
+      dsimp only at hs
+      simp only [hnuF, hwoT, ↓reduceIte] at hs
+      split at hs
+      · cases hs; exact hu
       · split at hs
-        · cases hs
-          intro c1 e1 c2 e2 hl1 hl2 hnm
-          by_cases hc1 : c1 = hb.clientID <;> by_cases hc2 : c2 = hb.clientID
-          · exact hc1.trans hc2.symm
-          · subst hc1
-            rw [lookupHost_setHost_same] at hl1; cases hl1
-            rw [lookupHost_setHost_ne hc2] at hl2
-            exact (nameUsedByOther_false_iff hnuF c2 e2 hl2 hnm.symm).symm
-          · subst hc2
-            rw [lookupHost_setHost_same] at hl2; cases hl2
-            rw [lookupHost_setHost_ne hc1] at hl1
-            exact nameUsedByOther_false_iff hnuF c1 e1 hl1 hnm
-          · rw [lookupHost_setHost_ne hc1] at hl1
-            rw [lookupHost_setHost_ne hc2] at hl2
-            exact hu c1 e1 c2 e2 hl1 hl2 hnm
+        · split at hs
+          · cases hs
+            intro c1 e1 c2 e2 hl1 hl2 hnm
+            by_cases hc1 : c1 = hb.clientID <;> by_cases hc2 : c2 = hb.clientID
+            · exact hc1.trans hc2.symm
+            · subst hc1
+              rw [lookupHost_setHost_same] at hl1; cases hl1
+              rw [lookupHost_setHost_ne hc2] at hl2
+              exact (nameUsedByOther_false_iff hnuF c2 e2 hl2 hnm.symm).symm
+            · subst hc2
+              rw [lookupHost_setHost_same] at hl2; cases hl2
+              rw [lookupHost_setHost_ne hc1] at hl1
+              exact nameUsedByOther_false_iff hnuF c1 e1 hl1 hnm
+            · rw [lookupHost_setHost_ne hc1] at hl1
+              rw [lookupHost_setHost_ne hc2] at hl2
+              exact hu c1 e1 c2 e2 hl1 hl2 hnm
+          · cases hs; exact hu
         · cases hs; exact hu
-      · split at hs <;> (cases hs; exact hu)
 
 /-- Cross-`clientID` hostname exclusivity holds for every reachable multi-host
 registry state. -/
@@ -612,25 +713,110 @@ theorem registry_host_name_unique {maxR : Nat} {reg : HostTable} (hr : RegistryR
   | init => intro c1 e1 _ _ hl; simp [lookupHost] at hl
   | step _ _ hs ih => exact registryStep_preserves_unique ih hs
 
+/-- On every accepted heartbeat commit, the stored entry's untruncated
+`recent.length` equals the kernel's committed `recentCount` and satisfies
+`≤ maxR`. -/
+theorem registry_commit_recent_matches_kernel {maxR : Nat} {reg reg' : HostTable} {hb : HeartbeatInput}
+    (hs : registryStep maxR reg hb = (reg', true)) :
+    ∃ e s1 sCommit,
+      lookupHost hb.clientID reg' = some e ∧
+      step M (fun _ => maxR) (enc (projectHostEntry (lookupHost hb.clientID reg)))
+        ⟨"beginHeartbeat", [boolV (nameUsedByOther reg hb.clientID hb.name),
+          boolV (match lookupHost hb.clientID reg with | none => false | some p => decide (p.workerID = hb.workerID)),
+          boolV ((pruneRecentList (fun _ => maxR) hb.window hb.now
+            (match lookupHost hb.clientID reg with | none => [] | some p => upsertWorker p.workerID p.lastHeartbeat p.recent)).any
+              fun (w, _) => decide (w = hb.workerID)),
+          natV (pruneRecentList (fun _ => maxR) hb.window hb.now
+            (match lookupHost hb.clientID reg with | none => [] | some p => upsertWorker p.workerID p.lastHeartbeat p.recent)).length]⟩ = some s1 ∧
+      step M (fun _ => maxR) s1 ⟨"commitWrite", []⟩ = some sCommit ∧
+      enc (projectHostEntry (some e)) = sCommit ∧
+      lookup "recentCount" sCommit = some (natV e.recent.length) ∧
+      e.recent.length ≤ maxR := by
+  by_cases hwo : hb.writeOk = false
+  · rw [registry_write_failure_exact_rollback maxR reg hb hwo] at hs
+    cases hs
+  · have hwoT : hb.writeOk = true := by cases h : hb.writeOk <;> simp_all
+    unfold registryStep at hs
+    dsimp only at hs
+    simp only [hwoT, ↓reduceIte] at hs
+    split at hs
+    · cases hs
+    · rename_i s1 hs1
+      split at hs
+      · rename_i sCommit hsCommit
+        split at hs
+        · rename_i hprojDec
+          have hproj : enc (projectHostEntry (some _)) = sCommit := of_decide_eq_true hprojDec
+          cases hs
+          obtain ⟨_, hpcLe, hs1Eq⟩ := beginHeartbeat_some_elim (fun _ => maxR)
+            (projectHostEntry (lookupHost hb.clientID reg)) _ _ _ _ hs1
+          have hsCommit' := hsCommit
+          rw [hs1Eq, step_commitWrite] at hsCommit'
+          simp only [beginNextState, ↓reduceIte, Option.some.injEq] at hsCommit'
+          have hrcEq : (capRecentList (fun _ => maxR)
+              (match lookup "recentCount" s1 with | some (.scalar (.nat n)) => n | _ => 0)
+              (upsertWorker hb.workerID hb.now
+                (pruneRecentList (fun _ => maxR) hb.window hb.now
+                  (match lookupHost hb.clientID reg with | none => [] | some p => upsertWorker p.workerID p.lastHeartbeat p.recent)))).length =
+              nextRecent maxR
+                ((pruneRecentList (fun _ => maxR) hb.window hb.now
+                  (match lookupHost hb.clientID reg with | none => [] | some p => upsertWorker p.workerID p.lastHeartbeat p.recent)).any
+                    fun (w, _) => decide (w = hb.workerID))
+                (pruneRecentList (fun _ => maxR) hb.window hb.now
+                  (match lookupHost hb.clientID reg with | none => [] | some p => upsertWorker p.workerID p.lastHeartbeat p.recent)).length := by
+            have hl := congrArg (lookup "recentCount") (hproj.trans hsCommit'.symm)
+            simp [enc, projectHostEntry, lookup, natV] at hl
+            exact hl
+          have hle : (capRecentList (fun _ => maxR)
+              (match lookup "recentCount" s1 with | some (.scalar (.nat n)) => n | _ => 0)
+              (upsertWorker hb.workerID hb.now
+                (pruneRecentList (fun _ => maxR) hb.window hb.now
+                  (match lookupHost hb.clientID reg with | none => [] | some p => upsertWorker p.workerID p.lastHeartbeat p.recent)))).length ≤ maxR := by
+            rw [hrcEq]
+            exact nextRecent_le hpcLe
+          refine ⟨_, s1, sCommit, lookupHost_setHost_same hb.clientID _ reg, hs1, hsCommit, hproj, ?_, hle⟩
+          rw [← hproj]; rfl
+        · cases hs
+      · cases hs
+
 theorem registryStep_preserves_bounded {maxR : Nat} {reg reg' : HostTable} {hb : HeartbeatInput} {ok : Bool}
     (hbnd : HostTableBounded maxR reg) (hs : registryStep maxR reg hb = (reg', ok)) :
     HostTableBounded maxR reg' := by
-  unfold registryStep at hs
-  dsimp only at hs
-  split at hs
-  · cases hs; exact hbnd
-  · split at hs
-    · split at hs
-      · cases hs
-        intro c e hl
-        by_cases hc : c = hb.clientID
-        · subst hc
-          rw [lookupHost_setHost_same] at hl; cases hl
-          exact capRecentList_length_le (fun _ => maxR) maxR _
-        · rw [lookupHost_setHost_ne hc] at hl
-          exact hbnd c e hl
+  by_cases hwo : hb.writeOk = false
+  · rw [registry_write_failure_exact_rollback maxR reg hb hwo] at hs
+    cases hs; exact hbnd
+  · cases ok with
+    | false =>
+      have hwoT : hb.writeOk = true := by cases h : hb.writeOk <;> simp_all
+      unfold registryStep at hs
+      dsimp only at hs
+      simp only [hwoT, ↓reduceIte] at hs
+      split at hs
       · cases hs; exact hbnd
-    · split at hs <;> (cases hs; exact hbnd)
+      · split at hs
+        · split at hs
+          · cases hs
+          · cases hs; exact hbnd
+        · cases hs; exact hbnd
+    | true =>
+      obtain ⟨e, _, _, hlNew, _, _, _, _, hleNew⟩ := registry_commit_recent_matches_kernel hs
+      have hwoT : hb.writeOk = true := by cases h : hb.writeOk <;> simp_all
+      unfold registryStep at hs
+      dsimp only at hs
+      simp only [hwoT, ↓reduceIte] at hs
+      split at hs
+      · cases hs
+      · split at hs
+        · split at hs
+          · cases hs
+            intro c x hl
+            by_cases hc : c = hb.clientID
+            · subst hc
+              rw [hlNew] at hl; cases hl; exact hleNew
+            · rw [lookupHost_setHost_ne hc] at hl
+              exact hbnd c x hl
+          · cases hs
+        · cases hs
 
 /-- Every host in a reachable multi-host registry holds at most `maxR` recent
 workers. -/

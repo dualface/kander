@@ -50,6 +50,8 @@ def issueImportTheorems : List Name := [
   ``KanderFormal.Proofs.IssueImport.identity_mismatch_always_refuses,
   ``KanderFormal.Proofs.IssueImport.fast_path_reuse_spec,
   ``KanderFormal.Proofs.IssueImport.id_fallback_deterministic,
+  ``KanderFormal.Proofs.IssueImport.board_first_match_reuses,
+  ``KanderFormal.Proofs.IssueImport.board_first_error_refuses,
   ``KanderFormal.Proofs.IssueImport.board_existing_any_schema_reuses,
   ``KanderFormal.Proofs.IssueImport.board_corrupt_fails_closed,
   ``KanderFormal.Proofs.IssueImport.board_invalid_identity_refuses,

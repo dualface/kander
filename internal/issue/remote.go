@@ -38,7 +38,7 @@ func ImportRemote(ctx context.Context, session *remote.Session, provider IssuePr
 	if err != nil {
 		return ImportResult{}, err
 	}
-	if card, exists := index[sourceKey]; exists {
+	if card, reuse := fastPathIndexMatch(index, sourceKey); reuse {
 		url, err := repository.IssueURL(number)
 		return ImportResult{TaskID: card.TaskID, State: card.State, Path: card.Path, Existing: true, SourceKey: sourceKey, SourceURL: url, CommentsLoaded: card.CommentsLoaded}, err
 	}

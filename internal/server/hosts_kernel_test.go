@@ -265,7 +265,7 @@ func TestCapRecentWorkersSameTimestampDeterministicEviction(t *testing.T) {
 		for _, id := range t1IDs {
 			recent[id] = t1
 		}
-		capped := capRecentWorkers(recent)
+		capped := capRecentWorkers(recent, maxRecentWorkers)
 		got := slices.Sorted(maps.Keys(capped))
 		if !slices.Equal(got, wantKept) {
 			t.Fatalf("round %d: kept = %v, want %v", round, got, wantKept)
@@ -352,5 +352,86 @@ func TestHostRegistryKernelNegativeControls(t *testing.T) {
 	}
 	if _, before := hostregistry.Step(idle, hostregistry.EvictOrder{TimeCmp: hostregistry.TimeOrderGt, IdLt: true}, hostRegistryParams); before {
 		t.Fatal("evictOrder accepted gt")
+	}
+}
+
+func TestHostHeartbeatCapacityEvictionRefinesKernel(t *testing.T) {
+	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	s, h := openTest(t, t.TempDir(), func() time.Time { return at })
+	defer func() { h.Close(); s.Close() }()
+
+	const clientID = "c-000000000009-cap"
+	// Send 10 distinct workers within HostOnlineWindow through real recordHeartbeat:
+	// the first three share t0 so the 9th and 10th heartbeats exercise both
+	// capacity eviction and same-timestamp lexicographical tie-breaking on disk.
+	steps := []struct {
+		workerID string
+		advance  time.Duration
+		wantKept []string
+	}{
+		{"w-b", 0, []string{"w-b"}},
+		{"w-a", 0, []string{"w-a", "w-b"}},
+		{"w-c", 0, []string{"w-a", "w-b", "w-c"}},
+		{"w-04", time.Second, []string{"w-04", "w-a", "w-b", "w-c"}},
+		{"w-05", time.Second, []string{"w-04", "w-05", "w-a", "w-b", "w-c"}},
+		{"w-06", time.Second, []string{"w-04", "w-05", "w-06", "w-a", "w-b", "w-c"}},
+		{"w-07", time.Second, []string{"w-04", "w-05", "w-06", "w-07", "w-a", "w-b", "w-c"}},
+		{"w-08", time.Second, []string{"w-04", "w-05", "w-06", "w-07", "w-08", "w-a", "w-b", "w-c"}},
+		// 9th worker crosses maxRecentWorkers=8: evicts smallest t0 worker "w-a".
+		{"w-09", time.Second, []string{"w-04", "w-05", "w-06", "w-07", "w-08", "w-09", "w-b", "w-c"}},
+		// 10th worker crosses maxRecentWorkers=8 again: evicts next smallest t0 worker "w-b".
+		{"w-10", time.Second, []string{"w-04", "w-05", "w-06", "w-07", "w-08", "w-09", "w-10", "w-c"}},
+	}
+
+	for i, tc := range steps {
+		at = at.Add(tc.advance)
+		beforeRec, foundBefore := s.hostByClient(clientID)
+		beforeState := projectHostRecord(beforeRec, foundBefore)
+		recent := recentWorkers(beforeRec, foundBefore, at)
+		_, inPruned := recent[tc.workerID]
+		sameWorker := foundBefore && beforeRec.WorkerID == tc.workerID
+
+		staged, ok := hostregistry.Step(beforeState, hostregistry.BeginHeartbeat{
+			SameWorker:     sameWorker,
+			InPrunedRecent: inPruned,
+			PrunedCount:    uint64(len(recent)),
+		}, hostRegistryParams)
+		if !ok {
+			t.Fatalf("step %d (%s): kernel refused heartbeat", i+1, tc.workerID)
+		}
+		committed, ok := hostregistry.Step(staged, hostregistry.CommitWrite{}, hostRegistryParams)
+		if !ok {
+			t.Fatalf("step %d (%s): kernel refused commitWrite", i+1, tc.workerID)
+		}
+
+		if _, err := s.recordHeartbeat(api.HostHeartbeat{
+			ClientID: clientID, Name: "cap-host", WorkerID: tc.workerID, Version: "test",
+		}); err != nil {
+			t.Fatalf("step %d (%s): recordHeartbeat failed: %v", i+1, tc.workerID, err)
+		}
+		afterRec, foundAfter := s.hostByClient(clientID)
+		if !foundAfter {
+			t.Fatalf("step %d (%s): host missing", i+1, tc.workerID)
+		}
+		if got := projectHostRecord(afterRec, true); got != committed {
+			t.Fatalf("step %d (%s): projected state = %+v, want %+v", i+1, tc.workerID, got, committed)
+		}
+		if got := slices.Sorted(maps.Keys(afterRec.RecentWorkers)); !slices.Equal(got, tc.wantKept) {
+			t.Fatalf("step %d (%s): stored recent workers = %v, want %v", i+1, tc.workerID, got, tc.wantKept)
+		}
+	}
+
+	// Negative control: projectHostRecord must not clamp an overflowed map, so
+	// any persistence regression that stores 9 entries diverges from maxRecentWorkers.
+	overflow := hostRecord{
+		HostHeartbeat: api.HostHeartbeat{ClientID: clientID, Name: "cap-host", WorkerID: "w-10", Version: "test"},
+		LastHeartbeat: at,
+		RecentWorkers: map[string]time.Time{
+			"w-1": at, "w-2": at, "w-3": at, "w-4": at, "w-5": at,
+			"w-6": at, "w-7": at, "w-8": at, "w-9": at,
+		},
+	}
+	if got := projectHostRecord(overflow, true).RecentCount; got != maxRecentWorkers+1 {
+		t.Fatalf("projectHostRecord masked overflow: RecentCount = %d, want %d", got, maxRecentWorkers+1)
 	}
 }
