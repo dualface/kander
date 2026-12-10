@@ -1,19 +1,22 @@
 package launch
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
-	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -45,6 +48,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"time"
 )
 
 type report struct {
@@ -85,6 +89,27 @@ func main() {
 	}
 	switch os.Getenv("TEST_HELPER_MODE") {
 	case "allocate":
+		if countPath := os.Getenv("TEST_ALLOC_COUNT_FILE"); countPath != "" {
+			if f, err := os.OpenFile(countPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+				fmt.Fprintln(f, "alloc")
+				_ = f.Close()
+			}
+		}
+		if enteredPath := os.Getenv("TEST_ALLOC_ENTERED_FILE"); enteredPath != "" {
+			_ = os.WriteFile(enteredPath, []byte("entered\n"), 0o600)
+		}
+		if releasePath := os.Getenv("TEST_ALLOC_RELEASE_FILE"); releasePath != "" {
+			deadline := time.Now().Add(10 * time.Second)
+			for time.Now().Before(deadline) {
+				if _, err := os.Stat(releasePath); err == nil {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+		if os.Getenv("TEST_ALLOC_FAIL") != "" {
+			os.Exit(42)
+		}
 		fmt.Println("warning: telemetry disabled")
 		fmt.Println("  chat-allocated-01  ")
 		fmt.Println("")
@@ -747,18 +772,40 @@ func TestRemoteStartDeferredAllocateRecoveryAtBothInterruptPoints(t *testing.T) 
 	skipOnWindows(t)
 	for _, tc := range []struct {
 		name            string
-		allocationState string
-		sessionValue    string
+		failDuringAlloc bool
+		wantAllocState  string
+		wantSession     string
 	}{
-		{"during-allocate", remote.AllocationPending, "allocplug"},
-		{"after-allocate-before-launch", remote.AllocationReady, "allocplug chat-allocated-01"},
+		{"during-allocate", true, remote.AllocationPending, "allocplug"},
+		{"after-allocate-before-launch", false, remote.AllocationReady, "allocplug chat-allocated-01"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var blockRollback atomic.Bool
+			blockRollback.Store(true)
+			previousMiddleware := remoteFixtureMiddleware
+			remoteFixtureMiddleware = func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					if blockRollback.Load() && req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/execution") {
+						body, err := io.ReadAll(req.Body)
+						if err == nil {
+							req.Body = io.NopCloser(bytes.NewReader(body))
+							var update api.ExecutionUpdate
+							if json.Unmarshal(body, &update) == nil && update.Action == api.ExecutionRollback {
+								http.Error(w, "simulated crash before rollback", http.StatusInternalServerError)
+								return
+							}
+						}
+					}
+					next.ServeHTTP(w, req)
+				})
+			}
+			t.Cleanup(func() { remoteFixtureMiddleware = previousMiddleware })
+
 			source, head := integrationGit(t)
 			lifecycleGit(t, source, "branch", "v2", head)
 			bare := filepath.Join(t.TempDir(), "common.git")
 			lifecycleGit(t, source, "clone", "--bare", source, bare)
-			cfg, session, task, _, _ := remoteLifecycleFixture(t, "deferred-recover-"+tc.name, bare)
+			_, session, task, _, _ := remoteLifecycleFixture(t, "deferred-recover-"+tc.name, bare)
 
 			defDir := t.TempDir()
 			scriptsDir := filepath.Join(defDir, "scripts")
@@ -796,70 +843,101 @@ func TestRemoteStartDeferredAllocateRecoveryAtBothInterruptPoints(t *testing.T) 
 				config.ReloadAgentDefinitions()
 			})
 
-			reportFile := filepath.Join(t.TempDir(), "alloc-should-not-run.json")
+			allocCountFile := filepath.Join(t.TempDir(), "alloc-count.log")
 			t.Setenv("TEST_HELPER_MODE", "allocate")
-			t.Setenv("TEST_REPORT_FILE", reportFile)
+			t.Setenv("TEST_ALLOC_COUNT_FILE", allocCountFile)
 
-			// Seed the exact journal + claimed server state left by an interrupted
-			// deferred post-claim allocation before launchAgent sent any command.
 			input := remoteLaunchInput{Agent: "allocplug", Launcher: "tmux", TaskID: task.TaskID}
-			journal, fresh, err := session.BeginActionGated("task-launch", launchReceiptInput{task.TaskID, input}, false, nil)
-			if err != nil || !fresh {
-				t.Fatalf("BeginActionGated: fresh=%v err=%v", fresh, err)
-			}
-			claimReq := api.ClaimRequest{
-				ClientID:         session.Client.ClientID(),
-				ExecutionID:      journal.Value.ExecutionID,
-				Owner:            "allocplug",
-				ExpectedRevision: task.Revision,
-				Start:            &api.StartInput{Session: "allocplug", Window: ""},
-				PolicyRevision:   session.PolicyRevision(),
-				BranchMode:       session.BranchMode(),
-			}
-			claimKey := client.NewKey()
-			journal.Value.ClaimKey = claimKey
-			journal.Value.ClaimInput = &claimReq
-			journal.Value.TaskID = task.TaskID
-			journal.Value.Phase = "claim-pending"
-			journal.Value.AgentCommand = remote.AgentCommandPending
-			journal.Value.AllocationState = tc.allocationState
-			journal.Value.Session = tc.sessionValue
-			if err := journal.Save(); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := session.Project.Claim(t.Context(), claimKey, task.TaskID, claimReq); err != nil {
-				t.Fatalf("seed claim: %v", err)
-			}
-
-			// Verify journalDeferredAgentSession anti-replay semantics directly.
-			def := config.AgentFor("allocplug")
-			checkLaunch := sessionLaunch{
-				AgentName:  "allocplug",
-				AgentDef:   def,
-				CWD:        t.TempDir(),
-				Program:    &process.AgentProgram{Path: helperBin},
-				Definition: &def.Session,
-			}
-			if tc.allocationState == remote.AllocationPending {
-				if _, err := journalDeferredAgentSession(journal, checkLaunch, cfg); err == nil {
-					t.Fatal("journalDeferredAgentSession must refuse blind replay while allocating")
+			if tc.failDuringAlloc {
+				t.Setenv("TEST_ALLOC_FAIL", "1")
+				t.Setenv("TEST_ALLOC_ENTERED_FILE", "")
+				t.Setenv("TEST_ALLOC_RELEASE_FILE", "")
+				if _, err := StartRemote("allocplug", "tmux", task.TaskID); err == nil {
+					t.Fatal("first StartRemote must fail when allocator fails and rollback is blocked")
 				}
 			} else {
-				reused, err := journalDeferredAgentSession(journal, checkLaunch, cfg)
-				if err != nil || reused.Render() != tc.sessionValue {
-					t.Fatalf("journalDeferredAgentSession reuse = %+v, %v; want %q", reused, err, tc.sessionValue)
+				stubLaunchSignals(t)
+				li := installLaunchInterrupt()
+				t.Cleanup(li.close)
+				enteredFile := filepath.Join(t.TempDir(), "alloc-entered")
+				releaseFile := filepath.Join(t.TempDir(), "alloc-release")
+				t.Setenv("TEST_ALLOC_FAIL", "")
+				t.Setenv("TEST_ALLOC_ENTERED_FILE", enteredFile)
+				t.Setenv("TEST_ALLOC_RELEASE_FILE", releaseFile)
+
+				waitDone := make(chan error, 1)
+				go func() {
+					deadline := time.Now().Add(10 * time.Second)
+					for time.Now().Before(deadline) {
+						if _, statErr := os.Stat(enteredFile); statErr == nil {
+							// Arm interrupt while allocate is in flight so
+							// journalDeferredAgentSession finishes and saves
+							// AllocationReady, then the next checkpoint stops
+							// before launchAgent sends any command.
+							li.receive(os.Interrupt)
+							waitDone <- os.WriteFile(releaseFile, []byte("go\n"), 0o600)
+							return
+						}
+						time.Sleep(5 * time.Millisecond)
+					}
+					waitDone <- os.ErrDeadlineExceeded
+				}()
+
+				firstInput := input
+				firstInput.Interrupt = li
+				if _, err := launchRemote(firstInput); err == nil {
+					t.Fatal("first launchRemote must fail when interrupted after allocate and rollback is blocked")
+				}
+				if wErr := <-waitDone; wErr != nil {
+					t.Fatalf("allocator handshake: %v", wErr)
 				}
 			}
-			journal.Close()
 
-			// Retrying StartRemote must recover and roll back the claim to todo
-			// without re-running the external allocator or leaving the card stuck.
+			// Verify the production first-start path persisted claim-pending
+			// with the expected deferred AllocationState and Session.
+			receipt, found, err := session.PeekAction("task-launch", launchReceiptInput{task.TaskID, input})
+			if err != nil || !found {
+				t.Fatalf("PeekAction after first start: found=%v err=%v", found, err)
+			}
+			if receipt.Phase != "claim-pending" {
+				t.Fatalf("receipt.Phase = %q, want %q", receipt.Phase, "claim-pending")
+			}
+			if receipt.AgentCommand != remote.AgentCommandPending {
+				t.Fatalf("receipt.AgentCommand = %q, want %q", receipt.AgentCommand, remote.AgentCommandPending)
+			}
+			if receipt.AllocationState != tc.wantAllocState {
+				t.Fatalf("receipt.AllocationState = %q, want %q", receipt.AllocationState, tc.wantAllocState)
+			}
+			if receipt.Session != tc.wantSession {
+				t.Fatalf("receipt.Session = %q, want %q", receipt.Session, tc.wantSession)
+			}
+
+			countAllocations := func() int {
+				data, readErr := os.ReadFile(allocCountFile)
+				if readErr != nil {
+					t.Fatalf("read alloc count: %v", readErr)
+				}
+				lines := strings.Fields(string(data))
+				return len(lines)
+			}
+			if got := countAllocations(); got != 1 {
+				t.Fatalf("allocator invocations after first start = %d, want 1", got)
+			}
+
+			// Allow rollback on retry and clear interrupt/fail env. Retrying
+			// StartRemote must recover and roll back the claim to todo without
+			// re-running the external allocator or leaving the card stuck.
+			blockRollback.Store(false)
+			t.Setenv("TEST_ALLOC_FAIL", "")
+			t.Setenv("TEST_ALLOC_ENTERED_FILE", "")
+			t.Setenv("TEST_ALLOC_RELEASE_FILE", "")
+
 			_, err = StartRemote("allocplug", "tmux", task.TaskID)
-			if err == nil || err.Error() != launchError("remote.launch_no_executor_reconciled", journal.Path).Error() {
+			if err == nil || !strings.HasPrefix(err.Error(), config.Text("remote.launch_no_executor_reconciled", "")) {
 				t.Fatalf("StartRemote recovery err = %v, want launch_no_executor_reconciled", err)
 			}
-			if _, statErr := os.Stat(reportFile); !os.IsNotExist(statErr) {
-				t.Fatalf("allocator helper must not have been re-run during recovery: %v", statErr)
+			if got := countAllocations(); got != 1 {
+				t.Fatalf("allocator invocations after recovery = %d, want 1 (must not replay)", got)
 			}
 			current, err := session.Project.Show(t.Context(), task.TaskID)
 			if err != nil {
