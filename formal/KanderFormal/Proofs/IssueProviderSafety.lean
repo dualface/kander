@@ -653,6 +653,28 @@ theorem whitespace_variant_reused_ref_blocked_across_work_versions (author : Nat
   mutated_fresh_consent_guard_breaks_cross_version_reopen author body
     "close-consent-A " "close-consent-A" hrefA hrefB (by decide) (by decide)
 
+/-- Concrete cross-version U+00A0 (NBSP) whitespace-variant vector (PMQA-004e):
+Result A saves `"close-consent-A\u00a0"` (trailing non-breaking space, matching
+Go's `strings.TrimSpace` / `unicode.IsSpace`), the issue reopens, Result B is
+published, and submitting trimmed `"close-consent-A"` under B's fresh token is
+rejected by the enabled `freshConsent` guard (zero extra close), while mutating
+ONLY `checkFreshConsent` to `false` allows a second close. -/
+theorem nbsp_variant_reused_ref_blocked_across_work_versions (author : Nat) (body : String)
+    (hrefA : "close-consent-A\u00a0".trimAscii.isEmpty = false)
+    (hrefB : "close-consent-A".trimAscii.isEmpty = false) :
+    ∃ sB t : Sys,
+      Path (Step cutParams author body) init sB ∧
+      sB.workVer = 2 ∧
+      sB.stateVer = 2 ∧
+      sB.remoteClosed = false ∧
+      sB.providerCloses = 1 ∧
+      IssueAssessment.accepts "freshConsent" [true, reusedPriorYes sB.stateVer "close-consent-A" sB.decisions] = false ∧
+      StepM true false none cutParams author body sB t ∧
+      t.remoteClosed = true ∧
+      t.providerCloses = sB.providerCloses + 1 :=
+  mutated_fresh_consent_guard_breaks_cross_version_reopen author body
+    "close-consent-A\u00a0" "close-consent-A" hrefA hrefB (by decide) (by decide)
+
 def audited : List Lean.Name := [
   ``publication_cuts_indistinguishable,
   ``close_cuts_indistinguishable,
@@ -663,7 +685,8 @@ def audited : List Lean.Name := [
   ``mutated_consent_guard_breaks_zero_extra_close,
   ``reused_prior_yes_ref_blocked_across_work_versions,
   ``mutated_fresh_consent_guard_breaks_cross_version_reopen,
-  ``whitespace_variant_reused_ref_blocked_across_work_versions
+  ``whitespace_variant_reused_ref_blocked_across_work_versions,
+  ``nbsp_variant_reused_ref_blocked_across_work_versions
 ]
 
 end KanderFormal.Proofs.IssueProviderSafety

@@ -381,12 +381,13 @@ func TestIssueResultReopenedAcrossWorkVersionsRefusesOldConsentReference(t *test
 	if err != nil || f.provider.posts != 1 {
 		t.Fatalf("publish A: %+v %v", pubA, err)
 	}
-	// Close Result A with consent reference containing trailing whitespace on state version v1.
+	// Close Result A with consent reference containing trailing U+00A0 (NBSP) on state version v1,
+	// preserving raw audit text while matching Go strings.TrimSpace / Lean consentRefKey.
 	viewA = f.inspect(f.ctxA, f.rootA)
 	closedA, err := issue.DecideResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, issue.ResultDecision{
-		Token: viewA.Token, Version: pubA.Version, Decision: "yes", UserReference: "close-consent-A ",
+		Token: viewA.Token, Version: pubA.Version, Decision: "yes", UserReference: "close-consent-A\u00a0",
 	})
-	if err != nil || f.provider.closes != 1 || len(closedA.Decisions) != 1 || closedA.Decisions[0].UserReference != "close-consent-A " {
+	if err != nil || f.provider.closes != 1 || len(closedA.Decisions) != 1 || closedA.Decisions[0].UserReference != "close-consent-A\u00a0" {
 		t.Fatalf("close A: %+v %v closes=%d", closedA, err, f.provider.closes)
 	}
 	// Reopen the remote issue on a new state version v2.
@@ -434,10 +435,10 @@ func TestIssueResultReopenedAcrossWorkVersionsRefusesOldConsentReference(t *test
 	}
 	// Re-inspect to get a fresh observation token bound to Result B and state version v2.
 	reinspectedB := f.inspect(f.ctxA, f.rootA)
-	// Reusing Result A's consent reference — both exact ("close-consent-A ") and trimmed
-	// ("close-consent-A") — against Result B with B's fresh token MUST be refused across
-	// result versions with zero additional close calls.
-	for _, reused := range []string{"close-consent-A", "close-consent-A "} {
+	// Reusing Result A's consent reference — trimmed ("close-consent-A"), ASCII space
+	// ("close-consent-A "), and raw NBSP ("close-consent-A\u00a0") — against Result B with B's
+	// fresh token MUST be refused across result versions with zero additional close calls.
+	for _, reused := range []string{"close-consent-A", "close-consent-A ", "close-consent-A\u00a0"} {
 		if _, err := issue.DecideResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, issue.ResultDecision{
 			Token: reinspectedB.Token, Version: pubB.Version, Decision: "yes", UserReference: reused,
 		}); err == nil || !strings.Contains(err.Error(), "old close consent cannot be reused") || f.provider.closes != 1 {

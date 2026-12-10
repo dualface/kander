@@ -210,14 +210,21 @@ def updateLastDecision (p : Params) (ev : Event) :
       | none => none
   | e :: rest => (updateLastDecision p ev rest).map (e :: ·)
 
-private def isAsciiSpace (c : Char) : Bool :=
-  c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\x0b' || c == '\x0c'
+/-- Exact Unicode White_Space predicate matching Go's `unicode.IsSpace` /
+`strings.TrimSpace` on every Unicode scalar value while remaining
+kernel-reducible. -/
+def isUnicodeSpace (c : Char) : Bool :=
+  let n := c.val.toNat
+  n == 0x09 || n == 0x0A || n == 0x0B || n == 0x0C || n == 0x0D || n == 0x20 ||
+  n == 0x85 || n == 0xA0 || n == 0x1680 ||
+  (0x2000 ≤ n && n ≤ 0x200A) ||
+  n == 0x2028 || n == 0x2029 || n == 0x202F || n == 0x205F || n == 0x3000
 
 /-- Canonical comparison key for consent references, matching Go's
-`strings.TrimSpace` on ASCII whitespace while remaining kernel-reducible and
-preserving the raw reference string in persisted audit records. -/
+`strings.TrimSpace` across all Unicode whitespace while remaining
+kernel-reducible and preserving the raw reference string in audit records. -/
 def consentRefKey (ref : String) : String :=
-  String.ofList ((ref.toList.dropWhile isAsciiSpace).reverse.dropWhile isAsciiSpace).reverse
+  String.ofList ((ref.toList.dropWhile isUnicodeSpace).reverse.dropWhile isUnicodeSpace).reverse
 
 /-- Whether `ref` (under the canonical `consentRefKey` matching Go's
 `strings.TrimSpace`) was already used for a `yes` close consent on an earlier
