@@ -216,14 +216,39 @@ theorem applyReclaimedDelivery_goals (rows : List SourceRow) (id observedRev : N
   · cases hM : r.member <;> simp [SourceRow.goal, hM]
   · rfl
 
-/-- Record the reviewed commit of newly published runs in `origCommit`. -/
+/-- Record the reviewed commit of newly published runs in `origCommit`. Once a
+run ID is bound to its verified original's commit, later observations cannot
+overwrite it. -/
 def recordRuns (origCommit : Nat → Option String) (rs : List ReviewReworkProgress.Run) (reviewed : String) :
     Nat → Option String :=
-  fun id => if rs.any (fun r => r.id == id) then some reviewed else origCommit id
+  fun id => match origCommit id with
+    | some prev => some prev
+    | none => if rs.any (fun r => r.id == id) then some reviewed else none
+
+def origCommitConsistent (origCommit : Nat → Option String) (rs : List ReviewReworkProgress.Run)
+    (reviewed : String) : Prop :=
+  ∀ r ∈ rs, ∀ prev, origCommit r.id = some prev → prev = reviewed
+
+theorem recordRuns_monotonic (origCommit : Nat → Option String) (rs : List ReviewReworkProgress.Run)
+    (reviewed : String) (id : Nat) (prev : String) (h : origCommit id = some prev) :
+    recordRuns origCommit rs reviewed id = some prev := by simp [recordRuns, h]
 
 def recordRoundCommits (origCommit : Nat → Option String) : List Correction → (Nat → Option String)
   | [] => origCommit
   | c :: rest => recordRoundCommits (recordRuns origCommit c.published c.change.previous) rest
+
+def roundsConsistent (origCommit : Nat → Option String) : List Correction → Prop
+  | [] => True
+  | c :: rest =>
+    origCommitConsistent origCommit c.published c.change.previous ∧
+    roundsConsistent (recordRuns origCommit c.published c.change.previous) rest
+
+theorem recordRoundCommits_monotonic (origCommit : Nat → Option String) (cs : List Correction)
+    (id : Nat) (prev : String) (h : origCommit id = some prev) :
+    recordRoundCommits origCommit cs id = some prev := by
+  induction cs generalizing origCommit with
+  | nil => exact h
+  | cons c rest ih => exact ih _ (recordRuns_monotonic origCommit c.published c.change.previous id prev h)
 
 /-- Whether `ReviewConclusion.latestAction` blocks batch closure: missing record
 (`none`), `unresolved` (`confirmed`/`unverifiable` = 1), `equalFix` (3), or
@@ -282,6 +307,7 @@ inductive JointStep : JointState → JointState → Prop
       (revRoom : ReviewAdvanceEvidence.revisionWritable active.revision = true)
       (planRoom : ReviewAdvanceEvidence.revisionWritable active.planRevision = true)
       (aligned : active.planTarget = c.change.previous)
+      (consistent : origCommitConsistent origCommit c.published c.change.previous)
       (writes : CheckedActions c.window (c.published ++ active.runs) (observedBoard active.board c) t)
       (copyRoom : ∀ task ∈ c.planCopies, ReviewAdvanceEvidence.revisionWritable (t.revision task) = true)
       (ok : ReviewBatchDispositions.advance active.plan slot (c.request active members)
@@ -318,6 +344,7 @@ inductive JointStep : JointState → JointState → Prop
       (listed : id ∈ source.memberIDs)
       (included : source.excluded id = false)
       (sameMember : fact.memberID = id)
+      (matchesExec : fact.executionID = cycle id)
       (matchesGen : ∀ r ∈ rows, r.version.id = id → fact.generation = r.version.generation)
       (matchesRev : ∀ r ∈ rows, r.version.id = id → r.version.revision < fact.observedRevision)
       (inReview : lookup "column" fact.snapshot.lifecycle = some (enumV 3))
@@ -332,6 +359,7 @@ inductive JointStep : JointState → JointState → Prop
       (members : List String) (excluded : String → Bool)
       (complete intact context : Bool)
       (obs : String → ReviewCopyProgress.Observation) (nextTable : ReviewCopyProgress.Table)
+      (consistent : origCommitConsistent origCommit [runAssign] n.commit)
       (ran : executeFollowup n chain active.head members excluded complete intact context =
         some (ReviewRun.enc finalized))
       (published : Visits obs (fun _ => finalized) n.taskIDs nextTable) :
@@ -479,7 +507,7 @@ inductive JointStep : JointState → JointState → Prop
 theorem step_preserves_intent (h : JointStep s t) : goals s = goals t := by
   cases h with
   | reclaimDuringRework _ _ _ _ _ => exact (advanceRowVersion_goals _ _).symm
-  | refreshReworkMemberRevision _ _ _ _ _ _ _ _ _ _ _ => exact (applyReclaimedDelivery_goals _ _ _ _).symm
+  | refreshReworkMemberRevision _ _ _ _ _ _ _ _ _ _ _ _ => exact (applyReclaimedDelivery_goals _ _ _ _).symm
   | deliverStep ok => exact WorkflowProgress.step_preserves_intent ok
   | _ => rfl
 
@@ -501,25 +529,6 @@ theorem deliver_intent_cannot_borrow_archive {s t : JointState} {i : Nat}
     change (goals (.delivery b))[i]? ≠ some .cancel
     rw [← same, want]
     decide
-
-/-! ## Numeric ceilings and explicit behavior at limits -/
-
-theorem revision_ceiling_refuses_disposition
-    (active : ReviewAdvanceRounds.Batch) (orig : ReviewReworkProgress.Record)
-    (atLimit : active.board.revision orig.pair.task = 2^64 - 1) :
-    ReviewAdvanceEvidence.revisionWritable (active.board.revision orig.pair.task) = false := by
-  rw [atLimit, ReviewAdvanceEvidence.revision_writable _ (by omega)]; decide
-
-theorem revision_ceiling_refuses_advance (n : Nat) (atLimit : n = 2^64 - 1) :
-    ReviewAdvanceEvidence.revisionWritable n = false := by
-  rw [atLimit, ReviewAdvanceEvidence.revision_writable _ (by omega)]; decide
-
-theorem batch_slot_ceiling_refuses_reserve
-    (p : Plan) (sealed : State) (w : SealWindow) (o : ReviewedDelivery.Observation)
-    (slots : List Slot) (rows : List SourceRow) (atLimit : 2^32 ≤ p.closed.length) :
-    ReviewedDelivery.reserve p sealed w o slots rows = none := by
-  have notLt : ¬ (p.closed.length < 2^32) := Nat.not_lt.mpr atLimit
-  simp [ReviewedDelivery.reserve, guard, notLt]
 
 /-! ## Negative / safety theorems on the unified JointStep relation -/
 
@@ -664,7 +673,7 @@ private theorem lift_rework_rounds (plan : Plan) (completed : List Slot) (remain
     (copies : Copies) (chain : List ReviewConclusion.Node)
     (source : SealWindow) (cycle : Nat → String) (rows : List SourceRow) (pages : List DeliveryUploadPage)
     (pending : List CycleChange) (members : List String) (slot : Nat) (cs : List Correction)
-    (origCommit : Nat → Option String)
+    (origCommit : Nat → Option String) (consistent : roundsConsistent origCommit cs)
     {b final : ReviewAdvanceRounds.Batch}
     (steps : ReviewAdvanceRounds.Steps members slot b cs final) :
     Path JointStep
@@ -673,7 +682,8 @@ private theorem lift_rework_rounds (plan : Plan) (completed : List Slot) (remain
   induction steps generalizing origCommit with
   | stop => exact .nil _
   | advanceRound revRoom planRoom aligned writes copyRoom ok _ ih =>
-    exact .cons (.advanceBatch members slot _ _ revRoom planRoom aligned writes copyRoom ok) (ih _)
+    exact .cons (.advanceBatch members slot _ _ revRoom planRoom aligned consistent.1 writes copyRoom ok)
+      (ih _ consistent.2)
 
 private theorem rework_steps_head {members : List String} {slot : Nat}
     {b final : ReviewAdvanceRounds.Batch} {cs : List Correction}
@@ -830,8 +840,10 @@ theorem rework_prefix_can_finish
     (aligned : active.planTarget = active.head)
     (available : ReviewAdvanceRounds.Available members active.head active.runs cs)
     (priorAuthors : ReviewAdvanceRounds.Historical active cs)
+    (roundsOK : roundsConsistent origCommit cs)
     (readback : ReviewAdvanceEvidence.readTargets members active.head active.changes = some targets)
     (followup : ReviewConclusion.Node) (followupAssign : ReviewReworkProgress.Run)
+    (followupOK : origCommitConsistent (recordRoundCommits origCommit cs) [followupAssign] followup.commit)
     (excludedName : String → Bool) (basis : String)
     (named : followup.id ≠ "") (fresh : ∀ old ∈ headNode :: olderNodes, old.id ≠ followup.id)
     (link : followup.previous = headNode.id ∧ followup.reviewed = headNode.commit)
@@ -899,7 +911,7 @@ theorem rework_prefix_can_finish
   have headEq := rework_steps_head reworkSteps
   have revEq := rework_steps_revision reworkSteps
   have pRework := lift_rework_rounds p rs (Action.close e :: rest) copies (headNode :: olderNodes)
-    source cycle rows pages [] members slot cs origCommit reworkSteps
+    source cycle rows pages [] members slot cs origCommit roundsOK reworkSteps
   obtain ⟨ranOK, nextChain, nextTable, visitsOK, copiesComplete⟩ :=
     ReviewConclusion.publish_successor followup headNode olderNodes chainValid named fresh
       link prevCommit binding finalActive.head members excludedName (followupCommit.trans headEq.symm)
@@ -911,7 +923,7 @@ theorem rework_prefix_can_finish
       (.rework p rs (Action.close e :: rest) finalActive (recordRoundCommits origCommit cs) copies (headNode :: olderNodes) source cycle rows pages [])
       (.rework p rs (Action.close e :: rest) withFollowup finalCommits (saveCopies copies followupAssign.id nextTable)
         (followup :: headNode :: olderNodes) source cycle rows pages []) :=
-    .followupRun followup followupAssign members excludedName _ true true copyObs nextTable ranOK visitsOK
+    .followupRun followup followupAssign members excludedName _ true true copyObs nextTable followupOK ranOK visitsOK
   have tipOK := ReviewConclusion.tip_can_be_selected nextChain followupPass basisOK followupValidCommit
   have copiesAll : followup.taskIDs.all (fun id => completeCopy (ReviewRun.enc (nextTable id))) = true :=
     (Bool.and_eq_true _ _ |>.mp copiesComplete).2
@@ -921,7 +933,12 @@ theorem rework_prefix_can_finish
   obtain ⟨vrF, hVrFMem, hVrFId, hVrFSucc, hVrFAssign, hVrFLedger, hVrFRead, hVrFTip, hVrFPrior⟩ :=
     entryFollowupRun finalActive reworkSteps
   have hFollowCommit : finalCommits followupAssign.id = some followup.commit := by
-    simp [finalCommits, recordRuns]
+    simp only [finalCommits, recordRuns]
+    cases hPrev : recordRoundCommits origCommit cs followupAssign.id with
+    | none => simp
+    | some prev =>
+      have hEq := followupOK followupAssign (List.mem_cons_self ..) prev hPrev
+      simp [hEq]
   have reqConcl : ∀ role ∈ e.batch.required,
       ∃ n ∈ followup :: headNode :: olderNodes, ∃ r ∈ withFollowup.runs, ∃ vr ∈ e.view.runs,
         e.view.selected role = n.id ∧
@@ -958,12 +975,11 @@ theorem rework_prefix_can_finish
 def audited := [
   ``advanceRowVersion_goals,
   ``applyReclaimedDelivery_goals,
+  ``recordRuns_monotonic,
+  ``recordRoundCommits_monotonic,
   ``step_preserves_intent,
   ``path_preserves_intent,
   ``deliver_intent_cannot_borrow_archive,
-  ``revision_ceiling_refuses_disposition,
-  ``revision_ceiling_refuses_advance,
-  ``batch_slot_ceiling_refuses_reserve,
   ``stale_member_cannot_reserve,
   ``stale_member_cannot_claim_paged_upload,
   ``wrong_target_cannot_reserve,

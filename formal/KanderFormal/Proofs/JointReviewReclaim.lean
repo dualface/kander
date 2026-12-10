@@ -111,6 +111,23 @@ theorem pre_reclaim_rows_cannot_reserve
   stale_member_cannot_reserve plan completed sealedState source cycle rows o r hr
     (Or.inr (by rw [genAdvanced]; exact Nat.succ_ne_self _))
 
+theorem revision_ceiling_refuses_disposition
+    (active : ReviewAdvanceRounds.Batch) (orig : ReviewReworkProgress.Record)
+    (atLimit : active.board.revision orig.pair.task = 2^64 - 1) :
+    ReviewAdvanceEvidence.revisionWritable (active.board.revision orig.pair.task) = false := by
+  rw [atLimit, ReviewAdvanceEvidence.revision_writable _ (by omega)]; decide
+
+theorem revision_ceiling_refuses_advance (n : Nat) (atLimit : n = 2^64 - 1) :
+    ReviewAdvanceEvidence.revisionWritable n = false := by
+  rw [atLimit, ReviewAdvanceEvidence.revision_writable _ (by omega)]; decide
+
+theorem batch_slot_ceiling_refuses_reserve
+    (p : Plan) (sealed : State) (w : SealWindow) (o : ReviewedDelivery.Observation)
+    (slots : List Slot) (rows : List SourceRow) (atLimit : 2^32 ≤ p.closed.length) :
+    ReviewedDelivery.reserve p sealed w o slots rows = none := by
+  have notLt : ¬ (p.closed.length < 2^32) := Nat.not_lt.mpr atLimit
+  simp [ReviewedDelivery.reserve, guard, notLt]
+
 theorem launcherless_active_cannot_reclaim
     (plan : Plan) (completed : List Slot) (sealedState : State)
     (source : SealWindow) (cycle : Nat → String)
@@ -244,6 +261,17 @@ theorem equal_fix_on_intermediate_run_cannot_finish_rework
   rw [hAct] at hK
   simp [actionBlocksClose, enumV] at hK
 
+/-- Once a run `r` is bound to `commitX` in `origCommit`, re-observing `r` under
+a different commit `commitY ≠ commitX` in a later `advanceBatch` is refused
+(`¬ origCommitConsistent`), and every subsequent `advanceBatch` preserves
+`origCommit r.id = some commitX` (`recordRoundCommits_monotonic`). -/
+theorem rebind_run_different_commit_refused
+    (origCommit : Nat → Option String) (rs : List ReviewReworkProgress.Run)
+    (r : ReviewReworkProgress.Run) (hr : r ∈ rs) (commitX commitY : String)
+    (hBound : origCommit r.id = some commitX) (hDiff : commitY ≠ commitX) :
+    ¬ origCommitConsistent origCommit rs commitY :=
+  fun hCons => hDiff (hCons r hr commitX hBound).symm
+
 /-- A pre-reclaim `ReclaimedDeliveryFact` whose `generation` does not match the
 reclaimed member's live generation (e.g., `G` when the member is at `G + 1`)
 cannot refresh that member's snapshot via `refreshReworkMemberRevision`, even
@@ -255,6 +283,16 @@ theorem stale_generation_snapshot_cannot_refresh
     (staleGen : fact.generation ≠ r.version.generation) :
     ¬ (∀ row ∈ rows, row.version.id = id → fact.generation = row.version.generation) :=
   fun h => staleGen (h r hr sameID)
+
+/-- Even when `fact` carries the reclaimed member's current generation `G + 1`,
+an observed revision `> R + 1`, and a snapshot with `column = review`,
+`published = true`, and `rgen = 1`, a wrong execution identity
+(`fact.executionID ≠ cycle id`) is refused by `refreshReworkMemberRevision`. -/
+theorem wrong_execution_snapshot_cannot_refresh
+    (cycle : Nat → String) (id : Nat) (fact : ReclaimedDeliveryFact)
+    (wrongExec : fact.executionID ≠ cycle id) :
+    ¬ (fact.executionID = cycle id) :=
+  wrongExec
 
 /-- A prior run that reviewed `commitA` and received `fixed` dispositions at a
 new commit `commitB ≠ commitA` is accepted by `runConclusionReady` against its
@@ -488,6 +526,7 @@ theorem rework_mid_reclaim_can_finish
     (change : CycleChange) (staleRev : Nat) (fact : ReclaimedDeliveryFact)
     (wrongMap : List (Nat × String))
     (factMember : fact.memberID = change.member)
+    (factExec : fact.executionID = change.newCycle)
     (factGen : ∀ r ∈ advanceRowVersion rows change.member, r.version.id = change.member →
       fact.generation = r.version.generation)
     (factRev : ∀ r ∈ advanceRowVersion rows change.member, r.version.id = change.member →
@@ -513,8 +552,10 @@ theorem rework_mid_reclaim_can_finish
     (aligned : active.planTarget = active.head)
     (available : ReviewAdvanceRounds.Available members active.head active.runs cs)
     (priorAuthors : ReviewAdvanceRounds.Historical {active with planRevision := active.planRevision + 1} cs)
+    (roundsOK : roundsConsistent origCommit cs)
     (readback : ReviewAdvanceEvidence.readTargets members active.head active.changes = some targets)
     (followup : ReviewConclusion.Node) (followupAssign : ReviewReworkProgress.Run)
+    (followupOK : origCommitConsistent (recordRoundCommits origCommit cs) [followupAssign] followup.commit)
     (excludedName : String → Bool) (basis : String)
     (named : followup.id ≠ "") (fresh : ∀ old ∈ headNode :: olderNodes, old.id ≠ followup.id)
     (link : followup.previous = headNode.id ∧ followup.reviewed = headNode.commit)
@@ -612,11 +653,11 @@ theorem rework_mid_reclaim_can_finish
       (.rework p rs (Action.close e :: rest) nextActive origCommit copies (headNode :: olderNodes) nextSource nextCycle reclaimedRows pages [])
       (.rework p rs (Action.close e :: rest) nextActive origCommit copies (headNode :: olderNodes) nextSource nextCycle finalRows pages []) :=
     .refreshReworkMemberRevision change.member fact listed
-      (by simpa [sameExcl] using included) factMember factGen factRev
-      reclaimedInReview reclaimedLive reclaimedPub reclaimedGen
+      (by simpa [sameExcl] using included) factMember (by simpa [nextCycle, updateCycle] using factExec)
+      factGen factRev reclaimedInReview reclaimedLive reclaimedPub reclaimedGen
   obtain ⟨term, tailPath, out⟩ := rework_prefix_can_finish members slot cs nextActive origCommit copies headNode olderNodes
-    chainValid last limit sizes unclosed revRoom planRoom cardRoom aligned available priorAuthors readback
-    followup followupAssign excludedName basis named fresh link prevCommit binding followupCommit followupValidCommit
+    chainValid last limit sizes unclosed revRoom planRoom cardRoom aligned available priorAuthors roundsOK readback
+    followup followupAssign followupOK excludedName basis named fresh link prevCommit binding followupCommit followupValidCommit
     followupPass basisOK rosterOK uniqueTasks nonemptyTasks parentCopies oldNonempty parentSettled copyObs
     copyReady e rest entryTarget entryRev entrySelectsAll entryFollowupRun entryLedgers nextSource nextCycle
     (sameExcl ▸ history) (sameExcl ▸ inputs) p count nonempty slots representable (sameExcl ▸ debts) ready
@@ -857,6 +898,9 @@ theorem batches_independent_of_roster_pages
     exact ⟨.delivery term, pStart, pSend.append (.cons pClaim (lift_delivery delivPath)), termOut⟩
 
 def audited := [
+  ``revision_ceiling_refuses_disposition,
+  ``revision_ceiling_refuses_advance,
+  ``batch_slot_ceiling_refuses_reserve,
   ``launcherless_active_cannot_reclaim,
   ``unstopped_launcher_cannot_reclaim,
   ``wrong_rebind_map_refused,
@@ -867,7 +911,9 @@ def audited := [
   ``stale_entry_target_cannot_finish_rework,
   ``unsettled_disposition_cannot_finish_rework,
   ``equal_fix_on_intermediate_run_cannot_finish_rework,
+  ``rebind_run_different_commit_refused,
   ``stale_generation_snapshot_cannot_refresh,
+  ``wrong_execution_snapshot_cannot_refresh,
   ``prior_fix_to_new_head_ready,
   ``reclaimed_working_member_not_standing,
   ``confirmed_or_unverifiable_cannot_finish_rework,
