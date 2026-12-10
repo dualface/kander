@@ -685,7 +685,11 @@ theorem sealed_delivery_paths (gs : List Goal) (pages : List UploadPage)
     obtain ⟨t, path, out⟩ := finish_upload (paged := true) [] pages (by simpa [same] using live) (by simpa using ordered)
     exact ⟨t, start, path, by simpa [goals, same] using out⟩
 
-def audited := [``outcomes_eq_goals, ``sealed_delivery_paths, ``reviewed_roster_terminal_path, ``stale_upload_cannot_reserve, ``expiry_preserves_upload, ``send_prefix, ``paged_terminal_path, ``expiry_can_restart_then_complete, ``WorkflowRecords.other_archive_is_not_cancellation, ``WorkflowRecords.expired_checked,
+theorem transfer_can_finish (gs : List Goal) :
+    ∃ t, Path (Step true) (.transfer gs GroupPushRecovery.start) t ∧ outcomes t = some gs :=
+  finish_transfer gs .initial
+
+def audited := [``outcomes_eq_goals, ``sealed_delivery_paths, ``transfer_can_finish, ``reviewed_roster_terminal_path, ``stale_upload_cannot_reserve, ``expiry_preserves_upload, ``send_prefix, ``paged_terminal_path, ``expiry_can_restart_then_complete, ``WorkflowRecords.other_archive_is_not_cancellation, ``WorkflowRecords.expired_checked,
   ``intent_alone_cannot_enter_inflight_race, ``terminal_path_iff, ``every_reachable_board_can_finish, ``step_preserves_intent,
   ``oversized_roster_cannot_deliver, ``roster_257_is_a_counterexample, ``mixed_handoff_reachable,
   ``lift_terminal_path]
