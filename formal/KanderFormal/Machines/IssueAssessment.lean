@@ -47,6 +47,13 @@ def machine : Machine where
     required "sound" ["positiveActor", "knownOutcomes", "version"],
     accepts "report" ["large", "found", "nonblank"] (.or (.not (arg "large")) (all ["found", "nonblank"])),
     required "currentWork" ["digest", "members"],
+    required "workAdmission" ["found", "anchorMatch", "ready"],
+    required "serviceWork" ["hasCards", "anchorMatch", "hasDigest"],
+    required "saveReceipt" ["schema", "sameInput"],
+    accepts "launchResume" ["fresh", "prepared", "sessionReady"] (anyOf ["fresh", "prepared", "sessionReady"]),
+    required "launchReplay" ["complete", "validOutcome"],
+    accepts "storedDecision" ["stateVersion", "yes", "no", "reference"]
+      (.and (all ["stateVersion", "reference"]) (anyOf ["yes", "no"])),
     accepts "comment" ["positiveId", "sameAuthor", "sameBody"] (all ["positiveId", "sameAuthor", "sameBody"])]
   queries := []
 

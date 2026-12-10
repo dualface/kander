@@ -244,7 +244,7 @@ func validRecord(record *ResultRecord) error {
 
 // validDecision is the structural validity of one stored close decision.
 func validDecision(decision ResultCloseRecord) error {
-	if decision.StateVersion == "" || decision.UserReference == "" || decision.Decision != "yes" && decision.Decision != "no" {
+	if !assessmentAccepts(assessment.StoredDecision{StateVersion: decision.StateVersion != "", Yes: decision.Decision == "yes", No: decision.Decision == "no", Reference: decision.UserReference != ""}) {
 		return resultError("invalid close decision")
 	}
 	valid := func(yes bool, status dk.Dstat) bool {

@@ -7,6 +7,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/remote"
+	assessment "github.com/dualface/kander/v2/internal/statemachine/issueassessment"
 )
 
 type remoteResultKey struct{}
@@ -45,7 +46,7 @@ func readResultWork(ctx context.Context, root string, repository Repository, num
 	if err := json.Unmarshal(state.Work, &work); err != nil {
 		return work, err
 	}
-	if len(work.Cards) == 0 || work.Anchor().TaskID != cardID || work.Digest == "" {
+	if !assessmentAccepts(assessment.ServiceWork{HasCards: len(work.Cards) > 0, AnchorMatch: len(work.Cards) > 0 && work.Anchor().TaskID == cardID, HasDigest: work.Digest != ""}) {
 		return work, resultError("invalid service result work")
 	}
 	return work, nil
@@ -104,7 +105,7 @@ func saveRemoteResult(ctx context.Context, session *remote.Session, input api.Is
 		if err := json.Unmarshal(journal.Value.Result, &call); err != nil {
 			return api.IssueResultState{}, err
 		}
-		if call.Schema != 1 || resultHash(call.Input) != resultHash(input) {
+		if !assessmentAccepts(assessment.SaveReceipt{Schema: call.Schema == 1, SameInput: resultHash(call.Input) == resultHash(input)}) {
 			return api.IssueResultState{}, resultError("result save receipt differs from its input")
 		}
 		if call.Result != nil {

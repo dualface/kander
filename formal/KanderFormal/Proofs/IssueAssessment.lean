@@ -30,4 +30,28 @@ theorem close_after_append (consent uncertain : Bool) :
 theorem current_observation (same : Bool) :
     accepts "currentObservation" [same] = same := by cases same <;> decide
 
+theorem work_admission (found anchorMatch ready : Bool) :
+    accepts "workAdmission" [found, anchorMatch, ready] = (found && anchorMatch && ready) := by
+  cases found <;> cases anchorMatch <;> cases ready <;> decide
+
+theorem service_work (hasCards anchorMatch hasDigest : Bool) :
+    accepts "serviceWork" [hasCards, anchorMatch, hasDigest] = (hasCards && anchorMatch && hasDigest) := by
+  cases hasCards <;> cases anchorMatch <;> cases hasDigest <;> decide
+
+theorem save_receipt (schema sameInput : Bool) :
+    accepts "saveReceipt" [schema, sameInput] = (schema && sameInput) := by
+  cases schema <;> cases sameInput <;> decide
+
+theorem launch_resume (fresh prepared sessionReady : Bool) :
+    accepts "launchResume" [fresh, prepared, sessionReady] = (fresh || prepared || sessionReady) := by
+  cases fresh <;> cases prepared <;> cases sessionReady <;> decide
+
+theorem launch_replay (complete validOutcome : Bool) :
+    accepts "launchReplay" [complete, validOutcome] = (complete && validOutcome) := by
+  cases complete <;> cases validOutcome <;> decide
+
+theorem stored_decision (stateVersion yes no reference : Bool) :
+    accepts "storedDecision" [stateVersion, yes, no, reference] = (stateVersion && reference && (yes || no)) := by
+  cases stateVersion <;> cases yes <;> cases no <;> cases reference <;> decide
+
 end KanderFormal.Proofs.IssueAssessment

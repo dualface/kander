@@ -30,10 +30,11 @@ func (p *project) issueResultInputs(query api.IssueResultQuery) (issue.Repositor
 		return issue.Repository{}, 0, issue.ResultWork{}, err
 	}
 	anchor, found := index[query.SourceKey]
-	if found && anchor.TaskID != query.TaskID {
-		return issue.Repository{}, 0, issue.ResultWork{}, apiError(api.CodeInvalidRequest, "result query names a sibling; use --card "+anchor.TaskID)
-	}
-	if !found {
+	if found {
+		if _, ok := assessment.Step(assessment.State{}, assessment.WorkAdmission{Found: true, AnchorMatch: anchor.TaskID == query.TaskID, Ready: true}, assessment.Params{}); !ok {
+			return issue.Repository{}, 0, issue.ResultWork{}, apiError(api.CodeInvalidRequest, "result query names a sibling; use --card "+anchor.TaskID)
+		}
+	} else if _, ok := assessment.Step(assessment.State{}, assessment.WorkAdmission{Found: false, AnchorMatch: true, Ready: true}, assessment.Params{}); !ok {
 		return issue.Repository{}, 0, issue.ResultWork{}, apiError(api.CodeInvalidRequest, "result query must name the canonical imported source and anchor")
 	}
 	r := anchor.Repository

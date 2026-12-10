@@ -128,16 +128,16 @@ func ReadResultWork(root string, repository Repository, number int, cardID strin
 func readResultWorkView(view board.Board, key, cardID string, read func(string, bool) (ResultCard, error)) (ResultWork, error) {
 	sets := workSetsFrom(view, indexFrom(view))
 	set, ok := sets[key]
-	if !ok || cardID == "" {
+	if !assessmentAccepts(assessment.WorkAdmission{Found: ok && cardID != "", AnchorMatch: true, Ready: true}) {
 		return ResultWork{}, NewError(ErrorInvalidQuery, "card", Sanitize(cardID))
 	}
-	if set.Anchor.TaskID != cardID {
+	if !assessmentAccepts(assessment.WorkAdmission{Found: true, AnchorMatch: set.Anchor.TaskID == cardID, Ready: true}) {
 		if err := siblingCardError(set, cardID); err != nil {
 			return ResultWork{}, err
 		}
 		return ResultWork{}, NewError(ErrorInvalidQuery, "card", Sanitize(cardID))
 	}
-	if pending := set.Pending(); len(pending) > 0 {
+	if pending := set.Pending(); !assessmentAccepts(assessment.WorkAdmission{Found: true, AnchorMatch: true, Ready: len(pending) == 0}) {
 		return ResultWork{}, resultError("work set incomplete; pending cards: " + strings.Join(pending, ", "))
 	}
 	work := ResultWork{Excluded: set.Excluded}
@@ -317,7 +317,7 @@ func readResult(ctx context.Context, provider ResultProvider, root string, repos
 	if err != nil {
 		return work, remote, err
 	}
-	if current.Digest != work.Digest {
+	if !assessmentAccepts(assessment.CurrentObservation{Matches: current.Digest == work.Digest}) {
 		return work, remote, resultError("card changed during inspection")
 	}
 	return work, remote, nil

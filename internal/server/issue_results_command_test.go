@@ -150,3 +150,101 @@ func verifyIssueCloseCommands(t *testing.T, f *issueResultFixture, path, version
 		t.Fatalf("final issue state: %+v posts=%d closes=%d", final, f.provider.posts, f.provider.closes)
 	}
 }
+
+func TestIssueResultCommandCoversCloseRejectionReauthorizationAndLaunchReplay(t *testing.T) {
+	f := newIssueResultFixture(t)
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
+	t.Setenv(remote.EnvClientHome, f.a.Home)
+	cfg := config.DefaultConfig()
+	cfg.Server.URL = f.http.URL
+	cfg.Project.Name = f.a.Info.Name
+	if _, err := config.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	starts := 0
+	issue.SetTriageStarter(func(req issue.TriageLaunch) (issue.TriageOutcome, error) {
+		starts++
+		return issue.TriageOutcome{Address: "tmux:$1:@1:%1", Agent: req.Agent, Launcher: req.Launcher}, nil
+	})
+	t.Cleanup(func() { issue.SetTriageStarter(nil) })
+
+	run := func(args ...string) (int, []byte) {
+		base := []string{"result", "42", "--repo", "github.com/test/repo", "--card", f.cardID}
+		return captureIssueResultCommand(t, func() int {
+			return commandtest.Run(issue.NewCommand(func() issue.IssueProvider { return f.provider }), append(base, args...)...)
+		})
+	}
+	// Second launch with the same inputs replays the completed receipt; a new operation ID launches once more.
+	if code, _ := run("--action", "start", "--agent", "codex", "--launcher", "tmux"); code != 0 || starts != 1 {
+		t.Fatalf("first start: code=%d starts=%d", code, starts)
+	}
+	if code, _ := run("--action", "start", "--agent", "codex", "--launcher", "tmux"); code != 0 || starts != 1 {
+		t.Fatalf("replayed start: code=%d starts=%d", code, starts)
+	}
+	if code, _ := run("--action", "start", "--agent", "codex", "--launcher", "tmux", "--operation-id", "second-session"); code != 0 || starts != 2 {
+		t.Fatalf("distinct operation start: code=%d starts=%d", code, starts)
+	}
+
+	// Publish once, then exercise definite close rejection followed by fresh re-authorization.
+	code, data := run("--action", "inspect")
+	var view issue.ResultInspection
+	if err := json.Unmarshal(data, &view); code != 0 || err != nil {
+		t.Fatalf("inspect: code=%d err=%v", code, err)
+	}
+	path := filepath.Join(cwd, "input.json")
+	writeJSON := func(v any) {
+		t.Helper()
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeJSON(resultFixtureProposal(view))
+	code, data = run("--action", "apply", "--file", path)
+	var published issue.ResultRecord
+	if err := json.Unmarshal(data, &published); code != 0 || err != nil || f.provider.posts != 1 {
+		t.Fatalf("apply: code=%d err=%v posts=%d", code, err, f.provider.posts)
+	}
+
+	code, data = run("--action", "inspect")
+	if err := json.Unmarshal(data, &view); code != 0 || err != nil {
+		t.Fatalf("inspect after publish: code=%d err=%v", code, err)
+	}
+	f.provider.closeRejected = true
+	writeJSON(issue.ResultDecision{Token: view.Token, Version: published.Version, Decision: "yes", UserReference: "first close attempt"})
+	if code, _ := run("--action", "decide", "--file", path); code != 1 || f.provider.closes != 1 {
+		t.Fatalf("rejected close: code=%d closes=%d", code, f.provider.closes)
+	}
+	f.provider.closeRejected = false
+	code, data = run("--action", "inspect")
+	if err := json.Unmarshal(data, &view); code != 0 || err != nil {
+		t.Fatalf("inspect after close rejection: code=%d err=%v", code, err)
+	}
+	if ds := view.Records[published.Version].Decisions; len(ds) != 1 || ds[0].Status != "rejected" || len(view.Records[published.Version].Failures) != 1 {
+		t.Fatalf("close rejection history: %+v", view.Records[published.Version])
+	}
+	// Reusing close consent without explicit reconsideration is refused; reconsidering authorizes a fresh close.
+	writeJSON(issue.ResultDecision{Token: view.Token, Version: published.Version, Decision: "yes", UserReference: "retry without reconsider"})
+	if code, _ := run("--action", "decide", "--file", path); code != 1 || f.provider.closes != 1 {
+		t.Fatalf("unreconsidered close after rejection: code=%d closes=%d", code, f.provider.closes)
+	}
+	writeJSON(issue.ResultDecision{Token: view.Token, Version: published.Version, Decision: "yes", Reconsider: true, UserReference: "re-authorized close after provider fix"})
+	if code, _ := run("--action", "decide", "--file", path); code != 0 || f.provider.closes != 2 {
+		t.Fatalf("re-authorized close: code=%d closes=%d", code, f.provider.closes)
+	}
+	code, data = run("--action", "inspect")
+	if err := json.Unmarshal(data, &view); code != 0 || err != nil {
+		t.Fatalf("final inspect: code=%d err=%v", code, err)
+	}
+	rec := view.Records[published.Version]
+	if view.Remote.State != "closed" || rec == nil || len(rec.Decisions) != 2 ||
+		rec.Decisions[0].Status != "rejected" || rec.Decisions[1].Status != "closed" ||
+		f.provider.posts != 1 || f.provider.closes != 2 {
+		t.Fatalf("final record: state=%s rec=%+v posts=%d closes=%d", view.Remote.State, rec, f.provider.posts, f.provider.closes)
+	}
+}

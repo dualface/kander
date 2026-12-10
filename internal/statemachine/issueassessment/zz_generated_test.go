@@ -337,6 +337,54 @@ var vectorEvents = []Event{
 	CurrentWork{Digest: false, Members: true},
 	CurrentWork{Digest: true, Members: false},
 	CurrentWork{Digest: true, Members: true},
+	WorkAdmission{Found: false, AnchorMatch: false, Ready: false},
+	WorkAdmission{Found: false, AnchorMatch: false, Ready: true},
+	WorkAdmission{Found: false, AnchorMatch: true, Ready: false},
+	WorkAdmission{Found: false, AnchorMatch: true, Ready: true},
+	WorkAdmission{Found: true, AnchorMatch: false, Ready: false},
+	WorkAdmission{Found: true, AnchorMatch: false, Ready: true},
+	WorkAdmission{Found: true, AnchorMatch: true, Ready: false},
+	WorkAdmission{Found: true, AnchorMatch: true, Ready: true},
+	ServiceWork{HasCards: false, AnchorMatch: false, HasDigest: false},
+	ServiceWork{HasCards: false, AnchorMatch: false, HasDigest: true},
+	ServiceWork{HasCards: false, AnchorMatch: true, HasDigest: false},
+	ServiceWork{HasCards: false, AnchorMatch: true, HasDigest: true},
+	ServiceWork{HasCards: true, AnchorMatch: false, HasDigest: false},
+	ServiceWork{HasCards: true, AnchorMatch: false, HasDigest: true},
+	ServiceWork{HasCards: true, AnchorMatch: true, HasDigest: false},
+	ServiceWork{HasCards: true, AnchorMatch: true, HasDigest: true},
+	SaveReceipt{Schema: false, SameInput: false},
+	SaveReceipt{Schema: false, SameInput: true},
+	SaveReceipt{Schema: true, SameInput: false},
+	SaveReceipt{Schema: true, SameInput: true},
+	LaunchResume{Fresh: false, Prepared: false, SessionReady: false},
+	LaunchResume{Fresh: false, Prepared: false, SessionReady: true},
+	LaunchResume{Fresh: false, Prepared: true, SessionReady: false},
+	LaunchResume{Fresh: false, Prepared: true, SessionReady: true},
+	LaunchResume{Fresh: true, Prepared: false, SessionReady: false},
+	LaunchResume{Fresh: true, Prepared: false, SessionReady: true},
+	LaunchResume{Fresh: true, Prepared: true, SessionReady: false},
+	LaunchResume{Fresh: true, Prepared: true, SessionReady: true},
+	LaunchReplay{Complete: false, ValidOutcome: false},
+	LaunchReplay{Complete: false, ValidOutcome: true},
+	LaunchReplay{Complete: true, ValidOutcome: false},
+	LaunchReplay{Complete: true, ValidOutcome: true},
+	StoredDecision{StateVersion: false, Yes: false, No: false, Reference: false},
+	StoredDecision{StateVersion: false, Yes: false, No: false, Reference: true},
+	StoredDecision{StateVersion: false, Yes: false, No: true, Reference: false},
+	StoredDecision{StateVersion: false, Yes: false, No: true, Reference: true},
+	StoredDecision{StateVersion: false, Yes: true, No: false, Reference: false},
+	StoredDecision{StateVersion: false, Yes: true, No: false, Reference: true},
+	StoredDecision{StateVersion: false, Yes: true, No: true, Reference: false},
+	StoredDecision{StateVersion: false, Yes: true, No: true, Reference: true},
+	StoredDecision{StateVersion: true, Yes: false, No: false, Reference: false},
+	StoredDecision{StateVersion: true, Yes: false, No: false, Reference: true},
+	StoredDecision{StateVersion: true, Yes: false, No: true, Reference: false},
+	StoredDecision{StateVersion: true, Yes: false, No: true, Reference: true},
+	StoredDecision{StateVersion: true, Yes: true, No: false, Reference: false},
+	StoredDecision{StateVersion: true, Yes: true, No: false, Reference: true},
+	StoredDecision{StateVersion: true, Yes: true, No: true, Reference: false},
+	StoredDecision{StateVersion: true, Yes: true, No: true, Reference: true},
 	Comment{PositiveId: false, SameAuthor: false, SameBody: false},
 	Comment{PositiveId: false, SameAuthor: false, SameBody: true},
 	Comment{PositiveId: false, SameAuthor: true, SameBody: false},
@@ -395,6 +443,18 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("report", "large", vectortest.Bool(ev.Large), "found", vectortest.Bool(ev.Found), "nonblank", vectortest.Bool(ev.Nonblank))
 	case CurrentWork:
 		return vectortest.Event("currentWork", "digest", vectortest.Bool(ev.Digest), "members", vectortest.Bool(ev.Members))
+	case WorkAdmission:
+		return vectortest.Event("workAdmission", "found", vectortest.Bool(ev.Found), "anchorMatch", vectortest.Bool(ev.AnchorMatch), "ready", vectortest.Bool(ev.Ready))
+	case ServiceWork:
+		return vectortest.Event("serviceWork", "hasCards", vectortest.Bool(ev.HasCards), "anchorMatch", vectortest.Bool(ev.AnchorMatch), "hasDigest", vectortest.Bool(ev.HasDigest))
+	case SaveReceipt:
+		return vectortest.Event("saveReceipt", "schema", vectortest.Bool(ev.Schema), "sameInput", vectortest.Bool(ev.SameInput))
+	case LaunchResume:
+		return vectortest.Event("launchResume", "fresh", vectortest.Bool(ev.Fresh), "prepared", vectortest.Bool(ev.Prepared), "sessionReady", vectortest.Bool(ev.SessionReady))
+	case LaunchReplay:
+		return vectortest.Event("launchReplay", "complete", vectortest.Bool(ev.Complete), "validOutcome", vectortest.Bool(ev.ValidOutcome))
+	case StoredDecision:
+		return vectortest.Event("storedDecision", "stateVersion", vectortest.Bool(ev.StateVersion), "yes", vectortest.Bool(ev.Yes), "no", vectortest.Bool(ev.No), "reference", vectortest.Bool(ev.Reference))
 	case Comment:
 		return vectortest.Event("comment", "positiveId", vectortest.Bool(ev.PositiveId), "sameAuthor", vectortest.Bool(ev.SameAuthor), "sameBody", vectortest.Bool(ev.SameBody))
 	}
