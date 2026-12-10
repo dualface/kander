@@ -14,6 +14,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/importpublication"
 )
 
 // errImportCrash marks a fault-injected process death in tests: the import
@@ -320,28 +321,37 @@ func quotedPath(path string) string {
 // its board; when that also fails, the project refuses every board request
 // until a restart retries the recovery in project.open.
 func (p *project) settleFailedImport(failure error) error {
-	if errors.Is(failure, errImportCrash) {
+	simulatedCrash := errors.Is(failure, errImportCrash)
+	if simulatedCrash && decideImportSettleFailure(true, false, false, false) == importpublication.SettleActionLeaveForStartup {
 		return failure
 	}
 	var pending importPublication
-	found, err := readJSON(p.root, filepath.Join("control", "import-pending.json"), &pending)
-	if err != nil {
-		p.importBroken = true
-		p.log().Error("board import failed and its publication intent is unreadable", "error", failure, "intent_error", err)
-		return errors.Join(failure, err)
+	found, readErr := readJSON(p.root, filepath.Join("control", "import-pending.json"), &pending)
+	var recoverErr error
+	if readErr == nil && found {
+		recoverErr = p.publishImport(pending)
 	}
-	if !found {
+	switch decideImportSettleFailure(simulatedCrash, readErr != nil, found, recoverErr != nil) {
+	case importpublication.SettleActionLeaveForStartup:
+		return failure
+	case importpublication.SettleActionDiscardStaging:
 		p.discardImportStaging()
 		return failure
-	}
-	if err := p.publishImport(pending); err != nil {
+	case importpublication.SettleActionMarkBroken:
 		p.importBroken = true
-		p.log().Error("board import publication failed and could not be recovered; restart the server", "error", failure, "recovery_error", err)
-		return errors.Join(failure, err)
+		if readErr != nil {
+			p.log().Error("board import failed and its publication intent is unreadable", "error", failure, "intent_error", readErr)
+			return errors.Join(failure, readErr)
+		}
+		p.log().Error("board import publication failed and could not be recovered; restart the server", "error", failure, "recovery_error", recoverErr)
+		return errors.Join(failure, recoverErr)
+	case importpublication.SettleActionMarkRecovered:
+		p.importPublished()
+		p.log().Warn("board import publication failed and was recovered in process", "error", failure)
+		return failure
+	default:
+		return failure
 	}
-	p.importPublished()
-	p.log().Warn("board import publication failed and was recovered in process", "error", failure)
-	return failure
 }
 
 // importPublished makes every observer re-read the replaced board.

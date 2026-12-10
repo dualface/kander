@@ -11,6 +11,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/statemachine/boardimport"
 )
 
 type importStage struct {
@@ -86,10 +87,10 @@ func catalogImport(view board.Board, root string, tree treeScan) mergeTree {
 func checkImportRecordLayout(files []string) error {
 	for _, rel := range files {
 		top, _, _ := strings.Cut(rel, "/")
-		if _, remnant := board.ImportAtomicRemnant(rel); remnant {
-			continue
-		}
-		if strings.EqualFold(top, ".kander") && board.ImportRecord(rel) == (board.ImportRecordKey{}) {
+		_, remnant := board.ImportAtomicRemnant(rel)
+		underKander := strings.EqualFold(top, ".kander")
+		knownRecord := board.ImportRecord(rel) != (board.ImportRecordKey{})
+		if boardImportCheckRecordLayout(remnant, underKander, knownRecord) == boardimport.LayoutDecisionRejectUnknownRecord {
 			return importRejected(fmt.Sprintf("unrecognized or unrecovered v1 board record %q; nothing was published", rel))
 		}
 	}
@@ -120,10 +121,17 @@ func planImportMerge(source, target string, src, dst treeScan, sourceView, targe
 		if size != "" {
 			plan.defaulted[card.doc] = size
 		}
-		if existing := into.cards[id]; existing != nil {
-			identical[id] = sameImportFiles(src, dst, card.files, existing.files, plan.defaulted)
-			blocked[id] = !identical[id]
-		} else if claims[id] || targetView.Blocked[id] != "" {
+		existing := into.cards[id]
+		inTarget := existing != nil
+		filesSame := false
+		if inTarget {
+			filesSame = sameImportFiles(src, dst, card.files, existing.files, plan.defaulted)
+		}
+		cardIdentical, cardBlocked := boardImportClassifyCard(inTarget, filesSame, claims[id], targetView.Blocked[id] != "")
+		if cardIdentical {
+			identical[id] = true
+		}
+		if cardBlocked {
 			blocked[id] = true
 		}
 	}
@@ -135,15 +143,29 @@ func planImportMerge(source, target string, src, dst treeScan, sourceView, targe
 	different := map[board.ImportRecordKey]bool{}
 	for key, files := range from.records {
 		targetFiles, present := into.records[key]
-		if !present {
-			continue
+		filesSame := false
+		if present {
+			filesSame = sameImportFiles(src, dst, files, targetFiles, nil)
 		}
-		same[key] = sameImportFiles(src, dst, files, targetFiles, nil)
-		if !same[key] {
+		recSame, recDifferent, recordConflict, propagateOwners := boardImportClassifyRecord(present, filesSame)
+		if recSame {
+			same[key] = true
+		}
+		if recDifferent {
 			different[key] = true
+		}
+		if recordConflict {
 			conflicts[api.ImportConflict{Kind: key.Kind, ID: key.ID}] = struct{}{}
+		}
+		if propagateOwners {
 			for _, owner := range owners[key] {
-				if from.cards[owner] != nil {
+				nextIdentical, nextBlocked := boardImportPropagateDirectConflict(
+					from.cards[owner] != nil, identical[owner], blocked[owner],
+				)
+				if nextIdentical {
+					identical[owner] = true
+				}
+				if nextBlocked {
 					blocked[owner] = true
 				}
 			}
@@ -157,19 +179,21 @@ func planImportMerge(source, target string, src, dst treeScan, sourceView, targe
 	for changed := true; changed; {
 		changed = false
 		for key, ids := range owners {
-			if same[key] || key.Kind == "operation" || !slices.ContainsFunc(ids, func(id string) bool { return blocked[id] }) {
-				continue
-			}
+			anyBlocked := slices.ContainsFunc(ids, func(id string) bool { return blocked[id] })
 			for _, id := range ids {
-				if from.cards[id] != nil && !identical[id] && !blocked[id] {
-					blocked[id] = true
+				_, nextBlocked, stepChanged := boardImportPropagateShared(
+					same[key], key.Kind == "operation", anyBlocked,
+					from.cards[id] != nil, identical[id], blocked[id],
+				)
+				if stepChanged {
+					blocked[id] = nextBlocked
 					changed = true
 				}
 			}
 		}
 	}
 	for id, isBlocked := range blocked {
-		if isBlocked && !identical[id] {
+		if boardImportCardConflict(isBlocked, identical[id]) {
 			conflicts[api.ImportConflict{Kind: "task", ID: id}] = struct{}{}
 		}
 	}
@@ -177,8 +201,8 @@ func planImportMerge(source, target string, src, dst treeScan, sourceView, targe
 	slices.SortFunc(plan.skipped, func(a, b api.ImportConflict) int {
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ID, b.ID))
 	})
-	if len(plan.skipped) != 0 && !skipConflicts {
-		var ids []string
+	if !boardImportAdmitMerge(len(plan.skipped) != 0, skipConflicts) {
+		ids := make([]string, 0, len(plan.skipped))
 		for _, conflict := range plan.skipped {
 			ids = append(ids, conflict.Kind+" "+conflict.ID)
 		}
@@ -188,31 +212,30 @@ func planImportMerge(source, target string, src, dst treeScan, sourceView, targe
 	added := map[string]bool{}
 	for _, id := range slices.Sorted(maps.Keys(from.cards)) {
 		card := from.cards[id]
-		switch {
-		case identical[id]:
+		action, keepDefaulted := boardImportSelectCard(identical[id], blocked[id])
+		if !keepDefaulted {
 			delete(plan.defaulted, card.doc)
+		}
+		switch action {
+		case boardimport.CardActionExisting:
 			plan.existing = append(plan.existing, id)
-		case blocked[id]:
-			delete(plan.defaulted, card.doc)
-		default:
+		case boardimport.CardActionSkipped:
+		case boardimport.CardActionAdd:
 			added[id] = true
 			plan.sourceFiles = append(plan.sourceFiles, card.files...)
 			plan.sourceDirs = append(plan.sourceDirs, card.dirs...)
 		}
 	}
 	for key, files := range from.records {
-		if same[key] || different[key] {
-			continue
-		}
 		ids := owners[key]
-		if key.Kind != "operation" && slices.ContainsFunc(ids, func(id string) bool { return blocked[id] }) {
-			continue
-		}
-		// Retain unowned board history and records of removed cards. When all
-		// owners that could import the record were skipped, leave it behind.
-		if len(ids) == 0 || slices.ContainsFunc(ids, func(id string) bool {
+		anyBlocked := slices.ContainsFunc(ids, func(id string) bool { return blocked[id] })
+		anyAddedOrAbsent := slices.ContainsFunc(ids, func(id string) bool {
 			return added[id] || from.cards[id] == nil && into.cards[id] == nil
-		}) {
+		})
+		if boardImportSelectRecord(
+			same[key], different[key], key.Kind == "operation",
+			anyBlocked, len(ids) != 0, anyAddedOrAbsent,
+		) == boardimport.RecordActionCopy {
 			plan.sourceFiles = append(plan.sourceFiles, files...)
 		}
 	}
