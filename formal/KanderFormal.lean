@@ -21,3 +21,7 @@ import KanderFormal.Proofs.ImportPublicationRecovery
 import KanderFormal.Proofs.ResidualLedgerModel
 import KanderFormal.Proofs.ResidualLedgerWitnesses
 import KanderFormal.Proofs.ResidualProgress
+import KanderFormal.Proofs.ResidualProgressWrap
+import KanderFormal.Proofs.ResidualProgressSuffix
+import KanderFormal.Proofs.ResidualProgressInvariant
+import KanderFormal.Proofs.ResidualProgressJoint

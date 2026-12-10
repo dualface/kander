@@ -43,9 +43,9 @@ def residualLedgerEvents : List Event :=
     ⟨"admitRecordCategory", [e 6]⟩, ⟨"admitRecordCategory", [e 9]⟩, ⟨"admitRecordCategory", [e 10]⟩,
     ⟨"admitAnyCategory", [e 0]⟩, ⟨"admitAnyCategory", [e 6]⟩,
     ⟨"admitAnyCategory", [e 9]⟩, ⟨"admitAnyCategory", [e 10]⟩,
-    -- supersedeOnRecord (grant x source)
-    ⟨"supersedeOnRecord", [x, e 0]⟩, ⟨"supersedeOnRecord", [x, e 1]⟩,
-    ⟨"supersedeOnRecord", [t, e 0]⟩, ⟨"supersedeOnRecord", [t, e 1]⟩,
+    -- supersedeOnRecord (grant x source, including legacy unknown source = other)
+    ⟨"supersedeOnRecord", [x, e 0]⟩, ⟨"supersedeOnRecord", [x, e 1]⟩, ⟨"supersedeOnRecord", [x, e 2]⟩,
+    ⟨"supersedeOnRecord", [t, e 0]⟩, ⟨"supersedeOnRecord", [t, e 1]⟩, ⟨"supersedeOnRecord", [t, e 2]⟩,
     -- admitTriageAuthor (triage vs accept x all 4 author kinds x missing/decision branches)
     ⟨"admitTriageAuthor", [x, e 0, t, t, x]⟩,
     ⟨"admitTriageAuthor", [x, e 1, t, x, x]⟩, ⟨"admitTriageAuthor", [x, e 1, t, x, t]⟩,
@@ -83,6 +83,7 @@ def residualLedgerEvents : List Event :=
     ⟨"selectListItem", [x, t, t, t, x, x, x, x, x, e 0, e 1]⟩,
     ⟨"selectListItem", [x, t, t, t, x, x, x, x, x, e 1, e 1]⟩,
     ⟨"selectListItem", [x, t, t, t, x, x, x, x, x, e 1, e 0]⟩,
+    ⟨"selectListItem", [x, t, t, t, x, x, x, x, x, e 1, e 6]⟩,
     ⟨"selectListItem", [x, t, t, t, x, x, x, x, x, e 2, e 0]⟩,
     ⟨"selectListItem", [x, t, t, t, x, x, x, x, x, e 2, e 5]⟩,
     -- selectAcceptItem (contrast: review-deferred is not hidden when hasCategoryFilter = false)

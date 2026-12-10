@@ -209,23 +209,31 @@ theorem admitAnyCategory_spec :
   decide +kernel
 
 theorem supersedeOnRecord_spec (grant : Bool) :
-    (List.range 2).all (fun src =>
+    (List.range 3).all (fun src =>
       let res := runEvent 0 "supersedeOnRecord" [boolV grant, enumV src]
       res.2 && (supersedeOf res.1 == some (!grant && src == 0))) = true := by
   cases grant <;> decide +kernel
 
 /-- Under a wrap-up grant (`grant = true`), `supersedeOnRecord` NEVER supersedes
-any item (neither `record` nor `review`), regardless of `none = true` or items. -/
-theorem wrapUp_grant_never_supersedes (src : Nat) (hSrc : src < 2) :
+any item (`record`, `review`, or legacy `other`), regardless of `none = true` or items. -/
+theorem wrapUp_grant_never_supersedes (src : Nat) (hSrc : src < 3) :
     supersedeOf (runEvent 0 "supersedeOnRecord" [boolV true, enumV src]).1 = some false := by
   match src, hSrc with
   | 0, _ => decide
   | 1, _ => decide
+  | 2, _ => decide
 
 /-- Review snapshot items (`source = review = 1`) are NEVER superseded by any
 completion record, with or without a wrap-up grant. -/
 theorem review_source_never_supersedes (grant : Bool) :
     supersedeOf (runEvent 0 "supersedeOnRecord" [boolV grant, enumV 1]).1 = some false := by
+  cases grant <;> decide
+
+/-- Legacy unknown source kinds (`source = other = 2`) are NEVER superseded by
+ordinary completion replacement, preserving baseline `source.kind == "record"`
+compatibility. -/
+theorem legacy_other_source_never_supersedes (grant : Bool) :
+    supersedeOf (runEvent 0 "supersedeOnRecord" [boolV grant, enumV 2]).1 = some false := by
   cases grant <;> decide
 
 /-! ## Triage & accept-proposed admission rules -/
@@ -358,6 +366,18 @@ theorem review_deferred_filter_difference :
       [boolV false, boolV false, boolV false, boolV true]).1 = some true := by
   decide
 
+/-- Preserves baseline `decided` listing compatibility: any non-`open` effective
+state (including a legacy unknown state read from disk) matches `fState = decided`
+while `fState = open` matches only `effState = open`. -/
+theorem decided_filter_includes_legacy_unknown_state :
+    selectedOf (runEvent 0 "selectListItem"
+      [boolV false, boolV true, boolV true, boolV true, boolV false, boolV false,
+       boolV false, boolV false, boolV false, enumV 1, enumV 6]).1 = some true ∧
+    selectedOf (runEvent 0 "selectListItem"
+      [boolV false, boolV true, boolV true, boolV true, boolV false, boolV false,
+       boolV false, boolV false, boolV false, enumV 0, enumV 6]).1 = some false := by
+  decide
+
 /-! ## Archive pruning control-group exemption -/
 
 theorem pruneGroupEligible_spec (validTaskGroup reservedPrefix : Bool) :
@@ -390,6 +410,7 @@ def audited : List Lean.Name := [
   ``supersedeOnRecord_spec,
   ``wrapUp_grant_never_supersedes,
   ``review_source_never_supersedes,
+  ``legacy_other_source_never_supersedes,
   ``admitTriageAuthor_spec,
   ``agent_cannot_accept_proposals,
   ``leader_requires_decision,
@@ -401,6 +422,7 @@ def audited : List Lean.Name := [
   ``admitListFilter_spec,
   ``selectAcceptItem_spec,
   ``review_deferred_filter_difference,
+  ``decided_filter_includes_legacy_unknown_state,
   ``pruneGroupEligible_spec,
   ``residual_control_group_exempt_from_prune
 ]

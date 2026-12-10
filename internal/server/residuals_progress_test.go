@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,40 +37,71 @@ func boardSnapshotFiles(t *testing.T, dir, sub string) []string {
 	return out
 }
 
-func assertRefusedReceipt(t *testing.T, dir, key string) {
+func assertRefusedReceipt(t *testing.T, dir, key, wantOp, wantBoardCode string) {
 	t.Helper()
-	matches, err := filepath.Glob(filepath.Join(dir, "projects", "*", "board", ".kander", "groups", "00000000-service-group", "receipts", "*", "*.json"))
+	roots, err := filepath.Glob(filepath.Join(dir, "projects", "*", "board", ".kander", "groups", "00000000-service-group", "receipts"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range matches {
-		b, err := os.ReadFile(path)
+	var found int
+	for _, root := range roots {
+		err := filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() || filepath.Ext(path) != ".json" {
+				return nil
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			var r struct {
+				Key       string          `json:"key"`
+				Operation string          `json:"operation"`
+				Status    string          `json:"status"`
+				HTTP      int             `json:"http"`
+				Body      json.RawMessage `json:"body"`
+			}
+			if err := json.Unmarshal(b, &r); err != nil {
+				return nil
+			}
+			if r.Key != key {
+				return nil
+			}
+			found++
+			if r.Operation != wantOp || r.Status != "done" || r.HTTP != http.StatusUnprocessableEntity {
+				t.Fatalf("refused receipt %s for key %s = {op:%q status:%q http:%d}, want {op:%q status:\"done\" http:%d}: %s",
+					path, key, r.Operation, r.Status, r.HTTP, wantOp, http.StatusUnprocessableEntity, string(b))
+			}
+			var bodyErr api.Error
+			if err := json.Unmarshal(r.Body, &bodyErr); err != nil {
+				t.Fatalf("decode refused receipt body %s: %v", string(r.Body), err)
+			}
+			if bodyErr.Code != api.CodeBoardRejected || bodyErr.BoardCode != wantBoardCode {
+				t.Fatalf("refused receipt body = {code:%q board_code:%q}, want {%q %q}",
+					bodyErr.Code, bodyErr.BoardCode, api.CodeBoardRejected, wantBoardCode)
+			}
+			return nil
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		var r struct {
-			Key  string          `json:"key"`
-			HTTP int             `json:"http"`
-			Body json.RawMessage `json:"body"`
-		}
-		if err := json.Unmarshal(b, &r); err != nil {
-			continue
-		}
-		if r.Key == key && r.HTTP == 200 {
-			t.Fatalf("refused operation key %s committed HTTP 200 receipt %s: %s", key, path, string(b))
-		}
+	}
+	if found != 1 {
+		t.Fatalf("expected exactly 1 persisted refusal receipt for key %s under %v, found %d", key, roots, found)
 	}
 }
 
 // TestResidualWorkflowProgressDonePendingProposalAndCancel exercises the
 // unified workflow through ordinary HTTP calls:
-// - member 0 records --none and reaches done with an integration receipt;
-// - member 1 records an open residual and receives a pending agent proposal,
-//   yet still reaches done without any human/leader triage decision beforehand;
-//   the card state, receipt, and pending proposal are observed separately, and
-//   a human decision later settles the residual item;
-// - member 2 is explicitly cancelled from working into archived with result=cancelled
-//   and its stored decision reference, holding no integration receipt.
+//   - member 0 records --none and reaches done with an integration receipt;
+//   - member 1 records an open residual and receives a pending agent proposal,
+//     yet still reaches done without any human/leader triage decision beforehand;
+//     the card state, receipt, and pending proposal are observed separately, and
+//     a human decision later settles the residual item;
+//   - member 2 is explicitly cancelled from working into archived with result=cancelled
+//     and its stored decision reference, holding no integration receipt.
 func TestResidualWorkflowProgressDonePendingProposalAndCancel(t *testing.T) {
 	ctx := t.Context()
 	var extra api.Task
@@ -277,7 +309,7 @@ func TestResidualCrossCardStaleRefAndTargetDeletionHTTP(t *testing.T) {
 	if !slices.Equal(boardSnapshotFiles(t, f.dir, board.ResidualControlGroup), ledgerBefore) {
 		t.Fatal("refused cross-card stale accept mutated ledger files")
 	}
-	assertRefusedReceipt(t, f.dir, failKey)
+	assertRefusedReceipt(t, f.dir, failKey, "residual-accept-"+api.ResidualAuthorHuman, "board.residual_ref_invalid")
 	// Replaying the failed idempotency key replays the refusal without touching the ledger.
 	_, err = p.AcceptResidualProposals(ctx, failKey, api.ResidualAuthorHuman, api.ResidualAcceptRequest{RecordedBy: "human-user"})
 	expectCode(t, err, api.CodeBoardRejected)
@@ -321,7 +353,16 @@ func TestResidualCrossCardStaleRefAndTargetDeletionHTTP(t *testing.T) {
 	if !slices.Equal(boardSnapshotFiles(t, f.dir, board.ResidualControlGroup), ledgerBefore) {
 		t.Fatal("refused deleted-target accept mutated ledger files")
 	}
-	assertRefusedReceipt(t, f.dir, delFailKey)
+	assertRefusedReceipt(t, f.dir, delFailKey, "residual-accept-"+api.ResidualAuthorLeader, "board.residual_ref_invalid")
+	// Replaying the failed idempotency key replays the refusal without touching the ledger.
+	_, err = p.AcceptResidualProposals(ctx, delFailKey, api.ResidualAuthorLeader, api.ResidualAcceptRequest{
+		Decision:   "user 2026-12-10: accept proposals",
+		RecordedBy: "leader",
+	})
+	expectCode(t, err, api.CodeBoardRejected)
+	if !slices.Equal(boardSnapshotFiles(t, f.dir, board.ResidualControlGroup), ledgerBefore) {
+		t.Fatal("replayed refused deleted-target accept mutated ledger files")
+	}
 	listA, err = p.Residuals(ctx, client.ResidualFilter{Task: cardA})
 	if err != nil || len(listA.Items) != 2 || listA.Items[0].Decision != nil || listA.Items[1].Decision != nil {
 		t.Fatalf("refused deleted-target accept wrote partial decisions: %+v, %v", listA, err)
@@ -354,9 +395,9 @@ func TestResidualCrossCardStaleRefAndTargetDeletionHTTP(t *testing.T) {
 }
 
 // TestResidualActivationDamagedAndAttributionKernelHTTP verifies that:
-// 1. a damaged control/residual-activation.json refuses project open without overwriting it;
-// 2. a configured Attribution hook that returns missing or blank caller refuses residual writes
-//    with CodeAttributionRequired instead of falling back to client RecordedBy.
+//  1. a damaged control/residual-activation.json refuses project open without overwriting it;
+//  2. a configured Attribution hook that returns missing or blank caller refuses residual writes
+//     with CodeAttributionRequired instead of falling back to client RecordedBy.
 func TestResidualActivationDamagedAndAttributionKernelHTTP(t *testing.T) {
 	t.Run("damaged activation refuses project open without overwriting", func(t *testing.T) {
 		f := newFixture(t)

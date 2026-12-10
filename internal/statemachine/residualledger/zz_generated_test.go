@@ -10,7 +10,7 @@ import (
 
 var cardStateNames = [CardStateCount]string{"other", "working", "review", "done", "archived", "trash"}
 
-var sourceKindNames = [SourceKindCount]string{"record", "review"}
+var sourceKindNames = [SourceKindCount]string{"record", "review", "other"}
 
 var categoryNames = [CategoryCount]string{"verificationGap", "environment", "knownDefect", "tradeoff", "scope", "followUp", "reviewDeferred", "reviewUnverifiable", "acceptedRisk", "outOfScopeFinding", "unknown"}
 
@@ -81,8 +81,10 @@ var vectorEvents = []Event{
 	AdmitAnyCategory{Cat: CategoryUnknown},
 	SupersedeOnRecord{Grant: false, Source: SourceKindRecord},
 	SupersedeOnRecord{Grant: false, Source: SourceKindReview},
+	SupersedeOnRecord{Grant: false, Source: SourceKindOther},
 	SupersedeOnRecord{Grant: true, Source: SourceKindRecord},
 	SupersedeOnRecord{Grant: true, Source: SourceKindReview},
+	SupersedeOnRecord{Grant: true, Source: SourceKindOther},
 	AdmitTriageAuthor{AcceptMode: false, Kind: AuthorKindUnknown, AuthorPresent: true, DecisionValid: true, DecisionNonblank: false},
 	AdmitTriageAuthor{AcceptMode: false, Kind: AuthorKindAgent, AuthorPresent: true, DecisionValid: false, DecisionNonblank: false},
 	AdmitTriageAuthor{AcceptMode: false, Kind: AuthorKindAgent, AuthorPresent: true, DecisionValid: false, DecisionNonblank: true},
@@ -133,6 +135,7 @@ var vectorEvents = []Event{
 	SelectListItem{Superseded: false, TaskMatch: true, GroupMatch: true, SourceMatch: true, HasCategoryFilter: false, CategoryMatch: false, IsReviewDeferred: false, IncludeDeferred: false, DeferredRequested: false, FState: FilterStateOpen, EffState: TriageStateCovered},
 	SelectListItem{Superseded: false, TaskMatch: true, GroupMatch: true, SourceMatch: true, HasCategoryFilter: false, CategoryMatch: false, IsReviewDeferred: false, IncludeDeferred: false, DeferredRequested: false, FState: FilterStateDecided, EffState: TriageStateCovered},
 	SelectListItem{Superseded: false, TaskMatch: true, GroupMatch: true, SourceMatch: true, HasCategoryFilter: false, CategoryMatch: false, IsReviewDeferred: false, IncludeDeferred: false, DeferredRequested: false, FState: FilterStateDecided, EffState: TriageStateOpen},
+	SelectListItem{Superseded: false, TaskMatch: true, GroupMatch: true, SourceMatch: true, HasCategoryFilter: false, CategoryMatch: false, IsReviewDeferred: false, IncludeDeferred: false, DeferredRequested: false, FState: FilterStateDecided, EffState: TriageStateUnknown},
 	SelectListItem{Superseded: false, TaskMatch: true, GroupMatch: true, SourceMatch: true, HasCategoryFilter: false, CategoryMatch: false, IsReviewDeferred: false, IncludeDeferred: false, DeferredRequested: false, FState: FilterStateAll, EffState: TriageStateOpen},
 	SelectListItem{Superseded: false, TaskMatch: true, GroupMatch: true, SourceMatch: true, HasCategoryFilter: false, CategoryMatch: false, IsReviewDeferred: false, IncludeDeferred: false, DeferredRequested: false, FState: FilterStateAll, EffState: TriageStateDuplicate},
 	SelectAcceptItem{Superseded: false, HasCategoryFilter: false, CategoryMatch: false, ProposalPending: true},

@@ -43,9 +43,9 @@ private def dupBoard : String → Option BoardCol := fun t =>
 private def dupS0 : ProjectLedger :=
   ⟨some "2026-12-09 10:00", 0, dupBoard, fun _ => none, []⟩
 
-private def dupItemA1 : LedgerItem := ⟨makeItemID cardATask 1, cardATask, "g", .record, 0, false, 1⟩
-private def dupItemA2 : LedgerItem := ⟨makeItemID cardATask 2, cardATask, "g", .record, 1, false, 2⟩
-private def dupItemB1 : LedgerItem := ⟨makeItemID cardBTask 1, cardBTask, "g", .record, 0, false, 3⟩
+private def dupItemA1 : LedgerItem := ⟨makeItemID cardATask 1, cardATask, "g", .record, 0, "", "", "", "agent", false, 1⟩
+private def dupItemA2 : LedgerItem := ⟨makeItemID cardATask 2, cardATask, "g", .record, 1, "", "", "", "agent", false, 2⟩
+private def dupItemB1 : LedgerItem := ⟨makeItemID cardBTask 1, cardBTask, "g", .record, 0, "", "", "", "agent", false, 3⟩
 private def dupCA1 : CardLedger := ⟨cardATask, 3, true, [dupItemA1, dupItemA2], []⟩
 private def dupS1 : ProjectLedger := { dupS0 with seq := 2, cards := updateMap dupS0.cards cardATask (some dupCA1), taskIndex := [cardATask] }
 private def dupCB1 : CardLedger := ⟨cardBTask, 2, true, [dupItemB1], []⟩
@@ -165,7 +165,7 @@ theorem deleted_target_card_refuses_then_recovers :
 /-! ## Scenario 3: `review-deferred` contrast between `ListResiduals` and `AcceptResidualProposals` -/
 
 theorem list_vs_accept_review_deferred_model :
-    let item : LedgerItem := ⟨makeItemID cardATask 1, cardATask, "g", .review "r1" "PM-02", 6, false, 1⟩
+    let item : LedgerItem := ⟨makeItemID cardATask 1, cardATask, "g", .review "r1" "PM-02" "d1" "deferred", 6, "orig", "basis", "ev", "author", false, 1⟩
     let prop : LedgerTriage := ⟨"rec-2", makeItemID cardATask 1, 3, "", "later", "triage-agent", 1, "", none, 2⟩
     let card : CardLedger := ⟨cardATask, 2, true, [item], [prop]⟩
     let s : ProjectLedger := ⟨some "2026-12-09 10:00", 2, fun _ => some .done,
@@ -177,7 +177,7 @@ theorem list_vs_accept_review_deferred_model :
       acceptProposalsStep s 2 "human-user" "" true false false [] none testRefTaskOf testLabelValid = some (s', recs) ∧
       recs.length = 1 ∧
       (s'.cards cardATask).map (fun c => itemEffectiveState c (makeItemID cardATask 1)) = some 3) := by
-  let item : LedgerItem := ⟨makeItemID cardATask 1, cardATask, "g", .review "r1" "PM-02", 6, false, 1⟩
+  let item : LedgerItem := ⟨makeItemID cardATask 1, cardATask, "g", .review "r1" "PM-02" "d1" "deferred", 6, "orig", "basis", "ev", "author", false, 1⟩
   let prop : LedgerTriage := ⟨"rec-2", makeItemID cardATask 1, 3, "", "later", "triage-agent", 1, "", none, 2⟩
   let card : CardLedger := ⟨cardATask, 2, true, [item], [prop]⟩
   let s : ProjectLedger := ⟨some "2026-12-09 10:00", 2, fun _ => some .done,
@@ -204,8 +204,8 @@ def acceptProposalsMutatedSkipRevalidate (s : ProjectLedger) (authorKind : Nat)
     else some (applyTriageList authorKind author decision s cands)
 
 theorem neg_control_accept_without_revalidate_commits_stale_ref :
-    let itemA : LedgerItem := ⟨makeItemID cardATask 1, cardATask, "g", .record, 0, false, 1⟩
-    let itemB : LedgerItem := ⟨makeItemID cardBTask 1, cardBTask, "g", .record, 0, true, 2⟩
+    let itemA : LedgerItem := ⟨makeItemID cardATask 1, cardATask, "g", .record, 0, "", "", "", "agent", false, 1⟩
+    let itemB : LedgerItem := ⟨makeItemID cardBTask 1, cardBTask, "g", .record, 0, "", "", "", "agent", true, 2⟩
     let propA : LedgerTriage := ⟨"rec-3", makeItemID cardATask 1, 5, makeItemID cardBTask 1, "", "agent", 1, "", none, 3⟩
     let cA : CardLedger := ⟨cardATask, 2, true, [itemA], [propA]⟩
     let cB : CardLedger := ⟨cardBTask, 2, true, [itemB], []⟩
@@ -214,8 +214,8 @@ theorem neg_control_accept_without_revalidate_commits_stale_ref :
       [cardATask, cardBTask]⟩
     acceptProposalsStep s 2 "human-user" "" true false false [] none testRefTaskOf testLabelValid = none ∧
     (acceptProposalsMutatedSkipRevalidate s 2 "human-user" "" true false false testRefTaskOf testLabelValid).isSome = true := by
-  let itemA : LedgerItem := ⟨makeItemID cardATask 1, cardATask, "g", .record, 0, false, 1⟩
-  let itemB : LedgerItem := ⟨makeItemID cardBTask 1, cardBTask, "g", .record, 0, true, 2⟩
+  let itemA : LedgerItem := ⟨makeItemID cardATask 1, cardATask, "g", .record, 0, "", "", "", "agent", false, 1⟩
+  let itemB : LedgerItem := ⟨makeItemID cardBTask 1, cardBTask, "g", .record, 0, "", "", "", "agent", true, 2⟩
   let propA : LedgerTriage := ⟨"rec-3", makeItemID cardATask 1, 5, makeItemID cardBTask 1, "", "agent", 1, "", none, 3⟩
   let cA : CardLedger := ⟨cardATask, 2, true, [itemA], [propA]⟩
   let cB : CardLedger := ⟨cardBTask, 2, true, [itemB], []⟩
@@ -226,11 +226,95 @@ theorem neg_control_accept_without_revalidate_commits_stale_ref :
     decide
   exact ⟨Option.isNone_iff_eq_none.mp hNone, by decide⟩
 
+/-! ## Scenario 5: reverse-order two-card insertion matches sorted Go index, `.001` IDs, list order, and accept `Seq` order -/
+
+private def revItemB1 : LedgerItem := ⟨"20261209-card-b-task.001", cardBTask, "g", .record, 0, "", "", "", "agent", false, 1⟩
+private def revItemA1 : LedgerItem := ⟨"20261209-card-a-task.001", cardATask, "g", .record, 1, "", "", "", "agent", false, 2⟩
+private def revCB : CardLedger := ⟨cardBTask, 2, true, [revItemB1], []⟩
+private def revCA : CardLedger := ⟨cardATask, 2, true, [revItemA1], []⟩
+private def revS1 : ProjectLedger := { dupS0 with seq := 1, cards := updateMap dupS0.cards cardBTask (some revCB), taskIndex := [cardBTask] }
+private def revS2 : ProjectLedger := { revS1 with seq := 2, cards := updateMap revS1.cards cardATask (some revCA), taskIndex := [cardATask, cardBTask] }
+private def revPropB : LedgerTriage := ⟨"rec-3", "20261209-card-b-task.001", 2, "device-run", "", "triage-agent", 1, "", none, 3⟩
+private def revPropA : LedgerTriage := ⟨"rec-4", "20261209-card-a-task.001", 3, "", "ok", "triage-agent", 1, "", none, 4⟩
+private def revS3a : ProjectLedger := { revS2 with seq := 3, cards := updateMap revS2.cards cardBTask (some { revCB with triage := [revPropB] }) }
+private def revS3 : ProjectLedger := { revS3a with seq := 4, cards := updateMap revS3a.cards cardATask (some { revCA with triage := [revPropA] }) }
+private def revDecA : LedgerTriage := ⟨"rec-5", "20261209-card-a-task.001", 3, "", "ok", "human-user", 2, "", some "rec-4", 5⟩
+private def revDecB : LedgerTriage := ⟨"rec-6", "20261209-card-b-task.001", 2, "device-run", "", "human-user", 2, "", some "rec-3", 6⟩
+private def revS4a : ProjectLedger := { revS3 with seq := 5, cards := updateMap revS3.cards cardATask (some { revCA with triage := [revPropA, revDecA] }) }
+private def revS4 : ProjectLedger := { revS4a with seq := 6, cards := updateMap revS4a.cards cardBTask (some { revCB with triage := [revPropB, revDecB] }) }
+
+private theorem rev_step1 : recordResidualsStep dupS0 cardBTask "g" false false [0] = some (revS1, [revItemB1]) := rfl
+private theorem rev_step2 : recordResidualsStep revS1 cardATask "g" false false [1] = some (revS2, [revItemA1]) := rfl
+private theorem rev_step3 :
+    triageBatchStep revS2 1 "triage-agent" "" true false false
+      [⟨cardBTask, "20261209-card-b-task.001", 2, "", "device-run", "", true⟩,
+       ⟨cardATask, "20261209-card-a-task.001", 3, "", "", "ok", false⟩] = some (revS3, [revPropB, revPropA]) := rfl
+private theorem rev_step4 :
+    acceptProposalsStep revS3 2 "human-user" "" true false false [] none testRefTaskOf testLabelValid =
+      some (revS4, [revDecA, revDecB]) := rfl
+
+/-- Recording `cardB` first and `cardA` second still keeps `taskIndex = [cardA, cardB]`,
+formats IDs as `.001`, lists `[A.001, B.001]`, and accepts in sorted order with
+`decA.seq = 5 < decB.seq = 6`, matching Go `internal/board/residual*.go` identically. -/
+theorem reverse_insertion_order_and_padded_id_witness :
+    ∃ s1 s2 s3 s4 r1 r2 r3 r4,
+      recordResidualsStep dupS0 cardBTask "g" false false [0] = some (s1, r1) ∧
+      recordResidualsStep s1 cardATask "g" false false [1] = some (s2, r2) ∧
+      s2.taskIndex = [cardATask, cardBTask] ∧
+      (listResidualsView s2 0 0 none none [] false).map LedgerItem.itemID =
+        ["20261209-card-a-task.001", "20261209-card-b-task.001"] ∧
+      triageBatchStep s2 1 "triage-agent" "" true false false
+        [⟨cardBTask, "20261209-card-b-task.001", 2, "", "device-run", "", true⟩,
+         ⟨cardATask, "20261209-card-a-task.001", 3, "", "", "ok", false⟩] = some (s3, r3) ∧
+      acceptProposalsStep s3 2 "human-user" "" true false false [] none testRefTaskOf testLabelValid = some (s4, r4) ∧
+      r4.map LedgerTriage.itemID = ["20261209-card-a-task.001", "20261209-card-b-task.001"] ∧
+      r4.map LedgerTriage.seq = [5, 6] :=
+  ⟨revS1, revS2, revS3, revS4, [revItemB1], [revItemA1], [revPropB, revPropA], [revDecA, revDecB],
+   rev_step1, rev_step2, rfl, rfl, rev_step3, rev_step4, rfl, rfl⟩
+
+/-! ## Scenario 6: latest non-abandoned own-card review snapshot preserves exact immutable original -/
+
+private def snapHistory : List ReviewDispInput := [
+  -- Abandoned run disposition must be ignored.
+  ⟨cardATask, "r-abandoned", "PM-09", "d-ab", "deferred", "abandoned text", "b", "p", "a", true, false, false, true, false, false⟩,
+  -- Foreign card disposition must be ignored.
+  ⟨cardBTask, "r1", "PM-08", "d-b", "deferred", "foreign text", "b", "p", "a", false, false, false, true, false, false⟩,
+  -- Finding PM-01 deferred first, then superseded by fixed -> must NOT be snapshotted.
+  ⟨cardATask, "r1", "PM-01", "d-1a", "deferred", "old deferred", "b1", "p1", "a", false, false, false, true, false, false⟩,
+  ⟨cardATask, "r1", "PM-01", "d-1b", "fixed", "fixed original", "fixed basis", "p1b", "a", false, false, false, false, false, false⟩,
+  -- Finding PM-02 deferred first, then superseded by waived -> ONLY d-2b with exact original fields is snapshotted.
+  ⟨cardATask, "r1", "PM-02", "d-2a", "deferred", "stale v1 text", "stale basis", "p2a", "old-author", false, false, false, true, false, false⟩,
+  ⟨cardATask, "r1", "PM-02", "d-2b", "waived", "exact immutable original", "approved risk basis", "reviews/r1/dispositions/d-2b.json", "author-a", false, false, true, false, false, false⟩
+]
+
+private def snapCard0 : CardLedger := ⟨cardATask, 1, true, [], []⟩
+private def snapS0 : ProjectLedger := ⟨some "2026-12-09 10:00", 0, dupBoard, updateMap (fun _ => none) cardATask (some snapCard0), [cardATask]⟩
+private def snapItemExpected : LedgerItem :=
+  ⟨"20261209-card-a-task.001", cardATask, "g", .review "r1" "PM-02" "d-2b" "waived", 8,
+   "exact immutable original", "approved risk basis", "reviews/r1/dispositions/d-2b.json", "author-a", false, 1⟩
+private def snapCard1 : CardLedger := ⟨cardATask, 2, true, [snapItemExpected], []⟩
+private def snapS1 : ProjectLedger := { snapS0 with seq := 1, cards := updateMap snapS0.cards cardATask (some snapCard1), taskIndex := [cardATask] }
+
+private theorem snap_step :
+    stageDoneResidualsStep snapS0 cardATask "g" true true false snapHistory = some snapS1 := rfl
+
+theorem review_snapshot_latest_own_original_witness :
+    ∃ s1, stageDoneResidualsStep snapS0 cardATask "g" true true false snapHistory = some s1 ∧
+      (s1.cards cardATask).map CardLedger.items = some [snapItemExpected] ∧
+      snapItemExpected.source = .review "r1" "PM-02" "d-2b" "waived" ∧
+      snapItemExpected.text = "exact immutable original" ∧
+      snapItemExpected.reason = "approved risk basis" ∧
+      snapItemExpected.evidence = "reviews/r1/dispositions/d-2b.json" ∧
+      snapItemExpected.recordedBy = "author-a" :=
+  ⟨snapS1, snap_step, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 def audited : List Lean.Name := [
   ``cross_card_stale_duplicate_refuses_then_recovers,
   ``deleted_target_card_refuses_then_recovers,
   ``list_vs_accept_review_deferred_model,
-  ``neg_control_accept_without_revalidate_commits_stale_ref
+  ``neg_control_accept_without_revalidate_commits_stale_ref,
+  ``reverse_insertion_order_and_padded_id_witness,
+  ``review_snapshot_latest_own_original_witness
 ]
 
 end KanderFormal.Proofs.ResidualLedgerWitnesses

@@ -58,12 +58,14 @@ def BoardCol.toKernel : BoardCol → Nat
 
 inductive ItemSource where
   | record
-  | review (runID findingID : String)
+  | review (runID findingID recordID dispStatus : String)
+  | other (kind : String)
   deriving DecidableEq, Repr
 
 def ItemSource.toKernel : ItemSource → Nat
   | .record => 0
-  | .review _ _ => 1
+  | .review _ _ _ _ => 1
+  | .other _ => 2
 
 structure LedgerItem where
   itemID : String
@@ -71,6 +73,10 @@ structure LedgerItem where
   groupID : String
   source : ItemSource
   category : Nat
+  text : String
+  reason : String
+  evidence : String
+  recordedBy : String
   superseded : Bool
   seq : Nat
   deriving DecidableEq, Repr
@@ -196,15 +202,42 @@ def openActivationStep (s : ProjectLedger) (schemaOK stampValid : Bool) (newStam
   | some 2 => some s
   | _ => none
 
+/-- Pure kernel-reducible lexicographic comparison on `Char` lists and `String`,
+matching Go's `slices.Sort([]string)` on ASCII task IDs and disposition keys. -/
+def charsLt : List Char → List Char → Bool
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | a :: as, b :: bs => if a == b then charsLt as bs else decide (a.toNat < b.toNat)
+
+def strLt (a b : String) : Bool :=
+  charsLt a.toList b.toList
+
+/-- Insert `id` into a sorted, deduplicated `taskIndex` (matching Go's
+`residualLedger.flush` + `slices.Sort(index.Tasks)`). -/
+def insertSortedUnique (id : String) : List String → List String
+  | [] => [id]
+  | x :: xs =>
+    if id == x then x :: xs
+    else if strLt id x then id :: x :: xs
+    else x :: insertSortedUnique id xs
+
+/-- Zero-pad item sequence numbers to at least 3 digits (matching Go's
+`fmt.Sprintf("%s.%03d", c.TaskID, n)` in `internal/board/residual.go`). -/
+def padItemNum (n : Nat) : String :=
+  if n < 10 then "00" ++ toString n
+  else if n < 100 then "0" ++ toString n
+  else toString n
+
 /-- Completion record step driven by `ResidualLedger` guards. -/
 def makeItemID (taskID : String) (n : Nat) : String :=
-  taskID ++ "." ++ toString n
+  taskID ++ "." ++ padItemNum n
 
 def buildRecordItems (taskID groupID : String) (nextStart seqStart : Nat) :
     List Nat → List LedgerItem
   | [] => []
   | cat :: rest =>
-    ⟨makeItemID taskID nextStart, taskID, groupID, .record, cat, false, seqStart + 1⟩ ::
+    ⟨makeItemID taskID nextStart, taskID, groupID, .record, cat, "", "", "", "agent", false, seqStart + 1⟩ ::
       buildRecordItems taskID groupID (nextStart + 1) (seqStart + 1) rest
 
 def applySupersede (grant : Bool) (items : List LedgerItem) : List LedgerItem :=
@@ -242,17 +275,27 @@ def recordResidualsStep (s : ProjectLedger) (taskID groupID : String)
             next := c.next + cats.length
             recorded := true
             items := oldItems ++ added }
-          let idx' := if s.taskIndex.contains taskID then s.taskIndex else s.taskIndex ++ [taskID]
+          let idx' := insertSortedUnique taskID s.taskIndex
           let s' : ProjectLedger := { s with
             seq := s.seq + cats.length
             cards := updateMap s.cards taskID (some c')
             taskIndex := idx' }
           some (s', c'.items.filter fun it => !it.superseded)
 
-/-- Review disposition input for `snapshotReviewResiduals` on `move done`. -/
+/-- Review disposition record for `snapshotReviewResiduals` on `move done`,
+carrying the full immutable disposition identity and original text/basis/path
+preserved across archival (`internal/board/residual_completion.go`). -/
 structure ReviewDispInput where
+  taskID : String
   runID : String
   findingID : String
+  recordID : String
+  status : String
+  original : String
+  basis : String
+  evidencePath : String
+  author : String
+  abandoned : Bool
   unverifiable : Bool
   waived : Bool
   deferred : Bool
@@ -282,10 +325,24 @@ def reviewCategoryOf (d : ReviewDispInput) : Option Nat :=
 def hasReviewSnapshot (items : List LedgerItem) (runID findingID : String) : Bool :=
   items.any fun it =>
     match it.source with
-    | .review r f =>
+    | .review r f _ _ =>
       ceAccepts "sameResidual" [true, r == runID, f == findingID]
-    | .record =>
+    | .record | .other _ =>
       ceAccepts "sameResidual" [false, false, false]
+
+/-- Latest disposition reducer per `(runID, findingID)`, matching
+`withoutAbandonedRuns` + `latestDispositions` + `d.TaskID == id` in
+`internal/board/residual_completion.go` and `review_disposition.go`. -/
+def upsertLatestDisp (d : ReviewDispInput) : List ReviewDispInput → List ReviewDispInput
+  | [] => [d]
+  | x :: xs =>
+    if x.runID == d.runID && x.findingID == d.findingID then d :: xs
+    else x :: upsertLatestDisp d xs
+
+def selectLatestCardDisps (taskID : String) (history : List ReviewDispInput) :
+    List ReviewDispInput :=
+  (history.filter fun d => !d.abandoned && d.taskID == taskID).foldl
+    (fun acc d => upsertLatestDisp d acc) []
 
 def appendReviewDisps (taskID groupID : String) (seq : Nat) (c : CardLedger) :
     List ReviewDispInput → Option (Nat × CardLedger)
@@ -298,12 +355,16 @@ def appendReviewDisps (taskID groupID : String) (seq : Nat) (c : CardLedger) :
         appendReviewDisps taskID groupID seq c rest
       else if ResidualLedger.counterWritable64 seq && ResidualLedger.counterWritable64 c.next then
         let it : LedgerItem := ⟨makeItemID taskID c.next, taskID, groupID,
-          .review d.runID d.findingID, cat, false, seq + 1⟩
+          .review d.runID d.findingID d.recordID d.status, cat,
+          d.original, d.basis, d.evidencePath, d.author, false, seq + 1⟩
         let c' := { c with next := c.next + 1, items := c.items ++ [it] }
         appendReviewDisps taskID groupID (seq + 1) c' rest
       else none
 
-/-- Done-gate and review-residual snapshot step reusing `CompletionEvidence`. -/
+/-- Done-gate and review-residual snapshot step reusing `CompletionEvidence`.
+Filters out abandoned runs, foreign cards, and superseded earlier dispositions
+so only each `(runID, findingID)`'s latest non-abandoned disposition for
+`taskID` is snapshotted with its exact immutable original fields. -/
 def stageDoneResidualsStep (s : ProjectLedger) (taskID groupID : String)
     (startedValid activationValid beforeActivation : Bool)
     (disps : List ReviewDispInput) : Option ProjectLedger :=
@@ -318,12 +379,12 @@ def stageDoneResidualsStep (s : ProjectLedger) (taskID groupID : String)
   if !gateOK then none
   else
     let c := cardOrInit s taskID
-    match appendReviewDisps taskID groupID s.seq c disps with
+    match appendReviewDisps taskID groupID s.seq c (selectLatestCardDisps taskID disps) with
     | none => none
     | some (seq', c') =>
       if c' == c then some s
       else
-        let idx' := if s.taskIndex.contains taskID then s.taskIndex else s.taskIndex ++ [taskID]
+        let idx' := insertSortedUnique taskID s.taskIndex
         some { s with seq := seq', cards := updateMap s.cards taskID (some c'), taskIndex := idx' }
 
 /-- One triage entry targeting item `(taskID, itemID)`. -/
@@ -534,7 +595,7 @@ theorem record_wrapUp_none_preserves_items (s : ProjectLedger) (taskID groupID :
   let c' : CardLedger := { c with recorded := true }
   let s' : ProjectLedger := { s with
     cards := updateMap s.cards taskID (some c')
-    taskIndex := if s.taskIndex.contains taskID then s.taskIndex else s.taskIndex ++ [taskID] }
+    taskIndex := insertSortedUnique taskID s.taskIndex }
   refine ⟨s', c'.items.filter (fun it => !it.superseded), ?_, rfl, ?_, ?_, ?_⟩
   · unfold recordResidualsStep
     simp only [hCol, hSt, hSh, hCard, counterRoomSteps, hApply, buildRecordItems,
@@ -547,14 +608,17 @@ theorem record_wrapUp_none_preserves_items (s : ProjectLedger) (taskID groupID :
   · simp [s', c', c, updateMap]
 
 /-- Outside a wrap-up grant (`grant = false`), `applySupersede` marks every
-`record` item `superseded = true` while keeping every `review` item unchanged
-and preserving every item in the list for `readResidualDetail`. -/
+`record` item `superseded = true` while keeping every `review` and legacy `other`
+item completely unchanged (including immutable `recordID`, `dispStatus`, `text`,
+`reason`, `evidence`, `recordedBy`) and preserving every item in the list for
+`readResidualDetail`. -/
 theorem applySupersede_replace_preserves_review_and_history (items : List LedgerItem) :
     (applySupersede false items).length = items.length ∧
     (∀ it ∈ applySupersede false items,
       match it.source with
       | .record => it.superseded = true
-      | .review _ _ => ∃ orig ∈ items, orig = it) := by
+      | .review _ _ _ _ => ∃ orig ∈ items, orig = it
+      | .other _ => ∃ orig ∈ items, orig = it) := by
   induction items with
   | nil => simp [applySupersede]
   | cons it rest ih =>
@@ -569,15 +633,24 @@ theorem applySupersede_replace_preserves_review_and_history (items : List Ledger
               (ResidualLedger.runEvent 0 "supersedeOnRecord" [boolV false, enumV 0]).1 = some true := by
             decide
           simp [ItemSource.toKernel, hs]
-        | review r f =>
+        | review r f rid st =>
           have hs : ResidualLedger.supersedeOf
               (ResidualLedger.runEvent 0 "supersedeOnRecord" [boolV false, enumV 1]).1 = some false := by
+            decide
+          simp [ItemSource.toKernel, hsrc, hs]
+        | other k =>
+          have hs : ResidualLedger.supersedeOf
+              (ResidualLedger.runEvent 0 "supersedeOnRecord" [boolV false, enumV 2]).1 = some false := by
             decide
           simp [ItemSource.toKernel, hsrc, hs]
       · have h := ih.2 x hrest
         cases hxsrc : x.source with
         | record => simpa [hxsrc] using h
-        | review r f =>
+        | review r f rid st =>
+          rw [hxsrc] at h
+          obtain ⟨orig, horig, rfl⟩ := h
+          exact ⟨orig, List.mem_cons_of_mem _ horig, rfl⟩
+        | other k =>
           rw [hxsrc] at h
           obtain ⟨orig, horig, rfl⟩ := h
           exact ⟨orig, List.mem_cons_of_mem _ horig, rfl⟩
@@ -711,6 +784,153 @@ theorem snapshot_dedup_reuses_completion_evidence (taskID groupID : String) (seq
       simp only [hDup, ↓reduceIte]
       exact ih (fun x hx hne => hPresent x (List.mem_cons_of_mem _ hx) hne)
 
+/-- Every disposition returned by `selectLatestCardDisps taskID history` is
+non-abandoned, belongs to `taskID`, and appears in `history`. -/
+private theorem upsertLatestDisp_mem {d x : ReviewDispInput} {acc : List ReviewDispInput}
+    (hx : x ∈ upsertLatestDisp d acc) : x = d ∨ x ∈ acc := by
+  induction acc with
+  | nil =>
+    simp only [upsertLatestDisp, List.mem_singleton] at hx
+    exact Or.inl hx
+  | cons y ys ih =>
+    unfold upsertLatestDisp at hx
+    split at hx
+    · rcases List.mem_cons.mp hx with rfl | hy
+      · exact Or.inl rfl
+      · exact Or.inr (List.mem_cons_of_mem _ hy)
+    · rcases List.mem_cons.mp hx with rfl | hy
+      · exact Or.inr List.mem_cons_self
+      · rcases ih hy with rfl | hy'
+        · exact Or.inl rfl
+        · exact Or.inr (List.mem_cons_of_mem _ hy')
+
+private theorem foldl_upsert_all {P : ReviewDispInput → Prop}
+    (xs acc : List ReviewDispInput)
+    (hAcc : ∀ x ∈ acc, P x) (hXs : ∀ x ∈ xs, P x) :
+    ∀ x ∈ xs.foldl (fun a d => upsertLatestDisp d a) acc, P x := by
+  induction xs generalizing acc with
+  | nil => exact hAcc
+  | cons d rest ih =>
+    apply ih
+    · intro x hx
+      rcases upsertLatestDisp_mem hx with rfl | hx'
+      · exact hXs x List.mem_cons_self
+      · exact hAcc x hx'
+    · intro x hx
+      exact hXs x (List.mem_cons_of_mem _ hx)
+
+theorem selectLatestCardDisps_only_own_nonabandoned (taskID : String) (history : List ReviewDispInput) :
+    ∀ d ∈ selectLatestCardDisps taskID history,
+      d.abandoned = false ∧ d.taskID = taskID ∧ d ∈ history := by
+  unfold selectLatestCardDisps
+  apply foldl_upsert_all
+  · intro x hx; cases hx
+  · intro x hx
+    rw [List.mem_filter] at hx
+    rcases hx with ⟨hIn, hCond⟩
+    simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hCond
+    exact ⟨hCond.1, hCond.2, hIn⟩
+
+/-- Every newly appended review snapshot item preserves the exact immutable
+identity and original payload (`recordID`, `status`, `original`, `basis`,
+`evidencePath`, `author`) of one disposition in `disps`. -/
+theorem appendReviewDisps_preserves_original_fields (taskID groupID : String) (seq seq' : Nat)
+    (c c' : CardLedger) (disps : List ReviewDispInput)
+    (hApp : appendReviewDisps taskID groupID seq c disps = some (seq', c')) :
+    ∀ it ∈ c'.items, it ∈ c.items ∨
+      ∃ d ∈ disps, ∃ cat, reviewCategoryOf d = some cat ∧
+        it.source = .review d.runID d.findingID d.recordID d.status ∧
+        it.category = cat ∧
+        it.text = d.original ∧
+        it.reason = d.basis ∧
+        it.evidence = d.evidencePath ∧
+        it.recordedBy = d.author ∧
+        it.superseded = false := by
+  induction disps generalizing seq c with
+  | nil =>
+    simp only [appendReviewDisps, Option.some.injEq, Prod.mk.injEq] at hApp
+    rcases hApp with ⟨_, rfl⟩
+    intro it hit; exact Or.inl hit
+  | cons d rest ih =>
+    unfold appendReviewDisps at hApp
+    cases hcat : reviewCategoryOf d with
+    | none =>
+      rw [hcat] at hApp
+      intro it hit
+      rcases ih seq c hApp it hit with hOld | ⟨d', hd', cat', hrest⟩
+      · exact Or.inl hOld
+      · exact Or.inr ⟨d', List.mem_cons_of_mem _ hd', cat', hrest⟩
+    | some cat =>
+      rw [hcat] at hApp
+      by_cases hDup : hasReviewSnapshot c.items d.runID d.findingID = true
+      · simp only [hDup, ↓reduceIte] at hApp
+        intro it hit
+        rcases ih seq c hApp it hit with hOld | ⟨d', hd', cat', hrest⟩
+        · exact Or.inl hOld
+        · exact Or.inr ⟨d', List.mem_cons_of_mem _ hd', cat', hrest⟩
+      · simp only [hDup, Bool.false_eq_true, ↓reduceIte] at hApp
+        by_cases hRoom : (ResidualLedger.counterWritable64 seq && ResidualLedger.counterWritable64 c.next) = true
+        · simp only [hRoom, ↓reduceIte] at hApp
+          let newIt : LedgerItem := ⟨makeItemID taskID c.next, taskID, groupID,
+            .review d.runID d.findingID d.recordID d.status, cat,
+            d.original, d.basis, d.evidencePath, d.author, false, seq + 1⟩
+          intro it hit
+          rcases ih (seq + 1) { c with next := c.next + 1, items := c.items ++ [newIt] } hApp it hit with hIn | ⟨d', hd', cat', hrest⟩
+          · rw [List.mem_append, List.mem_singleton] at hIn
+            rcases hIn with hOld | rfl
+            · exact Or.inl hOld
+            · exact Or.inr ⟨d, List.mem_cons_self, cat, hcat, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+          · exact Or.inr ⟨d', List.mem_cons_of_mem _ hd', cat', hrest⟩
+        · rw [ite_eq_right_iff.mpr (fun h => absurd h hRoom)] at hApp
+          cases hApp
+
+/-- Every review snapshot written by `stageDoneResidualsStep` comes strictly from
+a non-abandoned own-card latest disposition and preserves its exact immutable
+`recordID`, `status`, `original`, `basis`, `evidencePath`, and `author`. -/
+theorem stageDone_preserves_latest_own_review_original (s s' : ProjectLedger)
+    (taskID groupID : String) (sv av ba : Bool) (disps : List ReviewDispInput)
+    (hStep : stageDoneResidualsStep s taskID groupID sv av ba disps = some s') :
+    ∀ it ∈ (cardOrInit s' taskID).items,
+      it ∈ (cardOrInit s taskID).items ∨
+      ∃ d ∈ selectLatestCardDisps taskID disps, ∃ cat,
+        d.abandoned = false ∧ d.taskID = taskID ∧ d ∈ disps ∧
+        reviewCategoryOf d = some cat ∧
+        it.source = .review d.runID d.findingID d.recordID d.status ∧
+        it.category = cat ∧ it.text = d.original ∧ it.reason = d.basis ∧
+        it.evidence = d.evidencePath ∧ it.recordedBy = d.author ∧
+        it.superseded = false := by
+  unfold stageDoneResidualsStep at hStep
+  dsimp only at hStep
+  by_cases hGate :
+      (!(if ceAccepts "residualApplies" [sv, av, ba] = true then
+          ceAccepts "residualRecord" [(s.cards taskID).isSome,
+            match s.cards taskID with | some c => c.recorded | none => false]
+        else true)) = true
+  · rw [ite_eq_left_iff.mpr (fun h => absurd hGate h)] at hStep
+    cases hStep
+  · rw [ite_eq_right_iff.mpr (fun h => absurd h hGate)] at hStep
+    cases hApp : appendReviewDisps taskID groupID s.seq (cardOrInit s taskID) (selectLatestCardDisps taskID disps) with
+    | none => rw [hApp] at hStep; cases hStep
+    | some pair =>
+      rcases pair with ⟨seq', c'⟩
+      rw [hApp] at hStep
+      dsimp only at hStep
+      by_cases hSame : (c' == cardOrInit s taskID) = true
+      · rw [ite_eq_left_iff.mpr (fun h => absurd hSame h)] at hStep
+        injection hStep with hEq; subst hEq
+        intro it hit; exact Or.inl hit
+      · rw [ite_eq_right_iff.mpr (fun h => absurd h hSame)] at hStep
+        injection hStep with hEq; subst hEq
+        intro it hit
+        have hCard : cardOrInit { s with seq := seq', cards := updateMap s.cards taskID (some c'), taskIndex := insertSortedUnique taskID s.taskIndex } taskID = c' := by
+          simp [cardOrInit, updateMap]
+        rw [hCard] at hit
+        rcases appendReviewDisps_preserves_original_fields taskID groupID s.seq seq'
+          (cardOrInit s taskID) c' (selectLatestCardDisps taskID disps) hApp it hit with hOld | ⟨d, hd, cat, hfields⟩
+        · exact Or.inl hOld
+        · have hOwn := selectLatestCardDisps_only_own_nonabandoned taskID disps d hd
+          exact Or.inr ⟨d, hd, cat, hOwn.1, hOwn.2.1, hOwn.2.2, hfields⟩
+
 /-- `00000000-residual-group` is exempt from archive pruning: running
 `pruneGroupStep` on `residualControlGroup` leaves the entire ledger intact. -/
 theorem prune_preserves_residual_ledger (s : ProjectLedger) :
@@ -733,6 +953,9 @@ def audited : List Lean.Name := [
   ``triage_batch_atomic_on_bad_entry,
   ``done_gate_requires_record_when_active,
   ``snapshot_dedup_reuses_completion_evidence,
+  ``selectLatestCardDisps_only_own_nonabandoned,
+  ``appendReviewDisps_preserves_original_fields,
+  ``stageDone_preserves_latest_own_review_original,
   ``prune_preserves_residual_ledger
 ]
 

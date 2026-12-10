@@ -42,10 +42,14 @@ func residualLedgerCardState(state string) residualledger.CardState {
 }
 
 func residualLedgerSourceKind(kind string) residualledger.SourceKind {
-	if kind == ResidualSourceReview {
+	switch kind {
+	case ResidualSourceRecord:
+		return residualledger.SourceKindRecord
+	case ResidualSourceReview:
 		return residualledger.SourceKindReview
+	default:
+		return residualledger.SourceKindOther
 	}
-	return residualledger.SourceKindRecord
 }
 
 func residualLedgerCategory(category string) residualledger.Category {

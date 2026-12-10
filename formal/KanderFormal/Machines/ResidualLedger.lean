@@ -316,7 +316,7 @@ def selectListItemEvent : EventDecl where
                   (.ite (fsIs "open")
                     (tsIs "effState" "open")
                     (.ite (fsIs "decided")
-                      (andE (notE (tsIs "effState" "open")) (notE (tsIs "effState" "unknown")))
+                      (notE (tsIs "effState" "open"))
                       (fsIs "all")))))))))
   ]
 
@@ -351,7 +351,7 @@ def residualLedgerMachine : Machine where
   name := "residualledger"
   enums := [
     { name := "cardState", ctors := ["other", "working", "review", "done", "archived", "trash"] },
-    { name := "sourceKind", ctors := ["record", "review"] },
+    { name := "sourceKind", ctors := ["record", "review", "other"] },
     { name := "category", ctors := [
         "verificationGap", "environment", "knownDefect", "tradeoff", "scope", "followUp",
         "reviewDeferred", "reviewUnverifiable", "acceptedRisk", "outOfScopeFinding", "unknown"

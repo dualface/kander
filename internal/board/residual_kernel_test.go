@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -392,85 +393,178 @@ func TestResidualPruneExemptionRefinesKernel(t *testing.T) {
 	}
 }
 
-func TestResidualGeneratedGuardNegativeControl(t *testing.T) {
-	t.Run("bypassing CheckCounter wraps MaxUint64 to corrupt zero header", func(t *testing.T) {
-		cur := uint64(math.MaxUint64)
-		// Generated guard refuses advancement at MaxUint64.
-		if err := checkResidualCounter(cur, "cards/demo.json"); err == nil {
-			t.Fatal("generated CheckCounter accepted MaxUint64")
-		}
-		// Negative control: bypassing CheckCounter wraps uint64 to 0, which then
-		// violates the persisted card-header invariant (Next > 0).
-		wrapped := cur + 1
-		if wrapped != 0 {
-			t.Fatalf("expected uint64 wraparound to 0, got %d", wrapped)
-		}
-		err := checkResidualCardHeader(&residualCard{Schema: residualSchema, TaskID: "20261209-demo-task", Next: wrapped}, "20261209-demo-task")
-		requireBoardCode(t, err, "board.residual_corrupt")
-	})
+// TestResidualGeneratedGuardTargetStaleDuplicate exercises the production
+// AcceptResidualProposals path on a cross-card stale duplicate reference. It is
+// run directly on the baseline generated kernel and under a mutated `-overlay`
+// by TestResidualGeneratedGuardNegativeControl.
+func TestResidualGeneratedGuardTargetStaleDuplicate(t *testing.T) {
+	root := tempBoard(t)
+	cardA := gateCard(t, root, "negctrl-a")
+	cardB := gateCard(t, root, "negctrl-b")
+	if _, err := recordResiduals(root, cardA, ResidualRecordInput{Items: items("a1", "a2")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recordResiduals(root, cardB, ResidualRecordInput{Items: items("b1")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := triageResiduals(root, ResidualAuthorAgent, "agent", "",
+		ResidualTriageInput{ItemID: cardA + ".001", State: "duplicate", Ref: cardB + ".001"},
+		ResidualTriageInput{ItemID: cardA + ".002", State: "batched", Ref: "device-run"}); err != nil {
+		t.Fatal(err)
+	}
+	// Card B supersedes b1, invalidating cardA.001's duplicate reference.
+	if _, err := recordResiduals(root, cardB, ResidualRecordInput{None: true}); err != nil {
+		t.Fatal(err)
+	}
+	before := residualFiles(t, root)
+	// Production AcceptResidualProposals invokes the generated AdmitTriageRecord guard and refuses atomically.
+	_, err := acceptResiduals(root, ResidualAuthorHuman, "", ResidualFilter{})
+	requireBoardCode(t, err, "board.residual_ref_invalid")
+	if after := residualFiles(t, root); !slices.Equal(after, before) {
+		t.Fatal("production AcceptResidualProposals wrote partial records on stale duplicate")
+	}
+	// Recovery: replacing the stale proposal with a valid state restores batch acceptance.
+	if _, err := triageResiduals(root, ResidualAuthorAgent, "agent", "",
+		ResidualTriageInput{ItemID: cardA + ".001", State: "no-action", Reason: "target superseded on card B"}); err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := acceptResiduals(root, ResidualAuthorHuman, "", ResidualFilter{})
+	if err != nil || len(accepted) != 2 {
+		t.Fatalf("recovery accept = %+v, %v", accepted, err)
+	}
+	repeat, err := acceptResiduals(root, ResidualAuthorHuman, "", ResidualFilter{})
+	if err != nil || len(repeat) != 0 {
+		t.Fatalf("repeat accept = %+v, %v", repeat, err)
+	}
+}
 
-	t.Run("bypassing AdmitTriageRecord commits stale cross-card duplicate while production guard refuses", func(t *testing.T) {
-		root := tempBoard(t)
-		cardA := gateCard(t, root, "negctrl-a")
-		cardB := gateCard(t, root, "negctrl-b")
-		if _, err := recordResiduals(root, cardA, ResidualRecordInput{Items: items("a1", "a2")}); err != nil {
-			t.Fatal(err)
+// TestResidualGeneratedGuardTargetCounterOverflow exercises the production
+// RecordResiduals path when seq.json is at math.MaxUint64. It is run directly
+// on the baseline generated kernel and under a mutated `-overlay` by
+// TestResidualGeneratedGuardNegativeControl.
+func TestResidualGeneratedGuardTargetCounterOverflow(t *testing.T) {
+	root := tempBoard(t)
+	id := gateCard(t, root, "negctrl-overflow")
+	if _, err := recordResiduals(root, id, ResidualRecordInput{Items: items("seed")}); err != nil {
+		t.Fatal(err)
+	}
+	seqPath := control(root, "groups", ResidualControlGroup, residualSeqName)
+	data, err := json.Marshal(residualSeq{Schema: residualSchema, Seq: math.MaxUint64})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(seqPath, append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = recordResiduals(root, id, ResidualRecordInput{Items: items("overflow-should-fail")})
+	requireBoardCode(t, err, "board.residual_counter_overflow")
+	rawAfter, err := os.ReadFile(seqPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var after residualSeq
+	if err := json.Unmarshal(rawAfter, &after); err != nil {
+		t.Fatal(err)
+	}
+	if after.Seq != math.MaxUint64 {
+		t.Fatalf("seq mutated on overflow refusal: got %d, want MaxUint64", after.Seq)
+	}
+}
+
+// TestResidualGeneratedGuardNegativeControl mutates actual Lean-generated
+// guards in an isolated temporary copy of internal/statemachine/residualledger/zz_generated.go
+// via `go test -overlay` and verifies that the exact same production test
+// PASSES on the baseline kernel and FAILS with the expected regression message
+// when the generated guard is weakened (PMQA-007).
+func TestResidualGeneratedGuardNegativeControl(t *testing.T) {
+	if os.Getenv("KANDER_RESIDUAL_GUARD_MUTATION_CHILD") == "1" {
+		t.Skip("mutation child process")
+	}
+	genPath, err := filepath.Abs(filepath.Join("..", "statemachine", "residualledger", "zz_generated.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	origBytes, err := os.ReadFile(genPath)
+	if err != nil {
+		t.Fatalf("read generated kernel %s: %v", genPath, err)
+	}
+	origSrc := string(origBytes)
+
+	runSubTest := func(t *testing.T, testName, overlayPath string) (string, error) {
+		t.Helper()
+		args := []string{"test", "-count=1"}
+		if overlayPath != "" {
+			args = append(args, "-overlay", overlayPath)
 		}
-		if _, err := recordResiduals(root, cardB, ResidualRecordInput{Items: items("b1")}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := triageResiduals(root, ResidualAuthorAgent, "agent", "",
-			ResidualTriageInput{ItemID: cardA + ".001", State: "duplicate", Ref: cardB + ".001"},
-			ResidualTriageInput{ItemID: cardA + ".002", State: "batched", Ref: "device-run"}); err != nil {
-			t.Fatal(err)
-		}
-		// Card B supersedes b1, invalidating cardA.001's duplicate reference.
-		if _, err := recordResiduals(root, cardB, ResidualRecordInput{None: true}); err != nil {
-			t.Fatal(err)
-		}
-		before := residualFiles(t, root)
-		// Production AcceptResidualProposals calls the generated AdmitTriageRecord guard and refuses atomically.
-		_, err := acceptResiduals(root, ResidualAuthorHuman, "", ResidualFilter{})
-		requireBoardCode(t, err, "board.residual_ref_invalid")
-		if after := residualFiles(t, root); !slices.Equal(after, before) {
-			t.Fatal("production AcceptResidualProposals wrote partial records on stale duplicate")
-		}
-		// Negative control: the exact same pending proposal WOULD be written if
-		// AdmitTriageRecord revalidation were omitted.
-		var staleCandidate *ResidualTriage
-		if err := WithTransaction(root, LockScope{Groups: []string{ResidualControlGroup}, ReadOnly: true}, func(tx *Transaction) error {
-			c, found, err := newResidualLedger(tx).existing(cardA)
-			if err != nil || !found {
-				return err
+		args = append(args, "-run", "^"+testName+"$", ".")
+		cmd := exec.CommandContext(t.Context(), "go", args...)
+		cmd.Env = append(os.Environ(), "KANDER_RESIDUAL_GUARD_MUTATION_CHILD=1")
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	cases := []struct {
+		name           string
+		targetTest     string
+		oldSnippet     string
+		mutatedSnippet string
+		wantFailSubstr string
+	}{
+		{
+			name:           "weaken generated AdmitTriageRecord RefDupLive guard",
+			targetTest:     "TestResidualGeneratedGuardTargetStaleDuplicate",
+			oldSnippet:     "\t\t\t\tt9 := !ev.RefSelf\n\t\t\t\tt10 := t9 && ev.RefDupLive",
+			mutatedSnippet: "\t\t\t\tt9 := !ev.RefSelf\n\t\t\t\tt10 := t9 && (ev.RefDupLive || true)",
+			wantFailSubstr: "board.residual_ref_invalid",
+		},
+		{
+			name:           "weaken generated CheckCounter MaxUint64 guard",
+			targetTest:     "TestResidualGeneratedGuardTargetCounterOverflow",
+			oldSnippet:     "\tt0 := ev.High < uint64(p.MaxWord)\n\tt1 := ev.Low < uint64(p.MaxWord)\n\tt2 := t0 || t1",
+			mutatedSnippet: "\tt0 := ev.High < uint64(p.MaxWord)\n\tt1 := ev.Low < uint64(p.MaxWord)\n\tt2 := t0 || t1 || true",
+			wantFailSubstr: "board.residual_counter_overflow",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if count := strings.Count(origSrc, tc.oldSnippet); count != 1 {
+				t.Fatalf("generated snippet %q appeared %d times in %s, want 1", tc.oldSnippet, count, genPath)
 			}
-			_, _, staleCandidate = effectiveResidual(c.Items[0], c.Triage)
-			return nil
-		}); err != nil || staleCandidate == nil {
-			t.Fatalf("missing pending stale proposal: %+v, %v", staleCandidate, err)
-		}
-		// Confirm the kernel directly distinguishes the stale duplicate target.
-		st, _ := stepResidualLedger(residualledger.AdmitTriageRecord{
-			State:      residualledger.TriageStateDuplicate,
-			RefDupLive: false,
+			// 1. Baseline production test MUST pass on the unmodified generated kernel.
+			baseOut, baseErr := runSubTest(t, tc.targetTest, "")
+			if baseErr != nil {
+				t.Fatalf("baseline %s failed unexpectedly: %v\n%s", tc.targetTest, baseErr, baseOut)
+			}
+			t.Logf("baseline PASS (%s):\n%s", tc.targetTest, strings.TrimSpace(baseOut))
+
+			// 2. Mutated generated guard via `-overlay` MUST fail on the exact same production test.
+			tmpDir := t.TempDir()
+			mutatedPath := filepath.Join(tmpDir, "zz_generated.go")
+			mutatedSrc := strings.Replace(origSrc, tc.oldSnippet, tc.mutatedSnippet, 1)
+			if err := os.WriteFile(mutatedPath, []byte(mutatedSrc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			overlayBytes, err := json.Marshal(map[string]map[string]string{
+				"Replace": {genPath: mutatedPath},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			overlayPath := filepath.Join(tmpDir, "overlay.json")
+			if err := os.WriteFile(overlayPath, overlayBytes, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			mutOut, mutErr := runSubTest(t, tc.targetTest, overlayPath)
+			if mutErr == nil {
+				t.Fatalf("mutated generated guard %s unexpectedly PASSED:\n%s", tc.name, mutOut)
+			}
+			if !strings.Contains(mutOut, tc.wantFailSubstr) {
+				t.Fatalf("mutated generated guard %s failed without expected regression %q:\n%s", tc.name, tc.wantFailSubstr, mutOut)
+			}
+			t.Logf("mutated-guard FAIL as expected (%s):\n%s", tc.name, strings.TrimSpace(mutOut))
 		})
-		if st.Rejection != residualledger.RejectionRefInvalid {
-			t.Fatalf("kernel rejection for stale duplicate = %v, want RejectionRefInvalid", st.Rejection)
-		}
-		// Recovery: replacing the stale proposal with a valid state restores batch acceptance.
-		if _, err := triageResiduals(root, ResidualAuthorAgent, "agent", "",
-			ResidualTriageInput{ItemID: cardA + ".001", State: "no-action", Reason: "target superseded on card B"}); err != nil {
-			t.Fatal(err)
-		}
-		accepted, err := acceptResiduals(root, ResidualAuthorHuman, "", ResidualFilter{})
-		if err != nil || len(accepted) != 2 {
-			t.Fatalf("recovery accept = %+v, %v", accepted, err)
-		}
-		// Idempotent repeat returns zero records.
-		repeat, err := acceptResiduals(root, ResidualAuthorHuman, "", ResidualFilter{})
-		if err != nil || len(repeat) != 0 {
-			t.Fatalf("repeat accept = %+v, %v", repeat, err)
-		}
-	})
+	}
 }
 
 func TestResidualReviewSnapshotCounterOverflow(t *testing.T) {
@@ -602,5 +696,110 @@ func TestResidualWrapUpGrantNonePreservesPriorItems(t *testing.T) {
 	}
 	if (ResidualActivation{Schema: 2, ActivatedAt: time.Now().Format("2006-01-02 15:04")}).Valid() {
 		t.Fatal("activation with wrong schema reported valid")
+	}
+}
+
+// TestResidualLegacyUnknownEnumCompatibility verifies PMQA-008 historical file
+// compatibility: an existing persisted ledger item with an unknown source.kind
+// is NOT superseded by ordinary RecordResiduals replacement (only source.kind
+// == "record" is), and an existing human decision with an unknown legacy
+// effective state is still included by ListResiduals(State: "decided") and
+// excluded by ListResiduals(State: "open").
+func TestResidualLegacyUnknownEnumCompatibility(t *testing.T) {
+	root := tempBoard(t)
+	id := gateCard(t, root, "legacy-unknown-enum")
+	// Seed the residual control group first via a normal write.
+	if _, err := recordResiduals(root, id, ResidualRecordInput{Items: items("seed")}); err != nil {
+		t.Fatal(err)
+	}
+	now := "2026-12-09 10:00"
+	legacyCard := residualCard{
+		Schema:   residualSchema,
+		TaskID:   id,
+		Next:     3,
+		Recorded: true,
+		Items: []ResidualItem{
+			{
+				ItemID:     id + ".001",
+				TaskID:     id,
+				Category:   "scope",
+				Text:       "historical unknown source item",
+				Source:     ResidualSource{Kind: "legacy-custom"},
+				RecordedAt: now,
+				RecordedBy: "legacy-writer",
+				Seq:        1,
+			},
+			{
+				ItemID:     id + ".002",
+				TaskID:     id,
+				Category:   "scope",
+				Text:       "ordinary record item to supersede",
+				Source:     ResidualSource{Kind: ResidualSourceRecord},
+				RecordedAt: now,
+				RecordedBy: "agent",
+				Seq:        2,
+			},
+		},
+		Triage: []ResidualTriage{
+			{
+				RecordID:   "rec-legacy-3",
+				ItemID:     id + ".001",
+				State:      "legacy-closed",
+				Reason:     "historical legacy state",
+				RecordedAt: now,
+				Author:     "human-user",
+				AuthorKind: ResidualAuthorHuman,
+				Seq:        3,
+			},
+		},
+	}
+	cardPath := control(root, "groups", ResidualControlGroup, "cards", id+".json")
+	cardBytes, err := json.MarshalIndent(legacyCard, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cardPath, append(cardBytes, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seqPath := control(root, "groups", ResidualControlGroup, residualSeqName)
+	seqBytes, err := json.Marshal(residualSeq{Schema: residualSchema, Seq: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(seqPath, append(seqBytes, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Ordinary replacement must supersede .002 ("record") while keeping .001 ("legacy-custom") live.
+	cur, err := recordResiduals(root, id, ResidualRecordInput{Items: items("fresh replacement item")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cur) != 2 || cur[0].ItemID != id+".001" || cur[0].Superseded || cur[1].ItemID != id+".003" {
+		t.Fatalf("after ordinary replacement, live items = %+v, want [.001 (legacy-custom), .003]", cur)
+	}
+	supDetail, err := ReadResidual(root, id+".002")
+	if err != nil || !supDetail.Item.Superseded {
+		t.Fatalf("ordinary record .002 should be superseded: %+v, %v", supDetail, err)
+	}
+	legDetail, err := ReadResidual(root, id+".001")
+	if err != nil || legDetail.Item.Superseded || legDetail.Item.EffectiveState != "legacy-closed" {
+		t.Fatalf("legacy item .001 detail = %+v, %v", legDetail, err)
+	}
+
+	// List(State: "decided") must include legacy non-open state "legacy-closed", while List(State: "open") excludes it.
+	decided, err := ListResiduals(root, ResidualFilter{State: "decided", Task: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(decided) != 1 || decided[0].ItemID != id+".001" || decided[0].EffectiveState != "legacy-closed" {
+		t.Fatalf("decided filter = %+v, want [.001 legacy-closed]", decided)
+	}
+	opened, err := ListResiduals(root, ResidualFilter{State: "open", Task: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(opened) != 1 || opened[0].ItemID != id+".003" {
+		t.Fatalf("open filter = %+v, want [.003]", opened)
 	}
 }
