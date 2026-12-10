@@ -6,9 +6,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/issue"
 )
 
@@ -216,36 +218,94 @@ func TestIssueResultCounterexamplesAndFixedSuffixes(t *testing.T) {
 
 func TestIssueResultMissingLargeReportBlocksAndRestartReadsBothEnds(t *testing.T) {
 	f := newIssueResultFixture(t)
-	// Upgrade the completed card to large without report.md: service view must refuse admission.
+	// Upgrade the anchor card to large WITH a valid report.md so the anchor itself passes.
 	orig, err := f.a.Project.Show(t.Context(), f.cardID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	largeSpec := strings.Replace(orig.Text, "- SIZE: small", "- SIZE: large", 1)
-	if largeSpec == orig.Text {
+	largeAnchorSpec := strings.Replace(orig.Text, "- SIZE: small", "- SIZE: large", 1)
+	if largeAnchorSpec == orig.Text {
 		t.Fatal("fixture spec.md did not contain - SIZE: small")
 	}
-	updated, err := f.a.Project.PutDocument(t.Context(), "set-size-large", f.cardID, api.Document{
-		Path: "spec.md", Text: largeSpec, ExpectedRevision: orig.Revision, ContractDecision: "test: upgrade done card to large",
+	anchorUpdated, err := f.a.Project.PutDocument(t.Context(), "set-anchor-large", f.cardID, api.Document{
+		Path: "spec.md", Text: largeAnchorSpec, ExpectedRevision: orig.Revision, ContractDecision: "test: upgrade anchor to large",
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := f.a.Project.PutDocument(t.Context(), "add-anchor-report", f.cardID, api.Document{
+		Path: "report.md", Text: "Anchor implemented and verified\n", ExpectedRevision: anchorUpdated.Revision,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Create a sibling card bound to the same issue, drive it through real board transitions
+	// (backlog -> todo -> working -> done), and verify admission is refused while pending.
+	sibling, err := f.b.Project.NewTask(t.Context(), "", api.NewTask{
+		Type: "chore", Slug: "group-sibling-delivery", Title: "Complete sibling issue work", Language: "en",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sibText := strings.ReplaceAll(sibling.Text, "<FILL_IN>", "filled")
+	sibText = strings.Replace(sibText, "## DISCUSSION\n", "## DISCUSSION\n\nSOURCE_ISSUE: "+f.sourceKey+" (anchor: "+f.cardID+")\nSELF_REVIEW: verified\n", 1)
+	if _, err := f.b.Project.PutDocument(t.Context(), "bind-sibling", sibling.TaskID, api.Document{
+		Path: "spec.md", Text: sibText, ExpectedRevision: sibling.Revision,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
 	query := api.IssueResultQuery{SourceKey: f.sourceKey, TaskID: f.cardID}
 	if _, err := f.a.Project.IssueResult(t.Context(), query); err == nil {
-		t.Fatal("service admitted a large done card without report.md")
+		t.Fatal("service admitted work set while sibling card is still in backlog")
 	}
-	// Provide the completion report, complete the issue result workflow, restart the server,
-	// and read back board terminal state and central issue state separately.
-	if _, err := f.a.Project.PutDocument(t.Context(), "add-report", f.cardID, api.Document{
-		Path: "report.md", Text: "Implemented and verified\n", ExpectedRevision: updated.Revision,
+	if _, err := f.b.Project.Move(t.Context(), "sibling-todo", sibling.TaskID, api.Move{State: "todo"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	sibProj := f.b.Client.Project(f.infoID)
+	grant, err := sibProj.Claim(t.Context(), "sibling-claim", sibling.TaskID, api.ClaimRequest{
+		BranchMode: "main-develop", ClientID: "result-b", ExecutionID: "sibling-exec", Owner: "codex",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	completeSiblingNoDelivery(t, sibProj, grant)
+	proof := &client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
+	sibDone, err := sibProj.Move(t.Context(), "sibling-done", sibling.TaskID, api.Move{State: "done", Result: "completed"}, proof)
+	if err != nil || sibDone.State != "done" {
+		t.Fatalf("sibling move done failed: %+v %v", sibDone, err)
+	}
+	// Upgrade the completed sibling card to large WITHOUT report.md while the anchor HAS report.md:
+	// service view must refuse the entire work set per-member.
+	sibShown, err := f.b.Project.Show(t.Context(), sibling.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	largeSibSpec := strings.Replace(sibShown.Text, "- SIZE: small", "- SIZE: large", 1)
+	if largeSibSpec == sibShown.Text {
+		t.Fatal("sibling spec.md did not contain - SIZE: small")
+	}
+	sibUpdated, err := f.b.Project.PutDocument(t.Context(), "set-sibling-large", sibling.TaskID, api.Document{
+		Path: "spec.md", Text: largeSibSpec, ExpectedRevision: sibShown.Revision, ContractDecision: "test: upgrade sibling to large",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.a.Project.IssueResult(t.Context(), query); err == nil {
+		t.Fatal("service admitted work set when completed large sibling lacked report.md")
+	}
+	// Provide the sibling's completion report, complete the issue result workflow, restart the server,
+	// and read back both board members' terminal states and central issue state separately.
+	if _, err := f.b.Project.PutDocument(t.Context(), "add-sibling-report", sibling.TaskID, api.Document{
+		Path: "report.md", Text: "Sibling implemented and verified\n", ExpectedRevision: sibUpdated.Revision,
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	view := f.inspect(f.ctxA, f.rootA)
+	if len(view.Cards) != 2 {
+		t.Fatalf("expected 2 admitted work-set cards (anchor + sibling), got %d", len(view.Cards))
+	}
 	pub, err := issue.ApplyResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, resultFixtureProposal(view))
 	if err != nil || f.provider.posts != 1 {
-		t.Fatalf("publish after report added: %+v %v", pub, err)
+		t.Fatalf("publish after sibling report added: %+v %v", pub, err)
 	}
 	view = f.inspect(f.ctxA, f.rootA)
 	if _, err := issue.DecideResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, issue.ResultDecision{
@@ -254,9 +314,11 @@ func TestIssueResultMissingLargeReportBlocksAndRestartReadsBothEnds(t *testing.T
 		t.Fatalf("authorized close: %v closes=%d", err, f.provider.closes)
 	}
 	_, reopened := restartIssueResultServer(t, f)
-	card, err := reopened.Project.Show(t.Context(), f.cardID)
-	if err != nil || card.State != "done" || strings.TrimSpace(board.MetadataFrom(card.Text, board.FieldResult)) != "completed" {
-		t.Fatalf("board read-back after restart: state=%s err=%v", card.State, err)
+	for _, id := range []string{f.cardID, sibling.TaskID} {
+		card, err := reopened.Project.Show(t.Context(), id)
+		if err != nil || card.State != "done" || strings.TrimSpace(board.MetadataFrom(card.Text, board.FieldResult)) != "completed" {
+			t.Fatalf("board read-back after restart for %s: state=%s err=%v", id, card.State, err)
+		}
 	}
 	central, err := reopened.Project.IssueResult(t.Context(), query)
 	if err != nil || central.Revision == 0 {
@@ -269,5 +331,60 @@ func TestIssueResultMissingLargeReportBlocksAndRestartReadsBothEnds(t *testing.T
 	rec := store.Records[pub.Version]
 	if rec == nil || rec.Status != "published" || len(rec.Decisions) != 1 || rec.Decisions[0].Status != "closed" {
 		t.Fatalf("restarted central record: %+v", rec)
+	}
+}
+
+func completeSiblingNoDelivery(t *testing.T, p *client.Project, grant api.ClaimGrant) {
+	t.Helper()
+	ctx := t.Context()
+	own := &client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
+	card, err := p.Show(ctx, grant.Task.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.ReplaceAll(card.Text, "- [ ]", "- [x]")
+	if _, err := p.PutDocument(ctx, "", card.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: card.Revision}, own); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.RecordResiduals(ctx, "", card.TaskID, api.ResidualRecord{None: true}, own); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	plan := map[string]any{
+		"schema": 1, "sealed": true, "plan_id": "plan-" + grant.Task.TaskID,
+		"author": "codex", "basis": "sibling delivery fixture", "cwd": cwd, "report_language": "en",
+		"task_ids": []string{grant.Task.TaskID},
+		"batches": []map[string]any{{
+			"batch_id": "batch-" + grant.Task.TaskID, "task_ids": []string{grant.Task.TaskID},
+			"base": "N/A", "target_commit": "N/A",
+			"requirements": map[string]string{"PMQA": "N/A: test", "Security": "N/A: test"},
+		}},
+	}
+	if _, err := p.ReviewPlan(ctx, "", plan, own); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := p.ReviewAggregate(ctx, "", "batch-"+grant.Task.TaskID, own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var view board.ReviewBatchView
+	if err := json.Unmarshal(raw, &view); err != nil {
+		t.Fatal(err)
+	}
+	request := board.ReviewCloseRequest{
+		BatchID: view.Batch.BatchID, ExpectedRevision: view.Batch.Revision,
+		ViewHash: board.ReviewViewDigest(view), Author: "codex",
+		Roles: map[string]board.ReviewRoleConclusion{}, ResolvedFailures: map[string]string{},
+		Opinions: []board.ReviewOpinion{},
+	}
+	edges, _, err := board.ReviewClosureEdges(view, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := board.ReviewGitEvidence{
+		CWD: cwd, Head: "N/A", VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges, NotApplicable: "test",
+	}
+	if _, err := p.ReviewClose(ctx, "", map[string]any{"request": request, "evidence": evidence}, own); err != nil {
+		t.Fatal(err)
 	}
 }

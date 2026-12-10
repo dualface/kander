@@ -22,22 +22,26 @@ theorem publication_cuts_indistinguishable (author : Nat) (body : String) :
         ¬ (sBefore.providerPosts + (retry (observe author body sBefore)).toNat = 1 ∧
            sAccepted.providerPosts + (retry (observe author body sAccepted)).toNat = 1) := by
   let sBefore : Sys :=
-    { init with rev := 1, record := IssueProviderObservation.pendingRecord, postPending := some .beforePost }
+    { init with
+      rev := 1, record := IssueProviderObservation.pendingRecord,
+      persisted := commitStore 1 [] IssueProviderObservation.pendingRecord [],
+      postPending := some .beforePost }
   let sAccepted : Sys :=
     { init with
       rev := 1, record := IssueProviderObservation.pendingRecord,
+      persisted := commitStore 1 [] IssueProviderObservation.pendingRecord [],
       postPending := some (.acceptedInvisible 1), providerPosts := 1 }
   have hsave : saveRev cutParams init.rev := saveRev_of_le (by decide)
   have h1 : Step cutParams author body init sBefore :=
-    Step.applyCutBeforePost (rRead := IssueProviderObservation.inspectedRecord) (by decide) (by decide) hsave
+    StepM.applyCutBeforePost (rRead := IssueProviderObservation.inspectedRecord) (by decide) (by decide) hsave
   have h2 : Step cutParams author body init sAccepted :=
-    Step.applyCutAcceptedInvisible (rRead := IssueProviderObservation.inspectedRecord) (cid := 1)
+    StepM.applyCutAcceptedInvisible (rRead := IssueProviderObservation.inspectedRecord) (cid := 1)
       (by decide) (by decide) hsave (by decide) (by decide)
   have hobs : observe author body sBefore = observe author body sAccepted := rfl
   refine ⟨sBefore, sAccepted, .single h1, .single h2, hobs, rfl, rfl, ?_⟩
   intro retry h
   rw [hobs] at h
-  dsimp [sBefore, sAccepted, init] at h
+  dsimp [sBefore, sAccepted, init, initForWork] at h
   omega
 
 /-- Two real reachable prefixes ending in `beforeClose` vs `acceptedInvisible`
@@ -56,9 +60,13 @@ theorem close_cuts_indistinguishable (author : Nat) (body : String) (ref : Strin
            cAccepted.providerCloses + (retry (observe author body cAccepted)).toNat = 1) := by
   let pubRec : IssueResult.Rq :=
     { IssueProviderObservation.pendingRecord with st := 2, cpos := true, unc := 0, cid := 1 }
-  let sPub : Sys := { init with rev := 2, record := pubRec, providerPosts := 1 }
+  let sPub : Sys :=
+    { init with
+      rev := 2, record := pubRec,
+      persisted := commitStore 2 [] pubRec [],
+      providerPosts := 1 }
   have hPub : Step cutParams author body init sPub :=
-    Step.applyPublish (rRead := IssueProviderObservation.inspectedRecord)
+    StepM.applyPublish (rRead := IssueProviderObservation.inspectedRecord)
       (rInt := IssueProviderObservation.pendingRecord) (cid := 1)
       (by decide) (by decide) (saveRev_of_le (by decide)) (by decide)
       (by simp [IssueProviderObservation.matches_iff]) (by decide) (saveRev_of_le (by decide))
@@ -74,20 +82,27 @@ theorem close_cuts_indistinguishable (author : Nat) (body : String) (ref : Strin
     IssueDecisionProgress.fresh_effect cutParams pubRec (currentObs sPub) [] q 1
       (.inl rfl) rfl (by decide) rfl rfl href (by decide) (by decide) (by simp [IssueDecisionProgress.current])
   let cBefore : Sys :=
-    { sPub with rev := 3, record := decRec, decisions := [entry], closePending := some .beforeClose }
+    { sPub with
+      rev := 3, record := decRec, decisions := [entry],
+      persisted := commitStore 3 [] decRec [entry],
+      closePending := some .beforeClose }
   let cAccepted : Sys :=
     { sPub with
-      rev := 3, record := decRec, decisions := [entry], remoteClosed := true,
+      rev := 3, record := decRec, decisions := [entry],
+      persisted := commitStore 3 [] decRec [entry],
+      remoteClosed := true,
       closePending := some .acceptedInvisible, providerCloses := 1 }
   have hc1 : Step cutParams author body sPub cBefore :=
-    Step.decideYesCutBeforeClose (rRead := pubRec) rfl (by decide) hauth hsd (saveRev_of_le (by decide))
+    StepM.decideYesCutBeforeClose (rRead := pubRec) (g := ⟨1, true, false, ref⟩)
+      rfl rfl rfl rfl (fun _ => rfl) (fun _ h => by cases h) (by decide) hauth hsd (saveRev_of_le (by decide))
   have hc2 : Step cutParams author body sPub cAccepted :=
-    Step.decideYesCutAcceptedInvisible (rRead := pubRec) rfl (by decide) hauth hsd (saveRev_of_le (by decide))
+    StepM.decideYesCutAcceptedInvisible (rRead := pubRec) (g := ⟨1, true, false, ref⟩)
+      rfl rfl rfl rfl (fun _ => rfl) (fun _ h => by cases h) (by decide) hauth hsd (saveRev_of_le (by decide))
   have hobs : observe author body cBefore = observe author body cAccepted := rfl
   refine ⟨cBefore, cAccepted, .cons hPub (.single hc1), .cons hPub (.single hc2), hobs, rfl, rfl, ?_⟩
   intro retry h
   rw [hobs] at h
-  dsimp [cBefore, cAccepted, sPub, init] at h
+  dsimp [cBefore, cAccepted, sPub, init, initForWork] at h
   omega
 
 /-- Transition relation when no new resolving remote evidence arrives:
@@ -198,19 +213,19 @@ theorem permanent_pub_uncertainty_safe_and_unreachable {p : Params} {author : Na
         true true false true 1 1 true).1 (by rw [hint]; simp)
       exact absurd hc.2.2.2.2.1 hunc
     | providerRevealPost hp => simp [hp] at hpp
-    | decideNo _ hread hauth _ _ =>
+    | decideNo _ _ _ _ _ hread hauth _ _ =>
       have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread)
       subst hr1; exact absurd hauth (hnoDec hst)
-    | decideYesClose _ hread hauth _ _ _ _ =>
+    | decideYesClose _ _ _ _ _ _ hread hauth _ _ _ _ =>
       have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread)
       subst hr1; exact absurd hauth (hnoDec hst)
-    | decideYesReject _ hread hauth _ _ _ _ _ =>
+    | decideYesReject _ _ _ _ _ _ hread hauth _ _ _ _ _ =>
       have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread)
       subst hr1; exact absurd hauth (hnoDec hst)
-    | decideYesCutBeforeClose _ hread hauth _ _ =>
+    | decideYesCutBeforeClose _ _ _ _ _ _ hread hauth _ _ =>
       have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread)
       subst hr1; exact absurd hauth (hnoDec hst)
-    | decideYesCutAcceptedInvisible _ hread hauth _ _ =>
+    | decideYesCutAcceptedInvisible _ _ _ _ _ _ hread hauth _ _ =>
       have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread)
       subst hr1; exact absurd hauth (hnoDec hst)
     | providerRevealClose hc => simp [hc] at hcp
@@ -280,11 +295,11 @@ theorem permanent_close_uncertainty_safe_and_unreachable {p : Params} {author : 
     | applyCutBeforePost => exact ih hopen hunc
     | applyCutAcceptedInvisible => exact ih hopen hunc
     | providerRevealPost hp => simp [hp] at hpp
-    | decideNo _ _ hauth _ _ => exact absurd hauth hblock
-    | decideYesClose _ _ hauth _ _ _ _ => exact absurd hauth hblock
-    | decideYesReject _ _ hauth _ _ _ _ _ => exact absurd hauth hblock
-    | decideYesCutBeforeClose _ _ hauth _ _ => exact absurd hauth hblock
-    | decideYesCutAcceptedInvisible _ _ hauth _ _ => exact absurd hauth hblock
+    | decideNo _ _ _ _ _ _ hauth _ _ => exact absurd hauth hblock
+    | decideYesClose _ _ _ _ _ _ _ hauth _ _ _ _ => exact absurd hauth hblock
+    | decideYesReject _ _ _ _ _ _ _ hauth _ _ _ _ _ => exact absurd hauth hblock
+    | decideYesCutBeforeClose _ _ _ _ _ _ _ hauth _ _ => exact absurd hauth hblock
+    | decideYesCutAcceptedInvisible _ _ _ _ _ _ _ hauth _ _ => exact absurd hauth hblock
     | providerRevealClose hc => simp [hc] at hcp
     | remoteCloseExternal => simp at hsv
     | remoteReopen => simp at hsv
@@ -293,125 +308,66 @@ theorem permanent_close_uncertainty_safe_and_unreachable {p : Params} {author : 
     | serviceRestart => exact ih hopen hunc
     | casConflict => exact ih hopen hunc
 
-/-- Clean input-restricted step relation for the reopened negative control:
-every production transition is allowed, except that any `decideYes*` attempt
-must carry a stale/old token (`q.token ≠ (currentObs s).token`) and external
-close is excluded. No output (`providerCloses`, `remoteClosed`) is constrained. -/
-inductive ReopenedInputStep (p : Params) (author : Nat) (body : String) : Sys → Sys → Prop
-  | inspect {s : Sys} {r1 r2 : IssueResult.Rq}
-      (hread : step IssueResult.M p (IssueResult.enc s.record)
-        ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc r1))
-      (hrec :
-        if r1.st = 1 then
-          IssueProviderObservation.inspect p (IssueResult.enc r1) author body id
-            (visibleListing author body s) = some (IssueResult.enc r2)
-        else r2 = r1)
-      (hsave : saveRev p s.rev) :
-      ReopenedInputStep p author body s
-        { s with
-          rev := s.rev + 1, record := r2,
-          decisions := s.decisions.map (IssueDecisionProgress.reconcile p (currentObs s)),
-          postPending := if r2.st = 2 then none else s.postPending,
-          closePending :=
-            if visibleRemoteClosed s = true ∨
-               !(s.decisions.map (IssueDecisionProgress.reconcile p (currentObs s))).any
-                  (fun e => decide (e.consent.version = versionTag s.stateVer ∧ e.status.val = 2))
-            then none else s.closePending }
-  | applyPublish {s : Sys} {rRead rInt rPub : IssueResult.Rq} {cid : Nat}
-      (hread : step IssueResult.M p (IssueResult.enc s.record)
-        ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead))
-      (hint : step IssueResult.M p (IssueResult.enc rRead)
-        ⟨"intent", [boolV true, boolV true, boolV false, boolV true, natV 1, natV 1, boolV true]⟩ =
-        some (IssueResult.enc rInt))
-      (hsave1 : saveRev p s.rev) (hcid : 0 < cid)
-      (hmatch : IssueProviderObservation.commentMatches author body ⟨cid, author, body⟩ = true)
-      (hpub : step IssueResult.M p (IssueResult.enc rInt)
-        ⟨"publish", [boolV true, natV cid]⟩ = some (IssueResult.enc rPub))
-      (hsave2 : saveRev p (s.rev + 1)) :
-      ReopenedInputStep p author body s
-        { s with rev := s.rev + 2, record := rPub, postPending := none, providerPosts := s.providerPosts + 1 }
-  | applyEquivalent {s : Sys} {rRead rEq : IssueResult.Rq} {cid : Nat}
-      (hread : step IssueResult.M p (IssueResult.enc s.record)
-        ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead))
-      (hvis : ∃ c ∈ visibleListing author body s, c.id = cid ∧ 0 < cid)
-      (heq : step IssueResult.M p (IssueResult.enc rRead)
-        ⟨"equivalent", [boolV true, boolV true, boolV true, natV 1, natV cid, natV 1, boolV true]⟩ =
-        some (IssueResult.enc rEq))
-      (hsave : saveRev p s.rev) :
-      ReopenedInputStep p author body s
-        { s with rev := s.rev + 1, record := rEq, postPending := none }
-  | reassess {s : Sys} {rRead rRe : IssueResult.Rq}
-      (hread : step IssueResult.M p (IssueResult.enc s.record)
-        ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead))
-      (hre : step IssueResult.M p (IssueResult.enc rRead) ⟨"reassess", []⟩ = some (IssueResult.enc rRe))
-      (hsave : saveRev p s.rev) :
-      ReopenedInputStep p author body s { s with rev := s.rev + 1, record := rRe }
-  | decideNo {s : Sys} {rRead rDec : IssueResult.Rq} {q : IssueDecisionProgress.Request}
-      {ds' : List IssueDecisionProgress.Entry}
-      (hno : q.yes = false)
-      (hread : step IssueResult.M p (IssueResult.enc s.record)
-        ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead))
-      (hauth : IssueDecisionProgress.authorize p rRead (decide (rRead.wk = s.workVer)) (currentObs s) s.decisions q 1 =
-        some (IssueResult.enc rDec, IssueResultDecision.enc ⟨1, 0, 1⟩))
-      (hdec : IssueDecisionProgress.saveDecision p rRead (decide (rRead.wk = s.workVer)) (currentObs s) s.decisions q 1 =
-        some (ds', false))
-      (hsave : saveRev p s.rev) :
-      ReopenedInputStep p author body s { s with rev := s.rev + 1, record := rDec, decisions := ds' }
-  | staleDecideYesClose {s : Sys} {rRead rDec : IssueResult.Rq} {q : IssueDecisionProgress.Request}
-      {dsMid dsDone : List IssueDecisionProgress.Entry}
-      (hstale : q.token ≠ (currentObs s).token)
-      (hyes : q.yes = true)
-      (hread : step IssueResult.M p (IssueResult.enc s.record)
-        ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead))
-      (hauth : IssueDecisionProgress.authorize p rRead (decide (rRead.wk = s.workVer)) (currentObs s) s.decisions q 1 =
-        some (IssueResult.enc rDec, IssueResultDecision.enc ⟨2, 0, 1⟩))
-      (hdec : IssueDecisionProgress.saveDecision p rRead (decide (rRead.wk = s.workVer)) (currentObs s) s.decisions q 1 =
-        some (dsMid, true))
-      (hsave1 : saveRev p s.rev)
-      (hdone : updateLastDecision p ⟨"closeDone", []⟩ dsMid = some dsDone)
-      (hsave2 : saveRev p (s.rev + 1)) :
-      ReopenedInputStep p author body s
-        { s with
-          rev := s.rev + 2
-          record := rDec
-          decisions := dsDone
-          remoteClosed := true
-          closePending := none
-          providerCloses := s.providerCloses + 1 }
-  | evidenceChange {s : Sys} (hbound : s.workVer + 1 ≤ p "maxId") :
-      ReopenedInputStep p author body s { s with workVer := s.workVer + 1 }
-  | serviceRestart {s : Sys}
-      (hread : step IssueResultSave.M p (IssueResultSave.enc ⟨s.rev⟩)
-        ⟨"read", [boolV (decide (0 < s.rev))]⟩ ≠ none) :
-      ReopenedInputStep p author body s { s with restarts := s.restarts + 1 }
-  | casConflict {s : Sys} {expected : Nat} {workOk : Bool}
-      (href : step IssueResultSave.M p (IssueResultSave.enc ⟨s.rev⟩)
-        ⟨"save", [boolV workOk, natV expected, boolV true, boolV true, boolV true]⟩ = none) :
-      ReopenedInputStep p author body s { s with casConflicts := s.casConflicts + 1 }
+/-- Input-restricted view of the SAME parameterized production transition
+relation `StepM checkConsentVer (some vReopen)`: after an issue reopens at
+`vReopen`, every client/service step is allowed—including `decideYes*` with ANY
+observation token (even a freshly re-inspected current token
+`q.token = (currentObs s).token`), capped purely on the input grant version
+(`g.stateVer < vReopen`)—while keeping `stateVer` fixed (excluding external
+close/reopen). No close output (`providerCloses`, `remoteClosed`) is constrained. -/
+def NoFreshConsentStep (checkConsentVer : Bool) (p : Params) (author : Nat) (body : String)
+    (vReopen : Nat) (s s' : Sys) : Prop :=
+  StepM checkConsentVer (some vReopen) p author body s s' ∧ s'.stateVer = s.stateVer
 
-/-- Negative control (input-constrained, non-tautological): from any reopened open
-state (`remoteClosed = false`), even with arbitrary prior `closed` consents in
-`s.decisions` and arbitrary production attempts that do not supply a fresh `yes`
-token for the current observation (including `staleDecideYesClose` attempts), no
-sequence of steps can close the issue or issue a provider close call. -/
+/-- Positive safety theorem (PMQA-004): under the production transition relation
+(`StepM true`), from any reopened open state (`remoteClosed = false`,
+`stateVer = vReopen`), ANY finite path without a fresh human consent for
+`vReopen`—even after re-inspecting and supplying a freshly minted current
+observation token paired with a historical `yes` consent—keeps
+`remoteClosed = false` and performs zero additional provider closes. -/
 theorem reopened_old_consent_cannot_close {p : Params} {author : Nat} {body : String}
-    {s t : Sys} (hopen : s.remoteClosed = false)
-    (hpath : Path (ReopenedInputStep p author body) s t) :
+    {vReopen : Nat} {s t : Sys}
+    (hopen : s.remoteClosed = false) (hver : s.stateVer = vReopen)
+    (hpath : Path (NoFreshConsentStep true p author body vReopen) s t) :
     t.remoteClosed = false ∧ t.providerCloses = s.providerCloses := by
   induction hpath with
   | nil => exact ⟨hopen, rfl⟩
   | @cons s1 s2 s3 hstep _ ih =>
-    cases hstep with
-    | inspect => exact ih hopen
-    | applyPublish => exact ih hopen
-    | applyEquivalent => exact ih hopen
-    | reassess => exact ih hopen
-    | decideNo => exact ih hopen
-    | staleDecideYesClose hstale _ _ hauth _ _ _ _ =>
-      exact absurd hauth (by rw [IssueDecisionProgress.changed_snapshot_refused _ _ _ _ _ _ _ hstale]; simp)
-    | evidenceChange => exact ih hopen
-    | serviceRestart => exact ih hopen
-    | casConflict => exact ih hopen
+    obtain ⟨hs, hsv⟩ := hstep
+    cases hs with
+    | inspect => exact ih hopen hver
+    | applyPublish => exact ih hopen hver
+    | applyEquivalent => exact ih hopen hver
+    | reassess => exact ih hopen hver
+    | providerExternalComment => exact ih hopen hver
+    | applyReject => exact ih hopen hver
+    | applyCutBeforePost => exact ih hopen hver
+    | applyCutAcceptedInvisible => exact ih hopen hver
+    | providerRevealPost => exact ih hopen hver
+    | decideNo => exact ih hopen hver
+    | decideYesClose _ _ _ _ hgVer hgCap =>
+      have hlt := hgCap vReopen rfl
+      have heq := hgVer rfl
+      omega
+    | decideYesReject _ _ _ _ hgVer hgCap =>
+      have hlt := hgCap vReopen rfl
+      have heq := hgVer rfl
+      omega
+    | decideYesCutBeforeClose _ _ _ _ hgVer hgCap =>
+      have hlt := hgCap vReopen rfl
+      have heq := hgVer rfl
+      omega
+    | decideYesCutAcceptedInvisible _ _ _ _ hgVer hgCap =>
+      have hlt := hgCap vReopen rfl
+      have heq := hgVer rfl
+      omega
+    | providerRevealClose => exact ih hopen hver
+    | remoteCloseExternal => dsimp only at hsv; omega
+    | remoteReopen => dsimp only at hsv; omega
+    | evidenceChange => exact ih hopen hver
+    | newWorkVersion => exact ih hopen hver
+    | serviceRestart => exact ih hopen hver
+    | casConflict => exact ih hopen hver
 
 /-- Attempting `decideYesClose` with a stale token from before reopen is
 immediately rejected by `IssueDecisionProgress.authorize`. -/
@@ -431,32 +387,103 @@ theorem reopened_stale_token_refused (p : Params) (x : IssueResult.Rq) (s : Sys)
   simp only [String.toList_append, String.toList_ofList, List.length_append, List.length_replicate, h1, h2] at hlen
   omega
 
-/-- Guard-removal negative control: if the observation/state-version guard were
-removed (bypassing `currentObservation`), then on a reopened issue carrying a
-prior closed consent from `stateVer = 1`, a `yes` request bound to the old
-observation would succeed and close the reopened issue (`providerCloses` 1 -> 2),
-proving `reopened_old_consent_cannot_close` genuinely relies on the guard. -/
-theorem broken_version_guard_would_allow_reopened_close (ref : String)
+/-- Guard-mutation negative control (PMQA-004): on a REAL reachable reopened
+state `sReopen` (reached from `init` via publish → authorized close at
+`stateVer = 1` → `remoteReopen` to `stateVer = 2`), mutating ONLY the fresh
+human-consent version guard (`StepM true` → `StepM false`) under the EXACT SAME
+input restriction `NoFreshConsentStep` allows pairing the historical `stateVer = 1`
+grant with a freshly re-inspected `stateVer = 2` token to execute
+`decideYesClose`, breaking `t.remoteClosed = false ∧ t.providerCloses = sReopen.providerCloses`
+(`providerCloses` jumps from 1 to 2 and `remoteClosed` becomes `true`). -/
+theorem mutated_consent_guard_breaks_zero_extra_close (author : Nat) (body : String) (ref : String)
     (href : ref.trimAscii.isEmpty = false) :
-    let pubRec : IssueResult.Rq :=
-      { IssueProviderObservation.pendingRecord with st := 2, cpos := true, unc := 0, cid := 1, nd := 1 }
-    let oldEntry : IssueDecisionProgress.Entry := ⟨⟨versionTag 1, true, ref⟩, ⟨3, by decide⟩⟩
-    let reopenedObs : IssueDecisionProgress.Observation := ⟨versionTag 1 ++ ":" ++ versionTag 2 ++ ":o", versionTag 2, false⟩
-    let brokenAuthorize :=
-      IssueDecisionProgress.authorize cutParams pubRec true reopenedObs [oldEntry]
-        ⟨reopenedObs.token, true, ref, false⟩ 1
-    brokenAuthorize ≠ none := by
-  intro pubRec oldEntry reopenedObs brokenAuthorize
-  have hne : versionTag 1 ≠ versionTag 2 := by intro h; have := versionTag_inj h; omega
-  have hcurr : IssueDecisionProgress.current reopenedObs [oldEntry] = [] := by
+    ∃ sReopen t : Sys,
+      Path (Step cutParams author body) init sReopen ∧
+      sReopen.remoteClosed = false ∧
+      sReopen.stateVer = 2 ∧
+      sReopen.providerCloses = 1 ∧
+      Path (NoFreshConsentStep false cutParams author body 2) sReopen t ∧
+      t.remoteClosed = true ∧
+      t.providerCloses = sReopen.providerCloses + 1 := by
+  let pubRec : IssueResult.Rq :=
+    { IssueProviderObservation.pendingRecord with st := 2, cpos := true, unc := 0, cid := 1 }
+  let sPub : Sys :=
+    { init with
+      rev := 2, record := pubRec,
+      persisted := commitStore 2 [] pubRec [],
+      providerPosts := 1 }
+  have hPub : Step cutParams author body init sPub :=
+    StepM.applyPublish (rRead := IssueProviderObservation.inspectedRecord)
+      (rInt := IssueProviderObservation.pendingRecord) (cid := 1)
+      (by decide) (by decide) (saveRev_of_le (by decide)) (by decide)
+      (by simp [IssueProviderObservation.matches_iff]) (by decide) (saveRev_of_le (by decide))
+  let q1 : IssueDecisionProgress.Request := ⟨(currentObs sPub).token, true, ref, false⟩
+  let decRec1 : IssueResult.Rq := { pubRec with nd := 1 }
+  let ent1 : IssueDecisionProgress.Entry := IssueDecisionProgress.freshEntry (currentObs sPub) q1
+  let ent1Done : IssueDecisionProgress.Entry := { ent1 with status := ⟨3, by decide⟩ }
+  have hauth1 : IssueDecisionProgress.authorize cutParams pubRec (decide (pubRec.wk = sPub.workVer)) (currentObs sPub) [] q1 1 =
+      some (IssueResult.enc decRec1, IssueResultDecision.enc ⟨2, 0, 1⟩) :=
+    IssueDecisionProgress.fresh_decision_appends cutParams pubRec (currentObs sPub) [] q1 1
+      (.inl rfl) rfl (by decide) rfl rfl href (by decide) (by decide) (by simp [IssueDecisionProgress.current])
+  have hsd1 : IssueDecisionProgress.saveDecision cutParams pubRec (decide (pubRec.wk = sPub.workVer)) (currentObs sPub) [] q1 1 =
+      some ([ent1], true) :=
+    IssueDecisionProgress.fresh_effect cutParams pubRec (currentObs sPub) [] q1 1
+      (.inl rfl) rfl (by decide) rfl rfl href (by decide) (by decide) (by simp [IssueDecisionProgress.current])
+  have hdone1 : updateLastDecision cutParams ⟨"closeDone", []⟩ [ent1] = some [ent1Done] := by
+    simp only [updateLastDecision, ent1, IssueDecisionProgress.freshEntry]
+    rw [IssueResultDecision.step_closeDone]
+    rfl
+  let sClosed : Sys :=
+    { sPub with
+      rev := 4, record := decRec1, decisions := [ent1Done],
+      persisted := commitStore 4 [] decRec1 [ent1Done],
+      remoteClosed := true, closePending := none, providerCloses := 1 }
+  have hClose1 : Step cutParams author body sPub sClosed :=
+    StepM.decideYesClose (rRead := pubRec) (g := ⟨1, true, false, ref⟩)
+      rfl rfl rfl rfl (fun _ => rfl) (fun _ h => by cases h)
+      (read_ok (by decide) (by decide)) hauth1 hsd1
+      (saveRev_of_le (by dsimp [sPub, cutParams]; omega)) hdone1
+      (saveRev_of_le (by dsimp [sPub, cutParams]; omega))
+  let sReopen : Sys := { sClosed with remoteClosed := false, stateVer := 2, closePending := none }
+  have hReopen : Step cutParams author body sClosed sReopen := StepM.remoteReopen rfl
+  -- Now under the MUTATED guard (`StepM false`), reuse the historical `stateVer = 1` grant
+  -- paired with the freshly re-inspected `stateVer = 2` observation token.
+  let q2 : IssueDecisionProgress.Request := ⟨(currentObs sReopen).token, true, ref, false⟩
+  let decRec2 : IssueResult.Rq := { decRec1 with nd := 2 }
+  let ent2 : IssueDecisionProgress.Entry := IssueDecisionProgress.freshEntry (currentObs sReopen) q2
+  let ent2Done : IssueDecisionProgress.Entry := { ent2 with status := ⟨3, by decide⟩ }
+  have hne12 : versionTag 1 ≠ versionTag 2 := by intro h; have := versionTag_inj h; omega
+  have hcurr2 : IssueDecisionProgress.current (currentObs sReopen) [ent1Done] = [] := by
     unfold IssueDecisionProgress.current
-    simp [oldEntry, reopenedObs, hne]
-  have hok := IssueDecisionProgress.fresh_decision_appends cutParams pubRec reopenedObs [oldEntry]
-    ⟨reopenedObs.token, true, ref, false⟩ 1 (.inl rfl) rfl (by decide) rfl rfl href (by decide) (by decide)
-    (fun d hd => by rw [hcurr] at hd; cases hd)
-  dsimp [brokenAuthorize]
-  rw [hok]
-  simp
+    simp [ent1Done, ent1, IssueDecisionProgress.freshEntry, currentObs, sReopen, sClosed, sPub, init, initForWork, hne12]
+  have hauth2 : IssueDecisionProgress.authorize cutParams decRec1 (decide (decRec1.wk = sReopen.workVer)) (currentObs sReopen) [ent1Done] q2 1 =
+      some (IssueResult.enc decRec2, IssueResultDecision.enc ⟨2, 0, 1⟩) :=
+    IssueDecisionProgress.fresh_decision_appends cutParams decRec1 (currentObs sReopen) [ent1Done] q2 1
+      (.inl rfl) rfl (by decide) rfl rfl href (by decide) (by decide) (fun d hd => by rw [hcurr2] at hd; cases hd)
+  have hsd2 : IssueDecisionProgress.saveDecision cutParams decRec1 (decide (decRec1.wk = sReopen.workVer)) (currentObs sReopen) [ent1Done] q2 1 =
+      some ([ent1Done, ent2], true) :=
+    IssueDecisionProgress.fresh_effect cutParams decRec1 (currentObs sReopen) [ent1Done] q2 1
+      (.inl rfl) rfl (by decide) rfl rfl href (by decide) (by decide) (fun d hd => by rw [hcurr2] at hd; cases hd)
+  have hdone2 : updateLastDecision cutParams ⟨"closeDone", []⟩ [ent1Done, ent2] = some [ent1Done, ent2Done] := by
+    apply updateLastDecision_append cutParams ⟨"closeDone", []⟩ [ent1Done] ent2 ent2Done
+    simp only [updateLastDecision, ent2, IssueDecisionProgress.freshEntry]
+    rw [IssueResultDecision.step_closeDone]
+    rfl
+  let t : Sys :=
+    { sReopen with
+      rev := 6, record := decRec2, decisions := [ent1Done, ent2Done],
+      persisted := commitStore 6 [] decRec2 [ent1Done, ent2Done],
+      remoteClosed := true, closePending := none, providerCloses := 2 }
+  have hMutStep : StepM false (some 2) cutParams author body sReopen t :=
+    StepM.decideYesClose (rRead := decRec1) (g := ⟨1, true, false, ref⟩)
+      rfl rfl rfl rfl (fun h => by cases h) (fun v hv => by cases hv; exact Nat.lt_succ_self 1)
+      (read_ok (by dsimp [sReopen, sClosed, sPub, init, initForWork]; omega)
+        (by dsimp [sReopen, sClosed, sPub, init, initForWork, cutParams]; omega)) hauth2 hsd2
+      (saveRev_of_le (by dsimp [sReopen, sClosed, sPub, cutParams]; omega)) hdone2
+      (saveRev_of_le (by dsimp [sReopen, sClosed, sPub, cutParams]; omega))
+  have hWrapped : NoFreshConsentStep false cutParams author body 2 sReopen t :=
+    ⟨hMutStep, rfl⟩
+  exact ⟨sReopen, t, .cons hPub (.cons hClose1 (.single hReopen)), rfl, rfl, rfl, .single hWrapped, rfl, rfl⟩
 
 def audited : List Lean.Name := [
   ``publication_cuts_indistinguishable,
@@ -465,7 +492,7 @@ def audited : List Lean.Name := [
   ``permanent_close_uncertainty_safe_and_unreachable,
   ``reopened_old_consent_cannot_close,
   ``reopened_stale_token_refused,
-  ``broken_version_guard_would_allow_reopened_close
+  ``mutated_consent_guard_breaks_zero_extra_close
 ]
 
 end KanderFormal.Proofs.IssueProviderSafety

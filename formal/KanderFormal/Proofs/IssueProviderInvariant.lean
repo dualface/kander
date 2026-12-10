@@ -27,7 +27,8 @@ structure SysInv (p : Params) (body : String) (s : Sys) : Prop where
      ∃ cid, 0 < cid ∧ cid ≤ p "maxId" ∧
        (s.postPending = some (.acceptedInvisible cid) ∨ s.postPending = some (.visible cid)))
   pubFacts : (s.record.st = 2 ∨ s.record.st = 3) →
-    s.record.unc = 0 ∧ s.record.cpos = true ∧ s.record.full = true ∧ 0 < s.rev
+    s.record.unc = 0 ∧ s.record.cpos = true ∧ s.record.full = true ∧ 0 < s.rev ∧
+    s.persisted = some ⟨s.rev, s.priorRecords, s.record, s.decisions⟩
   verBound : ∀ e ∈ s.decisions, ∃ v ≤ s.stateVer, e.consent.version = versionTag v
   openDecisions : s.remoteClosed = false →
     decisionOpenOn s.stateVer s.decisions ∨
@@ -37,7 +38,7 @@ structure SysInv (p : Params) (body : String) (s : Sys) : Prop where
     visibleRemoteClosed s = true
   existingNonMatch : ∀ c ∈ s.existingComments, c.body ≠ body
 
-theorem init_inv (p : Params) (body : String) : SysInv p body init where
+theorem initForWork_inv (p : Params) (body : String) (w : Nat) : SysInv p body (initForWork w) where
   stBound := .inl rfl
   uncBound := Nat.zero_le _
   fhBound := Nat.zero_le _
@@ -48,6 +49,8 @@ theorem init_inv (p : Params) (body : String) : SysInv p body init where
   openDecisions _ := .inl (fun _ he _ => by cases he)
   closedDecisions h := by cases h
   existingNonMatch _ hc := by cases hc
+
+theorem init_inv (p : Params) (body : String) : SysInv p body init := initForWork_inv p body 1
 
 theorem find_existing_none {author : Nat} {body : String}
     {cs : List IssueProviderObservation.Comment} (h : ∀ c ∈ cs, c.body ≠ body) :
@@ -120,7 +123,7 @@ private theorem authorize_implies_open_no_unc {p : Params} {body : String} {rRea
       · rw [hvt] at hvisFalse; cases hvisFalse
   exact ⟨hopen, hnounc⟩
 
-private theorem authorize_record_eq {p : Params} {rRead rDec : IssueResult.Rq} {dg : Bool}
+theorem authorize_record_eq {p : Params} {rRead rDec : IssueResult.Rq} {dg : Bool}
     {o : IssueDecisionProgress.Observation} {ds : List IssueDecisionProgress.Entry}
     {q : IssueDecisionProgress.Request} {id : Nat} {a : State}
     (hauth : IssueDecisionProgress.authorize p rRead dg o ds q id = some (IssueResult.enc rDec, a)) :
@@ -288,9 +291,9 @@ theorem step_preserves_inv {p : Params} {author : Nat} {body : String} {s t : Sy
         subst hr2eq
         refine ⟨inv.stBound, inv.uncBound, inv.fhBound, ?_, fun h => absurd h hst1, ?_⟩
         · intro hc; obtain ⟨hu, hp⟩ := inv.cleanNoUnc hc; exact ⟨hu, by split <;> first | rfl | exact hp⟩
-        · intro hp; obtain ⟨hu, hc, hf, _⟩ := inv.pubFacts hp; exact ⟨hu, hc, hf, Nat.succ_pos _⟩
+        · intro hp; obtain ⟨hu, hc, hf, _, _⟩ := inv.pubFacts hp; exact ⟨hu, hc, hf, Nat.succ_pos _⟩
     refine ⟨hrecFacts.1, hrecFacts.2.1, hrecFacts.2.2.1, hrecFacts.2.2.2.1, hrecFacts.2.2.2.2.1,
-      hrecFacts.2.2.2.2.2, ?_, ?_, ?_, inv.existingNonMatch⟩
+      (fun hp => let ⟨a, b, c, d⟩ := hrecFacts.2.2.2.2.2 hp; ⟨a, b, c, d, rfl⟩), ?_, ?_, ?_, inv.existingNonMatch⟩
     · intro e he; obtain ⟨e0, he0, rfl⟩ := List.mem_map.mp he; exact inv.verBound e0 he0
     · intro hopen
       rcases inv.openDecisions hopen with hdopen | ⟨hbp, e, he, hveq, hst2⟩
@@ -336,7 +339,7 @@ theorem step_preserves_inv {p : Params} {author : Nat} {body : String} {s t : Sy
     have hrPub := IssueResult.enc_inj (IssueResult.publish_result p _ hintSpec.2.2.1 true _ hpub); subst hrPub
     exact ⟨.inr (.inr (.inl rfl)), by dsimp only; omega, inv.fhBound,
       (fun h => by rcases h with h | h <;> cases h),
-      (fun h => by cases h), (fun _ => ⟨by dsimp only; omega, rfl, rfl, by dsimp only; omega⟩),
+      (fun h => by cases h), (fun _ => ⟨by dsimp only; omega, rfl, rfl, by dsimp only; omega, rfl⟩),
       inv.verBound, inv.openDecisions, inv.closedDecisions, inv.existingNonMatch⟩
   | applyEquivalent hread _ heq _ =>
     have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread); subst hr1
@@ -345,7 +348,7 @@ theorem step_preserves_inv {p : Params} {author : Nat} {body : String} {s t : Sy
       true true true 1 _ 1 true).1 (by rw [heq]; simp)
     have hrEq := IssueResult.enc_inj (IssueResult.equivalent_result p _ hcw true true true 1 _ 1 true heq); subst hrEq
     exact ⟨.inr (.inr (.inr (.inl rfl))), inv.uncBound, inv.fhBound, (fun h => by rcases h with h | h <;> cases h),
-      (fun h => by cases h), (fun _ => ⟨heqSpec.2.2.2.2.1, rfl, rfl, Nat.succ_pos _⟩),
+      (fun h => by cases h), (fun _ => ⟨heqSpec.2.2.2.2.1, rfl, rfl, Nat.succ_pos _, rfl⟩),
       inv.verBound, inv.openDecisions, inv.closedDecisions, inv.existingNonMatch⟩
   | reassess hread hre _ =>
     have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread); subst hr1
@@ -358,7 +361,7 @@ theorem step_preserves_inv {p : Params} {author : Nat} {body : String} {s t : Sy
     refine ⟨inv.stBound, Nat.zero_le _, inv.fhBound, (fun hc => ⟨rfl, (inv.cleanNoUnc hc).2⟩),
       (fun h1 => by rcases hreSpec.2 with h2 | h3 <;> (rw [h1] at *; cases ‹_›)), ?_,
       inv.verBound, inv.openDecisions, inv.closedDecisions, inv.existingNonMatch⟩
-    intro hp; obtain ⟨_, hc, hf, _⟩ := inv.pubFacts hp; exact ⟨rfl, hc, hf, Nat.succ_pos _⟩
+    intro hp; obtain ⟨_, hc, hf, _, _⟩ := inv.pubFacts hp; exact ⟨rfl, hc, hf, Nat.succ_pos _, rfl⟩
   | providerExternalComment _ _ hnonce =>
     refine ⟨inv.stBound, inv.uncBound, inv.fhBound, inv.cleanNoUnc, inv.uncPost, inv.pubFacts,
       inv.verBound, inv.openDecisions, inv.closedDecisions, ?_⟩
@@ -412,13 +415,13 @@ theorem step_preserves_inv {p : Params} {author : Nat} {body : String} {s t : Sy
       · rw [hp] at hbp; cases hbp
       · rw [hp] at hacc; cases hacc; exact ⟨hunc1, hfull1, .inr ⟨_, hcid', hbound', .inr rfl⟩⟩
       · rw [hp] at Hvis; cases Hvis
-  | decideNo _ hread hauth hdec _ =>
+  | decideNo _ _ _ _ _ hread hauth hdec _ =>
     have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread); subst hr1
     have hrDec := authorize_record_eq hauth; subst hrDec
     obtain ⟨hopen, hnounc⟩ := authorize_implies_open_no_unc inv hauth
     obtain ⟨ent, rfl, hce, hst1⟩ := saveDecision_appends_entry hauth hdec
     refine ⟨inv.stBound, inv.uncBound, inv.fhBound, inv.cleanNoUnc, inv.uncPost, ?_, ?_, ?_, ?_, inv.existingNonMatch⟩
-    · intro hp; obtain ⟨hu, hc, hf, _⟩ := inv.pubFacts hp; exact ⟨hu, hc, hf, Nat.succ_pos _⟩
+    · intro hp; obtain ⟨hu, hc, hf, _, _⟩ := inv.pubFacts hp; exact ⟨hu, hc, hf, Nat.succ_pos _, rfl⟩
     · intro e he
       rcases List.mem_append.mp he with he | he
       · exact inv.verBound e he
@@ -432,12 +435,12 @@ theorem step_preserves_inv {p : Params} {author : Nat} {body : String} {s t : Sy
         · simp at he; subst he; exact .inl hst1
       · exact absurd hunc hnounc
     · intro hcl; rw [hopen] at hcl; cases hcl
-  | decideYesClose _ hread hauth hdec _ hdone _ =>
+  | decideYesClose _ _ _ _ _ _ hread hauth hdec _ hdone _ =>
     have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread); subst hr1
     have hrDec := authorize_record_eq hauth; subst hrDec
     obtain ⟨ent, rfl, hce, _⟩ := saveDecision_appends_entry hauth hdec
     refine ⟨inv.stBound, inv.uncBound, inv.fhBound, inv.cleanNoUnc, inv.uncPost, ?_, ?_, ?_, ?_, inv.existingNonMatch⟩
-    · intro hp; obtain ⟨hu, hc, hf, _⟩ := inv.pubFacts hp; exact ⟨hu, hc, hf, by dsimp only; omega⟩
+    · intro hp; obtain ⟨hu, hc, hf, _, _⟩ := inv.pubFacts hp; exact ⟨hu, hc, hf, by dsimp only; omega, rfl⟩
     · intro e he
       have hmem : e.consent ∈ (s.decisions ++ [ent]).map IssueDecisionProgress.Entry.consent := by
         rw [← updateLastDecision_consents p _ hdone]; exact List.mem_map_of_mem he
@@ -447,7 +450,7 @@ theorem step_preserves_inv {p : Params} {author : Nat} {body : String} {s t : Sy
       · simp at he0; subst he0; exact ⟨s.stateVer, Nat.le_refl _, by rw [← hceq, hce]; rfl⟩
     · intro hcl; cases hcl
     · intro _; right; rfl
-  | @decideYesReject rRead rDec rFail q dsMid dsRej _ hread hauth hdec _ hrej hfail _ =>
+  | @decideYesReject rRead rDec rFail q _ dsMid dsRej _ _ _ _ _ _ hread hauth hdec _ hrej hfail _ =>
     have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread); subst hr1
     have hrDec := authorize_record_eq hauth
     have hfhDec : rDec.fh ≤ p "maxId" := by rw [hrDec]; exact inv.fhBound
@@ -464,7 +467,7 @@ theorem step_preserves_inv {p : Params} {author : Nat} {body : String} {s t : Sy
       simp only [↓reduceIte, hlu, show (6 : Nat) < 8 by decide, ↓reduceDIte, Option.some.injEq, List.cons.injEq, and_true] at hu
       subst hu; rfl
     refine ⟨inv.stBound, inv.uncBound, hfailSpec.1, inv.cleanNoUnc, inv.uncPost, ?_, ?_, ?_, ?_, inv.existingNonMatch⟩
-    · intro hp; obtain ⟨hu, hc, hf, _⟩ := inv.pubFacts hp; exact ⟨hu, hc, hf, by dsimp only; omega⟩
+    · intro hp; obtain ⟨hu, hc, hf, _, _⟩ := inv.pubFacts hp; exact ⟨hu, hc, hf, by dsimp only; omega, rfl⟩
     · intro e he
       rcases updateLastDecision_mem hrej hlast6 e he with he0 | ⟨hceq, _⟩
       · exact inv.verBound e he0
@@ -478,25 +481,25 @@ theorem step_preserves_inv {p : Params} {author : Nat} {body : String} {s t : Sy
         · exact .inr hst6
       · exact absurd hunc hnounc
     · intro hcl; rw [hopen] at hcl; cases hcl
-  | decideYesCutBeforeClose _ hread hauth hdec _ =>
+  | decideYesCutBeforeClose _ _ _ _ _ _ hread hauth hdec _ =>
     have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread); subst hr1
     have hrDec := authorize_record_eq hauth; subst hrDec
     obtain ⟨hopen, _⟩ := authorize_implies_open_no_unc inv hauth
     obtain ⟨ent, rfl, hce, hst2⟩ := saveDecision_appends_entry hauth hdec
     refine ⟨inv.stBound, inv.uncBound, inv.fhBound, inv.cleanNoUnc, inv.uncPost, ?_, ?_, ?_, ?_, inv.existingNonMatch⟩
-    · intro hp; obtain ⟨hu, hc, hf, _⟩ := inv.pubFacts hp; exact ⟨hu, hc, hf, Nat.succ_pos _⟩
+    · intro hp; obtain ⟨hu, hc, hf, _, _⟩ := inv.pubFacts hp; exact ⟨hu, hc, hf, Nat.succ_pos _, rfl⟩
     · intro e he
       rcases List.mem_append.mp he with he | he
       · exact inv.verBound e he
       · simp at he; subst he; exact ⟨s.stateVer, Nat.le_refl _, by rw [hce]; rfl⟩
     · intro _; right; exact ⟨rfl, ⟨ent, by simp, by rw [hce]; rfl, hst2⟩⟩
     · intro hcl; rw [hopen] at hcl; cases hcl
-  | decideYesCutAcceptedInvisible _ hread hauth hdec _ =>
+  | decideYesCutAcceptedInvisible _ _ _ _ _ _ hread hauth hdec _ =>
     have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread); subst hr1
     have hrDec := authorize_record_eq hauth; subst hrDec
     obtain ⟨ent, rfl, hce, hst2⟩ := saveDecision_appends_entry hauth hdec
     refine ⟨inv.stBound, inv.uncBound, inv.fhBound, inv.cleanNoUnc, inv.uncPost, ?_, ?_, ?_, ?_, inv.existingNonMatch⟩
-    · intro hp; obtain ⟨hu, hc, hf, _⟩ := inv.pubFacts hp; exact ⟨hu, hc, hf, Nat.succ_pos _⟩
+    · intro hp; obtain ⟨hu, hc, hf, _, _⟩ := inv.pubFacts hp; exact ⟨hu, hc, hf, Nat.succ_pos _, rfl⟩
     · intro e he
       rcases List.mem_append.mp he with he | he
       · exact inv.verBound e he
