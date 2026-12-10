@@ -494,10 +494,6 @@ publishes under `change.newExecutionID` at `(R + 2, G + 1)`,
 advances (`rounds`, registering each round's verified originals dynamically),
 follow-up review, batch closure, sealing, and direct/paged delivery complete
 preserving initial intent. -/
-private def reclaimedPubRecord (change : CycleChange) (memberRow : SourceRow) (delivCommit : String) :
-    PublishedDeliveryRecord :=
-  ⟨change.member, change.newExecutionID, memberRow.version.generation + 1, memberRow.version.revision + 2, delivCommit⟩
-
 theorem rework_mid_reclaim_can_finish
     (active : ReviewAdvanceRounds.Batch) (origs : Nat → Option (String × String)) (copies : Copies)
     (change : CycleChange) (staleRev : Nat) (delivCommit : String) (reviewCopy : State)
@@ -900,7 +896,7 @@ theorem batches_independent_of_roster_pages
         outcomes t = some (rows.map SourceRow.goal)) := by
   obtain ⟨term, delivPath, termOut⟩ := WorkflowProgress.transfer_can_finish (rows.map SourceRow.goal)
   refine ⟨fun small => ?_, fun large => ?_⟩
-  · exact ⟨.delivery term, .reserveDirect o small publishedOK reserved live, lift_delivery delivPath, termOut⟩
+  · exact ⟨.delivery term, .reserveDirect o small frozen publishedOK reserved live, lift_delivery delivPath, termOut⟩
   · intro uReq
     have hVersions : pages.flatMap (fun p => p.members.map DeliveredMember.version) = rows.map SourceRow.version := by
       have h := congrArg (List.map Prod.fst) frozen

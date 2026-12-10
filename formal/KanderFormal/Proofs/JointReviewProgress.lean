@@ -45,6 +45,13 @@ structure PublishedDeliveryRecord where
   deliveryCommit : String
   deriving DecidableEq
 
+/-- The deterministic `PublishedDeliveryRecord` produced after a mid-rework
+reclaim advances `(R, G)` to `(R + 1, G + 1)` and `publishReclaimedDelivery`
+publishes `delivCommit` at `(R + 2, G + 1)`. -/
+def reclaimedPubRecord (change : CycleChange) (memberRow : SourceRow) (delivCommit : String) :
+    PublishedDeliveryRecord :=
+  ⟨change.member, change.newExecutionID, memberRow.version.generation + 1, memberRow.version.revision + 2, delivCommit⟩
+
 /-- Per-member live claim execution ID (distinct from the review cycle digest),
 published delivery record (cleared on reclaim until the new execution publishes),
 and latest verified delivery execution/generation during an open rework batch. -/
@@ -507,6 +514,8 @@ inductive JointStep : JointState → JointState → Prop
   | reserveDirect
       (o : ReviewedDelivery.Observation)
       (small : WorkflowProgress.fits (rows.map SourceRow.goal))
+      (bound : pages.flatMap (fun p => p.members.map fun m => (m.version, m.goal)) =
+        rows.map fun r => (r.version, r.goal))
       (publishedOK : publishedPagesMatch pubDeliveries pages)
       (reserved : ReviewedDelivery.reserve plan sealedState
         (recordedWindow source completed.reverse cycle) o completed.reverse rows =
@@ -702,7 +711,7 @@ private theorem sealed_to_delivery
       outcomes t = some (rows.map SourceRow.goal) := by
   obtain ⟨term, delivPath, termOut⟩ := WorkflowProgress.transfer_can_finish (rows.map SourceRow.goal)
   by_cases hFits : WorkflowProgress.fits (rows.map SourceRow.goal)
-  · exact ⟨.delivery term, .cons (.reserveDirect o hFits publishedOK reserved live) (lift_delivery delivPath), termOut⟩
+  · exact ⟨.delivery term, .cons (.reserveDirect o hFits frozen publishedOK reserved live) (lift_delivery delivPath), termOut⟩
   · have hVersions : pages.flatMap (fun p => p.members.map DeliveredMember.version) = rows.map SourceRow.version := by
       have h := congrArg (List.map Prod.fst) frozen
       simpa [List.map_flatMap, List.map_map, Function.comp_def] using h
