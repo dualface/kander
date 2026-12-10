@@ -7,7 +7,26 @@ import (
 	"slices"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/statemachine/boardrecovery"
 )
+
+func (p *project) recoveryState(prepared, unpartitioned bool) boardrecovery.State {
+	phase := boardrecovery.ProjectPhaseReady
+	if p.importBroken {
+		phase = boardrecovery.ProjectPhaseBroken
+	} else if p.indexRebuilding.Load() {
+		phase = boardrecovery.ProjectPhaseRebuilding
+	}
+	return boardrecovery.State{
+		Phase:          phase,
+		Prepared:       prepared,
+		Unpartitioned:  unpartitioned,
+		RecoverySettle: p.recoverySettle,
+		LeasesSettled:  !p.recoverySettle,
+		IndexValid:     phase == boardrecovery.ProjectPhaseReady && p.index != nil,
+		WorkerActive:   p.indexWake != nil,
+	}
+}
 
 func isPendingBoardTransaction(err error) bool {
 	var pending *board.Error
@@ -18,14 +37,14 @@ func isPendingBoardTransaction(err error) bool {
 // holds p.mu and releases it with unlockBoard. This does not call lockBoard
 // or wake a worker that is already retrying.
 func (p *project) handOffPreparedRecords(err error) {
-	if p.indexWake != nil {
+	if _, ok := boardrecovery.Step(p.recoveryState(true, false), boardrecovery.HandOff{}, boardrecovery.Params{}); !ok {
 		return
 	}
 	ids, readErr := board.PreparedOperationIDs(p.board)
 	if readErr != nil {
 		p.log().Debug("could not check unfinished board transactions", "error", readErr)
 	}
-	if len(ids) > 0 {
+	if _, ok := boardrecovery.Step(p.recoveryState(len(ids) > 0, false), boardrecovery.HandOff{}, boardrecovery.Params{}); ok {
 		p.invalidateIndex(err)
 	}
 }
@@ -45,8 +64,9 @@ func (p *project) recoverBoardTransactions() error {
 	if err != nil {
 		return err
 	}
+	state := p.recoveryState(len(before.Prepared) > 0, len(before.Unpartitioned) > 0)
 	var replayErr error
-	if len(before.Prepared)+len(before.Unpartitioned) > 0 {
+	if state.Prepared || state.Unpartitioned {
 		replayErr = p.replayBoardTransactions()
 		after, err := board.PendingOperationIDs(p.board)
 		if err != nil {
@@ -57,8 +77,20 @@ func (p *project) recoverBoardTransactions() error {
 		// publication, but it does not require claim or lease settlement.
 		replayed := departedOperations(before.Prepared, after.Prepared)
 		partitioned := departedOperations(before.Unpartitioned, after.Unpartitioned)
-		if len(replayed) > 0 {
-			p.recoverySettle = true
+		next, ok := boardrecovery.Step(state, boardrecovery.ReplayStep{
+			PreparedDeparted:      len(replayed) > 0,
+			PreparedRemain:        len(after.Prepared) > 0,
+			UnpartitionedDeparted: len(partitioned) > 0,
+			UnpartitionedRemain:   len(after.Unpartitioned) > 0,
+		}, boardrecovery.Params{})
+		if ok {
+			state = next
+			p.recoverySettle = state.RecoverySettle
+		} else {
+			if len(replayed) > 0 {
+				p.recoverySettle = true
+			}
+			state = p.recoveryState(len(after.Prepared) > 0, len(after.Unpartitioned) > 0)
 		}
 		if len(replayed)+len(partitioned) > 0 {
 			clear(p.starts)
@@ -66,7 +98,7 @@ func (p *project) recoverBoardTransactions() error {
 			p.notifyBoardRecovery()
 			p.log().Warn("unfinished board transaction recovered in process", "operations", append(replayed, partitioned...))
 		}
-		if len(after.Prepared) > 0 {
+		if state.Prepared {
 			var conflict *board.Error
 			if errors.As(replayErr, &conflict) && conflict.Code == "board.transaction_conflict" {
 				return &boardReplayConflict{err: replayErr, operations: after.Prepared}
@@ -76,16 +108,21 @@ func (p *project) recoverBoardTransactions() error {
 			}
 			return fmt.Errorf("unfinished board transactions remain after recovery: %v", after.Prepared)
 		}
-		if len(after.Unpartitioned) > 0 && replayErr == nil {
+		if state.Unpartitioned && replayErr == nil {
 			replayErr = fmt.Errorf("committed board transactions still await partitioning: %v", after.Unpartitioned)
 		}
 	}
-	if p.recoverySettle {
+	if boardrecovery.CanSettleClaims(state, boardrecovery.Params{}) {
 		if err := p.reconcileClaims(); err != nil {
 			return errors.Join(replayErr, err)
 		}
 		p.notifyBoardRecovery()
-		p.recoverySettle = false
+		if next, ok := boardrecovery.Step(state, boardrecovery.SettleClaims{}, boardrecovery.Params{}); ok {
+			state = next
+			p.recoverySettle = state.RecoverySettle
+		} else {
+			p.recoverySettle = false
+		}
 	}
 	return replayErr
 }

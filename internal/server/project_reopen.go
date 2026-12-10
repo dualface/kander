@@ -6,6 +6,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/statemachine/boardrecovery"
 )
 
 const (
@@ -76,16 +77,16 @@ func (s *Server) reopenProject(u *unopenedProject) {
 		p, err := s.openProject(u.info, revision)
 		s.mu.Lock()
 		u.attempts++
-		if s.closing.Load() {
-			s.mu.Unlock()
-			if p != nil {
-				if err := p.discardOpen(); err != nil {
-					s.log.Error("closing unpublished project failed", "project", u.info.ID, "error", err)
-				}
-			}
-			return
-		}
 		if err != nil {
+			if s.closing.Load() {
+				s.mu.Unlock()
+				if p != nil {
+					if closeErr := p.discardOpen(); closeErr != nil {
+						s.log.Error("closing unpublished project failed", "project", u.info.ID, "error", closeErr)
+					}
+				}
+				return
+			}
 			limit := openRetryMax
 			if err.Error() == u.err.Error() {
 				limit = openRetryRepeatMax
@@ -95,6 +96,20 @@ func (s *Server) reopenProject(u *unopenedProject) {
 			s.logOpenFailure(u)
 			s.mu.Unlock()
 			continue
+		}
+		next, _ := boardrecovery.Step(
+			boardrecovery.Initial(boardrecovery.Params{}),
+			boardrecovery.ReopenPublish{Closing: s.closing.Load()},
+			boardrecovery.Params{},
+		)
+		if !boardrecovery.ServesRequests(next, boardrecovery.Params{}) {
+			s.mu.Unlock()
+			if p != nil {
+				if closeErr := p.discardOpen(); closeErr != nil {
+					s.log.Error("closing unpublished project failed", "project", u.info.ID, "error", closeErr)
+				}
+			}
+			return
 		}
 		s.projects[u.info.ID] = p
 		s.byName[u.info.Name] = u.info.ID

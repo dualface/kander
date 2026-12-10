@@ -13,6 +13,7 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/i18n"
 	"github.com/dualface/kander/v2/internal/server/taskindex"
+	"github.com/dualface/kander/v2/internal/statemachine/boardrecovery"
 )
 
 const (
@@ -72,6 +73,14 @@ func (p *project) unlockBoard() {
 	// A closure, because the lease pause below can create the map.
 	defer func() { clear(p.indexDirty) }()
 	if p.importBroken {
+		_, _ = boardrecovery.Step(
+			boardrecovery.State{
+				Phase:        boardrecovery.ProjectPhaseRebuilding,
+				WorkerActive: p.indexWake != nil,
+			},
+			boardrecovery.MarkImportBroken{},
+			boardrecovery.Params{},
+		)
 		p.indexRebuilding.Store(true)
 		p.wakeIndexRebuild()
 		return
@@ -82,7 +91,11 @@ func (p *project) unlockBoard() {
 			p.invalidateIndex(err)
 		} else {
 			clear(p.indexDirty)
-			p.indexRebuilding.Store(false)
+			if next, ok := boardrecovery.Step(p.recoveryState(false, false), boardrecovery.FullImportReconciled{}, boardrecovery.Params{}); ok {
+				p.indexRebuilding.Store(next.Phase == boardrecovery.ProjectPhaseRebuilding)
+			} else {
+				p.indexRebuilding.Store(false)
+			}
 			p.wakeIndexRebuild()
 		}
 	}
@@ -108,10 +121,12 @@ func (p *project) invalidateIndex(err error) {
 }
 
 func (p *project) startIndexRebuild() {
-	if p.server.closing.Load() || p.server.shutdown.Err() != nil {
-		return
-	}
-	if p.indexWake != nil {
+	closing := p.server.closing.Load() || p.server.shutdown.Err() != nil
+	if _, ok := boardrecovery.Step(
+		p.recoveryState(false, false),
+		boardrecovery.StartWorker{Closing: closing},
+		boardrecovery.Params{},
+	); !ok {
 		return
 	}
 	wake := make(chan struct{}, 1)
@@ -196,8 +211,12 @@ func (p *project) tryIndexRebuild() (bool, error) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.server.closing.Load() || p.server.shutdown.Err() != nil || p.importBroken ||
-		(!p.indexRebuilding.Load() && !p.recoverySettle) {
+	closing := p.server.closing.Load() || p.server.shutdown.Err() != nil
+	if _, exit := boardrecovery.Step(
+		p.recoveryState(false, false),
+		boardrecovery.WorkerExit{Closing: closing},
+		boardrecovery.Params{},
+	); exit {
 		p.indexWake = nil
 		return false, nil
 	}
@@ -205,11 +224,17 @@ func (p *project) tryIndexRebuild() (bool, error) {
 		err = p.recoverBoardTransactions()
 	}
 	if err == nil {
-		err = p.reconcileIndex()
+		if boardrecovery.CanReconcileIndex(p.recoveryState(false, false), boardrecovery.Params{}) {
+			err = p.reconcileIndex()
+		}
 	}
 	if err == nil {
-		p.indexRebuilding.Store(false)
-		p.indexWake = nil
+		if next, ok := boardrecovery.Step(p.recoveryState(false, false), boardrecovery.FinishIndexRebuild{}, boardrecovery.Params{}); ok {
+			p.indexRebuilding.Store(next.Phase == boardrecovery.ProjectPhaseRebuilding)
+			if !next.WorkerActive {
+				p.indexWake = nil
+			}
+		}
 	}
 	return err == nil, err
 }

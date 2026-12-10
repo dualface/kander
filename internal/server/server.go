@@ -23,6 +23,7 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/servicectl"
+	"github.com/dualface/kander/v2/internal/statemachine/boardrecovery"
 )
 
 // projectIDFor derives project IDs; tests replace it to force a collision.
@@ -323,13 +324,18 @@ func (s *Server) load() error {
 		return err
 	}
 	for _, info := range projects {
+		openState := boardrecovery.Initial(boardrecovery.Params{})
 		if err := s.attach(info); err != nil {
-			if (s.maintenance != nil && s.maintenance.Project == info.Name) || s.offlineImportProject == info.Name {
+			offlineTarget := (s.maintenance != nil && s.maintenance.Project == info.Name) || s.offlineImportProject == info.Name
+			next, _ := boardrecovery.Step(openState, boardrecovery.OpenFail{OfflineTarget: offlineTarget}, boardrecovery.Params{})
+			if next.Phase == boardrecovery.ProjectPhaseOpenFailed {
 				return err
 			}
 			u := &unopenedProject{info: info, err: err, since: s.now(), attempts: 1}
 			s.unopened[info.ID] = u
 			s.logOpenFailure(u)
+		} else {
+			_, _ = boardrecovery.Step(openState, boardrecovery.OpenSucceed{}, boardrecovery.Params{})
 		}
 	}
 	return nil
