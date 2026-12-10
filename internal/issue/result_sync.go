@@ -311,6 +311,10 @@ func DecideResult(ctx context.Context, provider ResultProvider, root string, rep
 		case rk.ScanConsent:
 			return resultError("old close consent cannot be reused")
 		}
+		reusedPrior := hasPriorYesReference(record.Decisions, remote.StateVersion, decision.UserReference)
+		if !assessmentAccepts(assessment.FreshConsent{Yes: decision.Decision == "yes", ReusedPrior: reusedPrior}) {
+			return resultError("old close consent cannot be reused")
+		}
 		fieldsOk := assessmentAccepts(assessment.DecisionFields{Yes: decision.Decision == "yes", No: decision.Decision == "no", Reference: strings.TrimSpace(decision.UserReference) != ""})
 		if _, ok := resultStep(state, rk.Decide{DigestOk: digestOk, Scan: scan, FieldsOk: fieldsOk}); !ok {
 			return resultError("explicit user decision and reference required")
@@ -359,4 +363,19 @@ func DecideResult(ctx context.Context, provider ResultProvider, root string, rep
 		return save()
 	})
 	return
+}
+
+// hasPriorYesReference reports whether the trimmed user reference was already
+// used for an earlier yes-close consent on a different remote state version.
+func hasPriorYesReference(decisions []ResultCloseRecord, stateVersion, reference string) bool {
+	ref := strings.TrimSpace(reference)
+	if ref == "" {
+		return false
+	}
+	for _, prior := range decisions {
+		if prior.Decision == "yes" && prior.StateVersion != stateVersion && strings.TrimSpace(prior.UserReference) == ref {
+			return true
+		}
+	}
+	return false
 }

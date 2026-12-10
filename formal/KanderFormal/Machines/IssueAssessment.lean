@@ -57,6 +57,7 @@ def machine : Machine where
     accepts "siblingInclusion" ["knownSource", "anchorMatch", "alreadyIncluded"]
       (.and (all ["knownSource", "anchorMatch"]) (.not (arg "alreadyIncluded"))),
     required "resultBody" ["nonblank", "withinLimit", "validUtf8", "sanitized", "redacted", "noPrivateText"],
+    accepts "freshConsent" ["yes", "reusedPrior"] (.or (.not (arg "yes")) (.not (arg "reusedPrior"))),
     accepts "comment" ["positiveId", "sameAuthor", "sameBody"] (all ["positiveId", "sameAuthor", "sameBody"])]
   queries := []
 

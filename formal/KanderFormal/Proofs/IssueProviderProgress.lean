@@ -12,11 +12,17 @@ namespace KanderFormal.Proofs.IssueProviderProgress
 
 open KanderFormal IssueProviderModel IssueProviderSafety IssueProviderInvariant
 
-/-- Whether `grant` supplies a valid sourced human grant for `s.stateVer` with
-the requested `yes` choice and `reconsider` flag. -/
-def hasGrant (v : Nat) (yes : Bool) (grant : Option UserGrant) : Prop :=
-  ∃ g, grant = some g ∧ g.stateVer = v ∧ g.yes = yes ∧
-    g.reconsider = true ∧ g.reference.trimAscii.isEmpty = false
+/-- Whether `grant` supplies a valid sourced human grant for `s` with the
+requested `yes` choice: preserves `g.reconsider` verbatim (so a first decision
+with `reconsider = false` is accepted when no prior decision on `s.stateVer`
+exists), checks `IssueAssessment.freshConsent` when `yes = true`, and checks
+the exact production `IssueResultDecision.cls` scan on `current (currentObs s) s.decisions`. -/
+def hasGrant (s : Sys) (yes : Bool) (grant : Option UserGrant) : Prop :=
+  ∃ g, grant = some g ∧ g.stateVer = s.stateVer ∧ g.yes = yes ∧
+    g.reference.trimAscii.isEmpty = false ∧
+    (yes = true → IssueAssessment.accepts "freshConsent" [true, reusedPriorYes s.stateVer g.reference s.decisions] = true) ∧
+    ∀ d ∈ IssueDecisionProgress.current (currentObs s) s.decisions,
+      IssueResultDecision.cls d g.reconsider (!yes) = 0
 
 /-- Whether an external sourced input is missing for `goal` on the fixed
 `(s.workVer, s.stateVer)` without fabricating `newWorkVersion`,
@@ -34,13 +40,13 @@ def MissingInput (p : Params) (author : Nat) (body : String) (goal : Outcome)
   | .declined =>
       s.remoteClosed = true ∨
       (¬ hasDecisionOn s.stateVer 1 s.decisions ∧
-        (¬ decisionOpenOn s.stateVer s.decisions ∨ ¬ hasGrant s.stateVer false grant))
+        (¬ decisionOpenOn s.stateVer s.decisions ∨ ¬ hasGrant s false grant))
   | .authorizedClose =>
       (s.remoteClosed = true ∧ ¬ hasUncertainCloseOn s.stateVer s.decisions ∧
         ¬ hasDecisionOn s.stateVer 3 s.decisions ∧ ¬ hasDecisionOn s.stateVer 4 s.decisions) ∨
       (s.remoteClosed = false ∧ ¬ hasUncertainCloseOn s.stateVer s.decisions ∧
         ¬ hasDecisionOn s.stateVer 3 s.decisions ∧ ¬ hasDecisionOn s.stateVer 4 s.decisions ∧
-        (¬ decisionOpenOn s.stateVer s.decisions ∨ ¬ hasGrant s.stateVer true grant))
+        (¬ decisionOpenOn s.stateVer s.decisions ∨ ¬ hasGrant s true grant))
   | .remoteAlreadyClosed => s.remoteClosed = false
 
 /-- Once an accepted-but-invisible publication comment becomes visible,
@@ -59,8 +65,8 @@ theorem reveal_and_inspect_settles_post {p : Params} {author : Nat} {body : Stri
       t.remoteClosed = s.remoteClosed ∧
       t.decisions = s.decisions.map (IssueDecisionProgress.reconcile p (currentObs s)) ∧
       t.providerPosts = s.providerPosts ∧
-      t.persisted = some ⟨t.rev, t.priorRecords, t.record, t.decisions⟩ ∧
-      durableReadBack p t = some ⟨t.rev, t.priorRecords, t.record, t.decisions⟩ := by
+      t.persisted = some ⟨t.rev, t.workSet, t.priorRecords, t.record, t.decisions⟩ ∧
+      durableReadBack p t = some ⟨t.rev, t.workSet, t.priorRecords, t.record, t.decisions⟩ := by
   have fromVis : ∀ u : Sys, u.record = s.record → u.rev = s.rev → u.workVer = s.workVer →
       u.stateVer = s.stateVer → u.existingComments = s.existingComments →
       u.remoteClosed = s.remoteClosed → u.closePending = s.closePending →
@@ -72,8 +78,8 @@ theorem reveal_and_inspect_settles_post {p : Params} {author : Nat} {body : Stri
         t.remoteClosed = s.remoteClosed ∧
         t.decisions = s.decisions.map (IssueDecisionProgress.reconcile p (currentObs s)) ∧
         t.providerPosts = s.providerPosts ∧
-        t.persisted = some ⟨t.rev, t.priorRecords, t.record, t.decisions⟩ ∧
-        durableReadBack p t = some ⟨t.rev, t.priorRecords, t.record, t.decisions⟩ := by
+        t.persisted = some ⟨t.rev, t.workSet, t.priorRecords, t.record, t.decisions⟩ ∧
+        durableReadBack p t = some ⟨t.rev, t.workSet, t.priorRecords, t.record, t.decisions⟩ := by
     intro u hrecU hrevU hwkU hsvU hexU hrcU hcpU hdsU hppCnt hvis
     let r1 : IssueResult.Rq := { u.record with iid := true, cw := u.workVer }
     have hread : step IssueResult.M p (IssueResult.enc u.record)
@@ -95,7 +101,7 @@ theorem reveal_and_inspect_settles_post {p : Params} {author : Nat} {body : Stri
       { u with
         rev := u.rev + 1, record := r2,
         decisions := u.decisions.map (IssueDecisionProgress.reconcile p (currentObs u)),
-        persisted := commitStore (u.rev + 1) u.priorRecords r2
+        persisted := commitStore (u.rev + 1) u.workSet u.priorRecords r2
           (u.decisions.map (IssueDecisionProgress.reconcile p (currentObs u))),
         postPending := none,
         closePending :=
@@ -130,7 +136,7 @@ theorem reveal_and_inspect_settles_close {p : Params} {author : Nat} {body : Str
     ∃ t, Path (ClientStep p author body grant) s t ∧
       satisfies .authorizedClose t ∧
       t.providerCloses = s.providerCloses ∧
-      durableReadBack p t = some ⟨t.rev, t.priorRecords, t.record, t.decisions⟩ := by
+      durableReadBack p t = some ⟨t.rev, t.workSet, t.priorRecords, t.record, t.decisions⟩ := by
   let s1 := { s with closePending := some .visible }
   have h1 : ClientStep p author body grant s s1 := ClientStep.providerRevealClose hcp
   let r1 : IssueResult.Rq := { s.record with iid := true, cw := s.workVer }
@@ -144,7 +150,7 @@ theorem reveal_and_inspect_settles_close {p : Params} {author : Nat} {body : Str
   let t : Sys :=
     { s1 with
       rev := s1.rev + 1, record := r1, decisions := ds',
-      persisted := commitStore (s1.rev + 1) s1.priorRecords r1 ds',
+      persisted := commitStore (s1.rev + 1) s1.workSet s1.priorRecords r1 ds',
       postPending := if r1.st = 2 then none else s1.postPending, closePending := none }
   have h2 : ClientStep p author body grant s1 t :=
     ClientStep.inspect (r2 := r1) hread (by simp [hnst1]) hsave (by dsimp [t, ds']; simp [hvis1])
@@ -164,36 +170,35 @@ theorem decide_from_published_open {p : Params} {author : Nat} {body : String}
     (hpub : s.record.st = 2 ∨ s.record.st = 3) (hfull : s.record.full = true)
     (hunc0 : s.record.unc = 0) (hvis : visibleRemoteClosed s = false)
     (hopenDec : decisionOpenOn s.stateVer s.decisions)
-    (hroom : HasRoom 3 p s) (yes : Bool) (hgr : hasGrant s.stateVer yes grant) :
+    (hroom : HasRoom 3 p s) (yes : Bool) (hgr : hasGrant s yes grant) :
     ∃ t, Path (ClientStep p author body grant) s t ∧
       satisfies (if yes then .authorizedClose else .declined) t ∧
       t.providerCloses = s.providerCloses + (if yes then 1 else 0) ∧
-      durableReadBack p t = some ⟨t.rev, t.priorRecords, t.record, t.decisions⟩ := by
-  obtain ⟨g, hgeq, hgVer, hgYes, hgRec, hgRef⟩ := hgr
+      durableReadBack p t = some ⟨t.rev, t.workSet, t.priorRecords, t.record, t.decisions⟩ := by
+  obtain ⟨g, hgeq, hgVer, hgYes, hgRef, hgFresh, hgScan⟩ := hgr
   have fromCurrent : ∀ u : Sys,
       (u.record.st = 2 ∨ u.record.st = 3) → u.record.full = true → u.record.unc = 0 →
       u.record.wk = u.workVer → visibleRemoteClosed u = false →
-      decisionOpenOn u.stateVer u.decisions → u.stateVer = s.stateVer → HasRoom 2 p u →
+      decisionOpenOn u.stateVer u.decisions → u.stateVer = s.stateVer →
+      u.decisions = s.decisions → HasRoom 2 p u →
       ∃ t, Path (ClientStep p author body grant) u t ∧
         satisfies (if yes then .authorizedClose else .declined) t ∧
         t.providerCloses = u.providerCloses + (if yes then 1 else 0) ∧
-        durableReadBack p t = some ⟨t.rev, t.priorRecords, t.record, t.decisions⟩ := by
-    intro u hpubU hfullU hunc0U hwkU hvisU hopenU hsvU hroomU
+        durableReadBack p t = some ⟨t.rev, t.workSet, t.priorRecords, t.record, t.decisions⟩ := by
+    intro u hpubU hfullU hunc0U hwkU hvisU hopenU hsvU hdsU hroomU
     let rRead : IssueResult.Rq := { u.record with iid := true, cw := u.workVer }
     have hread : step IssueResult.M p (IssueResult.enc u.record)
         ⟨"read", [boolV true, boolV true, natV u.workVer]⟩ = some (IssueResult.enc rRead) :=
       read_ok hroomU.2.2.2.2.2.1 (by have := hroomU.2.2.2.2.1; omega)
-    let q : IssueDecisionProgress.Request := ⟨(currentObs u).token, yes, g.reference, true⟩
+    let q : IssueDecisionProgress.Request := ⟨(currentObs u).token, yes, g.reference, g.reconsider⟩
     have hdg : decide (rRead.wk = u.workVer) = true := by simp [rRead, hwkU]
     have hprior : ∀ d ∈ IssueDecisionProgress.current (currentObs u) u.decisions,
-        IssueResultDecision.cls d true (!yes) = 0 := by
+        IssueResultDecision.cls d g.reconsider (!yes) = 0 := by
       intro d hd
-      unfold IssueDecisionProgress.current at hd
-      obtain ⟨e, heF, rfl⟩ := List.mem_map.mp hd
-      obtain ⟨he, hveq⟩ := List.mem_filter.mp heF
-      rcases hopenU e he (of_decide_eq_true hveq) with h1 | h6
-      · rw [h1]; cases yes <;> decide
-      · rw [h6]; cases yes <;> decide
+      apply hgScan d
+      dsimp only [IssueDecisionProgress.current, currentObs] at hd ⊢
+      rw [hsvU, hdsU] at hd
+      exact hd
     have h1id : 1 ≤ p "maxId" := by have := hroomU.2.2.2.2.2.2.1; omega
     have hnd : rRead.nd + 1 ≤ p "maxN" := by have := hroomU.2.1; dsimp [rRead]; omega
     have hauth0 := IssueDecisionProgress.fresh_decision_appends p rRead (currentObs u) u.decisions q 1
@@ -213,10 +218,10 @@ theorem decide_from_published_open {p : Params} {author : Nat} {body : String}
         { u with
           rev := u.rev + 1, record := { rRead with nd := rRead.nd + 1 },
           decisions := u.decisions ++ [IssueDecisionProgress.freshEntry (currentObs u) q],
-          persisted := commitStore (u.rev + 1) u.priorRecords { rRead with nd := rRead.nd + 1 }
+          persisted := commitStore (u.rev + 1) u.workSet u.priorRecords { rRead with nd := rRead.nd + 1 }
             (u.decisions ++ [IssueDecisionProgress.freshEntry (currentObs u) q]) }
       have hstep : ClientStep p author body grant u t :=
-        ClientStep.decideNo hgeq rfl hgYes rfl hgRec (hgVer.trans hsvU.symm) hread hauth hsd hsave1 rfl
+        ClientStep.decideNo hgeq rfl hgYes rfl rfl (hgVer.trans hsvU.symm) hread hauth hsd hsave1 rfl
       refine ⟨t, .single hstep, ?_, by simp [t], durableReadBack_of_persisted p t _ rfl (Nat.succ_pos _)⟩
       refine ⟨Nat.succ_pos _, hpubU, hunc0U, hvisU, ?_, ?_⟩
       · rintro ⟨e, he, hveq, hst2⟩
@@ -237,16 +242,17 @@ theorem decide_from_published_open {p : Params} {author : Nat} {body : String}
         { u with
           rev := u.rev + 2, record := { rRead with nd := rRead.nd + 1 },
           decisions := u.decisions ++ [entDone],
-          persisted := commitStore (u.rev + 2) u.priorRecords { rRead with nd := rRead.nd + 1 }
+          persisted := commitStore (u.rev + 2) u.workSet u.priorRecords { rRead with nd := rRead.nd + 1 }
             (u.decisions ++ [entDone]),
           remoteClosed := true, closePending := none, providerCloses := u.providerCloses + 1 }
       have hstep : ClientStep p author body grant u t :=
-        ClientStep.decideYesClose hgeq rfl hgYes rfl hgRec (hgVer.trans hsvU.symm)
+        ClientStep.decideYesClose hgeq rfl hgYes rfl rfl (hgVer.trans hsvU.symm)
+          (by rw [hsvU, hdsU]; exact hgFresh rfl)
           hread hauth hsd hsave1 hdone hsave2 rfl
       refine ⟨t, .single hstep, ?_, rfl, durableReadBack_of_persisted p t _ rfl (by dsimp [t]; omega)⟩
       exact ⟨by dsimp [t]; omega, hpubU, hunc0U, rfl, rfl, .inl ⟨entDone, by simp [t], rfl, rfl⟩⟩
   by_cases hwk : s.record.wk = s.workVer
-  · exact fromCurrent s hpub hfull hunc0 hwk hvis hopenDec rfl
+  · exact fromCurrent s hpub hfull hunc0 hwk hvis hopenDec rfl rfl
       ⟨by have := hroom.1; omega, hroom.2.1, hroom.2.2.1, hroom.2.2.2.1,
         hroom.2.2.2.2.1, hroom.2.2.2.2.2.1, hroom.2.2.2.2.2.2.1, hroom.2.2.2.2.2.2.2⟩
   · let rRead : IssueResult.Rq := { s.record with iid := true, cw := s.workVer }
@@ -259,9 +265,9 @@ theorem decide_from_published_open {p : Params} {author : Nat} {body : String}
       simp [rRead, rRe, hunc0, hpub]
     have hsave : saveRev p s.rev := saveRev_of_le (by have := hroom.1; omega)
     let sRe : Sys :=
-      { s with rev := s.rev + 1, record := rRe, persisted := commitStore (s.rev + 1) s.priorRecords rRe s.decisions }
+      { s with rev := s.rev + 1, record := rRe, persisted := commitStore (s.rev + 1) s.workSet s.priorRecords rRe s.decisions }
     have hstepRe : ClientStep p author body grant s sRe := ClientStep.reassess hread hre hsave rfl
-    obtain ⟨t, ht, hsat, hcl, hrb⟩ := fromCurrent sRe hpub hfull hunc0 rfl hvis hopenDec rfl
+    obtain ⟨t, ht, hsat, hcl, hrb⟩ := fromCurrent sRe hpub hfull hunc0 rfl hvis hopenDec rfl rfl
       ⟨by have := hroom.1; dsimp [sRe]; omega, hroom.2.1, hroom.2.2.1, hroom.2.2.2.1,
         hroom.2.2.2.2.1, hroom.2.2.2.2.2.1, hroom.2.2.2.2.2.2.1, hroom.2.2.2.2.2.2.2⟩
     exact ⟨t, .cons hstepRe ht, hsat, hcl, hrb⟩
@@ -279,7 +285,7 @@ theorem authorized_progress_from_clean {p : Params} {author : Nat} {body : Strin
     (hinputs : ¬ MissingInput p author body goal grant s) :
     ∃ t, Path (ClientStep p author body grant) s t ∧
       satisfies goal t ∧
-      durableReadBack p t = some ⟨t.rev, t.priorRecords, t.record, t.decisions⟩ := by
+      durableReadBack p t = some ⟨t.rev, t.workSet, t.priorRecords, t.record, t.decisions⟩ := by
   let rRead : IssueResult.Rq := { s.record with iid := true, cw := s.workVer }
   have hread : step IssueResult.M p (IssueResult.enc s.record)
       ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead) :=
@@ -305,7 +311,7 @@ theorem authorized_progress_from_clean {p : Params} {author : Nat} {body : Strin
   let sPub : Sys :=
     { s with
       rev := s.rev + 2, record := rPub,
-      persisted := commitStore (s.rev + 2) s.priorRecords rPub s.decisions,
+      persisted := commitStore (s.rev + 2) s.workSet s.priorRecords rPub s.decisions,
       postPending := none, providerPosts := s.providerPosts + 1 }
   have hstepPub : ClientStep p author body grant s sPub :=
     ClientStep.applyPublish hread hint hsave1 (by decide)
@@ -334,7 +340,7 @@ theorem authorized_progress_from_clean {p : Params} {author : Nat} {body : Strin
     let sEq : Sys :=
       { s with
         rev := s.rev + 1, record := rEq,
-        persisted := commitStore (s.rev + 1) s.priorRecords rEq s.decisions,
+        persisted := commitStore (s.rev + 1) s.workSet s.priorRecords rEq s.decisions,
         postPending := none }
     have hstepEq : ClientStep p author body grant s sEq :=
       ClientStep.applyEquivalent hread ⟨c, hcVis, rfl, hcPos⟩ heq hsave1 rfl
@@ -356,10 +362,13 @@ theorem authorized_progress_from_clean {p : Params} {author : Nat} {body : Strin
         durableReadBack_of_persisted p sPub _ rfl (by dsimp [sPub]; omega)⟩
     · have hdopen : decisionOpenOn s.stateVer s.decisions :=
         Classical.byContradiction fun hno => hinputs (.inr ⟨hdecl, .inl hno⟩)
-      have hgr : hasGrant s.stateVer false grant :=
+      have hgr : hasGrant s false grant :=
         Classical.byContradiction fun hno => hinputs (.inr ⟨hdecl, .inr hno⟩)
+      have hgrPub : hasGrant sPub false grant := by
+        obtain ⟨g, h1, h2, h3, h4, h5, h6⟩ := hgr
+        exact ⟨g, h1, h2, h3, h4, h5, fun d hd => h6 d hd⟩
       obtain ⟨t, ht, hsat, _, hrb⟩ := decide_from_published_open (.inl rfl) rfl rfl
-        hvisPub hdopen hroomPub false hgr
+        hvisPub hdopen hroomPub false hgrPub
       exact ⟨t, .cons hstepPub ht, hsat, hrb⟩
   | authorizedClose =>
     unfold MissingInput at hinputs
@@ -388,7 +397,7 @@ theorem authorized_progress_from_clean {p : Params} {author : Nat} {body : Strin
         let t : Sys :=
           { sPub with
             rev := sPub.rev + 1, record := r1, decisions := ds',
-            persisted := commitStore (sPub.rev + 1) sPub.priorRecords r1 ds',
+            persisted := commitStore (sPub.rev + 1) sPub.workSet sPub.priorRecords r1 ds',
             postPending := none, closePending := none }
         have hstepInsp : ClientStep p author body grant sPub t :=
           ClientStep.inspect (r2 := r1) hread2 (by simp [r1, sPub, rPub]) (saveRev_of_le (by have := hroomPub.1; omega))
@@ -402,13 +411,16 @@ theorem authorized_progress_from_clean {p : Params} {author : Nat} {body : Strin
         have hdopen : decisionOpenOn s.stateVer s.decisions := hopenD hrc
         have hnoUnc : ¬ hasUncertainCloseOn s.stateVer s.decisions := by
           rintro ⟨e, he, hv, h2⟩; rcases hdopen e he hv with ha | hb <;> omega
-        have hgr : hasGrant s.stateVer true grant :=
+        have hgr : hasGrant s true grant :=
           Classical.byContradiction fun hno => hinputs (.inr ⟨hrc, hnoUnc, fun h3 => hcl (.inl h3), fun h4 => hcl (.inr h4), .inr hno⟩)
+        have hgrPub : hasGrant sPub true grant := by
+          obtain ⟨g, h1, h2, h3, h4, h5, h6⟩ := hgr
+          exact ⟨g, h1, h2, h3, h4, h5, fun d hd => h6 d hd⟩
         have hvisPub : visibleRemoteClosed sPub = false := by
           have : visibleRemoteClosed sPub = visibleRemoteClosed s := rfl
           rw [this, hvis, hrc]
         obtain ⟨t, ht, hsat, _, hrb⟩ := decide_from_published_open (.inl rfl) rfl rfl
-          hvisPub hdopen hroomPub true hgr
+          hvisPub hdopen hroomPub true hgrPub
         exact ⟨t, .cons hstepPub ht, hsat, hrb⟩
   | remoteAlreadyClosed =>
     unfold MissingInput at hinputs
@@ -443,7 +455,7 @@ theorem reachable_prefix_classified_progress {p : Params} {author : Nat} {body :
       t.workVer = s.workVer ∧
       t.stateVer = s.stateVer ∧
       satisfies goal t ∧
-      durableReadBack p t = some ⟨t.rev, t.priorRecords, t.record, t.decisions⟩ ∧
+      durableReadBack p t = some ⟨t.rev, t.workSet, t.priorRecords, t.record, t.decisions⟩ ∧
       s.decisions.map IssueDecisionProgress.Entry.consent <+: t.decisions.map IssueDecisionProgress.Entry.consent ∧
       s.priorRecords <+: t.priorRecords := by
   have inv : SysInv p body s := reachable_sys_inv hreach
@@ -453,7 +465,7 @@ theorem reachable_prefix_classified_progress {p : Params} {author : Nat} {body :
       MissingInput p author body goal grant u ∨
       ∃ t, Path (ClientStep p author body grant) u t ∧
         satisfies goal t ∧
-        durableReadBack p t = some ⟨t.rev, t.priorRecords, t.record, t.decisions⟩ := by
+        durableReadBack p t = some ⟨t.rev, t.workSet, t.priorRecords, t.record, t.decisions⟩ := by
     intro u invU hpubU hroomU
     obtain ⟨hunc0, hcpos, hfull, hrevPos, hpersU⟩ := invU.pubFacts hpubU
     cases goal with
@@ -479,7 +491,7 @@ theorem reachable_prefix_classified_progress {p : Params} {author : Nat} {body :
               rintro ⟨e, he, hveq, hst2⟩; rcases hdopen e he hveq with h1 | h6 <;> omega
             exact .inr (.inr ⟨u, .nil u, ⟨hrevPos, hpubU, hunc0, hvis, hnoUnc, hdecl⟩,
               durableReadBack_of_persisted p u _ hpersU hrevPos⟩)
-          · by_cases hgr : hasGrant u.stateVer false grant
+          · by_cases hgr : hasGrant u false grant
             · obtain ⟨t, ht, hsat, _, hrb⟩ := decide_from_published_open hpubU hfull hunc0 hvis hdopen
                 ⟨by have := hroomU.1; omega, hroomU.2.1, hroomU.2.2.1, hroomU.2.2.2.1,
                   hroomU.2.2.2.2.1, hroomU.2.2.2.2.2.1, hroomU.2.2.2.2.2.2.1, hroomU.2.2.2.2.2.2.2⟩
@@ -501,7 +513,7 @@ theorem reachable_prefix_classified_progress {p : Params} {author : Nat} {body :
             rintro ⟨e, he, hveq, hst3⟩; rcases hdopen e he hveq with h1 | h6 <;> omega
           have hno4 : ¬ hasDecisionOn u.stateVer 4 u.decisions := by
             rintro ⟨e, he, hveq, hst4⟩; rcases hdopen e he hveq with h1 | h6 <;> omega
-          by_cases hgr : hasGrant u.stateVer true grant
+          by_cases hgr : hasGrant u true grant
           · obtain ⟨t, ht, hsat, _, hrb⟩ := decide_from_published_open hpubU hfull hunc0 hvis hdopen
               ⟨by have := hroomU.1; omega, hroomU.2.1, hroomU.2.2.1, hroomU.2.2.2.1,
                 hroomU.2.2.2.2.1, hroomU.2.2.2.2.2.1, hroomU.2.2.2.2.2.2.1, hroomU.2.2.2.2.2.2.2⟩
@@ -528,7 +540,7 @@ theorem reachable_prefix_classified_progress {p : Params} {author : Nat} {body :
               let t : Sys :=
                 { u with
                   rev := u.rev + 1, record := r1, decisions := ds',
-                  persisted := commitStore (u.rev + 1) u.priorRecords r1 ds',
+                  persisted := commitStore (u.rev + 1) u.workSet u.priorRecords r1 ds',
                   postPending := if r1.st = 2 then none else u.postPending, closePending := none }
               have hstep : ClientStep p author body grant u t :=
                 ClientStep.inspect (r2 := r1) hread (by simp [hnst1]) (saveRev_of_le (by have := hroomU.1; omega))
@@ -551,16 +563,16 @@ theorem reachable_prefix_classified_progress {p : Params} {author : Nat} {body :
         · exact .inr (.inr ⟨u, .nil u, ⟨hrevPos, hpubU, hunc0, hrc, hvis⟩,
             durableReadBack_of_persisted p u _ hpersU hrevPos⟩)
   have wrap : ∀ {t : Sys}, Path (ClientStep p author body grant) s t → satisfies goal t →
-      durableReadBack p t = some ⟨t.rev, t.priorRecords, t.record, t.decisions⟩ →
+      durableReadBack p t = some ⟨t.rev, t.workSet, t.priorRecords, t.record, t.decisions⟩ →
       ∃ t', Path (ClientStep p author body grant) s t' ∧
         t'.workVer = s.workVer ∧ t'.stateVer = s.stateVer ∧
         satisfies goal t' ∧
-        durableReadBack p t' = some ⟨t'.rev, t'.priorRecords, t'.record, t'.decisions⟩ ∧
+        durableReadBack p t' = some ⟨t'.rev, t'.workSet, t'.priorRecords, t'.record, t'.decisions⟩ ∧
         s.decisions.map IssueDecisionProgress.Entry.consent <+: t'.decisions.map IssueDecisionProgress.Entry.consent ∧
         s.priorRecords <+: t'.priorRecords := by
     intro t ht hsat hrb
     obtain ⟨hpresC, hpresP, _⟩ := path_preserves_consents_and_rev (Path.map ClientStep.toStep ht)
-    obtain ⟨hwk, hsv, _⟩ := clientPath_preserves_versions ht
+    obtain ⟨hwk, hsv, _, _⟩ := clientPath_preserves_versions ht
     exact ⟨t, ht, hwk, hsv, hsat, hrb, hpresC, hpresP⟩
   rcases inv.stBound with h0 | h1 | h2 | h3 | h4
   · -- st = 0 (clean)
@@ -588,7 +600,8 @@ theorem reachable_prefix_classified_progress {p : Params} {author : Nat} {body :
           · let s1 := { s with closePending := some .visible }
             have hrevStep : ClientStep p author body grant s s1 := ClientStep.providerRevealClose hacc
             have hmiss1 : ¬ MissingInput p author body goal grant s1 := by
-              intro hm; apply hmiss; cases goal <;> simpa [MissingInput, s1, visibleListing] using hm
+              intro hm; apply hmiss
+              cases goal <;> (dsimp only [MissingInput, hasGrant, IssueDecisionProgress.current, currentObs, s1, visibleListing] at hm ⊢; exact hm)
             obtain ⟨t, ht, hsat, hrb⟩ := authorized_progress_from_clean (s := s1) (.inl h0) hunc0
               (by simp [visibleRemoteClosed, s1, hrc]) (fun h => by dsimp [s1] at h; rw [hrc] at h; cases h)
               ⟨by have := hroom.1; dsimp [s1]; omega, hroom.2.1, hroom.2.2.1, hroom.2.2.2.1,
@@ -614,7 +627,7 @@ theorem reachable_prefix_classified_progress {p : Params} {author : Nat} {body :
               ⟨by have := hroom.1; omega, hroom.2.1, hroom.2.2.1, hroom.2.2.2.1,
                 hroom.2.2.2.2.1, hroom.2.2.2.2.2.1, hroom.2.2.2.2.2.2.1, hroom.2.2.2.2.2.2.2⟩
           have inv2 : SysInv p body s2 := reachable_sys_inv (hreach.append (Path.map ClientStep.toStep hs2))
-          obtain ⟨hwk2, hsv2, _⟩ := clientPath_preserves_versions hs2
+          obtain ⟨hwk2, hsv2, _, _⟩ := clientPath_preserves_versions hs2
           have hroom2 : HasRoom 5 p s2 :=
             ⟨by have := hroom.1; omega, by have := hroom.2.1; omega, by have := hroom.2.2.1; omega,
               by rw [hunc2]; exact Nat.zero_le _, by rw [hwk2]; exact hroom.2.2.2.2.1,
@@ -645,11 +658,59 @@ theorem reachable_prefix_classified_progress {p : Params} {author : Nat} {body :
             | publishedOnly => simp [MissingInput, hst2] at hmiss2
             | equivalentOnly => exact absurd rfl hneEq
             | declined =>
+              have hgrPres : hasGrant s false grant → hasGrant s2 false grant := by
+                rintro ⟨g, h1, h2, h3, h4, h5, h6⟩
+                refine ⟨g, h1, by rw [hsv2]; exact h2, h3, h4, (fun hf => by cases hf), ?_⟩
+                intro d hd
+                unfold IssueDecisionProgress.current at hd
+                rw [hds2] at hd
+                obtain ⟨e, heF, rfl⟩ := List.mem_map.mp hd
+                obtain ⟨he, hveq⟩ := List.mem_filter.mp heF
+                obtain ⟨e0, he0, rfl⟩ := List.mem_map.mp he
+                have hveq0 : e0.consent.version = (currentObs s).version := by
+                  have h' := of_decide_eq_true hveq
+                  dsimp only [currentObs] at h' ⊢
+                  rw [hsv2] at h'
+                  exact h'
+                have hd0 : e0.status.val ∈ IssueDecisionProgress.current (currentObs s) s.decisions :=
+                  List.mem_map.mpr ⟨e0, List.mem_filter.mpr ⟨he0, decide_eq_true hveq0⟩, rfl⟩
+                have hcls0 := h6 e0.status.val hd0
+                rw [IssueDecisionProgress.reconcile_status]
+                have hne2 : e0.status.val ≠ 2 := by
+                  intro h2e; rw [h2e] at hcls0; cases g.reconsider <;> simp [IssueResultDecision.cls] at hcls0
+                simp only [hne2, false_and, ↓reduceIte]; exact hcls0
               rcases hmiss2 with hrcT | ⟨hno1, hnoOpen | hnoGr⟩
               · exact .inl (by rw [← hrc2]; exact hrcT)
               · exact .inr ⟨fun h1' => hno1 (hstatPres 1 (.inl rfl) h1'), .inl (fun ho => hnoOpen (hopenPres ho))⟩
-              · exact .inr ⟨fun h1' => hno1 (hstatPres 1 (.inl rfl) h1'), .inr (by rw [← hsv2]; exact hnoGr)⟩
+              · exact .inr ⟨fun h1' => hno1 (hstatPres 1 (.inl rfl) h1'), .inr (fun hgr => hnoGr (hgrPres hgr))⟩
             | authorizedClose =>
+              have hgrPres : hasGrant s true grant → hasGrant s2 true grant := by
+                rintro ⟨g, h1, h2, h3, h4, h5, h6⟩
+                refine ⟨g, h1, by rw [hsv2]; exact h2, h3, h4, ?_, ?_⟩
+                · intro _
+                  have hreEq : reusedPriorYes s2.stateVer g.reference s2.decisions = reusedPriorYes s.stateVer g.reference s.decisions := by
+                    unfold reusedPriorYes
+                    rw [hds2, hsv2, List.any_map]
+                    rfl
+                  rw [hreEq]; exact h5 rfl
+                · intro d hd
+                  unfold IssueDecisionProgress.current at hd
+                  rw [hds2] at hd
+                  obtain ⟨e, heF, rfl⟩ := List.mem_map.mp hd
+                  obtain ⟨he, hveq⟩ := List.mem_filter.mp heF
+                  obtain ⟨e0, he0, rfl⟩ := List.mem_map.mp he
+                  have hveq0 : e0.consent.version = (currentObs s).version := by
+                    have h' := of_decide_eq_true hveq
+                    dsimp only [currentObs] at h' ⊢
+                    rw [hsv2] at h'
+                    exact h'
+                  have hd0 : e0.status.val ∈ IssueDecisionProgress.current (currentObs s) s.decisions :=
+                    List.mem_map.mpr ⟨e0, List.mem_filter.mpr ⟨he0, decide_eq_true hveq0⟩, rfl⟩
+                  have hcls0 := h6 e0.status.val hd0
+                  rw [IssueDecisionProgress.reconcile_status]
+                  have hne2 : e0.status.val ≠ 2 := by
+                    intro h2e; rw [h2e] at hcls0; cases g.reconsider <;> simp [IssueResultDecision.cls] at hcls0
+                  simp only [hne2, false_and, ↓reduceIte]; exact hcls0
               have huncPres : hasUncertainCloseOn s.stateVer s.decisions →
                   hasUncertainCloseOn s2.stateVer s2.decisions ∨ hasDecisionOn s2.stateVer 4 s2.decisions := by
                 rintro ⟨e, he, hv, h2'⟩
@@ -674,7 +735,7 @@ theorem reachable_prefix_classified_progress {p : Params} {author : Nat} {body :
               · exact .inr ⟨by rw [← hrc2]; exact hrcF, fun hu => (huncPres hu).elim hnoU hno4,
                   fun h3' => hno3 (hstatPres 3 (.inr (.inl rfl)) h3'),
                   fun h4' => hno4 (hstatPres 4 (.inr (.inr rfl)) h4'),
-                  .inr (by rw [← hsv2]; exact hnoGr)⟩
+                  .inr (fun hgr => hnoGr (hgrPres hgr))⟩
             | remoteAlreadyClosed => simpa [MissingInput, hrc2] using hmiss2
           · exact .inr (.inr (.inr (wrap (hs2.append ht) hsat hrb)))
   · -- st = 2 (published)
@@ -716,7 +777,8 @@ theorem reachable_prefix_classified_progress {p : Params} {author : Nat} {body :
           · let s1 := { s with closePending := some .visible }
             have hrevStep : ClientStep p author body grant s s1 := ClientStep.providerRevealClose hacc
             have hmiss1 : ¬ MissingInput p author body goal grant s1 := by
-              intro hm; apply hmiss; cases goal <;> simpa [MissingInput, s1, visibleListing] using hm
+              intro hm; apply hmiss
+              cases goal <;> (dsimp only [MissingInput, hasGrant, IssueDecisionProgress.current, currentObs, s1, visibleListing] at hm ⊢; exact hm)
             obtain ⟨t, ht, hsat, hrb⟩ := authorized_progress_from_clean (s := s1) (.inr h4) hunc0
               (by simp [visibleRemoteClosed, s1, hrc]) (fun h => by dsimp [s1] at h; rw [hrc] at h; cases h)
               ⟨by have := hroom.1; dsimp [s1]; omega, hroom.2.1, hroom.2.2.1, hroom.2.2.2.1,
@@ -769,7 +831,7 @@ theorem equivalent_cannot_publish_without_new_version {p : Params} {author : Nat
     | decideNo _ _ _ _ _ _ hread hauth _ _ heq =>
       have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread); subst hr1
       have hrDec := authorize_record_eq hauth; subst hrDec; subst heq; exact ih hst
-    | decideYesClose _ _ _ _ _ _ hread hauth _ _ _ _ heq =>
+    | decideYesClose _ _ _ _ _ _ _ hread hauth _ _ _ _ heq =>
       have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread); subst hr1
       have hrDec := authorize_record_eq hauth; subst hrDec; subst heq; exact ih hst
 
@@ -820,7 +882,7 @@ theorem clean_without_visible_comment_cannot_be_equivalent {p : Params} {author 
       have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread); subst hr1
       have hrDec := authorize_record_eq hauth; subst hrDec; subst heq
       exact ih hclean hnovis hpost
-    | decideYesClose _ _ _ _ _ _ hread hauth _ _ _ _ heq =>
+    | decideYesClose _ _ _ _ _ _ _ hread hauth _ _ _ _ heq =>
       have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread); subst hr1
       have hrDec := authorize_record_eq hauth; subst hrDec; subst heq
       exact ih hclean hnovis hpost
@@ -844,7 +906,7 @@ theorem open_without_yes_grant_cannot_close {p : Params} {author : Nat} {body : 
     | providerRevealPost => exact ih hopen hnoYes
     | providerRevealClose => exact ih hopen hnoYes
     | decideNo _ _ _ _ _ _ _ _ _ _ heq => subst heq; exact ih hopen hnoYes
-    | decideYesClose hgr _ hgYes _ _ hgVer _ _ _ _ _ _ _ =>
+    | decideYesClose hgr _ hgYes _ _ hgVer _ _ _ _ _ _ _ _ =>
       rcases hnoYes _ hgr with hf | hne
       · rw [hgYes] at hf; cases hf
       · exact absurd hgVer hne

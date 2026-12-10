@@ -65,4 +65,8 @@ theorem result_body (nonblank withinLimit validUtf8 sanitized redacted noPrivate
   cases nonblank <;> cases withinLimit <;> cases validUtf8 <;> cases sanitized <;> cases redacted <;>
     cases noPrivateText <;> decide
 
+theorem fresh_consent (yes reusedPrior : Bool) :
+    accepts "freshConsent" [yes, reusedPrior] = (!yes || !reusedPrior) := by
+  cases yes <;> cases reusedPrior <;> decide
+
 end KanderFormal.Proofs.IssueAssessment

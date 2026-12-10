@@ -14,18 +14,18 @@ import (
 // Two independent holders use one required review, a shared final integration,
 // and a separate wrap-up authorization for each member.
 func TestNormalGroupDeliveryReachesDone(t *testing.T) {
-	testGroupProgress(t, false, false)
+	testGroupProgress(t, false, false, nil)
 }
 
 func TestGroupProgressAfterWithdrawal(t *testing.T) {
-	testGroupProgress(t, true, false)
+	testGroupProgress(t, true, false, nil)
 }
 
 func TestGroupProgressAfterReviewFix(t *testing.T) {
-	testGroupProgress(t, false, true)
+	testGroupProgress(t, false, true, nil)
 }
 
-func testGroupProgress(t *testing.T, withdraw, rework bool) {
+func testGroupProgress(t *testing.T, withdraw, rework bool, beforeWrapUp func(*coordWorld)) *coordWorld {
 	t.Helper()
 	ctx := t.Context()
 	var extra api.Task
@@ -126,6 +126,9 @@ func testGroupProgress(t *testing.T, withdraw, rework bool) {
 	if !slices.Equal(slices.Sorted(slices.Values(confirmed)), slices.Sorted(slices.Values(w.request.Request.Members))) {
 		t.Fatalf("confirmed roster: %v", confirmed)
 	}
+	if beforeWrapUp != nil {
+		beforeWrapUp(w)
+	}
 	finishGroupMembers(t, w, final)
 	if withdraw {
 		card := w.show(extra.TaskID)
@@ -135,6 +138,7 @@ func testGroupProgress(t *testing.T, withdraw, rework bool) {
 		_, err := w.coordinator.TaskIntegration(ctx, extra.TaskID)
 		expectCode(t, err, api.CodeNotFound)
 	}
+	return w
 }
 
 func withdrawWorkingMember(t *testing.T, w *coordWorld, id string, holder client.Claim) {

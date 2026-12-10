@@ -334,6 +334,46 @@ func TestIssueResultMissingLargeReportBlocksAndRestartReadsBothEnds(t *testing.T
 	}
 }
 
+func TestIssueResultReopenedRefusesOldConsentReferenceWithFreshToken(t *testing.T) {
+	f := newIssueResultFixture(t)
+	view := f.inspect(f.ctxA, f.rootA)
+	pub, err := issue.ApplyResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, resultFixtureProposal(view))
+	if err != nil || f.provider.posts != 1 {
+		t.Fatalf("publish: %+v %v", pub, err)
+	}
+	// First close on state version v1 with default Reconsider=false succeeds.
+	view = f.inspect(f.ctxA, f.rootA)
+	closed1, err := issue.DecideResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, issue.ResultDecision{
+		Token: view.Token, Version: pub.Version, Decision: "yes", UserReference: "close-consent-v1",
+	})
+	if err != nil || f.provider.closes != 1 || len(closed1.Decisions) != 1 || closed1.Decisions[0].Status != "closed" {
+		t.Fatalf("initial close: %+v %v closes=%d", closed1, err, f.provider.closes)
+	}
+	// Reopen the remote issue on a new state version and re-inspect to obtain a fresh current token.
+	f.provider.mu.Lock()
+	f.provider.value.State = "open"
+	f.provider.value.StateVersion = "v2"
+	f.provider.mu.Unlock()
+	reopenedView := f.inspect(f.ctxA, f.rootA)
+	if reopenedView.Token == view.Token {
+		t.Fatalf("expected fresh observation token after reopen: %s", reopenedView.Token)
+	}
+	// Pairing the historical yes consent reference ("close-consent-v1") with the freshly minted
+	// token for v2 MUST be refused by IssueAssessment.FreshConsent with zero additional closes.
+	if _, err := issue.DecideResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, issue.ResultDecision{
+		Token: reopenedView.Token, Version: pub.Version, Decision: "yes", UserReference: "close-consent-v1",
+	}); err == nil || !strings.Contains(err.Error(), "old close consent cannot be reused") || f.provider.closes != 1 {
+		t.Fatalf("reopened reuse of old consent reference must be refused without closing: err=%v closes=%d", err, f.provider.closes)
+	}
+	// Supplying a fresh human consent reference for v2 succeeds and closes once more.
+	closed2, err := issue.DecideResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, issue.ResultDecision{
+		Token: reopenedView.Token, Version: pub.Version, Decision: "yes", UserReference: "close-consent-v2",
+	})
+	if err != nil || f.provider.closes != 2 || len(closed2.Decisions) != 2 || closed2.Decisions[1].Status != "closed" {
+		t.Fatalf("fresh consent after reopen failed: %+v %v closes=%d", closed2, err, f.provider.closes)
+	}
+}
+
 func completeSiblingNoDelivery(t *testing.T, p *client.Project, grant api.ClaimGrant) {
 	t.Helper()
 	ctx := t.Context()

@@ -457,6 +457,10 @@ var vectorEvents = []Event{
 	ResultBody{Nonblank: true, WithinLimit: true, ValidUtf8: true, Sanitized: true, Redacted: false, NoPrivateText: true},
 	ResultBody{Nonblank: true, WithinLimit: true, ValidUtf8: true, Sanitized: true, Redacted: true, NoPrivateText: false},
 	ResultBody{Nonblank: true, WithinLimit: true, ValidUtf8: true, Sanitized: true, Redacted: true, NoPrivateText: true},
+	FreshConsent{Yes: false, ReusedPrior: false},
+	FreshConsent{Yes: false, ReusedPrior: true},
+	FreshConsent{Yes: true, ReusedPrior: false},
+	FreshConsent{Yes: true, ReusedPrior: true},
 	Comment{PositiveId: false, SameAuthor: false, SameBody: false},
 	Comment{PositiveId: false, SameAuthor: false, SameBody: true},
 	Comment{PositiveId: false, SameAuthor: true, SameBody: false},
@@ -531,6 +535,8 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("siblingInclusion", "knownSource", vectortest.Bool(ev.KnownSource), "anchorMatch", vectortest.Bool(ev.AnchorMatch), "alreadyIncluded", vectortest.Bool(ev.AlreadyIncluded))
 	case ResultBody:
 		return vectortest.Event("resultBody", "nonblank", vectortest.Bool(ev.Nonblank), "withinLimit", vectortest.Bool(ev.WithinLimit), "validUtf8", vectortest.Bool(ev.ValidUtf8), "sanitized", vectortest.Bool(ev.Sanitized), "redacted", vectortest.Bool(ev.Redacted), "noPrivateText", vectortest.Bool(ev.NoPrivateText))
+	case FreshConsent:
+		return vectortest.Event("freshConsent", "yes", vectortest.Bool(ev.Yes), "reusedPrior", vectortest.Bool(ev.ReusedPrior))
 	case Comment:
 		return vectortest.Event("comment", "positiveId", vectortest.Bool(ev.PositiveId), "sameAuthor", vectortest.Bool(ev.SameAuthor), "sameBody", vectortest.Bool(ev.SameBody))
 	}

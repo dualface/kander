@@ -44,11 +44,27 @@ structure UserGrant where
   reference : String
   deriving DecidableEq, Repr
 
+/-- Concrete member identity and delivery digest extracted from a completed
+board card. -/
+structure WorkSetMember where
+  taskID : Nat
+  deliveryDigest : Nat
+  deriving DecidableEq, Repr
+
+/-- Identity of an admitted issue work set (anchor + siblings with their task
+IDs and delivery digests), carried from board admission into the issue state
+and independent persisted store. -/
+structure WorkSetIdentity where
+  anchor : WorkSetMember
+  siblings : List WorkSetMember
+  deriving DecidableEq, Repr
+
 /-- Independent durable central server snapshot, written only when a server
 `IssueResultSave.save` transaction commits and preserved across restarts and
 refused CAS attempts. -/
 structure PersistedStore where
   rev : Nat
+  workSet : Option WorkSetIdentity
   priorRecords : List IssueResult.Rq
   record : IssueResult.Rq
   decisions : List IssueDecisionProgress.Entry
@@ -57,6 +73,7 @@ structure PersistedStore where
 remote provider, and recovery cuts. -/
 structure Sys where
   rev : Nat
+  workSet : Option WorkSetIdentity
   priorRecords : List IssueResult.Rq
   record : IssueResult.Rq
   decisions : List IssueDecisionProgress.Entry
@@ -120,10 +137,11 @@ def durableReadBack (p : Params) (s : Sys) : Option PersistedStore :=
       | some _ => some store
       | none => none
 
-/-- Initial issue-result state derived from an admitted work version `w ≥ 1`,
-before any central save or provider write (`persisted = none`, `rev = 0`). -/
-def initForWork (w : Nat) : Sys where
+/-- Initial issue-result state derived from an admitted work version `w ≥ 1`
+and concrete work-set identity `ws`, before any central save or provider write. -/
+def initForWork (w : Nat) (ws : Option WorkSetIdentity := none) : Sys where
   rev := 0
+  workSet := ws
   priorRecords := []
   record := IssueProviderObservation.freshRecord
   decisions := []
@@ -192,10 +210,15 @@ def updateLastDecision (p : Params) (ev : Event) :
       | none => none
   | e :: rest => (updateLastDecision p ev rest).map (e :: ·)
 
+/-- Whether `ref` was already used for a `yes` close consent on an earlier
+remote state version (mirroring `hasPriorYesReference` in `result_sync.go`). -/
+def reusedPriorYes (v : Nat) (ref : String) (ds : List IssueDecisionProgress.Entry) : Bool :=
+  ds.any (fun e => decide (e.consent.yes = true ∧ e.consent.version ≠ versionTag v ∧ e.consent.reference = ref))
+
 /-- Helper to record a committed central save into `persisted`. -/
-def commitStore (rev : Nat) (priors : List IssueResult.Rq) (rec : IssueResult.Rq)
-    (ds : List IssueDecisionProgress.Entry) : Option PersistedStore :=
-  some ⟨rev, priors, rec, ds⟩
+def commitStore (rev : Nat) (ws : Option WorkSetIdentity) (priors : List IssueResult.Rq)
+    (rec : IssueResult.Rq) (ds : List IssueDecisionProgress.Entry) : Option PersistedStore :=
+  some ⟨rev, ws, priors, rec, ds⟩
 
 /-- Production transition relation parameterized by `checkConsentVer : Bool`.
 When `checkConsentVer = true` (`Step`), every close decision requires a fresh
@@ -217,7 +240,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
           rev := s.rev + 1
           record := r2
           decisions := s.decisions.map (IssueDecisionProgress.reconcile p (currentObs s))
-          persisted := commitStore (s.rev + 1) s.priorRecords r2
+          persisted := commitStore (s.rev + 1) s.workSet s.priorRecords r2
             (s.decisions.map (IssueDecisionProgress.reconcile p (currentObs s)))
           postPending := if r2.st = 2 then none else s.postPending
           closePending :=
@@ -242,7 +265,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
         { s with
           rev := s.rev + 2
           record := rPub
-          persisted := commitStore (s.rev + 2) s.priorRecords rPub s.decisions
+          persisted := commitStore (s.rev + 2) s.workSet s.priorRecords rPub s.decisions
           postPending := none
           providerPosts := s.providerPosts + 1 }
 
@@ -258,7 +281,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
         { s with
           rev := s.rev + 1
           record := rEq
-          persisted := commitStore (s.rev + 1) s.priorRecords rEq s.decisions
+          persisted := commitStore (s.rev + 1) s.workSet s.priorRecords rEq s.decisions
           postPending := none }
 
   | reassess {s : Sys} {rRead rRe : IssueResult.Rq}
@@ -271,7 +294,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
         { s with
           rev := s.rev + 1
           record := rRe
-          persisted := commitStore (s.rev + 1) s.priorRecords rRe s.decisions }
+          persisted := commitStore (s.rev + 1) s.workSet s.priorRecords rRe s.decisions }
 
   | providerExternalComment {s : Sys} {c : IssueProviderObservation.Comment}
       (hcid : 0 < c.id) (hbound : c.id ≤ p "maxId") (hnonce : c.body ≠ body) :
@@ -292,7 +315,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
         { s with
           rev := s.rev + 2
           record := rRej
-          persisted := commitStore (s.rev + 2) s.priorRecords rRej s.decisions
+          persisted := commitStore (s.rev + 2) s.workSet s.priorRecords rRej s.decisions
           postPending := none
           providerPosts := s.providerPosts + 1 }
 
@@ -307,7 +330,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
         { s with
           rev := s.rev + 1
           record := rInt
-          persisted := commitStore (s.rev + 1) s.priorRecords rInt s.decisions
+          persisted := commitStore (s.rev + 1) s.workSet s.priorRecords rInt s.decisions
           postPending := some .beforePost }
 
   | applyCutAcceptedInvisible {s : Sys} {rRead rInt : IssueResult.Rq} {cid : Nat}
@@ -322,7 +345,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
         { s with
           rev := s.rev + 1
           record := rInt
-          persisted := commitStore (s.rev + 1) s.priorRecords rInt s.decisions
+          persisted := commitStore (s.rev + 1) s.workSet s.priorRecords rInt s.decisions
           postPending := some (.acceptedInvisible cid)
           providerPosts := s.providerPosts + 1 }
 
@@ -347,13 +370,14 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
           rev := s.rev + 1
           record := rDec
           decisions := ds'
-          persisted := commitStore (s.rev + 1) s.priorRecords rDec ds' }
+          persisted := commitStore (s.rev + 1) s.workSet s.priorRecords rDec ds' }
 
   | decideYesClose {s : Sys} {rRead rDec : IssueResult.Rq} {q : IssueDecisionProgress.Request}
       {g : UserGrant} {dsMid dsDone : List IssueDecisionProgress.Entry}
       (hyes : q.yes = true)
       (hgYes : g.yes = true) (hgRef : g.reference = q.reference) (hgRec : g.reconsider = q.reconsider)
       (hgVer : checkConsentVer = true → g.stateVer = s.stateVer)
+      (hgFresh : checkConsentVer = true → IssueAssessment.accepts "freshConsent" [true, reusedPriorYes s.stateVer q.reference s.decisions] = true)
       (hgCap : ∀ v, maxGrantVer = some v → g.stateVer < v)
       (hread : step IssueResult.M p (IssueResult.enc s.record)
         ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead))
@@ -369,7 +393,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
           rev := s.rev + 2
           record := rDec
           decisions := dsDone
-          persisted := commitStore (s.rev + 2) s.priorRecords rDec dsDone
+          persisted := commitStore (s.rev + 2) s.workSet s.priorRecords rDec dsDone
           remoteClosed := true
           closePending := none
           providerCloses := s.providerCloses + 1 }
@@ -379,6 +403,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
       (hyes : q.yes = true)
       (hgYes : g.yes = true) (hgRef : g.reference = q.reference) (hgRec : g.reconsider = q.reconsider)
       (hgVer : checkConsentVer = true → g.stateVer = s.stateVer)
+      (hgFresh : checkConsentVer = true → IssueAssessment.accepts "freshConsent" [true, reusedPriorYes s.stateVer q.reference s.decisions] = true)
       (hgCap : ∀ v, maxGrantVer = some v → g.stateVer < v)
       (hread : step IssueResult.M p (IssueResult.enc s.record)
         ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead))
@@ -396,7 +421,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
           rev := s.rev + 2
           record := rFail
           decisions := dsRej
-          persisted := commitStore (s.rev + 2) s.priorRecords rFail dsRej
+          persisted := commitStore (s.rev + 2) s.workSet s.priorRecords rFail dsRej
           providerCloses := s.providerCloses + 1 }
 
   | decideYesCutBeforeClose {s : Sys} {rRead rDec : IssueResult.Rq} {q : IssueDecisionProgress.Request}
@@ -404,6 +429,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
       (hyes : q.yes = true)
       (hgYes : g.yes = true) (hgRef : g.reference = q.reference) (hgRec : g.reconsider = q.reconsider)
       (hgVer : checkConsentVer = true → g.stateVer = s.stateVer)
+      (hgFresh : checkConsentVer = true → IssueAssessment.accepts "freshConsent" [true, reusedPriorYes s.stateVer q.reference s.decisions] = true)
       (hgCap : ∀ v, maxGrantVer = some v → g.stateVer < v)
       (hread : step IssueResult.M p (IssueResult.enc s.record)
         ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead))
@@ -417,7 +443,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
           rev := s.rev + 1
           record := rDec
           decisions := dsMid
-          persisted := commitStore (s.rev + 1) s.priorRecords rDec dsMid
+          persisted := commitStore (s.rev + 1) s.workSet s.priorRecords rDec dsMid
           closePending := some .beforeClose }
 
   | decideYesCutAcceptedInvisible {s : Sys} {rRead rDec : IssueResult.Rq} {q : IssueDecisionProgress.Request}
@@ -425,6 +451,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
       (hyes : q.yes = true)
       (hgYes : g.yes = true) (hgRef : g.reference = q.reference) (hgRec : g.reconsider = q.reconsider)
       (hgVer : checkConsentVer = true → g.stateVer = s.stateVer)
+      (hgFresh : checkConsentVer = true → IssueAssessment.accepts "freshConsent" [true, reusedPriorYes s.stateVer q.reference s.decisions] = true)
       (hgCap : ∀ v, maxGrantVer = some v → g.stateVer < v)
       (hread : step IssueResult.M p (IssueResult.enc s.record)
         ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead))
@@ -438,7 +465,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
           rev := s.rev + 1
           record := rDec
           decisions := dsMid
-          persisted := commitStore (s.rev + 1) s.priorRecords rDec dsMid
+          persisted := commitStore (s.rev + 1) s.workSet s.priorRecords rDec dsMid
           remoteClosed := true
           closePending := some .acceptedInvisible
           providerCloses := s.providerCloses + 1 }
@@ -507,7 +534,7 @@ inductive ClientStep (p : Params) (author : Nat) (body : String) (grant : Option
           rev := s.rev + 1
           record := r2
           decisions := s.decisions.map (IssueDecisionProgress.reconcile p (currentObs s))
-          persisted := commitStore (s.rev + 1) s.priorRecords r2
+          persisted := commitStore (s.rev + 1) s.workSet s.priorRecords r2
             (s.decisions.map (IssueDecisionProgress.reconcile p (currentObs s)))
           postPending := if r2.st = 2 then none else s.postPending
           closePending :=
@@ -529,7 +556,7 @@ inductive ClientStep (p : Params) (author : Nat) (body : String) (grant : Option
       (hsave2 : saveRev p (s.rev + 1))
       (heq : s' = { s with
           rev := s.rev + 2, record := rPub,
-          persisted := commitStore (s.rev + 2) s.priorRecords rPub s.decisions,
+          persisted := commitStore (s.rev + 2) s.workSet s.priorRecords rPub s.decisions,
           postPending := none, providerPosts := s.providerPosts + 1 }) :
       ClientStep p author body grant s s'
   | applyEquivalent {s s' : Sys} {rRead rEq : IssueResult.Rq} {cid : Nat}
@@ -542,7 +569,7 @@ inductive ClientStep (p : Params) (author : Nat) (body : String) (grant : Option
       (hsave : saveRev p s.rev)
       (heq : s' = { s with
           rev := s.rev + 1, record := rEq,
-          persisted := commitStore (s.rev + 1) s.priorRecords rEq s.decisions,
+          persisted := commitStore (s.rev + 1) s.workSet s.priorRecords rEq s.decisions,
           postPending := none }) :
       ClientStep p author body grant s s'
   | reassess {s s' : Sys} {rRead rRe : IssueResult.Rq}
@@ -552,7 +579,7 @@ inductive ClientStep (p : Params) (author : Nat) (body : String) (grant : Option
       (hsave : saveRev p s.rev)
       (heq : s' = { s with
           rev := s.rev + 1, record := rRe,
-          persisted := commitStore (s.rev + 1) s.priorRecords rRe s.decisions }) :
+          persisted := commitStore (s.rev + 1) s.workSet s.priorRecords rRe s.decisions }) :
       ClientStep p author body grant s s'
   | providerRevealPost {s : Sys} {cid : Nat}
       (hp : s.postPending = some (.acceptedInvisible cid)) :
@@ -574,13 +601,14 @@ inductive ClientStep (p : Params) (author : Nat) (body : String) (grant : Option
       (hsave : saveRev p s.rev)
       (heq : s' = { s with
           rev := s.rev + 1, record := rDec, decisions := ds',
-          persisted := commitStore (s.rev + 1) s.priorRecords rDec ds' }) :
+          persisted := commitStore (s.rev + 1) s.workSet s.priorRecords rDec ds' }) :
       ClientStep p author body grant s s'
   | decideYesClose {s s' : Sys} {rRead rDec : IssueResult.Rq} {q : IssueDecisionProgress.Request}
       {g : UserGrant} {dsMid dsDone : List IssueDecisionProgress.Entry}
       (hgrant : grant = some g)
       (hyes : q.yes = true) (hgYes : g.yes = true) (hgRef : g.reference = q.reference)
       (hgRec : g.reconsider = q.reconsider) (hgVer : g.stateVer = s.stateVer)
+      (hgFresh : IssueAssessment.accepts "freshConsent" [true, reusedPriorYes s.stateVer q.reference s.decisions] = true)
       (hread : step IssueResult.M p (IssueResult.enc s.record)
         ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead))
       (hauth : IssueDecisionProgress.authorize p rRead (decide (rRead.wk = s.workVer)) (currentObs s) s.decisions q 1 =
@@ -592,7 +620,7 @@ inductive ClientStep (p : Params) (author : Nat) (body : String) (grant : Option
       (hsave2 : saveRev p (s.rev + 1))
       (heq : s' = { s with
           rev := s.rev + 2, record := rDec, decisions := dsDone,
-          persisted := commitStore (s.rev + 2) s.priorRecords rDec dsDone,
+          persisted := commitStore (s.rev + 2) s.workSet s.priorRecords rDec dsDone,
           remoteClosed := true, closePending := none, providerCloses := s.providerCloses + 1 }) :
       ClientStep p author body grant s s'
 
@@ -609,21 +637,21 @@ theorem ClientStep.toStep {p : Params} {author : Nat} {body : String} {grant : O
   | providerRevealClose hc => exact StepM.providerRevealClose hc
   | decideNo _ hno hgYes hgRef hgRec hgVer hread hauth hdec hsave heq =>
     subst heq; exact StepM.decideNo hno hgYes hgRef hgRec (fun _ => hgVer) hread hauth hdec hsave
-  | decideYesClose _ hyes hgYes hgRef hgRec hgVer hread hauth hdec hsave1 hdone hsave2 heq =>
-    subst heq; exact StepM.decideYesClose hyes hgYes hgRef hgRec (fun _ => hgVer) (fun _ h => by cases h) hread hauth hdec hsave1 hdone hsave2
+  | decideYesClose _ hyes hgYes hgRef hgRec hgVer hgFresh hread hauth hdec hsave1 hdone hsave2 heq =>
+    subst heq; exact StepM.decideYesClose hyes hgYes hgRef hgRec (fun _ => hgVer) (fun _ => hgFresh) (fun _ h => by cases h) hread hauth hdec hsave1 hdone hsave2
 
 theorem ClientStep.preserves_versions {p : Params} {author : Nat} {body : String}
     {grant : Option UserGrant} {s s' : Sys} (h : ClientStep p author body grant s s') :
-    s'.workVer = s.workVer ∧ s'.stateVer = s.stateVer ∧ s'.existingComments = s.existingComments := by
+    s'.workVer = s.workVer ∧ s'.stateVer = s.stateVer ∧ s'.existingComments = s.existingComments ∧ s'.workSet = s.workSet := by
   cases h with
-  | inspect _ _ _ heq => subst heq; exact ⟨rfl, rfl, rfl⟩
-  | applyPublish _ _ _ _ _ _ _ heq => subst heq; exact ⟨rfl, rfl, rfl⟩
-  | applyEquivalent _ _ _ _ heq => subst heq; exact ⟨rfl, rfl, rfl⟩
-  | reassess _ _ _ heq => subst heq; exact ⟨rfl, rfl, rfl⟩
-  | providerRevealPost => exact ⟨rfl, rfl, rfl⟩
-  | providerRevealClose => exact ⟨rfl, rfl, rfl⟩
-  | decideNo _ _ _ _ _ _ _ _ _ _ heq => subst heq; exact ⟨rfl, rfl, rfl⟩
-  | decideYesClose _ _ _ _ _ _ _ _ _ _ _ _ heq => subst heq; exact ⟨rfl, rfl, rfl⟩
+  | inspect _ _ _ heq => subst heq; exact ⟨rfl, rfl, rfl, rfl⟩
+  | applyPublish _ _ _ _ _ _ _ heq => subst heq; exact ⟨rfl, rfl, rfl, rfl⟩
+  | applyEquivalent _ _ _ _ heq => subst heq; exact ⟨rfl, rfl, rfl, rfl⟩
+  | reassess _ _ _ heq => subst heq; exact ⟨rfl, rfl, rfl, rfl⟩
+  | providerRevealPost => exact ⟨rfl, rfl, rfl, rfl⟩
+  | providerRevealClose => exact ⟨rfl, rfl, rfl, rfl⟩
+  | decideNo _ _ _ _ _ _ _ _ _ _ heq => subst heq; exact ⟨rfl, rfl, rfl, rfl⟩
+  | decideYesClose _ _ _ _ _ _ _ _ _ _ _ _ _ heq => subst heq; exact ⟨rfl, rfl, rfl, rfl⟩
 
 inductive Path (r : Sys → Sys → Prop) : Sys → Sys → Prop
   | nil (s : Sys) : Path r s s
@@ -646,13 +674,13 @@ theorem Path.map {r1 r2 : Sys → Sys → Prop} (f : ∀ {a b}, r1 a b → r2 a 
 
 theorem clientPath_preserves_versions {p : Params} {author : Nat} {body : String}
     {grant : Option UserGrant} {s t : Sys} (h : Path (ClientStep p author body grant) s t) :
-    t.workVer = s.workVer ∧ t.stateVer = s.stateVer ∧ t.existingComments = s.existingComments := by
+    t.workVer = s.workVer ∧ t.stateVer = s.stateVer ∧ t.existingComments = s.existingComments ∧ t.workSet = s.workSet := by
   induction h with
-  | nil => exact ⟨rfl, rfl, rfl⟩
+  | nil => exact ⟨rfl, rfl, rfl, rfl⟩
   | cons e _ ih =>
-    obtain ⟨h1, h2, h3⟩ := e.preserves_versions
-    obtain ⟨ih1, ih2, ih3⟩ := ih
-    exact ⟨ih1.trans h1, ih2.trans h2, ih3.trans h3⟩
+    obtain ⟨h1, h2, h3, h4⟩ := e.preserves_versions
+    obtain ⟨ih1, ih2, ih3, ih4⟩ := ih
+    exact ⟨ih1.trans h1, ih2.trans h2, ih3.trans h3, ih4.trans h4⟩
 
 /-! ## Shared helper lemmas & monotonic history invariants -/
 
@@ -815,18 +843,18 @@ theorem step_preserves_consents_and_rev {check : Bool} {cap : Option Nat} {p : P
   | decideNo _ _ _ _ _ _ _ hdec _ =>
     obtain ⟨e, rfl, _⟩ := saveDecision_appends_consent hdec
     exact ⟨by simp [List.map_append], List.prefix_refl _, Nat.le_succ _⟩
-  | decideYesClose _ _ _ _ _ _ _ _ hdec _ hdone _ =>
+  | decideYesClose _ _ _ _ _ _ _ _ _ hdec _ hdone _ =>
     obtain ⟨e, rfl, _⟩ := saveDecision_appends_consent hdec
     rw [updateLastDecision_consents p _ hdone]
     exact ⟨by simp [List.map_append], List.prefix_refl _, by dsimp; omega⟩
-  | decideYesReject _ _ _ _ _ _ _ _ hdec _ hrej _ _ =>
+  | decideYesReject _ _ _ _ _ _ _ _ _ hdec _ hrej _ _ =>
     obtain ⟨e, rfl, _⟩ := saveDecision_appends_consent hdec
     rw [updateLastDecision_consents p _ hrej]
     exact ⟨by simp [List.map_append], List.prefix_refl _, by dsimp; omega⟩
-  | decideYesCutBeforeClose _ _ _ _ _ _ _ _ hdec _ =>
+  | decideYesCutBeforeClose _ _ _ _ _ _ _ _ _ hdec _ =>
     obtain ⟨e, rfl, _⟩ := saveDecision_appends_consent hdec
     exact ⟨by simp [List.map_append], List.prefix_refl _, Nat.le_succ _⟩
-  | decideYesCutAcceptedInvisible _ _ _ _ _ _ _ _ hdec _ =>
+  | decideYesCutAcceptedInvisible _ _ _ _ _ _ _ _ _ hdec _ =>
     obtain ⟨e, rfl, _⟩ := saveDecision_appends_consent hdec
     exact ⟨by simp [List.map_append], List.prefix_refl _, Nat.le_succ _⟩
   | providerRevealClose => exact ⟨List.prefix_refl _, List.prefix_refl _, Nat.le_refl _⟩
@@ -874,7 +902,7 @@ theorem close_requires_saved_consent {p : Params} {author : Nat} {body : String}
       obtain ⟨d', hd', hceq⟩ := List.mem_map.mp hmem
       exact ⟨d', hd', hceq ▸ hy, hceq ▸ hr⟩
     cases e with
-    | @decideYesClose _ _ _ _ _ dsDone hyes _ _ _ _ _ _ hauth hdec _ hdone _ =>
+    | @decideYesClose _ _ _ _ _ dsDone hyes _ _ _ _ _ _ _ hauth hdec _ hdone _ =>
       apply lift (path_preserves_consents_and_rev rest).1
       obtain ⟨ent, rfl, hce⟩ := saveDecision_appends_consent hdec
       have href := authorize_requires_reference hauth
@@ -883,7 +911,7 @@ theorem close_requires_saved_consent {p : Params} {author : Nat} {body : String}
         simp
       obtain ⟨d', hd', hceq⟩ := List.mem_map.mp hmem
       exact ⟨d', hd', by rw [hceq, hce, hyes], by rw [hceq, hce]; exact href⟩
-    | @decideYesReject _ _ _ _ _ _ dsRej hyes _ _ _ _ _ _ hauth hdec _ hrej _ _ =>
+    | @decideYesReject _ _ _ _ _ _ dsRej hyes _ _ _ _ _ _ _ hauth hdec _ hrej _ _ =>
       apply lift (path_preserves_consents_and_rev rest).1
       obtain ⟨ent, rfl, hce⟩ := saveDecision_appends_consent hdec
       have href := authorize_requires_reference hauth
@@ -892,7 +920,7 @@ theorem close_requires_saved_consent {p : Params} {author : Nat} {body : String}
         simp
       obtain ⟨d', hd', hceq⟩ := List.mem_map.mp hmem
       exact ⟨d', hd', by rw [hceq, hce, hyes], by rw [hceq, hce]; exact href⟩
-    | decideYesCutAcceptedInvisible hyes _ _ _ _ _ _ hauth hdec _ =>
+    | decideYesCutAcceptedInvisible hyes _ _ _ _ _ _ _ hauth hdec _ =>
       apply lift (path_preserves_consents_and_rev rest).1
       obtain ⟨ent, rfl, hce⟩ := saveDecision_appends_consent hdec
       have href := authorize_requires_reference hauth

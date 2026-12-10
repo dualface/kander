@@ -28,7 +28,7 @@ structure SysInv (p : Params) (body : String) (s : Sys) : Prop where
        (s.postPending = some (.acceptedInvisible cid) ∨ s.postPending = some (.visible cid)))
   pubFacts : (s.record.st = 2 ∨ s.record.st = 3) →
     s.record.unc = 0 ∧ s.record.cpos = true ∧ s.record.full = true ∧ 0 < s.rev ∧
-    s.persisted = some ⟨s.rev, s.priorRecords, s.record, s.decisions⟩
+    s.persisted = some ⟨s.rev, s.workSet, s.priorRecords, s.record, s.decisions⟩
   verBound : ∀ e ∈ s.decisions, ∃ v ≤ s.stateVer, e.consent.version = versionTag v
   openDecisions : s.remoteClosed = false →
     decisionOpenOn s.stateVer s.decisions ∨
@@ -435,7 +435,7 @@ theorem step_preserves_inv {p : Params} {author : Nat} {body : String} {s t : Sy
         · simp at he; subst he; exact .inl hst1
       · exact absurd hunc hnounc
     · intro hcl; rw [hopen] at hcl; cases hcl
-  | decideYesClose _ _ _ _ _ _ hread hauth hdec _ hdone _ =>
+  | decideYesClose _ _ _ _ _ _ _ hread hauth hdec _ hdone _ =>
     have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread); subst hr1
     have hrDec := authorize_record_eq hauth; subst hrDec
     obtain ⟨ent, rfl, hce, _⟩ := saveDecision_appends_entry hauth hdec
@@ -450,7 +450,7 @@ theorem step_preserves_inv {p : Params} {author : Nat} {body : String} {s t : Sy
       · simp at he0; subst he0; exact ⟨s.stateVer, Nat.le_refl _, by rw [← hceq, hce]; rfl⟩
     · intro hcl; cases hcl
     · intro _; right; rfl
-  | @decideYesReject rRead rDec rFail q _ dsMid dsRej _ _ _ _ _ _ hread hauth hdec _ hrej hfail _ =>
+  | @decideYesReject rRead rDec rFail q _ dsMid dsRej _ _ _ _ _ _ _ hread hauth hdec _ hrej hfail _ =>
     have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread); subst hr1
     have hrDec := authorize_record_eq hauth
     have hfhDec : rDec.fh ≤ p "maxId" := by rw [hrDec]; exact inv.fhBound
@@ -481,7 +481,7 @@ theorem step_preserves_inv {p : Params} {author : Nat} {body : String} {s t : Sy
         · exact .inr hst6
       · exact absurd hunc hnounc
     · intro hcl; rw [hopen] at hcl; cases hcl
-  | decideYesCutBeforeClose _ _ _ _ _ _ hread hauth hdec _ =>
+  | decideYesCutBeforeClose _ _ _ _ _ _ _ hread hauth hdec _ =>
     have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread); subst hr1
     have hrDec := authorize_record_eq hauth; subst hrDec
     obtain ⟨hopen, _⟩ := authorize_implies_open_no_unc inv hauth
@@ -494,7 +494,7 @@ theorem step_preserves_inv {p : Params} {author : Nat} {body : String} {s t : Sy
       · simp at he; subst he; exact ⟨s.stateVer, Nat.le_refl _, by rw [hce]; rfl⟩
     · intro _; right; exact ⟨rfl, ⟨ent, by simp, by rw [hce]; rfl, hst2⟩⟩
     · intro hcl; rw [hopen] at hcl; cases hcl
-  | decideYesCutAcceptedInvisible _ _ _ _ _ _ hread hauth hdec _ =>
+  | decideYesCutAcceptedInvisible _ _ _ _ _ _ _ hread hauth hdec _ =>
     have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread); subst hr1
     have hrDec := authorize_record_eq hauth; subst hrDec
     obtain ⟨ent, rfl, hce, hst2⟩ := saveDecision_appends_entry hauth hdec

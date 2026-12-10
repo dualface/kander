@@ -24,12 +24,12 @@ theorem publication_cuts_indistinguishable (author : Nat) (body : String) :
   let sBefore : Sys :=
     { init with
       rev := 1, record := IssueProviderObservation.pendingRecord,
-      persisted := commitStore 1 [] IssueProviderObservation.pendingRecord [],
+      persisted := commitStore 1 none [] IssueProviderObservation.pendingRecord [],
       postPending := some .beforePost }
   let sAccepted : Sys :=
     { init with
       rev := 1, record := IssueProviderObservation.pendingRecord,
-      persisted := commitStore 1 [] IssueProviderObservation.pendingRecord [],
+      persisted := commitStore 1 none [] IssueProviderObservation.pendingRecord [],
       postPending := some (.acceptedInvisible 1), providerPosts := 1 }
   have hsave : saveRev cutParams init.rev := saveRev_of_le (by decide)
   have h1 : Step cutParams author body init sBefore :=
@@ -63,7 +63,7 @@ theorem close_cuts_indistinguishable (author : Nat) (body : String) (ref : Strin
   let sPub : Sys :=
     { init with
       rev := 2, record := pubRec,
-      persisted := commitStore 2 [] pubRec [],
+      persisted := commitStore 2 none [] pubRec [],
       providerPosts := 1 }
   have hPub : Step cutParams author body init sPub :=
     StepM.applyPublish (rRead := IssueProviderObservation.inspectedRecord)
@@ -84,20 +84,20 @@ theorem close_cuts_indistinguishable (author : Nat) (body : String) (ref : Strin
   let cBefore : Sys :=
     { sPub with
       rev := 3, record := decRec, decisions := [entry],
-      persisted := commitStore 3 [] decRec [entry],
+      persisted := commitStore 3 none [] decRec [entry],
       closePending := some .beforeClose }
   let cAccepted : Sys :=
     { sPub with
       rev := 3, record := decRec, decisions := [entry],
-      persisted := commitStore 3 [] decRec [entry],
+      persisted := commitStore 3 none [] decRec [entry],
       remoteClosed := true,
       closePending := some .acceptedInvisible, providerCloses := 1 }
   have hc1 : Step cutParams author body sPub cBefore :=
     StepM.decideYesCutBeforeClose (rRead := pubRec) (g := ⟨1, true, false, ref⟩)
-      rfl rfl rfl rfl (fun _ => rfl) (fun _ h => by cases h) (by decide) hauth hsd (saveRev_of_le (by decide))
+      rfl rfl rfl rfl (fun _ => rfl) (fun _ => by simp [reusedPriorYes, sPub, init, initForWork]; decide) (fun _ h => by cases h) (by decide) hauth hsd (saveRev_of_le (by decide))
   have hc2 : Step cutParams author body sPub cAccepted :=
     StepM.decideYesCutAcceptedInvisible (rRead := pubRec) (g := ⟨1, true, false, ref⟩)
-      rfl rfl rfl rfl (fun _ => rfl) (fun _ h => by cases h) (by decide) hauth hsd (saveRev_of_le (by decide))
+      rfl rfl rfl rfl (fun _ => rfl) (fun _ => by simp [reusedPriorYes, sPub, init, initForWork]; decide) (fun _ h => by cases h) (by decide) hauth hsd (saveRev_of_le (by decide))
   have hobs : observe author body cBefore = observe author body cAccepted := rfl
   refine ⟨cBefore, cAccepted, .cons hPub (.single hc1), .cons hPub (.single hc2), hobs, rfl, rfl, ?_⟩
   intro retry h
@@ -216,16 +216,16 @@ theorem permanent_pub_uncertainty_safe_and_unreachable {p : Params} {author : Na
     | decideNo _ _ _ _ _ hread hauth _ _ =>
       have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread)
       subst hr1; exact absurd hauth (hnoDec hst)
-    | decideYesClose _ _ _ _ _ _ hread hauth _ _ _ _ =>
+    | decideYesClose _ _ _ _ _ _ _ hread hauth _ _ _ _ =>
       have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread)
       subst hr1; exact absurd hauth (hnoDec hst)
-    | decideYesReject _ _ _ _ _ _ hread hauth _ _ _ _ _ =>
+    | decideYesReject _ _ _ _ _ _ _ hread hauth _ _ _ _ _ =>
       have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread)
       subst hr1; exact absurd hauth (hnoDec hst)
-    | decideYesCutBeforeClose _ _ _ _ _ _ hread hauth _ _ =>
+    | decideYesCutBeforeClose _ _ _ _ _ _ _ hread hauth _ _ =>
       have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread)
       subst hr1; exact absurd hauth (hnoDec hst)
-    | decideYesCutAcceptedInvisible _ _ _ _ _ _ hread hauth _ _ =>
+    | decideYesCutAcceptedInvisible _ _ _ _ _ _ _ hread hauth _ _ =>
       have hr1 := IssueResult.enc_inj (IssueResult.read_result _ _ _ _ _ hread)
       subst hr1; exact absurd hauth (hnoDec hst)
     | providerRevealClose hc => simp [hc] at hcp
@@ -296,10 +296,10 @@ theorem permanent_close_uncertainty_safe_and_unreachable {p : Params} {author : 
     | applyCutAcceptedInvisible => exact ih hopen hunc
     | providerRevealPost hp => simp [hp] at hpp
     | decideNo _ _ _ _ _ _ hauth _ _ => exact absurd hauth hblock
-    | decideYesClose _ _ _ _ _ _ _ hauth _ _ _ _ => exact absurd hauth hblock
-    | decideYesReject _ _ _ _ _ _ _ hauth _ _ _ _ _ => exact absurd hauth hblock
-    | decideYesCutBeforeClose _ _ _ _ _ _ _ hauth _ _ => exact absurd hauth hblock
-    | decideYesCutAcceptedInvisible _ _ _ _ _ _ _ hauth _ _ => exact absurd hauth hblock
+    | decideYesClose _ _ _ _ _ _ _ _ hauth _ _ _ _ => exact absurd hauth hblock
+    | decideYesReject _ _ _ _ _ _ _ _ hauth _ _ _ _ _ => exact absurd hauth hblock
+    | decideYesCutBeforeClose _ _ _ _ _ _ _ _ hauth _ _ => exact absurd hauth hblock
+    | decideYesCutAcceptedInvisible _ _ _ _ _ _ _ _ hauth _ _ => exact absurd hauth hblock
     | providerRevealClose hc => simp [hc] at hcp
     | remoteCloseExternal => simp at hsv
     | remoteReopen => simp at hsv
@@ -345,19 +345,19 @@ theorem reopened_old_consent_cannot_close {p : Params} {author : Nat} {body : St
     | applyCutAcceptedInvisible => exact ih hopen hver
     | providerRevealPost => exact ih hopen hver
     | decideNo => exact ih hopen hver
-    | decideYesClose _ _ _ _ hgVer hgCap =>
+    | decideYesClose _ _ _ _ hgVer _ hgCap =>
       have hlt := hgCap vReopen rfl
       have heq := hgVer rfl
       omega
-    | decideYesReject _ _ _ _ hgVer hgCap =>
+    | decideYesReject _ _ _ _ hgVer _ hgCap =>
       have hlt := hgCap vReopen rfl
       have heq := hgVer rfl
       omega
-    | decideYesCutBeforeClose _ _ _ _ hgVer hgCap =>
+    | decideYesCutBeforeClose _ _ _ _ hgVer _ hgCap =>
       have hlt := hgCap vReopen rfl
       have heq := hgVer rfl
       omega
-    | decideYesCutAcceptedInvisible _ _ _ _ hgVer hgCap =>
+    | decideYesCutAcceptedInvisible _ _ _ _ hgVer _ hgCap =>
       have hlt := hgCap vReopen rfl
       have heq := hgVer rfl
       omega
@@ -410,7 +410,7 @@ theorem mutated_consent_guard_breaks_zero_extra_close (author : Nat) (body : Str
   let sPub : Sys :=
     { init with
       rev := 2, record := pubRec,
-      persisted := commitStore 2 [] pubRec [],
+      persisted := commitStore 2 none [] pubRec [],
       providerPosts := 1 }
   have hPub : Step cutParams author body init sPub :=
     StepM.applyPublish (rRead := IssueProviderObservation.inspectedRecord)
@@ -436,11 +436,11 @@ theorem mutated_consent_guard_breaks_zero_extra_close (author : Nat) (body : Str
   let sClosed : Sys :=
     { sPub with
       rev := 4, record := decRec1, decisions := [ent1Done],
-      persisted := commitStore 4 [] decRec1 [ent1Done],
+      persisted := commitStore 4 none [] decRec1 [ent1Done],
       remoteClosed := true, closePending := none, providerCloses := 1 }
   have hClose1 : Step cutParams author body sPub sClosed :=
     StepM.decideYesClose (rRead := pubRec) (g := ⟨1, true, false, ref⟩)
-      rfl rfl rfl rfl (fun _ => rfl) (fun _ h => by cases h)
+      rfl rfl rfl rfl (fun _ => rfl) (fun _ => by simp [reusedPriorYes, sPub, init, initForWork]; decide) (fun _ h => by cases h)
       (read_ok (by decide) (by decide)) hauth1 hsd1
       (saveRev_of_le (by dsimp [sPub, cutParams]; omega)) hdone1
       (saveRev_of_le (by dsimp [sPub, cutParams]; omega))
@@ -472,11 +472,11 @@ theorem mutated_consent_guard_breaks_zero_extra_close (author : Nat) (body : Str
   let t : Sys :=
     { sReopen with
       rev := 6, record := decRec2, decisions := [ent1Done, ent2Done],
-      persisted := commitStore 6 [] decRec2 [ent1Done, ent2Done],
+      persisted := commitStore 6 none [] decRec2 [ent1Done, ent2Done],
       remoteClosed := true, closePending := none, providerCloses := 2 }
   have hMutStep : StepM false (some 2) cutParams author body sReopen t :=
     StepM.decideYesClose (rRead := decRec1) (g := ⟨1, true, false, ref⟩)
-      rfl rfl rfl rfl (fun h => by cases h) (fun v hv => by cases hv; exact Nat.lt_succ_self 1)
+      rfl rfl rfl rfl (fun h => by cases h) (fun h => by cases h) (fun v hv => by cases hv; exact Nat.lt_succ_self 1)
       (read_ok (by dsimp [sReopen, sClosed, sPub, init, initForWork]; omega)
         (by dsimp [sReopen, sClosed, sPub, init, initForWork, cutParams]; omega)) hauth2 hsd2
       (saveRev_of_le (by dsimp [sReopen, sClosed, sPub, cutParams]; omega)) hdone2
