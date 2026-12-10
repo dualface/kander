@@ -364,3 +364,158 @@ func TestLegacyConfigJSONProtocolFieldsIgnoredAndConfigDirMisplaced(t *testing.T
 		}
 	}
 }
+
+func TestRegistryRejectsTrailingClosingDelimitersAndFallsBackToBuiltin(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		suffix string
+	}{
+		{"extra-closing-brace", "}"},
+		{"extra-closing-bracket", "]"},
+		{"extra-brace-after-whitespace", " \n } "},
+		{"extra-object", `{"extra":1}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, dir := withTempAgentDir(t)
+			validCodex, err := json.Marshal(map[string]any{
+				"schema_version": 2,
+				"name":           "codex",
+				"path":           "custom-codex",
+				"args":           map[string]any{"start": []string{}, "resume": []string{"resume", "{session}"}},
+				"session":        map[string]any{"mode": "none"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			corrupt := append(validCodex, []byte(tc.suffix)...)
+			if err := os.WriteFile(filepath.Join(dir, "codex.json"), corrupt, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			// Built-in codex must stay active instead of adopting the corrupt override.
+			got, ok := LookupAgent("codex")
+			if !ok || got.Path != "codex" {
+				t.Fatalf("expected embedded codex fallback, got ok=%v path=%q", ok, got.Path)
+			}
+			reports := AgentDefinitionReports()
+			if len(reports) != 1 || reports[0].Name != "codex" || reports[0].Err == nil || reports[0].Active {
+				t.Fatalf("expected error report for corrupt codex override, got %+v", reports)
+			}
+			// Inventory must keep embedded codex active alongside the failed override.
+			inv := AgentDefinitionInventory()
+			embeddedActive := false
+			for _, item := range inv {
+				if item.Name == "codex" && item.Source == AgentSourceEmbedded && item.Active {
+					embeddedActive = true
+				}
+			}
+			if !embeddedActive {
+				t.Fatalf("embedded codex not marked active in inventory: %+v", inv)
+			}
+		})
+	}
+}
+
+func TestAgentArgsMarshalPreservesNilVsEmptySliceRoundTrip(t *testing.T) {
+	t.Run("explicit empty resume and review survive marshal and strict parse", func(t *testing.T) {
+		raw := `{
+			"schema_version": 2,
+			"name": "empty-argv",
+			"path": "empty-argv",
+			"args": {"start": [], "resume": [], "review": []},
+			"session": {"mode": "generated"},
+			"review": {
+				"cwd": "runtime",
+				"output_name": "out.txt",
+				"output": {"source": "file", "parse": "raw"}
+			}
+		}`
+		def, err := parseAgentDefinitionFile("empty-argv.json", "empty-argv", []byte(raw))
+		if err != nil {
+			t.Fatalf("initial parse failed: %v", err)
+		}
+		if def.Args.Resume == nil || len(def.Args.Resume) != 0 {
+			t.Fatalf("expected non-nil empty resume, got %#v", def.Args.Resume)
+		}
+		if def.Args.Review == nil || len(def.Args.Review) != 0 {
+			t.Fatalf("expected non-nil empty review, got %#v", def.Args.Review)
+		}
+		encoded, err := json.Marshal(def)
+		if err != nil {
+			t.Fatalf("marshal failed: %v", err)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(encoded, &obj); err != nil {
+			t.Fatal(err)
+		}
+		argsObj := obj["args"].(map[string]any)
+		if _, ok := argsObj["resume"]; !ok {
+			t.Fatalf("marshaled JSON omitted explicit empty args.resume: %s", encoded)
+		}
+		if _, ok := argsObj["review"]; !ok {
+			t.Fatalf("marshaled JSON omitted explicit empty args.review: %s", encoded)
+		}
+		reparsed, err := parseAgentDefinitionFile("empty-argv.json", "empty-argv", encoded)
+		if err != nil {
+			t.Fatalf("strict re-parse of marshaled definition failed: %v\njson=%s", err, encoded)
+		}
+		if reparsed.Args.Resume == nil || reparsed.Args.Review == nil {
+			t.Fatalf("reparsed slices lost non-nil emptiness: %+v", reparsed.Args)
+		}
+	})
+
+	t.Run("nil resume and review remain omitted on marshal", func(t *testing.T) {
+		raw := `{
+			"schema_version": 2,
+			"name": "none-only",
+			"path": "none-only",
+			"args": {"start": ["--run"]},
+			"session": {"mode": "none"}
+		}`
+		def, err := parseAgentDefinitionFile("none-only.json", "none-only", []byte(raw))
+		if err != nil {
+			t.Fatalf("initial parse failed: %v", err)
+		}
+		if def.Args.Resume != nil || def.Args.Review != nil {
+			t.Fatalf("expected nil resume and review, got %#v", def.Args)
+		}
+		encoded, err := json.Marshal(def)
+		if err != nil {
+			t.Fatalf("marshal failed: %v", err)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(encoded, &obj); err != nil {
+			t.Fatal(err)
+		}
+		argsObj := obj["args"].(map[string]any)
+		if _, ok := argsObj["resume"]; ok {
+			t.Fatalf("marshaled JSON included nil args.resume: %s", encoded)
+		}
+		if _, ok := argsObj["review"]; ok {
+			t.Fatalf("marshaled JSON included nil args.review: %s", encoded)
+		}
+		reparsed, err := parseAgentDefinitionFile("none-only.json", "none-only", encoded)
+		if err != nil {
+			t.Fatalf("strict re-parse failed: %v\njson=%s", err, encoded)
+		}
+		if reparsed.Args.Resume != nil || reparsed.Args.Review != nil {
+			t.Fatalf("expected nil slices after round-trip, got %#v", reparsed.Args)
+		}
+	})
+
+	t.Run("all embedded agents survive marshal and strict re-parse", func(t *testing.T) {
+		for _, name := range EmbeddedAgentNames() {
+			def, ok := LookupAgent(name)
+			if !ok {
+				t.Fatalf("missing embedded agent %q", name)
+			}
+			encoded, err := json.Marshal(def)
+			if err != nil {
+				t.Fatalf("%s: marshal failed: %v", name, err)
+			}
+			if _, err := parseAgentDefinitionFile(name+".json", name, encoded); err != nil {
+				t.Fatalf("%s: strict re-parse failed: %v", name, err)
+			}
+		}
+	})
+}

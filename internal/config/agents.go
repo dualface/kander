@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"maps"
 	"path/filepath"
 	"reflect"
@@ -90,8 +91,8 @@ func (s AgentHostSettings) isZero() bool {
 
 type AgentArgs struct {
 	Start  []string `json:"start"`
-	Resume []string `json:"resume,omitempty"`
-	Review []string `json:"review,omitempty"`
+	Resume []string `json:"resume,omitzero"`
+	Review []string `json:"review,omitzero"`
 }
 
 // SessionAllocate declares the command and output parser used to allocate a
@@ -350,7 +351,8 @@ func parseAgentDefinitionFileWithDir(filePath, expectedName, defDir string, data
 	if err := dec.Decode(&def); err != nil {
 		return AgentDefinition{}, embedAgentError(filePath, err.Error())
 	}
-	if dec.More() {
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
 		return AgentDefinition{}, embedAgentError(filePath, "trailing JSON")
 	}
 	if defDir != "" {
