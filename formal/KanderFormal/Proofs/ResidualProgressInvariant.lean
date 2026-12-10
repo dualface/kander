@@ -365,7 +365,11 @@ theorem consistent_step {k : StepKind} {s t : UnifiedState}
       grantSync := fun i x hi hg => absurd (hCons.grantSync i x hi hg).2.2.1 (by intro h; cases h)
     }, rfl, rfl, rfl, fun _ => ⟨_, rfl⟩⟩
   | .archiveCancelledMember (bs := bs) (as := as) (before := before) (after := after) (sl := sl) (col := col)
-      auth _ rec hIdx hGoal hAuth hRefNE _ hCan =>
+      auth _ rec hIdx hGoal hAuth hTermDec _ hCan =>
+    have hRefNB : ReviewAdvanceEvidence.nonblank auth.decisionRef = true := by
+      cases hR : ReviewAdvanceEvidence.nonblank auth.reasonText <;>
+        cases hD : ReviewAdvanceEvidence.nonblank auth.decisionRef <;>
+        simp [hR, hD] at hTermDec ⊢ <;> cases hTermDec
     let sl' : MemberSlot := { sl with cancelArchived := some ⟨⟨rec, beq_iff_eq.mp hCan⟩, auth.decisionRef⟩ }
     have hColAt : ∀ i, memberColOfCore (.singleBatch (.intake (bs ++ [.archived ⟨rec, beq_iff_eq.mp hCan⟩] ++ as))) i =
         if i = before.length then some .archived else memberColOfCore (.singleBatch (.intake (bs ++ [.task .cancel col] ++ as))) i := by
@@ -408,7 +412,7 @@ theorem consistent_step {k : StepKind} {s t : UnifiedState}
         rcases slot_at_replaceSlot (sl := sl) hi with ⟨rfl, rfl⟩ | ⟨hNe, hOldHi⟩
         · simp only [↓reduceIte]
           exact ⟨(fun hd => by rw [hGoal] at hd; cases hd),
-            fun _ => ⟨fun _ => ⟨⟨⟨rec, beq_iff_eq.mp hCan⟩, auth.decisionRef⟩, auth, rfl, hAuth, hRefNE, rfl, hCan⟩, fun _ => trivial⟩⟩
+            fun _ => ⟨fun _ => ⟨⟨⟨rec, beq_iff_eq.mp hCan⟩, auth.decisionRef⟩, auth, rfl, hAuth, hRefNB, rfl, hCan⟩, fun _ => trivial⟩⟩
         · simp only [hNe, ↓reduceIte]; exact hCons.cancelSync i x hOldHi
       execSync := fun i x hi => by
         rcases slot_at_replaceSlot (sl := sl) hi with ⟨rfl, rfl⟩ | ⟨_, hOldHi⟩
@@ -419,8 +423,8 @@ theorem consistent_step {k : StepKind} {s t : UnifiedState}
         · exact absurd (hCons.grantSync before.length sl (by simp) hg).2.2.1 (by intro h; cases h)
         · exact absurd (hCons.grantSync i x hOldHi hg).2.2.1 (by intro h; cases h)
     }, by simp [replaceSlot], by simp [replaceSlot], by simp [replaceSlot], fun _ => ⟨_, rfl⟩⟩
-  | .advanceWrapMember (core := core) (bs := bs) (as := as) (before := before) (after := after) (sl := sl) (w := w) (w' := w') hCore hIdx hGoal hNotDone hWrap =>
-    let sl' : MemberSlot := nextWrapSlot sl w w'
+  | .advanceWrapMember (core := core) (bs := bs) (as := as) (before := before) (after := after) (sl := sl) (w := w) (w' := w') da hCore hIdx hGoal hNotDone hWrap =>
+    let sl' : MemberSlot := nextWrapSlot sl w w' da
     have hWNotDone : w ≠ .done := fun h => by rw [h, wrapStep_not_from_done] at hWrap; cases hWrap
     have hListAt : ∀ i, (bs ++ [some w'] ++ as)[i]? =
         if i = before.length then some (some w') else (bs ++ [some w] ++ as)[i]? := by
@@ -509,15 +513,15 @@ theorem consistent_step {k : StepKind} {s t : UnifiedState}
       by simp [replaceSlot, nextWrapSlot_withdraw],
       fun ⟨_, hc⟩ => by rcases hCore with rfl | rfl <;> (try exact ⟨_, rfl⟩); cases hc⟩
   | .authorizeWrapUpGrant (core := core) (bs := bs) (as := as) (before := before) (after := after)
-      (sl := sl) (w := w) auth exitIdx decided hCore hIdx hGoal hHolder hNotDone hAuth =>
-    have hAuthE := (requireAuthorizeWrapUp_iff _ _ _ _ _).mp hAuth
+      (sl := sl) (w := w) _ _ hCore hIdx hGoal hHolder hNotDone _ _ hAuth =>
+    obtain ⟨_, _, _, _, _, hF, _, hOp, _⟩ := (requireAuthorizeWrapUp_iff _ _ _ _).mp hAuth
     have hWOpen : w = .prepared ∨ w = .accepted := by
       cases w with
-      | waiting => have hb := hAuthE.2.2.2.1.1; simp [wrapDpOf] at hb
+      | waiting => have hb := hF.1; simp [wrapDpOf] at hb
       | prepared => exact Or.inl rfl
       | accepted => exact Or.inr rfl
-      | expired => have ho := hAuthE.2.2.2.2.2.1; simp [wrapDpOf, Dispatch.Open] at ho
-      | done => have hb := hAuthE.2.2.2.1.1; simp [wrapDpOf] at hb
+      | expired => simp [wrapDpOf, Dispatch.Open] at hOp
+      | done => have hb := hF.1; simp [wrapDpOf] at hb
     have hOldEx := hCons.execSync before.length sl (by simp)
     have hSlEx : sl.execBound = true ∧ 0 < sl.execRound ∧ 0 < sl.execEpoch := by
       have hAt : (bs ++ [some w] ++ as)[before.length]? = some (some w) := by simp [← hIdx]
@@ -593,7 +597,7 @@ theorem consistent_step {k : StepKind} {s t : UnifiedState}
             exact hOld.2.2.1)
     }, by simp [replaceSlot], by simp [replaceSlot], by simp [replaceSlot],
       fun ⟨_, hc⟩ => by rcases hCore with rfl | rfl <;> (try exact ⟨_, rfl⟩); cases hc⟩
-  | .recordOrdinary (sl := sl) _ _ _ _ _ _ _ _ _ _ hRec | .recordWrapUpGrant (sl := sl) _ _ _ _ _ _ _ _ _ _ hRec =>
+  | .recordOrdinary (sl := sl) _ _ _ _ _ _ _ _ _ _ _ hRec | .recordWrapUpGrant (sl := sl) _ _ _ _ _ _ _ _ _ _ _ hRec =>
     obtain ⟨hBC, hOtherC, hVSl⟩ := recordResidualsStep_preserves_meta hRec (hCons.cardValid sl (by simp))
     refine ⟨{
       goalsMatch := hCons.goalsMatch
@@ -609,7 +613,7 @@ theorem consistent_step {k : StepKind} {s t : UnifiedState}
       execSync := hCons.execSync
       grantSync := hCons.grantSync
     }, rfl, rfl, rfl, fun h => h⟩
-  | .completeWrapMember (core := core) (bs := bs) (as := as) (before := before) (after := after) (sl := sl) _ hCore hIdx hGoal _ _ _ _ hStage =>
+  | .completeWrapMember (core := core) (bs := bs) (as := as) (before := before) (after := after) (sl := sl) _ hCore hIdx hGoal _ _ _ _ _ hStage =>
     obtain ⟨hBC, hOtherC, hVSl⟩ := stageDone_preserves_meta hStage (hCons.cardValid sl (by simp))
     have hListAt : ∀ i, (bs ++ [some .done] ++ as)[i]? =
         if i = before.length then some (some .done) else (bs ++ [some .accepted] ++ as)[i]? := by
@@ -859,13 +863,16 @@ reaches `cardOutcomes t = some (s0.slots.map expectedTerminalOfSlot)` preserving
 each cancelled card's exact decision reference. -/
 theorem workflow_residual_prefix_can_finish
     (s0 sMid : UnifiedState) (b0 : WorkflowProgress.Board)
+    (oracle : ExecAuthOracle)
     (hSingle : s0.core = .singleBatch b0)
     (hCons0 : ConsistentState s0)
     (hHolders0 : ∀ sl ∈ s0.slots, sl.goal = .deliver → sl.holderClaimed = true)
     (hWithdraw0 : ∀ sl ∈ s0.slots, sl.goal = .cancel →
-      ∃ auth, sl.withdrawalAuth = some auth ∧ auth.reason = true ∧
-        auth.refKind = .authorized ∧ auth.decisionRef ≠ "")
+      ∃ auth, sl.withdrawalAuth = some auth ∧ ReviewAdvanceEvidence.nonblank auth.reasonText = true ∧
+        auth.refKind = .authorized ∧ ReviewAdvanceEvidence.nonblank auth.decisionRef = true)
     (hPref : WorkflowProgress.Path UnifiedStep s0 sMid)
+    (hExecMid : ∀ i sl, sMid.slots[i]? = some sl → sl.goal = .deliver →
+      SlotExecAuthorized sMid.core i sl oracle)
     (hSeqRoom : sMid.ledger.seq + (sMid.slots.map fun sl => sl.reviewDisps.length).sum < uint64Limit)
     (hNextRoom : ∀ sl ∈ sMid.slots, (cardOrInit sMid.ledger sl.taskID).next + sl.reviewDisps.length < uint64Limit) :
     ∃ t : UnifiedState,
@@ -886,8 +893,8 @@ theorem workflow_residual_prefix_can_finish
       simp only [h0, Option.map_some, Option.some.injEq] at hEqG hEqH
       rw [hEqH]; exact hHolders0 sl0 (List.mem_of_getElem? h0) (hEqG.symm.trans hDel)
   have hWithMid : ∀ sl ∈ sMid.slots, sl.goal = .cancel →
-      ∃ auth, sl.withdrawalAuth = some auth ∧ auth.reason = true ∧
-        auth.refKind = .authorized ∧ auth.decisionRef ≠ "" := by
+      ∃ auth, sl.withdrawalAuth = some auth ∧ ReviewAdvanceEvidence.nonblank auth.reasonText = true ∧
+        auth.refKind = .authorized ∧ ReviewAdvanceEvidence.nonblank auth.decisionRef = true := by
     intro sl hsl hCan
     obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hsl
     have hEqG := congrArg (fun ys => ys[i]?) hSlotGoalEq
@@ -899,10 +906,10 @@ theorem workflow_residual_prefix_can_finish
       simp only [h0, Option.map_some, Option.some.injEq] at hEqG hEqW
       rw [hEqW]; exact hWithdraw0 sl0 (List.mem_of_getElem? h0) (hEqG.symm.trans hCan)
   rcases sMid with ⟨coreMid, slotsMid, ledgerMid⟩
-  dsimp only at hCoreMid hConsMid hSlotGoalEq hWithEq hHoldMid hWithMid hSeqRoom hNextRoom
+  dsimp only at hCoreMid hConsMid hSlotGoalEq hWithEq hHoldMid hWithMid hExecMid hSeqRoom hNextRoom
   subst hCoreMid
-  obtain ⟨t, pFin, hOut⟩ := finish_board_from_consistent false bMid slotsMid ledgerMid
-    hConsMid hHoldMid hWithMid hSeqRoom hNextRoom (fun _ _ => rfl)
+  obtain ⟨t, pFin, hOut⟩ := finish_board_from_consistent false oracle bMid slotsMid ledgerMid
+    hConsMid hHoldMid hExecMid hWithMid hSeqRoom hNextRoom (fun _ _ => rfl)
   exact ⟨t, pFin, by rw [hOut, map_expectedTerminal_eq hSlotGoalEq hWithEq]⟩
 
 end KanderFormal.Proofs.ResidualProgressInvariant

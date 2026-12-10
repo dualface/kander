@@ -41,11 +41,15 @@ step lifts through `LabeledStep.stepJointPreDelivery`, and upon entering
 human/leader residual triage. -/
 theorem split_joint_path_at_delivery
     {j0 jEnd : JointState} {gs : List Goal} {slots : List MemberSlot} {l : ProjectLedger}
+    (oracle : ExecAuthOracle)
     (hPre : ∀ b, j0 ≠ .delivery b)
     (p : WorkflowProgress.Path JointStep j0 jEnd)
     (hOut : JointReviewProgress.outcomes jEnd = some gs)
     (hCons : ConsistentState ⟨.jointReview j0, slots, l⟩)
     (hHolders : ∀ sl ∈ slots, sl.goal = .deliver → sl.holderClaimed = true)
+    (hOracle : ∀ sl ∈ slots, sl.goal = .deliver →
+      (∃ cf, sl.execAuth = some cf ∧ cf.auth = ⟨0, 0⟩) ∧
+      ∀ r e, 0 < r → 0 < e → ∃ cf, oracle sl.taskID r e = some cf ∧ cf.auth = ⟨r, e⟩ ∧ cf.hasReceipt = true)
     (hSeqRoom : l.seq + (slots.map fun sl => sl.reviewDisps.length).sum < uint64Limit)
     (hNextRoom : ∀ sl ∈ slots, (cardOrInit l sl.taskID).next + sl.reviewDisps.length < uint64Limit) :
     ∃ t : UnifiedState,
@@ -78,8 +82,14 @@ theorem split_joint_path_at_delivery
           simp only [WorkflowProgress.goals] at hGoalsEq
           exact ⟨GroupPushRecovery.start, by rw [hGoalsEq]⟩
       rcases hTransfer with ⟨snap, rfl⟩
+      have hExecT : ∀ i sl, slots[i]? = some sl → sl.goal = .deliver →
+          SlotExecAuthorized (.jointReview (.delivery (.transfer gs snap))) i sl oracle := by
+        intro i sl hi hDel
+        obtain ⟨⟨cf0, hCf0Eq, hCf0A⟩, hOr⟩ := hOracle sl (List.mem_of_getElem? hi) hDel
+        refine ⟨fun _ => ⟨cf0, hCf0Eq, ?_⟩, hOr⟩
+        simp [execDpOf, requireExecAuthor_iff, hCf0A]
       obtain ⟨t, pFin, hCardOut⟩ :=
-        finish_transfer_from_consistent true gs snap slots l hConsB hHolders hSeqRoom hNextRoom
+        finish_transfer_from_consistent true oracle gs snap slots l hConsB hHolders hExecT hSeqRoom hNextRoom
       exact ⟨t, .cons hStepU pFin, hCardOut⟩
     | _ =>
       subst hJ
@@ -131,7 +141,7 @@ private theorem nonDelivery_consistent_of_goals {j1 : JointState} (j2 : JointSta
 atomic residual-gated `NoHumanTriageStep` transition relation. -/
 theorem joint_rework_ops_residual_can_finish
     (sMid : JointState) (hPre : ∀ b, sMid ≠ .delivery b)
-    (ops : List ReworkOp)
+    (ops : List ReworkOp) (oracle : ExecAuthOracle)
     (mkEntry : ReviewAdvanceRounds.Batch → ReviewBatchClosure.Entry) (basis : String)
     (pages : List DeliveryUploadPage) (o : ReviewedDelivery.Observation)
     (header : UploadHeader) (actor : UploadActor)
@@ -140,6 +150,9 @@ theorem joint_rework_ops_residual_can_finish
     (slots : List MemberSlot) (l : ProjectLedger)
     (hCons : ConsistentState ⟨.jointReview sMid, slots, l⟩)
     (hHolders : ∀ sl ∈ slots, sl.goal = .deliver → sl.holderClaimed = true)
+    (hOracle : ∀ sl ∈ slots, sl.goal = .deliver →
+      (∃ cf, sl.execAuth = some cf ∧ cf.auth = ⟨0, 0⟩) ∧
+      ∀ r e, 0 < r → 0 < e → ∃ cf, oracle sl.taskID r e = some cf ∧ cf.auth = ⟨r, e⟩ ∧ cf.hasReceipt = true)
     (hSeqRoom : l.seq + (slots.map fun sl => sl.reviewDisps.length).sum < uint64Limit)
     (hNextRoom : ∀ sl ∈ slots, (cardOrInit l sl.taskID).next + sl.reviewDisps.length < uint64Limit) :
     ∃ t : UnifiedState,
@@ -147,7 +160,7 @@ theorem joint_rework_ops_residual_can_finish
       cardOutcomes t = some (slots.map expectedTerminalOfSlot) := by
   obtain ⟨jEnd, pJ, hOut⟩ :=
     JointReviewReworkOps.rework_ops_can_finish sMid ops mkEntry basis pages o header actor live hAdm
-  exact split_joint_path_at_delivery hPre pJ hOut hCons hHolders hSeqRoom hNextRoom
+  exact split_joint_path_at_delivery oracle hPre pJ hOut hCons hHolders hOracle hSeqRoom hNextRoom
 
 /-! ## PMQA-002 + PMQA-001: Two-round HTTP rework & cross-round `prepared` fix-dispatch theorem -/
 
@@ -312,9 +325,12 @@ theorem http_two_round_rework_prepared_fix_dispatch_residual_progress
       (applyReclaimedDelivery (bumpRowRevision (advanceRowVersion rows change.member) change.member) change.member
         (memberRow.version.revision + 3) (snapshotFromRecord (reclaimedPubRecord change memberRow delivCommit) reviewCopy)).map fun r => (r.version, r.goal))
     (ordered : DeliveryOrdered pages)
-    (memberSlots : List MemberSlot) (l : ProjectLedger)
+    (memberSlots : List MemberSlot) (l : ProjectLedger) (oracle : ExecAuthOracle)
     (hCons0 : ConsistentState ⟨.jointReview (.rework p rs later active origs copies (shared :: olderNodes) source cycle execs rows []), memberSlots, l⟩)
     (hHolders : ∀ sl ∈ memberSlots, sl.goal = .deliver → sl.holderClaimed = true)
+    (hOracle : ∀ sl ∈ memberSlots, sl.goal = .deliver →
+      (∃ cf, sl.execAuth = some cf ∧ cf.auth = ⟨0, 0⟩) ∧
+      ∀ r e, 0 < r → 0 < e → ∃ cf, oracle sl.taskID r e = some cf ∧ cf.auth = ⟨r, e⟩ ∧ cf.hasReceipt = true)
     (hSeqRoom : l.seq + (memberSlots.map fun sl => sl.reviewDisps.length).sum < uint64Limit)
     (hNextRoom : ∀ sl ∈ memberSlots, (cardOrInit l sl.taskID).next + sl.reviewDisps.length < uint64Limit) :
     let origs1 := recordOriginals origs pub1
@@ -412,7 +428,7 @@ theorem http_two_round_rework_prepared_fix_dispatch_residual_progress
       debts ready pages o header actor headerCommit target roster versions withdrawn memberStanding live
       publishedOK frozen ordered
   refine ⟨hInelig, hMem,
-    split_joint_path_at_delivery (fun _ h => by cases h) pJ0 hOut0 hCons0 hHolders hSeqRoom hNextRoom,
+    split_joint_path_at_delivery oracle (fun _ h => by cases h) pJ0 hOut0 hCons0 hHolders hOracle hSeqRoom hNextRoom,
     fun t1 hProd1 => ?_⟩
   obtain ⟨hLatestB1, ⟨jB1End, pB1, hOutB1⟩, hStepPrep, hBlockClose, hBlockSub, hStepAcc,
     ⟨jAccEnd, pAcc, hOutAcc⟩, ⟨jPrepEnd, pPrep, hOutPrep⟩, hStepExp, hExpAccNo, hExpAllNo, hReclPub⟩ :=
@@ -437,7 +453,7 @@ theorem http_two_round_rework_prepared_fix_dispatch_residual_progress
   have hConsPrep := nonDelivery_consistent_of_goals sPrep hCons0 (fun _ h => by cases h) (fun _ h => JointState.noConfusion h) rfl
   have hConsAcc := nonDelivery_consistent_of_goals sAcc hCons0 (fun _ h => by cases h) (fun _ h => JointState.noConfusion h) rfl
   refine ⟨hLatestB1,
-    split_joint_path_at_delivery (fun _ h => by cases h) pB1 hOutB1 hConsB1 hHolders hSeqRoom hNextRoom,
+    split_joint_path_at_delivery oracle (fun _ h => by cases h) pB1 hOutB1 hConsB1 hHolders hOracle hSeqRoom hNextRoom,
     fun col1 hCol1 => ⟨.joint, rfl, .stepJointPreDelivery (fun _ h => by cases h) (hStepPrep col1 hCol1)⟩,
     fun e => not_joint_pre_delivery_step_refused (fun _ h => by cases h) (by intro h; cases h) (hBlockClose e),
     fun orig1 hPair => not_joint_pre_delivery_step_refused (fun _ h => by cases h) (by
@@ -450,8 +466,8 @@ theorem http_two_round_rework_prepared_fix_dispatch_residual_progress
         prepExecs rows [] memberSlots l l' i sl r hAt hRow hCons0.idsUnique
         (by simp [prepExecs, updateDp, hRid, dpP]) (by simp [prepExecs, updateDp, hRid, dpP]) hChg,
     ⟨.joint, rfl, .stepJointPreDelivery (fun _ h => by cases h) hStepAcc⟩,
-    split_joint_path_at_delivery (fun _ h => by cases h) pAcc hOutAcc hConsAcc hHolders hSeqRoom hNextRoom,
-    split_joint_path_at_delivery (fun _ h => by cases h) pPrep hOutPrep hConsPrep hHolders hSeqRoom hNextRoom,
+    split_joint_path_at_delivery oracle (fun _ h => by cases h) pAcc hOutAcc hConsAcc hHolders hOracle hSeqRoom hNextRoom,
+    split_joint_path_at_delivery oracle (fun _ h => by cases h) pPrep hOutPrep hConsPrep hHolders hOracle hSeqRoom hNextRoom,
     ⟨.joint, rfl, .stepJointPreDelivery (fun _ h => by cases h) hStepExp⟩,
     not_joint_pre_delivery_step_refused (fun _ h => by cases h) (by
       intro hEq; injection hEq with _ _ _ _ _ _ _ _ _ hEx
@@ -480,13 +496,17 @@ theorem http_two_round_rework_prepared_fix_dispatch_residual_progress
   let jPub : JointState := .rework p rs later b1' origs1' copies1 (nextRun :: shared :: olderNodes) source nextCycle pubExecs (bumpRowRevision (advanceRowVersion rows change.member) change.member) [change]
   have hConsRecl := nonDelivery_consistent_of_goals jRecl hCons0 (fun _ h => by cases h) (fun _ h => JointState.noConfusion h) hReclGoals
   have hConsPub := nonDelivery_consistent_of_goals jPub hCons0 (fun _ h => by cases h) (fun _ h => JointState.noConfusion h) hPubGoals
-  exact ⟨split_joint_path_at_delivery (fun _ h => by cases h) pRecl hOutRecl hConsRecl hHolders hSeqRoom hNextRoom,
-         split_joint_path_at_delivery (fun _ h => by cases h) pPub hOutPub hConsPub hHolders hSeqRoom hNextRoom⟩
+  exact ⟨split_joint_path_at_delivery oracle (fun _ h => by cases h) pRecl hOutRecl hConsRecl hHolders hOracle hSeqRoom hNextRoom,
+         split_joint_path_at_delivery oracle (fun _ h => by cases h) pPub hOutPub hConsPub hHolders hOracle hSeqRoom hNextRoom⟩
 
 /-! ## Concrete full-lifecycle atomic witnesses -/
 
-private def w1Slot : MemberSlot := ⟨"T1", "G1", .deliver, true, [], true, true, 1, 1, false, false, none, none⟩
-private def w1SlotDone : MemberSlot := { w1Slot with doneCommitted := true, execBound := false, wrapUpGrantActive := false }
+private def cf11 : CallerExecFact := ⟨⟨1, 1⟩, true, true⟩
+private def cf12 : CallerExecFact := ⟨⟨1, 2⟩, true, true⟩
+private def cf12NoRec : CallerExecFact := ⟨⟨1, 2⟩, false, true⟩
+
+private def w1Slot : MemberSlot := ⟨"T1", "G1", .deliver, true, [], true, true, 1, 1, some cf11, false, none, false, none, none⟩
+private def w1SlotDone : MemberSlot := { w1Slot with doneCommitted := true, execBound := false, execAuth := none, wrapUpGrantActive := false }
 private def w1L0 : ProjectLedger := ⟨some "2026-12-09T00:00:00Z", 0,
   (fun tid => if tid == "T1" then some .working else if tid == "T2" then some .working else none),
   (fun _ => none), []⟩
@@ -505,11 +525,12 @@ private theorem w1_prop : triageBatchStep w1L1 1 "agent-1" "" true false false [
 private theorem w1_stage : stageDoneResidualsStep w1L2 "T1" "G1" true w1L2.activation.isSome false [] = some w1L2 := rfl
 private theorem w1_acc : acceptProposalsStep w1LDone 2 "human-1" "" true false false [] none (fun r => r) (fun _ => false) = some (w1LFinal, [w1AccRec]) := rfl
 
-/-- Witness 1: Active ledger + unrecorded `.wrap [some .accepted]` card →
+/-- Witness 1: Active ledger + unrecorded `.wrap [some .accepted]` card with
+external `CallerExecFact ⟨⟨1, 1⟩, true, true⟩` →
 1. `missing_record_blocks_wrap_done_step` refuses `move done`;
-2. `recordOrdinary` with current `ExecAuth ⟨1, 1⟩` records open item `T1.001` (`scope`);
+2. `recordOrdinary` consumes `w1Slot.execAuth` and records `T1.001`;
 3. `proposeTriage` writes agent proposal `covered` (1) while `decisionView` stays `open` (0);
-4. `completeWrapMember` with `ExecAuth ⟨1, 1⟩` atomically commits `.done` WITHOUT human/leader triage;
+4. `completeWrapMember` consumes `w1Slot.execAuth` and atomically commits `.done` WITHOUT human/leader triage;
 5. AFTER completion, `acceptProposalsHuman` settles `T1.001` to `covered` (1). -/
 theorem deliver_with_pending_proposal_completes_then_human_decides :
     let s0 : UnifiedState := ⟨.singleBatch (.wrap [some .accepted]), [w1Slot], w1L0⟩
@@ -528,15 +549,15 @@ theorem deliver_with_pending_proposal_completes_then_human_decides :
   let sProp : UnifiedState := ⟨.singleBatch (.wrap [some .accepted]), [w1Slot], w1L2⟩
   let sDone : UnifiedState := ⟨.singleBatch (.wrap [some .done]), [w1SlotDone], w1LDone⟩
   let sFinal : UnifiedState := ⟨.singleBatch (.wrap [some .done]), [w1SlotDone], w1LFinal⟩
-  have hEx1 : requireExecAuthor (execDpOf (.singleBatch (.wrap [some .accepted])) 0 w1Slot) ⟨1, 1⟩ true true := by
+  have hEx1 : requireExecAuthor (execDpOf (.singleBatch (.wrap [some .accepted])) 0 w1Slot) cf11.auth cf11.hasReceipt cf11.beforeDeadline := by
     rw [requireExecAuthor_iff]; exact Or.inr ⟨⟨rfl, by decide, by decide, rfl, rfl⟩, rfl, rfl⟩
   have hS1 : NoHumanTriageStep s0 s1 :=
-    ⟨.recordOrdinary, rfl, .recordOrdinary (before := []) (after := []) ⟨1, 1⟩ false [3]
-      rfl rfl rfl rfl rfl (Or.inl rfl) hEx1 w1_rec⟩
+    ⟨.recordOrdinary, rfl, .recordOrdinary (before := []) (after := []) cf11 false [3]
+      rfl rfl rfl rfl rfl (Or.inl rfl) rfl hEx1 w1_rec⟩
   have hS2 : NoHumanTriageStep s1 sProp := ⟨.proposeTriage, rfl, .proposeTriage "agent-1" [w1PropEntry] w1_prop⟩
   have hS3 : NoHumanTriageStep sProp sDone :=
     ⟨.completeWrap, rfl, .completeWrapMember (before := []) (after := []) (bs := []) (as := [])
-      ⟨1, 1⟩ (Or.inl rfl) rfl rfl rfl rfl hEx1 WorkflowRecords.wrap_checked.2.2.1 w1_stage⟩
+      cf11 (Or.inl rfl) rfl rfl rfl rfl rfl hEx1 WorkflowRecords.wrap_checked.2.2.1 w1_stage⟩
   have hS4 : UnifiedStep sDone sFinal :=
     ⟨.acceptHuman, .acceptProposalsHuman "human-1" [] none (fun r => r) (fun _ => false) w1_acc⟩
   have hOutDone : cardOutcomes sDone = some [.done] := by
@@ -546,10 +567,26 @@ theorem deliver_with_pending_proposal_completes_then_human_decides :
       (Or.inl rfl) rfl rfl rfl trivial,
     sProp, sDone, sFinal, .cons hS1 (.cons hS2 (.nil _)), rfl, rfl, hS3, hOutDone, rfl, hS4, rfl⟩
 
-private def w2Slot : MemberSlot := ⟨"T1", "G1", .deliver, true, [], true, false, 0, 0, false, false, none, none⟩
-private def w2SlotP1 : MemberSlot := nextWrapSlot w2Slot .waiting .prepared
-private def w2SlotGr : MemberSlot := { w2SlotP1 with execEpoch := 2, wrapUpGrantActive := true }
-private def w2SlotDone : MemberSlot := { w2SlotGr with doneCommitted := true, execBound := false, wrapUpGrantActive := false }
+private def freshExit : WrapUpExitFact := ⟨0, "", true, true, true, true, true, true, true, false, true⟩
+private def staleExit : WrapUpExitFact := { freshExit with recent := false }
+private def aliveExit : WrapUpExitFact := { freshExit with exitIdx := 2 }
+private def grantMissingExit : WrapUpGrantFact := ⟨true, true, "coord", "wrap-up", true, none, true⟩
+private def grantStaleExit : WrapUpGrantFact := ⟨true, true, "coord", "wrap-up", true, some staleExit, true⟩
+private def grantAliveExit : WrapUpGrantFact := ⟨true, true, "coord", "wrap-up", true, some aliveExit, true⟩
+private def grantFreshFact : WrapUpGrantFact := ⟨true, true, "coord", "wrap-up", true, some freshExit, true⟩
+
+private def w2Slot : MemberSlot := ⟨"T1", "G1", .deliver, true, [], true, false, 0, 0, none, false, some grantFreshFact, false, none, none⟩
+private def w2SlotP1 : MemberSlot := nextWrapSlot w2Slot .waiting .prepared none
+private def w2SlotAcc1 : MemberSlot := nextWrapSlot w2SlotP1 .prepared .accepted (some cf11)
+private def w2SlotAccNoExit : MemberSlot := { w2SlotAcc1 with wrapUpGrantEvidence := some grantMissingExit }
+private def w2SlotAccStaleExit : MemberSlot := { w2SlotAcc1 with wrapUpGrantEvidence := some grantStaleExit }
+private def w2SlotAccAliveExit : MemberSlot := { w2SlotAcc1 with wrapUpGrantEvidence := some grantAliveExit }
+private def w2SlotGr : MemberSlot := { w2SlotAcc1 with execEpoch := 2, wrapUpGrantActive := true, wrapUpGrantEvidence := none }
+private def w2SlotGrNoAuth : MemberSlot := nextWrapSlot w2SlotGr .prepared .accepted none
+private def w2SlotGrStaleAuth : MemberSlot := nextWrapSlot w2SlotGr .prepared .accepted (some cf11)
+private def w2SlotGrNoRec : MemberSlot := nextWrapSlot w2SlotGr .prepared .accepted (some cf12NoRec)
+private def w2SlotGrAcc2 : MemberSlot := nextWrapSlot w2SlotGr .prepared .accepted (some cf12)
+private def w2SlotDone : MemberSlot := { w2SlotGrAcc2 with doneCommitted := true, execBound := false, execAuth := none, wrapUpGrantActive := false }
 private def w2LInit : ProjectLedger := ⟨some "2026-12-09T00:00:00Z", 0,
   (fun tid => if tid == "T1" then some .review else none), (fun _ => none), []⟩
 private def w2It1 : LedgerItem := ⟨"T1.001", "T1", "G1", .record, 3, "", "", "", "agent", false, 1⟩
@@ -570,29 +607,61 @@ private theorem w2_none : recordResidualsStep w2LGrantAcc "T1" "G1" true true []
 private theorem w2_app : recordResidualsStep w2LNone "T1" "G1" true false [2] = some (w2LApp, [w2It1, w2It2]) := rfl
 private theorem w2_stage : stageDoneResidualsStep w2LApp "T1" "G1" true w2LApp.activation.isSome false [] = some w2LApp := rfl
 
-/-- Witness 2: Full production wrap-up grant lifecycle with real `Dispatch` fencing:
+/-- Witness 2 (PMQA-001): Full production wrap-up grant lifecycle with real
+`Dispatch` + `CompletionEvidence` exit/auth fencing:
 1. Grant cannot activate in `.waiting` (`wrapup_grant_requires_wrap_window`);
-2. `.waiting → .prepared` binds `(round=1, epoch=1)`, and unaccepted residual
-   writes in `.prepared` are REFUSED (`prepared_wrap_blocks_residual_write`);
-3. After `.prepared → .accepted`, `authorizeWrapUpGrant` with `⟨1, 1⟩` bumps
-   `execEpoch` to `2`, sets `wrapUpGrantActive = true`, and returns to `.prepared`;
-4. Immediately after the grant in `.prepared`, residual writes (even with the new
-   epoch `2`) are STILL REFUSED until `.prepared → .accepted`;
-5. After accepting the grant (`.prepared → .accepted`), the OLD executor presenting
-   stale epoch `⟨1, 1⟩` is REFUSED (`stale_epoch_blocks_exec_write`);
-6. The NEW executor presenting `⟨1, 2⟩` preserves `T1.001` on `--none`, appends
-   `T1.002` preserving `T1.001`, and atomically completes `.done` without human triage. -/
+2. On `.accepted`, missing exit (`exit = none`), stale/expired exit
+   (`recent = false`), and alive session (`exitIdx = 2`) ALL block every
+   `UnifiedStep` grant (`missing_or_stale_exit_blocks_wrapup_grant`);
+3. With fresh exit (`exitBinding && exitTime`), `authorizeWrapUpGrant` bumps
+   `execEpoch` to `2`, clears `wrapUpGrantEvidence`, and returns to `.prepared`,
+   where residual writes are REFUSED (`prepared_wrap_blocks_residual_write`);
+4. On `.accepted` at epoch `2`, missing credential (`execAuth = none`), stale
+   epoch-1 credential (`cf11`), and missing accept receipt (`cf12NoRec`) ALL
+   block EVERY `UnifiedStep` residual write AND `.done` transition
+   (`missing_or_invalid_exec_auth_blocks_wrap_actions`);
+5. Accepting with valid epoch-2 `cf12` preserves `T1.001` on `--none`, appends
+   `T1.002`, and atomically completes `.done` without human triage. -/
 theorem wrapup_grant_none_and_append_complete_without_triage :
     recordResidualsStep w2LInit "T1" "G1" false false [3] = some (w2LRec, [w2It1]) ∧
     (¬ ∃ (core' : FlowCore) (sl' : MemberSlot) (l' : ProjectLedger),
       sl'.wrapUpGrantActive = true ∧ w2Slot.wrapUpGrantActive = false ∧
       LabeledStep .authorizeGrant ⟨.singleBatch (.wrap [some .waiting]), [w2Slot], w2LRec⟩
         ⟨core', [sl'], l'⟩) ∧
+    (∀ slots' l',
+      ¬ UnifiedStep ⟨.singleBatch (.wrap [some .accepted]), [w2SlotAccNoExit], w2LAcc⟩
+          ⟨.singleBatch (.wrap [some .prepared]), slots', l'⟩) ∧
+    (∀ slots' l',
+      ¬ UnifiedStep ⟨.singleBatch (.wrap [some .accepted]), [w2SlotAccStaleExit], w2LAcc⟩
+          ⟨.singleBatch (.wrap [some .prepared]), slots', l'⟩) ∧
+    (∀ slots' l',
+      ¬ UnifiedStep ⟨.singleBatch (.wrap [some .accepted]), [w2SlotAccAliveExit], w2LAcc⟩
+          ⟨.singleBatch (.wrap [some .prepared]), slots', l'⟩) ∧
     (∀ l', (l'.cards "T1").map (fun c => (c.recorded, c.items)) ≠
            (w2LGrantPrep.cards "T1").map (fun c => (c.recorded, c.items)) →
       ¬ UnifiedStep ⟨.singleBatch (.wrap [some .prepared]), [w2SlotGr], w2LGrantPrep⟩
           ⟨.singleBatch (.wrap [some .prepared]), [w2SlotGr], l'⟩) ∧
-    (∀ rec before, ¬ requireExecAuthor (execDpOf (.singleBatch (.wrap [some .accepted])) 0 w2SlotGr) ⟨1, 1⟩ rec before) ∧
+    ((∀ l', (l'.cards "T1").map (fun c => (c.recorded, c.items)) ≠
+            (w2LGrantAcc.cards "T1").map (fun c => (c.recorded, c.items)) →
+        ¬ UnifiedStep ⟨.singleBatch (.wrap [some .accepted]), [w2SlotGrNoAuth], w2LGrantAcc⟩
+            ⟨.singleBatch (.wrap [some .accepted]), [w2SlotGrNoAuth], l'⟩) ∧
+     (∀ slots' l',
+        ¬ UnifiedStep ⟨.singleBatch (.wrap [some .accepted]), [w2SlotGrNoAuth], w2LGrantAcc⟩
+            ⟨.singleBatch (.wrap [some .done]), slots', l'⟩)) ∧
+    ((∀ l', (l'.cards "T1").map (fun c => (c.recorded, c.items)) ≠
+            (w2LGrantAcc.cards "T1").map (fun c => (c.recorded, c.items)) →
+        ¬ UnifiedStep ⟨.singleBatch (.wrap [some .accepted]), [w2SlotGrStaleAuth], w2LGrantAcc⟩
+            ⟨.singleBatch (.wrap [some .accepted]), [w2SlotGrStaleAuth], l'⟩) ∧
+     (∀ slots' l',
+        ¬ UnifiedStep ⟨.singleBatch (.wrap [some .accepted]), [w2SlotGrStaleAuth], w2LGrantAcc⟩
+            ⟨.singleBatch (.wrap [some .done]), slots', l'⟩)) ∧
+    ((∀ l', (l'.cards "T1").map (fun c => (c.recorded, c.items)) ≠
+            (w2LGrantAcc.cards "T1").map (fun c => (c.recorded, c.items)) →
+        ¬ UnifiedStep ⟨.singleBatch (.wrap [some .accepted]), [w2SlotGrNoRec], w2LGrantAcc⟩
+            ⟨.singleBatch (.wrap [some .accepted]), [w2SlotGrNoRec], l'⟩) ∧
+     (∀ slots' l',
+        ¬ UnifiedStep ⟨.singleBatch (.wrap [some .accepted]), [w2SlotGrNoRec], w2LGrantAcc⟩
+            ⟨.singleBatch (.wrap [some .done]), slots', l'⟩)) ∧
     (∃ sDone,
       WorkflowProgress.Path NoHumanTriageStep ⟨.singleBatch (.wrap [some .waiting]), [w2Slot], w2LRec⟩ sDone ∧
       cardOutcomes sDone = some [.done] ∧
@@ -600,94 +669,129 @@ theorem wrapup_grant_none_and_append_complete_without_triage :
   have hS1 : NoHumanTriageStep ⟨.singleBatch (.wrap [some .waiting]), [w2Slot], w2LRec⟩
       ⟨.singleBatch (.wrap [some .prepared]), [w2SlotP1], w2LPrep⟩ :=
     ⟨.wrapAdvance, rfl, .advanceWrapMember (before := []) (after := []) (bs := []) (as := [])
-      (Or.inl rfl) rfl rfl (by decide) WorkflowRecords.wrap_checked.1⟩
+      none (Or.inl rfl) rfl rfl (by decide) WorkflowRecords.wrap_checked.1⟩
   have hS2 : NoHumanTriageStep ⟨.singleBatch (.wrap [some .prepared]), [w2SlotP1], w2LPrep⟩
-      ⟨.singleBatch (.wrap [some .accepted]), [w2SlotP1], w2LAcc⟩ :=
+      ⟨.singleBatch (.wrap [some .accepted]), [w2SlotAcc1], w2LAcc⟩ :=
     ⟨.wrapAdvance, rfl, .advanceWrapMember (before := []) (after := []) (bs := []) (as := [])
-      (Or.inl rfl) rfl rfl (by decide) WorkflowRecords.wrap_checked.2.1⟩
-  have hAuthGrant : requireAuthorizeWrapUp (wrapDpOf .accepted w2SlotP1) ⟨1, 1⟩ 0 0 false := by
+      (some cf11) (Or.inl rfl) rfl rfl (by decide) WorkflowRecords.wrap_checked.2.1⟩
+  have hAuthGrant : requireAuthorizeWrapUp (wrapDpOf .accepted w2SlotAcc1) cf11.auth 0 grantFreshFact := by
     rw [requireAuthorizeWrapUp_iff]
-    exact ⟨by decide, by decide, by decide, ⟨rfl, by decide, by decide, rfl, rfl⟩, rfl, Or.inr (Or.inr rfl), rfl, Or.inl rfl⟩
-  have hS3 : NoHumanTriageStep ⟨.singleBatch (.wrap [some .accepted]), [w2SlotP1], w2LAcc⟩
+    exact ⟨freshExit, rfl, by decide, by decide, by decide,
+      ⟨rfl, by decide, by decide, rfl, rfl⟩, rfl, Or.inr (Or.inr rfl), rfl,
+      rfl, rfl, by decide, rfl, by decide, rfl, Or.inl rfl⟩
+  have hS3 : NoHumanTriageStep ⟨.singleBatch (.wrap [some .accepted]), [w2SlotAcc1], w2LAcc⟩
       ⟨.singleBatch (.wrap [some .prepared]), [w2SlotGr], w2LGrantPrep⟩ :=
     ⟨.authorizeGrant, rfl, .authorizeWrapUpGrant (before := []) (after := []) (bs := []) (as := [])
-      ⟨1, 1⟩ 0 false (Or.inl rfl) rfl rfl rfl rfl hAuthGrant⟩
+      cf11 grantFreshFact (Or.inl rfl) rfl rfl rfl rfl rfl rfl hAuthGrant⟩
   have hS4 : NoHumanTriageStep ⟨.singleBatch (.wrap [some .prepared]), [w2SlotGr], w2LGrantPrep⟩
-      ⟨.singleBatch (.wrap [some .accepted]), [w2SlotGr], w2LGrantAcc⟩ :=
+      ⟨.singleBatch (.wrap [some .accepted]), [w2SlotGrAcc2], w2LGrantAcc⟩ :=
     ⟨.wrapAdvance, rfl, .advanceWrapMember (before := []) (after := []) (bs := []) (as := [])
-      (Or.inl rfl) rfl rfl (by decide) WorkflowRecords.wrap_checked.2.1⟩
-  have hEx2 : requireExecAuthor (execDpOf (.singleBatch (.wrap [some .accepted])) 0 w2SlotGr) ⟨1, 2⟩ true true := by
+      (some cf12) (Or.inl rfl) rfl rfl (by decide) WorkflowRecords.wrap_checked.2.1⟩
+  have hEx2 : requireExecAuthor (execDpOf (.singleBatch (.wrap [some .accepted])) 0 w2SlotGrAcc2) cf12.auth cf12.hasReceipt cf12.beforeDeadline := by
     rw [requireExecAuthor_iff]; exact Or.inr ⟨⟨rfl, by decide, by decide, rfl, rfl⟩, rfl, rfl⟩
-  have hS5 : NoHumanTriageStep ⟨.singleBatch (.wrap [some .accepted]), [w2SlotGr], w2LGrantAcc⟩
-      ⟨.singleBatch (.wrap [some .accepted]), [w2SlotGr], w2LNone⟩ :=
-    ⟨.recordGrant, rfl, .recordWrapUpGrant (before := []) (after := []) ⟨1, 2⟩ true []
-      rfl rfl rfl rfl rfl (Or.inl rfl) hEx2 w2_none⟩
-  have hS6 : NoHumanTriageStep ⟨.singleBatch (.wrap [some .accepted]), [w2SlotGr], w2LNone⟩
-      ⟨.singleBatch (.wrap [some .accepted]), [w2SlotGr], w2LApp⟩ :=
-    ⟨.recordGrant, rfl, .recordWrapUpGrant (before := []) (after := []) ⟨1, 2⟩ false [2]
-      rfl rfl rfl rfl rfl (Or.inl rfl) hEx2 w2_app⟩
+  have hS5 : NoHumanTriageStep ⟨.singleBatch (.wrap [some .accepted]), [w2SlotGrAcc2], w2LGrantAcc⟩
+      ⟨.singleBatch (.wrap [some .accepted]), [w2SlotGrAcc2], w2LNone⟩ :=
+    ⟨.recordGrant, rfl, .recordWrapUpGrant (before := []) (after := []) cf12 true []
+      rfl rfl rfl rfl rfl (Or.inl rfl) rfl hEx2 w2_none⟩
+  have hS6 : NoHumanTriageStep ⟨.singleBatch (.wrap [some .accepted]), [w2SlotGrAcc2], w2LNone⟩
+      ⟨.singleBatch (.wrap [some .accepted]), [w2SlotGrAcc2], w2LApp⟩ :=
+    ⟨.recordGrant, rfl, .recordWrapUpGrant (before := []) (after := []) cf12 false [2]
+      rfl rfl rfl rfl rfl (Or.inl rfl) rfl hEx2 w2_app⟩
   let sDone : UnifiedState := ⟨.singleBatch (.wrap [some .done]), [w2SlotDone], w2LDone⟩
-  have hS7 : NoHumanTriageStep ⟨.singleBatch (.wrap [some .accepted]), [w2SlotGr], w2LApp⟩ sDone :=
+  have hS7 : NoHumanTriageStep ⟨.singleBatch (.wrap [some .accepted]), [w2SlotGrAcc2], w2LApp⟩ sDone :=
     ⟨.completeWrap, rfl, .completeWrapMember (before := []) (after := []) (bs := []) (as := [])
-      ⟨1, 2⟩ (Or.inl rfl) rfl rfl rfl rfl hEx2 WorkflowRecords.wrap_checked.2.2.1 w2_stage⟩
+      cf12 (Or.inl rfl) rfl rfl rfl rfl rfl hEx2 WorkflowRecords.wrap_checked.2.2.1 w2_stage⟩
   have hOutDone : cardOutcomes sDone = some [.done] := by
     have hw : WorkflowProgress.outcomes (.wrap [some .done]) = some [.deliver] := by decide
-    simp [cardOutcomes, FlowCore.outcomes, sDone, hw, w2SlotDone, w2SlotGr, w2SlotP1, w2Slot, nextWrapSlot]
-  have hPrepRef : ∀ l', (l'.cards "T1").map (fun c => (c.recorded, c.items)) ≠
-      (w2LGrantPrep.cards "T1").map (fun c => (c.recorded, c.items)) →
-      ¬ UnifiedStep ⟨.singleBatch (.wrap [some .prepared]), [w2SlotGr], w2LGrantPrep⟩
-          ⟨.singleBatch (.wrap [some .prepared]), [w2SlotGr], l'⟩ := fun l' hChg =>
-    prepared_wrap_blocks_residual_write (.singleBatch (.wrap [some .prepared])) [] [] [] [] w2SlotGr
-      w2LGrantPrep l' (Or.inl rfl) rfl (List.nodup_cons.mpr ⟨by simp, List.nodup_nil⟩) hChg
-  have hStaleRef : ∀ rec before,
-      ¬ requireExecAuthor (execDpOf (.singleBatch (.wrap [some .accepted])) 0 w2SlotGr) ⟨1, 1⟩ rec before :=
-    (stale_epoch_blocks_exec_write (execDpOf (.singleBatch (.wrap [some .accepted])) 0 w2SlotGr) ⟨1, 1⟩ rfl (by decide)).1
+    simp [cardOutcomes, FlowCore.outcomes, sDone, hw, w2SlotDone, w2SlotGrAcc2, w2SlotGr, w2SlotAcc1, w2SlotP1, w2Slot, nextWrapSlot]
+  have hNodup1 : ∀ (sl : MemberSlot), ([sl].map MemberSlot.taskID).Nodup := fun _ =>
+    List.nodup_cons.mpr ⟨by simp, List.nodup_nil⟩
   refine ⟨w2_r0,
     wrapup_grant_requires_wrap_window (.singleBatch (.wrap [some .waiting])) [] [] w2Slot w2LRec
       (by rintro (h | h) <;> cases h),
-    hPrepRef, hStaleRef,
+    missing_or_stale_exit_blocks_wrapup_grant (.singleBatch (.wrap [some .accepted])) [] [] [] [] w2SlotAccNoExit w2LAcc
+      (Or.inl rfl) rfl (Or.inr ⟨grantMissingExit, rfl, Or.inl rfl⟩),
+    missing_or_stale_exit_blocks_wrapup_grant (.singleBatch (.wrap [some .accepted])) [] [] [] [] w2SlotAccStaleExit w2LAcc
+      (Or.inl rfl) rfl (Or.inr ⟨grantStaleExit, rfl, Or.inr (Or.inl ⟨staleExit, rfl, Or.inl (by decide)⟩)⟩),
+    missing_or_stale_exit_blocks_wrapup_grant (.singleBatch (.wrap [some .accepted])) [] [] [] [] w2SlotAccAliveExit w2LAcc
+      (Or.inl rfl) rfl (Or.inr ⟨grantAliveExit, rfl, Or.inr (Or.inl ⟨aliveExit, rfl, Or.inr (Or.inl (by decide))⟩)⟩),
+    fun l' hChg => prepared_wrap_blocks_residual_write (.singleBatch (.wrap [some .prepared])) [] [] [] [] w2SlotGr
+      w2LGrantPrep l' (Or.inl rfl) rfl (hNodup1 _) hChg,
+    missing_or_invalid_exec_auth_blocks_wrap_actions (.singleBatch (.wrap [some .accepted])) [] [] [] [] w2SlotGrNoAuth w2LGrantAcc
+      (Or.inl rfl) rfl (hNodup1 _) (Or.inl rfl),
+    missing_or_invalid_exec_auth_blocks_wrap_actions (.singleBatch (.wrap [some .accepted])) [] [] [] [] w2SlotGrStaleAuth w2LGrantAcc
+      (Or.inl rfl) rfl (hNodup1 _) (Or.inr ⟨cf11, rfl, Or.inr (Or.inr (by decide))⟩),
+    missing_or_invalid_exec_auth_blocks_wrap_actions (.singleBatch (.wrap [some .accepted])) [] [] [] [] w2SlotGrNoRec w2LGrantAcc
+      (Or.inl rfl) rfl (hNodup1 _) (Or.inr ⟨cf12NoRec, rfl, Or.inl rfl⟩),
     sDone, .cons hS1 (.cons hS2 (.cons hS3 (.cons hS4 (.cons hS5 (.cons hS6 (.cons hS7 (.nil _))))))), hOutDone, rfl⟩
 
-private def w3Auth : WithdrawalGrant := ⟨true, "DEC-cancel-T2", .authorized⟩
-private def w3SlotNoAuth : MemberSlot := ⟨"T2", "G1", .cancel, true, [], false, false, 0, 0, false, false, none, none⟩
-private def w3SlotBlankRef : MemberSlot := { w3SlotNoAuth with withdrawalAuth := some ⟨true, "", .authorized⟩ }
+private def w3RawRef : String := " DEC-cancel-T2 "
+private def w3Auth : WithdrawalGrant := ⟨"user withdrew", w3RawRef, .authorized⟩
+private def w3SlotNoAuth : MemberSlot := ⟨"T2", "G1", .cancel, true, [], false, false, 0, 0, none, false, none, false, none, none⟩
+private def w3SlotEmptyRef : MemberSlot := { w3SlotNoAuth with withdrawalAuth := some ⟨"user withdrew", "", .authorized⟩ }
+private def w3SlotSpaceRef : MemberSlot := { w3SlotNoAuth with withdrawalAuth := some ⟨"user withdrew", " ", .authorized⟩ }
+private def w3SlotTabsRef : MemberSlot := { w3SlotNoAuth with withdrawalAuth := some ⟨"user withdrew", " \t\n", .authorized⟩ }
+private def w3SlotBlankReason : MemberSlot := { w3SlotNoAuth with withdrawalAuth := some ⟨"   ", w3RawRef, .authorized⟩ }
 private def w3SlotAuth : MemberSlot := { w3SlotNoAuth with withdrawalAuth := some w3Auth }
-private def w3SlotArchived : MemberSlot := { w3SlotAuth with cancelArchived := some ⟨WorkflowRecords.authorized, "DEC-cancel-T2"⟩ }
+private def w3SlotArchived : MemberSlot := { w3SlotAuth with cancelArchived := some ⟨WorkflowRecords.authorized, w3RawRef⟩ }
 private def w3L0 : ProjectLedger := ⟨some "2026-12-09T00:00:00Z", 0,
   (fun tid => if tid == "T2" then some .working else none), (fun _ => none), []⟩
 private def w3LArch : ProjectLedger := { w3L0 with boardCards := updateMap w3L0.boardCards "T2" (some .archived) }
 
 /-- Witness 3 (PMQA-001): Cancelling an `.intake` card without a card-bound
-`WithdrawalGrant` (or with an empty `decisionRef`) is REFUSED by every
-`UnifiedStep`, while supplying `WithdrawalGrant ⟨true, "DEC-cancel-T2", .authorized⟩`
-archives the card and preserves the EXACT `"DEC-cancel-T2"` reference in `cardOutcomes`. -/
+`WithdrawalGrant`, with empty `decisionRef = ""`, with whitespace-only
+`decisionRef = " "` or `" \t\n"` (Go `strings.TrimSpace`), or with whitespace-only
+`reasonText = "   "` is REFUSED by EVERY `UnifiedStep`, while supplying
+`WithdrawalGrant ⟨"user withdrew", " DEC-cancel-T2 ", .authorized⟩` archives the
+card and preserves the EXACT verbatim `" DEC-cancel-T2 "` reference in `cardOutcomes`. -/
 theorem cancelled_card_requires_withdrawal_decision_and_preserves_ref :
     (∀ rec slots' l',
       ¬ UnifiedStep ⟨.singleBatch (.intake [.task .cancel .working]), [w3SlotNoAuth], w3L0⟩
           ⟨.singleBatch (.intake [.archived rec]), slots', l'⟩) ∧
     (∀ rec slots' l',
-      ¬ UnifiedStep ⟨.singleBatch (.intake [.task .cancel .working]), [w3SlotBlankRef], w3L0⟩
+      ¬ UnifiedStep ⟨.singleBatch (.intake [.task .cancel .working]), [w3SlotEmptyRef], w3L0⟩
+          ⟨.singleBatch (.intake [.archived rec]), slots', l'⟩) ∧
+    (∀ rec slots' l',
+      ¬ UnifiedStep ⟨.singleBatch (.intake [.task .cancel .working]), [w3SlotSpaceRef], w3L0⟩
+          ⟨.singleBatch (.intake [.archived rec]), slots', l'⟩) ∧
+    (∀ rec slots' l',
+      ¬ UnifiedStep ⟨.singleBatch (.intake [.task .cancel .working]), [w3SlotTabsRef], w3L0⟩
+          ⟨.singleBatch (.intake [.archived rec]), slots', l'⟩) ∧
+    (∀ rec slots' l',
+      ¬ UnifiedStep ⟨.singleBatch (.intake [.task .cancel .working]), [w3SlotBlankReason], w3L0⟩
           ⟨.singleBatch (.intake [.archived rec]), slots', l'⟩) ∧
     (∃ sArch,
       NoHumanTriageStep ⟨.singleBatch (.intake [.task .cancel .working]), [w3SlotAuth], w3L0⟩ sArch ∧
-      cardOutcomes sArch = some [.archivedCancelled WorkflowRecords.authorized "DEC-cancel-T2"]) := by
+      cardOutcomes sArch = some [.archivedCancelled WorkflowRecords.authorized " DEC-cancel-T2 "]) := by
   have hRC : WorkflowRecords.readsCancelled WorkflowRecords.authorized.val = true := by decide
+  have hTD : ceAccepts "terminationDecision"
+      [ReviewAdvanceEvidence.nonblank w3Auth.reasonText, ReviewAdvanceEvidence.nonblank w3Auth.decisionRef] = true := by decide
+  have hW : WorkflowRecords.archiveWrite .working .cancelled (ReviewAdvanceEvidence.nonblank w3Auth.reasonText) w3Auth.refKind =
+      some WorkflowRecords.authorized.val := by
+    have hr : ReviewAdvanceEvidence.nonblank w3Auth.reasonText = true := by decide
+    rw [hr]; exact WorkflowRecords.withdrawal_checked .working
   have hStep : NoHumanTriageStep
       ⟨.singleBatch (.intake [.task .cancel .working]), [w3SlotAuth], w3L0⟩
       ⟨.singleBatch (.intake [.archived WorkflowRecords.authorized]), [w3SlotArchived], w3LArch⟩ := by
     refine ⟨.archiveCancel, rfl, ?_⟩
-    simpa [replaceSlot, w3SlotArchived, w3SlotAuth, w3SlotNoAuth, w3Auth, w3LArch, WorkflowRecords.authorized] using
+    simpa [replaceSlot, w3SlotArchived, w3SlotAuth, w3SlotNoAuth, w3Auth, w3RawRef, w3LArch, WorkflowRecords.authorized] using
       LabeledStep.archiveCancelledMember (bs := []) (as := []) (before := []) (after := [])
-        w3Auth .cancelled WorkflowRecords.authorized.val rfl rfl rfl (by decide)
-        (WorkflowRecords.withdrawal_checked .working) hRC
+        w3Auth .cancelled WorkflowRecords.authorized.val rfl rfl rfl hTD hW hRC
   have hOut : cardOutcomes ⟨.singleBatch (.intake [.archived WorkflowRecords.authorized]), [w3SlotArchived], w3LArch⟩ =
-      some [.archivedCancelled WorkflowRecords.authorized "DEC-cancel-T2"] := by
+      some [.archivedCancelled WorkflowRecords.authorized " DEC-cancel-T2 "] := by
     have hIn : WorkflowProgress.outcomes (.intake [.archived WorkflowRecords.authorized]) = some [.cancel] := by decide
-    simp [cardOutcomes, FlowCore.outcomes, hIn, w3SlotArchived, w3SlotAuth, w3SlotNoAuth, w3Auth, hRC]
+    have hNB : ReviewAdvanceEvidence.nonblank " DEC-cancel-T2 " = true := by decide
+    simp [cardOutcomes, FlowCore.outcomes, hIn, w3SlotArchived, w3SlotAuth, w3SlotNoAuth, w3Auth, w3RawRef, hNB, hRC]
   exact ⟨
     missing_withdrawal_decision_blocks_archive [] [] .working [] [] w3SlotNoAuth w3L0 rfl (Or.inl rfl),
-    missing_withdrawal_decision_blocks_archive [] [] .working [] [] w3SlotBlankRef w3L0 rfl
-      (Or.inr ⟨⟨true, "", .authorized⟩, rfl, Or.inl rfl⟩),
+    missing_withdrawal_decision_blocks_archive [] [] .working [] [] w3SlotEmptyRef w3L0 rfl
+      (Or.inr ⟨⟨"user withdrew", "", .authorized⟩, rfl, Or.inl (by decide)⟩),
+    missing_withdrawal_decision_blocks_archive [] [] .working [] [] w3SlotSpaceRef w3L0 rfl
+      (Or.inr ⟨⟨"user withdrew", " ", .authorized⟩, rfl, Or.inl (by decide)⟩),
+    missing_withdrawal_decision_blocks_archive [] [] .working [] [] w3SlotTabsRef w3L0 rfl
+      (Or.inr ⟨⟨"user withdrew", " \t\n", .authorized⟩, rfl, Or.inl (by decide)⟩),
+    missing_withdrawal_decision_blocks_archive [] [] .working [] [] w3SlotBlankReason w3L0 rfl
+      (Or.inr ⟨⟨"   ", w3RawRef, .authorized⟩, rfl, Or.inr (Or.inl (by decide))⟩),
     ⟨⟨.singleBatch (.intake [.archived WorkflowRecords.authorized]), [w3SlotArchived], w3LArch⟩, hStep, hOut⟩⟩
 
 /-- Combined audited theorem list for `KanderFormal.Registry` across all
@@ -703,6 +807,8 @@ def allAudited : List Lean.Name := [
   ``ResidualProgressSafety.prepared_wrap_blocks_residual_write,
   ``ResidualProgressSafety.prepared_rework_blocks_residual_write,
   ``ResidualProgressSafety.stale_epoch_blocks_exec_write,
+  ``ResidualProgressSafety.missing_or_stale_exit_blocks_wrapup_grant,
+  ``ResidualProgressSafety.missing_or_invalid_exec_auth_blocks_wrap_actions,
   ``ResidualProgressSafety.missing_withdrawal_decision_blocks_archive,
   ``ResidualProgressSafety.unauthorized_withdrawal_refused,
   ``ResidualProgressSafety.deliver_slot_cannot_archive,

@@ -1,6 +1,7 @@
 import KanderFormal.Proofs.ResidualLedgerModel
 import KanderFormal.Proofs.WorkflowProgress
 import KanderFormal.Proofs.JointReviewProgress
+import KanderFormal.Proofs.ReviewAdvanceEvidence
 
 /-!
 Atomic unified workflow + residual ledger transition relation (`LabeledStep` /
@@ -11,19 +12,25 @@ Atomic unified workflow + residual ledger transition relation (`LabeledStep` /
    `JointReviewProgress` (`JointState`).
 
 Every write and terminal transition consumes actual production authorization facts:
-- `recordOrdinary` / `recordGrant` / `completeWrap` verify the caller's
-  `ExecAuth (round, epoch)` against `Machines.Dispatch.execEvent` (`author = true`),
-  refusing `.prepared` / `.expired` dispatches, stale epochs, and mismatched rounds.
-- `authorizeGrant` verifies `Machines.Dispatch.authorizeWrapUpEvent` on an open
-  wrap-up round, strictly increments `execEpoch` (fencing the previous executor),
-  and returns the wrap-up round to `.prepared` until accepted at the new epoch.
+- `recordOrdinary` / `recordGrant` / `completeWrap` consume the card's externally
+  held `CallerExecFact` (`sl.execAuth`) and verify it against
+  `Machines.Dispatch.execEvent` (`author = true`), refusing missing credentials,
+  unaccepted receipts, `.prepared` / `.expired` dispatches, stale epochs, and
+  mismatched rounds.
+- `authorizeGrant` consumes the card's externally supplied `WrapUpGrantFact`
+  (`sl.wrapUpGrantEvidence`: `cas`, `room`, non-blank `author`/`reason`, `cycle`,
+  `Option WrapUpExitFact` validated by `CompletionEvidence.exitBinding`/`exitTime`,
+  and `evidence`) plus `sl.execAuth`, verifies `Machines.Dispatch.authorizeWrapUpEvent`
+  without hardcoding external facts, strictly increments `execEpoch` (fencing the
+  previous executor), clears the consumed exit evidence, and returns to `.prepared`.
 - `completeWrap` / `completeRepl0` / `completeRepl1` atomically enforce
   `CompletionEvidence.residualApplies` + `residualRecord` and snapshot review
   originals (`stageDoneResidualsStep`) in the same step as moving to `.done`.
 - `archiveCancel` consumes the card's bound external `WithdrawalGrant`
-  (`reason`, non-empty `decisionRef`, `refKind`), validates it via
-  `WorkflowRecords.archiveWrite` / `readsCancelled`, and preserves the exact
-  `decisionRef` in `cancelArchived` and `cardOutcomes`.
+  (`reasonText`, `decisionRef`, `refKind`), validates non-blankness via
+  `ReviewAdvanceEvidence.nonblank` (Unicode `TrimSpace`) and
+  `CompletionEvidence.terminationDecision` + `WorkflowRecords.archiveWrite`,
+  and preserves the exact verbatim `decisionRef` in `cancelArchived` and `cardOutcomes`.
 -/
 namespace KanderFormal.Proofs.ResidualProgress
 
@@ -37,10 +44,61 @@ structure ExecAuth where
   epoch : Nat
   deriving DecidableEq, Repr
 
+/-- External per-card caller execution-authority fact supplied by the Go host
+(the caller's observed dispatch authorization plus accept-receipt and deadline
+flags). Continuation proofs consume this fact rather than fabricating
+credentials from `MemberSlot`. -/
+structure CallerExecFact where
+  auth : ExecAuth
+  hasReceipt : Bool
+  beforeDeadline : Bool
+  deriving DecidableEq, Repr
+
+/-- External exit observation fact supplied by Go for wrap-up authorization
+(`internal/board/dispatch_execution.go:35-48`, `dispatch_wrapup.go:215-219`). -/
+structure WrapUpExitFact where
+  exitIdx : Nat
+  decisionText : String
+  revisionMatch : Bool
+  sessionNonEmpty : Bool
+  sameSession : Bool
+  windowMatch : Bool
+  ownerMatch : Bool
+  startedMatch : Bool
+  dated : Bool
+  future : Bool
+  recent : Bool
+  deriving DecidableEq, Repr
+
+/-- Production `validDispatchExit` (`internal/board/dispatch_execution.go:35-48`),
+evaluated directly through `CompletionEvidence.exitBinding` and `exitTime`. -/
+def WrapUpExitFact.fresh (e : WrapUpExitFact) : Bool :=
+  ceAccepts "exitBinding"
+    [e.revisionMatch, e.sessionNonEmpty, e.sameSession, e.windowMatch, e.ownerMatch, e.startedMatch] &&
+  ceAccepts "exitTime" [e.dated, e.future, e.recent]
+
+/-- External wrap-up authorization facts supplied by Go HTTP/board
+(`internal/server/dispatches.go:102-106`, `internal/board/dispatch_wrapup.go:198-224`).
+`exit = none` models missing `input.Exit`, refused before the dispatch kernel. -/
+structure WrapUpGrantFact where
+  cas : Bool
+  room : Bool
+  authorText : String
+  reasonText : String
+  cycle : Bool
+  exit : Option WrapUpExitFact
+  evidence : Bool
+  deriving DecidableEq, Repr
+
+def WrapUpGrantFact.named (f : WrapUpGrantFact) : Bool :=
+  ReviewAdvanceEvidence.nonblank f.authorText && ReviewAdvanceEvidence.nonblank f.reasonText
+
 /-- Card-bound explicit user withdrawal authorization required to archive a
-`.cancel` card (`internal/board/update.go:109-124`). -/
+`.cancel` card (`internal/board/update.go:109-124`). Non-blankness uses
+`ReviewAdvanceEvidence.nonblank` (Go `strings.TrimSpace`) while preserving the
+verbatim `decisionRef` string in `LIFECYCLE_DECISION` / `cardOutcomes`. -/
 structure WithdrawalGrant where
-  reason : Bool
+  reasonText : String
   decisionRef : String
   refKind : WorkflowRecords.Reference
   deriving DecidableEq, Repr
@@ -97,7 +155,9 @@ structure MemberSlot where
   execBound : Bool
   execRound : Nat
   execEpoch : Nat
+  execAuth : Option CallerExecFact
   wrapUpGrantActive : Bool
+  wrapUpGrantEvidence : Option WrapUpGrantFact
   doneCommitted : Bool
   withdrawalAuth : Option WithdrawalGrant
   cancelArchived : Option ArchivedCancellation
@@ -146,7 +206,8 @@ def cardOutcomes (s : UnifiedState) : Option (List CardTerminal) :=
         | .cancel =>
           match sl.cancelArchived, sl.withdrawalAuth with
           | some ac, some auth =>
-            if auth.decisionRef != "" && ac.decisionRef == auth.decisionRef &&
+            if ReviewAdvanceEvidence.nonblank auth.decisionRef &&
+                ac.decisionRef == auth.decisionRef &&
                 WorkflowRecords.readsCancelled ac.record.val then
               some (.archivedCancelled ac.record ac.decisionRef)
             else none
@@ -263,46 +324,64 @@ def authorizeWrapUpParams (dp : Dispatch.Dp) (auth : ExecAuth) : Params :=
            else max (max (dp.epoch + 1) auth.epoch) 1
 
 /-- Direct call to the production `Machines.Dispatch` `authorizeWrapUp` event
-(`Machines/Dispatch.lean:195-203`), which verifies `Fenced`, `kd = wrapUp`,
-`Open`, `grant = false`, active column, and stopped/decided-reclaimed exit,
-strictly bumps `epoch`, sets `grant = true`, and returns `phase` to `prepared`. -/
-def requireAuthorizeWrapUp (dp : Dispatch.Dp) (auth : ExecAuth) (colIdx exitIdx : Nat)
-    (decided : Bool) : Prop :=
-  step Dispatch.M (authorizeWrapUpParams dp auth) (Dispatch.enc dp)
-    ⟨"authorizeWrapUp", [natV auth.round, natV auth.epoch, boolV true, boolV true,
-      enumV colIdx, boolV true, boolV true, enumV exitIdx, boolV decided, boolV true, boolV true]⟩ =
-    some (Dispatch.enc { dp with epoch := dp.epoch + 1, ph := 1, racc := false, rcmp := false, grant := true })
+(`Machines/Dispatch.lean:195-203`, `internal/server/dispatches.go:102-106`,
+`internal/board/dispatch_wrapup.go:198-224`), consuming ALL real external facts
+(`cas`, `room`, `named`, `cycle`, `exit`, `exitIdx`, `nonblank decisionText`,
+`CompletionEvidence`-checked `fresh`, and `evidence`) with zero hardcoded `true`. -/
+def requireAuthorizeWrapUp (dp : Dispatch.Dp) (auth : ExecAuth) (colIdx : Nat)
+    (fact : WrapUpGrantFact) : Prop :=
+  match fact.exit with
+  | none => False
+  | some ex =>
+    step Dispatch.M (authorizeWrapUpParams dp auth) (Dispatch.enc dp)
+      ⟨"authorizeWrapUp", [natV auth.round, natV auth.epoch, boolV fact.cas, boolV fact.room,
+        enumV colIdx, boolV fact.named, boolV fact.cycle, enumV ex.exitIdx,
+        boolV (ReviewAdvanceEvidence.nonblank ex.decisionText),
+        boolV ex.fresh, boolV fact.evidence]⟩ =
+      some (Dispatch.enc { dp with epoch := dp.epoch + 1, ph := 1, racc := false, rcmp := false, grant := true })
 
 theorem requireAuthorizeWrapUp_iff (dp : Dispatch.Dp) (auth : ExecAuth)
-    (colIdx exitIdx : Nat) (decided : Bool) :
-    requireAuthorizeWrapUp dp auth colIdx exitIdx decided ↔
-      colIdx < 3 ∧ colIdx ≠ 2 ∧ exitIdx < 3 ∧
-      Dispatch.Fenced dp auth.round auth.epoch ∧
-      dp.kd = 2 ∧ Dispatch.Open dp ∧ dp.grant = false ∧
-      (exitIdx = 0 ∨ exitIdx = 1 ∧ decided = true) := by
+    (colIdx : Nat) (fact : WrapUpGrantFact) :
+    requireAuthorizeWrapUp dp auth colIdx fact ↔
+      ∃ ex, fact.exit = some ex ∧
+        colIdx < 3 ∧ colIdx ≠ 2 ∧ ex.exitIdx < 3 ∧
+        Dispatch.Fenced dp auth.round auth.epoch ∧
+        dp.kd = 2 ∧ Dispatch.Open dp ∧ dp.grant = false ∧
+        fact.cas = true ∧ fact.room = true ∧ fact.named = true ∧
+        fact.cycle = true ∧ ex.fresh = true ∧ fact.evidence = true ∧
+        (ex.exitIdx = 0 ∨ ex.exitIdx = 1 ∧ ReviewAdvanceEvidence.nonblank ex.decisionText = true) := by
   unfold requireAuthorizeWrapUp
-  rw [Dispatch.step_authorize]
-  have h1 : auth.round ≤ authorizeWrapUpParams dp auth "maxRound" := by
-    simp [authorizeWrapUpParams]; omega
-  have h2 : auth.epoch ≤ authorizeWrapUpParams dp auth "maxEpoch" := by
-    simp [authorizeWrapUpParams]; omega
-  have h3 : dp.epoch + 1 ≤ authorizeWrapUpParams dp auth "maxEpoch" := by
-    simp [authorizeWrapUpParams]; omega
-  simp only [h1, h2, h3, true_and, and_true, ite_eq_left_iff,
-    reduceCtorEq, imp_false, Decidable.not_not]
-  constructor
-  · rintro ⟨hc, ho, hf, hk, hop, hg, hcne, hex⟩
-    exact ⟨hc, hcne, ho, hf, hk, hop, hg, hex⟩
-  · rintro ⟨hc, hcne, ho, hf, hk, hop, hg, hex⟩
-    exact ⟨hc, ho, hf, hk, hop, hg, hcne, hex⟩
+  cases hEx : fact.exit with
+  | none => simp
+  | some ex =>
+    dsimp only
+    rw [Dispatch.step_authorize]
+    have h1 : auth.round ≤ authorizeWrapUpParams dp auth "maxRound" := by
+      simp [authorizeWrapUpParams]; omega
+    have h2 : auth.epoch ≤ authorizeWrapUpParams dp auth "maxEpoch" := by
+      simp [authorizeWrapUpParams]; omega
+    have h3 : dp.epoch + 1 ≤ authorizeWrapUpParams dp auth "maxEpoch" := by
+      simp [authorizeWrapUpParams]; omega
+    simp only [h1, h2, h3, true_and, and_true, ite_eq_left_iff,
+      reduceCtorEq, imp_false, Decidable.not_not, Option.some.injEq, exists_eq_left']
+    constructor
+    · rintro ⟨hc, ho, hcas, hf, hk, hop, hg, hroom, hcne, hnam, hcyc, hex, hfr, hev⟩
+      exact ⟨hc, hcne, ho, hf, hk, hop, hg, hcas, hroom, hnam, hcyc, hfr, hev, hex⟩
+    · rintro ⟨hc, hcne, ho, hf, hk, hop, hg, hcas, hroom, hnam, hcyc, hfr, hev, hex⟩
+      exact ⟨hc, ho, hcas, hf, hk, hop, hg, hroom, hcne, hnam, hcyc, hex, hfr, hev⟩
 
-def nextWrapSlot (sl : MemberSlot) (w w' : WorkflowRecords.Wrap) : MemberSlot :=
+def nextWrapSlot (sl : MemberSlot) (w w' : WorkflowRecords.Wrap)
+    (deliveredAuth : Option CallerExecFact) : MemberSlot :=
   match w, w' with
   | .waiting, .prepared =>
-    { sl with execBound := true, execRound := sl.execRound + 1, execEpoch := 1, wrapUpGrantActive := false }
-  | .prepared, .accepted => sl
-  | .prepared, .expired => { sl with wrapUpGrantActive := false }
-  | _, _ => { sl with execBound := false, wrapUpGrantActive := false }
+    { sl with execBound := true, execRound := sl.execRound + 1, execEpoch := 1,
+              execAuth := none, wrapUpGrantActive := false }
+  | .prepared, .accepted =>
+    { sl with execAuth := deliveredAuth }
+  | .prepared, .expired =>
+    { sl with execAuth := none, wrapUpGrantActive := false }
+  | _, _ =>
+    { sl with execBound := false, execAuth := none, wrapUpGrantActive := false }
 
 inductive NonTerminalBoardStep : WorkflowProgress.Board → WorkflowProgress.Board → Prop
   | openPlan {xs} (ready : xs = (xs.map WorkflowProgress.Member.goal).map WorkflowProgress.expected)
@@ -396,8 +475,9 @@ inductive LabeledStep : StepKind → UnifiedState → UnifiedState → Prop
       (hIdx : bs.length = before.length)
       (hGoal : sl.goal = .cancel)
       (hAuth : sl.withdrawalAuth = some auth)
-      (hRefNonEmpty : auth.decisionRef ≠ "")
-      (hWrite : WorkflowRecords.archiveWrite col result auth.reason auth.refKind = some rec)
+      (hTermDec : ceAccepts "terminationDecision"
+        [ReviewAdvanceEvidence.nonblank auth.reasonText, ReviewAdvanceEvidence.nonblank auth.decisionRef] = true)
+      (hWrite : WorkflowRecords.archiveWrite col result (ReviewAdvanceEvidence.nonblank auth.reasonText) auth.refKind = some rec)
       (hCan : WorkflowRecords.readsCancelled rec = true) :
       LabeledStep .archiveCancel
         ⟨.singleBatch (.intake (bs ++ [.task .cancel col] ++ as)), before ++ [sl] ++ after, l⟩
@@ -406,7 +486,7 @@ inductive LabeledStep : StepKind → UnifiedState → UnifiedState → Prop
           { l with boardCards := updateMap l.boardCards sl.taskID (some .archived) }⟩
   | advanceWrapMember {core : FlowCore} {bs as : List (Option WorkflowRecords.Wrap)}
       {before after : List MemberSlot} {sl : MemberSlot} {l : ProjectLedger}
-      {w w' : WorkflowRecords.Wrap}
+      {w w' : WorkflowRecords.Wrap} (deliveredAuth : Option CallerExecFact)
       (hCore : core = .singleBatch (.wrap (bs ++ [some w] ++ as)) ∨
                core = .jointReview (.delivery (.wrap (bs ++ [some w] ++ as))))
       (hIdx : bs.length = before.length)
@@ -415,27 +495,29 @@ inductive LabeledStep : StepKind → UnifiedState → UnifiedState → Prop
       (hWrap : WorkflowRecords.wrapStep w w' = true) :
       LabeledStep .wrapAdvance ⟨core, before ++ [sl] ++ after, l⟩
         ⟨withBoard core (.wrap (bs ++ [some w'] ++ as)),
-          replaceSlot before (nextWrapSlot sl w w') after,
+          replaceSlot before (nextWrapSlot sl w w' deliveredAuth) after,
           { l with boardCards := updateMap l.boardCards sl.taskID (some (wrapToCol w')) }⟩
   | authorizeWrapUpGrant {core : FlowCore} {bs as : List (Option WorkflowRecords.Wrap)}
       {before after : List MemberSlot} {sl : MemberSlot} {l : ProjectLedger}
-      {w : WorkflowRecords.Wrap} (auth : ExecAuth) (exitIdx : Nat) (decided : Bool)
+      {w : WorkflowRecords.Wrap} (cf : CallerExecFact) (fact : WrapUpGrantFact)
       (hCore : core = .singleBatch (.wrap (bs ++ [some w] ++ as)) ∨
                core = .jointReview (.delivery (.wrap (bs ++ [some w] ++ as))))
       (hIdx : bs.length = before.length)
       (hGoal : sl.goal = .deliver)
       (hHolder : sl.holderClaimed = true)
       (hNotDone : sl.doneCommitted = false)
-      (hAuth : requireAuthorizeWrapUp (wrapDpOf w sl) auth
-        (if wrapToCol w == .working then 0 else if wrapToCol w == .review then 1 else 2)
-        exitIdx decided) :
+      (hCaller : sl.execAuth = some cf)
+      (hEv : sl.wrapUpGrantEvidence = some fact)
+      (hAuth : requireAuthorizeWrapUp (wrapDpOf w sl) cf.auth
+        (if wrapToCol w == .working then 0 else if wrapToCol w == .review then 1 else 2) fact) :
       LabeledStep .authorizeGrant ⟨core, before ++ [sl] ++ after, l⟩
         ⟨withBoard core (.wrap (bs ++ [some .prepared] ++ as)),
-          replaceSlot before { sl with execEpoch := sl.execEpoch + 1, wrapUpGrantActive := true } after,
+          replaceSlot before { sl with execEpoch := sl.execEpoch + 1, wrapUpGrantActive := true,
+                                       wrapUpGrantEvidence := none } after,
           { l with boardCards := updateMap l.boardCards sl.taskID (some .review) }⟩
   | recordOrdinary {core : FlowCore} {before after : List MemberSlot} {sl : MemberSlot}
       {l l' : ProjectLedger} {cur : List LedgerItem}
-      (auth : ExecAuth) (noneFlag : Bool) (cats : List Nat)
+      (cf : CallerExecFact) (noneFlag : Bool) (cats : List Nat)
       (hGoal : sl.goal = .deliver)
       (hHolder : sl.holderClaimed = true)
       (hNoGrant : sl.wrapUpGrantActive = false)
@@ -443,12 +525,13 @@ inductive LabeledStep : StepKind → UnifiedState → UnifiedState → Prop
       (hNotDone : sl.doneCommitted = false)
       (hCol : memberColOfCore core before.length = some .working ∨
               memberColOfCore core before.length = some .review)
-      (hExec : requireExecAuthor (execDpOf core before.length sl) auth true true)
+      (hCaller : sl.execAuth = some cf)
+      (hExec : requireExecAuthor (execDpOf core before.length sl) cf.auth cf.hasReceipt cf.beforeDeadline)
       (hRec : recordResidualsStep l sl.taskID sl.groupID false noneFlag cats = some (l', cur)) :
       LabeledStep .recordOrdinary ⟨core, before ++ [sl] ++ after, l⟩ ⟨core, before ++ [sl] ++ after, l'⟩
   | recordWrapUpGrant {core : FlowCore} {before after : List MemberSlot} {sl : MemberSlot}
       {l l' : ProjectLedger} {cur : List LedgerItem}
-      (auth : ExecAuth) (noneFlag : Bool) (cats : List Nat)
+      (cf : CallerExecFact) (noneFlag : Bool) (cats : List Nat)
       (hGoal : sl.goal = .deliver)
       (hHolder : sl.holderClaimed = true)
       (hGrant : sl.wrapUpGrantActive = true)
@@ -456,24 +539,26 @@ inductive LabeledStep : StepKind → UnifiedState → UnifiedState → Prop
       (hNotDone : sl.doneCommitted = false)
       (hCol : memberColOfCore core before.length = some .working ∨
               memberColOfCore core before.length = some .review)
-      (hExec : requireExecAuthor (execDpOf core before.length sl) auth true true)
+      (hCaller : sl.execAuth = some cf)
+      (hExec : requireExecAuthor (execDpOf core before.length sl) cf.auth cf.hasReceipt cf.beforeDeadline)
       (hRec : recordResidualsStep l sl.taskID sl.groupID true noneFlag cats = some (l', cur)) :
       LabeledStep .recordGrant ⟨core, before ++ [sl] ++ after, l⟩ ⟨core, before ++ [sl] ++ after, l'⟩
   | completeWrapMember {core : FlowCore} {bs as : List (Option WorkflowRecords.Wrap)}
       {before after : List MemberSlot} {sl : MemberSlot} {l l' : ProjectLedger}
-      (auth : ExecAuth)
+      (cf : CallerExecFact)
       (hCore : core = .singleBatch (.wrap (bs ++ [some .accepted] ++ as)) ∨
                core = .jointReview (.delivery (.wrap (bs ++ [some .accepted] ++ as))))
       (hIdx : bs.length = before.length)
       (hGoal : sl.goal = .deliver)
       (hHolder : sl.holderClaimed = true)
       (hNotDone : sl.doneCommitted = false)
-      (hExec : requireExecAuthor (execDpOf core before.length sl) auth true true)
+      (hCaller : sl.execAuth = some cf)
+      (hExec : requireExecAuthor (execDpOf core before.length sl) cf.auth cf.hasReceipt cf.beforeDeadline)
       (hWrap : WorkflowRecords.wrapStep .accepted .done = true)
       (hStage : stageDoneResidualsStep l sl.taskID sl.groupID sl.startedAfterActivation l.activation.isSome false sl.reviewDisps = some l') :
       LabeledStep .completeWrap ⟨core, before ++ [sl] ++ after, l⟩
         ⟨withBoard core (.wrap (bs ++ [some .done] ++ as)),
-          replaceSlot before { sl with doneCommitted := true, execBound := false, wrapUpGrantActive := false } after,
+          replaceSlot before { sl with doneCommitted := true, execBound := false, execAuth := none, wrapUpGrantActive := false } after,
           { l' with boardCards := updateMap l'.boardCards sl.taskID (some .done) }⟩
   | completeReplacement0 {core : FlowCore} {c b : Bool} {s0 s1 s2 : MemberSlot} {l l' : ProjectLedger}
       (hCore : core = .singleBatch (.replacement c false b) ∨
@@ -614,26 +699,26 @@ theorem withBoard_goals (core : FlowCore) (b' : WorkflowProgress.Board) :
 theorem withBoard_col (core : FlowCore) (b' : WorkflowProgress.Board) (i : Nat) :
     memberColOfCore (withBoard core b') i = memberColOfBoard b' i := by cases core <;> rfl
 
-theorem nextWrapSlot_goal (sl : MemberSlot) (w w' : WorkflowRecords.Wrap) :
-    (nextWrapSlot sl w w').goal = sl.goal := by cases w <;> cases w' <;> rfl
+theorem nextWrapSlot_goal (sl : MemberSlot) (w w' : WorkflowRecords.Wrap) (da : Option CallerExecFact) :
+    (nextWrapSlot sl w w' da).goal = sl.goal := by cases w <;> cases w' <;> rfl
 
-theorem nextWrapSlot_taskID (sl : MemberSlot) (w w' : WorkflowRecords.Wrap) :
-    (nextWrapSlot sl w w').taskID = sl.taskID := by cases w <;> cases w' <;> rfl
+theorem nextWrapSlot_taskID (sl : MemberSlot) (w w' : WorkflowRecords.Wrap) (da : Option CallerExecFact) :
+    (nextWrapSlot sl w w' da).taskID = sl.taskID := by cases w <;> cases w' <;> rfl
 
-theorem nextWrapSlot_holder (sl : MemberSlot) (w w' : WorkflowRecords.Wrap) :
-    (nextWrapSlot sl w w').holderClaimed = sl.holderClaimed := by cases w <;> cases w' <;> rfl
+theorem nextWrapSlot_holder (sl : MemberSlot) (w w' : WorkflowRecords.Wrap) (da : Option CallerExecFact) :
+    (nextWrapSlot sl w w' da).holderClaimed = sl.holderClaimed := by cases w <;> cases w' <;> rfl
 
-theorem nextWrapSlot_disps (sl : MemberSlot) (w w' : WorkflowRecords.Wrap) :
-    (nextWrapSlot sl w w').reviewDisps = sl.reviewDisps := by cases w <;> cases w' <;> rfl
+theorem nextWrapSlot_disps (sl : MemberSlot) (w w' : WorkflowRecords.Wrap) (da : Option CallerExecFact) :
+    (nextWrapSlot sl w w' da).reviewDisps = sl.reviewDisps := by cases w <;> cases w' <;> rfl
 
-theorem nextWrapSlot_done (sl : MemberSlot) (w w' : WorkflowRecords.Wrap) :
-    (nextWrapSlot sl w w').doneCommitted = sl.doneCommitted := by cases w <;> cases w' <;> rfl
+theorem nextWrapSlot_done (sl : MemberSlot) (w w' : WorkflowRecords.Wrap) (da : Option CallerExecFact) :
+    (nextWrapSlot sl w w' da).doneCommitted = sl.doneCommitted := by cases w <;> cases w' <;> rfl
 
-theorem nextWrapSlot_withdraw (sl : MemberSlot) (w w' : WorkflowRecords.Wrap) :
-    (nextWrapSlot sl w w').withdrawalAuth = sl.withdrawalAuth := by cases w <;> cases w' <;> rfl
+theorem nextWrapSlot_withdraw (sl : MemberSlot) (w w' : WorkflowRecords.Wrap) (da : Option CallerExecFact) :
+    (nextWrapSlot sl w w' da).withdrawalAuth = sl.withdrawalAuth := by cases w <;> cases w' <;> rfl
 
-theorem nextWrapSlot_cancel (sl : MemberSlot) (w w' : WorkflowRecords.Wrap) :
-    (nextWrapSlot sl w w').cancelArchived = sl.cancelArchived := by cases w <;> cases w' <;> rfl
+theorem nextWrapSlot_cancel (sl : MemberSlot) (w w' : WorkflowRecords.Wrap) (da : Option CallerExecFact) :
+    (nextWrapSlot sl w w' da).cancelArchived = sl.cancelArchived := by cases w <;> cases w' <;> rfl
 
 theorem labeled_step_preserves_goals {k : StepKind} {s t : UnifiedState} (h : LabeledStep k s t) :
     t.goals = s.goals ∧ t.slots.map MemberSlot.goal = s.slots.map MemberSlot.goal ∧
@@ -647,13 +732,13 @@ theorem labeled_step_preserves_goals {k : StepKind} {s t : UnifiedState} (h : La
   | archiveCancelledMember =>
     exact ⟨by simp [UnifiedState.goals, FlowCore.goals, WorkflowProgress.goals, WorkflowProgress.Member.goal],
       by simp [replaceSlot], by simp [replaceSlot]⟩
-  | advanceWrapMember hCore =>
+  | advanceWrapMember _ hCore =>
     rcases hCore with rfl | rfl <;>
       refine ⟨?_, by simp [replaceSlot, nextWrapSlot_goal], by simp [replaceSlot, nextWrapSlot_taskID]⟩ <;>
       simp only [UnifiedState.goals, FlowCore.goals, JointReviewProgress.goals, withBoard,
         WorkflowProgress.goals, List.map_append, List.map_cons, List.map_nil] <;>
       rfl
-  | authorizeWrapUpGrant _ _ _ hCore | completeWrapMember _ hCore =>
+  | authorizeWrapUpGrant _ _ hCore | completeWrapMember _ hCore =>
     rcases hCore with rfl | rfl <;>
       refine ⟨?_, by simp [replaceSlot], by simp [replaceSlot]⟩ <;>
       simp only [UnifiedState.goals, FlowCore.goals, JointReviewProgress.goals, withBoard,
@@ -720,12 +805,30 @@ structure ConsistentState (s : UnifiedState) : Prop where
     (sl.goal = .cancel →
       (memberColOfCore s.core i = some .archived ↔
         ∃ ac auth, sl.cancelArchived = some ac ∧ sl.withdrawalAuth = some auth ∧
-          auth.decisionRef ≠ "" ∧ ac.decisionRef = auth.decisionRef ∧
+          ReviewAdvanceEvidence.nonblank auth.decisionRef = true ∧ ac.decisionRef = auth.decisionRef ∧
           WorkflowRecords.readsCancelled ac.record.val = true))
   execSync : ∀ i sl, s.slots[i]? = some sl → wrapExecConsistent s.core i sl
   grantSync : ∀ i sl, s.slots[i]? = some sl →
     sl.wrapUpGrantActive = true →
     sl.goal = .deliver ∧ sl.holderClaimed = true ∧ wrapGrantWindow s.core i ∧
     sl.execBound = true ∧ 0 < sl.execRound ∧ 0 < sl.execEpoch
+
+/-- External execution-authority provider supplied by the Go host: given a card
+ID and wrap-up dispatch `(round, epoch)`, returns the caller's actual
+`CallerExecFact` if the holding host can obtain valid execution authorization. -/
+def ExecAuthOracle := String → Nat → Nat → Option CallerExecFact
+
+/-- External execution-authority assumption for a card slot:
+1. whenever the slot is already in an active execution state (`.wrap [some .accepted]`
+   or an active unbound column), its stored external `sl.execAuth` ALREADY authorizes
+   execution (`requireExecAuthor`);
+2. for any future wrap-up round `(r, e)` accepted during delivery, `oracle` supplies
+   a valid `CallerExecFact` matching `(r, e)` with `rec = true`. -/
+def SlotExecAuthorized (core : FlowCore) (i : Nat) (sl : MemberSlot)
+    (oracle : ExecAuthOracle) : Prop :=
+  ((execDpOf core i sl).bound = false ∨ (execDpOf core i sl).ph = 3 →
+    ∃ cf, sl.execAuth = some cf ∧ requireExecAuthor (execDpOf core i sl) cf.auth cf.hasReceipt cf.beforeDeadline) ∧
+  (∀ r e, 0 < r → 0 < e →
+    ∃ cf, oracle sl.taskID r e = some cf ∧ cf.auth = ⟨r, e⟩ ∧ cf.hasReceipt = true)
 
 end KanderFormal.Proofs.ResidualProgress
