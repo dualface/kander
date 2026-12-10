@@ -82,6 +82,10 @@ type ReviewBatch struct {
 	// bytes.
 	PolicyRevision       uint64            `json:"policy_revision,omitzero"`
 	RequirementDecisions map[string]string `json:"requirement_decisions,omitempty"`
+	// DeliveryStats is the client-measured delivery size recorded when a plan
+	// or plan extension creates the batch; omitted when unmeasured so older
+	// batch records keep their bytes.
+	DeliveryStats *ReviewDeliveryStats `json:"delivery_stats,omitempty"`
 }
 
 // BatchAttestation is what the server records on a batch it creates: the
@@ -105,10 +109,11 @@ func (a BatchAttestations) attest(b *ReviewBatch) {
 	}
 }
 
-// withoutAttestation is b without the fields the server sets when it creates
-// a batch, for comparing a repeated batch binding with the stored one.
+// withoutAttestation is b without the fields the server sets when it creates a
+// batch (policy attestation and client-measured delivery_stats), for comparing
+// a repeated batch binding with the stored one.
 func (b ReviewBatch) withoutAttestation() ReviewBatch {
-	b.PolicyRevision, b.RequirementDecisions = 0, nil
+	b.PolicyRevision, b.RequirementDecisions, b.DeliveryStats = 0, nil, nil
 	return b
 }
 

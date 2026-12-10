@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Feature (v2, review, server, api) — `kander review plan` and `kander review extend-plan` (when appending a `batch`) now automatically measure cumulative delivery size (`delivery_stats`) for each new Git batch from the plan's first batch `base` to the batch's `target_commit`, excluding `*.md` paths and files marked `linguist-generated` in the target commit's `.gitattributes` (with a temporary-index fallback for Git versions older than 2.40 that lack `git check-attr --source`). Wire protocol rises to 9 (`MinProtocolVersion` stays 5); the server validates `delivery_stats` and stores it only on batch records (`batches/<batch-id>.json`), excluding it from plan records, aggregate views, `view_hash`, and joint publication identity. Recording `delivery_stats` is observation-only and does not change review requirements, project policy checks, or completion gates. Measurement failures or servers older than protocol 9 never block plan creation or extension and emit a `review_delivery_stats` notice.
+
 ## v2.0.0-beta.16 — 2026-12-09
 
 - Fix (v2, group delivery) — When a group member starts work and is archived before joining a review plan, its recorded withdrawal now appears as `excluded` in review progress. The remaining members can deliver. Reopening the group after archive cleanup preserves the original cancellation.

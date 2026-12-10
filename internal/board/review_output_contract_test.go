@@ -42,12 +42,16 @@ var reviewOutputObjects = []struct {
 	{"progress.resolved_batches[].git", []any{ReviewResolutionGit{}}},
 }
 
-// Fields of a type that the line of its object does not define as a field. The one entry is the
-// abandonment record: an abandoned run is listed in abandoned_runs and never in runs, so no run of a
-// view has it, and the contract describes it in a sentence about the stored run record. The
-// placement test below checks that sentence. A missing field of any other run still fails.
+// Fields of a type that the line of its object does not define as a field:
+//   - ReviewRun.Abandonment: an abandoned run is listed in abandoned_runs and never in runs, so no
+//     run of a view has it; the contract describes it in a sentence about the stored run record.
+//   - ReviewBatch.DeliveryStats: stored on the batch record only and omitted from aggregate.batch
+//     and close.view.batch so older clients compute the same view_hash.
+//
+// The placement tests below check both sentences. A missing field of any other object still fails.
 var reviewOutputUndefinedFields = map[string]bool{
-	"ReviewRun.Abandonment": true,
+	"ReviewRun.Abandonment":     true,
+	"ReviewBatch.DeliveryStats": true,
 }
 
 func TestReviewContractDefinesEveryResultObjectWithTypes(t *testing.T) {
@@ -150,5 +154,25 @@ func TestReviewContractPlacesAbandonedRuns(t *testing.T) {
 	}
 	if !strings.Contains(run, "`abandoned_runs`, not in `runs`") {
 		t.Error("the line of aggregate.runs[].run does not say where a run that carries abandonment is listed")
+	}
+}
+
+func TestReviewContractExcludesDeliveryStatsFromBatchView(t *testing.T) {
+	data, err := rules.File("snippets/commands/review.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batchLine string
+	for _, candidate := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(candidate, "  - `aggregate.batch` (") {
+			batchLine = candidate
+			break
+		}
+	}
+	if strings.Contains(batchLine, "`delivery_stats` (") {
+		t.Error("the line of aggregate.batch defines delivery_stats as a field of the view, but aggregateReviewBatch strips it")
+	}
+	if !strings.Contains(batchLine, "omitted from `aggregate.batch`") {
+		t.Error("the line of aggregate.batch does not explain that delivery_stats is omitted from the view")
 	}
 }

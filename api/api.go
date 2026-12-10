@@ -33,8 +33,11 @@ import (
 // Protocol 7 adds POST /api/v1/projects/{project}/tasks/{task}/reclaim for
 // review-card reclaim.
 // Protocol 8 adds paged integration and joint review rosters.
+// Protocol 9 adds delivery_stats to the batches of review plan and extend-plan
+// requests. A protocol 8 or earlier server rejects the unknown field, so a
+// client sends it only to a protocol 9 server.
 const (
-	ProtocolVersion    = 8
+	ProtocolVersion    = 9
 	MinProtocolVersion = 5
 )
 

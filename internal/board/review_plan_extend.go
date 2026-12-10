@@ -397,6 +397,18 @@ func appendPlanBatch(tx *Transaction, pk *planKernel, p *ReviewPlan, b ReviewPla
 	if !binding {
 		refusal = reviewError("extension batch binding")
 	}
+	var deliveryStats *ReviewDeliveryStats
+	if refusal == nil && b.DeliveryStats != nil {
+		if e := validateDeliveryStats(*b.DeliveryStats, p.Batches[0].Base, b); e != nil {
+			return e
+		}
+		stats := *b.DeliveryStats
+		deliveryStats = &stats
+	}
+	// Clear DeliveryStats only on the value copy b, never through x.Batch: the
+	// caller may still digest the request it sent (the service receipt does),
+	// and plan-history records the request as received.
+	b.DeliveryStats = nil
 	if refusal == nil && slices.ContainsFunc(p.Batches, func(prior ReviewPlanBatch) bool { return prior.BatchID == b.BatchID }) {
 		binding, refusal = false, reviewError("duplicate planned batch")
 	}
@@ -456,6 +468,7 @@ func appendPlanBatch(tx *Transaction, pk *planKernel, p *ReviewPlan, b ReviewPla
 			if e = validateNewRequirements(b.Requirements); e != nil {
 				requirements, refusal = false, e
 			}
+			actual.DeliveryStats = deliveryStats
 			attest.attest(&actual)
 		case !reflect.DeepEqual(actual, old.withoutAttestation()):
 			binding, refusal = false, reviewError("extension batch already exists")
