@@ -68,7 +68,91 @@ func TestGroupDeliveryAfterTwoBatchesAndTwoReworkRounds(t *testing.T) {
 	next.Advance.Deliveries[firstFix] = w.tasks[0]
 	checkOpen(next.Input.Commit)
 	changeGroupHolderDuringReview(t, w)
-	last := fixFinding(t, w, next, 1, "PM-02", "fix-two", strings.Repeat("f", 40), "second-batch-clean")
+
+	// Publish round-2 finding PM-02 on member 1 in member 0's original cycle,
+	// then settle member 0's completed fix dispatch, reclaim member 0 into a new
+	// execution cycle, rebind its cycle on the plan, and confirm member 1's
+	// unresolved PM-02 obligation is preserved across member 0's handoff.
+	nextReport := strings.Replace(findingReport, "PM-01", "PM-02", 1)
+	nextRun := w.finalize(w.prepare(next), nextReport)
+	publishAssigned(t, w, nextRun, map[string][]string{"PM-02": {w.tasks[1]}})
+
+	round0, err := w.hosts[0].Dispatch(ctx, w.tasks[0], "fix-shared-first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.hosts[0].DispatchAction(ctx, "", w.tasks[0], "settle", api.DispatchCommand{
+		DispatchID: round0.Input.ID, Revision: round0.Revision,
+	}, w.holder(0)); err != nil {
+		t.Fatal(err)
+	}
+	oldCycle0 := readPlan(t, w.coordinator, plan.PlanID).Cycles[w.tasks[0]]
+	prevHolder0 := w.holder(0)
+	w.f.clock.advance(60 * time.Second)
+	if _, err := w.hosts[1].Renew(ctx, w.tasks[1], w.holder(1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.coordinator.RenewGroup(ctx, coordGroup, *w.proof()); err != nil {
+		t.Fatal(err)
+	}
+	w.f.clock.advance(35 * time.Second)
+	reclaimedHost0 := w.f.project("reclaimed-member-0")
+	reclaimedGrant0, err := reclaimedHost0.Reclaim(ctx, "", w.tasks[0], api.ClaimRequest{
+		BranchMode: "main-develop", ClientID: "reclaimed-member-0", ExecutionID: "reclaimed-exec-0", Owner: "codex",
+		Decision: "user authorized member 0 handoff during rework", ExpectedRevision: w.show(w.tasks[0]).Revision, ExpectedGeneration: prevHolder0.Generation,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reclaimedGrant0.Task.State != "working" || reclaimedGrant0.Claim.Generation != prevHolder0.Generation+1 {
+		t.Fatalf("unexpected reclaimed member 0 state=%s gen=%d", reclaimedGrant0.Task.State, reclaimedGrant0.Claim.Generation)
+	}
+	_, err = w.hosts[0].Renew(ctx, w.tasks[0], prevHolder0)
+	expectCode(t, err, api.CodeTakenOver)
+	w.hosts[0], w.grants[0] = reclaimedHost0, reclaimedGrant0
+	recordNoResiduals(t, reclaimedHost0, w.tasks[0], w.holder(0))
+	w.toReview(0)
+
+	rawProg0, err := reclaimedHost0.ReviewProgress(ctx, w.tasks[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prog0 board.ReviewProgress
+	if err := json.Unmarshal(rawProg0, &prog0); err != nil {
+		t.Fatal(err)
+	}
+	if len(prog0.RebindCycles) != 1 || prog0.RebindCycles[w.tasks[0]] == "" || prog0.RebindCycles[w.tasks[0]] == oldCycle0 {
+		t.Fatalf("expected member 0 rebind cycle after reclaim, got %+v", prog0)
+	}
+	_, err = w.coordinator.ReviewAction(ctx, "", "extend-plan", board.ReviewPlanExtension{
+		PlanID: plan.PlanID, ExpectedRevision: readPlan(t, w.coordinator, plan.PlanID).Revision,
+		RebindCycles: map[string]string{w.tasks[0]: oldCycle0}, Author: "coordinator", Basis: "stale cycle should fail",
+	}, w.proof())
+	requireMessageParts(t, err, api.CodeBoardRejected, []string{w.tasks[0], prog0.RebindCycles[w.tasks[0]]}, nil)
+	if _, err := w.coordinator.ReviewAction(ctx, "", "extend-plan", board.ReviewPlanExtension{
+		PlanID: plan.PlanID, ExpectedRevision: readPlan(t, w.coordinator, plan.PlanID).Revision,
+		RebindCycles: prog0.RebindCycles, Author: "coordinator", Basis: "rebind member 0 after reclaim",
+	}, w.proof()); err != nil {
+		t.Fatal(err)
+	}
+	// Member 1 still owes PM-02 disposition in round 2; advancing without it must fail.
+	rawBatchAfterRebind, err := w.coordinator.ReviewResource(ctx, "batches", batch.BatchID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batchAfterRebind board.ReviewBatch
+	if err := json.Unmarshal(rawBatchAfterRebind, &batchAfterRebind); err != nil {
+		t.Fatal(err)
+	}
+	_, err = w.coordinator.ReviewAction(ctx, "", "advance", board.ReviewBatchAdvance{
+		BatchID: batch.BatchID, ExpectedRevision: batchAfterRebind.Revision,
+		Advance: board.ReviewAdvance{PreviousTarget: nextRun.Commit, Target: strings.Repeat("f", 40),
+			Reason: "premature advance before member 1 fixes PM-02", Deliveries: map[string]string{strings.Repeat("f", 40): w.tasks[0]}},
+	}, w.proof())
+	requireMessageParts(t, err, api.CodeBoardRejected, []string{w.tasks[1] + "/" + nextRun.RunID + "/PM-02"}, nil)
+	checkOpen(nextRun.Commit)
+
+	last := fixAssignedFinding(t, w, nextRun, nextReport, 1, "PM-02", "fix-two", strings.Repeat("f", 40), "second-batch-clean")
 	checkOpen(last.Input.Commit)
 	clean := w.finalize(w.prepare(last), cleanReviewReport)
 	publishAssigned(t, w, clean, map[string][]string{})
