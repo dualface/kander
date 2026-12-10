@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/issue"
 )
 
@@ -149,5 +151,123 @@ func TestIssueCloseUncertaintySurvivesRestartBeforeOrAfterProviderCall(t *testin
 				t.Fatalf("incorrect settlement: %+v calls=%d", entries, f.provider.closes)
 			}
 		})
+	}
+}
+
+func TestIssueResultCounterexamplesAndFixedSuffixes(t *testing.T) {
+	t.Run("equivalent-requires-observed-comment", func(t *testing.T) {
+		f := newIssueResultFixture(t)
+		view := f.inspect(f.ctxA, f.rootA)
+		prop := resultFixtureProposal(view)
+		prop.EquivalentCommentID = 1
+		if _, err := issue.ApplyResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, prop); err == nil || f.provider.posts != 0 {
+			t.Fatalf("absent equivalent comment accepted: err=%v posts=%d", err, f.provider.posts)
+		}
+		f.provider.value.Comments = []issue.ResultComment{{ID: 1, AuthorID: 9, Body: "existing equivalent summary"}}
+		view = f.inspect(f.ctxA, f.rootA)
+		prop = resultFixtureProposal(view)
+		prop.EquivalentCommentID = 1
+		rec, err := issue.ApplyResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, prop)
+		if err != nil || rec.Status != "equivalent" || rec.CommentID != 1 || f.provider.posts != 0 {
+			t.Fatalf("observed equivalent comment failed: rec=%+v err=%v posts=%d", rec, err, f.provider.posts)
+		}
+	})
+
+	t.Run("evidence-change-requires-reassess-before-decide", func(t *testing.T) {
+		f := newIssueResultFixture(t)
+		view := f.inspect(f.ctxA, f.rootA)
+		pub, err := issue.ApplyResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, resultFixtureProposal(view))
+		if err != nil || f.provider.posts != 1 {
+			t.Fatalf("initial publish: %+v %v", pub, err)
+		}
+		// Change the completed card's spec (digest changes without changing delivery commits).
+		card, err := f.a.Project.Show(t.Context(), f.cardID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updated := card.Text + "\nExtra verified note for reassessment.\n"
+		if _, err := f.a.Project.PutDocument(t.Context(), "update-done-summary", f.cardID, api.Document{
+			Path: "spec.md", Text: updated, ExpectedRevision: card.Revision,
+		}, nil); err != nil {
+			t.Fatal(err)
+		}
+		afterChange := f.inspect(f.ctxA, f.rootA)
+		if afterChange.Token == view.Token {
+			t.Fatalf("expected observation token to change after editing spec.md: %s", afterChange.Token)
+		}
+		dec := issue.ResultDecision{Token: afterChange.Token, Version: pub.Version, Decision: "yes", UserReference: "close without reassess"}
+		if _, err := issue.DecideResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, dec); err == nil || f.provider.closes != 0 {
+			t.Fatalf("stale-digest decide succeeded without reassess: err=%v closes=%d", err, f.provider.closes)
+		}
+		// Reassess binds the existing published record to the new digest without reposting.
+		reassessed, err := issue.ApplyResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, resultFixtureProposal(afterChange))
+		if err != nil || reassessed.Status != "published" || reassessed.Version != pub.Version || f.provider.posts != 1 {
+			t.Fatalf("reassess failed: %+v %v posts=%d", reassessed, err, f.provider.posts)
+		}
+		afterReassess := f.inspect(f.ctxA, f.rootA)
+		dec.Token = afterReassess.Token
+		dec.UserReference = "close after reassess"
+		closed, err := issue.DecideResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, dec)
+		if err != nil || f.provider.closes != 1 || len(closed.Decisions) != 1 || closed.Decisions[0].Status != "closed" {
+			t.Fatalf("decide after reassess failed: %+v %v closes=%d", closed, err, f.provider.closes)
+		}
+	})
+}
+
+func TestIssueResultMissingLargeReportBlocksAndRestartReadsBothEnds(t *testing.T) {
+	f := newIssueResultFixture(t)
+	// Upgrade the completed card to large without report.md: service view must refuse admission.
+	orig, err := f.a.Project.Show(t.Context(), f.cardID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	largeSpec := strings.Replace(orig.Text, "- SIZE: small", "- SIZE: large", 1)
+	if largeSpec == orig.Text {
+		t.Fatal("fixture spec.md did not contain - SIZE: small")
+	}
+	updated, err := f.a.Project.PutDocument(t.Context(), "set-size-large", f.cardID, api.Document{
+		Path: "spec.md", Text: largeSpec, ExpectedRevision: orig.Revision, ContractDecision: "test: upgrade done card to large",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := api.IssueResultQuery{SourceKey: f.sourceKey, TaskID: f.cardID}
+	if _, err := f.a.Project.IssueResult(t.Context(), query); err == nil {
+		t.Fatal("service admitted a large done card without report.md")
+	}
+	// Provide the completion report, complete the issue result workflow, restart the server,
+	// and read back board terminal state and central issue state separately.
+	if _, err := f.a.Project.PutDocument(t.Context(), "add-report", f.cardID, api.Document{
+		Path: "report.md", Text: "Implemented and verified\n", ExpectedRevision: updated.Revision,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	view := f.inspect(f.ctxA, f.rootA)
+	pub, err := issue.ApplyResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, resultFixtureProposal(view))
+	if err != nil || f.provider.posts != 1 {
+		t.Fatalf("publish after report added: %+v %v", pub, err)
+	}
+	view = f.inspect(f.ctxA, f.rootA)
+	if _, err := issue.DecideResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, issue.ResultDecision{
+		Token: view.Token, Version: pub.Version, Decision: "yes", UserReference: "authorized close",
+	}); err != nil || f.provider.closes != 1 {
+		t.Fatalf("authorized close: %v closes=%d", err, f.provider.closes)
+	}
+	_, reopened := restartIssueResultServer(t, f)
+	card, err := reopened.Project.Show(t.Context(), f.cardID)
+	if err != nil || card.State != "done" || strings.TrimSpace(board.MetadataFrom(card.Text, board.FieldResult)) != "completed" {
+		t.Fatalf("board read-back after restart: state=%s err=%v", card.State, err)
+	}
+	central, err := reopened.Project.IssueResult(t.Context(), query)
+	if err != nil || central.Revision == 0 {
+		t.Fatalf("central issue read-back after restart: rev=%d err=%v", central.Revision, err)
+	}
+	var store issue.ResultStore
+	if err := json.Unmarshal(central.Store, &store); err != nil {
+		t.Fatal(err)
+	}
+	rec := store.Records[pub.Version]
+	if rec == nil || rec.Status != "published" || len(rec.Decisions) != 1 || rec.Decisions[0].Status != "closed" {
+		t.Fatalf("restarted central record: %+v", rec)
 	}
 }

@@ -9,3 +9,4 @@ import KanderFormal.Proofs.InFlightPush
 import KanderFormal.Proofs.WorkflowProgress
 import KanderFormal.Proofs.IssueProviderSafety
 import KanderFormal.Proofs.IssueProviderProgress
+import KanderFormal.Proofs.IssueProviderJoint

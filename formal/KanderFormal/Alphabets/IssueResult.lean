@@ -21,6 +21,7 @@ def issueAssessmentEntries : List Entry := [
       ``Proofs.IssueAssessment.work_admission, ``Proofs.IssueAssessment.service_work,
       ``Proofs.IssueAssessment.save_receipt, ``Proofs.IssueAssessment.launch_resume,
       ``Proofs.IssueAssessment.launch_replay, ``Proofs.IssueAssessment.stored_decision,
+      ``Proofs.IssueAssessment.sibling_inclusion, ``Proofs.IssueAssessment.result_body,
       ``Proofs.IssueWorkAdmission.delivery_admits_issue_read, ``Proofs.IssueWorkAdmission.withdrawn_anchor_stops_read,
       ``Proofs.IssueAssessment.wellTyped, ``Proofs.IssueAssessment.comment_identity,
       ``Proofs.IssueAssessment.complete_card, ``Proofs.IssueAssessment.withdrawn_card,

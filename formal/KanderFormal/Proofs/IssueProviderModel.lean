@@ -37,8 +37,10 @@ inductive CloseEffect
 `IssueResult`, `IssueResultDecision`), the remote provider, and recovery cuts. -/
 structure Sys where
   rev : Nat
+  priorRecords : List IssueResult.Rq
   record : IssueResult.Rq
   decisions : List IssueDecisionProgress.Entry
+  existingComments : List IssueProviderObservation.Comment
   remoteClosed : Bool
   stateVer : Nat
   workVer : Nat
@@ -53,6 +55,7 @@ structure Sys where
 visible remote comments and state, without hidden provider ground truth. -/
 structure Observable where
   rev : Nat
+  priorRecords : List IssueResult.Rq
   record : IssueResult.Rq
   decisions : List IssueDecisionProgress.Entry
   visibleComments : List IssueProviderObservation.Comment
@@ -70,9 +73,9 @@ theorem versionTag_inj {v1 v2 : Nat} (h : versionTag v1 = versionTag v2) : v1 = 
   simpa using hl
 
 def visibleListing (author : Nat) (body : String) (s : Sys) : List IssueProviderObservation.Comment :=
-  match s.postPending with
-  | some (.visible cid) => [⟨cid, author, body⟩]
-  | _ => []
+  s.existingComments ++ match s.postPending with
+    | some (.visible cid) => [⟨cid, author, body⟩]
+    | _ => []
 
 def visibleRemoteClosed (s : Sys) : Bool :=
   match s.closePending with
@@ -84,20 +87,23 @@ def currentObs (s : Sys) : IssueDecisionProgress.Observation :=
     versionTag s.stateVer, visibleRemoteClosed s⟩
 
 def observe (author : Nat) (body : String) (s : Sys) : Observable :=
-  ⟨s.rev, s.record, s.decisions, visibleListing author body s, visibleRemoteClosed s, s.stateVer, s.workVer⟩
+  ⟨s.rev, s.priorRecords, s.record, s.decisions, visibleListing author body s, visibleRemoteClosed s, s.stateVer, s.workVer⟩
 
-/-- Durable server read-back gated by `IssueResultSave.read`. -/
+/-- Durable central read-back of a committed resource (`found = true`),
+gated by `IssueResultSave.read`. Returns `none` before the first save (`rev = 0`). -/
 def durableReadBack (p : Params) (s : Sys) :
-    Option (Nat × IssueResult.Rq × List IssueDecisionProgress.Entry) :=
-  match step IssueResultSave.M p (IssueResultSave.enc ⟨s.rev⟩) ⟨"read", [boolV (decide (0 < s.rev))]⟩ with
-  | some _ => some (s.rev, s.record, s.decisions)
+    Option (Nat × List IssueResult.Rq × IssueResult.Rq × List IssueDecisionProgress.Entry) :=
+  match step IssueResultSave.M p (IssueResultSave.enc ⟨s.rev⟩) ⟨"read", [boolV true]⟩ with
+  | some _ => some (s.rev, s.priorRecords, s.record, s.decisions)
   | none => none
 
 /-- Real initial state after work-set admission and before any provider write. -/
 def init : Sys where
   rev := 0
+  priorRecords := []
   record := IssueProviderObservation.freshRecord
   decisions := []
+  existingComments := []
   remoteClosed := false
   stateVer := 1
   workVer := 1
@@ -207,6 +213,7 @@ inductive Step (p : Params) (author : Nat) (body : String) : Sys → Sys → Pro
   | applyEquivalent {s : Sys} {rRead rEq : IssueResult.Rq} {cid : Nat}
       (hread : step IssueResult.M p (IssueResult.enc s.record)
         ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead))
+      (hvis : ∃ c ∈ visibleListing author body s, c.id = cid ∧ 0 < cid)
       (heq : step IssueResult.M p (IssueResult.enc rRead)
         ⟨"equivalent", [boolV true, boolV true, boolV true, natV 1, natV cid, natV 1, boolV true]⟩ =
         some (IssueResult.enc rEq))
@@ -216,6 +223,22 @@ inductive Step (p : Params) (author : Nat) (body : String) : Sys → Sys → Pro
           rev := s.rev + 1
           record := rEq
           postPending := none }
+
+  | reassess {s : Sys} {rRead rRe : IssueResult.Rq}
+      (hread : step IssueResult.M p (IssueResult.enc s.record)
+        ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead))
+      (hre : step IssueResult.M p (IssueResult.enc rRead)
+        ⟨"reassess", []⟩ = some (IssueResult.enc rRe))
+      (hsave : saveRev p s.rev) :
+      Step p author body s
+        { s with
+          rev := s.rev + 1
+          record := rRe }
+
+  | providerExternalComment {s : Sys} {c : IssueProviderObservation.Comment}
+      (hcid : 0 < c.id) (hbound : c.id ≤ p "maxId") (hnonce : c.body ≠ body) :
+      Step p author body s
+        { s with existingComments := s.existingComments ++ [c] }
 
   | applyReject {s : Sys} {rRead rInt rRej : IssueResult.Rq}
       (hread : step IssueResult.M p (IssueResult.enc s.record)
@@ -271,9 +294,9 @@ inductive Step (p : Params) (author : Nat) (body : String) : Sys → Sys → Pro
       (hno : q.yes = false)
       (hread : step IssueResult.M p (IssueResult.enc s.record)
         ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead))
-      (hauth : IssueDecisionProgress.authorize p rRead true (currentObs s) s.decisions q 1 =
+      (hauth : IssueDecisionProgress.authorize p rRead (decide (rRead.wk = s.workVer)) (currentObs s) s.decisions q 1 =
         some (IssueResult.enc rDec, IssueResultDecision.enc ⟨1, 0, 1⟩))
-      (hdec : IssueDecisionProgress.saveDecision p rRead true (currentObs s) s.decisions q 1 =
+      (hdec : IssueDecisionProgress.saveDecision p rRead (decide (rRead.wk = s.workVer)) (currentObs s) s.decisions q 1 =
         some (ds', false))
       (hsave : saveRev p s.rev) :
       Step p author body s
@@ -287,9 +310,9 @@ inductive Step (p : Params) (author : Nat) (body : String) : Sys → Sys → Pro
       (hyes : q.yes = true)
       (hread : step IssueResult.M p (IssueResult.enc s.record)
         ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead))
-      (hauth : IssueDecisionProgress.authorize p rRead true (currentObs s) s.decisions q 1 =
+      (hauth : IssueDecisionProgress.authorize p rRead (decide (rRead.wk = s.workVer)) (currentObs s) s.decisions q 1 =
         some (IssueResult.enc rDec, IssueResultDecision.enc ⟨2, 0, 1⟩))
-      (hdec : IssueDecisionProgress.saveDecision p rRead true (currentObs s) s.decisions q 1 =
+      (hdec : IssueDecisionProgress.saveDecision p rRead (decide (rRead.wk = s.workVer)) (currentObs s) s.decisions q 1 =
         some (dsMid, true))
       (hsave1 : saveRev p s.rev)
       (hdone : updateLastDecision p ⟨"closeDone", []⟩ dsMid = some dsDone)
@@ -308,9 +331,9 @@ inductive Step (p : Params) (author : Nat) (body : String) : Sys → Sys → Pro
       (hyes : q.yes = true)
       (hread : step IssueResult.M p (IssueResult.enc s.record)
         ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead))
-      (hauth : IssueDecisionProgress.authorize p rRead true (currentObs s) s.decisions q 1 =
+      (hauth : IssueDecisionProgress.authorize p rRead (decide (rRead.wk = s.workVer)) (currentObs s) s.decisions q 1 =
         some (IssueResult.enc rDec, IssueResultDecision.enc ⟨2, 0, 1⟩))
-      (hdec : IssueDecisionProgress.saveDecision p rRead true (currentObs s) s.decisions q 1 =
+      (hdec : IssueDecisionProgress.saveDecision p rRead (decide (rRead.wk = s.workVer)) (currentObs s) s.decisions q 1 =
         some (dsMid, true))
       (hsave1 : saveRev p s.rev)
       (hrej : updateLastDecision p ⟨"closeRejected", []⟩ dsMid = some dsRej)
@@ -329,9 +352,9 @@ inductive Step (p : Params) (author : Nat) (body : String) : Sys → Sys → Pro
       (hyes : q.yes = true)
       (hread : step IssueResult.M p (IssueResult.enc s.record)
         ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead))
-      (hauth : IssueDecisionProgress.authorize p rRead true (currentObs s) s.decisions q 1 =
+      (hauth : IssueDecisionProgress.authorize p rRead (decide (rRead.wk = s.workVer)) (currentObs s) s.decisions q 1 =
         some (IssueResult.enc rDec, IssueResultDecision.enc ⟨2, 0, 1⟩))
-      (hdec : IssueDecisionProgress.saveDecision p rRead true (currentObs s) s.decisions q 1 =
+      (hdec : IssueDecisionProgress.saveDecision p rRead (decide (rRead.wk = s.workVer)) (currentObs s) s.decisions q 1 =
         some (dsMid, true))
       (hsave : saveRev p s.rev) :
       Step p author body s
@@ -346,9 +369,9 @@ inductive Step (p : Params) (author : Nat) (body : String) : Sys → Sys → Pro
       (hyes : q.yes = true)
       (hread : step IssueResult.M p (IssueResult.enc s.record)
         ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead))
-      (hauth : IssueDecisionProgress.authorize p rRead true (currentObs s) s.decisions q 1 =
+      (hauth : IssueDecisionProgress.authorize p rRead (decide (rRead.wk = s.workVer)) (currentObs s) s.decisions q 1 =
         some (IssueResult.enc rDec, IssueResultDecision.enc ⟨2, 0, 1⟩))
-      (hdec : IssueDecisionProgress.saveDecision p rRead true (currentObs s) s.decisions q 1 =
+      (hdec : IssueDecisionProgress.saveDecision p rRead (decide (rRead.wk = s.workVer)) (currentObs s) s.decisions q 1 =
         some (dsMid, true))
       (hsave : saveRev p s.rev) :
       Step p author body s
@@ -381,8 +404,19 @@ inductive Step (p : Params) (author : Nat) (body : String) : Sys → Sys → Pro
   | evidenceChange {s : Sys} (hbound : s.workVer + 1 ≤ p "maxId") :
       Step p author body s { s with workVer := s.workVer + 1 }
 
+  | newWorkVersion {s : Sys}
+      (hpub : s.record.st = 2 ∨ s.record.st = 3) (hunc0 : s.record.unc = 0)
+      (hbound : s.workVer + 1 ≤ p "maxId") :
+      Step p author body s
+        { s with
+          priorRecords := s.priorRecords ++ [s.record]
+          record := IssueProviderObservation.freshRecord
+          postPending := none
+          workVer := s.workVer + 1 }
+
   | serviceRestart {s : Sys}
-      (hread : durableReadBack p s = some (s.rev, s.record, s.decisions)) :
+      (hread : step IssueResultSave.M p (IssueResultSave.enc ⟨s.rev⟩)
+        ⟨"read", [boolV (decide (0 < s.rev))]⟩ ≠ none) :
       Step p author body s { s with restarts := s.restarts + 1 }
 
   | casConflict {s : Sys} {expected : Nat} {workOk : Bool}
@@ -526,72 +560,82 @@ theorem authorize_requires_reference {p : Params} {x : IssueResult.Rq} {dg : Boo
       simp at h
   · cases hval : q.reference.trimAscii.isEmpty <;> simp_all
 
-theorem durableReadBack_always (p : Params) (s : Sys) :
-    durableReadBack p s = some (s.rev, s.record, s.decisions) := by
+theorem durableReadBack_of_pos (p : Params) (s : Sys) (hpos : 0 < s.rev) :
+    durableReadBack p s = some (s.rev, s.priorRecords, s.record, s.decisions) := by
   unfold durableReadBack
   rw [IssueResultSave.step_read]
-  by_cases h : 0 < s.rev
-  · have hne : s.rev ≠ 0 := Nat.ne_of_gt h
-    simp [h, hne]
-  · simp [h]
+  have hne : s.rev ≠ 0 := Nat.ne_of_gt hpos
+  simp [hne]
+
+theorem durableReadBack_none_at_zero (p : Params) (s : Sys) (h0 : s.rev = 0) :
+    durableReadBack p s = none := by
+  unfold durableReadBack
+  rw [IssueResultSave.step_read]
+  simp [h0]
 
 /-- Across every production transition—including restarts, CAS conflicts,
-evidence changes, reopens, and multi-version history—no prior close consent is
-ever lost or mutated, and the resource revision is monotonically non-decreasing. -/
+evidence changes, reopens, and multi-version history—no prior close consent or
+prior version record is ever lost or mutated, and the resource revision is
+monotonically non-decreasing. -/
 theorem step_preserves_consents_and_rev {p : Params} {author : Nat} {body : String} {s t : Sys}
     (h : Step p author body s t) :
     (s.decisions.map IssueDecisionProgress.Entry.consent <+:
       t.decisions.map IssueDecisionProgress.Entry.consent) ∧
+    (s.priorRecords <+: t.priorRecords) ∧
     s.rev ≤ t.rev := by
   cases h with
   | inspect =>
-    refine ⟨?_, Nat.le_succ _⟩
+    refine ⟨?_, List.prefix_refl _, Nat.le_succ _⟩
     have heq : (List.map (IssueDecisionProgress.reconcile p (currentObs s)) s.decisions).map
         IssueDecisionProgress.Entry.consent = s.decisions.map IssueDecisionProgress.Entry.consent := by
       rw [List.map_map]
       exact List.map_congr_left (fun _ _ => rfl)
     rw [heq]; exact List.prefix_refl _
-  | applyPublish => exact ⟨List.prefix_refl _, by dsimp; omega⟩
-  | applyEquivalent => exact ⟨List.prefix_refl _, Nat.le_succ _⟩
-  | applyReject => exact ⟨List.prefix_refl _, by dsimp; omega⟩
-  | applyCutBeforePost => exact ⟨List.prefix_refl _, Nat.le_succ _⟩
-  | applyCutAcceptedInvisible => exact ⟨List.prefix_refl _, Nat.le_succ _⟩
-  | providerRevealPost => exact ⟨List.prefix_refl _, Nat.le_refl _⟩
+  | applyPublish => exact ⟨List.prefix_refl _, List.prefix_refl _, by dsimp; omega⟩
+  | applyEquivalent => exact ⟨List.prefix_refl _, List.prefix_refl _, Nat.le_succ _⟩
+  | reassess => exact ⟨List.prefix_refl _, List.prefix_refl _, Nat.le_succ _⟩
+  | providerExternalComment => exact ⟨List.prefix_refl _, List.prefix_refl _, Nat.le_refl _⟩
+  | applyReject => exact ⟨List.prefix_refl _, List.prefix_refl _, by dsimp; omega⟩
+  | applyCutBeforePost => exact ⟨List.prefix_refl _, List.prefix_refl _, Nat.le_succ _⟩
+  | applyCutAcceptedInvisible => exact ⟨List.prefix_refl _, List.prefix_refl _, Nat.le_succ _⟩
+  | providerRevealPost => exact ⟨List.prefix_refl _, List.prefix_refl _, Nat.le_refl _⟩
   | decideNo _ _ _ hdec _ =>
     obtain ⟨e, rfl, _⟩ := saveDecision_appends_consent hdec
-    exact ⟨by simp [List.map_append], Nat.le_succ _⟩
+    exact ⟨by simp [List.map_append], List.prefix_refl _, Nat.le_succ _⟩
   | decideYesClose _ _ _ hdec _ hdone _ =>
     obtain ⟨e, rfl, _⟩ := saveDecision_appends_consent hdec
     rw [updateLastDecision_consents p _ hdone]
-    exact ⟨by simp [List.map_append], by dsimp; omega⟩
+    exact ⟨by simp [List.map_append], List.prefix_refl _, by dsimp; omega⟩
   | decideYesReject _ _ _ hdec _ hrej _ _ =>
     obtain ⟨e, rfl, _⟩ := saveDecision_appends_consent hdec
     rw [updateLastDecision_consents p _ hrej]
-    exact ⟨by simp [List.map_append], by dsimp; omega⟩
+    exact ⟨by simp [List.map_append], List.prefix_refl _, by dsimp; omega⟩
   | decideYesCutBeforeClose _ _ _ hdec _ =>
     obtain ⟨e, rfl, _⟩ := saveDecision_appends_consent hdec
-    exact ⟨by simp [List.map_append], Nat.le_succ _⟩
+    exact ⟨by simp [List.map_append], List.prefix_refl _, Nat.le_succ _⟩
   | decideYesCutAcceptedInvisible _ _ _ hdec _ =>
     obtain ⟨e, rfl, _⟩ := saveDecision_appends_consent hdec
-    exact ⟨by simp [List.map_append], Nat.le_succ _⟩
-  | providerRevealClose => exact ⟨List.prefix_refl _, Nat.le_refl _⟩
-  | remoteCloseExternal => exact ⟨List.prefix_refl _, Nat.le_refl _⟩
-  | remoteReopen => exact ⟨List.prefix_refl _, Nat.le_refl _⟩
-  | evidenceChange => exact ⟨List.prefix_refl _, Nat.le_refl _⟩
-  | serviceRestart => exact ⟨List.prefix_refl _, Nat.le_refl _⟩
-  | casConflict => exact ⟨List.prefix_refl _, Nat.le_refl _⟩
+    exact ⟨by simp [List.map_append], List.prefix_refl _, Nat.le_succ _⟩
+  | providerRevealClose => exact ⟨List.prefix_refl _, List.prefix_refl _, Nat.le_refl _⟩
+  | remoteCloseExternal => exact ⟨List.prefix_refl _, List.prefix_refl _, Nat.le_refl _⟩
+  | remoteReopen => exact ⟨List.prefix_refl _, List.prefix_refl _, Nat.le_refl _⟩
+  | evidenceChange => exact ⟨List.prefix_refl _, List.prefix_refl _, Nat.le_refl _⟩
+  | newWorkVersion => exact ⟨List.prefix_refl _, List.prefix_append _ _, Nat.le_refl _⟩
+  | serviceRestart => exact ⟨List.prefix_refl _, List.prefix_refl _, Nat.le_refl _⟩
+  | casConflict => exact ⟨List.prefix_refl _, List.prefix_refl _, Nat.le_refl _⟩
 
 theorem path_preserves_consents_and_rev {p : Params} {author : Nat} {body : String} {s t : Sys}
     (h : Path (Step p author body) s t) :
     (s.decisions.map IssueDecisionProgress.Entry.consent <+:
       t.decisions.map IssueDecisionProgress.Entry.consent) ∧
+    (s.priorRecords <+: t.priorRecords) ∧
     s.rev ≤ t.rev := by
   induction h with
-  | nil => exact ⟨List.prefix_refl _, Nat.le_refl _⟩
+  | nil => exact ⟨List.prefix_refl _, List.prefix_refl _, Nat.le_refl _⟩
   | cons e _ ih =>
-    obtain ⟨hp1, hr1⟩ := step_preserves_consents_and_rev e
-    obtain ⟨hp2, hr2⟩ := ih
-    exact ⟨hp1.trans hp2, Nat.le_trans hr1 hr2⟩
+    obtain ⟨hp1, hpr1, hr1⟩ := step_preserves_consents_and_rev e
+    obtain ⟨hp2, hpr2, hr2⟩ := ih
+    exact ⟨hp1.trans hp2, hpr1.trans hpr2, Nat.le_trans hr1 hr2⟩
 
 /-- Every provider close call is backed by a saved explicit `yes` consent with
 a non-empty user reference. -/
@@ -643,6 +687,8 @@ theorem close_requires_saved_consent {p : Params} {author : Nat} {body : String}
     | inspect => exact ih h0 hlt
     | applyPublish => exact ih h0 hlt
     | applyEquivalent => exact ih h0 hlt
+    | reassess => exact ih h0 hlt
+    | providerExternalComment => exact ih h0 hlt
     | applyReject => exact ih h0 hlt
     | applyCutBeforePost => exact ih h0 hlt
     | applyCutAcceptedInvisible => exact ih h0 hlt
@@ -653,6 +699,7 @@ theorem close_requires_saved_consent {p : Params} {author : Nat} {body : String}
     | remoteCloseExternal => exact ih h0 hlt
     | remoteReopen => exact ih h0 hlt
     | evidenceChange => exact ih h0 hlt
+    | newWorkVersion => exact ih h0 hlt
     | serviceRestart => exact ih h0 hlt
     | casConflict => exact ih h0 hlt
 

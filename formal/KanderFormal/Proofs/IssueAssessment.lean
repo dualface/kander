@@ -54,4 +54,15 @@ theorem stored_decision (stateVersion yes no reference : Bool) :
     accepts "storedDecision" [stateVersion, yes, no, reference] = (stateVersion && reference && (yes || no)) := by
   cases stateVersion <;> cases yes <;> cases no <;> cases reference <;> decide
 
+theorem sibling_inclusion (knownSource anchorMatch alreadyIncluded : Bool) :
+    accepts "siblingInclusion" [knownSource, anchorMatch, alreadyIncluded] =
+      (knownSource && anchorMatch && !alreadyIncluded) := by
+  cases knownSource <;> cases anchorMatch <;> cases alreadyIncluded <;> decide
+
+theorem result_body (nonblank withinLimit validUtf8 sanitized redacted noPrivateText : Bool) :
+    accepts "resultBody" [nonblank, withinLimit, validUtf8, sanitized, redacted, noPrivateText] =
+      (nonblank && withinLimit && validUtf8 && sanitized && redacted && noPrivateText) := by
+  cases nonblank <;> cases withinLimit <;> cases validUtf8 <;> cases sanitized <;> cases redacted <;>
+    cases noPrivateText <;> decide
+
 end KanderFormal.Proofs.IssueAssessment

@@ -123,7 +123,9 @@ func workSetsFrom(view board.Board, index Index) map[string]WorkSet {
 		card := workCardOf(view.Entries[id], text)
 		for _, ref := range sourceIssueRefs(text) {
 			set, ok := sets[ref[0]]
-			if !ok || set.Anchor.TaskID != ref[1] || set.Contains(id) {
+			if !assessmentAccepts(assessment.SiblingInclusion{
+				KnownSource: ok, AnchorMatch: ok && set.Anchor.TaskID == ref[1], AlreadyIncluded: ok && set.Contains(id),
+			}) {
 				continue
 			}
 			if card.Withdrawn() {

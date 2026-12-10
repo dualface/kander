@@ -54,6 +54,9 @@ def machine : Machine where
     required "launchReplay" ["complete", "validOutcome"],
     accepts "storedDecision" ["stateVersion", "yes", "no", "reference"]
       (.and (all ["stateVersion", "reference"]) (anyOf ["yes", "no"])),
+    accepts "siblingInclusion" ["knownSource", "anchorMatch", "alreadyIncluded"]
+      (.and (all ["knownSource", "anchorMatch"]) (.not (arg "alreadyIncluded"))),
+    required "resultBody" ["nonblank", "withinLimit", "validUtf8", "sanitized", "redacted", "noPrivateText"],
     accepts "comment" ["positiveId", "sameAuthor", "sameBody"] (all ["positiveId", "sameAuthor", "sameBody"])]
   queries := []
 

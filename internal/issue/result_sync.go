@@ -132,7 +132,10 @@ func resultVersion(task string, commits, outcomes []string, resolved bool) strin
 var resultPrivateText = regexp.MustCompile(`(?i)(?:(?:^|[^a-z0-9])[a-z]:[\\/](?:[^/\\]|$)|(?:^|[\s(\[<:=\x60"\x27])/(?:[^/\s])|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:herdr|tmux):|\\\\|<!--\s*kander-result:)`)
 
 func validateResultBody(body string) error {
-	if strings.TrimSpace(body) == "" || len(body) > 16000 || !utf8.ValidString(body) || SanitizeRemoteText(body) != body || redact(body) != body || resultPrivateText.MatchString(body) {
+	if !assessmentAccepts(assessment.ResultBody{
+		Nonblank: strings.TrimSpace(body) != "", WithinLimit: len(body) <= 16000, ValidUtf8: utf8.ValidString(body),
+		Sanitized: SanitizeRemoteText(body) == body, Redacted: redact(body) == body, NoPrivateText: !resultPrivateText.MatchString(body),
+	}) {
 		return resultError("result text is empty, oversized, or contains private/control data")
 	}
 	return nil
