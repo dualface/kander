@@ -47,7 +47,7 @@ func RunCheckRemote(tasks []string, all bool) int {
 	if err != nil {
 		return command.Fail(err)
 	}
-	for _, warning := range config.AgentWarnings(cfg) {
+	for _, warning := range config.AgentWarnings() {
 		command.Notify("agent_warning", warning)
 	}
 	if err := remote.RequireBinding(cfg); err != nil {

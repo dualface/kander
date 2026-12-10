@@ -154,7 +154,7 @@ func (s *Server) registerRoutes(mux *routeTable) {
 		if err := decode(r, &doc); err != nil {
 			return outcome{err: err}
 		}
-		if doc.Path != r.PathValue("path") {
+		if !checkPutDocumentHTTPGuard(doc.Path == r.PathValue("path"), true) {
 			return outcome{err: apiError(api.CodeInvalidRequest, "document path does not match the URL")}
 		}
 		return p.putDocument(scopeOf(r), r.PathValue("task"), doc, holderOf(r))
@@ -172,8 +172,8 @@ func (s *Server) registerRoutes(mux *routeTable) {
 		if err := decode(r, &req); err != nil {
 			return outcome{err: err}
 		}
-		if err := s.authorizeAssignment(r, req.Assignee); err != nil {
-			return outcome{err: err}
+		if authErr := s.authorizeAssignment(r, req.Assignee); !checkAssignHTTPGuard(true, authErr == nil) {
+			return outcome{err: authErr}
 		}
 		return p.assign(scopeOf(r), r.PathValue("task"), req)
 	})

@@ -1,5 +1,7 @@
 import KanderFormal.Alphabets.BoardImport
 import KanderFormal.Alphabets.ImportPublication
+import KanderFormal.Alphabets.ServerReceipt
+import KanderFormal.Alphabets.CardManagement
 import KanderFormal.Alphabets.CompletionEvidence
 import KanderFormal.Alphabets.JournalReplay
 import KanderFormal.Alphabets.RosterAssembly
@@ -139,7 +141,6 @@ def planEvents : List Event :=
     ⟨"close", [natV 0, t, t, t, t, t, t, t]⟩,
     ⟨"close", [natV 1, t, t, t, t, t, t, t]⟩,
     ⟨"close", [natV 0, t, x, t, t, t, t, t]⟩ ]
-
 
 /-- The card lifecycle vector alphabet: every target column, the member flag
 where it writes an exclusion, both outcomes of each integrity fact, and each
@@ -377,7 +378,7 @@ def memberEvents : List Event :=
     rcf 3 2 true 2 true 1, rcf 4 3 false 0 false 0, rcf 5 3 true 2 false 1, rcf 1 2 true 2 true 1,
     rcf 0 2 true 2 true 1 ]
 
-def entries : List Entry := boardImportEntries ++ importPublicationEntries ++ journalReplayEntries ++ rosterAssemblyEntries ++ completionEvidenceEntries ++ coordinatorEvidenceEntries ++ planEvidenceEntries ++ memberDeliveryEntries ++ issueAssessmentEntries ++ hostRegistryEntries ++ issueImportEntries ++ residualEntries ++ [
+def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boardImportEntries ++ importPublicationEntries ++ journalReplayEntries ++ rosterAssemblyEntries ++ completionEvidenceEntries ++ coordinatorEvidenceEntries ++ planEvidenceEntries ++ memberDeliveryEntries ++ issueAssessmentEntries ++ hostRegistryEntries ++ issueImportEntries ++ residualEntries ++ [
   { machine := Machines.ReviewCycle.machine, source := "KanderFormal/Machines/ReviewCycle.lean"
     vectors := { depth := 2, paramSets := [[]], natDomain := [] }, theorems := Proofs.ReviewCycle.audited },
   { machine := Machines.ReviewConclusion.machine, source := "KanderFormal/Machines/ReviewConclusion.lean"

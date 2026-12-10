@@ -463,15 +463,12 @@ func TestGlobalAgentPathOverrideDoesNotTouchOverlay(t *testing.T) {
 
 func TestSaveScopePreservesCustomAgents(t *testing.T) {
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	codexDir := filepath.Join(t.TempDir(), "codex-home")
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
 	cfg.Launcher = "herdr"
-	cfg.Agents = map[string]config.AgentDefinition{
-		"codex": {Path: exe, ProcessName: "node"},
+	cfg.Agents = map[string]config.AgentHostSettings{
+		"codex": {ConfigDir: codexDir},
 	}
 	if _, err := config.Save(cfg); err != nil {
 		t.Fatal(err)
@@ -485,8 +482,8 @@ func TestSaveScopePreservesCustomAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	session.SetLauncher("tmux")
-	session.Config.Agents = map[string]config.AgentDefinition{
-		"codex": {Path: "should-not-persist"},
+	session.Config.Agents = map[string]config.AgentHostSettings{
+		"codex": {ConfigDir: "/should-not-persist"},
 	}
 	if _, err := session.Save(); err != nil {
 		t.Fatal(err)
@@ -498,7 +495,7 @@ func TestSaveScopePreservesCustomAgents(t *testing.T) {
 	if got.Launcher != "tmux" {
 		t.Fatalf("launcher=%s", got.Launcher)
 	}
-	if got.Agents["codex"].Path != exe || got.Agents["codex"].ProcessName != "node" {
+	if got.Agents["codex"].ConfigDir != codexDir {
 		t.Fatalf("agents clobbered: %+v", got.Agents)
 	}
 }

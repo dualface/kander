@@ -75,8 +75,6 @@ type parentSpec struct {
 	scopeRequired bool
 }
 
-var unusableEntry = map[string]any{"path": "sh", "dialect": "futuredialect"}
-
 var parents = map[string]parentSpec{
 	"":      {known: map[bool]map[string]any{false: {"language": "en"}}, scopeRequired: true},
 	"tui":   {known: map[bool]map[string]any{false: {"refresh": 45}}, requiresKeys: true, partialOverlay: true},
@@ -101,19 +99,14 @@ var parents = map[string]parentSpec{
 	"models.review_roles.PMQA": {known: map[bool]map[string]any{false: {"effort": "low"}}},
 
 	"agents": {
-		known: map[bool]map[string]any{true: {"helper": customAgent()}, false: {"helper2": customAgent()}},
-		other: map[string]any{"otherbad": unusableEntry},
+		known: map[bool]map[string]any{
+			true:  {"codex": map[string]any{"config_dir": "~/codex-scope"}},
+			false: {"claude": map[string]any{"config_dir": "~/claude-overlay"}},
+		},
+		other: map[string]any{"otherfuture": map[string]any{"future": 1}},
 	},
-	"agents.custom":                 {known: map[bool]map[string]any{true: customAgent(), false: {"process_name": "p"}}},
-	"agents.custom.session":         {known: map[bool]map[string]any{true: {"mode": "generated"}, false: {"mode": "generated"}}, dropOnlyUnknown: true, requiresKeys: true},
-	"agents.custom.session.file":    {known: map[bool]map[string]any{true: {"format": "jsonl_header", "id_field": "id"}, false: {"format": "jsonl_header", "id_field": "id"}}, dropOnlyUnknown: true, requiresKeys: true},
-	"agents.codex.session":          {requiresKeys: true},
-	"agents.codex.session.file":     {known: map[bool]map[string]any{true: {"format": "jsonl_header", "id_field": "id"}, false: {"format": "jsonl_header", "id_field": "id"}}, dropOnlyUnknown: true, requiresKeys: true},
-	"agents.custom.args":            {known: map[bool]map[string]any{true: {"start": []any{}, "resume": []any{}}, false: {"start": []any{}, "resume": []any{}}}, dropOnlyUnknown: true, requiresKeys: true},
-	"agents.custom.prompt_delivery": {known: map[bool]map[string]any{true: {"mode": "argv"}, false: {"mode": "argv"}}, dropOnlyUnknown: true},
-	"agents.codex":                  {known: map[bool]map[string]any{true: {"process_name": "codex"}, false: {"process_name": "codex"}}, dropOnlyUnknown: true},
-	"agents.claude.program_status": {
-		known:           map[bool]map[string]any{true: {"reports": true, "app": "claude-code"}, false: {"reports": true, "app": "claude-code"}},
+	"agents.codex": {
+		known:           map[bool]map[string]any{true: {"config_dir": "~/codex-scope"}, false: {"config_dir": "~/codex-overlay"}},
 		dropOnlyUnknown: true,
 	},
 
@@ -165,23 +158,7 @@ func kindAt(name string, parent string, add map[string]any) kind {
 func withReviewers(k kind, form string) kind { k.reviewers = form; return k }
 
 func kinds() []kind {
-	withCustom := func(k kind) kind {
-		k.setupKey = "custom"
-		k.setup = func(scope map[string]any) { OverlaySet(scope, customAgent(), "agents", "custom") }
-		return k
-	}
-	// The scope file holds the entry of the built-in agent next to which the content sits.
-	withBuiltin := func(k kind) kind {
-		k.setupKey = "builtin"
-		k.setup = func(scope map[string]any) {
-			if _, ok := OverlayGet(scope, "agents", "codex"); !ok {
-				OverlaySet(scope, map[string]any{"process_name": "codex"}, "agents", "codex")
-			}
-		}
-		return k
-	}
 	scaleInScope := func(k kind) kind { k.scaleInScope = true; return k }
-	unusableKind := func(k kind, name string) kind { k.unusable = name; return k }
 	only := func(k kind) kind { k.only = true; return k }
 	roleDefault := func(scope bool) map[string]any {
 		if scope {
@@ -197,8 +174,6 @@ func kinds() []kind {
 	legacy.known = flatKnown
 	legacyPM := withReviewers(only(kindAt("reviewers PM names an unknown agent", "reviewers", map[string]any{"PM": "futureagent"})), "flat")
 	legacyPM.known = flatKnown
-	emptyStatus := kindAt("an empty program_status", "agents.claude.program_status", map[string]any{})
-	emptyStatus.setting = true
 	return []kind{
 		kindAt("a top-level key", "", map[string]any{"future_top": map[string]any{"enabled": true}}),
 		kindAt("an unknown key in tui", "tui", map[string]any{"future": "x"}),
@@ -213,23 +188,12 @@ func kinds() []kind {
 		kindAt("an unknown field in models.review.codex", "models.review.codex", map[string]any{"future_field": "x"}),
 		kindAt("an unknown field in models.chat.codex", "models.chat.codex", map[string]any{"future_field": "x"}),
 		kindAt("an unknown field in models.review_roles.PMQA", "models.review_roles.PMQA", map[string]any{"future_field": "x"}),
-		withCustom(kindAt("an unknown key in a custom agent", "agents.custom", map[string]any{"future_key": "x"})),
-		withCustom(kindAt("an unknown key in the session of a custom agent", "agents.custom.session", map[string]any{"future_session_key": "x"})),
-		withCustom(kindAt("an unknown key in the session file of a custom agent", "agents.custom.session.file", map[string]any{"future_format": "transcript-v2"})),
-		only(withBuiltin(kindAt("an unknown key in the session file of a built-in agent", "agents.codex.session.file", map[string]any{"future_format": "transcript-v2"}))),
-		withCustom(kindAt("an unknown key in the args of a custom agent", "agents.custom.args", map[string]any{"future_arg": 1})),
-		withCustom(kindAt("an unknown key in the prompt delivery of a custom agent", "agents.custom.prompt_delivery", map[string]any{"future_key": 1})),
-		emptyStatus,
-		kindAt("an unknown key in program_status", "agents.claude.program_status", map[string]any{"future_key": 1}),
+		kindAt("an unknown key in agents.codex", "agents.codex", map[string]any{"future_key": "x"}),
 		kindAt("an unknown key in server", "server", map[string]any{"token": "t"}),
 		kindAt("an unknown key in project", "project", map[string]any{"extra": true}),
 		kindAt("a models.kanban entry of an unknown agent", "models.kanban", map[string]any{"future_agent": map[string]any{"large_model": "m"}}),
 		kindAt("a models.review entry of an unknown agent", "models.review", map[string]any{"future_agent": map[string]any{"model": "m"}}),
 		kindAt("a models.chat entry of an unknown agent", "models.chat", map[string]any{"future_agent": map[string]any{"model": "m"}}),
-		unusableKind(kindAt("an agents entry this version cannot use", "agents", map[string]any{"badagent": unusableEntry}), "badagent"),
-		unusableKind(kindAt("an unusable agents entry of a built-in agent", "agents", map[string]any{"codex": map[string]any{
-			"args": map[string]any{"start": []any{}, "resume": []any{}}, "session": map[string]any{"mode": "hook:future-hook"},
-		}}), "codex"),
 		kanbanAgent,
 		kindAt("kanban_agents.small names an unknown agent", "kanban_agents", map[string]any{"small": "futureagent"}),
 		kindAt("chat_agent names an unknown agent", "", map[string]any{"chat_agent": "futureagent"}),
@@ -783,14 +747,6 @@ func mixesReviewers(a, b placement) bool {
 
 var unloadables = []unloadable{
 	{
-		name: "the session of a built-in agent holds a file and no mode",
-		match: func(c combination) bool {
-			known := func(st shape) bool { return st == known || st == withKnown }
-			return c.part == "parent states" && c.parent == "agents.codex.session.file" && (known(c.scope) || known(c.overlay))
-		},
-		count: 13,
-	},
-	{
 		name: "a scale object and a flat legacy object of reviewers written into one layer",
 		match: func(c combination) bool {
 			return c.part == "pairs" && mixesReviewers(c.items[0], c.items[1])
@@ -802,7 +758,7 @@ var unloadables = []unloadable{
 		match: func(c combination) bool {
 			return c.part == "parent states" && parents[c.parent].requiresKeys && c.scope == empty
 		},
-		count: 11,
+		count: 4,
 	},
 	{
 		name: "the overlay holds part of a section the scope file does not hold",
@@ -817,10 +773,10 @@ var unloadables = []unloadable{
 // The size of the matrix. The generator computes each number; the constants keep it from
 // shrinking unnoticed.
 const (
-	wantPlacements = 111
-	wantPairs      = 6216
-	wantParents    = 704
-	wantFixed      = 8
+	wantPlacements = 84
+	wantPairs      = 3570
+	wantParents    = 524
+	wantFixed      = 7
 )
 
 func TestDisplayEqualsTheReferenceConfiguration(t *testing.T) {

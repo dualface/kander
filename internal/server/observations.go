@@ -1,9 +1,7 @@
 package server
 
 import (
-	"encoding/json"
 	"net/http"
-	"slices"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
@@ -15,7 +13,7 @@ func (s *Server) observationRoutes(mux *routeTable) {
 		if err := decode(r, &input); err != nil {
 			return outcome{err: err}
 		}
-		if !slices.Contains([]string{"alive", "stopped", "unknown"}, input.Status) || len(input.Reason) > 4096 || len(input.RuntimeState) > 32 {
+		if !checkObservationInput(input) {
 			return outcome{err: apiError(api.CodeInvalidRequest, "invalid agent observation")}
 		}
 		id, err := board.NormalizeTaskID(r.PathValue("task"))
@@ -42,7 +40,7 @@ func (s *Server) observationRoutes(mux *routeTable) {
 				if err != nil {
 					return err
 				}
-				if !claimedState(snapshot.Entry.State) {
+				if !checkObservationClaimedState(claimedState(snapshot.Entry.State)) {
 					return apiError(api.CodeLeaseInvalid, "execution has already left its claimed state")
 				}
 				observation := input
@@ -52,11 +50,7 @@ func (s *Server) observationRoutes(mux *routeTable) {
 					return err
 				}
 				view = *claim.view(p.server.now())
-				data, err := json.Marshal(view)
-				if err != nil {
-					return err
-				}
-				return stageJSON(tx, slot.name, receipt{Key: scope.key, Operation: operation, Digest: requestDigest(operation, input), Status: receiptDone, HTTP: http.StatusOK, Body: data, CreatedAt: p.server.now()})
+				return p.stageReceiptAt(tx, slot, scope, operation, input, http.StatusOK, view)
 			})
 			if err == nil {
 				_ = p.events.append(api.Event{Kind: api.EventClaimChanged, TaskID: id, Generation: view.Generation})

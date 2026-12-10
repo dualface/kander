@@ -121,11 +121,10 @@ func fixed(base baseScope) []combination {
 			}
 		}
 	}
-	unusableCodex := map[string]any{"args": map[string]any{"start": []any{}, "resume": []any{}}, "session": map[string]any{"mode": "hook:future-hook"}}
 	var out []combination
 	for _, n := range []named{
-		{"PMQA-003 pmqa-1: an unknown role reference and an unusable built-in agent",
-			layers{scope: scopeOf(both(set("futureagent", "chat_agent"), set("futureagent", "kanban_agents", "small"), set(unusableCodex, "agents", "codex")))},
+		{"PMQA-003 pmqa-1: an unknown role reference and unknown keys in a built-in agent entry",
+			layers{scope: scopeOf(both(set("futureagent", "chat_agent"), set("futureagent", "kanban_agents", "small"), set(map[string]any{"future_key": 1}, "agents", "codex")))},
 			layers{scope: scopeOf(both(del("chat_agent"), del("kanban_agents", "small")))}},
 		{"PMQA-003 pmqa-2: an unknown reference in the overlay takes the value the scope gives",
 			layers{scope: scopeOf(set("claude", "kanban_agents", "small")), overlay: map[string]any{"kanban_agents": map[string]any{"small": "futureagent"}}},
@@ -139,9 +138,6 @@ func fixed(base baseScope) []combination {
 		{"PMQA-011: a reviewers object of only roles of a newer version",
 			layers{scope: scopeOf(set(map[string]any{"large": map[string]any{"FutureRole": "codex"}}, "reviewers"))},
 			layers{scope: scopeOf(set(map[string]any{"large": map[string]any{}}, "reviewers"))}},
-		{"PMQA-013: an unknown key in a program_status the scope declares empty",
-			layers{scope: scopeOf(set(map[string]any{}, "agents", "codex", "program_status")), overlay: map[string]any{"agents": map[string]any{"codex": map[string]any{"program_status": map[string]any{"future_key": 1}}}}},
-			layers{scope: scopeOf(set(map[string]any{}, "agents", "codex", "program_status")), overlay: map[string]any{}}},
 		{"PMQA-014: a tui section of only unknown keys under an empty overlay tui, and an unknown kanban_agents.small",
 			layers{scope: scopeOf(both(set("codex", "kanban_agent"), set("futureagent", "kanban_agents", "small"), set(map[string]any{"future": 1}, "tui"))), overlay: map[string]any{"tui": map[string]any{}, "language": "en"}},
 			layers{scope: scopeOf(both(set("codex", "kanban_agent"), del("kanban_agents", "small"), del("tui"))), overlay: map[string]any{"language": "en"}}},

@@ -26,21 +26,27 @@ func TestModelChoicesCoverBuiltinDefaults(t *testing.T) {
 		if !slices.IsSorted(ids) {
 			t.Fatalf("%s: model_choices are not sorted: %v", name, ids)
 		}
+		var d AgentModelDefaults
+		var effortChoices []string
+		if emb.Models != nil {
+			d = emb.Models.Defaults
+			effortChoices = emb.Models.EffortChoices
+		}
 		// droid has no list, so its model field stays free text.
-		for _, model := range []string{emb.LargeModel, emb.SmallModel, emb.Model} {
+		for _, model := range []string{d.LargeModel, d.SmallModel, d.ReviewModel} {
 			if len(ids) > 0 && model != "" && !slices.Contains(ids, model) {
 				t.Fatalf("%s: default model %q is not in model_choices %v", name, model, ids)
 			}
 		}
-		if !emb.SupportsEffort {
-			if len(emb.EffortChoices) > 0 {
+		if !emb.effectiveSupportsEffort() {
+			if len(effortChoices) > 0 {
 				t.Fatalf("%s: effort_choices without supports_effort", name)
 			}
 			continue
 		}
-		for _, effort := range []string{emb.LargeEffort, emb.SmallEffort, emb.Effort} {
-			if effort != "" && !slices.Contains(emb.EffortChoices, effort) {
-				t.Fatalf("%s: default effort %q is not in effort_choices %v", name, effort, emb.EffortChoices)
+		for _, effort := range []string{d.LargeEffort, d.SmallEffort, d.ReviewEffort} {
+			if effort != "" && !slices.Contains(effortChoices, effort) {
+				t.Fatalf("%s: default effort %q is not in effort_choices %v", name, effort, effortChoices)
 			}
 		}
 	}
@@ -67,16 +73,7 @@ func TestEffortChoicesFollowTheModel(t *testing.T) {
 	}
 }
 
-func TestChoicesBelongToTheBuiltinNameOnly(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.Agents = map[string]AgentDefinition{"my-claude": {Path: "claude", Dialect: "claude"}}
-	if !AgentSupportsEffort(cfg, "my-claude") {
-		t.Fatal("the dialect still decides effort support")
-	}
-	if ModelChoices("my-claude") != nil || EffortChoices("my-claude", "opus[1m]") != nil {
-		t.Fatal("a custom agent must not take the lists of its dialect")
-	}
-	// Returned lists are copies.
+func TestChoicesReturnedAsCopies(t *testing.T) {
 	choices := ModelChoices("claude")
 	choices[0].ID = "changed"
 	choices[0].Efforts[0] = "changed"
@@ -93,16 +90,16 @@ func TestEmbeddedChoicesValidation(t *testing.T) {
 		value any
 		want  string
 	}{
-		{"empty id", "codex", "model_choices", []any{map[string]any{"id": ""}}, "model_choices.id"},
-		{"padded id", "codex", "model_choices", []any{map[string]any{"id": " gpt"}}, "model_choices.id"},
-		{"duplicate id", "codex", "model_choices", []any{map[string]any{"id": "a"}, map[string]any{"id": "a"}}, "model_choices.id"},
-		{"empty model effort", "codex", "model_choices", []any{map[string]any{"id": "a", "efforts": []any{""}}}, "model_choices.efforts"},
-		{"duplicate model effort", "codex", "model_choices", []any{map[string]any{"id": "a", "efforts": []any{"low", "low"}}}, "model_choices.efforts"},
-		{"unknown choice key", "codex", "model_choices", []any{map[string]any{"id": "a", "label": "A"}}, "label"},
-		{"multi-line effort", "codex", "effort_choices", []any{"lo\nw"}, "effort_choices"},
-		{"duplicate effort", "codex", "effort_choices", []any{"low", "low"}, "effort_choices"},
-		{"efforts without effort support", "cursor", "effort_choices", []any{"low"}, "effort_choices"},
-		{"model efforts without effort support", "cursor", "model_choices", []any{map[string]any{"id": "a", "efforts": []any{"low"}}}, "model_choices.efforts"},
+		{"empty id", "codex", "choices", []any{map[string]any{"id": ""}}, "models.choices.id"},
+		{"padded id", "codex", "choices", []any{map[string]any{"id": " gpt"}}, "models.choices.id"},
+		{"duplicate id", "codex", "choices", []any{map[string]any{"id": "a"}, map[string]any{"id": "a"}}, "models.choices.id"},
+		{"empty model effort", "codex", "choices", []any{map[string]any{"id": "a", "efforts": []any{""}}}, "models.choices.efforts"},
+		{"duplicate model effort", "codex", "choices", []any{map[string]any{"id": "a", "efforts": []any{"low", "low"}}}, "models.choices.efforts"},
+		{"unknown choice key", "codex", "choices", []any{map[string]any{"id": "a", "label": "A"}}, "label"},
+		{"multi-line effort", "codex", "effort_choices", []any{"lo\nw"}, "models.effort_choices"},
+		{"duplicate effort", "codex", "effort_choices", []any{"low", "low"}, "models.effort_choices"},
+		{"efforts without effort support", "cursor", "effort_choices", []any{"low"}, "models.effort_choices"},
+		{"model efforts without effort support", "cursor", "choices", []any{map[string]any{"id": "a", "efforts": []any{"low"}}}, "models.choices.efforts"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			data, err := embeddedAgentFS.ReadFile("agents/" + test.agent + ".json")
@@ -113,7 +110,8 @@ func TestEmbeddedChoicesValidation(t *testing.T) {
 			if err := json.Unmarshal(data, &definition); err != nil {
 				t.Fatal(err)
 			}
-			definition[test.field] = test.value
+			modelsObj := definition["models"].(map[string]any)
+			modelsObj[test.field] = test.value
 			invalid, err := json.Marshal(definition)
 			if err != nil {
 				t.Fatal(err)
@@ -138,8 +136,9 @@ func TestDefinitionWithoutChoicesLoads(t *testing.T) {
 	if err := json.Unmarshal(data, &definition); err != nil {
 		t.Fatal(err)
 	}
-	delete(definition, "model_choices")
-	delete(definition, "effort_choices")
+	modelsObj := definition["models"].(map[string]any)
+	delete(modelsObj, "choices")
+	delete(modelsObj, "effort_choices")
 	plain, err := json.Marshal(definition)
 	if err != nil {
 		t.Fatal(err)
@@ -151,13 +150,11 @@ func TestDefinitionWithoutChoicesLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if agents["codex"].ModelChoices != nil || agents["codex"].EffortChoices != nil {
-		t.Fatalf("choices=%v %v", agents["codex"].ModelChoices, agents["codex"].EffortChoices)
+	if agents["codex"].Models.Choices != nil || agents["codex"].Models.EffortChoices != nil {
+		t.Fatalf("choices=%v %v", agents["codex"].Models.Choices, agents["codex"].Models.EffortChoices)
 	}
 }
 
-// The lists are built-in data only: a user agents entry that writes them gets
-// no list, and the key is reported like any key this version does not know.
 func TestUserAgentEntryDoesNotTakeChoices(t *testing.T) {
 	setupHome(t)
 	doc := scopeDocument(t)
@@ -175,7 +172,7 @@ func TestUserAgentEntryDoesNotTakeChoices(t *testing.T) {
 			reported = true
 		}
 	}
-	if !reported || !HasAgent(cfg, "claude") {
+	if !reported || !HasAgent("claude") {
 		t.Fatalf("the user model_choices key was not reported as an ignored key: %v", cfg.Ignored)
 	}
 	for _, choice := range ModelChoices("claude") {
@@ -207,7 +204,7 @@ func TestEmptyEffortIsTheCLIDefault(t *testing.T) {
 	if _, _, effort := ResolveChat(cfg); effort != "" {
 		t.Fatalf("chat effort=%q", effort)
 	}
-	if got := ExpandAgentArgs([]string{"--model", "{model}", "--effort", "{effort}"}, "gpt-6-luna", "", "", ""); !slices.Equal(got, []string{"--model", "gpt-6-luna"}) {
+	if got := ExpandAgentArgs([]string{"--model", "{model}", "--effort", "{effort}"}, AgentArgValues{Model: "gpt-6-luna"}); !slices.Equal(got, []string{"--model", "gpt-6-luna"}) {
 		t.Fatalf("argv=%q", got)
 	}
 	for name, models := range map[string]map[string]any{

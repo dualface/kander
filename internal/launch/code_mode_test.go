@@ -89,12 +89,16 @@ func TestDecideCodeModeForANativeResume(t *testing.T) {
 	}
 }
 
-// Only the built-in claude executor takes part; a dialect: claude wrapper and
+// Only the built-in claude executor takes part; an external wrapper agent and
 // any other agent inject nothing, whatever the switch says.
 func TestDecideCodeModeLeavesOtherAgentsAlone(t *testing.T) {
 	probed := stubAgentVersion(t, "2.1.400", nil)
+	installGlobalAgent(t, "wrapper", map[string]any{
+		"path":    "wrapper",
+		"args":    map[string]any{"start": []string{"--session-id", "{session}"}, "resume": []string{"--resume", "{session}"}},
+		"session": map[string]any{"mode": "generated"},
+	})
 	cfg := codeModeConfig(true)
-	cfg.Agents["wrapper"] = config.AgentDefinition{Path: "wrapper", Dialect: "claude", Session: &config.AgentSessionDefinition{Mode: "generated"}}
 	for _, agent := range []string{"codex", "wrapper"} {
 		for _, native := range []bool{false, true} {
 			if got := decideCodeMode(native, &remote.Credential{CodeMode: codeModeOn}, agent, &process.AgentProgram{Path: agent}, cfg, func(string) {}); got != codeModeNone {
@@ -140,8 +144,12 @@ func TestCodeModeEnvironmentReachesEveryInvocationForm(t *testing.T) {
 		}
 		runtimeWindows = func() bool { return false }
 		posix := withInvocationEnvironment(LaunchPlan{Launcher: "tmux"}, base, values)
-		if posix.Argv[0] != "env" || !slices.Contains(posix.Argv, envClaudeCodeMode+"="+tc.value) {
-			t.Fatalf("posix %s: argv=%v", tc.intent, posix.Argv)
+		posixLine, err := paneCommand(posix)
+		if err != nil {
+			t.Fatalf("posix %s paneCommand: %v", tc.intent, err)
+		}
+		if posix.ShellEnv[envClaudeCodeMode] != tc.value || !strings.HasPrefix(posixLine, "env ") || !strings.Contains(posixLine, envClaudeCodeMode+"="+tc.value) {
+			t.Fatalf("posix %s: shell env=%v line=%q", tc.intent, posix.ShellEnv, posixLine)
 		}
 		runtimeWindows = func() bool { return true }
 		windows := withInvocationEnvironment(LaunchPlan{Launcher: "tmux"}, base, values)

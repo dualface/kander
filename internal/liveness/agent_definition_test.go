@@ -2,17 +2,43 @@ package liveness
 
 import (
 	"context"
-	"github.com/dualface/kander/v2/internal/config"
+	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/dualface/kander/v2/internal/config"
 )
+
+func installGlobalAgent(t *testing.T, name, body string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, name+".json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := config.AgentDefinitionDirs
+	config.AgentDefinitionDirs = func() []config.AgentDefinitionDir {
+		return []config.AgentDefinitionDir{{Source: config.AgentSourceGlobal, Path: dir}}
+	}
+	config.ReloadAgentDefinitions()
+	t.Cleanup(func() {
+		config.AgentDefinitionDirs = prev
+		config.ReloadAgentDefinitions()
+	})
+}
 
 func TestConfiguredProcessNameReverseLookup(t *testing.T) {
 	installPOSIXFakes(t, true)
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
+	installGlobalAgent(t, "wrapped", `{
+  "schema_version": 2,
+  "name": "wrapped",
+  "path": "wrapped",
+  "process_name": "node",
+  "args": {"start": ["--session-id", "{session}"], "resume": ["--resume", "{session}"]},
+  "session": {"mode": "generated"}
+}`)
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
-	cfg.Agents = map[string]config.AgentDefinition{"wrapped": {Dialect: "claude", ProcessName: "node"}}
 	if _, err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}

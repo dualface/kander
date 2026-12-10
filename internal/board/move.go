@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/dualface/kander/v2/internal/statemachine/cardmanagement"
 )
 
 // NewTaskInput supplies the initial card contract and its submission identity.
@@ -16,32 +18,50 @@ type NewTaskInput struct {
 
 func newTask(tx *Transaction, root string, input NewTaskInput) (string, error) {
 	kind, slug, title := input.Kind, input.Slug, strings.TrimSpace(input.Title)
-	if !slugRe.MatchString(slug) {
-		return "", kanbanError("board.slug_may_contain_only_lowercase_ascii_letters_digits_and")
-	}
-	if title == "" || strings.ContainsAny(title, "\n\r") {
-		return "", kanbanError("board.title_must_not_be_empty_or_contain_newlines")
-	}
-	if _, ok := typeNames[kind]; !ok {
-		return "", kanbanError("board.unknown_task_type", kind)
-	}
-	submitter, err := personField(FieldSubmitter, input.Submitter)
-	if err != nil {
-		return "", err
-	}
-	description, err := normalizeRequestDescription(input.Description)
-	if err != nil {
-		return "", err
+	slugValid := slugRe.MatchString(slug)
+	titleValid := title != "" && !strings.ContainsAny(title, "\n\r")
+	_, kindValid := typeNames[kind]
+	submitter, submitterErr := personField(FieldSubmitter, input.Submitter)
+	description, descErr := normalizeRequestDescription(input.Description)
+	if _, accepted := checkCreateCardGuard(cardmanagement.CreateCard{
+		SlugValid:      slugValid,
+		TitleValid:     titleValid,
+		KindValid:      kindValid,
+		SubmitterValid: submitterErr == nil,
+		DescValid:      descErr == nil,
+		IdFree:         true,
+		HasRequestDesc: description != "",
+	}); !accepted {
+		if !slugValid {
+			return "", kanbanError("board.slug_may_contain_only_lowercase_ascii_letters_digits_and")
+		}
+		if !titleValid {
+			return "", kanbanError("board.title_must_not_be_empty_or_contain_newlines")
+		}
+		if !kindValid {
+			return "", kanbanError("board.unknown_task_type", kind)
+		}
+		if submitterErr != nil {
+			return "", submitterErr
+		}
+		return "", descErr
 	}
 	board, err := scan(root)
 	if err != nil {
 		return "", err
 	}
 	taskID := todayPrefix() + "-" + slug + "-task"
-	if _, ok := board.Entries[taskID]; ok {
-		return "", kanbanError("board.task_already_exists", taskID)
-	}
-	if _, ok := board.Blocked[taskID]; ok {
+	_, inEntries := board.Entries[taskID]
+	_, inBlocked := board.Blocked[taskID]
+	if _, accepted := checkCreateCardGuard(cardmanagement.CreateCard{
+		SlugValid:      slugValid,
+		TitleValid:     titleValid,
+		KindValid:      kindValid,
+		SubmitterValid: submitterErr == nil,
+		DescValid:      descErr == nil,
+		IdFree:         !inEntries && !inBlocked,
+		HasRequestDesc: description != "",
+	}); !accepted {
 		return "", kanbanError("board.task_already_exists", taskID)
 	}
 	contract := renderContract(title, kind, input.Language, submitter, description != "")

@@ -25,7 +25,7 @@ import (
 const sampleTask = "20261118-sample-task"
 
 // groups are the paths of the commands that only group subcommands.
-var groups = map[string]bool{"coordinator": true, "decision": true, "dispatch": true, "host": true, "issue": true, "order": true, "policy": true, "residual": true, "server": true, "service": true, "service install": true, "service uninstall": true, "terminal": true}
+var groups = map[string]bool{"agent": true, "coordinator": true, "decision": true, "dispatch": true, "host": true, "issue": true, "order": true, "policy": true, "residual": true, "server": true, "service": true, "service install": true, "service uninstall": true, "terminal": true}
 
 // leafCommand is a command that runs something, with its command path.
 type leafCommand struct {
@@ -59,6 +59,9 @@ func commandLeaves(root *cobra.Command) []leafCommand {
 
 // samplePositionals are valid positional arguments for each command path.
 var samplePositionals = map[string][]string{
+	"agent check":                  {"claude"},
+	"agent list":                   {},
+	"agent show":                   {"claude"},
 	"assign":                       {sampleTask, "Example User"},
 	"check":                        {},
 	"check delivery":               {},

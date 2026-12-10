@@ -293,7 +293,7 @@ func (p *project) putDocument(scope receiptScope, id string, doc api.Document, h
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
-	if doc.SHA256 != digest(doc.Text) {
+	if !checkPutDocumentHTTPGuard(true, doc.SHA256 == digest(doc.Text)) {
 		return outcome{err: apiError(api.CodeEvidenceIncomplete, "document digest does not match the received bytes")}
 	}
 	run := func() outcome {
@@ -468,7 +468,7 @@ func (p *project) move(scope receiptScope, id string, req api.Move, h holder) ou
 		}
 		// Only confirmation can admit a request card. Its result cannot
 		// prove that a different move committed.
-		if req.State == "todo" && board.IsRequestCard(t.Text) {
+		if req.State == "todo" && !allowMoveAppliedToTodo(t, true) {
 			return outcome{}, false
 		}
 		return outcome{status: http.StatusOK, body: t}, true

@@ -11,7 +11,7 @@ import (
 // execution page would hide a value that a save keeps.
 func (p *optionsPanel) noteUnknownKanbanAgent(bind *formBinding) {
 	cfg := p.session.Config
-	if name := cfg.KanbanAgent; name != "" && !config.HasAgent(cfg, name) {
+	if name := cfg.KanbanAgent; name != "" && !config.HasAgent(name) {
 		bind.formFields = append(bind.formFields, huh.NewNote().Title(t("tui.kanban_agent_unknown_note", name)))
 	}
 }

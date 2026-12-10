@@ -92,9 +92,13 @@ func TestRemoteResumePathsKeepOrReplaceTheIntent(t *testing.T) {
 	}
 	requireCodeMode(t, session, card.TaskID, codeModeOff)
 
-	// A dialect: claude wrapper is another agent: it never takes part.
-	empty := ""
-	cfg.Agents["wrapper"] = config.AgentDefinition{Path: "claude", Dialect: "claude", RenameCommand: &empty}
+	// An external wrapper agent is another agent: it never takes part.
+	installGlobalAgent(t, "wrapper", map[string]any{
+		"path":           "claude",
+		"args":           map[string]any{"start": []string{"--session-id", "{session}"}, "resume": []string{"--resume", "{session}"}},
+		"session":        map[string]any{"mode": "generated"},
+		"rename_command": "",
+	})
 	cfg.Models.Kanban["wrapper"] = cfg.Models.Kanban["claude"]
 	config.SetExecutorCodeMode(cfg, true)
 	markRemoteExecutorStopped(t, session, card.TaskID)
@@ -229,13 +233,15 @@ func TestCodeModeDialogBlocksTheLaunchWithItsSteps(t *testing.T) {
 	config.SetExecutorCodeMode(cfg, true)
 	stubAgentVersion(t, "2.1.323", nil)
 	freezeClock(t)
-	command := "/rename {name}"
-	cfg.Agents["claude"] = config.AgentDefinition{RenameCommand: &command, ExecutorCodeMode: true}
+	cfg.Agents["claude"] = config.AgentHostSettings{ExecutorCodeMode: true}
+	claudeDef := config.AgentFor("claude")
+	claudeDef.RenameCommand = "/rename {name}"
+	installGlobalAgentDef(t, "claude", claudeDef)
 	dialog := "Code Mode (experimental)\n> 1. No, start without it\n  2. Yes, turn on Code Mode"
 	t.Setenv("KANBAN_TMUX_PANE_OUTPUT", dialog)
 	launcher := registerStatusLauncher(t, "status-code-mode-dialog", "claude")
 	var rule config.PromptBlocked
-	for _, item := range config.AgentFor(cfg, "claude").RenameDelivery.Blocked {
+	for _, item := range config.AgentFor("claude").RenameDelivery.Blocked {
 		if item.Match == "Yes, turn on Code Mode" {
 			rule = item
 		}

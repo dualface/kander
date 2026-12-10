@@ -15,7 +15,7 @@ func (p *project) assign(scope receiptScope, id string, req api.Assign) outcome 
 	}
 	// Authorization sees the matched path. Do not let a legacy filename alias
 	// name a different policy resource than the card this request would write.
-	if taskID != id {
+	if !checkAssignHTTPGuard(taskID == id, true) {
 		return outcome{err: apiError(api.CodeInvalidRequest, config.Text("board.invalid_task_id", id))}
 	}
 	if err := p.lockBoard(); err != nil {

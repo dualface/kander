@@ -6,34 +6,26 @@ import (
 	"testing"
 )
 
-// kander start in server mode refuses an agent this version cannot use with the same error as the
-// local start: an unusable entry names its reason, an unknown name says it is not known here. The
-// card stays in todo and no terminal is touched.
-func TestRemoteStartRefusesUnavailableAndUnknownAgents(t *testing.T) {
+// kander start in server mode refuses an unknown agent with the same error as
+// the local start. The card stays in todo and no terminal is touched.
+func TestRemoteStartRefusesUnknownAgents(t *testing.T) {
 	skipOnWindows(t)
 	cfg, direct, task, _, _ := remoteLifecycleFixture(t, "remote-unavailable-agent")
-	const reason = "session.mode \"future\" is not registered in this version"
-	cfg.UnusableAgents = map[string]string{"futureagent": reason}
 	log := os.Getenv("KANBAN_TMUX_LOG")
 	before, _ := os.ReadFile(log)
-	for _, tc := range []struct {
-		agent, want string
-	}{
-		{"futureagent", reason},
-		{"newagent", ""},
-	} {
-		_, err := StartRemote(tc.agent, "tmux", task.TaskID)
+	for _, agent := range []string{"futureagent", "newagent"} {
+		_, err := StartRemote(agent, "tmux", task.TaskID)
 		if err == nil {
-			t.Fatalf("%s: start succeeded", tc.agent)
+			t.Fatalf("%s: start succeeded", agent)
 		}
-		if err.Error() != unavailableAgentError(cfg, tc.agent).Error() {
-			t.Fatalf("%s: %v", tc.agent, err)
+		if err.Error() != unavailableAgentError(cfg, agent).Error() {
+			t.Fatalf("%s: %v", agent, err)
 		}
-		if !strings.Contains(err.Error(), tc.agent) || !strings.Contains(err.Error(), tc.want) {
-			t.Fatalf("%s: the error must name the agent and the reason %q: %v", tc.agent, tc.want, err)
+		if !strings.Contains(err.Error(), agent) {
+			t.Fatalf("%s: the error must name the agent: %v", agent, err)
 		}
 		if strings.Contains(err.Error(), "Unsupported Agent") {
-			t.Fatalf("%s: the generic refusal text leaked: %v", tc.agent, err)
+			t.Fatalf("%s: the generic refusal text leaked: %v", agent, err)
 		}
 	}
 	after, _ := os.ReadFile(log)

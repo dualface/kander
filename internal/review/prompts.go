@@ -125,7 +125,7 @@ type sharedContract struct {
 func buildSharedContract(ctx reviewContext) (sharedContract, error) {
 	outputContract := ""
 	var err error
-	if config.EmbeddedReviewLastMessageReport(ctx.agent) {
+	if config.ReviewLastMessageReport(ctx.agent) {
 		if outputContract, err = lastMessageOutputContract(); err != nil {
 			return sharedContract{}, err
 		}

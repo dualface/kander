@@ -140,9 +140,7 @@ type layerDocuments struct {
 }
 
 // readLayers reads the scope file and the project overlay of cwd (the process working
-// directory when empty). When a project overlay exists, cross-field {session_settings}
-// checks are deferred until the layers are merged so the overlay can supply
-// session_settings for a global template; standalone scope reads stay strict.
+// directory when empty).
 func readLayers(cwd string, missingOK bool) (layerDocuments, error) {
 	path, err := ConfigPath()
 	if err != nil {
@@ -152,18 +150,13 @@ func readLayers(cwd string, missingOK bool) (layerDocuments, error) {
 	if err != nil {
 		return layerDocuments{}, err
 	}
-	cfg, err := validateScopeForOverlay(cloneRawObjectDeep(raw))
+	cfg, err := Validate(cloneRawObjectDeep(raw))
 	if err != nil {
 		return layerDocuments{}, err
 	}
 	overlayPath, overlayRaw, err := readOverlay(cwd)
 	if err != nil {
 		return layerDocuments{}, err
-	}
-	if overlayRaw == nil {
-		if cfg, err = Validate(cloneRawObjectDeep(raw)); err != nil {
-			return layerDocuments{}, err
-		}
 	}
 	return layerDocuments{scopeConfig: cfg, scope: raw, overlayPath: overlayPath, overlay: overlayRaw}, nil
 }
@@ -238,21 +231,6 @@ func carryIgnored(dst, src *Config) {
 	for _, item := range src.Ignored {
 		if _, ok := known[item.PathString()]; !ok {
 			dst.Ignored = append(dst.Ignored, item)
-		}
-	}
-	for name, reason := range src.UnusableAgents {
-		if _, usable := dst.Agents[name]; usable {
-			continue
-		}
-		if dst.UnusableAgents == nil {
-			dst.UnusableAgents = map[string]string{}
-		}
-		dst.UnusableAgents[name] = reason
-		if policy, ok := src.UnusablePolicy[name]; ok {
-			if dst.UnusablePolicy == nil {
-				dst.UnusablePolicy = map[string]AgentDefinition{}
-			}
-			dst.UnusablePolicy[name] = policy
 		}
 	}
 }
@@ -445,11 +423,7 @@ func saveConfigAt(path string, cfg *Config) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Validate rebuilt the config from its serialized copy, which cannot name an
-	// agent this version took out of service; restore that, so the defaults it
-	// filled in for such an agent do not shadow the values the file keeps.
 	carryIgnored(validated, cfg)
-	pruneUnusableModels(&validated.Models, validated)
 	payload, err := encodeConfigKeeping(validated, ignoredOfFile(path))
 	if err != nil {
 		return "", wrapSaveError(path, err)
@@ -545,14 +519,9 @@ func SetLanguageIfPresent(path, lang string) error {
 	})
 }
 
-// nonZeroAgents drops the empty definitions of an Agents or UnusablePolicy map. In
-// Agents, an entry that holds only content this version ignores reads back as an
-// empty definition, and the same state before it was written is no entry at all. In
-// UnusablePolicy, clearing the last policy field of an entry (the install switch,
-// when no config_dir is set) leaves an empty entry in memory and none in the file.
-// It returns a new map and never modifies its input.
-func nonZeroAgents(m map[string]AgentDefinition) map[string]AgentDefinition {
-	out := map[string]AgentDefinition{}
+// nonZeroAgents drops the empty entries of an Agents map.
+func nonZeroAgents(m map[string]AgentHostSettings) map[string]AgentHostSettings {
+	out := map[string]AgentHostSettings{}
 	for name, def := range m {
 		if !def.isZero() {
 			out[name] = def
@@ -568,11 +537,10 @@ func configEditConflicts(current, baseline, target *Config) bool {
 	currentValue := reflect.ValueOf(*current)
 	baselineValue := reflect.ValueOf(*baseline)
 	targetValue := reflect.ValueOf(*target)
-	for i := 0; i < currentValue.NumField(); i++ {
+	for i := range currentValue.NumField() {
 		// What this version ignores is kept from the file at save time, so a change
-		// to it by another writer is not a conflicting edit. The install switches of
-		// an unusable entry are edited, so they take part in the check.
-		if name := currentValue.Type().Field(i).Name; name == "Ignored" || name == "UnusableAgents" {
+		// to it by another writer is not a conflicting edit.
+		if currentValue.Type().Field(i).Name == "Ignored" {
 			continue
 		}
 		// The project policy state and the private load records describe a read, not a
@@ -583,11 +551,7 @@ func configEditConflicts(current, baseline, target *Config) bool {
 		currentField := currentValue.Field(i).Interface()
 		baselineField := baselineValue.Field(i).Interface()
 		targetField := targetValue.Field(i).Interface()
-		switch currentValue.Type().Field(i).Name {
-		case "UnusablePolicy":
-			// An entry whose switch was cleared reads back as absent.
-			currentField, baselineField, targetField = nonZeroAgents(current.UnusablePolicy), nonZeroAgents(baseline.UnusablePolicy), nonZeroAgents(target.UnusablePolicy)
-		case "Agents":
+		if currentValue.Type().Field(i).Name == "Agents" {
 			currentField, baselineField, targetField = nonZeroAgents(current.Agents), nonZeroAgents(baseline.Agents), nonZeroAgents(target.Agents)
 		}
 		if !reflect.DeepEqual(currentField, baselineField) && !reflect.DeepEqual(currentField, targetField) {

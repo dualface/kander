@@ -43,7 +43,7 @@ func NormalizeReviewers(raw any) (map[string]any, error) {
 	return cloneRawObject(obj), nil
 }
 
-func validateReviewerRoles(raw any, path string, reviewable *Config, reviewNames []string) (map[string]string, error) {
+func validateReviewerRoles(raw any, path string, reviewNames []string) (map[string]string, error) {
 	obj, ok := raw.(map[string]any)
 	if !ok {
 		return nil, configErrorf("config.reviewers_scale_must_be_a_json_object", path)
@@ -53,7 +53,7 @@ func validateReviewerRoles(raw any, path string, reviewable *Config, reviewNames
 		if _, known := historicalReviewRoleSet()[key]; !known {
 			continue
 		}
-		agent, err := validateReviewerChoice(obj[key], reviewable, path+"."+key, reviewNames)
+		agent, err := validateReviewerChoice(obj[key], path+"."+key, reviewNames)
 		if err != nil {
 			return nil, err
 		}
@@ -66,7 +66,7 @@ func validateReviewerRoles(raw any, path string, reviewable *Config, reviewNames
 	return reviewers, nil
 }
 
-func validateReviewers(raw any, reviewable *Config, reviewNames []string) (map[string]map[string]string, error) {
+func validateReviewers(raw any, reviewNames []string) (map[string]map[string]string, error) {
 	normalized, err := NormalizeReviewers(raw)
 	if err != nil {
 		return nil, err
@@ -77,7 +77,7 @@ func validateReviewers(raw any, reviewable *Config, reviewNames []string) (map[s
 		if !exists {
 			continue
 		}
-		roles, err := validateReviewerRoles(provided, "reviewers."+scale, reviewable, reviewNames)
+		roles, err := validateReviewerRoles(provided, "reviewers."+scale, reviewNames)
 		if err != nil {
 			return nil, err
 		}

@@ -46,7 +46,7 @@ func (p *project) observeGroup(r *http.Request) outcome {
 	if err := decode(r, &observation); err != nil {
 		return outcome{err: err}
 	}
-	if observation.Status != "alive" && observation.Status != "stopped" && observation.Status != "unknown" || len(observation.Reason) > 4096 || len(observation.RuntimeState) > 32 {
+	if !checkObservationInput(observation) {
 		return outcome{err: apiError(api.CodeInvalidRequest, "invalid coordinator observation")}
 	}
 	group, h := r.PathValue("group"), holderOf(r)

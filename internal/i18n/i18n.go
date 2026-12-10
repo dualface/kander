@@ -41,6 +41,7 @@ var catalogFiles = []string{
 	"locales/agentstatus/en.json", "locales/agentstatus/zh-CN.json", "locales/agentstatus/ja.json",
 	"locales/welcome/en.json", "locales/welcome/zh-CN.json", "locales/welcome/ja.json",
 	"locales/terminal/en.json", "locales/terminal/zh-CN.json", "locales/terminal/ja.json",
+	"locales/agent/en.json", "locales/agent/zh-CN.json", "locales/agent/ja.json",
 	"locales/dialog/en.json", "locales/dialog/zh-CN.json", "locales/dialog/ja.json",
 	"locales/detail/en.json", "locales/detail/zh-CN.json", "locales/detail/ja.json",
 	"locales/check/en.json", "locales/check/zh-CN.json", "locales/check/ja.json",

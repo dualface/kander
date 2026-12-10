@@ -41,8 +41,12 @@ func TestStartJSONCodeOfMissingExecutables(t *testing.T) {
 		setup       func(t *testing.T, cfg *config.Config, fakeRoot string)
 		want        bool
 	}{
-		{"agent", "custom", func(t *testing.T, cfg *config.Config, fakeRoot string) {
-			cfg.Agents["custom"] = config.AgentDefinition{Path: filepath.Join(fakeRoot, "missing-agent"), Dialect: "codex"}
+		{"agent", "custom", func(t *testing.T, _ *config.Config, fakeRoot string) {
+			installGlobalAgent(t, "custom", map[string]any{
+				"path":    filepath.Join(fakeRoot, "missing-agent"),
+				"args":    map[string]any{"start": []string{}, "resume": []string{"resume", "{session}"}},
+				"session": map[string]any{"mode": "none"},
+			})
 		}, true},
 		{"terminal", "codex", func(t *testing.T, _ *config.Config, _ string) {
 			previous := lookPath

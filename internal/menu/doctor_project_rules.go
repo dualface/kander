@@ -15,7 +15,7 @@ import (
 // project.name), whether every project rules file kander init writes references the Kander
 // rules entry. Doctor never writes a project rules file, in check or repair: a missing or
 // retired reference is reported, the result suggests kander init, and the user commits the result.
-func reportProjectReferences(paths config.InstallPaths) bool {
+func reportProjectReferences(paths config.InstallPaths, cfg *config.Config) bool {
 	root, ok := boundMainWorktree()
 	if !ok {
 		return true
@@ -26,7 +26,7 @@ func reportProjectReferences(paths config.InstallPaths) bool {
 		return false
 	}
 	healthy := true
-	for _, state := range install.InspectProjectReferences(project) {
+	for _, state := range install.InspectProjectReferences(project, cfg) {
 		label := install.AgentLabelList(state.Agents)
 		rel := displayProjectPath(project.Root, state.Target)
 		switch {
@@ -69,7 +69,8 @@ func projectsMissingReferences(paths config.InstallPaths) []string {
 		if err != nil {
 			continue
 		}
-		for _, state := range install.InspectProjectReferences(project) {
+		projectCfg, _ := config.LoadFor(registration.Root)
+		for _, state := range install.InspectProjectReferences(project, projectCfg) {
 			if state.Legacy || state.Duplicate || !state.Present {
 				out = append(out, registration.Root)
 				break

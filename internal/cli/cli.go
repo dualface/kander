@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/dualface/kander/v2/internal/agentcmd"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
@@ -42,6 +43,7 @@ func init() {
 	Register(servicecmd.NewCommand)
 	Register(install.NewUninstallCommand)
 	Register(terminalcheck.NewCommand)
+	Register(agentcmd.NewCommand)
 	Register(remote.NewInitCommand)
 	Register(remote.NewShowCommand)
 	Register(remote.NewNewCommand)

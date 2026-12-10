@@ -3,13 +3,15 @@
 package menu
 
 import (
-	"github.com/dualface/kander/v2/internal/config"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/dualface/kander/v2/internal/config"
 )
 
 func TestDoctorAndPanelProbeAgentOverride(t *testing.T) {
@@ -19,10 +21,51 @@ func TestDoctorAndPanelProbeAgentOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", h.fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Write into the harness's global agents directory so both in-process probes
+	// and the subprocess `kander doctor` load the same definitions.
+	globalPaths, err := config.GlobalInstallPaths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentsDir := filepath.Join(globalPaths.ShareDir, config.AgentDefinitionsDirName)
+	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, doc := range map[string]map[string]any{
+		"codex": {
+			"schema_version": 2,
+			"name":           "codex",
+			"display_name":   "Codex",
+			"path":           path,
+			"args":           map[string]any{"start": []string{}, "resume": []string{"resume", "{session}"}},
+			"session":        map[string]any{"mode": "none"},
+		},
+		"helper": {
+			"schema_version": 2,
+			"name":           "helper",
+			"path":           path,
+			"args":           map[string]any{"start": []string{"--session-id", "{session}"}, "resume": []string{"--resume", "{session}"}},
+			"session":        map[string]any{"mode": "generated"},
+		},
+	} {
+		data, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(agentsDir, name+".json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config.ReloadAgentDefinitions()
+	t.Cleanup(config.ReloadAgentDefinitions)
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
 	cfg.Launcher = "foreground"
-	cfg.Agents = map[string]config.AgentDefinition{"codex": {Path: path}, "helper": {Path: path, Dialect: "claude"}}
+	for _, scale := range config.TaskScales {
+		for _, role := range config.ReviewRoles {
+			cfg.Reviewers[scale][role] = "claude"
+		}
+	}
 	states := findAgents(cfg)
 	t.Setenv("PATH", h.fakeBin)
 	states = findAgents(cfg)
@@ -30,7 +73,7 @@ func TestDoctorAndPanelProbeAgentOverride(t *testing.T) {
 		t.Fatal("execution wrapper offered as reviewer")
 	}
 	if states["helper"].Review {
-		t.Fatal("dialect wrapper offered as reviewer")
+		t.Fatal("helper without review offered as reviewer")
 	}
 	if states["codex"].Path != path || states["helper"].Version != "renamed-version" {
 		t.Fatal(states)
@@ -74,8 +117,13 @@ func TestFindAgentsProbesConcurrently(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
 	cfg.Launcher = "foreground"
-	cfg.Agents = map[string]config.AgentDefinition{}
+	for _, scale := range config.TaskScales {
+		for _, role := range config.ReviewRoles {
+			cfg.Reviewers[scale][role] = "claude"
+		}
+	}
 	names := []string{"slow-a", "slow-b", "slow-c"}
+	defs := map[string]map[string]any{}
 	for _, name := range names {
 		script := strings.NewReplacer("@DIR@", quotedStarted, "@NAME@", name, "@COUNT@", strconv.Itoa(len(names))).Replace(`#!/bin/sh
 dir='@DIR@'
@@ -99,8 +147,13 @@ echo barrier-timeout
 		if err := os.WriteFile(path, []byte(script), 0700); err != nil {
 			t.Fatal(err)
 		}
-		cfg.Agents[name] = config.AgentDefinition{Path: path, Dialect: "claude"}
+		defs[name] = map[string]any{
+			"path":    path,
+			"args":    map[string]any{"start": []string{"--session-id", "{session}"}, "resume": []string{"--resume", "{session}"}},
+			"session": map[string]any{"mode": "generated"},
+		}
 	}
+	installGlobalAgentDefs(t, defs)
 	states := findAgents(cfg)
 	for _, name := range names {
 		if states[name].Version != "slow-version" {
@@ -123,6 +176,11 @@ func TestPanelCanConfigureUnselectedRenamedBuiltin(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
 	cfg.Launcher = "foreground"
+	for _, scale := range config.TaskScales {
+		for _, role := range config.ReviewRoles {
+			cfg.Reviewers[scale][role] = "claude"
+		}
+	}
 	cfg.KanbanAgent = "claude"
 	cfg.KanbanAgents = map[string]string{"large": "claude", "small": "claude"}
 	if _, err := config.Save(cfg); err != nil {
@@ -142,17 +200,14 @@ func TestPanelCanConfigureUnselectedRenamedBuiltin(t *testing.T) {
 		t.Fatal("unavailable Codex cannot be selected")
 	}
 	s.SetExecutionAgent("small", "codex")
-	if _, err := config.Update(func(cfg *config.Config) error {
-		if cfg.Agents == nil {
-			cfg.Agents = map[string]config.AgentDefinition{}
-		}
-		cfg.Agents["codex"] = config.AgentDefinition{Path: wrapper}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	got, err := config.Load(false)
-	if err != nil || config.AgentPath(got, "codex") != wrapper {
-		t.Fatalf("%+v %v", got, err)
+	installGlobalAgentDefs(t, map[string]map[string]any{
+		"codex": {
+			"path":    wrapper,
+			"args":    map[string]any{"start": []string{}, "resume": []string{"resume", "{session}"}},
+			"session": map[string]any{"mode": "none"},
+		},
+	})
+	if config.AgentPath("codex") != wrapper {
+		t.Fatalf("AgentPath(codex)=%q, want %q", config.AgentPath("codex"), wrapper)
 	}
 }

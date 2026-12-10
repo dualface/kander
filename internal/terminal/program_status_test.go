@@ -1,6 +1,8 @@
 package terminal
 
 import (
+	"os"
+	"path/filepath"
 	"regexp"
 	"testing"
 
@@ -42,17 +44,20 @@ func TestPaneFactsMatchAgent(t *testing.T) {
 func TestPaneFactsMatchAgentCustomDeclaration(t *testing.T) {
 	resetLanguage(t)
 	writeTestConfig(t)
-	// The scope file alone: a project overlay of the working directory must not reach the save.
-	cfg, err := config.LoadScope(false)
-	if err != nil {
+	dir := t.TempDir()
+	defJSON := `{"schema_version":2,"name":"claude-work","path":"claude","args":{"start":["--session-id","{session}"],"resume":["--resume","{session}"]},"session":{"mode":"generated"},"program_status":{"reports":true,"app":"claude-work-app"}}`
+	if err := os.WriteFile(filepath.Join(dir, "claude-work.json"), []byte(defJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg.Agents = map[string]config.AgentDefinition{
-		"claude-work": {Dialect: "claude", ProgramStatus: &config.ProgramStatus{Reports: true, App: "claude-work-app"}},
+	prev := config.AgentDefinitionDirs
+	config.AgentDefinitionDirs = func() []config.AgentDefinitionDir {
+		return []config.AgentDefinitionDir{{Source: config.AgentSourceGlobal, Path: dir}}
 	}
-	if _, err := config.Save(cfg); err != nil {
-		t.Fatal(err)
-	}
+	config.ReloadAgentDefinitions()
+	t.Cleanup(func() {
+		config.AgentDefinitionDirs = prev
+		config.ReloadAgentDefinitions()
+	})
 	facts := PaneFacts{ProgramStatus: true, AgentApp: "claude-work-app"}
 	if facts.MatchAgent("claude-work") != AgentMatches || facts.MatchAgent("claude") != AgentDiffers {
 		t.Fatal("custom declaration not honored")

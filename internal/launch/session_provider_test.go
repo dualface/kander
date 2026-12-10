@@ -177,13 +177,11 @@ func TestOnlyTheNoneProviderIsNotResumable(t *testing.T) {
 	}
 }
 
-// A session definition no provider serves is reported as an unavailable agent,
-// never as an unsupported one.
+// An unknown agent is reported as an unavailable agent, never as an
+// unsupported one.
 func TestMissingSessionProviderReportsTheUnavailableAgent(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Agents = map[string]config.AgentDefinition{}
-	cfg.Agents["ghost"] = config.AgentDefinition{Session: &config.AgentSessionDefinition{Mode: "hook:from-a-newer-version"}}
-	want := config.UnavailableAgentError(cfg, "ghost").Error()
+	want := config.UnavailableAgentError("ghost").Error()
 	for name, call := range map[string]func() error{
 		"new session": func() error { _, err := newAgentSession("ghost", nil, cfg); return err },
 		"arguments": func() error {
@@ -195,10 +193,6 @@ func TestMissingSessionProviderReportsTheUnavailableAgent(t *testing.T) {
 		if err == nil || err.Error() != want || strings.Contains(err.Error(), "unsupported") {
 			t.Errorf("%s: err=%v, want %q", name, err, want)
 		}
-	}
-	cfg.UnusableAgents = map[string]string{"ghost": "session.mode is unknown"}
-	if _, err := newAgentSession("ghost", nil, cfg); err == nil || err.Error() != config.UnavailableAgentError(cfg, "ghost").Error() {
-		t.Errorf("unusable agent: err=%v", err)
 	}
 }
 

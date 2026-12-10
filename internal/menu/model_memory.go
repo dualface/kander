@@ -36,14 +36,14 @@ func (p modelPair) forField(name string) string {
 }
 
 func (s *Session) takesModel(position modelPosition, agent string) bool {
-	return position.kind == "review" || config.ExecutionTakesModel(s.Config, agent)
+	return position.kind == "review" || config.ExecutionTakesModel(agent)
 }
 
 func (s *Session) takesEffort(position modelPosition, agent string) bool {
 	if position.kind == "review" {
 		return config.ReviewModelSupportsEffort(s.Config, agent)
 	}
-	return config.AgentSupportsEffort(s.Config, agent)
+	return config.AgentSupportsEffort(agent)
 }
 
 // rememberModel keeps the latest value of one field for this session only; it
@@ -68,7 +68,7 @@ func (s *Session) recalledModel(position modelPosition, agent, field string) (st
 // rememberShownModels records what a position shows before its agent changes, so
 // that switching back restores values the user saw but did not edit.
 func (s *Session) rememberShownModels(position modelPosition, agent string, shown modelPair) {
-	if agent == "" || !config.HasAgent(s.Config, agent) {
+	if agent == "" || !config.HasAgent(agent) {
 		return
 	}
 	if s.takesModel(position, agent) {

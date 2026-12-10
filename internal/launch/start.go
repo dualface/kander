@@ -56,7 +56,7 @@ func Start(root, agentOverride, launcherOverride, taskID string) (result StartRe
 		return result, err
 	}
 	agentName := choice.Agent
-	if !config.HasAgent(cfg, agentName) {
+	if !config.HasAgent(agentName) {
 		return result, unavailableAgentError(cfg, agentName)
 	}
 	launcher := launcherOverride
@@ -75,11 +75,23 @@ func Start(root, agentOverride, launcherOverride, taskID string) (result StartRe
 	if err != nil {
 		return result, err
 	}
-	session, err := newAgentSession(agentName, program, cfg)
+	agentDef := config.AgentFor(agentName)
+	session, err := newAgentSessionWithContext(sessionLaunch{
+		AgentName: agentName,
+		AgentDef:  agentDef,
+		TaskID:    entry.TaskID,
+		Kind:      launchKindCard,
+		Model:     choice.Model,
+		Effort:    choice.Effort,
+		CWD:       parentDir(root),
+		Program:   program,
+		Budget:    plan.launchTimeout,
+	}, cfg)
 	if err != nil {
 		return result, err
 	}
-	sessionDef := config.AgentFor(cfg, agentName).Session
+	sessionVal := agentDef.Session
+	sessionDef := &sessionVal
 	provider, err := sessionProviderFor(cfg, agentName, sessionDef)
 	if err != nil {
 		return result, err
@@ -88,7 +100,8 @@ func Start(root, agentOverride, launcherOverride, taskID string) (result StartRe
 	persistSession := sessionPersists(provider) || (plan.capabilities().SessionReport && sessionDiscovers(provider))
 	discoverSession := plan.capabilities().PaneMetadata || persistSession
 	launchFacts := sessionLaunch{
-		TaskID: entry.TaskID, CWD: parentDir(root), Program: program,
+		AgentName: agentName, AgentDef: agentDef, TaskID: entry.TaskID, Kind: launchKindCard,
+		Model: choice.Model, Effort: choice.Effort, CWD: parentDir(root), Program: program,
 		Definition: sessionDef, Budget: plan.launchTimeout,
 	}
 	previous, err := snapshotSessions(provider, launchFacts, discoverSession)
@@ -122,9 +135,12 @@ func Start(root, agentOverride, launcherOverride, taskID string) (result StartRe
 		return result, err
 	}
 	launchFacts.Prompt = prompt
-	args, settingsFile, err := prepareExecArguments(choice, session, false, cfg, sessionSettingsSpec{
-		LaunchDir: filepath.Dir(root),
-		Prefix:    entry.TaskID,
+	prepared, err := prepareExecArguments(choice, session, false, cfg, sessionSettingsSpec{
+		LaunchDir:        filepath.Dir(root),
+		Prefix:           entry.TaskID,
+		TaskID:           entry.TaskID,
+		Prompt:           prompt,
+		MovePromptToPane: plan.renameMovesPrompt(),
 	})
 	if err != nil {
 		return result, err
@@ -132,13 +148,19 @@ func Start(root, agentOverride, launcherOverride, taskID string) (result StartRe
 	keepSessionSettings := false
 	defer func() {
 		if !keepSessionSettings {
-			removeSessionSettingsFile(settingsFile)
+			removeSessionSettingsFile(prepared.SettingsFile)
+			removeLaunchPromptFile(prepared.PromptFile)
 		}
 	}()
-	inv, err := launchInvocation(plan, *program, attachPrompt(&plan, args, prompt))
+	launchFacts.PromptFile = prepared.PromptFile
+	inv, err := launchInvocation(plan, *program, attachPromptWithTemplate(&plan, prepared.Template, prepared.Args, prompt))
 	if err != nil {
 		return result, err
 	}
+	inv = withInvocationEnvironment(plan, inv, agentLaunchEnvironment(
+		config.AgentFor(agentName), *program, filepath.Dir(root), entry.TaskID, launchKindCard,
+		session.Reference, choice.Model, choice.Effort, prepared.SettingsFile,
+	))
 	moved, err := beginStartFn(entry, root, board.TaskStartInput{Owner: agentName, Session: initialSession, Window: window, ExecResolved: choice.record})
 	if err != nil {
 		return result, err

@@ -74,8 +74,8 @@ func TestCodexSnapshotReadsNoRollout(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(unreadable.Path, 0o600) })
-	def := config.AgentFor(config.DefaultConfig(), "codex").Session
-	previous, err := sessionDiscoverSnapshot(def, "task", true, nil, t.TempDir(), LaunchPlan{}.launchTimeout)
+	def := config.AgentFor("codex").Session
+	previous, err := sessionDiscoverSnapshot(&def, "task", true, nil, t.TempDir(), LaunchPlan{}.launchTimeout)
 	if err != nil || len(previous) != 0 {
 		t.Fatalf("previous=%v err=%v", previous, err)
 	}

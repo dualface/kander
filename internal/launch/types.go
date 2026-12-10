@@ -43,9 +43,10 @@ func (s AgentSession) Render() string {
 
 // LaunchPlan is the result of the launcher preflight checks run before claiming; a failed check does not claim the card.
 type LaunchPlan struct {
-	diagnostics     *launchDiagnostics
-	warning         func(string)
-	sessionFinalize func(AgentSession) error
+	diagnostics       *launchDiagnostics
+	warning           func(string)
+	sessionFinalize   func(AgentSession) error
+	skipSessionMarker bool
 	// judge decides what a failed launch may destroy. A launch that owns no
 	// start attempt leaves it nil and always cleans up.
 	judge func() launchVerdict
@@ -85,11 +86,6 @@ type LaunchPlan struct {
 	// extendedTimeouts carries extended_launch_timeouts into the launch-time
 	// waits; see launchTimeout.
 	extendedTimeouts bool
-
-	// agentDialect is the built-in agent the definition of agent derives
-	// from. An agent identity terminal names a pane by the agent it
-	// recognizes, which is the dialect for a custom agent name.
-	agentDialect string
 }
 
 // backend returns the terminal backend of the resolved launcher. An unknown

@@ -409,7 +409,7 @@ func TestDroidReviewDefinitionStaysReadOnly(t *testing.T) {
 			t.Fatalf("review argv carries %s: %q", arg, args)
 		}
 	}
-	if !config.EmbeddedReviewLastMessageReport("droid") {
+	if !config.ReviewLastMessageReport("droid") {
 		t.Fatal("droid exec reports its final message")
 	}
 }

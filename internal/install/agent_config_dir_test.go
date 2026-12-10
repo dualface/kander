@@ -241,7 +241,7 @@ func scopeConfigPaths(t *testing.T, home, agent, dir string) config.InstallPaths
 func writeScopeConfig(t *testing.T, file, agent, dir string) {
 	t.Helper()
 	cfg := config.DefaultConfig()
-	cfg.Agents = map[string]config.AgentDefinition{agent: {ConfigDir: dir}}
+	cfg.Agents = map[string]config.AgentHostSettings{agent: {ConfigDir: dir}}
 	data, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)

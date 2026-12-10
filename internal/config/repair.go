@@ -119,17 +119,13 @@ func repairValues(raw any) (*Config, error) {
 		defaults.AgentLanguage = DefaultAgentLanguage(defaults.Language)
 	}
 	if raw, ok := provided["agents"]; ok {
-		definitions, unusable, err := agentEntries(raw)
+		hostSettings, err := agentHostEntries(raw)
 		if err != nil {
 			return nil, err
 		}
-		defaults.Agents = definitions
-		defaults.UnusableAgents = unusableReasons(unusable)
-		defaults.UnusablePolicy = unusablePolicies(unusable)
-		customModelDefaults(definitions, &defaults.Models)
+		defaults.Agents = hostSettings
 	}
 	if rawReviewers, ok := asObject(provided["reviewers"]); ok {
-		probe := &Config{Agents: defaults.Agents}
 		normalized, normErr := NormalizeReviewers(rawReviewers)
 		if normErr != nil {
 			// Fall back to the raw object so a flat legacy map is still scanned.
@@ -145,7 +141,7 @@ func repairValues(raw any) (*Config, error) {
 				if agent == "" {
 					agent, _ = rawReviewers[role].(string)
 				}
-				if agent != "" && HasAgent(probe, agent) && !HasReviewTemplate(probe, agent) {
+				if agent != "" && HasAgent(agent) && !HasReviewTemplate(agent) {
 					path := "reviewers." + role
 					if roles != nil {
 						path = "reviewers." + scale + "." + role
@@ -155,7 +151,7 @@ func repairValues(raw any) (*Config, error) {
 			}
 		}
 	}
-	if agent, err := validateAgentRef(provided["kanban_agent"], AgentNames(defaults), "kanban_agent"); err == nil {
+	if agent, err := validateAgentRef(provided["kanban_agent"], AgentNames(), "kanban_agent"); err == nil {
 		defaults.KanbanAgent = agent
 		for _, scale := range TaskScales {
 			defaults.KanbanAgents[scale] = agent
@@ -181,10 +177,6 @@ func repairValues(raw any) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	// root cannot name an agent this version took out of service; restore that so the
-	// saved document does not carry defaults over the values the file keeps for it.
-	cfg.UnusableAgents, cfg.UnusablePolicy = defaults.UnusableAgents, defaults.UnusablePolicy
-	pruneUnusableModels(&cfg.Models, cfg)
 	return cfg, nil
 }
 

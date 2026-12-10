@@ -44,12 +44,22 @@ type LocalAction struct {
 	// It is independent of Phase, whose values other readers interpret. Empty means a version
 	// that did not record it wrote the receipt, which proves nothing.
 	AgentCommand string `json:"agent_command,omitempty"`
+	// AllocationState records deferred post-claim session allocation progress
+	// independently of Phase so post-claim allocation never overwrites
+	// "claim-pending" while still preventing blind replay of an external allocator.
+	AllocationState string `json:"allocation_state,omitempty"`
 }
 
 // The values of LocalAction.AgentCommand.
 const (
 	AgentCommandPending = "pending"
 	AgentCommandSent    = "sent"
+)
+
+// The values of LocalAction.AllocationState.
+const (
+	AllocationPending = "allocating"
+	AllocationReady   = "ready"
 )
 
 type ActionJournal struct {

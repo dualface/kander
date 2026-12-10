@@ -209,8 +209,7 @@ func newTwoHosts(t *testing.T) *twoHosts {
 	cfg.KanbanAgent = "claude"
 	cfg.KanbanAgents = map[string]string{"large": "claude", "small": "claude"}
 	cfg.Launcher = "fakemux"
-	renameDisabled := ""
-	cfg.Agents = map[string]config.AgentDefinition{"claude": {RenameCommand: &renameDisabled}}
+	overrideGlobalClaudeForTest(t, "")
 	if _, err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}

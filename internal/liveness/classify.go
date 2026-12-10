@@ -70,7 +70,7 @@ func staleReport(ctx context.Context, entry board.Entry, session TaskSession, ch
 	resolvable := false
 	if session.Reference == "" {
 		if definition, err := session.definition(); err == nil {
-			resolvable = config.SessionResolvesEmptyReference(definition.Session)
+			resolvable = config.SessionResolvesEmptyReference(&definition.Session)
 		}
 	}
 	if search.reverse && resolvable && search.resolve != nil {

@@ -34,12 +34,11 @@ func remoteGitFixture(t *testing.T, slug string) (*remote.Session, api.Task, str
 func TestRemoteNativeResumeRenamesExactlyOnce(t *testing.T) {
 	skipOnWindows(t)
 	session, card, _ := remoteGitFixture(t, "native-session-rename")
-	cfg, err := loadEffective()
-	if err != nil {
-		t.Fatal(err)
-	}
 	command := "/rename {name}"
-	cfg.Agents["claude"] = config.AgentDefinition{RenameCommand: &command, RenameDelivery: &config.RenameDelivery{}}
+	def := config.AgentFor("claude")
+	def.RenameCommand = command
+	def.RenameDelivery = &config.RenameDelivery{}
+	installGlobalAgentDef(t, "claude", def)
 	t.Setenv("KANBAN_TMUX_PANE_OUTPUT", "agent screen")
 	launcher := registerStatusLauncher(t, "status-native-resume", "claude")
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, card.TaskID, "g1"))

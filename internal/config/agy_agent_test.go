@@ -9,7 +9,7 @@ import (
 
 func TestAgyIsAnExecutionAndReviewAgent(t *testing.T) {
 	setupHome(t)
-	if !contains(ExecutionAgents, "agy") || !HasReviewTemplate(nil, "agy") {
+	if !contains(ExecutionAgents, "agy") || !HasReviewTemplate("agy") {
 		t.Fatal("agy missing")
 	}
 	if ExecutionAgents[len(ExecutionAgents)-1] != "agy" {
@@ -22,11 +22,11 @@ func TestAgyIsAnExecutionAndReviewAgent(t *testing.T) {
 	if !ok || spec.Global != ".gemini/AGENTS.md" || spec.Project != "AGENTS.md" || spec.Integration != "markdown-reference" {
 		t.Fatalf("%+v %v", spec, ok)
 	}
-	d := AgentFor(nil, "agy")
-	if d.ProcessName != "agy" || d.Session == nil || d.Session.Mode != "hook:agy-transcript" || d.Session.Discovery != nil {
+	d := AgentFor("agy")
+	if d.ProcessName != "agy" || d.Session.Mode != "hook:agy-transcript" || d.Session.Discovery != nil {
 		t.Fatalf("%+v session=%+v", d, d.Session)
 	}
-	if d.ExitCommand == nil || *d.ExitCommand != "/exit" {
+	if d.ExitCommand != "/exit" {
 		t.Fatalf("exit_command=%v", d.ExitCommand)
 	}
 	if d.PromptDelivery == nil || d.PromptDelivery.Mode != "argv" {
@@ -51,35 +51,38 @@ func TestAgyDefaultModelsAndEfforts(t *testing.T) {
 	}
 }
 
-func TestAgyConfigDirIsRejected(t *testing.T) {
-	_, err := validateAgentDefinitions(map[string]any{"agy": map[string]any{"config_dir": filepath.Join(t.TempDir(), "agy")}})
-	if err == nil || !strings.Contains(err.Error(), "agy") || !strings.Contains(err.Error(), Text("config.agent_config_dir_fixed")) {
-		t.Fatalf("a fixed config directory must be rejected: %v", err)
+func TestAgyConfigDirIsIgnoredAsMisplaced(t *testing.T) {
+	got, err := agentHostEntries(map[string]any{"agy": map[string]any{"config_dir": filepath.Join(t.TempDir(), "agy")}})
+	if err != nil {
+		t.Fatalf("valid fixed config_dir should not block load: %v", err)
+	}
+	if got["agy"].ConfigDir != "" {
+		t.Fatalf("fixed agy config_dir should be ignored: %+v", got["agy"])
 	}
 }
 
 func TestAgyArgvExpansion(t *testing.T) {
-	d := AgentFor(nil, "agy")
+	d := AgentFor("agy")
 	wantSettings := map[string]any{"trustedWorkspaces": []any{"{cwd}"}}
 	if !reflect.DeepEqual(d.SessionSettings, wantSettings) {
 		t.Fatalf("session_settings=%#v, want %#v", d.SessionSettings, wantSettings)
 	}
 	const settingsFile = "/tmp/client/launch-settings/task-abc.json"
-	if got := strings.Join(ExpandAgentArgs(d.Args.Start, "m1", "high", "", settingsFile), " "); got != "--model m1 --effort high --dangerously-skip-permissions --settings "+settingsFile+" --prompt-interactive" {
+	if got := strings.Join(ExpandAgentArgs(d.Args.Start, AgentArgValues{Model: "m1", Effort: "high", SessionSettings: settingsFile}), " "); got != "--model m1 --effort high --dangerously-skip-permissions --settings "+settingsFile+" --prompt-interactive" {
 		t.Fatalf("start with settings=%q", got)
 	}
-	if got := strings.Join(ExpandAgentArgs(d.Args.Resume, "m1", "high", "conv-1", settingsFile), " "); got != "--conversation conv-1 --model m1 --effort high --dangerously-skip-permissions --settings "+settingsFile+" --prompt-interactive" {
+	if got := strings.Join(ExpandAgentArgs(d.Args.Resume, AgentArgValues{Model: "m1", Effort: "high", Session: "conv-1", SessionSettings: settingsFile}), " "); got != "--conversation conv-1 --model m1 --effort high --dangerously-skip-permissions --settings "+settingsFile+" --prompt-interactive" {
 		t.Fatalf("resume with settings=%q", got)
 	}
 	// An empty settings path drops --settings together with its placeholder.
-	if got := strings.Join(ExpandAgentArgs(d.Args.Start, "m1", "high", "", ""), " "); got != "--model m1 --effort high --dangerously-skip-permissions --prompt-interactive" {
+	if got := strings.Join(ExpandAgentArgs(d.Args.Start, AgentArgValues{Model: "m1", Effort: "high"}), " "); got != "--model m1 --effort high --dangerously-skip-permissions --prompt-interactive" {
 		t.Fatalf("start=%q", got)
 	}
-	if got := strings.Join(ExpandAgentArgs(d.Args.Resume, "m1", "high", "conv-1", ""), " "); got != "--conversation conv-1 --model m1 --effort high --dangerously-skip-permissions --prompt-interactive" {
+	if got := strings.Join(ExpandAgentArgs(d.Args.Resume, AgentArgValues{Model: "m1", Effort: "high", Session: "conv-1"}), " "); got != "--conversation conv-1 --model m1 --effort high --dangerously-skip-permissions --prompt-interactive" {
 		t.Fatalf("resume=%q", got)
 	}
 	// An empty model drops its flag, so agy keeps its own default model.
-	if got := strings.Join(ExpandAgentArgs(d.Args.Start, "", "high", "", settingsFile), " "); got != "--effort high --dangerously-skip-permissions --settings "+settingsFile+" --prompt-interactive" {
+	if got := strings.Join(ExpandAgentArgs(d.Args.Start, AgentArgValues{Effort: "high", SessionSettings: settingsFile}), " "); got != "--effort high --dangerously-skip-permissions --settings "+settingsFile+" --prompt-interactive" {
 		t.Fatalf("start without a model=%q", got)
 	}
 }

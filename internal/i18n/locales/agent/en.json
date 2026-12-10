@@ -1,0 +1,23 @@
+{
+  "agent.definition_invalid": "Agent definition rejected: {{.V0}}",
+  "agent.definition_loaded": "Agent definition {{.V0}} ({{.V1}})",
+  "agent.definition_loaded_override": "Agent definition {{.V0}} ({{.V1}}; overrides built-in {{.V2}})",
+  "agent.definition_overridden": "Agent definition {{.V0}} is replaced by a higher-precedence {{.V1}}",
+  "agent.list_entry": "{{.V0}} [{{.V1}}] {{.V2}}: {{.V3}}",
+  "agent.unknown": "No loaded agent definition: {{.V0}}",
+  "agent.unknown_builtin": "No built-in agent definition: {{.V0}}",
+  "agent.override_invalid": "Global agent definition for {{.V0}} is invalid ({{.V1}}): {{.V2}}",
+  "agent.check_step": "{{.V0}} {{.V1}} {{.V2}}",
+  "agent.check_definition_ok": "schema v2 valid ({{.V0}}: {{.V1}})",
+  "agent.check_exec_missing": "{{.V0}} executable not found: {{.V1}}",
+  "agent.check_exec_ok": "{{.V0}}",
+  "agent.check_templates_ok": "{{.V0}}",
+  "agent.check_discovery_skip": "session.mode={{.V0}}; discovery probe not applicable",
+  "agent.check_discovery_ok": "snapshot succeeded ({{.V0}} sessions)",
+  "agent.check_discovery_overflow": "discovery command output exceeded the byte limit",
+  "agent.check_discovery_failed": "discovery command failed: {{.V0}}",
+  "agent.check_preview_line": "  {{.V0}}: {{.V1}}",
+  "agent.helper_binary_missing": "Configured agent {{.V0}} requires {{.V1}} helper {{.V2}}, which was not found",
+  "agent.helper_binary_invalid": "Configured agent {{.V0}} has an invalid {{.V1}} helper {{.V2}}: {{.V3}}",
+  "agent.helper_binary_ok": "{{.V0}} ({{.V1}} helper)  {{.V2}}"
+}

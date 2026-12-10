@@ -4,7 +4,7 @@ package config
 // applies to: the built-in claude.
 const CodeModeAgent = "claude"
 
-// executorCodeModeKey is the JSON key of AgentDefinition.ExecutorCodeMode.
+// executorCodeModeKey is the JSON key of AgentHostSettings.ExecutorCodeMode.
 const executorCodeModeKey = "executor_code_mode"
 
 // ExecutorCodeMode reports agents.claude.executor_code_mode: whether the claude
@@ -22,7 +22,7 @@ func ExecutorCodeMode(cfg *Config) bool {
 // entry left empty by turning the switch off goes.
 func SetExecutorCodeMode(cfg *Config, on bool) {
 	if cfg.Agents == nil {
-		cfg.Agents = map[string]AgentDefinition{}
+		cfg.Agents = map[string]AgentHostSettings{}
 	}
 	entry := cfg.Agents[CodeModeAgent]
 	entry.ExecutorCodeMode = on
@@ -46,20 +46,23 @@ func validateExecutorCodeMode(name string, fields map[string]any) error {
 	return nil
 }
 
-// scanMisplacedCodeMode lists executor_code_mode on the usable entries of agents
-// other than claude. The key is ignored there and the entry stays usable; the
-// value is written back on save like the other ignored items.
-func scanMisplacedCodeMode(raw any, defs map[string]AgentDefinition) []Ignored {
+// scanMisplacedCodeMode lists executor_code_mode on entries of agents other
+// than claude. The key is ignored there and the value is written back on save
+// like the other ignored items.
+func scanMisplacedCodeMode(raw any) []Ignored {
 	obj, ok := asObject(raw)
 	if !ok {
 		return nil
 	}
 	var out []Ignored
 	for name, value := range obj {
-		if _, usable := defs[name]; !usable || name == CodeModeAgent {
+		if name == CodeModeAgent {
 			continue
 		}
-		fields, _ := asObject(value)
+		fields, ok := asObject(value)
+		if !ok {
+			continue
+		}
 		if v, declared := fields[executorCodeModeKey]; declared {
 			out = append(out, Ignored{Path: []string{"agents", name, executorCodeModeKey}, Kind: IgnoredMisplacedField, Reason: Text("config.executor_code_mode_claude_only"), Value: v})
 		}

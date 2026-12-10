@@ -82,7 +82,7 @@ func executionNode(cfg *config.Config, scale string) Node {
 	entry := cfg.Models.Kanban[agent]
 	model := config.KanbanModelFor(entry, scale)
 	effort := ""
-	if config.AgentSupportsEffort(cfg, agent) {
+	if config.AgentSupportsEffort(agent) {
 		effort = entry[scale+"_effort"]
 	}
 	return Node{Model: model, Effort: effort}
@@ -91,7 +91,7 @@ func executionNode(cfg *config.Config, scale string) Node {
 func reviewNode(cfg *config.Config, scale, role string) Node {
 	agent := config.ReviewerFor(cfg, scale, role)
 	model, effort := config.ReviewModelFor(cfg, agent, role, scale)
-	if !config.AgentSupportsEffort(cfg, agent) {
+	if !config.AgentSupportsEffort(agent) {
 		effort = ""
 	}
 	return Node{Role: role, Model: model, Effort: effort}

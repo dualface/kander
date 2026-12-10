@@ -102,7 +102,8 @@ func reportLegacyConfig(plan install.LegacyProjectConfig, result install.LegacyP
 func legacyReferenceFiles(root string) []string {
 	var out []string
 	seen := map[string]struct{}{}
-	for _, agent := range install.ProjectReferenceAgents() {
+	projectCfg, _ := config.LoadFor(root)
+	for _, agent := range install.ProjectReferenceAgents(projectCfg) {
 		target := install.ProjectRulesTarget(agent, root)
 		if _, ok := seen[target]; ok {
 			continue

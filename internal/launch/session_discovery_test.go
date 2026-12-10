@@ -17,7 +17,7 @@ import (
 
 func devinDiscovery(t *testing.T) *config.SessionDiscovery {
 	t.Helper()
-	disc := config.AgentFor(config.DefaultConfig(), "devin").Session.Discovery
+	disc := config.AgentFor("devin").Session.Discovery
 	if disc == nil {
 		t.Fatal("devin embedded definition declares no session discovery")
 	}
@@ -26,7 +26,7 @@ func devinDiscovery(t *testing.T) *config.SessionDiscovery {
 
 func opencodeDiscovery(t *testing.T) *config.SessionDiscovery {
 	t.Helper()
-	disc := config.AgentFor(config.DefaultConfig(), "opencode").Session.Discovery
+	disc := config.AgentFor("opencode").Session.Discovery
 	if disc == nil {
 		t.Fatal("opencode embedded definition declares no session discovery")
 	}
@@ -35,7 +35,7 @@ func opencodeDiscovery(t *testing.T) *config.SessionDiscovery {
 
 func kimiDiscovery(t *testing.T) *config.SessionDiscovery {
 	t.Helper()
-	disc := config.AgentFor(config.DefaultConfig(), "kimi").Session.Discovery
+	disc := config.AgentFor("kimi").Session.Discovery
 	if disc == nil {
 		t.Fatal("kimi embedded definition declares no session discovery")
 	}
@@ -51,8 +51,8 @@ func TestKimiSessionIsDiscoveredAfterStart(t *testing.T) {
 	if session.Agent != "kimi" || session.Reference != "" {
 		t.Fatalf("session=%+v", session)
 	}
-	def := config.AgentFor(cfg, "kimi").Session
-	if def.Mode != "discovered" || !config.SessionDiscoversAfterStart(def) || !config.SessionPersistsAfterStart(def) {
+	def := config.AgentFor("kimi").Session
+	if def.Mode != "discovered" || !config.SessionDiscoversAfterStart(&def) || !config.SessionPersistsAfterStart(&def) {
 		t.Fatalf("mode=%q", def.Mode)
 	}
 }
@@ -81,8 +81,8 @@ func TestOpenCodeSessionIsDiscoveredAfterStart(t *testing.T) {
 	if session.Agent != "opencode" || session.Reference != "" {
 		t.Fatalf("session=%+v", session)
 	}
-	def := config.AgentFor(cfg, "opencode").Session
-	if def.Mode != "discovered" || !config.SessionDiscoversAfterStart(def) || !config.SessionPersistsAfterStart(def) {
+	def := config.AgentFor("opencode").Session
+	if def.Mode != "discovered" || !config.SessionDiscoversAfterStart(&def) || !config.SessionPersistsAfterStart(&def) {
 		t.Fatalf("mode=%q", def.Mode)
 	}
 }
@@ -111,8 +111,8 @@ func TestDevinSessionIsDiscoveredAfterStart(t *testing.T) {
 	if session.Agent != "devin" || session.Reference != "" {
 		t.Fatalf("session=%+v", session)
 	}
-	def := config.AgentFor(cfg, "devin").Session
-	if def.Mode != "discovered" || !config.SessionDiscoversAfterStart(def) || !config.SessionPersistsAfterStart(def) {
+	def := config.AgentFor("devin").Session
+	if def.Mode != "discovered" || !config.SessionDiscoversAfterStart(&def) || !config.SessionPersistsAfterStart(&def) {
 		t.Fatalf("mode=%q", def.Mode)
 	}
 }
@@ -315,7 +315,7 @@ func TestEnumerateAgentSessionsRunsInProjectDirectory(t *testing.T) {
 
 func TestEnumerateAgentSessionsRejectsOversizedOutput(t *testing.T) {
 	program := fakeEnumerate(t, "yes | head -c 8192 | tr -d '\\n'\n")
-	disc := &config.SessionDiscovery{Args: []string{}, Format: "lines", MaxBytes: 4096}
+	disc := &config.SessionDiscovery{Command: []string{"{path}"}, Format: "lines", MaxBytes: 4096}
 	ctx, cancel := probe.TimeoutContext(5 * time.Second)
 	defer cancel()
 	if _, err := enumerateAgentSessions(ctx, disc, program, t.TempDir(), "task"); err == nil {
@@ -341,11 +341,11 @@ func TestAgentsWithoutDiscoveryNeverEnumerate(t *testing.T) {
 	}
 	t.Cleanup(func() { enumerateSessionsFn = previousList })
 	for _, agent := range []string{"codex", "claude", "cursor"} {
-		def := config.AgentFor(config.DefaultConfig(), agent).Session
+		def := config.AgentFor(agent).Session
 		if def.Mode == "discovered" {
 			t.Fatalf("%s must not declare discovered", agent)
 		}
-		if _, err := sessionDiscoverSnapshot(def, "task", true, &process.AgentProgram{}, t.TempDir(), LaunchPlan{}.launchTimeout); err != nil {
+		if _, err := sessionDiscoverSnapshot(&def, "task", true, &process.AgentProgram{}, t.TempDir(), LaunchPlan{}.launchTimeout); err != nil {
 			t.Fatal(err)
 		}
 	}
