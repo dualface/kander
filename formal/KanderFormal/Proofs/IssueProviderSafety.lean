@@ -396,7 +396,7 @@ remains enabled) under `NoFreshConsentStep` allows pairing a historical
 `decideYesClose`, jumping `providerCloses` from 1 to 2. -/
 theorem mutated_consent_guard_breaks_zero_extra_close (author : Nat) (body : String)
     (ref1 ref2 : String) (href1 : ref1.trimAscii.isEmpty = false)
-    (href2 : ref2.trimAscii.isEmpty = false) (hdiff : ref1 ≠ ref2) :
+    (href2 : ref2.trimAscii.isEmpty = false) (hdiff : consentRefKey ref1 ≠ consentRefKey ref2) :
     ∃ sReopen t : Sys,
       Path (Step cutParams author body) init sReopen ∧
       sReopen.remoteClosed = false ∧
@@ -470,7 +470,9 @@ theorem mutated_consent_guard_breaks_zero_extra_close (author : Nat) (body : Str
   have hfresh2 : IssueAssessment.accepts "freshConsent" [true, reusedPriorYes sReopen.stateVer q2.reference sReopen.decisions] = true := by
     have hre : reusedPriorYes sReopen.stateVer q2.reference sReopen.decisions = false := by
       unfold reusedPriorYes
-      simp [sReopen, sClosed, ent1Done, ent1, IssueDecisionProgress.freshEntry, q1, q2, hdiff]
+      by_cases hemp : (consentRefKey q2.reference).isEmpty
+      · simp [hemp]
+      · simp [hemp, sReopen, sClosed, ent1Done, ent1, IssueDecisionProgress.freshEntry, q1, q2, hdiff]
     rw [hre]; decide
   let t : Sys :=
     { sReopen with
@@ -490,35 +492,42 @@ theorem mutated_consent_guard_breaks_zero_extra_close (author : Nat) (body : Str
 
 /-- Cross-version positive safety (PMQA-004b): whenever any persisted `yes`
 decision in `s.decisions` (including from an earlier result version preserved
-across `newWorkVersion`) used `ref` on a different `stateVer`,
+across `newWorkVersion`) used a reference with the same canonical
+`consentRefKey` (matching Go's `strings.TrimSpace`) on a different `stateVer`,
 `IssueAssessment.freshConsent` returns `false`, blocking reuse. -/
 theorem reused_prior_yes_ref_blocked_across_work_versions (s : Sys) (ref : String)
+    (hnonempty : (consentRefKey ref).isEmpty = false)
     (hprior : ∃ e ∈ s.decisions, e.consent.yes = true ∧ e.consent.version ≠ versionTag s.stateVer ∧
-      e.consent.reference = ref) :
+      consentRefKey e.consent.reference = consentRefKey ref) :
     IssueAssessment.accepts "freshConsent" [true, reusedPriorYes s.stateVer ref s.decisions] = false := by
   have hre : reusedPriorYes s.stateVer ref s.decisions = true := by
     unfold reusedPriorYes
-    simp only [List.any_eq_true]
+    simp only [hnonempty, Bool.false_eq_true, ↓reduceIte, List.any_eq_true]
     obtain ⟨e, he, hyes, hne, hrefEq⟩ := hprior
     exact ⟨e, he, by simp [hyes, hne, hrefEq]⟩
   rw [hre]; decide
 
 /-- Single-guard mutation negative control (PMQA-004c): on a REAL reachable
-cross-version reopened prefix (`init` → publish Result A → close with `ref` at
+cross-version reopened prefix (`init` → publish Result A → close with `refA` at
 `stateVer = 1` → `remoteReopen` to `stateVer = 2` → `newWorkVersion` to Result B
-→ publish Result B), mutating ONLY `checkFreshConsent` (`true → false`, while
-`checkConsentVer = true` stays enabled) allows reusing Result A's consent
-reference `ref` against Result B's freshly re-inspected `stateVer = 2` token to
-close a second time (`providerCloses` jumps from 1 to 2). -/
+→ publish Result B), for any `refB` sharing the same canonical `consentRefKey`
+as `refA` (including whitespace variants like `"close-consent-A "` vs
+`"close-consent-A"`), the enabled `freshConsent` guard blocks reuse on Result B,
+whereas mutating ONLY `checkFreshConsent` (`true → false`, while
+`checkConsentVer = true` stays enabled) allows closing a second time
+(`providerCloses` jumps from 1 to 2). -/
 theorem mutated_fresh_consent_guard_breaks_cross_version_reopen (author : Nat) (body : String)
-    (ref : String) (href : ref.trimAscii.isEmpty = false) :
+    (refA refB : String) (hrefA : refA.trimAscii.isEmpty = false)
+    (hrefB : refB.trimAscii.isEmpty = false)
+    (hkeyB : (consentRefKey refB).isEmpty = false)
+    (hsameKey : consentRefKey refA = consentRefKey refB) :
     ∃ sB t : Sys,
       Path (Step cutParams author body) init sB ∧
       sB.workVer = 2 ∧
       sB.stateVer = 2 ∧
       sB.remoteClosed = false ∧
       sB.providerCloses = 1 ∧
-      IssueAssessment.accepts "freshConsent" [true, reusedPriorYes sB.stateVer ref sB.decisions] = false ∧
+      IssueAssessment.accepts "freshConsent" [true, reusedPriorYes sB.stateVer refB sB.decisions] = false ∧
       StepM true false none cutParams author body sB t ∧
       t.remoteClosed = true ∧
       t.providerCloses = sB.providerCloses + 1 := by
@@ -534,18 +543,18 @@ theorem mutated_fresh_consent_guard_breaks_cross_version_reopen (author : Nat) (
       (rInt := IssueProviderObservation.pendingRecord) (cid := 1)
       (by decide) (by decide) (saveRev_of_le (by decide)) (by decide)
       (by simp [IssueProviderObservation.matches_iff]) (by decide) (saveRev_of_le (by decide))
-  let q1 : IssueDecisionProgress.Request := ⟨(currentObs sPubA).token, true, ref, false⟩
+  let q1 : IssueDecisionProgress.Request := ⟨(currentObs sPubA).token, true, refA, false⟩
   let decA : IssueResult.Rq := { pubA with nd := 1 }
   let ent1 : IssueDecisionProgress.Entry := IssueDecisionProgress.freshEntry (currentObs sPubA) q1
   let ent1Done : IssueDecisionProgress.Entry := { ent1 with status := ⟨3, by decide⟩ }
   have hauth1 : IssueDecisionProgress.authorize cutParams pubA (decide (pubA.wk = sPubA.workVer)) (currentObs sPubA) [] q1 1 =
       some (IssueResult.enc decA, IssueResultDecision.enc ⟨2, 0, 1⟩) :=
     IssueDecisionProgress.fresh_decision_appends cutParams pubA (currentObs sPubA) [] q1 1
-      (.inl rfl) rfl (by decide) rfl rfl href (by decide) (by decide) (by simp [IssueDecisionProgress.current])
+      (.inl rfl) rfl (by decide) rfl rfl hrefA (by decide) (by decide) (by simp [IssueDecisionProgress.current])
   have hsd1 : IssueDecisionProgress.saveDecision cutParams pubA (decide (pubA.wk = sPubA.workVer)) (currentObs sPubA) [] q1 1 =
       some ([ent1], true) :=
     IssueDecisionProgress.fresh_effect cutParams pubA (currentObs sPubA) [] q1 1
-      (.inl rfl) rfl (by decide) rfl rfl href (by decide) (by decide) (by simp [IssueDecisionProgress.current])
+      (.inl rfl) rfl (by decide) rfl rfl hrefA (by decide) (by decide) (by simp [IssueDecisionProgress.current])
   have hdone1 : updateLastDecision cutParams ⟨"closeDone", []⟩ [ent1] = some [ent1Done] := by
     simp only [updateLastDecision, ent1, IssueDecisionProgress.freshEntry]
     rw [IssueResultDecision.step_closeDone]; rfl
@@ -555,7 +564,7 @@ theorem mutated_fresh_consent_guard_breaks_cross_version_reopen (author : Nat) (
       persisted := commitStore 4 none [] decA [ent1Done],
       remoteClosed := true, closePending := none, providerCloses := 1 }
   have hCloseA : Step cutParams author body sPubA sClosedA :=
-    StepM.decideYesClose (rRead := pubA) (g := ⟨1, true, false, ref⟩)
+    StepM.decideYesClose (rRead := pubA) (g := ⟨1, true, false, refA⟩)
       rfl rfl rfl rfl (fun _ => rfl) (fun _ => by simp [reusedPriorYes, sPubA, init, initForWork]; decide) (fun _ h => by cases h)
       (read_ok (by decide) (by decide)) hauth1 hsd1
       (saveRev_of_le (by dsimp [sPubA, cutParams]; omega)) hdone1
@@ -585,12 +594,12 @@ theorem mutated_fresh_consent_guard_breaks_cross_version_reopen (author : Nat) (
       (by decide) (by simp [IssueProviderObservation.matches_iff]) (by decide)
       (saveRev_of_le (by dsimp [sNewB, sReopen, sClosedA, sPubA, cutParams]; omega))
   have hne12 : versionTag 1 ≠ versionTag 2 := by intro h; have := versionTag_inj h; omega
-  have hBlocked : IssueAssessment.accepts "freshConsent" [true, reusedPriorYes sB.stateVer ref sB.decisions] = false :=
-    reused_prior_yes_ref_blocked_across_work_versions sB ref
-      ⟨ent1Done, by simp [sB, sNewB, sReopen, sClosedA], rfl, hne12, rfl⟩
+  have hBlocked : IssueAssessment.accepts "freshConsent" [true, reusedPriorYes sB.stateVer refB sB.decisions] = false :=
+    reused_prior_yes_ref_blocked_across_work_versions sB refB hkeyB
+      ⟨ent1Done, by simp [sB, sNewB, sReopen, sClosedA], rfl, hne12, hsameKey⟩
   -- Under the mutated guard (`checkFreshConsent = false`, `checkConsentVer = true`),
-  -- reusing Result A's `ref` with Result B's fresh `stateVer = 2` token closes again.
-  let q2 : IssueDecisionProgress.Request := ⟨(currentObs sB).token, true, ref, false⟩
+  -- reusing Result A's consent key (`refB`) with Result B's fresh `stateVer = 2` token closes again.
+  let q2 : IssueDecisionProgress.Request := ⟨(currentObs sB).token, true, refB, false⟩
   let decB : IssueResult.Rq := { pubB with nd := 1 }
   let ent2 : IssueDecisionProgress.Entry := IssueDecisionProgress.freshEntry (currentObs sB) q2
   let ent2Done : IssueDecisionProgress.Entry := { ent2 with status := ⟨3, by decide⟩ }
@@ -600,11 +609,11 @@ theorem mutated_fresh_consent_guard_breaks_cross_version_reopen (author : Nat) (
   have hauth2 : IssueDecisionProgress.authorize cutParams pubB (decide (pubB.wk = sB.workVer)) (currentObs sB) [ent1Done] q2 1 =
       some (IssueResult.enc decB, IssueResultDecision.enc ⟨2, 0, 1⟩) :=
     IssueDecisionProgress.fresh_decision_appends cutParams pubB (currentObs sB) [ent1Done] q2 1
-      (.inl rfl) rfl (by decide) rfl rfl href (by decide) (by decide) (fun d hd => by rw [hcurrB] at hd; cases hd)
+      (.inl rfl) rfl (by decide) rfl rfl hrefB (by decide) (by decide) (fun d hd => by rw [hcurrB] at hd; cases hd)
   have hsd2 : IssueDecisionProgress.saveDecision cutParams pubB (decide (pubB.wk = sB.workVer)) (currentObs sB) [ent1Done] q2 1 =
       some ([ent1Done, ent2], true) :=
     IssueDecisionProgress.fresh_effect cutParams pubB (currentObs sB) [ent1Done] q2 1
-      (.inl rfl) rfl (by decide) rfl rfl href (by decide) (by decide) (fun d hd => by rw [hcurrB] at hd; cases hd)
+      (.inl rfl) rfl (by decide) rfl rfl hrefB (by decide) (by decide) (fun d hd => by rw [hcurrB] at hd; cases hd)
   have hdone2 : updateLastDecision cutParams ⟨"closeDone", []⟩ [ent1Done, ent2] = some [ent1Done, ent2Done] := by
     apply updateLastDecision_append cutParams ⟨"closeDone", []⟩ [ent1Done] ent2 ent2Done
     simp only [updateLastDecision, ent2, IssueDecisionProgress.freshEntry]
@@ -615,13 +624,34 @@ theorem mutated_fresh_consent_guard_breaks_cross_version_reopen (author : Nat) (
       persisted := commitStore 8 none [decA] decB [ent1Done, ent2Done],
       remoteClosed := true, closePending := none, providerCloses := 2 }
   have hMutStep : StepM true false none cutParams author body sB t :=
-    StepM.decideYesClose (rRead := pubB) (g := ⟨2, true, false, ref⟩)
+    StepM.decideYesClose (rRead := pubB) (g := ⟨2, true, false, refB⟩)
       rfl rfl rfl rfl (fun _ => rfl) (fun h => by cases h) (fun _ h => by cases h)
       (by dsimp [sB, sNewB, sReopen, sClosedA, sPubA, init, initForWork]; decide) hauth2 hsd2
       (saveRev_of_le (by dsimp [sB, sNewB, sReopen, sClosedA, sPubA, cutParams]; omega)) hdone2
       (saveRev_of_le (by dsimp [sB, sNewB, sReopen, sClosedA, sPubA, cutParams]; omega))
   exact ⟨sB, t, .cons hPubA (.cons hCloseA (.cons hReopen (.cons hNewB (.single hPubB)))),
     rfl, rfl, rfl, rfl, hBlocked, hMutStep, rfl, rfl⟩
+
+/-- Concrete cross-version whitespace-variant vector (PMQA-004d): Result A
+saves `"close-consent-A "` (preserving raw text for audit), the issue reopens,
+Result B is published, and submitting trimmed `"close-consent-A"` under B's
+fresh token is rejected by the enabled `freshConsent` guard (zero extra close),
+while mutating `checkFreshConsent` to `false` allows a second close. -/
+theorem whitespace_variant_reused_ref_blocked_across_work_versions (author : Nat) (body : String)
+    (hrefA : "close-consent-A ".trimAscii.isEmpty = false)
+    (hrefB : "close-consent-A".trimAscii.isEmpty = false) :
+    ∃ sB t : Sys,
+      Path (Step cutParams author body) init sB ∧
+      sB.workVer = 2 ∧
+      sB.stateVer = 2 ∧
+      sB.remoteClosed = false ∧
+      sB.providerCloses = 1 ∧
+      IssueAssessment.accepts "freshConsent" [true, reusedPriorYes sB.stateVer "close-consent-A" sB.decisions] = false ∧
+      StepM true false none cutParams author body sB t ∧
+      t.remoteClosed = true ∧
+      t.providerCloses = sB.providerCloses + 1 :=
+  mutated_fresh_consent_guard_breaks_cross_version_reopen author body
+    "close-consent-A " "close-consent-A" hrefA hrefB (by decide) (by decide)
 
 def audited : List Lean.Name := [
   ``publication_cuts_indistinguishable,
@@ -632,7 +662,8 @@ def audited : List Lean.Name := [
   ``reopened_stale_token_refused,
   ``mutated_consent_guard_breaks_zero_extra_close,
   ``reused_prior_yes_ref_blocked_across_work_versions,
-  ``mutated_fresh_consent_guard_breaks_cross_version_reopen
+  ``mutated_fresh_consent_guard_breaks_cross_version_reopen,
+  ``whitespace_variant_reused_ref_blocked_across_work_versions
 ]
 
 end KanderFormal.Proofs.IssueProviderSafety

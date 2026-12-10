@@ -381,12 +381,13 @@ func TestIssueResultReopenedAcrossWorkVersionsRefusesOldConsentReference(t *test
 	if err != nil || f.provider.posts != 1 {
 		t.Fatalf("publish A: %+v %v", pubA, err)
 	}
-	// Close Result A with consent reference R on state version v1.
+	// Close Result A with consent reference containing trailing whitespace on state version v1.
 	viewA = f.inspect(f.ctxA, f.rootA)
-	if _, err := issue.DecideResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, issue.ResultDecision{
-		Token: viewA.Token, Version: pubA.Version, Decision: "yes", UserReference: "close-consent-A",
-	}); err != nil || f.provider.closes != 1 {
-		t.Fatalf("close A: %v closes=%d", err, f.provider.closes)
+	closedA, err := issue.DecideResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, issue.ResultDecision{
+		Token: viewA.Token, Version: pubA.Version, Decision: "yes", UserReference: "close-consent-A ",
+	})
+	if err != nil || f.provider.closes != 1 || len(closedA.Decisions) != 1 || closedA.Decisions[0].UserReference != "close-consent-A " {
+		t.Fatalf("close A: %+v %v closes=%d", closedA, err, f.provider.closes)
 	}
 	// Reopen the remote issue on a new state version v2.
 	f.provider.mu.Lock()
@@ -433,12 +434,15 @@ func TestIssueResultReopenedAcrossWorkVersionsRefusesOldConsentReference(t *test
 	}
 	// Re-inspect to get a fresh observation token bound to Result B and state version v2.
 	reinspectedB := f.inspect(f.ctxA, f.rootA)
-	// Reusing Result A's consent reference ("close-consent-A") against Result B with B's
-	// fresh token MUST be refused across result versions with zero additional close calls.
-	if _, err := issue.DecideResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, issue.ResultDecision{
-		Token: reinspectedB.Token, Version: pubB.Version, Decision: "yes", UserReference: "close-consent-A",
-	}); err == nil || !strings.Contains(err.Error(), "old close consent cannot be reused") || f.provider.closes != 1 {
-		t.Fatalf("cross-version reuse of old consent reference must be refused: err=%v closes=%d", err, f.provider.closes)
+	// Reusing Result A's consent reference — both exact ("close-consent-A ") and trimmed
+	// ("close-consent-A") — against Result B with B's fresh token MUST be refused across
+	// result versions with zero additional close calls.
+	for _, reused := range []string{"close-consent-A", "close-consent-A "} {
+		if _, err := issue.DecideResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, issue.ResultDecision{
+			Token: reinspectedB.Token, Version: pubB.Version, Decision: "yes", UserReference: reused,
+		}); err == nil || !strings.Contains(err.Error(), "old close consent cannot be reused") || f.provider.closes != 1 {
+			t.Fatalf("cross-version reuse of old consent reference %q must be refused: err=%v closes=%d", reused, err, f.provider.closes)
+		}
 	}
 	// Supplying a fresh consent reference for Result B succeeds and closes once more.
 	closedB, err := issue.DecideResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, issue.ResultDecision{

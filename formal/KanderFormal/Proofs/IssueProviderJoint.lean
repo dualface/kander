@@ -1,17 +1,17 @@
 import KanderFormal.Proofs.IssueProviderProgress
 
 /-! Joint coupling from `WorkflowProgress` group delivery to the authorized
-issue result workflow: constructs the initial issue state directly from the
-admitted group work set (carrying anchor and every sibling's `taskID`,
-`deliveryDigest`, binding, and completion report evidence into `WorkSetIdentity`
-verified against the board snapshot's `BoardGroup`), proves non-vacuous
-admissibility for a real non-empty group with bound siblings using the exact
-3-argument `IssueAssessment.siblingInclusion`, proves negative controls for
-same-size wrong-group substitution, missing anchor reports, and missing sibling
-large-card reports, proves distinct groups of equal size yield distinct
-`WorkSetIdentity` values, and verifies separate durable read-back of board
-completion (`WorkflowProgress.outcomes`) and committed central issue state
-(`PersistedStore` via `durableReadBack`). -/
+issue result workflow: models concrete reachable group delivery via `GroupStep`
+over `BoardGroup` starting from `initGroup a sibs gs` (locking the group's
+anchor and sibling identities/digests across every delivery step), projects the
+admitted `WorkSetIdentity` directly from the reachable terminal `BoardGroup`,
+proves non-vacuous admissibility for a real non-empty 2-sibling group using the
+exact 3-argument `IssueAssessment.siblingInclusion`, proves negative controls
+for Group A terminal rejecting same-size Group B evidence, missing anchor
+reports, and missing sibling large-card reports, proves distinct groups of
+equal size yield distinct `WorkSetIdentity` values, and verifies separate
+durable read-back of board completion (`WorkflowProgress.outcomes`) and
+committed central issue state (`PersistedStore` via `durableReadBack`). -/
 namespace KanderFormal.Proofs.IssueProviderJoint
 
 open KanderFormal IssueProviderModel IssueProviderInvariant IssueProviderProgress
@@ -36,12 +36,27 @@ structure GroupWorkEvidence where
   siblings : List MemberEvidence
   deriving DecidableEq, Repr
 
-/-- Concrete board snapshot coupling `WorkflowProgress.Board` with the group's
+/-- Concrete board state coupling `WorkflowProgress.Board` with the group's
 anchor and sibling cards residing on that board. -/
 structure BoardGroup where
   board : WorkflowProgress.Board
   anchor : MemberEvidence
   siblings : List MemberEvidence
+
+/-- Initial `BoardGroup` for a concrete group `(anchor, siblings)` with goal
+vector `.deliver :: gs`. -/
+def initGroup (anchor : MemberEvidence) (siblings : List MemberEvidence)
+    (gs : List WorkflowProgress.Goal) : BoardGroup :=
+  ⟨WorkflowProgress.initial (.deliver :: gs), anchor, siblings⟩
+
+/-- Reachable group-delivery transition on `BoardGroup`: advances the
+underlying `WorkflowProgress.Board` by `WorkflowProgress.Step true` while
+preserving the concrete board-resident cards (`anchor`, `siblings`) created at
+`initGroup`. -/
+inductive GroupStep : BoardGroup → BoardGroup → Prop
+  | board {b b' : WorkflowProgress.Board} {a : MemberEvidence} {sibs : List MemberEvidence}
+      (h : WorkflowProgress.Step true b b') :
+      GroupStep ⟨b, a, sibs⟩ ⟨b', a, sibs⟩
 
 /-- Extract the concrete `WorkSetIdentity` (anchor + sibling task IDs and
 delivery digests) from group evidence. -/
@@ -49,9 +64,38 @@ def workSetOf (ev : GroupWorkEvidence) : WorkSetIdentity :=
   ⟨⟨ev.anchor.taskID, ev.anchor.deliveryDigest⟩,
     ev.siblings.map (fun m => ⟨m.taskID, m.deliveryDigest⟩)⟩
 
-/-- Extract the concrete `WorkSetIdentity` directly from the board snapshot. -/
+/-- Extract the concrete `WorkSetIdentity` directly from a `BoardGroup`. -/
 def boardWorkSet (bg : BoardGroup) : WorkSetIdentity :=
   workSetOf ⟨bg.anchor, bg.siblings⟩
+
+/-- Every reachable `GroupStep` path preserves the group's concrete anchor and
+sibling cards from `initGroup`. -/
+theorem groupPath_preserves_members {bg0 bg : BoardGroup} (h : WorkflowProgress.Path GroupStep bg0 bg) :
+    bg.anchor = bg0.anchor ∧ bg.siblings = bg0.siblings := by
+  induction h with
+  | nil => exact ⟨rfl, rfl⟩
+  | cons e _ ih =>
+    cases e
+    exact ih
+
+/-- Project a `GroupStep` path down to its underlying `WorkflowProgress.Path`. -/
+theorem groupPath_board {bg0 bg : BoardGroup} (h : WorkflowProgress.Path GroupStep bg0 bg) :
+    WorkflowProgress.Path (WorkflowProgress.Step true) bg0.board bg.board := by
+  induction h with
+  | nil => exact .nil _
+  | cons e _ ih =>
+    cases e with
+    | board hb => exact .cons hb ih
+
+/-- Lift a `WorkflowProgress.Path` on `bg.board` into a `GroupStep` path
+preserving `bg.anchor` and `bg.siblings`. -/
+theorem liftBoardPath {a : MemberEvidence} {sibs : List MemberEvidence}
+    {b b' : WorkflowProgress.Board}
+    (h : WorkflowProgress.Path (WorkflowProgress.Step true) b b') :
+    WorkflowProgress.Path GroupStep ⟨b, a, sibs⟩ ⟨b', a, sibs⟩ := by
+  induction h with
+  | nil => exact .nil _
+  | cons hb _ ih => exact .cons (.board hb) ih
 
 /-- Whether every sibling in `ms` satisfies the production 3-argument
 `IssueAssessment.siblingInclusion` (`[knownSource, anchorMatch, alreadyIncluded]`)
@@ -99,54 +143,63 @@ def admitFromBoard (gs : List WorkflowProgress.Goal) (bg : BoardGroup)
       else none
   | _ => none
 
-/-- Constructive non-vacuity witness (PMQA-003): a real non-empty 2-sibling
-group (`gs = [.deliver, .deliver]`) with large bound anchor and sibling cards
-having distinct task IDs and non-blank reports satisfies the 3-argument
-`allMembersAdmitted` check and is admitted by `admitFromBoard`. -/
+/-- Constructive non-vacuity witness (PMQA-003): a real reachable non-empty
+2-sibling group (`gs = [.deliver, .deliver]`) with large bound anchor and
+sibling cards having distinct task IDs and non-blank reports completes via
+`WorkflowProgress.Path GroupStep (initGroup anchor [sib1, sib2] gs) bg'`, satisfies the
+3-argument `allMembersAdmitted` check, and is admitted by `admitFromBoard` with
+`s0.workSet = some (workSetOf ⟨anchor, [sib1, sib2]⟩)`. -/
 theorem nonempty_group_admissible :
-    ∃ (b' : WorkflowProgress.Board) (bg : BoardGroup) (s0 : Sys),
+    ∃ (bg' : BoardGroup) (s0 : Sys),
       let gs : List WorkflowProgress.Goal := [.deliver, .deliver]
       let anchor : MemberEvidence := ⟨1, 101, true, 1, true, true, true⟩
       let sib1 : MemberEvidence := ⟨2, 102, true, 1, true, true, true⟩
       let sib2 : MemberEvidence := ⟨3, 103, true, 1, true, true, true⟩
-      let ev : GroupWorkEvidence := ⟨anchor, [sib1, sib2]⟩
-      WorkflowProgress.Path (WorkflowProgress.Step true) (WorkflowProgress.initial (.deliver :: gs)) b' ∧
-      bg = ⟨b', anchor, [sib1, sib2]⟩ ∧
+      WorkflowProgress.Path GroupStep (initGroup anchor [sib1, sib2] gs) bg' ∧
+      WorkflowProgress.outcomes bg'.board = some (.deliver :: gs) ∧
       allMembersAdmitted anchor.taskID [anchor.taskID] [sib1, sib2] = true ∧
-      admitFromBoard gs bg ev = some s0 ∧
-      s0.workSet = some (boardWorkSet bg) := by
+      admitFromBoard gs bg' ⟨bg'.anchor, bg'.siblings⟩ = some s0 ∧
+      s0.workSet = some (workSetOf ⟨anchor, [sib1, sib2]⟩) := by
   let gs : List WorkflowProgress.Goal := [.deliver, .deliver]
   let anchor : MemberEvidence := ⟨1, 101, true, 1, true, true, true⟩
   let sib1 : MemberEvidence := ⟨2, 102, true, 1, true, true, true⟩
   let sib2 : MemberEvidence := ⟨3, 103, true, 1, true, true, true⟩
-  let ev : GroupWorkEvidence := ⟨anchor, [sib1, sib2]⟩
   obtain ⟨b', hbpath, hbout, _⟩ :=
     IssueWorkAdmission.delivery_admits_issue_read gs (WorkflowProgress.initial (.deliver :: gs)) (.nil _)
-  let bg : BoardGroup := ⟨b', anchor, [sib1, sib2]⟩
+  let bg' : BoardGroup := ⟨b', anchor, [sib1, sib2]⟩
+  have hgpath : WorkflowProgress.Path GroupStep (initGroup anchor [sib1, sib2] gs) bg' := liftBoardPath hbpath
   have hall : allMembersAdmitted anchor.taskID [anchor.taskID] [sib1, sib2] = true := by decide
   have hready : IssueWorkAdmission.ready (IssueWorkAdmission.header .deliver)
       (gs.map IssueWorkAdmission.header) = true := by
     rw [IssueWorkAdmission.anchor_controls_admission]; rfl
-  have hadm : admitFromBoard gs bg ev = some (initForWork (1 + gs.length) (some (workSetOf ev))) := by
+  have hadm : admitFromBoard gs bg' ⟨bg'.anchor, bg'.siblings⟩ =
+      some (initForWork (1 + gs.length) (some (workSetOf ⟨anchor, [sib1, sib2]⟩))) := by
     unfold admitFromBoard
     rw [hbout]
     have hwa : IssueAssessment.accepts "workAdmission" [true, true, true] = true := by decide
     have hrep : IssueAssessment.accepts "report" [true, true, true] = true := by decide
     dsimp only
     rw [hready]
-    simp [bg, ev, anchor, sib1, sib2, gs, boardWorkSet, hwa, hrep, hall]
-  exact ⟨b', bg, initForWork (1 + gs.length) (some (workSetOf ev)), hbpath, rfl, hall, hadm, rfl⟩
+    simp [bg', anchor, sib1, sib2, gs, boardWorkSet, hwa, hrep, hall]
+  exact ⟨bg', initForWork (1 + gs.length) (some (workSetOf ⟨anchor, [sib1, sib2]⟩)),
+    hgpath, hbout, hall, hadm, rfl⟩
 
-/-- Negative control (PMQA-003): substituting evidence `evWrong` from a different
-group of the EXACT same size (`evWrong.siblings.length = bg.siblings.length`,
-`workSetOf evWrong ≠ boardWorkSet bg`) is rejected by `admitFromBoard`. -/
-theorem same_size_wrong_group_rejected (gs : List WorkflowProgress.Goal)
-    (bg : BoardGroup) (evWrong : GroupWorkEvidence)
-    (_hsameSize : evWrong.siblings.length = bg.siblings.length)
-    (hwrong : workSetOf evWrong ≠ boardWorkSet bg) :
-    admitFromBoard gs bg evWrong = none := by
+/-- Negative control (PMQA-003): given ANY terminal `bgA` reached by Group A
+(`WorkflowProgress.Path GroupStep (initGroup aA sibsA gs) bgA`), substituting evidence `evB`
+from a different Group B of the EXACT same size (`evB.siblings.length = sibsA.length`,
+`workSetOf evB ≠ workSetOf ⟨aA, sibsA⟩`) is rejected by `admitFromBoard`. -/
+theorem groupA_terminal_rejects_groupB_evidence (gs : List WorkflowProgress.Goal)
+    (aA : MemberEvidence) (sibsA : List MemberEvidence) (bgA : BoardGroup)
+    (hreachA : WorkflowProgress.Path GroupStep (initGroup aA sibsA gs) bgA)
+    (evB : GroupWorkEvidence)
+    (_hsameSize : evB.siblings.length = sibsA.length)
+    (hwrong : workSetOf evB ≠ workSetOf ⟨aA, sibsA⟩) :
+    admitFromBoard gs bgA evB = none := by
+  obtain ⟨ha, hsibs⟩ := groupPath_preserves_members hreachA
+  have hws : boardWorkSet bgA = workSetOf ⟨aA, sibsA⟩ := by
+    unfold boardWorkSet; rw [ha, hsibs]; rfl
   unfold admitFromBoard
-  cases WorkflowProgress.outcomes bg.board with
+  cases WorkflowProgress.outcomes bgA.board with
   | none => rfl
   | some xs =>
     cases xs with
@@ -155,6 +208,7 @@ theorem same_size_wrong_group_rejected (gs : List WorkflowProgress.Goal)
       cases h with
       | cancel => rfl
       | deliver =>
+        rw [hws]
         simp [hwrong]
 
 /-- Two admitted groups of the same size (`gs.length`) whose member identities or
@@ -225,71 +279,88 @@ theorem missing_sibling_report_blocks_admission (gs : List WorkflowProgress.Goal
           allMembersAdmitted_append_false anchor.taskID [anchor.taskID] before after _ hrep
         simp only [hall, Bool.false_eq_true, and_false, ↓reduceIte]
 
-/-- Joint theorem coupling `WorkflowProgress` (paged group delivery) to the
-authorized issue result workflow through `admitFromBoard`:
-1. The board prefix completes to `b'` with `WorkflowProgress.outcomes b' = some (.deliver :: gs)`.
-2. `admitFromBoard` consumes the completed `BoardGroup` `⟨b', bg.anchor, bg.siblings⟩`,
-   verifies `workSetOf ev = boardWorkSet bg`, anchor binding/report, and every
-   sibling's 3-argument `siblingInclusion` + `report` evidence to construct
-   `s0 = initForWork (1 + gs.length) (some (boardWorkSet bg))` with
+/-- Joint theorem coupling concrete reachable group delivery (`GroupStep` from
+`initGroup a sibs gs`) to the authorized issue result workflow through
+`admitFromBoard`:
+1. Any reachable prefix `WorkflowProgress.Path GroupStep (initGroup a sibs gs) bg` completes via
+   `WorkflowProgress.Path GroupStep bg bg'` with `WorkflowProgress.outcomes bg'.board = some (.deliver :: gs)`,
+   preserving `bg'.anchor = a` and `bg'.siblings = sibs` from the group's origin.
+2. `admitFromBoard` consumes `bg'` and its own projected evidence
+   `⟨bg'.anchor, bg'.siblings⟩`, checks `IssueWorkAdmission.ready`,
+   `IssueAssessment.workAdmission`, anchor `IssueAssessment.report`, and every
+   sibling's 3-argument `siblingInclusion` + `report` to construct
+   `s0 = initForWork (1 + gs.length) (some (workSetOf ⟨a, sibs⟩))` with
    `durableReadBack p s0 = none`.
 3. From `s0`, whenever the sourced inputs for `goal` are present (`¬ MissingInput`),
    real `ClientStep` commands (preserving `workVer`, `stateVer`, and `workSet`)
    reach `satisfies goal t` with independent durable read-back
-   `durableReadBack p t = some store` whose `store.workSet = some (boardWorkSet bg)`. -/
+   `durableReadBack p t = some store` whose `store.workSet = some (workSetOf ⟨a, sibs⟩)`. -/
 theorem joint_group_delivery_to_issue_outcome (gs : List WorkflowProgress.Goal)
-    (bg : BoardGroup)
-    (prefixPath : WorkflowProgress.Path (WorkflowProgress.Step true) (WorkflowProgress.initial (.deliver :: gs)) bg.board)
-    (hanchor : bg.anchor.boundToIssue = true)
-    (hanchorSelf : bg.anchor.anchorTaskID = bg.anchor.taskID)
-    (hanchorRep : IssueAssessment.accepts "report" [bg.anchor.isLarge, bg.anchor.reportFound, bg.anchor.reportNonblank] = true)
-    (hsibLen : bg.siblings.length = gs.length)
-    (hsibAdm : allMembersAdmitted bg.anchor.taskID [bg.anchor.taskID] bg.siblings = true)
+    (a : MemberEvidence) (sibs : List MemberEvidence) (bg : BoardGroup)
+    (prefixPath : WorkflowProgress.Path GroupStep (initGroup a sibs gs) bg)
+    (hanchor : a.boundToIssue = true)
+    (hanchorSelf : a.anchorTaskID = a.taskID)
+    (hanchorRep : IssueAssessment.accepts "report" [a.isLarge, a.reportFound, a.reportNonblank] = true)
+    (hsibLen : sibs.length = gs.length)
+    (hsibAdm : allMembersAdmitted a.taskID [a.taskID] sibs = true)
     (p : Params) (author : Nat) (body : String)
-    (hp : HasRoom 5 p (initForWork (1 + gs.length) (some (boardWorkSet bg))))
+    (hp : HasRoom 5 p (initForWork (1 + gs.length) (some (workSetOf ⟨a, sibs⟩))))
     (goal : Outcome) (grant : Option UserGrant)
-    (hinputs : ¬ MissingInput p author body goal grant (initForWork (1 + gs.length) (some (boardWorkSet bg)))) :
-    ∃ (b' : WorkflowProgress.Board) (s0 t : Sys) (store : PersistedStore),
-      let bg' : BoardGroup := ⟨b', bg.anchor, bg.siblings⟩
-      let ev : GroupWorkEvidence := ⟨bg.anchor, bg.siblings⟩
-      WorkflowProgress.Path (WorkflowProgress.Step true) bg.board b' ∧
-      WorkflowProgress.outcomes b' = some (.deliver :: gs) ∧
-      admitFromBoard gs bg' ev = some s0 ∧
-      s0.workSet = some (boardWorkSet bg') ∧
+    (hinputs : ¬ MissingInput p author body goal grant (initForWork (1 + gs.length) (some (workSetOf ⟨a, sibs⟩)))) :
+    ∃ (bg' : BoardGroup) (s0 t : Sys) (store : PersistedStore),
+      WorkflowProgress.Path GroupStep bg bg' ∧
+      WorkflowProgress.outcomes bg'.board = some (.deliver :: gs) ∧
+      boardWorkSet bg' = workSetOf ⟨a, sibs⟩ ∧
+      admitFromBoard gs bg' ⟨bg'.anchor, bg'.siblings⟩ = some s0 ∧
+      s0.workSet = some (workSetOf ⟨a, sibs⟩) ∧
       durableReadBack p s0 = none ∧
       Path (ClientStep p author body grant) s0 t ∧
       t.workVer = 1 + gs.length ∧
-      t.workSet = some (boardWorkSet bg') ∧
+      t.workSet = some (workSetOf ⟨a, sibs⟩) ∧
       satisfies goal t ∧
       durableReadBack p t = some store ∧
-      store.workSet = some (boardWorkSet bg') ∧
+      store.workSet = some (workSetOf ⟨a, sibs⟩) ∧
       store.rev = t.rev ∧
       store.record = t.record ∧
       store.decisions = t.decisions := by
-  obtain ⟨b', hbpath, hbout, _⟩ := IssueWorkAdmission.delivery_admits_issue_read gs bg.board prefixPath
+  obtain ⟨ha, hsibs⟩ := groupPath_preserves_members prefixPath
+  have hbPrefix : WorkflowProgress.Path (WorkflowProgress.Step true)
+      (WorkflowProgress.initial (.deliver :: gs)) bg.board := groupPath_board prefixPath
+  obtain ⟨b', hbpath, hbout, _⟩ := IssueWorkAdmission.delivery_admits_issue_read gs bg.board hbPrefix
+  let bg' : BoardGroup := ⟨b', bg.anchor, bg.siblings⟩
+  have hgpath : WorkflowProgress.Path GroupStep bg bg' := by
+    cases bg with
+    | mk b anc sb => exact liftBoardPath hbpath
   have hready : IssueWorkAdmission.ready (IssueWorkAdmission.header .deliver) (gs.map IssueWorkAdmission.header) = true := by
     rw [IssueWorkAdmission.anchor_controls_admission]; rfl
-  let bg' : BoardGroup := ⟨b', bg.anchor, bg.siblings⟩
-  let ev : GroupWorkEvidence := ⟨bg.anchor, bg.siblings⟩
-  let s0 := initForWork (1 + gs.length) (some (boardWorkSet bg))
-  have hadm : admitFromBoard gs bg' ev = some s0 := by
+  have hws : boardWorkSet bg' = workSetOf ⟨a, sibs⟩ := by
+    unfold boardWorkSet; dsimp [bg']; rw [ha, hsibs]; rfl
+  let s0 := initForWork (1 + gs.length) (some (workSetOf ⟨a, sibs⟩))
+  have hadm : admitFromBoard gs bg' ⟨bg'.anchor, bg'.siblings⟩ = some s0 := by
     unfold admitFromBoard
     rw [hbout]
     have hwa : IssueAssessment.accepts "workAdmission"
-        [ev.anchor.boundToIssue, decide (ev.anchor.anchorTaskID = bg'.anchor.taskID),
+        [bg'.anchor.boundToIssue, decide (bg'.anchor.anchorTaskID = bg'.anchor.taskID),
           IssueWorkAdmission.ready (IssueWorkAdmission.header .deliver) (gs.map IssueWorkAdmission.header)] = true := by
-      simp only [ev, bg', hanchor, hanchorSelf, hready]; decide
-    simp [s0, bg', ev, boardWorkSet, hsibLen, hwa, hanchorRep, hsibAdm]
+      simp only [bg', ha, initGroup, hanchor, hanchorSelf, hready]; decide
+    have hrep : IssueAssessment.accepts "report" [bg'.anchor.isLarge, bg'.anchor.reportFound, bg'.anchor.reportNonblank] = true := by
+      dsimp [bg']; rw [ha]; exact hanchorRep
+    have hlen : bg'.siblings.length = gs.length := by dsimp [bg']; rw [hsibs]; exact hsibLen
+    have hall : allMembersAdmitted bg'.anchor.taskID [bg'.anchor.taskID] bg'.siblings = true := by
+      dsimp [bg']; rw [ha, hsibs]; exact hsibAdm
+    have hwsEv : workSetOf ⟨bg'.anchor, bg'.siblings⟩ = workSetOf ⟨a, sibs⟩ := hws
+    simp [s0, boardWorkSet, hwsEv, hlen, hwa, hrep, hall]
   obtain ⟨t, htpath, hsat, hrb⟩ := authorized_progress_from_clean (p := p) (author := author) (body := body)
     (grant := grant) (s := s0) (.inl rfl) rfl rfl (fun _ _ he _ => by cases he) hp goal hinputs
   obtain ⟨hwkT, _, _, hwsT⟩ := clientPath_preserves_versions htpath
-  exact ⟨b', s0, t, ⟨t.rev, t.workSet, t.priorRecords, t.record, t.decisions⟩,
-    hbpath, hbout, hadm, rfl, durableReadBack_none_of_none p s0 rfl,
+  exact ⟨bg', s0, t, ⟨t.rev, t.workSet, t.priorRecords, t.record, t.decisions⟩,
+    hgpath, hbout, hws, hadm, rfl, durableReadBack_none_of_none p s0 rfl,
     htpath, hwkT, hwsT, hsat, hrb, hwsT, rfl, rfl, rfl⟩
 
 def audited : List Lean.Name := [
+  ``groupPath_preserves_members,
   ``nonempty_group_admissible,
-  ``same_size_wrong_group_rejected,
+  ``groupA_terminal_rejects_groupB_evidence,
   ``distinct_groups_yield_distinct_worksets,
   ``missing_anchor_report_blocks_admission,
   ``missing_sibling_report_blocks_admission,

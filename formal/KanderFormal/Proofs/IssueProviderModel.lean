@@ -210,10 +210,22 @@ def updateLastDecision (p : Params) (ev : Event) :
       | none => none
   | e :: rest => (updateLastDecision p ev rest).map (e :: ·)
 
-/-- Whether `ref` was already used for a `yes` close consent on an earlier
+private def isAsciiSpace (c : Char) : Bool :=
+  c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\x0b' || c == '\x0c'
+
+/-- Canonical comparison key for consent references, matching Go's
+`strings.TrimSpace` on ASCII whitespace while remaining kernel-reducible and
+preserving the raw reference string in persisted audit records. -/
+def consentRefKey (ref : String) : String :=
+  String.ofList ((ref.toList.dropWhile isAsciiSpace).reverse.dropWhile isAsciiSpace).reverse
+
+/-- Whether `ref` (under the canonical `consentRefKey` matching Go's
+`strings.TrimSpace`) was already used for a `yes` close consent on an earlier
 remote state version (mirroring `hasPriorYesReference` in `result_sync.go`). -/
 def reusedPriorYes (v : Nat) (ref : String) (ds : List IssueDecisionProgress.Entry) : Bool :=
-  ds.any (fun e => decide (e.consent.yes = true ∧ e.consent.version ≠ versionTag v ∧ e.consent.reference = ref))
+  let key := consentRefKey ref
+  if key.isEmpty then false
+  else ds.any (fun e => decide (e.consent.yes = true ∧ e.consent.version ≠ versionTag v ∧ consentRefKey e.consent.reference = key))
 
 /-- Helper to record a committed central save into `persisted`. -/
 def commitStore (rev : Nat) (ws : Option WorkSetIdentity) (priors : List IssueResult.Rq)

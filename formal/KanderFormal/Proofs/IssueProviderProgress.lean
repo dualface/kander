@@ -690,8 +690,10 @@ theorem reachable_prefix_classified_progress {p : Params} {author : Nat} {body :
                 · intro _
                   have hreEq : reusedPriorYes s2.stateVer g.reference s2.decisions = reusedPriorYes s.stateVer g.reference s.decisions := by
                     unfold reusedPriorYes
-                    rw [hds2, hsv2, List.any_map]
-                    rfl
+                    rw [hds2, hsv2]
+                    by_cases hk : (consentRefKey g.reference).isEmpty
+                    · simp [hk]
+                    · simp [hk, List.any_map]; rfl
                   rw [hreEq]; exact h5 rfl
                 · intro d hd
                   unfold IssueDecisionProgress.current at hd
