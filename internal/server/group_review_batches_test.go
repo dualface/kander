@@ -3,6 +3,8 @@ package server_test
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -89,13 +91,86 @@ func TestGroupDeliveryAfterTwoBatchesAndTwoReworkRounds(t *testing.T) {
 		requireMessageParts(t, err, api.CodeBoardRejected, []string{"old role conclusion selected"}, nil)
 	}
 	checkOpen(clean.Commit)
+
+	// Corrupting a key fact (the first batch's stored closure) must cause both
+	// ReviewClose and server check to fail without mutating member revisions.
+	boardRoot, err := w.f.srv.BoardRoot(w.coordinator.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	closurePath := filepath.Join(boardRoot, ".kander", "groups", "00000000-review-archive-group", "closures", first+".json")
+	intactClosure, err := os.ReadFile(closurePath)
+	if err != nil {
+		t.Fatalf("read first batch closure: %v", err)
+	}
+	corrupted := bytes.Replace(intactClosure, []byte(first), []byte("corrupted-batch"), 1)
+	if bytes.Equal(corrupted, intactClosure) {
+		t.Fatal("failed to perturb first batch closure")
+	}
+	if err := os.WriteFile(closurePath, corrupted, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	revsBeforeCorrupt := w.revisions()
+	request.Roles = roles
+	if _, err := w.coordinator.ReviewClose(ctx, "", map[string]any{"request": request, "evidence": evidence}, w.proof()); err == nil {
+		t.Fatal("corrupted predecessor closure unexpectedly allowed batch 2 close")
+	}
+	if got := w.revisions(); !slices.Equal([]uint64{got[w.tasks[0]], got[w.tasks[1]]}, []uint64{revsBeforeCorrupt[w.tasks[0]], revsBeforeCorrupt[w.tasks[1]]}) {
+		t.Fatalf("refused close on corrupted closure changed member revisions: before=%v after=%v", revsBeforeCorrupt, got)
+	}
+	checkRes, err := w.coordinator.Check(ctx, api.CheckQuery{Tasks: w.tasks})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checkRes.Code == 0 {
+		t.Fatalf("server check passed with corrupted predecessor closure: %+v", checkRes)
+	}
+	if err := os.WriteFile(closurePath, intactClosure, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	w.closeBatch(batch.BatchID, roles)
 	seal := board.ReviewPlanExtension{PlanID: plan.PlanID, ExpectedRevision: readPlan(t, w.coordinator, plan.PlanID).Revision, Seal: true, Author: "coordinator", Basis: "all batches passed"}
 	if _, err := w.coordinator.ReviewAction(ctx, "", "extend-plan", seal, w.proof()); err != nil {
 		t.Fatal(err)
 	}
+	// Attempting delivery against a superseded target commit must be refused
+	// and must leave no integration receipt on either member.
+	_, err = w.coordinator.ClaimIntegration(ctx, "", reviewDelivery(t, w, shared.Commit), *w.proof())
+	requireMessageParts(t, err, api.CodeEvidenceIncomplete, []string{"closed review target", clean.Commit, shared.Commit}, nil)
+	for _, id := range w.tasks {
+		_, err := w.coordinator.TaskIntegration(ctx, id)
+		expectCode(t, err, api.CodeNotFound)
+	}
+
 	final := integrate(t, w.coordinator, reviewDelivery(t, w, clean.Commit), "twice-reviewed", *w.proof())
 	finishGroupMembers(t, w, final)
+
+	// Confirm the whole group shares exactly one final receipt ID and no second
+	// final delivery can be claimed after completion.
+	r0, err := w.hosts[0].TaskIntegration(ctx, w.tasks[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1, err := w.hosts[1].TaskIntegration(ctx, w.tasks[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r0.ID != final.ID || r1.ID != final.ID || r0.ID != r1.ID {
+		t.Fatalf("expected one shared final receipt ID %s, got m0=%s m1=%s", final.ID, r0.ID, r1.ID)
+	}
+	targetRec, err := w.coordinator.Integration(ctx, final.ID)
+	if err != nil || targetRec.ID != final.ID || targetRec.Phase != "integrated" {
+		t.Fatalf("target integration record: %+v, %v", targetRec, err)
+	}
+	_, err = w.coordinator.ClaimIntegration(ctx, "", reviewDelivery(t, w, clean.Commit), *w.proof())
+	if err == nil {
+		t.Fatal("a second group delivery succeeded after both members completed")
+	}
+	afterRetry, err := w.coordinator.Integration(ctx, final.ID)
+	if err != nil || afterRetry.ID != final.ID {
+		t.Fatalf("refused second delivery altered target receipt: %+v, %v", afterRetry, err)
+	}
 }
 
 func changeGroupHolderDuringReview(t *testing.T, w *coordWorld) {
