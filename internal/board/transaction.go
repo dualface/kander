@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/cardmanagement"
 )
 
 // Version is an operation-local cursor. Copies of an Entry share the cursor only
@@ -370,6 +371,12 @@ func (tx *Transaction) putBytes(id, name string, data []byte) error {
 // moves, review publication, dispositions and dispatch records at once, while
 // the move into archived itself still sees the previous state.
 func requireNotArchived(s Snapshot) error {
+	if ks, ok := projectCardManagement(s); ok {
+		if cardmanagement.IsArchived(ks, cardManagementParams(ks)) {
+			return kanbanError("board.archived_final", s.Entry.TaskID)
+		}
+		return nil
+	}
 	if s.Entry.State == "archived" {
 		return kanbanError("board.archived_final", s.Entry.TaskID)
 	}

@@ -327,13 +327,8 @@ func UpdateDocument(root, id string, o UpdateOptions) error {
 		if _, err = documentPath(s.Entry, o.Document); err != nil {
 			return err
 		}
-		if strings.EqualFold(o.Document, requestDocument) && IsRequestCard(s.Text) {
-			return withUpdateHint(kanbanError("board.transaction_managed", o.Document), "board.update_hint_request")
-		}
-		for _, part := range strings.Split(strings.ToLower(o.Document), "/") {
-			if managedDocumentPart(part) {
-				return withUpdateHint(kanbanError("board.transaction_managed", o.Document), "board.update_hint_managed_path")
-			}
+		if err = checkPutDocumentPathGuard(s, o.Document, o.ContractDecision != ""); err != nil {
+			return err
 		}
 		text := o.Text
 		if o.Document == "spec.md" {
@@ -364,8 +359,9 @@ func UpdateDocument(root, id string, o UpdateOptions) error {
 			} else if crlfCard {
 				text = strings.ReplaceAll(text, "\n", "\r\n")
 			}
-		} else if o.ContractDecision != "" {
-			return kanbanError("board.transaction_invalid", "--contract-decision-file")
+		}
+		if err = checkPutDocumentCommitGuard(s, o.Document, o.ContractDecision != ""); err != nil {
+			return err
 		}
 		return tx.Put(id, o.Document, text)
 	}, o.Transaction)

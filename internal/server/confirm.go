@@ -18,18 +18,18 @@ func confirmRequest(p *project, r *http.Request) outcome {
 	if err := decode(r, &req); err != nil {
 		return outcome{err: err}
 	}
-	if req.ExpectedRevision == 0 {
+	if !checkConfirmHTTPGuard(true, req.ExpectedRevision != 0, true) {
 		return outcome{err: apiError(api.CodeInvalidRequest, config.Text("remote.confirm_revision_required"))}
 	}
 	id, err := canonicalTaskID(r.PathValue("task"))
-	if err != nil {
+	if !checkConfirmHTTPGuard(err == nil, true, true) {
 		return outcome{err: err}
 	}
 	actor, err := attribution(r, req.ConfirmedBy)
 	if err != nil {
 		return outcome{err: err}
 	}
-	if strings.TrimSpace(actor) == "" {
+	if !checkConfirmHTTPGuard(true, true, strings.TrimSpace(actor) != "") {
 		if _, hooked := r.Context().Value(attributionKey{}).(callerAttribution); hooked {
 			return outcome{err: apiError(api.CodeAttributionRequired, config.Text("remote.error_attribution_required"))}
 		}

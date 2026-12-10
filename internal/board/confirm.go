@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/statemachine/cardmanagement"
 )
 
 var submitterQuestionsRe = regexp.MustCompile(`(?m)^(?:- )?` + MarkerSubmitterQuestions + `[ \t]*:[ \t]*\S`)
@@ -35,29 +37,59 @@ func ConfirmRequest(root, id string, input ConfirmInput, extensions ...Transacti
 }
 
 func checkConfirmation(s Snapshot) error {
-	if !IsRequestCard(s.Text) {
-		return kanbanError("board.confirm_requires_request_card")
-	}
-	if s.Entry.State != "backlog" {
+	ks, ok := projectCardManagement(s)
+	if !ok {
 		return kanbanError("board.confirm_requires_backlog")
 	}
 	discussion, _ := rawSectionBody(s.Text, SectionDiscussion)
-	if submitterQuestionsRe.MatchString(discussion) {
-		return kanbanError("board.request_questions_open")
+	hasQuestions := submitterQuestionsRe.MatchString(discussion)
+	if _, accepted := cardManagementStep(ks, cardmanagement.ConfirmRequest{
+		CanonicalID:           true,
+		ExpectedRevNonZero:    true,
+		RevisionMatch:         true,
+		ActorPresent:          true,
+		HasCardReview:         true,
+		HasSubmitterQuestions: hasQuestions,
+	}); !accepted {
+		if !ks.IsRequest {
+			return kanbanError("board.confirm_requires_request_card")
+		}
+		if ks.Column != cardmanagement.ColumnBacklog {
+			return kanbanError("board.confirm_requires_backlog")
+		}
+		if hasQuestions {
+			return kanbanError("board.request_questions_open")
+		}
+		return kanbanError("board.confirm_requires_backlog")
 	}
 	return nil
 }
 
 func appendConfirmation(text string, input ConfirmInput) (string, error) {
 	discussion, _ := SectionBody(text, SectionDiscussion)
-	if !cardReviewRe.MatchString(discussion) {
-		return "", kanbanError("board.task_requires_card_review_record")
+	hasCardReview := cardReviewRe.MatchString(discussion)
+	actor, actorErr := personField("confirmed_by", input.ConfirmedBy)
+	ks := cardmanagement.State{
+		Exists:       true,
+		Column:       cardmanagement.ColumnBacklog,
+		IsRequest:    true,
+		DecisionMode: managementDecisionMode(DecisionModeOf(text)),
+		ConfirmCount: recordSectionCount(text, SectionConfirmations),
 	}
-	actor, err := personField("confirmed_by", input.ConfirmedBy)
-	if err != nil {
-		return "", err
-	}
-	if actor == "" {
+	if _, accepted := cardManagementStep(ks, cardmanagement.ConfirmRequest{
+		CanonicalID:           true,
+		ExpectedRevNonZero:    true,
+		RevisionMatch:         true,
+		ActorPresent:          actorErr == nil && actor != "",
+		HasCardReview:         hasCardReview,
+		HasSubmitterQuestions: false,
+	}); !accepted {
+		if !hasCardReview {
+			return "", kanbanError("board.task_requires_card_review_record")
+		}
+		if actorErr != nil {
+			return "", actorErr
+		}
 		return "", kanbanError("board.confirmer_required")
 	}
 	record, err := json.Marshal(confirmationRecord{At: input.At.UTC(), By: actor, Revision: input.ExpectedRevision})

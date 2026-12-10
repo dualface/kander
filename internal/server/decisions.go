@@ -29,7 +29,7 @@ func (s *Server) registerDecisionRoutes(mux *routeTable, task string) {
 			if err != nil {
 				return outcome{err: err}
 			}
-			if _, hooked := r.Context().Value(attributionKey{}).(callerAttribution); hooked && strings.TrimSpace(actor) == "" {
+			if _, hooked := r.Context().Value(attributionKey{}).(callerAttribution); hooked && !checkDecisionHTTPGuard(true, strings.TrimSpace(actor) != "") {
 				return outcome{err: apiError(api.CodeAttributionRequired, config.Text("remote.error_attribution_required"))}
 			}
 			input.RecordedBy = actor
@@ -68,7 +68,12 @@ func canonicalTaskID(id string) (string, error) {
 }
 
 func (p *project) writeDecision(id string, scope receiptScope, action string, input any, status int, apply func(*board.Transaction) (any, error)) outcome {
-	if _, err := canonicalTaskID(id); err != nil {
+	_, err := canonicalTaskID(id)
+	if action == "decision-mode" {
+		if !checkDecisionModeHTTPGuard(err == nil) {
+			return outcome{err: err}
+		}
+	} else if !checkDecisionHTTPGuard(err == nil, true) {
 		return outcome{err: err}
 	}
 	if err := p.lockBoard(); err != nil {

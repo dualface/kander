@@ -201,8 +201,10 @@ func moveWithOptions(entry Entry, root, target string, options MoveOptions, exte
 			if e := checkConfirmation(s); e != nil {
 				return e
 			}
-		} else if entry.State == "backlog" && target == "todo" && IsRequestCard(s.Text) {
-			return kanbanError("board.confirmation_required")
+		} else if entry.State == "backlog" && target == "todo" {
+			if e := checkPlainMoveToTodoGuard(s); e != nil {
+				return e
+			}
 		}
 		// Report the final state before dispatch staging can fail with a less
 		// specific error.

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/dualface/kander/v2/internal/statemachine/cardmanagement"
 )
 
 type DecisionMode string
@@ -132,13 +134,20 @@ func decisionText(value string, limit int) bool {
 }
 
 func decisionWritable(s Snapshot) error {
+	ks, ok := projectCardManagement(s)
+	if !ok {
+		return kanbanError("board.transaction_invalid", s.Entry.State)
+	}
+	if cardmanagement.DecisionWritable(ks, cardManagementParams(ks)) {
+		return nil
+	}
 	if err := requireNotArchived(s); err != nil {
 		return err
 	}
-	if s.Entry.State == "trash" {
+	if ks.Column == cardmanagement.ColumnTrash {
 		return kanbanError("board.decision_trash", s.Entry.TaskID)
 	}
-	return nil
+	return kanbanError("board.transaction_invalid", s.Entry.State)
 }
 
 // SetDecisionMode stages only the managed policy field, independently of the
@@ -151,8 +160,21 @@ func (tx *Transaction) SetDecisionMode(id string, mode DecisionMode) error {
 	if err != nil {
 		return err
 	}
-	if err := decisionWritable(s); err != nil {
-		return err
+	ks, ok := projectCardManagement(s)
+	if !ok {
+		return kanbanError("board.transaction_invalid", s.Entry.State)
+	}
+	dupDecisionMode := len(fieldLines(s.Text, FieldDecisionMode)) > 1
+	if _, accepted := cardManagementStep(ks, cardmanagement.SetDecisionMode{
+		CanonicalID:     true,
+		ModeValid:       true,
+		Mode:            managementDecisionMode(mode),
+		DupDecisionMode: dupDecisionMode,
+	}); !accepted {
+		if err := decisionWritable(s); err != nil {
+			return err
+		}
+		return kanbanError("board.transaction_invalid", FieldDecisionMode)
 	}
 	text, err := setMetadata(s.Text, FieldDecisionMode, string(mode))
 	if err != nil {
@@ -169,18 +191,51 @@ func (tx *Transaction) RecordDecision(id string, kind DecisionKind, in DecisionI
 	if err != nil {
 		return zero, err
 	}
-	if err := decisionWritable(s); err != nil {
-		return zero, err
+	ks, ok := projectCardManagement(s)
+	if !ok {
+		return zero, kanbanError("board.transaction_invalid", s.Entry.State)
 	}
-	if kind == DecisionLeader && (DecisionModeOf(s.Text) != DecisionModeLeader || len(fieldLines(s.Text, FieldDecisionMode)) > 1) {
+	dupDecisionMode := len(fieldLines(s.Text, FieldDecisionMode)) > 1
+	kernelKind, kindValid := managementDecisionKind(kind)
+	writableErr := decisionWritable(s)
+	valErr := validateDecision(kind, in)
+	recBy, recByErr := personField("recorded_by", in.RecordedBy)
+	recordedByValid := recByErr == nil && recBy != ""
+	hasAuth := in.Authorization != nil
+	authFieldsValid := false
+	if hasAuth {
+		gb, gbErr := personField("authorization.granted_by", in.Authorization.GrantedBy)
+		date, dateErr := time.Parse(time.DateOnly, in.Authorization.Date)
+		authFieldsValid = gbErr == nil && gb != "" &&
+			decisionText(in.Authorization.Wording, 8192) &&
+			dateErr == nil && date.Format(time.DateOnly) == in.Authorization.Date
+	}
+	_, accepted := cardManagementStep(ks, cardmanagement.RecordDecision{
+		CanonicalID:      true,
+		Kind:             kernelKind,
+		DupDecisionMode:  dupDecisionMode,
+		ChannelValid:     valErr == nil,
+		QuestionValid:    valErr == nil,
+		AnswerValid:      valErr == nil,
+		OptionsValid:     valErr == nil,
+		RecordedByValid:  recordedByValid,
+		HasAuthorization: hasAuth,
+		AuthFieldsValid:  authFieldsValid,
+	})
+	if !kindValid || !accepted {
+		if writableErr != nil {
+			return zero, writableErr
+		}
+		if kind == DecisionLeader && (DecisionModeOf(s.Text) != DecisionModeLeader || dupDecisionMode) {
+			return zero, kanbanError("board.decision_reserved")
+		}
+		if valErr != nil {
+			return zero, valErr
+		}
+		if !recordedByValid {
+			return zero, kanbanError("board.decision_invalid", "recorded_by")
+		}
 		return zero, kanbanError("board.decision_reserved")
-	}
-	if err := validateDecision(kind, in); err != nil {
-		return zero, err
-	}
-	// Validate the selected identity without rewriting the attribution.
-	if value, err := personField("recorded_by", in.RecordedBy); err != nil || value == "" {
-		return zero, kanbanError("board.decision_invalid", "recorded_by")
 	}
 	recordID, err := operationID()
 	if err != nil {
