@@ -312,6 +312,38 @@ def runConclusionReady (s : ReviewReworkProgress.Ledger) (run : ReviewReworkProg
   run.assigned.all fun k =>
     !actionBlocksClose (ReviewConclusion.latestAction s k reviewed (run.gate k.finding) isTip)
 
+/-- Closure-readiness predicate for a prior-run disposition record against `origs`:
+false for `confirmed`, `unverifiable`, or `equalFix`, true otherwise. -/
+def recordCloseReady (origs : Nat → Option (String × String))
+    (runID : Nat) (_ : ReviewReworkProgress.Pair) (rec : ReviewReworkProgress.Record) : Bool :=
+  match origs runID with
+  | none => true
+  | some (_, origCommit) =>
+    rec.status != .confirmed && rec.status != .unverifiable &&
+      !(rec.status == .fixed && rec.evidence.fixCommit == origCommit)
+
+theorem recordCloseReady_not_blocking (origs : Nat → Option (String × String))
+    (s : ReviewReworkProgress.Ledger) (runID : Nat) (k : ReviewReworkProgress.Pair)
+    (rec : ReviewReworkProgress.Record) (origID origCommit : String) (must : Bool)
+    (hOrig : origs runID = some (origID, origCommit))
+    (hLatest : ReviewReworkProgress.latest s k = some rec)
+    (hOk : recordCloseReady origs runID k rec = true) :
+    !actionBlocksClose (ReviewConclusion.latestAction s k origCommit must false) = true := by
+  simp only [recordCloseReady, hOrig] at hOk
+  simp only [ReviewConclusion.latestAction, hLatest, bind, Option.bind]
+  cases hSt : rec.status <;> cases hEq : (rec.evidence.fixCommit == origCommit) <;>
+    cases must <;> cases (rec.mechanical != "") <;> simp [hSt, hEq] at hOk ⊢ <;> decide
+
+theorem recordCloseReady_of_fixed_diff (origs : Nat → Option (String × String))
+    (runID : Nat) (k : ReviewReworkProgress.Pair) (rec : ReviewReworkProgress.Record)
+    (hFixed : rec.status = .fixed)
+    (hDiff : ∀ origID origCommit, origs runID = some (origID, origCommit) → rec.evidence.fixCommit ≠ origCommit) :
+    recordCloseReady origs runID k rec = true := by
+  unfold recordCloseReady
+  cases hO : origs runID with
+  | none => rfl
+  | some p => simp [hFixed, beq_false_of_ne (hDiff p.1 p.2 hO)]
+
 /-- Semantic request reassembled at paged-upload claim time solely from the
 request header, actor, and the stored `DeliveryUploadPage`s (both member
 versions + `DeliveryCommit` and containment `edges`). -/
