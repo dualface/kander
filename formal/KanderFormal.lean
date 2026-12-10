@@ -18,3 +18,5 @@ import KanderFormal.Proofs.IssueProviderSafety
 import KanderFormal.Proofs.IssueProviderProgress
 import KanderFormal.Proofs.IssueProviderJoint
 import KanderFormal.Proofs.ImportPublicationRecovery
+import KanderFormal.Proofs.JournalMaintenanceRecovery
+import KanderFormal.Proofs.StartupLeaseRecovery

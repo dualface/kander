@@ -1,6 +1,9 @@
 import KanderFormal.RegistryTypes
 import KanderFormal.Proofs.IssueWorkAdmission
 import KanderFormal.Proofs.IssueDecisionProgress
+import KanderFormal.Proofs.IssueResult
+import KanderFormal.Proofs.IssueResultDecision
+import KanderFormal.Proofs.IssueResultSave
 
 /-
 The differential vector alphabets of the issue result machines. They live in
@@ -89,5 +92,133 @@ def issueSaveEvents : List Event :=
     ⟨"save", [x, n 0, t, t, t]⟩, ⟨"save", [x, n 1, t, t, t]⟩, ⟨"save", [t, n 0, x, t, t]⟩, ⟨"save", [t, n 1, x, t, t]⟩,
     ⟨"save", [t, n 0, t, x, t]⟩, ⟨"save", [t, n 1, t, x, t]⟩, ⟨"save", [t, n 0, t, t, x]⟩, ⟨"save", [t, n 1, t, t, x]⟩,
     ⟨"replay", []⟩ ]
+
+def issueResultEntries : List Entry := [
+  { machine := Machines.IssueResult.issueResultMachine
+    source := "KanderFormal/Machines/IssueResult.lean"
+    vectors := { depth := 4, paramSets := [[("maxN", 2), ("maxId", 2)]], natDomain := [], events := issueResultEvents }
+    theorems := [
+      ``KanderFormal.Proofs.IssueResult.wellTyped,
+      ``KanderFormal.Proofs.IssueResult.update_spec,
+      ``KanderFormal.Proofs.IssueResult.update_append_only,
+      ``KanderFormal.Proofs.IssueResult.update_published_frozen,
+      ``KanderFormal.Proofs.IssueResult.update_uncertain_any,
+      ``KanderFormal.Proofs.IssueResult.update_rejected_spec,
+      ``KanderFormal.Proofs.IssueResult.update_refused_removed,
+      ``KanderFormal.Proofs.IssueResult.update_refused_failures,
+      ``KanderFormal.Proofs.IssueResult.update_refused_prefix,
+      ``KanderFormal.Proofs.IssueResult.update_refused_decisions,
+      ``KanderFormal.Proofs.IssueResult.update_refused_regress,
+      ``KanderFormal.Proofs.IssueResult.update_refused_identity,
+      ``KanderFormal.Proofs.IssueResult.work_spec,
+      ``KanderFormal.Proofs.IssueResult.work_new_record,
+      ``KanderFormal.Proofs.IssueResult.work_rejected_only,
+      ``KanderFormal.Proofs.IssueResult.work_kept,
+      ``KanderFormal.Proofs.IssueResult.work_refused_other_uncertain,
+      ``KanderFormal.Proofs.IssueResult.work_refused_status,
+      ``KanderFormal.Proofs.IssueResult.work_refused_work,
+      ``KanderFormal.Proofs.IssueResult.idKeep_spec,
+      ``KanderFormal.Proofs.IssueResult.idKeep_refused,
+      ``KanderFormal.Proofs.IssueResult.valid_spec,
+      ``KanderFormal.Proofs.IssueResult.valid_refused,
+      ``KanderFormal.Proofs.IssueResult.issueNeeded_spec,
+      ``KanderFormal.Proofs.IssueResult.apply_refused_uncertain,
+      ``KanderFormal.Proofs.IssueResult.apply_refused_uncertain_record,
+      ``KanderFormal.Proofs.IssueResult.reassess_spec,
+      ``KanderFormal.Proofs.IssueResult.intent_spec,
+      ``KanderFormal.Proofs.IssueResult.intent_result,
+      ``KanderFormal.Proofs.IssueResult.intent_refused,
+      ``KanderFormal.Proofs.IssueResult.equivalent_spec,
+      ``KanderFormal.Proofs.IssueResult.equivalent_result,
+      ``KanderFormal.Proofs.IssueResult.publish_spec,
+      ``KanderFormal.Proofs.IssueResult.publish_result,
+      ``KanderFormal.Proofs.IssueResult.reject_spec,
+      ``KanderFormal.Proofs.IssueResult.reject_result,
+      ``KanderFormal.Proofs.IssueResult.decide_spec,
+      ``KanderFormal.Proofs.IssueResult.decide_result,
+      ``KanderFormal.Proofs.IssueResult.decide_refused,
+      ``KanderFormal.Proofs.IssueResult.keep_spec,
+      ``KanderFormal.Proofs.IssueResult.keep_keeps,
+      ``KanderFormal.Proofs.IssueResult.keep_decide_exclusive,
+      ``KanderFormal.Proofs.IssueResult.failClose_spec,
+      ``KanderFormal.Proofs.IssueResult.failClose_result,
+      ``KanderFormal.Proofs.IssueResult.reconcile_spec,
+      ``KanderFormal.Proofs.IssueResult.reconcile_result,
+      ``KanderFormal.Proofs.IssueResult.reconcile_refused,
+      ``KanderFormal.Proofs.IssueResult.read_spec,
+      ``KanderFormal.Proofs.IssueResult.read_result,
+      ``KanderFormal.Proofs.IssueResult.read_refused,
+      ``KanderFormal.Proofs.IssueResult.status_flow,
+      ``KanderFormal.Proofs.IssueResult.published_frozen,
+      ``KanderFormal.Proofs.IssueResult.rejected_only_replaced,
+      ``KanderFormal.Proofs.IssueResult.client_update_ok,
+      ``KanderFormal.Proofs.IssueResult.client_work_ok,
+      ``KanderFormal.Proofs.IssueResult.read_idKeep_ok,
+      ``KanderFormal.Proofs.IssueResult.props_valid,
+      ``KanderFormal.Proofs.IssueResult.props_issueNeeded,
+      ``KanderFormal.Proofs.IssueResult.reachable_client_save,
+      ``KanderFormal.Proofs.IssueResult.init,
+      ``KanderFormal.Proofs.IssueResult.step_inv,
+      ``KanderFormal.Proofs.IssueResult.reachable_inv,
+      ``KanderFormal.Proofs.IssueResult.reachable_one_uncertain,
+      ``KanderFormal.Proofs.IssueResult.reachable_uncertain_counted,
+      ``KanderFormal.Proofs.IssueResult.reachable_issue_identity,
+      ``KanderFormal.Proofs.IssueResult.reachable_comment,
+      ``KanderFormal.Proofs.IssueResult.reachable_resolved_met,
+      ``KanderFormal.Proofs.IssueResult.reachable_no_decision
+    ] },
+  { machine := Machines.IssueResultDecision.issueResultDecisionMachine
+    source := "KanderFormal/Machines/IssueResultDecision.lean"
+    vectors := { depth := 4, paramSets := [[("maxId", 2)]], natDomain := [], events := decisionEvents }
+    theorems := [
+      ``KanderFormal.Proofs.IssueResultDecision.wellTyped,
+      ``KanderFormal.Proofs.IssueResultDecision.flow,
+      ``KanderFormal.Proofs.IssueResultDecision.settled_frozen,
+      ``KanderFormal.Proofs.IssueResultDecision.declined_only_new,
+      ``KanderFormal.Proofs.IssueResultDecision.append_spec,
+      ``KanderFormal.Proofs.IssueResultDecision.close_spec,
+      ``KanderFormal.Proofs.IssueResultDecision.reconcile_spec,
+      ``KanderFormal.Proofs.IssueResultDecision.reconcile_result,
+      ``KanderFormal.Proofs.IssueResultDecision.reconcile_refused_settled,
+      ``KanderFormal.Proofs.IssueResultDecision.settle_spec,
+      ``KanderFormal.Proofs.IssueResultDecision.settle_keeps,
+      ``KanderFormal.Proofs.IssueResultDecision.settle_identity_refused,
+      ``KanderFormal.Proofs.IssueResultDecision.settle_settled_refused,
+      ``KanderFormal.Proofs.IssueResultDecision.settle_absent_refused,
+      ``KanderFormal.Proofs.IssueResultDecision.valid_spec,
+      ``KanderFormal.Proofs.IssueResultDecision.valid_refused,
+      ``KanderFormal.Proofs.IssueResultDecision.scanAcc_first,
+      ``KanderFormal.Proofs.IssueResultDecision.scan_first_blocker,
+      ``KanderFormal.Proofs.IssueResultDecision.scan_open_iff,
+      ``KanderFormal.Proofs.IssueResultDecision.cls_uncertain,
+      ``KanderFormal.Proofs.IssueResultDecision.cls_declined,
+      ``KanderFormal.Proofs.IssueResultDecision.cls_consent,
+      ``KanderFormal.Proofs.IssueResultDecision.cls_other,
+      ``KanderFormal.Proofs.IssueResultDecision.did_kept,
+      ``KanderFormal.Proofs.IssueResultDecision.client_settle_ok,
+      ``KanderFormal.Proofs.IssueResultDecision.props_valid,
+      ``KanderFormal.Proofs.IssueResultDecision.visitAll_enc,
+      ``KanderFormal.Proofs.IssueResultDecision.init,
+      ``KanderFormal.Proofs.IssueResultDecision.step_inv,
+      ``KanderFormal.Proofs.IssueResultDecision.reachable_inv
+    ] },
+  { machine := Machines.IssueResultSave.issueResultSaveMachine
+    source := "KanderFormal/Machines/IssueResultSave.lean"
+    vectors := { depth := 5, paramSets := [[("maxRev", 3)]], natDomain := [], events := issueSaveEvents }
+    theorems := [
+      ``KanderFormal.Proofs.IssueResultSave.wellTyped,
+      ``KanderFormal.Proofs.IssueResultSave.save_spec,
+      ``KanderFormal.Proofs.IssueResultSave.save_result,
+      ``KanderFormal.Proofs.IssueResultSave.save_refused,
+      ``KanderFormal.Proofs.IssueResultSave.save_ceiling,
+      ``KanderFormal.Proofs.IssueResultSave.replay_keeps,
+      ``KanderFormal.Proofs.IssueResultSave.read_spec,
+      ``KanderFormal.Proofs.IssueResultSave.read_refused,
+      ``KanderFormal.Proofs.IssueResultSave.rev_step,
+      ``KanderFormal.Proofs.IssueResultSave.init,
+      ``KanderFormal.Proofs.IssueResultSave.step_inv,
+      ``KanderFormal.Proofs.IssueResultSave.reachable_inv
+    ] }
+]
 
 end KanderFormal.Registry
