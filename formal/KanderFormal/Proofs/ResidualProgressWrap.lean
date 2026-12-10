@@ -275,6 +275,7 @@ theorem ensure_recorded_in_active_col
     (hNotDone : sl.doneCommitted = false)
     (hGrantMatch : (execDpOf core before.length sl).grant = sl.wrapUpGrantActive)
     (hCaller : sl.execAuth = some cf)
+    (hCard : cf.taskID = sl.taskID)
     (hExec : requireExecAuthor (execDpOf core before.length sl) cf.auth cf.hasReceipt cf.beforeDeadline)
     (hCol : memberColOfCore core before.length = some .working ∨
             memberColOfCore core before.length = some .review)
@@ -311,11 +312,11 @@ theorem ensure_recorded_in_active_col
       | false =>
         rw [hGr] at hStepRec
         exact ⟨.recordOrdinary, rfl, .recordOrdinary cf true [] hGoal hHolder hGr
-          (hGrantMatch.trans hGr) hNotDone hCol hCaller hExec hStepRec⟩
+          (hGrantMatch.trans hGr) hNotDone hCol hCaller hCard hExec hStepRec⟩
       | true =>
         rw [hGr] at hStepRec
         exact ⟨.recordGrant, rfl, .recordWrapUpGrant cf true [] hGoal hHolder hGr
-          (hGrantMatch.trans hGr) hNotDone hCol hCaller hExec hStepRec⟩
+          (hGrantMatch.trans hGr) hNotDone hCol hCaller hCard hExec hStepRec⟩
     refine ⟨l', .cons hStep (.nil _), ⟨c', by simp [l', updateMap], rfl⟩, rfl, rfl, rfl,
       fun tid hne => by simp [l', updateMap, hne], ?_, ?_⟩
     · simp [l', cardOrInit, updateMap, c']; exact hCardValid.1
@@ -398,6 +399,7 @@ private theorem complete_accepted_wrap_member
     (hGoal : sl.goal = .deliver) (hHolder : sl.holderClaimed = true)
     (hNotDone : sl.doneCommitted = false)
     (hCaller : sl.execAuth = some cf)
+    (hCard : cf.taskID = sl.taskID)
     (hExecAuth : requireExecAuthor (wrapDpOf .accepted sl) cf.auth cf.hasReceipt cf.beforeDeadline)
     (hBC : l.boardCards sl.taskID = some .working)
     (hCardValid : (cardOrInit l sl.taskID).taskID = sl.taskID ∧
@@ -421,7 +423,7 @@ private theorem complete_accepted_wrap_member
   have hGrantMatch : (execDpOf core doneSlots.length sl).grant = sl.wrapUpGrantActive := by rw [hDpEq]; rfl
   obtain ⟨lRec, pRec, hHasRec, hSeqR, _, hBCR, hOtherC, hTIdR, hNextR⟩ :=
     ensure_recorded_in_active_col core doneSlots restSlots sl l cf
-      hGoal hHolder hNotDone hGrantMatch hCaller hExecCore (Or.inl hColWork) (by rw [hBC, hColWork]) hCardValid
+      hGoal hHolder hNotDone hGrantMatch hCaller hCard hExecCore (Or.inl hColWork) (by rw [hBC, hColWork]) hCardValid
   have hCardValidR : (cardOrInit lRec sl.taskID).taskID = sl.taskID ∧
       0 < (cardOrInit lRec sl.taskID).next ∧ (cardOrInit lRec sl.taskID).next < uint64Limit :=
     ⟨hTIdR, hNextR ▸ hCardValid.2.1, hNextR ▸ hCardValid.2.2⟩
@@ -435,7 +437,7 @@ private theorem complete_accepted_wrap_member
         { lStage with boardCards := updateMap lStage.boardCards sl.taskID (some .done) }⟩ :=
     ⟨.completeWrap, rfl,
       LabeledStep.completeWrapMember (after := restSlots) cf hCore hLen
-        hGoal hHolder hNotDone hCaller hExecCore WorkflowRecords.wrap_checked.2.2.1 hStage⟩
+        hGoal hHolder hNotDone hCaller hCard hExecCore WorkflowRecords.wrap_checked.2.2.1 hStage⟩
   refine ⟨{ lStage with boardCards := updateMap lStage.boardCards sl.taskID (some .done) },
     pRec.append (.cons hDoneStep (.nil _)), by dsimp only; omega, ?_, ?_⟩
   · intro tid hne; simp [updateMap, hne, hBCS, hBCR]
@@ -573,57 +575,110 @@ theorem finish_wrap_suffix
             refine ⟨.wrapAdvance, rfl, ?_⟩
             simpa [hWithBoard, replaceSlot] using
               LabeledStep.advanceWrapMember da (hCoreEq (doneWs ++ [some u] ++ restWs)) hLen hGCur hNeD hWS
+          let GoalOne (wCur : WorkflowRecords.Wrap) (slCur : MemberSlot) (lCur : ProjectLedger) : Prop :=
+            ∃ slDone l1, slDone.goal = .deliver ∧ slDone.taskID = sl.taskID ∧ slDone.doneCommitted = true ∧
+              slDone.withdrawalAuth = sl.withdrawalAuth ∧
+              WorkflowProgress.Path NoHumanTriageStep
+                ⟨mkCore (doneWs ++ [some wCur] ++ restWs), doneSlots ++ [slCur] ++ restSlots, lCur⟩
+                ⟨mkCore (doneWs ++ [some .done] ++ restWs), doneSlots ++ [slDone] ++ restSlots, l1⟩ ∧
+              l1.seq ≤ l.seq + sl.reviewDisps.length ∧
+              (∀ tid, tid ≠ sl.taskID → l1.boardCards tid = l.boardCards tid) ∧
+              (∀ tid, tid ≠ sl.taskID → l1.cards tid = l.cards tid)
+          have hAcceptAndFinish (slCur : MemberSlot) (lCur : ProjectLedger) (cf : CallerExecFact)
+              (hGCur : slCur.goal = .deliver) (hTId : slCur.taskID = sl.taskID)
+              (hHCur : slCur.holderClaimed = true) (hNDCur : slCur.doneCommitted = false)
+              (hWCur : slCur.withdrawalAuth = sl.withdrawalAuth) (hDCur : slCur.reviewDisps = sl.reviewDisps)
+              (hSACur : slCur.startedAfterActivation = sl.startedAfterActivation)
+              (hPos : 0 < slCur.execRound ∧ 0 < slCur.execEpoch)
+              (hCfCard : cf.taskID = slCur.taskID) (hCfAuth : cf.auth = ⟨slCur.execRound, slCur.execEpoch⟩)
+              (hCfRec : cf.hasReceipt = true) (hLSeq : lCur.seq = l.seq) (hLCards : lCur.cards = l.cards)
+              (hLBC : ∀ tid, tid ≠ sl.taskID → lCur.boardCards tid = l.boardCards tid) :
+              GoalOne .prepared slCur lCur := by
+            have hS := hMkAdv .prepared .accepted (some cf) slCur lCur hGCur (by decide) WorkflowRecords.wrap_checked.2.1
+            let slA := nextWrapSlot slCur .prepared .accepted (some cf)
+            let lAdv : ProjectLedger := { lCur with boardCards := updateMap lCur.boardCards slCur.taskID (some .working) }
+            obtain ⟨l1, p1, hS1, hBC1, hC1⟩ := complete_accepted_wrap_member
+              (mkCore (doneWs ++ [some .accepted] ++ restWs)) doneWs restWs doneSlots restSlots slA lAdv cf
+              (hCoreEq _) hLen hGCur hHCur hNDCur rfl hCfCard (hReqOfOracle slA cf hPos hCfAuth hCfRec)
+              (by simp [slA, nextWrapSlot, lAdv, updateMap])
+              (by simpa [slA, nextWrapSlot, lAdv, cardOrInit, hTId, hLCards] using hCardValid sl List.mem_cons_self)
+              (by simp [lAdv, slA, nextWrapSlot, hLSeq, hDCur] at hSeqRoom ⊢; omega)
+              (by simpa [slA, nextWrapSlot, lAdv, cardOrInit, hTId, hLCards, hDCur] using hNextRoom sl List.mem_cons_self)
+            rw [hWithBoard] at p1
+            exact ⟨{ slA with doneCommitted := true, execBound := false, execAuth := none, wrapUpGrantActive := false }, l1,
+              hGCur, hTId, rfl, hWCur, .cons hS p1, by simpa [lAdv, slA, nextWrapSlot, hLSeq, hDCur] using hS1,
+              fun tid hne => by rw [hBC1 tid (hTId ▸ hne)]; simp [lAdv, updateMap, hTId, hne, hLBC tid hne],
+              fun tid hne => by rw [hC1 tid (hTId ▸ hne)]; simp [lAdv, hLCards]⟩
+          have hGrantThenFinish (wCur : WorkflowRecords.Wrap) (slCur : MemberSlot) (lCur : ProjectLedger)
+              (fact : WrapUpGrantFact) (cf : CallerExecFact)
+              (hGCur : slCur.goal = .deliver) (hTId : slCur.taskID = sl.taskID)
+              (hHCur : slCur.holderClaimed = true) (hNDCur : slCur.doneCommitted = false)
+              (hWCur : slCur.withdrawalAuth = sl.withdrawalAuth) (hDCur : slCur.reviewDisps = sl.reviewDisps)
+              (hSACur : slCur.startedAfterActivation = sl.startedAfterActivation)
+              (hPos : 0 < slCur.execRound ∧ 0 < slCur.execEpoch)
+              (hGrant : requireAuthorizeWrapUp slCur.taskID (wrapDpOf wCur slCur) ⟨slCur.execRound, slCur.execEpoch⟩ (wrapColIdx wCur) fact)
+              (hCfCard : cf.taskID = slCur.taskID) (hCfAuth : cf.auth = ⟨slCur.execRound, slCur.execEpoch + 1⟩)
+              (hCfRec : cf.hasReceipt = true) (hLSeq : lCur.seq = l.seq) (hLCards : lCur.cards = l.cards)
+              (hLBC : ∀ tid, tid ≠ sl.taskID → lCur.boardCards tid = l.boardCards tid) :
+              GoalOne wCur slCur lCur := by
+            let slG : MemberSlot := { slCur with execEpoch := slCur.execEpoch + 1, execAuth := none, wrapUpGrantActive := true }
+            let lG : ProjectLedger := { lCur with boardCards := updateMap lCur.boardCards slCur.taskID (some .review) }
+            have hSG : NoHumanTriageStep
+                ⟨mkCore (doneWs ++ [some wCur] ++ restWs), doneSlots ++ [slCur] ++ restSlots, lCur⟩
+                ⟨mkCore (doneWs ++ [some .prepared] ++ restWs), doneSlots ++ [slG] ++ restSlots, lG⟩ := by
+              refine ⟨.authorizeGrant ⟨slCur.execRound, slCur.execEpoch⟩ fact, rfl, ?_⟩
+              simpa [hWithBoard, replaceSlot, slG, lG] using
+                LabeledStep.authorizeWrapUpGrant ⟨slCur.execRound, slCur.execEpoch⟩ fact
+                  (hCoreEq (doneWs ++ [some wCur] ++ restWs)) hLen hGCur hHCur hNDCur hGrant
+            obtain ⟨slDone, l1, h1, h2, h3, h4, pRest, h5, h6, h7⟩ :=
+              hAcceptAndFinish slG lG cf hGCur hTId hHCur hNDCur hWCur hDCur hSACur
+                ⟨hPos.1, Nat.succ_pos _⟩ hCfCard hCfAuth hCfRec hLSeq hLCards
+                (fun tid hne => by simp [lG, updateMap, hTId, hne, hLBC tid hne])
+            exact ⟨slDone, l1, h1, h2, h3, h4, .cons hSG pRest, h5, h6, h7⟩
+          have hFinishPrepared (slCur : MemberSlot) (lCur : ProjectLedger)
+              (hGCur : slCur.goal = .deliver) (hTId : slCur.taskID = sl.taskID)
+              (hHCur : slCur.holderClaimed = true) (hNDCur : slCur.doneCommitted = false)
+              (hWCur : slCur.withdrawalAuth = sl.withdrawalAuth) (hDCur : slCur.reviewDisps = sl.reviewDisps)
+              (hSACur : slCur.startedAfterActivation = sl.startedAfterActivation)
+              (hPos : 0 < slCur.execRound ∧ 0 < slCur.execEpoch)
+              (hAuthP : PreparedOrGrantAuthorized slCur .prepared oracle)
+              (hLSeq : lCur.seq = l.seq) (hLCards : lCur.cards = l.cards)
+              (hLBC : ∀ tid, tid ≠ sl.taskID → lCur.boardCards tid = l.boardCards tid) :
+              GoalOne .prepared slCur lCur := by
+            rcases hAuthP with ⟨cf, _, hCfCard, hCfAuth, hCfRec⟩ | ⟨fact, cf, hGrant, _, hCfCard, hCfAuth, hCfRec⟩
+            · exact hAcceptAndFinish slCur lCur cf hGCur hTId hHCur hNDCur hWCur hDCur hSACur hPos hCfCard hCfAuth hCfRec hLSeq hLCards hLBC
+            · exact hGrantThenFinish .prepared slCur lCur fact cf hGCur hTId hHCur hNDCur hWCur hDCur hSACur hPos hGrant hCfCard hCfAuth hCfRec hLSeq hLCards hLBC
           cases w with
           | done =>
             exact ⟨sl, l, hGoalDeliv, rfl, hSlDoneIff.mpr rfl, rfl, .nil _, by omega, fun _ _ => rfl, fun _ _ => rfl⟩
           | accepted =>
             have hNotDone : sl.doneCommitted = false :=
               Bool.eq_false_iff.mpr (fun h => by have := hSlDoneIff.mp h; cases this)
-            obtain ⟨cf, hCfEq, hCfEx⟩ := hSlAuth
-            obtain ⟨l1, p1, hS1, hBC1, hC1⟩ := complete_accepted_wrap_member
-              (mkCore (doneWs ++ [some .accepted] ++ restWs)) doneWs restWs doneSlots restSlots sl l cf
-              (hCoreEq _) hLen hGoalDeliv hSlHolder hNotDone hCfEq hCfEx hSlBoardCol
-              (hCardValid sl List.mem_cons_self) (by simp at hSeqRoom; omega) (hNextRoom sl List.mem_cons_self)
-            rw [hWithBoard] at p1
-            exact ⟨{ sl with doneCommitted := true, execBound := false, execAuth := none, wrapUpGrantActive := false }, l1,
-              hGoalDeliv, rfl, rfl, rfl, p1, hS1, hBC1, hC1⟩
+            rcases hSlAuth with ⟨cf, hCfEq, hCfCard, hCfEx⟩ | ⟨fact, cf, hGrant, _, hCfCard, hCfAuth, hCfRec⟩
+            · obtain ⟨l1, p1, hS1, hBC1, hC1⟩ := complete_accepted_wrap_member
+                (mkCore (doneWs ++ [some .accepted] ++ restWs)) doneWs restWs doneSlots restSlots sl l cf
+                (hCoreEq _) hLen hGoalDeliv hSlHolder hNotDone hCfEq hCfCard hCfEx hSlBoardCol
+                (hCardValid sl List.mem_cons_self) (by simp at hSeqRoom; omega) (hNextRoom sl List.mem_cons_self)
+              rw [hWithBoard] at p1
+              exact ⟨{ sl with doneCommitted := true, execBound := false, execAuth := none, wrapUpGrantActive := false }, l1,
+                hGoalDeliv, rfl, rfl, rfl, p1, hS1, hBC1, hC1⟩
+            · exact hGrantThenFinish .accepted sl l fact cf hGoalDeliv rfl hSlHolder hNotDone rfl rfl rfl
+                (hSlExecPos (Or.inr rfl)) hGrant hCfCard hCfAuth hCfRec rfl rfl (fun _ _ => rfl)
           | prepared =>
             have hNotDone : sl.doneCommitted = false :=
               Bool.eq_false_iff.mpr (fun h => by have := hSlDoneIff.mp h; cases this)
-            have hPos := hSlExecPos (Or.inl rfl)
-            obtain ⟨cf, _, hCfAuth, hCfRec⟩ := hSlAuth
-            have hS := hMkAdv .prepared .accepted (some cf) sl l hGoalDeliv (by decide) WorkflowRecords.wrap_checked.2.1
-            let slA := nextWrapSlot sl .prepared .accepted (some cf)
-            let lAdv : ProjectLedger := { l with boardCards := updateMap l.boardCards sl.taskID (some .working) }
-            obtain ⟨l1, p1, hS1, hBC1, hC1⟩ := complete_accepted_wrap_member
-              (mkCore (doneWs ++ [some .accepted] ++ restWs)) doneWs restWs doneSlots restSlots slA lAdv cf
-              (hCoreEq _) hLen hGoalDeliv hSlHolder hNotDone rfl (hReqOfOracle slA cf hPos hCfAuth hCfRec)
-              (by simp [slA, nextWrapSlot, lAdv, updateMap]) (hCardValid sl List.mem_cons_self)
-              (by simp [lAdv, slA, nextWrapSlot] at hSeqRoom ⊢; omega) (hNextRoom sl List.mem_cons_self)
-            rw [hWithBoard] at p1
-            exact ⟨{ slA with doneCommitted := true, execBound := false, execAuth := none, wrapUpGrantActive := false }, l1,
-              hGoalDeliv, rfl, rfl, rfl, .cons hS p1, hS1,
-              fun tid hne => by rw [hBC1 tid hne]; simp [lAdv, updateMap, hne], hC1⟩
+            exact hFinishPrepared sl l hGoalDeliv rfl hSlHolder hNotDone rfl rfl rfl
+              (hSlExecPos (Or.inl rfl)) hSlAuth rfl rfl (fun _ _ => rfl)
           | waiting =>
             have hNotDone : sl.doneCommitted = false :=
               Bool.eq_false_iff.mpr (fun h => by have := hSlDoneIff.mp h; cases this)
             have hS1 := hMkAdv .waiting .prepared none sl l hGoalDeliv (by decide) WorkflowRecords.wrap_checked.1
             let slP := nextWrapSlot sl .waiting .prepared none
             let l1p : ProjectLedger := { l with boardCards := updateMap l.boardCards sl.taskID (some .review) }
-            obtain ⟨cf, _, hCfAuth, hCfRec⟩ := hSlAuth
-            have hS2 := hMkAdv .prepared .accepted (some cf) slP l1p hGoalDeliv (by decide) WorkflowRecords.wrap_checked.2.1
-            let slA := nextWrapSlot slP .prepared .accepted (some cf)
-            let lAdv : ProjectLedger := { l1p with boardCards := updateMap l1p.boardCards slP.taskID (some .working) }
-            obtain ⟨l1, p1, hSeq1, hBC1, hC1⟩ := complete_accepted_wrap_member
-              (mkCore (doneWs ++ [some .accepted] ++ restWs)) doneWs restWs doneSlots restSlots slA lAdv cf
-              (hCoreEq _) hLen hGoalDeliv hSlHolder hNotDone rfl
-              (hReqOfOracle slA cf ⟨Nat.succ_pos _, Nat.succ_pos _⟩ hCfAuth hCfRec)
-              (by simp [slA, slP, nextWrapSlot, lAdv, updateMap]) (hCardValid sl List.mem_cons_self)
-              (by simp [lAdv, l1p, slA, slP, nextWrapSlot] at hSeqRoom ⊢; omega) (hNextRoom sl List.mem_cons_self)
-            rw [hWithBoard] at p1
-            exact ⟨{ slA with doneCommitted := true, execBound := false, execAuth := none, wrapUpGrantActive := false }, l1,
-              hGoalDeliv, rfl, rfl, rfl, .cons hS1 (.cons hS2 p1),
-              hSeq1, fun tid hne => by rw [hBC1 tid hne]; simp [lAdv, l1p, slP, nextWrapSlot, updateMap, hne], hC1⟩
+            obtain ⟨slDone, l1, h1, h2, h3, h4, pRest, h5, h6, h7⟩ :=
+              hFinishPrepared slP l1p hGoalDeliv rfl hSlHolder hNotDone rfl rfl rfl
+                ⟨Nat.succ_pos _, Nat.succ_pos _⟩ hSlAuth rfl rfl (fun tid hne => by simp [l1p, updateMap, hne])
+            exact ⟨slDone, l1, h1, h2, h3, h4, .cons hS1 pRest, h5, h6, h7⟩
           | expired =>
             have hNotDone : sl.doneCommitted = false :=
               Bool.eq_false_iff.mpr (fun h => by have := hSlDoneIff.mp h; cases this)
@@ -633,20 +688,11 @@ theorem finish_wrap_suffix
             have hS1 := hMkAdv .waiting .prepared none slW l0p hGoalDeliv (by decide) WorkflowRecords.wrap_checked.1
             let slP := nextWrapSlot slW .waiting .prepared none
             let l1p : ProjectLedger := { l0p with boardCards := updateMap l0p.boardCards slW.taskID (some .review) }
-            obtain ⟨cf, _, hCfAuth, hCfRec⟩ := hSlAuth
-            have hS2 := hMkAdv .prepared .accepted (some cf) slP l1p hGoalDeliv (by decide) WorkflowRecords.wrap_checked.2.1
-            let slA := nextWrapSlot slP .prepared .accepted (some cf)
-            let lAdv : ProjectLedger := { l1p with boardCards := updateMap l1p.boardCards slP.taskID (some .working) }
-            obtain ⟨l1, p1, hSeq1, hBC1, hC1⟩ := complete_accepted_wrap_member
-              (mkCore (doneWs ++ [some .accepted] ++ restWs)) doneWs restWs doneSlots restSlots slA lAdv cf
-              (hCoreEq _) hLen hGoalDeliv hSlHolder hNotDone rfl
-              (hReqOfOracle slA cf ⟨Nat.succ_pos _, Nat.succ_pos _⟩ hCfAuth hCfRec)
-              (by simp [slA, slP, slW, nextWrapSlot, lAdv, updateMap]) (hCardValid sl List.mem_cons_self)
-              (by simp [lAdv, l1p, l0p, slA, slP, slW, nextWrapSlot] at hSeqRoom ⊢; omega) (hNextRoom sl List.mem_cons_self)
-            rw [hWithBoard] at p1
-            exact ⟨{ slA with doneCommitted := true, execBound := false, execAuth := none, wrapUpGrantActive := false }, l1,
-              hGoalDeliv, rfl, rfl, rfl, .cons hS0 (.cons hS1 (.cons hS2 p1)),
-              hSeq1, fun tid hne => by rw [hBC1 tid hne]; simp [lAdv, l1p, l0p, slP, slW, nextWrapSlot, updateMap, hne], hC1⟩
+            obtain ⟨slDone, l1, h1, h2, h3, h4, pRest, h5, h6, h7⟩ :=
+              hFinishPrepared slP l1p hGoalDeliv rfl hSlHolder hNotDone rfl rfl rfl
+                ⟨Nat.succ_pos _, Nat.succ_pos _⟩ hSlAuth rfl rfl
+                (fun tid hne => by simp [l1p, l0p, slW, nextWrapSlot, updateMap, hne])
+            exact ⟨slDone, l1, h1, h2, h3, h4, .cons hS0 (.cons hS1 pRest), h5, h6, h7⟩
         obtain ⟨slDone, l1, hSDGoal, hSDId, hSDDone, hSDWith, pOne, hSeq1, hBC1, hC1⟩ := hFinishOne
         have hNextDoneOK : ∀ x ∈ doneSlots ++ [slDone],
             (x.goal = .deliver → x.doneCommitted = true) ∧
@@ -687,31 +733,6 @@ theorem finish_wrap_suffix
           · exact hNextDoneOK x (by simp)
           · exact hAR x hx'
 
-def singlePages' : List WorkflowProgress.Goal → Nat → List WorkflowProgress.UploadPage
-  | [], _ => []
-  | g :: gs, i => ⟨[(⟨i, 1, 1⟩, g)], [], by change RosterAssembly.partOK 1 0 = true; decide⟩ :: singlePages' gs (i + 1)
-
-theorem single_goals' (gs : List WorkflowProgress.Goal) (i : Nat) :
-    WorkflowProgress.pageGoals (singlePages' gs i) = gs := by
-  induction gs generalizing i with
-  | nil => rfl
-  | cons g gs ih => simpa [singlePages', WorkflowProgress.pageGoals] using congrArg (g :: ·) (ih (i + 1))
-
-theorem single_order' (gs : List WorkflowProgress.Goal) (i : Nat) :
-    WorkflowProgress.Ordered (singlePages' gs i) ∧ ∀ j ∈ WorkflowProgress.pageIDs (singlePages' gs i), i ≤ j := by
-  induction gs generalizing i with
-  | nil => simp [singlePages', WorkflowProgress.Ordered, WorkflowProgress.pageIDs]
-  | cons g gs ih =>
-    obtain ⟨tail, bound⟩ := ih (i + 1)
-    change (i :: WorkflowProgress.pageIDs (singlePages' gs (i + 1))).Pairwise (· < ·) ∧ _
-    constructor
-    · exact .cons bound tail
-    · intro j h
-      change j ∈ i :: WorkflowProgress.pageIDs (singlePages' gs (i + 1)) at h
-      rcases List.mem_cons.mp h with rfl | hj
-      · exact Nat.le_refl _
-      · exact Nat.le_trans (Nat.le_succ _) (bound j hj)
-
 theorem lift_nonTerminal_path {isJoint : Bool} {slots : List MemberSlot} {l : ProjectLedger}
     {b1 b2 : WorkflowProgress.Board} (p : WorkflowProgress.Path NonTerminalBoardStep b1 b2) :
     let mkCore (b : WorkflowProgress.Board) : FlowCore :=
@@ -739,22 +760,6 @@ theorem transfer_nonTerminal_path (gs : List WorkflowProgress.Goal)
     | some u =>
       simp [List.foldlM_cons, hx] at ok
       exact .cons (.transport e hx) (ih ok)
-
-theorem upload_prefix_nonTerminal (stored front suffix : List WorkflowProgress.UploadPage)
-    (fresh : Bool) (sorted : WorkflowProgress.Ordered (stored ++ front ++ suffix)) :
-    WorkflowProgress.Path NonTerminalBoardStep
-      (.uploading stored (front ++ suffix) fresh) (.uploading (stored ++ front) suffix fresh) := by
-  induction front generalizing stored with
-  | nil => simp; exact .nil _
-  | cons page rest ih =>
-    have ord : WorkflowProgress.Ordered (stored ++ [page]) := by
-      have app : (WorkflowProgress.pageIDs (stored ++ [page]) ++ WorkflowProgress.pageIDs (rest ++ suffix)).Pairwise (· < ·) := by
-        simpa [WorkflowProgress.Ordered, WorkflowProgress.pageIDs, List.append_assoc] using sorted
-      exact (List.pairwise_append.mp app).1
-    have ok := (RosterAssembly.append_page_iff stored.length stored.length
-      (stored.length + (page :: (rest ++ suffix)).length) (decide (WorkflowProgress.Ordered (stored ++ [page])))).mpr
-      ⟨rfl, by simp, decide_eq_true ord⟩
-    exact .cons (.storePart _ ok) (by simpa [List.append_assoc] using ih (stored ++ [page]) (by simpa [List.append_assoc] using sorted))
 
 theorem race_nonTerminal (es suffix : List InFlightPush.Event) :
     WorkflowProgress.Path NonTerminalBoardStep (.racing es) (.racing (es ++ suffix)) := by
@@ -899,13 +904,13 @@ theorem finish_replacement_from_consistent
         Bool.eq_false_iff.mpr (fun h => by have := ((hCons.doneSync 0 s0 rfl).1).mp h; rw [hCol0] at this; cases this)
       have hDp0 : execDpOf (mkCore false doneB) 0 s0 = ⟨0, 0, false, 0, 0, false, false, false, false, false⟩ := by
         cases isJoint <;> rfl
-      obtain ⟨cf0, hCf0Eq, hCf0Ex⟩ : ∃ cf0, s0.execAuth = some cf0 ∧
+      obtain ⟨cf0, hCf0Eq, hCf0Card, hCf0Ex⟩ : ∃ cf0, s0.execAuth = some cf0 ∧ cf0.taskID = s0.taskID ∧
           requireExecAuthor (execDpOf (mkCore false doneB) 0 s0) cf0.auth cf0.hasReceipt cf0.beforeDeadline := by
         have hEx0 := hExec 0 s0 rfl hg0
         rw [hDp0]; cases isJoint <;> simpa [SlotExecAuthorized, BoardExecAuthorized] using hEx0
       obtain ⟨lRec, pRec, hHasRec, hSeqR, _, hBCR, hOtherC, hTIdR, hNextR⟩ :=
         ensure_recorded_in_active_col (mkCore false doneB) [] [s1, s2] s0 l cf0 hg0
-          (hHolders s0 (by simp) hg0) hNotDone0 (by simp [hDp0, hNoGr0]) hCf0Eq hCf0Ex
+          (hHolders s0 (by simp) hg0) hNotDone0 (by simp [hDp0, hNoGr0]) hCf0Eq hCf0Card hCf0Ex
           (Or.inr hCol0) (hCons.slotCol 0 s0 rfl) (hCons.cardValid s0 (by simp))
       have hCV : (cardOrInit lRec s0.taskID).taskID = s0.taskID ∧
           0 < (cardOrInit lRec s0.taskID).next ∧ (cardOrInit lRec s0.taskID).next < uint64Limit := by
@@ -947,13 +952,13 @@ theorem finish_replacement_from_consistent
         simpa [cardOrInit, hC1] using hCons.cardValid s1 (by simp)
       have hDp1 : execDpOf (mkCore true false) 1 s1 = ⟨0, 0, false, 0, 0, false, false, false, false, false⟩ := by
         cases isJoint <;> rfl
-      obtain ⟨cf1, hCf1Eq, hCf1Ex⟩ : ∃ cf1, s1.execAuth = some cf1 ∧
+      obtain ⟨cf1, hCf1Eq, hCf1Card, hCf1Ex⟩ : ∃ cf1, s1.execAuth = some cf1 ∧ cf1.taskID = s1.taskID ∧
           requireExecAuthor (execDpOf (mkCore true false) 1 s1) cf1.auth cf1.hasReceipt cf1.beforeDeadline := by
         have hEx1 := hExec 1 s1 rfl hg1
         rw [hDp1]; cases isJoint <;> simpa [SlotExecAuthorized, BoardExecAuthorized] using hEx1
       obtain ⟨lRec, pRec, hHasRec, hSeqR, _, _, _, hTIdR, hNextR⟩ :=
         ensure_recorded_in_active_col (mkCore true false) [s0'] [s2] s1 l1 cf1 hg1
-          (hHolders s1 (by simp) hg1) hNotDone1 (by simp [hDp1, hNoGr1]) hCf1Eq hCf1Ex (Or.inr hCol1) hBC1Eq hCV1
+          (hHolders s1 (by simp) hg1) hNotDone1 (by simp [hDp1, hNoGr1]) hCf1Eq hCf1Card hCf1Ex (Or.inr hCol1) hBC1Eq hCV1
       have hCVR : (cardOrInit lRec s1.taskID).taskID = s1.taskID ∧
           0 < (cardOrInit lRec s1.taskID).next ∧ (cardOrInit lRec s1.taskID).next < uint64Limit :=
         ⟨hTIdR, hNextR ▸ hCV1.2.1, hNextR ▸ hCV1.2.2⟩

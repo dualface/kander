@@ -38,7 +38,7 @@ private theorem wrap_accepted_to_done_requires_complete
     (hIdx : bs.length = before.length)
     (hStep : UnifiedStep ⟨core, before ++ [sl] ++ after, l⟩
       ⟨withBoard core (.wrap (bs ++ [some .done] ++ as)), slots', l'⟩) :
-    ∃ cf lMid, sl.execAuth = some cf ∧
+    ∃ cf lMid, sl.execAuth = some cf ∧ cf.taskID = sl.taskID ∧
       requireExecAuthor (execDpOf core before.length sl) cf.auth cf.hasReceipt cf.beforeDeadline ∧
       stageDoneResidualsStep l sl.taskID sl.groupID sl.startedAfterActivation l.activation.isSome false sl.reviewDisps = some lMid := by
   rcases hStep with ⟨k, hStep⟩
@@ -90,7 +90,7 @@ private theorem wrap_accepted_to_done_requires_complete
   | .decideTriageLeader .. | .acceptProposalsHuman .. | .acceptProposalsLeader ..
   | .pruneArchived | .deleteExternalTarget .. =>
     exact absurd ((congrArg UnifiedState.core hU1).trans (congrArg UnifiedState.core hU2).symm) hDiff
-  | .completeWrapMember (bs := bsS) (before := beforeS) (sl := slS) cfS hCoreS hIdxS _ _ _ hEqS hExS _ hStage =>
+  | .completeWrapMember (bs := bsS) (before := beforeS) (sl := slS) cfS hCoreS hIdxS _ _ _ hEqS hCardS hExS _ hStage =>
     have hc1 : core = _ := congrArg UnifiedState.core hU1
     have hc2 : withBoard core _ = _ := congrArg UnifiedState.core hU2
     have hSlots : before ++ [sl] ++ after = _ := congrArg UnifiedState.slots hU1
@@ -110,7 +110,7 @@ private theorem wrap_accepted_to_done_requires_complete
     simp [← hIdxEq] at hAt; subst hAt
     dsimp only at hc1
     rw [← hc1, hIdxEq] at hExS
-    exact ⟨cfS, _, hEqS, hExS, hStage⟩
+    exact ⟨cfS, _, hEqS, hCardS, hExS, hStage⟩
 
 theorem missing_record_blocks_wrap_done_step
     (core : FlowCore) (bs as : List (Option WorkflowRecords.Wrap))
@@ -125,7 +125,7 @@ theorem missing_record_blocks_wrap_done_step
       ¬ UnifiedStep ⟨core, before ++ [sl] ++ after, l⟩
           ⟨withBoard core (.wrap (bs ++ [some .done] ++ as)), slots', l'⟩ := by
   intro slots' l' hStep
-  obtain ⟨_, _, _, _, hStage⟩ := wrap_accepted_to_done_requires_complete core bs as before after sl l slots' l' hCore hIdx hStep
+  obtain ⟨_, _, _, _, _, hStage⟩ := wrap_accepted_to_done_requires_complete core bs as before after sl l slots' l' hCore hIdx hStep
   rw [hAfter, hAct, done_gate_requires_record_when_active l sl.taskID sl.groupID sl.reviewDisps hUnrec] at hStage
   cases hStage
 
@@ -147,7 +147,7 @@ theorem wrapup_grant_requires_wrap_window
     have hS1 := congrArg UnifiedState.slots hU1
     have hS2 := congrArg UnifiedState.slots hU2
     have hE := eq_at_idx_of_diff hS1 hS2 hDiffSlot
-    obtain ⟨_, _, _, _, _, hF, _, hOp, _⟩ := (requireAuthorizeWrapUp_iff _ _ _ _).mp hAuthS
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, hF, _, hOp, _⟩ := (requireAuthorizeWrapUp_iff _ _ _ _ _).mp hAuthS
     have hW : wS = .prepared ∨ wS = .accepted := by
       cases wS with
       | waiting => have hb := hF.1; simp [wrapDpOf] at hb
@@ -336,7 +336,7 @@ private theorem fixed_core_ledger_change_requires_exec
     (hChanged : (l'.cards sl.taskID).map (fun c => (c.recorded, c.items)) ≠
                 (l.cards sl.taskID).map (fun c => (c.recorded, c.items)))
     (hStep : UnifiedStep ⟨core, slots, l⟩ ⟨core, slots, l'⟩) :
-    ∃ cf, sl.execAuth = some cf ∧
+    ∃ cf, sl.execAuth = some cf ∧ cf.taskID = sl.taskID ∧
       requireExecAuthor (execDpOf core i sl) cf.auth cf.hasReceipt cf.beforeDeadline := by
   rcases hStep with ⟨k, hStep⟩
   generalize hU1 : (⟨core, slots, l⟩ : UnifiedState) = u1 at hStep
@@ -344,11 +344,12 @@ private theorem fixed_core_ledger_change_requires_exec
   have hMatchSlot : ∀ (beforeS afterS : List MemberSlot) (slS : MemberSlot) (cfS : CallerExecFact),
       slots = beforeS ++ [slS] ++ afterS →
       slS.execAuth = some cfS →
+      cfS.taskID = slS.taskID →
       requireExecAuthor (execDpOf core beforeS.length slS) cfS.auth cfS.hasReceipt cfS.beforeDeadline →
       slS.taskID = sl.taskID →
-      ∃ cf, sl.execAuth = some cf ∧
+      ∃ cf, sl.execAuth = some cf ∧ cf.taskID = sl.taskID ∧
         requireExecAuthor (execDpOf core i sl) cf.auth cf.hasReceipt cf.beforeDeadline := by
-    intro beforeS afterS slS cfS hS hEqS hExS hSameID
+    intro beforeS afterS slS cfS hS hEqS hCardS hExS hSameID
     have hAtS : slots[beforeS.length]? = some slS := by rw [hS]; simp
     have hM1 : (slots.map MemberSlot.taskID)[beforeS.length]? = some sl.taskID := by
       rw [List.getElem?_map, hAtS, Option.map_some, hSameID]
@@ -357,7 +358,7 @@ private theorem fixed_core_ledger_change_requires_exec
     have hIdxEq : beforeS.length = i := nodup_getElem?_inj hUnique hM1 hM2
     subst hIdxEq
     rw [hAtS] at hAt; cases hAt
-    exact ⟨cfS, hEqS, hExS⟩
+    exact ⟨cfS, hEqS, hCardS, hExS⟩
   match hStep with
   | .stepNonTerminalBoard .. | .stepJointPreDelivery .. | .advanceIntakeMember ..
   | .archiveCancelledMember .. | .advanceWrapMember .. | .authorizeWrapUpGrant ..
@@ -368,21 +369,21 @@ private theorem fixed_core_ledger_change_requires_exec
     have hl1 := congrArg UnifiedState.ledger hU1; have hl2 := congrArg UnifiedState.ledger hU2
     dsimp only at hl1 hl2; rw [← hl1, prune_preserves_residual_ledger] at hl2
     exact absurd (by rw [hl2]) hChanged
-  | .recordOrdinary (before := beforeS) (after := afterS) (sl := slS) cfS _ _ _ _ _ _ _ _ hEqS hExS hRec =>
+  | .recordOrdinary (before := beforeS) (after := afterS) (sl := slS) cfS _ _ _ _ _ _ _ _ hEqS hCardS hExS hRec =>
     have hc1 : core = _ := congrArg UnifiedState.core hU1; subst hc1
     have hS1 : slots = _ := congrArg UnifiedState.slots hU1
     have hl1 : l = _ := congrArg UnifiedState.ledger hU1; subst hl1
     have hl2 : l' = _ := congrArg UnifiedState.ledger hU2; subst hl2
     by_cases hSame : slS.taskID = sl.taskID
-    · exact hMatchSlot beforeS afterS slS cfS hS1 hEqS hExS hSame
+    · exact hMatchSlot beforeS afterS slS cfS hS1 hEqS hCardS hExS hSame
     · exact absurd (by rw [recordResiduals_other_card hRec (Ne.symm hSame)]) hChanged
-  | .recordWrapUpGrant (before := beforeS) (after := afterS) (sl := slS) cfS _ _ _ _ _ _ _ _ hEqS hExS hRec =>
+  | .recordWrapUpGrant (before := beforeS) (after := afterS) (sl := slS) cfS _ _ _ _ _ _ _ _ hEqS hCardS hExS hRec =>
     have hc1 : core = _ := congrArg UnifiedState.core hU1; subst hc1
     have hS1 : slots = _ := congrArg UnifiedState.slots hU1
     have hl1 : l = _ := congrArg UnifiedState.ledger hU1; subst hl1
     have hl2 : l' = _ := congrArg UnifiedState.ledger hU2; subst hl2
     by_cases hSame : slS.taskID = sl.taskID
-    · exact hMatchSlot beforeS afterS slS cfS hS1 hEqS hExS hSame
+    · exact hMatchSlot beforeS afterS slS cfS hS1 hEqS hCardS hExS hSame
     · exact absurd (by rw [recordResiduals_other_card hRec (Ne.symm hSame)]) hChanged
   | .completeWrapMember (bs := bsS) _ hCoreS .. =>
     have hc1 := congrArg UnifiedState.core hU1
@@ -421,7 +422,7 @@ theorem nonaccepted_bound_blocks_residual_write
                 (l.cards sl.taskID).map (fun c => (c.recorded, c.items))) :
     ¬ UnifiedStep ⟨core, slots, l⟩ ⟨core, slots, l'⟩ := by
   intro hStep
-  obtain ⟨cf, _, hEx⟩ := fixed_core_ledger_change_requires_exec core slots l l' i sl hAt hUnique hChanged hStep
+  obtain ⟨cf, _, _, hEx⟩ := fixed_core_ledger_change_requires_exec core slots l l' i sl hAt hUnique hChanged hStep
   rcases (requireExecAuthor_iff _ _ _ _).mp hEx with ⟨hB, _, _⟩ | ⟨_, _, hP⟩
   · rw [hBound] at hB; cases hB
   · exact hNotAcc hP
@@ -471,14 +472,14 @@ old executor holding `oldEpoch` after `authorizeWrapUpGrant` increments
 theorem stale_epoch_blocks_exec_write (dp : Dispatch.Dp) (auth : ExecAuth)
     (hBound : dp.bound = true) (hStale : auth.epoch ≠ dp.epoch) :
     (∀ rec before, ¬ requireExecAuthor dp auth rec before) ∧
-    (∀ colIdx fact, ¬ requireAuthorizeWrapUp dp auth colIdx fact) := by
+    (∀ targetTaskID colIdx fact, ¬ requireAuthorizeWrapUp targetTaskID dp auth colIdx fact) := by
   constructor
   · intro rec before hEx
     rcases (requireExecAuthor_iff dp auth rec before).mp hEx with ⟨hB, _, _⟩ | ⟨hF, _, _⟩
     · rw [hBound] at hB; cases hB
     · exact hStale hF.2.2.2.2
-  · intro colIdx fact hAu
-    obtain ⟨_, _, _, _, _, hF, _⟩ := (requireAuthorizeWrapUp_iff dp auth colIdx fact).mp hAu
+  · intro targetTaskID colIdx fact hAu
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, hF, _⟩ := (requireAuthorizeWrapUp_iff targetTaskID dp auth colIdx fact).mp hAu
     exact hStale hF.2.2.2.2
 
 /-- Missing exit evidence (`fact.exit = none`), stale/expired/unbound exit
@@ -498,8 +499,8 @@ theorem missing_or_stale_exit_blocks_wrapup_grant
   intro t hStep
   cases hStep with
   | authorizeWrapUpGrant _ _ _ _ _ _ _ hAuthS =>
-    obtain ⟨ex, hExEq, _, _, _, _, _, _, _, hCas, hRoom, hNam, hCyc, hFr, hEv, hOut⟩ :=
-      (requireAuthorizeWrapUp_iff _ _ _ _).mp hAuthS
+    obtain ⟨_, _, _, ex, hExEq, _, _, _, _, _, _, _, _, _, _, hCas, hRoom, hNam, hCyc, hFr, hEv, hOut⟩ :=
+      (requireAuthorizeWrapUp_iff _ _ _ _ _).mp hAuthS
     rcases hBadEv with hNoEx | ⟨ex0, hEx0, hBadEx⟩ | hF | hF | hF | hF | hF
     · rw [hNoEx] at hExEq; cases hExEq
     · rw [hEx0] at hExEq; cases hExEq
@@ -515,9 +516,65 @@ theorem missing_or_stale_exit_blocks_wrapup_grant
     · rw [hF] at hCyc; cases hCyc
     · rw [hF] at hEv; cases hEv
 
-/-- When an `.accepted` wrap-up card cannot obtain valid execution authority
-(`execAuth = none`, `hasReceipt = false`, wrong round, or stale epoch), NO
-`UnifiedStep` can mutate its residual ledger OR transition it to `.done`. -/
+/-- Every `LabeledStep (.authorizeGrant auth fact)` that updates slot `i` (`sl`)
+must present a `fact`, exit observation `ex`, and `auth` ALL explicitly bound to
+`sl.taskID`, `sl.execRound`, and `sl.execEpoch` (PMQA-001). Thus an exit fact
+verified for card `T1` CANNOT authorize wrap-up grant on another card `T2` even
+when both share the exact same `(round, epoch)`. -/
+theorem wrapup_grant_requires_target_card_and_dispatch_binding
+    (core : FlowCore) (before after : List MemberSlot) (sl : MemberSlot) (l : ProjectLedger)
+    (auth : ExecAuth) (fact : WrapUpGrantFact)
+    (core' : FlowCore) (slots' : List MemberSlot) (l' : ProjectLedger)
+    (hStep : LabeledStep (.authorizeGrant auth fact) ⟨core, before ++ [sl] ++ after, l⟩ ⟨core', slots', l'⟩)
+    (hChanged : slots'[before.length]? ≠ some sl) :
+    fact.taskID = sl.taskID ∧ fact.round = sl.execRound ∧ fact.epoch = sl.execEpoch ∧
+    auth.round = sl.execRound ∧ auth.epoch = sl.execEpoch ∧
+    ∃ ex, fact.exit = some ex ∧
+      ex.taskID = sl.taskID ∧ ex.round = sl.execRound ∧ ex.epoch = sl.execEpoch := by
+  generalize hU1 : (⟨core, before ++ [sl] ++ after, l⟩ : UnifiedState) = u1 at hStep
+  generalize hU2 : (⟨core', slots', l'⟩ : UnifiedState) = u2 at hStep
+  match hStep with
+  | .authorizeWrapUpGrant (before := beforeS) (after := afterS) (sl := slS) (w := wS) _ _ _ _ _ _ _ hAuthS =>
+    have hS1 := congrArg UnifiedState.slots hU1
+    have hS2 := congrArg UnifiedState.slots hU2
+    dsimp only at hS1 hS2
+    have hIdxEq : beforeS.length = before.length := by
+      by_cases hEq : beforeS.length = before.length
+      · exact hEq
+      · exfalso
+        apply hChanged
+        rw [hS2]; simp only [replaceSlot]
+        have hSame : (beforeS ++ [{ slS with execEpoch := slS.execEpoch + 1, execAuth := none, wrapUpGrantActive := true }] ++ afterS)[before.length]? =
+            (beforeS ++ [slS] ++ afterS)[before.length]? := by
+          rw [List.append_assoc, List.append_assoc, List.singleton_append, List.singleton_append]
+          by_cases hLt : before.length < beforeS.length
+          · rw [List.getElem?_append_left hLt, List.getElem?_append_left hLt]
+          · have hGe : beforeS.length ≤ before.length := by omega
+            rw [List.getElem?_append_right hGe, List.getElem?_append_right hGe]
+            cases hSub : before.length - beforeS.length with
+            | zero => omega
+            | succ d => simp
+        rw [hSame, ← hS1]; simp
+    have hSlEq : slS = sl := by
+      have hAt := congrArg (fun xs => xs[before.length]?) hS1
+      simp [← hIdxEq] at hAt; exact hAt.symm
+    subst hSlEq
+    obtain ⟨hft, hfr, hfe, ex, hExEq, het, her, hee, _, _, _, hF, _, hOp, _⟩ :=
+      (requireAuthorizeWrapUp_iff _ _ _ _ _).mp hAuthS
+    have hW : wS = .prepared ∨ wS = .accepted := by
+      cases wS with
+      | waiting => have hb := hF.1; simp [wrapDpOf] at hb
+      | prepared => exact Or.inl rfl
+      | accepted => exact Or.inr rfl
+      | expired => simp [wrapDpOf, Dispatch.Open] at hOp
+      | done => have hb := hF.1; simp [wrapDpOf] at hb
+    rcases hW with rfl | rfl <;>
+      exact ⟨hft, hfr, hfe, hF.2.2.2.1, hF.2.2.2.2, ex, hExEq, het, her, hee⟩
+
+/-- When an `.accepted` wrap-up card cannot obtain valid card-bound execution
+authority (`execAuth = none`, wrong `taskID`, `hasReceipt = false`, wrong round,
+or stale epoch), NO `UnifiedStep` can mutate its residual ledger OR transition
+it to `.done`. -/
 theorem missing_or_invalid_exec_auth_blocks_wrap_actions
     (core : FlowCore) (bs as : List (Option WorkflowRecords.Wrap))
     (before after : List MemberSlot) (sl : MemberSlot) (l : ProjectLedger)
@@ -527,7 +584,8 @@ theorem missing_or_invalid_exec_auth_blocks_wrap_actions
     (hUnique : ((before ++ [sl] ++ after).map MemberSlot.taskID).Nodup)
     (hBadAuth : sl.execAuth = none ∨
       ∃ cf, sl.execAuth = some cf ∧
-        (cf.hasReceipt = false ∨ cf.auth.round ≠ sl.execRound ∨ cf.auth.epoch ≠ sl.execEpoch)) :
+        (cf.taskID ≠ sl.taskID ∨ cf.hasReceipt = false ∨
+         cf.auth.round ≠ sl.execRound ∨ cf.auth.epoch ≠ sl.execEpoch)) :
     (∀ l',
       (l'.cards sl.taskID).map (fun c => (c.recorded, c.items)) ≠
       (l.cards sl.taskID).map (fun c => (c.recorded, c.items)) →
@@ -535,9 +593,9 @@ theorem missing_or_invalid_exec_auth_blocks_wrap_actions
     (∀ slots' l',
       ¬ UnifiedStep ⟨core, before ++ [sl] ++ after, l⟩
           ⟨withBoard core (.wrap (bs ++ [some .done] ++ as)), slots', l'⟩) := by
-  have hRefuseExec : ∀ cf, sl.execAuth = some cf →
+  have hRefuseExec : ∀ cf, sl.execAuth = some cf → cf.taskID = sl.taskID →
       ¬ requireExecAuthor (execDpOf core before.length sl) cf.auth cf.hasReceipt cf.beforeDeadline := by
-    intro cf hEq hEx
+    intro cf hEq hCard hEx
     have hDp : execDpOf core before.length sl = wrapDpOf .accepted sl := by
       rcases hCore with rfl | rfl <;> simp [execDpOf, ← hIdx]
     rw [hDp, requireExecAuthor_iff] at hEx
@@ -546,20 +604,21 @@ theorem missing_or_invalid_exec_auth_blocks_wrap_actions
     · rcases hBadAuth with hNone | ⟨cf0, hEq0, hFail⟩
       · rw [hNone] at hEq; cases hEq
       · rw [hEq0] at hEq; cases hEq
-        rcases hFail with hNR | hWR | hWE
+        rcases hFail with hWT | hNR | hWR | hWE
+        · exact hWT hCard
         · rw [hNR] at hR; cases hR
         · exact hWR hF.2.2.2.1
         · exact hWE hF.2.2.2.2
   constructor
   · intro l' hChanged hStep
-    obtain ⟨cf, hEq, hEx⟩ :=
+    obtain ⟨cf, hEq, hCard, hEx⟩ :=
       fixed_core_ledger_change_requires_exec core (before ++ [sl] ++ after) l l' before.length sl
         (by simp) hUnique hChanged hStep
-    exact hRefuseExec cf hEq hEx
+    exact hRefuseExec cf hEq hCard hEx
   · intro slots' l' hStep
-    obtain ⟨cf, _, hEq, hEx, _⟩ :=
+    obtain ⟨cf, _, hEq, hCard, hEx, _⟩ :=
       wrap_accepted_to_done_requires_complete core bs as before after sl l slots' l' hCore hIdx hStep
-    exact hRefuseExec cf hEq hEx
+    exact hRefuseExec cf hEq hCard hEx
 
 /-! ## Card-bound withdrawal authorization refusal (PMQA-001) -/
 
@@ -840,9 +899,9 @@ theorem agent_only_step_preserves_decision_view {k : StepKind} {s t : UnifiedSta
   | archiveCancelledMember | advanceWrapMember | authorizeWrapUpGrant
   | deleteExternalTarget => rfl
   | pruneArchived => simp [decisionView, prune_preserves_residual_ledger]
-  | recordOrdinary _ _ _ _ _ _ _ _ _ _ _ hRec => exact recordResiduals_preserves_decision hRec tid itemID hEx
-  | recordWrapUpGrant _ _ _ _ _ _ _ _ _ _ _ hRec => exact recordResiduals_preserves_decision hRec tid itemID hEx
-  | completeWrapMember _ _ _ _ _ _ _ _ _ hStage => exact stageDone_preserves_decision hStage tid itemID hEx
+  | recordOrdinary _ _ _ _ _ _ _ _ _ _ _ _ hRec => exact recordResiduals_preserves_decision hRec tid itemID hEx
+  | recordWrapUpGrant _ _ _ _ _ _ _ _ _ _ _ _ hRec => exact recordResiduals_preserves_decision hRec tid itemID hEx
+  | completeWrapMember _ _ _ _ _ _ _ _ _ _ hStage => exact stageDone_preserves_decision hStage tid itemID hEx
   | completeReplacement0 _ _ _ _ _ hStage => exact stageDone_preserves_decision hStage tid itemID hEx
   | completeReplacement1 _ _ _ _ _ hStage => exact stageDone_preserves_decision hStage tid itemID hEx
   | proposeTriage author entries hTr =>

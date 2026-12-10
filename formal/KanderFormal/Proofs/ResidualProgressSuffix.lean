@@ -10,6 +10,47 @@ namespace KanderFormal.Proofs.ResidualProgressSuffix
 open KanderFormal ResidualLedger ResidualEffective CompletionEvidence ResidualLedgerModel
 open WorkflowProgress WorkflowRecords JointReviewProgress ResidualProgress ResidualProgressWrap
 
+private def singlePages' : List WorkflowProgress.Goal → Nat → List WorkflowProgress.UploadPage
+  | [], _ => []
+  | g :: gs, i => ⟨[(⟨i, 1, 1⟩, g)], [], by change RosterAssembly.partOK 1 0 = true; decide⟩ :: singlePages' gs (i + 1)
+
+private theorem single_goals' (gs : List WorkflowProgress.Goal) (i : Nat) :
+    WorkflowProgress.pageGoals (singlePages' gs i) = gs := by
+  induction gs generalizing i with
+  | nil => rfl
+  | cons g gs ih => simpa [singlePages', WorkflowProgress.pageGoals] using congrArg (g :: ·) (ih (i + 1))
+
+private theorem single_order' (gs : List WorkflowProgress.Goal) (i : Nat) :
+    WorkflowProgress.Ordered (singlePages' gs i) ∧ ∀ j ∈ WorkflowProgress.pageIDs (singlePages' gs i), i ≤ j := by
+  induction gs generalizing i with
+  | nil => simp [singlePages', WorkflowProgress.Ordered, WorkflowProgress.pageIDs]
+  | cons g gs ih =>
+    obtain ⟨tail, bound⟩ := ih (i + 1)
+    change (i :: WorkflowProgress.pageIDs (singlePages' gs (i + 1))).Pairwise (· < ·) ∧ _
+    constructor
+    · exact .cons bound tail
+    · intro j h
+      change j ∈ i :: WorkflowProgress.pageIDs (singlePages' gs (i + 1)) at h
+      rcases List.mem_cons.mp h with rfl | hj
+      · exact Nat.le_refl _
+      · exact Nat.le_trans (Nat.le_succ _) (bound j hj)
+
+private theorem upload_prefix_nonTerminal (stored front suffix : List WorkflowProgress.UploadPage)
+    (fresh : Bool) (sorted : WorkflowProgress.Ordered (stored ++ front ++ suffix)) :
+    WorkflowProgress.Path NonTerminalBoardStep
+      (.uploading stored (front ++ suffix) fresh) (.uploading (stored ++ front) suffix fresh) := by
+  induction front generalizing stored with
+  | nil => simp; exact .nil _
+  | cons page rest ih =>
+    have ord : WorkflowProgress.Ordered (stored ++ [page]) := by
+      have app : (WorkflowProgress.pageIDs (stored ++ [page]) ++ WorkflowProgress.pageIDs (rest ++ suffix)).Pairwise (· < ·) := by
+        simpa [WorkflowProgress.Ordered, WorkflowProgress.pageIDs, List.append_assoc] using sorted
+      exact (List.pairwise_append.mp app).1
+    have ok := (RosterAssembly.append_page_iff stored.length stored.length
+      (stored.length + (page :: (rest ++ suffix)).length) (decide (WorkflowProgress.Ordered (stored ++ [page])))).mpr
+      ⟨rfl, by simp, decide_eq_true ord⟩
+    exact .cons (.storePart _ ok) (by simpa [List.append_assoc] using ih (stored ++ [page]) (by simpa [List.append_assoc] using sorted))
+
 /-! ## Atomic `.intake` member completion -/
 
 private theorem finish_intake_members
@@ -636,7 +677,7 @@ theorem finish_board_from_consistent
         | some sl0 =>
           simp only [h0, Option.map_some, Option.some.injEq] at hEqG hEqId hEqEr
           have he0 := hExec i sl0 h0 (hEqG.symm.trans hDel)
-          simpa [SlotExecAuthorized, BoardExecAuthorized, hEqId, hEqEr] using he0
+          simpa [SlotExecAuthorized, BoardExecAuthorized, PreparedOrGrantAuthorized, nextWrapSlot, wrapDpOf, hEqId, hEqEr] using he0
       have hFinSeq : l1.seq + (finSlots.map fun sl => sl.reviewDisps.length).sum < uint64Limit := by
         have hMapEq : finSlots.map (fun sl => sl.reviewDisps.length) = slots.map (fun sl => sl.reviewDisps.length) := by
           have := congrArg (List.map List.length) hFD; simpa [List.map_map, Function.comp_def] using this

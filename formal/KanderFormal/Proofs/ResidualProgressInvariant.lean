@@ -514,7 +514,7 @@ theorem consistent_step {k : StepKind} {s t : UnifiedState}
       fun ⟨_, hc⟩ => by rcases hCore with rfl | rfl <;> (try exact ⟨_, rfl⟩); cases hc⟩
   | .authorizeWrapUpGrant (core := core) (bs := bs) (as := as) (before := before) (after := after)
       (sl := sl) (w := w) _ _ hCore hIdx hGoal hHolder hNotDone hAuth =>
-    obtain ⟨_, _, _, _, _, hF, _, hOp, _⟩ := (requireAuthorizeWrapUp_iff _ _ _ _).mp hAuth
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, hF, _, hOp, _⟩ := (requireAuthorizeWrapUp_iff _ _ _ _ _).mp hAuth
     have hWOpen : w = .prepared ∨ w = .accepted := by
       cases w with
       | waiting => have hb := hF.1; simp [wrapDpOf] at hb
@@ -597,7 +597,7 @@ theorem consistent_step {k : StepKind} {s t : UnifiedState}
             exact hOld.2.2.1)
     }, by simp [replaceSlot], by simp [replaceSlot], by simp [replaceSlot],
       fun ⟨_, hc⟩ => by rcases hCore with rfl | rfl <;> (try exact ⟨_, rfl⟩); cases hc⟩
-  | .recordOrdinary (sl := sl) _ _ _ _ _ _ _ _ _ _ _ hRec | .recordWrapUpGrant (sl := sl) _ _ _ _ _ _ _ _ _ _ _ hRec =>
+  | .recordOrdinary (sl := sl) _ _ _ _ _ _ _ _ _ _ _ _ hRec | .recordWrapUpGrant (sl := sl) _ _ _ _ _ _ _ _ _ _ _ _ hRec =>
     obtain ⟨hBC, hOtherC, hVSl⟩ := recordResidualsStep_preserves_meta hRec (hCons.cardValid sl (by simp))
     refine ⟨{
       goalsMatch := hCons.goalsMatch
@@ -613,7 +613,7 @@ theorem consistent_step {k : StepKind} {s t : UnifiedState}
       execSync := hCons.execSync
       grantSync := hCons.grantSync
     }, rfl, rfl, rfl, fun h => h⟩
-  | .completeWrapMember (core := core) (bs := bs) (as := as) (before := before) (after := after) (sl := sl) _ hCore hIdx hGoal _ _ _ _ _ hStage =>
+  | .completeWrapMember (core := core) (bs := bs) (as := as) (before := before) (after := after) (sl := sl) _ hCore hIdx hGoal _ _ _ _ _ _ hStage =>
     obtain ⟨hBC, hOtherC, hVSl⟩ := stageDone_preserves_meta hStage (hCons.cardValid sl (by simp))
     have hListAt : ∀ i, (bs ++ [some .done] ++ as)[i]? =
         if i = before.length then some (some .done) else (bs ++ [some .accepted] ++ as)[i]? := by
