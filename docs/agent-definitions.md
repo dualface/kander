@@ -79,7 +79,7 @@ When a terminal reports a session file path instead of a raw session ID, `sessio
 
 ## Wrapper Script Contract (`KANDER_*`)
 
-Agent launches and helper commands (`session.allocate.command` and `session.discovery.command`, including binaries referenced via `{def_dir}/...`) are invoked directly with no shell. Kander passes environment variables and argument placeholders strictly by consumer:
+Direct launches (`foreground`/`console`) and helper commands (`session.allocate.command` and `session.discovery.command`, including binaries referenced via `{def_dir}/...`) are invoked directly via the process API argv array with no shell. Container-terminal launches (`herdr`, `herdr-core`, `tmux`, `tmux-session`, `luvus`, `dsh`, or custom terminal definitions) render the validated argv and environment into a single pane command line (POSIX `env` + quoted argv on Unix; PowerShell `$env:` assignments + `&` invocation on Windows) for the terminal backend's `run_command` operation. Kander passes environment variables and argument placeholders strictly by consumer:
 
 ### Main Agent Launch (`start` / `resume`)
 

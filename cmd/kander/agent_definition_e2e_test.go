@@ -88,7 +88,11 @@ func runMux(args []string) {
 		_ = os.WriteFile(filepath.Join(dir, "command"), []byte("fakeagent"), 0o600)
 		var cmd *exec.Cmd
 		if runtime.GOOS == "windows" {
-			cmd = exec.Command("cmd.exe", "/d", "/s", "/c", args[2])
+			ps := "powershell.exe"
+			if _, err := exec.LookPath(ps); err != nil {
+				ps = "pwsh.exe"
+			}
+			cmd = exec.Command(ps, "-NoProfile", "-NonInteractive", "-Command", args[2])
 		} else {
 			cmd = exec.Command("sh", "-c", args[2])
 		}
