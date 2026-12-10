@@ -1,5 +1,6 @@
 {
   "board.residual_corrupt": "The residual ledger file {{.V0}} is damaged.",
+  "board.residual_counter_overflow": "The residual ledger counter {{.V0}} reached its uint64 ceiling.",
   "board.residual_card_state": "Card {{.V0}} is in {{.V1}}. A completion record is written only while the card is in working or review.",
   "board.residual_none_with_items": "A completion record takes either items or --none, not both.",
   "board.residual_items_required": "The completion record holds no item. Use --none to record that the card has no unresolved items.",

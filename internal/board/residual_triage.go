@@ -11,46 +11,42 @@ var residualLabelPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // ValidResidualAuthorKind reports whether kind is a triage author kind.
 func ValidResidualAuthorKind(kind string) bool {
-	return kind == ResidualAuthorAgent || kind == ResidualAuthorHuman || kind == ResidualAuthorLeader
+	return admitResidualTriageAuthorKind(false, kind) == nil
 }
 
-// residualAuthor validates the author and the decision reference of a batch:
-// a leader record needs a decision reference, the other kinds take none.
-func residualAuthor(kind, author, decision string) (string, string, error) {
-	if !ValidResidualAuthorKind(kind) {
-		return "", "", kanbanError("board.residual_author_kind_invalid", kind)
+// residualAuthor validates the author and the decision reference of a batch
+// through the residualledger kernel: a leader record needs a decision
+// reference, the other kinds take none, and acceptMode refuses agent records.
+func residualAuthorFor(acceptMode bool, kind, author, decision string) (string, string, error) {
+	if err := admitResidualTriageAuthorKind(acceptMode, kind); err != nil {
+		return "", "", err
 	}
 	author, err := personField("author", author)
 	if err != nil {
 		return "", "", err
 	}
-	if author == "" {
-		return "", "", kanbanError("board.residual_author_required")
-	}
+	decisionNonblank := strings.TrimSpace(decision) != ""
+	decisionValid := false
+	cleanDecision := ""
 	if kind == ResidualAuthorLeader {
-		if decision, err = residualText("decision", decision, maxResidualField, true); err != nil {
-			return "", "", kanbanError("board.residual_decision_required")
-		}
-		return author, decision, nil
+		cleanDecision, err = residualText("decision", decision, maxResidualField, true)
+		decisionValid = err == nil
 	}
-	if strings.TrimSpace(decision) != "" {
-		return "", "", kanbanError("board.residual_decision_unexpected", kind)
+	if err := admitResidualTriageAuthor(acceptMode, kind, author != "", decisionValid, decisionNonblank); err != nil {
+		return "", "", err
 	}
-	return author, "", nil
+	return author, cleanDecision, nil
 }
 
 // TriageResiduals appends one batch of triage records of one author kind. The
 // whole batch is refused when one record breaks a rule; nothing is written then.
 func (tx *Transaction) TriageResiduals(kind string, entries []ResidualTriageInput, author, decision string, now time.Time) ([]ResidualTriage, error) {
-	author, decision, err := residualAuthor(kind, author, decision)
+	author, decision, err := residualAuthorFor(false, kind, author, decision)
 	if err != nil {
 		return nil, err
 	}
-	if len(entries) == 0 {
-		return nil, kanbanError("board.residual_triage_empty")
-	}
-	if len(entries) > maxResidualTriage {
-		return nil, kanbanError("board.residual_triage_too_many", maxResidualTriage)
+	if err := admitResidualTriageBatch(len(entries)); err != nil {
+		return nil, err
 	}
 	l := newResidualLedger(tx)
 	type checked struct {
@@ -67,6 +63,9 @@ func (tx *Transaction) TriageResiduals(kind string, entries []ResidualTriageInpu
 			return nil, err
 		}
 		batch = append(batch, checked{in: in, card: c})
+	}
+	if err := l.checkSeqRoom(len(batch)); err != nil {
+		return nil, err
 	}
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	out := make([]ResidualTriage, 0, len(batch))
@@ -88,10 +87,7 @@ func (tx *Transaction) TriageResiduals(kind string, entries []ResidualTriageInpu
 // reference and reason. Categories and Task of the filter narrow the items;
 // the other filter fields are ignored.
 func (tx *Transaction) AcceptResidualProposals(kind string, filter ResidualFilter, author, decision string, now time.Time) ([]ResidualTriage, error) {
-	if kind == ResidualAuthorAgent {
-		return nil, kanbanError("board.residual_author_kind_invalid", kind)
-	}
-	author, decision, err := residualAuthor(kind, author, decision)
+	author, decision, err := residualAuthorFor(true, kind, author, decision)
 	if err != nil {
 		return nil, err
 	}
@@ -103,8 +99,12 @@ func (tx *Transaction) AcceptResidualProposals(kind string, filter ResidualFilte
 	if err != nil {
 		return nil, err
 	}
-	stamp := now.UTC().Format(time.RFC3339Nano)
-	out := []ResidualTriage{}
+	type plannedAccept struct {
+		card     *residualCard
+		itemID   string
+		proposal *ResidualTriage
+	}
+	planned := []plannedAccept{}
 	for _, id := range tasks {
 		c, found, err := l.existing(id)
 		if err != nil {
@@ -114,11 +114,8 @@ func (tx *Transaction) AcceptResidualProposals(kind string, filter ResidualFilte
 			continue
 		}
 		for _, item := range c.Items {
-			if item.Superseded || len(filter.Categories) > 0 && !slices.Contains(filter.Categories, item.Category) {
-				continue
-			}
 			_, _, proposal := effectiveResidual(item, c.Triage)
-			if proposal == nil {
+			if !selectResidualAcceptItem(filter.Categories, item, proposal != nil) {
 				continue
 			}
 			// A proposal was valid when it was written, but its reference may
@@ -128,47 +125,59 @@ func (tx *Transaction) AcceptResidualProposals(kind string, filter ResidualFilte
 			if _, err := l.validateTriage(ResidualTriageInput{ItemID: item.ItemID, State: proposal.State, Ref: proposal.Ref, Reason: proposal.Reason, Evidence: proposal.Evidence}); err != nil {
 				return nil, err
 			}
-			r, err := l.appendTriage(c, ResidualTriage{
-				ItemID: item.ItemID, State: proposal.State, Ref: proposal.Ref, Reason: proposal.Reason, Evidence: proposal.Evidence,
-				Author: author, AuthorKind: kind, Decision: decision, AcceptedFrom: proposal.RecordID, RecordedAt: stamp,
-			})
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, r)
+			planned = append(planned, plannedAccept{card: c, itemID: item.ItemID, proposal: proposal})
 		}
+	}
+	if err := l.checkSeqRoom(len(planned)); err != nil {
+		return nil, err
+	}
+	stamp := now.UTC().Format(time.RFC3339Nano)
+	out := make([]ResidualTriage, 0, len(planned))
+	for _, p := range planned {
+		r, err := l.appendTriage(p.card, ResidualTriage{
+			ItemID: p.itemID, State: p.proposal.State, Ref: p.proposal.Ref, Reason: p.proposal.Reason, Evidence: p.proposal.Evidence,
+			Author: author, AuthorKind: kind, Decision: decision, AcceptedFrom: p.proposal.RecordID, RecordedAt: stamp,
+		})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
 	}
 	return out, l.flush()
 }
 
 // liveItem returns the card file of an item that exists and was not replaced.
 func (l *residualLedger) liveItem(itemID string) (*residualCard, error) {
-	task, ok := residualTaskOf(itemID)
-	if !ok {
-		return nil, kanbanError("board.residual_item_unknown", itemID)
-	}
-	c, found, err := l.existing(task)
-	if err != nil {
-		return nil, err
-	}
-	if !found {
-		return nil, kanbanError("board.residual_item_unknown", itemID)
-	}
-	for _, item := range c.Items {
-		if item.ItemID == itemID {
-			if item.Superseded {
-				return nil, kanbanError("board.residual_item_superseded", itemID)
+	task, syntaxOK := residualTaskOf(itemID)
+	var c *residualCard
+	var cardFound, itemFound, superseded bool
+	if syntaxOK {
+		var err error
+		c, cardFound, err = l.existing(task)
+		if err != nil {
+			return nil, err
+		}
+		if cardFound {
+			for _, item := range c.Items {
+				if item.ItemID == itemID {
+					itemFound = true
+					superseded = item.Superseded
+					break
+				}
 			}
-			return c, nil
 		}
 	}
-	return nil, kanbanError("board.residual_item_unknown", itemID)
+	if err := admitResidualLiveItem(itemID, syntaxOK, cardFound, itemFound, superseded); err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
-// validateTriage checks one record against the rules of its state.
+// validateTriage checks one record against the rules of its state through the
+// residualledger kernel.
 func (l *residualLedger) validateTriage(in ResidualTriageInput) (ResidualTriageInput, error) {
-	if !slices.Contains(residualStates, in.State) {
-		return in, kanbanError("board.residual_state_invalid", in.State, strings.Join(residualStates, ", "))
+	if err := admitResidualTriageState(in.State); err != nil {
+		return in, err
 	}
 	var err error
 	if in.Reason, err = residualText("reason", in.Reason, maxResidualField, false); err != nil {
@@ -177,37 +186,26 @@ func (l *residualLedger) validateTriage(in ResidualTriageInput) (ResidualTriageI
 	if in.Evidence, err = residualText("evidence", in.Evidence, maxResidualField, false); err != nil {
 		return in, err
 	}
-	refInvalid := func() (ResidualTriageInput, error) {
-		return in, kanbanError("board.residual_ref_invalid", in.ItemID, in.State, in.Ref)
-	}
+	var refCardExists, refDupLive, refLabelValid bool
 	switch in.State {
 	case "covered", "carded":
-		id, err := NormalizeTaskID(in.Ref)
-		if err != nil || id != in.Ref {
-			return refInvalid()
-		}
-		b, _ := scanTargetsOnce(l.tx.root, []string{id})
-		if _, err := Locate(b, id); err != nil {
-			return refInvalid()
+		if id, err := NormalizeTaskID(in.Ref); err == nil && id == in.Ref {
+			b, _ := scanTargetsOnce(l.tx.root, []string{id})
+			if _, err := Locate(b, id); err == nil {
+				refCardExists = true
+			}
 		}
 	case "duplicate":
-		if in.Ref == in.ItemID {
-			return refInvalid()
-		}
-		if _, err := l.liveItem(in.Ref); err != nil {
-			return refInvalid()
+		if in.Ref != in.ItemID {
+			if _, err := l.liveItem(in.Ref); err == nil {
+				refDupLive = true
+			}
 		}
 	case "batched":
-		if len(in.Ref) > maxResidualLabel || !residualLabelPattern.MatchString(in.Ref) {
-			return refInvalid()
-		}
-	default:
-		if in.Ref != "" {
-			return refInvalid()
-		}
-		if in.State == "no-action" && strings.TrimSpace(in.Reason) == "" {
-			return in, kanbanError("board.residual_reason_required", in.ItemID)
-		}
+		refLabelValid = len(in.Ref) <= maxResidualLabel && residualLabelPattern.MatchString(in.Ref)
+	}
+	if err := admitResidualTriageRecord(in, refCardExists, refDupLive, refLabelValid); err != nil {
+		return in, err
 	}
 	return in, nil
 }
@@ -244,58 +242,37 @@ func (l *residualLedger) taskIDs(task string) ([]string, error) {
 }
 
 func validateResidualCategories(categories []string) error {
-	known := ResidualCategories()
 	for _, c := range categories {
-		if !slices.Contains(known, c) {
-			return kanbanError("board.residual_category_invalid", c, strings.Join(known, ", "))
+		if err := admitResidualAnyCategory(c); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
 func validateResidualFilter(f ResidualFilter) error {
-	switch f.State {
-	case "", ResidualStateOpen, "decided", "all":
-	default:
-		return kanbanError("board.residual_filter_invalid", "state", f.State)
-	}
-	switch f.Source {
-	case "", ResidualSourceRecord, ResidualSourceReview:
-	default:
-		return kanbanError("board.residual_filter_invalid", "source", f.Source)
-	}
+	taskValid := true
 	if f.Task != "" {
-		if id, err := NormalizeTaskID(f.Task); err != nil || id != f.Task {
-			return kanbanError("board.residual_filter_invalid", "task", f.Task)
+		id, err := NormalizeTaskID(f.Task)
+		taskValid = err == nil && id == f.Task
+	}
+	groupValid := f.Group == "" || taskGroupRe.MatchString(f.Group)
+	categoriesValid := true
+	badCategory := ""
+	for _, c := range f.Categories {
+		if admitResidualAnyCategory(c) != nil {
+			categoriesValid = false
+			badCategory = c
+			break
 		}
 	}
-	if f.Group != "" && !taskGroupRe.MatchString(f.Group) {
-		return kanbanError("board.residual_filter_invalid", "group", f.Group)
-	}
-	return validateResidualCategories(f.Categories)
+	return admitResidualListFilter(f, taskValid, groupValid, categoriesValid, badCategory)
 }
 
-// residualSelected applies a listing filter to one item.
+// residualSelected applies a listing filter to one item via the residualledger
+// kernel.
 func residualSelected(f ResidualFilter, item ResidualItem, state string) bool {
-	switch {
-	case item.Superseded:
-		return false
-	case f.Task != "" && item.TaskID != f.Task, f.Group != "" && item.GroupID != f.Group:
-		return false
-	case f.Source != "" && item.Source.Kind != f.Source:
-		return false
-	case len(f.Categories) > 0 && !slices.Contains(f.Categories, item.Category):
-		return false
-	case item.Category == ResidualCategoryReviewDeferred && !f.IncludeDeferred && !slices.Contains(f.Categories, ResidualCategoryReviewDeferred):
-		return false
-	}
-	switch f.State {
-	case "", ResidualStateOpen:
-		return state == ResidualStateOpen
-	case "decided":
-		return state != ResidualStateOpen
-	}
-	return true
+	return selectResidualListItem(f, item, state)
 }
 
 // ListResiduals returns the items a filter selects, ordered by card and write

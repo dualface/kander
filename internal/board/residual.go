@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/dualface/kander/v2/internal/statemachine/residualeffective"
 )
 
 // ResidualControlGroup holds the residual ledger of a project: the unresolved
@@ -85,7 +87,17 @@ func NewResidualActivation() ResidualActivation {
 // Valid reports whether a stored activation has this schema and a stamp in the
 // STARTED_AT format.
 func (a ResidualActivation) Valid() bool {
-	return a.Schema == residualSchema && validResidualStamp(a.ActivatedAt)
+	return a.HasCurrentSchema() && a.HasValidStamp()
+}
+
+// HasCurrentSchema reports whether a stored activation uses the current schema.
+func (a ResidualActivation) HasCurrentSchema() bool {
+	return a.Schema == residualSchema
+}
+
+// HasValidStamp reports whether a stored activation carries a valid STARTED_AT stamp.
+func (a ResidualActivation) HasValidStamp() bool {
+	return validResidualStamp(a.ActivatedAt)
 }
 
 // ResidualSource says where an item came from: a completion record, or the
@@ -283,8 +295,8 @@ func (l *residualLedger) card(id string) (*residualCard, error) {
 	}
 	if !found {
 		c = &residualCard{Schema: residualSchema, TaskID: id, Next: 1, Items: []ResidualItem{}, Triage: []ResidualTriage{}}
-	} else if c.Schema != residualSchema || c.TaskID != id || c.Next == 0 {
-		return nil, kanbanError("board.residual_corrupt", residualCardName(id))
+	} else if err := checkResidualCardHeader(c, id); err != nil {
+		return nil, err
 	}
 	l.cards[id] = c
 	return c, nil
@@ -300,30 +312,71 @@ func (l *residualLedger) existing(id string) (*residualCard, bool, error) {
 	if err != nil || !found {
 		return nil, false, err
 	}
-	if c.Schema != residualSchema || c.TaskID != id || c.Next == 0 {
-		return nil, false, kanbanError("board.residual_corrupt", residualCardName(id))
+	if err := checkResidualCardHeader(c, id); err != nil {
+		return nil, false, err
 	}
 	l.cards[id] = c
 	return c, true, nil
 }
 
-func (l *residualLedger) nextSeq() (uint64, error) {
+func (l *residualLedger) loadSeq() (*residualSeq, error) {
 	if l.seq == nil {
-		l.seq = &residualSeq{Schema: residualSchema}
-		if _, err := readResidualJSON(l.tx, residualSeqName, l.seq); err != nil {
-			return 0, err
+		seq := &residualSeq{Schema: residualSchema}
+		found, err := readResidualJSON(l.tx, residualSeqName, seq)
+		if err != nil {
+			return nil, err
 		}
+		if err := checkResidualLedgerSchema(found, seq.Schema, residualSeqName); err != nil {
+			return nil, err
+		}
+		l.seq = seq
 	}
-	l.seq.Seq++
-	return l.seq.Seq, nil
+	return l.seq, nil
+}
+
+func (l *residualLedger) checkSeqRoom(count int) error {
+	if count == 0 {
+		return nil
+	}
+	seq, err := l.loadSeq()
+	if err != nil {
+		return err
+	}
+	return checkResidualCounterRoom(seq.Seq, count, residualSeqName)
+}
+
+func (l *residualLedger) nextSeq() (uint64, error) {
+	seq, err := l.loadSeq()
+	if err != nil {
+		return 0, err
+	}
+	if err := checkResidualCounter(seq.Seq, residualSeqName); err != nil {
+		return 0, err
+	}
+	seq.Seq++
+	return seq.Seq, nil
+}
+
+func nextCardItem(c *residualCard) (string, error) {
+	if err := checkResidualCounter(c.Next, residualCardName(c.TaskID)); err != nil {
+		return "", err
+	}
+	id := residualItemID(c.TaskID, c.Next)
+	c.Next++
+	return id, nil
 }
 
 func (l *residualLedger) indexed() (*residualIndex, error) {
 	if l.index == nil {
-		l.index = &residualIndex{Schema: residualSchema, Tasks: []string{}}
-		if _, err := readResidualJSON(l.tx, residualIndexName, l.index); err != nil {
+		index := &residualIndex{Schema: residualSchema, Tasks: []string{}}
+		found, err := readResidualJSON(l.tx, residualIndexName, index)
+		if err != nil {
 			return nil, err
 		}
+		if err := checkResidualLedgerSchema(found, index.Schema, residualIndexName); err != nil {
+			return nil, err
+		}
+		l.index = index
 	}
 	return l.index, nil
 }
@@ -387,8 +440,8 @@ func residualText(field, value string, limit int, required bool) (string, error)
 }
 
 func validateResidualInput(in ResidualInput) (ResidualInput, error) {
-	if !slices.Contains(residualRecordCategories, in.Category) {
-		return in, kanbanError("board.residual_category_invalid", in.Category, strings.Join(residualRecordCategories, ", "))
+	if err := admitResidualRecordCategory(in.Category); err != nil {
+		return in, err
 	}
 	var err error
 	if in.Text, err = residualText("text", in.Text, maxResidualText, true); err != nil {
@@ -406,32 +459,19 @@ func validateResidualInput(in ResidualInput) (ResidualInput, error) {
 }
 
 // effectiveResidual computes the effective state, the latest decision, and the
-// pending proposal of an item from the card's triage records.
+// pending proposal of an item from the card's triage records via the
+// residualeffective kernel.
 func effectiveResidual(item ResidualItem, triage []ResidualTriage) (state string, decision, proposal *ResidualTriage) {
-	state = ResidualStateOpen
-	var latestProposal *ResidualTriage
-	for i := range triage {
-		r := &triage[i]
-		if r.ItemID != item.ItemID {
-			continue
-		}
-		if r.AuthorKind == ResidualAuthorAgent {
-			if latestProposal == nil || r.Seq > latestProposal.Seq {
-				latestProposal = r
-			}
-			continue
-		}
-		if decision == nil || r.Seq > decision.Seq {
-			decision = r
-		}
+	st, dec, latestProposal := projectResidualEffective(item.ItemID, triage)
+	fallback := ResidualStateOpen
+	if dec != nil {
+		fallback = dec.State
 	}
-	if decision != nil {
-		state = decision.State
-	}
-	if latestProposal != nil && (decision == nil || latestProposal.Seq > decision.Seq) {
+	state = residualEffectiveStateString(residualeffective.EffectiveState(st, residualEffectiveParams), fallback)
+	if residualeffective.ProposalPending(st, residualEffectiveParams) {
 		proposal = latestProposal
 	}
-	return state, cloneTriage(decision), cloneTriage(proposal)
+	return state, cloneTriage(dec), cloneTriage(proposal)
 }
 
 func cloneTriage(r *ResidualTriage) *ResidualTriage {

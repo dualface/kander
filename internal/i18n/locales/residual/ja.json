@@ -1,5 +1,6 @@
 {
   "board.residual_corrupt": "残課題台帳のファイル {{.V0}} が破損しています。",
+  "board.residual_counter_overflow": "残課題台帳のカウンタ {{.V0}} が uint64 上限に達しました。",
   "board.residual_card_state": "カード {{.V0}} は {{.V1}} にあります。完了記録はカードが working または review にあるときだけ書けます。",
   "board.residual_none_with_items": "完了記録には項目か --none のどちらか一方だけを指定します。",
   "board.residual_items_required": "完了記録に項目がありません。カードに残課題がないときは --none で記録してください。",

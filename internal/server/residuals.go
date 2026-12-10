@@ -6,11 +6,11 @@ import (
 	"net/url"
 	"path/filepath"
 	"strconv"
-	"strings"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/statemachine/residualledger"
 )
 
 const residualsRoute = "/api/v1/projects/{project}/residuals"
@@ -29,14 +29,15 @@ func (p *project) openResidualActivation() error {
 	if err != nil {
 		return err
 	}
-	if found && !a.Valid() {
-		return errors.New(config.Text("server.residual_activation_damaged", residualActivationFile, p.info.Name))
-	}
-	if !found {
+	switch decideResidualActivation(found, a) {
+	case residualledger.ActivationActionWriteOnce:
 		a = board.NewResidualActivation()
 		if err := writeJSON(p.root, residualActivationFile, a); err != nil {
 			return err
 		}
+	case residualledger.ActivationActionKeepExisting:
+	default:
+		return errors.New(config.Text("server.residual_activation_damaged", residualActivationFile, p.info.Name))
 	}
 	p.residualActivation = a.ActivatedAt
 	return nil
@@ -110,14 +111,7 @@ func (s *Server) registerResidualRoutes(mux *routeTable, task string) {
 // records do: the host's caller when an attribution hook is configured, the
 // client's value otherwise. A hooked caller with a blank name is refused.
 func residualActor(r *http.Request, client string) (string, error) {
-	actor, err := attribution(r, client)
-	if err != nil {
-		return "", err
-	}
-	if _, hooked := r.Context().Value(attributionKey{}).(callerAttribution); hooked && strings.TrimSpace(actor) == "" {
-		return "", apiError(api.CodeAttributionRequired, config.Text("remote.error_attribution_required"))
-	}
-	return actor, nil
+	return decideResidualActor(r, client)
 }
 
 func parseResidualFilter(q url.Values) (board.ResidualFilter, error) {

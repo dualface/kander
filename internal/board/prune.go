@@ -612,7 +612,7 @@ func planPrune(root string, report *PruneReport, keep map[string]bool) (*prunePl
 	}
 	for _, name := range dirNames(root, control(root, "groups"), warn) {
 		// Reserved control groups share the task-group spelling.
-		if !taskGroupRe.MatchString(name) || strings.HasPrefix(name, "00000000-") {
+		if !residualPruneGroupEligible(name) {
 			continue
 		}
 		var v struct {
