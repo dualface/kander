@@ -138,24 +138,27 @@ inductive JointState where
   | schedule
       (plan : Plan) (completed : List Slot) (remaining : List Action)
       (source : SealWindow) (cycle : Nat → String)
+      (pubDeliveries : Nat → Option PublishedDeliveryRecord)
       (rows : List SourceRow) (pages : List DeliveryUploadPage)
   | sealed
       (plan : Plan) (completed : List Slot) (sealedState : State)
       (source : SealWindow) (cycle : Nat → String)
+      (pubDeliveries : Nat → Option PublishedDeliveryRecord)
       (rows : List SourceRow) (pages : List DeliveryUploadPage)
       (pendingReclaims : List CycleChange)
   | pagedUpload
       (plan : Plan) (completed : List Slot) (sealedState : State)
       (source : SealWindow) (cycle : Nat → String)
+      (pubDeliveries : Nat → Option PublishedDeliveryRecord)
       (rows : List SourceRow) (uploadReq : UploadRequest) (liveCoord : UploadActor)
       (stored remaining : List DeliveryUploadPage) (fresh : Bool)
   | delivery (board : WorkflowProgress.Board)
 
 def goals : JointState → List Goal
   | .rework _ _ _ _ _ _ _ _ _ _ rows _ _ => rows.map SourceRow.goal
-  | .schedule _ _ _ _ _ rows _ => rows.map SourceRow.goal
-  | .sealed _ _ _ _ _ rows _ _ => rows.map SourceRow.goal
-  | .pagedUpload _ _ _ _ _ rows _ _ _ _ _ => rows.map SourceRow.goal
+  | .schedule _ _ _ _ _ _ rows _ => rows.map SourceRow.goal
+  | .sealed _ _ _ _ _ _ rows _ _ => rows.map SourceRow.goal
+  | .pagedUpload _ _ _ _ _ _ rows _ _ _ _ _ => rows.map SourceRow.goal
   | .delivery b => WorkflowProgress.goals b
 
 def outcomes : JointState → Option (List Goal)
@@ -307,6 +310,15 @@ def reassembleRequest (header : UploadHeader) (actor : UploadActor)
     stored.flatMap (fun p => p.members.map fun m => (m.version, m.deliveryCommit)),
     stored.flatMap (fun p => p.edges)⟩
 
+/-- Every uploaded member entry whose card has a recorded
+`PublishedDeliveryRecord` must carry that record's `deliveryCommit` and
+`generation`. -/
+def publishedPagesMatch (pubDeliveries : Nat → Option PublishedDeliveryRecord)
+    (pages : List DeliveryUploadPage) : Prop :=
+  ∀ p ∈ pages, ∀ m ∈ p.members, ∀ rec,
+    pubDeliveries m.version.id = some rec →
+    m.deliveryCommit = rec.deliveryCommit ∧ m.version.generation = rec.generation
+
 /-- One unified transition relation covering rework (copy publication,
 dispositions, target advances, mid-rework member reclaim updating member
 versions, CAS + exact-set rebind advancing plan revision, incremental runs
@@ -440,17 +452,17 @@ inductive JointStep : JointState → JointState → Prop
           vr.ledger = ledger active.board r.id ∧ vr.readable = true ∧
           runConclusionReady (ledger active.board r.id) r origCommit false = true) :
       JointStep (.rework plan completed (Action.close e :: rest) active origs copies chain source cycle execs rows pages [])
-                (.schedule plan completed (Action.close e :: rest) source cycle rows pages)
+                (.schedule plan completed (Action.close e :: rest) source cycle execs.publishedDelivery rows pages)
   | stepBatch
       (a : Action) (rest : List Action)
       (ok : a.apply source.excluded plan completed = some (a.after plan completed.length).state) :
-      JointStep (.schedule plan completed (a :: rest) source cycle rows pages)
-                (.schedule (a.after plan completed.length) (a.slot :: completed) rest source cycle rows pages)
+      JointStep (.schedule plan completed (a :: rest) source cycle pubDeliveries rows pages)
+                (.schedule (a.after plan completed.length) (a.slot :: completed) rest source cycle pubDeliveries rows pages)
   | sealPlan
       (sealedState : State)
       (ok : finishSeal plan (recordedWindow source completed.reverse cycle) = some sealedState) :
-      JointStep (.schedule plan completed [] source cycle rows pages)
-                (.sealed plan completed sealedState source cycle rows pages [])
+      JointStep (.schedule plan completed [] source cycle pubDeliveries rows pages)
+                (.sealed plan completed sealedState source cycle pubDeliveries rows pages [])
   | reclaimMember
       (change : CycleChange)
       (can : change.authority.canReclaim = true)
@@ -461,19 +473,19 @@ inductive JointStep : JointState → JointState → Prop
       (allClosed : ∀ i < plan.count,
         ((recordedWindow source completed.reverse cycle).member change.member).has i = true →
         plan.closed[i]? = some true) :
-      JointStep (.sealed plan completed sealedState source cycle rows pages pendingReclaims)
+      JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows pages pendingReclaims)
                 (.sealed plan completed sealedState source
                   (updateCycle cycle change.member change.newCycle)
-                  rows pages (pendingReclaims ++ [change]))
+                  pubDeliveries rows pages (pendingReclaims ++ [change]))
   | rebindCycles
       (proposed : List (Nat × String))
       (nonempty : pendingReclaims ≠ [])
       (ok : planRebind plan sealedState true (decide (proposed = expectedRebindMap pendingReclaims)) true =
         some sealedState) :
-      JointStep (.sealed plan completed sealedState source cycle rows pages pendingReclaims)
+      JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows pages pendingReclaims)
                 (.sealed plan completed sealedState
                   (rebindMembers source pendingReclaims)
-                  cycle rows pages [])
+                  cycle pubDeliveries rows pages [])
   | appendCycleBatch
       (member : Nat) (nextAction : Action) (nextState : State) (roles : Nat → Bool)
       (listed : member ∈ source.memberIDs)
@@ -483,7 +495,7 @@ inductive JointStep : JointState → JointState → Prop
       (named : member ∈ nextAction.slot.batch.members)
       (ok : planAppendCycle plan sealedState (ReviewObligation.cycMissing (source.member member)) =
         some nextState) :
-      JointStep (.sealed plan completed sealedState source cycle rows pages [])
+      JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows pages [])
                 (.schedule
                   {plan with
                     count := plan.count + 1
@@ -491,55 +503,58 @@ inductive JointStep : JointState → JointState → Prop
                     touched := plan.touched.set plan.count false ++ [false]}
                   completed [nextAction]
                   (addBatchMembers source nextAction.slot.batch.members roles)
-                  cycle rows pages)
+                  cycle pubDeliveries rows pages)
   | reserveDirect
       (o : ReviewedDelivery.Observation)
       (small : WorkflowProgress.fits (rows.map SourceRow.goal))
+      (publishedOK : publishedPagesMatch pubDeliveries pages)
       (reserved : ReviewedDelivery.reserve plan sealedState
         (recordedWindow source completed.reverse cycle) o completed.reverse rows =
         GroupPushRecovery.record .reserved)
       (live : 0 < (rows.map SourceRow.goal).count .deliver) :
-      JointStep (.sealed plan completed sealedState source cycle rows pages [])
+      JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows pages [])
                 (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start))
   | startPagedUpload
       (header : UploadHeader) (actor : UploadActor)
       (large : ¬ WorkflowProgress.fits (rows.map SourceRow.goal))
       (sorted : DeliveryOrdered pages)
+      (publishedOK : publishedPagesMatch pubDeliveries pages)
       (bound : pages.flatMap (fun p => p.members.map fun m => (m.version, m.goal)) =
         rows.map fun r => (r.version, r.goal))
       (live : 0 < (rows.map SourceRow.goal).count .deliver) :
-      JointStep (.sealed plan completed sealedState source cycle rows pages [])
-                (.pagedUpload plan completed sealedState source cycle rows
+      JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows pages [])
+                (.pagedUpload plan completed sealedState source cycle pubDeliveries rows
                   (reassembleRequest header actor pages) actor [] pages true)
   | storeUploadPart
       (index : Nat) (page : DeliveryUploadPage) (rest : List DeliveryUploadPage)
       (ok : RosterAssembly.appendPage index stored.length
         (stored.length + (page :: rest).length) (decide (DeliveryOrdered (stored ++ [page]))) = true) :
-      JointStep (.pagedUpload plan completed sealedState source cycle rows uReq liveCoord stored (page :: rest) fresh)
-                (.pagedUpload plan completed sealedState source cycle rows uReq liveCoord (stored ++ [page]) rest fresh)
+      JointStep (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq liveCoord stored (page :: rest) fresh)
+                (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq liveCoord (stored ++ [page]) rest fresh)
   | repeatUploadPart
       (index : Nat) (page : DeliveryUploadPage)
       (ok : RosterAssembly.repeatPage stored index page = true) :
-      JointStep (.pagedUpload plan completed sealedState source cycle rows uReq liveCoord stored rest fresh)
-                (.pagedUpload plan completed sealedState source cycle rows uReq liveCoord stored rest fresh)
+      JointStep (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq liveCoord stored rest fresh)
+                (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq liveCoord stored rest fresh)
   | expireUpload :
-      JointStep (.pagedUpload plan completed sealedState source cycle rows uReq liveCoord stored rest true)
-                (.pagedUpload plan completed sealedState source cycle rows uReq liveCoord stored rest false)
+      JointStep (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq liveCoord stored rest true)
+                (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq liveCoord stored rest false)
   | refreshUpload
       (current : List RosterAssembly.VersionedMember) (target revision generation : Bool)
       (ok : RosterAssembly.refresh true target revision generation
         (RosterAssembly.sameMembers ((stored ++ rest).flatMap (fun p => p.members.map DeliveredMember.version)) current) = true) :
-      JointStep (.pagedUpload plan completed sealedState source cycle rows uReq liveCoord stored rest false)
-                (.pagedUpload plan completed sealedState source cycle rows uReq liveCoord stored rest true)
+      JointStep (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq liveCoord stored rest false)
+                (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq liveCoord stored rest true)
   | handoffCoordinator
       (nextCoord : UploadActor) :
-      JointStep (.pagedUpload plan completed sealedState source cycle rows uReq liveCoord stored rest fresh)
-                (.pagedUpload plan completed sealedState source cycle rows uReq nextCoord stored rest fresh)
+      JointStep (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq liveCoord stored rest fresh)
+                (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq nextCoord stored rest fresh)
   | claimPagedUpload
       (o : ReviewedDelivery.Observation) (header : UploadHeader) (reqActor : UploadActor)
       (commitOK : header.commit = o.target)
       (leaseOK : reqActor = liveCoord)
       (ticket : RosterAssembly.freshClaim fresh = true)
+      (publishedOK : publishedPagesMatch pubDeliveries stored)
       (snapshotOK : RosterAssembly.acceptsSnapshot true (!stored.isEmpty) true
         (decide (reassembleRequest header reqActor stored = uReq))
         (decide (reqActor = uReq.actor))
@@ -548,7 +563,7 @@ inductive JointStep : JointState → JointState → Prop
         (recordedWindow source completed.reverse cycle) o completed.reverse rows =
         GroupPushRecovery.record .reserved)
       (live : 0 < (rows.map SourceRow.goal).count .deliver) :
-      JointStep (.pagedUpload plan completed sealedState source cycle rows uReq liveCoord stored [] fresh)
+      JointStep (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq liveCoord stored [] fresh)
                 (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start))
   | deliverStep
       (ok : WorkflowProgress.Step true b b') :
@@ -584,14 +599,15 @@ theorem deliver_intent_cannot_borrow_archive {s t : JointState} {i : Nat}
 /-! ## Lifting sub-paths into the unified `JointStep` relation -/
 
 theorem lift_schedule (source : SealWindow) (cycle : Nat → String)
+    (pubDeliveries : Nat → Option PublishedDeliveryRecord)
     (rows : List SourceRow) (pages : List DeliveryUploadPage)
     {p final : Plan} {rs : List Slot} {es : List Action}
     (steps : ReviewBatchSchedule.Steps source.excluded p rs es final) :
     Path JointStep
-      (.schedule p rs es source cycle rows pages)
-      (.schedule final (order rs es).reverse [] source cycle rows pages) := by
+      (.schedule p rs es source cycle pubDeliveries rows pages)
+      (.schedule final (order rs es).reverse [] source cycle pubDeliveries rows pages) := by
   induction steps with
-  | stop => simpa [order] using Path.nil (r := JointStep) (.schedule _ _ [] source cycle rows pages)
+  | stop => simpa [order] using Path.nil (r := JointStep) (.schedule _ _ [] source cycle pubDeliveries rows pages)
   | cons run _ ih =>
     exact .cons (.stepBatch _ _ run) (by simpa [order, List.append_assoc] using ih)
 
@@ -650,12 +666,13 @@ private theorem delivery_ordered_prefix (ps rest : List DeliveryUploadPage) (h :
   exact (List.pairwise_append.mp append).1
 
 theorem send_upload_pages (plan : Plan) (completed : List Slot) (sealedState : State)
-    (source : SealWindow) (cycle : Nat → String) (rows : List SourceRow)
+    (source : SealWindow) (cycle : Nat → String)
+    (pubDeliveries : Nat → Option PublishedDeliveryRecord) (rows : List SourceRow)
     (uReq : UploadRequest) (liveCoord : UploadActor) (fresh : Bool)
     (stored rest : List DeliveryUploadPage) (sorted : DeliveryOrdered (stored ++ rest)) :
     Path JointStep
-      (.pagedUpload plan completed sealedState source cycle rows uReq liveCoord stored rest fresh)
-      (.pagedUpload plan completed sealedState source cycle rows uReq liveCoord (stored ++ rest) [] fresh) := by
+      (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq liveCoord stored rest fresh)
+      (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq liveCoord (stored ++ rest) [] fresh) := by
   induction rest generalizing stored with
   | nil => simp; exact .nil _
   | cons page tail ih =>
@@ -669,6 +686,7 @@ theorem send_upload_pages (plan : Plan) (completed : List Slot) (sealedState : S
 private theorem sealed_to_delivery
     (plan : Plan) (completed : List Slot) (sealedState : State)
     (source : SealWindow) (cycle : Nat → String)
+    (pubDeliveries : Nat → Option PublishedDeliveryRecord)
     (rows : List SourceRow) (pages : List DeliveryUploadPage)
     (o : ReviewedDelivery.Observation) (header : UploadHeader) (actor : UploadActor)
     (headerCommit : header.commit = o.target)
@@ -676,14 +694,15 @@ private theorem sealed_to_delivery
       (recordedWindow source completed.reverse cycle) o completed.reverse rows =
       GroupPushRecovery.record .reserved)
     (live : 0 < (rows.map SourceRow.goal).count .deliver)
+    (publishedOK : publishedPagesMatch pubDeliveries pages)
     (frozen : pages.flatMap (fun page => page.members.map fun m => (m.version, m.goal)) =
       rows.map fun r => (r.version, r.goal))
     (ordered : DeliveryOrdered pages) :
-    ∃ t, Path JointStep (.sealed plan completed sealedState source cycle rows pages []) t ∧
+    ∃ t, Path JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows pages []) t ∧
       outcomes t = some (rows.map SourceRow.goal) := by
   obtain ⟨term, delivPath, termOut⟩ := WorkflowProgress.transfer_can_finish (rows.map SourceRow.goal)
   by_cases hFits : WorkflowProgress.fits (rows.map SourceRow.goal)
-  · exact ⟨.delivery term, .cons (.reserveDirect o hFits reserved live) (lift_delivery delivPath), termOut⟩
+  · exact ⟨.delivery term, .cons (.reserveDirect o hFits publishedOK reserved live) (lift_delivery delivPath), termOut⟩
   · have hVersions : pages.flatMap (fun p => p.members.map DeliveredMember.version) = rows.map SourceRow.version := by
       have h := congrArg (List.map Prod.fst) frozen
       simpa [List.map_flatMap, List.map_map, Function.comp_def] using h
@@ -701,23 +720,24 @@ private theorem sealed_to_delivery
         (pages.flatMap (fun p => p.members.map DeliveredMember.version)) (rows.map SourceRow.version) = true := by
       simp [RosterAssembly.acceptsSnapshot, RosterAssembly.complete_claim, nonempty, sameRoster, uReq, reassembleRequest]
     have ticket : RosterAssembly.freshClaim true = true := by decide
-    have pStart : JointStep (.sealed plan completed sealedState source cycle rows pages [])
-        (.pagedUpload plan completed sealedState source cycle rows uReq actor [] pages true) :=
-      .startPagedUpload header actor hFits ordered frozen live
+    have pStart : JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows pages [])
+        (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq actor [] pages true) :=
+      .startPagedUpload header actor hFits ordered publishedOK frozen live
     have pSend : Path JointStep
-        (.pagedUpload plan completed sealedState source cycle rows uReq actor [] pages true)
-        (.pagedUpload plan completed sealedState source cycle rows uReq actor pages [] true) :=
-      send_upload_pages plan completed sealedState source cycle rows uReq actor true [] pages (by simpa using ordered)
+        (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq actor [] pages true)
+        (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq actor pages [] true) :=
+      send_upload_pages plan completed sealedState source cycle pubDeliveries rows uReq actor true [] pages (by simpa using ordered)
     have pClaim : JointStep
-        (.pagedUpload plan completed sealedState source cycle rows uReq actor pages [] true)
+        (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq actor pages [] true)
         (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start)) :=
-      .claimPagedUpload o header actor headerCommit rfl ticket snapOK reserved live
+      .claimPagedUpload o header actor headerCommit rfl ticket publishedOK snapOK reserved live
     exact ⟨.delivery term, .cons pStart (pSend.append (.cons pClaim (lift_delivery delivPath))), termOut⟩
 
 /-! ## Unified progress theorems -/
 
 theorem schedule_prefix_can_finish
     (source : SealWindow) (cycle : Nat → String)
+    (pubDeliveries : Nat → Option PublishedDeliveryRecord)
     (history : ReviewBatchSchedule.History source.excluded rs)
     (inputs : ReviewBatchSchedule.Inputs source.excluded rs es)
     (p : Plan) (count : p.count = rs.length + es.length) (nonempty : 0 < p.count)
@@ -735,10 +755,11 @@ theorem schedule_prefix_can_finish
     (withdrawn : ∀ r ∈ rows, ∀ c, r.member = .inl c → source.excluded r.version.id = true)
     (members : ∀ r ∈ rows, ∀ d, r.member = .inr d → Standing p.count (recordedWindow source (order rs es) cycle) r d)
     (live : 0 < (rows.map SourceRow.goal).count .deliver)
+    (publishedOK : publishedPagesMatch pubDeliveries pages)
     (frozen : pages.flatMap (fun page => page.members.map fun m => (m.version, m.goal)) =
       rows.map fun r => (r.version, r.goal))
     (ordered : DeliveryOrdered pages) :
-    ∃ t, Path JointStep (.schedule p rs es source cycle rows pages) t ∧
+    ∃ t, Path JointStep (.schedule p rs es source cycle pubDeliveries rows pages) t ∧
       outcomes t = some (rows.map SourceRow.goal) := by
   have hStripFrozen : (pages.map stripDeliveryCommit).flatMap (fun page => page.members) =
       rows.map fun r => (r.version, r.goal) := by
@@ -750,15 +771,15 @@ theorem schedule_prefix_can_finish
     ReviewedDelivery.finish source cycle history inputs p count nonempty slots representable
       debts ready rows (pages.map stripDeliveryCommit) o target roster versions withdrawn members live
       hStripFrozen hStripOrd
-  have p1 : Path JointStep (.schedule p rs es source cycle rows pages)
-      (.schedule final (order rs es).reverse [] source cycle rows pages) :=
-    lift_schedule source cycle rows pages schedSteps
+  have p1 : Path JointStep (.schedule p rs es source cycle pubDeliveries rows pages)
+      (.schedule final (order rs es).reverse [] source cycle pubDeliveries rows pages) :=
+    lift_schedule source cycle pubDeliveries rows pages schedSteps
   have revEq : (order rs es).reverse.reverse = order rs es := List.reverse_reverse _
-  have p2 : JointStep (.schedule final (order rs es).reverse [] source cycle rows pages)
-      (.sealed final (order rs es).reverse sealedState source cycle rows pages []) :=
+  have p2 : JointStep (.schedule final (order rs es).reverse [] source cycle pubDeliveries rows pages)
+      (.sealed final (order rs es).reverse sealedState source cycle pubDeliveries rows pages []) :=
     .sealPlan sealedState (by simpa [revEq] using sealedOK)
-  obtain ⟨term, p3, out⟩ := sealed_to_delivery final (order rs es).reverse sealedState source cycle
-    rows pages o header actor headerCommit (by simpa [revEq] using reservedOK) live frozen ordered
+  obtain ⟨term, p3, out⟩ := sealed_to_delivery final (order rs es).reverse sealedState source cycle pubDeliveries
+    rows pages o header actor headerCommit (by simpa [revEq] using reservedOK) live publishedOK frozen ordered
   exact ⟨term, p1.append (.cons p2 p3), out⟩
 
 theorem rework_prefix_can_finish
@@ -838,6 +859,7 @@ theorem rework_prefix_can_finish
     (memberStanding : ∀ r ∈ rows, ∀ d, r.member = .inr d →
       Standing p.count (recordedWindow source (order rs (Action.close e :: rest)) cycle) r d)
     (live : 0 < (rows.map SourceRow.goal).count .deliver)
+    (publishedOK : publishedPagesMatch execs.publishedDelivery pages)
     (frozen : pages.flatMap (fun page => page.members.map fun m => (m.version, m.goal)) =
       rows.map fun r => (r.version, r.goal))
     (ordered : DeliveryOrdered pages) :
@@ -901,11 +923,11 @@ theorem rework_prefix_can_finish
   have pFinish : JointStep
       (.rework p rs (Action.close e :: rest) withFollowup finalOrigs (saveCopies copies followupAssign.id nextTable)
         (followup :: headNode :: olderNodes) source cycle execs rows pages [])
-      (.schedule p rs (Action.close e :: rest) source cycle rows pages) :=
+      (.schedule p rs (Action.close e :: rest) source cycle execs.publishedDelivery rows pages) :=
     .finishRework e rest basis (entryTarget.trans headEq.symm) (entryRev.trans revEq.symm) reqConcl allLedgers
-  obtain ⟨term, pSched, out⟩ := schedule_prefix_can_finish source cycle history inputs p count nonempty
+  obtain ⟨term, pSched, out⟩ := schedule_prefix_can_finish source cycle execs.publishedDelivery history inputs p count nonempty
     slots representable debts ready rows pages o header actor headerCommit target roster versions
-    withdrawn memberStanding live frozen ordered
+    withdrawn memberStanding live publishedOK frozen ordered
   exact ⟨term, pRework.append (.cons pFollowup (.cons pFinish pSched)), out⟩
 
 def audited := [

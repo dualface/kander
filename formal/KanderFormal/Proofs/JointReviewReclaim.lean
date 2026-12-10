@@ -101,38 +101,42 @@ theorem stale_plan_revision_refuses_rebind (p : Plan) (s : State) (exact : Bool)
   planRebind_refuses_false p s _ exact (Or.inl (decide_eq_false stale))
 
 theorem launcherless_active_cannot_reclaim (plan : Plan) (completed : List Slot) (sealedState : State)
-    (source : SealWindow) (cycle : Nat → String) (rows : List SourceRow) (pages : List DeliveryUploadPage)
+    (source : SealWindow) (cycle : Nat → String)
+    (pubDeliveries : Nat → Option PublishedDeliveryRecord)
+    (rows : List SourceRow) (pages : List DeliveryUploadPage)
     (pending : List CycleChange) (cycle' : Nat → String) (change : CycleChange)
     (launcherless : change.authority = .launcherlessActive) :
-    ¬ JointStep (.sealed plan completed sealedState source cycle rows pages pending)
-                (.sealed plan completed sealedState source cycle' rows pages (pending ++ [change])) := by
+    ¬ JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows pages pending)
+                (.sealed plan completed sealedState source cycle' pubDeliveries rows pages (pending ++ [change])) := by
   intro h
-  generalize hTarget : JointState.sealed plan completed sealedState source cycle' rows pages (pending ++ [change]) = dst at h
+  generalize hTarget : JointState.sealed plan completed sealedState source cycle' pubDeliveries rows pages (pending ++ [change]) = dst at h
   cases h with
   | reclaimMember c can _ _ _ _ _ =>
-    injection hTarget with _ _ _ _ _ _ _ hList
+    injection hTarget with _ _ _ _ _ _ _ _ hList
     have hLast : change = c := by have := congrArg List.getLast? hList; simpa using this
     subst hLast; rw [launcherless] at can; simp [ExecutionAuthority.canReclaim] at can
   | rebindCycles =>
-    injection hTarget with _ _ _ _ _ _ _ hList
+    injection hTarget with _ _ _ _ _ _ _ _ hList
     exact List.append_ne_nil_of_right_ne_nil _ (List.cons_ne_nil change []) hList
   | _ => cases hTarget
 
 theorem unstopped_launcher_cannot_reclaim (plan : Plan) (completed : List Slot) (sealedState : State)
-    (source : SealWindow) (cycle : Nat → String) (rows : List SourceRow) (pages : List DeliveryUploadPage)
+    (source : SealWindow) (cycle : Nat → String)
+    (pubDeliveries : Nat → Option PublishedDeliveryRecord)
+    (rows : List SourceRow) (pages : List DeliveryUploadPage)
     (pending : List CycleChange) (cycle' : Nat → String) (change : CycleChange)
     (running : change.authority = .launcherBacked false) :
-    ¬ JointStep (.sealed plan completed sealedState source cycle rows pages pending)
-                (.sealed plan completed sealedState source cycle' rows pages (pending ++ [change])) := by
+    ¬ JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows pages pending)
+                (.sealed plan completed sealedState source cycle' pubDeliveries rows pages (pending ++ [change])) := by
   intro h
-  generalize hTarget : JointState.sealed plan completed sealedState source cycle' rows pages (pending ++ [change]) = dst at h
+  generalize hTarget : JointState.sealed plan completed sealedState source cycle' pubDeliveries rows pages (pending ++ [change]) = dst at h
   cases h with
   | reclaimMember c can _ _ _ _ _ =>
-    injection hTarget with _ _ _ _ _ _ _ hList
+    injection hTarget with _ _ _ _ _ _ _ _ hList
     have hLast : change = c := by have := congrArg List.getLast? hList; simpa using this
     subst hLast; rw [running] at can; simp [ExecutionAuthority.canReclaim] at can
   | rebindCycles =>
-    injection hTarget with _ _ _ _ _ _ _ hList
+    injection hTarget with _ _ _ _ _ _ _ _ hList
     exact List.append_ne_nil_of_right_ne_nil _ (List.cons_ne_nil change []) hList
   | _ => cases hTarget
 
@@ -147,7 +151,7 @@ theorem required_role_old_run_cannot_finish_rework
     (old : ReviewConclusion.Node) (hOld : old ∈ rs)
     (pickedOld : e.view.selected role = old.id) :
     ¬ JointStep (.rework plan completed (Action.close e :: rest) active origs copies (tip :: rs) source cycle execs rows pages [])
-                (.schedule plan completed (Action.close e :: rest) source cycle rows pages) := by
+                (.schedule plan completed (Action.close e :: rest) source cycle execs.publishedDelivery rows pages) := by
   intro h
   cases h with
   | finishRework _ _ basis _ _ reqConcl _ =>
@@ -167,7 +171,7 @@ theorem unrebound_reclaim_blocks_finish_rework
     (rows : List SourceRow) (pages : List DeliveryUploadPage)
     (pending : List CycleChange) (nonempty : pending ≠ []) :
     ¬ JointStep (.rework plan completed (Action.close e :: rest) active origs copies chain source cycle execs rows pages pending)
-                (.schedule plan completed (Action.close e :: rest) source cycle rows pages) := by
+                (.schedule plan completed (Action.close e :: rest) source cycle execs.publishedDelivery rows pages) := by
   intro h; cases h; exact nonempty rfl
 
 theorem stale_entry_target_cannot_finish_rework
@@ -178,7 +182,7 @@ theorem stale_entry_target_cannot_finish_rework
     (rows : List SourceRow) (pages : List DeliveryUploadPage)
     (mismatch : e.batch.target ≠ active.head) :
     ¬ JointStep (.rework plan completed (Action.close e :: rest) active origs copies chain source cycle execs rows pages [])
-                (.schedule plan completed (Action.close e :: rest) source cycle rows pages) := by
+                (.schedule plan completed (Action.close e :: rest) source cycle execs.publishedDelivery rows pages) := by
   intro h
   cases h with
   | finishRework _ _ _ targetMatch _ _ _ => exact mismatch targetMatch
@@ -193,7 +197,7 @@ theorem unsettled_disposition_cannot_finish_rework
     (unsettled : ∀ origID origCommit, origs r.id = some (origID, origCommit) →
       runConclusionReady (ledger active.board r.id) r origCommit false = false) :
     ¬ JointStep (.rework plan completed (Action.close e :: rest) active origs copies chain source cycle execs rows pages [])
-                (.schedule plan completed (Action.close e :: rest) source cycle rows pages) := by
+                (.schedule plan completed (Action.close e :: rest) source cycle execs.publishedDelivery rows pages) := by
   intro h
   cases h with
   | finishRework _ _ _ _ _ _ ledgersBound =>
@@ -217,7 +221,7 @@ theorem equal_fix_on_intermediate_run_cannot_finish_rework
     (hLatest : ReviewReworkProgress.latest (ledger active.board r.id) k = some rec)
     (hFixed : rec.status = .fixed) (hEqualFix : rec.evidence.fixCommit = commitX) :
     ¬ JointStep (.rework plan completed (Action.close e :: rest) active origs copies chain source cycle execs rows pages [])
-                (.schedule plan completed (Action.close e :: rest) source cycle rows pages) := by
+                (.schedule plan completed (Action.close e :: rest) source cycle execs.publishedDelivery rows pages) := by
   apply unsettled_disposition_cannot_finish_rework plan completed e rest active origs copies chain
     source cycle execs rows pages r hr
   intro id' reviewed hRev
@@ -416,7 +420,7 @@ theorem confirmed_or_unverifiable_cannot_finish_rework
     (hLatest : ReviewReworkProgress.latest (ledger active.board r.id) k = some rec)
     (hOpen : rec.status = .confirmed ∨ rec.status = .unverifiable) :
     ¬ JointStep (.rework plan completed (Action.close e :: rest) active origs copies chain source cycle execs rows pages [])
-                (.schedule plan completed (Action.close e :: rest) source cycle rows pages) := by
+                (.schedule plan completed (Action.close e :: rest) source cycle execs.publishedDelivery rows pages) := by
   have hFalse : ∀ origID origCommit, origs r.id = some (origID, origCommit) →
       runConclusionReady (ledger active.board r.id) r origCommit false = false := by
     intro _ reviewed _
@@ -454,7 +458,7 @@ theorem nonmechanical_fix_on_conclusion_cannot_finish_rework
     (hFixed : rec.status = .fixed) (hNonMech : rec.mechanical = "")
     (hDiffCommit : rec.evidence.fixCommit ≠ n.commit) :
     ¬ JointStep (.rework plan completed (Action.close e :: rest) active origs copies chain source cycle execs rows pages [])
-                (.schedule plan completed (Action.close e :: rest) source cycle rows pages) := by
+                (.schedule plan completed (Action.close e :: rest) source cycle execs.publishedDelivery rows pages) := by
   intro h
   cases h with
   | finishRework _ _ _ _ _ reqConcl _ =>
@@ -590,6 +594,9 @@ theorem rework_mid_reclaim_can_finish
       Standing p.count (recordedWindow (rebindMembers source [change])
         (order rs (Action.close e :: rest)) (updateCycle cycle change.member change.newCycle)) r d)
     (live : 0 < (rows.map SourceRow.goal).count .deliver)
+    (publishedOK : publishedPagesMatch
+      (updateOpt (updateOpt execs.publishedDelivery change.member none) change.member
+        (some (reclaimedPubRecord change memberRow delivCommit))) pages)
     (frozen : pages.flatMap (fun page => page.members.map fun m => (m.version, m.goal)) =
       (applyReclaimedDelivery (bumpRowRevision (advanceRowVersion rows change.member) change.member)
         change.member (memberRow.version.revision + 3) (snapshotFromRecord (reclaimedPubRecord change memberRow delivCommit) reviewCopy)).map
@@ -686,7 +693,7 @@ theorem rework_mid_reclaim_can_finish
     (sameExcl ▸ history) (sameExcl ▸ inputs) p count nonempty slots representable (sameExcl ▸ debts) ready
     finalRows pages o header actor headerCommit (by simpa [effectiveTarget, sameExcl] using target)
     (samePeers ▸ roster) versions (by simpa [sameExcl] using withdrawn) memberStanding
-    (by simpa [hGoals] using live) frozen ordered
+    (by simpa [hGoals] using live) publishedOK frozen ordered
   exact ⟨term, .cons sRecl (.cons sReb (.cons sPub (.cons sRefr tailPath))), by simpa [hGoals] using out⟩
 
 /-- For ANY finite number of previously closed batches (`p.count`), when two
@@ -697,6 +704,7 @@ then appending and closing a second cycle batch covering `c2.member` discharges
 `c2.member` and completes delivery (direct or paged) preserving user intent. -/
 theorem multi_member_reclaim_partial_cycle_batches_can_finish
     (p : Plan) (completed : List Slot) (source : SealWindow) (cycle : Nat → String)
+    (pubDeliveries : Nat → Option PublishedDeliveryRecord)
     (rows : List SourceRow) (pages : List DeliveryUploadPage)
     (c1 c2 : CycleChange) (next1 next2 : Action) (roles1 roles2 : Nat → Bool)
     (distinct : c1.member ≠ c2.member)
@@ -744,6 +752,7 @@ theorem multi_member_reclaim_partial_cycle_batches_can_finish
           (order (next1.slot :: completed) [next2])
           (updateCycle (updateCycle cycle c1.member c1.newCycle) c2.member c2.newCycle)) r d)
     (live : 0 < (rows.map SourceRow.goal).count .deliver)
+    (publishedOK : publishedPagesMatch pubDeliveries pages)
     (frozen : pages.flatMap (fun page => page.members.map fun m => (m.version, m.goal)) =
       rows.map fun r => (r.version, r.goal))
     (ordered : DeliveryOrdered pages) :
@@ -755,7 +764,7 @@ theorem multi_member_reclaim_partial_cycle_batches_can_finish
     ReviewObligation.cycMissing (afterBatch1.member c1.member) = false ∧
     ReviewObligation.cycMissing (afterBatch1.member c2.member) = true ∧
     ReviewObligation.cycMissing (afterBatch2.member c2.member) = false ∧
-    ∃ t, Path JointStep (.sealed p completed p.state source cycle rows pages []) t ∧
+    ∃ t, Path JointStep (.sealed p completed p.state source cycle pubDeliveries rows pages []) t ∧
       outcomes t = some (rows.map SourceRow.goal) := by
   intro rebound afterBatch1 afterBatch2
   have ne21 : c2.member ≠ c1.member := distinct.symm
@@ -789,22 +798,22 @@ theorem multi_member_reclaim_partial_cycle_batches_can_finish
   refine ⟨hOwed1, hOwed2, hDisch1, hStill2, hDisch2, ?_⟩
   let cyc1 := updateCycle cycle c1.member c1.newCycle
   let cyc2 := updateCycle cyc1 c2.member c2.newCycle
-  have sRecl1 : JointStep (.sealed p completed p.state source cycle rows pages [])
-      (.sealed p completed p.state source cyc1 rows pages [c1]) :=
+  have sRecl1 : JointStep (.sealed p completed p.state source cycle pubDeliveries rows pages [])
+      (.sealed p completed p.state source cyc1 pubDeliveries rows pages [c1]) :=
     .reclaimMember c1 can1 listed1 inc1 (by simp) wAssigned1 wClosed1
-  have sRecl2 : JointStep (.sealed p completed p.state source cyc1 rows pages [c1])
-      (.sealed p completed p.state source cyc2 rows pages [c1, c2]) :=
+  have sRecl2 : JointStep (.sealed p completed p.state source cyc1 pubDeliveries rows pages [c1])
+      (.sealed p completed p.state source cyc2 pubDeliveries rows pages [c1, c2]) :=
     .reclaimMember c2 can2 listed2 inc2 (by simp [ne21]) wAssigned2 wClosed2
-  have sRebind : JointStep (.sealed p completed p.state source cyc2 rows pages [c1, c2])
-      (.sealed p completed p.state rebound cyc2 rows pages []) :=
+  have sRebind : JointStep (.sealed p completed p.state source cyc2 pubDeliveries rows pages [c1, c2])
+      (.sealed p completed p.state rebound cyc2 pubDeliveries rows pages []) :=
     .rebindCycles (expectedRebindMap [c1, c2]) (by simp) (by simpa using plan_rebind_open p)
   have room1 : p.count < p.closed.length := by simp [closedLayout, ReviewBatchSchedule.layout, countEq]
   let p1 : Plan := {p with
     count := p.count + 1
     closed := p.closed.set p.count false ++ [false]
     touched := p.touched.set p.count false ++ [false]}
-  have sApp1 : JointStep (.sealed p completed p.state rebound cyc2 rows pages [])
-      (.schedule p1 completed [next1] afterBatch1 cyc2 rows pages) :=
+  have sApp1 : JointStep (.sealed p completed p.state rebound cyc2 pubDeliveries rows pages [])
+      (.schedule p1 completed [next1] afterBatch1 cyc2 pubDeliveries rows pages) :=
     .appendCycleBatch c1.member next1 _ roles1 listed1 inc1 hOwed1 room1 named1
       (by rw [hOwed1]; exact plan_append_cycle_sealed p sealed room1 sameSize)
   have sameExcl1 : afterBatch1.excluded = source.excluded := rfl
@@ -813,12 +822,12 @@ theorem multi_member_reclaim_partial_cycle_batches_can_finish
   obtain ⟨p1Done, steps1, p1Sealed, p1Count, p1Closed, hist1⟩ :=
     ReviewBatchSchedule.complete (sameExcl1 ▸ history) (sameExcl1 ▸ inputs1) p1
       (by simp [p1, countEq]) layout1
-  have pSched1 : Path JointStep (.schedule p1 completed [next1] afterBatch1 cyc2 rows pages)
-      (.schedule p1Done (next1.slot :: completed) [] afterBatch1 cyc2 rows pages) := by
-    simpa [order] using lift_schedule afterBatch1 cyc2 rows pages steps1
+  have pSched1 : Path JointStep (.schedule p1 completed [next1] afterBatch1 cyc2 pubDeliveries rows pages)
+      (.schedule p1Done (next1.slot :: completed) [] afterBatch1 cyc2 pubDeliveries rows pages) := by
+    simpa [order] using lift_schedule afterBatch1 cyc2 pubDeliveries rows pages steps1
   have p1SealedTrue : p1Done.sealed = true := by simpa [p1, sealed] using p1Sealed
-  have sSeal1 : JointStep (.schedule p1Done (next1.slot :: completed) [] afterBatch1 cyc2 rows pages)
-      (.sealed p1Done (next1.slot :: completed) p1Done.state afterBatch1 cyc2 rows pages []) :=
+  have sSeal1 : JointStep (.schedule p1Done (next1.slot :: completed) [] afterBatch1 cyc2 pubDeliveries rows pages)
+      (.sealed p1Done (next1.slot :: completed) p1Done.state afterBatch1 cyc2 pubDeliveries rows pages []) :=
     .sealPlan p1Done.state (by simp [finishSeal, p1SealedTrue])
   have room2 : p1Done.count < p1Done.closed.length := by
     simp [p1Closed, p1Count, p1, countEq, order]
@@ -832,8 +841,8 @@ theorem multi_member_reclaim_partial_cycle_batches_can_finish
     count := p1Done.count + 1
     closed := p1Done.closed.set p1Done.count false ++ [false]
     touched := p1Done.touched.set p1Done.count false ++ [false]}
-  have sApp2 : JointStep (.sealed p1Done (next1.slot :: completed) p1Done.state afterBatch1 cyc2 rows pages [])
-      (.schedule p2 (next1.slot :: completed) [next2] afterBatch2 cyc2 rows pages) :=
+  have sApp2 : JointStep (.sealed p1Done (next1.slot :: completed) p1Done.state afterBatch1 cyc2 pubDeliveries rows pages [])
+      (.schedule p2 (next1.slot :: completed) [next2] afterBatch2 cyc2 pubDeliveries rows pages) :=
     .appendCycleBatch c2.member next2 _ roles2 listed2 inc2 hStill2 room2 named2
       (by rw [hStill2]; exact plan_append_cycle_sealed p1Done p1SealedTrue room2 sameSize1)
   have p2Count : p2.count = (next1.slot :: completed).length + [next2].length := by
@@ -851,12 +860,12 @@ theorem multi_member_reclaim_partial_cycle_batches_can_finish
   have p2CountEq : p2.count = p.count + 2 := by simp [p2, p1Count, p1, countEq]
   have hist1' : ReviewBatchSchedule.History afterBatch2.excluded (next1.slot :: completed) := by
     simpa [sameExcl2, order] using hist1
-  obtain ⟨term, tailPath, out⟩ := schedule_prefix_can_finish afterBatch2 cyc2
+  obtain ⟨term, tailPath, out⟩ := schedule_prefix_can_finish afterBatch2 cyc2 pubDeliveries
     hist1' (sameExcl2 ▸ inputs2) p2 p2Count (by omega) p2Layout p2Rep
     (sameExcl2 ▸ debts) (fun h => by simp [p2, p1SealedTrue] at h)
     rows pages o header actor headerCommit (by simpa [effectiveTarget, sameExcl2] using target)
     (samePeers2 ▸ roster) versions (by simpa [sameExcl2] using withdrawn)
-    (by simpa [p2CountEq] using memberStanding) live frozen ordered
+    (by simpa [p2CountEq] using memberStanding) live publishedOK frozen ordered
   exact ⟨term, .cons sRecl1 (.cons sRecl2 (.cons sRebind (.cons sApp1 (pSched1.append (.cons sSeal1 (.cons sApp2 tailPath)))))), out⟩
 
 /-- Business review batches and network `RosterAssembly` upload pages vary
@@ -866,6 +875,7 @@ re-verify reassembled request, actor, and live versions at `claimPagedUpload`. -
 theorem batches_independent_of_roster_pages
     (plan : Plan) (completed : List Slot) (sealedState : State)
     (source : SealWindow) (cycle : Nat → String)
+    (pubDeliveries : Nat → Option PublishedDeliveryRecord)
     (rows : List SourceRow) (pages : List DeliveryUploadPage)
     (o : ReviewedDelivery.Observation) (header : UploadHeader) (actor : UploadActor)
     (headerCommit : header.commit = o.target)
@@ -873,23 +883,24 @@ theorem batches_independent_of_roster_pages
       (recordedWindow source completed.reverse cycle) o completed.reverse rows =
       GroupPushRecovery.record .reserved)
     (live : 0 < (rows.map SourceRow.goal).count .deliver)
+    (publishedOK : publishedPagesMatch pubDeliveries pages)
     (frozen : pages.flatMap (fun page => page.members.map fun m => (m.version, m.goal)) =
       rows.map fun r => (r.version, r.goal))
     (ordered : DeliveryOrdered pages) :
     (WorkflowProgress.fits (rows.map SourceRow.goal) →
-      ∃ t, JointStep (.sealed plan completed sealedState source cycle rows pages [])
+      ∃ t, JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows pages [])
             (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start)) ∧
         Path JointStep (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start)) t ∧
         outcomes t = some (rows.map SourceRow.goal)) ∧
     (¬ WorkflowProgress.fits (rows.map SourceRow.goal) →
       let uReq : UploadRequest := reassembleRequest header actor pages
-      ∃ t, JointStep (.sealed plan completed sealedState source cycle rows pages [])
-            (.pagedUpload plan completed sealedState source cycle rows uReq actor [] pages true) ∧
-        Path JointStep (.pagedUpload plan completed sealedState source cycle rows uReq actor [] pages true) t ∧
+      ∃ t, JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows pages [])
+            (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq actor [] pages true) ∧
+        Path JointStep (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq actor [] pages true) t ∧
         outcomes t = some (rows.map SourceRow.goal)) := by
   obtain ⟨term, delivPath, termOut⟩ := WorkflowProgress.transfer_can_finish (rows.map SourceRow.goal)
   refine ⟨fun small => ?_, fun large => ?_⟩
-  · exact ⟨.delivery term, .reserveDirect o small reserved live, lift_delivery delivPath, termOut⟩
+  · exact ⟨.delivery term, .reserveDirect o small publishedOK reserved live, lift_delivery delivPath, termOut⟩
   · intro uReq
     have hVersions : pages.flatMap (fun p => p.members.map DeliveredMember.version) = rows.map SourceRow.version := by
       have h := congrArg (List.map Prod.fst) frozen
@@ -907,17 +918,17 @@ theorem batches_independent_of_roster_pages
         (pages.flatMap (fun p => p.members.map DeliveredMember.version)) (rows.map SourceRow.version) = true := by
       simp [RosterAssembly.acceptsSnapshot, RosterAssembly.complete_claim, nonempty, sameRoster, uReq, reassembleRequest]
     have ticket : RosterAssembly.freshClaim true = true := by decide
-    have pStart : JointStep (.sealed plan completed sealedState source cycle rows pages [])
-        (.pagedUpload plan completed sealedState source cycle rows uReq actor [] pages true) :=
-      .startPagedUpload header actor large ordered frozen live
+    have pStart : JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows pages [])
+        (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq actor [] pages true) :=
+      .startPagedUpload header actor large ordered publishedOK frozen live
     have pSend : Path JointStep
-        (.pagedUpload plan completed sealedState source cycle rows uReq actor [] pages true)
-        (.pagedUpload plan completed sealedState source cycle rows uReq actor pages [] true) :=
-      send_upload_pages plan completed sealedState source cycle rows uReq actor true [] pages (by simpa using ordered)
+        (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq actor [] pages true)
+        (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq actor pages [] true) :=
+      send_upload_pages plan completed sealedState source cycle pubDeliveries rows uReq actor true [] pages (by simpa using ordered)
     have pClaim : JointStep
-        (.pagedUpload plan completed sealedState source cycle rows uReq actor pages [] true)
+        (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq actor pages [] true)
         (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start)) :=
-      .claimPagedUpload o header actor headerCommit rfl ticket snapOK reserved live
+      .claimPagedUpload o header actor headerCommit rfl ticket publishedOK snapOK reserved live
     exact ⟨.delivery term, pStart, pSend.append (.cons pClaim (lift_delivery delivPath)), termOut⟩
 
 def audited := [
