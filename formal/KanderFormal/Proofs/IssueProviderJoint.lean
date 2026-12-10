@@ -107,11 +107,14 @@ def deliveredSiblings : List WorkflowProgress.Goal → List MemberEvidence → L
   | .deliver :: gs, m :: ms => m :: deliveredSiblings gs ms
   | .cancel :: gs, _ :: ms => deliveredSiblings gs ms
 
-/-- Extract the concrete `WorkSetIdentity` (anchor + sibling task IDs and
-snapshot-derived delivery digests) from group evidence. -/
+/-- Extract the concrete `WorkSetIdentity` (anchor + sibling task IDs, spec
+digests, and exact optional report contents) from group evidence. Carrying the
+exact `(taskID, specDigest, report)` tuple makes the projection injective: any
+change to a member's report content (including equal-length edits) produces a
+distinct `WorkSetIdentity`. -/
 def workSetOf (ev : GroupWorkEvidence) : WorkSetIdentity :=
-  ⟨⟨ev.anchor.taskID, ev.anchor.deliveryDigest⟩,
-    ev.siblings.map (fun m => ⟨m.taskID, m.deliveryDigest⟩)⟩
+  ⟨⟨ev.anchor.taskID, ev.anchor.specDigest, ev.anchor.report⟩,
+    ev.siblings.map (fun m => ⟨m.taskID, m.specDigest, m.report⟩)⟩
 
 /-- Extract the concrete `WorkSetIdentity` projected from a `BoardGroup` and its
 terminal sibling outcomes `gs` (anchor plus delivered siblings only; withdrawn
@@ -564,12 +567,65 @@ theorem joint_group_delivery_to_issue_outcome (gs : List WorkflowProgress.Goal)
     hgpath, hbout, ha, hids, hadm, rfl, durableReadBack_none_of_none p s0 rfl,
     htpath, hwkT, hwsT, hsat, hrb, hwsT, rfl, rfl, rfl⟩
 
+/-- Equal-length report-edit witness (PMQA-003): amending an already-present
+report on the same delivered large sibling with a different string of the EXACT
+same length (`"Verified 12 cases.\n"` → `"Verified 13 cases.\n"`, both length
+19) yields two independently admissible board snapshots whose persisted
+`WorkSetIdentity` values are strictly distinct (`s1.workSet ≠ s2.workSet`). -/
+theorem equal_length_report_edit_yields_distinct_workset :
+    ∃ (bg1 bg2 : BoardGroup) (s1 s2 : Sys),
+      let gs : List WorkflowProgress.Goal := [.deliver]
+      let anchor : MemberEvidence := ⟨1, 101, true, 1, true, some "anchor report"⟩
+      let sib1 : MemberEvidence := ⟨2, 102, true, 1, true, some "Verified 12 cases.\n"⟩
+      let sib2 : MemberEvidence := ⟨2, 102, true, 1, true, some "Verified 13 cases.\n"⟩
+      WorkflowProgress.Path GroupStep (initGroup anchor [sib1] gs) bg1 ∧
+      GroupStep bg1 bg2 ∧
+      admitFromBoard gs bg1 ⟨bg1.anchor, deliveredSiblings gs bg1.siblings⟩ = some s1 ∧
+      admitFromBoard gs bg2 ⟨bg2.anchor, deliveredSiblings gs bg2.siblings⟩ = some s2 ∧
+      s1.workSet = some (workSetOf ⟨anchor, [sib1]⟩) ∧
+      s2.workSet = some (workSetOf ⟨anchor, [sib2]⟩) ∧
+      s1.workSet ≠ s2.workSet := by
+  let gs : List WorkflowProgress.Goal := [.deliver]
+  let anchor : MemberEvidence := ⟨1, 101, true, 1, true, some "anchor report"⟩
+  let sib1 : MemberEvidence := ⟨2, 102, true, 1, true, some "Verified 12 cases.\n"⟩
+  let sib2 : MemberEvidence := ⟨2, 102, true, 1, true, some "Verified 13 cases.\n"⟩
+  obtain ⟨b', hbpath, hbout, _⟩ :=
+    IssueWorkAdmission.delivery_admits_issue_read gs (WorkflowProgress.initial (.deliver :: gs)) (.nil _)
+  let bg1 : BoardGroup := ⟨b', anchor, [sib1]⟩
+  let bg2 : BoardGroup := ⟨b', anchor, [sib2]⟩
+  have hreach1 : WorkflowProgress.Path GroupStep (initGroup anchor [sib1] gs) bg1 := liftBoardPath hbpath
+  have hstep12 : GroupStep bg1 bg2 :=
+    GroupStep.attachSiblingReport (before := []) (after := []) (m := sib1) (some "Verified 13 cases.\n")
+  have hready : IssueWorkAdmission.ready (IssueWorkAdmission.header .deliver)
+      (gs.map IssueWorkAdmission.header) = true := by
+    rw [IssueWorkAdmission.anchor_controls_admission]; rfl
+  have hwa : IssueAssessment.accepts "workAdmission" [true, true, true] = true := by decide
+  have hrep : IssueAssessment.accepts "report" [anchor.isLarge, anchor.reportFound, anchor.reportNonblank] = true := by
+    decide
+  have hall1 : allMembersAdmitted 1 [1] [sib1] = true := by decide
+  have hall2 : allMembersAdmitted 1 [1] [sib2] = true := by decide
+  have hadm1 : admitFromBoard gs bg1 ⟨bg1.anchor, deliveredSiblings gs bg1.siblings⟩ =
+      some (initForWork (1 + 1) (some (workSetOf ⟨anchor, [sib1]⟩))) := by
+    unfold admitFromBoard; rw [hbout]; dsimp only; rw [hready]
+    simp [bg1, anchor, sib1, gs, deliveredSiblings, hwa, hrep, hall1]
+  have hadm2 : admitFromBoard gs bg2 ⟨bg2.anchor, deliveredSiblings gs bg2.siblings⟩ =
+      some (initForWork (1 + 1) (some (workSetOf ⟨anchor, [sib2]⟩))) := by
+    unfold admitFromBoard; rw [hbout]; dsimp only; rw [hready]
+    simp [bg2, anchor, sib2, gs, deliveredSiblings, hwa, hrep, hall2]
+  have hdiff : (initForWork (1 + 1) (some (workSetOf ⟨anchor, [sib1]⟩))).workSet ≠
+      (initForWork (1 + 1) (some (workSetOf ⟨anchor, [sib2]⟩))).workSet := by
+    decide
+  exact ⟨bg1, bg2, initForWork (1 + 1) (some (workSetOf ⟨anchor, [sib1]⟩)),
+    initForWork (1 + 1) (some (workSetOf ⟨anchor, [sib2]⟩)),
+    hreach1, hstep12, hadm1, hadm2, rfl, rfl, hdiff⟩
+
 def audited : List Lean.Name := [
   ``deliveryDigest_changes_on_report_attach,
   ``groupPath_preserves_identities,
   ``nonempty_group_admissible,
   ``withdrawn_sibling_excluded_from_workset,
   ``same_group_report_completion_transitions_refused_to_admitted,
+  ``equal_length_report_edit_yields_distinct_workset,
   ``groupA_terminal_rejects_groupB_evidence,
   ``distinct_groups_yield_distinct_worksets,
   ``missing_anchor_report_blocks_admission,

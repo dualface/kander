@@ -44,11 +44,12 @@ structure UserGrant where
   reference : String
   deriving DecidableEq, Repr
 
-/-- Concrete member identity and delivery digest extracted from a completed
-board card. -/
+/-- Concrete member identity and completion evidence extracted from a completed
+board card (task ID, spec digest, and exact optional report content). -/
 structure WorkSetMember where
   taskID : Nat
-  deliveryDigest : Nat
+  specDigest : Nat
+  report : Option String
   deriving DecidableEq, Repr
 
 /-- Identity of an admitted issue work set (anchor + siblings with their task
