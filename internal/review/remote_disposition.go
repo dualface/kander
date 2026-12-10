@@ -85,6 +85,7 @@ func runRemoteDisposition(cfg *config.Config, args []string) int {
 			}
 		}
 		if err == nil {
+			attachPlanDeliveryStats(ctx, cwd, &p, session.Client.Protocol() >= deliveryStatsProtocol)
 			out, err = sendReviewPlan(ctx, session, p)
 		}
 		typed = &map[string]string{}
@@ -246,6 +247,7 @@ func remoteEvidenceAction(ctx context.Context, session *remote.Session, cwd, act
 				return nil, err
 			}
 		}
+		attachExtensionDeliveryStats(ctx, cwd, plan, &request, session.Client.Protocol() >= deliveryStatsProtocol)
 		// The policy revision goes only on the wire (see sendWithPolicy).
 		request.PolicyRevision = 0
 		payload = request

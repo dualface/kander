@@ -1,6 +1,7 @@
 package review
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -61,6 +62,7 @@ func runLocalDisposition(_ *config.Config, args []string) int {
 				err = validatePlanGit(p)
 			}
 			if err == nil {
+				attachPlanDeliveryStats(context.Background(), cwd, &p, true)
 				err = board.CreateReviewPlan(root, p)
 			}
 		}
@@ -102,6 +104,12 @@ func runLocalDisposition(_ *config.Config, args []string) int {
 					var p board.ReviewPlan
 					if p, err = board.ReadReviewPlan(root, x.PlanID); err == nil {
 						err = verifyRetargetGit(cwd, p, x)
+					}
+				}
+				if err == nil && x.Batch != nil {
+					var p board.ReviewPlan
+					if p, err = board.ReadReviewPlan(root, x.PlanID); err == nil {
+						attachExtensionDeliveryStats(context.Background(), cwd, p, &x, true)
 					}
 				}
 				if err == nil {
@@ -161,12 +169,7 @@ func runLocalDisposition(_ *config.Config, args []string) int {
 	if err != nil {
 		return dispositionFailure(err)
 	}
-	data, err := json.MarshalIndent(result, "", "  ")
-	if err != nil {
-		return dispositionFailure(err)
-	}
-	fmt.Println(string(data))
-	return 0
+	return printDisposition(result)
 }
 
 // closeWithGit closes the batch on a board directory. The Git half is closureEvidence, the one
