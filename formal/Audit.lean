@@ -20,7 +20,8 @@ def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
     KanderFormal.Registry.entries.flatMap (·.theorems) ++
     KanderFormal.Proofs.NormalGroup.audited ++ KanderFormal.Proofs.GroupPushRecovery.audited ++
     KanderFormal.Proofs.GroupDeliveryHandoff.audited ++ KanderFormal.Proofs.InFlightPush.audited ++
-    KanderFormal.Proofs.WorkflowProgress.audited ++ KanderFormal.Proofs.ReviewedDelivery.audited
+    KanderFormal.Proofs.WorkflowProgress.audited ++ KanderFormal.Proofs.ReviewedDelivery.audited ++
+    KanderFormal.Proofs.JointReviewProgress.audited
   for n in registered do
     match env.find? n with
     | some (.thmInfo _) => pure ()

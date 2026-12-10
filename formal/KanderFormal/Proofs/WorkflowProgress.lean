@@ -612,7 +612,80 @@ theorem expiry_can_restart_then_complete :
     .cons (.holder (.first (.advance wrap_checked.2.1))) <|
     .cons (.holder (.first (.advance wrap_checked.2.2.1))) (.nil _)
 
-def audited := [``reviewed_roster_terminal_path, ``stale_upload_cannot_reserve, ``expiry_preserves_upload, ``send_prefix, ``paged_terminal_path, ``expiry_can_restart_then_complete, ``WorkflowRecords.other_archive_is_not_cancellation, ``WorkflowRecords.expired_checked,
+theorem outcomes_eq_goals {b : Board} {gs : List Goal} (h : outcomes b = some gs) :
+    gs = goals b := by
+  cases b with
+  | review | uploading | transfer | received | racing => simp [outcomes] at h
+  | replacement c a b' =>
+    simp only [outcomes] at h
+    split at h
+    · cases h; rfl
+    · contradiction
+  | intake xs =>
+    simp only [outcomes] at h
+    split at h
+    · rename_i allArch
+      cases h
+      have each : ∀ x ∈ xs, x.goal = .cancel := by
+        intro x hx
+        have harch := List.all_eq_true.mp allArch x hx
+        cases x with
+        | task => exact False.elim (Bool.false_ne_true harch)
+        | archived => rfl
+      symm
+      exact List.eq_replicate_iff.mpr ⟨by simp [goals], fun g hg => by
+        obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hg
+        exact each x hx⟩
+    · contradiction
+  | wrap xs =>
+    let f : Option Wrap → Option Goal := fun
+      | none => cancelledOutcome
+      | some .done => if written then some .deliver else none
+      | _ => none
+    change xs.mapM f = some gs at h
+    have hcan : f none = some .cancel := by decide
+    have hdel : f (some .done) = some .deliver := by decide
+    induction xs generalizing gs with
+    | nil =>
+      simp only [List.mapM_nil] at h
+      cases h
+      rfl
+    | cons x xs ih =>
+      simp only [List.mapM_cons, bind, Option.bind] at h
+      cases hrest : xs.mapM f with
+      | none =>
+        cases hx : f x <;> simp [hx, hrest] at h
+      | some rest =>
+        cases x with
+        | none =>
+          simp [hcan, hrest] at h
+          subst h
+          simpa [goals, wrapGoal] using congrArg (Goal.cancel :: ·) (ih hrest)
+        | some w =>
+          cases w with
+          | done =>
+            simp [hdel, hrest] at h
+            subst h
+            simpa [goals, wrapGoal] using congrArg (Goal.deliver :: ·) (ih hrest)
+          | _ => simp [f] at h
+
+theorem sealed_delivery_paths (gs : List Goal) (pages : List UploadPage)
+    (live : 0 < gs.count .deliver) (same : pageGoals pages = gs) (ordered : Ordered pages) :
+    (fits gs → ∃ t, Path (Step true) (.review gs .sealed) t ∧ outcomes t = some gs) ∧
+    (¬ fits gs → ∃ t, Step true (.review gs .sealed) (.uploading [] pages true) ∧
+      Path (Step true) (.uploading [] pages true) t ∧ outcomes t = some gs) := by
+  constructor
+  · intro small
+    obtain ⟨n, hn⟩ : ∃ n, gs.count .deliver = n + 1 := ⟨gs.count .deliver - 1, by omega⟩
+    exact before (.cons (.reserve small (hn ▸ (count_checked n).2)) (.nil _)) (finish_transfer gs .initial)
+  · intro large
+    have start : Step true (.review gs .sealed) (.uploading [] pages true) := by
+      rw [← same]
+      exact .startUpload rfl (by simpa [same] using large) ordered
+    obtain ⟨t, path, out⟩ := finish_upload (paged := true) [] pages (by simpa [same] using live) (by simpa using ordered)
+    exact ⟨t, start, path, by simpa [goals, same] using out⟩
+
+def audited := [``outcomes_eq_goals, ``sealed_delivery_paths, ``reviewed_roster_terminal_path, ``stale_upload_cannot_reserve, ``expiry_preserves_upload, ``send_prefix, ``paged_terminal_path, ``expiry_can_restart_then_complete, ``WorkflowRecords.other_archive_is_not_cancellation, ``WorkflowRecords.expired_checked,
   ``intent_alone_cannot_enter_inflight_race, ``terminal_path_iff, ``every_reachable_board_can_finish, ``step_preserves_intent,
   ``oversized_roster_cannot_deliver, ``roster_257_is_a_counterexample, ``mixed_handoff_reachable,
   ``lift_terminal_path]
