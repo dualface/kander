@@ -222,10 +222,11 @@ def commitStore (rev : Nat) (ws : Option WorkSetIdentity) (priors : List IssueRe
 
 /-- Production transition relation parameterized by `checkConsentVer : Bool`.
 When `checkConsentVer = true` (`Step`), every close decision requires a fresh
-human grant bound to `s.stateVer` in addition to the current observation token.
-Setting `checkConsentVer = false` models the mutated guard where a historical
-consent can be paired with a freshly re-inspected observation token. -/
-inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params) (author : Nat) (body : String) : Sys → Sys → Prop
+human grant bound to `s.stateVer` (`checkConsentVer = true`) and a fresh
+`IssueAssessment.freshConsent` reference (`checkFreshConsent = true`) in
+addition to the current observation token. Setting either flag to `false`
+models the corresponding single-guard mutation for negative controls. -/
+inductive StepM (checkConsentVer checkFreshConsent : Bool) (maxGrantVer : Option Nat) (p : Params) (author : Nat) (body : String) : Sys → Sys → Prop
   | inspect {s : Sys} {r1 r2 : IssueResult.Rq}
       (hread : step IssueResult.M p (IssueResult.enc s.record)
         ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc r1))
@@ -235,7 +236,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
             (visibleListing author body s) = some (IssueResult.enc r2)
         else r2 = r1)
       (hsave : saveRev p s.rev) :
-      StepM checkConsentVer maxGrantVer p author body s
+      StepM checkConsentVer checkFreshConsent maxGrantVer p author body s
         { s with
           rev := s.rev + 1
           record := r2
@@ -261,7 +262,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
       (hpub : step IssueResult.M p (IssueResult.enc rInt)
         ⟨"publish", [boolV true, natV cid]⟩ = some (IssueResult.enc rPub))
       (hsave2 : saveRev p (s.rev + 1)) :
-      StepM checkConsentVer maxGrantVer p author body s
+      StepM checkConsentVer checkFreshConsent maxGrantVer p author body s
         { s with
           rev := s.rev + 2
           record := rPub
@@ -277,7 +278,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
         ⟨"equivalent", [boolV true, boolV true, boolV true, natV 1, natV cid, natV 1, boolV true]⟩ =
         some (IssueResult.enc rEq))
       (hsave : saveRev p s.rev) :
-      StepM checkConsentVer maxGrantVer p author body s
+      StepM checkConsentVer checkFreshConsent maxGrantVer p author body s
         { s with
           rev := s.rev + 1
           record := rEq
@@ -290,7 +291,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
       (hre : step IssueResult.M p (IssueResult.enc rRead)
         ⟨"reassess", []⟩ = some (IssueResult.enc rRe))
       (hsave : saveRev p s.rev) :
-      StepM checkConsentVer maxGrantVer p author body s
+      StepM checkConsentVer checkFreshConsent maxGrantVer p author body s
         { s with
           rev := s.rev + 1
           record := rRe
@@ -298,7 +299,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
 
   | providerExternalComment {s : Sys} {c : IssueProviderObservation.Comment}
       (hcid : 0 < c.id) (hbound : c.id ≤ p "maxId") (hnonce : c.body ≠ body) :
-      StepM checkConsentVer maxGrantVer p author body s
+      StepM checkConsentVer checkFreshConsent maxGrantVer p author body s
         { s with existingComments := s.existingComments ++ [c] }
 
   | applyReject {s : Sys} {rRead rInt rRej : IssueResult.Rq}
@@ -311,7 +312,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
       (hrej : step IssueResult.M p (IssueResult.enc rInt)
         ⟨"reject", [natV 1]⟩ = some (IssueResult.enc rRej))
       (hsave2 : saveRev p (s.rev + 1)) :
-      StepM checkConsentVer maxGrantVer p author body s
+      StepM checkConsentVer checkFreshConsent maxGrantVer p author body s
         { s with
           rev := s.rev + 2
           record := rRej
@@ -326,7 +327,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
         ⟨"intent", [boolV true, boolV true, boolV false, boolV true, natV 1, natV 1, boolV true]⟩ =
         some (IssueResult.enc rInt))
       (hsave : saveRev p s.rev) :
-      StepM checkConsentVer maxGrantVer p author body s
+      StepM checkConsentVer checkFreshConsent maxGrantVer p author body s
         { s with
           rev := s.rev + 1
           record := rInt
@@ -341,7 +342,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
         some (IssueResult.enc rInt))
       (hsave : saveRev p s.rev)
       (hcid : 0 < cid) (hbound : cid ≤ p "maxId") :
-      StepM checkConsentVer maxGrantVer p author body s
+      StepM checkConsentVer checkFreshConsent maxGrantVer p author body s
         { s with
           rev := s.rev + 1
           record := rInt
@@ -351,7 +352,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
 
   | providerRevealPost {s : Sys} {cid : Nat}
       (hp : s.postPending = some (.acceptedInvisible cid)) :
-      StepM checkConsentVer maxGrantVer p author body s { s with postPending := some (.visible cid) }
+      StepM checkConsentVer checkFreshConsent maxGrantVer p author body s { s with postPending := some (.visible cid) }
 
   | decideNo {s : Sys} {rRead rDec : IssueResult.Rq} {q : IssueDecisionProgress.Request}
       {g : UserGrant} {ds' : List IssueDecisionProgress.Entry}
@@ -365,7 +366,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
       (hdec : IssueDecisionProgress.saveDecision p rRead (decide (rRead.wk = s.workVer)) (currentObs s) s.decisions q 1 =
         some (ds', false))
       (hsave : saveRev p s.rev) :
-      StepM checkConsentVer maxGrantVer p author body s
+      StepM checkConsentVer checkFreshConsent maxGrantVer p author body s
         { s with
           rev := s.rev + 1
           record := rDec
@@ -377,7 +378,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
       (hyes : q.yes = true)
       (hgYes : g.yes = true) (hgRef : g.reference = q.reference) (hgRec : g.reconsider = q.reconsider)
       (hgVer : checkConsentVer = true → g.stateVer = s.stateVer)
-      (hgFresh : checkConsentVer = true → IssueAssessment.accepts "freshConsent" [true, reusedPriorYes s.stateVer q.reference s.decisions] = true)
+      (hgFresh : checkFreshConsent = true → IssueAssessment.accepts "freshConsent" [true, reusedPriorYes s.stateVer q.reference s.decisions] = true)
       (hgCap : ∀ v, maxGrantVer = some v → g.stateVer < v)
       (hread : step IssueResult.M p (IssueResult.enc s.record)
         ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead))
@@ -388,7 +389,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
       (hsave1 : saveRev p s.rev)
       (hdone : updateLastDecision p ⟨"closeDone", []⟩ dsMid = some dsDone)
       (hsave2 : saveRev p (s.rev + 1)) :
-      StepM checkConsentVer maxGrantVer p author body s
+      StepM checkConsentVer checkFreshConsent maxGrantVer p author body s
         { s with
           rev := s.rev + 2
           record := rDec
@@ -403,7 +404,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
       (hyes : q.yes = true)
       (hgYes : g.yes = true) (hgRef : g.reference = q.reference) (hgRec : g.reconsider = q.reconsider)
       (hgVer : checkConsentVer = true → g.stateVer = s.stateVer)
-      (hgFresh : checkConsentVer = true → IssueAssessment.accepts "freshConsent" [true, reusedPriorYes s.stateVer q.reference s.decisions] = true)
+      (hgFresh : checkFreshConsent = true → IssueAssessment.accepts "freshConsent" [true, reusedPriorYes s.stateVer q.reference s.decisions] = true)
       (hgCap : ∀ v, maxGrantVer = some v → g.stateVer < v)
       (hread : step IssueResult.M p (IssueResult.enc s.record)
         ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead))
@@ -416,7 +417,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
       (hfail : step IssueResult.M p (IssueResult.enc rDec)
         ⟨"failClose", [natV 1]⟩ = some (IssueResult.enc rFail))
       (hsave2 : saveRev p (s.rev + 1)) :
-      StepM checkConsentVer maxGrantVer p author body s
+      StepM checkConsentVer checkFreshConsent maxGrantVer p author body s
         { s with
           rev := s.rev + 2
           record := rFail
@@ -429,7 +430,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
       (hyes : q.yes = true)
       (hgYes : g.yes = true) (hgRef : g.reference = q.reference) (hgRec : g.reconsider = q.reconsider)
       (hgVer : checkConsentVer = true → g.stateVer = s.stateVer)
-      (hgFresh : checkConsentVer = true → IssueAssessment.accepts "freshConsent" [true, reusedPriorYes s.stateVer q.reference s.decisions] = true)
+      (hgFresh : checkFreshConsent = true → IssueAssessment.accepts "freshConsent" [true, reusedPriorYes s.stateVer q.reference s.decisions] = true)
       (hgCap : ∀ v, maxGrantVer = some v → g.stateVer < v)
       (hread : step IssueResult.M p (IssueResult.enc s.record)
         ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead))
@@ -438,7 +439,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
       (hdec : IssueDecisionProgress.saveDecision p rRead (decide (rRead.wk = s.workVer)) (currentObs s) s.decisions q 1 =
         some (dsMid, true))
       (hsave : saveRev p s.rev) :
-      StepM checkConsentVer maxGrantVer p author body s
+      StepM checkConsentVer checkFreshConsent maxGrantVer p author body s
         { s with
           rev := s.rev + 1
           record := rDec
@@ -451,7 +452,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
       (hyes : q.yes = true)
       (hgYes : g.yes = true) (hgRef : g.reference = q.reference) (hgRec : g.reconsider = q.reconsider)
       (hgVer : checkConsentVer = true → g.stateVer = s.stateVer)
-      (hgFresh : checkConsentVer = true → IssueAssessment.accepts "freshConsent" [true, reusedPriorYes s.stateVer q.reference s.decisions] = true)
+      (hgFresh : checkFreshConsent = true → IssueAssessment.accepts "freshConsent" [true, reusedPriorYes s.stateVer q.reference s.decisions] = true)
       (hgCap : ∀ v, maxGrantVer = some v → g.stateVer < v)
       (hread : step IssueResult.M p (IssueResult.enc s.record)
         ⟨"read", [boolV true, boolV true, natV s.workVer]⟩ = some (IssueResult.enc rRead))
@@ -460,7 +461,7 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
       (hdec : IssueDecisionProgress.saveDecision p rRead (decide (rRead.wk = s.workVer)) (currentObs s) s.decisions q 1 =
         some (dsMid, true))
       (hsave : saveRev p s.rev) :
-      StepM checkConsentVer maxGrantVer p author body s
+      StepM checkConsentVer checkFreshConsent maxGrantVer p author body s
         { s with
           rev := s.rev + 1
           record := rDec
@@ -472,29 +473,29 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
 
   | providerRevealClose {s : Sys}
       (hc : s.closePending = some .acceptedInvisible) :
-      StepM checkConsentVer maxGrantVer p author body s { s with closePending := some .visible }
+      StepM checkConsentVer checkFreshConsent maxGrantVer p author body s { s with closePending := some .visible }
 
   | remoteCloseExternal {s : Sys} (hopen : s.remoteClosed = false) :
-      StepM checkConsentVer maxGrantVer p author body s
+      StepM checkConsentVer checkFreshConsent maxGrantVer p author body s
         { s with
           remoteClosed := true
           stateVer := s.stateVer + 1
           closePending := none }
 
   | remoteReopen {s : Sys} (hclosed : s.remoteClosed = true) :
-      StepM checkConsentVer maxGrantVer p author body s
+      StepM checkConsentVer checkFreshConsent maxGrantVer p author body s
         { s with
           remoteClosed := false
           stateVer := s.stateVer + 1
           closePending := none }
 
   | evidenceChange {s : Sys} (hbound : s.workVer + 1 ≤ p "maxId") :
-      StepM checkConsentVer maxGrantVer p author body s { s with workVer := s.workVer + 1 }
+      StepM checkConsentVer checkFreshConsent maxGrantVer p author body s { s with workVer := s.workVer + 1 }
 
   | newWorkVersion {s : Sys}
       (hpub : s.record.st = 2 ∨ s.record.st = 3) (hunc0 : s.record.unc = 0)
       (hbound : s.workVer + 1 ≤ p "maxId") :
-      StepM checkConsentVer maxGrantVer p author body s
+      StepM checkConsentVer checkFreshConsent maxGrantVer p author body s
         { s with
           priorRecords := s.priorRecords ++ [s.record]
           record := IssueProviderObservation.freshRecord
@@ -504,16 +505,17 @@ inductive StepM (checkConsentVer : Bool) (maxGrantVer : Option Nat) (p : Params)
   | serviceRestart {s : Sys}
       (hread : step IssueResultSave.M p (IssueResultSave.enc ⟨s.rev⟩)
         ⟨"read", [boolV (decide (0 < s.rev))]⟩ ≠ none) :
-      StepM checkConsentVer maxGrantVer p author body s { s with restarts := s.restarts + 1 }
+      StepM checkConsentVer checkFreshConsent maxGrantVer p author body s { s with restarts := s.restarts + 1 }
 
   | casConflict {s : Sys} {expected : Nat} {workOk : Bool}
       (href : step IssueResultSave.M p (IssueResultSave.enc ⟨s.rev⟩)
         ⟨"save", [boolV workOk, natV expected, boolV true, boolV true, boolV true]⟩ = none) :
-      StepM checkConsentVer maxGrantVer p author body s { s with casConflicts := s.casConflicts + 1 }
+      StepM checkConsentVer checkFreshConsent maxGrantVer p author body s { s with casConflicts := s.casConflicts + 1 }
 
-/-- Production step relation with both token-version and fresh-human-consent guards enabled. -/
+/-- Production step relation with both token-version, state-version, and
+fresh-consent-reference guards enabled. -/
 abbrev Step (p : Params) (author : Nat) (body : String) : Sys → Sys → Prop :=
-  StepM true none p author body
+  StepM true true none p author body
 
 /-- Client-and-visibility-only suffix steps for a fixed work version and state
 version, parameterized by the optional sourced human grant `grant`. Excludes
@@ -818,8 +820,8 @@ theorem durableReadBack_none_of_none (p : Params) (s : Sys) (hp : s.persisted = 
     durableReadBack p s = none := by
   unfold durableReadBack; rw [hp]
 
-theorem step_preserves_consents_and_rev {check : Bool} {cap : Option Nat} {p : Params} {author : Nat} {body : String}
-    {s t : Sys} (h : StepM check cap p author body s t) :
+theorem step_preserves_consents_and_rev {checkVer checkFresh : Bool} {cap : Option Nat} {p : Params} {author : Nat} {body : String}
+    {s t : Sys} (h : StepM checkVer checkFresh cap p author body s t) :
     (s.decisions.map IssueDecisionProgress.Entry.consent <+:
       t.decisions.map IssueDecisionProgress.Entry.consent) ∧
     (s.priorRecords <+: t.priorRecords) ∧
@@ -865,8 +867,8 @@ theorem step_preserves_consents_and_rev {check : Bool} {cap : Option Nat} {p : P
   | serviceRestart => exact ⟨List.prefix_refl _, List.prefix_refl _, Nat.le_refl _⟩
   | casConflict => exact ⟨List.prefix_refl _, List.prefix_refl _, Nat.le_refl _⟩
 
-theorem path_preserves_consents_and_rev {check : Bool} {cap : Option Nat} {p : Params} {author : Nat} {body : String}
-    {s t : Sys} (h : Path (StepM check cap p author body) s t) :
+theorem path_preserves_consents_and_rev {checkVer checkFresh : Bool} {cap : Option Nat} {p : Params} {author : Nat} {body : String}
+    {s t : Sys} (h : Path (StepM checkVer checkFresh cap p author body) s t) :
     (s.decisions.map IssueDecisionProgress.Entry.consent <+:
       t.decisions.map IssueDecisionProgress.Entry.consent) ∧
     (s.priorRecords <+: t.priorRecords) ∧

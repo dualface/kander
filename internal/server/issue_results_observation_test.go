@@ -374,6 +374,81 @@ func TestIssueResultReopenedRefusesOldConsentReferenceWithFreshToken(t *testing.
 	}
 }
 
+func TestIssueResultReopenedAcrossWorkVersionsRefusesOldConsentReference(t *testing.T) {
+	f := newIssueResultFixture(t)
+	viewA := f.inspect(f.ctxA, f.rootA)
+	pubA, err := issue.ApplyResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, resultFixtureProposal(viewA))
+	if err != nil || f.provider.posts != 1 {
+		t.Fatalf("publish A: %+v %v", pubA, err)
+	}
+	// Close Result A with consent reference R on state version v1.
+	viewA = f.inspect(f.ctxA, f.rootA)
+	if _, err := issue.DecideResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, issue.ResultDecision{
+		Token: viewA.Token, Version: pubA.Version, Decision: "yes", UserReference: "close-consent-A",
+	}); err != nil || f.provider.closes != 1 {
+		t.Fatalf("close A: %v closes=%d", err, f.provider.closes)
+	}
+	// Reopen the remote issue on a new state version v2.
+	f.provider.mu.Lock()
+	f.provider.value.State = "open"
+	f.provider.value.StateVersion = "v2"
+	f.provider.mu.Unlock()
+	// Add a newly completed sibling card bound to the same issue so the work set
+	// produces a distinct Result Version B whose own Decisions slice is empty.
+	sibling, err := f.b.Project.NewTask(t.Context(), "", api.NewTask{
+		Type: "chore", Slug: "reopen-followup-sibling", Title: "Follow-up sibling after reopen", Language: "en",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sibText := strings.ReplaceAll(sibling.Text, "<FILL_IN>", "filled")
+	sibText = strings.Replace(sibText, "## DISCUSSION\n", "## DISCUSSION\n\nSOURCE_ISSUE: "+f.sourceKey+" (anchor: "+f.cardID+")\nSELF_REVIEW: verified\n", 1)
+	if _, err := f.b.Project.PutDocument(t.Context(), "bind-followup-sibling", sibling.TaskID, api.Document{
+		Path: "spec.md", Text: sibText, ExpectedRevision: sibling.Revision,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.b.Project.Move(t.Context(), "followup-todo", sibling.TaskID, api.Move{State: "todo"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	sibProj := f.b.Client.Project(f.infoID)
+	sibGrant, err := sibProj.Claim(t.Context(), "followup-claim", sibling.TaskID, api.ClaimRequest{
+		BranchMode: "main-develop", ClientID: "result-b", ExecutionID: "followup-exec", Owner: "codex",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	completeSiblingNoDelivery(t, sibProj, sibGrant)
+	sibProof := &client.Claim{Token: sibGrant.Token, Generation: sibGrant.Claim.Generation}
+	if _, err := sibProj.Move(t.Context(), "followup-done", sibling.TaskID, api.Move{State: "done", Result: "completed"}, sibProof); err != nil {
+		t.Fatal(err)
+	}
+	viewB := f.inspect(f.ctxA, f.rootA)
+	if len(viewB.Cards) != 2 {
+		t.Fatalf("expected 2 work-set cards for B, got %d", len(viewB.Cards))
+	}
+	pubB, err := issue.ApplyResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, resultFixtureProposal(viewB))
+	if err != nil || f.provider.posts != 2 || pubB.Version == pubA.Version {
+		t.Fatalf("publish B: pubA=%s pubB=%+v posts=%d err=%v", pubA.Version, pubB, f.provider.posts, err)
+	}
+	// Re-inspect to get a fresh observation token bound to Result B and state version v2.
+	reinspectedB := f.inspect(f.ctxA, f.rootA)
+	// Reusing Result A's consent reference ("close-consent-A") against Result B with B's
+	// fresh token MUST be refused across result versions with zero additional close calls.
+	if _, err := issue.DecideResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, issue.ResultDecision{
+		Token: reinspectedB.Token, Version: pubB.Version, Decision: "yes", UserReference: "close-consent-A",
+	}); err == nil || !strings.Contains(err.Error(), "old close consent cannot be reused") || f.provider.closes != 1 {
+		t.Fatalf("cross-version reuse of old consent reference must be refused: err=%v closes=%d", err, f.provider.closes)
+	}
+	// Supplying a fresh consent reference for Result B succeeds and closes once more.
+	closedB, err := issue.DecideResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, issue.ResultDecision{
+		Token: reinspectedB.Token, Version: pubB.Version, Decision: "yes", UserReference: "close-consent-B",
+	})
+	if err != nil || f.provider.closes != 2 || len(closedB.Decisions) != 1 || closedB.Decisions[0].Status != "closed" {
+		t.Fatalf("fresh consent on Result B failed: %+v %v closes=%d", closedB, err, f.provider.closes)
+	}
+}
+
 func completeSiblingNoDelivery(t *testing.T, p *client.Project, grant api.ClaimGrant) {
 	t.Helper()
 	ctx := t.Context()
