@@ -70,8 +70,10 @@ func recordedScanEnvironment(record remote.HostRecord) (scanEnvironment, bool) {
 	}
 	maps.Copy(values, record.Scan.Env)
 	return scanEnvironment{
-		path:        path,
-		resolve:     func(def config.AgentDefinition) (*process.AgentProgram, error) { return config.ResolveAgentProgramIn(def, path) },
+		path: path,
+		resolve: func(def config.AgentDefinition) (*process.AgentProgram, error) {
+			return config.ResolveAgentProgramIn(def, path)
+		},
 		lookPath:    func(name string) (string, error) { return process.LookPathIn(path, name) },
 		agentEnv:    func(name string) string { return values[name] },
 		launcherEnv: os.Getenv,

@@ -79,7 +79,9 @@ func TestAgentDefinitionValidation(t *testing.T) {
 		{"missing-start", func(d map[string]any) { d["args"] = map[string]any{"resume": []string{}} }, true},
 		{"missing-resume", func(d map[string]any) { d["args"] = map[string]any{"start": []string{}} }, true},
 		{"empty-arrays", func(d map[string]any) { d["args"] = map[string]any{"start": []string{}, "resume": []string{}} }, false},
-		{"placeholder", func(d map[string]any) { d["args"] = map[string]any{"start": []string{"{unknown}"}, "resume": []string{}} }, true},
+		{"placeholder", func(d map[string]any) {
+			d["args"] = map[string]any{"start": []string{"{unknown}"}, "resume": []string{}}
+		}, true},
 		{"none", func(d map[string]any) {
 			d["session"] = map[string]any{"mode": "none"}
 			d["args"] = map[string]any{"start": []string{}}

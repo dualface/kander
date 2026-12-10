@@ -185,14 +185,14 @@ func TestAgentEnvValidationAndExpansion(t *testing.T) {
 	}
 
 	got := ExpandAgentEnv(map[string]string{
-		"MODEL":       "{model}",
-		"EFFORT":      "{effort}",
-		"EMPTY_SESS":  "{session=}",
-		"DROP_SESS":   "{session}",
-		"BIN":         "{path}",
-		"PLUGIN":      "{def_dir}/cfg",
-		"CWD_TASK":    "{cwd}:{task_id}",
-		"NO_RECURSE":  "{model}",
+		"MODEL":      "{model}",
+		"EFFORT":     "{effort}",
+		"EMPTY_SESS": "{session=}",
+		"DROP_SESS":  "{session}",
+		"BIN":        "{path}",
+		"PLUGIN":     "{def_dir}/cfg",
+		"CWD_TASK":   "{cwd}:{task_id}",
+		"NO_RECURSE": "{model}",
 	}, AgentEnvValues{
 		Model:  "{effort}",
 		CWD:    "/repo",

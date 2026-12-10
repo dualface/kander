@@ -490,9 +490,9 @@ func TestAgentKeysMatchExactly(t *testing.T) {
 func TestKnownValuesStayCheckedBesideUnknownKeys(t *testing.T) {
 	setupHome(t)
 	for name, entry := range map[string]map[string]any{
-		"bad config_dir beside unknown dialect":  {"config_dir": "relative", "dialect": "futuredialect"},
-		"bad config_dir beside session mode":     {"config_dir": "relative", "args": map[string]any{"start": []any{}, "resume": []any{}}, "session": map[string]any{"mode": "future-mode"}},
-		"bad executor_code_mode beside future":   {"executor_code_mode": "yes", "future_key": "x"},
+		"bad config_dir beside unknown dialect": {"config_dir": "relative", "dialect": "futuredialect"},
+		"bad config_dir beside session mode":    {"config_dir": "relative", "args": map[string]any{"start": []any{}, "resume": []any{}}, "session": map[string]any{"mode": "future-mode"}},
+		"bad executor_code_mode beside future":  {"executor_code_mode": "yes", "future_key": "x"},
 	} {
 		doc := scopeDocument(t)
 		doc["agents"] = map[string]any{"codex": entry}

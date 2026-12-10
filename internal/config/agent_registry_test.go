@@ -353,10 +353,10 @@ func TestLegacyConfigJSONProtocolFieldsIgnoredAndConfigDirMisplaced(t *testing.T
 		kinds[item.PathString()] = item.Kind
 	}
 	for path, wantKind := range map[string]string{
-		"agents.opencode.path":              IgnoredField,
-		"agents.opencode.args":              IgnoredField,
-		"agents.cursor.config_dir":          IgnoredMisplacedField,
-		"agents.external.config_dir":        IgnoredMisplacedField,
+		"agents.opencode.path":               IgnoredField,
+		"agents.opencode.args":               IgnoredField,
+		"agents.cursor.config_dir":           IgnoredMisplacedField,
+		"agents.external.config_dir":         IgnoredMisplacedField,
 		"agents.external.executor_code_mode": IgnoredMisplacedField,
 	} {
 		if kinds[path] != wantKind {
