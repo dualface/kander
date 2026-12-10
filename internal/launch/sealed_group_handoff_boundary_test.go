@@ -172,7 +172,7 @@ func TestSealedPlanGroupMemberHandoffBoundary(t *testing.T) {
 		if _, err := f.session.Project.ReviewAction(t.Context(), "", "extend-plan", board.ReviewPlanExtension{
 			PlanID: planID, ExpectedRevision: storedPlan.Revision,
 			PolicyRevision: f.session.PolicyRevision(),
-			Batch: &cycleBatch, Author: "codex", Basis: "append cycle batch on sealed plan",
+			Batch:          &cycleBatch, Author: "codex", Basis: "append cycle batch on sealed plan",
 		}, &newProof); err != nil {
 			t.Fatalf("append cycle batch on sealed plan failed: %v", err)
 		}
