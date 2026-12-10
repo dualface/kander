@@ -102,6 +102,7 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `issue_result_handoff` | `move` | The move made the work set of a GitHub issue ready for its result |
 | `reconcile_blocked` | `coordinator reconcile` | Every member was blocked; the text is the error |
 | `review_archive_identity`, `review_card_published`, `review_interpretation_pending`, `review_process_evidence`, `review_output`, `review_error` | `review` | The remarks of a review run |
+| `review_delivery_stats` | `review plan`, `review extend-plan` | Delivery size (`delivery_stats`) was not measured for a new Git batch (measurement failed, timed out, or server protocol is older than 9); the plan was still created or extended |
 
 A command that makes a remark has to put it through the notice function of `internal/command`; it never writes to standard error itself.
 
