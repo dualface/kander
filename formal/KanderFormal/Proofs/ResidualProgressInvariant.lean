@@ -513,7 +513,7 @@ theorem consistent_step {k : StepKind} {s t : UnifiedState}
       by simp [replaceSlot, nextWrapSlot_withdraw],
       fun ⟨_, hc⟩ => by rcases hCore with rfl | rfl <;> (try exact ⟨_, rfl⟩); cases hc⟩
   | .authorizeWrapUpGrant (core := core) (bs := bs) (as := as) (before := before) (after := after)
-      (sl := sl) (w := w) _ _ hCore hIdx hGoal hHolder hNotDone _ _ hAuth =>
+      (sl := sl) (w := w) _ _ hCore hIdx hGoal hHolder hNotDone hAuth =>
     obtain ⟨_, _, _, _, _, hF, _, hOp, _⟩ := (requireAuthorizeWrapUp_iff _ _ _ _).mp hAuth
     have hWOpen : w = .prepared ∨ w = .accepted := by
       cases w with

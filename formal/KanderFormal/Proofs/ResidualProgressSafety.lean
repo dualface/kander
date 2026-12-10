@@ -132,16 +132,17 @@ theorem missing_record_blocks_wrap_done_step
 theorem wrapup_grant_requires_wrap_window
     (core : FlowCore) (before after : List MemberSlot) (sl : MemberSlot) (l : ProjectLedger)
     (hNoWindow : ¬ wrapGrantWindow core before.length) :
+    ∀ (auth : ExecAuth) (fact : WrapUpGrantFact),
     ¬ ∃ (core' : FlowCore) (sl' : MemberSlot) (l' : ProjectLedger),
       sl'.wrapUpGrantActive = true ∧ sl.wrapUpGrantActive = false ∧
-      LabeledStep .authorizeGrant ⟨core, before ++ [sl] ++ after, l⟩
+      LabeledStep (.authorizeGrant auth fact) ⟨core, before ++ [sl] ++ after, l⟩
         ⟨core', replaceSlot before sl' after, l'⟩ := by
-  rintro ⟨core', sl', l', hTrue, hFalse, hStep⟩
+  rintro auth fact ⟨core', sl', l', hTrue, hFalse, hStep⟩
   generalize hU1 : (⟨core, before ++ [sl] ++ after, l⟩ : UnifiedState) = u1 at hStep
   generalize hU2 : (⟨core', replaceSlot before sl' after, l'⟩ : UnifiedState) = u2 at hStep
   have hDiffSlot : sl ≠ sl' := fun h => by rw [h, hTrue] at hFalse; cases hFalse
   match hStep with
-  | .authorizeWrapUpGrant (bs := bsS) (as := asS) (before := beforeS) (sl := slS) (w := wS) _ _ hCoreS hIdxS _ _ _ _ _ hAuthS =>
+  | .authorizeWrapUpGrant (bs := bsS) (as := asS) (before := beforeS) (sl := slS) (w := wS) _ _ hCoreS hIdxS _ _ _ hAuthS =>
     have hc1 := congrArg UnifiedState.core hU1
     have hS1 := congrArg UnifiedState.slots hU1
     have hS2 := congrArg UnifiedState.slots hU2
@@ -480,118 +481,39 @@ theorem stale_epoch_blocks_exec_write (dp : Dispatch.Dp) (auth : ExecAuth)
     obtain ⟨_, _, _, _, _, hF, _⟩ := (requireAuthorizeWrapUp_iff dp auth colIdx fact).mp hAu
     exact hStale hF.2.2.2.2
 
-/-- Missing exit evidence (`wrapUpGrantEvidence = none` or `fact.exit = none`),
-stale/expired/unbound exit (`ex.fresh = false`), alive/unknown exit (`ex.exitIdx ≥ 2`),
-undecided reclaim (`ex.exitIdx = 1 ∧ nonblank decisionText = false`), or failed
-`cas`/`room`/`named`/`cycle`/`evidence` blocks EVERY `UnifiedStep` that authorizes
-a wrap-up grant on `.wrap (bs ++ [some .accepted] ++ as)`. -/
+/-- Missing exit evidence (`fact.exit = none`), stale/expired/unbound exit
+(`ex.fresh = false`), alive/unknown exit (`ex.exitIdx ≥ 2`), undecided reclaim
+(`ex.exitIdx = 1 ∧ nonblank decisionText = false`), or failed
+`cas`/`room`/`named`/`cycle`/`evidence` blocks EVERY `LabeledStep (.authorizeGrant auth fact)`
+transition from ANY state (including both `.prepared` and `.accepted`). -/
 theorem missing_or_stale_exit_blocks_wrapup_grant
-    (core : FlowCore) (bs as : List (Option WorkflowRecords.Wrap))
-    (before after : List MemberSlot) (sl : MemberSlot) (l : ProjectLedger)
-    (hCore : core = .singleBatch (.wrap (bs ++ [some .accepted] ++ as)) ∨
-             core = .jointReview (.delivery (.wrap (bs ++ [some .accepted] ++ as))))
-    (hIdx : bs.length = before.length)
-    (hBadEv : sl.wrapUpGrantEvidence = none ∨
-      ∃ fact, sl.wrapUpGrantEvidence = some fact ∧
-        (fact.exit = none ∨
-         (∃ ex, fact.exit = some ex ∧
-           (ex.fresh = false ∨ ex.exitIdx ≥ 2 ∨
-            (ex.exitIdx = 1 ∧ ReviewAdvanceEvidence.nonblank ex.decisionText = false))) ∨
-         fact.cas = false ∨ fact.room = false ∨ fact.named = false ∨
-         fact.cycle = false ∨ fact.evidence = false)) :
-    ∀ slots' l',
-      ¬ UnifiedStep ⟨core, before ++ [sl] ++ after, l⟩
-          ⟨withBoard core (.wrap (bs ++ [some .prepared] ++ as)), slots', l'⟩ := by
-  rintro slots' l' ⟨k, hStep⟩
-  generalize hU1 : (⟨core, before ++ [sl] ++ after, l⟩ : UnifiedState) = u1 at hStep
-  generalize hU2 : (⟨withBoard core (.wrap (bs ++ [some .prepared] ++ as)), slots', l'⟩ : UnifiedState) = u2 at hStep
-  have hDiff : core ≠ withBoard core (.wrap (bs ++ [some .prepared] ++ as)) := by
-    intro hEq
-    rcases hCore with rfl | rfl <;>
-      (simp only [withBoard, FlowCore.singleBatch.injEq, FlowCore.jointReview.injEq,
-        JointReviewProgress.JointState.delivery.injEq, WorkflowProgress.Board.wrap.injEq] at hEq
-       have hA := congrArg (fun xs => xs[bs.length]?) hEq; simp at hA)
-  match hStep with
-  | .stepNonTerminalBoard hLift =>
-    have hc1 := congrArg UnifiedState.core hU1
-    cases hLift with | single hb | joint hb =>
-      rcases hCore with h | h <;> (rw [h] at hc1; cases hc1; try cases hb)
-  | .stepJointPreDelivery hPre _ =>
-    have hc1 := congrArg UnifiedState.core hU1
-    rcases hCore with h | h
-    · rw [h] at hc1; cases hc1
-    · rw [h] at hc1; injection hc1 with hj; exact hPre _ hj.symm
-  | .advanceIntakeMember .. | .archiveCancelledMember .. =>
-    have hc1 := congrArg UnifiedState.core hU1
-    rcases hCore with h | h <;> (rw [h] at hc1; cases hc1)
-  | .advanceWrapMember (w := wS) (w' := w'S) _ hCoreS _ _ _ hWrap =>
-    have hc1 := congrArg UnifiedState.core hU1
-    have hc2 := congrArg UnifiedState.core hU2
-    have hE : wS = .accepted ∧ w'S = .prepared := by
-      rcases hCore with rfl | rfl <;> rcases hCoreS with rfl | rfl
-      · simp only [withBoard, FlowCore.singleBatch.injEq, WorkflowProgress.Board.wrap.injEq] at hc1 hc2
-        have h := eq_at_idx_of_diff hc1 hc2 (by decide)
-        exact ⟨Option.some.inj h.2.1, Option.some.inj h.2.2⟩
-      · cases hc1
-      · cases hc1
-      · simp only [withBoard, FlowCore.jointReview.injEq, JointReviewProgress.JointState.delivery.injEq,
-          WorkflowProgress.Board.wrap.injEq] at hc1 hc2
-        have h := eq_at_idx_of_diff hc1 hc2 (by decide)
-        exact ⟨Option.some.inj h.2.1, Option.some.inj h.2.2⟩
-    rw [hE.1, hE.2] at hWrap; cases hWrap
-  | .completeWrapMember _ hCoreS .. =>
-    have hc1 := congrArg UnifiedState.core hU1
-    have hc2 := congrArg UnifiedState.core hU2
-    rcases hCore with rfl | rfl <;> rcases hCoreS with rfl | rfl
-    · simp only [withBoard, FlowCore.singleBatch.injEq, WorkflowProgress.Board.wrap.injEq] at hc1 hc2
-      have h := eq_at_idx_of_diff hc1 hc2 (by decide); cases h.2.2
-    · cases hc1
-    · cases hc1
-    · simp only [withBoard, FlowCore.jointReview.injEq, JointReviewProgress.JointState.delivery.injEq,
-        WorkflowProgress.Board.wrap.injEq] at hc1 hc2
-      have h := eq_at_idx_of_diff hc1 hc2 (by decide); cases h.2.2
-  | .completeReplacement0 hCoreS .. | .completeReplacement1 hCoreS .. =>
-    have hc1 := congrArg UnifiedState.core hU1
-    rcases hCore with rfl | rfl <;> rcases hCoreS with rfl | rfl <;> cases hc1
-  | .recordOrdinary .. | .recordWrapUpGrant .. | .proposeTriage .. | .decideTriageHuman ..
-  | .decideTriageLeader .. | .acceptProposalsHuman .. | .acceptProposalsLeader ..
-  | .pruneArchived | .deleteExternalTarget .. =>
-    exact hDiff ((congrArg UnifiedState.core hU1).trans (congrArg UnifiedState.core hU2).symm)
-  | .authorizeWrapUpGrant (bs := bsS) (before := beforeS) (sl := slS) _ factS hCoreS hIdxS _ _ _ _ hEvS hAuthS =>
-    have hc1 := congrArg UnifiedState.core hU1
-    have hc2 := congrArg UnifiedState.core hU2
-    have hSlots := congrArg UnifiedState.slots hU1
-    have hLen : bsS.length = bs.length := by
-      rcases hCore with rfl | rfl <;> rcases hCoreS with rfl | rfl
-      · simp only [withBoard, FlowCore.singleBatch.injEq, WorkflowProgress.Board.wrap.injEq] at hc1 hc2
-        exact (eq_at_idx_of_diff hc1 hc2 (by decide)).1.symm
-      · cases hc1
-      · cases hc1
-      · simp only [withBoard, FlowCore.jointReview.injEq, JointReviewProgress.JointState.delivery.injEq,
-          WorkflowProgress.Board.wrap.injEq] at hc1 hc2
-        exact (eq_at_idx_of_diff hc1 hc2 (by decide)).1.symm
-    have hIdxEq : beforeS.length = before.length := by omega
-    have hAt := congrArg (fun xs => xs[before.length]?) hSlots
-    simp [← hIdxEq] at hAt; subst hAt
+    (s : UnifiedState) (auth : ExecAuth) (fact : WrapUpGrantFact)
+    (hBadEv : fact.exit = none ∨
+      (∃ ex, fact.exit = some ex ∧
+        (ex.fresh = false ∨ ex.exitIdx ≥ 2 ∨
+         (ex.exitIdx = 1 ∧ ReviewAdvanceEvidence.nonblank ex.decisionText = false))) ∨
+      fact.cas = false ∨ fact.room = false ∨ fact.named = false ∨
+      fact.cycle = false ∨ fact.evidence = false) :
+    ∀ t, ¬ LabeledStep (.authorizeGrant auth fact) s t := by
+  intro t hStep
+  cases hStep with
+  | authorizeWrapUpGrant _ _ _ _ _ _ _ hAuthS =>
     obtain ⟨ex, hExEq, _, _, _, _, _, _, _, hCas, hRoom, hNam, hCyc, hFr, hEv, hOut⟩ :=
       (requireAuthorizeWrapUp_iff _ _ _ _).mp hAuthS
-    rcases hBadEv with hNone | ⟨fact0, hEq0, hFail⟩
-    · rw [hNone] at hEvS; cases hEvS
-    · rw [hEq0] at hEvS; cases hEvS
-      rcases hFail with hNoEx | ⟨ex0, hEx0, hBadEx⟩ | hF | hF | hF | hF | hF
-      · rw [hNoEx] at hExEq; cases hExEq
-      · rw [hEx0] at hExEq; cases hExEq
-        rcases hBadEx with hNF | hGe2 | ⟨hE1, hBlank⟩
-        · rw [hNF] at hFr; cases hFr
-        · rcases hOut with h0 | ⟨h1, _⟩ <;> omega
-        · rcases hOut with h0 | ⟨_, hDec⟩
-          · omega
-          · rw [hBlank] at hDec; cases hDec
-      · rw [hF] at hCas; cases hCas
-      · rw [hF] at hRoom; cases hRoom
-      · rw [hF] at hNam; cases hNam
-      · rw [hF] at hCyc; cases hCyc
-      · rw [hF] at hEv; cases hEv
+    rcases hBadEv with hNoEx | ⟨ex0, hEx0, hBadEx⟩ | hF | hF | hF | hF | hF
+    · rw [hNoEx] at hExEq; cases hExEq
+    · rw [hEx0] at hExEq; cases hExEq
+      rcases hBadEx with hNF | hGe2 | ⟨hE1, hBlank⟩
+      · rw [hNF] at hFr; cases hFr
+      · rcases hOut with h0 | ⟨h1, _⟩ <;> omega
+      · rcases hOut with h0 | ⟨_, hDec⟩
+        · omega
+        · rw [hBlank] at hDec; cases hDec
+    · rw [hF] at hCas; cases hCas
+    · rw [hF] at hRoom; cases hRoom
+    · rw [hF] at hNam; cases hNam
+    · rw [hF] at hCyc; cases hCyc
+    · rw [hF] at hEv; cases hEv
 
 /-- When an `.accepted` wrap-up card cannot obtain valid execution authority
 (`execAuth = none`, `hasReceipt = false`, wrong round, or stale epoch), NO

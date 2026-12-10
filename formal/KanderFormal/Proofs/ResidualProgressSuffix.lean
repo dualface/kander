@@ -45,7 +45,7 @@ private theorem finish_intake_members
       finSlots.map MemberSlot.reviewDisps = remSlots.map MemberSlot.reviewDisps ∧
       finSlots.map MemberSlot.doneCommitted = remSlots.map MemberSlot.doneCommitted ∧
       finSlots.map MemberSlot.execBound = remSlots.map MemberSlot.execBound ∧
-      finSlots.map MemberSlot.execAuth = remSlots.map MemberSlot.execAuth ∧
+      finSlots.map MemberSlot.execRound = remSlots.map MemberSlot.execRound ∧
       finSlots.map MemberSlot.wrapUpGrantActive = remSlots.map MemberSlot.wrapUpGrantActive ∧
       finSlots.map MemberSlot.withdrawalAuth = remSlots.map MemberSlot.withdrawalAuth ∧
       (∀ sl ∈ finSlots,
@@ -81,7 +81,7 @@ private theorem finish_intake_members
       have hOne : ∃ sl1 l1,
           sl1.goal = sl.goal ∧ sl1.taskID = sl.taskID ∧ sl1.holderClaimed = sl.holderClaimed ∧
           sl1.reviewDisps = sl.reviewDisps ∧ sl1.doneCommitted = sl.doneCommitted ∧
-          sl1.execBound = sl.execBound ∧ sl1.execAuth = sl.execAuth ∧ sl1.wrapUpGrantActive = sl.wrapUpGrantActive ∧
+          sl1.execBound = sl.execBound ∧ sl1.execRound = sl.execRound ∧ sl1.wrapUpGrantActive = sl.wrapUpGrantActive ∧
           sl1.withdrawalAuth = sl.withdrawalAuth ∧
           (sl1.goal = .deliver → sl1.cancelArchived = none) ∧
           (sl1.goal = .cancel → ∃ ac auth, sl1.cancelArchived = some ac ∧ sl1.withdrawalAuth = some auth ∧
@@ -341,7 +341,7 @@ theorem finish_board_from_consistent
     }
     obtain ⟨t, p2, hOut⟩ := finish_transfer_from_consistent isJoint oracle gs GroupPushRecovery.start slots' l' hConsT hH'
       (fun i sl hi hg => by
-        have he := hE' i sl hi hg; cases isJoint <;> simpa [SlotExecAuthorized, execDpOf] using he) hS' hN'
+        have he := hE' i sl hi hg; cases isJoint <;> simpa [SlotExecAuthorized, BoardExecAuthorized] using he) hS' hN'
     exact ⟨t, p1.append p2, hOut⟩
   cases b with
   | transfer gs snap =>
@@ -381,7 +381,7 @@ theorem finish_board_from_consistent
     }
     obtain ⟨t, p2, hOut⟩ := finish_transfer_from_consistent isJoint oracle (WorkflowProgress.pageGoals ps) GroupPushRecovery.start slots l hConsT hHolders
       (fun i sl hi hg => by
-        have he := hExec i sl hi hg; cases isJoint <;> simpa [SlotExecAuthorized, execDpOf] using he) hSeqRoom hNextRoom
+        have he := hExec i sl hi hg; cases isJoint <;> simpa [SlotExecAuthorized, BoardExecAuthorized] using he) hSeqRoom hNextRoom
     exact ⟨t, p1.append p2, hOut⟩
   | received =>
     let midSnap : GroupPushRecovery.Snapshot := {GroupPushRecovery.start with phase := GroupPushRecovery.Phase.pushing}
@@ -404,7 +404,7 @@ theorem finish_board_from_consistent
     }
     obtain ⟨t, p2, hOut⟩ := finish_transfer_from_consistent isJoint oracle WorkflowProgress.handoffRoster applied slots l hConsT hHolders
       (fun i sl hi hg => by
-        have he := hExec i sl hi hg; cases isJoint <;> simpa [SlotExecAuthorized, execDpOf] using he) hSeqRoom hNextRoom
+        have he := hExec i sl hi hg; cases isJoint <;> simpa [SlotExecAuthorized, BoardExecAuthorized] using he) hSeqRoom hNextRoom
     exact ⟨t, p1.append p2, hOut⟩
   | racing es =>
     obtain ⟨more, c, hOk⟩ := InFlightPush.every_prefix_can_settle es
@@ -425,7 +425,7 @@ theorem finish_board_from_consistent
     }
     obtain ⟨t, p2, hOut⟩ := finish_replacement_from_consistent isJoint oracle c false false slots l hConsR hHolders
       (fun i sl hi hg => by
-        have he := hExec i sl hi hg; cases isJoint <;> simpa [SlotExecAuthorized, execDpOf] using he) hSeqRoom hNextRoom
+        have he := hExec i sl hi hg; cases isJoint <;> simpa [SlotExecAuthorized, BoardExecAuthorized] using he) hSeqRoom hNextRoom
     exact ⟨t, p1.append p2, hOut⟩
   | replacement c a b =>
     exact finish_replacement_from_consistent isJoint oracle c a b slots l hCons hHolders hExec hSeqRoom hNextRoom
@@ -461,7 +461,7 @@ theorem finish_board_from_consistent
           have hColI : memberColOfCore (if isJoint then .jointReview (.delivery (.wrap xs)) else .singleBatch (.wrap xs)) i = some (wrapToCol w) := by
             cases isJoint <;> simp [memberColOfCore, memberColOfBoard, hw]
           have hExI := hExec i sl hi hDeliv
-          refine ⟨hHolders sl (List.mem_of_getElem? hi) hDeliv, ?_, ?_, ?_, hExI.2, ?_⟩
+          refine ⟨hHolders sl (List.mem_of_getElem? hi) hDeliv, ?_, ?_, ?_, ?_⟩
           · have hD := (hCons.doneSync i sl hi).1
             rw [hColI] at hD; simp only [hw, Option.some.injEq]
             exact hD.trans (by cases w <;> simp [wrapToCol])
@@ -472,14 +472,7 @@ theorem finish_board_from_consistent
             · have hA' : xs[i]? = some (some .accepted) := by simpa using hA
               have hEx := hCons.execSync i sl hi
               cases isJoint <;> (simp [wrapExecConsistent, hA'] at hEx; exact hEx.2)
-          · intro hA
-            have hA' : xs[i]? = some (some .accepted) := by simpa using hA
-            have hDpEq : execDpOf (if isJoint then .jointReview (.delivery (.wrap xs)) else .singleBatch (.wrap xs)) i sl = wrapDpOf .accepted sl := by
-              cases isJoint <;> simp [execDpOf, hA']
-            have hPh3 : (execDpOf (if isJoint then .jointReview (.delivery (.wrap xs)) else .singleBatch (.wrap xs)) i sl).ph = 3 := by
-              rw [hDpEq]; rfl
-            obtain ⟨cf, hCfEq, hCfEx⟩ := hExI.1 (Or.inr hPh3)
-            rw [hDpEq] at hCfEx; exact ⟨cf, hCfEq, hCfEx⟩
+          · cases isJoint <;> exact hExI
           · rw [hCons.slotCol i sl hi, hColI, hw]; rfl)
         hCons.cardValid hSeqRoom hNextRoom
     refine ⟨⟨if isJoint then .jointReview (.delivery (.wrap (xs.map finishedWrap))) else .singleBatch (.wrap (xs.map finishedWrap)), finSlots, l'⟩,
@@ -636,14 +629,14 @@ theorem finish_board_from_consistent
         intro i sl hi hDel
         have hEqG := congrArg (fun ys => ys[i]?) hFG
         have hEqId := congrArg (fun ys => ys[i]?) hFId
-        have hEqEa := congrArg (fun ys => ys[i]?) hFEa
-        rw [List.getElem?_map, hi, Option.map_some, List.getElem?_map] at hEqG hEqId hEqEa
+        have hEqEr := congrArg (fun ys => ys[i]?) hFEa
+        rw [List.getElem?_map, hi, Option.map_some, List.getElem?_map] at hEqG hEqId hEqEr
         cases h0 : slots[i]? with
         | none => simp [h0] at hEqG
         | some sl0 =>
-          simp only [h0, Option.map_some, Option.some.injEq] at hEqG hEqId hEqEa
+          simp only [h0, Option.map_some, Option.some.injEq] at hEqG hEqId hEqEr
           have he0 := hExec i sl0 h0 (hEqG.symm.trans hDel)
-          exact ⟨by simpa [execDpOf, hEqEa] using he0.1, by simpa [hEqId] using he0.2⟩
+          simpa [SlotExecAuthorized, BoardExecAuthorized, hEqId, hEqEr] using he0
       have hFinSeq : l1.seq + (finSlots.map fun sl => sl.reviewDisps.length).sum < uint64Limit := by
         have hMapEq : finSlots.map (fun sl => sl.reviewDisps.length) = slots.map (fun sl => sl.reviewDisps.length) := by
           have := congrArg (List.map List.length) hFD; simpa [List.map_map, Function.comp_def] using this

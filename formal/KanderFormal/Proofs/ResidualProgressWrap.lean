@@ -468,10 +468,7 @@ theorem finish_wrap_suffix
       (sl.doneCommitted = true ↔ remWs[i]? = some (some WorkflowRecords.Wrap.done)) ∧
       ((remWs[i]? = some (some WorkflowRecords.Wrap.prepared) ∨
         remWs[i]? = some (some WorkflowRecords.Wrap.accepted)) → 0 < sl.execRound ∧ 0 < sl.execEpoch) ∧
-      (remWs[i]? = some (some WorkflowRecords.Wrap.accepted) →
-        ∃ cf, sl.execAuth = some cf ∧ requireExecAuthor (wrapDpOf .accepted sl) cf.auth cf.hasReceipt cf.beforeDeadline) ∧
-      (∀ r e, 0 < r → 0 < e →
-        ∃ cf, oracle sl.taskID r e = some cf ∧ cf.auth = ⟨r, e⟩ ∧ cf.hasReceipt = true) ∧
+      BoardExecAuthorized (.wrap remWs) i sl oracle ∧
       l.boardCards sl.taskID = (remWs[i]?.bind fun (ow : Option WorkflowRecords.Wrap) => ow.map wrapToCol))
     (hCardValid : ∀ sl ∈ remSlots,
       (cardOrInit l sl.taskID).taskID = sl.taskID ∧
@@ -542,11 +539,8 @@ theorem finish_wrap_suffix
         have hSlDoneIff : sl.doneCommitted = true ↔ w = .done := by simpa using hSlInfo.2.1
         have hSlExecPos : (w = .prepared ∨ w = .accepted) → 0 < sl.execRound ∧ 0 < sl.execEpoch := by
           intro hw; exact hSlInfo.2.2.1 (by rcases hw with rfl | rfl <;> simp)
-        have hSlAccAuth : w = .accepted →
-            ∃ cf, sl.execAuth = some cf ∧ requireExecAuthor (wrapDpOf .accepted sl) cf.auth cf.hasReceipt cf.beforeDeadline := by
-          intro hw; exact hSlInfo.2.2.2.1 (by simp [hw])
-        have hSlOracle := hSlInfo.2.2.2.2.1
-        have hSlBoardCol : l.boardCards sl.taskID = some (wrapToCol w) := by simpa using hSlInfo.2.2.2.2.2
+        have hSlAuth : BoardExecAuthorized (.wrap (some w :: restWs)) 0 sl oracle := hSlInfo.2.2.2.1
+        have hSlBoardCol : l.boardCards sl.taskID = some (wrapToCol w) := by simpa using hSlInfo.2.2.2.2
         let mkCore (ws : List (Option WorkflowRecords.Wrap)) : FlowCore :=
           if isJoint then .jointReview (.delivery (.wrap ws)) else .singleBatch (.wrap ws)
         have hCoreEq (ws : List (Option WorkflowRecords.Wrap)) :
@@ -585,7 +579,7 @@ theorem finish_wrap_suffix
           | accepted =>
             have hNotDone : sl.doneCommitted = false :=
               Bool.eq_false_iff.mpr (fun h => by have := hSlDoneIff.mp h; cases this)
-            obtain ⟨cf, hCfEq, hCfEx⟩ := hSlAccAuth rfl
+            obtain ⟨cf, hCfEq, hCfEx⟩ := hSlAuth
             obtain ⟨l1, p1, hS1, hBC1, hC1⟩ := complete_accepted_wrap_member
               (mkCore (doneWs ++ [some .accepted] ++ restWs)) doneWs restWs doneSlots restSlots sl l cf
               (hCoreEq _) hLen hGoalDeliv hSlHolder hNotDone hCfEq hCfEx hSlBoardCol
@@ -597,7 +591,7 @@ theorem finish_wrap_suffix
             have hNotDone : sl.doneCommitted = false :=
               Bool.eq_false_iff.mpr (fun h => by have := hSlDoneIff.mp h; cases this)
             have hPos := hSlExecPos (Or.inl rfl)
-            obtain ⟨cf, _, hCfAuth, hCfRec⟩ := hSlOracle sl.execRound sl.execEpoch hPos.1 hPos.2
+            obtain ⟨cf, _, hCfAuth, hCfRec⟩ := hSlAuth
             have hS := hMkAdv .prepared .accepted (some cf) sl l hGoalDeliv (by decide) WorkflowRecords.wrap_checked.2.1
             let slA := nextWrapSlot sl .prepared .accepted (some cf)
             let lAdv : ProjectLedger := { l with boardCards := updateMap l.boardCards sl.taskID (some .working) }
@@ -616,7 +610,7 @@ theorem finish_wrap_suffix
             have hS1 := hMkAdv .waiting .prepared none sl l hGoalDeliv (by decide) WorkflowRecords.wrap_checked.1
             let slP := nextWrapSlot sl .waiting .prepared none
             let l1p : ProjectLedger := { l with boardCards := updateMap l.boardCards sl.taskID (some .review) }
-            obtain ⟨cf, _, hCfAuth, hCfRec⟩ := hSlOracle (sl.execRound + 1) 1 (Nat.succ_pos _) (Nat.succ_pos _)
+            obtain ⟨cf, _, hCfAuth, hCfRec⟩ := hSlAuth
             have hS2 := hMkAdv .prepared .accepted (some cf) slP l1p hGoalDeliv (by decide) WorkflowRecords.wrap_checked.2.1
             let slA := nextWrapSlot slP .prepared .accepted (some cf)
             let lAdv : ProjectLedger := { l1p with boardCards := updateMap l1p.boardCards slP.taskID (some .working) }
@@ -639,7 +633,7 @@ theorem finish_wrap_suffix
             have hS1 := hMkAdv .waiting .prepared none slW l0p hGoalDeliv (by decide) WorkflowRecords.wrap_checked.1
             let slP := nextWrapSlot slW .waiting .prepared none
             let l1p : ProjectLedger := { l0p with boardCards := updateMap l0p.boardCards slW.taskID (some .review) }
-            obtain ⟨cf, _, hCfAuth, hCfRec⟩ := hSlOracle (sl.execRound + 1) 1 (Nat.succ_pos _) (Nat.succ_pos _)
+            obtain ⟨cf, _, hCfAuth, hCfRec⟩ := hSlAuth
             have hS2 := hMkAdv .prepared .accepted (some cf) slP l1p hGoalDeliv (by decide) WorkflowRecords.wrap_checked.2.1
             let slA := nextWrapSlot slP .prepared .accepted (some cf)
             let lAdv : ProjectLedger := { l1p with boardCards := updateMap l1p.boardCards slP.taskID (some .working) }
@@ -673,8 +667,8 @@ theorem finish_wrap_suffix
           (fun i x hx hg => by
             have hOld := hRemDeliv (i + 1) x hx hg
             have hIn : x ∈ restSlots := List.mem_of_getElem? hx
-            exact ⟨hOld.1, hOld.2.1, hOld.2.2.1, hOld.2.2.2.1, hOld.2.2.2.2.1,
-              (hBC1 x.taskID (hOtherNotSl x hIn)).trans hOld.2.2.2.2.2⟩)
+            exact ⟨hOld.1, hOld.2.1, hOld.2.2.1, hOld.2.2.2.1,
+              (hBC1 x.taskID (hOtherNotSl x hIn)).trans hOld.2.2.2.2⟩)
           (fun x hx => by
             have hEq := hC1 x.taskID (hOtherNotSl x hx)
             simpa [cardOrInit, hEq] using hCardValid x (List.mem_cons_of_mem _ hx))
@@ -841,8 +835,10 @@ theorem finish_transfer_from_consistent
         exact ⟨hHolders sl (List.mem_of_getElem? hi) hDeliv,
           by simp [hWsi, hDoneFalse],
           by rintro (h | h) <;> simp [hWsi] at h,
-          by intro h; simp [hWsi] at h,
-          (hExec i sl hi hDeliv).2,
+          by
+            have hEx := hExec i sl hi hDeliv
+            simp only [BoardExecAuthorized, hWsi]
+            cases isJoint <;> exact hEx,
           by rw [hCons.slotCol i sl hi, hColI, hWsi]; rfl⟩)
       hCons.cardValid hSeqRoom hNextRoom
   refine ⟨⟨if isJoint then .jointReview (.delivery (.wrap (ws.map finishedWrap))) else .singleBatch (.wrap (ws.map finishedWrap)), finSlots, l'⟩,
@@ -903,7 +899,10 @@ theorem finish_replacement_from_consistent
         Bool.eq_false_iff.mpr (fun h => by have := ((hCons.doneSync 0 s0 rfl).1).mp h; rw [hCol0] at this; cases this)
       have hDp0 : execDpOf (mkCore false doneB) 0 s0 = ⟨0, 0, false, 0, 0, false, false, false, false, false⟩ := by
         cases isJoint <;> rfl
-      obtain ⟨cf0, hCf0Eq, hCf0Ex⟩ := (hExec 0 s0 rfl hg0).1 (Or.inl (by rw [hDp0]))
+      obtain ⟨cf0, hCf0Eq, hCf0Ex⟩ : ∃ cf0, s0.execAuth = some cf0 ∧
+          requireExecAuthor (execDpOf (mkCore false doneB) 0 s0) cf0.auth cf0.hasReceipt cf0.beforeDeadline := by
+        have hEx0 := hExec 0 s0 rfl hg0
+        rw [hDp0]; cases isJoint <;> simpa [SlotExecAuthorized, BoardExecAuthorized] using hEx0
       obtain ⟨lRec, pRec, hHasRec, hSeqR, _, hBCR, hOtherC, hTIdR, hNextR⟩ :=
         ensure_recorded_in_active_col (mkCore false doneB) [] [s1, s2] s0 l cf0 hg0
           (hHolders s0 (by simp) hg0) hNotDone0 (by simp [hDp0, hNoGr0]) hCf0Eq hCf0Ex
@@ -948,10 +947,10 @@ theorem finish_replacement_from_consistent
         simpa [cardOrInit, hC1] using hCons.cardValid s1 (by simp)
       have hDp1 : execDpOf (mkCore true false) 1 s1 = ⟨0, 0, false, 0, 0, false, false, false, false, false⟩ := by
         cases isJoint <;> rfl
-      have hDp1Init : execDpOf (mkCore doneA false) 1 s1 = execDpOf (mkCore true false) 1 s1 := by
-        cases isJoint <;> rfl
-      obtain ⟨cf1, hCf1Eq, hCf1Ex⟩ := (hExec 1 s1 rfl hg1).1 (Or.inl (by rw [hDp1Init, hDp1]))
-      rw [hDp1Init] at hCf1Ex
+      obtain ⟨cf1, hCf1Eq, hCf1Ex⟩ : ∃ cf1, s1.execAuth = some cf1 ∧
+          requireExecAuthor (execDpOf (mkCore true false) 1 s1) cf1.auth cf1.hasReceipt cf1.beforeDeadline := by
+        have hEx1 := hExec 1 s1 rfl hg1
+        rw [hDp1]; cases isJoint <;> simpa [SlotExecAuthorized, BoardExecAuthorized] using hEx1
       obtain ⟨lRec, pRec, hHasRec, hSeqR, _, _, _, hTIdR, hNextR⟩ :=
         ensure_recorded_in_active_col (mkCore true false) [s0'] [s2] s1 l1 cf1 hg1
           (hHolders s1 (by simp) hg1) hNotDone1 (by simp [hDp1, hNoGr1]) hCf1Eq hCf1Ex (Or.inr hCol1) hBC1Eq hCV1

@@ -17,12 +17,13 @@ Every write and terminal transition consumes actual production authorization fac
   `Machines.Dispatch.execEvent` (`author = true`), refusing missing credentials,
   unaccepted receipts, `.prepared` / `.expired` dispatches, stale epochs, and
   mismatched rounds.
-- `authorizeGrant` consumes the card's externally supplied `WrapUpGrantFact`
-  (`sl.wrapUpGrantEvidence`: `cas`, `room`, non-blank `author`/`reason`, `cycle`,
-  `Option WrapUpExitFact` validated by `CompletionEvidence.exitBinding`/`exitTime`,
-  and `evidence`) plus `sl.execAuth`, verifies `Machines.Dispatch.authorizeWrapUpEvent`
-  without hardcoding external facts, strictly increments `execEpoch` (fencing the
-  previous executor), clears the consumed exit evidence, and returns to `.prepared`.
+- `authorizeGrant auth fact` consumes the coordinator's live `WrapUpGrantFact`
+  (`cas`, `room`, non-blank `author`/`reason`, `cycle`, `Option WrapUpExitFact`
+  validated by `CompletionEvidence.exitBinding`/`exitTime`, and `evidence`) plus
+  the card's holder claim (`sl.holderClaimed = true`) and dispatch `(round, epoch)`,
+  verifies `Machines.Dispatch.authorizeWrapUpEvent` on either `.prepared` (without
+  requiring old-epoch acceptance) or `.accepted`, strictly increments `execEpoch`
+  (fencing any previous executor), and returns to `.prepared`.
 - `completeWrap` / `completeRepl0` / `completeRepl1` atomically enforce
   `CompletionEvidence.residualApplies` + `residualRecord` and snapshot review
   originals (`stageDoneResidualsStep`) in the same step as moving to `.done`.
@@ -135,7 +136,8 @@ def requiresHumanOrLeaderAuth : RequestedAction → Bool
   | .withdrawCancelCard => true
 
 inductive StepKind where
-  | board | joint | intakeAdvance | archiveCancel | wrapAdvance | authorizeGrant
+  | board | joint | intakeAdvance | archiveCancel | wrapAdvance
+  | authorizeGrant (auth : ExecAuth) (fact : WrapUpGrantFact)
   | recordOrdinary | recordGrant | completeWrap | completeRepl0 | completeRepl1
   | proposeTriage | decideHuman | decideLeader | acceptHuman | acceptLeader
   | prune | deleteExternal
@@ -157,7 +159,6 @@ structure MemberSlot where
   execEpoch : Nat
   execAuth : Option CallerExecFact
   wrapUpGrantActive : Bool
-  wrapUpGrantEvidence : Option WrapUpGrantFact
   doneCommitted : Bool
   withdrawalAuth : Option WithdrawalGrant
   cancelArchived : Option ArchivedCancellation
@@ -499,21 +500,18 @@ inductive LabeledStep : StepKind → UnifiedState → UnifiedState → Prop
           { l with boardCards := updateMap l.boardCards sl.taskID (some (wrapToCol w')) }⟩
   | authorizeWrapUpGrant {core : FlowCore} {bs as : List (Option WorkflowRecords.Wrap)}
       {before after : List MemberSlot} {sl : MemberSlot} {l : ProjectLedger}
-      {w : WorkflowRecords.Wrap} (cf : CallerExecFact) (fact : WrapUpGrantFact)
+      {w : WorkflowRecords.Wrap} (auth : ExecAuth) (fact : WrapUpGrantFact)
       (hCore : core = .singleBatch (.wrap (bs ++ [some w] ++ as)) ∨
                core = .jointReview (.delivery (.wrap (bs ++ [some w] ++ as))))
       (hIdx : bs.length = before.length)
       (hGoal : sl.goal = .deliver)
       (hHolder : sl.holderClaimed = true)
       (hNotDone : sl.doneCommitted = false)
-      (hCaller : sl.execAuth = some cf)
-      (hEv : sl.wrapUpGrantEvidence = some fact)
-      (hAuth : requireAuthorizeWrapUp (wrapDpOf w sl) cf.auth
+      (hAuth : requireAuthorizeWrapUp (wrapDpOf w sl) auth
         (if wrapToCol w == .working then 0 else if wrapToCol w == .review then 1 else 2) fact) :
-      LabeledStep .authorizeGrant ⟨core, before ++ [sl] ++ after, l⟩
+      LabeledStep (.authorizeGrant auth fact) ⟨core, before ++ [sl] ++ after, l⟩
         ⟨withBoard core (.wrap (bs ++ [some .prepared] ++ as)),
-          replaceSlot before { sl with execEpoch := sl.execEpoch + 1, wrapUpGrantActive := true,
-                                       wrapUpGrantEvidence := none } after,
+          replaceSlot before { sl with execEpoch := sl.execEpoch + 1, wrapUpGrantActive := true } after,
           { l with boardCards := updateMap l.boardCards sl.taskID (some .review) }⟩
   | recordOrdinary {core : FlowCore} {before after : List MemberSlot} {sl : MemberSlot}
       {l l' : ProjectLedger} {cur : List LedgerItem}
@@ -818,17 +816,49 @@ ID and wrap-up dispatch `(round, epoch)`, returns the caller's actual
 `CallerExecFact` if the holding host can obtain valid execution authorization. -/
 def ExecAuthOracle := String → Nat → Nat → Option CallerExecFact
 
-/-- External execution-authority assumption for a card slot:
-1. whenever the slot is already in an active execution state (`.wrap [some .accepted]`
-   or an active unbound column), its stored external `sl.execAuth` ALREADY authorizes
-   execution (`requireExecAuthor`);
-2. for any future wrap-up round `(r, e)` accepted during delivery, `oracle` supplies
-   a valid `CallerExecFact` matching `(r, e)` with `rec = true`. -/
+/-- Exact phase-scoped execution-authority requirement for a `.deliver` slot in
+board `b` at index `i` (PMQA-010):
+- Already-`.done` cards in `.wrap` or `.replacement` require NOTHING (`True`);
+- Already-`.accepted` cards in `.wrap` consume their existing `sl.execAuth`;
+- `.prepared` cards in `.wrap` query `oracle` ONLY at `(sl.execRound, sl.execEpoch)`;
+- `.waiting`, `.expired`, `.intake`, `.review`, `.uploading`, `.transfer`, and
+  `.received` cards query `oracle` ONLY at `(sl.execRound + 1, 1)`;
+- Unfinished `.replacement` / `.racing` cards consume their existing unbound `sl.execAuth`. -/
+def BoardExecAuthorized (b : WorkflowProgress.Board) (i : Nat) (sl : MemberSlot)
+    (oracle : ExecAuthOracle) : Prop :=
+  match b with
+  | .wrap xs =>
+    match xs[i]? with
+    | some (some .done) => True
+    | some (some .accepted) =>
+      ∃ cf, sl.execAuth = some cf ∧
+        requireExecAuthor (wrapDpOf .accepted sl) cf.auth cf.hasReceipt cf.beforeDeadline
+    | some (some .prepared) =>
+      ∃ cf, oracle sl.taskID sl.execRound sl.execEpoch = some cf ∧
+        cf.auth = ⟨sl.execRound, sl.execEpoch⟩ ∧ cf.hasReceipt = true
+    | some (some .waiting) | some (some .expired) =>
+      ∃ cf, oracle sl.taskID (sl.execRound + 1) 1 = some cf ∧
+        cf.auth = ⟨sl.execRound + 1, 1⟩ ∧ cf.hasReceipt = true
+    | _ => True
+  | .replacement _ doneA doneB =>
+    if (i = 0 ∧ doneA = true) ∨ (i = 1 ∧ doneB = true) then True
+    else ∃ cf, sl.execAuth = some cf ∧
+      requireExecAuthor ⟨0, 0, false, 0, 0, false, false, false, false, false⟩ cf.auth cf.hasReceipt cf.beforeDeadline
+  | .racing _ =>
+    ∃ cf, sl.execAuth = some cf ∧
+      requireExecAuthor ⟨0, 0, false, 0, 0, false, false, false, false, false⟩ cf.auth cf.hasReceipt cf.beforeDeadline
+  | .intake _ | .review _ _ | .uploading _ _ _ | .transfer _ _ | .received =>
+    ∃ cf, oracle sl.taskID (sl.execRound + 1) 1 = some cf ∧
+      cf.auth = ⟨sl.execRound + 1, 1⟩ ∧ cf.hasReceipt = true
+
+/-- Exact phase-scoped execution-authority requirement for a `.deliver` slot in
+any `FlowCore` (single-batch or joint-review). -/
 def SlotExecAuthorized (core : FlowCore) (i : Nat) (sl : MemberSlot)
     (oracle : ExecAuthOracle) : Prop :=
-  ((execDpOf core i sl).bound = false ∨ (execDpOf core i sl).ph = 3 →
-    ∃ cf, sl.execAuth = some cf ∧ requireExecAuthor (execDpOf core i sl) cf.auth cf.hasReceipt cf.beforeDeadline) ∧
-  (∀ r e, 0 < r → 0 < e →
-    ∃ cf, oracle sl.taskID r e = some cf ∧ cf.auth = ⟨r, e⟩ ∧ cf.hasReceipt = true)
+  match core with
+  | .singleBatch b | .jointReview (.delivery b) => BoardExecAuthorized b i sl oracle
+  | .jointReview _ =>
+    ∃ cf, oracle sl.taskID (sl.execRound + 1) 1 = some cf ∧
+      cf.auth = ⟨sl.execRound + 1, 1⟩ ∧ cf.hasReceipt = true
 
 end KanderFormal.Proofs.ResidualProgress
