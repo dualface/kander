@@ -12,14 +12,37 @@ open ReviewAdvanceRounds ReviewCopyProgress ReviewConclusion
 open ReviewBatchSchedule (Slot Action order)
 open JointReviewProgress
 
-/-- Dispatch-preparation eligibility check matching `internal/board/dispatch_evidence_problems.go`:
-the requested base commit must equal the batch's current head, the referenced review run must
-lie on `chain`, and no successor in `chain` may supersede it. -/
-def fixDispatchEligible (activeHead : String) (chain : List ReviewConclusion.Node)
-    (baseCommit : String) (runNode : ReviewConclusion.Node) : Bool :=
-  decide (baseCommit = activeHead) &&
-    chain.any (fun n => n.id == runNode.id && n.commit == runNode.commit) &&
-    chain.all (fun n => n.previous != runNode.id)
+/-- Closure-readiness predicate for a prior-run disposition record against `origs`:
+false for `confirmed`, `unverifiable`, or `equalFix`, true otherwise. -/
+def recordCloseReady (origs : Nat → Option (String × String))
+    (runID : Nat) (_ : ReviewReworkProgress.Pair) (rec : ReviewReworkProgress.Record) : Bool :=
+  match origs runID with
+  | none => true
+  | some (_, origCommit) =>
+    rec.status != .confirmed && rec.status != .unverifiable &&
+      !(rec.status == .fixed && rec.evidence.fixCommit == origCommit)
+
+theorem recordCloseReady_not_blocking (origs : Nat → Option (String × String))
+    (s : ReviewReworkProgress.Ledger) (runID : Nat) (k : ReviewReworkProgress.Pair)
+    (rec : ReviewReworkProgress.Record) (origID origCommit : String) (must : Bool)
+    (hOrig : origs runID = some (origID, origCommit))
+    (hLatest : ReviewReworkProgress.latest s k = some rec)
+    (hOk : recordCloseReady origs runID k rec = true) :
+    !actionBlocksClose (ReviewConclusion.latestAction s k origCommit must false) = true := by
+  simp only [recordCloseReady, hOrig] at hOk
+  simp only [ReviewConclusion.latestAction, hLatest, bind, Option.bind]
+  cases hSt : rec.status <;> cases hEq : (rec.evidence.fixCommit == origCommit) <;>
+    cases must <;> cases (rec.mechanical != "") <;> simp [hSt, hEq] at hOk ⊢ <;> decide
+
+theorem recordCloseReady_of_fixed_diff (origs : Nat → Option (String × String))
+    (runID : Nat) (k : ReviewReworkProgress.Pair) (rec : ReviewReworkProgress.Record)
+    (hFixed : rec.status = .fixed)
+    (hDiff : ∀ origID origCommit, origs runID = some (origID, origCommit) → rec.evidence.fixCommit ≠ origCommit) :
+    recordCloseReady origs runID k rec = true := by
+  unfold recordCloseReady
+  cases hO : origs runID with
+  | none => rfl
+  | some p => simp [hFixed, beq_false_of_ne (hDiff p.1 p.2 hO)]
 
 theorem stale_base_refuses_fix_dispatch (activeHead baseCommit : String)
     (chain : List ReviewConclusion.Node) (runNode : ReviewConclusion.Node)
@@ -65,6 +88,7 @@ on an unbound/terminal card, or direct `exec` on an existing accepted dispatch. 
 theorem derive_fix_dispatch_auth (params : Params) (dp : Dispatch.Dp) (col : Nat)
     (hAvail : FixDispatchAvailable params dp col) :
     ∃ dpAcc ar ae,
+      FixDispatchAvailable params dpAcc col ∧
       step Dispatch.M params (Dispatch.enc dpAcc)
         ⟨"exec", [natV ar, natV ae, boolV true, boolV true, boolV true]⟩ = some (Dispatch.enc dpAcc) ∧
       ((∃ dpPrep,
@@ -91,18 +115,88 @@ theorem derive_fix_dispatch_auth (params : Params) (dp : Dispatch.Dp) (col : Nat
           true = true ∧ true = true ∧ (dpPrep.ph = 3 ∨ dpPrep.ph = 4 ∨ Dispatch.Pend dpPrep ∧ true = true) :=
         ⟨hRmR, hRmE, ⟨rfl, by omega, hAePos, rfl, rfl⟩, rfl, rfl, Or.inr (Or.inr ⟨hPend, rfl⟩)⟩
       split
-      · simp [dpAcc, hPend]
+      · simp [dpAcc]
       · exact absurd hCond ‹_›
     have hExec : step Dispatch.M params (Dispatch.enc dpAcc)
         ⟨"exec", [natV ar, natV ae, boolV true, boolV true, boolV true]⟩ = some (Dispatch.enc dpAcc) := by
       rw [Dispatch.step_exec, ite_eq_left_iff]
       intro h; exact absurd ⟨hRmR, hRmE, Or.inr ⟨⟨rfl, by omega, hAePos, rfl, rfl⟩, rfl, Or.inl rfl, Or.inr (Or.inr rfl), Or.inr rfl⟩⟩ h
-    exact ⟨dpAcc, ar, ae, hExec, Or.inl ⟨dpPrep, hPrep, hAcc⟩⟩
+    exact ⟨dpAcc, ar, ae, Or.inr ⟨rfl, rfl, by dsimp [dpAcc, dpPrep, ar]; omega, by dsimp [dpAcc, dpPrep]; omega, hRmR, hRmE⟩, hExec, Or.inl ⟨dpPrep, hPrep, hAcc⟩⟩
   · have hExec : step Dispatch.M params (Dispatch.enc dp)
         ⟨"exec", [natV dp.round, natV dp.epoch, boolV true, boolV true, boolV true]⟩ = some (Dispatch.enc dp) := by
       rw [Dispatch.step_exec, ite_eq_left_iff]
       intro h; exact absurd ⟨hRmR, hRmE, Or.inr ⟨⟨hB, by omega, by omega, rfl, rfl⟩, rfl, Or.inl hPh, Or.inr (Or.inr hPh), Or.inr hPh⟩⟩ h
-    exact ⟨dp, dp.round, dp.epoch, hExec, Or.inr ⟨rfl, rfl, rfl⟩⟩
+    exact ⟨dp, dp.round, dp.epoch, Or.inr ⟨hB, hPh, hR, hE, hRmR, hRmE⟩, hExec, Or.inr ⟨rfl, rfl, rfl⟩⟩
+
+/-- Direct `¬ JointStep` refusal: a bound card whose dispatch is still `prepared`
+(`ph = 1`, not yet `accepted`) cannot submit an author disposition. -/
+theorem prepared_dispatch_blocks_submit_step
+    (p : Plan) (rs : List Slot) (later : List Action) (active : ReviewAdvanceRounds.Batch)
+    (origs : Nat → Option (String × String)) (copies : Copies) (chain : List ReviewConclusion.Node)
+    (source : SealWindow) (cycle : Nat → String) (execs : ReworkExecState)
+    (rows : List SourceRow) (pending : List CycleChange)
+    (r : ReviewReworkProgress.Run) (orig : ReviewReworkProgress.Record)
+    (hBound : (execs.dispatch orig.pair.task).bound = true)
+    (hPrep : (execs.dispatch orig.pair.task).ph = 1) :
+    ¬ JointStep (.rework p rs later active origs copies chain source cycle execs rows pending)
+      (.rework p rs later {active with board := store active.board r.id (ReviewReworkProgress.write (ledger active.board r.id) orig)}
+        origs copies chain source cycle execs rows pending) := by
+  intro hStep
+  have hDiffBoard : store active.board r.id (ReviewReworkProgress.write (ledger active.board r.id) orig) ≠ active.board := by
+    intro hEq
+    have hLen := congrArg List.length (congrFun (congrArg ReviewBatchDispositions.Board.records hEq) r.id)
+    simp [store, ReviewReworkProgress.write, ledger] at hLen
+  generalize hS : JointState.rework p rs later active origs copies chain source cycle execs rows pending = s1 at hStep
+  generalize hT : JointState.rework p rs later
+    {active with board := store active.board r.id (ReviewReworkProgress.write (ledger active.board r.id) orig)}
+    origs copies chain source cycle execs rows pending = s2 at hStep
+  cases hStep with
+  | publishCopies | prepareFixDispatch | acceptFixDispatch | publishReclaimedDelivery | refreshReworkMemberRevision =>
+    cases hS; injection hT with _ _ _ hActive; exact hDiffBoard (congrArg ReviewAdvanceRounds.Batch.board hActive)
+  | submitDisposition _ r' _ orig' params ar ae authOK _ _ =>
+    cases hS
+    injection hT with _ _ _ hActive _ _ _ _ _ _ _ _
+    have hBoardEq : store active.board r'.id (ReviewReworkProgress.write (ledger active.board r'.id) orig') =
+        store active.board r.id (ReviewReworkProgress.write (ledger active.board r.id) orig) := by
+      have := congrArg ReviewAdvanceRounds.Batch.board hActive; simpa using this.symm
+    have hRecEq := congrFun (congrArg ReviewBatchDispositions.Board.records hBoardEq) r.id
+    have hSameId : r'.id = r.id := by
+      cases Decidable.em (r'.id = r.id) with
+      | inl h => exact h
+      | inr hNe =>
+        have hLen := congrArg List.length hRecEq
+        simp [store, ReviewReworkProgress.write, ledger, Ne.symm hNe] at hLen
+    have hOrigEq : orig' = orig := by
+      simp [store, ReviewReworkProgress.write, ledger, hSameId] at hRecEq
+      exact hRecEq
+    subst hOrigEq
+    rw [Dispatch.step_exec] at authOK
+    split at authOK
+    · rename_i hCond
+      rcases hCond.2.2 with ⟨hUnb, _⟩ | ⟨_, _, _, _, hAuth⟩
+      · simp [hBound] at hUnb
+      · rcases hAuth with hF | hAcc
+        · cases hF
+        · omega
+    · cases authOK
+  | advanceBatch =>
+    cases hS; injection hT with _ _ _ hActive _ _ _ _ _ _ _ _
+    have hRev := congrArg ReviewAdvanceRounds.Batch.revision hActive
+    simp [nextBatch] at hRev
+  | reclaimDuringRework =>
+    cases hS; injection hT with _ _ _ _ _ _ _ _ _ _ _ hPend
+    have hLen := congrArg List.length hPend; simp at hLen
+  | rebindDuringRework =>
+    cases hS; injection hT with _ _ _ hActive _ _ _ _ _ _ _ _
+    have hPR := congrArg ReviewAdvanceRounds.Batch.planRevision hActive; simp at hPR
+  | followupRun =>
+    cases hS; injection hT with _ _ _ hActive _ _ _ _ _ _ _ _
+    have hLen := congrArg (fun b => b.runs.length) hActive; simp at hLen
+  | finishRework | stepBatch | sealPlan | reclaimMember | rebindCycles | appendCycleBatch
+  | prepareDelivery | discardDeliveryRoster | reserveDirect | startPagedUpload
+  | storeUploadPart | repeatUploadPart | expireUpload | refreshUpload | handoffCoordinator
+  | claimPagedUpload | deliverStep =>
+    cases hS; try cases hT
 
 private theorem plan_rebind_open_refusal (p : Plan) :
     planRebind p p.state true true true = some p.state := by
@@ -173,17 +267,18 @@ inductive OpsAdmissible (post : JointState → Prop) : List ReworkOp → JointSt
       OpsAdmissible post (.refresh memberID rec reviewCopy :: rest)
         (.rework p rs later active origs copies chain source cycle execs rows pending)
   | submitFix
-      (baseCommit : String) (runNode : ReviewConclusion.Node) (params : Params) (dp : Dispatch.Dp) (ar ae : Nat)
+      (runNode : ReviewConclusion.Node) (params : Params) (col : Nat)
       (origMatch : origs r.id = some (runNode.id, runNode.commit))
-      (eligible : fixDispatchEligible active.head chain baseCommit runNode = true)
-      (execAuth : step Dispatch.M params (Dispatch.enc dp)
-        ⟨"exec", [natV ar, natV ae, boolV true, boolV true, boolV true]⟩ = some (Dispatch.enc dp))
+      (eligible : fixDispatchEligible active.head chain active.head runNode = true)
+      (avail : FixDispatchAvailable params (execs.dispatch k.task) col)
       (member : r ∈ active.runs) (assigned : k ∈ r.assigned) (ready : ReviewReworkProgress.Ready (w r) k)
       (room : active.board.revision k.task + 1 < 2^64)
-      (tail : OpsAdmissible post rest (.rework p rs later
-        {active with board := store active.board r.id (ReviewReworkProgress.write (ledger active.board r.id)
-          (ReviewReworkProgress.makeFix (w r) r (ledger active.board r.id) k))}
-        origs copies chain source cycle execs rows pending)) :
+      (tail : ∀ dpAcc : Dispatch.Dp, FixDispatchAvailable params dpAcc col →
+        OpsAdmissible post rest (.rework p rs later
+          {active with board := store active.board r.id (ReviewReworkProgress.write (ledger active.board r.id)
+            (ReviewReworkProgress.makeFix (w r) r (ledger active.board r.id) k))}
+          origs copies chain source cycle
+          {execs with dispatch := updateDp execs.dispatch k.task dpAcc} rows pending)) :
       OpsAdmissible post (.submitFix w r k :: rest)
         (.rework p rs later active origs copies chain source cycle execs rows pending)
   | advance
@@ -282,6 +377,55 @@ private theorem advance_step_of_facts
   exact ⟨t, .advanceBatch members slot c pubOrigs t hRevW hPlanW (aligned.trans previous.symm)
     pubMatch pubValid checked copyRoom accepted, hProd⟩
 
+private theorem submitFix_path_of_facts
+    (p : Plan) (rs : List Slot) (later : List Action) (active : ReviewAdvanceRounds.Batch)
+    (origs : Nat → Option (String × String)) (copies : Copies) (chain : List ReviewConclusion.Node)
+    (source : SealWindow) (cycle : Nat → String) (execs : ReworkExecState) (rows : List SourceRow)
+    (pending : List CycleChange) (w : ReviewReworkProgress.Run → ReviewReworkProgress.Window)
+    (r : ReviewReworkProgress.Run) (k : ReviewReworkProgress.Pair)
+    (runNode : ReviewConclusion.Node) (params : Params) (col : Nat)
+    (origMatch : origs r.id = some (runNode.id, runNode.commit))
+    (eligible : fixDispatchEligible active.head chain active.head runNode = true)
+    (avail : FixDispatchAvailable params (execs.dispatch k.task) col)
+    (member : r ∈ active.runs) (assigned : k ∈ r.assigned) (ready : ReviewReworkProgress.Ready (w r) k)
+    (room : active.board.revision k.task + 1 < 2^64) :
+    ∃ dpAcc : Dispatch.Dp, FixDispatchAvailable params dpAcc col ∧
+      Path JointStep (.rework p rs later active origs copies chain source cycle execs rows pending)
+        (.rework p rs later
+          {active with board := store active.board r.id (ReviewReworkProgress.write (ledger active.board r.id)
+            (ReviewReworkProgress.makeFix (w r) r (ledger active.board r.id) k))}
+          origs copies chain source cycle
+          {execs with dispatch := updateDp execs.dispatch k.task dpAcc} rows pending) := by
+  obtain ⟨dpAcc, ar, ae, hAvailAcc, hExec, hVia⟩ := derive_fix_dispatch_auth params (execs.dispatch k.task) col avail
+  have hRoomW : ReviewAdvanceEvidence.revisionWritable (active.board.revision (ReviewReworkProgress.makeFix (w r) r (ledger active.board r.id) k).pair.task) = true := by
+    simp only [ReviewReworkProgress.makeFix]
+    rw [ReviewAdvanceEvidence.revision_writable _ (by omega)]; exact decide_eq_true (by omega)
+  have hSub : JointStep
+      (.rework p rs later active origs copies chain source cycle {execs with dispatch := updateDp execs.dispatch k.task dpAcc} rows pending)
+      (.rework p rs later {active with board := store active.board r.id (ReviewReworkProgress.write (ledger active.board r.id)
+        (ReviewReworkProgress.makeFix (w r) r (ledger active.board r.id) k))} origs copies chain source cycle
+        {execs with dispatch := updateDp execs.dispatch k.task dpAcc} rows pending) := by
+    refine .submitDisposition w r member _ params ar ae ?_ hRoomW (ReviewReworkProgress.submit_fresh assigned ready)
+    simpa [ReviewReworkProgress.makeFix, updateDp] using hExec
+  refine ⟨dpAcc, hAvailAcc, ?_⟩
+  rcases hVia with ⟨dpPrep, hPrep, hAcc⟩ | ⟨hEqDp, _, _⟩
+  · have hStepPrep : JointStep (.rework p rs later active origs copies chain source cycle execs rows pending)
+        (.rework p rs later active origs copies chain source cycle {execs with dispatch := updateDp execs.dispatch k.task dpPrep} rows pending) :=
+      .prepareFixDispatch k.task r active.head runNode params col dpPrep origMatch eligible hPrep
+    have hStepAcc : JointStep
+        (.rework p rs later active origs copies chain source cycle {execs with dispatch := updateDp execs.dispatch k.task dpPrep} rows pending)
+        (.rework p rs later active origs copies chain source cycle {execs with dispatch := updateDp execs.dispatch k.task dpAcc} rows pending) := by
+      have hEqUpd : updateDp (updateDp execs.dispatch k.task dpPrep) k.task dpAcc = updateDp execs.dispatch k.task dpAcc := by
+        funext x; by_cases hx : x = k.task <;> simp [updateDp, hx]
+      rw [← hEqUpd]
+      exact .acceptFixDispatch k.task params ar ae dpAcc (by simpa [updateDp] using hAcc)
+    exact .cons hStepPrep (.cons hStepAcc (.cons hSub (.nil _)))
+  · have hSameExecs : {execs with dispatch := updateDp execs.dispatch k.task dpAcc} = execs := by
+      cases execs; simp only [ReworkExecState.mk.injEq, true_and]
+      funext x; by_cases hx : x = k.task <;> simp [updateDp, hx, hEqDp]
+    rw [hSameExecs] at hSub ⊢
+    exact .cons hSub (.nil _)
+
 theorem build_rework_suffix {post : JointState → Prop} {ops : List ReworkOp} {s0 : JointState}
     (hAdm : OpsAdmissible post ops s0) :
     ∃ sF, Path JointStep s0 sF ∧ post sF := by
@@ -300,11 +444,11 @@ theorem build_rework_suffix {post : JointState → Prop} {ops : List ReworkOp} {
   | refresh listed included hasPub sameMember matchesExec matchesGen matchesRev _ ih =>
     obtain ⟨sF, tailPath, hPost⟩ := ih
     exact ⟨sF, .cons (.refreshReworkMemberRevision _ _ _ listed included hasPub sameMember matchesExec matchesGen matchesRev) tailPath, hPost⟩
-  | submitFix _ _ _ _ _ _ _ _ _ member assigned ready room _ ih =>
-    obtain ⟨sF, tailPath, hPost⟩ := ih
-    refine ⟨sF, .cons (.submitDisposition _ _ member _ ?_ (ReviewReworkProgress.submit_fresh assigned ready)) tailPath, hPost⟩
-    simp only [ReviewReworkProgress.makeFix]
-    rw [ReviewAdvanceEvidence.revision_writable _ (by omega)]; exact decide_eq_true (by omega)
+  | submitFix runNode params col origMatch eligible avail member assigned ready room _ ih =>
+    obtain ⟨dpAcc, hAvailAcc, prefPath⟩ := submitFix_path_of_facts _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+      runNode params col origMatch eligible avail member assigned ready room
+    obtain ⟨sF, tailPath, hPost⟩ := ih dpAcc hAvailAcc
+    exact ⟨sF, prefPath.append tailPath, hPost⟩
   | advance ok last limit sizes unclosed revRoom planRoom cardRoom aligned previous different valid reason attributed
       settledRounds authors fixOK pubMatch pubValid _ ih =>
     obtain ⟨t, sStep, hProd⟩ := advance_step_of_facts ok _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
@@ -325,35 +469,43 @@ theorem build_rework_suffix {post : JointState → Prop} {ops : List ReworkOp} {
     exact ⟨sF, .cons (.followupRun _ _ _ _ _ true true _ nextTable consistent ranOK visitsOK) tailPath, hPost⟩
 
 private theorem submitFixes_admissible {post : JointState → Prop}
-    (w : ReviewReworkProgress.Run → ReviewReworkProgress.Window)
+    (dpParams : Params) (w : ReviewReworkProgress.Run → ReviewReworkProgress.Window)
     (pks : List (ReviewReworkProgress.Run × ReviewReworkProgress.Pair)) (rest : List ReworkOp)
     (p : Plan) (rs : List Slot) (later : List Action) (active : ReviewAdvanceRounds.Batch)
     (origs : Nat → Option (String × String)) (copies : Copies) (chain : List ReviewConclusion.Node)
     (source : SealWindow) (cycle : Nat → String) (execs : ReworkExecState) (rows : List SourceRow) (pending : List CycleChange)
     (hMem : ∀ pk ∈ pks, pk.1 ∈ active.runs ∧ pk.2 ∈ pk.1.assigned ∧ ReviewReworkProgress.Ready (w pk.1) pk.2 ∧
-      ∃ (runNode : ReviewConclusion.Node) (params : Params) (dp : Dispatch.Dp) (col : Nat),
+      ∃ (runNode : ReviewConclusion.Node) (col : Nat),
         origs pk.1.id = some (runNode.id, runNode.commit) ∧
         fixDispatchEligible active.head chain active.head runNode = true ∧
-        FixDispatchAvailable params dp col)
+        FixDispatchAvailable dpParams (execs.dispatch pk.2.task) col)
     (hRoom : ∀ task, active.board.revision task + pks.length < 2^64)
-    (hTail : OpsAdmissible post rest (.rework p rs later {active with board := applyFixes w active.board pks} origs copies chain source cycle execs rows pending)) :
+    (hTail : ∀ disp : Nat → Dispatch.Dp,
+      OpsAdmissible post rest (.rework p rs later {active with board := applyFixes w active.board pks} origs copies chain source cycle {execs with dispatch := disp} rows pending)) :
     OpsAdmissible post ((pks.map fun pk => ReworkOp.submitFix w pk.1 pk.2) ++ rest)
       (.rework p rs later active origs copies chain source cycle execs rows pending) := by
-  induction pks generalizing active with
-  | nil => exact hTail
+  induction pks generalizing active execs with
+  | nil => exact hTail execs.dispatch
   | cons pk qs ih =>
-    obtain ⟨hIn, hAss, hRdy, runNode, params, dp, col, hOrig, hElig, hAvail⟩ := hMem pk (by simp)
-    obtain ⟨dpAcc, ar, ae, hExec, _⟩ := derive_fix_dispatch_auth params dp col hAvail
-    refine OpsAdmissible.submitFix active.head runNode params dpAcc ar ae hOrig hElig hExec
+    obtain ⟨hIn, hAss, hRdy, runNode, col, hOrig, hElig, hAvail⟩ := hMem pk (by simp)
+    refine OpsAdmissible.submitFix runNode dpParams col hOrig hElig hAvail
       hIn hAss hRdy (by have := hRoom pk.2.task; simp at this; omega) ?_
-    exact ih {active with board := applyFix w active.board pk} (fun q hq => hMem q (List.mem_cons_of_mem _ hq))
+    intro dpAcc hAvailAcc
+    refine ih {active with board := applyFix w active.board pk} {execs with dispatch := updateDp execs.dispatch pk.2.task dpAcc}
+      (fun q hq => by
+        obtain ⟨hInQ, hAssQ, hRdyQ, rnQ, colQ, hOrigQ, hEligQ, hAvailQ⟩ := hMem q (List.mem_cons_of_mem _ hq)
+        refine ⟨hInQ, hAssQ, hRdyQ, rnQ, ?_⟩
+        by_cases hEq : q.2.task = pk.2.task
+        · exact ⟨col, hOrigQ, hEligQ, by simpa [updateDp, hEq] using hAvailAcc⟩
+        · exact ⟨colQ, hOrigQ, hEligQ, by simpa [updateDp, hEq] using hAvailQ⟩)
       (fun task => by
         have h0 := hRoom task
         have h1 : (applyFix w active.board pk).revision task ≤ active.board.revision task + 1 := by
           simp only [applyFix, store, ReviewReworkProgress.write, ledger, ReviewReworkProgress.makeFix]
           by_cases hEq : task = pk.2.task <;> simp [hEq]
         change (applyFix w active.board pk).revision task + qs.length < 2^64
-        simp at h0; omega) hTail
+        simp at h0; omega)
+      (fun disp => hTail disp)
 
 /-- Final closure and delivery predicate evaluated at the `.rework ... []`
 state produced by `build_rework_suffix`, constructing `e := mkEntry activeF`
@@ -485,15 +637,16 @@ theorem http_two_round_rework_all_cuts_can_finish
     (cleanPass : clean.success = true) (basisOK : ReviewAdvanceEvidence.nonblank basis = true)
     (cleanRoster : runMembers clean.taskIDs members excludedName = true) (cleanUnique : clean.taskIDs.Nodup) (cleanNonempty : clean.taskIDs ≠ [])
     (cleanObs : String → ReviewCopyProgress.Observation) (cleanCopyReady : ∀ id ∈ clean.taskIDs, ReviewCopyProgress.Ready finalized (cleanObs id))
-    (wFix : ReviewReworkProgress.Run → ReviewReworkProgress.Window) (priorFixes : List (ReviewReworkProgress.Run × ReviewReworkProgress.Pair))
+    (dpParams : Params) (wFix : ReviewReworkProgress.Run → ReviewReworkProgress.Window)
+    (priorFixes : List (ReviewReworkProgress.Run × ReviewReworkProgress.Pair))
     (cardRoom : ∀ task, active.board.revision task + writeBudget task active.runs [c1] + priorFixes.length +
       writeBudget task (nextAssign :: (c1.published ++ active.runs)) [c2] < 2^64)
     (priorFixValid : ∀ pk ∈ priorFixes, pk.1 ∈ c1.published ++ active.runs ∧ pk.2 ∈ pk.1.assigned ∧
       ReviewReworkProgress.Ready (wFix pk.1) pk.2 ∧
-      (∃ (runNode : ReviewConclusion.Node) (params : Params) (dp : Dispatch.Dp) (col : Nat),
+      (∃ (runNode : ReviewConclusion.Node) (col : Nat),
         recordOriginals origs pub1 pk.1.id = some (runNode.id, runNode.commit) ∧
         fixDispatchEligible c1.change.target (shared :: olderNodes) c1.change.target runNode = true ∧
-        FixDispatchAvailable params dp col) ∧
+        FixDispatchAvailable dpParams (execs.dispatch pk.2.task) col) ∧
       ∀ origID origCommit,
         recordOriginal (recordOriginals (recordOriginal (recordOriginals origs pub1) nextAssign.id (nextRun.id, nextRun.commit)) pub2)
           cleanAssign.id (clean.id, clean.commit) pk.1.id = some (origID, origCommit) → ((wFix pk.1).fix pk.2).fixCommit ≠ origCommit)
@@ -569,6 +722,13 @@ theorem http_two_round_rework_all_cuts_can_finish
     let reclaimedRows := advanceRowVersion rows change.member
     let pubRows := bumpRowRevision reclaimedRows change.member
     fixDispatchEligible c1.change.target (shared :: olderNodes) c1.change.previous shared = false ∧
+    (∀ (r0 : ReviewReworkProgress.Run) (orig0 : ReviewReworkProgress.Record) (dpP : Dispatch.Dp) (t1 : ReviewBatchDispositions.Board),
+      dpP.bound = true → dpP.ph = 1 →
+      let b1 := nextBatch active c1 slot t1
+      let prepExecs := {execs with dispatch := updateDp execs.dispatch orig0.pair.task dpP}
+      ¬ JointStep (.rework p rs later b1 origs1 copies (shared :: olderNodes) source cycle prepExecs rows [])
+        (.rework p rs later {b1 with board := store b1.board r0.id (ReviewReworkProgress.write (ledger b1.board r0.id) orig0)}
+          origs1 copies (shared :: olderNodes) source cycle prepExecs rows [])) ∧
     (∃ t, Path JointStep (.rework p rs later active origs copies (shared :: olderNodes) source cycle execs rows []) t ∧ outcomes t = some (rows.map SourceRow.goal)) ∧
     (∀ (t1 : ReviewBatchDispositions.Board),
       ReviewBatchDispositions.AdvanceProduced (fun _ _ _ => true) c1.window
@@ -644,7 +804,7 @@ theorem http_two_round_rework_all_cuts_can_finish
       ∀ rec : ReviewReworkProgress.Record, rec.status = .fixed → rec.evidence = (c2.window r).fix k → okRec r.id k rec = true :=
     fun r hr k hk rec hSt hEv => recordCloseReady_of_fixed_diff origsF r.id k rec hSt
       (fun origID origCommit hO => by rw [hEv]; exact fixesFresh2 r hr k hk origID origCommit hO)
-  have mkAdm4 : ∀ (t1 : ReviewBatchDispositions.Board),
+  have mkAdm4 : ∀ (disp : Nat → Dispatch.Dp) (t1 : ReviewBatchDispositions.Board),
       ReviewBatchDispositions.AdvanceProduced (fun _ _ _ => true) c1.window (c1.published ++ active.runs) (observedBoard active.board c1) t1 →
       ∀ (nextTable : ReviewCopyProgress.Table),
       (∀ id ∈ nextRun.taskIDs, completeCopy (ReviewRun.enc (nextTable id)) = true) →
@@ -652,8 +812,8 @@ theorem http_two_round_rework_all_cuts_can_finish
       let b1' := {b1 with board := applyFixes wFix b1.board priorFixes, runs := nextAssign :: b1.runs}
       OpsAdmissible post ops4
         (.rework p rs later b1' origs1' (saveCopies copies nextAssign.id nextTable)
-          (nextRun :: shared :: olderNodes) source nextCycle pubExecs pubRows [change]) := by
-    intro t1 hProd1 nextTable hNextSettled b1 b1'
+          (nextRun :: shared :: olderNodes) source nextCycle {pubExecs with dispatch := disp} pubRows [change]) := by
+    intro disp t1 hProd1 nextTable hNextSettled b1 b1'
     dsimp only [ops4]
     apply OpsAdmissible.refresh listed included (by simp [pubExecs, updateOpt, letRec]) rfl
       (by simp [pubExecs, reclExecs, updateCycle, letRec, reclaimedPubRecord]) hPubMatchesGen hPubMatchesRev
@@ -743,7 +903,7 @@ theorem http_two_round_rework_all_cuts_can_finish
         have hLatestB2 : ReviewReworkProgress.latest (ledger b2.board r.id) k = some rec := by
           simpa [b2, nextBatch, syncedBoard, ledger, ReviewReworkProgress.latest] using hLatestT2
         exact recordCloseReady_not_blocking origsF _ r.id k rec origID origCommit (r.gate k.finding) hOrig hLatestB2 hOk2
-  have mkAdm3 : ∀ (t1 : ReviewBatchDispositions.Board),
+  have mkAdm3 : ∀ (disp : Nat → Dispatch.Dp) (t1 : ReviewBatchDispositions.Board),
       ReviewBatchDispositions.AdvanceProduced (fun _ _ _ => true) c1.window (c1.published ++ active.runs) (observedBoard active.board c1) t1 →
       ∀ (nextTable : ReviewCopyProgress.Table),
       (∀ id ∈ nextRun.taskIDs, completeCopy (ReviewRun.enc (nextTable id)) = true) →
@@ -751,25 +911,26 @@ theorem http_two_round_rework_all_cuts_can_finish
       let b1' := {b1 with board := applyFixes wFix b1.board priorFixes, runs := nextAssign :: b1.runs}
       OpsAdmissible post ops3
         (.rework p rs later b1' origs1' (saveCopies copies nextAssign.id nextTable)
-          (nextRun :: shared :: olderNodes) source nextCycle reclExecs reclaimedRows [change]) := by
-    intro t1 hProd1 nextTable hNextSettled b1 b1'
+          (nextRun :: shared :: olderNodes) source nextCycle {reclExecs with dispatch := disp} reclaimedRows [change]) := by
+    intro disp t1 hProd1 nextTable hNextSettled b1 b1'
     exact OpsAdmissible.publish listed included hReclRowIn memberRowID nonemptyDelivCommit
-      (by simpa [pubExecs, pubRows, hRecEq, letRec] using mkAdm4 t1 hProd1 nextTable hNextSettled)
+      (by simpa [pubExecs, pubRows, hRecEq, letRec] using mkAdm4 disp t1 hProd1 nextTable hNextSettled)
   have mkAdm1 : ∀ (t1 : ReviewBatchDispositions.Board),
       ReviewBatchDispositions.AdvanceProduced (fun _ _ _ => true) c1.window (c1.published ++ active.runs) (observedBoard active.board c1) t1 →
       OpsAdmissible post ops1
         (.rework p rs later (nextBatch active c1 slot t1) origs1 copies (shared :: olderNodes) source cycle execs rows []) := by
     intro t1 hProd1
-    refine submitFixes_admissible wFix priorFixes _ _ _ _ _ _ _ _ _ _ _ _ _
+    refine submitFixes_admissible dpParams wFix priorFixes _ _ _ _ _ _ _ _ _ _ _ _ _
       (fun pk hpk => ⟨(priorFixValid pk hpk).1, (priorFixValid pk hpk).2.1, (priorFixValid pk hpk).2.2.1, (priorFixValid pk hpk).2.2.2.1⟩)
       (fun task => by
         have hi := hProd1.2.2.2.2.2 task; have hTot := cardRoom task
         simp only [nextBatch, syncedBoard, observedBoard, writeBudget] at hi hTot ⊢; omega) ?_
+    intro disp
     apply OpsAdmissible.followup shared olderNodes chainValid nextOrigOK nextNamed nextFresh
       nextLink sharedCommit nextBinding nextCommit nextPass nextRoster nextUnique nextNonempty
       sharedNonempty sharedSettled nextCopyReady
     intro nextTable _ hNextSettled
-    exact OpsAdmissible.reclaim can listed included (by simp) (mkAdm3 t1 hProd1 nextTable hNextSettled)
+    exact OpsAdmissible.reclaim can listed included (by simp) (mkAdm3 disp t1 hProd1 nextTable hNextSettled)
   have hAdm0 : OpsAdmissible post ops0
       (.rework p rs later active origs copies (shared :: olderNodes) source cycle execs rows []) :=
     OpsAdmissible.advance (fun _ _ _ => true) last limit sizes unclosed (by omega) (by omega)
@@ -778,18 +939,20 @@ theorem http_two_round_rework_all_cuts_can_finish
       (fun r hr k hk hF => authors1 r hr k hk (by cases h : ReviewReworkProgress.latest (ledger (observedBoard active.board c1) r.id) k <;> simp [h] at hF ⊢))
       (fun _ _ _ _ _ _ _ => rfl) pubMatch1 pubValid1 mkAdm1
   refine ⟨stale_base_refuses_fix_dispatch c1.change.target c1.change.previous (shared :: olderNodes) shared (by rw [prev1]; exact diff1.symm),
+    fun r0 orig0 dpP t1 hB hP => prepared_dispatch_blocks_submit_step _ _ _ _ _ _ _ _ _ _ _ _ r0 orig0 (by simp [updateDp, hB]) (by simp [updateDp, hP]),
     rework_ops_can_finish _ ops0 mkEntry basis pages o header actor live hAdm0,
     fun t1 hProd1 =>
       ⟨rework_ops_can_finish _ ops1 mkEntry basis pages o header actor live (mkAdm1 t1 hProd1),
        fun nextTable hNextSettled =>
          ⟨by simpa [JointReviewProgress.goals, hReclGoals] using rework_ops_can_finish _ ops3 mkEntry basis pages o header actor
-               (by simpa [JointReviewProgress.goals, hReclGoals] using live) (mkAdm3 t1 hProd1 nextTable hNextSettled),
+               (by simpa [JointReviewProgress.goals, hReclGoals] using live) (mkAdm3 execs.dispatch t1 hProd1 nextTable hNextSettled),
           by simpa [JointReviewProgress.goals, hPubGoals] using rework_ops_can_finish _ ops4 mkEntry basis pages o header actor
-               (by simpa [JointReviewProgress.goals, hPubGoals] using live) (mkAdm4 t1 hProd1 nextTable hNextSettled)⟩⟩⟩
+               (by simpa [JointReviewProgress.goals, hPubGoals] using live) (mkAdm4 execs.dispatch t1 hProd1 nextTable hNextSettled)⟩⟩⟩
 
 def audited := [
   ``stale_base_refuses_fix_dispatch, ``superseded_run_refuses_fix_dispatch,
   ``wrong_dispatch_auth_refuses_exec, ``derive_fix_dispatch_auth,
+  ``prepared_dispatch_blocks_submit_step,
   ``build_rework_suffix, ``rework_ops_can_finish, ``http_two_round_rework_all_cuts_can_finish]
 
 end KanderFormal.Proofs.JointReviewReworkOps

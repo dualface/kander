@@ -265,7 +265,7 @@ theorem rebind_run_different_commit_refused
     have hRunsEq := congrArg ReviewAdvanceRounds.Batch.runs hActive
     injection hRunsEq with hRunEq _; subst hRunEq
     exact hDiff (consistent prev hBound)
-  | publishCopies | submitDisposition | advanceBatch | reclaimDuringRework | rebindDuringRework | publishReclaimedDelivery | refreshReworkMemberRevision =>
+  | publishCopies | prepareFixDispatch | acceptFixDispatch | submitDisposition | advanceBatch | reclaimDuringRework | rebindDuringRework | publishReclaimedDelivery | refreshReworkMemberRevision =>
     injection hDst.symm with _ _ _ _ _ _ hChain _ _ _ _ _
     have hLen := congrArg List.length hChain; simp at hLen
   | _ => cases hDst
@@ -297,7 +297,7 @@ theorem unpub_reclaim_cannot_refresh
     by_cases hIdEq : id = id'
     · subst hIdEq; rw [noPub] at hasPub; cases hasPub
     · simp only [hIdEq, ↓reduceIte] at hAtId; exact execChanged hAtId
-  | publishCopies | submitDisposition | advanceBatch | reclaimDuringRework | rebindDuringRework | publishReclaimedDelivery | followupRun =>
+  | publishCopies | prepareFixDispatch | acceptFixDispatch | submitDisposition | advanceBatch | reclaimDuringRework | rebindDuringRework | publishReclaimedDelivery | followupRun =>
     injection hDst.symm with _ _ _ _ _ _ _ _ _ hExecs _ _
     have hAtId := congrFun (congrArg ReworkExecState.deliveredExec hExecs) id
     simp only [updateCycle, ↓reduceIte] at hAtId; exact execChanged hAtId
@@ -327,7 +327,7 @@ theorem stale_generation_snapshot_cannot_refresh
     by_cases hIdEq : id = id'
     · subst hIdEq; simp only [↓reduceIte] at hAtId; exact staleGen (hAtId.symm.trans (matchesGen r hr sameID))
     · simp only [hIdEq, ↓reduceIte] at hAtId; exact genChanged hAtId
-  | publishCopies | submitDisposition | advanceBatch | reclaimDuringRework | rebindDuringRework | publishReclaimedDelivery | followupRun =>
+  | publishCopies | prepareFixDispatch | acceptFixDispatch | submitDisposition | advanceBatch | reclaimDuringRework | rebindDuringRework | publishReclaimedDelivery | followupRun =>
     injection hDst.symm with _ _ _ _ _ _ _ _ _ hExecs _ _
     have hAtId := congrFun (congrArg ReworkExecState.deliveredGen hExecs) id
     simp only [updateNat, ↓reduceIte] at hAtId; exact genChanged hAtId
@@ -356,7 +356,7 @@ theorem wrong_execution_snapshot_cannot_refresh
     by_cases hIdEq : id = id'
     · subst hIdEq; simp only [↓reduceIte] at hAtId; exact wrongExec (hAtId.symm.trans matchesExec)
     · simp only [hIdEq, ↓reduceIte] at hAtId; exact execChanged hAtId
-  | publishCopies | submitDisposition | advanceBatch | reclaimDuringRework | rebindDuringRework | publishReclaimedDelivery | followupRun =>
+  | publishCopies | prepareFixDispatch | acceptFixDispatch | submitDisposition | advanceBatch | reclaimDuringRework | rebindDuringRework | publishReclaimedDelivery | followupRun =>
     injection hDst.symm with _ _ _ _ _ _ _ _ _ hExecs _ _
     have hAtId := congrFun (congrArg ReworkExecState.deliveredExec hExecs) id
     simp only [updateCycle, ↓reduceIte] at hAtId; exact execChanged hAtId

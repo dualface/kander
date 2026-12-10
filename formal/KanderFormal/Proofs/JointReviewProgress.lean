@@ -3,6 +3,7 @@ import KanderFormal.Proofs.ReviewAdvanceRounds
 import KanderFormal.Proofs.ReviewCopyProgress
 import KanderFormal.Proofs.ReviewConclusion
 import KanderFormal.Proofs.ReviewReclaimCycle
+import KanderFormal.Proofs.Dispatch
 
 /-! Unified transition relation for multi-batch review rework, mid-rework and
 post-seal cycle reclaim/rebind (with computed CAS and exact-map guards),
@@ -60,6 +61,10 @@ structure ReworkExecState where
   publishedDelivery : Nat → Option PublishedDeliveryRecord
   deliveredExec : Nat → String
   deliveredGen : Nat → Nat
+  dispatch : Nat → Dispatch.Dp
+
+def updateDp (m : Nat → Dispatch.Dp) (id : Nat) (v : Dispatch.Dp) : Nat → Dispatch.Dp :=
+  fun k => if k = id then v else m k
 
 /-- Authorization actor identity for a paged roster upload (`integration_roster.go`). -/
 structure UploadActor where
@@ -312,37 +317,12 @@ def runConclusionReady (s : ReviewReworkProgress.Ledger) (run : ReviewReworkProg
   run.assigned.all fun k =>
     !actionBlocksClose (ReviewConclusion.latestAction s k reviewed (run.gate k.finding) isTip)
 
-/-- Closure-readiness predicate for a prior-run disposition record against `origs`:
-false for `confirmed`, `unverifiable`, or `equalFix`, true otherwise. -/
-def recordCloseReady (origs : Nat → Option (String × String))
-    (runID : Nat) (_ : ReviewReworkProgress.Pair) (rec : ReviewReworkProgress.Record) : Bool :=
-  match origs runID with
-  | none => true
-  | some (_, origCommit) =>
-    rec.status != .confirmed && rec.status != .unverifiable &&
-      !(rec.status == .fixed && rec.evidence.fixCommit == origCommit)
-
-theorem recordCloseReady_not_blocking (origs : Nat → Option (String × String))
-    (s : ReviewReworkProgress.Ledger) (runID : Nat) (k : ReviewReworkProgress.Pair)
-    (rec : ReviewReworkProgress.Record) (origID origCommit : String) (must : Bool)
-    (hOrig : origs runID = some (origID, origCommit))
-    (hLatest : ReviewReworkProgress.latest s k = some rec)
-    (hOk : recordCloseReady origs runID k rec = true) :
-    !actionBlocksClose (ReviewConclusion.latestAction s k origCommit must false) = true := by
-  simp only [recordCloseReady, hOrig] at hOk
-  simp only [ReviewConclusion.latestAction, hLatest, bind, Option.bind]
-  cases hSt : rec.status <;> cases hEq : (rec.evidence.fixCommit == origCommit) <;>
-    cases must <;> cases (rec.mechanical != "") <;> simp [hSt, hEq] at hOk ⊢ <;> decide
-
-theorem recordCloseReady_of_fixed_diff (origs : Nat → Option (String × String))
-    (runID : Nat) (k : ReviewReworkProgress.Pair) (rec : ReviewReworkProgress.Record)
-    (hFixed : rec.status = .fixed)
-    (hDiff : ∀ origID origCommit, origs runID = some (origID, origCommit) → rec.evidence.fixCommit ≠ origCommit) :
-    recordCloseReady origs runID k rec = true := by
-  unfold recordCloseReady
-  cases hO : origs runID with
-  | none => rfl
-  | some p => simp [hFixed, beq_false_of_ne (hDiff p.1 p.2 hO)]
+/-- Dispatch-preparation eligibility check (`dispatch_evidence_problems.go`):
+base commit equals current head, run lies on `chain`, and no successor supersedes it. -/
+def fixDispatchEligible (activeHead : String) (chain : List ReviewConclusion.Node)
+    (baseCommit : String) (runNode : ReviewConclusion.Node) : Bool :=
+  decide (baseCommit = activeHead) && chain.any (fun n => n.id == runNode.id && n.commit == runNode.commit) &&
+    chain.all (fun n => n.previous != runNode.id)
 
 /-- Semantic request reassembled at paged-upload claim time solely from the
 request header, actor, and the stored `DeliveryUploadPage`s (both member
@@ -377,13 +357,28 @@ inductive JointStep : JointState → JointState → Prop
       (ok : Publications taskIDs obs copies orderRuns finalCopies) :
       JointStep (.rework plan completed later active origs copies chain source cycle execs rows pending)
                 (.rework plan completed later active origs finalCopies chain source cycle execs rows pending)
-  | submitDisposition
-      (w : ReviewReworkProgress.Run → ReviewReworkProgress.Window)
-      (r : ReviewReworkProgress.Run) (member : r ∈ active.runs)
-      (orig : ReviewReworkProgress.Record)
+  | prepareFixDispatch (memberID : Nat) (r : ReviewReworkProgress.Run) (baseCommit : String)
+      (runNode : ReviewConclusion.Node) (params : Params) (col : Nat) (dpPrep : Dispatch.Dp)
+      (origMatch : origs r.id = some (runNode.id, runNode.commit))
+      (eligible : fixDispatchEligible active.head chain baseCommit runNode = true)
+      (prepOK : step Dispatch.M params (Dispatch.enc (execs.dispatch memberID))
+        ⟨"prepare", [enumV 0, enumV col, boolV true, boolV true]⟩ = some (Dispatch.enc dpPrep)) :
+      JointStep (.rework plan completed later active origs copies chain source cycle execs rows pending)
+                (.rework plan completed later active origs copies chain source cycle
+                  {execs with dispatch := updateDp execs.dispatch memberID dpPrep} rows pending)
+  | acceptFixDispatch (memberID : Nat) (params : Params) (ar ae : Nat) (dpAcc : Dispatch.Dp)
+      (accOK : step Dispatch.M params (Dispatch.enc (execs.dispatch memberID))
+        ⟨"accept", [natV ar, natV ae, boolV true, boolV true, boolV true]⟩ = some (Dispatch.enc dpAcc)) :
+      JointStep (.rework plan completed later active origs copies chain source cycle execs rows pending)
+                (.rework plan completed later active origs copies chain source cycle
+                  {execs with dispatch := updateDp execs.dispatch memberID dpAcc} rows pending)
+  | submitDisposition (w : ReviewReworkProgress.Run → ReviewReworkProgress.Window)
+      (r : ReviewReworkProgress.Run) (member : r ∈ active.runs) (orig : ReviewReworkProgress.Record)
+      (params : Params) (ar ae : Nat)
+      (authOK : step Dispatch.M params (Dispatch.enc (execs.dispatch orig.pair.task))
+        ⟨"exec", [natV ar, natV ae, boolV true, boolV true, boolV true]⟩ = some (Dispatch.enc (execs.dispatch orig.pair.task)))
       (room : ReviewAdvanceEvidence.revisionWritable (active.board.revision orig.pair.task) = true)
-      (ok : ReviewReworkProgress.submit (w r) r (ledger active.board r.id) orig =
-        some (ReviewDisposition.enc ⟨true, true, false⟩)) :
+      (ok : ReviewReworkProgress.submit (w r) r (ledger active.board r.id) orig = some (ReviewDisposition.enc ⟨true, true, false⟩)) :
       JointStep (.rework plan completed later active origs copies chain source cycle execs rows pending)
                 (.rework plan completed later
                   {active with board := store active.board r.id (ReviewReworkProgress.write (ledger active.board r.id) orig)}

@@ -327,7 +327,7 @@ theorem wrong_predecessor_followup_refused
       have hPrev : PlanEvidence.accepts "previousRun" [false, false, false, false, false, false] = false := by decide
       simp [predecessor, hFindNone, hPrev]
     simp [executeFollowup, hPredFalse] at ran
-  | publishCopies | submitDisposition | advanceBatch | reclaimDuringRework | rebindDuringRework | publishReclaimedDelivery | refreshReworkMemberRevision =>
+  | publishCopies | prepareFixDispatch | acceptFixDispatch | submitDisposition | advanceBatch | reclaimDuringRework | rebindDuringRework | publishReclaimedDelivery | refreshReworkMemberRevision =>
     injection hDst.symm with _ _ _ _ _ _ hChain _ _ _ _ _
     have hLen := congrArg List.length hChain; simp at hLen
   | _ => cases hDst
