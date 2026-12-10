@@ -410,6 +410,55 @@ theorem finish_and_advance_produced (ok : Nat → Pair → Record → Bool) (w :
   simpa [advance, ReviewAdvanceEvidence.advance_target, revision, previous, different, valid, reason, last,
     attributed, rounds, List.all_eq_true.mpr prod.1] using advance_open p slot (by omega) limit sameSize unclosed
 
+/-- Apply one standalone `makeFix` disposition submission to board `b`. -/
+def applyFix (w : Run → Window) (b : Board) (pk : Run × Pair) : Board :=
+  store b pk.1.id (write (ledger b pk.1.id) (makeFix (w pk.1) pk.1 (ledger b pk.1.id) pk.2))
+
+/-- Sequentially apply standalone `makeFix` disposition submissions `pks`. -/
+def applyFixes (w : Run → Window) : Board → List (Run × Pair) → Board
+  | b, [] => b
+  | b, pk :: rest => applyFixes w (applyFix w b pk) rest
+
+theorem applyFixes_props (ok : Nat → Pair → Record → Bool) (w : Run → Window)
+    (b : Board) (pks : List (Run × Pair))
+    (fixOK : ∀ pk ∈ pks, ∀ rec : Record, rec.status = .fixed → rec.evidence = (w pk.1).fix pk.2 → ok pk.1.id pk.2 rec = true) :
+    (∀ pk ∈ pks, ∃ rec, latest (ledger (applyFixes w b pks) pk.1.id) pk.2 = some rec ∧ ok pk.1.id pk.2 rec = true) ∧
+    (∀ id k, (latest (ledger b id) k).any (ok id k) = true → (latest (ledger (applyFixes w b pks) id) k).any (ok id k) = true) ∧
+    (∀ task, (applyFixes w b pks).revision task ≤ b.revision task + pks.length) := by
+  induction pks generalizing b with
+  | nil => exact ⟨by simp, fun _ _ h => h, by simp [applyFixes]⟩
+  | cons pk rest ih =>
+    let b' := applyFix w b pk
+    let rNew := makeFix (w pk.1) pk.1 (ledger b pk.1.id) pk.2
+    have hOkNew : ok pk.1.id pk.2 rNew = true := fixOK pk (by simp) rNew rfl rfl
+    have hSelf : latest (ledger b' pk.1.id) pk.2 = some rNew := by
+      simp [b', applyFix, same_ledger, write, latest, rNew, makeFix]
+    have hStepKeep : ∀ id k, (latest (ledger b id) k).any (ok id k) = true → (latest (ledger b' id) k).any (ok id k) = true := by
+      intro id k hPrev
+      by_cases eqId : id = pk.1.id
+      · subst eqId
+        by_cases eqK : k = pk.2
+        · subst eqK; simp [hSelf, hOkNew]
+        · simpa [b', applyFix, same_ledger, write, latest, makeFix, beq_false_of_ne (Ne.symm eqK)] using hPrev
+      · simpa [b', applyFix, store, ledger, latest, eqId] using hPrev
+    obtain ⟨hRest, hKeep, hBnd⟩ := ih b' (fun q hq => fixOK q (List.mem_cons_of_mem _ hq))
+    refine ⟨?_, fun id k h => hKeep id k (hStepKeep id k h), ?_⟩
+    · intro q hq
+      rcases List.mem_cons.mp hq with rfl | hq'
+      · have hAny : (latest (ledger (applyFixes w b' rest) q.1.id) q.2).any (ok q.1.id q.2) = true :=
+          hKeep q.1.id q.2 (by simp [hSelf, hOkNew])
+        cases hL : latest (ledger (applyFixes w b' rest) q.1.id) q.2 with
+        | none => simp [hL] at hAny
+        | some rec => exact ⟨rec, hL, by simpa [hL] using hAny⟩
+      · exact hRest q hq'
+    · intro task
+      have h1 := hBnd task
+      have h0 : b'.revision task ≤ b.revision task + 1 := by
+        simp only [b', applyFix, store, write, ledger, makeFix]
+        by_cases hEq : task = pk.2.task <;> simp [hEq]
+      change (applyFixes w b' rest).revision task ≤ b.revision task + (rest.length + 1)
+      omega
+
 def audited := [
   ``ReviewBatchDispositions.finish_batch,
   ``ReviewBatchDispositions.finish_and_advance,

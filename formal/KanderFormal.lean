@@ -10,4 +10,5 @@ import KanderFormal.Proofs.WorkflowProgress
 import KanderFormal.Proofs.ReviewedDelivery
 import KanderFormal.Proofs.JointReviewProgress
 import KanderFormal.Proofs.JointReviewRefusals
+import KanderFormal.Proofs.JointReviewReworkOps
 import KanderFormal.Proofs.JointReviewReclaim

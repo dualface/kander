@@ -23,6 +23,7 @@ def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
     KanderFormal.Proofs.WorkflowProgress.audited ++ KanderFormal.Proofs.ReviewedDelivery.audited ++
     KanderFormal.Proofs.JointReviewProgress.audited ++
     KanderFormal.Proofs.JointReviewRefusals.audited ++
+    KanderFormal.Proofs.JointReviewReworkOps.audited ++
     KanderFormal.Proofs.JointReviewReclaim.audited
   for n in registered do
     match env.find? n with
