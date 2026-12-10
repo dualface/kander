@@ -1,14 +1,108 @@
 import KanderFormal.Proofs.JointReviewProgress
+import KanderFormal.Proofs.Dispatch
 
 /-! State-driven rework continuation (`ReworkOp`, `OpsAdmissible`,
-`build_rework_suffix`, `rework_ops_can_finish`) and multi-cut HTTP rework
-instantiation on the unified `JointStep` transition relation. -/
+`build_rework_suffix`, `rework_ops_can_finish`), dispatch-authorization
+derivation (`fixDispatchEligible`, `derive_fix_dispatch_auth`), and multi-cut
+HTTP rework instantiation on the unified `JointStep` transition relation. -/
 namespace KanderFormal.Proofs.JointReviewReworkOps
 
 open KanderFormal WorkflowProgress ReviewedDelivery ReviewBatchClosure ReviewBatchDispositions
 open ReviewAdvanceRounds ReviewCopyProgress ReviewConclusion
 open ReviewBatchSchedule (Slot Action order)
 open JointReviewProgress
+
+/-- Dispatch-preparation eligibility check matching `internal/board/dispatch_evidence_problems.go`:
+the requested base commit must equal the batch's current head, the referenced review run must
+lie on `chain`, and no successor in `chain` may supersede it. -/
+def fixDispatchEligible (activeHead : String) (chain : List ReviewConclusion.Node)
+    (baseCommit : String) (runNode : ReviewConclusion.Node) : Bool :=
+  decide (baseCommit = activeHead) &&
+    chain.any (fun n => n.id == runNode.id && n.commit == runNode.commit) &&
+    chain.all (fun n => n.previous != runNode.id)
+
+theorem stale_base_refuses_fix_dispatch (activeHead baseCommit : String)
+    (chain : List ReviewConclusion.Node) (runNode : ReviewConclusion.Node)
+    (hStale : baseCommit ≠ activeHead) :
+    fixDispatchEligible activeHead chain baseCommit runNode = false := by
+  simp [fixDispatchEligible, hStale]
+
+theorem superseded_run_refuses_fix_dispatch (activeHead baseCommit : String)
+    (chain : List ReviewConclusion.Node) (runNode succ : ReviewConclusion.Node)
+    (hSucc : succ ∈ chain) (hPrev : succ.previous = runNode.id) :
+    fixDispatchEligible activeHead chain baseCommit runNode = false := by
+  have hAll : chain.all (fun n => n.previous != runNode.id) = false := by
+    apply Bool.eq_false_iff.mpr; intro h
+    have := List.all_eq_true.mp h succ hSucc; simp [hPrev] at this
+  simp [fixDispatchEligible, hAll]
+
+theorem wrong_dispatch_auth_refuses_exec (params : Params) (dp : Dispatch.Dp) (ar ae : Nat)
+    (hBound : dp.bound = true) (hWrong : ar ≠ dp.round ∨ ae ≠ dp.epoch) :
+    step Dispatch.M params (Dispatch.enc dp)
+      ⟨"exec", [natV ar, natV ae, boolV true, boolV true, boolV true]⟩ = none := by
+  rw [Dispatch.step_exec]
+  split
+  · rename_i h
+    rcases h.2.2 with ⟨hUnb, _⟩ | ⟨hFenc, _⟩
+    · simp [hBound] at hUnb
+    · rcases hWrong with hR | hE
+      · exact absurd hFenc.2.2.2.1 hR
+      · exact absurd hFenc.2.2.2.2 hE
+  · rfl
+
+/-- Card dispatch availability for a post-advance fix submission: either the card
+is unbound or in a terminal dispatch phase with room to prepare and accept a fresh
+fix round, or it already holds an open accepted dispatch that can be reused. -/
+def FixDispatchAvailable (params : Params) (dp : Dispatch.Dp) (col : Nat) : Prop :=
+  (col < 2 ∧ (dp.bound = false ∨ Dispatch.Term dp) ∧
+    dp.round + 1 ≤ params "maxRound" ∧ (if dp.bound = true then dp.epoch + 1 else 1) ≤ params "maxEpoch") ∨
+  (dp.bound = true ∧ dp.ph = 3 ∧ 0 < dp.round ∧ 0 < dp.epoch ∧
+    dp.round ≤ params "maxRound" ∧ dp.epoch ≤ params "maxEpoch")
+
+/-- Derive an author-write-authorized `Dispatch.Dp` state and `(authRound, authEpoch)`
+through the production `Machines.Dispatch` kernel: either `prepare(fix) → accept → exec`
+on an unbound/terminal card, or direct `exec` on an existing accepted dispatch. -/
+theorem derive_fix_dispatch_auth (params : Params) (dp : Dispatch.Dp) (col : Nat)
+    (hAvail : FixDispatchAvailable params dp col) :
+    ∃ dpAcc ar ae,
+      step Dispatch.M params (Dispatch.enc dpAcc)
+        ⟨"exec", [natV ar, natV ae, boolV true, boolV true, boolV true]⟩ = some (Dispatch.enc dpAcc) ∧
+      ((∃ dpPrep,
+          step Dispatch.M params (Dispatch.enc dp) ⟨"prepare", [enumV 0, enumV col, boolV true, boolV true]⟩ =
+            some (Dispatch.enc dpPrep) ∧
+          step Dispatch.M params (Dispatch.enc dpPrep)
+            ⟨"accept", [natV ar, natV ae, boolV true, boolV true, boolV true]⟩ = some (Dispatch.enc dpAcc)) ∨
+       (dpAcc = dp ∧ ar = dp.round ∧ ae = dp.epoch)) := by
+  rcases hAvail with ⟨hCol, hFree, hRmR, hRmE⟩ | ⟨hB, hPh, hR, hE, hRmR, hRmE⟩
+  · let ar := dp.round + 1
+    let ae := if dp.bound = true then dp.epoch + 1 else 1
+    let dpPrep : Dispatch.Dp := ⟨ar, ae, true, 1, 0, false, false, false, false, false⟩
+    let dpAcc : Dispatch.Dp := {dpPrep with ph := 3, racc := true}
+    have hAePos : ae ≠ 0 := by dsimp [ae]; split <;> omega
+    have hPrep : step Dispatch.M params (Dispatch.enc dp)
+        ⟨"prepare", [enumV 0, enumV col, boolV true, boolV true]⟩ = some (Dispatch.enc dpPrep) := by
+      rw [Dispatch.step_prepare, ite_eq_left_iff]
+      intro h; exact absurd ⟨by omega, by omega, by omega, rfl, hFree, rfl, hRmR, hRmE⟩ h
+    have hAcc : step Dispatch.M params (Dispatch.enc dpPrep)
+        ⟨"accept", [natV ar, natV ae, boolV true, boolV true, boolV true]⟩ = some (Dispatch.enc dpAcc) := by
+      rw [Dispatch.step_accept]
+      have hPend : Dispatch.Pend dpPrep := Or.inl rfl
+      have hCond : ar ≤ params "maxRound" ∧ ae ≤ params "maxEpoch" ∧ Dispatch.Fenced dpPrep ar ae ∧
+          true = true ∧ true = true ∧ (dpPrep.ph = 3 ∨ dpPrep.ph = 4 ∨ Dispatch.Pend dpPrep ∧ true = true) :=
+        ⟨hRmR, hRmE, ⟨rfl, by omega, hAePos, rfl, rfl⟩, rfl, rfl, Or.inr (Or.inr ⟨hPend, rfl⟩)⟩
+      split
+      · simp [dpAcc, hPend]
+      · exact absurd hCond ‹_›
+    have hExec : step Dispatch.M params (Dispatch.enc dpAcc)
+        ⟨"exec", [natV ar, natV ae, boolV true, boolV true, boolV true]⟩ = some (Dispatch.enc dpAcc) := by
+      rw [Dispatch.step_exec, ite_eq_left_iff]
+      intro h; exact absurd ⟨hRmR, hRmE, Or.inr ⟨⟨rfl, by omega, hAePos, rfl, rfl⟩, rfl, Or.inl rfl, Or.inr (Or.inr rfl), Or.inr rfl⟩⟩ h
+    exact ⟨dpAcc, ar, ae, hExec, Or.inl ⟨dpPrep, hPrep, hAcc⟩⟩
+  · have hExec : step Dispatch.M params (Dispatch.enc dp)
+        ⟨"exec", [natV dp.round, natV dp.epoch, boolV true, boolV true, boolV true]⟩ = some (Dispatch.enc dp) := by
+      rw [Dispatch.step_exec, ite_eq_left_iff]
+      intro h; exact absurd ⟨hRmR, hRmE, Or.inr ⟨⟨hB, by omega, by omega, rfl, rfl⟩, rfl, Or.inl hPh, Or.inr (Or.inr hPh), Or.inr hPh⟩⟩ h
+    exact ⟨dp, dp.round, dp.epoch, hExec, Or.inr ⟨rfl, rfl, rfl⟩⟩
 
 private theorem plan_rebind_open_refusal (p : Plan) :
     planRebind p p.state true true true = some p.state := by
@@ -78,7 +172,13 @@ inductive OpsAdmissible (post : JointState → Prop) : List ReworkOp → JointSt
         (applyReclaimedDelivery rows memberID (rec.publishedRevision + 1) (snapshotFromRecord rec reviewCopy)) pending)) :
       OpsAdmissible post (.refresh memberID rec reviewCopy :: rest)
         (.rework p rs later active origs copies chain source cycle execs rows pending)
-  | submitFix (member : r ∈ active.runs) (assigned : k ∈ r.assigned) (ready : ReviewReworkProgress.Ready (w r) k)
+  | submitFix
+      (baseCommit : String) (runNode : ReviewConclusion.Node) (params : Params) (dp : Dispatch.Dp) (ar ae : Nat)
+      (origMatch : origs r.id = some (runNode.id, runNode.commit))
+      (eligible : fixDispatchEligible active.head chain baseCommit runNode = true)
+      (execAuth : step Dispatch.M params (Dispatch.enc dp)
+        ⟨"exec", [natV ar, natV ae, boolV true, boolV true, boolV true]⟩ = some (Dispatch.enc dp))
+      (member : r ∈ active.runs) (assigned : k ∈ r.assigned) (ready : ReviewReworkProgress.Ready (w r) k)
       (room : active.board.revision k.task + 1 < 2^64)
       (tail : OpsAdmissible post rest (.rework p rs later
         {active with board := store active.board r.id (ReviewReworkProgress.write (ledger active.board r.id)
@@ -200,7 +300,7 @@ theorem build_rework_suffix {post : JointState → Prop} {ops : List ReworkOp} {
   | refresh listed included hasPub sameMember matchesExec matchesGen matchesRev _ ih =>
     obtain ⟨sF, tailPath, hPost⟩ := ih
     exact ⟨sF, .cons (.refreshReworkMemberRevision _ _ _ listed included hasPub sameMember matchesExec matchesGen matchesRev) tailPath, hPost⟩
-  | submitFix member assigned ready room _ ih =>
+  | submitFix _ _ _ _ _ _ _ _ _ member assigned ready room _ ih =>
     obtain ⟨sF, tailPath, hPost⟩ := ih
     refine ⟨sF, .cons (.submitDisposition _ _ member _ ?_ (ReviewReworkProgress.submit_fresh assigned ready)) tailPath, hPost⟩
     simp only [ReviewReworkProgress.makeFix]
@@ -230,7 +330,11 @@ private theorem submitFixes_admissible {post : JointState → Prop}
     (p : Plan) (rs : List Slot) (later : List Action) (active : ReviewAdvanceRounds.Batch)
     (origs : Nat → Option (String × String)) (copies : Copies) (chain : List ReviewConclusion.Node)
     (source : SealWindow) (cycle : Nat → String) (execs : ReworkExecState) (rows : List SourceRow) (pending : List CycleChange)
-    (hMem : ∀ pk ∈ pks, pk.1 ∈ active.runs ∧ pk.2 ∈ pk.1.assigned ∧ ReviewReworkProgress.Ready (w pk.1) pk.2)
+    (hMem : ∀ pk ∈ pks, pk.1 ∈ active.runs ∧ pk.2 ∈ pk.1.assigned ∧ ReviewReworkProgress.Ready (w pk.1) pk.2 ∧
+      ∃ (runNode : ReviewConclusion.Node) (params : Params) (dp : Dispatch.Dp) (col : Nat),
+        origs pk.1.id = some (runNode.id, runNode.commit) ∧
+        fixDispatchEligible active.head chain active.head runNode = true ∧
+        FixDispatchAvailable params dp col)
     (hRoom : ∀ task, active.board.revision task + pks.length < 2^64)
     (hTail : OpsAdmissible post rest (.rework p rs later {active with board := applyFixes w active.board pks} origs copies chain source cycle execs rows pending)) :
     OpsAdmissible post ((pks.map fun pk => ReworkOp.submitFix w pk.1 pk.2) ++ rest)
@@ -238,8 +342,10 @@ private theorem submitFixes_admissible {post : JointState → Prop}
   induction pks generalizing active with
   | nil => exact hTail
   | cons pk qs ih =>
-    obtain ⟨hIn, hAss, hRdy⟩ := hMem pk (by simp)
-    refine OpsAdmissible.submitFix hIn hAss hRdy (by have := hRoom pk.2.task; simp at this; omega) ?_
+    obtain ⟨hIn, hAss, hRdy, runNode, params, dp, col, hOrig, hElig, hAvail⟩ := hMem pk (by simp)
+    obtain ⟨dpAcc, ar, ae, hExec, _⟩ := derive_fix_dispatch_auth params dp col hAvail
+    refine OpsAdmissible.submitFix active.head runNode params dpAcc ar ae hOrig hElig hExec
+      hIn hAss hRdy (by have := hRoom pk.2.task; simp at this; omega) ?_
     exact ih {active with board := applyFix w active.board pk} (fun q hq => hMem q (List.mem_cons_of_mem _ hq))
       (fun task => by
         have h0 := hRoom task
@@ -383,7 +489,12 @@ theorem http_two_round_rework_all_cuts_can_finish
     (cardRoom : ∀ task, active.board.revision task + writeBudget task active.runs [c1] + priorFixes.length +
       writeBudget task (nextAssign :: (c1.published ++ active.runs)) [c2] < 2^64)
     (priorFixValid : ∀ pk ∈ priorFixes, pk.1 ∈ c1.published ++ active.runs ∧ pk.2 ∈ pk.1.assigned ∧
-      ReviewReworkProgress.Ready (wFix pk.1) pk.2 ∧ ∀ origID origCommit,
+      ReviewReworkProgress.Ready (wFix pk.1) pk.2 ∧
+      (∃ (runNode : ReviewConclusion.Node) (params : Params) (dp : Dispatch.Dp) (col : Nat),
+        recordOriginals origs pub1 pk.1.id = some (runNode.id, runNode.commit) ∧
+        fixDispatchEligible c1.change.target (shared :: olderNodes) c1.change.target runNode = true ∧
+        FixDispatchAvailable params dp col) ∧
+      ∀ origID origCommit,
         recordOriginal (recordOriginals (recordOriginal (recordOriginals origs pub1) nextAssign.id (nextRun.id, nextRun.commit)) pub2)
           cleanAssign.id (clean.id, clean.commit) pk.1.id = some (origID, origCommit) → ((wFix pk.1).fix pk.2).fixCommit ≠ origCommit)
     (priorFixCovers : ∀ r ∈ c1.published ++ active.runs, ∀ k ∈ r.assigned, ∀ rec,
@@ -457,6 +568,7 @@ theorem http_two_round_rework_all_cuts_can_finish
       publishedDelivery := updateOpt reclExecs.publishedDelivery change.member (some (reclaimedPubRecord change memberRow delivCommit))}
     let reclaimedRows := advanceRowVersion rows change.member
     let pubRows := bumpRowRevision reclaimedRows change.member
+    fixDispatchEligible c1.change.target (shared :: olderNodes) c1.change.previous shared = false ∧
     (∃ t, Path JointStep (.rework p rs later active origs copies (shared :: olderNodes) source cycle execs rows []) t ∧ outcomes t = some (rows.map SourceRow.goal)) ∧
     (∀ (t1 : ReviewBatchDispositions.Board),
       ReviewBatchDispositions.AdvanceProduced (fun _ _ _ => true) c1.window
@@ -527,7 +639,7 @@ theorem http_two_round_rework_all_cuts_can_finish
   have hFixOKPrior : ∀ pk ∈ priorFixes, ∀ rec : ReviewReworkProgress.Record,
       rec.status = .fixed → rec.evidence = (wFix pk.1).fix pk.2 → okRec pk.1.id pk.2 rec = true :=
     fun pk hpk rec hSt hEv => recordCloseReady_of_fixed_diff origsF pk.1.id pk.2 rec hSt
-      (fun origID origCommit hO => by rw [hEv]; exact (priorFixValid pk hpk).2.2.2 origID origCommit hO)
+      (fun origID origCommit hO => by rw [hEv]; exact (priorFixValid pk hpk).2.2.2.2 origID origCommit hO)
   have hFixOK2 : ∀ r ∈ c2.published ++ (nextAssign :: c1.published ++ active.runs), ∀ k ∈ r.assigned,
       ∀ rec : ReviewReworkProgress.Record, rec.status = .fixed → rec.evidence = (c2.window r).fix k → okRec r.id k rec = true :=
     fun r hr k hk rec hSt hEv => recordCloseReady_of_fixed_diff origsF r.id k rec hSt
@@ -649,7 +761,7 @@ theorem http_two_round_rework_all_cuts_can_finish
         (.rework p rs later (nextBatch active c1 slot t1) origs1 copies (shared :: olderNodes) source cycle execs rows []) := by
     intro t1 hProd1
     refine submitFixes_admissible wFix priorFixes _ _ _ _ _ _ _ _ _ _ _ _ _
-      (fun pk hpk => ⟨(priorFixValid pk hpk).1, (priorFixValid pk hpk).2.1, (priorFixValid pk hpk).2.2.1⟩)
+      (fun pk hpk => ⟨(priorFixValid pk hpk).1, (priorFixValid pk hpk).2.1, (priorFixValid pk hpk).2.2.1, (priorFixValid pk hpk).2.2.2.1⟩)
       (fun task => by
         have hi := hProd1.2.2.2.2.2 task; have hTot := cardRoom task
         simp only [nextBatch, syncedBoard, observedBoard, writeBudget] at hi hTot ⊢; omega) ?_
@@ -665,7 +777,8 @@ theorem http_two_round_rework_all_cuts_can_finish
       valid1 reason1 attr1 settled1
       (fun r hr k hk hF => authors1 r hr k hk (by cases h : ReviewReworkProgress.latest (ledger (observedBoard active.board c1) r.id) k <;> simp [h] at hF ⊢))
       (fun _ _ _ _ _ _ _ => rfl) pubMatch1 pubValid1 mkAdm1
-  refine ⟨rework_ops_can_finish _ ops0 mkEntry basis pages o header actor live hAdm0,
+  refine ⟨stale_base_refuses_fix_dispatch c1.change.target c1.change.previous (shared :: olderNodes) shared (by rw [prev1]; exact diff1.symm),
+    rework_ops_can_finish _ ops0 mkEntry basis pages o header actor live hAdm0,
     fun t1 hProd1 =>
       ⟨rework_ops_can_finish _ ops1 mkEntry basis pages o header actor live (mkAdm1 t1 hProd1),
        fun nextTable hNextSettled =>
@@ -675,6 +788,8 @@ theorem http_two_round_rework_all_cuts_can_finish
                (by simpa [JointReviewProgress.goals, hPubGoals] using live) (mkAdm4 t1 hProd1 nextTable hNextSettled)⟩⟩⟩
 
 def audited := [
+  ``stale_base_refuses_fix_dispatch, ``superseded_run_refuses_fix_dispatch,
+  ``wrong_dispatch_auth_refuses_exec, ``derive_fix_dispatch_auth,
   ``build_rework_suffix, ``rework_ops_can_finish, ``http_two_round_rework_all_cuts_can_finish]
 
 end KanderFormal.Proofs.JointReviewReworkOps
