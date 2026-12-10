@@ -272,41 +272,63 @@ theorem reverse_insertion_order_and_padded_id_witness :
   ⟨revS1, revS2, revS3, revS4, [revItemB1], [revItemA1], [revPropB, revPropA], [revDecA, revDecB],
    rev_step1, rev_step2, rfl, rfl, rev_step3, rev_step4, rfl, rfl⟩
 
-/-! ## Scenario 6: latest non-abandoned own-card review snapshot preserves exact immutable original -/
+/-! ## Scenario 6: per-run `FindingID/TaskID` sorted review snapshot preserving run boundaries & originals -/
 
 private def snapHistory : List ReviewDispInput := [
   -- Abandoned run disposition must be ignored.
-  ⟨cardATask, "r-abandoned", "PM-09", "d-ab", "deferred", "abandoned text", "b", "p", "a", true, false, false, true, false, false⟩,
-  -- Foreign card disposition must be ignored.
-  ⟨cardBTask, "r1", "PM-08", "d-b", "deferred", "foreign text", "b", "p", "a", false, false, false, true, false, false⟩,
-  -- Finding PM-01 deferred first, then superseded by fixed -> must NOT be snapshotted.
-  ⟨cardATask, "r1", "PM-01", "d-1a", "deferred", "old deferred", "b1", "p1", "a", false, false, false, true, false, false⟩,
-  ⟨cardATask, "r1", "PM-01", "d-1b", "fixed", "fixed original", "fixed basis", "p1b", "a", false, false, false, false, false, false⟩,
-  -- Finding PM-02 deferred first, then superseded by waived -> ONLY d-2b with exact original fields is snapshotted.
-  ⟨cardATask, "r1", "PM-02", "d-2a", "deferred", "stale v1 text", "stale basis", "p2a", "old-author", false, false, false, true, false, false⟩,
-  ⟨cardATask, "r1", "PM-02", "d-2b", "waived", "exact immutable original", "approved risk basis", "reviews/r1/dispositions/d-2b.json", "author-a", false, false, true, false, false, false⟩
+  ⟨cardATask, "r-abandoned", "PMQA-009", "d-ab", "deferred", "abandoned text", "b", "p", "a", true, false, false, true, false, false⟩,
+  -- Foreign card disposition in r1 must be ignored.
+  ⟨cardBTask, "r1", "PMQA-008", "d-b", "deferred", "foreign text", "b", "p", "a", false, false, false, true, false, false⟩,
+  -- Finding PMQA-000 in r1 deferred first, then superseded by fixed -> must NOT be snapshotted.
+  ⟨cardATask, "r1", "PMQA-000", "d-0a", "deferred", "old deferred", "b0", "p0", "a", false, false, false, true, false, false⟩,
+  ⟨cardATask, "r1", "PMQA-000", "d-0b", "fixed", "fixed original", "fixed basis", "p0b", "a", false, false, false, false, false, false⟩,
+  -- Reverse-inserted kept findings within run r1: PMQA-002 recorded FIRST (then replaced by waived),
+  -- PMQA-001 recorded SECOND (deferred). Production sorts within r1 by FindingID/TaskID, so PMQA-001
+  -- receives .001 (seq=1) and PMQA-002 receives .002 (seq=2).
+  ⟨cardATask, "r1", "PMQA-002", "d-2a", "deferred", "stale v1 text", "stale basis", "p2a", "old-author", false, false, false, true, false, false⟩,
+  ⟨cardATask, "r1", "PMQA-002", "d-2b", "waived", "exact immutable original for PMQA-002", "approved risk basis", "reviews/r1/dispositions/d-2b.json", "author-a", false, false, true, false, false, false⟩,
+  ⟨cardATask, "r1", "PMQA-001", "d-1a", "deferred", "exact immutable original for PMQA-001", "deferred basis", "reviews/r1/dispositions/d-1a.json", "author-a", false, false, false, true, false, false⟩,
+  -- Later planned run r2 with lexicographically smaller FindingID PMQA-000 (out-of-scope rejected):
+  -- plan run traversal order stays r1 then r2, so r2/PMQA-000 receives .003 (seq=3).
+  ⟨cardATask, "r2", "PMQA-000", "d-3a", "rejected", "later run original for PMQA-000", "out of scope basis", "reviews/r2/dispositions/d-3a.json", "author-b", false, false, false, false, true, true⟩
 ]
 
 private def snapCard0 : CardLedger := ⟨cardATask, 1, true, [], []⟩
 private def snapS0 : ProjectLedger := ⟨some "2026-12-09 10:00", 0, dupBoard, updateMap (fun _ => none) cardATask (some snapCard0), [cardATask]⟩
-private def snapItemExpected : LedgerItem :=
-  ⟨"20261209-card-a-task.001", cardATask, "g", .review "r1" "PM-02" "d-2b" "waived", 8,
-   "exact immutable original", "approved risk basis", "reviews/r1/dispositions/d-2b.json", "author-a", false, 1⟩
-private def snapCard1 : CardLedger := ⟨cardATask, 2, true, [snapItemExpected], []⟩
-private def snapS1 : ProjectLedger := { snapS0 with seq := 1, cards := updateMap snapS0.cards cardATask (some snapCard1), taskIndex := [cardATask] }
+private def snapItem1 : LedgerItem :=
+  ⟨"20261209-card-a-task.001", cardATask, "g", .review "r1" "PMQA-001" "d-1a" "deferred", 6,
+   "exact immutable original for PMQA-001", "deferred basis", "reviews/r1/dispositions/d-1a.json", "author-a", false, 1⟩
+private def snapItem2 : LedgerItem :=
+  ⟨"20261209-card-a-task.002", cardATask, "g", .review "r1" "PMQA-002" "d-2b" "waived", 8,
+   "exact immutable original for PMQA-002", "approved risk basis", "reviews/r1/dispositions/d-2b.json", "author-a", false, 2⟩
+private def snapItem3 : LedgerItem :=
+  ⟨"20261209-card-a-task.003", cardATask, "g", .review "r2" "PMQA-000" "d-3a" "rejected", 9,
+   "later run original for PMQA-000", "out of scope basis", "reviews/r2/dispositions/d-3a.json", "author-b", false, 3⟩
+private def snapCard1 : CardLedger := ⟨cardATask, 4, true, [snapItem1, snapItem2, snapItem3], []⟩
+private def snapS1 : ProjectLedger := { snapS0 with seq := 3, cards := updateMap snapS0.cards cardATask (some snapCard1), taskIndex := [cardATask] }
 
 private theorem snap_step :
     stageDoneResidualsStep snapS0 cardATask "g" true true false snapHistory = some snapS1 := rfl
 
+/-- Within run `r1`, `PMQA-002` recorded before `PMQA-001` is sorted by production
+`FindingID/TaskID` key so `PMQA-001` receives `.001`/`seq=1` and `PMQA-002`
+receives `.002`/`seq=2`, while later planned run `r2` (`PMQA-000`) stays after
+`r1` as `.003`/`seq=3`, preserving every latest immutable original payload. -/
 theorem review_snapshot_latest_own_original_witness :
     ∃ s1, stageDoneResidualsStep snapS0 cardATask "g" true true false snapHistory = some s1 ∧
-      (s1.cards cardATask).map CardLedger.items = some [snapItemExpected] ∧
-      snapItemExpected.source = .review "r1" "PM-02" "d-2b" "waived" ∧
-      snapItemExpected.text = "exact immutable original" ∧
-      snapItemExpected.reason = "approved risk basis" ∧
-      snapItemExpected.evidence = "reviews/r1/dispositions/d-2b.json" ∧
-      snapItemExpected.recordedBy = "author-a" :=
-  ⟨snapS1, snap_step, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      (s1.cards cardATask).map CardLedger.items = some [snapItem1, snapItem2, snapItem3] ∧
+      [snapItem1, snapItem2, snapItem3].map LedgerItem.itemID =
+        ["20261209-card-a-task.001", "20261209-card-a-task.002", "20261209-card-a-task.003"] ∧
+      [snapItem1, snapItem2, snapItem3].map LedgerItem.seq = [1, 2, 3] ∧
+      [snapItem1, snapItem2, snapItem3].map LedgerItem.source =
+        [.review "r1" "PMQA-001" "d-1a" "deferred",
+         .review "r1" "PMQA-002" "d-2b" "waived",
+         .review "r2" "PMQA-000" "d-3a" "rejected"] ∧
+      [snapItem1, snapItem2, snapItem3].map LedgerItem.text =
+        ["exact immutable original for PMQA-001",
+         "exact immutable original for PMQA-002",
+         "later run original for PMQA-000"] :=
+  ⟨snapS1, snap_step, rfl, rfl, rfl, rfl, rfl⟩
 
 def audited : List Lean.Name := [
   ``cross_card_stale_duplicate_refuses_then_recovers,

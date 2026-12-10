@@ -5,34 +5,11 @@ import KanderFormal.Proofs.ReviewAdvanceEvidence
 
 /-!
 Multi-card, batch-atomic residual ledger model driven directly by the generated
-`ResidualLedger`, `ResidualEffective`, and `CompletionEvidence` kernels.
-
-Proves across arbitrary finite cards, items, and batches:
-- Write-once activation immutability and damaged refusal (`activation_immutable_after_first_open`);
-- Completion record replacement preserving superseded history and review snapshots
-  (`record_replace_preserves_history_and_review`);
-- Wrap-up grant append semantics with `none = true` preserving all existing items
-  (`record_wrapUp_none_preserves_items`);
-- Finite `uint64` counter overflow refusal for both `Seq` and `Next` and finite
-  record (`200`) / triage (`500`) batch bounds (`record_seq_overflow_refused`,
-  `record_next_overflow_refused`, `record_batch_limit_refused`,
-  `triage_batch_limit_refused`, `triage_seq_overflow_refused`);
-- Done-gate enforcement and review-disposition snapshot deduplication reusing
-  `CompletionEvidence` (`done_gate_requires_record_when_active`,
-  `snapshot_dedup_reuses_completion_evidence`);
-- Atomic all-or-nothing batch refusal on triage and proposal acceptance, including
-  cross-card `duplicate` supersession, deleted `covered`/`carded` target card,
-  and post-refusal recovery with fresh authorized references
-  (`triage_batch_atomic_on_bad_entry`, `cross_card_stale_duplicate_refuses_then_recovers`,
-  `deleted_target_card_refuses_then_recovers`);
-- Idempotent repeat acceptance (`repeat_accept_is_empty`);
-- Exact `review-deferred` filtering contrast between `ListResiduals` and
-  `AcceptResidualProposals` (`list_vs_accept_review_deferred_model`);
-- Archive pruning exemption for `00000000-residual-group`
-  (`prune_preserves_residual_ledger`);
-- Negative control showing that omitting `admitTriageRecord` re-validation during
-  acceptance allows a stale superseded `duplicate` reference to commit
-  (`neg_control_accept_without_revalidate_commits_stale_ref`).
+`ResidualLedger`, `ResidualEffective`, and `CompletionEvidence` kernels:
+write-once activation, ordinary/wrap-up recording, finite `uint64` & batch
+bounds, per-run `FindingID/TaskID`-sorted review snapshots preserving originals,
+batch-atomic triage/acceptance with cross-card validation, and archive-prune
+exemption for `00000000-residual-group`.
 -/
 namespace KanderFormal.Proofs.ResidualLedgerModel
 
@@ -330,19 +307,46 @@ def hasReviewSnapshot (items : List LedgerItem) (runID findingID : String) : Boo
     | .record | .other _ =>
       ceAccepts "sameResidual" [false, false, false]
 
-/-- Latest disposition reducer per `(runID, findingID)`, matching
-`withoutAbandonedRuns` + `latestDispositions` + `d.TaskID == id` in
-`internal/board/residual_completion.go` and `review_disposition.go`. -/
-def upsertLatestDisp (d : ReviewDispInput) : List ReviewDispInput → List ReviewDispInput
+/-- Production disposition key `FindingID + "/" + TaskID` (`review_disposition.go:79`). -/
+def dispositionKey (d : ReviewDispInput) : String :=
+  d.findingID ++ "/" ++ d.taskID
+
+def appendUniqueRunID (acc : List String) (r : String) : List String :=
+  if acc.contains r then acc else acc ++ [r]
+
+def distinctRunIDs (xs : List ReviewDispInput) : List String :=
+  xs.foldl (fun acc d => appendUniqueRunID acc d.runID) []
+
+def upsertLatestDispKey (d : ReviewDispInput) : List ReviewDispInput → List ReviewDispInput
   | [] => [d]
   | x :: xs =>
-    if x.runID == d.runID && x.findingID == d.findingID then d :: xs
-    else x :: upsertLatestDisp d xs
+    if dispositionKey x == dispositionKey d then d :: xs
+    else x :: upsertLatestDispKey d xs
 
+def insertSortedByDispKey (d : ReviewDispInput) : List ReviewDispInput → List ReviewDispInput
+  | [] => [d]
+  | x :: xs =>
+    if strLt (dispositionKey d) (dispositionKey x) then d :: x :: xs
+    else x :: insertSortedByDispKey d xs
+
+def sortByDispKey : List ReviewDispInput → List ReviewDispInput
+  | [] => []
+  | d :: rest => insertSortedByDispKey d (sortByDispKey rest)
+
+/-- Within one planned run, pick each `FindingID/TaskID` key's latest disposition
+and sort lexicographically by `dispositionKey`, matching `latestDispositions`
+(`internal/board/review_disposition.go:654-664`). -/
+def selectLatestRunDisps (runRecords : List ReviewDispInput) : List ReviewDispInput :=
+  sortByDispKey (runRecords.foldl (fun acc d => upsertLatestDispKey d acc) [])
+
+/-- Across planned runs in traversal order, drop abandoned runs, apply
+`selectLatestRunDisps` within each run boundary, and keep only `taskID`'s own
+dispositions (`internal/board/residual_completion.go:91-146`). -/
 def selectLatestCardDisps (taskID : String) (history : List ReviewDispInput) :
     List ReviewDispInput :=
-  (history.filter fun d => !d.abandoned && d.taskID == taskID).foldl
-    (fun acc d => upsertLatestDisp d acc) []
+  let live := history.filter fun d => !d.abandoned
+  (distinctRunIDs live).flatMap fun r =>
+    (selectLatestRunDisps (live.filter fun d => d.runID == r)).filter fun d => d.taskID == taskID
 
 def appendReviewDisps (taskID groupID : String) (seq : Nat) (c : CardLedger) :
     List ReviewDispInput → Option (Nat × CardLedger)
@@ -784,52 +788,62 @@ theorem snapshot_dedup_reuses_completion_evidence (taskID groupID : String) (seq
       simp only [hDup, ↓reduceIte]
       exact ih (fun x hx hne => hPresent x (List.mem_cons_of_mem _ hx) hne)
 
-/-- Every disposition returned by `selectLatestCardDisps taskID history` is
-non-abandoned, belongs to `taskID`, and appears in `history`. -/
-private theorem upsertLatestDisp_mem {d x : ReviewDispInput} {acc : List ReviewDispInput}
-    (hx : x ∈ upsertLatestDisp d acc) : x = d ∨ x ∈ acc := by
+private theorem upsertLatestDispKey_mem {d x : ReviewDispInput} {acc : List ReviewDispInput}
+    (hx : x ∈ upsertLatestDispKey d acc) : x = d ∨ x ∈ acc := by
   induction acc with
-  | nil =>
-    simp only [upsertLatestDisp, List.mem_singleton] at hx
-    exact Or.inl hx
+  | nil => simp only [upsertLatestDispKey, List.mem_singleton] at hx; exact Or.inl hx
   | cons y ys ih =>
-    unfold upsertLatestDisp at hx
-    split at hx
+    unfold upsertLatestDispKey at hx; split at hx
     · rcases List.mem_cons.mp hx with rfl | hy
       · exact Or.inl rfl
       · exact Or.inr (List.mem_cons_of_mem _ hy)
     · rcases List.mem_cons.mp hx with rfl | hy
       · exact Or.inr List.mem_cons_self
-      · rcases ih hy with rfl | hy'
-        · exact Or.inl rfl
-        · exact Or.inr (List.mem_cons_of_mem _ hy')
+      · exact (ih hy).elim Or.inl (fun h => Or.inr (List.mem_cons_of_mem _ h))
 
-private theorem foldl_upsert_all {P : ReviewDispInput → Prop}
-    (xs acc : List ReviewDispInput)
+private theorem insertSortedByDispKey_mem {d x : ReviewDispInput} {ys : List ReviewDispInput}
+    (hx : x ∈ insertSortedByDispKey d ys) : x = d ∨ x ∈ ys := by
+  induction ys with
+  | nil => simp only [insertSortedByDispKey, List.mem_singleton] at hx; exact Or.inl hx
+  | cons y yt ih =>
+    unfold insertSortedByDispKey at hx; split at hx
+    · exact List.mem_cons.mp hx
+    · rcases List.mem_cons.mp hx with rfl | hy
+      · exact Or.inr List.mem_cons_self
+      · exact (ih hy).elim Or.inl (fun h => Or.inr (List.mem_cons_of_mem _ h))
+
+private theorem sortByDispKey_mem {x : ReviewDispInput} {xs : List ReviewDispInput}
+    (hx : x ∈ sortByDispKey xs) : x ∈ xs := by
+  induction xs with
+  | nil => cases hx
+  | cons d rest ih =>
+    exact (insertSortedByDispKey_mem hx).elim (fun h => h ▸ List.mem_cons_self)
+      (fun h => List.mem_cons_of_mem _ (ih h))
+
+private theorem foldl_upsert_all {P : ReviewDispInput → Prop} (xs acc : List ReviewDispInput)
     (hAcc : ∀ x ∈ acc, P x) (hXs : ∀ x ∈ xs, P x) :
-    ∀ x ∈ xs.foldl (fun a d => upsertLatestDisp d a) acc, P x := by
+    ∀ x ∈ xs.foldl (fun a d => upsertLatestDispKey d a) acc, P x := by
   induction xs generalizing acc with
   | nil => exact hAcc
   | cons d rest ih =>
-    apply ih
-    · intro x hx
-      rcases upsertLatestDisp_mem hx with rfl | hx'
-      · exact hXs x List.mem_cons_self
-      · exact hAcc x hx'
-    · intro x hx
-      exact hXs x (List.mem_cons_of_mem _ hx)
+    exact ih _ (fun x hx => (upsertLatestDispKey_mem hx).elim (fun h => h ▸ hXs d List.mem_cons_self) (hAcc x))
+      (fun x hx => hXs x (List.mem_cons_of_mem _ hx))
 
 theorem selectLatestCardDisps_only_own_nonabandoned (taskID : String) (history : List ReviewDispInput) :
     ∀ d ∈ selectLatestCardDisps taskID history,
       d.abandoned = false ∧ d.taskID = taskID ∧ d ∈ history := by
-  unfold selectLatestCardDisps
-  apply foldl_upsert_all
-  · intro x hx; cases hx
-  · intro x hx
-    rw [List.mem_filter] at hx
-    rcases hx with ⟨hIn, hCond⟩
-    simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hCond
-    exact ⟨hCond.1, hCond.2, hIn⟩
+  intro d hd
+  unfold selectLatestCardDisps at hd
+  rw [List.mem_flatMap] at hd
+  rcases hd with ⟨r, _, hdr⟩
+  rw [List.mem_filter] at hdr
+  rcases hdr with ⟨hSel, hTid⟩
+  have hFold := sortByDispKey_mem hSel
+  have hInLive : d ∈ (history.filter fun x => !x.abandoned).filter fun x => x.runID == r :=
+    foldl_upsert_all _ [] (fun _ h => by cases h) (fun _ h => h) d hFold
+  rw [List.mem_filter] at hInLive
+  rw [List.mem_filter] at hInLive
+  exact ⟨by simpa using hInLive.1.2, beq_iff_eq.mp hTid, hInLive.1.1⟩
 
 /-- Every newly appended review snapshot item preserves the exact immutable
 identity and original payload (`recordID`, `status`, `original`, `basis`,
