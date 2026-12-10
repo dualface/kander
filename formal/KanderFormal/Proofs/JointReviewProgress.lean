@@ -1,4 +1,5 @@
 import KanderFormal.Proofs.ReviewedDelivery
+import KanderFormal.Proofs.JointReviewUploadTypes
 import KanderFormal.Proofs.ReviewAdvanceRounds
 import KanderFormal.Proofs.ReviewCopyProgress
 import KanderFormal.Proofs.ReviewConclusion
@@ -35,17 +36,6 @@ structure CycleChange where
   newExecutionID : String
   deriving DecidableEq
 
-/-- A delivery record actually published by `publishReclaimedDelivery` under the
-member's active reclaimed claim (`claimExec`), binding member, execution ID,
-generation, published card revision, and delivery commit in one record. -/
-structure PublishedDeliveryRecord where
-  memberID : Nat
-  executionID : String
-  generation : Nat
-  publishedRevision : Nat
-  deliveryCommit : String
-  deriving DecidableEq
-
 /-- The deterministic `PublishedDeliveryRecord` produced after a mid-rework
 reclaim advances `(R, G)` to `(R + 1, G + 1)` and `publishReclaimedDelivery`
 publishes `delivCommit` at `(R + 2, G + 1)`. -/
@@ -53,86 +43,35 @@ def reclaimedPubRecord (change : CycleChange) (memberRow : SourceRow) (delivComm
     PublishedDeliveryRecord :=
   ⟨change.member, change.newExecutionID, memberRow.version.generation + 1, memberRow.version.revision + 2, delivCommit⟩
 
+/-- Per-member acceptance facts bound to the current dispatch round in
+`ReworkExecState`: whether the persisted dispatch record matches the card
+binding (`d.Authorization == a`), which review cycle the dispatch was prepared
+in (`d.Cycle`), and whether the acceptance window has not yet expired
+(`ConfirmBy`). -/
+structure DispatchAcceptFacts where
+  recordMatches : Bool
+  dispatchCycle : String
+  beforeDeadline : Bool
+  deriving DecidableEq
+
 /-- Per-member live claim execution ID (distinct from the review cycle digest),
 published delivery record (cleared on reclaim until the new execution publishes),
-and latest verified delivery execution/generation during an open rework batch. -/
+latest verified delivery execution/generation, and current dispatch state and
+acceptance facts during an open rework batch. -/
 structure ReworkExecState where
   claimExec : Nat → String
   publishedDelivery : Nat → Option PublishedDeliveryRecord
   deliveredExec : Nat → String
   deliveredGen : Nat → Nat
   dispatch : Nat → Dispatch.Dp
+  dispatchFacts : Nat → DispatchAcceptFacts
 
 def updateDp (m : Nat → Dispatch.Dp) (id : Nat) (v : Dispatch.Dp) : Nat → Dispatch.Dp :=
   fun k => if k = id then v else m k
 
-/-- Authorization actor identity for a paged roster upload (`integration_roster.go`). -/
-structure UploadActor where
-  client : String
-  generation : Nat
-  coordinatorExec : String
-  integrationExec : String
-  deriving DecidableEq
-
-/-- All non-member, non-edge, non-ticket fields of `api.IntegrationRequest`
-(`api/integration.go:51-72`) hashed by `api.IntegrationRosterDigest`.
-Only `ObservationTicket` is excluded because it is refreshable. -/
-structure UploadHeader where
-  alreadyContained : Bool
-  containment : String
-  viaCommit : String
-  viaAutoMerge : Bool
-  viaSource : String
-  replay : Option (String × String × String × String)
-  expectedRevision : Nat
-  purpose : String
-  targetRef : String
-  baseCommit : String
-  expectedTarget : String
-  commit : String
-  groupID : String
-  executionID : String
-  actorExecutionID : String
-  expectedGeneration : Nat
-  decision : String
-  deriving DecidableEq
-
-/-- One member entry stored inside an uploaded roster page, carrying its
-versioned identity, `DeliveryCommit`, and authorized `Goal`. -/
-structure DeliveredMember where
-  version : RosterAssembly.VersionedMember
-  deliveryCommit : String
-  goal : Goal
-  deriving DecidableEq
-
-/-- Uploaded roster page storing `DeliveredMember` entries (including
-`DeliveryCommit`) and containment `edges` under `RosterAssembly.partOK`. -/
-abbrev DeliveryUploadPage := RosterAssembly.Page DeliveredMember
-
-def deliveryPageIDs (ps : List DeliveryUploadPage) : List Nat :=
-  ps.flatMap fun p => p.members.map fun m => m.version.id
-
-abbrev DeliveryOrdered (ps : List DeliveryUploadPage) := (deliveryPageIDs ps).Pairwise (· < ·)
-
-def stripDeliveryCommit (p : DeliveryUploadPage) : UploadPage :=
-  ⟨p.members.map fun m => (m.version, m.goal), p.edges, by simpa using p.bounded⟩
-
-/-- Project a `DeliverySnapshot` deterministically from a verified
-`PublishedDeliveryRecord` (no caller-supplied snapshot). -/
-def snapshotFromRecord (_ : PublishedDeliveryRecord) (reviewCopy : State) : DeliverySnapshot :=
-  ⟨[("column", enumV 3), ("excluded", boolV false)],
-   [("rec", enumV 1), ("rgen", natV 1), ("rrev", natV 1), ("latest", enumV 1), ("everDelivered", boolV true)],
-   reviewCopy⟩
-
-/-- Complete semantic request hashed by `api.IntegrationRosterDigest` (header +
-actor + reassembled versioned members with `DeliveryCommit` + reassembled
-containment edges). Only `ObservationTicket` is excluded. -/
-structure UploadRequest where
-  header : UploadHeader
-  actor : UploadActor
-  members : List (RosterAssembly.VersionedMember × String)
-  edges : List (Nat × Nat)
-  deriving DecidableEq
+def updateDispatchFacts (m : Nat → DispatchAcceptFacts) (id : Nat) (v : DispatchAcceptFacts) :
+    Nat → DispatchAcceptFacts :=
+  fun k => if k = id then v else m k
 
 /-- Unified state spanning rework on an open batch (including mid-rework member
 reclaims awaiting CAS + exact-set rebind and per-run reviewed-commit bindings),
@@ -324,24 +263,6 @@ def fixDispatchEligible (activeHead : String) (chain : List ReviewConclusion.Nod
   decide (baseCommit = activeHead) && chain.any (fun n => n.id == runNode.id && n.commit == runNode.commit) &&
     chain.all (fun n => n.previous != runNode.id)
 
-/-- Semantic request reassembled at paged-upload claim time solely from the
-request header, actor, and the stored `DeliveryUploadPage`s (both member
-versions + `DeliveryCommit` and containment `edges`). -/
-def reassembleRequest (header : UploadHeader) (actor : UploadActor)
-    (stored : List DeliveryUploadPage) : UploadRequest :=
-  ⟨header, actor,
-    stored.flatMap (fun p => p.members.map fun m => (m.version, m.deliveryCommit)),
-    stored.flatMap (fun p => p.edges)⟩
-
-/-- Every uploaded member entry whose card has a recorded
-`PublishedDeliveryRecord` must carry that record's `deliveryCommit` and
-`generation`. -/
-def publishedPagesMatch (pubDeliveries : Nat → Option PublishedDeliveryRecord)
-    (pages : List DeliveryUploadPage) : Prop :=
-  ∀ p ∈ pages, ∀ m ∈ p.members, ∀ rec,
-    pubDeliveries m.version.id = some rec →
-    m.deliveryCommit = rec.deliveryCommit ∧ m.version.generation = rec.generation
-
 /-- One unified transition relation covering rework (copy publication,
 dispositions, target advances, mid-rework member reclaim updating member
 versions, CAS + exact-set rebind advancing plan revision, incremental runs
@@ -358,17 +279,32 @@ inductive JointStep : JointState → JointState → Prop
       JointStep (.rework plan completed later active origs copies chain source cycle execs rows pending)
                 (.rework plan completed later active origs finalCopies chain source cycle execs rows pending)
   | prepareFixDispatch (memberID : Nat) (r : ReviewReworkProgress.Run) (baseCommit : String)
-      (runNode : ReviewConclusion.Node) (params : Params) (col : Nat) (dpPrep : Dispatch.Dp)
+      (runNode : ReviewConclusion.Node) (params : Params) (col : Nat) (beforeDeadline : Bool)
+      (dpPrep : Dispatch.Dp)
       (origMatch : origs r.id = some (runNode.id, runNode.commit))
       (eligible : fixDispatchEligible active.head chain baseCommit runNode = true)
       (prepOK : step Dispatch.M params (Dispatch.enc (execs.dispatch memberID))
         ⟨"prepare", [enumV 0, enumV col, boolV true, boolV true]⟩ = some (Dispatch.enc dpPrep)) :
       JointStep (.rework plan completed later active origs copies chain source cycle execs rows pending)
                 (.rework plan completed later active origs copies chain source cycle
-                  {execs with dispatch := updateDp execs.dispatch memberID dpPrep} rows pending)
+                  {execs with
+                    dispatch := updateDp execs.dispatch memberID dpPrep
+                    dispatchFacts := updateDispatchFacts execs.dispatchFacts memberID
+                      ⟨true, cycle memberID, beforeDeadline⟩} rows pending)
+  | expireFixDispatch (memberID : Nat)
+      (pend : Dispatch.Pend (execs.dispatch memberID))
+      (stillFresh : (execs.dispatchFacts memberID).beforeDeadline = true) :
+      JointStep (.rework plan completed later active origs copies chain source cycle execs rows pending)
+                (.rework plan completed later active origs copies chain source cycle
+                  {execs with
+                    dispatchFacts := updateDispatchFacts execs.dispatchFacts memberID
+                      {execs.dispatchFacts memberID with beforeDeadline := false}} rows pending)
   | acceptFixDispatch (memberID : Nat) (params : Params) (ar ae : Nat) (dpAcc : Dispatch.Dp)
       (accOK : step Dispatch.M params (Dispatch.enc (execs.dispatch memberID))
-        ⟨"accept", [natV ar, natV ae, boolV true, boolV true, boolV true]⟩ = some (Dispatch.enc dpAcc)) :
+        ⟨"accept", [natV ar, natV ae,
+          boolV (execs.dispatchFacts memberID).recordMatches,
+          boolV (decide ((execs.dispatchFacts memberID).dispatchCycle = cycle memberID)),
+          boolV (execs.dispatchFacts memberID).beforeDeadline]⟩ = some (Dispatch.enc dpAcc)) :
       JointStep (.rework plan completed later active origs copies chain source cycle execs rows pending)
                 (.rework plan completed later active origs copies chain source cycle
                   {execs with dispatch := updateDp execs.dispatch memberID dpAcc} rows pending)
@@ -376,7 +312,10 @@ inductive JointStep : JointState → JointState → Prop
       (r : ReviewReworkProgress.Run) (member : r ∈ active.runs) (orig : ReviewReworkProgress.Record)
       (params : Params) (ar ae : Nat)
       (authOK : step Dispatch.M params (Dispatch.enc (execs.dispatch orig.pair.task))
-        ⟨"exec", [natV ar, natV ae, boolV true, boolV true, boolV true]⟩ = some (Dispatch.enc (execs.dispatch orig.pair.task)))
+        ⟨"exec", [natV ar, natV ae,
+          boolV (execs.dispatchFacts orig.pair.task).recordMatches,
+          boolV (execs.dispatchFacts orig.pair.task).beforeDeadline,
+          boolV true]⟩ = some (Dispatch.enc (execs.dispatch orig.pair.task)))
       (room : ReviewAdvanceEvidence.revisionWritable (active.board.revision orig.pair.task) = true)
       (ok : ReviewReworkProgress.submit (w r) r (ledger active.board r.id) orig = some (ReviewDisposition.enc ⟨true, true, false⟩)) :
       JointStep (.rework plan completed later active origs copies chain source cycle execs rows pending)
