@@ -133,14 +133,39 @@ func AgentDefinitionInventory() []AgentDefinitionReport {
 
 // LookupAgent returns a detached deep copy of the active definition for name.
 func LookupAgent(name string) (AgentDefinition, bool) {
+	def, _, _, ok := LookupAgentEntry(name)
+	return def, ok
+}
+
+// LookupAgentEntry returns a detached deep copy of the active definition for
+// name along with its source ("embedded" or "global") and definition path.
+func LookupAgentEntry(name string) (AgentDefinition, string, string, bool) {
 	agentRegistry.Lock()
 	defer agentRegistry.Unlock()
 	ensureAgentDefinitionsLocked()
 	loaded, ok := agentRegistry.activeByName[name]
 	if !ok {
-		return AgentDefinition{}, false
+		return AgentDefinition{}, "", "", false
 	}
-	return cloneAgent(loaded.def), true
+	return cloneAgent(loaded.def), loaded.source, loaded.path, true
+}
+
+// LookupBuiltinAgent returns a detached deep copy of the embedded built-in
+// definition for name and its embedded path, unaffected by global overrides.
+func LookupBuiltinAgent(name string) (AgentDefinition, string, bool) {
+	agentRegistry.Lock()
+	defer agentRegistry.Unlock()
+	for _, emb := range agentRegistry.embedded {
+		if emb.def.Name == name {
+			return cloneAgent(emb.def), emb.path, true
+		}
+	}
+	return AgentDefinition{}, "", false
+}
+
+// IsBuiltinAgent reports whether name is an embedded built-in agent.
+func IsBuiltinAgent(name string) bool {
+	return isBuiltinAgent(name)
 }
 
 // AgentNames returns all active agent names: built-in agents in

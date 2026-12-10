@@ -41,6 +41,9 @@ kander uninstall [--yes]
 kander gc [--dry-run] [--yes] [--older-than D] [--all-projects] [--client-only]
 kander terminal list
 kander terminal test <name> [--keep] [--skip-focus]
+kander agent list
+kander agent show [--builtin] <name>
+kander agent check [--probe-discovery] <name>
 kander init [--server <URL>] [--project <name>] [--local] [--rebind [--yes]] [project-path]
 kander policy show
 kander policy init [--yes]
