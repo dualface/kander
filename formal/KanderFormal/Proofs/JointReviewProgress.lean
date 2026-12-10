@@ -31,7 +31,15 @@ structure CycleChange where
   member : Nat
   authority : ExecutionAuthority
   newCycle : String
+  newExecutionID : String
   deriving DecidableEq
+
+/-- Per-member live claim execution ID (distinct from the review cycle digest)
+and latest verified delivery execution/generation during an open rework batch. -/
+structure ReworkExecState where
+  claimExec : Nat → String
+  deliveredExec : Nat → String
+  deliveredGen : Nat → Nat
 
 /-- Authorization actor identity for a paged roster upload (`integration_roster.go`). -/
 structure UploadActor where
@@ -111,9 +119,9 @@ independent live coordinator lease, and delivery to terminal outcomes. -/
 inductive JointState where
   | rework
       (plan : Plan) (completed : List Slot) (remaining : List Action)
-      (active : ReviewAdvanceRounds.Batch) (origCommit : Nat → Option String)
+      (active : ReviewAdvanceRounds.Batch) (origs : Nat → Option (String × String))
       (copies : Copies) (chain : List ReviewConclusion.Node)
-      (source : SealWindow) (cycle : Nat → String)
+      (source : SealWindow) (cycle : Nat → String) (execs : ReworkExecState)
       (rows : List SourceRow) (pages : List DeliveryUploadPage)
       (pendingReclaims : List CycleChange)
   | schedule
@@ -133,7 +141,7 @@ inductive JointState where
   | delivery (board : WorkflowProgress.Board)
 
 def goals : JointState → List Goal
-  | .rework _ _ _ _ _ _ _ _ _ rows _ _ => rows.map SourceRow.goal
+  | .rework _ _ _ _ _ _ _ _ _ _ rows _ _ => rows.map SourceRow.goal
   | .schedule _ _ _ _ _ rows _ => rows.map SourceRow.goal
   | .sealed _ _ _ _ _ rows _ _ => rows.map SourceRow.goal
   | .pagedUpload _ _ _ _ _ rows _ _ _ _ _ => rows.map SourceRow.goal
@@ -216,39 +224,15 @@ theorem applyReclaimedDelivery_goals (rows : List SourceRow) (id observedRev : N
   · cases hM : r.member <;> simp [SourceRow.goal, hM]
   · rfl
 
-/-- Record the reviewed commit of newly published runs in `origCommit`. Once a
-run ID is bound to its verified original's commit, later observations cannot
-overwrite it. -/
-def recordRuns (origCommit : Nat → Option String) (rs : List ReviewReworkProgress.Run) (reviewed : String) :
-    Nat → Option String :=
-  fun id => match origCommit id with
-    | some prev => some prev
-    | none => if rs.any (fun r => r.id == id) then some reviewed else none
+/-- Record a verified original `(origID, origCommit)` for `runID`. Once bound,
+later calls cannot overwrite an existing verified original. -/
+def recordOriginal (origs : Nat → Option (String × String)) (runID : Nat)
+    (orig : String × String) : Nat → Option (String × String) :=
+  fun k => if k = runID then some orig else origs k
 
-def origCommitConsistent (origCommit : Nat → Option String) (rs : List ReviewReworkProgress.Run)
-    (reviewed : String) : Prop :=
-  ∀ r ∈ rs, ∀ prev, origCommit r.id = some prev → prev = reviewed
-
-theorem recordRuns_monotonic (origCommit : Nat → Option String) (rs : List ReviewReworkProgress.Run)
-    (reviewed : String) (id : Nat) (prev : String) (h : origCommit id = some prev) :
-    recordRuns origCommit rs reviewed id = some prev := by simp [recordRuns, h]
-
-def recordRoundCommits (origCommit : Nat → Option String) : List Correction → (Nat → Option String)
-  | [] => origCommit
-  | c :: rest => recordRoundCommits (recordRuns origCommit c.published c.change.previous) rest
-
-def roundsConsistent (origCommit : Nat → Option String) : List Correction → Prop
-  | [] => True
-  | c :: rest =>
-    origCommitConsistent origCommit c.published c.change.previous ∧
-    roundsConsistent (recordRuns origCommit c.published c.change.previous) rest
-
-theorem recordRoundCommits_monotonic (origCommit : Nat → Option String) (cs : List Correction)
-    (id : Nat) (prev : String) (h : origCommit id = some prev) :
-    recordRoundCommits origCommit cs id = some prev := by
-  induction cs generalizing origCommit with
-  | nil => exact h
-  | cons c rest ih => exact ih _ (recordRuns_monotonic origCommit c.published c.change.previous id prev h)
+/-- Update a per-member Nat map at `id`. -/
+def updateNat (f : Nat → Nat) (id : Nat) (v : Nat) : Nat → Nat :=
+  fun k => if k = id then v else f k
 
 /-- Whether `ReviewConclusion.latestAction` blocks batch closure: missing record
 (`none`), `unresolved` (`confirmed`/`unverifiable` = 1), `equalFix` (3), or
@@ -289,8 +273,8 @@ inductive JointStep : JointState → JointState → Prop
       (taskIDs : Nat → List String) (obs : Nat → String → ReviewCopyProgress.Observation)
       (orderRuns : List Nat) (finalCopies : Copies)
       (ok : Publications taskIDs obs copies orderRuns finalCopies) :
-      JointStep (.rework plan completed remaining active origCommit copies chain source cycle rows pages pending)
-                (.rework plan completed remaining active origCommit finalCopies chain source cycle rows pages pending)
+      JointStep (.rework plan completed remaining active origs copies chain source cycle execs rows pages pending)
+                (.rework plan completed remaining active origs finalCopies chain source cycle execs rows pages pending)
   | submitDisposition
       (w : ReviewReworkProgress.Run → ReviewReworkProgress.Window)
       (r : ReviewReworkProgress.Run) (member : r ∈ active.runs)
@@ -298,34 +282,34 @@ inductive JointStep : JointState → JointState → Prop
       (room : ReviewAdvanceEvidence.revisionWritable (active.board.revision orig.pair.task) = true)
       (ok : ReviewReworkProgress.submit (w r) r (ledger active.board r.id) orig =
         some (ReviewDisposition.enc ⟨true, true, false⟩)) :
-      JointStep (.rework plan completed remaining active origCommit copies chain source cycle rows pages pending)
+      JointStep (.rework plan completed remaining active origs copies chain source cycle execs rows pages pending)
                 (.rework plan completed remaining
                   {active with board := store active.board r.id (ReviewReworkProgress.write (ledger active.board r.id) orig)}
-                  origCommit copies chain source cycle rows pages pending)
+                  origs copies chain source cycle execs rows pages pending)
   | advanceBatch
       (members : List String) (slot : Nat) (c : Correction) (t : ReviewBatchDispositions.Board)
       (revRoom : ReviewAdvanceEvidence.revisionWritable active.revision = true)
       (planRoom : ReviewAdvanceEvidence.revisionWritable active.planRevision = true)
       (aligned : active.planTarget = c.change.previous)
-      (consistent : origCommitConsistent origCommit c.published c.change.previous)
+      (publishedVerified : ∀ r ∈ c.published, ∃ origID origCommit, origs r.id = some (origID, origCommit))
       (writes : CheckedActions c.window (c.published ++ active.runs) (observedBoard active.board c) t)
       (copyRoom : ∀ task ∈ c.planCopies, ReviewAdvanceEvidence.revisionWritable (t.revision task) = true)
       (ok : ReviewBatchDispositions.advance active.plan slot (c.request active members)
         ((c.published ++ active.runs).all fun r => ReviewReworkProgress.dispositionsPresent (ledger t r.id) r) =
         some ({active.plan with touched := active.plan.touched.set slot true}.state)) :
-      JointStep (.rework plan completed remaining active origCommit copies chain source cycle rows pages pending)
+      JointStep (.rework plan completed remaining active origs copies chain source cycle execs rows pages pending)
                 (.rework plan completed remaining (nextBatch active c slot t)
-                  (recordRuns origCommit c.published c.change.previous)
-                  copies chain source cycle rows pages pending)
+                  origs copies chain source cycle execs rows pages pending)
   | reclaimDuringRework
       (change : CycleChange)
       (can : change.authority.canReclaim = true)
       (listed : change.member ∈ source.memberIDs)
       (included : source.excluded change.member = false)
       (fresh : change.member ∉ pending.map CycleChange.member) :
-      JointStep (.rework plan completed remaining active origCommit copies chain source cycle rows pages pending)
-                (.rework plan completed remaining active origCommit copies chain source
+      JointStep (.rework plan completed remaining active origs copies chain source cycle execs rows pages pending)
+                (.rework plan completed remaining active origs copies chain source
                   (updateCycle cycle change.member change.newCycle)
+                  {execs with claimExec := updateCycle execs.claimExec change.member change.newExecutionID}
                   (advanceRowVersion rows change.member) pages (pending ++ [change]))
   | rebindDuringRework
       (expectedPlanRev : Nat) (proposed : List (Nat × String))
@@ -334,41 +318,44 @@ inductive JointStep : JointState → JointState → Prop
       (ok : planRebind plan plan.state
         (decide (expectedPlanRev = active.planRevision))
         (decide (proposed = expectedRebindMap pending)) true = some plan.state) :
-      JointStep (.rework plan completed remaining active origCommit copies chain source cycle rows pages pending)
+      JointStep (.rework plan completed remaining active origs copies chain source cycle execs rows pages pending)
                 (.rework plan completed remaining
                   {active with planRevision := active.planRevision + 1}
-                  origCommit copies chain (rebindMembers source pending)
-                  cycle rows pages [])
+                  origs copies chain (rebindMembers source pending)
+                  cycle execs rows pages [])
   | refreshReworkMemberRevision
       (id : Nat) (fact : ReclaimedDeliveryFact)
       (listed : id ∈ source.memberIDs)
       (included : source.excluded id = false)
       (sameMember : fact.memberID = id)
-      (matchesExec : fact.executionID = cycle id)
+      (matchesExec : fact.executionID = execs.claimExec id)
       (matchesGen : ∀ r ∈ rows, r.version.id = id → fact.generation = r.version.generation)
       (matchesRev : ∀ r ∈ rows, r.version.id = id → r.version.revision < fact.observedRevision)
       (inReview : lookup "column" fact.snapshot.lifecycle = some (enumV 3))
       (live : (lookup "excluded" fact.snapshot.lifecycle == some (boolV true)) = false)
       (pub : ReviewedDelivery.published fact.snapshot.publication = true)
       (currentGen : lookup "rgen" fact.snapshot.publication = some (natV 1)) :
-      JointStep (.rework plan completed remaining active origCommit copies chain source cycle rows pages pending)
-                (.rework plan completed remaining active origCommit copies chain source cycle
+      JointStep (.rework plan completed remaining active origs copies chain source cycle execs rows pages pending)
+                (.rework plan completed remaining active origs copies chain source cycle
+                  {execs with
+                    deliveredExec := updateCycle execs.deliveredExec id fact.executionID
+                    deliveredGen := updateNat execs.deliveredGen id fact.generation}
                   (applyReclaimedDelivery rows id fact.observedRevision fact.snapshot) pages pending)
   | followupRun
       (n : ReviewConclusion.Node) (runAssign : ReviewReworkProgress.Run)
       (members : List String) (excluded : String → Bool)
       (complete intact context : Bool)
       (obs : String → ReviewCopyProgress.Observation) (nextTable : ReviewCopyProgress.Table)
-      (consistent : origCommitConsistent origCommit [runAssign] n.commit)
+      (consistent : ∀ prev, origs runAssign.id = some prev → prev = (n.id, n.commit))
       (ran : executeFollowup n chain active.head members excluded complete intact context =
         some (ReviewRun.enc finalized))
       (published : Visits obs (fun _ => finalized) n.taskIDs nextTable) :
-      JointStep (.rework plan completed remaining active origCommit copies chain source cycle rows pages pending)
+      JointStep (.rework plan completed remaining active origs copies chain source cycle execs rows pages pending)
                 (.rework plan completed remaining
                   {active with runs := runAssign :: active.runs}
-                  (recordRuns origCommit [runAssign] n.commit)
+                  (recordOriginal origs runAssign.id (n.id, n.commit))
                   (saveCopies copies runAssign.id nextTable)
-                  (n :: chain) source cycle rows pages pending)
+                  (n :: chain) source cycle execs rows pages pending)
   | finishRework
       (e : ReviewBatchClosure.Entry) (rest : List Action) (basis : String)
       (targetMatch : e.batch.target = active.head)
@@ -378,18 +365,19 @@ inductive JointStep : JointState → JointState → Prop
           e.view.selected role = n.id ∧
           candidate chain n.id n.role basis n.commit = true ∧
           n.commit = active.head ∧
-          origCommit r.id = some n.commit ∧
+          origs r.id = some (n.id, n.commit) ∧
           vr.original.id = n.id ∧ vr.original.successful = true ∧
           vr.assignment = some r ∧ vr.ledger = ledger active.board r.id ∧ vr.readable = true ∧
           runConclusionReady (ledger active.board r.id) r n.commit true = true ∧
           (∀ id ∈ n.taskIDs, completeCopy (ReviewRun.enc (copies r.id id)) = true))
       (ledgersBound : ∀ r ∈ active.runs,
-        ∃ reviewed : String, origCommit r.id = some reviewed ∧
+        ∃ origID origCommit : String, origs r.id = some (origID, origCommit) ∧
         ∃ vr ∈ e.view.runs,
+          vr.original.id = origID ∧
           vr.assignment = some r ∧
           vr.ledger = ledger active.board r.id ∧ vr.readable = true ∧
-          runConclusionReady (ledger active.board r.id) r reviewed false = true) :
-      JointStep (.rework plan completed (Action.close e :: rest) active origCommit copies chain source cycle rows pages [])
+          runConclusionReady (ledger active.board r.id) r origCommit false = true) :
+      JointStep (.rework plan completed (Action.close e :: rest) active origs copies chain source cycle execs rows pages [])
                 (.schedule plan completed (Action.close e :: rest) source cycle rows pages)
   | stepBatch
       (a : Action) (rest : List Action)
@@ -671,19 +659,21 @@ theorem lift_delivery {b b' : WorkflowProgress.Board} (p : Path (WorkflowProgres
 
 private theorem lift_rework_rounds (plan : Plan) (completed : List Slot) (remaining : List Action)
     (copies : Copies) (chain : List ReviewConclusion.Node)
-    (source : SealWindow) (cycle : Nat → String) (rows : List SourceRow) (pages : List DeliveryUploadPage)
+    (source : SealWindow) (cycle : Nat → String) (execs : ReworkExecState)
+    (rows : List SourceRow) (pages : List DeliveryUploadPage)
     (pending : List CycleChange) (members : List String) (slot : Nat) (cs : List Correction)
-    (origCommit : Nat → Option String) (consistent : roundsConsistent origCommit cs)
+    (origs : Nat → Option (String × String))
+    (verified : ∀ c ∈ cs, ∀ r ∈ c.published, ∃ origID origCommit, origs r.id = some (origID, origCommit))
     {b final : ReviewAdvanceRounds.Batch}
     (steps : ReviewAdvanceRounds.Steps members slot b cs final) :
     Path JointStep
-      (.rework plan completed remaining b origCommit copies chain source cycle rows pages pending)
-      (.rework plan completed remaining final (recordRoundCommits origCommit cs) copies chain source cycle rows pages pending) := by
-  induction steps generalizing origCommit with
+      (.rework plan completed remaining b origs copies chain source cycle execs rows pages pending)
+      (.rework plan completed remaining final origs copies chain source cycle execs rows pages pending) := by
+  induction steps with
   | stop => exact .nil _
   | advanceRound revRoom planRoom aligned writes copyRoom ok _ ih =>
-    exact .cons (.advanceBatch members slot _ _ revRoom planRoom aligned consistent.1 writes copyRoom ok)
-      (ih _ consistent.2)
+    exact .cons (.advanceBatch members slot _ _ revRoom planRoom aligned (verified _ (List.mem_cons_self ..)) writes copyRoom ok)
+      (ih (fun c hc => verified c (List.mem_cons_of_mem _ hc)))
 
 private theorem rework_steps_head {members : List String} {slot : Nat}
     {b final : ReviewAdvanceRounds.Batch} {cs : List Correction}
@@ -828,7 +818,7 @@ theorem schedule_prefix_can_finish
 
 theorem rework_prefix_can_finish
     (members : List String) (slot : Nat) (cs : List Correction)
-    (active : ReviewAdvanceRounds.Batch) (origCommit : Nat → Option String) (copies : Copies)
+    (active : ReviewAdvanceRounds.Batch) (origs : Nat → Option (String × String)) (copies : Copies)
     (headNode : ReviewConclusion.Node) (olderNodes : List ReviewConclusion.Node)
     (chainValid : ReviewConclusion.Chain (headNode :: olderNodes))
     (last : slot + 1 = active.plan.count) (limit : active.plan.count ≤ active.plan.closed.length)
@@ -840,10 +830,10 @@ theorem rework_prefix_can_finish
     (aligned : active.planTarget = active.head)
     (available : ReviewAdvanceRounds.Available members active.head active.runs cs)
     (priorAuthors : ReviewAdvanceRounds.Historical active cs)
-    (roundsOK : roundsConsistent origCommit cs)
+    (roundsVerified : ∀ c ∈ cs, ∀ r ∈ c.published, ∃ origID origCommit, origs r.id = some (origID, origCommit))
     (readback : ReviewAdvanceEvidence.readTargets members active.head active.changes = some targets)
     (followup : ReviewConclusion.Node) (followupAssign : ReviewReworkProgress.Run)
-    (followupOK : origCommitConsistent (recordRoundCommits origCommit cs) [followupAssign] followup.commit)
+    (followupOK : ∀ prev, origs followupAssign.id = some prev → prev = (followup.id, followup.commit))
     (excludedName : String → Bool) (basis : String)
     (named : followup.id ≠ "") (fresh : ∀ old ∈ headNode :: olderNodes, old.id ≠ followup.id)
     (link : followup.previous = headNode.id ∧ followup.reviewed = headNode.commit)
@@ -874,13 +864,14 @@ theorem rework_prefix_can_finish
     (entryLedgers : ∀ finalActive : ReviewAdvanceRounds.Batch,
       ReviewAdvanceRounds.Steps members slot active cs finalActive →
       ∀ r ∈ finalActive.runs,
-        ∃ reviewed : String,
-          recordRuns (recordRoundCommits origCommit cs) [followupAssign] followup.commit r.id = some reviewed ∧
+        ∃ origID origCommit : String,
+          recordOriginal origs followupAssign.id (followup.id, followup.commit) r.id = some (origID, origCommit) ∧
         ∃ vr ∈ e.view.runs,
+          vr.original.id = origID ∧
           vr.assignment = some r ∧
           vr.ledger = ledger finalActive.board r.id ∧ vr.readable = true ∧
-          runConclusionReady (ledger finalActive.board r.id) r reviewed false = true)
-    (source : SealWindow) (cycle : Nat → String)
+          runConclusionReady (ledger finalActive.board r.id) r origCommit false = true)
+    (source : SealWindow) (cycle : Nat → String) (execs : ReworkExecState)
     (history : ReviewBatchSchedule.History source.excluded rs)
     (inputs : ReviewBatchSchedule.Inputs source.excluded rs (Action.close e :: rest))
     (p : Plan) (count : p.count = rs.length + (Action.close e :: rest).length) (nonempty : 0 < p.count)
@@ -903,7 +894,7 @@ theorem rework_prefix_can_finish
       rows.map fun r => (r.version, r.goal))
     (ordered : DeliveryOrdered pages) :
     ∃ t, Path JointStep
-        (.rework p rs (Action.close e :: rest) active origCommit copies (headNode :: olderNodes) source cycle rows pages []) t ∧
+        (.rework p rs (Action.close e :: rest) active origs copies (headNode :: olderNodes) source cycle execs rows pages []) t ∧
       outcomes t = some (rows.map SourceRow.goal) := by
   obtain ⟨finalActive, reworkSteps, _, _, _, _, _⟩ :=
     ReviewAdvanceRounds.finish_rounds members slot cs active last limit sizes unclosed
@@ -911,18 +902,18 @@ theorem rework_prefix_can_finish
   have headEq := rework_steps_head reworkSteps
   have revEq := rework_steps_revision reworkSteps
   have pRework := lift_rework_rounds p rs (Action.close e :: rest) copies (headNode :: olderNodes)
-    source cycle rows pages [] members slot cs origCommit roundsOK reworkSteps
+    source cycle execs rows pages [] members slot cs origs roundsVerified reworkSteps
   obtain ⟨ranOK, nextChain, nextTable, visitsOK, copiesComplete⟩ :=
     ReviewConclusion.publish_successor followup headNode olderNodes chainValid named fresh
       link prevCommit binding finalActive.head members excludedName (followupCommit.trans headEq.symm)
       followupPass rosterOK uniqueTasks nonemptyTasks parentCopies oldNonempty parentSettled
       copyObs copyReady
   let withFollowup : ReviewAdvanceRounds.Batch := {finalActive with runs := followupAssign :: finalActive.runs}
-  let finalCommits := recordRuns (recordRoundCommits origCommit cs) [followupAssign] followup.commit
+  let finalOrigs := recordOriginal origs followupAssign.id (followup.id, followup.commit)
   have pFollowup : JointStep
-      (.rework p rs (Action.close e :: rest) finalActive (recordRoundCommits origCommit cs) copies (headNode :: olderNodes) source cycle rows pages [])
-      (.rework p rs (Action.close e :: rest) withFollowup finalCommits (saveCopies copies followupAssign.id nextTable)
-        (followup :: headNode :: olderNodes) source cycle rows pages []) :=
+      (.rework p rs (Action.close e :: rest) finalActive origs copies (headNode :: olderNodes) source cycle execs rows pages [])
+      (.rework p rs (Action.close e :: rest) withFollowup finalOrigs (saveCopies copies followupAssign.id nextTable)
+        (followup :: headNode :: olderNodes) source cycle execs rows pages []) :=
     .followupRun followup followupAssign members excludedName _ true true copyObs nextTable followupOK ranOK visitsOK
   have tipOK := ReviewConclusion.tip_can_be_selected nextChain followupPass basisOK followupValidCommit
   have copiesAll : followup.taskIDs.all (fun id => completeCopy (ReviewRun.enc (nextTable id))) = true :=
@@ -932,39 +923,35 @@ theorem rework_prefix_can_finish
     intro id hid; simpa [saveCopies] using List.all_eq_true.mp copiesAll id hid
   obtain ⟨vrF, hVrFMem, hVrFId, hVrFSucc, hVrFAssign, hVrFLedger, hVrFRead, hVrFTip, hVrFPrior⟩ :=
     entryFollowupRun finalActive reworkSteps
-  have hFollowCommit : finalCommits followupAssign.id = some followup.commit := by
-    simp only [finalCommits, recordRuns]
-    cases hPrev : recordRoundCommits origCommit cs followupAssign.id with
-    | none => simp
-    | some prev =>
-      have hEq := followupOK followupAssign (List.mem_cons_self ..) prev hPrev
-      simp [hEq]
+  have hFollowOrig : finalOrigs followupAssign.id = some (followup.id, followup.commit) := by
+    simp [finalOrigs, recordOriginal]
   have reqConcl : ∀ role ∈ e.batch.required,
       ∃ n ∈ followup :: headNode :: olderNodes, ∃ r ∈ withFollowup.runs, ∃ vr ∈ e.view.runs,
         e.view.selected role = n.id ∧
         candidate (followup :: headNode :: olderNodes) n.id n.role basis n.commit = true ∧
         n.commit = withFollowup.head ∧
-        finalCommits r.id = some n.commit ∧
+        finalOrigs r.id = some (n.id, n.commit) ∧
         vr.original.id = n.id ∧ vr.original.successful = true ∧
         vr.assignment = some r ∧ vr.ledger = ledger withFollowup.board r.id ∧ vr.readable = true ∧
         runConclusionReady (ledger withFollowup.board r.id) r n.commit true = true ∧
         (∀ id ∈ n.taskIDs, completeCopy (ReviewRun.enc (saveCopies copies followupAssign.id nextTable r.id id)) = true) :=
     fun role hReq => ⟨followup, List.mem_cons_self .., followupAssign, List.mem_cons_self ..,
-      vrF, hVrFMem, entrySelectsAll role hReq, tipOK, followupCommit.trans headEq.symm, hFollowCommit,
+      vrF, hVrFMem, entrySelectsAll role hReq, tipOK, followupCommit.trans headEq.symm, hFollowOrig,
       hVrFId, hVrFSucc, hVrFAssign, hVrFLedger, hVrFRead, hVrFTip, copiesSaved⟩
   have allLedgers : ∀ r ∈ withFollowup.runs,
-      ∃ reviewed : String, finalCommits r.id = some reviewed ∧
+      ∃ origID origCommit : String, finalOrigs r.id = some (origID, origCommit) ∧
       ∃ vr ∈ e.view.runs,
+        vr.original.id = origID ∧
         vr.assignment = some r ∧
         vr.ledger = ledger withFollowup.board r.id ∧ vr.readable = true ∧
-        runConclusionReady (ledger withFollowup.board r.id) r reviewed false = true := by
+        runConclusionReady (ledger withFollowup.board r.id) r origCommit false = true := by
     intro r hr
     rcases List.mem_cons.mp hr with rfl | hrOld
-    · exact ⟨followup.commit, hFollowCommit, vrF, hVrFMem, hVrFAssign, hVrFLedger, hVrFRead, hVrFPrior⟩
+    · exact ⟨followup.id, followup.commit, hFollowOrig, vrF, hVrFMem, hVrFId, hVrFAssign, hVrFLedger, hVrFRead, hVrFPrior⟩
     · exact entryLedgers finalActive reworkSteps r hrOld
   have pFinish : JointStep
-      (.rework p rs (Action.close e :: rest) withFollowup finalCommits (saveCopies copies followupAssign.id nextTable)
-        (followup :: headNode :: olderNodes) source cycle rows pages [])
+      (.rework p rs (Action.close e :: rest) withFollowup finalOrigs (saveCopies copies followupAssign.id nextTable)
+        (followup :: headNode :: olderNodes) source cycle execs rows pages [])
       (.schedule p rs (Action.close e :: rest) source cycle rows pages) :=
     .finishRework e rest basis (entryTarget.trans headEq.symm) (entryRev.trans revEq.symm) reqConcl allLedgers
   obtain ⟨term, pSched, out⟩ := schedule_prefix_can_finish source cycle history inputs p count nonempty
@@ -975,8 +962,6 @@ theorem rework_prefix_can_finish
 def audited := [
   ``advanceRowVersion_goals,
   ``applyReclaimedDelivery_goals,
-  ``recordRuns_monotonic,
-  ``recordRoundCommits_monotonic,
   ``step_preserves_intent,
   ``path_preserves_intent,
   ``deliver_intent_cannot_borrow_archive,
