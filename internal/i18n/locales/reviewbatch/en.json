@@ -91,5 +91,7 @@
   "review.fix_commit_not_found": "fix_commit is not a commit in this repository",
   "review.fix_commit_not_ancestor": "{{.V0}} is not an ancestor of {{.V1}}",
   "review.fix_commit_next": "Next step: when a rebase rewrote a fix commit, its author appends a correction record for each listed record. previous_record_id names the listed record, the status stays, and fix_commit becomes the rewritten commit that carries the same fix (compare with git patch-id --stable). Ask for it with kander notify --kind sync, then run kander review aggregate again before closing. See snippets/execute-group-member.md \"Author Records After a Rebase\".",
-  "review.fix_commit_not_later": "fix_commit is the reviewed commit {{.V0}} of its run; the fix must be a later commit"
+  "review.fix_commit_not_later": "fix_commit is the reviewed commit {{.V0}} of its run; the fix must be a later commit",
+  "review.delivery_stats_unmeasured": "batch {{.V0}}: delivery_stats was not measured ({{.V1}}); continuing without it",
+  "review.delivery_stats_server_old": "server protocol is older than 9; delivery_stats was not measured and the plan was sent without it"
 }

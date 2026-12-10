@@ -215,6 +215,9 @@ func (s *Server) reviewRoutes(mux *routeTable) {
 		if err := decode(r, &plan); err != nil {
 			return outcome{err: err}
 		}
+		if err := board.ValidatePlanDeliveryStats(plan); err != nil {
+			return outcome{err: err}
+		}
 		plan.CWD = "project:" + p.info.ID
 		// The policy revision is checked, never part of the request identity.
 		revision := plan.PolicyRevision

@@ -94,3 +94,33 @@ func TestCloseSchemaDescribesSupersededRunsInEveryLanguage(t *testing.T) {
 		}
 	}
 }
+
+func TestDeliveryStatsSchemaInEveryLanguage(t *testing.T) {
+	dir := t.TempDir()
+	setupLang(t, filepath.Join(dir, "config.json"))
+	subfields := []string{
+		"", ".schema", ".base", ".target",
+		".changed_files", ".markdown_files", ".generated_files",
+		".counted_files", ".added_lines", ".deleted_lines",
+	}
+	for _, lang := range []string{"en", "cn", "ja"} {
+		t.Setenv(config.EnvLang, lang)
+		config.BindEffectiveLanguage()
+		for _, tc := range []struct {
+			cmd    string
+			prefix string
+		}{
+			{"plan", "batches[].delivery_stats"},
+			{"extend-plan", "batch.delivery_stats"},
+		} {
+			out := schemaOutput(t, tc.cmd)
+			for _, sub := range subfields {
+				field := tc.prefix + sub
+				description := config.Text(schemaTextID(tc.cmd, field))
+				if !strings.Contains(out, "field: "+field+"\n") || !strings.Contains(out, description) || strings.HasPrefix(description, "review.schema.") {
+					t.Fatalf("%s %s: %s undocumented:\n%s", lang, tc.cmd, field, out)
+				}
+			}
+		}
+	}
+}

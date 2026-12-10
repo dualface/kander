@@ -27,7 +27,8 @@ def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
     KanderFormal.Proofs.JointReviewReclaim.audited ++
     KanderFormal.Proofs.IssueProviderSafety.audited ++
     KanderFormal.Proofs.IssueProviderProgress.audited ++
-    KanderFormal.Proofs.IssueProviderJoint.audited
+    KanderFormal.Proofs.IssueProviderJoint.audited ++
+    KanderFormal.Proofs.ImportPublicationRecovery.audited
   for n in registered do
     match env.find? n with
     | some (.thmInfo _) => pure ()

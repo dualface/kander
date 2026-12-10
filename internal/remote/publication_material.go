@@ -48,6 +48,20 @@ func materialIdentity(operation string, raw json.RawMessage, dropVersion bool) (
 		if nested, ok := object[field].(map[string]any); ok {
 			delete(nested, "verified_at")
 		}
+		switch operation {
+		case "review-plan":
+			if batches, ok := object["batches"].([]any); ok {
+				for _, item := range batches {
+					if batch, ok := item.(map[string]any); ok {
+						delete(batch, "delivery_stats")
+					}
+				}
+			}
+		case "review-extend-plan":
+			if batch, ok := object["batch"].(map[string]any); ok {
+				delete(batch, "delivery_stats")
+			}
+		}
 		if dropVersion {
 			delete(object, "version")
 		}

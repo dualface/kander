@@ -60,6 +60,11 @@ func (s *Server) reviewActionRoutes(mux *routeTable) {
 			if err := decode(r, &request); err != nil {
 				return outcome{err: err}
 			}
+			if request.Batch != nil {
+				if err := board.ValidateBatchDeliveryStatsShape(*request.Batch); err != nil {
+					return outcome{err: err}
+				}
+			}
 			// The policy revision is checked, never part of the request identity.
 			revision := request.PolicyRevision
 			request.PolicyRevision = 0

@@ -1,3 +1,5 @@
+import KanderFormal.Alphabets.BoardImport
+import KanderFormal.Alphabets.ImportPublication
 import KanderFormal.Alphabets.CompletionEvidence
 import KanderFormal.Alphabets.JournalReplay
 import KanderFormal.Alphabets.RosterAssembly
@@ -374,7 +376,7 @@ def memberEvents : List Event :=
     rcf 3 2 true 2 true 1, rcf 4 3 false 0 false 0, rcf 5 3 true 2 false 1, rcf 1 2 true 2 true 1,
     rcf 0 2 true 2 true 1 ]
 
-def entries : List Entry := journalReplayEntries ++ rosterAssemblyEntries ++ completionEvidenceEntries ++ coordinatorEvidenceEntries ++ planEvidenceEntries ++ memberDeliveryEntries ++ issueAssessmentEntries ++ hostRegistryEntries ++ issueImportEntries ++ [
+def entries : List Entry := boardImportEntries ++ importPublicationEntries ++ journalReplayEntries ++ rosterAssemblyEntries ++ completionEvidenceEntries ++ coordinatorEvidenceEntries ++ planEvidenceEntries ++ memberDeliveryEntries ++ issueAssessmentEntries ++ hostRegistryEntries ++ issueImportEntries ++ [
   { machine := Machines.ReviewCycle.machine, source := "KanderFormal/Machines/ReviewCycle.lean"
     vectors := { depth := 2, paramSets := [[]], natDomain := [] }, theorems := Proofs.ReviewCycle.audited },
   { machine := Machines.ReviewConclusion.machine, source := "KanderFormal/Machines/ReviewConclusion.lean"

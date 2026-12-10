@@ -327,7 +327,7 @@ theorem wrong_predecessor_followup_refused
       have hPrev : PlanEvidence.accepts "previousRun" [false, false, false, false, false, false] = false := by decide
       simp [predecessor, hFindNone, hPrev]
     simp [executeFollowup, hPredFalse] at ran
-  | publishCopies | prepareFixDispatch | acceptFixDispatch | submitDisposition | advanceBatch | reclaimDuringRework | rebindDuringRework | publishReclaimedDelivery | refreshReworkMemberRevision =>
+  | publishCopies | prepareFixDispatch | expireFixDispatch | acceptFixDispatch | submitDisposition | advanceBatch | reclaimDuringRework | rebindDuringRework | publishReclaimedDelivery | refreshReworkMemberRevision =>
     injection hDst.symm with _ _ _ _ _ _ hChain _ _ _ _ _
     have hLen := congrArg List.length hChain; simp at hLen
   | _ => cases hDst
@@ -379,6 +379,227 @@ theorem changed_edges_cannot_claim_paged_upload
     (fun hEq => changedEdges (congrArg UploadRequest.edges hEq))
 
 
+/-- Direct `¬ JointStep` refusal: a bound card whose dispatch is still `prepared`
+(`ph = 1`, not yet `accepted`) cannot submit an author disposition, regardless
+of `dispatchFacts`. -/
+theorem prepared_dispatch_blocks_submit_step
+    (p : Plan) (rs : List Slot) (later : List Action) (active : ReviewAdvanceRounds.Batch)
+    (origs : Nat → Option (String × String)) (copies : Copies) (chain : List ReviewConclusion.Node)
+    (source : SealWindow) (cycle : Nat → String) (execs : ReworkExecState)
+    (rows : List SourceRow) (pending : List CycleChange)
+    (r : ReviewReworkProgress.Run) (orig : ReviewReworkProgress.Record)
+    (hBound : (execs.dispatch orig.pair.task).bound = true)
+    (hPrep : (execs.dispatch orig.pair.task).ph = 1) :
+    ¬ JointStep (.rework p rs later active origs copies chain source cycle execs rows pending)
+      (.rework p rs later {active with board := store active.board r.id (ReviewReworkProgress.write (ledger active.board r.id) orig)}
+        origs copies chain source cycle execs rows pending) := by
+  intro hStep
+  have hDiffBoard : store active.board r.id (ReviewReworkProgress.write (ledger active.board r.id) orig) ≠ active.board := by
+    intro hEq
+    have hLen := congrArg List.length (congrFun (congrArg ReviewBatchDispositions.Board.records hEq) r.id)
+    simp [store, ReviewReworkProgress.write, ledger] at hLen
+  generalize hS : JointState.rework p rs later active origs copies chain source cycle execs rows pending = s1 at hStep
+  generalize hT : JointState.rework p rs later
+    {active with board := store active.board r.id (ReviewReworkProgress.write (ledger active.board r.id) orig)}
+    origs copies chain source cycle execs rows pending = s2 at hStep
+  cases hStep with
+  | publishCopies | prepareFixDispatch | expireFixDispatch | acceptFixDispatch
+  | publishReclaimedDelivery | refreshReworkMemberRevision =>
+    cases hS; injection hT with _ _ _ hActive; exact hDiffBoard (congrArg ReviewAdvanceRounds.Batch.board hActive)
+  | submitDisposition _ r' _ orig' params ar ae authOK _ _ =>
+    cases hS
+    injection hT with _ _ _ hActive _ _ _ _ _ _ _ _
+    have hBoardEq : store active.board r'.id (ReviewReworkProgress.write (ledger active.board r'.id) orig') =
+        store active.board r.id (ReviewReworkProgress.write (ledger active.board r.id) orig) := by
+      have := congrArg ReviewAdvanceRounds.Batch.board hActive; simpa using this.symm
+    have hRecEq := congrFun (congrArg ReviewBatchDispositions.Board.records hBoardEq) r.id
+    have hSameId : r'.id = r.id := by
+      cases Decidable.em (r'.id = r.id) with
+      | inl h => exact h
+      | inr hNe =>
+        have hLen := congrArg List.length hRecEq
+        simp [store, ReviewReworkProgress.write, ledger, Ne.symm hNe] at hLen
+    have hOrigEq : orig' = orig := by
+      simp [store, ReviewReworkProgress.write, ledger, hSameId] at hRecEq
+      exact hRecEq
+    subst hOrigEq
+    rw [Dispatch.step_exec] at authOK
+    split at authOK
+    · rename_i hCond
+      rcases hCond.2.2 with ⟨hUnb, _⟩ | ⟨_, _, _, _, hAuth⟩
+      · simp [hBound] at hUnb
+      · rcases hAuth with hF | hAcc
+        · cases hF
+        · omega
+    · cases authOK
+  | advanceBatch =>
+    cases hS; injection hT with _ _ _ hActive _ _ _ _ _ _ _ _
+    have hRev := congrArg ReviewAdvanceRounds.Batch.revision hActive
+    simp [nextBatch] at hRev
+  | reclaimDuringRework =>
+    cases hS; injection hT with _ _ _ _ _ _ _ _ _ _ _ hPend
+    have hLen := congrArg List.length hPend; simp at hLen
+  | rebindDuringRework =>
+    cases hS; injection hT with _ _ _ hActive _ _ _ _ _ _ _ _
+    have hPR := congrArg ReviewAdvanceRounds.Batch.planRevision hActive; simp at hPR
+  | followupRun =>
+    cases hS; injection hT with _ _ _ hActive _ _ _ _ _ _ _ _
+    have hLen := congrArg (fun b => b.runs.length) hActive; simp at hLen
+  | finishRework | stepBatch | sealPlan | reclaimMember | rebindCycles | appendCycleBatch
+  | prepareDelivery | discardDeliveryRoster | reserveDirect | startPagedUpload
+  | storeUploadPart | repeatUploadPart | expireUpload | refreshUpload | handoffCoordinator
+  | claimPagedUpload | deliverStep =>
+    cases hS; try cases hT
+
+private theorem pending_dispatch_blocks_accept_step_of
+    (p : Plan) (rs : List Slot) (later : List Action) (active : ReviewAdvanceRounds.Batch)
+    (origs : Nat → Option (String × String)) (copies : Copies) (chain : List ReviewConclusion.Node)
+    (source : SealWindow) (cycle : Nat → String) (execs : ReworkExecState)
+    (rows : List SourceRow) (pending : List CycleChange)
+    (memberID : Nat) (dpAcc : Dispatch.Dp)
+    (hPend : Dispatch.Pend (execs.dispatch memberID))
+    (hAccPh : dpAcc.ph = 3)
+    (hBad : (execs.dispatch memberID).kd ≠ 0 ∨
+      (execs.dispatchFacts memberID).recordMatches = false ∨
+      (execs.dispatchFacts memberID).dispatchCycle ≠ cycle memberID ∨
+      (execs.dispatchFacts memberID).beforeDeadline = false) :
+    ¬ JointStep (.rework p rs later active origs copies chain source cycle execs rows pending)
+      (.rework p rs later active origs copies chain source cycle
+        {execs with dispatch := updateDp execs.dispatch memberID dpAcc} rows pending) := by
+  intro hStep
+  have hDiffDp : execs.dispatch memberID ≠ dpAcc := by
+    intro hEq
+    have hPh := congrArg Dispatch.Dp.ph hEq
+    rcases hPend with h1 | h2 <;> omega
+  generalize hS : JointState.rework p rs later active origs copies chain source cycle execs rows pending = s1 at hStep
+  generalize hT : JointState.rework p rs later active origs copies chain source cycle
+    {execs with dispatch := updateDp execs.dispatch memberID dpAcc} rows pending = s2 at hStep
+  cases hStep with
+  | publishCopies | expireFixDispatch | submitDisposition | advanceBatch | reclaimDuringRework
+  | rebindDuringRework | publishReclaimedDelivery | refreshReworkMemberRevision | followupRun =>
+    cases hS
+    injection hT with _ _ _ _ _ _ _ _ _ hExecs _ _
+    have hAt := congrFun (congrArg ReworkExecState.dispatch hExecs) memberID
+    simp only [updateDp, ↓reduceIte] at hAt
+    exact hDiffDp hAt.symm
+  | prepareFixDispatch id' _ _ _ _ _ _ _ dpPrep _ _ _ _ _ prepOK =>
+    cases hS
+    injection hT with _ _ _ _ _ _ _ _ _ hExecs _ _
+    have hAt := congrFun (congrArg ReworkExecState.dispatch hExecs) memberID
+    simp only [updateDp, ↓reduceIte] at hAt
+    by_cases hId : memberID = id'
+    · subst hId
+      simp only [↓reduceIte] at hAt
+      rw [Dispatch.step_prepare] at prepOK
+      cases hb : (execs.dispatch memberID).bound <;> simp [hb] at prepOK <;>
+        · have hEnc := Dispatch.enc_inj prepOK.2
+          have hPh1 : dpPrep.ph = 1 := by rw [← hEnc]
+          have hPh3 : dpPrep.ph = 3 := by rw [← hAt, hAccPh]
+          omega
+    · simp only [hId, ↓reduceIte] at hAt
+      exact hDiffDp hAt.symm
+  | acceptFixDispatch id' params ar ae dpAcc' kindFix accOK =>
+    cases hS
+    injection hT with _ _ _ _ _ _ _ _ _ hExecs _ _
+    have hAt := congrFun (congrArg ReworkExecState.dispatch hExecs) memberID
+    simp only [updateDp, ↓reduceIte] at hAt
+    by_cases hId : memberID = id'
+    · subst hId
+      rw [Dispatch.step_accept] at accOK
+      split at accOK
+      · rename_i hCond
+        rcases hBad with hNonFix | hRec | hCyc | hExp
+        · exact hNonFix kindFix
+        · rw [hRec] at hCond; exact Bool.false_ne_true hCond.2.2.2.1
+        · have hC := hCond.2.2.2.2.1
+          rw [decide_eq_true_iff] at hC
+          exact hCyc hC
+        · rcases hCond.2.2.2.2.2 with h3 | h4 | ⟨_, hBef⟩
+          · rcases hPend with h1 | h2 <;> omega
+          · rcases hPend with h1 | h2 <;> omega
+          · rw [hExp] at hBef; exact Bool.false_ne_true hBef
+      · cases accOK
+    · simp only [hId, ↓reduceIte] at hAt
+      exact hDiffDp hAt.symm
+  | finishRework | stepBatch | sealPlan | reclaimMember | rebindCycles | appendCycleBatch
+  | prepareDelivery | discardDeliveryRoster | reserveDirect | startPagedUpload
+  | storeUploadPart | repeatUploadPart | expireUpload | refreshUpload | handoffCoordinator
+  | claimPagedUpload | deliverStep =>
+    cases hS; try cases hT
+
+/-- Direct `¬ JointStep` refusal: an unaccepted dispatch (`Dispatch.Pend`, i.e.
+`ph = 1` or `ph = 2`) whose acceptance window has expired (`beforeDeadline = false`)
+cannot transition to an accepted phase (`ph = 3`). -/
+theorem expired_pending_dispatch_blocks_accept_step
+    (p : Plan) (rs : List Slot) (later : List Action) (active : ReviewAdvanceRounds.Batch)
+    (origs : Nat → Option (String × String)) (copies : Copies) (chain : List ReviewConclusion.Node)
+    (source : SealWindow) (cycle : Nat → String) (execs : ReworkExecState)
+    (rows : List SourceRow) (pending : List CycleChange)
+    (memberID : Nat) (dpAcc : Dispatch.Dp)
+    (hPend : Dispatch.Pend (execs.dispatch memberID))
+    (hAccPh : dpAcc.ph = 3)
+    (hExpired : (execs.dispatchFacts memberID).beforeDeadline = false) :
+    ¬ JointStep (.rework p rs later active origs copies chain source cycle execs rows pending)
+      (.rework p rs later active origs copies chain source cycle
+        {execs with dispatch := updateDp execs.dispatch memberID dpAcc} rows pending) :=
+  pending_dispatch_blocks_accept_step_of p rs later active origs copies chain source cycle execs
+    rows pending memberID dpAcc hPend hAccPh (Or.inr (Or.inr (Or.inr hExpired)))
+
+/-- Direct `¬ JointStep` refusal: an unaccepted dispatch (`Dispatch.Pend`, i.e.
+`ph = 1` or `ph = 2`) prepared for a different review cycle cannot transition to
+an accepted phase (`ph = 3`). -/
+theorem wrong_cycle_pending_dispatch_blocks_accept_step
+    (p : Plan) (rs : List Slot) (later : List Action) (active : ReviewAdvanceRounds.Batch)
+    (origs : Nat → Option (String × String)) (copies : Copies) (chain : List ReviewConclusion.Node)
+    (source : SealWindow) (cycle : Nat → String) (execs : ReworkExecState)
+    (rows : List SourceRow) (pending : List CycleChange)
+    (memberID : Nat) (dpAcc : Dispatch.Dp)
+    (hPend : Dispatch.Pend (execs.dispatch memberID))
+    (hAccPh : dpAcc.ph = 3)
+    (hWrongCycle : (execs.dispatchFacts memberID).dispatchCycle ≠ cycle memberID) :
+    ¬ JointStep (.rework p rs later active origs copies chain source cycle execs rows pending)
+      (.rework p rs later active origs copies chain source cycle
+        {execs with dispatch := updateDp execs.dispatch memberID dpAcc} rows pending) :=
+  pending_dispatch_blocks_accept_step_of p rs later active origs copies chain source cycle execs
+    rows pending memberID dpAcc hPend hAccPh (Or.inr (Or.inr (Or.inl hWrongCycle)))
+
+/-- Direct `¬ JointStep` refusal: an unaccepted dispatch (`Dispatch.Pend`, i.e.
+`ph = 1` or `ph = 2`) whose persisted dispatch record does not match the card
+binding (`recordMatches = false`) cannot transition to an accepted phase (`ph = 3`). -/
+theorem mismatched_record_pending_dispatch_blocks_accept_step
+    (p : Plan) (rs : List Slot) (later : List Action) (active : ReviewAdvanceRounds.Batch)
+    (origs : Nat → Option (String × String)) (copies : Copies) (chain : List ReviewConclusion.Node)
+    (source : SealWindow) (cycle : Nat → String) (execs : ReworkExecState)
+    (rows : List SourceRow) (pending : List CycleChange)
+    (memberID : Nat) (dpAcc : Dispatch.Dp)
+    (hPend : Dispatch.Pend (execs.dispatch memberID))
+    (hAccPh : dpAcc.ph = 3)
+    (hBadRec : (execs.dispatchFacts memberID).recordMatches = false) :
+    ¬ JointStep (.rework p rs later active origs copies chain source cycle execs rows pending)
+      (.rework p rs later active origs copies chain source cycle
+        {execs with dispatch := updateDp execs.dispatch memberID dpAcc} rows pending) :=
+  pending_dispatch_blocks_accept_step_of p rs later active origs copies chain source cycle execs
+    rows pending memberID dpAcc hPend hAccPh (Or.inr (Or.inl hBadRec))
+
+/-- Direct `¬ JointStep` refusal: an unaccepted non-fix dispatch (`kd ≠ 0`, i.e.
+`sync` or `wrap-up`) cannot transition to an accepted phase (`ph = 3`) through
+`JointStep.acceptFixDispatch`, even when its record, cycle, and deadline match. -/
+theorem nonfix_pending_dispatch_blocks_accept_step
+    (p : Plan) (rs : List Slot) (later : List Action) (active : ReviewAdvanceRounds.Batch)
+    (origs : Nat → Option (String × String)) (copies : Copies) (chain : List ReviewConclusion.Node)
+    (source : SealWindow) (cycle : Nat → String) (execs : ReworkExecState)
+    (rows : List SourceRow) (pending : List CycleChange)
+    (memberID : Nat) (dpAcc : Dispatch.Dp)
+    (hPend : Dispatch.Pend (execs.dispatch memberID))
+    (hAccPh : dpAcc.ph = 3)
+    (hNonFix : (execs.dispatch memberID).kd ≠ 0) :
+    ¬ JointStep (.rework p rs later active origs copies chain source cycle execs rows pending)
+      (.rework p rs later active origs copies chain source cycle
+        {execs with dispatch := updateDp execs.dispatch memberID dpAcc} rows pending) :=
+  pending_dispatch_blocks_accept_step_of p rs later active origs copies chain source cycle execs
+    rows pending memberID dpAcc hPend hAccPh (Or.inl hNonFix)
+
+
 def audited := [
   ``stale_member_cannot_reserve, ``stale_member_cannot_claim_paged_upload, ``pre_reclaim_rows_cannot_reserve,
   ``wrong_target_cannot_reserve, ``pending_withdrawal_cannot_reserve, ``old_conclusion_cannot_finish_rework,
@@ -388,6 +609,9 @@ def audited := [
   ``empty_roster_cannot_reserve, ``wrong_published_delivery_commit_cannot_start_upload,
   ``stale_delivery_roster_refused_then_fresh_succeeds, ``wrong_published_delivery_commit_cannot_claim_upload,
   ``wrong_predecessor_followup_refused, ``changed_commit_cannot_claim_paged_upload,
-  ``changed_expected_target_cannot_claim_paged_upload, ``changed_edges_cannot_claim_paged_upload]
+  ``changed_expected_target_cannot_claim_paged_upload, ``changed_edges_cannot_claim_paged_upload,
+  ``prepared_dispatch_blocks_submit_step, ``expired_pending_dispatch_blocks_accept_step,
+  ``wrong_cycle_pending_dispatch_blocks_accept_step, ``mismatched_record_pending_dispatch_blocks_accept_step,
+  ``nonfix_pending_dispatch_blocks_accept_step]
 
 end KanderFormal.Proofs.JointReviewRefusals
