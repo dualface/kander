@@ -138,4 +138,4 @@ Kander 中稳定的概念是:
 - 为每条审核意见和处置保留持久证据;
 - 用客观验证解决模型之间的分歧.
 
-具体的 Agent 和模型名通过 Kander 现有的 `kanban_agents`、`reviewers`、`models.kanban`、`models.review` 和 `models.review_roles` 设置配置. 配置方式和审核模板契约见 [自定义执行 Agent](custom-agents.md) (英文).
+具体的 Agent 和模型名通过 Kander 现有的 `kanban_agents`、`reviewers`、`models.kanban`、`models.review` 和 `models.review_roles` 设置配置. 配置方式和审核模板契约见 [自定义执行 Agent](agent-definitions.md) (英文).

@@ -138,4 +138,4 @@ The stable Kander concepts are:
 - preserve durable evidence for every finding and disposition;
 - use objective verification to resolve model disagreement.
 
-Configure concrete agents and model names through Kander's existing `kanban_agents`, `reviewers`, `models.kanban`, `models.review`, and `models.review_roles` settings. See [Custom Execution Agents](custom-agents.md) for the configuration and review-template contract.
+Configure concrete agents and model names through Kander's existing `kanban_agents`, `reviewers`, `models.kanban`, `models.review`, and `models.review_roles` settings. See [Custom Execution Agents](agent-definitions.md) for the configuration and review-template contract.
