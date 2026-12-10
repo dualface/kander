@@ -4,63 +4,91 @@ import KanderFormal.Proofs.ServerReceipt
 
 ## Trusted Computing Base (TCB) assumptions for crash-replay convergence
 
-`crash_replay_converges`, `legacy_new_pending_conservative_terminal`, and the
-constructive witnesses in `ServerReceiptWitnesses.lean` hold under these
-explicit operational assumptions of the `internal/server` storage shell:
+`finish_committed_insensitive_to_outKind`, `crash_replay_converges`,
+`confirm_pending_crash_staged_converges`, `confirm_pending_crash_apierr_converges`,
+`legacy_new_pending_conservative_terminal`, and the constructive witnesses in
+`ServerReceiptWitnesses.lean` hold under these explicit operational assumptions
+of the `internal/server` storage shell:
 
 1. **Atomic board transactions**: `internal/board` transaction commit/recovery
    is atomic and durable; `stageTxCommit` models a domain board transaction
-   (such as `confirm.go:54-60` / `transaction.go:64-105`) staging its `done`
+   (e.g. `confirm.go:54-60` / `transaction.go:64-105`) staging its `done`
    receipt atomically with the card mutation, and `recoverBoardTx` models
    `board.Recover` / index rebuild completing any prepared `serviceGroup`
-   transaction (including staged done receipts and confirmation publications)
-   before serving normal retries.
+   transaction before serving normal retries.
 2. **Atomic receipt persistence**: `stageReceiptAt` / `writeJSON` writes
    receipt files atomically (`fs.WriteTextAtomic`), so a persisted receipt is
    either absent, `pending`, or `done` with complete JSON fields.
-3. **Stage-accurate disk observations (`FaithfulEvent`)**:
-   - `Lookup` (`receipts.go:151-187`) reads the current persisted slot:
-     `isConfirm200` is `false` while `slotStatus ≠ done`, and equals
-     `x.slotIsConfirm200` with real `confirmPublished = x.confirmPublished` once
-     `slotStatus = done`.
-   - `PendingTxCheck` passes `hp = x.hasPreparedServiceTx` (`RequireNoPendingFor`).
-   - `InspectApplied` passes `aok = x.domainCommitted` (`applied()`).
-   - `Finish` (`receipts.go:305-324`) reads `readReceiptAfterOperation`:
-     `committedDone = x.committedDone`, `isConfirm200 = (if committedDone then x.slotIsConfirm200 else false)`,
-     and real `confirmPublished = x.confirmPublished` whenever `committedDone && x.slotIsConfirm200`.
-     For `confirm:` requests (`rf.isConfirm = true`), successful commits ALWAYS
-     stage their 200 OK receipt atomically inside the board transaction
-     (`stageTxCommit` before `finish(committedDone = true, ...)`), never via
-     non-staged `finish(committedDone = false, ok = 0, ...)`.
+3. **Stage-accurate disk observations & concrete `run()` outcome binding (`FaithfulEvent`)**:
+   - `Lookup` (`receipts.go:151-187`) passes `isConfirm200 = false` while
+     `slotStatus ≠ done`, and `x.slotIsConfirm200` with `x.confirmPublished`
+     once `slotStatus = done`.
+   - `PendingTxCheck` passes `x.hasPreparedServiceTx`; `InspectApplied` passes
+     `x.domainCommitted`.
+   - `StageTxCommit` is admitted ONLY when `ro = .stagedCommit published ok`
+     and uses that exact `published` bit.
+   - `Finish` (`receipts.go:305-324`) reads `x.committedDone`,
+     `x.slotIsConfirm200`, and `x.confirmPublished`, and binds `outKind` to `0`
+     when `applied()` bypassed `run()` (`lastAction = 13`) and to
+     `ro.finishOutKind` otherwise — preventing the proof from substituting
+     `run()`'s outcome (e.g. replacing a deterministic revision-conflict
+     `apiErr` with a staged commit, or replacing a transient error with `ok`).
    - `Replay` (`receipts.go:366-376`) passes real `x.slotIsConfirm200` and
      `x.confirmPublished`.
-4. **Same-request identity fidelity**: the client retries the exact same
-   `(key, operation, digest, mode)` with immutable `RequestIdentity`
-   (`mode`, `isNew`, `isConfirm`, `schemaCurrent`), without altering request
-   identity across retries and without a later key overwriting the currently
-   occupying `liveSlot` during its own recovery.
+4. **Same-request identity fidelity**: retries preserve immutable
+   `RequestIdentity` (`mode`, `isNew`, `isConfirm`, `schemaCurrent`) and do not
+   overwrite the occupying `liveSlot` key during its own recovery.
 5. **Eventual external check & non-transient completion**: for recoverable
-   requests (explicitly excluding legacy schema-0 pending `new` intents, which
-   are proved separately to terminate conservatively with `refuseLegacyNew`),
-   an unapplied request's `check()` eventually succeeds and its domain run
-   eventually completes with a non-transient outcome.
-6. **Bounded step budget**: `p "maxOps" ≥ 1` so at least one domain commit can
-   be recorded in the bounded counter model. -/
+   requests (excluding legacy schema-0 pending `new` intents, proved separately
+   to terminate conservatively in `refuseLegacyNew`), an unapplied request's
+   `check()` eventually succeeds and `run()` eventually returns a concrete
+   non-transient outcome `ro : RunOutcome`.
+6. **Bounded step budget**: `p "maxOps" ≥ 1`. -/
 namespace KanderFormal.Proofs.ServerReceiptRecovery
 
 open KanderFormal KanderFormal.Machines.ServerReceipt
 open KanderFormal.Proofs.Scalar KanderFormal.Proofs.ServerReceipt
 
 /-- Immutable identity of the single retried request (strictly separated from
-stage-dependent disk observations such as `slotStatus == done`,
-`committedDone`, `slotIsConfirm200`, and `confirmPublished`). -/
+stage-dependent disk observations). -/
 structure RequestIdentity where
   mode : Nat
   isNew : Bool
   isConfirm : Bool
   schemaCurrent : Bool
 
-/-- Consistency between a machine state `x` and the immutable request identity `rf`. -/
+/-- Concrete non-transient outcome produced by `run()` when unapplied:
+- `stagedCommit published finishOutKind`: atomic board tx stages the `done`
+  receipt with `published` and returns `finishOutKind < 3` (e.g. `0` when
+  published, or `2` transient on post-staging rename/partition failure).
+- `directOk`: non-confirm `run()` succeeds without staging a receipt on disk
+  (`outKind = 0`; forbidden when `rf.isConfirm = true`).
+- `apiErrRefusal`: `run()` deterministically rejects with a non-transient
+  `api.Error` (`outKind = 1`, e.g. stale `ExpectedRevision` conflict on a
+  `confirm:` retry after concurrent card update), without staging 200 OK. -/
+inductive RunOutcome where
+  | stagedCommit (published : Bool) (finishOutKind : Nat)
+  | directOk
+  | apiErrRefusal
+
+def RunOutcome.finishOutKind : RunOutcome → Nat
+  | .stagedCommit _ ok => ok
+  | .directOk => 0
+  | .apiErrRefusal => 1
+
+def ValidRunOutcome (rf : RequestIdentity) : RunOutcome → Prop
+  | .stagedCommit _ ok => ok < 3
+  | .directOk => rf.isConfirm = false
+  | .apiErrRefusal => True
+
+theorem ValidRunOutcome.finishOutKind_lt {rf : RequestIdentity} {ro : RunOutcome}
+    (hv : ValidRunOutcome rf ro) : ro.finishOutKind < 3 := by
+  cases ro with
+  | stagedCommit _ ok => exact hv
+  | directOk => decide
+  | apiErrRefusal => decide
+
+/-- Consistency between a machine state `x` and immutable request identity `rf`. -/
 def StateMatchesIdentity (rf : RequestIdentity) (x : RS) : Prop :=
   rf.mode < 2 ∧
   (rf.isConfirm = true → rf.mode = 0 ∧ rf.isNew = false) ∧
@@ -71,95 +99,98 @@ def StateMatchesIdentity (rf : RequestIdentity) (x : RS) : Prop :=
   (x.slotStatus = 0 ∧ x.legacyActive = false ∧ x.phase ≠ 0 → x.slotMode = rf.mode) ∧
   (rf.isConfirm = true → x.domainCommitted = true → x.committedDone = true)
 
-/-- Recoverability precondition: the state is NOT a pending legacy schema-0 `new`
-receipt (which production conservatively refuses with `CodeEvidenceIncomplete`). -/
+/-- Recoverability precondition: excludes pending legacy schema-0 `new` intents. -/
 def RecoverableRequest (rf : RequestIdentity) (x : RS) : Prop :=
   (x.slotStatus = 1 ∨ x.legacyActive = true) →
     ¬(rf.isNew = true ∧ rf.schemaCurrent = false)
 
-/-- Stage-faithful recovery/retry event constraint matching `internal/server/receipts.go`,
-`confirm.go`, and `transaction.go` at every stage:
-- `lookup` reads `isConfirm200` from the persisted slot ONLY when `slotStatus = 2` (`done`),
-  passing `false` when `none` or `pending` (`receipts.go:153, 161-163`).
-- `stageTxCommit` models an atomic board transaction staging the `done` receipt with
-  `isConfirm200 = rf.isConfirm` and `published : Bool`.
-- `finish` reads `committedDone = x.committedDone` and `isConfirm200 = (if committedDone then x.slotIsConfirm200 else false)`
-  from disk (`receipts.go:305-324`), forbidding non-staged `ok` finishes for `confirm:` requests.
-- `replay` enforces real `x.slotIsConfirm200` and `x.confirmPublished` (`receipts.go:366-376`). -/
-inductive FaithfulEvent (rf : RequestIdentity) (x : RS) : Event → Prop where
+/-- Stage-faithful recovery/retry event relation bound to BOTH immutable
+`RequestIdentity` and concrete `run()` outcome `ro : RunOutcome`. -/
+inductive FaithfulEvent (rf : RequestIdentity) (ro : RunOutcome) (x : RS) : Event → Prop where
   | lookup (m : Nat) (kv skm : Bool) (ls : Nat) (lm odm isn sc ic cp : Bool)
       (hm : m = rf.mode) (hkv : kv = true) (hskm : skm = decide (x.slotStatus ≠ 0))
       (hodm : odm = true) (hisn : isn = rf.isNew) (hsc : sc = rf.schemaCurrent)
       (hleg : if x.slotStatus == 0 && x.legacyActive then ls = 1 ∧ lm = true else ls = 0 ∧ lm = false)
       (hic : ic = (if x.slotStatus == 2 then x.slotIsConfirm200 else false))
       (hcp : if x.slotStatus == 2 && x.slotIsConfirm200 then cp = x.confirmPublished else cp = true) :
-      FaithfulEvent rf x ⟨"lookup", [enumV m, boolV kv, boolV skm, enumV ls, boolV lm,
+      FaithfulEvent rf ro x ⟨"lookup", [enumV m, boolV kv, boolV skm, enumV ls, boolV lm,
         boolV odm, boolV isn, boolV sc, boolV ic, boolV cp]⟩
   | pendingTxCheck (hp : Bool) (hhp : hp = x.hasPreparedServiceTx) :
-      FaithfulEvent rf x ⟨"pendingTxCheck", [boolV hp]⟩
+      FaithfulEvent rf ro x ⟨"pendingTxCheck", [boolV hp]⟩
   | inspectApplied (aok : Bool) (haok : aok = x.domainCommitted) :
-      FaithfulEvent rf x ⟨"inspectApplied", [boolV aok]⟩
+      FaithfulEvent rf ro x ⟨"inspectApplied", [boolV aok]⟩
   | gateCheckPending (cok : Bool) :
-      FaithfulEvent rf x ⟨"gateCheckPending", [boolV cok]⟩
+      FaithfulEvent rf ro x ⟨"gateCheckPending", [boolV cok]⟩
   | gateCheckNew (cok : Bool) :
-      FaithfulEvent rf x ⟨"gateCheckNew", [boolV cok]⟩
+      FaithfulEvent rf ro x ⟨"gateCheckNew", [boolV cok]⟩
   | slotPendingTxCheck (hp : Bool) (hno : hp = false → x.slotStatus = 0) :
-      FaithfulEvent rf x ⟨"slotPendingTxCheck", [boolV hp]⟩
-  | stageTxCommit (published : Bool) :
-      FaithfulEvent rf x ⟨"stageTxCommit", [boolV true, boolV rf.isConfirm, boolV published]⟩
+      FaithfulEvent rf ro x ⟨"slotPendingTxCheck", [boolV hp]⟩
+  | stageTxCommit (published : Bool) (ok : Nat)
+      (hro : ro = .stagedCommit published ok) :
+      FaithfulEvent rf ro x ⟨"stageTxCommit", [boolV true, boolV rf.isConfirm, boolV published]⟩
   | recoverBoardTx :
-      FaithfulEvent rf x ⟨"recoverBoardTx", []⟩
+      FaithfulEvent rf ro x ⟨"recoverBoardTx", []⟩
   | finish (cd cm : Bool) (ok : Nat) (ic cp : Bool)
       (hcd : cd = x.committedDone)
       (hcm : cd = true → cm = true)
+      (hok : if x.lastAction == 13 then ok = 0 else ok = ro.finishOutKind)
       (hconfirm_staged : rf.isConfirm = true → ok = 0 → cd = true)
       (hic : ic = (if cd then x.slotIsConfirm200 else false))
       (hcp : if cd && x.slotIsConfirm200 then cp = x.confirmPublished else cp = true) :
-      FaithfulEvent rf x ⟨"finish", [boolV cd, boolV cm, enumV ok, boolV ic, boolV cp]⟩
+      FaithfulEvent rf ro x ⟨"finish", [boolV cd, boolV cm, enumV ok, boolV ic, boolV cp]⟩
   | replay (ic cp : Bool)
       (hic : ic = x.slotIsConfirm200)
       (hcp : if x.slotIsConfirm200 then cp = x.confirmPublished else cp = true) :
-      FaithfulEvent rf x ⟨"replay", [boolV ic, boolV cp]⟩
+      FaithfulEvent rf ro x ⟨"replay", [boolV ic, boolV cp]⟩
 
-/-- Multi-step stage-faithful recovery/retry trace for a single request `rf`,
-preserving the current occupying slot key (`y.slotOverwritten = x.slotOverwritten`),
-zero post-commit `runDomain` entries, and zero duplicate commits after
-`domainCommitted = true`. -/
-inductive FaithfulRecoveryTrace (rf : RequestIdentity) (p : Params) : RS → RS → Prop where
-  | refl (x : RS) : FaithfulRecoveryTrace rf p x x
+/-- Multi-step stage-faithful recovery/retry trace for `(rf, ro)`. -/
+inductive FaithfulRecoveryTrace (rf : RequestIdentity) (ro : RunOutcome) (p : Params) :
+    RS → RS → Prop where
+  | refl (x : RS) : FaithfulRecoveryTrace rf ro p x x
   | cons {x y z : RS} {e : Event}
       (hstep : step M p (enc x) e = some (enc y))
-      (hfaith : FaithfulEvent rf x e)
+      (hfaith : FaithfulEvent rf ro x e)
       (hkeep : y.slotOverwritten = x.slotOverwritten)
       (hmon : x.domainCommitted = true →
         y.domainCommitted = true ∧ y.commitCount = x.commitCount ∧
         y.postCommitRuns = x.postCommitRuns ∧ ¬(y.phase = 6 ∧ y.lastAction = 14))
-      (rest : FaithfulRecoveryTrace rf p y z) :
-      FaithfulRecoveryTrace rf p x z
+      (rest : FaithfulRecoveryTrace rf ro p y z) :
+      FaithfulRecoveryTrace rf ro p x z
 
-theorem FaithfulRecoveryTrace.trans {rf : RequestIdentity} {p : Params} {x y z : RS}
-    (h1 : FaithfulRecoveryTrace rf p x y) (h2 : FaithfulRecoveryTrace rf p y z) :
-    FaithfulRecoveryTrace rf p x z := by
+theorem FaithfulRecoveryTrace.trans {rf : RequestIdentity} {ro : RunOutcome} {p : Params}
+    {x y z : RS} (h1 : FaithfulRecoveryTrace rf ro p x y)
+    (h2 : FaithfulRecoveryTrace rf ro p y z) :
+    FaithfulRecoveryTrace rf ro p x z := by
   induction h1 with
   | refl _ => exact h2
   | cons hs hf hk hm _ ih => exact .cons hs hf hk hm (ih h2)
 
-theorem FaithfulRecoveryTrace.reachable {rf : RequestIdentity} {p : Params} {x y : RS}
-    (hr : Reachable M p (enc x)) (ht : FaithfulRecoveryTrace rf p x y) :
+theorem FaithfulRecoveryTrace.reachable {rf : RequestIdentity} {ro : RunOutcome} {p : Params}
+    {x y : RS} (hr : Reachable M p (enc x)) (ht : FaithfulRecoveryTrace rf ro p x y) :
     Reachable M p (enc y) := by
   induction ht with
   | refl _ => exact hr
   | cons hs _ _ _ _ ih => exact ih (.step _ hr hs)
 
-/-- Converged terminal predicate after crash recovery and faithful same-key retry. -/
-def Converged (x y : RS) : Prop :=
-  y.phase = 0 ∧
-  y.slotStatus = 2 ∧
-  y.lastAction = 7 ∧
-  y.slotOverwritten = x.slotOverwritten ∧
-  y.commitCount ≤ 1 ∧
-  y.postCommitRuns = 0 ∧
-  (x.domainCommitted = true → y.domainCommitted = true ∧ y.commitCount = 1)
+/-- Outcome-exact converged terminal predicate under concrete `run()` outcome `ro`. -/
+structure ConvergedFor (rf : RequestIdentity) (ro : RunOutcome) (x y : RS) : Prop where
+  phase0 : y.phase = 0
+  slotDone : y.slotStatus = 2
+  replayed : y.lastAction = 7
+  keptOverwritten : y.slotOverwritten = x.slotOverwritten
+  commitLeOne : y.commitCount ≤ 1
+  zeroPostCommit : y.postCommitRuns = 0
+  preservesCommitted : x.domainCommitted = true → y.domainCommitted = true ∧ y.commitCount = 1
+  confirmPub : y.slotIsConfirm200 = true → y.confirmPublished = true
+  outcomeExact : x.domainCommitted = false → x.hasPreparedServiceTx = false → x.slotStatus ≠ 2 →
+    match ro with
+    | .stagedCommit _ _ =>
+        y.domainCommitted = true ∧ y.commitCount = 1 ∧
+        y.committedDone = true ∧ y.slotIsConfirm200 = rf.isConfirm
+    | .directOk =>
+        y.domainCommitted = true ∧ y.commitCount = 1 ∧ y.slotIsConfirm200 = false
+    | .apiErrRefusal =>
+        y.domainCommitted = false ∧ y.commitCount = 0 ∧ y.slotIsConfirm200 = false
 
 theorem bounds_of_reach {p : Params} {x : RS} (hr : Reachable M p (enc x)) :
     Bounds p x := by
@@ -171,15 +202,67 @@ theorem props_of_reach {p : Params} {x : RS} (hr : Reachable M p (enc x)) :
     Props x :=
   (reachable_inv hr).2 x rfl
 
-private theorem step_replay_faithful {rf : RequestIdentity} {p : Params} {x : RS}
+/-- Once a board transaction has staged a committed `done` receipt
+(`x.committedDone = true`), `finish` produces the exact same next state and
+machine `step` result for EVERY `outKind ∈ {0 (ok), 1 (apiErr), 2 (transient)}`. -/
+theorem finish_committed_insensitive_to_outKind (p : Params) (x : RS)
+    (hb : Bounds p x) (hcd : x.committedDone = true)
+    (cd cm ic cp : Bool) {ok1 ok2 : Nat} (h1 : ok1 < 3) (h2 : ok2 < 3) :
+    nextFinish x cd cm ok1 ic cp = nextFinish x cd cm ok2 ic cp ∧
+    step M p (enc x) ⟨"finish", [boolV cd, boolV cm, enumV ok1, boolV ic, boolV cp]⟩ =
+      step M p (enc x) ⟨"finish", [boolV cd, boolV cm, enumV ok2, boolV ic, boolV cp]⟩ := by
+  have hnf : nextFinish x cd cm ok1 ic cp = nextFinish x cd cm ok2 ic cp := by
+    simp [nextFinish, hcd]
+  refine ⟨hnf, ?_⟩
+  rw [step_finish p x hb, step_finish p x hb]
+  simp [hcd, h1, h2, hnf]
+
+private theorem converged_lift {rf : RequestIdentity} {ro : RunOutcome} {x x1 y : RS}
+    (hc : ConvergedFor rf ro x1 y)
+    (hkeep : x1.slotOverwritten = x.slotOverwritten)
+    (hdom : x.domainCommitted = true → x1.domainCommitted = true)
+    (huncom : x.domainCommitted = false → x.hasPreparedServiceTx = false → x.slotStatus ≠ 2 →
+      x1.domainCommitted = false ∧ x1.hasPreparedServiceTx = false ∧ x1.slotStatus ≠ 2) :
+    ConvergedFor rf ro x y where
+  phase0 := hc.phase0
+  slotDone := hc.slotDone
+  replayed := hc.replayed
+  keptOverwritten := hc.keptOverwritten.trans hkeep
+  commitLeOne := hc.commitLeOne
+  zeroPostCommit := hc.zeroPostCommit
+  preservesCommitted hd := hc.preservesCommitted (hdom hd)
+  confirmPub := hc.confirmPub
+  outcomeExact hd hp hs := by
+    obtain ⟨hd1, hp1, hs1⟩ := huncom hd hp hs
+    exact hc.outcomeExact hd1 hp1 hs1
+
+private theorem stateMatches_to_idle {rf : RequestIdentity} {x x1 : RS}
+    (hmf : StateMatchesIdentity rf x) (hp0 : x1.phase = 0)
+    (hs : x1.slotStatus = x.slotStatus) (hla : x1.legacyActive = x.legacyActive)
+    (hm : x1.slotMode = x.slotMode) (hn : x1.slotIsNew = x.slotIsNew)
+    (hsc : x1.slotSchemaCurrent = x.slotSchemaCurrent)
+    (hic : x1.slotIsConfirm200 = x.slotIsConfirm200)
+    (hpr : x1.hasPreparedServiceTx = x.hasPreparedServiceTx)
+    (hdc : x1.domainCommitted = x.domainCommitted)
+    (hcd : x1.committedDone = x.committedDone) :
+    StateMatchesIdentity rf x1 := by
+  refine ⟨hmf.1, hmf.2.1, ?_, ?_, ?_, fun ⟨_, _, hne⟩ => absurd hp0 hne, ?_⟩
+  · simpa [hs, hla, hm, hn, hsc] using hmf.2.2.1
+  · simpa [hs, hic] using hmf.2.2.2.1
+  · simpa [hpr, hic] using hmf.2.2.2.2.1
+  · simpa [hdc, hcd] using hmf.2.2.2.2.2.2
+
+private theorem step_replay_faithful {rf : RequestIdentity} {ro : RunOutcome} {p : Params} {x : RS}
     (hp0 : x.phase = 0) (hs2 : x.slotStatus = 2)
     (hpub : x.slotIsConfirm200 = true → x.confirmPublished = true) :
     let y := nextReplay x x.slotIsConfirm200 true
     step M p (enc x) ⟨"replay", [boolV x.slotIsConfirm200, boolV true]⟩ = some (enc y) ∧
-    FaithfulEvent rf x ⟨"replay", [boolV x.slotIsConfirm200, boolV true]⟩ ∧
+    FaithfulEvent rf ro x ⟨"replay", [boolV x.slotIsConfirm200, boolV true]⟩ ∧
     y.phase = 0 ∧ y.slotStatus = 2 ∧ y.lastAction = 7 ∧
     y.slotOverwritten = x.slotOverwritten ∧ y.domainCommitted = x.domainCommitted ∧
-    y.commitCount = x.commitCount ∧ y.postCommitRuns = x.postCommitRuns := by
+    y.commitCount = x.commitCount ∧ y.postCommitRuns = x.postCommitRuns ∧
+    y.committedDone = x.committedDone ∧ y.slotIsConfirm200 = x.slotIsConfirm200 ∧
+    y.confirmPublished = x.confirmPublished := by
   dsimp only
   have hcb : slotConfirmBlockedFn x x.slotIsConfirm200 true = false := by
     cases hc : x.slotIsConfirm200
@@ -193,12 +276,14 @@ private theorem step_replay_faithful {rf : RequestIdentity} {p : Params} {x : RS
     .replay x.slotIsConfirm200 true rfl hcp, ?_⟩
   simp [nextReplay, hcb, hp0, hs2]
 
-/-- From any reachable `done`, idle state, recovery (when an unpublished `confirm:`
-200 OK is pending) followed by faithful `replay` converges with zero `runDomain` calls. -/
-private theorem converge_from_done_idle {rf : RequestIdentity} {p : Params} {x : RS}
-    (hr : Reachable M p (enc x)) (hmax : 1 ≤ p "maxOps")
+private theorem converge_from_done_idle_exact {rf : RequestIdentity} {ro : RunOutcome}
+    {p : Params} {x : RS} (hr : Reachable M p (enc x)) (hmax : 1 ≤ p "maxOps")
     (hp0 : x.phase = 0) (hs2 : x.slotStatus = 2) :
-    ∃ y, FaithfulRecoveryTrace rf p x y ∧ Converged x y := by
+    ∃ y, FaithfulRecoveryTrace rf ro p x y ∧ ConvergedFor rf ro x y ∧
+      y.slotIsConfirm200 = x.slotIsConfirm200 ∧
+      (x.committedDone = true → y.committedDone = true) ∧
+      (x.slotIsConfirm200 = false →
+        y.domainCommitted = x.domainCommitted ∧ y.commitCount = x.commitCount) := by
   have hb := bounds_of_reach hr
   have P := props_of_reach hr
   obtain ⟨hcc, hpr⟩ := P.currentKeyCount
@@ -209,203 +294,227 @@ private theorem converge_from_done_idle {rf : RequestIdentity} {p : Params} {x :
     have hstep1 : step M p (enc x) ⟨"recoverBoardTx", []⟩ = some (enc x1) := by
       rw [step_recoverBoardTx p x hb,
         ite_eq_left_of_eq_true _ _ (eq_true ⟨hp0, .inr ⟨hs2, hcp.1, hcp.2⟩, hroom⟩)]
-    have hmon1 : x.domainCommitted = true →
-        x1.domainCommitted = true ∧ x1.commitCount = x.commitCount ∧
-        x1.postCommitRuns = x.postCommitRuns ∧ ¬(x1.phase = 6 ∧ x1.lastAction = 14) := by
-      intro hdc; simp [x1, nextRecoverBoardTx, hdc, hp0]
-    have hx1p : x1.phase = 0 := by simp [x1, nextRecoverBoardTx, hp0]
-    have hx1s : x1.slotStatus = 2 := by simp [x1, nextRecoverBoardTx]
-    have hx1pub : x1.slotIsConfirm200 = true → x1.confirmPublished = true := by
-      intro _; simp [x1, nextRecoverBoardTx]
-    obtain ⟨hstep2, hfaith2, h2p, h2s, h2a, h2o, h2d, h2c, h2pr⟩ :=
-      step_replay_faithful (rf := rf) (p := p) hx1p hx1s hx1pub
+    obtain ⟨hstep2, hfaith2, h2p, h2s, h2a, h2o, h2d, h2c, h2pr, h2cd, h2ic, h2cp⟩ :=
+      step_replay_faithful (rf := rf) (ro := ro) (p := p) (x := x1)
+        (by simp [x1, nextRecoverBoardTx, hp0]) (by simp [x1, nextRecoverBoardTx])
+        (fun _ => by simp [x1, nextRecoverBoardTx])
     refine ⟨nextReplay x1 x1.slotIsConfirm200 true,
-      .cons hstep1 .recoverBoardTx (by simp [x1, nextRecoverBoardTx]) hmon1
+      .cons hstep1 .recoverBoardTx (by simp [x1, nextRecoverBoardTx])
+        (fun hdc => by simp [x1, nextRecoverBoardTx, hdc, hp0])
         (.cons hstep2 hfaith2 h2o (fun hdc => by simp [h2d, h2c, h2pr, h2p, hdc]) (.refl _)),
-      h2p, h2s, h2a, ?_, ?_, ?_, ?_⟩
-    · simp [nextReplay, x1, nextRecoverBoardTx]
-    · rw [h2c]; dsimp [x1, nextRecoverBoardTx]
-      cases hdc : x.domainCommitted <;> simp [hdc] at hcc ⊢ <;> omega
-    · simp [nextReplay, x1, nextRecoverBoardTx, hpr]
-    · intro hdc; simp [nextReplay, x1, nextRecoverBoardTx, hdc] at hcc ⊢; exact hcc
+      ⟨h2p, h2s, h2a, by simp [nextReplay, x1, nextRecoverBoardTx],
+        by rw [h2c]; dsimp [x1, nextRecoverBoardTx]; cases hdc : x.domainCommitted <;> simp [hdc] at hcc ⊢ <;> omega,
+        by simp [nextReplay, x1, nextRecoverBoardTx, hpr],
+        fun hdc => by simp [nextReplay, x1, nextRecoverBoardTx, hdc] at hcc ⊢; exact hcc,
+        fun _ => by rw [h2cp]; simp [x1, nextRecoverBoardTx],
+        fun _ _ hne => absurd hs2 hne⟩,
+      by rw [h2ic]; simp [x1, nextRecoverBoardTx],
+      fun _ => by rw [h2cd]; simp [x1, nextRecoverBoardTx],
+      fun hf => absurd hcp.1 (by simp [hf])⟩
   · have hpub : x.slotIsConfirm200 = true → x.confirmPublished = true := by
-      intro hx200
-      cases hcfp : x.confirmPublished
+      intro hx200; cases hcfp : x.confirmPublished
       · exact absurd ⟨hx200, hcfp⟩ hcp
       · rfl
-    obtain ⟨hstep, hfaith, hp', hs', ha', ho', hd', hc', hpr'⟩ :=
-      step_replay_faithful (rf := rf) (p := p) hp0 hs2 hpub
+    obtain ⟨hstep, hfaith, hp', hs', ha', ho', hd', hc', hpr', hcd', hic', hcp'⟩ :=
+      step_replay_faithful (rf := rf) (ro := ro) (p := p) hp0 hs2 hpub
     refine ⟨nextReplay x x.slotIsConfirm200 true,
       .cons hstep hfaith ho' (fun hdc => by simp [hd', hc', hpr', hp', hdc]) (.refl _),
-      hp', hs', ha', ho', ?_, ?_, ?_⟩
-    · rw [hc']; cases hdc : x.domainCommitted <;> simp [hdc] at hcc <;> omega
-    · simp [hpr', hpr]
-    · intro hdc; simp [hd', hc', hdc] at hcc ⊢; exact hcc
+      ⟨hp', hs', ha', ho',
+        by rw [hc']; cases hdc : x.domainCommitted <;> simp [hdc] at hcc <;> omega,
+        by simp [hpr', hpr],
+        fun hdc => by simp [hd', hc', hdc] at hcc ⊢; exact hcc,
+        fun h2 => by rw [hcp']; exact hpub (hic' ▸ h2),
+        fun _ _ hne => absurd hs2 hne⟩,
+      hic', fun h => hcd'.trans h, fun _ => ⟨hd', hc'⟩⟩
 
-/-- Helper: finish from `phase = 6` once either `x.committedDone = true` OR
-`rf.isConfirm = false`, reading exact `x.committedDone`, `x.slotIsConfirm200`,
-and `x.confirmPublished` from disk. -/
-private theorem finish_from_running_ready {rf : RequestIdentity} {p : Params} {x : RS}
-    (hr : Reachable M p (enc x)) (hmax : 1 ≤ p "maxOps")
-    (hp6 : x.phase = 6)
-    (hready : rf.isConfirm = true → x.committedDone = true) :
-    ∃ y, FaithfulRecoveryTrace rf p x y ∧ Converged x y := by
+private theorem finish_from_running_committed {rf : RequestIdentity} {ro : RunOutcome}
+    {p : Params} {x : RS} (hr : Reachable M p (enc x)) (hmax : 1 ≤ p "maxOps")
+    (hv : ValidRunOutcome rf ro) (hp6 : x.phase = 6) (hcd : x.committedDone = true) :
+    ∃ y, FaithfulRecoveryTrace rf ro p x y ∧ ConvergedFor rf ro x y ∧
+      y.committedDone = true ∧ y.slotIsConfirm200 = x.slotIsConfirm200 := by
   have hb := bounds_of_reach hr
   have P := props_of_reach hr
   obtain ⟨hcc, _⟩ := P.currentKeyCount
-  let icArg : Bool := if x.committedDone then x.slotIsConfirm200 else false
-  let cpArg : Bool := if x.committedDone && x.slotIsConfirm200 then x.confirmPublished else true
-  have hroom : (((!(x.committedDone || x.committedDone) && (0 == 0)) ||
-      ((x.committedDone || x.committedDone) && (if x.committedDone then x.committedMatch else true))) &&
+  let okArg : Nat := if x.lastAction == 13 then 0 else ro.finishOutKind
+  have hoklt : okArg < 3 := by
+    dsimp [okArg]
+    split
+    · decide
+    · exact hv.finishOutKind_lt
+  let cpArg : Bool := if x.slotIsConfirm200 then x.confirmPublished else true
+  have hroom : (((!(x.committedDone || true) && (okArg == 0)) ||
+      ((x.committedDone || true) && (if x.committedDone then x.committedMatch else true))) &&
       !x.domainCommitted = true) → x.commitCount + 1 ≤ p "maxOps" := by
-    intro hc
-    cases hdc : x.domainCommitted
+    intro hc; cases hdc : x.domainCommitted
     · simp [hdc] at hcc; omega
     · simp [hdc] at hc
-  let x1 := nextFinish x x.committedDone true 0 icArg cpArg
+  let x1 := nextFinish x true true okArg x.slotIsConfirm200 cpArg
   have hstep1 : step M p (enc x)
-      ⟨"finish", [boolV x.committedDone, boolV true, enumV 0, boolV icArg, boolV cpArg]⟩ =
+      ⟨"finish", [boolV true, boolV true, enumV okArg, boolV x.slotIsConfirm200, boolV cpArg]⟩ =
       some (enc x1) := by
     rw [step_finish p x hb]; dsimp only
-    rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨by decide, hp6, hroom⟩)]
-  have hfaith1 : FaithfulEvent rf x
-      ⟨"finish", [boolV x.committedDone, boolV true, enumV 0, boolV icArg, boolV cpArg]⟩ := by
-    refine .finish x.committedDone true 0 icArg cpArg rfl (fun _ => rfl) (fun hcf _ => hready hcf) rfl ?_
-    cases hcd : x.committedDone <;> cases hc2 : x.slotIsConfirm200 <;> simp [cpArg, hcd, hc2]
-  have hmon1 : x.domainCommitted = true →
-      x1.domainCommitted = true ∧ x1.commitCount = x.commitCount ∧
-      x1.postCommitRuns = x.postCommitRuns ∧ ¬(x1.phase = 6 ∧ x1.lastAction = 14) := by
-    intro hdc; simp [x1, nextFinish, hdc]
+    rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨hoklt, hp6, hroom⟩)]
+  have hfaith1 : FaithfulEvent rf ro x
+      ⟨"finish", [boolV true, boolV true, enumV okArg, boolV x.slotIsConfirm200, boolV cpArg]⟩ := by
+    refine .finish true true okArg x.slotIsConfirm200 cpArg hcd.symm (fun _ => rfl) ?_
+      (fun _ _ => rfl) rfl ?_
+    · dsimp [okArg]; split <;> rfl
+    · cases hc2 : x.slotIsConfirm200 <;> simp [cpArg, hc2]
   have hr1 : Reachable M p (enc x1) := .step _ hr hstep1
-  have hx1p : x1.phase = 0 := by simp [x1, nextFinish]
-  have hx1s : x1.slotStatus = 2 := by
-    dsimp [x1, nextFinish]; cases x.committedDone <;> simp
-  obtain ⟨y, ht2, hc2⟩ := converge_from_done_idle (rf := rf) hr1 hmax hx1p hx1s
+  obtain ⟨y, ht2, hc2, hyic, hycd, _⟩ :=
+    converge_from_done_idle_exact (rf := rf) (ro := ro) hr1 hmax
+      (by simp [x1, nextFinish]) (by simp [x1, nextFinish, hcd])
   have hkeep1 : x1.slotOverwritten = x.slotOverwritten := by simp [x1, nextFinish]
-  refine ⟨y, .cons hstep1 hfaith1 hkeep1 hmon1 ht2,
-    hc2.1, hc2.2.1, hc2.2.2.1, hc2.2.2.2.1.trans hkeep1,
-    hc2.2.2.2.2.1, hc2.2.2.2.2.2.1, ?_⟩
-  intro hdc; exact hc2.2.2.2.2.2.2 (hmon1 hdc).1
+  refine ⟨y, .cons hstep1 hfaith1 hkeep1 (fun hdc => by simp [x1, nextFinish, hdc]) ht2,
+    converged_lift hc2 hkeep1 (fun hdc => by simp [x1, nextFinish, hdc])
+      (fun _ _ hne => absurd (P.committedIsDone hcd) hne),
+    hycd (by simp [x1, nextFinish, hcd]), hyic.trans (by simp [x1, nextFinish, hcd])⟩
 
-/-- From `phase = 6` (`running`), faithful completion converges:
-- If `rf.isConfirm = true` and not yet staged (`committedDone = false`), the
-  confirm board transaction MUST first execute `stageTxCommit(true, true, true)`
-  and then `finish(committedDone = true, isConfirm200 = true, ...)`.
-- Otherwise, `finish` reads exact `x.committedDone`, `x.slotIsConfirm200`, and
-  `x.confirmPublished` from disk and converges via recovery/replay. -/
-private theorem converge_from_running {rf : RequestIdentity} {p : Params} {x : RS}
-    (hr : Reachable M p (enc x)) (hmax : 1 ≤ p "maxOps")
-    (hp6 : x.phase = 6)
+private theorem converge_from_running {rf : RequestIdentity} {ro : RunOutcome}
+    {p : Params} {x : RS} (hr : Reachable M p (enc x)) (hmax : 1 ≤ p "maxOps")
+    (hv : ValidRunOutcome rf ro) (hp6 : x.phase = 6)
     (hcf_dom : rf.isConfirm = true → x.domainCommitted = true → x.committedDone = true) :
-    ∃ y, FaithfulRecoveryTrace rf p x y ∧ Converged x y := by
-  by_cases hneed : rf.isConfirm = true ∧ x.committedDone = false
-  · obtain ⟨hcf, hcd0⟩ := hneed
-    have hb := bounds_of_reach hr
-    have P := props_of_reach hr
-    obtain ⟨hcc, _⟩ := P.currentKeyCount
-    have hdc0 : x.domainCommitted = false := by
-      cases hdc : x.domainCommitted
-      · rfl
-      · exact absurd (hcf_dom hcf hdc) (by simp [hcd0])
-    have ha14 : x.lastAction = 14 := by
-      rcases P.runningAction hp6 with ⟨_, hdc1⟩ | h14
-      · simp [hdc0] at hdc1
-      · exact h14
-    have hnp : x.hasPreparedServiceTx = false := by
-      cases hpr : x.hasPreparedServiceTx
-      · rfl
-      · exact absurd hp6 (P.preparedBlocksProgress hpr).2.2.1
-    have hroom : (true && !x.domainCommitted) = true → x.commitCount + 1 ≤ p "maxOps" := by
-      intro _; simp [hdc0] at hcc; omega
-    let x1 := nextStageTxCommit x true true true
-    have hstep1 : step M p (enc x) ⟨"stageTxCommit", [boolV true, boolV rf.isConfirm, boolV true]⟩ =
-        some (enc x1) := by
-      rw [hcf, step_stageTxCommit p x hb]
-      rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨hp6, ha14, hnp, hcd0, hroom⟩)]
-    have hfaith1 : FaithfulEvent rf x ⟨"stageTxCommit", [boolV true, boolV rf.isConfirm, boolV true]⟩ :=
-      .stageTxCommit true
-    have hkeep1 : x1.slotOverwritten = x.slotOverwritten := by simp [x1, nextStageTxCommit]
-    have hmon1 : x.domainCommitted = true →
-        x1.domainCommitted = true ∧ x1.commitCount = x.commitCount ∧
-        x1.postCommitRuns = x.postCommitRuns ∧ ¬(x1.phase = 6 ∧ x1.lastAction = 14) := by
-      intro h; simp [hdc0] at h
-    have hr1 : Reachable M p (enc x1) := .step _ hr hstep1
-    have hx1p : x1.phase = 6 := by simp [x1, nextStageTxCommit, hp6]
-    have hx1ready : rf.isConfirm = true → x1.committedDone = true := fun _ => by
-      simp [x1, nextStageTxCommit]
-    obtain ⟨y, ht2, hc2⟩ := finish_from_running_ready (rf := rf) hr1 hmax hx1p hx1ready
-    refine ⟨y, .cons hstep1 hfaith1 hkeep1 hmon1 ht2,
-      hc2.1, hc2.2.1, hc2.2.2.1, hc2.2.2.2.1.trans hkeep1,
-      hc2.2.2.2.2.1, hc2.2.2.2.2.2.1, ?_⟩
-    intro h; simp [hdc0] at h
-  · have hready : rf.isConfirm = true → x.committedDone = true := by
-      intro hcf
-      cases hcd : x.committedDone
-      · exact absurd ⟨hcf, hcd⟩ hneed
-      · rfl
-    exact finish_from_running_ready (rf := rf) hr hmax hp6 hready
+    ∃ y, FaithfulRecoveryTrace rf ro p x y ∧ ConvergedFor rf ro x y := by
+  have hb := bounds_of_reach hr
+  have P := props_of_reach hr
+  obtain ⟨hcc, _⟩ := P.currentKeyCount
+  cases hcd : x.committedDone
+  · rcases P.runningAction hp6 with ⟨ha13, hdc1⟩ | ha14
+    · have hncf : rf.isConfirm = false := by
+        cases hcf : rf.isConfirm
+        · rfl
+        · exact absurd (hcf_dom hcf hdc1) (by simp [hcd])
+      let x1 := nextFinish x false true 0 false true
+      have hstep1 : step M p (enc x)
+          ⟨"finish", [boolV false, boolV true, enumV 0, boolV false, boolV true]⟩ = some (enc x1) := by
+        rw [step_finish p x hb]; dsimp only
+        rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨by decide, hp6, fun hc => by simp [hdc1] at hc⟩)]
+      have hfaith1 : FaithfulEvent rf ro x
+          ⟨"finish", [boolV false, boolV true, enumV 0, boolV false, boolV true]⟩ :=
+        .finish false true 0 false true hcd.symm (fun h => by cases h) (by simp [ha13])
+          (fun hcf _ => absurd hcf (by simp [hncf])) rfl (by simp)
+      have hkeep1 : x1.slotOverwritten = x.slotOverwritten := by simp [x1, nextFinish]
+      obtain ⟨y, ht2, hc2, _, _, _⟩ :=
+        converge_from_done_idle_exact (rf := rf) (ro := ro) (.step _ hr hstep1) hmax
+          (by simp [x1, nextFinish]) (by simp [x1, nextFinish, hcd])
+      exact ⟨y, .cons hstep1 hfaith1 hkeep1 (fun hdc => by simp [x1, nextFinish, hdc]) ht2,
+        converged_lift hc2 hkeep1 (fun hdc => by simp [x1, nextFinish, hdc])
+          (fun h => absurd hdc1 (by simp [h]))⟩
+    · have hdc0 : x.domainCommitted = false := P.runDomainUncommitted hp6 ha14 hcd
+      have hnp : x.hasPreparedServiceTx = false := by
+        cases hpr : x.hasPreparedServiceTx
+        · rfl
+        · exact absurd hp6 (P.preparedBlocksProgress hpr).2.2.1
+      cases ro with
+      | stagedCommit published ok =>
+        have hroom : (true && !x.domainCommitted) = true → x.commitCount + 1 ≤ p "maxOps" := by
+          intro _; simp [hdc0] at hcc; omega
+        let x1 := nextStageTxCommit x true rf.isConfirm published
+        have hstep1 : step M p (enc x)
+            ⟨"stageTxCommit", [boolV true, boolV rf.isConfirm, boolV published]⟩ = some (enc x1) := by
+          rw [step_stageTxCommit p x hb, ite_eq_left_of_eq_true _ _ (eq_true ⟨hp6, ha14, hnp, hcd, hroom⟩)]
+        have hkeep1 : x1.slotOverwritten = x.slotOverwritten := by simp [x1, nextStageTxCommit]
+        obtain ⟨y, ht2, hc2, hycd, hyic⟩ :=
+          finish_from_running_committed (rf := rf) (ro := .stagedCommit published ok)
+            (.step _ hr hstep1) hmax hv (by simp [x1, nextStageTxCommit, hp6]) (by simp [x1, nextStageTxCommit])
+        refine ⟨y, .cons hstep1 (.stageTxCommit published ok rfl) hkeep1 (fun h => by simp [hdc0] at h) ht2,
+          { hc2 with
+            keptOverwritten := hc2.keptOverwritten.trans hkeep1
+            preservesCommitted := fun h => by simp [hdc0] at h
+            outcomeExact := fun _ _ _ => ?_ }⟩
+        obtain ⟨hyd, hyc⟩ := hc2.preservesCommitted (by simp [x1, nextStageTxCommit])
+        exact ⟨hyd, hyc, hycd, hyic.trans (by simp [x1, nextStageTxCommit])⟩
+      | directOk =>
+        have hncf : rf.isConfirm = false := hv
+        have hroom : (((!(x.committedDone || false) && (0 == 0)) ||
+            ((x.committedDone || false) && (if x.committedDone then x.committedMatch else true))) &&
+            !x.domainCommitted = true) → x.commitCount + 1 ≤ p "maxOps" := by
+          intro _; simp [hdc0] at hcc; omega
+        let x1 := nextFinish x false true 0 false true
+        have hstep1 : step M p (enc x)
+            ⟨"finish", [boolV false, boolV true, enumV 0, boolV false, boolV true]⟩ = some (enc x1) := by
+          rw [step_finish p x hb]; dsimp only
+          rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨by decide, hp6, hroom⟩)]
+        have hfaith1 : FaithfulEvent rf .directOk x
+            ⟨"finish", [boolV false, boolV true, enumV 0, boolV false, boolV true]⟩ :=
+          .finish false true 0 false true hcd.symm (fun h => by cases h) (by simp [ha14, RunOutcome.finishOutKind])
+            (fun hcf _ => absurd hcf (by simp [hncf])) rfl (by simp)
+        have hkeep1 : x1.slotOverwritten = x.slotOverwritten := by simp [x1, nextFinish]
+        obtain ⟨y, ht2, hc2, hyic, _, _⟩ :=
+          converge_from_done_idle_exact (rf := rf) (ro := .directOk) (.step _ hr hstep1) hmax
+            (by simp [x1, nextFinish]) (by simp [x1, nextFinish, hcd])
+        refine ⟨y, .cons hstep1 hfaith1 hkeep1 (fun h => by simp [hdc0] at h) ht2,
+          { hc2 with
+            keptOverwritten := hc2.keptOverwritten.trans hkeep1
+            preservesCommitted := fun h => by simp [hdc0] at h
+            outcomeExact := fun _ _ _ => ?_ }⟩
+        obtain ⟨hyd, hyc⟩ := hc2.preservesCommitted (by simp [x1, nextFinish, hcd])
+        exact ⟨hyd, hyc, hyic.trans (by simp [x1, nextFinish, hcd])⟩
+      | apiErrRefusal =>
+        let x1 := nextFinish x false true 1 false true
+        have hstep1 : step M p (enc x)
+            ⟨"finish", [boolV false, boolV true, enumV 1, boolV false, boolV true]⟩ = some (enc x1) := by
+          rw [step_finish p x hb]; dsimp only
+          rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨by decide, hp6, fun hc => by simp [hcd] at hc⟩)]
+        have hfaith1 : FaithfulEvent rf .apiErrRefusal x
+            ⟨"finish", [boolV false, boolV true, enumV 1, boolV false, boolV true]⟩ :=
+          .finish false true 1 false true hcd.symm (fun h => by cases h)
+            (by simp [ha14, RunOutcome.finishOutKind]) (fun _ h0 => by cases h0) rfl (by simp)
+        have hkeep1 : x1.slotOverwritten = x.slotOverwritten := by simp [x1, nextFinish]
+        obtain ⟨y, ht2, hc2, hyic, _, hync⟩ :=
+          converge_from_done_idle_exact (rf := rf) (ro := .apiErrRefusal) (.step _ hr hstep1) hmax
+            (by simp [x1, nextFinish]) (by simp [x1, nextFinish, hcd])
+        obtain ⟨hyd, hyc⟩ := hync (by simp [x1, nextFinish, hcd])
+        exact ⟨y, .cons hstep1 hfaith1 hkeep1 (fun h => by simp [hdc0] at h) ht2,
+          { hc2 with
+            keptOverwritten := hc2.keptOverwritten.trans hkeep1
+            preservesCommitted := fun h => by simp [hdc0] at h
+            outcomeExact := fun _ _ _ =>
+              ⟨hyd.trans (by simp [x1, nextFinish, hcd, hdc0]),
+                hyc.trans (by simp [x1, nextFinish, hcd]; simp [hdc0] at hcc; exact hcc),
+                hyic.trans (by simp [x1, nextFinish, hcd])⟩ }⟩
+  · obtain ⟨y, ht, hc, _, _⟩ := finish_from_running_committed (rf := rf) (ro := ro) hr hmax hv hp6 hcd
+    exact ⟨y, ht, hc⟩
 
-/-- From `phase = 2` (`pendingTxCleared`), faithful `inspectApplied` passes the
-real `x.domainCommitted` fact, skipping `check()` and `runDomain` when already
-applied, or executing once via `gateCheckPending(true)` when unapplied. -/
-private theorem converge_from_phase2 {rf : RequestIdentity} {p : Params} {x : RS}
-    (hr : Reachable M p (enc x)) (hmax : 1 ≤ p "maxOps")
-    (hp2 : x.phase = 2)
+private theorem converge_from_phase2 {rf : RequestIdentity} {ro : RunOutcome}
+    {p : Params} {x : RS} (hr : Reachable M p (enc x)) (hmax : 1 ≤ p "maxOps")
+    (hv : ValidRunOutcome rf ro) (hp2 : x.phase = 2)
     (hcf_dom : rf.isConfirm = true → x.domainCommitted = true → x.committedDone = true) :
-    ∃ y, FaithfulRecoveryTrace rf p x y ∧ Converged x y := by
+    ∃ y, FaithfulRecoveryTrace rf ro p x y ∧ ConvergedFor rf ro x y := by
   have hb := bounds_of_reach hr
   let x1 := nextInspectApplied x x.domainCommitted
   have hstep1 : step M p (enc x) ⟨"inspectApplied", [boolV x.domainCommitted]⟩ = some (enc x1) := by
-    rw [step_inspectApplied p x hb]
-    rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨hp2, fun hc => by cases hdc : x.domainCommitted <;> simp [hdc] at hc⟩)]
-  have hfaith1 : FaithfulEvent rf x ⟨"inspectApplied", [boolV x.domainCommitted]⟩ :=
-    .inspectApplied x.domainCommitted rfl
+    rw [step_inspectApplied p x hb,
+      ite_eq_left_of_eq_true _ _ (eq_true ⟨hp2, fun hc => by cases hdc : x.domainCommitted <;> simp [hdc] at hc⟩)]
   have hkeep1 : x1.slotOverwritten = x.slotOverwritten := by simp [x1, nextInspectApplied]
-  have hmon1 : x.domainCommitted = true →
-      x1.domainCommitted = true ∧ x1.commitCount = x.commitCount ∧
-      x1.postCommitRuns = x.postCommitRuns ∧ ¬(x1.phase = 6 ∧ x1.lastAction = 14) := by
-    intro hdc; simp [x1, nextInspectApplied, hdc]
   have hr1 : Reachable M p (enc x1) := .step _ hr hstep1
   cases hdc : x.domainCommitted
-  · have hx1p : x1.phase = 3 := by simp [x1, nextInspectApplied, hdc]
-    have hx1dc : x1.domainCommitted = false := by simp [x1, nextInspectApplied, hdc]
-    have hb1 := bounds_of_reach hr1
+  · have hx1dc : x1.domainCommitted = false := by simp [x1, nextInspectApplied, hdc]
     let x2 := nextGateCheckPending x1 true
     have hstep2 : step M p (enc x1) ⟨"gateCheckPending", [boolV true]⟩ = some (enc x2) := by
-      rw [step_gateCheckPending p x1 hb1]
-      rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨hx1p, by simp [hx1dc]⟩)]
+      rw [step_gateCheckPending p x1 (bounds_of_reach hr1),
+        ite_eq_left_of_eq_true _ _ (eq_true ⟨by simp [x1, nextInspectApplied, hdc], by simp [hx1dc]⟩)]
     have hkeep2 : x2.slotOverwritten = x1.slotOverwritten := by simp [x2, nextGateCheckPending]
-    have hmon2 : x1.domainCommitted = true →
-        x2.domainCommitted = true ∧ x2.commitCount = x1.commitCount ∧
-        x2.postCommitRuns = x1.postCommitRuns ∧ ¬(x2.phase = 6 ∧ x2.lastAction = 14) := by
-      intro h; simp [hx1dc] at h
-    have hr2 : Reachable M p (enc x2) := .step _ hr1 hstep2
-    have hx2p : x2.phase = 6 := by simp [x2, nextGateCheckPending]
-    have hx2cf : rf.isConfirm = true → x2.domainCommitted = true → x2.committedDone = true := by
-      intro _ h; simp [x2, nextGateCheckPending, hx1dc] at h
-    obtain ⟨y, ht3, hc3⟩ := converge_from_running (rf := rf) hr2 hmax hx2p hx2cf
-    refine ⟨y, .cons hstep1 hfaith1 hkeep1 hmon1
-        (.cons hstep2 (.gateCheckPending true) hkeep2 hmon2 ht3),
-      hc3.1, hc3.2.1, hc3.2.2.1, hc3.2.2.2.1.trans (hkeep2.trans hkeep1),
-      hc3.2.2.2.2.1, hc3.2.2.2.2.2.1, ?_⟩
-    intro h; simp [hdc] at h
-  · have hx1p : x1.phase = 6 := by simp [x1, nextInspectApplied, hdc]
-    have hx1cf : rf.isConfirm = true → x1.domainCommitted = true → x1.committedDone = true := by
-      intro hcf _; exact hcf_dom hcf hdc
-    obtain ⟨y, ht2, hc2⟩ := converge_from_running (rf := rf) hr1 hmax hx1p hx1cf
-    refine ⟨y, .cons hstep1 hfaith1 hkeep1 hmon1 ht2,
-      hc2.1, hc2.2.1, hc2.2.2.1, hc2.2.2.2.1.trans hkeep1,
-      hc2.2.2.2.2.1, hc2.2.2.2.2.2.1, ?_⟩
-    intro h; exact hc2.2.2.2.2.2.2 (hmon1 h).1
+    obtain ⟨y, ht3, hc3⟩ := converge_from_running (rf := rf) (ro := ro) (.step _ hr1 hstep2) hmax hv
+      (by simp [x2, nextGateCheckPending]) (fun _ h => by simp [x2, nextGateCheckPending, hx1dc] at h)
+    exact ⟨y, .cons hstep1 (.inspectApplied x.domainCommitted rfl) hkeep1
+        (fun h => by simp [hdc] at h)
+        (.cons hstep2 (.gateCheckPending true) hkeep2 (fun h => by simp [hx1dc] at h) ht3),
+      converged_lift hc3 (hkeep2.trans hkeep1) (fun h => by simp [hdc] at h)
+        (fun _ hp hs => ⟨by simp [x2, nextGateCheckPending, hx1dc],
+          by simp [x2, nextGateCheckPending, x1, nextInspectApplied, hp],
+          by simp [x2, nextGateCheckPending, x1, nextInspectApplied, hs]⟩)⟩
+  · obtain ⟨y, ht2, hc2⟩ := converge_from_running (rf := rf) (ro := ro) hr1 hmax hv
+      (by simp [x1, nextInspectApplied, hdc]) (fun hcf _ => hcf_dom hcf hdc)
+    exact ⟨y, .cons hstep1 (.inspectApplied x.domainCommitted rfl) hkeep1
+        (fun h => by simp [x1, nextInspectApplied, h]) ht2,
+      converged_lift hc2 hkeep1 (fun h => by simp [x1, nextInspectApplied, h]) (fun h => by simp [hdc] at h)⟩
 
-/-- From `phase = 0` (`idle`) matching `rf` and excluding legacy schema-0 pending
-`new` receipts, stage-faithful recovery and same-request retry always converge. -/
-private theorem converge_from_idle {rf : RequestIdentity} {p : Params} {x : RS}
-    (hr : Reachable M p (enc x)) (hmax : 1 ≤ p "maxOps")
-    (hp0 : x.phase = 0)
-    (hmf : StateMatchesIdentity rf x)
-    (hrecov : RecoverableRequest rf x) :
-    ∃ y, FaithfulRecoveryTrace rf p x y ∧ Converged x y := by
+private theorem converge_from_idle {rf : RequestIdentity} {ro : RunOutcome}
+    {p : Params} {x : RS} (hr : Reachable M p (enc x)) (hmax : 1 ≤ p "maxOps")
+    (hv : ValidRunOutcome rf ro) (hp0 : x.phase = 0)
+    (hmf : StateMatchesIdentity rf x) (hrecov : RecoverableRequest rf x) :
+    ∃ y, FaithfulRecoveryTrace rf ro p x y ∧ ConvergedFor rf ro x y := by
   have hb := bounds_of_reach hr
   have P := props_of_reach hr
   obtain ⟨hcc, _⟩ := P.currentKeyCount
@@ -418,18 +527,12 @@ private theorem converge_from_idle {rf : RequestIdentity} {p : Params} {x : RS}
       rw [step_recoverBoardTx p x hb,
         ite_eq_left_of_eq_true _ _ (eq_true ⟨hp0, .inl hprep, hroom⟩)]
     have hkeep1 : x1.slotOverwritten = x.slotOverwritten := by simp [x1, nextRecoverBoardTx]
-    have hmon1 : x.domainCommitted = true →
-        x1.domainCommitted = true ∧ x1.commitCount = x.commitCount ∧
-        x1.postCommitRuns = x.postCommitRuns ∧ ¬(x1.phase = 6 ∧ x1.lastAction = 14) := by
-      intro hdc; simp [x1, nextRecoverBoardTx, hdc, hp0]
-    have hr1 : Reachable M p (enc x1) := .step _ hr hstep1
-    have hx1p : x1.phase = 0 := by simp [x1, nextRecoverBoardTx, hp0]
-    have hx1s : x1.slotStatus = 2 := by simp [x1, nextRecoverBoardTx]
-    obtain ⟨y, ht2, hc2⟩ := converge_from_done_idle (rf := rf) hr1 hmax hx1p hx1s
-    refine ⟨y, .cons hstep1 .recoverBoardTx hkeep1 hmon1 ht2,
-      hc2.1, hc2.2.1, hc2.2.2.1, hc2.2.2.2.1.trans hkeep1,
-      hc2.2.2.2.2.1, hc2.2.2.2.2.2.1, ?_⟩
-    intro hdc; exact hc2.2.2.2.2.2.2 (hmon1 hdc).1
+    obtain ⟨y, ht2, hc2, _, _, _⟩ :=
+      converge_from_done_idle_exact (rf := rf) (ro := ro) (.step _ hr hstep1) hmax
+        (by simp [x1, nextRecoverBoardTx, hp0]) (by simp [x1, nextRecoverBoardTx])
+    exact ⟨y, .cons hstep1 .recoverBoardTx hkeep1 (fun hdc => by simp [x1, nextRecoverBoardTx, hdc, hp0]) ht2,
+      converged_lift hc2 hkeep1 (fun hdc => by simp [x1, nextRecoverBoardTx, hdc])
+        (fun _ hnp _ => absurd hprep (by simp [hnp]))⟩
   · have hnp : x.hasPreparedServiceTx = false := by
       cases h : x.hasPreparedServiceTx
       · rfl
@@ -437,86 +540,61 @@ private theorem converge_from_idle {rf : RequestIdentity} {p : Params} {x : RS}
     have hstat : x.slotStatus = 0 ∨ x.slotStatus = 1 ∨ x.slotStatus = 2 := by have := hb.status; omega
     rcases hstat with hs0 | hs1 | hs2
     · cases hla : x.legacyActive
-      · -- Subcase 2a: empty non-legacy slot -> lookup passes isConfirm200 = false (not done)
-        have hdc : x.domainCommitted = false := (P.emptyUncommitted hs0 hla).1
+      · have hdc : x.domainCommitted = false := (P.emptyUncommitted hs0 hla).1
         let x1 := nextLookup x rf.mode true false 0 false true rf.isNew rf.schemaCurrent false true
         have hstep1 : step M p (enc x)
             ⟨"lookup", [enumV rf.mode, boolV true, boolV false, enumV 0,
               boolV false, boolV true, boolV rf.isNew, boolV rf.schemaCurrent,
               boolV false, boolV true]⟩ = some (enc x1) := by
-          rw [step_lookup p x hb]
-          rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨hrfm, by decide, hp0, .inl ⟨hs0, hla⟩⟩)]
-        have hfaith1 : FaithfulEvent rf x
+          rw [step_lookup p x hb, ite_eq_left_of_eq_true _ _ (eq_true ⟨hrfm, by decide, hp0, .inl ⟨hs0, hla⟩⟩)]
+        have hfaith1 : FaithfulEvent rf ro x
             ⟨"lookup", [enumV rf.mode, boolV true, boolV false, enumV 0,
               boolV false, boolV true, boolV rf.isNew, boolV rf.schemaCurrent,
               boolV false, boolV true]⟩ :=
           .lookup rf.mode true false 0 false true rf.isNew rf.schemaCurrent false true
             rfl rfl (by simp [hs0]) rfl rfl rfl (by simp [hs0, hla]) (by simp [hs0]) (by simp [hs0])
         have hkeep1 : x1.slotOverwritten = x.slotOverwritten := by simp [x1, nextLookup]
-        have hmon1 : x.domainCommitted = true →
-            x1.domainCommitted = true ∧ x1.commitCount = x.commitCount ∧
-            x1.postCommitRuns = x.postCommitRuns ∧ ¬(x1.phase = 6 ∧ x1.lastAction = 14) := by
-          intro h; simp [hdc] at h
         have hr1 : Reachable M p (enc x1) := .step _ hr hstep1
-        have hb1 := bounds_of_reach hr1
-        have hx1p : x1.phase = 4 := by
-          simp [x1, nextLookup, slotHitFn, legacyDoneHitFn, legacyPendingHitFn, hs0, hla]
         have hx1dc : x1.domainCommitted = false := by simp [x1, nextLookup, hdc]
         have hx1m : x1.slotMode = rf.mode := by simp [x1, nextLookup]
         have hx1s : x1.slotStatus = 0 := by simp [x1, nextLookup, hs0]
         let x2 := nextGateCheckNew x1 true
         have hstep2 : step M p (enc x1) ⟨"gateCheckNew", [boolV true]⟩ = some (enc x2) := by
-          rw [step_gateCheckNew p x1 hb1]
-          rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨hx1p, by simp [hx1dc]⟩)]
+          rw [step_gateCheckNew p x1 (bounds_of_reach hr1),
+            ite_eq_left_of_eq_true _ _ (eq_true ⟨by simp [x1, nextLookup, slotHitFn, legacyDoneHitFn, legacyPendingHitFn, hs0, hla], by simp [hx1dc]⟩)]
         have hkeep2 : x2.slotOverwritten = x1.slotOverwritten := by simp [x2, nextGateCheckNew]
-        have hmon2 : x1.domainCommitted = true →
-            x2.domainCommitted = true ∧ x2.commitCount = x1.commitCount ∧
-            x2.postCommitRuns = x1.postCommitRuns ∧ ¬(x2.phase = 6 ∧ x2.lastAction = 14) := by
-          intro h; simp [hx1dc] at h
         have hr2 : Reachable M p (enc x2) := .step _ hr1 hstep2
         have hmode2 : rf.mode = 0 ∨ rf.mode = 1 := by omega
         rcases hmode2 with hm0 | hm1
-        · have hx2p : x2.phase = 6 := by simp [x2, nextGateCheckNew, hx1m, hm0]
-          have hx2cf : rf.isConfirm = true → x2.domainCommitted = true → x2.committedDone = true := by
-            intro _ h; simp [x2, nextGateCheckNew, hx1dc] at h
-          obtain ⟨y, ht3, hc3⟩ := converge_from_running (rf := rf) hr2 hmax hx2p hx2cf
-          refine ⟨y, .cons hstep1 hfaith1 hkeep1 hmon1
-              (.cons hstep2 (.gateCheckNew true) hkeep2 hmon2 ht3),
-            hc3.1, hc3.2.1, hc3.2.2.1, hc3.2.2.2.1.trans (hkeep2.trans hkeep1),
-            hc3.2.2.2.2.1, hc3.2.2.2.2.2.1, ?_⟩
-          intro h; simp [hdc] at h
-        · have hb2 := bounds_of_reach hr2
-          have hx2p : x2.phase = 5 := by simp [x2, nextGateCheckNew, hx1m, hm1]
-          have hx2s : x2.slotStatus = 0 := by simp [x2, nextGateCheckNew, hx1m, hm1, hx1s]
+        · obtain ⟨y, ht3, hc3⟩ := converge_from_running (rf := rf) (ro := ro) hr2 hmax hv
+            (by simp [x2, nextGateCheckNew, hx1m, hm0]) (fun _ h => by simp [x2, nextGateCheckNew, hx1dc] at h)
+          exact ⟨y, .cons hstep1 hfaith1 hkeep1 (fun h => by simp [hdc] at h)
+              (.cons hstep2 (.gateCheckNew true) hkeep2 (fun h => by simp [hx1dc] at h) ht3),
+            converged_lift hc3 (hkeep2.trans hkeep1) (fun h => by simp [hdc] at h)
+              (fun _ _ _ => ⟨by simp [x2, nextGateCheckNew, hx1dc],
+                by simp [x2, nextGateCheckNew, x1, nextLookup, hnp],
+                by simp [x2, nextGateCheckNew, hx1m, hm0]⟩)⟩
+        · have hx2s : x2.slotStatus = 0 := by simp [x2, nextGateCheckNew, hx1m, hm1, hx1s]
           have hx2dc : x2.domainCommitted = false := by simp [x2, nextGateCheckNew, hx1dc]
           have hx2np : x2.hasPreparedServiceTx = false := by simp [x2, nextGateCheckNew, x1, nextLookup, hnp]
           let x3 := nextSlotPendingTxCheck x2 false
           have hstep3 : step M p (enc x2) ⟨"slotPendingTxCheck", [boolV false]⟩ = some (enc x3) := by
-            rw [step_slotPendingTxCheck p x2 hb2]
-            rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨hx2p, by simp [hx2dc]⟩)]
-          have hfaith3 : FaithfulEvent rf x2 ⟨"slotPendingTxCheck", [boolV false]⟩ :=
-            .slotPendingTxCheck false (fun _ => hx2s)
+            rw [step_slotPendingTxCheck p x2 (bounds_of_reach hr2),
+              ite_eq_left_of_eq_true _ _ (eq_true ⟨by simp [x2, nextGateCheckNew, hx1m, hm1], by simp [hx2dc]⟩)]
           have hkeep3 : x3.slotOverwritten = x2.slotOverwritten := by
             simp [x3, nextSlotPendingTxCheck, hx2np, hx2s]
-          have hmon3 : x2.domainCommitted = true →
-              x3.domainCommitted = true ∧ x3.commitCount = x2.commitCount ∧
-              x3.postCommitRuns = x2.postCommitRuns ∧ ¬(x3.phase = 6 ∧ x3.lastAction = 14) := by
-            intro h; simp [hx2dc] at h
-          have hr3 : Reachable M p (enc x3) := .step _ hr2 hstep3
-          have hx3p : x3.phase = 6 := by simp [x3, nextSlotPendingTxCheck, hx2np]
-          have hx3cf : rf.isConfirm = true → x3.domainCommitted = true → x3.committedDone = true := by
-            intro _ h; simp [x3, nextSlotPendingTxCheck, hx2np, hx2dc] at h
-          obtain ⟨y, ht4, hc4⟩ := converge_from_running (rf := rf) hr3 hmax hx3p hx3cf
-          refine ⟨y, .cons hstep1 hfaith1 hkeep1 hmon1
-              (.cons hstep2 (.gateCheckNew true) hkeep2 hmon2 (.cons hstep3 hfaith3 hkeep3 hmon3 ht4)),
-            hc4.1, hc4.2.1, hc4.2.2.1, hc4.2.2.2.1.trans (hkeep3.trans (hkeep2.trans hkeep1)),
-            hc4.2.2.2.2.1, hc4.2.2.2.2.2.1, ?_⟩
-          intro h; simp [hdc] at h
-      · -- Subcase 2b: legacyPending active -> lookup passes isConfirm200 = false (not done)
-        obtain ⟨hm_eq, _, _⟩ := hocc (.inr hla)
+          obtain ⟨y, ht4, hc4⟩ := converge_from_running (rf := rf) (ro := ro) (.step _ hr2 hstep3) hmax hv
+            (by simp [x3, nextSlotPendingTxCheck, hx2np]) (fun _ h => by simp [x3, nextSlotPendingTxCheck, hx2np, hx2dc] at h)
+          exact ⟨y, .cons hstep1 hfaith1 hkeep1 (fun h => by simp [hdc] at h)
+              (.cons hstep2 (.gateCheckNew true) hkeep2 (fun h => by simp [hx1dc] at h)
+                (.cons hstep3 (.slotPendingTxCheck false (fun _ => hx2s)) hkeep3 (fun h => by simp [hx2dc] at h) ht4)),
+            converged_lift hc4 (hkeep3.trans (hkeep2.trans hkeep1)) (fun h => by simp [hdc] at h)
+              (fun _ _ _ => ⟨by simp [x3, nextSlotPendingTxCheck, hx2np, hx2dc],
+                by simp [x3, nextSlotPendingTxCheck, hx2np],
+                by simp [x3, nextSlotPendingTxCheck, hx2np]⟩)⟩
+      · obtain ⟨hm_eq, _, _⟩ := hocc (.inr hla)
         have hm0 : x.slotMode = 0 := by
-          have := hb.mode
-          by_cases h1 : x.slotMode = 1
+          have := hb.mode; by_cases h1 : x.slotMode = 1
           · have := P.liveNoLegacy h1; simp [hla] at this
           · omega
         have hrf0 : rf.mode = 0 := hm_eq.symm.trans hm0
@@ -528,47 +606,34 @@ private theorem converge_from_idle {rf : RequestIdentity} {p : Params} {x : RS}
             ⟨"lookup", [enumV rf.mode, boolV true, boolV false, enumV 1,
               boolV true, boolV true, boolV rf.isNew, boolV rf.schemaCurrent,
               boolV false, boolV true]⟩ = some (enc x1) := by
-          rw [step_lookup p x hb]
-          rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨hrfm, by decide, hp0, .inr hm_eq⟩)]
-        have hfaith1 : FaithfulEvent rf x
+          rw [step_lookup p x hb, ite_eq_left_of_eq_true _ _ (eq_true ⟨hrfm, by decide, hp0, .inr hm_eq⟩)]
+        have hfaith1 : FaithfulEvent rf ro x
             ⟨"lookup", [enumV rf.mode, boolV true, boolV false, enumV 1,
               boolV true, boolV true, boolV rf.isNew, boolV rf.schemaCurrent,
               boolV false, boolV true]⟩ :=
           .lookup rf.mode true false 1 true true rf.isNew rf.schemaCurrent false true
             rfl rfl (by simp [hs0]) rfl rfl rfl (by simp [hs0, hla]) (by simp [hs0]) (by simp [hs0])
         have hkeep1 : x1.slotOverwritten = x.slotOverwritten := by simp [x1, nextLookup]
-        have hmon1 : x.domainCommitted = true →
-            x1.domainCommitted = true ∧ x1.commitCount = x.commitCount ∧
-            x1.postCommitRuns = x.postCommitRuns ∧ ¬(x1.phase = 6 ∧ x1.lastAction = 14) := by
-          intro hdc
-          simp [x1, nextLookup, slotHitFn, legacyDoneHitFn, legacyPendingHitFn, hs0, hla, hrf0, hdc]
         have hr1 : Reachable M p (enc x1) := .step _ hr hstep1
-        have hx1p : x1.phase = 1 := by
-          simp [x1, nextLookup, slotHitFn, legacyDoneHitFn, legacyPendingHitFn, hs0, hla, hrf0]
         have hx1np : x1.hasPreparedServiceTx = false := by simp [x1, nextLookup, hnp]
         have hx1ln : (x1.slotIsNew && !x1.slotSchemaCurrent) = false := by
           simpa [x1, nextLookup, slotHitFn, legacyDoneHitFn, legacyPendingHitFn, hs0, hla, hrf0] using hnot_ln
         let x2 := nextPendingTxCheck x1 false
         have hstep2 : step M p (enc x1) ⟨"pendingTxCheck", [boolV false]⟩ = some (enc x2) := by
-          rw [step_pendingTxCheck, ite_eq_left_of_eq_true _ _ (eq_true hx1p)]
-        have hfaith2 : FaithfulEvent rf x1 ⟨"pendingTxCheck", [boolV false]⟩ :=
-          .pendingTxCheck false hx1np.symm
+          rw [step_pendingTxCheck, ite_eq_left_of_eq_true _ _ (eq_true (by simp [x1, nextLookup, slotHitFn, legacyDoneHitFn, legacyPendingHitFn, hs0, hla, hrf0]))]
         have hkeep2 : x2.slotOverwritten = x1.slotOverwritten := by simp [x2, nextPendingTxCheck]
-        have hmon2 : x1.domainCommitted = true →
-            x2.domainCommitted = true ∧ x2.commitCount = x1.commitCount ∧
-            x2.postCommitRuns = x1.postCommitRuns ∧ ¬(x2.phase = 6 ∧ x2.lastAction = 14) := by
-          intro hdc; simp [x2, nextPendingTxCheck, hx1np, hx1ln, hdc]
-        have hr2 : Reachable M p (enc x2) := .step _ hr1 hstep2
-        have hx2p : x2.phase = 2 := by simp [x2, nextPendingTxCheck, hx1np, hx1ln]
-        have hx2cf : rf.isConfirm = true → x2.domainCommitted = true → x2.committedDone = true := by
-          simpa [x2, nextPendingTxCheck, x1, nextLookup] using hcf_dom
-        obtain ⟨y, ht3, hc3⟩ := converge_from_phase2 (rf := rf) hr2 hmax hx2p hx2cf
-        refine ⟨y, .cons hstep1 hfaith1 hkeep1 hmon1 (.cons hstep2 hfaith2 hkeep2 hmon2 ht3),
-          hc3.1, hc3.2.1, hc3.2.2.1, hc3.2.2.2.1.trans (hkeep2.trans hkeep1),
-          hc3.2.2.2.2.1, hc3.2.2.2.2.2.1, ?_⟩
-        intro hdc; exact hc3.2.2.2.2.2.2 (hmon2 (hmon1 hdc).1).1
-    · -- Case 3: slotStatus = pending (1) -> lookup passes isConfirm200 = false (receipts.go:153,161)
-      obtain ⟨hm_eq, _, _⟩ := hocc (.inl (by omega))
+        obtain ⟨y, ht3, hc3⟩ := converge_from_phase2 (rf := rf) (ro := ro) (.step _ hr1 hstep2) hmax hv
+          (by simp [x2, nextPendingTxCheck, hx1np, hx1ln]) (by simpa [x2, nextPendingTxCheck, x1, nextLookup] using hcf_dom)
+        exact ⟨y, .cons hstep1 hfaith1 hkeep1
+            (fun hdc => by simp [x1, nextLookup, slotHitFn, legacyDoneHitFn, legacyPendingHitFn, hs0, hla, hrf0, hdc])
+            (.cons hstep2 (.pendingTxCheck false hx1np.symm) hkeep2
+              (fun hdc => by simp [x2, nextPendingTxCheck, hx1np, hx1ln, hdc]) ht3),
+          converged_lift hc3 (hkeep2.trans hkeep1)
+            (fun hdc => by simp [x2, nextPendingTxCheck, x1, nextLookup, hdc])
+            (fun hd _ _ => ⟨by simp [x2, nextPendingTxCheck, x1, nextLookup, hd],
+              by simp [x2, nextPendingTxCheck, hx1np],
+              by simp [x2, nextPendingTxCheck, x1, nextLookup, hs0]⟩)⟩
+    · obtain ⟨hm_eq, _, _⟩ := hocc (.inl (by omega))
       have hsh : slotHitFn x rf.mode true = true := by simp [slotHitFn, hs1]
       have hsc1 : x.slotSchemaCurrent = true := P.pendingSchemaCurrent hs1
       let x1 := nextLookup x rf.mode true true 0 false true rf.isNew rf.schemaCurrent false true
@@ -576,71 +641,52 @@ private theorem converge_from_idle {rf : RequestIdentity} {p : Params} {x : RS}
           ⟨"lookup", [enumV rf.mode, boolV true, boolV true, enumV 0,
             boolV false, boolV true, boolV rf.isNew, boolV rf.schemaCurrent,
             boolV false, boolV true]⟩ = some (enc x1) := by
-        rw [step_lookup p x hb]
-        rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨hrfm, by decide, hp0, .inr hm_eq⟩)]
-      have hfaith1 : FaithfulEvent rf x
+        rw [step_lookup p x hb, ite_eq_left_of_eq_true _ _ (eq_true ⟨hrfm, by decide, hp0, .inr hm_eq⟩)]
+      have hfaith1 : FaithfulEvent rf ro x
           ⟨"lookup", [enumV rf.mode, boolV true, boolV true, enumV 0,
             boolV false, boolV true, boolV rf.isNew, boolV rf.schemaCurrent,
             boolV false, boolV true]⟩ :=
         .lookup rf.mode true true 0 false true rf.isNew rf.schemaCurrent false true
           rfl rfl (by simp [hs1]) rfl rfl rfl (by simp [hs1]) (by simp [hs1]) (by simp [hs1])
       have hkeep1 : x1.slotOverwritten = x.slotOverwritten := by simp [x1, nextLookup]
-      have hmon1 : x.domainCommitted = true →
-          x1.domainCommitted = true ∧ x1.commitCount = x.commitCount ∧
-          x1.postCommitRuns = x.postCommitRuns ∧ ¬(x1.phase = 6 ∧ x1.lastAction = 14) := by
-        intro hdc; simp [x1, nextLookup, hsh, hs1, hdc]
       have hr1 : Reachable M p (enc x1) := .step _ hr hstep1
-      have hx1p : x1.phase = 1 := by simp [x1, nextLookup, hsh, hs1]
       have hx1np : x1.hasPreparedServiceTx = false := by simp [x1, nextLookup, hnp]
       have hx1sc : x1.slotSchemaCurrent = true := by simp [x1, nextLookup, hsh, hs1, hsc1]
       let x2 := nextPendingTxCheck x1 false
       have hstep2 : step M p (enc x1) ⟨"pendingTxCheck", [boolV false]⟩ = some (enc x2) := by
-        rw [step_pendingTxCheck, ite_eq_left_of_eq_true _ _ (eq_true hx1p)]
-      have hfaith2 : FaithfulEvent rf x1 ⟨"pendingTxCheck", [boolV false]⟩ :=
-        .pendingTxCheck false hx1np.symm
+        rw [step_pendingTxCheck, ite_eq_left_of_eq_true _ _ (eq_true (by simp [x1, nextLookup, hsh, hs1]))]
       have hkeep2 : x2.slotOverwritten = x1.slotOverwritten := by simp [x2, nextPendingTxCheck]
-      have hmon2 : x1.domainCommitted = true →
-          x2.domainCommitted = true ∧ x2.commitCount = x1.commitCount ∧
-          x2.postCommitRuns = x1.postCommitRuns ∧ ¬(x2.phase = 6 ∧ x2.lastAction = 14) := by
-        intro hdc; simp [x2, nextPendingTxCheck, hx1np, hx1sc, hdc]
-      have hr2 : Reachable M p (enc x2) := .step _ hr1 hstep2
-      have hx2p : x2.phase = 2 := by simp [x2, nextPendingTxCheck, hx1np, hx1sc]
-      have hx2cf : rf.isConfirm = true → x2.domainCommitted = true → x2.committedDone = true := by
-        simpa [x2, nextPendingTxCheck, x1, nextLookup] using hcf_dom
-      obtain ⟨y, ht3, hc3⟩ := converge_from_phase2 (rf := rf) hr2 hmax hx2p hx2cf
-      refine ⟨y, .cons hstep1 hfaith1 hkeep1 hmon1 (.cons hstep2 hfaith2 hkeep2 hmon2 ht3),
-        hc3.1, hc3.2.1, hc3.2.2.1, hc3.2.2.2.1.trans (hkeep2.trans hkeep1),
-        hc3.2.2.2.2.1, hc3.2.2.2.2.2.1, ?_⟩
-      intro hdc; exact hc3.2.2.2.2.2.2 (hmon2 (hmon1 hdc).1).1
-    · -- Case 4: slotStatus = done (2) -> replay reads real x.slotIsConfirm200 & x.confirmPublished
-      exact converge_from_done_idle (rf := rf) hr hmax hp0 hs2
+      obtain ⟨y, ht3, hc3⟩ := converge_from_phase2 (rf := rf) (ro := ro) (.step _ hr1 hstep2) hmax hv
+        (by simp [x2, nextPendingTxCheck, hx1np, hx1sc]) (by simpa [x2, nextPendingTxCheck, x1, nextLookup] using hcf_dom)
+      exact ⟨y, .cons hstep1 hfaith1 hkeep1 (fun hdc => by simp [x1, nextLookup, hsh, hs1, hdc])
+          (.cons hstep2 (.pendingTxCheck false hx1np.symm) hkeep2
+            (fun hdc => by simp [x2, nextPendingTxCheck, hx1np, hx1sc, hdc]) ht3),
+        converged_lift hc3 (hkeep2.trans hkeep1)
+          (fun hdc => by simp [x2, nextPendingTxCheck, x1, nextLookup, hdc])
+          (fun hd _ _ => ⟨by simp [x2, nextPendingTxCheck, x1, nextLookup, hd],
+            by simp [x2, nextPendingTxCheck, hx1np],
+            by simp [x2, nextPendingTxCheck, x1, nextLookup, hs1]⟩)⟩
+    · obtain ⟨y, ht, hc, _, _, _⟩ := converge_from_done_idle_exact (rf := rf) (ro := ro) hr hmax hp0 hs2
+      exact ⟨y, ht, hc⟩
 
-/-- Universal stage-faithful crash-replay convergence theorem for BOTH `scoped`
-(including `confirm:` staged requests) and EVERY currently occupying `liveSlot`
-key (initial Key A and subsequent Keys B, C, ...):
-From ANY reachable state `x` (`phase 0..6`) matching `rf : RequestIdentity` and
-excluding unrecoverable legacy schema-0 pending `new` receipts, there exists a
-finite `FaithfulRecoveryTrace rf p x y` reaching `Converged x y` where every
-`Lookup`, `PendingTxCheck`, `InspectApplied`, `StageTxCommit`, `Finish`, and
-`Replay` event matches real persisted disk state at that stage. -/
-theorem crash_replay_converges {rf : RequestIdentity} {p : Params} {x : RS}
-    (hr : Reachable M p (enc x)) (hmax : 1 ≤ p "maxOps")
-    (hmf : StateMatchesIdentity rf x)
+/-- Universal stage-faithful, outcome-bound crash-replay convergence theorem for
+BOTH `scoped` (including `confirm:` staged and revision-conflict paths) and
+EVERY currently occupying `liveSlot` key (Key A, B, C, ...). -/
+theorem crash_replay_converges {rf : RequestIdentity} {ro : RunOutcome}
+    {p : Params} {x : RS} (hr : Reachable M p (enc x)) (hmax : 1 ≤ p "maxOps")
+    (hv : ValidRunOutcome rf ro) (hmf : StateMatchesIdentity rf x)
     (hrecov : RecoverableRequest rf x) :
-    ∃ y, FaithfulRecoveryTrace rf p x y ∧ Converged x y := by
+    ∃ y, FaithfulRecoveryTrace rf ro p x y ∧ ConvergedFor rf ro x y := by
   have hb := bounds_of_reach hr
   have P := props_of_reach hr
   have hph : x.phase = 0 ∨ x.phase = 1 ∨ x.phase = 2 ∨ x.phase = 3 ∨
       x.phase = 4 ∨ x.phase = 5 ∨ x.phase = 6 := by have := hb.phase; omega
   have hcf_dom := hmf.2.2.2.2.2.2
   rcases hph with hp0 | hp1 | hp2 | hp3 | hp4 | hp5 | hp6
-  · exact converge_from_idle hr hmax hp0 hmf hrecov
-  · -- phase = 1 (foundPending): faithful pendingTxCheck uses real x.hasPreparedServiceTx
-    let x1 := nextPendingTxCheck x x.hasPreparedServiceTx
+  · exact converge_from_idle hr hmax hv hp0 hmf hrecov
+  · let x1 := nextPendingTxCheck x x.hasPreparedServiceTx
     have hstep1 : step M p (enc x) ⟨"pendingTxCheck", [boolV x.hasPreparedServiceTx]⟩ = some (enc x1) := by
       rw [step_pendingTxCheck, ite_eq_left_of_eq_true _ _ (eq_true hp1)]
-    have hfaith1 : FaithfulEvent rf x ⟨"pendingTxCheck", [boolV x.hasPreparedServiceTx]⟩ :=
-      .pendingTxCheck x.hasPreparedServiceTx rfl
     have hkeep1 : x1.slotOverwritten = x.slotOverwritten := by simp [x1, nextPendingTxCheck]
     have hmon1 : x.domainCommitted = true →
         x1.domainCommitted = true ∧ x1.commitCount = x.commitCount ∧
@@ -651,125 +697,124 @@ theorem crash_replay_converges {rf : RequestIdentity} {p : Params} {x : RS}
       dsimp [x1, nextPendingTxCheck]; split <;> simp; split <;> simp
     have hr1 : Reachable M p (enc x1) := .step _ hr hstep1
     cases hprp : x.hasPreparedServiceTx
-    · have hback := P.pendingPhaseBacked (.inl hp1)
-      have hnot_ln : (x.slotIsNew && !x.slotSchemaCurrent) = false := by
-        rcases hback with hs1 | hla
+    · have hnot_ln : (x.slotIsNew && !x.slotSchemaCurrent) = false := by
+        rcases P.pendingPhaseBacked (.inl hp1) with hs1 | hla
         · simp [P.pendingSchemaCurrent hs1]
         · obtain ⟨_, hnew, hsc⟩ := hmf.2.2.1 (.inr hla)
-          have hnr := hrecov (.inr hla)
-          rw [hnew, hsc]
+          have hnr := hrecov (.inr hla); rw [hnew, hsc]
           cases hn : rf.isNew <;> cases hs : rf.schemaCurrent <;> simp_all
-      have hx1p : x1.phase = 2 := by simp [x1, nextPendingTxCheck, hprp, hnot_ln]
-      have hx1cf : rf.isConfirm = true → x1.domainCommitted = true → x1.committedDone = true := by
-        simpa [x1, nextPendingTxCheck] using hcf_dom
-      obtain ⟨y, ht2, hc2⟩ := converge_from_phase2 (rf := rf) hr1 hmax hx1p hx1cf
-      refine ⟨y, .cons hstep1 hfaith1 hkeep1 hmon1 ht2,
-        hc2.1, hc2.2.1, hc2.2.2.1, hc2.2.2.2.1.trans hkeep1,
-        hc2.2.2.2.2.1, hc2.2.2.2.2.2.1, ?_⟩
-      intro hdc; exact hc2.2.2.2.2.2.2 (hmon1 hdc).1
+      obtain ⟨y, ht2, hc2⟩ := converge_from_phase2 (rf := rf) (ro := ro) hr1 hmax hv
+        (by simp [x1, nextPendingTxCheck, hprp, hnot_ln]) (by simpa [x1, nextPendingTxCheck] using hcf_dom)
+      exact ⟨y, .cons hstep1 (.pendingTxCheck x.hasPreparedServiceTx rfl) hkeep1 hmon1 ht2,
+        converged_lift hc2 hkeep1 (fun hdc => (hmon1 hdc).1)
+          (fun hd hp hs => ⟨by simp [x1, nextPendingTxCheck, hd],
+            by simp [x1, nextPendingTxCheck, hp], by simp [x1, nextPendingTxCheck, hs]⟩)⟩
     · have hx1p : x1.phase = 0 := by simp [x1, nextPendingTxCheck, hprp]
-      have hx1mf : StateMatchesIdentity rf x1 := by
-        refine ⟨hmf.1, hmf.2.1, ?_, ?_, ?_, ?_, ?_⟩
-        · simpa [x1, nextPendingTxCheck] using hmf.2.2.1
-        · simpa [x1, nextPendingTxCheck] using hmf.2.2.2.1
-        · simpa [x1, nextPendingTxCheck] using hmf.2.2.2.2.1
-        · intro ⟨_, _, hne⟩; exact absurd hx1p hne
-        · simpa [x1, nextPendingTxCheck] using hcf_dom
-      have hx1rec : RecoverableRequest rf x1 := by
-        simpa [RecoverableRequest, x1, nextPendingTxCheck] using hrecov
-      obtain ⟨y, ht2, hc2⟩ := converge_from_idle hr1 hmax hx1p hx1mf hx1rec
-      refine ⟨y, .cons hstep1 hfaith1 hkeep1 hmon1 ht2,
-        hc2.1, hc2.2.1, hc2.2.2.1, hc2.2.2.2.1.trans hkeep1,
-        hc2.2.2.2.2.1, hc2.2.2.2.2.2.1, ?_⟩
-      intro hdc; exact hc2.2.2.2.2.2.2 (hmon1 hdc).1
-  · exact converge_from_phase2 (rf := rf) hr hmax hp2 hcf_dom
-  · -- phase = 3 (needCheckPending): domainCommitted = false; gateCheckPending(true) advances
-    have hdc0 : x.domainCommitted = false := P.needCheckPendingUncommitted hp3
+      have hx1mf := stateMatches_to_idle hmf hx1p (by simp [x1, nextPendingTxCheck])
+        (by simp [x1, nextPendingTxCheck]) (by simp [x1, nextPendingTxCheck])
+        (by simp [x1, nextPendingTxCheck]) (by simp [x1, nextPendingTxCheck])
+        (by simp [x1, nextPendingTxCheck]) (by simp [x1, nextPendingTxCheck])
+        (by simp [x1, nextPendingTxCheck]) (by simp [x1, nextPendingTxCheck])
+      obtain ⟨y, ht2, hc2⟩ := converge_from_idle hr1 hmax hv hx1p hx1mf
+        (by simpa [RecoverableRequest, x1, nextPendingTxCheck] using hrecov)
+      exact ⟨y, .cons hstep1 (.pendingTxCheck x.hasPreparedServiceTx rfl) hkeep1 hmon1 ht2,
+        converged_lift hc2 hkeep1 (fun hdc => (hmon1 hdc).1) (fun _ hp _ => absurd hprp (by simp [hp]))⟩
+  · exact converge_from_phase2 (rf := rf) (ro := ro) hr hmax hv hp2 hcf_dom
+  · have hdc0 : x.domainCommitted = false := P.needCheckPendingUncommitted hp3
     let x1 := nextGateCheckPending x true
     have hstep1 : step M p (enc x) ⟨"gateCheckPending", [boolV true]⟩ = some (enc x1) := by
       rw [step_gateCheckPending p x hb, ite_eq_left_of_eq_true _ _ (eq_true ⟨hp3, by simp [hdc0]⟩)]
     have hkeep1 : x1.slotOverwritten = x.slotOverwritten := by simp [x1, nextGateCheckPending]
-    have hmon1 : x.domainCommitted = true →
-        x1.domainCommitted = true ∧ x1.commitCount = x.commitCount ∧
-        x1.postCommitRuns = x.postCommitRuns ∧ ¬(x1.phase = 6 ∧ x1.lastAction = 14) := by
-      intro h; simp [hdc0] at h
-    have hr1 : Reachable M p (enc x1) := .step _ hr hstep1
-    have hx1p : x1.phase = 6 := by simp [x1, nextGateCheckPending]
-    have hx1cf : rf.isConfirm = true → x1.domainCommitted = true → x1.committedDone = true := by
-      intro _ h; simp [x1, nextGateCheckPending, hdc0] at h
-    obtain ⟨y, ht2, hc2⟩ := converge_from_running (rf := rf) hr1 hmax hx1p hx1cf
-    refine ⟨y, .cons hstep1 (.gateCheckPending true) hkeep1 hmon1 ht2,
-      hc2.1, hc2.2.1, hc2.2.2.1, hc2.2.2.2.1.trans hkeep1,
-      hc2.2.2.2.2.1, hc2.2.2.2.2.2.1, ?_⟩
-    intro h; simp [hdc0] at h
-  · -- phase = 4 (needCheckNew): gateCheckNew(false) returns to idle without touching the slot
-    let x1 := nextGateCheckNew x false
+    obtain ⟨y, ht2, hc2⟩ := converge_from_running (rf := rf) (ro := ro) (.step _ hr hstep1) hmax hv
+      (by simp [x1, nextGateCheckPending]) (fun _ h => by simp [x1, nextGateCheckPending, hdc0] at h)
+    exact ⟨y, .cons hstep1 (.gateCheckPending true) hkeep1 (fun h => by simp [hdc0] at h) ht2,
+      converged_lift hc2 hkeep1 (fun h => by simp [hdc0] at h)
+        (fun hd hp hs => ⟨by simp [x1, nextGateCheckPending, hd],
+          by simp [x1, nextGateCheckPending, hp], by simp [x1, nextGateCheckPending, hs]⟩)⟩
+  · let x1 := nextGateCheckNew x false
     have hstep1 : step M p (enc x) ⟨"gateCheckNew", [boolV false]⟩ = some (enc x1) := by
       rw [step_gateCheckNew p x hb, ite_eq_left_of_eq_true _ _ (eq_true ⟨hp4, by simp⟩)]
     have hkeep1 : x1.slotOverwritten = x.slotOverwritten := by simp [x1, nextGateCheckNew]
-    have hmon1 : x.domainCommitted = true →
-        x1.domainCommitted = true ∧ x1.commitCount = x.commitCount ∧
-        x1.postCommitRuns = x.postCommitRuns ∧ ¬(x1.phase = 6 ∧ x1.lastAction = 14) := by
-      intro hdc; simp [x1, nextGateCheckNew, hdc]
-    have hr1 : Reachable M p (enc x1) := .step _ hr hstep1
     have hx1p : x1.phase = 0 := by simp [x1, nextGateCheckNew]
-    have hx1mf : StateMatchesIdentity rf x1 := by
-      refine ⟨hmf.1, hmf.2.1, ?_, ?_, ?_, ?_, ?_⟩
-      · simpa [x1, nextGateCheckNew] using hmf.2.2.1
-      · simpa [x1, nextGateCheckNew] using hmf.2.2.2.1
-      · simpa [x1, nextGateCheckNew] using hmf.2.2.2.2.1
-      · intro ⟨_, _, hne⟩; exact absurd hx1p hne
-      · simpa [x1, nextGateCheckNew] using hcf_dom
-    have hx1rec : RecoverableRequest rf x1 := by
-      simpa [RecoverableRequest, x1, nextGateCheckNew] using hrecov
-    obtain ⟨y, ht2, hc2⟩ := converge_from_idle hr1 hmax hx1p hx1mf hx1rec
-    refine ⟨y, .cons hstep1 (.gateCheckNew false) hkeep1 hmon1 ht2,
-      hc2.1, hc2.2.1, hc2.2.2.1, hc2.2.2.2.1.trans hkeep1,
-      hc2.2.2.2.2.1, hc2.2.2.2.2.2.1, ?_⟩
-    intro hdc; exact hc2.2.2.2.2.2.2 (hmon1 hdc).1
-  · -- phase = 5 (needSlotTxCheck): slotPendingTxCheck(true) returns to idle without overwriting slot
-    let x1 := nextSlotPendingTxCheck x true
+    have hx1mf := stateMatches_to_idle hmf hx1p (by simp [x1, nextGateCheckNew])
+      (by simp [x1, nextGateCheckNew]) (by simp [x1, nextGateCheckNew])
+      (by simp [x1, nextGateCheckNew]) (by simp [x1, nextGateCheckNew])
+      (by simp [x1, nextGateCheckNew]) (by simp [x1, nextGateCheckNew])
+      (by simp [x1, nextGateCheckNew]) (by simp [x1, nextGateCheckNew])
+    obtain ⟨y, ht2, hc2⟩ := converge_from_idle (.step _ hr hstep1) hmax hv hx1p hx1mf
+      (by simpa [RecoverableRequest, x1, nextGateCheckNew] using hrecov)
+    exact ⟨y, .cons hstep1 (.gateCheckNew false) hkeep1 (fun hdc => by simp [x1, nextGateCheckNew, hdc]) ht2,
+      converged_lift hc2 hkeep1 (fun hdc => by simp [x1, nextGateCheckNew, hdc])
+        (fun hd hp hs => ⟨by simp [x1, nextGateCheckNew, hd],
+          by simp [x1, nextGateCheckNew, hp], by simp [x1, nextGateCheckNew, hs]⟩)⟩
+  · let x1 := nextSlotPendingTxCheck x true
     have hstep1 : step M p (enc x) ⟨"slotPendingTxCheck", [boolV true]⟩ = some (enc x1) := by
       rw [step_slotPendingTxCheck p x hb, ite_eq_left_of_eq_true _ _ (eq_true ⟨hp5, by simp⟩)]
-    have hfaith1 : FaithfulEvent rf x ⟨"slotPendingTxCheck", [boolV true]⟩ :=
-      .slotPendingTxCheck true (fun h => by cases h)
     have hkeep1 : x1.slotOverwritten = x.slotOverwritten := by simp [x1, nextSlotPendingTxCheck]
-    have hmon1 : x.domainCommitted = true →
-        x1.domainCommitted = true ∧ x1.commitCount = x.commitCount ∧
-        x1.postCommitRuns = x.postCommitRuns ∧ ¬(x1.phase = 6 ∧ x1.lastAction = 14) := by
-      intro hdc; simp [x1, nextSlotPendingTxCheck, hdc]
-    have hr1 : Reachable M p (enc x1) := .step _ hr hstep1
     have hx1p : x1.phase = 0 := by simp [x1, nextSlotPendingTxCheck]
-    have hx1mf : StateMatchesIdentity rf x1 := by
-      refine ⟨hmf.1, hmf.2.1, ?_, ?_, ?_, ?_, ?_⟩
-      · simpa [x1, nextSlotPendingTxCheck] using hmf.2.2.1
-      · simpa [x1, nextSlotPendingTxCheck] using hmf.2.2.2.1
-      · simpa [x1, nextSlotPendingTxCheck] using hmf.2.2.2.2.1
-      · intro ⟨_, _, hne⟩; exact absurd hx1p hne
-      · simpa [x1, nextSlotPendingTxCheck] using hcf_dom
-    have hx1rec : RecoverableRequest rf x1 := by
-      simpa [RecoverableRequest, x1, nextSlotPendingTxCheck] using hrecov
-    obtain ⟨y, ht2, hc2⟩ := converge_from_idle hr1 hmax hx1p hx1mf hx1rec
-    refine ⟨y, .cons hstep1 hfaith1 hkeep1 hmon1 ht2,
-      hc2.1, hc2.2.1, hc2.2.2.1, hc2.2.2.2.1.trans hkeep1,
-      hc2.2.2.2.2.1, hc2.2.2.2.2.2.1, ?_⟩
-    intro hdc; exact hc2.2.2.2.2.2.2 (hmon1 hdc).1
-  · exact converge_from_running (rf := rf) hr hmax hp6 hcf_dom
+    have hx1mf := stateMatches_to_idle hmf hx1p (by simp [x1, nextSlotPendingTxCheck])
+      (by simp [x1, nextSlotPendingTxCheck]) (by simp [x1, nextSlotPendingTxCheck])
+      (by simp [x1, nextSlotPendingTxCheck]) (by simp [x1, nextSlotPendingTxCheck])
+      (by simp [x1, nextSlotPendingTxCheck]) (by simp [x1, nextSlotPendingTxCheck])
+      (by simp [x1, nextSlotPendingTxCheck]) (by simp [x1, nextSlotPendingTxCheck])
+    obtain ⟨y, ht2, hc2⟩ := converge_from_idle (.step _ hr hstep1) hmax hv hx1p hx1mf
+      (by simpa [RecoverableRequest, x1, nextSlotPendingTxCheck] using hrecov)
+    exact ⟨y, .cons hstep1 (.slotPendingTxCheck true (fun h => by cases h)) hkeep1
+        (fun hdc => by simp [x1, nextSlotPendingTxCheck, hdc]) ht2,
+      converged_lift hc2 hkeep1 (fun hdc => by simp [x1, nextSlotPendingTxCheck, hdc])
+        (fun hd hp hs => ⟨by simp [x1, nextSlotPendingTxCheck, hd],
+          by simp [x1, nextSlotPendingTxCheck, hp], by simp [x1, nextSlotPendingTxCheck, hs]⟩)⟩
+  · exact converge_from_running (rf := rf) (ro := ro) hr hmax hv hp6 hcf_dom
 
-/-- Conservative terminal theorem for legacy schema-0 pending `new` receipts:
-When a legacy schema-0 `new` intent (`rf.isNew = true`, `rf.schemaCurrent = false`)
-is pending (`slotStatus = 0 ∧ legacyActive = true`) with no prepared service-group
-tx, a faithful same-request retry (`lookup` followed by `pendingTxCheck`)
-deterministically terminates in `idle` with `lastAction = 4` (`refuseLegacyNew`),
-preserving `slotStatus`, `legacyActive`, `domainCommitted`, `commitCount`, and
-`postCommitRuns` without ever running `applied()`, `check()`, or `runDomain`. -/
-theorem legacy_new_pending_conservative_terminal {rf : RequestIdentity} {p : Params} {x : RS}
-    (hr : Reachable M p (enc x))
+/-- Staged-commit convergence theorem for a `confirm:` request that crashed
+after persisting `pending`, for ANY `published : Bool` and ANY `ok < 3`
+(including transient `ok = 2` on an unpublished transaction). -/
+theorem confirm_pending_crash_staged_converges {rf : RequestIdentity} {p : Params} {x : RS}
+    (hr : Reachable M p (enc x)) (hmax : 1 ≤ p "maxOps")
+    (hcf : rf.isConfirm = true) (hmf : StateMatchesIdentity rf x)
+    (hs1 : x.slotStatus = 1)
+    (hdc0 : x.domainCommitted = false) (hnp : x.hasPreparedServiceTx = false)
+    (published : Bool) {ok : Nat} (hok : ok < 3) :
+    ∃ y, FaithfulRecoveryTrace rf (.stagedCommit published ok) p x y ∧
+      ConvergedFor rf (.stagedCommit published ok) x y ∧
+      y.domainCommitted = true ∧ y.commitCount = 1 ∧
+      y.committedDone = true ∧ y.slotIsConfirm200 = true ∧
+      y.confirmPublished = true ∧ y.postCommitRuns = 0 := by
+  have hrec : RecoverableRequest rf x := by
+    intro _ ⟨hnew, _⟩; simp [(hmf.2.1 hcf).2] at hnew
+  obtain ⟨y, ht, hc⟩ := crash_replay_converges (rf := rf) (ro := .stagedCommit published ok)
+    hr hmax hok hmf hrec
+  obtain ⟨hyd, hyc, hycd, hyic⟩ := hc.outcomeExact hdc0 hnp (by omega)
+  have hyic' : y.slotIsConfirm200 = true := hyic.trans hcf
+  exact ⟨y, ht, hc, hyd, hyc, hycd, hyic', hc.confirmPub hyic', hc.zeroPostCommit⟩
+
+/-- Deterministic-conflict convergence theorem for a `confirm:` request that
+crashed after persisting `pending` (e.g. concurrent card update caused stale
+`ExpectedRevision` `apiErr` without staging 200 OK). -/
+theorem confirm_pending_crash_apierr_converges {rf : RequestIdentity} {p : Params} {x : RS}
+    (hr : Reachable M p (enc x)) (hmax : 1 ≤ p "maxOps")
+    (hcf : rf.isConfirm = true) (hmf : StateMatchesIdentity rf x)
+    (hs1 : x.slotStatus = 1)
+    (hdc0 : x.domainCommitted = false) (hnp : x.hasPreparedServiceTx = false) :
+    ∃ y, FaithfulRecoveryTrace rf .apiErrRefusal p x y ∧
+      ConvergedFor rf .apiErrRefusal x y ∧
+      y.domainCommitted = false ∧ y.commitCount = 0 ∧
+      y.slotIsConfirm200 = false ∧ y.postCommitRuns = 0 := by
+  have hrec : RecoverableRequest rf x := by
+    intro _ ⟨hnew, _⟩; simp [(hmf.2.1 hcf).2] at hnew
+  obtain ⟨y, ht, hc⟩ := crash_replay_converges (rf := rf) (ro := .apiErrRefusal)
+    hr hmax trivial hmf hrec
+  obtain ⟨hyd, hyc, hyic⟩ := hc.outcomeExact hdc0 hnp (by omega)
+  exact ⟨y, ht, hc, hyd, hyc, hyic, hc.zeroPostCommit⟩
+
+/-- Conservative terminal theorem for legacy schema-0 pending `new` receipts. -/
+theorem legacy_new_pending_conservative_terminal {rf : RequestIdentity} {ro : RunOutcome}
+    {p : Params} {x : RS} (hr : Reachable M p (enc x))
     (hp0 : x.phase = 0) (hs0 : x.slotStatus = 0) (hla : x.legacyActive = true)
     (hnp : x.hasPreparedServiceTx = false)
     (hmf : StateMatchesIdentity rf x)
     (hnew : rf.isNew = true) (hsch : rf.schemaCurrent = false) :
-    ∃ y, FaithfulRecoveryTrace rf p x y ∧
+    ∃ y, FaithfulRecoveryTrace rf ro p x y ∧
       y.phase = 0 ∧ y.lastAction = 4 ∧
       y.slotStatus = 0 ∧ y.legacyActive = true ∧
       y.domainCommitted = x.domainCommitted ∧
@@ -778,8 +823,7 @@ theorem legacy_new_pending_conservative_terminal {rf : RequestIdentity} {p : Par
   have P := props_of_reach hr
   obtain ⟨hm_eq, _, _⟩ := hmf.2.2.1 (.inr hla)
   have hm0 : x.slotMode = 0 := by
-    have := hb.mode
-    by_cases h1 : x.slotMode = 1
+    have := hb.mode; by_cases h1 : x.slotMode = 1
     · have := P.liveNoLegacy h1; simp [hla] at this
     · omega
   have hrf0 : rf.mode = 0 := hm_eq.symm.trans hm0
@@ -788,42 +832,33 @@ theorem legacy_new_pending_conservative_terminal {rf : RequestIdentity} {p : Par
       ⟨"lookup", [enumV rf.mode, boolV true, boolV false, enumV 1,
         boolV true, boolV true, boolV rf.isNew, boolV rf.schemaCurrent,
         boolV false, boolV true]⟩ = some (enc x1) := by
-    rw [step_lookup p x hb]
-    rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨hmf.1, by decide, hp0, .inr hm_eq⟩)]
-  have hfaith1 : FaithfulEvent rf x
+    rw [step_lookup p x hb, ite_eq_left_of_eq_true _ _ (eq_true ⟨hmf.1, by decide, hp0, .inr hm_eq⟩)]
+  have hfaith1 : FaithfulEvent rf ro x
       ⟨"lookup", [enumV rf.mode, boolV true, boolV false, enumV 1,
         boolV true, boolV true, boolV rf.isNew, boolV rf.schemaCurrent,
         boolV false, boolV true]⟩ :=
     .lookup rf.mode true false 1 true true rf.isNew rf.schemaCurrent false true
       rfl rfl (by simp [hs0]) rfl rfl rfl (by simp [hs0, hla]) (by simp [hs0]) (by simp [hs0])
-  have hkeep1 : x1.slotOverwritten = x.slotOverwritten := by simp [x1, nextLookup]
-  have hmon1 : x.domainCommitted = true →
-      x1.domainCommitted = true ∧ x1.commitCount = x.commitCount ∧
-      x1.postCommitRuns = x.postCommitRuns ∧ ¬(x1.phase = 6 ∧ x1.lastAction = 14) := by
-    intro hdc
-    simp [x1, nextLookup, slotHitFn, legacyDoneHitFn, legacyPendingHitFn, hs0, hla, hrf0, hdc]
-  have hx1p : x1.phase = 1 := by
-    simp [x1, nextLookup, slotHitFn, legacyDoneHitFn, legacyPendingHitFn, hs0, hla, hrf0]
   have hx1np : x1.hasPreparedServiceTx = false := by simp [x1, nextLookup, hnp]
   let y := nextPendingTxCheck x1 false
   have hstep2 : step M p (enc x1) ⟨"pendingTxCheck", [boolV false]⟩ = some (enc y) := by
-    rw [step_pendingTxCheck, ite_eq_left_of_eq_true _ _ (eq_true hx1p)]
-  have hfaith2 : FaithfulEvent rf x1 ⟨"pendingTxCheck", [boolV false]⟩ :=
-    .pendingTxCheck false hx1np.symm
-  have hkeep2 : y.slotOverwritten = x1.slotOverwritten := by simp [y, nextPendingTxCheck]
-  have hmon2 : x1.domainCommitted = true →
-      y.domainCommitted = true ∧ y.commitCount = x1.commitCount ∧
-      y.postCommitRuns = x1.postCommitRuns ∧ ¬(y.phase = 6 ∧ y.lastAction = 14) := by
-    intro hdc
-    have hdc0 : x.domainCommitted = true := by simpa [x1, nextLookup] using hdc
-    simp [y, nextPendingTxCheck, x1, nextLookup, slotHitFn, legacyDoneHitFn, legacyPendingHitFn,
-      hs0, hla, hrf0, hnp, hnew, hsch, hdc0]
-  refine ⟨y, .cons hstep1 hfaith1 hkeep1 hmon1 (.cons hstep2 hfaith2 hkeep2 hmon2 (.refl _)), ?_⟩
+    rw [step_pendingTxCheck, ite_eq_left_of_eq_true _ _ (eq_true (by simp [x1, nextLookup, slotHitFn, legacyDoneHitFn, legacyPendingHitFn, hs0, hla, hrf0]))]
+  refine ⟨y, .cons hstep1 hfaith1 (by simp [x1, nextLookup])
+      (fun hdc => by simp [x1, nextLookup, slotHitFn, legacyDoneHitFn, legacyPendingHitFn, hs0, hla, hrf0, hdc])
+      (.cons hstep2 (.pendingTxCheck false hx1np.symm) (by simp [y, nextPendingTxCheck])
+        (fun hdc => by
+          have hdc0 : x.domainCommitted = true := by simpa [x1, nextLookup] using hdc
+          simp [y, nextPendingTxCheck, x1, nextLookup, slotHitFn, legacyDoneHitFn, legacyPendingHitFn,
+            hs0, hla, hrf0, hnp, hnew, hsch, hdc0])
+        (.refl _)), ?_⟩
   simp [y, nextPendingTxCheck, x1, nextLookup, slotHitFn, legacyDoneHitFn, legacyPendingHitFn,
     hs0, hla, hrf0, hnp, hnew, hsch]
 
 def audited : List Lean.Name := [
+  ``finish_committed_insensitive_to_outKind,
   ``crash_replay_converges,
+  ``confirm_pending_crash_staged_converges,
+  ``confirm_pending_crash_apierr_converges,
   ``legacy_new_pending_conservative_terminal
 ]
 

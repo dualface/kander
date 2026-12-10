@@ -617,3 +617,77 @@ func TestServerReceiptLiveSlotKeyBCrashRetryRefinement(t *testing.T) {
 		t.Fatalf("Key B lost-response replay = %+v", outB3)
 	}
 }
+
+// End-to-end HTTP regression for PMQA-002 (deterministic revision-conflict branch):
+// a confirm request writes pending and crashes before preparing its board tx, a
+// concurrent document edit bumps the card revision, and retrying with the original
+// idempotency key and stale ExpectedRevision persists and replays deterministic
+// CodeRevisionConflict (409) without staging a 200 OK confirm receipt or mutating
+// the card.
+func TestServerReceiptConfirmPendingCrashRevisionConflictReplay(t *testing.T) {
+	s, h := openTest(t, t.TempDir(), nil)
+	t.Cleanup(func() { h.Close(); _ = s.Close() })
+	p, card := prepareRequestCard(t, h.URL)
+	proj, err := s.project(p.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const key = "confirm-pending-crash-stale-rev"
+	op := confirmOperation + card.TaskID
+	req := struct {
+		Input api.Confirm
+		Actor string
+	}{api.Confirm{ExpectedRevision: card.Revision, ConfirmedBy: "Alice"}, "Alice"}
+	rel := scopedReceiptPath(op, key, "")
+	if err := writeJSON(proj.root, rel, receipt{
+		Schema:    receiptSchema,
+		Key:       key,
+		Operation: op,
+		Digest:    requestDigest(op, req),
+		Status:    receiptPending,
+		CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Concurrent request bumps the card revision before the crashed confirm retries.
+	bumped, err := p.PutDocument(t.Context(), "concurrent-note-edit", card.TaskID, api.Document{
+		Path: "notes.md", Text: "concurrent update\n", ExpectedRevision: card.Revision,
+	}, nil)
+	if err != nil || bumped.Revision != card.Revision+1 {
+		t.Fatalf("concurrent update = (rev=%d, err=%v), want rev=%d", bumped.Revision, err, card.Revision+1)
+	}
+	cursor := proj.events.cursor()
+
+	// Retry original confirm with original key and stale ExpectedRevision.
+	first := postRecoveryConfirmation(t, s, p.ID(), key, card)
+	var firstErr api.Error
+	if first.Code != http.StatusConflict || json.Unmarshal(first.Body.Bytes(), &firstErr) != nil || firstErr.Code != api.CodeRevisionConflict {
+		t.Fatalf("first stale retry = HTTP %d (%q), want 409 %s", first.Code, first.Body.String(), api.CodeRevisionConflict)
+	}
+	var saved receipt
+	found, err := readJSON(proj.root, rel, &saved)
+	if err != nil || !found || saved.Status != receiptDone || saved.HTTP != http.StatusConflict {
+		t.Fatalf("persisted receipt = (found=%v, status=%q, http=%d, err=%v), want done/409", found, saved.Status, saved.HTTP, err)
+	}
+	if isConfirm200Receipt(saved) {
+		t.Fatalf("deterministic 409 confirm receipt must not be treated as confirm 200 OK")
+	}
+
+	// Subsequent same-key retry replays the exact stored 409 receipt body without mutating the card.
+	second := postRecoveryConfirmation(t, s, p.ID(), key, card)
+	var secondErr api.Error
+	if second.Code != http.StatusConflict || second.Body.String() != string(saved.Body)+"\n" ||
+		json.Unmarshal(second.Body.Bytes(), &secondErr) != nil || secondErr != firstErr {
+		t.Fatalf("replayed stale retry = HTTP %d (%q), want stored receipt %q (%+v)",
+			second.Code, second.Body.String(), string(saved.Body)+"\n", firstErr)
+	}
+	shown, err := p.Show(t.Context(), card.TaskID)
+	if err != nil || shown.State != "backlog" || shown.Revision != bumped.Revision {
+		t.Fatalf("card after conflict replay = (state=%q, rev=%d, err=%v), want backlog rev=%d", shown.State, shown.Revision, err, bumped.Revision)
+	}
+	if got := proj.events.read(t.Context(), cursor, 0); got.Reset || len(got.Events) != 0 {
+		t.Fatalf("deterministic conflict replay emitted unexpected event: %+v", got)
+	}
+}
