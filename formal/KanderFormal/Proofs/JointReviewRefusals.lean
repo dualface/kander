@@ -459,7 +459,8 @@ private theorem pending_dispatch_blocks_accept_step_of
     (memberID : Nat) (dpAcc : Dispatch.Dp)
     (hPend : Dispatch.Pend (execs.dispatch memberID))
     (hAccPh : dpAcc.ph = 3)
-    (hBad : (execs.dispatchFacts memberID).recordMatches = false ∨
+    (hBad : (execs.dispatch memberID).kd ≠ 0 ∨
+      (execs.dispatchFacts memberID).recordMatches = false ∨
       (execs.dispatchFacts memberID).dispatchCycle ≠ cycle memberID ∨
       (execs.dispatchFacts memberID).beforeDeadline = false) :
     ¬ JointStep (.rework p rs later active origs copies chain source cycle execs rows pending)
@@ -481,7 +482,7 @@ private theorem pending_dispatch_blocks_accept_step_of
     have hAt := congrFun (congrArg ReworkExecState.dispatch hExecs) memberID
     simp only [updateDp, ↓reduceIte] at hAt
     exact hDiffDp hAt.symm
-  | prepareFixDispatch id' _ _ _ _ _ _ dpPrep _ _ prepOK =>
+  | prepareFixDispatch id' _ _ _ _ _ _ _ dpPrep _ _ _ _ _ prepOK =>
     cases hS
     injection hT with _ _ _ _ _ _ _ _ _ hExecs _ _
     have hAt := congrFun (congrArg ReworkExecState.dispatch hExecs) memberID
@@ -497,7 +498,7 @@ private theorem pending_dispatch_blocks_accept_step_of
           omega
     · simp only [hId, ↓reduceIte] at hAt
       exact hDiffDp hAt.symm
-  | acceptFixDispatch id' params ar ae dpAcc' accOK =>
+  | acceptFixDispatch id' params ar ae dpAcc' kindFix accOK =>
     cases hS
     injection hT with _ _ _ _ _ _ _ _ _ hExecs _ _
     have hAt := congrFun (congrArg ReworkExecState.dispatch hExecs) memberID
@@ -507,7 +508,8 @@ private theorem pending_dispatch_blocks_accept_step_of
       rw [Dispatch.step_accept] at accOK
       split at accOK
       · rename_i hCond
-        rcases hBad with hRec | hCyc | hExp
+        rcases hBad with hNonFix | hRec | hCyc | hExp
+        · exact hNonFix kindFix
         · rw [hRec] at hCond; exact Bool.false_ne_true hCond.2.2.2.1
         · have hC := hCond.2.2.2.2.1
           rw [decide_eq_true_iff] at hC
@@ -541,7 +543,7 @@ theorem expired_pending_dispatch_blocks_accept_step
       (.rework p rs later active origs copies chain source cycle
         {execs with dispatch := updateDp execs.dispatch memberID dpAcc} rows pending) :=
   pending_dispatch_blocks_accept_step_of p rs later active origs copies chain source cycle execs
-    rows pending memberID dpAcc hPend hAccPh (Or.inr (Or.inr hExpired))
+    rows pending memberID dpAcc hPend hAccPh (Or.inr (Or.inr (Or.inr hExpired)))
 
 /-- Direct `¬ JointStep` refusal: an unaccepted dispatch (`Dispatch.Pend`, i.e.
 `ph = 1` or `ph = 2`) prepared for a different review cycle cannot transition to
@@ -559,7 +561,7 @@ theorem wrong_cycle_pending_dispatch_blocks_accept_step
       (.rework p rs later active origs copies chain source cycle
         {execs with dispatch := updateDp execs.dispatch memberID dpAcc} rows pending) :=
   pending_dispatch_blocks_accept_step_of p rs later active origs copies chain source cycle execs
-    rows pending memberID dpAcc hPend hAccPh (Or.inr (Or.inl hWrongCycle))
+    rows pending memberID dpAcc hPend hAccPh (Or.inr (Or.inr (Or.inl hWrongCycle)))
 
 /-- Direct `¬ JointStep` refusal: an unaccepted dispatch (`Dispatch.Pend`, i.e.
 `ph = 1` or `ph = 2`) whose persisted dispatch record does not match the card
@@ -577,7 +579,25 @@ theorem mismatched_record_pending_dispatch_blocks_accept_step
       (.rework p rs later active origs copies chain source cycle
         {execs with dispatch := updateDp execs.dispatch memberID dpAcc} rows pending) :=
   pending_dispatch_blocks_accept_step_of p rs later active origs copies chain source cycle execs
-    rows pending memberID dpAcc hPend hAccPh (Or.inl hBadRec)
+    rows pending memberID dpAcc hPend hAccPh (Or.inr (Or.inl hBadRec))
+
+/-- Direct `¬ JointStep` refusal: an unaccepted non-fix dispatch (`kd ≠ 0`, i.e.
+`sync` or `wrap-up`) cannot transition to an accepted phase (`ph = 3`) through
+`JointStep.acceptFixDispatch`, even when its record, cycle, and deadline match. -/
+theorem nonfix_pending_dispatch_blocks_accept_step
+    (p : Plan) (rs : List Slot) (later : List Action) (active : ReviewAdvanceRounds.Batch)
+    (origs : Nat → Option (String × String)) (copies : Copies) (chain : List ReviewConclusion.Node)
+    (source : SealWindow) (cycle : Nat → String) (execs : ReworkExecState)
+    (rows : List SourceRow) (pending : List CycleChange)
+    (memberID : Nat) (dpAcc : Dispatch.Dp)
+    (hPend : Dispatch.Pend (execs.dispatch memberID))
+    (hAccPh : dpAcc.ph = 3)
+    (hNonFix : (execs.dispatch memberID).kd ≠ 0) :
+    ¬ JointStep (.rework p rs later active origs copies chain source cycle execs rows pending)
+      (.rework p rs later active origs copies chain source cycle
+        {execs with dispatch := updateDp execs.dispatch memberID dpAcc} rows pending) :=
+  pending_dispatch_blocks_accept_step_of p rs later active origs copies chain source cycle execs
+    rows pending memberID dpAcc hPend hAccPh (Or.inl hNonFix)
 
 
 def audited := [
@@ -591,6 +611,7 @@ def audited := [
   ``wrong_predecessor_followup_refused, ``changed_commit_cannot_claim_paged_upload,
   ``changed_expected_target_cannot_claim_paged_upload, ``changed_edges_cannot_claim_paged_upload,
   ``prepared_dispatch_blocks_submit_step, ``expired_pending_dispatch_blocks_accept_step,
-  ``wrong_cycle_pending_dispatch_blocks_accept_step, ``mismatched_record_pending_dispatch_blocks_accept_step]
+  ``wrong_cycle_pending_dispatch_blocks_accept_step, ``mismatched_record_pending_dispatch_blocks_accept_step,
+  ``nonfix_pending_dispatch_blocks_accept_step]
 
 end KanderFormal.Proofs.JointReviewRefusals

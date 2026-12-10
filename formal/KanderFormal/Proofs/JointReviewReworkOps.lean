@@ -79,26 +79,27 @@ theorem wrong_dispatch_auth_refuses_exec (params : Params) (dp : Dispatch.Dp) (a
 
 /-- Card dispatch availability for a post-advance fix submission: either the card
 is unbound or in a terminal dispatch phase with room to prepare and accept a fresh
-fix round, it holds a valid unexpired `prepared` (`ph = 1`) dispatch in the
-member's current cycle that can be accepted directly without re-preparing, or it
-already holds an accepted (`ph = 3`) dispatch whose persisted record matches. -/
+fix round, it holds a valid unexpired `prepared` (`ph = 1`, `kd = 0`) fix dispatch
+in the member's current cycle that can be accepted directly without re-preparing,
+or it already holds an accepted (`ph = 3`, `kd = 0`) fix dispatch whose persisted
+record matches. -/
 def FixDispatchAvailable (params : Params) (dp : Dispatch.Dp)
     (facts : DispatchAcceptFacts) (memberCycle : String) (col : Nat) : Prop :=
   (col < 2 ∧ (dp.bound = false ∨ Dispatch.Term dp) ∧
     dp.round + 1 ≤ params "maxRound" ∧ (if dp.bound = true then dp.epoch + 1 else 1) ≤ params "maxEpoch") ∨
-  (dp.bound = true ∧ dp.ph = 1 ∧ 0 < dp.round ∧ 0 < dp.epoch ∧
+  (dp.bound = true ∧ dp.ph = 1 ∧ dp.kd = 0 ∧ 0 < dp.round ∧ 0 < dp.epoch ∧
     dp.round ≤ params "maxRound" ∧ dp.epoch ≤ params "maxEpoch" ∧
     facts.recordMatches = true ∧ facts.dispatchCycle = memberCycle ∧ facts.beforeDeadline = true) ∨
-  (dp.bound = true ∧ dp.ph = 3 ∧ 0 < dp.round ∧ 0 < dp.epoch ∧
+  (dp.bound = true ∧ dp.ph = 3 ∧ dp.kd = 0 ∧ 0 < dp.round ∧ 0 < dp.epoch ∧
     dp.round ≤ params "maxRound" ∧ dp.epoch ≤ params "maxEpoch" ∧
     facts.recordMatches = true)
 
 /-- Derive an author-write-authorized `Dispatch.Dp` state, acceptance facts, and
 `(authRound, authEpoch)` through the production `Machines.Dispatch` kernel:
 `prepare(fix) → accept → exec` on an unbound/terminal card, direct `accept → exec`
-on an existing unexpired `prepared` (`ph = 1`) dispatch (preserving `(dp.round,
-dp.epoch)` without re-preparing), or direct `exec` on an existing accepted
-(`ph = 3`) dispatch. -/
+on an existing unexpired `prepared` (`ph = 1`, `kd = 0`) fix dispatch (preserving
+`(dp.round, dp.epoch)` without re-preparing), or direct `exec` on an existing
+accepted (`ph = 3`, `kd = 0`) fix dispatch. -/
 theorem derive_fix_dispatch_auth (params : Params) (dp : Dispatch.Dp)
     (facts : DispatchAcceptFacts) (memberCycle : String) (col : Nat)
     (hAvail : FixDispatchAvailable params dp facts memberCycle col) :
@@ -108,6 +109,7 @@ theorem derive_fix_dispatch_auth (params : Params) (dp : Dispatch.Dp)
         ⟨"exec", [natV ar, natV ae, boolV facts'.recordMatches, boolV facts'.beforeDeadline, boolV true]⟩ =
         some (Dispatch.enc dpAcc) ∧
       ((∃ dpPrep,
+          dpPrep.kd = 0 ∧
           facts' = ⟨true, memberCycle, true⟩ ∧
           step Dispatch.M params (Dispatch.enc dp) ⟨"prepare", [enumV 0, enumV col, boolV true, boolV true]⟩ =
             some (Dispatch.enc dpPrep) ∧
@@ -115,14 +117,14 @@ theorem derive_fix_dispatch_auth (params : Params) (dp : Dispatch.Dp)
             ⟨"accept", [natV ar, natV ae, boolV facts'.recordMatches,
               boolV (decide (facts'.dispatchCycle = memberCycle)), boolV facts'.beforeDeadline]⟩ =
             some (Dispatch.enc dpAcc)) ∨
-       (facts' = facts ∧ ar = dp.round ∧ ae = dp.epoch ∧
+       (dp.kd = 0 ∧ facts' = facts ∧ ar = dp.round ∧ ae = dp.epoch ∧
           dpAcc = {dp with ph := 3, racc := true} ∧
           step Dispatch.M params (Dispatch.enc dp)
             ⟨"accept", [natV ar, natV ae, boolV facts.recordMatches,
               boolV (decide (facts.dispatchCycle = memberCycle)), boolV facts.beforeDeadline]⟩ =
             some (Dispatch.enc dpAcc)) ∨
        (facts' = facts ∧ dpAcc = dp ∧ ar = dp.round ∧ ae = dp.epoch)) := by
-  rcases hAvail with ⟨hCol, hFree, hRmR, hRmE⟩ | ⟨hB, hPh, hR, hE, hRmR, hRmE, hRec, hCyc, hBef⟩ | ⟨hB, hPh, hR, hE, hRmR, hRmE, hRec⟩
+  rcases hAvail with ⟨hCol, hFree, hRmR, hRmE⟩ | ⟨hB, hPh, hKd, hR, hE, hRmR, hRmE, hRec, hCyc, hBef⟩ | ⟨hB, hPh, hKd, hR, hE, hRmR, hRmE, hRec⟩
   · let ar := dp.round + 1
     let ae := if dp.bound = true then dp.epoch + 1 else 1
     let dpPrep : Dispatch.Dp := ⟨ar, ae, true, 1, 0, false, false, false, false, false⟩
@@ -151,7 +153,7 @@ theorem derive_fix_dispatch_auth (params : Params) (dp : Dispatch.Dp)
         some (Dispatch.enc dpAcc) := by
       rw [Dispatch.step_exec, ite_eq_left_iff]
       intro h; exact absurd ⟨hRmR, hRmE, Or.inr ⟨⟨rfl, by omega, hAePos, rfl, rfl⟩, rfl, Or.inl rfl, Or.inr (Or.inr rfl), Or.inr rfl⟩⟩ h
-    exact ⟨dpAcc, facts', ar, ae, Or.inr (Or.inr ⟨rfl, rfl, by dsimp [dpAcc, dpPrep, ar]; omega, by dsimp [dpAcc, dpPrep]; omega, hRmR, hRmE, rfl⟩), hExec, Or.inl ⟨dpPrep, rfl, hPrep, hAcc⟩⟩
+    exact ⟨dpAcc, facts', ar, ae, Or.inr (Or.inr ⟨rfl, rfl, rfl, by dsimp [dpAcc, dpPrep, ar]; omega, by dsimp [dpAcc, dpPrep]; omega, hRmR, hRmE, rfl⟩), hExec, Or.inl ⟨dpPrep, rfl, rfl, hPrep, hAcc⟩⟩
   · let dpAcc : Dispatch.Dp := {dp with ph := 3, racc := true}
     have hPend : Dispatch.Pend dp := Or.inl hPh
     have hAcc : step Dispatch.M params (Dispatch.enc dp)
@@ -172,18 +174,18 @@ theorem derive_fix_dispatch_auth (params : Params) (dp : Dispatch.Dp)
         some (Dispatch.enc dpAcc) := by
       rw [Dispatch.step_exec, ite_eq_left_iff]
       intro h; exact absurd ⟨hRmR, hRmE, Or.inr ⟨⟨hB, by omega, by omega, rfl, rfl⟩, hRec, Or.inl rfl, Or.inr (Or.inr rfl), Or.inr rfl⟩⟩ h
-    exact ⟨dpAcc, facts, dp.round, dp.epoch, Or.inr (Or.inr ⟨hB, rfl, hR, hE, hRmR, hRmE, hRec⟩), hExec, Or.inr (Or.inl ⟨rfl, rfl, rfl, rfl, hAcc⟩)⟩
+    exact ⟨dpAcc, facts, dp.round, dp.epoch, Or.inr (Or.inr ⟨hB, rfl, hKd, hR, hE, hRmR, hRmE, hRec⟩), hExec, Or.inr (Or.inl ⟨hKd, rfl, rfl, rfl, rfl, hAcc⟩)⟩
   · have hExec : step Dispatch.M params (Dispatch.enc dp)
         ⟨"exec", [natV dp.round, natV dp.epoch, boolV facts.recordMatches, boolV facts.beforeDeadline, boolV true]⟩ =
         some (Dispatch.enc dp) := by
       rw [Dispatch.step_exec, ite_eq_left_iff]
       intro h; exact absurd ⟨hRmR, hRmE, Or.inr ⟨⟨hB, by omega, by omega, rfl, rfl⟩, hRec, Or.inl hPh, Or.inr (Or.inr hPh), Or.inr hPh⟩⟩ h
-    exact ⟨dp, facts, dp.round, dp.epoch, Or.inr (Or.inr ⟨hB, hPh, hR, hE, hRmR, hRmE, hRec⟩), hExec, Or.inr (Or.inr ⟨rfl, rfl, rfl, rfl⟩)⟩
+    exact ⟨dp, facts, dp.round, dp.epoch, Or.inr (Or.inr ⟨hB, hPh, hKd, hR, hE, hRmR, hRmE, hRec⟩), hExec, Or.inr (Or.inr ⟨rfl, rfl, rfl, rfl⟩)⟩
 
-/-- On an unexpired `prepared` (`ph = 1`) fix dispatch in the member's current
-cycle, `JointStep` accepts the existing round directly (preserving `(dp.round,
-dp.epoch)` and `dispatchFacts` without calling `prepareFixDispatch`) and then
-submits the author disposition. -/
+/-- On an unexpired `prepared` (`ph = 1`, `kd = 0`) fix dispatch in the member's
+current cycle, `JointStep` accepts the existing round directly (preserving
+`(dp.round, dp.epoch)` and `dispatchFacts` without calling `prepareFixDispatch`)
+and then submits the author disposition. -/
 theorem prepared_submitFix_accepts_same_round
     (p : Plan) (rs : List Slot) (later : List Action) (active : ReviewAdvanceRounds.Batch)
     (origs : Nat → Option (String × String)) (copies : Copies) (chain : List ReviewConclusion.Node)
@@ -191,6 +193,7 @@ theorem prepared_submitFix_accepts_same_round
     (pending : List CycleChange) (w : ReviewReworkProgress.Run → ReviewReworkProgress.Window)
     (r : ReviewReworkProgress.Run) (k : ReviewReworkProgress.Pair) (params : Params)
     (hBound : (execs.dispatch k.task).bound = true) (hPrep : (execs.dispatch k.task).ph = 1)
+    (hFix : (execs.dispatch k.task).kd = 0)
     (hRPos : 0 < (execs.dispatch k.task).round) (hEPos : 0 < (execs.dispatch k.task).epoch)
     (hRRm : (execs.dispatch k.task).round ≤ params "maxRound")
     (hERm : (execs.dispatch k.task).epoch ≤ params "maxEpoch")
@@ -237,7 +240,7 @@ theorem prepared_submitFix_accepts_same_round
   have hRoomW : ReviewAdvanceEvidence.revisionWritable (active.board.revision (ReviewReworkProgress.makeFix (w r) r (ledger active.board r.id) k).pair.task) = true := by
     simp only [ReviewReworkProgress.makeFix]
     rw [ReviewAdvanceEvidence.revision_writable _ (by omega)]; exact decide_eq_true (by omega)
-  refine ⟨.acceptFixDispatch k.task params (execs.dispatch k.task).round (execs.dispatch k.task).epoch dpAcc hAcc, ?_⟩
+  refine ⟨.acceptFixDispatch k.task params (execs.dispatch k.task).round (execs.dispatch k.task).epoch dpAcc hFix hAcc, ?_⟩
   refine .submitDisposition w r member _ params (execs.dispatch k.task).round (execs.dispatch k.task).epoch ?_ hRoomW
     (ReviewReworkProgress.submit_fresh assigned ready)
   simpa [ReviewReworkProgress.makeFix, updateDp] using hExec
@@ -314,6 +317,7 @@ inductive OpsAdmissible (post : JointState → Prop) : List ReworkOp → JointSt
   | acceptFixDispatch
       (bound : (execs.dispatch memberID).bound = true)
       (prep : (execs.dispatch memberID).ph = 1)
+      (kindFix : (execs.dispatch memberID).kd = 0)
       (roundPos : 0 < (execs.dispatch memberID).round)
       (epochPos : 0 < (execs.dispatch memberID).epoch)
       (roundRoom : (execs.dispatch memberID).round ≤ params "maxRound")
@@ -400,6 +404,7 @@ private theorem acceptFix_step_of_facts
     (pending : List CycleChange) (memberID : Nat) (params : Params)
     (bound : (execs.dispatch memberID).bound = true)
     (prep : (execs.dispatch memberID).ph = 1)
+    (kindFix : (execs.dispatch memberID).kd = 0)
     (roundPos : 0 < (execs.dispatch memberID).round)
     (epochPos : 0 < (execs.dispatch memberID).epoch)
     (roundRoom : (execs.dispatch memberID).round ≤ params "maxRound")
@@ -430,7 +435,7 @@ private theorem acceptFix_step_of_facts
     split
     · simp
     · exact absurd hCond ‹_›
-  exact .acceptFixDispatch memberID params (execs.dispatch memberID).round (execs.dispatch memberID).epoch _ hAcc
+  exact .acceptFixDispatch memberID params (execs.dispatch memberID).round (execs.dispatch memberID).epoch _ kindFix hAcc
 
 private theorem advance_step_of_facts
     (ok : Nat → ReviewReworkProgress.Pair → ReviewReworkProgress.Record → Bool)
@@ -518,14 +523,14 @@ private theorem submitFix_path_of_facts
     refine .submitDisposition w r member _ params ar ae ?_ hRoomW (ReviewReworkProgress.submit_fresh assigned ready)
     simpa [execsAfter, ReviewReworkProgress.makeFix, updateDp, updateDispatchFacts] using hExec
   refine ⟨dpAcc, facts', hAvailAcc, ?_⟩
-  rcases hVia with ⟨dpPrep, hFactsEq, hPrep, hAcc⟩ | ⟨hFactsEq, _, _, _, hAcc⟩ | ⟨hFactsEq, hEqDp, _, _⟩
+  rcases hVia with ⟨dpPrep, hKdPrep, hFactsEq, hPrep, hAcc⟩ | ⟨hKdDp, hFactsEq, _, _, _, hAcc⟩ | ⟨hFactsEq, hEqDp, _, _⟩
   · let execsPrep : ReworkExecState :=
       {execs with
         dispatch := updateDp execs.dispatch k.task dpPrep
         dispatchFacts := updateDispatchFacts execs.dispatchFacts k.task ⟨true, cycle k.task, true⟩}
     have hStepPrep : JointStep (.rework p rs later active origs copies chain source cycle execs rows pending)
         (.rework p rs later active origs copies chain source cycle execsPrep rows pending) :=
-      .prepareFixDispatch k.task r active.head runNode params col true dpPrep origMatch eligible hPrep
+      .prepareFixDispatch k.task r k active.head runNode params col true dpPrep member assigned rfl origMatch eligible hPrep
     have hStepAcc : JointStep
         (.rework p rs later active origs copies chain source cycle execsPrep rows pending)
         (.rework p rs later active origs copies chain source cycle execsAfter rows pending) := by
@@ -535,6 +540,7 @@ private theorem submitFix_path_of_facts
         funext x; by_cases hx : x = k.task <;> simp [updateDp, hx]
       rw [← hEqExecs]
       exact .acceptFixDispatch k.task params ar ae dpAcc
+        (by simpa [execsPrep, updateDp] using hKdPrep)
         (by simpa [execsPrep, updateDp, updateDispatchFacts, hFactsEq] using hAcc)
     exact .cons hStepPrep (.cons hStepAcc (.cons hSub (.nil _)))
   · have hEqFacts : updateDispatchFacts execs.dispatchFacts k.task facts' = execs.dispatchFacts := by
@@ -544,7 +550,7 @@ private theorem submitFix_path_of_facts
     have hStepAcc : JointStep (.rework p rs later active origs copies chain source cycle execs rows pending)
         (.rework p rs later active origs copies chain source cycle execsAfter rows pending) := by
       rw [← hEqExecs]
-      exact .acceptFixDispatch k.task params ar ae dpAcc hAcc
+      exact .acceptFixDispatch k.task params ar ae dpAcc hKdDp hAcc
     exact .cons hStepAcc (.cons hSub (.nil _))
   · have hSameExecs : execsAfter = execs := by
       cases execs
@@ -574,10 +580,10 @@ theorem build_rework_suffix {post : JointState → Prop} {ops : List ReworkOp} {
   | refresh listed included hasPub sameMember matchesExec matchesGen matchesRev _ ih =>
     obtain ⟨sF, tailPath, hPost⟩ := ih
     exact ⟨sF, .cons (.refreshReworkMemberRevision _ _ _ listed included hasPub sameMember matchesExec matchesGen matchesRev) tailPath, hPost⟩
-  | acceptFixDispatch bound prep roundPos epochPos roundRoom epochRoom recMatch cycleMatch fresh _ ih =>
+  | acceptFixDispatch bound prep kindFix roundPos epochPos roundRoom epochRoom recMatch cycleMatch fresh _ ih =>
     obtain ⟨sF, tailPath, hPost⟩ := ih
     exact ⟨sF, .cons (acceptFix_step_of_facts _ _ _ _ _ _ _ _ _ _ _ _ _ _
-      bound prep roundPos epochPos roundRoom epochRoom recMatch cycleMatch fresh) tailPath, hPost⟩
+      bound prep kindFix roundPos epochPos roundRoom epochRoom recMatch cycleMatch fresh) tailPath, hPost⟩
   | submitFix runNode params col origMatch eligible avail member assigned ready room _ ih =>
     obtain ⟨dpAcc, facts', hAvailAcc, prefPath⟩ := submitFix_path_of_facts _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
       runNode params col origMatch eligible avail member assigned ready room
@@ -716,13 +722,5 @@ theorem rework_ops_can_finish
         hHist hInp p hCnt hPos hSlots hRep hDebts hSeal rowsF pages o header actor hHdr hEff hRost
         hVers hWith hStand (by simpa [hGoals] using live) hPub hFroz hOrd
       exact ⟨term, pSuff.append (.cons sFinish pSched), by simpa [hGoals] using out⟩
-
-def audited := [
-  ``stale_base_refuses_fix_dispatch, ``superseded_run_refuses_fix_dispatch,
-  ``wrong_dispatch_auth_refuses_exec, ``derive_fix_dispatch_auth,
-  ``prepared_dispatch_blocks_submit_step, ``expired_pending_dispatch_blocks_accept_step,
-  ``wrong_cycle_pending_dispatch_blocks_accept_step, ``mismatched_record_pending_dispatch_blocks_accept_step,
-  ``prepared_submitFix_accepts_same_round,
-  ``build_rework_suffix, ``rework_ops_can_finish]
 
 end KanderFormal.Proofs.JointReviewReworkOps

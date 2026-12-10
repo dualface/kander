@@ -1,15 +1,16 @@
 import KanderFormal.Proofs.JointReviewReworkOps
 
 /-! Multi-cut HTTP two-round rework instantiation and shared cross-round
-`prepared` fix-dispatch triple proof (refusal before acceptance, explicit 1-step
+`prepared` fix-dispatch triple proof (derived from `JointStep.prepareFixDispatch`
+on target `B` and `(rShared, k1)`: refusal before acceptance, explicit 1-step
 acceptance + continuation to delivery, and non-vacuous expiry refusal) on the
 unified `JointStep` transition relation. -/
-namespace KanderFormal.Proofs.JointReviewHttpCuts
+namespace KanderFormal.Proofs.JointReviewReworkOps
 
 open KanderFormal WorkflowProgress ReviewedDelivery ReviewBatchClosure ReviewBatchDispositions
 open ReviewAdvanceRounds ReviewCopyProgress ReviewConclusion
 open ReviewBatchSchedule (Slot Action order)
-open JointReviewProgress JointReviewRefusals JointReviewReclaim JointReviewReworkOps
+open JointReviewProgress JointReviewRefusals JointReviewReclaim
 
 private theorem recordOriginals_preserves (origs : Nat → Option (String × String))
     (pubs : List (ReviewReworkProgress.Run × ReviewConclusion.Node)) (id : Nat) (v : String × String)
@@ -97,6 +98,9 @@ theorem http_two_round_rework_all_cuts_can_finish
     (hSharedOrig1 : recordOriginals origs pub1 rShared.id = some (shared.id, shared.commit))
     (hRec1 : ReviewReworkProgress.latest (ledger active.board rShared.id) k1 = some rec1)
     (hRec1Conf : rec1.status = .confirmed)
+    (hM1Free : (execs.dispatch m1).bound = false ∨ Dispatch.Term (execs.dispatch m1))
+    (hM1RmR : (execs.dispatch m1).round + 1 ≤ dpParams "maxRound")
+    (hM1RmE : (if (execs.dispatch m1).bound = true then (execs.dispatch m1).epoch + 1 else 1) ≤ dpParams "maxEpoch")
     (cardRoom : ∀ task, active.board.revision task + writeBudget task active.runs [c1] + priorFixes.length +
       writeBudget task (nextAssign :: (c1.published ++ active.runs)) [c2] < 2^64)
     (priorFixValid : ∀ pk ∈ priorFixes, pk.1 ∈ c1.published ++ active.runs ∧ pk.2 ∈ pk.1.assigned ∧
@@ -187,42 +191,46 @@ theorem http_two_round_rework_all_cuts_can_finish
         (c1.published ++ active.runs) (observedBoard active.board c1) t1 →
       let b1 := nextBatch active c1 slot t1
       let b1' := {b1 with board := applyFixes wFix b1.board priorFixes, runs := nextAssign :: b1.runs}
+      let sB1 : JointState :=
+        .rework p rs later b1 origs1 copies (shared :: olderNodes) source cycle execs rows []
+      let dpP : Dispatch.Dp :=
+        ⟨(execs.dispatch m1).round + 1,
+          if (execs.dispatch m1).bound = true then (execs.dispatch m1).epoch + 1 else 1,
+          true, 1, 0, false, false, false, false, false⟩
+      let prepExecs : ReworkExecState :=
+        {execs with
+          dispatch := updateDp execs.dispatch m1 dpP
+          dispatchFacts := updateDispatchFacts execs.dispatchFacts m1 ⟨true, cycle m1, true⟩}
+      let sPrep : JointState :=
+        .rework p rs later b1 origs1 copies (shared :: olderNodes) source cycle prepExecs rows []
+      let dpPAcc : Dispatch.Dp := {dpP with ph := 3, racc := true}
+      let sAcc : JointState :=
+        .rework p rs later b1 origs1 copies (shared :: olderNodes) source cycle
+          {prepExecs with dispatch := updateDp prepExecs.dispatch m1 dpPAcc} rows []
+      let expExecs : ReworkExecState :=
+        {prepExecs with
+          dispatchFacts := updateDispatchFacts prepExecs.dispatchFacts m1
+            {prepExecs.dispatchFacts m1 with beforeDeadline := false}}
+      let sExpired : JointState :=
+        .rework p rs later b1 origs1 copies (shared :: olderNodes) source cycle expExecs rows []
+      let sExpiredAcc : JointState :=
+        .rework p rs later b1 origs1 copies (shared :: olderNodes) source cycle
+          {expExecs with dispatch := updateDp expExecs.dispatch m1 dpPAcc} rows []
       ReviewReworkProgress.latest (ledger b1.board rShared.id) k1 = some rec1 ∧
-      (∃ t, Path JointStep (.rework p rs later b1 origs1 copies (shared :: olderNodes) source cycle execs rows []) t ∧ outcomes t = some (rows.map SourceRow.goal)) ∧
-      (∀ (dpP : Dispatch.Dp),
-        dpP.bound = true → dpP.ph = 1 → 0 < dpP.round → 0 < dpP.epoch →
-        dpP.round ≤ dpParams "maxRound" → dpP.epoch ≤ dpParams "maxEpoch" →
-        let prepExecs : ReworkExecState :=
-          {execs with
-            dispatch := updateDp execs.dispatch m1 dpP
-            dispatchFacts := updateDispatchFacts execs.dispatchFacts m1 ⟨true, cycle m1, true⟩}
-        let sPrep : JointState :=
-          .rework p rs later b1 origs1 copies (shared :: olderNodes) source cycle prepExecs rows []
-        let dpPAcc : Dispatch.Dp := {dpP with ph := 3, racc := true}
-        let sAcc : JointState :=
-          .rework p rs later b1 origs1 copies (shared :: olderNodes) source cycle
-            {prepExecs with dispatch := updateDp prepExecs.dispatch m1 dpPAcc} rows []
-        let expExecs : ReworkExecState :=
-          {prepExecs with
-            dispatchFacts := updateDispatchFacts prepExecs.dispatchFacts m1
-              {prepExecs.dispatchFacts m1 with beforeDeadline := false}}
-        let sExpired : JointState :=
-          .rework p rs later b1 origs1 copies (shared :: olderNodes) source cycle expExecs rows []
-        let sExpiredAcc : JointState :=
-          .rework p rs later b1 origs1 copies (shared :: olderNodes) source cycle
-            {expExecs with dispatch := updateDp expExecs.dispatch m1 dpPAcc} rows []
-        (∀ e, ¬ JointStep sPrep (.schedule p rs (Action.close e :: later) source cycle prepExecs.publishedDelivery rows)) ∧
-        (∀ orig1 : ReviewReworkProgress.Record, orig1.pair = k1 →
-          ¬ JointStep sPrep (.rework p rs later {b1 with board := store b1.board rShared.id (ReviewReworkProgress.write (ledger b1.board rShared.id) orig1)}
-            origs1 copies (shared :: olderNodes) source cycle prepExecs rows [])) ∧
-        JointStep sPrep sAcc ∧
-        (∃ t, Path JointStep sAcc t ∧ outcomes t = some (rows.map SourceRow.goal)) ∧
-        (∃ t, Path JointStep sPrep t ∧ outcomes t = some (rows.map SourceRow.goal)) ∧
-        JointStep sPrep sExpired ∧
-        ¬ JointStep sExpired sExpiredAcc ∧
-        (∀ dpAcc : Dispatch.Dp, dpAcc.ph = 3 →
-          ¬ JointStep sExpired (.rework p rs later b1 origs1 copies (shared :: olderNodes) source cycle
-            {expExecs with dispatch := updateDp expExecs.dispatch m1 dpAcc} rows []))) ∧
+      (∃ t, Path JointStep sB1 t ∧ outcomes t = some (rows.map SourceRow.goal)) ∧
+      (∀ col1 : Nat, col1 < 2 → JointStep sB1 sPrep) ∧
+      (∀ e, ¬ JointStep sPrep (.schedule p rs (Action.close e :: later) source cycle prepExecs.publishedDelivery rows)) ∧
+      (∀ orig1 : ReviewReworkProgress.Record, orig1.pair = k1 →
+        ¬ JointStep sPrep (.rework p rs later {b1 with board := store b1.board rShared.id (ReviewReworkProgress.write (ledger b1.board rShared.id) orig1)}
+          origs1 copies (shared :: olderNodes) source cycle prepExecs rows [])) ∧
+      JointStep sPrep sAcc ∧
+      (∃ t, Path JointStep sAcc t ∧ outcomes t = some (rows.map SourceRow.goal)) ∧
+      (∃ t, Path JointStep sPrep t ∧ outcomes t = some (rows.map SourceRow.goal)) ∧
+      JointStep sPrep sExpired ∧
+      ¬ JointStep sExpired sExpiredAcc ∧
+      (∀ dpAcc : Dispatch.Dp, dpAcc.ph = 3 →
+        ¬ JointStep sExpired (.rework p rs later b1 origs1 copies (shared :: olderNodes) source cycle
+          {expExecs with dispatch := updateDp expExecs.dispatch m1 dpAcc} rows [])) ∧
       (∀ nextTable : ReviewCopyProgress.Table,
         (∀ id ∈ nextRun.taskIDs, completeCopy (ReviewRun.enc (nextTable id)) = true) →
         let copies1 := saveCopies copies nextAssign.id nextTable
@@ -461,17 +469,11 @@ theorem http_two_round_rework_all_cuts_can_finish
     hSharedInPrior,
     rework_ops_can_finish _ ops0 mkEntry basis pages o header actor live hAdm0,
     fun t1 hProd1 => by
-      have hLatestB1 : ReviewReworkProgress.latest (ledger (nextBatch active c1 slot t1).board rShared.id) k1 = some rec1 :=
-        hProd1.2.2.2.1 rShared.id k1 rec1 (by simpa [observedBoard, ledger, ReviewReworkProgress.latest] using hRec1) rfl
-      refine ⟨hLatestB1,
-        rework_ops_can_finish _ ops1 mkEntry basis pages o header actor live (mkAdm1 t1 hProd1),
-        fun dpP hB hP hRPos hEPos hRRm hERm => ?_,
-        fun nextTable hNextSettled =>
-          ⟨by simpa [JointReviewProgress.goals, hReclGoals] using rework_ops_can_finish _ ops3 mkEntry basis pages o header actor
-                (by simpa [JointReviewProgress.goals, hReclGoals] using live) (mkAdm3 execs.dispatch execs.dispatchFacts t1 hProd1 nextTable hNextSettled),
-           by simpa [JointReviewProgress.goals, hPubGoals] using rework_ops_can_finish _ ops4 mkEntry basis pages o header actor
-                (by simpa [JointReviewProgress.goals, hPubGoals] using live) (mkAdm4 execs.dispatch execs.dispatchFacts t1 hProd1 nextTable hNextSettled)⟩⟩
       let b1 := nextBatch active c1 slot t1
+      let dpP : Dispatch.Dp :=
+        ⟨(execs.dispatch m1).round + 1,
+          if (execs.dispatch m1).bound = true then (execs.dispatch m1).epoch + 1 else 1,
+          true, 1, 0, false, false, false, false, false⟩
       let prepExecs : ReworkExecState :=
         {execs with
           dispatch := updateDp execs.dispatch m1 dpP
@@ -481,12 +483,42 @@ theorem http_two_round_rework_all_cuts_can_finish
         {prepExecs with
           dispatchFacts := updateDispatchFacts prepExecs.dispatchFacts m1
             {prepExecs.dispatchFacts m1 with beforeDeadline := false}}
-      have hPendP : Dispatch.Pend (prepExecs.dispatch m1) := Or.inl (by simp [prepExecs, updateDp, hP])
+      have hLatestB1 : ReviewReworkProgress.latest (ledger b1.board rShared.id) k1 = some rec1 :=
+        hProd1.2.2.2.1 rShared.id k1 rec1 (by simpa [observedBoard, ledger, ReviewReworkProgress.latest] using hRec1) rfl
+      have hRPos : 0 < dpP.round := by dsimp [dpP]; omega
+      have hEPos : 0 < dpP.epoch := by dsimp [dpP]; split <;> omega
+      have hRRm : dpP.round ≤ dpParams "maxRound" := hM1RmR
+      have hERm : dpP.epoch ≤ dpParams "maxEpoch" := hM1RmE
+      have hSharedNamed : shared.id ≠ "" := by cases chainValid <;> assumption
+      have hSharedUnref := ReviewConclusion.tip_unreferenced chainValid
+      have hSharedElig : fixDispatchEligible b1.head (shared :: olderNodes) c1.change.target shared = true := by
+        change fixDispatchEligible c1.change.target (shared :: olderNodes) c1.change.target shared = true
+        simp only [fixDispatchEligible, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true, List.all_eq_true]
+        refine ⟨⟨trivial, ⟨shared, List.mem_cons_self .., by simp⟩⟩, ?_⟩
+        intro n hn
+        simp only [bne_iff_ne, ne_eq]
+        intro hPrevEq
+        have hRef : ReviewConclusion.referenced (shared :: olderNodes) shared.id = true := by
+          apply List.any_eq_true.mpr
+          exact ⟨n, hn, by simp [hPrevEq, hSharedNamed]⟩
+        rw [hSharedUnref] at hRef
+        cases hRef
+      have hStepPrep : ∀ col1 : Nat, col1 < 2 →
+          JointStep (.rework p rs later b1 origs1 copies (shared :: olderNodes) source cycle execs rows [])
+            (.rework p rs later b1 origs1 copies (shared :: olderNodes) source cycle prepExecs rows []) := by
+        intro col1 hCol1
+        have hPrep : step Dispatch.M dpParams (Dispatch.enc (execs.dispatch m1))
+            ⟨"prepare", [enumV 0, enumV col1, boolV true, boolV true]⟩ = some (Dispatch.enc dpP) := by
+          rw [Dispatch.step_prepare, ite_eq_left_iff]
+          intro h; exact absurd ⟨by omega, by omega, by omega, rfl, hM1Free, rfl, hM1RmR, hM1RmE⟩ h
+        exact .prepareFixDispatch m1 rShared k1 c1.change.target shared dpParams col1 true dpP
+          (by simpa [b1, nextBatch] using hSharedRun) hK1Assigned hK1Task hSharedOrig1 hSharedElig hPrep
+      have hPendP : Dispatch.Pend (prepExecs.dispatch m1) := Or.inl (by simp [prepExecs, updateDp, dpP])
       have hStepAcc : JointStep
           (.rework p rs later b1 origs1 copies (shared :: olderNodes) source cycle prepExecs rows [])
           (.rework p rs later b1 origs1 copies (shared :: olderNodes) source cycle
             {prepExecs with dispatch := updateDp prepExecs.dispatch m1 dpPAcc} rows []) := by
-        refine .acceptFixDispatch m1 dpParams dpP.round dpP.epoch dpPAcc ?_
+        refine .acceptFixDispatch m1 dpParams dpP.round dpP.epoch dpPAcc (by simp [prepExecs, updateDp, dpP]) ?_
         rw [Dispatch.step_accept]
         have hCond : dpP.round ≤ dpParams "maxRound" ∧ dpP.epoch ≤ dpParams "maxEpoch" ∧
             Dispatch.Fenced (prepExecs.dispatch m1) dpP.round dpP.epoch ∧
@@ -494,7 +526,7 @@ theorem http_two_round_rework_all_cuts_can_finish
             decide ((prepExecs.dispatchFacts m1).dispatchCycle = cycle m1) = true ∧
             ((prepExecs.dispatch m1).ph = 3 ∨ (prepExecs.dispatch m1).ph = 4 ∨
               Dispatch.Pend (prepExecs.dispatch m1) ∧ (prepExecs.dispatchFacts m1).beforeDeadline = true) :=
-          ⟨hRRm, hERm, ⟨by simp [prepExecs, updateDp, hB], by omega, by omega, by simp [prepExecs, updateDp], by simp [prepExecs, updateDp]⟩,
+          ⟨hRRm, hERm, ⟨by simp [prepExecs, updateDp, dpP], by omega, by omega, by simp [prepExecs, updateDp], by simp [prepExecs, updateDp]⟩,
             by simp [prepExecs, updateDispatchFacts], by simp [prepExecs, updateDispatchFacts],
             Or.inr (Or.inr ⟨hPendP, by simp [prepExecs, updateDispatchFacts]⟩)⟩
         split
@@ -514,7 +546,8 @@ theorem http_two_round_rework_all_cuts_can_finish
         refine ⟨rn, col, hO, hEl, ?_⟩
         by_cases hEq : pk.2.task = m1
         · subst hEq
-          exact Or.inr (Or.inr ⟨by simp [updateDp, dpPAcc, hB], by simp [updateDp, dpPAcc],
+          exact Or.inr (Or.inr ⟨by simp [updateDp, dpPAcc, dpP], by simp [updateDp, dpPAcc],
+            by simp [updateDp, dpPAcc, dpP],
             by simp [updateDp, dpPAcc, hRPos], by simp [updateDp, dpPAcc, hEPos],
             by simp [updateDp, dpPAcc, hRRm], by simp [updateDp, dpPAcc, hERm],
             by simp [prepExecs, updateDispatchFacts]⟩)
@@ -522,7 +555,8 @@ theorem http_two_round_rework_all_cuts_can_finish
       have hAdmPrep : OpsAdmissible post (.acceptFixDispatch m1 dpParams :: ops1)
           (.rework p rs later b1 origs1 copies (shared :: olderNodes) source cycle prepExecs rows []) :=
         OpsAdmissible.acceptFixDispatch
-          (by simp [prepExecs, updateDp, hB]) (by simp [prepExecs, updateDp, hP])
+          (by simp [prepExecs, updateDp, dpP]) (by simp [prepExecs, updateDp, dpP])
+          (by simp [prepExecs, updateDp, dpP])
           (by simp [prepExecs, updateDp, hRPos]) (by simp [prepExecs, updateDp, hEPos])
           (by simp [prepExecs, updateDp, hRRm]) (by simp [prepExecs, updateDp, hERm])
           (by simp [prepExecs, updateDispatchFacts]) (by simp [prepExecs, updateDispatchFacts])
@@ -537,23 +571,37 @@ theorem http_two_round_rework_all_cuts_can_finish
               {expExecs with dispatch := updateDp expExecs.dispatch m1 dpAcc} rows []) :=
         fun dpAcc hPh3 => expired_pending_dispatch_blocks_accept_step p rs later b1 origs1 copies
           (shared :: olderNodes) source cycle expExecs rows [] m1 dpAcc
-          (Or.inl (by simp [expExecs, prepExecs, updateDp, hP])) hPh3
+          (Or.inl (by simp [expExecs, prepExecs, updateDp, dpP])) hPh3
           (by simp [expExecs, updateDispatchFacts])
-      exact ⟨fun e => confirmed_or_unverifiable_cannot_finish_rework p rs e later b1 origs1 copies
+      exact ⟨hLatestB1,
+        rework_ops_can_finish _ ops1 mkEntry basis pages o header actor live (mkAdm1 t1 hProd1),
+        hStepPrep,
+        fun e => confirmed_or_unverifiable_cannot_finish_rework p rs e later b1 origs1 copies
           (shared :: olderNodes) source cycle prepExecs rows rShared (by simpa [b1, nextBatch] using hSharedRun)
           k1 hK1Assigned rec1 hLatestB1 (Or.inl hRec1Conf),
         fun orig1 hPair => prepared_dispatch_blocks_submit_step p rs later b1 origs1 copies
           (shared :: olderNodes) source cycle prepExecs rows [] rShared orig1
-          (by simp [prepExecs, updateDp, hPair, hK1Task, hB])
-          (by simp [prepExecs, updateDp, hPair, hK1Task, hP]),
+          (by simp [prepExecs, updateDp, dpP, hPair, hK1Task])
+          (by simp [prepExecs, updateDp, dpP, hPair, hK1Task]),
         hStepAcc,
         rework_ops_can_finish _ ops1 mkEntry basis pages o header actor live hAdmAcc,
         rework_ops_can_finish _ (.acceptFixDispatch m1 dpParams :: ops1) mkEntry basis pages o header actor live hAdmPrep,
         hStepExp,
         hExpBlocks dpPAcc rfl,
-        hExpBlocks⟩⟩
+        hExpBlocks,
+        fun nextTable hNextSettled =>
+          ⟨by simpa [JointReviewProgress.goals, hReclGoals] using rework_ops_can_finish _ ops3 mkEntry basis pages o header actor
+                (by simpa [JointReviewProgress.goals, hReclGoals] using live) (mkAdm3 execs.dispatch execs.dispatchFacts t1 hProd1 nextTable hNextSettled),
+           by simpa [JointReviewProgress.goals, hPubGoals] using rework_ops_can_finish _ ops4 mkEntry basis pages o header actor
+                (by simpa [JointReviewProgress.goals, hPubGoals] using live) (mkAdm4 execs.dispatch execs.dispatchFacts t1 hProd1 nextTable hNextSettled)⟩⟩⟩
 
 def audited := [
+  ``stale_base_refuses_fix_dispatch, ``superseded_run_refuses_fix_dispatch,
+  ``wrong_dispatch_auth_refuses_exec, ``derive_fix_dispatch_auth,
+  ``prepared_dispatch_blocks_submit_step, ``expired_pending_dispatch_blocks_accept_step,
+  ``wrong_cycle_pending_dispatch_blocks_accept_step, ``mismatched_record_pending_dispatch_blocks_accept_step,
+  ``nonfix_pending_dispatch_blocks_accept_step, ``prepared_submitFix_accepts_same_round,
+  ``build_rework_suffix, ``rework_ops_can_finish,
   ``http_two_round_rework_all_cuts_can_finish]
 
-end KanderFormal.Proofs.JointReviewHttpCuts
+end KanderFormal.Proofs.JointReviewReworkOps

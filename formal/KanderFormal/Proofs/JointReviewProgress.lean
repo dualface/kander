@@ -278,9 +278,12 @@ inductive JointStep : JointState → JointState → Prop
       (ok : Publications taskIDs obs copies orderRuns finalCopies) :
       JointStep (.rework plan completed later active origs copies chain source cycle execs rows pending)
                 (.rework plan completed later active origs finalCopies chain source cycle execs rows pending)
-  | prepareFixDispatch (memberID : Nat) (r : ReviewReworkProgress.Run) (baseCommit : String)
-      (runNode : ReviewConclusion.Node) (params : Params) (col : Nat) (beforeDeadline : Bool)
-      (dpPrep : Dispatch.Dp)
+  | prepareFixDispatch (memberID : Nat) (r : ReviewReworkProgress.Run) (k : ReviewReworkProgress.Pair)
+      (baseCommit : String) (runNode : ReviewConclusion.Node) (params : Params) (col : Nat)
+      (beforeDeadline : Bool) (dpPrep : Dispatch.Dp)
+      (member : r ∈ active.runs)
+      (assigned : k ∈ r.assigned)
+      (sameTask : k.task = memberID)
       (origMatch : origs r.id = some (runNode.id, runNode.commit))
       (eligible : fixDispatchEligible active.head chain baseCommit runNode = true)
       (prepOK : step Dispatch.M params (Dispatch.enc (execs.dispatch memberID))
@@ -300,6 +303,7 @@ inductive JointStep : JointState → JointState → Prop
                     dispatchFacts := updateDispatchFacts execs.dispatchFacts memberID
                       {execs.dispatchFacts memberID with beforeDeadline := false}} rows pending)
   | acceptFixDispatch (memberID : Nat) (params : Params) (ar ae : Nat) (dpAcc : Dispatch.Dp)
+      (kindFix : (execs.dispatch memberID).kd = 0)
       (accOK : step Dispatch.M params (Dispatch.enc (execs.dispatch memberID))
         ⟨"accept", [natV ar, natV ae,
           boolV (execs.dispatchFacts memberID).recordMatches,

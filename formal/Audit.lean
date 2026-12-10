@@ -24,7 +24,6 @@ def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
     KanderFormal.Proofs.JointReviewProgress.audited ++
     KanderFormal.Proofs.JointReviewRefusals.audited ++
     KanderFormal.Proofs.JointReviewReworkOps.audited ++
-    KanderFormal.Proofs.JointReviewHttpCuts.audited ++
     KanderFormal.Proofs.JointReviewReclaim.audited ++
     KanderFormal.Proofs.IssueProviderSafety.audited ++
     KanderFormal.Proofs.IssueProviderProgress.audited ++
