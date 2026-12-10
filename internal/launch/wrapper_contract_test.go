@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -738,5 +740,138 @@ func TestChatAndTriageInvokeDiscoveredSnapshotAndScanWithoutCardMarker(t *testin
 	}
 	if _, err := os.Stat(filepath.Join(root, "tmux.log.pane-setopt")); !os.IsNotExist(err) {
 		t.Fatalf("triage launch must not set card pane session marker: %v", err)
+	}
+}
+
+func TestRemoteStartDeferredAllocateRecoveryAtBothInterruptPoints(t *testing.T) {
+	skipOnWindows(t)
+	for _, tc := range []struct {
+		name            string
+		allocationState string
+		sessionValue    string
+	}{
+		{"during-allocate", remote.AllocationPending, "allocplug"},
+		{"after-allocate-before-launch", remote.AllocationReady, "allocplug chat-allocated-01"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, head := integrationGit(t)
+			lifecycleGit(t, source, "branch", "v2", head)
+			bare := filepath.Join(t.TempDir(), "common.git")
+			lifecycleGit(t, source, "clone", "--bare", source, bare)
+			cfg, session, task, _, _ := remoteLifecycleFixture(t, "deferred-recover-"+tc.name, bare)
+
+			defDir := t.TempDir()
+			scriptsDir := filepath.Join(defDir, "scripts")
+			if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			helperBin := buildCrossPlatformHelper(t, scriptsDir, "alloc-rec-helper", wrapperContractHelperSrc)
+			relHelper := "scripts/" + filepath.Base(helperBin)
+			rawDef, err := json.Marshal(map[string]any{
+				"schema_version": config.AgentSchemaVersion,
+				"name":           "allocplug",
+				"path":           "{def_dir}/" + relHelper,
+				"args":           map[string]any{"start": []string{"--session", "{session}"}, "resume": []string{"--resume", "{session}"}},
+				"session": map[string]any{
+					"mode": "allocated",
+					"allocate": map[string]any{
+						"command": []string{"{def_dir}/" + relHelper, "alloc"},
+						"output":  map[string]any{"source": "stdout", "parse": "last_line"},
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(defDir, "allocplug.json"), rawDef, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			previousDirs := config.AgentDefinitionDirs
+			config.AgentDefinitionDirs = func() []config.AgentDefinitionDir {
+				return []config.AgentDefinitionDir{{Source: config.AgentSourceGlobal, Root: defDir, Path: defDir}}
+			}
+			config.ReloadAgentDefinitions()
+			t.Cleanup(func() {
+				config.AgentDefinitionDirs = previousDirs
+				config.ReloadAgentDefinitions()
+			})
+
+			reportFile := filepath.Join(t.TempDir(), "alloc-should-not-run.json")
+			t.Setenv("TEST_HELPER_MODE", "allocate")
+			t.Setenv("TEST_REPORT_FILE", reportFile)
+
+			// Seed the exact journal + claimed server state left by an interrupted
+			// deferred post-claim allocation before launchAgent sent any command.
+			input := remoteLaunchInput{Agent: "allocplug", Launcher: "tmux", TaskID: task.TaskID}
+			journal, fresh, err := session.BeginActionGated("task-launch", launchReceiptInput{task.TaskID, input}, false, nil)
+			if err != nil || !fresh {
+				t.Fatalf("BeginActionGated: fresh=%v err=%v", fresh, err)
+			}
+			claimReq := api.ClaimRequest{
+				ClientID:         session.Client.ClientID(),
+				ExecutionID:      journal.Value.ExecutionID,
+				Owner:            "allocplug",
+				ExpectedRevision: task.Revision,
+				Start:            &api.StartInput{Session: "allocplug", Window: ""},
+				PolicyRevision:   session.PolicyRevision(),
+				BranchMode:       session.BranchMode(),
+			}
+			claimKey := client.NewKey()
+			journal.Value.ClaimKey = claimKey
+			journal.Value.ClaimInput = &claimReq
+			journal.Value.TaskID = task.TaskID
+			journal.Value.Phase = "claim-pending"
+			journal.Value.AgentCommand = remote.AgentCommandPending
+			journal.Value.AllocationState = tc.allocationState
+			journal.Value.Session = tc.sessionValue
+			if err := journal.Save(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := session.Project.Claim(t.Context(), claimKey, task.TaskID, claimReq); err != nil {
+				t.Fatalf("seed claim: %v", err)
+			}
+
+			// Verify journalDeferredAgentSession anti-replay semantics directly.
+			def := config.AgentFor("allocplug")
+			checkLaunch := sessionLaunch{
+				AgentName:  "allocplug",
+				AgentDef:   def,
+				CWD:        t.TempDir(),
+				Program:    &process.AgentProgram{Path: helperBin},
+				Definition: &def.Session,
+			}
+			if tc.allocationState == remote.AllocationPending {
+				if _, err := journalDeferredAgentSession(journal, checkLaunch, cfg); err == nil {
+					t.Fatal("journalDeferredAgentSession must refuse blind replay while allocating")
+				}
+			} else {
+				reused, err := journalDeferredAgentSession(journal, checkLaunch, cfg)
+				if err != nil || reused.Render() != tc.sessionValue {
+					t.Fatalf("journalDeferredAgentSession reuse = %+v, %v; want %q", reused, err, tc.sessionValue)
+				}
+			}
+			journal.Close()
+
+			// Retrying StartRemote must recover and roll back the claim to todo
+			// without re-running the external allocator or leaving the card stuck.
+			_, err = StartRemote("allocplug", "tmux", task.TaskID)
+			if err == nil || err.Error() != launchError("remote.launch_no_executor_reconciled", journal.Path).Error() {
+				t.Fatalf("StartRemote recovery err = %v, want launch_no_executor_reconciled", err)
+			}
+			if _, statErr := os.Stat(reportFile); !os.IsNotExist(statErr) {
+				t.Fatalf("allocator helper must not have been re-run during recovery: %v", statErr)
+			}
+			current, err := session.Project.Show(t.Context(), task.TaskID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if current.State != "todo" {
+				t.Fatalf("card state after recovery = %q, want todo", current.State)
+			}
+			creds, err := remote.Credentials(session.Home)
+			if err != nil || len(creds) != 0 {
+				t.Fatalf("credentials after rollback = %+v, err = %v", creds, err)
+			}
+		})
 	}
 }

@@ -45,7 +45,7 @@ func recoverRemoteLaunch(ctx context.Context, service *remote.Session, journal *
 	if err := service.SaveCredential(credential); err != nil {
 		return err
 	}
-	if value.Phase == "claim-pending" {
+	if value.Phase == "claim-pending" && (value.AgentCommand == "" || value.AgentCommand == remote.AgentCommandPending) {
 		if err := abandonUnlaunchedGeneration(ctx, service, credential, value.Takeover, journal, ""); err != nil {
 			return err
 		}
@@ -162,5 +162,48 @@ func journalAgentSession(journal *remote.ActionJournal, l sessionLaunch, cfg *co
 		return session, err
 	}
 	journal.Value.Session, journal.Value.Phase = session.Render(), "session-ready"
+	return session, journal.Save()
+}
+
+// journalDeferredAgentSession runs post-claim session allocation once the final
+// launch directory (generation worktree) exists. It persists progress in
+// AllocationState without overwriting Phase ("claim-pending"), so an interrupt
+// before launchAgent sends the command still proves no executor started and
+// rolls back the claim while preventing blind replay of the external allocator.
+func journalDeferredAgentSession(journal *remote.ActionJournal, l sessionLaunch, cfg *config.Config) (AgentSession, error) {
+	agent := l.agentName()
+	if journal == nil {
+		return newAgentSessionWithContext(l, cfg)
+	}
+	if journal.Value.AllocationState == remote.AllocationReady {
+		name, reference, _ := strings.Cut(journal.Value.Session, " ")
+		if name != agent || reference != "" && !config.ValidSessionReference(reference) {
+			return AgentSession{}, launchError("remote.launch_reconciliation_required", journal.Path)
+		}
+		return AgentSession{Agent: name, Reference: reference}, nil
+	}
+	if journal.Value.AllocationState == remote.AllocationPending {
+		return AgentSession{}, launchError("remote.launch_reconciliation_required", journal.Path)
+	}
+	provider, err := sessionProviderOf(cfg, agent)
+	if err != nil {
+		return AgentSession{}, err
+	}
+	def := config.AgentFor(agent)
+	l.AgentName = agent
+	l.AgentDef = def
+	l.Definition = &def.Session
+	if err := requireSessionAllocator(provider, l); err != nil {
+		return AgentSession{}, err
+	}
+	journal.Value.AllocationState = remote.AllocationPending
+	if err := journal.Save(); err != nil {
+		return AgentSession{}, err
+	}
+	session, err := newAgentSessionWithContext(l, cfg)
+	if err != nil {
+		return session, err
+	}
+	journal.Value.Session, journal.Value.AllocationState = session.Render(), remote.AllocationReady
 	return session, journal.Save()
 }

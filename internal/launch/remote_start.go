@@ -546,7 +546,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		if workspaceErr == nil {
 			launchFacts.CWD, launchFacts.Budget = launchDir, plan.launchTimeout
 			if deferAllocate {
-				agentSession, workspaceErr = journalAgentSession(journal, launchFacts, cfg)
+				agentSession, workspaceErr = journalDeferredAgentSession(journal, launchFacts, cfg)
 				if workspaceErr == nil {
 					credential.Session = agentSession.Render()
 					workspaceErr = remote.WriteCredential(session.Home, credential)
