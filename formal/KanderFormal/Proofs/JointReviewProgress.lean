@@ -136,23 +136,26 @@ versioned paged roster upload bound to a semantic `UploadRequest` and an
 independent live coordinator lease, and delivery to terminal outcomes. -/
 inductive JointState where
   | rework
-      (plan : Plan) (completed : List Slot) (remaining : List Action)
+      (plan : Plan) (completed : List Slot) (later : List Action)
       (active : ReviewAdvanceRounds.Batch) (origs : Nat → Option (String × String))
       (copies : Copies) (chain : List ReviewConclusion.Node)
       (source : SealWindow) (cycle : Nat → String) (execs : ReworkExecState)
-      (rows : List SourceRow) (pages : List DeliveryUploadPage)
-      (pendingReclaims : List CycleChange)
+      (rows : List SourceRow) (pendingReclaims : List CycleChange)
   | schedule
       (plan : Plan) (completed : List Slot) (remaining : List Action)
       (source : SealWindow) (cycle : Nat → String)
       (pubDeliveries : Nat → Option PublishedDeliveryRecord)
-      (rows : List SourceRow) (pages : List DeliveryUploadPage)
+      (rows : List SourceRow)
   | sealed
       (plan : Plan) (completed : List Slot) (sealedState : State)
       (source : SealWindow) (cycle : Nat → String)
       (pubDeliveries : Nat → Option PublishedDeliveryRecord)
+      (rows : List SourceRow) (pendingReclaims : List CycleChange)
+  | deliveryReady
+      (plan : Plan) (completed : List Slot) (sealedState : State)
+      (source : SealWindow) (cycle : Nat → String)
+      (pubDeliveries : Nat → Option PublishedDeliveryRecord)
       (rows : List SourceRow) (pages : List DeliveryUploadPage)
-      (pendingReclaims : List CycleChange)
   | pagedUpload
       (plan : Plan) (completed : List Slot) (sealedState : State)
       (source : SealWindow) (cycle : Nat → String)
@@ -162,14 +165,15 @@ inductive JointState where
   | delivery (board : WorkflowProgress.Board)
 
 def goals : JointState → List Goal
-  | .rework _ _ _ _ _ _ _ _ _ _ rows _ _ => rows.map SourceRow.goal
-  | .schedule _ _ _ _ _ _ rows _ => rows.map SourceRow.goal
-  | .sealed _ _ _ _ _ _ rows _ _ => rows.map SourceRow.goal
+  | .rework _ _ _ _ _ _ _ _ _ _ rows _ => rows.map SourceRow.goal
+  | .schedule _ _ _ _ _ _ rows => rows.map SourceRow.goal
+  | .sealed _ _ _ _ _ _ rows _ => rows.map SourceRow.goal
+  | .deliveryReady _ _ _ _ _ _ rows _ => rows.map SourceRow.goal
   | .pagedUpload _ _ _ _ _ _ rows _ _ _ _ _ => rows.map SourceRow.goal
   | .delivery b => WorkflowProgress.goals b
 
 def outcomes : JointState → Option (List Goal)
-  | .rework .. | .schedule .. | .sealed .. | .pagedUpload .. => none
+  | .rework .. | .schedule .. | .sealed .. | .deliveryReady .. | .pagedUpload .. => none
   | .delivery b => WorkflowProgress.outcomes b
 
 /-- Rebind step of the production `ReviewPlan` kernel. -/
@@ -339,8 +343,8 @@ inductive JointStep : JointState → JointState → Prop
       (taskIDs : Nat → List String) (obs : Nat → String → ReviewCopyProgress.Observation)
       (orderRuns : List Nat) (finalCopies : Copies)
       (ok : Publications taskIDs obs copies orderRuns finalCopies) :
-      JointStep (.rework plan completed remaining active origs copies chain source cycle execs rows pages pending)
-                (.rework plan completed remaining active origs finalCopies chain source cycle execs rows pages pending)
+      JointStep (.rework plan completed later active origs copies chain source cycle execs rows pending)
+                (.rework plan completed later active origs finalCopies chain source cycle execs rows pending)
   | submitDisposition
       (w : ReviewReworkProgress.Run → ReviewReworkProgress.Window)
       (r : ReviewReworkProgress.Run) (member : r ∈ active.runs)
@@ -348,10 +352,10 @@ inductive JointStep : JointState → JointState → Prop
       (room : ReviewAdvanceEvidence.revisionWritable (active.board.revision orig.pair.task) = true)
       (ok : ReviewReworkProgress.submit (w r) r (ledger active.board r.id) orig =
         some (ReviewDisposition.enc ⟨true, true, false⟩)) :
-      JointStep (.rework plan completed remaining active origs copies chain source cycle execs rows pages pending)
-                (.rework plan completed remaining
+      JointStep (.rework plan completed later active origs copies chain source cycle execs rows pending)
+                (.rework plan completed later
                   {active with board := store active.board r.id (ReviewReworkProgress.write (ledger active.board r.id) orig)}
-                  origs copies chain source cycle execs rows pages pending)
+                  origs copies chain source cycle execs rows pending)
   | advanceBatch
       (members : List String) (slot : Nat) (c : Correction)
       (pubOrigs : List (ReviewReworkProgress.Run × ReviewConclusion.Node))
@@ -367,22 +371,22 @@ inductive JointStep : JointState → JointState → Prop
       (ok : ReviewBatchDispositions.advance active.plan slot (c.request active members)
         ((c.published ++ active.runs).all fun r => ReviewReworkProgress.dispositionsPresent (ledger t r.id) r) =
         some ({active.plan with touched := active.plan.touched.set slot true}.state)) :
-      JointStep (.rework plan completed remaining active origs copies chain source cycle execs rows pages pending)
-                (.rework plan completed remaining (nextBatch active c slot t)
-                  (recordOriginals origs pubOrigs) copies chain source cycle execs rows pages pending)
+      JointStep (.rework plan completed later active origs copies chain source cycle execs rows pending)
+                (.rework plan completed later (nextBatch active c slot t)
+                  (recordOriginals origs pubOrigs) copies chain source cycle execs rows pending)
   | reclaimDuringRework
       (change : CycleChange)
       (can : change.authority.canReclaim = true)
       (listed : change.member ∈ source.memberIDs)
       (included : source.excluded change.member = false)
       (fresh : change.member ∉ pending.map CycleChange.member) :
-      JointStep (.rework plan completed remaining active origs copies chain source cycle execs rows pages pending)
-                (.rework plan completed remaining active origs copies chain source
+      JointStep (.rework plan completed later active origs copies chain source cycle execs rows pending)
+                (.rework plan completed later active origs copies chain source
                   (updateCycle cycle change.member change.newCycle)
                   {execs with
                     claimExec := updateCycle execs.claimExec change.member change.newExecutionID
                     publishedDelivery := updateOpt execs.publishedDelivery change.member none}
-                  (advanceRowVersion rows change.member) pages (pending ++ [change]))
+                  (advanceRowVersion rows change.member) (pending ++ [change]))
   | rebindDuringRework
       (expectedPlanRev : Nat) (proposed : List (Nat × String))
       (nonempty : pending ≠ [])
@@ -390,22 +394,22 @@ inductive JointStep : JointState → JointState → Prop
       (ok : planRebind plan plan.state
         (decide (expectedPlanRev = active.planRevision))
         (decide (proposed = expectedRebindMap pending)) true = some plan.state) :
-      JointStep (.rework plan completed remaining active origs copies chain source cycle execs rows pages pending)
-                (.rework plan completed remaining
+      JointStep (.rework plan completed later active origs copies chain source cycle execs rows pending)
+                (.rework plan completed later
                   {active with planRevision := active.planRevision + 1}
                   origs copies chain (rebindMembers source pending)
-                  cycle execs rows pages [])
+                  cycle execs rows [])
   | publishReclaimedDelivery
       (id : Nat) (deliveryCommit : String) (r : SourceRow)
       (listed : id ∈ source.memberIDs)
       (included : source.excluded id = false)
       (inRows : r ∈ rows) (sameID : r.version.id = id)
       (nonemptyCommit : deliveryCommit ≠ "") :
-      JointStep (.rework plan completed remaining active origs copies chain source cycle execs rows pages pending)
-                (.rework plan completed remaining active origs copies chain source cycle
+      JointStep (.rework plan completed later active origs copies chain source cycle execs rows pending)
+                (.rework plan completed later active origs copies chain source cycle
                   {execs with
                     publishedDelivery := updateOpt execs.publishedDelivery id (some ⟨id, execs.claimExec id, r.version.generation, r.version.revision + 1, deliveryCommit⟩)}
-                  (bumpRowRevision rows id) pages pending)
+                  (bumpRowRevision rows id) pending)
   | refreshReworkMemberRevision
       (id : Nat) (rec : PublishedDeliveryRecord) (reviewCopy : State)
       (listed : id ∈ source.memberIDs)
@@ -415,13 +419,13 @@ inductive JointStep : JointState → JointState → Prop
       (matchesExec : rec.executionID = execs.claimExec id)
       (matchesGen : ∀ r ∈ rows, r.version.id = id → rec.generation = r.version.generation)
       (matchesRev : ∀ r ∈ rows, r.version.id = id → r.version.revision = rec.publishedRevision) :
-      JointStep (.rework plan completed remaining active origs copies chain source cycle execs rows pages pending)
-                (.rework plan completed remaining active origs copies chain source cycle
+      JointStep (.rework plan completed later active origs copies chain source cycle execs rows pending)
+                (.rework plan completed later active origs copies chain source cycle
                   {execs with
                     deliveredExec := updateCycle execs.deliveredExec id rec.executionID
                     deliveredGen := updateNat execs.deliveredGen id rec.generation}
                   (applyReclaimedDelivery rows id (rec.publishedRevision + 1) (snapshotFromRecord rec reviewCopy))
-                  pages pending)
+                  pending)
   | followupRun
       (n : ReviewConclusion.Node) (runAssign : ReviewReworkProgress.Run)
       (members : List String) (excluded : String → Bool)
@@ -431,14 +435,14 @@ inductive JointStep : JointState → JointState → Prop
       (ran : executeFollowup n chain active.head members excluded complete intact context =
         some (ReviewRun.enc finalized))
       (published : Visits obs (fun _ => finalized) n.taskIDs nextTable) :
-      JointStep (.rework plan completed remaining active origs copies chain source cycle execs rows pages pending)
-                (.rework plan completed remaining
+      JointStep (.rework plan completed later active origs copies chain source cycle execs rows pending)
+                (.rework plan completed later
                   {active with runs := runAssign :: active.runs}
                   (recordOriginal origs runAssign.id (n.id, n.commit))
                   (saveCopies copies runAssign.id nextTable)
-                  (n :: chain) source cycle execs rows pages pending)
+                  (n :: chain) source cycle execs rows pending)
   | finishRework
-      (e : ReviewBatchClosure.Entry) (rest : List Action) (basis : String)
+      (e : ReviewBatchClosure.Entry) (later : List Action) (basis : String)
       (targetMatch : e.batch.target = active.head)
       (revMatch : e.batch.revision = active.revision)
       (requiredConclusions : ∀ role ∈ e.batch.required,
@@ -458,18 +462,18 @@ inductive JointStep : JointState → JointState → Prop
           vr.assignment = some r ∧
           vr.ledger = ledger active.board r.id ∧ vr.readable = true ∧
           runConclusionReady (ledger active.board r.id) r origCommit false = true) :
-      JointStep (.rework plan completed (Action.close e :: rest) active origs copies chain source cycle execs rows pages [])
-                (.schedule plan completed (Action.close e :: rest) source cycle execs.publishedDelivery rows pages)
+      JointStep (.rework plan completed later active origs copies chain source cycle execs rows [])
+                (.schedule plan completed (Action.close e :: later) source cycle execs.publishedDelivery rows)
   | stepBatch
       (a : Action) (rest : List Action)
       (ok : a.apply source.excluded plan completed = some (a.after plan completed.length).state) :
-      JointStep (.schedule plan completed (a :: rest) source cycle pubDeliveries rows pages)
-                (.schedule (a.after plan completed.length) (a.slot :: completed) rest source cycle pubDeliveries rows pages)
+      JointStep (.schedule plan completed (a :: rest) source cycle pubDeliveries rows)
+                (.schedule (a.after plan completed.length) (a.slot :: completed) rest source cycle pubDeliveries rows)
   | sealPlan
       (sealedState : State)
       (ok : finishSeal plan (recordedWindow source completed.reverse cycle) = some sealedState) :
-      JointStep (.schedule plan completed [] source cycle pubDeliveries rows pages)
-                (.sealed plan completed sealedState source cycle pubDeliveries rows pages [])
+      JointStep (.schedule plan completed [] source cycle pubDeliveries rows)
+                (.sealed plan completed sealedState source cycle pubDeliveries rows [])
   | reclaimMember
       (change : CycleChange)
       (can : change.authority.canReclaim = true)
@@ -480,19 +484,19 @@ inductive JointStep : JointState → JointState → Prop
       (allClosed : ∀ i < plan.count,
         ((recordedWindow source completed.reverse cycle).member change.member).has i = true →
         plan.closed[i]? = some true) :
-      JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows pages pendingReclaims)
+      JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows pendingReclaims)
                 (.sealed plan completed sealedState source
                   (updateCycle cycle change.member change.newCycle)
-                  pubDeliveries rows pages (pendingReclaims ++ [change]))
+                  pubDeliveries rows (pendingReclaims ++ [change]))
   | rebindCycles
       (proposed : List (Nat × String))
       (nonempty : pendingReclaims ≠ [])
       (ok : planRebind plan sealedState true (decide (proposed = expectedRebindMap pendingReclaims)) true =
         some sealedState) :
-      JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows pages pendingReclaims)
+      JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows pendingReclaims)
                 (.sealed plan completed sealedState
                   (rebindMembers source pendingReclaims)
-                  cycle pubDeliveries rows pages [])
+                  cycle pubDeliveries rows [])
   | appendCycleBatch
       (member : Nat) (nextAction : Action) (nextState : State) (roles : Nat → Bool)
       (listed : member ∈ source.memberIDs)
@@ -502,7 +506,7 @@ inductive JointStep : JointState → JointState → Prop
       (named : member ∈ nextAction.slot.batch.members)
       (ok : planAppendCycle plan sealedState (ReviewObligation.cycMissing (source.member member)) =
         some nextState) :
-      JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows pages [])
+      JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows [])
                 (.schedule
                   {plan with
                     count := plan.count + 1
@@ -510,7 +514,11 @@ inductive JointStep : JointState → JointState → Prop
                     touched := plan.touched.set plan.count false ++ [false]}
                   completed [nextAction]
                   (addBatchMembers source nextAction.slot.batch.members roles)
-                  cycle pubDeliveries rows pages)
+                  cycle pubDeliveries rows)
+  | prepareDelivery
+      (pages : List DeliveryUploadPage) :
+      JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows [])
+                (.deliveryReady plan completed sealedState source cycle pubDeliveries rows pages)
   | reserveDirect
       (o : ReviewedDelivery.Observation)
       (small : WorkflowProgress.fits (rows.map SourceRow.goal))
@@ -521,7 +529,7 @@ inductive JointStep : JointState → JointState → Prop
         (recordedWindow source completed.reverse cycle) o completed.reverse rows =
         GroupPushRecovery.record .reserved)
       (live : 0 < (rows.map SourceRow.goal).count .deliver) :
-      JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows pages [])
+      JointStep (.deliveryReady plan completed sealedState source cycle pubDeliveries rows pages)
                 (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start))
   | startPagedUpload
       (header : UploadHeader) (actor : UploadActor)
@@ -531,7 +539,7 @@ inductive JointStep : JointState → JointState → Prop
       (bound : pages.flatMap (fun p => p.members.map fun m => (m.version, m.goal)) =
         rows.map fun r => (r.version, r.goal))
       (live : 0 < (rows.map SourceRow.goal).count .deliver) :
-      JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows pages [])
+      JointStep (.deliveryReady plan completed sealedState source cycle pubDeliveries rows pages)
                 (.pagedUpload plan completed sealedState source cycle pubDeliveries rows
                   (reassembleRequest header actor pages) actor [] pages true)
   | storeUploadPart
@@ -597,7 +605,7 @@ theorem deliver_intent_cannot_borrow_archive {s t : JointState} {i : Nat}
     gs[i]? ≠ some .cancel := by
   have same := path_preserves_intent p
   cases t with
-  | rework | schedule | sealed | pagedUpload => simp [outcomes] at out
+  | rework | schedule | sealed | deliveryReady | pagedUpload => simp [outcomes] at out
   | delivery b =>
     have eqOut : gs = WorkflowProgress.goals b := WorkflowProgress.outcomes_eq_goals out
     rw [eqOut]
@@ -609,14 +617,14 @@ theorem deliver_intent_cannot_borrow_archive {s t : JointState} {i : Nat}
 
 theorem lift_schedule (source : SealWindow) (cycle : Nat → String)
     (pubDeliveries : Nat → Option PublishedDeliveryRecord)
-    (rows : List SourceRow) (pages : List DeliveryUploadPage)
+    (rows : List SourceRow)
     {p final : Plan} {rs : List Slot} {es : List Action}
     (steps : ReviewBatchSchedule.Steps source.excluded p rs es final) :
     Path JointStep
-      (.schedule p rs es source cycle pubDeliveries rows pages)
-      (.schedule final (order rs es).reverse [] source cycle pubDeliveries rows pages) := by
+      (.schedule p rs es source cycle pubDeliveries rows)
+      (.schedule final (order rs es).reverse [] source cycle pubDeliveries rows) := by
   induction steps with
-  | stop => simpa [order] using Path.nil (r := JointStep) (.schedule _ _ [] source cycle pubDeliveries rows pages)
+  | stop => simpa [order] using Path.nil (r := JointStep) (.schedule _ _ [] source cycle pubDeliveries rows)
   | cons run _ ih =>
     exact .cons (.stepBatch _ _ run) (by simpa [order, List.append_assoc] using ih)
 
@@ -624,10 +632,10 @@ theorem lift_delivery {b b' : WorkflowProgress.Board} (p : Path (WorkflowProgres
     Path JointStep (.delivery b) (.delivery b') :=
   p.lift JointState.delivery JointStep.deliverStep
 
-private theorem lift_rework_rounds (plan : Plan) (completed : List Slot) (remaining : List Action)
+private theorem lift_rework_rounds (plan : Plan) (completed : List Slot) (later : List Action)
     (copies : Copies) (chain : List ReviewConclusion.Node)
     (source : SealWindow) (cycle : Nat → String) (execs : ReworkExecState)
-    (rows : List SourceRow) (pages : List DeliveryUploadPage)
+    (rows : List SourceRow)
     (pending : List CycleChange) (members : List String) (slot : Nat)
     (rounds : List (Correction × List (ReviewReworkProgress.Run × ReviewConclusion.Node)))
     (origs : Nat → Option (String × String))
@@ -635,8 +643,8 @@ private theorem lift_rework_rounds (plan : Plan) (completed : List Slot) (remain
     {b final : ReviewAdvanceRounds.Batch}
     (steps : ReviewAdvanceRounds.Steps members slot b (rounds.map Prod.fst) final) :
     Path JointStep
-      (.rework plan completed remaining b origs copies chain source cycle execs rows pages pending)
-      (.rework plan completed remaining final (recordRoundOriginals origs rounds) copies chain source cycle execs rows pages pending) := by
+      (.rework plan completed later b origs copies chain source cycle execs rows pending)
+      (.rework plan completed later final (recordRoundOriginals origs rounds) copies chain source cycle execs rows pending) := by
   induction rounds generalizing b origs with
   | nil => cases steps; exact .nil _
   | cons hd tl ih =>
@@ -707,11 +715,14 @@ private theorem sealed_to_delivery
     (frozen : pages.flatMap (fun page => page.members.map fun m => (m.version, m.goal)) =
       rows.map fun r => (r.version, r.goal))
     (ordered : DeliveryOrdered pages) :
-    ∃ t, Path JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows pages []) t ∧
+    ∃ t, Path JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows []) t ∧
       outcomes t = some (rows.map SourceRow.goal) := by
   obtain ⟨term, delivPath, termOut⟩ := WorkflowProgress.transfer_can_finish (rows.map SourceRow.goal)
+  have pPrep : JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows [])
+      (.deliveryReady plan completed sealedState source cycle pubDeliveries rows pages) :=
+    .prepareDelivery pages
   by_cases hFits : WorkflowProgress.fits (rows.map SourceRow.goal)
-  · exact ⟨.delivery term, .cons (.reserveDirect o hFits frozen publishedOK reserved live) (lift_delivery delivPath), termOut⟩
+  · exact ⟨.delivery term, .cons pPrep (.cons (.reserveDirect o hFits frozen publishedOK reserved live) (lift_delivery delivPath)), termOut⟩
   · have hVersions : pages.flatMap (fun p => p.members.map DeliveredMember.version) = rows.map SourceRow.version := by
       have h := congrArg (List.map Prod.fst) frozen
       simpa [List.map_flatMap, List.map_map, Function.comp_def] using h
@@ -729,7 +740,7 @@ private theorem sealed_to_delivery
         (pages.flatMap (fun p => p.members.map DeliveredMember.version)) (rows.map SourceRow.version) = true := by
       simp [RosterAssembly.acceptsSnapshot, RosterAssembly.complete_claim, nonempty, sameRoster, uReq, reassembleRequest]
     have ticket : RosterAssembly.freshClaim true = true := by decide
-    have pStart : JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows pages [])
+    have pStart : JointStep (.deliveryReady plan completed sealedState source cycle pubDeliveries rows pages)
         (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq actor [] pages true) :=
       .startPagedUpload header actor hFits ordered publishedOK frozen live
     have pSend : Path JointStep
@@ -740,7 +751,7 @@ private theorem sealed_to_delivery
         (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq actor pages [] true)
         (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start)) :=
       .claimPagedUpload o header actor headerCommit rfl ticket publishedOK snapOK reserved live
-    exact ⟨.delivery term, .cons pStart (pSend.append (.cons pClaim (lift_delivery delivPath))), termOut⟩
+    exact ⟨.delivery term, .cons pPrep (.cons pStart (pSend.append (.cons pClaim (lift_delivery delivPath)))), termOut⟩
 
 /-! ## Unified progress theorems -/
 
@@ -768,7 +779,7 @@ theorem schedule_prefix_can_finish
     (frozen : pages.flatMap (fun page => page.members.map fun m => (m.version, m.goal)) =
       rows.map fun r => (r.version, r.goal))
     (ordered : DeliveryOrdered pages) :
-    ∃ t, Path JointStep (.schedule p rs es source cycle pubDeliveries rows pages) t ∧
+    ∃ t, Path JointStep (.schedule p rs es source cycle pubDeliveries rows) t ∧
       outcomes t = some (rows.map SourceRow.goal) := by
   have hStripFrozen : (pages.map stripDeliveryCommit).flatMap (fun page => page.members) =
       rows.map fun r => (r.version, r.goal) := by
@@ -780,12 +791,12 @@ theorem schedule_prefix_can_finish
     ReviewedDelivery.finish source cycle history inputs p count nonempty slots representable
       debts ready rows (pages.map stripDeliveryCommit) o target roster versions withdrawn members live
       hStripFrozen hStripOrd
-  have p1 : Path JointStep (.schedule p rs es source cycle pubDeliveries rows pages)
-      (.schedule final (order rs es).reverse [] source cycle pubDeliveries rows pages) :=
-    lift_schedule source cycle pubDeliveries rows pages schedSteps
+  have p1 : Path JointStep (.schedule p rs es source cycle pubDeliveries rows)
+      (.schedule final (order rs es).reverse [] source cycle pubDeliveries rows) :=
+    lift_schedule source cycle pubDeliveries rows schedSteps
   have revEq : (order rs es).reverse.reverse = order rs es := List.reverse_reverse _
-  have p2 : JointStep (.schedule final (order rs es).reverse [] source cycle pubDeliveries rows pages)
-      (.sealed final (order rs es).reverse sealedState source cycle pubDeliveries rows pages []) :=
+  have p2 : JointStep (.schedule final (order rs es).reverse [] source cycle pubDeliveries rows)
+      (.sealed final (order rs es).reverse sealedState source cycle pubDeliveries rows []) :=
     .sealPlan sealedState (by simpa [revEq] using sealedOK)
   obtain ⟨term, p3, out⟩ := sealed_to_delivery final (order rs es).reverse sealedState source cycle pubDeliveries
     rows pages o header actor headerCommit (by simpa [revEq] using reservedOK) live publishedOK frozen ordered
@@ -873,15 +884,15 @@ theorem rework_prefix_can_finish
       rows.map fun r => (r.version, r.goal))
     (ordered : DeliveryOrdered pages) :
     ∃ t, Path JointStep
-        (.rework p rs (Action.close e :: rest) active origs copies (headNode :: olderNodes) source cycle execs rows pages []) t ∧
+        (.rework p rs rest active origs copies (headNode :: olderNodes) source cycle execs rows []) t ∧
       outcomes t = some (rows.map SourceRow.goal) := by
   obtain ⟨finalActive, reworkSteps, _, _, _, _, _⟩ :=
     ReviewAdvanceRounds.finish_rounds members slot (rounds.map Prod.fst) active last limit sizes unclosed
       revRoom planRoom cardRoom aligned available priorAuthors readback
   have headEq := rework_steps_head reworkSteps
   have revEq := rework_steps_revision reworkSteps
-  have pRework := lift_rework_rounds p rs (Action.close e :: rest) copies (headNode :: olderNodes)
-    source cycle execs rows pages [] members slot rounds origs roundsOK reworkSteps
+  have pRework := lift_rework_rounds p rs rest copies (headNode :: olderNodes)
+    source cycle execs rows [] members slot rounds origs roundsOK reworkSteps
   obtain ⟨ranOK, nextChain, nextTable, visitsOK, copiesComplete⟩ :=
     ReviewConclusion.publish_successor followup headNode olderNodes chainValid named fresh
       link prevCommit binding finalActive.head members excludedName (followupCommit.trans headEq.symm)
@@ -891,9 +902,9 @@ theorem rework_prefix_can_finish
   let midOrigs := recordRoundOriginals origs rounds
   let finalOrigs := recordOriginal midOrigs followupAssign.id (followup.id, followup.commit)
   have pFollowup : JointStep
-      (.rework p rs (Action.close e :: rest) finalActive midOrigs copies (headNode :: olderNodes) source cycle execs rows pages [])
-      (.rework p rs (Action.close e :: rest) withFollowup finalOrigs (saveCopies copies followupAssign.id nextTable)
-        (followup :: headNode :: olderNodes) source cycle execs rows pages []) :=
+      (.rework p rs rest finalActive midOrigs copies (headNode :: olderNodes) source cycle execs rows [])
+      (.rework p rs rest withFollowup finalOrigs (saveCopies copies followupAssign.id nextTable)
+        (followup :: headNode :: olderNodes) source cycle execs rows []) :=
     .followupRun followup followupAssign members excludedName _ true true copyObs nextTable followupOK ranOK visitsOK
   have tipOK := ReviewConclusion.tip_can_be_selected nextChain followupPass basisOK followupValidCommit
   have copiesAll : followup.taskIDs.all (fun id => completeCopy (ReviewRun.enc (nextTable id))) = true :=
@@ -930,9 +941,9 @@ theorem rework_prefix_can_finish
     · exact ⟨followup.id, followup.commit, hFollowOrig, vrF, hVrFMem, hVrFId, hVrFAssign, hVrFLedger, hVrFRead, hVrFPrior⟩
     · exact entryLedgers finalActive reworkSteps r hrOld
   have pFinish : JointStep
-      (.rework p rs (Action.close e :: rest) withFollowup finalOrigs (saveCopies copies followupAssign.id nextTable)
-        (followup :: headNode :: olderNodes) source cycle execs rows pages [])
-      (.schedule p rs (Action.close e :: rest) source cycle execs.publishedDelivery rows pages) :=
+      (.rework p rs rest withFollowup finalOrigs (saveCopies copies followupAssign.id nextTable)
+        (followup :: headNode :: olderNodes) source cycle execs rows [])
+      (.schedule p rs (Action.close e :: rest) source cycle execs.publishedDelivery rows) :=
     .finishRework e rest basis (entryTarget.trans headEq.symm) (entryRev.trans revEq.symm) reqConcl allLedgers
   obtain ⟨term, pSched, out⟩ := schedule_prefix_can_finish source cycle execs.publishedDelivery history inputs p count nonempty
     slots representable debts ready rows pages o header actor headerCommit target roster versions
