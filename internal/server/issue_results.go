@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	assessment "github.com/dualface/kander/v2/internal/statemachine/issueassessment"
 	"net/http"
 	"reflect"
 	"slices"
@@ -29,10 +30,11 @@ func (p *project) issueResultInputs(query api.IssueResultQuery) (issue.Repositor
 		return issue.Repository{}, 0, issue.ResultWork{}, err
 	}
 	anchor, found := index[query.SourceKey]
-	if found && anchor.TaskID != query.TaskID {
-		return issue.Repository{}, 0, issue.ResultWork{}, apiError(api.CodeInvalidRequest, "result query names a sibling; use --card "+anchor.TaskID)
-	}
-	if !found {
+	if found {
+		if _, ok := assessment.Step(assessment.State{}, assessment.WorkAdmission{Found: true, AnchorMatch: anchor.TaskID == query.TaskID, Ready: true}, assessment.Params{}); !ok {
+			return issue.Repository{}, 0, issue.ResultWork{}, apiError(api.CodeInvalidRequest, "result query names a sibling; use --card "+anchor.TaskID)
+		}
+	} else if _, ok := assessment.Step(assessment.State{}, assessment.WorkAdmission{Found: false, AnchorMatch: true, Ready: true}, assessment.Params{}); !ok {
 		return issue.Repository{}, 0, issue.ResultWork{}, apiError(api.CodeInvalidRequest, "result query must name the canonical imported source and anchor")
 	}
 	r := anchor.Repository
@@ -153,7 +155,10 @@ func (p *project) saveIssueResult(ctx context.Context, scope receiptScope, input
 			if err != nil {
 				return err
 			}
-			if current.Digest != work.Digest || !reflect.DeepEqual(current.Excluded, work.Excluded) {
+			_, ok := assessment.Step(assessment.State{}, assessment.CurrentWork{
+				Digest: current.Digest == work.Digest, Members: reflect.DeepEqual(current.Excluded, work.Excluded),
+			}, assessment.Params{})
+			if !ok {
 				return apiError(api.CodeRevisionConflict, "issue result membership or evidence changed")
 			}
 			return nil

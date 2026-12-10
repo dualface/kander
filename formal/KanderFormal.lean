@@ -12,3 +12,6 @@ import KanderFormal.Proofs.JointReviewProgress
 import KanderFormal.Proofs.JointReviewRefusals
 import KanderFormal.Proofs.JointReviewReworkOps
 import KanderFormal.Proofs.JointReviewReclaim
+import KanderFormal.Proofs.IssueProviderSafety
+import KanderFormal.Proofs.IssueProviderProgress
+import KanderFormal.Proofs.IssueProviderJoint

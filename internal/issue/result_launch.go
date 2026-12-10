@@ -10,6 +10,7 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/remote"
+	assessment "github.com/dualface/kander/v2/internal/statemachine/issueassessment"
 )
 
 // StartResult starts a distinct read/remote-result session, never a card claim.
@@ -34,9 +35,9 @@ func StartResult(ctx context.Context, provider ResultProvider, root string, repo
 			return TriageOutcome{}, err
 		}
 		defer journal.Close()
-		if !fresh && journal.Value.Phase != "prepared" && journal.Value.Phase != "session-ready" {
+		if !assessmentAccepts(assessment.LaunchResume{Fresh: fresh, Prepared: journal.Value.Phase == "prepared", SessionReady: journal.Value.Phase == "session-ready"}) {
 			var outcome TriageOutcome
-			if journal.Value.Phase == "complete" && json.Unmarshal(journal.Value.Result, &outcome) == nil {
+			if assessmentAccepts(assessment.LaunchReplay{Complete: journal.Value.Phase == "complete", ValidOutcome: json.Unmarshal(journal.Value.Result, &outcome) == nil}) {
 				return outcome, nil
 			}
 			return outcome, resultError("result launch outcome requires inspection: " + journal.Path)
@@ -64,7 +65,7 @@ func StartResult(ctx context.Context, provider ResultProvider, root string, repo
 	}
 	inspected := ResultWork{Cards: inspection.Cards}
 	inspected.combine()
-	if current.Digest != inspected.Digest {
+	if !assessmentAccepts(assessment.CurrentObservation{Matches: current.Digest == inspected.Digest}) {
 		return TriageOutcome{}, resultError("result work changed before session launch")
 	}
 	projectDir := ""

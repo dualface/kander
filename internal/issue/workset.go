@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/board"
+	assessment "github.com/dualface/kander/v2/internal/statemachine/issueassessment"
 )
 
 // sourceIssueLine is the sibling marker of KANDER-ISSUE-RULES.md. A line
@@ -23,12 +24,12 @@ type WorkCard struct {
 // Complete reports whether the card counts as delivered: done, or archived
 // with a completed result.
 func (c WorkCard) Complete() bool {
-	return c.State == "done" || (c.State == "archived" && c.Result == "completed")
+	return assessmentAccepts(assessment.Complete{Done: c.State == "done", Archived: c.State == "archived", Completed: c.Result == "completed"})
 }
 
 // Withdrawn reports whether the card left the work without delivering it.
 func (c WorkCard) Withdrawn() bool {
-	return c.State == "trash" || (c.State == "archived" && c.Result != "completed")
+	return assessmentAccepts(assessment.Withdrawn{Trash: c.State == "trash", Archived: c.State == "archived", Completed: c.Result == "completed"})
 }
 
 // WorkSet is an issue's anchor card plus every valid sibling card. Withdrawn
@@ -122,7 +123,9 @@ func workSetsFrom(view board.Board, index Index) map[string]WorkSet {
 		card := workCardOf(view.Entries[id], text)
 		for _, ref := range sourceIssueRefs(text) {
 			set, ok := sets[ref[0]]
-			if !ok || set.Anchor.TaskID != ref[1] || set.Contains(id) {
+			if !assessmentAccepts(assessment.SiblingInclusion{
+				KnownSource: ok, AnchorMatch: ok && set.Anchor.TaskID == ref[1], AlreadyIncluded: ok && set.Contains(id),
+			}) {
 				continue
 			}
 			if card.Withdrawn() {
