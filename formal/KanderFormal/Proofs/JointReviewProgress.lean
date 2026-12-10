@@ -519,6 +519,9 @@ inductive JointStep : JointState → JointState → Prop
       (pages : List DeliveryUploadPage) :
       JointStep (.sealed plan completed sealedState source cycle pubDeliveries rows [])
                 (.deliveryReady plan completed sealedState source cycle pubDeliveries rows pages)
+  | discardDeliveryRoster :
+      JointStep (.deliveryReady plan completed sealedState source cycle pubDeliveries rows pages)
+                (.sealed plan completed sealedState source cycle pubDeliveries rows [])
   | reserveDirect
       (o : ReviewedDelivery.Observation)
       (small : WorkflowProgress.fits (rows.map SourceRow.goal))
@@ -632,7 +635,7 @@ theorem lift_delivery {b b' : WorkflowProgress.Board} (p : Path (WorkflowProgres
     Path JointStep (.delivery b) (.delivery b') :=
   p.lift JointState.delivery JointStep.deliverStep
 
-private theorem lift_rework_rounds (plan : Plan) (completed : List Slot) (later : List Action)
+theorem lift_rework_rounds (plan : Plan) (completed : List Slot) (later : List Action)
     (copies : Copies) (chain : List ReviewConclusion.Node)
     (source : SealWindow) (cycle : Nat → String) (execs : ReworkExecState)
     (rows : List SourceRow)
@@ -653,7 +656,7 @@ private theorem lift_rework_rounds (plan : Plan) (completed : List Slot) (later 
       exact .cons (.advanceBatch members slot hd.1 hd.2 _ revRoom planRoom aligned valid.1 valid.2.1 writes copyRoom ok)
         (ih _ valid.2.2 tail)
 
-private theorem rework_steps_head {members : List String} {slot : Nat}
+theorem rework_steps_head {members : List String} {slot : Nat}
     {b final : ReviewAdvanceRounds.Batch} {cs : List Correction}
     (steps : ReviewAdvanceRounds.Steps members slot b cs final) :
     final.head = match cs.getLast? with | some c => c.change.target | none => b.head := by
@@ -667,7 +670,7 @@ private theorem rework_steps_head {members : List String} {slot : Nat}
       | none => simp at hg
       | some last => simpa [nextBatch, hg] using ih
 
-private theorem rework_steps_revision {members : List String} {slot : Nat}
+theorem rework_steps_revision {members : List String} {slot : Nat}
     {b final : ReviewAdvanceRounds.Batch} {cs : List Correction}
     (steps : ReviewAdvanceRounds.Steps members slot b cs final) :
     final.revision = b.revision + cs.length := by
@@ -700,7 +703,7 @@ theorem send_upload_pages (plan : Plan) (completed : List Slot) (sealedState : S
     exact .cons (.storeUploadPart _ page tail ok)
       (by simpa [List.append_assoc] using ih (stored ++ [page]) (by simpa [List.append_assoc] using sorted))
 
-private theorem sealed_to_delivery
+theorem sealed_to_delivery
     (plan : Plan) (completed : List Slot) (sealedState : State)
     (source : SealWindow) (cycle : Nat → String)
     (pubDeliveries : Nat → Option PublishedDeliveryRecord)
