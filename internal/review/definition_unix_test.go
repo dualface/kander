@@ -69,14 +69,11 @@ exit 0
 
 func writeCustomReviewerConfigUnchecked(t *testing.T, h *reviewHarness, def map[string]any) {
 	t.Helper()
+	installGlobalAgentDefs(t, map[string]map[string]any{"helper": def})
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
 	cfg.Launcher = "foreground"
-	payload, _ := json.Marshal(cfg)
-	var root map[string]any
-	json.Unmarshal(payload, &root)
-	root["agents"] = map[string]any{"helper": def}
-	data, err := json.Marshal(root)
+	data, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,9 +149,18 @@ func TestCustomReviewerReservedContractPathRejectedBeforeLaunch(t *testing.T) {
 				"session": map[string]any{"mode": "none"},
 				"review":  test.review,
 			})
+			foundReport := false
+			for _, rep := range config.AgentDefinitionReports() {
+				if rep.Name == "helper" && rep.Err != nil && strings.Contains(rep.Err.Error(), config.ReviewContractFilename) {
+					foundReport = true
+				}
+			}
+			if !foundReport {
+				t.Fatalf("expected registry load error mentioning %q, got %+v", config.ReviewContractFilename, config.AgentDefinitionReports())
+			}
 			code, _, stderr := h.review("helper", "PMQA", "confirm change")
-			if code != 1 || !strings.Contains(stderr, config.ReviewContractFilename) {
-				t.Fatalf("code=%d stderr=%q", code, stderr)
+			if code == 0 {
+				t.Fatalf("expected non-zero exit for invalid reviewer, got code=0 stderr=%q", stderr)
 			}
 			if _, err := os.Stat(h.argvLog); !os.IsNotExist(err) {
 				t.Fatalf("reviewer launched: %v", err)

@@ -353,8 +353,10 @@ func TestStartSignalBeforeTheAgentCommandClosesTheContainer(t *testing.T) {
 // container and rolls back; the prompt is never delivered.
 func TestStartSignalBeforeThePanePromptClosesTheContainer(t *testing.T) {
 	skipOnWindows(t)
-	cfg, session, card, _, _ := remoteLifecycleFixture(t, "signal-pane-prompt")
-	cfg.Agents["claude"] = config.AgentDefinition{PromptDelivery: &config.PromptDelivery{Mode: "pane", Ready: &config.PromptReady{Match: "never ready", TimeoutMS: 60000}}}
+	_, session, card, _, _ := remoteLifecycleFixture(t, "signal-pane-prompt")
+	def := config.AgentFor("claude")
+	def.PromptDelivery = &config.PromptDelivery{Mode: "pane", Ready: &config.PromptReady{Match: "never ready", TimeoutMS: 60000}}
+	installGlobalAgentDef(t, "claude", def)
 	b := registerSignalBackend(t, unmarkedCaps)
 	r := stubLaunchSignals(t)
 	b.onRun = func() { r.send(t, os.Interrupt) }
@@ -371,9 +373,11 @@ func TestStartSignalBeforeThePanePromptClosesTheContainer(t *testing.T) {
 // its next round.
 func TestStartSignalInTheRenameWaitStopsWithinOneRound(t *testing.T) {
 	skipOnWindows(t)
-	cfg, session, card, _, _ := remoteLifecycleFixture(t, "signal-rename-wait")
-	rename := "/rename {name}"
-	cfg.Agents["claude"] = config.AgentDefinition{RenameCommand: &rename, RenameDelivery: &config.RenameDelivery{}}
+	_, session, card, _, _ := remoteLifecycleFixture(t, "signal-rename-wait")
+	def := config.AgentFor("claude")
+	def.RenameCommand = "/rename {name}"
+	def.RenameDelivery = &config.RenameDelivery{}
+	installGlobalAgentDef(t, "claude", def)
 	b := registerSignalBackend(t, herdrCaps)
 	b.agent = "claude"
 	r := stubLaunchSignals(t)

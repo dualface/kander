@@ -160,8 +160,12 @@ func TestExecutionRecordMarksAModelTheAgentDropsNotApplicable(t *testing.T) {
 }
 
 func TestPinnedCustomAgentWithUnderscoreIsAccepted(t *testing.T) {
+	installGlobalAgent(t, "my_agent", map[string]any{
+		"path":    "my-agent",
+		"args":    map[string]any{"start": []string{"--model", "{model}", "--effort", "{effort}"}, "resume": []string{}},
+		"session": map[string]any{"mode": "none"},
+	})
 	cfg := envConfig("codex", "tmux", nil)
-	cfg.Agents = map[string]config.AgentDefinition{"my_agent": {Path: "my-agent", Args: &config.AgentArgs{Start: []string{"--model", "{model}", "--effort", "{effort}"}}}}
 	text := "# Card\n\n- SIZE: large\n- RESULT:\n- EXEC_AGENT: my_agent\n- EXEC_MODEL: org_model.v2\n- EXEC_EFFORT: high\n\n## GOAL\n"
 	choice, err := resolveExecution(cfg, text, "large", "", execStart)
 	if err != nil {

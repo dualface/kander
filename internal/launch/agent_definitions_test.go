@@ -1,10 +1,12 @@
 package launch
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,10 +14,77 @@ import (
 	"github.com/dualface/kander/v2/internal/process"
 )
 
-func TestCustomDialectArguments(t *testing.T) {
-	session := AgentSession{Agent: "alias", Reference: "session-id"}
+func appendAgentDefDir(t *testing.T, dir string) {
+	t.Helper()
+	prev := config.AgentDefinitionDirs
+	config.AgentDefinitionDirs = func() []config.AgentDefinitionDir {
+		return append(slices.Clone(prev()), config.AgentDefinitionDir{Source: config.AgentSourceGlobal, Path: dir})
+	}
+	config.ReloadAgentDefinitions()
+	t.Cleanup(func() {
+		config.AgentDefinitionDirs = prev
+		config.ReloadAgentDefinitions()
+	})
+}
+
+func disableBuiltinRename(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range config.EmbeddedAgentNames() {
+		def := config.AgentFor(name)
+		if def.RenameCommand == "" {
+			continue
+		}
+		def.SchemaVersion = config.AgentSchemaVersion
+		def.Name = name
+		def.DefinitionDir = ""
+		def.RenameCommand = ""
+		data, err := json.Marshal(def)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name+".json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendAgentDefDir(t, dir)
+}
+
+func installGlobalAgent(t *testing.T, name string, doc map[string]any) {
+	t.Helper()
+	dir := t.TempDir()
+	doc["schema_version"] = 2
+	doc["name"] = name
+	data, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name+".json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	appendAgentDefDir(t, dir)
+}
+
+func installGlobalAgentDef(t *testing.T, name string, def config.AgentDefinition) {
+	t.Helper()
+	def.SchemaVersion = config.AgentSchemaVersion
+	def.Name = name
+	def.DefinitionDir = ""
+	data, err := json.Marshal(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, name+".json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	appendAgentDefDir(t, dir)
+}
+
+func TestBuiltinAgentArguments(t *testing.T) {
+	session := AgentSession{Agent: "codex", Reference: "session-id"}
 	for _, test := range []struct {
-		dialect       string
+		agent         string
 		start, resume []string
 	}{
 		{"codex", []string{"--model", "model", "--config", `model_reasoning_effort="high"`, "--dangerously-bypass-approvals-and-sandbox"}, []string{"resume", "--model", "model", "--config", `model_reasoning_effort="high"`, "--dangerously-bypass-approvals-and-sandbox", "session-id"}},
@@ -28,21 +97,16 @@ func TestCustomDialectArguments(t *testing.T) {
 		{"droid", []string{"--auto", "high"}, []string{"--auto", "high", "--resume", "session-id"}},
 		{"agy", []string{"--model", "model", "--effort", "high", "--dangerously-skip-permissions", "--prompt-interactive"}, []string{"--conversation", "session-id", "--model", "model", "--effort", "high", "--dangerously-skip-permissions", "--prompt-interactive"}},
 	} {
-		t.Run(test.dialect, func(t *testing.T) {
-			cfg := config.DefaultConfig()
-			cfg.Agents = map[string]config.AgentDefinition{"alias": {Dialect: test.dialect}}
+		t.Run(test.agent, func(t *testing.T) {
+			session.Agent = test.agent
 			for _, resume := range []bool{false, true} {
 				want := test.start
 				if resume {
 					want = test.resume
 				}
-				got, err := agentArguments("alias", map[string]string{"small_model": "model", "small_effort": "high"}, "small", session, resume, cfg)
+				got, err := agentArguments(test.agent, map[string]string{"small_model": "model", "small_effort": "high"}, "small", session, resume)
 				if err != nil || !reflect.DeepEqual(got, want) {
 					t.Fatalf("%q != %q: %v", got, want, err)
-				}
-				builtin, err := agentArguments(test.dialect, map[string]string{"small_model": "model", "small_effort": "high"}, "small", session, resume)
-				if err != nil || !reflect.DeepEqual(got, builtin) {
-					t.Fatalf("default drift %q %q", got, builtin)
 				}
 			}
 		})
@@ -53,8 +117,12 @@ func TestCustomDialectArguments(t *testing.T) {
 // launch is the step that refuses it.
 func TestRequireAgentProgramRefusesMissingExecutable(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing-agent")
+	installGlobalAgent(t, "custom", map[string]any{
+		"path":    missing,
+		"args":    map[string]any{"start": []string{"--session-id", "{session}"}, "resume": []string{"--resume", "{session}"}},
+		"session": map[string]any{"mode": "generated"},
+	})
 	cfg := envConfig("custom", "tmux", nil)
-	cfg.Agents = map[string]config.AgentDefinition{"custom": {Path: missing, Dialect: "claude"}}
 	program, err := requireAgentProgram("custom", cfg)
 	if program != nil || err == nil || err.Error() != config.Text("launch.agent_is_not_in_path", missing) {
 		t.Fatalf("%+v %v", program, err)
@@ -68,17 +136,38 @@ func TestAllocatedAgentSession(t *testing.T) {
 	_, _, bin := setupBoard(t)
 	allocator := filepath.Join(bin, "allocator")
 	for _, test := range []struct {
-		output, field string
+		output, parse string
 		exit          int
 		bad           bool
+		usePathToken  bool
 	}{
-		{"allocated-id", "", 0, false}, {`{"id":"json-id"}`, "id", 0, false}, {`{"id":42}`, "id", 0, true}, {"two\nlines", "", 0, true}, {"ok", "", 1, true},
+		{"allocated-id", process.ParseRaw, 0, false, false},
+		{"allocated-id", process.ParseRaw, 0, false, true},
+		{`{"id":"json-id"}`, "json_field:id", 0, false, false},
+		{`{"id":42}`, "json_field:id", 0, true, false},
+		{"two\nlines", process.ParseRaw, 0, true, false},
+		{"ok", process.ParseRaw, 1, true, false},
 	} {
 		script := "#!/bin/sh\nprintf '%s' '" + test.output + "'\nexit " + itoa(test.exit) + "\n"
 		if err := os.WriteFile(allocator, []byte(script), 0700); err != nil {
 			t.Fatal(err)
 		}
-		id, err := allocateAgentSession(&config.AgentSessionDefinition{Mode: "allocated", Allocate: []string{allocator, "literal $(no-shell)"}, JSONField: test.field})
+		cmd0 := allocator
+		var prog *process.AgentProgram
+		if test.usePathToken {
+			cmd0 = "{path}"
+			prog = &process.AgentProgram{Path: allocator}
+		}
+		id, err := allocateAgentSession(sessionLaunch{
+			Program: prog,
+			Definition: &config.AgentSessionDefinition{
+				Mode: "allocated",
+				Allocate: &config.SessionAllocate{
+					Command: []string{cmd0, "literal $(no-shell)"},
+					Output:  &process.OutputSpec{Source: process.SourceStdout, Parse: test.parse},
+				},
+			},
+		})
 		if (err != nil) != test.bad || (!test.bad && id == "") {
 			t.Fatalf("id=%q err=%v", id, err)
 		}
@@ -90,8 +179,13 @@ func TestTemplateStartAppendsPromptAndUsesConfiguredProgram(t *testing.T) {
 		t.Skip("tmux fakes are POSIX")
 	}
 	root, _, bin := setupBoard(t)
+	installGlobalAgent(t, "custom", map[string]any{
+		"path":         filepath.Join(bin, "claude"),
+		"process_name": "node",
+		"args":         map[string]any{"start": []string{"--model", "{model}", "--session-id", "{session}"}, "resume": []string{"--resume", "{session}"}},
+		"session":      map[string]any{"mode": "generated"},
+	})
 	cfg := envConfig("custom", "tmux", nil)
-	cfg.Agents = map[string]config.AgentDefinition{"custom": {Path: filepath.Join(bin, "claude"), ProcessName: "node", Args: &config.AgentArgs{Start: []string{"--model", "{model}", "--session-id", "{session}"}, Resume: []string{"--resume", "{session}"}}, Session: &config.AgentSessionDefinition{Mode: "generated"}}}
 	loadEffective = func() (*config.Config, error) { return cfg, nil }
 	var got []string
 	previous := newShellInvocation
@@ -110,20 +204,20 @@ func TestTemplateStartAppendsPromptAndUsesConfiguredProgram(t *testing.T) {
 	}
 }
 
-func TestNoneDialectArgumentsDoNotReuseTerminalIdentity(t *testing.T) {
-	for _, agent := range config.ExecutionAgents {
-		t.Run(agent, func(t *testing.T) {
-			cfg := config.DefaultConfig()
-			cfg.Agents = map[string]config.AgentDefinition{agent: {Session: &config.AgentSessionDefinition{Mode: "none"}}}
-			args, err := agentArguments(agent, nil, "small", AgentSession{Agent: agent, Reference: "terminal-marker"}, false, cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, arg := range args {
-				if arg == "--resume" || arg == "--session-id" || arg == "terminal-marker" {
-					t.Fatalf("none passed session identity: %q", args)
-				}
-			}
-		})
+func TestNoneSessionArgumentsDoNotReuseTerminalIdentity(t *testing.T) {
+	installGlobalAgent(t, "noneagent", map[string]any{
+		"path":    "noneagent",
+		"args":    map[string]any{"start": []string{"--flag"}, "resume": []string{"--flag"}},
+		"session": map[string]any{"mode": "none"},
+	})
+	cfg := config.DefaultConfig()
+	args, err := agentArguments("noneagent", nil, "small", AgentSession{Agent: "noneagent", Reference: "terminal-marker"}, false, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range args {
+		if arg == "--resume" || arg == "--session-id" || arg == "terminal-marker" {
+			t.Fatalf("none passed session identity: %q", args)
+		}
 	}
 }

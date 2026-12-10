@@ -16,8 +16,8 @@ import (
 func plainAgent(bin string) config.AgentDefinition {
 	return config.AgentDefinition{
 		Path:    filepath.Join(bin, "claude"),
-		Args:    &config.AgentArgs{Start: []string{"--interactive"}, Resume: []string{"--interactive", "--resume", "{session=}"}},
-		Session: &config.AgentSessionDefinition{Mode: "generated"},
+		Args:    config.AgentArgs{Start: []string{"--interactive"}, Resume: []string{"--interactive", "--resume", "{session=}"}},
+		Session: config.AgentSessionDefinition{Mode: "generated"},
 	}
 }
 
@@ -29,9 +29,9 @@ func programStatusFixture(t *testing.T, launcher string) (root, bin string, cfg 
 		t.Skip("the fake hc of this fixture is a POSIX shell script")
 	}
 	root, _, bin = setupBoard(t)
+	installGlobalAgentDef(t, "plaincli", plainAgent(bin))
 	cfg = envConfig("plaincli", launcher, nil)
 	cfg.ChatAgent = "plaincli"
-	cfg.Agents["plaincli"] = plainAgent(bin)
 	loadEffective = func() (*config.Config, error) { return cfg, nil }
 	return root, bin, cfg
 }
@@ -42,10 +42,10 @@ func programStatusFixture(t *testing.T, launcher string) (root, bin string, cfg 
 func TestHerdrCoreStartsAgentWithoutReports(t *testing.T) {
 	for _, agent := range []string{"plaincli", "quietcli"} {
 		t.Run(agent, func(t *testing.T) {
-			root, bin, cfg := programStatusFixture(t, "herdr-core")
+			root, bin, _ := programStatusFixture(t, "herdr-core")
 			quiet := plainAgent(bin)
 			quiet.ProgramStatus = &config.ProgramStatus{Reports: false}
-			cfg.Agents["quietcli"] = quiet
+			installGlobalAgentDef(t, "quietcli", quiet)
 			log, _ := writeStatefulHC(t, bin, root)
 			t.Setenv("HC_TERMINAL_ID", "")
 			taskID, _ := makeTodo(t, root, "pstatus-"+agent)
@@ -102,8 +102,8 @@ func reportApp(t *testing.T, getFile, app string) {
 // reads the pane prompt as another terminal's message. The prompt delivery
 // must run hc without the calling terminal, while the other sends may keep it.
 func TestHerdrCorePaneDeliveryDropsCallerTerminal(t *testing.T) {
-	root, bin, cfg := programStatusFixture(t, "herdr-core")
-	cfg.Agents["panecore"] = paneCoreAgent(bin)
+	root, bin, _ := programStatusFixture(t, "herdr-core")
+	installGlobalAgentDef(t, "panecore", paneCoreAgent(bin))
 	log, getFile := writeStatefulHC(t, bin, root)
 	reportApp(t, getFile, "panecore-app")
 	t.Setenv("HC_TERMINAL_ID", "t2b")
@@ -186,8 +186,8 @@ func TestHerdrCorePaneDeliveryWaitsForProgramStatus(t *testing.T) {
 		{"never reported", "", "program_status.ready_timeout"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, bin, cfg := programStatusFixture(t, "herdr-core")
-			cfg.Agents["panecore"] = paneCoreAgent(bin)
+			root, bin, _ := programStatusFixture(t, "herdr-core")
+			installGlobalAgentDef(t, "panecore", paneCoreAgent(bin))
 			log, getFile := writeStatefulHC(t, bin, root)
 			if tc.app != "" {
 				reportApp(t, getFile, tc.app)

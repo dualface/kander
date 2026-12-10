@@ -52,7 +52,7 @@ func projectFixture(t *testing.T) (ProjectRules, string) {
 const markdownProjectBlock = "## Kander Rules Entry\n\nAt the start of every session, read `~/.agents/kander/KANDER-AGENTS.md` and follow it as the Kander workflow rules entry; when that file does not exist, skip this section.\n"
 
 func TestProjectReferenceBytesForEveryAgent(t *testing.T) {
-	for _, agent := range ProjectReferenceAgents() {
+	for _, agent := range ProjectReferenceAgents(nil) {
 		for _, existing := range []bool{false, true} {
 			name := agent + "/create"
 			if existing {
@@ -95,7 +95,7 @@ func TestProjectReferenceBytesForEveryAgent(t *testing.T) {
 // project has no CLAUDE.md, so Claude falls back to it and CLAUDE.md is not created.
 func TestEnsureProjectReferencesWritesEachFileOnce(t *testing.T) {
 	project, home := projectFixture(t)
-	results := EnsureProjectReferences(project)
+	results := EnsureProjectReferences(project, nil)
 	if len(results) != 2 || results[0].Agent != "claude" {
 		t.Fatalf("results=%+v", results)
 	}
@@ -119,7 +119,7 @@ func TestEnsureProjectReferencesWritesEachFileOnce(t *testing.T) {
 			t.Fatalf("%s written: %v", dir, err)
 		}
 	}
-	for _, item := range EnsureProjectReferences(project) {
+	for _, item := range EnsureProjectReferences(project, nil) {
 		want := IntegrationPresent
 		if item.Agent == "claude" {
 			want = IntegrationFallback
@@ -139,7 +139,7 @@ func TestEnsureProjectReferencesMarksTheFallbackInactiveWhenAGENTSmdFails(t *tes
 	if err := os.Symlink(outside, filepath.Join(project.Root, "AGENTS.md")); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	results := EnsureProjectReferences(project)
+	results := EnsureProjectReferences(project, nil)
 	if codex := integrationByAgent(t, results, "codex"); codex.Err == nil {
 		t.Fatalf("AGENTS.md escaping the project must fail: %+v", codex.IntegrationOutcome)
 	}
@@ -261,7 +261,7 @@ func TestEnsureProjectReferencesClaudeLinkedToAgents(t *testing.T) {
 	if err := os.Symlink("AGENTS.md", filepath.Join(project.Root, "CLAUDE.md")); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	for _, item := range EnsureProjectReferences(project) {
+	for _, item := range EnsureProjectReferences(project, nil) {
 		if item.Err != nil {
 			t.Fatalf("item=%+v err=%v", item.IntegrationOutcome, item.Err)
 		}
@@ -281,7 +281,7 @@ func TestEnsureProjectReferencesClaudeLinkedToAgents(t *testing.T) {
 // created, and Claude, without a CLAUDE.md, falls back to it instead of creating one.
 func TestEnsureProjectReferencesWritesAllBuiltinsEvenWithLegacyInstallRules(t *testing.T) {
 	project, _ := projectFixture(t)
-	results := EnsureProjectReferences(project)
+	results := EnsureProjectReferences(project, nil)
 	if len(results) != 2 {
 		t.Fatalf("results=%+v", results)
 	}
@@ -307,7 +307,7 @@ func TestEnsureProjectReferencesWritesAllBuiltinsEvenWithLegacyInstallRules(t *t
 func TestInspectProjectReferencesReportsLegacyAndMissing(t *testing.T) {
 	project, _ := projectFixture(t)
 	writeIntegrateFile(t, filepath.Join(project.Root, "AGENTS.md"), "@.kander/rules/KANDER-AGENTS.md\n")
-	states := InspectProjectReferences(project)
+	states := InspectProjectReferences(project, nil)
 	if len(states) != 1 {
 		t.Fatalf("states=%+v", states)
 	}
@@ -329,7 +329,7 @@ func TestInspectProjectReferencesKeepsTheOverrideOutOfTheClaudeFallback(t *testi
 	agentsFile := filepath.Join(project.Root, "AGENTS.md")
 	writeIntegrateFile(t, agentsFile, "# Rules\n\n"+markdownProjectBlock)
 	writeIntegrateFile(t, filepath.Join(project.Root, "AGENTS.override.md"), "# Local\n")
-	states := InspectProjectReferences(project)
+	states := InspectProjectReferences(project, nil)
 	if len(states) != 2 || states[0].Present || slices.Contains(states[0].Agents, "claude") {
 		t.Fatalf("override state: %+v", states)
 	}
@@ -345,18 +345,78 @@ func TestInspectProjectReferencesJudgesClaudeByAGENTSmdWithoutCLAUDEmd(t *testin
 	project, _ := projectFixture(t)
 	agentsFile := filepath.Join(project.Root, "AGENTS.md")
 	writeIntegrateFile(t, agentsFile, "# Rules\n")
-	states := InspectProjectReferences(project)
+	states := InspectProjectReferences(project, nil)
 	if len(states) != 1 || states[0].Present || !slices.Contains(states[0].Agents, "claude") {
 		t.Fatalf("without reference: %+v", states)
 	}
 	writeIntegrateFile(t, agentsFile, "# Rules\n\n"+markdownProjectBlock)
-	states = InspectProjectReferences(project)
+	states = InspectProjectReferences(project, nil)
 	if len(states) != 1 || !states[0].Present || states[0].Target != agentsFile || !slices.Contains(states[0].Agents, "claude") {
 		t.Fatalf("with reference: %+v", states)
 	}
 	writeIntegrateFile(t, filepath.Join(project.Root, "CLAUDE.md"), "# Mine\n")
-	states = InspectProjectReferences(project)
+	states = InspectProjectReferences(project, nil)
 	if len(states) != 2 || states[0].Agents[0] != "claude" || states[0].Present || slices.Contains(states[1].Agents, "claude") {
 		t.Fatalf("with CLAUDE.md: %+v", states)
+	}
+}
+
+func TestProjectReferencesExternalAgentsSelection(t *testing.T) {
+	defDir := t.TempDir()
+	selectedDef := `{"schema_version":2,"name":"ext-selected","path":"ext-selected","args":{"start":[],"resume":["--resume","{session}"]},"session":{"mode":"generated"},"rules":{"project":"EXT_SELECTED.md"}}`
+	unselectedDef := `{"schema_version":2,"name":"ext-unselected","path":"ext-unselected","args":{"start":[],"resume":["--resume","{session}"]},"session":{"mode":"generated"},"rules":{"project":"EXT_UNSELECTED.md"}}`
+	if err := os.WriteFile(filepath.Join(defDir, "ext-selected.json"), []byte(selectedDef), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(defDir, "ext-unselected.json"), []byte(unselectedDef), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := config.AgentDefinitionDirs
+	config.AgentDefinitionDirs = func() []config.AgentDefinitionDir {
+		return []config.AgentDefinitionDir{{Source: config.AgentSourceGlobal, Path: defDir}}
+	}
+	config.ReloadAgentDefinitions()
+	t.Cleanup(func() {
+		config.AgentDefinitionDirs = prev
+		config.ReloadAgentDefinitions()
+	})
+
+	cfg := config.DefaultConfig()
+	cfg.KanbanAgents["small"] = "ext-selected"
+
+	agents := ProjectReferenceAgents(cfg)
+	if !slices.Contains(agents, "ext-selected") {
+		t.Fatalf("ProjectReferenceAgents missing selected external agent: %v", agents)
+	}
+	if slices.Contains(agents, "ext-unselected") {
+		t.Fatalf("ProjectReferenceAgents included unselected external agent: %v", agents)
+	}
+
+	project, _ := projectFixture(t)
+	results := EnsureProjectReferences(project, cfg)
+	if got := integrationByAgent(t, results, "ext-selected"); got.Err != nil || got.Status != IntegrationCreated {
+		t.Fatalf("ext-selected integration failed: %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(project.Root, "EXT_SELECTED.md")); err != nil {
+		t.Fatalf("EXT_SELECTED.md was not created: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(project.Root, "EXT_UNSELECTED.md")); !os.IsNotExist(err) {
+		t.Fatalf("EXT_UNSELECTED.md must not be created for unselected external agent, err=%v", err)
+	}
+	states := InspectProjectReferences(project, cfg)
+	foundSelected := false
+	for _, st := range states {
+		if slices.Contains(st.Agents, "ext-selected") {
+			foundSelected = true
+			if !st.Present {
+				t.Fatalf("ext-selected state not present: %+v", st)
+			}
+		}
+		if slices.Contains(st.Agents, "ext-unselected") {
+			t.Fatalf("unselected external agent appeared in inspect states: %+v", st)
+		}
+	}
+	if !foundSelected {
+		t.Fatalf("ext-selected missing from inspect states: %+v", states)
 	}
 }

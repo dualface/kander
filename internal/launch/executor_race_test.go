@@ -22,12 +22,11 @@ func TestPaneDeliveryExecutorWriteKeepsTheStart(t *testing.T) {
 	}
 	covered := map[string]bool{}
 	root, _, _ := setupBoard(t)
-	cfg, err := loadEffective()
-	if err != nil {
+	if _, err := loadEffective(); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range config.AgentNames(cfg) {
-		definition := config.AgentFor(cfg, name)
+	for _, name := range config.AgentNames() {
+		definition := config.AgentFor(name)
 		if definition.PromptDelivery == nil || definition.PromptDelivery.Mode != "pane" {
 			continue
 		}
@@ -108,13 +107,13 @@ func TestStartConfirmsSessionOverExecutorWrite(t *testing.T) {
 // list comes from the definitions, so a new agent cannot miss the fix.
 func TestSessionConfirmationAppliesBySessionDefinition(t *testing.T) {
 	setupBoard(t)
-	cfg, err := loadEffective()
-	if err != nil {
+	if _, err := loadEffective(); err != nil {
 		t.Fatal(err)
 	}
 	applies := map[string]bool{}
-	for _, name := range config.AgentNames(cfg) {
-		if config.SessionPersistsAfterStart(config.AgentFor(cfg, name).Session) {
+	for _, name := range config.AgentNames() {
+		session := config.AgentFor(name).Session
+		if config.SessionPersistsAfterStart(&session) {
 			applies[name] = true
 		}
 	}

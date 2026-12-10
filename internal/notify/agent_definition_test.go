@@ -1,12 +1,31 @@
 package notify
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/liveness"
 	"github.com/dualface/kander/v2/internal/terminal"
 )
+
+func installGlobalAgent(t *testing.T, name, body string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, name+".json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := config.AgentDefinitionDirs
+	config.AgentDefinitionDirs = func() []config.AgentDefinitionDir {
+		return []config.AgentDefinitionDir{{Source: config.AgentSourceGlobal, Path: dir}}
+	}
+	config.ReloadAgentDefinitions()
+	t.Cleanup(func() {
+		config.AgentDefinitionDirs = prev
+		config.ReloadAgentDefinitions()
+	})
+}
 
 func tmuxBackend(t *testing.T) terminal.Backend {
 	t.Helper()
@@ -24,9 +43,16 @@ func backendFor(t *testing.T, name string) terminal.Backend {
 
 func TestNotifyConfiguredProcessName(t *testing.T) {
 	_, _ = setupBoard(t)
+	installGlobalAgent(t, "claude", `{
+  "schema_version": 2,
+  "name": "claude",
+  "path": "claude",
+  "process_name": "node",
+  "args": {"start": ["--session-id", "{session}"], "resume": ["--resume", "{session}"]},
+  "session": {"mode": "generated"}
+}`)
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
-	cfg.Agents = map[string]config.AgentDefinition{"claude": {ProcessName: "node"}}
 	if _, err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}

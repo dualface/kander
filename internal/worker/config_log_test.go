@@ -84,7 +84,7 @@ func TestWorkerLogsIgnoredConfigurationOnce(t *testing.T) {
 		}
 		got[path] = kind
 	}
-	want := map[string]string{"future_top": config.IgnoredField, "server.token": config.IgnoredField, "agents.badagent": config.IgnoredUnusableAgent}
+	want := map[string]string{"future_top": config.IgnoredField, "server.token": config.IgnoredField, "agents.badagent.path": config.IgnoredField, "agents.badagent.dialect": config.IgnoredField}
 	if len(got) != len(want) {
 		t.Fatalf("logged %v, want %v", got, want)
 	}

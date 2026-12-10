@@ -13,13 +13,13 @@ func TestProjectRulesFallbackKeepsAClaudeMdDirectory(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(project.Root, "CLAUDE.md"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, falls, err := projectRulesFallback("claude", project); err != nil || falls {
+	if _, falls, err := projectRulesFallback("claude", project, nil); err != nil || falls {
 		t.Fatalf("falls=%v err=%v, want no fallback", falls, err)
 	}
 	if err := os.Remove(filepath.Join(project.Root, "CLAUDE.md")); err != nil {
 		t.Fatal(err)
 	}
-	if _, falls, err := projectRulesFallback("claude", project); err != nil || !falls {
+	if _, falls, err := projectRulesFallback("claude", project, nil); err != nil || !falls {
 		t.Fatalf("falls=%v err=%v, want the fallback without CLAUDE.md", falls, err)
 	}
 }

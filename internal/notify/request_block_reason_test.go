@@ -59,12 +59,13 @@ func TestResolveRequestExplainsABareSessionWithoutProbing(t *testing.T) {
 
 func TestResolveRequestExplainsAnAgentThatRecordsNoSessionID(t *testing.T) {
 	root, fakeBin := setupBoard(t)
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	cfg.Agents = map[string]config.AgentDefinition{"codex": {Session: &config.AgentSessionDefinition{Mode: "none"}}}
-	if _, err := config.Save(cfg); err != nil {
-		t.Fatal(err)
-	}
+	installGlobalAgent(t, "codex", `{
+  "schema_version": 2,
+  "name": "codex",
+  "path": "codex",
+  "args": {"start": [], "resume": []},
+  "session": {"mode": "none"}
+}`)
 	calls := recordTerminalCalls(t, root, fakeBin)
 	_, err := resolveRequest(worker.AgentAddress{Window: "herdr:w1:t9:w1:p9", Session: "codex"})
 	if want := config.Text("notify.request_session_mode_none", "codex"); err == nil || err.Error() != want {

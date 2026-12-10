@@ -139,10 +139,11 @@ func TestRemoteCodexOrchestratorRecordsTheArgvInstructionRollout(t *testing.T) {
 
 func TestRemoteCodexOrchestratorRecordsThePaneInstructionRollout(t *testing.T) {
 	skipOnWindows(t)
-	cfg, service, task, _, fakeRoot := remoteLifecycleFixture(t, "orchestrate-codex-pane")
+	_, service, task, _, fakeRoot := remoteLifecycleFixture(t, "orchestrate-codex-pane")
 	freezeClock(t)
-	command := "/rename {name}"
-	cfg.Agents["codex"] = config.AgentDefinition{RenameCommand: &command}
+	codexDef := config.AgentFor("codex")
+	codexDef.RenameCommand = "/rename {name}"
+	installGlobalAgentDef(t, "codex", codexDef)
 	tmux, ok := terminal.Lookup("tmux")
 	if !ok {
 		t.Fatal("tmux backend is not registered")

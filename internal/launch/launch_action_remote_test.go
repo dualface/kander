@@ -119,16 +119,15 @@ func TestRemoteOrchestratorUncertainLaunchIsNeverRepeated(t *testing.T) {
 // renameRetryAgent renames claude sessions on a terminal that reports the
 // agent idle, and shows a startup dialog until the test clears the screen. It
 // returns the launcher to start on.
-func renameRetryAgent(t *testing.T, cfg *config.Config) string {
+func renameRetryAgent(t *testing.T, _ *config.Config) string {
 	t.Helper()
 	freezeClock(t)
-	command := "/rename {name}"
-	cfg.Agents["claude"] = config.AgentDefinition{
-		RenameCommand: &command,
-		RenameDelivery: &config.RenameDelivery{
-			Blocked: []config.PromptBlocked{{Match: "TRUST_DIALOG", Reason: "test trust dialog"}},
-		},
+	def := config.AgentFor("claude")
+	def.RenameCommand = "/rename {name}"
+	def.RenameDelivery = &config.RenameDelivery{
+		Blocked: []config.PromptBlocked{{Match: "TRUST_DIALOG", Reason: "test trust dialog"}},
 	}
+	installGlobalAgentDef(t, "claude", def)
 	t.Setenv("KANBAN_TMUX_PANE_OUTPUT", "TRUST_DIALOG")
 	return registerStatusLauncher(t, "status-rename-retry", "claude")
 }
@@ -194,13 +193,19 @@ func TestIssueResultCanRetryAClosedPaneThatNeverReceivedThePrompt(t *testing.T) 
 // allocation, so the same start reaches the allocator once it is installed.
 func TestRemoteMissingSessionAllocatorKeepsStartRetryable(t *testing.T) {
 	skipOnWindows(t)
-	cfg, service, task, _, fakeRoot := remoteLifecycleFixture(t, "missing-session-allocator")
+	_, service, task, _, fakeRoot := remoteLifecycleFixture(t, "missing-session-allocator")
 	allocator := filepath.Join(fakeRoot, "allocator")
-	cfg.Agents = map[string]config.AgentDefinition{"custom": {
-		Path:    filepath.Join(fakeRoot, "fake-bin", "codex"),
-		Dialect: "codex",
-		Session: &config.AgentSessionDefinition{Mode: "allocated", Allocate: []string{allocator}},
-	}}
+	installGlobalAgent(t, "custom", map[string]any{
+		"path": filepath.Join(fakeRoot, "fake-bin", "codex"),
+		"args": map[string]any{"start": []string{"--session", "{session}"}, "resume": []string{"resume", "{session}"}},
+		"session": map[string]any{
+			"mode": "allocated",
+			"allocate": map[string]any{
+				"command": []string{allocator},
+				"output":  map[string]any{"source": "stdout", "parse": "raw"},
+			},
+		},
+	})
 	if _, err := StartRemote("custom", "tmux", task.TaskID); err == nil || err.Error() != config.Text("launch.agent_is_not_in_path", allocator) {
 		t.Fatalf("missing allocator: %v", err)
 	}

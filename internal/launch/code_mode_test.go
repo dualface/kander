@@ -89,12 +89,16 @@ func TestDecideCodeModeForANativeResume(t *testing.T) {
 	}
 }
 
-// Only the built-in claude executor takes part; a dialect: claude wrapper and
+// Only the built-in claude executor takes part; an external wrapper agent and
 // any other agent inject nothing, whatever the switch says.
 func TestDecideCodeModeLeavesOtherAgentsAlone(t *testing.T) {
 	probed := stubAgentVersion(t, "2.1.400", nil)
+	installGlobalAgent(t, "wrapper", map[string]any{
+		"path":    "wrapper",
+		"args":    map[string]any{"start": []string{"--session-id", "{session}"}, "resume": []string{"--resume", "{session}"}},
+		"session": map[string]any{"mode": "generated"},
+	})
 	cfg := codeModeConfig(true)
-	cfg.Agents["wrapper"] = config.AgentDefinition{Path: "wrapper", Dialect: "claude", Session: &config.AgentSessionDefinition{Mode: "generated"}}
 	for _, agent := range []string{"codex", "wrapper"} {
 		for _, native := range []bool{false, true} {
 			if got := decideCodeMode(native, &remote.Credential{CodeMode: codeModeOn}, agent, &process.AgentProgram{Path: agent}, cfg, func(string) {}); got != codeModeNone {

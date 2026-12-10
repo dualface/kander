@@ -49,9 +49,9 @@ func TestDroidSessionIsDiscoveredAfterStart(t *testing.T) {
 	if session.Agent != "droid" || session.Reference != "" {
 		t.Fatalf("session=%+v", session)
 	}
-	def := config.AgentFor(cfg, "droid").Session
-	if def.Mode != "hook:droid-sessions" || !config.SessionDiscoversAfterStart(def) || !config.SessionPersistsAfterStart(def) ||
-		config.SessionResolvesEmptyReference(def) || config.SessionAllocatesBeforeStart(def) {
+	def := config.AgentFor("droid").Session
+	if def.Mode != "hook:droid-sessions" || !config.SessionDiscoversAfterStart(&def) || !config.SessionPersistsAfterStart(&def) ||
+		config.SessionResolvesEmptyReference(&def) || config.SessionAllocatesBeforeStart(&def) {
 		t.Fatalf("mode=%q", def.Mode)
 	}
 }
@@ -68,9 +68,9 @@ func TestDroidDiscoveryPicksTheNewSessionOfTheLaunchDirectory(t *testing.T) {
 	root := droidHome(t)
 	cwd, other := t.TempDir(), t.TempDir()
 	writeDroidSession(t, root, "-project", "0d1c-old", droidHeader("0d1c-old", cwd))
-	def := config.AgentFor(config.DefaultConfig(), "droid").Session
+	def := config.AgentFor("droid").Session
 	budget := func(d time.Duration) time.Duration { return d }
-	previous, err := sessionDiscoverSnapshot(def, "task", true, nil, cwd, budget)
+	previous, err := sessionDiscoverSnapshot(&def, "task", true, nil, cwd, budget)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestDroidDiscoveryPicksTheNewSessionOfTheLaunchDirectory(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "-project", "1a2b-mine.settings.json"), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := runSessionDiscoverHook(def, "task", previous, time.Now(), nil, cwd, budget)
+	got, err := runSessionDiscoverHook(&def, "task", previous, time.Now(), nil, cwd, budget)
 	if err != nil || got != "1a2b-mine" {
 		t.Fatalf("got=%q err=%v", got, err)
 	}

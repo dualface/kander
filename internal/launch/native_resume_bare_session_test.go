@@ -31,7 +31,8 @@ const (
 // resume a session.
 func resumableAgent(t *testing.T, cfg *config.Config, agent string) bool {
 	t.Helper()
-	provider, err := sessionProviderFor(cfg, agent, config.AgentFor(cfg, agent).Session)
+	session := config.AgentFor(agent).Session
+	provider, err := sessionProviderFor(cfg, agent, &session)
 	if err != nil {
 		t.Fatal(err)
 	}

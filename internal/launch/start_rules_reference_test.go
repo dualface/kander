@@ -93,20 +93,12 @@ func TestRemoteStartRefusesAnOverrideWithoutTheProjectReference(t *testing.T) {
 func TestRemoteStartChecksEveryBuiltinAgentAndSkipsCustomAgent(t *testing.T) {
 	skipOnWindows(t)
 	f := newStartBaseFixture(t)
-	// Add a custom wrapper agent to the test fixture's effective configuration.
-	if f.cfg.Agents == nil {
-		f.cfg.Agents = map[string]config.AgentDefinition{}
-	}
-	f.cfg.Agents["custom-claude"] = config.AgentDefinition{Path: "claude", Dialect: "claude"}
-	if _, err := config.Update(func(cfg *config.Config) error {
-		if cfg.Agents == nil {
-			cfg.Agents = map[string]config.AgentDefinition{}
-		}
-		cfg.Agents["custom-claude"] = config.AgentDefinition{Path: "claude", Dialect: "claude"}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	// Add an external wrapper agent without rules.project.
+	installGlobalAgent(t, "custom-claude", map[string]any{
+		"path":    "claude",
+		"args":    map[string]any{"start": []string{"--session-id", "{session}"}, "resume": []string{"--resume", "{session}"}},
+		"session": map[string]any{"mode": "generated"},
+	})
 	// Dropping AGENTS.md refuses every built-in agent whose project rules file is AGENTS.md.
 	noAgents := lifecycleGit(t, f.bare, "commit-tree", "-p", f.commits["develop"], "-m", "drop AGENTS.md",
 		emptyTreeWithout(t, f.bare, f.commits["develop"], "AGENTS.md"))

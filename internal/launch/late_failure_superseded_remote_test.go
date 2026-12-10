@@ -15,7 +15,6 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
-	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
@@ -228,10 +227,10 @@ func TestRemoteRejectedPanePromptSuperseded(t *testing.T) {
 				})
 			}
 			t.Cleanup(func() { remoteFixtureMiddleware = nil })
-			cfg, sessionValue, card, _, fakeRoot := remoteLifecycleFixture(t, "pane-superseded")
+			_, sessionValue, card, _, fakeRoot := remoteLifecycleFixture(t, "pane-superseded")
 			session, id = sessionValue, card.TaskID
 			bin := filepath.Join(fakeRoot, "fake-bin")
-			cfg.Agents = map[string]config.AgentDefinition{"panecli": paneAgentDef(filepath.Join(bin, "claude"))}
+			installGlobalAgentDef(t, "panecli", paneAgentDef(filepath.Join(bin, "claude")))
 			log = filepath.Join(fakeRoot, "herdr-rejected.log")
 			t.Setenv("KANBAN_HERDR_LOG", log)
 			t.Setenv("HERDR_ENV", "1")

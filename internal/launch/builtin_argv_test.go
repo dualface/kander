@@ -179,13 +179,13 @@ func TestBuiltinStartWithRenameDisabledKeepsPromptOnArgv(t *testing.T) {
 	t.Cleanup(func() { newShellInvocation = previous })
 	for _, launcher := range []string{"tmux", "herdr"} {
 		for _, agent := range config.ExecutionAgents {
-			definition := config.AgentFor(nil, agent)
+			definition := config.AgentFor(agent)
 			if definition.PromptDelivery != nil && definition.PromptDelivery.Mode == "pane" {
 				continue
 			}
 			t.Run(launcher+"/"+agent, func(t *testing.T) {
 				session := definition.Session
-				discovered := session != nil && session.Mode == "discovered"
+				discovered := session.Mode == "discovered"
 				if discovered {
 					previousList := enumerateSessionsFn
 					calls := 0
@@ -200,7 +200,7 @@ func TestBuiltinStartWithRenameDisabledKeepsPromptOnArgv(t *testing.T) {
 				}
 				captured = nil
 				agyConversation := ""
-				if definition.Session != nil && definition.Session.Mode == "hook:agy-transcript" {
+				if definition.Session.Mode == "hook:agy-transcript" {
 					// The fake agy writes the conversation the launch created.
 					agyConversation = "agy-" + launcher
 					onLaunch = func(args []string) {

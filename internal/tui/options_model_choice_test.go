@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -22,12 +24,26 @@ func setModelValue(panel *optionsPanel, i int, value string) {
 
 // freeTextConfig is a config whose execution agents, Chat Agent and reviewers
 // have no predefined models, so their model fields stay text inputs. Execution
-// and Chat use a custom agent; reviewers must be built in, and droid has no list.
-func freeTextConfig() *config.Config {
+// and Chat use an external agent without models.choices; droid has no list.
+func freeTextConfig(t *testing.T) *config.Config {
+	t.Helper()
+	const agent = "my-devin"
+	dir := t.TempDir()
+	defJSON := `{"schema_version":2,"name":"my-devin","path":"devin","args":{"start":["--model","{model}","--session-id","{session}"],"resume":["--resume","{session}"]},"session":{"mode":"generated"}}`
+	if err := os.WriteFile(filepath.Join(dir, agent+".json"), []byte(defJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := config.AgentDefinitionDirs
+	config.AgentDefinitionDirs = func() []config.AgentDefinitionDir {
+		return []config.AgentDefinitionDir{{Source: config.AgentSourceGlobal, Path: dir}}
+	}
+	config.ReloadAgentDefinitions()
+	t.Cleanup(func() {
+		config.AgentDefinitionDirs = prev
+		config.ReloadAgentDefinitions()
+	})
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
-	const agent = "my-devin"
-	cfg.Agents = map[string]config.AgentDefinition{agent: {Path: "devin", Dialect: "devin"}}
 	cfg.KanbanAgent, cfg.ChatAgent = agent, agent
 	cfg.Models.Kanban[agent] = map[string]string{"large_model": "free-model", "small_model": "free-model"}
 	cfg.Models.Chat[agent] = map[string]string{"model": "free-model"}
@@ -286,9 +302,22 @@ func TestModelSelectMouseClick(t *testing.T) {
 }
 
 func TestCustomAgentModelStaysInput(t *testing.T) {
+	dir := t.TempDir()
+	defJSON := `{"schema_version":2,"name":"my-claude","path":"claude","args":{"start":["--model","{model}","--session-id","{session}"],"resume":["--resume","{session}"]},"session":{"mode":"generated"}}`
+	if err := os.WriteFile(filepath.Join(dir, "my-claude.json"), []byte(defJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := config.AgentDefinitionDirs
+	config.AgentDefinitionDirs = func() []config.AgentDefinitionDir {
+		return []config.AgentDefinitionDir{{Source: config.AgentSourceGlobal, Path: dir}}
+	}
+	config.ReloadAgentDefinitions()
+	t.Cleanup(func() {
+		config.AgentDefinitionDirs = prev
+		config.ReloadAgentDefinitions()
+	})
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
-	cfg.Agents = map[string]config.AgentDefinition{"my-claude": {Path: "claude", Dialect: "claude"}}
 	cfg.KanbanAgents["large"] = "my-claude"
 	_, panel := openPanel(t, cfg)
 	pumpPanel(panel, panel.dispatch(sectionExecution))

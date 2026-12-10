@@ -27,14 +27,11 @@ func refusedNativeFixture(t *testing.T, launcher string) (*remote.Session, []str
 	}
 	markRemoteExecutorStopped(t, session, task.TaskID)
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g2"))
-	cfg, err := loadEffective()
-	if err != nil {
-		t.Fatal(err)
-	}
-	previous := cfg.Agents["claude"]
-	missing := previous
-	missing.Path = t.TempDir() + "/missing-agent"
-	cfg.Agents["claude"] = missing
+	missingDef := config.AgentFor("claude")
+	missingPath := t.TempDir() + "/missing-agent"
+	missingDef.Path = missingPath
+	prevDirs := config.AgentDefinitionDirs
+	installGlobalAgentDef(t, "claude", missingDef)
 	logical := nativeResumeReceipt{Task: task.TaskID, Launcher: launcher, Message: "Retry the refused native continuation"}
 	args := []string{task.TaskID, "--message", logical.Message}
 	if launcher != "" {
@@ -46,8 +43,9 @@ func refusedNativeFixture(t *testing.T, launcher string) (*remote.Session, []str
 	if !reflect.DeepEqual(before.Claim, after.Claim) || !reflect.DeepEqual(recordBefore, recordAfter) || !reflect.DeepEqual(requestsBefore, requestsAfter) {
 		t.Fatal("pre-handoff refusal changed service state")
 	}
-	cfg.Agents["claude"] = previous
-	if code == 0 || !strings.Contains(stderr, missing.Path) {
+	config.AgentDefinitionDirs = prevDirs
+	config.ReloadAgentDefinitions()
+	if code == 0 || !strings.Contains(stderr, missingPath) {
 		t.Fatalf("missing agent: exit=%d stderr=%s", code, stderr)
 	}
 	command, found, err := session.PeekAction("native-resume-command", logical)
