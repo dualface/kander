@@ -102,7 +102,7 @@ private theorem authorize_implies_open_no_unc {p : Params} {body : String} {rRea
         have hnone := (IssueResult.decide_refused p rRead dg (currentObs s).closed
           (IssueResultDecision.scanAcc q.reconsider (!q.yes) 0
             (IssueDecisionProgress.current (currentObs s) s.decisions))
-          (IssueAssessment.accepts "decisionFields" [q.yes, !q.yes, !q.reference.trimAscii.isEmpty])).2.2.2.1 hcl
+          (IssueAssessment.accepts "decisionFields" [q.yes, !q.yes, !(IssueDecisionProgress.consentRefKey q.reference).isEmpty])).2.2.2.1 hcl
         rw [hnone] at hauth
         simp at hauth
   have hnounc : ¬ hasUncertainCloseOn s.stateVer s.decisions := by
@@ -143,7 +143,7 @@ theorem authorize_record_eq {p : Params} {rRead rDec : IssueResult.Rq} {dg : Boo
     cases hstep : step IssueResult.M p (IssueResult.enc rRead)
         ⟨"decide", [boolV dg, boolV o.closed,
           enumV (IssueResultDecision.scanAcc q.reconsider (!q.yes) 0 (IssueDecisionProgress.current o ds)),
-          boolV (IssueAssessment.accepts "decisionFields" [q.yes, !q.yes, !q.reference.trimAscii.isEmpty])]⟩ with
+          boolV (IssueAssessment.accepts "decisionFields" [q.yes, !q.yes, !(IssueDecisionProgress.consentRefKey q.reference).isEmpty])]⟩ with
     | none => rw [hstep] at hauth; simp at hauth
     | some u =>
       rw [hstep] at hauth

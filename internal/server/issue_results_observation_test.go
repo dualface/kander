@@ -445,7 +445,15 @@ func TestIssueResultReopenedAcrossWorkVersionsRefusesOldConsentReference(t *test
 			t.Fatalf("cross-version reuse of old consent reference %q must be refused: err=%v closes=%d", reused, err, f.provider.closes)
 		}
 	}
-	// Supplying a fresh consent reference for Result B succeeds and closes once more.
+	// Submitting a NBSP-only ("\u00a0") reference with B's fresh token MUST be refused
+	// before persisting any decision or calling provider close.
+	if _, err := issue.DecideResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, issue.ResultDecision{
+		Token: reinspectedB.Token, Version: pubB.Version, Decision: "yes", UserReference: "\u00a0",
+	}); err == nil || !strings.Contains(err.Error(), "explicit user decision and reference required") || f.provider.closes != 1 {
+		t.Fatalf("NBSP-only reference must be refused without closing: err=%v closes=%d", err, f.provider.closes)
+	}
+	// Supplying a fresh consent reference for Result B succeeds and closes once more,
+	// confirming no prior decision was appended by the refused attempts.
 	closedB, err := issue.DecideResult(f.ctxA, f.provider, f.rootA, f.repo, 42, f.cardID, issue.ResultDecision{
 		Token: reinspectedB.Token, Version: pubB.Version, Decision: "yes", UserReference: "close-consent-B",
 	})

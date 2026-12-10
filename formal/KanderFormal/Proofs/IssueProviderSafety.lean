@@ -48,7 +48,7 @@ theorem publication_cuts_indistinguishable (author : Nat) (body : String) :
 produce the exact same client-observable state (open at the same state version
 with one uncertain consent) while differing in actual provider closes (0 vs 1). -/
 theorem close_cuts_indistinguishable (author : Nat) (body : String) (ref : String)
-    (href : ref.trimAscii.isEmpty = false) :
+    (href : (consentRefKey ref).isEmpty = false) :
     ∃ cBefore cAccepted : Sys,
       Path (Step cutParams author body) init cBefore ∧
       Path (Step cutParams author body) init cAccepted ∧
@@ -155,7 +155,7 @@ theorem permanent_pub_uncertainty_safe_and_unreachable {p : Params} {author : Na
         have hnone := (IssueResult.decide_refused p rRead dg (currentObs s1).closed
           (IssueResultDecision.scanAcc q.reconsider (!q.yes) 0
             (IssueDecisionProgress.current (currentObs s1) s1.decisions))
-          (IssueAssessment.accepts "decisionFields" [q.yes, !q.yes, !q.reference.trimAscii.isEmpty])).1 (by simp [hr1])
+          (IssueAssessment.accepts "decisionFields" [q.yes, !q.yes, !(consentRefKey q.reference).isEmpty])).1 (by simp [hr1])
         rw [hnone] at hauth
         simp at hauth
     cases hs with
@@ -395,8 +395,8 @@ remains enabled) under `NoFreshConsentStep` allows pairing a historical
 `stateVer = 1` grant with a freshly re-inspected `stateVer = 2` token to execute
 `decideYesClose`, jumping `providerCloses` from 1 to 2. -/
 theorem mutated_consent_guard_breaks_zero_extra_close (author : Nat) (body : String)
-    (ref1 ref2 : String) (href1 : ref1.trimAscii.isEmpty = false)
-    (href2 : ref2.trimAscii.isEmpty = false) (hdiff : consentRefKey ref1 ≠ consentRefKey ref2) :
+    (ref1 ref2 : String) (href1 : (consentRefKey ref1).isEmpty = false)
+    (href2 : (consentRefKey ref2).isEmpty = false) (hdiff : consentRefKey ref1 ≠ consentRefKey ref2) :
     ∃ sReopen t : Sys,
       Path (Step cutParams author body) init sReopen ∧
       sReopen.remoteClosed = false ∧
@@ -517,9 +517,8 @@ whereas mutating ONLY `checkFreshConsent` (`true → false`, while
 `checkConsentVer = true` stays enabled) allows closing a second time
 (`providerCloses` jumps from 1 to 2). -/
 theorem mutated_fresh_consent_guard_breaks_cross_version_reopen (author : Nat) (body : String)
-    (refA refB : String) (hrefA : refA.trimAscii.isEmpty = false)
-    (hrefB : refB.trimAscii.isEmpty = false)
-    (hkeyB : (consentRefKey refB).isEmpty = false)
+    (refA refB : String) (hrefA : (consentRefKey refA).isEmpty = false)
+    (hrefB : (consentRefKey refB).isEmpty = false)
     (hsameKey : consentRefKey refA = consentRefKey refB) :
     ∃ sB t : Sys,
       Path (Step cutParams author body) init sB ∧
@@ -595,7 +594,7 @@ theorem mutated_fresh_consent_guard_breaks_cross_version_reopen (author : Nat) (
       (saveRev_of_le (by dsimp [sNewB, sReopen, sClosedA, sPubA, cutParams]; omega))
   have hne12 : versionTag 1 ≠ versionTag 2 := by intro h; have := versionTag_inj h; omega
   have hBlocked : IssueAssessment.accepts "freshConsent" [true, reusedPriorYes sB.stateVer refB sB.decisions] = false :=
-    reused_prior_yes_ref_blocked_across_work_versions sB refB hkeyB
+    reused_prior_yes_ref_blocked_across_work_versions sB refB hrefB
       ⟨ent1Done, by simp [sB, sNewB, sReopen, sClosedA], rfl, hne12, hsameKey⟩
   -- Under the mutated guard (`checkFreshConsent = false`, `checkConsentVer = true`),
   -- reusing Result A's consent key (`refB`) with Result B's fresh `stateVer = 2` token closes again.
@@ -637,9 +636,7 @@ saves `"close-consent-A "` (preserving raw text for audit), the issue reopens,
 Result B is published, and submitting trimmed `"close-consent-A"` under B's
 fresh token is rejected by the enabled `freshConsent` guard (zero extra close),
 while mutating `checkFreshConsent` to `false` allows a second close. -/
-theorem whitespace_variant_reused_ref_blocked_across_work_versions (author : Nat) (body : String)
-    (hrefA : "close-consent-A ".trimAscii.isEmpty = false)
-    (hrefB : "close-consent-A".trimAscii.isEmpty = false) :
+theorem whitespace_variant_reused_ref_blocked_across_work_versions (author : Nat) (body : String) :
     ∃ sB t : Sys,
       Path (Step cutParams author body) init sB ∧
       sB.workVer = 2 ∧
@@ -651,7 +648,7 @@ theorem whitespace_variant_reused_ref_blocked_across_work_versions (author : Nat
       t.remoteClosed = true ∧
       t.providerCloses = sB.providerCloses + 1 :=
   mutated_fresh_consent_guard_breaks_cross_version_reopen author body
-    "close-consent-A " "close-consent-A" hrefA hrefB (by decide) (by decide)
+    "close-consent-A " "close-consent-A" (by decide) (by decide) (by decide)
 
 /-- Concrete cross-version U+00A0 (NBSP) whitespace-variant vector (PMQA-004e):
 Result A saves `"close-consent-A\u00a0"` (trailing non-breaking space, matching
@@ -659,9 +656,7 @@ Go's `strings.TrimSpace` / `unicode.IsSpace`), the issue reopens, Result B is
 published, and submitting trimmed `"close-consent-A"` under B's fresh token is
 rejected by the enabled `freshConsent` guard (zero extra close), while mutating
 ONLY `checkFreshConsent` to `false` allows a second close. -/
-theorem nbsp_variant_reused_ref_blocked_across_work_versions (author : Nat) (body : String)
-    (hrefA : "close-consent-A\u00a0".trimAscii.isEmpty = false)
-    (hrefB : "close-consent-A".trimAscii.isEmpty = false) :
+theorem nbsp_variant_reused_ref_blocked_across_work_versions (author : Nat) (body : String) :
     ∃ sB t : Sys,
       Path (Step cutParams author body) init sB ∧
       sB.workVer = 2 ∧
@@ -673,7 +668,33 @@ theorem nbsp_variant_reused_ref_blocked_across_work_versions (author : Nat) (bod
       t.remoteClosed = true ∧
       t.providerCloses = sB.providerCloses + 1 :=
   mutated_fresh_consent_guard_breaks_cross_version_reopen author body
-    "close-consent-A\u00a0" "close-consent-A" hrefA hrefB (by decide) (by decide)
+    "close-consent-A\u00a0" "close-consent-A" (by decide) (by decide) (by decide)
+
+/-- Concrete NBSP-only reference rejection (PMQA-004f): submitting a reference
+consisting solely of U+00A0 (`"\u00a0"`) with a fresh current observation token
+is rejected by `IssueDecisionProgress.authorize` (`= none`), matching Go's
+`strings.TrimSpace` so zero decisions are appended and zero provider close
+calls occur. -/
+theorem nbsp_only_ref_refused_in_authorize (p : Params) (x : IssueResult.Rq) (digestOk : Bool)
+    (o : IssueDecisionProgress.Observation) (history : List IssueDecisionProgress.Entry)
+    (yes reconsider : Bool) (id : Nat) :
+    IssueDecisionProgress.authorize p x digestOk o history ⟨o.token, yes, "\u00a0", reconsider⟩ id = none := by
+  have hemp : (consentRefKey "\u00a0").isEmpty = true := by decide
+  have hfields : IssueAssessment.accepts "decisionFields" [yes, !yes, !(consentRefKey "\u00a0").isEmpty] = false := by
+    rw [hemp]; cases yes <;> decide
+  unfold IssueDecisionProgress.authorize
+  simp only [IssueAssessment.current_observation, decide_true, guard, pure, Bind.bind, Option.bind,
+    IssueDecisionProgress.scan_current, hfields]
+  have hlook : lookup "acc" (IssueResultDecision.enc
+      ⟨0, IssueResultDecision.scanAcc reconsider (!yes) 0 (IssueDecisionProgress.current o history), 0⟩) =
+      some (.scalar (.enum (IssueResultDecision.scanAcc reconsider (!yes) 0 (IssueDecisionProgress.current o history)))) := rfl
+  simp only [hlook]
+  have hdec : step IssueResult.M p (IssueResult.enc x)
+      ⟨"decide", [boolV digestOk, boolV o.closed,
+        enumV (IssueResultDecision.scanAcc reconsider (!yes) 0 (IssueDecisionProgress.current o history)),
+        boolV false]⟩ = none := by
+    simp [IssueResult.step_decide]
+  simp [hdec]
 
 def audited : List Lean.Name := [
   ``publication_cuts_indistinguishable,
@@ -686,7 +707,8 @@ def audited : List Lean.Name := [
   ``reused_prior_yes_ref_blocked_across_work_versions,
   ``mutated_fresh_consent_guard_breaks_cross_version_reopen,
   ``whitespace_variant_reused_ref_blocked_across_work_versions,
-  ``nbsp_variant_reused_ref_blocked_across_work_versions
+  ``nbsp_variant_reused_ref_blocked_across_work_versions,
+  ``nbsp_only_ref_refused_in_authorize
 ]
 
 end KanderFormal.Proofs.IssueProviderSafety

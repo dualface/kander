@@ -210,21 +210,9 @@ def updateLastDecision (p : Params) (ev : Event) :
       | none => none
   | e :: rest => (updateLastDecision p ev rest).map (e :: ·)
 
-/-- Exact Unicode White_Space predicate matching Go's `unicode.IsSpace` /
-`strings.TrimSpace` on every Unicode scalar value while remaining
-kernel-reducible. -/
-def isUnicodeSpace (c : Char) : Bool :=
-  let n := c.val.toNat
-  n == 0x09 || n == 0x0A || n == 0x0B || n == 0x0C || n == 0x0D || n == 0x20 ||
-  n == 0x85 || n == 0xA0 || n == 0x1680 ||
-  (0x2000 ≤ n && n ≤ 0x200A) ||
-  n == 0x2028 || n == 0x2029 || n == 0x202F || n == 0x205F || n == 0x3000
-
-/-- Canonical comparison key for consent references, matching Go's
-`strings.TrimSpace` across all Unicode whitespace while remaining
-kernel-reducible and preserving the raw reference string in audit records. -/
-def consentRefKey (ref : String) : String :=
-  String.ofList ((ref.toList.dropWhile isUnicodeSpace).reverse.dropWhile isUnicodeSpace).reverse
+/-- Re-export the canonical Unicode whitespace comparison key from
+`IssueDecisionProgress`, matching Go's `strings.TrimSpace`. -/
+abbrev consentRefKey := IssueDecisionProgress.consentRefKey
 
 /-- Whether `ref` (under the canonical `consentRefKey` matching Go's
 `strings.TrimSpace`) was already used for a `yes` close consent on an earlier
@@ -804,10 +792,10 @@ theorem authorize_requires_reference {p : Params} {x : IssueResult.Rq} {dg : Boo
     {o : IssueDecisionProgress.Observation} {ds : List IssueDecisionProgress.Entry}
     {q : IssueDecisionProgress.Request} {id : Nat} {u a : State}
     (h : IssueDecisionProgress.authorize p x dg o ds q id = some (u, a)) :
-    q.reference.trimAscii.isEmpty = false := by
+    (consentRefKey q.reference).isEmpty = false := by
   unfold IssueDecisionProgress.authorize at h
-  by_cases hemp : q.reference.trimAscii.isEmpty = true
-  · have hfields : IssueAssessment.accepts "decisionFields" [q.yes, !q.yes, !q.reference.trimAscii.isEmpty] = false := by
+  by_cases hemp : (consentRefKey q.reference).isEmpty = true
+  · have hfields : IssueAssessment.accepts "decisionFields" [q.yes, !q.yes, !(consentRefKey q.reference).isEmpty] = false := by
       rw [hemp]; cases q.yes <;> decide
     cases htok : IssueAssessment.accepts "currentObservation" [decide (q.token = o.token)] with
     | false => simp [htok, guard, failure, Alternative.failure, bind, Option.bind] at h
@@ -824,7 +812,7 @@ theorem authorize_requires_reference {p : Params} {x : IssueResult.Rq} {dg : Boo
         (IssueResultDecision.scanAcc q.reconsider (!q.yes) 0 (IssueDecisionProgress.current o ds)) false).2.2.2.2.2 rfl
       rw [hnone] at h
       simp at h
-  · cases hval : q.reference.trimAscii.isEmpty <;> simp_all
+  · cases hval : (consentRefKey q.reference).isEmpty <;> simp_all
 
 theorem durableReadBack_of_persisted (p : Params) (s : Sys) (store : PersistedStore)
     (hp : s.persisted = some store) (hpos : 0 < store.rev) :
@@ -903,10 +891,10 @@ theorem path_preserves_consents_and_rev {checkVer checkFresh : Bool} {cap : Opti
 a non-empty user reference. -/
 theorem close_requires_saved_consent {p : Params} {author : Nat} {body : String} {s : Sys}
     (h : Path (Step p author body) init s) (hpos : 0 < s.providerCloses) :
-    ∃ e ∈ s.decisions, e.consent.yes = true ∧ e.consent.reference.trimAscii.isEmpty = false := by
+    ∃ e ∈ s.decisions, e.consent.yes = true ∧ (consentRefKey e.consent.reference).isEmpty = false := by
   suffices ∀ {a b : Sys}, Path (Step p author body) a b →
       (a.providerCloses = 0 → 0 < b.providerCloses →
-        ∃ e ∈ b.decisions, e.consent.yes = true ∧ e.consent.reference.trimAscii.isEmpty = false) by
+        ∃ e ∈ b.decisions, e.consent.yes = true ∧ (consentRefKey e.consent.reference).isEmpty = false) by
     exact this h rfl hpos
   intro a b hab
   induction hab with
@@ -915,8 +903,8 @@ theorem close_requires_saved_consent {p : Params} {author : Nat} {body : String}
     intro h0 hlt
     have lift : ∀ {ds : List IssueDecisionProgress.Entry}
         (_ : ds.map IssueDecisionProgress.Entry.consent <+: s3.decisions.map IssueDecisionProgress.Entry.consent),
-        (∃ d ∈ ds, d.consent.yes = true ∧ d.consent.reference.trimAscii.isEmpty = false) →
-        ∃ d ∈ s3.decisions, d.consent.yes = true ∧ d.consent.reference.trimAscii.isEmpty = false := by
+        (∃ d ∈ ds, d.consent.yes = true ∧ (consentRefKey d.consent.reference).isEmpty = false) →
+        ∃ d ∈ s3.decisions, d.consent.yes = true ∧ (consentRefKey d.consent.reference).isEmpty = false := by
       rintro ds hpref ⟨d, hd, hy, hr⟩
       have hmem : d.consent ∈ s3.decisions.map IssueDecisionProgress.Entry.consent :=
         List.IsPrefix.subset hpref (List.mem_map_of_mem hd)

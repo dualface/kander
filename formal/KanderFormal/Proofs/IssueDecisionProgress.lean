@@ -40,6 +40,22 @@ theorem scan_current (p : Params) (o : Observation) (history : List Entry) (reco
       some (IssueResultDecision.enc ⟨0, IssueResultDecision.scanAcc reconsider newNo 0 (current o history), 0⟩) :=
   IssueResultDecision.visitAll_enc p _ _ _ _ (by decide) (current_status o history)
 
+/-- Exact Unicode White_Space predicate matching Go's `unicode.IsSpace` /
+`strings.TrimSpace` on every Unicode scalar value while remaining
+kernel-reducible. -/
+def isUnicodeSpace (c : Char) : Bool :=
+  let n := c.val.toNat
+  n == 0x09 || n == 0x0A || n == 0x0B || n == 0x0C || n == 0x0D || n == 0x20 ||
+  n == 0x85 || n == 0xA0 || n == 0x1680 ||
+  (0x2000 ≤ n && n ≤ 0x200A) ||
+  n == 0x2028 || n == 0x2029 || n == 0x202F || n == 0x205F || n == 0x3000
+
+/-- Canonical comparison and non-emptiness key for consent references, matching
+Go's `strings.TrimSpace` across all Unicode whitespace while preserving the raw
+reference string in audit records. -/
+def consentRefKey (ref : String) : String :=
+  String.ofList ((ref.toList.dropWhile isUnicodeSpace).reverse.dropWhile isUnicodeSpace).reverse
+
 structure Request where
   token : String
   yes : Bool
@@ -53,7 +69,7 @@ def authorize (p : Params) (x : IssueResult.Rq) (digestOk : Bool) (o : Observati
   guard (IssueAssessment.accepts "currentObservation" [decide (request.token = o.token)] = true)
   let visited ← scan p o history request.reconsider (!request.yes)
   let some (.scalar (.enum acc)) := lookup "acc" visited | none
-  let fields := IssueAssessment.accepts "decisionFields" [request.yes, !request.yes, !request.reference.trimAscii.isEmpty]
+  let fields := IssueAssessment.accepts "decisionFields" [request.yes, !request.yes, !(consentRefKey request.reference).isEmpty]
   let updated ← step IssueResult.M p (IssueResult.enc x)
     ⟨"decide", [boolV digestOk, boolV o.closed, enumV acc, boolV fields]⟩
   let added ← step IssueResultDecision.M p (IssueResultDecision.enc ⟨0, 0, 0⟩)
@@ -77,7 +93,7 @@ private theorem lookupStatus (x : IssueResultDecision.Rq) :
 theorem fresh_decision_appends (p : Params) (x : IssueResult.Rq) (o : Observation)
     (history : List Entry) (q : Request) (id : Nat)
     (published : x.st = 2 ∨ x.st = 3) (full : x.full = true) (room : x.nd+1 ≤ p "maxN")
-    (fresh : q.token = o.token) (opened : o.closed = false) (ref : q.reference.trimAscii.isEmpty = false)
+    (fresh : q.token = o.token) (opened : o.closed = false) (ref : (consentRefKey q.reference).isEmpty = false)
     (identity : id ≠ 0) (bound : id ≤ p "maxId")
     (prior : ∀ d ∈ current o history, IssueResultDecision.cls d q.reconsider (!q.yes) = 0) :
     authorize p x true o history q id =
@@ -151,7 +167,7 @@ def freshEntry (o : Observation) (q : Request) : Entry :=
 theorem fresh_effect (p : Params) (x : IssueResult.Rq) (o : Observation)
     (history : List Entry) (q : Request) (id : Nat)
     (published : x.st = 2 ∨ x.st = 3) (full : x.full = true) (room : x.nd+1 ≤ p "maxN")
-    (fresh : q.token = o.token) (opened : o.closed = false) (ref : q.reference.trimAscii.isEmpty = false)
+    (fresh : q.token = o.token) (opened : o.closed = false) (ref : (consentRefKey q.reference).isEmpty = false)
     (identity : id ≠ 0) (bound : id ≤ p "maxId")
     (prior : ∀ d ∈ current o history, IssueResultDecision.cls d q.reconsider (!q.yes) = 0) :
     saveDecision p x true o history q id = some (history ++ [freshEntry o q], q.yes) := by

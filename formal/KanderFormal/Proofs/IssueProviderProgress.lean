@@ -19,7 +19,7 @@ exists), checks `IssueAssessment.freshConsent` when `yes = true`, and checks
 the exact production `IssueResultDecision.cls` scan on `current (currentObs s) s.decisions`. -/
 def hasGrant (s : Sys) (yes : Bool) (grant : Option UserGrant) : Prop :=
   ∃ g, grant = some g ∧ g.stateVer = s.stateVer ∧ g.yes = yes ∧
-    g.reference.trimAscii.isEmpty = false ∧
+    (consentRefKey g.reference).isEmpty = false ∧
     (yes = true → IssueAssessment.accepts "freshConsent" [true, reusedPriorYes s.stateVer g.reference s.decisions] = true) ∧
     ∀ d ∈ IssueDecisionProgress.current (currentObs s) s.decisions,
       IssueResultDecision.cls d g.reconsider (!yes) = 0
