@@ -204,7 +204,7 @@ func TestEmptyEffortIsTheCLIDefault(t *testing.T) {
 	if _, _, effort := ResolveChat(cfg); effort != "" {
 		t.Fatalf("chat effort=%q", effort)
 	}
-	if got := ExpandAgentArgs([]string{"--model", "{model}", "--effort", "{effort}"}, "gpt-6-luna", "", "", ""); !slices.Equal(got, []string{"--model", "gpt-6-luna"}) {
+	if got := ExpandAgentArgs([]string{"--model", "{model}", "--effort", "{effort}"}, AgentArgValues{Model: "gpt-6-luna"}); !slices.Equal(got, []string{"--model", "gpt-6-luna"}) {
 		t.Fatalf("argv=%q", got)
 	}
 	for name, models := range map[string]map[string]any{

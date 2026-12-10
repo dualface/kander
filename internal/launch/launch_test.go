@@ -286,8 +286,8 @@ func TestStartCursorCreateChatFailureDoesNotClaim(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected failure")
 	}
-	if !strings.Contains(err.Error()+errb, "create-chat") {
-		t.Fatalf("err=%v stderr=%s", err, errb)
+	if want := config.Text("launch.agent_allocate_failed", 1); err.Error() != want {
+		t.Fatalf("err=%v want=%q stderr=%s", err, want, errb)
 	}
 	if _, statErr := os.Stat(path); statErr != nil {
 		t.Fatal("todo card should remain")

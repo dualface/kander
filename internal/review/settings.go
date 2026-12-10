@@ -38,6 +38,7 @@ func newGateMsg(code int, message string) *gateError {
 
 type agentSettings struct {
 	name                  string
+	def                   config.AgentDefinition
 	checkInterval         int
 	maxRuntime            int
 	executable            string
@@ -220,6 +221,7 @@ func agentSettingsFor(agent, role, scale string) (agentSettings, error) {
 	}
 	return agentSettings{
 		name:                  config.AgentDisplayName(agent),
+		def:                   def,
 		checkInterval:         checkInterval,
 		maxRuntime:            maxRuntime,
 		executable:            config.ReviewExecutable(agent),

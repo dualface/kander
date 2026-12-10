@@ -2,36 +2,70 @@ package launch
 
 import (
 	"context"
+	"maps"
 	"strings"
-	"time"
 
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/probe"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/terminal/direct"
 )
 
+const allocateOutputLimit = 1 << 20
+
+func resolveHelperProgram(l sessionLaunch, rawCmd0 string) (*process.AgentProgram, error) {
+	if rawCmd0 == "{path}" {
+		if l.Program != nil {
+			return l.Program, nil
+		}
+		def := l.agentDef()
+		if def.Path == "" {
+			return nil, nil
+		}
+		if strings.Contains(def.Path, "{def_dir}") {
+			return config.ResolveAgentProgram(def)
+		}
+		return resolveAgent(def.Path), nil
+	}
+	if strings.Contains(rawCmd0, "{def_dir}") {
+		return config.ResolveHelperProgram(l.agentDef(), rawCmd0, l.Program)
+	}
+	return resolveAgent(rawCmd0), nil
+}
+
 func allocateAgentSession(l sessionLaunch) (string, error) {
 	alloc := l.Definition.Allocate
-	var program *process.AgentProgram
-	if alloc.Command[0] == "{path}" {
-		program = l.Program
-	} else {
-		program = resolveAgent(alloc.Command[0])
+	program, err := resolveHelperProgram(l, alloc.Command[0])
+	if err != nil {
+		return "", err
 	}
 	if program == nil {
 		return "", agentNotInPathError(alloc.Command[0])
 	}
-	inv, err := launchInvocation(LaunchPlan{Launcher: direct.Foreground}, *program, alloc.Command[1:])
+	def := l.agentDef()
+	expandedArgs := config.ExpandHelperArgs(alloc.Command[1:], map[string]string{
+		"cwd":     l.CWD,
+		"task_id": l.TaskID,
+		"model":   l.Model,
+		"effort":  l.Effort,
+		"agent":   l.agentName(),
+		"def_dir": def.DefinitionDir,
+	})
+	inv, err := launchInvocation(LaunchPlan{Launcher: direct.Foreground}, *program, expandedArgs)
 	if err != nil {
 		return "", err
 	}
-	timeout := 10 * time.Second
-	if alloc.TimeoutMS > 0 {
-		timeout = time.Duration(alloc.TimeoutMS) * time.Millisecond
+	if inv.Env == nil {
+		inv.Env = map[string]string{}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	agentBin := program.Path
+	if l.Program != nil && l.Program.Path != "" {
+		agentBin = l.Program.Path
+	}
+	maps.Copy(inv.Env, helperContextEnv(l.agentName(), agentBin, l.CWD, l.TaskID, l.kindValue()))
+	ctx, cancel := context.WithTimeout(context.Background(), l.budget(alloc.Timeout()))
 	defer cancel()
-	result, err := probe.CaptureWithEnv(ctx, inv.Argv[0], inv.Argv[1:], envSlice(inv.Env))
+	result, err := probe.CaptureWithEnvDirLimit(ctx, inv.Argv[0], inv.Argv[1:], envSlice(inv.Env), l.CWD, allocateOutputLimit)
 	if err != nil {
 		return "", err
 	}
@@ -40,7 +74,7 @@ func allocateAgentSession(l sessionLaunch) (string, error) {
 	}
 	var id string
 	if alloc.Output != nil {
-		parsed, err := process.ParseOutput(*alloc.Output, result.Stdout)
+		parsed, err := process.ParseAllocateOutput(*alloc.Output, result.Stdout)
 		if err != nil {
 			return "", launchError("launch.agent_allocate_invalid")
 		}
@@ -48,7 +82,7 @@ func allocateAgentSession(l sessionLaunch) (string, error) {
 	} else {
 		id = strings.TrimSpace(result.Stdout)
 	}
-	if !sessionReferenceRe.MatchString(id) {
+	if !config.ValidSessionReference(id) {
 		return "", launchError("launch.agent_allocate_invalid")
 	}
 	return id, nil

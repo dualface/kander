@@ -30,7 +30,7 @@ type projectScanProblem struct {
 // launcher requires.
 type scanEnvironment struct {
 	path        string
-	resolve     func(name string) *process.AgentProgram
+	resolve     func(def config.AgentDefinition) (*process.AgentProgram, error)
 	lookPath    func(name string) (string, error)
 	agentEnv    func(name string) string
 	launcherEnv func(name string) string
@@ -43,7 +43,7 @@ type scanEnvironment struct {
 func processScanEnvironment() scanEnvironment {
 	return scanEnvironment{
 		path:        os.Getenv("PATH"),
-		resolve:     process.ResolveAgentProgram,
+		resolve:     config.ResolveAgentProgram,
 		lookPath:    exec.LookPath,
 		agentEnv:    os.Getenv,
 		launcherEnv: os.Getenv,
@@ -71,7 +71,7 @@ func recordedScanEnvironment(record remote.HostRecord) (scanEnvironment, bool) {
 	maps.Copy(values, record.Scan.Env)
 	return scanEnvironment{
 		path:        path,
-		resolve:     func(name string) *process.AgentProgram { return process.ResolveAgentProgramIn(name, path) },
+		resolve:     func(def config.AgentDefinition) (*process.AgentProgram, error) { return config.ResolveAgentProgramIn(def, path) },
 		lookPath:    func(name string) (string, error) { return process.LookPathIn(path, name) },
 		agentEnv:    func(name string) string { return values[name] },
 		launcherEnv: os.Getenv,
@@ -145,8 +145,8 @@ func recordConfigEnv(cfg *config.Config, getenv func(string) string, into map[st
 func scanAgents(cfg *config.Config, env scanEnvironment) []remote.AgentScan {
 	agents := []remote.AgentScan{}
 	for _, name := range config.AgentNames() {
-		program := env.resolve(config.AgentPath(name))
-		if program == nil {
+		program, err := env.resolve(config.AgentFor(name))
+		if err != nil || program == nil {
 			continue
 		}
 		path, err := filepath.Abs(program.Path)

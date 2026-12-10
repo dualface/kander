@@ -18,12 +18,18 @@ func TestAgentDefinitionFallbacksAndClone(t *testing.T) {
 
 	cursorOverride := minimalExternalAgentDoc("cursor")
 	cursorOverride["path"] = "renamed"
-	cursorOverride["session"] = map[string]any{"mode": "hook:cursor-create-chat"}
+	cursorOverride["session"] = map[string]any{
+		"mode": "allocated",
+		"allocate": map[string]any{
+			"command": []string{"{path}", "create-chat"},
+			"output":  map[string]any{"source": "stdout", "parse": "last_line"},
+		},
+	}
 	writeAgentJSON(t, dir, "cursor", cursorOverride)
 
 	for _, test := range []struct{ name, path, process, mode string }{
 		{"claude", claudeOverride["path"].(string), "node", "generated"},
-		{"cursor", "renamed", "renamed", "hook:cursor-create-chat"},
+		{"cursor", "renamed", "renamed", "allocated"},
 		{"codex", "codex", "codex", "hook:codex-rollout"},
 		{"devin", "devin", "devin", "discovered"},
 		{"opencode", "opencode", "opencode", "discovered"},
@@ -73,7 +79,7 @@ func TestAgentDefinitionValidation(t *testing.T) {
 		{"missing-start", func(d map[string]any) { d["args"] = map[string]any{"resume": []string{}} }, true},
 		{"missing-resume", func(d map[string]any) { d["args"] = map[string]any{"start": []string{}} }, true},
 		{"empty-arrays", func(d map[string]any) { d["args"] = map[string]any{"start": []string{}, "resume": []string{}} }, false},
-		{"placeholder", func(d map[string]any) { d["args"] = map[string]any{"start": []string{"{prompt}"}, "resume": []string{}} }, true},
+		{"placeholder", func(d map[string]any) { d["args"] = map[string]any{"start": []string{"{unknown}"}, "resume": []string{}} }, true},
 		{"none", func(d map[string]any) {
 			d["session"] = map[string]any{"mode": "none"}
 			d["args"] = map[string]any{"start": []string{}}
@@ -178,7 +184,7 @@ func TestExpandAgentArgs(t *testing.T) {
 		{"literal-injection", []string{"--model", "{model}", "{effort}"}, "$(touch /tmp/no); ' \" {effort}", "high", "", []string{"--model", "$(touch /tmp/no); ' \" {effort}", "high"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got := ExpandAgentArgs(test.args, test.model, test.effort, test.session, "")
+			got := ExpandAgentArgs(test.args, AgentArgValues{Model: test.model, Effort: test.effort, Session: test.session})
 			if !reflect.DeepEqual(got, test.want) {
 				t.Fatalf("%q != %q", got, test.want)
 			}

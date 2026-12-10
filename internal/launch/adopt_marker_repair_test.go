@@ -57,7 +57,7 @@ func TestSessionProviderLookupRefusesUnknownAgent(t *testing.T) {
 // passes the check, and a missing allocator is the same plain refusal as before.
 func TestRequireSessionAllocatorByProvider(t *testing.T) {
 	cfg := config.DefaultConfig()
-	for _, agent := range []string{"claude", "cursor", "devin", "codex"} {
+	for _, agent := range []string{"claude", "devin", "codex"} {
 		provider, err := sessionProviderOf(cfg, agent)
 		if err != nil {
 			t.Fatal(err)
@@ -66,6 +66,19 @@ func TestRequireSessionAllocatorByProvider(t *testing.T) {
 		if err := requireSessionAllocator(provider, sessionLaunch{Definition: &def.Session}); err != nil {
 			t.Errorf("%s: %v", agent, err)
 		}
+	}
+	cursorProvider, err := sessionProviderOf(cfg, "cursor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cursorDef := config.AgentFor("cursor")
+	if err := requireSessionAllocator(cursorProvider, sessionLaunch{
+		AgentName:  "cursor",
+		AgentDef:   cursorDef,
+		Program:    &process.AgentProgram{Path: "/bin/cursor-agent"},
+		Definition: &cursorDef.Session,
+	}); err != nil {
+		t.Errorf("cursor with resolved program: %v", err)
 	}
 	missing := filepath.Join(t.TempDir(), "allocator")
 	definition := &config.AgentSessionDefinition{

@@ -127,7 +127,7 @@ func TestRenderSessionSettingsExpandsCWDAndKeepsLiteralKeys(t *testing.T) {
 	if !TemplateUsesSessionSettings([]string{"--settings", "{session_settings}"}) {
 		t.Fatal("TemplateUsesSessionSettings missed placeholder")
 	}
-	if got := ExpandAgentArgs([]string{"--settings", "{session_settings}"}, "", "", "", ""); !slices.Equal(got, []string(nil)) {
+	if got := ExpandAgentArgs([]string{"--settings", "{session_settings}"}, AgentArgValues{}); !slices.Equal(got, []string(nil)) {
 		t.Fatalf("empty session_settings should drop flag: %q", got)
 	}
 }

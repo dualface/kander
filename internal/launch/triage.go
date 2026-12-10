@@ -91,7 +91,17 @@ func StartTriage(request issue.TriageLaunch) (result issue.TriageOutcome, err er
 	if err != nil {
 		return result, err
 	}
-	session, err := journalAgentSession(request.Action, agent, program, cfg)
+	triageModels := cfg.Models.Kanban[agent]
+	session, err := journalAgentSession(request.Action, sessionLaunch{
+		AgentName: agent,
+		AgentDef:  config.AgentFor(agent),
+		Kind:      launchKindTriage,
+		Model:     config.KanbanModelFor(triageModels, "small"),
+		Effort:    triageModels["small_effort"],
+		CWD:       projectDir,
+		Program:   program,
+		Budget:    plan.launchTimeout,
+	}, cfg)
 	if err != nil {
 		return result, err
 	}
@@ -126,9 +136,11 @@ func StartTriage(request issue.TriageLaunch) (result issue.TriageOutcome, err er
 	}
 	launchRoot := filepath.Join(projectDir, "task-context")
 	window := triageWindowName(request.Repository, request.Number)
-	args, settingsFile, err := prepareKanbanArguments(agent, cfg.Models.Kanban[agent], "small", session, false, cfg, sessionSettingsSpec{
-		LaunchDir: filepath.Dir(launchRoot),
-		Prefix:    window,
+	prepared, err := prepareKanbanArguments(agent, cfg.Models.Kanban[agent], "small", session, false, cfg, sessionSettingsSpec{
+		LaunchDir:        filepath.Dir(launchRoot),
+		Prefix:           window,
+		Prompt:           prompt,
+		MovePromptToPane: plan.renameMovesPrompt(),
 	})
 	if err != nil {
 		return result, err
@@ -136,13 +148,18 @@ func StartTriage(request issue.TriageLaunch) (result issue.TriageOutcome, err er
 	keepSessionSettings := false
 	defer func() {
 		if !keepSessionSettings {
-			removeSessionSettingsFile(settingsFile)
+			removeSessionSettingsFile(prepared.SettingsFile)
+			removeLaunchPromptFile(prepared.PromptFile)
 		}
 	}()
-	inv, err := launchInvocation(plan, *program, attachPrompt(&plan, args, prompt))
+	inv, err := launchInvocation(plan, *program, attachPromptWithTemplate(&plan, prepared.Template, prepared.Args, prompt))
 	if err != nil {
 		return result, err
 	}
+	inv = withInvocationEnvironment(plan, inv, agentLaunchEnvironment(
+		config.AgentFor(agent), *program, filepath.Dir(launchRoot), "", launchKindTriage,
+		session.Reference, config.KanbanModelFor(triageModels, "small"), triageModels["small_effort"], prepared.SettingsFile,
+	))
 	var location func(LaunchOutcome) error
 	if request.Action != nil {
 		location = func(outcome LaunchOutcome) error {

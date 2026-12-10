@@ -289,8 +289,6 @@
   "launch.cannot_determine_the_current_session": "現在のセッションを特定できません",
   "launch.cleanup_after_failed_resume_failed_the_new_agent_may": "resume 失敗後のクリーンアップに失敗しました; 新しい Agent がまだ生きている可能性があります: {{.V0}}",
   "launch.codex_sessions_directory_not_found_cannot_resume_with_context": "Codex セッションディレクトリが見つかりません: {{.V0}}; コンテキスト付きで resume できません",
-  "launch.cursor_agent_create_chat_did_not_return_a_usable": "cursor-agent create-chat が利用可能な chat id を返しませんでした: {{.V0}}",
-  "launch.cursor_agent_create_chat_failed": "cursor-agent create-chat に失敗しました: {{.V0}}",
   "launch.session_list_failed": "セッション列挙に失敗しました: {{.V0}}",
   "launch.session_list_invalid": "セッション列挙が無効なセッションデータを返しました",
   "launch.session_list_output_limit": "セッション列挙の出力が設定されたバイト上限を超えました",

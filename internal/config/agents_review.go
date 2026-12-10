@@ -52,7 +52,7 @@ type ReviewPromptFile struct {
 // is the installed rules directory, empty (so its element and the flag before
 // it are dropped) when that directory does not exist; it is valid only here.
 func ReviewArgvPlaceholders(files []ReviewPromptFile) []string {
-	names := []string{"model", "effort", "root", "runtime", "home", "output", "prompt_file", "instruction", "rules_dir"}
+	names := []string{"model", "effort", "root", "runtime", "home", "output", "prompt_file", "instruction", "rules_dir", "def_dir"}
 	for _, file := range files {
 		names = append(names, "prompt_file:"+file.Name)
 	}
@@ -60,7 +60,7 @@ func ReviewArgvPlaceholders(files []ReviewPromptFile) []string {
 }
 
 func ReviewEnvPlaceholders() []string {
-	return []string{"model", "effort", "root", "runtime", "home", "output"}
+	return []string{"model", "effort", "root", "runtime", "home", "output", "def_dir"}
 }
 
 func ReviewPromptFilePlaceholders() []string {
@@ -146,6 +146,15 @@ func validateReviewDefinition(name string, d AgentDefinition) error {
 	if err := process.ValidateArgv(d.Args.Review, ReviewArgvPlaceholders(review.PromptFiles), process.TemplateArgv); err != nil {
 		return agentDefinitionError(name, Text("config.agent_review_field", "args.review", err.Error()))
 	}
+	if d.DefinitionDir == "" {
+		hasDefDir, err := argvHasPlaceholder(d.Args.Review, "def_dir")
+		if err != nil {
+			return agentDefinitionError(name, Text("config.agent_review_field", "args.review", err.Error()))
+		}
+		if hasDefDir {
+			return agentDefinitionError(name, Text("config.agent_review_field", "args.review", "{def_dir} is not allowed in built-in agent definitions"))
+		}
+	}
 	switch review.CWD {
 	case ReviewCWDRoot, ReviewCWDRuntime:
 	default:
@@ -189,7 +198,7 @@ func validateReviewDefinition(name string, d AgentDefinition) error {
 	}) >= 0 {
 		return agentDefinitionError(name, Text("config.agent_review_field", "review.inspection", "control"))
 	}
-	if review.Path != "" && !validateAgentProgram(review.Path) {
+	if review.Path != "" && !validateAgentProgramForDef(review.Path, d.DefinitionDir, false) {
 		return agentDefinitionError(name, Text("config.agent_path", review.Path))
 	}
 	if review.Output == nil {
@@ -204,6 +213,12 @@ func validateReviewDefinition(name string, d AgentDefinition) error {
 		}
 		if err := process.ValidateTemplate(value, ReviewEnvPlaceholders(), process.TemplateArgv); err != nil {
 			return agentDefinitionError(name, Text("config.agent_review_field", "review.env."+key, err.Error()))
+		}
+		if d.DefinitionDir == "" {
+			hasDefDir, err := templateHasName(value, "def_dir")
+			if err != nil || hasDefDir {
+				return agentDefinitionError(name, Text("config.agent_review_field", "review.env."+key, "{def_dir} is not allowed in built-in agent definitions"))
+			}
 		}
 	}
 	seen := map[string]struct{}{}

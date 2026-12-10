@@ -311,17 +311,18 @@ func loadAgentDefinitions(embedded []*loadedAgentDefinition, dirs []AgentDefinit
 				reports = append(reports, report)
 				continue
 			}
-			def, err := parseAgentDefinitionFile(filePath, expectedName, data)
+			absPath, absErr := filepath.Abs(filePath)
+			var defDir string
+			if absErr == nil {
+				defDir = filepath.Clean(filepath.Dir(absPath))
+			} else {
+				defDir = filepath.Clean(filepath.Dir(filePath))
+			}
+			def, err := parseAgentDefinitionFileWithDir(filePath, expectedName, defDir, data)
 			if err != nil {
 				report.Err = err
 				reports = append(reports, report)
 				continue
-			}
-			absPath, absErr := filepath.Abs(filePath)
-			if absErr == nil {
-				def.DefinitionDir = filepath.Clean(filepath.Dir(absPath))
-			} else {
-				def.DefinitionDir = filepath.Clean(filepath.Dir(filePath))
 			}
 			report.Name = def.Name
 			report.DisplayName = effectiveDisplayName(def)

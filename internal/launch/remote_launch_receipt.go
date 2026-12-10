@@ -12,7 +12,6 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
-	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
@@ -129,15 +128,16 @@ func abandonUnlaunchedGeneration(ctx context.Context, service *remote.Session, c
 	return journal.Save()
 }
 
-// journalAgentSession reserves session allocation too: create-chat and custom
-// allocation commands are external effects before the terminal launch itself.
-func journalAgentSession(journal *remote.ActionJournal, agent string, program *process.AgentProgram, cfg *config.Config) (AgentSession, error) {
+// journalAgentSession reserves session allocation too: custom allocation
+// commands are external effects before the terminal launch itself.
+func journalAgentSession(journal *remote.ActionJournal, l sessionLaunch, cfg *config.Config) (AgentSession, error) {
+	agent := l.agentName()
 	if journal == nil {
-		return newAgentSession(agent, program, cfg)
+		return newAgentSessionWithContext(l, cfg)
 	}
 	if journal.Value.Phase == "session-ready" {
 		name, reference, _ := strings.Cut(journal.Value.Session, " ")
-		if name != agent || reference != "" && !sessionReferenceRe.MatchString(reference) {
+		if name != agent || reference != "" && !config.ValidSessionReference(reference) {
 			return AgentSession{}, launchError("remote.launch_reconciliation_required", journal.Path)
 		}
 		return AgentSession{Agent: name, Reference: reference}, nil
@@ -146,15 +146,18 @@ func journalAgentSession(journal *remote.ActionJournal, agent string, program *p
 	if err != nil {
 		return AgentSession{}, err
 	}
-	sessionDef := config.AgentFor(agent).Session
-	if err := requireSessionAllocator(provider, sessionLaunch{Program: program, Definition: &sessionDef}); err != nil {
+	def := config.AgentFor(agent)
+	l.AgentName = agent
+	l.AgentDef = def
+	l.Definition = &def.Session
+	if err := requireSessionAllocator(provider, l); err != nil {
 		return AgentSession{}, err
 	}
 	journal.Value.Phase = "allocating-session"
 	if err := journal.Save(); err != nil {
 		return AgentSession{}, err
 	}
-	session, err := newAgentSession(agent, program, cfg)
+	session, err := newAgentSessionWithContext(l, cfg)
 	if err != nil {
 		return session, err
 	}

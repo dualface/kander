@@ -7,7 +7,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
@@ -243,9 +242,21 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if err := stopBeforeClaim(); err != nil {
 		return result, err
 	}
+	agentDef := config.AgentFor(agentName)
 	agentSession := restart.Session
 	if !input.Native {
-		agentSession, err = journalAgentSession(journal, agentName, program, cfg)
+		agentSession, err = journalAgentSession(journal, sessionLaunch{
+			AgentName:  agentName,
+			AgentDef:   agentDef,
+			TaskID:     task.TaskID,
+			Kind:       launchKindCard,
+			Model:      choice.Model,
+			Effort:     choice.Effort,
+			CWD:        projectDir,
+			ClientHome: session.Home,
+			Program:    program,
+			Budget:     plan.launchTimeout,
+		}, cfg)
 	}
 	if input.Native {
 		if err := refuseNativeResume(task.TaskID, original, plan); err != nil {
@@ -284,8 +295,9 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	persistSession := !resumeSession && sessionDiscovers(provider) && (sessionPersists(provider) || caps.SessionReport || caps.PaneMetadata)
 	discoverSession := caps.PaneMetadata || persistSession
 	launchFacts := sessionLaunch{
-		TaskID: task.TaskID, CWD: projectDir, Program: program,
-		Definition: sessionDef, Budget: plan.launchTimeout,
+		AgentName: agentName, AgentDef: agentDef, TaskID: task.TaskID, Kind: launchKindCard,
+		Model: choice.Model, Effort: choice.Effort, ClientHome: session.Home,
+		CWD: projectDir, Program: program, Definition: sessionDef, Budget: plan.launchTimeout,
 	}
 	previous, err := snapshotSessions(provider, launchFacts, discoverSession)
 	if err != nil {
@@ -351,14 +363,19 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	}
 	launchFacts.Prompt = prompt
 	// Validate the template and invocation before claiming; the real session
-	// settings file and final argv are built below once launchDir is final.
+	// settings and prompt files and final argv are built below once launchDir is final.
+	previewDef, previewTemplate, _, err := resolveAgentTemplate(choice.Agent, agentSession, resumeSession, cfg)
+	if err != nil {
+		return result, err
+	}
 	previewArgs, err := execArguments(choice, agentSession, resumeSession, cfg)
 	if err != nil {
 		return result, err
 	}
-	if _, err := launchInvocation(plan, *program, attachPrompt(&plan, previewArgs, prompt)); err != nil {
+	if _, err := launchInvocation(plan, *program, attachPromptWithTemplate(&plan, previewTemplate, previewArgs, prompt)); err != nil {
 		return result, err
 	}
+	_ = previewDef
 	execution := journal.Value.ExecutionID
 	result.executionID = execution
 
@@ -652,10 +669,13 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	// that launchDir equals the generation worktree (or projectDir without a
 	// remote) so the settings file carries the actual launch directory.
 	launchRoot := filepath.Join(launchDir, "task-context")
-	args, settingsFile, err := prepareExecArguments(choice, agentSession, resumeSession, cfg, sessionSettingsSpec{
-		LaunchDir:  filepath.Dir(launchRoot),
-		Prefix:     task.TaskID,
-		ClientHome: session.Home,
+	prepared, err := prepareExecArguments(choice, agentSession, resumeSession, cfg, sessionSettingsSpec{
+		LaunchDir:        filepath.Dir(launchRoot),
+		Prefix:           task.TaskID,
+		ClientHome:       session.Home,
+		TaskID:           task.TaskID,
+		Prompt:           prompt,
+		MovePromptToPane: plan.renameMovesPrompt(),
 	})
 	if err != nil {
 		ctx, cancel := call()
@@ -669,10 +689,12 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	keepSessionSettings := false
 	defer func() {
 		if !keepSessionSettings {
-			removeSessionSettingsFile(settingsFile)
+			removeSessionSettingsFile(prepared.SettingsFile)
+			removeLaunchPromptFile(prepared.PromptFile)
 		}
 	}()
-	inv, err := launchInvocation(plan, *program, attachPrompt(&plan, args, prompt))
+	launchFacts.PromptFile = prepared.PromptFile
+	inv, err := launchInvocation(plan, *program, attachPromptWithTemplate(&plan, prepared.Template, prepared.Args, prompt))
 	if err != nil {
 		ctx, cancel := call()
 		rollbackErr := abandonUnlaunchedGeneration(ctx, session, credential, input.Takeover, journal, "")
@@ -682,6 +704,10 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		}
 		return result, err
 	}
+	inv = withInvocationEnvironment(plan, inv, agentLaunchEnvironment(
+		config.AgentFor(agentName), *program, filepath.Dir(launchRoot), task.TaskID, launchKindCard,
+		agentSession.Reference, choice.Model, choice.Effort, prepared.SettingsFile,
+	))
 	inv = withInvocationEnvironment(plan, inv, agentStartEnvironment(execution, input.StartOrder, agentName, codeMode))
 	journal.Value.Phase = "launching"
 	if err := journal.Save(); err != nil {
@@ -841,19 +867,11 @@ func withInvocationEnvironment(plan LaunchPlan, inv process.ProcessInvocation, v
 	if !plan.capabilities().Container {
 		return inv
 	}
-	if runtimeWindows() {
-		inv.ShellEnv = maps.Clone(inv.ShellEnv)
-		if inv.ShellEnv == nil {
-			inv.ShellEnv = map[string]string{}
-		}
-		maps.Copy(inv.ShellEnv, values)
-		return inv
+	inv.ShellEnv = maps.Clone(inv.ShellEnv)
+	if inv.ShellEnv == nil {
+		inv.ShellEnv = map[string]string{}
 	}
-	prefix := []string{"env"}
-	for _, name := range slices.Sorted(maps.Keys(values)) {
-		prefix = append(prefix, name+"="+values[name])
-	}
-	inv.Argv = append(prefix, inv.Argv...)
+	maps.Copy(inv.ShellEnv, values)
 	return inv
 }
 

@@ -80,7 +80,16 @@ func StartChat(request ChatRequest) (result ChatResult, err error) {
 	if err != nil {
 		return result, err
 	}
-	session, err := newAgentSession(agent, program, cfg)
+	session, err := newAgentSessionWithContext(sessionLaunch{
+		AgentName: agent,
+		AgentDef:  config.AgentFor(agent),
+		Kind:      launchKindChat,
+		Model:     settings.Model,
+		Effort:    settings.Effort,
+		CWD:       filepath.Dir(request.Root),
+		Program:   program,
+		Budget:    plan.launchTimeout,
+	}, cfg)
 	if err != nil {
 		return result, err
 	}
@@ -107,9 +116,11 @@ func StartChat(request ChatRequest) (result ChatResult, err error) {
 		return result, err
 	}
 	window := chatWindowName()
-	args, settingsFile, err := prepareAgentArguments(agent, settings.Model, settings.Effort, session, false, cfg, sessionSettingsSpec{
-		LaunchDir: filepath.Dir(request.Root),
-		Prefix:    window,
+	prepared, err := prepareAgentArguments(agent, settings.Model, settings.Effort, session, false, cfg, sessionSettingsSpec{
+		LaunchDir:        filepath.Dir(request.Root),
+		Prefix:           window,
+		Prompt:           prompt,
+		MovePromptToPane: plan.renameMovesPrompt(),
 	})
 	if err != nil {
 		return result, err
@@ -117,13 +128,18 @@ func StartChat(request ChatRequest) (result ChatResult, err error) {
 	keepSessionSettings := false
 	defer func() {
 		if !keepSessionSettings {
-			removeSessionSettingsFile(settingsFile)
+			removeSessionSettingsFile(prepared.SettingsFile)
+			removeLaunchPromptFile(prepared.PromptFile)
 		}
 	}()
-	inv, err := launchInvocation(plan, *program, attachPrompt(&plan, args, prompt))
+	inv, err := launchInvocation(plan, *program, attachPromptWithTemplate(&plan, prepared.Template, prepared.Args, prompt))
 	if err != nil {
 		return result, err
 	}
+	inv = withInvocationEnvironment(plan, inv, agentLaunchEnvironment(
+		config.AgentFor(agent), *program, filepath.Dir(request.Root), "", launchKindChat,
+		session.Reference, settings.Model, settings.Effort, prepared.SettingsFile,
+	))
 	// A chat session owns no card, so it records no pane session marker and
 	// reports no Herdr agent session; those identities belong to card launches.
 	outcome, err := launchAgent(plan, request.Root, window, inv, nil, nil, nil)

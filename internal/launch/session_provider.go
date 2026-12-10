@@ -27,20 +27,54 @@ const sessionKindOrchestrate = "orchestrate"
 
 // sessionLaunch carries the facts a provider may use for one launch.
 type sessionLaunch struct {
-	TaskID string
-	// Kind is the prompt head kind; its zero value denotes a card launch.
-	Kind string
+	AgentName string
+	AgentDef  config.AgentDefinition
+	TaskID    string
+	// Kind is the launch kind ("card", "orchestrate", "chat", "triage"); its
+	// zero value denotes a card launch.
+	Kind   string
+	Model  string
+	Effort string
 	// Prompt is the instruction this launch sends to the agent. It is empty
 	// before the instruction exists, for example while the pre-launch snapshot
 	// is taken.
 	Prompt string
-	CWD    string
+	// PromptFile is the launch-prompts/ file written for {prompt_file} when
+	// already created for this launch, so discovery scan can reuse it without
+	// writing a duplicate or deleting it.
+	PromptFile string
+	ClientHome string
+	CWD        string
 	// Start is the time recorded right before the agent was launched.
 	Start      time.Time
 	Program    *process.AgentProgram
 	Definition *config.AgentSessionDefinition
 	// Budget maps one launch-time wait to its budget (LaunchPlan.launchTimeout).
 	Budget func(time.Duration) time.Duration
+}
+
+func (l sessionLaunch) kindValue() string {
+	if l.Kind == "" {
+		return launchKindCard
+	}
+	return l.Kind
+}
+
+func (l sessionLaunch) agentName() string {
+	if l.AgentName != "" {
+		return l.AgentName
+	}
+	return l.AgentDef.Name
+}
+
+func (l sessionLaunch) agentDef() config.AgentDefinition {
+	if l.AgentDef.Name != "" || l.AgentDef.Path != "" || l.AgentDef.DefinitionDir != "" {
+		return l.AgentDef
+	}
+	if l.AgentName != "" {
+		return config.AgentFor(l.AgentName)
+	}
+	return config.AgentDefinition{}
 }
 
 // budget applies the launch budget; a launch without one keeps every wait.
@@ -82,6 +116,10 @@ type discoveryFailures struct {
 // itself, so the shared loop only counts.
 type sessionScan interface {
 	Candidates(ctx context.Context) ([]string, error)
+}
+
+type sessionScanCloser interface {
+	Close()
 }
 
 // sessionDiscoverer finds the session a launch created.
@@ -195,6 +233,9 @@ func discoverLaunchSession(p sessionProvider, l sessionLaunch, previous map[stri
 	scan, err := discoverer.Scan(l, previous)
 	if err != nil {
 		return "", err
+	}
+	if closer, ok := scan.(sessionScanCloser); ok {
+		defer closer.Close()
 	}
 	return waitForSessionCandidates(scan, discoverer.Wait(l), discoverer.Interval(l), discoverer.Failures())
 }

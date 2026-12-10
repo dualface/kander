@@ -114,7 +114,16 @@ func paneCommand(inv process.ProcessInvocation) (string, error) {
 		}
 	}
 	if !runtimeWindows() {
-		return posixJoin(inv.Argv), nil
+		argv := inv.Argv
+		if len(inv.ShellEnv) > 0 {
+			prefix := make([]string, 0, 1+len(inv.ShellEnv)+len(inv.Argv))
+			prefix = append(prefix, "env")
+			for _, name := range slices.Sorted(maps.Keys(inv.ShellEnv)) {
+				prefix = append(prefix, name+"="+inv.ShellEnv[name])
+			}
+			argv = append(prefix, inv.Argv...)
+		}
+		return posixJoin(argv), nil
 	}
 	for _, name := range terminal.ForwardedEnv() {
 		if err := reject(os.Getenv(name)); err != nil {

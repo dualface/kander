@@ -59,14 +59,16 @@ func bindRemoteOrchestrator(plan *LaunchPlan, inv process.ProcessInvocation, ses
 	if err != nil {
 		return inv, nil, nil, err
 	}
-	sessionDef := config.AgentFor(session.Agent).Session
+	agentDef := config.AgentFor(session.Agent)
+	sessionDef := agentDef.Session
 	definition := &sessionDef
 	provider, err := sessionProviderFor(cfg, session.Agent, definition)
 	if err != nil {
 		return inv, nil, nil, err
 	}
 	launchFacts := sessionLaunch{
-		TaskID: task, Kind: sessionKindOrchestrate, Prompt: prompt, CWD: project, Program: program,
+		AgentName: session.Agent, AgentDef: agentDef, TaskID: task, Kind: sessionKindOrchestrate,
+		Prompt: prompt, CWD: project, ClientHome: service.Home, Program: program,
 		Definition: definition, Budget: plan.launchTimeout,
 	}
 	previous, err := snapshotSessions(provider, launchFacts, session.Reference == "" && sessionDiscovers(provider))

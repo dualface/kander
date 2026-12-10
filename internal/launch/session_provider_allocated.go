@@ -19,13 +19,11 @@ func (allocatedSessionProvider) Allocate(l sessionLaunch) (string, error) {
 // allocator as a plain, retryable refusal.
 func (allocatedSessionProvider) RequireAllocator(l sessionLaunch) error {
 	cmd0 := l.Definition.Allocate.Command[0]
-	if cmd0 == "{path}" {
-		if l.Program == nil {
-			return agentNotInPathError(cmd0)
-		}
-		return nil
+	prog, err := resolveHelperProgram(l, cmd0)
+	if err != nil {
+		return err
 	}
-	if resolveAgent(cmd0) == nil {
+	if prog == nil {
 		return agentNotInPathError(cmd0)
 	}
 	return nil

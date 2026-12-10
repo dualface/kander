@@ -34,7 +34,17 @@
     ]
   },
   "session": {
-    "mode": "hook:cursor-create-chat"
+    "mode": "allocated",
+    "allocate": {
+      "command": [
+        "{path}",
+        "create-chat"
+      ],
+      "output": {
+        "source": "stdout",
+        "parse": "last_line"
+      }
+    }
   },
   "exit_command": "/quit",
   "rename_command": "/rename {name}",

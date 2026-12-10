@@ -289,8 +289,6 @@
   "launch.cannot_determine_the_current_session": "cannot determine the current session",
   "launch.cleanup_after_failed_resume_failed_the_new_agent_may": "Cleanup after failed resume failed; the new Agent may still be alive: {{.V0}}",
   "launch.codex_sessions_directory_not_found_cannot_resume_with_context": "Codex sessions directory not found: {{.V0}}; cannot resume with context",
-  "launch.cursor_agent_create_chat_did_not_return_a_usable": "cursor-agent create-chat did not return a usable chat id: {{.V0}}",
-  "launch.cursor_agent_create_chat_failed": "cursor-agent create-chat failed: {{.V0}}",
   "launch.session_list_failed": "Session enumeration failed: {{.V0}}",
   "launch.session_list_invalid": "Session enumeration returned invalid session data",
   "launch.session_list_output_limit": "Session enumeration output exceeded the configured byte limit",

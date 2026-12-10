@@ -84,7 +84,18 @@ fi
 if [ "$1" = "respawn-pane" ]; then
   [ "$5" = "-c" ] && shift 2
   printf '%s\n' "$5" > "$log.command"
-  command=${5#cd -- * && }; command=${command#exec }; current=${command%% *}
+  command=${5#cd -- * && }; command=${command#exec }
+  if [ "${command%% *}" = "env" ]; then
+    command=${command#env }
+    while [ "${command%% *}" != "$command" ]; do
+      tok=${command%% *}
+      case "$tok" in
+        *=*) command=${command#* } ;;
+        *) break ;;
+      esac
+    done
+  fi
+  current=${command%% *}
   printf '%s\n' "${current##*/}" > "$log.current"
   if [ "${current##*/}" = "codex" ] && [ "${KANBAN_TMUX_SKIP_CODEX_ROLLOUT:-}" != "1" ]; then
     task=$(printf '%s\n' "$5" | grep -Eo '[0-9]{8}-[a-z0-9-]+-task' | head -n 1)

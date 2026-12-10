@@ -90,13 +90,13 @@ func TestKimiPaneDeliveryDeclaresReadyAndTrustBlock(t *testing.T) {
 
 func TestKimiStartArgvOmitsEmptyModelAndNeverCarriesEffort(t *testing.T) {
 	d := AgentFor("kimi")
-	if got := ExpandAgentArgs(d.Args.Start, "k2", "", "", ""); strings.Join(got, " ") != "--auto --model k2" {
+	if got := ExpandAgentArgs(d.Args.Start, AgentArgValues{Model: "k2"}); strings.Join(got, " ") != "--auto --model k2" {
 		t.Fatalf("start=%q", got)
 	}
-	if got := ExpandAgentArgs(d.Args.Resume, "k2", "", "ses_1", ""); strings.Join(got, " ") != "--auto --model k2 --session ses_1" {
+	if got := ExpandAgentArgs(d.Args.Resume, AgentArgValues{Model: "k2", Session: "ses_1"}); strings.Join(got, " ") != "--auto --model k2 --session ses_1" {
 		t.Fatalf("resume=%q", got)
 	}
-	if got := ExpandAgentArgs(d.Args.Start, "", "", "", ""); strings.Join(got, " ") != "--auto" {
+	if got := ExpandAgentArgs(d.Args.Start, AgentArgValues{}); strings.Join(got, " ") != "--auto" {
 		t.Fatalf("empty start=%q", got)
 	}
 	// Kimi has no effort flag: the placeholder must never reach start or resume argv.

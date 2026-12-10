@@ -289,8 +289,6 @@
   "launch.cannot_determine_the_current_session": "无法确定当前 session",
   "launch.cleanup_after_failed_resume_failed_the_new_agent_may": "恢复失败后的清理失败, 新 Agent 可能仍存活: {{.V0}}",
   "launch.codex_sessions_directory_not_found_cannot_resume_with_context": "找不到 Codex 会话目录: {{.V0}}; 无法带上下文唤醒",
-  "launch.cursor_agent_create_chat_did_not_return_a_usable": "cursor-agent create-chat 未返回可用的 chat id: {{.V0}}",
-  "launch.cursor_agent_create_chat_failed": "cursor-agent create-chat 失败: {{.V0}}",
   "launch.session_list_failed": "会话枚举失败: {{.V0}}",
   "launch.session_list_invalid": "会话枚举返回了无效的会话数据",
   "launch.session_list_output_limit": "会话枚举输出超出配置的字节上限",

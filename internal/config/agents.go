@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/dualface/kander/v2/internal/process"
@@ -101,6 +102,20 @@ type SessionAllocate struct {
 	TimeoutMS int                 `json:"timeout_ms,omitzero"`
 }
 
+const (
+	sessionAllocateDefaultTimeoutMS = 10000
+	sessionAllocateMinTimeoutMS     = 1000
+	sessionAllocateMaxTimeoutMS     = 120000
+)
+
+// Timeout returns the command budget for session allocation.
+func (a *SessionAllocate) Timeout() time.Duration {
+	if a == nil || a.TimeoutMS <= 0 {
+		return time.Duration(sessionAllocateDefaultTimeoutMS) * time.Millisecond
+	}
+	return time.Duration(a.TimeoutMS) * time.Millisecond
+}
+
 // AgentSessionDefinition declares how an agent manages session identities.
 type AgentSessionDefinition struct {
 	Mode      string            `json:"mode"`
@@ -140,6 +155,16 @@ func argsContainPlaceholder(args []string, placeholder string) bool {
 	return slices.ContainsFunc(args, func(arg string) bool {
 		return strings.Contains(arg, placeholder)
 	})
+}
+
+// TemplateUsesPrompt reports whether any element in template references {prompt}.
+func TemplateUsesPrompt(template []string) bool {
+	return argsContainPlaceholder(template, "{prompt}")
+}
+
+// TemplateUsesPromptFile reports whether any element in template references {prompt_file}.
+func TemplateUsesPromptFile(template []string) bool {
+	return argsContainPlaceholder(template, "{prompt_file}")
 }
 
 func (d AgentDefinition) effectiveSupportsEffort() bool {
@@ -309,8 +334,15 @@ func validateAgentProgram(path string) bool {
 }
 
 // parseAgentDefinitionFile decodes and strictly validates one Schema v2 agent
-// definition file (embedded or global).
+// definition file (embedded, with no DefinitionDir).
 func parseAgentDefinitionFile(filePath, expectedName string, data []byte) (AgentDefinition, error) {
+	return parseAgentDefinitionFileWithDir(filePath, expectedName, "", data)
+}
+
+// parseAgentDefinitionFileWithDir decodes and strictly validates one Schema v2
+// agent definition file. defDir is non-empty for global files and empty for
+// embedded definitions.
+func parseAgentDefinitionFileWithDir(filePath, expectedName, defDir string, data []byte) (AgentDefinition, error) {
 	var def AgentDefinition
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -321,13 +353,16 @@ func parseAgentDefinitionFile(filePath, expectedName string, data []byte) (Agent
 	if dec.More() {
 		return AgentDefinition{}, embedAgentError(filePath, "trailing JSON")
 	}
+	if defDir != "" {
+		def.DefinitionDir = filepath.Clean(defDir)
+	}
 	if def.SchemaVersion != AgentSchemaVersion {
 		return AgentDefinition{}, embedAgentError(filePath, "schema_version")
 	}
 	if !ValidAgentName(def.Name) || (expectedName != "" && def.Name != expectedName) {
 		return AgentDefinition{}, embedAgentError(filePath, "name")
 	}
-	if !validateAgentProgram(def.Path) {
+	if !validateAgentProgramForDef(def.Path, def.DefinitionDir, false) {
 		return AgentDefinition{}, embedAgentError(filePath, "path")
 	}
 	if def.ProcessName != "" && !validAgentText(def.ProcessName) {
@@ -336,13 +371,8 @@ func parseAgentDefinitionFile(filePath, expectedName string, data []byte) (Agent
 	if def.DisplayName != "" && !validAgentText(def.DisplayName) {
 		return AgentDefinition{}, embedAgentError(filePath, "display_name")
 	}
-	for k, v := range def.Env {
-		if !validAgentText(k) || strings.Contains(k, "=") {
-			return AgentDefinition{}, embedAgentError(filePath, "env."+k)
-		}
-		if strings.IndexFunc(v, func(r rune) bool { return unicode.IsControl(r) && r != '\t' }) >= 0 {
-			return AgentDefinition{}, embedAgentError(filePath, "env."+k)
-		}
+	if err := validateAgentEnv(filePath, def.DefinitionDir, def.Env); err != nil {
+		return AgentDefinition{}, err
 	}
 	if def.Args.Start == nil {
 		return AgentDefinition{}, embedAgentError(filePath, "args.start")
@@ -350,6 +380,9 @@ func parseAgentDefinitionFile(filePath, expectedName string, data []byte) (Agent
 	for _, args := range [][]string{def.Args.Start, def.Args.Resume} {
 		for _, arg := range args {
 			if !validAgentText(arg) || invalidPlaceholder(arg) {
+				return AgentDefinition{}, embedAgentError(filePath, "args")
+			}
+			if def.DefinitionDir == "" && strings.Contains(arg, defDirPlaceholder) {
 				return AgentDefinition{}, embedAgentError(filePath, "args")
 			}
 		}
@@ -366,10 +399,10 @@ func parseAgentDefinitionFile(filePath, expectedName string, data []byte) (Agent
 	if def.Session.Mode != "none" && def.Args.Resume == nil {
 		return AgentDefinition{}, embedAgentError(filePath, "args.resume")
 	}
-	if err := validateSessionAllocate(filePath, &def.Session); err != nil {
+	if err := validateSessionAllocate(filePath, def.DefinitionDir, &def.Session); err != nil {
 		return AgentDefinition{}, err
 	}
-	if err := validateSessionDiscovery(filePath, &def.Session); err != nil {
+	if err := validateSessionDiscovery(filePath, def.DefinitionDir, &def.Session); err != nil {
 		return AgentDefinition{}, err
 	}
 	if err := validateSessionFile(filePath, &def.Session); err != nil {
@@ -386,6 +419,12 @@ func parseAgentDefinitionFile(filePath, expectedName string, data []byte) (Agent
 	}
 	if err := validatePromptDelivery(filePath, def.PromptDelivery); err != nil {
 		return AgentDefinition{}, err
+	}
+	if def.PromptDelivery != nil && def.PromptDelivery.Mode == "pane" {
+		if TemplateUsesPrompt(def.Args.Start) || TemplateUsesPromptFile(def.Args.Start) ||
+			TemplateUsesPrompt(def.Args.Resume) || TemplateUsesPromptFile(def.Args.Resume) {
+			return AgentDefinition{}, agentDefinitionError(filePath, Text("config.agent_prompt_delivery", "args"))
+		}
 	}
 	if !validProgramStatus(def.ProgramStatus) {
 		return AgentDefinition{}, embedAgentError(filePath, "program_status")
@@ -441,7 +480,19 @@ func validateAgentRules(filePath string, rules *AgentRules) error {
 	return nil
 }
 
-func validateSessionAllocate(name string, s *AgentSessionDefinition) error {
+func invalidAllocateArgPlaceholder(arg string) bool {
+	rest := strings.NewReplacer(
+		"{cwd}", "",
+		"{task_id}", "",
+		"{model}", "",
+		"{effort}", "",
+		"{agent}", "",
+		"{def_dir}", "",
+	).Replace(arg)
+	return strings.ContainsAny(rest, "{}")
+}
+
+func validateSessionAllocate(name, defDir string, s *AgentSessionDefinition) error {
 	if s == nil {
 		return nil
 	}
@@ -455,19 +506,22 @@ func validateSessionAllocate(name string, s *AgentSessionDefinition) error {
 	if alloc == nil || len(alloc.Command) == 0 {
 		return agentDefinitionError(name, Text("config.agent_allocate"))
 	}
-	if alloc.Command[0] != "{path}" && !validateAgentProgram(alloc.Command[0]) {
+	if !validateAgentProgramForDef(alloc.Command[0], defDir, true) {
 		return agentDefinitionError(name, Text("config.agent_allocate"))
 	}
-	for _, arg := range alloc.Command {
-		if !validAgentText(arg) {
+	for _, arg := range alloc.Command[1:] {
+		if !validAgentText(arg) || invalidAllocateArgPlaceholder(arg) {
+			return agentDefinitionError(name, Text("config.agent_allocate"))
+		}
+		if defDir == "" && strings.Contains(arg, defDirPlaceholder) {
 			return agentDefinitionError(name, Text("config.agent_allocate"))
 		}
 	}
-	if alloc.TimeoutMS < 0 {
+	if alloc.TimeoutMS != 0 && (alloc.TimeoutMS < sessionAllocateMinTimeoutMS || alloc.TimeoutMS > sessionAllocateMaxTimeoutMS) {
 		return agentDefinitionError(name, Text("config.agent_allocate"))
 	}
 	if alloc.Output != nil {
-		if err := process.ValidateOutput(*alloc.Output); err != nil {
+		if err := process.ValidateAllocateOutput(*alloc.Output); err != nil {
 			return agentDefinitionError(name, Text("config.agent_allocate"))
 		}
 	}
@@ -529,37 +583,76 @@ func agentHostEntries(raw any) (map[string]AgentHostSettings, error) {
 
 func invalidPlaceholder(arg string) bool {
 	rest := strings.NewReplacer(
+		"{session=}", "",
+		"{session_settings}", "",
+		"{prompt_file}", "",
+		"{prompt}", "",
 		"{model}", "",
 		"{effort}", "",
-		"{session=}", "",
 		"{session}", "",
-		"{session_settings}", "",
+		"{cwd}", "",
+		"{task_id}", "",
+		"{def_dir}", "",
 	).Replace(arg)
 	return strings.ContainsAny(rest, "{}")
 }
 
-// ExpandAgentArgs replaces text within individual argv elements, never shell text.
-// An empty {model}, {effort}, {session}, or {session_settings} removes its element
-// and its immediately preceding literal flag. {session=} always substitutes,
-// including an empty value, so a session flag can stay present when the id is not
-// yet known.
-func ExpandAgentArgs(template []string, model, effort, session, sessionSettings string) []string {
-	values := map[string]string{
-		"{model}":            model,
-		"{effort}":           effort,
-		"{session}":          session,
-		"{session_settings}": sessionSettings,
+// AgentArgValues holds the placeholder values for args.start and args.resume.
+type AgentArgValues struct {
+	Model           string
+	Effort          string
+	Session         string
+	SessionSettings string
+	CWD             string
+	TaskID          string
+	DefDir          string
+	Prompt          string
+	PromptFile      string
+}
+
+// ExpandAgentArgs replaces text within individual argv elements in a single
+// non-recursive pass, never shell text. An empty placeholder (other than
+// {session=}) removes its element and its immediately preceding literal flag.
+// {session=} always substitutes, including an empty value, so a session flag
+// can stay present when the id is not yet known.
+func ExpandAgentArgs(template []string, values AgentArgValues) []string {
+	checks := []struct {
+		key   string
+		value string
+	}{
+		{"{model}", values.Model},
+		{"{effort}", values.Effort},
+		{"{session}", values.Session},
+		{"{session_settings}", values.SessionSettings},
+		{"{cwd}", values.CWD},
+		{"{task_id}", values.TaskID},
+		{"{def_dir}", values.DefDir},
+		{"{prompt}", values.Prompt},
+		{"{prompt_file}", values.PromptFile},
 	}
+	replacer := strings.NewReplacer(
+		"{session=}", values.Session,
+		"{session_settings}", values.SessionSettings,
+		"{prompt_file}", values.PromptFile,
+		"{prompt}", values.Prompt,
+		"{model}", values.Model,
+		"{effort}", values.Effort,
+		"{session}", values.Session,
+		"{cwd}", values.CWD,
+		"{task_id}", values.TaskID,
+		"{def_dir}", values.DefDir,
+	)
 	var out []string
 	for i, arg := range template {
 		omit := false
 		keepEmptySession := strings.Contains(arg, "{session=}")
-		for key, value := range values {
-			if value == "" && strings.Contains(arg, key) {
-				if key == "{session}" && keepEmptySession {
+		for _, c := range checks {
+			if c.value == "" && strings.Contains(arg, c.key) {
+				if c.key == "{session}" && keepEmptySession {
 					continue
 				}
 				omit = true
+				break
 			}
 		}
 		if omit {
@@ -568,13 +661,7 @@ func ExpandAgentArgs(template []string, model, effort, session, sessionSettings 
 			}
 			continue
 		}
-		out = append(out, strings.NewReplacer(
-			"{session=}", session,
-			"{model}", model,
-			"{effort}", effort,
-			"{session}", session,
-			"{session_settings}", sessionSettings,
-		).Replace(arg))
+		out = append(out, replacer.Replace(arg))
 	}
 	return out
 }

@@ -158,7 +158,7 @@ func TestHerdrCoreStartRecordsTerminal(t *testing.T) {
 	}
 	var sent, labeled bool
 	for _, call := range calls {
-		sent = sent || strings.HasPrefix(call, "send --json t8 cd -- ") && strings.Contains(call, "&& exec "+claude+" ")
+		sent = sent || strings.HasPrefix(call, "send --json t8 cd -- ") && strings.Contains(call, "&& exec env ") && strings.Contains(call, " "+claude+" ")
 		labeled = labeled || strings.HasPrefix(call, "label --json t8 kander.session=")
 	}
 	if !sent || !labeled {

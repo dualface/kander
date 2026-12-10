@@ -66,8 +66,12 @@ func rejectPaneDirectLauncher(plan LaunchPlan) error {
 }
 
 func attachPrompt(plan *LaunchPlan, args []string, prompt string) []string {
+	return attachPromptWithTemplate(plan, nil, args, prompt)
+}
+
+func attachPromptWithTemplate(plan *LaunchPlan, template, args []string, prompt string) []string {
 	plan.Prompt = prompt
-	if plan.usesPanePrompt() {
+	if plan.usesPanePrompt() || config.TemplateUsesPrompt(template) || config.TemplateUsesPromptFile(template) {
 		return args
 	}
 	return append(args, prompt)

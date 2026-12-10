@@ -18,37 +18,74 @@ const (
 	sessionSettingsRetention = 24 * time.Hour
 )
 
-// sessionSettingsSpec provides the launch directory, filename prefix, and
-// optional client home used when an agent's argv template consumes
-// {session_settings}.
+// sessionSettingsSpec provides the launch directory, filename prefix, optional
+// client home, and prompt context used when expanding start/resume templates.
 type sessionSettingsSpec struct {
-	LaunchDir  string
-	Prefix     string
-	ClientHome string
+	LaunchDir        string
+	Prefix           string
+	ClientHome       string
+	TaskID           string
+	Prompt           string
+	MovePromptToPane bool
 }
 
-func prepareAgentArguments(agent, modelID, effort string, session AgentSession, resume bool, cfg *config.Config, spec sessionSettingsSpec) ([]string, string, error) {
+type preparedArgs struct {
+	Args         []string
+	Template     []string
+	SettingsFile string
+	PromptFile   string
+}
+
+func prepareAgentArguments(agent, modelID, effort string, session AgentSession, resume bool, cfg *config.Config, spec sessionSettingsSpec) (preparedArgs, error) {
 	definition, template, reference, err := resolveAgentTemplate(agent, session, resume, cfg)
 	if err != nil {
-		return nil, "", err
+		return preparedArgs{}, err
 	}
 	settingsFile := ""
 	if config.TemplateUsesSessionSettings(template) {
 		settingsFile, err = writeSessionSettingsFile(definition.SessionSettings, spec)
 		if err != nil {
-			return nil, "", err
+			return preparedArgs{}, err
 		}
 	}
-	return config.ExpandAgentArgs(template, modelID, effort, reference, settingsFile), settingsFile, nil
+	promptVal := ""
+	promptFile := ""
+	if !spec.MovePromptToPane && spec.Prompt != "" {
+		promptVal = spec.Prompt
+		if config.TemplateUsesPromptFile(template) {
+			promptFile, err = writeLaunchPromptFile(spec.Prompt, spec.Prefix, spec.ClientHome)
+			if err != nil {
+				removeSessionSettingsFile(settingsFile)
+				return preparedArgs{}, err
+			}
+		}
+	}
+	args := config.ExpandAgentArgs(template, config.AgentArgValues{
+		Model:           modelID,
+		Effort:          effort,
+		Session:         reference,
+		SessionSettings: settingsFile,
+		CWD:             spec.LaunchDir,
+		TaskID:          spec.TaskID,
+		DefDir:          definition.DefinitionDir,
+		Prompt:          promptVal,
+		PromptFile:      promptFile,
+	})
+	return preparedArgs{
+		Args:         args,
+		Template:     template,
+		SettingsFile: settingsFile,
+		PromptFile:   promptFile,
+	}, nil
 }
 
-func prepareKanbanArguments(agent string, model map[string]string, kind string, session AgentSession, resume bool, cfg *config.Config, spec sessionSettingsSpec) ([]string, string, error) {
+func prepareKanbanArguments(agent string, model map[string]string, kind string, session AgentSession, resume bool, cfg *config.Config, spec sessionSettingsSpec) (preparedArgs, error) {
 	scale := kindScale(kind)
 	modelID := config.KanbanModelFor(model, scale)
 	return prepareAgentArguments(agent, modelID, model[scale+"_effort"], session, resume, cfg, spec)
 }
 
-func prepareExecArguments(choice execChoice, session AgentSession, resume bool, cfg *config.Config, spec sessionSettingsSpec) ([]string, string, error) {
+func prepareExecArguments(choice execChoice, session AgentSession, resume bool, cfg *config.Config, spec sessionSettingsSpec) (preparedArgs, error) {
 	return prepareAgentArguments(choice.Agent, choice.Model, choice.Effort, session, resume, cfg, spec)
 }
 

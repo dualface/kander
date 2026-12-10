@@ -144,8 +144,12 @@ func TestCodeModeEnvironmentReachesEveryInvocationForm(t *testing.T) {
 		}
 		runtimeWindows = func() bool { return false }
 		posix := withInvocationEnvironment(LaunchPlan{Launcher: "tmux"}, base, values)
-		if posix.Argv[0] != "env" || !slices.Contains(posix.Argv, envClaudeCodeMode+"="+tc.value) {
-			t.Fatalf("posix %s: argv=%v", tc.intent, posix.Argv)
+		posixLine, err := paneCommand(posix)
+		if err != nil {
+			t.Fatalf("posix %s paneCommand: %v", tc.intent, err)
+		}
+		if posix.ShellEnv[envClaudeCodeMode] != tc.value || !strings.HasPrefix(posixLine, "env ") || !strings.Contains(posixLine, envClaudeCodeMode+"="+tc.value) {
+			t.Fatalf("posix %s: shell env=%v line=%q", tc.intent, posix.ShellEnv, posixLine)
 		}
 		runtimeWindows = func() bool { return true }
 		windows := withInvocationEnvironment(LaunchPlan{Launcher: "tmux"}, base, values)

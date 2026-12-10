@@ -111,8 +111,8 @@ func findAgents(configs ...*config.Config) map[string]agentState {
 
 // probeAgent resolves one agent's executables and versions it.
 func probeAgent(name string, reviewSet map[string]struct{}) agentState {
-	executable := config.AgentPath(name)
-	program := process.ResolveAgentProgram(executable)
+	def := config.AgentFor(name)
+	program, _ := config.ResolveAgentProgram(def)
 	state := agentState{
 		Execution: true,
 		Review:    false,
@@ -127,9 +127,9 @@ func probeAgent(name string, reviewSet map[string]struct{}) agentState {
 	}
 	if state.Review {
 		reviewPath := config.ReviewExecutable(name)
-		if reviewPath != executable {
+		if reviewPath != def.Path {
 			reviewer := agentState{Review: true}
-			if program := process.ResolveAgentProgram(reviewPath); program != nil {
+			if program, err := config.ResolveReviewProgram(def); err == nil && program != nil {
 				reviewer.Path = program.Path
 				reviewer.Version = agentVersion(program)
 				reviewer.Batch = program.Batch

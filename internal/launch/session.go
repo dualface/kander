@@ -31,12 +31,20 @@ func newAgentSession(agent string, program *process.AgentProgram, configs ...*co
 	if len(configs) > 0 {
 		cfg = configs[0]
 	}
+	return newAgentSessionWithContext(sessionLaunch{AgentName: agent, Program: program}, cfg)
+}
+
+func newAgentSessionWithContext(l sessionLaunch, cfg *config.Config) (AgentSession, error) {
+	agent := l.agentName()
 	provider, err := sessionProviderOf(cfg, agent)
 	if err != nil {
 		return AgentSession{}, err
 	}
 	definition := config.AgentFor(agent)
-	id, err := allocateSession(provider, sessionLaunch{Program: program, Definition: &definition.Session})
+	l.AgentName = agent
+	l.AgentDef = definition
+	l.Definition = &definition.Session
+	id, err := allocateSession(provider, l)
 	return AgentSession{Agent: agent, Reference: id}, err
 }
 
@@ -120,23 +128,42 @@ func resolveAgentTemplate(agent string, session AgentSession, resume bool, cfg *
 }
 
 func expandAgentInvocation(agent, modelID, effort string, session AgentSession, resume bool, cfg *config.Config) ([]string, error) {
-	_, template, reference, err := resolveAgentTemplate(agent, session, resume, cfg)
+	definition, template, reference, err := resolveAgentTemplate(agent, session, resume, cfg)
 	if err != nil {
 		return nil, err
 	}
-	return config.ExpandAgentArgs(template, modelID, effort, reference, ""), nil
+	values := config.AgentArgValues{
+		Model:   modelID,
+		Effort:  effort,
+		Session: reference,
+		DefDir:  definition.DefinitionDir,
+	}
+	if config.TemplateUsesPromptFile(template) {
+		values.PromptFile = "preview-prompt-file"
+	}
+	return config.ExpandAgentArgs(template, values), nil
 }
 
 func requireAgentProgram(agentName string, configs ...*config.Config) (*process.AgentProgram, error) {
 	if !config.HasAgent(agentName) {
 		return nil, unavailableAgentError(nil, agentName)
 	}
-	executable := config.AgentPath(agentName)
-	program := resolveAgent(executable)
+	def := config.AgentFor(agentName)
+	if strings.Contains(def.Path, "{def_dir}") {
+		program, err := config.ResolveAgentProgram(def)
+		if err != nil {
+			return nil, err
+		}
+		if program != nil {
+			return program, nil
+		}
+		return nil, agentNotInPathError(def.Path)
+	}
+	program := resolveAgent(def.Path)
 	if program != nil {
 		return program, nil
 	}
-	return nil, agentNotInPathError(executable)
+	return nil, agentNotInPathError(def.Path)
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }

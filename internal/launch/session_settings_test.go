@@ -187,18 +187,18 @@ func TestSessionSettingsNotWrittenWhenPlaceholderAbsent(t *testing.T) {
 	if config.AgentFor("agy").SessionSettings == nil {
 		t.Fatal("expected agy definition to keep session_settings")
 	}
-	args, settingsFile, err := prepareAgentArguments("agy", "m1", "high", AgentSession{Agent: "agy"}, false, cfg, sessionSettingsSpec{
+	prepared, err := prepareAgentArguments("agy", "m1", "high", AgentSession{Agent: "agy"}, false, cfg, sessionSettingsSpec{
 		LaunchDir: "/tmp/worktree",
 		Prefix:    "20261206-no-placeholder-task",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if settingsFile != "" {
-		t.Fatalf("expected no settings file, got %q", settingsFile)
+	if prepared.SettingsFile != "" {
+		t.Fatalf("expected no settings file, got %q", prepared.SettingsFile)
 	}
-	if !slices.Equal(args, []string{"--model", "m1", "--prompt-interactive"}) {
-		t.Fatalf("args=%q", args)
+	if !slices.Equal(prepared.Args, []string{"--model", "m1", "--prompt-interactive"}) {
+		t.Fatalf("args=%q", prepared.Args)
 	}
 	if _, err := os.Stat(filepath.Join(home, launchSettingsDirName)); !os.IsNotExist(err) {
 		t.Fatalf("launch-settings dir must not be created when no file is written: %v", err)
