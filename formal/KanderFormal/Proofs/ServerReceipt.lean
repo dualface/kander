@@ -42,7 +42,7 @@ structure Props (x : RS) : Prop where
     (x.slotStatus = 1 ∨ x.legacyActive = true)
   committedIsDone : x.committedDone = true → x.slotStatus = 2
   pendingSchemaCurrent : x.slotStatus = 1 → x.slotSchemaCurrent = true
-  runningAction : x.phase = 6 → x.lastAction = 13 ∨ x.lastAction = 14
+  runningAction : x.phase = 6 → (x.lastAction = 13 ∧ x.domainCommitted = true) ∨ x.lastAction = 14
   runDomainUncommitted : x.phase = 6 → x.lastAction = 14 → x.committedDone = false →
     x.domainCommitted = false
   runningBacked : x.phase = 6 → x.committedDone = false →

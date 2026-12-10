@@ -296,7 +296,17 @@ func TestServerReceiptFinishCommittedPrecedenceAndConfirmPublishGate(t *testing.
 	at := scope.receipt(op)
 	dig := requestDigest(op, req)
 
-	// Stage a committed done confirm: 200 OK receipt during run() whose board operation is still prepared.
+	// Pre-seed a pending confirm receipt (crash after pending before board tx):
+	// retry Lookup sees pending (IsConfirm200=false), run() stages the done 200 OK
+	// receipt whose board operation is still prepared, and finish() reads
+	// CommittedDone=true + IsConfirm200=true + ConfirmPublished=false.
+	pendingConfirm := receipt{
+		Schema: receiptSchema, Key: scope.key, Operation: op, Digest: dig,
+		Status: receiptPending, CreatedAt: time.Now().UTC(),
+	}
+	if err := writeJSON(p.root, at.rel(), pendingConfirm); err != nil {
+		t.Fatal(err)
+	}
 	const unpublishedOpID = "0123456789abcdef0123456789abcde3"
 	unpublishedBody, _ := json.Marshal(api.Task{TaskID: f.task, OperationID: unpublishedOpID})
 	out := p.idempotent(scope, op, req,
