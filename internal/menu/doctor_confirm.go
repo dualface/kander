@@ -26,11 +26,6 @@ func doctorConfirmations(tools TerminalTools, binaries []install.PathKanderBinar
 				reasons = append(reasons, config.Text("menu.doctor_confirm_agent_replacement", plan.field, plan.current))
 			}
 		}
-		for _, name := range config.AgentNames(scope) {
-			if _, _, ok := sessionFileInheritSpec(scope, name); ok {
-				reasons = append(reasons, config.Text("menu.doctor_confirm_session_file", name))
-			}
-		}
 	}
 	if tools.NeedsHerdrInstall() {
 		reasons = append(reasons, config.Text("menu.doctor_confirm_herdr_install"))

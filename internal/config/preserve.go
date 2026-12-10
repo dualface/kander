@@ -11,12 +11,7 @@ import (
 // still has its unknown content reported and kept.
 func ignoredOfDocument(root map[string]any) []Ignored {
 	root = withoutRetiredKeys(root)
-	var defs map[string]AgentDefinition
-	var unusable map[string]unusableAgent
-	if raw, ok := root["agents"]; ok {
-		defs, unusable, _ = agentEntries(raw)
-	}
-	return scanIgnored(root, defs, unusable)
+	return scanIgnored(root)
 }
 
 // ignoredOfFile reads the config file at path and lists what this version ignores

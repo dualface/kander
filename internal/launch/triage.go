@@ -218,7 +218,7 @@ func sessionDefaults(cfg *config.Config, scale, agentOverride, launcherOverride 
 			return "", "", err
 		}
 	}
-	if !config.HasAgent(cfg, agent) {
+	if !config.HasAgent(agent) {
 		return "", "", unavailableAgentError(cfg, agent)
 	}
 	resolved, err := sessionLauncher(cfg, launcherOverride)

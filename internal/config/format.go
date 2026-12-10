@@ -48,7 +48,7 @@ func FormatKanbanModelSummary(cfg *Config, agent string, entry map[string]string
 	if small == "" {
 		small = cliDefault
 	}
-	if !AgentSupportsEffort(cfg, agent) {
+	if !AgentSupportsEffort(agent) {
 		return fmt.Sprintf("%s %s / %s %s",
 			Text("config.large"), large,
 			Text("config.small"), small,
@@ -154,7 +154,7 @@ func FormatConfigLinesFor(cfg *Config, boardPath, stored string, repositoryBindi
 		lines = append(lines, Text("config.overlay_file")+": "+overlayPath)
 	}
 	lines = append(lines, Text("config.welcome")+": "+status)
-	lines = append(lines, AgentWarnings(effective)...)
+	lines = append(lines, AgentWarnings()...)
 	lines = append(lines, Text("config.kanban_agent")+": "+FormatKanbanAgentsSummary(effective))
 	chatAgent := ChatAgentFor(effective)
 	lines = append(lines, Text("config.chat_agent")+": "+chatAgent)
@@ -211,8 +211,8 @@ func ReviewModelLines(cfg *Config, agent string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !HasReviewTemplate(effective, agent) {
-		return nil, choiceError("agent", strings.Join(ReviewAgentNames(effective), ", "))
+	if !HasReviewTemplate(agent) {
+		return nil, choiceError("agent", strings.Join(ReviewAgentNames(), ", "))
 	}
 	entry := effective.Models.Review[agent]
 	return []string{entry["model"], entry["effort"]}, nil

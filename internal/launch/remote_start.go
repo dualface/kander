@@ -207,7 +207,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		return result, err
 	}
 	agentName := choice.Agent
-	if !config.HasAgent(cfg, agentName) {
+	if !config.HasAgent(agentName) {
 		return result, unavailableAgentError(cfg, agentName)
 	}
 	if !input.Takeover {
@@ -258,7 +258,8 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if err := stopBeforeClaim(); err != nil {
 		return result, err
 	}
-	sessionDef := config.AgentFor(cfg, agentName).Session
+	sessionVal := config.AgentFor(agentName).Session
+	sessionDef := &sessionVal
 	provider, err := sessionProviderFor(cfg, agentName, sessionDef)
 	if err != nil {
 		return result, err

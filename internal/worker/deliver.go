@@ -78,7 +78,7 @@ func (w *loop) deliver(ctx context.Context, log *slog.Logger, project *client.Pr
 		// The PATH generation before the resolution: a PATH that changes while it runs ends the
 		// backoff of its failure (delivery_block.go).
 		generation := w.env.pathGeneration()
-		target, err := w.o.Resolve(AgentAddress{Window: window, Session: session, ConfigDir: w.agentConfigDir(*c)})
+		target, err := w.o.Resolve(AgentAddress{Window: window, Session: session})
 		failedAt := w.o.Now()
 		budget.spent += failedAt.Sub(started)
 		if err != nil {

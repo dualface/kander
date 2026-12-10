@@ -42,14 +42,8 @@ func LoadWithDisplay(missingOK bool) (LayeredConfig, error) {
 	// files are not read again.
 	language := explicitConfigLanguage(merged)
 	bindLanguage(language)
-	if layers.overlay == nil {
-		if layers.scopeConfig, err = Validate(cloneRawObjectDeep(layers.scope)); err != nil {
-			return LayeredConfig{}, err
-		}
-	} else {
-		if layers.scopeConfig, err = validateScopeForOverlay(cloneRawObjectDeep(layers.scope)); err != nil {
-			return LayeredConfig{}, err
-		}
+	if layers.scopeConfig, err = Validate(cloneRawObjectDeep(layers.scope)); err != nil {
+		return LayeredConfig{}, err
 	}
 	loaded, merged, err := layers.effective()
 	if err != nil {
@@ -94,45 +88,32 @@ func (l layerDocuments) reference(loaded *Config) (*Config, error) {
 		DropRetiredKeys(overlay)
 		layers = append(layers, overlay)
 	}
-	for _, item := range loaded.Ignored {
-		if item.Kind != IgnoredUnusableAgent {
-			continue
-		}
-		for _, layer := range layers {
-			if agents, ok := layer["agents"].(map[string]any); ok {
-				delete(agents, item.Path[len(item.Path)-1])
-			}
-		}
-	}
-	known, _, err := validateLayers(scope, overlay)
-	if err != nil {
-		return nil, err
-	}
 	for _, layer := range layers {
-		dropUnknownRoles(layer, known)
+		dropUnknownRoles(layer)
 		pruneAgentEntries(layer)
 	}
 	dropUnfilledSections(layers)
 	// The scope file requires kanban_agent, so the default agent stands in for an unknown one;
 	// the overlay's key is removed like the other roles.
-	if name, ok := scope["kanban_agent"].(string); ok && !HasAgent(known, name) {
+	if name, ok := scope["kanban_agent"].(string); ok && !HasAgent(name) {
 		scope["kanban_agent"] = defaultAgentName()
 	}
-	if name, ok := overlay["kanban_agent"].(string); ok && !HasAgent(known, name) {
+	if name, ok := overlay["kanban_agent"].(string); ok && !HasAgent(name) {
 		delete(overlay, "kanban_agent")
 	}
 	display, _, err := validateLayers(scope, overlay)
 	return display, err
 }
 
-// dropUnknownRoles removes from one layer the role keys that name an agent known does not
-// have: the task scales of kanban_agents, chat_agent and the reviewer roles under their own
-// names (PM and QA are removed as PM and QA, before they fold into PMQA). kanban_agent is left
-// to the caller, because the scope file requires it.
-func dropUnknownRoles(layer map[string]any, known *Config) {
+// dropUnknownRoles removes from one layer the role keys that name an agent the
+// active registry does not have: the task scales of kanban_agents, chat_agent
+// and the reviewer roles under their own names (PM and QA are removed as PM and
+// QA, before they fold into PMQA). kanban_agent is left to the caller, because
+// the scope file requires it.
+func dropUnknownRoles(layer map[string]any) {
 	unknown := func(value any) bool {
 		name, ok := value.(string)
-		return ok && name != "" && !HasAgent(known, name)
+		return ok && name != "" && !HasAgent(name)
 	}
 	if unknown(layer["chat_agent"]) {
 		delete(layer, "chat_agent")
@@ -162,11 +143,9 @@ func dropUnknownRoles(layer map[string]any, known *Config) {
 	}
 }
 
-// pruneAgentEntries reduces the agents entries of one layer to the keys this version knows,
-// with the loader's own pruneToStruct: a section of an entry that held only unknown keys (a
-// program_status of a newer version) is absent from the entry, as it is when the layer is
-// loaded alone, and an entry that was not empty and has nothing left is absent from the layer. A
-// section or an entry the layer wrote as {} is a declaration and stays.
+// pruneAgentEntries reduces the agents entries of one layer to the keys
+// AgentHostSettings knows. An entry that was not empty and has nothing left is
+// removed from the layer.
 func pruneAgentEntries(layer map[string]any) {
 	agents, ok := layer["agents"].(map[string]any)
 	if !ok {
@@ -177,7 +156,7 @@ func pruneAgentEntries(layer map[string]any) {
 		if !ok {
 			continue
 		}
-		pruned, _ := pruneToStruct(fields, reflect.TypeFor[AgentDefinition]()).(map[string]any)
+		pruned, _ := pruneToStruct(fields, reflect.TypeFor[AgentHostSettings]()).(map[string]any)
 		if len(pruned) == 0 && len(fields) > 0 {
 			delete(agents, name)
 			continue
@@ -186,57 +165,16 @@ func pruneAgentEntries(layer map[string]any) {
 	}
 }
 
-// emptyDeclarations are the sections of an agents entry that the loader takes as {}: a
-// program_status declares that the agent reports no status, and an empty prompt_delivery is
-// valid. Every other section of an entry requires keys.
-var emptyDeclarations = map[string]bool{"program_status": true, "prompt_delivery": true}
-
 // section is a section of the layers the loader does not accept empty, with the keys it knows.
 type section struct {
 	path  []string
 	known map[string]struct{}
 }
 
-// entrySections lists the sections of the agents entry name that require keys (args, session,
-// session.file, and so on): every struct section of AgentDefinition except emptyDeclarations.
-func entrySections(name string) []section {
-	var out []section
-	var walk func(path []string, t reflect.Type)
-	walk = func(path []string, t reflect.Type) {
-		for i := range t.NumField() {
-			field := t.Field(i)
-			key, ok := jsonName(field)
-			if !ok || field.Type.Kind() != reflect.Pointer || field.Type.Elem().Kind() != reflect.Struct || (len(path) == 2 && emptyDeclarations[key]) {
-				continue
-			}
-			child := append(slices.Clone(path), key)
-			out = append(out, section{child, jsonKeys(field.Type.Elem())})
-			walk(child, field.Type.Elem())
-		}
-	}
-	walk([]string{"agents", name}, reflect.TypeFor[AgentDefinition]())
-	return out
-}
-
 // dropUnfilledSections removes from the layers the sections the loader does not accept empty
-// (tui, and the sections of an agents entry that are not declarations) when no layer holds one of
-// their keys. Such a section is only empty here because the unknown keys that were in it, or a {}
-// that another layer wrote next to them, are not part of the reference; the loader reads the
-// section as absent then.
+// (tui) when no layer holds one of their keys.
 func dropUnfilledSections(layers []map[string]any) {
 	sections := []section{{[]string{"tui"}, jsonKeys(reflect.TypeFor[TUI]())}}
-	seen := map[string]bool{}
-	for _, layer := range layers {
-		agents, _ := layer["agents"].(map[string]any)
-		for name := range agents {
-			if !seen[name] {
-				seen[name] = true
-				sections = append(sections, entrySections(name)...)
-			}
-		}
-	}
-	// The children come after their parent in the list, so walking it backwards judges a section
-	// after the sections inside it: a session whose only key was a section that went out is empty.
 	for _, s := range slices.Backward(sections) {
 		filled := slices.ContainsFunc(layers, func(layer map[string]any) bool {
 			value, _ := OverlayGet(layer, s.path...)

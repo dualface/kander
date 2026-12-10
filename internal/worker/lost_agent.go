@@ -61,7 +61,7 @@ func (w *loop) stopLost(ctx context.Context, log *slog.Logger, c remote.Credenti
 			err = process.TerminateObserved(ctx, process.ProcessFacts{PID: c.AgentPID, Start: c.AgentStart}, c.BootID)
 		}
 	case StopAgent != nil:
-		err = StopAgent(ctx, AgentAddress{Window: c.Window, Session: c.Session, ConfigDir: w.agentConfigDir(c)})
+		err = StopAgent(ctx, AgentAddress{Window: c.Window, Session: c.Session})
 	default:
 		err = errors.New("terminal agent stop is unavailable")
 	}
@@ -95,7 +95,7 @@ func (w *loop) stopReady(log *slog.Logger, c *remote.Credential, target string) 
 		}
 		retry = true
 	}
-	address := AgentAddress{Window: c.Window, Session: c.Session, ConfigDir: w.agentConfigDir(*c)}
+	address := AgentAddress{Window: c.Window, Session: c.Session}
 	err := StopAgentReady(address)
 	if !errors.Is(err, exec.ErrNotFound) {
 		return true

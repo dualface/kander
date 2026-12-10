@@ -94,7 +94,7 @@ func planLegacyAgentCleanup(paths config.InstallPaths) legacyCleanupPlan {
 func planGlobalInjectionCleanup(paths config.InstallPaths) legacyCleanupPlan {
 	var plan legacyCleanupPlan
 	seen := map[string]struct{}{}
-	for _, agent := range config.ExecutionAgents {
+	for _, agent := range config.EmbeddedAgentNames() {
 		root, _, err := agentConfigRoot(agent, paths)
 		if err != nil {
 			plan.GlobalItems = append(plan.GlobalItems, UninstallItem{Action: UninstallKeep, Path: agent, Reason: err.Error(), failed: true})

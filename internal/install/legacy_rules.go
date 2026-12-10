@@ -94,7 +94,7 @@ func isPathChar(c byte) bool {
 
 // agentRulesTargetsResolve reports whether every embedded agent's global rules target resolves.
 func agentRulesTargetsResolve(paths config.InstallPaths) bool {
-	for _, agent := range config.ExecutionAgents {
+	for _, agent := range config.EmbeddedAgentNames() {
 		if _, err := GlobalRulesTarget(agent, paths); err != nil {
 			return false
 		}

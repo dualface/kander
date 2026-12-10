@@ -27,7 +27,13 @@ func agentConfigRoot(agent string, paths config.InstallPaths) (root string, relo
 		root, err := config.ExpandConfigDir(configured)
 		return root, true, err
 	}
-	for _, env := range spec.ConfigEnv {
+	configEnv := spec.LegacyConfigEnv
+	configHome := spec.LegacyConfigHome
+	if configHome == "" {
+		configHome = spec.ConfigHome
+		configEnv = spec.ConfigEnv
+	}
+	for _, env := range configEnv {
 		value := os.Getenv(env.Name)
 		if value == "" || (env.AbsoluteOnly && !filepath.IsAbs(value)) {
 			continue
@@ -42,17 +48,21 @@ func agentConfigRoot(agent string, paths config.InstallPaths) (root string, relo
 	if err != nil {
 		return "", false, fmt.Errorf("%s", config.Text("config.cannot_resolve_home_directory"))
 	}
-	return filepath.Join(home, filepath.FromSlash(spec.ConfigHome)), false, nil
+	return filepath.Join(home, filepath.FromSlash(configHome)), false, nil
 }
 
 // globalAgentTarget maps an embedded home-relative target, which always lives
-// below the agent's default config directory, onto the resolved config
-// directory, so the rules file and the extension move together.
+// below the agent's immutable built-in default config directory, onto the
+// resolved config directory, so the rules file and the extension move together.
 func globalAgentTarget(agent, relative string, paths config.InstallPaths) (string, error) {
 	spec, _ := config.RulesSpec(agent)
 	root, _, err := agentConfigRoot(agent, paths)
 	if err != nil || root == "" {
 		return "", err
 	}
-	return filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(relative, spec.ConfigHome+"/"))), nil
+	configHome := spec.LegacyConfigHome
+	if configHome == "" {
+		configHome = spec.ConfigHome
+	}
+	return filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(relative, configHome+"/"))), nil
 }

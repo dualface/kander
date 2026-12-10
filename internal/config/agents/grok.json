@@ -1,5 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "name": "grok",
+  "display_name": "Grok",
   "path": "grok",
   "process_name": "grok",
   "args": {
@@ -62,8 +64,6 @@
   },
   "exit_command": "/quit",
   "program_status": {"reports": true, "app": "grok-build"},
-  "display_name": "Grok",
-  "supports_effort": true,
   "prompt_delivery": {
     "mode": "argv"
   },
@@ -88,9 +88,9 @@
       ]
     }
   },
-  "rules_target": {
-    "global": ".grok/AGENTS.md",
-    "project": "AGENTS.md"
+  "rules": {
+    "project": "AGENTS.md",
+    "integration": "markdown-reference"
   },
   "config_home": {
     "default": ".grok",
@@ -100,15 +100,16 @@
       }
     ]
   },
-  "rules_integration": "markdown-reference",
-  "large_model": "",
-  "small_model": "",
-  "large_effort": "xhigh",
-  "small_effort": "high",
-  "model": "",
-  "effort": "high",
-  "model_choices": [
-    {"id": "grok-4.7", "efforts": ["low", "medium", "high", "xhigh"]}
-  ],
-  "effort_choices": ["low", "medium", "high", "xhigh"]
+  "models": {
+    "supports_effort": true,
+    "defaults": {
+      "large_effort": "xhigh",
+      "small_effort": "high",
+      "review_effort": "high"
+    },
+    "choices": [
+      {"id": "grok-4.7", "efforts": ["low", "medium", "high", "xhigh"]}
+    ],
+    "effort_choices": ["low", "medium", "high", "xhigh"]
+  }
 }

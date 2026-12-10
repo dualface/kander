@@ -27,8 +27,9 @@ func versionFailedText() string {
 }
 
 func agentLabels() map[string]string {
-	labels := make(map[string]string, len(config.ExecutionAgents))
-	for _, name := range config.ExecutionAgents {
+	names := config.AgentNames()
+	labels := make(map[string]string, len(names))
+	for _, name := range names {
 		labels[name] = config.AgentDisplayName(name)
 	}
 	return labels
@@ -84,24 +85,20 @@ func agentUsable(state agentState) bool {
 }
 
 func findAgents(configs ...*config.Config) map[string]agentState {
-	var cfg *config.Config
-	if len(configs) > 0 {
-		cfg = configs[0]
-	}
 	reviewSet := map[string]struct{}{}
-	for _, name := range config.ReviewAgentNames(cfg) {
+	for _, name := range config.ReviewAgentNames() {
 		reviewSet[name] = struct{}{}
 	}
 	// Each probe runs a `--version` subprocess with its own timeout, so the
 	// agents are probed concurrently: one slow CLI no longer serializes the
 	// wait. The fan-out is bounded by config.AgentNames, and each goroutine
 	// writes only its own slot, so no mutex is needed.
-	names := config.AgentNames(cfg)
+	names := config.AgentNames()
 	states := make([]agentState, len(names))
 	var wg sync.WaitGroup
 	for i, name := range names {
 		wg.Go(func() {
-			states[i] = probeAgent(cfg, name, reviewSet)
+			states[i] = probeAgent(name, reviewSet)
 		})
 	}
 	wg.Wait()
@@ -112,10 +109,9 @@ func findAgents(configs ...*config.Config) map[string]agentState {
 	return agents
 }
 
-// probeAgent resolves one agent's executables and versions it. It only reads
-// cfg, so callers may run it concurrently.
-func probeAgent(cfg *config.Config, name string, reviewSet map[string]struct{}) agentState {
-	executable := config.AgentPath(cfg, name)
+// probeAgent resolves one agent's executables and versions it.
+func probeAgent(name string, reviewSet map[string]struct{}) agentState {
+	executable := config.AgentPath(name)
 	program := process.ResolveAgentProgram(executable)
 	state := agentState{
 		Execution: true,
@@ -130,7 +126,7 @@ func probeAgent(cfg *config.Config, name string, reviewSet map[string]struct{}) 
 		state.Batch = program.Batch
 	}
 	if state.Review {
-		reviewPath := config.ReviewExecutable(cfg, name)
+		reviewPath := config.ReviewExecutable(name)
 		if reviewPath != executable {
 			reviewer := agentState{Review: true}
 			if program := process.ResolveAgentProgram(reviewPath); program != nil {

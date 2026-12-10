@@ -44,10 +44,10 @@ func agentExitCommand(lookup config.AgentLookup, agent string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if definition.ExitCommand == nil || *definition.ExitCommand == "" {
+	if definition.ExitCommand == "" {
 		return "", takeoverError("takeover.agent_exit_command_missing", agent)
 	}
-	return *definition.ExitCommand, nil
+	return definition.ExitCommand, nil
 }
 
 func probeConn(program string) terminal.Conn {

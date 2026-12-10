@@ -10,7 +10,7 @@ import (
 // reason. Every launcher runs every usable agent, including a program status
 // terminal with an agent that does not report.
 func agentPreflight(cfg *config.Config, agent string) error {
-	if !config.HasAgent(cfg, agent) {
+	if !config.HasAgent(agent) {
 		return unavailableAgentError(cfg, agent)
 	}
 	return nil

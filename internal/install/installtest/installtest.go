@@ -12,9 +12,9 @@ import (
 // global config directory of a built-in agent, sorted and without duplicates.
 func AgentConfigEnvNames() []string {
 	var names []string
-	for _, agent := range config.ExecutionAgents {
+	for _, agent := range config.EmbeddedAgentNames() {
 		spec, _ := config.RulesSpec(agent)
-		for _, env := range spec.ConfigEnv {
+		for _, env := range spec.LegacyConfigEnv {
 			names = append(names, env.Name)
 		}
 	}

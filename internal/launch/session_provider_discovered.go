@@ -89,10 +89,14 @@ var enumerateSessionsFn = enumerateAgentSessions
 // shell) in the launch project directory and returns the validated ids of the
 // records that satisfy every declared match.
 func enumerateAgentSessions(ctx context.Context, disc *config.SessionDiscovery, program *process.AgentProgram, cwd, taskID string) ([]string, error) {
-	if program == nil {
+	execProgram := program
+	if disc.Command[0] != "{path}" {
+		execProgram = resolveAgent(disc.Command[0])
+	}
+	if execProgram == nil {
 		return nil, launchError("launch.session_list_failed", "agent program is unavailable")
 	}
-	inv, err := launchInvocation(LaunchPlan{Launcher: direct.Foreground}, *program, disc.Args)
+	inv, err := launchInvocation(LaunchPlan{Launcher: direct.Foreground}, *execProgram, disc.Command[1:])
 	if err != nil {
 		return nil, launchError("launch.session_list_failed", err.Error())
 	}

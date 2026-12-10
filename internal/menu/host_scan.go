@@ -127,7 +127,7 @@ func scanHost(home string, now time.Time, env scanEnvironment) (remote.HostScan,
 // recordConfigEnv adds to into the config_home.env values getenv has for every agent of cfg,
 // whether its executable resolves or not.
 func recordConfigEnv(cfg *config.Config, getenv func(string) string, into map[string]string) {
-	for _, name := range config.AgentNames(cfg) {
+	for _, name := range config.AgentNames() {
 		spec, ok := config.RulesSpec(name)
 		if !ok {
 			continue
@@ -144,8 +144,8 @@ func recordConfigEnv(cfg *config.Config, getenv func(string) string, into map[st
 // only the config_home.env variables of its definition that are set.
 func scanAgents(cfg *config.Config, env scanEnvironment) []remote.AgentScan {
 	agents := []remote.AgentScan{}
-	for _, name := range config.AgentNames(cfg) {
-		program := env.resolve(config.AgentPath(cfg, name))
+	for _, name := range config.AgentNames() {
+		program := env.resolve(config.AgentPath(name))
 		if program == nil {
 			continue
 		}

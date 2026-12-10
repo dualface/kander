@@ -2,21 +2,23 @@ package config
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
 
 // SessionDiscovery declares how an agent CLI enumerates its own sessions, so a
-// launch can identify the session it created without a Go hook. The enumerate
-// command is the agent program plus Args, spawned directly with no shell.
+// launch can identify the session it created without a Go hook. Command is the
+// full argv array (Command[0] may be "{path}" to refer to the agent program),
+// spawned directly with no shell.
 type SessionDiscovery struct {
-	Args       []string         `json:"args"`
+	Command    []string         `json:"command"`
 	Format     string           `json:"format"`
 	IDField    string           `json:"id_field,omitempty"`
 	Match      []DiscoveryMatch `json:"match,omitempty"`
-	TimeoutMS  int              `json:"timeout_ms,omitempty"`
-	IntervalMS int              `json:"interval_ms,omitempty"`
-	MaxBytes   int64            `json:"max_bytes,omitempty"`
+	TimeoutMS  int              `json:"timeout_ms,omitzero"`
+	IntervalMS int              `json:"interval_ms,omitzero"`
+	MaxBytes   int64            `json:"max_bytes,omitzero"`
 }
 
 // DiscoveryMatch filters enumerated records: Field must be a string equal to
@@ -72,7 +74,7 @@ func validDiscoveryPlaceholder(arg string) bool {
 }
 
 // validateSessionDiscovery checks the session mode/discovery combination of one
-// agent definition, shared by embedded files and user overlays.
+// agent definition.
 func validateSessionDiscovery(name string, s *AgentSessionDefinition) error {
 	if s == nil {
 		return nil
@@ -84,15 +86,13 @@ func validateSessionDiscovery(name string, s *AgentSessionDefinition) error {
 		return nil
 	}
 	d := s.Discovery
-	if d == nil {
+	if d == nil || len(d.Command) == 0 {
 		return agentDefinitionError(name, Text("config.agent_discovery"))
 	}
-	if len(d.Args) == 0 {
+	if d.Command[0] != "{path}" && (!validateAgentProgram(d.Command[0]) || strings.ContainsAny(d.Command[0], "{}")) {
 		return agentDefinitionError(name, Text("config.agent_discovery"))
 	}
-	// Args are argv elements for the enumerate command; no placeholder is
-	// expanded there, so braces are rejected outright.
-	for _, arg := range d.Args {
+	for _, arg := range d.Command[1:] {
 		if !validAgentText(arg) || strings.ContainsAny(arg, "{}") {
 			return agentDefinitionError(name, Text("config.agent_discovery"))
 		}
@@ -126,8 +126,7 @@ func validateSessionDiscovery(name string, s *AgentSessionDefinition) error {
 	return nil
 }
 
-// validateSessionFile checks an optional session.file declaration, shared by
-// embedded files and user overlays.
+// validateSessionFile checks an optional session.file declaration.
 func validateSessionFile(name string, s *AgentSessionDefinition) error {
 	if s == nil || s.File == nil {
 		return nil
@@ -156,7 +155,7 @@ func cloneDiscovery(src *SessionDiscovery) *SessionDiscovery {
 		return nil
 	}
 	out := *src
-	out.Args = append([]string(nil), src.Args...)
-	out.Match = append([]DiscoveryMatch(nil), src.Match...)
+	out.Command = slices.Clone(src.Command)
+	out.Match = slices.Clone(src.Match)
 	return &out
 }

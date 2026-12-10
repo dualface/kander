@@ -7,7 +7,7 @@ import (
 
 func TestDroidIsAnExecutionAndReviewAgent(t *testing.T) {
 	setupHome(t)
-	if !contains(ExecutionAgents, "droid") || !HasReviewTemplate(nil, "droid") {
+	if !contains(ExecutionAgents, "droid") || !HasReviewTemplate("droid") {
 		t.Fatal("droid missing")
 	}
 	if AgentExecutableName("droid") != "droid" || AgentDisplayName("droid") != "Droid" {
@@ -17,11 +17,11 @@ func TestDroidIsAnExecutionAndReviewAgent(t *testing.T) {
 	if !ok || spec.Global != ".factory/AGENTS.md" || spec.Project != "AGENTS.md" || spec.Integration != "markdown-reference" {
 		t.Fatalf("%+v %v", spec, ok)
 	}
-	d := AgentFor(nil, "droid")
-	if d.ProcessName != "droid" || d.Session == nil || d.Session.Mode != "hook:droid-sessions" || d.Session.Discovery != nil {
+	d := AgentFor("droid")
+	if d.ProcessName != "droid" || d.Session.Mode != "hook:droid-sessions" || d.Session.Discovery != nil {
 		t.Fatalf("%+v session=%+v", d, d.Session)
 	}
-	if d.ExitCommand == nil || *d.ExitCommand != "/quit" {
+	if d.ExitCommand != "/quit" {
 		t.Fatalf("exit_command=%v", d.ExitCommand)
 	}
 	if d.Review == nil || d.Review.HomePolicy != "optional" || d.Review.HomeEnv != "" || d.Review.Stdin != "none" || d.Review.OutputName != "output.json" {
@@ -34,7 +34,7 @@ func TestDroidIsAnExecutionAndReviewAgent(t *testing.T) {
 }
 
 func TestDroidPaneDeliveryDeclaresReadyAndTrustBlock(t *testing.T) {
-	delivery := AgentFor(nil, "droid").PromptDelivery
+	delivery := AgentFor("droid").PromptDelivery
 	if delivery == nil || delivery.Mode != "pane" || delivery.Ready == nil {
 		t.Fatalf("delivery=%+v", delivery)
 	}
@@ -49,7 +49,7 @@ func TestDroidPaneDeliveryDeclaresReadyAndTrustBlock(t *testing.T) {
 }
 
 func TestDroidArgvCarriesNoModelOrEffort(t *testing.T) {
-	d := AgentFor(nil, "droid")
+	d := AgentFor("droid")
 	if got := ExpandAgentArgs(d.Args.Start, "ignored", "high", "", ""); strings.Join(got, " ") != "--auto high" {
 		t.Fatalf("start=%q", got)
 	}

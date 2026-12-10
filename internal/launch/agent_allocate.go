@@ -2,25 +2,34 @@ package launch
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"time"
 
-	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/probe"
+	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/terminal/direct"
 )
 
-func allocateAgentSession(definition *config.AgentSessionDefinition) (string, error) {
-	program := resolveAgent(definition.Allocate[0])
-	if program == nil {
-		return "", agentNotInPathError(definition.Allocate[0])
+func allocateAgentSession(l sessionLaunch) (string, error) {
+	alloc := l.Definition.Allocate
+	var program *process.AgentProgram
+	if alloc.Command[0] == "{path}" {
+		program = l.Program
+	} else {
+		program = resolveAgent(alloc.Command[0])
 	}
-	inv, err := launchInvocation(LaunchPlan{Launcher: direct.Foreground}, *program, definition.Allocate[1:])
+	if program == nil {
+		return "", agentNotInPathError(alloc.Command[0])
+	}
+	inv, err := launchInvocation(LaunchPlan{Launcher: direct.Foreground}, *program, alloc.Command[1:])
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	timeout := 10 * time.Second
+	if alloc.TimeoutMS > 0 {
+		timeout = time.Duration(alloc.TimeoutMS) * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	result, err := probe.CaptureWithEnv(ctx, inv.Argv[0], inv.Argv[1:], envSlice(inv.Env))
 	if err != nil {
@@ -29,15 +38,15 @@ func allocateAgentSession(definition *config.AgentSessionDefinition) (string, er
 	if result.Code != 0 {
 		return "", launchError("launch.agent_allocate_failed", result.Code)
 	}
-	id := strings.TrimSpace(result.Stdout)
-	if definition.JSONField != "" {
-		var obj map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(id), &obj); err != nil {
+	var id string
+	if alloc.Output != nil {
+		parsed, err := process.ParseOutput(*alloc.Output, result.Stdout)
+		if err != nil {
 			return "", launchError("launch.agent_allocate_invalid")
 		}
-		if err := json.Unmarshal(obj[definition.JSONField], &id); err != nil {
-			return "", launchError("launch.agent_allocate_invalid")
-		}
+		id = strings.TrimSpace(parsed)
+	} else {
+		id = strings.TrimSpace(result.Stdout)
 	}
 	if !sessionReferenceRe.MatchString(id) {
 		return "", launchError("launch.agent_allocate_invalid")

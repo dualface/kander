@@ -67,7 +67,7 @@ func validateHerdrCoreLauncher(cfg *config.Config, tools TerminalTools) bool {
 func agentsWithoutProgramStatus(cfg *config.Config) []string {
 	var missing []string
 	for _, name := range config.ExecutionAgentsInUse(cfg) {
-		if _, ok := config.ProgramStatusApp(config.AgentFor(cfg, name)); !ok {
+		if _, ok := config.ProgramStatusApp(config.AgentFor(name)); !ok {
 			missing = append(missing, name)
 		}
 	}

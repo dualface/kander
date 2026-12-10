@@ -1,5 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "name": "pi",
+  "display_name": "Pi",
   "path": "pi",
   "process_name": "pi",
   "args": {
@@ -43,8 +45,6 @@
   },
   "exit_command": "/quit",
   "program_status": {"reports": true, "app": "pi"},
-  "display_name": "Pi",
-  "supports_effort": true,
   "prompt_delivery": {
     "mode": "argv"
   },
@@ -60,9 +60,9 @@
       "parse": "raw"
     }
   },
-  "rules_target": {
-    "global": ".pi/agent/AGENTS.md",
-    "project": "AGENTS.md"
+  "rules": {
+    "project": "AGENTS.md",
+    "integration": "markdown-reference"
   },
   "config_home": {
     "default": ".pi/agent",
@@ -72,15 +72,16 @@
       }
     ]
   },
-  "rules_integration": "markdown-reference",
-  "large_model": "",
-  "small_model": "",
-  "large_effort": "high",
-  "small_effort": "medium",
-  "model": "",
-  "effort": "high",
-  "model_choices": [
-    {"id": "deepseek-flash", "efforts": ["low", "high", "max"]}
-  ],
-  "effort_choices": ["low", "medium", "high", "max"]
+  "models": {
+    "supports_effort": true,
+    "defaults": {
+      "large_effort": "high",
+      "small_effort": "medium",
+      "review_effort": "high"
+    },
+    "choices": [
+      {"id": "deepseek-flash", "efforts": ["low", "high", "max"]}
+    ],
+    "effort_choices": ["low", "medium", "high", "max"]
+  }
 }

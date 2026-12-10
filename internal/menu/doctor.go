@@ -174,7 +174,7 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 	// later check: none of them writes the configuration.
 	loaded, loadErr := config.Load(false)
 	if loadErr == nil {
-		if loaded.WelcomeComplete && !reportProjectReferences(paths) {
+		if loaded.WelcomeComplete && !reportProjectReferences(paths, loaded) {
 			healthy = false
 			init = true
 		}
@@ -230,7 +230,6 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 		maybeHintLegacyOnevoke()
 	}
 	healthy = validateConfiguredResources(loaded, agents, tools) && healthy
-	reportAgentSessionFileInheritance(loaded)
 	enterSection(sectionAgents)
 	healthy = reportAgentTable(agentConfig, agents) && healthy
 	initProjects = projectsMissingReferences(paths)
@@ -278,7 +277,7 @@ func reportAgentTable(agentConfig *config.Config, agents map[string]agentState) 
 	healthy := true
 	labels := agentLabels()
 	anyExec, anyReview := false, false
-	for _, name := range config.AgentNames(agentConfig) {
+	for _, name := range config.AgentNames() {
 		state := agents[name]
 		if labels[name] == "" {
 			labels[name] = name
@@ -327,8 +326,8 @@ func reportIgnoredConfig(cfg *config.Config) {
 	var unusable []string
 	for _, item := range cfg.Ignored {
 		// A misplaced key is a mistake in this version's own schema, not content of a
-		// newer version, so it is a warning beside the unusable entries.
-		if item.Kind == config.IgnoredUnusableAgent || item.Kind == config.IgnoredMisplacedField {
+		// newer version, so it is a warning.
+		if item.Kind == config.IgnoredMisplacedField {
 			unusable = append(unusable, config.IgnoredNotice(item))
 			continue
 		}
@@ -385,49 +384,6 @@ func reportOverlayScopeOnlyFields() {
 	}
 }
 
-// sessionFileInheritSpec reports whether the named agent overlay declares a
-// session without file and therefore inherits the file declaration of its
-// dialect's embedded definition, returning the resolved dialect and a detached
-// copy of that declaration. Inheritance applies only while the overlay keeps
-// the embedded session mode; AgentFor(nil, dialect) resolves the embedded
-// definition because dialect accepts embedded names only.
-func sessionFileInheritSpec(cfg *config.Config, name string) (dialect string, file *config.SessionFile, ok bool) {
-	if cfg == nil {
-		return "", nil, false
-	}
-	overlay, exists := cfg.Agents[name]
-	if !exists || overlay.Session == nil || overlay.Session.File != nil {
-		return "", nil, false
-	}
-	dialect = overlay.Dialect
-	if dialect == "" {
-		if !slices.Contains(config.ExecutionAgents, name) {
-			return "", nil, false
-		}
-		dialect = name
-	}
-	embedded := config.AgentFor(nil, dialect)
-	if embedded.Session == nil || embedded.Session.File == nil || embedded.Session.Mode != overlay.Session.Mode {
-		return "", nil, false
-	}
-	return dialect, embedded.Session.File, true
-}
-
-// reportAgentSessionFileInheritance surfaces every agent overlay whose session
-// omits the file declaration it now inherits from the same-mode embedded
-// definition. The hint is informational only: it never counts as an error and
-// never changes the doctor exit status. Interactive repair may offer to store
-// the declaration into the scope config.json.
-func reportAgentSessionFileInheritance(cfg *config.Config) {
-	for _, name := range config.AgentNames(cfg) {
-		dialect, _, ok := sessionFileInheritSpec(cfg, name)
-		if !ok {
-			continue
-		}
-		hint(config.Text("menu.agent_session_file_inherited", name, dialect))
-	}
-}
-
 func maybeHintLegacyOnevoke() {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -450,7 +406,7 @@ func validateConfiguredResources(cfg *config.Config, agents map[string]agentStat
 	}
 	for _, selected := range config.ExecutionAgentsInUse(effective) {
 		// An agent this version does not know is listed by reportIgnoredConfig, not as a missing install.
-		if config.HasAgent(effective, selected) && !agentUsable(agents[selected]) {
+		if config.HasAgent(selected) && !agentUsable(agents[selected]) {
 			healthy = false
 			warning(config.Text(
 				"menu.configured_execution_agent_is_unavailable_install_it_then_run", selected,
@@ -470,7 +426,7 @@ func validateConfiguredResources(cfg *config.Config, agents map[string]agentStat
 				continue
 			}
 			seenReviewers[key] = struct{}{}
-			if config.HasAgent(effective, reviewer) && !reviewerUsable(agents[reviewer]) {
+			if config.HasAgent(reviewer) && !reviewerUsable(agents[reviewer]) {
 				healthy = false
 				warning(config.Text(
 					"menu.configured_reviewer_is_unavailable_install_it_then_run_kander", role, reviewer,

@@ -130,7 +130,7 @@ func (s *Session) prepare(configValid bool) error {
 		}
 	}
 	firstExecution := ""
-	for _, name := range config.AgentNames(s.existing) {
+	for _, name := range config.AgentNames() {
 		state := s.agents[name]
 		if labels[name] == "" {
 			labels[name] = name
@@ -148,7 +148,7 @@ func (s *Session) prepare(configValid bool) error {
 	if firstExecution == "" && !s.existing.WelcomeComplete {
 		return errors.New(config.Text("menu.no_usable_agent_found_install_a_built_in_agent"))
 	}
-	for _, name := range config.ReviewAgentNames(s.existing) {
+	for _, name := range config.ReviewAgentNames() {
 		if reviewerUsable(s.agents[name]) {
 			s.review = append(s.review, Choice{Value: name, Label: labels[name] + " (" + reviewerState(s.agents[name]).Version + ")"})
 		}
@@ -160,10 +160,8 @@ func (s *Session) prepare(configValid bool) error {
 	}
 
 	cfg := config.DefaultConfig()
-	cfg.Agents = config.CloneAgents(s.existing.Agents)
+	cfg.Agents = config.CloneAgentHostSettings(s.existing.Agents)
 	cfg.Ignored = s.existing.Ignored
-	cfg.UnusableAgents = s.existing.UnusableAgents
-	cfg.UnusablePolicy = s.existing.UnusablePolicy
 	cfg.Models = copyModels(s.existing.Models)
 	cfg.KanbanAgent = s.existing.KanbanAgent
 	cfg.AgentLanguage = s.existing.AgentLanguage
@@ -182,7 +180,7 @@ func (s *Session) prepare(configValid bool) error {
 	// pointed at one that works. A role that names an agent this version does not know is
 	// kept: a newer version wrote it, and only the user's own edit may replace it.
 	replaceable := func(name string, usable func(string) bool) bool {
-		return name == "" || (config.HasAgent(s.existing, name) && !usable(name))
+		return name == "" || (config.HasAgent(name) && !usable(name))
 	}
 	executionUsable := func(name string) bool { return agentUsable(s.agents[name]) }
 	reviewerUsableByName := func(name string) bool { return reviewerUsable(s.agents[name]) }
@@ -342,7 +340,7 @@ func (s *Session) SetExecutionAgent(scale, agent string) {
 	// large scale only while it names a known agent and still equals the value being
 	// replaced. A value that differs, or a reference to an agent this version does
 	// not know, is not the user's edit and stays as written.
-	if scale == "large" && (s.Config.KanbanAgent == "" || s.Config.KanbanAgent == prev && config.HasAgent(s.Config, prev)) {
+	if scale == "large" && (s.Config.KanbanAgent == "" || s.Config.KanbanAgent == prev && config.HasAgent(prev)) {
 		s.Config.KanbanAgent = agent
 	}
 	if !s.EditingOverlay() {
@@ -366,7 +364,7 @@ func (s *Session) SetExecutionAgent(scale, agent string) {
 	if !switched || !s.takeBackOverlay(position, prev, pin) {
 		leave := func(candidate map[string]any) {
 			// An agent this version does not know keeps its model overrides.
-			if prev != "" && switched && config.HasAgent(s.Config, prev) {
+			if prev != "" && switched && config.HasAgent(prev) {
 				deleteKanbanScaleModelKeys(candidate, prev, scale)
 			}
 			pin(candidate)
@@ -565,7 +563,7 @@ func (s *Session) ExecutionModelFieldsFor(scale string) []ModelField {
 	agent := s.Config.KanbanAgents[scale]
 	// An agent this version does not know has no model settings to edit here; its
 	// entry stays in the file as written.
-	if agent == "" || !config.HasAgent(s.Config, agent) {
+	if agent == "" || !config.HasAgent(agent) {
 		return nil
 	}
 	// When a legacy config only has the shared model key, the scale models are filled in with the same concrete value,
@@ -587,13 +585,13 @@ func (s *Session) ExecutionModelFieldsFor(scale string) []ModelField {
 		scaleLabel = config.Text("menu.small_task")
 	}
 	var fields []ModelField
-	if config.ExecutionTakesModel(s.Config, agent) {
+	if config.ExecutionTakesModel(agent) {
 		fields = append(fields, s.kanbanModelField(agent, scale+"_model",
 			config.Text("menu.kanban_model", label, scaleLabel),
 			config.Text("menu.field_model"),
 			config.Text("menu.full_model_id_for_s", scaleLabel)))
 	}
-	if !config.AgentSupportsEffort(s.Config, agent) {
+	if !config.AgentSupportsEffort(agent) {
 		return fields
 	}
 	return append(fields, s.kanbanModelField(agent, scale+"_effort",
@@ -675,7 +673,7 @@ func (s *Session) ChatModelFieldsFor() []ModelField {
 	if agent == "" {
 		agent = s.Config.KanbanAgents["large"]
 	}
-	if agent == "" || !config.HasAgent(s.Config, agent) {
+	if agent == "" || !config.HasAgent(agent) {
 		return nil
 	}
 	s.materializeChatEntry(agent)
@@ -684,7 +682,7 @@ func (s *Session) ChatModelFieldsFor() []ModelField {
 		label = agent
 	}
 	var fields []ModelField
-	if config.ExecutionTakesModel(s.Config, agent) {
+	if config.ExecutionTakesModel(agent) {
 		fields = append(fields, ModelField{
 			Label:  config.Text("menu.chat_model"),
 			Short:  config.Text("menu.field_model"),
@@ -695,7 +693,7 @@ func (s *Session) ChatModelFieldsFor() []ModelField {
 			field:  "model",
 		})
 	}
-	if !config.AgentSupportsEffort(s.Config, agent) {
+	if !config.AgentSupportsEffort(agent) {
 		return fields
 	}
 	return append(fields, ModelField{
@@ -714,7 +712,7 @@ func (s *Session) ChatModelFieldsFor() []ModelField {
 // owned by another agent remain unchanged until the selection is edited.
 func (s *Session) ReviewModelFieldsFor(role, scale string) []ModelField {
 	reviewer := config.ReviewerFor(s.Config, scale, role)
-	if reviewer == "" || !config.HasAgent(s.Config, reviewer) {
+	if reviewer == "" || !config.HasAgent(reviewer) {
 		return nil
 	}
 	entry := s.seedReviewRole(role, scale, reviewer)
@@ -870,17 +868,15 @@ func indexLabel(index int) string {
 func NewSessionForTest(existing *config.Config) (*Session, error) {
 	session := &Session{existing: existing}
 	labels := agentLabels()
-	for _, name := range config.AgentNames(existing) {
+	for _, name := range config.AgentNames() {
 		session.exec = append(session.exec, Choice{Value: name, Label: labels[name]})
 	}
-	for _, name := range config.ReviewAgentNames(existing) {
+	for _, name := range config.ReviewAgentNames() {
 		session.review = append(session.review, Choice{Value: name, Label: labels[name]})
 	}
 	cfg := config.DefaultConfig()
-	cfg.Agents = config.CloneAgents(existing.Agents)
+	cfg.Agents = config.CloneAgentHostSettings(existing.Agents)
 	cfg.Ignored = existing.Ignored
-	cfg.UnusableAgents = existing.UnusableAgents
-	cfg.UnusablePolicy = existing.UnusablePolicy
 	cfg.Models = copyModels(existing.Models)
 	cfg.KanbanAgent = existing.KanbanAgent
 	cfg.KanbanAgents = cloneStrings(existing.KanbanAgents)

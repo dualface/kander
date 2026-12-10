@@ -68,7 +68,7 @@ func MissingProjectReferenceInTree(agent string, paths config.InstallPaths, base
 	if rel == "" {
 		return TreeReferenceGap{}, nil
 	}
-	if fallback, native, ok := agentFallback(agent); ok {
+	if fallback, native, ok := agentFallback(agent, nil); ok {
 		own, err := read(rel)
 		if err != nil {
 			return TreeReferenceGap{File: rel}, err

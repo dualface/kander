@@ -41,7 +41,7 @@ func (w *loop) observe(ctx context.Context, c remote.Credential) api.AgentObserv
 		return api.AgentObservation{Status: "alive"}
 	}
 	if ObserveAgent != nil && c.Window != "" && c.Session != "" {
-		return ObserveAgent(ctx, AgentAddress{Window: c.Window, Session: c.Session, ConfigDir: w.agentConfigDir(c)})
+		return ObserveAgent(ctx, AgentAddress{Window: c.Window, Session: c.Session})
 	}
 	return api.AgentObservation{Status: "unknown", Reason: "agent launch facts are incomplete"}
 }

@@ -59,7 +59,8 @@ func bindRemoteOrchestrator(plan *LaunchPlan, inv process.ProcessInvocation, ses
 	if err != nil {
 		return inv, nil, nil, err
 	}
-	definition := config.AgentFor(cfg, session.Agent).Session
+	sessionDef := config.AgentFor(session.Agent).Session
+	definition := &sessionDef
 	provider, err := sessionProviderFor(cfg, session.Agent, definition)
 	if err != nil {
 		return inv, nil, nil, err

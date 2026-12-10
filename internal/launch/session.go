@@ -31,12 +31,12 @@ func newAgentSession(agent string, program *process.AgentProgram, configs ...*co
 	if len(configs) > 0 {
 		cfg = configs[0]
 	}
-	definition := config.AgentFor(cfg, agent)
-	provider, err := sessionProviderFor(cfg, agent, definition.Session)
+	provider, err := sessionProviderOf(cfg, agent)
 	if err != nil {
 		return AgentSession{}, err
 	}
-	id, err := allocateSession(provider, sessionLaunch{Program: program, Definition: definition.Session})
+	definition := config.AgentFor(agent)
+	id, err := allocateSession(provider, sessionLaunch{Program: program, Definition: &definition.Session})
 	return AgentSession{Agent: agent, Reference: id}, err
 }
 
@@ -94,12 +94,12 @@ func agentArguments(agent string, model map[string]string, kind string, session 
 }
 
 func resolveAgentTemplate(agent string, session AgentSession, resume bool, cfg *config.Config) (config.AgentDefinition, []string, string, error) {
-	definition := config.AgentFor(cfg, agent)
-	provider, err := sessionProviderFor(cfg, agent, definition.Session)
+	provider, err := sessionProviderOf(cfg, agent)
 	if err != nil {
 		return config.AgentDefinition{}, nil, "", err
 	}
-	if definition.Args == nil {
+	definition := config.AgentFor(agent)
+	if definition.Args.Start == nil {
 		return config.AgentDefinition{}, nil, "", launchError("launch.unsupported_agent", agent)
 	}
 	// Resuming without a session ID either passes an empty session argument or
@@ -116,9 +116,6 @@ func resolveAgentTemplate(agent string, session AgentSession, resume bool, cfg *
 		reference = ""
 		template = config.RewriteKeepSession(template, true)
 	}
-	if config.TemplateUsesSessionSettings(template) && definition.SessionSettings == nil {
-		return config.AgentDefinition{}, nil, "", config.AgentSessionSettingsRequiredError(agent)
-	}
 	return definition, template, reference, nil
 }
 
@@ -131,14 +128,10 @@ func expandAgentInvocation(agent, modelID, effort string, session AgentSession, 
 }
 
 func requireAgentProgram(agentName string, configs ...*config.Config) (*process.AgentProgram, error) {
-	var cfg *config.Config
-	if len(configs) > 0 {
-		cfg = configs[0]
+	if !config.HasAgent(agentName) {
+		return nil, unavailableAgentError(nil, agentName)
 	}
-	if cfg != nil && !config.HasAgent(cfg, agentName) {
-		return nil, unavailableAgentError(cfg, agentName)
-	}
-	executable := config.AgentPath(cfg, agentName)
+	executable := config.AgentPath(agentName)
 	program := resolveAgent(executable)
 	if program != nil {
 		return program, nil

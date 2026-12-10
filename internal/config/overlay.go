@@ -298,36 +298,6 @@ func mergeOverlayRaw(scope map[string]any, overlay map[string]any) (map[string]a
 	FoldLegacyReviewRoleKeys(scope)
 	FoldLegacyReviewRoleKeys(overlayCopy)
 	merged := deepMerge(scope, overlayCopy)
-	replaceOverlaySessionSettings(overlayCopy, merged)
 	mergeReviewModelOwners(scope, overlayCopy, merged)
 	return merged, nil
-}
-
-// replaceOverlaySessionSettings treats agents.<name>.session_settings as an
-// atomic value rather than deep-merging its keys with the scope layer, so an
-// overlay specifying {} or disjoint keys replaces prior keys cleanly.
-func replaceOverlaySessionSettings(overlay, merged map[string]any) {
-	overlayAgents, ok := overlay["agents"].(map[string]any)
-	if !ok {
-		return
-	}
-	mergedAgents, ok := merged["agents"].(map[string]any)
-	if !ok {
-		return
-	}
-	for name, rawOverlay := range overlayAgents {
-		overlayDef, ok := rawOverlay.(map[string]any)
-		if !ok {
-			continue
-		}
-		val, exists := overlayDef["session_settings"]
-		if !exists {
-			continue
-		}
-		mergedDef, ok := mergedAgents[name].(map[string]any)
-		if !ok {
-			continue
-		}
-		mergedDef["session_settings"] = cloneRawValue(val)
-	}
 }

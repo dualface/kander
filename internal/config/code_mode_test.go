@@ -41,19 +41,17 @@ func TestExecutorCodeModeDefaultsOffAndRejectsNonBoolean(t *testing.T) {
 func TestExecutorCodeModeOnAnotherAgentIsIgnored(t *testing.T) {
 	setupHome(t)
 	doc := scopeDocument(t)
-	custom := customAgent()
-	custom["executor_code_mode"] = true
 	doc["agents"] = map[string]any{
 		"codex":   map[string]any{"executor_code_mode": true},
-		"wrapper": custom,
+		"wrapper": map[string]any{"executor_code_mode": true},
 	}
 	path := writeScope(t, doc)
 	cfg, err := Load(false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !HasAgent(cfg, "codex") || !HasAgent(cfg, "wrapper") || ExecutorCodeMode(cfg) {
-		t.Fatalf("agents=%v code mode=%v", AgentNames(cfg), ExecutorCodeMode(cfg))
+	if !HasAgent("codex") || ExecutorCodeMode(cfg) {
+		t.Fatalf("agents=%v code mode=%v", AgentNames(), ExecutorCodeMode(cfg))
 	}
 	if cfg.Agents["codex"].ExecutorCodeMode || cfg.Agents["wrapper"].ExecutorCodeMode {
 		t.Fatal("a misplaced key reached the definition")

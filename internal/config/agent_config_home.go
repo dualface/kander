@@ -19,43 +19,39 @@ type AgentConfigEnv struct {
 	Join string `json:"join,omitempty"`
 	// AbsoluteOnly ignores relative values, as the XDG base directory
 	// specification requires.
-	AbsoluteOnly bool `json:"absolute_only,omitempty"`
+	AbsoluteOnly bool `json:"absolute_only,omitzero"`
 }
 
-// agentConfigHome is the embedded config_home declaration: the default global
-// config directory relative to the home directory and the environment sources
-// that relocate it, highest precedence first.
-type agentConfigHome struct {
-	Default string           `json:"default"`
-	Env     []AgentConfigEnv `json:"env"`
+// AgentConfigHome declares an agent's default global config directory relative
+// to the home directory and the environment sources that relocate it, highest
+// precedence first.
+type AgentConfigHome struct {
+	Default string           `json:"default,omitempty"`
+	Env     []AgentConfigEnv `json:"env,omitempty"`
 	// Fixed marks a directory the agent only reads at its default place, so
 	// neither variables nor agents.<name>.config_dir may relocate it.
-	Fixed bool `json:"fixed,omitempty"`
+	Fixed bool `json:"fixed,omitzero"`
 }
 
 var envNamePattern = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 
-// validateConfigHome requires every global install target to live below the
-// declared default directory, so relocating that directory moves the rules file
-// and the extension together.
-func validateConfigHome(fileName string, agent embeddedAgent) error {
-	home := agent.ConfigHome.Default
-	if !cleanRelativeSlashPath(home) {
+func validateConfigHome(fileName string, home *AgentConfigHome) error {
+	if home == nil {
+		return nil
+	}
+	if home.Default != "" && !cleanRelativeSlashPath(home.Default) {
 		return embedAgentError(fileName, "config_home.default")
 	}
-	if agent.ConfigHome.Fixed && len(agent.ConfigHome.Env) > 0 {
+	if home.Fixed && len(home.Env) > 0 {
 		return embedAgentError(fileName, "config_home.fixed")
 	}
-	for _, env := range agent.ConfigHome.Env {
+	for _, env := range home.Env {
 		if !envNamePattern.MatchString(env.Name) {
 			return embedAgentError(fileName, "config_home.env.name")
 		}
 		if env.Join != "" && !cleanRelativeSlashPath(env.Join) {
 			return embedAgentError(fileName, "config_home.env.join")
 		}
-	}
-	if global := agent.RulesTarget.Global; global != "" && !strings.HasPrefix(global, home+"/") {
-		return embedAgentError(fileName, "rules_target.global")
 	}
 	return nil
 }
@@ -109,10 +105,44 @@ func ScopeAgentConfigDir(paths InstallPaths, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if dir := cfg.Agents[name].ConfigDir; dir != "" {
-		return dir, nil
+	return cfg.Agents[name].ConfigDir, nil
+}
+
+// scanMisplacedConfigDir lists well-formed config_dir entries placed on
+// non-built-in agents or built-in agents whose config_home is fixed. They are
+// ignored and preserved on save without blocking configuration load.
+func scanMisplacedConfigDir(raw any) []Ignored {
+	obj, ok := asObject(raw)
+	if !ok {
+		return nil
 	}
-	return cfg.UnusablePolicy[name].ConfigDir, nil
+	var out []Ignored
+	for name, value := range obj {
+		fields, ok := asObject(value)
+		if !ok {
+			continue
+		}
+		v, declared := fields["config_dir"]
+		if !declared {
+			continue
+		}
+		if !isBuiltinAgent(name) {
+			out = append(out, Ignored{
+				Path:   []string{"agents", name, "config_dir"},
+				Kind:   IgnoredMisplacedField,
+				Reason: Text("config.agent_config_dir_builtin_only"),
+				Value:  v,
+			})
+		} else if isBuiltinFixedConfigHome(name) {
+			out = append(out, Ignored{
+				Path:   []string{"agents", name, "config_dir"},
+				Kind:   IgnoredMisplacedField,
+				Reason: Text("config.agent_config_dir_fixed"),
+				Value:  v,
+			})
+		}
+	}
+	return out
 }
 
 // dropOverlayScopeOnlyFields removes agents.<name>.config_dir and
@@ -183,8 +213,7 @@ func hasRetiredKeys(doc map[string]any) bool {
 }
 
 // dropOverlayAgentField removes one scope-only field from every agent entry of
-// an overlay copy. An agent entry left empty by the removal goes too, since an
-// empty custom agent would fail validation on its own.
+// an overlay copy. An agent entry left empty by the removal goes too.
 func dropOverlayAgentField(overlay map[string]any, field string) {
 	agents, ok := asObject(overlay["agents"])
 	if !ok {

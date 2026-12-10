@@ -151,7 +151,7 @@ func StartChat(request ChatRequest) (result ChatResult, err error) {
 func chatDefaults(cfg *config.Config) (config.ChatSettings, string, error) {
 	// The Chat Agent is its own role: an unusable large-scale agent must not block it.
 	settings := config.ChatSettingsFor(cfg)
-	if !config.HasAgent(cfg, settings.Agent) {
+	if !config.HasAgent(settings.Agent) {
 		return config.ChatSettings{}, "", unavailableAgentError(cfg, settings.Agent)
 	}
 	launcher, err := sessionLauncher(cfg, "")

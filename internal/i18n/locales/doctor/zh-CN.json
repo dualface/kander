@@ -17,10 +17,6 @@
   "menu.upgrade_kander_via_brew": "通过 brew 升级 {{.V0}}",
   "tui.doctor_report_above_press_enter_to_open_the_board": "上方为检查结果，按 Enter 打开看板。",
   "menu.overlay_config_dir_ignored": "项目配置 {{.V1}} 设置了 agents.{{.V0}}.config_dir，该值不生效。如需改变全局规则位置，请写在作用域 config.json 中。",
-  "menu.agent_session_file_inherited": "Agent {{.V0}} 未声明 session.file；当前通过继承生效的是内置 {{.V1}} 定义的声明。",
-  "menu.agent_session_file_store": "Agent {{.V0}} 的 session.file 当前继承自内置定义。是否把该声明写入 config.json？",
-  "menu.agent_session_file_store_yes": "把 session.file 写入 config.json",
-  "menu.agent_session_file_store_no": "保持继承 session.file",
   "menu.background_worker_not_running": "后台 worker: 未运行",
   "menu.background_worker_running": "后台 worker: kander {{.V0}}, pid {{.V1}}",
   "menu.background_worker_version_unrecorded": "后台 worker: 正在运行, 但没有可用的版本记录 (客户端目录 {{.V0}}). 它可能是不能接管到本二进制的旧 worker. 请停止该目录的 kander worker 进程; 之后启动的 worker 运行本二进制. {{.V1}}"

@@ -146,7 +146,8 @@ func journalAgentSession(journal *remote.ActionJournal, agent string, program *p
 	if err != nil {
 		return AgentSession{}, err
 	}
-	if err := requireSessionAllocator(provider, sessionLaunch{Definition: config.AgentFor(cfg, agent).Session}); err != nil {
+	sessionDef := config.AgentFor(agent).Session
+	if err := requireSessionAllocator(provider, sessionLaunch{Program: program, Definition: &sessionDef}); err != nil {
 		return AgentSession{}, err
 	}
 	journal.Value.Phase = "allocating-session"
