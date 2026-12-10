@@ -3,6 +3,8 @@ package server_test
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -77,4 +79,155 @@ func TestRemoteIssueImportIsAtomicAndUniqueAcrossClients(t *testing.T) {
 	if strings.Count(shown.Text, "\n## GOAL\n") != 1 || strings.Contains(shown.Text, "untrusted body") {
 		t.Fatal("remote source rewrote the card contract")
 	}
+}
+
+func TestRemoteIssueImportReusesFutureSchemaVersionCard(t *testing.T) {
+	fixture := newFixture(t)
+	proj := fixture.project("host-a")
+	repository := issue.Repository{Host: "github.com", Owner: "test", Name: "repo", URL: "https://github.com/test/repo"}
+	now := fixture.clock.now()
+	snapshot, err := issue.BuildImportSnapshot(issue.IssueSnapshot{
+		Repository: repository, Number: 42, Title: "Future schema card", State: "open",
+		CreatedAt: now, UpdatedAt: now, FetchedAt: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := issue.MarshalImportSnapshot(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstRaw, err := proj.ImportIssue(t.Context(), "import-v1", api.IssueImport{Snapshot: raw, Language: "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first issue.ImportResult
+	if err := json.Unmarshal(firstRaw, &first); err != nil {
+		t.Fatal(err)
+	}
+	if first.Existing {
+		t.Fatalf("first import reported existing: %+v", first)
+	}
+
+	// Simulate a card written by a newer Kander version (schema_version=2).
+	v2 := snapshot
+	v2.SchemaVersion = issue.ImportSchema + 1
+	rawV2, err := json.Marshal(v2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourcePath := filepath.Join(fixture.dir, "projects", api.ProjectDirName("demo"), "board", "backlog", first.TaskID, "source", "github-issue.json")
+	if err := os.WriteFile(sourcePath, rawV2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Read-only index skips unknown schema versions.
+	indexRaw, err := proj.IssueIndex(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var idx issue.Index
+	if err := json.Unmarshal(indexRaw, &idx); err != nil {
+		t.Fatal(err)
+	}
+	if len(idx) != 0 {
+		t.Fatalf("index included unknown schema version: %+v", idx)
+	}
+
+	// Importing the same issue again still reuses the v2 card with zero new cards.
+	secondRaw, err := proj.ImportIssue(t.Context(), "import-v2-retry", api.IssueImport{Snapshot: raw, Language: "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var second issue.ImportResult
+	if err := json.Unmarshal(secondRaw, &second); err != nil {
+		t.Fatal(err)
+	}
+	if !second.Existing || second.TaskID != first.TaskID {
+		t.Fatalf("repeat import on v2 card = %+v, want existing %s", second, first.TaskID)
+	}
+	list, err := proj.List(t.Context(), "")
+	if err != nil || len(list.Tasks) != 1 {
+		t.Fatalf("expected 1 task after v2 reuse, got %+v %v", list, err)
+	}
+}
+
+func TestRemoteIssueImportRefusesCorruptAttachmentAndIdentityMismatch(t *testing.T) {
+	t.Run("identity_mismatch", func(t *testing.T) {
+		fixture := newFixture(t)
+		proj := fixture.project("host-a")
+		repository := issue.Repository{Host: "github.com", Owner: "test", Name: "repo", URL: "https://github.com/test/repo"}
+		now := fixture.clock.now()
+		base, err := issue.BuildImportSnapshot(issue.IssueSnapshot{
+			Repository: repository, Number: 99, Title: "Identity check", State: "open",
+			CreatedAt: now, UpdatedAt: now, FetchedAt: now,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, tc := range []struct {
+			name   string
+			mutate func(*issue.ImportSnapshot)
+		}{
+			{"source_key", func(s *issue.ImportSnapshot) { s.SourceKey = "github://github.com/test/repo/issues/100" }},
+			{"source_url", func(s *issue.ImportSnapshot) { s.SourceURL = "https://evil.example.com/test/repo/issues/99" }},
+		} {
+			bad := base
+			tc.mutate(&bad)
+			raw, err := json.Marshal(bad)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = proj.ImportIssue(t.Context(), "bad-"+tc.name, api.IssueImport{Snapshot: raw, Language: "en"})
+			if !api.IsCode(err, api.CodeInvalidRequest) {
+				t.Fatalf("%s: expected CodeInvalidRequest, got %v", tc.name, err)
+			}
+		}
+		list, err := proj.List(t.Context(), "")
+		if err != nil || len(list.Tasks) != 0 {
+			t.Fatalf("identity mismatch created cards: %+v %v", list, err)
+		}
+	})
+
+	t.Run("corrupt_attachment", func(t *testing.T) {
+		fixture := newFixture(t)
+		proj := fixture.project("host-a")
+		repository := issue.Repository{Host: "github.com", Owner: "test", Name: "repo", URL: "https://github.com/test/repo"}
+		now := fixture.clock.now()
+		snap42, err := issue.BuildImportSnapshot(issue.IssueSnapshot{
+			Repository: repository, Number: 42, Title: "Existing", State: "open",
+			CreatedAt: now, UpdatedAt: now, FetchedAt: now,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw42, err := issue.MarshalImportSnapshot(snap42)
+		if err != nil {
+			t.Fatal(err)
+		}
+		firstRaw, err := proj.ImportIssue(t.Context(), "seed-42", api.IssueImport{Snapshot: raw42, Language: "en"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var first issue.ImportResult
+		if err := json.Unmarshal(firstRaw, &first); err != nil {
+			t.Fatal(err)
+		}
+
+		// Corrupt the stored source attachment on disk.
+		sourcePath := filepath.Join(fixture.dir, "projects", api.ProjectDirName("demo"), "board", "backlog", first.TaskID, "source", "github-issue.json")
+		if err := os.WriteFile(sourcePath, []byte("{broken"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Both retrying the same issue and importing another issue fail closed with zero new cards.
+		if _, err := proj.ImportIssue(t.Context(), "retry-42-corrupt", api.IssueImport{Snapshot: raw42, Language: "en"}); !api.IsCode(err, api.CodeInvalidRequest) {
+			t.Fatalf("expected CodeInvalidRequest on corrupt board, got %v", err)
+		}
+		list, err := proj.List(t.Context(), "")
+		if err != nil || len(list.Tasks) != 1 {
+			t.Fatalf("corrupt attachment created extra cards: %+v %v", list, err)
+		}
+	})
 }

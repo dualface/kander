@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/statemachine/hostregistry"
 )
 
 // hostsFile is the server-level record of the hosts that sent heartbeats.
@@ -45,8 +47,9 @@ type hostRegistry struct {
 // hostBook holds the hosts of the server and wakes the heartbeats that wait
 // for a start order. mu guards hosts; it is never held across a project lock.
 type hostBook struct {
-	mu    sync.Mutex
-	hosts map[string]hostRecord
+	mu         sync.Mutex
+	hosts      map[string]hostRecord
+	writeFault func() error // Injects a writeHostsLocked failure in tests.
 	// wake is closed and replaced when a start order changes, so every waiting
 	// heartbeat looks for its orders again.
 	wakeMu sync.Mutex
@@ -88,6 +91,11 @@ func (s *Server) loadHosts() error {
 
 // writeHostsLocked replaces hosts.json; the caller holds s.hosts.mu.
 func (s *Server) writeHostsLocked() error {
+	if s.hosts.writeFault != nil {
+		if err := s.hosts.writeFault(); err != nil {
+			return err
+		}
+	}
 	reg := hostRegistry{Hosts: make([]hostRecord, 0, len(s.hosts.hosts))}
 	for _, h := range s.hosts.hosts {
 		reg.Hosts = append(reg.Hosts, h)
@@ -98,15 +106,16 @@ func (s *Server) writeHostsLocked() error {
 
 // hostView renders a record with the online state and the conflict on the server clock.
 func hostView(h hostRecord, now time.Time) api.Host {
+	online, conflictVisible := hostViewStatus(h, now)
 	view := api.Host{
 		ClientID: h.ClientID, Name: h.Name, WorkerID: h.WorkerID, Version: h.Version, Accepting: h.Accepting,
 		OrderProtocol: h.OrderProtocol, Projects: h.Projects, LastHeartbeat: h.LastHeartbeat,
-		Online: now.Sub(h.LastHeartbeat) < api.HostOnlineWindow,
+		Online: online,
 	}
 	if view.Projects == nil {
 		view.Projects = []api.HostProject{}
 	}
-	if !h.ConflictAt.IsZero() && now.Sub(h.ConflictAt) < api.HostOnlineWindow {
+	if conflictVisible {
 		view.Conflict = api.ConflictClientID
 	}
 	return view
@@ -198,16 +207,44 @@ func (s *Server) recordHeartbeat(hb api.HostHeartbeat) (api.Host, error) {
 	if s.hosts.hosts == nil {
 		s.hosts.hosts = map[string]hostRecord{}
 	}
+	var otherClientID string
 	for _, other := range s.hosts.hosts {
 		if other.Name == hb.Name && other.ClientID != hb.ClientID {
-			return api.Host{}, apiError(api.CodeHostNameConflict, "host name "+hb.Name+" is used by client "+other.ClientID)
+			otherClientID = other.ClientID
+			break
 		}
 	}
-	now := s.now()
 	previous, found := s.hosts.hosts[hb.ClientID]
-	recent := recentWorkers(previous, found, now)
+	state := projectHostRecord(previous, found)
+	nameUsedByOther := otherClientID != ""
+	var (
+		now            time.Time
+		recent         map[string]time.Time
+		sameWorker     bool
+		inPrunedRecent bool
+		prunedCount    uint64
+	)
+	if !nameUsedByOther {
+		now = s.now()
+		recent = recentWorkers(previous, found, now)
+		_, inPrunedRecent = recent[hb.WorkerID]
+		sameWorker = found && previous.WorkerID == hb.WorkerID
+		prunedCount = min(uint64(len(recent)), uint64(maxRecentWorkers))
+	}
+	staged, ok := hostregistry.Step(state, hostregistry.BeginHeartbeat{
+		NameUsedByOther: nameUsedByOther,
+		SameWorker:      sameWorker,
+		InPrunedRecent:  inPrunedRecent,
+		PrunedCount:     prunedCount,
+	}, hostRegistryParams)
+	if !ok {
+		if nameUsedByOther {
+			return api.Host{}, apiError(api.CodeHostNameConflict, "host name "+hb.Name+" is used by client "+otherClientID)
+		}
+		return api.Host{}, apiError(api.CodeInternal, "host heartbeat transition refused")
+	}
 	record := hostRecord{HostHeartbeat: hb, LastHeartbeat: now, ConflictAt: previous.ConflictAt}
-	if _, replaced := recent[hb.WorkerID]; replaced && previous.WorkerID != hb.WorkerID {
+	if hostregistry.IsConflictTriggered(staged, hostRegistryParams) {
 		record.ConflictAt = now
 		s.log.Warn("two workers use one client ID", "client", hb.ClientID, "worker", hb.WorkerID, "previous_worker", previous.WorkerID)
 	}
@@ -215,13 +252,15 @@ func (s *Server) recordHeartbeat(hb api.HostHeartbeat) (api.Host, error) {
 	record.RecentWorkers = capRecentWorkers(recent)
 	s.hosts.hosts[hb.ClientID] = record
 	if err := s.writeHostsLocked(); err != nil {
-		if found {
+		rolled, _ := hostregistry.Step(staged, hostregistry.RollbackWrite{}, hostRegistryParams)
+		if hostregistry.IsRegistered(rolled, hostRegistryParams) {
 			s.hosts.hosts[hb.ClientID] = previous
 		} else {
 			delete(s.hosts.hosts, hb.ClientID)
 		}
 		return api.Host{}, err
 	}
+	_, _ = hostregistry.Step(staged, hostregistry.CommitWrite{}, hostRegistryParams)
 	return hostView(record, now), nil
 }
 
@@ -234,17 +273,13 @@ func (s *Server) recordHeartbeat(hb api.HostHeartbeat) (api.Host, error) {
 // loaded from a hosts.json written before RecentWorkers existed.
 func recentWorkers(previous hostRecord, found bool, now time.Time) map[string]time.Time {
 	recent := make(map[string]time.Time, len(previous.RecentWorkers)+2)
-	for id, at := range previous.RecentWorkers {
-		recent[id] = at
-	}
+	maps.Copy(recent, previous.RecentWorkers)
 	if found {
 		recent[previous.WorkerID] = previous.LastHeartbeat
 	}
-	for id, at := range recent {
-		if now.Sub(at) >= api.HostOnlineWindow {
-			delete(recent, id)
-		}
-	}
+	maps.DeleteFunc(recent, func(_ string, at time.Time) bool {
+		return !keepRecentWorker(now.Sub(at))
+	})
 	return recent
 }
 
@@ -256,7 +291,7 @@ func capRecentWorkers(recent map[string]time.Time) map[string]time.Time {
 		var oldest string
 		first := true
 		for id, at := range recent {
-			if first || at.Before(recent[oldest]) || (at.Equal(recent[oldest]) && id < oldest) {
+			if first || evictWorkerBefore(at, id, recent[oldest], oldest) {
 				oldest, first = id, false
 			}
 		}

@@ -9,7 +9,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/issueimport"
 )
+
+var boardImportParams = issueimport.Params{MaxAnchors: 2}
 
 // MaxImportSlug bounds the readable middle part of a generated import task ID.
 // Callers truncate longer slugs and keep a deterministic suffix; the board
@@ -150,21 +153,31 @@ func importTask(checkpoint func(string) error, root string, request ImportReques
 		if err != nil {
 			return err
 		}
+		st := issueimport.Initial(boardImportParams)
+		var existing Entry
+		var existingErr error
 		if request.Existing != nil {
-			entry, found, err := request.Existing(view)
-			if err != nil {
-				return err
-			}
-			if found {
-				result = ImportResult{
-					TaskID: entry.TaskID, State: entry.State, Path: entry.Path,
-					Existing: true, SourceKey: request.SourceKey,
-				}
-				return nil
+			var found bool
+			existing, found, existingErr = request.Existing(view)
+			switch {
+			case existingErr != nil:
+				st, _ = issueimport.Step(st, issueimport.InspectCard{Kind: issueimport.CardKindCorruptOrReadError}, boardImportParams)
+			case found:
+				st, _ = issueimport.Step(st, issueimport.InspectCard{Kind: issueimport.CardKindValidSameKeyKnownSchema}, boardImportParams)
 			}
 		}
-		id := importTaskID(canonical, alternative, view)
-		if id == "" {
+		id, decided := importTaskID(st, canonical, alternative, view)
+		if issueimport.ShouldReuse(decided, boardImportParams) {
+			result = ImportResult{
+				TaskID: existing.TaskID, State: existing.State, Path: existing.Path,
+				Existing: true, SourceKey: request.SourceKey,
+			}
+			return nil
+		}
+		if !issueimport.ShouldCreate(decided, boardImportParams) || id == "" {
+			if existingErr != nil {
+				return existingErr
+			}
 			return kanbanError("board.task_already_exists", canonical)
 		}
 		if err = tx.touch(id); err != nil {
@@ -215,16 +228,26 @@ func importTask(checkpoint func(string) error, root string, request ImportReques
 	return result, nil
 }
 
-// importTaskID prefers the readable ID and falls back to a stable hash of the
-// source key, so two distinct sources with the same readable slug never collide.
-func importTaskID(canonical, alternative string, view Board) string {
-	if importIDFree(canonical, view) {
-		return canonical
+// importTaskID steps the issueimport kernel to decide between reusing an
+// existing anchor, selecting the canonical ID, falling back to the hash-suffixed
+// alternative ID, or refusing when both IDs are occupied or a scan error occurred.
+func importTaskID(st issueimport.State, canonical, alternative string, view Board) (string, issueimport.State) {
+	decided, ok := issueimport.Step(st, issueimport.Decide{
+		IdentityValid:   true,
+		CanonicalFree:   importIDFree(canonical, view),
+		AlternativeFree: importIDFree(alternative, view),
+	}, boardImportParams)
+	if !ok {
+		return "", st
 	}
-	if importIDFree(alternative, view) {
-		return alternative
+	switch decided.Decision {
+	case issueimport.DecisionCreateCanonical:
+		return canonical, decided
+	case issueimport.DecisionCreateAlternative:
+		return alternative, decided
+	default:
+		return "", decided
 	}
-	return ""
 }
 
 func importIDFree(id string, view Board) bool {

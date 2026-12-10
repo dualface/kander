@@ -7,14 +7,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/statemachine/issueimport"
 )
+
+var issueImportParams = issueimport.Params{MaxAnchors: 2}
 
 // ImportSchema is the schema version of the source/github-issue.json snapshot.
 // LoadIndex only marks cards it can read back, so an unknown version is skipped
@@ -137,10 +140,18 @@ type Index map[string]LocalCard
 // repository identity. Every import binding, duplicate check and local index
 // keys on this value; a provider-supplied URL is never used.
 func (r Repository) IssueSourceKey(number int) (string, error) {
-	if err := r.Validate(); err != nil {
-		return "", err
-	}
-	if number <= 0 {
+	repoErr := r.Validate()
+	_, ok := issueimport.Step(issueimport.Initial(issueImportParams), issueimport.ValidateIdentity{
+		RepoValid:      repoErr == nil,
+		NumberPositive: number > 0,
+		KeyMatches:     true,
+		UrlMatches:     true,
+		ReplyMatches:   true,
+	}, issueImportParams)
+	if !ok {
+		if repoErr != nil {
+			return "", repoErr
+		}
 		return "", NewError(ErrorInvalidQuery, "number", strconv.Itoa(number))
 	}
 	return "github://" + r.Host + "/" + r.Owner + "/" + r.Name + "/issues/" + strconv.Itoa(number), nil
@@ -368,7 +379,10 @@ func Import(ctx context.Context, provider IssueProvider, root string, repository
 	// The fast path avoids a network call for an issue that is already imported;
 	// the transaction below re-checks the binding under the exclusive board lock.
 	if index, indexErr := LoadIndex(root); indexErr == nil {
-		if local, ok := index[sourceKey]; ok {
+		local, inIndex := index[sourceKey]
+		if _, reuse := issueimport.Step(issueimport.Initial(issueImportParams), issueimport.FastPathReuse{
+			InKnownSchemaIndex: inIndex,
+		}, issueImportParams); reuse {
 			return ImportResult{
 				TaskID: local.TaskID, State: local.State, Path: local.Path, Existing: true,
 				SourceKey: sourceKey, SourceURL: sourceURL, CommentsLoaded: local.CommentsLoaded,
@@ -401,7 +415,13 @@ func PublishImport(root string, record ImportSnapshot, options ImportOptions, ex
 	if err != nil {
 		return result, err
 	}
-	if normalized.SourceKey != record.SourceKey || normalized.SourceURL != record.SourceURL {
+	if _, ok := issueimport.Step(issueimport.Initial(issueImportParams), issueimport.ValidateIdentity{
+		RepoValid:      true,
+		NumberPositive: snapshot.Number > 0,
+		KeyMatches:     normalized.SourceKey == record.SourceKey,
+		UrlMatches:     normalized.SourceURL == record.SourceURL,
+		ReplyMatches:   true,
+	}, issueImportParams); !ok {
 		return result, NewError(ErrorImportConflict, "import", "source identity mismatch")
 	}
 	record = normalized
@@ -530,21 +550,45 @@ func kindFromLabel(label string) (string, bool) {
 // source URL and the card contract are built from the requested identity, so a
 // mismatched reply must never be published as if it belonged to it.
 func validateImportIdentity(record ImportSnapshot, repository Repository, number int) error {
-	if record.Issue.Number != number {
-		return NewError(ErrorInvalidResponse, "number", Sanitize(strconv.Itoa(record.Issue.Number)))
-	}
-	if !strings.EqualFold(record.Repository.Host, repository.Host) ||
-		!strings.EqualFold(record.Repository.Owner, repository.Owner) ||
-		!strings.EqualFold(record.Repository.Name, repository.Name) {
+	numberOK := record.Issue.Number == number
+	repoOK := strings.EqualFold(record.Repository.Host, repository.Host) &&
+		strings.EqualFold(record.Repository.Owner, repository.Owner) &&
+		strings.EqualFold(record.Repository.Name, repository.Name)
+	_, ok := issueimport.Step(issueimport.Initial(issueImportParams), issueimport.ValidateIdentity{
+		RepoValid:      true,
+		NumberPositive: number > 0,
+		KeyMatches:     true,
+		UrlMatches:     true,
+		ReplyMatches:   numberOK && repoOK,
+	}, issueImportParams)
+	if !ok {
+		if !numberOK {
+			return NewError(ErrorInvalidResponse, "number", Sanitize(strconv.Itoa(record.Issue.Number)))
+		}
 		return NewError(ErrorInvalidResponse, "repository", Sanitize(record.Repository.Owner+"/"+record.Repository.Name))
 	}
 	return nil
 }
 
-// findImportedCard resolves the source key against the cards of one board view.
-// A card whose attachment exists but cannot be decoded stops the import instead
-// of silently creating a duplicate.
+// findImportedCard resolves the source key against the cards of one board view
+// through the issueimport kernel. A card whose attachment exists but cannot be
+// decoded stops the import instead of silently creating a duplicate.
 func findImportedCard(view board.Board, sourceKey string) (board.Entry, bool, error) {
+	entry, st, err := scanImportedCard(view, sourceKey)
+	if err != nil {
+		return board.Entry{}, false, err
+	}
+	if st.ScanState == issueimport.ScanStateMatchedExisting {
+		return entry, true, nil
+	}
+	return board.Entry{}, false, nil
+}
+
+// scanImportedCard advances the issueimport kernel over view in deterministic
+// task-ID order, returning the matched entry (when any), the resulting kernel
+// scan state, and any fail-closed read or decode error.
+func scanImportedCard(view board.Board, sourceKey string) (board.Entry, issueimport.State, error) {
+	st := issueimport.Initial(issueImportParams)
 	for _, id := range sortedTaskIDs(view) {
 		entry := view.Entries[id]
 		if !entry.IsDirectory() {
@@ -552,9 +596,11 @@ func findImportedCard(view board.Board, sourceKey string) (board.Entry, bool, er
 		}
 		data, ok, err := board.ReadCardFile(entry, SourceFileName)
 		if err != nil {
-			return board.Entry{}, false, err
+			st, _ = issueimport.Step(st, issueimport.InspectCard{Kind: issueimport.CardKindCorruptOrReadError}, issueImportParams)
+			return board.Entry{}, st, err
 		}
 		if !ok {
+			st, _ = issueimport.Step(st, issueimport.InspectCard{Kind: issueimport.CardKindAbsent}, issueImportParams)
 			continue
 		}
 		var header struct {
@@ -562,16 +608,29 @@ func findImportedCard(view board.Board, sourceKey string) (board.Entry, bool, er
 			SourceKey     string `json:"source_key"`
 		}
 		if err := json.Unmarshal(data, &header); err != nil {
-			return board.Entry{}, false, NewError(ErrorImportConflict, "import", Sanitize(entry.TaskID))
+			st, _ = issueimport.Step(st, issueimport.InspectCard{Kind: issueimport.CardKindCorruptOrReadError}, issueImportParams)
+			return board.Entry{}, st, NewError(ErrorImportConflict, "import", Sanitize(entry.TaskID))
 		}
 		// The source key decides uniqueness regardless of the snapshot schema
 		// version: a card written by a newer Kander still owns its issue, so an
 		// older binary must not publish a second card for it.
+		kind := issueimport.CardKindValidOtherKey
 		if header.SourceKey == sourceKey {
-			return entry, true, nil
+			if header.SchemaVersion == ImportSchema {
+				kind = issueimport.CardKindValidSameKeyKnownSchema
+			} else {
+				kind = issueimport.CardKindValidSameKeyUnknownSchema
+			}
+		}
+		st, _ = issueimport.Step(st, issueimport.InspectCard{Kind: kind}, issueImportParams)
+		if issueimport.IsScanDone(st, issueImportParams) {
+			if st.ScanState == issueimport.ScanStateMatchedExisting {
+				return entry, st, nil
+			}
+			return board.Entry{}, st, NewError(ErrorImportConflict, "import", Sanitize(entry.TaskID))
 		}
 	}
-	return board.Entry{}, false, nil
+	return board.Entry{}, st, nil
 }
 
 func sortedTaskIDs(view board.Board) []string {
@@ -579,7 +638,7 @@ func sortedTaskIDs(view board.Board) []string {
 	for id := range view.Entries {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids
 }
 
