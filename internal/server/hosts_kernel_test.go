@@ -435,3 +435,68 @@ func TestHostHeartbeatCapacityEvictionRefinesKernel(t *testing.T) {
 		t.Fatalf("projectHostRecord masked overflow: RecentCount = %d, want %d", got, maxRecentWorkers+1)
 	}
 }
+
+func TestHostHeartbeatSameTickEvictsCurrentWorkerAndRecovers(t *testing.T) {
+	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	s, h := openTest(t, t.TempDir(), func() time.Time { return at })
+	defer func() { h.Close(); s.Close() }()
+
+	const clientID = "c-000000000010-sametick"
+	// Fill maxRecentWorkers=8 entries all at the exact same clock tick t0.
+	for _, wid := range []string{"w-1", "w-2", "w-3", "w-4", "w-5", "w-6", "w-7", "w-8"} {
+		if _, err := s.recordHeartbeat(api.HostHeartbeat{
+			ClientID: clientID, Name: "sametick", WorkerID: wid, Version: "test",
+		}); err != nil {
+			t.Fatalf("seed %s: %v", wid, err)
+		}
+	}
+
+	// 9th worker "w-0" at the same tick t0 has the lexicographically smallest ID,
+	// so deterministic eviction drops "w-0" from RecentWorkers while WorkerID="w-0".
+	if _, err := s.recordHeartbeat(api.HostHeartbeat{
+		ClientID: clientID, Name: "sametick", WorkerID: "w-0", Version: "test",
+	}); err != nil {
+		t.Fatalf("9th same-tick worker w-0 failed: %v", err)
+	}
+	rec, ok := s.hostByClient(clientID)
+	if !ok || rec.WorkerID != "w-0" || len(rec.RecentWorkers) != maxRecentWorkers {
+		t.Fatalf("after w-0: ok=%v rec=%+v", ok, rec)
+	}
+	if _, present := rec.RecentWorkers["w-0"]; present {
+		t.Fatalf("expected smallest same-tick worker w-0 to be evicted: %v", rec.RecentWorkers)
+	}
+
+	// Next heartbeat within HostOnlineWindow re-injects previous.WorkerID ("w-0")
+	// into recentWorkers (yielding 9 pre-cap entries). Saturating only the kernel
+	// PrunedCount input must allow both same-worker and new-worker heartbeats to
+	// succeed, without false conflict and with untruncated stored length == 8.
+	at = at.Add(time.Second)
+	vSame, err := s.recordHeartbeat(api.HostHeartbeat{
+		ClientID: clientID, Name: "sametick", WorkerID: "w-0", Version: "test",
+	})
+	if err != nil {
+		t.Fatalf("same-worker heartbeat after self-eviction failed: %v", err)
+	}
+	if !vSame.Online || vSame.Conflict != "" {
+		t.Fatalf("unexpected conflict on same-worker recovery: %+v", vSame)
+	}
+	afterSame, _ := s.hostByClient(clientID)
+	if got := projectHostRecord(afterSame, true).RecentCount; got != maxRecentWorkers {
+		t.Fatalf("after same-worker recovery: RecentCount = %d, want %d", got, maxRecentWorkers)
+	}
+	if _, present := afterSame.RecentWorkers["w-0"]; !present {
+		t.Fatalf("newer timestamp w-0 should now be retained: %v", afterSame.RecentWorkers)
+	}
+
+	// A subsequent new worker also succeeds and preserves exact cap 8.
+	at = at.Add(time.Second)
+	if _, err := s.recordHeartbeat(api.HostHeartbeat{
+		ClientID: clientID, Name: "sametick", WorkerID: "w-9", Version: "test",
+	}); err != nil {
+		t.Fatalf("new worker w-9 after recovery failed: %v", err)
+	}
+	afterNew, _ := s.hostByClient(clientID)
+	if len(afterNew.RecentWorkers) != maxRecentWorkers {
+		t.Fatalf("after w-9: len(RecentWorkers) = %d, want %d", len(afterNew.RecentWorkers), maxRecentWorkers)
+	}
+}

@@ -229,7 +229,11 @@ func (s *Server) recordHeartbeat(hb api.HostHeartbeat) (api.Host, error) {
 		recent = recentWorkers(previous, found, now)
 		_, inPrunedRecent = recent[hb.WorkerID]
 		sameWorker = found && previous.WorkerID == hb.WorkerID
-		prunedCount = uint64(len(recent))
+		// Saturate only the pre-cap count input when re-injecting an evicted
+		// same-tick current worker temporarily yields maxRecentWorkers+1 entries;
+		// membership checks use the full recent map and post-write projection
+		// stays untruncated.
+		prunedCount = min(uint64(len(recent)), uint64(maxRecentWorkers))
 	}
 	staged, ok := hostregistry.Step(state, hostregistry.BeginHeartbeat{
 		NameUsedByOther: nameUsedByOther,

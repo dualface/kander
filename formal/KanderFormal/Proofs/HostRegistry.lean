@@ -547,7 +547,7 @@ def registryStep (maxR : Nat) (reg : HostTable) (hb : HeartbeatInput) : HostTabl
   let sameW := match prev with
     | none => false
     | some e => decide (e.workerID = hb.workerID)
-  let pc := pruned.length
+  let pc := min pruned.length maxR
   let st0 := projectHostEntry prev
   match step M pr (enc st0) ⟨"beginHeartbeat", [boolV nu, boolV sameW, boolV inRecent, natV pc]⟩ with
   | none => (reg, false)
@@ -639,8 +639,8 @@ theorem registry_name_conflict_unchanged (maxR : Nat) (reg : HostTable) (hb : He
     ((pruneRecentList (fun _ => maxR) hb.window hb.now
       (match lookupHost hb.clientID reg with | none => [] | some e => upsertWorker e.workerID e.lastHeartbeat e.recent)).any
         fun (w, _) => decide (w = hb.workerID))
-    (pruneRecentList (fun _ => maxR) hb.window hb.now
-      (match lookupHost hb.clientID reg with | none => [] | some e => upsertWorker e.workerID e.lastHeartbeat e.recent)).length).1
+    (min (pruneRecentList (fun _ => maxR) hb.window hb.now
+      (match lookupHost hb.clientID reg with | none => [] | some e => upsertWorker e.workerID e.lastHeartbeat e.recent)).length maxR)).1
   rw [href]
 
 /-- On `writeHostsLocked` failure (`hb.writeOk = false`), mutating `staged` via
@@ -726,8 +726,8 @@ theorem registry_commit_recent_matches_kernel {maxR : Nat} {reg reg' : HostTable
           boolV ((pruneRecentList (fun _ => maxR) hb.window hb.now
             (match lookupHost hb.clientID reg with | none => [] | some p => upsertWorker p.workerID p.lastHeartbeat p.recent)).any
               fun (w, _) => decide (w = hb.workerID)),
-          natV (pruneRecentList (fun _ => maxR) hb.window hb.now
-            (match lookupHost hb.clientID reg with | none => [] | some p => upsertWorker p.workerID p.lastHeartbeat p.recent)).length]⟩ = some s1 ∧
+          natV (min (pruneRecentList (fun _ => maxR) hb.window hb.now
+            (match lookupHost hb.clientID reg with | none => [] | some p => upsertWorker p.workerID p.lastHeartbeat p.recent)).length maxR)]⟩ = some s1 ∧
       step M (fun _ => maxR) s1 ⟨"commitWrite", []⟩ = some sCommit ∧
       enc (projectHostEntry (some e)) = sCommit ∧
       lookup "recentCount" sCommit = some (natV e.recent.length) ∧
@@ -762,8 +762,8 @@ theorem registry_commit_recent_matches_kernel {maxR : Nat} {reg reg' : HostTable
                 ((pruneRecentList (fun _ => maxR) hb.window hb.now
                   (match lookupHost hb.clientID reg with | none => [] | some p => upsertWorker p.workerID p.lastHeartbeat p.recent)).any
                     fun (w, _) => decide (w = hb.workerID))
-                (pruneRecentList (fun _ => maxR) hb.window hb.now
-                  (match lookupHost hb.clientID reg with | none => [] | some p => upsertWorker p.workerID p.lastHeartbeat p.recent)).length := by
+                (min (pruneRecentList (fun _ => maxR) hb.window hb.now
+                  (match lookupHost hb.clientID reg with | none => [] | some p => upsertWorker p.workerID p.lastHeartbeat p.recent)).length maxR) := by
             have hl := congrArg (lookup "recentCount") (hproj.trans hsCommit'.symm)
             simp [enc, projectHostEntry, lookup, natV] at hl
             exact hl
