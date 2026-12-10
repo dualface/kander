@@ -641,4 +641,15 @@ func TestLocalNonGitAndBatchlessExtendSkipMeasurement(t *testing.T) {
 	if calls != 0 || strings.Contains(out, deliveryStatsNoticeCode) || strings.Contains(errText, deliveryStatsNoticeCode) {
 		t.Fatalf("batchless extend-plan called git %d times; out=%s err=%s", calls, out, errText)
 	}
+
+	// Duplicate keys in the input JSON (e.g. repeated "seal") must still be rejected.
+	dupFile := filepath.Join(t.TempDir(), "dup-seal.json")
+	dupJSON := `{"plan_id":"plan-na","expected_revision":2,"author":"codex","basis":"dup","seal":true,"seal":false}`
+	if err := os.WriteFile(dupFile, []byte(dupJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errText = captureRun(t, []string{"extend-plan", repo, dupFile})
+	if code == 0 || !strings.Contains(errText, "duplicate") {
+		t.Fatalf("expected duplicate-key rejection on extend-plan, got code=%d stderr=%s", code, errText)
+	}
 }

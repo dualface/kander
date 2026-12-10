@@ -62,7 +62,34 @@ func (s *ReviewDeliveryStats) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func validateDeliveryStats(stats ReviewDeliveryStats, rangeBase string, b ReviewPlanBatch) error {
+// ValidatePlanDeliveryStats checks the delivery_stats shape of every batch in p
+// before receipt lookup or board writes.
+func ValidatePlanDeliveryStats(p ReviewPlan) error {
+	if len(p.Batches) == 0 {
+		return nil
+	}
+	rangeBase := p.Batches[0].Base
+	for _, b := range p.Batches {
+		if b.DeliveryStats != nil {
+			if err := validateDeliveryStats(*b.DeliveryStats, rangeBase, b); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ValidateBatchDeliveryStatsShape checks the batch-local delivery_stats shape
+// (all rules except the plan's first-batch base, which appendPlanBatch checks
+// once the plan is read) before receipt lookup or board writes.
+func ValidateBatchDeliveryStatsShape(b ReviewPlanBatch) error {
+	if b.DeliveryStats == nil {
+		return nil
+	}
+	return validateDeliveryStatsShape(*b.DeliveryStats, b)
+}
+
+func validateDeliveryStatsShape(stats ReviewDeliveryStats, b ReviewPlanBatch) error {
 	prefix := "delivery_stats of batch " + b.BatchID + ": "
 	if !ReviewNeedsGit(b) {
 		return reviewError(prefix + "non-Git batch cannot carry delivery_stats")
@@ -76,9 +103,6 @@ func validateDeliveryStats(stats ReviewDeliveryStats, rangeBase string, b Review
 	if !validCommit(stats.Base) || !validCommit(stats.Target) {
 		return reviewError(prefix + "base and target must be full commit SHAs")
 	}
-	if stats.Base != rangeBase {
-		return reviewError(prefix + "base must match the first batch base of the plan")
-	}
 	if stats.Target != b.TargetCommit {
 		return reviewError(prefix + "target must match the batch target_commit")
 	}
@@ -86,6 +110,16 @@ func validateDeliveryStats(stats ReviewDeliveryStats, rangeBase string, b Review
 		stats.GeneratedFiles > stats.ChangedFiles-stats.MarkdownFiles ||
 		stats.CountedFiles != stats.ChangedFiles-stats.MarkdownFiles-stats.GeneratedFiles {
 		return reviewError(prefix + "changed_files must equal markdown_files + generated_files + counted_files")
+	}
+	return nil
+}
+
+func validateDeliveryStats(stats ReviewDeliveryStats, rangeBase string, b ReviewPlanBatch) error {
+	if err := validateDeliveryStatsShape(stats, b); err != nil {
+		return err
+	}
+	if stats.Base != rangeBase {
+		return reviewError("delivery_stats of batch " + b.BatchID + ": base must match the first batch base of the plan")
 	}
 	return nil
 }

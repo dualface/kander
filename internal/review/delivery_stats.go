@@ -411,6 +411,12 @@ func readArchiveJSONWithoutDeliveryStats(path string, isPlan bool, value any) er
 	if err != nil {
 		return err
 	}
+	// Preserve duplicate-key rejection on the original file before decoding
+	// into map[string]any, which would otherwise fold duplicate keys such as
+	// repeated "seal" fields.
+	if err := board.ValidateUniqueReviewJSON(data); err != nil {
+		return err
+	}
 	var root map[string]any
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()

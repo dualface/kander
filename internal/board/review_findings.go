@@ -39,11 +39,19 @@ func mechanicalCategory(s string) bool {
 	return s == "documentation" || s == "dead-code" || s == "redundant-test"
 }
 
-// DecodeReviewJSON rejects unknown fields and trailing values at controlled entrances.
-func DecodeReviewJSON(data []byte, value any) error {
+// ValidateUniqueReviewJSON rejects duplicate object keys in raw JSON bytes.
+func ValidateUniqueReviewJSON(data []byte) error {
 	tokens := json.NewDecoder(strings.NewReader(string(data)))
 	if err := uniqueReviewJSON(tokens, 0); err != nil {
 		return reviewError(err.Error())
+	}
+	return nil
+}
+
+// DecodeReviewJSON rejects unknown fields and trailing values at controlled entrances.
+func DecodeReviewJSON(data []byte, value any) error {
+	if err := ValidateUniqueReviewJSON(data); err != nil {
+		return err
 	}
 	d := json.NewDecoder(strings.NewReader(string(data)))
 	d.DisallowUnknownFields()

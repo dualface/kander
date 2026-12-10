@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -505,6 +507,48 @@ func TestRemoteDeliveryStatsOlderClientAndMalformedRejection(t *testing.T) {
 			t.Fatalf("s4-inc was written on rejection")
 		}
 	})
+
+	t.Run("incomplete delivery_stats rejected even with same idempotency key as valid zero-change plan", func(t *testing.T) {
+		env := newDeliveryStatsRemoteEnv(t, 0)
+		reqs := map[string]string{"PMQA": "N/A: fixture", "Security": "N/A: fixture"}
+		validZero := map[string]any{
+			"schema": 1, "plan_id": "plan-s4-idem", "author": "codex", "basis": "s4-idem", "cwd": env.repo, "report_language": "en",
+			"task_ids": []string{env.task},
+			"batches": []map[string]any{{
+				"batch_id": "s4-idem", "task_ids": []string{env.task}, "base": env.base, "target_commit": env.c1, "requirements": reqs,
+				"delivery_stats": map[string]any{
+					"schema": 1, "base": env.base, "target": env.c1,
+					"changed_files": 0, "markdown_files": 0, "generated_files": 0, "counted_files": 0, "added_lines": 0, "deleted_lines": 0,
+				},
+			}},
+		}
+		incomplete := map[string]any{
+			"schema": 1, "plan_id": "plan-s4-idem", "author": "codex", "basis": "s4-idem", "cwd": env.repo, "report_language": "en",
+			"task_ids": []string{env.task},
+			"batches": []map[string]any{{
+				"batch_id": "s4-idem", "task_ids": []string{env.task}, "base": env.base, "target_commit": env.c1, "requirements": reqs,
+				"delivery_stats": map[string]any{"schema": 1, "base": env.base, "target": env.c1},
+			}},
+		}
+		proof, err := env.session.ReviewAuthority(t.Context(), "review-plan", validZero, []string{env.task})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Reverse order first: incomplete fails before receipting, then valid succeeds under the same key.
+		keyReverse := client.NewKey()
+		_, err = env.session.Project.ReviewPlan(t.Context(), keyReverse, incomplete, proof)
+		if err == nil || !strings.Contains(err.Error(), "delivery_stats") || !strings.Contains(err.Error(), "s4-idem") {
+			t.Fatalf("incomplete first attempt: err=%v, want delivery_stats + s4-idem", err)
+		}
+		if _, err := env.session.Project.ReviewPlan(t.Context(), keyReverse, validZero, proof); err != nil {
+			t.Fatalf("valid retry after incomplete under same key failed: %v", err)
+		}
+		// Forward order: retrying the succeeded key with incomplete JSON is still rejected (never replays 200).
+		_, err = env.session.Project.ReviewPlan(t.Context(), keyReverse, incomplete, proof)
+		if err == nil || !strings.Contains(err.Error(), "delivery_stats") || !strings.Contains(err.Error(), "s4-idem") {
+			t.Fatalf("incomplete retry of succeeded key: err=%v, want delivery_stats + s4-idem", err)
+		}
+	})
 }
 
 // S5: End-to-end injected Git failure and timeout on plan and extend-plan
@@ -617,4 +661,159 @@ func TestRemoteDeliveryStatsInjectedFailureAndTimeout(t *testing.T) {
 	if b2.DeliveryStats != nil {
 		t.Fatalf("s5-b2 delivery_stats = %+v, want nil", b2.DeliveryStats)
 	}
+}
+
+// S6: End-to-end joint publication pending-confirmation retry persists the
+// first frozen payload (both when first measurement succeeded and when first
+// measurement failed and omitted delivery_stats), and subsequent retries after
+// publication reuse the published result without re-confirmation.
+func TestRemoteDeliveryStatsJointPublicationPendingFreezePersistsFirstPayload(t *testing.T) {
+	base := strings.Repeat("a", 40)
+	target := strings.Repeat("b", 40)
+	reqs := map[string]string{"PMQA": "N/A: fixture", "Security": "N/A: fixture"}
+	stats1 := board.ReviewDeliveryStats{
+		Schema: 1, Base: base, Target: target,
+		ChangedFiles: 5, MarkdownFiles: 1, GeneratedFiles: 0, CountedFiles: 4, AddedLines: 10, DeletedLines: 2,
+	}
+	stats2 := board.ReviewDeliveryStats{
+		Schema: 1, Base: base, Target: target,
+		ChangedFiles: 12, MarkdownFiles: 2, GeneratedFiles: 1, CountedFiles: 9, AddedLines: 80, DeletedLines: 20,
+	}
+
+	runCase := func(t *testing.T, planID, batchID string, firstStats, retryStats *board.ReviewDeliveryStats) {
+		t.Helper()
+		t.Setenv(remote.EnvExecutionID, "")
+		t.Setenv(remote.EnvCoordinatorExecutionID, "")
+		t.Setenv(config.EnvLang, "en")
+		t.Setenv(config.EnvLangCLI, "1")
+
+		srv, err := server.Open(server.Options{
+			DataDir: filepath.Join(t.TempDir(), "server"),
+			Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		httpServer := httptest.NewServer(srv.Handler())
+		t.Cleanup(func() { httpServer.Close(); _ = srv.Close() })
+
+		holderClient, err := client.New(httpServer.URL, "host-holder")
+		if err != nil {
+			t.Fatal(err)
+		}
+		coordClient, err := client.New(httpServer.URL, "host-coord")
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := holderClient.Register(t.Context(), "joint-dstats", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		holder := &remote.Session{Client: holderClient, Project: holderClient.Project(info.ID), Info: info, ServerURL: httpServer.URL, Home: t.TempDir()}
+		coord := &remote.Session{Client: coordClient, Project: coordClient.Project(info.ID), Info: info, ServerURL: httpServer.URL, Home: t.TempDir()}
+
+		const groupID = "20261208-joint-dstats-group"
+		task, err := holder.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "joint-member", Title: "Joint member", Language: "en"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
+		text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: "+groupID, 1)
+		text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
+		if task, err = holder.Project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = holder.Project.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		grant, err := holder.Project.Claim(t.Context(), "", task.TaskID, api.ClaimRequest{
+			BranchMode: "main-only", ClientID: holderClient.ClientID(), ExecutionID: "holder-exec", Owner: "codex",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := holder.SaveCredential(remote.Credential{
+			ServerURL: holder.ServerURL, ClientID: holderClient.ClientID(), ProjectID: info.ID,
+			TaskID: task.TaskID, ExecutionID: grant.Claim.ExecutionID, Generation: grant.Claim.Generation,
+			Token: grant.Token, RenewedAt: grant.Claim.RenewedAt, TTL: grant.TTL, RenewInterval: grant.RenewInterval,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := coord.AcquireCoordinator(t.Context(), board.CoordinatorClaim{
+			GroupID: groupID, Owner: "coordinator", Token: "label", Basis: "joint test", Members: []string{task.TaskID},
+		}, ""); err != nil {
+			t.Fatal(err)
+		}
+
+		makePlan := func(ds *board.ReviewDeliveryStats) board.ReviewPlan {
+			return board.ReviewPlan{
+				Schema: 1, PlanID: planID, Author: "coordinator", Basis: "joint", CWD: "/repo", ReportLanguage: "en",
+				TaskIDs: []string{task.TaskID},
+				Batches: []board.ReviewPlanBatch{{
+					BatchID: batchID, TaskIDs: []string{task.TaskID}, Base: base, TargetCommit: target,
+					Requirements: reqs, DeliveryStats: ds,
+				}},
+			}
+		}
+
+		pubIDPattern := regexp.MustCompile(`review-[0-9a-f]+`)
+		// 1. Coordinator prepares pending publication with firstStats.
+		_, err = sendReviewPlan(t.Context(), coord, makePlan(firstStats))
+		var confirmErr *remote.ConfirmationPending
+		if !errors.As(err, &confirmErr) {
+			t.Fatalf("first sendReviewPlan err = %v, want ConfirmationPending", err)
+		}
+		pubID := pubIDPattern.FindString(confirmErr.Error())
+		if pubID == "" {
+			t.Fatalf("missing publication ID in %q", confirmErr.Error())
+		}
+
+		// 2. Coordinator retries while pending with retryStats -> reuses same publication ID.
+		_, err = sendReviewPlan(t.Context(), coord, makePlan(retryStats))
+		var confirmErr2 *remote.ConfirmationPending
+		if !errors.As(err, &confirmErr2) || pubIDPattern.FindString(confirmErr2.Error()) != pubID {
+			t.Fatalf("pending retry err = %v, want same publication %s", err, pubID)
+		}
+
+		// 3. Holder confirms the prepared publication.
+		t.Setenv(remote.EnvExecutionID, grant.Claim.ExecutionID)
+		if _, err := confirmPublication(t.Context(), holder, pubID, task.TaskID); err != nil {
+			t.Fatalf("holder confirm: %v", err)
+		}
+		t.Setenv(remote.EnvExecutionID, "")
+
+		// 4. Coordinator retries with retryStats -> publishes the first frozen payload.
+		if _, err := sendReviewPlan(t.Context(), coord, makePlan(retryStats)); err != nil {
+			t.Fatalf("publish after confirm: %v", err)
+		}
+
+		// 5. Verify the persisted batch record on the server holds firstStats (not retryStats).
+		raw, err := holder.Project.ReviewResource(t.Context(), "batches", batchID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stored board.ReviewBatch
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			t.Fatal(err)
+		}
+		if firstStats == nil {
+			if stored.DeliveryStats != nil {
+				t.Fatalf("stored delivery_stats = %+v, want nil (first unmeasured payload)", stored.DeliveryStats)
+			}
+		} else if stored.DeliveryStats == nil || *stored.DeliveryStats != *firstStats {
+			t.Fatalf("stored delivery_stats = %+v, want first frozen %+v", stored.DeliveryStats, *firstStats)
+		}
+
+		// 6. Rerun again after publication with different stats -> succeeds without re-confirmation.
+		if _, err := sendReviewPlan(t.Context(), coord, makePlan(retryStats)); err != nil {
+			t.Fatalf("post-publish rerun failed: %v", err)
+		}
+	}
+
+	t.Run("first measured payload persisted", func(t *testing.T) {
+		runCase(t, "plan-s6-measured", "s6-b1", &stats1, &stats2)
+	})
+	t.Run("first unmeasured payload persisted", func(t *testing.T) {
+		runCase(t, "plan-s6-unmeasured", "s6-b2", nil, &stats2)
+	})
 }
