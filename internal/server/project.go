@@ -539,10 +539,12 @@ func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) out
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
-	if err := p.requireRecoveryLeasesReady(); err != nil {
-		return outcome{err: err}
+	check := func() error {
+		if err := p.requireRecoveryLeasesReady(); err != nil {
+			return err
+		}
+		return p.checkSnapshotClaim(p.taskClaimCreatesSnapshot(id), revision, branchMode)
 	}
-	check := func() error { return p.checkSnapshotClaim(p.taskClaimCreatesSnapshot(id), revision, branchMode) }
 	run := func() outcome {
 		view, err := board.LoadBoard(p.board)
 		if err != nil {
@@ -712,9 +714,6 @@ func (p *project) takeover(scope receiptScope, id string, req api.ClaimRequest, 
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
-	if err := p.requireRecoveryLeasesReady(); err != nil {
-		return outcome{err: err}
-	}
 	run := func() outcome {
 		t, err := p.show(id)
 		if err != nil {
@@ -851,7 +850,7 @@ func (p *project) takeover(scope receiptScope, id string, req api.ClaimRequest, 
 		g.Token = ""
 		return outcome{status: http.StatusOK, body: g}, true
 	}
-	return p.withToken(p.idempotent(scope, "takeover:"+id, req, run, applied))
+	return p.withToken(p.idempotentChecked(scope, "takeover:"+id, req, p.requireRecoveryLeasesReady, run, applied))
 }
 
 // reclaim atomically moves an unbound review card back into working for a new
@@ -892,9 +891,6 @@ func (p *project) reclaim(scope receiptScope, id string, req api.ClaimRequest) o
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
-	if err := p.requireRecoveryLeasesReady(); err != nil {
-		return outcome{err: err}
-	}
 	run := func() outcome {
 		t, err := p.show(id)
 		if err != nil {
@@ -989,5 +985,5 @@ func (p *project) reclaim(scope receiptScope, id string, req api.ClaimRequest) o
 	// The completed receipt is staged in the same board transaction as the
 	// reclaim move and claim record, so a pending receipt has no mutation to
 	// infer from a later claim record (such as an intervening /takeover).
-	return p.withToken(p.idempotent(scope, "reclaim:"+id, req, run, func() (outcome, bool) { return outcome{}, false }))
+	return p.withToken(p.idempotentChecked(scope, "reclaim:"+id, req, p.requireRecoveryLeasesReady, run, func() (outcome, bool) { return outcome{}, false }))
 }

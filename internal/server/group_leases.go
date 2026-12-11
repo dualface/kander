@@ -56,11 +56,13 @@ func (p *project) claimGroup(ctx context.Context, scope receiptScope, group, cli
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
-	if err := p.requireRecoveryLeasesReady(); err != nil {
-		return outcome{err: err}
-	}
 	operation := "group-claim:" + group
-	check := func() error { return p.checkSnapshotClaim(p.groupClaimCreatesSnapshot(group), revision, branchMode) }
+	check := func() error {
+		if err := p.requireRecoveryLeasesReady(); err != nil {
+			return err
+		}
+		return p.checkSnapshotClaim(p.groupClaimCreatesSnapshot(group), revision, branchMode)
+	}
 	out := p.idempotentChecked(scope, operation, input, check, func() outcome {
 		previous, found, err := p.readGroupClaim(group)
 		if err != nil {

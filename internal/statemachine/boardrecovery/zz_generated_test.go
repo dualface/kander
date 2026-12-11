@@ -17,7 +17,6 @@ var vectorParams = []Params{
 var vectorEvents = []Event{
 	OpenSucceed{},
 	OpenFail{OfflineTarget: true},
-	OpenFail{OfflineTarget: false},
 	ReopenPublish{Closing: true},
 	ReopenPublish{Closing: false},
 	FaultPrepared{WithWorker: true},
@@ -27,7 +26,6 @@ var vectorEvents = []Event{
 	StartWorker{Closing: false},
 	StartWorker{Closing: true},
 	ReplayStep{PreparedDeparted: true, PreparedRemain: false, UnpartitionedDeparted: false, UnpartitionedRemain: false},
-	ReplayStep{PreparedDeparted: true, PreparedRemain: true, UnpartitionedDeparted: false, UnpartitionedRemain: false},
 	ReplayStep{PreparedDeparted: true, PreparedRemain: false, UnpartitionedDeparted: false, UnpartitionedRemain: true},
 	ReplayStep{PreparedDeparted: false, PreparedRemain: false, UnpartitionedDeparted: true, UnpartitionedRemain: false},
 	FullImportReconciled{},

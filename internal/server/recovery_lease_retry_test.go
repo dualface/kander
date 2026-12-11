@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -300,7 +301,7 @@ func TestBoardRecoveryReadyCompatPathAndBackoffTakeover(t *testing.T) {
 	}
 }
 
-func setupTwoProjectClaimFixture(t *testing.T) (dataDir, alphaID, taskID string, gen, rev uint64, baseTime time.Time) {
+func setupTwoProjectClaimFixture(t *testing.T) (dataDir, alphaID, betaID, taskID string, gen, rev uint64, baseTime time.Time) {
 	t.Helper()
 	baseTime = time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
 	setupNow := baseTime
@@ -319,7 +320,8 @@ func setupTwoProjectClaimFixture(t *testing.T) (dataDir, alphaID, taskID string,
 		t.Fatal(err)
 	}
 	setupNow = baseTime.Add(time.Second)
-	if _, err := c.Register(t.Context(), "beta", "https://example.invalid/test/beta.git"); err != nil {
+	beta, err := c.Register(t.Context(), "beta", "https://example.invalid/test/beta.git")
+	if err != nil {
 		t.Fatal(err)
 	}
 	setupNow = baseTime
@@ -353,7 +355,7 @@ func setupTwoProjectClaimFixture(t *testing.T) (dataDir, alphaID, taskID string,
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	return dataDir, alpha.ID, task.TaskID, grant.Claim.Generation, shown.Revision, baseTime
+	return dataDir, alpha.ID, beta.ID, task.TaskID, grant.Claim.Generation, shown.Revision, baseTime
 }
 
 // TestEmbeddedHandlerSharedFirstRequestActivationBarrier verifies PMQA-002 for
@@ -364,7 +366,7 @@ func setupTwoProjectClaimFixture(t *testing.T) (dataDir, alphaID, taskID string,
 // completion barrier before admitting any request.
 func TestEmbeddedHandlerSharedFirstRequestActivationBarrier(t *testing.T) {
 	t.Run("delayed_listen_after_handler_construction", func(t *testing.T) {
-		dataDir, alphaID, taskID, gen, rev, baseTime := setupTwoProjectClaimFixture(t)
+		dataDir, alphaID, _, taskID, gen, rev, baseTime := setupTwoProjectClaimFixture(t)
 		var curNanos atomic.Int64
 		curNanos.Store(baseTime.UnixNano())
 		clock := func() time.Time { return time.Unix(0, curNanos.Load()).UTC() }
@@ -419,12 +421,27 @@ func TestEmbeddedHandlerSharedFirstRequestActivationBarrier(t *testing.T) {
 	})
 
 	t.Run("concurrent_handler_construction_waits_for_shared_barrier", func(t *testing.T) {
-		dataDir, alphaID, taskID, gen, rev, baseTime := setupTwoProjectClaimFixture(t)
+		dataDir, alphaID, betaID, taskID, gen, rev, baseTime := setupTwoProjectClaimFixture(t)
 		var curNanos atomic.Int64
 		curNanos.Store(baseTime.UnixNano())
 		clock := func() time.Time { return time.Unix(0, curNanos.Load()).UTC() }
 
-		s, err := Open(Options{DataDir: dataDir, Now: clock, Logger: quietIndexLogger()})
+		// Record every authorized route dispatch entering s.routes().handler()
+		// (which runs strictly AFTER s.activateServing()). Because the second
+		// request targets beta (never touching alpha.mu), only the shared
+		// s.servingOnce barrier prevents dispatch while alpha is paused.
+		var dispatched atomic.Int32
+		s, err := Open(Options{
+			DataDir: dataDir,
+			Now:     clock,
+			Logger:  quietIndexLogger(),
+			Hooks: Hooks{
+				Authorize: func(_ context.Context, _ Request) error {
+					dispatched.Add(1)
+					return nil
+				},
+			},
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -438,9 +455,19 @@ func TestEmbeddedHandlerSharedFirstRequestActivationBarrier(t *testing.T) {
 		go func() { defer wg.Done(); h2 = s.Handler() }()
 		wg.Wait()
 
+		// Wrap h2 with an arrival signal BEFORE entering h2.ServeHTTP so the
+		// test synchronizes on actual request arrival before checking that
+		// neither route dispatch nor beta's response bypassed s.servingOnce.
+		h2Arrived := make(chan struct{})
+		var h2ArriveOnce sync.Once
+		h2Observed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h2ArriveOnce.Do(func() { close(h2Arrived) })
+			h2.ServeHTTP(w, r)
+		})
+
 		srv1 := httptest.NewServer(h1)
 		defer srv1.Close()
-		srv2 := httptest.NewServer(h2)
+		srv2 := httptest.NewServer(h2Observed)
 		defer srv2.Close()
 
 		// Erode leases past TTL before the first request arrives on either handler.
@@ -477,32 +504,36 @@ func TestEmbeddedHandlerSharedFirstRequestActivationBarrier(t *testing.T) {
 			t.Fatal("timed out waiting for first request to enter shared activation barrier")
 		}
 
-		// Launch competing Takeover on h2 while h1 is paused inside the barrier.
-		takeoverErrCh := make(chan error, 1)
+		// Launch a request on h2 targeting beta (which does NOT acquire
+		// alpha.mu, currently held by the paused refresh). A leaky CAS would
+		// immediately dispatch beta through Authorize and return HTTP 200.
+		betaErrCh := make(chan error, 1)
 		go func() {
 			c2, err := client.New(srv2.URL, "host-b")
 			if err != nil {
-				takeoverErrCh <- err
+				betaErrCh <- err
 				return
 			}
 			c2.Retries = 0
-			_, err = c2.Project(alphaID).Takeover(t.Context(), "", taskID, api.ClaimRequest{
-				BranchMode:         "main-develop",
-				ClientID:           "host-b",
-				ExecutionID:        "competing-concurrent",
-				Owner:              "codex",
-				Decision:           "user:takeover",
-				ExpectedGeneration: gen,
-				ExpectedRevision:   rev,
-			})
-			takeoverErrCh <- err
+			_, err = c2.Project(betaID).List(t.Context(), "")
+			betaErrCh <- err
 		}()
 
-		// h2 MUST remain blocked on s.servingOnce until release closes.
 		select {
-		case err := <-takeoverErrCh:
-			t.Fatalf("second handler bypassed in-flight shared activation barrier with err=%v", err)
+		case <-h2Arrived:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for second handler request to arrive at h2.ServeHTTP")
+		}
+
+		// h2 MUST remain blocked on s.servingOnce with zero route dispatches
+		// until release closes.
+		select {
+		case err := <-betaErrCh:
+			t.Fatalf("second handler bypassed in-flight shared activation barrier on beta with err=%v", err)
 		case <-time.After(150 * time.Millisecond):
+		}
+		if got := dispatched.Load(); got != 0 {
+			t.Fatalf("route dispatched %d times before shared activation barrier completed, want 0", got)
 		}
 
 		close(release)
@@ -512,10 +543,154 @@ func TestEmbeddedHandlerSharedFirstRequestActivationBarrier(t *testing.T) {
 		if shown.Claim == nil || shown.Claim.Status != api.ClaimActive {
 			t.Fatalf("first handler Show claim=%+v, want ClaimActive", shown.Claim)
 		}
-		if err := <-takeoverErrCh; !api.IsCode(err, api.CodeLeaseActive) {
+		if err := <-betaErrCh; err != nil {
+			t.Fatalf("second handler beta List after barrier release: %v", err)
+		}
+		if got := dispatched.Load(); got < 2 {
+			t.Fatalf("dispatched = %d after both requests completed, want >= 2", got)
+		}
+
+		// Follow up on h2 with a competing Takeover against alpha to confirm
+		// active lease protection holds across the second handler as well.
+		c2, err := client.New(srv2.URL, "host-b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c2.Retries = 0
+		_, err = c2.Project(alphaID).Takeover(t.Context(), "", taskID, api.ClaimRequest{
+			BranchMode:         "main-develop",
+			ClientID:           "host-b",
+			ExecutionID:        "competing-concurrent",
+			Owner:              "codex",
+			Decision:           "user:takeover",
+			ExpectedGeneration: gen,
+			ExpectedRevision:   rev,
+		})
+		if !api.IsCode(err, api.CodeLeaseActive) {
 			t.Fatalf("second handler competing Takeover: got %v, want CodeLeaseActive", err)
 		}
 	})
+}
+
+// TestRecoveryLeaseGatePreservesCompletedReceiptReplay verifies PMQA-010:
+// while an in-process recovery still owes lease confirmation
+// (recoveryLeasePending=true), replaying an already-completed Claim or
+// Takeover receipt with the same idempotency key returns the original grant
+// (HTTP 200), whereas a new competing Takeover with a fresh key is refused
+// with CodeNotReady and writes no receipt.
+func TestRecoveryLeaseGatePreservesCompletedReceiptReplay(t *testing.T) {
+	s, h, clock := openRecoveryTest(t, quietIndexLogger())
+	proj, p, taskID := recoveryProject(t, s, h)
+	task, _ := recoveryClaim(t, p, taskID)
+
+	// Advance past TTL and perform an explicit Takeover with a known key so
+	// its completed receipt is persisted on disk.
+	clock.seconds.Add(int64(2 * api.DefaultTTL / time.Second))
+	cB, err := client.New(h.URL, "host-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cB.Retries = 0
+	pB := cB.Project(proj.info.ID)
+	takeoverKey := "replay-takeover-key-1"
+	takeoverReq := api.ClaimRequest{
+		BranchMode:         "main-develop",
+		ClientID:           "host-b",
+		ExecutionID:        "exec-host-b-gen2",
+		Owner:              "codex",
+		Decision:           "user:takeover-gen2",
+		ExpectedGeneration: task.Claim.Generation,
+		ExpectedRevision:   task.Revision,
+	}
+	grant1, err := pB.Takeover(t.Context(), takeoverKey, taskID, takeoverReq)
+	if err != nil {
+		t.Fatalf("initial takeover failed: %v", err)
+	}
+	if grant1.Claim.Generation != task.Claim.Generation+1 || grant1.Token == "" {
+		t.Fatalf("unexpected initial takeover grant: %+v", grant1)
+	}
+
+	// Stage a prepared op and force Attempt 1 of tryIndexRebuild to settle
+	// claims and then overrun TTL so the project sits in recovery backoff with
+	// recoveryLeasePending=true (LeasesReady=false).
+	rel := filepath.Join(".kander", "groups", serviceGroup, "replay-receipt.txt")
+	writePrepared(t, proj.board, board.FileChange{Path: rel, After: "replayed"})
+	clock.seconds.Add(int64(2 * api.DefaultTTL / time.Second))
+
+	origRefresh := boundaryRefreshStartupLeases
+	t.Cleanup(func() { boundaryRefreshStartupLeases = origRefresh })
+	refreshCalls := 0
+	boundaryRefreshStartupLeases = func(pr *project) error {
+		refreshCalls++
+		err := origRefresh(pr)
+		if refreshCalls == 1 {
+			clock.seconds.Add(int64(2 * api.DefaultTTL / time.Second))
+		}
+		return err
+	}
+
+	proj.mu.Lock()
+	proj.indexRebuilding.Store(true)
+	proj.indexWake = make(chan struct{}, 1)
+	proj.mu.Unlock()
+
+	if rebuilt, err := proj.tryIndexRebuild(); err == nil || rebuilt {
+		t.Fatalf("attempt 1 must fail closed leaving recoveryLeasePending=true: rebuilt=%v err=%v", rebuilt, err)
+	}
+	proj.mu.Lock()
+	if !proj.recoveryLeasePending {
+		proj.mu.Unlock()
+		t.Fatal("expected recoveryLeasePending=true during backoff")
+	}
+	proj.mu.Unlock()
+
+	// 1. Same-key replay of the completed Takeover receipt during recovery
+	// backoff MUST return the original generation-2 grant and token!
+	replayed, err := pB.Takeover(t.Context(), takeoverKey, taskID, takeoverReq)
+	if err != nil {
+		t.Fatalf("same-key completed receipt replay during recovery backoff failed: %v", err)
+	}
+	if replayed.Claim.Generation != grant1.Claim.Generation || replayed.Token != grant1.Token {
+		t.Fatalf("replayed grant mismatch: got gen=%d token=%q, want gen=%d token=%q",
+			replayed.Claim.Generation, replayed.Token, grant1.Claim.Generation, grant1.Token)
+	}
+
+	// 2. A fresh-key competing Takeover during recovery backoff MUST still be
+	// refused by requireRecoveryLeasesReady inside idempotentChecked with
+	// CodeNotReady (and write no receipt, allowing retry with the same key).
+	cC, err := client.New(h.URL, "host-c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cC.Retries = 0
+	pC := cC.Project(proj.info.ID)
+	freshKey := "fresh-takeover-during-backoff"
+	freshReq := api.ClaimRequest{
+		BranchMode:         "main-develop",
+		ClientID:           "host-c",
+		ExecutionID:        "exec-host-c-gen3",
+		Owner:              "codex",
+		Decision:           "user:competing-during-backoff",
+		ExpectedGeneration: grant1.Claim.Generation,
+		ExpectedRevision:   task.Revision + 1,
+	}
+	if _, err := pC.Takeover(t.Context(), freshKey, taskID, freshReq); !api.IsCode(err, api.CodeNotReady) {
+		t.Fatalf("fresh-key takeover during recovery backoff: got %v, want CodeNotReady", err)
+	}
+
+	// 3. Complete Attempt 2 recovery; retrying freshKey now evaluates the live
+	// refreshed lease (no stale receipt written!) and fails with CodeLeaseActive.
+	if rebuilt, err := proj.tryIndexRebuild(); err != nil || !rebuilt {
+		t.Fatalf("attempt 2 recovery failed: rebuilt=%v err=%v", rebuilt, err)
+	}
+	shown, err := p.Show(t.Context(), taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshReq.ExpectedRevision = shown.Revision
+	if _, err := pC.Takeover(t.Context(), freshKey, taskID, freshReq); !api.IsCode(err, api.CodeLeaseActive) {
+		t.Fatalf("freshKey retry after recovery completion: got %v, want CodeLeaseActive", err)
+	}
 }
 
 // TestCloseWaitsForServingActivationAndBlocksPostCloseLeaseWrites verifies
@@ -524,7 +699,7 @@ func TestEmbeddedHandlerSharedFirstRequestActivationBarrier(t *testing.T) {
 // refreshes under p.mu once closing is observed so no lease writes occur after
 // Close returns.
 func TestCloseWaitsForServingActivationAndBlocksPostCloseLeaseWrites(t *testing.T) {
-	dataDir, alphaID, taskID, _, _, baseTime := setupTwoProjectClaimFixture(t)
+	dataDir, alphaID, _, taskID, _, _, baseTime := setupTwoProjectClaimFixture(t)
 	var curNanos atomic.Int64
 	curNanos.Store(baseTime.UnixNano())
 	clock := func() time.Time { return time.Unix(0, curNanos.Load()).UTC() }

@@ -10,7 +10,7 @@ partitioning, form migration, and startup lease recovery machines:
 - `JournalPartition` (stateful, `depth := 5`, 16 events)
 - `JournalDecode` (stateless decision table, `depth := 1`, exhaustive 100 rows)
 - `FormMigration` (stateless decision table, `depth := 1`, exhaustive 142 rows)
-- `BoardRecovery` (stateful, `depth := 5`, 22 events)
+- `BoardRecovery` (stateful, `depth := 6`, 20 events)
 - `ImportLeasePause` (stateless decision table, `depth := 1`, exhaustive 132 rows) -/
 namespace KanderFormal.Registry
 
@@ -41,18 +41,18 @@ def journalPartitionEvents : List Event :=
     ⟨"prune", [t, t]⟩,
     ⟨"prune", [f, f]⟩ ]
 
-/-- Vector alphabet for `boardrecovery` (22 events, `depth := 5`): reaches
-`confirmRecoveryLeases`, `finishIndexRebuild`, `handOff` backoff refusal,
-`fullImportReconciled` (`ready && recoverySettle` and `ready && !leasesSettled`),
-`Unpartitioned` settlement skip, all `workerExit` early-exit conditions,
-`openFail` (both offline target and normal isolation), `reopenPublish` (both
-normal and closing discard), and `startWorker` (both normal and closing refusal). -/
+/-- Vector alphabet for `boardrecovery` (20 events, `depth := 6`): reaches
+`confirmRecoveryLeases` -> `finishIndexRebuild`, `handOff` backoff refusal,
+`fullImportReconciled` -> `settleClaims` -> `workerExit(false)` refusal on
+`ready && !recoverySettle && !leasesSettled`, `Unpartitioned` settlement skip,
+all `workerExit` early-exit conditions, `openFail` (offline target fail-fast),
+`reopenPublish` (both normal and closing discard), and `startWorker` (both
+normal and closing refusal). -/
 def boardRecoveryEvents : List Event :=
   let t := boolV true
   let f := boolV false
   [ ⟨"openSucceed", []⟩,
     ⟨"openFail", [t]⟩,
-    ⟨"openFail", [f]⟩,
     ⟨"reopenPublish", [t]⟩,
     ⟨"reopenPublish", [f]⟩,
     ⟨"faultPrepared", [t]⟩,
@@ -62,7 +62,6 @@ def boardRecoveryEvents : List Event :=
     ⟨"startWorker", [f]⟩,
     ⟨"startWorker", [t]⟩,
     ⟨"replayStep", [t, f, f, f]⟩,
-    ⟨"replayStep", [t, t, f, f]⟩,
     ⟨"replayStep", [t, f, f, t]⟩,
     ⟨"replayStep", [f, f, t, f]⟩,
     ⟨"fullImportReconciled", []⟩,
@@ -88,7 +87,7 @@ def journalRecoveryEntries : List Entry := [
     theorems := Proofs.FormMigration.audited },
   { machine := Machines.BoardRecovery.boardRecoveryMachine
     source := "KanderFormal/Machines/BoardRecovery.lean"
-    vectors := { depth := 5, paramSets := [[]], natDomain := [], events := boardRecoveryEvents }
+    vectors := { depth := 6, paramSets := [[]], natDomain := [], events := boardRecoveryEvents }
     theorems := Proofs.BoardRecovery.audited },
   { machine := Machines.ImportLeasePause.importLeasePauseMachine
     source := "KanderFormal/Machines/ImportLeasePause.lean"

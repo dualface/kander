@@ -125,15 +125,12 @@ func (p *project) claimIntegration(scope receiptScope, id string, input api.Inte
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
-	if err := p.requireRecoveryLeasesReady(); err != nil {
-		return outcome{err: err}
-	}
 	// The registered remote can be bound late (bindRepository), so read it under the lock.
 	if p.info.Remote == "" {
 		return outcome{err: apiError(api.CodeInvalidRequest, "integration must bind a registered common remote and target")}
 	}
 	operation := "integration-claim:" + id
-	out := p.idempotent(scope, operation, input, func() outcome {
+	out := p.idempotentChecked(scope, operation, input, p.requireRecoveryLeasesReady, func() outcome {
 		previous, found, err := p.readIntegration(id)
 		if err != nil {
 			return outcome{err: err}
