@@ -286,6 +286,17 @@ func createReviewPlan(root string, p ReviewPlan, restrictNewShape bool, attest B
 				refusal = parallelGroupPlanRefusal(group, parallel)
 			} else if p.Sealed && !groupCovered {
 				refusal = unplannedGroupMembersRefusal(group, unplanned)
+			} else if len(unplanned) > 0 {
+				// Any review run on an unplanned active sibling outside p.TaskIDs is
+				// off-plan for that sibling even if p names the same batch ID.
+				unplannedBatch, memberID, _, err := unplannedReviewRunMember(tx, ReviewPlan{}, unplanned, true, false)
+				if err != nil {
+					return err
+				}
+				if unplannedBatch != "" {
+					noUnplannedRuns = false
+					refusal = reviewError(fmt.Sprintf("unplanned execution batch: %s (unplanned group member %s)", unplannedBatch, memberID))
+				}
 			}
 		}
 		params := reviewplan.Params{MaxBatch: kernelBound(p)}

@@ -15,7 +15,7 @@ private def advance (slot : Nat) (noSuccessor : Bool) (s : State) :=
   act s "advance" (natV slot :: flags [true, true, noSuccessor, true, true, true])
 private def close (slot : Nat) (s : State) := act s "close" (natV slot :: flags (List.replicate 7 true))
 private def drop (noRuns keepRoles : Bool) (s : State) :=
-  act s "drop" (natV 1 :: flags [true, true, noRuns, keepRoles])
+  act s "drop" (natV 1 :: flags [true, true, noRuns, keepRoles, true, true])
 private def prepared := start.bind (advance 1 true)
 private def available (s : Option State) := s.isSome
 

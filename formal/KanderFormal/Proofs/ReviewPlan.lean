@@ -334,6 +334,60 @@ theorem append_seal_groupCovered_refused {p : Params} {s : State}
     rw [hb'] at hgc'
     simp [appendEvent, appendFacts, boolArgs, lookup, boolV] at hgc'
 
+theorem find_drop : M.findEvent "drop" = some dropEvent := rfl
+
+/-- Dropping trailing batches to reopen a sealed plan is refused when a parallel
+active unsealed plan already exists for the same task group (`groupFree = false`). -/
+theorem drop_sealed_groupFree_refused {p : Params} {s : State}
+    {n cas trailing withoutRuns retainRoles noUnplanned : Val}
+    (hs : lookup "sealed" s = some (boolV true)) :
+    step M p s ⟨"drop", [n, cas, trailing, withoutRuns, retainRoles, boolV false, noUnplanned]⟩ = none := by
+  cases h : step M p s ⟨"drop", [n, cas, trailing, withoutRuns, retainRoles, boolV false, noUnplanned]⟩ with
+  | none => rfl
+  | some s' =>
+    obtain ⟨args, hb, hg⟩ := accepted_args find_drop h
+    have hb' := bind_pairs hb
+    obtain ⟨-, g⟩ := eval_and_true hg
+    obtain ⟨-, g⟩ := eval_and_true g
+    obtain ⟨-, g⟩ := eval_and_true g
+    obtain ⟨-, g⟩ := eval_and_true g
+    obtain ⟨g, -⟩ := eval_and_true g
+    obtain ⟨x, y, hx, hy, hc⟩ := eval_or_parts g
+    rw [eval_sealed hs] at hx
+    cases Option.some.inj hx
+    simp only [Bool.false_or] at hc
+    subst hc
+    obtain ⟨hgf, -⟩ := eval_and_true hy
+    have hgf' := arg_true hgf
+    rw [hb'] at hgf'
+    simp [dropEvent, boolArgs, lookup, boolV] at hgf'
+
+/-- Dropping trailing batches to reopen a sealed plan is refused when an unplanned
+active group sibling holds an off-plan review run (`noUnplannedRuns = false`). -/
+theorem drop_sealed_noUnplannedRuns_refused {p : Params} {s : State}
+    {n cas trailing withoutRuns retainRoles groupFree : Val}
+    (hs : lookup "sealed" s = some (boolV true)) :
+    step M p s ⟨"drop", [n, cas, trailing, withoutRuns, retainRoles, groupFree, boolV false]⟩ = none := by
+  cases h : step M p s ⟨"drop", [n, cas, trailing, withoutRuns, retainRoles, groupFree, boolV false]⟩ with
+  | none => rfl
+  | some s' =>
+    obtain ⟨args, hb, hg⟩ := accepted_args find_drop h
+    have hb' := bind_pairs hb
+    obtain ⟨-, g⟩ := eval_and_true hg
+    obtain ⟨-, g⟩ := eval_and_true g
+    obtain ⟨-, g⟩ := eval_and_true g
+    obtain ⟨-, g⟩ := eval_and_true g
+    obtain ⟨g, -⟩ := eval_and_true g
+    obtain ⟨x, y, hx, hy, hc⟩ := eval_or_parts g
+    rw [eval_sealed hs] at hx
+    cases Option.some.inj hx
+    simp only [Bool.false_or] at hc
+    subst hc
+    obtain ⟨-, hnu⟩ := eval_and_true hy
+    have hnu' := arg_true hnu
+    rw [hb'] at hnu'
+    simp [dropEvent, boolArgs, lookup, boolV] at hnu'
+
 /-! ## Theorem 6: invariant -/
 
 /-- A state without a plan is the initial state: no batch, closure, or seal
@@ -400,5 +454,199 @@ def cert : SafetyCert M where
 /-- Theorem 6: every reachable state of the plan machine satisfies the
 invariant, for every value of `maxBatch`. -/
 theorem reachable_inv {p : Params} {s : State} (h : Reachable M p s) : Inv p s := cert.reachable h
+
+/-! ## Postcondition projection lemmas on `Machines.ReviewPlan` -/
+
+theorem step_keeps_planned {p : Params} {s s' : State} {e : Event} {ev : EventDecl}
+    (hev : M.findEvent e.name = some ev) (hna : ∀ x, ("planned", x) ∉ ev.assigns)
+    (hp : lookup "planned" s = some (boolV true)) (hs : step M p s e = some s') :
+    lookup "planned" s' = some (boolV true) := by
+  rw [step_unassigned_unchanged hs hev hna, hp]
+
+theorem create_post {p : Params} {nb : Nat} {sealFlag cAll ch noUnp mFree gFree gCov : Bool} {s' : State}
+    (h : step M p (initial M p)
+      ⟨"create", [natV nb, boolV sealFlag, boolV cAll, boolV ch, boolV noUnp, boolV mFree, boolV gFree, boolV gCov]⟩ =
+      some s') :
+    lookup "planned" s' = some (boolV true) ∧
+    lookup "sealed" s' = some (boolV sealFlag) ∧
+    noUnp = true ∧ gFree = true ∧ (sealFlag = true → gCov = true) := by
+  have hNoUnp : noUnp = true := by
+    cases noUnp with
+    | true => rfl
+    | false =>
+      obtain ⟨args, hb, hg⟩ := accepted_args find_create h
+      have hf := allArgs_true (eval_and_true (eval_and_true (eval_and_true hg).2).2).2
+      rw [bind_pairs hb] at hf
+      have hnu := hf "noUnplannedRuns" (by decide)
+      simp [createEvent, createFacts, boolArgs, lookup, boolV] at hnu
+  have hGFree : gFree = true := by
+    cases gFree with
+    | true => rfl
+    | false =>
+      have hNone := create_groupFree_refused (p := p) (s := initial M p)
+        (batches := natV nb) (seal_ := boolV sealFlag) (coversAll := boolV cAll)
+        (chain := boolV ch) (noUnplanned := boolV noUnp) (membersFree := boolV mFree)
+        (groupCovered := boolV gCov)
+      rw [hNone] at h; cases h
+  have hGCov : sealFlag = true → gCov = true := by
+    intro hS; subst hS
+    cases gCov with
+    | true => rfl
+    | false =>
+      have hNone := create_seal_groupCovered_refused (p := p) (s := initial M p)
+        (batches := natV nb) (coversAll := boolV cAll) (chain := boolV ch)
+        (noUnplanned := boolV noUnp) (membersFree := boolV mFree) (groupFree := boolV gFree)
+      rw [hNone] at h; cases h
+  obtain ⟨ev, args, us, hev, hargs, _, hu, rfl⟩ := step_accepted h
+  rw [find_create] at hev; cases hev
+  have hm := evalAssigns_spec hu
+  simp only [createEvent] at hm
+  obtain ⟨v1, us1, rfl, h1, hm1⟩ := assigns_cons' hm
+  obtain ⟨v2, us2, rfl, h2, hm2⟩ := assigns_cons' hm1
+  obtain ⟨v3, us3, rfl, _, hm3⟩ := assigns_cons' hm2
+  cases hm3
+  have hbp := bind_pairs hargs
+  simp only [eval, tt] at h1; cases h1
+  simp only [a, eval] at h2
+  rw [hbp] at h2
+  simp only [createEvent, createFacts, boolArgs] at h2
+  cases h2
+  have hPl : lookup "planned" (applyUpdates (initial M p) [("planned", boolV true), ("sealed", boolV sealFlag), ("count", v3)]) =
+      some (boolV true) := by
+    rw [lookup_applyUpdates]
+    simp [initial, M, reviewPlanMachine, lookup]
+  have hSe : lookup "sealed" (applyUpdates (initial M p) [("planned", boolV true), ("sealed", boolV sealFlag), ("count", v3)]) =
+      some (boolV sealFlag) := by
+    rw [lookup_applyUpdates]
+    simp [initial, M, reviewPlanMachine, lookup]
+  exact ⟨hPl, hSe, hNoUnp, hGFree, hGCov⟩
+
+theorem addMembers_post {p : Params} {s s' : State} {b : Bool} {vs : List Val}
+    (_hp : lookup "planned" s = some (boolV true))
+    (hs : lookup "sealed" s = some (boolV b))
+    (h : step M p s ⟨"addMembers", vs⟩ = some s') :
+    b = false ∧ s' = s := by
+  have hb : b = false := by
+    cases b with
+    | false => rfl
+    | true =>
+      have hNone := sealed_addMembers (p := p) (vs := vs) hs
+      rw [hNone] at h; cases h
+  obtain ⟨ev, args, us, hev, _, _, hu, rfl⟩ := step_accepted h
+  rw [find_addMembers] at hev; cases hev
+  have hm := evalAssigns_spec hu
+  simp only [addMembersEvent] at hm
+  cases hm
+  have hId : applyUpdates s [] = s := by simp [applyUpdates, lookup]
+  exact ⟨hb, hId⟩
+
+theorem append_post {p : Params} {s s' : State} {b sealFlag owed v1 v2 v3 v4 v5 v6 v7 gCov : Bool}
+    (hp : lookup "planned" s = some (boolV true))
+    (hs : lookup "sealed" s = some (boolV b))
+    (h : step M p s
+      ⟨"append", [boolV sealFlag, boolV owed, boolV v1, boolV v2, boolV v3, boolV v4, boolV v5, boolV v6, boolV v7, boolV gCov]⟩ =
+      some s') :
+    lookup "planned" s' = some (boolV true) ∧
+    lookup "sealed" s' = some (boolV (b || sealFlag)) ∧
+    (sealFlag = true → gCov = true) := by
+  have hPl : lookup "planned" s' = some (boolV true) :=
+    step_keeps_planned find_append (by simp [appendEvent]) hp h
+  have hCov : sealFlag = true → gCov = true := by
+    intro hS; subst hS
+    cases gCov with
+    | true => rfl
+    | false =>
+      have hNone := append_seal_groupCovered_refused (p := p) (s := s)
+        (owed := boolV owed) (cas := boolV v1) (binding := boolV v2) (membersActive := boolV v3)
+        (previousClosed := boolV v4) (requirements := boolV v5) (allAssigned := boolV v6)
+        (noDropOwed := boolV v7)
+      rw [hNone] at h; cases h
+  obtain ⟨ev, args, us, hev, hargs, _, hu, rfl⟩ := step_accepted h
+  rw [find_append] at hev; cases hev
+  have hm := evalAssigns_spec hu
+  simp only [appendEvent] at hm
+  obtain ⟨v1', us1, rfl, _, hm1⟩ := assigns_cons' hm
+  obtain ⟨v2', us2, rfl, _, hm2⟩ := assigns_cons' hm1
+  obtain ⟨v3', us3, rfl, _, hm3⟩ := assigns_cons' hm2
+  obtain ⟨v4', us4, rfl, h4, hm4⟩ := assigns_cons' hm3
+  cases hm4
+  have hbp := bind_pairs hargs
+  simp only [orE, f, a, eval, hs, hbp, appendEvent, appendFacts, boolArgs, boolOr, boolV] at h4
+  cases h4
+  have hSe : lookup "sealed"
+      (applyUpdates s [("count", v1'), ("closed", v2'), ("touched", v3'), ("sealed", boolV (b || sealFlag))]) =
+      some (boolV (b || sealFlag)) := by
+    rw [lookup_applyUpdates, hs]; simp [lookup]
+  exact ⟨hPl, hSe, hCov⟩
+
+theorem seal_post {p : Params} {s s' : State} {b cas allA noDrop gCov : Bool}
+    (hp : lookup "planned" s = some (boolV true))
+    (hs : lookup "sealed" s = some (boolV b))
+    (h : step M p s ⟨"seal", [boolV cas, boolV allA, boolV noDrop, boolV gCov]⟩ = some s') :
+    lookup "planned" s' = some (boolV true) ∧
+    lookup "sealed" s' = some (boolV true) ∧
+    gCov = true := by
+  have hPl : lookup "planned" s' = some (boolV true) :=
+    step_keeps_planned find_seal (by simp [sealEvent]) hp h
+  have hCov : gCov = true := by
+    cases gCov with
+    | true => rfl
+    | false =>
+      have hNone := seal_groupCovered_refused (p := p) (s := s)
+        (cas := boolV cas) (allAssigned := boolV allA) (noDropOwed := boolV noDrop)
+      rw [hNone] at h; cases h
+  obtain ⟨ev, args, us, hev, _, _, hu, rfl⟩ := step_accepted h
+  rw [find_seal] at hev; cases hev
+  have hm := evalAssigns_spec hu
+  simp only [sealEvent] at hm
+  obtain ⟨v1', us1, rfl, h1, hm1⟩ := assigns_cons' hm
+  cases hm1
+  simp only [eval, tt] at h1; cases h1
+  have hSe : lookup "sealed" (applyUpdates s [("sealed", boolV true)]) = some (boolV true) := by
+    rw [lookup_applyUpdates, hs]; simp [lookup]
+  exact ⟨hPl, hSe, hCov⟩
+
+theorem drop_post {p : Params} {s s' : State} {b cas tr wr rr gf nu : Bool} {n : Nat}
+    (hp : lookup "planned" s = some (boolV true))
+    (hs : lookup "sealed" s = some (boolV b))
+    (h : step M p s
+      ⟨"drop", [natV n, boolV cas, boolV tr, boolV wr, boolV rr, boolV gf, boolV nu]⟩ = some s') :
+    lookup "planned" s' = some (boolV true) ∧
+    lookup "sealed" s' = some (boolV false) ∧
+    (b = true → gf = true ∧ nu = true) := by
+  have hPl : lookup "planned" s' = some (boolV true) :=
+    step_keeps_planned find_drop (by simp [dropEvent]) hp h
+  have hReopen : b = true → gf = true ∧ nu = true := by
+    intro hb; subst hb
+    constructor
+    · cases gf with
+      | true => rfl
+      | false =>
+        have hNone := drop_sealed_groupFree_refused (p := p)
+          (n := natV n) (cas := boolV cas) (trailing := boolV tr)
+          (withoutRuns := boolV wr) (retainRoles := boolV rr) (noUnplanned := boolV nu) hs
+        rw [hNone] at h; cases h
+    · cases nu with
+      | true => rfl
+      | false =>
+        have hNone := drop_sealed_noUnplannedRuns_refused (p := p)
+          (n := natV n) (cas := boolV cas) (trailing := boolV tr)
+          (withoutRuns := boolV wr) (retainRoles := boolV rr) (groupFree := boolV gf) hs
+        rw [hNone] at h; cases h
+  obtain ⟨ev, args, us, hev, _, _, hu, rfl⟩ := step_accepted h
+  rw [find_drop] at hev; cases hev
+  have hm := evalAssigns_spec hu
+  simp only [dropEvent] at hm
+  obtain ⟨v1', us1, rfl, _, hm1⟩ := assigns_cons' hm
+  obtain ⟨v2', us2, rfl, h2, hm2⟩ := assigns_cons' hm1
+  obtain ⟨v3', us3, rfl, _, hm3⟩ := assigns_cons' hm2
+  obtain ⟨v4', us4, rfl, _, hm4⟩ := assigns_cons' hm3
+  cases hm4
+  simp only [eval, ff] at h2; cases h2
+  have hSe : lookup "sealed"
+      (applyUpdates s [("count", v1'), ("sealed", boolV false), ("closed", v3'), ("touched", v4')]) =
+      some (boolV false) := by
+    rw [lookup_applyUpdates, hs]; simp [lookup]
+  exact ⟨hPl, hSe, hReopen⟩
 
 end KanderFormal.Proofs.ReviewPlan

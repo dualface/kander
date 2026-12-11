@@ -159,19 +159,24 @@ def syncEvent : EventDecl where
 /-- A target advance alone can strand a pending predecessor that needs to
 advance. Its successor can be planned again with a fresh ID if it has no run
 or closure, the immediate retained predecessor is open, and every obligation
-is retained. Original batch and advance records stay on disk. -/
+is retained. Original batch and advance records stay on disk. When a sealed
+plan is reopened by a drop, `groupFree` and `noUnplannedRuns` require that no
+parallel active unsealed plan exists for the same task group and no unplanned
+active group sibling holds an off-plan review run. -/
 def recoverUnreviewedTail : Expr :=
   andE (a "withoutRuns") (andE (a "retainRoles")
     (notE (.aget (f "closed") (.sub (.sub count (a "n")) (nat 1)))))
 
 def dropEvent : EventDecl where
   name := "drop"
-  args := [{ name := "n", ty := .scalar (.nat "maxBatch") }] ++ boolArgs ["cas", "trailing", "withoutRuns", "retainRoles"]
+  args := [{ name := "n", ty := .scalar (.nat "maxBatch") }] ++
+    boolArgs ["cas", "trailing", "withoutRuns", "retainRoles", "groupFree", "noUnplannedRuns"]
   guard := andE (f "planned") (andE (allArgs ["cas", "trailing"]) (andE (le (nat 1) (a "n"))
     (andE (lt (a "n") count)
-      (notE (.any (.sub count (a "n")) count
-        (orE (.aget (f "closed") (.bvar 0))
-          (andE (.aget (f "touched") (.bvar 0)) (notE recoverUnreviewedTail))))))))
+      (andE (orE (notE (f "sealed")) (andE (a "groupFree") (a "noUnplannedRuns")))
+        (notE (.any (.sub count (a "n")) count
+          (orE (.aget (f "closed") (.bvar 0))
+            (andE (.aget (f "touched") (.bvar 0)) (notE recoverUnreviewedTail)))))))))
   assigns := [
     ("count", .sub count (a "n")),
     ("sealed", ff),

@@ -549,7 +549,7 @@ func TestGroupPlanOffPlanRunRefusalAndStrictGroupFree(t *testing.T) {
 		run = publishRun(t, root, run.RunID)
 		strayBefore := controlFiles(t, root, reviewRunName(run.RunID), reviewBatchName("ss-stray"))
 
-		if err := CreateReviewPlan(root, simpleNAPlan("plan-ss-group", "batch-ss-group", false, sha("a"), sha("b"), a)); err != nil {
+		if err := CreateHistoricalReviewPlan(root, simpleNAPlan("plan-ss-group", "batch-ss-group", false, sha("a"), sha("b"), a)); err != nil {
 			t.Fatal(err)
 		}
 		specBefore := cardSpec(t, root, b)

@@ -1,6 +1,7 @@
 package board
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/dualface/kander/v2/internal/config"
@@ -140,6 +141,30 @@ func addPlanMembers(tx *Transaction, pk *planKernel, p *ReviewPlan, x ReviewPlan
 			return reviewRefusal("plan member addition refused", t("board.review_add_members_next"), parts...)
 		}
 		cycles[id] = planCycle(s)
+	}
+	if group != "" {
+		_, free, _, parallel, unplanned, err := groupPlanFacts(tx, *p)
+		if err != nil {
+			return err
+		}
+		if !free {
+			return parallelGroupPlanRefusal(group, parallel)
+		}
+		remUnplanned := make([]string, 0, len(unplanned))
+		for _, id := range unplanned {
+			if !containsID(ids, id) {
+				remUnplanned = append(remUnplanned, id)
+			}
+		}
+		if len(remUnplanned) > 0 {
+			batch, memberID, _, err := unplannedReviewRunMember(tx, ReviewPlan{}, remUnplanned, true, false)
+			if err != nil {
+				return err
+			}
+			if batch != "" {
+				return reviewError(fmt.Sprintf("add_members cannot reactivate plan %s: unplanned execution batch %s for unplanned group member %s", p.PlanID, batch, memberID))
+			}
+		}
 	}
 	members, err := normalizedReviewTasks(slices.Concat(p.TaskIDs, ids))
 	if err != nil {
