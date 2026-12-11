@@ -319,16 +319,19 @@ func (w *loop) deliverResolved(ctx context.Context, log *slog.Logger, project *c
 		log.Info("request delivery unblocked", "blocked_for", w.o.Now().Sub(state.since))
 	}
 	body := api.CollabAnswer{Status: api.RequestAccepted, ExpectedRevision: accepted.Revision, Note: typedNote}
-	typed, outcome, _ := w.submitAnswer(ctx, log, project, *c, &answerAttempt{request: r.ID, kind: answerTyped, key: contentKey(c.ExecutionID, r.ID, body), body: body})
+	typed, outcome, _ := w.submitAnswer(ctx, log, project, *c, &answerAttempt{
+		request: r.ID, kind: answerTyped, key: contentKey(c.ExecutionID, r.ID, body), body: body,
+		srvState: workerdelivery.SrvStateReserved,
+	})
 	// Without a 2xx the typed note may or may not be committed: the result
 	// expects the reservation revision, and its fallback covers a committed
 	// typed note.
 	revision := accepted.Revision
 	if outcome == answerSent {
 		revision = typed.Revision
-		deliv, _ = stepWorkerDelivery(deliv, workerdelivery.RecordTyped{})
 	}
-	w.startAckObserver(scope, r.ID, revision, deliv.Srv, typedAt, cmp.Or(target.Window, window), marker, target.Seen)
+	srvState := w.deliverySrvState(keyOf(*c), r.ID, workerdelivery.SrvStateReserved)
+	w.startAckObserver(scope, r.ID, revision, srvState, typedAt, cmp.Or(target.Window, window), marker, target.Seen)
 	log.Info("request typed", "request", r.ID, "kind", r.Kind)
 	return false
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/statemachine/workeranswerreplay"
+	"github.com/dualface/kander/v2/internal/statemachine/workerdelivery"
 	"github.com/dualface/kander/v2/internal/statemachine/workerguards"
 )
 
@@ -65,6 +66,9 @@ type answerAttempt struct {
 	// typedAt and window fill the log of an acknowledgement result.
 	typedAt time.Time
 	window  string
+	// srvState tracks the last observed WorkerDelivery server phase for this
+	// attempt so RecordTyped/RecordAck project the confirmed server state.
+	srvState workerdelivery.SrvState
 }
 
 // replayTable holds the open attempts of one credential in the order they were
@@ -202,6 +206,9 @@ func (w *loop) sendAnswer(ctx context.Context, log *slog.Logger, project *client
 	switch evalAnswerSend(err == nil, refusalClass, fallback, a.kind, a.rebuilt) {
 	case workerguards.SendActionSettleOk:
 		stepWorkerAnswerReplay(slot, workeranswerreplay.SendOk{})
+		if !a.rebuilt {
+			w.settleDeliveryState(c, a)
+		}
 		table.remove(a)
 		w.logSettled(log, a)
 		return answered, answerSent, nil
@@ -302,7 +309,9 @@ func (w *loop) fallBack(ctx context.Context, log *slog.Logger, project *client.P
 		w.keepFailed(log, a, err)
 		return
 	}
-	w.closeSettledRequestFiles(keyOf(c), requests)
+	key := keyOf(c)
+	curSrv := w.deliverySrvState(key, a.request, a.srvState)
+	w.closeSettledRequestFiles(key, requests)
 	next := fallbackAttempt(c, a, requests)
 	srv := workeranswerreplay.SrvViewHolderFinal
 	if next != nil {
@@ -311,14 +320,61 @@ func (w *loop) fallBack(ctx context.Context, log *slog.Logger, project *client.P
 	slot := projectReplaySlot(table, a.request, a.kind, true, false, srv)
 	stepWorkerAnswerReplay(slot, workeranswerreplay.FallbackResolve{})
 	if next == nil {
+		if curSrv != workerdelivery.SrvStateFinished && curSrv != workerdelivery.SrvStateRejected {
+			deliv := workerdelivery.State{
+				Srv:        curSrv,
+				Delivered:  slices.Contains(c.Delivered, a.request),
+				Stage:      workerdelivery.DelivStagePrompted,
+				TypedCount: 1,
+			}
+			if fin, ok := stepWorkerDelivery(deliv, workerdelivery.HolderFinish{}); ok {
+				w.setDeliverySrvState(key, a.request, fin.Srv)
+			}
+		}
 		table.remove(a)
 		log.Debug("request acknowledgement dropped: the request was answered otherwise", "request", a.request)
 		return
+	}
+	if next.srvState == workerdelivery.SrvStateTyped && curSrv == workerdelivery.SrvStateReserved {
+		deliv := workerdelivery.State{
+			Srv:        curSrv,
+			Delivered:  slices.Contains(c.Delivered, a.request),
+			Stage:      workerdelivery.DelivStagePrompted,
+			TypedCount: 1,
+		}
+		if obs, ok := stepWorkerDelivery(deliv, workerdelivery.RecordTyped{}); ok {
+			w.setDeliverySrvState(key, a.request, obs.Srv)
+		}
 	}
 	table.replace(a, next)
 	// One fallback per request and round: a second conflict means the request
 	// moved again, and the result is not written.
 	w.sendAnswer(ctx, log, project, c, table, next, false)
+}
+
+func (w *loop) settleDeliveryState(c remote.Credential, a *answerAttempt) {
+	key := keyOf(c)
+	cur := w.deliverySrvState(key, a.request, a.srvState)
+	deliv := workerdelivery.State{
+		Srv:        cur,
+		Delivered:  slices.Contains(c.Delivered, a.request),
+		Stage:      workerdelivery.DelivStagePrompted,
+		TypedCount: 1,
+	}
+	switch a.kind {
+	case answerTyped:
+		if cur == workerdelivery.SrvStateReserved {
+			if next, ok := stepWorkerDelivery(deliv, workerdelivery.RecordTyped{}); ok {
+				w.setDeliverySrvState(key, a.request, next.Srv)
+			}
+		}
+	case answerResult:
+		if cur == workerdelivery.SrvStateReserved || cur == workerdelivery.SrvStateTyped {
+			if next, ok := stepWorkerDelivery(deliv, workerdelivery.RecordAck{}); ok {
+				w.setDeliverySrvState(key, a.request, next.Srv)
+			}
+		}
+	}
 }
 
 // fallbackAttempt is the attempt that replaces an acknowledgement result after
@@ -340,10 +396,14 @@ func fallbackAttempt(c remote.Credential, a *answerAttempt, requests []api.Colla
 	) {
 		return nil
 	}
+	obsSrv := workerdelivery.SrvStateReserved
+	if current.Note == typedNote {
+		obsSrv = workerdelivery.SrvStateTyped
+	}
 	body := api.CollabAnswer{Status: api.RequestAccepted, ExpectedRevision: current.Revision, Note: a.body.Note}
 	return &answerAttempt{
 		request: a.request, kind: answerResult, key: contentKey(c.ExecutionID, a.request, body), body: body,
-		firstSent: a.firstSent, typedAt: a.typedAt, window: a.window,
+		firstSent: a.firstSent, typedAt: a.typedAt, window: a.window, srvState: obsSrv,
 	}
 }
 

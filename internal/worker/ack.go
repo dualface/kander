@@ -141,21 +141,12 @@ func (w *loop) flushAcknowledgements(ctx context.Context, c remote.Credential) {
 			w.closeRequestFile(scope, id)
 			continue
 		}
-		deliv := workerdelivery.State{
-			Srv:        result.srvState,
-			Delivered:  slices.Contains(c.Delivered, id),
-			Stage:      workerdelivery.DelivStagePrompted,
-			TypedCount: 1,
-		}
-		nextDeliv, ok := stepWorkerDelivery(deliv, workerdelivery.RecordAck{})
-		if !ok || !workerdelivery.Terminal(nextDeliv, workerDeliveryParams) {
-			continue
-		}
+		srvState := w.deliverySrvState(keyOf(c), id, result.srvState)
 		scope.dropResult(id)
 		body := api.CollabAnswer{Status: api.RequestAccepted, ExpectedRevision: result.revision, Note: result.note}
 		w.submitAnswer(ctx, log, project, c, &answerAttempt{
 			request: id, kind: answerResult, key: contentKey(c.ExecutionID, id, body), body: body,
-			typedAt: result.typedAt, window: result.window,
+			typedAt: result.typedAt, window: result.window, srvState: srvState,
 		})
 	}
 }

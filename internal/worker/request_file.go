@@ -11,6 +11,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/internal/statemachine/workerdelivery"
 )
 
 const (
@@ -45,9 +46,10 @@ func requestBody(task string, r api.CollabRequest, marker string) string {
 }
 
 type requestFile struct {
-	dir     *fs.TempDir
-	expires time.Time
-	cancel  context.CancelFunc
+	dir      *fs.TempDir
+	expires  time.Time
+	cancel   context.CancelFunc
+	srvState workerdelivery.SrvState
 }
 
 // deliveryScope keeps request files and observers together under a credential.
@@ -67,8 +69,26 @@ func (w *loop) keepRequestFile(ctx context.Context, key credentialKey, id string
 		scope = &deliveryScope{ctx: ctx, cancel: cancel, files: map[string]requestFile{}, results: map[string]ackResult{}}
 		w.deliveries[key] = scope
 	}
-	scope.files[id] = requestFile{dir: dir, expires: expires}
+	scope.files[id] = requestFile{dir: dir, expires: expires, srvState: workerdelivery.SrvStateReserved}
 	return scope
+}
+
+func (w *loop) deliverySrvState(key credentialKey, id string, fallback workerdelivery.SrvState) workerdelivery.SrvState {
+	if scope := w.deliveries[key]; scope != nil {
+		if file, ok := scope.files[id]; ok {
+			return file.srvState
+		}
+	}
+	return fallback
+}
+
+func (w *loop) setDeliverySrvState(key credentialKey, id string, srv workerdelivery.SrvState) {
+	if scope := w.deliveries[key]; scope != nil {
+		if file, ok := scope.files[id]; ok {
+			file.srvState = srv
+			scope.files[id] = file
+		}
+	}
 }
 
 func (w *loop) closeRequestDir(log *slog.Logger, id string, dir *fs.TempDir) {

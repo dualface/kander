@@ -308,21 +308,25 @@ func TestRebuildAttemptsZeroServerMutationAndProductionTraces(t *testing.T) {
 }
 
 func TestRecordAckProjectsReservedAndTypedSrvState(t *testing.T) {
-	// Case 1: typedNote fails transiently with 503 (never committed), so server
-	// stays at SrvStateReserved when ACK fires. RecordAck must project
-	// Before.Srv == SrvStateReserved, accept -> SrvStateAcked, and send ackedNote.
+	// Case 1: typedNote fails transiently with 503 BEFORE commit (gatewayRefuse),
+	// so server stays at SrvStateReserved (rev=2). Initial ackedNote commits at
+	// rev=3, stepping RecordAck(SrvStateReserved -> SrvStateAcked) on 2xx.
 	var mu sync.Mutex
-	var ackTraces []workerKernelTrace
+	var traces []workerKernelTrace
 	restore := setWorkerKernelObserver(func(tr workerKernelTrace) {
-		if tr.Machine == "workerdelivery" {
-			if _, ok := tr.Event.(workerdelivery.RecordAck); ok {
-				mu.Lock()
-				ackTraces = append(ackTraces, tr)
-				mu.Unlock()
-			}
-		}
+		mu.Lock()
+		traces = append(traces, tr)
+		mu.Unlock()
 	})
 	defer restore()
+
+	resetTraces := func() []workerKernelTrace {
+		mu.Lock()
+		defer mu.Unlock()
+		out := slices.Clone(traces)
+		traces = nil
+		return out
+	}
 
 	rigReserved := newReplayRig(t, "ack-srv-reserved", func(send gatewaySend, _ int) gatewayReply {
 		if send.answer.Note == typedNote {
@@ -332,35 +336,156 @@ func TestRecordAckProjectsReservedAndTypedSrvState(t *testing.T) {
 	})
 	rigReserved.typeAndAcknowledge(t)
 	rigReserved.h.workAfter(0)
-	if got := rigReserved.h.requests(rigReserved.c)[0]; got.Note != ackedNote {
-		t.Fatalf("expected ackedNote committed even when typedNote failed with 503, got %+v", got)
+	if got := rigReserved.h.requests(rigReserved.c)[0]; got.Note != ackedNote || got.Revision != 3 {
+		t.Fatalf("expected ackedNote committed at rev=3 when typedNote failed pre-commit with 503, got %+v", got)
+	}
+	c1Traces := resetTraces()
+	sawC1Typed, sawC1AckFromReserved := false, false
+	for _, tr := range c1Traces {
+		if tr.Machine != "workerdelivery" || !tr.Accepted {
+			continue
+		}
+		before, _ := tr.Before.(workerdelivery.State)
+		after, _ := tr.Expected.(workerdelivery.State)
+		if _, ok := tr.Event.(workerdelivery.RecordTyped); ok {
+			sawC1Typed = true
+		}
+		if _, ok := tr.Event.(workerdelivery.RecordAck); ok &&
+			before.Delivered && before.Srv == workerdelivery.SrvStateReserved && after.Srv == workerdelivery.SrvStateAcked {
+			sawC1AckFromReserved = true
+		}
+	}
+	if sawC1Typed || !sawC1AckFromReserved {
+		t.Fatalf("case 1 (pre-commit 503): want no RecordTyped and RecordAck(Reserved->Acked), got typed=%v ackReserved=%v",
+			sawC1Typed, sawC1AckFromReserved)
 	}
 
-	// Case 2: typedNote succeeds (2xx), so RecordAck projects Before.Srv == SrvStateTyped.
+	// Case 2: typedNote succeeds (2xx, rev=3), then ackedNote succeeds (2xx, rev=4).
 	rigTyped := newReplayRig(t, "ack-srv-typed", func(send gatewaySend, _ int) gatewayReply {
 		return gatewayReply{}
 	})
 	rigTyped.typeAndAcknowledge(t)
 	rigTyped.h.workAfter(0)
-	if got := rigTyped.h.requests(rigTyped.c)[0]; got.Note != ackedNote {
-		t.Fatalf("expected ackedNote committed after typedNote 2xx, got %+v", got)
+	if got := rigTyped.h.requests(rigTyped.c)[0]; got.Note != ackedNote || got.Revision != 4 {
+		t.Fatalf("expected ackedNote committed at rev=4 after typedNote 2xx, got %+v", got)
 	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	sawReserved, sawTyped := false, false
-	for _, tr := range ackTraces {
+	c2Traces := resetTraces()
+	sawC2Typed, sawC2AckFromTyped := false, false
+	for _, tr := range c2Traces {
+		if tr.Machine != "workerdelivery" || !tr.Accepted {
+			continue
+		}
 		before, _ := tr.Before.(workerdelivery.State)
 		after, _ := tr.Expected.(workerdelivery.State)
-		if tr.Accepted && before.Delivered && before.Srv == workerdelivery.SrvStateReserved && after.Srv == workerdelivery.SrvStateAcked {
-			sawReserved = true
+		if _, ok := tr.Event.(workerdelivery.RecordTyped); ok &&
+			before.Srv == workerdelivery.SrvStateReserved && after.Srv == workerdelivery.SrvStateTyped {
+			sawC2Typed = true
 		}
-		if tr.Accepted && before.Delivered && before.Srv == workerdelivery.SrvStateTyped && after.Srv == workerdelivery.SrvStateAcked {
-			sawTyped = true
+		if _, ok := tr.Event.(workerdelivery.RecordAck); ok &&
+			before.Delivered && before.Srv == workerdelivery.SrvStateTyped && after.Srv == workerdelivery.SrvStateAcked {
+			sawC2AckFromTyped = true
 		}
 	}
-	if !sawReserved || !sawTyped {
-		t.Fatalf("RecordAck must trace both SrvStateReserved (lost typedNote) and SrvStateTyped: reserved=%v typed=%v traces=%+v",
-			sawReserved, sawTyped, ackTraces)
+	if !sawC2Typed || !sawC2AckFromTyped {
+		t.Fatalf("case 2 (2xx typedNote): want RecordTyped(Reserved->Typed) and RecordAck(Typed->Acked), got typed=%v ackTyped=%v",
+			sawC2Typed, sawC2AckFromTyped)
+	}
+
+	// Case 3 (PMQA-007 gatewayLostReply): typedNote commits on server (rev=2->3)
+	// with reply lost. Delivery must NOT step RecordTyped yet; initial ackedNote
+	// (expRev=2) must hit 409 -> SendRevConflict -> FallbackResolve -> live read
+	// observes typedNote and steps RecordTyped(Reserved->Typed) -> fallback
+	// (expRev=3) commits 2xx at rev=4 and steps RecordAck(Typed->Acked), with
+	// ZERO speculative RecordAck(Reserved->Acked).
+	rigLost := newReplayRig(t, "ack-srv-lost-typed-reply", func(send gatewaySend, prior int) gatewayReply {
+		if send.answer.Note == typedNote && prior == 0 {
+			return gatewayReply{mode: gatewayLostReply}
+		}
+		return gatewayReply{}
+	})
+	rigLost.typeAndAcknowledge(t)
+	deliverTraces := resetTraces()
+	for _, tr := range deliverTraces {
+		if tr.Machine == "workerdelivery" {
+			if _, ok := tr.Event.(workerdelivery.RecordTyped); ok {
+				t.Fatalf("RecordTyped must not fire when typedNote reply is lost: %+v", tr)
+			}
+			if _, ok := tr.Event.(workerdelivery.RecordAck); ok {
+				t.Fatalf("RecordAck must not fire during delivery: %+v", tr)
+			}
+		}
+	}
+	if mid := rigLost.h.requests(rigLost.c)[0]; mid.Note != typedNote || mid.Revision != 3 {
+		t.Fatalf("gatewayLostReply must have committed typedNote at rev=3 on server, got %+v", mid)
+	}
+
+	rigLost.h.workAfter(0)
+	ackRoundTraces := resetTraces()
+	sends := rigLost.g.sendsOf(rigLost.r.ID, ackedNote)
+	if len(sends) != 2 || sends[0].status != http.StatusConflict || sends[1].status != http.StatusOK {
+		t.Fatalf("expected 409 then 200 fallback on ackedNote after lost typedNote reply, got %+v", sends)
+	}
+	if sends[0].answer.ExpectedRevision != 2 || sends[1].answer.ExpectedRevision != 3 {
+		t.Fatalf("expected initial expRev=2 and fallback expRev=3, got %d and %d",
+			sends[0].answer.ExpectedRevision, sends[1].answer.ExpectedRevision)
+	}
+	if got := rigLost.h.requests(rigLost.c)[0]; got.Status != api.RequestAccepted || got.Note != ackedNote || got.Revision != 4 {
+		t.Fatalf("expected final ackedNote at rev=4 after fallback, got %+v", got)
+	}
+
+	revConflictIdx, fallbackIdx, recordTypedIdx, recordAckIdx := -1, -1, -1, -1
+	for i, tr := range ackRoundTraces {
+		if !tr.Accepted {
+			continue
+		}
+		if tr.Machine == "workeranswerreplay" {
+			if _, ok := tr.Event.(workeranswerreplay.SendRevConflict); ok && revConflictIdx == -1 {
+				revConflictIdx = i
+			}
+			if _, ok := tr.Event.(workeranswerreplay.FallbackResolve); ok && fallbackIdx == -1 {
+				fallbackIdx = i
+			}
+		}
+		if tr.Machine == "workerdelivery" {
+			before, _ := tr.Before.(workerdelivery.State)
+			after, _ := tr.Expected.(workerdelivery.State)
+			if _, ok := tr.Event.(workerdelivery.RecordTyped); ok {
+				if before.Srv != workerdelivery.SrvStateReserved || after.Srv != workerdelivery.SrvStateTyped {
+					t.Fatalf("unexpected RecordTyped transition in fallback: %+v", tr)
+				}
+				recordTypedIdx = i
+			}
+			if _, ok := tr.Event.(workerdelivery.RecordAck); ok {
+				if before.Srv == workerdelivery.SrvStateReserved {
+					t.Fatalf("speculative RecordAck from SrvStateReserved must not fire on lost typedNote reply: %+v", tr)
+				}
+				if !before.Delivered || before.Srv != workerdelivery.SrvStateTyped || after.Srv != workerdelivery.SrvStateAcked {
+					t.Fatalf("unexpected RecordAck transition after fallback: %+v", tr)
+				}
+				recordAckIdx = i
+			}
+		}
+	}
+	if revConflictIdx == -1 || fallbackIdx <= revConflictIdx || recordTypedIdx <= fallbackIdx || recordAckIdx <= recordTypedIdx {
+		t.Fatalf("expected kernel sequence SendRevConflict < FallbackResolve < RecordTyped(Reserved->Typed) < RecordAck(Typed->Acked), got indices rc=%d fb=%d rt=%d ra=%d",
+			revConflictIdx, fallbackIdx, recordTypedIdx, recordAckIdx)
+	}
+
+	// Replaying the still-open typedNote attempt after backoff must settle via
+	// stored server receipt without emitting a duplicate RecordTyped or mutating rev=4.
+	rigLost.h.workAfter(answerBackoffFirst)
+	replayTraces := resetTraces()
+	for _, tr := range replayTraces {
+		if tr.Machine == "workerdelivery" {
+			if _, ok := tr.Event.(workerdelivery.RecordTyped); ok {
+				t.Fatalf("replayed typedNote receipt after ack must not re-fire RecordTyped: %+v", tr)
+			}
+		}
+	}
+	if got := rigLost.h.requests(rigLost.c)[0]; got.Note != ackedNote || got.Revision != 4 {
+		t.Fatalf("typedNote receipt replay mutated server state: %+v", got)
+	}
+	if len(rigLost.h.openAttempts(rigLost.c)) != 0 {
+		t.Fatalf("expected replay table drained after typedNote receipt replay, open=%+v", rigLost.h.openAttempts(rigLost.c))
 	}
 }
