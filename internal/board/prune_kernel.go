@@ -63,37 +63,26 @@ func archivePruneGroupAllowed(name string, checkpointEligible bool) bool {
 	return ok
 }
 
-func archivePruneRunInitialState(receiptExists, hadFailure bool) archiveprune.State {
-	slot := archiveprune.ReceiptSlotAbsent
-	if receiptExists {
-		slot = archiveprune.ReceiptSlotPrimary
-	}
-	return archiveprune.State{
-		IntentPresent:       true,
-		PruneReceiptWritten: true,
-		Receipt:             slot,
-		CopiesPresent:       true,
-		RunPresent:          true,
-		Stuck:               false,
-		HadFailure:          hadFailure,
-	}
+func archivePruneRunInitialState(receiptExists bool) archiveprune.State {
+	st, _ := stepArchivePrune(archiveprune.Initial(archivePruneParams), archiveprune.WritePruneReceipt{
+		TxPending:  false,
+		HasReceipt: receiptExists,
+	})
+	return st
 }
 
-func archivePruneCanClearIntent(round archiveprune.State, runStates map[string]archiveprune.State, plannedRuns map[string]bool, hasFailures bool) bool {
+func archivePruneCanClearIntent(round archiveprune.State, runStates map[string]archiveprune.State, hasFailures bool) bool {
 	end := archiveprune.State{
 		IntentPresent:       round.IntentPresent,
 		PruneReceiptWritten: round.PruneReceiptWritten,
+		HadReceipt:          round.HadReceipt,
 		Receipt:             archiveprune.ReceiptSlotAbsent,
 		CopiesPresent:       false,
 		RunPresent:          false,
 		Stuck:               false,
 		HadFailure:          hasFailures || round.HadFailure,
 	}
-	for id := range plannedRuns {
-		st, ok := runStates[id]
-		if !ok {
-			continue
-		}
+	for _, st := range runStates {
 		if st.CopiesPresent {
 			end.CopiesPresent = true
 		}
@@ -120,10 +109,10 @@ type removedCompactionReceipt struct {
 	bytes int64
 }
 
-func backupAndRemoveCompactionReceipt(root, id string, hadFailure bool) (st archiveprune.State, removed *removedCompactionReceipt, err error) {
+func backupAndRemoveCompactionReceipt(root, id string) (st archiveprune.State, removed *removedCompactionReceipt, err error) {
 	path := compactionReceiptPath(root, id)
 	data, exists, e := readReceiptFile(root, path)
-	st = archivePruneRunInitialState(exists, hadFailure)
+	st = archivePruneRunInitialState(exists)
 	if e != nil {
 		st, _ = stepArchivePrune(st, archiveprune.MarkStuckReplan{})
 		return st, nil, e
@@ -156,6 +145,49 @@ func backupAndRemoveCompactionReceipt(root, id string, hadFailure bool) (st arch
 		return st, &r, e
 	}
 	return nextRM, &r, nil
+}
+
+// replanPruneKeepingStuck recomputes the remaining prune plan after one or
+// more runs or batches become stuck mid-round, withdraws all dependent
+// batches/plans/taskPlans/exclusions, and restores primary compaction receipts
+// for any newly kept runs so no surviving run loses its control dependencies or
+// compaction receipt.
+func replanPruneKeepingStuck(root string, plan **prunePlan, report *PruneReport, stuckRuns, stuckBatches map[string]bool, removedReceipts map[string]removedCompactionReceipt, runStates map[string]archiveprune.State, failures *[]error) error {
+	if err := (*plan).runLocks.close(); err != nil {
+		return err
+	}
+	var replanned PruneReport
+	next, err := planPrune(root, &replanned, stuckRuns, stuckBatches)
+	if err != nil {
+		return err
+	}
+	for _, id := range sortedKeys(stuckRuns) {
+		if !archivePruneStuckReadAllowed(true, next.readRuns[id]) {
+			_ = next.runLocks.close()
+			return reviewError(id + ": unreadable run after mid-round replan")
+		}
+	}
+	*plan = next
+	report.Warnings = replanned.Warnings
+	restoreUnplannedCompactionReceipts(root, next, removedReceipts, runStates, failures)
+	return nil
+}
+
+func restoreUnplannedCompactionReceipts(root string, plan *prunePlan, removedReceipts map[string]removedCompactionReceipt, runStates map[string]archiveprune.State, failures *[]error) {
+	for _, id := range sortedKeys(removedReceipts) {
+		if plan.runs[id] {
+			continue
+		}
+		r := removedReceipts[id]
+		// The backup stays until the primary receipt is back, so a reader always finds one.
+		st, e := restoreKeptCompactionReceipt(root, id, runStates[id], r.data)
+		runStates[id] = st
+		if e != nil {
+			*failures = append(*failures, e)
+		} else {
+			delete(removedReceipts, id)
+		}
+	}
 }
 
 func restoreKeptCompactionReceipt(root, id string, st archiveprune.State, data []byte) (archiveprune.State, error) {
@@ -240,7 +272,7 @@ func settleCompactionBackupWithKernel(root, id string, kind fs.Kind) (gone bool,
 	dec := archivePruneSettleBackupDecision(true, kind, exists, exists, receiptPresent)
 	switch dec.BackupDecision {
 	case archivepruneguards.BackupActionRestoreAndRemoveBackup:
-		st := archiveprune.State{IntentPresent: true, PruneReceiptWritten: true, Receipt: archiveprune.ReceiptSlotBackupOnly, CopiesPresent: true, RunPresent: true}
+		st := archiveprune.State{IntentPresent: true, PruneReceiptWritten: true, HadReceipt: true, Receipt: archiveprune.ReceiptSlotBackupOnly, CopiesPresent: true, RunPresent: true}
 		next, allowed := stepArchivePrune(st, archiveprune.RestorePrimary{Ok: true})
 		if !allowed {
 			return false, reviewError(id + ": archive prune backup restore refused")
@@ -259,7 +291,7 @@ func settleCompactionBackupWithKernel(root, id string, kind fs.Kind) (gone bool,
 		}
 		return false, err
 	case archivepruneguards.BackupActionRemoveRedundantBackup:
-		st := archiveprune.State{IntentPresent: true, PruneReceiptWritten: true, Receipt: archiveprune.ReceiptSlotBoth, CopiesPresent: true, RunPresent: true}
+		st := archiveprune.State{IntentPresent: true, PruneReceiptWritten: true, HadReceipt: true, Receipt: archiveprune.ReceiptSlotBoth, CopiesPresent: true, RunPresent: true}
 		if _, rmAllowed := stepArchivePrune(st, archiveprune.RemoveBackupForKept{Ok: true}); !rmAllowed {
 			return false, reviewError(id + ": archive prune redundant backup removal refused")
 		}
@@ -269,7 +301,7 @@ func settleCompactionBackupWithKernel(root, id string, kind fs.Kind) (gone bool,
 		}
 		return false, err
 	case archivepruneguards.BackupActionRemoveOrphanBackup:
-		st := archiveprune.State{IntentPresent: true, PruneReceiptWritten: true, Receipt: archiveprune.ReceiptSlotBackupOnly, CopiesPresent: false, RunPresent: false}
+		st := archiveprune.State{IntentPresent: true, PruneReceiptWritten: true, HadReceipt: true, Receipt: archiveprune.ReceiptSlotBackupOnly, CopiesPresent: false, RunPresent: false}
 		if _, rmAllowed := stepArchivePrune(st, archiveprune.RemoveBackupAfterRun{Ok: true}); !rmAllowed {
 			return true, reviewError(id + ": archive prune orphan backup removal refused")
 		}
@@ -289,6 +321,17 @@ func pruneCopyRunID(path string) (string, bool) {
 	}
 	base := filepath.Base(path)
 	if !ValidReviewID(base) || base == "batches" {
+		return "", false
+	}
+	return base, true
+}
+
+func pruneCopyBatchID(path string) (string, bool) {
+	if filepath.Base(filepath.Dir(path)) != "batches" || filepath.Base(filepath.Dir(filepath.Dir(path))) != "reviews" {
+		return "", false
+	}
+	base := filepath.Base(path)
+	if !ValidReviewID(base) {
 		return "", false
 	}
 	return base, true

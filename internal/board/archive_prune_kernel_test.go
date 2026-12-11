@@ -56,6 +56,7 @@ func projectArchivePruneDisk(t *testing.T, root, taskID, runID string) archivepr
 	return archiveprune.State{
 		IntentPresent:       intentExists,
 		PruneReceiptWritten: pruneReceiptExists,
+		HadReceipt:          slot != archiveprune.ReceiptSlotAbsent,
 		Receipt:             slot,
 		CopiesPresent:       copiesExists,
 		RunPresent:          runExists,
@@ -167,6 +168,142 @@ func TestArchivePruneKernelRefinementAndInterruptConvergence(t *testing.T) {
 	if !sawRestore || !sawRemoveCopies || !sawRemoveRun || !sawRemoveBkpAfterRun || !sawClear {
 		t.Fatalf("missing recovery/completion kernel steps: restore=%v copies=%v run=%v bkpAfterRun=%v clear=%v",
 			sawRestore, sawRemoveCopies, sawRemoveRun, sawRemoveBkpAfterRun, sawClear)
+	}
+}
+
+func TestArchivePruneKernelUncompactedRunRefinementAndRestart(t *testing.T) {
+	f := &backupFixture{root: tempBoard(t)}
+	run := f.settledRun(t, "kernel-uncompacted")
+	f.archive(t)
+	taskID := f.cards[0]
+	stagePrunePendingIntent(t, f.root, taskID)
+
+	// Uncompacted run has no compaction receipt on disk.
+	before := projectArchivePruneDisk(t, f.root, taskID, run.RunID)
+	if !before.IntentPresent || before.PruneReceiptWritten || before.HadReceipt || before.Receipt != archiveprune.ReceiptSlotAbsent || !before.CopiesPresent || !before.RunPresent {
+		t.Fatalf("unexpected initial uncompacted projection: %+v", before)
+	}
+
+	// Cut right after writing prune receipts (before copies/run removal).
+	steps := recordArchivePruneSteps(t)
+	pruneInterrupt = func(step string) error {
+		if step == "compaction-receipts" {
+			return errors.New("simulated uncompacted interrupt")
+		}
+		return nil
+	}
+	t.Cleanup(func() { pruneInterrupt = nil })
+
+	_, err := PruneArchived(f.root)
+	if err == nil || !strings.Contains(err.Error(), "simulated uncompacted interrupt") {
+		t.Fatalf("expected simulated uncompacted interrupt, got %v", err)
+	}
+	mid := projectArchivePruneDisk(t, f.root, taskID, run.RunID)
+	if !mid.IntentPresent || !mid.PruneReceiptWritten || mid.HadReceipt || mid.Receipt != archiveprune.ReceiptSlotAbsent || !mid.CopiesPresent || !mid.RunPresent {
+		t.Fatalf("unexpected mid-crash uncompacted projection: %+v", mid)
+	}
+	var sawUncompactedWrite bool
+	for _, rec := range *steps {
+		if ev, ok := rec.event.(archiveprune.WritePruneReceipt); ok && !ev.TxPending && !ev.HasReceipt && rec.ok {
+			if !rec.after.HadReceipt && rec.after.Receipt == archiveprune.ReceiptSlotAbsent && rec.after.PruneReceiptWritten {
+				sawUncompactedWrite = true
+			}
+		}
+	}
+	if !sawUncompactedWrite {
+		t.Fatalf("expected reachable uncompacted WritePruneReceipt(false,false), steps=%+v", *steps)
+	}
+
+	// Restart converges cleanly with zero backup operations.
+	pruneInterrupt = nil
+	*steps = nil
+	report, err := PruneArchived(f.root)
+	if err != nil {
+		t.Fatalf("restart uncompacted PruneArchived failed: %v", err)
+	}
+	if !slices.Equal(report.Runs, []string{run.RunID}) {
+		t.Fatalf("pruned runs = %v, want [%s]", report.Runs, run.RunID)
+	}
+	after := projectArchivePruneDisk(t, f.root, taskID, run.RunID)
+	if !archiveprune.IsConverged(after, archivePruneParams) {
+		t.Fatalf("uncompacted post-restart projection did not converge: %+v", after)
+	}
+	for _, rec := range *steps {
+		switch rec.event.(type) {
+		case archiveprune.BackupReceipt, archiveprune.RemovePrimaryReceipt, archiveprune.RemoveBackupAfterRun:
+			if rec.ok {
+				t.Fatalf("uncompacted run unexpectedly accepted backup event %T", rec.event)
+			}
+		}
+	}
+}
+
+func TestArchivePruneKernelCopyFailurePreservesDependenciesAndRetries(t *testing.T) {
+	f := &backupFixture{root: tempBoard(t)}
+	run := f.compactedRun(t, "copy-fail-replan")
+	f.archive(t)
+	taskID := f.cards[0]
+	stagePrunePendingIntent(t, f.root, taskID)
+
+	// Inject a symlink inside the card's review copy directory so copy removal
+	// fails via requireRegularTree while the run directory itself stays intact.
+	cardPath := transactionSnapshot(t, f.root, taskID).Entry.Path
+	copyDir := filepath.Join(cardPath, "reviews", run.RunID)
+	target := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(target, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badLink := filepath.Join(copyDir, "bad-link")
+	if err := os.Symlink(target, badLink); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+
+	// Locate the run's parent plan ID before pruning.
+	var batch ReviewBatch
+	if err := readControlJSON(f.root, reviewPath(f.root, "batches", run.BatchID+".json"), &batch); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := PruneArchived(f.root)
+	if err == nil || !strings.Contains(err.Error(), badLink) {
+		t.Fatalf("expected copy-removal failure naming %s, got report=%+v err=%v", badLink, report, err)
+	}
+	if len(report.Runs) != 0 || len(report.Batches) != 0 || len(report.Plans) != 0 {
+		t.Fatalf("failed copy removal must withdraw run, batch, and plan from deletions: %+v", report)
+	}
+	// Surviving run MUST keep its control run, batch, closure, plan, primary
+	// compaction receipt, and pending prune intent (and no leftover backup).
+	mustKeep := []string{
+		reviewPath(f.root, "runs", run.RunID, "run.json"),
+		reviewPath(f.root, "batches", run.BatchID+".json"),
+		reviewPath(f.root, "closures", run.BatchID+".json"),
+		reviewPath(f.root, "plans", batch.PlanID+".json"),
+		compactionReceiptPath(f.root, run.RunID),
+		control(f.root, "groups", pruneControlGroup, pruneIntentName(taskID)),
+	}
+	for _, p := range mustKeep {
+		if !pathExists(p) {
+			t.Fatalf("copy-removal failure stranded surviving run by deleting %s", p)
+		}
+	}
+	if pathExists(compactionBackupPath(f.root, run.RunID)) {
+		t.Fatal("primary compaction receipt rollback left stale backup on disk")
+	}
+
+	// Remove the bad symlink: retry must prune run, batch, plan, copy, and clear intent cleanly!
+	if err := os.Remove(badLink); err != nil {
+		t.Fatal(err)
+	}
+	retryRep, retryErr := PruneArchived(f.root)
+	if retryErr != nil {
+		t.Fatalf("retry PruneArchived after fixing copy failure failed: %v", retryErr)
+	}
+	if !slices.Equal(retryRep.Runs, []string{run.RunID}) || !slices.Equal(retryRep.Batches, []string{run.BatchID}) || !slices.Equal(retryRep.Plans, []string{batch.PlanID}) {
+		t.Fatalf("retry did not prune withdrawn run/batch/plan: %+v", retryRep)
+	}
+	after := projectArchivePruneDisk(t, f.root, taskID, run.RunID)
+	if !archiveprune.IsConverged(after, archivePruneParams) {
+		t.Fatalf("retry did not converge on disk: %+v", after)
 	}
 }
 
@@ -335,12 +472,31 @@ func TestArchivePruneKernelReservedControlGroupExempt(t *testing.T) {
 }
 
 func TestArchivePruneKernelGuardNegativeControls(t *testing.T) {
-	t.Run("dropping ReservedPrefix guard in ArchivePruneGuards deletes reserved group", func(t *testing.T) {
-		// Verify directly against archivePruneGroupAllowed that bypassing the
-		// ReservedPrefix check inside ArchivePruneGuards flips eligibility.
-		if archivePruneGroupAllowed(ResidualControlGroup, true) {
-			t.Fatal("baseline kernel must refuse 00000000-residual-group")
+	t.Run("dropping ReservedPrefix guard in ArchivePruneGuards deletes reserved group via PruneArchived", func(t *testing.T) {
+		root := tempBoard(t)
+		id := pruneCard(t, root, "negctrl-res-grp", ResidualControlGroup)
+		relocateCards(t, root, "archived", id)
+		resDir := control(root, "groups", ResidualControlGroup)
+		if err := os.MkdirAll(resDir, 0o700); err != nil {
+			t.Fatal(err)
 		}
+		cp := map[string]any{"members": map[string]any{id: map[string]any{}}}
+		if err := writeJSON(root, filepath.Join(resDir, "checkpoint.json"), cp, true); err != nil {
+			t.Fatal(err)
+		}
+
+		// Baseline PruneArchived keeps 00000000-residual-group on disk.
+		repBase, err := PruneArchived(root)
+		if err != nil {
+			t.Fatalf("baseline PruneArchived: %v", err)
+		}
+		if slices.Contains(repBase.Groups, ResidualControlGroup) || !pathExists(resDir) {
+			t.Fatalf("baseline must keep %s on disk: report=%+v", ResidualControlGroup, repBase)
+		}
+
+		// Mutate ArchivePruneGuards.GroupControlGate to drop ReservedPrefix:
+		// because ArchivePruneGuards is the single production gate in planPrune,
+		// real PruneArchived now actually removes 00000000-residual-group from disk!
 		prev := archivePruneGuardsStepFunc
 		archivePruneGuardsStepFunc = func(s archivepruneguards.State, e archivepruneguards.Event, p archivepruneguards.Params) (archivepruneguards.State, bool) {
 			if ev, ok := e.(archivepruneguards.GroupControlGate); ok {
@@ -350,8 +506,14 @@ func TestArchivePruneKernelGuardNegativeControls(t *testing.T) {
 			return prev(s, e, p)
 		}
 		defer func() { archivePruneGuardsStepFunc = prev }()
-		if !archivePruneGroupAllowed(ResidualControlGroup, true) {
-			t.Fatal("negative control failed: dropping ReservedPrefix guard did not change production helper")
+
+		repMut, err := PruneArchived(root)
+		if err != nil {
+			t.Fatalf("mutated PruneArchived: %v", err)
+		}
+		if !slices.Contains(repMut.Groups, ResidualControlGroup) || pathExists(resDir) {
+			t.Fatalf("negative control failed: dropping ReservedPrefix guard did not delete %s via PruneArchived: report=%+v exists=%v",
+				ResidualControlGroup, repMut, pathExists(resDir))
 		}
 	})
 

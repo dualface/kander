@@ -26,14 +26,17 @@ var vectorEvents = []Event{
 	DropStaleRecord{LockHeld: true, DryRun: true},
 	PruneRegistration{LockHeld: true, DryRun: false, PruneOk: true},
 	PruneRegistration{LockHeld: true, DryRun: false, PruneOk: false},
+	ObservePinned{},
+	UnlockRegistration{},
 	UnregisterDryRunCheck{},
 	BranchMoved{},
+	ObserveBranchGone{},
+	ObserveIntentGone{},
 	DeleteBranch{LockHeld: true, DryRun: false},
 	DeleteBranch{LockHeld: false, DryRun: false},
 	RemoveIntent{LockHeld: true, DryRun: false},
 	RemoveRecord{LockHeld: true, DryRun: false},
 	PreflightResume{RecordValid: true, LockHeld: true, RepoOk: true},
-	PreflightResume{RecordValid: false, LockHeld: true, RepoOk: true},
 }
 
 func encodeParams(p Params) string {
@@ -60,10 +63,18 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("dropStaleRecord", "lockHeld", vectortest.Bool(ev.LockHeld), "dryRun", vectortest.Bool(ev.DryRun))
 	case PruneRegistration:
 		return vectortest.Event("pruneRegistration", "lockHeld", vectortest.Bool(ev.LockHeld), "dryRun", vectortest.Bool(ev.DryRun), "pruneOk", vectortest.Bool(ev.PruneOk))
+	case ObservePinned:
+		return vectortest.Event("observePinned")
+	case UnlockRegistration:
+		return vectortest.Event("unlockRegistration")
 	case UnregisterDryRunCheck:
 		return vectortest.Event("unregisterDryRunCheck")
 	case BranchMoved:
 		return vectortest.Event("branchMoved")
+	case ObserveBranchGone:
+		return vectortest.Event("observeBranchGone")
+	case ObserveIntentGone:
+		return vectortest.Event("observeIntentGone")
 	case DeleteBranch:
 		return vectortest.Event("deleteBranch", "lockHeld", vectortest.Bool(ev.LockHeld), "dryRun", vectortest.Bool(ev.DryRun))
 	case RemoveIntent:

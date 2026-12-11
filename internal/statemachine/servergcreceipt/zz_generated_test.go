@@ -37,21 +37,21 @@ var vectorEvents = []Event{
 	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindTaskOther, AgeLivenessDue: false, AgeRetentionDue: true, HttpOK: false, TargetState: TargetStatusTrash},
 	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindUnbound, AgeLivenessDue: true, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusArchived},
 	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindUnbound, AgeLivenessDue: true, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusGroupEnded},
-	StageIntent{ImportPend: false, TxPending: false, DryRun: false, Due: true},
-	StageIntent{ImportPend: true, TxPending: false, DryRun: false, Due: true},
-	StageIntent{ImportPend: false, TxPending: true, DryRun: false, Due: true},
-	StageIntent{ImportPend: false, TxPending: false, DryRun: true, Due: true},
-	StageIntent{ImportPend: false, TxPending: false, DryRun: false, Due: false},
+	StageIntent{ImportPend: false, TxPending: false, DryRun: false},
+	StageIntent{ImportPend: true, TxPending: false, DryRun: false},
+	StageIntent{ImportPend: false, TxPending: true, DryRun: false},
+	StageIntent{ImportPend: false, TxPending: false, DryRun: true},
 	RemoveInBatch{Ok: true},
 	RemoveInBatch{Ok: false},
 	SettleBatch{RewriteOk: true},
 	ExternalReplace{},
 	ExternalUnreadable{},
-	ResumeShardMember{ImportPend: false, TxPending: false, DryRun: false, Due: true, LockBusy: false, RemoveOk: true, RewriteOk: true},
-	ResumeShardMember{ImportPend: false, TxPending: false, DryRun: false, Due: false, LockBusy: false, RemoveOk: true, RewriteOk: true},
-	ResumeShardMember{ImportPend: false, TxPending: false, DryRun: false, Due: true, LockBusy: true, RemoveOk: true, RewriteOk: true},
-	ResumeShardMember{ImportPend: false, TxPending: false, DryRun: false, Due: false, LockBusy: false, RemoveOk: true, RewriteOk: false},
-	ResumeShardMember{ImportPend: false, TxPending: false, DryRun: true, Due: true, LockBusy: false, RemoveOk: true, RewriteOk: true},
+	RecoverReadable{},
+	ResumeShardMember{ImportPend: false, TxPending: false, DryRun: false, LockBusy: false, RemoveOk: true, RewriteOk: true},
+	ResumeShardMember{ImportPend: false, TxPending: false, DryRun: false, LockBusy: true, RemoveOk: true, RewriteOk: true},
+	ResumeShardMember{ImportPend: false, TxPending: false, DryRun: false, LockBusy: false, RemoveOk: true, RewriteOk: false},
+	ResumeShardMember{ImportPend: false, TxPending: false, DryRun: true, LockBusy: false, RemoveOk: true, RewriteOk: true},
+	ResumeShardMember{ImportPend: false, TxPending: false, DryRun: false, LockBusy: false, RemoveOk: false, RewriteOk: true},
 	DropInvalidIntentMember{ImportPend: false, TxPending: false, DryRun: false, RewriteOk: true},
 }
 
@@ -62,6 +62,7 @@ func encodeParams(p Params) string {
 func encodeState(s State) string {
 	return vectortest.Object(
 		"file", vectortest.Str(receiptFileStateNames[s.File]),
+		"lastDue", vectortest.Bool(s.LastDue),
 		"inIntent", vectortest.Bool(s.InIntent),
 		"decided", vectortest.Bool(s.Decided),
 		"settled", vectortest.Bool(s.Settled),
@@ -76,7 +77,7 @@ func encodeEvent(e Event) string {
 	case CheckDue:
 		return vectortest.Event("checkDue", "statusDone", vectortest.Bool(ev.StatusDone), "hasCreatedAt", vectortest.Bool(ev.HasCreatedAt), "opKind", vectortest.Str(receiptOpKindNames[ev.OpKind]), "ageLivenessDue", vectortest.Bool(ev.AgeLivenessDue), "ageRetentionDue", vectortest.Bool(ev.AgeRetentionDue), "httpOK", vectortest.Bool(ev.HttpOK), "targetState", vectortest.Str(targetStatusNames[ev.TargetState]))
 	case StageIntent:
-		return vectortest.Event("stageIntent", "importPend", vectortest.Bool(ev.ImportPend), "txPending", vectortest.Bool(ev.TxPending), "dryRun", vectortest.Bool(ev.DryRun), "due", vectortest.Bool(ev.Due))
+		return vectortest.Event("stageIntent", "importPend", vectortest.Bool(ev.ImportPend), "txPending", vectortest.Bool(ev.TxPending), "dryRun", vectortest.Bool(ev.DryRun))
 	case RemoveInBatch:
 		return vectortest.Event("removeInBatch", "ok", vectortest.Bool(ev.Ok))
 	case SettleBatch:
@@ -85,12 +86,22 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("externalReplace")
 	case ExternalUnreadable:
 		return vectortest.Event("externalUnreadable")
+	case RecoverReadable:
+		return vectortest.Event("recoverReadable")
 	case ResumeShardMember:
-		return vectortest.Event("resumeShardMember", "importPend", vectortest.Bool(ev.ImportPend), "txPending", vectortest.Bool(ev.TxPending), "dryRun", vectortest.Bool(ev.DryRun), "due", vectortest.Bool(ev.Due), "lockBusy", vectortest.Bool(ev.LockBusy), "removeOk", vectortest.Bool(ev.RemoveOk), "rewriteOk", vectortest.Bool(ev.RewriteOk))
+		return vectortest.Event("resumeShardMember", "importPend", vectortest.Bool(ev.ImportPend), "txPending", vectortest.Bool(ev.TxPending), "dryRun", vectortest.Bool(ev.DryRun), "lockBusy", vectortest.Bool(ev.LockBusy), "removeOk", vectortest.Bool(ev.RemoveOk), "rewriteOk", vectortest.Bool(ev.RewriteOk))
 	case DropInvalidIntentMember:
 		return vectortest.Event("dropInvalidIntentMember", "importPend", vectortest.Bool(ev.ImportPend), "txPending", vectortest.Bool(ev.TxPending), "dryRun", vectortest.Bool(ev.DryRun), "rewriteOk", vectortest.Bool(ev.RewriteOk))
 	}
 	return "null"
+}
+
+func encodeQueryIsDue(s State, p Params) string {
+	return vectortest.Bool(IsDue(s, p))
+}
+
+func encodeQueryCanDeleteReceipt(s State, p Params) string {
+	return vectortest.Bool(CanDeleteReceipt(s, p))
 }
 
 func encodeQueryHandsOffToScan(s State, p Params) string {
@@ -111,6 +122,8 @@ func encodeQueryIsConverged(s State, p Params) string {
 
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
+		"isDue", encodeQueryIsDue(s, p),
+		"canDeleteReceipt", encodeQueryCanDeleteReceipt(s, p),
 		"handsOffToScan", encodeQueryHandsOffToScan(s, p),
 		"canCountSettled", encodeQueryCanCountSettled(s, p),
 		"intentPreserved", encodeQueryIntentPreserved(s, p),

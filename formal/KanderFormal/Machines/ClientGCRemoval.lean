@@ -13,6 +13,10 @@ Preserves:
 - `DryRun` read-only admission of a `registered && prunable` worktree entry in
   `unregister` (`gc_removal.go:111`) while refusing `pinned` entries and
   performing zero writes.
+- Safe stall when Git reports a `pinned` (locked/non-prunable) registration:
+  `pruneRegistration` requires `reg = prunable` and refuses `pinned`, keeping
+  the branch, intent, and removal record intact until an external
+  `unlockRegistration` clears the pin (`pinned -> prunable`).
 - Refusing to delete a branch whose tip has moved (`branchMoved`) while still
   removing `worktree-intent` and `gc-removals` in order so resume converges.
 - Under `dir = gone`, strictly deleting `worktree-intent` before `gc-removals`.
@@ -42,7 +46,7 @@ def brIs (c : String) : Expr := eqE (f "branch") (brLit c)
 def branchSettledExpr : Expr := orE (brIs "gone") (brIs "moved")
 
 /-- Atomically write `gc-removals/<task>/g<gen>.json` before running
-`git worktree remove` (`internal/remote/gc_removal.go:48-58`). -/
+`git worktree remove` (`internal/remote/gc_removal.go`). -/
 def writeRecordEvent : EventDecl where
   name := "writeRecord"
   args := [boolArg "lockHeld", boolArg "dryRun"]
@@ -52,11 +56,10 @@ def writeRecordEvent : EventDecl where
         (andE (a "lockHeld") (notE (a "dryRun")))))
   assigns := [("recordPresent", .boolLit true)]
 
-/-- Remove the worktree directory (`git worktree remove`,
-`internal/remote/gc_removal.go:60-84`). `unregisteredNow = true` models a clean
-removal that also dropped Git's worktree registration; `false` models a crash
-or error after the directory vanished while Git still lists the entry as
-`prunable`. -/
+/-- Remove the worktree directory (`git worktree remove`).
+`unregisteredNow = true` models a clean removal that also dropped Git's worktree
+registration; `false` models a crash or error after the directory vanished while
+Git still lists the entry as `prunable`. -/
 def removeWorktreeDirEvent : EventDecl where
   name := "removeWorktreeDir"
   args := [boolArg "unregisteredNow", boolArg "lockHeld", boolArg "dryRun"]
@@ -68,9 +71,8 @@ def removeWorktreeDirEvent : EventDecl where
     ("reg", .ite (a "unregisteredNow") (regLit "unregistered") (regLit "prunable"))
   ]
 
-/-- Drop a stale `gc-removals` record when the worktree directory still exists
-(`removeWorktree` line 71-76 and `resumeRemoval` line 257-264), leaving the
-task branch and `worktree-intent` completely untouched. -/
+/-- Drop a stale `gc-removals` record when the worktree directory still exists,
+leaving the task branch and `worktree-intent` completely untouched. -/
 def dropStaleRecordEvent : EventDecl where
   name := "dropStaleRecord"
   args := [boolArg "lockHeld", boolArg "dryRun"]
@@ -79,25 +81,41 @@ def dropStaleRecordEvent : EventDecl where
       (andE (a "lockHeld") (notE (a "dryRun"))))
   assigns := [("recordPresent", .boolLit false)]
 
-/-- Run `git worktree prune` in a real run (`unregister`,
-`internal/remote/gc_removal.go:98-115`) when the worktree directory is gone but
-Git still registers the path. `pruneOk = true` clears the registration;
-`pruneOk = false` leaves the entry `pinned` (non-prunable/still registered). -/
+/-- Run `git worktree prune` in a real run when the worktree directory is gone
+and Git lists the entry as `prunable`. `pruneOk = true` clears the registration;
+`pruneOk = false` records that Git kept the registration (`pinned`). A `pinned`
+entry is refused until an external `unlockRegistration` makes it `prunable`. -/
 def pruneRegistrationEvent : EventDecl where
   name := "pruneRegistration"
   args := [boolArg "lockHeld", boolArg "dryRun", boolArg "pruneOk"]
   guard := andE (f "recordPresent")
     (andE (dirIs "gone")
-      (andE (orE (regIs "prunable") (regIs "pinned"))
+      (andE (regIs "prunable")
         (andE (a "lockHeld") (notE (a "dryRun")))))
   assigns := [
     ("reg", .ite (a "pruneOk") (regLit "unregistered") (regLit "pinned"))
   ]
 
+/-- External environment event: a `prunable` registration is observed as
+`pinned` (locked/non-prunable) by `git worktree list --porcelain -z`. -/
+def observePinnedEvent : EventDecl where
+  name := "observePinned"
+  args := []
+  guard := andE (f "recordPresent") (andE (dirIs "gone") (regIs "prunable"))
+  assigns := [("reg", regLit "pinned")]
+
+/-- External environment event: a pinned (locked/non-prunable) Git worktree
+registration becomes prunable again (e.g., `git worktree unlock` or resolving
+the prune failure) so a subsequent GC run can unregister it. -/
+def unlockRegistrationEvent : EventDecl where
+  name := "unlockRegistration"
+  args := []
+  guard := andE (f "recordPresent") (andE (dirIs "gone") (regIs "pinned"))
+  assigns := [("reg", regLit "prunable")]
+
 /-- Read-only `DryRun` admission check in `unregister`
-(`internal/remote/gc_removal.go:111`: `registered && (!DryRun || !prunable)`).
-Accepts `unregistered` and `prunable` without mutating state; refuses `pinned`
-entries and any state where the directory is still present. -/
+(`registered && (!DryRun || !prunable)`). Accepts `unregistered` and `prunable`
+without mutating state; refuses `pinned` entries and `dir = present`. -/
 def unregisterDryRunCheckEvent : EventDecl where
   name := "unregisterDryRunCheck"
   args := []
@@ -114,10 +132,33 @@ def branchMovedEvent : EventDecl where
   guard := andE (f "recordPresent") (brIs "matchesTip")
   assigns := [("branch", brLit "moved")]
 
-/-- Compare-and-swap delete `refs/heads/<branch>` via `git update-ref -d`
-(`finishRemoval`, `internal/remote/gc_removal.go:158-163`). Permitted only when
-the directory is gone, Git no longer registers the worktree, the branch still
-matches `record.Tip`, the execution lock is held, and `dryRun = false`. -/
+/-- Restart/external observation event: once the worktree directory is gone and
+Git registration is cleared, `for-each-ref` observes that the task branch ref
+was already deleted (e.g. by an interrupted run prior to restart). -/
+def observeBranchGoneEvent : EventDecl where
+  name := "observeBranchGone"
+  args := []
+  guard := andE (f "recordPresent")
+    (andE (dirIs "gone") (andE (regIs "unregistered") (brIs "matchesTip")))
+  assigns := [("branch", brLit "gone")]
+
+/-- Restart/external observation event: once the worktree directory is gone,
+Git registration is cleared, and the branch is settled, disk inspection
+observes that `worktree-intent` is already absent (e.g. removed before a crash
+between `removeIntent` and `removeRecord`). -/
+def observeIntentGoneEvent : EventDecl where
+  name := "observeIntentGone"
+  args := []
+  guard := andE (f "recordPresent")
+    (andE (dirIs "gone")
+      (andE (regIs "unregistered")
+        (andE branchSettledExpr (f "intentPresent"))))
+  assigns := [("intentPresent", .boolLit false)]
+
+/-- Compare-and-swap delete `refs/heads/<branch>` via `git update-ref -d`.
+Permitted only when the directory is gone, Git no longer registers the worktree,
+the branch still matches `record.Tip`, the execution lock is held, and
+`dryRun = false`. -/
 def deleteBranchEvent : EventDecl where
   name := "deleteBranch"
   args := [boolArg "lockHeld", boolArg "dryRun"]
@@ -128,9 +169,8 @@ def deleteBranchEvent : EventDecl where
           (andE (a "lockHeld") (notE (a "dryRun"))))))
   assigns := [("branch", brLit "gone")]
 
-/-- Delete `worktree-intents/<task>/g<gen>.json` (`finishRemoval`,
-`internal/remote/gc_removal.go:167-171`). Requires the directory gone, Git
-unregistered, the branch already deleted or safely preserved as moved, lock
+/-- Delete `worktree-intents/<task>/g<gen>.json`. Requires the directory gone,
+Git unregistered, the branch already deleted or safely preserved as moved, lock
 held, and `dryRun = false`. -/
 def removeIntentEvent : EventDecl where
   name := "removeIntent"
@@ -143,9 +183,8 @@ def removeIntentEvent : EventDecl where
             (andE (a "lockHeld") (notE (a "dryRun")))))))
   assigns := [("intentPresent", .boolLit false)]
 
-/-- Delete `gc-removals/<task>/g<gen>.json` LAST on the `dir = gone` path
-(`finishRemoval`, `internal/remote/gc_removal.go:172-176`), strictly after
-`worktree-intent` is already removed. -/
+/-- Delete `gc-removals/<task>/g<gen>.json` LAST on the `dir = gone` path,
+strictly after `worktree-intent` is already removed. -/
 def removeRecordEvent : EventDecl where
   name := "removeRecord"
   args := [boolArg "lockHeld", boolArg "dryRun"]
@@ -157,8 +196,7 @@ def removeRecordEvent : EventDecl where
             (andE (a "lockHeld") (notE (a "dryRun")))))))
   assigns := [("recordPresent", .boolLit false)]
 
-/-- Pure preflight gate for `resumeRemoval`
-(`internal/remote/gc_removal.go:230-268`): requires a valid `gc-removals`
+/-- Pure preflight gate for `resumeRemoval`: requires a valid `gc-removals`
 record, a held execution lock, and (when `dir = gone`) a reachable repository.
 Refuses damaged records, unheld locks, or missing repositories with zero writes. -/
 def preflightResumeEvent : EventDecl where
@@ -217,8 +255,12 @@ def clientGCRemovalMachine : Machine where
     removeWorktreeDirEvent,
     dropStaleRecordEvent,
     pruneRegistrationEvent,
+    observePinnedEvent,
+    unlockRegistrationEvent,
     unregisterDryRunCheckEvent,
     branchMovedEvent,
+    observeBranchGoneEvent,
+    observeIntentGoneEvent,
     deleteBranchEvent,
     removeIntentEvent,
     removeRecordEvent,

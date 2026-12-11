@@ -1,6 +1,8 @@
 package board
 
 import (
+	"strings"
+
 	"github.com/dualface/kander/v2/internal/statemachine/compactionguards"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewcompaction"
 )
@@ -56,6 +58,39 @@ func compactionValidateReceipt(schemaOk, runMatch, tasksSortedNonEmpty, tasksEqu
 		FilesValid:          filesValid,
 	})
 	return ok
+}
+
+// compactionBaseAndSuccessorOK reports whether st holds all six base
+// compaction conditions plus CondSuccessor. Predecessor closure propagation
+// and candidate admission in planCompaction read this directly from the kernel
+// state rather than a shadow Go map.
+func compactionBaseAndSuccessorOK(st reviewcompaction.State) bool {
+	return st.BaseEvaluated &&
+		st.CondRunFinal && st.CondPublished && st.CondBatchClosed &&
+		st.CondMembersFinal && st.CondGroupSettled && st.CondRetention &&
+		st.CondSuccessor
+}
+
+// projectCompactionDiskProgress projects persisted on-disk compaction progress
+// (receipt presence and remaining card-copy vs control targets) onto the
+// restarted kernel state, matching Lean's ReviewCompaction.restartRound across
+// all three crash cuts (receipts, copies, control).
+func projectCompactionDiskProgress(st reviewcompaction.State, receiptPresent bool, targets []compactionTarget) reviewcompaction.State {
+	if !receiptPresent {
+		return st
+	}
+	hasCopies, hasControl := false, false
+	for _, target := range targets {
+		if strings.HasPrefix(target.location, compactedCardPre) {
+			hasCopies = true
+		} else {
+			hasControl = true
+		}
+	}
+	st.ReceiptWritten = true
+	st.CopiesRemoved = !hasCopies
+	st.ControlRemoved = !hasCopies && !hasControl
+	return st
 }
 
 // CompactionSkippedProtectiveOnly reports whether conditions is a non-empty

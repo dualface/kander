@@ -58,25 +58,73 @@ func writeRemovalRecordFixture(t *testing.T, f *gcFixture, task string, w Execut
 	return path
 }
 
+func projectClientGCRemovalDisk(t *testing.T, f *gcFixture, task string, w ExecutionWorktree, recordedTip string) clientgcremoval.State {
+	t.Helper()
+	dirStatus := clientgcremoval.DirStatusGone
+	if exists(t, w.Path) {
+		dirStatus = clientgcremoval.DirStatusPresent
+	}
+	listing := gcGit(t, f.repo, "worktree", "list", "--porcelain", "-z")
+	registered, prunable := false, false
+	for line := range strings.SplitSeq(listing, "\x00") {
+		switch {
+		case strings.HasPrefix(line, "worktree "):
+			if registered {
+				break
+			}
+			registered = filepath.Clean(strings.TrimPrefix(line, "worktree ")) == filepath.Clean(w.Path)
+		case registered && (line == "prunable" || strings.HasPrefix(line, "prunable ")):
+			prunable = true
+		}
+	}
+	regStatus := clientGCRemovalRegStatus(registered, prunable)
+	if dirStatus == clientgcremoval.DirStatusPresent && registered {
+		regStatus = clientgcremoval.RegStatusRegistered
+	}
+	current := strings.TrimSpace(gcGit(t, f.repo, "for-each-ref", "--format=%(objectname)", "refs/heads/"+w.Branch))
+	var branchStatus clientgcremoval.BranchStatus
+	switch {
+	case current == "":
+		branchStatus = clientgcremoval.BranchStatusGone
+	case current != recordedTip:
+		branchStatus = clientgcremoval.BranchStatusMoved
+	default:
+		branchStatus = clientgcremoval.BranchStatusMatchesTip
+	}
+	intent := filepath.Join(f.root, "worktree-intents", task, "g1.json")
+	record := filepath.Join(f.root, "gc-removals", task, "g1.json")
+	return clientgcremoval.State{
+		Dir:           dirStatus,
+		Reg:           regStatus,
+		Branch:        branchStatus,
+		IntentPresent: exists(t, intent),
+		RecordPresent: exists(t, record),
+	}
+}
+
 func TestClientGCRemovalKernelRefinementFiveStepNormalPath(t *testing.T) {
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
 	w := f.worktree(gcTask, 1)
+	tip := gcGit(t, f.repo, "rev-parse", "refs/heads/"+w.Branch)
 	intent := filepath.Join(f.root, "worktree-intents", gcTask, "g1.json")
 	record := filepath.Join(f.root, "gc-removals", gcTask, "g1.json")
 
+	if got := projectClientGCRemovalDisk(t, f, gcTask, w, tip); got != clientgcremoval.Initial(clientGCRemovalParams) {
+		t.Fatalf("initial disk+Git projection %+v != Initial %+v", got, clientgcremoval.Initial(clientGCRemovalParams))
+	}
 	steps := recordClientGCSteps(t)
 	res := f.run(false)
 	if res.Incomplete() || exists(t, w.Path) || f.registered(w.Path) || f.branchExists(w.Branch) || exists(t, intent) || exists(t, record) {
 		t.Fatalf("normal 5-step removal did not converge: %+v", res)
 	}
-	// Verify every recorded step matches pure clientgcremoval.Step and hit all 5 transitions.
+	endProj := projectClientGCRemovalDisk(t, f, gcTask, w, tip)
+	if !clientgcremoval.IsConverged(endProj, clientGCRemovalParams) {
+		t.Fatalf("end disk+Git projection did not converge: %+v", endProj)
+	}
 	var sawWrite, sawDir, sawBranch, sawIntent, sawRecord bool
+	var lastAfter clientgcremoval.State
 	for _, rec := range *steps {
-		wantNext, wantOK := clientgcremoval.Step(rec.before, rec.event, clientGCRemovalParams)
-		if rec.after != wantNext || rec.ok != wantOK {
-			t.Fatalf("step %T diverged from kernel: got (%+v,%v) want (%+v,%v)", rec.event, rec.after, rec.ok, wantNext, wantOK)
-		}
 		switch rec.event.(type) {
 		case clientgcremoval.WriteRecord:
 			sawWrite = sawWrite || rec.ok
@@ -89,9 +137,15 @@ func TestClientGCRemovalKernelRefinementFiveStepNormalPath(t *testing.T) {
 		case clientgcremoval.RemoveRecord:
 			sawRecord = sawRecord || rec.ok
 		}
+		if rec.ok {
+			lastAfter = rec.after
+		}
 	}
 	if !sawWrite || !sawDir || !sawBranch || !sawIntent || !sawRecord {
 		t.Fatalf("missing 5-step events: write=%v dir=%v branch=%v intent=%v record=%v", sawWrite, sawDir, sawBranch, sawIntent, sawRecord)
+	}
+	if lastAfter != endProj {
+		t.Fatalf("final kernel state %+v != real disk+Git projection %+v", lastAfter, endProj)
 	}
 }
 
@@ -130,7 +184,16 @@ func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
 		record := writeRemovalRecordFixture(t, f, gcTask, w, tip)
 		intent := filepath.Join(f.root, "worktree-intents", gcTask, "g1.json")
 
+		wantPinned := clientgcremoval.State{
+			Dir: clientgcremoval.DirStatusGone, Reg: clientgcremoval.RegStatusPinned,
+			Branch: clientgcremoval.BranchStatusMatchesTip, IntentPresent: true, RecordPresent: true,
+		}
+		if got := projectClientGCRemovalDisk(t, f, gcTask, w, tip); got != wantPinned {
+			t.Fatalf("pinned cut projection = %+v, want %+v", got, wantPinned)
+		}
+		steps := recordClientGCSteps(t)
 		for _, dryRun := range []bool{true, false} {
+			*steps = nil
 			res := f.run(dryRun)
 			if !res.Incomplete() || !f.branchExists(w.Branch) || !exists(t, intent) || !exists(t, record) {
 				t.Fatalf("dryRun=%v: pinned worktree must keep branch, intent, and record: %+v", dryRun, res)
@@ -138,10 +201,23 @@ func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
 			if reason := keptReason(res.Worktrees, gcTask+"/g1"); !strings.HasPrefix(reason, config.Text("gc.client_still_registered", w.Path)) {
 				t.Fatalf("dryRun=%v: unexpected kept reason %q", dryRun, reason)
 			}
+			if got := projectClientGCRemovalDisk(t, f, gcTask, w, tip); got != wantPinned {
+				t.Fatalf("dryRun=%v: pinned projection changed unexpectedly to %+v", dryRun, got)
+			}
+			for _, rec := range *steps {
+				if _, isPrune := rec.event.(clientgcremoval.PruneRegistration); isPrune && rec.ok {
+					t.Fatalf("dryRun=%v: PruneRegistration must refuse pinned state, got %+v", dryRun, rec)
+				}
+			}
 		}
 
-		// Unlocking makes it prunable -> DryRun now allows read-only, real run prunes and converges!
+		// Unlocking (external unlockRegistration) makes it prunable -> DryRun allows read-only, real run prunes and converges!
 		gcGit(t, f.repo, "worktree", "unlock", w.Path)
+		wantPrunable := wantPinned
+		wantPrunable.Reg = clientgcremoval.RegStatusPrunable
+		if got := projectClientGCRemovalDisk(t, f, gcTask, w, tip); got != wantPrunable {
+			t.Fatalf("post-unlock projection = %+v, want %+v", got, wantPrunable)
+		}
 		dry := f.run(true)
 		if dry.Incomplete() || !f.registered(w.Path) || !exists(t, record) || dry.Branches.Count != 1 {
 			t.Fatalf("unlocked prunable dry run failed: %+v", dry)
@@ -149,6 +225,9 @@ func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
 		real := f.run(false)
 		if real.Incomplete() || f.registered(w.Path) || f.branchExists(w.Branch) || exists(t, intent) || exists(t, record) {
 			t.Fatalf("unlocked prunable real run did not converge: %+v", real)
+		}
+		if got := projectClientGCRemovalDisk(t, f, gcTask, w, tip); !clientgcremoval.IsConverged(got, clientGCRemovalParams) {
+			t.Fatalf("post-unlock converged projection = %+v", got)
 		}
 	})
 
@@ -174,7 +253,7 @@ func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
 		}
 	})
 
-	t.Run("cut 4 branch already deleted settles intent then record", func(t *testing.T) {
+	t.Run("cut 4 branch already deleted settles intent then record via ObserveBranchGone", func(t *testing.T) {
 		f := newGCFixture(t)
 		f.card(gcTask, "done")
 		w := f.worktree(gcTask, 1)
@@ -184,13 +263,33 @@ func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
 		record := writeRemovalRecordFixture(t, f, gcTask, w, tip)
 		intent := filepath.Join(f.root, "worktree-intents", gcTask, "g1.json")
 
+		wantCut4 := clientgcremoval.State{
+			Dir: clientgcremoval.DirStatusGone, Reg: clientgcremoval.RegStatusUnregistered,
+			Branch: clientgcremoval.BranchStatusGone, IntentPresent: true, RecordPresent: true,
+		}
+		if got := projectClientGCRemovalDisk(t, f, gcTask, w, tip); got != wantCut4 {
+			t.Fatalf("cut 4 disk+Git projection = %+v, want %+v", got, wantCut4)
+		}
+		steps := recordClientGCSteps(t)
 		res := f.run(false)
 		if res.Incomplete() || exists(t, intent) || exists(t, record) {
 			t.Fatalf("cut 4 did not converge: %+v", res)
 		}
+		var sawObsBranch bool
+		for _, rec := range *steps {
+			if _, ok := rec.event.(clientgcremoval.ObserveBranchGone); ok && rec.ok {
+				sawObsBranch = true
+			}
+		}
+		if !sawObsBranch {
+			t.Fatalf("cut 4 must project missing branch via ObserveBranchGone, steps=%+v", *steps)
+		}
+		if got := projectClientGCRemovalDisk(t, f, gcTask, w, tip); !clientgcremoval.IsConverged(got, clientGCRemovalParams) {
+			t.Fatalf("cut 4 final projection did not converge: %+v", got)
+		}
 	})
 
-	t.Run("cut 5 intent already removed settles record directly", func(t *testing.T) {
+	t.Run("cut 5 intent already removed settles record directly via ObserveIntentGone", func(t *testing.T) {
 		f := newGCFixture(t)
 		f.card(gcTask, "done")
 		w := f.worktree(gcTask, 1)
@@ -203,9 +302,32 @@ func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		wantCut5 := clientgcremoval.State{
+			Dir: clientgcremoval.DirStatusGone, Reg: clientgcremoval.RegStatusUnregistered,
+			Branch: clientgcremoval.BranchStatusGone, IntentPresent: false, RecordPresent: true,
+		}
+		if got := projectClientGCRemovalDisk(t, f, gcTask, w, tip); got != wantCut5 {
+			t.Fatalf("cut 5 disk+Git projection = %+v, want %+v", got, wantCut5)
+		}
+		steps := recordClientGCSteps(t)
 		res := f.run(false)
 		if res.Incomplete() || exists(t, record) {
 			t.Fatalf("cut 5 did not settle remaining record: %+v", res)
+		}
+		var sawObsBranch, sawObsIntent bool
+		for _, rec := range *steps {
+			switch rec.event.(type) {
+			case clientgcremoval.ObserveBranchGone:
+				sawObsBranch = sawObsBranch || rec.ok
+			case clientgcremoval.ObserveIntentGone:
+				sawObsIntent = sawObsIntent || rec.ok
+			}
+		}
+		if !sawObsBranch || !sawObsIntent {
+			t.Fatalf("cut 5 must project via ObserveBranchGone and ObserveIntentGone: branch=%v intent=%v", sawObsBranch, sawObsIntent)
+		}
+		if got := projectClientGCRemovalDisk(t, f, gcTask, w, tip); !clientgcremoval.IsConverged(got, clientGCRemovalParams) {
+			t.Fatalf("cut 5 final projection did not converge: %+v", got)
 		}
 	})
 
@@ -366,6 +488,45 @@ func TestClientGCRemovalKernelGuardNegativeControls(t *testing.T) {
 		_ = f.run(false)
 		if !exists(t, record) {
 			t.Fatal("negative control failed: mutating PreflightResume did not block stale record drop")
+		}
+	})
+
+	t.Run("mutating PruneRegistration to accept pinned invokes git worktree prune on locked entry", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("shell git wrapper test requires POSIX sh")
+		}
+		f := newGCFixture(t)
+		f.card(gcTask, "done")
+		w := f.worktree(gcTask, 1)
+		tip := gcGit(t, f.repo, "rev-parse", "refs/heads/"+w.Branch)
+		gcGit(t, f.repo, "worktree", "lock", "--reason", "neg-pinned", w.Path)
+		if err := os.RemoveAll(w.Path); err != nil {
+			t.Fatal(err)
+		}
+		writeRemovalRecordFixture(t, f, gcTask, w, tip)
+
+		prunes := filepath.Join(t.TempDir(), "prunes.log")
+		wrapGit(t, `case "$*" in *"worktree prune"*) echo prune >> '`+prunes+`';; esac
+exec "$real" "$@"
+`)
+		// Baseline refuses PruneRegistration on pinned without invoking git worktree prune.
+		_ = f.run(false)
+		if exists(t, prunes) {
+			t.Fatal("baseline must not invoke git worktree prune on a pinned worktree")
+		}
+		// Mutate PruneRegistration to allow pinned -> git worktree prune is actually called!
+		prev := clientGCRemovalStepFunc
+		clientGCRemovalStepFunc = func(s clientgcremoval.State, e clientgcremoval.Event, p clientgcremoval.Params) (clientgcremoval.State, bool) {
+			if _, ok := e.(clientgcremoval.PruneRegistration); ok && s.Reg == clientgcremoval.RegStatusPinned {
+				return s, true
+			}
+			return prev(s, e, p)
+		}
+		defer func() { clientGCRemovalStepFunc = prev }()
+
+		_ = f.run(false)
+		if !exists(t, prunes) {
+			t.Fatal("negative control failed: mutating PruneRegistration on pinned did not invoke git worktree prune")
 		}
 	})
 }

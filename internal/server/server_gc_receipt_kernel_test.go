@@ -303,6 +303,50 @@ func TestServerGCReceiptKernelShardRecoveryHandoffAndLockBusy(t *testing.T) {
 		}
 	})
 
+	t.Run("unreadable staged receipt stays in intent until readable again then converges", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("requires non-root Unix file permissions")
+		}
+		f := newGCFixture(t)
+		f.project("demo")
+		stubCompaction(t, noCompaction)
+		p := gcProject(t, f, "demo")
+		name := writeReceipt(t, f.s, "demo", receipt{Key: "unreadable-rec", Operation: "observation:20261101-a-task", Digest: "d", Status: receiptDone, CreatedAt: f.clock.now().UTC().Add(-48 * time.Hour)})
+		member := intentMember(t, p.root, name, "1h")
+		if err := writeReceiptIntent(p.root, receiptIntent{Schema: 1, Receipts: []receiptIntentMember{member}}); err != nil {
+			t.Fatal(err)
+		}
+		recPath := receiptNamePath(p.root, name)
+		if err := os.Chmod(recPath, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(recPath, 0o600) })
+
+		// While unreadable: receipt stays on disk and remains in gc-receipts.json.
+		repBlocked, err := f.gc(api.ServerGCRequest{Project: "demo", OlderThan: "1h", LogKeep: 1 << 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if repBlocked.Projects[0].Receipts.Files != 0 || !fileExists(recPath) {
+			t.Fatalf("unreadable receipt must not be deleted: %+v", repBlocked.Projects[0])
+		}
+		if intent, found := readIntent(t, p.root); !found || len(intent.Receipts) != 1 || intent.Receipts[0] != member {
+			t.Fatalf("unreadable receipt must remain in gc-receipts.json: found=%v intent=%+v", found, intent)
+		}
+
+		// Restore readability (recoverReadable): next GC deletes receipt and clears intent!
+		if err := os.Chmod(recPath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		repDone, err := f.gc(api.ServerGCRequest{Project: "demo", OlderThan: "1h", LogKeep: 1 << 20})
+		if err != nil || repDone.Incomplete() || repDone.Projects[0].Receipts.Files != 1 || fileExists(recPath) {
+			t.Fatalf("recovery after readability restored failed: rep=%+v err=%v", repDone, err)
+		}
+		if _, found := readIntent(t, p.root); found {
+			t.Fatal("intent must be removed after readability recovery converges")
+		}
+	})
+
 	t.Run("DryRun writes neither intent nor deletes receipts", func(t *testing.T) {
 		f := newGCFixture(t)
 		f.project("demo")
@@ -378,12 +422,16 @@ func boardLockBusyErr(t *testing.T, boardRoot string) error {
 }
 
 func TestServerGCReceiptKernelGuardNegativeControls(t *testing.T) {
-	t.Run("mutating StageIntent DryRun guard causes DryRun to write gc-receipts.json", func(t *testing.T) {
+	t.Run("mutating StageIntent DryRun guard causes DryRun to write gc-receipts.json on disk", func(t *testing.T) {
 		f := newGCFixture(t)
 		f.project("demo")
 		stubCompaction(t, noCompaction)
 		p := gcProject(t, f, "demo")
-		writeReceipt(t, f.s, "demo", receipt{Key: "neg-dry", Operation: "observation:20261101-a-task", Digest: "d", Status: receiptDone, CreatedAt: f.clock.now().UTC().Add(-48 * time.Hour)})
+		name := writeReceipt(t, f.s, "demo", receipt{Key: "neg-dry", Operation: "observation:20261101-a-task", Digest: "d", Status: receiptDone, CreatedAt: f.clock.now().UTC().Add(-48 * time.Hour)})
+
+		prevRemove := receiptRemoveStep
+		t.Cleanup(func() { receiptRemoveStep = prevRemove })
+		receiptRemoveStep = func(string) error { return os.ErrPermission }
 
 		prev := serverGCReceiptStepFunc
 		serverGCReceiptStepFunc = func(s servergcreceipt.State, e servergcreceipt.Event, pr servergcreceipt.Params) (servergcreceipt.State, bool) {
@@ -395,22 +443,148 @@ func TestServerGCReceiptKernelGuardNegativeControls(t *testing.T) {
 		}
 		defer func() { serverGCReceiptStepFunc = prev }()
 
-		// Also keep settleReceiptIntent from removing it by injecting removal failure on dry-run?
-		// Better: verify writeReceiptIntent was called by intercepting SettleBatch or observing receipt removal error.
-		var sawBatchStep bool
-		prev2 := serverGCReceiptStepFunc
-		serverGCReceiptStepFunc = func(s servergcreceipt.State, e servergcreceipt.Event, pr servergcreceipt.Params) (servergcreceipt.State, bool) {
-			if _, ok := e.(servergcreceipt.SettleBatch); ok {
-				sawBatchStep = true
-			}
-			return prev2(s, e, pr)
-		}
 		_, err := f.gc(api.ServerGCRequest{Project: "demo", DryRun: true, OlderThan: "1h", LogKeep: 1 << 20})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !sawBatchStep {
-			t.Fatalf("negative control failed: mutating StageIntent DryRun guard did not enter real write/settle path for %s", p.root)
+		// Verify real disk effect: gc-receipts.json was actually written during DryRun!
+		intent, found := readIntent(t, p.root)
+		if !found || len(intent.Receipts) != 1 || intent.Receipts[0].Name != name {
+			t.Fatalf("negative control failed: mutating StageIntent DryRun guard did not write gc-receipts.json on disk: found=%v intent=%+v", found, intent)
+		}
+	})
+
+	t.Run("refusing StageIntent on non-DryRun writes no intent and unlinks no receipt", func(t *testing.T) {
+		f := newGCFixture(t)
+		f.project("demo")
+		stubCompaction(t, noCompaction)
+		p := gcProject(t, f, "demo")
+		name := writeReceipt(t, f.s, "demo", receipt{Key: "neg-stage-refuse", Operation: "observation:20261101-a-task", Digest: "d", Status: receiptDone, CreatedAt: f.clock.now().UTC().Add(-48 * time.Hour)})
+
+		prev := serverGCReceiptStepFunc
+		serverGCReceiptStepFunc = func(s servergcreceipt.State, e servergcreceipt.Event, pr servergcreceipt.Params) (servergcreceipt.State, bool) {
+			if _, ok := e.(servergcreceipt.StageIntent); ok {
+				return s, false
+			}
+			return prev(s, e, pr)
+		}
+		defer func() { serverGCReceiptStepFunc = prev }()
+
+		rep, err := f.gc(api.ServerGCRequest{Project: "demo", DryRun: false, OlderThan: "1h", LogKeep: 1 << 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(receiptErrors(rep.Projects[0])) == 0 || rep.Projects[0].Receipts.Files != 0 {
+			t.Fatalf("refused StageIntent must report error and delete nothing: %+v", rep.Projects[0])
+		}
+		if _, found := readIntent(t, p.root); found {
+			t.Fatal("refused StageIntent must NOT write gc-receipts.json")
+		}
+		if !fileExists(receiptNamePath(p.root, name)) {
+			t.Fatal("refused StageIntent must NOT unlink receipt file on disk")
+		}
+	})
+
+	t.Run("refusing RemoveInBatch keeps receipt intact on disk and in intent", func(t *testing.T) {
+		f := newGCFixture(t)
+		f.project("demo")
+		stubCompaction(t, noCompaction)
+		p := gcProject(t, f, "demo")
+		name := writeReceipt(t, f.s, "demo", receipt{Key: "neg-batch-auth", Operation: "observation:20261101-a-task", Digest: "d", Status: receiptDone, CreatedAt: f.clock.now().UTC().Add(-48 * time.Hour)})
+
+		prev := serverGCReceiptStepFunc
+		serverGCReceiptStepFunc = func(s servergcreceipt.State, e servergcreceipt.Event, pr servergcreceipt.Params) (servergcreceipt.State, bool) {
+			if _, ok := e.(servergcreceipt.RemoveInBatch); ok {
+				return s, false
+			}
+			return prev(s, e, pr)
+		}
+		defer func() { serverGCReceiptStepFunc = prev }()
+
+		rep, err := f.gc(api.ServerGCRequest{Project: "demo", DryRun: false, OlderThan: "1h", LogKeep: 1 << 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Projects[0].Receipts.Files != 0 || !fileExists(receiptNamePath(p.root, name)) {
+			t.Fatalf("refused RemoveInBatch must not unlink receipt on disk: %+v", rep.Projects[0])
+		}
+		intent, found := readIntent(t, p.root)
+		if !found || len(intent.Receipts) != 1 || intent.Receipts[0].Name != name {
+			t.Fatalf("refused RemoveInBatch must keep member in gc-receipts.json: found=%v intent=%+v", found, intent)
+		}
+	})
+
+	t.Run("refusing ResumeShardMember keeps staged receipt intact on disk", func(t *testing.T) {
+		f := newGCFixture(t)
+		f.project("demo")
+		stubCompaction(t, noCompaction)
+		p := gcProject(t, f, "demo")
+		name := writeReceipt(t, f.s, "demo", receipt{Key: "neg-shard-auth", Operation: "observation:20261101-a-task", Digest: "d", Status: receiptDone, CreatedAt: f.clock.now().UTC().Add(-48 * time.Hour)})
+		member := intentMember(t, p.root, name, "1h")
+		if err := writeReceiptIntent(p.root, receiptIntent{Schema: 1, Receipts: []receiptIntentMember{member}}); err != nil {
+			t.Fatal(err)
+		}
+
+		prev := serverGCReceiptStepFunc
+		serverGCReceiptStepFunc = func(s servergcreceipt.State, e servergcreceipt.Event, pr servergcreceipt.Params) (servergcreceipt.State, bool) {
+			if _, ok := e.(servergcreceipt.ResumeShardMember); ok {
+				return s, false
+			}
+			return prev(s, e, pr)
+		}
+		defer func() { serverGCReceiptStepFunc = prev }()
+
+		rep, err := f.gc(api.ServerGCRequest{Project: "demo", DryRun: false, OlderThan: "1h", LogKeep: 1 << 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Projects[0].Receipts.Files != 0 || !fileExists(receiptNamePath(p.root, name)) {
+			t.Fatalf("refused ResumeShardMember must not unlink staged receipt: %+v", rep.Projects[0])
+		}
+		intent, found := readIntent(t, p.root)
+		if !found || len(intent.Receipts) != 1 || intent.Receipts[0].Name != name {
+			t.Fatalf("refused ResumeShardMember must preserve intent member: found=%v intent=%+v", found, intent)
+		}
+	})
+
+	t.Run("clearing StoppedBusy on LockBusy breaks shard suffix preservation", func(t *testing.T) {
+		f := newGCFixture(t)
+		a := f.project("demo")
+		stubCompaction(t, noCompaction)
+		p := gcProject(t, f, "demo")
+		card := gcArchivedCard(t, a, "neg-busy-sfx", "")
+		n0 := writeReceipt(t, f.s, "demo", receipt{Key: "nb0", Operation: "observation:20261101-a-task", Digest: "d", Status: receiptDone, CreatedAt: f.clock.now().UTC().Add(-48 * time.Hour)})
+		n1 := writeReceipt(t, f.s, "demo", receipt{Key: "nb1", Operation: "move:" + card, Digest: "d", Status: receiptDone, HTTP: 200, CreatedAt: f.clock.now().UTC().Add(-48 * time.Hour)})
+		n2 := writeReceipt(t, f.s, "demo", receipt{Key: "nb2", Operation: "observation:20261101-a-task", Digest: "d", Status: receiptDone, CreatedAt: f.clock.now().UTC().Add(-48 * time.Hour)})
+		m0 := intentMember(t, p.root, n0, "1h")
+		m1 := intentMember(t, p.root, n1, "1h")
+		m2 := intentMember(t, p.root, n2, "1h")
+		if err := writeReceiptIntent(p.root, receiptIntent{Schema: 1, Receipts: []receiptIntentMember{m0, m1, m2}}); err != nil {
+			t.Fatal(err)
+		}
+
+		prevScan := gcScan
+		t.Cleanup(func() { gcScan = prevScan })
+		gcScan = func(string) (board.Board, error) {
+			return board.Board{}, boardLockBusyErr(t, p.board)
+		}
+		prev := serverGCReceiptStepFunc
+		serverGCReceiptStepFunc = func(s servergcreceipt.State, e servergcreceipt.Event, pr servergcreceipt.Params) (servergcreceipt.State, bool) {
+			next, ok := prev(s, e, pr)
+			if ev, isRes := e.(servergcreceipt.ResumeShardMember); isRes && ev.LockBusy {
+				next.StoppedBusy = false
+			}
+			return next, ok
+		}
+		defer func() { serverGCReceiptStepFunc = prev }()
+
+		_, err := f.gc(api.ServerGCRequest{Project: "demo", OlderThan: "1h", LogKeep: 1 << 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Without StoppedBusy, the shard did NOT stop at m1 and deleted suffix member n2!
+		if fileExists(receiptNamePath(p.root, n2)) {
+			t.Fatal("negative control failed: clearing StoppedBusy did not continue into shard suffix")
 		}
 	})
 
@@ -440,7 +614,7 @@ func TestServerGCReceiptKernelGuardNegativeControls(t *testing.T) {
 		}
 	})
 
-	t.Run("mutating ResumeShardMember Decided on !due blocks scan handoff", func(t *testing.T) {
+	t.Run("mutating ResumeShardMember Decided on !lastDue blocks scan handoff", func(t *testing.T) {
 		f := newGCFixture(t)
 		a := f.project("demo")
 		stubCompaction(t, noCompaction)
@@ -455,7 +629,7 @@ func TestServerGCReceiptKernelGuardNegativeControls(t *testing.T) {
 		prev := serverGCReceiptStepFunc
 		serverGCReceiptStepFunc = func(s servergcreceipt.State, e servergcreceipt.Event, pr servergcreceipt.Params) (servergcreceipt.State, bool) {
 			next, ok := prev(s, e, pr)
-			if ev, isRes := e.(servergcreceipt.ResumeShardMember); isRes && !ev.Due && !ev.LockBusy {
+			if ev, isRes := e.(servergcreceipt.ResumeShardMember); isRes && !s.LastDue && !ev.LockBusy {
 				next.Decided = true
 			}
 			return next, ok

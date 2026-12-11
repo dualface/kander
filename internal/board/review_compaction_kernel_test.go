@@ -125,15 +125,43 @@ func TestReviewCompactionKernelRefinementAndThreeCutConvergence(t *testing.T) {
 					t.Fatalf("cut control: receipt=%v copiesRem=%v ctrlRem=%v", receipt, copiesRem, ctrlRem)
 				}
 			}
-			for _, rec := range *steps {
-				wantNext, wantOK := reviewcompaction.Step(rec.before, rec.event, reviewCompactionParams)
-				if rec.after != wantNext || rec.ok != wantOK {
-					t.Fatalf("step %T diverged from kernel: got (%+v,%v) want (%+v,%v)", rec.event, rec.after, rec.ok, wantNext, wantOK)
+			// Verify recorded pre-cut kernel state matches the on-disk cut projection.
+			var lastWrite, lastCopies, lastControl *reviewCompactionStepRecord
+			for i := range *steps {
+				rec := &(*steps)[i]
+				switch rec.event.(type) {
+				case reviewcompaction.WriteReceipt:
+					if rec.ok {
+						lastWrite = rec
+					}
+				case reviewcompaction.RemoveCopies:
+					if rec.ok {
+						lastCopies = rec
+					}
+				case reviewcompaction.RemoveControl:
+					if rec.ok {
+						lastControl = rec
+					}
+				}
+			}
+			switch cut {
+			case "receipts":
+				if lastWrite == nil || !lastWrite.after.ReceiptWritten || lastWrite.after.CopiesRemoved || lastWrite.after.ControlRemoved || lastCopies != nil || lastControl != nil {
+					t.Fatalf("cut receipts kernel state mismatch: write=%+v copies=%+v ctrl=%+v", lastWrite, lastCopies, lastControl)
+				}
+			case "copies":
+				if lastCopies == nil || !lastCopies.after.ReceiptWritten || !lastCopies.after.CopiesRemoved || lastCopies.after.ControlRemoved || lastControl != nil {
+					t.Fatalf("cut copies kernel state mismatch: copies=%+v ctrl=%+v", lastCopies, lastControl)
+				}
+			case "control":
+				if lastControl == nil || !reviewcompaction.IsCompactedDone(lastControl.after, reviewCompactionParams) {
+					t.Fatalf("cut control kernel state mismatch: ctrl=%+v", lastControl)
 				}
 			}
 
-			// Restart converges cleanly.
+			// Restart projects persisted disk progress (matching Lean restartRound) and converges cleanly.
 			compactionInterrupt = nil
+			*steps = nil
 			rep := compact(t, root, false)
 			if rep.Err != nil {
 				t.Fatalf("restart compaction failed: %v", rep.Err)
@@ -141,6 +169,45 @@ func TestReviewCompactionKernelRefinementAndThreeCutConvergence(t *testing.T) {
 			receipt, copiesRem, ctrlRem = projectCompactionDisk(t, root, id, run.RunID)
 			if !receipt || copiesRem || ctrlRem {
 				t.Fatalf("post-restart did not converge: receipt=%v copiesRem=%v ctrlRem=%v", receipt, copiesRem, ctrlRem)
+			}
+			var restartCheck *reviewCompactionStepRecord
+			var restartCopiesOK, restartCopiesRefused, restartControlOK bool
+			for i := range *steps {
+				rec := &(*steps)[i]
+				switch rec.event.(type) {
+				case reviewcompaction.CheckLockAndTargets:
+					restartCheck = rec
+				case reviewcompaction.RemoveCopies:
+					if rec.ok {
+						restartCopiesOK = true
+					} else {
+						restartCopiesRefused = true
+					}
+				case reviewcompaction.RemoveControl:
+					if rec.ok {
+						restartControlOK = true
+					}
+				}
+			}
+			switch cut {
+			case "receipts":
+				if restartCheck == nil || !restartCheck.before.ReceiptWritten || restartCheck.before.CopiesRemoved || restartCheck.before.ControlRemoved {
+					t.Fatalf("restart after receipts must project (ReceiptWritten=true, CopiesRemoved=false, ControlRemoved=false), got %+v", restartCheck)
+				}
+				if !restartCopiesOK || !restartControlOK {
+					t.Fatalf("restart after receipts must execute RemoveCopies and RemoveControl: copies=%v ctrl=%v", restartCopiesOK, restartControlOK)
+				}
+			case "copies":
+				if restartCheck == nil || !restartCheck.before.ReceiptWritten || !restartCheck.before.CopiesRemoved || restartCheck.before.ControlRemoved {
+					t.Fatalf("restart after copies must project (ReceiptWritten=true, CopiesRemoved=true, ControlRemoved=false), got %+v", restartCheck)
+				}
+				if restartCopiesOK || !restartCopiesRefused || !restartControlOK {
+					t.Fatalf("restart after copies must skip RemoveCopies and execute RemoveControl: copiesOK=%v copiesRefused=%v ctrlOK=%v", restartCopiesOK, restartCopiesRefused, restartControlOK)
+				}
+			case "control":
+				if restartCheck != nil || restartCopiesOK || restartControlOK {
+					t.Fatalf("restart after control must recognize IsCompactedDone with zero further actions: check=%+v copies=%v ctrl=%v", restartCheck, restartCopiesOK, restartControlOK)
+				}
 			}
 			requireNoReviewProblems(t, root, id)
 		})
@@ -286,6 +353,80 @@ func TestReviewCompactionKernelGuardNegativeControls(t *testing.T) {
 		_, err := CompactReviewRuns(context.Background(), root, CompactionOptions{OlderThan: 0, DryRun: true})
 		if err != nil {
 			t.Fatalf("negative control failed: mutating CompactionPreflight did not bypass OlderThan<=0 check: %v", err)
+		}
+	})
+
+	t.Run("mutating CompactionPreflight TxPending guard bypasses pending transaction block", func(t *testing.T) {
+		root, _, run := compactionBoard(t, "rc-neg-txpend")
+		if err := os.MkdirAll(control(root, "operations"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		op := OperationRecord{Schema: 1, ID: "op-prepared-neg", Phase: "prepared"}
+		if err := writeJSON(root, control(root, "operations", op.ID+".json"), op, true); err != nil {
+			t.Fatal(err)
+		}
+		// Baseline refuses with board.transaction_pending and writes no compaction receipt.
+		_, errBase := CompactReviewRuns(context.Background(), root, CompactionOptions{
+			OlderThan: 7 * 24 * time.Hour,
+			Now:       time.Now().Add(8 * 24 * time.Hour),
+		})
+		requireBoardCode(t, errBase, "board.transaction_pending")
+		if pathExists(compactionReceiptPath(root, run.RunID)) {
+			t.Fatal("baseline must not write receipt while txPending")
+		}
+
+		// Mutate CompactionPreflight to accept TxPending=true: compaction proceeds and writes receipt!
+		prev := compactionGuardsStepFunc
+		compactionGuardsStepFunc = func(s compactionguards.State, e compactionguards.Event, p compactionguards.Params) (compactionguards.State, bool) {
+			if ev, ok := e.(compactionguards.CompactionPreflight); ok {
+				ev.TxPending = false
+				return prev(s, ev, p)
+			}
+			return prev(s, e, p)
+		}
+		defer func() { compactionGuardsStepFunc = prev }()
+
+		repMut, errMut := CompactReviewRuns(context.Background(), root, CompactionOptions{
+			OlderThan: 7 * 24 * time.Hour,
+			Now:       time.Now().Add(8 * 24 * time.Hour),
+		})
+		if errMut != nil || len(repMut.Runs) != 1 || !pathExists(compactionReceiptPath(root, run.RunID)) {
+			t.Fatalf("negative control failed: mutating CompactionPreflight TxPending did not bypass pending tx guard: rep=%+v err=%v", repMut, errMut)
+		}
+	})
+
+	t.Run("refusing MarkSuccessorUnsettled bypasses 2-hop predecessor protection", func(t *testing.T) {
+		root := tempBoard(t)
+		id1 := pruneCard(t, root, "neg-hop-1", "")
+		id2 := pruneCard(t, root, "neg-hop-2", "")
+		id3 := pruneCard(t, root, "neg-hop-3", "")
+		r1 := settledCompactionRun(t, root, "neg-hop-r1", id1)
+		r2 := settledCompactionRun(t, root, "neg-hop-r2", id2)
+		r3 := settledCompactionRun(t, root, "neg-hop-r3", id3)
+		editRun(t, root, r2.RunID, func(r *ReviewRun) { r.PreviousRunID = r1.RunID })
+		editRun(t, root, r3.RunID, func(r *ReviewRun) { r.PreviousRunID = r2.RunID })
+		relocateCards(t, root, "done", id1, id2)
+
+		// Baseline keeps both r1 and r2 because r3 is still working.
+		repBase := compact(t, root, false)
+		if len(repBase.Runs) != 0 || pathExists(compactionReceiptPath(root, r1.RunID)) || pathExists(compactionReceiptPath(root, r2.RunID)) {
+			t.Fatalf("baseline must keep 2-hop predecessors: %+v", repBase)
+		}
+
+		// Disable MarkSuccessorUnsettled: production must now compact BOTH r1 and r2 on disk,
+		// proving no shadow Go map duplicates kernel predecessor propagation!
+		prev := reviewCompactionStepFunc
+		reviewCompactionStepFunc = func(s reviewcompaction.State, e reviewcompaction.Event, p reviewcompaction.Params) (reviewcompaction.State, bool) {
+			if _, ok := e.(reviewcompaction.MarkSuccessorUnsettled); ok {
+				return s, false
+			}
+			return prev(s, e, p)
+		}
+		defer func() { reviewCompactionStepFunc = prev }()
+
+		repMut := compact(t, root, false)
+		if len(repMut.Runs) != 2 || !pathExists(compactionReceiptPath(root, r1.RunID)) || !pathExists(compactionReceiptPath(root, r2.RunID)) {
+			t.Fatalf("negative control failed: disabling MarkSuccessorUnsettled did not compact 2-hop predecessors: %+v", repMut)
 		}
 	})
 

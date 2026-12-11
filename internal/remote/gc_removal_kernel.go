@@ -30,7 +30,10 @@ func clientGCRemovalRegStatus(registered, prunable bool) clientgcremoval.RegStat
 	return clientgcremoval.RegStatusPinned
 }
 
-func clientGCRemovalResumeState(dirExists bool) clientgcremoval.State {
+// projectClientGCRemovalRestartState projects an observed on-disk + Git
+// worktree registration restart cut onto a ClientGCRemoval state proven
+// reachable from Initial by restart_projection_reachable.
+func projectClientGCRemovalRestartState(dirExists bool, reg clientgcremoval.RegStatus) clientgcremoval.State {
 	if dirExists {
 		return clientgcremoval.State{
 			Dir:           clientgcremoval.DirStatusPresent,
@@ -42,7 +45,7 @@ func clientGCRemovalResumeState(dirExists bool) clientgcremoval.State {
 	}
 	return clientgcremoval.State{
 		Dir:           clientgcremoval.DirStatusGone,
-		Reg:           clientgcremoval.RegStatusPrunable,
+		Reg:           reg,
 		Branch:        clientgcremoval.BranchStatusMatchesTip,
 		IntentPresent: true,
 		RecordPresent: true,

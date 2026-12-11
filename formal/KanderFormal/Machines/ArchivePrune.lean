@@ -3,10 +3,14 @@ import KanderFormal.Semantics
 /-! Stateful decision kernel for M14 archive pruning crash recovery
 (`internal/board/prune.go`).
 
-Models the real on-disk persistence cuts of one archived review run and its
-card-level archive-prune intent:
-  writePruneReceipt -> backupReceipt -> removePrimaryReceipt ->
-  removeCopies -> removeRun -> removeBackupAfterRun -> clearIntent
+Models the real on-disk persistence cuts of one archived review run (both
+compacted runs with a compaction receipt `hasReceipt = true` and uncompacted
+runs `hasReceipt = false`) and its card-level archive-prune intent:
+  compacted:   writePruneReceipt(false, true) -> backupReceipt ->
+               removePrimaryReceipt -> removeCopies -> removeRun ->
+               removeBackupAfterRun -> clearIntent
+  uncompacted: writePruneReceipt(false, false) -> removeCopies ->
+               removeRun -> clearIntent
 
 Also models mid-round `stuck` replanning and compaction-receipt rollback
 (`markStuckReplan -> restorePrimary -> removeBackupForKept`), orphan-backup
@@ -31,12 +35,22 @@ def recNe (c : String) : Expr := neE (f "receipt") (recLit c)
 
 /-- Persist the merged `pruneReceipt` for affected cards before removing any
 evidence, gated by `requireNoPendingOperations` (`txPending = false`).
-Idempotent once already written on disk (e.g., on restart after a crash). -/
+On the first write (`!pruneReceiptWritten`), records whether the run starts
+with a compaction receipt (`hasReceipt = true -> receipt = primary`,
+`hasReceipt = false -> receipt = absent`). On restart (`pruneReceiptWritten = true`),
+it is idempotent and preserves `hadReceipt` and `receipt`. -/
 def writePruneReceiptEvent : EventDecl where
   name := "writePruneReceipt"
-  args := [boolArg "txPending"]
+  args := [boolArg "txPending", boolArg "hasReceipt"]
   guard := andE (f "intentPresent") (notE (a "txPending"))
-  assigns := [("pruneReceiptWritten", .boolLit true)]
+  assigns := [
+    ("pruneReceiptWritten", .boolLit true),
+    ("hadReceipt", .ite (f "pruneReceiptWritten") (f "hadReceipt") (a "hasReceipt")),
+    ("receipt",
+      .ite (f "pruneReceiptWritten")
+        (f "receipt")
+        (.ite (a "hasReceipt") (recLit "primary") (recLit "absent")))
+  ]
 
 /-- Atomically write `compaction-backups/<run-id>.json` while the primary
 compaction receipt still exists (`primary -> both`). On failure, marks the run
@@ -47,7 +61,7 @@ def backupReceiptEvent : EventDecl where
   guard := andE (f "intentPresent")
     (andE (f "pruneReceiptWritten")
       (andE (notE (f "stuck"))
-        (andE (f "runPresent") (recIs "primary"))))
+        (andE (f "runPresent") (andE (f "hadReceipt") (recIs "primary")))))
   assigns := [
     ("receipt", .ite (a "ok") (recLit "both") (recLit "primary")),
     ("stuck", .ite (a "ok") (f "stuck") (.boolLit true)),
@@ -63,15 +77,16 @@ def removePrimaryReceiptEvent : EventDecl where
   guard := andE (f "intentPresent")
     (andE (f "pruneReceiptWritten")
       (andE (notE (f "stuck"))
-        (andE (f "runPresent") (recIs "both"))))
+        (andE (f "runPresent") (andE (f "hadReceipt") (recIs "both")))))
   assigns := [
     ("receipt", .ite (a "ok") (recLit "backupOnly") (recLit "both")),
     ("stuck", .ite (a "ok") (f "stuck") (.boolLit true)),
     ("hadFailure", .ite (a "ok") (f "hadFailure") (.boolLit true))
   ]
 
-/-- Replanning keeps this run because another run in the same batch/plan became
-`stuck` during compaction-receipt removal. Sets `stuck` and `hadFailure`. -/
+/-- Replanning keeps this run because it or another run in the same batch/plan
+became `stuck` during compaction-receipt or copy removal. Sets `stuck` and
+`hadFailure`. -/
 def markStuckReplanEvent : EventDecl where
   name := "markStuckReplan"
   args := []
@@ -89,7 +104,7 @@ and during startup `settleCompactionBackups` recovery. -/
 def restorePrimaryEvent : EventDecl where
   name := "restorePrimary"
   args := [boolArg "ok"]
-  guard := andE (f "intentPresent") (andE (f "runPresent") (recIs "backupOnly"))
+  guard := andE (f "intentPresent") (andE (f "runPresent") (andE (f "hadReceipt") (recIs "backupOnly")))
   assigns := [
     ("receipt", .ite (a "ok") (recLit "both") (recLit "backupOnly")),
     ("stuck", .ite (a "ok") (f "stuck") (.boolLit true)),
@@ -102,7 +117,7 @@ during `settleCompactionBackups`. -/
 def removeBackupForKeptEvent : EventDecl where
   name := "removeBackupForKept"
   args := [boolArg "ok"]
-  guard := andE (f "intentPresent") (andE (f "runPresent") (recIs "both"))
+  guard := andE (f "intentPresent") (andE (f "runPresent") (andE (f "hadReceipt") (recIs "both")))
   assigns := [
     ("receipt", .ite (a "ok") (recLit "primary") (recLit "both")),
     ("stuck", .ite (a "ok") (f "stuck") (.boolLit true)),
@@ -111,7 +126,8 @@ def removeBackupForKeptEvent : EventDecl where
 
 /-- Remove card-side review copies before removing the control-side run record.
 Requires `pruneReceiptWritten`, not `stuck`, and primary compaction receipt
-already moved to backup (or absent for an uncompacted run). -/
+already moved to backup (`hadReceipt = true ∧ receipt = backupOnly`) or absent
+for an uncompacted run (`hadReceipt = false ∧ receipt = absent`). -/
 def removeCopiesEvent : EventDecl where
   name := "removeCopies"
   args := [boolArg "ok"]
@@ -120,7 +136,7 @@ def removeCopiesEvent : EventDecl where
       (andE (notE (f "stuck"))
         (andE (f "copiesPresent")
           (andE (f "runPresent")
-            (orE (recIs "backupOnly") (recIs "absent"))))))
+            (.ite (f "hadReceipt") (recIs "backupOnly") (recIs "absent"))))))
   assigns := [
     ("copiesPresent", .ite (a "ok") (.boolLit false) (.boolLit true)),
     ("hadFailure", .ite (a "ok") (f "hadFailure") (.boolLit true))
@@ -137,7 +153,7 @@ def removeRunEvent : EventDecl where
       (andE (notE (f "stuck"))
         (andE (notE (f "copiesPresent"))
           (andE (f "runPresent")
-            (orE (recIs "backupOnly") (recIs "absent"))))))
+            (.ite (f "hadReceipt") (recIs "backupOnly") (recIs "absent"))))))
   assigns := [
     ("runPresent", .ite (a "ok") (.boolLit false) (.boolLit true)),
     ("hadFailure", .ite (a "ok") (f "hadFailure") (.boolLit true))
@@ -149,7 +165,7 @@ def removeRunEvent : EventDecl where
 def removeBackupAfterRunEvent : EventDecl where
   name := "removeBackupAfterRun"
   args := [boolArg "ok"]
-  guard := andE (f "intentPresent") (andE (notE (f "runPresent")) (recIs "backupOnly"))
+  guard := andE (f "intentPresent") (andE (notE (f "runPresent")) (andE (f "hadReceipt") (recIs "backupOnly")))
   assigns := [
     ("receipt", .ite (a "ok") (recLit "absent") (recLit "backupOnly")),
     ("hadFailure", .ite (a "ok") (f "hadFailure") (.boolLit true))
@@ -208,7 +224,8 @@ def archivePruneMachine : Machine where
   fields := [
     ⟨"intentPresent", .scalar .bool, boolV true⟩,
     ⟨"pruneReceiptWritten", .scalar .bool, boolV false⟩,
-    ⟨"receipt", .scalar (.enum "receiptSlot"), enumV 0⟩,
+    ⟨"hadReceipt", .scalar .bool, boolV false⟩,
+    ⟨"receipt", .scalar (.enum "receiptSlot"), enumV 3⟩,
     ⟨"copiesPresent", .scalar .bool, boolV true⟩,
     ⟨"runPresent", .scalar .bool, boolV true⟩,
     ⟨"stuck", .scalar .bool, boolV false⟩,

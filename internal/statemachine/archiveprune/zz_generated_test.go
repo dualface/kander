@@ -15,8 +15,8 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	WritePruneReceipt{TxPending: false},
-	WritePruneReceipt{TxPending: true},
+	WritePruneReceipt{TxPending: false, HasReceipt: true},
+	WritePruneReceipt{TxPending: false, HasReceipt: false},
 	BackupReceipt{Ok: true},
 	RemovePrimaryReceipt{Ok: true},
 	MarkStuckReplan{},
@@ -36,6 +36,7 @@ func encodeState(s State) string {
 	return vectortest.Object(
 		"intentPresent", vectortest.Bool(s.IntentPresent),
 		"pruneReceiptWritten", vectortest.Bool(s.PruneReceiptWritten),
+		"hadReceipt", vectortest.Bool(s.HadReceipt),
 		"receipt", vectortest.Str(receiptSlotNames[s.Receipt]),
 		"copiesPresent", vectortest.Bool(s.CopiesPresent),
 		"runPresent", vectortest.Bool(s.RunPresent),
@@ -47,7 +48,7 @@ func encodeState(s State) string {
 func encodeEvent(e Event) string {
 	switch ev := e.(type) {
 	case WritePruneReceipt:
-		return vectortest.Event("writePruneReceipt", "txPending", vectortest.Bool(ev.TxPending))
+		return vectortest.Event("writePruneReceipt", "txPending", vectortest.Bool(ev.TxPending), "hasReceipt", vectortest.Bool(ev.HasReceipt))
 	case BackupReceipt:
 		return vectortest.Event("backupReceipt", "ok", vectortest.Bool(ev.Ok))
 	case RemovePrimaryReceipt:
