@@ -56,10 +56,12 @@ import KanderFormal.Proofs.WorkerRequestInv
 import KanderFormal.Proofs.WorkerRequestProgress
 import KanderFormal.Proofs.MultiTakeoverModel
 import KanderFormal.Proofs.MultiTakeoverSafety
+import KanderFormal.Proofs.MultiTakeoverAuthority
 import KanderFormal.Proofs.MultiTakeoverProgress
 import KanderFormal.Proofs.MultiTakeoverWitnesses
 import KanderFormal.Proofs.MultiTakeoverRefusals
 import KanderFormal.Proofs.UnifiedWorkflowModel
+import KanderFormal.Proofs.UnifiedWorkflowProgress
 import KanderFormal.Proofs.UnifiedWorkflow
 import KanderFormal.Proofs.UnifiedWorkflowProdModel
 import KanderFormal.Proofs.UnifiedWorkflowRefinement

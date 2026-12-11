@@ -1,4 +1,4 @@
-import KanderFormal.Proofs.MultiTakeoverSafety
+import KanderFormal.Proofs.MultiTakeoverAuthority
 
 /-! Constructive general progress theorem (`multi_takeover_reachable_progress`)
 for arbitrary finite rosters (`≤ 256` inline and `> 256` protocol-8 paged
@@ -38,14 +38,12 @@ theorem list_map_fst_zipIdx {α : Type _} (xs : List α) (n : Nat) :
 
 /-! ## Concrete external TCB & headroom assumptions for progress -/
 
-/-- Explicit external TCB assumptions for the generalized multi-takeover
-progress continuation (corresponding to the 6 TCB classes in
-`docs/formal-verification.md`): finite counter headroom, reachable service/Git
-CAS, and authorized decisions for cancellation/takeover. -/
+/-- Explicit finite headroom precondition required for the generalized
+multi-takeover progress continuation. All non-headroom external assumptions
+(service responsiveness, Git CAS availability, authorized operator decisions)
+are realized by choosing valid transition steps in the existential witness. -/
 structure MultiTakeoverTCB (s : MultiState) : Prop where
   headroom : HasSuffixRoom s
-  remoteAndServiceResponsive : True
-  authorizedDecisionsAvailable : True
 
 /-! ## Protocol-8 single-member upload pages for arbitrary finite rosters -/
 
@@ -103,20 +101,7 @@ theorem send_upload_pages (rem : List MultiUploadPage) :
       (stored ++ [p]) fresh cg rfl
     simpa [List.append_assoc] using Path.cons hStep hRest
 
-/-! ## Stateless kernel verification helpers -/
-
-theorem authorizedCancelGuard_holds : AuthorizedCancelGuard := by
-  refine ⟨by decide, by decide, by decide, by decide, by decide, by decide⟩
-
-theorem memberPub_holds : memberAccepts "publication" [true, false, true, true, true] = true := by
-  decide
-
-theorem memberReceipt_holds : memberAccepts "receiptMember" [true, true, true] = true := by
-  decide
-
-theorem completionReceipt_holds :
-    completionAccepts "receiptMember" [boolV true, boolV true, boolV true] = true := by
-  decide
+/-! ## Card move helper -/
 
 theorem card_move_step (c : CardLifecycle.Card) (to : Nat) (hTab : CardLifecycle.Table c.col to) :
     step CardLifecycle.M MultiBounds.cardParams (CardLifecycle.enc c) ⟨"move", [enumV to, boolV true]⟩ =
@@ -134,7 +119,8 @@ def SlotNormalized (b : MultiBounds) (m : MemberSlot) : Prop :=
   | .deliver =>
     (m.card.col = 4 ∧ m.claim.held = false ∧ m.dispatch.bound = false ∧
       m.dispatch.rcmp = true ∧ m.dispatch.settled = true ∧ m.receiptGen.isSome) ∨
-    (m.card.col = 3 ∧ m.claim.held = true ∧ m.claim.st = 2 ∧ m.claim.gen ≤ b.maxClaimGen ∧
+    (m.card.col = 3 ∧ m.card.exc = false ∧ m.claim.held = true ∧ m.claim.st = 2 ∧
+      m.archivedRecord = none ∧ m.claim.gen ≤ b.maxClaimGen ∧
       m.delivery.pur = 1 ∧ m.delivery.rgen = m.claim.gen ∧ m.delivery.rrev = m.cardRev ∧
       m.cardRev ≤ b.maxDeliveryRev ∧ m.cycleBound = true ∧ m.dispatch.bound = false ∧
       m.dispatch.round + 1 ≤ b.maxRound ∧ 1 ≤ b.maxEpoch)
@@ -142,16 +128,20 @@ def SlotNormalized (b : MultiBounds) (m : MemberSlot) : Prop :=
 theorem slotNormalized_ready {b : MultiBounds} {m : MemberSlot}
     (hNorm : SlotNormalized b m) : MemberReadyForIntegration b m := by
   cases hG : m.goal with
-  | cancel => simpa [MemberReadyForIntegration, SlotNormalized, hG] using hNorm
+  | cancel =>
+    simp only [MemberReadyForIntegration, SlotNormalized, hG] at hNorm ⊢
+    exact .inl hNorm
   | deliver =>
     simp only [MemberReadyForIntegration, SlotNormalized, hG] at hNorm ⊢
-    rcases hNorm with ⟨h4, hH, _, hR, _, hRec⟩ | ⟨h3, hH, hSt, hGen, hPur, hRg, hRr, hRev, hCyc, _, _, _⟩
+    rcases hNorm with ⟨h4, hH, _, hR, _, hRec⟩ | ⟨h3, hExc, hH, hSt, hArch, hGen, hPur, hRg, hRr, hRev, hCyc, _, _, _⟩
     · exact .inl ⟨h4, hH, hR, hRec⟩
-    · refine .inr ⟨h3, hH, ?_, ?_, hCyc⟩
+    · refine .inr ⟨h3, hExc, hH, hArch, ?_, ?_, ?_⟩
       · rw [ServerClaim.step_standing]
         simp [MultiBounds.claimParams, ServerClaim.Standing, hGen, hSt]
       · rw [ServerDelivery.step_guard]
         simp [MultiBounds.deliveryParams, hGen, hRev, hPur, hRg, hRr]
+      · rw [memberAccepts_publication_iff]
+        simp [hPur, hRg, hRr, hCyc]
 
 private theorem normalize_deliver_from_held (s : MultiState) (idx : Nat) (m : MemberSlot)
     (hInv : MultiInv s) (hGet : s.members[idx]? = some m) (hDel : m.goal = .deliver)
@@ -169,13 +159,16 @@ private theorem normalize_deliver_from_held (s : MultiState) (idx : Nat) (m : Me
     · simpa [h2] using hM.heldSync
     · simpa [h3] using hM.heldSync
   have hLt := (List.getElem?_eq_some_iff.mp hGet).1
+  have hNAm : m.card.exc = false ∧ m.archivedRecord = none :=
+    hM.nonArchivedProps (by rcases hCol with h2 | h3 <;> omega)
   have hStepA : ∃ mA, Path MultiTakeoverStep s { s with members := setSlot s.members idx mA } ∧
       mA.taskID = m.taskID ∧ mA.goal = .deliver ∧ mA.card = m.card ∧
+      mA.archivedRecord = none ∧
       mA.claim.held = true ∧ mA.claim.st = 2 ∧ 1 ≤ mA.claim.gen ∧
       mA.claim.gen ≤ s.bounds.maxClaimGen ∧ mA.cardRev = m.cardRev ∧
       mA.dispatch = m.dispatch := by
     by_cases hSt2 : m.claim.st = 2
-    · refine ⟨m, ?_, rfl, hDel, rfl, hHeld, hSt2, hM.heldGenPos hHeld, hM.claimGenBound, rfl, rfl⟩
+    · refine ⟨m, ?_, rfl, hDel, rfl, hNAm.2, hHeld, hSt2, hM.heldGenPos hHeld, hM.claimGenBound, rfl, rfl⟩
       have hEq : { s with members := setSlot s.members idx m } = s := by
         cases s; simp only [setSlot, MultiState.mk.injEq, true_and, and_true]
         exact list_set_getElem?_self hGet
@@ -190,17 +183,18 @@ private theorem normalize_deliver_from_held (s : MultiState) (idx : Nat) (m : Me
         simp [MultiBounds.claimParams, hM.claimGenBound, hHeld, hNotValid, hGenRoom]
       exact ⟨{ m with claim := ⟨m.claim.held, 2, m.claim.gen + 1, true⟩, cycleBound := false },
         .cons (.takeoverMember m.claim.gen 0 0 false hGet hTk) (.nil _),
-        rfl, hDel, rfl, hHeld, rfl, by dsimp; omega, hGenRoom, rfl, rfl⟩
-  obtain ⟨mA, pA, _, hDelA, hCardA, hHeldA, hStA, hGenPosA, hGenBndA, hRevA, hDpA⟩ := hStepA
+        rfl, hDel, rfl, hNAm.2, hHeld, rfl, by dsimp; omega, hGenRoom, rfl, rfl⟩
+  obtain ⟨mA, pA, _, hDelA, hCardA, hArchA, hHeldA, hStA, hGenPosA, hGenBndA, hRevA, hDpA⟩ := hStepA
   let sA := { s with members := setSlot s.members idx mA }
   have hInvA := path_preserves_inv pA hInv
   have hGetA : sA.members[idx]? = some mA := by simp [sA, setSlot, List.getElem?_set_self hLt]
   have hMA := hInvA.membersValid mA (List.mem_of_getElem? hGetA)
   have hStepB : ∃ mB, Path MultiTakeoverStep sA { s with members := setSlot s.members idx mB } ∧
-      mB.goal = .deliver ∧ mB.card = m.card ∧ mB.claim = mA.claim ∧ mB.cardRev = m.cardRev ∧
+      mB.goal = .deliver ∧ mB.card = m.card ∧ mB.archivedRecord = none ∧
+      mB.claim = mA.claim ∧ mB.cardRev = m.cardRev ∧
       mB.dispatch.bound = false ∧ mB.dispatch.round = m.dispatch.round := by
     by_cases hBnd : mA.dispatch.bound = false
-    · exact ⟨mA, .nil _, hDelA, hCardA, rfl, hRevA, hBnd, by rw [hDpA]⟩
+    · exact ⟨mA, .nil _, hDelA, hCardA, hArchA, rfl, hRevA, hBnd, by rw [hDpA]⟩
     · have hBndT : mA.dispatch.bound = true := by cases hb : mA.dispatch.bound <;> simp_all
       have hOpen := hMA.dpBoundOpen hBndT
       have hFenced : Dispatch.Fenced mA.dispatch mA.dispatch.round mA.dispatch.epoch :=
@@ -220,10 +214,10 @@ private theorem normalize_deliver_from_held (s : MultiState) (idx : Nat) (m : Me
         dispatch := ⟨mA.dispatch.round, mA.dispatch.epoch, false, 6, mA.dispatch.kd, true,
           mA.dispatch.racc, mA.dispatch.rcmp, mA.dispatch.grant, mA.dispatch.settled⟩ }
       have hSetEq : setSlot sA.members idx mB = setSlot s.members idx mB := setSlot_setSlot s.members idx mA mB
-      refine ⟨mB, ?_, hDelA, hCardA, rfl, hRevA, rfl, by dsimp [mB]; rw [hDpA]⟩
+      refine ⟨mB, ?_, hDelA, hCardA, hArchA, rfl, hRevA, rfl, by dsimp [mB]; rw [hDpA]⟩
       have hS := MultiTakeoverStep.endWrap true false hGetA hEnd
       simpa [sA, mB, hSetEq] using Path.cons hS (.nil _)
-  obtain ⟨mB, pB, hDelB, hCardB, hClB, hRevB, hUnbndB, hRndB⟩ := hStepB
+  obtain ⟨mB, pB, hDelB, hCardB, hArchB, hClB, hRevB, hUnbndB, hRndB⟩ := hStepB
   let sB := { s with members := setSlot s.members idx mB }
   have hGetB : sB.members[idx]? = some mB := by simp [sB, setSlot, List.getElem?_set_self hLt]
   have hWrite : step ServerClaim.M sB.bounds.claimParams (ServerClaim.enc mB.claim)
@@ -242,6 +236,10 @@ private theorem normalize_deliver_from_held (s : MultiState) (idx : Nat) (m : Me
     have hGenNe0 : mA.claim.gen ≠ 0 := by omega
     have hRevLe : mB.cardRev + 1 ≤ s.bounds.maxDeliveryRev := by rw [hRevB]; exact hRevRoom
     simp [MultiBounds.deliveryParams, sB, hClB, hGenBndA, hRevLe, hGenNe0]
+  have hMemPub : memberAccepts "publication"
+      [(1 : Nat) != 0, (1 : Nat) == 2, (mB.cardRev + 1) == (mB.cardRev + 1),
+       mB.claim.gen == mB.claim.gen, mB.claim.gen == mB.claim.gen] = true := by
+    rw [memberAccepts_publication_iff]; simp
   rcases hCol with hCol2 | hCol3
   · have hColB2 : mB.card.col = 2 := by rw [hCardB, hCol2]
     have hMove := card_move_step mB.card 3 (by unfold CardLifecycle.Table; omega)
@@ -251,12 +249,14 @@ private theorem normalize_deliver_from_held (s : MultiState) (idx : Nat) (m : Me
       cardRev := mB.cardRev + 1
       cycleBound := true }
     have hSetEq : setSlot sB.members idx m1 = setSlot s.members idx m1 := setSlot_setSlot s.members idx mB m1
-    have hStepC := MultiTakeoverStep.submitMember mB.claim.gen mB.claim.gen hGetB hDelB hColB2
-      hUnbndB hWrite hStand hMove hPub memberPub_holds
+    have hStepC := MultiTakeoverStep.submitMember mB.claim.gen mB.claim.gen hGetB hColB2
+      hUnbndB hWrite hStand hMove hPub hMemPub
+    have hExc3 : CardLifecycle.excludedAfter mB.card 3 true = false := by
+      unfold CardLifecycle.excludedAfter; simp [hCardB, hNAm.1]
     refine ⟨{ s with members := setSlot s.members idx m1 }, m1,
       (pA.append pB).append (by simpa [sB, m1, hSetEq] using Path.cons hStepC (.nil _)), rfl, ?_⟩
     dsimp only [SlotNormalized, m1]; rw [hDelB]; dsimp only
-    exact .inr ⟨rfl, hClB ▸ hHeldA, hClB ▸ hStA, hClB ▸ hGenBndA, rfl, rfl, rfl,
+    exact .inr ⟨rfl, hExc3, hClB ▸ hHeldA, hClB ▸ hStA, hArchB, hClB ▸ hGenBndA, rfl, rfl, rfl,
       hRevB ▸ hRevRoom, rfl, hUnbndB, hRndB ▸ hRoundRoom, hEpochRoom⟩
   · have hColB3 : mB.card.col = 3 := by rw [hCardB, hCol3]
     let m1 : MemberSlot := { mB with
@@ -265,11 +265,11 @@ private theorem normalize_deliver_from_held (s : MultiState) (idx : Nat) (m : Me
       cycleBound := true }
     have hSetEq : setSlot sB.members idx m1 = setSlot s.members idx m1 := setSlot_setSlot s.members idx mB m1
     have hStepC := MultiTakeoverStep.republishMember mB.claim.gen mB.claim.gen hGetB hDelB hColB3
-      hUnbndB hWrite hStand hPub memberPub_holds
+      hUnbndB hWrite hStand hPub hMemPub
     refine ⟨{ s with members := setSlot s.members idx m1 }, m1,
       (pA.append pB).append (by simpa [sB, m1, hSetEq] using Path.cons hStepC (.nil _)), rfl, ?_⟩
     dsimp only [SlotNormalized, m1]; rw [hDelB]; dsimp only
-    exact .inr ⟨hColB3, hClB ▸ hHeldA, hClB ▸ hStA, hClB ▸ hGenBndA, rfl, rfl, rfl,
+    exact .inr ⟨hColB3, hCardB ▸ hNAm.1, hClB ▸ hHeldA, hClB ▸ hStA, hArchB, hClB ▸ hGenBndA, rfl, rfl, rfl,
       hRevB ▸ hRevRoom, rfl, hUnbndB, hRndB ▸ hRoundRoom, hEpochRoom⟩
 
 private theorem normalize_slot_at (s : MultiState) (idx : Nat) (m : MemberSlot)
@@ -287,24 +287,28 @@ private theorem normalize_slot_at (s : MultiState) (idx : Nat) (m : MemberSlot)
   | cancel =>
     have hCan := hM.cancelProps hG
     by_cases hCol5 : m.card.col = 5
-    · refine ⟨s, m, .nil _, ?_, ?_⟩
+    · have hArch := hM.archivedProps hCol5
+      refine ⟨s, m, .nil _, ?_, ?_⟩
       · cases s; simp only [setSlot, MultiState.mk.injEq, true_and, and_true]
         exact (list_set_getElem?_self hGet).symm
-      · have hH : m.claim.held = false := by simpa [hCol5] using hM.heldSync
-        simp only [SlotNormalized, hG]
-        exact ⟨hCol5, (hCan.2.2.2 hCol5).1, hH, (hCan.2.2.2 hCol5).2, hCan.2.1⟩
-    · have hColLt4 : m.card.col < 4 := by have := hM.colBound; have := hCan.1; omega
+      · simp only [SlotNormalized, hG]
+        exact ⟨hCol5, hArch.2.1, hArch.2.2.1, hArch.2.2.2.1, hArch.2.2.2.2.1⟩
+    · have hColLt4 : m.card.col < 4 := by have := hM.colBound; omega
       have hMove := card_move_step m.card 5 (by unfold CardLifecycle.Table; omega)
       have hExc : CardLifecycle.excludedAfter m.card 5 true = true := by
         have hNe4 : m.card.col ≠ 4 := by omega
         simp [CardLifecycle.excludedAfter, hNe4]
+      have hGuard := cancelEvidenceGuard_of_cancelled (m := m) (by omega)
+      have hRetain : memberAccepts "retainWithdrawal"
+          [true, (⟨5, true, m.card.dec, CardLifecycle.excludedAfter m.card 5 true⟩ : CardLifecycle.Card).col == 5] = true := by
+        rw [memberAccepts_retainWithdrawal_iff]; simp
       by_cases hH : m.claim.held = false
       · let m1 : MemberSlot := { m with
           card := ⟨5, true, m.card.dec, CardLifecycle.excludedAfter m.card 5 true⟩
           archivedRecord := some cancelledRecord
           receiptGen := none
           receiptMemberGen := none }
-        have hStep := MultiTakeoverStep.archiveCancelMember hGet hG hColLt4 authorizedCancelGuard_holds
+        have hStep := MultiTakeoverStep.archiveCancelMember cancelledRecord hGet hG hColLt4 hGuard hRetain
           hMove (.inl ⟨hH, rfl⟩)
         refine ⟨{ s with members := setSlot s.members idx m1 }, m1, .cons hStep (.nil _), rfl, ?_⟩
         dsimp only [SlotNormalized, m1]; rw [hG]; dsimp only
@@ -326,7 +330,7 @@ private theorem normalize_slot_at (s : MultiState) (idx : Nat) (m : MemberSlot)
           archivedRecord := some cancelledRecord
           receiptGen := none
           receiptMemberGen := none }
-        have hStep := MultiTakeoverStep.archiveCancelMember hGet hG hColLt4 authorizedCancelGuard_holds
+        have hStep := MultiTakeoverStep.archiveCancelMember cancelledRecord hGet hG hColLt4 hGuard hRetain
           hMove (.inr ⟨hHT, hLeave⟩)
         refine ⟨{ s with members := setSlot s.members idx m1 }, m1, .cons hStep (.nil _), rfl, ?_⟩
         dsimp only [SlotNormalized, m1]; rw [hG]; dsimp only
@@ -339,7 +343,7 @@ private theorem normalize_slot_at (s : MultiState) (idx : Nat) (m : MemberSlot)
       · cases s; simp only [setSlot, MultiState.mk.injEq, true_and, and_true]
         exact (list_set_getElem?_self hGet).symm
       · simp only [SlotNormalized, hG]
-        exact .inl ⟨hCol4, hH, hBnd, hRcmp, hSet, by simp [hRec.2.1]⟩
+        exact .inl ⟨hCol4, hH, hBnd, hRcmp, hSet, by simp [hRec.1]⟩
     · have hColLt4 : m.card.col < 4 := by have := hM.colBound; have := hDel.1; omega
       by_cases hCol23 : m.card.col = 2 ∨ m.card.col = 3
       · exact normalize_deliver_from_held s idx m hInv hGet hG hCol23 (.inr hGenRoom)
@@ -464,7 +468,8 @@ private theorem finish_slot_at (s : MultiState) (idx : Nat) (m : MemberSlot)
     · refine ⟨s, m, .nil _, ?_, (fun h => by rw [hG] at h; cases h), (fun _ => hCol4)⟩
       cases s; simp only [setSlot, MultiState.mk.injEq, true_and, and_true]
       exact (list_set_getElem?_self hGet).symm
-    · have hCv := hInv.committedValid rg ce hRec.2.2.2.1
+    · have hRecEx := hasCurrentReceipt_extract hRec
+      have hCv := hInv.committedValid rg ce hRecEx.2.2.2.2.1
       have hRgNe0 : rg ≠ 0 := hCv.1
       have hRgLe : rg ≤ s.bounds.maxTargetGen := Nat.le_trans hCv.2.1 hInv.targetValid.2.2.2.2.1
       have hStand : step ServerClaim.M s.bounds.claimParams (ServerClaim.enc m.claim)
@@ -481,7 +486,7 @@ private theorem finish_slot_at (s : MultiState) (idx : Nat) (m : MemberSlot)
           ⟨"completion", [boolV true, boolV false, boolV false, boolV false, boolV true, boolV true]⟩ =
           some (ServerIntegration.enc ce.record) := by
         rw [ServerIntegration.step_completion]
-        simp [hCv.2.2.2.2.1, hCv.2.2.2.2.2.1, hCv.2.2.2.2.2.2.1, hCv.2.2.2.2.2.2.2.1]
+        simp [hCv.2.2.2.2.1, hCv.2.2.2.2.2.1, hCv.2.2.2.2.2.2.1, hCv.2.2.2.2.2.2.2]
       -- Step 1: prepareWrap
       let dpP : Dispatch.Dp := ⟨m.dispatch.round + 1, 1, true, 1, 2, false, false, false, false, false⟩
       have hPrep : step Dispatch.M s.bounds.dispatchParams (Dispatch.enc m.dispatch)
@@ -514,7 +519,20 @@ private theorem finish_slot_at (s : MultiState) (idx : Nat) (m : MemberSlot)
         simpa [sP, sA, hSetPA, mA, c2] using h
       -- Step 3: finishMember
       have hGetA : sA.members[idx]? = some mA := by simp [sA, setSlot, List.getElem?_set_self hLt]
-      have hRecA : HasCurrentReceipt sA mA rg ce := hRec
+      have hRecA : HasCurrentReceipt sA mA rg ce := by
+        refine ⟨hRec.1, hRec.2.1, hRec.2.2.1, ?_, hRec.2.2.2.2⟩
+        rw [memberAccepts_receiptMember_iff]
+        exact ⟨by simp [hRecEx.2.2.2.2.2.2.1, hRecEx.2.2.2.2.2.2.2.1, hRecEx.2.2.2.2.2.2.2.2.1, hRecEx.2.2.2.2.2.2.2.2.2.1],
+          by simp [mA, mP, c2, hG], by simp [mA, mP, hRecEx.2.2.2.2.2.2.2.2.2.2]⟩
+      have hWrapIdA : completionAccepts "wrapIdentity"
+          [boolV false, boolV (ce.memberGens mA.taskID == some mA.claim.gen),
+           boolV (mA.receiptGen == some rg), boolV (mA.receiptMemberGen == some mA.claim.gen)] = true := by
+        rw [completionAccepts_wrapIdentity_iff]
+        right
+        exact ⟨by simp [mA, mP, hRecEx.2.2.2.2.2.2.2.2.2.2], by simp [mA, mP, hRecEx.2.2.1],
+          by simp [mA, mP, hRecEx.2.2.2.1]⟩
+      have hDoneResA : completionAccepts "explicitResult" [enumV 2, enumV 1, boolV (mA.card.col == 4)] = true := by
+        dsimp [mA, c2]; decide
       let dpC : Dispatch.Dp := { dpA with ph := 4, rcmp := true }
       let dpS : Dispatch.Dp := { dpC with bound := false, settled := true }
       have hDpComp : step Dispatch.M sA.bounds.dispatchParams (Dispatch.enc mA.dispatch)
@@ -539,7 +557,7 @@ private theorem finish_slot_at (s : MultiState) (idx : Nat) (m : MemberSlot)
       have hSetAF : setSlot sA.members idx mF = setSlot s.members idx mF := setSlot_setSlot s.members idx mA mF
       have hStep3 : MultiTakeoverStep sA sF := by
         have h := MultiTakeoverStep.finishMember mA.claim.gen mA.claim.gen hGetA rfl hRecA
-          hCompEv hWrapEv hDpComp hDpSet hLeave hMove4
+          hWrapIdA hDoneResA hCompEv hWrapEv hDpComp hDpSet hLeave hMove4
         simpa [sA, sF, hSetAF, mF, c4] using h
       exact ⟨sF, mF, .cons hStep1 (.cons hStep2 (.cons hStep3 (.nil _))), rfl,
         (fun h => by dsimp [mF, mA, mP] at h; rw [hG] at h; cases h), (fun _ => rfl)⟩
@@ -575,7 +593,7 @@ private theorem finish_prefix (k : Nat) :
         rcases hReadyS with h4 | ⟨h3, hH, hSt, hGB, hUb, hRR, hER, rg, ce, hRec⟩
         · exact .inl h4
         · refine .inr ⟨h3, hH, hSt, hB0 ▸ hGB, hUb, hB0 ▸ hRR, hB0 ▸ hER, rg, ce,
-            hRec.1, hRec.2.1, hRec.2.2.1, hCom0 ▸ hRec.2.2.2.1, hRec.2.2.2.2⟩
+            hRec.1, hCom0 ▸ hRec.2.1, hRec.2.2⟩
     obtain ⟨s1, m1, p1, hEq1, hCan1, hDel1⟩ := finish_slot_at s0 k m hInv0 hGet0 hReady0
     have hLt0 : k < s0.members.length := by omega
     refine ⟨s1, p0.append p1, by rw [hEq1, hB0], by rw [hEq1, hRem0], by rw [hEq1, hCom0],
@@ -603,15 +621,15 @@ private theorem slotOutcome_of_terminal {s : MultiState} {m : MemberSlot}
   cases hG : m.goal with
   | cancel =>
     have hCol5 := hTerm.1 hG
-    have hCan := hInv.cancelProps hG
-    have hH : m.claim.held = false := by simpa [hCol5] using hInv.heldSync
-    simp [slotOutcome, hG, hCol5, (hCan.2.2.2 hCol5).1, hH, (hCan.2.2.2 hCol5).2, hCan.2.1]
+    have hArch := hInv.archivedProps hCol5
+    simp [slotOutcome, hG, hCol5, hArch.2.1, hArch.2.2.1, hArch.2.2.2.1, hArch.2.2.2.2.1]
   | deliver =>
     have hCol4 := hTerm.2 hG
     obtain ⟨hH, _, hRcmp, hSet, rg, ce, hRec⟩ := (hInv.deliverProps hG).2 hCol4
-    simp [slotOutcome, hG, hCol4, hH, hRcmp, hSet, hRec.2.1, hRec.2.2.1, hRec.2.2.2.1,
-      hRec.2.2.2.2.2.1, hRec.2.2.2.2.2.2.1, hRec.2.2.2.2.2.2.2.1,
-      hRec.2.2.2.2.2.2.2.2.1, hRec.2.2.2.2.2.2.2.2.2.1]
+    have hEx := hasCurrentReceipt_extract hRec
+    simp [slotOutcome, hG, hCol4, hH, hRcmp, hSet, hEx.2.2.1, hEx.2.2.2.1, hEx.2.2.2.2.1,
+      hEx.2.2.2.2.2.2.1, hEx.2.2.2.2.2.2.2.1, hEx.2.2.2.2.2.2.2.2.1,
+      hEx.2.2.2.2.2.2.2.2.2.1, hEx.2.2.2.2.2.2.2.2.2.2]
 
 private theorem all_terminal_outcomes {s : MultiState} (hInv : MultiInv s)
     (hAll : ∀ m ∈ s.members, (m.goal = .cancel → m.card.col = 5) ∧ (m.goal = .deliver → m.card.col = 4)) :
@@ -840,13 +858,21 @@ theorem multi_takeover_reachable_progress
             (show s4.target.rev + 2 ≤ s4.bounds.maxTargetRev by omega)]
         let s5p : MultiState := { s5 with
           target := itP
-          inFlightPushes := s5.inFlightPushes ++ [⟨itP.gen, itP.au, true, false⟩] }
+          inFlightPushes := s5.inFlightPushes ++ [⟨itP.gen, itP.au, 0, 1, false⟩] }
         have hStepP := MultiTakeoverStep.recordPushIntent (s := s5) itRes.gen itRes.gen itRes.au itRes.rev true
           hCoordStand4 hGuard5 hPush5
-        have hGetAtt : s5p.inFlightPushes[s5.inFlightPushes.length]? = some ⟨itP.gen, itP.au, true, false⟩ := by
+        have hGetAtt : s5p.inFlightPushes[s5.inFlightPushes.length]? = some ⟨itP.gen, itP.au, 0, 1, false⟩ := by
           simp [s5p]
-        have hStepA := MultiTakeoverStep.applyInFlightPush hGetAtt rfl rfl
-        refine ⟨_, .cons hStepP (.cons hStepA (.nil _)), by simp [s5p, s5, applyRemoteCAS, hRevR],
+        have hGuard5p : step ServerIntegration.M s5p.bounds.targetParams (ServerIntegration.enc s5p.target)
+            ⟨"guard", [boolV true, natV itP.gen, natV itP.gen, boolV true, boolV true,
+              natV itP.au, boolV true, boolV true, boolV true, boolV true]⟩ =
+            some (ServerIntegration.enc s5p.target) := by
+          rw [ServerIntegration.step_guard]
+          simp [MultiBounds.targetParams, s5p, s5, itP, itRes, ServerIntegration.Owner, ServerIntegration.Actor,
+            hTGenRoom4, hAG]
+        have hStepA := MultiTakeoverStep.applyCurrentPush hGetAtt rfl hCoordStand4 hGuard5p
+        have hRef0 : s4.remote.ref = 0 := by simpa [hRevR] using hInv4.remoteMatch.1
+        refine ⟨_, .cons hStepP (.cons hStepA (.nil _)), by simp [s5p, s5, applyRemoteCAS, hRef0],
           rfl, rfl, rfl, rfl, rfl, rfl, rfl, .inr rfl, by dsimp [s5p, s5, itP, itRes]; omega,
           by dsimp [s5p, s5, itP, itRes]; omega⟩
     obtain ⟨s6, p3e, hRem6, hB6, hMem6, hCo6, hRes6, hTSt6, hTGen6, hTAu6, hTPh6, hTRevPos6, hTRevRoom6⟩ := hP3e
@@ -871,10 +897,11 @@ theorem multi_takeover_reachable_progress
       simp [MultiBounds.targetParams, ServerIntegration.Owner, ServerIntegration.Actor,
         hInv6.targetValid.2.2.2.2.1, hInv6.targetValid.2.2.2.2.2.1, hInv6.targetValid.2.2.2.2.2.2.1,
         hTSt6, hTRevPos6, hTRevRoom6, hTPh6, itConf]
+    let confirmed6 := confirmMemberMap s6.reservedMembers s6.members
     let s7 := { s6 with
       target := itConf
-      committedExecs := fun k => if k == itConf.gen then some ⟨itConf, s6.reservedMembers⟩ else s6.committedExecs k
-      members := attachReceipts itConf.gen s6.reservedMembers s6.members }
+      committedExecs := fun k => if k == itConf.gen then some ⟨itConf, confirmed6⟩ else s6.committedExecs k
+      members := attachReceipts itConf.gen confirmed6 s6.members }
     have hStepConf : MultiTakeoverStep s6 s7 :=
       .confirmTarget s6.target.gen s6.target.gen s6.target.au s6.target.rev true
         hRem6 hCoord6 hGuard6 hConf6
@@ -890,26 +917,44 @@ theorem multi_takeover_reachable_progress
       cases hG : m0.goal with
       | cancel =>
         simp only [SlotNormalized, hG] at hN0
-        simp [SlotWrapReady, hG, hN0]
+        have hStF : standingReviewSlot m0 = false := standingReviewSlot_false_of_col5 hN0.1
+        simp [SlotWrapReady, hG, hStF, hN0]
       | deliver =>
         simp only [SlotNormalized, hG] at hN0
-        rcases hN0 with ⟨h4, _, _, _, _, _⟩ | ⟨h3, hH, hSt, hGB, hPur, hRg, _, _, _, hUb, hRR, hER⟩
-        · simp [SlotWrapReady, hG, h4]
-        · have hMapHit : s6.reservedMembers m0.taskID = some m0.claim.gen := by
+        rcases hN0 with ⟨h4, _, _, _, _, _⟩ | ⟨h3, hExc, hH, hSt, hArch, hGB, hPur, hRg, hRr, _, hCyc, hUb, hRR, hER⟩
+        · have hStF : standingReviewSlot m0 = false := by simp [standingReviewSlot, h4]
+          simp [SlotWrapReady, hG, hStF, h4]
+        · have hStandM0 : standingReviewSlot m0 = true := by
+            unfold standingReviewSlot
+            have hMP : memberAccepts "publication"
+                [m0.delivery.pur != 0, m0.delivery.pur == 2, m0.delivery.rrev == m0.cardRev,
+                 m0.delivery.rgen == m0.claim.gen, m0.cycleBound] = true := by
+              rw [memberAccepts_publication_iff]; simp [hPur, hRg, hRr, hCyc]
+            simp only [h3, hExc, hH, hSt, hArch, hMP, beq_self_eq_true, Bool.not_false,
+              Option.isNone_none, Bool.and_true, Bool.true_and]
+            decide
+          have hResHit : s6.reservedMembers m0.taskID = some m0.claim.gen := by
             rw [hRes6]; dsimp only [s5]
             unfold rosterMemberMap
             rw [find_unique_of_pairwise hInv4.idsOrdered hm04]
-            simp [hG, h3, hSt, hPur, hRg]
-          have hCondA : (Goal.deliver == Goal.deliver && m0.card.col != 4 && (s6.reservedMembers m0.taskID == some m0.claim.gen)) = true := by
-            simp [h3, hMapHit]
+            simp [hStandM0]
+          have hMapHit : confirmed6 m0.taskID = some m0.claim.gen := by
+            unfold confirmed6 confirmMemberMap
+            rw [find_unique_of_pairwise hInv6.idsOrdered hm0]
+            simp [hStandM0, hResHit]
+          have hCondA : (standingReviewSlot m0 && (confirmed6 m0.taskID == some m0.claim.gen)) = true := by
+            simp [hStandM0, hMapHit]
           simp only [hCondA, ↓reduceIte]
           dsimp only [SlotWrapReady]
           refine .inr ⟨h3, hH, hSt, by simpa [s7, hB6, s5] using hGB, hUb,
             by simpa [s7, hB6, s5] using hRR, by simpa [s7, hB6, s5] using hER,
-            itConf.gen, ⟨itConf, s6.reservedMembers⟩, ?_⟩
-          have hPu3 : itConf.pu = 3 := (hInv6.targetValid.2.2.2.2.2.2.2 hTSt6).2.2.1
-          exact ⟨rfl, rfl, rfl, by simp [s7], rfl, rfl, rfl, hPu3, rfl, hMapHit,
-            memberReceipt_holds, by simpa using completionReceipt_holds⟩
+            itConf.gen, ⟨itConf, confirmed6⟩, ?_⟩
+          have hPu3 : s6.target.pu = 3 := (hInv6.targetValid.2.2.2.2.2.2.2 hTSt6).2.2.1
+          refine ⟨rfl, by simp [s7], rfl, ?_, ?_⟩
+          · rw [memberAccepts_receiptMember_iff]
+            exact ⟨by simp [itConf, hPu3], by simp [h3], by simp [hMapHit]⟩
+          · rw [completionAccepts_receiptMember_iff]
+            exact ⟨by simp [hMapHit], by simp, by simp [itConf]⟩
     -- Phase 4: finish every col=3 deliver member
     obtain ⟨s8, p4, _, _, _, _, hTerm8, _⟩ := finish_prefix s7.members.length s7 hInv7 (Nat.le_refl _) hWrapReady7
     have hInv8 := path_preserves_inv p4 hInv7
@@ -924,7 +969,7 @@ theorem multi_takeover_reachable_progress
       p0.append (p1.append (p3a.append (p3b.append (p3c.append (hP3d.append (p3e.append (.cons hStepConf p4)))))))
     have hOut8 : multiOutcomes s8 = some gs := by
       rw [all_terminal_outcomes hInv8 hAllTerm8, (multi_takeover_preserves_intent pFull).1.symm, hGoalsS]
-    exact ⟨s8, pFull, hOut8, (multi_takeover_authority_safety hInvS pFull).2.2.2.2.1, hInv8.remoteMatch⟩
+    exact ⟨s8, pFull, hOut8, (multi_takeover_authority_safety hInvS pFull).2.2.2.2.1, hInv8.remoteMatch.2⟩
   · -- Phase 2 fast path: every member is already terminal!
     have hAllTerm1 : ∀ m ∈ s1.members, (m.goal = .cancel → m.card.col = 5) ∧ (m.goal = .deliver → m.card.col = 4) := by
       intro m hm
@@ -939,6 +984,6 @@ theorem multi_takeover_reachable_progress
     let pFull := p0.append p1
     have hOut1 : multiOutcomes s1 = some gs := by
       rw [all_terminal_outcomes hInv1 hAllTerm1, hGoals1]
-    exact ⟨s1, pFull, hOut1, (multi_takeover_authority_safety hInvS pFull).2.2.2.2.1, hInv1.remoteMatch⟩
+    exact ⟨s1, pFull, hOut1, (multi_takeover_authority_safety hInvS pFull).2.2.2.2.1, hInv1.remoteMatch.2⟩
 
 end KanderFormal.Proofs.MultiTakeoverProgress

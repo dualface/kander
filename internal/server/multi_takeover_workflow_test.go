@@ -618,72 +618,88 @@ func TestMultiTakeoverFourMemberUnifiedWorkflowToIssueResult(t *testing.T) {
 	_, err = coordC.ClaimIntegration(ctx, "forged-withdrawn", forgedReq, client.Claim{Token: lease3.Token, Generation: lease3.Claim.Generation})
 	expectCode(t, err, api.CodeEvidenceIncomplete)
 
-	// Target integration takeover #1 -> #2 (gen 1 historical -> gen 2 mid-push lapse -> gen 3 confirmed)!
+	// Two consecutive genuine lapsed target integration takeovers on the SAME target
+	// (gen 1 historical -> gen 2 pushing lapse -> gen 3 pushing lapse -> gen 4 confirmed)!
 	coord3Proof := client.Claim{Token: lease3.Token, Generation: lease3.Claim.Generation}
-	reqGen2 := mtDeliverRequest(t, coordC, group, lease3.Claim.ExecutionID, "exec-target-gen2", base1, fixSHA, allMembers)
-	grantGen2, err := coordC.ClaimIntegration(ctx, "mt-claim-target-gen2", reqGen2, coord3Proof)
-	if err != nil || grantGen2.Integration.Generation != 2 {
-		t.Fatalf("claim target gen 2: %+v %v", grantGen2, err)
-	}
-	target2Proof := client.Claim{Token: grantGen2.Token, Generation: grantGen2.Integration.Generation}
-	obs2, err := coordC.IntegrationObservation(ctx, targetID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := coordC.IntegrationAction(ctx, "mt-pushing-gen2", targetID, api.IntegrationCommand{
-		Action: "pushing", ExpectedRevision: grantGen2.Integration.Revision, ObservedTarget: base1, ObservationTicket: obs2.Ticket,
-	}, target2Proof); err != nil {
-		t.Fatal(err)
-	}
-
-	// Negative control: active target gen 2 cannot be preempted before lease expiry.
-	preemptTarget := mtDeliverRequest(t, coordC, group, lease3.Claim.ExecutionID, "exec-target-preempt", base1, fixSHA, allMembers)
-	_, err = coordC.ClaimIntegration(ctx, "mt-preempt-target2", preemptTarget, coord3Proof)
-	expectCode(t, err, api.CodeLeaseActive)
-
-	// Advance past target lease TTL while keeping coord-c (gen 3) and live members renewed.
 	renewAll := mtRenewLiveMembers(t, liveMembers...)
-	f.clock.advance(45 * time.Second)
-	renewAll()
-	if _, err := coordC.RenewGroup(ctx, group, coord3Proof); err != nil {
-		t.Fatal(err)
+	advancePastTargetTTL := func() {
+		for range 2 {
+			f.clock.advance(46 * time.Second)
+			renewAll()
+			if _, err := coordC.RenewGroup(ctx, group, coord3Proof); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	f.clock.advance(46 * time.Second)
-	renewAll()
-	if _, err := coordC.RenewGroup(ctx, group, coord3Proof); err != nil {
-		t.Fatal(err)
+	startPushingTarget := func(keyPrefix, execID string, wantGen uint64) (api.IntegrationGrant, client.Claim) {
+		req := mtDeliverRequest(t, coordC, group, lease3.Claim.ExecutionID, execID, base1, fixSHA, allMembers)
+		grant, err := coordC.ClaimIntegration(ctx, keyPrefix+"-claim", req, coord3Proof)
+		if err != nil || grant.Integration.Generation != wantGen {
+			t.Fatalf("claim target gen %d: %+v %v", wantGen, grant, err)
+		}
+		proof := client.Claim{Token: grant.Token, Generation: grant.Integration.Generation}
+		obs, err := coordC.IntegrationObservation(ctx, targetID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := coordC.IntegrationAction(ctx, keyPrefix+"-pushing", targetID, api.IntegrationCommand{
+			Action: "pushing", ExpectedRevision: grant.Integration.Revision, ObservedTarget: base1, ObservationTicket: obs.Ticket,
+		}, proof); err != nil {
+			t.Fatal(err)
+		}
+		preempt := mtDeliverRequest(t, coordC, group, lease3.Claim.ExecutionID, execID+"-preempt", base1, fixSHA, allMembers)
+		_, err = coordC.ClaimIntegration(ctx, keyPrefix+"-preempt", preempt, coord3Proof)
+		expectCode(t, err, api.CodeLeaseActive)
+		return grant, proof
 	}
 
-	// Target takeover gen 2 -> gen 3 after mid-push lapse!
-	const finalExecID = "exec-target-gen3"
-	reqGen3 := mtDeliverRequest(t, coordC, group, lease3.Claim.ExecutionID, finalExecID, base1, fixSHA, allMembers)
-	grantGen3, err := coordC.ClaimIntegration(ctx, "mt-claim-target-gen3", reqGen3, coord3Proof)
-	if err != nil || grantGen3.Integration.Generation != 3 {
-		t.Fatalf("claim target gen 3: %+v %v", grantGen3, err)
+	// Target gen 2 pushes then lapses -> Target Takeover #1 (gen 2 -> gen 3).
+	grantGen2, target2Proof := startPushingTarget("mt-target-gen2", "exec-target-gen2", 2)
+	advancePastTargetTTL()
+
+	// Target gen 3 takes over gen 2, pushes, then lapses -> Target Takeover #2 (gen 3 -> gen 4).
+	grantGen3, target3Proof := startPushingTarget("mt-target-gen3", "exec-target-gen3", 3)
+	advancePastTargetTTL()
+
+	// Target gen 4 takes over lapsed gen 3!
+	const finalExecID = "exec-target-gen4"
+	reqGen4 := mtDeliverRequest(t, coordC, group, lease3.Claim.ExecutionID, finalExecID, base1, fixSHA, allMembers)
+	grantGen4, err := coordC.ClaimIntegration(ctx, "mt-claim-target-gen4", reqGen4, coord3Proof)
+	if err != nil || grantGen4.Integration.Generation != 4 {
+		t.Fatalf("claim target gen 4: %+v %v", grantGen4, err)
 	}
-	// Negative control: stale target gen 2 cannot confirm!
-	obsAfter3, err := coordC.IntegrationObservation(ctx, targetID)
+	// Negative controls: BOTH stale target gen 2 AND stale target gen 3 are fenced on confirm!
+	obsAfter4, err := coordC.IntegrationObservation(ctx, targetID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = coordC.IntegrationAction(ctx, "stale-target-gen2-confirm", targetID, api.IntegrationCommand{
-		Action: "confirm", ExpectedRevision: grantGen2.Integration.Revision + 1, ObservedTarget: fixSHA,
-		ObservedAt: f.clock.now(), ObservationTicket: obsAfter3.Ticket,
-		Edges: []api.IntegrationEdge{{Ancestor: fixSHA, Descendant: fixSHA}},
-	}, target2Proof)
-	expectCode(t, err, api.CodeTakenOver)
+	for _, stale := range []struct {
+		key   string
+		grant api.IntegrationGrant
+		proof client.Claim
+	}{
+		{"stale-target-gen2-confirm", grantGen2, target2Proof},
+		{"stale-target-gen3-confirm", grantGen3, target3Proof},
+	} {
+		_, err = coordC.IntegrationAction(ctx, stale.key, targetID, api.IntegrationCommand{
+			Action: "confirm", ExpectedRevision: stale.grant.Integration.Revision + 1, ObservedTarget: fixSHA,
+			ObservedAt: f.clock.now(), ObservationTicket: obsAfter4.Ticket,
+			Edges: []api.IntegrationEdge{{Ancestor: fixSHA, Descendant: fixSHA}},
+		}, stale.proof)
+		expectCode(t, err, api.CodeTakenOver)
+	}
 
-	// Target gen 3 confirms the group delivery!
-	confirmGroupIntegration(t, f, coordC, grantGen3, base1, fixSHA)
+	// Target gen 4 confirms the group delivery!
+	confirmGroupIntegration(t, f, coordC, grantGen4, base1, fixSHA)
 
-	// Verify BOTH historical gen-1 execution AND latest gen-3 execution remain readable!
+	// Verify BOTH historical gen-1 execution AND latest gen-4 execution remain readable!
 	histExec, err := coordC.IntegrationExecution(ctx, targetID, histExecID)
 	if err != nil || histExec.Phase != "integrated" || histExec.ObservedTarget != base1 || histExec.Generation != 1 {
 		t.Fatalf("historical gen-1 execution readback failed: %+v %v", histExec, err)
 	}
 	latestExec, err := coordC.IntegrationExecution(ctx, targetID, finalExecID)
-	if err != nil || latestExec.Phase != "integrated" || latestExec.ObservedTarget != fixSHA || latestExec.Generation != 3 {
-		t.Fatalf("latest gen-3 execution readback failed: %+v %v", latestExec, err)
+	if err != nil || latestExec.Phase != "integrated" || latestExec.ObservedTarget != fixSHA || latestExec.Generation != 4 {
+		t.Fatalf("latest gen-4 execution readback failed: %+v %v", latestExec, err)
 	}
 
 	// Negative control: before member wrap-up finishes, IssueResult refuses admission!

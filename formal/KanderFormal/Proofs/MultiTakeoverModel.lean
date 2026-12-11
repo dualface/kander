@@ -16,10 +16,10 @@ arbitrary finite interleaved authority handoffs across:
 - target integration leases (`ServerIntegration`), and
 - arbitrary finite concurrent/sequential in-flight Git CAS pushes.
 
-Directly composes the production Lean machine step functions (`ServerClaim`,
+Directly composes all nine production Lean machine step functions (`ServerClaim`,
 `ServerGroupLease`, `ServerIntegration`, `ServerDelivery`, `MemberDelivery`,
-`CompletionEvidence`, `CardLifecycle`, `Dispatch`, and `RosterAssembly`)
-without hardcoding a 3-member roster or a single in-flight push. -/
+`CompletionEvidence`, `CardLifecycle`, `Dispatch`, and `RosterAssembly`) using
+runtime member/record fields without hardcoding roster sizes or closed constants. -/
 namespace KanderFormal.Proofs.MultiTakeoverModel
 
 open KanderFormal Machines WorkflowProgress WorkflowRecords
@@ -57,6 +57,13 @@ def completionAccepts (name : String) (args : List Val) : Bool :=
 /-- Check a stateless boolean event on `MemberDelivery`. -/
 def memberAccepts (name : String) (facts : List Bool) : Bool :=
   (MemberDelivery.runFacts name facts).2
+
+/-- Map `WorkflowRecords.Result` onto `CompletionEvidence.moveResult` enum indices. -/
+def resultCode : WorkflowRecords.Result → Nat
+  | .completed => 1
+  | .cancelled => 3
+  | .duplicate => 4
+  | .wontfix => 5
 
 /-- One slot in an arbitrary finite ordered group roster. -/
 structure MemberSlot where
@@ -107,16 +114,20 @@ structure UploadSession where
   fresh : Bool
   coordGen : Nat
 
-/-- One submitted in-flight Git CAS push attempt expecting the base OID. -/
+/-- One submitted in-flight Git CAS push attempt carrying owner generation,
+authority generation, expected base ref OID, and target reviewed ref OID. -/
 structure InFlightAttempt where
   execGen : Nat
   authGen : Nat
-  expectedBase : Bool
+  expectedRef : Nat
+  targetRef : Nat
   settled : Bool
   deriving DecidableEq, Repr
 
-/-- Remote target ref state: reviewed bit and total target ref advances. -/
+/-- Remote target ref state: current ref OID (`0` = base, `1` = reviewed),
+reviewed indicator, and total successful Git CAS advances. -/
 structure RemoteTarget where
+  ref : Nat
   reviewed : Bool
   advances : Nat
   deriving DecidableEq, Repr
@@ -151,7 +162,7 @@ def initialState (bounds : MultiBounds) (gs : List Goal) (startID : Nat := 1) : 
   reservedMembers := fun _ => none
   committedExecs := fun _ => none
   inFlightPushes := []
-  remote := ⟨false, 0⟩
+  remote := ⟨0, false, 0⟩
 
 def goals (s : MultiState) : List Goal := s.members.map (·.goal)
 
@@ -161,43 +172,70 @@ def slotVersion (m : MemberSlot) : RosterAssembly.VersionedMember :=
 def currentVersions (s : MultiState) : List RosterAssembly.VersionedMember :=
   s.members.map slotVersion
 
-/-- Standing member delivery snapshot projected into a reserved target roster. -/
+/-- Runtime standing predicate evaluated from card/claim/delivery/archive fields
+and `MemberDelivery` (`contributorStanding`, `publication`), never reading the
+static `goal` label. -/
+def standingReviewSlot (m : MemberSlot) : Bool :=
+  m.card.col == 3 && !m.card.exc && m.claim.held && m.claim.st == 2 &&
+  m.archivedRecord.isNone &&
+  memberAccepts "contributorStanding" [m.card.col == 3, m.claim.st == 2] &&
+  memberAccepts "publication"
+    [m.delivery.pur != 0, m.delivery.pur == 2, m.delivery.rrev == m.cardRev,
+     m.delivery.rgen == m.claim.gen, m.cycleBound]
+
+/-- Standing member delivery snapshot projected into a reserved target roster.
+Reads only runtime card/claim/delivery state via `standingReviewSlot`. -/
 def rosterMemberMap (members : List MemberSlot) : Nat → Option Nat :=
   fun tid =>
     match members.find? (fun m => m.taskID == tid) with
+    | some m => if standingReviewSlot m then some m.claim.gen else none
+    | none => none
+
+/-- Filter the reserved snapshot against live runtime member standing at
+confirmation time. Any member withdrawn/archived after reservation (including
+mid-push) fails `standingReviewSlot` and is excluded from the committed record. -/
+def confirmMemberMap (reserved : Nat → Option Nat) (members : List MemberSlot) : Nat → Option Nat :=
+  fun tid =>
+    match members.find? (fun m => m.taskID == tid) with
     | some m =>
-      if m.goal == .deliver && m.card.col == 3 && m.claim.st == 2 &&
-          m.delivery.pur == 1 && m.delivery.rgen == m.claim.gen then
+      if standingReviewSlot m && reserved tid == some m.claim.gen then
         some m.claim.gen
       else none
     | none => none
 
-/-- A member is ready for review/reservation: `.cancel` is archived with an
-authorized cancellation record; `.deliver` is either already `done` (col 4) or
-in `review` (col 3) with a standing claim, current-generation delivery, and
-bound cycle. -/
+/-- A member is ready for review/reservation. A `.cancel` member is either
+already archived with an authorized cancellation record or still standing in
+review (modeling post-reservation / mid-push withdrawal races). A `.deliver`
+member is either already `done` (col 4) or in `review` (col 3) passing
+`ServerClaim.standing`, `ServerDelivery.guard`, and `MemberDelivery.publication`. -/
 def MemberReadyForIntegration (b : MultiBounds) (m : MemberSlot) : Prop :=
   match m.goal with
   | .cancel =>
-    m.card.col = 5 ∧ m.card.exc = true ∧ m.claim.held = false ∧
-    m.archivedRecord = some cancelledRecord ∧ m.receiptGen = none
+    (m.card.col = 5 ∧ m.card.exc = true ∧ m.claim.held = false ∧
+      m.archivedRecord = some cancelledRecord ∧ m.receiptGen = none) ∨
+    (standingReviewSlot m = true ∧
+      step ServerClaim.M b.claimParams (ServerClaim.enc m.claim) ⟨"standing", [natV m.claim.gen]⟩ ≠ none ∧
+      step ServerDelivery.M b.deliveryParams (ServerDelivery.enc m.delivery)
+        ⟨"guard", [boolV true, boolV true, natV m.claim.gen, natV m.cardRev]⟩ ≠ none)
   | .deliver =>
     (m.card.col = 4 ∧ m.claim.held = false ∧ m.dispatch.rcmp = true ∧ m.receiptGen.isSome) ∨
-    (m.card.col = 3 ∧ m.claim.held = true ∧
+    (m.card.col = 3 ∧ m.card.exc = false ∧ m.claim.held = true ∧ m.archivedRecord = none ∧
       step ServerClaim.M b.claimParams (ServerClaim.enc m.claim) ⟨"standing", [natV m.claim.gen]⟩ ≠ none ∧
       step ServerDelivery.M b.deliveryParams (ServerDelivery.enc m.delivery)
         ⟨"guard", [boolV true, boolV true, natV m.claim.gen, natV m.cardRev]⟩ ≠ none ∧
-      m.cycleBound = true)
+      memberAccepts "publication"
+        [m.delivery.pur != 0, m.delivery.pur == 2, m.delivery.rrev == m.cardRev,
+         m.delivery.rgen == m.claim.gen, m.cycleBound] = true)
 
 def UnfinishedDeliver (m : MemberSlot) : Prop :=
   m.goal = .deliver ∧ m.card.col ≠ 4
 
-/-- Attach a freshly confirmed integration receipt to every unfinished `.deliver`
-member whose current claim generation matches the confirmed `memberMap`.
-Withdrawn `.cancel` members never receive a receipt. -/
-def attachReceipts (tgen : Nat) (memberMap : Nat → Option Nat) (ms : List MemberSlot) : List MemberSlot :=
+/-- Attach a freshly confirmed integration receipt to every standing review member
+present in `confirmedMap`. Checks only live runtime state via `standingReviewSlot`,
+never the static `goal` label; withdrawn/archived members receive no receipt. -/
+def attachReceipts (tgen : Nat) (confirmedMap : Nat → Option Nat) (ms : List MemberSlot) : List MemberSlot :=
   ms.map fun m =>
-    if m.goal == .deliver && m.card.col != 4 && memberMap m.taskID == some m.claim.gen then
+    if standingReviewSlot m && confirmedMap m.taskID == some m.claim.gen then
       { m with receiptGen := some tgen, receiptMemberGen := some m.claim.gen }
     else m
 
@@ -205,33 +243,42 @@ def attachReceipts (tgen : Nat) (memberMap : Nat → Option Nat) (ms : List Memb
 def setSlot (ms : List MemberSlot) (idx : Nat) (m' : MemberSlot) : List MemberSlot :=
   ms.set idx m'
 
-/-- Helper checking that a member has a valid committed integration receipt
-matching its CURRENT claim generation through `CompletionEvidence.receiptMember`
-and `MemberDelivery.receiptMember`. -/
+/-- Helper checking that a member holds a valid committed integration receipt
+matching its CURRENT claim generation directly through `MemberDelivery.receiptMember`
+and `CompletionEvidence.receiptMember` without redundant conjuncts. -/
 def HasCurrentReceipt (s : MultiState) (m : MemberSlot) (rg : Nat) (ce : CommittedExec) : Prop :=
-  m.goal = .deliver ∧
   m.receiptGen = some rg ∧
-  m.receiptMemberGen = some m.claim.gen ∧
   s.committedExecs rg = some ce ∧
   ce.record.gen = rg ∧
-  ce.record.ph = 3 ∧ ce.record.st = 3 ∧ ce.record.pu = 3 ∧ ce.record.ob = true ∧
-  ce.memberGens m.taskID = some m.claim.gen ∧
-  memberAccepts "receiptMember" [true, true, true] = true ∧
+  memberAccepts "receiptMember"
+    [ce.record.ph == 3 && ce.record.st == 3 && ce.record.pu == 3 && ce.record.ob,
+     m.goal == .deliver && m.card.col != 5,
+     ce.memberGens m.taskID == some m.claim.gen] = true ∧
   completionAccepts "receiptMember"
-    [boolV true, boolV (decide (m.receiptMemberGen = some m.claim.gen)), boolV true] = true
+    [boolV (ce.memberGens m.taskID == some m.claim.gen),
+     boolV (m.receiptMemberGen == some m.claim.gen),
+     boolV (ce.record.ob && m.receiptGen == some ce.record.gen)] = true
 
-/-- Helper checking authorized cancellation write through `CompletionEvidence`. -/
-def AuthorizedCancelGuard : Prop :=
-  completionAccepts "explicitResult" [enumV 3, enumV 3, boolV false] = true ∧
-  completionAccepts "terminationRecord" [enumV 3] = true ∧
-  completionAccepts "terminationDecision" [boolV true, boolV true] = true ∧
-  completionAccepts "archiveStanding" [enumV 3, enumV 3, boolV false] = true ∧
-  completionAccepts "needsDuplicateTarget" [enumV 3] = false ∧
-  completionAccepts "storedTerminalResult" [enumV 3, enumV 3] = true
+/-- State-dependent cancellation guard directly evaluating `CompletionEvidence`
+and `MemberDelivery.archiveDecision` on the actual member slot and candidate
+`ArchiveRecord`. -/
+def CancelEvidenceGuard (m : MemberSlot) (rec : ArchiveRecord) : Prop :=
+  let targetEnum : Nat := if rec.column == 5 then 3 else 0
+  let resEnum : Nat := resultCode rec.result
+  let fromDone : Bool := m.card.col == 4
+  completionAccepts "explicitResult" [enumV targetEnum, enumV resEnum, boolV fromDone] = true ∧
+  completionAccepts "terminationRecord" [enumV targetEnum] = true ∧
+  completionAccepts "terminationDecision" [boolV rec.reason, boolV (rec.reference != .missing)] = true ∧
+  completionAccepts "archiveStanding" [enumV targetEnum, enumV resEnum, boolV fromDone] = true ∧
+  completionAccepts "needsDuplicateTarget" [enumV resEnum] = false ∧
+  completionAccepts "storedTerminalResult" [enumV targetEnum, enumV resEnum] = true ∧
+  memberAccepts "archiveDecision"
+    [rec.reason, rec.result == .cancelled, rec.reference != .missing, rec.reference == .authorized] = true
 
-/-- Helper checking atomic Git CAS update on `RemoteTarget`. -/
-def applyRemoteCAS (r : RemoteTarget) : RemoteTarget :=
-  if r.reviewed then r else ⟨true, r.advances + 1⟩
+/-- Pure Git compare-and-swap update (`--force-with-lease=<expectedRef>`) on
+`RemoteTarget`. Depends only on `r.ref == expectedRef`, NOT on `r.reviewed`. -/
+def applyRemoteCAS (r : RemoteTarget) (expectedRef targetRef : Nat) : RemoteTarget :=
+  if r.ref == expectedRef then ⟨targetRef, true, r.advances + 1⟩ else r
 
 /-- Update a single in-flight push attempt at index `idx`. -/
 def settleAttemptAt (ps : List InFlightAttempt) (idx : Nat) : List InFlightAttempt :=
@@ -264,7 +311,6 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
       {c' : CardLifecycle.Card} {dl' : ServerDelivery.Dl}
       (g tg : Nat)
       (hGet : s.members[idx]? = some m)
-      (hDel : m.goal = .deliver)
       (hCol : m.card.col = 2)
       (hUnbound : m.dispatch.bound = false)
       (hWrite : step ServerClaim.M s.bounds.claimParams (ServerClaim.enc m.claim)
@@ -276,7 +322,9 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
       (hPub : step ServerDelivery.M s.bounds.deliveryParams (ServerDelivery.enc m.delivery)
         ⟨"publish", [boolV true, boolV true, boolV false, natV g, natV m.claim.gen,
           natV (m.cardRev + 1), natV (m.cardRev + 1)]⟩ = some (ServerDelivery.enc dl'))
-      (hMemPub : memberAccepts "publication" [true, false, true, true, true] = true) :
+      (hMemPub : memberAccepts "publication"
+        [dl'.pur != 0, dl'.pur == 2, dl'.rrev == m.cardRev + 1, dl'.rgen == m.claim.gen,
+         g == m.claim.gen] = true) :
       MultiTakeoverStep s { s with
         members := setSlot s.members idx
           { m with card := c', delivery := dl', cardRev := m.cardRev + 1, cycleBound := true } }
@@ -295,17 +343,21 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
       (hPub : step ServerDelivery.M s.bounds.deliveryParams (ServerDelivery.enc m.delivery)
         ⟨"publish", [boolV true, boolV true, boolV false, natV g, natV m.claim.gen,
           natV (m.cardRev + 1), natV (m.cardRev + 1)]⟩ = some (ServerDelivery.enc dl'))
-      (hMemPub : memberAccepts "publication" [true, false, true, true, true] = true) :
+      (hMemPub : memberAccepts "publication"
+        [dl'.pur != 0, dl'.pur == 2, dl'.rrev == m.cardRev + 1, dl'.rgen == m.claim.gen,
+         g == m.claim.gen] = true) :
       MultiTakeoverStep s { s with
         members := setSlot s.members idx
           { m with delivery := dl', cardRev := m.cardRev + 1, cycleBound := true } }
 
   | archiveCancelMember {s : MultiState} {idx : Nat} {m : MemberSlot}
       {c' : CardLifecycle.Card} {cl' : ServerClaim.Cl}
+      (rec : ArchiveRecord)
       (hGet : s.members[idx]? = some m)
       (hCan : m.goal = .cancel)
       (hCol : m.card.col < 4)
-      (hGuard : AuthorizedCancelGuard)
+      (hGuard : CancelEvidenceGuard m rec)
+      (hRetain : memberAccepts "retainWithdrawal" [true, c'.col == 5] = true)
       (hMove : step CardLifecycle.M MultiBounds.cardParams (CardLifecycle.enc m.card)
         ⟨"move", [enumV 5, boolV true]⟩ = some (CardLifecycle.enc c'))
       (hClaim : (m.claim.held = false ∧ cl' = m.claim) ∨
@@ -314,7 +366,26 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
             ⟨"leave", [natV m.claim.gen, natV m.claim.gen, boolV true]⟩ = some (ServerClaim.enc cl'))) :
       MultiTakeoverStep s { s with
         members := setSlot s.members idx
-          { m with card := c', claim := cl', archivedRecord := some cancelledRecord,
+          { m with card := c', claim := cl', archivedRecord := some rec,
+                   receiptGen := none, receiptMemberGen := none } }
+
+  | withdrawAfterReserve {s : MultiState} {idx : Nat} {m : MemberSlot}
+      {c' : CardLifecycle.Card} {cl' : ServerClaim.Cl}
+      (rec : ArchiveRecord)
+      (hGet : s.members[idx]? = some m)
+      (hCan : m.goal = .cancel)
+      (hCol : m.card.col = 3)
+      (hTargetActive : s.target.st = 1 ∧ (s.target.ph = 1 ∨ s.target.ph = 2))
+      (hReserved : s.reservedMembers m.taskID = some m.claim.gen)
+      (hGuard : CancelEvidenceGuard m rec)
+      (hRetain : memberAccepts "retainWithdrawal" [true, c'.col == 5] = true)
+      (hMove : step CardLifecycle.M MultiBounds.cardParams (CardLifecycle.enc m.card)
+        ⟨"move", [enumV 5, boolV true]⟩ = some (CardLifecycle.enc c'))
+      (hLeave : step ServerClaim.M s.bounds.claimParams (ServerClaim.enc m.claim)
+        ⟨"leave", [natV m.claim.gen, natV m.claim.gen, boolV true]⟩ = some (ServerClaim.enc cl')) :
+      MultiTakeoverStep s { s with
+        members := setSlot s.members idx
+          { m with card := c', claim := cl', archivedRecord := some rec,
                    receiptGen := none, receiptMemberGen := none } }
 
   -- 2. Arbitrary finite card holder (`ServerClaim`) takeovers & lifecycle
@@ -521,15 +592,30 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
           boolV true, boolV true, natV expRev, boolV room, boolV true, boolV true]⟩ = some (ServerIntegration.enc it')) :
       MultiTakeoverStep s { s with
         target := it'
-        inFlightPushes := s.inFlightPushes ++ [⟨it'.gen, it'.au, true, false⟩] }
+        inFlightPushes := s.inFlightPushes ++ [⟨it'.gen, it'.au, 0, 1, false⟩] }
 
-  | applyInFlightPush {s : MultiState} {idx : Nat} {att : InFlightAttempt}
+  | applyCurrentPush {s : MultiState} {idx : Nat} {att : InFlightAttempt}
       (hGet : s.inFlightPushes[idx]? = some att)
       (hUnsettled : att.settled = false)
-      (hBase : att.expectedBase = true) :
+      (hCoord : step ServerGroupLease.M s.bounds.coordParams (ServerGroupLease.enc s.coord)
+        ⟨"standing", [natV att.authGen]⟩ = some (ServerGroupLease.enc s.coord))
+      (hGuard : step ServerIntegration.M s.bounds.targetParams (ServerIntegration.enc s.target)
+        ⟨"guard", [boolV true, natV att.execGen, natV att.execGen, boolV true, boolV true,
+          natV att.authGen, boolV true, boolV true, boolV true, boolV true]⟩ =
+        some (ServerIntegration.enc s.target)) :
       MultiTakeoverStep s { s with
         inFlightPushes := settleAttemptAt s.inFlightPushes idx
-        remote := applyRemoteCAS s.remote }
+        remote := applyRemoteCAS s.remote att.expectedRef att.targetRef }
+
+  | applyRacedPush {s : MultiState} {idx : Nat} {att : InFlightAttempt}
+      (hGet : s.inFlightPushes[idx]? = some att)
+      (hUnsettled : att.settled = false)
+      (hFenced : step ServerIntegration.M s.bounds.targetParams (ServerIntegration.enc s.target)
+        ⟨"guard", [boolV true, natV att.execGen, natV att.execGen, boolV true, boolV true,
+          natV att.authGen, boolV true, boolV true, boolV true, boolV true]⟩ = none) :
+      MultiTakeoverStep s { s with
+        inFlightPushes := settleAttemptAt s.inFlightPushes idx
+        remote := applyRemoteCAS s.remote att.expectedRef att.targetRef }
 
   | confirmTarget {s : MultiState} {it' : ServerIntegration.It}
       (g tg ag expRev : Nat) (room : Bool)
@@ -545,8 +631,8 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
         some (ServerIntegration.enc it')) :
       MultiTakeoverStep s { s with
         target := it'
-        committedExecs := fun k => if k == it'.gen then some ⟨it', s.reservedMembers⟩ else s.committedExecs k
-        members := attachReceipts it'.gen s.reservedMembers s.members }
+        committedExecs := fun k => if k == it'.gen then some ⟨it', confirmMemberMap s.reservedMembers s.members⟩ else s.committedExecs k
+        members := attachReceipts it'.gen (confirmMemberMap s.reservedMembers s.members) s.members }
 
   -- 7. Member wrap-up & completion (with expiry retry & takeover isolation)
   | prepareWrap {s : MultiState} {idx : Nat} {m : MemberSlot} {rg : Nat} {ce : CommittedExec}
@@ -591,6 +677,10 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
       (hGet : s.members[idx]? = some m)
       (hCol : m.card.col = 2)
       (hRec : HasCurrentReceipt s m rg ce)
+      (hWrapId : completionAccepts "wrapIdentity"
+        [boolV false, boolV (ce.memberGens m.taskID == some m.claim.gen),
+         boolV (m.receiptGen == some rg), boolV (m.receiptMemberGen == some m.claim.gen)] = true)
+      (hDoneRes : completionAccepts "explicitResult" [enumV 2, enumV 1, boolV (m.card.col == 4)] = true)
       (hComp : step ServerIntegration.M s.bounds.targetParams (ServerIntegration.enc ce.record)
         ⟨"completion", [boolV true, boolV false, boolV false, boolV false, boolV true, boolV true]⟩ =
         some (ServerIntegration.enc ce.record))

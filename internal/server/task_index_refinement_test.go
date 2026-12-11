@@ -2,7 +2,7 @@ package server
 
 import (
 	"cmp"
-	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -16,58 +16,200 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
-	"github.com/dualface/kander/v2/internal/server/taskindex"
 )
 
-// independentScanTasks performs an independent authoritative file-scan query
-// directly from p.scanIndex (bypassing SQLite) and applies the exact same
-// filtering, case-insensitive substring matching, sorting, and clock-driven
-// claim standing projection as GET .../tasks.
+var independentStates = []string{"backlog", "todo", "working", "review", "done", "archived", "trash"}
+
+type diskVersionRecord struct {
+	Revision uint64 `json:"revision"`
+}
+
+type diskClaimRecord struct {
+	Observation    *api.AgentObservation `json:"observation,omitempty"`
+	ClientID       string                `json:"client_id"`
+	ExecutionID    string                `json:"execution_id"`
+	Owner          string                `json:"owner"`
+	Generation     uint64                `json:"generation"`
+	Status         string                `json:"status"`
+	ExpiresAt      time.Time             `json:"expires_at"`
+	RenewedAt      time.Time             `json:"renewed_at"`
+	BranchSnapshot *api.BranchSnapshot   `json:"branch_snapshot,omitempty"`
+}
+
+func parseSpecMarkdown(text string) (title string, fields map[string]string) {
+	fields = make(map[string]string)
+	for _, raw := range strings.Split(text, "\n") {
+		line := strings.TrimRight(raw, "\r")
+		if title == "" && strings.HasPrefix(line, "# ") {
+			title = strings.TrimSpace(strings.TrimPrefix(line, "# "))
+			continue
+		}
+		if strings.HasPrefix(line, "## ") {
+			break
+		}
+		if strings.HasPrefix(line, "- ") {
+			if k, v, ok := strings.Cut(strings.TrimPrefix(line, "- "), ":"); ok {
+				key := strings.TrimSpace(k)
+				if _, seen := fields[key]; !seen {
+					fields[key] = strings.TrimSpace(v)
+				}
+			}
+		}
+	}
+	return title, fields
+}
+
+func independentDisplayTime(state string, fields map[string]string) string {
+	switch state {
+	case "working", "review":
+		if v := fields["STARTED_AT"]; v != "" {
+			return v
+		}
+	case "done", "archived", "trash":
+		if v := fields["FINISHED_AT"]; v != "" {
+			return v
+		}
+		if v := fields["STARTED_AT"]; v != "" {
+			return v
+		}
+	}
+	return fields["CREATED_AT"]
+}
+
+// independentScanTasks performs a completely independent disk-level scan of
+// board/<state>/<taskID>/spec.md, board/.kander/versions/<taskID>.json, and
+// board/.kander/groups/<service>/claims/<taskID>.json without calling
+// p.scanIndex, board.ScanContext, or production visibleClaim.
 func independentScanTasks(t *testing.T, p *project, opts api.TaskListOptions, now time.Time) []api.TaskSummary {
 	t.Helper()
-	rows, _, err := p.scanIndex(t.Context())
-	if err != nil {
-		t.Fatalf("independent scanIndex: %v", err)
+	type row struct {
+		stateRank int
+		summary   api.TaskSummary
 	}
-	var filtered []taskindex.Row
-	for _, r := range rows {
-		s := r.Summary
-		if opts.State != "" && s.State != opts.State {
+	var rows []row
+	for rank, state := range independentStates {
+		stateDir := filepath.Join(p.board, state)
+		entries, err := os.ReadDir(stateDir)
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if opts.Assignee != "" && s.Assignee != opts.Assignee {
-			continue
+		if err != nil {
+			t.Fatalf("independent ReadDir(%s): %v", stateDir, err)
 		}
-		if opts.Submitter != "" && s.Submitter != opts.Submitter {
-			continue
+		for _, ent := range entries {
+			if !ent.IsDir() {
+				continue
+			}
+			taskID := ent.Name()
+			specBytes, err := os.ReadFile(filepath.Join(stateDir, taskID, "spec.md"))
+			if err != nil {
+				t.Fatalf("independent read spec.md (%s/%s): %v", state, taskID, err)
+			}
+			title, fields := parseSpecMarkdown(string(specBytes))
+
+			var ver diskVersionRecord
+			verBytes, err := os.ReadFile(filepath.Join(p.board, ".kander", "versions", taskID+".json"))
+			if err != nil {
+				t.Fatalf("independent read version (%s): %v", taskID, err)
+			}
+			if err := json.Unmarshal(verBytes, &ver); err != nil {
+				t.Fatalf("independent unmarshal version (%s): %v", taskID, err)
+			}
+
+			kind := strings.ToLower(fields["SIZE"])
+			if kind == "" {
+				kind = "small"
+			}
+			taskType := fields["TYPE"]
+			if taskType == "" {
+				taskType = "-"
+			}
+			mode := api.DecisionMode(strings.ToLower(fields["DECISION_MODE"]))
+			if mode == "" {
+				mode = api.DecisionModeLeader
+			}
+			summary := api.TaskSummary{
+				TaskID:       taskID,
+				Revision:     ver.Revision,
+				Title:        title,
+				State:        state,
+				Kind:         kind,
+				Type:         taskType,
+				Session:      fields["SESSION"],
+				Window:       fields["WINDOW"],
+				TaskGroup:    fields["TASK_GROUP"],
+				Owner:        fields["OWNER"],
+				Submitter:    fields["SUBMITTER"],
+				Request:      strings.EqualFold(fields["TYPE"], "request"),
+				Assignee:     fields["ASSIGNEE"],
+				DecisionMode: mode,
+				CreatedAt:    fields["CREATED_AT"],
+				StartedAt:    fields["STARTED_AT"],
+				CompletedAt:  fields["FINISHED_AT"],
+				Time:         independentDisplayTime(state, fields),
+				Result:       fields["RESULT"],
+			}
+
+			// Independently read persisted claim record and compute clock-driven status.
+			claimFile := filepath.Join(p.root, "board", ".kander", "groups", serviceGroup, "claims", taskID+".json")
+			if claimBytes, err := os.ReadFile(claimFile); err == nil {
+				var rec diskClaimRecord
+				if err := json.Unmarshal(claimBytes, &rec); err != nil {
+					t.Fatalf("independent unmarshal claim (%s): %v", taskID, err)
+				}
+				status := rec.Status
+				if status == api.ClaimActive && !now.Before(rec.ExpiresAt) {
+					status = api.ClaimLapsed
+				}
+				summary.Claim = &api.ClaimView{
+					Observation:    rec.Observation,
+					ClientID:       rec.ClientID,
+					ExecutionID:    rec.ExecutionID,
+					Owner:          rec.Owner,
+					Generation:     rec.Generation,
+					Status:         status,
+					ExpiresAt:      rec.ExpiresAt,
+					RenewedAt:      rec.RenewedAt,
+					BranchSnapshot: rec.BranchSnapshot,
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("independent read claim (%s): %v", taskID, err)
+			}
+
+			if opts.State != "" && summary.State != opts.State {
+				continue
+			}
+			if opts.Assignee != "" && summary.Assignee != opts.Assignee {
+				continue
+			}
+			if opts.Submitter != "" && summary.Submitter != opts.Submitter {
+				continue
+			}
+			if opts.Group != "" && summary.TaskGroup != opts.Group {
+				continue
+			}
+			if opts.DecisionMode != "" && summary.DecisionMode != opts.DecisionMode {
+				continue
+			}
+			if opts.Search != "" && !strings.Contains(strings.ToLower(summary.Title), strings.ToLower(opts.Search)) {
+				continue
+			}
+			rows = append(rows, row{stateRank: rank, summary: summary})
 		}
-		if opts.Group != "" && s.TaskGroup != opts.Group {
-			continue
-		}
-		if opts.DecisionMode != "" && s.DecisionMode != opts.DecisionMode {
-			continue
-		}
-		if opts.Search != "" && !strings.Contains(strings.ToLower(s.Title), strings.ToLower(opts.Search)) {
-			continue
-		}
-		filtered = append(filtered, r)
 	}
-	slices.SortFunc(filtered, func(a, b taskindex.Row) int {
-		if c := cmp.Compare(a.StateRank, b.StateRank); c != 0 {
+
+	slices.SortFunc(rows, func(a, b row) int {
+		if c := cmp.Compare(a.stateRank, b.stateRank); c != 0 {
 			return c
 		}
-		if c := cmp.Compare(b.Summary.Time, a.Summary.Time); c != 0 {
+		if c := cmp.Compare(b.summary.Time, a.summary.Time); c != 0 {
 			return c
 		}
-		return cmp.Compare(b.Summary.TaskID, a.Summary.TaskID)
+		return cmp.Compare(b.summary.TaskID, a.summary.TaskID)
 	})
-	out := make([]api.TaskSummary, 0, len(filtered))
-	for _, r := range filtered {
-		s := r.Summary
-		if r.Claim != nil {
-			s.Claim = visibleClaim(*r.Claim, now)
-		}
-		out = append(out, s)
+	out := make([]api.TaskSummary, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.summary)
 	}
 	return out
 }
@@ -80,16 +222,16 @@ func assertListMatchesFileScan(t *testing.T, label string, projClient *client.Pr
 	}
 	want := independentScanTasks(t, proj, opts, now)
 	if !reflect.DeepEqual(got.Tasks, want) {
-		t.Fatalf("%s: SQLite list != independent file scan for %+v:\n got (%d): %+v\nwant (%d): %+v",
+		t.Fatalf("%s: SQLite list != independent disk scan for %+v:\n got (%d): %+v\nwant (%d): %+v",
 			label, opts, len(got.Tasks), got.Tasks, len(want), want)
 	}
 	return got
 }
 
 // TestTaskIndexRefinementFiltersSearchPaginationAndClock verifies that SQLite
-// taskindex agrees 1-to-1 with independent file scans across:
+// taskindex agrees 1-to-1 with independent disk-level file scans across:
 //   - all 5 exact filters (state, assignee, submitter, group, decision_mode)
-//     and multi-filter combinations;
+//     and multi-filter combinations, each asserting non-zero exact cardinality;
 //   - <3-rune LIKE escaping (%, _, \) without wildcard leakage;
 //   - >=3-rune FTS5 trigram search with quotes and Unicode/Chinese titles;
 //   - multi-page keyset cursor pagination and cross-scope cursor refusal;
@@ -153,9 +295,12 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 		}
 		text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
 		text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
-		text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\n", 1)
+		text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\n\nCARD_REVIEW: PASS\n", 1)
 		if sp.group != "" {
-			text = strings.Replace(text, "- TYPE: chore\n", "- TYPE: chore\n- TASK_GROUP: "+sp.group+"\n", 1)
+			if !strings.Contains(text, "- TASK_GROUP:\n") {
+				t.Fatalf("seed[%d] spec.md missing empty TASK_GROUP header line:\n%s", i, text)
+			}
+			text = strings.Replace(text, "- TASK_GROUP:\n", "- TASK_GROUP: "+sp.group+"\n", 1)
 		}
 		if text != task.Text {
 			task, err = pc.PutDocument(t.Context(), "", task.TaskID, api.Document{
@@ -165,6 +310,11 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 			}, nil)
 			if err != nil {
 				t.Fatalf("seed[%d] update spec.md: %v", i, err)
+			}
+		}
+		if sp.group != "" {
+			if _, gotFields := parseSpecMarkdown(task.Text); gotFields["TASK_GROUP"] != sp.group {
+				t.Fatalf("seed[%d] TASK_GROUP after PutDocument = %q, want %q", i, gotFields["TASK_GROUP"], sp.group)
 			}
 		}
 		if sp.assignee != "" {
@@ -206,29 +356,33 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 		t.Fatalf("initial checkIndex: %v", err)
 	}
 
-	// 1. All 5 exact filters + combinations.
+	// 1. All 5 exact filters + combinations, EVERY case asserting exact non-zero cardinality!
 	filterCases := []struct {
-		name string
-		opts api.TaskListOptions
+		name    string
+		opts    api.TaskListOptions
+		wantLen int
 	}{
-		{"all", api.TaskListOptions{}},
-		{"state=backlog", api.TaskListOptions{State: "backlog"}},
-		{"state=todo", api.TaskListOptions{State: "todo"}},
-		{"state=working", api.TaskListOptions{State: "working"}},
-		{"assignee=bob", api.TaskListOptions{Assignee: "bob"}},
-		{"assignee=carol", api.TaskListOptions{Assignee: "carol"}},
-		{"submitter=alice", api.TaskListOptions{Submitter: "alice"}},
-		{"submitter=erin", api.TaskListOptions{Submitter: "erin"}},
-		{"group=alpha", api.TaskListOptions{Group: "20261211-alpha-group"}},
-		{"group=beta", api.TaskListOptions{Group: "20261211-beta-group"}},
-		{"decision_mode=leader", api.TaskListOptions{DecisionMode: api.DecisionModeLeader}},
-		{"decision_mode=assignee", api.TaskListOptions{DecisionMode: api.DecisionModeAssignee}},
-		{"combo state+group", api.TaskListOptions{State: "todo", Group: "20261211-alpha-group"}},
-		{"combo assignee+mode", api.TaskListOptions{Assignee: "carol", DecisionMode: api.DecisionModeAssignee}},
-		{"combo submitter+state+group", api.TaskListOptions{Submitter: "alice", State: "todo", Group: "20261211-alpha-group"}},
+		{"all", api.TaskListOptions{}, 7},
+		{"state=backlog", api.TaskListOptions{State: "backlog"}, 3},
+		{"state=todo", api.TaskListOptions{State: "todo"}, 3},
+		{"state=working", api.TaskListOptions{State: "working"}, 1},
+		{"assignee=bob", api.TaskListOptions{Assignee: "bob"}, 3},
+		{"assignee=carol", api.TaskListOptions{Assignee: "carol"}, 2},
+		{"submitter=alice", api.TaskListOptions{Submitter: "alice"}, 3},
+		{"submitter=erin", api.TaskListOptions{Submitter: "erin"}, 2},
+		{"group=alpha", api.TaskListOptions{Group: "20261211-alpha-group"}, 3},
+		{"group=beta", api.TaskListOptions{Group: "20261211-beta-group"}, 3},
+		{"decision_mode=leader", api.TaskListOptions{DecisionMode: api.DecisionModeLeader}, 4},
+		{"decision_mode=assignee", api.TaskListOptions{DecisionMode: api.DecisionModeAssignee}, 3},
+		{"combo state+group", api.TaskListOptions{State: "todo", Group: "20261211-alpha-group"}, 2},
+		{"combo assignee+mode", api.TaskListOptions{Assignee: "carol", DecisionMode: api.DecisionModeAssignee}, 2},
+		{"combo submitter+state+group", api.TaskListOptions{Submitter: "alice", State: "todo", Group: "20261211-alpha-group"}, 1},
 	}
 	for _, tc := range filterCases {
-		assertListMatchesFileScan(t, tc.name, pc, proj, tc.opts, clock.now())
+		got := assertListMatchesFileScan(t, tc.name, pc, proj, tc.opts, clock.now())
+		if len(got.Tasks) != tc.wantLen || len(got.Tasks) == 0 {
+			t.Fatalf("%s: got %d tasks, want exact non-zero count %d: %+v", tc.name, len(got.Tasks), tc.wantLen, got.Tasks)
+		}
 	}
 
 	// 2. < 3 rune LIKE escaping (%, _, \) must NOT act as SQL wildcards.
@@ -237,7 +391,7 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 		wantLen int
 	}{
 		{query: "%", wantLen: 1},
-		{query: "50%", wantLen: 1}, // 3 runes FTS5 check too
+		{query: "50%", wantLen: 1},
 		{query: "_", wantLen: 1},
 		{query: `\`, wantLen: 1},
 		{query: `:\`, wantLen: 1},
@@ -296,7 +450,7 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 	}
 	wantAll := independentScanTasks(t, proj, api.TaskListOptions{}, clock.now())
 	if !reflect.DeepEqual(paged, wantAll) {
-		t.Fatalf("concatenated paged list != file scan:\n got: %+v\nwant: %+v", paged, wantAll)
+		t.Fatalf("concatenated paged list != independent disk scan:\n got: %+v\nwant: %+v", paged, wantAll)
 	}
 	if firstCursor == "" {
 		t.Fatal("expected non-empty first page cursor for 7 tasks with limit=2")
@@ -314,7 +468,7 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 		}
 	}
 
-	// 5. Embedded server.TaskAccess agrees with authoritative file state for every seeded card.
+	// 5. Embedded server.TaskAccess agrees with independent disk scan for every seeded card.
 	byID := make(map[string]api.TaskSummary, len(wantAll))
 	for _, s := range wantAll {
 		byID[s.TaskID] = s
@@ -339,7 +493,7 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 	}
 
 	// 6. Controlled clock crossing ExpiresAt renders ClaimLapsed on GET .../tasks
-	//    while agreeing 1-to-1 with independent file scan.
+	//    while agreeing 1-to-1 with independent disk scan.
 	beforeExpiry := assertListMatchesFileScan(t, "before expiry", pc, proj, api.TaskListOptions{State: "working"}, clock.now())
 	if len(beforeExpiry.Tasks) != 1 || beforeExpiry.Tasks[0].TaskID != claimedID || beforeExpiry.Tasks[0].Claim == nil || beforeExpiry.Tasks[0].Claim.Status != api.ClaimActive {
 		t.Fatalf("expected active claim before expiry: %+v", beforeExpiry.Tasks)
@@ -353,11 +507,11 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 
 // TestTaskIndexRefinementRebuildingFailClosedAndCorruptStartupRepair verifies:
 //   - indexRebuilding=true via injected s.indexFault refuses BOTH GET .../tasks
-//     (including filtered & paginated queries) and embedded server.TaskAccess
-//     with CodeIndexRebuilding;
-//   - after rebuild completes, both views match the independent file scan;
+//     (unfiltered, filtered, search, AND cursor-paginated queries) and embedded
+//     server.TaskAccess with CodeIndexRebuilding;
+//   - after rebuild completes, both views match the independent disk scan;
 //   - truncating/corrupting index.sqlite and reopening repairs automatically
-//     and restores exact SQLite-vs-file-scan agreement.
+//     and restores exact SQLite-vs-disk-scan agreement.
 func TestTaskIndexRefinementRebuildingFailClosedAndCorruptStartupRepair(t *testing.T) {
 	dir := t.TempDir()
 	var clock indexTestClock
@@ -384,10 +538,19 @@ func TestTaskIndexRefinementRebuildingFailClosedAndCorruptStartupRepair(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
+	clock.seconds.Add(5)
 	t2, err := pc.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "c2", Title: "Second card 100% safe", Submitter: "bob"})
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	// Capture a valid cursor BEFORE entering indexRebuilding=true so cursor pagination
+	// fail-closed is genuinely exercised with a real cursor token.
+	firstPage, err := pc.ListWithOptions(t.Context(), api.TaskListOptions{Limit: 1})
+	if err != nil || firstPage.NextCursor == "" {
+		t.Fatalf("expected valid cursor before fault injection: %+v %v", firstPage, err)
+	}
+	validCursor := firstPage.NextCursor
 
 	reached, release := make(chan struct{}), make(chan struct{})
 	releaseOnce := sync.OnceFunc(func() { close(release) })
@@ -413,11 +576,13 @@ func TestTaskIndexRefinementRebuildingFailClosedAndCorruptStartupRepair(t *testi
 	}
 	waitFor(t, reached, "rebuild worker reached reconcile")
 
-	// While indexRebuilding=true, filtered GET .../tasks, search GET .../tasks, and server.TaskAccess MUST fail closed.
+	// While indexRebuilding=true, unfiltered, filtered, search, cursor-paginated
+	// GET .../tasks AND server.TaskAccess MUST fail closed with CodeIndexRebuilding.
 	for name, opts := range map[string]api.TaskListOptions{
 		"unfiltered": {},
 		"filtered":   {Assignee: "carol"},
 		"search":     {Search: "索引重建"},
+		"paginated":  {Limit: 1, Cursor: validCursor},
 	} {
 		errCh := make(chan error, 1)
 		go func(o api.TaskListOptions) {
@@ -446,7 +611,10 @@ func TestTaskIndexRefinementRebuildingFailClosedAndCorruptStartupRepair(t *testi
 	if err := proj.checkIndex(t.Context()); err != nil {
 		t.Fatalf("checkIndex after rebuild: %v", err)
 	}
-	assertListMatchesFileScan(t, "after rebuild", pc, proj, api.TaskListOptions{Assignee: "carol"}, clock.now())
+	gotAfter := assertListMatchesFileScan(t, "after rebuild", pc, proj, api.TaskListOptions{Assignee: "carol"}, clock.now())
+	if len(gotAfter.Tasks) != 1 || gotAfter.Tasks[0].TaskID != t1.TaskID {
+		t.Fatalf("after rebuild filtered list = %+v", gotAfter.Tasks)
+	}
 	acc, err := s.TaskAccess(t.Context(), info.ID, t1.TaskID)
 	if err != nil || acc.Assignee != "carol" || acc.Revision != updated.Revision {
 		t.Fatalf("TaskAccess after rebuild: %+v %v", acc, err)
@@ -493,5 +661,134 @@ func TestTaskIndexRefinementRebuildingFailClosedAndCorruptStartupRepair(t *testi
 	if err != nil || acc2.Assignee != "carol" || acc2.Revision != updated.Revision {
 		t.Fatalf("TaskAccess after corrupt repair: %+v %v", acc2, err)
 	}
-	_ = context.Background()
+}
+
+// TestWorkflowReadWriteEventRetentionOverflowAndSubscribe tests the exact
+// in-epoch eventRetention (4096) ring-buffer aging boundary directly across
+// BOTH HTTP GET .../events and Subscribe:
+//   - a valid pre-overflow `epoch:seq` cursor in the SAME epoch whose seq aged
+//     beyond eventRetention MUST return Reset=true with EQUAL tip Cursor on
+//     both HTTP GET .../events and Subscribe;
+//   - a valid near-tip `epoch:seq` cursor 5 events behind tip MUST return
+//     Reset=false with DeepEqual events in strictly ascending Seq/Revision
+//     order on both HTTP GET .../events and Subscribe!
+func TestWorkflowReadWriteEventRetentionOverflowAndSubscribe(t *testing.T) {
+	ctx := t.Context()
+	var clock indexTestClock
+	clock.seconds.Store(time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC).Unix())
+
+	s, h := openTest(t, t.TempDir(), clock.now)
+	t.Cleanup(func() { h.Close(); _ = s.Close() })
+	c, err := client.New(h.URL, "host-ev-ring")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := c.Register(ctx, "demo-ev-ring", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc := c.Project(info.ID)
+	proj, err := s.project(info.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	page0, err := pc.Events(ctx, "", 0)
+	if err != nil || !strings.Contains(page0.Cursor, ":") {
+		t.Fatalf("initial GET /events cursor: %+v %v", page0, err)
+	}
+	validBeforeOverflow := page0.Cursor
+	initialEpoch, _, _ := strings.Cut(validBeforeOverflow, ":")
+
+	// Append eventRetention + 20 same-epoch policy events to genuinely evict
+	// validBeforeOverflow out of the bounded in-memory window while keeping
+	// the exact same epoch!
+	total := eventRetention + 20
+	var nearTipCursor string
+	for i := 1; i <= total; i++ {
+		if err := proj.events.append(api.Event{
+			Kind:     api.EventProjectPolicyChanged,
+			Revision: uint64(i),
+			At:       clock.now(),
+		}); err != nil {
+			t.Fatalf("append event %d: %v", i, err)
+		}
+		if i == total-5 {
+			nearTipCursor = proj.events.cursor()
+		}
+	}
+
+	// Verify epoch did NOT change — Reset below is strictly caused by ring-window
+	// aging (`window[0].Seq > after+1`), NOT by malformed cursor or epoch change!
+	tipEpoch, _, _ := strings.Cut(proj.events.cursor(), ":")
+	if tipEpoch != initialEpoch {
+		t.Fatalf("eventLog epoch unexpectedly changed (%q -> %q)", initialEpoch, tipEpoch)
+	}
+
+	type subItem struct {
+		event  api.Event
+		cursor string
+		reset  bool
+	}
+	mkSub := func(cursor string) <-chan subItem {
+		ch, err := Subscribe(ctx, s, info.ID, cursor, func(ev api.Event, cur string, reset bool) subItem {
+			return subItem{event: ev, cursor: cur, reset: reset}
+		})
+		if err != nil {
+			t.Fatalf("Subscribe(%q): %v", cursor, err)
+		}
+		return ch
+	}
+
+	// 1. Aged valid same-epoch cursor -> Reset=true & EQUAL Cursor on HTTP + Subscribe!
+	agedPage, err := pc.Events(ctx, validBeforeOverflow, 0)
+	if err != nil || !agedPage.Reset || agedPage.Cursor != proj.events.cursor() {
+		t.Fatalf("aged same-epoch cursor %q HTTP GET /events = %+v (want Reset=true, cursor=%q) err=%v",
+			validBeforeOverflow, agedPage, proj.events.cursor(), err)
+	}
+	agedSub := mkSub(validBeforeOverflow)
+	select {
+	case got := <-agedSub:
+		if !got.reset || got.cursor != agedPage.Cursor {
+			t.Fatalf("aged same-epoch cursor %q Subscribe = %+v, want reset=true cursor=%q",
+				validBeforeOverflow, got, agedPage.Cursor)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("aged same-epoch Subscribe did not emit reset")
+	}
+
+	// 2. Near-tip valid same-epoch cursor (5 events behind tip) -> Reset=false & DeepEqual!
+	tailPage, err := pc.Events(ctx, nearTipCursor, 0)
+	if err != nil || tailPage.Reset || len(tailPage.Events) != 5 || tailPage.Cursor != agedPage.Cursor {
+		t.Fatalf("near-tip cursor %q HTTP GET /events = %+v (want Reset=false, 5 events, cursor=%q) err=%v",
+			nearTipCursor, tailPage, agedPage.Cursor, err)
+	}
+	tailSub := mkSub(nearTipCursor)
+	subEvents := make([]api.Event, 0, 5)
+	var subLastCursor string
+	for range 5 {
+		select {
+		case got := <-tailSub:
+			if got.reset {
+				t.Fatalf("near-tip Subscribe unexpectedly reset: %+v", got)
+			}
+			subEvents = append(subEvents, got.event)
+			subLastCursor = got.cursor
+		case <-time.After(3 * time.Second):
+			t.Fatalf("near-tip Subscribe timed out after %d events", len(subEvents))
+		}
+	}
+	if !reflect.DeepEqual(subEvents, tailPage.Events) || subLastCursor != tailPage.Cursor {
+		t.Fatalf("near-tip Subscribe != HTTP GET /events:\n sub: %+v (cur=%q)\nhttp: %+v (cur=%q)",
+			subEvents, subLastCursor, tailPage.Events, tailPage.Cursor)
+	}
+	for i, ev := range tailPage.Events {
+		wantRev := uint64(total - 4 + i)
+		if ev.Revision != wantRev {
+			t.Fatalf("tail event[%d] revision = %d, want %d", i, ev.Revision, wantRev)
+		}
+		if i > 0 && ev.Seq <= tailPage.Events[i-1].Seq {
+			t.Fatalf("tail event seq not strictly increasing: %+v", tailPage.Events)
+		}
+	}
 }
