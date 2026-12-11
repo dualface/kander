@@ -141,7 +141,7 @@ func pruneArchived(root string, warnings *WarningLog) (report PruneReport, err e
 	}
 	defer func() { err = errors.Join(err, locks.close()) }()
 	if err = requireNoPendingOperations(root, warnings); err != nil {
-		_, _ = stepArchivePrune(archiveprune.Initial(archivePruneParams), archiveprune.WritePruneReceipt{TxPending: true, HasReceipt: false})
+		_, _ = stepArchivePrune(archiveprune.Initial(archivePruneParams), archiveprune.WritePruneReceipt{TxPending: true, HasReceipt: false, HasLiveReferrer: false})
 		return report, err
 	}
 	// stuck holds every run this round keeps for a receipt or backup it could
@@ -152,11 +152,19 @@ func pruneArchived(root string, warnings *WarningLog) (report PruneReport, err e
 		return report, err
 	}
 	stuckBatches := map[string]bool{}
-	plan, err := planPrune(root, &report, stuck, stuckBatches)
+	plan, err := planPrune(root, &report, stuck, stuckBatches, nil)
 	if err != nil {
 		return report, errors.Join(append(failures, err)...)
 	}
 	defer func() { err = errors.Join(err, plan.runLocks.close()) }()
+	// Freeze the initial prepared candidate scope so mid-round replanning can
+	// only withdraw failed runs/batches and never admit newly-unlocked runs
+	// that skipped prune-receipt, compaction-backup, and copy-removal phases.
+	initialScope := pruneInitialScope{
+		runs:    maps.Clone(plan.runs),
+		batches: maps.Clone(plan.batches),
+		plans:   maps.Clone(plan.plans),
+	}
 	// Keeping a run keeps its batch, plan and predecessors only when planning
 	// could read it. A run kept for its backup that planning could not read
 	// may still exist, so this round removes nothing.
@@ -165,7 +173,7 @@ func pruneArchived(root string, warnings *WarningLog) (report PruneReport, err e
 			return report, errors.Join(append(failures, reviewError(id+": unreadable run of an unsettled compaction backup"))...)
 		}
 	}
-	roundState, ok := stepArchivePrune(archiveprune.Initial(archivePruneParams), archiveprune.WritePruneReceipt{TxPending: false, HasReceipt: false})
+	roundState, ok := stepArchivePrune(archiveprune.Initial(archivePruneParams), archiveprune.WritePruneReceipt{TxPending: false, HasReceipt: false, HasLiveReferrer: false})
 	if !ok {
 		return report, errors.Join(append(failures, reviewError("archive prune receipt write refused"))...)
 	}
@@ -191,9 +199,10 @@ func pruneArchived(root string, warnings *WarningLog) (report PruneReport, err e
 	// round removes them all.
 	removedReceipts := map[string]removedCompactionReceipt{}
 	runStates := map[string]archiveprune.State{}
+	removedRuns := map[string]bool{}
 	settled := len(stuck)
 	for _, id := range sortedKeys(plan.runs) {
-		st, r, e := backupAndRemoveCompactionReceipt(root, id)
+		st, r, e := backupAndRemoveCompactionReceipt(root, id, runHasLiveReferrer(plan, removedRuns, id))
 		runStates[id] = st
 		if r != nil {
 			removedReceipts[id] = *r
@@ -211,7 +220,7 @@ func pruneArchived(root string, warnings *WarningLog) (report PruneReport, err e
 	// Plan again only when this loop kept another run; the same stuck set
 	// still holds the runs the backups kept.
 	if len(stuck) > settled {
-		if e := replanPruneKeepingStuck(root, &plan, &report, stuck, stuckBatches, removedReceipts, runStates, &failures); e != nil {
+		if e := replanPruneKeepingStuck(root, &plan, &report, initialScope, stuck, stuckBatches, removedReceipts, runStates, removedRuns, &failures); e != nil {
 			return report, errors.Join(append(failures, e)...)
 		}
 	}
@@ -230,13 +239,13 @@ func pruneArchived(root string, warnings *WarningLog) (report PruneReport, err e
 		for _, id := range sortedKeys(copyFailedRun) {
 			st, ok := runStates[id]
 			if !ok {
-				st = archivePruneRunInitialState(false)
+				st = archivePruneRunInitialState(false, runHasLiveReferrer(plan, removedRuns, id))
 			}
 			st, _ = stepArchivePrune(st, archiveprune.RemoveCopies{Ok: false})
 			runStates[id] = st
 			stuck[id] = true
 		}
-		if e := replanPruneKeepingStuck(root, &plan, &report, stuck, stuckBatches, removedReceipts, runStates, &failures); e != nil {
+		if e := replanPruneKeepingStuck(root, &plan, &report, initialScope, stuck, stuckBatches, removedReceipts, runStates, removedRuns, &failures); e != nil {
 			return report, errors.Join(append(failures, e)...)
 		}
 	}
@@ -250,7 +259,7 @@ func pruneArchived(root string, warnings *WarningLog) (report PruneReport, err e
 		}
 	}
 	if batchCopyFailed {
-		if e := replanPruneKeepingStuck(root, &plan, &report, stuck, stuckBatches, removedReceipts, runStates, &failures); e != nil {
+		if e := replanPruneKeepingStuck(root, &plan, &report, initialScope, stuck, stuckBatches, removedReceipts, runStates, removedRuns, &failures); e != nil {
 			return report, errors.Join(append(failures, e)...)
 		}
 	}
@@ -263,58 +272,8 @@ func pruneArchived(root string, warnings *WarningLog) (report PruneReport, err e
 	review := func(parts ...string) string {
 		return control(root, append([]string{"groups", reviewControlGroup}, parts...)...)
 	}
-	removedRuns := map[string]bool{}
-	for {
-		id, ok := nextRemovablePruneRun(plan, removedRuns)
-		if !ok {
-			if unremoved := remainingUnremovedPruneRuns(plan, removedRuns); len(unremoved) > 0 {
-				for _, cid := range unremoved {
-					stuck[cid] = true
-					failures = append(failures, reviewError(cid+": cyclic predecessor dependency prevents safe run removal"))
-				}
-				if e := replanPruneKeepingStuck(root, &plan, &report, stuck, stuckBatches, removedReceipts, runStates, &failures); e != nil {
-					return report, errors.Join(append(failures, e)...)
-				}
-			}
-			break
-		}
-		st, ok := runStates[id]
-		if !ok {
-			st = archivePruneRunInitialState(false)
-		}
-		st, _ = stepArchivePrune(st, archiveprune.RemoveCopies{Ok: true})
-		nextRun, allowed := stepArchivePrune(st, archiveprune.RemoveRun{Ok: true})
-		if !allowed {
-			runStates[id] = st
-			stuck[id] = true
-			failures = append(failures, reviewError(id+": archive prune run removal refused"))
-			if e := replanPruneKeepingStuck(root, &plan, &report, stuck, stuckBatches, removedReceipts, runStates, &failures); e != nil {
-				return report, errors.Join(append(failures, e)...)
-			}
-			continue
-		}
-		if remove(review("runs", id), true) != nil {
-			st, _ = stepArchivePrune(st, archiveprune.RemoveRun{Ok: false})
-			runStates[id] = st
-			stuck[id] = true
-			// Withdraw this run's predecessors, parent batch/plan, and restore
-			// primary compaction receipts immediately before removing any other run.
-			if e := replanPruneKeepingStuck(root, &plan, &report, stuck, stuckBatches, removedReceipts, runStates, &failures); e != nil {
-				return report, errors.Join(append(failures, e)...)
-			}
-			continue
-		}
-		st = nextRun
-		removedRuns[id] = true
-		if nextBkp, bkpAllowed := stepArchivePrune(st, archiveprune.RemoveBackupAfterRun{Ok: true}); bkpAllowed {
-			if _, e := fs.RemoveRegularFileIfExists(root, compactionBackupPath(root, id)); e != nil {
-				st, _ = stepArchivePrune(st, archiveprune.RemoveBackupAfterRun{Ok: false})
-				failures = append(failures, e)
-			} else {
-				st = nextBkp
-			}
-		}
-		runStates[id] = st
+	if e := removePruneRunsWithKernel(root, &plan, &report, initialScope, stuck, stuckBatches, removedReceipts, runStates, removedRuns, &failures, remove); e != nil {
+		return report, errors.Join(append(failures, e)...)
 	}
 	for _, id := range sortedKeys(removedReceipts) {
 		if removedRuns[id] {
@@ -445,7 +404,7 @@ func requireNoPendingOperations(root string, warnings *WarningLog) error {
 // anything it cannot read or validate is kept and reported as a warning.
 // keep names runs that must stay whatever their state; their dependencies are
 // kept with them.
-func planPrune(root string, report *PruneReport, keep, keepBatches map[string]bool) (*prunePlan, error) {
+func planPrune(root string, report *PruneReport, keep, keepBatches map[string]bool, scope *pruneInitialScope) (*prunePlan, error) {
 	b, err := scan(root)
 	if err != nil {
 		return nil, err
@@ -538,12 +497,12 @@ func planPrune(root string, report *PruneReport, keep, keepBatches map[string]bo
 
 	plan := &prunePlan{runs: map[string]bool{}, batches: map[string]bool{}, plans: map[string]bool{}, taskPlans: map[string]bool{}, recoveries: map[string]bool{}, exclusions: map[string]bool{}, starts: map[string]bool{}, dispatches: map[string]bool{}, groups: map[string]bool{}, receipts: map[string]*pruneReceipt{}}
 	for id, p := range plans {
-		plan.plans[id] = allSettled(p.TaskIDs)
+		plan.plans[id] = allSettled(p.TaskIDs) && (scope == nil || scope.plans[id])
 	}
 	for id, v := range batches {
 		_, hasPlan := plans[v.PlanID]
 		plan.batches[id] = workflow.CompletionAllows(completionevidence.PruneCandidate{
-			Held:            keepBatches[id],
+			Held:            keepBatches[id] || (scope != nil && !scope.batches[id]),
 			Owners:          allSettled(v.TaskIDs),
 			Parent:          hasPlan,
 			ParentCandidate: plan.plans[v.PlanID],
@@ -560,7 +519,7 @@ func planPrune(root string, report *PruneReport, keep, keepBatches map[string]bo
 		// Unfinished runs of final cards can never complete, so they go too,
 		// unless a review gate still holds the run's execution lock.
 		plan.runs[id] = workflow.CompletionAllows(completionevidence.PruneCandidate{
-			Held:            keep[id],
+			Held:            keep[id] || (scope != nil && !scope.runs[id]),
 			Owners:          allSettled(v.TaskIDs),
 			Parent:          hasBatch,
 			ParentCandidate: plan.batches[v.BatchID],

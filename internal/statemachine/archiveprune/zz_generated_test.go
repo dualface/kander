@@ -15,15 +15,16 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	WritePruneReceipt{TxPending: false, HasReceipt: true},
-	WritePruneReceipt{TxPending: false, HasReceipt: false},
+	WritePruneReceipt{TxPending: false, HasReceipt: true, HasLiveReferrer: false},
+	WritePruneReceipt{TxPending: false, HasReceipt: false, HasLiveReferrer: true},
 	BackupReceipt{Ok: true},
 	RemovePrimaryReceipt{Ok: true},
 	MarkStuckReplan{},
 	RestorePrimary{Ok: true},
 	RemoveBackupForKept{Ok: true},
 	RemoveCopies{Ok: true},
-	RemoveRun{Ok: true},
+	ClearReferrer{},
+	RemoveRun{HasLiveReferrer: false, Ok: true},
 	RemoveBackupAfterRun{Ok: true},
 	ClearIntent{},
 }
@@ -40,6 +41,7 @@ func encodeState(s State) string {
 		"receipt", vectortest.Str(receiptSlotNames[s.Receipt]),
 		"copiesPresent", vectortest.Bool(s.CopiesPresent),
 		"runPresent", vectortest.Bool(s.RunPresent),
+		"hasLiveReferrer", vectortest.Bool(s.HasLiveReferrer),
 		"stuck", vectortest.Bool(s.Stuck),
 		"hadFailure", vectortest.Bool(s.HadFailure),
 	)
@@ -48,7 +50,7 @@ func encodeState(s State) string {
 func encodeEvent(e Event) string {
 	switch ev := e.(type) {
 	case WritePruneReceipt:
-		return vectortest.Event("writePruneReceipt", "txPending", vectortest.Bool(ev.TxPending), "hasReceipt", vectortest.Bool(ev.HasReceipt))
+		return vectortest.Event("writePruneReceipt", "txPending", vectortest.Bool(ev.TxPending), "hasReceipt", vectortest.Bool(ev.HasReceipt), "hasLiveReferrer", vectortest.Bool(ev.HasLiveReferrer))
 	case BackupReceipt:
 		return vectortest.Event("backupReceipt", "ok", vectortest.Bool(ev.Ok))
 	case RemovePrimaryReceipt:
@@ -61,8 +63,10 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("removeBackupForKept", "ok", vectortest.Bool(ev.Ok))
 	case RemoveCopies:
 		return vectortest.Event("removeCopies", "ok", vectortest.Bool(ev.Ok))
+	case ClearReferrer:
+		return vectortest.Event("clearReferrer")
 	case RemoveRun:
-		return vectortest.Event("removeRun", "ok", vectortest.Bool(ev.Ok))
+		return vectortest.Event("removeRun", "hasLiveReferrer", vectortest.Bool(ev.HasLiveReferrer), "ok", vectortest.Bool(ev.Ok))
 	case RemoveBackupAfterRun:
 		return vectortest.Event("removeBackupAfterRun", "ok", vectortest.Bool(ev.Ok))
 	case ClearIntent:
@@ -79,6 +83,10 @@ func encodeQueryIsOrphanBackup(s State, p Params) string {
 	return vectortest.Bool(IsOrphanBackup(s, p))
 }
 
+func encodeQueryBlockedByReferrer(s State, p Params) string {
+	return vectortest.Bool(BlockedByReferrer(s, p))
+}
+
 func encodeQueryCanClearIntent(s State, p Params) string {
 	return vectortest.Bool(CanClearIntent(s, p))
 }
@@ -91,6 +99,7 @@ func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
 		"receiptReadable", encodeQueryReceiptReadable(s, p),
 		"isOrphanBackup", encodeQueryIsOrphanBackup(s, p),
+		"blockedByReferrer", encodeQueryBlockedByReferrer(s, p),
 		"canClearIntent", encodeQueryCanClearIntent(s, p),
 		"isConverged", encodeQueryIsConverged(s, p),
 	)

@@ -63,10 +63,11 @@ func archivePruneGroupAllowed(name string, checkpointEligible bool) bool {
 	return ok
 }
 
-func archivePruneRunInitialState(receiptExists bool) archiveprune.State {
+func archivePruneRunInitialState(receiptExists, hasLiveReferrer bool) archiveprune.State {
 	st, _ := stepArchivePrune(archiveprune.Initial(archivePruneParams), archiveprune.WritePruneReceipt{
-		TxPending:  false,
-		HasReceipt: receiptExists,
+		TxPending:       false,
+		HasReceipt:      receiptExists,
+		HasLiveReferrer: hasLiveReferrer,
 	})
 	return st
 }
@@ -79,6 +80,7 @@ func archivePruneCanClearIntent(round archiveprune.State, runStates map[string]a
 		Receipt:             archiveprune.ReceiptSlotAbsent,
 		CopiesPresent:       false,
 		RunPresent:          false,
+		HasLiveReferrer:     false,
 		Stuck:               false,
 		HadFailure:          hasFailures || round.HadFailure,
 	}
@@ -88,6 +90,9 @@ func archivePruneCanClearIntent(round archiveprune.State, runStates map[string]a
 		}
 		if st.RunPresent {
 			end.RunPresent = true
+		}
+		if st.HasLiveReferrer {
+			end.HasLiveReferrer = true
 		}
 		if st.Stuck {
 			end.Stuck = true
@@ -109,10 +114,16 @@ type removedCompactionReceipt struct {
 	bytes int64
 }
 
-func backupAndRemoveCompactionReceipt(root, id string) (st archiveprune.State, removed *removedCompactionReceipt, err error) {
+type pruneInitialScope struct {
+	runs    map[string]bool
+	batches map[string]bool
+	plans   map[string]bool
+}
+
+func backupAndRemoveCompactionReceipt(root, id string, hasLiveReferrer bool) (st archiveprune.State, removed *removedCompactionReceipt, err error) {
 	path := compactionReceiptPath(root, id)
 	data, exists, e := readReceiptFile(root, path)
-	st = archivePruneRunInitialState(exists)
+	st = archivePruneRunInitialState(exists, hasLiveReferrer)
 	if e != nil {
 		st, _ = stepArchivePrune(st, archiveprune.MarkStuckReplan{})
 		return st, nil, e
@@ -148,16 +159,17 @@ func backupAndRemoveCompactionReceipt(root, id string) (st archiveprune.State, r
 }
 
 // replanPruneKeepingStuck recomputes the remaining prune plan after one or
-// more runs or batches become stuck mid-round, withdraws all dependent
-// batches/plans/taskPlans/exclusions, and restores primary compaction receipts
-// for any newly kept runs so no surviving run loses its control dependencies or
-// compaction receipt.
-func replanPruneKeepingStuck(root string, plan **prunePlan, report *PruneReport, stuckRuns, stuckBatches map[string]bool, removedReceipts map[string]removedCompactionReceipt, runStates map[string]archiveprune.State, failures *[]error) error {
+// more runs or batches become stuck mid-round, strictly shrinking within the
+// initial prepared scope (never admitting newly-unlocked runs that skipped
+// pre-deletion phases), withdraws all dependent batches/plans/taskPlans/
+// exclusions, marks withdrawn runs stuck in kernel state, and restores primary
+// compaction receipts for any newly kept runs.
+func replanPruneKeepingStuck(root string, plan **prunePlan, report *PruneReport, scope pruneInitialScope, stuckRuns, stuckBatches map[string]bool, removedReceipts map[string]removedCompactionReceipt, runStates map[string]archiveprune.State, removedRuns map[string]bool, failures *[]error) error {
 	if err := (*plan).runLocks.close(); err != nil {
 		return err
 	}
 	var replanned PruneReport
-	next, err := planPrune(root, &replanned, stuckRuns, stuckBatches)
+	next, err := planPrune(root, &replanned, stuckRuns, stuckBatches, &scope)
 	if err != nil {
 		return err
 	}
@@ -169,6 +181,16 @@ func replanPruneKeepingStuck(root string, plan **prunePlan, report *PruneReport,
 	}
 	*plan = next
 	report.Warnings = replanned.Warnings
+	for _, id := range sortedKeys(runStates) {
+		if next.runs[id] || removedRuns[id] {
+			continue
+		}
+		if st := runStates[id]; !st.Stuck {
+			if marked, ok := stepArchivePrune(st, archiveprune.MarkStuckReplan{}); ok {
+				runStates[id] = marked
+			}
+		}
+	}
 	restoreUnplannedCompactionReceipts(root, next, removedReceipts, runStates, failures)
 	return nil
 }
@@ -337,26 +359,15 @@ func pruneCopyBatchID(path string) (string, bool) {
 	return base, true
 }
 
-// nextRemovablePruneRun selects the lexicographically first planned run that
-// has not been removed yet and is not referenced via PreviousRunID by any
-// remaining unremoved planned run, guaranteeing successors are deleted strictly
-// before their predecessors.
-func nextRemovablePruneRun(plan *prunePlan, removed map[string]bool) (string, bool) {
-	referenced := map[string]bool{}
-	for id := range plan.runs {
-		if removed[id] {
-			continue
-		}
-		if prev := plan.runPrev[id]; prev != "" && plan.runs[prev] && !removed[prev] {
-			referenced[prev] = true
+// runHasLiveReferrer projects whether any unremoved on-disk run currently
+// references targetID through PreviousRunID.
+func runHasLiveReferrer(plan *prunePlan, removed map[string]bool, targetID string) bool {
+	for id, prev := range plan.runPrev {
+		if !removed[id] && prev == targetID {
+			return true
 		}
 	}
-	for _, id := range sortedKeys(plan.runs) {
-		if !removed[id] && !referenced[id] {
-			return id, true
-		}
-	}
-	return "", false
+	return false
 }
 
 func remainingUnremovedPruneRuns(plan *prunePlan, removed map[string]bool) []string {
@@ -367,4 +378,117 @@ func remainingUnremovedPruneRuns(plan *prunePlan, removed map[string]bool) []str
 		}
 	}
 	return rem
+}
+
+// removePruneRunsWithKernel removes planned control-side run directories in
+// kernel-authorized order: each candidate's live PreviousRunID referrer fact is
+// projected into the generated ArchivePrune kernel, which refuses RemoveRun
+// while any referencing successor remains on disk and authorizes removal only
+// after ClearReferrer observes all referencing successors gone.
+func removePruneRunsWithKernel(
+	root string,
+	plan **prunePlan,
+	report *PruneReport,
+	scope pruneInitialScope,
+	stuck, stuckBatches map[string]bool,
+	removedReceipts map[string]removedCompactionReceipt,
+	runStates map[string]archiveprune.State,
+	removedRuns map[string]bool,
+	failures *[]error,
+	remove func(path string, tree bool) error,
+) error {
+	for _, id := range sortedKeys((*plan).runs) {
+		st, ok := runStates[id]
+		if !ok {
+			stuck[id] = true
+			*failures = append(*failures, reviewError(id+": archive prune missing prepared run state"))
+			if e := replanPruneKeepingStuck(root, plan, report, scope, stuck, stuckBatches, removedReceipts, runStates, removedRuns, failures); e != nil {
+				return e
+			}
+			continue
+		}
+		if st.CopiesPresent {
+			st, _ = stepArchivePrune(st, archiveprune.RemoveCopies{Ok: true})
+			runStates[id] = st
+		}
+	}
+	review := func(parts ...string) string {
+		return control(root, append([]string{"groups", reviewControlGroup}, parts...)...)
+	}
+	for {
+		progressed := false
+		for _, id := range sortedKeys((*plan).runs) {
+			if removedRuns[id] {
+				continue
+			}
+			st, ok := runStates[id]
+			if !ok {
+				stuck[id] = true
+				*failures = append(*failures, reviewError(id+": archive prune missing prepared run state"))
+				if e := replanPruneKeepingStuck(root, plan, report, scope, stuck, stuckBatches, removedReceipts, runStates, removedRuns, failures); e != nil {
+					return e
+				}
+				progressed = true
+				break
+			}
+			liveRef := runHasLiveReferrer(*plan, removedRuns, id)
+			if st.HasLiveReferrer && !liveRef {
+				if cleared, ok := stepArchivePrune(st, archiveprune.ClearReferrer{}); ok {
+					st = cleared
+					runStates[id] = st
+				}
+			}
+			nextRun, allowed := stepArchivePrune(st, archiveprune.RemoveRun{HasLiveReferrer: liveRef, Ok: true})
+			if !allowed {
+				if archiveprune.BlockedByReferrer(st, archivePruneParams) {
+					continue
+				}
+				runStates[id] = st
+				stuck[id] = true
+				*failures = append(*failures, reviewError(id+": archive prune run removal refused"))
+				if e := replanPruneKeepingStuck(root, plan, report, scope, stuck, stuckBatches, removedReceipts, runStates, removedRuns, failures); e != nil {
+					return e
+				}
+				progressed = true
+				break
+			}
+			if remove(review("runs", id), true) != nil {
+				st, _ = stepArchivePrune(st, archiveprune.RemoveRun{HasLiveReferrer: liveRef, Ok: false})
+				runStates[id] = st
+				stuck[id] = true
+				// Withdraw this run's predecessors, parent batch/plan, and restore
+				// primary compaction receipts immediately before removing any other run.
+				if e := replanPruneKeepingStuck(root, plan, report, scope, stuck, stuckBatches, removedReceipts, runStates, removedRuns, failures); e != nil {
+					return e
+				}
+				progressed = true
+				break
+			}
+			st = nextRun
+			removedRuns[id] = true
+			if nextBkp, bkpAllowed := stepArchivePrune(st, archiveprune.RemoveBackupAfterRun{Ok: true}); bkpAllowed {
+				if _, e := fs.RemoveRegularFileIfExists(root, compactionBackupPath(root, id)); e != nil {
+					st, _ = stepArchivePrune(st, archiveprune.RemoveBackupAfterRun{Ok: false})
+					*failures = append(*failures, e)
+				} else {
+					st = nextBkp
+				}
+			}
+			runStates[id] = st
+			progressed = true
+		}
+		if !progressed {
+			if unremoved := remainingUnremovedPruneRuns(*plan, removedRuns); len(unremoved) > 0 {
+				for _, cid := range unremoved {
+					stuck[cid] = true
+					*failures = append(*failures, reviewError(cid+": cyclic or live predecessor dependency prevents safe run removal"))
+				}
+				if e := replanPruneKeepingStuck(root, plan, report, scope, stuck, stuckBatches, removedReceipts, runStates, removedRuns, failures); e != nil {
+					return e
+				}
+			}
+			break
+		}
+	}
+	return nil
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/archiveprune"
 	"github.com/dualface/kander/v2/internal/statemachine/archivepruneguards"
 )
@@ -350,9 +351,23 @@ func TestArchivePruneKernelRunDirFailurePreservesPredecessorLineage(t *testing.T
 				t.Skipf("symlink unavailable: %v", err)
 			}
 
+			steps := recordArchivePruneSteps(t)
 			report, err := PruneArchived(f.root)
 			if err == nil || !strings.Contains(err.Error(), badLink) {
 				t.Fatalf("expected run-dir removal failure naming %s, got report=%+v err=%v", badLink, report, err)
+			}
+			if tc.name == "pred_sorts_before_succ" {
+				// Confirm the generated ArchivePrune kernel itself refused RemoveRun
+				// for the referenced predecessor while its successor was still live.
+				var sawRefusedPred bool
+				for _, rec := range *steps {
+					if ev, ok := rec.event.(archiveprune.RemoveRun); ok && ev.HasLiveReferrer && !rec.ok && archiveprune.BlockedByReferrer(rec.before, archivePruneParams) {
+						sawRefusedPred = true
+					}
+				}
+				if !sawRefusedPred {
+					t.Fatalf("expected ArchivePrune kernel to refuse RemoveRun for referenced predecessor, steps=%+v", *steps)
+				}
 			}
 			if len(report.Runs) != 0 || len(report.Batches) != 0 || len(report.Plans) != 0 {
 				t.Fatalf("failed successor run removal must keep predecessor and both lineages: %+v", report)
@@ -389,12 +404,22 @@ func TestArchivePruneKernelRunDirFailurePreservesPredecessorLineage(t *testing.T
 			if err := os.Remove(badLink); err != nil {
 				t.Fatal(err)
 			}
+			*steps = nil
 			retryRep, retryErr := PruneArchived(f.root)
 			if retryErr != nil {
 				t.Fatalf("retry PruneArchived after fixing run-dir failure failed: %v", retryErr)
 			}
 			if !slices.Contains(retryRep.Runs, succ.RunID) || !slices.Contains(retryRep.Runs, pred.RunID) {
 				t.Fatalf("retry did not prune both runs: %+v", retryRep)
+			}
+			var sawClearRef bool
+			for _, rec := range *steps {
+				if _, ok := rec.event.(archiveprune.ClearReferrer); ok && rec.ok {
+					sawClearRef = true
+				}
+			}
+			if !sawClearRef {
+				t.Fatalf("expected ClearReferrer kernel step on retry after successor removal, steps=%+v", *steps)
 			}
 			for i, rid := range []string{pred.RunID, succ.RunID} {
 				after := projectArchivePruneDisk(t, f.root, f.cards[i], rid)
@@ -403,6 +428,100 @@ func TestArchivePruneKernelRunDirFailurePreservesPredecessorLineage(t *testing.T
 				}
 			}
 		})
+	}
+}
+
+func TestArchivePruneKernelMidRoundReplanNeverAdmitsNewlyUnlockedRun(t *testing.T) {
+	f := &backupFixture{root: tempBoard(t)}
+	pred := f.compactedRun(t, "replan-scope-pred")
+	succ := f.compactedRun(t, "replan-scope-succ")
+	locked := f.compactedRun(t, "replan-scope-locked")
+	editRun(t, f.root, succ.RunID, func(r *ReviewRun) {
+		r.PreviousRunID = pred.RunID
+	})
+	f.archive(t)
+	for _, cardID := range f.cards {
+		stagePrunePendingIntent(t, f.root, cardID)
+	}
+	lockedCard := transactionSnapshot(t, f.root, f.cards[2]).Entry.Path
+
+	// Hold the execution lock on `locked` when PruneArchived begins so it is
+	// excluded from the initial plan (and therefore skips prune receipts,
+	// compaction receipt backups, and card-copy removal).
+	lockFile, err := fs.OpenLockFile(f.root, control(f.root, "locks", "review-run-"+locked.RunID+".lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	heldLock, err := fs.LockExclusive(lockFile)
+	if err != nil {
+		_ = lockFile.Close()
+		t.Fatal(err)
+	}
+	unlocked := false
+	releaseLocked := func() {
+		if unlocked {
+			return
+		}
+		unlocked = true
+		_ = heldLock.Unlock()
+		_ = lockFile.Close()
+	}
+	t.Cleanup(releaseLocked)
+
+	// Inject a symlink inside succ's run dir so succ fails RemoveRun and triggers
+	// mid-round replanPruneKeepingStuck; release `locked`'s lock right before
+	// that replan runs!
+	target := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(target, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badLink := reviewPath(f.root, "runs", succ.RunID, "bad-link")
+	if err := os.Symlink(target, badLink); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+
+	prev := archivePruneStepFunc
+	archivePruneStepFunc = func(s archiveprune.State, e archiveprune.Event, p archiveprune.Params) (archiveprune.State, bool) {
+		if ev, ok := e.(archiveprune.RemoveRun); ok && !ev.Ok {
+			releaseLocked()
+		}
+		return prev(s, e, p)
+	}
+	t.Cleanup(func() { archivePruneStepFunc = prev })
+
+	report, err := PruneArchived(f.root)
+	if err == nil || !strings.Contains(err.Error(), badLink) {
+		t.Fatalf("expected bad-link run failure, got report=%+v err=%v", report, err)
+	}
+	if !unlocked {
+		t.Fatal("expected lock release trigger on failed RemoveRun")
+	}
+	if slices.Contains(report.Runs, locked.RunID) {
+		t.Fatalf("mid-round replan illegally admitted newly unlocked run %s: %+v", locked.RunID, report)
+	}
+	// `locked` MUST remain completely intact (control run, primary compaction receipt, card copies).
+	for _, p := range []string{
+		reviewPath(f.root, "runs", locked.RunID, "run.json"),
+		compactionReceiptPath(f.root, locked.RunID),
+		filepath.Join(lockedCard, "reviews", locked.RunID),
+	} {
+		if !pathExists(p) {
+			t.Fatalf("mid-round replan touched unprepared newly-unlocked run artifact %s", p)
+		}
+	}
+
+	// Next round after clearing the fault prunes all three runs cleanly.
+	if err := os.Remove(badLink); err != nil {
+		t.Fatal(err)
+	}
+	retryRep, retryErr := PruneArchived(f.root)
+	if retryErr != nil {
+		t.Fatalf("retry PruneArchived failed: %v", retryErr)
+	}
+	for _, rid := range []string{pred.RunID, succ.RunID, locked.RunID} {
+		if !slices.Contains(retryRep.Runs, rid) {
+			t.Fatalf("retry did not prune %s: %+v", rid, retryRep)
+		}
 	}
 }
 
@@ -694,6 +813,60 @@ func TestArchivePruneKernelGuardNegativeControls(t *testing.T) {
 		_, _ = PruneArchived(root)
 		if pathExists(control(root, "groups", pruneControlGroup, pruneIntentName(id))) {
 			t.Fatal("negative control failed: mutating ClearIntent guard did not clear pending intent")
+		}
+	})
+
+	t.Run("dropping HasLiveReferrer guard in ArchivePrune deletes referenced predecessor before failing successor", func(t *testing.T) {
+		f := &backupFixture{root: tempBoard(t)}
+		pred := f.compactedRun(t, "negctrl-pred-a")
+		succ := f.compactedRun(t, "negctrl-succ-z")
+		editRun(t, f.root, succ.RunID, func(r *ReviewRun) {
+			r.PreviousRunID = pred.RunID
+		})
+		f.archive(t)
+		for _, cardID := range f.cards {
+			stagePrunePendingIntent(t, f.root, cardID)
+		}
+		target := filepath.Join(t.TempDir(), "outside.txt")
+		if err := os.WriteFile(target, []byte("x\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		badLink := reviewPath(f.root, "runs", succ.RunID, "bad-link")
+		if err := os.Symlink(target, badLink); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+
+		// Baseline PruneArchived keeps predecessor intact on disk because the
+		// ArchivePrune kernel refuses RemoveRun while HasLiveReferrer is true.
+		if _, err := PruneArchived(f.root); err == nil {
+			t.Fatal("baseline PruneArchived unexpectedly succeeded with bad symlink")
+		}
+		if !pathExists(reviewPath(f.root, "runs", pred.RunID, "run.json")) {
+			t.Fatalf("baseline must preserve referenced predecessor %s", pred.RunID)
+		}
+
+		// Mutate ArchivePrune.RemoveRun to drop the HasLiveReferrer guard:
+		// because the generated kernel is the single production gate for
+		// cross-run removal order, real PruneArchived now actually deletes the
+		// predecessor from disk while the failing successor survives!
+		prev := archivePruneStepFunc
+		archivePruneStepFunc = func(s archiveprune.State, e archiveprune.Event, p archiveprune.Params) (archiveprune.State, bool) {
+			if ev, ok := e.(archiveprune.RemoveRun); ok {
+				s.HasLiveReferrer = false
+				ev.HasLiveReferrer = false
+				return prev(s, ev, p)
+			}
+			return prev(s, e, p)
+		}
+		defer func() { archivePruneStepFunc = prev }()
+
+		repMut, _ := PruneArchived(f.root)
+		if !slices.Contains(repMut.Runs, pred.RunID) || pathExists(reviewPath(f.root, "runs", pred.RunID)) {
+			t.Fatalf("negative control failed: dropping RemoveRun HasLiveReferrer guard did not delete %s on disk: report=%+v exists=%v",
+				pred.RunID, repMut, pathExists(reviewPath(f.root, "runs", pred.RunID)))
+		}
+		if !pathExists(reviewPath(f.root, "runs", succ.RunID, "run.json")) {
+			t.Fatalf("failing successor %s should still exist on disk", succ.RunID)
 		}
 	})
 }

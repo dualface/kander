@@ -5,12 +5,13 @@ import KanderFormal.Semantics
 
 Models the real on-disk persistence cuts of one archived review run (both
 compacted runs with a compaction receipt `hasReceipt = true` and uncompacted
-runs `hasReceipt = false`) and its card-level archive-prune intent:
-  compacted:   writePruneReceipt(false, true) -> backupReceipt ->
-               removePrimaryReceipt -> removeCopies -> removeRun ->
-               removeBackupAfterRun -> clearIntent
-  uncompacted: writePruneReceipt(false, false) -> removeCopies ->
-               removeRun -> clearIntent
+runs `hasReceipt = false`), its cross-run `PreviousRunID` live-referrer gate
+(`hasLiveReferrer`), and its card-level archive-prune intent:
+  compacted:   writePruneReceipt(false, true, hasLiveRef) -> backupReceipt ->
+               removePrimaryReceipt -> removeCopies -> [clearReferrer] ->
+               removeRun(false, true) -> removeBackupAfterRun -> clearIntent
+  uncompacted: writePruneReceipt(false, false, hasLiveRef) -> removeCopies ->
+               [clearReferrer] -> removeRun(false, true) -> clearIntent
 
 Also models mid-round `stuck` replanning and compaction-receipt rollback
 (`markStuckReplan -> restorePrimary -> removeBackupForKept`), orphan-backup
@@ -37,11 +38,13 @@ def recNe (c : String) : Expr := neE (f "receipt") (recLit c)
 evidence, gated by `requireNoPendingOperations` (`txPending = false`).
 On the first write (`!pruneReceiptWritten`), records whether the run starts
 with a compaction receipt (`hasReceipt = true -> receipt = primary`,
-`hasReceipt = false -> receipt = absent`). On restart (`pruneReceiptWritten = true`),
-it is idempotent and preserves `hadReceipt` and `receipt`. -/
+`hasReceipt = false -> receipt = absent`) and whether any live on-disk
+successor currently references this run via `PreviousRunID`
+(`hasLiveReferrer`). On restart (`pruneReceiptWritten = true`), it is
+idempotent and preserves `hadReceipt`, `receipt`, and `hasLiveReferrer`. -/
 def writePruneReceiptEvent : EventDecl where
   name := "writePruneReceipt"
-  args := [boolArg "txPending", boolArg "hasReceipt"]
+  args := [boolArg "txPending", boolArg "hasReceipt", boolArg "hasLiveReferrer"]
   guard := andE (f "intentPresent") (notE (a "txPending"))
   assigns := [
     ("pruneReceiptWritten", .boolLit true),
@@ -49,7 +52,8 @@ def writePruneReceiptEvent : EventDecl where
     ("receipt",
       .ite (f "pruneReceiptWritten")
         (f "receipt")
-        (.ite (a "hasReceipt") (recLit "primary") (recLit "absent")))
+        (.ite (a "hasReceipt") (recLit "primary") (recLit "absent"))),
+    ("hasLiveReferrer", .ite (f "pruneReceiptWritten") (f "hasLiveReferrer") (a "hasLiveReferrer"))
   ]
 
 /-- Atomically write `compaction-backups/<run-id>.json` while the primary
@@ -84,9 +88,9 @@ def removePrimaryReceiptEvent : EventDecl where
     ("hadFailure", .ite (a "ok") (f "hadFailure") (.boolLit true))
   ]
 
-/-- Replanning keeps this run because it or another run in the same batch/plan
-became `stuck` during compaction-receipt or copy removal. Sets `stuck` and
-`hadFailure`. -/
+/-- Replanning keeps this run because it, a referencing successor, or another
+run in the same batch/plan became `stuck` during compaction-receipt, copy, or
+run removal. Sets `stuck` and `hadFailure` while preserving `hasLiveReferrer`. -/
 def markStuckReplanEvent : EventDecl where
   name := "markStuckReplan"
   args := []
@@ -142,18 +146,35 @@ def removeCopiesEvent : EventDecl where
     ("hadFailure", .ite (a "ok") (f "hadFailure") (.boolLit true))
   ]
 
+/-- Observe that every live on-disk successor referencing this run via
+`PreviousRunID` has been removed, lifting the live-referrer block on this
+surviving predecessor run (`hasLiveReferrer: true -> false`). -/
+def clearReferrerEvent : EventDecl where
+  name := "clearReferrer"
+  args := []
+  guard := andE (f "intentPresent")
+    (andE (f "pruneReceiptWritten")
+      (andE (f "runPresent") (f "hasLiveReferrer")))
+  assigns := [
+    ("hasLiveReferrer", .boolLit false)
+  ]
+
 /-- Remove the control-side `runs/<run-id>` tree strictly after card copies
-are gone. Leaves any compaction backup as an orphan backup until the next
-atomic step confirms the run removal succeeded. -/
+are gone AND after every referencing successor has been removed (both state
+`hasLiveReferrer = false` and fresh live observation `hasLiveReferrer = false`).
+Leaves any compaction backup as an orphan backup until the next atomic step
+confirms the run removal succeeded. -/
 def removeRunEvent : EventDecl where
   name := "removeRun"
-  args := [boolArg "ok"]
+  args := [boolArg "hasLiveReferrer", boolArg "ok"]
   guard := andE (f "intentPresent")
     (andE (f "pruneReceiptWritten")
       (andE (notE (f "stuck"))
         (andE (notE (f "copiesPresent"))
           (andE (f "runPresent")
-            (.ite (f "hadReceipt") (recIs "backupOnly") (recIs "absent"))))))
+            (andE (notE (f "hasLiveReferrer"))
+              (andE (notE (a "hasLiveReferrer"))
+                (.ite (f "hadReceipt") (recIs "backupOnly") (recIs "absent"))))))))
   assigns := [
     ("runPresent", .ite (a "ok") (.boolLit false) (.boolLit true)),
     ("hadFailure", .ite (a "ok") (f "hadFailure") (.boolLit true))
@@ -172,7 +193,8 @@ def removeBackupAfterRunEvent : EventDecl where
   ]
 
 /-- Clear `00000000-prune-group/pending/<task>.json` only when the round had
-zero failures, no run remained stuck, and copies, run, and backup are gone. -/
+zero failures, no run remained stuck, no live referrer blocks a run, and
+copies, run, and backup are gone. -/
 def clearIntentEvent : EventDecl where
   name := "clearIntent"
   args := []
@@ -180,7 +202,8 @@ def clearIntentEvent : EventDecl where
     (andE (notE (f "hadFailure"))
       (andE (notE (f "stuck"))
         (andE (notE (f "copiesPresent"))
-          (andE (notE (f "runPresent")) (recIs "absent")))))
+          (andE (notE (f "runPresent"))
+            (andE (notE (f "hasLiveReferrer")) (recIs "absent"))))))
   assigns := [("intentPresent", .boolLit false)]
 
 /-- Whether a reader of `readCompactionReceipt` finds a compaction receipt via
@@ -196,6 +219,19 @@ def isOrphanBackupQuery : QueryDecl where
   ty := .base .bool
   body := andE (notE (f "runPresent")) (recIs "backupOnly")
 
+/-- Whether `removeRun` is currently deferred solely because a live on-disk
+successor still references this run via `PreviousRunID`. -/
+def blockedByReferrerQuery : QueryDecl where
+  name := "blockedByReferrer"
+  ty := .base .bool
+  body := andE (f "intentPresent")
+    (andE (f "pruneReceiptWritten")
+      (andE (notE (f "stuck"))
+        (andE (notE (f "copiesPresent"))
+          (andE (f "runPresent")
+            (andE (f "hasLiveReferrer")
+              (.ite (f "hadReceipt") (recIs "backupOnly") (recIs "absent")))))))
+
 /-- Whether `clearPruneIntents` is currently authorized to clear the pending
 prune intent. -/
 def canClearIntentQuery : QueryDecl where
@@ -205,7 +241,8 @@ def canClearIntentQuery : QueryDecl where
     (andE (notE (f "hadFailure"))
       (andE (notE (f "stuck"))
         (andE (notE (f "copiesPresent"))
-          (andE (notE (f "runPresent")) (recIs "absent")))))
+          (andE (notE (f "runPresent"))
+            (andE (notE (f "hasLiveReferrer")) (recIs "absent"))))))
 
 /-- Whether archive pruning has fully converged to its clean terminal state. -/
 def isConvergedQuery : QueryDecl where
@@ -213,7 +250,8 @@ def isConvergedQuery : QueryDecl where
   ty := .base .bool
   body := andE (notE (f "intentPresent"))
     (andE (notE (f "copiesPresent"))
-      (andE (notE (f "runPresent")) (recIs "absent")))
+      (andE (notE (f "runPresent"))
+        (andE (notE (f "hasLiveReferrer")) (recIs "absent"))))
 
 def archivePruneMachine : Machine where
   name := "archiveprune"
@@ -228,6 +266,7 @@ def archivePruneMachine : Machine where
     ⟨"receipt", .scalar (.enum "receiptSlot"), enumV 3⟩,
     ⟨"copiesPresent", .scalar .bool, boolV true⟩,
     ⟨"runPresent", .scalar .bool, boolV true⟩,
+    ⟨"hasLiveReferrer", .scalar .bool, boolV false⟩,
     ⟨"stuck", .scalar .bool, boolV false⟩,
     ⟨"hadFailure", .scalar .bool, boolV false⟩
   ]
@@ -239,6 +278,7 @@ def archivePruneMachine : Machine where
     restorePrimaryEvent,
     removeBackupForKeptEvent,
     removeCopiesEvent,
+    clearReferrerEvent,
     removeRunEvent,
     removeBackupAfterRunEvent,
     clearIntentEvent
@@ -246,6 +286,7 @@ def archivePruneMachine : Machine where
   queries := [
     receiptReadableQuery,
     isOrphanBackupQuery,
+    blockedByReferrerQuery,
     canClearIntentQuery,
     isConvergedQuery
   ]
