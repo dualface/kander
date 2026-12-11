@@ -298,7 +298,7 @@ func (p *project) putPolicy(scope receiptScope, req api.PolicyWrite, submitter, 
 		}
 		return p.writePolicy(scope, req.ExpectedRevision, canonical, updatedBy, clientID)
 	}
-	return answerPolicyWrite(p.idempotent(scope, policyOperation, req, run, func() (outcome, bool) { return p.policyApplied(scope, req, canonical, submitter) }))
+	return answerPolicyWrite(p.idempotent(scope, policyOperation, req, run, func() (outcome, bool) { return p.policyApplied(scope, req.ExpectedRevision) }))
 }
 
 // policyReceiptExists reports whether a policy write in scope already has a
@@ -391,13 +391,13 @@ func (p *project) voidPolicyAttempt(st projectpolicy.State, params projectpolicy
 
 // policyApplied answers the retry of a write whose receipt stayed pending.
 // Scoped audit lines match strictly by the pending request's receipt scope
-// name (so two callers reusing the same bare idempotency key never collide).
-// Pre-upgrade legacy audit lines without a receipt field are matched only when
-// no scoped match exists, the pending request has no claim-holder scope, and a
-// unique unvoided applied legacy row matches key, expected_revision + 1,
-// normalized submitter/caller, and canonical policy values. Ambiguous matches
-// refuse with CodeEvidenceIncomplete instead of guessing the first row.
-func (p *project) policyApplied(scope receiptScope, req api.PolicyWrite, canonical json.RawMessage, submitter string) (outcome, bool) {
+// name (binding operation, holder, raw caller attribution, and key), so two
+// callers reusing the same bare idempotency key never collide. Pre-upgrade
+// legacy audit lines without a receipt field cannot prove which receipt scope
+// wrote them: if any unvoided applied legacy row could correspond to this
+// request (same key and expected_revision + 1), recovery refuses fail-closed
+// with CodeEvidenceIncomplete instead of guessing ownership.
+func (p *project) policyApplied(scope receiptScope, expected uint64) (outcome, bool) {
 	if !api.ValidIdentity(scope.key) {
 		return outcome{}, false
 	}
@@ -423,47 +423,20 @@ func (p *project) policyApplied(scope receiptScope, req api.PolicyWrite, canonic
 	if len(scopedMatches) > 1 {
 		return outcome{err: apiError(api.CodeEvidenceIncomplete, "ambiguous project policy audit history for pending write")}, true
 	}
-	if req.ExpectedRevision == math.MaxUint64 {
+	if expected == math.MaxUint64 {
 		return outcome{}, false
 	}
-	targetRev := req.ExpectedRevision + 1
-	wantUpdatedBy, err := board.NormalizePersonField("submitter", submitter)
-	if err != nil {
-		return outcome{}, false
-	}
-	var legacyMatches []policyAuditWrite
+	targetRev := expected + 1
 	for _, r := range records {
 		if r.Void != nil || r.Receipt != "" {
 			continue
 		}
-		if !p.decidePolicyApplied(current, r.policyAuditWrite, voided[r.Attempt], r.IdempotencyKey == scope.key) {
-			continue
+		if p.decidePolicyApplied(current, r.policyAuditWrite, voided[r.Attempt], r.IdempotencyKey == scope.key) &&
+			r.Revision == targetRev {
+			return outcome{err: apiError(api.CodeEvidenceIncomplete, "legacy project policy audit entry lacks receipt scope and cannot prove whether this pending write took effect; inspect the current policy before retrying")}, true
 		}
-		if r.Revision != targetRev || r.UpdatedBy != wantUpdatedBy {
-			continue
-		}
-		rowCanonical, ok := canonicalPolicyValues(r.NewValues)
-		if !ok || !bytes.Equal(rowCanonical, canonical) {
-			continue
-		}
-		legacyMatches = append(legacyMatches, r.policyAuditWrite)
 	}
-	if len(legacyMatches) == 0 {
-		return outcome{}, false
-	}
-	if scope.holder != "" || len(legacyMatches) > 1 {
-		return outcome{err: apiError(api.CodeEvidenceIncomplete, "legacy project policy audit history cannot uniquely identify pending write scope")}, true
-	}
-	return outcome{status: http.StatusOK, body: legacyMatches[0].policy()}, true
-}
-
-func canonicalPolicyValues(raw json.RawMessage) ([]byte, bool) {
-	values, err := config.ValidatePolicyValues(raw)
-	if err != nil {
-		return nil, false
-	}
-	data, err := json.Marshal(values)
-	return data, err == nil
+	return outcome{}, false
 }
 
 func (p *project) policyFault(stage string) {

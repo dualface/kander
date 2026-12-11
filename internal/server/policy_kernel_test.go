@@ -9,13 +9,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
-	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/statemachine/projectpolicy"
 )
 
@@ -446,11 +446,12 @@ func TestPolicyKernelNegativeControls(t *testing.T) {
 //    after a post-policy-replaced crash (B receives rev 2, never A's rev 1).
 // 2. When B crashes before replacement while A already committed the same bare
 //    key, B's retry commits rev 2 rather than replaying A's rev 1.
-// 3. Pre-upgrade legacy audit rows (empty Receipt) recover unambiguously on
-//    exact (key, expected+1, submitter/caller, canonical values) when holder is
-//    empty, reject cross-caller attribution, and refuse ambiguous ownership
-//    (claim-holder scope on legacy row or duplicate matching rows) with
-//    api.CodeEvidenceIncomplete instead of guessing the first row.
+// 3. Pre-upgrade legacy unscoped audit rows (empty Receipt) NEVER silently replay
+//    for an unverified pending receipt, even when a single legacy candidate matches
+//    key, expected+1, normalized submitter, and canonical values (covering both
+//    holder-scope mismatch and whitespace-distinct raw caller attribution end-to-end
+//    over HTTP), while legacy rows at unrelated revisions do not block retry and
+//    duplicate scoped rows also refuse fail-closed with CodeEvidenceIncomplete.
 func TestPolicyScopedAuditRecoveryAndLegacyCompatibility(t *testing.T) {
 	stripAuditReceipts := func(t *testing.T, f *policyFixture) {
 		t.Helper()
@@ -478,6 +479,35 @@ func TestPolicyScopedAuditRecoveryAndLegacyCompatibility(t *testing.T) {
 		if err := os.WriteFile(auditPath, append(bytes.Join(out, []byte("\n")), '\n'), 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+
+	putPolicyHTTP := func(t *testing.T, f *policyFixture, key, claimToken string, expected uint64, values json.RawMessage) (int, []byte) {
+		t.Helper()
+		body, err := json.Marshal(api.PolicyWrite{ExpectedRevision: expected, Values: values, Submitter: "Dev One"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, f.http.URL+"/api/v1/projects/"+f.info.ID+"/policy", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
+		req.Header.Set(api.HeaderClientID, "policy-client")
+		req.Header.Set(api.HeaderIdempotencyKey, key)
+		if claimToken != "" {
+			req.Header.Set(api.HeaderClaimToken, claimToken)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var buf bytes.Buffer
+		if _, err := buf.ReadFrom(resp.Body); err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, buf.Bytes()
 	}
 
 	t.Run("dual-scope same-key crash after policy-replaced replays B rev 2 not A rev 1", func(t *testing.T) {
@@ -575,83 +605,98 @@ func TestPolicyScopedAuditRecoveryAndLegacyCompatibility(t *testing.T) {
 		}
 	})
 
-	t.Run("legacy unscoped audit rows recover uniquely and reject cross-caller or ambiguous ownership", func(t *testing.T) {
+	t.Run("legacy unscoped audit row refuses fail-closed across holder and whitespace-caller scopes", func(t *testing.T) {
 		var caller atomic.Value
 		caller.Store("Dev One")
 		f := newPolicyFixture(t, Hooks{Attribution: func(context.Context) (string, bool) {
 			return caller.Load().(string), true
 		}})
 
-		if _, err := f.put("k-leg", 0, policyValues("main-only")); err != nil {
-			t.Fatal(err)
-		}
-		caller.Store("Dev Two")
+		// 1) Request A (no claim holder, caller "Dev One") crashes before policy.json replacement,
+		//    leaving a pending receipt in A's scope.
 		f.policyProject().policyFaultHook = func(stage string) {
-			if stage == "policy-replaced" {
-				panic("injected crash after replace")
+			if stage == "audit-appended" {
+				panic("injected crash before policy replace for A")
 			}
 		}
-		if _, err := f.put("k-leg", 1, policyValues("main-develop")); err == nil {
-			t.Fatal("expected injected crash")
+		if _, err := f.put("k-leg-holder", 0, policyValues("main-only")); err == nil {
+			t.Fatal("expected injected crash for A")
 		}
-		// Simulate pre-upgrade audit log where neither row has a receipt field.
+		f.restart() // voids A's unapplied attempt; A's receipt remains pending.
+
+		// 2) Request B (same caller "Dev One", DIFFERENT holder scope, identical key/expected/values)
+		//    commits rev 1. Then strip "receipt" to simulate both A and B having run on a pre-upgrade server.
+		status, respBody := putPolicyHTTP(t, f, "k-leg-holder", strings.Repeat("b", 64), 0, policyValues("main-only"))
+		if status != http.StatusOK || !strings.Contains(string(respBody), `"revision":1`) {
+			t.Fatalf("holder-scoped B write = %d %s", status, respBody)
+		}
 		stripAuditReceipts(t, f)
 		f.restart()
 
-		// Caller B retrying expected=1 uniquely matches legacy rev 2 (Dev Two), ignoring legacy rev 1 (Dev One).
-		retryB, err := f.put("k-leg", 1, policyValues("main-develop"))
-		if err != nil || retryB.Revision != 2 || retryB.UpdatedBy != "Dev Two" {
-			t.Fatalf("legacy caller B recovery = %+v %v, want rev 2 by Dev Two", retryB, err)
-		}
+		// 3) Request A (no holder) retries with identical key/expected/values/caller.
+		//    Even though B's legacy row is the sole matching candidate, it lacks receipt scope,
+		//    so A MUST refuse with CodeEvidenceIncomplete (HTTP 422), NEVER persist B's 200.
+		_, err := f.put("k-leg-holder", 0, policyValues("main-only"))
+		requireAPICode(t, err, api.CodeEvidenceIncomplete, http.StatusUnprocessableEntity)
+		// Repeating A's retry continues returning 422 evidence_incomplete, never 200.
+		_, err = f.put("k-leg-holder", 0, policyValues("main-only"))
+		requireAPICode(t, err, api.CodeEvidenceIncomplete, http.StatusUnprocessableEntity)
 
-		// Cross-caller protection on legacy row: Dev Three with pending expected=0, same key & values as Dev One
-		// must NOT replay Dev One's legacy rev 1.
-		p := f.policyProject()
-		vals1, err := config.ValidatePolicyValues(policyValues("main-only"))
-		if err != nil {
-			t.Fatal(err)
+		// 4) Legacy row at an UNRELATED revision (rev 1) does NOT block an upgraded caller C
+		//    whose pending request targets rev 2 (expected=1) and crashed before replace.
+		caller.Store("Dev Two")
+		f.policyProject().policyFaultHook = func(stage string) {
+			if stage == "audit-appended" {
+				panic("injected crash before policy replace for C")
+			}
 		}
-		canon1, err := json.Marshal(vals1)
-		if err != nil {
-			t.Fatal(err)
+		if _, err := f.put("k-leg-holder", 1, policyValues("main-develop")); err == nil {
+			t.Fatal("expected injected crash for C")
 		}
-		req0 := api.PolicyWrite{ExpectedRevision: 0, Values: policyValues("main-only"), Submitter: "Dev Three"}
-		out, applied := p.policyApplied(receiptScope{key: "k-leg", caller: "Dev Three"}, req0, canon1, "Dev Three")
-		if applied || out.err != nil {
-			t.Fatalf("cross-caller legacy check = (%+v, %v), want not-applied", out, applied)
+		f.restart()
+		retryC, err := f.put("k-leg-holder", 1, policyValues("main-develop"))
+		if err != nil || retryC.Revision != 2 || retryC.UpdatedBy != "Dev Two" {
+			t.Fatalf("caller C retry at rev 2 = %+v %v, want rev 2 by Dev Two", retryC, err)
 		}
+	})
 
-		// Claim-holder-scoped request on matching legacy unscoped row must refuse with CodeEvidenceIncomplete.
-		out, applied = p.policyApplied(receiptScope{key: "k-leg", caller: "Dev One", holder: "holder-digest-1"}, req0, canon1, "Dev One")
-		if !applied || out.err == nil {
-			t.Fatalf("holder-scoped legacy check = (%+v, %v), want ambiguity refusal", out, applied)
-		}
-		requireAPICode(t, out.err, api.CodeEvidenceIncomplete, http.StatusUnprocessableEntity)
+	t.Run("legacy unscoped audit row refuses fail-closed across whitespace-distinct raw callers and duplicate scoped rows", func(t *testing.T) {
+		var caller atomic.Value
+		caller.Store("Dev One")
+		f := newPolicyFixture(t, Hooks{Attribution: func(context.Context) (string, bool) {
+			return caller.Load().(string), true
+		}})
 
-		// Duplicate matching legacy rows must refuse with CodeEvidenceIncomplete instead of picking the first row.
-		auditPath := filepath.Join(f.root(), policyAuditFile)
-		dupRow := f.auditRecords()[0].policyAuditWrite
-		dupRow.Attempt = "dup-attempt-id"
-		dupLine, err := json.Marshal(dupRow)
-		if err != nil {
-			t.Fatal(err)
+		// Request A (raw caller "Dev One") crashes before replace.
+		f.policyProject().policyFaultHook = func(stage string) {
+			if stage == "audit-appended" {
+				panic("injected crash for raw caller A")
+			}
 		}
-		raw, err := os.ReadFile(auditPath)
-		if err != nil {
-			t.Fatal(err)
+		if _, err := f.put("k-leg-ws", 0, policyValues("main-only")); err == nil {
+			t.Fatal("expected injected crash")
 		}
-		if err := os.WriteFile(auditPath, append(raw, append(dupLine, '\n')...), 0o600); err != nil {
-			t.Fatal(err)
+		f.restart()
+
+		// Request B (raw caller " Dev One " — different receiptScope hash, same normalized UpdatedBy "Dev One")
+		// commits rev 1 with identical key/expected/values. Strip receipts to simulate pre-upgrade log.
+		caller.Store(" Dev One ")
+		writtenB, err := f.put("k-leg-ws", 0, policyValues("main-only"))
+		if err != nil || writtenB.Revision != 1 || writtenB.UpdatedBy != "Dev One" {
+			t.Fatalf("caller B write = %+v %v", writtenB, err)
 		}
-		out, applied = p.policyApplied(receiptScope{key: "k-leg", caller: "Dev One"}, req0, canon1, "Dev One")
-		if !applied || out.err == nil {
-			t.Fatalf("duplicate legacy check = (%+v, %v), want ambiguity refusal", out, applied)
-		}
-		requireAPICode(t, out.err, api.CodeEvidenceIncomplete, http.StatusUnprocessableEntity)
+		stripAuditReceipts(t, f)
+		f.restart()
+
+		// Request A ("Dev One") retries: MUST refuse with CodeEvidenceIncomplete (422), never replay B's 200.
+		caller.Store("Dev One")
+		_, err = f.put("k-leg-ws", 0, policyValues("main-only"))
+		requireAPICode(t, err, api.CodeEvidenceIncomplete, http.StatusUnprocessableEntity)
 
 		// Duplicate matching scoped rows must also refuse with CodeEvidenceIncomplete instead of picking the first row.
+		auditPath := filepath.Join(f.root(), policyAuditFile)
 		scopedScope := receiptScope{key: "k-dup-scoped", caller: "Dev One"}
-		scopedDup := f.auditRecords()[0].policyAuditWrite
+		scopedDup := f.auditRecords()[2].policyAuditWrite
 		scopedDup.IdempotencyKey = "k-dup-scoped"
 		scopedDup.Receipt = scopedScope.receipt(policyOperation).name
 		scopedDup.Attempt = "scoped-dup-1"
@@ -664,7 +709,7 @@ func TestPolicyScopedAuditRecoveryAndLegacyCompatibility(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, err = os.ReadFile(auditPath)
+		raw, err := os.ReadFile(auditPath)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -673,7 +718,7 @@ func TestPolicyScopedAuditRecoveryAndLegacyCompatibility(t *testing.T) {
 		if err := os.WriteFile(auditPath, raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		out, applied = p.policyApplied(scopedScope, req0, canon1, "Dev One")
+		out, applied := f.policyProject().policyApplied(scopedScope, 0)
 		if !applied || out.err == nil {
 			t.Fatalf("duplicate scoped check = (%+v, %v), want ambiguity refusal", out, applied)
 		}
