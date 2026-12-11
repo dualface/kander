@@ -109,24 +109,20 @@ func readCompactionReceipt(root, runID string) (r compactionReceipt, exists bool
 	}
 	primaryData, primaryExists, primaryErr := readReceiptFile(root, compactionReceiptPath(root, runID))
 	var data []byte
-	if primaryErr != nil || primaryExists {
-		dec := compactionReadFallbackDecision(primaryErr != nil, primaryExists, false)
-		switch dec.Fallback {
-		case compactionguards.FallbackActionErrorNoFallback:
-			return r, false, primaryErr
-		case compactionguards.FallbackActionUsePrimary:
-			data = primaryData
-		default:
-			return r, false, primaryErr
-		}
-	} else {
+	dec := compactionReadFallbackDecision(primaryErr != nil, primaryExists, false)
+	switch dec.Fallback {
+	case compactionguards.FallbackActionErrorNoFallback:
+		return r, false, primaryErr
+	case compactionguards.FallbackActionUsePrimary:
+		data = primaryData
+	default:
 		// An archive cleanup that removed the receipt and stopped before it
 		// deleted the run leaves the copy it wrote first.
 		backupData, backupExists, backupErr := readReceiptFile(root, compactionBackupPath(root, runID))
 		if backupErr != nil {
 			return r, false, backupErr
 		}
-		dec := compactionReadFallbackDecision(false, false, backupExists)
+		dec = compactionReadFallbackDecision(primaryErr != nil, primaryExists, backupExists)
 		if !compactionguards.UsedBackup(dec, compactionGuardsParams) {
 			return r, false, nil
 		}
