@@ -80,9 +80,34 @@ func StartChat(request ChatRequest) (result ChatResult, err error) {
 	if err != nil {
 		return result, err
 	}
-	session, err := newAgentSession(agent, program, cfg)
+	agentDef := config.AgentFor(agent)
+	sessionVal := agentDef.Session
+	launchFacts := sessionLaunch{
+		AgentName:  agent,
+		AgentDef:   agentDef,
+		Kind:       launchKindChat,
+		Model:      settings.Model,
+		Effort:     settings.Effort,
+		CWD:        filepath.Dir(request.Root),
+		Program:    program,
+		Definition: &sessionVal,
+		Budget:     plan.launchTimeout,
+	}
+	session, err := newAgentSessionWithContext(launchFacts, cfg)
 	if err != nil {
 		return result, err
+	}
+	var discoverProvider sessionProvider
+	var previous map[string]struct{}
+	if agentDef.Session.Mode == "discovered" && session.Reference == "" {
+		discoverProvider, err = sessionProviderFor(cfg, agent, launchFacts.Definition)
+		if err != nil {
+			return result, err
+		}
+		previous, err = snapshotSessions(discoverProvider, launchFacts, true)
+		if err != nil {
+			return result, err
+		}
 	}
 	paths, err := currentInstallPaths()
 	if err != nil {
@@ -107,9 +132,11 @@ func StartChat(request ChatRequest) (result ChatResult, err error) {
 		return result, err
 	}
 	window := chatWindowName()
-	args, settingsFile, err := prepareAgentArguments(agent, settings.Model, settings.Effort, session, false, cfg, sessionSettingsSpec{
-		LaunchDir: filepath.Dir(request.Root),
-		Prefix:    window,
+	prepared, err := prepareAgentArguments(agent, settings.Model, settings.Effort, session, false, cfg, sessionSettingsSpec{
+		LaunchDir:        filepath.Dir(request.Root),
+		Prefix:           window,
+		Prompt:           prompt,
+		MovePromptToPane: plan.renameMovesPrompt(),
 	})
 	if err != nil {
 		return result, err
@@ -117,16 +144,36 @@ func StartChat(request ChatRequest) (result ChatResult, err error) {
 	keepSessionSettings := false
 	defer func() {
 		if !keepSessionSettings {
-			removeSessionSettingsFile(settingsFile)
+			removeSessionSettingsFile(prepared.SettingsFile)
+			removeLaunchPromptFile(prepared.PromptFile)
 		}
 	}()
-	inv, err := launchInvocation(plan, *program, attachPrompt(&plan, args, prompt))
+	inv, err := launchInvocation(plan, *program, attachPromptWithTemplate(&plan, prepared.Template, prepared.Args, prompt))
 	if err != nil {
 		return result, err
 	}
+	inv = withInvocationEnvironment(plan, inv, agentLaunchEnvironment(
+		agentDef, *program, filepath.Dir(request.Root), "", launchKindChat,
+		session.Reference, settings.Model, settings.Effort, prepared.SettingsFile,
+	))
+	var paneSession func() (AgentSession, error)
+	if discoverProvider != nil {
+		launchFacts.Prompt = prompt
+		launchFacts.PromptFile = prepared.PromptFile
+		launchStart := nowFn()
+		paneSession = func() (AgentSession, error) {
+			launchFacts.Start = launchStart
+			ref, err := discoverLaunchSession(discoverProvider, launchFacts, previous)
+			if err != nil {
+				return AgentSession{}, err
+			}
+			return AgentSession{Agent: agent, Reference: ref}, nil
+		}
+	}
 	// A chat session owns no card, so it records no pane session marker and
 	// reports no Herdr agent session; those identities belong to card launches.
-	outcome, err := launchAgent(plan, request.Root, window, inv, nil, nil, nil)
+	plan.skipSessionMarker = true
+	outcome, err := launchAgent(plan, request.Root, window, inv, nil, paneSession, nil)
 	if err != nil {
 		keepSessionSettings = !shouldRemoveSessionSettings(err)
 		// A container that could not be closed is left behind, so its close
@@ -151,7 +198,7 @@ func StartChat(request ChatRequest) (result ChatResult, err error) {
 func chatDefaults(cfg *config.Config) (config.ChatSettings, string, error) {
 	// The Chat Agent is its own role: an unusable large-scale agent must not block it.
 	settings := config.ChatSettingsFor(cfg)
-	if !config.HasAgent(cfg, settings.Agent) {
+	if !config.HasAgent(settings.Agent) {
 		return config.ChatSettings{}, "", unavailableAgentError(cfg, settings.Agent)
 	}
 	launcher, err := sessionLauncher(cfg, "")

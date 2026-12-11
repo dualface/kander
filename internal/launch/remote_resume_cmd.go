@@ -185,7 +185,7 @@ func executeRemoteResume(input remoteLaunchInput, options DispatchOptions, newRo
 	if code >= 0 {
 		return code
 	}
-	return startedExit("resume", board.Entry{TaskID: result.TaskID, Kind: result.Size}, result.Agent, result.Plan, result.Outcome, queued)
+	return startedExit("resume", board.Entry{TaskID: result.TaskID, Kind: result.Size}, result.Tier, result.Agent, result.Plan, result.Outcome, queued)
 }
 
 // queueResumeRound queues the new round of a resume and completes its command receipt. It

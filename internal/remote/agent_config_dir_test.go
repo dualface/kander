@@ -8,23 +8,6 @@ import (
 	"github.com/dualface/kander/v2/api"
 )
 
-func TestAgentConfigDirPrefersTheExecutionDirectory(t *testing.T) {
-	for _, tc := range []struct {
-		name, project, worktree, want string
-	}{
-		{"execution directory", "/work/project", "/work/project/worktrees/task", "/work/project"},
-		{"worktree only", "", "/work/project/worktrees/task", "/work/project/worktrees/task"},
-		{"neither", "", "", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := Credential{ProjectDir: tc.project, Worktree: tc.worktree}
-			if got := c.AgentConfigDir(); got != tc.want {
-				t.Fatalf("AgentConfigDir() = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestCredentialWritesKeepTheRecordedExecutionDirectory(t *testing.T) {
 	session := &Session{Home: t.TempDir(), Info: api.Project{ID: "project"}}
 	initial := Credential{ProjectID: "project", TaskID: "20261127-project-dir-task", ExecutionID: "exec-one", Generation: 1, Token: "secret", RenewedAt: time.Now(), ProjectDir: "/work/project"}
@@ -88,7 +71,7 @@ func TestGroupCredentialTakesTheExecutionDirectory(t *testing.T) {
 		if err := RefreshExecutionContext(home, &c); err != nil {
 			t.Fatal(err)
 		}
-		if c.ProjectDir != "/work/project" || c.AgentConfigDir() != "/work/project" {
+		if c.ProjectDir != "/work/project" {
 			t.Fatalf("group credential = %+v", c)
 		}
 	})

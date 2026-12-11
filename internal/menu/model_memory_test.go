@@ -18,11 +18,11 @@ type switchPosition struct {
 func executionPosition() switchPosition {
 	return switchPosition{
 		name:     "execution",
-		setAgent: func(s *Session, agent string) { s.SetExecutionAgent("large", agent) },
-		fields:   func(s *Session) []ModelField { return s.ExecutionModelFieldsFor("large") },
+		setAgent: func(s *Session, agent string) { s.SetExecutionAgent("hard", agent) },
+		fields:   func(s *Session) []ModelField { return s.ExecutionModelFieldsFor("hard") },
 		effective: func(cfg *config.Config) (string, string) {
-			entry := cfg.Models.Kanban[cfg.KanbanAgents["large"]]
-			return config.KanbanModelFor(entry, "large"), entry["large_effort"]
+			entry := cfg.Models.Kanban[cfg.KanbanAgents["hard"]]
+			return config.KanbanModelFor(entry, "hard"), config.KanbanEffortFor(entry, "hard")
 		},
 	}
 }
@@ -143,7 +143,7 @@ func TestSwitchingBackRestoresTheTypedModel(t *testing.T) {
 				wantShown(t, s, position, "m1", "low")
 				if target == config.TargetOverlay {
 					keys := map[string][]string{
-						"execution": {"models", "kanban", "claude", "large_model"},
+						"execution": {"models", "kanban", "claude", "hard_model"},
 						"review":    {"models", "review_roles", "PMQA", "large_model"},
 						"chat":      {"models", "chat", "claude", "model"},
 					}
@@ -196,14 +196,14 @@ func TestSwitchingBackKeepsAChosenCLIDefault(t *testing.T) {
 
 func TestSwitchFallsBackToSavedThenBuiltinThenEmpty(t *testing.T) {
 	setModel := map[string]func(*config.Config, string, string){
-		"execution": func(cfg *config.Config, agent, value string) { cfg.Models.Kanban[agent]["large_model"] = value },
+		"execution": func(cfg *config.Config, agent, value string) { cfg.Models.Kanban[agent]["hard_model"] = value },
 		"review":    func(cfg *config.Config, agent, value string) { cfg.Models.Review[agent]["model"] = value },
 		"chat": func(cfg *config.Config, agent, value string) {
 			cfg.Models.Chat[agent]["model"] = value
 		},
 	}
 	builtin := map[string]string{
-		"execution": config.DefaultModels().Kanban["claude"]["large_model"],
+		"execution": config.DefaultModels().Kanban["claude"]["hard_model"],
 		"review":    config.DefaultModels().Review["claude"]["model"],
 		"chat":      config.DefaultModels().Chat["claude"]["model"],
 	}
@@ -220,7 +220,7 @@ func TestSwitchFallsBackToSavedThenBuiltinThenEmpty(t *testing.T) {
 				}
 				s, path := sessionWith(t, config.TargetScope, func(cfg *config.Config) {
 					// Start every position away from the agent under test.
-					cfg.KanbanAgents["large"], cfg.ChatAgent, cfg.Reviewers["large"]["PMQA"] = "codex", "codex", "codex"
+					cfg.KanbanAgents["hard"], cfg.ChatAgent, cfg.Reviewers["large"]["PMQA"] = "codex", "codex", "codex"
 					setModel[position.name](cfg, tc.agent, tc.saved)
 				}, nil)
 				position.setAgent(s, tc.agent)
@@ -247,8 +247,8 @@ func TestSwitchPrefersTheRoleValuesBoundToTheAgent(t *testing.T) {
 
 func TestOpeningThePanelDoesNotApplyBuiltinDefaults(t *testing.T) {
 	s, _ := sessionWith(t, config.TargetScope, func(cfg *config.Config) {
-		cfg.KanbanAgents["large"], cfg.ChatAgent, cfg.Reviewers["large"]["PMQA"] = "claude", "claude", "claude"
-		cfg.Models.Kanban["claude"]["large_model"] = ""
+		cfg.KanbanAgents["hard"], cfg.ChatAgent, cfg.Reviewers["large"]["PMQA"] = "claude", "claude", "claude"
+		cfg.Models.Kanban["claude"]["hard_model"] = ""
 		cfg.Models.Review["claude"]["model"] = ""
 		cfg.Models.Chat["claude"]["model"] = ""
 	}, nil)
@@ -358,7 +358,7 @@ func TestSessionModelMemoryIsNotPersisted(t *testing.T) {
 		t.Fatal(err)
 	}
 	position.setAgent(reopened, "claude")
-	if got := position.fields(reopened)[0].Value(); got != stored.Models.Kanban["claude"]["large_model"] {
+	if got := position.fields(reopened)[0].Value(); got != stored.Models.Kanban["claude"]["hard_model"] {
 		t.Fatalf("reopened panel shows %q", got)
 	}
 }
@@ -369,7 +369,7 @@ func TestShownValueDoesNotReplaceTypedInputOnTheOtherTab(t *testing.T) {
 	for _, position := range []switchPosition{executionPosition(), reviewPosition(), chatPosition()} {
 		t.Run(position.name, func(t *testing.T) {
 			s, path := sessionWith(t, config.TargetOverlay, func(cfg *config.Config) {
-				cfg.KanbanAgents["large"], cfg.ChatAgent, cfg.Reviewers["large"]["PMQA"] = "claude", "claude", "claude"
+				cfg.KanbanAgents["hard"], cfg.ChatAgent, cfg.Reviewers["large"]["PMQA"] = "claude", "claude", "claude"
 			}, nil)
 			typeModel(s, position, 0, "typed-model")
 			position.setAgent(s, "codex")
@@ -395,7 +395,7 @@ func TestShownValueStaysOnItsTab(t *testing.T) {
 			var path []string
 			switch position.name {
 			case "execution":
-				path = []string{"models", "kanban", "claude", "large_model"}
+				path = []string{"models", "kanban", "claude", "hard_model"}
 			case "review":
 				path = []string{"models", "review_roles", "PMQA", "large_model"}
 				config.OverlaySet(overlay, "claude", "models", "review_roles", "PMQA", "large_agent")
@@ -404,7 +404,7 @@ func TestShownValueStaysOnItsTab(t *testing.T) {
 			}
 			config.OverlaySet(overlay, "project-model", path...)
 			s, _ := sessionWith(t, config.TargetOverlay, func(cfg *config.Config) {
-				cfg.KanbanAgents["large"], cfg.ChatAgent, cfg.Reviewers["large"]["PMQA"] = "claude", "claude", "claude"
+				cfg.KanbanAgents["hard"], cfg.ChatAgent, cfg.Reviewers["large"]["PMQA"] = "claude", "claude", "claude"
 			}, overlay)
 			position.setAgent(s, "codex")
 			setTarget(t, s, config.TargetScope)
@@ -430,8 +430,8 @@ func TestChatSwitchWithoutASavedEntryUsesTheBuiltinDefault(t *testing.T) {
 			s, path := sessionWith(t, target, func(cfg *config.Config) {
 				cfg.ChatAgent = "codex"
 				delete(cfg.Models.Chat, "claude")
-				cfg.Models.Kanban["claude"]["large_model"] = "custom-large"
-				cfg.Models.Kanban["claude"]["large_effort"] = "low"
+				cfg.Models.Kanban["claude"]["hard_model"] = "custom-large"
+				cfg.Models.Kanban["claude"]["hard_effort"] = "low"
 			}, nil)
 			s.SetChatAgent("claude")
 			wantShown(t, s, chatPosition(), builtin["model"], builtin["effort"])
@@ -445,18 +445,24 @@ func TestChatSwitchWithoutASavedEntryUsesTheBuiltinDefault(t *testing.T) {
 		s, _ := sessionWith(t, config.TargetScope, func(cfg *config.Config) {
 			cfg.ChatAgent = "codex"
 			cfg.Models.Chat["claude"] = map[string]string{"model": "saved-chat"}
-			cfg.Models.Kanban["claude"]["large_effort"] = "low"
+			cfg.Models.Kanban["claude"]["hard_effort"] = "low"
 		}, nil)
 		s.SetChatAgent("claude")
 		wantShown(t, s, chatPosition(), "saved-chat", builtin["effort"])
 	})
 	// A custom agent has no built-in default: model and effort are the CLI default,
 	// while Chat on it without a switch still runs the large execution values.
+	installGlobalAgentDefs(t, map[string]map[string]any{
+		"helper": {
+			"path":    "helper-cli",
+			"args":    map[string]any{"start": []string{"--model", "{model}", "--effort", "{effort}", "--session-id", "{session}"}, "resume": []string{"--resume", "{session}"}},
+			"session": map[string]any{"mode": "generated"},
+		},
+	})
 	for _, target := range []string{config.TargetScope, config.TargetOverlay} {
 		t.Run("custom agent/"+target, func(t *testing.T) {
 			s, path := sessionWith(t, target, func(cfg *config.Config) {
 				cfg.ChatAgent = "codex"
-				cfg.Agents = map[string]config.AgentDefinition{"helper": {Path: "helper-cli", Dialect: "claude"}}
 				cfg.Models.Kanban["helper"] = map[string]string{
 					"large_model": "helper-large", "small_model": "helper-small",
 					"large_effort": "low", "small_effort": "low",

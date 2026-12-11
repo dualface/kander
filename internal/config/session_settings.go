@@ -4,29 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 )
-
-// embeddedSessionSettings decodes an optional session_settings JSON object in an
-// embedded agent definition while rejecting explicit null or non-object values.
-type embeddedSessionSettings map[string]any
-
-func (s *embeddedSessionSettings) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return errors.New("session_settings must be a JSON object")
-	}
-	var obj map[string]any
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.UseNumber()
-	if err := dec.Decode(&obj); err != nil {
-		return fmt.Errorf("session_settings: %w", err)
-	}
-	*s = embeddedSessionSettings(obj)
-	return nil
-}
 
 func cloneSessionSettings(src map[string]any) map[string]any {
 	if src == nil {
@@ -92,16 +72,6 @@ func validateSessionSettingsValue(v any) bool {
 	}
 }
 
-func validateSessionSettings(name string, settings map[string]any) error {
-	if settings == nil {
-		return nil
-	}
-	if !validateSessionSettingsValue(settings) {
-		return agentDefinitionError(name, Text("config.agent_session_settings"))
-	}
-	return nil
-}
-
 // TemplateUsesSessionSettings reports whether any argv element references the
 // {session_settings} placeholder.
 func TemplateUsesSessionSettings(template []string) bool {
@@ -115,13 +85,6 @@ func argsUseSessionSettings(args *AgentArgs) bool {
 		return false
 	}
 	return TemplateUsesSessionSettings(args.Start) || TemplateUsesSessionSettings(args.Resume)
-}
-
-// AgentSessionSettingsRequiredError returns the validation error used when an
-// agent's merged definition references {session_settings} without declaring
-// session_settings.
-func AgentSessionSettingsRequiredError(name string) error {
-	return agentDefinitionError(name, Text("config.agent_session_settings_required"))
 }
 
 // RenderSessionSettings expands {cwd} in every string value of settings (nested

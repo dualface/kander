@@ -19,6 +19,8 @@ var catalogs embed.FS
 
 // catalogFiles are loaded into one bundle; the file's base name picks the language.
 var catalogFiles = []string{
+	"locales/tiers/en.json", "locales/tiers/zh-CN.json", "locales/tiers/ja.json",
+	"locales/assessment/en.json", "locales/assessment/zh-CN.json", "locales/assessment/ja.json",
 	"locales/rebind/en.json", "locales/rebind/zh-CN.json", "locales/rebind/ja.json",
 	"locales/git-transport/en.json", "locales/git-transport/zh-CN.json", "locales/git-transport/ja.json",
 	"locales/launchdiagnostics/en.json", "locales/launchdiagnostics/zh-CN.json", "locales/launchdiagnostics/ja.json",
@@ -41,6 +43,7 @@ var catalogFiles = []string{
 	"locales/agentstatus/en.json", "locales/agentstatus/zh-CN.json", "locales/agentstatus/ja.json",
 	"locales/welcome/en.json", "locales/welcome/zh-CN.json", "locales/welcome/ja.json",
 	"locales/terminal/en.json", "locales/terminal/zh-CN.json", "locales/terminal/ja.json",
+	"locales/agent/en.json", "locales/agent/zh-CN.json", "locales/agent/ja.json",
 	"locales/dialog/en.json", "locales/dialog/zh-CN.json", "locales/dialog/ja.json",
 	"locales/detail/en.json", "locales/detail/zh-CN.json", "locales/detail/ja.json",
 	"locales/check/en.json", "locales/check/zh-CN.json", "locales/check/ja.json",

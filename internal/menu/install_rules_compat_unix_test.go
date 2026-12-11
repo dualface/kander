@@ -35,9 +35,8 @@ func TestOptionsAndDoctorCompatWithLegacyInstallRules(t *testing.T) {
 		"language":         "en",
 		"install_rules":    "legacy-string",
 		"agents": map[string]any{
-			"codex":   map[string]any{"install_rules": false},
-			"pi":      map[string]any{"install_rules": false, "config_dir": filepath.Join(home, ".pi", "agent")},
-			"wrapper": map[string]any{"path": "claude", "dialect": "claude", "install_rules": false},
+			"codex": map[string]any{"install_rules": false},
+			"pi":    map[string]any{"install_rules": false, "config_dir": filepath.Join(home, ".pi", "agent")},
 		},
 	})
 	rawScope, err := json.Marshal(scopeDoc)
@@ -46,14 +45,14 @@ func TestOptionsAndDoctorCompatWithLegacyInstallRules(t *testing.T) {
 	}
 	writeRulesFile(t, scopePath, string(rawScope))
 	overlayPath := filepath.Join(work, config.OverlayFilename)
-	writeRulesFile(t, overlayPath, `{"install_rules":false,"launcher":"tmux","agents":{"codex":{"install_rules":false},"wrapper":{"install_rules":"bad"}}}`)
+	writeRulesFile(t, overlayPath, `{"install_rules":false,"launcher":"tmux","agents":{"codex":{"install_rules":false},"pi":{"install_rules":"bad"}}}`)
 
 	loaded, err := config.Load(false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.Ignored) != 0 || len(loaded.UnusableAgents) != 0 || !config.HasAgent(loaded, "wrapper") {
-		t.Fatalf("ignored=%+v unusable=%+v hasWrapper=%v", loaded.Ignored, loaded.UnusableAgents, config.HasAgent(loaded, "wrapper"))
+	if len(loaded.Ignored) != 0 {
+		t.Fatalf("ignored=%+v", loaded.Ignored)
 	}
 
 	// kander config --json emits no install_rules key and no config_ignored notice for it.
@@ -114,7 +113,7 @@ func TestOptionsAndDoctorCompatWithLegacyInstallRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reloaded.Agents["pi"].ConfigDir != filepath.Join(home, ".pi", "agent") || !config.HasAgent(reloaded, "wrapper") {
+	if reloaded.Agents["pi"].ConfigDir != filepath.Join(home, ".pi", "agent") {
 		t.Fatalf("scope save lost surviving agents: %+v", reloaded.Agents)
 	}
 }

@@ -56,6 +56,8 @@ func makeReady(t *testing.T, path string) {
 	for _, replacement := range []string{"实现目标", "产生可验证结果", "满足验收", "无额外范围"} {
 		text = strings.Replace(text, "<FILL_IN>", replacement, 1)
 	}
+	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
+	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: 通过\nCARD_REVIEW: 通过\n", 1)
 	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
@@ -78,24 +80,32 @@ func envConfig(agent, launcher string, agents map[string]string) *config.Config 
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
 	cfg.KanbanAgent = agent
-	if agents == nil {
-		agents = map[string]string{"large": agent, "small": agent}
+	resolved := make(map[string]string, len(config.ExecutionTiers))
+	for _, tier := range config.ExecutionTiers {
+		resolved[tier] = agent
 	}
-	cfg.KanbanAgents = agents
+	if agents != nil {
+		if v, ok := agents["large"]; ok {
+			resolved["hard"], resolved["frontier"] = v, v
+		}
+		if v, ok := agents["small"]; ok {
+			resolved["routine"], resolved["standard"] = v, v
+		}
+		for _, tier := range config.ExecutionTiers {
+			if v, ok := agents[tier]; ok {
+				resolved[tier] = v
+			}
+		}
+	}
+	cfg.KanbanAgents = resolved
 	cfg.Launcher = launcher
-	// The baseline launch fixtures do not emulate the interactive composers.
-	// Rename-specific tests opt in and furnish their own readiness evidence.
-	cfg.Agents = make(map[string]config.AgentDefinition, len(config.ExecutionAgents))
-	for _, name := range config.ExecutionAgents {
-		empty := ""
-		cfg.Agents[name] = config.AgentDefinition{RenameCommand: &empty}
-	}
 	return cfg
 }
 
 func setupBoard(t *testing.T) (root, home, fakeBin string) {
 	t.Helper()
 	resetLang(t)
+	disableBuiltinRename(t)
 	root = t.TempDir()
 	for _, state := range board.States {
 		if err := os.Mkdir(filepath.Join(root, state), 0o755); err != nil {
@@ -218,7 +228,7 @@ func TestStartSelectsAgentByScaleAndRecordsWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "规模=小任务\tAgent=cursor") {
+	if !strings.Contains(out, "SIZE=小任务\ttier=standard\tAgent=cursor") {
 		t.Fatalf("stdout=%s", out)
 	}
 	cmd := lastCommand(t, root)
@@ -245,7 +255,7 @@ func TestStartSelectsAgentByScaleAndRecordsWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "规模=大任务\tAgent=codex") {
+	if !strings.Contains(out, "SIZE=大任务\ttier=hard\tAgent=codex") {
 		t.Fatalf("stdout=%s", out)
 	}
 	cmd = lastCommand(t, root)
@@ -292,8 +302,8 @@ func TestStartCursorCreateChatFailureDoesNotClaim(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected failure")
 	}
-	if !strings.Contains(err.Error()+errb, "create-chat") {
-		t.Fatalf("err=%v stderr=%s", err, errb)
+	if want := config.Text("launch.agent_allocate_failed", 1); err.Error() != want {
+		t.Fatalf("err=%v want=%q stderr=%s", err, want, errb)
 	}
 	if _, statErr := os.Stat(path); statErr != nil {
 		t.Fatal("todo card should remain")

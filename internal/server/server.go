@@ -25,6 +25,7 @@ import (
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/statemachine/boardrecovery"
+	"github.com/dualface/kander/v2/internal/statemachine/reviewpublication"
 )
 
 // projectIDFor derives project IDs; tests replace it to force a collision.
@@ -75,6 +76,7 @@ type Server struct {
 	upload               uploadLimits
 	createFault          func(api.Task)
 	registryFault        func() error
+	publicationObserver  func(reviewpublication.State, reviewpublication.Event, reviewpublication.State, bool)
 	indexFault           func(*project, string) error
 	publicationFault     func(stage string) error // Interrupts a board publication in tests.
 	indexRetryDelay      func(attempt int) time.Duration

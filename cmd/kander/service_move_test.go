@@ -52,6 +52,7 @@ func readyServiceCard(t *testing.T, session *remote.Session, task api.Task) api.
 func todoServiceCard(t *testing.T, session *remote.Session, task api.Task) {
 	t.Helper()
 	text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
+	text = strings.Replace(text, "- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
 	text = strings.ReplaceAll(text, "- [ ]", "- [x]")
 	text = strings.Replace(text, "- TASK_BRANCH:", "- TASK_BRANCH: move-fixture", 1)
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\n", 1)

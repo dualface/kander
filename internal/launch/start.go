@@ -14,6 +14,7 @@ type StartResult struct {
 	executionID string
 	TaskID      string
 	Size        string
+	Tier        string
 	Agent       string
 	Plan        LaunchPlan
 	Outcome     LaunchOutcome
@@ -51,12 +52,13 @@ func Start(root, agentOverride, launcherOverride, taskID string) (result StartRe
 	if problem := board.ValidateMutable(entry, original); problem != nil {
 		return result, problem
 	}
-	choice, err := resolveExecution(cfg, original, entry.Kind, agentOverride, execStart)
+	tier := executionTier(entry.Kind, original)
+	choice, err := resolveExecution(cfg, original, tier, agentOverride, execStart)
 	if err != nil {
 		return result, err
 	}
 	agentName := choice.Agent
-	if !config.HasAgent(cfg, agentName) {
+	if !config.HasAgent(agentName) {
 		return result, unavailableAgentError(cfg, agentName)
 	}
 	launcher := launcherOverride
@@ -75,11 +77,23 @@ func Start(root, agentOverride, launcherOverride, taskID string) (result StartRe
 	if err != nil {
 		return result, err
 	}
-	session, err := newAgentSession(agentName, program, cfg)
+	agentDef := config.AgentFor(agentName)
+	session, err := newAgentSessionWithContext(sessionLaunch{
+		AgentName: agentName,
+		AgentDef:  agentDef,
+		TaskID:    entry.TaskID,
+		Kind:      launchKindCard,
+		Model:     choice.Model,
+		Effort:    choice.Effort,
+		CWD:       parentDir(root),
+		Program:   program,
+		Budget:    plan.launchTimeout,
+	}, cfg)
 	if err != nil {
 		return result, err
 	}
-	sessionDef := config.AgentFor(cfg, agentName).Session
+	sessionVal := agentDef.Session
+	sessionDef := &sessionVal
 	provider, err := sessionProviderFor(cfg, agentName, sessionDef)
 	if err != nil {
 		return result, err
@@ -88,7 +102,8 @@ func Start(root, agentOverride, launcherOverride, taskID string) (result StartRe
 	persistSession := sessionPersists(provider) || (plan.capabilities().SessionReport && sessionDiscovers(provider))
 	discoverSession := plan.capabilities().PaneMetadata || persistSession
 	launchFacts := sessionLaunch{
-		TaskID: entry.TaskID, CWD: parentDir(root), Program: program,
+		AgentName: agentName, AgentDef: agentDef, TaskID: entry.TaskID, Kind: launchKindCard,
+		Model: choice.Model, Effort: choice.Effort, CWD: parentDir(root), Program: program,
 		Definition: sessionDef, Budget: plan.launchTimeout,
 	}
 	previous, err := snapshotSessions(provider, launchFacts, discoverSession)
@@ -122,9 +137,12 @@ func Start(root, agentOverride, launcherOverride, taskID string) (result StartRe
 		return result, err
 	}
 	launchFacts.Prompt = prompt
-	args, settingsFile, err := prepareExecArguments(choice, session, false, cfg, sessionSettingsSpec{
-		LaunchDir: filepath.Dir(root),
-		Prefix:    entry.TaskID,
+	prepared, err := prepareExecArguments(choice, session, false, cfg, sessionSettingsSpec{
+		LaunchDir:        filepath.Dir(root),
+		Prefix:           entry.TaskID,
+		TaskID:           entry.TaskID,
+		Prompt:           prompt,
+		MovePromptToPane: plan.renameMovesPrompt(),
 	})
 	if err != nil {
 		return result, err
@@ -132,13 +150,19 @@ func Start(root, agentOverride, launcherOverride, taskID string) (result StartRe
 	keepSessionSettings := false
 	defer func() {
 		if !keepSessionSettings {
-			removeSessionSettingsFile(settingsFile)
+			removeSessionSettingsFile(prepared.SettingsFile)
+			removeLaunchPromptFile(prepared.PromptFile)
 		}
 	}()
-	inv, err := launchInvocation(plan, *program, attachPrompt(&plan, args, prompt))
+	launchFacts.PromptFile = prepared.PromptFile
+	inv, err := launchInvocation(plan, *program, attachPromptWithTemplate(&plan, prepared.Template, prepared.Args, prompt))
 	if err != nil {
 		return result, err
 	}
+	inv = withInvocationEnvironment(plan, inv, agentLaunchEnvironment(
+		config.AgentFor(agentName), *program, filepath.Dir(root), entry.TaskID, launchKindCard,
+		session.Reference, choice.Model, choice.Effort, prepared.SettingsFile,
+	))
 	moved, err := beginStartFn(entry, root, board.TaskStartInput{Owner: agentName, Session: initialSession, Window: window, ExecResolved: choice.record})
 	if err != nil {
 		return result, err
@@ -177,7 +201,7 @@ func Start(root, agentOverride, launcherOverride, taskID string) (result StartRe
 	}
 	launchStart = nowFn()
 	outcome, err := launchAgent(plan, root, name, inv, loc, paneCB, &session)
-	result.TaskID, result.Size, result.Agent = moved.TaskID, moved.Kind, agentName
+	result.TaskID, result.Size, result.Tier, result.Agent = moved.TaskID, moved.Kind, tier, agentName
 	result.Plan, result.Outcome = plan, outcome
 	if err != nil {
 		failure := asLaunchFailure(err)
@@ -208,6 +232,7 @@ type StartPreview struct {
 	TaskID   string
 	State    string
 	Size     string
+	Tier     string
 	Agent    string
 	Launcher string
 }
@@ -225,7 +250,8 @@ func PreviewStart(root, taskID string) (preview StartPreview, err error) {
 	if err != nil {
 		return StartPreview{}, err
 	}
-	choice, err := resolveExecution(cfg, snapshot.Text, snapshot.Entry.Kind, "", execStart)
+	tier := executionTier(snapshot.Entry.Kind, snapshot.Text)
+	choice, err := resolveExecution(cfg, snapshot.Text, tier, "", execStart)
 	if err != nil {
 		return StartPreview{}, err
 	}
@@ -239,7 +265,7 @@ func PreviewStart(root, taskID string) (preview StartPreview, err error) {
 	if err := agentPreflight(cfg, agent); err != nil {
 		return StartPreview{}, err
 	}
-	return StartPreview{TaskID: taskID, State: snapshot.Entry.State, Size: snapshot.Entry.Kind, Agent: agent, Launcher: launcher}, nil
+	return StartPreview{TaskID: taskID, State: snapshot.Entry.State, Size: snapshot.Entry.Kind, Tier: tier, Agent: agent, Launcher: launcher}, nil
 }
 
 // StartProblem runs, read-only, the checks the TUI start path makes for one

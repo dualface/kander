@@ -38,6 +38,8 @@ func v1BoardWithTarget(t *testing.T, integrationTarget string) string {
 	if integrationTarget != "" {
 		text = strings.Replace(text, "- RESULT:", "- INTEGRATION_TARGET: "+integrationTarget+"\n- RESULT:", 1)
 	}
+	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
+	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\n", 1)
 	if err := board.UpdateDocument(root, id, board.UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision}); err != nil {
 		t.Fatal(err)

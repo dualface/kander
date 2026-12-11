@@ -211,10 +211,10 @@ func parseStagePin(text string, fields [3]string) (StagePin, error) {
 // start template consumes {model}.
 func ValidateCardPins(cfg *config.Config, pins CardPins) error {
 	if pin := pins.Exec; pin.Agent != "" {
-		if !config.HasAgent(cfg, pin.Agent) {
+		if !config.HasAgent(pin.Agent) {
 			return kanbanError("board.pin_unknown_agent", FieldExecAgent, pin.Agent)
 		}
-		if pin.Model != "" && !config.ExecutionTakesModel(cfg, pin.Agent) {
+		if pin.Model != "" && !config.ExecutionTakesModel(pin.Agent) {
 			return kanbanError("board.pin_model_unsupported", FieldExecModel, pin.Agent)
 		}
 		if pin.Effort != "" && !ExecutionTakesEffort(cfg, pin.Agent) {
@@ -226,7 +226,7 @@ func ValidateCardPins(cfg *config.Config, pins CardPins) error {
 		if pin.Agent == "" {
 			continue
 		}
-		if !config.HasReviewTemplate(cfg, pin.Agent) {
+		if !config.HasReviewTemplate(pin.Agent) {
 			return kanbanError("board.pin_unknown_reviewer", ReviewPinField(role, pinAgent), pin.Agent)
 		}
 		if pin.Effort != "" && !ReviewTakesEffort(cfg, pin.Agent) {
@@ -237,15 +237,15 @@ func ValidateCardPins(cfg *config.Config, pins CardPins) error {
 }
 
 // ExecutionTakesEffort reports whether the agent's start argv template consumes {effort}.
-func ExecutionTakesEffort(cfg *config.Config, agent string) bool {
-	def := config.AgentFor(cfg, agent)
-	return def.Args != nil && templateTakesEffort(def.Args.Start)
+func ExecutionTakesEffort(_ *config.Config, agent string) bool {
+	def := config.AgentFor(agent)
+	return templateTakesEffort(def.Args.Start)
 }
 
 // ReviewTakesEffort reports whether the agent's review argv template consumes {effort}.
-func ReviewTakesEffort(cfg *config.Config, agent string) bool {
-	def := config.AgentFor(cfg, agent)
-	return def.Args != nil && templateTakesEffort(def.Args.Review)
+func ReviewTakesEffort(_ *config.Config, agent string) bool {
+	def := config.AgentFor(agent)
+	return templateTakesEffort(def.Args.Review)
 }
 
 func templateTakesEffort(template []string) bool {
@@ -299,8 +299,9 @@ const (
 	PinSourceCLI    = "cli"
 )
 
-// PinSourceConfig is the source of a value taken from the configuration at one scale.
-func PinSourceConfig(scale string) string { return "config:" + scale }
+// PinSourceConfig is the source of a value taken from the configuration at one
+// execution tier or review scale.
+func PinSourceConfig(tierOrScale string) string { return "config:" + tierOrScale }
 
 // ResolvedItem is one resolved value with its source. An empty Value renders as
 // `-`; NotApplicable renders `N/A` for a model or effort the agent does not take.

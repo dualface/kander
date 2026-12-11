@@ -203,7 +203,14 @@ func validateContextMode(agent string, arguments []string, replay bool, scale st
 			"review.worktree_has_uncommitted_or_untracked_changes", root,
 		)
 	}
-	program := process.ResolveAgentProgram(settings.executable)
+	program, resolveErr := config.ResolveReviewProgram(settings.def)
+	if resolveErr != nil {
+		if replay {
+			program = &process.AgentProgram{}
+		} else {
+			return reviewContext{}, newGateMsg(2, resolveErr.Error())
+		}
+	}
 	if replay && program == nil {
 		program = &process.AgentProgram{}
 	}

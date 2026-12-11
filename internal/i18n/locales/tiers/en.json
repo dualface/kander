@@ -1,0 +1,16 @@
+{
+  "tiers.frontier": "frontier",
+  "tiers.hard": "hard",
+  "tiers.standard": "standard",
+  "tiers.routine": "routine",
+  "tiers.agent_frontier": "Frontier-task Agent",
+  "tiers.agent_hard": "Hard-task Agent",
+  "tiers.agent_standard": "Standard-task Agent",
+  "tiers.agent_routine": "Routine-task Agent",
+  "tiers.model_frontier": "frontier-task",
+  "tiers.model_hard": "hard-task",
+  "tiers.model_standard": "standard-task",
+  "tiers.model_routine": "routine-task",
+  "tiers.unknown_execution_tier": "Unknown execution tier: {{.V0}}",
+  "tiers.tui_start_tier": "Tier: {{.V0}}"
+}

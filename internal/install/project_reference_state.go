@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/dualface/kander/v2/internal/config"
 )
 
 // legacyProjectEntrySuffix ends every reference a retired project install wrote: the project
@@ -38,13 +40,13 @@ type ProjectReferenceState struct {
 // its fallback file, judged as its native readers load it, so the file is reported once; only
 // when an AGENTS.override.md makes that state fail although the file itself references the
 // entry does the fallback agent get a state of its own, because it never reads the override.
-func InspectProjectReferences(project ProjectRules) []ProjectReferenceState {
-	imports, importing := projectRulesImport(project)
+func InspectProjectReferences(project ProjectRules, cfg *config.Config) []ProjectReferenceState {
+	imports, importing := projectRulesImport(project, cfg)
 	var out []ProjectReferenceState
 	var fallbacks []projectFallback
 	index := map[string]int{}
-	for _, agent := range ProjectReferenceAgents() {
-		if fallback, falls, err := projectRulesFallback(agent, project); err == nil && falls {
+	for _, agent := range ProjectReferenceAgents(cfg) {
+		if fallback, falls, err := projectRulesFallback(agent, project, cfg); err == nil && falls {
 			fallbacks = append(fallbacks, fallback)
 			continue
 		}

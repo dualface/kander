@@ -178,31 +178,27 @@ func TestSessionSettingsNotWrittenWhenPlaceholderAbsent(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "client")
 	t.Setenv(config.EnvClientHome, home)
 
+	def := config.AgentFor("agy")
+	def.Args.Start = []string{"--model", "{model}", "--prompt-interactive"}
+	def.Args.Resume = []string{"--conversation", "{session}", "--prompt-interactive"}
+	installGlobalAgentDef(t, "agy", def)
 	cfg := config.DefaultConfig()
-	cfg.Agents = map[string]config.AgentDefinition{
-		"agy": {
-			Args: &config.AgentArgs{
-				Start:  []string{"--model", "{model}", "--prompt-interactive"},
-				Resume: []string{"--conversation", "{session}", "--prompt-interactive"},
-			},
-		},
+	// Overridden agy definition still carries session_settings, but the template omits {session_settings}.
+	if config.AgentFor("agy").SessionSettings == nil {
+		t.Fatal("expected agy definition to keep session_settings")
 	}
-	// Merged agy definition still inherits session_settings, but the template omits {session_settings}.
-	if config.AgentFor(cfg, "agy").SessionSettings == nil {
-		t.Fatal("expected merged agy definition to inherit session_settings")
-	}
-	args, settingsFile, err := prepareAgentArguments("agy", "m1", "high", AgentSession{Agent: "agy"}, false, cfg, sessionSettingsSpec{
+	prepared, err := prepareAgentArguments("agy", "m1", "high", AgentSession{Agent: "agy"}, false, cfg, sessionSettingsSpec{
 		LaunchDir: "/tmp/worktree",
 		Prefix:    "20261206-no-placeholder-task",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if settingsFile != "" {
-		t.Fatalf("expected no settings file, got %q", settingsFile)
+	if prepared.SettingsFile != "" {
+		t.Fatalf("expected no settings file, got %q", prepared.SettingsFile)
 	}
-	if !slices.Equal(args, []string{"--model", "m1", "--prompt-interactive"}) {
-		t.Fatalf("args=%q", args)
+	if !slices.Equal(prepared.Args, []string{"--model", "m1", "--prompt-interactive"}) {
+		t.Fatalf("args=%q", prepared.Args)
 	}
 	if _, err := os.Stat(filepath.Join(home, launchSettingsDirName)); !os.IsNotExist(err) {
 		t.Fatalf("launch-settings dir must not be created when no file is written: %v", err)
@@ -379,18 +375,17 @@ func TestStartChatAndTriageWriteLaunchDirToSessionSettingsAndKeepOnSuccess(t *te
 
 	t.Run("chat with overridden session_settings", func(t *testing.T) {
 		root, _, _ := setupBoard(t)
+		def := config.AgentFor("agy")
+		def.RenameCommand = ""
+		def.SessionSettings = map[string]any{
+			"trustedWorkspaces": []any{"{cwd}"},
+			"customSetting":     "from-overlay",
+		}
+		installGlobalAgentDef(t, "agy", def)
 		oldLoad := loadEffective
 		loadEffective = func() (*config.Config, error) {
 			cfg := envConfig("codex", "tmux", map[string]string{"large": "agy", "small": "codex"})
 			cfg.ChatAgent = "agy"
-			empty := ""
-			cfg.Agents["agy"] = config.AgentDefinition{
-				RenameCommand: &empty,
-				SessionSettings: map[string]any{
-					"trustedWorkspaces": []any{"{cwd}"},
-					"customSetting":     "from-overlay",
-				},
-			}
 			return cfg, nil
 		}
 		t.Cleanup(func() { loadEffective = oldLoad })
@@ -681,17 +676,14 @@ func TestRemoteStartRefusesSessionSettingsPlaceholderWithoutDefinitionBeforeClai
 	skipOnWindows(t)
 	f := newStartBaseFixture(t)
 	card := f.todo(t, "missing-session-settings", "- INTEGRATION_TARGET: v2")
-	f.cfg.Agents = map[string]config.AgentDefinition{
-		"claude": {
-			Args: &config.AgentArgs{
-				Start:  []string{"--settings", "{session_settings}"},
-				Resume: []string{"--resume", "{session}"},
-			},
-		},
-	}
+	installGlobalAgent(t, "bad-settings", map[string]any{
+		"path":    "claude",
+		"args":    map[string]any{"start": []string{"--settings", "{session_settings}"}, "resume": []string{"--resume", "{session}"}},
+		"session": map[string]any{"mode": "generated"},
+	})
 	t.Setenv("KANBAN_LAUNCH_CWD", f.worktree(t, card.TaskID))
-	_, err := StartRemote("claude", "tmux", card.TaskID)
-	f.refused(t, card.TaskID, err, "claude")
+	_, err := StartRemote("bad-settings", "tmux", card.TaskID)
+	f.refused(t, card.TaskID, err, "bad-settings")
 }
 
 func TestCmdArgumentsDecodesWindowsInvocation(t *testing.T) {

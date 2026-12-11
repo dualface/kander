@@ -123,17 +123,23 @@ func snapshotReviewResiduals(l *residualLedger, id, group string, now time.Time)
 				if residualHasReview(c, d.RunID, d.FindingID) {
 					continue
 				}
+				if err := checkResidualCounter(c.Next, residualCardName(id)); err != nil {
+					return err
+				}
 				seq, err := l.nextSeq()
 				if err != nil {
 					return err
 				}
+				itemID, err := nextCardItem(c)
+				if err != nil {
+					return err
+				}
 				c.Items = append(c.Items, ResidualItem{
-					ItemID: residualItemID(id, c.Next), TaskID: id, GroupID: group,
+					ItemID: itemID, TaskID: id, GroupID: group,
 					Source:   ResidualSource{Kind: ResidualSourceReview, RunID: d.RunID, FindingID: d.FindingID, RecordID: d.RecordID, DispositionStatus: d.Status},
 					Category: category, Text: d.Original, Reason: d.Basis, Evidence: dispositionPath(d),
 					RecordedBy: d.Author, RecordedAt: stamp, Seq: seq,
 				})
-				c.Next++
 				l.touch(id)
 			}
 		}

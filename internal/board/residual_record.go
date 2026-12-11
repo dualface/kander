@@ -14,8 +14,8 @@ func (tx *Transaction) RecordResiduals(id string, in ResidualRecordInput, now ti
 	if err != nil {
 		return nil, err
 	}
-	if s.Entry.State != "working" && s.Entry.State != "review" {
-		return nil, kanbanError("board.residual_card_state", id, s.Entry.State)
+	if err := admitResidualRecordState(id, s.Entry.State); err != nil {
+		return nil, err
 	}
 	if err := tx.requireExecution(s, in.Authorization, true); err != nil {
 		return nil, err
@@ -24,13 +24,8 @@ func (tx *Transaction) RecordResiduals(id string, in ResidualRecordInput, now ti
 	if err != nil {
 		return nil, err
 	}
-	switch {
-	case in.None && len(in.Items) > 0:
-		return nil, kanbanError("board.residual_none_with_items")
-	case !in.None && len(in.Items) == 0:
-		return nil, kanbanError("board.residual_items_required")
-	case len(in.Items) > maxResidualItems:
-		return nil, kanbanError("board.residual_too_many_items", maxResidualItems)
+	if err := admitResidualRecordShape(in.None, len(in.Items)); err != nil {
+		return nil, err
 	}
 	recordedBy, err := personField("recorded_by", in.RecordedBy)
 	if err != nil {
@@ -49,11 +44,15 @@ func (tx *Transaction) RecordResiduals(id string, in ResidualRecordInput, now ti
 	if err != nil {
 		return nil, err
 	}
-	if !grant {
-		for i := range c.Items {
-			if c.Items[i].Source.Kind == ResidualSourceRecord {
-				c.Items[i].Superseded = true
-			}
+	if err := checkResidualCounterRoom(c.Next, len(items), residualCardName(id)); err != nil {
+		return nil, err
+	}
+	if err := l.checkSeqRoom(len(items)); err != nil {
+		return nil, err
+	}
+	for i := range c.Items {
+		if residualShouldSupersede(grant, c.Items[i].Source.Kind) {
+			c.Items[i].Superseded = true
 		}
 	}
 	group := TaskGroupFrom(s.Text)
@@ -63,12 +62,15 @@ func (tx *Transaction) RecordResiduals(id string, in ResidualRecordInput, now ti
 		if err != nil {
 			return nil, err
 		}
+		itemID, err := nextCardItem(c)
+		if err != nil {
+			return nil, err
+		}
 		c.Items = append(c.Items, ResidualItem{
-			ItemID: residualItemID(id, c.Next), TaskID: id, GroupID: group, Source: ResidualSource{Kind: ResidualSourceRecord},
+			ItemID: itemID, TaskID: id, GroupID: group, Source: ResidualSource{Kind: ResidualSourceRecord},
 			Category: item.Category, Text: item.Text, Impact: item.Impact, Reason: item.Reason, Evidence: item.Evidence, Hint: item.Hint,
 			RecordedBy: recordedBy, RecordedAt: stamp, Seq: seq,
 		})
-		c.Next++
 	}
 	c.Recorded = true
 	l.touch(id)

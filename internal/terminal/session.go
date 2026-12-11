@@ -70,10 +70,7 @@ func resolveSessionFile(ctx context.Context, lookup config.AgentLookup, agent, p
 	if err != nil {
 		return "", config.Text("terminal.session_file_agent_error", err.Error()), false
 	}
-	var spec *config.SessionFile
-	if definition.Session != nil {
-		spec = definition.Session.File
-	}
+	spec := definition.Session.File
 	if spec == nil || spec.Format != "jsonl_header" {
 		return "", config.Text("terminal.session_file_format_unknown", agent), false
 	}

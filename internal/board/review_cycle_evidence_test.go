@@ -1,6 +1,8 @@
 package board
 
 import (
+	"encoding/json"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -19,8 +21,9 @@ func staleUnplannedRun(t *testing.T, root string) (string, ReviewRun) {
 	return ids[0], run
 }
 
-// preparedRun publishes one successful run. strip leaves it without a cycle binding,
-// as a run an older binary wrote.
+// preparedRun publishes one successful run. strip rewrites the finalized
+// run.json and sidecar.json on disk without a cycle binding, simulating a
+// historical run written by an older binary before publishing to cards.
 func preparedRun(t *testing.T, root string, in ReviewInput, requirements map[string]string, advance *ReviewAdvance, strip bool) ReviewRun {
 	t.Helper()
 	run, _, err := PrepareReviewRun(root, in, requirements, advance, archiveOriginals(), "test")
@@ -28,11 +31,25 @@ func preparedRun(t *testing.T, root string, in ReviewInput, requirements map[str
 		t.Fatal(err)
 	}
 	run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-	if strip {
-		run.MemberCycles = nil
-	}
 	if run, err = FinalizeReviewRun(root, run, structuredReport(emptyFindings())); err != nil {
 		t.Fatal(err)
+	}
+	if strip {
+		for _, name := range []string{"run.json", "sidecar.json"} {
+			path := reviewPath(root, "runs", run.RunID, name)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stored ReviewRun
+			if err := json.Unmarshal(raw, &stored); err != nil {
+				t.Fatal(err)
+			}
+			stored.MemberCycles = nil
+			if err := os.WriteFile(path, []byte(reviewJSON(stored)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	return publishRun(t, root, run.RunID)
 }

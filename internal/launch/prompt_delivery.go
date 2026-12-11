@@ -11,11 +11,10 @@ import (
 )
 
 func applyAgentDelivery(plan *LaunchPlan, cfg *config.Config, agent string) error {
-	definition := config.AgentFor(cfg, agent)
-	plan.sessionFileDeclared = definition.Session != nil && definition.Session.File != nil
+	definition := config.AgentFor(agent)
+	plan.sessionFileDeclared = definition.Session.File != nil
 	plan.processName = definition.ProcessName
 	plan.agent = agent
-	plan.agentDialect = definition.Dialect
 	plan.extendedTimeouts = cfg.ExtendedLaunchTimeouts
 	if definition.PromptDelivery != nil {
 		plan.PromptDelivery = *clonePlanDelivery(definition.PromptDelivery)
@@ -67,8 +66,12 @@ func rejectPaneDirectLauncher(plan LaunchPlan) error {
 }
 
 func attachPrompt(plan *LaunchPlan, args []string, prompt string) []string {
+	return attachPromptWithTemplate(plan, nil, args, prompt)
+}
+
+func attachPromptWithTemplate(plan *LaunchPlan, template, args []string, prompt string) []string {
 	plan.Prompt = prompt
-	if plan.usesPanePrompt() {
+	if plan.usesPanePrompt() || config.TemplateUsesPrompt(template) || config.TemplateUsesPromptFile(template) {
 		return args
 	}
 	return append(args, prompt)

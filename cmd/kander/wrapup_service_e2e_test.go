@@ -151,6 +151,7 @@ func newWrapUpScenario(t *testing.T, targetBranch string) *wrapUpScenario {
 		text = strings.Replace(text, "- RESULT:", "- INTEGRATION_TARGET: "+targetBranch+"\n- RESULT:", 1)
 	}
 	text = strings.ReplaceAll(text, "- [ ]", "- [x]")
+	text = strings.Replace(text, "- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
 	text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: "+s.group, 1)
 	text = strings.Replace(text, "- TASK_BRANCH:", "- TASK_BRANCH: task/gitless-wrap", 1)
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)

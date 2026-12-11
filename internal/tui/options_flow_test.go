@@ -64,20 +64,28 @@ func TestFlowRootAndReadOnlySession(t *testing.T) {
 
 func TestFlowScaleTabsAndChart(t *testing.T) {
 	_, panel := openPanel(t)
-	panel.session.Config.KanbanAgents["large"] = "codex"
-	panel.session.Config.KanbanAgents["small"] = "claude"
-	panel.session.Config.Models.Kanban["codex"]["large_model"] = "large-only"
-	panel.session.Config.Models.Kanban["codex"]["large_effort"] = "high"
-	panel.session.Config.Models.Kanban["claude"]["small_model"] = "small-only"
-	panel.session.Config.Models.Kanban["claude"]["small_effort"] = "low"
+	panel.session.Config.KanbanAgents["frontier"] = "codex"
+	panel.session.Config.KanbanAgents["hard"] = "codex"
+	panel.session.Config.KanbanAgents["standard"] = "claude"
+	panel.session.Config.KanbanAgents["routine"] = "claude"
+	panel.session.Config.Models.Kanban["codex"]["frontier_model"] = "frontier-only"
+	panel.session.Config.Models.Kanban["codex"]["frontier_effort"] = "max"
+	panel.session.Config.Models.Kanban["codex"]["hard_model"] = "hard-only"
+	panel.session.Config.Models.Kanban["codex"]["hard_effort"] = "high"
+	panel.session.Config.Models.Kanban["claude"]["standard_model"] = "standard-only"
+	panel.session.Config.Models.Kanban["claude"]["standard_effort"] = "medium"
+	panel.session.Config.Models.Kanban["claude"]["routine_model"] = "routine-only"
+	panel.session.Config.Models.Kanban["claude"]["routine_effort"] = "low"
 	panel.dispatch(sectionFlow)
 
 	text := flowReportText(panel)
 	if !strings.Contains(text, "▸ "+config.Text("tui.review_group_large")) {
 		t.Fatalf("missing large tab: %s", text)
 	}
-	if !strings.Contains(text, "large-only (high)") || strings.Contains(text, "small-only") {
-		t.Fatalf("large chart should show large model only: %s", text)
+	for _, want := range []string{"frontier: frontier-only (max)", "hard: hard-only (high)", "standard: standard-only (medium)", "routine: routine-only (low)"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("large chart missing %q: %s", want, text)
+		}
 	}
 	if !strings.Contains(text, "┌") || !strings.Contains(text, "└") {
 		t.Fatalf("expected flowchart boxes: %s", text)
@@ -91,8 +99,9 @@ func TestFlowScaleTabsAndChart(t *testing.T) {
 	if !strings.Contains(text, "▸ "+config.Text("tui.review_group_small")) {
 		t.Fatalf("missing small tab: %s", text)
 	}
-	if !strings.Contains(text, "small-only (low)") || strings.Contains(text, "large-only") {
-		t.Fatalf("small chart should show small model only: %s", text)
+	if !strings.Contains(text, "standard: standard-only (medium)") || !strings.Contains(text, "routine: routine-only (low)") ||
+		strings.Contains(text, "frontier-only") || strings.Contains(text, "hard-only") {
+		t.Fatalf("small chart should show standard and routine only: %s", text)
 	}
 	drivePanel(panel, keyMsg("left"))
 	if panel.flowScale != "large" {
@@ -152,15 +161,16 @@ func TestFlowNarrowReportScrolling(t *testing.T) {
 
 func TestFlowShowsUnsavedModelsAndCLIDefault(t *testing.T) {
 	_, panel := openPanel(t)
-	panel.session.Config.Models.Kanban["codex"]["large_model"] = "unsaved-large"
+	panel.session.Config.Models.Kanban["codex"]["hard_model"] = "unsaved-hard"
 	panel.session.Config.Models.ReviewRoles["PMQA"]["large_model"] = "unsaved-pm"
-	panel.session.Config.Models.Kanban["codex"]["small_model"] = ""
+	panel.session.Config.Models.Kanban["codex"]["standard_model"] = ""
+	panel.session.Config.Models.Kanban["codex"]["routine_model"] = ""
 	panel.session.Config.Models.Kanban["codex"]["model"] = ""
 	panel.session.Config.ReviewStages["large"]["PMQA"] = "required"
 	panel.session.Config.ReviewStages["large"]["Security"] = "skip"
 	panel.dispatch(sectionFlow)
 	text := flowReportText(panel)
-	for _, want := range []string{"unsaved-large", "unsaved-pm"} {
+	for _, want := range []string{"unsaved-hard", "unsaved-pm"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q: %s", want, text)
 		}
@@ -257,8 +267,8 @@ func TestFlowWidthsAndLocales(t *testing.T) {
 			langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 			config.ApplyLanguageArgument([]string{"--lang", lang})
 			cfg := config.DefaultConfig()
-			agent := cfg.KanbanAgents["large"]
-			cfg.Models.Kanban[agent]["large_model"] = strings.Repeat("model-長い-", 12)
+			agent := cfg.KanbanAgents["hard"]
+			cfg.Models.Kanban[agent]["hard_model"] = strings.Repeat("model-長い-", 12)
 			text := newFlowText()
 			for _, modes := range [][2]string{{"required", "required"}, {"skip", "required"}, {"required", "skip"}, {"skip", "skip"}} {
 				cfg.ReviewStages["large"] = map[string]string{"PMQA": modes[0], "Security": modes[1]}
@@ -280,14 +290,14 @@ func TestFlowWidthsAndLocales(t *testing.T) {
 
 func TestFlowScopeTabsAndScaleKeys(t *testing.T) {
 	_, panel := openPanel(t)
-	agent := panel.session.Config.KanbanAgents["large"]
+	agent := panel.session.Config.KanbanAgents["hard"]
 	dir := t.TempDir()
 	path := filepath.Join(dir, config.OverlayFilename)
 	raw := map[string]any{
 		"models": map[string]any{
 			"kanban": map[string]any{
 				agent: map[string]any{
-					"large_model": "project-flow-model",
+					"hard_model": "project-flow-model",
 				},
 			},
 		},

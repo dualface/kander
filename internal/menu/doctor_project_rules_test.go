@@ -44,7 +44,7 @@ func boundCheckout(t *testing.T, bound bool) (string, config.InstallPaths) {
 func TestDoctorReportsMissingProjectReferencesWithoutWriting(t *testing.T) {
 	root, paths := boundCheckout(t, true)
 	var healthy bool
-	lines := CaptureReport(func() { healthy = reportProjectReferences(paths) })
+	lines := CaptureReport(func() { healthy = reportProjectReferences(paths, nil) })
 	text := reportText(lines)
 	// Without CLAUDE.md, Claude reads AGENTS.md, so it is reported on the AGENTS.md line.
 	if healthy || !strings.Contains(text, "AGENTS.md") || !strings.Contains(text, config.AgentDisplayName("claude")) {
@@ -56,7 +56,7 @@ func TestDoctorReportsMissingProjectReferencesWithoutWriting(t *testing.T) {
 		}
 	}
 	writeRulesFile(t, filepath.Join(root, "AGENTS.md"), "@.kander/rules/KANDER-AGENTS.md\n")
-	text = reportText(CaptureReport(func() { healthy = reportProjectReferences(paths) }))
+	text = reportText(CaptureReport(func() { healthy = reportProjectReferences(paths, nil) }))
 	if healthy || !strings.Contains(text, ".kander/rules/KANDER-AGENTS.md") {
 		t.Fatalf("legacy reference not reported:\n%s", text)
 	}
@@ -67,9 +67,9 @@ func TestDoctorReportsMissingProjectReferencesWithoutWriting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	install.EnsureProjectReferences(project)
-	text = reportText(CaptureReport(func() { healthy = reportProjectReferences(paths) }))
-	if !healthy || hasWarning(CaptureReport(func() { reportProjectReferences(paths) })) {
+	install.EnsureProjectReferences(project, nil)
+	text = reportText(CaptureReport(func() { healthy = reportProjectReferences(paths, nil) }))
+	if !healthy || hasWarning(CaptureReport(func() { reportProjectReferences(paths, nil) })) {
 		t.Fatalf("referenced checkout unhealthy:\n%s", text)
 	}
 }
@@ -77,7 +77,7 @@ func TestDoctorReportsMissingProjectReferencesWithoutWriting(t *testing.T) {
 func TestDoctorSkipsProjectReferencesOfAnUnboundCheckout(t *testing.T) {
 	_, paths := boundCheckout(t, false)
 	var healthy bool
-	lines := CaptureReport(func() { healthy = reportProjectReferences(paths) })
+	lines := CaptureReport(func() { healthy = reportProjectReferences(paths, nil) })
 	if !healthy || len(lines) != 0 {
 		t.Fatalf("healthy=%v lines=%s", healthy, reportText(lines))
 	}
@@ -115,14 +115,14 @@ func TestDoctorReportsAClaudeMDThatLoadsTheRulesThroughAGENTSMD(t *testing.T) {
 	writeRulesFile(t, filepath.Join(root, "AGENTS.md"), block)
 	writeRulesFile(t, filepath.Join(root, "CLAUDE.md"), "@AGENTS.md\n")
 	var healthy bool
-	lines := CaptureReport(func() { healthy = reportProjectReferences(paths) })
+	lines := CaptureReport(func() { healthy = reportProjectReferences(paths, nil) })
 	via := config.Text("projectrules.doctor_reference_via", config.AgentDisplayName("claude"), "CLAUDE.md", "AGENTS.md")
 	if !healthy || hasWarning(lines) || !strings.Contains(reportText(lines), via) {
 		t.Fatalf("healthy=%v, want %q in\n%s", healthy, via, reportText(lines))
 	}
 
 	writeRulesFile(t, filepath.Join(root, "CLAUDE.md"), "@AGENTS.md\n@~/.agents/kander/KANDER-AGENTS.md\n")
-	lines = CaptureReport(func() { healthy = reportProjectReferences(paths) })
+	lines = CaptureReport(func() { healthy = reportProjectReferences(paths, nil) })
 	duplicate := config.Text("projectrules.doctor_duplicate_reference", config.AgentDisplayName("claude"), "CLAUDE.md", "AGENTS.md")
 	if healthy || !hasWarning(lines) || !strings.Contains(reportText(lines), duplicate) {
 		t.Fatalf("healthy=%v, want %q in\n%s", healthy, duplicate, reportText(lines))
@@ -152,10 +152,10 @@ func TestDoctorKeepsTheOverrideOutOfTheClaudeFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	install.EnsureProjectReferences(project)
+	install.EnsureProjectReferences(project, nil)
 	writeRulesFile(t, filepath.Join(root, "AGENTS.override.md"), "# Local\n")
 	var healthy bool
-	lines := CaptureReport(func() { healthy = reportProjectReferences(paths) })
+	lines := CaptureReport(func() { healthy = reportProjectReferences(paths, nil) })
 	text := reportText(lines)
 	claude := config.Text("projectrules.doctor_reference_present", config.AgentDisplayName("claude"), "AGENTS.md")
 	if healthy || !strings.Contains(text, claude) || !strings.Contains(text, "AGENTS.override.md") {

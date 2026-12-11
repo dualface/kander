@@ -18,9 +18,6 @@ const (
 	IgnoredField = "field"
 	// IgnoredAgent is a models.* entry for an agent this version does not know.
 	IgnoredAgent = "agent"
-	// IgnoredUnusableAgent is an agents.<name> entry this version cannot turn into a
-	// usable agent. Reason says why; the entry is kept whole.
-	IgnoredUnusableAgent = "unusable_agent"
 	// IgnoredMisplacedField is a key this version defines for other entries than
 	// the one it sits on. Reason says where it applies; the entry stays usable.
 	IgnoredMisplacedField = "misplaced_field"
@@ -31,7 +28,7 @@ type Ignored struct {
 	// Path is the JSON path as key segments; an array element is a decimal segment.
 	Path []string
 	Kind string
-	// Reason is set for IgnoredUnusableAgent and IgnoredMisplacedField.
+	// Reason is set for IgnoredMisplacedField.
 	Reason string
 	// Value is the decoded JSON value, written back unchanged on save.
 	Value any
@@ -49,21 +46,21 @@ type AgentRef struct {
 }
 
 // UnknownAgentRefs lists role fields (kanban_agent, kanban_agents.*, chat_agent,
-// reviewers.*.*) whose agent name is not available in this version. Their values stay
-// in the configuration; only using the role fails.
+// reviewers.*.*) whose agent name is not available in the active registry.
+// Their values stay in the configuration; only using the role fails.
 func UnknownAgentRefs(cfg *Config) []AgentRef {
 	if cfg == nil {
 		return nil
 	}
 	var out []AgentRef
 	add := func(field, agent string) {
-		if agent != "" && !HasAgent(cfg, agent) {
+		if agent != "" && !HasAgent(agent) {
 			out = append(out, AgentRef{Field: field, Agent: agent})
 		}
 	}
 	add("kanban_agent", cfg.KanbanAgent)
-	for _, scale := range TaskScales {
-		add("kanban_agents."+scale, cfg.KanbanAgents[scale])
+	for _, tier := range ExecutionTierDisplayOrder {
+		add("kanban_agents."+tier, cfg.KanbanAgents[tier])
 	}
 	add("chat_agent", cfg.ChatAgent)
 	for _, scale := range TaskScales {
@@ -74,86 +71,43 @@ func UnknownAgentRefs(cfg *Config) []AgentRef {
 	return out
 }
 
-// UnavailableAgentError explains why the named agent cannot be used: its entry is
-// unusable in this version, or the name is not known here at all.
-func UnavailableAgentError(cfg *Config, name string) error {
-	if cfg != nil {
-		if reason, ok := cfg.UnusableAgents[name]; ok {
-			return configErrorf("config.agent_unusable", name, reason)
-		}
-	}
+// UnavailableAgentError explains why the named agent cannot be used.
+func UnavailableAgentError(name string) error {
 	return configErrorf("config.agent_unknown_reference", name)
-}
-
-// unusableAgent is an agents.<name> entry that cannot become an agent here.
-type unusableAgent struct {
-	Reason string
-	Value  any
-	// Policy carries the config_dir of an unusable built-in entry; it keeps applying.
-	Policy AgentDefinition
 }
 
 // scanIgnored walks a raw configuration object and lists everything this version
 // ignores. It tolerates wrongly typed sections; Validate reports those separately.
-// defs and unusable come from agentEntries on the same document.
-func scanIgnored(root map[string]any, defs map[string]AgentDefinition, unusable map[string]unusableAgent) []Ignored {
+func scanIgnored(root map[string]any) []Ignored {
 	var out []Ignored
 	add := func(kind string, value any, path ...string) {
 		out = append(out, Ignored{Path: append([]string(nil), path...), Kind: kind, Value: value})
 	}
-	probe := &Config{Agents: defs, UnusableAgents: unusableReasons(unusable)}
-	names := AgentNames(probe)
+	names := AgentNames()
 	for key, value := range root {
-		if !containsKey(jsonKeys(reflect.TypeOf(Config{})), key) {
+		if !containsKey(jsonKeys(reflect.TypeFor[Config]()), key) {
 			add(IgnoredField, value, key)
 		}
 	}
-	scanKeys(root["kanban_agents"], reviewScaleSet(), add, "kanban_agents")
+	scanKeys(root["kanban_agents"], executionTierSet(), add, "kanban_agents")
 	scanKeys(root["review_mode"], reviewScaleSet(), add, "review_mode")
-	scanStructSection(root["tui"], reflect.TypeOf(TUI{}), add, "tui")
-	scanStructSection(root["issue"], reflect.TypeOf(Issue{}), add, "issue")
-	scanStructSection(root["git"], reflect.TypeOf(Git{}), add, "git")
-	scanStructSection(root["server"], reflect.TypeOf(Server{}), add, "server")
-	scanStructSection(root["project"], reflect.TypeOf(Project{}), add, "project")
-	scanStructSection(root["host"], reflect.TypeOf(Host{}), add, "host")
+	scanStructSection(root["tui"], reflect.TypeFor[TUI](), add, "tui")
+	scanStructSection(root["issue"], reflect.TypeFor[Issue](), add, "issue")
+	scanStructSection(root["git"], reflect.TypeFor[Git](), add, "git")
+	scanStructSection(root["server"], reflect.TypeFor[Server](), add, "server")
+	scanStructSection(root["project"], reflect.TypeFor[Project](), add, "project")
+	scanStructSection(root["host"], reflect.TypeFor[Host](), add, "host")
 	scanReviewSection(root["reviewers"], add, "reviewers")
 	scanReviewSection(root["review_stages"], add, "review_stages")
-	scanModels(root["models"], probe, names, add)
-	scanAgents(root["agents"], defs, unusable, add)
-	out = append(out, scanMisplacedCodeMode(root["agents"], defs)...)
-	for name, entry := range unusable {
-		out = append(out, Ignored{Path: []string{"agents", name}, Kind: IgnoredUnusableAgent, Reason: entry.Reason, Value: entry.Value})
-	}
+	scanModels(root["models"], names, add)
+	scanAgents(root["agents"], add)
+	out = append(out, scanMisplacedCodeMode(root["agents"])...)
+	out = append(out, scanMisplacedConfigDir(root["agents"])...)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].PathString() < out[j].PathString() })
 	return out
 }
 
 type addFunc func(kind string, value any, path ...string)
-
-func unusablePolicies(unusable map[string]unusableAgent) map[string]AgentDefinition {
-	var out map[string]AgentDefinition
-	for name, entry := range unusable {
-		if entry.Policy.isZero() {
-			continue
-		}
-		if out == nil {
-			out = map[string]AgentDefinition{}
-		}
-		out[name] = entry.Policy
-	}
-	return out
-}
-
-func unusableReasons(unusable map[string]unusableAgent) map[string]string {
-	if len(unusable) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(unusable))
-	for name, entry := range unusable {
-		out[name] = entry.Reason
-	}
-	return out
-}
 
 func scanKeys(raw any, known map[string]struct{}, add addFunc, path ...string) {
 	obj, ok := asObject(raw)
@@ -174,7 +128,7 @@ func scanStructSection(raw any, t reflect.Type, add addFunc, path ...string) {
 // jsonKeys lists the JSON names of the exported fields of a struct type.
 func jsonKeys(t reflect.Type) map[string]struct{} {
 	out := map[string]struct{}{}
-	for i := 0; i < t.NumField(); i++ {
+	for i := range t.NumField() {
 		if name, ok := jsonName(t.Field(i)); ok {
 			out[name] = struct{}{}
 		}
@@ -225,7 +179,7 @@ func scanReviewSection(raw any, add addFunc, path ...string) {
 	}
 }
 
-func scanModels(raw any, probe *Config, names []string, add addFunc) {
+func scanModels(raw any, names []string, add addFunc) {
 	obj, ok := asObject(raw)
 	if !ok {
 		return
@@ -237,11 +191,10 @@ func scanModels(raw any, probe *Config, names []string, add addFunc) {
 		}
 	}
 	defaults := DefaultModels()
-	customModelDefaults(probe.Agents, &defaults)
-	reviewNames := ReviewAgentNames(probe)
+	reviewNames := ReviewAgentNames()
 	scanAgentSection(obj["kanban"], names, func(agent string) map[string]struct{} { return keySet(defaults.Kanban[agent]) }, add, "models", "kanban")
 	scanAgentSection(obj["review"], reviewNames, func(agent string) map[string]struct{} { return keySet(defaults.Review[agent]) }, add, "models", "review")
-	scanAgentSection(obj["chat"], names, func(agent string) map[string]struct{} { return chatAllowedFields(probe, agent) }, add, "models", "chat")
+	scanAgentSection(obj["chat"], names, func(agent string) map[string]struct{} { return chatAllowedFields(agent) }, add, "models", "chat")
 	if roles, ok := asObject(obj["review_roles"]); ok {
 		schema := reviewRoleFieldSchema()
 		for role, entryRaw := range roles {
@@ -295,21 +248,15 @@ func scanAgentSection(raw any, agents []string, fields func(agent string) map[st
 	}
 }
 
-// scanAgents reports unknown keys inside usable agent entries; unusable entries are
-// kept whole by scanIgnored itself.
-func scanAgents(raw any, defs map[string]AgentDefinition, unusable map[string]unusableAgent, add addFunc) {
+// scanAgents reports unknown keys inside agents.<name> entries against
+// AgentHostSettings.
+func scanAgents(raw any, add addFunc) {
 	obj, ok := asObject(raw)
 	if !ok {
 		return
 	}
 	for name, value := range obj {
-		if _, bad := unusable[name]; bad {
-			continue
-		}
-		if _, ok := defs[name]; !ok {
-			continue
-		}
-		scanStruct(value, reflect.TypeOf(AgentDefinition{}), add, "agents", name)
+		scanStruct(value, reflect.TypeFor[AgentHostSettings](), add, "agents", name)
 	}
 }
 
@@ -327,7 +274,7 @@ func scanStruct(raw any, t reflect.Type, add addFunc, path ...string) {
 			return
 		}
 		fields := map[string]reflect.Type{}
-		for i := 0; i < t.NumField(); i++ {
+		for i := range t.NumField() {
 			if name, ok := jsonName(t.Field(i)); ok {
 				fields[name] = t.Field(i).Type
 			}
@@ -357,8 +304,6 @@ func IgnoredNotice(item Ignored) string {
 	switch item.Kind {
 	case IgnoredAgent:
 		line = Text("config.ignored_agent", item.PathString())
-	case IgnoredUnusableAgent:
-		line = Text("config.ignored_unusable_agent", item.PathString(), item.Reason)
 	case IgnoredMisplacedField:
 		line = Text("config.ignored_misplaced_field", item.PathString(), item.Reason)
 	default:
@@ -403,7 +348,7 @@ func pruneToStruct(raw any, t reflect.Type) any {
 			return raw
 		}
 		fields := map[string]reflect.Type{}
-		for i := 0; i < t.NumField(); i++ {
+		for i := range t.NumField() {
 			if name, ok := jsonName(t.Field(i)); ok {
 				fields[name] = t.Field(i).Type
 			}
@@ -415,9 +360,6 @@ func pruneToStruct(raw any, t reflect.Type) any {
 				continue
 			}
 			pruned := pruneToStruct(value, child)
-			// A nested section whose keys were all unknown is the same as no section:
-			// decoding an empty one would fail its required keys. An empty section the
-			// user wrote stays, so its own validation still applies.
 			if sub, ok := pruned.(map[string]any); ok && len(sub) == 0 && structKind(child) {
 				if original, ok := asObject(value); ok && len(original) > 0 {
 					continue

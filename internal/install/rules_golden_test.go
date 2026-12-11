@@ -330,7 +330,7 @@ func TestRulesProvidersGolden(t *testing.T) {
 	})
 	// Coverage order: kander init writes claude-import agents first.
 	t.Run("project-coverage-order", func(t *testing.T) {
-		g.line("== project-coverage-order: %v", ProjectReferenceAgents())
+		g.line("== project-coverage-order: %v", ProjectReferenceAgents(nil))
 	})
 	compareGolden(t, rulesGoldenFile, g.String())
 }

@@ -24,14 +24,14 @@ type sessionRename struct {
 // apply. A ready rule, of either object, plays no part in readiness: see
 // renameObservable.
 func resolveSessionRename(agent config.AgentDefinition, blocked []config.PromptBlocked) sessionRename {
-	if agent.RenameCommand == nil || *agent.RenameCommand == "" {
+	if agent.RenameCommand == "" {
 		return sessionRename{}
 	}
 	policy := config.RenameDelivery{Blocked: blocked}
 	if agent.RenameDelivery != nil {
 		policy = *agent.RenameDelivery
 	}
-	return sessionRename{command: *agent.RenameCommand, RenameDelivery: policy}
+	return sessionRename{command: agent.RenameCommand, RenameDelivery: policy}
 }
 
 // renameObservable reports whether the terminal tells when the agent can take
@@ -441,7 +441,7 @@ func (plan LaunchPlan) reportsRenamedAgent(facts terminal.PaneFacts) bool {
 	if plan.capabilities().ProgramStatus {
 		return plan.programStatusApp != "" && facts.AgentApp == plan.programStatusApp
 	}
-	return facts.Agent != "" && (facts.Agent == plan.agent || facts.Agent == plan.agentDialect)
+	return facts.Agent != "" && facts.Agent == plan.agent
 }
 
 func pauseRename(ctx context.Context, deadline time.Time) bool {

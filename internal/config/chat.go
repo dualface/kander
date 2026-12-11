@@ -9,32 +9,33 @@ type ChatSettings struct {
 	Effort string
 }
 
-func chatAllowedFields(cfg *Config, agent string) map[string]struct{} {
+func chatAllowedFields(agent string) map[string]struct{} {
 	allowed := map[string]struct{}{"model": {}}
-	if AgentSupportsEffort(cfg, agent) {
+	if AgentSupportsEffort(agent) {
 		allowed["effort"] = struct{}{}
 	}
 	return allowed
 }
 
-func chatFieldsFromKanban(cfg *Config, agent string, kanban map[string]string) map[string]string {
-	out := map[string]string{"model": KanbanModelFor(kanban, "large")}
-	if AgentSupportsEffort(cfg, agent) {
-		out["effort"] = kanban["large_effort"]
+func chatFieldsFromKanban(agent string, kanban map[string]string) map[string]string {
+	out := map[string]string{"model": KanbanModelFor(kanban, "hard")}
+	if AgentSupportsEffort(agent) {
+		out["effort"] = KanbanEffortFor(kanban, "hard")
 	}
 	return out
 }
 
 func chatModelDefaults() map[string]map[string]string {
 	kanban := kanbanModelDefaults()
-	out := make(map[string]map[string]string, len(ExecutionAgents))
-	for _, name := range ExecutionAgents {
-		out[name] = chatFieldsFromKanban(nil, name, kanban[name])
+	names := AgentNames()
+	out := make(map[string]map[string]string, len(names))
+	for _, name := range names {
+		out[name] = chatFieldsFromKanban(name, kanban[name])
 	}
 	return out
 }
 
-func validateChatModels(provided map[string]any, names []string, probe *Config) (map[string]map[string]string, error) {
+func validateChatModels(provided map[string]any, names []string) (map[string]map[string]string, error) {
 	allowedAgents := map[string]struct{}{}
 	for _, name := range names {
 		allowedAgents[name] = struct{}{}
@@ -49,7 +50,7 @@ func validateChatModels(provided map[string]any, names []string, probe *Config) 
 		if !ok {
 			return nil, configErrorf("config.models_must_be_a_json_object_3", "chat", agent)
 		}
-		allowedFields := chatAllowedFields(probe, agent)
+		allowedFields := chatAllowedFields(agent)
 		fields := map[string]string{}
 		for field, value := range entry {
 			if _, known := allowedFields[field]; !known {
@@ -80,7 +81,7 @@ func validateChatModels(provided map[string]any, names []string, probe *Config) 
 func fillChatAgentFromKanban(cfg *Config, agent string) {
 	// An agent this version does not know has no Chat entry to fill; creating one
 	// would shadow the entry a newer version wrote for it.
-	if cfg == nil || agent == "" || !HasAgent(cfg, agent) {
+	if cfg == nil || agent == "" || !HasAgent(agent) {
 		return
 	}
 	if cfg.Models.Chat == nil {
@@ -92,17 +93,17 @@ func fillChatAgentFromKanban(cfg *Config, agent string) {
 		cfg.Models.Chat[agent] = entry
 	}
 	if _, ok := entry["model"]; !ok {
-		entry["model"] = KanbanModelFor(cfg.Models.Kanban[agent], "large")
+		entry["model"] = KanbanModelFor(cfg.Models.Kanban[agent], "hard")
 	}
-	if AgentSupportsEffort(cfg, agent) {
+	if AgentSupportsEffort(agent) {
 		if _, ok := entry["effort"]; !ok {
-			entry["effort"] = cfg.Models.Kanban[agent]["large_effort"]
+			entry["effort"] = KanbanEffortFor(cfg.Models.Kanban[agent], "hard")
 		}
 	}
 }
 
 // EnsureChatEntry fills missing Chat model/effort keys for agent from that
-// agent's effective kanban large values, so Options can show a concrete field.
+// agent's effective kanban hard values, so Options can show a concrete field.
 func EnsureChatEntry(cfg *Config, agent string) {
 	fillChatAgentFromKanban(cfg, agent)
 }
@@ -112,7 +113,7 @@ func applyChatFallbacks(cfg *Config, raw map[string]any) {
 		return
 	}
 	if cfg.ChatAgent == "" {
-		cfg.ChatAgent = cfg.KanbanAgents["large"]
+		cfg.ChatAgent = cfg.KanbanAgents["hard"]
 	}
 	if cfg.Models.Chat == nil {
 		cfg.Models.Chat = map[string]map[string]string{}
@@ -120,7 +121,7 @@ func applyChatFallbacks(cfg *Config, raw map[string]any) {
 	modelsRaw, _ := asObject(raw["models"])
 	_, hasChat := modelsRaw["chat"]
 	if !hasChat {
-		for _, agent := range AgentNames(cfg) {
+		for _, agent := range AgentNames() {
 			fillChatAgentFromKanban(cfg, agent)
 		}
 		return
@@ -128,13 +129,13 @@ func applyChatFallbacks(cfg *Config, raw map[string]any) {
 	fillChatAgentFromKanban(cfg, cfg.ChatAgent)
 }
 
-func derivedChatObject(cfgProbe *Config, kanban map[string]any) map[string]any {
+func derivedChatObject(kanban map[string]any) map[string]any {
 	out := map[string]any{}
 	for agent, entryRaw := range kanban {
 		entry, _ := asObject(entryRaw)
-		fields := map[string]any{"model": KanbanModelFor(stringMapFromRaw(entry), "large")}
-		if AgentSupportsEffort(cfgProbe, agent) {
-			fields["effort"] = entry["large_effort"]
+		fields := map[string]any{"model": KanbanModelFor(stringMapFromRaw(entry), "hard")}
+		if AgentSupportsEffort(agent) {
+			fields["effort"] = entry["hard_effort"]
 			if fields["effort"] == nil {
 				fields["effort"] = ""
 			}
@@ -163,7 +164,7 @@ func providedHasChatModels(provided map[string]any) bool {
 }
 
 // fillMissingChatRaw replaces default Chat values with this document's kanban
-// large settings when the source omitted chat_agent or models.chat.
+// hard settings when the source omitted chat_agent or models.chat.
 func fillMissingChatRaw(root, provided map[string]any) {
 	if root == nil {
 		return
@@ -171,8 +172,9 @@ func fillMissingChatRaw(root, provided map[string]any) {
 	if provided == nil {
 		provided = map[string]any{}
 	}
+	source := withoutLegacyExecutionTierKeys(root)
 	if _, exists := provided["chat_agent"]; !exists {
-		root["chat_agent"] = chatAgentFromRaw(root)
+		root["chat_agent"] = chatAgentFromRaw(source)
 	}
 	if providedHasChatModels(provided) {
 		return
@@ -181,18 +183,14 @@ func fillMissingChatRaw(root, provided map[string]any) {
 	if !ok {
 		return
 	}
-	kanban, _ := asObject(modelsRoot["kanban"])
-	probe := &Config{}
-	if agents, unusable, err := agentEntries(root["agents"]); err == nil {
-		probe.Agents = agents
-		probe.UnusableAgents = unusableReasons(unusable)
-	}
-	modelsRoot["chat"] = derivedChatObject(probe, kanban)
+	sourceModels, _ := asObject(source["models"])
+	kanban, _ := asObject(sourceModels["kanban"])
+	modelsRoot["chat"] = derivedChatObject(kanban)
 }
 
 func chatAgentFromRaw(root map[string]any) string {
 	if agents, ok := asObject(root["kanban_agents"]); ok {
-		if text, ok := agents["large"].(string); ok && text != "" {
+		if text, ok := agents["hard"].(string); ok && text != "" {
 			return text
 		}
 	}
@@ -203,7 +201,7 @@ func chatAgentFromRaw(root map[string]any) string {
 }
 
 // ChatAgentFor returns the execution agent a chat session uses. A missing
-// chat_agent falls back to the effective large execution agent.
+// chat_agent falls back to the effective hard execution agent.
 func ChatAgentFor(cfg *Config) string {
 	if cfg == nil {
 		return ""
@@ -211,11 +209,11 @@ func ChatAgentFor(cfg *Config) string {
 	if cfg.ChatAgent != "" {
 		return cfg.ChatAgent
 	}
-	return cfg.KanbanAgents["large"]
+	return cfg.KanbanAgents["hard"]
 }
 
 // ResolveChat returns the effective chat agent, model, and effort. Missing
-// chat fields fall back to the agent's effective kanban large values.
+// chat fields fall back to the agent's effective kanban hard values.
 func ResolveChat(cfg *Config) (agent, model, effort string) {
 	if cfg == nil {
 		return "", "", ""
@@ -225,13 +223,13 @@ func ResolveChat(cfg *Config) (agent, model, effort string) {
 	if _, ok := entry["model"]; ok {
 		model = entry["model"]
 	} else {
-		model = KanbanModelFor(cfg.Models.Kanban[agent], "large")
+		model = KanbanModelFor(cfg.Models.Kanban[agent], "hard")
 	}
-	if AgentSupportsEffort(cfg, agent) {
+	if AgentSupportsEffort(agent) {
 		if _, ok := entry["effort"]; ok {
 			effort = entry["effort"]
 		} else {
-			effort = cfg.Models.Kanban[agent]["large_effort"]
+			effort = KanbanEffortFor(cfg.Models.Kanban[agent], "hard")
 		}
 	}
 	return agent, model, effort
@@ -252,7 +250,7 @@ func FormatChatModelSummary(cfg *Config, agent string, entry map[string]string) 
 	if model == "" {
 		model = Text("config.cli_default")
 	}
-	if !AgentSupportsEffort(cfg, agent) {
+	if !AgentSupportsEffort(agent) {
 		return model
 	}
 	effort := ""

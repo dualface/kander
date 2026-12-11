@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// The embedded pi definition declares the JSONL session-header format so a
-// path-kind reported identity resolves to the session id inside the file.
 func TestEmbeddedPiDeclaresSessionFile(t *testing.T) {
 	agent, ok := embeddedByName("pi")
 	if !ok {
@@ -22,8 +20,6 @@ func TestEmbeddedPiDeclaresSessionFile(t *testing.T) {
 	}
 }
 
-// session.file validates the declared format, the id field, the paired type
-// discriminator and the byte bound.
 func TestSessionFileValidation(t *testing.T) {
 	for name, tc := range map[string]struct {
 		file any
@@ -41,20 +37,14 @@ func TestSessionFileValidation(t *testing.T) {
 		"no file is valid": {file: nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cfg := DefaultConfig()
+			doc := minimalExternalAgentDoc("custom")
 			session := map[string]any{"mode": "generated"}
 			if tc.file != nil {
 				session["file"] = tc.file
 			}
-			cfg.Agents = map[string]AgentDefinition{"custom": {
-				Args: &AgentArgs{Start: []string{}, Resume: []string{}},
-			}}
-			data, _ := json.Marshal(cfg)
-			var root map[string]any
-			json.Unmarshal(data, &root)
-			root["agents"].(map[string]any)["custom"].(map[string]any)["session"] = session
-			data, _ = json.Marshal(root)
-			_, err := ValidateJSON(data)
+			doc["session"] = session
+			data, _ := json.Marshal(doc)
+			_, err := parseAgentDefinitionFile("custom.json", "custom", data)
 			if (err != nil) != tc.bad {
 				t.Fatalf("err=%v bad=%v", err, tc.bad)
 			}
@@ -65,11 +55,9 @@ func TestSessionFileValidation(t *testing.T) {
 	}
 }
 
-// cloneSession deep-copies the file declaration so overlays cannot alias the
-// embedded or another definition's object.
 func TestSessionFileClonesIndependently(t *testing.T) {
-	src := &AgentSessionDefinition{Mode: "generated", File: &SessionFile{Format: "jsonl_header", IDField: "id"}}
-	out := cloneSession(src)
+	src := AgentSessionDefinition{Mode: "generated", File: &SessionFile{Format: "jsonl_header", IDField: "id"}}
+	out := cloneSessionValue(src)
 	if out.File == src.File {
 		t.Fatal("file declaration must be cloned")
 	}

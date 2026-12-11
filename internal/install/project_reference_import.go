@@ -41,9 +41,9 @@ func importLines(text string) []string {
 // stays inside the main worktree, and names the imported file, through symlinks when that file
 // exists. A claude-import file that is the same file as the other one (a CLAUDE.md symlink to
 // AGENTS.md) imports nothing: the shared file is written once, as before.
-func projectRulesImport(project ProjectRules) (rulesImport, bool) {
+func projectRulesImport(project ProjectRules, cfg *config.Config) (rulesImport, bool) {
 	var found rulesImport
-	for _, agent := range ProjectReferenceAgents() {
+	for _, agent := range ProjectReferenceAgents(cfg) {
 		target := ProjectRulesTarget(agent, project.Root)
 		if target == "" {
 			continue

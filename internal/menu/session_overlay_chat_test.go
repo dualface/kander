@@ -98,16 +98,16 @@ func TestGlobalChatAgentSwitchWithoutAnEntryUsesTheBuiltinDefault(t *testing.T) 
 	cfg.Models.Chat = map[string]map[string]string{
 		"codex": {"model": "codex-chat", "effort": "high"},
 	}
-	cfg.Models.Kanban["claude"]["large_model"] = "custom-claude-large"
-	cfg.Models.Kanban["claude"]["large_effort"] = "high"
+	cfg.Models.Kanban["claude"]["hard_model"] = "custom-claude-hard"
+	cfg.Models.Kanban["claude"]["hard_effort"] = "high"
 	session, err := NewSessionForTest(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Without a switch, Chat on claude would run the large execution values.
+	// Without a switch, Chat on claude would run the hard execution values.
 	unswitched := config.Clone(session.Config)
 	unswitched.ChatAgent = "claude"
-	if got := config.ChatSettingsFor(unswitched); got.Model != "custom-claude-large" || got.Effort != "high" {
+	if got := config.ChatSettingsFor(unswitched); got.Model != "custom-claude-hard" || got.Effort != "high" {
 		t.Fatalf("unswitched chat settings=%+v", got)
 	}
 	session.SetChatAgent("claude")

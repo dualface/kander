@@ -9,19 +9,19 @@ import (
 
 func TestRegisteredSessionHooksDocumented(t *testing.T) {
 	root := repoRootForHooks(t)
-	doc, err := os.ReadFile(filepath.Join(root, "docs", "custom-agents.md"))
+	doc, err := os.ReadFile(filepath.Join(root, "docs", "agent-definitions.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	body := string(doc)
 	_, catalog, found := strings.Cut(body, "## Hook Catalog\n")
 	if !found {
-		t.Fatal("docs/custom-agents.md is missing the hook catalog heading")
+		t.Fatal("docs/agent-definitions.md is missing the hook catalog heading")
 	}
 	catalog, _, _ = strings.Cut(catalog, "\n## ")
 	for _, hook := range RegisteredSessionHooks() {
 		if !strings.Contains(catalog, "| `"+hook.Name+"` |") {
-			t.Fatalf("docs/custom-agents.md does not list hook %q", hook.Name)
+			t.Fatalf("docs/agent-definitions.md does not list hook %q", hook.Name)
 		}
 	}
 }

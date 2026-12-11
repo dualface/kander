@@ -76,11 +76,11 @@ func TestNoteModelOverridePinsExecutionAgent(t *testing.T) {
 	if err := session.SetTarget(config.TargetOverlay); err != nil {
 		t.Fatal(err)
 	}
-	fields := session.ExecutionModelFieldsFor("large")
+	fields := session.ExecutionModelFieldsFor("hard")
 	if len(fields) == 0 {
 		t.Fatal("expected model fields")
 	}
-	if session.FieldOverridden("kanban_agents", "large") {
+	if session.FieldOverridden("kanban_agents", "hard") {
 		t.Fatal("agent already overridden")
 	}
 	agent := fields[0].Agent
@@ -88,11 +88,11 @@ func TestNoteModelOverridePinsExecutionAgent(t *testing.T) {
 	if !session.FieldOverridden("models", "kanban", agent, fields[0].FieldName()) {
 		t.Fatal("model override missing")
 	}
-	if !session.FieldOverridden("kanban_agents", "large") {
+	if !session.FieldOverridden("kanban_agents", "hard") {
 		t.Fatal("editing a model should pin the Agent into the project overlay")
 	}
-	if session.Config.KanbanAgents["large"] != agent {
-		t.Fatalf("agent=%s want %s", session.Config.KanbanAgents["large"], agent)
+	if session.Config.KanbanAgents["hard"] != agent {
+		t.Fatalf("agent=%s want %s", session.Config.KanbanAgents["hard"], agent)
 	}
 }
 
@@ -101,16 +101,16 @@ func TestSetExecutionAgentMaterializesScaleModels(t *testing.T) {
 	if err := session.SetTarget(config.TargetOverlay); err != nil {
 		t.Fatal(err)
 	}
-	current := session.Config.KanbanAgents["large"]
+	current := session.Config.KanbanAgents["hard"]
 	next := "claude"
 	if current == next {
 		next = "codex"
 	}
-	session.SetExecutionAgent("large", next)
-	if !session.FieldOverridden("kanban_agents", "large") {
+	session.SetExecutionAgent("hard", next)
+	if !session.FieldOverridden("kanban_agents", "hard") {
 		t.Fatal("agent was not written to the overlay")
 	}
-	fields := session.ExecutionModelFieldsFor("large")
+	fields := session.ExecutionModelFieldsFor("hard")
 	if len(fields) == 0 {
 		t.Fatal("expected model fields")
 	}
@@ -119,7 +119,7 @@ func TestSetExecutionAgentMaterializesScaleModels(t *testing.T) {
 		if !session.FieldOverridden(path...) {
 			t.Fatalf("expected materialized override for %v", path)
 		}
-		if got := field.Value(); got == "" && field.FieldName() != "large_model" && field.FieldName() != "small_model" {
+		if got := field.Value(); got == "" && field.FieldName() != "hard_model" && field.FieldName() != "standard_model" {
 			t.Fatalf("empty effort after materialize: %s", field.FieldName())
 		}
 	}
@@ -130,19 +130,19 @@ func TestRestoreExecutionAgentClearsScaleModels(t *testing.T) {
 	if err := session.SetTarget(config.TargetOverlay); err != nil {
 		t.Fatal(err)
 	}
-	current := session.Config.KanbanAgents["large"]
+	current := session.Config.KanbanAgents["hard"]
 	next := "claude"
 	if current == next {
 		next = "codex"
 	}
-	session.SetExecutionAgent("large", next)
-	fields := session.ExecutionModelFieldsFor("large")
+	session.SetExecutionAgent("hard", next)
+	fields := session.ExecutionModelFieldsFor("hard")
 	agent := fields[0].Agent
 	session.NoteModelOverride(fields[0], "project-model")
-	if err := session.RestoreInherit("kanban_agents", "large"); err != nil {
+	if err := session.RestoreInherit("kanban_agents", "hard"); err != nil {
 		t.Fatal(err)
 	}
-	if session.FieldOverridden("kanban_agents", "large") {
+	if session.FieldOverridden("kanban_agents", "hard") {
 		t.Fatal("agent override remained")
 	}
 	for _, field := range fields {
@@ -151,8 +151,8 @@ func TestRestoreExecutionAgentClearsScaleModels(t *testing.T) {
 			t.Fatalf("model override remained for %v", path)
 		}
 	}
-	if session.Config.KanbanAgents["large"] != current {
-		t.Fatalf("effective agent=%s want %s", session.Config.KanbanAgents["large"], current)
+	if session.Config.KanbanAgents["hard"] != current {
+		t.Fatalf("effective agent=%s want %s", session.Config.KanbanAgents["hard"], current)
 	}
 }
 
@@ -463,15 +463,12 @@ func TestGlobalAgentPathOverrideDoesNotTouchOverlay(t *testing.T) {
 
 func TestSaveScopePreservesCustomAgents(t *testing.T) {
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	codexDir := filepath.Join(t.TempDir(), "codex-home")
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
 	cfg.Launcher = "herdr"
-	cfg.Agents = map[string]config.AgentDefinition{
-		"codex": {Path: exe, ProcessName: "node"},
+	cfg.Agents = map[string]config.AgentHostSettings{
+		"codex": {ConfigDir: codexDir},
 	}
 	if _, err := config.Save(cfg); err != nil {
 		t.Fatal(err)
@@ -485,8 +482,8 @@ func TestSaveScopePreservesCustomAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	session.SetLauncher("tmux")
-	session.Config.Agents = map[string]config.AgentDefinition{
-		"codex": {Path: "should-not-persist"},
+	session.Config.Agents = map[string]config.AgentHostSettings{
+		"codex": {ConfigDir: "/should-not-persist"},
 	}
 	if _, err := session.Save(); err != nil {
 		t.Fatal(err)
@@ -498,7 +495,7 @@ func TestSaveScopePreservesCustomAgents(t *testing.T) {
 	if got.Launcher != "tmux" {
 		t.Fatalf("launcher=%s", got.Launcher)
 	}
-	if got.Agents["codex"].Path != exe || got.Agents["codex"].ProcessName != "node" {
+	if got.Agents["codex"].ConfigDir != codexDir {
 		t.Fatalf("agents clobbered: %+v", got.Agents)
 	}
 }

@@ -9,12 +9,17 @@ import (
 
 func TestBuildChartPerScale(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.KanbanAgents["large"], cfg.KanbanAgents["small"] = "claude", "codex"
+	cfg.KanbanAgents["frontier"], cfg.KanbanAgents["hard"] = "claude", "claude"
+	cfg.KanbanAgents["standard"], cfg.KanbanAgents["routine"] = "codex", "codex"
 	cfg.Models.Kanban["claude"] = map[string]string{
-		"large_model": "large-model", "large_effort": "high", "model": "legacy-large",
+		"frontier_model": "frontier-model", "frontier_effort": "max",
+		"hard_model": "hard-model", "hard_effort": "high",
+		"model": "legacy-large",
 	}
 	cfg.Models.Kanban["codex"] = map[string]string{
-		"small_model": "small-model", "small_effort": "medium", "model": "legacy-small",
+		"standard_model": "standard-model", "standard_effort": "medium",
+		"routine_model": "routine-model", "routine_effort": "low",
+		"model": "legacy-small",
 	}
 	cfg.Reviewers["large"]["PMQA"], cfg.Reviewers["large"]["Security"] = "claude", "codex"
 	cfg.Reviewers["small"]["PMQA"], cfg.Reviewers["small"]["Security"] = "claude", "codex"
@@ -31,8 +36,14 @@ func TestBuildChartPerScale(t *testing.T) {
 	if large.Scale != "large" {
 		t.Fatalf("%+v", large)
 	}
-	if large.Execution != (Node{Model: "large-model", Effort: "high"}) {
-		t.Fatalf("large execution=%+v", large.Execution)
+	wantLarge := []Node{
+		{Tier: "frontier", Model: "frontier-model", Effort: "max"},
+		{Tier: "hard", Model: "hard-model", Effort: "high"},
+		{Tier: "standard", Model: "standard-model", Effort: "medium"},
+		{Tier: "routine", Model: "routine-model", Effort: "low"},
+	}
+	if !reflect.DeepEqual(large.Executions, wantLarge) {
+		t.Fatalf("large executions=%+v want %+v", large.Executions, wantLarge)
 	}
 	if len(large.Stages) != 2 || large.Stages[0].Name != StagePrimary || len(large.Stages[0].Nodes) != 1 ||
 		large.Stages[1].Name != StageSecurity || len(large.Stages[1].Nodes) != 0 {
@@ -43,8 +54,12 @@ func TestBuildChartPerScale(t *testing.T) {
 	}
 
 	small := BuildChart(cfg, "small")
-	if small.Execution != (Node{Model: "small-model", Effort: "medium"}) {
-		t.Fatalf("small execution=%+v", small.Execution)
+	wantSmall := []Node{
+		{Tier: "standard", Model: "standard-model", Effort: "medium"},
+		{Tier: "routine", Model: "routine-model", Effort: "low"},
+	}
+	if !reflect.DeepEqual(small.Executions, wantSmall) {
+		t.Fatalf("small executions=%+v want %+v", small.Executions, wantSmall)
 	}
 	if small.Stages[0].Nodes[0].Model != "pm-model" {
 		t.Fatalf("small PMQA falls back to shared model: %+v", small.Stages[0].Nodes[0])
@@ -101,8 +116,13 @@ func TestEmptyModelsRetainCLIDefaultSemantics(t *testing.T) {
 	cfg.ReviewStages["large"]["PMQA"] = "required"
 	cfg.ReviewStages["large"]["Security"] = "skip"
 	got := BuildChart(cfg, "large")
-	if got.Execution.Model != "" || got.Execution.Effort != "" {
-		t.Fatalf("execution=%+v", got.Execution)
+	if len(got.Executions) != 4 {
+		t.Fatalf("executions=%+v", got.Executions)
+	}
+	for _, exec := range got.Executions {
+		if exec.Model != "" || exec.Effort != "" {
+			t.Fatalf("execution=%+v", exec)
+		}
 	}
 	if len(got.Stages) != 2 || len(got.Stages[0].Nodes) != 1 || got.Stages[0].Nodes[0].Model != "" {
 		t.Fatalf("review=%+v", got.Stages)

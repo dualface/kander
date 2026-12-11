@@ -206,6 +206,7 @@ func writeTestRollout(t *testing.T, id, cwd, prompt string, created time.Time) s
 // the count of discovery scans.
 func fakeCodexRollouts(t *testing.T) *int {
 	t.Helper()
+	t.Setenv("KANBAN_TMUX_SKIP_CODEX_ROLLOUT", "1")
 	const mode = "hook:codex-rollout"
 	wrapped, ok := sessionProviders[mode].(sessionDiscoverer)
 	if !ok {

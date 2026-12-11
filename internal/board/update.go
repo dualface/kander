@@ -146,6 +146,11 @@ var frozenSections = []string{SectionGoal, SectionUserDecisions, SectionExpected
 
 func frozenContract(text string) map[string]string {
 	fields := map[string]string{"TASK_GROUP": TaskGroupFrom(text), "SIZE": MetadataFrom(text, "SIZE")}
+	if a, err := AssessmentOf("large", text); err == nil && a.Present {
+		fields[FieldDifficulty] = a.Difficulty
+		fields[FieldRisk] = a.Risk
+		fields[FieldScale] = a.Scale
+	}
 	// Like the pin fields, the target joins the frozen record only when set, so
 	// cards without it keep the exact shape of their contract decisions.
 	if target := MetadataFrom(text, FieldIntegrationTarget); target != "" {
@@ -180,7 +185,7 @@ func fieldLines(text, name string) []string {
 }
 func validSpecUpdate(id, old, next, state, decision string) (string, error) {
 	// Duplicate headings and metadata create ambiguous contracts across readers.
-	for _, field := range append(append([]string(nil), managedFields...), FieldTaskGroup, "SIZE", FieldType, FieldTaskBranch, FieldIntegrationTarget) {
+	for _, field := range append(append([]string(nil), managedFields...), FieldTaskGroup, "SIZE", FieldDifficulty, FieldRisk, FieldScale, FieldType, FieldTaskBranch, FieldIntegrationTarget) {
 		if len(fieldLines(next, field)) > 1 {
 			return "", withUpdateHint(kanbanError("board.transaction_invalid", field), "board.update_hint_duplicate")
 		}
@@ -214,6 +219,11 @@ func validSpecUpdate(id, old, next, state, decision string) (string, error) {
 		b, present := SectionBody(next, section)
 		if ok != present || a != b {
 			return "", withUpdateHint(kanbanError("board.transaction_managed", section), managedSectionHints[section])
+		}
+	}
+	if state != "backlog" && state != "archived" {
+		if err := checkAssessmentNotLowered(old, next); err != nil {
+			return "", err
 		}
 	}
 	before, after := frozenContract(old), frozenContract(next)
@@ -343,6 +353,13 @@ func UpdateDocument(root, id string, o UpdateOptions) error {
 			specErr = rejectCheckpointedRegroup(tx, s.Text, text)
 			if specErr == nil && len(fieldLines(s.Text, FieldSize)) > 0 && len(fieldLines(text, FieldSize)) == 0 {
 				specErr = kanbanError("board.size_invalid", id)
+			}
+			if specErr == nil {
+				if applied, err := applyAssessment(id, s.Text, text); err != nil {
+					specErr = err
+				} else {
+					text = applied
+				}
 			}
 			if specErr == nil {
 				if validated, err := validSpecUpdate(id, s.Text, text, state, o.ContractDecision); err != nil {

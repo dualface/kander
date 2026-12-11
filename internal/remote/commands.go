@@ -283,6 +283,7 @@ func runShow(task, document string, withDocument bool) error {
 func NewNewCommand() *cobra.Command {
 	var large bool
 	var language, descriptionFile string
+	var difficulty, risk, scale string
 	c := command.RequireProject(&cobra.Command{
 		Use: "new <feature|bug|chore|research> <slug> <title...>",
 		Args: func(c *cobra.Command, args []string) error {
@@ -291,6 +292,11 @@ func NewNewCommand() *cobra.Command {
 			}
 			if !slices.Contains(board.TaskTypes(), args[0]) {
 				return command.Usage("board.unknown_task_type", command.Escape(args[0]))
+			}
+			if large {
+				if derived, decided := board.DeriveSize(difficulty, scale); decided && derived != "large" {
+					return command.Usage("board.size_conflicts_assessment", "large", derived)
+				}
 			}
 			return nil
 		},
@@ -304,9 +310,27 @@ func NewNewCommand() *cobra.Command {
 				return fail(err)
 			}
 		}
-		return runNew(args[0], args[1], strings.Join(args[2:], " "), large, language, c.Flags().Changed("language"), description)
+		return runNew(args[0], args[1], strings.Join(args[2:], " "), large, difficulty, risk, scale, language, c.Flags().Changed("language"), description)
 	}
 	c.Flags().BoolVar(&large, "large", false, "")
+	command.Checked(c.Flags(), &difficulty, "difficulty", "", func(value string) error {
+		if !board.ValidDifficulty(value) {
+			return command.Usage("remote.assessment_value_invalid", "--difficulty", command.Escape(value), strings.Join(board.Difficulties, ", "))
+		}
+		return nil
+	})
+	command.Checked(c.Flags(), &risk, "risk", "", func(value string) error {
+		if !board.ValidRisk(value) {
+			return command.Usage("remote.assessment_value_invalid", "--risk", command.Escape(value), strings.Join(board.Risks, ", "))
+		}
+		return nil
+	})
+	command.Checked(c.Flags(), &scale, "scale", "", func(value string) error {
+		if !board.ValidScale(value) {
+			return command.Usage("remote.assessment_value_invalid", "--scale", command.Escape(value), strings.Join(board.Scales, ", "))
+		}
+		return nil
+	})
 	c.Flags().StringVar(&language, "language", "", "")
 	command.OnceNonEmpty(c.Flags(), &descriptionFile, "description-file", "")
 	return c
@@ -330,7 +354,7 @@ func readDescriptionFile(path string) (string, error) {
 	return string(data), nil
 }
 
-func runNew(kind, slug, title string, large bool, language string, languageGiven bool, description string) error {
+func runNew(kind, slug, title string, large bool, difficulty, risk, scale, language string, languageGiven bool, description string) error {
 	ctx, cancel := commandContext()
 	defer cancel()
 	s, cfg, err := open(ctx)
@@ -349,8 +373,13 @@ func runNew(kind, slug, title string, large bool, language string, languageGiven
 		}
 		return fail(err)
 	}
+	if (difficulty != "" || risk != "" || scale != "") && s.Client.Protocol() < api.AssessmentProtocolVersion {
+		return fail(&api.Error{Code: api.CodeProtocolIncompatible, Message: config.Text("remote.assessment_server_old")})
+	}
 	t, err := s.Project.NewTask(ctx, client.NewKey(), api.NewTask{
-		Type: kind, Slug: slug, Title: title, Language: language, Large: large, Submitter: GitSubmitter(ctx), Description: description,
+		Type: kind, Slug: slug, Title: title, Language: language, Large: large,
+		Difficulty: difficulty, Risk: risk, Scale: scale,
+		Submitter: GitSubmitter(ctx), Description: description,
 	})
 	if err != nil {
 		return fail(err)

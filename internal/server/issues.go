@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
@@ -50,9 +51,16 @@ func (s *Server) issueRoutes(mux *routeTable) {
 			return outcome{err: err}
 		}
 		defer p.unlockBoard()
+		peer, _ := strconv.Atoi(r.Header.Get(api.HeaderProtocol))
+		var assessment *board.Assessment
+		if peer >= api.AssessmentProtocolVersion {
+			assessment = &board.Assessment{Difficulty: request.Difficulty, Risk: request.Risk, Scale: request.Scale, Present: true}
+		} else if request.Difficulty != "" || request.Risk != "" || request.Scale != "" {
+			return outcome{err: apiError(api.CodeProtocolIncompatible, "assessment fields require protocol "+strconv.Itoa(api.AssessmentProtocolVersion))}
+		}
 		run := func() outcome {
 			imported, err := issue.PublishImport(p.board, record, issue.ImportOptions{
-				Type: request.Type, Language: request.Language, Large: request.Large, Submitter: submitter,
+				Type: request.Type, Language: request.Language, Large: request.Large, Submitter: submitter, Assessment: assessment,
 			}, board.TransactionExtension{
 				Groups: []string{serviceGroup}, Published: p.indexPublication, Checkpoint: p.server.publicationFault,
 			})

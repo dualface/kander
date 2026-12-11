@@ -5,35 +5,35 @@ import (
 	"strings"
 )
 
-// ModelChoice is one predefined model of a built-in agent definition. Efforts
-// lists the reasoning efforts that model accepts; empty means the agent's
-// general effort list applies.
+// ModelChoice is one predefined model of an agent definition. Efforts lists the
+// reasoning efforts that model accepts; empty means the agent's general effort
+// list applies.
 type ModelChoice struct {
 	ID      string   `json:"id"`
 	Efforts []string `json:"efforts,omitempty"`
 }
 
-// validateChoices checks model_choices and effort_choices of one built-in
-// definition. They are development data, so any defect fails the load.
-func validateChoices(fileName string, agent embeddedAgent) error {
+// validateChoices checks models.choices and models.effort_choices of one agent
+// definition.
+func validateChoices(fileName string, models *AgentModels, supportsEffort bool) error {
 	seenModels := map[string]bool{}
-	for _, choice := range agent.ModelChoices {
+	for _, choice := range models.Choices {
 		if !validChoiceText(choice.ID) || seenModels[choice.ID] {
-			return embedAgentError(fileName, "model_choices.id")
+			return embedAgentError(fileName, "models.choices.id")
 		}
 		seenModels[choice.ID] = true
-		if len(choice.Efforts) > 0 && !agent.SupportsEffort {
-			return embedAgentError(fileName, "model_choices.efforts")
+		if len(choice.Efforts) > 0 && !supportsEffort {
+			return embedAgentError(fileName, "models.choices.efforts")
 		}
 		if !validChoiceList(choice.Efforts) {
-			return embedAgentError(fileName, "model_choices.efforts")
+			return embedAgentError(fileName, "models.choices.efforts")
 		}
 	}
-	if len(agent.EffortChoices) > 0 && !agent.SupportsEffort {
-		return embedAgentError(fileName, "effort_choices")
+	if len(models.EffortChoices) > 0 && !supportsEffort {
+		return embedAgentError(fileName, "models.effort_choices")
 	}
-	if !validChoiceList(agent.EffortChoices) {
-		return embedAgentError(fileName, "effort_choices")
+	if !validChoiceList(models.EffortChoices) {
+		return embedAgentError(fileName, "models.effort_choices")
 	}
 	return nil
 }
@@ -53,34 +53,32 @@ func validChoiceList(values []string) bool {
 	return true
 }
 
-// ModelChoices returns the predefined models of the built-in definition named
-// name, in definition order. Only the built-in name counts: a custom agent gets
-// none, even when its dialect names a built-in agent, because its executable may
-// accept different models.
+// ModelChoices returns the predefined models of the active agent definition
+// named name, in definition order.
 func ModelChoices(name string) []ModelChoice {
-	emb, ok := embeddedByName(name)
-	if !ok {
+	def, ok := LookupAgent(name)
+	if !ok || def.Models == nil {
 		return nil
 	}
-	out := make([]ModelChoice, 0, len(emb.ModelChoices))
-	for _, choice := range emb.ModelChoices {
+	out := make([]ModelChoice, 0, len(def.Models.Choices))
+	for _, choice := range def.Models.Choices {
 		out = append(out, ModelChoice{ID: choice.ID, Efforts: slices.Clone(choice.Efforts)})
 	}
 	return out
 }
 
-// EffortChoices returns the predefined reasoning efforts of the built-in agent
+// EffortChoices returns the predefined reasoning efforts of the active agent
 // named name for model: the model's own list when the definition lists the
 // model with efforts, otherwise the agent's general effort list.
 func EffortChoices(name, model string) []string {
-	emb, ok := embeddedByName(name)
-	if !ok {
+	def, ok := LookupAgent(name)
+	if !ok || def.Models == nil {
 		return nil
 	}
-	for _, choice := range emb.ModelChoices {
+	for _, choice := range def.Models.Choices {
 		if choice.ID == model && len(choice.Efforts) > 0 {
 			return slices.Clone(choice.Efforts)
 		}
 	}
-	return slices.Clone(emb.EffortChoices)
+	return slices.Clone(def.Models.EffortChoices)
 }

@@ -127,10 +127,10 @@ func TestCommandIndexWordLimits(t *testing.T) {
 	// only (kander server gc: 13; kander gc: 8, plus 9 for its table row in the README; kander
 	// policy: 11, plus 8 for its table row; kander review --requirement-decision: 2; kander
 	// service: 24, plus 9 for its table row; kander start --host: 11; kander host and kander
-	// order: 11, plus 19 for their table rows; kander residual: 59, plus 10 for its table row; kander doctor --files: 1; kander init --local: 1; kander init --rebind/--yes: 2; kander request: 11 for its table row; kander host forget: 6).
+	// order: 11, plus 19 for their table rows; kander residual: 59, plus 10 for its table row; kander doctor --files: 1; kander init --local: 1; kander init --rebind/--yes: 2; kander request: 11 for its table row; kander host forget: 6; kander agent: 13, plus 9 for its table row; kander new and kander issue import --difficulty/--risk/--scale: 12).
 	readme, _ := File("snippets/commands/README.md")
-	if n := len(strings.Fields(string(readme))); n > 1017 {
-		t.Fatalf("README has %d words, limit 1017", n)
+	if n := len(strings.Fields(string(readme))); n > 1051 {
+		t.Fatalf("README has %d words, limit 1051", n)
 	}
 	kanban, _ := File("KANDER-KANBAN-RULES.md")
 	text := string(kanban)
@@ -139,8 +139,8 @@ func TestCommandIndexWordLimits(t *testing.T) {
 	if start < 0 || end < 0 {
 		t.Fatal("Command Contract section not found")
 	}
-	if n := len(strings.Fields(text[start : start+1+end])); n > 748 {
-		t.Fatalf("Command Contract has %d words, limit 748", n)
+	if n := len(strings.Fields(text[start : start+1+end])); n > 773 {
+		t.Fatalf("Command Contract has %d words, limit 773", n)
 	}
 	for _, title := range []string{"**Durable Dispatch**", "**Launchers**", "**Reading the event stream**", "**Subscription Events**", "**Card Pins**", "**Check and Liveness Classification**"} {
 		if strings.Contains(text, title) {

@@ -11,26 +11,21 @@ import (
 // with a message that names the agent and says why.
 func TestUnavailableAgentsFailOnUse(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.KanbanAgents["large"] = "newagent"
+	cfg.KanbanAgents["hard"] = "newagent"
 	cfg.ChatAgent = "newagent"
-	cfg.UnusableAgents = map[string]string{"futureagent": "session.mode \"future\" is not registered in this version"}
 
 	if _, err := requireAgentProgram("newagent", cfg); err == nil || !strings.Contains(err.Error(), "newagent") ||
-		err.Error() != config.UnavailableAgentError(cfg, "newagent").Error() {
+		err.Error() != config.UnavailableAgentError("newagent").Error() {
 		t.Fatalf("an unknown agent reference: %v", err)
 	}
-	if _, _, err := sessionDefaults(cfg, "large", "", ""); err == nil || !strings.Contains(err.Error(), "newagent") {
+	if _, _, err := sessionDefaults(cfg, "hard", "", ""); err == nil || !strings.Contains(err.Error(), "newagent") {
 		t.Fatalf("start defaults for an unknown agent: %v", err)
 	}
 	if _, _, err := chatDefaults(cfg); err == nil || !strings.Contains(err.Error(), "newagent") {
 		t.Fatalf("chat with an unknown Chat Agent: %v", err)
 	}
-	_, err := requireAgentProgram("futureagent", cfg)
-	if err == nil || !strings.Contains(err.Error(), "futureagent") || !strings.Contains(err.Error(), "future") {
-		t.Fatalf("an unusable agent must be reported with its reason: %v", err)
-	}
-	if _, _, err := sessionDefaults(cfg, "small", "futureagent", ""); err == nil || !strings.Contains(err.Error(), "futureagent") {
-		t.Fatalf("an explicit unusable agent: %v", err)
+	if _, _, err := sessionDefaults(cfg, "standard", "futureagent", ""); err == nil || !strings.Contains(err.Error(), "futureagent") {
+		t.Fatalf("an explicit unknown agent: %v", err)
 	}
 }
 
@@ -38,12 +33,12 @@ func TestUnavailableAgentsFailOnUse(t *testing.T) {
 // usable Chat Agent, and the other way round. Start-side preflights refuse first.
 func TestChatAndStartPreflightJudgeTheirOwnAgent(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.KanbanAgents["large"] = "newagent"
+	cfg.KanbanAgents["hard"] = "newagent"
 	cfg.ChatAgent = "codex"
 	if _, _, err := chatDefaults(cfg); err != nil && strings.Contains(err.Error(), "newagent") {
-		t.Fatalf("an unknown large-scale agent blocked the Chat Agent: %v", err)
+		t.Fatalf("an unknown hard-tier agent blocked the Chat Agent: %v", err)
 	}
-	cfg.KanbanAgents["large"] = "codex"
+	cfg.KanbanAgents["hard"] = "codex"
 	cfg.ChatAgent = "newagent"
 	if _, _, err := chatDefaults(cfg); err == nil || !strings.Contains(err.Error(), "newagent") {
 		t.Fatalf("an unknown Chat Agent must be refused: %v", err)

@@ -142,6 +142,7 @@ func TestClientInitBindsIndependentDirectoriesAndPreservesScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := strings.ReplaceAll(task.Text, board.Placeholder, "filled")
+	text = strings.Replace(text, "- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
 	if _, err := connection.Project(info.ID).PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil); err != nil {
 		t.Fatal(err)

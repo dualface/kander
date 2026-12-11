@@ -1,0 +1,23 @@
+{
+  "agent.definition_invalid": "Agent 定義が拒否されました: {{.V0}}",
+  "agent.definition_loaded": "Agent 定義 {{.V0}}（{{.V1}}）",
+  "agent.definition_loaded_override": "Agent 定義 {{.V0}}（{{.V1}}、組み込み {{.V2}} を上書き）",
+  "agent.definition_overridden": "Agent 定義 {{.V0}} は優先度の高い {{.V1}} によって上書きされました",
+  "agent.list_entry": "{{.V0}} [{{.V1}}] {{.V2}}: {{.V3}}",
+  "agent.unknown": "読み込まれた Agent 定義が見つかりません: {{.V0}}",
+  "agent.unknown_builtin": "組み込み Agent 定義が見つかりません: {{.V0}}",
+  "agent.override_invalid": "グローバル Agent 定義 {{.V0}} は無効です（{{.V1}}）: {{.V2}}",
+  "agent.check_step": "{{.V0}} {{.V1}} {{.V2}}",
+  "agent.check_definition_ok": "schema v2 有効（{{.V0}}: {{.V1}}）",
+  "agent.check_exec_missing": "{{.V0}} 実行ファイルが見つかりません: {{.V1}}",
+  "agent.check_exec_ok": "{{.V0}}",
+  "agent.check_templates_ok": "{{.V0}}",
+  "agent.check_discovery_skip": "session.mode={{.V0}} のため検出プローブは対象外です",
+  "agent.check_discovery_ok": "snapshot 成功（{{.V0}} 件のセッション）",
+  "agent.check_discovery_overflow": "検出コマンドの出力がバイト上限を超えました",
+  "agent.check_discovery_failed": "検出コマンドが失敗しました: {{.V0}}",
+  "agent.check_preview_line": "  {{.V0}}: {{.V1}}",
+  "agent.helper_binary_missing": "設定済み Agent {{.V0}} に必要な {{.V1}} ヘルパー {{.V2}} が見つかりません",
+  "agent.helper_binary_invalid": "設定済み Agent {{.V0}} の {{.V1}} ヘルパー {{.V2}} が無効です: {{.V3}}",
+  "agent.helper_binary_ok": "{{.V0}}（{{.V1}} ヘルパー）  {{.V2}}"
+}

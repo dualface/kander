@@ -1,0 +1,14 @@
+{
+  "board.assessment_invalid": "Invalid or incomplete assessment fields ({{.V0}}); allowed values: {{.V1}}",
+  "board.assessment_lowered": "Cannot lower frozen assessment field {{.V0}} from {{.V1}} to {{.V2}}",
+  "board.assessment_removed": "Cannot remove existing assessment field {{.V0}}",
+  "board.assessment_required": "Before moving to todo, set all assessment fields: {{.V0}}",
+  "board.size_conflicts_assessment": "Requested SIZE {{.V0}} conflicts with derived SIZE {{.V1}} from DIFFICULTY and SCALE",
+  "board.size_not_derived": "SIZE {{.V0}} does not match derived SIZE {{.V1}} from DIFFICULTY and SCALE",
+  "board.todo_hint_size_derived": "Next step: republish spec.md with kander update so Kander writes the derived SIZE.",
+  "board.update_hint_assessment_invalid": "Next step: keep either all three lines (DIFFICULTY, RISK, SCALE) once each with valid values or none of them.",
+  "board.update_hint_assessment_lowered": "Next step: frozen assessment fields can only be raised; keep the previous value or choose a higher level.",
+  "board.update_hint_size_derived": "Next step: SIZE is derived from DIFFICULTY and SCALE; keep the SIZE line printed by kander show, or change DIFFICULTY or SCALE.",
+  "remote.assessment_server_old": "The server speaks an older protocol and does not support --difficulty, --risk, or --scale; upgrade the server first or omit those options",
+  "remote.assessment_value_invalid": "Invalid value {{.V1}} for {{.V0}}; allowed values: {{.V2}}"
+}

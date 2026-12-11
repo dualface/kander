@@ -37,20 +37,14 @@ func setupPaneAdoption(t *testing.T, launcher, sessionValue string, worktree boo
 	if launcher == "" {
 		launcher = registerAdoptionProgramBackend(t)
 	}
-	cfg, service, task, _, fakeRoot := remoteLifecycleFixture(t, "repair-pane")
+	_, service, task, _, fakeRoot := remoteLifecycleFixture(t, "repair-pane")
 	agent, _, _ := strings.Cut(sessionValue, " ")
 	t.Setenv("KANBAN_TMUX_CURRENT_COMMAND", agent)
 	if agent == "opencode" {
-		cfg.Agents = map[string]config.AgentDefinition{
-			agent: {
-				Session:       &config.AgentSessionDefinition{Mode: "none"},
-				ProgramStatus: &config.ProgramStatus{Reports: true, App: agent},
-			},
-		}
-		// cfg carries the fixture's project policy; the scope file changes through Update.
-		if _, err := config.Update(func(scope *config.Config) error { scope.Agents = cfg.Agents; return nil }); err != nil {
-			t.Fatal(err)
-		}
+		def := config.AgentFor(agent)
+		def.Session = config.AgentSessionDefinition{Mode: "none"}
+		def.ProgramStatus = &config.ProgramStatus{Reports: true, App: agent}
+		installGlobalAgentDef(t, agent, def)
 	}
 	window := launcher + ":$42:@9:%9"
 	grant, err := service.Project.Claim(t.Context(), client.NewKey(), task.TaskID, api.ClaimRequest{BranchMode: "main-develop", PolicyRevision: service.PolicyRevision(),

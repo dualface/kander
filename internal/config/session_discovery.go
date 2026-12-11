@@ -1,22 +1,38 @@
 package config
 
 import (
+	"encoding/json"
+	"errors"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
 
+// ErrSessionListInvalid means a session.discovery command produced malformed
+// output, missed its declared id_field, or emitted an invalid session id.
+var ErrSessionListInvalid = errors.New("session list output is invalid")
+
+var sessionReferenceRe = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+
+// ValidSessionReference reports whether id is a valid session reference.
+func ValidSessionReference(id string) bool {
+	return sessionReferenceRe.MatchString(id)
+}
+
 // SessionDiscovery declares how an agent CLI enumerates its own sessions, so a
-// launch can identify the session it created without a Go hook. The enumerate
-// command is the agent program plus Args, spawned directly with no shell.
+// launch can identify the session it created without a Go hook. Command is the
+// full argv array (Command[0] may be "{path}" to refer to the agent program),
+// spawned directly with no shell.
 type SessionDiscovery struct {
-	Args       []string         `json:"args"`
+	Command    []string         `json:"command"`
 	Format     string           `json:"format"`
 	IDField    string           `json:"id_field,omitempty"`
 	Match      []DiscoveryMatch `json:"match,omitempty"`
-	TimeoutMS  int              `json:"timeout_ms,omitempty"`
-	IntervalMS int              `json:"interval_ms,omitempty"`
-	MaxBytes   int64            `json:"max_bytes,omitempty"`
+	TimeoutMS  int              `json:"timeout_ms,omitzero"`
+	IntervalMS int              `json:"interval_ms,omitzero"`
+	MaxBytes   int64            `json:"max_bytes,omitzero"`
 }
 
 // DiscoveryMatch filters enumerated records: Field must be a string equal to
@@ -71,9 +87,22 @@ func validDiscoveryPlaceholder(arg string) bool {
 	return !strings.ContainsAny(rest, "{}")
 }
 
+func invalidDiscoveryArgPlaceholder(arg string) bool {
+	rest := strings.NewReplacer(
+		"{cwd}", "",
+		"{task_id}", "",
+		"{agent}", "",
+		"{phase}", "",
+		"{launch_start}", "",
+		"{prompt_file}", "",
+		"{def_dir}", "",
+	).Replace(arg)
+	return strings.ContainsAny(rest, "{}")
+}
+
 // validateSessionDiscovery checks the session mode/discovery combination of one
-// agent definition, shared by embedded files and user overlays.
-func validateSessionDiscovery(name string, s *AgentSessionDefinition) error {
+// agent definition.
+func validateSessionDiscovery(name, defDir string, s *AgentSessionDefinition) error {
 	if s == nil {
 		return nil
 	}
@@ -84,16 +113,17 @@ func validateSessionDiscovery(name string, s *AgentSessionDefinition) error {
 		return nil
 	}
 	d := s.Discovery
-	if d == nil {
+	if d == nil || len(d.Command) == 0 {
 		return agentDefinitionError(name, Text("config.agent_discovery"))
 	}
-	if len(d.Args) == 0 {
+	if !validateAgentProgramForDef(d.Command[0], defDir, true) {
 		return agentDefinitionError(name, Text("config.agent_discovery"))
 	}
-	// Args are argv elements for the enumerate command; no placeholder is
-	// expanded there, so braces are rejected outright.
-	for _, arg := range d.Args {
-		if !validAgentText(arg) || strings.ContainsAny(arg, "{}") {
+	for _, arg := range d.Command[1:] {
+		if !validAgentText(arg) || invalidDiscoveryArgPlaceholder(arg) {
+			return agentDefinitionError(name, Text("config.agent_discovery"))
+		}
+		if defDir == "" && strings.Contains(arg, defDirPlaceholder) {
 			return agentDefinitionError(name, Text("config.agent_discovery"))
 		}
 	}
@@ -126,8 +156,7 @@ func validateSessionDiscovery(name string, s *AgentSessionDefinition) error {
 	return nil
 }
 
-// validateSessionFile checks an optional session.file declaration, shared by
-// embedded files and user overlays.
+// validateSessionFile checks an optional session.file declaration.
 func validateSessionFile(name string, s *AgentSessionDefinition) error {
 	if s == nil || s.File == nil {
 		return nil
@@ -156,7 +185,111 @@ func cloneDiscovery(src *SessionDiscovery) *SessionDiscovery {
 		return nil
 	}
 	out := *src
-	out.Args = append([]string(nil), src.Args...)
-	out.Match = append([]DiscoveryMatch(nil), src.Match...)
+	out.Command = slices.Clone(src.Command)
+	out.Match = slices.Clone(src.Match)
 	return &out
+}
+
+// canonicalSessionDir normalizes a directory for the {cwd} match on untrusted
+// CLI output: both sides are cleaned and symlink-resolved so a different
+// spelling of the same directory still binds.
+func canonicalSessionDir(p string) string {
+	abs, err := filepath.Abs(p)
+	if err == nil {
+		p = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		p = resolved
+	}
+	return filepath.Clean(p)
+}
+
+func discoveryMatchEquals(template, cwd, taskID string) string {
+	return strings.NewReplacer("{cwd}", canonicalSessionDir(cwd), "{task_id}", taskID).Replace(template)
+}
+
+func recordMatches(match []DiscoveryMatch, record map[string]any, cwd, taskID string) bool {
+	for _, m := range match {
+		value, ok := record[m.Field].(string)
+		if !ok {
+			return false
+		}
+		want := m.Equals
+		if strings.Contains(want, "{cwd}") {
+			if canonicalSessionDir(value) != discoveryMatchEquals(want, cwd, taskID) {
+				return false
+			}
+			continue
+		}
+		if value != discoveryMatchEquals(want, cwd, taskID) {
+			return false
+		}
+	}
+	return true
+}
+
+// ParseSessionList decodes one session.discovery output into validated session
+// ids. Malformed output, a missing id field, and an invalid id all fail closed
+// with ErrSessionListInvalid.
+func ParseSessionList(disc *SessionDiscovery, stdout, cwd, taskID string) ([]string, error) {
+	if disc == nil {
+		return nil, ErrSessionListInvalid
+	}
+	var records []map[string]any
+	switch disc.Format {
+	case "json":
+		if err := json.Unmarshal([]byte(stdout), &records); err != nil {
+			return nil, ErrSessionListInvalid
+		}
+	case "jsonl":
+		for line := range strings.SplitSeq(stdout, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			var record map[string]any
+			if err := json.Unmarshal([]byte(line), &record); err != nil || record == nil {
+				return nil, ErrSessionListInvalid
+			}
+			records = append(records, record)
+		}
+	case "lines":
+		seen := map[string]struct{}{}
+		var sessions []string
+		for line := range strings.SplitSeq(stdout, "\n") {
+			id := strings.TrimSpace(line)
+			if id == "" {
+				continue
+			}
+			if !ValidSessionReference(id) {
+				return nil, ErrSessionListInvalid
+			}
+			if _, ok := seen[id]; !ok {
+				seen[id] = struct{}{}
+				sessions = append(sessions, id)
+			}
+		}
+		return sessions, nil
+	default:
+		return nil, ErrSessionListInvalid
+	}
+	if disc.Format == "json" && records == nil {
+		return nil, ErrSessionListInvalid
+	}
+	seen := map[string]struct{}{}
+	var sessions []string
+	for _, record := range records {
+		if !recordMatches(disc.Match, record, cwd, taskID) {
+			continue
+		}
+		id, ok := record[disc.IDField].(string)
+		if !ok || !ValidSessionReference(id) {
+			return nil, ErrSessionListInvalid
+		}
+		if _, dup := seen[id]; !dup {
+			seen[id] = struct{}{}
+			sessions = append(sessions, id)
+		}
+	}
+	return sessions, nil
 }

@@ -2,7 +2,7 @@
 
 **English** | [简体中文](multi-model-routing-cn.md)
 
-Kander can use different execution agents for `small` and `large` cards and different reviewers for `PMQA` and `Security`. This makes it possible to optimize for complementary failure modes instead of choosing one model for the whole workflow.
+Kander routes execution agents by card `DIFFICULTY` across four tiers (`routine`, `standard`, `hard`, `frontier`) and routes reviewers by `SIZE` (`small` / `large`) for `PMQA` and `Security`. This makes it possible to optimize for complementary failure modes instead of choosing one model for the whole workflow.
 
 This page describes routing principles and one concrete example profile. Model capabilities and provider names change quickly, so the example is guidance rather than a Kander default.
 
@@ -14,11 +14,11 @@ Prefer a PMQA reviewer from a different model family than the implementation mod
 
 Avoid using the author as the only final correctness judge. Kander still requires the executing agent to verify findings, but the reviewer should form its first-round judgment independently from the author's rationale.
 
-### Spend the strongest implementation model on `large`
+### Spend the strongest implementation model on `hard` and `frontier`
 
-Kander's `SIZE` already encodes risk rather than line count. `large` cards include changes such as cross-module contracts, state transitions, concurrency/retry behavior, security boundaries, and substantial design uncertainty. Route the model with the strongest repo-level implementation and verification behavior to `large` work.
+Kander separates implementation difficulty (`DIFFICULTY`: `routine` / `standard` / `hard` / `frontier`) from review scale (`SIZE`: `small` / `large`). `hard` and `frontier` cards include changes such as cross-module invariants, state transitions, concurrency/retry behavior, platform-specific behavior, and open design uncertainty. Route the model and reasoning effort with the strongest repo-level implementation and verification behavior to `hard` and `frontier` work.
 
-Use a faster model for `small` only when the card is genuinely contained. PMQA remains the quality gate.
+Use a faster model or lighter reasoning effort for `routine` and `standard` when the card follows an existing pattern. PMQA remains the quality gate.
 
 ### Use Security as a specialist pass
 
@@ -62,15 +62,24 @@ The configuration that produces this profile:
 
 ```json
 {
-  "kanban_agents": { "large": "claude", "small": "claude" },
+  "kanban_agents": {
+    "routine": "claude",
+    "standard": "claude",
+    "hard": "claude",
+    "frontier": "claude"
+  },
   "reviewers": {
     "large": { "PMQA": "cursor", "Security": "devin" },
     "small": { "PMQA": "devin", "Security": "pi" }
   },
   "models": {
     "kanban": {
-      "claude": { "large_model": "opus[1m]", "large_effort": "medium",
-                  "small_model": "opus[1m]", "small_effort": "medium" }
+      "claude": {
+        "routine_model": "opus[1m]", "routine_effort": "medium",
+        "standard_model": "opus[1m]", "standard_effort": "medium",
+        "hard_model": "opus[1m]", "hard_effort": "medium",
+        "frontier_model": "opus[1m]", "frontier_effort": "medium"
+      }
     },
     "review_roles": {
       "PMQA": {
@@ -86,7 +95,7 @@ The configuration that produces this profile:
 }
 ```
 
-This is an excerpt of `kander config --json`; only the keys relevant to routing are shown.
+This is an excerpt of `kander config --json`; only the keys relevant to routing are shown. Older configurations with two-scale `large` / `small` keys under `kanban_agents` and `models.kanban.<agent>` still load: `large` folds into `hard` and `frontier`, and `small` folds into `routine` and `standard`. An omitted `routine` key falls back to `standard`, and an omitted `frontier` key falls back to `hard`; an empty tier model falls back to the legacy shared `model` key. Every write of the configuration writes only the four-tier keys.
 
 ### What Actually Ran in October
 
@@ -123,7 +132,7 @@ Kander has no arbitration stage today: an `unverifiable` must-fix item goes to t
 
 ## Per-Card Overrides
 
-Routing by scale fits most cards. When one card needs a specific harness or model regardless of the configuration, pin it in the card header: `EXEC_AGENT`/`EXEC_MODEL`/`EXEC_EFFORT` for the executor and `REVIEW_PMQA_*`/`REVIEW_SECURITY_*` for reviewers (see `rules/KANDER-KANBAN-RULES.md` "Card Pins"). A pinned card records how each stage was actually chosen in `EXEC_RESOLVED` and `REVIEW_<ROLE>_RESOLVED`, marking every value `forced`, `cli`, or `config:<scale>`, so a later reader can tell a deliberate override from the routing default. Pins freeze with the card contract; use them for user decisions about one card, not as a substitute for a routing profile.
+Routing by tier and scale fits most cards. When one card needs a specific harness or model regardless of the configuration, pin it in the card header: `EXEC_AGENT`/`EXEC_MODEL`/`EXEC_EFFORT` for the executor and `REVIEW_PMQA_*`/`REVIEW_SECURITY_*` for reviewers (see `rules/snippets/commands/start.md` "Card Pins"). A pinned card records how each stage was actually chosen in `EXEC_RESOLVED` and `REVIEW_<ROLE>_RESOLVED`, marking every value `forced`, `cli`, or `config:<tier>` for the executor (`config:<large|small>` for reviewers), so a later reader can tell a deliberate override from the routing default. Pins freeze with the card contract; use them for user decisions about one card, not as a substitute for a routing profile.
 
 ## What Not to Hard-Code
 
@@ -138,4 +147,4 @@ The stable Kander concepts are:
 - preserve durable evidence for every finding and disposition;
 - use objective verification to resolve model disagreement.
 
-Configure concrete agents and model names through Kander's existing `kanban_agents`, `reviewers`, `models.kanban`, `models.review`, and `models.review_roles` settings. See [Custom Execution Agents](custom-agents.md) for the configuration and review-template contract.
+Configure concrete agents and model names through Kander's existing `kanban_agents`, `reviewers`, `models.kanban`, `models.review`, and `models.review_roles` settings. See [Custom Execution Agents](agent-definitions.md) for the configuration and review-template contract.

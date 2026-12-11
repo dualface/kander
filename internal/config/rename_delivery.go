@@ -1,29 +1,10 @@
 package config
 
 import (
-	"encoding/json"
-	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"unicode"
 )
-
-// An absent embedded field is empty. A present field must be a JSON string,
-// including when the definition explicitly disables rename.
-type embeddedRenameCommand string
-
-func (c *embeddedRenameCommand) UnmarshalJSON(data []byte) error {
-	var value *string
-	if err := json.Unmarshal(data, &value); err != nil {
-		return fmt.Errorf("rename_command: %w", err)
-	}
-	if value == nil {
-		return errors.New("rename_command must be a string")
-	}
-	*c = embeddedRenameCommand(*value)
-	return nil
-}
 
 // RenameDelivery describes the screens around an interactive client's rename
 // command. It is separate from baseline prompt delivery so that disabling
@@ -35,7 +16,7 @@ type RenameDelivery struct {
 	Ready     *PromptReady    `json:"ready,omitempty"`
 	Blocked   []PromptBlocked `json:"blocked,omitempty"`
 	Complete  string          `json:"complete,omitempty"`
-	AfterArgv bool            `json:"after_argv,omitempty"`
+	AfterArgv bool            `json:"after_argv,omitzero"`
 }
 
 func validRenameCommand(value string) bool {

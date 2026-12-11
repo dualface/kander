@@ -118,8 +118,9 @@ func TestLaunchAgentSendsShellSpecificCommandToHerdr(t *testing.T) {
 	if _, err := launchAgent(plan, filepath.Join(t.TempDir(), "kanban"), "tab-label", invocation, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := readRunLog(t, log), posixJoin(invocation.Argv); got != want {
-		t.Fatalf("posix herdr command\n got %q\nwant %q", got, want)
+	wantPosix := posixJoin(append([]string{"env", `KDR_0="C:\tools\codex.cmd"`}, invocation.Argv...))
+	if got := readRunLog(t, log); got != wantPosix {
+		t.Fatalf("posix herdr command\n got %q\nwant %q", got, wantPosix)
 	}
 }
 
@@ -229,9 +230,7 @@ func TestOnlyLaunchInvocationCallsNewInvocation(t *testing.T) {
 					return true
 				}
 				found++
-				// cursorCreateChat spawns create-chat in place and reads its output; it
-				// never goes through a terminal container, so native argv is correct.
-				if fn.Name.Name != "launchInvocation" && fn.Name.Name != "cursorCreateChat" {
+				if fn.Name.Name != "launchInvocation" {
 					t.Errorf("%s: %s 直接调用了 newInvocation, 应改用 launchInvocation",
 						files.Position(call.Pos()), fn.Name.Name)
 				}

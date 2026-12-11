@@ -14,7 +14,8 @@ import (
 // The Global tab shows the Code Mode switch below the launch switches and saves
 // it to the scope config file; the Project tab does not show it.
 func TestCodeModeSwitchOnTheGlobalTabOnly(t *testing.T) {
-	_, panel := openPanel(t)
+	app, panel := openPanel(t)
+	app.Height = 80
 	attachTempOverlay(t, panel.session)
 	pumpPanel(panel, panel.openSection(sectionExecution))
 	_, view := panel.view()

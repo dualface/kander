@@ -53,7 +53,7 @@ func TestSessionFailureClassifiesCodexTrustDialog(t *testing.T) {
 				if writeFailure {
 					credential.ExecutionID = ""
 				}
-				definition := config.AgentFor(nil, "codex")
+				definition := config.AgentFor("codex")
 				plan := LaunchPlan{Launcher: "tmux-session", agent: "codex", rename: sessionRename{RenameDelivery: *definition.RenameDelivery}, PromptDelivery: *definition.PromptDelivery}
 				d := &launchDiagnostics{phase: phaseSession, screen: remote.LaunchScreen{Text: codexTrustScreen, Source: "read"}}
 				var warnings []string

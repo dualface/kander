@@ -25,6 +25,8 @@ var boardCodes = map[string]string{
 	"board.confirmer_required":          api.CodeInvalidRequest,
 	"board.review_compacted":            api.CodeReviewCompacted,
 	"board.review_run_compacted":        api.CodeReviewCompacted,
+	"board.assessment_invalid":          api.CodeInvalidRequest,
+	"board.size_conflicts_assessment":   api.CodeInvalidRequest,
 }
 
 var codeStatus = map[string]int{

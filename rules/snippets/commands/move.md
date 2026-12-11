@@ -43,7 +43,7 @@ kander move 20261118-example-task archived --result cancelled --reason "Cancelle
 ## Preconditions
 
 - The transition exists in `KANDER-KANBAN-RULES.md` "State Model".
-- Into `todo/`: the `todo` gate (`SELF_REVIEW:`, and for large cards and group members `CARD_REVIEW:`, complete contract sections).
+- Into `todo/`: the `todo` gate (`SELF_REVIEW:`, and `CARD_REVIEW:` when `snippets/card-assessment.md` requires it, complete contract sections, and values for `DIFFICULTY`, `RISK`, and `SCALE` on cards with the assessment lines).
 - Into `done/`: the completion gates of `snippets/review-evidence-gate.md` "Review Evidence Completion Gate" and the `SUMMARY` or `report.md` written through `update` first. A card whose `STARTED_AT` is not before the residual ledger's activation also needs its completion record (`snippets/commands/residual.md`); otherwise the move fails with `board.residual_record_required`. The same move copies the card's selected review findings into the ledger.
 - Into `archived/` or `trash/`: a result, a reason, and a decision reference. An `archived/` card is final: every later write fails.
 - A card that carries a `DISPATCH_ID` accepts only the ID/epoch-bound form.

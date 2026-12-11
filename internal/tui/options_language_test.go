@@ -108,7 +108,7 @@ func TestLanguageChangeRefreshesAgentChoiceCopy(t *testing.T) {
 	finishOptionsLoad(t, app)
 	panel := app.Options
 	agentLabel := func() string {
-		current := panel.session.Config.KanbanAgents["large"]
+		current := panel.session.Config.KanbanAgents["hard"]
 		for _, choice := range panel.session.ExecutionChoicesFor(current) {
 			if choice.Value == current {
 				return choice.Label

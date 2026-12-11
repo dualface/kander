@@ -17,10 +17,6 @@
   "menu.upgrade_kander_via_brew": "Upgrade {{.V0}} via brew",
   "tui.doctor_report_above_press_enter_to_open_the_board": "Doctor report above. Press Enter to open the board.",
   "menu.overlay_config_dir_ignored": "The project config {{.V1}} sets agents.{{.V0}}.config_dir; it is ignored. Set it in the scope config.json to relocate global rules.",
-  "menu.agent_session_file_inherited": "Agent {{.V0}} omits session.file; the embedded {{.V1}} declaration applies by inheritance.",
-  "menu.agent_session_file_store": "Agent {{.V0}} inherits session.file from the embedded definition. Store that declaration into config.json?",
-  "menu.agent_session_file_store_yes": "Store session.file in config.json",
-  "menu.agent_session_file_store_no": "Keep inheriting session.file",
   "menu.background_worker_not_running": "Background worker: not running",
   "menu.background_worker_running": "Background worker: kander {{.V0}}, pid {{.V1}}",
   "menu.background_worker_version_unrecorded": "Background worker: running without a usable version record (client directory {{.V0}}). It may be an older worker that cannot hand over to this binary. Stop the kander worker process of that directory; the worker started next runs this binary. {{.V1}}"

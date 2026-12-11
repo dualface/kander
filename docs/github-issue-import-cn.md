@@ -11,13 +11,16 @@
 ```sh
 kander issue import NUMBER [--repo HOST/OWNER/REPO] [--comments]
                            [--type feature|bug|chore|research] [--large]
-                           [--language 语言] [--json]
+                           [--difficulty <routine|standard|hard|frontier>]
+                           [--risk <low|medium|high|critical>]
+                           [--scale <S|M|L>] [--language 语言] [--json]
 ```
 
 - `--repo`：目标仓库标识（如 `github.com/owner/repo` 或 `owner/repo`）。直接复用本地 `gh` CLI 登录凭证，绝不索要 Token。
 - `--comments`：同时拉取 Issue 评论讨论串。默认不拉取以节省流量与开销。
 - `--type`：覆盖根据标签自动推断的 TYPE 类型。
-- `--large`：显式指定 `SIZE: large`。所有导入卡片均以目录形式创建。
+- `--large`：兼容选项，显式指定 `SIZE: large`（与派生 `SIZE` 确定值冲突时拒绝）。所有导入卡片均以目录形式创建。
+- `--difficulty`、`--risk`、`--scale`：初始评估字段（`routine|standard|hard|frontier`、`low|medium|high|critical`、`S|M|L`），行为与 `kander new` 相同。
 - `--language`：设定卡片 `LANGUAGE`（默认继承当前配置的 `agent_language`）。
 - `--json`：输出机器可读 JSON，包含 `task_id`、`state`、`path`、`existing`、`source_key`、`source_url`、`comments_loaded`。
 

@@ -10,18 +10,12 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-// The removed git_inspection field stays an ignored key in user overlays: the
-// configuration loads and the key is reported.
-func TestReviewOverlayIgnoresRemovedGitCapabilityKey(t *testing.T) {
-	agy := jsonObjectOf(t, config.AgentFor(nil, "agy").Review)
-	agy["git_inspection"] = true
-	codex := jsonObjectOf(t, config.AgentFor(nil, "codex").Review)
-	codex["git_inspection"] = false
-	custom := reviewOverlay(t, "agy", nil)
-	custom["dialect"] = "agy"
-	custom["path"] = "git"
+// Legacy inline review sections in config.json are ignored as unknown fields
+// while built-in review definitions remain usable from the agent registry.
+func TestReviewOverlayIgnoresRemovedInlineReviewSection(t *testing.T) {
 	writeUserConfig(t, map[string]any{
-		"agy": reviewOverlay(t, "agy", agy), "codex": reviewOverlay(t, "codex", codex), "myreviewer": custom,
+		"agy":   map[string]any{"review": map[string]any{"git_inspection": true}},
+		"codex": map[string]any{"review": map[string]any{"git_inspection": false}},
 	})
 	cfg, err := config.Effective(nil)
 	if err != nil {
@@ -32,11 +26,11 @@ func TestReviewOverlayIgnoresRemovedGitCapabilityKey(t *testing.T) {
 		ignored = append(ignored, item.PathString())
 	}
 	slices.Sort(ignored)
-	if want := []string{"agents.agy.review.git_inspection", "agents.codex.review.git_inspection"}; !slices.Equal(ignored, want) {
+	if want := []string{"agents.agy.review", "agents.codex.review"}; !slices.Equal(ignored, want) {
 		t.Fatalf("ignored keys = %v, want %v", ignored, want)
 	}
-	for _, agent := range []string{"agy", "codex", "myreviewer"} {
-		if !config.HasReviewTemplate(cfg, agent) {
+	for _, agent := range []string{"agy", "codex"} {
+		if !config.HasReviewTemplate(agent) {
 			t.Errorf("%s has no usable review definition", agent)
 		}
 	}

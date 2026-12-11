@@ -48,7 +48,7 @@ func TestProjectRulesImport(t *testing.T) {
 			if tt.agents {
 				writeIntegrateFile(t, filepath.Join(project.Root, "AGENTS.md"), "# Shared\n")
 			}
-			got, ok := projectRulesImport(project)
+			got, ok := projectRulesImport(project, nil)
 			if ok != tt.want {
 				t.Fatalf("ok=%v want %v (%+v)", ok, tt.want, got)
 			}
@@ -66,7 +66,7 @@ func TestProjectRulesImportFollowsLinks(t *testing.T) {
 	if err := os.Symlink(filepath.Join("docs", "claude.md"), filepath.Join(project.Root, "CLAUDE.md")); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	if _, ok := projectRulesImport(project); !ok {
+	if _, ok := projectRulesImport(project, nil); !ok {
 		t.Fatal("an import of a linked CLAUDE.md resolves against the file it links to")
 	}
 
@@ -75,7 +75,7 @@ func TestProjectRulesImportFollowsLinks(t *testing.T) {
 	if err := os.Symlink("AGENTS.md", filepath.Join(same.Root, "CLAUDE.md")); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := projectRulesImport(same); ok {
+	if _, ok := projectRulesImport(same, nil); ok {
 		t.Fatal("CLAUDE.md that is AGENTS.md imports nothing")
 	}
 }
@@ -96,7 +96,7 @@ func TestEnsureProjectReferencesCreatesOnlyTheImportedReference(t *testing.T) {
 	claude := filepath.Join(project.Root, "CLAUDE.md")
 	agents := filepath.Join(project.Root, "AGENTS.md")
 	writeIntegrateFile(t, claude, "@AGENTS.md\n")
-	results := EnsureProjectReferences(project)
+	results := EnsureProjectReferences(project, nil)
 	if len(results) != 2 || results[0].Agent != "claude" {
 		t.Fatalf("results=%+v", results)
 	}
@@ -117,7 +117,7 @@ func TestEnsureProjectReferencesRemovesTheImporterReference(t *testing.T) {
 	claude := filepath.Join(project.Root, "CLAUDE.md")
 	agents := filepath.Join(project.Root, "AGENTS.md")
 	writeIntegrateFile(t, claude, "# Mine\n@AGENTS.md\n"+claudeEntryImport)
-	results := EnsureProjectReferences(project)
+	results := EnsureProjectReferences(project, nil)
 	got := integrationByAgent(t, results, "claude")
 	if got.Err != nil || got.Status != IntegrationCleaned || got.Removed != 1 || got.Imports != agents || got.Duplicate {
 		t.Fatalf("claude=%+v err=%v", got.IntegrationOutcome, got.Err)
@@ -139,7 +139,7 @@ func TestEnsureProjectReferencesRemovesEveryImporterLoadCommand(t *testing.T) {
 		"@.kander/rules/KANDER-AGENTS.md\n"+
 		"~/.agents/kander/KANDER-AGENTS.md\n"+
 		"\n"+markdownProjectBlock)
-	got := integrationByAgent(t, EnsureProjectReferences(project), "claude")
+	got := integrationByAgent(t, EnsureProjectReferences(project, nil), "claude")
 	if got.Err != nil || got.Status != IntegrationCleaned || got.Removed != 3 {
 		t.Fatalf("claude=%+v err=%v", got.IntegrationOutcome, got.Err)
 	}
@@ -148,7 +148,7 @@ func TestEnsureProjectReferencesRemovesEveryImporterLoadCommand(t *testing.T) {
 	}
 
 	before := readBytes(t, agents)
-	results := EnsureProjectReferences(project)
+	results := EnsureProjectReferences(project, nil)
 	if claude := integrationByAgent(t, results, "claude"); claude.Err != nil || claude.Status != IntegrationDelegated {
 		t.Fatalf("rerun claude=%+v err=%v", claude.IntegrationOutcome, claude.Err)
 	}
@@ -165,7 +165,7 @@ func TestEnsureProjectReferencesKeepsTheImporterReferenceWhenTheImportedOneIsIna
 	claude := filepath.Join(project.Root, "CLAUDE.md")
 	writeIntegrateFile(t, filepath.Join(project.Root, "AGENTS.md"), "<!-- ~/.agents/kander/KANDER-AGENTS.md -->\n")
 	writeIntegrateFile(t, claude, "@AGENTS.md\n")
-	got := integrationByAgent(t, EnsureProjectReferences(project), "claude")
+	got := integrationByAgent(t, EnsureProjectReferences(project, nil), "claude")
 	if got.Err != nil || !got.Kept || got.Status != IntegrationUpdated || got.Imports == "" {
 		t.Fatalf("claude=%+v err=%v", got.IntegrationOutcome, got.Err)
 	}
@@ -183,7 +183,7 @@ func TestEnsureProjectReferencesKeepsTheImporterReferenceWhenTheImportedWriteFai
 		t.Skipf("symlink unavailable: %v", err)
 	}
 	writeIntegrateFile(t, claude, "@AGENTS.md\n"+claudeEntryImport)
-	results := EnsureProjectReferences(project)
+	results := EnsureProjectReferences(project, nil)
 	if codex := integrationByAgent(t, results, "codex"); codex.Err == nil {
 		t.Fatalf("AGENTS.md escaping the project must fail: %+v", codex.IntegrationOutcome)
 	}
@@ -210,7 +210,7 @@ func TestEnsureProjectReferencesKeepsTheImporterReferenceWhenAnActiveImportedFil
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(project.Root, 0o755) })
-	results := EnsureProjectReferences(project)
+	results := EnsureProjectReferences(project, nil)
 	if codex := integrationByAgent(t, results, "codex"); codex.Err == nil {
 		t.Fatalf("AGENTS.md in a read-only directory must fail: %+v", codex.IntegrationOutcome)
 	}
@@ -233,7 +233,7 @@ func TestEnsureProjectReferencesIgnoresAnOverrideFailureForTheImporter(t *testin
 		t.Skipf("symlink unavailable: %v", err)
 	}
 	writeIntegrateFile(t, claude, "@AGENTS.md\n"+claudeEntryImport)
-	results := EnsureProjectReferences(project)
+	results := EnsureProjectReferences(project, nil)
 	if codex := integrationByAgent(t, results, "codex"); codex.Err == nil {
 		t.Fatalf("override escaping the project must fail: %+v", codex.IntegrationOutcome)
 	}
@@ -252,7 +252,7 @@ func TestEnsureProjectReferencesWithoutImportWritesBothFiles(t *testing.T) {
 	agents := filepath.Join(project.Root, "AGENTS.md")
 	writeIntegrateFile(t, claude, "# Mine\n@docs/style.md\n")
 	writeIntegrateFile(t, agents, "# Shared\n")
-	for _, item := range EnsureProjectReferences(project) {
+	for _, item := range EnsureProjectReferences(project, nil) {
 		if item.Err != nil || item.Status != IntegrationUpdated || item.Imports != "" || item.Kept {
 			t.Fatalf("%s=%+v err=%v", item.Agent, item.IntegrationOutcome, item.Err)
 		}
@@ -278,7 +278,7 @@ func TestEnsureProjectReferencesReportsAProseDuplicate(t *testing.T) {
 			project, _ := projectFixture(t)
 			writeIntegrateFile(t, filepath.Join(project.Root, "AGENTS.md"), markdownProjectBlock)
 			writeIntegrateFile(t, filepath.Join(project.Root, "CLAUDE.md"), "@AGENTS.md\n"+tt.mention)
-			got := integrationByAgent(t, EnsureProjectReferences(project), "claude")
+			got := integrationByAgent(t, EnsureProjectReferences(project, nil), "claude")
 			if got.Err != nil || got.Status != IntegrationDelegated || got.Duplicate != tt.duplicate {
 				t.Fatalf("claude=%+v err=%v", got.IntegrationOutcome, got.Err)
 			}
@@ -306,7 +306,7 @@ func TestInspectProjectReferencesThroughTheImport(t *testing.T) {
 			project, _ := projectFixture(t)
 			writeIntegrateFile(t, filepath.Join(project.Root, "CLAUDE.md"), tt.claude)
 			writeIntegrateFile(t, filepath.Join(project.Root, "AGENTS.md"), tt.agents)
-			states := InspectProjectReferences(project)
+			states := InspectProjectReferences(project, nil)
 			claude := states[0]
 			if claude.Agents[0] != "claude" {
 				t.Fatalf("states=%+v", states)

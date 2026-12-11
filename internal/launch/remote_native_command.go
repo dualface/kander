@@ -7,6 +7,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
@@ -144,7 +145,7 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 	}
 	if journal.Value.Phase == "complete" {
 		if !ownedStopped() || saved.CompletedExecution == "" || saved.CompletedExecution != credential.ExecutionID {
-			return reportNativeReceipt(card.TaskID)
+			return reportNativeReceipt(session, card, saved)
 		}
 		// A later confirmed stop is a new intentional continuation. Keep the child
 		// task-launch receipt; rotate only this command's next decision identity.
@@ -185,8 +186,35 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 	return runRemoteResumeLaunch(ctx, session, card, nil, launcher, text, messageFile, timeout, options, journal)
 }
 
-func reportNativeReceipt(task string) int {
-	return startedExit("resume", board.Entry{TaskID: task}, "", LaunchPlan{}, LaunchOutcome{Replayed: true}, nil)
+func reportNativeReceipt(reader receiptReader, card api.Task, saved nativeResumeIntent) int {
+	entry := board.Entry{TaskID: card.TaskID}
+	var tier, agent string
+	var plan LaunchPlan
+	outcome := LaunchOutcome{Replayed: true}
+	if reader != nil {
+		if child, found, err := reader.PeekAction("task-launch", launchReceiptInput{card.TaskID, saved.Input}); err == nil && found && len(child.Result) != 0 {
+			var rec taskLaunchReceipt
+			if err := json.Unmarshal(child.Result, &rec); err == nil && rec.TaskID == card.TaskID && rec.Agent != "" && rec.Launcher != "" {
+				entry.Kind = rec.Size
+				tier = rec.Tier
+				if tier == "" && rec.Size != "" {
+					tier = config.LegacyExecutionTierForSize(rec.Size)
+				}
+				agent = rec.Agent
+				plan = LaunchPlan{Launcher: rec.Launcher, Target: rec.Target}
+				outcome = LaunchOutcome{Container: rec.Container, Pane: rec.Pane, SessionMarked: rec.SessionMarked, Replayed: true}
+			}
+		}
+	}
+	if entry.Kind == "" {
+		if size, err := board.CardTextSize(card.Text); err == nil {
+			entry.Kind = size
+		}
+	}
+	if tier == "" && entry.Kind != "" {
+		tier = executionTier(card.Text, entry.Kind)
+	}
+	return startedExit("resume", entry, tier, agent, plan, outcome, nil)
 }
 
 // nativeResumeLaunchReceipt reads the launch named by a pending command, including read errors.

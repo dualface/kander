@@ -55,7 +55,7 @@ type initRulesVia struct {
 // rules files of the main worktree of dir, for every built-in agent with a project rules file.
 // It runs no Git command: the user commits the files and publishes them as the binding needs. Everything it cannot do
 // is a remark; the binding stands.
-func writeProjectReferences(dir string) initRules {
+func writeProjectReferences(dir string, cfg *config.Config) initRules {
 	var out initRules
 	main, err := config.MainWorktree(dir)
 	if err != nil {
@@ -70,7 +70,7 @@ func writeProjectReferences(dir string) initRules {
 	if err == nil {
 		var project install.ProjectRules
 		if project, err = install.NewProjectRules(main, paths); err == nil {
-			out.collect(install.EnsureProjectReferences(project))
+			out.collect(install.EnsureProjectReferences(project, cfg))
 			return out
 		}
 	}

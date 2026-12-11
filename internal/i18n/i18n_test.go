@@ -22,6 +22,8 @@ var argumentPattern = regexp.MustCompile(`\.V([0-9]+)`)
 // testCatalogFiles mirrors i18n.catalogFiles; every language is the concatenation
 // of its general catalog and its topic catalogs, and duplicates are rejected.
 var testCatalogFiles = []string{
+	"locales/tiers/%s.json",
+	"locales/assessment/%s.json",
 	"locales/rebind/%s.json",
 	"locales/git-transport/%s.json",
 	"locales/launchdiagnostics/%s.json",
@@ -41,6 +43,7 @@ var testCatalogFiles = []string{
 	"locales/agentstatus/%s.json",
 	"locales/welcome/%s.json",
 	"locales/terminal/%s.json",
+	"locales/agent/%s.json",
 	"locales/detail/%s.json",
 	"locales/actions/%s.json",
 	"locales/result/%s.json",

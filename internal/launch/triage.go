@@ -23,15 +23,15 @@ type TriagePreview struct {
 	Launcher string
 }
 
-// PreviewTriage resolves the configured small-tier agent and launcher without
+// PreviewTriage resolves the configured standard-tier agent and launcher without
 // allocating a session or creating a container. A card does not exist yet, so
-// the small tier is the documented default of the takeover entry.
+// the standard tier is the documented default of the takeover entry.
 func PreviewTriage(agentOverride, launcherOverride string) (TriagePreview, error) {
 	cfg, err := loadEffective()
 	if err != nil {
 		return TriagePreview{}, err
 	}
-	agent, launcher, err := sessionDefaults(cfg, "small", agentOverride, launcherOverride)
+	agent, launcher, err := sessionDefaults(cfg, "standard", agentOverride, launcherOverride)
 	if err != nil {
 		return TriagePreview{}, err
 	}
@@ -68,7 +68,7 @@ func StartTriage(request issue.TriageLaunch) (result issue.TriageOutcome, err er
 	if err != nil {
 		return result, err
 	}
-	agent, launcher, err := sessionDefaults(cfg, "small", request.Agent, request.Launcher)
+	agent, launcher, err := sessionDefaults(cfg, "standard", request.Agent, request.Launcher)
 	if err != nil {
 		return result, err
 	}
@@ -91,9 +91,35 @@ func StartTriage(request issue.TriageLaunch) (result issue.TriageOutcome, err er
 	if err != nil {
 		return result, err
 	}
-	session, err := journalAgentSession(request.Action, agent, program, cfg)
+	triageModels := cfg.Models.Kanban[agent]
+	agentDef := config.AgentFor(agent)
+	sessionVal := agentDef.Session
+	launchFacts := sessionLaunch{
+		AgentName:  agent,
+		AgentDef:   agentDef,
+		Kind:       launchKindTriage,
+		Model:      config.KanbanModelFor(triageModels, "standard"),
+		Effort:     config.KanbanEffortFor(triageModels, "standard"),
+		CWD:        projectDir,
+		Program:    program,
+		Definition: &sessionVal,
+		Budget:     plan.launchTimeout,
+	}
+	session, err := journalAgentSession(request.Action, launchFacts, cfg)
 	if err != nil {
 		return result, err
+	}
+	var discoverProvider sessionProvider
+	var previous map[string]struct{}
+	if agentDef.Session.Mode == "discovered" && session.Reference == "" {
+		discoverProvider, err = sessionProviderFor(cfg, agent, launchFacts.Definition)
+		if err != nil {
+			return result, err
+		}
+		previous, err = snapshotSessions(discoverProvider, launchFacts, true)
+		if err != nil {
+			return result, err
+		}
 	}
 	paths, err := currentInstallPaths()
 	if err != nil {
@@ -126,9 +152,11 @@ func StartTriage(request issue.TriageLaunch) (result issue.TriageOutcome, err er
 	}
 	launchRoot := filepath.Join(projectDir, "task-context")
 	window := triageWindowName(request.Repository, request.Number)
-	args, settingsFile, err := prepareKanbanArguments(agent, cfg.Models.Kanban[agent], "small", session, false, cfg, sessionSettingsSpec{
-		LaunchDir: filepath.Dir(launchRoot),
-		Prefix:    window,
+	prepared, err := prepareKanbanArguments(agent, cfg.Models.Kanban[agent], "standard", session, false, cfg, sessionSettingsSpec{
+		LaunchDir:        filepath.Dir(launchRoot),
+		Prefix:           window,
+		Prompt:           prompt,
+		MovePromptToPane: plan.renameMovesPrompt(),
 	})
 	if err != nil {
 		return result, err
@@ -136,13 +164,18 @@ func StartTriage(request issue.TriageLaunch) (result issue.TriageOutcome, err er
 	keepSessionSettings := false
 	defer func() {
 		if !keepSessionSettings {
-			removeSessionSettingsFile(settingsFile)
+			removeSessionSettingsFile(prepared.SettingsFile)
+			removeLaunchPromptFile(prepared.PromptFile)
 		}
 	}()
-	inv, err := launchInvocation(plan, *program, attachPrompt(&plan, args, prompt))
+	inv, err := launchInvocation(plan, *program, attachPromptWithTemplate(&plan, prepared.Template, prepared.Args, prompt))
 	if err != nil {
 		return result, err
 	}
+	inv = withInvocationEnvironment(plan, inv, agentLaunchEnvironment(
+		config.AgentFor(agent), *program, filepath.Dir(launchRoot), "", launchKindTriage,
+		session.Reference, config.KanbanModelFor(triageModels, "standard"), config.KanbanEffortFor(triageModels, "standard"), prepared.SettingsFile,
+	))
 	var location func(LaunchOutcome) error
 	if request.Action != nil {
 		location = func(outcome LaunchOutcome) error {
@@ -174,9 +207,24 @@ func StartTriage(request issue.TriageLaunch) (result issue.TriageOutcome, err er
 		inv = withExecutionIdentity(plan, inv, request.Action.Value.ExecutionID)
 		bindLaunchPromptReceipt(&plan, request.Action)
 	}
+	var paneSession func() (AgentSession, error)
+	if discoverProvider != nil {
+		launchFacts.Prompt = prompt
+		launchFacts.PromptFile = prepared.PromptFile
+		launchStart := nowFn()
+		paneSession = func() (AgentSession, error) {
+			launchFacts.Start = launchStart
+			ref, err := discoverLaunchSession(discoverProvider, launchFacts, previous)
+			if err != nil {
+				return AgentSession{}, err
+			}
+			return AgentSession{Agent: agent, Reference: ref}, nil
+		}
+	}
 	// A takeover session owns no card, so it records no pane session marker and
 	// reports no Herdr agent session; those identities belong to card launches.
-	outcome, err := launchAgent(plan, launchRoot, window, inv, location, nil, nil)
+	plan.skipSessionMarker = true
+	outcome, err := launchAgent(plan, launchRoot, window, inv, location, paneSession, nil)
 	if err != nil {
 		keepSessionSettings = !shouldRemoveSessionSettings(err)
 		if request.Action != nil {
@@ -208,17 +256,17 @@ func StartTriage(request issue.TriageLaunch) (result issue.TriageOutcome, err er
 
 // sessionDefaults resolves the agent and launcher of a session that owns no
 // card. Overrides win over the configuration; the caller names the agent tier:
-// a takeover uses small because no card exists yet.
-func sessionDefaults(cfg *config.Config, scale, agentOverride, launcherOverride string) (string, string, error) {
+// a takeover uses standard because no card exists yet.
+func sessionDefaults(cfg *config.Config, tier, agentOverride, launcherOverride string) (string, string, error) {
 	agent := strings.TrimSpace(agentOverride)
 	if agent == "" {
 		var err error
-		agent, err = config.KanbanAgentFor(cfg, scale)
+		agent, err = config.KanbanAgentFor(cfg, tier)
 		if err != nil {
 			return "", "", err
 		}
 	}
-	if !config.HasAgent(cfg, agent) {
+	if !config.HasAgent(agent) {
 		return "", "", unavailableAgentError(cfg, agent)
 	}
 	resolved, err := sessionLauncher(cfg, launcherOverride)

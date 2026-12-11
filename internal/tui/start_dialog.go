@@ -23,6 +23,9 @@ func (a *App) renderStartConfirmation() (popupBox, string) {
 		paragraphs = []string{dialog.message}
 	default:
 		paragraphs = append(paragraphs, confirmSettings(dialog.Agent, dialog.Launcher))
+		if dialog.Tier != "" {
+			paragraphs = append(paragraphs, t("tiers.tui_start_tier", dialog.Tier))
+		}
 		if dialog.State == "backlog" {
 			paragraphs = append(paragraphs, t("tui.start_backlog"))
 		}

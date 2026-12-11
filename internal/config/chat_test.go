@@ -11,20 +11,20 @@ import (
 func TestDefaultChatSettingsMatchLargeFallbacks(t *testing.T) {
 	setupHome(t)
 	cfg := DefaultConfig()
-	if cfg.ChatAgent != cfg.KanbanAgents["large"] {
-		t.Fatalf("chat_agent=%s large=%s", cfg.ChatAgent, cfg.KanbanAgents["large"])
+	if cfg.ChatAgent != cfg.KanbanAgents["hard"] {
+		t.Fatalf("chat_agent=%s hard=%s", cfg.ChatAgent, cfg.KanbanAgents["hard"])
 	}
 	for _, agent := range ExecutionAgents {
 		entry := cfg.Models.Chat[agent]
 		if entry == nil {
 			t.Fatalf("missing chat defaults for %s", agent)
 		}
-		wantModel := KanbanModelFor(cfg.Models.Kanban[agent], "large")
+		wantModel := KanbanModelFor(cfg.Models.Kanban[agent], "hard")
 		if entry["model"] != wantModel {
 			t.Fatalf("%s model=%q want %s", agent, entry["model"], wantModel)
 		}
-		if AgentSupportsEffort(cfg, agent) {
-			if entry["effort"] != cfg.Models.Kanban[agent]["large_effort"] {
+		if AgentSupportsEffort(agent) {
+			if entry["effort"] != KanbanEffortFor(cfg.Models.Kanban[agent], "hard") {
 				t.Fatalf("%s effort=%q", agent, entry["effort"])
 			}
 		} else if _, ok := entry["effort"]; ok {
@@ -120,7 +120,7 @@ func TestOverlayChatMergePrefersExplicitThenScopeThenKanban(t *testing.T) {
 	scope.WelcomeComplete = true
 	scope.ChatAgent = "codex"
 	scope.Models.Chat["claude"] = map[string]string{"model": "scope-chat", "effort": "high"}
-	scope.Models.Kanban["claude"]["large_model"] = "kanban-large"
+	scope.Models.Kanban["claude"]["hard_model"] = "kanban-hard"
 	overlay := map[string]any{
 		"chat_agent": "claude",
 		"models": map[string]any{
@@ -156,7 +156,7 @@ func TestOverlayChatMergePrefersExplicitThenScopeThenKanban(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if merged.Models.Chat["claude"]["model"] != "kanban-large" {
+	if merged.Models.Chat["claude"]["model"] != "kanban-hard" {
 		t.Fatalf("kanban fallback=%s", merged.Models.Chat["claude"]["model"])
 	}
 }

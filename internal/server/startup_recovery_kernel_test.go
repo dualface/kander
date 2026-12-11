@@ -451,10 +451,8 @@ func TestStartupBoundaryRefreshSurvivesSlowIndexAndMultiProjectLoad(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		ready := task.Text
-		for _, old := range []string{"<FILL_IN>"} {
-			ready = string(bytes.ReplaceAll([]byte(ready), []byte(old), []byte("filled")))
-		}
+		ready := string(bytes.ReplaceAll([]byte(task.Text), []byte("<FILL_IN>"), []byte("filled")))
+		ready = string(bytes.Replace([]byte(ready), []byte("- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n"), []byte("- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n"), 1))
 		ready = string(bytes.Replace([]byte(ready), []byte("## DISCUSSION\n"), []byte("## DISCUSSION\n\nSELF_REVIEW: PASS\n"), 1))
 		if _, err := p.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: ready, ExpectedRevision: task.Revision}, nil); err != nil {
 			t.Fatal(err)

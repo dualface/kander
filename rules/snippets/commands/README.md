@@ -16,6 +16,7 @@ Global flags: `--lang`, `--json`.
 | `uninstall` | Uninstall | user | `snippets/commands/uninstall.md` |
 | `gc` | Reclaim | user | `snippets/commands/gc.md` |
 | `terminal` | Launchers | user | `snippets/commands/terminal.md` |
+| `agent` | Agents | user | `snippets/commands/agent.md` |
 | `init` | Initialize | user | `snippets/commands/init.md` |
 | `policy` | Project policy | user | `snippets/commands/policy.md` |
 | `host` | Hosts | user/orchestrator | `snippets/commands/host.md` |
@@ -65,6 +66,9 @@ kander uninstall [--yes]
 kander gc [--dry-run] [--yes] [--older-than D] [--all-projects] [--client-only]
 kander terminal list
 kander terminal test <name> [--keep] [--skip-focus]
+kander agent list
+kander agent show [--builtin] <name>
+kander agent check [--probe-discovery] <name>
 kander init [--server <URL>] [--project <name>] [--local] [--rebind [--yes]] [project-path]
 kander policy show
 kander policy init [--yes]
@@ -75,7 +79,7 @@ kander order show <order-id>
 kander order cancel <order-id>
 kander list [--agent-status] [backlog|todo|working|review|done|archived|trash]
 kander show [--document <relative-path>] <task-id>
-kander new [--large] [--language <agent language>] <feature|bug|chore|research> <slug> <title...>
+kander new [--large] [--difficulty <routine|standard|hard|frontier>] [--risk <low|medium|high|critical>] [--scale <S|M|L>] [--language <agent language>] <feature|bug|chore|research> <slug> <title...>
 kander assign <task-id> [<assignee>] [--expect-revision <revision>]
 kander decision record <task-id> --kind <human|leader> --file <JSON>
 kander decision list <task-id>
@@ -128,7 +132,7 @@ kander review <plan|extend-plan|assign|disposition|interpret|advance|close|aband
 kander issue repo [--repo HOST/OWNER/REPO]
 kander issue list [--repo HOST/OWNER/REPO] [--state open|closed|all] [--label NAME] [--search TEXT] [--limit N]
 kander issue show NUMBER [--repo HOST/OWNER/REPO] [--comments]
-kander issue import NUMBER [--repo HOST/OWNER/REPO] [--comments] [--type feature|bug|chore|research] [--large] [--language LANG]
+kander issue import NUMBER [--repo HOST/OWNER/REPO] [--comments] [--type feature|bug|chore|research] [--large] [--difficulty <routine|standard|hard|frontier>] [--risk <low|medium|high|critical>] [--scale <S|M|L>] [--language LANG]
 kander issue triage NUMBER [--card TASK_ID] [--repo HOST/OWNER/REPO] [--agent NAME] [--launcher NAME]
 kander issue result NUMBER --card TASK_ID [--repo HOST/OWNER/REPO] [--agent NAME] [--launcher NAME] [--action start|inspect|apply|decide] [--file JSON]
 ```

@@ -14,9 +14,11 @@ const (
 // CombinedRole is the role of the node of a combined review stage.
 const CombinedRole = "PMQA+Security"
 
-// Node is one process block. Role and Mode are empty for the execution node;
+// Node is one process block. Role and Mode are empty for an execution node;
+// Tier is set for execution nodes and empty for review nodes.
 // Mode is the review stage policy ("required" or "auto") for review roles.
 type Node struct {
+	Tier   string
 	Role   string
 	Mode   string
 	Model  string
@@ -30,20 +32,20 @@ type Stage struct {
 	Nodes []Node
 }
 
-// Chart is the flowchart for one task scale (large or small).
+// Chart is the flowchart for one review SIZE scale (large or small).
 type Chart struct {
-	Scale     string
-	Execution Node
+	Scale      string
+	Executions []Node
 	// Stages holds both review stages in order (primary, then security), or the one
 	// combined stage when the scale runs PMQA and Security as one review.
 	Stages []Stage
 }
 
-// BuildChart reads the options-session configuration for one task scale.
+// BuildChart reads the options-session configuration for one review SIZE scale.
 func BuildChart(cfg *config.Config, scale string) Chart {
 	chart := Chart{
-		Scale:     scale,
-		Execution: executionNode(cfg, scale),
+		Scale:      scale,
+		Executions: executionNodes(cfg, scale),
 	}
 	if node, ok := combinedNode(cfg, scale); ok {
 		chart.Stages = []Stage{{Name: StageCombined, Nodes: []Node{node}}}
@@ -77,21 +79,33 @@ func BuildCharts(cfg *config.Config) []Chart {
 	return out
 }
 
-func executionNode(cfg *config.Config, scale string) Node {
-	agent := cfg.KanbanAgents[scale]
-	entry := cfg.Models.Kanban[agent]
-	model := config.KanbanModelFor(entry, scale)
-	effort := ""
-	if config.AgentSupportsEffort(cfg, agent) {
-		effort = entry[scale+"_effort"]
+func executionTiersForScale(scale string) []string {
+	if scale == "small" {
+		return []string{"standard", "routine"}
 	}
-	return Node{Model: model, Effort: effort}
+	return config.ExecutionTierDisplayOrder
+}
+
+func executionNodes(cfg *config.Config, scale string) []Node {
+	tiers := executionTiersForScale(scale)
+	nodes := make([]Node, 0, len(tiers))
+	for _, tier := range tiers {
+		agent := cfg.KanbanAgents[tier]
+		entry := cfg.Models.Kanban[agent]
+		model := config.KanbanModelFor(entry, tier)
+		effort := ""
+		if config.AgentSupportsEffort(agent) {
+			effort = config.KanbanEffortFor(entry, tier)
+		}
+		nodes = append(nodes, Node{Tier: tier, Model: model, Effort: effort})
+	}
+	return nodes
 }
 
 func reviewNode(cfg *config.Config, scale, role string) Node {
 	agent := config.ReviewerFor(cfg, scale, role)
 	model, effort := config.ReviewModelFor(cfg, agent, role, scale)
-	if !config.AgentSupportsEffort(cfg, agent) {
+	if !config.AgentSupportsEffort(agent) {
 		effort = ""
 	}
 	return Node{Role: role, Model: model, Effort: effort}

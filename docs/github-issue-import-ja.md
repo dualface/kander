@@ -11,13 +11,16 @@
 ```sh
 kander issue import NUMBER [--repo HOST/OWNER/REPO] [--comments]
                            [--type feature|bug|chore|research] [--large]
-                           [--language 言語] [--json]
+                           [--difficulty <routine|standard|hard|frontier>]
+                           [--risk <low|medium|high|critical>]
+                           [--scale <S|M|L>] [--language 言語] [--json]
 ```
 
 - `--repo`：対象リポジトリ（例: `github.com/owner/repo` または `owner/repo`）。ローカルの `gh` CLI 認証情報を直接利用し、Token を要求しません。
 - `--comments`：Issue の会話コメントも同時に取得します。トラフィック節約のためデフォルトは無効です。
 - `--type`：ラベルから自動判定される TYPE を上書き。
-- `--large`：`SIZE: large` を明示指定。取り込まれたカードは常にディレクトリ形式で生成されます。
+- `--large`：`SIZE: large` を指定する互換オプション（導出 `SIZE` と矛盾する場合は拒否）。取り込まれたカードは常にディレクトリ形式で生成されます。
+- `--difficulty`、`--risk`、`--scale`：初期評価フィールド（`routine|standard|hard|frontier`、`low|medium|high|critical`、`S|M|L`）。`kander new` と同じ動作です。
 - `--language`：カードの `LANGUAGE` を指定（デフォルトは設定済みの `agent_language`）。
 - `--json`：機械可読な JSON（`task_id`, `state`, `path`, `existing`, `source_key`, `source_url`, `comments_loaded`）を出力。
 

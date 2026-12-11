@@ -123,7 +123,6 @@ func TestRenameLaunchDelivery(t *testing.T) {
 		{name: "composer-suggestion-is-not-a-draft", command: "/rename {name}", screens: []string{suggestion, suggestion + "\n" + acknowledgement}, wantSends: []string{rename, prompt}},
 		{name: "working-status-timeout", command: "/rename {name}", busy: true, screens: []string{suggestion}, wantCode: "launch.pane_ready_timeout"},
 		{name: "recognized-agent", command: "/rename {name}", terminal: identityTerminal, screens: []string{suggestion, suggestion + "\n" + acknowledgement}, wantSends: []string{rename, prompt}},
-		{name: "recognized-dialect", command: "/rename {name}", terminal: identityTerminal, paneAgent: "builtin", dialect: "builtin", screens: []string{suggestion, suggestion + "\n" + acknowledgement}, wantSends: []string{rename, prompt}},
 		{name: "recognized-other-agent-timeout", command: "/rename {name}", terminal: identityTerminal, paneAgent: "other", screens: []string{suggestion}, wantCode: "launch.pane_ready_timeout"},
 		{name: "recognized-agent-working-timeout", command: "/rename {name}", terminal: identityTerminal, busy: true, screens: []string{suggestion}, wantCode: "launch.pane_ready_timeout"},
 		{name: "no-agent-status-keeps-argv", command: "/rename {name}", terminal: plainTerminal, screens: []string{suggestion}, wantWarning: "launch.rename_no_status"},
@@ -193,7 +192,7 @@ func TestRenameLaunchDelivery(t *testing.T) {
 			}
 			var warnings []string
 			plan := LaunchPlan{
-				Launcher: b.Name(), agent: agent, agentDialect: tc.dialect, programStatusApp: programStatusApp,
+				Launcher: b.Name(), agent: agent, programStatusApp: programStatusApp,
 				PromptDelivery: config.PromptDelivery{Mode: tc.mode, Ready: &config.PromptReady{Match: "ready", TimeoutMS: 500}},
 				rename: sessionRename{command: tc.command, RenameDelivery: config.RenameDelivery{
 					Blocked:  []config.PromptBlocked{{Match: "trust", Reason: "confirm trust"}},

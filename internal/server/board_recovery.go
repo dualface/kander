@@ -40,6 +40,15 @@ func (p *project) requireRecoveryLeasesReady() error {
 	return apiError(api.CodeNotReady, "project "+p.info.Name+" is recovering active leases; retry shortly")
 }
 
+// checkClaimAdmission enforces recovery lease readiness before branch-snapshot
+// policy validation for a new claim. The caller holds p.mu.
+func (p *project) checkClaimAdmission(id string, revision uint64, branchMode string) error {
+	if err := p.requireRecoveryLeasesReady(); err != nil {
+		return err
+	}
+	return p.checkSnapshotClaim(p.taskClaimCreatesSnapshot(id), revision, branchMode)
+}
+
 func isPendingBoardTransaction(err error) bool {
 	var pending *board.Error
 	return errors.As(err, &pending) && pending.Code == "board.transaction_pending"

@@ -29,11 +29,6 @@ func TestLegacyInstallRulesLoadCleanlyForBuiltinCustomAndInvalidTypes(t *testing
 	doc["agents"] = map[string]any{
 		"codex": map[string]any{"install_rules": false},
 		"pi":    map[string]any{"install_rules": 123, "config_dir": "~/my-pi"},
-		"wrapper": map[string]any{
-			"path":          "claude",
-			"dialect":       "claude",
-			"install_rules": "invalid",
-		},
 	}
 	path := writeScope(t, doc)
 
@@ -43,12 +38,6 @@ func TestLegacyInstallRulesLoadCleanlyForBuiltinCustomAndInvalidTypes(t *testing
 	}
 	if len(cfg.Ignored) != 0 {
 		t.Fatalf("legacy install_rules must not produce config_ignored notices: %+v", cfg.Ignored)
-	}
-	if len(cfg.UnusableAgents) != 0 {
-		t.Fatalf("legacy install_rules must not make custom agents unusable: %+v", cfg.UnusableAgents)
-	}
-	if !HasAgent(cfg, "wrapper") {
-		t.Fatal("custom agent with legacy install_rules must stay usable")
 	}
 	if def := cfg.Agents["pi"]; def.ConfigDir != "~/my-pi" {
 		t.Fatalf("pi config_dir lost: %+v", def)
@@ -101,7 +90,7 @@ func TestLegacyInstallRulesLoadCleanlyForBuiltinCustomAndInvalidTypes(t *testing
 		t.Fatalf("Repair kept install_rules in config.json: %s", repairedBytes)
 	}
 	repaired, err := Load(false)
-	if err != nil || !HasAgent(repaired, "wrapper") || repaired.Agents["pi"].ConfigDir != "~/my-pi" {
+	if err != nil || repaired.Agents["pi"].ConfigDir != "~/my-pi" {
 		t.Fatalf("Repair damaged surviving agents: cfg=%+v err=%v", repaired, err)
 	}
 }
@@ -118,8 +107,8 @@ func TestLegacyInstallRulesDroppedOnSaveAndOverlaySave(t *testing.T) {
 	scopeDoc["welcome_complete"] = true
 	scopeDoc["install_rules"] = false
 	scopeDoc["agents"] = map[string]any{
-		"codex":   map[string]any{"install_rules": false},
-		"wrapper": map[string]any{"path": "claude", "dialect": "claude", "install_rules": false},
+		"codex": map[string]any{"install_rules": false},
+		"pi":    map[string]any{"config_dir": "~/my-pi", "install_rules": false},
 	}
 	writeJSONFile(t, scopePath, scopeDoc)
 
@@ -128,19 +117,19 @@ func TestLegacyInstallRulesDroppedOnSaveAndOverlaySave(t *testing.T) {
 		"install_rules": false,
 		"launcher":      "tmux",
 		"agents": map[string]any{
-			"codex":   map[string]any{"install_rules": false},
-			"wrapper": map[string]any{"install_rules": "bad"},
+			"codex": map[string]any{"install_rules": false},
+			"pi":    map[string]any{"install_rules": "bad"},
 		},
 	}
 	writeJSONFile(t, overlayPath, overlayDoc)
 
-	// Loading with the overlay produces no ignored notices and keeps wrapper usable.
+	// Loading with the overlay produces no ignored notices.
 	loaded, err := Load(false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.Ignored) != 0 || len(loaded.UnusableAgents) != 0 || !HasAgent(loaded, "wrapper") {
-		t.Fatalf("loaded ignored=%+v unusable=%+v hasWrapper=%v", loaded.Ignored, loaded.UnusableAgents, HasAgent(loaded, "wrapper"))
+	if len(loaded.Ignored) != 0 {
+		t.Fatalf("loaded ignored=%+v", loaded.Ignored)
 	}
 
 	// Saving the scope config drops legacy install_rules while keeping wrapper.

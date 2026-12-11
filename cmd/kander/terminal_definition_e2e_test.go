@@ -384,14 +384,42 @@ func fakeMuxFixture(t *testing.T) fakeMux {
 	cfg.KanbanAgents = map[string]string{"large": "claude", "small": "claude"}
 	cfg.Launcher = "fakemux"
 	// The fake pane runs no interactive composer.
-	renameDisabled := ""
-	cfg.Agents = map[string]config.AgentDefinition{"claude": {RenameCommand: &renameDisabled}}
+	overrideGlobalClaudeForTest(t, "")
 	service := commandService(t, cfg)
 	if _, err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
 
 	return fakeMux{service: service, cfg: cfg, state: state, definitionPath: definitionPath}
+}
+
+func overrideGlobalClaudeForTest(t *testing.T, customPath string) {
+	t.Helper()
+	def := config.AgentFor("claude")
+	if customPath != "" {
+		def.Path = customPath
+	}
+	def.RenameCommand = ""
+	def.SchemaVersion = config.AgentSchemaVersion
+	def.Name = "claude"
+	def.DefinitionDir = ""
+	data, err := json.Marshal(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "claude.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := config.AgentDefinitionDirs
+	config.AgentDefinitionDirs = func() []config.AgentDefinitionDir {
+		return []config.AgentDefinitionDir{{Source: config.AgentSourceGlobal, Path: dir}}
+	}
+	config.ReloadAgentDefinitions()
+	t.Cleanup(func() {
+		config.AgentDefinitionDirs = prev
+		config.ReloadAgentDefinitions()
+	})
 }
 
 // waitPaneDelivered waits until the worker has finished delivering text to
@@ -412,7 +440,7 @@ func waitPaneDelivered(t *testing.T, state, pane, text string) {
 func readyCard(t *testing.T, slug string) string {
 	t.Helper()
 	service := currentCommandSession(t)
-	task, err := service.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: slug, Title: "Definition " + slug, Language: "en"})
+	task, err := service.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: slug, Title: "Definition " + slug, Language: "en", Difficulty: "standard", Risk: "low", Scale: "S"})
 	if err != nil {
 		t.Fatal(err)
 	}

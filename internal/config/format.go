@@ -17,47 +17,50 @@ func FormatLanguageSummary(language string) string {
 func FormatKanbanAgentsSummary(cfg *Config) string {
 	agents := cfg.KanbanAgents
 	unique := map[string]struct{}{}
-	for _, agent := range agents {
-		unique[agent] = struct{}{}
+	for _, tier := range ExecutionTierDisplayOrder {
+		unique[agents[tier]] = struct{}{}
 	}
 	if len(unique) == 1 {
-		return agents["large"]
+		return agents[ExecutionTierDisplayOrder[0]]
 	}
-	return fmt.Sprintf("%s %s / %s %s",
-		Text("config.large"), agents["large"],
-		Text("config.small"), agents["small"],
-	)
+	parts := make([]string, 0, len(ExecutionTierDisplayOrder))
+	for _, tier := range ExecutionTierDisplayOrder {
+		parts = append(parts, Text("tiers."+tier)+" "+agents[tier])
+	}
+	return strings.Join(parts, " / ")
 }
 
-// KanbanModelFor returns the model id in force for one task scale.
-// An empty scale model falls back to the shared "model" key of legacy configs.
-func KanbanModelFor(entry map[string]string, scale string) string {
-	if model := entry[scale+"_model"]; model != "" {
+// KanbanModelFor returns the model id in force for one execution tier.
+// An empty tier model falls back to the shared "model" key of legacy configs.
+func KanbanModelFor(entry map[string]string, tier string) string {
+	if model := entry[tier+"_model"]; model != "" {
 		return model
 	}
 	return entry["model"]
 }
 
+// KanbanEffortFor returns the reasoning effort in force for one execution tier.
+func KanbanEffortFor(entry map[string]string, tier string) string {
+	return entry[tier+"_effort"]
+}
+
 func FormatKanbanModelSummary(cfg *Config, agent string, entry map[string]string) string {
 	cliDefault := Text("config.cli_default")
-	large := KanbanModelFor(entry, "large")
-	if large == "" {
-		large = cliDefault
+	supportsEffort := AgentSupportsEffort(agent)
+	parts := make([]string, 0, len(ExecutionTierDisplayOrder))
+	for _, tier := range ExecutionTierDisplayOrder {
+		model := KanbanModelFor(entry, tier)
+		if model == "" {
+			model = cliDefault
+		}
+		label := Text("tiers." + tier)
+		if !supportsEffort {
+			parts = append(parts, fmt.Sprintf("%s %s", label, model))
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s %s (%s)", label, model, KanbanEffortFor(entry, tier)))
 	}
-	small := KanbanModelFor(entry, "small")
-	if small == "" {
-		small = cliDefault
-	}
-	if !AgentSupportsEffort(cfg, agent) {
-		return fmt.Sprintf("%s %s / %s %s",
-			Text("config.large"), large,
-			Text("config.small"), small,
-		)
-	}
-	return fmt.Sprintf("%s %s (%s) / %s %s (%s)",
-		Text("config.large"), large, entry["large_effort"],
-		Text("config.small"), small, entry["small_effort"],
-	)
+	return strings.Join(parts, " / ")
 }
 
 func FormatReviewModelSummary(entry map[string]string) string {
@@ -154,7 +157,7 @@ func FormatConfigLinesFor(cfg *Config, boardPath, stored string, repositoryBindi
 		lines = append(lines, Text("config.overlay_file")+": "+overlayPath)
 	}
 	lines = append(lines, Text("config.welcome")+": "+status)
-	lines = append(lines, AgentWarnings(effective)...)
+	lines = append(lines, AgentWarnings()...)
 	lines = append(lines, Text("config.kanban_agent")+": "+FormatKanbanAgentsSummary(effective))
 	chatAgent := ChatAgentFor(effective)
 	lines = append(lines, Text("config.chat_agent")+": "+chatAgent)
@@ -211,8 +214,8 @@ func ReviewModelLines(cfg *Config, agent string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !HasReviewTemplate(effective, agent) {
-		return nil, choiceError("agent", strings.Join(ReviewAgentNames(effective), ", "))
+	if !HasReviewTemplate(agent) {
+		return nil, choiceError("agent", strings.Join(ReviewAgentNames(), ", "))
 	}
 	entry := effective.Models.Review[agent]
 	return []string{entry["model"], entry["effort"]}, nil

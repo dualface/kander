@@ -50,7 +50,7 @@ func snapshotServer(t *testing.T) string {
 
 func readyCard(t *testing.T, session *remote.Session, slug, group string) api.Task {
 	t.Helper()
-	task, err := session.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: slug, Title: "Snapshot " + slug, Language: "en"})
+	task, err := session.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: slug, Title: "Snapshot " + slug, Language: "en", Difficulty: "standard", Risk: "low", Scale: "S"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,6 +307,8 @@ func TestReviewPolicyOfOneHostBindsTheBatchesOfAnother(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
+	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
+	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
 	if task, err = b.Project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil); err != nil {
 		t.Fatal(err)

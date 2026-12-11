@@ -1,11 +1,11 @@
 package launch
 
 import (
-	"errors"
 	"path/filepath"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 func useEffectiveConfig(t *testing.T, cfg *config.Config, err error) {
@@ -42,27 +42,13 @@ func TestMarkerRepairableByProviderCapability(t *testing.T) {
 	}
 }
 
-func TestMarkerRepairableRefusesAnUnusableAgentAndAnUnreadableConfiguration(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.UnusableAgents = map[string]string{"codex": "session.mode is unknown"}
-	useEffectiveConfig(t, cfg, nil)
-	if markerRepairable("codex") {
-		t.Error("an agent the configuration marks unusable is repairable")
-	}
-	useEffectiveConfig(t, nil, errors.New("unreadable"))
-	if markerRepairable("codex") {
-		t.Error("an unreadable configuration is repairable")
-	}
-}
-
-func TestSessionProviderLookupRefusesAnUnusableBuiltInAgent(t *testing.T) {
+func TestSessionProviderLookupRefusesUnknownAgent(t *testing.T) {
 	cfg := config.DefaultConfig()
 	if _, err := sessionProviderOf(cfg, "codex"); err != nil {
 		t.Fatalf("usable agent: %v", err)
 	}
-	cfg.UnusableAgents = map[string]string{"codex": "session.mode is unknown"}
-	_, err := sessionProviderOf(cfg, "codex")
-	if want := config.UnavailableAgentError(cfg, "codex").Error(); err == nil || err.Error() != want {
+	_, err := sessionProviderOf(cfg, "missing-agent")
+	if want := config.UnavailableAgentError("missing-agent").Error(); err == nil || err.Error() != want {
 		t.Fatalf("err=%v, want %q", err, want)
 	}
 }
@@ -71,17 +57,37 @@ func TestSessionProviderLookupRefusesAnUnusableBuiltInAgent(t *testing.T) {
 // passes the check, and a missing allocator is the same plain refusal as before.
 func TestRequireSessionAllocatorByProvider(t *testing.T) {
 	cfg := config.DefaultConfig()
-	for _, agent := range []string{"claude", "cursor", "devin", "codex"} {
+	for _, agent := range []string{"claude", "devin", "codex"} {
 		provider, err := sessionProviderOf(cfg, agent)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := requireSessionAllocator(provider, sessionLaunch{Definition: config.AgentFor(cfg, agent).Session}); err != nil {
+		def := config.AgentFor(agent)
+		if err := requireSessionAllocator(provider, sessionLaunch{Definition: &def.Session}); err != nil {
 			t.Errorf("%s: %v", agent, err)
 		}
 	}
+	cursorProvider, err := sessionProviderOf(cfg, "cursor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cursorDef := config.AgentFor("cursor")
+	if err := requireSessionAllocator(cursorProvider, sessionLaunch{
+		AgentName:  "cursor",
+		AgentDef:   cursorDef,
+		Program:    &process.AgentProgram{Path: "/bin/cursor-agent"},
+		Definition: &cursorDef.Session,
+	}); err != nil {
+		t.Errorf("cursor with resolved program: %v", err)
+	}
 	missing := filepath.Join(t.TempDir(), "allocator")
-	definition := &config.AgentSessionDefinition{Mode: "allocated", Allocate: []string{missing}}
+	definition := &config.AgentSessionDefinition{
+		Mode: "allocated",
+		Allocate: &config.SessionAllocate{
+			Command: []string{missing},
+			Output:  &process.OutputSpec{Source: process.SourceStdout, Parse: process.ParseRaw},
+		},
+	}
 	provider, err := sessionProviderFor(nil, "custom", definition)
 	if err != nil {
 		t.Fatal(err)

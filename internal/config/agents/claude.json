@@ -1,5 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "name": "claude",
+  "display_name": "Claude",
   "path": "claude",
   "process_name": "claude",
   "args": {
@@ -65,8 +67,6 @@
     ]
   },
   "program_status": {"reports": true, "app": "claude-code"},
-  "display_name": "Claude",
-  "supports_effort": true,
   "prompt_delivery": {
     "mode": "argv"
   },
@@ -90,10 +90,10 @@
       ]
     }
   },
-  "rules_target": {
-    "global": ".claude/CLAUDE.md",
+  "rules": {
     "project": "CLAUDE.md",
-    "project_fallback": "AGENTS.md"
+    "project_fallback": "AGENTS.md",
+    "integration": "claude-import"
   },
   "config_home": {
     "default": ".claude",
@@ -103,19 +103,23 @@
       }
     ]
   },
-  "rules_integration": "claude-import",
-  "large_model": "sonnet",
-  "small_model": "sonnet",
-  "large_effort": "high",
-  "small_effort": "medium",
-  "model": "sonnet",
-  "effort": "high",
-  "model_choices": [
-    {"id": "fable[1m]", "efforts": ["low", "medium", "high", "xhigh", "max"]},
-    {"id": "opus"},
-    {"id": "opus[1m]", "efforts": ["low", "medium", "high", "xhigh", "max"]},
-    {"id": "sonnet"},
-    {"id": "sonnet[1m]", "efforts": ["low", "medium", "high", "xhigh", "max"]}
-  ],
-  "effort_choices": ["low", "medium", "high", "xhigh", "max"]
+  "models": {
+    "supports_effort": true,
+    "defaults": {
+      "large_model": "sonnet",
+      "small_model": "sonnet",
+      "large_effort": "high",
+      "small_effort": "medium",
+      "review_model": "sonnet",
+      "review_effort": "high"
+    },
+    "choices": [
+      {"id": "fable[1m]", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+      {"id": "opus"},
+      {"id": "opus[1m]", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+      {"id": "sonnet"},
+      {"id": "sonnet[1m]", "efforts": ["low", "medium", "high", "xhigh", "max"]}
+    ],
+    "effort_choices": ["low", "medium", "high", "xhigh", "max"]
+  }
 }

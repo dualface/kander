@@ -8,6 +8,7 @@ import (
 
 // The phase snippets this card moved out of the kanban and git rules.
 var phaseSnippets = []string{
+	"snippets/card-assessment.md",
 	"snippets/execute-single.md", "snippets/orchestrate-sessions.md", "snippets/failure-recovery.md",
 	"snippets/coordinator-checkpoints.md", "snippets/review-evidence-gate.md", "snippets/git-sync.md",
 	"snippets/git-integrate.md", "snippets/report-orchestration.md",

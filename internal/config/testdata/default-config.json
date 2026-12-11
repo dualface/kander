@@ -3,8 +3,10 @@
   "welcome_complete": false,
   "kanban_agent": "codex",
   "kanban_agents": {
-    "large": "codex",
-    "small": "codex"
+    "frontier": "codex",
+    "hard": "codex",
+    "routine": "codex",
+    "standard": "codex"
   },
   "chat_agent": "codex",
   "launcher": "auto",
@@ -35,62 +37,94 @@
   "models": {
     "kanban": {
       "agy": {
-        "large_effort": "high",
-        "large_model": "gemini-4-neon",
+        "frontier_effort": "high",
+        "frontier_model": "gemini-4-neon",
+        "hard_effort": "high",
+        "hard_model": "gemini-4-neon",
         "model": "",
-        "small_effort": "medium",
-        "small_model": "gemini-4-neon"
+        "routine_effort": "medium",
+        "routine_model": "gemini-4-neon",
+        "standard_effort": "medium",
+        "standard_model": "gemini-4-neon"
       },
       "claude": {
-        "large_effort": "high",
-        "large_model": "sonnet",
+        "frontier_effort": "high",
+        "frontier_model": "sonnet",
+        "hard_effort": "high",
+        "hard_model": "sonnet",
         "model": "",
-        "small_effort": "medium",
-        "small_model": "sonnet"
+        "routine_effort": "medium",
+        "routine_model": "sonnet",
+        "standard_effort": "medium",
+        "standard_model": "sonnet"
       },
       "codex": {
-        "large_effort": "high",
-        "large_model": "gpt-6.2-sol",
+        "frontier_effort": "high",
+        "frontier_model": "gpt-6.2-sol",
+        "hard_effort": "high",
+        "hard_model": "gpt-6.2-sol",
         "model": "",
-        "small_effort": "medium",
-        "small_model": "gpt-6.2-sol"
+        "routine_effort": "medium",
+        "routine_model": "gpt-6.2-sol",
+        "standard_effort": "medium",
+        "standard_model": "gpt-6.2-sol"
       },
       "cursor": {
-        "large_model": "grok-4.7-xhigh",
-        "small_model": "grok-4.7-high"
+        "frontier_model": "grok-4.7-xhigh",
+        "hard_model": "grok-4.7-xhigh",
+        "routine_model": "grok-4.7-high",
+        "standard_model": "grok-4.7-high"
       },
       "devin": {
-        "large_model": "swe-2.1",
-        "small_model": "swe-2.1"
+        "frontier_model": "swe-2.1",
+        "hard_model": "swe-2.1",
+        "routine_model": "swe-2.1",
+        "standard_model": "swe-2.1"
       },
       "droid": {
-        "large_model": "",
-        "small_model": ""
+        "frontier_model": "",
+        "hard_model": "",
+        "routine_model": "",
+        "standard_model": ""
       },
       "grok": {
-        "large_effort": "xhigh",
-        "large_model": "",
+        "frontier_effort": "xhigh",
+        "frontier_model": "",
+        "hard_effort": "xhigh",
+        "hard_model": "",
         "model": "",
-        "small_effort": "high",
-        "small_model": ""
+        "routine_effort": "high",
+        "routine_model": "",
+        "standard_effort": "high",
+        "standard_model": ""
       },
       "kimi": {
-        "large_model": "",
-        "small_model": ""
+        "frontier_model": "",
+        "hard_model": "",
+        "routine_model": "",
+        "standard_model": ""
       },
       "opencode": {
-        "large_effort": "high",
-        "large_model": "opencode-go/deepseek-v4.1-flash",
+        "frontier_effort": "high",
+        "frontier_model": "opencode-go/deepseek-v4.1-flash",
+        "hard_effort": "high",
+        "hard_model": "opencode-go/deepseek-v4.1-flash",
         "model": "",
-        "small_effort": "medium",
-        "small_model": "opencode-go/deepseek-v4.1-flash"
+        "routine_effort": "medium",
+        "routine_model": "opencode-go/deepseek-v4.1-flash",
+        "standard_effort": "medium",
+        "standard_model": "opencode-go/deepseek-v4.1-flash"
       },
       "pi": {
-        "large_effort": "high",
-        "large_model": "",
+        "frontier_effort": "high",
+        "frontier_model": "",
+        "hard_effort": "high",
+        "hard_model": "",
         "model": "",
-        "small_effort": "medium",
-        "small_model": ""
+        "routine_effort": "medium",
+        "routine_model": "",
+        "standard_effort": "medium",
+        "standard_model": ""
       }
     },
     "review": {

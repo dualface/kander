@@ -34,12 +34,11 @@ func remoteGitFixture(t *testing.T, slug string) (*remote.Session, api.Task, str
 func TestRemoteNativeResumeRenamesExactlyOnce(t *testing.T) {
 	skipOnWindows(t)
 	session, card, _ := remoteGitFixture(t, "native-session-rename")
-	cfg, err := loadEffective()
-	if err != nil {
-		t.Fatal(err)
-	}
 	command := "/rename {name}"
-	cfg.Agents["claude"] = config.AgentDefinition{RenameCommand: &command, RenameDelivery: &config.RenameDelivery{}}
+	def := config.AgentFor("claude")
+	def.RenameCommand = command
+	def.RenameDelivery = &config.RenameDelivery{}
+	installGlobalAgentDef(t, "claude", def)
 	t.Setenv("KANBAN_TMUX_PANE_OUTPUT", "agent screen")
 	launcher := registerStatusLauncher(t, "status-native-resume", "claude")
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, card.TaskID, "g1"))
@@ -324,11 +323,18 @@ func TestImplicitNativeResumeWithJSONRefusesBeforeTheReceiptAndReplaysCompletedO
 	restore = withTerminalDefaultLauncher(t)
 	defer restore()
 	code, stdout, stderr = commandtest.Capture(func() int { return RunResumeRemote(append([]string{"--json"}, args...)) })
-	if code != 0 || strings.Contains(stderr, "interactive_required") || !strings.Contains(stdout, "replayed") {
+	if code != 0 || strings.Contains(stderr, "interactive_required") || !strings.Contains(stdout, `"replayed":true`) || !strings.Contains(stdout, `"size":"small"`) || !strings.Contains(stdout, `"tier":"standard"`) {
 		t.Fatalf("replay: code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
 	}
 	if actual, _ := os.ReadFile(log); !bytes.Equal(afterTakeover, actual) {
 		t.Fatal("the replay invoked the terminal")
+	}
+	code, stdout, stderr = commandtest.Capture(func() int { return RunResumeRemote(args) })
+	if code != 0 || !strings.Contains(stdout, "tier=standard") {
+		t.Fatalf("text replay: code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
+	}
+	if actual, _ := os.ReadFile(log); !bytes.Equal(afterTakeover, actual) {
+		t.Fatal("the text replay invoked the terminal")
 	}
 }
 

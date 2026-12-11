@@ -38,6 +38,7 @@ func newGateMsg(code int, message string) *gateError {
 
 type agentSettings struct {
 	name                  string
+	def                   config.AgentDefinition
 	checkInterval         int
 	maxRuntime            int
 	executable            string
@@ -147,15 +148,11 @@ func userHome() string {
 }
 
 func agentSettingsFor(agent, role, scale string) (agentSettings, error) {
-	cfg, err := config.Effective(nil)
-	if err != nil {
-		cfg = nil
-	}
-	if !config.HasReviewTemplate(cfg, agent) {
+	if !config.HasReviewTemplate(agent) {
 		return agentSettings{}, newGate(2, "review.unsupported_reviewer_agent", agent)
 	}
-	def := config.AgentFor(cfg, agent)
-	if def.Review == nil || def.Args == nil || def.Args.Review == nil {
+	def := config.AgentFor(agent)
+	if def.Review == nil || def.Args.Review == nil {
 		return agentSettings{}, newGate(2, "review.unsupported_reviewer_agent", agent)
 	}
 	review := def.Review
@@ -222,12 +219,12 @@ func agentSettingsFor(agent, role, scale string) (agentSettings, error) {
 	for key, value := range review.Env {
 		env[key] = value
 	}
-	// ReviewExecutable keeps built-in review off the execution path overlay.
 	return agentSettings{
 		name:                  config.AgentDisplayName(agent),
+		def:                   def,
 		checkInterval:         checkInterval,
 		maxRuntime:            maxRuntime,
-		executable:            config.ReviewExecutable(cfg, agent),
+		executable:            config.ReviewExecutable(agent),
 		model:                 model,
 		effort:                effort,
 		reviewHomeEnv:         homeError,
@@ -264,21 +261,12 @@ func looksLikeAbsolutePath(value string) bool {
 }
 
 func containsAgent(name string) bool {
-	cfg, err := config.Effective(nil)
-	if err != nil {
-		cfg = nil
-	}
-	return config.HasReviewTemplate(cfg, name)
+	return config.HasReviewTemplate(name)
 }
 
 func splitAgentArgs(args []string) (agent string, rest []string, err error) {
 	if containsAgent(args[0]) {
 		return args[0], args[1:], nil
-	}
-	if cfg, err := config.Effective(nil); err == nil {
-		if _, unusable := cfg.UnusableAgents[args[0]]; unusable {
-			return "", nil, newGateMsg(2, config.UnavailableAgentError(cfg, args[0]).Error())
-		}
 	}
 	if looksLikeAbsolutePath(args[0]) {
 		return "", args, nil
@@ -309,9 +297,9 @@ func reviewerFromConfig(role, scale string) (string, error) {
 		scale = "large"
 	}
 	agent := config.ReviewerFor(cfg, scale, role)
-	if !config.HasAgent(cfg, agent) && !containsAgent(agent) {
+	if !config.HasAgent(agent) && !containsAgent(agent) {
 		// The role names an agent this version cannot use, such as one a newer version added.
-		return "", newGateMsg(1, config.UnavailableAgentError(cfg, agent).Error())
+		return "", newGateMsg(1, config.UnavailableAgentError(agent).Error())
 	}
 	if !containsAgent(agent) {
 		return "", newGate(1, "review.unsupported_reviewer_agent", agent)
@@ -329,9 +317,9 @@ func reviewScaleFromTask(taskInput string) string {
 	if err != nil {
 		return "large"
 	}
-	size := board.MetadataFrom(board.NormalizeLegacyCard(string(data)), board.FieldSize)
-	if size == "small" || size == "large" {
-		return size
+	size, err := board.CardTextSize(board.NormalizeLegacyCard(string(data)))
+	if err != nil {
+		return "large"
 	}
-	return "large"
+	return size
 }

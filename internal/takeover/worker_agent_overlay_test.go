@@ -32,25 +32,30 @@ func isolateUserEnvironment(t *testing.T) {
 }
 
 // stopAddress is a lost codex execution on a tmux pane that runs the
-// foreground process its project overlay names, stopped from a process
-// directory outside every project, as the worker stops it. The overlay also
-// names an exit command that the scope configuration does not have.
+// foreground process its global agent definition names, stopped from a process
+// directory outside every project, as the worker stops it.
 func stopAddress(t *testing.T) (worker.AgentAddress, string) {
 	t.Helper()
 	isolateUserEnvironment(t)
 	t.Chdir(t.TempDir())
 	root, _ := setupBoard(t)
-	project := t.TempDir()
-	if out, err := exec.Command("git", "init", "-q", project).CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v %s", err, out)
-	}
-	overlay := `{"agents":{"codex":{"process_name":"codex-project","exit_command":"` + overlayExitCommand + `"}}}`
-	if err := os.WriteFile(filepath.Join(project, config.OverlayFilename), []byte(overlay), 0o600); err != nil {
+	defDir := t.TempDir()
+	defJSON := `{"schema_version":2,"name":"codex","path":"codex","process_name":"codex-project","exit_command":"` + overlayExitCommand + `","args":{"start":[],"resume":["resume","{session}"]},"session":{"mode":"discovered","discovery":{"command":["{path}","sessions"],"format":"lines","timeout_ms":5000}}}`
+	if err := os.WriteFile(filepath.Join(defDir, "codex.json"), []byte(defJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	prev := config.AgentDefinitionDirs
+	config.AgentDefinitionDirs = func() []config.AgentDefinitionDir {
+		return []config.AgentDefinitionDir{{Source: config.AgentSourceGlobal, Path: defDir}}
+	}
+	config.ReloadAgentDefinitions()
+	t.Cleanup(func() {
+		config.AgentDefinitionDirs = prev
+		config.ReloadAgentDefinitions()
+	})
 	t.Setenv("KANBAN_TMUX_CURRENT_COMMAND", "codex-project")
 	t.Setenv("KANBAN_TMUX_PANE_SESSION", "id-1")
-	return worker.AgentAddress{Window: "tmux:$88:@8:%1", Session: "codex id-1", ConfigDir: project}, filepath.Join(root, "tmux.log")
+	return worker.AgentAddress{Window: "tmux:$88:@8:%1", Session: "codex id-1"}, filepath.Join(root, "tmux.log")
 }
 
 func TestWorkerStopTypesTheExitCommandOfTheProjectOverlay(t *testing.T) {

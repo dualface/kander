@@ -207,6 +207,8 @@ func addRemoteHolderCardAs(t *testing.T, session *remote.Session, group, clientI
 	}
 	text := strings.ReplaceAll(second.Text, "<FILL_IN>", "filled")
 	text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: "+group, 1)
+	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
+	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
 	if second, err = holder.Project.PutDocument(t.Context(), "", second.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: second.Revision}, nil); err != nil {
 		t.Fatal(err)

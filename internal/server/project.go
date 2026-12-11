@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -56,12 +57,9 @@ type project struct {
 	indexRebuilding atomic.Bool
 	// recoverySettle records replay progress not yet followed by claim settlement. Guarded by mu.
 	recoverySettle bool
-	// recoveryLeasePending is guarded by mu. Set when in-process recovery settles
-	// claims and cleared only after boundaryRefreshStartupLeases succeeds with
-	// startupLeaseHealthy(p.server.now()) == true right before FinishIndexRebuild.
+	// recoveryLeasePending is guarded by mu until recovery lease refresh passes.
 	recoveryLeasePending bool
-	// startupLeaseFloor is the earliest expiry guaranteed by the most recent
-	// startupLeases pass. Publication gates require startupLeaseHealthy(s.now()).
+	// startupLeaseFloor is the earliest expiry guaranteed by startupLeases.
 	startupLeaseFloor time.Time
 	// policy is the current project policy (see policy.go). Writes replace it
 	// under mu after the file is written; reads load it without a lock.
@@ -265,11 +263,17 @@ func (p *project) changed(id string, generation uint64) {
 	}
 }
 
-func (p *project) newTask(scope receiptScope, req api.NewTask, submitter string) outcome {
+func (p *project) newTask(scope receiptScope, req api.NewTask, submitter string, peerProtocol int) outcome {
 	if err := p.lockBoard(); err != nil {
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
+	var assessment *board.Assessment
+	if peerProtocol >= api.AssessmentProtocolVersion {
+		assessment = &board.Assessment{Difficulty: req.Difficulty, Risk: req.Risk, Scale: req.Scale, Present: true}
+	} else if req.Difficulty != "" || req.Risk != "" || req.Scale != "" {
+		return outcome{err: apiError(api.CodeProtocolIncompatible, "assessment fields require protocol "+strconv.Itoa(api.AssessmentProtocolVersion))}
+	}
 	run := func() outcome {
 		var created api.Task
 		extension := board.TransactionExtension{Groups: []string{serviceGroup}, Published: p.indexPublication, Checkpoint: p.server.publicationFault, After: func(tx *board.Transaction) error {
@@ -281,7 +285,7 @@ func (p *project) newTask(scope receiptScope, req api.NewTask, submitter string)
 			return p.stageOperationReceiptStatus(tx, scope, "new", req, http.StatusCreated, created)
 		}}
 		_, err := board.NewTaskWithTransaction(p.board, board.NewTaskInput{
-			Kind: req.Type, Slug: req.Slug, Title: req.Title, Language: req.Language, Large: req.Large, Submitter: submitter, Description: req.Description,
+			Kind: req.Type, Slug: req.Slug, Title: req.Title, Language: req.Language, Large: req.Large, Submitter: submitter, Description: req.Description, Assessment: assessment,
 		}, extension)
 		if err != nil {
 			return outcome{err: err}
@@ -335,8 +339,17 @@ func (p *project) putDocument(scope receiptScope, id string, doc api.Document, h
 	}
 	applied := func() (outcome, bool) {
 		current, err := p.document(id, doc.Path)
-		if err != nil || current.ExpectedRevision <= doc.ExpectedRevision || current.SHA256 != doc.SHA256 {
+		if err != nil || current.ExpectedRevision <= doc.ExpectedRevision {
 			return outcome{}, false
+		}
+		if current.SHA256 != doc.SHA256 {
+			if doc.Path != "spec.md" {
+				return outcome{}, false
+			}
+			derived := board.DeriveSpecSize(doc.Text, current.Text)
+			if digest(derived) != current.SHA256 {
+				return outcome{}, false
+			}
 		}
 		t, err := p.show(id)
 		return outcome{status: http.StatusOK, body: t}, err == nil
@@ -539,12 +552,7 @@ func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) out
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
-	check := func() error {
-		if err := p.requireRecoveryLeasesReady(); err != nil {
-			return err
-		}
-		return p.checkSnapshotClaim(p.taskClaimCreatesSnapshot(id), revision, branchMode)
-	}
+	check := func() error { return p.checkClaimAdmission(id, revision, branchMode) }
 	run := func() outcome {
 		view, err := board.LoadBoard(p.board)
 		if err != nil {

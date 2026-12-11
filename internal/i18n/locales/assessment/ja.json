@@ -1,0 +1,14 @@
+{
+  "board.assessment_invalid": "評価フィールドが無効または不完全です（{{.V0}}）。有効な値: {{.V1}}",
+  "board.assessment_lowered": "凍結済みの評価フィールド {{.V0}} を {{.V1}} から {{.V2}} に下げることはできません",
+  "board.assessment_removed": "既存の評価フィールド {{.V0}} は削除できません",
+  "board.assessment_required": "todo に移す前にすべての評価フィールドを設定してください: {{.V0}}",
+  "board.size_conflicts_assessment": "指定された SIZE（{{.V0}}）が DIFFICULTY と SCALE から導出された SIZE（{{.V1}}）と矛盾しています",
+  "board.size_not_derived": "SIZE（{{.V0}}）が DIFFICULTY と SCALE から導出された SIZE（{{.V1}}）と一致しません",
+  "board.todo_hint_size_derived": "次の手順: kander update で spec.md を再公開し、導出された SIZE を書き込ませてください。",
+  "board.update_hint_assessment_invalid": "次の手順: DIFFICULTY、RISK、SCALE の 3 行をすべて 1 行ずつ有効な値で記述するか、3 行とも省略してください。",
+  "board.update_hint_assessment_lowered": "次の手順: 凍結済みの評価フィールドは上げるのみ可能です。元の値を維持するか、より高い段階を選んでください。",
+  "board.update_hint_size_derived": "次の手順: SIZE は DIFFICULTY と SCALE から導出されます。kander show が表示する SIZE 行を維持するか、DIFFICULTY または SCALE を変更してください。",
+  "remote.assessment_server_old": "サーバーのプロトコルバージョンが古く、--difficulty、--risk、--scale に対応していません。サーバーを先にアップグレードするか、これらのオプションを省略してください",
+  "remote.assessment_value_invalid": "{{.V0}} の値 {{.V1}} は無効です。有効な値: {{.V2}}"
+}

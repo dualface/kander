@@ -1,5 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "name": "devin",
+  "display_name": "Devin",
   "path": "devin",
   "process_name": "devin",
   "args": {
@@ -39,7 +41,7 @@
   "session": {
     "mode": "discovered",
     "discovery": {
-      "args": ["list", "--format", "json"],
+      "command": ["{path}", "list", "--format", "json"],
       "format": "json",
       "id_field": "id",
       "match": [{"field": "working_directory", "equals": "{cwd}"}],
@@ -48,8 +50,6 @@
   },
   "exit_command": "/exit",
   "program_status": {"reports": true, "app": "devin"},
-  "display_name": "Devin",
-  "supports_effort": false,
   "prompt_delivery": {
     "mode": "argv"
   },
@@ -66,9 +66,9 @@
       "parse": "raw"
     }
   },
-  "rules_target": {
-    "global": ".config/devin/AGENTS.md",
-    "project": "AGENTS.md"
+  "rules": {
+    "project": "AGENTS.md",
+    "integration": "markdown-reference"
   },
   "config_home": {
     "default": ".config/devin",
@@ -80,11 +80,15 @@
       }
     ]
   },
-  "rules_integration": "markdown-reference",
-  "large_model": "swe-2.1",
-  "small_model": "swe-2.1",
-  "model": "swe-2.1",
-  "model_choices": [
-    {"id": "swe-2.1"}
-  ]
+  "models": {
+    "supports_effort": false,
+    "defaults": {
+      "large_model": "swe-2.1",
+      "small_model": "swe-2.1",
+      "review_model": "swe-2.1"
+    },
+    "choices": [
+      {"id": "swe-2.1"}
+    ]
+  }
 }

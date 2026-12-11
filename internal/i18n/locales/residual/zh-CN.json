@@ -1,5 +1,6 @@
 {
   "board.residual_corrupt": "遗留清单文件 {{.V0}} 已损坏。",
+  "board.residual_counter_overflow": "遗留清单计数器 {{.V0}} 已达到 uint64 上限。",
   "board.residual_card_state": "卡片 {{.V0}} 在 {{.V1}}。只有卡片在 working 或 review 时才能写完成记录。",
   "board.residual_none_with_items": "完成记录只能给出遗留项或 --none，不能同时给出。",
   "board.residual_items_required": "完成记录没有遗留项。卡片没有遗留问题时，请用 --none 记录。",

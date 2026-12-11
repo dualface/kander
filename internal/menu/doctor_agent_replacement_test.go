@@ -22,8 +22,10 @@ func usableAgentsFixture() map[string]agentState {
 func TestPlanToolReplacementsCoversBrokenFields(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.KanbanAgent = "devin"
-	cfg.KanbanAgents["large"] = "devin"
-	cfg.KanbanAgents["small"] = "claude"
+	cfg.KanbanAgents["frontier"] = "claude"
+	cfg.KanbanAgents["hard"] = "devin"
+	cfg.KanbanAgents["standard"] = "claude"
+	cfg.KanbanAgents["routine"] = "claude"
 	cfg.ChatAgent = "kimi"
 	for _, scale := range config.TaskScales {
 		for _, role := range config.ReviewRoles {
@@ -40,7 +42,7 @@ func TestPlanToolReplacementsCoversBrokenFields(t *testing.T) {
 		fields = append(fields, plan.field)
 		byField[plan.field] = plan
 	}
-	want := []string{"kanban_agent", "kanban_agents.large", "chat_agent", "reviewers.large.PMQA", "reviewers.small.Security"}
+	want := []string{"kanban_agent", "kanban_agents.hard", "chat_agent", "reviewers.large.PMQA", "reviewers.small.Security"}
 	if !slices.Equal(fields, want) {
 		t.Fatalf("fields=%v want %v", fields, want)
 	}
@@ -49,8 +51,8 @@ func TestPlanToolReplacementsCoversBrokenFields(t *testing.T) {
 			t.Fatalf("%s candidates=%v", plan.field, plan.candidates)
 		}
 	}
-	if byField["kanban_agents.large"].defaultFrom != "kanban_agent" || byField["kanban_agents.large"].fallback != "devin" {
-		t.Fatalf("scale default chain wrong: %+v", byField["kanban_agents.large"])
+	if byField["kanban_agents.hard"].defaultFrom != "kanban_agent" || byField["kanban_agents.hard"].fallback != "devin" {
+		t.Fatalf("tier default chain wrong: %+v", byField["kanban_agents.hard"])
 	}
 	if byField["reviewers.large.PMQA"].current != "devin" {
 		t.Fatalf("current=%s", byField["reviewers.large.PMQA"].current)
@@ -137,24 +139,26 @@ func TestCollectToolReplacementsStopsOnInputError(t *testing.T) {
 func TestRepairConfiguredToolsAppliesDecisions(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.KanbanAgent = "devin"
-	cfg.KanbanAgents["large"] = "devin"
-	cfg.KanbanAgents["small"] = "claude"
+	cfg.KanbanAgents["frontier"] = "claude"
+	cfg.KanbanAgents["hard"] = "devin"
+	cfg.KanbanAgents["standard"] = "claude"
+	cfg.KanbanAgents["routine"] = "claude"
 	cfg.ChatAgent = "kimi"
 	cfg.Reviewers["large"]["PMQA"] = "devin"
 	cfg.Reviewers["small"]["PMQA"] = "claude"
 	decisions := toolRepairDecisions{chatExplicit: true, fields: map[string]string{
-		"kanban_agent":         "pi",
-		"kanban_agents.large":  "claude",
-		"chat_agent":           "pi",
-		"reviewers.large.PMQA": "claude",
-		"reviewers.small.PMQA": "pi", // not broken: must be ignored
-		"kanban_agents.small":  "pi", // not broken: must be ignored
+		"kanban_agent":           "pi",
+		"kanban_agents.hard":     "claude",
+		"chat_agent":             "pi",
+		"reviewers.large.PMQA":   "claude",
+		"reviewers.small.PMQA":   "pi", // not broken: must be ignored
+		"kanban_agents.standard": "pi", // not broken: must be ignored
 	}}
 	changes, warnings := repairConfiguredTools(cfg, cfg, usableAgentsFixture(), TerminalTools{}, decisions, nil)
 	if len(warnings) != 0 {
 		t.Fatalf("warnings=%v", warnings)
 	}
-	if cfg.KanbanAgent != "pi" || cfg.KanbanAgents["large"] != "claude" || cfg.ChatAgent != "pi" {
+	if cfg.KanbanAgent != "pi" || cfg.KanbanAgents["hard"] != "claude" || cfg.ChatAgent != "pi" {
 		t.Fatalf("execution decisions not applied: %+v", cfg)
 	}
 	if cfg.Reviewers["large"]["PMQA"] != "claude" {
@@ -162,17 +166,17 @@ func TestRepairConfiguredToolsAppliesDecisions(t *testing.T) {
 	}
 	// Decisions naming healthy fields are ignored: only broken fields are rewritten.
 	for _, change := range changes {
-		if strings.HasPrefix(change, "kanban_agents.small") || strings.HasPrefix(change, "reviewers.small.PMQA") {
+		if strings.HasPrefix(change, "kanban_agents.standard") || strings.HasPrefix(change, "reviewers.small.PMQA") {
 			t.Fatalf("healthy field was rewritten: %v", changes)
 		}
 	}
-	if cfg.KanbanAgents["small"] != "claude" || cfg.Reviewers["small"]["PMQA"] != "claude" {
+	if cfg.KanbanAgents["standard"] != "claude" || cfg.Reviewers["small"]["PMQA"] != "claude" {
 		t.Fatalf("healthy fields were rewritten: %+v", cfg)
 	}
 	if cfg.Models.ReviewRoles["PMQA"]["large_agent"] != "claude" {
 		t.Fatalf("role model binding not synced: %+v", cfg.Models.ReviewRoles["PMQA"])
 	}
-	for _, want := range []string{"kanban_agent: devin -> pi", "kanban_agents.large: devin -> claude", "chat_agent: kimi -> pi", "reviewers.large.PMQA: devin -> claude"} {
+	for _, want := range []string{"kanban_agent: devin -> pi", "kanban_agents.hard: devin -> claude", "chat_agent: kimi -> pi", "reviewers.large.PMQA: devin -> claude"} {
 		if !slices.Contains(changes, want) {
 			t.Fatalf("changes missing %q: %v", want, changes)
 		}
@@ -195,7 +199,7 @@ func TestRepairConfiguredToolsWarnsAndKeepsWithoutCandidates(t *testing.T) {
 		t.Fatal("missing no-candidate warnings")
 	}
 	joined := strings.Join(warnings, "\n")
-	for _, field := range []string{"kanban_agent", "kanban_agents.large", "kanban_agents.small", "chat_agent", "reviewers.large.PMQA", "reviewers.large.Security", "reviewers.small.PMQA", "reviewers.small.Security"} {
+	for _, field := range []string{"kanban_agent", "kanban_agents.frontier", "kanban_agents.hard", "kanban_agents.standard", "kanban_agents.routine", "chat_agent", "reviewers.large.PMQA", "reviewers.large.Security", "reviewers.small.PMQA", "reviewers.small.Security"} {
 		if !strings.Contains(joined, field) {
 			t.Fatalf("warning missing %s:\n%s", field, joined)
 		}
@@ -209,8 +213,10 @@ func TestRepairDoctorConfigInteractiveCollectsBeforeRepair(t *testing.T) {
 	cfgPath := filepath.Join(home, "config.json")
 	cfg := config.DefaultConfig()
 	cfg.KanbanAgent = "devin"
-	cfg.KanbanAgents["large"] = "devin"
-	cfg.KanbanAgents["small"] = "claude"
+	cfg.KanbanAgents["frontier"] = "claude"
+	cfg.KanbanAgents["hard"] = "devin"
+	cfg.KanbanAgents["standard"] = "claude"
+	cfg.KanbanAgents["routine"] = "claude"
 	cfg.ChatAgent = "kimi"
 	cfg.Reviewers["large"]["PMQA"] = "devin"
 	data, err := json.Marshal(cfg)
@@ -225,7 +231,7 @@ func TestRepairDoctorConfigInteractiveCollectsBeforeRepair(t *testing.T) {
 	var prompts []string
 	answers := map[string]string{
 		"kanban_agent":         "pi",
-		"kanban_agents.large":  "pi",
+		"kanban_agents.hard":   "pi",
 		"chat_agent":           "claude",
 		"reviewers.large.PMQA": "claude",
 	}
@@ -246,7 +252,7 @@ func TestRepairDoctorConfigInteractiveCollectsBeforeRepair(t *testing.T) {
 		t.Fatal("interactive repair failed")
 	}
 	// Every broken field got its own prompt.
-	for _, field := range []string{"kanban_agent", "kanban_agents.large", "chat_agent", "reviewers.large.PMQA"} {
+	for _, field := range []string{"kanban_agent", "kanban_agents.hard", "chat_agent", "reviewers.large.PMQA"} {
 		found := false
 		for _, prompt := range prompts {
 			if strings.Contains(prompt, field) {
@@ -257,7 +263,7 @@ func TestRepairDoctorConfigInteractiveCollectsBeforeRepair(t *testing.T) {
 			t.Fatalf("no prompt for %s: %v", field, prompts)
 		}
 	}
-	if repaired.KanbanAgent != "pi" || repaired.KanbanAgents["large"] != "pi" || repaired.ChatAgent != "claude" || repaired.Reviewers["large"]["PMQA"] != "claude" {
+	if repaired.KanbanAgent != "pi" || repaired.KanbanAgents["hard"] != "pi" || repaired.ChatAgent != "claude" || repaired.Reviewers["large"]["PMQA"] != "claude" {
 		t.Fatalf("user choices were not written: %+v", repaired)
 	}
 	// The written config agrees with the returned one.
@@ -348,21 +354,21 @@ func TestRepairDoctorConfigDerivedChatFollowsLarge(t *testing.T) {
 	}
 	found := false
 	for _, prompt := range prompts {
-		if strings.Contains(prompt, "kanban_agents.large") {
+		if strings.Contains(prompt, "kanban_agents.hard") {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("kanban_agents.large should have prompted: %v", prompts)
+		t.Fatalf("kanban_agents.hard should have prompted: %v", prompts)
 	}
 	if repaired.ChatAgent != "pi" {
-		t.Fatalf("derived chat must follow the repaired large agent: %s", repaired.ChatAgent)
+		t.Fatalf("derived chat must follow the repaired hard agent: %s", repaired.ChatAgent)
 	}
 	saved, err := config.LoadScope(false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.ChatAgent != "pi" || saved.KanbanAgents["large"] != "pi" {
+	if saved.ChatAgent != "pi" || saved.KanbanAgents["hard"] != "pi" {
 		t.Fatalf("saved config wrong: %+v", saved)
 	}
 }
