@@ -32,6 +32,7 @@ structure Clg where
   retainedSource : Nat
   dismissPre : Nat
   dismissPost : Nat
+  dismissTarget : Nat
   dismissSend : Nat
   forgetGate : Nat
   forgetProbe : Nat
@@ -44,12 +45,13 @@ def enc (x : Clg) : State :=
   [("sessionMerge", enumV x.sessionMerge), ("claimCheck", enumV x.claimCheck),
     ("bindingCheck", enumV x.bindingCheck), ("coordGroup", enumV x.coordGroup),
     ("retainedSource", enumV x.retainedSource), ("dismissPre", enumV x.dismissPre),
-    ("dismissPost", enumV x.dismissPost), ("dismissSend", enumV x.dismissSend),
+    ("dismissPost", enumV x.dismissPost), ("dismissTarget", enumV x.dismissTarget),
+    ("dismissSend", enumV x.dismissSend),
     ("forgetGate", enumV x.forgetGate), ("forgetProbe", enumV x.forgetProbe),
     ("forgetPolicy", enumV x.forgetPolicy), ("forgetRecord", enumV x.forgetRecord),
     ("forgetExec", enumV x.forgetExec)]
 
-private def initClg : Clg := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
+private def initClg : Clg := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
 
 theorem find_credentialHeadCheck : M.findEvent "credentialHeadCheck" = some credentialHeadCheckEvent := rfl
 theorem find_credentialSessionMerge : M.findEvent "credentialSessionMerge" = some credentialSessionMergeEvent := rfl
@@ -61,6 +63,7 @@ theorem find_coordinatorGroupCheck : M.findEvent "coordinatorGroupCheck" = some 
 theorem find_retainedSourceCheck : M.findEvent "retainedSourceCheck" = some retainedSourceCheckEvent := rfl
 theorem find_dismissScenePreRPC : M.findEvent "dismissScenePreRPC" = some dismissScenePreRPCEvent := rfl
 theorem find_dismissRecordPostRPC : M.findEvent "dismissRecordPostRPC" = some dismissRecordPostRPCEvent := rfl
+theorem find_dismissTargetPostRPC : M.findEvent "dismissTargetPostRPC" = some dismissTargetPostRPCEvent := rfl
 theorem find_dismissPreSend : M.findEvent "dismissPreSend" = some dismissPreSendEvent := rfl
 theorem find_forgetRunGate : M.findEvent "forgetRunGate" = some forgetRunGateEvent := rfl
 theorem find_forgetDialFailureCheck : M.findEvent "forgetDialFailureCheck" = some forgetDialFailureCheckEvent := rfl
@@ -78,7 +81,8 @@ theorem sz_ccf : M.enumSize "coordCredFault" = some 4 := rfl
 theorem sz_cgv : M.enumSize "coordGroupVerdict" = some 8 := rfl
 theorem sz_rsv : M.enumSize "retainedSourceVerdict" = some 3 := rfl
 theorem sz_dpv : M.enumSize "dismissPreVerdict" = some 4 := rfl
-theorem sz_dqv : M.enumSize "dismissPostVerdict" = some 5 := rfl
+theorem sz_dqv : M.enumSize "dismissPostVerdict" = some 3 := rfl
+theorem sz_dtv : M.enumSize "dismissTargetVerdict" = some 3 := rfl
 theorem sz_dsv : M.enumSize "dismissSendVerdict" = some 4 := rfl
 theorem sz_fgv : M.enumSize "forgetGateVerdict" = some 6 := rfl
 theorem sz_pds : M.enumSize "probeDnsState" = some 3 := rfl
@@ -104,8 +108,8 @@ theorem ct_cgv : M.ctorsOf "coordGroupVerdict" = some ["allow", "noGroup", "mism
 theorem ct_rsv : M.ctorsOf "retainedSourceVerdict" = some ["useCredential", "useRetainedFile",
     "refuseRetainedMismatch"] := rfl
 theorem ct_dpv : M.ctorsOf "dismissPreVerdict" = some ["okExact", "okAgentOnly", "wrongState", "sceneMismatch"] := rfl
-theorem ct_dqv : M.ctorsOf "dismissPostVerdict" = some ["ok", "selfClaimed", "recordMismatch",
-    "noContainer", "sessionInvalid"] := rfl
+theorem ct_dqv : M.ctorsOf "dismissPostVerdict" = some ["ok", "selfClaimed", "recordMismatch"] := rfl
+theorem ct_dtv : M.ctorsOf "dismissTargetVerdict" = some ["ok", "noContainer", "sessionInvalid"] := rfl
 theorem ct_dsv : M.ctorsOf "dismissSendVerdict" = some ["proceed", "taskChanged", "paneStale", "reverseLookup"] := rfl
 theorem ct_fgv : M.ctorsOf "forgetGateVerdict" = some ["refuseInteractive", "refuseConfigured", "outputEmpty",
     "probeThenOutput", "probeThenExecute", "probeConfirmProbeExecute"] := rfl
@@ -125,6 +129,7 @@ theorem ty_cg : M.fieldTy "coordGroup" = some (.scalar (.enum "coordGroupVerdict
 theorem ty_rs : M.fieldTy "retainedSource" = some (.scalar (.enum "retainedSourceVerdict")) := rfl
 theorem ty_dp : M.fieldTy "dismissPre" = some (.scalar (.enum "dismissPreVerdict")) := rfl
 theorem ty_dq : M.fieldTy "dismissPost" = some (.scalar (.enum "dismissPostVerdict")) := rfl
+theorem ty_dt : M.fieldTy "dismissTarget" = some (.scalar (.enum "dismissTargetVerdict")) := rfl
 theorem ty_ds : M.fieldTy "dismissSend" = some (.scalar (.enum "dismissSendVerdict")) := rfl
 theorem ty_fg : M.fieldTy "forgetGate" = some (.scalar (.enum "forgetGateVerdict")) := rfl
 theorem ty_fp : M.fieldTy "forgetProbe" = some (.scalar (.enum "forgetProbeVerdict")) := rfl
@@ -276,17 +281,19 @@ theorem dismissScenePreRPC_lazy_mismatch (pm : Params) (x : Clg) (se ao : Bool) 
       some (enc { x with dismissPre := 3 }) := by
   rw [dismissScenePreRPC_spec]; rfl
 
-theorem dismissRecordPostRPC_spec (pm : Params) (x : Clg) (sc rm cs sv : Bool) :
-    step M pm (enc x) ⟨"dismissRecordPostRPC", [boolV sc, boolV rm, boolV cs, boolV sv]⟩ =
-      some (enc { x with dismissPost :=
-        if sc then 1 else if !rm then 2 else if !cs then 3 else if !sv then 4 else 0 }) := by
+theorem dismissRecordPostRPC_spec (pm : Params) (x : Clg) (sc rm : Bool) :
+    step M pm (enc x) ⟨"dismissRecordPostRPC", [boolV sc, boolV rm]⟩ =
+      some (enc { x with dismissPost := if sc then 1 else if !rm then 2 else 0 }) := by
   cases sc
-  · cases rm
-    · clg_simp [find_dismissRecordPostRPC, dismissRecordPostRPCEvent, sz_dqv, ct_dqv, ty_dq, dqvLit]
-    · cases cs
-      · clg_simp [find_dismissRecordPostRPC, dismissRecordPostRPCEvent, sz_dqv, ct_dqv, ty_dq, dqvLit]
-      · cases sv <;> clg_simp [find_dismissRecordPostRPC, dismissRecordPostRPCEvent, sz_dqv, ct_dqv, ty_dq, dqvLit]
+  · cases rm <;> clg_simp [find_dismissRecordPostRPC, dismissRecordPostRPCEvent, sz_dqv, ct_dqv, ty_dq, dqvLit]
   · clg_simp [find_dismissRecordPostRPC, dismissRecordPostRPCEvent, sz_dqv, ct_dqv, ty_dq, dqvLit]
+
+theorem dismissTargetPostRPC_spec (pm : Params) (x : Clg) (cs sv : Bool) :
+    step M pm (enc x) ⟨"dismissTargetPostRPC", [boolV cs, boolV sv]⟩ =
+      some (enc { x with dismissTarget := if !cs then 1 else if !sv then 2 else 0 }) := by
+  cases cs
+  · clg_simp [find_dismissTargetPostRPC, dismissTargetPostRPCEvent, sz_dtv, ct_dtv, ty_dt, dtvLit]
+  · cases sv <;> clg_simp [find_dismissTargetPostRPC, dismissTargetPostRPCEvent, sz_dtv, ct_dtv, ty_dt, dtvLit]
 
 theorem dismissPreSend_spec (pm : Params) (x : Clg) (tc ps ar : Bool) :
     step M pm (enc x) ⟨"dismissPreSend", [boolV tc, boolV ps, boolV ar]⟩ =
@@ -500,6 +507,7 @@ def audited : List Lean.Name := [
   ``dismissScenePreRPC_spec,
   ``dismissScenePreRPC_lazy_mismatch,
   ``dismissRecordPostRPC_spec,
+  ``dismissTargetPostRPC_spec,
   ``dismissPreSend_spec,
   ``forgetRunGate_spec,
   ``forgetDialFailureCheck_iff,

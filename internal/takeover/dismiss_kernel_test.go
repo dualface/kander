@@ -36,22 +36,25 @@ func TestDismissKernelGuardsAllConditions(t *testing.T) {
 		t.Fatalf("exact match got=%v want OkExact", got)
 	}
 
-	// Post-RPC record checks preserve exact priority order:
-	// SelfClaimed > RecordMismatch > NoContainer > SessionInvalid > Ok.
-	if got := evalDismissRecordPostRPC(true, false, false, false); got != clientlocalguards.DismissPostVerdictSelfClaimed {
+	// Post-RPC record checks enforce SelfClaimed > RecordMismatch > Ok BEFORE
+	// ParseWindow is ever called; target checks then enforce NoContainer > SessionInvalid > Ok.
+	if got := evalDismissRecordPostRPC(true, false); got != clientlocalguards.DismissPostVerdictSelfClaimed {
 		t.Fatalf("selfClaimed got=%v want SelfClaimed", got)
 	}
-	if got := evalDismissRecordPostRPC(false, false, false, false); got != clientlocalguards.DismissPostVerdictRecordMismatch {
+	if got := evalDismissRecordPostRPC(false, false); got != clientlocalguards.DismissPostVerdictRecordMismatch {
 		t.Fatalf("record mismatch got=%v want RecordMismatch", got)
 	}
-	if got := evalDismissRecordPostRPC(false, true, false, false); got != clientlocalguards.DismissPostVerdictNoContainer {
+	if got := evalDismissRecordPostRPC(false, true); got != clientlocalguards.DismissPostVerdictOk {
+		t.Fatalf("valid post-RPC record got=%v want Ok", got)
+	}
+	if got := evalDismissTargetPostRPC(false, false); got != clientlocalguards.DismissTargetVerdictNoContainer {
 		t.Fatalf("no container got=%v want NoContainer", got)
 	}
-	if got := evalDismissRecordPostRPC(false, true, true, false); got != clientlocalguards.DismissPostVerdictSessionInvalid {
+	if got := evalDismissTargetPostRPC(true, false); got != clientlocalguards.DismissTargetVerdictSessionInvalid {
 		t.Fatalf("invalid session got=%v want SessionInvalid", got)
 	}
-	if got := evalDismissRecordPostRPC(false, true, true, true); got != clientlocalguards.DismissPostVerdictOk {
-		t.Fatalf("valid post-RPC record got=%v want Ok", got)
+	if got := evalDismissTargetPostRPC(true, true); got != clientlocalguards.DismissTargetVerdictOk {
+		t.Fatalf("valid target got=%v want Ok", got)
 	}
 
 	// Pre-send checks: TaskChanged > PaneStale (with !allowReverse) / ReverseLookup (with allowReverse) > Proceed.
@@ -104,7 +107,13 @@ func TestDismissScenePreRPCShortCircuitsBeforeExecutionRecordRPC(t *testing.T) {
 	}
 	project := api.Project{ID: "dismiss-kernel-project", Name: "dismiss-kernel-project"}
 
-	var execRecordCalls atomic.Int32
+	var execRecordCalls, parseWindowCalls atomic.Int32
+	origParseWindow := parseDismissWindow
+	parseDismissWindow = func(window string) (terminal.Backend, terminal.Address, bool) {
+		parseWindowCalls.Add(1)
+		return origParseWindow(window)
+	}
+	t.Cleanup(func() { parseDismissWindow = origParseWindow })
 	servedCard := api.Task{
 		TaskID: task, Text: string(text), State: "done", Revision: 10,
 		Claim: &api.ClaimView{ClientID: identity, ExecutionID: dismissClaim, Generation: 1, Status: api.ClaimReleased},
@@ -191,8 +200,8 @@ func TestDismissScenePreRPCShortCircuitsBeforeExecutionRecordRPC(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), string(board.ExecutionClaim)) {
 		t.Fatalf("expected self_claimed refusal, got: %v", err)
 	}
-	if execRecordCalls.Load() != 1 {
-		t.Fatalf("matching scene must invoke ExecutionRecord once: calls=%d want 1", execRecordCalls.Load())
+	if execRecordCalls.Load() != 1 || parseWindowCalls.Load() != 0 {
+		t.Fatalf("self_claimed must invoke ExecutionRecord once and never call ParseWindow: rpc=%d parse=%d", execRecordCalls.Load(), parseWindowCalls.Load())
 	}
 
 	servedRecord.Kind = record.Kind
@@ -201,7 +210,31 @@ func TestDismissScenePreRPCShortCircuitsBeforeExecutionRecordRPC(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "different-owner") {
 		t.Fatalf("expected record_mismatch refusal, got: %v", err)
 	}
-	if execRecordCalls.Load() != 2 {
-		t.Fatalf("second post-RPC check must invoke ExecutionRecord once more: calls=%d want 2", execRecordCalls.Load())
+	if execRecordCalls.Load() != 2 || parseWindowCalls.Load() != 0 {
+		t.Fatalf("record_mismatch must invoke ExecutionRecord and never call ParseWindow: rpc=%d parse=%d", execRecordCalls.Load(), parseWindowCalls.Load())
+	}
+
+	// 4. Only after DismissRecordPostRPC returns Ok does ParseWindow run and feed DismissTargetPostRPC.
+	servedRecord.Owner = record.Owner
+	badWin := "unsupported:p1"
+	servedCard.Text = strings.Replace(servedCard.Text, board.MetadataFrom(servedCard.Text, board.FieldWindow), badWin, 1)
+	credNoContainer := credMatch
+	credNoContainer.ExecutionID = "finished-executor-3"
+	credNoContainer.Generation = 3
+	credNoContainer.Window = badWin
+	if err := service.SaveCredential(credNoContainer); err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.RemoveCredential(home, credNoContainer); err != nil {
+		t.Fatal(err)
+	}
+	servedCard.Claim.ExecutionID = credNoContainer.ExecutionID
+	servedCard.Claim.Generation = credNoContainer.Generation
+	err = commandRemoteDismiss(cfg, task, 120)
+	if err == nil || !strings.Contains(err.Error(), badWin) {
+		t.Fatalf("expected no_container refusal, got: %v", err)
+	}
+	if execRecordCalls.Load() != 3 || parseWindowCalls.Load() != 1 {
+		t.Fatalf("matching record must call ParseWindow once: rpc=%d parse=%d", execRecordCalls.Load(), parseWindowCalls.Load())
 	}
 }

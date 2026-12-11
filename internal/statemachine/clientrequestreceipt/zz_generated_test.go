@@ -17,9 +17,11 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	BeginSend{NewKey: 0},
-	BeginSend{NewKey: 1},
-	BeginSend{NewKey: 2},
+	BeginSend{NewKey: 0, NewInput: 1},
+	BeginSend{NewKey: 1, NewInput: 0},
+	BeginSend{NewKey: 1, NewInput: 1},
+	BeginSend{NewKey: 2, NewInput: 2},
+	BeginSend{NewKey: 2, NewInput: 1},
 	BeginRecover{},
 	InspectHit{FactsMatch: true},
 	InspectHit{FactsMatch: false},
@@ -42,6 +44,7 @@ func encodeState(s State) string {
 		"phase", vectortest.Str(receiptPhaseNames[s.Phase]),
 		"call", vectortest.Str(callStepNames[s.Call]),
 		"keySlot", vectortest.Uint(s.KeySlot),
+		"inputSlot", vectortest.Uint(s.InputSlot),
 		"serverCommitted", vectortest.Bool(s.ServerCommitted),
 	)
 }
@@ -49,7 +52,7 @@ func encodeState(s State) string {
 func encodeEvent(e Event) string {
 	switch ev := e.(type) {
 	case BeginSend:
-		return vectortest.Event("beginSend", "newKey", vectortest.Uint(ev.NewKey))
+		return vectortest.Event("beginSend", "newKey", vectortest.Uint(ev.NewKey), "newInput", vectortest.Uint(ev.NewInput))
 	case BeginRecover:
 		return vectortest.Event("beginRecover")
 	case InspectHit:

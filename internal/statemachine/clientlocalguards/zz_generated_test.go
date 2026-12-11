@@ -26,7 +26,9 @@ var retainedSourceVerdictNames = [RetainedSourceVerdictCount]string{"useCredenti
 
 var dismissPreVerdictNames = [DismissPreVerdictCount]string{"okExact", "okAgentOnly", "wrongState", "sceneMismatch"}
 
-var dismissPostVerdictNames = [DismissPostVerdictCount]string{"ok", "selfClaimed", "recordMismatch", "noContainer", "sessionInvalid"}
+var dismissPostVerdictNames = [DismissPostVerdictCount]string{"ok", "selfClaimed", "recordMismatch"}
+
+var dismissTargetVerdictNames = [DismissTargetVerdictCount]string{"ok", "noContainer", "sessionInvalid"}
 
 var dismissSendVerdictNames = [DismissSendVerdictCount]string{"proceed", "taskChanged", "paneStale", "reverseLookup"}
 
@@ -285,22 +287,14 @@ var vectorEvents = []Event{
 	DismissScenePreRPC{StateDoneOrArchived: true, WindowMatch: true, SessionExact: false, AgentOnlyValid: true},
 	DismissScenePreRPC{StateDoneOrArchived: true, WindowMatch: true, SessionExact: true, AgentOnlyValid: false},
 	DismissScenePreRPC{StateDoneOrArchived: true, WindowMatch: true, SessionExact: true, AgentOnlyValid: true},
-	DismissRecordPostRPC{SelfClaimed: false, RecordMatch: false, ContainerSupported: false, SessionValid: false},
-	DismissRecordPostRPC{SelfClaimed: false, RecordMatch: false, ContainerSupported: false, SessionValid: true},
-	DismissRecordPostRPC{SelfClaimed: false, RecordMatch: false, ContainerSupported: true, SessionValid: false},
-	DismissRecordPostRPC{SelfClaimed: false, RecordMatch: false, ContainerSupported: true, SessionValid: true},
-	DismissRecordPostRPC{SelfClaimed: false, RecordMatch: true, ContainerSupported: false, SessionValid: false},
-	DismissRecordPostRPC{SelfClaimed: false, RecordMatch: true, ContainerSupported: false, SessionValid: true},
-	DismissRecordPostRPC{SelfClaimed: false, RecordMatch: true, ContainerSupported: true, SessionValid: false},
-	DismissRecordPostRPC{SelfClaimed: false, RecordMatch: true, ContainerSupported: true, SessionValid: true},
-	DismissRecordPostRPC{SelfClaimed: true, RecordMatch: false, ContainerSupported: false, SessionValid: false},
-	DismissRecordPostRPC{SelfClaimed: true, RecordMatch: false, ContainerSupported: false, SessionValid: true},
-	DismissRecordPostRPC{SelfClaimed: true, RecordMatch: false, ContainerSupported: true, SessionValid: false},
-	DismissRecordPostRPC{SelfClaimed: true, RecordMatch: false, ContainerSupported: true, SessionValid: true},
-	DismissRecordPostRPC{SelfClaimed: true, RecordMatch: true, ContainerSupported: false, SessionValid: false},
-	DismissRecordPostRPC{SelfClaimed: true, RecordMatch: true, ContainerSupported: false, SessionValid: true},
-	DismissRecordPostRPC{SelfClaimed: true, RecordMatch: true, ContainerSupported: true, SessionValid: false},
-	DismissRecordPostRPC{SelfClaimed: true, RecordMatch: true, ContainerSupported: true, SessionValid: true},
+	DismissRecordPostRPC{SelfClaimed: false, RecordMatch: false},
+	DismissRecordPostRPC{SelfClaimed: false, RecordMatch: true},
+	DismissRecordPostRPC{SelfClaimed: true, RecordMatch: false},
+	DismissRecordPostRPC{SelfClaimed: true, RecordMatch: true},
+	DismissTargetPostRPC{ContainerSupported: false, SessionValid: false},
+	DismissTargetPostRPC{ContainerSupported: false, SessionValid: true},
+	DismissTargetPostRPC{ContainerSupported: true, SessionValid: false},
+	DismissTargetPostRPC{ContainerSupported: true, SessionValid: true},
 	DismissPreSend{TaskChanged: false, PaneStale: false, AllowReverse: false},
 	DismissPreSend{TaskChanged: false, PaneStale: false, AllowReverse: true},
 	DismissPreSend{TaskChanged: false, PaneStale: true, AllowReverse: false},
@@ -940,6 +934,7 @@ func encodeState(s State) string {
 		"retainedSource", vectortest.Str(retainedSourceVerdictNames[s.RetainedSource]),
 		"dismissPre", vectortest.Str(dismissPreVerdictNames[s.DismissPre]),
 		"dismissPost", vectortest.Str(dismissPostVerdictNames[s.DismissPost]),
+		"dismissTarget", vectortest.Str(dismissTargetVerdictNames[s.DismissTarget]),
 		"dismissSend", vectortest.Str(dismissSendVerdictNames[s.DismissSend]),
 		"forgetGate", vectortest.Str(forgetGateVerdictNames[s.ForgetGate]),
 		"forgetProbe", vectortest.Str(forgetProbeVerdictNames[s.ForgetProbe]),
@@ -970,7 +965,9 @@ func encodeEvent(e Event) string {
 	case DismissScenePreRPC:
 		return vectortest.Event("dismissScenePreRPC", "stateDoneOrArchived", vectortest.Bool(ev.StateDoneOrArchived), "windowMatch", vectortest.Bool(ev.WindowMatch), "sessionExact", vectortest.Bool(ev.SessionExact), "agentOnlyValid", vectortest.Bool(ev.AgentOnlyValid))
 	case DismissRecordPostRPC:
-		return vectortest.Event("dismissRecordPostRPC", "selfClaimed", vectortest.Bool(ev.SelfClaimed), "recordMatch", vectortest.Bool(ev.RecordMatch), "containerSupported", vectortest.Bool(ev.ContainerSupported), "sessionValid", vectortest.Bool(ev.SessionValid))
+		return vectortest.Event("dismissRecordPostRPC", "selfClaimed", vectortest.Bool(ev.SelfClaimed), "recordMatch", vectortest.Bool(ev.RecordMatch))
+	case DismissTargetPostRPC:
+		return vectortest.Event("dismissTargetPostRPC", "containerSupported", vectortest.Bool(ev.ContainerSupported), "sessionValid", vectortest.Bool(ev.SessionValid))
 	case DismissPreSend:
 		return vectortest.Event("dismissPreSend", "taskChanged", vectortest.Bool(ev.TaskChanged), "paneStale", vectortest.Bool(ev.PaneStale), "allowReverse", vectortest.Bool(ev.AllowReverse))
 	case ForgetRunGate:

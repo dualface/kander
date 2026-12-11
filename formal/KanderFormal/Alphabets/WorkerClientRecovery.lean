@@ -72,16 +72,19 @@ def clientCredentialEvents : List Event :=
     ⟨"remove", [t, x, t]⟩,
     ⟨"remove", [t, t, t]⟩ ]
 
-/-- Complete 12-event alphabet for `ClientRequestReceipt` (`depth := 5`, `maxKey = 2`).
-Covers zero-key refusal, pending key-freeze under `beginSend(2)`,
-`beginRecover` refusal outside `pending`, `inspectHit(true/false)`,
-`inspectMiss` resend with frozen key, `sendOk(true/false)`,
-`sendLostAfterCommit` recovery, `sendKnownFail`, `sendTransient`, and fresh
-`beginSend` after `complete`/`failed` within `reachableWithin 4`. -/
+/-- Curated 14-event alphabet for `ClientRequestReceipt` (`depth := 5`, `maxKey = 2`).
+Covers zero-key/zero-input refusal, pending key+input freeze under `beginSend(2,2)`
+and `beginSend(2,1)`, `beginRecover` refusal outside `pending`,
+`inspectHit(true/false)`, `inspectMiss` resend with frozen key+input,
+`sendOk(true/false)`, `sendLostAfterCommit` recovery, `sendKnownFail`,
+`sendTransient`, and fresh `beginSend` after `complete`/`failed` within
+`reachableWithin 4`. -/
 def clientRequestReceiptEvents : List Event :=
-  [ ⟨"beginSend", [natV 0]⟩,
-    ⟨"beginSend", [natV 1]⟩,
-    ⟨"beginSend", [natV 2]⟩,
+  [ ⟨"beginSend", [natV 0, natV 1]⟩,
+    ⟨"beginSend", [natV 1, natV 0]⟩,
+    ⟨"beginSend", [natV 1, natV 1]⟩,
+    ⟨"beginSend", [natV 2, natV 2]⟩,
+    ⟨"beginSend", [natV 2, natV 1]⟩,
     ⟨"beginRecover", []⟩,
     ⟨"inspectHit", [boolV true]⟩,
     ⟨"inspectHit", [boolV false]⟩,

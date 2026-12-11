@@ -23,12 +23,13 @@ const (
 
 type ackResult struct {
 	revision uint64
+	srvState workerdelivery.SrvState
 	typedAt  time.Time
 	window   string
 	note     string
 }
 
-func (w *loop) startAckObserver(scope *deliveryScope, id string, revision uint64, typedAt time.Time, window, marker string, seen func(context.Context, string) (bool, error)) {
+func (w *loop) startAckObserver(scope *deliveryScope, id string, revision uint64, srvState workerdelivery.SrvState, typedAt time.Time, window, marker string, seen func(context.Context, string) (bool, error)) {
 	if seen == nil {
 		return
 	}
@@ -47,7 +48,7 @@ func (w *loop) startAckObserver(scope *deliveryScope, id string, revision uint64
 		// File removal cancels first and then takes mu to delete the
 		// result, so cancellation cannot leave a result behind.
 		if ctx.Err() == nil {
-			scope.results[id] = ackResult{revision: revision, typedAt: typedAt, window: window, note: note}
+			scope.results[id] = ackResult{revision: revision, srvState: srvState, typedAt: typedAt, window: window, note: note}
 		}
 	}()
 }
@@ -140,19 +141,21 @@ func (w *loop) flushAcknowledgements(ctx context.Context, c remote.Credential) {
 			w.closeRequestFile(scope, id)
 			continue
 		}
+		deliv := workerdelivery.State{
+			Srv:        result.srvState,
+			Delivered:  slices.Contains(c.Delivered, id),
+			Stage:      workerdelivery.DelivStagePrompted,
+			TypedCount: 1,
+		}
+		nextDeliv, ok := stepWorkerDelivery(deliv, workerdelivery.RecordAck{})
+		if !ok || !workerdelivery.Terminal(nextDeliv, workerDeliveryParams) {
+			continue
+		}
 		scope.dropResult(id)
 		body := api.CollabAnswer{Status: api.RequestAccepted, ExpectedRevision: result.revision, Note: result.note}
-		_, outcome, _ := w.submitAnswer(ctx, log, project, c, &answerAttempt{
+		w.submitAnswer(ctx, log, project, c, &answerAttempt{
 			request: id, kind: answerResult, key: contentKey(c.ExecutionID, id, body), body: body,
 			typedAt: result.typedAt, window: result.window,
 		})
-		if outcome == answerSent {
-			stepWorkerDelivery(workerdelivery.State{
-				Srv:        workerdelivery.SrvStateTyped,
-				Delivered:  true,
-				Stage:      workerdelivery.DelivStagePrompted,
-				TypedCount: 1,
-			}, workerdelivery.RecordAck{})
-		}
 	}
 }

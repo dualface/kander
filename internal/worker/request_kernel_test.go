@@ -234,23 +234,66 @@ func TestRebuildAttemptsZeroServerMutationAndProductionTraces(t *testing.T) {
 		t.Fatalf("holder done request must rebuild nothing, got %+v", got)
 	}
 
-	// End-to-end production delivery + replay trace verification via real worker rig.
+	// Live restart + rebuild zero-mutation refinement via real worker rig & server.
 	var mu sync.Mutex
 	var seenMachines []string
+	var sawRebuildEvent bool
 	restore := setWorkerKernelObserver(func(tr workerKernelTrace) {
 		mu.Lock()
 		if !slices.Contains(seenMachines, tr.Machine) {
 			seenMachines = append(seenMachines, tr.Machine)
 		}
+		if tr.Machine == "workeranswerreplay" {
+			if _, ok := tr.Event.(workeranswerreplay.Rebuild); ok && tr.Accepted {
+				sawRebuildEvent = true
+			}
+		}
 		mu.Unlock()
 	})
 	defer restore()
 
-	rig := newReplayRig(t, "kernel-trace", func(send gatewaySend, _ int) gatewayReply {
+	rig := newReplayRig(t, "kernel-rebuild-live", func(send gatewaySend, _ int) gatewayReply {
 		return gatewayReply{}
 	})
-	rig.h.workAfter(16 * time.Second)
+	// Drive through reserve (rev=2), typedNote (rev=3), and ackedNote (rev=4).
+	rig.typeAndAcknowledge(t)
+	rig.h.workAfter(0)
+	before := rig.h.requests(rig.c)[0]
+	if before.Status != api.RequestAccepted || before.Note != ackedNote || before.Revision < 3 {
+		t.Fatalf("expected committed acked request at rev >= 3 before restart, got %+v", before)
+	}
+	beforeTyped := len(rig.g.sendsOf(rig.r.ID, typedNote))
+	beforeAcked := len(rig.g.sendsOf(rig.r.ID, ackedNote))
+	beforeLines := len(rig.h.lines)
+
+	// Restart into a brand-new worker loop sharing the same home, gateway, and server.
+	// The first round rebuilds BOTH typed (rev-2) and result (rev-1) and sends both.
+	rig.h.restartLoop()
 	rig.h.workAfter(time.Second)
+	rig.h.workAfter(answerBackoffMax)
+
+	afterTyped := rig.g.sendsOf(rig.r.ID, typedNote)
+	afterAcked := rig.g.sendsOf(rig.r.ID, ackedNote)
+	if len(afterTyped) != beforeTyped+1 || len(afterAcked) != beforeAcked+1 {
+		t.Fatalf("restarted worker must send BOTH rebuilt typed and result attempts: typed=%d->%d acked=%d->%d",
+			beforeTyped, len(afterTyped), beforeAcked, len(afterAcked))
+	}
+	if afterTyped[beforeTyped].answer.ExpectedRevision != before.Revision-2 {
+		t.Fatalf("rebuilt typed expected_revision=%d want %d", afterTyped[beforeTyped].answer.ExpectedRevision, before.Revision-2)
+	}
+	if afterAcked[beforeAcked].answer.ExpectedRevision != before.Revision-1 {
+		t.Fatalf("rebuilt result expected_revision=%d want %d", afterAcked[beforeAcked].answer.ExpectedRevision, before.Revision-1)
+	}
+	after := rig.h.requests(rig.c)[0]
+	if after.Status != before.Status || after.Note != before.Note || after.Revision != before.Revision {
+		t.Fatalf("rebuilt sends mutated server request: before=%+v after=%+v", before, after)
+	}
+	if len(rig.h.openAttempts(rig.c)) != 0 {
+		t.Fatalf("rebuilt attempts must drain cleanly after restart: open=%+v", rig.h.openAttempts(rig.c))
+	}
+	if len(rig.h.lines) != beforeLines {
+		t.Fatalf("restarted worker must not re-type already delivered request: lines=%d want %d", len(rig.h.lines), beforeLines)
+	}
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -258,5 +301,66 @@ func TestRebuildAttemptsZeroServerMutationAndProductionTraces(t *testing.T) {
 		if !slices.Contains(seenMachines, want) {
 			t.Fatalf("production worker rig did not invoke kernel %q; observed=%v", want, seenMachines)
 		}
+	}
+	if !sawRebuildEvent {
+		t.Fatal("restarted worker did not invoke workeranswerreplay.Rebuild")
+	}
+}
+
+func TestRecordAckProjectsReservedAndTypedSrvState(t *testing.T) {
+	// Case 1: typedNote fails transiently with 503 (never committed), so server
+	// stays at SrvStateReserved when ACK fires. RecordAck must project
+	// Before.Srv == SrvStateReserved, accept -> SrvStateAcked, and send ackedNote.
+	var mu sync.Mutex
+	var ackTraces []workerKernelTrace
+	restore := setWorkerKernelObserver(func(tr workerKernelTrace) {
+		if tr.Machine == "workerdelivery" {
+			if _, ok := tr.Event.(workerdelivery.RecordAck); ok {
+				mu.Lock()
+				ackTraces = append(ackTraces, tr)
+				mu.Unlock()
+			}
+		}
+	})
+	defer restore()
+
+	rigReserved := newReplayRig(t, "ack-srv-reserved", func(send gatewaySend, _ int) gatewayReply {
+		if send.answer.Note == typedNote {
+			return gatewayReply{mode: gatewayRefuse, status: http.StatusServiceUnavailable, code: api.CodeNotReady}
+		}
+		return gatewayReply{}
+	})
+	rigReserved.typeAndAcknowledge(t)
+	rigReserved.h.workAfter(0)
+	if got := rigReserved.h.requests(rigReserved.c)[0]; got.Note != ackedNote {
+		t.Fatalf("expected ackedNote committed even when typedNote failed with 503, got %+v", got)
+	}
+
+	// Case 2: typedNote succeeds (2xx), so RecordAck projects Before.Srv == SrvStateTyped.
+	rigTyped := newReplayRig(t, "ack-srv-typed", func(send gatewaySend, _ int) gatewayReply {
+		return gatewayReply{}
+	})
+	rigTyped.typeAndAcknowledge(t)
+	rigTyped.h.workAfter(0)
+	if got := rigTyped.h.requests(rigTyped.c)[0]; got.Note != ackedNote {
+		t.Fatalf("expected ackedNote committed after typedNote 2xx, got %+v", got)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	sawReserved, sawTyped := false, false
+	for _, tr := range ackTraces {
+		before, _ := tr.Before.(workerdelivery.State)
+		after, _ := tr.Expected.(workerdelivery.State)
+		if tr.Accepted && before.Delivered && before.Srv == workerdelivery.SrvStateReserved && after.Srv == workerdelivery.SrvStateAcked {
+			sawReserved = true
+		}
+		if tr.Accepted && before.Delivered && before.Srv == workerdelivery.SrvStateTyped && after.Srv == workerdelivery.SrvStateAcked {
+			sawTyped = true
+		}
+	}
+	if !sawReserved || !sawTyped {
+		t.Fatalf("RecordAck must trace both SrvStateReserved (lost typedNote) and SrvStateTyped: reserved=%v typed=%v traces=%+v",
+			sawReserved, sawTyped, ackTraces)
 	}
 }

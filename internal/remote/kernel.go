@@ -1,6 +1,9 @@
 package remote
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -205,6 +208,28 @@ func evalRequestFailureCheck(err error) bool {
 	return ok
 }
 
+func requestInputDigest(taskID string, in api.NewCollabRequest) string {
+	payload, _ := json.Marshal(struct {
+		TaskID string               `json:"task_id"`
+		Input  api.NewCollabRequest `json:"input"`
+	}{TaskID: taskID, Input: in})
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
+}
+
+func receiptPhaseString(phase clientrequestreceipt.ReceiptPhase) string {
+	switch phase {
+	case clientrequestreceipt.ReceiptPhasePending:
+		return "pending"
+	case clientrequestreceipt.ReceiptPhaseComplete:
+		return "complete"
+	case clientrequestreceipt.ReceiptPhaseFailed:
+		return "failed"
+	default:
+		return ""
+	}
+}
+
 func projectReceiptState(exists bool, stored requestCall) clientrequestreceipt.State {
 	if !exists {
 		return clientrequestreceipt.Initial(clientReceiptParams)
@@ -212,22 +237,25 @@ func projectReceiptState(exists bool, stored requestCall) clientrequestreceipt.S
 	switch stored.Phase {
 	case "pending":
 		return clientrequestreceipt.State{
-			Phase:   clientrequestreceipt.ReceiptPhasePending,
-			Call:    clientrequestreceipt.CallStepIdle,
-			KeySlot: 1,
+			Phase:     clientrequestreceipt.ReceiptPhasePending,
+			Call:      clientrequestreceipt.CallStepIdle,
+			KeySlot:   1,
+			InputSlot: 1,
 		}
 	case "complete":
 		return clientrequestreceipt.State{
 			Phase:           clientrequestreceipt.ReceiptPhaseComplete,
 			Call:            clientrequestreceipt.CallStepIdle,
 			KeySlot:         1,
+			InputSlot:       1,
 			ServerCommitted: true,
 		}
 	case "failed":
 		return clientrequestreceipt.State{
-			Phase:   clientrequestreceipt.ReceiptPhaseFailed,
-			Call:    clientrequestreceipt.CallStepIdle,
-			KeySlot: 1,
+			Phase:     clientrequestreceipt.ReceiptPhaseFailed,
+			Call:      clientrequestreceipt.CallStepIdle,
+			KeySlot:   1,
+			InputSlot: 1,
 		}
 	default:
 		return clientrequestreceipt.Initial(clientReceiptParams)

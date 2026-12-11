@@ -49,5 +49,7 @@ import KanderFormal.Proofs.DynamicRosterStrayClosure
 import KanderFormal.Proofs.DynamicRosterReopen
 import KanderFormal.Proofs.DynamicRosterAddMembers
 import KanderFormal.Proofs.DynamicRosterProgress
+import KanderFormal.Proofs.StartOrderWorkerModel
 import KanderFormal.Proofs.StartOrderWorkerProgress
+import KanderFormal.Proofs.WorkerRequestModel
 import KanderFormal.Proofs.WorkerRequestProgress

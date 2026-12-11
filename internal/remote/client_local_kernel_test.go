@@ -55,7 +55,18 @@ func TestClientCredentialKernelRefinementAndTombstones(t *testing.T) {
 		t.Fatalf("Remove with IdMatch=false on active must refuse unchanged: ok=%v next=%+v", ok, next)
 	}
 
-	// Real filesystem credential store refinement.
+	// Real filesystem credential store refinement with kernel trace verification.
+	var credMu sync.Mutex
+	var credTraces []clientKernelTrace
+	restoreCred := setClientKernelObserver(func(tr clientKernelTrace) {
+		if tr.Machine == "clientcredential" {
+			credMu.Lock()
+			credTraces = append(credTraces, tr)
+			credMu.Unlock()
+		}
+	})
+	defer restoreCred()
+
 	home := t.TempDir()
 	srvURL := "http://127.0.0.1:7979"
 	cl, err := client.New(srvURL, "c-cred-test")
@@ -92,23 +103,27 @@ func TestClientCredentialKernelRefinementAndTombstones(t *testing.T) {
 	c1Up := c1
 	c1Up.Session = "codex ref-1"
 	c1Up.Lost = true
-	c1Up.Delivered = []string{"req-1"}
-	c1Up.StopAttempts = []string{"t-1"}
+	c1Up.Delivered = []string{"req-1", "req-2"}
+	c1Up.StopAttempts = []string{"t-1", "t-2"}
 	if err := WriteCredential(home, c1Up); err != nil {
 		t.Fatalf("WriteCredential merge failed: %v", err)
 	}
-	// Delayed stale writer cannot erase Lost, Delivered, StopAttempts, or Session reference.
-	c1Stale := c1
-	c1Stale.Session = "codex"
-	if err := WriteCredential(home, c1Stale); err != nil {
-		t.Fatalf("WriteCredential stale merge failed: %v", err)
+	// Delayed partial writer carrying only a subset of Delivered/StopAttempts
+	// cannot erase Lost, Session reference, or any omitted ID/target.
+	c1Partial := c1
+	c1Partial.Session = "codex"
+	c1Partial.Delivered = []string{"req-2"}
+	c1Partial.StopAttempts = []string{"t-2"}
+	if err := WriteCredential(home, c1Partial); err != nil {
+		t.Fatalf("WriteCredential partial merge failed: %v", err)
 	}
 	got, found, err := sess.credentialFor(taskID, "x-gen1")
 	if err != nil || !found {
 		t.Fatalf("credentialFor x-gen1: found=%v err=%v", found, err)
 	}
-	if !got.Lost || !slices.Contains(got.Delivered, "req-1") || !slices.Contains(got.StopAttempts, "t-1") || got.Session != "codex ref-1" {
-		t.Fatalf("monotonic facts regressed: %+v", got)
+	if !got.Lost || !slices.Contains(got.Delivered, "req-1") || !slices.Contains(got.Delivered, "req-2") ||
+		!slices.Contains(got.StopAttempts, "t-1") || !slices.Contains(got.StopAttempts, "t-2") || got.Session != "codex ref-1" {
+		t.Fatalf("monotonic facts or per-ID sets regressed: %+v", got)
 	}
 	// Conflicting session is refused without mutating disk.
 	c1Bad := c1
@@ -146,12 +161,47 @@ func TestClientCredentialKernelRefinementAndTombstones(t *testing.T) {
 	if err := RemoveCredential(home, c2); err != nil {
 		t.Fatalf("RemoveCredential gen=2 failed: %v", err)
 	}
+	// Idempotent second RemoveCredential sees CredFileReleased on disk.
+	if err := RemoveCredential(home, c2); err != nil {
+		t.Fatalf("idempotent RemoveCredential gen=2 failed: %v", err)
+	}
 	c1NewExec := Credential{
 		ServerURL: srvURL, ClientID: "c-cred-test", ProjectID: "p-cred",
 		TaskID: taskID, ExecutionID: "x-stale1", Generation: 1, Token: "tok-s",
 	}
 	if err := sess.SaveCredential(c1NewExec); !api.IsCode(err, api.CodeLeaseInvalid) {
 		t.Fatalf("stale SaveCredential after gen=2 release = %v, want lease_invalid", err)
+	}
+
+	credMu.Lock()
+	sawPerIDDeliv, sawPerTargetStop, sawRemoveNonLatest, sawRemoveLatest, sawRemoveReleased := false, false, false, false, false
+	for _, tr := range credTraces {
+		before, _ := tr.Before.(clientcredential.State)
+		after, _ := tr.Expected.(clientcredential.State)
+		switch ev := tr.Event.(type) {
+		case clientcredential.MergeWrite:
+			if tr.Accepted && before.Delivered && !ev.NewDelivered && after.Delivered {
+				sawPerIDDeliv = true
+			}
+			if tr.Accepted && before.StopAttempted && !ev.NewStop && after.StopAttempted {
+				sawPerTargetStop = true
+			}
+		case clientcredential.Remove:
+			if tr.Accepted && before.File == clientcredential.CredFileActive && !before.LatestPointsHere && before.HeadGen == 2 && before.ExecGen == 1 && after.File == clientcredential.CredFileReleased {
+				sawRemoveNonLatest = true
+			}
+			if tr.Accepted && before.File == clientcredential.CredFileActive && before.LatestPointsHere && !after.LatestPointsHere && after.File == clientcredential.CredFileReleased {
+				sawRemoveLatest = true
+			}
+			if tr.Accepted && before.File == clientcredential.CredFileReleased && after.File == clientcredential.CredFileReleased {
+				sawRemoveReleased = true
+			}
+		}
+	}
+	credMu.Unlock()
+	if !sawPerIDDeliv || !sawPerTargetStop || !sawRemoveNonLatest || !sawRemoveLatest || !sawRemoveReleased {
+		t.Fatalf("missing clientcredential refinement traces: perIDDeliv=%v perTargetStop=%v removeNonLatest=%v removeLatest=%v removeReleased=%v",
+			sawPerIDDeliv, sawPerTargetStop, sawRemoveNonLatest, sawRemoveLatest, sawRemoveReleased)
 	}
 }
 
@@ -161,25 +211,28 @@ func TestClientRequestReceiptKernelRefinementAndInspectMiss(t *testing.T) {
 	if next, ok := clientrequestreceipt.Step(r0, clientrequestreceipt.BeginRecover{}, clientReceiptParams); ok || next != r0 {
 		t.Fatalf("BeginRecover from absent must refuse unchanged: ok=%v", ok)
 	}
-	if next, ok := clientrequestreceipt.Step(r0, clientrequestreceipt.BeginSend{NewKey: 0}, clientReceiptParams); ok || next != r0 {
-		t.Fatalf("BeginSend(0) must refuse unchanged: ok=%v", ok)
+	if next, ok := clientrequestreceipt.Step(r0, clientrequestreceipt.BeginSend{NewKey: 0, NewInput: 1}, clientReceiptParams); ok || next != r0 {
+		t.Fatalf("BeginSend(NewKey=0) must refuse unchanged: ok=%v", ok)
 	}
-	// Pending preserves frozen keySlot=1 even when BeginSend(2) is attempted.
-	r1, ok := clientrequestreceipt.Step(r0, clientrequestreceipt.BeginSend{NewKey: 1}, clientReceiptParams)
-	if !ok {
-		t.Fatal("BeginSend(1) from absent must succeed")
+	if next, ok := clientrequestreceipt.Step(r0, clientrequestreceipt.BeginSend{NewKey: 1, NewInput: 0}, clientReceiptParams); ok || next != r0 {
+		t.Fatalf("BeginSend(NewInput=0) must refuse unchanged: ok=%v", ok)
+	}
+	// Pending preserves BOTH frozen keySlot=1 and inputSlot=1 even when BeginSend(2, 2) is attempted.
+	r1, ok := clientrequestreceipt.Step(r0, clientrequestreceipt.BeginSend{NewKey: 1, NewInput: 1}, clientReceiptParams)
+	if !ok || r1.KeySlot != 1 || r1.InputSlot != 1 {
+		t.Fatalf("BeginSend(1, 1) from absent must bind slots 1, 1: ok=%v state=%+v", ok, r1)
 	}
 	rPend, ok := clientrequestreceipt.Step(r1, clientrequestreceipt.SendTransient{}, clientReceiptParams)
 	if !ok || !clientrequestreceipt.CanRecover(rPend, clientReceiptParams) {
 		t.Fatalf("SendTransient must keep pending and recoverable: %+v", rPend)
 	}
-	rInsp, ok := clientrequestreceipt.Step(rPend, clientrequestreceipt.BeginSend{NewKey: 2}, clientReceiptParams)
-	if !ok || rInsp.KeySlot != 1 || rInsp.Call != clientrequestreceipt.CallStepInspecting {
-		t.Fatalf("BeginSend(2) while pending must freeze KeySlot=1 and inspect: %+v", rInsp)
+	rInsp, ok := clientrequestreceipt.Step(rPend, clientrequestreceipt.BeginSend{NewKey: 2, NewInput: 2}, clientReceiptParams)
+	if !ok || rInsp.KeySlot != 1 || rInsp.InputSlot != 1 || rInsp.Call != clientrequestreceipt.CallStepInspecting {
+		t.Fatalf("BeginSend(2, 2) while pending must freeze KeySlot=1 & InputSlot=1 and inspect: %+v", rInsp)
 	}
 	rResend, ok := clientrequestreceipt.Step(rInsp, clientrequestreceipt.InspectMiss{}, clientReceiptParams)
-	if !ok || rResend.KeySlot != 1 || rResend.Call != clientrequestreceipt.CallStepSending || rResend.Phase != clientrequestreceipt.ReceiptPhasePending {
-		t.Fatalf("InspectMiss must keep pending+KeySlot=1 and re-enter sending: %+v", rResend)
+	if !ok || rResend.KeySlot != 1 || rResend.InputSlot != 1 || rResend.Call != clientrequestreceipt.CallStepSending || rResend.Phase != clientrequestreceipt.ReceiptPhasePending {
+		t.Fatalf("InspectMiss must keep pending+KeySlot=1+InputSlot=1 and re-enter sending: %+v", rResend)
 	}
 
 	// All 13 requestFailureKnown error codes match kernel; other errors stay transient.
@@ -204,6 +257,7 @@ func TestClientRequestReceiptKernelRefinementAndInspectMiss(t *testing.T) {
 	// End-to-end Session.SendRequest / RecoverRequest against mock server.
 	var mu sync.Mutex
 	var postKeys []string
+	var postInputs []api.NewCollabRequest
 	var serverRequests []api.CollabRequest
 	mode := "transient503"
 	var postCount atomic.Int32
@@ -224,6 +278,7 @@ func TestClientRequestReceiptKernelRefinementAndInspectMiss(t *testing.T) {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
+			postInputs = append(postInputs, in)
 			req := api.CollabRequest{
 				ID: api.CollaborationRequestID(key), TaskID: "20261211-rr-task",
 				FromClient: in.FromClient, TargetGeneration: in.TargetGeneration,
@@ -257,7 +312,8 @@ func TestClientRequestReceiptKernelRefinementAndInspectMiss(t *testing.T) {
 	sess := &Session{Home: t.TempDir(), ServerURL: ts.URL, Client: cl, Project: cl.Project("p-rr"), Info: api.Project{ID: "p-rr", Name: "rr"}}
 	input := api.NewCollabRequest{TargetGeneration: 1, CardRevision: 2, Kind: api.RequestNote, Message: "hello"}
 
-	// Case A: transient 503 -> InspectMiss -> resend MUST keep exact frozen key "key-frozen-1".
+	// Case A: transient 503 -> InspectMiss -> resend MUST keep exact frozen key "key-frozen-1"
+	// AND exact frozen input even when the caller supplies a different key and mutated input.
 	logicalA := map[string]string{"op": "inspect-miss"}
 	if _, found, err := sess.RecoverRequest(t.Context(), logicalA); err != nil || found {
 		t.Fatalf("RecoverRequest on absent = found=%v err=%v", found, err)
@@ -268,18 +324,23 @@ func TestClientRequestReceiptKernelRefinementAndInspectMiss(t *testing.T) {
 	mu.Lock()
 	mode = "ok"
 	mu.Unlock()
-	got, err := sess.SendRequest(t.Context(), "key-ignored-2", "20261211-rr-task", input, logicalA)
+	mutatedInput := api.NewCollabRequest{TargetGeneration: 99, CardRevision: 77, Kind: api.RequestNote, Message: "mutated-message"}
+	got, err := sess.SendRequest(t.Context(), "key-ignored-2", "20261211-rr-task", mutatedInput, logicalA)
 	if err != nil {
 		t.Fatalf("SendRequest resend after inspectMiss failed: %v", err)
 	}
 	mu.Lock()
 	keysCopy := slices.Clone(postKeys)
+	inputsCopy := slices.Clone(postInputs)
 	mu.Unlock()
 	if len(keysCopy) != 2 || keysCopy[0] != "key-frozen-1" || keysCopy[1] != "key-frozen-1" {
 		t.Fatalf("inspectMiss resend must reuse frozen key-frozen-1, got keys=%v", keysCopy)
 	}
-	if got.ID != api.CollaborationRequestID("key-frozen-1") {
-		t.Fatalf("returned request ID=%q want %q", got.ID, api.CollaborationRequestID("key-frozen-1"))
+	if len(inputsCopy) != 2 || inputsCopy[1].Message != "hello" || inputsCopy[1].TargetGeneration != 1 || inputsCopy[1].CardRevision != 2 {
+		t.Fatalf("inspectMiss resend must reuse frozen input, got second POST input=%+v", inputsCopy[1])
+	}
+	if got.ID != api.CollaborationRequestID("key-frozen-1") || got.Message != "hello" {
+		t.Fatalf("returned request ID=%q message=%q want %q / %q", got.ID, got.Message, api.CollaborationRequestID("key-frozen-1"), "hello")
 	}
 
 	// Case B: lost response after commit (with inspect suppressed during first call) recovers via RecoverRequest.

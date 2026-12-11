@@ -16,6 +16,8 @@ import (
 	"github.com/dualface/kander/v2/internal/terminal"
 )
 
+var parseDismissWindow = terminal.ParseWindow
+
 func commandRemoteDismiss(cfg *config.Config, task string, timeout float64) error {
 	if err := launch.ValidateTimeout(timeout, "dismiss"); err != nil {
 		return err
@@ -62,17 +64,19 @@ func commandRemoteDismiss(cfg *config.Config, task string, timeout float64) erro
 		return err
 	}
 	mismatch := recordMismatch(record, board.MetadataFrom(card.Text, board.FieldOwner), recordedSession)
-	backend, address, parsed := terminal.ParseWindow(local.Window)
-	containerSupported := parsed && backend.Capabilities().Container
-	agent, reference, _ := strings.Cut(local.Session, " ")
-	switch evalDismissRecordPostRPC(record.SelfClaimed(), mismatch == "", containerSupported, agent != "" && reference != "") {
+	switch evalDismissRecordPostRPC(record.SelfClaimed(), mismatch == "") {
 	case clientlocalguards.DismissPostVerdictSelfClaimed:
 		return remote.LocalExecutionRefused(remote.RefusalSelfClaimed, card.TaskID, record.Kind)
 	case clientlocalguards.DismissPostVerdictRecordMismatch:
 		return remote.LocalExecutionRefused(remote.RefusalRecordMismatch, mismatch)
-	case clientlocalguards.DismissPostVerdictNoContainer:
+	}
+	backend, address, parsed := parseDismissWindow(local.Window)
+	containerSupported := parsed && backend.Capabilities().Container
+	agent, reference, _ := strings.Cut(local.Session, " ")
+	switch evalDismissTargetPostRPC(containerSupported, agent != "" && reference != "") {
+	case clientlocalguards.DismissTargetVerdictNoContainer:
 		return takeoverError("takeover.task_has_no_dismissible_terminal_container", local.Window)
-	case clientlocalguards.DismissPostVerdictSessionInvalid:
+	case clientlocalguards.DismissTargetVerdictSessionInvalid:
 		return remote.LocalExecutionRefused(remote.RefusalSessionInvalid, local.Session)
 	}
 	session := launch.AgentSession{Agent: agent, Reference: reference}
@@ -202,14 +206,20 @@ func evalDismissScenePreRPC(stateDoneOrArchived, windowMatch, sessionExact, agen
 	return st.DismissPre
 }
 
-func evalDismissRecordPostRPC(selfClaimed, recordMatch, containerSupported, sessionValid bool) clientlocalguards.DismissPostVerdict {
+func evalDismissRecordPostRPC(selfClaimed, recordMatch bool) clientlocalguards.DismissPostVerdict {
 	st, _ := clientlocalguards.Step(clientlocalguards.Initial(clientlocalguards.Params{}), clientlocalguards.DismissRecordPostRPC{
-		SelfClaimed:        selfClaimed,
-		RecordMatch:        recordMatch,
+		SelfClaimed: selfClaimed,
+		RecordMatch: recordMatch,
+	}, clientlocalguards.Params{})
+	return st.DismissPost
+}
+
+func evalDismissTargetPostRPC(containerSupported, sessionValid bool) clientlocalguards.DismissTargetVerdict {
+	st, _ := clientlocalguards.Step(clientlocalguards.Initial(clientlocalguards.Params{}), clientlocalguards.DismissTargetPostRPC{
 		ContainerSupported: containerSupported,
 		SessionValid:       sessionValid,
 	}, clientlocalguards.Params{})
-	return st.DismissPost
+	return st.DismissTarget
 }
 
 func evalDismissPreSend(taskChanged, paneStale, allowReverse bool) clientlocalguards.DismissSendVerdict {

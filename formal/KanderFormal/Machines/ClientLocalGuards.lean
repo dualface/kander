@@ -35,6 +35,7 @@ def cgvLit (c : String) : Expr := .enumLit "coordGroupVerdict" c
 def rsvLit (c : String) : Expr := .enumLit "retainedSourceVerdict" c
 def dpvLit (c : String) : Expr := .enumLit "dismissPreVerdict" c
 def dqvLit (c : String) : Expr := .enumLit "dismissPostVerdict" c
+def dtvLit (c : String) : Expr := .enumLit "dismissTargetVerdict" c
 def dsvLit (c : String) : Expr := .enumLit "dismissSendVerdict" c
 def fgvLit (c : String) : Expr := .enumLit "forgetGateVerdict" c
 def pdsLit (c : String) : Expr := .enumLit "probeDnsState" c
@@ -192,13 +193,12 @@ def dismissScenePreRPCEvent : EventDecl where
           (dpvLit "sceneMismatch")))
   )]
 
-/-- Post-RPC dismiss record and session check (`dismiss_remote.go:61-74`):
-covers `self_claimed`, `record_mismatch`, no dismissible container, and
-`session_invalid`. -/
+/-- Post-RPC dismiss execution-record gate (`dismiss_remote.go:64-72`):
+evaluated BEFORE `terminal.ParseWindow`, preserving lazy short-circuiting so
+`self_claimed` and `record_mismatch` never load user terminal definitions. -/
 def dismissRecordPostRPCEvent : EventDecl where
   name := "dismissRecordPostRPC"
-  args := [boolArg "selfClaimed", boolArg "recordMatch",
-    boolArg "containerSupported", boolArg "sessionValid"]
+  args := [boolArg "selfClaimed", boolArg "recordMatch"]
   guard := tt
   assigns := [(
     "dismissPost",
@@ -206,11 +206,23 @@ def dismissRecordPostRPCEvent : EventDecl where
       (dqvLit "selfClaimed")
       (.ite (notE (a "recordMatch"))
         (dqvLit "recordMismatch")
-        (.ite (notE (a "containerSupported"))
-          (dqvLit "noContainer")
-          (.ite (notE (a "sessionValid"))
-            (dqvLit "sessionInvalid")
-            (dqvLit "ok"))))
+        (dqvLit "ok"))
+  )]
+
+/-- Post-record dismiss terminal-container and session gate (`dismiss_remote.go:73-82`):
+evaluated strictly after `dismissRecordPostRPC` returns `ok` and
+`terminal.ParseWindow` resolves the window backend. -/
+def dismissTargetPostRPCEvent : EventDecl where
+  name := "dismissTargetPostRPC"
+  args := [boolArg "containerSupported", boolArg "sessionValid"]
+  guard := tt
+  assigns := [(
+    "dismissTarget",
+    .ite (notE (a "containerSupported"))
+      (dtvLit "noContainer")
+      (.ite (notE (a "sessionValid"))
+        (dtvLit "sessionInvalid")
+        (dtvLit "ok"))
   )]
 
 /-- Pre-send dismiss check (`dismiss_remote.go:115-117`, `dismiss.go:48-52, 93-97`):
@@ -375,8 +387,8 @@ def clientLocalGuardsMachine : Machine where
     { name := "retainedSourceVerdict", ctors := ["useCredential", "useRetainedFile",
         "refuseRetainedMismatch"] },
     { name := "dismissPreVerdict", ctors := ["okExact", "okAgentOnly", "wrongState", "sceneMismatch"] },
-    { name := "dismissPostVerdict", ctors := ["ok", "selfClaimed", "recordMismatch",
-        "noContainer", "sessionInvalid"] },
+    { name := "dismissPostVerdict", ctors := ["ok", "selfClaimed", "recordMismatch"] },
+    { name := "dismissTargetVerdict", ctors := ["ok", "noContainer", "sessionInvalid"] },
     { name := "dismissSendVerdict", ctors := ["proceed", "taskChanged", "paneStale", "reverseLookup"] },
     { name := "forgetGateVerdict", ctors := ["refuseInteractive", "refuseConfigured", "outputEmpty",
         "probeThenOutput", "probeThenExecute", "probeConfirmProbeExecute"] },
@@ -398,6 +410,7 @@ def clientLocalGuardsMachine : Machine where
     { name := "retainedSource", ty := .scalar (.enum "retainedSourceVerdict"), init := enumV 0 },
     { name := "dismissPre", ty := .scalar (.enum "dismissPreVerdict"), init := enumV 0 },
     { name := "dismissPost", ty := .scalar (.enum "dismissPostVerdict"), init := enumV 0 },
+    { name := "dismissTarget", ty := .scalar (.enum "dismissTargetVerdict"), init := enumV 0 },
     { name := "dismissSend", ty := .scalar (.enum "dismissSendVerdict"), init := enumV 0 },
     { name := "forgetGate", ty := .scalar (.enum "forgetGateVerdict"), init := enumV 0 },
     { name := "forgetProbe", ty := .scalar (.enum "forgetProbeVerdict"), init := enumV 0 },
@@ -416,6 +429,7 @@ def clientLocalGuardsMachine : Machine where
     retainedSourceCheckEvent,
     dismissScenePreRPCEvent,
     dismissRecordPostRPCEvent,
+    dismissTargetPostRPCEvent,
     dismissPreSendEvent,
     forgetRunGateEvent,
     forgetDialFailureCheckEvent,

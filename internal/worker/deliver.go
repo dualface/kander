@@ -326,9 +326,9 @@ func (w *loop) deliverResolved(ctx context.Context, log *slog.Logger, project *c
 	revision := accepted.Revision
 	if outcome == answerSent {
 		revision = typed.Revision
-		stepWorkerDelivery(deliv, workerdelivery.RecordTyped{})
+		deliv, _ = stepWorkerDelivery(deliv, workerdelivery.RecordTyped{})
 	}
-	w.startAckObserver(scope, r.ID, revision, typedAt, cmp.Or(target.Window, window), marker, target.Seen)
+	w.startAckObserver(scope, r.ID, revision, deliv.Srv, typedAt, cmp.Or(target.Window, window), marker, target.Seen)
 	log.Info("request typed", "request", r.ID, "kind", r.Kind)
 	return false
 }

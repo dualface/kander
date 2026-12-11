@@ -43,17 +43,18 @@ def phIs (c : String) : Expr := eq (f "phase") (phLit c)
 def csIs (c : String) : Expr := eq (f "call") (csLit c)
 
 /-- `SendRequest` entering `requestCall` (`request_receipt.go:41-116`):
-when `phase = pending`, preserves the original `keySlot` and enters
-`inspecting`; when settled or `absent`, freezes `newKey` as `pending` and
-enters `sending`. -/
+when `phase = pending`, preserves both the original `keySlot` AND `inputSlot`
+and enters `inspecting`; when settled or `absent`, freezes `newKey` and
+`newInput` as `pending` and enters `sending`. -/
 def beginSendEvent : EventDecl where
   name := "beginSend"
-  args := [keyArg "newKey"]
-  guard := andE (csIs "idle") (ne (a "newKey") zero)
+  args := [keyArg "newKey", keyArg "newInput"]
+  guard := andE (csIs "idle") (andE (ne (a "newKey") zero) (ne (a "newInput") zero))
   assigns := [
     ("phase", phLit "pending"),
     ("call", .ite (phIs "pending") (csLit "inspecting") (csLit "sending")),
     ("keySlot", .ite (phIs "pending") (f "keySlot") (a "newKey")),
+    ("inputSlot", .ite (phIs "pending") (f "inputSlot") (a "newInput")),
     ("serverCommitted", .ite (phIs "pending") (f "serverCommitted") ff)
   ]
 
@@ -156,6 +157,7 @@ def clientRequestReceiptMachine : Machine where
     { name := "phase", ty := .scalar (.enum "receiptPhase"), init := enumV 0 },
     { name := "call", ty := .scalar (.enum "callStep"), init := enumV 0 },
     { name := "keySlot", ty := .scalar (.nat "maxKey"), init := natV 0 },
+    { name := "inputSlot", ty := .scalar (.nat "maxKey"), init := natV 0 },
     { name := "serverCommitted", ty := .scalar .bool, init := boolV false }
   ]
   events := [

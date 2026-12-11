@@ -197,11 +197,28 @@ func TestHostAgentTakeOrdersAndSettleThroughKernel(t *testing.T) {
 		t.Fatalf("expected queued report retry, got start")
 	}
 
+	// Retry settle once 503 clears succeeds, transitions order to failed, and drops outcome.
+	stateMu.Lock()
+	failErrCode = ""
+	stateMu.Unlock()
+	agent.settle(t.Context(), logger, cl.Project("p-1"), "so-1")
+	if failCalls.Load() != 2 {
+		t.Fatalf("retry settle must send second FailStartOrder: failCalls=%d want 2", failCalls.Load())
+	}
+	agent.mu.Lock()
+	_, stillPendingAfterRetry := agent.outcomes["so-1"]
+	agent.mu.Unlock()
+	if stillPendingAfterRetry {
+		t.Fatal("successful retry settle must drop pending outcome")
+	}
+
 	// Once the server shows Generation != 0 (bound to a claim), settle drops outcome without calling FailStartOrder.
 	stateMu.Lock()
 	orderGen = 1
-	failErrCode = ""
 	stateMu.Unlock()
+	agent.mu.Lock()
+	agent.outcomes["so-1"] = &orderOutcome{failure: api.StartOrderFailure{Code: "start_failed", Message: "boom"}, key: "k-bound"}
+	agent.mu.Unlock()
 	beforeFailCalls := failCalls.Load()
 	agent.settle(t.Context(), logger, cl.Project("p-1"), "so-1")
 	if failCalls.Load() != beforeFailCalls {
@@ -214,14 +231,34 @@ func TestHostAgentTakeOrdersAndSettleThroughKernel(t *testing.T) {
 		t.Fatal("bound order outcome must be dropped")
 	}
 
+	// Started order (e.g. crash cut between server ExecutionConfirm and local complete receipt)
+	// aborts in run() precheck without ever invoking StartExecutable.
+	var execCalls atomic.Int32
+	agent.o.StartExecutable = func() (string, error) {
+		execCalls.Add(1)
+		return "/bin/false", nil
+	}
+	stateMu.Lock()
+	orderState = api.StartOrderStarted
+	orderGen = 1
+	stateMu.Unlock()
+	agent.run(t.Context(), cl, acceptedOrders[0])
+	if execCalls.Load() != 0 {
+		t.Fatalf("started order must abort in HostRunPrecheck before launching child: execCalls=%d", execCalls.Load())
+	}
+
 	mu.Lock()
-	sawTake, sawQueue, sawSettleRead, sawSettlePost := false, false, false, false
+	sawTake, sawQueue, sawPrecheckAbort, sawSettleRead, sawSettlePost := false, false, false, false, false
 	for _, tr := range traces {
 		switch tr.Event.(type) {
 		case workerguards.HostTakeOrder:
 			sawTake = true
 		case workerguards.HostQueueOrder:
 			sawQueue = true
+		case workerguards.HostRunPrecheck:
+			if st, ok := tr.Expected.(workerguards.State); ok && st.RunAction == workerguards.HostRunActionAbort {
+				sawPrecheckAbort = true
+			}
 		case workerguards.HostSettleInspect:
 			sawSettleRead = true
 		case workerguards.HostSettleFailResult:
@@ -229,8 +266,9 @@ func TestHostAgentTakeOrdersAndSettleThroughKernel(t *testing.T) {
 		}
 	}
 	mu.Unlock()
-	if !sawTake || !sawQueue || !sawSettleRead || !sawSettlePost {
-		t.Fatalf("expected all host kernel events observed: take=%v queue=%v settleRead=%v settlePost=%v", sawTake, sawQueue, sawSettleRead, sawSettlePost)
+	if !sawTake || !sawQueue || !sawPrecheckAbort || !sawSettleRead || !sawSettlePost {
+		t.Fatalf("expected all host kernel events observed: take=%v queue=%v precheckAbort=%v settleRead=%v settlePost=%v",
+			sawTake, sawQueue, sawPrecheckAbort, sawSettleRead, sawSettlePost)
 	}
 }
 

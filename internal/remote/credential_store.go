@@ -99,11 +99,11 @@ func (s *Session) SaveCredential(c Credential) error {
 		}
 		headRank, candRank := rankGenerations(headGen, c.Generation)
 		headOK := evalCredentialHeadCheck(false, found, headGen, c.Generation, sameExec)
-		_, stepOK := stepClientCredential(
+		saveNext, stepOK := stepClientCredential(
 			clientcredential.State{File: clientcredential.CredFileAbsent, HeadGen: headRank},
 			clientcredential.SaveNew{Gen: candRank, SameExecAsHead: sameExec},
 		)
-		if !headOK || !stepOK {
+		if !headOK || !stepOK || !clientcredential.IsActive(saveNext, clientCredentialParams) {
 			return &api.Error{Code: api.CodeLeaseInvalid, Message: config.Text("remote.credential_stale")}
 		}
 		if err := WriteCredential(s.Home, c); err != nil {
@@ -118,7 +118,10 @@ func (s *Session) SaveCredential(c Credential) error {
 		if err := fs.WriteTextAtomic(s.Home, filepath.Join(dir, "latest-generation"), string(data), true); err != nil {
 			return err
 		}
-		return fs.WriteTextAtomic(s.Home, filepath.Join(dir, "latest"), c.ExecutionID+"\n", true)
+		if clientcredential.IsLatest(saveNext, clientCredentialParams) {
+			return fs.WriteTextAtomic(s.Home, filepath.Join(dir, "latest"), c.ExecutionID+"\n", true)
+		}
+		return nil
 	})
 }
 
@@ -189,31 +192,61 @@ func WriteCredential(home string, c Credential) error {
 				stepClientCredential(oldState, clientcredential.MergeWrite{IdMatch: true, Sess: sessStageOf(c.Session), SessCompatible: false})
 				return errors.New("managed agent session conflict")
 			}
-			if _, ok := stepClientCredential(oldState, clientcredential.MergeWrite{
+			nextState, ok := stepClientCredential(oldState, clientcredential.MergeWrite{
 				IdMatch:        true,
 				NewLost:        c.Lost,
 				NewDelivered:   len(c.Delivered) > 0,
 				NewStop:        len(c.StopAttempts) > 0,
 				Sess:           sessStageOf(c.Session),
 				SessCompatible: true,
-			}); !ok {
+			})
+			if !ok {
 				return errors.New("execution credential merge refused")
 			}
+			c.Lost = nextState.Lost
+			if c.LostReason == "" {
+				c.LostReason = old.LostReason
+			}
 			for _, target := range old.StopAttempts {
-				if !slices.Contains(c.StopAttempts, target) {
+				perTarget, ok := stepClientCredential(
+					clientcredential.State{
+						File:          clientcredential.CredFileActive,
+						ExecGen:       1,
+						HeadGen:       1,
+						StopAttempted: true,
+						SessionStage:  sessStageOf(old.Session),
+					},
+					clientcredential.MergeWrite{
+						IdMatch:        true,
+						NewStop:        slices.Contains(c.StopAttempts, target),
+						Sess:           sessStageOf(c.Session),
+						SessCompatible: true,
+					},
+				)
+				if ok && perTarget.StopAttempted && !slices.Contains(c.StopAttempts, target) {
 					c.StopAttempts = append(c.StopAttempts, target)
 				}
 			}
 			if c.StopResult == "" {
 				c.StopResult = old.StopResult
 			}
-
-			c.Lost = c.Lost || old.Lost
-			if c.LostReason == "" {
-				c.LostReason = old.LostReason
-			}
 			for _, id := range old.Delivered {
-				if !slices.Contains(c.Delivered, id) {
+				perID, ok := stepClientCredential(
+					clientcredential.State{
+						File:         clientcredential.CredFileActive,
+						ExecGen:      1,
+						HeadGen:      1,
+						Delivered:    true,
+						SessionStage: sessStageOf(old.Session),
+					},
+					clientcredential.MergeWrite{
+						IdMatch:        true,
+						NewDelivered:   slices.Contains(c.Delivered, id),
+						Sess:           sessStageOf(c.Session),
+						SessCompatible: true,
+					},
+				)
+				if ok && perID.Delivered && !slices.Contains(c.Delivered, id) {
 					c.Delivered = append(c.Delivered, id)
 				}
 			}
@@ -250,24 +283,43 @@ func RemoveCredential(home string, c Credential, options ...CredentialRemovalOpt
 			if err != nil {
 				return err
 			}
+			released, err := fs.RegularFileExists(home, filepath.Join(dir, c.ExecutionID+".released"))
+			if err != nil {
+				return err
+			}
+			latest, latestFound, err := fs.ReadRegularFileIfExists(home, filepath.Join(dir, "latest"))
+			if err != nil {
+				return err
+			}
+			latestPointsHere := latestFound && strings.TrimSpace(string(latest)) == c.ExecutionID
+			head, headFound, headErr := readCredentialHead(home, dir)
 			retained := c
-			fileState := clientcredential.CredFileAbsent
+			// If .json still exists on disk (even after a crash following .released),
+			// treat the slot as active so identity checks and file cleanup both run.
+			remState := projectCredentialFileState(found, released && !found)
+			remState.LatestPointsHere = latestPointsHere
 			if found {
-				fileState = clientcredential.CredFileActive
 				if err := json.Unmarshal(previous, &retained); err != nil {
 					return err
 				}
+				remState.Lost = retained.Lost
+				remState.Delivered = len(retained.Delivered) > 0
+				remState.StopAttempted = len(retained.StopAttempts) > 0
+				remState.SessionStage = sessStageOf(retained.Session)
+				if headFound && headErr == nil {
+					remState.HeadGen, remState.ExecGen = rankGenerations(head.Generation, retained.Generation)
+				} else {
+					remState.ExecGen, remState.HeadGen = 1, 1
+				}
 				if retained.ExecutionID != c.ExecutionID || retained.Generation != c.Generation {
 					stepClientCredential(
-						clientcredential.State{File: fileState, ExecGen: 1, HeadGen: 1},
+						remState,
 						clientcredential.Remove{IdMatch: false, CheckOk: true, PreserveRetained: opts.PreserveRetained},
 					)
 					return errors.New("execution history identity conflict")
 				}
-			}
-			remState := clientcredential.State{File: fileState}
-			if fileState == clientcredential.CredFileActive {
-				remState.ExecGen, remState.HeadGen = 1, 1
+			} else if headFound && headErr == nil {
+				remState.HeadGen, _ = rankGenerations(head.Generation, c.Generation)
 			}
 			if opts.Check != nil {
 				if err := opts.Check(retained); err != nil {
@@ -275,23 +327,24 @@ func RemoveCredential(home string, c Credential, options ...CredentialRemovalOpt
 					return err
 				}
 			}
-			if _, ok := stepClientCredential(remState, clientcredential.Remove{IdMatch: true, CheckOk: true, PreserveRetained: opts.PreserveRetained}); !ok {
+			next, ok := stepClientCredential(remState, clientcredential.Remove{IdMatch: true, CheckOk: true, PreserveRetained: opts.PreserveRetained})
+			if !ok {
 				return errors.New("execution credential removal refused")
 			}
-			if err := retainExecution(home, retained, found && !opts.PreserveRetained); err != nil {
+			if err := retainExecution(home, retained, found && !opts.PreserveRetained && clientcredential.HasRetained(next, clientCredentialParams)); err != nil {
 				return err
 			}
-			if err := fs.WriteTextAtomic(home, filepath.Join(dir, c.ExecutionID+".released"), "released\n", true); err != nil {
-				return err
+			if clientcredential.IsReleased(next, clientCredentialParams) {
+				if err := fs.WriteTextAtomic(home, filepath.Join(dir, c.ExecutionID+".released"), "released\n", true); err != nil {
+					return err
+				}
 			}
-			if _, err := fs.RemoveRegularFileIfExists(home, filepath.Join(dir, c.ExecutionID+".json")); err != nil {
-				return err
+			if !clientcredential.IsActive(next, clientCredentialParams) {
+				if _, err := fs.RemoveRegularFileIfExists(home, filepath.Join(dir, c.ExecutionID+".json")); err != nil {
+					return err
+				}
 			}
-			latest, found, err := fs.ReadRegularFileIfExists(home, filepath.Join(dir, "latest"))
-			if err != nil {
-				return err
-			}
-			if found && strings.TrimSpace(string(latest)) == c.ExecutionID {
+			if latestFound && latestPointsHere && !next.LatestPointsHere {
 				_, err = fs.RemoveRegularFileIfExists(home, filepath.Join(dir, "latest"))
 			}
 			return err

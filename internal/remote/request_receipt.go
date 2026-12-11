@@ -96,15 +96,24 @@ func (s *Session) requestCall(ctx context.Context, logical any, fresh *requestCa
 		}
 		fresh = &stored
 	} else {
-		newKey := uint64(1)
-		if clientrequestreceipt.IsPending(rcState, clientReceiptParams) {
-			fresh = &stored
-			newKey = 2
+		newKey, newInput := uint64(1), uint64(1)
+		if exists {
+			if fresh.Key != stored.Key {
+				newKey = 2
+			}
+			if requestInputDigest(fresh.TaskID, fresh.Input) != requestInputDigest(stored.TaskID, stored.Input) {
+				newInput = 2
+			}
 		}
 		var ok bool
-		rcState, ok = stepClientRequestReceipt(rcState, clientrequestreceipt.BeginSend{NewKey: newKey})
+		rcState, ok = stepClientRequestReceipt(rcState, clientrequestreceipt.BeginSend{NewKey: newKey, NewInput: newInput})
 		if !ok {
 			return value, false, nil
+		}
+		if exists && rcState.Call == clientrequestreceipt.CallStepInspecting && rcState.KeySlot == 1 && rcState.InputSlot == 1 {
+			fresh = &stored
+		} else {
+			fresh.Phase = receiptPhaseString(rcState.Phase)
 		}
 	}
 	found = true
@@ -121,16 +130,20 @@ func (s *Session) requestCall(ctx context.Context, logical any, fresh *requestCa
 		if readErr != nil {
 			if mismatch {
 				rcState.ServerCommitted = true
-				stepClientRequestReceipt(rcState, clientrequestreceipt.InspectHit{FactsMatch: false})
+				rcState, _ = stepClientRequestReceipt(rcState, clientrequestreceipt.InspectHit{FactsMatch: false})
 			} else {
-				stepClientRequestReceipt(rcState, clientrequestreceipt.SendTransient{})
+				rcState, _ = stepClientRequestReceipt(rcState, clientrequestreceipt.SendTransient{})
 			}
 			return value, true, fmt.Errorf("%s: %w", config.Text("remote.request_pending", path, api.CollaborationRequestID(fresh.Key)), readErr)
 		}
 		if present {
 			rcState.ServerCommitted = true
-			stepClientRequestReceipt(rcState, clientrequestreceipt.InspectHit{FactsMatch: true})
-			fresh.Phase, fresh.Result = "complete", &known
+			var ok bool
+			rcState, ok = stepClientRequestReceipt(rcState, clientrequestreceipt.InspectHit{FactsMatch: true})
+			if !ok {
+				return value, true, errors.New(config.Text("remote.request_recovery_mismatch"))
+			}
+			fresh.Phase, fresh.Result = receiptPhaseString(rcState.Phase), &known
 			return known, true, store()
 		}
 		var ok bool
@@ -138,6 +151,7 @@ func (s *Session) requestCall(ctx context.Context, logical any, fresh *requestCa
 		if !ok {
 			return value, true, errors.New(config.Text("remote.request_recovery_mismatch"))
 		}
+		fresh.Phase = receiptPhaseString(rcState.Phase)
 	}
 	if err := store(); err != nil {
 		return value, true, err
@@ -156,21 +170,26 @@ func (s *Session) requestCall(ctx context.Context, logical any, fresh *requestCa
 
 	if sendErr != nil {
 		if requestFailureKnown(sendErr) {
-			stepClientRequestReceipt(rcState, clientrequestreceipt.SendKnownFail{})
-			fresh.Phase = "failed"
+			if next, ok := stepClientRequestReceipt(rcState, clientrequestreceipt.SendKnownFail{}); ok {
+				rcState = next
+				fresh.Phase = receiptPhaseString(rcState.Phase)
+			}
 			if saveErr := store(); saveErr != nil {
 				return value, true, errors.Join(sendErr, saveErr)
 			}
-		} else {
-			stepClientRequestReceipt(rcState, clientrequestreceipt.SendTransient{})
+		} else if next, ok := stepClientRequestReceipt(rcState, clientrequestreceipt.SendTransient{}); ok {
+			rcState = next
+			fresh.Phase = receiptPhaseString(rcState.Phase)
 		}
-		if fresh.Phase == "pending" {
+		if fresh.Phase == receiptPhaseString(clientrequestreceipt.ReceiptPhasePending) {
 			return value, true, fmt.Errorf("%s: %w", config.Text("remote.request_pending", path, api.CollaborationRequestID(fresh.Key)), sendErr)
 		}
 		return value, true, sendErr
 	}
-	stepClientRequestReceipt(rcState, clientrequestreceipt.SendOk{FactsMatch: true})
-	fresh.Phase, fresh.Result = "complete", &value
+	if next, ok := stepClientRequestReceipt(rcState, clientrequestreceipt.SendOk{FactsMatch: true}); ok {
+		rcState = next
+		fresh.Phase, fresh.Result = receiptPhaseString(rcState.Phase), &value
+	}
 	return value, true, store()
 }
 
