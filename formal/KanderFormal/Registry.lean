@@ -43,6 +43,7 @@ import KanderFormal.Alphabets.ServerLeases
 import KanderFormal.Alphabets.HostRegistry
 import KanderFormal.Alphabets.IssueImport
 import KanderFormal.Alphabets.ResidualLedger
+import KanderFormal.Alphabets.ReviewPublication
 
 /-
 The registry of machines: what the generator emits, the bounds of the
@@ -378,7 +379,7 @@ def memberEvents : List Event :=
     rcf 3 2 true 2 true 1, rcf 4 3 false 0 false 0, rcf 5 3 true 2 false 1, rcf 1 2 true 2 true 1,
     rcf 0 2 true 2 true 1 ]
 
-def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boardImportEntries ++ importPublicationEntries ++ journalReplayEntries ++ rosterAssemblyEntries ++ completionEvidenceEntries ++ coordinatorEvidenceEntries ++ planEvidenceEntries ++ memberDeliveryEntries ++ issueAssessmentEntries ++ hostRegistryEntries ++ issueImportEntries ++ residualEntries ++ [
+def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boardImportEntries ++ importPublicationEntries ++ journalReplayEntries ++ rosterAssemblyEntries ++ completionEvidenceEntries ++ coordinatorEvidenceEntries ++ planEvidenceEntries ++ memberDeliveryEntries ++ issueAssessmentEntries ++ hostRegistryEntries ++ issueImportEntries ++ residualEntries ++ reviewPublicationEntries ++ [
   { machine := Machines.ReviewCycle.machine, source := "KanderFormal/Machines/ReviewCycle.lean"
     vectors := { depth := 2, paramSets := [[]], natDomain := [] }, theorems := Proofs.ReviewCycle.audited },
   { machine := Machines.ReviewConclusion.machine, source := "KanderFormal/Machines/ReviewConclusion.lean"
@@ -669,38 +670,7 @@ def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boa
   { machine := Machines.ReviewRun.reviewRunMachine
     source := "KanderFormal/Machines/ReviewRun.lean"
     vectors := { depth := 4, paramSets := [[]], natDomain := [], events := runEvents }
-    theorems := [
-      ``KanderFormal.Proofs.ReviewRun.wellTyped,
-      ``KanderFormal.Proofs.ReviewRun.update_refused_finalized,
-      ``KanderFormal.Proofs.ReviewRun.finalize_refused_finalized,
-      ``KanderFormal.Proofs.ReviewRun.finalized_frozen,
-      ``KanderFormal.Proofs.ReviewRun.archive_sequences_accepted,
-      ``KanderFormal.Proofs.ReviewRun.finalize_ok,
-      ``KanderFormal.Proofs.ReviewRun.reachable_ok_facts,
-      ``KanderFormal.Proofs.ReviewRun.store_only_prepared,
-      ``KanderFormal.Proofs.ReviewRun.artifacts_only_prepared,
-      ``KanderFormal.Proofs.ReviewRun.originals_only_finalize,
-      ``KanderFormal.Proofs.ReviewRun.retry_spec,
-      ``KanderFormal.Proofs.ReviewRun.retry_refused,
-      ``KanderFormal.Proofs.ReviewRun.create_refused,
-      ``KanderFormal.Proofs.ReviewRun.stage_spec,
-      ``KanderFormal.Proofs.ReviewRun.skip_spec,
-      ``KanderFormal.Proofs.ReviewRun.publish_once,
-      ``KanderFormal.Proofs.ReviewRun.publish_needs_finalized,
-      ``KanderFormal.Proofs.ReviewRun.input_conflict_refused,
-      ``KanderFormal.Proofs.ReviewRun.published_frozen,
-      ``KanderFormal.Proofs.ReviewRun.skipped_only_abandon,
-      ``KanderFormal.Proofs.ReviewRun.abandoned_frozen,
-      ``KanderFormal.Proofs.ReviewRun.abandon_spec,
-      ``KanderFormal.Proofs.ReviewRun.abandon_refused,
-      ``KanderFormal.Proofs.ReviewRun.abandoned_terminal,
-      ``KanderFormal.Proofs.ReviewRun.abandoned_not_consumable,
-      ``KanderFormal.Proofs.ReviewRun.reachable_abandoned_settled,
-      ``KanderFormal.Proofs.ReviewRun.init,
-      ``KanderFormal.Proofs.ReviewRun.step_inv,
-      ``KanderFormal.Proofs.ReviewRun.reachable_inv,
-      ``KanderFormal.Proofs.ReviewRun.reachable_published_finalized
-    ] },
+    theorems := reviewRunTheorems },
   { machine := Machines.ReviewFindings.reviewFindingsMachine
     source := "KanderFormal/Machines/ReviewFindings.lean"
     vectors := { depth := 4, paramSets := [[]], natDomain := [], events := findingsEvents }

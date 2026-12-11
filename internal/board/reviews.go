@@ -515,7 +515,8 @@ func ReviewStaging(root, runID string) (string, error) {
 // LockReviewRun; this short transaction never retains a card lock during review.
 func UpdateReviewRunWithTransaction(root string, run ReviewRun, extensions ...TransactionExtension) error {
 	return WithTransaction(root, reviewScope(nil, false), func(tx *Transaction) error {
-		defer func() { tx.SetOperationResult(run) }()
+		var updated ReviewRun
+		defer func() { tx.SetOperationResult(updated) }()
 		var old ReviewRun
 		ok, err := readReviewJSON(tx, reviewRunName(run.RunID), &old)
 		if err != nil {
@@ -524,7 +525,16 @@ func UpdateReviewRunWithTransaction(root string, run ReviewRun, extensions ...Tr
 		if !updateReviewRunAllowed(old, ok, run) {
 			return reviewError("run update conflict")
 		}
-		return tx.PutGroup(reviewControlGroup, reviewRunName(run.RunID), reviewJSON(run))
+		if !reviewRunUpdateFieldsPreserved(old, run) {
+			return reviewError("run update protected fields conflict")
+		}
+		updated = old
+		updated.Phase = run.Phase
+		updated.LaunchStatus = run.LaunchStatus
+		updated.ExecutionStatus = run.ExecutionStatus
+		updated.ExitCode = run.ExitCode
+		updated.FailureReason = run.FailureReason
+		return tx.PutGroup(reviewControlGroup, reviewRunName(updated.RunID), reviewJSON(updated))
 	}, extensions...)
 }
 
@@ -568,34 +578,44 @@ func StoreReviewArtifactWithTransaction(root, runID, name string, data []byte, e
 // FinalizeReviewRun freezes originals only after the execution layer has settled
 // process collection, target checks and runtime cleanup. Recovery uses interrupted.
 func FinalizeReviewRunWithTransaction(root string, run ReviewRun, report []byte, extensions ...TransactionExtension) (ReviewRun, error) {
+	var finalized ReviewRun
 	err := WithTransaction(root, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
-		defer func() { tx.SetOperationResult(run) }()
+		defer func() { tx.SetOperationResult(finalized) }()
 		var old ReviewRun
 		ok, err := readReviewJSON(tx, reviewRunName(run.RunID), &old)
 		if err != nil {
 			return err
 		}
+		if ok && reflect.DeepEqual(old.ReviewInput, run.ReviewInput) && !reviewRunFinalizeFieldsPreserved(old, run) {
+			return reviewError("finalize protected fields conflict")
+		}
+		finalized = old
+		finalized.ReviewInput = run.ReviewInput
+		finalized.LaunchStatus = run.LaunchStatus
+		finalized.ExecutionStatus = run.ExecutionStatus
+		finalized.ExitCode = run.ExitCode
+		finalized.FailureReason = run.FailureReason
 		var files map[string][]byte
-		next, err := finalizeReviewRun(old, ok, &run, report, func() bool {
-			if run.ExecutionStatus != "ok" || run.FindingsSchema <= 0 {
+		next, err := finalizeReviewRun(old, ok, &finalized, report, func() bool {
+			if finalized.ExecutionStatus != "ok" || finalized.FindingsSchema <= 0 {
 				return false
 			}
 			findings, e := ParseReviewFindings(report)
-			if e != nil && run.FindingsSchema == FindingsSchemaReceiver {
+			if e != nil && finalized.FindingsSchema == FindingsSchemaReceiver {
 				// Formatting is interpreted separately; execution facts stay successful.
 				e = nil
 			} else if e == nil {
-				e = validateFindingLineage(tx, run, findings)
+				e = validateFindingLineage(tx, finalized, findings)
 			}
 			if e == nil {
 				return false
 			}
-			run.ExecutionStatus = "failed"
-			run.ExitCode = 1
-			run.FailureReason = "invalid structured review report: " + e.Error()
+			finalized.ExecutionStatus = "failed"
+			finalized.ExitCode = 1
+			finalized.FailureReason = "invalid structured review report: " + e.Error()
 			return true
 		}, func() (missing, err error) {
-			if files, err = reviewOriginals(tx, run.RunID, false); err != nil {
+			if files, err = reviewOriginals(tx, finalized.RunID, false); err != nil {
 				return nil, err
 			}
 			if report != nil {
@@ -611,28 +631,28 @@ func FinalizeReviewRunWithTransaction(root string, run ReviewRun, report []byte,
 		if err != nil {
 			return err
 		}
-		run.Hashes = map[string]string{}
+		finalized.Hashes = map[string]string{}
 		for name, data := range files {
-			run.Hashes[name] = ReviewDigest(data)
-			if err = tx.putGroupBytes(reviewControlGroup, "runs/"+run.RunID+"/originals/"+name, data); err != nil {
+			finalized.Hashes[name] = ReviewDigest(data)
+			if err = tx.putGroupBytes(reviewControlGroup, "runs/"+finalized.RunID+"/originals/"+name, data); err != nil {
 				return err
 			}
 		}
-		run.Phase = reviewRunPhaseName(next.Phase)
-		run.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		start, err := time.Parse(time.RFC3339Nano, run.CreatedAt)
+		finalized.Phase = reviewRunPhaseName(next.Phase)
+		finalized.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		start, err := time.Parse(time.RFC3339Nano, finalized.CreatedAt)
 		if err != nil {
 			return err
 		}
-		run.DurationMS = time.Since(start).Milliseconds()
-		sidecar := run
+		finalized.DurationMS = time.Since(start).Milliseconds()
+		sidecar := finalized
 		sidecar.Published = nil
-		if err = tx.PutGroup(reviewControlGroup, "runs/"+run.RunID+"/sidecar.json", reviewJSON(sidecar)); err != nil {
+		if err = tx.PutGroup(reviewControlGroup, "runs/"+finalized.RunID+"/sidecar.json", reviewJSON(sidecar)); err != nil {
 			return err
 		}
-		return tx.PutGroup(reviewControlGroup, reviewRunName(run.RunID), reviewJSON(run))
+		return tx.PutGroup(reviewControlGroup, reviewRunName(finalized.RunID), reviewJSON(finalized))
 	}, extensions...)
-	return run, err
+	return finalized, err
 }
 func reviewOriginals(tx *Transaction, id string, final bool) (map[string][]byte, error) {
 	result := map[string][]byte{}

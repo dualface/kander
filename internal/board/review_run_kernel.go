@@ -1,6 +1,7 @@
 package board
 
 import (
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -19,8 +20,10 @@ import (
 // Projection rules:
 //   - A run that does not exist projects to the initial state.
 //   - Phase, LaunchStatus, and ExecutionStatus project to the persisted values of
-//     the kernel enums; any other string projects to Other, because
-//     UpdateReviewRun stores the values it is given.
+//     the kernel enums; any unknown string projects to Other. UpdateReviewRun
+//     accepts only the five valid non-terminal phases (prepared, launching,
+//     running, collecting, cleaning) and refuses none, finalized, and unknown
+//     phase strings, so finalized holds if and only if originals were written.
 //   - ExitZero is whether ExitCode is 0, and Originals whether the run holds
 //     original hashes.
 //   - Prompt, Contract, and Evidence are whether the input artifact exists; only
@@ -37,11 +40,11 @@ import (
 // exists, whether an artifact exists, and whether a member is published or
 // skipped.
 //
-// UpdateReviewRun and FinalizeReviewRun write the run the caller presents. The
-// kernel models the fields they advance (phase, launch status, execution result,
-// exit code); the entrances still replace Published, SkippedMembers, Hashes,
-// MemberCycles, and Abandonment with the caller's values, which no production
-// caller changes.
+// UpdateReviewRun and FinalizeReviewRun refuse any caller modification of
+// protected publication or immutable metadata fields (Published, SkippedMembers,
+// MemberCycles, Abandonment, Schema, KanderVersion, SemanticStatus, CreatedAt,
+// plus Hashes, FinishedAt, and DurationMS on UpdateReviewRun) and advance only
+// the allowed execution fields on top of the stored record.
 
 var kernelRunPhases = map[string]reviewrun.Phase{
 	"prepared": reviewrun.PhasePrepared, "launching": reviewrun.PhaseLaunching, "running": reviewrun.PhaseRunning,
@@ -212,6 +215,61 @@ func updateReviewRunAllowed(old ReviewRun, exists bool, run ReviewRun) bool {
 		ToPhase: kernelRunPhase(run.Phase), Launch: kernelRunLaunch(run.LaunchStatus), Exec: kernelRunExec(run.ExecutionStatus),
 		ExitZero: run.ExitCode == 0, SameInput: exists && reflect.DeepEqual(old.ReviewInput, run.ReviewInput)})
 	return ok
+}
+
+func equalStringBoolMap(a, b map[string]bool) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	return maps.Equal(a, b)
+}
+
+func equalStringMap(a, b map[string]string) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	return maps.Equal(a, b)
+}
+
+func equalStringSlice(a, b []string) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	return slices.Equal(a, b)
+}
+
+// equalMemberCycles preserves the semantic distinction between a nil
+// MemberCycles (historical run written before cycle bindings) and a non-nil
+// map (runCoversCycle checks MemberCycles != nil).
+func equalMemberCycles(a, b map[string]string) bool {
+	return (a == nil) == (b == nil) && maps.Equal(a, b)
+}
+
+func reviewRunPublicationFieldsEqual(old, next ReviewRun) bool {
+	return equalStringBoolMap(old.Published, next.Published) &&
+		equalStringSlice(old.SkippedMembers, next.SkippedMembers) &&
+		equalMemberCycles(old.MemberCycles, next.MemberCycles) &&
+		reflect.DeepEqual(old.Abandonment, next.Abandonment)
+}
+
+func reviewRunImmutableMetaEqual(old, next ReviewRun) bool {
+	return old.Schema == next.Schema &&
+		old.KanderVersion == next.KanderVersion &&
+		old.SemanticStatus == next.SemanticStatus &&
+		old.CreatedAt == next.CreatedAt
+}
+
+func reviewRunUpdateFieldsPreserved(old, next ReviewRun) bool {
+	return reviewRunPublicationFieldsEqual(old, next) &&
+		reviewRunImmutableMetaEqual(old, next) &&
+		equalStringMap(old.Hashes, next.Hashes) &&
+		old.FinishedAt == next.FinishedAt &&
+		old.DurationMS == next.DurationMS
+}
+
+func reviewRunFinalizeFieldsPreserved(old, next ReviewRun) bool {
+	return reviewRunPublicationFieldsEqual(old, next) &&
+		reviewRunImmutableMetaEqual(old, next)
 }
 
 // storeReviewArtifactEvent is the kernel event of storing the input artifact

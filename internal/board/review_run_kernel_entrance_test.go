@@ -146,8 +146,11 @@ func TestReviewRunEntrancesRefineKernel(t *testing.T) {
 	refineRun(t, root, "kernel-run", ids, allMembers(ids, step(reviewrun.PhaseLaunching, reviewrun.LaunchUnknown)), update("launching", "unknown"))
 	refineRun(t, root, "kernel-run", ids, allMembers(ids, step(reviewrun.PhaseRunning, reviewrun.LaunchStarted)), update("running", "started"))
 	refineRun(t, root, "kernel-run", ids, allMembers(ids, step(reviewrun.PhaseCollecting, reviewrun.LaunchStarted)), update("collecting", "started"))
+	refineRun(t, root, "kernel-run", ids, allMembers(ids, step(reviewrun.PhaseCleaning, reviewrun.LaunchStarted)), update("cleaning", "started"))
 	refineRun(t, root, "kernel-run", ids, allMembers(ids, step(reviewrun.PhasePrepared, reviewrun.LaunchNotStarted)), update("prepared", "not_started"))
-	refineRun(t, root, "kernel-run", ids, allMembers(ids, step(reviewrun.PhaseOther, reviewrun.LaunchOther)), update("bogus", "bogus"))
+	refuseRun(t, root, "kernel-run", ids, step(reviewrun.PhaseOther, reviewrun.LaunchOther), update("bogus", "bogus"))
+	refuseRun(t, root, "kernel-run", ids, step(reviewrun.PhaseFinalized, reviewrun.LaunchStarted), update("finalized", "started"))
+	refuseRun(t, root, "kernel-run", ids, step(reviewrun.PhaseOther, reviewrun.LaunchNotStarted), update("", "not_started"))
 	refineRun(t, root, "kernel-run", ids, allMembers(ids, step(reviewrun.PhaseRunning, reviewrun.LaunchStarted)), update("running", "started"))
 	refuseRun(t, root, "kernel-run", ids, reviewrun.StorePrompt{Same: true}, store("prompt"))
 
@@ -350,40 +353,128 @@ func TestFinalizeUploadedReviewAndOriginalsRefineKernel(t *testing.T) {
 	}
 }
 
-// UpdateReviewRun and FinalizeReviewRun replace the run with the one the caller
-// presents, including its Published and SkippedMembers: the kernel models only
-// the fields the entrances advance, and no production caller changes the others.
-// This test pins the known difference recorded in docs/formal-verification.md
-// (M6).
-func TestReviewRunEntrancesReplacePublicationFields(t *testing.T) {
+// UpdateReviewRun and FinalizeReviewRun refuse any attempt to forge protected
+// publication, abandonment, cycle-binding, hash, or immutable metadata fields,
+// leaving the persisted run and member projections unchanged. A missing run on
+// FinalizeReviewRun still returns the finalize conflict error.
+func TestReviewRunEntrancesRefuseForgedProtectedFields(t *testing.T) {
 	root := tempBoard(t)
 	ids := []string{gateCard(t, root, "run-kernel-forged")}
 	gatePlan(t, root, ids, archiveRequirements())
-	run, _, err := PrepareReviewRun(root, archiveInput(ids, "forged-run", "PMQA"), nil, nil, archiveOriginals(), "test")
+	initial, _, err := PrepareReviewRun(root, archiveInput(ids, "forged-run", "PMQA"), nil, nil, archiveOriginals(), "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	run.Published = map[string]bool{ids[0]: true}
-	run.SkippedMembers = []string{ids[0]}
-	if err = UpdateReviewRun(root, run); err != nil {
+	assertUnchanged := func(label string, beforeStates map[string]reviewrun.State, beforeRun ReviewRun) {
+		t.Helper()
+		got, err := ReadReviewRun(root, "forged-run")
+		if err != nil {
+			t.Fatalf("%s: read run: %v", label, err)
+		}
+		if !reflect.DeepEqual(got, beforeRun) {
+			t.Fatalf("%s: persisted run changed:\n got: %+v\nwant: %+v", label, got, beforeRun)
+		}
+		if afterStates := runStates(t, root, "forged-run", ids); !reflect.DeepEqual(afterStates, beforeStates) {
+			t.Fatalf("%s: projection changed: %+v -> %+v", label, beforeStates, afterStates)
+		}
+	}
+
+	updateMutations := []struct {
+		name   string
+		mutate func(*ReviewRun)
+	}{
+		{name: "published", mutate: func(r *ReviewRun) { r.Published = map[string]bool{ids[0]: true} }},
+		{name: "skipped_members", mutate: func(r *ReviewRun) { r.SkippedMembers = []string{ids[0]} }},
+		{name: "member_cycles_nil", mutate: func(r *ReviewRun) { r.MemberCycles = nil }},
+		{name: "member_cycles_altered", mutate: func(r *ReviewRun) { r.MemberCycles = map[string]string{ids[0]: "forged-cycle"} }},
+		{name: "abandonment", mutate: func(r *ReviewRun) {
+			r.Abandonment = &ReviewAbandonment{Decision: "dec-1", Reason: "forged", AbandonedAt: r.CreatedAt}
+		}},
+		{name: "hashes", mutate: func(r *ReviewRun) { r.Hashes = map[string]string{"report.md": "forged"} }},
+		{name: "schema", mutate: func(r *ReviewRun) { r.Schema = 2 }},
+		{name: "kander_version", mutate: func(r *ReviewRun) { r.KanderVersion = "forged" }},
+		{name: "semantic_status", mutate: func(r *ReviewRun) { r.SemanticStatus = "pass" }},
+		{name: "created_at", mutate: func(r *ReviewRun) { r.CreatedAt = "2020-01-01T00:00:00Z" }},
+		{name: "finished_at", mutate: func(r *ReviewRun) { r.FinishedAt = "2020-01-01T00:00:01Z" }},
+		{name: "duration_ms", mutate: func(r *ReviewRun) { r.DurationMS = 42 }},
+		{name: "phase_finalized", mutate: func(r *ReviewRun) { r.Phase = "finalized" }},
+		{name: "phase_unknown", mutate: func(r *ReviewRun) { r.Phase = "bogus" }},
+	}
+	for _, tc := range updateMutations {
+		t.Run("update/"+tc.name, func(t *testing.T) {
+			beforeRun, err := ReadReviewRun(root, "forged-run")
+			if err != nil {
+				t.Fatal(err)
+			}
+			beforeStates := runStates(t, root, "forged-run", ids)
+			candidate := beforeRun
+			candidate.Phase, candidate.LaunchStatus = "launching", "unknown"
+			tc.mutate(&candidate)
+			if err := UpdateReviewRun(root, candidate); err == nil {
+				t.Fatalf("UpdateReviewRun accepted forged %s", tc.name)
+			}
+			assertUnchanged("update/"+tc.name, beforeStates, beforeRun)
+		})
+	}
+
+	finalizeMutations := []struct {
+		name   string
+		mutate func(*ReviewRun)
+	}{
+		{name: "published", mutate: func(r *ReviewRun) { r.Published = map[string]bool{ids[0]: true} }},
+		{name: "skipped_members", mutate: func(r *ReviewRun) { r.SkippedMembers = []string{ids[0]} }},
+		{name: "member_cycles_nil", mutate: func(r *ReviewRun) { r.MemberCycles = nil }},
+		{name: "member_cycles_altered", mutate: func(r *ReviewRun) { r.MemberCycles = map[string]string{ids[0]: "forged-cycle"} }},
+		{name: "abandonment", mutate: func(r *ReviewRun) {
+			r.Abandonment = &ReviewAbandonment{Decision: "dec-1", Reason: "forged", AbandonedAt: r.CreatedAt}
+		}},
+		{name: "schema", mutate: func(r *ReviewRun) { r.Schema = 2 }},
+		{name: "kander_version", mutate: func(r *ReviewRun) { r.KanderVersion = "forged" }},
+		{name: "semantic_status", mutate: func(r *ReviewRun) { r.SemanticStatus = "pass" }},
+		{name: "created_at", mutate: func(r *ReviewRun) { r.CreatedAt = "2020-01-01T00:00:00Z" }},
+	}
+	for _, tc := range finalizeMutations {
+		t.Run("finalize/"+tc.name, func(t *testing.T) {
+			beforeRun, err := ReadReviewRun(root, "forged-run")
+			if err != nil {
+				t.Fatal(err)
+			}
+			beforeStates := runStates(t, root, "forged-run", ids)
+			candidate := beforeRun
+			candidate.LaunchStatus, candidate.ExecutionStatus = "started", "ok"
+			tc.mutate(&candidate)
+			if _, err := FinalizeReviewRun(root, candidate, []byte("PASS\n")); err == nil {
+				t.Fatalf("FinalizeReviewRun accepted forged %s", tc.name)
+			}
+			assertUnchanged("finalize/"+tc.name, beforeStates, beforeRun)
+		})
+	}
+
+	// Finalizing a non-existent run still fails with finalize conflict rather than
+	// a protected-fields error, even when the caller supplies arbitrary fields.
+	missing := initial
+	missing.RunID = "nonexistent-run"
+	missing.Published = map[string]bool{ids[0]: true}
+	missing.LaunchStatus, missing.ExecutionStatus = "started", "ok"
+	if _, err := FinalizeReviewRun(root, missing, []byte("PASS\n")); err == nil || !strings.Contains(err.Error(), "finalize conflict") {
+		t.Fatalf("missing run finalize error = %v, want finalize conflict", err)
+	}
+
+	// Legitimate update and finalization still succeed with untouched protected fields.
+	clean, err := ReadReviewRun(root, "forged-run")
+	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := ReadReviewRun(root, "forged-run")
-	if err != nil || got.Phase != "prepared" || !got.Published[ids[0]] || len(got.SkippedMembers) != 1 {
-		t.Fatalf("%+v %v", got, err)
+	clean.Phase, clean.LaunchStatus = "running", "started"
+	if err := UpdateReviewRun(root, clean); err != nil {
+		t.Fatalf("legitimate UpdateReviewRun failed: %v", err)
 	}
-	// A finalization stores the publication fields it is given too.
-	run.Published, run.SkippedMembers = map[string]bool{}, nil
-	if err = UpdateReviewRun(root, run); err != nil {
-		t.Fatal(err)
+	clean.ExecutionStatus = "ok"
+	finalized, err := FinalizeReviewRun(root, clean, []byte("PASS\n"))
+	if err != nil {
+		t.Fatalf("legitimate FinalizeReviewRun failed: %v", err)
 	}
-	run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-	run.Published, run.SkippedMembers = map[string]bool{ids[0]: true}, []string{ids[0]}
-	if run, err = FinalizeReviewRun(root, run, []byte("PASS\n")); err != nil {
-		t.Fatal(err)
-	}
-	got, err = ReadReviewRun(root, "forged-run")
-	if err != nil || got.Phase != "finalized" || !got.Published[ids[0]] || len(got.SkippedMembers) != 1 {
-		t.Fatalf("%+v %v", got, err)
+	if finalized.Phase != "finalized" || len(finalized.Hashes) == 0 || len(finalized.Published) != 0 || len(finalized.SkippedMembers) != 0 || finalized.Abandonment != nil || !reflect.DeepEqual(finalized.MemberCycles, initial.MemberCycles) {
+		t.Fatalf("unexpected finalized run: %+v", finalized)
 	}
 }

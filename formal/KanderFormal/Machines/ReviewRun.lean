@@ -21,10 +21,10 @@ findings, or chain.
 
 `phase`, `launch`, and `exec` are the persisted strings of `ReviewRun`
 (`internal/board/review_run.go`). A string that is not one of the persisted
-values is `other`: `UpdateReviewRun` stores any phase, launch status, and
-execution status it is given, and the shell projects an unknown value as
-`other`. The event `update` carries the target values and writes them as given,
-as the entrance does.
+values projects to `other`. `UpdateReviewRun` accepts only the five valid
+non-terminal phases (`prepared`, `launching`, `running`, `collecting`,
+`cleaning`), rejecting `none`, `finalized`, and `other`, so a run reaches
+`finalized` only through `finalize` with written originals.
 
 Every argument that is a Boolean is an integrity fact the hand-written shell
 computes from the persisted records (an ID shape, a card language, a batch
@@ -94,13 +94,21 @@ def phaseArg (n : String) : ArgDecl := { name := n, ty := .scalar (.enum "phase"
 def launchArg (n : String) : ArgDecl := { name := n, ty := .scalar (.enum "launch") }
 def execArg (n : String) : ArgDecl := { name := n, ty := .scalar (.enum "exec") }
 
-/-- `UpdateReviewRun`: a run that exists and is not finalized takes any phase
-(a rollback included), launch status, execution status, and exit code the
-caller presents; the frozen input stays the same. -/
+/-- A valid non-terminal phase target (`prepared`, `launching`, `running`,
+`collecting`, `cleaning`): never `none`, `finalized`, or `other`. -/
+def nonFinalPhase (e : Expr) : Expr :=
+  andE (notE (eq e (.enumLit "phase" "none")))
+    (andE (notE (eq e (.enumLit "phase" "finalized")))
+      (notE (eq e (.enumLit "phase" "other"))))
+
+/-- `UpdateReviewRun`: a run that exists and is not finalized advances only to
+one of the five valid non-terminal phases (`prepared`, `launching`, `running`,
+`collecting`, `cleaning`), rejecting `none`, `finalized`, and `other`; the
+frozen input stays the same. -/
 def updateEvent : EventDecl where
   name := "update"
   args := [phaseArg "toPhase", launchArg "launch", execArg "exec"] ++ boolArgs ["exitZero", "sameInput"]
-  guard := andE open_ (andE (notE (eq (a "toPhase") (.enumLit "phase" "none"))) (a "sameInput"))
+  guard := andE open_ (andE (nonFinalPhase (a "toPhase")) (a "sameInput"))
   assigns := [("phase", a "toPhase"), ("launch", a "launch"), ("exec", a "exec"), ("exitZero", a "exitZero")]
 
 /-- `StoreReviewArtifact` for one of the three input artifacts: only a
