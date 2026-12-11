@@ -7,8 +7,8 @@ import (
 
 func TestDecisionModeHeaderAndLegacyDefault(t *testing.T) {
 	for _, text := range []string{
-		renderContract("New card", "chore", "en", "Example", false),
-		renderImportedContract(ImportRequest{Title: "Imported card", Kind: "chore", Language: "en"}, "small"),
+		renderContract("New card", "chore", "en", "Example", false, "small", nil),
+		renderImportedContract(ImportRequest{Title: "Imported card", Kind: "chore", Language: "en"}, "small", true),
 	} {
 		if mode := MetadataFrom(text, FieldDecisionMode); mode != string(DecisionModeLeader) {
 			t.Fatalf("template mode = %q", mode)

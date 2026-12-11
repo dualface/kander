@@ -1,7 +1,10 @@
 # {{.Title}}
 
 - {{.F.Type}}: {{.Type}}
-- {{.F.Size}}: small
+- {{.F.Size}}: {{.Size}}{{if .HasAssessment}}
+- {{.F.Difficulty}}:{{with .Difficulty}} {{.}}{{end}}
+- {{.F.Risk}}:{{with .Risk}} {{.}}{{end}}
+- {{.F.Scale}}:{{with .Scale}} {{.}}{{end}}{{end}}
 - {{.F.TaskGroup}}:
 - {{.F.Language}}: {{.Language}}
 - {{.F.CreatedAt}}: {{.Created}}

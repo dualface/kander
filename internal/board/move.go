@@ -14,6 +14,7 @@ type NewTaskInput struct {
 	Kind, Slug, Title, Language, Submitter string
 	Description                            string
 	Large                                  bool
+	Assessment                             *Assessment
 }
 
 func newTask(tx *Transaction, root string, input NewTaskInput) (string, error) {
@@ -46,6 +47,10 @@ func newTask(tx *Transaction, root string, input NewTaskInput) (string, error) {
 		}
 		return "", descErr
 	}
+	taskKind, includeSmallExtra, err := resolveCreateSize(input.Large, input.Assessment)
+	if err != nil {
+		return "", err
+	}
 	board, err := scan(root)
 	if err != nil {
 		return "", err
@@ -64,18 +69,11 @@ func newTask(tx *Transaction, root string, input NewTaskInput) (string, error) {
 	}); !accepted {
 		return "", kanbanError("board.task_already_exists", taskID)
 	}
-	contract := renderContract(title, kind, input.Language, submitter, description != "")
+	contract := renderContract(title, kind, input.Language, submitter, description != "", taskKind, input.Assessment)
 
-	taskKind := "small"
 	target := filepath.Join(root, "backlog", taskID)
-	if input.Large {
-		taskKind = "large"
-	} else {
+	if includeSmallExtra {
 		contract += smallTaskExtra()
-	}
-	contract, err = setMetadata(contract, FieldSize, taskKind)
-	if err != nil {
-		return "", err
 	}
 	if err := tx.touch(taskID); err != nil {
 		return "", err

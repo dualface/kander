@@ -157,7 +157,7 @@
   "board.task_has_invalid_prerequisite_syntax_it_must_be_in": "タスク {{.V0}} の前提条件構文が無効です: DISCUSSION 先頭のコードブロック内になければなりません",
   "board.task_has_invalid_prerequisite_syntax_use_n_a_for": "タスク {{.V0}} の前提条件構文が無効です: 依存がない場合は N/A を使ってください",
   "board.task_requires_acceptance_items": "ACCEPTANCE_CRITERIA には判定可能な - [ ] 項目が少なくとも 1 つ必要です",
-  "board.task_requires_card_review_record": "大規模タスクまたはタスクグループのメンバーカードを todo に移す前に、DISCUSSION セクションに独立したカードレビュー結論行 (CARD_REVIEW: <conclusion>) を記録してください",
+  "board.task_requires_card_review_record": "DIFFICULTY が frontier、SCALE が L、RISK が critical、タスクグループのメンバーカード（または従来の large カード）を todo に移す前に、DISCUSSION セクションに独立したカードレビュー結論行 (CARD_REVIEW: <conclusion>) を記録してください",
   "board.task_requires_self_review_record": "todo に移す前に、DISCUSSION セクションに自己レビュー結論行 (SELF_REVIEW: <conclusion>) を記録してください",
   "board.task_id_conflict": "タスク ID の衝突: {{.V0}}",
   "board.task_path_must_not_contain_a_symlink_reparse_point": "タスクパスにシンボリックリンク/リパースポイントを含めてはならず、文書は通常ファイルでなければなりません: {{.V0}}",

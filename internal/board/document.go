@@ -247,7 +247,7 @@ func validateReviewRecords(entry Entry, text string) error {
 	if !ok || !selfReviewRe.MatchString(discussion) {
 		return kanbanError("board.task_requires_self_review_record")
 	}
-	if entry.Kind == "large" || taskGroupFrom(text) != "" {
+	if RequiresCardReview(entry.Kind, text) {
 		if !cardReviewRe.MatchString(discussion) {
 			return kanbanError("board.task_requires_card_review_record")
 		}
@@ -267,6 +267,9 @@ func validateTarget(entry Entry, targetState, text string) error {
 		if err := validateReady(text); err != nil {
 			return err
 		}
+		if err := validateAssessment(text); err != nil {
+			return err
+		}
 		if err := validateReviewRecords(entry, text); err != nil {
 			return err
 		}
@@ -282,7 +285,7 @@ func validateTarget(entry Entry, targetState, text string) error {
 		if !storedTerminalResult(targetState, text) {
 			return kanbanError("board.before_moving_to_done_set_completed")
 		}
-		if entry.Kind == "small" {
+		if !UsesReport(entry.Kind, text) {
 			summary, ok := SectionBody(text, SectionSummary)
 			if !ok || summary == "" || ContainsPlaceholder(summary) {
 				return kanbanError("board.complete_the_summary_before_moving_a_small_task_to")

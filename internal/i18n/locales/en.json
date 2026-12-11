@@ -157,7 +157,7 @@
   "board.task_has_invalid_prerequisite_syntax_it_must_be_in": "Task {{.V0}} has invalid prerequisite syntax: it must be in the opening discussion code block",
   "board.task_has_invalid_prerequisite_syntax_use_n_a_for": "Task {{.V0}} has invalid prerequisite syntax: use N/A for no dependencies",
   "board.task_requires_acceptance_items": "acceptance criteria must contain at least one decidable - [ ] item",
-  "board.task_requires_card_review_record": "before moving a large task or task-group member card to todo, record an independent card-review conclusion line (CARD_REVIEW: <conclusion>) in the discussion section",
+  "board.task_requires_card_review_record": "before moving a card with DIFFICULTY frontier, SCALE L, RISK critical, a task-group membership (or a legacy large card) to todo, record an independent card-review conclusion line (CARD_REVIEW: <conclusion>) in the discussion section",
   "board.task_requires_self_review_record": "before moving to todo, record a self-review conclusion line (SELF_REVIEW: <conclusion>) in the discussion section",
   "board.task_id_conflict": "Task ID conflict: {{.V0}}",
   "board.task_path_must_not_contain_a_symlink_reparse_point": "Task path must not contain a symlink/reparse point and the document must be a regular file: {{.V0}}",

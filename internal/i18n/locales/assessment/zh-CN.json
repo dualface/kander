@@ -1,0 +1,14 @@
+{
+  "board.assessment_invalid": "评估字段非法或不完整（{{.V0}}）；允许的值：{{.V1}}",
+  "board.assessment_lowered": "已冻结的评估字段 {{.V0}} 不能从 {{.V1}} 调低为 {{.V2}}",
+  "board.assessment_removed": "不能删除已存在的评估字段 {{.V0}}",
+  "board.assessment_required": "移入 todo 前须填写全部评估字段：{{.V0}}",
+  "board.size_conflicts_assessment": "指定的 SIZE（{{.V0}}）与由 DIFFICULTY 和 SCALE 派生的 SIZE（{{.V1}}）冲突",
+  "board.size_not_derived": "SIZE（{{.V0}}）与由 DIFFICULTY 和 SCALE 派生的 SIZE（{{.V1}}）不符",
+  "board.todo_hint_size_derived": "下一步：用 kander update 重新发布 spec.md，让 Kander 写入派生 SIZE。",
+  "board.update_hint_assessment_invalid": "下一步：卡头须同时包含 DIFFICULTY、RISK、SCALE 各一行且取值合法，或三行都不写。",
+  "board.update_hint_assessment_lowered": "下一步：已冻结的评估字段只能调高不能调低；请保留原值或选择更高档位。",
+  "board.update_hint_size_derived": "下一步：SIZE 由 DIFFICULTY 与 SCALE 派生；请保持 kander show 打印的 SIZE 行，或修改 DIFFICULTY、SCALE。",
+  "remote.assessment_server_old": "服务端协议版本过旧，不支持 --difficulty、--risk 或 --scale；请先升级服务端或省略这些选项",
+  "remote.assessment_value_invalid": "{{.V0}} 的值 {{.V1}} 非法；允许的值：{{.V2}}"
+}
