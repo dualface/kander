@@ -2,6 +2,8 @@ package server_test
 
 import (
 	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -29,16 +31,11 @@ func TestRoutesAreIndependentAndMarkOnlyProbesExempt(t *testing.T) {
 	}
 }
 
-// The documentation is an independently maintained ledger of production
-// decisions. A new registration must acquire a row, and a retired one lose it.
-func TestWorkflowEntryCoverageMatchesRoutes(t *testing.T) {
-	body, err := os.ReadFile("../docs/workflow-entry-coverage.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, table, ok := strings.Cut(string(body), "\n| HTTP route |")
+func extractCoverageRouteTable(t *testing.T, body, header string) map[string]bool {
+	t.Helper()
+	_, table, ok := strings.Cut(body, header)
 	if !ok {
-		t.Fatal("missing HTTP route table")
+		t.Fatalf("missing table header %q", header)
 	}
 	table, _, _ = strings.Cut(table, "\n\n")
 	entries := make(map[string]bool)
@@ -53,6 +50,17 @@ func TestWorkflowEntryCoverageMatchesRoutes(t *testing.T) {
 		}
 		entries[pattern] = true
 	}
+	return entries
+}
+
+// The documentation is an independently maintained ledger of production
+// decisions. A new registration must acquire a row, and a retired one lose it.
+func TestWorkflowEntryCoverageMatchesRoutes(t *testing.T) {
+	body, err := os.ReadFile("../docs/workflow-entry-coverage.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := extractCoverageRouteTable(t, string(body), "\n| HTTP route |")
 	for _, route := range server.Routes() {
 		if strings.HasPrefix(route.Pattern, "GET ") {
 			continue
@@ -64,5 +72,77 @@ func TestWorkflowEntryCoverageMatchesRoutes(t *testing.T) {
 	}
 	for pattern := range entries {
 		t.Errorf("unregistered workflow entry: %s", pattern)
+	}
+}
+
+// Every GET route registered by server.Routes() must appear 1-to-1 in the GET
+// coverage table of docs/workflow-entry-coverage.md without hardcoded counts.
+func TestWorkflowEntryCoverageMatchesGETRoutes(t *testing.T) {
+	body, err := os.ReadFile("../docs/workflow-entry-coverage.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := extractCoverageRouteTable(t, string(body), "\n| GET route |")
+	for _, route := range server.Routes() {
+		if !strings.HasPrefix(route.Pattern, "GET ") {
+			continue
+		}
+		if !entries[route.Pattern] {
+			t.Errorf("missing GET workflow entry: %s", route.Pattern)
+		}
+		delete(entries, route.Pattern)
+	}
+	for pattern := range entries {
+		t.Errorf("unregistered GET workflow entry: %s", pattern)
+	}
+}
+
+// Verify every relative Markdown link in docs/workflow-entry-coverage.md points
+// to an existing file, zero conflict markers exist, and closed open-gap
+// placeholders have been retired.
+func TestWorkflowEntryCoverageLinksAndNoOpenGaps(t *testing.T) {
+	docPath := filepath.Join("..", "docs", "workflow-entry-coverage.md")
+	raw, err := os.ReadFile(docPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+
+	for _, marker := range []string{"<<<<<<<", "=======", ">>>>>>>"} {
+		if strings.Contains(text, marker) {
+			t.Errorf("docs/workflow-entry-coverage.md still contains merge conflict marker %q", marker)
+		}
+	}
+
+	retiredGaps := []string{
+		"Repeated authority changes lack a joint progress proof",
+		"Repeated handoffs lack general composed progress",
+		"Durable cross-record replay remains M13",
+		"Repeated authority handoffs outside an integration operation remain separate",
+		"Repeated multi-takeover authority churn outside a single request remains separate",
+		"Repeatable cross-invocation coordinator authority handoffs remain separate",
+		"The route comparison also excludes read-only GET handlers",
+	}
+	for _, gap := range retiredGaps {
+		if strings.Contains(text, gap) {
+			t.Errorf("docs/workflow-entry-coverage.md still contains retired open-gap placeholder %q", gap)
+		}
+	}
+
+	linkRE := regexp.MustCompile(`\[[^\]]+\]\(([^)]+)\)`)
+	docDir := filepath.Dir(docPath)
+	for _, match := range linkRE.FindAllStringSubmatch(text, -1) {
+		target := match[1]
+		if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "#") {
+			continue
+		}
+		filePart, _, _ := strings.Cut(target, "#")
+		if filePart == "" {
+			continue
+		}
+		resolved := filepath.Join(docDir, filepath.FromSlash(filePart))
+		if _, err := os.Stat(resolved); err != nil {
+			t.Errorf("broken relative link %q in docs/workflow-entry-coverage.md (resolved %s): %v", target, resolved, err)
+		}
 	}
 }
