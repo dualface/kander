@@ -172,6 +172,103 @@ func TestArchivePruneKernelRefinementAndInterruptConvergence(t *testing.T) {
 	}
 }
 
+func TestArchivePruneKernelPredecessorInterruptRestoresPrimaryThenOrdersRemoval(t *testing.T) {
+	f := &backupFixture{root: tempBoard(t)}
+	pred := f.compactedRun(t, "a-int-pred")
+	succ := f.compactedRun(t, "z-int-succ")
+	if !(pred.RunID < succ.RunID) {
+		t.Fatalf("expected pred %q < succ %q", pred.RunID, succ.RunID)
+	}
+	editRun(t, f.root, succ.RunID, func(r *ReviewRun) {
+		r.PreviousRunID = pred.RunID
+	})
+	f.archive(t)
+	for _, cardID := range f.cards {
+		stagePrunePendingIntent(t, f.root, cardID)
+	}
+
+	// Interrupt right after compaction-receipts so BOTH predecessor and successor
+	// sit at ReceiptSlotBackupOnly with runPresent=true on disk.
+	pruneInterrupt = func(step string) error {
+		if step == "compaction-receipts" {
+			return errors.New("simulated linked-run interrupt")
+		}
+		return nil
+	}
+	t.Cleanup(func() { pruneInterrupt = nil })
+
+	if _, err := PruneArchived(f.root); err == nil || !strings.Contains(err.Error(), "simulated linked-run interrupt") {
+		t.Fatalf("expected simulated linked-run interrupt, got %v", err)
+	}
+	for i, rid := range []string{pred.RunID, succ.RunID} {
+		mid := projectArchivePruneDisk(t, f.root, f.cards[i], rid)
+		if mid.Receipt != archiveprune.ReceiptSlotBackupOnly || !mid.RunPresent || !mid.CopiesPresent {
+			t.Fatalf("run %s unexpected backupOnly crash cut: %+v", rid, mid)
+		}
+	}
+
+	// Restart cleanly: production MUST settle both backups back to primary
+	// (RestorePrimary + RemoveBackupForKept) BEFORE re-backing up, MUST refuse
+	// RemoveRun for referenced predecessor before deleting successor, and MUST
+	// run ClearReferrer after successor removal before removing predecessor.
+	pruneInterrupt = nil
+	steps := recordArchivePruneSteps(t)
+	report, err := PruneArchived(f.root)
+	if err != nil {
+		t.Fatalf("restart PruneArchived failed: %v", err)
+	}
+	if !slices.Contains(report.Runs, pred.RunID) || !slices.Contains(report.Runs, succ.RunID) {
+		t.Fatalf("restart did not prune both runs: %+v", report)
+	}
+	firstRestore, lastRestore, firstBackup, refusedPred, succRemoved, clearRef, predRemoved := -1, -1, -1, -1, -1, -1, -1
+	restoreCount := 0
+	for idx, rec := range *steps {
+		switch ev := rec.event.(type) {
+		case archiveprune.RestorePrimary:
+			if ev.Ok && rec.ok {
+				restoreCount++
+				if firstRestore == -1 {
+					firstRestore = idx
+				}
+				lastRestore = idx
+			}
+		case archiveprune.BackupReceipt:
+			if ev.Ok && rec.ok && firstBackup == -1 {
+				firstBackup = idx
+			}
+		case archiveprune.RemoveRun:
+			if ev.HasLiveReferrer && !rec.ok && archiveprune.BlockedByReferrer(rec.before, archivePruneParams) && refusedPred == -1 {
+				refusedPred = idx
+			}
+			if !ev.HasLiveReferrer && ev.Ok && rec.ok {
+				if succRemoved == -1 {
+					succRemoved = idx
+				} else {
+					predRemoved = idx
+				}
+			}
+		case archiveprune.ClearReferrer:
+			if rec.ok && clearRef == -1 {
+				clearRef = idx
+			}
+		}
+	}
+	if restoreCount < 2 || firstRestore < 0 || firstBackup <= lastRestore {
+		t.Fatalf("expected both surviving backups restored before re-backup: count=%d firstRestore=%d lastRestore=%d firstBackup=%d",
+			restoreCount, firstRestore, lastRestore, firstBackup)
+	}
+	if refusedPred < 0 || succRemoved <= refusedPred || clearRef <= succRemoved || predRemoved <= clearRef {
+		t.Fatalf("unexpected cross-run recovery ordering: refusedPred=%d succRemoved=%d clearRef=%d predRemoved=%d",
+			refusedPred, succRemoved, clearRef, predRemoved)
+	}
+	for i, rid := range []string{pred.RunID, succ.RunID} {
+		after := projectArchivePruneDisk(t, f.root, f.cards[i], rid)
+		if !archiveprune.IsConverged(after, archivePruneParams) {
+			t.Fatalf("run %s did not converge after restart: %+v", rid, after)
+		}
+	}
+}
+
 func TestArchivePruneKernelUncompactedRunRefinementAndRestart(t *testing.T) {
 	f := &backupFixture{root: tempBoard(t)}
 	run := f.settledRun(t, "kernel-uncompacted")
