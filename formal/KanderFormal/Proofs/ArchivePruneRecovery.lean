@@ -3,30 +3,36 @@ import KanderFormal.Proofs.ArchivePruneComposition
 /-! Whole-round staged production-barrier restart & convergence proofs for
 `Machines.ArchivePrune` (`internal/board/prune.go` and `prune_kernel.go`).
 
-Refines the exact five whole-round barriers of `pruneArchived` across an
+Refines the exact six whole-round barriers of `pruneArchived` across an
 arbitrary finite set of `N` archived review runs (`Fin N`) linked by
 `PreviousRunID` (`prev : Fin N → Option (Fin N)`):
 1. Barrier 1 (`settleCompactionBackups`, `prune.go:150` -> `BackupsSettled`):
    every surviving compacted run settles `backupOnly`/`both` back to
    `primary (0)` via `restorePrimary → removeBackupForKept`, and every orphan
    backup settles to `absent (3)` via `removeBackupAfterRun`.
-2. Barrier 2 (`writePruneReceipts` + `backupAndRemoveCompactionReceipt`,
-   `prune.go:172-205` -> `ReceiptsPrepared`): every run records
-   `pruneReceiptWritten = true` (with true `liveReferrerOf`) and every
-   surviving compacted run executes `backupReceipt → removePrimaryReceipt`
-   (`0 → 1 → 2`), without deleting any copy or run directory.
-3. Barrier 3 (`plan.runCopies` removal, `prune.go:221-242` ->
-   `CopiesRemovedAll`): every surviving run removes its card-side copies
-   (`removeCopies`), while EVERY run's `runPresent` remains unchanged (zero
-   run directories removed before all copies are gone).
-4. Barrier 4 (`removePruneRunsWithKernel`, `prune_kernel.go:388-487` ->
-   `AllRunsRemoved`): ONLY after Barriers 1-3 complete for ALL `N` runs,
-   runs are deleted in topological successor-before-predecessor order,
-   deriving `liveReferrerOf = false` from actual successor deletion to unlock
+2. Barrier 2a (`writePruneReceipts`, `prune.go:180` -> `PruneReceiptsWritten`):
+   every candidate run whose card prune receipt was not yet persisted executes
+   `writePruneReceipt` (with true `liveReferrerOf` and arbitrary `hasRecFn i`),
+   completing ALL card prune receipts BEFORE ANY `backupReceipt` fires
+   (`BackupsSettled` still holds for every run, and already-written runs keep
+   their settled `receipt` unchanged).
+3. Barrier 2b (`backupAndRemoveCompactionReceipt`, `prune.go:204-214` ->
+   `ReceiptsPrepared`): ONLY after `PruneReceiptsWritten` holds for ALL `N`
+   runs, every surviving compacted run executes `backupReceipt →
+   removePrimaryReceipt` (`0 → 1 → 2`), without deleting any copy or run dir.
+4. Barrier 3 (`plan.runCopies` removal, `prune.go:231-237` ->
+   `CopiesRemovedAll`): ONLY after `ReceiptsPrepared` holds for ALL `N` runs,
+   every surviving run removes its card-side copies (`removeCopies`), while
+   EVERY run's `runPresent` remains unchanged (zero run directories removed
+   before all copies are gone).
+5. Barrier 4 (`removePruneRunsWithKernel`, `prune_kernel.go:388-487` ->
+   `RunRemovedClean`): ONLY after Barriers 1-3 complete for ALL `N` runs, runs
+   are deleted in topological successor-before-predecessor order, deriving
+   `liveReferrerOf = false` from actual successor deletion to unlock
    `clearReferrer` and `removeRunOk`, then `removeBackupAfterRun` (or on
    `okFn r = false`, triggering `removeRunFailReplan` keeping `r` and all
    transitive predecessors and restoring primary compaction receipts).
-5. Barrier 5 (`clearPruneIntents`, `prune.go:360` -> `isConverged = true`):
+6. Barrier 5 (`clearPruneIntents`, `prune.go:325` -> `isConverged = true`):
    once every run has `runPresent = false, copiesPresent = false, receipt = 3,
    stuck = false, hadFailure = false`, clears all pending intents. -/
 namespace KanderFormal.Proofs.ArchivePruneRecovery
@@ -47,7 +53,17 @@ def RunBackupSettled (x : AP) : Prop :=
 def BackupsSettled {N : Nat} (s : Fin N → AP) : Prop :=
   ∀ i : Fin N, RunBackupSettled (s i)
 
-/-- Barrier 2 (`writePruneReceipts` + `backupAndRemoveCompactionReceipt`):
+/-- Barrier 2a (`writePruneReceipts`, `prune.go:180`): every candidate run has
+its card-side prune receipt written (`pruneReceiptWritten = true`), while EVERY
+surviving compacted run still holds its primary compaction receipt (`receipt = 0`,
+`BackupsSettled` still holds — zero `backupReceipt` has fired yet). -/
+def RunPruneReceiptWritten (x : AP) : Prop :=
+  x.pruneReceiptWritten = true ∧ RunBackupSettled x
+
+def PruneReceiptsWritten {N : Nat} (s : Fin N → AP) : Prop :=
+  ∀ i : Fin N, RunPruneReceiptWritten (s i)
+
+/-- Barrier 2b (`backupAndRemoveCompactionReceipt`, `prune.go:204-214`):
 every run has `pruneReceiptWritten = true`, every surviving compacted run has
 moved its receipt to `backupOnly (2)` (uncompacted at `absent (3)`), and every
 already-removed run has `receipt = absent (3)`. -/
@@ -195,12 +211,131 @@ private theorem settle_backups_list {N : Nat} {prev : Fin N → Option (Fin N)} 
         exact ⟨hr2, hc2, hi2, hh2, href2, hprw2⟩
       · simp [upd, hji] at hr2 hc2 hi2 hh2 href2 hprw2; exact ⟨hr2, hc2, hi2, hh2, href2, hprw2⟩
 
-/-! ## Barrier 2: Whole-round `writePruneReceipts` + `backupAndRemoveCompactionReceipt` -/
+/-! ## Barrier 2a: Whole-round `writePruneReceipts` (before ANY `backupReceipt`) -/
 
-private theorem prepare_one_receipt {N : Nat} {prev : Fin N → Option (Fin N)} {p : Params}
-    {okFn : Fin N → Bool} (s : Fin N → AP) (hc : MultiConsistent prev s) (i : Fin N)
-    (hset : RunBackupSettled (s i))
+private theorem write_one_prune_receipt {N : Nat} {prev : Fin N → Option (Fin N)} {p : Params}
+    {okFn : Fin N → Bool} (hasRecFn : Fin N → Bool) (s : Fin N → AP)
+    (hc : MultiConsistent prev s) (i : Fin N) (hset : RunBackupSettled (s i))
     (href_sync : (s i).hasLiveReferrer = if (s i).pruneReceiptWritten then liveReferrerOf prev s i else false)
+    (hstk : (s i).stuck = false) (hfail : (s i).hadFailure = false) :
+    ∃ v : AP,
+      MultiReachable prev p okFn s (upd s i v) ∧
+      RunPruneReceiptWritten v ∧
+      ((s i).pruneReceiptWritten = true → v.receipt = (s i).receipt ∧ v.hadReceipt = (s i).hadReceipt) ∧
+      v.hadReceipt = (if (s i).pruneReceiptWritten then (s i).hadReceipt else hasRecFn i) ∧
+      v.runPresent = (s i).runPresent ∧
+      v.copiesPresent = (s i).copiesPresent ∧
+      v.intentPresent = (s i).intentPresent ∧
+      v.hasLiveReferrer = liveReferrerOf prev s i ∧
+      v.stuck = false ∧
+      v.hadFailure = false := by
+  have hgood := hc.1 i
+  have upd_upd : ∀ x y : AP, upd (upd s i x) i y = upd s i y := by
+    intro x y; funext j; by_cases hj : j = i <;> simp [upd, hj]
+  have heq : upd s i (s i) = s := by funext j; by_cases hj : j = i <;> simp [upd, hj]
+  cases hxi : s i with | mk ip prw hr rec cop run ref stk fail =>
+  simp only [hxi] at hset href_sync hstk hfail hgood
+  subst hstk; subst hfail
+  cases prw
+  · obtain ⟨_, _, _, _, _, _, _, hpre, hconv⟩ := hgood
+    have hip : ip = true := by
+      cases ip
+      · have := hconv rfl; simp at this
+      · rfl
+    have ⟨hhr, hrec, hcop, hrun, hlr, _, _⟩ := hpre rfl
+    subst hip; subst hhr; subst hrec; subst hcop; subst hrun; subst hlr
+    let x0 : AP := ⟨true, false, false, 3, true, true, false, false, false⟩
+    have hlr_eq : liveReferrerOf prev (upd s i x0) i = liveReferrerOf prev s i :=
+      liveReferrerOf_upd_same_runPresent prev s i i x0 (by simp [hxi, x0])
+    let x1 : AP := ⟨true, true, hasRecFn i, if hasRecFn i then 0 else 3, true, true, liveReferrerOf prev s i, false, false⟩
+    have hsW : MultiStep prev p okFn (upd s i x0) (upd s i x1) := by
+      rw [← upd_upd x0 x1]
+      refine MultiStep.writePruneReceipt i (hasRecFn i) ?_
+      simp only [upd, ↓reduceIte, hlr_eq, x0, x1]
+      cases hasRecFn i <;> cases liveReferrerOf prev s i <;> rfl
+    have hstart : upd s i x0 = s := by dsimp [x0]; rw [← hxi]; exact heq
+    have hreach : MultiReachable prev p okFn s (upd s i x1) := by
+      have h1 := MultiReachable.step hsW (MultiReachable.refl _)
+      rw [hstart] at h1; exact h1
+    have hset1 : RunBackupSettled x1 :=
+      ⟨(fun _ hhr1 => by dsimp [x1] at hhr1 ⊢; simp [hhr1]), (fun h => by cases h)⟩
+    exact ⟨x1, hreach, ⟨rfl, hset1⟩, (fun h => by simp at h),
+      (by simp [x1]), (by simp [x1]), (by simp [x1]), (by simp [x1]), rfl, rfl, rfl⟩
+  · exact ⟨s i, by rw [heq]; exact MultiReachable.refl s,
+      ⟨by rw [hxi], by rw [hxi]; exact hset⟩,
+      (fun _ => ⟨by rw [hxi], by rw [hxi]⟩), by simp [hxi],
+      by rw [hxi], by rw [hxi], by rw [hxi],
+      by rw [hxi]; simpa using href_sync, by rw [hxi], by rw [hxi]⟩
+
+private theorem write_prune_receipts_list {N : Nat} {prev : Fin N → Option (Fin N)} {p : Params}
+    {okFn : Fin N → Bool} (hasRecFn : Fin N → Bool) (l : List (Fin N)) (s : Fin N → AP)
+    (hc : MultiConsistent prev s) (hset : BackupsSettled s)
+    (href_sync : ∀ j : Fin N, (s j).hasLiveReferrer = if (s j).pruneReceiptWritten then liveReferrerOf prev s j else false)
+    (hno_err : ∀ j : Fin N, (s j).stuck = false ∧ (s j).hadFailure = false) :
+    ∃ s' : Fin N → AP,
+      MultiReachable prev p okFn s s' ∧
+      MultiConsistent prev s' ∧
+      BackupsSettled s' ∧
+      (∀ j : Fin N, (s j).pruneReceiptWritten = true →
+        (s' j).pruneReceiptWritten = true ∧ (s' j).receipt = (s j).receipt ∧ (s' j).hadReceipt = (s j).hadReceipt) ∧
+      (∀ j : Fin N, j ∈ l →
+        (s' j).pruneReceiptWritten = true ∧
+        (s' j).hadReceipt = if (s j).pruneReceiptWritten then (s j).hadReceipt else hasRecFn j) ∧
+      (∀ j : Fin N, (s' j).hasLiveReferrer = if (s' j).pruneReceiptWritten then liveReferrerOf prev s' j else false) ∧
+      (∀ j : Fin N, (s' j).runPresent = (s j).runPresent ∧ (s' j).copiesPresent = (s j).copiesPresent ∧
+        (s' j).intentPresent = (s j).intentPresent) ∧
+      (∀ j : Fin N, (s' j).stuck = false ∧ (s' j).hadFailure = false) := by
+  induction l generalizing s with
+  | nil =>
+    exact ⟨s, MultiReachable.refl s, hc, hset, (fun _ h => ⟨h, rfl, rfl⟩), (fun _ h => by cases h),
+      href_sync, (fun _ => ⟨rfl, rfl, rfl⟩), hno_err⟩
+  | cons i rest ih =>
+    obtain ⟨v, hreach1, hvprw, hvkeep, hvhr, hvrun, hvcop, hvip, hvref, hvstk, hvfail⟩ :=
+      write_one_prune_receipt hasRecFn s hc i (hset i) (href_sync i) (hno_err i).1 (hno_err i).2
+    have hc1 := multiReachable_preserves_consistency hc hreach1
+    have hset1 : BackupsSettled (upd s i v) := by
+      intro j; by_cases hji : j = i
+      · subst hji; simpa [upd] using hvprw.2
+      · simpa [upd, hji] using hset j
+    have href1 : ∀ j : Fin N, (upd s i v j).hasLiveReferrer =
+        if (upd s i v j).pruneReceiptWritten then liveReferrerOf prev (upd s i v) j else false := by
+      intro j
+      rw [liveReferrerOf_upd_same_runPresent prev s i j v hvrun]
+      by_cases hji : j = i
+      · subst hji; simp [upd, hvprw.1, hvref]
+      · simpa [upd, hji] using href_sync j
+    have herr1 : ∀ j : Fin N, (upd s i v j).stuck = false ∧ (upd s i v j).hadFailure = false := by
+      intro j; by_cases hji : j = i
+      · subst hji; simp [upd, hvstk, hvfail]
+      · simp [upd, hji]; exact hno_err j
+    obtain ⟨s', hreach2, hc', hset', hkeep2, hrest', hrs2, hrc2, herr'⟩ :=
+      ih (upd s i v) hc1 hset1 href1 herr1
+    refine ⟨s', multiReachable_trans hreach1 hreach2, hc', hset', (fun j hj => ?_), (fun j hj => ?_),
+      hrs2, (fun j => ?_), herr'⟩
+    · by_cases hji : j = i
+      · subst hji
+        have ⟨hprw2, hrec2, hhr2⟩ := hkeep2 j (by simp [upd, hvprw.1])
+        have ⟨hrec1, hhr1⟩ := hvkeep hj
+        exact ⟨hprw2, by simpa [upd, hrec1] using hrec2, by simpa [upd, hhr1] using hhr2⟩
+      · have ⟨hprw2, hrec2, hhr2⟩ := hkeep2 j (by simpa [upd, hji] using hj)
+        simpa [upd, hji] using (⟨hprw2, hrec2, hhr2⟩ : _ ∧ _ ∧ _)
+    · by_cases hji : j = i
+      · subst hji
+        have ⟨hprw2, _, hhr2⟩ := hkeep2 j (by simp [upd, hvprw.1])
+        exact ⟨hprw2, by simpa [upd, hvhr] using hhr2⟩
+      · rcases List.mem_cons.mp hj with rfl | hm
+        · exact False.elim (hji rfl)
+        · simpa [upd, hji] using hrest' j hm
+    · obtain ⟨hr2, hc2, hi2⟩ := hrc2 j
+      by_cases hji : j = i
+      · subst hji; simp [upd, hvrun, hvcop, hvip] at hr2 hc2 hi2; exact ⟨hr2, hc2, hi2⟩
+      · simp [upd, hji] at hr2 hc2 hi2; exact ⟨hr2, hc2, hi2⟩
+
+/-! ## Barrier 2b: Whole-round `backupAndRemoveCompactionReceipt` (after ALL prune receipts) -/
+
+private theorem backup_one_compaction_receipt {N : Nat} {prev : Fin N → Option (Fin N)} {p : Params}
+    {okFn : Fin N → Bool} (s : Fin N → AP) (hc : MultiConsistent prev s) (i : Fin N)
+    (hprw : RunPruneReceiptWritten (s i))
     (hstk : (s i).stuck = false) (hfail : (s i).hadFailure = false) :
     ∃ v : AP,
       MultiReachable prev p okFn s (upd s i v) ∧
@@ -209,101 +344,78 @@ private theorem prepare_one_receipt {N : Nat} {prev : Fin N → Option (Fin N)} 
       v.copiesPresent = (s i).copiesPresent ∧
       v.intentPresent = (s i).intentPresent ∧
       v.hadReceipt = (s i).hadReceipt ∧
-      v.hasLiveReferrer = liveReferrerOf prev s i ∧
+      v.hasLiveReferrer = (s i).hasLiveReferrer ∧
       v.stuck = false ∧
       v.hadFailure = false := by
   have hgood := hc.1 i
   have upd_upd : ∀ x y : AP, upd (upd s i x) i y = upd s i y := by
     intro x y; funext j; by_cases hj : j = i <;> simp [upd, hj]
   have heq : upd s i (s i) = s := by funext j; by_cases hj : j = i <;> simp [upd, hj]
-  suffices h : ∀ x : AP, Good x → RunBackupSettled x →
-      x.hasLiveReferrer = (if x.pruneReceiptWritten then liveReferrerOf prev s i else false) →
-      x.stuck = false → x.hadFailure = false → x.runPresent = (s i).runPresent →
-      ∃ v : AP, MultiReachable prev p okFn (upd s i x) (upd s i v) ∧
-        RunReceiptPrepared v ∧ v.runPresent = x.runPresent ∧ v.copiesPresent = x.copiesPresent ∧
-        v.intentPresent = x.intentPresent ∧ v.hadReceipt = x.hadReceipt ∧
-        v.hasLiveReferrer = liveReferrerOf prev s i ∧ v.stuck = false ∧ v.hadFailure = false by
-    obtain ⟨v, hreach, hprep, hrun, hcop, hip, hhr, href, hst, hfl⟩ := h (s i) hgood hset href_sync hstk hfail rfl
-    rw [heq] at hreach
-    exact ⟨v, hreach, hprep, hrun, hcop, hip, hhr, href, hst, hfl⟩
-  intro x hgx hsetx hrefx hsx hfx hrx
-  obtain ⟨hrec, _, huncomp, hdel, _, _, _, hpre, hconv⟩ := hgx
-  obtain ⟨hset_live, hset_gone⟩ := hsetx
-  cases x with | mk ip prw hr rec cop run ref stk fail =>
-  simp only at hrefx hsx hfx hrx hrec huncomp hdel hpre hconv hset_live hset_gone
-  subst hsx; subst hfx
-  cases ip
-  · have ⟨hprw, _, hrun, _, hr3, _, _⟩ := hconv rfl; subst hprw; subst hrun; subst hr3
-    exact ⟨_, MultiReachable.refl _, ⟨rfl, (fun h => by cases h), (fun _ => rfl)⟩, rfl, rfl, rfl, rfl, by simpa using hrefx, rfl, rfl⟩
-  · cases run
-    · have hprw : prw = true := hdel (Or.inr rfl)
-      have hr3 : rec = 3 := hset_gone rfl
-      subst hprw; subst hr3
-      exact ⟨_, MultiReachable.refl _, ⟨rfl, (fun h => by cases h), (fun _ => rfl)⟩, rfl, rfl, rfl, rfl, by simpa using hrefx, rfl, rfl⟩
-    · cases hr
-      · have hr3 : rec = 3 := huncomp rfl; subst hr3
-        cases prw
-        · have ⟨_, _, hcop, _, hlr, _, _⟩ := hpre rfl; subst hcop; subst hlr
-          let x0 : AP := ⟨true, false, false, 3, true, true, false, false, false⟩
-          have hlr_eq : liveReferrerOf prev (upd s i x0) i = liveReferrerOf prev s i :=
-            liveReferrerOf_upd_same_runPresent prev s i i x0 hrx
-          let x1 : AP := ⟨true, true, false, 3, true, true, liveReferrerOf prev s i, false, false⟩
-          have hsW : MultiStep prev p okFn (upd s i x0) (upd s i x1) := by
-            rw [← upd_upd x0 x1]
-            refine MultiStep.writePruneReceipt i false ?_
-            simp only [upd, ↓reduceIte, hlr_eq, x0, x1]
-            cases liveReferrerOf prev s i <;> rfl
-          exact ⟨x1, MultiReachable.step hsW (MultiReachable.refl _),
-            ⟨rfl, (fun _ => rfl), (fun h => by cases h)⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-        · exact ⟨_, MultiReachable.refl _, ⟨rfl, (fun _ => rfl), (fun h => by cases h)⟩, rfl, rfl, rfl, rfl, by simpa using hrefx, rfl, rfl⟩
-      · have hprw : prw = true := by
-          cases prw
-          · have := hpre rfl; simp at this
-          · rfl
-        have hr0 : rec = 0 := hset_live rfl rfl
-        subst hprw; subst hr0
-        let x0 : AP := ⟨true, true, true, 0, cop, true, ref, false, false⟩
-        let x1 : AP := ⟨true, true, true, 1, cop, true, ref, false, false⟩
-        let x2 : AP := ⟨true, true, true, 2, cop, true, ref, false, false⟩
-        have hs1 : MultiStep prev p okFn (upd s i x0) (upd s i x1) := by
-          rw [← upd_upd x0 x1]; refine MultiStep.backupReceipt i true ?_
-          simp [upd, x0, x1]; cases cop <;> cases ref <;> rfl
-        have hs2 : MultiStep prev p okFn (upd s i x1) (upd s i x2) := by
-          rw [← upd_upd x1 x2]; refine MultiStep.removePrimaryReceipt i true ?_
-          simp [upd, x1, x2]; cases cop <;> cases ref <;> rfl
-        exact ⟨x2, MultiReachable.step hs1 (MultiReachable.step hs2 (MultiReachable.refl _)),
-          ⟨rfl, (fun _ => rfl), (fun h => by cases h)⟩, rfl, rfl, rfl, rfl, by simpa using hrefx, rfl, rfl⟩
+  obtain ⟨hpw, hset_live, hset_gone⟩ := hprw
+  cases hxi : s i with | mk ip prw hr rec cop run ref stk fail =>
+  simp only [hxi] at hpw hset_live hset_gone hstk hfail hgood
+  subst hstk; subst hfail; subst hpw
+  cases run
+  · have hr3 : rec = 3 := hset_gone rfl; subst hr3
+    exact ⟨s i, by rw [heq]; exact MultiReachable.refl s,
+      by rw [hxi]; exact ⟨rfl, (fun h => by cases h), (fun _ => rfl)⟩,
+      by rw [hxi], by rw [hxi], by rw [hxi], by rw [hxi], by rw [hxi], by rw [hxi], by rw [hxi]⟩
+  · cases hr
+    · have hr3 : rec = 3 := hgood.2.2.1 rfl; subst hr3
+      exact ⟨s i, by rw [heq]; exact MultiReachable.refl s,
+        by rw [hxi]; exact ⟨rfl, (fun _ => rfl), (fun h => by cases h)⟩,
+        by rw [hxi], by rw [hxi], by rw [hxi], by rw [hxi], by rw [hxi], by rw [hxi], by rw [hxi]⟩
+    · have hip : ip = true := by
+        cases ip
+        · have := hgood.2.2.2.2.2.2.2.2 rfl; simp at this
+        · rfl
+      have hr0 : rec = 0 := hset_live rfl rfl
+      subst hip; subst hr0
+      let x0 : AP := ⟨true, true, true, 0, cop, true, ref, false, false⟩
+      let x1 : AP := ⟨true, true, true, 1, cop, true, ref, false, false⟩
+      let x2 : AP := ⟨true, true, true, 2, cop, true, ref, false, false⟩
+      have hs1 : MultiStep prev p okFn (upd s i x0) (upd s i x1) := by
+        rw [← upd_upd x0 x1]; refine MultiStep.backupReceipt i true ?_
+        simp [upd, x0, x1]; cases cop <;> cases ref <;> rfl
+      have hs2 : MultiStep prev p okFn (upd s i x1) (upd s i x2) := by
+        rw [← upd_upd x1 x2]; refine MultiStep.removePrimaryReceipt i true ?_
+        simp [upd, x1, x2]; cases cop <;> cases ref <;> rfl
+      have hstart : upd s i x0 = s := by dsimp [x0]; rw [← hxi]; exact heq
+      have hreach : MultiReachable prev p okFn s (upd s i x2) := by
+        have h1 := MultiReachable.step hs1 (MultiReachable.step hs2 (MultiReachable.refl _))
+        rw [hstart] at h1; exact h1
+      exact ⟨x2, hreach, ⟨rfl, (fun _ => rfl), (fun h => by cases h)⟩,
+        by simp [x2], by simp [x2], by simp [x2], by simp [x2], by simp [x2], rfl, rfl⟩
 
-private theorem prepare_receipts_list {N : Nat} {prev : Fin N → Option (Fin N)} {p : Params}
+private theorem backup_compaction_receipts_list {N : Nat} {prev : Fin N → Option (Fin N)} {p : Params}
     {okFn : Fin N → Bool} (l : List (Fin N)) (s : Fin N → AP)
     (hc : MultiConsistent prev s)
-    (hset : ∀ j : Fin N, RunReceiptPrepared (s j) ∨ RunBackupSettled (s j))
-    (href_sync : ∀ j : Fin N, (s j).hasLiveReferrer = if (s j).pruneReceiptWritten then liveReferrerOf prev s j else false)
+    (hset : ∀ j : Fin N, RunReceiptPrepared (s j) ∨ RunPruneReceiptWritten (s j))
     (hno_err : ∀ j : Fin N, (s j).stuck = false ∧ (s j).hadFailure = false) :
     ∃ s' : Fin N → AP,
       MultiReachable prev p okFn s s' ∧
       MultiConsistent prev s' ∧
       (∀ j : Fin N, RunReceiptPrepared (s j) → RunReceiptPrepared (s' j)) ∧
       (∀ j : Fin N, j ∈ l → RunReceiptPrepared (s' j)) ∧
-      (∀ j : Fin N, (s' j).hasLiveReferrer = if (s' j).pruneReceiptWritten then liveReferrerOf prev s' j else false) ∧
       (∀ j : Fin N, (s' j).runPresent = (s j).runPresent ∧ (s' j).copiesPresent = (s j).copiesPresent ∧
-        (s' j).intentPresent = (s j).intentPresent ∧ (s' j).hadReceipt = (s j).hadReceipt) ∧
+        (s' j).intentPresent = (s j).intentPresent ∧ (s' j).hadReceipt = (s j).hadReceipt ∧
+        (s' j).hasLiveReferrer = (s j).hasLiveReferrer) ∧
       (∀ j : Fin N, (s' j).stuck = false ∧ (s' j).hadFailure = false) := by
   induction l generalizing s with
   | nil =>
-    exact ⟨s, MultiReachable.refl s, hc, (fun _ h => h), (fun _ h => by cases h), href_sync,
-      (fun _ => ⟨rfl, rfl, rfl, rfl⟩), hno_err⟩
+    exact ⟨s, MultiReachable.refl s, hc, (fun _ h => h), (fun _ h => by cases h),
+      (fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩), hno_err⟩
   | cons i rest ih =>
-    rcases hset i with halready | hbi
-    · obtain ⟨s', hreach2, hc', hpres2, hrest', hrs2, hrc2, herr'⟩ := ih s hc hset href_sync hno_err
-      refine ⟨s', hreach2, hc', hpres2, (fun j hj => ?_), hrs2, hrc2, herr'⟩
+    rcases hset i with halready | hprw
+    · obtain ⟨s', hreach2, hc', hpres2, hrest', hrc2, herr'⟩ := ih s hc hset hno_err
+      refine ⟨s', hreach2, hc', hpres2, (fun j hj => ?_), hrc2, herr'⟩
       rcases List.mem_cons.mp hj with rfl | hm
       · exact hpres2 j halready
       · exact hrest' j hm
     · obtain ⟨v, hreach1, hvprep, hvrun, hvcop, hvip, hvhr, hvref, hvstk, hvfail⟩ :=
-        prepare_one_receipt s hc i hbi (href_sync i) (hno_err i).1 (hno_err i).2
+        backup_one_compaction_receipt s hc i hprw (hno_err i).1 (hno_err i).2
       have hc1 := multiReachable_preserves_consistency hc hreach1
-      have hset1 : ∀ j : Fin N, RunReceiptPrepared (upd s i v j) ∨ RunBackupSettled (upd s i v j) := by
+      have hset1 : ∀ j : Fin N, RunReceiptPrepared (upd s i v j) ∨ RunPruneReceiptWritten (upd s i v j) := by
         intro j; by_cases hji : j = i
         · subst hji; exact Or.inl (by simpa [upd] using hvprep)
         · simpa [upd, hji] using hset j
@@ -311,27 +423,22 @@ private theorem prepare_receipts_list {N : Nat} {prev : Fin N → Option (Fin N)
         intro j hj; by_cases hji : j = i
         · subst hji; simpa [upd] using hvprep
         · simpa [upd, hji] using hj
-      have href1 : ∀ j : Fin N, (upd s i v j).hasLiveReferrer =
-          if (upd s i v j).pruneReceiptWritten then liveReferrerOf prev (upd s i v) j else false := by
-        intro j
-        rw [liveReferrerOf_upd_same_runPresent prev s i j v hvrun]
-        by_cases hji : j = i
-        · subst hji; simp [upd, hvprep.1, hvref]
-        · simpa [upd, hji] using href_sync j
       have herr1 : ∀ j : Fin N, (upd s i v j).stuck = false ∧ (upd s i v j).hadFailure = false := by
         intro j; by_cases hji : j = i
         · subst hji; simp [upd, hvstk, hvfail]
         · simp [upd, hji]; exact hno_err j
-      obtain ⟨s', hreach2, hc', hpres2, hrest', hrs2, hrc2, herr'⟩ := ih (upd s i v) hc1 hset1 href1 herr1
+      obtain ⟨s', hreach2, hc', hpres2, hrest', hrc2, herr'⟩ := ih (upd s i v) hc1 hset1 herr1
       refine ⟨s', multiReachable_trans hreach1 hreach2, hc',
-        (fun j hj => hpres2 j (hpres1 j hj)), (fun j hj => ?_), hrs2, (fun j => ?_), herr'⟩
+        (fun j hj => hpres2 j (hpres1 j hj)), (fun j hj => ?_), (fun j => ?_), herr'⟩
       · rcases List.mem_cons.mp hj with rfl | hm
         · exact hpres2 j (by simpa [upd] using hvprep)
         · exact hrest' j hm
-      · obtain ⟨hr2, hc2, hi2, hh2⟩ := hrc2 j
+      · obtain ⟨hr2, hc2, hi2, hh2, href2⟩ := hrc2 j
         by_cases hji : j = i
-        · subst hji; simp [upd, hvrun, hvcop, hvip, hvhr] at hr2 hc2 hi2 hh2; exact ⟨hr2, hc2, hi2, hh2⟩
-        · simp [upd, hji] at hr2 hc2 hi2 hh2; exact ⟨hr2, hc2, hi2, hh2⟩
+        · subst hji; simp [upd, hvrun, hvcop, hvip, hvhr, hvref] at hr2 hc2 hi2 hh2 href2
+          exact ⟨hr2, hc2, hi2, hh2, href2⟩
+        · simp [upd, hji] at hr2 hc2 hi2 hh2 href2
+          exact ⟨hr2, hc2, hi2, hh2, href2⟩
 
 /-! ## Barrier 3: Whole-round `plan.runCopies` removal (before ANY run deletion) -/
 
@@ -431,18 +538,28 @@ private theorem remove_copies_list {N : Nat} {prev : Fin N → Option (Fin N)} {
       · subst hji; simp [upd, hvrun, hvip, hvhr, hvref] at hr2 hi2 hh2 href2; exact ⟨hr2, hi2, hh2, href2⟩
       · simp [upd, hji] at hr2 hi2 hh2 href2; exact ⟨hr2, hi2, hh2, href2⟩
 
-/-- Combined Barriers 1 -> 2 -> 3 theorem (`settleCompactionBackups` ->
-`writePruneReceipts` + `backupAndRemoveCompactionReceipt` -> `plan.runCopies`
-removal) across ALL `N` runs for ARBITRARY `okFn : Fin N → Bool`, preserving
-every run's `runPresent`, `intentPresent`, and `hadReceipt` until all copies
-are removed, and synchronizing `hasLiveReferrer = liveReferrerOf prev sCopies i`. -/
+/-- Combined Barriers 1 -> 2a -> 2b -> 3 theorem (`settleCompactionBackups` ->
+`writePruneReceipts` -> `backupAndRemoveCompactionReceipt` -> `plan.runCopies`
+removal) across ALL `N` runs for ARBITRARY `okFn` and `hasRecFn : Fin N → Bool`:
+- Barrier 1 reaches `BackupsSettled sSettled`;
+- Barrier 2a writes ALL missing card prune receipts (`PruneReceiptsWritten
+  sPruneRec`) BEFORE ANY `backupReceipt` fires (`BackupsSettled sPruneRec` still
+  holds and every already-written run keeps its settled `receipt` unchanged);
+- Barrier 2b moves ALL surviving compacted runs `primary → both → backupOnly`
+  (`ReceiptsPrepared sPrepared`);
+- Barrier 3 removes ALL card-side copies (`CopiesRemovedAll sCopies`) while
+  preserving `runPresent` on every run (zero run directories deleted yet) and
+  synchronizing `hasLiveReferrer = liveReferrerOf prev sCopies i`. -/
 theorem multiRestart_staged_prepare_reaches_copies_removed {N : Nat}
     {prev : Fin N → Option (Fin N)} {p : Params} {okFn : Fin N → Bool}
-    {s : Fin N → AP} (hc : MultiConsistent prev s) :
-    ∃ sSettled sPrepared sCopies : Fin N → AP,
+    (hasRecFn : Fin N → Bool) {s : Fin N → AP} (hc : MultiConsistent prev s) :
+    ∃ sSettled sPruneRec sPrepared sCopies : Fin N → AP,
       MultiReachable prev p okFn (multiRestart prev s) sSettled ∧
       BackupsSettled sSettled ∧
-      MultiReachable prev p okFn sSettled sPrepared ∧
+      MultiReachable prev p okFn sSettled sPruneRec ∧
+      PruneReceiptsWritten sPruneRec ∧
+      (∀ i : Fin N, (s i).pruneReceiptWritten = true → (sPruneRec i).receipt = (sSettled i).receipt) ∧
+      MultiReachable prev p okFn sPruneRec sPrepared ∧
       ReceiptsPrepared sPrepared ∧
       MultiReachable prev p okFn sPrepared sCopies ∧
       CopiesRemovedAll sCopies ∧
@@ -450,7 +567,7 @@ theorem multiRestart_staged_prepare_reaches_copies_removed {N : Nat}
       (∀ i : Fin N, (sCopies i).hasLiveReferrer = liveReferrerOf prev sCopies i) ∧
       (∀ i : Fin N, (sCopies i).runPresent = (s i).runPresent ∧
         (sCopies i).intentPresent = (s i).intentPresent ∧
-        (sCopies i).hadReceipt = (s i).hadReceipt ∧
+        (sCopies i).hadReceipt = (if (s i).pruneReceiptWritten then (s i).hadReceipt else hasRecFn i) ∧
         (sCopies i).stuck = false ∧ (sCopies i).hadFailure = false) := by
   let s0 := multiRestart prev s
   have hc0 := multiRestart_preserves_consistency hc
@@ -469,19 +586,31 @@ theorem multiRestart_staged_prepare_reaches_copies_removed {N : Nat}
     rw [(hmeta1 j).2.2.2.2.1, (hmeta1 j).2.2.2.2.2,
       hlr_eq sSettled s (fun k => (hmeta1 k).1) j]
     rfl
-  obtain ⟨sPrepared, hr2, hc2, _, hprep2, href2, hmeta2, herr2⟩ :=
-    prepare_receipts_list (List.finRange N) sSettled hc1 (fun j => Or.inr (hB1 j)) href1 herr1
-  have hB2 : ReceiptsPrepared sPrepared := fun i => hprep2 i (List.mem_finRange i)
+  obtain ⟨sPruneRec, hr2a, hc2a, hset2a, hkeep2a, hprw2a, href2a, hmeta2a, herr2a⟩ :=
+    write_prune_receipts_list hasRecFn (List.finRange N) sSettled hc1 hB1 href1 herr1
+  have hB2a : PruneReceiptsWritten sPruneRec := fun i => ⟨(hprw2a i (List.mem_finRange i)).1, hset2a i⟩
+  obtain ⟨sPrepared, hr2b, hc2b, _, hprep2b, hmeta2b, herr2b⟩ :=
+    backup_compaction_receipts_list (List.finRange N) sPruneRec hc2a (fun j => Or.inr (hB2a j)) herr2a
+  have hB2b : ReceiptsPrepared sPrepared := fun i => hprep2b i (List.mem_finRange i)
   obtain ⟨sCopies, hr3, hc3, _, _, hcop3, hmeta3, herr3⟩ :=
-    remove_copies_list (List.finRange N) sPrepared hc2 hB2 herr2
+    remove_copies_list (List.finRange N) sPrepared hc2b hB2b herr2b
   have hB3 : CopiesRemovedAll sCopies := fun i => hcop3 i (List.mem_finRange i)
-  refine ⟨sSettled, sPrepared, sCopies, hr1, hB1, hr2, hB2, hr3, hB3, hc3, ?_, fun i => ?_⟩
+  refine ⟨sSettled, sPruneRec, sPrepared, sCopies, hr1, hB1, hr2a, hB2a, ?_, hr2b, hB2b, hr3, hB3, hc3, ?_, fun i => ?_⟩
+  · intro i hprw_i
+    have hprw_s : (sSettled i).pruneReceiptWritten = true := (hmeta1 i).2.2.2.2.2.trans hprw_i
+    exact (hkeep2a i hprw_s).2.1
   · intro i
-    simp only [(hmeta3 i).2.2.2, href2 i, (hB2 i).1, ↓reduceIte,
-      hlr_eq sPrepared sCopies (fun k => (hmeta3 k).1.symm) i]
-  · exact ⟨(hmeta3 i).1.trans ((hmeta2 i).1.trans (hmeta1 i).1),
-      (hmeta3 i).2.1.trans ((hmeta2 i).2.2.1.trans (hmeta1 i).2.2.1),
-      (hmeta3 i).2.2.1.trans ((hmeta2 i).2.2.2.trans (hmeta1 i).2.2.2.1),
+    rw [(hmeta3 i).2.2.2, (hmeta2b i).2.2.2.2, href2a i, (hB2a i).1]
+    simp only [↓reduceIte]
+    exact hlr_eq sPruneRec sCopies (fun k => ((hmeta3 k).1.trans (hmeta2b k).1).symm) i
+  · have hhr_pr : (sPruneRec i).hadReceipt =
+        if (s i).pruneReceiptWritten then (s i).hadReceipt else hasRecFn i := by
+      have h1 := (hprw2a i (List.mem_finRange i)).2
+      rw [(hmeta1 i).2.2.2.2.2, (hmeta1 i).2.2.2.1] at h1
+      exact h1
+    exact ⟨(hmeta3 i).1.trans ((hmeta2b i).1.trans ((hmeta2a i).1.trans (hmeta1 i).1)),
+      (hmeta3 i).2.1.trans ((hmeta2b i).2.2.1.trans ((hmeta2a i).2.2.trans (hmeta1 i).2.2.1)),
+      (hmeta3 i).2.2.1.trans ((hmeta2b i).2.2.2.1.trans hhr_pr),
       (herr3 i).1, (herr3 i).2⟩
 
 /-! ## Barrier 4 & 5: Dependency-ordered run removal & `clearIntent` convergence -/
@@ -677,25 +806,28 @@ private theorem clear_intents_list {N : Nat} {prev : Fin N → Option (Fin N)} {
         · exact hpres2 j (by simp [upd, v])
         · exact hrest j hm
 
-/-- Full whole-round staged convergence theorem matching all 5 production
-barriers of `pruneArchived` (`internal/board/prune.go:150-360`):
-under acyclic `prev` and `∀ i, okFn i = true`, restarting from ANY consistent
-multi-run crash cut `s` progresses explicitly through:
+/-- Full whole-round staged convergence theorem matching all 6 production
+barriers of `pruneArchived` (`internal/board/prune.go:150-325`):
+under acyclic `prev`, arbitrary `hasRecFn : Fin N → Bool`, and `∀ i, okFn i = true`,
+restarting from ANY consistent multi-run crash cut `s` progresses explicitly through:
   `multiRestart prev s →* sSettled` (`BackupsSettled`)
-  `→* sPrepared` (`ReceiptsPrepared`, all prune/compaction receipts prepared)
+  `→* sPruneRec` (`PruneReceiptsWritten`, all card prune receipts written BEFORE any `backupReceipt`)
+  `→* sPrepared` (`ReceiptsPrepared`, all compaction receipts backed up & primaries removed)
   `→* sCopies` (`CopiesRemovedAll`, all copies gone, zero run dirs deleted yet)
   `→* sRuns` (topological `clearReferrer → removeRunOk → removeBackupAfterRun`)
   `→* sFin` (`clearIntent`, EVERY run `i : Fin N` satisfies `isConverged = true`). -/
 theorem acyclic_removable_multi_run_restart_converges {N : Nat}
     {prev : Fin N → Option (Fin N)} {p : Params} {okFn : Fin N → Bool}
-    {s : Fin N → AP}
+    (hasRecFn : Fin N → Bool) {s : Fin N → AP}
     (hc : MultiConsistent prev s)
     (hacyc : ∃ rank : Fin N → Nat, ∀ r t : Fin N, prev r = some t → rank t < rank r)
     (hok : ∀ i : Fin N, okFn i = true) :
-    ∃ sSettled sPrepared sCopies sRuns sFin : Fin N → AP,
+    ∃ sSettled sPruneRec sPrepared sCopies sRuns sFin : Fin N → AP,
       MultiReachable prev p okFn (multiRestart prev s) sSettled ∧
       BackupsSettled sSettled ∧
-      MultiReachable prev p okFn sSettled sPrepared ∧
+      MultiReachable prev p okFn sSettled sPruneRec ∧
+      PruneReceiptsWritten sPruneRec ∧
+      MultiReachable prev p okFn sPruneRec sPrepared ∧
       ReceiptsPrepared sPrepared ∧
       MultiReachable prev p okFn sPrepared sCopies ∧
       CopiesRemovedAll sCopies ∧
@@ -706,8 +838,8 @@ theorem acyclic_removable_multi_run_restart_converges {N : Nat}
       MultiConsistent prev sFin ∧
       ∀ i : Fin N, evalQuery M p (enc (sFin i)) isConvergedQuery = some (boolV true) := by
   obtain ⟨rank, hrank⟩ := hacyc
-  obtain ⟨sSettled, sPrepared, sCopies, hr1, hB1, hr2, hB2, hr3, hB3, hc3, _, hmeta3⟩ :=
-    multiRestart_staged_prepare_reaches_copies_removed (p := p) (okFn := okFn) hc
+  obtain ⟨sSettled, sPruneRec, sPrepared, sCopies, hr1, hB1, hr2a, hB2a, _, hr2b, hB2b, hr3, hB3, hc3, _, hmeta3⟩ :=
+    multiRestart_staged_prepare_reaches_copies_removed (p := p) (okFn := okFn) hasRecFn hc
   have herr3 : ∀ j : Fin N, (sCopies j).stuck = false ∧ (sCopies j).hadFailure = false :=
     fun j => ⟨(hmeta3 j).2.2.2.1, (hmeta3 j).2.2.2.2⟩
   let K := maxRank rank (List.finRange N) + 1
@@ -717,8 +849,8 @@ theorem acyclic_removable_multi_run_restart_converges {N : Nat}
     clear_ranks_down hok rank hrank K hK K (Nat.le_refl K) sCopies hc3 hB3 herr3
   have hcleanAll : ∀ i : Fin N, RunRemovedClean (sRuns i) := fun i => hclean4 i (by omega)
   obtain ⟨sFin, hr5, hcleanFin, _, hintFin⟩ := clear_intents_list (List.finRange N) sRuns hcleanAll
-  refine ⟨sSettled, sPrepared, sCopies, sRuns, sFin,
-    hr1, hB1, hr2, hB2, hr3, hB3, (fun i => (hmeta3 i).1), hr4, hcleanAll, hr5,
+  refine ⟨sSettled, sPruneRec, sPrepared, sCopies, sRuns, sFin,
+    hr1, hB1, hr2a, hB2a, hr2b, hB2b, hr3, hB3, (fun i => (hmeta3 i).1), hr4, hcleanAll, hr5,
     multiReachable_preserves_consistency hc4 hr5, fun i => ?_⟩
   obtain ⟨_, hcop, hrun, hlr, hrec, _, _⟩ := hcleanFin i
   have hip : (sFin i).intentPresent = false := hintFin i (List.mem_finRange i)
@@ -728,24 +860,27 @@ theorem acyclic_removable_multi_run_restart_converges {N : Nat}
   rfl
 
 /-- Staged failure recovery theorem: from ANY consistent raw crash cut `s`
-(including `pred` and `succ` both at `backupOnly`), when leaf successor `r`
-(`prev r = some t`, `liveReferrerOf prev s r = false`) is unremovable on disk
-(`okFn r = false`), restarting executes the EXACT SAME Barriers 1 -> 2 -> 3
-(`sSettled →* sPrepared →* sCopies`), then `removeRunFailReplan r` reaches
-`sKept` preserving BOTH `r` and `t`, restoring `t`'s primary compaction
-receipt (`receipt = 0` when compacted), refusing `clearIntent`, AND NO
-consistent trace from `multiRestart prev s` can ever delete `r` or `t`. -/
+(including mixed mid-`writePruneReceipts` cuts and `backupOnly` cuts), when leaf
+successor `r` (`prev r = some t`, `liveReferrerOf prev s r = false`) is
+unremovable on disk (`okFn r = false`), restarting executes the EXACT SAME
+Barriers 1 -> 2a -> 2b -> 3 (`sSettled →* sPruneRec →* sPrepared →* sCopies`),
+then `removeRunFailReplan r` reaches `sKept` preserving BOTH `r` and `t`,
+restoring `t`'s primary compaction receipt (`receipt = 0` when compacted),
+refusing `clearIntent`, AND NO consistent trace from `multiRestart prev s` can
+ever delete `r` or `t`. -/
 theorem successor_failure_after_staged_restart_preserves_predecessor {N : Nat}
     {prev : Fin N → Option (Fin N)} {p : Params} {okFn : Fin N → Bool}
-    {s : Fin N → AP} {r t : Fin N}
+    (hasRecFn : Fin N → Bool) {s : Fin N → AP} {r t : Fin N}
     (hc : MultiConsistent prev s) (hpr : prev r = some t)
     (hok : okFn r = false)
     (hr_live : (s r).runPresent = true ∧ liveReferrerOf prev s r = false)
     (hanc_intent : ∀ a : Fin N, IsAncestorOf prev r a → (s a).intentPresent = true) :
-    (∃ sSettled sPrepared sCopies sKept : Fin N → AP,
+    (∃ sSettled sPruneRec sPrepared sCopies sKept : Fin N → AP,
       MultiReachable prev p okFn (multiRestart prev s) sSettled ∧
       BackupsSettled sSettled ∧
-      MultiReachable prev p okFn sSettled sPrepared ∧
+      MultiReachable prev p okFn sSettled sPruneRec ∧
+      PruneReceiptsWritten sPruneRec ∧
+      MultiReachable prev p okFn sPruneRec sPrepared ∧
       ReceiptsPrepared sPrepared ∧
       MultiReachable prev p okFn sPrepared sCopies ∧
       CopiesRemovedAll sCopies ∧
@@ -757,7 +892,7 @@ theorem successor_failure_after_staged_restart_preserves_predecessor {N : Nat}
       (sKept t).hasLiveReferrer = true ∧
       (sKept t).stuck = true ∧
       (sKept t).hadFailure = true ∧
-      (sKept t).receipt = (if (s t).hadReceipt then 0 else 3) ∧
+      (sKept t).receipt = (if (if (s t).pruneReceiptWritten then (s t).hadReceipt else hasRecFn t) then 0 else 3) ∧
       step M p (enc (sKept r)) ⟨"clearIntent", []⟩ = none ∧
       step M p (enc (sKept t)) ⟨"clearIntent", []⟩ = none) ∧
     (∀ sAny : Fin N → AP, MultiReachable prev p okFn (multiRestart prev s) sAny →
@@ -765,8 +900,8 @@ theorem successor_failure_after_staged_restart_preserves_predecessor {N : Nat}
   have hc0 := multiRestart_preserves_consistency hc
   have hanc_rt : IsAncestorOf prev r t := IsAncestorOf.step hpr (IsAncestorOf.refl t)
   refine ⟨?_, ?_⟩
-  · obtain ⟨sSettled, sPrepared, sCopies, hr1, hB1, hr2, hB2, hr3, hB3, hc3, href3, hmeta3⟩ :=
-      multiRestart_staged_prepare_reaches_copies_removed (p := p) (okFn := okFn) hc
+  · obtain ⟨sSettled, sPruneRec, sPrepared, sCopies, hr1, hB1, hr2a, hB2a, _, hr2b, hB2b, hr3, hB3, hc3, href3, hmeta3⟩ :=
+      multiRestart_staged_prepare_reaches_copies_removed (p := p) (okFn := okFn) hasRecFn hc
     have hnoRef_c : liveReferrerOf prev sCopies r = false := by
       rw [liveReferrerOf_eq_false_iff]; intro u hu
       rw [(hmeta3 u).1]; exact (liveReferrerOf_eq_false_iff prev s r).mp hr_live.2 u hu
@@ -796,7 +931,7 @@ theorem successor_failure_after_staged_restart_preserves_predecessor {N : Nat}
     rw [heq_mr] at hres
     obtain ⟨sKept, hstep, hcK, hrK, htK, hliveK, hrefK, hstkK, hfailK, hrecK, hciR, hciT⟩ := hres
     rw [(hmeta3 t).2.2.1] at hrecK
-    exact ⟨sSettled, sPrepared, sCopies, sKept, hr1, hB1, hr2, hB2, hr3, hB3,
+    exact ⟨sSettled, sPruneRec, sPrepared, sCopies, sKept, hr1, hB1, hr2a, hB2a, hr2b, hB2b, hr3, hB3,
       hstep, hcK, hrK, htK, hliveK, hrefK, hstkK, hfailK, hrecK, hciR, hciT⟩
   · intro sAny hreach
     have ⟨hrA, htA, _⟩ := unremovable_successor_preserves_ancestor_chain_forever hc0 hreach hanc_rt hr_live.1 hok
