@@ -25,7 +25,7 @@ func (s *Session) FieldOverridden(path ...string) bool {
 	if s == nil || !s.EditingOverlay() {
 		return false
 	}
-	return config.OverlayHasReviewPath(s.overlayRaw, path...)
+	return config.OverlayHasReviewPath(s.overlayRaw, path...) || config.OverlayHasExecutionPath(s.overlayRaw, path...)
 }
 
 // FormatInherited renders an uncovered Project-tab value as "(inherited value)".
@@ -548,6 +548,15 @@ func (s *Session) pinChatAgent() {
 }
 
 func kanbanScaleForField(field string) string {
+	for _, tier := range config.ExecutionTiers {
+		if field == tier+"_model" || field == tier+"_effort" {
+			return tier
+		}
+	}
+	return ""
+}
+
+func reviewScaleForField(field string) string {
 	for _, scale := range config.TaskScales {
 		if field == scale+"_model" || field == scale+"_effort" {
 			return scale

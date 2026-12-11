@@ -171,7 +171,7 @@ func (s *Session) prepare(configValid bool) error {
 	}
 	cfg.ChatAgent = s.existing.ChatAgent
 	if cfg.ChatAgent == "" {
-		cfg.ChatAgent = cfg.KanbanAgents["large"]
+		cfg.ChatAgent = cfg.KanbanAgents["hard"]
 		if cfg.ChatAgent == "" {
 			cfg.ChatAgent = s.existing.KanbanAgent
 		}
@@ -194,9 +194,9 @@ func (s *Session) prepare(configValid bool) error {
 		if !executionUsable(fallback) {
 			fallback = firstExecution
 		}
-		for _, scale := range config.TaskScales {
-			if replaceable(cfg.KanbanAgents[scale], executionUsable) {
-				cfg.KanbanAgents[scale] = fallback
+		for _, tier := range config.ExecutionTiers {
+			if replaceable(cfg.KanbanAgents[tier], executionUsable) {
+				cfg.KanbanAgents[tier] = fallback
 			}
 		}
 	}
@@ -336,11 +336,11 @@ func (s *Session) SetExecutionAgent(scale, agent string) {
 		picked = s.switchedModels(position, agent)
 	}
 	s.Config.KanbanAgents[scale] = agent
-	// kanban_agent is the legacy mirror of the large scale: it follows an edit of the
-	// large scale only while it names a known agent and still equals the value being
+	// kanban_agent is the legacy mirror of the hard tier: it follows an edit of the
+	// hard tier only while it names a known agent and still equals the value being
 	// replaced. A value that differs, or a reference to an agent this version does
 	// not know, is not the user's edit and stays as written.
-	if scale == "large" && (s.Config.KanbanAgent == "" || s.Config.KanbanAgent == prev && config.HasAgent(prev)) {
+	if scale == "hard" && (s.Config.KanbanAgent == "" || s.Config.KanbanAgent == prev && config.HasAgent(prev)) {
 		s.Config.KanbanAgent = agent
 	}
 	if !s.EditingOverlay() {
@@ -580,10 +580,7 @@ func (s *Session) ExecutionModelFieldsFor(scale string) []ModelField {
 	if s.Config.Models.Kanban[agent] == nil {
 		s.Config.Models.Kanban[agent] = map[string]string{}
 	}
-	scaleLabel := config.Text("menu.large_task")
-	if scale == "small" {
-		scaleLabel = config.Text("menu.small_task")
-	}
+	scaleLabel := config.Text("tiers.model_" + scale)
 	var fields []ModelField
 	if config.ExecutionTakesModel(agent) {
 		fields = append(fields, s.kanbanModelField(agent, scale+"_model",
@@ -600,12 +597,12 @@ func (s *Session) ExecutionModelFieldsFor(scale string) []ModelField {
 		config.Text("menu.reasoning_effort_for_s", scaleLabel)))
 }
 
-// ExecutionModelFields is the flattened, order-preserving deduplication of the per-scale fields, for the line-based menu.
+// ExecutionModelFields is the flattened, order-preserving deduplication of the per-tier fields, for the line-based menu.
 func (s *Session) ExecutionModelFields() []ModelField {
 	var out []ModelField
 	seen := map[string]struct{}{}
-	for _, scale := range config.TaskScales {
-		for _, field := range s.ExecutionModelFieldsFor(scale) {
+	for _, tier := range config.ExecutionTierDisplayOrder {
+		for _, field := range s.ExecutionModelFieldsFor(tier) {
 			if _, ok := seen[field.Key()]; ok {
 				continue
 			}
@@ -671,7 +668,7 @@ func (s *Session) ChatModelFieldsFor() []ModelField {
 	}
 	agent := s.Config.ChatAgent
 	if agent == "" {
-		agent = s.Config.KanbanAgents["large"]
+		agent = s.Config.KanbanAgents["hard"]
 	}
 	if agent == "" || !config.HasAgent(agent) {
 		return nil
@@ -882,7 +879,7 @@ func NewSessionForTest(existing *config.Config) (*Session, error) {
 	cfg.KanbanAgents = cloneStrings(existing.KanbanAgents)
 	cfg.ChatAgent = existing.ChatAgent
 	if cfg.ChatAgent == "" {
-		cfg.ChatAgent = cfg.KanbanAgents["large"]
+		cfg.ChatAgent = cfg.KanbanAgents["hard"]
 		if cfg.ChatAgent == "" {
 			cfg.ChatAgent = existing.KanbanAgent
 		}

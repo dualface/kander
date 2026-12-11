@@ -87,7 +87,11 @@ func (s *Session) rememberModelEdit(field ModelField, value string) {
 		s.rememberModel(modelMemoryKey{position, field.Agent, field.field, ""}, value)
 		return
 	}
-	position.scale = kanbanScaleForField(field.field)
+	if position.kind == "review" || isReviewRoleName(field.Agent) {
+		position.scale = reviewScaleForField(field.field)
+	} else {
+		position.scale = kanbanScaleForField(field.field)
+	}
 	// The legacy keys shared by both scales belong to no position.
 	if position.scale == "" {
 		return

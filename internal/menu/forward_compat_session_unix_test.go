@@ -38,7 +38,7 @@ func TestOptionsBeforeWelcomeKeepsUnknownAgentReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := session.Config
-	if cfg.KanbanAgent != "newagent" || cfg.KanbanAgents["large"] != "newagent" || cfg.KanbanAgents["small"] != "newagent" ||
+	if cfg.KanbanAgent != "newagent" || cfg.KanbanAgents["frontier"] != "newagent" || cfg.KanbanAgents["hard"] != "newagent" || cfg.KanbanAgents["standard"] != "newagent" || cfg.KanbanAgents["routine"] != "newagent" ||
 		cfg.Reviewers["large"]["PMQA"] != "newagent" || cfg.Reviewers["small"]["Security"] != "newagent" {
 		t.Fatalf("the preparation replaced a legal unknown agent reference: %q %v %v", cfg.KanbanAgent, cfg.KanbanAgents, cfg.Reviewers)
 	}
@@ -76,10 +76,13 @@ func TestOptionsBeforeWelcomeFallsBackToAnInstalledAgentAndKeepsTheUnknownMirror
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.KanbanAgent != "futureagent" || saved.KanbanAgents["large"] != "codex" {
-		t.Fatalf("the unknown mirror or the installed large agent changed: %q %v", saved.KanbanAgent, saved.KanbanAgents)
+	if saved.KanbanAgent != "futureagent" || saved.KanbanAgents["hard"] != "codex" || saved.KanbanAgents["frontier"] != "codex" {
+		t.Fatalf("the unknown mirror or the installed hard/frontier agent changed: %q %v", saved.KanbanAgent, saved.KanbanAgents)
 	}
-	if small := saved.KanbanAgents["small"]; !config.HasAgent(small) || small == "claude" {
-		t.Fatalf("small must fall back to an installed agent, got %q", small)
+	if standard := saved.KanbanAgents["standard"]; !config.HasAgent(standard) || standard == "claude" {
+		t.Fatalf("standard must fall back to an installed agent, got %q", standard)
+	}
+	if routine := saved.KanbanAgents["routine"]; !config.HasAgent(routine) || routine == "claude" {
+		t.Fatalf("routine must fall back to an installed agent, got %q", routine)
 	}
 }

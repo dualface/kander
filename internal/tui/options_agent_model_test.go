@@ -28,7 +28,7 @@ func TestOptionsAgentSwitchDoesNotReplayOldModelDraft(t *testing.T) {
 				binding := panel.bind
 				// An edit and selector change can be applied by the same update.
 				for i, field := range binding.modelFields {
-					if field.FieldName() == "large_model" && (section == sectionExecution || field.Agent == "PMQA") {
+					if (section == sectionExecution && field.FieldName() == "hard_model") || (section == sectionReview && field.FieldName() == "large_model" && field.Agent == "PMQA") {
 						*binding.modelValues[i] = "old-agent-draft"
 						break
 					}
@@ -36,7 +36,7 @@ func TestOptionsAgentSwitchDoesNotReplayOldModelDraft(t *testing.T) {
 				if section == sectionReview {
 					*binding.reviewers[reviewerFocusKey("PMQA", "large")] = "grok"
 				} else {
-					binding.large = "grok"
+					*binding.tiers["hard"] = "grok"
 				}
 				binding.apply(panel)
 				if err := panel.persistNow(); err != nil {
@@ -60,7 +60,7 @@ func TestOptionsAgentSwitchDoesNotReplayOldModelDraft(t *testing.T) {
 						t.Fatalf("wrong reviewer selection: %q/%q", model, effort)
 					}
 				} else {
-					if loaded.KanbanAgents["large"] != "grok" || loaded.Models.Kanban["grok"]["large_model"] != "" {
+					if loaded.KanbanAgents["hard"] != "grok" || loaded.Models.Kanban["grok"]["hard_model"] != "" {
 						t.Fatalf("wrong execution selection: %+v", loaded.Models.Kanban["grok"])
 					}
 				}
@@ -164,9 +164,9 @@ func TestReviewModelEditRefreshesCoupledInheritance(t *testing.T) {
 func TestOptionsPassingOverAnAgentKeepsItsSavedModels(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
-	cfg.KanbanAgent, cfg.KanbanAgents["large"] = "codex", "codex"
-	cfg.Models.Kanban["claude"]["large_model"] = ""
-	cfg.Models.Kanban["claude"]["large_effort"] = ""
+	cfg.KanbanAgent, cfg.KanbanAgents["hard"] = "codex", "codex"
+	cfg.Models.Kanban["claude"]["hard_model"] = ""
+	cfg.Models.Kanban["claude"]["hard_effort"] = ""
 	_, panel := openPanel(t, cfg)
 	attachTempOverlay(t, panel.session)
 	storedClaude := func() any {
@@ -180,10 +180,10 @@ func TestOptionsPassingOverAnAgentKeepsItsSavedModels(t *testing.T) {
 	}
 	before := storedClaude()
 	pumpPanel(panel, panel.openSection(sectionExecution))
-	panel.bind.large = "claude"
+	*panel.bind.tiers["hard"] = "claude"
 	panel.bind.apply(panel)
 	pumpPanel(panel, panel.rebuildSection())
-	panel.bind.large = "grok"
+	*panel.bind.tiers["hard"] = "grok"
 	panel.bind.apply(panel)
 	if err := panel.persistNow(); err != nil {
 		t.Fatal(err)
@@ -196,10 +196,10 @@ func TestOptionsPassingOverAnAgentKeepsItsSavedModels(t *testing.T) {
 func TestOptionsPassingOverAnAgentKeepsItsProjectOverrides(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
-	cfg.KanbanAgent, cfg.KanbanAgents["large"] = "codex", "codex"
+	cfg.KanbanAgent, cfg.KanbanAgents["hard"] = "codex", "codex"
 	_, panel := openPanel(t, cfg)
 	dir, path := attachTempOverlay(t, panel.session)
-	if err := os.WriteFile(path, []byte(`{"models":{"kanban":{"claude":{"large_model":"hand-model"}}}}`), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"models":{"kanban":{"claude":{"hard_model":"hand-model"}}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	storedClaude := func() any {
@@ -223,10 +223,10 @@ func TestOptionsPassingOverAnAgentKeepsItsProjectOverrides(t *testing.T) {
 	}
 	before := storedClaude()
 	pumpPanel(panel, panel.openSection(sectionExecution))
-	panel.bind.large = "claude"
+	*panel.bind.tiers["hard"] = "claude"
 	panel.bind.apply(panel)
 	pumpPanel(panel, panel.rebuildSection())
-	panel.bind.large = "grok"
+	*panel.bind.tiers["hard"] = "grok"
 	panel.bind.apply(panel)
 	if err := panel.persistNow(); err != nil {
 		t.Fatal(err)

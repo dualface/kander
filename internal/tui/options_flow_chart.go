@@ -50,7 +50,7 @@ func renderFlowChart(chart flow.Chart, width int, text flowText) []string {
 func layoutFlowChart(chart flow.Chart, width int, text flowText, compact bool) ([]string, bool) {
 	steps := []flowStep{
 		{box: labelBox(text.plan, width)},
-		{box: titledBox(text.execute, nodeLabel(chart.Execution, text.cliDefault), width)},
+		{box: executionBox(text.execute, chart.Executions, width, text.cliDefault, compact)},
 	}
 	for _, stage := range chart.Stages {
 		for _, node := range stage.Nodes {
@@ -150,6 +150,26 @@ func (l flowLoop) drawCompact(c *flowCanvas, y, width int) int {
 		}
 	}
 	return y
+}
+
+func executionBox(title string, nodes []flow.Node, width int, cliDefault string, compact bool) []string {
+	maxLine := max(width-4, 1)
+	var lines []string
+	for _, node := range nodes {
+		label := nodeLabel(node, cliDefault)
+		if node.Tier != "" {
+			label = node.Tier + ": " + label
+		}
+		if compact || displayWidth(label) > maxLine {
+			lines = append(lines, wrapText(label, maxLine)...)
+		} else {
+			lines = append(lines, label)
+		}
+	}
+	if len(lines) == 0 {
+		lines = []string{cliDefault}
+	}
+	return flowFrame(clipText(title, max(width-7, 1)), lines)
 }
 
 func titledBox(title, body string, width int) []string {

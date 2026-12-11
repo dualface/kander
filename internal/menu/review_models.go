@@ -35,7 +35,7 @@ func (s *Session) setReviewRoleSelection(role, scale, reviewer, model, effort st
 }
 
 func (s *Session) noteReviewModelOverride(field ModelField, value string) {
-	scale := kanbanScaleForField(field.field)
+	scale := reviewScaleForField(field.field)
 	reviewer := config.ReviewerFor(s.Config, scale, field.Agent)
 	model, effort := config.ReviewModelFor(s.Config, reviewer, field.Agent, scale)
 	if field.field == scale+"_model" {

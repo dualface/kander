@@ -26,8 +26,7 @@ type formBinding struct {
 	compact               bool
 	archived              bool
 
-	large      string
-	small      string
+	tiers      map[string]*string
 	chat       string
 	launcher   string
 	prevLaunch string
@@ -313,7 +312,26 @@ func (p *optionsPanel) executionSummary() string {
 		return ""
 	}
 	cfg := p.session.Config
-	return scaleValuePreview(cfg.KanbanAgents["large"], cfg.KanbanAgents["small"]) + " · " + cfg.Launcher
+	return tierValuePreview(cfg.KanbanAgents) + " · " + cfg.Launcher
+}
+
+func tierValuePreview(agents map[string]string) string {
+	first := ""
+	same := true
+	parts := make([]string, 0, len(config.ExecutionTierDisplayOrder))
+	for i, tier := range config.ExecutionTierDisplayOrder {
+		val := agents[tier]
+		if i == 0 {
+			first = val
+		} else if val != first {
+			same = false
+		}
+		parts = append(parts, val)
+	}
+	if same {
+		return first
+	}
+	return strings.Join(parts, " / ")
 }
 
 func (p *optionsPanel) reviewSummary() string {
@@ -559,34 +577,32 @@ func modelFocusKey(field menu.ModelField) string {
 func (p *optionsPanel) executionGroup(bind *formBinding) *huh.Group {
 	session := p.session
 	cfg := session.Config
-	bind.large = cfg.KanbanAgents["large"]
-	bind.small = cfg.KanbanAgents["small"]
+	bind.tiers = make(map[string]*string, len(config.ExecutionTierDisplayOrder))
+	for _, tier := range config.ExecutionTierDisplayOrder {
+		value := cfg.KanbanAgents[tier]
+		bind.tiers[tier] = &value
+	}
 	bind.chat = cfg.ChatAgent
 	if bind.chat == "" {
-		bind.chat = cfg.KanbanAgents["large"]
+		bind.chat = cfg.KanbanAgents["hard"]
 	}
 	bind.launcher = cfg.Launcher
 	bind.prevLaunch = cfg.Launcher
 	bind.reset()
 	p.noteUnknownKanbanAgent(bind)
-	titles := map[string]string{
-		"large": "tui.titles.large",
-		"small": "tui.titles.small",
-	}
-	values := map[string]*string{"large": &bind.large, "small": &bind.small}
 
-	for _, scale := range config.TaskScales {
+	for _, tier := range config.ExecutionTierDisplayOrder {
 		if len(bind.formFields) > 0 {
 			bind.addSpacer()
 		}
-		title := titles[scale]
-		bind.fieldIndex[scaleFocusKey(scale)] = bind.focusable
+		title := "tiers.agent_" + tier
+		bind.fieldIndex[scaleFocusKey(tier)] = bind.focusable
 		bind.addField(huh.NewSelect[string]().
-			Title(p.inheritTitle(t(title), *values[scale], "kanban_agents", scale)).
-			Options(toOptions(session.ExecutionChoicesFor(*values[scale]))...).
-			Value(values[scale]).
+			Title(p.inheritTitle(t(title), *bind.tiers[tier], "kanban_agents", tier)).
+			Options(toOptions(session.ExecutionChoicesFor(*bind.tiers[tier]))...).
+			Value(bind.tiers[tier]).
 			Inline(true))
-		p.addModelInputs(bind, session.ExecutionModelFieldsFor(scale))
+		p.addModelInputs(bind, session.ExecutionModelFieldsFor(tier))
 		// Agent restore is page-level; selecting an agent already materializes its settings.
 	}
 	bind.addSpacer()
@@ -750,15 +766,12 @@ func (b *formBinding) apply(p *optionsPanel) {
 		b.applyModels(p)
 		// The agent changed, so the model fields below it belong to a different object and this screen must be rebuilt;
 		// focus returns to the line just edited so the interaction is not interrupted.
-		if session.Config.KanbanAgents["large"] != b.large {
-			session.SetExecutionAgent("large", b.large)
-			p.markDirty()
-			p.rebuildAt(scaleFocusKey("large"))
-		}
-		if session.Config.KanbanAgents["small"] != b.small {
-			session.SetExecutionAgent("small", b.small)
-			p.markDirty()
-			p.rebuildAt(scaleFocusKey("small"))
+		for _, tier := range config.ExecutionTierDisplayOrder {
+			if ptr := b.tiers[tier]; ptr != nil && session.Config.KanbanAgents[tier] != *ptr {
+				session.SetExecutionAgent(tier, *ptr)
+				p.markDirty()
+				p.rebuildAt(scaleFocusKey(tier))
+			}
 		}
 		if session.Config.ChatAgent != b.chat && b.chat != "" {
 			session.SetChatAgent(b.chat)

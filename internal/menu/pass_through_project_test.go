@@ -71,34 +71,37 @@ func readProjectFile(t *testing.T, path string) map[string]any {
 	return overlay
 }
 
-func codexLargeAndSmall(cfg *config.Config) {
-	cfg.KanbanAgent, cfg.KanbanAgents["large"], cfg.KanbanAgents["small"] = "codex", "codex", "codex"
+func codexAllTiers(cfg *config.Config) {
+	cfg.KanbanAgent = "codex"
+	for _, tier := range config.ExecutionTiers {
+		cfg.KanbanAgents[tier] = "codex"
+	}
 }
 
 func TestProjectTabPassingKeepsHandWrittenExecutionModels(t *testing.T) {
 	cases := map[string]map[string]string{
-		"large": {
-			"a hand-written model":            `{"large_model":"hand-model","small_model":"keep-small"}`,
-			"a hand-written model and effort": `{"large_model":"hand-model","large_effort":"low","small_model":"keep-small"}`,
-			"explicit CLI defaults":           `{"large_model":"","large_effort":"","small_model":"keep-small"}`,
+		"hard": {
+			"a hand-written model":            `{"hard_model":"hand-model","standard_model":"keep-standard"}`,
+			"a hand-written model and effort": `{"hard_model":"hand-model","hard_effort":"low","standard_model":"keep-standard"}`,
+			"explicit CLI defaults":           `{"hard_model":"","hard_effort":"","standard_model":"keep-standard"}`,
 		},
-		"small": {
-			"a hand-written model":            `{"small_model":"hand-model","large_model":"keep-large"}`,
-			"a hand-written model and effort": `{"small_model":"hand-model","small_effort":"low","large_model":"keep-large"}`,
-			"explicit CLI defaults":           `{"small_model":"","small_effort":"","large_model":"keep-large"}`,
+		"standard": {
+			"a hand-written model":            `{"standard_model":"hand-model","hard_model":"keep-hard"}`,
+			"a hand-written model and effort": `{"standard_model":"hand-model","standard_effort":"low","hard_model":"keep-hard"}`,
+			"explicit CLI defaults":           `{"standard_model":"","standard_effort":"","hard_model":"keep-hard"}`,
 		},
 	}
-	for scale, fixtures := range cases {
+	for tier, fixtures := range cases {
 		for name, entry := range fixtures {
-			t.Run(scale+"/"+name, func(t *testing.T) {
-				s, path := projectSession(t, codexLargeAndSmall, `{"models":{"kanban":{"claude":`+entry+`}}}`)
+			t.Run(tier+"/"+name, func(t *testing.T) {
+				s, path := projectSession(t, codexAllTiers, `{"models":{"kanban":{"claude":`+entry+`}}}`)
 				before := readProjectFile(t, path)
-				s.SetExecutionAgent(scale, "claude")
-				s.SetExecutionAgent(scale, "grok")
+				s.SetExecutionAgent(tier, "claude")
+				s.SetExecutionAgent(tier, "grok")
 				after := savedOverlay(t, s, path)
 				wantSameObject(t, after, before, "models", "kanban", "claude")
-				if got, _ := config.OverlayGet(after, "kanban_agents", scale); got != "grok" {
-					t.Fatalf("kanban_agents.%s=%v", scale, got)
+				if got, _ := config.OverlayGet(after, "kanban_agents", tier); got != "grok" {
+					t.Fatalf("kanban_agents.%s=%v", tier, got)
 				}
 			})
 		}
@@ -106,27 +109,27 @@ func TestProjectTabPassingKeepsHandWrittenExecutionModels(t *testing.T) {
 }
 
 func TestProjectTabPassingAddsNoExecutionEntry(t *testing.T) {
-	s, path := projectSession(t, codexLargeAndSmall, "")
-	s.SetExecutionAgent("large", "claude")
-	s.SetExecutionAgent("large", "grok")
+	s, path := projectSession(t, codexAllTiers, "")
+	s.SetExecutionAgent("hard", "claude")
+	s.SetExecutionAgent("hard", "grok")
 	if after := savedOverlay(t, s, path); config.OverlayHas(after, "models", "kanban", "claude") {
 		t.Fatalf("passing left an entry: %#v", after)
 	}
 }
 
-// Both scales write below one agent entry, so the scale left last decides whether
+// All tiers write below one agent entry, so the tier left last decides whether
 // that entry stays: only one the project file held as empty may.
-func TestProjectTabPassingOnBothScalesKeepsTheExecutionEntryAsItWas(t *testing.T) {
+func TestProjectTabPassingOnAllTiersKeepsTheExecutionEntryAsItWas(t *testing.T) {
 	for name, fixture := range map[string]string{
 		"no entry":       "",
 		"an empty entry": `{"models":{"kanban":{"claude":{}}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			s, path := projectSession(t, codexLargeAndSmall, fixture)
+			s, path := projectSession(t, codexAllTiers, fixture)
 			before := readProjectFile(t, path)
 			for _, agent := range []string{"claude", "grok"} {
-				for _, scale := range config.TaskScales {
-					s.SetExecutionAgent(scale, agent)
+				for _, tier := range config.ExecutionTiers {
+					s.SetExecutionAgent(tier, agent)
 				}
 			}
 			wantSameObject(t, savedOverlay(t, s, path), before, "models", "kanban", "claude")
@@ -174,13 +177,13 @@ func TestProjectTabPassingKeepsAHandWrittenEmptyChatValue(t *testing.T) {
 func TestProjectTabPassingLeavesTheNextChatAgentItsDerivedValues(t *testing.T) {
 	s := sessionOnTrimmedConfig(t, func(cfg *config.Config) {
 		cfg.ChatAgent = "codex"
-		cfg.Models.Kanban["claude"]["large_model"] = ""
-		cfg.Models.Kanban["grok"]["large_model"] = "grok-large"
+		cfg.Models.Kanban["claude"]["hard_model"] = ""
+		cfg.Models.Kanban["grok"]["hard_model"] = "grok-hard"
 	}, nil, "models", "chat")
 	setTarget(t, s, config.TargetOverlay)
 	s.SetChatAgent("claude")
 	s.SetChatAgent("grok")
-	if _, model, _ := config.ResolveChat(s.Config); model != "grok-large" || config.OverlayHas(s.overlayRaw, "models") {
+	if _, model, _ := config.ResolveChat(s.Config); model != "grok-hard" || config.OverlayHas(s.overlayRaw, "models") {
 		t.Fatalf("chat model=%q overlay=%#v", model, s.overlayRaw)
 	}
 }
@@ -188,10 +191,10 @@ func TestProjectTabPassingLeavesTheNextChatAgentItsDerivedValues(t *testing.T) {
 func TestProjectTabSelectedExecutionAgentTakesTheBuiltinDefault(t *testing.T) {
 	s, path := projectSession(t, claudeWithCLIDefaults, "")
 	for _, agent := range []string{"claude", "grok", "claude"} {
-		s.SetExecutionAgent("large", agent)
+		s.SetExecutionAgent("hard", agent)
 	}
-	got, _ := config.OverlayGet(savedOverlay(t, s, path), "models", "kanban", "claude", "large_model")
-	if want := config.DefaultModels().Kanban["claude"]["large_model"]; got != want {
+	got, _ := config.OverlayGet(savedOverlay(t, s, path), "models", "kanban", "claude", "hard_model")
+	if want := config.DefaultModels().Kanban["claude"]["hard_model"]; got != want {
 		t.Fatalf("saved model=%v want %q", got, want)
 	}
 }
@@ -207,21 +210,21 @@ func TestProjectTabSelectedChatAgentTakesTheBuiltinDefault(t *testing.T) {
 	}
 }
 
-func TestProjectTabLeavingAnAgentItDidNotPassDropsItsScaleKeys(t *testing.T) {
-	s, path := projectSession(t, nil, `{"kanban_agents":{"large":"codex"},"models":{"kanban":{"codex":{"large_model":"codex-hand"}}}}`)
-	s.SetExecutionAgent("large", "grok")
-	if after := savedOverlay(t, s, path); config.OverlayHas(after, "models", "kanban", "codex", "large_model") {
+func TestProjectTabLeavingAnAgentItDidNotPassDropsItsTierKeys(t *testing.T) {
+	s, path := projectSession(t, nil, `{"kanban_agents":{"hard":"codex"},"models":{"kanban":{"codex":{"hard_model":"codex-hand"}}}}`)
+	s.SetExecutionAgent("hard", "grok")
+	if after := savedOverlay(t, s, path); config.OverlayHas(after, "models", "kanban", "codex", "hard_model") {
 		t.Fatalf("override of the left agent remained: %#v", after)
 	}
 }
 
 func TestProjectTabEditingAnAgentEndsItsPassing(t *testing.T) {
-	s, path := projectSession(t, codexLargeAndSmall, `{"models":{"kanban":{"claude":{"large_model":"hand-model"}}}}`)
+	s, path := projectSession(t, codexAllTiers, `{"models":{"kanban":{"claude":{"hard_model":"hand-model"}}}}`)
 	position := executionPosition()
 	position.setAgent(s, "claude")
 	typeModel(s, position, 0, "m1")
 	position.setAgent(s, "grok")
-	if after := savedOverlay(t, s, path); config.OverlayHas(after, "models", "kanban", "claude", "large_model") {
+	if after := savedOverlay(t, s, path); config.OverlayHas(after, "models", "kanban", "claude", "hard_model") {
 		t.Fatalf("override of the edited agent remained: %#v", after)
 	}
 }
@@ -238,30 +241,30 @@ func TestProjectTabSaveEndsPassing(t *testing.T) {
 }
 
 func TestGlobalSaveKeepsTheProjectTabPassing(t *testing.T) {
-	s, path := projectSession(t, codexLargeAndSmall, `{"models":{"kanban":{"claude":{"large_model":"hand-model","small_model":"keep-small"}}}}`)
+	s, path := projectSession(t, codexAllTiers, `{"models":{"kanban":{"claude":{"hard_model":"hand-model","standard_model":"keep-standard"}}}}`)
 	before := readProjectFile(t, path)
-	s.SetExecutionAgent("large", "claude")
+	s.SetExecutionAgent("hard", "claude")
 	setTarget(t, s, config.TargetScope)
 	s.SetLauncher("foreground")
 	if _, err := s.Save(); err != nil {
 		t.Fatal(err)
 	}
 	setTarget(t, s, config.TargetOverlay)
-	s.SetExecutionAgent("large", "grok")
+	s.SetExecutionAgent("hard", "grok")
 	wantSameObject(t, savedOverlay(t, s, path), before, "models", "kanban", "claude")
 }
 
 func TestProjectSaveKeepsTheGlobalTabPassing(t *testing.T) {
 	s, _ := sessionWith(t, config.TargetScope, claudeWithCLIDefaults, nil)
 	wantUnchanged(t, s, func() {
-		s.SetExecutionAgent("large", "claude")
+		s.SetExecutionAgent("hard", "claude")
 		setTarget(t, s, config.TargetOverlay)
 		s.SetLauncher("foreground")
 		if _, err := s.Save(); err != nil {
 			t.Fatal(err)
 		}
 		setTarget(t, s, config.TargetScope)
-		s.SetExecutionAgent("large", "grok")
+		s.SetExecutionAgent("hard", "grok")
 	}, []string{"models", "kanban", "claude"})
 }
 
@@ -296,7 +299,7 @@ func TestProjectTabTakesPassedKeysBackFromAnInvalidDraft(t *testing.T) {
 			}
 			selected := cfg.ChatAgent
 			if position.name == "execution" {
-				selected = cfg.KanbanAgents["large"]
+				selected = cfg.KanbanAgents["hard"]
 			}
 			if selected != "grok" {
 				t.Fatalf("selected=%q overlay=%#v", selected, overlay)
@@ -307,31 +310,31 @@ func TestProjectTabTakesPassedKeysBackFromAnInvalidDraft(t *testing.T) {
 
 func TestRestoringInheritanceEndsPassing(t *testing.T) {
 	restores := map[string]func(*Session) error{
-		"one field": func(s *Session) error { return s.RestoreInherit("kanban_agents", "large") },
+		"one field": func(s *Session) error { return s.RestoreInherit("kanban_agents", "hard") },
 		"the page":  func(s *Session) error { return s.RestoreSection("execution") },
 	}
 	for name, restore := range restores {
 		t.Run(name, func(t *testing.T) {
 			s, path := projectSession(t, func(cfg *config.Config) {
-				cfg.KanbanAgent, cfg.KanbanAgents["large"] = "claude", "claude"
-			}, `{"kanban_agents":{"large":"codex"},"models":{"kanban":{"claude":{"large_model":"hand-model"}}}}`)
-			s.SetExecutionAgent("large", "claude")
+				cfg.KanbanAgent, cfg.KanbanAgents["hard"] = "claude", "claude"
+			}, `{"kanban_agents":{"hard":"codex"},"models":{"kanban":{"claude":{"hard_model":"hand-model"}}}}`)
+			s.SetExecutionAgent("hard", "claude")
 			if err := restore(s); err != nil {
 				t.Fatal(err)
 			}
-			s.SetExecutionAgent("large", "grok")
-			if after := savedOverlay(t, s, path); config.OverlayHas(after, "models", "kanban", "claude", "large_model") {
+			s.SetExecutionAgent("hard", "grok")
+			if after := savedOverlay(t, s, path); config.OverlayHas(after, "models", "kanban", "claude", "hard_model") {
 				t.Fatalf("restored override came back: %#v", after)
 			}
 		})
 	}
 }
 
-// untabledProjectSession opens the Project tab on codex at both scales over a
+// untabledProjectSession opens the Project tab on codex at all tiers over a
 // config.json without a tui section, where a TUI key edited there does not merge.
 func untabledProjectSession(t *testing.T, overlayJSON string) *Session {
 	t.Helper()
-	s := sessionOnTrimmedConfig(t, codexLargeAndSmall, nil, "tui")
+	s := sessionOnTrimmedConfig(t, codexAllTiers, nil, "tui")
 	attachProjectFile(t, s, s.OverlayLocation.Path, overlayJSON)
 	setTarget(t, s, config.TargetOverlay)
 	return s
@@ -344,17 +347,17 @@ func makeInvalidDraft(t *testing.T, s *Session) {
 	}
 }
 
-func pinnedCodexOverlay(scale string) string {
-	return `{"kanban_agents":{"` + scale + `":"codex"},"models":{"kanban":{"codex":{"` + scale + `_model":"codex-hand"}}}}`
+func pinnedCodexOverlay(tier string) string {
+	return `{"kanban_agents":{"` + tier + `":"codex"},"models":{"kanban":{"codex":{"` + tier + `_model":"codex-hand"}}}}`
 }
 
 func TestProjectTabShowsTheExecutionAgentChosenInAnInvalidDraft(t *testing.T) {
-	for _, scale := range config.TaskScales {
-		t.Run(scale, func(t *testing.T) {
-			s := untabledProjectSession(t, pinnedCodexOverlay(scale))
+	for _, tier := range config.ExecutionTiers {
+		t.Run(tier, func(t *testing.T) {
+			s := untabledProjectSession(t, pinnedCodexOverlay(tier))
 			makeInvalidDraft(t, s)
-			s.SetExecutionAgent(scale, "grok")
-			if got := s.Config.KanbanAgents[scale]; got != "grok" {
+			s.SetExecutionAgent(tier, "grok")
+			if got := s.Config.KanbanAgents[tier]; got != "grok" {
 				t.Fatalf("shown agent=%q overlay=%#v", got, s.overlayRaw)
 			}
 		})
@@ -362,20 +365,20 @@ func TestProjectTabShowsTheExecutionAgentChosenInAnInvalidDraft(t *testing.T) {
 }
 
 func TestProjectTabSwitchInAnInvalidDraftSavesAsInAValidOne(t *testing.T) {
-	cases := []struct{ name, scale, overlay string }{
-		{"pinned large", "large", pinnedCodexOverlay("large")},
-		{"pinned small", "small", pinnedCodexOverlay("small")},
-		{"unpinned large", "large", `{"models":{"kanban":{"codex":{"large_model":"codex-hand"}}}}`},
+	cases := []struct{ name, tier, overlay string }{
+		{"pinned hard", "hard", pinnedCodexOverlay("hard")},
+		{"pinned standard", "standard", pinnedCodexOverlay("standard")},
+		{"unpinned hard", "hard", `{"models":{"kanban":{"codex":{"hard_model":"codex-hand"}}}}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			valid := untabledProjectSession(t, tc.overlay)
-			valid.SetExecutionAgent(tc.scale, "grok")
+			valid.SetExecutionAgent(tc.tier, "grok")
 			want := savedOverlay(t, valid, valid.OverlayLocation.Path)
 
 			s := untabledProjectSession(t, tc.overlay)
 			makeInvalidDraft(t, s)
-			s.SetExecutionAgent(tc.scale, "grok")
+			s.SetExecutionAgent(tc.tier, "grok")
 			if err := s.RestoreInherit("tui", "theme"); err != nil {
 				t.Fatal(err)
 			}
@@ -387,10 +390,10 @@ func TestProjectTabSwitchInAnInvalidDraftSavesAsInAValidOne(t *testing.T) {
 }
 
 func TestProjectTabSwitchLeavesAnInvalidDraftUnsaved(t *testing.T) {
-	s := untabledProjectSession(t, pinnedCodexOverlay("large"))
+	s := untabledProjectSession(t, pinnedCodexOverlay("hard"))
 	before := readProjectFile(t, s.OverlayLocation.Path)
 	makeInvalidDraft(t, s)
-	s.SetExecutionAgent("large", "grok")
+	s.SetExecutionAgent("hard", "grok")
 	if _, err := s.Save(); err == nil {
 		t.Fatal("invalid draft reported saved")
 	}

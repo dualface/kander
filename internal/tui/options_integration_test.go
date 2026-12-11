@@ -140,7 +140,7 @@ func TestProjectLanguageEditDoesNotOverrideDerivedAgentLanguage(t *testing.T) {
 func TestModelDraftSurvivesConfigReplacementAndFormRebuild(t *testing.T) {
 	_, panel := openPanel(t)
 	attachProjectTab(t, panel.session)
-	fields := panel.session.ExecutionModelFieldsFor("large")
+	fields := panel.session.ExecutionModelFieldsFor("hard")
 	model, effort := fields[0], fields[1]
 	model.Set("first-model")
 	panel.session.NoteModelOverride(model, "first-model")

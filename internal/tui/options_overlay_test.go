@@ -460,7 +460,8 @@ func TestCloseConfirmClearsTabHits(t *testing.T) {
 }
 
 func TestProjectLauncherChangeRefreshesInherit(t *testing.T) {
-	_, panel := openPanel(t)
+	app, panel := openPanel(t)
+	app.Height = 80
 	attachTempOverlay(t, panel.session)
 	if err := panel.session.SetTarget(config.TargetOverlay); err != nil {
 		t.Fatal(err)
@@ -502,21 +503,21 @@ func TestModelEditPinsAgentOnProjectTab(t *testing.T) {
 		t.Fatal(err)
 	}
 	pumpPanel(panel, panel.openSection(sectionExecution))
-	if panel.session.FieldOverridden("kanban_agents", "large") {
+	if panel.session.FieldOverridden("kanban_agents", "frontier") {
 		t.Fatal("agent already overridden")
 	}
 	setModelValue(panel, 0, "project-model")
 	panel.bind.apply(panel)
 	pumpPanel(panel, panel.rebuildSection())
-	if !panel.session.FieldOverridden("kanban_agents", "large") {
-		t.Fatal("model edit did not pin kanban_agents.large")
+	if !panel.session.FieldOverridden("kanban_agents", "frontier") {
+		t.Fatal("model edit did not pin kanban_agents.frontier")
 	}
 	_, view := panel.view()
 	plain := ansi.Strip(view)
-	largeTitle := optionTitle(uiText("tui.titles.large"))
+	frontierTitle := optionTitle(uiText("tiers.agent_frontier"))
 	for _, line := range strings.Split(plain, "\n") {
-		if strings.Contains(line, largeTitle) && hasInheritedMarker(line) {
-			t.Fatalf("large agent still looks inherited:\n%s", line)
+		if strings.Contains(line, frontierTitle) && hasInheritedMarker(line) {
+			t.Fatalf("frontier agent still looks inherited:\n%s", line)
 		}
 	}
 }
@@ -720,10 +721,10 @@ func TestInvalidProjectDraftKeepsTheChosenExecutionAgent(t *testing.T) {
 	panel.syncAppFromSession()
 	editThemeIntoInvalidDraft(t, panel)
 	pumpPanel(panel, panel.openSection(sectionExecution))
-	panel.bind.large = "grok"
+	*panel.bind.tiers["hard"] = "grok"
 	panel.bind.apply(panel)
 	pumpPanel(panel, panel.rebuildSection())
-	if got, shown := session.Config.KanbanAgents["large"], panel.bind.large; got != "grok" || shown != "grok" {
+	if got, shown := session.Config.KanbanAgents["hard"], *panel.bind.tiers["hard"]; got != "grok" || shown != "grok" {
 		t.Fatalf("session=%q selector=%q", got, shown)
 	}
 }
