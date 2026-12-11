@@ -639,10 +639,13 @@ theorem stray_coexistence_unreachable (initInGroup initActive : Nat → Bool) {s
 
 /-! ## Positive theorem: pre-plan stray batch adopted by the single group plan -/
 
-/-- Batch shape modeling each batch's immutable member list (`task_ids`). -/
+/-- Batch shape modeling each batch's immutable member list (`task_ids`) and
+immutable role requirements (`requirements`), mirroring `createReviewPlan`
+(`internal/board/review_plan.go:318-325,376-386`). -/
 structure PlanBatchShape where
   batchID : Nat
   members : List Nat
+  requirements : List (ReviewCycle.Role × String)
 
 /-- Exact mirror of `createReviewPlan` coverage check (`internal/board/review_plan.go:182-207`):
 every plan member must appear in at least one batch's `task_ids`. -/
@@ -650,43 +653,61 @@ def planCoversAllMembers (planMembers : List Nat) (batches : List PlanBatchShape
   planMembers.all fun tid => batches.any fun b => b.members.contains tid
 
 /-- Positive pre-plan stray adoption & delivery theorem (AC9):
-1. Member `1` runs an off-plan batch `42` with original `members = [1]` before
-   any group plan exists (`GroupPlanStrayStep s0 s1`).
-2. Keeping batch `42`'s original `members = [1]` unchanged cannot cover `[0, 1]`
-   alone (`planCoversAllMembers [0, 1] [⟨42, [1]⟩] = false`), and `ReviewPlan.create`
+1. Member `1` runs a legitimate off-plan `PMQA` run `"stray-run-42"` on batch
+   `42` whose immutable shape carries `members = [1]` and required `PMQA`
+   (`requirements = [(.pmqa, "required"), (.security, "N/A: repository")]`)
+   before any group plan exists (`GroupPlanStrayStep s0 s1`).
+2. Keeping batch `42`'s immutable `members = [1]` cannot cover `[0, 1]` alone
+   (`planCoversAllMembers [0, 1] [b42] = false`), and `ReviewPlan.create`
    refuses sealed 1-batch creation with `coversAll = false`.
-3. Adopting batch `42` with its exact original `members = [1]` unchanged AND
-   appending successor batch `43` covering `[0]` yields computed
-   `planCoversAllMembers [0, 1] [⟨42, [1]⟩, ⟨43, [0]⟩] = true`, passes
-   `Machines.ReviewPlan.create` (`batches = 2`, `sealed = true`), steps
-   `GroupPlanStrayStep s1 s2` preserving `StrayInv s2`, and delivers BOTH
-   members `[0, 1]` directly from that actual 2-batch plan via
-   `ReviewedDelivery.finish`. -/
+3. Adopting batch `42` with BOTH its immutable `members = [1]` AND its
+   immutable `requirements` (`PMQA = required`) unchanged AND appending
+   successor batch `43` covering `[0]` computes `planCoversAllMembers = true`,
+   passes `Machines.ReviewPlan.create` (`batches = 2`, `sealed = true`), steps
+   `GroupPlanStrayStep s1 s2` preserving `StrayInv s2`, closes batch `42` using
+   the published stray `PMQA` run `"stray-run-42"` itself (discharging member
+   `1`'s required `PMQA` obligation via `ReviewCycle.explicitCycle`), closes
+   batch `43`, and delivers `[0, 1]` directly via `ReviewedDelivery.finish`. -/
 theorem pre_plan_stray_adopted_by_single_group_plan :
     let initIG : Nat → Bool := fun tid => decide (tid = 0 ∨ tid = 1)
     let initAct : Nat → Bool := fun tid => decide (tid = 0 ∨ tid = 1)
     let s0 := cleanInit initIG initAct
-    let b42 : PlanBatchShape := ⟨42, [1]⟩
-    let b43 : PlanBatchShape := ⟨43, [0]⟩
+    let reqs42 : List (ReviewCycle.Role × String) :=
+      [(.pmqa, "required"), (.security, "N/A: repository")]
+    let reqs43 : List (ReviewCycle.Role × String) :=
+      [(.pmqa, "N/A: fixture"), (.security, "N/A: repository")]
+    let b42 : PlanBatchShape := ⟨42, [1], reqs42⟩
+    let b43 : PlanBatchShape := ⟨43, [0], reqs43⟩
     let kp : Params := fun _ => 4
+    b42.requirements.any (fun r => r.1 == .pmqa && r.2 == "required") = true ∧
     planCoversAllMembers [0, 1] [b42] = false ∧
     step ReviewPlan.M kp (initial ReviewPlan.M kp)
       ⟨"create", [natV 1, boolV true, boolV (planCoversAllMembers [0, 1] [b42]),
         boolV true, boolV true, boolV true, boolV true, boolV true]⟩ = none ∧
     planCoversAllMembers [0, 1] [b42, b43] = true ∧
-    ∃ s1 s2 bFinal,
+    ∃ (s1 s2 : GroupStrayState) (e42 e43 : ReviewBatchClosure.Entry) (bFinal : WorkflowProgress.Board),
       GroupPlanStrayStep s0 s1 ∧
       (s1.cards 1).runs = [42] ∧
       GroupPlanStrayStep s1 s2 ∧
       StrayInv s2 ∧
       (∃ p, s2.plans 0 = some p ∧ p.sealed = true ∧ p.members = [0, 1] ∧ p.batches = [42, 43]) ∧
+      e42.batch.members = b42.members ∧
+      e42.batch.requirements = b42.requirements ∧
+      e42.view.selected .pmqa = "stray-run-42" ∧
+      ReviewCycle.explicitCycle e42.view.originals .pmqa 1 "c" = true ∧
+      e43.batch.members = b43.members ∧
+      e43.batch.requirements = b43.requirements ∧
       Path (WorkflowProgress.Step true) (.review [.deliver, .deliver] .sealed) bFinal ∧
       WorkflowProgress.outcomes bFinal = some [.deliver, .deliver] := by
   let initIG : Nat → Bool := fun tid => decide (tid = 0 ∨ tid = 1)
   let initAct : Nat → Bool := fun tid => decide (tid = 0 ∨ tid = 1)
   let s0 := cleanInit initIG initAct
-  let b42 : PlanBatchShape := ⟨42, [1]⟩
-  let b43 : PlanBatchShape := ⟨43, [0]⟩
+  let reqs42 : List (ReviewCycle.Role × String) :=
+    [(.pmqa, "required"), (.security, "N/A: repository")]
+  let reqs43 : List (ReviewCycle.Role × String) :=
+    [(.pmqa, "N/A: fixture"), (.security, "N/A: repository")]
+  let b42 : PlanBatchShape := ⟨42, [1], reqs42⟩
+  let b43 : PlanBatchShape := ⟨43, [0], reqs43⟩
   let kp : Params := fun _ => 4
   have hSingleRefused : step ReviewPlan.M kp (initial ReviewPlan.M kp)
       ⟨"create", [natV 1, boolV true, boolV (planCoversAllMembers [0, 1] [b42]),
@@ -729,18 +750,25 @@ theorem pre_plan_stray_adopted_by_single_group_plan :
   let baseSha := "0000000000000000000000000000000000000000"
   let sha1 := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let sha2 := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-  let reqs : List (ReviewCycle.Role × String) :=
-    [(.pmqa, "N/A: fixture"), (.security, "N/A: repository")]
+  -- Published passing pre-plan stray PMQA run `"stray-run-42"` bound to batch `"42"` & member `1`.
+  let orig42 : ReviewCycle.Run :=
+    ⟨"stray-run-42", "42", .pmqa, true, some (fun id => if id = 1 then some "c" else none)⟩
+  let vr42 : ReviewBatchClosure.ViewRun :=
+    ⟨true, true, some ⟨0, 0, 1, fun _ => 1, [], fun _ => false, false⟩, ⟨[], fun _ => 1⟩, orig42⟩
+  let mat42 : ReviewBatchClosure.Materials :=
+    ⟨[vr42], "d42", true, true, fun r => if r = .pmqa then "stray-run-42" else "",
+     fun _ => ⟨"c", "e", []⟩, fun _ => false, true⟩
   let matNA : ReviewBatchClosure.Materials :=
-    ⟨[], "d", true, true, fun _ => "", fun _ => ⟨"c", "e", []⟩, fun _ => false, true⟩
+    ⟨[], "d43", true, true, fun _ => "", fun _ => ⟨"c", "e", []⟩, fun _ => false, true⟩
   let e42 : ReviewBatchClosure.Entry :=
-    ⟨⟨"42", "p0", "", baseSha, sha1, 1, b42.members, reqs, "en"⟩, matNA, "agy"⟩
+    ⟨⟨"42", "p0", "", baseSha, sha1, 1, b42.members, b42.requirements, "en"⟩, mat42, "agy"⟩
   let e43 : ReviewBatchClosure.Entry :=
-    ⟨⟨"43", "p0", "42", sha1, sha2, 1, b43.members, reqs, "en"⟩, matNA, "agy"⟩
+    ⟨⟨"43", "p0", "42", sha1, sha2, 1, b43.members, b43.requirements, "en"⟩, matNA, "agy"⟩
   let plan2 : ReviewBatchDispositions.Plan := ⟨true, 2, [false, false, false], [false, false, false]⟩
   let stMem : Nat → ReviewObligation.St := fun id =>
     { planned := true, bound := true, done := false, count := 2,
-      has := fun i => decide (if id = 1 then i = 0 else i = 1), req := fun _ _ => false,
+      has := fun i => decide (if id = 1 then i = 0 else i = 1),
+      req := fun i k => decide (id = 1 ∧ i = 0 ∧ k = 0),
       closed := fun _ => false, cur := fun _ _ => false, cycNeed := false, cycFrom := 0,
       dropRec := fun _ => false, dropFloor := fun _ => 0, droppedRoles := fun _ => false,
       recKind := 0, recRoles := fun _ => false, recFloor := 0, recReleased := false }
@@ -751,15 +779,29 @@ theorem pre_plan_stray_adopted_by_single_group_plan :
   let rows : List ReviewedDelivery.SourceRow := [⟨⟨0, 2, 1⟩, .inr snap⟩, ⟨⟨1, 2, 1⟩, .inr snap⟩]
   let page : UploadPage := ⟨[(⟨0, 2, 1⟩, .deliver), (⟨1, 2, 1⟩, .deliver)], [], by decide⟩
   let o : ReviewedDelivery.Observation := ⟨sha2, fun _ => 2, fun _ => 1⟩
+  have hCur42 : ReviewCycle.Current mat42.originals e42.batch.id e42.batch.required
+      e42.batch.members mat42.snapshot mat42.excluded := by
+    intro role hRole
+    have hPmqa : role = .pmqa := by
+      simpa [e42, b42, reqs42, ReviewBatchClosure.Batch.required] using hRole
+    subst hPmqa
+    refine ⟨orig42, rfl, by decide, rfl, rfl, rfl, ?_⟩
+    intro id hMem _
+    have hId1 : id = 1 := by simpa [e42, b42] using hMem
+    subst hId1
+    exact by decide
   have hInp : ReviewBatchSchedule.Inputs w0.excluded [] [.close e42, .close e43] :=
     .close (by decide) (by decide) (by decide)
-      ⟨(fun _ h => by cases h), (fun _ h => by cases h), (fun _ h => by cases h), rfl, rfl,
-       (fun _ h => by simp [e42, ReviewBatchClosure.Batch.required, reqs] at h), rfl⟩
+      ⟨(fun r hr => by simp only [e42, mat42, List.mem_singleton] at hr; subst hr; rfl),
+       (fun r hr => by simp only [e42, mat42, List.mem_singleton] at hr; subst hr; rfl),
+       (fun r hr => by simp only [e42, mat42, List.mem_singleton] at hr; subst hr; decide),
+       rfl, rfl, hCur42, rfl⟩
       (fun _ _ => rfl)
       (.close (by decide) (by decide) (by decide)
         ⟨(fun _ h => by cases h), (fun _ h => by cases h), (fun _ h => by cases h), rfl, rfl,
-         (fun _ h => by simp [e43, ReviewBatchClosure.Batch.required, reqs] at h), rfl⟩
+         (fun _ h => by simp [e43, b43, reqs43, ReviewBatchClosure.Batch.required] at h), rfl⟩
         (fun _ _ => rfl) .nil)
+  have hExp42 : ReviewCycle.explicitCycle e42.view.originals .pmqa 1 "c" = true := by decide
   obtain ⟨_, _, _, _, _, bFinal, hDelPath, hDelOut⟩ :=
     ReviewedDelivery.finish w0 (fun _ => "c") .root hInp plan2 rfl (by decide) rfl (by decide)
       (fun s hs => by simp only [ReviewBatchSchedule.order, List.reverse_nil, List.nil_append,
@@ -782,9 +824,10 @@ theorem pre_plan_stray_adopted_by_single_group_plan :
             ⟨rfl, rfl, rfl, ⟨0, Nat.zero_le _, by decide, by decide⟩, (fun h => by cases h),
              (fun _ _ h => by cases h), (fun h _ => absurd rfl h), (fun _ _ h => by cases h)⟩⟩)
       (by decide) rfl (by decide)
-  exact ⟨by decide, hSingleRefused, by decide, s1, s2, bFinal, hStep1, rfl, hStep2, hInv2,
+  exact ⟨by decide, by decide, hSingleRefused, by decide, s1, s2, e42, e43, bFinal,
+    hStep1, rfl, hStep2, hInv2,
     ⟨⟨true, true, [0, 1], [42, 43], kp, ks'⟩, by simp [s2, putPlan], rfl, rfl, rfl⟩,
-    hDelPath, hDelOut⟩
+    rfl, rfl, rfl, hExp42, rfl, rfl, hDelPath, hDelOut⟩
 
 /-! ## Direct negative-control refusal theorems for Paths A, B, C & reactivation -/
 

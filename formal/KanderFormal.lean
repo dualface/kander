@@ -46,4 +46,6 @@ import KanderFormal.Proofs.PreExistingDispatchCleanup
 import KanderFormal.Proofs.PreExistingDispatchProposals
 import KanderFormal.Proofs.PreExistingDispatchProgress
 import KanderFormal.Proofs.DynamicRosterStrayClosure
+import KanderFormal.Proofs.DynamicRosterReopen
+import KanderFormal.Proofs.DynamicRosterAddMembers
 import KanderFormal.Proofs.DynamicRosterProgress
