@@ -90,6 +90,7 @@ Further reading: [How to Advance Tasks Efficiently](docs/how-to-advance-tasks-ef
 
 - `kander`: Open the interactive terminal kanban board.
 - `kander doctor`: Check and repair environment dependencies, agent availability, launchers, and rules configuration.
+- `kander agent <list|show|check>`: List built-in and global agent definitions, export a Schema v2 definition (`show [--builtin] <name>`), or validate an agent definition and optionally probe discovery (`check [--probe-discovery] <name>`).
 
 ## 3. GitHub Integration
 
@@ -116,6 +117,7 @@ On the terminal board, press `g` to open the GitHub issue list in an overlay.
 - [Review Disposition & Completion Gate](docs/review-disposition.md)
 - [Card Transactions & Crash Recovery](docs/card-transactions.md)
 - [Terminal Backends & Container Definitions](docs/terminal-backend.md)
+- [Agent Definitions & Plugins](docs/agent-definitions.md)
 - [Durable Dispatch Protocol](docs/durable-dispatch.md)
 - [GitHub Issue Import & Result Protocol](docs/github-issue-import.md)
 

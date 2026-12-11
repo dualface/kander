@@ -91,6 +91,7 @@ kander
 
 - `kander`：打开交互式终端看板。
 - `kander doctor`：检查并修复环境依赖、Agent 可用性、启动器与规则配置。
+- `kander agent <list|show|check>`：列出内置与全局 Agent 定义、导出 Schema v2 定义（`show [--builtin] <name>`），或校验定义并可选执行只读发现探针（`check [--probe-discovery] <name>`）。
 
 ## 3. GitHub 集成
 
@@ -148,6 +149,7 @@ git clone https://github.com/dualface/ste-zh.git ~/.claude/skills/ste
 - [审查机制与完成门禁](docs/review-disposition-cn.md)
 - [卡片事务与崩溃恢复](docs/card-transactions-cn.md)
 - [终端后端与容器定义](docs/terminal-backend-cn.md)
+- [Agent 定义与插件体系](docs/agent-definitions.md)
 - [任务持久化派发协议](docs/durable-dispatch-cn.md)
 - [GitHub Issue 导入与结果协议](docs/github-issue-import-cn.md)
 

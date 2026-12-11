@@ -90,6 +90,7 @@ kander
 
 - `kander`：対話型ターミナルカンバンを開く。
 - `kander doctor`：環境依存、Agent の利用可否、ランチャー、ルール設定の診断と修復。
+- `kander agent <list|show|check>`：組み込みおよびグローバルの Agent 定義の一覧表示、Schema v2 定義のエクスポート（`show [--builtin] <name>`）、定義の検証および任意の読み取り専用検出プローブ（`check [--probe-discovery] <name>`）。
 
 ## 3. GitHub 連携
 
@@ -116,6 +117,7 @@ kander
 - [レビュー機構と完了ゲート](docs/review-disposition-ja.md)
 - [カードトランザクションと障害復旧](docs/card-transactions-ja.md)
 - [ターミナルバックエンドとコンテナ定義](docs/terminal-backend-ja.md)
+- [Agent 定義とプラグイン](docs/agent-definitions.md)
 - [タスク永続化ディスパッチプロトコル](docs/durable-dispatch-ja.md)
 - [GitHub Issue 取り込みと結果プロトコル](docs/github-issue-import-ja.md)
 
