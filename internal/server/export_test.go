@@ -398,6 +398,30 @@ func OpenDispatchRefusal(task, text string, read func(task, id string) (board.Di
 // SweepStartOrders runs one start order sweep at the server clock.
 func (s *Server) SweepStartOrders() { s.sweepStartOrders() }
 
+// PublicationStepRecord records one production call into the generated
+// reviewpublication kernel so refinement tests can verify that the server
+// actually routed its business decision through the kernel.
+type PublicationStepRecord struct {
+	Before reviewpublication.State
+	Event  reviewpublication.Event
+	After  reviewpublication.State
+	OK     bool
+}
+
+// ObservePublicationSteps installs a per-server observer on stepPublication.
+func (s *Server) ObservePublicationSteps(fn func(PublicationStepRecord)) {
+	if s == nil {
+		return
+	}
+	if fn == nil {
+		s.publicationObserver = nil
+		return
+	}
+	s.publicationObserver = func(before reviewpublication.State, ev reviewpublication.Event, after reviewpublication.State, ok bool) {
+		fn(PublicationStepRecord{Before: before, Event: ev, After: after, OK: ok})
+	}
+}
+
 // PublicationState projects a persisted joint publication as seen by
 // memberTaskID. A missing publication projects to StatusNone.
 func (s *Server) PublicationState(id, pubID, memberTaskID string) (reviewpublication.State, error) {

@@ -23,9 +23,11 @@ shell under the project lock:
     digest (`Operation`, `Payload`, and ordered `Members`).
   - `confirm`: material digest match (`digestMatch` for `payloadDigest(Payload)`),
     prepared member/revision/generation match (`memberMatch`), current board
-    revision match (`revMatch`), holder authority (`holderOk`), current claim
-    generation match (`genMatch`), and equality with an existing stored approval
-    for the same member (`sameApproval`).
+    revision match for the confirmer (`revMatch`), holder authority (`holderOk`),
+    current claim generation match (`genMatch`), full-roster revision freshness
+    (`rosterRevMatch`), full-roster claimed standing freshness (`rosterStanding`),
+    and equality with an existing stored approval for the same member
+    (`sameApproval`).
   - `bindPrepared` / `replayPublished`: operation name match (`opMatch`),
     material digest match (`digestMatch`), and exact authority member set match
     (`membersMatch`).
@@ -84,7 +86,8 @@ def prepareRetryEvent : EventDecl where
   assigns := []
 
 def confirmFacts : List String :=
-  ["digestMatch", "memberMatch", "revMatch", "holderOk", "genMatch"]
+  ["digestMatch", "memberMatch", "revMatch", "holderOk", "genMatch",
+    "rosterRevMatch", "rosterStanding"]
 
 /-- `POST .../publications/{publication}/confirm`: records or idempotently
 replays one member's confirmation while the publication is `prepared`. A

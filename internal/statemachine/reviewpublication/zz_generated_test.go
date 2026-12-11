@@ -23,13 +23,15 @@ var vectorEvents = []Event{
 	Prepare{Valid: true, RosterOk: true, MembersValid: true, MembersRevMatch: true, MembersStanding: false},
 	PrepareRetry{SameMaterial: true},
 	PrepareRetry{SameMaterial: false},
-	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: true, SameApproval: true},
-	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: true, SameApproval: false},
-	Confirm{DigestMatch: false, MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: true, SameApproval: true},
-	Confirm{DigestMatch: true, MemberMatch: false, RevMatch: true, HolderOk: true, GenMatch: true, SameApproval: true},
-	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: false, HolderOk: true, GenMatch: true, SameApproval: true},
-	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: false, GenMatch: true, SameApproval: true},
-	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: false, SameApproval: true},
+	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: true, RosterRevMatch: true, RosterStanding: true, SameApproval: true},
+	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: true, RosterRevMatch: true, RosterStanding: true, SameApproval: false},
+	Confirm{DigestMatch: false, MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: true, RosterRevMatch: true, RosterStanding: true, SameApproval: true},
+	Confirm{DigestMatch: true, MemberMatch: false, RevMatch: true, HolderOk: true, GenMatch: true, RosterRevMatch: true, RosterStanding: true, SameApproval: true},
+	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: false, HolderOk: true, GenMatch: true, RosterRevMatch: true, RosterStanding: true, SameApproval: true},
+	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: false, GenMatch: true, RosterRevMatch: true, RosterStanding: true, SameApproval: true},
+	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: false, RosterRevMatch: true, RosterStanding: true, SameApproval: true},
+	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: true, RosterRevMatch: false, RosterStanding: true, SameApproval: true},
+	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: true, RosterRevMatch: true, RosterStanding: false, SameApproval: true},
 	BindPrepared{OpMatch: true, DigestMatch: true, MembersMatch: true},
 	BindPrepared{OpMatch: false, DigestMatch: true, MembersMatch: true},
 	BindPrepared{OpMatch: true, DigestMatch: false, MembersMatch: true},
@@ -65,7 +67,7 @@ func encodeEvent(e Event) string {
 	case PrepareRetry:
 		return vectortest.Event("prepareRetry", "sameMaterial", vectortest.Bool(ev.SameMaterial))
 	case Confirm:
-		return vectortest.Event("confirm", "digestMatch", vectortest.Bool(ev.DigestMatch), "memberMatch", vectortest.Bool(ev.MemberMatch), "revMatch", vectortest.Bool(ev.RevMatch), "holderOk", vectortest.Bool(ev.HolderOk), "genMatch", vectortest.Bool(ev.GenMatch), "sameApproval", vectortest.Bool(ev.SameApproval))
+		return vectortest.Event("confirm", "digestMatch", vectortest.Bool(ev.DigestMatch), "memberMatch", vectortest.Bool(ev.MemberMatch), "revMatch", vectortest.Bool(ev.RevMatch), "holderOk", vectortest.Bool(ev.HolderOk), "genMatch", vectortest.Bool(ev.GenMatch), "rosterRevMatch", vectortest.Bool(ev.RosterRevMatch), "rosterStanding", vectortest.Bool(ev.RosterStanding), "sameApproval", vectortest.Bool(ev.SameApproval))
 	case BindPrepared:
 		return vectortest.Event("bindPrepared", "opMatch", vectortest.Bool(ev.OpMatch), "digestMatch", vectortest.Bool(ev.DigestMatch), "membersMatch", vectortest.Bool(ev.MembersMatch))
 	case ReplayPublished:

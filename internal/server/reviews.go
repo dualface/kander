@@ -146,8 +146,7 @@ func (p *project) reviewWriteChecked(scope receiptScope, operation string, reque
 					})
 					if !confirmed {
 						scopeOk = false
-						_, err := p.commitPublication(publication, true, scopeOk, true)
-						return err
+						break
 					}
 				} else if h.basis != nil && claimedState(snapshot.Entry.State) {
 					if !slices.ContainsFunc(h.basis.members, func(member api.PublicationMember) bool { return member.TaskID == id }) {
@@ -159,19 +158,26 @@ func (p *project) reviewWriteChecked(scope receiptScope, operation string, reque
 					}
 				}
 			}
-			body := tx.OperationResult()
-			if body == nil {
-				body = reviewStaticResult(request)
-			}
-			if body == nil {
-				return apiError(api.CodeInternal, "review producer omitted its transaction result")
-			}
-			raw, err := json.Marshal(body)
-			if err != nil {
-				return err
+			var raw []byte
+			hasResult := false
+			if scopeOk {
+				body := tx.OperationResult()
+				if body == nil {
+					body = reviewStaticResult(request)
+				}
+				if body != nil {
+					var err error
+					raw, err = json.Marshal(body)
+					if err != nil {
+						return err
+					}
+					hasResult = len(raw) > 0
+				} else if publication == nil {
+					return apiError(api.CodeInternal, "review producer omitted its transaction result")
+				}
 			}
 			if publication != nil {
-				status, err := p.commitPublication(publication, true, scopeOk, len(raw) > 0)
+				status, err := p.commitPublication(publication, true, scopeOk, hasResult)
 				if err != nil {
 					return err
 				}

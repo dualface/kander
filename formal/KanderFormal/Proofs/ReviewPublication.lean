@@ -18,7 +18,7 @@ theorem other_status_refused_all {p : Params} {x : Rp} {e : Event} (ho : x.statu
   | some s' =>
     exfalso
     rcases accepted_cases h with ⟨v, r, mv, mr, ms, rfl⟩ | ⟨sm, rfl⟩ |
-      ⟨dm, mm, rm, ho', gm, sa, rfl⟩ | ⟨om, dm, mm, rfl⟩ | ⟨om, dm, rfl⟩ |
+      ⟨dm, mm, rm, ho', gm, rrm, rs, sa, rfl⟩ | ⟨om, dm, mm, rfl⟩ | ⟨om, dm, rfl⟩ |
       ⟨rm, st, am, rfl⟩ | ⟨av, sc, hr, rfl⟩
     · rw [step_prepare] at h; simp [ho] at h
     · rw [step_prepareRetry] at h; simp [ho] at h
@@ -63,43 +63,50 @@ theorem prepareRetry_none_refused (p : Params) (x : Rp) (h0 : x.status = 0) (sm 
 
 /-! ## Single-member confirmation -/
 
-/-- An accepted `confirm` requires `prepared`, all five verification facts, and either
-no prior approval or an identical approval, and leaves `approved = true`. -/
-theorem confirm_spec {p : Params} {x y : Rp} {s' : State} {dm mm rm ho gm sa : Bool}
-    (h : step M p (enc x) ⟨"confirm", [boolV dm, boolV mm, boolV rm, boolV ho, boolV gm, boolV sa]⟩ = some s')
+/-- An accepted `confirm` requires `prepared`, all seven verification facts (including
+full-roster revision and standing freshness), and either no prior approval or an
+identical approval, and leaves `approved = true`. -/
+theorem confirm_spec {p : Params} {x y : Rp} {s' : State} {dm mm rm ho gm rrm rs sa : Bool}
+    (h : step M p (enc x)
+      ⟨"confirm", [boolV dm, boolV mm, boolV rm, boolV ho, boolV gm, boolV rrm, boolV rs, boolV sa]⟩ = some s')
     (hy : s' = enc y) :
     x.status = 1 ∧ dm = true ∧ mm = true ∧ rm = true ∧ ho = true ∧ gm = true ∧
-      (x.approved = false ∨ sa = true) ∧ y = { x with approved := true } := by
+      rrm = true ∧ rs = true ∧ (x.approved = false ∨ sa = true) ∧ y = { x with approved := true } := by
   rw [step_confirm] at h
   split at h
   · rename_i hg; cases h; have := enc_inj hy; subst this
-    obtain ⟨h1, hdm, hmm, hrm, hho, hgm, hsa⟩ := hg
-    exact ⟨h1, hdm, hmm, hrm, hho, hgm, hsa, rfl⟩
+    obtain ⟨h1, hdm, hmm, hrm, hho, hgm, hrrm, hrs, hsa⟩ := hg
+    exact ⟨h1, hdm, hmm, hrm, hho, hgm, hrrm, hrs, hsa, rfl⟩
   · cases h
 
 /-- Replaying the identical confirmation for an already-approved `prepared` member
-is accepted and leaves the state unchanged. -/
+is accepted when all roster versions and standing executions still match, and
+leaves the state unchanged. -/
 theorem confirm_replay_noop {p : Params} {x : Rp} (h1 : x.status = 1) (ha : x.approved = true) :
-    step M p (enc x) ⟨"confirm", [boolV true, boolV true, boolV true, boolV true, boolV true, boolV true]⟩ =
+    step M p (enc x)
+      ⟨"confirm", [boolV true, boolV true, boolV true, boolV true, boolV true, boolV true, boolV true, boolV true]⟩ =
       some (enc x) := by
   cases x; simp only at h1 ha; subst h1; subst ha
   rw [step_confirm]; simp
 
 /-- A conflicting confirmation (`sameApproval = false`) for an already-approved member is refused. -/
 theorem confirm_conflict_refused (p : Params) (x : Rp) (ha : x.approved = true)
-    (dm mm rm ho gm : Bool) :
-    step M p (enc x) ⟨"confirm", [boolV dm, boolV mm, boolV rm, boolV ho, boolV gm, boolV false]⟩ = none := by
+    (dm mm rm ho gm rrm rs : Bool) :
+    step M p (enc x)
+      ⟨"confirm", [boolV dm, boolV mm, boolV rm, boolV ho, boolV gm, boolV rrm, boolV rs, boolV false]⟩ = none := by
   rw [step_confirm]; simp [ha]
 
 /-- `confirm` is refused whenever the publication is not `prepared` or any binding,
-revision, holder, or generation check fails. -/
-theorem confirm_refused_facts {p : Params} {x : Rp} {dm mm rm ho gm sa : Bool}
-    (h : x.status ≠ 1 ∨ dm = false ∨ mm = false ∨ rm = false ∨ ho = false ∨ gm = false) :
-    step M p (enc x) ⟨"confirm", [boolV dm, boolV mm, boolV rm, boolV ho, boolV gm, boolV sa]⟩ = none := by
+confirmer revision/holder/generation, or full-roster revision/standing check fails. -/
+theorem confirm_refused_facts {p : Params} {x : Rp} {dm mm rm ho gm rrm rs sa : Bool}
+    (h : x.status ≠ 1 ∨ dm = false ∨ mm = false ∨ rm = false ∨ ho = false ∨ gm = false ∨
+      rrm = false ∨ rs = false) :
+    step M p (enc x)
+      ⟨"confirm", [boolV dm, boolV mm, boolV rm, boolV ho, boolV gm, boolV rrm, boolV rs, boolV sa]⟩ = none := by
   rw [step_confirm]
   split
-  · rename_i hg; obtain ⟨h1, hdm, hmm, hrm, hho, hgm, -⟩ := hg
-    rcases h with h | h | h | h | h | h <;> simp_all
+  · rename_i hg; obtain ⟨h1, hdm, hmm, hrm, hho, hgm, hrrm, hrs, -⟩ := hg
+    rcases h with h | h | h | h | h | h | h | h <;> simp_all
   · rfl
 
 /-! ## Binding, validation, and commit guards -/
@@ -170,7 +177,7 @@ theorem published_terminal {p : Params} {x y : Rp} {e : Event} {s' : State} (hp 
     (h : step M p (enc x) e = some s') (hy : s' = enc y) :
     y = x ∧ (e = ⟨"prepareRetry", [boolV true]⟩ ∨ e = ⟨"replayPublished", [boolV true, boolV true]⟩) := by
   rcases accepted_cases h with ⟨v, r, mv, mr, ms, rfl⟩ | ⟨sm, rfl⟩ |
-    ⟨dm, mm, rm, ho, gm, sa, rfl⟩ | ⟨om, dm, mm, rfl⟩ | ⟨om, dm, rfl⟩ |
+    ⟨dm, mm, rm, ho, gm, rrm, rs, sa, rfl⟩ | ⟨om, dm, mm, rfl⟩ | ⟨om, dm, rfl⟩ |
     ⟨rm, st, am, rfl⟩ | ⟨av, sc, hr, rfl⟩
   · rw [step_prepare] at h; simp [hp] at h
   · rw [step_prepareRetry] at h; split at h <;> cases h
@@ -184,9 +191,10 @@ theorem published_terminal {p : Params} {x y : Rp} {e : Event} {s' : State} (hp 
 
 /-- Once `published`, `confirm`, `validateMember`, `commit`, `bindPrepared`, and `prepare` are all refused. -/
 theorem published_refuses_mutators (p : Params) (x : Rp) (hp : x.status = 2)
-    (v r mv mr ms dm mm rm ho gm sa om dm' mm' rm' st am av sc hr : Bool) :
+    (v r mv mr ms dm mm rm ho gm rrm rs sa om dm' mm' rm' st am av sc hr : Bool) :
     step M p (enc x) ⟨"prepare", [boolV v, boolV r, boolV mv, boolV mr, boolV ms]⟩ = none ∧
-      step M p (enc x) ⟨"confirm", [boolV dm, boolV mm, boolV rm, boolV ho, boolV gm, boolV sa]⟩ = none ∧
+      step M p (enc x)
+        ⟨"confirm", [boolV dm, boolV mm, boolV rm, boolV ho, boolV gm, boolV rrm, boolV rs, boolV sa]⟩ = none ∧
       step M p (enc x) ⟨"bindPrepared", [boolV om, boolV dm', boolV mm']⟩ = none ∧
       step M p (enc x) ⟨"validateMember", [boolV rm', boolV st, boolV am]⟩ = none ∧
       step M p (enc x) ⟨"commit", [boolV av, boolV sc, boolV hr]⟩ = none := by
@@ -202,7 +210,7 @@ theorem status_monotone {p : Params} {x y : Rp} {e : Event} {s' : State}
     (h : step M p (enc x) e = some s') (hy : s' = enc y) :
     x.status ≤ y.status ∧ y.status ≤ 2 := by
   rcases accepted_cases h with ⟨v, r, mv, mr, ms, rfl⟩ | ⟨sm, rfl⟩ |
-    ⟨dm, mm, rm, ho, gm, sa, rfl⟩ | ⟨om, dm, mm, rfl⟩ | ⟨om, dm, rfl⟩ |
+    ⟨dm, mm, rm, ho, gm, rrm, rs, sa, rfl⟩ | ⟨om, dm, mm, rfl⟩ | ⟨om, dm, rfl⟩ |
     ⟨rm, st, am, rfl⟩ | ⟨av, sc, hr, rfl⟩
   · rw [step_prepare] at h; split at h <;> cases h; rename_i hg; have := enc_inj hy; subst this; simp [hg.1]
   · rw [step_prepareRetry] at h; split at h <;> cases h; rename_i hg; have := enc_inj hy; subst this; omega
@@ -241,7 +249,7 @@ theorem step_inv (p : Params) (s s' : State) (e : Event) (hi : Inv p s)
   obtain ⟨P1, P2, P3⟩ := hp x rfl
   intro y hy
   rcases accepted_cases h with ⟨v, r, mv, mr, ms, rfl⟩ | ⟨sm, rfl⟩ |
-    ⟨dm, mm, rm, ho, gm, sa, rfl⟩ | ⟨om, dm, mm, rfl⟩ | ⟨om, dm, rfl⟩ |
+    ⟨dm, mm, rm, ho, gm, rrm, rs, sa, rfl⟩ | ⟨om, dm, mm, rfl⟩ | ⟨om, dm, rfl⟩ |
     ⟨rm, st, am, rfl⟩ | ⟨av, sc, hr, rfl⟩
   · rw [step_prepare] at h; split at h <;> cases h; have := enc_inj hy; subst this
     exact ⟨by simp, by simp, by decide⟩

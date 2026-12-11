@@ -86,10 +86,11 @@ theorem step_prepareRetry (p : Params) (x : Rp) (sm : Bool) :
       if (x.status = 1 ∨ x.status = 2) ∧ sm = true then some (enc x) else none := by
   by_cases h1 : x.status = 1 <;> by_cases h2 : x.status = 2 <;> rp_simp [h1, h2] <;> rp_close
 
-theorem step_confirm (p : Params) (x : Rp) (dm mm rm ho gm sa : Bool) :
-    step M p (enc x) ⟨"confirm", [boolV dm, boolV mm, boolV rm, boolV ho, boolV gm, boolV sa]⟩ =
+theorem step_confirm (p : Params) (x : Rp) (dm mm rm ho gm rrm rs sa : Bool) :
+    step M p (enc x)
+      ⟨"confirm", [boolV dm, boolV mm, boolV rm, boolV ho, boolV gm, boolV rrm, boolV rs, boolV sa]⟩ =
       if x.status = 1 ∧ dm = true ∧ mm = true ∧ rm = true ∧ ho = true ∧ gm = true ∧
-          (x.approved = false ∨ sa = true) then
+          rrm = true ∧ rs = true ∧ (x.approved = false ∨ sa = true) then
         some (enc { x with approved := true }) else none := by
   by_cases h1 : x.status = 1 <;> cases ha : x.approved <;> rp_simp [h1, ha] <;> rp_close
 
@@ -130,8 +131,8 @@ theorem bool_list {p : Params} {names : List String} {vs : List Val} {args : Lis
 theorem accepted_cases {p : Params} {s s' : State} {e : Event} (h : step M p s e = some s') :
     (∃ v r mv mr ms, e = ⟨"prepare", [boolV v, boolV r, boolV mv, boolV mr, boolV ms]⟩) ∨
       (∃ sm, e = ⟨"prepareRetry", [boolV sm]⟩) ∨
-      (∃ dm mm rm ho gm sa,
-        e = ⟨"confirm", [boolV dm, boolV mm, boolV rm, boolV ho, boolV gm, boolV sa]⟩) ∨
+      (∃ dm mm rm ho gm rrm rs sa,
+        e = ⟨"confirm", [boolV dm, boolV mm, boolV rm, boolV ho, boolV gm, boolV rrm, boolV rs, boolV sa]⟩) ∨
       (∃ om dm mm, e = ⟨"bindPrepared", [boolV om, boolV dm, boolV mm]⟩) ∨
       (∃ om dm, e = ⟨"replayPublished", [boolV om, boolV dm]⟩) ∨
       (∃ rm st am, e = ⟨"validateMember", [boolV rm, boolV st, boolV am]⟩) ∨
@@ -149,7 +150,8 @@ theorem accepted_cases {p : Params} {s s' : State} {e : Event} (h : step M p s e
     | [sm], _ => exact .inr (.inl ⟨sm, rfl⟩)
   · obtain ⟨bs, rfl, hl⟩ := bool_list (names := confirmFacts ++ ["sameApproval"]) hb
     match bs, hl with
-    | [dm, mm, rm, ho, gm, sa], _ => exact .inr (.inr (.inl ⟨dm, mm, rm, ho, gm, sa, rfl⟩))
+    | [dm, mm, rm, ho, gm, rrm, rs, sa], _ =>
+      exact .inr (.inr (.inl ⟨dm, mm, rm, ho, gm, rrm, rs, sa, rfl⟩))
   · obtain ⟨bs, rfl, hl⟩ := bool_list (names := bindPreparedFacts) hb
     match bs, hl with
     | [om, dm, mm], _ => exact .inr (.inr (.inr (.inl ⟨om, dm, mm, rfl⟩)))

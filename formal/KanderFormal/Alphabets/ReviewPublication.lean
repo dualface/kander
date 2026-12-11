@@ -7,10 +7,10 @@ Lives in its own file so that `Registry.lean` stays below the 1000-line limit.
 -/
 namespace KanderFormal.Registry
 
-/-- The review publication vector alphabet (30 events, depth 4):
+/-- The review publication vector alphabet (32 events, depth 4):
 every event with all facts holding and with each single fact failing, including
-`prepareRetry` mismatch, `confirm` replay vs conflicting approval, and `commit`
-refusal on unapproved/unvalidated/out-of-scope/empty-result states. -/
+`prepareRetry` mismatch, `confirm` replay vs conflicting approval and full-roster
+freshness failures, and `commit` refusal on unapproved/unvalidated/out-of-scope/empty-result states. -/
 def reviewPublicationEvents : List Event :=
   let t := boolV true
   let x := boolV false
@@ -24,14 +24,16 @@ def reviewPublicationEvents : List Event :=
     -- prepareRetry: sameMaterial
     ⟨"prepareRetry", [t]⟩,
     ⟨"prepareRetry", [x]⟩,
-    -- confirm: digestMatch, memberMatch, revMatch, holderOk, genMatch, sameApproval
-    ⟨"confirm", [t, t, t, t, t, t]⟩,
-    ⟨"confirm", [t, t, t, t, t, x]⟩,
-    ⟨"confirm", [x, t, t, t, t, t]⟩,
-    ⟨"confirm", [t, x, t, t, t, t]⟩,
-    ⟨"confirm", [t, t, x, t, t, t]⟩,
-    ⟨"confirm", [t, t, t, x, t, t]⟩,
-    ⟨"confirm", [t, t, t, t, x, t]⟩,
+    -- confirm: digestMatch, memberMatch, revMatch, holderOk, genMatch, rosterRevMatch, rosterStanding, sameApproval
+    ⟨"confirm", [t, t, t, t, t, t, t, t]⟩,
+    ⟨"confirm", [t, t, t, t, t, t, t, x]⟩,
+    ⟨"confirm", [x, t, t, t, t, t, t, t]⟩,
+    ⟨"confirm", [t, x, t, t, t, t, t, t]⟩,
+    ⟨"confirm", [t, t, x, t, t, t, t, t]⟩,
+    ⟨"confirm", [t, t, t, x, t, t, t, t]⟩,
+    ⟨"confirm", [t, t, t, t, x, t, t, t]⟩,
+    ⟨"confirm", [t, t, t, t, t, x, t, t]⟩,
+    ⟨"confirm", [t, t, t, t, t, t, x, t]⟩,
     -- bindPrepared: opMatch, digestMatch, membersMatch
     ⟨"bindPrepared", [t, t, t]⟩,
     ⟨"bindPrepared", [x, t, t]⟩,

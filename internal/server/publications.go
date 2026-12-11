@@ -69,34 +69,51 @@ func (p *project) publicationBinding(id, operation string, request any, tasks []
 }
 
 func (p *project) validatePublication(tx *board.Transaction, value api.Publication) error {
-	if !publicationIsPrepared(&value) {
-		stepPublication(projectPublication(&value, ""), reviewpublication.ValidateMember{RevMatch: true, Standing: true, ApprovalMatch: true})
-		return apiError(api.CodeRevisionConflict, "publication is no longer prepared")
-	}
 	if len(value.Members) == 0 {
+		if _, ok := p.stepPublication(projectPublication(&value, ""), reviewpublication.ValidateMember{RevMatch: true, Standing: true, ApprovalMatch: false}); !ok {
+			if !publicationIsPrepared(&value) {
+				return apiError(api.CodeRevisionConflict, "publication is no longer prepared")
+			}
+			return apiError(api.CodeEvidenceIncomplete, "publication has no members")
+		}
 		return apiError(api.CodeEvidenceIncomplete, "publication has no members")
 	}
 	for _, member := range value.Members {
 		st := projectPublication(&value, member.TaskID)
-		if _, err := tx.Expect(member.TaskID, "", member.Revision); err != nil {
-			stepPublication(st, reviewpublication.ValidateMember{RevMatch: false, Standing: true, ApprovalMatch: true})
-			return err
+		ev := reviewpublication.ValidateMember{RevMatch: true, Standing: true, ApprovalMatch: true}
+		var cause error
+		if !publicationIsPrepared(&value) {
+			cause = apiError(api.CodeRevisionConflict, "publication is no longer prepared")
+		} else {
+			snap, err := tx.Expect(member.TaskID, "", member.Revision)
+			if err != nil {
+				ev.RevMatch = false
+				cause = err
+			} else {
+				claim, found, err := p.readClaim(member.TaskID)
+				if err != nil {
+					return err
+				}
+				standing, err := p.standing(claim, found, member.Generation)
+				if err != nil {
+					return err
+				}
+				if !claimedState(snap.Entry.State) || !standing {
+					ev.Standing = false
+					cause = apiError(api.CodeLeaseInvalid, "publication member execution changed")
+				} else {
+					approval, approved := value.Approvals[member.TaskID]
+					ev.ApprovalMatch = approved && approval.Digest == value.Digest && approval.Revision == member.Revision && approval.Generation == member.Generation && approval.ClientID == claim.ClientID && approval.ExecutionID == claim.ExecutionID
+					if !ev.ApprovalMatch {
+						cause = apiError(api.CodeEvidenceIncomplete, "publication still needs the current holder's confirmation for "+member.TaskID)
+					}
+				}
+			}
 		}
-		claim, found, err := p.readClaim(member.TaskID)
-		if err != nil {
-			return err
-		}
-		standing, err := p.standing(claim, found, member.Generation)
-		if err != nil {
-			return err
-		}
-		if !standing {
-			stepPublication(st, reviewpublication.ValidateMember{RevMatch: true, Standing: false, ApprovalMatch: true})
-			return apiError(api.CodeLeaseInvalid, "publication member execution changed")
-		}
-		approval, approved := value.Approvals[member.TaskID]
-		approvalMatch := approved && approval.Digest == value.Digest && approval.Revision == member.Revision && approval.Generation == member.Generation && approval.ClientID == claim.ClientID && approval.ExecutionID == claim.ExecutionID
-		if _, ok := stepPublication(st, reviewpublication.ValidateMember{RevMatch: true, Standing: standing, ApprovalMatch: approvalMatch}); !ok {
+		if _, ok := p.stepPublication(st, ev); !ok {
+			if cause != nil {
+				return cause
+			}
 			return apiError(api.CodeEvidenceIncomplete, "publication still needs the current holder's confirmation for "+member.TaskID)
 		}
 	}
@@ -152,9 +169,6 @@ func (s *Server) publicationRoutes(mux *routeTable) {
 		}
 		st := projectPublication(&value, request.TaskID)
 		digestMatch := request.Digest == value.Digest
-		if _, ok := stepPublication(st, reviewpublication.Confirm{DigestMatch: digestMatch, MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: true, SameApproval: true}); !ok {
-			return outcome{err: apiError(api.CodeRevisionConflict, "publication material changed or was published")}
-		}
 		var member *api.PublicationMember
 		for i := range value.Members {
 			if value.Members[i].TaskID == request.TaskID {
@@ -163,38 +177,98 @@ func (s *Server) publicationRoutes(mux *routeTable) {
 			}
 		}
 		memberMatch := member != nil && member.Revision == request.Revision && member.Generation == request.Generation
-		if _, ok := stepPublication(st, reviewpublication.Confirm{DigestMatch: true, MemberMatch: memberMatch, RevMatch: true, HolderOk: true, GenMatch: true, SameApproval: true}); !ok {
+		if _, ok := p.stepPublication(st, reviewpublication.Confirm{
+			DigestMatch:    digestMatch,
+			MemberMatch:    memberMatch,
+			RevMatch:       true,
+			HolderOk:       true,
+			GenMatch:       true,
+			RosterRevMatch: true,
+			RosterStanding: true,
+			SameApproval:   true,
+		}); !ok {
+			if !publicationIsPrepared(&value) || !digestMatch {
+				return outcome{err: apiError(api.CodeRevisionConflict, "publication material changed or was published")}
+			}
 			return outcome{err: apiError(api.CodeEvidenceIncomplete, "confirmation does not match the prepared version")}
 		}
-		err = p.boardTransaction(board.LockScope{Tasks: []string{request.TaskID}, Groups: []string{serviceGroup}}, func(tx *board.Transaction) error {
-			if _, err := tx.Expect(request.TaskID, "", request.Revision); err != nil {
-				stepPublication(st, reviewpublication.Confirm{DigestMatch: true, MemberMatch: true, RevMatch: false, HolderOk: true, GenMatch: true, SameApproval: true})
-				return err
+		lockIDs, seenLock := make([]string, 0, len(value.Members)), map[string]bool{}
+		for _, m := range value.Members {
+			if m.TaskID != "" && !seenLock[m.TaskID] {
+				seenLock[m.TaskID] = true
+				lockIDs = append(lockIDs, m.TaskID)
 			}
-			claim, err := p.requireHolder(request.TaskID, holderOf(r))
-			if err != nil {
-				stepPublication(st, reviewpublication.Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: false, GenMatch: true, SameApproval: true})
-				return err
+		}
+		err = p.boardTransaction(board.LockScope{Tasks: lockIDs, Groups: []string{serviceGroup}}, func(tx *board.Transaction) error {
+			ev := reviewpublication.Confirm{
+				DigestMatch:    digestMatch,
+				MemberMatch:    memberMatch,
+				RevMatch:       true,
+				HolderOk:       true,
+				GenMatch:       true,
+				RosterRevMatch: true,
+				RosterStanding: true,
+				SameApproval:   true,
 			}
-			genMatch := claim.Generation == request.Generation
-			if !genMatch {
-				stepPublication(st, reviewpublication.Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: false, SameApproval: true})
-				return apiError(api.CodeLeaseInvalid, "confirmation execution changed")
+			var cause error
+			var claim claimRecord
+			if snap, err := tx.Expect(request.TaskID, "", request.Revision); err != nil {
+				ev.RevMatch = false
+				cause = err
+			} else if c, err := p.requireHolder(request.TaskID, holderOf(r)); err != nil {
+				ev.HolderOk = false
+				cause = err
+			} else {
+				claim = c
+				if claim.Generation != request.Generation {
+					ev.GenMatch = false
+					cause = apiError(api.CodeLeaseInvalid, "confirmation execution changed")
+				} else if !claimedState(snap.Entry.State) {
+					ev.RosterStanding = false
+					cause = apiError(api.CodeLeaseInvalid, "publication member execution changed")
+				}
 			}
-			old, exists := value.Approvals[request.TaskID]
-			sameApproval := exists && old.Revision == request.Revision && old.Generation == request.Generation && old.Digest == request.Digest && old.ClientID == claim.ClientID && old.ExecutionID == claim.ExecutionID
-			next, ok := stepPublication(st, reviewpublication.Confirm{
-				DigestMatch:  digestMatch,
-				MemberMatch:  memberMatch,
-				RevMatch:     true,
-				HolderOk:     true,
-				GenMatch:     genMatch,
-				SameApproval: sameApproval,
-			})
+			if cause == nil {
+				for _, m := range value.Members {
+					if m.TaskID == request.TaskID {
+						continue
+					}
+					mSnap, err := tx.Expect(m.TaskID, "", m.Revision)
+					if err != nil {
+						ev.RosterRevMatch = false
+						cause = err
+						break
+					}
+					mc, found, err := p.readClaim(m.TaskID)
+					if err != nil {
+						return err
+					}
+					standing, err := p.standing(mc, found, m.Generation)
+					if err != nil {
+						return err
+					}
+					if !claimedState(mSnap.Entry.State) || !standing {
+						ev.RosterStanding = false
+						cause = apiError(api.CodeLeaseInvalid, "publication member execution changed")
+						break
+					}
+				}
+			}
+			if cause == nil {
+				old, exists := value.Approvals[request.TaskID]
+				ev.SameApproval = exists && old.Revision == request.Revision && old.Generation == request.Generation && old.Digest == request.Digest && old.ClientID == claim.ClientID && old.ExecutionID == claim.ExecutionID
+				if st.Approved && !ev.SameApproval {
+					cause = apiError(api.CodeRevisionConflict, "publication member already confirmed with different approval")
+				}
+			}
+			next, ok := p.stepPublication(st, ev)
 			if !ok {
-				return apiError(api.CodeRevisionConflict, "publication member already confirmed with different approval")
+				if cause != nil {
+					return cause
+				}
+				return apiError(api.CodeRevisionConflict, "publication confirmation refused")
 			}
-			if st.Approved && sameApproval {
+			if st.Approved && ev.SameApproval {
 				return nil
 			}
 			if value.Approvals == nil {
@@ -287,31 +361,50 @@ func publicationRunReferences(value any, parent string, ids map[string]bool) {
 
 // preparePublication revalidates all member versions under the project lock.
 func (p *project) preparePublication(request api.PublicationPrepare, rosterOk bool, rosterErr error) outcome {
+	pre := reviewpublication.Prepare{
+		Valid:           true,
+		RosterOk:        rosterOk,
+		MembersValid:    true,
+		MembersRevMatch: true,
+		MembersStanding: true,
+	}
+	var preCause error
 	if !rosterOk {
-		p.decidePrepareNew(true, false, true, true, true)
-		return outcome{err: rosterErr}
+		preCause = rosterErr
 	}
-	valid := api.ValidIdentity(request.ID) && strings.HasPrefix(request.Operation, "review-") && len(request.Members) > 0 && len(request.Payload) > 0
-	if !valid {
-		p.decidePrepareNew(false, true, true, true, true)
-		return outcome{err: apiError(api.CodeInvalidRequest, "invalid publication identity or members")}
-	}
-	digest, err := payloadDigest(request.Payload)
-	if err != nil {
-		p.decidePrepareNew(false, true, true, true, true)
-		return outcome{err: apiError(api.CodeInvalidRequest, "invalid publication material")}
-	}
-	ids, seen := []string{}, map[string]bool{}
-	for _, member := range request.Members {
-		if !api.ValidIdentity(member.TaskID) || seen[member.TaskID] || member.Revision == 0 || member.Generation == 0 {
-			p.decidePrepareNew(true, true, false, true, true)
-			return outcome{err: apiError(api.CodeInvalidRequest, "invalid publication member version")}
+	var digest string
+	var ids []string
+	if pre.RosterOk {
+		if !api.ValidIdentity(request.ID) || !strings.HasPrefix(request.Operation, "review-") || len(request.Members) == 0 || len(request.Payload) == 0 {
+			pre.Valid = false
+			preCause = apiError(api.CodeInvalidRequest, "invalid publication identity or members")
+		} else {
+			var err error
+			digest, err = payloadDigest(request.Payload)
+			if err != nil {
+				pre.Valid = false
+				preCause = apiError(api.CodeInvalidRequest, "invalid publication material")
+			}
 		}
-		seen[member.TaskID] = true
-		ids = append(ids, member.TaskID)
+	}
+	if pre.RosterOk && pre.Valid {
+		ids = make([]string, 0, len(request.Members))
+		seen := make(map[string]bool, len(request.Members))
+		for _, member := range request.Members {
+			if !api.ValidIdentity(member.TaskID) || seen[member.TaskID] || member.Revision == 0 || member.Generation == 0 {
+				pre.MembersValid = false
+				preCause = apiError(api.CodeInvalidRequest, "invalid publication member version")
+				break
+			}
+			seen[member.TaskID] = true
+			ids = append(ids, member.TaskID)
+		}
+	}
+	if _, err := p.decidePrepareNew(pre, preCause); err != nil {
+		return outcome{err: err}
 	}
 	value := api.Publication{PublicationPrepare: request, Digest: digest, Approvals: map[string]api.PublicationApproval{}, CreatedAt: p.server.now()}
-	err = p.boardTransaction(board.LockScope{Tasks: ids, Groups: []string{serviceGroup}}, func(tx *board.Transaction) error {
+	err := p.boardTransaction(board.LockScope{Tasks: ids, Groups: []string{serviceGroup}}, func(tx *board.Transaction) error {
 		existing, err := p.readPublication(request.ID)
 		if err == nil {
 			oldDigest, oldErr := payloadDigest(existing.PublicationPrepare)
@@ -326,11 +419,20 @@ func (p *project) preparePublication(request api.PublicationPrepare, rosterOk bo
 		if !api.IsCode(err, api.CodeNotFound) {
 			return err
 		}
+		ev := reviewpublication.Prepare{
+			Valid:           true,
+			RosterOk:        true,
+			MembersValid:    true,
+			MembersRevMatch: true,
+			MembersStanding: true,
+		}
+		var cause error
 		for _, member := range request.Members {
 			snapshot, err := tx.Expect(member.TaskID, "", member.Revision)
 			if err != nil {
-				p.decidePrepareNew(true, true, true, false, true)
-				return err
+				ev.MembersRevMatch = false
+				cause = err
+				break
 			}
 			claim, found, err := p.readClaim(member.TaskID)
 			if err != nil {
@@ -341,13 +443,14 @@ func (p *project) preparePublication(request api.PublicationPrepare, rosterOk bo
 				return err
 			}
 			if !claimedState(snapshot.Entry.State) || !standing {
-				p.decidePrepareNew(true, true, true, true, false)
-				return apiError(api.CodeLeaseInvalid, "publication member is not the observed execution")
+				ev.MembersStanding = false
+				cause = apiError(api.CodeLeaseInvalid, "publication member is not the observed execution")
+				break
 			}
 		}
-		status, ok := p.decidePrepareNew(true, true, true, true, true)
-		if !ok {
-			return apiError(api.CodeInternal, "publication prepare refused")
+		status, err := p.decidePrepareNew(ev, cause)
+		if err != nil {
+			return err
 		}
 		value.Status = status
 		return stageJSON(tx, publicationName(request.ID), value)

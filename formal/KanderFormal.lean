@@ -26,4 +26,5 @@ import KanderFormal.Proofs.ResidualProgressWrap
 import KanderFormal.Proofs.ResidualProgressSuffix
 import KanderFormal.Proofs.ResidualProgressInvariant
 import KanderFormal.Proofs.ResidualProgressJoint
+import KanderFormal.Proofs.ReviewPublicationRoster
 import KanderFormal.Proofs.ReviewPublicationProgress

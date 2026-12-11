@@ -8,9 +8,9 @@ import (
 )
 
 // Joint review publication handshake decisions (prepare, repeated-ID replay and
-// conflict, per-member confirmation, prepared binding and published replay,
-// per-member validation, and atomic commit) are made by the generated kernel in
-// internal/statemachine/reviewpublication
+// conflict, per-member confirmation with full-roster freshness, prepared binding
+// and published replay, per-member validation, and atomic commit) are made by
+// the generated kernel in internal/statemachine/reviewpublication
 // (formal/KanderFormal/Machines/ReviewPublication.lean). This file projects a
 // persisted api.Publication into per-member kernel states and maps kernel
 // refusals while preserving HTTP status and api.Code* error priorities. See
@@ -46,8 +46,12 @@ func publicationStatusName(status reviewpublication.Status) string {
 	return publicationStatusNames[status]
 }
 
-func stepPublication(st reviewpublication.State, ev reviewpublication.Event) (reviewpublication.State, bool) {
-	return reviewpublication.Step(st, ev, reviewpublication.Params{})
+func (p *project) stepPublication(st reviewpublication.State, ev reviewpublication.Event) (reviewpublication.State, bool) {
+	next, ok := reviewpublication.Step(st, ev, reviewpublication.Params{})
+	if p != nil && p.server != nil && p.server.publicationObserver != nil {
+		p.server.publicationObserver(st, ev, next, ok)
+	}
+	return next, ok
 }
 
 func publicationIsPrepared(pub *api.Publication) bool {
@@ -64,7 +68,7 @@ func publicationExists(pub *api.Publication) bool {
 
 func (p *project) decidePrepareRetry(existing api.Publication, sameMaterial bool) error {
 	st := projectPublication(&existing, "")
-	if _, ok := stepPublication(st, reviewpublication.PrepareRetry{SameMaterial: sameMaterial}); ok {
+	if _, ok := p.stepPublication(st, reviewpublication.PrepareRetry{SameMaterial: sameMaterial}); ok {
 		return nil
 	}
 	if !publicationExists(&existing) {
@@ -73,49 +77,53 @@ func (p *project) decidePrepareRetry(existing api.Publication, sameMaterial bool
 	return apiError(api.CodeIdempotencyMismatch, "publication ID reused with different material")
 }
 
-func (p *project) decidePrepareNew(valid, rosterOk, membersValid, membersRevMatch, membersStanding bool) (string, bool) {
+// decidePrepareNew evaluates reviewpublication.Prepare on the initial state and
+// maps a kernel refusal back to cause, preserving HTTP status and api.Code*
+// priority without bypassing the kernel.
+func (p *project) decidePrepareNew(ev reviewpublication.Prepare, cause error) (string, error) {
 	st := projectPublication(nil, "")
-	next, ok := stepPublication(st, reviewpublication.Prepare{
-		Valid:           valid,
-		RosterOk:        rosterOk,
-		MembersValid:    membersValid,
-		MembersRevMatch: membersRevMatch,
-		MembersStanding: membersStanding,
-	})
+	next, ok := p.stepPublication(st, ev)
 	if !ok {
-		return "", false
+		if cause != nil {
+			return "", cause
+		}
+		return "", apiError(api.CodeInvalidRequest, "publication prepare refused")
 	}
-	return publicationStatusName(next.Status), true
+	return publicationStatusName(next.Status), nil
 }
 
 func (p *project) decidePublicationBinding(value api.Publication, opMatch, digestMatch bool, tasks []string) error {
 	st := projectPublication(&value, "")
 	if publicationIsPublished(&value) {
-		if _, ok := stepPublication(st, reviewpublication.ReplayPublished{OpMatch: opMatch, DigestMatch: digestMatch}); !ok {
+		if _, ok := p.stepPublication(st, reviewpublication.ReplayPublished{OpMatch: opMatch, DigestMatch: digestMatch}); !ok {
 			return apiError(api.CodeEvidenceIncomplete, "publication material differs from the confirmed operation")
 		}
 		return nil
 	}
-	if !opMatch || !digestMatch {
-		// Probe BindPrepared so operation and material digest mismatches take
-		// precedence over status and membership checks, matching the API contract.
-		stepPublication(st, reviewpublication.BindPrepared{OpMatch: opMatch, DigestMatch: digestMatch, MembersMatch: true})
-		return apiError(api.CodeEvidenceIncomplete, "publication material differs from the confirmed operation")
+	membersMatch := false
+	if len(value.Members) > 0 {
+		members := make([]string, len(value.Members))
+		for i, member := range value.Members {
+			members[i] = member.TaskID
+		}
+		ids := slices.Clone(tasks)
+		slices.Sort(ids)
+		slices.Sort(members)
+		membersMatch = slices.Equal(ids, members)
 	}
-	if !publicationIsPrepared(&value) {
-		stepPublication(st, reviewpublication.BindPrepared{OpMatch: true, DigestMatch: true, MembersMatch: true})
-		return apiError(api.CodeRevisionConflict, "publication is no longer prepared")
-	}
-	members := make([]string, len(value.Members))
-	for i, member := range value.Members {
-		members[i] = member.TaskID
-	}
-	ids := slices.Clone(tasks)
-	slices.Sort(ids)
-	slices.Sort(members)
-	membersMatch := len(value.Members) > 0 && slices.Equal(ids, members)
-	if _, ok := stepPublication(st, reviewpublication.BindPrepared{OpMatch: true, DigestMatch: true, MembersMatch: membersMatch}); !ok {
-		return apiError(api.CodeEvidenceIncomplete, "joint publication membership changed")
+	if _, ok := p.stepPublication(st, reviewpublication.BindPrepared{
+		OpMatch:      opMatch,
+		DigestMatch:  digestMatch,
+		MembersMatch: membersMatch,
+	}); !ok {
+		switch {
+		case !opMatch || !digestMatch:
+			return apiError(api.CodeEvidenceIncomplete, "publication material differs from the confirmed operation")
+		case !publicationIsPrepared(&value):
+			return apiError(api.CodeRevisionConflict, "publication is no longer prepared")
+		default:
+			return apiError(api.CodeEvidenceIncomplete, "joint publication membership changed")
+		}
 	}
 	return nil
 }
@@ -125,13 +133,19 @@ func (p *project) decidePublicationBinding(value api.Publication, opMatch, diges
 // unvalidated states, out-of-scope claimed writes, and empty results.
 func (p *project) commitPublication(pub *api.Publication, allValidated, scopeOk, hasResult bool) (string, error) {
 	if pub == nil || len(pub.Members) == 0 {
+		if _, ok := p.stepPublication(projectPublication(pub, ""), reviewpublication.Commit{AllValidated: false, ScopeOk: scopeOk, HasResult: hasResult}); !ok {
+			if pub != nil && !publicationIsPrepared(pub) {
+				return "", apiError(api.CodeRevisionConflict, "publication is no longer prepared")
+			}
+			return "", apiError(api.CodeEvidenceIncomplete, "publication has no members")
+		}
 		return "", apiError(api.CodeEvidenceIncomplete, "publication has no members")
 	}
 	var nextStatus reviewpublication.Status
 	ev := reviewpublication.Commit{AllValidated: allValidated, ScopeOk: scopeOk, HasResult: hasResult}
 	for _, member := range pub.Members {
 		st := projectPublication(pub, member.TaskID)
-		next, ok := stepPublication(st, ev)
+		next, ok := p.stepPublication(st, ev)
 		if !ok {
 			switch {
 			case !publicationIsPrepared(pub):
