@@ -5,7 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/i18n/langtest"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -189,5 +191,56 @@ func TestLaunchResultJSONIncludesTier(t *testing.T) {
 	// Ensure PinSourceConfig uses the tier for executors.
 	if got := board.PinSourceConfig("frontier"); got != "config:frontier" {
 		t.Fatalf("PinSourceConfig=%q", got)
+	}
+}
+
+type stubReceiptReader struct {
+	action remote.LocalAction
+	found  bool
+}
+
+func (s stubReceiptReader) PeekAction(kind string, _ any) (remote.LocalAction, bool, error) {
+	if kind == "task-launch" && s.found {
+		return s.action, true, nil
+	}
+	return remote.LocalAction{}, false, nil
+}
+
+func TestReportNativeReceiptReplaysTierAndSizeText(t *testing.T) {
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
+	config.ApplyLanguageArgument([]string{"--lang", "en"})
+
+	rawChild, err := json.Marshal(taskLaunchReceipt{
+		TaskID:   "20261208-frontier-task",
+		Size:     "large",
+		Tier:     "frontier",
+		Agent:    "codex",
+		Launcher: "herdr-core",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := stubReceiptReader{
+		found: true,
+		action: remote.LocalAction{
+			TaskID: "20261208-frontier-task",
+			Phase:  "complete",
+			Result: rawChild,
+		},
+	}
+	card := api.Task{TaskID: "20261208-frontier-task"}
+	saved := nativeResumeIntent{Input: remoteLaunchInput{Agent: "codex"}}
+
+	code, stdout, stderr := commandtest.Capture(func() int {
+		return reportNativeReceipt(reader, card, saved)
+	})
+	if code != 0 || stderr != "" {
+		t.Fatalf("code=%d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if !strings.Contains(stdout, "already confirmed") {
+		t.Fatalf("expected historical receipt notice, got %q", stdout)
+	}
+	if !strings.Contains(stdout, "tier=frontier") || !strings.Contains(stdout, "codex") {
+		t.Fatalf("expected tier and agent line in replayed text, got %q", stdout)
 	}
 }

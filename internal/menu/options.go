@@ -328,6 +328,7 @@ func (s *Session) SetExecutionAgent(scale, agent string) {
 	if s.Config != nil && s.Config.KanbanAgents != nil {
 		prev = s.Config.KanbanAgents[scale]
 	}
+	beforeTiers := s.snapshotExecutionTiers()
 	position := modelPosition{kind: "kanban", scale: scale}
 	switched := prev != agent
 	var picked modelPair
@@ -340,11 +341,15 @@ func (s *Session) SetExecutionAgent(scale, agent string) {
 	// hard tier only while it names a known agent and still equals the value being
 	// replaced. A value that differs, or a reference to an agent this version does
 	// not know, is not the user's edit and stays as written.
-	if scale == "hard" && (s.Config.KanbanAgent == "" || s.Config.KanbanAgent == prev && config.HasAgent(prev)) {
+	mirrorLegacy := scale == "hard" && (s.Config.KanbanAgent == "" || s.Config.KanbanAgent == prev && config.HasAgent(prev))
+	if mirrorLegacy {
 		s.Config.KanbanAgent = agent
 	}
 	if !s.EditingOverlay() {
 		s.noteOverride([]string{"kanban_agents", scale}, agent)
+		if mirrorLegacy {
+			s.noteOverride([]string{"kanban_agent"}, agent)
+		}
 		if !switched {
 			return
 		}
@@ -360,6 +365,10 @@ func (s *Session) SetExecutionAgent(scale, agent string) {
 	}
 	pin := func(candidate map[string]any) {
 		config.OverlaySet(candidate, agent, "kanban_agents", scale)
+		if mirrorLegacy {
+			config.OverlaySet(candidate, agent, "kanban_agent")
+		}
+		s.preserveSiblingExecutionTiers(candidate, scale, beforeTiers)
 	}
 	if !switched || !s.takeBackOverlay(position, prev, pin) {
 		leave := func(candidate map[string]any) {

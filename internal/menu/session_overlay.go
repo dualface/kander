@@ -239,7 +239,7 @@ func OptionsSectionOverlayRoots(section string) [][]string {
 	case "interface":
 		return [][]string{{"language"}, {"agent_language"}, {"tui"}}
 	case "execution":
-		return [][]string{{"kanban_agents"}, {"chat_agent"}, {"launcher"}, {"extended_launch_timeouts"}, {"models", "kanban"}, {"models", "chat"}}
+		return [][]string{{"kanban_agent"}, {"kanban_agents"}, {"chat_agent"}, {"launcher"}, {"extended_launch_timeouts"}, {"models", "kanban"}, {"models", "chat"}}
 	case "review":
 		return [][]string{{"reviewers"}, {"review_mode"}, {"models", "review_roles"}}
 	case "review_stages":
@@ -347,6 +347,11 @@ func (s *Session) RestoreInherit(path ...string) error {
 		// An agent this version does not know keeps its model overrides.
 		if agent != "" && config.HasAgent(agent) {
 			deleteKanbanScaleModelKeys(candidate, agent, path[1])
+			if path[1] == "hard" {
+				if legacy, ok := overlayStringAt(candidate, "kanban_agent"); ok && legacy == agent {
+					config.OverlayDelete(candidate, "kanban_agent")
+				}
+			}
 		}
 	} else if !(len(path) == 3 && (path[0] == "review_stages" || path[0] == "reviewers") || len(path) >= 3 && path[0] == "models" && path[1] == "review_roles") {
 		config.OverlayDelete(candidate, path...)
@@ -481,8 +486,107 @@ func (s *Session) writeModelOverride(field ModelField, value string) {
 		s.noteReviewModelOverride(field, value)
 		return
 	}
-	s.noteOverride([]string{"models", "kanban", field.Agent, field.field}, value)
-	s.pinKanbanAgentForField(field)
+	if !s.EditingOverlay() {
+		s.noteOverride([]string{"models", "kanban", field.Agent, field.field}, value)
+		return
+	}
+	beforeTiers := s.snapshotExecutionTiers()
+	scale := kanbanScaleForField(field.field)
+	mutate := func(candidate map[string]any) {
+		config.OverlaySet(candidate, value, "models", "kanban", field.Agent, field.field)
+		if scale != "" && !config.OverlayHas(candidate, "kanban_agents", scale) {
+			config.OverlaySet(candidate, field.Agent, "kanban_agents", scale)
+		}
+		s.preserveSiblingExecutionTiers(candidate, scale, beforeTiers)
+	}
+	if err := s.applyOverlayEdit(mutate); err != nil {
+		s.keepOverlayDraft(mutate)
+	}
+}
+
+type executionTierSnapshot struct {
+	agent  string
+	model  string
+	effort string
+}
+
+func (s *Session) snapshotExecutionTiers() map[string]executionTierSnapshot {
+	if s == nil || s.Config == nil {
+		return nil
+	}
+	snap := make(map[string]executionTierSnapshot, len(config.ExecutionTiers))
+	for _, tier := range config.ExecutionTiers {
+		agent := s.Config.KanbanAgents[tier]
+		model := ""
+		effort := ""
+		if agent != "" {
+			if entry := s.Config.Models.Kanban[agent]; entry != nil {
+				model = entry[tier+"_model"]
+				effort = entry[tier+"_effort"]
+			}
+		}
+		snap[tier] = executionTierSnapshot{agent: agent, model: model, effort: effort}
+	}
+	return snap
+}
+
+// preserveSiblingExecutionTiers pins any other execution tier whose effective
+// agent, model, or effort would change through adjacent-tier or kanban_agent
+// fallback after editing editedTier on a sparse Project overlay.
+func (s *Session) preserveSiblingExecutionTiers(candidate map[string]any, editedTier string, before map[string]executionTierSnapshot) {
+	if len(before) == 0 || editedTier == "" || s.scopeRaw == nil {
+		return
+	}
+	merge := func() (*config.Config, error) {
+		merged, err := config.MergeOverlayOnRaw(s.scopeRaw, candidate)
+		if err != nil {
+			return s.previewOverlayDraft(candidate)
+		}
+		return merged, nil
+	}
+	merged, err := merge()
+	if err != nil {
+		return
+	}
+	changed := false
+	for _, tier := range config.ExecutionTiers {
+		if tier == editedTier {
+			continue
+		}
+		prev := before[tier]
+		if prev.agent == "" {
+			continue
+		}
+		if merged.KanbanAgents[tier] != prev.agent {
+			config.OverlaySet(candidate, prev.agent, "kanban_agents", tier)
+			changed = true
+		}
+	}
+	if changed {
+		merged, err = merge()
+		if err != nil {
+			return
+		}
+	}
+	for _, tier := range config.ExecutionTiers {
+		if tier == editedTier {
+			continue
+		}
+		prev := before[tier]
+		if prev.agent == "" || !config.HasAgent(prev.agent) {
+			continue
+		}
+		entry := merged.Models.Kanban[prev.agent]
+		if entry == nil {
+			continue
+		}
+		if _, hasModel := entry[tier+"_model"]; hasModel && entry[tier+"_model"] != prev.model {
+			config.OverlaySet(candidate, prev.model, "models", "kanban", prev.agent, tier+"_model")
+		}
+		if _, hasEffort := entry[tier+"_effort"]; hasEffort && entry[tier+"_effort"] != prev.effort {
+			config.OverlaySet(candidate, prev.effort, "models", "kanban", prev.agent, tier+"_effort")
+		}
+	}
 }
 
 func isReviewRoleName(name string) bool {
@@ -492,32 +596,6 @@ func isReviewRoleName(name string) bool {
 		}
 	}
 	return false
-}
-
-// pinKanbanAgentForField writes kanban_agents.<scale> when a Project-tab model
-// edit lands and that Agent is still inherited.
-func (s *Session) pinKanbanAgentForField(field ModelField) {
-	if s == nil || !s.EditingOverlay() || s.overlayRaw == nil {
-		return
-	}
-	scale := kanbanScaleForField(field.field)
-	if scale == "" || config.OverlayHas(s.overlayRaw, "kanban_agents", scale) {
-		return
-	}
-	config.OverlaySet(s.overlayRaw, field.Agent, "kanban_agents", scale)
-	s.OverlayDirty = true
-	if err := s.ensureScopeRaw(); err != nil {
-		return
-	}
-	if merged, err := config.MergeOverlayOnRaw(s.scopeRaw, s.overlayRaw); err == nil {
-		s.setConfig(merged)
-		s.overlayDraft = false
-		return
-	}
-	if draft, err := s.previewOverlayDraft(s.overlayRaw); err == nil {
-		s.setConfig(draft)
-		s.overlayDraft = true
-	}
 }
 
 func (s *Session) pinChatAgent() {

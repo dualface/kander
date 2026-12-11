@@ -271,3 +271,98 @@ func TestFormatKanbanModelSummaryListsFourTiers(t *testing.T) {
 		t.Fatalf("effortless agent summary must omit effort: %q", cursorSummary)
 	}
 }
+
+func TestRepairPreservesSparseExecutionExplicitnessForProjectOverlay(t *testing.T) {
+	setupHome(t)
+	path := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv(EnvConfig, path)
+	original := []byte(`{
+  "schema_version": 1,
+  "welcome_complete": true,
+  "kanban_agent": "claude",
+  "kanban_agents": {
+    "small": "codex"
+  },
+  "launcher": "foreground",
+  "reviewers": {
+    "large": {"PMQA": "codex", "Security": "codex"},
+    "small": {"PMQA": "codex", "Security": "codex"}
+  },
+  "models": {
+    "kanban": {
+      "codex": {
+        "small_model": "codex-small"
+      }
+    }
+  }
+}
+`)
+	if err := os.WriteFile(path, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	overlay := map[string]any{
+		"kanban_agents": map[string]any{"hard": "codex"},
+		"models": map[string]any{
+			"kanban": map[string]any{
+				"codex": map[string]any{"hard_model": "codex-hard"},
+			},
+		},
+	}
+	beforeRaw, err := decodeJSON(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeMerged, err := MergeOverlayOnRaw(beforeRaw.(map[string]any), overlay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if beforeMerged.KanbanAgents["frontier"] != "codex" {
+		t.Fatalf("before repair: frontier=%q want codex", beforeMerged.KanbanAgents["frontier"])
+	}
+	if beforeMerged.Models.Kanban["codex"]["frontier_model"] != "codex-hard" {
+		t.Fatalf("before repair: frontier_model=%q want codex-hard", beforeMerged.Models.Kanban["codex"]["frontier_model"])
+	}
+
+	_, res, err := Repair(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Changed || res.BackupPath == "" {
+		t.Fatalf("expected repair with backup, got %+v", res)
+	}
+	afterBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterRaw, err := decodeJSON(afterBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterDoc := afterRaw.(map[string]any)
+	savedAgents := afterDoc["kanban_agents"].(map[string]any)
+	if _, exists := savedAgents["frontier"]; exists {
+		t.Fatalf("repair materialized unprovided kanban_agents.frontier: %v", savedAgents)
+	}
+	if _, exists := savedAgents["hard"]; exists {
+		t.Fatalf("repair materialized unprovided kanban_agents.hard: %v", savedAgents)
+	}
+	if savedAgents["routine"] != "codex" || savedAgents["standard"] != "codex" {
+		t.Fatalf("expected folded routine/standard, got %v", savedAgents)
+	}
+
+	afterMerged, err := MergeOverlayOnRaw(afterDoc, overlay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterMerged.KanbanAgents["frontier"] != "codex" {
+		t.Fatalf("after repair: frontier=%q want codex", afterMerged.KanbanAgents["frontier"])
+	}
+	if afterMerged.Models.Kanban["codex"]["frontier_model"] != "codex-hard" {
+		t.Fatalf("after repair: frontier_model=%q want codex-hard", afterMerged.Models.Kanban["codex"]["frontier_model"])
+	}
+
+	_, second, err := Repair(nil)
+	if err != nil || second.Changed {
+		t.Fatalf("second repair must be a no-op: %+v, %v", second, err)
+	}
+}

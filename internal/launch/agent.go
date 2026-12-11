@@ -273,16 +273,19 @@ func trimNL(s string) string {
 }
 
 func reportLaunch(verb string, entry board.Entry, tier, agentName string, plan LaunchPlan, outcome LaunchOutcome) error {
-	if outcome.Replayed {
-		fmt.Println(t("remote.launch_already_confirmed", entry.TaskID))
-		return nil
-	}
 	scale := entry.Kind
 	if id, ok := map[string]string{"large": "launch.large_task", "small": "launch.small_task"}[entry.Kind]; ok {
 		scale = t(id)
 	}
-	if tier == "" {
+	if tier == "" && entry.Kind != "" {
 		tier = config.LegacyExecutionTierForSize(entry.Kind)
+	}
+	if outcome.Replayed {
+		fmt.Println(t("remote.launch_already_confirmed", entry.TaskID))
+		if entry.Kind != "" || tier != "" || agentName != "" {
+			fmt.Println(t("launch.scale_agent", verb, entry.TaskID, scale, tier, agentName))
+		}
+		return nil
 	}
 	head := t(
 		"launch.scale_agent", verb, entry.TaskID, scale, tier, agentName,
