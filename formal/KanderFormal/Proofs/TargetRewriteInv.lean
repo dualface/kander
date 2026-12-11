@@ -20,7 +20,7 @@ theorem step_target_monotone {tcb : ExternalTCB Commit} {b : Bounds} {st : Bool}
   cases h with
   | externalAdvance _ _ hAnc _ => exact hAnc
   | externalAdvanceLandsPush _ _ _ hAnc _ _ => exact hAnc
-  | casPushSuccess mode hMode _ hNotCt _ hCas _ =>
+  | casPushSuccess mode hMode _ hNotCt _ hCas =>
     obtain ⟨hValid, _⟩ := hInv.attemptSound mode hMode.1
     rw [hCas]
     cases mode with
@@ -152,15 +152,23 @@ theorem jointStep_preserves_inv {tcb : ExternalTCB Commit} {b : Bounds} {st : Bo
       refine ⟨by intro h1; dsimp only at h1; omega, fun _ m hm _ => ?_⟩
       dsimp only at hm; rw [hSrvM] at hm; cases hm
       exact ⟨fun _ => .inr rfl, fun _ => hLands⟩
+  | prePushProceedApprove =>
+    exact ⟨hInv.icInv, hInv.psInv, hInv.csInv, hInv.rsInv, hInv.siInv, hInv.foreignPreserved,
+      hInv.attemptSound, hInv.srvModeSound, hInv.integratedVerified, hInv.finishedNeedsReceipt,
+      hInv.cleanedNoRefs, hInv.stagedOnlyWhenOpen, hInv.receiptKeyLe, hInv.pendingRetireLt,
+      hInv.openNotValid, hInv.preparedMode, hInv.preparedCoherent, hInv.preparedSlotsIdle,
+      hInv.activeCoherent, hInv.slotCoherent, hInv.pushContainmentProvenance,
+      hInv.releaseSlotCoherent, hInv.releasedReceiptCoherent,
+      hInv.stagedSound, hInv.pinnedSound, hInv.carriedSound⟩
   | prePushDirectConfirmObserve mode hMode hPhase hNotCt hExtReady hCont _ =>
     have hSlotOld := hInv.slotCoherent ⟨hPhase.1, .inr hPhase.2.1, hPhase.2.2.2.2.2.1⟩
     have hCsNot1 : w1.confirmSlot.status ≠ 1 := by
       intro h1
       have hStg := ((hSlotOld.2.2 mode hMode.2).1 h1).2
-      rw [hExtReady.2.2, hExtReady.2.1] at hStg
+      rw [hExtReady.2.2.2, hExtReady.2.2.1] at hStg
       exact staged_not_unready mode hNotCt hStg
     have hActOld := (hSlotOld.2.2 mode hMode.2).2 hCsNot1
-    rw [hExtReady.2.2, hExtReady.1, hExtReady.2.1] at hActOld
+    rw [hExtReady.2.2.2, hExtReady.2.1, hExtReady.2.2.1] at hActOld
     obtain ⟨hPredT, hTrEO⟩ := active_ext_unobserved_trace mode hNotCt hActOld
     refine ⟨hInv.icInv, hInv.psInv, hInv.csInv, hInv.rsInv, hInv.siInv, hInv.foreignPreserved,
       hInv.attemptSound, hInv.srvModeSound,
@@ -179,20 +187,20 @@ theorem jointStep_preserves_inv {tcb : ExternalTCB Commit} {b : Bounds} {st : Bo
       cases mode with
       | contained _ | replayed _ => cases hNotCt
       | fastForward _ | autoMerge _ _ =>
-        exact .inr (.inr (.inl ⟨hExtReady.2.2, hExtReady.1, rfl, hPredT, by simp [hTrEO]⟩))
+        exact .inr (.inr (.inl ⟨hExtReady.2.2.2, hExtReady.2.1, rfl, hPredT, by simp [hTrEO]⟩))
     · intro _
       refine ⟨by intro h1; dsimp only at h1; have := hPhase.2.2.2.2.2.2.1; omega, fun _ m hm _ => ?_⟩
       dsimp only at hm; rw [hMode.2] at hm; cases hm
-      exact ⟨fun _ => .inr hExtReady.1, fun _ => hCont⟩
+      exact ⟨fun _ => .inr hExtReady.2.1, fun _ => hCont⟩
   | casPushRejectedContained mode hMode hPhase hNotCt hExtReady _ hCont _ =>
     have hSlotOld := hInv.slotCoherent ⟨hPhase.1, .inr hPhase.2.1, hPhase.2.2.2.2.2.1⟩
     have hCsNot1 : w1.confirmSlot.status ≠ 1 := by
       intro h1
       have hStg := ((hSlotOld.2.2 mode hMode.2).1 h1).2
-      rw [hExtReady.2.2, hExtReady.2.1] at hStg
+      rw [hExtReady.2.2.2, hExtReady.2.2.1] at hStg
       exact staged_not_unready mode hNotCt hStg
     have hActOld := (hSlotOld.2.2 mode hMode.2).2 hCsNot1
-    rw [hExtReady.2.2, hExtReady.1, hExtReady.2.1] at hActOld
+    rw [hExtReady.2.2.2, hExtReady.2.1, hExtReady.2.2.1] at hActOld
     obtain ⟨hPredT, hTrEO⟩ := active_ext_unobserved_trace mode hNotCt hActOld
     refine ⟨hInv.icInv, hInv.psInv, hInv.csInv, hInv.rsInv, hInv.siInv, hInv.foreignPreserved,
       hInv.attemptSound, hInv.srvModeSound,
@@ -211,7 +219,7 @@ theorem jointStep_preserves_inv {tcb : ExternalTCB Commit} {b : Bounds} {st : Bo
       cases mode with
       | contained _ | replayed _ => cases hNotCt
       | fastForward _ | autoMerge _ _ =>
-        exact .inr (.inr (.inr (.inl ⟨rfl, hExtReady.1, hExtReady.2.1, hPredT, by simp [hTrEO]⟩)))
+        exact .inr (.inr (.inr (.inl ⟨rfl, hExtReady.2.1, hExtReady.2.2.1, hPredT, by simp [hTrEO]⟩)))
     · intro _
       refine ⟨by intro h1; dsimp only at h1; have := hPhase.2.2.2.2.2.2.1; omega, fun _ m hm _ => ?_⟩
       dsimp only at hm; rw [hMode.2] at hm; cases hm
@@ -515,15 +523,15 @@ theorem jointStep_preserves_inv {tcb : ExternalTCB Commit} {b : Bounds} {st : Bo
       · intro hact; obtain ⟨_, hCs, hTr⟩ := hInv.slotCoherent hact
         exact ⟨fun _ => by dsimp only; decide, hCs, hTr⟩
     · cases hAct
-  | casPushSuccess mode hMode hPhase hNotCt hFresh hCas _ =>
+  | casPushSuccess mode hMode hPhase hNotCt hFresh hCas =>
     have hSlotOld := hInv.slotCoherent ⟨hPhase.1, .inr hPhase.2.1, hPhase.2.2.2.2.2.1⟩
     have hCsNot1 : w1.confirmSlot.status ≠ 1 := by
       intro h1
       have hStg := ((hSlotOld.2.2 mode hMode.2).1 h1).2
-      rw [hFresh.1, hFresh.2.2] at hStg
+      rw [hFresh.2.1, hFresh.2.2.2] at hStg
       exact staged_not_unready mode hNotCt hStg
     have hActOld := (hSlotOld.2.2 mode hMode.2).2 hCsNot1
-    rw [hFresh.1, hFresh.2.1] at hActOld
+    rw [hFresh.2.1, hFresh.2.2.1] at hActOld
     obtain ⟨hDirF, hPredF, hTrObs⟩ := active_fresh_trace mode hNotCt hActOld
     refine ⟨hInv.icInv, hInv.psInv, hInv.csInv, hInv.rsInv, hInv.siInv, ?_, ?_, ?_, ?_,
       hInv.finishedNeedsReceipt, hInv.cleanedNoRefs, hInv.stagedOnlyWhenOpen, hInv.receiptKeyLe,
@@ -543,7 +551,7 @@ theorem jointStep_preserves_inv {tcb : ExternalTCB Commit} {b : Bounds} {st : Bo
       cases mode with
       | contained _ | replayed _ => cases hNotCt
       | fastForward _ | autoMerge _ _ =>
-        exact .inr (.inr (.inr (.inr (.inl ⟨rfl, hFresh.2.1, hDirF, hPredF, by simp [hTrObs]⟩))))
+        exact .inr (.inr (.inr (.inr (.inl ⟨rfl, hFresh.2.2.1, hDirF, hPredF, by simp [hTrObs]⟩))))
     · intro _
       refine ⟨by intro h1; dsimp only at h1; have := hPhase.2.2.2.2.2.2.1; omega, fun _ m hm _ => ?_⟩
       dsimp only at hm; rw [hMode.2] at hm; cases hm

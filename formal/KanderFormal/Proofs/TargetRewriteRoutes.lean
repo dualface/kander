@@ -55,7 +55,7 @@ theorem server_claim_cut_continues_same_generation {Commit : Type}
   let wr : World Commit := { w with
     client := cr,
     knownClaim := decide (w.client.op = 0 ∧ (w.client.att = 2 ∨ w.client.att = 3)),
-    credOk := false && w.credOk, pendingRetireReason := 0 }
+    credOk := false && w.credOk, pendingRetireReason := 0, prePushApproved := false }
   have hRestart : JointStep tcb b true w wr :=
     JointStep.restartInvocation false (by rw [step_newInvocation])
   have hInvR := jointStep_preserves_inv hInv hRestart
@@ -87,7 +87,7 @@ theorem server_claim_cut_continues_same_generation {Commit : Type}
         (fun ham => .inl (hPinKept ham))
     have hCallsPos : 0 < b.maxCalls := by have := b.hCalls; omega
     obtain ⟨wEnd, hpCont, h3, h2, hGenEnd, hAttEnd, _⟩ := continue_same_generation tcb b m0 hInvPer
-      (by simp [wPer, cP, cr, hOp0]) hSt1 hGenEq hAu1 hCtEq hAttM hSrvM hMCt hPhPair hGuard0
+      (by simp [wPer, cP, cr, hOp0]) hSt1 hGenEq hAu1 hCtEq hAttM hSrvM hMCt hPhPair rfl hGuard0
       (by simp [wPer, wr, hRevRoom]) (by simp [wPer, wr, hPsId0]; omega) (by simp [wPer, wr, hCsId0]; omega)
     have hpFull : StableRecoveryPath tcb b w wEnd := .cons hRestart (.cons hSPersist hpCont)
     have hInvEnd := (jointPath_preserves_inv hInv hpFull.toJointPath).1
@@ -138,7 +138,7 @@ theorem claimed_cut_without_credential_rotates_identity_and_adopts {Commit : Typ
   let wr : World Commit := { w with
     client := cr,
     knownClaim := decide (w.client.op = 0 ∧ (w.client.att = 2 ∨ w.client.att = 3)),
-    credOk := false && w.credOk, pendingRetireReason := 0 }
+    credOk := false && w.credOk, pendingRetireReason := 0, prePushApproved := false }
   have hRestart : JointStep tcb b true w wr :=
     JointStep.restartInvocation false (by rw [step_newInvocation])
   have hInvR := jointStep_preserves_inv hInv hRestart
@@ -153,7 +153,7 @@ theorem claimed_cut_without_credential_rotates_identity_and_adopts {Commit : Typ
   let wRet2 : World Commit := { wRet with
     client := cRet2,
     knownClaim := decide (wRet.client.op = 0 ∧ (wRet.client.att = 2 ∨ wRet.client.att = 3)),
-    credOk := false && wRet.credOk, pendingRetireReason := 0 }
+    credOk := false && wRet.credOk, pendingRetireReason := 0, prePushApproved := false }
   have hRestart2 : JointStep tcb b true wRet wRet2 :=
     JointStep.restartInvocation false (by rw [step_newInvocation])
   have hInvRet2 := jointStep_preserves_inv hInvRet hRestart2
@@ -220,7 +220,7 @@ theorem scope_invalid_cut_rotates_and_adopts {Commit : Type}
   let wr : World Commit := { w with
     client := cr,
     knownClaim := decide (w.client.op = 0 ∧ (w.client.att = 2 ∨ w.client.att = 3)),
-    credOk := true && w.credOk, pendingRetireReason := 0 }
+    credOk := true && w.credOk, pendingRetireReason := 0, prePushApproved := false }
   have hRestart : JointStep tcb b true w wr :=
     JointStep.restartInvocation true (by rw [step_newInvocation])
   have hInvR := jointStep_preserves_inv hInv hRestart
@@ -235,7 +235,7 @@ theorem scope_invalid_cut_rotates_and_adopts {Commit : Type}
   let wRet2 : World Commit := { wRet with
     client := cRet2,
     knownClaim := decide (wRet.client.op = 0 ∧ (wRet.client.att = 2 ∨ wRet.client.att = 3)),
-    credOk := false && wRet.credOk, pendingRetireReason := 0 }
+    credOk := false && wRet.credOk, pendingRetireReason := 0, prePushApproved := false }
   have hRestart2 : JointStep tcb b true wRet wRet2 :=
     JointStep.restartInvocation false (by rw [step_newInvocation])
   have hInvRet2 := jointStep_preserves_inv hInvRet hRestart2
@@ -303,7 +303,7 @@ theorem release_committed_response_lost_replays_then_retires_and_adopts {Commit 
   let wr : World Commit := { w with
     client := cr,
     knownClaim := decide (w.client.op = 0 ∧ (w.client.att = 2 ∨ w.client.att = 3)),
-    credOk := false && w.credOk, pendingRetireReason := 0 }
+    credOk := false && w.credOk, pendingRetireReason := 0, prePushApproved := false }
   have hRestart : JointStep tcb b true w wr :=
     JointStep.restartInvocation false (by rw [step_newInvocation])
   have hInvR := jointStep_preserves_inv hInv hRestart
@@ -329,7 +329,7 @@ theorem release_committed_response_lost_replays_then_retires_and_adopts {Commit 
     client := cret, carriedRef := some (w.targetHead, m), pinnedRef := none,
     knownClaim := false, credOk := false, scopeOk := true, pendingRetireReason := 0,
     pushingSlot := ⟨0, 0, 0, 0⟩, confirmSlot := ⟨0, 0, 0, 0⟩, releaseSlot := ⟨0, 0, 0, 0⟩,
-    clientCasExecuted := false, externalPushLanded := false, directConfirmObserved := false,
+    prePushApproved := false, clientCasExecuted := false, externalPushLanded := false, directConfirmObserved := false,
     predecessorSettled := true, attemptTrace := [] }
   have hRet : JointStep tcb b true wRep wRet := by
     have hCarryEq : (if cret.mergeRef = 2 then wRep.pinnedRef else none) = some (w.targetHead, m) := by
@@ -346,7 +346,7 @@ theorem release_committed_response_lost_replays_then_retires_and_adopts {Commit 
   let wRet2 : World Commit := { wRet with
     client := cRet2,
     knownClaim := decide (wRet.client.op = 0 ∧ (wRet.client.att = 2 ∨ wRet.client.att = 3)),
-    credOk := false && wRet.credOk, pendingRetireReason := 0 }
+    credOk := false && wRet.credOk, pendingRetireReason := 0, prePushApproved := false }
   have hRestart2 : JointStep tcb b true wRet wRet2 :=
     JointStep.restartInvocation false (by rw [step_newInvocation])
   have hInvRet2 := jointStep_preserves_inv hInvRet hRestart2

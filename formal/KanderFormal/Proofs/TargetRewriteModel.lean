@@ -63,19 +63,39 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
           predecessorSettled := true
           attemptTrace := w.attemptTrace ++ [.applyOld] }
 
+  /-- Pre-push check (`integrate.go:464-480`) observes the target still at
+  `mode.expectedTarget` (`contains = false, targetAtExpected = true`), executes
+  generated `PrePushCheck → ProceedPush` (`pushAction = 1`), and records
+  `prePushApproved := true` on this attempt before invoking Git `UpdateRef`
+  (`PMQA-003`). -/
+  | prePushProceedApprove {w : World Commit} (mode : ContainmentMode Commit)
+      (hMode : w.attemptMode = some mode ∧ w.srvMode = some mode)
+      (hPhase : w.client.op = 0 ∧ w.client.att = 3 ∧ w.client.rel = false ∧
+        w.credOk = true ∧ w.scopeOk = true ∧
+        w.srv.st = 1 ∧ w.srv.ph = 2 ∧ w.srv.gen = w.attemptGen)
+      (hNotCt : mode.isContained = false)
+      (hReady : w.prePushApproved = false ∧ w.clientCasExecuted = false ∧
+        w.externalPushLanded = false ∧ w.directConfirmObserved = false)
+      (hAtExp : w.targetHead = mode.expectedTarget)
+      (hPre : step IG igP (IntegrationClientGuards.enc emptyIg)
+        ⟨"prePushCheck", [boolV false, boolV true]⟩ =
+        some (IntegrationClientGuards.enc { emptyIg with pushAction := 1 })) :
+      JointStep tcb b true w { w with prePushApproved := true }
+
   /-- Pre-push containment re-observation (`integrate.go:464-476`): external
-  fast-forward landed BEFORE `PrePushCheck`, so `PrePushCheck{Contains: true,
-  HeadAtExpected: false}` chooses `ConfirmDirectly` (`pushAction = 0`) and
-  NEVER invokes `UpdateRef`. Emits `.reobserveDirect` and sets
-  `directConfirmObserved := true` (`clientCasExecuted` remains `false`). -/
+  fast-forward landed BEFORE `PrePushCheck` (`prePushApproved = false`), so
+  `PrePushCheck{Contains: true, HeadAtExpected: false}` chooses
+  `ConfirmDirectly` (`pushAction = 0`) and NEVER invokes `UpdateRef`. Emits
+  `.reobserveDirect` and sets `directConfirmObserved := true`
+  (`clientCasExecuted` remains `false`). -/
   | prePushDirectConfirmObserve {w : World Commit} (mode : ContainmentMode Commit)
       (hMode : w.attemptMode = some mode ∧ w.srvMode = some mode)
       (hPhase : w.client.op = 0 ∧ w.client.att = 3 ∧ w.client.rel = false ∧
         w.credOk = true ∧ w.scopeOk = true ∧
         w.srv.st = 1 ∧ w.srv.ph = 2 ∧ w.srv.gen = w.attemptGen)
       (hNotCt : mode.isContained = false)
-      (hExtReady : w.externalPushLanded = true ∧ w.directConfirmObserved = false ∧
-        w.clientCasExecuted = false)
+      (hExtReady : w.prePushApproved = false ∧ w.externalPushLanded = true ∧
+        w.directConfirmObserved = false ∧ w.clientCasExecuted = false)
       (hContained : tcb.Anc (mode.pushCommit w.reviewed) w.targetHead)
       (hPre : step IG igP (IntegrationClientGuards.enc emptyIg)
         ⟨"prePushCheck", [boolV true, boolV false]⟩ =
@@ -86,19 +106,20 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
           attemptTrace := w.attemptTrace ++ [.reobserveDirect] }
 
   /-- Racing client CAS rejected after external fast-forward (`integrate.go:490-502`):
-  external fast-forward landed AFTER `PrePushCheck{ProceedPush}` and BEFORE Git
-  applied `UpdateRef`, so Git rejects the stale expected-OID CAS as a no-op and
-  post-push re-observation via `PostPushCheck{VerifyOk: true, Contains: true,
-  HeadAtExpected: false}` returns `ConfirmedOnRemote` (`postPush = 0`). Emits
-  `.applyNew` and sets `clientCasExecuted := true` (leaving `targetHead` intact). -/
+  THIS attempt ALREADY passed `prePushProceedApprove` (`prePushApproved = true`),
+  then external fast-forward landed BEFORE Git applied `UpdateRef`, so Git
+  rejects the stale expected-OID CAS as a no-op and post-push re-observation via
+  `PostPushCheck{VerifyOk: true, Contains: true, HeadAtExpected: false}` returns
+  `ConfirmedOnRemote` (`postPush = 0`). Emits `.applyNew` and sets
+  `clientCasExecuted := true` (leaving `targetHead` intact). -/
   | casPushRejectedContained {w : World Commit} (mode : ContainmentMode Commit)
       (hMode : w.attemptMode = some mode ∧ w.srvMode = some mode)
       (hPhase : w.client.op = 0 ∧ w.client.att = 3 ∧ w.client.rel = false ∧
         w.credOk = true ∧ w.scopeOk = true ∧
         w.srv.st = 1 ∧ w.srv.ph = 2 ∧ w.srv.gen = w.attemptGen)
       (hNotCt : mode.isContained = false)
-      (hExtReady : w.externalPushLanded = true ∧ w.directConfirmObserved = false ∧
-        w.clientCasExecuted = false)
+      (hExtReady : w.prePushApproved = true ∧ w.externalPushLanded = true ∧
+        w.directConfirmObserved = false ∧ w.clientCasExecuted = false)
       (hMoved : w.targetHead ≠ mode.expectedTarget)
       (hContained : tcb.Anc (mode.pushCommit w.reviewed) w.targetHead)
       (hPost : step IG igP (IntegrationClientGuards.enc emptyIg)
@@ -199,6 +220,7 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
           credOk := false
           scopeOk := true
           pendingRetireReason := 0
+          prePushApproved := false
           clientCasExecuted := false
           externalPushLanded := false
           directConfirmObserved := false
@@ -270,6 +292,7 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
           pushingSlot := ⟨0, 0, 0, 0⟩
           confirmSlot := ⟨0, 0, 0, 0⟩
           releaseSlot := ⟨0, 0, 0, 0⟩
+          prePushApproved := false
           clientCasExecuted := false
           externalPushLanded := false
           directConfirmObserved := false
@@ -300,6 +323,7 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
           pushingSlot := ⟨0, 0, 0, 0⟩
           confirmSlot := ⟨0, 0, 0, 0⟩
           releaseSlot := ⟨0, 0, 0, 0⟩
+          prePushApproved := false
           clientCasExecuted := false
           externalPushLanded := false
           directConfirmObserved := false
@@ -342,20 +366,17 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
       JointStep tcb b false w { w with pushingSlot := ps' }
 
   /-- Client executes Git compare-and-swap `UpdateRef` (`integrate.go:490`)
-  after `PrePushCheck` returns `ProceedPush` (`pushAction = 1`). Emits
-  `.applyNew` ONLY on this transition and sets `clientCasExecuted := true`. -/
+  after `prePushProceedApprove` (`w.prePushApproved = true`). Emits `.applyNew`
+  and sets `clientCasExecuted := true`. -/
   | casPushSuccess {w : World Commit} (mode : ContainmentMode Commit)
       (hMode : w.attemptMode = some mode ∧ w.srvMode = some mode)
       (hPhase : w.client.op = 0 ∧ w.client.att = 3 ∧ w.client.rel = false ∧
         w.credOk = true ∧ w.scopeOk = true ∧
         w.srv.st = 1 ∧ w.srv.ph = 2 ∧ w.srv.gen = w.attemptGen)
       (hNotCt : mode.isContained = false)
-      (hFreshPush : w.clientCasExecuted = false ∧ w.externalPushLanded = false ∧
-        w.directConfirmObserved = false)
-      (hCas : w.targetHead = mode.expectedTarget)
-      (hPre : step IG igP (IntegrationClientGuards.enc emptyIg)
-        ⟨"prePushCheck", [boolV false, boolV true]⟩ =
-        some (IntegrationClientGuards.enc { emptyIg with pushAction := 1 })) :
+      (hFreshPush : w.prePushApproved = true ∧ w.clientCasExecuted = false ∧
+        w.externalPushLanded = false ∧ w.directConfirmObserved = false)
+      (hCas : w.targetHead = mode.expectedTarget) :
       JointStep tcb b true w
         { w with
           targetHead := mode.pushCommit w.reviewed
@@ -365,6 +386,7 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
   | casPushRejectedByMove {w : World Commit} (mode : ContainmentMode Commit)
       (hMode : w.attemptMode = some mode)
       (hPhase : w.client.op = 0 ∧ w.client.att = 3)
+      (hApproved : w.prePushApproved = true)
       (hMoved : w.targetHead ≠ mode.expectedTarget)
       (hPost : step IG igP (IntegrationClientGuards.enc emptyIg)
         ⟨"postPushCheck", [boolV true, boolV false, boolV false]⟩ =
@@ -580,6 +602,7 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
           pushingSlot := ⟨0, 0, 0, 0⟩
           confirmSlot := ⟨0, 0, 0, 0⟩
           releaseSlot := ⟨0, 0, 0, 0⟩
+          prePushApproved := false
           clientCasExecuted := false
           externalPushLanded := false
           directConfirmObserved := false
@@ -603,7 +626,8 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
   /-- Starts a new invocation (`integrate.go:283`): captures
   `knownClaim := attempt.Claimed` (`op = 0 ∧ att ∈ {2, 3}`), preserves `credOk`
   ONLY if `sameProcess = true` (a new OS process crash/restart clears
-  `credOk := false`), and clears transient in-memory `pendingRetireReason`. -/
+  `credOk := false`), and clears transient in-memory `pendingRetireReason` and
+  `prePushApproved`. -/
   | restartInvocation {w : World Commit} {c' : Ic} (sameProcess : Bool)
       (hCli : step IC (icParams b) (IntegrationClient.enc w.client) ⟨"newInvocation", []⟩ =
         some (IntegrationClient.enc c')) :
@@ -612,7 +636,8 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
           client := c'
           knownClaim := decide (w.client.op = 0 ∧ (w.client.att = 2 ∨ w.client.att = 3))
           credOk := sameProcess && w.credOk
-          pendingRetireReason := 0 }
+          pendingRetireReason := 0
+          prePushApproved := false }
 
   | dropPinnedRefExternally {w : World Commit}
       (hActive : w.client.op = 0 ∧ (w.client.att = 2 ∨ w.client.att = 3)) :

@@ -380,10 +380,10 @@ pre-journal staged auto-merge ref ownership (`stagedPrepRef`), committed private
 auto-merge refs (`pinnedRef`/`carriedRef`), per-attempt claim and release
 idempotency receipts (`attemptKey`, `srvClaimReceipt`, `srvReleaseReceipt`),
 production retirement guard inputs (`knownClaim`, `credOk`, `scopeOk`,
-`pendingRetireReason`), exact push provenance (`clientCasExecuted`,
-`externalPushLanded`, `directConfirmObserved`, `predecessorSettled`,
-`attemptTrace`), the three client kernels, and the server `ServerIntegration`
-record. -/
+`pendingRetireReason`), exact push provenance (`prePushApproved`,
+`clientCasExecuted`, `externalPushLanded`, `directConfirmObserved`,
+`predecessorSettled`, `attemptTrace`), the three client kernels, and the server
+`ServerIntegration` record. -/
 structure World (Commit : Type) where
   reviewed : Commit
   targetHead : Commit
@@ -410,6 +410,7 @@ structure World (Commit : Type) where
   pendingRetireReason : Nat
   confirmedTarget : Option Commit
   confirmedMode : Option (ContainmentMode Commit)
+  prePushApproved : Bool
   clientCasExecuted : Bool
   externalPushLanded : Bool
   directConfirmObserved : Bool
@@ -442,6 +443,7 @@ def initialWorld (reviewed initialTarget : Commit) (rewriteBudget : Nat) : World
   pendingRetireReason := 0
   confirmedTarget := none
   confirmedMode := none
+  prePushApproved := false
   clientCasExecuted := false
   externalPushLanded := false
   directConfirmObserved := false

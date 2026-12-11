@@ -87,7 +87,7 @@ theorem witness_multi_rewrite_automerge_confirm_reobserve :
     pushingSlot := ⟨0, 0, 0, 0⟩, confirmSlot := ⟨0, 0, 0, 0⟩, releaseSlot := ⟨0, 0, 0, 0⟩,
     stagedPrepRef := none, pinnedRef := some (3, 11), carriedRef := none,
     knownClaim := false, credOk := false, scopeOk := true, pendingRetireReason := 0,
-    clientCasExecuted := false, externalPushLanded := false, directConfirmObserved := false,
+    prePushApproved := false, clientCasExecuted := false, externalPushLanded := false, directConfirmObserved := false,
     predecessorSettled := false, attemptTrace := initAttemptTrace (.autoMerge 3 11) }
   have s4 : JointStep natTCB witnessBounds true w3s w4 :=
     @JointStep.commitPreparedAttempt _ natTCB witnessBounds w3s c4 (.autoMerge 3 11) false rfl
@@ -122,11 +122,16 @@ theorem witness_multi_rewrite_automerge_confirm_reobserve :
       (by rw [ServerIntegration.step_pushing]; simp [w6, w5c, w5, w5a, srv5, srv7, witnessBounds, ServerIntegration.Owner, ServerIntegration.Actor])
       (by rw [step_sendSucceeded]; simp [w6])
       (by rw [step_enterPushing]; simp [w6, w5c, w5, c5, c4, c7, c2, w3, w2, w1, w0, initialWorld])
-  let w8 : World Nat := { w7 with
-    targetHead := 11, clientCasExecuted := true, attemptTrace := w7.attemptTrace ++ [.applyNew] }
-  have s8 : JointStep natTCB witnessBounds true w7 w8 :=
+  let w7a : World Nat := { w7 with prePushApproved := true }
+  have s7a : JointStep natTCB witnessBounds true w7 w7a :=
+    JointStep.prePushProceedApprove (.autoMerge 3 11) ⟨rfl, rfl⟩
+      ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl ⟨rfl, rfl, rfl, rfl⟩ rfl
+      (prePushCheck_spec igP emptyIg false true)
+  let w8 : World Nat := { w7a with
+    targetHead := 11, clientCasExecuted := true, attemptTrace := w7a.attemptTrace ++ [.applyNew] }
+  have s8 : JointStep natTCB witnessBounds true w7a w8 :=
     JointStep.casPushSuccess (.autoMerge 3 11) ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-      rfl ⟨rfl, rfl, rfl⟩ rfl (prePushCheck_spec igP emptyIg false true)
+      rfl ⟨rfl, rfl, rfl, rfl⟩ rfl
   let w9 : World Nat := { w8 with targetHead := 12, foreignCommits := [12, 3, 2, 1], rewritesLeft := 0 }
   have s9 : JointStep natTCB witnessBounds false w8 w9 :=
     JointStep.externalAdvance 12 (by decide) (show 11 ≤ 12 by decide) (by intro _ h; simp [w8] at h)
@@ -135,7 +140,7 @@ theorem witness_multi_rewrite_automerge_confirm_reobserve :
     JointStep.observeConfirmMove (.autoMerge 3 11) rfl
       ⟨show 3 ≤ 11 by decide, show 10 ≤ 11 by decide, show 11 ≤ 12 by decide⟩
       (confirmObserve_spec igP emptyIg true true false false)
-      (by rw [step_observeConfirmMove]; simp [w9, w8, w7, w6, w5c, w5, w5a, w4, witnessBounds])
+      (by rw [step_observeConfirmMove]; simp [w9, w8, w7a, w7, w6, w5c, w5, w5a, w4, witnessBounds])
   let w11 : World Nat := { w10 with confirmSlot := ⟨1, 1, 0, 1⟩ }
   have s11 : JointStep natTCB witnessBounds true w10 w11 :=
     JointStep.stageConfirm (.autoMerge 3 11) rfl ⟨rfl, rfl, rfl, .inr rfl, rfl, rfl⟩
@@ -152,9 +157,9 @@ theorem witness_multi_rewrite_automerge_confirm_reobserve :
   have s12 : JointStep natTCB witnessBounds true w11 w12 :=
     JointStep.sendConfirmOk (.autoMerge 3 11) rfl
       ⟨show 3 ≤ 11 by decide, show 10 ≤ 11 by decide, show 11 ≤ 12 by decide⟩
-      (by rw [ServerIntegration.step_confirm]; simp [w11, w10, w9, w8, w7, w6, w5c, w5, srv7, srv5, srv12, witnessBounds, ServerIntegration.Owner, ServerIntegration.Actor])
+      (by rw [ServerIntegration.step_confirm]; simp [w11, w10, w9, w8, w7a, w7, w6, w5c, w5, srv7, srv5, srv12, witnessBounds, ServerIntegration.Owner, ServerIntegration.Actor])
       (by rw [step_sendSucceeded]; simp [w11])
-      (by rw [step_confirmOk]; simp [w11, w10, w9, w8, w7, c7, c5, c4, c12, c2, w3, w2, w1, w0, initialWorld])
+      (by rw [step_confirmOk]; simp [w11, w10, w9, w8, w7a, w7, c7, c5, c4, c12, c2, w3, w2, w1, w0, initialWorld])
   let c13 : Ic := { c12 with op := 2, rel := false, mergeRef := 0 }
   let w13 : World Nat := { w12 with
     client := c13, stagedPrepRef := none, pinnedRef := none, carriedRef := none,
@@ -163,7 +168,7 @@ theorem witness_multi_rewrite_automerge_confirm_reobserve :
     JointStep.cleanupDone (by rw [step_cleanupDone]; simp [w12, c12, c13])
   have hPath : JointPath natTCB witnessBounds w0 w13 :=
     .cons s1 (.cons s2 (.cons s3 (.cons s3s (.cons s4 (.cons s5a (.cons s5b (.cons s5c
-      (.cons s6 (.cons s7 (.cons s8 (.cons s9 (.cons s10 (.cons s11 (.cons s12 (.single s13)))))))))))))))
+      (.cons s6 (.cons s7 (.cons s7a (.cons s8 (.cons s9 (.cons s10 (.cons s11 (.cons s12 (.single s13))))))))))))))))
   have ⟨_, hAll⟩ := never_overwrites_foreign_commits natTCB witnessBounds 10 1 3 hPath
   exact ⟨w13, hPath, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
     by simp [w13, w12, w11, w10, w9], by simp [w13, w12, w11, w10, w9],
@@ -208,7 +213,7 @@ private theorem autoMerge_claimed_prefix :
     pushingSlot := ⟨0, 0, 0, 0⟩, confirmSlot := ⟨0, 0, 0, 0⟩, releaseSlot := ⟨0, 0, 0, 0⟩,
     stagedPrepRef := none, pinnedRef := some (1, 11), carriedRef := none,
     knownClaim := false, credOk := false, scopeOk := true, pendingRetireReason := 0,
-    clientCasExecuted := false, externalPushLanded := false, directConfirmObserved := false,
+    prePushApproved := false, clientCasExecuted := false, externalPushLanded := false, directConfirmObserved := false,
     predecessorSettled := false, attemptTrace := initAttemptTrace (.autoMerge 1 11) }
   have s1 : JointStep natTCB witnessBounds true w0s w1 :=
     @JointStep.commitPreparedAttempt _ natTCB witnessBounds w0s c1 (.autoMerge 1 11) false rfl
@@ -257,7 +262,7 @@ theorem witness_crash_restart_adopt_automerge :
     pushingSlot := ⟨0, 0, 0, 0⟩, confirmSlot := ⟨0, 0, 0, 0⟩, releaseSlot := ⟨0, 0, 0, 0⟩,
     stagedPrepRef := none, pinnedRef := some (1, 11), carriedRef := none,
     knownClaim := false, credOk := false, scopeOk := true, pendingRetireReason := 0,
-    clientCasExecuted := false, externalPushLanded := false, directConfirmObserved := false,
+    prePushApproved := false, clientCasExecuted := false, externalPushLanded := false, directConfirmObserved := false,
     predecessorSettled := false, attemptTrace := initAttemptTrace (.autoMerge 1 11) }
   have s1 : JointStep natTCB witnessBounds true w0s w1 :=
     @JointStep.commitPreparedAttempt _ natTCB witnessBounds w0s c1 (.autoMerge 1 11) false rfl
@@ -269,7 +274,7 @@ theorem witness_crash_restart_adopt_automerge :
     client := c2, carriedRef := some (1, 11), pinnedRef := none,
     knownClaim := false, credOk := false, scopeOk := true, pendingRetireReason := 0,
     pushingSlot := ⟨0, 0, 0, 0⟩, confirmSlot := ⟨0, 0, 0, 0⟩, releaseSlot := ⟨0, 0, 0, 0⟩,
-    clientCasExecuted := false, externalPushLanded := false, directConfirmObserved := false,
+    prePushApproved := false, clientCasExecuted := false, externalPushLanded := false, directConfirmObserved := false,
     predecessorSettled := true, attemptTrace := [] }
   have s2 : JointStep natTCB witnessBounds false w1 w2 :=
     JointStep.claimFail
@@ -280,7 +285,7 @@ theorem witness_crash_restart_adopt_automerge :
   let w3 : World Nat := { w2 with
     client := c3,
     knownClaim := decide (w2.client.op = 0 ∧ (w2.client.att = 2 ∨ w2.client.att = 3)),
-    credOk := false && w2.credOk, pendingRetireReason := 0 }
+    credOk := false && w2.credOk, pendingRetireReason := 0, prePushApproved := false }
   have s3 : JointStep natTCB witnessBounds true w2 w3 :=
     JointStep.restartInvocation false (by rw [step_newInvocation])
   let w3s : World Nat := { w3 with stagedPrepRef := some (1, 11) }
@@ -298,7 +303,7 @@ theorem witness_crash_restart_adopt_automerge :
     pushingSlot := ⟨0, 0, 0, 0⟩, confirmSlot := ⟨0, 0, 0, 0⟩, releaseSlot := ⟨0, 0, 0, 0⟩,
     stagedPrepRef := none, pinnedRef := some (1, 11), carriedRef := none,
     knownClaim := false, credOk := false, scopeOk := true, pendingRetireReason := 0,
-    clientCasExecuted := false, externalPushLanded := false, directConfirmObserved := false,
+    prePushApproved := false, clientCasExecuted := false, externalPushLanded := false, directConfirmObserved := false,
     predecessorSettled := false, attemptTrace := initAttemptTrace (.autoMerge 1 11) }
   have s4 : JointStep natTCB witnessBounds true w3s wMid :=
     @JointStep.commitPreparedAttempt _ natTCB witnessBounds w3s c4 (.autoMerge 1 11) true rfl
@@ -423,7 +428,7 @@ theorem witness_release_committed_response_lost_replays_and_adopts :
     pushingSlot := ⟨0, 0, 0, 0⟩, confirmSlot := ⟨0, 0, 0, 0⟩, releaseSlot := ⟨0, 0, 0, 0⟩,
     stagedPrepRef := none, pinnedRef := some (1, 11), carriedRef := none,
     knownClaim := false, credOk := false, scopeOk := true, pendingRetireReason := 0,
-    clientCasExecuted := false, externalPushLanded := false, directConfirmObserved := false,
+    prePushApproved := false, clientCasExecuted := false, externalPushLanded := false, directConfirmObserved := false,
     predecessorSettled := false, attemptTrace := initAttemptTrace (.autoMerge 1 11) }
   have s1 : JointStep natTCB witnessBounds true w0s w1 :=
     @JointStep.commitPreparedAttempt _ natTCB witnessBounds w0s c1 (.autoMerge 1 11) false rfl
@@ -447,7 +452,7 @@ theorem witness_release_committed_response_lost_replays_and_adopts :
   let wR : World Nat := { w2b with
     client := cR,
     knownClaim := decide (w2b.client.op = 0 ∧ (w2b.client.att = 2 ∨ w2b.client.att = 3)),
-    credOk := false && w2b.credOk, pendingRetireReason := 0 }
+    credOk := false && w2b.credOk, pendingRetireReason := 0, prePushApproved := false }
   have sR : JointStep natTCB witnessBounds true w2b wR :=
     JointStep.restartInvocation false (by rw [step_newInvocation])
   let cRel : Ic := { cR with rel := true }
@@ -527,7 +532,7 @@ theorem witness_normalized_replay_no_push :
     pushingSlot := ⟨0, 0, 0, 0⟩, confirmSlot := ⟨0, 0, 0, 0⟩, releaseSlot := ⟨0, 0, 0, 0⟩,
     stagedPrepRef := none, pinnedRef := none, carriedRef := none,
     knownClaim := false, credOk := false, scopeOk := true, pendingRetireReason := 0,
-    clientCasExecuted := false, externalPushLanded := false, directConfirmObserved := false,
+    prePushApproved := false, clientCasExecuted := false, externalPushLanded := false, directConfirmObserved := false,
     predecessorSettled := true, attemptTrace := initAttemptTrace (.replayed 2) }
   have s2 : JointStep replayNatTCB witnessBounds true w1 w2 :=
     @JointStep.commitPreparedAttempt _ replayNatTCB witnessBounds w1 c2 (.replayed 2) false rfl rfl rfl
@@ -579,20 +584,22 @@ theorem witness_normalized_replay_no_push :
 
 /-! ## Witnesses 9–11 (`PMQA-003`: Direct Confirm Without CAS, Rejected CAS + PostPushCheck, Winning CAS + Settle) -/
 
-/-- Shared prefix reaching `externalAdvanceLandsPush` during `pushing` (`srv.ph = 2`)
-for a non-contained `.fastForward 1` attempt (`reviewed = 10`, `targetHead = 10`). -/
-private theorem pushing_external_ff_prefix :
-    ∃ w5 : World Nat,
-      JointPath natTCB witnessBounds (initialWorld 10 1 1) w5 ∧
-      w5.client = ⟨0, 3, false, 1, 0, false, false, 0, false, false⟩ ∧
-      w5.srv = ⟨1, 1, 2, true, 2, 3, false, 1, true⟩ ∧
-      w5.attemptGen = 1 ∧ w5.attemptRev = 2 ∧
-      w5.attemptMode = some (.fastForward 1) ∧ w5.srvMode = some (.fastForward 1) ∧
-      w5.targetHead = 10 ∧ w5.credOk = true ∧ w5.scopeOk = true ∧
-      w5.confirmSlot = ⟨0, 0, 0, 0⟩ ∧
-      w5.externalPushLanded = true ∧ w5.directConfirmObserved = false ∧
-      w5.clientCasExecuted = false ∧ w5.predecessorSettled = true ∧
-      w5.attemptTrace = [.observe, .applyOld] := by
+/-- Shared prefix reaching `sendPushingOk` (`srv.ph = 2`, `prePushApproved = false`,
+`targetHead = 1`, `externalPushLanded = false`, `attemptTrace = [.observe]`)
+for a non-contained `.fastForward 1` attempt (`reviewed = 10`). Witnesses 9 and
+10 diverge BEFORE vs AFTER `prePushProceedApprove` (`PrePushCheck → ProceedPush`)! -/
+private theorem pushing_ready_prefix :
+    ∃ w4 : World Nat,
+      JointPath natTCB witnessBounds (initialWorld 10 1 1) w4 ∧
+      w4.client = ⟨0, 3, false, 1, 0, false, false, 0, false, false⟩ ∧
+      w4.srv = ⟨1, 1, 2, true, 2, 3, false, 1, true⟩ ∧
+      w4.attemptGen = 1 ∧ w4.attemptRev = 2 ∧
+      w4.attemptMode = some (.fastForward 1) ∧ w4.srvMode = some (.fastForward 1) ∧
+      w4.targetHead = 1 ∧ w4.rewritesLeft = 1 ∧ w4.credOk = true ∧ w4.scopeOk = true ∧
+      w4.confirmSlot = ⟨0, 0, 0, 0⟩ ∧
+      w4.prePushApproved = false ∧ w4.externalPushLanded = false ∧
+      w4.directConfirmObserved = false ∧ w4.clientCasExecuted = false ∧
+      w4.attemptTrace = [.observe] := by
   let w0 := initialWorld 10 1 1
   let c1 : Ic := { w0.client with
     att := 1, rel := false, attempts := 1, contained := false,
@@ -602,8 +609,9 @@ private theorem pushing_external_ff_prefix :
     pushingSlot := ⟨0, 0, 0, 0⟩, confirmSlot := ⟨0, 0, 0, 0⟩, releaseSlot := ⟨0, 0, 0, 0⟩,
     stagedPrepRef := none, pinnedRef := none, carriedRef := none,
     knownClaim := false, credOk := false, scopeOk := true, pendingRetireReason := 0,
-    clientCasExecuted := false, externalPushLanded := false, directConfirmObserved := false,
-    predecessorSettled := false, attemptTrace := initAttemptTrace (.fastForward 1) }
+    prePushApproved := false, clientCasExecuted := false, externalPushLanded := false,
+    directConfirmObserved := false, predecessorSettled := false,
+    attemptTrace := initAttemptTrace (.fastForward 1) }
   have s1 : JointStep natTCB witnessBounds true w0 w1 :=
     @JointStep.commitPreparedAttempt _ natTCB witnessBounds w0 c1 (.fastForward 1) false rfl
       ⟨show 1 ≤ 10 by decide, show ¬(10 ≤ 1) by decide⟩ rfl ⟨by decide, rfl⟩
@@ -636,18 +644,13 @@ private theorem pushing_external_ff_prefix :
       (by rw [ServerIntegration.step_pushing]; simp [w3, w2c, w2, w2a, srv2, srv4, witnessBounds, ServerIntegration.Owner, ServerIntegration.Actor])
       (by rw [step_sendSucceeded]; simp [w3])
       (by rw [step_enterPushing]; simp [w3, w2c, w2, c2, c1, c4, w0, initialWorld])
-  let w5 : World Nat := { w4 with
-    targetHead := 10, foreignCommits := [10, 1], rewritesLeft := 0,
-    externalPushLanded := true, predecessorSettled := true,
-    attemptTrace := w4.attemptTrace ++ [.applyOld] }
-  have s5 : JointStep natTCB witnessBounds false w4 w5 :=
-    JointStep.externalAdvanceLandsPush (.fastForward 1) 10 (by decide) (show 1 ≤ 10 by decide)
-      ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ (show 10 ≤ 10 by decide)
-  exact ⟨w5, .cons s1 (.cons s2a (.cons s2b (.cons s2c (.cons s3 (.cons s4 (.single s5)))))),
-    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  exact ⟨w4, .cons s1 (.cons s2a (.cons s2b (.cons s2c (.cons s3 (.single s4))))),
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- `PMQA-003` Branch 3a: external fast-forward before `PrePushCheck` →
-`prePushDirectConfirmObserve` (`PrePushCheck → ConfirmDirectly`, ZERO `UpdateRef`) →
+/-- `PMQA-003` Branch 3a: external fast-forward injected BEFORE `PrePushCheck`
+(`prePushApproved = false`) → `prePushDirectConfirmObserve`
+(`PrePushCheck → ConfirmDirectly`, ZERO `UpdateRef`, and rejected CAS is
+impossible per `neg_control_rejected_cas_without_pre_push_approval_refused`) →
 `confirm` → retains `InFlightPush.confirmedMode = some false` directly on
 `[.observe, .applyOld, .reobserveDirect, .confirm]`! -/
 theorem witness_pushing_external_ff_direct_confirm_no_cas :
@@ -655,39 +658,49 @@ theorem witness_pushing_external_ff_direct_confirm_no_cas :
       JointPath natTCB witnessBounds (initialWorld 10 1 1) wEnd ∧
       wEnd.srv.ph = 3 ∧ wEnd.client.op = 2 ∧
       wEnd.confirmedMode = some (.fastForward 1) ∧
-      wEnd.clientCasExecuted = false ∧ wEnd.externalPushLanded = true ∧
-      wEnd.directConfirmObserved = true ∧ wEnd.predecessorSettled = true ∧
+      wEnd.prePushApproved = false ∧ wEnd.clientCasExecuted = false ∧
+      wEnd.externalPushLanded = true ∧ wEnd.directConfirmObserved = true ∧
+      wEnd.predecessorSettled = true ∧
       wEnd.attemptTrace = [.observe, .applyOld, .reobserveDirect, .confirm] ∧
       InFlightPush.confirmedMode (InFlightPush.replay wEnd.attemptTrace) = some false := by
-  obtain ⟨w5, hp5, hCli, hSrv, hGen, _, hAttM, hSrvM, hTgt, hCred, hSc, hCs0,
-    hExt, hDir, hCas, hPred, hTr⟩ := pushing_external_ff_prefix
-  have hRev : w5.reviewed = 10 := jointPath_preserves_reviewed hp5
+  obtain ⟨w4, hp4, hCli, hSrv, hGen, _, hAttM, hSrvM, hTgt, hRew, hCred, hSc, hCs0,
+    hPreF, hExtF, hDirF, hCasF, hTr⟩ := pushing_ready_prefix
+  have hRev : w4.reviewed = 10 := jointPath_preserves_reviewed hp4
+  let w5 : World Nat := { w4 with
+    targetHead := 10, foreignCommits := 10 :: w4.foreignCommits, rewritesLeft := w4.rewritesLeft - 1,
+    externalPushLanded := true, predecessorSettled := true,
+    attemptTrace := w4.attemptTrace ++ [.applyOld] }
+  have s5 : JointStep natTCB witnessBounds false w4 w5 :=
+    JointStep.externalAdvanceLandsPush (.fastForward 1) 10 (by omega)
+      (by dsimp [natTCB]; omega)
+      ⟨by rw [hCli], by rw [hCli], by rw [hSrv], by rw [hSrv], hSrvM, rfl, hCasF, hExtF⟩
+      (by dsimp [ContainmentMode.pushCommit, natTCB]; rw [hRev]; exact Nat.le_refl _)
   let w5o : World Nat := { w5 with
     directConfirmObserved := true, attemptTrace := w5.attemptTrace ++ [.reobserveDirect] }
   have s5o : JointStep natTCB witnessBounds true w5 w5o :=
     JointStep.prePushDirectConfirmObserve (.fastForward 1) ⟨hAttM, hSrvM⟩
       ⟨by rw [hCli], by rw [hCli], by rw [hCli], hCred, hSc, by rw [hSrv], by rw [hSrv], by rw [hSrv, hGen]⟩
-      rfl ⟨hExt, hDir, hCas⟩ (by dsimp [ContainmentMode.pushCommit]; rw [hRev, hTgt]; exact Nat.le_refl _)
+      rfl ⟨hPreF, rfl, hDirF, hCasF⟩ (by dsimp [ContainmentMode.pushCommit, natTCB, w5]; rw [hRev]; exact Nat.le_refl _)
       (prePushCheck_spec igP emptyIg true false)
   let w6 : World Nat := { w5o with confirmSlot := ⟨1, 1, 0, 1⟩ }
   have s6 : JointStep natTCB witnessBounds true w5o w6 :=
     JointStep.stageConfirm (.fastForward 1) hSrvM
       ⟨by rw [hCli], by rw [hCli], hCred, .inr (by rw [hCli]), by rw [hSrv], by rw [hSrv, hGen]⟩
-      (by dsimp [ValidConfirmedContainment, w5o]; rw [hRev, hTgt]; exact Nat.le_refl _)
+      (by dsimp [ValidConfirmedContainment, natTCB, w5o, w5]; rw [hRev]; exact Nat.le_refl _)
       (.inr (.inl rfl)) (confirmObserve_spec igP emptyIg true true true false)
-      (by rw [step_stageCall]; simp [w5o, hCs0, witnessBounds])
-  let srv7 : It := { w5.srv with st := 3, ph := 3, live := false, rev := 3, ob := true }
-  let c7 : Ic := { w5.client with op := 1 }
+      (by rw [step_stageCall]; simp [w5o, w5, hCs0, witnessBounds])
+  let srv7 : It := { w4.srv with st := 3, ph := 3, live := false, rev := 3, ob := true }
+  let c7 : Ic := { w4.client with op := 1 }
   let w7 : World Nat := { w6 with
     client := c7, confirmSlot := ⟨2, 1, 0, 1⟩, srv := srv7, attemptRev := 3,
     confirmedTarget := some w6.targetHead, confirmedMode := some (.fastForward 1),
     attemptTrace := confirmAttemptTrace (.fastForward 1) w6.attemptTrace }
   have s7 : JointStep natTCB witnessBounds true w6 w7 :=
     JointStep.sendConfirmOk (.fastForward 1) hSrvM
-      (by dsimp [ValidConfirmedContainment, w6, w5o]; rw [hRev, hTgt]; exact Nat.le_refl _)
-      (by rw [ServerIntegration.step_confirm]; simp [w6, w5o, hSrv, hGen, srv7, witnessBounds, ServerIntegration.Owner, ServerIntegration.Actor])
+      (by dsimp [ValidConfirmedContainment, natTCB, w6, w5o, w5]; rw [hRev]; exact Nat.le_refl _)
+      (by rw [ServerIntegration.step_confirm]; simp [w6, w5o, w5, hSrv, hGen, srv7, witnessBounds, ServerIntegration.Owner, ServerIntegration.Actor])
       (by rw [step_sendSucceeded]; simp [w6])
-      (by rw [step_confirmOk]; simp [w6, w5o, hCli, c7])
+      (by rw [step_confirmOk]; simp [w6, w5o, w5, hCli, c7])
   let c8 : Ic := { c7 with op := 2, rel := false, mergeRef := 0 }
   let w8 : World Nat := { w7 with
     client := c8, stagedPrepRef := none, pinnedRef := none, carriedRef := none,
@@ -695,16 +708,18 @@ theorem witness_pushing_external_ff_direct_confirm_no_cas :
   have s8 : JointStep natTCB witnessBounds true w7 w8 :=
     JointStep.cleanupDone (by rw [step_cleanupDone]; simp [w7, c7, c8])
   have hFull : JointPath natTCB witnessBounds (initialWorld 10 1 1) w8 :=
-    hp5.append (.cons s5o (.cons s6 (.cons s7 (.single s8))))
+    hp4.append (.cons s5 (.cons s5o (.cons s6 (.cons s7 (.single s8)))))
   have hTr8 : w8.attemptTrace = [.observe, .applyOld, .reobserveDirect, .confirm] := by
-    simp [w8, w7, w6, w5o, confirmAttemptTrace, hTr]
+    simp [w8, w7, w6, w5o, w5, confirmAttemptTrace, hTr]
   have hCm : InFlightPush.confirmedMode (InFlightPush.replay w8.attemptTrace) = some false :=
-    settled_non_replay_confirmed_mode natTCB witnessBounds 10 1 1 hFull rfl rfl (by intro _ h; cases h) hPred
-  exact ⟨w8, hFull, rfl, rfl, rfl, hCas, hExt, rfl, hPred, hTr8, hCm⟩
+    settled_non_replay_confirmed_mode natTCB witnessBounds 10 1 1 hFull rfl rfl (by intro _ h; cases h) rfl
+  exact ⟨w8, hFull, rfl, rfl, rfl, hPreF, hCasF, rfl, rfl, rfl, hTr8, hCm⟩
 
-/-- `PMQA-003` Branch 3b: external fast-forward AFTER `PrePushCheck` and BEFORE
-Git applies `UpdateRef` → `casPushRejectedContained` (CAS submitted & rejected
-as no-op, `PostPushCheck → ConfirmedOnRemote`) → `confirm` → retains
+/-- `PMQA-003` Branch 3b: `prePushProceedApprove` (`PrePushCheck → ProceedPush`,
+`prePushApproved := true`) runs FIRST while `targetHead = 1 = expectedTarget`,
+THEN external fast-forward lands BEFORE Git applies `UpdateRef` →
+`casPushRejectedContained` consumes `prePushApproved = true` and observes
+`PostPushCheck → ConfirmedOnRemote` → `confirm` → retains
 `InFlightPush.confirmedMode = some false` directly on
 `[.observe, .applyOld, .applyNew, .confirm]`! -/
 theorem witness_pushing_external_ff_rejected_cas_confirm :
@@ -712,40 +727,55 @@ theorem witness_pushing_external_ff_rejected_cas_confirm :
       JointPath natTCB witnessBounds (initialWorld 10 1 1) wEnd ∧
       wEnd.srv.ph = 3 ∧ wEnd.client.op = 2 ∧
       wEnd.confirmedMode = some (.fastForward 1) ∧
-      wEnd.clientCasExecuted = true ∧ wEnd.externalPushLanded = true ∧
-      wEnd.directConfirmObserved = false ∧ wEnd.predecessorSettled = true ∧
+      wEnd.prePushApproved = true ∧ wEnd.clientCasExecuted = true ∧
+      wEnd.externalPushLanded = true ∧ wEnd.directConfirmObserved = false ∧
+      wEnd.predecessorSettled = true ∧
       wEnd.attemptTrace = [.observe, .applyOld, .applyNew, .confirm] ∧
       InFlightPush.confirmedMode (InFlightPush.replay wEnd.attemptTrace) = some false := by
-  obtain ⟨w5, hp5, hCli, hSrv, hGen, _, hAttM, hSrvM, hTgt, hCred, hSc, hCs0,
-    hExt, hDir, hCas, hPred, hTr⟩ := pushing_external_ff_prefix
-  have hRev : w5.reviewed = 10 := jointPath_preserves_reviewed hp5
+  obtain ⟨w4, hp4, hCli, hSrv, hGen, _, hAttM, hSrvM, hTgt, hRew, hCred, hSc, hCs0,
+    hPreF, hExtF, hDirF, hCasF, hTr⟩ := pushing_ready_prefix
+  have hRev : w4.reviewed = 10 := jointPath_preserves_reviewed hp4
+  let w4a : World Nat := { w4 with prePushApproved := true }
+  have s4a : JointStep natTCB witnessBounds true w4 w4a :=
+    JointStep.prePushProceedApprove (.fastForward 1) ⟨hAttM, hSrvM⟩
+      ⟨by rw [hCli], by rw [hCli], by rw [hCli], hCred, hSc, by rw [hSrv], by rw [hSrv], by rw [hSrv, hGen]⟩
+      rfl ⟨hPreF, hCasF, hExtF, hDirF⟩ hTgt (prePushCheck_spec igP emptyIg false true)
+  let w5 : World Nat := { w4a with
+    targetHead := 10, foreignCommits := 10 :: w4a.foreignCommits, rewritesLeft := w4a.rewritesLeft - 1,
+    externalPushLanded := true, predecessorSettled := true,
+    attemptTrace := w4a.attemptTrace ++ [.applyOld] }
+  have s5 : JointStep natTCB witnessBounds false w4a w5 :=
+    JointStep.externalAdvanceLandsPush (.fastForward 1) 10 (by dsimp [w4a]; omega)
+      (by dsimp [natTCB, w4a]; omega)
+      ⟨by rw [hCli], by rw [hCli], by rw [hSrv], by rw [hSrv], hSrvM, rfl, hCasF, hExtF⟩
+      (by dsimp [ContainmentMode.pushCommit, natTCB, w4a]; rw [hRev]; exact Nat.le_refl _)
   let w5r : World Nat := { w5 with
     clientCasExecuted := true, attemptTrace := w5.attemptTrace ++ [.applyNew] }
   have s5r : JointStep natTCB witnessBounds false w5 w5r :=
     JointStep.casPushRejectedContained (.fastForward 1) ⟨hAttM, hSrvM⟩
       ⟨by rw [hCli], by rw [hCli], by rw [hCli], hCred, hSc, by rw [hSrv], by rw [hSrv], by rw [hSrv, hGen]⟩
-      rfl ⟨hExt, hDir, hCas⟩ (by rw [hTgt]; decide)
-      (by dsimp [ContainmentMode.pushCommit]; rw [hRev, hTgt]; exact Nat.le_refl _)
+      rfl ⟨rfl, rfl, hDirF, hCasF⟩ (by dsimp [w5, ContainmentMode.expectedTarget]; decide)
+      (by dsimp [ContainmentMode.pushCommit, natTCB, w5, w4a]; rw [hRev]; exact Nat.le_refl _)
       (postPushCheck_spec igP emptyIg true true false)
   let w6 : World Nat := { w5r with confirmSlot := ⟨1, 1, 0, 1⟩ }
   have s6 : JointStep natTCB witnessBounds true w5r w6 :=
     JointStep.stageConfirm (.fastForward 1) hSrvM
       ⟨by rw [hCli], by rw [hCli], hCred, .inr (by rw [hCli]), by rw [hSrv], by rw [hSrv, hGen]⟩
-      (by dsimp [ValidConfirmedContainment, w5r]; rw [hRev, hTgt]; exact Nat.le_refl _)
+      (by dsimp [ValidConfirmedContainment, natTCB, w5r, w5, w4a]; rw [hRev]; exact Nat.le_refl _)
       (.inr (.inr rfl)) (confirmObserve_spec igP emptyIg true true true false)
-      (by rw [step_stageCall]; simp [w5r, hCs0, witnessBounds])
-  let srv7 : It := { w5.srv with st := 3, ph := 3, live := false, rev := 3, ob := true }
-  let c7 : Ic := { w5.client with op := 1 }
+      (by rw [step_stageCall]; simp [w5r, w5, w4a, hCs0, witnessBounds])
+  let srv7 : It := { w4.srv with st := 3, ph := 3, live := false, rev := 3, ob := true }
+  let c7 : Ic := { w4.client with op := 1 }
   let w7 : World Nat := { w6 with
     client := c7, confirmSlot := ⟨2, 1, 0, 1⟩, srv := srv7, attemptRev := 3,
     confirmedTarget := some w6.targetHead, confirmedMode := some (.fastForward 1),
     attemptTrace := confirmAttemptTrace (.fastForward 1) w6.attemptTrace }
   have s7 : JointStep natTCB witnessBounds true w6 w7 :=
     JointStep.sendConfirmOk (.fastForward 1) hSrvM
-      (by dsimp [ValidConfirmedContainment, w6, w5r]; rw [hRev, hTgt]; exact Nat.le_refl _)
-      (by rw [ServerIntegration.step_confirm]; simp [w6, w5r, hSrv, hGen, srv7, witnessBounds, ServerIntegration.Owner, ServerIntegration.Actor])
+      (by dsimp [ValidConfirmedContainment, natTCB, w6, w5r, w5, w4a]; rw [hRev]; exact Nat.le_refl _)
+      (by rw [ServerIntegration.step_confirm]; simp [w6, w5r, w5, w4a, hSrv, hGen, srv7, witnessBounds, ServerIntegration.Owner, ServerIntegration.Actor])
       (by rw [step_sendSucceeded]; simp [w6])
-      (by rw [step_confirmOk]; simp [w6, w5r, hCli, c7])
+      (by rw [step_confirmOk]; simp [w6, w5r, w5, w4a, hCli, c7])
   let c8 : Ic := { c7 with op := 2, rel := false, mergeRef := 0 }
   let w8 : World Nat := { w7 with
     client := c8, stagedPrepRef := none, pinnedRef := none, carriedRef := none,
@@ -753,12 +783,12 @@ theorem witness_pushing_external_ff_rejected_cas_confirm :
   have s8 : JointStep natTCB witnessBounds true w7 w8 :=
     JointStep.cleanupDone (by rw [step_cleanupDone]; simp [w7, c7, c8])
   have hFull : JointPath natTCB witnessBounds (initialWorld 10 1 1) w8 :=
-    hp5.append (.cons s5r (.cons s6 (.cons s7 (.single s8))))
+    hp4.append (.cons s4a (.cons s5 (.cons s5r (.cons s6 (.cons s7 (.single s8))))))
   have hTr8 : w8.attemptTrace = [.observe, .applyOld, .applyNew, .confirm] := by
-    simp [w8, w7, w6, w5r, confirmAttemptTrace, hTr]
+    simp [w8, w7, w6, w5r, w5, w4a, confirmAttemptTrace, hTr]
   have hCm : InFlightPush.confirmedMode (InFlightPush.replay w8.attemptTrace) = some false :=
-    settled_non_replay_confirmed_mode natTCB witnessBounds 10 1 1 hFull rfl rfl (by intro _ h; cases h) hPred
-  exact ⟨w8, hFull, rfl, rfl, rfl, rfl, hExt, hDir, hPred, hTr8, hCm⟩
+    settled_non_replay_confirmed_mode natTCB witnessBounds 10 1 1 hFull rfl rfl (by intro _ h; cases h) rfl
+  exact ⟨w8, hFull, rfl, rfl, rfl, rfl, rfl, rfl, hDirF, rfl, hTr8, hCm⟩
 
 theorem witness_client_cas_and_settle_predecessor :
     ∃ wSettled,
@@ -891,6 +921,22 @@ theorem neg_control_retire_before_release_replay_refused {Commit : Type}
     rcases hAtt with h | h <;> simp [h]
   | _ => rcases hAtt with h | h <;> simp [h]
 
+/-- Direct `PMQA-003` negative control: when external fast-forward landed BEFORE
+`PrePushCheck` (`prePushApproved = false ∧ clientCasExecuted = false`), NO
+single `JointStep` can execute CAS (`clientCasExecuted = true`) or emit
+`.applyNew`. -/
+theorem neg_control_rejected_cas_without_pre_push_approval_refused {Commit : Type}
+    (tcb : ExternalTCB Commit) (b : Bounds) {w w' : World Commit} {st : Bool}
+    (hUnapproved : w.prePushApproved = false)
+    (hNotCas : w.clientCasExecuted = false)
+    (hStep : JointStep tcb b st w w') :
+    w'.clientCasExecuted = false := by
+  cases hStep with
+  | casPushSuccess _ _ _ _ hFresh _ => rw [hUnapproved] at hFresh; cases hFresh.1
+  | casPushRejectedContained _ _ _ _ hExt _ _ _ => rw [hUnapproved] at hExt; cases hExt.1
+  | commitPreparedAttempt | claimFail | claimRefreshFail | retireAttempt => rfl
+  | _ => exact hNotCas
+
 /-! ## Audited Theorem List (`formal/Audit.lean`) -/
 
 def audited : List Lean.Name := [
@@ -933,7 +979,8 @@ def audited : List Lean.Name := [
   ``neg_control_target_rollback_before_confirm_refused,
   ``neg_control_confirm_obs_budget_exhausted,
   ``neg_control_claim_released_without_release_call_refused,
-  ``neg_control_retire_before_release_replay_refused
+  ``neg_control_retire_before_release_replay_refused,
+  ``neg_control_rejected_cas_without_pre_push_approval_refused
 ]
 
 end KanderFormal.Proofs.TargetRewriteProgress
