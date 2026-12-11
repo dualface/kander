@@ -2,32 +2,11 @@ import KanderFormal.Proofs.ReviewPlan
 import KanderFormal.Proofs.ReviewedDelivery
 import KanderFormal.Proofs.JointReviewUploadTypes
 
-/-!
-Group D2 Part 1 (AC9): full-transition stray coexistence unreachability for
-group review plans (`GroupPlanStrayStep`).
-
-Models the complete group-plan lifecycle across all 8 production board/review
-transition classes:
-  1. `PrepareReviewRun` (off-plan `prepareOffPlanRun` via `requireNoStrayBatch`,
-     and on-plan `preparePlannedRun`)
-  2. `CreateReviewPlan` (Path A: `restrictNewShape = true`, calling
-     `Machines.ReviewPlan.createEvent` with `noUnplannedRuns` covering both
-     `p.TaskIDs` and all unplanned active group siblings)
-  3. `ExtendReviewPlan` (`extendAddMembers`, `extendAppend`, `extendSeal`,
-     calling `Machines.ReviewPlan.{addMembersEvent, appendEvent, sealEvent}`
-     plus the reactivation guard on `add_members`)
-  4. `DropBatches` (Path B: calling the extended `Machines.ReviewPlan.dropEvent`
-     with `groupFree` and `noUnplannedRuns` enforced whenever `sealed = true`)
-  5. `RemoveCoordinatorMember` (unstarted, no plan, no runs; clears `TASK_GROUP`)
-  6. `AddCardToGroup` (fresh group card without plan pointer or review runs)
-  7. `Regroup` (Path C: `UpdateDocument` changing `TASK_GROUP`, refusing cards
-     holding a plan pointer or any review run record)
-  8. `TerminalExit` (`done` / `archived` / `trash` / excluded)
-
-Proves `stray_coexistence_unreachable` unconditionally from any clean initial
-board, plus the positive pre-plan adoption theorem and direct negative-control
-refusals for Paths A, B, C and inactive-plan reactivation.
--/
+/-! Group D2 Part 1 (AC9): full-transition stray coexistence unreachability across
+all 8 production board/review classes (`PrepareReviewRun`/`PublishReviewRun`,
+`CreateReviewPlan` Path A, `ExtendReviewPlan`, `DropBatches` Path B,
+`RemoveCoordinatorMember`, `AddCardToGroup`, `Regroup` Path C, `TerminalExit`),
+positive pre-plan adoption from prepared->published run, and negative controls. -/
 namespace KanderFormal.Proofs.DynamicRosterStrayClosure
 
 open KanderFormal KanderFormal.Machines.ReviewPlan
@@ -36,12 +15,33 @@ open KanderFormal.Proofs.ReviewPlan (create_post addMembers_post append_post sea
 
 /-! ## Concrete group board state and 8-class transition system -/
 
+/-- Batch shape modeling each batch's immutable member list (`task_ids`) and
+immutable role requirements (`requirements`), mirroring `createReviewPlan`
+(`internal/board/review_plan.go:318-325,376-386`). -/
+structure PlanBatchShape where
+  batchID : Nat
+  members : List Nat
+  requirements : List (ReviewCycle.Role × String)
+  deriving DecidableEq
+
+/-- Concrete persisted review run record (`internal/board/reviews.go:354-433`),
+carrying its unique run ID, immutable batch shape (`batchID`, `members`,
+`requirements`), reviewed role & cycle, and publication flag (`published = false`
+on prepare, transitioned to `true` only by `publishReviewRun`). -/
+structure RunRec where
+  runID : String
+  batch : PlanBatchShape
+  role : ReviewCycle.Role
+  cycle : String
+  published : Bool
+  deriving DecidableEq
+
 /-- Card metadata tracked by group-plan stray-closure guards. -/
 structure CardMeta where
   inGroup : Bool
   active : Bool
   plan : Option Nat
-  runs : List Nat
+  runs : List RunRec
   deriving DecidableEq
 
 /-- Group review plan metadata with embedded `Machines.ReviewPlan` kernel state. -/
@@ -110,8 +110,12 @@ def putPlan (plans : Nat → Option PlanMeta) (pid : Nat) (p : PlanMeta) : Nat �
 def setCardsPlan (cards : Nat → CardMeta) (members : List Nat) (pid : Nat) : Nat → CardMeta :=
   fun x => if x ∈ members then { cards x with plan := some pid } else cards x
 
-def appendRun (cards : Nat → CardMeta) (members : List Nat) (bid : Nat) : Nat → CardMeta :=
-  fun x => if x ∈ members then { cards x with runs := bid :: (cards x).runs } else cards x
+def appendRun (cards : Nat → CardMeta) (members : List Nat) (rec : RunRec) : Nat → CardMeta :=
+  fun x => if x ∈ members then { cards x with runs := rec :: (cards x).runs } else cards x
+
+def publishCardRuns (cards : Nat → CardMeta) (runID : String) : Nat → CardMeta :=
+  fun x => { cards x with runs := (cards x).runs.map fun r =>
+    if r.runID == runID then { r with published := true } else r }
 
 /-- Any clean initial board: no plans exist yet and no card holds a plan
 pointer or review run (arbitrary initial group membership and active cards). -/
@@ -132,14 +136,21 @@ theorem cleanInit_satisfies_strayInv (initInGroup initActive : Nat → Bool) :
 /-- Full 8-class group-plan transition system mirroring production board guards
 and invoking `Machines.ReviewPlan` on every plan transition. -/
 inductive GroupPlanStrayStep : GroupStrayState → GroupStrayState → Prop
-  | prepareOffPlanRun (runMembers : List Nat) (bid : Nat)
+  | prepareOffPlanRun (runMembers : List Nat) (rec : RunRec)
+      (hUnpub : rec.published = false)
+      (hReqRole : (rec.role, "required") ∈ rec.batch.requirements)
       (hUnplanned : ∀ tid ∈ runMembers, (s.cards tid).plan = none)
       (hGroupFree : (∃ tid ∈ runMembers, (s.cards tid).inGroup = true) → groupFreeFor s s.nextPlan) :
-      GroupPlanStrayStep s { s with cards := appendRun s.cards runMembers bid }
-  | preparePlannedRun (pid : Nat) (p : PlanMeta) (runMembers : List Nat) (bid : Nat)
+      GroupPlanStrayStep s { s with cards := appendRun s.cards runMembers rec }
+  | preparePlannedRun (pid : Nat) (p : PlanMeta) (runMembers : List Nat) (rec : RunRec)
+      (hUnpub : rec.published = false)
       (hPlan : s.plans pid = some p)
       (hMem : ∀ tid ∈ runMembers, tid ∈ p.members) :
-      GroupPlanStrayStep s { s with cards := appendRun s.cards runMembers bid }
+      GroupPlanStrayStep s { s with cards := appendRun s.cards runMembers rec }
+  | publishReviewRun (runID : String) (tid : Nat) (rec : RunRec)
+      (hMem : rec ∈ (s.cards tid).runs)
+      (hUnpub : rec.published = false) :
+      GroupPlanStrayStep s { s with cards := publishCardRuns s.cards runID }
   | createReviewPlan (members batches : List Nat) (sealFlag groupFree groupCovered noUnplannedRuns : Bool)
       (kparams : Params) (kstate' : State)
       (hGroupMembers : ∀ tid ∈ members, (s.cards tid).inGroup = true)
@@ -147,7 +158,7 @@ inductive GroupPlanStrayStep : GroupStrayState → GroupStrayState → Prop
       (hFreeFact : groupFree = true ↔ groupFreeFor s s.nextPlan)
       (hCovFact : groupCovered = true ↔ groupCoveredFor s members)
       (hNoUnpFact : noUnplannedRuns = true ↔
-        (∀ tid ∈ members, ∀ r ∈ (s.cards tid).runs, r ∈ batches) ∧
+        (∀ tid ∈ members, ∀ r ∈ (s.cards tid).runs, r.batch.batchID ∈ batches) ∧
         (∀ tid, unplannedSibling s members tid → (s.cards tid).runs = []))
       (hKernel : step ReviewPlan.M kparams (initial ReviewPlan.M kparams)
         ⟨"create", [natV batches.length, boolV sealFlag, boolV true, boolV true,
@@ -225,8 +236,9 @@ inductive GroupPlanStrayStep : GroupStrayState → GroupStrayState → Prop
 
 /-! ## Inductive invariant preservation across all 8 transition classes -/
 
-private theorem planActive_appendRun (s : GroupStrayState) (runMembers : List Nat) (bid pid : Nat) (p : PlanMeta) :
-    planActive { s with cards := appendRun s.cards runMembers bid } pid p ↔ planActive s pid p := by
+private theorem planActive_appendRun (s : GroupStrayState) (runMembers : List Nat) (rec : RunRec)
+    (pid : Nat) (p : PlanMeta) :
+    planActive { s with cards := appendRun s.cards runMembers rec } pid p ↔ planActive s pid p := by
   unfold planActive cardInGroupActive
   constructor
   · rintro ⟨hG, tid, hMem, ⟨hIG, hAct⟩, hPtr⟩
@@ -236,11 +248,16 @@ private theorem planActive_appendRun (s : GroupStrayState) (runMembers : List Na
   · rintro ⟨hG, tid, hMem, ⟨hIG, hAct⟩, hPtr⟩
     refine ⟨hG, tid, hMem, ?_, ?_⟩ <;> by_cases hm : tid ∈ runMembers <;> simp [appendRun, hm, hIG, hAct, hPtr]
 
+private theorem planActive_publishCardRuns (s : GroupStrayState) (runID : String)
+    (pid : Nat) (p : PlanMeta) :
+    planActive { s with cards := publishCardRuns s.cards runID } pid p ↔ planActive s pid p := by
+  simp [planActive, cardInGroupActive, publishCardRuns]
+
 theorem groupPlanStrayStep_preserves_inv {s t : GroupStrayState}
     (hInv : StrayInv s) (hStep : GroupPlanStrayStep s t) : StrayInv t := by
   cases hStep with
-  | prepareOffPlanRun runMembers bid hUnplanned hGroupFree =>
-    have hSameActive := planActive_appendRun s runMembers bid
+  | prepareOffPlanRun runMembers rec _ _ hUnplanned hGroupFree =>
+    have hSameActive := planActive_appendRun s runMembers rec
     refine ⟨hInv.wfPlanId, ?_, ?_, hInv.wfKernel, ?_, ?_⟩
     · intro pid p tid hp hm
       obtain ⟨hPtr, hIG⟩ := hInv.wfMemberPtr pid p tid hp hm
@@ -259,8 +276,8 @@ theorem groupPlanStrayStep_preserves_inv {s t : GroupStrayState}
         exact hGroupFree ⟨tid, hr, hIG⟩ pid p hPidNe hp hUnsealed hActS
       · simp [appendRun, hr] at hIG hActT hNoPlan hRunsNe
         exact hInv.noStray ⟨pid, p, hp, hUnsealed, hActS, tid, ⟨hIG, hActT⟩, hNoPlan, hRunsNe⟩
-  | preparePlannedRun pid0 p0 runMembers bid hPlan0 hMem0 =>
-    have hSameActive := planActive_appendRun s runMembers bid
+  | preparePlannedRun pid0 p0 runMembers rec _ hPlan0 hMem0 =>
+    have hSameActive := planActive_appendRun s runMembers rec
     refine ⟨hInv.wfPlanId, ?_, ?_, hInv.wfKernel, ?_, ?_⟩
     · intro pid p tid hp hm
       obtain ⟨hPtr, hIG⟩ := hInv.wfMemberPtr pid p tid hp hm
@@ -275,6 +292,17 @@ theorem groupPlanStrayStep_preserves_inv {s t : GroupStrayState}
         simp [appendRun, hr, hPtr0] at hNoPlan
       · simp [appendRun, hr] at hIG hActT hNoPlan hRunsNe
         exact hInv.noStray ⟨pid, p, hp, hUnsealed, (hSameActive pid p).mp hAct, tid, ⟨hIG, hActT⟩, hNoPlan, hRunsNe⟩
+  | publishReviewRun runID _ _ _ _ =>
+    have hSameActive := planActive_publishCardRuns s runID
+    refine ⟨hInv.wfPlanId, ?_, ?_, hInv.wfKernel, ?_, ?_⟩
+    · intro pid p tid hp hm; simpa [publishCardRuns] using hInv.wfMemberPtr pid p tid hp hm
+    · intro tid pid hPtr; exact hInv.wfPtrPlan tid pid (by simpa [publishCardRuns] using hPtr)
+    · intro pid1 p1 pid2 p2 hp1 hp2 hs1 hs2 ha1 ha2
+      exact hInv.noParallel pid1 p1 pid2 p2 hp1 hp2 hs1 hs2 ((hSameActive _ _).mp ha1) ((hSameActive _ _).mp ha2)
+    · rintro ⟨pid, p, hp, hUnsealed, hAct, tid, ⟨hIG, hActT⟩, hNoPlan, hRunsNe⟩
+      simp only [publishCardRuns] at hIG hActT hNoPlan hRunsNe
+      have hNonEmpty : (s.cards tid).runs ≠ [] := fun hE => hRunsNe (by simp [hE])
+      exact hInv.noStray ⟨pid, p, hp, hUnsealed, (hSameActive pid p).mp hAct, tid, ⟨hIG, hActT⟩, hNoPlan, hNonEmpty⟩
   | createReviewPlan members batches sealFlag groupFree groupCovered noUnplannedRuns kparams kstate'
       hGroupMembers hMembersFree hFreeFact hCovFact hNoUnpFact hKernel =>
     obtain ⟨hKPl, hKSe, hNoUnpTrue, hGFreeTrue, _⟩ := create_post hKernel
@@ -637,37 +665,63 @@ theorem stray_coexistence_unreachable (initInGroup initActive : Nat → Bool) {s
     | cons e _ ih => intro ha; exact ih (groupPlanStrayStep_preserves_inv ha e)
   exact hAux hPath (cleanInit_satisfies_strayInv initInGroup initActive)
 
-/-! ## Positive theorem: pre-plan stray batch adopted by the single group plan -/
-
-/-- Batch shape modeling each batch's immutable member list (`task_ids`) and
-immutable role requirements (`requirements`), mirroring `createReviewPlan`
-(`internal/board/review_plan.go:318-325,376-386`). -/
-structure PlanBatchShape where
-  batchID : Nat
-  members : List Nat
-  requirements : List (ReviewCycle.Role × String)
+/-! ## Positive theorem: pre-plan stray run prepared, published, adopted, and closed (`PMQA-005`) -/
 
 /-- Exact mirror of `createReviewPlan` coverage check (`internal/board/review_plan.go:182-207`):
 every plan member must appear in at least one batch's `task_ids`. -/
 def planCoversAllMembers (planMembers : List Nat) (batches : List PlanBatchShape) : Bool :=
   planMembers.all fun tid => batches.any fun b => b.members.contains tid
 
-/-- Positive pre-plan stray adoption & delivery theorem (AC9):
-1. Member `1` runs a legitimate off-plan `PMQA` run `"stray-run-42"` on batch
-   `42` whose immutable shape carries `members = [1]` and required `PMQA`
-   (`requirements = [(.pmqa, "required"), (.security, "N/A: repository")]`)
-   before any group plan exists (`GroupPlanStrayStep s0 s1`).
-2. Keeping batch `42`'s immutable `members = [1]` cannot cover `[0, 1]` alone
-   (`planCoversAllMembers [0, 1] [b42] = false`), and `ReviewPlan.create`
-   refuses sealed 1-batch creation with `coversAll = false`.
-3. Adopting batch `42` with BOTH its immutable `members = [1]` AND its
-   immutable `requirements` (`PMQA = required`) unchanged AND appending
-   successor batch `43` covering `[0]` computes `planCoversAllMembers = true`,
-   passes `Machines.ReviewPlan.create` (`batches = 2`, `sealed = true`), steps
-   `GroupPlanStrayStep s1 s2` preserving `StrayInv s2`, closes batch `42` using
-   the published stray `PMQA` run `"stray-run-42"` itself (discharging member
-   `1`'s required `PMQA` obligation via `ReviewCycle.explicitCycle`), closes
-   batch `43`, and delivers `[0, 1]` directly via `ReviewedDelivery.finish`. -/
+/-- Project a published passing `ReviewCycle.Run` original DIRECTLY from a
+persisted `RunRec`. Returns `none` whenever `r.published = false` so an
+unpublished stray run can NEVER supply a closure original. -/
+def RunRec.toPublishedOriginal (r : RunRec) : Option ReviewCycle.Run :=
+  if r.published then
+    some ⟨r.runID, toString r.batch.batchID, r.role, true,
+      some (fun id => if r.batch.members.contains id then some r.cycle else none)⟩
+  else none
+
+/-- Witness that batch closure entry `e` consumes an ACTUAL persisted, published
+run `rec ∈ (s.cards tid).runs` from state `s` (matching `rec.runID`, immutable
+`rec.batch.members` and `rec.batch.requirements`, and `rec.toPublishedOriginal = some orig`). -/
+def EntryConsumesPublishedRun (s : GroupStrayState) (tid : Nat) (rec : RunRec)
+    (e : ReviewBatchClosure.Entry) : Prop :=
+  rec ∈ (s.cards tid).runs ∧
+  e.batch.id = toString rec.batch.batchID ∧
+  e.batch.members = rec.batch.members ∧
+  e.batch.requirements = rec.batch.requirements ∧
+  e.view.selected rec.role = rec.runID ∧
+  ∃ orig, rec.toPublishedOriginal = some orig ∧
+    ∃ vr ∈ e.view.runs, vr.published = true ∧ vr.original = orig
+
+/-- Negative control (`PMQA-005`): an unpublished stray run (`rec.published = false`)
+produces `toPublishedOriginal = none` and CANNOT satisfy `EntryConsumesPublishedRun`. -/
+theorem unpublished_stray_run_cannot_close_batch (s : GroupStrayState) (tid : Nat) (rec : RunRec)
+    (hUnpub : rec.published = false) :
+    rec.toPublishedOriginal = none ∧ ∀ e, ¬ EntryConsumesPublishedRun s tid rec e := by
+  have hNone : rec.toPublishedOriginal = none := by simp [RunRec.toPublishedOriginal, hUnpub]
+  refine ⟨hNone, fun e hC => ?_⟩
+  obtain ⟨_, _, _, _, _, orig, hSome, _⟩ := hC
+  rw [hNone] at hSome; cases hSome
+
+/-- Negative control (`PMQA-005`): when `(s.cards tid).runs = [rec]`, no run with
+a different run ID (`otherRunID ≠ rec.runID`) can substitute for `rec` in
+`EntryConsumesPublishedRun`, and any closing entry for `rec` must select `rec.runID`. -/
+theorem different_run_id_cannot_substitute_adopted_run (s : GroupStrayState) (tid : Nat) (rec : RunRec)
+    (otherRunID : String) (hOnly : (s.cards tid).runs = [rec]) (hDiff : otherRunID ≠ rec.runID) :
+    (∀ r' e, r'.runID = otherRunID → ¬ EntryConsumesPublishedRun s tid r' e) ∧
+    (∀ e, EntryConsumesPublishedRun s tid rec e → e.view.selected rec.role ≠ otherRunID) := by
+  refine ⟨fun r' e hId hC => ?_, fun e hC hSel => ?_⟩
+  · have hIn : r' ∈ [rec] := hOnly ▸ hC.1
+    rw [List.mem_singleton] at hIn; subst hIn
+    exact hDiff hId.symm
+  · exact hDiff (hSel.symm.trans hC.2.2.2.2.1)
+
+/-- Positive pre-plan stray adoption & delivery theorem (AC9 / `PMQA-005`):
+prepares off-plan `PMQA` run `"stray-run-42"` (`s0 → s1`, refused while unpublished),
+publishes THAT run (`s1 → sPub`, no different run ID can substitute), adopts immutable
+`b42` (`[1]`, `PMQA = required`) + `b43` (`[0]`) via `createReviewPlan` (`sPub → s2`,
+`StrayInv s2`), consumes `r42Pub.toPublishedOriginal` directly, and finishes delivery. -/
 theorem pre_plan_stray_adopted_by_single_group_plan :
     let initIG : Nat → Bool := fun tid => decide (tid = 0 ∨ tid = 1)
     let initAct : Nat → Bool := fun tid => decide (tid = 0 ∨ tid = 1)
@@ -678,6 +732,8 @@ theorem pre_plan_stray_adopted_by_single_group_plan :
       [(.pmqa, "N/A: fixture"), (.security, "N/A: repository")]
     let b42 : PlanBatchShape := ⟨42, [1], reqs42⟩
     let b43 : PlanBatchShape := ⟨43, [0], reqs43⟩
+    let r42Unpub : RunRec := ⟨"stray-run-42", b42, .pmqa, "c", false⟩
+    let r42Pub : RunRec := { r42Unpub with published := true }
     let kp : Params := fun _ => 4
     b42.requirements.any (fun r => r.1 == .pmqa && r.2 == "required") = true ∧
     planCoversAllMembers [0, 1] [b42] = false ∧
@@ -685,15 +741,17 @@ theorem pre_plan_stray_adopted_by_single_group_plan :
       ⟨"create", [natV 1, boolV true, boolV (planCoversAllMembers [0, 1] [b42]),
         boolV true, boolV true, boolV true, boolV true, boolV true]⟩ = none ∧
     planCoversAllMembers [0, 1] [b42, b43] = true ∧
-    ∃ (s1 s2 : GroupStrayState) (e42 e43 : ReviewBatchClosure.Entry) (bFinal : WorkflowProgress.Board),
+    ∃ (s1 sPub s2 : GroupStrayState) (e42 e43 : ReviewBatchClosure.Entry) (bFinal : WorkflowProgress.Board),
       GroupPlanStrayStep s0 s1 ∧
-      (s1.cards 1).runs = [42] ∧
-      GroupPlanStrayStep s1 s2 ∧
+      (s1.cards 1).runs = [r42Unpub] ∧
+      (∀ e, ¬ EntryConsumesPublishedRun s1 1 r42Unpub e) ∧
+      GroupPlanStrayStep s1 sPub ∧
+      (sPub.cards 1).runs = [r42Pub] ∧
+      (∀ r' e, r'.runID ≠ "stray-run-42" → ¬ EntryConsumesPublishedRun sPub 1 r' e) ∧
+      GroupPlanStrayStep sPub s2 ∧
       StrayInv s2 ∧
       (∃ p, s2.plans 0 = some p ∧ p.sealed = true ∧ p.members = [0, 1] ∧ p.batches = [42, 43]) ∧
-      e42.batch.members = b42.members ∧
-      e42.batch.requirements = b42.requirements ∧
-      e42.view.selected .pmqa = "stray-run-42" ∧
+      EntryConsumesPublishedRun s2 1 r42Pub e42 ∧
       ReviewCycle.explicitCycle e42.view.originals .pmqa 1 "c" = true ∧
       e43.batch.members = b43.members ∧
       e43.batch.requirements = b43.requirements ∧
@@ -708,13 +766,24 @@ theorem pre_plan_stray_adopted_by_single_group_plan :
     [(.pmqa, "N/A: fixture"), (.security, "N/A: repository")]
   let b42 : PlanBatchShape := ⟨42, [1], reqs42⟩
   let b43 : PlanBatchShape := ⟨43, [0], reqs43⟩
+  let r42Unpub : RunRec := ⟨"stray-run-42", b42, .pmqa, "c", false⟩
+  let r42Pub : RunRec := { r42Unpub with published := true }
   let kp : Params := fun _ => 4
   have hSingleRefused : step ReviewPlan.M kp (initial ReviewPlan.M kp)
       ⟨"create", [natV 1, boolV true, boolV (planCoversAllMembers [0, 1] [b42]),
         boolV true, boolV true, boolV true, boolV true, boolV true]⟩ = none := by decide
-  let s1 := { s0 with cards := appendRun s0.cards [1] 42 }
+  let s1 := { s0 with cards := appendRun s0.cards [1] r42Unpub }
   have hStep1 : GroupPlanStrayStep s0 s1 :=
-    .prepareOffPlanRun [1] 42 (fun _ _ => rfl) (fun _ _ _ _ hp => by cases hp)
+    .prepareOffPlanRun [1] r42Unpub rfl (by simp [r42Unpub, b42, reqs42])
+      (fun _ _ => rfl) (fun _ _ _ _ hp => by cases hp)
+  have hUnpubRef := (unpublished_stray_run_cannot_close_batch s1 1 r42Unpub rfl).2
+  let sPub := { s1 with cards := publishCardRuns s1.cards "stray-run-42" }
+  have hStepPub : GroupPlanStrayStep s1 sPub :=
+    .publishReviewRun "stray-run-42" 1 r42Unpub (by simp [s1, appendRun]) rfl
+  have hPubRuns : (sPub.cards 1).runs = [r42Pub] := by
+    simp [sPub, publishCardRuns, s1, appendRun, s0, cleanInit, r42Pub, r42Unpub]
+  have hNoSub : ∀ r' e, r'.runID ≠ "stray-run-42" → ¬ EntryConsumesPublishedRun sPub 1 r' e :=
+    fun r' e hNe => (different_run_id_cannot_substitute_adopted_run sPub 1 r42Pub r'.runID hPubRuns hNe).1 r' e rfl
   have hKCreate : ∃ ks',
       step ReviewPlan.M kp (initial ReviewPlan.M kp)
         ⟨"create", [natV 2, boolV true, boolV (planCoversAllMembers [0, 1] [b42, b43]),
@@ -722,10 +791,10 @@ theorem pre_plan_stray_adopted_by_single_group_plan :
     Option.isSome_iff_exists.mp (by decide)
   obtain ⟨ks', hKs'⟩ := hKCreate
   let s2 : GroupStrayState :=
-    { cards := setCardsPlan s1.cards [0, 1] 0
-      plans := putPlan s1.plans 0 ⟨true, true, [0, 1], [42, 43], kp, ks'⟩
+    { cards := setCardsPlan sPub.cards [0, 1] 0
+      plans := putPlan sPub.plans 0 ⟨true, true, [0, 1], [42, 43], kp, ks'⟩
       nextPlan := 1 }
-  have hStep2 : GroupPlanStrayStep s1 s2 := by
+  have hStep2 : GroupPlanStrayStep sPub s2 := by
     refine .createReviewPlan [0, 1] [42, 43] true true true true kp ks' ?_ ?_ ?_ ?_ ?_ hKs'
     · intro tid hm; simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
       rcases hm with rfl | rfl <;> decide
@@ -735,35 +804,43 @@ theorem pre_plan_stray_adopted_by_single_group_plan :
     · refine ⟨fun _ tid ⟨⟨hIG, _⟩, _, hNotIn⟩ => ?_, fun _ => rfl⟩
       by_cases h1 : tid = 1
       · subst h1; simp at hNotIn
-      · simp [s1, appendRun, h1, s0, cleanInit, initIG] at hIG; subst hIG; simp at hNotIn
+      · simp [sPub, publishCardRuns, s1, appendRun, h1, s0, cleanInit, initIG] at hIG; subst hIG; simp at hNotIn
     · refine ⟨fun _ => ⟨?_, ?_⟩, fun _ => rfl⟩
       · intro tid hm r hr; simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
-        rcases hm with rfl | rfl <;> simp [s1, appendRun, s0, cleanInit] at hr
-        simp [hr]
+        rcases hm with rfl | rfl
+        · simp [sPub, publishCardRuns, s1, appendRun, s0, cleanInit] at hr
+        · rw [hPubRuns, List.mem_singleton] at hr; subst hr; simp [r42Pub, r42Unpub, b42]
       · intro tid ⟨⟨hIG, _⟩, _, hNotIn⟩
         by_cases h1 : tid = 1
         · subst h1; simp at hNotIn
-        · simp [s1, appendRun, h1, s0, cleanInit, initIG] at hIG; subst hIG; simp at hNotIn
+        · simp [sPub, publishCardRuns, s1, appendRun, h1, s0, cleanInit, initIG] at hIG; subst hIG; simp at hNotIn
   have hInv2 : StrayInv s2 :=
     groupPlanStrayStep_preserves_inv
-      (groupPlanStrayStep_preserves_inv (cleanInit_satisfies_strayInv initIG initAct) hStep1) hStep2
+      (groupPlanStrayStep_preserves_inv
+        (groupPlanStrayStep_preserves_inv (cleanInit_satisfies_strayInv initIG initAct) hStep1)
+        hStepPub)
+      hStep2
   let baseSha := "0000000000000000000000000000000000000000"
   let sha1 := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let sha2 := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-  -- Published passing pre-plan stray PMQA run `"stray-run-42"` bound to batch `"42"` & member `1`.
+  -- Extract the closing original DIRECTLY from `r42Pub.toPublishedOriginal` persisted in `s2`!
   let orig42 : ReviewCycle.Run :=
-    ⟨"stray-run-42", "42", .pmqa, true, some (fun id => if id = 1 then some "c" else none)⟩
+    ⟨r42Pub.runID, toString r42Pub.batch.batchID, r42Pub.role, true,
+      some (fun id => if r42Pub.batch.members.contains id then some r42Pub.cycle else none)⟩
+  have hOrig42 : r42Pub.toPublishedOriginal = some orig42 := rfl
   let vr42 : ReviewBatchClosure.ViewRun :=
     ⟨true, true, some ⟨0, 0, 1, fun _ => 1, [], fun _ => false, false⟩, ⟨[], fun _ => 1⟩, orig42⟩
   let mat42 : ReviewBatchClosure.Materials :=
-    ⟨[vr42], "d42", true, true, fun r => if r = .pmqa then "stray-run-42" else "",
+    ⟨[vr42], "d42", true, true, fun r => if r = r42Pub.role then r42Pub.runID else "",
      fun _ => ⟨"c", "e", []⟩, fun _ => false, true⟩
   let matNA : ReviewBatchClosure.Materials :=
     ⟨[], "d43", true, true, fun _ => "", fun _ => ⟨"c", "e", []⟩, fun _ => false, true⟩
   let e42 : ReviewBatchClosure.Entry :=
-    ⟨⟨"42", "p0", "", baseSha, sha1, 1, b42.members, b42.requirements, "en"⟩, mat42, "agy"⟩
+    ⟨⟨toString r42Pub.batch.batchID, "p0", "", baseSha, sha1, 1, r42Pub.batch.members, r42Pub.batch.requirements, "en"⟩, mat42, "agy"⟩
   let e43 : ReviewBatchClosure.Entry :=
-    ⟨⟨"43", "p0", "42", sha1, sha2, 1, b43.members, b43.requirements, "en"⟩, matNA, "agy"⟩
+    ⟨⟨"43", "p0", toString r42Pub.batch.batchID, sha1, sha2, 1, b43.members, b43.requirements, "en"⟩, matNA, "agy"⟩
+  have hConsumes42 : EntryConsumesPublishedRun s2 1 r42Pub e42 :=
+    ⟨by simp [s2, setCardsPlan, hPubRuns], rfl, rfl, rfl, rfl, orig42, hOrig42, vr42, by simp [e42, mat42], rfl, rfl⟩
   let plan2 : ReviewBatchDispositions.Plan := ⟨true, 2, [false, false, false], [false, false, false]⟩
   let stMem : Nat → ReviewObligation.St := fun id =>
     { planned := true, bound := true, done := false, count := 2,
@@ -783,11 +860,11 @@ theorem pre_plan_stray_adopted_by_single_group_plan :
       e42.batch.members mat42.snapshot mat42.excluded := by
     intro role hRole
     have hPmqa : role = .pmqa := by
-      simpa [e42, b42, reqs42, ReviewBatchClosure.Batch.required] using hRole
+      simpa [e42, r42Pub, r42Unpub, b42, reqs42, ReviewBatchClosure.Batch.required] using hRole
     subst hPmqa
     refine ⟨orig42, rfl, by decide, rfl, rfl, rfl, ?_⟩
     intro id hMem _
-    have hId1 : id = 1 := by simpa [e42, b42] using hMem
+    have hId1 : id = 1 := by simpa [e42, r42Pub, r42Unpub, b42] using hMem
     subst hId1
     exact by decide
   have hInp : ReviewBatchSchedule.Inputs w0.excluded [] [.close e42, .close e43] :=
@@ -824,10 +901,10 @@ theorem pre_plan_stray_adopted_by_single_group_plan :
             ⟨rfl, rfl, rfl, ⟨0, Nat.zero_le _, by decide, by decide⟩, (fun h => by cases h),
              (fun _ _ h => by cases h), (fun h _ => absurd rfl h), (fun _ _ h => by cases h)⟩⟩)
       (by decide) rfl (by decide)
-  exact ⟨by decide, by decide, hSingleRefused, by decide, s1, s2, e42, e43, bFinal,
-    hStep1, rfl, hStep2, hInv2,
+  exact ⟨by decide, by decide, hSingleRefused, by decide, s1, sPub, s2, e42, e43, bFinal,
+    hStep1, rfl, hUnpubRef, hStepPub, hPubRuns, hNoSub, hStep2, hInv2,
     ⟨⟨true, true, [0, 1], [42, 43], kp, ks'⟩, by simp [s2, putPlan], rfl, rfl, rfl⟩,
-    rfl, rfl, rfl, hExp42, rfl, rfl, hDelPath, hDelOut⟩
+    hConsumes42, hExp42, rfl, rfl, hDelPath, hDelOut⟩
 
 /-! ## Direct negative-control refusal theorems for Paths A, B, C & reactivation -/
 
@@ -889,6 +966,8 @@ def audited : List Lean.Name := [
   ``cleanInit_satisfies_strayInv,
   ``groupPlanStrayStep_preserves_inv,
   ``stray_coexistence_unreachable,
+  ``unpublished_stray_run_cannot_close_batch,
+  ``different_run_id_cannot_substitute_adopted_run,
   ``pre_plan_stray_adopted_by_single_group_plan,
   ``pathA_create_unsealed_with_sibling_stray_refused,
   ``pathB_drop_reopen_sealed_with_parallel_or_stray_refused,

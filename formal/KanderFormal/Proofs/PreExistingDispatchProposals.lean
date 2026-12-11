@@ -3,29 +3,17 @@ import KanderFormal.Proofs.ServerRequest
 import KanderFormal.Proofs.ServerRequestProposal
 import KanderFormal.Proofs.ServerProposal
 
-/-!
-Group D1 Part 2 (AC3): blocking collaboration proposals (`refuseBareMoveOfProposal`,
-`preparableProposals`, `stageCompletedProposal`).
-
-Uniqueness of `dispatchID` is computed by counting proposals sharing
-`dispatchID` and projecting into `ServerProposal.State` to invoke production
-`ServerProposal.lookup`, coupled with `ServerRequest.prepare`, `answer`,
-`supersede`, and `complete`. `settleProposalsOnDone` mirrors
-`internal/server/project.go:456-466` + `internal/server/dispatch_request.go:125-150`:
-invoked ONLY on moves into `done` (`targetCol = 4`), computing the match bit from
-`q.dispatchID = completedID` so a completed dispatch never settles an accepted
-proposal naming another dispatch ID.
--/
+/-! Group D1 Part 2 (AC3): blocking collaboration proposals (`refuseBareMoveOfProposal`,
+`preparableProposals`, `stageCompletedProposal`, and exact `done → done` replay)
+plus full intake-to-delivery composition into `WorkflowProgress`. -/
 namespace KanderFormal.Proofs.PreExistingDispatchProgress
 
 open KanderFormal KanderFormal.Proofs.Scalar
 open KanderFormal.Proofs.WorkflowProgress
 open KanderFormal.Proofs.PreExistingDispatchCleanup
 
-/-- One collaboration request on a card, mirroring `api.CollabRequest` and the
-per-proposal facts read by `preparableProposals` (`internal/server/move_proposal.go`).
-Uniqueness is never stored as a manual boolean: it is computed by counting
-proposals sharing `dispatchID` and stepping `Machines.ServerProposal.lookup`. -/
+/-- One collaboration request on a card (`api.CollabRequest`); uniqueness is computed
+via `countForID` and `Machines.ServerProposal.lookup`, never stored as a manual flag. -/
 structure ProposalSlot where
   req : ServerRequest.Rq
   dispatchID : Nat
@@ -33,20 +21,16 @@ structure ProposalSlot where
   hasDispatch : Bool
   usable : Bool
 
-/-- Count proposals in `reqs` naming `did` (mirrors `proposalsOf`). -/
 def countForID (reqs : List ProposalSlot) (did : Nat) : Nat :=
   reqs.countP fun q => q.req.prop && decide (q.dispatchID = did)
 
-/-- Project `countForID` into `ServerProposal.State` (capped at `maxCount = 2`,
-mirroring `newProposalSlot`) and invoke production `ServerProposal.lookup`. -/
 def proposalUnique (reqs : List ProposalSlot) (did : Nat) : Bool :=
   (step ServerProposal.M (fun _ => 2) (ServerProposal.enc (min (countForID reqs did) 2))
     ⟨"lookup", []⟩).isSome
 
 theorem proposalUnique_iff (reqs : List ProposalSlot) (did : Nat) :
     proposalUnique reqs did = true ↔ countForID reqs did = 1 := by
-  unfold proposalUnique
-  rw [ServerProposal.step_lookup]
+  unfold proposalUnique; rw [ServerProposal.step_lookup]
   by_cases h1 : countForID reqs did = 1
   · simp [h1]
   · have hNe : min (countForID reqs did) 2 ≠ 1 := by omega
@@ -171,6 +155,16 @@ inductive ProposalStep (dpParams rqParams : Params) :
           cardRev := s.cardRev + 1
           dp := dp'
           reqs := settleProposalsOnDone rqParams s.cgen did s.reqs }
+  | replayCompletedWrapUpMove (did : Nat)
+      (hBoundID : s.boundDispatchID = some did)
+      (hDone : s.col = 4)
+      (hDispDone : s.dp.ph = 4)
+      (hDispStep : step Dispatch.M dpParams (Dispatch.enc s.dp)
+        ⟨"complete", [natV s.dp.round, natV s.dp.epoch, boolV true, boolV true,
+          boolV true, boolV true, boolV true, boolV true, boolV true, enumV 2]⟩ =
+        some (Dispatch.enc s.dp)) :
+      ProposalStep dpParams rqParams s
+        { s with reqs := settleProposalsOnDone rqParams s.cgen did s.reqs }
 
 theorem RejectOnlyStep.toProposalStep {dpParams rqParams : Params} {s s' : ProposalCardState}
     (h : RejectOnlyStep rqParams s s') : ProposalStep dpParams rqParams s s' := by
@@ -526,6 +520,93 @@ theorem completeWrapUpMove_cannot_settle_other_dispatch_id (dpParams rqParams : 
       · have hFix := (complete_different_dispatch_id_does_not_settle rqParams s.cgen did 4 q hEq).2.1
         rw [hFix]
         exact hNoneDone q hIn hEq
+  | replayCompletedWrapUpMove _ _ hDone _ _ => omega
+
+/-- Idempotence of `settleProposalsOnDone`: settling an already-settled list is a no-op. -/
+theorem settleProposalsOnDone_idempotent (rqParams : Params) (cgen did : Nat)
+    (reqs : List ProposalSlot) :
+    settleProposalsOnDone rqParams cgen did (settleProposalsOnDone rqParams cgen did reqs) =
+      settleProposalsOnDone rqParams cgen did reqs := by
+  unfold settleProposalsOnDone; rw [List.map_map]; apply List.map_congr_left; intro q _
+  simp only [Function.comp_def]; unfold settleProposalSlot
+  cases h1 : step ServerRequest.M rqParams (ServerRequest.enc q.req)
+      ⟨"complete", [boolV true, boolV true, boolV (decide (q.dispatchID = did)), natV cgen]⟩ with
+  | none => simp [h1]
+  | some _ =>
+    have hRef : step ServerRequest.M rqParams (ServerRequest.enc { q.req with st := 3, rev := q.req.rev + 1 })
+        ⟨"complete", [boolV true, boolV true, boolV (decide (q.dispatchID = did)), natV cgen]⟩ = none := by
+      rw [ServerRequest.step_complete]; simp
+    simp [hRef]
+
+/-- Exact `done → done` completion replay (`PMQA-007`, `internal/server/project.go:405-419,453-465`,
+`internal/board/dispatch_receipt.go:133-141`): settles a legacy `accepted` proposal matching
+`boundDispatchID`, preserves `col`/`cardRev`/`dp`, never settles a different dispatch ID,
+and is strictly idempotent on repeated replay (`s1 → s1`). -/
+theorem replayCompletedWrapUpMove_settles_legacy_and_is_idempotent (dpParams rqParams : Params)
+    (s : ProposalCardState) (did : Nat) (q : ProposalSlot)
+    (hCol : s.col = 4) (hBoundID : s.boundDispatchID = some did)
+    (hBound : s.dp.bound = true) (hPh : s.dp.ph = 4) (hRcmp : s.dp.rcmp = true) (hKd : s.dp.kd = 2)
+    (hRdPos : 0 < s.dp.round) (hEpPos : 0 < s.dp.epoch)
+    (hRdLe : s.dp.round ≤ dpParams "maxRound") (hEpLe : s.dp.epoch ≤ dpParams "maxEpoch")
+    (hId : q.dispatchID = did)
+    (hProp : q.req.prop = true) (hAcc : q.req.st = 2) (hGen : q.req.tgen = s.cgen)
+    (hGenLe : s.cgen ≤ rqParams "maxGen") (hRevRoom : q.req.rev + 1 ≤ rqParams "maxRev") :
+    let s1 : ProposalCardState := { s with reqs := settleProposalsOnDone rqParams s.cgen did s.reqs }
+    ProposalStep dpParams rqParams s s1 ∧ ProposalStep dpParams rqParams s1 s1 ∧
+    s1.col = 4 ∧ s1.cardRev = s.cardRev ∧ s1.dp = s.dp ∧
+    settleProposalSlot rqParams s.cgen did q = { q with req := { q.req with st := 3, rev := q.req.rev + 1 } } ∧
+    (∀ sBad, ProposalStep dpParams rqParams s sBad →
+      sBad.col = 4 ∧ sBad.cardRev = s.cardRev ∧ sBad.dp = s.dp ∧
+      ((∀ r ∈ s.reqs, r.dispatchID ≠ did → r.req.st ≠ 3) →
+        ∀ r' ∈ sBad.reqs, r'.dispatchID ≠ did → r'.req.st ≠ 3)) := by
+  let s1 : ProposalCardState := { s with reqs := settleProposalsOnDone rqParams s.cgen did s.reqs }
+  have hSameDp : { s.dp with ph := 4, rcmp := true } = s.dp := by
+    cases hD : s.dp; simp only [hD] at hPh hRcmp; subst hPh hRcmp; rfl
+  have hDispStep : step Dispatch.M dpParams (Dispatch.enc s.dp)
+      ⟨"complete", [natV s.dp.round, natV s.dp.epoch, boolV true, boolV true,
+        boolV true, boolV true, boolV true, boolV true, boolV true, enumV 2]⟩ = some (Dispatch.enc s.dp) := by
+    rw [Dispatch.step_complete, hSameDp, ite_eq_left_iff]; intro h
+    exact absurd ⟨hRdLe, hEpLe, by decide, ⟨hBound, Nat.ne_of_gt hRdPos, Nat.ne_of_gt hEpPos, rfl, rfl⟩,
+      rfl, rfl, (by simp [hKd]), rfl, rfl, rfl, Or.inl ⟨hPh, rfl⟩⟩ h
+  have hMatch : decide (q.dispatchID = did) = true := decide_eq_true hId
+  have hStep : step ServerRequest.M rqParams (ServerRequest.enc q.req)
+      ⟨"complete", [boolV true, boolV true, boolV (decide (q.dispatchID = did)), natV s.cgen]⟩ =
+      some (ServerRequest.enc { q.req with st := 3, rev := q.req.rev + 1 }) := by
+    rw [hMatch, ServerRequest.step_complete, ite_eq_left_iff]; intro h
+    exact absurd ⟨hGenLe, hRevRoom, rfl, rfl, rfl, hProp, hAcc, hGen⟩ h
+  have hReplay1 : ProposalStep dpParams rqParams s s1 := .replayCompletedWrapUpMove did hBoundID hCol hPh hDispStep
+  have hIdem : { s1 with reqs := settleProposalsOnDone rqParams s1.cgen did s1.reqs } = s1 := by
+    simp [s1, settleProposalsOnDone_idempotent]
+  have hReplay2 : ProposalStep dpParams rqParams s1 s1 := by
+    have h := ProposalStep.replayCompletedWrapUpMove (dpParams := dpParams) (rqParams := rqParams)
+      (s := s1) did hBoundID hCol hPh hDispStep
+    simpa [hIdem] using h
+  refine ⟨hReplay1, hReplay2, hCol, rfl, rfl, by simp [settleProposalSlot, hStep], ?_⟩
+  intro sBad hBad
+  cases hBad with
+  | bareMoveToWorking hRev => omega
+  | prepareProposal _ _ _ _ _ _ _ _ hD =>
+    exfalso; rw [Dispatch.step_prepare] at hD; simp [hCol] at hD
+  | acceptPrepared _ hC => omega
+  | rejectProposal i hi rq' hReq =>
+    refine ⟨hCol, rfl, rfl, fun hNoDone r' hr' hDiff => ?_⟩
+    obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem hr'
+    by_cases hki : k = i
+    · subst hki; rw [List.getElem_set_self]
+      rw [ServerRequest.step_answer] at hReq; split at hReq
+      · have hEq := ServerRequest.enc_inj (Option.some.inj hReq); rw [← hEq]; simp
+      · cases hReq
+    · rw [List.getElem_set_ne (Ne.symm hki)] at hDiff ⊢
+      exact hNoDone _ (List.getElem_mem _) hDiff
+  | completeWrapUpMove _ _ _ hW => omega
+  | replayCompletedWrapUpMove did' hB' _ _ _ =>
+    rw [hBoundID] at hB'; cases hB'
+    refine ⟨hCol, rfl, rfl, fun hNoDone r' hr' hDiff => ?_⟩
+    obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hr'
+    by_cases hEq : r.dispatchID = did
+    · unfold settleProposalSlot at hDiff; split at hDiff <;> exact absurd hEq hDiff
+    · rw [(complete_different_dispatch_id_does_not_settle rqParams s.cgen did 4 r hEq).2.1]
+      exact hNoDone r hr hEq
 
 /-- `stageCompletedProposal`: when a `working` card holding an accepted
 `wrap-up` dispatch (`dp.bound = true`, `dp.ph = 3`, `dp.kd = 2`,
@@ -589,32 +670,60 @@ theorem witness_stageCompletedProposal_selective_by_dispatch_id :
     let dpWrap : Dispatch.Dp := ⟨1, 1, true, 3, 2, false, true, false, false, false⟩
     let s : ProposalCardState := ⟨true, 0, 3, 1, dpWrap, [reqA, reqB], some 10⟩
     let s' : ProposalCardState :=
-      { s with
-        col := 4
-        cardRev := 4
-        dp := { dpWrap with ph := 4, rcmp := true }
-        reqs := [{ reqA with req := { reqA.req with st := 3, rev := 3 } }, reqB] }
+      { s with col := 4, cardRev := 4, dp := { dpWrap with ph := 4, rcmp := true },
+               reqs := [{ reqA with req := { reqA.req with st := 3, rev := 3 } }, reqB] }
     ProposalStep dpParams rqParams s s' ∧
-    ¬ ∃ sBad, ProposalStep dpParams rqParams s sBad ∧ sBad.col = 4 ∧
-      ∃ q ∈ sBad.reqs, q.dispatchID = 20 ∧ q.req.st = 3 := by
-  let dpParams : Params := fun _ => 4
-  let rqParams : Params := fun _ => 8
+    ¬ ∃ sBad, ProposalStep dpParams rqParams s sBad ∧ sBad.col = 4 ∧ ∃ q ∈ sBad.reqs, q.dispatchID = 20 ∧ q.req.st = 3 := by
+  let dpParams : Params := fun _ => 4; let rqParams : Params := fun _ => 8
   let reqA : ProposalSlot := ⟨⟨2, 2, 1, true, 3⟩, 10, true, true, true⟩
   let reqB : ProposalSlot := ⟨⟨2, 2, 1, true, 3⟩, 20, true, true, true⟩
   let dpWrap : Dispatch.Dp := ⟨1, 1, true, 3, 2, false, true, false, false, false⟩
   let s : ProposalCardState := ⟨true, 0, 3, 1, dpWrap, [reqA, reqB], some 10⟩
   have hRun := completed_wrapup_proposal_settles_done dpParams rqParams s 10 reqA
-    rfl rfl rfl rfl rfl (by decide) (by decide) (by decide) (by decide)
-    rfl rfl rfl rfl (by decide) (by decide)
+    rfl rfl rfl rfl rfl (by decide) (by decide) (by decide) (by decide) rfl rfl rfl rfl (by decide) (by decide)
   have hOut : settleProposalsOnDone rqParams 1 10 [reqA, reqB] =
-      [{ reqA with req := { reqA.req with st := 3, rev := 3 } }, reqB] := by rfl
+      [{ reqA with req := { reqA.req with st := 3, rev := 3 } }, reqB] := rfl
   refine ⟨by simpa [s, hOut] using hRun.1, ?_⟩
   rintro ⟨sBad, hStepBad, hColBad, q, hqMem, hqId, hqSt⟩
-  have hNo := (completeWrapUpMove_cannot_settle_other_dispatch_id dpParams rqParams s sBad 10
-    rfl rfl hStepBad hColBad).2.2
+  have hNo := (completeWrapUpMove_cannot_settle_other_dispatch_id dpParams rqParams s sBad 10 rfl rfl hStepBad hColBad).2.2
   have hPre : ∀ r ∈ s.reqs, r.dispatchID ≠ 10 → r.req.st ≠ 3 := by
+    intro r hr hDiff; simp only [s, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl
+    · exact absurd rfl hDiff
+    · decide
+  exact hNo hPre q hqMem (by omega) hqSt
+
+/-- Concrete 2-request witness for `done → done` exact replay (`PMQA-007`): keeps
+`col = 4, cardRev = 6, dp = dpDone` unchanged, settles ONLY `dispatchID = 10`, leaves `20`
+untouched (`¬ ∃ sBad` settling `20`), and is strictly idempotent on repeated replay (`s1 → s1`). -/
+theorem witness_replayCompletedWrapUpMove_settles_legacy_and_idempotent :
+    let dpParams : Params := fun _ => 4
+    let rqParams : Params := fun _ => 8
+    let reqA : ProposalSlot := ⟨⟨2, 2, 1, true, 3⟩, 10, true, true, true⟩
+    let reqB : ProposalSlot := ⟨⟨2, 2, 1, true, 3⟩, 20, true, true, true⟩
+    let dpDone : Dispatch.Dp := ⟨1, 1, true, 4, 2, false, true, true, false, false⟩
+    let sDone : ProposalCardState := ⟨true, 4, 6, 1, dpDone, [reqA, reqB], some 10⟩
+    let s1 : ProposalCardState := { sDone with reqs := [{ reqA with req := { reqA.req with st := 3, rev := 3 } }, reqB] }
+    ProposalStep dpParams rqParams sDone s1 ∧ ProposalStep dpParams rqParams s1 s1 ∧
+    s1.col = 4 ∧ s1.cardRev = 6 ∧ s1.dp = dpDone ∧
+    ¬ ∃ sBad, ProposalStep dpParams rqParams sDone sBad ∧ ∃ q ∈ sBad.reqs, q.dispatchID = 20 ∧ q.req.st = 3 := by
+  let dpParams : Params := fun _ => 4; let rqParams : Params := fun _ => 8
+  let reqA : ProposalSlot := ⟨⟨2, 2, 1, true, 3⟩, 10, true, true, true⟩
+  let reqB : ProposalSlot := ⟨⟨2, 2, 1, true, 3⟩, 20, true, true, true⟩
+  let dpDone : Dispatch.Dp := ⟨1, 1, true, 4, 2, false, true, true, false, false⟩
+  let sDone : ProposalCardState := ⟨true, 4, 6, 1, dpDone, [reqA, reqB], some 10⟩
+  obtain ⟨hR1, hR2, hCol, hRev, hDp, _, hGuard⟩ :=
+    replayCompletedWrapUpMove_settles_legacy_and_is_idempotent dpParams rqParams sDone 10 reqA
+      rfl rfl rfl rfl rfl rfl (by decide) (by decide) (by decide) (by decide)
+      rfl rfl rfl rfl (by decide) (by decide)
+  have hOut : settleProposalsOnDone rqParams 1 10 [reqA, reqB] =
+      [{ reqA with req := { reqA.req with st := 3, rev := 3 } }, reqB] := rfl
+  refine ⟨by simpa [sDone, hOut] using hR1, by simpa [sDone, hOut] using hR2, hCol, hRev, hDp, ?_⟩
+  rintro ⟨sBad, hStepBad, q, hqMem, hqId, hqSt⟩
+  have hNo := (hGuard sBad hStepBad).2.2.2
+  have hPre : ∀ r ∈ sDone.reqs, r.dispatchID ≠ 10 → r.req.st ≠ 3 := by
     intro r hr hDiff
-    simp only [s, List.mem_cons, List.not_mem_nil, or_false] at hr
+    simp only [sDone, List.mem_cons, List.not_mem_nil, or_false] at hr
     rcases hr with rfl | rfl
     · exact absurd rfl hDiff
     · decide
@@ -864,8 +973,11 @@ def auditedProposals : List Lean.Name := [
   ``supersede_unblocks_proposal,
   ``complete_different_dispatch_id_does_not_settle,
   ``completeWrapUpMove_cannot_settle_other_dispatch_id,
+  ``settleProposalsOnDone_idempotent,
+  ``replayCompletedWrapUpMove_settles_legacy_and_is_idempotent,
   ``completed_wrapup_proposal_settles_done,
   ``witness_stageCompletedProposal_selective_by_dispatch_id,
+  ``witness_replayCompletedWrapUpMove_settles_legacy_and_idempotent,
   ``preExistingStep_preserves_goals,
   ``preexisting_intake_reaches_authorized_outcomes
 ]
