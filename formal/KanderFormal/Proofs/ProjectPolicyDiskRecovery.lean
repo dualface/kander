@@ -1,8 +1,10 @@
 import KanderFormal.Proofs.ProjectPolicy
 
-/-! Disk-reconstructed startup recovery, cryptographic receipt-scope ownership
-soundness, cross-scope isolation, and fail-closed legacy audit refusal proofs
-for `Machines.ProjectPolicy` (E3).
+/-! Disk-reconstructed startup recovery, receipt-scope ownership soundness
+(under abstract `ReceiptId` and `HonestPolicyLog`; Go's SHA-256 `receiptScope`
+encoding in `internal/server/receipt_scope.go` is an external TCB assumption),
+cross-scope isolation, and fail-closed legacy audit refusal proofs for
+`Machines.ProjectPolicy` (E3).
 -/
 namespace KanderFormal.Proofs.ProjectPolicyDiskRecovery
 

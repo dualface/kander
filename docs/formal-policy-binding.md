@@ -34,7 +34,7 @@ This companion document details the `projectpolicy` (Group E3) and `projectbindi
 
 **Tests:** `internal/server/policy_kernel_test.go`, `internal/server/policy_test.go`, `internal/server/policy_enforce_test.go`, `internal/server/policy_enforce_internal_test.go`, `internal/config/policy_cache_kernel_test.go`, and `internal/config/policy_test.go`.
 
-**External TCB assumptions:** Lean 4 kernel and three standard axioms (`propext`, `Classical.choice`, `Quot.sound`); depth-4 differential vector compensation and SHA-256 source-digest checks; exclusive project lock serialization (`p.lockBoard()`); atomic `control/policy.json` replacement (`writeJSON` / `fs.WriteTextAtomic`); durable append+sync audit writes (`fs.OpenAppendFile`) with torn-tail `\n` framing; file-lock serialization of `BeginPolicyRefresh` in `internal/config`; and eventual storage availability on restart.
+**External TCB assumptions:** Lean 4 kernel and three standard axioms (`propext`, `Classical.choice`, `Quot.sound`); depth-4 differential vector compensation and SHA-256 source-digest checks; exclusive project lock serialization (`p.lockBoard()`); atomic `control/policy.json` replacement (`writeJSON` / `fs.WriteTextAtomic`); durable append+sync audit writes (`fs.OpenAppendFile`) with torn-tail `\n` framing; collision-resistant length-prefixed SHA-256 `receiptScope` encoding in `internal/server/receipt_scope.go` (which grounds the abstract `ReceiptId` and `HonestPolicyLog` premises in `ProjectPolicyDiskRecovery.lean`; Lean does not verify SHA-256 itself); file-lock serialization of `BeginPolicyRefresh` in `internal/config`; and eventual storage availability on restart.
 
 ## Project Registration, Repository Binding Matrix, and Rebind Recovery (E4)
 
