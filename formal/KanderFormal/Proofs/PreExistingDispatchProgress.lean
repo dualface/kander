@@ -163,7 +163,7 @@ inductive PreExistingJointStep (dpParams rqParams : Params) :
           (addRowsRev rows mid 1) pending (fun k => if k = mid then next.col else col k) cgen inGroup props)
   | cleanupProposal (mid : Nat) (next : ProposalCardState)
       (hStep : ProposalStep dpParams rqParams
-        ⟨inGroup mid, col mid, active.board.revision mid, cgen mid, execs.dispatch mid, props mid, none⟩ next)
+        ⟨inGroup mid, col mid, active.board.revision mid, cgen mid, execs.dispatch mid, props mid, none, none⟩ next)
       (hSameRev : next.cardRev = active.board.revision mid) :
       PreExistingJointStep dpParams rqParams
         (.preRework p rs later active origs copies chain source cycle execs rows pending col cgen inGroup props)
@@ -206,25 +206,26 @@ private theorem lift_reject_only (dpParams rqParams : Params)
     (mid : Nat) {a b : ProposalCardState} (hPath : Path (RejectOnlyStep rqParams) a b) :
     ∀ (execs : JointReviewProgress.ReworkExecState) (col : Nat → Nat) (props : Nat → List ProposalSlot),
       inGroup mid = a.inGroup → col mid = a.col → active.board.revision mid = a.cardRev →
-      cgen mid = a.cgen → execs.dispatch mid = a.dp → props mid = a.reqs → a.boundDispatchID = none →
+      cgen mid = a.cgen → execs.dispatch mid = a.dp → props mid = a.reqs →
+      a.boundDispatchID = none → a.completedPayload = none →
       Path (PreExistingJointStep dpParams rqParams)
         (.preRework p rs later active origs copies chain source cycle execs rows pending col cgen inGroup props)
         (.preRework p rs later active origs copies chain source cycle execs rows pending col cgen inGroup
           (fun k => if k = mid then b.reqs else props k)) := by
   induction hPath with
   | @nil u =>
-    intro execs col props _ _ _ _ _ hPr _
+    intro execs col props _ _ _ _ _ hPr _ _
     have hEqP : (fun k => if k = mid then u.reqs else props k) = props := by
       funext k; by_cases hk : k = mid <;> simp [hk, hPr]
     rw [hEqP]; exact .nil _
   | @cons x y z hStep _ ih =>
-    intro execs col props hIG hC hRev hG hD hPr hBid
+    intro execs col props hIG hC hRev hG hD hPr hBid hPay
     cases hStep with
     | reject i hi rq' hReq =>
       have hStepP : ProposalStep dpParams rqParams
-          ⟨inGroup mid, col mid, active.board.revision mid, cgen mid, execs.dispatch mid, props mid, none⟩
+          ⟨inGroup mid, col mid, active.board.revision mid, cgen mid, execs.dispatch mid, props mid, none, none⟩
           { x with reqs := x.reqs.set i { x.reqs[i]'hi with req := rq' } } := by
-        have hEqX : (⟨inGroup mid, col mid, active.board.revision mid, cgen mid, execs.dispatch mid, props mid, none⟩ : ProposalCardState) = x := by
+        have hEqX : (⟨inGroup mid, col mid, active.board.revision mid, cgen mid, execs.dispatch mid, props mid, none, none⟩ : ProposalCardState) = x := by
           cases x; simp_all
         rw [hEqX]; exact .rejectProposal i hi rq' hReq
       have hEqE : ({ execs with dispatch := JointReviewProgress.updateDp execs.dispatch mid x.dp } : JointReviewProgress.ReworkExecState) = execs := by
@@ -241,7 +242,7 @@ private theorem lift_reject_only (dpParams rqParams : Params)
         simpa [hEqE, hEqC] using PreExistingJointStep.cleanupProposal (dpParams := dpParams) (rqParams := rqParams)
           mid { x with reqs := x.reqs.set i { x.reqs[i]'hi with req := rq' } } hStepP hRev.symm
       have hRest := ih execs col (fun k => if k = mid then (x.reqs.set i { x.reqs[i]'hi with req := rq' }) else props k)
-        hIG hC hRev hG hD (by simp) hBid
+        hIG hC hRev hG hD (by simp) hBid hPay
       have hEqP : (fun k => if k = mid then z.reqs else if k = mid then (x.reqs.set i { x.reqs[i]'hi with req := rq' }) else props k) =
           (fun k => if k = mid then z.reqs else props k) := by
         funext k; by_cases hk : k = mid <;> simp [hk]
@@ -382,11 +383,11 @@ private theorem clean_member_ids (dpParams rqParams : Params)
             simp only [activeD, rowsD, hK1]
             exact .cons (.cleanupDispatch mid s1 (hBndStep hB)) (.nil _)
         let pcs : ProposalCardState :=
-          ⟨inGroup mid, colD mid, activeD.board.revision mid, cgen mid, execsD.dispatch mid, props mid, none⟩
+          ⟨inGroup mid, colD mid, activeD.board.revision mid, cgen mid, execsD.dispatch mid, props mid, none, none⟩
         obtain ⟨pcs', hRejPath, hGrp', hGen', hDp', hCol', hRev', hClr'⟩ :=
           reject_all_blocking_proposals_reject_only rqParams pcs (fun q hq _ => hRoomP q hq)
         have hPathP := lift_reject_only dpParams rqParams p rs later activeD origs copies chain
-          source cycle rowsD pending cgen inGroup mid hRejPath execsD colD props rfl rfl rfl rfl rfl rfl rfl
+          source cycle rowsD pending cgen inGroup mid hRejPath execsD colD props rfl rfl rfl rfl rfl rfl rfl rfl
         let props1 : Nat → List ProposalSlot := fun k => if k = mid then pcs'.reqs else props k
         have hRmR1 : (execsD.dispatch mid).round + 1 ≤ dpParams "maxRound" := by
           simp only [execsD, JointReviewProgress.updateDp, ite_true]

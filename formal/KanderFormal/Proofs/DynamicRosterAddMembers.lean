@@ -196,13 +196,15 @@ theorem pairNat_inj {a1 b1 a2 b2 : Nat} (h : pairNat a1 b1 = pairNat a2 b2) :
 
 /-- Request envelope for `add_members` (`internal/board/review_plan_extend.go:24-43`,
 `internal/server/review_actions.go:82-90`, `internal/board/review_plan_members.go:128-144`).
-Carries NO independent `payloadDigest` field: the payload digest is computed
-directly and injectively from `(planID, expectedPlanRev, newMemberID)`. -/
+Carries all persisted request fields including provenance (`author`, `basis`)
+with NO independent `payloadDigest` field. -/
 structure AddMembersRequest where
   operation : Nat
   planID : Nat
   expectedPlanRev : Nat
   newMemberID : Nat
+  author : Nat
+  basis : Nat
   active : Bool
   free : Bool
   inGroup : Bool
@@ -210,19 +212,24 @@ structure AddMembersRequest where
   noUnplannedRuns : Bool
   deriving DecidableEq
 
-/-- Production request payload digest derived directly from the target plan ID,
-expected plan revision, and added member ID (mirrors `payloadDigest(ReviewPlanExtension)`). -/
+/-- Production request payload digest derived directly from the full persisted
+`add_members` extension request `(planID, expectedPlanRev, newMemberID, author, basis)`
+(mirrors `payloadDigest(ReviewPlanExtension)` in `internal/server/publications.go:56-68`). -/
 def addMembersPayloadDigest (req : AddMembersRequest) : Nat :=
-  pairNat req.planID (pairNat req.expectedPlanRev req.newMemberID)
+  pairNat req.planID (pairNat req.expectedPlanRev
+    (pairNat req.newMemberID (pairNat req.author req.basis)))
 
-/-- Injectivity of `addMembersPayloadDigest`: any change to `planID`,
-`expectedPlanRev`, or `newMemberID` produces a strictly distinct digest. -/
+/-- Injectivity of `addMembersPayloadDigest`: changing ANY of `planID`,
+`expectedPlanRev`, `newMemberID`, `author`, or `basis` yields a strictly distinct digest. -/
 theorem addMembersPayloadDigest_inj {r1 r2 : AddMembersRequest}
     (h : addMembersPayloadDigest r1 = addMembersPayloadDigest r2) :
-    r1.planID = r2.planID ∧ r1.expectedPlanRev = r2.expectedPlanRev ∧ r1.newMemberID = r2.newMemberID := by
-  obtain ⟨hPlan, hRest⟩ := pairNat_inj h
-  obtain ⟨hRev, hMem⟩ := pairNat_inj hRest
-  exact ⟨hPlan, hRev, hMem⟩
+    r1.planID = r2.planID ∧ r1.expectedPlanRev = r2.expectedPlanRev ∧
+    r1.newMemberID = r2.newMemberID ∧ r1.author = r2.author ∧ r1.basis = r2.basis := by
+  obtain ⟨hPlan, h1⟩ := pairNat_inj h
+  obtain ⟨hRev, h2⟩ := pairNat_inj h1
+  obtain ⟨hMem, h3⟩ := pairNat_inj h2
+  obtain ⟨hAuth, hBas⟩ := pairNat_inj h3
+  exact ⟨hPlan, hRev, hMem, hAuth, hBas⟩
 
 private theorem pubStep_published_preserves {s1 s2 : ReviewPublicationProgress.MultiPubState}
     (hStep : ReviewPublicationProgress.PubStep s1 s2) (hPub : s1.status = 2) :
@@ -291,6 +298,7 @@ an already-published receipt (`status = 2`) is replay-only and NEVER satisfies `
 def AddMembersAuthorized (planID : Nat) (w0 : ReviewBatchClosure.SealWindow) (req : AddMembersRequest)
     (sPubPre sPubPost : ReviewPublicationProgress.MultiPubState) : Prop :=
   req.planID = planID ∧
+  req.author ≠ 0 ∧ req.basis ≠ 0 ∧
   sPubPre.status = 1 ∧
   sPubPost.status = 2 ∧
   ReviewPublicationProgress.PubStep sPubPre sPubPost ∧
@@ -355,9 +363,9 @@ theorem add_members_step_refused_stale_cas (batchCount : Nat) (req : AddMembersR
   exact hStale (authorized_add_members_forces_cas hStep).2.1
 
 /-- Direct negative control (`PMQA-003`): a prepared publication confirmed for an
-older request `reqOld` (different `expectedPlanRev`, `planID`, or `newMemberID`)
-CANNOT authorize an edited request `reqNew` even when `reqNew` matches the new
-window's CAS — `addMembersPayloadDigest_inj` proves the derived digests differ. -/
+older request `reqOld` (different `planID`, `expectedPlanRev`, `newMemberID`,
+`author`, OR `basis` — e.g., editing ONLY the `basis` after confirmation)
+CANNOT authorize `reqNew` even when `reqNew` matches the window's CAS. -/
 theorem add_members_step_refused_old_digest_with_new_request (batchCount : Nat)
     (reqOld reqNew : AddMembersRequest) (planID : Nat)
     (w0 : ReviewBatchClosure.SealWindow) (p0 : ReviewBatchDispositions.Plan)
@@ -365,20 +373,23 @@ theorem add_members_step_refused_old_digest_with_new_request (batchCount : Nat)
     (hMat : sPubPre.material = some mat)
     (hOldDigest : mat.materialDigest = addMembersPayloadDigest reqOld)
     (hChanged : reqOld.planID ≠ reqNew.planID ∨ reqOld.expectedPlanRev ≠ reqNew.expectedPlanRev ∨
-      reqOld.newMemberID ≠ reqNew.newMemberID) :
+      reqOld.newMemberID ≠ reqNew.newMemberID ∨ reqOld.author ≠ reqNew.author ∨
+      reqOld.basis ≠ reqNew.basis) :
     ¬ ∃ planID' w1 p1 sPubPost,
       AuthorizedAddMembersStep batchCount reqNew (planID, w0, p0, sPubPre) (planID', w1, p1, sPubPost) := by
   rintro ⟨_, _, _, _, hStep⟩
   cases hStep with
   | add _ _ _ _ _ hAuth _ =>
-    obtain ⟨_, _, _, _, mat', hMat', _, _, hDigNew, _, _⟩ := hAuth
+    obtain ⟨_, _, _, _, _, _, mat', hMat', _, _, hDigNew, _, _⟩ := hAuth
     rw [hMat] at hMat'
     cases hMat'
-    have hEq := addMembersPayloadDigest_inj (hOldDigest.symm.trans hDigNew)
-    rcases hChanged with h | h | h
-    · exact h hEq.1
-    · exact h hEq.2.1
-    · exact h hEq.2.2
+    obtain ⟨hP, hR, hM, hA, hB⟩ := addMembersPayloadDigest_inj (hOldDigest.symm.trans hDigNew)
+    rcases hChanged with h | h | h | h | h
+    · exact h hP
+    · exact h hR
+    · exact h hM
+    · exact h hA
+    · exact h hB
 
 /-- Direct negative control (`PMQA-003`, `internal/server/reviews.go:63-69`): an
 already-published receipt (`sPub.status = 2`) CANNOT authorize a new plan write
@@ -391,7 +402,7 @@ theorem add_members_step_refused_already_published_replay (batchCount : Nat) (re
   rintro ⟨_, _, _, _, hStep⟩
   cases hStep with
   | add _ _ _ _ _ hAuth _ =>
-    have h1 := hAuth.2.1
+    have h1 := hAuth.2.2.2.1
     omega
 
 /-- Direct negative control (`PMQA-003`): any request failing `AddMembersAuthorized`
@@ -470,6 +481,7 @@ theorem add_members_then_batch_seal_reaches_done
     (pages : List UploadPage) (o : ReviewedDelivery.Observation)
     (hOldCovers : ∀ id ∈ w0.memberIDs, w0.excluded id = false → ∃ m ∈ oldMembers, m.id = id)
     (hReqPlan : req.planID = planID)
+    (hReqProv : req.author ≠ 0 ∧ req.basis ≠ 0)
     (hReqOp : req.operation = mat.operation)
     (hReqDig : addMembersPayloadDigest req = mat.materialDigest)
     (hReqCas : req.expectedPlanRev = w0.revision)
@@ -608,7 +620,7 @@ theorem add_members_then_batch_seal_reaches_done
       rw [ReviewPublication.step_replayPublished]
       simp [ReviewPublicationProgress.projectMember, hPostSt])
   have hAuth : AddMembersAuthorized planID w0 req sPubPre sPubPost := by
-    refine ⟨hReqPlan, hPreSt, hPostSt, hComStep, mat, hPreMat, hPostMat, hReqOp.symm, hReqDig.symm, ?_, ?_⟩
+    refine ⟨hReqPlan, hReqProv.1, hReqProv.2, hPreSt, hPostSt, hComStep, mat, hPreMat, hPostMat, hReqOp.symm, hReqDig.symm, ?_, ?_⟩
     · intro id hMem hNotEx
       obtain ⟨m, hInOld, hIdEq⟩ := hOldCovers id hMem hNotEx
       exact ⟨m, hSplit ▸ List.mem_append_left _ hInOld, hIdEq⟩
@@ -699,13 +711,15 @@ theorem witness_add_members_authorized_and_stale_cas_refused :
     let w0 : ReviewBatchClosure.SealWindow :=
       ⟨1, 1, [0], fun _ => false, fun _ => st0, [], [⟨0, true, false⟩, ⟨1, false, false⟩], true⟩
     let w1 := addMemberWindow w0 1 1
-    let reqStale : AddMembersRequest := ⟨7, 1, 0, 1, true, true, true, true, true⟩
-    let reqOk : AddMembersRequest := ⟨7, 1, 1, 1, true, true, true, true, true⟩
+    let reqStale : AddMembersRequest := ⟨7, 1, 0, 1, 10, 20, true, true, true, true, true⟩
+    let reqOk : AddMembersRequest := ⟨7, 1, 1, 1, 10, 20, true, true, true, true, true⟩
+    let reqBasisEdited : AddMembersRequest := ⟨7, 1, 1, 1, 10, 21, true, true, true, true, true⟩
     let m0 : RosterAssembly.VersionedMember := ⟨0, 2, 1⟩
     let m1 : RosterAssembly.VersionedMember := ⟨1, 2, 1⟩
     let matStale : ReviewPublicationProgress.PreparedMaterial :=
       ⟨1, 7, addMembersPayloadDigest reqStale, [m0, m1]⟩
     addMembersPayloadDigest reqStale ≠ addMembersPayloadDigest reqOk ∧
+    addMembersPayloadDigest reqOk ≠ addMembersPayloadDigest reqBasisEdited ∧
     (∀ sPubPre, ¬ ∃ pid' w' p' sPubPost, AuthorizedAddMembersStep 1 reqStale (1, w0, p0, sPubPre) (pid', w', p', sPubPost)) ∧
     (∀ sPubOld, sPubOld.material = some matStale →
       ¬ ∃ pid' w' p' sPubPost, AuthorizedAddMembersStep 1 reqOk (1, w0, p0, sPubOld) (pid', w', p', sPubPost)) ∧
@@ -713,6 +727,7 @@ theorem witness_add_members_authorized_and_stale_cas_refused :
     (¬ ReviewBatchClosure.CanSeal w1 ∧ ReviewBatchClosure.finishSeal p0 w1 = none) ∧
     (∃ sPubPre sPubPost final sealed bFinal,
       AuthorizedAddMembersStep 1 reqOk (1, w0, p0, sPubPre) (1, w1, p0, sPubPost) ∧
+      (¬ ∃ pid' w' p' sPub2, AuthorizedAddMembersStep 1 reqBasisEdited (1, w0, p0, sPubPre) (pid', w', p', sPub2)) ∧
       (¬ ∃ pid' w' p' sPub2, AuthorizedAddMembersStep 1 reqOk (1, w0, p0, sPubPost) (pid', w', p', sPub2)) ∧
       ReviewPublicationProgress.PubStep sPubPost sPubPost ∧
       w1.revision = 2 ∧
@@ -744,8 +759,9 @@ theorem witness_add_members_authorized_and_stale_cas_refused :
       recRoles := fun _ => false, recFloor := 0, recReleased := false }
   let w0 : ReviewBatchClosure.SealWindow :=
     ⟨1, 1, [0], fun _ => false, fun _ => st0, [], [⟨0, true, false⟩, ⟨1, false, false⟩], true⟩
-  let reqStale : AddMembersRequest := ⟨7, 1, 0, 1, true, true, true, true, true⟩
-  let reqOk : AddMembersRequest := ⟨7, 1, 1, 1, true, true, true, true, true⟩
+  let reqStale : AddMembersRequest := ⟨7, 1, 0, 1, 10, 20, true, true, true, true, true⟩
+  let reqOk : AddMembersRequest := ⟨7, 1, 1, 1, 10, 20, true, true, true, true, true⟩
+  let reqBasisEdited : AddMembersRequest := ⟨7, 1, 1, 1, 10, 21, true, true, true, true, true⟩
   let m0 : RosterAssembly.VersionedMember := ⟨0, 2, 1⟩
   let m1 : RosterAssembly.VersionedMember := ⟨1, 2, 1⟩
   let matStale : ReviewPublicationProgress.PreparedMaterial :=
@@ -759,7 +775,10 @@ theorem witness_add_members_authorized_and_stale_cas_refused :
   let rows : List ReviewedDelivery.SourceRow := [⟨m0, .inr snap⟩, ⟨m1, .inr snap⟩]
   let page : UploadPage := ⟨[(m0, .deliver), (m1, .deliver)], [], by decide⟩
   let o : ReviewedDelivery.Observation := ⟨sha1, fun _ => 2, fun _ => 1⟩
-  have hDigNe : addMembersPayloadDigest reqStale ≠ addMembersPayloadDigest reqOk := by decide
+  have hDigNe : addMembersPayloadDigest reqStale ≠ addMembersPayloadDigest reqOk :=
+    fun h => by have := (addMembersPayloadDigest_inj h).2.1; simp [reqStale, reqOk] at this
+  have hBasisNe : addMembersPayloadDigest reqOk ≠ addMembersPayloadDigest reqBasisEdited :=
+    fun h => by have := (addMembersPayloadDigest_inj h).2.2.2.2; simp [reqOk, reqBasisEdited] at this
   have hStaleRef : ∀ sPubPre, ¬ ∃ pid' w' p' sPubPost,
       AuthorizedAddMembersStep 1 reqStale (1, w0, p0, sPubPre) (pid', w', p', sPubPost) :=
     fun sPubPre => add_members_step_refused_stale_cas 1 reqStale 1 w0 p0 sPubPre (by decide)
@@ -775,7 +794,7 @@ theorem witness_add_members_authorized_and_stale_cas_refused :
        (fun _ h => by simp [e1, ReviewBatchClosure.Batch.required, reqs] at h), rfl⟩
       (fun _ _ => rfl) .nil
   obtain ⟨hRef0, hRef1, _, _, hCanSeal, sPubPre, sPubPost, final, sealed, bFinal,
-      _, _, hPostSt, _, _, hPostReplay, hAuthStep, hSteps, hFin, _, hDelP, hDelO⟩ :=
+      _, _, hPostSt, hPreMat, _, hPostReplay, hAuthStep, hSteps, hFin, _, hDelP, hDelO⟩ :=
     add_members_then_batch_seal_reaches_done world 10 mat [m0] m1 (fun _ _ _ _ => 5) [m0, m1] 42 1 reqOk
       rfl ⟨by decide, by decide, fun m hm => by
         simp only [mat, List.mem_cons, List.not_mem_nil, or_false] at hm
@@ -785,7 +804,7 @@ theorem witness_add_members_authorized_and_stale_cas_refused :
         rcases hm with rfl | rfl <;> exact ⟨rfl, rfl, by decide⟩)
       (fun _ h => h) (fun _ h => h) p0 [s0] e1 w0 (fun _ => "c") rows [page] o
       (fun id hId _ => by simp only [w0, List.mem_singleton] at hId; subst hId; exact ⟨m0, by simp, rfl⟩)
-      rfl rfl rfl rfl rfl ⟨rfl, rfl, rfl, rfl, rfl⟩
+      rfl ⟨by decide, by decide⟩ rfl rfl rfl rfl ⟨rfl, rfl, rfl, rfl, rfl⟩
       rfl rfl rfl rfl (by decide) (by decide) rfl
       (by simp [w0, m1]) (by decide) rfl
       (fun id hId _ => by simp only [w0, List.mem_singleton] at hId; subst hId; exact ⟨0, by decide, by decide⟩)
@@ -818,10 +837,13 @@ theorem witness_add_members_authorized_and_stale_cas_refused :
             ⟨rfl, rfl, rfl, ⟨1, by decide, by decide, by decide⟩, (fun h => by cases h),
              (fun _ _ h => by cases h), (fun h _ => absurd rfl h), (fun _ _ h => by cases h)⟩⟩)
       (by decide) rfl (by decide)
+  have hBasisEditRef :=
+    add_members_step_refused_old_digest_with_new_request 1 reqOk reqBasisEdited 1 w0 p0
+      sPubPre mat hPreMat rfl (Or.inr (Or.inr (Or.inr (Or.inr (by decide)))))
   have hNoReplayWrite :=
     add_members_step_refused_already_published_replay 1 reqOk 1 w0 p0 sPubPost hPostSt
-  exact ⟨hDigNe, hStaleRef, hOldDigRef, hRef0, hRef1,
-    sPubPre, sPubPost, final, sealed, bFinal, hAuthStep, hNoReplayWrite, hPostReplay,
+  exact ⟨hDigNe, hBasisNe, hStaleRef, hOldDigRef, hRef0, hRef1,
+    sPubPre, sPubPost, final, sealed, bFinal, hAuthStep, hBasisEditRef, hNoReplayWrite, hPostReplay,
     rfl, hCanSeal, hSteps, hFin, hDelP, hDelO⟩
 
 def auditedAddMembers : List Lean.Name := [

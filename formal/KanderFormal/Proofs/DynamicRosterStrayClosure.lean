@@ -24,15 +24,17 @@ structure PlanBatchShape where
   requirements : List (ReviewCycle.Role × String)
   deriving DecidableEq
 
-/-- Concrete persisted review run record (`internal/board/reviews.go:354-433`),
-carrying its unique run ID, immutable batch shape (`batchID`, `members`,
-`requirements`), reviewed role & cycle, and publication flag (`published = false`
-on prepare, transitioned to `true` only by `publishReviewRun`). -/
+/-- Concrete persisted review run record (`internal/board/reviews.go:354-433`,
+`internal/board/review_publication.go:15-78`): `finalized = false, published = false`
+on prepare; `finalizeReviewRun` sets `finalized := true, successful := ok`;
+`publishReviewRun` publishes only a finalized run matching `rec.runID`. -/
 structure RunRec where
   runID : String
   batch : PlanBatchShape
   role : ReviewCycle.Role
   cycle : String
+  finalized : Bool
+  successful : Bool
   published : Bool
   deriving DecidableEq
 
@@ -113,9 +115,13 @@ def setCardsPlan (cards : Nat → CardMeta) (members : List Nat) (pid : Nat) : N
 def appendRun (cards : Nat → CardMeta) (members : List Nat) (rec : RunRec) : Nat → CardMeta :=
   fun x => if x ∈ members then { cards x with runs := rec :: (cards x).runs } else cards x
 
+def finalizeCardRuns (cards : Nat → CardMeta) (runID : String) (ok : Bool) : Nat → CardMeta :=
+  fun x => { cards x with runs := (cards x).runs.map fun r =>
+    if r.runID == runID && !r.finalized then { r with finalized := true, successful := ok } else r }
+
 def publishCardRuns (cards : Nat → CardMeta) (runID : String) : Nat → CardMeta :=
   fun x => { cards x with runs := (cards x).runs.map fun r =>
-    if r.runID == runID then { r with published := true } else r }
+    if r.runID == runID && r.finalized then { r with published := true } else r }
 
 /-- Any clean initial board: no plans exist yet and no card holds a plan
 pointer or review run (arbitrary initial group membership and active cards). -/
@@ -137,20 +143,22 @@ theorem cleanInit_satisfies_strayInv (initInGroup initActive : Nat → Bool) :
 and invoking `Machines.ReviewPlan` on every plan transition. -/
 inductive GroupPlanStrayStep : GroupStrayState → GroupStrayState → Prop
   | prepareOffPlanRun (runMembers : List Nat) (rec : RunRec)
-      (hUnpub : rec.published = false)
+      (hUnfin : rec.finalized = false) (hUnpub : rec.published = false)
       (hReqRole : (rec.role, "required") ∈ rec.batch.requirements)
       (hUnplanned : ∀ tid ∈ runMembers, (s.cards tid).plan = none)
       (hGroupFree : (∃ tid ∈ runMembers, (s.cards tid).inGroup = true) → groupFreeFor s s.nextPlan) :
       GroupPlanStrayStep s { s with cards := appendRun s.cards runMembers rec }
   | preparePlannedRun (pid : Nat) (p : PlanMeta) (runMembers : List Nat) (rec : RunRec)
-      (hUnpub : rec.published = false)
+      (hUnfin : rec.finalized = false) (hUnpub : rec.published = false)
       (hPlan : s.plans pid = some p)
       (hMem : ∀ tid ∈ runMembers, tid ∈ p.members) :
       GroupPlanStrayStep s { s with cards := appendRun s.cards runMembers rec }
-  | publishReviewRun (runID : String) (tid : Nat) (rec : RunRec)
-      (hMem : rec ∈ (s.cards tid).runs)
-      (hUnpub : rec.published = false) :
-      GroupPlanStrayStep s { s with cards := publishCardRuns s.cards runID }
+  | finalizeReviewRun (tid : Nat) (rec : RunRec) (ok : Bool)
+      (hMem : rec ∈ (s.cards tid).runs) (hUnfin : rec.finalized = false) :
+      GroupPlanStrayStep s { s with cards := finalizeCardRuns s.cards rec.runID ok }
+  | publishReviewRun (tid : Nat) (rec : RunRec)
+      (hMem : rec ∈ (s.cards tid).runs) (hFin : rec.finalized = true) (hUnpub : rec.published = false) :
+      GroupPlanStrayStep s { s with cards := publishCardRuns s.cards rec.runID }
   | createReviewPlan (members batches : List Nat) (sealFlag groupFree groupCovered noUnplannedRuns : Bool)
       (kparams : Params) (kstate' : State)
       (hGroupMembers : ∀ tid ∈ members, (s.cards tid).inGroup = true)
@@ -248,15 +256,66 @@ private theorem planActive_appendRun (s : GroupStrayState) (runMembers : List Na
   · rintro ⟨hG, tid, hMem, ⟨hIG, hAct⟩, hPtr⟩
     refine ⟨hG, tid, hMem, ?_, ?_⟩ <;> by_cases hm : tid ∈ runMembers <;> simp [appendRun, hm, hIG, hAct, hPtr]
 
+private theorem planActive_finalizeCardRuns (s : GroupStrayState) (runID : String) (ok : Bool)
+    (pid : Nat) (p : PlanMeta) :
+    planActive { s with cards := finalizeCardRuns s.cards runID ok } pid p ↔ planActive s pid p := by
+  simp [planActive, cardInGroupActive, finalizeCardRuns]
+
 private theorem planActive_publishCardRuns (s : GroupStrayState) (runID : String)
     (pid : Nat) (p : PlanMeta) :
     planActive { s with cards := publishCardRuns s.cards runID } pid p ↔ planActive s pid p := by
   simp [planActive, cardInGroupActive, publishCardRuns]
 
+private theorem putPlan_preserves_wf (hInv : StrayInv s) {pid0 : Nat} {p0 : PlanMeta} (pNew : PlanMeta)
+    (hPlan0 : s.plans pid0 = some p0) (hSameMem : pNew.members = p0.members) (hSameIG : pNew.inGroup = p0.inGroup)
+    (hKNew : lookup "planned" pNew.kstate = some (boolV true) ∧ lookup "sealed" pNew.kstate = some (boolV pNew.sealed)) :
+    (∀ pid p, putPlan s.plans pid0 pNew pid = some p → pid < s.nextPlan) ∧
+    (∀ pid p tid, putPlan s.plans pid0 pNew pid = some p → tid ∈ p.members →
+      (s.cards tid).plan = some pid ∧ (s.cards tid).inGroup = p.inGroup) ∧
+    (∀ tid pid, (s.cards tid).plan = some pid → ∃ p, putPlan s.plans pid0 pNew pid = some p ∧ tid ∈ p.members) ∧
+    (∀ pid p, putPlan s.plans pid0 pNew pid = some p →
+      lookup "planned" p.kstate = some (boolV true) ∧ lookup "sealed" p.kstate = some (boolV p.sealed)) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro pid p hp; by_cases hEq : pid = pid0
+    · rw [hEq]; exact hInv.wfPlanId pid0 p0 hPlan0
+    · simp [putPlan, hEq] at hp; exact hInv.wfPlanId pid p hp
+  · intro pid p tid hp hm; by_cases hEq : pid = pid0
+    · rw [hEq] at hp ⊢; simp [putPlan] at hp; subst hp
+      simpa [hSameIG] using hInv.wfMemberPtr pid0 p0 tid hPlan0 (hSameMem ▸ hm)
+    · simp [putPlan, hEq] at hp; exact hInv.wfMemberPtr pid p tid hp hm
+  · intro tid pid hPtr; obtain ⟨p, hp, hm⟩ := hInv.wfPtrPlan tid pid hPtr; by_cases hEq : pid = pid0
+    · rw [hEq] at hp ⊢; rw [hPlan0] at hp; cases hp; exact ⟨pNew, by simp [putPlan], hSameMem ▸ hm⟩
+    · exact ⟨p, by simp [putPlan, hEq, hp], hm⟩
+  · intro pid p hp; by_cases hEq : pid = pid0
+    · rw [hEq] at hp; simp [putPlan] at hp; subst hp; exact hKNew
+    · simp [putPlan, hEq] at hp; exact hInv.wfKernel pid p hp
+
+private theorem putCard_unplanned_preserves_inv (hInv : StrayInv s) {tid0 : Nat} (cNew : CardMeta)
+    (hNoPlan0 : (s.cards tid0).plan = none) (hNoRuns0 : (s.cards tid0).runs = [])
+    (hNewPlan : cNew.plan = none) (hNewRuns : cNew.runs = []) :
+    StrayInv { s with cards := putCard s.cards tid0 cNew } := by
+  have hActiveSub : ∀ pid p, planActive { s with cards := putCard s.cards tid0 cNew } pid p → planActive s pid p := by
+    intro pid p ⟨hIG, tid, hMem, ⟨hTIG, hTAct⟩, hTPtr⟩
+    have hNe : tid ≠ tid0 := fun h => by subst h; simp [putCard, hNewPlan] at hTPtr
+    simp [putCard, hNe] at hTIG hTAct hTPtr; exact ⟨hIG, tid, hMem, ⟨hTIG, hTAct⟩, hTPtr⟩
+  refine ⟨hInv.wfPlanId, ?_, ?_, hInv.wfKernel, ?_, ?_⟩
+  · intro pid p tid hp hm; obtain ⟨hPtr, hIG⟩ := hInv.wfMemberPtr pid p tid hp hm
+    have hNe : tid ≠ tid0 := fun h => by subst h; rw [hNoPlan0] at hPtr; cases hPtr
+    simp [putCard, hNe, hPtr, hIG]
+  · intro tid pid hPtr; have hNe : tid ≠ tid0 := fun h => by subst h; simp [putCard, hNewPlan] at hPtr
+    simp [putCard, hNe] at hPtr; exact hInv.wfPtrPlan tid pid hPtr
+  · intro pid1 p1 pid2 p2 hp1 hp2 hs1 hs2 ha1 ha2
+    exact hInv.noParallel pid1 p1 pid2 p2 hp1 hp2 hs1 hs2 (hActiveSub _ _ ha1) (hActiveSub _ _ ha2)
+  · rintro ⟨pid, p, hp, hUnsealed, hAct, tid, ⟨hIG, hActT⟩, hNoPlan, hRunsNe⟩
+    by_cases hEq : tid = tid0
+    · subst hEq; simp [putCard, hNewRuns] at hRunsNe
+    · simp [putCard, hEq] at hIG hActT hNoPlan hRunsNe
+      exact hInv.noStray ⟨pid, p, hp, hUnsealed, hActiveSub pid p hAct, tid, ⟨hIG, hActT⟩, hNoPlan, hRunsNe⟩
+
 theorem groupPlanStrayStep_preserves_inv {s t : GroupStrayState}
     (hInv : StrayInv s) (hStep : GroupPlanStrayStep s t) : StrayInv t := by
   cases hStep with
-  | prepareOffPlanRun runMembers rec _ _ hUnplanned hGroupFree =>
+  | prepareOffPlanRun runMembers rec _ _ _ hUnplanned hGroupFree =>
     have hSameActive := planActive_appendRun s runMembers rec
     refine ⟨hInv.wfPlanId, ?_, ?_, hInv.wfKernel, ?_, ?_⟩
     · intro pid p tid hp hm
@@ -276,7 +335,7 @@ theorem groupPlanStrayStep_preserves_inv {s t : GroupStrayState}
         exact hGroupFree ⟨tid, hr, hIG⟩ pid p hPidNe hp hUnsealed hActS
       · simp [appendRun, hr] at hIG hActT hNoPlan hRunsNe
         exact hInv.noStray ⟨pid, p, hp, hUnsealed, hActS, tid, ⟨hIG, hActT⟩, hNoPlan, hRunsNe⟩
-  | preparePlannedRun pid0 p0 runMembers rec _ hPlan0 hMem0 =>
+  | preparePlannedRun pid0 p0 runMembers rec _ _ hPlan0 hMem0 =>
     have hSameActive := planActive_appendRun s runMembers rec
     refine ⟨hInv.wfPlanId, ?_, ?_, hInv.wfKernel, ?_, ?_⟩
     · intro pid p tid hp hm
@@ -292,17 +351,26 @@ theorem groupPlanStrayStep_preserves_inv {s t : GroupStrayState}
         simp [appendRun, hr, hPtr0] at hNoPlan
       · simp [appendRun, hr] at hIG hActT hNoPlan hRunsNe
         exact hInv.noStray ⟨pid, p, hp, hUnsealed, (hSameActive pid p).mp hAct, tid, ⟨hIG, hActT⟩, hNoPlan, hRunsNe⟩
-  | publishReviewRun runID _ _ _ _ =>
-    have hSameActive := planActive_publishCardRuns s runID
-    refine ⟨hInv.wfPlanId, ?_, ?_, hInv.wfKernel, ?_, ?_⟩
-    · intro pid p tid hp hm; simpa [publishCardRuns] using hInv.wfMemberPtr pid p tid hp hm
-    · intro tid pid hPtr; exact hInv.wfPtrPlan tid pid (by simpa [publishCardRuns] using hPtr)
-    · intro pid1 p1 pid2 p2 hp1 hp2 hs1 hs2 ha1 ha2
-      exact hInv.noParallel pid1 p1 pid2 p2 hp1 hp2 hs1 hs2 ((hSameActive _ _).mp ha1) ((hSameActive _ _).mp ha2)
-    · rintro ⟨pid, p, hp, hUnsealed, hAct, tid, ⟨hIG, hActT⟩, hNoPlan, hRunsNe⟩
-      simp only [publishCardRuns] at hIG hActT hNoPlan hRunsNe
-      have hNonEmpty : (s.cards tid).runs ≠ [] := fun hE => hRunsNe (by simp [hE])
-      exact hInv.noStray ⟨pid, p, hp, hUnsealed, (hSameActive pid p).mp hAct, tid, ⟨hIG, hActT⟩, hNoPlan, hNonEmpty⟩
+  | finalizeReviewRun _ rec ok _ _ =>
+    have hSameActive := planActive_finalizeCardRuns s rec.runID ok
+    refine ⟨hInv.wfPlanId, fun pid p tid hp hm => by simpa [finalizeCardRuns] using hInv.wfMemberPtr pid p tid hp hm,
+      fun tid pid hPtr => hInv.wfPtrPlan tid pid (by simpa [finalizeCardRuns] using hPtr), hInv.wfKernel,
+      fun pid1 p1 pid2 p2 hp1 hp2 hs1 hs2 ha1 ha2 =>
+        hInv.noParallel pid1 p1 pid2 p2 hp1 hp2 hs1 hs2 ((hSameActive _ _).mp ha1) ((hSameActive _ _).mp ha2), ?_⟩
+    rintro ⟨pid, p, hp, hUnsealed, hAct, tid, ⟨hIG, hActT⟩, hNoPlan, hRunsNe⟩
+    simp only [finalizeCardRuns] at hIG hActT hNoPlan hRunsNe
+    exact hInv.noStray ⟨pid, p, hp, hUnsealed, (hSameActive pid p).mp hAct, tid, ⟨hIG, hActT⟩, hNoPlan,
+      fun hE => hRunsNe (by simp [hE])⟩
+  | publishReviewRun _ rec _ _ _ =>
+    have hSameActive := planActive_publishCardRuns s rec.runID
+    refine ⟨hInv.wfPlanId, fun pid p tid hp hm => by simpa [publishCardRuns] using hInv.wfMemberPtr pid p tid hp hm,
+      fun tid pid hPtr => hInv.wfPtrPlan tid pid (by simpa [publishCardRuns] using hPtr), hInv.wfKernel,
+      fun pid1 p1 pid2 p2 hp1 hp2 hs1 hs2 ha1 ha2 =>
+        hInv.noParallel pid1 p1 pid2 p2 hp1 hp2 hs1 hs2 ((hSameActive _ _).mp ha1) ((hSameActive _ _).mp ha2), ?_⟩
+    rintro ⟨pid, p, hp, hUnsealed, hAct, tid, ⟨hIG, hActT⟩, hNoPlan, hRunsNe⟩
+    simp only [publishCardRuns] at hIG hActT hNoPlan hRunsNe
+    exact hInv.noStray ⟨pid, p, hp, hUnsealed, (hSameActive pid p).mp hAct, tid, ⟨hIG, hActT⟩, hNoPlan,
+      fun hE => hRunsNe (by simp [hE])⟩
   | createReviewPlan members batches sealFlag groupFree groupCovered noUnplannedRuns kparams kstate'
       hGroupMembers hMembersFree hFreeFact hCovFact hNoUnpFact hKernel =>
     obtain ⟨hKPl, hKSe, hNoUnpTrue, hGFreeTrue, _⟩ := create_post hKernel
@@ -432,33 +500,16 @@ theorem groupPlanStrayStep_preserves_inv {s t : GroupStrayState}
     obtain ⟨hKPl0, hKSe0⟩ := hInv.wfKernel pid0 p0 hPlan0
     obtain ⟨hKPl', hKSe', _⟩ := append_post hKPl0 hKSe0 hKernel
     let pNew : PlanMeta := { p0 with sealed := p0.sealed || sealFlag, batches := p0.batches ++ [bid], kstate := kstate' }
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-    · intro pid p hp
-      by_cases hEq : pid = pid0
-      · rw [hEq]; exact hInv.wfPlanId pid0 p0 hPlan0
-      · simp [putPlan, hEq] at hp; exact hInv.wfPlanId pid p hp
-    · intro pid p tid hp hm
-      by_cases hEq : pid = pid0
-      · rw [hEq] at hp ⊢; simp [putPlan] at hp; subst hp; exact hInv.wfMemberPtr pid0 p0 tid hPlan0 hm
-      · simp [putPlan, hEq] at hp; exact hInv.wfMemberPtr pid p tid hp hm
-    · intro tid pid hPtr
-      obtain ⟨p, hp, hm⟩ := hInv.wfPtrPlan tid pid hPtr
-      by_cases hEq : pid = pid0
-      · rw [hEq] at hp ⊢; rw [hPlan0] at hp; cases hp; exact ⟨pNew, by simp [putPlan, pNew], hm⟩
-      · exact ⟨p, by simp [putPlan, hEq, hp], hm⟩
-    · intro pid p hp
-      by_cases hEq : pid = pid0
-      · rw [hEq] at hp; simp [putPlan] at hp; subst hp; exact ⟨hKPl', hKSe'⟩
-      · simp [putPlan, hEq] at hp; exact hInv.wfKernel pid p hp
+    obtain ⟨h1, h2, h3, h4⟩ := putPlan_preserves_wf hInv pNew hPlan0 rfl rfl ⟨hKPl', hKSe'⟩
+    refine ⟨h1, h2, h3, h4, ?_, ?_⟩
     · intro pid1 p1 pid2 p2 hp1 hp2 hs1 hs2 ha1 ha2
-      have hOld : ∀ pid p, putPlan s.plans pid0 pNew pid = some p →
-          p.sealed = false → planActive { s with plans := putPlan s.plans pid0 pNew } pid p →
+      have hOld : ∀ pid p, putPlan s.plans pid0 pNew pid = some p → p.sealed = false →
+          planActive { s with plans := putPlan s.plans pid0 pNew } pid p →
           ∃ pOrig, s.plans pid = some pOrig ∧ pOrig.sealed = false ∧ planActive s pid pOrig := by
         intro pid p hp hUn hA
         by_cases hEq : pid = pid0
         · rw [hEq] at hp hA ⊢; simp [putPlan] at hp; subst hp
-          have hP0Un : p0.sealed = false := by cases hS0 : p0.sealed <;> simp [pNew, hS0] at hUn ⊢
-          exact ⟨p0, hPlan0, hP0Un, hA⟩
+          exact ⟨p0, hPlan0, (by cases hS0 : p0.sealed <;> simp [pNew, hS0] at hUn ⊢), hA⟩
         · simp [putPlan, hEq] at hp; exact ⟨p, hp, hUn, hA⟩
       obtain ⟨q1, hq1, hq1s, hq1a⟩ := hOld pid1 p1 hp1 hs1 ha1
       obtain ⟨q2, hq2, hq2s, hq2a⟩ := hOld pid2 p2 hp2 hs2 ha2
@@ -466,32 +517,14 @@ theorem groupPlanStrayStep_preserves_inv {s t : GroupStrayState}
     · rintro ⟨pid, p, hp, hUnsealed, hAct, tid, hCA, hNoPlan, hRunsNe⟩
       by_cases hEq : pid = pid0
       · rw [hEq] at hp hAct; simp [putPlan] at hp; subst hp
-        have hP0Un : p0.sealed = false := by cases hS0 : p0.sealed <;> simp [hS0] at hUnsealed ⊢
-        exact hInv.noStray ⟨pid0, p0, hPlan0, hP0Un, hAct, tid, hCA, hNoPlan, hRunsNe⟩
-      · simp [putPlan, hEq] at hp
-        exact hInv.noStray ⟨pid, p, hp, hUnsealed, hAct, tid, hCA, hNoPlan, hRunsNe⟩
+        exact hInv.noStray ⟨pid0, p0, hPlan0, (by cases hS0 : p0.sealed <;> simp [hS0] at hUnsealed ⊢), hAct, tid, hCA, hNoPlan, hRunsNe⟩
+      · simp [putPlan, hEq] at hp; exact hInv.noStray ⟨pid, p, hp, hUnsealed, hAct, tid, hCA, hNoPlan, hRunsNe⟩
   | extendSeal pid0 p0 groupCovered kstate' hPlan0 hCovFact hKernel =>
     obtain ⟨hKPl0, hKSe0⟩ := hInv.wfKernel pid0 p0 hPlan0
     obtain ⟨hKPl', hKSe', _⟩ := seal_post hKPl0 hKSe0 hKernel
     let pNew : PlanMeta := { p0 with sealed := true, kstate := kstate' }
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-    · intro pid p hp
-      by_cases hEq : pid = pid0
-      · rw [hEq]; exact hInv.wfPlanId pid0 p0 hPlan0
-      · simp [putPlan, hEq] at hp; exact hInv.wfPlanId pid p hp
-    · intro pid p tid hp hm
-      by_cases hEq : pid = pid0
-      · rw [hEq] at hp ⊢; simp [putPlan] at hp; subst hp; exact hInv.wfMemberPtr pid0 p0 tid hPlan0 hm
-      · simp [putPlan, hEq] at hp; exact hInv.wfMemberPtr pid p tid hp hm
-    · intro tid pid hPtr
-      obtain ⟨p, hp, hm⟩ := hInv.wfPtrPlan tid pid hPtr
-      by_cases hEq : pid = pid0
-      · rw [hEq] at hp ⊢; rw [hPlan0] at hp; cases hp; exact ⟨pNew, by simp [putPlan, pNew], hm⟩
-      · exact ⟨p, by simp [putPlan, hEq, hp], hm⟩
-    · intro pid p hp
-      by_cases hEq : pid = pid0
-      · rw [hEq] at hp; simp [putPlan] at hp; subst hp; exact ⟨hKPl', hKSe'⟩
-      · simp [putPlan, hEq] at hp; exact hInv.wfKernel pid p hp
+    obtain ⟨h1, h2, h3, h4⟩ := putPlan_preserves_wf hInv pNew hPlan0 rfl rfl ⟨hKPl', hKSe'⟩
+    refine ⟨h1, h2, h3, h4, ?_, ?_⟩
     · intro pid1 p1 pid2 p2 hp1 hp2 hs1 hs2 ha1 ha2
       have hNe1 : pid1 ≠ pid0 := fun h => by rw [h] at hp1; simp [putPlan] at hp1; subst hp1; simp at hs1
       have hNe2 : pid2 ≠ pid0 := fun h => by rw [h] at hp2; simp [putPlan] at hp2; subst hp2; simp at hs2
@@ -499,30 +532,13 @@ theorem groupPlanStrayStep_preserves_inv {s t : GroupStrayState}
       exact hInv.noParallel pid1 p1 pid2 p2 hp1 hp2 hs1 hs2 ha1 ha2
     · rintro ⟨pid, p, hp, hUnsealed, hAct, tid, hCA, hNoPlan, hRunsNe⟩
       have hNe : pid ≠ pid0 := fun h => by rw [h] at hp; simp [putPlan] at hp; subst hp; simp at hUnsealed
-      simp [putPlan, hNe] at hp
-      exact hInv.noStray ⟨pid, p, hp, hUnsealed, hAct, tid, hCA, hNoPlan, hRunsNe⟩
+      simp [putPlan, hNe] at hp; exact hInv.noStray ⟨pid, p, hp, hUnsealed, hAct, tid, hCA, hNoPlan, hRunsNe⟩
   | dropBatches pid0 p0 n wr rr groupFree noUnplannedRuns kstate' hPlan0 hFreeFact hNoUnpFact hKernel =>
     obtain ⟨hKPl0, hKSe0⟩ := hInv.wfKernel pid0 p0 hPlan0
     obtain ⟨hKPl', hKSe', hReopen⟩ := drop_post hKPl0 hKSe0 hKernel
     let pNew : PlanMeta := { p0 with sealed := false, batches := p0.batches.take (p0.batches.length - n), kstate := kstate' }
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-    · intro pid p hp
-      by_cases hEq : pid = pid0
-      · rw [hEq]; exact hInv.wfPlanId pid0 p0 hPlan0
-      · simp [putPlan, hEq] at hp; exact hInv.wfPlanId pid p hp
-    · intro pid p tid hp hm
-      by_cases hEq : pid = pid0
-      · rw [hEq] at hp ⊢; simp [putPlan] at hp; subst hp; exact hInv.wfMemberPtr pid0 p0 tid hPlan0 hm
-      · simp [putPlan, hEq] at hp; exact hInv.wfMemberPtr pid p tid hp hm
-    · intro tid pid hPtr
-      obtain ⟨p, hp, hm⟩ := hInv.wfPtrPlan tid pid hPtr
-      by_cases hEq : pid = pid0
-      · rw [hEq] at hp ⊢; rw [hPlan0] at hp; cases hp; exact ⟨pNew, by simp [putPlan, pNew], hm⟩
-      · exact ⟨p, by simp [putPlan, hEq, hp], hm⟩
-    · intro pid p hp
-      by_cases hEq : pid = pid0
-      · rw [hEq] at hp; simp [putPlan] at hp; subst hp; exact ⟨hKPl', hKSe'⟩
-      · simp [putPlan, hEq] at hp; exact hInv.wfKernel pid p hp
+    obtain ⟨h1, h2, h3, h4⟩ := putPlan_preserves_wf hInv pNew hPlan0 rfl rfl ⟨hKPl', hKSe'⟩
+    refine ⟨h1, h2, h3, h4, ?_, ?_⟩
     · intro pid1 p1 pid2 p2 hp1 hp2 hs1 hs2 ha1 ha2
       cases hWasSealed : p0.sealed with
       | false =>
@@ -562,71 +578,12 @@ theorem groupPlanStrayStep_preserves_inv {s t : GroupStrayState}
           exact hRunsNe ((hNoUnpFact.mp hNU) tid ⟨hCA, hNoPlan, hNotIn⟩)
         · simp [putPlan, hEq] at hp
           exact (hFreeFact.mp hGF) pid p hEq hp hUnsealed hAct
-  | removeCoordinatorMember tid0 hInGroup0 hNoPlan0 hNoRuns0 =>
-    have hActiveSub : ∀ pid p, planActive { s with cards := putCard s.cards tid0 { s.cards tid0 with inGroup := false } } pid p → planActive s pid p := by
-      intro pid p ⟨hIG, tid, hMem, ⟨hTIG, hTAct⟩, hTPtr⟩
-      have hNe : tid ≠ tid0 := fun h => by subst h; simp [putCard] at hTIG
-      simp [putCard, hNe] at hTIG hTAct hTPtr
-      exact ⟨hIG, tid, hMem, ⟨hTIG, hTAct⟩, hTPtr⟩
-    refine ⟨hInv.wfPlanId, ?_, ?_, hInv.wfKernel, ?_, ?_⟩
-    · intro pid p tid hp hm
-      obtain ⟨hPtr, hIG⟩ := hInv.wfMemberPtr pid p tid hp hm
-      have hNe : tid ≠ tid0 := fun h => by subst h; rw [hNoPlan0] at hPtr; cases hPtr
-      simp [putCard, hNe, hPtr, hIG]
-    · intro tid pid hPtr
-      have hNe : tid ≠ tid0 := fun h => by subst h; simp [putCard, hNoPlan0] at hPtr
-      simp [putCard, hNe] at hPtr
-      exact hInv.wfPtrPlan tid pid hPtr
-    · intro pid1 p1 pid2 p2 hp1 hp2 hs1 hs2 ha1 ha2
-      exact hInv.noParallel pid1 p1 pid2 p2 hp1 hp2 hs1 hs2 (hActiveSub _ _ ha1) (hActiveSub _ _ ha2)
-    · rintro ⟨pid, p, hp, hUnsealed, hAct, tid, ⟨hIG, hActT⟩, hNoPlan, hRunsNe⟩
-      have hNe : tid ≠ tid0 := fun h => by subst h; simp [putCard] at hIG
-      simp [putCard, hNe] at hIG hActT hNoPlan hRunsNe
-      exact hInv.noStray ⟨pid, p, hp, hUnsealed, hActiveSub pid p hAct, tid, ⟨hIG, hActT⟩, hNoPlan, hRunsNe⟩
-  | addCardToGroup tid0 hFresh0 hNoPlan0 hNoRuns0 =>
-    have hActiveSub : ∀ pid p, planActive { s with cards := putCard s.cards tid0 { s.cards tid0 with inGroup := true, active := true } } pid p → planActive s pid p := by
-      intro pid p ⟨hIG, tid, hMem, ⟨hTIG, hTAct⟩, hTPtr⟩
-      have hNe : tid ≠ tid0 := fun h => by subst h; simp [putCard, hNoPlan0] at hTPtr
-      simp [putCard, hNe] at hTIG hTAct hTPtr
-      exact ⟨hIG, tid, hMem, ⟨hTIG, hTAct⟩, hTPtr⟩
-    refine ⟨hInv.wfPlanId, ?_, ?_, hInv.wfKernel, ?_, ?_⟩
-    · intro pid p tid hp hm
-      obtain ⟨hPtr, hIG⟩ := hInv.wfMemberPtr pid p tid hp hm
-      have hNe : tid ≠ tid0 := fun h => by subst h; rw [hNoPlan0] at hPtr; cases hPtr
-      simp [putCard, hNe, hPtr, hIG]
-    · intro tid pid hPtr
-      have hNe : tid ≠ tid0 := fun h => by subst h; simp [putCard, hNoPlan0] at hPtr
-      simp [putCard, hNe] at hPtr
-      exact hInv.wfPtrPlan tid pid hPtr
-    · intro pid1 p1 pid2 p2 hp1 hp2 hs1 hs2 ha1 ha2
-      exact hInv.noParallel pid1 p1 pid2 p2 hp1 hp2 hs1 hs2 (hActiveSub _ _ ha1) (hActiveSub _ _ ha2)
-    · rintro ⟨pid, p, hp, hUnsealed, hAct, tid, ⟨hIG, hActT⟩, hNoPlan, hRunsNe⟩
-      by_cases hEq : tid = tid0
-      · subst hEq; simp [putCard, hNoRuns0] at hRunsNe
-      · simp [putCard, hEq] at hIG hActT hNoPlan hRunsNe
-        exact hInv.noStray ⟨pid, p, hp, hUnsealed, hActiveSub pid p hAct, tid, ⟨hIG, hActT⟩, hNoPlan, hRunsNe⟩
+  | removeCoordinatorMember tid0 _ hNoPlan0 hNoRuns0 =>
+    exact putCard_unplanned_preserves_inv hInv { s.cards tid0 with inGroup := false } hNoPlan0 hNoRuns0 hNoPlan0 hNoRuns0
+  | addCardToGroup tid0 _ hNoPlan0 hNoRuns0 =>
+    exact putCard_unplanned_preserves_inv hInv { s.cards tid0 with inGroup := true, active := true } hNoPlan0 hNoRuns0 hNoPlan0 hNoRuns0
   | regroupCard tid0 nextInGroup hNoPlan0 hNoRuns0 =>
-    have hActiveSub : ∀ pid p, planActive { s with cards := putCard s.cards tid0 { s.cards tid0 with inGroup := nextInGroup } } pid p → planActive s pid p := by
-      intro pid p ⟨hIG, tid, hMem, ⟨hTIG, hTAct⟩, hTPtr⟩
-      have hNe : tid ≠ tid0 := fun h => by subst h; simp [putCard, hNoPlan0] at hTPtr
-      simp [putCard, hNe] at hTIG hTAct hTPtr
-      exact ⟨hIG, tid, hMem, ⟨hTIG, hTAct⟩, hTPtr⟩
-    refine ⟨hInv.wfPlanId, ?_, ?_, hInv.wfKernel, ?_, ?_⟩
-    · intro pid p tid hp hm
-      obtain ⟨hPtr, hIG⟩ := hInv.wfMemberPtr pid p tid hp hm
-      have hNe : tid ≠ tid0 := fun h => by subst h; rw [hNoPlan0] at hPtr; cases hPtr
-      simp [putCard, hNe, hPtr, hIG]
-    · intro tid pid hPtr
-      have hNe : tid ≠ tid0 := fun h => by subst h; simp [putCard, hNoPlan0] at hPtr
-      simp [putCard, hNe] at hPtr
-      exact hInv.wfPtrPlan tid pid hPtr
-    · intro pid1 p1 pid2 p2 hp1 hp2 hs1 hs2 ha1 ha2
-      exact hInv.noParallel pid1 p1 pid2 p2 hp1 hp2 hs1 hs2 (hActiveSub _ _ ha1) (hActiveSub _ _ ha2)
-    · rintro ⟨pid, p, hp, hUnsealed, hAct, tid, ⟨hIG, hActT⟩, hNoPlan, hRunsNe⟩
-      by_cases hEq : tid = tid0
-      · subst hEq; simp [putCard, hNoRuns0] at hRunsNe
-      · simp [putCard, hEq] at hIG hActT hNoPlan hRunsNe
-        exact hInv.noStray ⟨pid, p, hp, hUnsealed, hActiveSub pid p hAct, tid, ⟨hIG, hActT⟩, hNoPlan, hRunsNe⟩
+    exact putCard_unplanned_preserves_inv hInv { s.cards tid0 with inGroup := nextInGroup } hNoPlan0 hNoRuns0 hNoPlan0 hNoRuns0
   | terminalExit tid0 =>
     have hActiveSub : ∀ pid p, planActive { s with cards := putCard s.cards tid0 { s.cards tid0 with active := false } } pid p → planActive s pid p := by
       intro pid p ⟨hIG, tid, hMem, ⟨hTIG, hTAct⟩, hTPtr⟩
@@ -672,68 +629,87 @@ every plan member must appear in at least one batch's `task_ids`. -/
 def planCoversAllMembers (planMembers : List Nat) (batches : List PlanBatchShape) : Bool :=
   planMembers.all fun tid => batches.any fun b => b.members.contains tid
 
-/-- Project a published passing `ReviewCycle.Run` original DIRECTLY from a
-persisted `RunRec`. Returns `none` whenever `r.published = false` so an
-unpublished stray run can NEVER supply a closure original. -/
+/-- Project a published `ReviewCycle.Run` original DIRECTLY from a persisted
+`RunRec`, preserving its ACTUAL execution status `r.successful` (never hardcoded
+`true`). Returns `none` unless `r.finalized && r.published`. -/
 def RunRec.toPublishedOriginal (r : RunRec) : Option ReviewCycle.Run :=
-  if r.published then
-    some ⟨r.runID, toString r.batch.batchID, r.role, true,
+  if r.finalized && r.published then
+    some ⟨r.runID, toString r.batch.batchID, r.role, r.successful,
       some (fun id => if r.batch.members.contains id then some r.cycle else none)⟩
   else none
 
-/-- Witness that batch closure entry `e` consumes an ACTUAL persisted, published
-run `rec ∈ (s.cards tid).runs` from state `s` (matching `rec.runID`, immutable
-`rec.batch.members` and `rec.batch.requirements`, and `rec.toPublishedOriginal = some orig`). -/
+/-- Witness that batch closure entry `e` consumes an ACTUAL persisted, finalized,
+published run `rec ∈ (s.cards tid).runs` from state `s` (preserving `rec.successful`). -/
 def EntryConsumesPublishedRun (s : GroupStrayState) (tid : Nat) (rec : RunRec)
     (e : ReviewBatchClosure.Entry) : Prop :=
-  rec ∈ (s.cards tid).runs ∧
-  e.batch.id = toString rec.batch.batchID ∧
-  e.batch.members = rec.batch.members ∧
-  e.batch.requirements = rec.batch.requirements ∧
+  rec ∈ (s.cards tid).runs ∧ e.batch.id = toString rec.batch.batchID ∧
+  e.batch.members = rec.batch.members ∧ e.batch.requirements = rec.batch.requirements ∧
   e.view.selected rec.role = rec.runID ∧
   ∃ orig, rec.toPublishedOriginal = some orig ∧
     ∃ vr ∈ e.view.runs, vr.published = true ∧ vr.original = orig
 
-/-- Negative control (`PMQA-005`): an unpublished stray run (`rec.published = false`)
-produces `toPublishedOriginal = none` and CANNOT satisfy `EntryConsumesPublishedRun`. -/
+/-- Negative control (`PMQA-005`): an unfinalized OR unpublished stray run produces
+`toPublishedOriginal = none` and CANNOT satisfy `EntryConsumesPublishedRun`. -/
 theorem unpublished_stray_run_cannot_close_batch (s : GroupStrayState) (tid : Nat) (rec : RunRec)
-    (hUnpub : rec.published = false) :
+    (hNotReady : rec.finalized = false ∨ rec.published = false) :
     rec.toPublishedOriginal = none ∧ ∀ e, ¬ EntryConsumesPublishedRun s tid rec e := by
-  have hNone : rec.toPublishedOriginal = none := by simp [RunRec.toPublishedOriginal, hUnpub]
+  have hNone : rec.toPublishedOriginal = none := by
+    rcases hNotReady with h | h <;> simp [RunRec.toPublishedOriginal, h]
   refine ⟨hNone, fun e hC => ?_⟩
-  obtain ⟨_, _, _, _, _, orig, hSome, _⟩ := hC
-  rw [hNone] at hSome; cases hSome
+  obtain ⟨_, _, _, _, _, orig, hSome, _⟩ := hC; rw [hNone] at hSome; cases hSome
+
+/-- Negative control (`PMQA-005`, `internal/board/review_closure.go:466`): a
+finalized, published stray run whose execution FAILED (`rec.successful = false`)
+projects to `orig.successful = false` and CANNOT satisfy `ReviewCycle.Current`
+for its required role (cannot close the batch). -/
+theorem failed_published_stray_run_refused_for_closure (rec : RunRec)
+    (e : ReviewBatchClosure.Entry) (vr : ReviewBatchClosure.ViewRun) (orig : ReviewCycle.Run)
+    (hOrig : rec.toPublishedOriginal = some orig) (hFail : rec.successful = false)
+    (hReq : rec.role ∈ e.batch.required) (hSel : e.view.selected rec.role = rec.runID)
+    (hOnlyRun : e.view.runs = [vr]) (hVrOrig : vr.original = orig) :
+    orig.successful = false ∧
+    ¬ ReviewCycle.Current e.view.originals e.batch.id e.batch.required
+        e.batch.members e.view.snapshot e.view.excluded := by
+  have hOrigEq : orig.id = rec.runID ∧ orig.successful = false := by
+    unfold RunRec.toPublishedOriginal at hOrig
+    split at hOrig
+    · cases hOrig; exact ⟨rfl, hFail⟩
+    · cases hOrig
+  refine ⟨hOrigEq.2, fun hCur => ?_⟩
+  obtain ⟨r, hFound, _, _, _, hSucc, _⟩ := hCur rec.role hReq
+  simp only [ReviewBatchClosure.Materials.originals, ReviewCycle.Conclusions.source, hOnlyRun,
+    List.map_cons, List.map_nil, hSel, hVrOrig, List.find?, hOrigEq.1, beq_self_eq_true, Option.some.injEq] at hFound
+  subst hFound; simp [hOrigEq.2] at hSucc
 
 /-- Negative control (`PMQA-005`): when `(s.cards tid).runs = [rec]`, no run with
-a different run ID (`otherRunID ≠ rec.runID`) can substitute for `rec` in
-`EntryConsumesPublishedRun`, and any closing entry for `rec` must select `rec.runID`. -/
+a different run ID can substitute for `rec` in `EntryConsumesPublishedRun`. -/
 theorem different_run_id_cannot_substitute_adopted_run (s : GroupStrayState) (tid : Nat) (rec : RunRec)
     (otherRunID : String) (hOnly : (s.cards tid).runs = [rec]) (hDiff : otherRunID ≠ rec.runID) :
     (∀ r' e, r'.runID = otherRunID → ¬ EntryConsumesPublishedRun s tid r' e) ∧
     (∀ e, EntryConsumesPublishedRun s tid rec e → e.view.selected rec.role ≠ otherRunID) := by
   refine ⟨fun r' e hId hC => ?_, fun e hC hSel => ?_⟩
   · have hIn : r' ∈ [rec] := hOnly ▸ hC.1
-    rw [List.mem_singleton] at hIn; subst hIn
-    exact hDiff hId.symm
+    rw [List.mem_singleton] at hIn; subst hIn; exact hDiff hId.symm
   · exact hDiff (hSel.symm.trans hC.2.2.2.2.1)
 
 /-- Positive pre-plan stray adoption & delivery theorem (AC9 / `PMQA-005`):
-prepares off-plan `PMQA` run `"stray-run-42"` (`s0 → s1`, refused while unpublished),
-publishes THAT run (`s1 → sPub`, no different run ID can substitute), adopts immutable
-`b42` (`[1]`, `PMQA = required`) + `b43` (`[0]`) via `createReviewPlan` (`sPub → s2`,
-`StrayInv s2`), consumes `r42Pub.toPublishedOriginal` directly, and finishes delivery. -/
+prepares off-plan `PMQA` run `"stray-run-42"` (`s0 → s1`, refused while unfinalized/unpublished),
+proves the failed-execution branch (`s1 → sFinFail → sPubFail`) publishes `successful = false`
+and FAILS `ReviewCycle.Current`, while the passing branch (`s1 → sFin → sPub`) publishes
+THAT exact run with `successful = true` (no different run ID can substitute), adopts immutable
+`b42` (`[1]`, `PMQA = required`) + `b43` (`[0]`) (`sPub → s2`, `StrayInv s2`), consumes
+`r42Pub.toPublishedOriginal`, and finishes `ReviewedDelivery.finish`. -/
 theorem pre_plan_stray_adopted_by_single_group_plan :
     let initIG : Nat → Bool := fun tid => decide (tid = 0 ∨ tid = 1)
     let initAct : Nat → Bool := fun tid => decide (tid = 0 ∨ tid = 1)
     let s0 := cleanInit initIG initAct
-    let reqs42 : List (ReviewCycle.Role × String) :=
-      [(.pmqa, "required"), (.security, "N/A: repository")]
-    let reqs43 : List (ReviewCycle.Role × String) :=
-      [(.pmqa, "N/A: fixture"), (.security, "N/A: repository")]
-    let b42 : PlanBatchShape := ⟨42, [1], reqs42⟩
-    let b43 : PlanBatchShape := ⟨43, [0], reqs43⟩
-    let r42Unpub : RunRec := ⟨"stray-run-42", b42, .pmqa, "c", false⟩
-    let r42Pub : RunRec := { r42Unpub with published := true }
+    let reqs42 : List (ReviewCycle.Role × String) := [(.pmqa, "required"), (.security, "N/A: repository")]
+    let reqs43 : List (ReviewCycle.Role × String) := [(.pmqa, "N/A: fixture"), (.security, "N/A: repository")]
+    let b42 : PlanBatchShape := ⟨42, [1], reqs42⟩; let b43 : PlanBatchShape := ⟨43, [0], reqs43⟩
+    let r42Init : RunRec := ⟨"stray-run-42", b42, .pmqa, "c", false, false, false⟩
+    let r42Fin : RunRec := { r42Init with finalized := true, successful := true }
+    let r42Pub : RunRec := { r42Fin with published := true }
+    let r42FailPub : RunRec := { r42Init with finalized := true, successful := false, published := true }
     let kp : Params := fun _ => 4
     b42.requirements.any (fun r => r.1 == .pmqa && r.2 == "required") = true ∧
     planCoversAllMembers [0, 1] [b42] = false ∧
@@ -741,47 +717,74 @@ theorem pre_plan_stray_adopted_by_single_group_plan :
       ⟨"create", [natV 1, boolV true, boolV (planCoversAllMembers [0, 1] [b42]),
         boolV true, boolV true, boolV true, boolV true, boolV true]⟩ = none ∧
     planCoversAllMembers [0, 1] [b42, b43] = true ∧
-    ∃ (s1 sPub s2 : GroupStrayState) (e42 e43 : ReviewBatchClosure.Entry) (bFinal : WorkflowProgress.Board),
-      GroupPlanStrayStep s0 s1 ∧
-      (s1.cards 1).runs = [r42Unpub] ∧
-      (∀ e, ¬ EntryConsumesPublishedRun s1 1 r42Unpub e) ∧
-      GroupPlanStrayStep s1 sPub ∧
-      (sPub.cards 1).runs = [r42Pub] ∧
+    ∃ (s1 sFin sPub s2 sFinFail sPubFail : GroupStrayState)
+      (e42 e43 : ReviewBatchClosure.Entry) (bFinal : WorkflowProgress.Board),
+      GroupPlanStrayStep s0 s1 ∧ (s1.cards 1).runs = [r42Init] ∧
+      (∀ e, ¬ EntryConsumesPublishedRun s1 1 r42Init e) ∧
+      GroupPlanStrayStep s1 sFinFail ∧ GroupPlanStrayStep sFinFail sPubFail ∧
+      (sPubFail.cards 1).runs = [r42FailPub] ∧
+      (∀ (eFail : ReviewBatchClosure.Entry) (vrFail : ReviewBatchClosure.ViewRun) (origFail : ReviewCycle.Run),
+        r42FailPub.toPublishedOriginal = some origFail →
+        .pmqa ∈ eFail.batch.required → eFail.view.selected .pmqa = "stray-run-42" →
+        eFail.view.runs = [vrFail] → vrFail.original = origFail →
+        ¬ ReviewCycle.Current eFail.view.originals eFail.batch.id eFail.batch.required
+            eFail.batch.members eFail.view.snapshot eFail.view.excluded) ∧
+      GroupPlanStrayStep s1 sFin ∧ (sFin.cards 1).runs = [r42Fin] ∧
+      (∀ e, ¬ EntryConsumesPublishedRun sFin 1 r42Fin e) ∧
+      GroupPlanStrayStep sFin sPub ∧ (sPub.cards 1).runs = [r42Pub] ∧
       (∀ r' e, r'.runID ≠ "stray-run-42" → ¬ EntryConsumesPublishedRun sPub 1 r' e) ∧
-      GroupPlanStrayStep sPub s2 ∧
-      StrayInv s2 ∧
+      GroupPlanStrayStep sPub s2 ∧ StrayInv s2 ∧
       (∃ p, s2.plans 0 = some p ∧ p.sealed = true ∧ p.members = [0, 1] ∧ p.batches = [42, 43]) ∧
       EntryConsumesPublishedRun s2 1 r42Pub e42 ∧
       ReviewCycle.explicitCycle e42.view.originals .pmqa 1 "c" = true ∧
-      e43.batch.members = b43.members ∧
-      e43.batch.requirements = b43.requirements ∧
+      e43.batch.members = b43.members ∧ e43.batch.requirements = b43.requirements ∧
       Path (WorkflowProgress.Step true) (.review [.deliver, .deliver] .sealed) bFinal ∧
       WorkflowProgress.outcomes bFinal = some [.deliver, .deliver] := by
   let initIG : Nat → Bool := fun tid => decide (tid = 0 ∨ tid = 1)
   let initAct : Nat → Bool := fun tid => decide (tid = 0 ∨ tid = 1)
   let s0 := cleanInit initIG initAct
-  let reqs42 : List (ReviewCycle.Role × String) :=
-    [(.pmqa, "required"), (.security, "N/A: repository")]
-  let reqs43 : List (ReviewCycle.Role × String) :=
-    [(.pmqa, "N/A: fixture"), (.security, "N/A: repository")]
-  let b42 : PlanBatchShape := ⟨42, [1], reqs42⟩
-  let b43 : PlanBatchShape := ⟨43, [0], reqs43⟩
-  let r42Unpub : RunRec := ⟨"stray-run-42", b42, .pmqa, "c", false⟩
-  let r42Pub : RunRec := { r42Unpub with published := true }
+  let reqs42 : List (ReviewCycle.Role × String) := [(.pmqa, "required"), (.security, "N/A: repository")]
+  let reqs43 : List (ReviewCycle.Role × String) := [(.pmqa, "N/A: fixture"), (.security, "N/A: repository")]
+  let b42 : PlanBatchShape := ⟨42, [1], reqs42⟩; let b43 : PlanBatchShape := ⟨43, [0], reqs43⟩
+  let r42Init : RunRec := ⟨"stray-run-42", b42, .pmqa, "c", false, false, false⟩
+  let r42Fin : RunRec := { r42Init with finalized := true, successful := true }
+  let r42Pub : RunRec := { r42Fin with published := true }
+  let r42FailFin : RunRec := { r42Init with finalized := true, successful := false }
+  let r42FailPub : RunRec := { r42FailFin with published := true }
   let kp : Params := fun _ => 4
   have hSingleRefused : step ReviewPlan.M kp (initial ReviewPlan.M kp)
       ⟨"create", [natV 1, boolV true, boolV (planCoversAllMembers [0, 1] [b42]),
         boolV true, boolV true, boolV true, boolV true, boolV true]⟩ = none := by decide
-  let s1 := { s0 with cards := appendRun s0.cards [1] r42Unpub }
+  let s1 := { s0 with cards := appendRun s0.cards [1] r42Init }
   have hStep1 : GroupPlanStrayStep s0 s1 :=
-    .prepareOffPlanRun [1] r42Unpub rfl (by simp [r42Unpub, b42, reqs42])
+    .prepareOffPlanRun [1] r42Init rfl rfl (by simp [r42Init, b42, reqs42])
       (fun _ _ => rfl) (fun _ _ _ _ hp => by cases hp)
-  have hUnpubRef := (unpublished_stray_run_cannot_close_batch s1 1 r42Unpub rfl).2
-  let sPub := { s1 with cards := publishCardRuns s1.cards "stray-run-42" }
-  have hStepPub : GroupPlanStrayStep s1 sPub :=
-    .publishReviewRun "stray-run-42" 1 r42Unpub (by simp [s1, appendRun]) rfl
+  have hUnpubRef1 := (unpublished_stray_run_cannot_close_batch s1 1 r42Init (Or.inl rfl)).2
+  let sFinFail := { s1 with cards := finalizeCardRuns s1.cards r42Init.runID false }
+  have hStepFinFail : GroupPlanStrayStep s1 sFinFail := .finalizeReviewRun 1 r42Init false (by simp [s1, appendRun]) rfl
+  have hFinFailRuns : (sFinFail.cards 1).runs = [r42FailFin] := by
+    simp [sFinFail, finalizeCardRuns, s1, appendRun, s0, cleanInit, r42FailFin, r42Init]
+  let sPubFail := { sFinFail with cards := publishCardRuns sFinFail.cards r42FailFin.runID }
+  have hStepPubFail : GroupPlanStrayStep sFinFail sPubFail := .publishReviewRun 1 r42FailFin (by simp [hFinFailRuns]) rfl rfl
+  have hPubFailRuns : (sPubFail.cards 1).runs = [r42FailPub] := by
+    simp [sPubFail, publishCardRuns, hFinFailRuns, r42FailPub, r42FailFin, r42Init]
+  have hFailCloseRef : ∀ (eFail : ReviewBatchClosure.Entry) (vrFail : ReviewBatchClosure.ViewRun) (origFail : ReviewCycle.Run),
+      r42FailPub.toPublishedOriginal = some origFail →
+      .pmqa ∈ eFail.batch.required → eFail.view.selected .pmqa = "stray-run-42" →
+      eFail.view.runs = [vrFail] → vrFail.original = origFail →
+      ¬ ReviewCycle.Current eFail.view.originals eFail.batch.id eFail.batch.required
+          eFail.batch.members eFail.view.snapshot eFail.view.excluded :=
+    fun eFail vrFail origFail hO hRq hSl hRn hVr =>
+      (failed_published_stray_run_refused_for_closure r42FailPub eFail vrFail origFail hO rfl hRq hSl hRn hVr).2
+  let sFin := { s1 with cards := finalizeCardRuns s1.cards r42Init.runID true }
+  have hStepFin : GroupPlanStrayStep s1 sFin := .finalizeReviewRun 1 r42Init true (by simp [s1, appendRun]) rfl
+  have hFinRuns : (sFin.cards 1).runs = [r42Fin] := by
+    simp [sFin, finalizeCardRuns, s1, appendRun, s0, cleanInit, r42Fin, r42Init]
+  have hUnpubRefFin := (unpublished_stray_run_cannot_close_batch sFin 1 r42Fin (Or.inr rfl)).2
+  let sPub := { sFin with cards := publishCardRuns sFin.cards r42Fin.runID }
+  have hStepPub : GroupPlanStrayStep sFin sPub := .publishReviewRun 1 r42Fin (by simp [hFinRuns]) rfl rfl
   have hPubRuns : (sPub.cards 1).runs = [r42Pub] := by
-    simp [sPub, publishCardRuns, s1, appendRun, s0, cleanInit, r42Pub, r42Unpub]
+    simp [sPub, publishCardRuns, hFinRuns, r42Pub, r42Fin, r42Init]
   have hNoSub : ∀ r' e, r'.runID ≠ "stray-run-42" → ¬ EntryConsumesPublishedRun sPub 1 r' e :=
     fun r' e hNe => (different_run_id_cannot_substitute_adopted_run sPub 1 r42Pub r'.runID hPubRuns hNe).1 r' e rfl
   have hKCreate : ∃ ks',
@@ -796,36 +799,30 @@ theorem pre_plan_stray_adopted_by_single_group_plan :
       nextPlan := 1 }
   have hStep2 : GroupPlanStrayStep sPub s2 := by
     refine .createReviewPlan [0, 1] [42, 43] true true true true kp ks' ?_ ?_ ?_ ?_ ?_ hKs'
-    · intro tid hm; simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
-      rcases hm with rfl | rfl <;> decide
-    · intro tid hm; simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
-      rcases hm with rfl | rfl <;> rfl
+    · intro tid hm; simp only [List.mem_cons, List.not_mem_nil, or_false] at hm; rcases hm with rfl | rfl <;> decide
+    · intro tid hm; simp only [List.mem_cons, List.not_mem_nil, or_false] at hm; rcases hm with rfl | rfl <;> rfl
     · exact ⟨fun _ _ _ _ hp _ _ => (by cases hp), fun _ => rfl⟩
     · refine ⟨fun _ tid ⟨⟨hIG, _⟩, _, hNotIn⟩ => ?_, fun _ => rfl⟩
       by_cases h1 : tid = 1
       · subst h1; simp at hNotIn
-      · simp [sPub, publishCardRuns, s1, appendRun, h1, s0, cleanInit, initIG] at hIG; subst hIG; simp at hNotIn
+      · simp [sPub, publishCardRuns, sFin, finalizeCardRuns, s1, appendRun, h1, s0, cleanInit, initIG] at hIG; subst hIG; simp at hNotIn
     · refine ⟨fun _ => ⟨?_, ?_⟩, fun _ => rfl⟩
       · intro tid hm r hr; simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
         rcases hm with rfl | rfl
-        · simp [sPub, publishCardRuns, s1, appendRun, s0, cleanInit] at hr
-        · rw [hPubRuns, List.mem_singleton] at hr; subst hr; simp [r42Pub, r42Unpub, b42]
+        · simp [sPub, publishCardRuns, sFin, finalizeCardRuns, s1, appendRun, s0, cleanInit] at hr
+        · rw [hPubRuns, List.mem_singleton] at hr; subst hr; simp [r42Pub, r42Fin, r42Init, b42]
       · intro tid ⟨⟨hIG, _⟩, _, hNotIn⟩
         by_cases h1 : tid = 1
         · subst h1; simp at hNotIn
-        · simp [sPub, publishCardRuns, s1, appendRun, h1, s0, cleanInit, initIG] at hIG; subst hIG; simp at hNotIn
+        · simp [sPub, publishCardRuns, sFin, finalizeCardRuns, s1, appendRun, h1, s0, cleanInit, initIG] at hIG; subst hIG; simp at hNotIn
   have hInv2 : StrayInv s2 :=
-    groupPlanStrayStep_preserves_inv
-      (groupPlanStrayStep_preserves_inv
-        (groupPlanStrayStep_preserves_inv (cleanInit_satisfies_strayInv initIG initAct) hStep1)
-        hStepPub)
-      hStep2
+    groupPlanStrayStep_preserves_inv (groupPlanStrayStep_preserves_inv
+      (groupPlanStrayStep_preserves_inv (groupPlanStrayStep_preserves_inv
+        (cleanInit_satisfies_strayInv initIG initAct) hStep1) hStepFin) hStepPub) hStep2
   let baseSha := "0000000000000000000000000000000000000000"
-  let sha1 := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-  let sha2 := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-  -- Extract the closing original DIRECTLY from `r42Pub.toPublishedOriginal` persisted in `s2`!
+  let sha1 := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; let sha2 := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let orig42 : ReviewCycle.Run :=
-    ⟨r42Pub.runID, toString r42Pub.batch.batchID, r42Pub.role, true,
+    ⟨r42Pub.runID, toString r42Pub.batch.batchID, r42Pub.role, r42Pub.successful,
       some (fun id => if r42Pub.batch.members.contains id then some r42Pub.cycle else none)⟩
   have hOrig42 : r42Pub.toPublishedOriginal = some orig42 := rfl
   let vr42 : ReviewBatchClosure.ViewRun :=
@@ -851,28 +848,23 @@ theorem pre_plan_stray_adopted_by_single_group_plan :
       recKind := 0, recRoles := fun _ => false, recFloor := 0, recReleased := false }
   let w0 : ReviewBatchClosure.SealWindow :=
     ⟨1, 1, [0, 1], fun _ => false, stMem, [], [⟨0, true, false⟩, ⟨1, true, false⟩], true⟩
-  let snap : ReviewedDelivery.DeliverySnapshot :=
-    JointReviewProgress.snapshotFromRecord ⟨0, "ex", 1, 2, sha2⟩ []
+  let snap : ReviewedDelivery.DeliverySnapshot := JointReviewProgress.snapshotFromRecord ⟨0, "ex", 1, 2, sha2⟩ []
   let rows : List ReviewedDelivery.SourceRow := [⟨⟨0, 2, 1⟩, .inr snap⟩, ⟨⟨1, 2, 1⟩, .inr snap⟩]
   let page : UploadPage := ⟨[(⟨0, 2, 1⟩, .deliver), (⟨1, 2, 1⟩, .deliver)], [], by decide⟩
   let o : ReviewedDelivery.Observation := ⟨sha2, fun _ => 2, fun _ => 1⟩
   have hCur42 : ReviewCycle.Current mat42.originals e42.batch.id e42.batch.required
       e42.batch.members mat42.snapshot mat42.excluded := by
     intro role hRole
-    have hPmqa : role = .pmqa := by
-      simpa [e42, r42Pub, r42Unpub, b42, reqs42, ReviewBatchClosure.Batch.required] using hRole
+    have hPmqa : role = .pmqa := by simpa [e42, r42Pub, r42Fin, r42Init, b42, reqs42, ReviewBatchClosure.Batch.required] using hRole
     subst hPmqa
-    refine ⟨orig42, rfl, by decide, rfl, rfl, rfl, ?_⟩
-    intro id hMem _
-    have hId1 : id = 1 := by simpa [e42, r42Pub, r42Unpub, b42] using hMem
-    subst hId1
-    exact by decide
+    refine ⟨orig42, rfl, by decide, rfl, rfl, rfl, fun id hMem _ => ?_⟩
+    have hId1 : id = 1 := by simpa [e42, r42Pub, r42Fin, r42Init, b42] using hMem
+    subst hId1; exact by decide
   have hInp : ReviewBatchSchedule.Inputs w0.excluded [] [.close e42, .close e43] :=
     .close (by decide) (by decide) (by decide)
       ⟨(fun r hr => by simp only [e42, mat42, List.mem_singleton] at hr; subst hr; rfl),
        (fun r hr => by simp only [e42, mat42, List.mem_singleton] at hr; subst hr; rfl),
-       (fun r hr => by simp only [e42, mat42, List.mem_singleton] at hr; subst hr; decide),
-       rfl, rfl, hCur42, rfl⟩
+       (fun r hr => by simp only [e42, mat42, List.mem_singleton] at hr; subst hr; decide), rfl, rfl, hCur42, rfl⟩
       (fun _ _ => rfl)
       (.close (by decide) (by decide) (by decide)
         ⟨(fun _ h => by cases h), (fun _ h => by cases h), (fun _ h => by cases h), rfl, rfl,
@@ -885,24 +877,21 @@ theorem pre_plan_stray_adopted_by_single_group_plan :
         List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hs
                       rcases hs with rfl | rfl <;> trivial)
       (fun h => by cases h) rows [page] o (by decide) rfl
-      (fun r hr => by simp only [rows, List.mem_cons, List.not_mem_nil, or_false] at hr
-                      rcases hr with rfl | rfl <;> exact ⟨rfl, rfl⟩)
-      (fun r hr _ hc => by simp only [rows, List.mem_cons, List.not_mem_nil, or_false] at hr
-                           rcases hr with rfl | rfl <;> cases hc)
+      (fun r hr => by simp only [rows, List.mem_cons, List.not_mem_nil, or_false] at hr; rcases hr with rfl | rfl <;> exact ⟨rfl, rfl⟩)
+      (fun r hr _ hc => by simp only [rows, List.mem_cons, List.not_mem_nil, or_false] at hr; rcases hr with rfl | rfl <;> cases hc)
       (fun r hr d hd => by
         simp only [rows, List.mem_cons, List.not_mem_nil, or_false] at hr
         rcases hr with rfl | rfl
-        · cases hd
-          exact ⟨by simp [ReviewedDelivery.recordedWindow, w0], rfl, rfl, rfl, by decide, rfl,
+        · cases hd; exact ⟨by simp [ReviewedDelivery.recordedWindow, w0], rfl, rfl, rfl, by decide, rfl,
             ⟨rfl, rfl, rfl, ⟨1, Nat.zero_le _, by decide, by decide⟩, (fun h => by cases h),
              (fun _ _ h => by cases h), (fun h _ => absurd rfl h), (fun _ _ h => by cases h)⟩⟩
-        · cases hd
-          exact ⟨by simp [ReviewedDelivery.recordedWindow, w0], rfl, rfl, rfl, by decide, rfl,
+        · cases hd; exact ⟨by simp [ReviewedDelivery.recordedWindow, w0], rfl, rfl, rfl, by decide, rfl,
             ⟨rfl, rfl, rfl, ⟨0, Nat.zero_le _, by decide, by decide⟩, (fun h => by cases h),
              (fun _ _ h => by cases h), (fun h _ => absurd rfl h), (fun _ _ h => by cases h)⟩⟩)
       (by decide) rfl (by decide)
-  exact ⟨by decide, by decide, hSingleRefused, by decide, s1, sPub, s2, e42, e43, bFinal,
-    hStep1, rfl, hUnpubRef, hStepPub, hPubRuns, hNoSub, hStep2, hInv2,
+  exact ⟨by decide, by decide, hSingleRefused, by decide, s1, sFin, sPub, s2, sFinFail, sPubFail, e42, e43, bFinal,
+    hStep1, rfl, hUnpubRef1, hStepFinFail, hStepPubFail, hPubFailRuns, hFailCloseRef,
+    hStepFin, hFinRuns, hUnpubRefFin, hStepPub, hPubRuns, hNoSub, hStep2, hInv2,
     ⟨⟨true, true, [0, 1], [42, 43], kp, ks'⟩, by simp [s2, putPlan], rfl, rfl, rfl⟩,
     hConsumes42, hExp42, rfl, rfl, hDelPath, hDelOut⟩
 
@@ -967,6 +956,7 @@ def audited : List Lean.Name := [
   ``groupPlanStrayStep_preserves_inv,
   ``stray_coexistence_unreachable,
   ``unpublished_stray_run_cannot_close_batch,
+  ``failed_published_stray_run_refused_for_closure,
   ``different_run_id_cannot_substitute_adopted_run,
   ``pre_plan_stray_adopted_by_single_group_plan,
   ``pathA_create_unsealed_with_sibling_stray_refused,
