@@ -343,146 +343,378 @@ func TestServerDynamicRemoveMemberLapsedLeaseUnblocksSealAndDualDelivery(t *test
 }
 
 func TestServerReopenedGroupMultiMemberCrossPlanDelivery(t *testing.T) {
-	const group = "20261211-reopen-multi"
-	f := newFixture(t)
-	ctx := t.Context()
-	p := f.project("member")
-	cwd := "project:" + p.ID()
+	t.Run("two_pruned_withdrawals_and_two_new_contributors_cross_plan", func(t *testing.T) {
+		const (
+			group     = "20261211-reopen-multi-group"
+			midTarget = "cccccccccccccccccccccccccccccccccccccccc"
+		)
+		f := newFixture(t)
+		ctx := t.Context()
+		p := f.project("member")
+		cwd := "project:" + p.ID()
 
-	// m = 2 historical members open an initial plan, withdraw to archived, and get pruned across restart.
-	h1 := startGroupMember(t, f, p, "member", "hist-one", group, coordTarget, false)
-	h2 := startGroupMember(t, f, p, "member", "hist-two", group, coordTarget, false)
-	c1, c2 := h1.claim(), h2.claim()
+		// m = 2 historical members open an initial plan, withdraw to archived, and get pruned across restart.
+		h1 := startGroupMember(t, f, p, "member", "hist-one", group, midTarget, false)
+		h2 := startGroupMember(t, f, p, "member", "hist-two", group, midTarget, false)
+		c1, c2 := h1.claim(), h2.claim()
 
-	histPlan := board.ReviewPlan{
-		Schema: 1, PlanID: "reopen-hist-plan", Sealed: false, Author: "member", Basis: "historical plan",
-		CWD: cwd, ReportLanguage: "en", TaskIDs: []string{h1.taskID, h2.taskID},
-		Batches: []board.ReviewPlanBatch{{BatchID: "reopen-hist-b1", TaskIDs: []string{h1.taskID, h2.taskID}, Base: coordBase, TargetCommit: coordTarget, Requirements: notApplicable()}},
-	}
-	payload, err := json.Marshal(histPlan)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t1, err := p.Show(ctx, h1.taskID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t2, err := p.Show(ctx, h2.taskID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pub, err := p.PreparePublication(ctx, api.PublicationPrepare{
-		ID: "reopen-hist-pub", Operation: "review-plan", Payload: payload,
-		Members: []api.PublicationMember{
-			{TaskID: h1.taskID, Revision: t1.Revision, Generation: c1.Generation},
-			{TaskID: h2.taskID, Revision: t2.Revision, Generation: c2.Generation},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.ConfirmPublication(ctx, pub.ID, api.PublicationApproval{TaskID: h1.taskID, Revision: t1.Revision, Generation: c1.Generation, Digest: pub.Digest}, c1); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.ConfirmPublication(ctx, pub.ID, api.PublicationApproval{TaskID: h2.taskID, Revision: t2.Revision, Generation: c2.Generation, Digest: pub.Digest}, c2); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.ReviewPlan(ctx, "reopen-hist-create", histPlan, &client.Claim{PublicationID: pub.ID}); err != nil {
-		t.Fatal(err)
-	}
-	for i, hm := range []struct {
-		id    string
-		claim client.Claim
-	}{{h1.taskID, c1}, {h2.taskID, c2}} {
-		exit, err := p.Move(ctx, "arch-h-"+string(rune('1'+i)), hm.id, api.Move{
-			State: "archived", Result: "cancelled", Reason: "withdraw historical scope", Decision: "withdraw-hist",
-		}, &hm.claim)
-		if err != nil || exit.State != "archived" {
-			t.Fatalf("withdraw %s: %+v %v", hm.id, exit, err)
+		histPlan := board.ReviewPlan{
+			Schema: 1, PlanID: "reopen-hist-plan", Sealed: false, Author: "member", Basis: "historical withdrawn plan",
+			CWD: cwd, ReportLanguage: "en", TaskIDs: []string{h1.taskID, h2.taskID},
+			Batches: []board.ReviewPlanBatch{{BatchID: "reopen-hist-b1", TaskIDs: []string{h1.taskID, h2.taskID}, Base: coordBase, TargetCommit: midTarget, Requirements: notApplicable()}},
 		}
-	}
-
-	// Restart server so archived pruning settles cleanly, then verify both historical withdrawals stay valid.
-	f.stop()
-	f = start(t, f.dir, f.clock)
-	p = f.project("member")
-	for _, hid := range []string{h1.taskID, h2.taskID} {
-		raw, err := p.ReviewProgress(ctx, hid)
+		payload, err := json.Marshal(histPlan)
 		if err != nil {
-			t.Fatalf("ReviewProgress(%s): %v", hid, err)
-		}
-		var prog board.ReviewProgress
-		if err := json.Unmarshal(raw, &prog); err != nil {
 			t.Fatal(err)
 		}
-		if prog.Status != "excluded" || prog.Exclusion == nil {
-			t.Fatalf("expected preserved withdrawal exclusion for %s, got %+v", hid, prog)
+		t1, err := p.Show(ctx, h1.taskID)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
+		t2, err := p.Show(ctx, h2.taskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub, err := p.PreparePublication(ctx, api.PublicationPrepare{
+			ID: "reopen-hist-pub", Operation: "review-plan", Payload: payload,
+			Members: []api.PublicationMember{
+				{TaskID: h1.taskID, Revision: t1.Revision, Generation: c1.Generation},
+				{TaskID: h2.taskID, Revision: t2.Revision, Generation: c2.Generation},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.ConfirmPublication(ctx, pub.ID, api.PublicationApproval{TaskID: h1.taskID, Revision: t1.Revision, Generation: c1.Generation, Digest: pub.Digest}, c1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.ConfirmPublication(ctx, pub.ID, api.PublicationApproval{TaskID: h2.taskID, Revision: t2.Revision, Generation: c2.Generation, Digest: pub.Digest}, c2); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.ReviewPlan(ctx, "reopen-hist-create", histPlan, &client.Claim{PublicationID: pub.ID}); err != nil {
+			t.Fatal(err)
+		}
+		exits := make([]api.Task, 2)
+		for i, hm := range []struct {
+			id    string
+			claim client.Claim
+		}{{h1.taskID, c1}, {h2.taskID, c2}} {
+			exit, err := p.Move(ctx, "arch-h-"+string(rune('1'+i)), hm.id, api.Move{
+				State: "archived", Result: "cancelled", Reason: "withdraw historical scope", Decision: "withdraw-hist",
+			}, &hm.claim)
+			if err != nil || exit.State != "archived" {
+				t.Fatalf("withdraw %s: %+v %v", hm.id, exit, err)
+			}
+			exits[i] = exit
+		}
 
-	// n = 2 newly added contributing members reopen the group in a fresh sealed plan and both deliver to done.
-	n1 := todoTask(t, p, "new-one", group)
-	n2 := todoTask(t, p, "new-two", group)
-	gN1, err := claim(t, p, n1.TaskID, "member")
-	if err != nil {
-		t.Fatal(err)
-	}
-	gN2, err := claim(t, p, n2.TaskID, "member")
-	if err != nil {
-		t.Fatal(err)
-	}
-	clN1 := client.Claim{Token: gN1.Token, Generation: gN1.Claim.Generation}
-	clN2 := client.Claim{Token: gN2.Token, Generation: gN2.Claim.Generation}
+		// Restart server so archived pruning settles cleanly, then verify both historical withdrawals stay valid.
+		f.stop()
+		f = start(t, f.dir, f.clock)
+		p = f.project("member")
+		for _, hid := range []string{h1.taskID, h2.taskID} {
+			raw, err := p.ReviewProgress(ctx, hid)
+			if err != nil {
+				t.Fatalf("ReviewProgress(%s): %v", hid, err)
+			}
+			var prog board.ReviewProgress
+			if err := json.Unmarshal(raw, &prog); err != nil {
+				t.Fatal(err)
+			}
+			if prog.Status != "excluded" || prog.Exclusion == nil || prog.Exclusion.Decision != "withdraw-hist" {
+				t.Fatalf("expected preserved withdrawal exclusion for %s, got %+v", hid, prog)
+			}
+		}
 
-	reopenPlan := board.ReviewPlan{
-		Schema: 1, PlanID: "reopen-new-plan", Sealed: true, Author: "member", Basis: "reopened multi-member plan",
-		CWD: cwd, ReportLanguage: "en", TaskIDs: []string{n1.TaskID, n2.TaskID},
-		Batches: []board.ReviewPlanBatch{{BatchID: "reopen-new-b1", TaskIDs: []string{n1.TaskID, n2.TaskID}, Base: "N/A", TargetCommit: "N/A", Requirements: notApplicable()}},
-	}
-	reopenPayload, err := json.Marshal(reopenPlan)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pubNew, err := p.PreparePublication(ctx, api.PublicationPrepare{
-		ID: "reopen-new-pub", Operation: "review-plan", Payload: reopenPayload,
-		Members: []api.PublicationMember{
-			{TaskID: n1.TaskID, Revision: gN1.Task.Revision, Generation: clN1.Generation},
-			{TaskID: n2.TaskID, Revision: gN2.Task.Revision, Generation: clN2.Generation},
-		},
+		// n = 2 newly added contributors reopen the group in a fresh sealed plan and deliver via real group integration.
+		n1 := startGroupMember(t, f, p, "member", "new-one", group, coordTarget, false)
+		n2 := startGroupMember(t, f, p, "member", "new-two", group, coordTarget, false)
+		clN1, clN2 := n1.claim(), n2.claim()
+
+		allIDs := []string{h1.taskID, h2.taskID, n1.taskID, n2.taskID}
+		remaining, err := p.ReviewRemaining(ctx, allIDs)
+		if err != nil {
+			t.Fatalf("ReviewRemaining: %v", err)
+		}
+		wantRemaining := []string{n1.taskID, n2.taskID}
+		slices.Sort(wantRemaining)
+		slices.Sort(remaining)
+		if !slices.Equal(remaining, wantRemaining) {
+			t.Fatalf("ReviewRemaining = %v, want %v", remaining, wantRemaining)
+		}
+
+		reopenPlan := board.ReviewPlan{
+			Schema: 1, PlanID: "reopen-new-plan", Sealed: true, Author: "member", Basis: "reopened multi-member plan",
+			CWD: cwd, ReportLanguage: "en", TaskIDs: []string{n1.taskID, n2.taskID},
+			Batches: []board.ReviewPlanBatch{{BatchID: "reopen-new-b1", TaskIDs: []string{n1.taskID, n2.taskID}, Base: coordBase, TargetCommit: coordTarget, Requirements: notApplicable()}},
+		}
+		reopenPayload, err := json.Marshal(reopenPlan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sN1, err := p.Show(ctx, n1.taskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sN2, err := p.Show(ctx, n2.taskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pubNew, err := p.PreparePublication(ctx, api.PublicationPrepare{
+			ID: "reopen-new-pub", Operation: "review-plan", Payload: reopenPayload,
+			Members: []api.PublicationMember{
+				{TaskID: n1.taskID, Revision: sN1.Revision, Generation: clN1.Generation},
+				{TaskID: n2.taskID, Revision: sN2.Revision, Generation: clN2.Generation},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.ConfirmPublication(ctx, pubNew.ID, api.PublicationApproval{TaskID: n1.taskID, Revision: sN1.Revision, Generation: clN1.Generation, Digest: pubNew.Digest}, clN1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.ConfirmPublication(ctx, pubNew.ID, api.PublicationApproval{TaskID: n2.taskID, Revision: sN2.Revision, Generation: clN2.Generation, Digest: pubNew.Digest}, clN2); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.ReviewPlan(ctx, "reopen-new-create", reopenPlan, &client.Claim{PublicationID: pubNew.ID}); err != nil {
+			t.Fatalf("create reopened plan: %v", err)
+		}
+		jointCloseNABatch(t, p, "reopen-close-pub", "reopen-new-b1", cwd, coordTarget, map[string]client.Claim{
+			n1.taskID: clN1,
+			n2.taskID: clN2,
+		})
+
+		gotPlan := readPlan(t, p, reopenPlan.PlanID)
+		if !gotPlan.Sealed || !slices.Equal(gotPlan.TaskIDs, []string{n1.taskID, n2.taskID}) {
+			t.Fatalf("reopened plan: %+v", gotPlan)
+		}
+
+		req, lease := claimGroupCoordinator(t, p, group, allIDs)
+		in := groupDeliverInput(t, p, group, req.ExecutionID, "reopen-cross-plan-delivery", coordBase, coordTarget, []groupDeliveryMember{
+			{taskID: h1.taskID, done: true},
+			{taskID: h2.taskID, done: true},
+			n1,
+			n2,
+		})
+		grant, err := p.ClaimIntegration(ctx, "reopen-cross-plan", in, client.Claim{Generation: lease.Claim.Generation, Token: lease.Token})
+		if err != nil {
+			t.Fatalf("claim reopened cross-plan group integration: %v", err)
+		}
+		confirmGroupIntegration(t, f, p, grant, coordBase, coordTarget)
+
+		for i, nm := range []struct {
+			key   string
+			mem   groupDeliveryMember
+			entry api.IntegrationMember
+		}{
+			{"n1", n1, in.Members[2]},
+			{"n2", n2, in.Members[3]},
+		} {
+			receipt, err := p.TaskIntegration(ctx, nm.mem.taskID)
+			if err != nil || receipt.Phase != "integrated" || receipt.Request.ExecutionID != in.ExecutionID || receipt.ObservedTarget != coordTarget {
+				t.Fatalf("reopened receipt for %s: %+v %v", nm.mem.taskID, receipt, err)
+			}
+			var gotMembers []string
+			for _, rm := range receipt.Request.Members {
+				gotMembers = append(gotMembers, rm.TaskID)
+				if (rm.TaskID == h1.taskID || rm.TaskID == h2.taskID) && rm.DeliveryCommit != "" {
+					t.Fatalf("excluded historical member %s unexpectedly carried delivery %s", rm.TaskID, rm.DeliveryCommit)
+				}
+			}
+			wantAll := slices.Clone(allIDs)
+			slices.Sort(wantAll)
+			slices.Sort(gotMembers)
+			if !slices.Equal(gotMembers, wantAll) {
+				t.Fatalf("receipt members = %v, want %v", gotMembers, wantAll)
+			}
+			wrap := wrapUpRound(t, p, nm.entry, receipt, "reopen-wrap-"+nm.key)
+			cl := nm.mem.claim()
+			prep, err := p.DispatchAction(ctx, "reopen-prep-"+string(rune('1'+i)), nm.mem.taskID, "prepare", api.DispatchCommand{Input: &wrap, CardRevision: nm.entry.Revision}, cl)
+			if err != nil {
+				t.Fatalf("prepare wrap-up for %s: %v", nm.mem.taskID, err)
+			}
+			if _, err := p.Move(ctx, "reopen-work-"+string(rune('1'+i)), nm.mem.taskID, api.Move{State: "working", Authorization: prep.Authorization}, &cl); err != nil {
+				t.Fatalf("move %s to working: %v", nm.mem.taskID, err)
+			}
+			done, err := p.Move(ctx, "reopen-done-"+string(rune('1'+i)), nm.mem.taskID, api.Move{State: "done", Result: "completed", DeliveryCommit: coordTarget, Authorization: prep.Authorization}, &cl)
+			if err != nil || done.State != "done" {
+				t.Fatalf("complete reopened member %s: %+v %v", nm.mem.taskID, done, err)
+			}
+		}
+
+		// Both historical withdrawn cards stay strictly untouched and hold no integration receipt.
+		for _, want := range exits {
+			got, err := p.Show(ctx, want.TaskID)
+			if err != nil || got.State != "archived" || got.Revision != want.Revision || got.Text != want.Text {
+				t.Fatalf("reopened group delivery altered withdrawn card %s: got (%s rev=%d) want (%s rev=%d), err=%v",
+					want.TaskID, got.State, got.Revision, want.State, want.Revision, err)
+			}
+			_, err = p.TaskIntegration(ctx, want.TaskID)
+			expectCode(t, err, api.CodeNotFound)
+		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.ConfirmPublication(ctx, pubNew.ID, api.PublicationApproval{TaskID: n1.TaskID, Revision: gN1.Task.Revision, Generation: clN1.Generation, Digest: pubNew.Digest}, clN1); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.ConfirmPublication(ctx, pubNew.ID, api.PublicationApproval{TaskID: n2.TaskID, Revision: gN2.Task.Revision, Generation: clN2.Generation, Digest: pubNew.Digest}, clN2); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.ReviewPlan(ctx, "reopen-new-create", reopenPlan, &client.Claim{PublicationID: pubNew.ID}); err != nil {
-		t.Fatalf("create reopened plan: %v", err)
-	}
-	jointCloseNABatch(t, p, "reopen-close-pub", "reopen-new-b1", cwd, "N/A", map[string]client.Claim{
-		n1.TaskID: clN1,
-		n2.TaskID: clN2,
-	})
 
-	gotPlan := readPlan(t, p, reopenPlan.PlanID)
-	if !gotPlan.Sealed || !slices.Equal(gotPlan.TaskIDs, []string{n1.TaskID, n2.TaskID}) {
-		t.Fatalf("reopened plan: %+v", gotPlan)
-	}
-	for i, nm := range []struct {
-		id    string
-		claim client.Claim
-	}{{n1.TaskID, clN1}, {n2.TaskID, clN2}} {
-		if _, err := p.RecordResiduals(ctx, "res-n-"+string(rune('1'+i)), nm.id, api.ResidualRecord{None: true}, &nm.claim); err != nil {
-			t.Fatalf("record residuals %s: %v", nm.id, err)
+	t.Run("mixed_historical_done_and_withdrawals_preserve_outcomes", func(t *testing.T) {
+		const group = "20261211-reopen-mixed-group"
+		f := newFixture(t)
+		ctx := t.Context()
+		p := f.project("member")
+		cwd := "project:" + p.ID()
+
+		// Two withdrawn historical members + three contributors share a group;
+		// hDone completes first via initial group integration, then a follow-up group
+		// integration delivers n1 and n2 while keeping hDone (done) and h1/h2 (archived) untouched.
+		h1 := backlogTask(t, p, "mix-hist-1", group)
+		h2 := backlogTask(t, p, "mix-hist-2", group)
+		exits := make([]api.Task, 2)
+		for i, hc := range []api.Task{h1, h2} {
+			ex, err := p.Move(ctx, "mix-arch-"+string(rune('1'+i)), hc.TaskID, api.Move{
+				State: "archived", Result: "cancelled", Reason: "withdraw scope", Decision: "withdraw-mix",
+			}, nil)
+			if err != nil || ex.State != "archived" {
+				t.Fatalf("withdraw %s: %+v %v", hc.TaskID, ex, err)
+			}
+			exits[i] = ex
 		}
-		done, err := p.Move(ctx, "done-n-"+string(rune('1'+i)), nm.id, api.Move{State: "done", Result: "completed"}, &nm.claim)
-		if err != nil || done.State != "done" {
-			t.Fatalf("move reopened member %s done: %+v %v", nm.id, done, err)
+
+		hDone := startGroupMember(t, f, p, "member", "mix-done", group, coordTarget, false)
+		n1 := startGroupMember(t, f, p, "member", "mix-new-1", group, coordTarget, false)
+		n2 := startGroupMember(t, f, p, "member", "mix-new-2", group, coordTarget, false)
+		cDone, cN1, cN2 := hDone.claim(), n1.claim(), n2.claim()
+
+		activeIDs := []string{hDone.taskID, n1.taskID, n2.taskID}
+		allIDs := []string{h1.TaskID, h2.TaskID, hDone.taskID, n1.taskID, n2.taskID}
+		plan := board.ReviewPlan{
+			Schema: 1, PlanID: "mix-plan", Sealed: true, Author: "member", Basis: "mixed historical done and active plan",
+			CWD: cwd, ReportLanguage: "en", TaskIDs: activeIDs,
+			Batches: []board.ReviewPlanBatch{{BatchID: "mix-b1", TaskIDs: activeIDs, Base: coordBase, TargetCommit: coordTarget, Requirements: notApplicable()}},
 		}
-	}
+		planPayload, err := json.Marshal(plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pubMembers []api.PublicationMember
+		for _, mm := range []groupDeliveryMember{hDone, n1, n2} {
+			cur, err := p.Show(ctx, mm.taskID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pubMembers = append(pubMembers, api.PublicationMember{TaskID: mm.taskID, Revision: cur.Revision, Generation: mm.claim().Generation})
+		}
+		pub, err := p.PreparePublication(ctx, api.PublicationPrepare{
+			ID: "mix-plan-pub", Operation: "review-plan", Payload: planPayload, Members: pubMembers,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, mm := range []groupDeliveryMember{hDone, n1, n2} {
+			if _, err := p.ConfirmPublication(ctx, pub.ID, api.PublicationApproval{
+				TaskID: mm.taskID, Revision: pubMembers[i].Revision, Generation: pubMembers[i].Generation, Digest: pub.Digest,
+			}, mm.claim()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := p.ReviewPlan(ctx, "mix-plan-create", plan, &client.Claim{PublicationID: pub.ID}); err != nil {
+			t.Fatalf("create mix plan: %v", err)
+		}
+		jointCloseNABatch(t, p, "mix-close-pub", "mix-b1", cwd, coordTarget, map[string]client.Claim{
+			hDone.taskID: cDone,
+			n1.taskID:    cN1,
+			n2.taskID:    cN2,
+		})
+
+		req, lease := claimGroupCoordinator(t, p, group, allIDs)
+		coordProof := client.Claim{Generation: lease.Claim.Generation, Token: lease.Token}
+		in1 := groupDeliverInput(t, p, group, req.ExecutionID, "mix-delivery-1", coordBase, coordTarget, []groupDeliveryMember{
+			{taskID: h1.TaskID, done: true},
+			{taskID: h2.TaskID, done: true},
+			hDone,
+			n1,
+			n2,
+		})
+		grant1, err := p.ClaimIntegration(ctx, "mix-deliver-1", in1, coordProof)
+		if err != nil {
+			t.Fatalf("first mixed delivery: %v", err)
+		}
+		confirmGroupIntegration(t, f, p, grant1, coordBase, coordTarget)
+
+		// hDone completes to done (becoming a historical completed member).
+		recDone, err := p.TaskIntegration(ctx, hDone.taskID)
+		if err != nil || recDone.Phase != "integrated" {
+			t.Fatalf("hDone receipt: %+v %v", recDone, err)
+		}
+		wrapDone := wrapUpRound(t, p, in1.Members[2], recDone, "mix-wrap-done")
+		prepDone, err := p.DispatchAction(ctx, "mix-prep-done", hDone.taskID, "prepare", api.DispatchCommand{Input: &wrapDone, CardRevision: in1.Members[2].Revision}, cDone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Move(ctx, "mix-work-done", hDone.taskID, api.Move{State: "working", Authorization: prepDone.Authorization}, &cDone); err != nil {
+			t.Fatal(err)
+		}
+		doneCard, err := p.Move(ctx, "mix-finish-done", hDone.taskID, api.Move{State: "done", Result: "completed", DeliveryCommit: coordTarget, Authorization: prepDone.Authorization}, &cDone)
+		if err != nil || doneCard.State != "done" {
+			t.Fatalf("complete hDone: %+v %v", doneCard, err)
+		}
+
+		// Follow-up reconciled group delivery includes hDone (done=true, Historical) + h1/h2 (Excluded) + n1/n2 (active).
+		in2 := groupDeliverInput(t, p, group, req.ExecutionID, "mix-delivery-2", coordTarget, coordTarget, []groupDeliveryMember{
+			{taskID: h1.TaskID, done: true},
+			{taskID: h2.TaskID, done: true},
+			{taskID: hDone.taskID, done: true},
+			n1,
+			n2,
+		})
+		in2.AlreadyContained = true
+		grant2, err := p.ClaimIntegration(ctx, "mix-deliver-2", in2, coordProof)
+		if err != nil {
+			t.Fatalf("follow-up mixed delivery with historical done + withdrawals: %v", err)
+		}
+		obs, err := p.IntegrationObservation(ctx, grant2.Integration.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		confirmed, err := p.IntegrationAction(ctx, "mix-confirm-2", grant2.Integration.ID, api.IntegrationCommand{
+			Action: "confirm", ExpectedRevision: grant2.Integration.Revision, ObservedTarget: coordTarget,
+			ObservedAt: f.clock.now(), ObservationTicket: obs.Ticket,
+			Edges: []api.IntegrationEdge{{Ancestor: coordTarget, Descendant: coordTarget}},
+		}, client.Claim{Token: grant2.Token, Generation: grant2.Integration.Generation})
+		if err != nil || confirmed.Phase != "integrated" {
+			t.Fatalf("confirm follow-up mixed delivery: %+v %v", confirmed, err)
+		}
+
+		for i, nm := range []struct {
+			key   string
+			mem   groupDeliveryMember
+			entry api.IntegrationMember
+		}{{"n1", n1, in2.Members[3]}, {"n2", n2, in2.Members[4]}} {
+			rec, err := p.TaskIntegration(ctx, nm.mem.taskID)
+			if err != nil || rec.Phase != "integrated" || rec.Request.ExecutionID != in2.ExecutionID {
+				t.Fatalf("mixed receipt for %s: %+v %v", nm.mem.taskID, rec, err)
+			}
+			wrap := wrapUpRound(t, p, nm.entry, rec, "mix-wrap-"+nm.key)
+			cl := nm.mem.claim()
+			prep, err := p.DispatchAction(ctx, "mix-prep-"+string(rune('1'+i)), nm.mem.taskID, "prepare", api.DispatchCommand{Input: &wrap, CardRevision: nm.entry.Revision}, cl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.Move(ctx, "mix-work-"+string(rune('1'+i)), nm.mem.taskID, api.Move{State: "working", Authorization: prep.Authorization}, &cl); err != nil {
+				t.Fatal(err)
+			}
+			done, err := p.Move(ctx, "mix-done-"+string(rune('1'+i)), nm.mem.taskID, api.Move{State: "done", Result: "completed", DeliveryCommit: coordTarget, Authorization: prep.Authorization}, &cl)
+			if err != nil || done.State != "done" {
+				t.Fatalf("complete %s: %+v %v", nm.mem.taskID, done, err)
+			}
+		}
+
+		// Historical completed (done) AND historical withdrawn (archived) cards remain strictly unchanged.
+		for _, want := range []api.Task{doneCard, exits[0], exits[1]} {
+			got, err := p.Show(ctx, want.TaskID)
+			if err != nil || got.State != want.State || got.Revision != want.Revision || got.Text != want.Text {
+				t.Fatalf("follow-up delivery altered historical card %s: got (%s rev=%d) want (%s rev=%d), err=%v",
+					want.TaskID, got.State, got.Revision, want.State, want.Revision, err)
+			}
+		}
+	})
 }
 
 func TestServerDynamicAddMembersJointPublishSealAndDelivery(t *testing.T) {

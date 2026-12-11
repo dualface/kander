@@ -324,34 +324,36 @@ theorem valid_dispatch_can_unbind {params : Params} {x : Dispatch.Dp} {col : Nat
     (hInv : Dispatch.Inv params (Dispatch.enc x)) (hCol : col < 2) :
     ∃ s', Path (DispatchCleanupStep params) ⟨col, x⟩ s' ∧
       s'.col < 2 ∧ s'.dp.bound = false ∧ Dispatch.Inv params (Dispatch.enc s'.dp) ∧
+      s'.dp.round = x.round ∧
       (x.bound = true →
         (x.ph = 4 → s'.dp.settled = true ∧ s'.dp.ph = 4 ∧ s'.dp.rcmp = true) ∧
         (x.ph ≠ 4 → s'.dp.rel = true)) := by
   cases hB : x.bound with
   | false =>
-    exact ⟨⟨col, x⟩, .nil _, hCol, hB, hInv, fun h => by simp at h⟩
+    exact ⟨⟨col, x⟩, .nil _, hCol, hB, hInv, rfl, fun h => by simp at h⟩
   | true =>
     obtain ⟨hPhLt, _, _, _, hPhNe0, _, _, _, _, _⟩ := inv_bound_facts hInv hB
     have hPhCases : x.ph = 1 ∨ x.ph = 2 ∨ x.ph = 3 ∨ x.ph = 4 ∨ x.ph = 5 ∨ x.ph = 6 := by omega
     rcases hPhCases with h1 | h2 | h3 | h4 | h5 | h6
     · obtain ⟨hS, hU, hR, hI⟩ := pending_end_release hInv hCol hB (Or.inl h1) true
-      exact ⟨_, .cons hS (.nil _), hCol, hU, hI, fun _ => ⟨fun h => by omega, fun _ => hR⟩⟩
+      exact ⟨_, .cons hS (.nil _), hCol, hU, hI, rfl, fun _ => ⟨fun h => by omega, fun _ => hR⟩⟩
     · obtain ⟨hS, hU, hR, hI⟩ := pending_end_release hInv hCol hB (Or.inr h2) true
-      exact ⟨_, .cons hS (.nil _), hCol, hU, hI, fun _ => ⟨fun h => by omega, fun _ => hR⟩⟩
+      exact ⟨_, .cons hS (.nil _), hCol, hU, hI, rfl, fun _ => ⟨fun h => by omega, fun _ => hR⟩⟩
     · obtain ⟨hS, hU, hR, hI⟩ := accepted_any_end_release hInv hCol hB h3 true
-      exact ⟨_, .cons hS (.nil _), hCol, hU, hI, fun _ => ⟨fun h => by omega, fun _ => hR⟩⟩
+      exact ⟨_, .cons hS (.nil _), hCol, hU, hI, rfl, fun _ => ⟨fun h => by omega, fun _ => hR⟩⟩
     · obtain ⟨hS, hU, hSet, hPh4, hRc, hI⟩ := completed_settle_unbind hInv hCol hB h4
-      exact ⟨_, .cons hS (.nil _), hCol, hU, hI, fun _ => ⟨fun _ => ⟨hSet, hPh4, hRc⟩, fun h => absurd h4 h⟩⟩
+      exact ⟨_, .cons hS (.nil _), hCol, hU, hI, rfl, fun _ => ⟨fun _ => ⟨hSet, hPh4, hRc⟩, fun h => absurd h4 h⟩⟩
     · obtain ⟨hS, hU, hR, _, hI⟩ := legacy_bound_end_release hInv hCol hB (Or.inl h5)
-      exact ⟨_, .cons hS (.nil _), hCol, hU, hI, fun _ => ⟨fun h => by omega, fun _ => hR⟩⟩
+      exact ⟨_, .cons hS (.nil _), hCol, hU, hI, rfl, fun _ => ⟨fun h => by omega, fun _ => hR⟩⟩
     · obtain ⟨hS, hU, hR, _, hI⟩ := legacy_bound_end_release hInv hCol hB (Or.inr h6)
-      exact ⟨_, .cons hS (.nil _), hCol, hU, hI, fun _ => ⟨fun h => by omega, fun _ => hR⟩⟩
+      exact ⟨_, .cons hS (.nil _), hCol, hU, hI, rfl, fun _ => ⟨fun h => by omega, fun _ => hR⟩⟩
 
 /-- One-line corollary for every reachable state of `Machines.Dispatch`. -/
 theorem reachable_dispatch_can_unbind {params : Params} {x : Dispatch.Dp} {col : Nat}
     (hReach : Reachable Dispatch.M params (Dispatch.enc x)) (hCol : col < 2) :
     ∃ s', Path (DispatchCleanupStep params) ⟨col, x⟩ s' ∧
       s'.col < 2 ∧ s'.dp.bound = false ∧ Dispatch.Inv params (Dispatch.enc s'.dp) ∧
+      s'.dp.round = x.round ∧
       (x.bound = true →
         (x.ph = 4 → s'.dp.settled = true ∧ s'.dp.ph = 4 ∧ s'.dp.rcmp = true) ∧
         (x.ph ≠ 4 → s'.dp.rel = true)) :=

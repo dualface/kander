@@ -1,25 +1,20 @@
-import KanderFormal.Proofs.PreExistingDispatchCleanup
-import KanderFormal.Proofs.ServerRequest
-import KanderFormal.Proofs.ServerRequestProposal
-import KanderFormal.Proofs.ServerProposal
+import KanderFormal.Proofs.PreExistingDispatchProposals
 import KanderFormal.Proofs.JointReviewProgress
+import KanderFormal.Proofs.JointReviewReworkOps
 
 /-!
-Group D1 Part 2 & 3: blocking collaboration proposals (`refuseBareMoveOfProposal`,
-`preparableProposals`, `stageCompletedProposal`) and top-level composition into
-`WorkflowProgress` and `JointReviewReworkOps`.
-
-Uniqueness of `dispatchID` is computed by counting proposals sharing
-`dispatchID` and projecting into `ServerProposal.State` to invoke production
-`ServerProposal.lookup`, coupled with `ServerRequest.prepare`, `answer`,
-`supersede`, and `complete`.
-
-External TCB assumptions: Lean 4 kernel and three standard axioms (`propext`,
-`Classical.choice`, `Quot.sound`); bounded integer counters (`maxRound`,
-`maxEpoch`, `maxGen`, `maxRev`) with room for cleanup steps; exclusive board
-locks and atomic transactions; monotonic server clock; valid holder/coordinator
-credentials and external review/Git evidence as in `WorkflowProgress` and
-`JointReviewReworkOps`.
+Group D1 Part 3 & 4 (AC4): top-level composition of pre-existing dispatch
+cleanup (all 6 bound phases under `Dispatch.Inv`, plus wave-0 `prepared`/
+`accepted` `fix` reuse) and multi/invalid-ID blocking-proposal recovery into:
+1. `WorkflowProgress.paged_terminal_path` (`preexisting_intake_reaches_authorized_outcomes`),
+2. `JointReviewProgress.JointStep` + `JointReviewReworkOps.rework_ops_can_finish`
+   on THE EXACT SAME plan, active batch, board revisions, cycles, and `SourceRow`
+   roster (`PreExistingJointStep`, `preexisting_cleanup_bridges_joint_rework`),
+3. A concrete zero-assumption mixed-member witness traversing the FULL
+   continuous `PreExistingJointStep` path from dirty pre-existing dispatches +
+   invalid-ID blocking proposals directly through `JointStep` `submitFix` rework,
+   batch closure, seal, paged upload, reservation, and terminal outcomes
+   (`witness_mixed_preexisting_roster_reaches_outcomes`).
 -/
 namespace KanderFormal.Proofs.PreExistingDispatchProgress
 
@@ -27,417 +22,8 @@ open KanderFormal KanderFormal.Proofs.Scalar
 open KanderFormal.Proofs.WorkflowProgress
 open KanderFormal.Proofs.PreExistingDispatchCleanup
 
-/-! ## Part 2: Blocking collaboration proposals (`refuseBareMoveOfProposal`) -/
+/-! ## Part 3: Top-level composed theorem with `WorkflowProgress` -/
 
-/-- One collaboration request on a card, mirroring `api.CollabRequest` and the
-per-proposal facts read by `preparableProposals` (`internal/server/move_proposal.go`).
-Uniqueness is never stored as a manual boolean: it is computed by counting
-proposals sharing `dispatchID` and stepping `Machines.ServerProposal.lookup`. -/
-structure ProposalSlot where
-  req : ServerRequest.Rq
-  dispatchID : Nat
-  window : Bool
-  hasDispatch : Bool
-  usable : Bool
-
-/-- Count proposals in `reqs` naming `did` (mirrors `proposalsOf`). -/
-def countForID (reqs : List ProposalSlot) (did : Nat) : Nat :=
-  reqs.countP fun q => q.req.prop && decide (q.dispatchID = did)
-
-/-- Project `countForID` into `ServerProposal.State` (capped at `maxCount = 2`,
-mirroring `newProposalSlot`) and invoke production `ServerProposal.lookup`. -/
-def proposalUnique (reqs : List ProposalSlot) (did : Nat) : Bool :=
-  (step ServerProposal.M (fun _ => 2) (ServerProposal.enc (min (countForID reqs did) 2))
-    ⟨"lookup", []⟩).isSome
-
-theorem proposalUnique_iff (reqs : List ProposalSlot) (did : Nat) :
-    proposalUnique reqs did = true ↔ countForID reqs did = 1 := by
-  unfold proposalUnique
-  rw [ServerProposal.step_lookup]
-  by_cases h1 : countForID reqs did = 1
-  · simp [h1]
-  · have hNe : min (countForID reqs did) 2 ≠ 1 := by omega
-    simp [h1, hNe]
-
-/-- Whether `ServerRequest.prepareEvent` accepts preparing `q` for holder
-generation `cgen` and card revision `cardRev`, with uniqueness decided by
-`ServerProposal.lookup`. -/
-def proposalPreparable (rp : Params) (reqs : List ProposalSlot) (cgen cardRev : Nat)
-    (q : ProposalSlot) : Bool :=
-  (step ServerRequest.M rp (ServerRequest.enc q.req)
-    ⟨"prepare", [boolV (proposalUnique reqs q.dispatchID), boolV true, natV cgen,
-      boolV q.window, natV cardRev, boolV true]⟩).isSome
-
-/-- Exact mirror of `preparableProposals`: a proposal blocks a bare move when
-`req.prop = true`, `ServerRequest.prepare` accepts it (under `ServerProposal.lookup`),
-and no `dispatches/<id>/state.json` exists yet on this card (`hasDispatch = false`),
-including `usable = false` proposals whose ID cannot be prepared. -/
-def blocksBareMove (rp : Params) (reqs : List ProposalSlot) (cgen cardRev : Nat)
-    (q : ProposalSlot) : Bool :=
-  q.req.prop && proposalPreparable rp reqs cgen cardRev q && !q.hasDispatch
-
-/-- Exact mirror of `refuseBareMoveOfProposal` (`internal/server/move_proposal.go:27-57`). -/
-def bareMoveBlocked (rp : Params) (inGroup : Bool) (dp : Dispatch.Dp)
-    (reqs : List ProposalSlot) (cgen cardRev : Nat) : Bool :=
-  inGroup && !dp.bound && reqs.any (blocksBareMove rp reqs cgen cardRev)
-
-/-- Card state for proposal-guarded `review → working` transitions. -/
-structure ProposalCardState where
-  inGroup : Bool
-  col : Nat
-  cardRev : Nat
-  cgen : Nat
-  dp : Dispatch.Dp
-  reqs : List ProposalSlot
-
-/-- Production server transitions governing blocking proposals and bare moves. -/
-inductive ProposalStep (dpParams rqParams : Params) :
-    ProposalCardState → ProposalCardState → Prop
-  | bareMoveToWorking
-      (hReview : s.col = 1)
-      (hUnbound : s.dp.bound = false)
-      (hClear : bareMoveBlocked rqParams s.inGroup s.dp s.reqs s.cgen s.cardRev = false) :
-      ProposalStep dpParams rqParams s { s with col := 0, cardRev := s.cardRev + 1 }
-  | prepareProposal (i : Nat) (hi : i < s.reqs.length) (kd : Nat)
-      (rq' : ServerRequest.Rq) (dp' : Dispatch.Dp)
-      (hUsable : (s.reqs[i]'hi).usable = true)
-      (hNoDisp : (s.reqs[i]'hi).hasDispatch = false)
-      (hReqStep : step ServerRequest.M rqParams (ServerRequest.enc (s.reqs[i]'hi).req)
-        ⟨"prepare", [boolV (proposalUnique s.reqs (s.reqs[i]'hi).dispatchID), boolV true,
-          natV s.cgen, boolV (s.reqs[i]'hi).window, natV s.cardRev, boolV true]⟩ =
-        some (ServerRequest.enc rq'))
-      (hDispStep : step Dispatch.M dpParams (Dispatch.enc s.dp)
-        ⟨"prepare", [enumV kd, enumV s.col, boolV true, boolV true]⟩ =
-        some (Dispatch.enc dp')) :
-      ProposalStep dpParams rqParams s
-        { s with
-          cardRev := s.cardRev + 1
-          dp := dp'
-          reqs := s.reqs.set i { s.reqs[i]'hi with req := rq', hasDispatch := true } }
-  | acceptPrepared (dp' : Dispatch.Dp)
-      (hCol : s.col < 2)
-      (hStep : step Dispatch.M dpParams (Dispatch.enc s.dp)
-        ⟨"accept", [natV s.dp.round, natV s.dp.epoch, boolV true, boolV true, boolV true]⟩ =
-        some (Dispatch.enc dp')) :
-      ProposalStep dpParams rqParams s { s with col := 0, cardRev := s.cardRev + 1, dp := dp' }
-  | rejectProposal (i : Nat) (hi : i < s.reqs.length) (rq' : ServerRequest.Rq)
-      (hReqStep : step ServerRequest.M rqParams (ServerRequest.enc (s.reqs[i]'hi).req)
-        ⟨"answer", [boolV true, natV s.cgen, enumV 4, natV (s.reqs[i]'hi).req.rev,
-          boolV false, boolV (s.reqs[i]'hi).window, natV s.cardRev]⟩ =
-        some (ServerRequest.enc rq')) :
-      ProposalStep dpParams rqParams s
-        { s with reqs := s.reqs.set i { s.reqs[i]'hi with req := rq' } }
-  | completeWrapUpProposal (i : Nat) (hi : i < s.reqs.length) (rq' : ServerRequest.Rq)
-      (hCompleted : s.dp.ph = 4)
-      (hReqStep : step ServerRequest.M rqParams (ServerRequest.enc (s.reqs[i]'hi).req)
-        ⟨"complete", [boolV true, boolV true, boolV true, natV s.cgen]⟩ =
-        some (ServerRequest.enc rq')) :
-      ProposalStep dpParams rqParams s
-        { s with reqs := s.reqs.set i { s.reqs[i]'hi with req := rq' } }
-
-/-- Direct negative control: whenever a task-group card in `review` with no
-bound dispatch has at least one blocking proposal (`blocksBareMove = true`),
-`bareMoveBlocked` holds and a bare move into `working` is refused. -/
-theorem blocking_proposal_refuses_bare_move (rqParams : Params) (s : ProposalCardState)
-    (hGroup : s.inGroup = true) (hUnbound : s.dp.bound = false)
-    (hExists : ∃ q ∈ s.reqs, blocksBareMove rqParams s.reqs s.cgen s.cardRev q = true) :
-    bareMoveBlocked rqParams s.inGroup s.dp s.reqs s.cgen s.cardRev = true ∧
-    ∀ _dpParams : Params, ¬ (s.col = 1 ∧ s.dp.bound = false ∧
-      bareMoveBlocked rqParams s.inGroup s.dp s.reqs s.cgen s.cardRev = false) := by
-  have hAny : s.reqs.any (blocksBareMove rqParams s.reqs s.cgen s.cardRev) = true :=
-    List.any_eq_true.mpr hExists
-  have hBlk : bareMoveBlocked rqParams s.inGroup s.dp s.reqs s.cgen s.cardRev = true := by
-    simp [bareMoveBlocked, hGroup, hUnbound, hAny]
-  exact ⟨hBlk, fun _ h => by simp [hBlk] at h⟩
-
-/-- Preparing a usable blocking proposal runs `ServerRequest.prepare` +
-`Dispatch.prepare` (bumping `cardRev` so every other proposal bound to the old
-revision stops being preparable) and `Dispatch.accept` enters `working` with a
-live fence (`bound = true, ph = 3`). -/
-theorem prepare_usable_proposal_unblocks_with_fence (dpParams rqParams : Params)
-    (s : ProposalCardState) (i : Nat) (hi : i < s.reqs.length) (kd : Nat)
-    (hCol : s.col < 2) (hKd : kd < 3)
-    (hBlk : blocksBareMove rqParams s.reqs s.cgen s.cardRev (s.reqs[i]'hi) = true)
-    (hUsable : (s.reqs[i]'hi).usable = true)
-    (hDispFree : s.dp.bound = false ∨ Dispatch.Term s.dp)
-    (hRoomR : s.dp.round + 1 ≤ dpParams "maxRound")
-    (hRoomE : (if s.dp.bound = true then s.dp.epoch + 1 else 1) ≤ dpParams "maxEpoch") :
-    ∃ sMid sFinal,
-      ProposalStep dpParams rqParams s sMid ∧
-      ProposalStep dpParams rqParams sMid sFinal ∧
-      sFinal.col = 0 ∧ sFinal.dp.bound = true ∧ sFinal.dp.ph = 3 ∧
-      sFinal.cardRev = s.cardRev + 2 ∧
-      (∀ q ∈ sMid.reqs, q.req.prev = s.cardRev →
-        blocksBareMove rqParams sMid.reqs sMid.cgen sMid.cardRev q = false) := by
-  let q := s.reqs[i]'hi
-  have hParts : (q.req.prop = true ∧ proposalPreparable rqParams s.reqs s.cgen s.cardRev q = true) ∧
-      q.hasDispatch = false := by
-    simpa [blocksBareMove, Bool.and_eq_true] using hBlk
-  obtain ⟨⟨_, hPrepBool⟩, hNoDisp⟩ := hParts
-  unfold proposalPreparable at hPrepBool
-  rw [Option.isSome_iff_exists] at hPrepBool
-  obtain ⟨stReq, hReqStepRaw⟩ := hPrepBool
-  have hReqRes := ServerRequest.prepare_result rqParams q.req
-    (proposalUnique s.reqs q.dispatchID) true s.cgen q.window s.cardRev true hReqStepRaw
-  subst hReqRes
-  let rq' : ServerRequest.Rq := { q.req with st := 2, rev := q.req.rev + 1 }
-  let dpPrep : Dispatch.Dp :=
-    ⟨s.dp.round + 1, if s.dp.bound = true then s.dp.epoch + 1 else 1, true, 1, kd,
-      false, false, false, false, false⟩
-  have hDispPrep : step Dispatch.M dpParams (Dispatch.enc s.dp)
-      ⟨"prepare", [enumV kd, enumV s.col, boolV true, boolV true]⟩ =
-      some (Dispatch.enc dpPrep) := by
-    rw [Dispatch.step_prepare, ite_eq_left_iff]
-    intro h
-    exact absurd ⟨hKd, by omega, by omega, rfl, hDispFree, rfl, hRoomR, hRoomE⟩ h
-  let sMid : ProposalCardState :=
-    { s with
-      cardRev := s.cardRev + 1
-      dp := dpPrep
-      reqs := s.reqs.set i { q with req := rq', hasDispatch := true } }
-  have hStep1 : ProposalStep dpParams rqParams s sMid :=
-    .prepareProposal i hi kd rq' dpPrep hUsable hNoDisp hReqStepRaw hDispPrep
-  let dpAcc : Dispatch.Dp := { dpPrep with ph := 3, racc := true }
-  have hEpPos : dpPrep.epoch ≠ 0 := by dsimp [dpPrep]; split <;> omega
-  have hDispAcc : step Dispatch.M dpParams (Dispatch.enc dpPrep)
-      ⟨"accept", [natV dpPrep.round, natV dpPrep.epoch, boolV true, boolV true, boolV true]⟩ =
-      some (Dispatch.enc dpAcc) := by
-    rw [Dispatch.step_accept]
-    have hCond : dpPrep.round ≤ dpParams "maxRound" ∧ dpPrep.epoch ≤ dpParams "maxEpoch" ∧
-        Dispatch.Fenced dpPrep dpPrep.round dpPrep.epoch ∧ true = true ∧ true = true ∧
-        (dpPrep.ph = 3 ∨ dpPrep.ph = 4 ∨ Dispatch.Pend dpPrep ∧ true = true) :=
-      ⟨hRoomR, hRoomE, ⟨rfl, by dsimp [dpPrep]; omega, hEpPos, rfl, rfl⟩, rfl, rfl,
-        Or.inr (Or.inr ⟨Or.inl rfl, rfl⟩)⟩
-    split
-    · simp [dpAcc, dpPrep, Dispatch.Pend]
-    · exact absurd hCond ‹_›
-  let sFinal : ProposalCardState := { sMid with col := 0, cardRev := sMid.cardRev + 1, dp := dpAcc }
-  have hStep2 : ProposalStep dpParams rqParams sMid sFinal :=
-    .acceptPrepared dpAcc hCol hDispAcc
-  refine ⟨sMid, sFinal, hStep1, hStep2, rfl, rfl, rfl, by simp [sFinal, sMid], ?_⟩
-  intro q' _ hPrevOld
-  have hPrevNe : q'.req.prev ≠ sMid.cardRev := by simp [sMid]; omega
-  have hNone := (ServerRequest.prepare_refused rqParams q'.req
-    (proposalUnique sMid.reqs q'.dispatchID) true sMid.cgen q'.window sMid.cardRev true).2.2.2.2.2.1 hPrevNe
-  simp [blocksBareMove, proposalPreparable, hNone]
-
-/-- Rejecting a proposal keeps `req.prop` and `dispatchID` unchanged, so
-`countForID` and `proposalUnique` are invariant across rejections. -/
-private theorem countForID_set_same_prop (reqs : List ProposalSlot) (i : Nat) (hi : i < reqs.length)
-    (q' : ProposalSlot) (hProp : q'.req.prop = (reqs[i]'hi).req.prop)
-    (hDid : q'.dispatchID = (reqs[i]'hi).dispatchID) (did : Nat) :
-    countForID (reqs.set i q') did = countForID reqs did := by
-  induction reqs generalizing i with
-  | nil => cases hi
-  | cons hd tl ih =>
-    cases i with
-    | zero =>
-      simp [countForID, List.set, List.countP_cons, hProp, hDid]
-    | succ j =>
-      have hj : j < tl.length := Nat.lt_of_succ_lt_succ hi
-      simp only [List.set_cons_succ, countForID, List.countP_cons]
-      have hRec := ih j hj (by simpa using hProp) (by simpa using hDid)
-      simp only [countForID] at hRec
-      rw [hRec]
-
-private def blockingCount (rp : Params) (reqs : List ProposalSlot) (cgen cardRev : Nat) : Nat :=
-  reqs.countP (blocksBareMove rp reqs cgen cardRev)
-
-private theorem countP_set_true_to_false {α : Type} (p : α → Bool) (xs : List α)
-    (i : Nat) (hi : i < xs.length) (x' : α)
-    (hOld : p (xs[i]'hi) = true) (hNew : p x' = false) :
-    (xs.set i x').countP p + 1 = xs.countP p := by
-  induction xs generalizing i with
-  | nil => cases hi
-  | cons hd tl ih =>
-    cases i with
-    | zero =>
-      have hHd : p hd = true := hOld
-      simp [List.set, hHd, hNew]
-    | succ j =>
-      have hj : j < tl.length := Nat.lt_of_succ_lt_succ hi
-      simp only [List.set_cons_succ, List.countP_cons]
-      have hRec := ih j hj (by simpa using hOld)
-      omega
-
-/-- Rejecting all blocking proposals one by one (for ANY finite list of
-requests, including multiple concurrent proposals, `open`/`accepted` mix, and
-`usable = false` invalid-ID proposals) clears `bareMoveBlocked` without forging
-a dispatch or changing `cardRev`, and then enables `bareMoveToWorking`. -/
-theorem reject_all_blocking_proposals_unblocks_bare_move (dpParams rqParams : Params)
-    (s : ProposalCardState)
-    (hRevRoom : ∀ q ∈ s.reqs, blocksBareMove rqParams s.reqs s.cgen s.cardRev q = true →
-      q.req.rev + 1 ≤ rqParams "maxRev") :
-    ∃ s', Path (ProposalStep dpParams rqParams) s s' ∧
-      s'.inGroup = s.inGroup ∧ s'.cgen = s.cgen ∧
-      s'.dp = s.dp ∧ s'.col = s.col ∧ s'.cardRev = s.cardRev ∧
-      bareMoveBlocked rqParams s'.inGroup s'.dp s'.reqs s'.cgen s'.cardRev = false ∧
-      (s.col = 1 → s.dp.bound = false →
-        ProposalStep dpParams rqParams s' { s' with col := 0, cardRev := s'.cardRev + 1 }) := by
-  suffices hInd : ∀ n (st : ProposalCardState),
-      blockingCount rqParams st.reqs st.cgen st.cardRev ≤ n →
-      (∀ q ∈ st.reqs, blocksBareMove rqParams st.reqs st.cgen st.cardRev q = true →
-        q.req.rev + 1 ≤ rqParams "maxRev") →
-      ∃ s', Path (ProposalStep dpParams rqParams) st s' ∧
-        s'.inGroup = st.inGroup ∧ s'.cgen = st.cgen ∧
-        s'.dp = st.dp ∧ s'.col = st.col ∧ s'.cardRev = st.cardRev ∧
-        bareMoveBlocked rqParams s'.inGroup s'.dp s'.reqs s'.cgen s'.cardRev = false by
-    obtain ⟨s', hPath, hGrp, hGen, hDp, hCol, hRev, hClr⟩ :=
-      hInd (blockingCount rqParams s.reqs s.cgen s.cardRev) s (Nat.le_refl _) hRevRoom
-    refine ⟨s', hPath, hGrp, hGen, hDp, hCol, hRev, hClr, fun h1 hU => ?_⟩
-    exact .bareMoveToWorking (hCol.trans h1) (hDp ▸ hU) hClr
-  intro n
-  induction n with
-  | zero =>
-    intro st hLe hRoom
-    have hZero : st.reqs.countP (blocksBareMove rqParams st.reqs st.cgen st.cardRev) = 0 :=
-      Nat.eq_zero_of_le_zero hLe
-    have hAnyFalse : st.reqs.any (blocksBareMove rqParams st.reqs st.cgen st.cardRev) = false := by
-      cases hAny : st.reqs.any (blocksBareMove rqParams st.reqs st.cgen st.cardRev)
-      · rfl
-      · obtain ⟨q, hqMem, hqBlk⟩ := List.any_eq_true.mp hAny
-        have hPos : 0 < st.reqs.countP (blocksBareMove rqParams st.reqs st.cgen st.cardRev) :=
-          List.countP_pos_iff.mpr ⟨q, hqMem, hqBlk⟩
-        omega
-    exact ⟨st, .nil _, rfl, rfl, rfl, rfl, rfl, by simp [bareMoveBlocked, hAnyFalse]⟩
-  | succ k ih =>
-    intro st hLe hRoom
-    by_cases hZero : blockingCount rqParams st.reqs st.cgen st.cardRev = 0
-    · exact ih st (by omega) hRoom
-    · have hPos : 0 < st.reqs.countP (blocksBareMove rqParams st.reqs st.cgen st.cardRev) := by
-        unfold blockingCount at hZero; omega
-      obtain ⟨q, hqMem, hqBlk⟩ := List.countP_pos_iff.mp hPos
-      obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hqMem
-      have hPrepBool : proposalPreparable rqParams st.reqs st.cgen st.cardRev (st.reqs[i]'hi) = true :=
-        ((by simpa [blocksBareMove, Bool.and_eq_true] using hqBlk :
-          ((st.reqs[i]'hi).req.prop = true ∧ proposalPreparable rqParams st.reqs st.cgen st.cardRev (st.reqs[i]'hi) = true) ∧
-          (st.reqs[i]'hi).hasDispatch = false).1).2
-      unfold proposalPreparable at hPrepBool
-      rw [Option.isSome_iff_exists] at hPrepBool
-      obtain ⟨_, hPrepSome⟩ := hPrepBool
-      have hPrepNe : step ServerRequest.M rqParams (ServerRequest.enc (st.reqs[i]'hi).req)
-          ⟨"prepare", [boolV (proposalUnique st.reqs (st.reqs[i]'hi).dispatchID), boolV true,
-            natV st.cgen, boolV (st.reqs[i]'hi).window, natV st.cardRev, boolV true]⟩ ≠ none := by
-        simp [hPrepSome]
-      rw [ServerRequest.prepare_spec] at hPrepNe
-      obtain ⟨hGenLe, hCardLe, hRevLe, _, _, hProp, hTgen, hSt12, _, _, _⟩ := hPrepNe
-      let rq' : ServerRequest.Rq := { (st.reqs[i]'hi).req with st := 4, rev := (st.reqs[i]'hi).req.rev + 1 }
-      have hAns : step ServerRequest.M rqParams (ServerRequest.enc (st.reqs[i]'hi).req)
-          ⟨"answer", [boolV true, natV st.cgen, enumV 4, natV (st.reqs[i]'hi).req.rev,
-            boolV false, boolV (st.reqs[i]'hi).window, natV st.cardRev]⟩ =
-          some (ServerRequest.enc rq') := by
-        rw [ServerRequest.step_answer, ite_eq_left_iff]
-        intro h
-        have hRevBound : (st.reqs[i]'hi).req.rev ≤ rqParams "maxRev" := by omega
-        have hChecks : ServerRequest.AnsChecks (st.reqs[i]'hi).req true st.cgen 4
-            (st.reqs[i]'hi).req.rev (st.reqs[i]'hi).window st.cardRev :=
-          ⟨Or.inr (Or.inr rfl), rfl, by omega, hTgen, by omega, Or.inr rfl,
-            Or.inl (by intro ⟨_, _, h2⟩; omega)⟩
-        have hNotSame : ¬ServerRequest.SameAns (st.reqs[i]'hi).req 4 false := fun ⟨_, hf⟩ => by simp at hf
-        have hNotSet : ¬((st.reqs[i]'hi).req.st = 3 ∨ (st.reqs[i]'hi).req.st = 4) := by omega
-        exact absurd ⟨hGenLe, by omega, hRevBound, hCardLe, hRevLe, hChecks, hNotSame, hNotSet⟩ h
-      let qNew : ProposalSlot := { st.reqs[i]'hi with req := rq' }
-      let st1 : ProposalCardState := { st with reqs := st.reqs.set i qNew }
-      have hStep1 : ProposalStep dpParams rqParams st st1 := .rejectProposal i hi rq' hAns
-      have hPredEq : blocksBareMove rqParams st1.reqs st1.cgen st1.cardRev =
-          blocksBareMove rqParams st.reqs st.cgen st.cardRev := by
-        funext r
-        have hCnt : countForID st1.reqs r.dispatchID = countForID st.reqs r.dispatchID :=
-          countForID_set_same_prop st.reqs i hi qNew rfl rfl r.dispatchID
-        simp [blocksBareMove, proposalPreparable, proposalUnique, st1, hCnt]
-      have hNewFalse : blocksBareMove rqParams st.reqs st.cgen st.cardRev qNew = false := by
-        have hRef := (ServerRequest.prepare_refused rqParams rq'
-          (proposalUnique st.reqs qNew.dispatchID) true st.cgen qNew.window st.cardRev true).2.2.2.1
-          ⟨by simp [rq'], by simp [rq']⟩
-        simp [blocksBareMove, proposalPreparable, qNew, hRef]
-      have hDec : blockingCount rqParams st1.reqs st1.cgen st1.cardRev + 1 =
-          blockingCount rqParams st.reqs st.cgen st.cardRev := by
-        unfold blockingCount
-        rw [hPredEq]
-        exact countP_set_true_to_false (blocksBareMove rqParams st.reqs st.cgen st.cardRev)
-          st.reqs i hi qNew hqBlk hNewFalse
-      have hRoom1 : ∀ r ∈ st1.reqs, blocksBareMove rqParams st1.reqs st1.cgen st1.cardRev r = true →
-          r.req.rev + 1 ≤ rqParams "maxRev" := by
-        intro r hrMem hrBlk
-        rw [hPredEq] at hrBlk
-        have hrMem' : r = qNew ∨ r ∈ st.reqs := by
-          obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hrMem
-          have hj' : j < st.reqs.length := by simpa [st1] using hj
-          by_cases hji : j = i
-          · left; simp [st1, hji]
-          · right; rw [show st1.reqs[j] = st.reqs[j] by simp [st1, List.getElem_set_ne (Ne.symm hji)]]; exact List.getElem_mem hj'
-        rcases hrMem' with rfl | hOldMem
-        · simp [hNewFalse] at hrBlk
-        · exact hRoom r hOldMem hrBlk
-      obtain ⟨s', hRest, hGrp, hGen, hDp, hCol, hRev, hClr⟩ := ih st1 (by omega) hRoom1
-      exact ⟨s', .cons hStep1 hRest, hGrp, hGen, hDp, hCol, hRev, hClr⟩
-
-/-- Window expiry, card revision advance, generation mismatch, or handoff
-supersession (`ServerRequest.supersede`) each make `ServerRequest.prepare`
-return `none`, so the proposal no longer blocks a bare move. -/
-theorem stale_or_expired_proposal_never_blocks (rqParams : Params) (reqs : List ProposalSlot)
-    (cgen cardRev : Nat) (q : ProposalSlot)
-    (hStale : q.window = false ∨ q.req.prev ≠ cardRev ∨ q.req.tgen ≠ cgen ∨ q.req.st = 5) :
-    step ServerRequest.M rqParams (ServerRequest.enc q.req)
-      ⟨"prepare", [boolV (proposalUnique reqs q.dispatchID), boolV true, natV cgen,
-        boolV q.window, natV cardRev, boolV true]⟩ = none ∧
-    blocksBareMove rqParams reqs cgen cardRev q = false := by
-  have hRef := ServerRequest.prepare_refused rqParams q.req
-    (proposalUnique reqs q.dispatchID) true cgen q.window cardRev true
-  have hNone : step ServerRequest.M rqParams (ServerRequest.enc q.req)
-      ⟨"prepare", [boolV (proposalUnique reqs q.dispatchID), boolV true, natV cgen,
-        boolV q.window, natV cardRev, boolV true]⟩ = none := by
-    rcases hStale with hW | hPrev | hGen | hSup
-    · exact hRef.2.2.2.2.1 hW
-    · exact hRef.2.2.2.2.2.1 hPrev
-    · exact hRef.2.2.1 hGen
-    · exact hRef.2.2.2.1 ⟨by omega, by omega⟩
-  exact ⟨hNone, by simp [blocksBareMove, proposalPreparable, hNone]⟩
-
-/-- After a takeover/handoff raises generation (`q.req.tgen < ngen`),
-`ServerRequest.supersede` transitions an actionable proposal to `st = 5`
-(`superseded`), where it never blocks a bare move. -/
-theorem supersede_unblocks_proposal (rqParams : Params) (reqs : List ProposalSlot)
-    (ngen cardRev : Nat) (q : ProposalSlot)
-    (hGenLe : ngen ≤ rqParams "maxGen") (hRevRoom : q.req.rev + 1 ≤ rqParams "maxRev")
-    (hOlder : q.req.tgen < ngen) (hAct : q.req.st = 1 ∨ q.req.st = 2) :
-    let rq' : ServerRequest.Rq := { q.req with st := 5, rev := q.req.rev + 1 }
-    step ServerRequest.M rqParams (ServerRequest.enc q.req) ⟨"supersede", [natV ngen]⟩ =
-      some (ServerRequest.enc rq') ∧
-    blocksBareMove rqParams reqs ngen cardRev { q with req := rq' } = false := by
-  have hSup : step ServerRequest.M rqParams (ServerRequest.enc q.req) ⟨"supersede", [natV ngen]⟩ =
-      some (ServerRequest.enc { q.req with st := 5, rev := q.req.rev + 1 }) := by
-    rw [ServerRequest.step_supersede, ite_eq_left_iff]
-    intro h; exact absurd ⟨hGenLe, hRevRoom, hOlder, hAct⟩ h
-  exact ⟨hSup, (stale_or_expired_proposal_never_blocks rqParams reqs ngen cardRev
-    { q with req := { q.req with st := 5, rev := q.req.rev + 1 } } (Or.inr (Or.inr (Or.inr rfl)))).2⟩
-
-/-- `stageCompletedProposal`: when a dispatch completes (`dp.ph = 4`), its
-accepted proposal of the claim's generation settles atomically to `done`
-(`st = 3`) via `ServerRequest.completeEvent`. -/
-theorem completed_wrapup_proposal_settles_done (dpParams rqParams : Params)
-    (s : ProposalCardState) (i : Nat) (hi : i < s.reqs.length)
-    (hCmp : s.dp.ph = 4)
-    (hProp : (s.reqs[i]'hi).req.prop = true) (hAcc : (s.reqs[i]'hi).req.st = 2)
-    (hGen : (s.reqs[i]'hi).req.tgen = s.cgen)
-    (hGenLe : s.cgen ≤ rqParams "maxGen")
-    (hRevRoom : (s.reqs[i]'hi).req.rev + 1 ≤ rqParams "maxRev") :
-    let rq' : ServerRequest.Rq := { (s.reqs[i]'hi).req with st := 3, rev := (s.reqs[i]'hi).req.rev + 1 }
-    ProposalStep dpParams rqParams s
-      { s with reqs := s.reqs.set i { s.reqs[i]'hi with req := rq' } } ∧
-      rq'.st = 3 ∧ rq'.rev = (s.reqs[i]'hi).req.rev + 1 := by
-  have hStep : step ServerRequest.M rqParams (ServerRequest.enc (s.reqs[i]'hi).req)
-      ⟨"complete", [boolV true, boolV true, boolV true, natV s.cgen]⟩ =
-      some (ServerRequest.enc { (s.reqs[i]'hi).req with st := 3, rev := (s.reqs[i]'hi).req.rev + 1 }) := by
-    rw [ServerRequest.step_complete, ite_eq_left_iff]
-    intro h; exact absurd ⟨hGenLe, hRevRoom, rfl, rfl, rfl, hProp, hAcc, hGen⟩ h
-  exact ⟨.completeWrapUpProposal i hi _ hCmp hStep, rfl, rfl⟩
-
-/-! ## Part 3: Top-level composed theorem with `WorkflowProgress` and `JointReviewProgress` -/
-
-/-- One member card at intake carrying its original authorized goal, card
-column (`0 = working`, `1 = review`), revision/generation, pre-existing
-`Dispatch.Dp`, and finite list of collaboration requests/proposals. -/
 structure PreExistingMember where
   goal : Goal
   inGroup : Bool
@@ -451,11 +37,6 @@ def PreExistingMember.toCleanup (m : PreExistingMember) : CleanupState := ⟨m.c
 def PreExistingMember.toProposal (m : PreExistingMember) : ProposalCardState :=
   ⟨m.inGroup, m.col, m.cardRev, m.cgen, m.dp, m.reqs⟩
 
-/-- Whether a member has finished pre-existing dispatch/proposal cleanup:
-for `.deliver`, unbound and free of blocking proposals (ready for review
-admission / multi-batch rework); for `.cancel`, either already unbound or its
-bound dispatch terminated (`settled` or legacy `failed`/`cancelled`) ready for
-authorized archival. -/
 def PreExistingMember.clean (rqParams : Params) (m : PreExistingMember) : Prop :=
   m.col < 2 ∧
   match m.goal with
@@ -463,8 +44,6 @@ def PreExistingMember.clean (rqParams : Params) (m : PreExistingMember) : Prop :
       bareMoveBlocked rqParams m.inGroup m.dp m.reqs m.cgen m.cardRev = false
   | .cancel => m.dp.bound = false ∨ Dispatch.Leg m.dp
 
-/-- Project a cleaned pre-existing member into `WorkflowProgress.Member`
-preserving its original `Goal`. -/
 def PreExistingMember.toWorkflowMember (m : PreExistingMember) : WorkflowProgress.Member :=
   match m.goal with
   | .deliver => .task .deliver (if m.col = 0 then .working else .review)
@@ -474,8 +53,6 @@ theorem toWorkflowMember_goal (m : PreExistingMember) :
     m.toWorkflowMember.goal = m.goal := by
   cases hg : m.goal <;> simp [PreExistingMember.toWorkflowMember, WorkflowProgress.Member.goal, hg]
 
-/-- Composed workflow state starting from arbitrary pre-existing dispatches and
-blocking proposals and entering `WorkflowProgress.Board` (with `paged = true`). -/
 inductive PreExistingBoard where
   | intake (ms : List PreExistingMember)
   | workflow (b : WorkflowProgress.Board)
@@ -488,8 +65,6 @@ def boardOutcomes : PreExistingBoard → Option (List Goal)
   | .intake _ => none
   | .workflow b => WorkflowProgress.outcomes b
 
-/-- Per-member cleanup step combining `DispatchCleanupStep` and `ProposalStep`,
-strictly preserving `goal`. -/
 inductive MemberIntakeStep (dpParams rqParams : Params) :
     PreExistingMember → PreExistingMember → Prop
   | dispatch (t : CleanupState)
@@ -504,9 +79,6 @@ theorem memberIntakeStep_goal {m m' : PreExistingMember}
     (h : MemberIntakeStep dpParams rqParams m m') : m'.goal = m.goal := by
   cases h <;> rfl
 
-/-- Composed transition relation: clean pre-existing member dispatches and
-blocking proposals one member at a time (`One`), enter `WorkflowProgress.Board`
-once every member is clean, and execute `WorkflowProgress.Step true`. -/
 inductive PreExistingStep (dpParams rqParams : Params) :
     PreExistingBoard → PreExistingBoard → Prop
   | cleanMember (h : One (MemberIntakeStep dpParams rqParams) ms ms') :
@@ -550,7 +122,7 @@ private theorem member_can_clean (dpParams rqParams : Params) (m : PreExistingMe
         · exact Or.inr hLeg
       exact ⟨m', .cons (.dispatch s' hStep) (.nil _), hGoal, hClean, hInv'⟩
   | deliver =>
-    obtain ⟨s1, hDispPath, hCol1, hUnb1, hInv1, _⟩ := valid_dispatch_can_unbind hInv hCol
+    obtain ⟨s1, hDispPath, hCol1, hUnb1, hInv1, _, _⟩ := valid_dispatch_can_unbind hInv hCol
     let m1 : PreExistingMember := { m with col := s1.col, dp := s1.dp }
     have hLift1 : Path (MemberIntakeStep dpParams rqParams) m m1 := by
       have hAux : ∀ {a b : CleanupState}, Path (DispatchCleanupStep dpParams) a b →
@@ -644,17 +216,6 @@ private theorem intake_to_workflow_reachable (ms : List PreExistingMember) :
   simpa [WorkflowProgress.initial, List.map_map, Function.comp_def] using
     (intake_admit_path ms).lift WorkflowProgress.Board.intake WorkflowProgress.Step.member
 
-/-- Top-level D1 composed theorem: from ANY finite roster of members holding
-arbitrary `Dispatch.Inv`-valid pre-existing dispatches (all 6 phases, all 3
-kinds, expired or unexpired, with or without `grant`) and arbitrary finite lists
-of blocking proposals (`refuseBareMoveOfProposal`), there exists a finite
-authorized path that:
-1. Cleans every member's pre-existing dispatch and blocking proposals through
-   real `Machines.Dispatch`, `Machines.ServerProposal`, and
-   `Machines.ServerRequest` steps (delivering every `.deliver` member unbound
-   and ready for `JointReviewReworkOps.FixDispatchAvailable`);
-2. Enters `WorkflowProgress` and reaches terminal authorized outcomes matching
-   the exact original `Goal` vector (both `≤ 256` and `> 256` via paged upload). -/
 theorem preexisting_intake_reaches_authorized_outcomes
     (dpParams rqParams : Params) (ms : List PreExistingMember)
     (hValid : ∀ m ∈ ms, Dispatch.Inv dpParams (Dispatch.enc m.dp) ∧ m.col < 2 ∧
@@ -692,125 +253,700 @@ theorem preexisting_intake_reaches_authorized_outcomes
     exact unbound_satisfies_fixDispatchAvailable hCol hM.1 hRmR hRmE
   · simpa [boardOutcomes, hGoalsEq] using hWfOut
 
-/-- Direct bridge into `JointReviewReworkOps.rework_ops_can_finish`: after
-pre-existing cleanup of a member roster, any admissible multi-batch rework and
-delivery suffix on `JointReviewProgress.JointStep` finishes to the exact
-preserved `Goal` vector. -/
+/-! ## Part 4: Continuous D1 cleanup into `JointReviewProgress` / `JointReviewReworkOps` -/
+
+/-- Unified pre-existing intake + joint multi-batch rework state: `.preRework`
+holds the EXACT `JointState.rework` plan, batch slots, active batch (with its
+real board revisions, runs, and head), originals, copies, chain, `SealWindow`,
+per-member cycles, `ReworkExecState` (carrying pre-existing `Dispatch.Inv`-valid
+dispatches across all 6 phases), `SourceRow`s, and pending reclaims, paired with
+each member's current column, claim generation, group flag, and proposal list. -/
+inductive PreExistingJointState where
+  | preRework
+      (plan : ReviewBatchDispositions.Plan) (completed : List ReviewBatchSchedule.Slot)
+      (later : List ReviewBatchSchedule.Action) (active : ReviewAdvanceRounds.Batch)
+      (origs : Nat → Option (String × String)) (copies : ReviewCopyProgress.Copies)
+      (chain : List ReviewConclusion.Node) (source : ReviewBatchClosure.SealWindow)
+      (cycle : Nat → String) (execs : JointReviewProgress.ReworkExecState)
+      (rows : List ReviewedDelivery.SourceRow) (pending : List JointReviewProgress.CycleChange)
+      (col : Nat → Nat) (cgen : Nat → Nat) (inGroup : Nat → Bool)
+      (props : Nat → List ProposalSlot)
+  | joint (js : JointReviewProgress.JointState)
+
+def jointGoals : PreExistingJointState → List Goal
+  | .preRework _ _ _ _ _ _ _ _ _ _ rows _ _ _ _ _ => rows.map ReviewedDelivery.SourceRow.goal
+  | .joint js => JointReviewProgress.goals js
+
+def jointOutcomes : PreExistingJointState → Option (List Goal)
+  | .preRework .. => none
+  | .joint js => JointReviewProgress.outcomes js
+
+/-- Continuous transition relation from dirty pre-existing dispatches/proposals
+directly into `JointReviewProgress.JointStep` on the SAME plan, board revisions,
+cycles, rows, and cleaned `ReworkExecState`. -/
+inductive PreExistingJointStep (dpParams rqParams : Params) :
+    PreExistingJointState → PreExistingJointState → Prop
+  | cleanupDispatch (mid : Nat) (next : CleanupState)
+      (hStep : DispatchCleanupStep dpParams ⟨col mid, execs.dispatch mid⟩ next) :
+      PreExistingJointStep dpParams rqParams
+        (.preRework p rs later active origs copies chain source cycle execs rows pending col cgen inGroup props)
+        (.preRework p rs later active origs copies chain source cycle
+          { execs with dispatch := JointReviewProgress.updateDp execs.dispatch mid next.dp }
+          rows pending (fun k => if k = mid then next.col else col k) cgen inGroup props)
+  | cleanupProposal (mid : Nat) (next : ProposalCardState)
+      (hStep : ProposalStep dpParams rqParams
+        ⟨inGroup mid, col mid, active.board.revision mid, cgen mid, execs.dispatch mid, props mid⟩ next)
+      (hSameRev : next.cardRev = active.board.revision mid) :
+      PreExistingJointStep dpParams rqParams
+        (.preRework p rs later active origs copies chain source cycle execs rows pending col cgen inGroup props)
+        (.preRework p rs later active origs copies chain source cycle
+          { execs with dispatch := JointReviewProgress.updateDp execs.dispatch mid next.dp }
+          rows pending (fun k => if k = mid then next.col else col k) cgen inGroup
+          (fun k => if k = mid then next.reqs else props k))
+  | enterJointRework
+      (hClean : ∀ r ∈ rows, r.goal = .deliver →
+        col r.version.id < 2 ∧
+        JointReviewReworkOps.FixDispatchAvailable dpParams
+          (execs.dispatch r.version.id) (execs.dispatchFacts r.version.id) (cycle r.version.id) (col r.version.id) ∧
+        bareMoveBlocked rqParams (inGroup r.version.id) (execs.dispatch r.version.id)
+          (props r.version.id) (cgen r.version.id) (active.board.revision r.version.id) = false) :
+      PreExistingJointStep dpParams rqParams
+        (.preRework p rs later active origs copies chain source cycle execs rows pending col cgen inGroup props)
+        (.joint (.rework p rs later active origs copies chain source cycle execs rows pending))
+  | jointStep (h : JointReviewProgress.JointStep js js') :
+      PreExistingJointStep dpParams rqParams (.joint js) (.joint js')
+
+/-- Whether member `mid` is already holding a reusable wave-0 `prepared` or
+`accepted` `fix` dispatch (so cleanup preserves it instead of unbinding). -/
+def isWave0Fix (dpParams : Params) (execs : JointReviewProgress.ReworkExecState)
+    (cycle : Nat → String) (mid : Nat) : Prop :=
+  let dp := execs.dispatch mid
+  let facts := execs.dispatchFacts mid
+  dp.bound = true ∧ dp.kd = 0 ∧ 0 < dp.round ∧ 0 < dp.epoch ∧
+    dp.round ≤ dpParams "maxRound" ∧ dp.epoch ≤ dpParams "maxEpoch" ∧
+    facts.recordMatches = true ∧
+    ((dp.ph = 1 ∧ facts.dispatchCycle = cycle mid ∧ facts.beforeDeadline = true) ∨ dp.ph = 3)
+
+private theorem lift_cleanup_dispatch (dpParams rqParams : Params)
+    (p : ReviewBatchDispositions.Plan) (rs : List ReviewBatchSchedule.Slot)
+    (later : List ReviewBatchSchedule.Action) (active : ReviewAdvanceRounds.Batch)
+    (origs : Nat → Option (String × String)) (copies : ReviewCopyProgress.Copies)
+    (chain : List ReviewConclusion.Node) (source : ReviewBatchClosure.SealWindow)
+    (cycle : Nat → String) (rows : List ReviewedDelivery.SourceRow)
+    (pending : List JointReviewProgress.CycleChange)
+    (cgen : Nat → Nat) (inGroup : Nat → Bool) (props : Nat → List ProposalSlot)
+    (mid : Nat) {a b : CleanupState} (hPath : Path (DispatchCleanupStep dpParams) a b) :
+    ∀ (execs : JointReviewProgress.ReworkExecState) (col : Nat → Nat),
+      col mid = a.col → execs.dispatch mid = a.dp →
+      Path (PreExistingJointStep dpParams rqParams)
+        (.preRework p rs later active origs copies chain source cycle execs rows pending col cgen inGroup props)
+        (.preRework p rs later active origs copies chain source cycle
+          { execs with dispatch := JointReviewProgress.updateDp execs.dispatch mid b.dp }
+          rows pending (fun k => if k = mid then b.col else col k) cgen inGroup props) := by
+  induction hPath with
+  | @nil u =>
+    intro execs col hC hD
+    have hEqE : ({ execs with dispatch := JointReviewProgress.updateDp execs.dispatch mid u.dp } : JointReviewProgress.ReworkExecState) = execs := by
+      cases execs; simp only [JointReviewProgress.ReworkExecState.mk.injEq, true_and, and_true]
+      funext k; by_cases hk : k = mid
+      · subst hk; simp only [JointReviewProgress.updateDp, ite_true]; exact hD.symm
+      · simp [JointReviewProgress.updateDp, hk]
+    have hEqC : (fun k => if k = mid then u.col else col k) = col := by
+      funext k; by_cases hk : k = mid <;> simp [hk, hC]
+    rw [hEqE, hEqC]; exact .nil _
+  | @cons x y z hStep _ ih =>
+    intro execs col hC hD
+    have hStep' : DispatchCleanupStep dpParams ⟨col mid, execs.dispatch mid⟩ y := by
+      simpa [hC, hD] using hStep
+    have hNext := ih { execs with dispatch := JointReviewProgress.updateDp execs.dispatch mid y.dp }
+      (fun k => if k = mid then y.col else col k) (by simp) (by simp [JointReviewProgress.updateDp])
+    have hEqE : ({ execs with dispatch := JointReviewProgress.updateDp (JointReviewProgress.updateDp execs.dispatch mid y.dp) mid z.dp } : JointReviewProgress.ReworkExecState) =
+        { execs with dispatch := JointReviewProgress.updateDp execs.dispatch mid z.dp } := by
+      cases execs; simp only [JointReviewProgress.ReworkExecState.mk.injEq, true_and, and_true]
+      funext k; by_cases hk : k = mid <;> simp [JointReviewProgress.updateDp, hk]
+    have hEqC : (fun k => if k = mid then z.col else if k = mid then y.col else col k) =
+        (fun k => if k = mid then z.col else col k) := by
+      funext k; by_cases hk : k = mid <;> simp [hk]
+    rw [hEqE, hEqC] at hNext
+    exact .cons (.cleanupDispatch mid y hStep') hNext
+
+private theorem lift_reject_only (dpParams rqParams : Params)
+    (p : ReviewBatchDispositions.Plan) (rs : List ReviewBatchSchedule.Slot)
+    (later : List ReviewBatchSchedule.Action) (active : ReviewAdvanceRounds.Batch)
+    (origs : Nat → Option (String × String)) (copies : ReviewCopyProgress.Copies)
+    (chain : List ReviewConclusion.Node) (source : ReviewBatchClosure.SealWindow)
+    (cycle : Nat → String) (rows : List ReviewedDelivery.SourceRow)
+    (pending : List JointReviewProgress.CycleChange)
+    (cgen : Nat → Nat) (inGroup : Nat → Bool)
+    (mid : Nat) {a b : ProposalCardState} (hPath : Path (RejectOnlyStep rqParams) a b) :
+    ∀ (execs : JointReviewProgress.ReworkExecState) (col : Nat → Nat) (props : Nat → List ProposalSlot),
+      inGroup mid = a.inGroup → col mid = a.col → active.board.revision mid = a.cardRev →
+      cgen mid = a.cgen → execs.dispatch mid = a.dp → props mid = a.reqs →
+      Path (PreExistingJointStep dpParams rqParams)
+        (.preRework p rs later active origs copies chain source cycle execs rows pending col cgen inGroup props)
+        (.preRework p rs later active origs copies chain source cycle execs rows pending col cgen inGroup
+          (fun k => if k = mid then b.reqs else props k)) := by
+  induction hPath with
+  | @nil u =>
+    intro execs col props _ _ _ _ _ hPr
+    have hEqP : (fun k => if k = mid then u.reqs else props k) = props := by
+      funext k; by_cases hk : k = mid <;> simp [hk, hPr]
+    rw [hEqP]; exact .nil _
+  | @cons x y z hStep _ ih =>
+    intro execs col props hIG hC hRev hG hD hPr
+    cases hStep with
+    | reject i hi rq' hReq =>
+      have hStepP : ProposalStep dpParams rqParams
+          ⟨inGroup mid, col mid, active.board.revision mid, cgen mid, execs.dispatch mid, props mid⟩
+          { x with reqs := x.reqs.set i { x.reqs[i]'hi with req := rq' } } := by
+        have hEqX : (⟨inGroup mid, col mid, active.board.revision mid, cgen mid, execs.dispatch mid, props mid⟩ : ProposalCardState) = x := by
+          cases x; simp_all
+        rw [hEqX]; exact .rejectProposal i hi rq' hReq
+      have hEqE : ({ execs with dispatch := JointReviewProgress.updateDp execs.dispatch mid x.dp } : JointReviewProgress.ReworkExecState) = execs := by
+        cases execs; simp only [JointReviewProgress.ReworkExecState.mk.injEq, true_and, and_true]
+        funext k; by_cases hk : k = mid
+        · subst hk; simp only [JointReviewProgress.updateDp, ite_true]; exact hD.symm
+        · simp [JointReviewProgress.updateDp, hk]
+      have hEqC : (fun k => if k = mid then x.col else col k) = col := by
+        funext k; by_cases hk : k = mid <;> simp [hk, hC]
+      have hStep1 : PreExistingJointStep dpParams rqParams
+          (.preRework p rs later active origs copies chain source cycle execs rows pending col cgen inGroup props)
+          (.preRework p rs later active origs copies chain source cycle execs rows pending col cgen inGroup
+            (fun k => if k = mid then (x.reqs.set i { x.reqs[i]'hi with req := rq' }) else props k)) := by
+        simpa [hEqE, hEqC] using PreExistingJointStep.cleanupProposal (dpParams := dpParams) (rqParams := rqParams)
+          mid { x with reqs := x.reqs.set i { x.reqs[i]'hi with req := rq' } } hStepP hRev.symm
+      have hRest := ih execs col (fun k => if k = mid then (x.reqs.set i { x.reqs[i]'hi with req := rq' }) else props k)
+        hIG hC hRev hG hD (by simp)
+      have hEqP : (fun k => if k = mid then z.reqs else if k = mid then (x.reqs.set i { x.reqs[i]'hi with req := rq' }) else props k) =
+          (fun k => if k = mid then z.reqs else props k) := by
+        funext k; by_cases hk : k = mid <;> simp [hk]
+      rw [hEqP] at hRest
+      exact .cons hStep1 hRest
+
+/-- Clean a list of member IDs `mids` sequentially on the SAME `preRework`
+board: preserves valid wave-0 `prepared`/`accepted` `fix` dispatches directly
+via `prepared_or_accepted_fix_reuses_wave0`, unbinds every other `Dispatch.Inv`
+pre-existing bound dispatch via `valid_dispatch_can_unbind`, and rejects all
+blocking proposals via `reject_all_blocking_proposals_reject_only`. -/
+private theorem clean_member_ids (dpParams rqParams : Params)
+    (p : ReviewBatchDispositions.Plan) (rs : List ReviewBatchSchedule.Slot)
+    (later : List ReviewBatchSchedule.Action) (active : ReviewAdvanceRounds.Batch)
+    (origs : Nat → Option (String × String)) (copies : ReviewCopyProgress.Copies)
+    (chain : List ReviewConclusion.Node) (source : ReviewBatchClosure.SealWindow)
+    (cycle : Nat → String) (rows : List ReviewedDelivery.SourceRow)
+    (pending : List JointReviewProgress.CycleChange)
+    (cgen : Nat → Nat) (inGroup : Nat → Bool)
+    (mids : List Nat) (hNodup : mids.Nodup) :
+    ∀ (execs : JointReviewProgress.ReworkExecState) (col : Nat → Nat) (props : Nat → List ProposalSlot),
+      (∀ mid ∈ mids,
+        Dispatch.Inv dpParams (Dispatch.enc (execs.dispatch mid)) ∧
+        col mid < 2 ∧
+        (execs.dispatch mid).round + 1 ≤ dpParams "maxRound" ∧
+        1 ≤ dpParams "maxEpoch" ∧
+        (∀ q ∈ props mid,
+          blocksBareMove rqParams (props mid) (cgen mid) (active.board.revision mid) q = true →
+            q.req.rev + 1 ≤ rqParams "maxRev")) →
+      ∃ execs' col' props',
+        Path (PreExistingJointStep dpParams rqParams)
+          (.preRework p rs later active origs copies chain source cycle execs rows pending col cgen inGroup props)
+          (.preRework p rs later active origs copies chain source cycle execs' rows pending col' cgen inGroup props') ∧
+        execs'.claimExec = execs.claimExec ∧
+        execs'.publishedDelivery = execs.publishedDelivery ∧
+        execs'.deliveredExec = execs.deliveredExec ∧
+        execs'.deliveredGen = execs.deliveredGen ∧
+        execs'.dispatchFacts = execs.dispatchFacts ∧
+        (∀ k, k ∉ mids → execs'.dispatch k = execs.dispatch k ∧ col' k = col k ∧ props' k = props k) ∧
+        (∀ mid ∈ mids,
+          col' mid < 2 ∧
+          JointReviewReworkOps.FixDispatchAvailable dpParams
+            (execs'.dispatch mid) (execs'.dispatchFacts mid) (cycle mid) (col' mid) ∧
+          bareMoveBlocked rqParams (inGroup mid) (execs'.dispatch mid)
+            (props' mid) (cgen mid) (active.board.revision mid) = false ∧
+          (isWave0Fix dpParams execs cycle mid → execs'.dispatch mid = execs.dispatch mid)) := by
+  induction mids with
+  | nil =>
+    intro execs col props _
+    exact ⟨execs, col, props, .nil _, rfl, rfl, rfl, rfl, rfl,
+      fun _ _ => ⟨rfl, rfl, rfl⟩, fun _ h => by cases h⟩
+  | cons mid rest ih =>
+    intro execs col props hValid
+    obtain ⟨hNotInRest, hNodupRest⟩ := List.nodup_cons.mp hNodup
+    obtain ⟨hInv, hCol, hRmR, hRmE, hRoomP⟩ := hValid mid (List.mem_cons_self ..)
+    -- Clean this single member `mid`, preserving wave-0 `prepared`/`accepted` `fix` dispatches.
+    have hCleanOne : ∃ execs1 col1 props1,
+        Path (PreExistingJointStep dpParams rqParams)
+          (.preRework p rs later active origs copies chain source cycle execs rows pending col cgen inGroup props)
+          (.preRework p rs later active origs copies chain source cycle execs1 rows pending col1 cgen inGroup props1) ∧
+        execs1.claimExec = execs.claimExec ∧ execs1.publishedDelivery = execs.publishedDelivery ∧
+        execs1.deliveredExec = execs.deliveredExec ∧ execs1.deliveredGen = execs.deliveredGen ∧
+        execs1.dispatchFacts = execs.dispatchFacts ∧
+        (∀ k, k ≠ mid → execs1.dispatch k = execs.dispatch k ∧ col1 k = col k ∧ props1 k = props k) ∧
+        col1 mid < 2 ∧
+        JointReviewReworkOps.FixDispatchAvailable dpParams
+          (execs1.dispatch mid) (execs1.dispatchFacts mid) (cycle mid) (col1 mid) ∧
+        bareMoveBlocked rqParams (inGroup mid) (execs1.dispatch mid)
+          (props1 mid) (cgen mid) (active.board.revision mid) = false ∧
+        (isWave0Fix dpParams execs cycle mid → execs1.dispatch mid = execs.dispatch mid) := by
+      by_cases hW0 : isWave0Fix dpParams execs cycle mid
+      · obtain ⟨hB, hKd, hRp, hEp, hRr, hEr, hRec, hPh⟩ := hW0
+        have hAvail : JointReviewReworkOps.FixDispatchAvailable dpParams
+            (execs.dispatch mid) (execs.dispatchFacts mid) (cycle mid) (col mid) := by
+          rcases hPh with ⟨h1, hCyc, hBef⟩ | h3
+          · exact Or.inr (Or.inl ⟨hB, h1, hKd, hRp, hEp, hRr, hEr, hRec, hCyc, hBef⟩)
+          · exact Or.inr (Or.inr ⟨hB, h3, hKd, hRp, hEp, hRr, hEr, hRec⟩)
+        have hNotBlk : bareMoveBlocked rqParams (inGroup mid) (execs.dispatch mid)
+            (props mid) (cgen mid) (active.board.revision mid) = false := by
+          simp [bareMoveBlocked, hB]
+        exact ⟨execs, col, props, .nil _, rfl, rfl, rfl, rfl, rfl,
+          fun _ _ => ⟨rfl, rfl, rfl⟩, hCol, hAvail, hNotBlk, fun _ => rfl⟩
+      · obtain ⟨s1, hDispPath, hCol1, hUnb1, _, hSameR, _⟩ := valid_dispatch_can_unbind hInv hCol
+        let execsD : JointReviewProgress.ReworkExecState :=
+          { execs with dispatch := JointReviewProgress.updateDp execs.dispatch mid s1.dp }
+        let colD : Nat → Nat := fun k => if k = mid then s1.col else col k
+        have hPathD := lift_cleanup_dispatch dpParams rqParams p rs later active origs copies chain
+          source cycle rows pending cgen inGroup props mid hDispPath execs col rfl rfl
+        let pcs : ProposalCardState :=
+          ⟨inGroup mid, colD mid, active.board.revision mid, cgen mid, execsD.dispatch mid, props mid⟩
+        obtain ⟨pcs', hRejPath, hGrp', hGen', hDp', hCol', hRev', hClr'⟩ :=
+          reject_all_blocking_proposals_reject_only rqParams pcs hRoomP
+        have hPathP := lift_reject_only dpParams rqParams p rs later active origs copies chain
+          source cycle rows pending cgen inGroup mid hRejPath execsD colD props rfl rfl rfl rfl rfl rfl
+        let props1 : Nat → List ProposalSlot := fun k => if k = mid then pcs'.reqs else props k
+        have hRmR1 : (execsD.dispatch mid).round + 1 ≤ dpParams "maxRound" := by
+          simp only [execsD, JointReviewProgress.updateDp, ite_true]
+          rw [hSameR]; exact hRmR
+        have hUnbD : (execsD.dispatch mid).bound = false := by
+          simpa [execsD, JointReviewProgress.updateDp] using hUnb1
+        have hColD : colD mid < 2 := by simpa [colD] using hCol1
+        have hAvail1 := unbound_satisfies_fixDispatchAvailable
+          (facts := execsD.dispatchFacts mid) (memberCycle := cycle mid) hColD hUnbD hRmR1 hRmE
+        have hClr1 : bareMoveBlocked rqParams (inGroup mid) (execsD.dispatch mid)
+            (props1 mid) (cgen mid) (active.board.revision mid) = false := by
+          simpa [props1, hGrp', hDp', hGen', hRev', pcs] using hClr'
+        refine ⟨execsD, colD, props1, hPathD.append hPathP, rfl, rfl, rfl, rfl, rfl, ?_,
+          hColD, hAvail1, hClr1, fun h => False.elim (hW0 h)⟩
+        intro k hk
+        simp [execsD, colD, props1, JointReviewProgress.updateDp, hk]
+    obtain ⟨execs1, col1, props1, hP1, hCE1, hPD1, hDE1, hDG1, hDF1, hPres1, hC1, hA1, hB1, hW1⟩ := hCleanOne
+    have hValidRest : ∀ m ∈ rest,
+        Dispatch.Inv dpParams (Dispatch.enc (execs1.dispatch m)) ∧
+        col1 m < 2 ∧
+        (execs1.dispatch m).round + 1 ≤ dpParams "maxRound" ∧
+        1 ≤ dpParams "maxEpoch" ∧
+        (∀ q ∈ props1 m,
+          blocksBareMove rqParams (props1 m) (cgen m) (active.board.revision m) q = true →
+            q.req.rev + 1 ≤ rqParams "maxRev") := by
+      intro m hm
+      have hNe : m ≠ mid := fun h => hNotInRest (h ▸ hm)
+      obtain ⟨hD, hC, hPr⟩ := hPres1 m hNe
+      rw [hD, hC, hPr]
+      exact hValid m (List.mem_cons_of_mem _ hm)
+    obtain ⟨execs', col', props', hP2, hCE2, hPD2, hDE2, hDG2, hDF2, hPres2, hCleanRest⟩ :=
+      ih hNodupRest execs1 col1 props1 hValidRest
+    refine ⟨execs', col', props', hP1.append hP2,
+      hCE2.trans hCE1, hPD2.trans hPD1, hDE2.trans hDE1, hDG2.trans hDG1, hDF2.trans hDF1, ?_, ?_⟩
+    · intro k hk
+      have hNe : k ≠ mid := fun h => hk (by simp [h])
+      have hNR : k ∉ rest := fun h => hk (List.mem_cons_of_mem _ h)
+      obtain ⟨hD2, hC2, hPr2⟩ := hPres2 k hNR
+      obtain ⟨hD1, hC1, hPr1⟩ := hPres1 k hNe
+      exact ⟨hD2.trans hD1, hC2.trans hC1, hPr2.trans hPr1⟩
+    · intro m hm
+      rcases List.mem_cons.mp hm with rfl | hInR
+      · obtain ⟨hD2, hC2, hPr2⟩ := hPres2 m hNotInRest
+        refine ⟨hC2 ▸ hC1, ?_, ?_, fun hw => hD2.trans (hW1 hw)⟩
+        · rw [hD2, hC2, hDF2]; exact hA1
+        · rw [hD2, hPr2]; exact hB1
+      · obtain ⟨hCm, hAm, hBm, hWm⟩ := hCleanRest m hInR
+        have hNe : m ≠ mid := fun h => hNotInRest (h ▸ hInR)
+        obtain ⟨hD1, _, _⟩ := hPres1 m hNe
+        refine ⟨hCm, hAm, hBm, fun hw => ?_⟩
+        have hw1 : isWave0Fix dpParams execs1 cycle m := by
+          simpa [isWave0Fix, hD1, hDF1] using hw
+        exact (hWm hw1).trans hD1
+
+/-- Real continuous bridge from dirty pre-existing dispatches & blocking
+proposals directly into `JointReviewProgress.JointState.rework` and
+`JointReviewReworkOps.rework_ops_can_finish` on the EXACT SAME plan, active
+batch, board revisions, cycles, and `SourceRow` roster (zero independent `sMid`):
+- Every `.deliver` member holding a valid wave-0 `prepared`/`accepted` `fix`
+  dispatch preserves it (`prepared_or_accepted_fix_reuses_wave0`);
+- Every other `.deliver` member holding any `Dispatch.Inv`-valid pre-existing
+  dispatch across all 6 phases unbinds via `valid_dispatch_can_unbind`, and all
+  blocking proposals (including `usable = false` invalid-ID ones) are rejected
+  via `reject_all_blocking_proposals_reject_only`;
+- `FixDispatchAvailable` and `bareMoveBlocked = false` are DERIVED on the exact
+  cleaned `execsClean`, `.enterJointRework` enters `.joint (.rework ... execsClean ...)`
+  directly, and `JointReviewReworkOps.rework_ops_can_finish` finishes to the
+  exact `Goal` vector. -/
 theorem preexisting_cleanup_bridges_joint_rework
-    (dpParams rqParams : Params) (ms : List PreExistingMember)
-    (hValid : ∀ m ∈ ms, Dispatch.Inv dpParams (Dispatch.enc m.dp) ∧ m.col < 2 ∧
-      ∀ q ∈ m.reqs, blocksBareMove rqParams m.reqs m.cgen m.cardRev q = true →
-        q.req.rev + 1 ≤ rqParams "maxRev")
-    (sMid : JointReviewProgress.JointState) (ops : List JointReviewReworkOps.ReworkOp)
+    (dpParams rqParams : Params)
+    (p : ReviewBatchDispositions.Plan) (rs : List ReviewBatchSchedule.Slot)
+    (later : List ReviewBatchSchedule.Action) (active : ReviewAdvanceRounds.Batch)
+    (origs : Nat → Option (String × String)) (copies : ReviewCopyProgress.Copies)
+    (chain : List ReviewConclusion.Node) (source : ReviewBatchClosure.SealWindow)
+    (cycle : Nat → String) (execs0 : JointReviewProgress.ReworkExecState)
+    (rows : List ReviewedDelivery.SourceRow) (pending : List JointReviewProgress.CycleChange)
+    (col0 : Nat → Nat) (cgen : Nat → Nat) (inGroup : Nat → Bool) (props0 : Nat → List ProposalSlot)
+    (ops : List JointReviewReworkOps.ReworkOp)
     (mkEntry : ReviewAdvanceRounds.Batch → ReviewBatchClosure.Entry) (basis : String)
     (pages : List JointReviewProgress.DeliveryUploadPage) (o : ReviewedDelivery.Observation)
     (header : JointReviewProgress.UploadHeader) (actor : JointReviewProgress.UploadActor)
-    (hSameGoals : JointReviewProgress.goals sMid = ms.map PreExistingMember.goal)
-    (live : 0 < (ms.map PreExistingMember.goal).count .deliver)
-    (hAdm : JointReviewReworkOps.OpsAdmissible
-      (JointReviewReworkOps.ReworkReadyToClose mkEntry basis pages o header) ops sMid) :
-    ∃ msClean t,
-      Path (PreExistingStep dpParams rqParams) (.intake ms) (.intake msClean) ∧
-      msClean.map PreExistingMember.goal = ms.map PreExistingMember.goal ∧
-      (∀ m ∈ msClean, m.clean rqParams) ∧
-      Path JointReviewProgress.JointStep sMid t ∧
-      JointReviewProgress.outcomes t = some (ms.map PreExistingMember.goal) := by
-  obtain ⟨msClean, hCleanPath, hGoalsEq, hCleanAll⟩ := roster_can_clean dpParams rqParams ms hValid
+    (hRowIDsNodup : (rows.map fun r => r.version.id).Nodup)
+    (live : 0 < (rows.map ReviewedDelivery.SourceRow.goal).count .deliver)
+    (hValid : ∀ r ∈ rows, r.goal = .deliver →
+      Dispatch.Inv dpParams (Dispatch.enc (execs0.dispatch r.version.id)) ∧
+      col0 r.version.id < 2 ∧
+      (execs0.dispatch r.version.id).round + 1 ≤ dpParams "maxRound" ∧
+      1 ≤ dpParams "maxEpoch" ∧
+      (∀ q ∈ props0 r.version.id,
+        blocksBareMove rqParams (props0 r.version.id) (cgen r.version.id) (active.board.revision r.version.id) q = true →
+          q.req.rev + 1 ≤ rqParams "maxRev"))
+    (hAdmClean : ∀ (execsClean : JointReviewProgress.ReworkExecState) (colClean : Nat → Nat),
+      execsClean.claimExec = execs0.claimExec →
+      execsClean.publishedDelivery = execs0.publishedDelivery →
+      execsClean.deliveredExec = execs0.deliveredExec →
+      execsClean.deliveredGen = execs0.deliveredGen →
+      execsClean.dispatchFacts = execs0.dispatchFacts →
+      (∀ r ∈ rows, r.goal = .deliver →
+        colClean r.version.id < 2 ∧
+        JointReviewReworkOps.FixDispatchAvailable dpParams
+          (execsClean.dispatch r.version.id) (execsClean.dispatchFacts r.version.id)
+          (cycle r.version.id) (colClean r.version.id) ∧
+        (isWave0Fix dpParams execs0 cycle r.version.id →
+          execsClean.dispatch r.version.id = execs0.dispatch r.version.id)) →
+      JointReviewReworkOps.OpsAdmissible
+        (JointReviewReworkOps.ReworkReadyToClose mkEntry basis pages o header) ops
+        (.rework p rs later active origs copies chain source cycle execsClean rows pending)) :
+    ∃ execsClean t,
+      (∀ r ∈ rows, r.goal = .deliver → isWave0Fix dpParams execs0 cycle r.version.id →
+        execsClean.dispatch r.version.id = execs0.dispatch r.version.id) ∧
+      Path (PreExistingJointStep dpParams rqParams)
+        (.preRework p rs later active origs copies chain source cycle execs0 rows pending col0 cgen inGroup props0)
+        (.joint (.rework p rs later active origs copies chain source cycle execsClean rows pending)) ∧
+      Path (PreExistingJointStep dpParams rqParams)
+        (.joint (.rework p rs later active origs copies chain source cycle execsClean rows pending))
+        (.joint t) ∧
+      jointOutcomes (.joint t) = some (rows.map ReviewedDelivery.SourceRow.goal) := by
+  let delivRows := rows.filter (fun r => r.goal == .deliver)
+  let mids := delivRows.map (fun r => r.version.id)
+  have hSub : mids.Sublist (rows.map fun r => r.version.id) :=
+    (List.filter_sublist).map _
+  have hNodupMids : mids.Nodup := hRowIDsNodup.sublist hSub
+  have hValidMids : ∀ mid ∈ mids,
+      Dispatch.Inv dpParams (Dispatch.enc (execs0.dispatch mid)) ∧
+      col0 mid < 2 ∧
+      (execs0.dispatch mid).round + 1 ≤ dpParams "maxRound" ∧
+      1 ≤ dpParams "maxEpoch" ∧
+      (∀ q ∈ props0 mid,
+        blocksBareMove rqParams (props0 mid) (cgen mid) (active.board.revision mid) q = true →
+          q.req.rev + 1 ≤ rqParams "maxRev") := by
+    intro mid hm
+    obtain ⟨r, hrFilt, rfl⟩ := List.mem_map.mp hm
+    obtain ⟨hrIn, hrGoal⟩ := List.mem_filter.mp hrFilt
+    exact hValid r hrIn (beq_iff_eq.mp hrGoal)
+  obtain ⟨execsClean, colClean, propsClean, hCleanPath, hCE, hPD, hDE, hDG, hDF, _, hCleanAll⟩ :=
+    clean_member_ids dpParams rqParams p rs later active origs copies chain source cycle rows
+      pending cgen inGroup mids hNodupMids execs0 col0 props0 hValidMids
+  have hRowClean : ∀ r ∈ rows, r.goal = .deliver →
+      colClean r.version.id < 2 ∧
+      JointReviewReworkOps.FixDispatchAvailable dpParams
+        (execsClean.dispatch r.version.id) (execsClean.dispatchFacts r.version.id)
+        (cycle r.version.id) (colClean r.version.id) ∧
+      bareMoveBlocked rqParams (inGroup r.version.id) (execsClean.dispatch r.version.id)
+        (propsClean r.version.id) (cgen r.version.id) (active.board.revision r.version.id) = false ∧
+      (isWave0Fix dpParams execs0 cycle r.version.id →
+        execsClean.dispatch r.version.id = execs0.dispatch r.version.id) := by
+    intro r hr hGoal
+    have hMem : r.version.id ∈ mids :=
+      List.mem_map.mpr ⟨r, List.mem_filter.mpr ⟨hr, beq_iff_eq.mpr hGoal⟩, rfl⟩
+    exact hCleanAll r.version.id hMem
+  have hEnter : PreExistingJointStep dpParams rqParams
+      (.preRework p rs later active origs copies chain source cycle execsClean rows pending colClean cgen inGroup propsClean)
+      (.joint (.rework p rs later active origs copies chain source cycle execsClean rows pending)) :=
+    .enterJointRework (fun r hr hG => let h := hRowClean r hr hG; ⟨h.1, h.2.1, h.2.2.1⟩)
+  have hAdm := hAdmClean execsClean colClean hCE hPD hDE hDG hDF
+    (fun r hr hG => let h := hRowClean r hr hG; ⟨h.1, h.2.1, h.2.2.2⟩)
   obtain ⟨t, hJointPath, hJointOut⟩ :=
-    JointReviewReworkOps.rework_ops_can_finish sMid ops mkEntry basis pages o header actor
-      (by simpa [hSameGoals] using live) hAdm
-  exact ⟨msClean, t, hCleanPath.lift PreExistingBoard.intake PreExistingStep.cleanMember,
-    hGoalsEq, fun m hm => (hCleanAll m hm).1, hJointPath, by simpa [hSameGoals] using hJointOut⟩
+    JointReviewReworkOps.rework_ops_can_finish
+      (.rework p rs later active origs copies chain source cycle execsClean rows pending)
+      ops mkEntry basis pages o header actor live hAdm
+  refine ⟨execsClean, t, fun r hr hG => (hRowClean r hr hG).2.2.2,
+    hCleanPath.append (.cons hEnter (.nil _)),
+    hJointPath.lift PreExistingJointState.joint PreExistingJointStep.jointStep,
+    hJointOut⟩
 
-/-- Non-vacuous mixed-member concrete witness covering 5 distinct pre-existing
-states simultaneously:
-0. `.deliver`: legacy bound `failed` (`Dispatch.Inv`)
-1. `.deliver`: `accepted` `sync` in `working`
-2. `.deliver`: `completed` `fix` in `review`
-3. `.deliver`: unbound in `review` with 2 blocking proposals (1 `usable = false`
-   invalid dispatch ID + 1 `usable = true` `open` fix proposal)
-4. `.cancel`: `prepared` `wrapUp` with `grant = true`
-All 5 preserve their original `Goal` vector and converge to terminal outcomes. -/
+/-- Concrete zero-assumption full-path mixed-member witness on
+`PreExistingJointStep` + `JointReviewReworkOps`:
+- Member 0 (`.deliver`): pre-existing legacy bound `failed` `sync` dispatch
+  (`ph = 5, bound = true`) + 2 blocking proposals (1 `usable = false` invalid
+  dispatch ID + 1 `usable = true` open proposal) in `review`;
+- Member 1 (`.deliver`): pre-existing wave-0 `prepared` `fix` dispatch
+  (`ph = 1, kd = 0, bound = true`, unexpired, matching cycle) in `review` —
+  reused directly without unbinding;
+- Member 2 (`.cancel`): withdrawn/excluded historical member;
+All 3 traverse ONE continuous `Path (PreExistingJointStep dpParams rqParams)`
+from dirty pre-existing intake → cleanup of member 0 (preserving member 1's
+wave-0 `prepared` `fix` dispatch) → `.enterJointRework` on the SAME plan,
+active batch, cycles, and rows → `JointStep` `submitFix` for BOTH member 0 and
+member 1 → `finishRework` → batch close → plan seal → paged upload & reserve →
+terminal `outcomes = some [.deliver, .deliver, .cancel]`. -/
 theorem witness_mixed_preexisting_roster_reaches_outcomes :
     let dpParams : Params := fun _ => 4
     let rqParams : Params := fun _ => 8
-    let m0 : PreExistingMember :=
-      ⟨.deliver, true, 1, 2, 1, ⟨1, 1, true, 5, 0, false, true, false, false, false⟩, []⟩
-    let m1 : PreExistingMember :=
-      ⟨.deliver, true, 0, 2, 1, ⟨1, 1, true, 3, 1, false, true, false, false, false⟩, []⟩
-    let m2 : PreExistingMember :=
-      ⟨.deliver, true, 1, 3, 1, ⟨1, 1, true, 4, 0, false, true, true, false, false⟩, []⟩
-    let badProp : ProposalSlot := ⟨⟨1, 1, 1, true, 3⟩, 10, true, false, false⟩
-    let goodProp : ProposalSlot := ⟨⟨1, 1, 1, true, 3⟩, 11, true, false, true⟩
-    let m3 : PreExistingMember :=
-      ⟨.deliver, true, 1, 3, 1, ⟨0, 0, false, 0, 0, false, false, false, false, false⟩, [badProp, goodProp]⟩
-    let m4 : PreExistingMember :=
-      ⟨.cancel, true, 1, 2, 1, ⟨1, 2, true, 1, 2, false, false, false, true, false⟩, []⟩
-    let roster := [m0, m1, m2, m3, m4]
-    bareMoveBlocked rqParams m3.inGroup m3.dp m3.reqs m3.cgen m3.cardRev = true ∧
-    ∃ msClean t,
-      Path (PreExistingStep dpParams rqParams) (.intake roster) (.intake msClean) ∧
-      Path (PreExistingStep dpParams rqParams) (.intake msClean) t ∧
-      boardOutcomes t = some [.deliver, .deliver, .deliver, .deliver, .cancel] := by
+    let sha1 := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let baseSha := "0000000000000000000000000000000000000000"
+    let plan0 : ReviewBatchDispositions.Plan := ⟨false, 1, [false, false], [false, false]⟩
+    let pair0 : ReviewReworkProgress.Pair := ⟨0, 0⟩
+    let pair1 : ReviewReworkProgress.Pair := ⟨0, 1⟩
+    let r0 : ReviewReworkProgress.Run :=
+      ⟨0, 0, 1, fun _ => 1, [pair0, pair1], fun _ => false, false⟩
+    let active0 : ReviewAdvanceRounds.Batch :=
+      ⟨plan0, ⟨fun _ => [], fun _ => 2⟩, [r0], sha1, 1, 1, sha1, []⟩
+    let node0 : ReviewConclusion.Node :=
+      ⟨"run-0", "", sha1, "", "b1", "PMQA", "codex", baseSha, true, ["t0", "t1"]⟩
+    let origs0 : Nat → Option (String × String) := fun id => if id = 0 then some ("run-0", sha1) else none
+    let pubRun : ReviewRun.Rn := ⟨6, 1, 1, true, true, true, true, true, true, false, false⟩
+    let copies0 : ReviewCopyProgress.Copies := fun _ _ => pubRun
+    let cycle0 : Nat → String := fun id => if id = 0 then "cyc-0" else if id = 1 then "cyc-1" else "cyc-2"
+    let cleanSt : ReviewObligation.St :=
+      { planned := true, bound := true, done := false, count := 1,
+        has := fun i => decide (i = 0), req := fun _ _ => false,
+        closed := fun _ => false, cur := fun _ _ => false,
+        cycNeed := false, cycFrom := 0, dropRec := fun _ => false, dropFloor := fun _ => 0,
+        droppedRoles := fun _ => false, recKind := 0, recRoles := fun _ => false,
+        recFloor := 0, recReleased := false }
+    let source0 : ReviewBatchClosure.SealWindow :=
+      ⟨1, 1, [0, 1], fun id => decide (id = 2), fun _ => cleanSt, [],
+        [⟨0, true, false⟩, ⟨1, true, false⟩, ⟨2, false, true⟩], true⟩
+    let dp0 : Dispatch.Dp := ⟨1, 1, true, 5, 1, false, true, false, false, false⟩
+    let dp1 : Dispatch.Dp := ⟨1, 1, true, 1, 0, false, false, false, false, false⟩
+    let dpEmpty : Dispatch.Dp := ⟨0, 0, false, 0, 0, false, false, false, false, false⟩
+    let execs0 : JointReviewProgress.ReworkExecState :=
+      ⟨fun _ => "exec", fun _ => none, fun _ => "exec", fun _ => 1,
+        fun id => if id = 0 then dp0 else if id = 1 then dp1 else dpEmpty,
+        fun id => ⟨true, cycle0 id, true⟩⟩
+    let snap : ReviewedDelivery.DeliverySnapshot :=
+      JointReviewProgress.snapshotFromRecord ⟨0, "exec", 1, 2, sha1⟩ []
+    let rows0 : List ReviewedDelivery.SourceRow :=
+      [⟨⟨0, 2, 1⟩, .inr snap⟩, ⟨⟨1, 2, 1⟩, .inr snap⟩, ⟨⟨2, 1, 0⟩, .inl WorkflowRecords.authorized⟩]
+    let badProp : ProposalSlot := ⟨⟨1, 1, 1, true, 2⟩, 10, true, false, false⟩
+    let goodProp : ProposalSlot := ⟨⟨1, 1, 1, true, 2⟩, 11, true, false, true⟩
+    let props0 : Nat → List ProposalSlot := fun id => if id = 0 then [badProp, goodProp] else []
+    let sStart : PreExistingJointState :=
+      .preRework plan0 [] [] active0 origs0 copies0 [node0] source0 cycle0 execs0 rows0 []
+        (fun _ => 1) (fun _ => 1) (fun _ => true) props0
+    bareMoveBlocked rqParams true dpEmpty (props0 0) 1 2 = true ∧
+    ∃ execsClean t,
+      execsClean.dispatch 1 = dp1 ∧
+      Path (PreExistingJointStep dpParams rqParams) sStart
+        (.joint (.rework plan0 [] [] active0 origs0 copies0 [node0] source0 cycle0 execsClean rows0 [])) ∧
+      Path (PreExistingJointStep dpParams rqParams)
+        (.joint (.rework plan0 [] [] active0 origs0 copies0 [node0] source0 cycle0 execsClean rows0 []))
+        (.joint t) ∧
+      jointOutcomes (.joint t) = some [.deliver, .deliver, .cancel] := by
   let dpParams : Params := fun _ => 4
   let rqParams : Params := fun _ => 8
-  let m0 : PreExistingMember :=
-    ⟨.deliver, true, 1, 2, 1, ⟨1, 1, true, 5, 0, false, true, false, false, false⟩, []⟩
-  let m1 : PreExistingMember :=
-    ⟨.deliver, true, 0, 2, 1, ⟨1, 1, true, 3, 1, false, true, false, false, false⟩, []⟩
-  let m2 : PreExistingMember :=
-    ⟨.deliver, true, 1, 3, 1, ⟨1, 1, true, 4, 0, false, true, true, false, false⟩, []⟩
-  let badProp : ProposalSlot := ⟨⟨1, 1, 1, true, 3⟩, 10, true, false, false⟩
-  let goodProp : ProposalSlot := ⟨⟨1, 1, 1, true, 3⟩, 11, true, false, true⟩
-  let m3 : PreExistingMember :=
-    ⟨.deliver, true, 1, 3, 1, ⟨0, 0, false, 0, 0, false, false, false, false, false⟩, [badProp, goodProp]⟩
-  let m4 : PreExistingMember :=
-    ⟨.cancel, true, 1, 2, 1, ⟨1, 2, true, 1, 2, false, false, false, true, false⟩, []⟩
-  have hBlk3 : bareMoveBlocked rqParams m3.inGroup m3.dp m3.reqs m3.cgen m3.cardRev = true := by
-    decide
-  have hValid : ∀ m ∈ [m0, m1, m2, m3, m4],
-      Dispatch.Inv dpParams (Dispatch.enc m.dp) ∧ m.col < 2 ∧
-      ∀ q ∈ m.reqs, blocksBareMove rqParams m.reqs m.cgen m.cardRev q = true →
-        q.req.rev + 1 ≤ rqParams "maxRev" := by
-    intro m hm
-    simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
-    rcases hm with rfl | rfl | rfl | rfl | rfl
-    · exact ⟨mk_dispatch_inv (by decide) (by decide) (by decide) (by decide)
-        ⟨by simp [m0], by simp [m0], by simp [m0], by simp [m0], by simp [m0],
-          by simp [m0], by simp [m0], by simp [m0], by simp [m0], by simp [m0], by simp [m0]⟩,
-        by decide, fun _ h => by cases h⟩
-    · exact ⟨mk_dispatch_inv (by decide) (by decide) (by decide) (by decide)
-        ⟨by simp [m1], by simp [m1], by simp [m1], by simp [m1], by simp [m1],
-          by simp [m1], by simp [m1], by simp [m1], by simp [m1], by simp [m1], by simp [m1]⟩,
-        by decide, fun _ h => by cases h⟩
-    · exact ⟨mk_dispatch_inv (by decide) (by decide) (by decide) (by decide)
-        ⟨by simp [m2], by simp [m2], by simp [m2], by simp [m2], by simp [m2],
-          by simp [m2], by simp [m2], by simp [m2], by simp [m2], by simp [m2], by simp [m2]⟩,
-        by decide, fun _ h => by cases h⟩
+  let sha1 := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let sha2 := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let baseSha := "0000000000000000000000000000000000000000"
+  let plan0 : ReviewBatchDispositions.Plan := ⟨false, 1, [false, false], [false, false]⟩
+  let pair0 : ReviewReworkProgress.Pair := ⟨0, 0⟩
+  let pair1 : ReviewReworkProgress.Pair := ⟨0, 1⟩
+  let r0 : ReviewReworkProgress.Run :=
+    ⟨0, 0, 1, fun _ => 1, [pair0, pair1], fun _ => false, false⟩
+  let active0 : ReviewAdvanceRounds.Batch :=
+    ⟨plan0, ⟨fun _ => [], fun _ => 2⟩, [r0], sha1, 1, 1, sha1, []⟩
+  let node0 : ReviewConclusion.Node :=
+    ⟨"run-0", "", sha1, "", "b1", "PMQA", "codex", baseSha, true, ["t0", "t1"]⟩
+  let origs0 : Nat → Option (String × String) := fun id => if id = 0 then some ("run-0", sha1) else none
+  let pubRun : ReviewRun.Rn := ⟨6, 1, 1, true, true, true, true, true, true, false, false⟩
+  let copies0 : ReviewCopyProgress.Copies := fun _ _ => pubRun
+  let cycle0 : Nat → String := fun id => if id = 0 then "cyc-0" else if id = 1 then "cyc-1" else "cyc-2"
+  let cleanSt : ReviewObligation.St :=
+    { planned := true, bound := true, done := false, count := 1,
+      has := fun i => decide (i = 0), req := fun _ _ => false,
+      closed := fun _ => false, cur := fun _ _ => false,
+      cycNeed := false, cycFrom := 0, dropRec := fun _ => false, dropFloor := fun _ => 0,
+      droppedRoles := fun _ => false, recKind := 0, recRoles := fun _ => false,
+      recFloor := 0, recReleased := false }
+  let source0 : ReviewBatchClosure.SealWindow :=
+    ⟨1, 1, [0, 1], fun id => decide (id = 2), fun _ => cleanSt, [],
+      [⟨0, true, false⟩, ⟨1, true, false⟩, ⟨2, false, true⟩], true⟩
+  let dp0 : Dispatch.Dp := ⟨1, 1, true, 5, 1, false, true, false, false, false⟩
+  let dp1 : Dispatch.Dp := ⟨1, 1, true, 1, 0, false, false, false, false, false⟩
+  let dpEmpty : Dispatch.Dp := ⟨0, 0, false, 0, 0, false, false, false, false, false⟩
+  let execs0 : JointReviewProgress.ReworkExecState :=
+    ⟨fun _ => "exec", fun _ => none, fun _ => "exec", fun _ => 1,
+      fun id => if id = 0 then dp0 else if id = 1 then dp1 else dpEmpty,
+      fun id => ⟨true, cycle0 id, true⟩⟩
+  let snap : ReviewedDelivery.DeliverySnapshot :=
+    JointReviewProgress.snapshotFromRecord ⟨0, "exec", 1, 2, sha1⟩ []
+  let rows0 : List ReviewedDelivery.SourceRow :=
+    [⟨⟨0, 2, 1⟩, .inr snap⟩, ⟨⟨1, 2, 1⟩, .inr snap⟩, ⟨⟨2, 1, 0⟩, .inl WorkflowRecords.authorized⟩]
+  let badProp : ProposalSlot := ⟨⟨1, 1, 1, true, 2⟩, 10, true, false, false⟩
+  let goodProp : ProposalSlot := ⟨⟨1, 1, 1, true, 2⟩, 11, true, false, true⟩
+  let props0 : Nat → List ProposalSlot := fun id => if id = 0 then [badProp, goodProp] else []
+  let wFix : ReviewReworkProgress.Run → ReviewReworkProgress.Window := fun _ =>
+    ⟨fun id => ⟨id, id + 1, 1⟩, fun _ => true, fun _ => true, fun _ => ⟨sha2, "verified", "fixed"⟩⟩
+  let ops : List JointReviewReworkOps.ReworkOp :=
+    [JointReviewReworkOps.ReworkOp.submitFix wFix r0 pair0,
+     JointReviewReworkOps.ReworkOp.submitFix wFix r0 pair1]
+  let cycRun : ReviewCycle.Run :=
+    ⟨"run-0", "b1", .pmqa, true, some (fun id => some (cycle0 id))⟩
+  let mkEntry : ReviewAdvanceRounds.Batch → ReviewBatchClosure.Entry := fun b =>
+    let batch : ReviewBatchClosure.Batch :=
+      ⟨"b1", "p1", "", baseSha, b.head, b.revision, [0, 1],
+        [(.pmqa, "required"), (.security, "N/A: repo")], "en"⟩
+    let vrun : ReviewBatchClosure.ViewRun :=
+      ⟨true, true, some r0, ReviewBatchDispositions.ledger b.board 0, cycRun⟩
+    let mat : ReviewBatchClosure.Materials :=
+      ⟨[vrun], "digest", true, true, fun _ => "run-0",
+        fun id => ⟨cycle0 id, "empty", []⟩, fun id => decide (id = 2), true⟩
+    ⟨batch, mat, "agy"⟩
+  let page0 : JointReviewProgress.DeliveryUploadPage :=
+    ⟨[⟨⟨0, 2, 1⟩, sha1, .deliver⟩, ⟨⟨1, 2, 1⟩, sha1, .deliver⟩, ⟨⟨2, 1, 0⟩, "", .cancel⟩], [], by decide⟩
+  let o : ReviewedDelivery.Observation := ⟨sha1, fun id => if id = 2 then 1 else 2, fun id => if id = 2 then 0 else 1⟩
+  let header : JointReviewProgress.UploadHeader :=
+    ⟨false, "fast_forward", "", false, "", none, 1, "deliver", "refs/heads/v2",
+      baseSha, baseSha, sha1, "g1", "ex", "ax", 1, "dec"⟩
+  let actor : JointReviewProgress.UploadActor := ⟨"client", 1, "cex", "iex"⟩
+  have hBlk0 : bareMoveBlocked rqParams true dpEmpty (props0 0) 1 2 = true := by decide
+  have hValid : ∀ r ∈ rows0, r.goal = .deliver →
+      Dispatch.Inv dpParams (Dispatch.enc (execs0.dispatch r.version.id)) ∧
+      (1 : Nat) < 2 ∧
+      (execs0.dispatch r.version.id).round + 1 ≤ dpParams "maxRound" ∧
+      1 ≤ dpParams "maxEpoch" ∧
+      (∀ q ∈ props0 r.version.id,
+        blocksBareMove rqParams (props0 r.version.id) 1 (active0.board.revision r.version.id) q = true →
+          q.req.rev + 1 ≤ rqParams "maxRev") := by
+    intro r hr hG
+    simp only [rows0, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl | rfl
     · refine ⟨mk_dispatch_inv (by decide) (by decide) (by decide) (by decide)
-        ⟨by simp [m3], by simp [m3], by simp [m3], by simp [m3], by simp [m3],
-          by simp [m3], by simp [m3], by simp [m3], by simp [m3], by simp [m3], by simp [m3]⟩,
-        by decide, ?_⟩
+        ⟨by simp [execs0, dp0], by simp [execs0, dp0], by simp [execs0, dp0], by simp [execs0, dp0],
+         by simp [execs0, dp0], by simp [execs0, dp0], by simp [execs0, dp0], by simp [execs0, dp0],
+         by simp [execs0, dp0], by simp [execs0, dp0], by simp [execs0, dp0]⟩,
+        by decide, by decide, by decide, ?_⟩
       intro q hq _
-      simp only [m3, List.mem_cons, List.not_mem_nil, or_false] at hq
+      simp only [props0, ite_true, List.mem_cons, List.not_mem_nil, or_false] at hq
       rcases hq with rfl | rfl <;> decide
-    · exact ⟨mk_dispatch_inv (by decide) (by decide) (by decide) (by decide)
-        ⟨by simp [m4], by simp [m4], by simp [m4], by simp [m4], by simp [m4],
-          by simp [m4], by simp [m4], by simp [m4], by simp [m4], by simp [m4], by simp [m4]⟩,
-        by decide, fun _ h => by cases h⟩
-  obtain ⟨msClean, t, hP1, _, _, hP2, hOut⟩ :=
-    preexisting_intake_reaches_authorized_outcomes dpParams rqParams [m0, m1, m2, m3, m4] hValid
-  exact ⟨hBlk3, msClean, t, hP1, hP2, hOut⟩
+    · refine ⟨mk_dispatch_inv (by decide) (by decide) (by decide) (by decide)
+        ⟨by simp [execs0, dp1], by simp [execs0, dp1], by simp [execs0, dp1], by simp [execs0, dp1],
+         by simp [execs0, dp1], by simp [execs0, dp1], by simp [execs0, dp1], by simp [execs0, dp1],
+         by simp [execs0, dp1], by simp [execs0, dp1], by simp [execs0, dp1]⟩,
+        by decide, by decide, by decide, fun _ h => by simp [props0] at h⟩
+    · simp [ReviewedDelivery.SourceRow.goal] at hG
+  have hAdmClean : ∀ (execsClean : JointReviewProgress.ReworkExecState) (colClean : Nat → Nat),
+      execsClean.claimExec = execs0.claimExec →
+      execsClean.publishedDelivery = execs0.publishedDelivery →
+      execsClean.deliveredExec = execs0.deliveredExec →
+      execsClean.deliveredGen = execs0.deliveredGen →
+      execsClean.dispatchFacts = execs0.dispatchFacts →
+      (∀ r ∈ rows0, r.goal = .deliver →
+        colClean r.version.id < 2 ∧
+        JointReviewReworkOps.FixDispatchAvailable dpParams
+          (execsClean.dispatch r.version.id) (execsClean.dispatchFacts r.version.id)
+          (cycle0 r.version.id) (colClean r.version.id) ∧
+        (isWave0Fix dpParams execs0 cycle0 r.version.id →
+          execsClean.dispatch r.version.id = execs0.dispatch r.version.id)) →
+      JointReviewReworkOps.OpsAdmissible
+        (JointReviewReworkOps.ReworkReadyToClose mkEntry "basis" [page0] o header) ops
+        (.rework plan0 [] [] active0 origs0 copies0 [node0] source0 cycle0 execsClean rows0 []) := by
+    intro execsClean colClean _ hPD _ _ _ hAv
+    have hAv0 := (hAv ⟨⟨0, 2, 1⟩, .inr snap⟩ (by simp [rows0]) rfl).2.1
+    have hAv1 := (hAv ⟨⟨1, 2, 1⟩, .inr snap⟩ (by simp [rows0]) rfl).2.1
+    have hElig : JointReviewProgress.fixDispatchEligible sha1 [node0] sha1 node0 = true := by decide
+    have hRdy0 : ReviewReworkProgress.Ready (wFix r0) pair0 := ⟨rfl, rfl, by decide, by decide⟩
+    have hRdy1 : ReviewReworkProgress.Ready (wFix r0) pair1 := ⟨rfl, rfl, by decide, by decide⟩
+    refine JointReviewReworkOps.OpsAdmissible.submitFix node0 dpParams (colClean 0) rfl hElig hAv0
+      (by simp [active0]) (by simp [r0]) hRdy0 (by decide) ?_
+    intro dpAcc0 facts0 _
+    refine JointReviewReworkOps.OpsAdmissible.submitFix node0 dpParams (colClean 1) rfl hElig
+      (by simpa [JointReviewProgress.updateDp, JointReviewProgress.updateDispatchFacts] using hAv1)
+      (by simp [active0]) (by simp [r0]) hRdy1 (by decide) ?_
+    intro _ _ _
+    refine JointReviewReworkOps.OpsAdmissible.stop ?_
+    let boardFinal := ReviewBatchDispositions.applyFix wFix
+      (ReviewBatchDispositions.applyFix wFix active0.board (r0, pair0)) (r0, pair1)
+    let bFinal : ReviewAdvanceRounds.Batch := { active0 with board := boardFinal }
+    have hReadyTrue : JointReviewProgress.runConclusionReady (ReviewBatchDispositions.ledger bFinal.board 0) r0 sha1 true = true := by
+      decide
+    have hReadyFalse : JointReviewProgress.runConclusionReady (ReviewBatchDispositions.ledger bFinal.board 0) r0 sha1 false = true := by
+      decide
+    have hCopyDone : ReviewAdvanceRounds.completeCopy (ReviewRun.enc pubRun) = true := by
+      decide
+    have hCand : ReviewConclusion.candidate [node0] "run-0" "PMQA" "basis" sha1 = true := by decide
+    refine ⟨rfl, rfl, ?_, ?_, .root, ?_, rfl, by decide, rfl, by decide, ?_, ?_, rfl, ?_, rfl, ?_, ?_, ?_, ?_, rfl, by decide⟩
+    · intro role hRole
+      have hRoleEq : role = .pmqa := by simpa [mkEntry, ReviewBatchClosure.Batch.required] using hRole
+      subst hRoleEq
+      exact ⟨node0, by simp, r0, by simp [active0],
+        ⟨true, true, some r0, ReviewBatchDispositions.ledger bFinal.board 0, cycRun⟩, List.mem_singleton.mpr rfl,
+        rfl, hCand, rfl, rfl, rfl, rfl, rfl, rfl, by decide,
+        hReadyTrue, fun _ _ => hCopyDone⟩
+    · intro r hr
+      simp only [active0, List.mem_singleton] at hr
+      subst hr
+      exact ⟨"run-0", sha1, rfl,
+        ⟨true, true, some r0, ReviewBatchDispositions.ledger bFinal.board 0, cycRun⟩, List.mem_singleton.mpr rfl,
+        rfl, rfl, rfl, by decide, hReadyFalse⟩
+    · refine ReviewBatchSchedule.Inputs.close (by decide) (by decide) (by decide) ?_ ?_ .nil
+      · refine ⟨fun _ h => by simp [mkEntry] at h; subst h; rfl,
+          fun _ h => by simp [mkEntry] at h; subst h; rfl,
+          fun _ h => by simp [mkEntry] at h; subst h; decide,
+          rfl, rfl, ?_, rfl⟩
+        intro role hRole
+        have hRoleEq : role = .pmqa := by simpa [mkEntry, ReviewBatchClosure.Batch.required] using hRole
+        subst hRoleEq
+        exact ⟨cycRun, rfl, by decide, rfl, rfl, rfl, fun id _ _ => rfl⟩
+      · intro id _; rfl
+    · intro s hs; simp only [ReviewBatchSchedule.order, List.reverse_nil, List.nil_append,
+        List.map_cons, List.map_nil, List.mem_singleton] at hs; subst hs; trivial
+    · intro _
+      refine ⟨rfl, by decide, rfl, ?_, (fun _ h => by cases h), ?_⟩
+      · intro id hId _
+        simp only [ReviewedDelivery.recordedWindow, source0, List.mem_cons, List.not_mem_nil, or_false] at hId
+        rcases hId with rfl | rfl <;> decide
+      · intro pr hPr hPt _
+        simp only [ReviewedDelivery.recordedWindow, source0, List.mem_cons, List.not_mem_nil, or_false] at hPr
+        rcases hPr with rfl | rfl | rfl <;> simp at hPt ⊢
+    · decide
+    · intro r hr
+      simp only [rows0, List.mem_cons, List.not_mem_nil, or_false] at hr
+      rcases hr with rfl | rfl | rfl <;> exact ⟨rfl, rfl⟩
+    · intro r hr c hc
+      simp only [rows0, List.mem_cons, List.not_mem_nil, or_false] at hr
+      rcases hr with rfl | rfl | rfl
+      · cases hc
+      · cases hc
+      · decide
+    · intro r hr d hd
+      simp only [rows0, List.mem_cons, List.not_mem_nil, or_false] at hr
+      rcases hr with rfl | rfl | rfl
+      · cases hd
+        exact ⟨by simp [ReviewedDelivery.recordedWindow, source0], by decide, rfl, rfl, by decide, rfl,
+          ⟨rfl, rfl, rfl, ⟨0, Nat.le_refl _, by decide, by decide⟩, (fun h => by cases h),
+           (fun _ _ h => by cases h), (fun h _ => absurd rfl h), (fun _ _ h => by cases h)⟩⟩
+      · cases hd
+        exact ⟨by simp [ReviewedDelivery.recordedWindow, source0], by decide, rfl, rfl, by decide, rfl,
+          ⟨rfl, rfl, rfl, ⟨0, Nat.le_refl _, by decide, by decide⟩, (fun h => by cases h),
+           (fun _ _ h => by cases h), (fun h _ => absurd rfl h), (fun _ _ h => by cases h)⟩⟩
+      · cases hd
+    · intro _ _ _ _ _ hP; simp [hPD, execs0] at hP
+  obtain ⟨execsClean, t, hW0Pres, hP1, hP2, hOut⟩ :=
+    preexisting_cleanup_bridges_joint_rework dpParams rqParams
+      plan0 [] [] active0 origs0 copies0 [node0] source0 cycle0 execs0 rows0 []
+      (fun _ => 1) (fun _ => 1) (fun _ => true) props0
+      ops mkEntry "basis" [page0] o header actor
+      (by decide) (by decide) hValid hAdmClean
+  have hWave1 : isWave0Fix dpParams execs0 cycle0 1 := by
+    exact ⟨rfl, rfl, by decide, by decide, by decide, by decide, rfl, Or.inl ⟨rfl, rfl, rfl⟩⟩
+  exact ⟨hBlk0, execsClean, t, hW0Pres ⟨⟨1, 2, 1⟩, .inr snap⟩ (by simp [rows0]) rfl hWave1,
+    hP1, hP2, hOut⟩
 
 def audited : List Lean.Name :=
-  PreExistingDispatchCleanup.audited ++ [
-    ``proposalUnique_iff,
-    ``blocking_proposal_refuses_bare_move,
-    ``prepare_usable_proposal_unblocks_with_fence,
-    ``reject_all_blocking_proposals_unblocks_bare_move,
-    ``stale_or_expired_proposal_never_blocks,
-    ``supersede_unblocks_proposal,
-    ``completed_wrapup_proposal_settles_done,
+  PreExistingDispatchCleanup.audited ++ auditedProposals ++ [
     ``preExistingStep_preserves_goals,
     ``preexisting_intake_reaches_authorized_outcomes,
     ``preexisting_cleanup_bridges_joint_rework,

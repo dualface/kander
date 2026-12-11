@@ -1,5 +1,6 @@
 import KanderFormal.Proofs.ReviewPlan
-import KanderFormal.Proofs.WorkflowProgress
+import KanderFormal.Proofs.ReviewedDelivery
+import KanderFormal.Proofs.JointReviewUploadTypes
 
 /-!
 Group D2 Part 1 (AC9): full-transition stray coexistence unreachability for
@@ -31,202 +32,7 @@ namespace KanderFormal.Proofs.DynamicRosterStrayClosure
 
 open KanderFormal KanderFormal.Machines.ReviewPlan
 open KanderFormal.Proofs.WorkflowProgress
-
-/-! ## Kernel projection lemmas on `Machines.ReviewPlan` -/
-
-private theorem step_keeps_planned {p : Params} {s s' : State} {e : Event} {ev : EventDecl}
-    (hev : ReviewPlan.M.findEvent e.name = some ev)
-    (hna : ∀ x, ("planned", x) ∉ ev.assigns)
-    (hp : lookup "planned" s = some (boolV true))
-    (hs : step ReviewPlan.M p s e = some s') :
-    lookup "planned" s' = some (boolV true) := by
-  rw [step_unassigned_unchanged hs hev hna, hp]
-
-private theorem create_post {p : Params} {nb : Nat} {sealFlag cAll ch noUnp mFree gFree gCov : Bool} {s' : State}
-    (h : step ReviewPlan.M p (initial ReviewPlan.M p)
-      ⟨"create", [natV nb, boolV sealFlag, boolV cAll, boolV ch, boolV noUnp, boolV mFree, boolV gFree, boolV gCov]⟩ =
-      some s') :
-    lookup "planned" s' = some (boolV true) ∧
-    lookup "sealed" s' = some (boolV sealFlag) ∧
-    noUnp = true ∧ gFree = true ∧ (sealFlag = true → gCov = true) := by
-  have hNoUnp : noUnp = true := by
-    cases noUnp with
-    | true => rfl
-    | false =>
-      obtain ⟨args, hb, hg⟩ := ReviewPlan.accepted_args ReviewPlan.find_create h
-      have hf := ReviewPlan.allArgs_true (eval_and_true (eval_and_true (eval_and_true hg).2).2).2
-      rw [ReviewPlan.bind_pairs hb] at hf
-      have hnu := hf "noUnplannedRuns" (by decide)
-      simp [createEvent, createFacts, boolArgs, lookup, boolV] at hnu
-  have hGFree : gFree = true := by
-    cases gFree with
-    | true => rfl
-    | false =>
-      have hNone := ReviewPlan.create_groupFree_refused (p := p) (s := initial ReviewPlan.M p)
-        (batches := natV nb) (seal_ := boolV sealFlag) (coversAll := boolV cAll)
-        (chain := boolV ch) (noUnplanned := boolV noUnp) (membersFree := boolV mFree)
-        (groupCovered := boolV gCov)
-      rw [hNone] at h; cases h
-  have hGCov : sealFlag = true → gCov = true := by
-    intro hS; subst hS
-    cases gCov with
-    | true => rfl
-    | false =>
-      have hNone := ReviewPlan.create_seal_groupCovered_refused (p := p) (s := initial ReviewPlan.M p)
-        (batches := natV nb) (coversAll := boolV cAll) (chain := boolV ch)
-        (noUnplanned := boolV noUnp) (membersFree := boolV mFree) (groupFree := boolV gFree)
-      rw [hNone] at h; cases h
-  obtain ⟨ev, args, us, hev, hargs, _, hu, rfl⟩ := step_accepted h
-  rw [ReviewPlan.find_create] at hev; cases hev
-  have hm := evalAssigns_spec hu
-  simp only [createEvent] at hm
-  obtain ⟨v1, us1, rfl, h1, hm1⟩ := ReviewPlan.assigns_cons' hm
-  obtain ⟨v2, us2, rfl, h2, hm2⟩ := ReviewPlan.assigns_cons' hm1
-  obtain ⟨v3, us3, rfl, _, hm3⟩ := ReviewPlan.assigns_cons' hm2
-  cases hm3
-  have hbp := ReviewPlan.bind_pairs hargs
-  simp only [eval, tt] at h1; cases h1
-  simp only [a, eval] at h2
-  rw [hbp] at h2
-  simp only [createEvent, createFacts, boolArgs] at h2
-  cases h2
-  have hPl : lookup "planned" (applyUpdates (initial ReviewPlan.M p) [("planned", boolV true), ("sealed", boolV sealFlag), ("count", v3)]) =
-      some (boolV true) := by
-    rw [lookup_applyUpdates]
-    simp [initial, ReviewPlan.M, reviewPlanMachine, lookup]
-  have hSe : lookup "sealed" (applyUpdates (initial ReviewPlan.M p) [("planned", boolV true), ("sealed", boolV sealFlag), ("count", v3)]) =
-      some (boolV sealFlag) := by
-    rw [lookup_applyUpdates]
-    simp [initial, ReviewPlan.M, reviewPlanMachine, lookup]
-  exact ⟨hPl, hSe, hNoUnp, hGFree, hGCov⟩
-
-private theorem addMembers_post {p : Params} {s s' : State} {b : Bool} {vs : List Val}
-    (_hp : lookup "planned" s = some (boolV true))
-    (hs : lookup "sealed" s = some (boolV b))
-    (h : step ReviewPlan.M p s ⟨"addMembers", vs⟩ = some s') :
-    b = false ∧ s' = s := by
-  have hb : b = false := by
-    cases b with
-    | false => rfl
-    | true =>
-      have hNone := ReviewPlan.sealed_addMembers (p := p) (vs := vs) hs
-      rw [hNone] at h; cases h
-  obtain ⟨ev, args, us, hev, _, _, hu, rfl⟩ := step_accepted h
-  rw [ReviewPlan.find_addMembers] at hev; cases hev
-  have hm := evalAssigns_spec hu
-  simp only [addMembersEvent] at hm
-  cases hm
-  have hId : applyUpdates s [] = s := by simp [applyUpdates, lookup]
-  exact ⟨hb, hId⟩
-
-private theorem append_post {p : Params} {s s' : State} {b sealFlag owed v1 v2 v3 v4 v5 v6 v7 gCov : Bool}
-    (hp : lookup "planned" s = some (boolV true))
-    (hs : lookup "sealed" s = some (boolV b))
-    (h : step ReviewPlan.M p s
-      ⟨"append", [boolV sealFlag, boolV owed, boolV v1, boolV v2, boolV v3, boolV v4, boolV v5, boolV v6, boolV v7, boolV gCov]⟩ =
-      some s') :
-    lookup "planned" s' = some (boolV true) ∧
-    lookup "sealed" s' = some (boolV (b || sealFlag)) ∧
-    (sealFlag = true → gCov = true) := by
-  have hPl : lookup "planned" s' = some (boolV true) :=
-    step_keeps_planned ReviewPlan.find_append (by simp [appendEvent]) hp h
-  have hCov : sealFlag = true → gCov = true := by
-    intro hS; subst hS
-    cases gCov with
-    | true => rfl
-    | false =>
-      have hNone := ReviewPlan.append_seal_groupCovered_refused (p := p) (s := s)
-        (owed := boolV owed) (cas := boolV v1) (binding := boolV v2) (membersActive := boolV v3)
-        (previousClosed := boolV v4) (requirements := boolV v5) (allAssigned := boolV v6)
-        (noDropOwed := boolV v7)
-      rw [hNone] at h; cases h
-  obtain ⟨ev, args, us, hev, hargs, _, hu, rfl⟩ := step_accepted h
-  rw [ReviewPlan.find_append] at hev; cases hev
-  have hm := evalAssigns_spec hu
-  simp only [appendEvent] at hm
-  obtain ⟨v1', us1, rfl, _, hm1⟩ := ReviewPlan.assigns_cons' hm
-  obtain ⟨v2', us2, rfl, _, hm2⟩ := ReviewPlan.assigns_cons' hm1
-  obtain ⟨v3', us3, rfl, _, hm3⟩ := ReviewPlan.assigns_cons' hm2
-  obtain ⟨v4', us4, rfl, h4, hm4⟩ := ReviewPlan.assigns_cons' hm3
-  cases hm4
-  have hbp := ReviewPlan.bind_pairs hargs
-  simp only [orE, f, a, eval, hs, hbp, appendEvent, appendFacts, boolArgs, boolOr, boolV] at h4
-  cases h4
-  have hSe : lookup "sealed"
-      (applyUpdates s [("count", v1'), ("closed", v2'), ("touched", v3'), ("sealed", boolV (b || sealFlag))]) =
-      some (boolV (b || sealFlag)) := by
-    rw [lookup_applyUpdates, hs]; simp [lookup]
-  exact ⟨hPl, hSe, hCov⟩
-
-private theorem seal_post {p : Params} {s s' : State} {b cas allA noDrop gCov : Bool}
-    (hp : lookup "planned" s = some (boolV true))
-    (hs : lookup "sealed" s = some (boolV b))
-    (h : step ReviewPlan.M p s ⟨"seal", [boolV cas, boolV allA, boolV noDrop, boolV gCov]⟩ = some s') :
-    lookup "planned" s' = some (boolV true) ∧
-    lookup "sealed" s' = some (boolV true) ∧
-    gCov = true := by
-  have hPl : lookup "planned" s' = some (boolV true) :=
-    step_keeps_planned ReviewPlan.find_seal (by simp [sealEvent]) hp h
-  have hCov : gCov = true := by
-    cases gCov with
-    | true => rfl
-    | false =>
-      have hNone := ReviewPlan.seal_groupCovered_refused (p := p) (s := s)
-        (cas := boolV cas) (allAssigned := boolV allA) (noDropOwed := boolV noDrop)
-      rw [hNone] at h; cases h
-  obtain ⟨ev, args, us, hev, _, _, hu, rfl⟩ := step_accepted h
-  rw [ReviewPlan.find_seal] at hev; cases hev
-  have hm := evalAssigns_spec hu
-  simp only [sealEvent] at hm
-  obtain ⟨v1', us1, rfl, h1, hm1⟩ := ReviewPlan.assigns_cons' hm
-  cases hm1
-  simp only [eval, tt] at h1; cases h1
-  have hSe : lookup "sealed" (applyUpdates s [("sealed", boolV true)]) = some (boolV true) := by
-    rw [lookup_applyUpdates, hs]; simp [lookup]
-  exact ⟨hPl, hSe, hCov⟩
-
-private theorem drop_post {p : Params} {s s' : State} {b cas tr wr rr gf nu : Bool} {n : Nat}
-    (hp : lookup "planned" s = some (boolV true))
-    (hs : lookup "sealed" s = some (boolV b))
-    (h : step ReviewPlan.M p s
-      ⟨"drop", [natV n, boolV cas, boolV tr, boolV wr, boolV rr, boolV gf, boolV nu]⟩ = some s') :
-    lookup "planned" s' = some (boolV true) ∧
-    lookup "sealed" s' = some (boolV false) ∧
-    (b = true → gf = true ∧ nu = true) := by
-  have hPl : lookup "planned" s' = some (boolV true) :=
-    step_keeps_planned ReviewPlan.find_drop (by simp [dropEvent]) hp h
-  have hReopen : b = true → gf = true ∧ nu = true := by
-    intro hb; subst hb
-    constructor
-    · cases gf with
-      | true => rfl
-      | false =>
-        have hNone := ReviewPlan.drop_sealed_groupFree_refused (p := p)
-          (n := natV n) (cas := boolV cas) (trailing := boolV tr)
-          (withoutRuns := boolV wr) (retainRoles := boolV rr) (noUnplanned := boolV nu) hs
-        rw [hNone] at h; cases h
-    · cases nu with
-      | true => rfl
-      | false =>
-        have hNone := ReviewPlan.drop_sealed_noUnplannedRuns_refused (p := p)
-          (n := natV n) (cas := boolV cas) (trailing := boolV tr)
-          (withoutRuns := boolV wr) (retainRoles := boolV rr) (groupFree := boolV gf) hs
-        rw [hNone] at h; cases h
-  obtain ⟨ev, args, us, hev, _, _, hu, rfl⟩ := step_accepted h
-  rw [ReviewPlan.find_drop] at hev; cases hev
-  have hm := evalAssigns_spec hu
-  simp only [dropEvent] at hm
-  obtain ⟨v1', us1, rfl, _, hm1⟩ := ReviewPlan.assigns_cons' hm
-  obtain ⟨v2', us2, rfl, h2, hm2⟩ := ReviewPlan.assigns_cons' hm1
-  obtain ⟨v3', us3, rfl, _, hm3⟩ := ReviewPlan.assigns_cons' hm2
-  obtain ⟨v4', us4, rfl, _, hm4⟩ := ReviewPlan.assigns_cons' hm3
-  cases hm4
-  simp only [eval, ff] at h2; cases h2
-  have hSe : lookup "sealed"
-      (applyUpdates s [("count", v1'), ("sealed", boolV false), ("closed", v3'), ("touched", v4')]) =
-      some (boolV false) := by
-    rw [lookup_applyUpdates, hs]; simp [lookup]
-  exact ⟨hPl, hSe, hReopen⟩
+open KanderFormal.Proofs.ReviewPlan (create_post addMembers_post append_post seal_post drop_post)
 
 /-! ## Concrete group board state and 8-class transition system -/
 
@@ -833,77 +639,152 @@ theorem stray_coexistence_unreachable (initInGroup initActive : Nat → Bool) {s
 
 /-! ## Positive theorem: pre-plan stray batch adopted by the single group plan -/
 
-/-- When a member runs an off-plan batch before any group plan exists, the
-single group plan can adopt BOTH the sibling and its pre-plan batch together,
-seal cleanly with `groupCovered = true`, preserve `StrayInv`, and deliver all
-members via `WorkflowProgress.paged_terminal_path`. -/
+/-- Batch shape modeling each batch's immutable member list (`task_ids`). -/
+structure PlanBatchShape where
+  batchID : Nat
+  members : List Nat
+
+/-- Exact mirror of `createReviewPlan` coverage check (`internal/board/review_plan.go:182-207`):
+every plan member must appear in at least one batch's `task_ids`. -/
+def planCoversAllMembers (planMembers : List Nat) (batches : List PlanBatchShape) : Bool :=
+  planMembers.all fun tid => batches.any fun b => b.members.contains tid
+
+/-- Positive pre-plan stray adoption & delivery theorem (AC9):
+1. Member `1` runs an off-plan batch `42` with original `members = [1]` before
+   any group plan exists (`GroupPlanStrayStep s0 s1`).
+2. Keeping batch `42`'s original `members = [1]` unchanged cannot cover `[0, 1]`
+   alone (`planCoversAllMembers [0, 1] [⟨42, [1]⟩] = false`), and `ReviewPlan.create`
+   refuses sealed 1-batch creation with `coversAll = false`.
+3. Adopting batch `42` with its exact original `members = [1]` unchanged AND
+   appending successor batch `43` covering `[0]` yields computed
+   `planCoversAllMembers [0, 1] [⟨42, [1]⟩, ⟨43, [0]⟩] = true`, passes
+   `Machines.ReviewPlan.create` (`batches = 2`, `sealed = true`), steps
+   `GroupPlanStrayStep s1 s2` preserving `StrayInv s2`, and delivers BOTH
+   members `[0, 1]` directly from that actual 2-batch plan via
+   `ReviewedDelivery.finish`. -/
 theorem pre_plan_stray_adopted_by_single_group_plan :
     let initIG : Nat → Bool := fun tid => decide (tid = 0 ∨ tid = 1)
     let initAct : Nat → Bool := fun tid => decide (tid = 0 ∨ tid = 1)
     let s0 := cleanInit initIG initAct
+    let b42 : PlanBatchShape := ⟨42, [1]⟩
+    let b43 : PlanBatchShape := ⟨43, [0]⟩
+    let kp : Params := fun _ => 4
+    planCoversAllMembers [0, 1] [b42] = false ∧
+    step ReviewPlan.M kp (initial ReviewPlan.M kp)
+      ⟨"create", [natV 1, boolV true, boolV (planCoversAllMembers [0, 1] [b42]),
+        boolV true, boolV true, boolV true, boolV true, boolV true]⟩ = none ∧
+    planCoversAllMembers [0, 1] [b42, b43] = true ∧
     ∃ s1 s2 bFinal,
       GroupPlanStrayStep s0 s1 ∧
       (s1.cards 1).runs = [42] ∧
       GroupPlanStrayStep s1 s2 ∧
       StrayInv s2 ∧
-      (∃ p, s2.plans 0 = some p ∧ p.sealed = true ∧ p.members = [0, 1] ∧ p.batches = [42]) ∧
-      Path (WorkflowProgress.Step true) (WorkflowProgress.initial [.deliver, .deliver]) bFinal ∧
+      (∃ p, s2.plans 0 = some p ∧ p.sealed = true ∧ p.members = [0, 1] ∧ p.batches = [42, 43]) ∧
+      Path (WorkflowProgress.Step true) (.review [.deliver, .deliver] .sealed) bFinal ∧
       WorkflowProgress.outcomes bFinal = some [.deliver, .deliver] := by
   let initIG : Nat → Bool := fun tid => decide (tid = 0 ∨ tid = 1)
   let initAct : Nat → Bool := fun tid => decide (tid = 0 ∨ tid = 1)
   let s0 := cleanInit initIG initAct
+  let b42 : PlanBatchShape := ⟨42, [1]⟩
+  let b43 : PlanBatchShape := ⟨43, [0]⟩
+  let kp : Params := fun _ => 4
+  have hSingleRefused : step ReviewPlan.M kp (initial ReviewPlan.M kp)
+      ⟨"create", [natV 1, boolV true, boolV (planCoversAllMembers [0, 1] [b42]),
+        boolV true, boolV true, boolV true, boolV true, boolV true]⟩ = none := by decide
   let s1 := { s0 with cards := appendRun s0.cards [1] 42 }
   have hStep1 : GroupPlanStrayStep s0 s1 :=
     .prepareOffPlanRun [1] 42 (fun _ _ => rfl) (fun _ _ _ _ hp => by cases hp)
-  let kp : Params := fun _ => 4
   have hKCreate : ∃ ks',
       step ReviewPlan.M kp (initial ReviewPlan.M kp)
-        ⟨"create", [natV 1, boolV true, boolV true, boolV true, boolV true, boolV true, boolV true, boolV true]⟩ =
-      some ks' := by
-    have hSome : (step ReviewPlan.M kp (initial ReviewPlan.M kp)
-        ⟨"create", [natV 1, boolV true, boolV true, boolV true, boolV true, boolV true, boolV true, boolV true]⟩).isSome = true := by
-      decide
-    exact Option.isSome_iff_exists.mp hSome
+        ⟨"create", [natV 2, boolV true, boolV (planCoversAllMembers [0, 1] [b42, b43]),
+          boolV true, boolV true, boolV true, boolV true, boolV true]⟩ = some ks' :=
+    Option.isSome_iff_exists.mp (by decide)
   obtain ⟨ks', hKs'⟩ := hKCreate
   let s2 : GroupStrayState :=
     { cards := setCardsPlan s1.cards [0, 1] 0
-      plans := putPlan s1.plans 0 ⟨true, true, [0, 1], [42], kp, ks'⟩
+      plans := putPlan s1.plans 0 ⟨true, true, [0, 1], [42, 43], kp, ks'⟩
       nextPlan := 1 }
   have hStep2 : GroupPlanStrayStep s1 s2 := by
-    refine .createReviewPlan [0, 1] [42] true true true true kp ks' ?_ ?_ ?_ ?_ ?_ hKs'
-    · intro tid hm
-      simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
+    refine .createReviewPlan [0, 1] [42, 43] true true true true kp ks' ?_ ?_ ?_ ?_ ?_ hKs'
+    · intro tid hm; simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
       rcases hm with rfl | rfl <;> decide
-    · intro tid hm
-      simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
+    · intro tid hm; simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
       rcases hm with rfl | rfl <;> rfl
     · exact ⟨fun _ _ _ _ hp _ _ => (by cases hp), fun _ => rfl⟩
     · refine ⟨fun _ tid ⟨⟨hIG, _⟩, _, hNotIn⟩ => ?_, fun _ => rfl⟩
-      have h01 : tid = 0 ∨ tid = 1 := by
-        by_cases h1 : tid = 1
-        · exact Or.inr h1
-        · simp [s1, appendRun, h1, s0, cleanInit, initIG] at hIG; exact Or.inl hIG
-      rcases h01 with rfl | rfl <;> simp at hNotIn
+      by_cases h1 : tid = 1
+      · subst h1; simp at hNotIn
+      · simp [s1, appendRun, h1, s0, cleanInit, initIG] at hIG; subst hIG; simp at hNotIn
     · refine ⟨fun _ => ⟨?_, ?_⟩, fun _ => rfl⟩
-      · intro tid hm r hr
-        simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
-        rcases hm with rfl | rfl
-        · simp [s1, appendRun, s0, cleanInit] at hr
-        · simp [s1, appendRun, s0, cleanInit] at hr; simp [hr]
+      · intro tid hm r hr; simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
+        rcases hm with rfl | rfl <;> simp [s1, appendRun, s0, cleanInit] at hr
+        simp [hr]
       · intro tid ⟨⟨hIG, _⟩, _, hNotIn⟩
-        have h01 : tid = 0 ∨ tid = 1 := by
-          by_cases h1 : tid = 1
-          · exact Or.inr h1
-          · simp [s1, appendRun, h1, s0, cleanInit, initIG] at hIG; exact Or.inl hIG
-        rcases h01 with rfl | rfl <;> simp at hNotIn
+        by_cases h1 : tid = 1
+        · subst h1; simp at hNotIn
+        · simp [s1, appendRun, h1, s0, cleanInit, initIG] at hIG; subst hIG; simp at hNotIn
   have hInv2 : StrayInv s2 :=
     groupPlanStrayStep_preserves_inv
-      (groupPlanStrayStep_preserves_inv (cleanInit_satisfies_strayInv initIG initAct) hStep1)
-      hStep2
-  obtain ⟨bFinal, hWf, hOut⟩ :=
-    WorkflowProgress.paged_terminal_path [.deliver, .deliver] (.nil _)
-  exact ⟨s1, s2, bFinal, hStep1, rfl, hStep2, hInv2,
-    ⟨⟨true, true, [0, 1], [42], kp, ks'⟩, by simp [s2, putPlan], rfl, rfl, rfl⟩, hWf, hOut⟩
+      (groupPlanStrayStep_preserves_inv (cleanInit_satisfies_strayInv initIG initAct) hStep1) hStep2
+  let baseSha := "0000000000000000000000000000000000000000"
+  let sha1 := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let sha2 := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let reqs : List (ReviewCycle.Role × String) :=
+    [(.pmqa, "N/A: fixture"), (.security, "N/A: repository")]
+  let matNA : ReviewBatchClosure.Materials :=
+    ⟨[], "d", true, true, fun _ => "", fun _ => ⟨"c", "e", []⟩, fun _ => false, true⟩
+  let e42 : ReviewBatchClosure.Entry :=
+    ⟨⟨"42", "p0", "", baseSha, sha1, 1, b42.members, reqs, "en"⟩, matNA, "agy"⟩
+  let e43 : ReviewBatchClosure.Entry :=
+    ⟨⟨"43", "p0", "42", sha1, sha2, 1, b43.members, reqs, "en"⟩, matNA, "agy"⟩
+  let plan2 : ReviewBatchDispositions.Plan := ⟨true, 2, [false, false, false], [false, false, false]⟩
+  let stMem : Nat → ReviewObligation.St := fun id =>
+    { planned := true, bound := true, done := false, count := 2,
+      has := fun i => decide (if id = 1 then i = 0 else i = 1), req := fun _ _ => false,
+      closed := fun _ => false, cur := fun _ _ => false, cycNeed := false, cycFrom := 0,
+      dropRec := fun _ => false, dropFloor := fun _ => 0, droppedRoles := fun _ => false,
+      recKind := 0, recRoles := fun _ => false, recFloor := 0, recReleased := false }
+  let w0 : ReviewBatchClosure.SealWindow :=
+    ⟨1, 1, [0, 1], fun _ => false, stMem, [], [⟨0, true, false⟩, ⟨1, true, false⟩], true⟩
+  let snap : ReviewedDelivery.DeliverySnapshot :=
+    JointReviewProgress.snapshotFromRecord ⟨0, "ex", 1, 2, sha2⟩ []
+  let rows : List ReviewedDelivery.SourceRow := [⟨⟨0, 2, 1⟩, .inr snap⟩, ⟨⟨1, 2, 1⟩, .inr snap⟩]
+  let page : UploadPage := ⟨[(⟨0, 2, 1⟩, .deliver), (⟨1, 2, 1⟩, .deliver)], [], by decide⟩
+  let o : ReviewedDelivery.Observation := ⟨sha2, fun _ => 2, fun _ => 1⟩
+  have hInp : ReviewBatchSchedule.Inputs w0.excluded [] [.close e42, .close e43] :=
+    .close (by decide) (by decide) (by decide)
+      ⟨(fun _ h => by cases h), (fun _ h => by cases h), (fun _ h => by cases h), rfl, rfl,
+       (fun _ h => by simp [e42, ReviewBatchClosure.Batch.required, reqs] at h), rfl⟩
+      (fun _ _ => rfl)
+      (.close (by decide) (by decide) (by decide)
+        ⟨(fun _ h => by cases h), (fun _ h => by cases h), (fun _ h => by cases h), rfl, rfl,
+         (fun _ h => by simp [e43, ReviewBatchClosure.Batch.required, reqs] at h), rfl⟩
+        (fun _ _ => rfl) .nil)
+  obtain ⟨_, _, _, _, _, bFinal, hDelPath, hDelOut⟩ :=
+    ReviewedDelivery.finish w0 (fun _ => "c") .root hInp plan2 rfl (by decide) rfl (by decide)
+      (fun s hs => by simp only [ReviewBatchSchedule.order, List.reverse_nil, List.nil_append,
+        List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hs
+                      rcases hs with rfl | rfl <;> trivial)
+      (fun h => by cases h) rows [page] o (by decide) rfl
+      (fun r hr => by simp only [rows, List.mem_cons, List.not_mem_nil, or_false] at hr
+                      rcases hr with rfl | rfl <;> exact ⟨rfl, rfl⟩)
+      (fun r hr _ hc => by simp only [rows, List.mem_cons, List.not_mem_nil, or_false] at hr
+                           rcases hr with rfl | rfl <;> cases hc)
+      (fun r hr d hd => by
+        simp only [rows, List.mem_cons, List.not_mem_nil, or_false] at hr
+        rcases hr with rfl | rfl
+        · cases hd
+          exact ⟨by simp [ReviewedDelivery.recordedWindow, w0], rfl, rfl, rfl, by decide, rfl,
+            ⟨rfl, rfl, rfl, ⟨1, Nat.zero_le _, by decide, by decide⟩, (fun h => by cases h),
+             (fun _ _ h => by cases h), (fun h _ => absurd rfl h), (fun _ _ h => by cases h)⟩⟩
+        · cases hd
+          exact ⟨by simp [ReviewedDelivery.recordedWindow, w0], rfl, rfl, rfl, by decide, rfl,
+            ⟨rfl, rfl, rfl, ⟨0, Nat.zero_le _, by decide, by decide⟩, (fun h => by cases h),
+             (fun _ _ h => by cases h), (fun h _ => absurd rfl h), (fun _ _ h => by cases h)⟩⟩)
+      (by decide) rfl (by decide)
+  exact ⟨by decide, hSingleRefused, by decide, s1, s2, bFinal, hStep1, rfl, hStep2, hInv2,
+    ⟨⟨true, true, [0, 1], [42, 43], kp, ks'⟩, by simp [s2, putPlan], rfl, rfl, rfl⟩,
+    hDelPath, hDelOut⟩
 
 /-! ## Direct negative-control refusal theorems for Paths A, B, C & reactivation -/
 
