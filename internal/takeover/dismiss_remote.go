@@ -85,8 +85,14 @@ func commandRemoteDismiss(cfg *config.Config, task string, timeout float64) erro
 		return err
 	}
 	defer journal.Close()
+	// Every successful outcome removes the card's task worktrees once the
+	// executor is gone. Dismiss accepts only terminal cards.
+	dismissed := func(text, outcome string) {
+		reportDismiss(text, card.TaskID, outcome)
+		reclaimDismissed(ctx, cfg, service, card, cwd)
+	}
 	if !fresh && journal.Value.Phase == "complete" {
-		reportDismiss(t("remote.execution_dismissed", card.TaskID), card.TaskID, "dismissed")
+		dismissed(t("remote.execution_dismissed", card.TaskID), "dismissed")
 		return nil
 	}
 	program, err := lookPath(backend.Executable())
@@ -102,7 +108,7 @@ func commandRemoteDismiss(cfg *config.Config, task string, timeout float64) erro
 		if err := journal.Save(); err != nil {
 			return err
 		}
-		reportDismiss(t("remote.execution_target_gone", card.TaskID, local.Window), card.TaskID, "target_gone")
+		dismissed(t("remote.execution_target_gone", card.TaskID, local.Window), "target_gone")
 		return nil
 	}
 	if !fresh && journal.Value.Phase != "prepared" {
@@ -146,7 +152,7 @@ func commandRemoteDismiss(cfg *config.Config, task string, timeout float64) erro
 	if err := journal.Save(); err != nil {
 		return err
 	}
-	reportDismiss(t("remote.execution_dismissed", card.TaskID), card.TaskID, "dismissed")
+	dismissed(t("remote.execution_dismissed", card.TaskID), "dismissed")
 	return nil
 }
 

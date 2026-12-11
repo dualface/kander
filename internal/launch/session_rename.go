@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/terminal"
@@ -82,6 +83,12 @@ type renameProbe struct {
 	outcome  LaunchOutcome
 	blocked  []blockedRule
 	complete *regexp.Regexp
+	// echo matches the rename command, wrapped or not, at the end of the
+	// rows above an acknowledgement.
+	echo *regexp.Regexp
+	// wrapped reports a literal acknowledgement, whose matches are compared
+	// without soft wraps; a regex: acknowledgement is compared as matched.
+	wrapped bool
 }
 
 func newRenameProbe(plan LaunchPlan, outcome LaunchOutcome, name string) (renameProbe, error) {
@@ -95,9 +102,14 @@ func newRenameProbe(plan LaunchPlan, outcome LaunchOutcome, name string) (rename
 		if pattern, ok := strings.CutPrefix(match, "regex:"); ok {
 			match = strings.ReplaceAll(pattern, "{name}", regexp.QuoteMeta(name))
 		} else {
-			match = regexp.QuoteMeta(strings.ReplaceAll(match, "{name}", name))
+			match = wrapTolerantPattern(strings.ReplaceAll(match, "{name}", name))
+			p.wrapped = true
 		}
-		p.complete, err = regexp.Compile(match)
+		if p.complete, err = regexp.Compile(match); err != nil {
+			return p, err
+		}
+		command := strings.TrimSpace(strings.ReplaceAll(plan.rename.command, "{name}", name))
+		p.echo, err = regexp.Compile(`(?:` + wrapTolerantPattern(command) + `)[^\S\n]*\n\z`)
 	}
 	return p, err
 }
@@ -287,15 +299,36 @@ func (p renameProbe) acknowledgements(view, command string) []renameAcknowledgem
 			text: strings.TrimSpace(content), echoStart: line, lineStart: line,
 			row: strings.Count(view[:line], "\n"),
 		}
-		if line > 0 {
-			previous := strings.LastIndexByte(view[:line-1], '\n') + 1
-			if echo := strings.TrimSpace(view[previous : line-1]); strings.HasSuffix(echo, command) {
-				ack.echoStart = previous
-			}
+		if p.wrapped {
+			ack.text = screenText(content)
 		}
+		ack.echoStart = p.echoStart(view, line, command)
 		result = append(result, ack)
 	}
 	return result
+}
+
+// echoStart returns the start of the rows that echo the command right above
+// the acknowledgement row at line, or line when there is no echo. The rows
+// before the command on its first row may hold a prompt mark. A narrow pane
+// wraps the echo over several rows, at most one row per character of the
+// command, so only that many rows are searched.
+func (p renameProbe) echoStart(view string, line int, command string) int {
+	if line == 0 || p.echo == nil {
+		return line
+	}
+	from := line - 1
+	for rows := utf8.RuneCountInString(command) + 1; rows > 0 && from > 0; rows-- {
+		from = strings.LastIndexByte(view[:from], '\n')
+		if from < 0 {
+			from = 0
+		}
+	}
+	bounds := p.echo.FindStringIndex(view[from:line])
+	if bounds == nil {
+		return line
+	}
+	return strings.LastIndexByte(view[:from+bounds[0]], '\n') + 1
 }
 
 // A stationary acknowledgement cannot distinguish an adjacent draft from an

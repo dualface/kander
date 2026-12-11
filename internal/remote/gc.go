@@ -31,6 +31,10 @@ type GCOptions struct {
 	// Checkout is a clone of this project the command runs in, or empty. When
 	// set, its common Git directory must be the one of every worktree.
 	Checkout string
+	// ScanCheckout is a checkout of this project whose main worktree is
+	// searched for task worktrees without an intent record, or empty to skip
+	// that search.
+	ScanCheckout string
 	// Unidentified says this host has no client identity: the local
 	// categories need it to tell this host's claims and credentials, so they
 	// do not run, and local data of the project is reported as not cleanable.
@@ -80,11 +84,17 @@ type GCCategory struct {
 type GCEntry struct {
 	ID     string `json:"id"`
 	Reason string `json:"reason"`
+	// Wait says the entry waits for the executor, which `kander move done`
+	// reports differently. `kander gc` does not print it.
+	Wait WorktreeWait `json:"-"`
 }
 
 func (c *GCCategory) add(bytes int64) { c.Count, c.Bytes = c.Count+1, c.Bytes+bytes }
 func (c *GCCategory) keep(id, reason string) {
 	c.Kept = append(c.Kept, GCEntry{ID: id, Reason: reason})
+}
+func (c *GCCategory) keepWaiting(id, reason string, wait WorktreeWait) {
+	c.Kept = append(c.Kept, GCEntry{ID: id, Reason: reason, Wait: wait})
 }
 
 // Incomplete reports a kept candidate or an error, which makes the command
@@ -119,6 +129,9 @@ func (p GCProject) categories() []GCCategory {
 	return []GCCategory{p.Worktrees, p.Branches, p.ReviewRuntime, p.Journal, p.EvidenceRefs, p.TrackingRefs}
 }
 
+// TerminalState reports the card states whose local data a gc may remove.
+func TerminalState(state string) bool { return gcTerminalState(state) }
+
 // gcTerminalState reports the card states whose local data a gc may remove.
 func gcTerminalState(state string) bool {
 	return state == "done" || state == "archived" || state == "trash"
@@ -141,6 +154,10 @@ type gcRun struct {
 	// localKnown requires a complete worktree scan, or no client project directory.
 	localKnown bool
 	unsure     map[string]bool
+	// immediate removes a worktree whatever the completion time of its card.
+	immediate bool
+	// removed lists the worktrees this pass removed from disk.
+	removed []ReclaimedWorktree
 }
 
 func (r *gcRun) fail(err error) { r.report.Errors = append(r.report.Errors, err.Error()) }
@@ -267,6 +284,7 @@ func (s *Session) CollectGarbage(ctx context.Context, opts GCOptions) GCProject 
 	case exists:
 		r.collectLocal(ctx)
 	}
+	r.collectUnrecordedWorktrees(ctx)
 	r.collectEvidenceRefs(ctx)
 	report.work = r.work
 	return report

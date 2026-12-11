@@ -58,6 +58,8 @@ type gcWorktree struct {
 	main string
 	// intentPath is the intent record the worktree was read from.
 	intentPath string
+	// tip is the commit judgeWorktree read; only a branch still at it is removed.
+	tip string
 }
 
 // collectWorktrees removes the worktree and the task branch of each generation
@@ -77,27 +79,7 @@ func (r *gcRun) collectWorktrees(ctx context.Context) {
 		if !ok {
 			continue
 		}
-		entries, err := fs.ListDirectory(r.s.Home, filepath.Join(intents, task))
-		if err != nil {
-			r.fail(err)
-			r.unsure[task] = true
-			continue
-		}
-		emptyDirs := map[string]string{}
-		for _, entry := range entries {
-			generation, ok := intentGeneration(entry)
-			if !ok {
-				if strings.HasPrefix(entry.Name, "g") && strings.HasSuffix(entry.Name, ".json") {
-					r.unsure[task] = true
-				}
-				continue
-			}
-			r.collectWorktree(ctx, summary, generation, filepath.Join(intents, task, entry.Name), repos, evidence, emptyDirs)
-		}
-		for dir, main := range emptyDirs {
-			r.removeEmptyTaskDirectory(main, dir)
-		}
-		r.removeEmptyDirectory(filepath.Join(intents, task))
+		r.collectTaskWorktrees(ctx, summary, repos, evidence)
 	}
 	worktrees := filepath.Join(r.root, "worktrees")
 	tasks, _ = r.listTaskDirectories(worktrees, false)
@@ -106,6 +88,43 @@ func (r *gcRun) collectWorktrees(ctx context.Context) {
 			r.removeEmptyDirectory(filepath.Join(worktrees, task))
 		}
 	}
+	r.pruneRepositories(ctx, repos)
+}
+
+// collectTaskWorktrees judges every generation with an intent record of one
+// terminal card, then drops the emptied task directories.
+func (r *gcRun) collectTaskWorktrees(ctx context.Context, summary api.TaskSummary, repos map[string]*gcRepository, evidence map[string][]string) {
+	task := summary.TaskID
+	dir := filepath.Join(r.root, "worktree-intents", task)
+	entries, err := fs.ListDirectory(r.s.Home, dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		r.fail(err)
+		r.unsure[task] = true
+		return
+	}
+	emptyDirs := map[string]string{}
+	for _, entry := range entries {
+		generation, ok := intentGeneration(entry)
+		if !ok {
+			if strings.HasPrefix(entry.Name, "g") && strings.HasSuffix(entry.Name, ".json") {
+				r.unsure[task] = true
+			}
+			continue
+		}
+		r.collectWorktree(ctx, summary, generation, filepath.Join(dir, entry.Name), repos, evidence, emptyDirs)
+	}
+	for emptied, main := range emptyDirs {
+		r.removeEmptyTaskDirectory(main, emptied)
+	}
+	r.removeEmptyDirectory(dir)
+}
+
+// pruneRepositories ends a pass with one prune of Git's worktree registry in
+// every repository a worktree was removed from.
+func (r *gcRun) pruneRepositories(ctx context.Context, repos map[string]*gcRepository) {
 	for _, dir := range slices.Sorted(maps.Keys(repos)) {
 		if repos[dir].pruned {
 			if _, err := r.git(ctx, dir, "worktree", "prune"); err != nil {
@@ -234,17 +253,19 @@ func (r *gcRun) collectWorktree(ctx context.Context, summary api.TaskSummary, ge
 		}
 		return
 	}
-	finished, ok := cardTime(summary.CompletedAt)
-	if !ok {
-		info, err := os.Lstat(expected)
-		if err != nil {
-			r.report.Worktrees.keep(w.id, err.Error())
+	if !r.immediate {
+		finished, ok := cardTime(summary.CompletedAt)
+		if !ok {
+			info, err := os.Lstat(expected)
+			if err != nil {
+				r.report.Worktrees.keep(w.id, err.Error())
+				return
+			}
+			finished = info.ModTime()
+		}
+		if !finished.Before(r.cutoff) {
 			return
 		}
-		finished = info.ModTime()
-	}
-	if !finished.Before(r.cutoff) {
-		return
 	}
 	if r.opts.Checkout != "" {
 		inside, err := physicallyWithin(r.opts.Checkout, expected)
@@ -253,7 +274,7 @@ func (r *gcRun) collectWorktree(ctx context.Context, summary api.TaskSummary, ge
 			return
 		}
 		if inside {
-			r.report.Worktrees.keep(w.id, config.Text("gc.client_inside"))
+			r.report.Worktrees.keepWaiting(w.id, config.Text("gc.client_inside"), WorktreeWaitInside)
 			return
 		}
 	}
@@ -276,16 +297,20 @@ func (r *gcRun) collectWorktree(ctx context.Context, summary api.TaskSummary, ge
 			r.fail(err)
 		}
 	}()
-	reason, deferred, repo := r.judgeWorktree(ctx, w, repos, evidence)
+	reason, wait, deferred, repo := r.judgeWorktree(ctx, &w, repos, evidence)
 	switch {
 	case deferred:
 		r.report.Worktrees.Deferred = append(r.report.Worktrees.Deferred, GCEntry{ID: w.id, Reason: reason})
 		return
 	case reason != "":
-		r.report.Worktrees.keep(w.id, reason)
+		r.report.Worktrees.keepWaiting(w.id, reason, wait)
 		return
 	}
-	size := treeSize(expected)
+	var size int64
+	if !r.immediate {
+		// Only the gc reports freed bytes; the walk cannot be canceled.
+		size = treeSize(expected)
+	}
 	if r.opts.DryRun {
 		r.report.Worktrees.add(size)
 		r.report.Branches.add(0)
@@ -294,6 +319,7 @@ func (r *gcRun) collectWorktree(ctx context.Context, summary api.TaskSummary, ge
 	}
 	if r.removeWorktree(ctx, w, repo, repos) {
 		r.report.Worktrees.add(size)
+		r.removed = append(r.removed, ReclaimedWorktree{ID: w.id, Path: w.intent.Path})
 		absent = true
 	}
 }
@@ -301,26 +327,27 @@ func (r *gcRun) collectWorktree(ctx context.Context, summary api.TaskSummary, ge
 // judgeWorktree checks the conditions that need the held lock: the card read
 // again, the claim and credential of this host, the executors, the Git state
 // of the worktree and its branch tip. It returns the reason to keep the
-// worktree (empty when it may go), whether a dry run defers it to the fetch of
-// a real run, and the main repository it belongs to.
-func (r *gcRun) judgeWorktree(ctx context.Context, w gcWorktree, repos map[string]*gcRepository, evidence map[string][]string) (reason string, deferred bool, repo string) {
+// worktree (empty when it may go), whether it waits for the executor, whether
+// a dry run defers it to the fetch of a real run, and the main repository it
+// belongs to. It records the judged tip in w.
+func (r *gcRun) judgeWorktree(ctx context.Context, w *gcWorktree, repos map[string]*gcRepository, evidence map[string][]string) (reason string, wait WorktreeWait, deferred bool, repo string) {
 	card, err := r.s.Project.Show(ctx, w.task)
 	if err != nil {
 		r.fail(err)
-		return err.Error(), false, ""
+		return err.Error(), "", false, ""
 	}
 	if !gcTerminalState(card.State) {
-		return config.Text("gc.client_card_changed", card.State), false, ""
+		return config.Text("gc.client_card_changed", card.State), "", false, ""
 	}
-	if reason := r.localExecution(ctx, w, card); reason != "" {
-		return reason, false, ""
+	if reason, wait := r.localExecution(ctx, *w, card); reason != "" {
+		return reason, wait, false, ""
 	}
-	repo, reason = r.worktreeRepository(ctx, w)
+	repo, reason = r.worktreeRepository(ctx, *w)
 	if reason != "" {
-		return reason, false, ""
+		return reason, "", false, ""
 	}
 	if w.main != "" && filepath.Clean(repo) != w.main {
-		return config.Text("gc.client_intent_damaged", w.intentPath), false, ""
+		return config.Text("gc.client_intent_damaged", w.intentPath), "", false, ""
 	}
 	if _, found := repos[repo]; !found {
 		repos[repo] = &gcRepository{targets: map[string]gcTarget{}}
@@ -329,21 +356,22 @@ func (r *gcRun) judgeWorktree(ctx context.Context, w gcWorktree, repos map[strin
 		r.repository = repo
 	}
 	if r.lazyFetchRisk(ctx, repo, repos[repo]) {
-		return config.Text("gc.client_lazy_fetch_deferred"), true, repo
+		return config.Text("gc.client_lazy_fetch_deferred"), "", true, repo
 	}
 	status, err := r.git(ctx, w.intent.Path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all")
 	if err != nil {
-		return err.Error(), false, repo
+		return err.Error(), "", false, repo
 	}
 	if status != "" {
-		return config.Text("gc.client_dirty"), false, repo
+		return config.Text("gc.client_dirty"), "", false, repo
 	}
 	tip, err := r.git(ctx, w.intent.Path, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
-		return err.Error(), false, repo
+		return err.Error(), "", false, repo
 	}
+	w.tip = tip
 	if tip == w.intent.Base {
-		return "", false, repo
+		return "", "", false, repo
 	}
 	// Integration and delivery evidence count only from the project's own
 	// common remote: a clone whose origin points elsewhere proves nothing.
@@ -356,11 +384,11 @@ func (r *gcRun) judgeWorktree(ctx context.Context, w gcWorktree, repos map[strin
 		}
 	}
 	if err := repos[repo].origin; err != nil {
-		return r.bindingText("gc.client_origin_unverified", repo, err.Error()), false, repo
+		return r.bindingText("gc.client_origin_unverified", repo, err.Error()), "", false, repo
 	}
 	target, err := board.IntegrationTargetOf(card.Text)
 	if err != nil {
-		return err.Error(), false, repo
+		return err.Error(), "", false, repo
 	}
 	if target == "" {
 		target = r.opts.Mainline
@@ -368,56 +396,69 @@ func (r *gcRun) judgeWorktree(ctx context.Context, w gcWorktree, repos map[strin
 	resolved := r.integrationTarget(ctx, repo, target, repos[repo])
 	switch {
 	case resolved.err != nil:
-		return resolved.err.Error(), false, repo
+		return resolved.err.Error(), "", false, repo
 	case resolved.commit != "" && !resolved.present:
-		return r.bindingText("gc.client_fetch_deferred", target), true, repo
+		return r.bindingText("gc.client_fetch_deferred", target), "", true, repo
 	case resolved.commit != "":
 		contained, err := r.ancestor(ctx, repo, tip, resolved.commit)
 		if err != nil && r.opts.DryRun {
 			// Without lazy fetch a partial clone may miss an object the
 			// ancestry needs; the run fetches the target first.
-			return r.bindingText("gc.client_fetch_deferred", target), true, repo
+			return r.bindingText("gc.client_fetch_deferred", target), "", true, repo
 		}
 		if err != nil {
-			return err.Error(), false, repo
+			return err.Error(), "", false, repo
 		}
 		if contained {
-			return "", false, repo
+			return "", "", false, repo
 		}
 	}
 	if card.Delivery != nil && card.Delivery.Commit == tip {
 		refs, err := r.taskEvidence(ctx, repo, w.task, evidence)
 		if err != nil {
-			return err.Error(), false, repo
+			return err.Error(), "", false, repo
 		}
 		if slices.Contains(refs, tip) {
-			return "", false, repo
+			return "", "", false, repo
 		}
 	}
-	return r.bindingText("gc.client_unintegrated", tip, target), false, repo
+	return r.bindingText("gc.client_unintegrated", tip, target), "", false, repo
 }
 
 // localExecution is the reason to keep a worktree while this host can still
 // act for the generation: a standing claim, an unreleased credential, or a
-// retained executor the probe does not see stopped.
-func (r *gcRun) localExecution(ctx context.Context, w gcWorktree, card api.Task) string {
+// retained executor the probe does not see stopped. Only the last one waits
+// for the executor. A lost task credential whose worker already stopped its
+// terminal is not held: its window and session count as one more executor
+// for the probe, and the credential file stays as it is.
+func (r *gcRun) localExecution(ctx context.Context, w gcWorktree, card api.Task) (string, WorktreeWait) {
 	if c := card.Claim; c != nil && api.ClaimStands(c.Status) && c.ClientID == r.s.Client.ClientID() && c.Generation == w.intent.Generation {
-		return config.Text("gc.client_claim_valid")
+		return config.Text("gc.client_claim_valid"), ""
 	}
 	credential := filepath.Join(credentialDir(r.s.Home, r.s.ServerURL, r.s.Info.ID, w.task), w.intent.ExecutionID+".json")
-	held, err := fs.RegularFileExists(r.s.Home, credential)
+	data, held, err := readSharedFileIfExists(r.s.Home, credential)
 	if err != nil {
-		return err.Error()
+		return err.Error(), ""
 	}
+	var current *RetainedExecution
 	if held {
-		return config.Text("gc.client_credential", credential)
+		execution, reason := r.stoppedExecution(ctx, w, credential, data)
+		if reason != "" {
+			return reason, ""
+		}
+		current = &execution
 	}
 	executions, err := r.retainedExecutions(w)
 	if err != nil {
-		return err.Error()
+		return err.Error(), ""
+	}
+	if current != nil {
+		// The credential is the newest record of its execution.
+		executions = slices.DeleteFunc(executions, func(e RetainedExecution) bool { return e.ExecutionID == current.ExecutionID })
+		executions = append(executions, *current)
 	}
 	if len(executions) == 0 {
-		return ""
+		return "", ""
 	}
 	statuses := make([]string, len(executions))
 	if r.opts.Probe != nil {
@@ -429,10 +470,14 @@ func (r *gcRun) localExecution(ctx context.Context, w gcWorktree, card api.Task)
 			if i < len(statuses) && statuses[i] != "" {
 				status = statuses[i]
 			}
-			return config.Text("gc.client_executor", execution.Window+" "+status, w.task)
+			wait := WorktreeWaitExecutor
+			if status == "unknown" {
+				wait = WorktreeWaitUnconfirmed
+			}
+			return config.Text("gc.client_executor", execution.Window+" "+status, w.task), wait
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // retainedExecutions lists the retained executions of this generation that

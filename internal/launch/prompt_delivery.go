@@ -288,15 +288,19 @@ func compileBlockedRules(items []config.PromptBlocked) ([]blockedRule, error) {
 	return rules, nil
 }
 
+// compileDeliveryMatch compiles a screen matcher. A literal also matches
+// when a narrow pane wraps it (see wrapTolerantPattern); a regex: matcher is
+// applied as written.
 func compileDeliveryMatch(match string) (func(string) bool, error) {
-	if strings.HasPrefix(match, "regex:") {
-		re, err := regexp.Compile(strings.TrimPrefix(match, "regex:"))
-		if err != nil {
-			return nil, err
-		}
-		return re.MatchString, nil
+	pattern, ok := strings.CutPrefix(match, "regex:")
+	if !ok {
+		pattern = wrapTolerantPattern(match)
 	}
-	return func(s string) bool { return strings.Contains(s, match) }, nil
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, err
+	}
+	return re.MatchString, nil
 }
 
 func readPaneOutput(ctx context.Context, plan LaunchPlan, outcome LaunchOutcome) (string, error) {

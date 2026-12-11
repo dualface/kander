@@ -17,6 +17,7 @@ import (
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/servicectl"
+	"github.com/dualface/kander/v2/internal/statemachine/servergcreceipt"
 )
 
 // gcReceiptBatch is how many idempotency receipts one project-lock hold
@@ -146,6 +147,13 @@ func (g gcRun) run(ctx context.Context, o gcOptions) api.ServerGCReport {
 		if leave, err := target.enter(); err != nil {
 			project.Errors = append(project.Errors, err.Error())
 		} else if err := importPending(target.root); err != nil {
+			dueInit := servergcreceipt.Initial(serverGCReceiptParams)
+			dueInit.DueState = servergcreceipt.DueVerdictDue
+			_, _ = stepServerGCReceipt(dueInit, servergcreceipt.StageIntent{
+				ImportPend: true,
+				TxPending:  false,
+				DryRun:     o.dryRun,
+			})
 			leave()
 			project.Errors = append(project.Errors, err.Error())
 		} else {
@@ -164,12 +172,6 @@ func (g gcRun) run(ctx context.Context, o gcOptions) api.ServerGCReport {
 	}
 	return report
 }
-
-// gcProtective are the compaction conditions that mark a run needing
-// attention. A run that fails only these is a kept candidate; a run that also
-// fails a condition of normal operation (4, 5, 6, 8) is no candidate. A busy
-// execution lock of the run or of a settled successor is condition 7.
-var gcProtective = []board.CompactionCondition{board.CompactionRunFinal, board.CompactionPublished, board.CompactionBatchClosed, board.CompactionRunLock, board.CompactionRemoval}
 
 // importPending refuses a project whose board import recorded its publication
 // intent but did not finish it: its recovery compares the board with the
@@ -192,7 +194,9 @@ func (g gcRun) compact(ctx context.Context, target gcTarget, o gcOptions, projec
 	result, err := gcCompact(ctx, target.board, board.CompactionOptions{OlderThan: o.olderThan, Now: g.now(), DryRun: o.dryRun, KanderVersion: g.version, NoWait: true})
 	project.Compaction.Runs, project.Compaction.Files, project.Compaction.Bytes = len(result.Runs), result.Files, result.Bytes
 	for _, skipped := range result.Skipped {
-		if len(skipped.Conditions) > 0 && !slices.ContainsFunc(skipped.Conditions, func(c board.CompactionCondition) bool { return !slices.Contains(gcProtective, c) }) {
+		// Protective compaction conditions ({1, 2, 3, 7, 9}) are classified by
+		// reviewcompaction.IsProtectiveOnly through board.CompactionSkippedProtectiveOnly.
+		if board.CompactionSkippedProtectiveOnly(skipped.Conditions) {
 			project.Compaction.Kept = append(project.Compaction.Kept, api.ServerGCKept{ID: skipped.RunID, Reason: skipped.Reason})
 		}
 	}
@@ -350,17 +354,20 @@ func (g gcRun) finishReceiptIntent(ctx context.Context, target gcTarget, o gcOpt
 			}
 		}
 		shard := members[next:min(next+gcReceiptBatch, len(members))]
-		handled, left, settled, stop := g.finishIntentShard(target, o, shard, decided, project)
+		handled, left, outcomes, stop := g.finishIntentShard(target, o, shard, decided, project)
 		carry = append(carry, left...)
 		next += handled
 		// A settled member has ended only once the intent no longer holds it;
 		// a dry run counts what the run would end.
 		if !o.dryRun && handled > 0 {
 			if err := settleReceiptIntent(target.root, append(slices.Clone(carry), members[next:]...)); err != nil {
+				project.Receipts.Settled += finalizeShardOutcomes(outcomes, false, false)
 				return nil, nil, errors.Join(stop, err)
 			}
+			project.Receipts.Settled += finalizeShardOutcomes(outcomes, false, true)
+		} else {
+			project.Receipts.Settled += finalizeShardOutcomes(outcomes, o.dryRun, true)
 		}
-		project.Receipts.Settled += settled
 		if stop != nil {
 			return nil, nil, stop
 		}
@@ -370,20 +377,27 @@ func (g gcRun) finishReceiptIntent(ctx context.Context, target gcTarget, o gcOpt
 
 // finishIntentShard decides the members of one shard under one project-lock
 // hold. It returns how many members it handled from the start of shard, the
-// handled members left unresolved, how many handled members end without a
-// removal (settled), and the error that stopped it, if any. Removals count in
-// project at once; settled members count once the caller rewrote the intent.
-// An unresolved member keeps its recorded retention: one whose file cannot be
+// handled members left unresolved, their planned kernel outcomes for settled
+// counting, and the error that stopped it, if any. Removals count in project
+// at once; settled members count once the caller rewrote the intent. An
+// unresolved member keeps its recorded retention: one whose file cannot be
 // read, whose removal failed, or whose eligibility check failed for another
 // reason than a busy lock.
-func (g gcRun) finishIntentShard(target gcTarget, o gcOptions, shard []receiptIntentMember, decided map[string]bool, project *api.ServerGCProject) (handled int, left []receiptIntentMember, settled int, err error) {
+func (g gcRun) finishIntentShard(target gcTarget, o gcOptions, shard []receiptIntentMember, decided map[string]bool, project *api.ServerGCProject) (handled int, left []receiptIntentMember, outcomes []shardMemberOutcome, err error) {
 	unlock, err := target.lock()
 	if err != nil {
-		return 0, nil, 0, err
+		return 0, nil, nil, err
 	}
 	defer unlock()
 	if err := requireNoPendingReceiptStage(target.board); err != nil {
-		return 0, nil, 0, err
+		if !board.LockBusy(err) {
+			_, _ = stepServerGCReceipt(servergcreceipt.State{File: servergcreceipt.ReceiptFileStateOriginal, InIntent: true}, servergcreceipt.ResumeShardMember{
+				ImportPend: false,
+				TxPending:  true,
+				DryRun:     o.dryRun,
+			})
+		}
+		return 0, nil, nil, err
 	}
 	facts := &bindingFacts{board: target.board}
 	now := g.now()
@@ -391,49 +405,140 @@ func (g gcRun) finishIntentShard(target gcTarget, o gcOptions, shard []receiptIn
 		project.Receipts.Kept = append(project.Receipts.Kept, api.ServerGCKept{ID: strings.TrimSuffix(member.Name, ".json"), Reason: reason})
 		left = append(left, member)
 	}
+	base := servergcreceipt.State{File: servergcreceipt.ReceiptFileStateOriginal, InIntent: true}
 	for i, member := range shard {
 		olderThan, err := time.ParseDuration(member.OlderThan)
 		if !receiptFileName(member.Name) || err != nil || olderThan < command.MinRetention {
+			ev := servergcreceipt.DropInvalidIntentMember{ImportPend: false, TxPending: false, DryRun: o.dryRun, RewriteOk: true}
+			if after, ok := stepServerGCReceipt(base, ev); ok {
+				outcomes = append(outcomes, shardMemberOutcome{state: base, dropped: &ev})
+				if after.Decided {
+					decided[member.Name] = true
+				}
+			}
 			continue
 		}
 		path := receiptNamePath(target.root, member.Name)
 		data, found, err := fs.ReadRegularFileIfExists(target.root, path)
 		if err != nil {
-			decided[member.Name] = true
-			keep(member, err.Error())
+			st, _ := stepServerGCReceipt(base, servergcreceipt.ExternalUnreadable{})
+			ev := servergcreceipt.ResumeShardMember{ImportPend: false, TxPending: false, DryRun: o.dryRun, RewriteOk: true}
+			after, _ := stepServerGCReceipt(st, ev)
+			outcomes = append(outcomes, shardMemberOutcome{state: st, resume: &ev})
+			if after.Decided {
+				decided[member.Name] = true
+			}
+			if servergcreceipt.IntentPreserved(after, serverGCReceiptParams) {
+				keep(member, err.Error())
+			}
 			continue
 		}
 		if !found {
-			decided[member.Name] = true
-			settled++
+			st := base
+			st.File = servergcreceipt.ReceiptFileStateAbsent
+			ev := servergcreceipt.ResumeShardMember{ImportPend: false, TxPending: false, DryRun: o.dryRun, RewriteOk: true}
+			after, _ := stepServerGCReceipt(st, ev)
+			outcomes = append(outcomes, shardMemberOutcome{state: st, resume: &ev})
+			if after.Decided {
+				decided[member.Name] = true
+			}
 			continue
 		}
 		var r receipt
 		if contentHash(data) != member.SHA256 || json.Unmarshal(data, &r) != nil {
 			// Replaced or damaged since the set was recorded: the member
 			// ends, and the scan decides on the file anew.
-			settled++
+			st, _ := stepServerGCReceipt(base, servergcreceipt.ExternalReplace{})
+			ev := servergcreceipt.ResumeShardMember{ImportPend: false, TxPending: false, DryRun: o.dryRun, RewriteOk: true}
+			after, _ := stepServerGCReceipt(st, ev)
+			outcomes = append(outcomes, shardMemberOutcome{state: st, resume: &ev})
+			if after.Decided && !servergcreceipt.HandsOffToScan(after, serverGCReceiptParams) {
+				decided[member.Name] = true
+			}
 			continue
 		}
-		due, err := receiptDue(r, now, olderThan, facts)
+		checkedSt, due, err := evaluateReceiptDue(base, r, now, olderThan, facts)
 		switch {
 		case board.LockBusy(err):
-			// This member and the rest of the shard stay recorded as they are.
-			return i, left, settled, err
-		case err != nil:
-			decided[member.Name] = true
+			// This member and the rest of the shard stay recorded as they are
+			// when ResumeShardMember reports StoppedBusy.
+			busySt, ok := stepServerGCReceipt(checkedSt, servergcreceipt.ResumeShardMember{
+				ImportPend: false,
+				TxPending:  false,
+				DryRun:     o.dryRun,
+				LockBusy:   true,
+			})
+			if ok && busySt.StoppedBusy {
+				return i, left, outcomes, err
+			}
 			keep(member, err.Error())
 			continue
+		case err != nil:
+			st, _ := stepServerGCReceipt(base, servergcreceipt.ExternalUnreadable{})
+			ev := servergcreceipt.ResumeShardMember{ImportPend: false, TxPending: false, DryRun: o.dryRun, RewriteOk: true}
+			after, _ := stepServerGCReceipt(st, ev)
+			outcomes = append(outcomes, shardMemberOutcome{state: st, resume: &ev})
+			if after.Decided {
+				decided[member.Name] = true
+			}
+			if servergcreceipt.IntentPreserved(after, serverGCReceiptParams) {
+				keep(member, err.Error())
+			}
+			continue
 		case !due:
-			settled++
+			ev := servergcreceipt.ResumeShardMember{ImportPend: false, TxPending: false, DryRun: o.dryRun, RewriteOk: true}
+			after, _ := stepServerGCReceipt(checkedSt, ev)
+			outcomes = append(outcomes, shardMemberOutcome{state: checkedSt, resume: &ev})
+			if after.Decided && !servergcreceipt.HandsOffToScan(after, serverGCReceiptParams) {
+				decided[member.Name] = true
+			}
 			continue
 		}
-		decided[member.Name] = true
-		if !g.removeReceipt(target, o, member.Name, path, data, project) {
+		if !servergcreceipt.CanDeleteReceipt(checkedSt, serverGCReceiptParams) {
+			decided[member.Name] = true
+			keep(member, "receipt deletion refused by state machine")
+			continue
+		}
+		if o.dryRun {
+			ev := servergcreceipt.ResumeShardMember{ImportPend: false, TxPending: false, DryRun: true, RemoveOk: true, RewriteOk: true}
+			after, ok := stepServerGCReceipt(checkedSt, ev)
+			if !ok {
+				decided[member.Name] = true
+				keep(member, "receipt deletion refused by state machine")
+				continue
+			}
+			project.Receipts.Files++
+			project.Receipts.Bytes += int64(len(data))
+			outcomes = append(outcomes, shardMemberOutcome{state: checkedSt, resume: &ev})
+			if after.Decided {
+				decided[member.Name] = true
+			}
+			continue
+		}
+		preview, allowed := stepServerGCReceipt(checkedSt, servergcreceipt.ResumeShardMember{
+			ImportPend: false,
+			TxPending:  false,
+			DryRun:     false,
+			RemoveOk:   true,
+			RewriteOk:  true,
+		})
+		if !allowed || preview.File != servergcreceipt.ReceiptFileStateAbsent {
+			decided[member.Name] = true
+			keep(member, "receipt deletion refused by state machine")
+			continue
+		}
+		removedOk := g.removeReceipt(target, member.Name, path, data, project)
+		ev := servergcreceipt.ResumeShardMember{ImportPend: false, TxPending: false, DryRun: false, RemoveOk: removedOk, RewriteOk: true}
+		after, _ := stepServerGCReceipt(checkedSt, ev)
+		outcomes = append(outcomes, shardMemberOutcome{state: checkedSt, resume: &ev})
+		if after.Decided {
+			decided[member.Name] = true
+		}
+		if servergcreceipt.IntentPreserved(after, serverGCReceiptParams) {
 			left = append(left, member)
 		}
 	}
-	return len(shard), left, settled, nil
+	return len(shard), left, outcomes, nil
 }
 
 // receiptBatch removes the due receipts among names. carry are the members an
@@ -448,6 +553,15 @@ func (g gcRun) receiptBatch(target gcTarget, o gcOptions, names []string, carry 
 	}
 	defer unlock()
 	if err := requireNoPendingReceiptStage(target.board); err != nil {
+		if !board.LockBusy(err) {
+			dueInit := servergcreceipt.Initial(serverGCReceiptParams)
+			dueInit.DueState = servergcreceipt.DueVerdictDue
+			_, _ = stepServerGCReceipt(dueInit, servergcreceipt.StageIntent{
+				ImportPend: false,
+				TxPending:  true,
+				DryRun:     o.dryRun,
+			})
+		}
 		return carry, err
 	}
 	facts := &bindingFacts{board: target.board}
@@ -456,6 +570,7 @@ func (g gcRun) receiptBatch(target gcTarget, o gcOptions, names []string, carry 
 		member receiptIntentMember
 		path   string
 		data   []byte
+		state  servergcreceipt.State
 	}
 	var batch []due
 	var kept []api.ServerGCKept
@@ -477,7 +592,7 @@ func (g gcRun) receiptBatch(target gcTarget, o gcOptions, names []string, carry 
 			keep(name, "damaged receipt: "+err.Error())
 			continue
 		}
-		ok, err := receiptDue(r, now, o.olderThan, facts)
+		st, ok, err := evaluateReceiptDue(servergcreceipt.Initial(serverGCReceiptParams), r, now, o.olderThan, facts)
 		if board.LockBusy(err) {
 			return carry, err
 		}
@@ -487,32 +602,72 @@ func (g gcRun) receiptBatch(target gcTarget, o gcOptions, names []string, carry 
 		}
 		if ok {
 			member := receiptIntentMember{Name: name, SHA256: contentHash(data), Bytes: int64(len(data)), OlderThan: o.olderThan.String()}
-			batch = append(batch, due{member, path, data})
+			batch = append(batch, due{member, path, data, st})
 		}
 	}
 	project.Receipts.Kept = append(project.Receipts.Kept, kept...)
 	if len(batch) == 0 {
 		return carry, nil
 	}
-	if !o.dryRun {
-		intent := receiptIntent{Schema: 1, Receipts: slices.Clone(carry)}
-		for _, d := range batch {
-			intent.Receipts = append(intent.Receipts, d.member)
+	stagedState, staged := stepServerGCReceipt(batch[0].state, servergcreceipt.StageIntent{
+		ImportPend: false,
+		TxPending:  false,
+		DryRun:     o.dryRun,
+	})
+	if !staged {
+		if o.dryRun {
+			for _, d := range batch {
+				project.Receipts.Files++
+				project.Receipts.Bytes += int64(len(d.data))
+			}
+			return carry, nil
 		}
-		if err := writeReceiptIntent(target.root, intent); err != nil {
-			return carry, err
-		}
+		return carry, errors.New("receipt gc intent staging refused")
+	}
+	intent := receiptIntent{Schema: 1, Receipts: slices.Clone(carry)}
+	for _, d := range batch {
+		intent.Receipts = append(intent.Receipts, d.member)
+	}
+	if err := writeReceiptIntent(target.root, intent); err != nil {
+		return carry, err
 	}
 	left := slices.Clone(carry)
-	for _, d := range batch {
-		if !g.removeReceipt(target, o, d.member.Name, d.path, d.data, project) {
+	states := make([]servergcreceipt.State, len(batch))
+	for i, d := range batch {
+		if !servergcreceipt.CanDeleteReceipt(stagedState, serverGCReceiptParams) {
+			project.Receipts.Kept = append(project.Receipts.Kept, api.ServerGCKept{
+				ID:     strings.TrimSuffix(d.member.Name, ".json"),
+				Reason: "receipt deletion refused by state machine",
+			})
+			states[i] = stagedState
+			left = append(left, d.member)
+			continue
+		}
+		if _, allowed := stepServerGCReceipt(stagedState, servergcreceipt.RemoveInBatch{Ok: true}); !allowed {
+			project.Receipts.Kept = append(project.Receipts.Kept, api.ServerGCKept{
+				ID:     strings.TrimSuffix(d.member.Name, ".json"),
+				Reason: "receipt deletion refused by state machine",
+			})
+			states[i] = stagedState
+			left = append(left, d.member)
+			continue
+		}
+		removedOk := g.removeReceipt(target, d.member.Name, d.path, d.data, project)
+		st, _ := stepServerGCReceipt(stagedState, servergcreceipt.RemoveInBatch{Ok: removedOk})
+		states[i] = st
+		if st.File == servergcreceipt.ReceiptFileStateOriginal {
 			left = append(left, d.member)
 		}
 	}
-	if o.dryRun {
-		return carry, nil
+	settleErr := settleReceiptIntent(target.root, left)
+	settledLeft := slices.Clone(carry)
+	for i, st := range states {
+		after, ok := stepServerGCReceipt(st, servergcreceipt.SettleBatch{RewriteOk: settleErr == nil})
+		if !ok || servergcreceipt.IntentPreserved(after, serverGCReceiptParams) {
+			settledLeft = append(settledLeft, batch[i].member)
+		}
 	}
-	return left, settleReceiptIntent(target.root, left)
+	return settledLeft, settleErr
 }
 
 // settleReceiptIntent records the members still unresolved, or removes the
@@ -525,18 +680,16 @@ func settleReceiptIntent(root string, left []receiptIntentMember) error {
 	return err
 }
 
-// removeReceipt removes one due receipt, or in a dry run only counts it. It
-// reports whether the receipt is gone (or would be).
-func (g gcRun) removeReceipt(target gcTarget, o gcOptions, name, path string, data []byte, project *api.ServerGCProject) bool {
-	if !o.dryRun {
-		if err := receiptRemoveStep(name); err != nil {
-			project.Receipts.Kept = append(project.Receipts.Kept, api.ServerGCKept{ID: strings.TrimSuffix(name, ".json"), Reason: err.Error()})
-			return false
-		}
-		if _, err := fs.RemoveRegularFileIfExists(target.root, path); err != nil {
-			project.Receipts.Kept = append(project.Receipts.Kept, api.ServerGCKept{ID: strings.TrimSuffix(name, ".json"), Reason: err.Error()})
-			return false
-		}
+// removeReceipt removes one authorized due receipt file and counts it on
+// success. Callers must check kernel deletion authorization before calling it.
+func (g gcRun) removeReceipt(target gcTarget, name, path string, data []byte, project *api.ServerGCProject) bool {
+	if err := receiptRemoveStep(name); err != nil {
+		project.Receipts.Kept = append(project.Receipts.Kept, api.ServerGCKept{ID: strings.TrimSuffix(name, ".json"), Reason: err.Error()})
+		return false
+	}
+	if _, err := fs.RemoveRegularFileIfExists(target.root, path); err != nil {
+		project.Receipts.Kept = append(project.Receipts.Kept, api.ServerGCKept{ID: strings.TrimSuffix(name, ".json"), Reason: err.Error()})
+		return false
 	}
 	project.Receipts.Files++
 	project.Receipts.Bytes += int64(len(data))
@@ -623,49 +776,14 @@ var refusedOnceTerminal = map[string]bool{"claim": true, "takeover": true, "recl
 // after gcLivenessAge. Any other done receipt goes after the retention period
 // once a late retry of it can no longer write: a claim, takeover, reclaim, or
 // confirmation when its card is terminal; any other card operation when its
-// card is archived; a group release under groupReleaseDue. Receipts that
-// cannot be bound stay. A busy board lock fails with board.lock_busy.
+// card is archived; a successful group release once every member card of the
+// group is archived or in trash. Receipts that cannot be bound stay. A busy
+// board lock fails with board.lock_busy.
 func receiptDue(r receipt, now time.Time, olderThan time.Duration, facts *bindingFacts) (bool, error) {
-	if r.Status != receiptDone || r.CreatedAt.IsZero() {
-		return false, nil
-	}
-	age := now.Sub(r.CreatedAt)
-	if livenessReceipt(r.Operation) {
-		return age >= gcLivenessAge, nil
-	}
-	if age < olderThan {
-		return false, nil
-	}
-	if group, ok := strings.CutPrefix(r.Operation, groupReleasePrefix); ok {
-		return groupReleaseDue(r, group, facts)
-	}
-	binding := bindingOf(r.Operation)
-	if binding.kind != "task" {
-		return false, nil
-	}
-	prefix, _, _ := strings.Cut(r.Operation, ":")
-	if refusedOnceTerminal[prefix] {
-		return facts.inStates([]string{binding.id}, "done", "archived", "trash")
-	}
-	return facts.inStates([]string{binding.id}, "archived")
+	return receiptDueWithKernel(r, now, olderThan, facts)
 }
 
 const groupReleasePrefix = "group-release:"
-
-// groupReleaseDue reports whether the receipt of a successful group release
-// may go: the release already set that lease generation to released, so a late
-// retry with the old credential can neither release it again nor touch a later
-// generation; once every member card of the group is archived or in trash,
-// the group ended the way archive pruning settles it (board.PruneArchived), and
-// nothing waits for the replay. A failed release (any HTTP status but 200), a
-// group with no card on the board, or a scan problem that may hide a member
-// keeps the receipt.
-func groupReleaseDue(r receipt, group string, facts *bindingFacts) (bool, error) {
-	if group == "" || r.HTTP != http.StatusOK {
-		return false, nil
-	}
-	return facts.groupEnded(group)
-}
 
 // bindingFacts reads the board state one receipt batch decides on, once. The
 // scan never waits for a lock: a busy one fails every decision of the batch
@@ -711,26 +829,6 @@ func (f *bindingFacts) groupEnded(group string) (bool, error) {
 	}
 	for _, id := range members {
 		if entry, ok := b.Entries[id]; !ok || entry.State != "archived" && entry.State != "trash" {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
-// inStates reports whether every card exists and is in one of states. An
-// unknown or malformed task ID binds nothing reliable.
-func (f *bindingFacts) inStates(ids []string, states ...string) (bool, error) {
-	b, err := f.scan()
-	if err != nil {
-		return false, err
-	}
-	for _, value := range ids {
-		id, err := board.NormalizeTaskID(value)
-		if err != nil {
-			return false, nil
-		}
-		entry, ok := b.Entries[id]
-		if !ok || !slices.Contains(states, entry.State) {
 			return false, nil
 		}
 	}

@@ -24,3 +24,14 @@ func (c Credential) StopTarget() string {
 func (c Credential) StopUnfinished() bool {
 	return evalStopUnfinishedCheck(c)
 }
+
+// StoppedSafely reports a lost task credential whose worker already stopped its
+// current terminal target. It is the credential half of the gc judgment that
+// such a credential no longer means this host can act for the execution:
+// group and integration credentials, a credential that is not lost, one whose
+// current target has no successful stop result, and one whose target is a
+// process (only a terminal session can be observed afterwards) are excluded.
+func (c Credential) StoppedSafely() bool {
+	return c.Lost && c.ResourceKind == "" && c.AgentPID == 0 && c.Window != "" && c.Session != "" &&
+		c.StopResult == "stopped: "+c.StopTarget() && !c.StopUnfinished()
+}

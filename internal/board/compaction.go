@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/reviewcompaction"
 )
 
 // CompactionCondition numbers the settlement conditions a review run must meet
@@ -103,12 +104,14 @@ type compactionTarget struct {
 type compactionCandidate struct {
 	run     ReviewRun
 	targets []compactionTarget
+	kernel  reviewcompaction.State
 }
 
 // compactionPlan is computed from one board snapshot under the exclusive
 // board lock. candidates meet conditions 1-6 and 8 and still hold files.
 type compactionPlan struct {
 	candidates map[string]*compactionCandidate
+	states     map[string]reviewcompaction.State
 	successors map[string][]string
 	skipped    map[string]*SkippedRun
 	warnings   []string
@@ -136,7 +139,7 @@ func (p *compactionPlan) skip(id string, c CompactionCondition, reason string) {
 // by the next one.
 func CompactReviewRuns(ctx context.Context, root string, options CompactionOptions) (report CompactionReport, err error) {
 	defer func() { report.Err = err }()
-	if options.OlderThan <= 0 {
+	if !compactionPreflightAllowed(options.OlderThan > 0, false) {
 		return report, reviewError("compaction retention must be positive")
 	}
 	if options.Now.IsZero() {
@@ -186,13 +189,20 @@ func compactionRound(ctx context.Context, root string, options CompactionOptions
 		return 0, err
 	}
 	defer func() { err = errors.Join(err, locks.close()) }()
+	var pendingErr error
 	if options.NoWait {
-		err = RequireNoPendingOperationsNoWait(root)
+		pendingErr = RequireNoPendingOperationsNoWait(root)
 	} else {
-		err = requireNoPendingOperations(root, nil)
+		pendingErr = requireNoPendingOperations(root, nil)
 	}
-	if err != nil {
-		return 0, err
+	if LockBusy(pendingErr) {
+		return 0, pendingErr
+	}
+	if !compactionPreflightAllowed(options.OlderThan > 0, pendingErr != nil) {
+		if pendingErr != nil {
+			return 0, pendingErr
+		}
+		return 0, reviewError("compaction preflight refused")
 	}
 	plan, err := planCompaction(root, options.Now, options.OlderThan)
 	if err != nil {
@@ -219,19 +229,33 @@ func compactionRound(ctx context.Context, root string, options CompactionOptions
 	defer func() { err = errors.Join(err, held.close()) }()
 	var runs []*compactionCandidate
 	for _, id := range batch {
-		if blocker, busy := held.chain(id, plan.successors); busy != nil {
-			if blocker == id {
-				plan.skip(id, CompactionRunLock, "run execution lock is held: "+busy.Error())
+		c := plan.candidates[id]
+		blocker, busy := held.chain(id, plan.successors)
+		next, ok := stepReviewCompaction(c.kernel, reviewcompaction.CheckLockAndTargets{
+			LockFree:     busy == nil,
+			TargetsValid: true,
+		})
+		if ok {
+			c.kernel = next
+		}
+		if !ok || !reviewcompaction.AllNineHold(c.kernel, reviewCompactionParams) {
+			if busy != nil {
+				if blocker == id {
+					plan.skip(id, CompactionRunLock, "run execution lock is held: "+busy.Error())
+				} else {
+					plan.skip(id, CompactionRunLock, "successor run "+blocker+" execution lock is held")
+				}
 			} else {
-				plan.skip(id, CompactionRunLock, "successor run "+blocker+" execution lock is held")
+				plan.skip(id, CompactionRunLock, "compaction lock or target check refused")
 			}
 			state.skipped[id] = *plan.skipped[id]
 			continue
 		}
-		runs = append(runs, plan.candidates[id])
+		runs = append(runs, c)
 	}
 	if options.DryRun {
 		for _, c := range runs {
+			_, _ = stepReviewCompaction(c.kernel, reviewcompaction.WriteReceipt{TxPending: false, DryRun: true})
 			var r CompactedRun
 			r.RunID = c.run.RunID
 			for _, target := range c.targets {
@@ -272,9 +296,14 @@ func executeCompaction(ctx context.Context, root string, options CompactionOptio
 		return err
 	}
 	for _, c := range runs {
+		next, ok := stepReviewCompaction(c.kernel, reviewcompaction.WriteReceipt{TxPending: false, DryRun: options.DryRun})
+		if !ok {
+			return reviewError(c.run.RunID + ": compaction receipt write refused")
+		}
 		if err := writeCompactionReceipt(root, c, options); err != nil {
 			return err
 		}
+		c.kernel = next
 	}
 	if err := interrupt("receipts"); err != nil {
 		return err
@@ -323,14 +352,30 @@ func executeCompaction(ctx context.Context, root string, options CompactionOptio
 		}
 	}
 	for _, c := range runs {
+		if _, allowed := stepReviewCompaction(c.kernel, reviewcompaction.RemoveCopies{Ok: true}); !allowed {
+			continue
+		}
+		before := len(failed[c.run.RunID])
 		remove(c, true)
+		next, ok := stepReviewCompaction(c.kernel, reviewcompaction.RemoveCopies{Ok: len(failed[c.run.RunID]) == before})
+		if ok {
+			c.kernel = next
+		}
 	}
 	if err := interrupt("copies"); err != nil {
 		finish()
 		return err
 	}
 	for _, c := range runs {
+		if _, allowed := stepReviewCompaction(c.kernel, reviewcompaction.RemoveControl{Ok: true}); !allowed {
+			continue
+		}
+		before := len(failed[c.run.RunID])
 		remove(c, false)
+		next, ok := stepReviewCompaction(c.kernel, reviewcompaction.RemoveControl{Ok: len(failed[c.run.RunID]) == before})
+		if ok {
+			c.kernel = next
+		}
 	}
 	finish()
 	if err := errors.Join(failures...); err != nil {
@@ -467,7 +512,7 @@ func planCompaction(root string, now time.Time, olderThan time.Duration) (*compa
 	if err != nil {
 		return nil, err
 	}
-	plan := &compactionPlan{candidates: map[string]*compactionCandidate{}, successors: map[string][]string{}, skipped: map[string]*SkippedRun{}}
+	plan := &compactionPlan{candidates: map[string]*compactionCandidate{}, states: map[string]reviewcompaction.State{}, successors: map[string][]string{}, skipped: map[string]*SkippedRun{}}
 	warn := func(name string, e error) { plan.warnings = append(plan.warnings, name+": "+e.Error()) }
 	b.documents, b.documentErrors = map[string]string{}, map[string]error{}
 	for _, id := range sortedKeys(b.Entries) {
@@ -525,62 +570,85 @@ func planCompaction(root string, now time.Time, olderThan time.Duration) (*compa
 		}
 		runs[name] = v
 	}
-	settled := map[string]bool{}
 	for _, id := range sortedKeys(runs) {
 		run := runs[id]
 		if run.PreviousRunID != "" {
 			plan.successors[run.PreviousRunID] = append(plan.successors[run.PreviousRunID], id)
 		}
-		settled[id] = compactionConditions(root, run, now, olderThan, plan, final, memberGroup, groupSettled, warn)
+		compactionConditions(root, run, now, olderThan, plan, final, memberGroup, groupSettled, warn)
 	}
 	// A run that an unsettled run names as its predecessor stays until the
-	// successor settles too, as planPrune keeps predecessor chains.
+	// successor settles too, as planPrune keeps predecessor chains. Both the
+	// fixpoint propagation and candidate admission read plan.states directly so
+	// ReviewCompaction.MarkSuccessorUnsettled is the single source of truth.
 	for changed := true; changed; {
 		changed = false
 		for _, id := range sortedKeys(runs) {
 			previous := runs[id].PreviousRunID
-			if !settled[id] && settled[previous] {
-				settled[previous], changed = false, true
-				plan.skip(previous, CompactionSuccessor, "successor run "+id+" is not settled")
+			if previous == "" {
+				continue
+			}
+			prevState, hasPrev := plan.states[previous]
+			if !hasPrev {
+				continue
+			}
+			if !compactionBaseAndSuccessorOK(plan.states[id]) && compactionBaseAndSuccessorOK(prevState) {
+				next, ok := stepReviewCompaction(prevState, reviewcompaction.MarkSuccessorUnsettled{})
+				if ok && next != prevState {
+					plan.states[previous] = next
+					changed = true
+					plan.skip(previous, CompactionSuccessor, "successor run "+id+" is not settled")
+				}
 			}
 		}
 	}
-	for _, id := range sortedKeys(settled) {
-		if !settled[id] {
+	for _, id := range sortedKeys(runs) {
+		if !compactionBaseAndSuccessorOK(plan.states[id]) {
 			continue
 		}
 		run := runs[id]
-		if _, _, e := runCompaction(root, id, run.TaskIDs); e != nil {
+		_, receiptPresent, e := runCompaction(root, id, run.TaskIDs)
+		if e != nil {
+			if next, ok := stepReviewCompaction(plan.states[id], reviewcompaction.CheckLockAndTargets{LockFree: true, TargetsValid: false}); ok {
+				plan.states[id] = next
+			}
 			plan.skip(id, CompactionRemoval, e.Error())
 			continue
 		}
 		targets, e := compactionTargets(root, run, b.Entries, warn)
 		if e != nil {
+			if next, ok := stepReviewCompaction(plan.states[id], reviewcompaction.CheckLockAndTargets{LockFree: true, TargetsValid: false}); ok {
+				plan.states[id] = next
+			}
 			plan.skip(id, CompactionRemoval, e.Error())
 			continue
 		}
-		if len(targets) > 0 {
-			plan.candidates[id] = &compactionCandidate{run: run, targets: targets}
+		st := projectCompactionDiskProgress(plan.states[id], receiptPresent, targets)
+		plan.states[id] = st
+		if !reviewcompaction.IsCompactedDone(st, reviewCompactionParams) && len(targets) > 0 {
+			plan.candidates[id] = &compactionCandidate{run: run, targets: targets, kernel: st}
 		}
 	}
 	return plan, nil
 }
 
-// compactionConditions records every failed condition among 1-6 and reports
-// whether all of them hold.
-func compactionConditions(root string, run ReviewRun, now time.Time, olderThan time.Duration, plan *compactionPlan, final func(string) bool, memberGroup func(string) (string, bool), groupSettled func(string) bool, warn func(string, error)) bool {
+// compactionConditions records every failed condition among 1-6 and stores the
+// evaluated kernel state in plan.states[run.RunID].
+func compactionConditions(root string, run ReviewRun, now time.Time, olderThan time.Duration, plan *compactionPlan, final func(string) bool, memberGroup func(string) (string, bool), groupSettled func(string) bool, warn func(string, error)) {
 	id := run.RunID
-	ok := true
+	runFinal, published, batchClosed := true, true, true
+	membersFinal, groupOK, retention := true, true, true
 	fail := func(c CompactionCondition, reason string) {
-		ok = false
 		plan.skip(id, c, reason)
 	}
 	abandoned := run.Abandonment != nil
 	if run.Phase != "finalized" && !abandoned {
+		runFinal = false
 		fail(CompactionRunFinal, "run is neither finalized nor abandoned")
 	}
 	for _, task := range run.TaskIDs {
 		if !run.Published[task] && !slices.Contains(run.SkippedMembers, task) {
+			published = false
 			fail(CompactionPublished, "member "+task+" has no published copy")
 			break
 		}
@@ -591,14 +659,17 @@ func compactionConditions(root string, run ReviewRun, now time.Time, olderThan t
 			warn("closures/"+run.BatchID, e)
 		}
 		if !ValidReviewID(run.BatchID) || e != nil || !closed {
+			batchClosed = false
 			fail(CompactionBatchClosed, "batch "+run.BatchID+" is not closed")
 		}
 	}
 	if len(run.TaskIDs) == 0 {
+		membersFinal = false
 		fail(CompactionMembersFinal, "run has no members")
 	}
 	for _, task := range run.TaskIDs {
 		if !final(task) {
+			membersFinal = false
 			fail(CompactionMembersFinal, "member "+task+" is not in done, archived, or trash")
 			break
 		}
@@ -606,10 +677,12 @@ func compactionConditions(root string, run ReviewRun, now time.Time, olderThan t
 	for _, task := range run.TaskIDs {
 		g, known := memberGroup(task)
 		if !known {
+			groupOK = false
 			fail(CompactionGroupSettled, "task group of member "+task+" cannot be read")
 			break
 		}
 		if g != "" && !groupSettled(g) {
+			groupOK = false
 			fail(CompactionGroupSettled, "task group "+g+" is not settled")
 			break
 		}
@@ -621,11 +694,21 @@ func compactionConditions(root string, run ReviewRun, now time.Time, olderThan t
 	at, e := time.Parse(time.RFC3339Nano, finished)
 	switch {
 	case finished == "" || e != nil:
+		retention = false
 		fail(CompactionRetention, "run has no valid finish time")
 	case !at.Before(now.Add(-olderThan)):
+		retention = false
 		fail(CompactionRetention, "run finished at "+finished+", inside the retention period")
 	}
-	return ok
+	st, _ := stepReviewCompaction(reviewcompaction.Initial(reviewCompactionParams), reviewcompaction.EvalBase{
+		RunFinal:     runFinal,
+		Published:    published,
+		BatchClosed:  batchClosed,
+		MembersFinal: membersFinal,
+		GroupSettled: groupOK,
+		Retention:    retention,
+	})
+	plan.states[id] = st
 }
 
 // compactionGroupSettled has the semantics of GroupEvidenceSettled without
