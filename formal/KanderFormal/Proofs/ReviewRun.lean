@@ -38,6 +38,19 @@ theorem update_refused_finalized (p : Params) (x : Rn) (hf : x.phase = 6) (tp tl
     step M p (enc x) ⟨"update", [enumV tp, enumV tl, enumV te, boolV ez, boolV si]⟩ = none := by
   rw [step_update]; simp [hf]
 
+/-- `UpdateReviewRun` refuses targeting `finalized` (6) without running `finalize`
+and writing originals. -/
+theorem update_refused_finalized_target (p : Params) (x : Rn) (tl te : Nat) (ez si : Bool) :
+    step M p (enc x) ⟨"update", [enumV 6, enumV tl, enumV te, boolV ez, boolV si]⟩ = none := by
+  rw [step_update]; simp
+
+/-- `UpdateReviewRun` refuses `none` (0), `finalized` (6), and `other` (7) as target phases. -/
+theorem update_refused_invalid_phase {p : Params} {x : Rn} {tp tl te : Nat} {ez si : Bool}
+    (h : tp = 0 ∨ tp = 6 ∨ tp = 7) :
+    step M p (enc x) ⟨"update", [enumV tp, enumV tl, enumV te, boolV ez, boolV si]⟩ = none := by
+  rw [step_update]
+  rcases h with rfl | rfl | rfl <;> simp
+
 theorem finalize_refused_finalized (p : Params) (x : Rn) (hf : x.phase = 6) (l e : Nat)
     (ez ro rs inv cm si : Bool) :
     step M p (enc x) ⟨"finalize", [enumV l, enumV e, boolV ez, boolV ro, boolV rs, boolV inv, boolV cm, boolV si]⟩ =
@@ -286,14 +299,14 @@ theorem input_conflict_refused (p : Params) (z : Rn) (g ex m ig ig' v : Bool) :
 
 /-- The safety properties of a run instance: the initial state before the run
 exists; a skipped member is published; a published member belongs to a finalized
-run; the originals exist only for a finalized run, an `ok` run with
-originals has launch status `started` and exit code 0, and an abandoned member
-is skipped (so published, and its run finalized). -/
+run; a run is finalized if and only if its originals exist (`phase = 6 ↔ originals = true`),
+an `ok` run with originals has launch status `started` and exit code 0, and an
+abandoned member is skipped (so published, and its run finalized). -/
 structure Props (z : Rn) : Prop where
   fresh : z.phase = 0 → z = ⟨0, 0, 0, false, false, false, false, false, false, false, false⟩
   skippedPub : z.skipped = true → z.published = true
   pubFinal : z.published = true → z.phase = 6
-  origFinal : z.originals = true → z.phase = 6
+  finalIffOrig : z.phase = 6 ↔ z.originals = true
   okFacts : z.originals = true → z.exec = 1 → z.launch = 2 ∧ z.exitZero = true
   abandonedSkipped : z.abandoned = true → z.skipped = true
 
@@ -350,6 +363,12 @@ def cert : SafetyCert M where
 
 /-- Theorem 8: every reachable state satisfies the invariant. -/
 theorem reachable_inv {p : Params} {s : State} (h : Reachable M p s) : Inv p s := cert.reachable h
+
+/-- Theorem 8 (strengthened): a reachable run is finalized if and only if its
+originals were written. -/
+theorem reachable_finalized_iff_originals {p : Params} {z : Rn} (hr : Reachable M p (enc z)) :
+    z.phase = 6 ↔ z.originals = true :=
+  ((reachable_inv hr).2 z rfl).finalIffOrig
 
 /-- Theorem 6 on reachable states: a published member belongs to a finalized
 run, and a skipped member is published. -/

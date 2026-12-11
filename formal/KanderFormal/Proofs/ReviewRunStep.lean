@@ -129,7 +129,7 @@ macro "rr_simp" "[" ts:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
       ty_evidence, ty_originals, ty_published, ty_skipped, ty_abandoned, ctors_phase, ctors_launch, ctors_exec, lookup, createEvent, retryEvent,
       updateEvent, storePromptEvent, storeContractEvent, storeEvidenceEvent, storeEvent, finalizeEvent,
       stageEvent, skipEvent, verifyEvent, passSkippedEvent, abandonEvent, abandonFacts, createFacts, retryFacts, finalizeFacts,
-      phaseArg, launchArg, execArg, phaseIs, execIs, launchIs, exists_, open_, allArgs, boolArgs,
+      phaseArg, launchArg, execArg, phaseIs, execIs, launchIs, exists_, open_, nonFinalPhase, allArgs, boolArgs,
       bindArgs, Ty.conforms, STy.conforms, eval, evalCmp, natAdd, boolAnd, boolOr, boolNot, indexOf,
       enumV, boolV, natV, f, a, tt, ff, andE, orE, notE, eq, evalAssigns, applyUpdates, enc, or_assoc,
       and_assoc, Bool.and_assoc, Bool.or_assoc, map_ite, ite_and_self, ite_ite_none, $ts,*])
@@ -153,10 +153,25 @@ theorem step_retry (p : Params) (x : Rn) (i c s b r : Bool) :
 
 theorem step_update (p : Params) (x : Rn) (tp tl te : Nat) (ez si : Bool) :
     step M p (enc x) ⟨"update", [enumV tp, enumV tl, enumV te, boolV ez, boolV si]⟩ =
-      if tp < 8 ∧ tl < 4 ∧ te < 6 ∧ x.phase ≠ 0 ∧ x.phase ≠ 6 ∧ tp ≠ 0 ∧ si = true then
+      if tp < 8 ∧ tl < 4 ∧ te < 6 ∧ x.phase ≠ 0 ∧ x.phase ≠ 6 ∧ tp ≠ 0 ∧ tp ≠ 6 ∧ tp ≠ 7 ∧ si = true then
         some (enc { x with phase := tp, launch := tl, exec := te, exitZero := ez }) else none := by
-  by_cases h1 : tp < 8 <;> by_cases h2 : tl < 4 <;> by_cases h3 : te < 6 <;> by_cases h0 : x.phase = 0 <;>
-    by_cases h6 : x.phase = 6 <;> by_cases h4 : tp = 0 <;> rr_simp [h1, h2, h3, h0, h6, h4] <;> ite_close
+  by_cases h1 : tp < 8
+  · by_cases h2 : tl < 4
+    · by_cases h3 : te < 6
+      · by_cases h0 : x.phase = 0
+        · rr_simp [h1, h2, h3, h0]
+        · by_cases h6 : x.phase = 6
+          · rr_simp [h1, h2, h3, h0, h6]
+          · by_cases h4 : tp = 0
+            · rr_simp [h1, h2, h3, h0, h6, h4]
+            · by_cases h5 : tp = 6
+              · rr_simp [h1, h2, h3, h0, h6, h4, h5]
+              · by_cases h7 : tp = 7
+                · rr_simp [h1, h2, h3, h0, h6, h4, h5, h7]
+                · rr_simp [h1, h2, h3, h0, h6, h4, h5, h7]
+      · rr_simp [h1, h2, h3]
+    · rr_simp [h1, h2]
+  · rr_simp [h1]
 
 theorem step_storePrompt (p : Params) (x : Rn) (s : Bool) :
     step M p (enc x) ⟨"storePrompt", [boolV s]⟩ =
