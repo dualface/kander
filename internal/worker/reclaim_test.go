@@ -345,7 +345,8 @@ func TestReclaimRoundSkipsBrokenProjectsAndResumesAfterItsBudget(t *testing.T) {
 		return remote.TaskWorktreeReport{}
 	}
 	w := newLoop(o)
-	spend = reclaimRoundBudget
+	// Less than the full budget of one card is left after the first one.
+	spend = reclaimRoundBudget - remote.TaskWorktreeTimeout + time.Second
 	for range 3 {
 		w.reclaimRound(t.Context())
 	}
@@ -404,6 +405,40 @@ func TestReclaimRoundServesOtherProjectsWhileOpensHang(t *testing.T) {
 	}
 	if lines := log.take(); matching(lines, "level=WARN", "project=hung-0") != 1 {
 		t.Fatalf("lines:\n%s", strings.Join(lines, ""))
+	}
+}
+
+// A project registered again under another directory is opened although the
+// open of the old directory never returned.
+func TestReclaimRoundOpensAReplacedRegistration(t *testing.T) {
+	f := newReclaimFixture(t)
+	_, path := f.card("moved-card", true)
+	o := f.workerOptions()
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	o.openProject = func(ctx context.Context, home string, reg remote.ProjectRegistration) (*remote.Session, *config.Config, error) {
+		if reg.Root != f.repo {
+			<-release
+			return nil, nil, errors.New("released")
+		}
+		return remote.OpenRegistered(ctx, home, reg)
+	}
+	o.reclaimOpenTimeout = 2 * time.Second
+	register := func(root string) {
+		if err := remote.UpdateHostRecord(f.home, func(r *remote.HostRecord) error {
+			r.Projects[0].Root = root
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := newLoop(o)
+	register(filepath.Join(f.repo, "old"))
+	w.reclaimRound(t.Context())
+	register(f.repo)
+	w.reclaimRound(t.Context())
+	if exists(path) {
+		t.Fatal("the replaced registration was not served")
 	}
 }
 

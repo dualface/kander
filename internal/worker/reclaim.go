@@ -17,9 +17,10 @@ import (
 // the life of a worker: it neither counts as a live claim nor delays the exit.
 
 const (
-	// defaultReclaimInterval is the pause between two rounds.
+	// defaultReclaimInterval is the time between the starts of two rounds.
 	defaultReclaimInterval = 10 * time.Minute
-	// reclaimRoundBudget bounds one round; the cards left over start the next.
+	// reclaimRoundBudget bounds one round; a card starts only while its full
+	// budget still fits, and the cards left over start the next round.
 	reclaimRoundBudget = 2 * time.Minute
 	// reclaimOpenTimeout bounds the read-only opens of the registered projects.
 	reclaimOpenTimeout = 15 * time.Second
@@ -57,10 +58,11 @@ func (w *loop) startReclaim(ctx context.Context) {
 	go func() {
 		defer close(r.done)
 		for ctx.Err() == nil {
+			started := w.o.Now()
 			w.reclaimRound(ctx)
 			select {
 			case <-ctx.Done():
-			case <-after(w.o.ReclaimInterval):
+			case <-after(w.o.ReclaimInterval - w.o.Now().Sub(started)):
 			}
 		}
 	}()
@@ -83,8 +85,6 @@ func (w *loop) stopReclaim() {
 // reclaimRound serves every card with a worktree record once, within the
 // budget of the round. Only the reclaim loop calls it.
 func (w *loop) reclaimRound(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, reclaimRoundBudget)
-	defer cancel()
 	log := w.o.Logger.With("component", "reclaim")
 	started := w.o.Now()
 	w.forgetReclaimWarnings(started)
@@ -95,15 +95,13 @@ func (w *loop) reclaimRound(ctx context.Context) {
 	if next > 0 {
 		targets = append(targets[next:], targets[:next]...)
 	}
-	for i, target := range targets {
-		if ctx.Err() != nil || w.o.Now().Sub(started) >= reclaimRoundBudget {
+	for _, target := range targets {
+		// The round never cancels a card: a removal cut short can leave a
+		// directory that no later run takes for clean.
+		if ctx.Err() != nil || w.o.Now().Sub(started) > reclaimRoundBudget-remote.TaskWorktreeTimeout {
 			return
 		}
 		w.reclaimCard(ctx, log, target)
-		if i > 0 && ctx.Err() != nil {
-			// Cut short by the round: it starts the next one with a full budget.
-			return
-		}
 		w.reclaimCursor = target.key
 	}
 }
@@ -141,14 +139,16 @@ func (w *loop) reclaimTargets(ctx context.Context, log *slog.Logger) []reclaimTa
 	pending := map[string]remote.ProjectRegistration{}
 	for _, reg := range record.Projects {
 		key := reg.ServerURL + "\x00" + reg.Project
-		// An open that never returned is not started a second time.
-		if _, busy := w.reclaimOpening.LoadOrStore(key, true); busy {
+		// An open that never returned is not started a second time; a project
+		// registered again under another directory is another open.
+		opening := key + "\x00" + reg.Root
+		if _, busy := w.reclaimOpening.LoadOrStore(opening, true); busy {
 			w.warnReclaim(log, key, "registered project is still being opened", "project", reg.Project)
 			continue
 		}
 		pending[key] = reg
 		go func() {
-			defer w.reclaimOpening.Delete(key)
+			defer w.reclaimOpening.Delete(opening)
 			p := reclaimProject{key: key, reg: reg}
 			p.session, p.cfg, p.err = open(openCtx, w.o.Home, reg)
 			if p.err == nil {
