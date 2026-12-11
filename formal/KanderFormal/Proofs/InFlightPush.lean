@@ -16,7 +16,7 @@ structure Snapshot where
   oldPending : Bool := true
   deriving DecidableEq, Repr
 
-inductive Event | applyOld | observe | applyNew | confirm deriving DecidableEq, Repr
+inductive Event | applyOld | observe | reobserveDirect | applyNew | confirm deriving DecidableEq, Repr
 
 -- Both submitted commands expect the base OID. Git compares at application
 -- time. A rejected update leaves the reviewed ref and its history intact.
@@ -27,6 +27,11 @@ def tick (s : Snapshot) : Event → Snapshot
   | .applyOld => if s.oldPending then {applyPush s with oldPending := false} else s
   | .observe => match s.stage with
     | .observing => {s with stage := if s.reviewed then .ready true else .pushing}
+    | _ => s
+  | .reobserveDirect => match s.stage with
+    -- Pre-push containment check (`PrePushCheck{Contains: true} -> ConfirmDirectly`):
+    -- re-observes target containment without submitting a compare-and-swap push.
+    | .pushing => if s.reviewed then {s with stage := .ready false} else s
     | _ => s
   | .applyNew => match s.stage with
     | .pushing =>
@@ -100,10 +105,13 @@ theorem every_prefix_can_settle (events : List Event) :
   case confirmed c =>
     exact ⟨c, by simp_all [confirmedMode, GroupDeliveryHandoff.inFlightConfirmation, guard]⟩
 
--- Check all three observable orders also finish directly, without scheduling
--- a recovery suffix. Only the first reservation observes containment.
+-- Check all four observable orders also finish directly, without scheduling
+-- a recovery suffix: initial containment, pre-push direct confirm without CAS,
+-- rejected CAS followed by post-push containment re-observation, and winning CAS
+-- followed by settled predecessor command.
 theorem receive_orders :
     replay [.applyOld, .observe, .confirm] = ⟨.confirmed true, true, 1, false⟩ ∧
+    replay [.observe, .applyOld, .reobserveDirect, .confirm] = ⟨.confirmed false, true, 1, false⟩ ∧
     replay [.observe, .applyOld, .applyNew, .confirm] = ⟨.confirmed false, true, 1, false⟩ ∧
     replay [.observe, .applyNew, .confirm, .applyOld] = ⟨.confirmed false, true, 1, false⟩ := by decide
 
