@@ -8,6 +8,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/statemachine/workerdelivery"
 )
 
 const (
@@ -141,9 +142,17 @@ func (w *loop) flushAcknowledgements(ctx context.Context, c remote.Credential) {
 		}
 		scope.dropResult(id)
 		body := api.CollabAnswer{Status: api.RequestAccepted, ExpectedRevision: result.revision, Note: result.note}
-		w.submitAnswer(ctx, log, project, c, &answerAttempt{
+		_, outcome, _ := w.submitAnswer(ctx, log, project, c, &answerAttempt{
 			request: id, kind: answerResult, key: contentKey(c.ExecutionID, id, body), body: body,
 			typedAt: result.typedAt, window: result.window,
 		})
+		if outcome == answerSent {
+			stepWorkerDelivery(workerdelivery.State{
+				Srv:        workerdelivery.SrvStateTyped,
+				Delivered:  true,
+				Stage:      workerdelivery.DelivStagePrompted,
+				TypedCount: 1,
+			}, workerdelivery.RecordAck{})
+		}
 	}
 }

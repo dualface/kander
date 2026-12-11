@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"slices"
 )
 
 // StopTarget identifies the process incarnation or terminal session a worker must stop.
@@ -23,5 +22,5 @@ func (c Credential) StopTarget() string {
 
 // StopUnfinished reports a lost execution whose current stop target has no saved attempt.
 func (c Credential) StopUnfinished() bool {
-	return c.Lost && (c.AgentPID != 0 || c.Window != "" && c.Session != "") && !slices.Contains(c.StopAttempts, c.StopTarget())
+	return evalStopUnfinishedCheck(c)
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/statemachine/clientlocalguards"
 )
 
 // Refusal conditions of the retained-execution checks. Each names one catalog
@@ -75,29 +76,26 @@ func (s *Session) allowCoordinator(task string, text string, claimExecution, bou
 	}
 	group := board.TaskGroupFrom(text)
 	if group == "" {
+		evalCoordinatorGroupCheck(false, nil, false, "", false)
 		return LocalExecutionRefused(RefusalCoordinatorNoGroup, bound, task)
 	}
 	credential, found, err := s.credentialFor(group, bound)
-	reason := ""
-	var fault *credentialFault
-	switch {
-	case errors.As(err, &fault) && fault.kind == faultIdentity:
-		reason = reasonText(reasonMismatch)
-	case errors.As(err, &fault):
-		reason = reasonText(reasonDamaged)
-	case err != nil:
-		reason = reasonText(reasonUnreadable)
-	case !found:
-		reason = reasonText(reasonMissing)
-	case credential.ResourceKind != "group":
-		reason = reasonText(reasonNotGroup)
-	case credential.Lost:
-		reason = reasonText(reasonLost, RefusalValue(credential.LostReason))
+	switch evalCoordinatorGroupCheck(true, err, found, credential.ResourceKind, credential.Lost) {
+	case clientlocalguards.CoordGroupVerdictAllow:
+		return nil
+	case clientlocalguards.CoordGroupVerdictMismatch:
+		return LocalExecutionRefused(RefusalCoordinatorHolder, group, bound, reasonText(reasonMismatch))
+	case clientlocalguards.CoordGroupVerdictDamaged:
+		return LocalExecutionRefused(RefusalCoordinatorHolder, group, bound, reasonText(reasonDamaged))
+	case clientlocalguards.CoordGroupVerdictUnreadable:
+		return LocalExecutionRefused(RefusalCoordinatorHolder, group, bound, reasonText(reasonUnreadable))
+	case clientlocalguards.CoordGroupVerdictMissing:
+		return LocalExecutionRefused(RefusalCoordinatorHolder, group, bound, reasonText(reasonMissing))
+	case clientlocalguards.CoordGroupVerdictNotGroup:
+		return LocalExecutionRefused(RefusalCoordinatorHolder, group, bound, reasonText(reasonNotGroup))
+	default:
+		return LocalExecutionRefused(RefusalCoordinatorHolder, group, bound, reasonText(reasonLost, RefusalValue(credential.LostReason)))
 	}
-	if reason != "" {
-		return LocalExecutionRefused(RefusalCoordinatorHolder, group, bound, reason)
-	}
-	return nil
 }
 
 func quoted(value string) string { return fmt.Sprintf("%q", value) }

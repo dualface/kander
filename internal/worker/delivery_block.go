@@ -93,11 +93,13 @@ func (w *loop) canResolve(key credentialKey, now time.Time, window, session stri
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	state, blocked := w.blocked[key]
-	switch {
-	case !blocked, state.window != window, state.session != session, !now.Before(state.next), generation > state.pathGen:
-		return true
-	}
-	return !deadline.IsZero() && !now.Before(deadline)
+	return evalCanResolveGate(
+		blocked,
+		blocked && (state.window != window || state.session != session),
+		blocked && !now.Before(state.next),
+		blocked && generation > state.pathGen,
+		!deadline.IsZero() && !now.Before(deadline),
+	)
 }
 
 // failResolution records a failed target resolution of the execution, which

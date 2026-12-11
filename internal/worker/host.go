@@ -23,6 +23,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/statemachine/workerguards"
 )
 
 // The resident worker of a host takes the start orders other hosts direct at
@@ -296,10 +297,10 @@ func (h *hostAgent) takeOrders(ctx context.Context, log *slog.Logger, c *client.
 	h.forgetFinished(c.ServerURL(), orders)
 	failed := false
 	for _, order := range orders {
-		if order.TargetClientID != c.ClientID() {
+		switch evalHostTakeOrder(order, c.ClientID()) {
+		case workerguards.HostTakeActionSkip:
 			continue
-		}
-		if order.State == api.StartOrderPending {
+		case workerguards.HostTakeActionAcceptThenQueue:
 			callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			accepted, err := c.Project(order.ProjectID).AcceptStartOrder(callCtx, client.NewKey(), order.ID)
 			cancel()
@@ -311,20 +312,22 @@ func (h *hostAgent) takeOrders(ctx context.Context, log *slog.Logger, c *client.
 			log.Info("start order accepted", "order", order.ID, "task", order.TaskID)
 			order = accepted
 		}
-		if order.State != api.StartOrderAccepted {
-			continue
-		}
+		accepted := order.State == api.StartOrderAccepted
 		h.mu.Lock()
 		_, known := h.known[order.ID]
-		h.known[order.ID] = c.ServerURL()
-		report := false
-		if out := h.outcomes[order.ID]; known && out != nil && !out.queued && !time.Now().Before(out.due) {
-			out.queued, report = true, true
+		out := h.outcomes[order.ID]
+		queueAction := evalHostQueueOrder(accepted, known, out != nil, out != nil && out.queued, out != nil && !time.Now().Before(out.due))
+		if accepted {
+			h.known[order.ID] = c.ServerURL()
+		}
+		if queueAction == workerguards.HostQueueActionQueueReport {
+			out.queued = true
 		}
 		h.mu.Unlock()
-		if known && !report {
+		if queueAction == workerguards.HostQueueActionSkip {
 			continue
 		}
+		report := queueAction == workerguards.HostQueueActionQueueReport
 		select {
 		case h.queue <- queuedOrder{order: order, client: c, report: report}:
 		case <-ctx.Done():
@@ -386,7 +389,7 @@ func (h *hostAgent) run(ctx context.Context, c *client.Client, order api.StartOr
 	readCtx, cancelRead := context.WithTimeout(ctx, 30*time.Second)
 	current, err := project.StartOrder(readCtx, order.ID)
 	cancelRead()
-	if err == nil && current.State != api.StartOrderAccepted {
+	if evalHostRunPrecheck(err == nil, err == nil && current.State == api.StartOrderAccepted) == workerguards.HostRunActionAbort {
 		log.Info("start order ended before its start ran", "state", current.State)
 		return
 	}
@@ -488,23 +491,23 @@ func (h *hostAgent) settle(ctx context.Context, log *slog.Logger, project *clien
 	readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	current, err := project.StartOrder(readCtx, id)
 	cancel()
-	if err == nil {
-		if current.State != api.StartOrderAccepted || current.Generation != 0 {
-			h.dropOutcome(id)
-			return
-		}
+	switch evalHostSettleInspect(err, current) {
+	case workerguards.HostSettleReadDrop:
+		h.dropOutcome(id)
+		return
+	case workerguards.HostSettleReadReportFail:
 		callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		_, err = project.FailStartOrder(callCtx, key, id, failure)
 		cancel()
-		if err == nil {
+		switch evalHostSettleFailResult(err) {
+		case workerguards.HostSettlePostDropLogged:
 			h.dropOutcome(id)
 			log.Info("start order failed", "code", failure.Code, "message", failure.Message)
 			return
+		case workerguards.HostSettlePostDropSilent:
+			h.dropOutcome(id)
+			return
 		}
-	}
-	if api.IsCode(err, api.CodeNotFound) {
-		h.dropOutcome(id)
-		return
 	}
 	h.mu.Lock()
 	if out := h.outcomes[id]; out != nil {

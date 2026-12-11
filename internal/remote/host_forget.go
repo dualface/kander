@@ -16,6 +16,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/statemachine/clientlocalguards"
 )
 
 type forgetOptions struct {
@@ -53,7 +54,12 @@ func hostForgetCommand(o forgetOptions) *cobra.Command {
 }
 
 func runHostForget(ctx context.Context, target string, o forgetOptions, out io.Writer) int {
-	if !o.yes && !o.dryRun && (command.JSON() || !o.terminal()) {
+	jsonMode := command.JSON()
+	isTerminal := false
+	if !o.yes && !o.dryRun && !jsonMode {
+		isTerminal = o.terminal()
+	}
+	if evalForgetRunGate(o.yes, o.dryRun, jsonMode, isTerminal, false, false) == clientlocalguards.ForgetGateVerdictRefuseInteractive {
 		return command.FailStatus(2, command.Interactive(config.Text("host.forget_interactive")))
 	}
 	restoreOverlay := config.KeepEmptyOverlay()
@@ -63,7 +69,8 @@ func runHostForget(ctx context.Context, target string, o forgetOptions, out io.W
 		return command.Fail(err)
 	}
 	config.BindConfigLanguage(cfg)
-	if config.PolicyOrigin(config.ServerURL(cfg)) == config.PolicyOrigin(target) {
+	targetConfigured := config.PolicyOrigin(config.ServerURL(cfg)) == config.PolicyOrigin(target)
+	if evalForgetRunGate(o.yes, o.dryRun, jsonMode, isTerminal, targetConfigured, false) == clientlocalguards.ForgetGateVerdictRefuseConfigured {
 		return command.Fail(command.Coded("server_configured", fmt.Errorf("%s", config.Text("host.forget_configured", target))))
 	}
 	home, err := Home()
@@ -92,16 +99,29 @@ func runHostForget(ctx context.Context, target string, o forgetOptions, out io.W
 		command.Fail(command.Coded("server_reachable", fmt.Errorf("%s", config.Text("host.forget_reachable", target, result.Result, result.Error))))
 		return false
 	}
-	if !plan.empty() && !probe() {
-		return 1
-	}
-	if plan.empty() || o.dryRun {
+	gate := evalForgetRunGate(o.yes, o.dryRun, jsonMode, isTerminal, false, plan.empty())
+	switch gate {
+	case clientlocalguards.ForgetGateVerdictOutputEmpty:
 		return outputForget(out, plan)
-	}
-	if !command.JSON() {
-		printForget(out, plan, true)
-	}
-	if !o.yes {
+	case clientlocalguards.ForgetGateVerdictProbeThenOutput:
+		if !probe() {
+			return 1
+		}
+		return outputForget(out, plan)
+	case clientlocalguards.ForgetGateVerdictProbeThenExecute:
+		if !probe() {
+			return 1
+		}
+		if !jsonMode {
+			printForget(out, plan, true)
+		}
+	case clientlocalguards.ForgetGateVerdictProbeConfirmProbeExecute:
+		if !probe() {
+			return 1
+		}
+		if !jsonMode {
+			printForget(out, plan, true)
+		}
 		yes, err := o.confirm(ctx)
 		if err != nil {
 			return command.Fail(err)

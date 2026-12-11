@@ -12,6 +12,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/statemachine/clientlocalguards"
 )
 
 const forgetProbeClientID = "c-forget-probe"
@@ -32,42 +33,45 @@ type forgetTrace struct {
 // classifyForgetProbe is deliberately narrower than client.IsUnreachable. Only a failed
 // connection, with every dial failure accounted for, permits forgetting credentials.
 func classifyForgetProbe(t forgetTrace, err error) string {
-	if t.answered {
-		return "reachable"
-	}
-	if t.connected {
-		return "connected"
-	}
-	if err == nil {
-		return "refused"
-	}
+	dnsState := clientlocalguards.ProbeDnsStateNone
 	var dns *net.DNSError
 	if errors.As(t.dnsError, &dns) || errors.As(err, &dns) {
 		if dns.IsNotFound {
-			return "not_connected"
-		}
-		return "refused"
-	}
-	if !t.started {
-		return "refused"
-	}
-	for _, e := range t.dialErrors {
-		if !forgetDialFailure(e, t.resolved) {
-			return "refused"
+			dnsState = clientlocalguards.ProbeDnsStateNotFound
+		} else {
+			dnsState = clientlocalguards.ProbeDnsStateOther
 		}
 	}
-	if forgetDialFailure(err, t.resolved) {
+	allDialConfirmed := false
+	if !t.answered && !t.connected && err != nil && dnsState == clientlocalguards.ProbeDnsStateNone && t.started {
+		allDialConfirmed = forgetDialFailure(err, t.resolved)
+		for _, e := range t.dialErrors {
+			if !allDialConfirmed || !forgetDialFailure(e, t.resolved) {
+				allDialConfirmed = false
+				break
+			}
+		}
+	}
+	return forgetProbeString(evalForgetProbeClassify(false, t.answered, t.connected, err == nil, dnsState, t.started, allDialConfirmed))
+}
+
+func forgetProbeString(v clientlocalguards.ForgetProbeVerdict) string {
+	switch v {
+	case clientlocalguards.ForgetProbeVerdictReachable:
+		return "reachable"
+	case clientlocalguards.ForgetProbeVerdictConnected:
+		return "connected"
+	case clientlocalguards.ForgetProbeVerdictNotConnected:
 		return "not_connected"
+	default:
+		return "refused"
 	}
-	return "refused"
 }
 
 func forgetDialFailure(err error, resolved bool) bool {
-	if isForgetDialRefusal(err) {
-		return true
-	}
 	var timeout net.Error
-	return resolved && (errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout())
+	isTimeout := errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout()
+	return evalForgetDialFailure(isForgetDialRefusal(err), resolved, isTimeout)
 }
 
 func probeForgetServer(ctx context.Context, raw string, timeout time.Duration) ForgetProbe {
@@ -87,7 +91,8 @@ func probeForgetServer(ctx context.Context, raw string, timeout time.Duration) F
 		return ForgetProbe{Result: "refused", Error: err.Error()}
 	}
 	if proxy {
-		return ForgetProbe{Result: "refused", Error: config.Text("host.forget_proxy")}
+		verdict := evalForgetProbeClassify(true, false, false, false, clientlocalguards.ProbeDnsStateNone, false, false)
+		return ForgetProbe{Result: forgetProbeString(verdict), Error: config.Text("host.forget_proxy")}
 	}
 	c.Retries = 0
 	state := forgetTrace{resolved: net.ParseIP(target.Hostname()) != nil}

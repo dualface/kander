@@ -7,6 +7,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/clientlocalguards"
 )
 
 // RetainedExecution keeps routing and workspace facts after the secret is
@@ -64,41 +65,41 @@ func (s *Session) RetainedForDismiss(task api.Task) (RetainedExecution, error) {
 
 func (s *Session) retained(task api.Task, dismiss bool) (RetainedExecution, error) {
 	var value RetainedExecution
-	switch {
-	case task.Claim == nil:
+	switch evalRetainedClaimCheck(task, s.Client.ClientID()) {
+	case clientlocalguards.ClaimCheckVerdictNoClaim:
 		return value, LocalExecutionRefused(RefusalNoClaim, task.TaskID)
-	case !api.ValidIdentity(task.TaskID):
+	case clientlocalguards.ClaimCheckVerdictInvalidTaskId:
 		return value, LocalExecutionRefused(RefusalInvalidIdentity, RefusalText("label_task_id"), quoted(task.TaskID))
-	case !api.ValidIdentity(task.Claim.ExecutionID):
+	case clientlocalguards.ClaimCheckVerdictInvalidClaimExecId:
 		return value, LocalExecutionRefused(RefusalInvalidIdentity, RefusalText("label_claim_execution_id"), quoted(task.Claim.ExecutionID))
-	case task.Claim.ClientID != s.Client.ClientID():
+	case clientlocalguards.ClaimCheckVerdictForeignClient:
 		return value, LocalExecutionRefused(RefusalForeignClient, task.Claim.ClientID, s.Client.ClientID())
 	}
 	bound := os.Getenv(EnvExecutionID)
-	if coordinator := os.Getenv(EnvCoordinatorExecutionID); dismiss && bound != "" && coordinator != "" && coordinator != bound {
-		return value, LocalExecutionRefused(RefusalBoundExecution, bound, task.Claim.ExecutionID, coordinator)
-	}
-	byCoordinator := bound != "" && bound != task.Claim.ExecutionID
+	coordinator := os.Getenv(EnvCoordinatorExecutionID)
 	var credential Credential
 	var found bool
 	var err error
-	if byCoordinator {
-		if !dismiss {
-			return value, LocalExecutionRefused(RefusalBoundExecution, bound, task.Claim.ExecutionID, RefusalValue(os.Getenv(EnvCoordinatorExecutionID)))
-		}
+	switch evalRetainedBindingCheck(dismiss, bound, task.Claim.ExecutionID, coordinator) {
+	case clientlocalguards.BindingCheckVerdictRefuseBoundConflict:
+		return value, LocalExecutionRefused(RefusalBoundExecution, bound, task.Claim.ExecutionID, coordinator)
+	case clientlocalguards.BindingCheckVerdictRefuseBoundNonDismiss, clientlocalguards.BindingCheckVerdictRefuseBoundCoordMismatch:
+		return value, LocalExecutionRefused(RefusalBoundExecution, bound, task.Claim.ExecutionID, RefusalValue(coordinator))
+	case clientlocalguards.BindingCheckVerdictCheckCoordinator:
 		if err := s.allowCoordinator(task.TaskID, task.Text, task.Claim.ExecutionID, bound); err != nil {
 			return value, err
 		}
 		// The member's credential lives under the claim's execution ID, not
 		// under the coordinator's: the process-bound lookup cannot find it.
 		credential, found, err = s.credentialFor(task.TaskID, task.Claim.ExecutionID)
-	} else {
+	case clientlocalguards.BindingCheckVerdictLookupOwn:
 		credential, found, err = s.Credential(task.TaskID)
 	}
 	if err != nil {
 		return value, err
 	}
-	if found && credential.ExecutionID == task.Claim.ExecutionID && credential.Generation == task.Claim.Generation {
+	credMatches := found && credential.ExecutionID == task.Claim.ExecutionID && credential.Generation == task.Claim.Generation
+	if credMatches && evalRetainedSourceCheck(true, false, false) == clientlocalguards.RetainedSourceVerdictUseCredential {
 		return RetainedExecution{ServerURL: credential.ServerURL, ClientID: credential.ClientID, ProjectID: credential.ProjectID, TaskID: credential.TaskID, ExecutionID: credential.ExecutionID, Generation: credential.Generation, Session: credential.Session, Window: credential.Window, Worktree: credential.Worktree, Branch: credential.Branch, BaseCommit: credential.BaseCommit}, nil
 	}
 	path := filepath.Join(s.Home, "retained-executions", projectNamespace(s.ServerURL, s.Info.ID), task.TaskID, task.Claim.ExecutionID+".json")
@@ -106,7 +107,9 @@ func (s *Session) retained(task api.Task, dismiss bool) (RetainedExecution, erro
 	if err != nil {
 		return value, err
 	}
-	if json.Unmarshal(data, &value) != nil || value.ServerURL != s.ServerURL || value.ClientID != s.Client.ClientID() || value.ProjectID != s.Info.ID || value.TaskID != task.TaskID || value.ExecutionID != task.Claim.ExecutionID || value.Generation != task.Claim.Generation {
+	decoded := json.Unmarshal(data, &value) == nil
+	fieldsMatch := decoded && value.ServerURL == s.ServerURL && value.ClientID == s.Client.ClientID() && value.ProjectID == s.Info.ID && value.TaskID == task.TaskID && value.ExecutionID == task.Claim.ExecutionID && value.Generation == task.Claim.Generation
+	if evalRetainedSourceCheck(false, decoded, fieldsMatch) != clientlocalguards.RetainedSourceVerdictUseRetainedFile {
 		return RetainedExecution{}, LocalExecutionRefused(RefusalRetainedMismatch, path, task.Claim.ExecutionID, task.Claim.Generation)
 	}
 	return value, nil

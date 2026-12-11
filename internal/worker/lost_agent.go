@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 	"os/exec"
-	"slices"
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/statemachine/workerguards"
 )
 
 // StopAgent is provided by the terminal layer. It verifies the locally recorded
@@ -32,15 +32,14 @@ const (
 func (w *loop) stopLost(ctx context.Context, log *slog.Logger, c remote.Credential) {
 	w.closeDeliveryScope(keyOf(c))
 	w.forgetReplays(keyOf(c))
-	if c.AgentPID == 0 && (c.Window == "" || c.Session == "") {
-		return
-	}
 	target := stopTarget(c)
-	if slices.Contains(c.StopAttempts, target) {
+	switch evalStopLostGate(c, target, StopAgent != nil, StopAgentReady != nil) {
+	case workerguards.StopGateActionSkip:
 		return
-	}
-	if c.AgentPID == 0 && StopAgent != nil && StopAgentReady != nil && !w.stopReady(log, &c, target) {
-		return
+	case workerguards.StopGateActionCheckReadyFirst:
+		if !w.stopReady(log, &c, target) {
+			return
+		}
 	}
 	// Save intent before the external effect. A worker restart never blindly
 	// repeats an uncertain stop against a possibly replaced pane or PID.
@@ -85,26 +84,25 @@ func (w *loop) stopLost(ctx context.Context, log *slog.Logger, c remote.Credenti
 // ended. A second lookup that finds nothing records the target in StopAttempts with an
 // unresolved result, which ends the stop for good, across restarts too.
 func (w *loop) stopReady(log *slog.Logger, c *remote.Credential, target string) bool {
-	retry := false
 	// The generation is read before the lookup: a PATH installed while the lookup runs must
 	// still count as a change for the next round.
 	current := w.env.pathGeneration()
-	if instance, generation, ok := parseNotRun(c.StopResult, target); ok {
-		if instance == w.instance && current <= generation {
-			return false
-		}
-		retry = true
+	instance, generation, hasNotRun := parseNotRun(c.StopResult, target)
+	pre := evalStopReadyPre(hasNotRun, hasNotRun && instance == w.instance, hasNotRun && current > generation)
+	if pre == workerguards.StopPreActionDeferNoLookup {
+		return false
 	}
+	retry := pre == workerguards.StopPreActionLookupRetry
 	address := AgentAddress{Window: c.Window, Session: c.Session}
 	err := StopAgentReady(address)
-	if !errors.Is(err, exec.ErrNotFound) {
+	switch evalStopReadyPost(retry, errors.Is(err, exec.ErrNotFound)) {
+	case workerguards.StopPostActionProceedStop:
 		return true
-	}
-	if retry {
+	case workerguards.StopPostActionSealUnresolved:
 		c.StopAttempts = append(c.StopAttempts, target)
 		c.StopResult = stopUnresolved + target + ": executable not found"
 		log.Error("agent stop unresolved: the terminal program is still not found; later submissions remain fenced by the service", "execution", c.ExecutionID, "error", err)
-	} else {
+	case workerguards.StopPostActionRecordNotRun:
 		c.StopResult = fmt.Sprintf("%s%s instance=%s path-gen=%d", stopNotRun, target, w.instance, current)
 		log.Warn("agent stop not run: the terminal program is not found; it is tried once more after the PATH changed", "execution", c.ExecutionID, "error", err)
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -14,6 +13,8 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/statemachine/workeranswerreplay"
+	"github.com/dualface/kander/v2/internal/statemachine/workerguards"
 )
 
 // The managed answers of the worker are the typed note, the acknowledgement
@@ -105,17 +106,8 @@ func answerBackoff(failures int) time.Duration {
 // (an embedder may wrap an upstream body in a 503), and an error code of an
 // embedder.
 func answerRefusal(err error) (string, bool) {
-	var failure *api.Error
-	if !errors.As(err, &failure) || failure.Status >= 500 {
-		return "", false
-	}
-	switch failure.Code {
-	case api.CodeRevisionConflict, api.CodeLeaseInvalid, api.CodeTakenOver, api.CodeClaimRequired, api.CodeHeldByOther,
-		api.CodeNotFound, api.CodeIdempotencyMismatch, api.CodeInvalidRequest, api.CodeEvidenceIncomplete:
-		return failure.Code, true
-	default:
-		return "", false
-	}
+	code, class := evalAnswerRefusal(err)
+	return code, class != workerguards.RefusalClassTransient
 }
 
 func (w *loop) replayTableOf(key credentialKey) *replayTable {
@@ -148,8 +140,8 @@ func (t *replayTable) remove(a *answerAttempt) {
 // rejecting reports whether a rejection of the request is open or already
 // left the table, so the delivery treats the proposal as rejected.
 func (t *replayTable) rejecting(request string) bool {
-	_, closed := t.closedRejections[request]
-	return closed || t.pending(request, answerRejection) != nil
+	slot := projectReplaySlot(t, request, answerRejection, false, false, workeranswerreplay.SrvViewActiveNote)
+	return workeranswerreplay.Rejecting(slot, workerReplayParams)
 }
 
 func (t *replayTable) replace(old, next *answerAttempt) {
@@ -182,7 +174,8 @@ const (
 // submitAnswer adds a new managed answer to the replay table and sends it.
 func (w *loop) submitAnswer(ctx context.Context, log *slog.Logger, project *client.Project, c remote.Credential, a *answerAttempt) (api.CollabRequest, answerOutcome, error) {
 	table := w.replayTableOf(keyOf(c))
-	if table.pending(a.request, a.kind) != nil {
+	slot := projectReplaySlot(table, a.request, a.kind, false, false, workeranswerreplay.SrvViewActiveNote)
+	if _, ok := stepWorkerAnswerReplay(slot, workeranswerreplay.Submit{Kind: replayAnsKindOf(a.kind)}); !ok {
 		return api.CollabRequest{}, answerDuplicate, nil
 	}
 	a.firstSent = w.o.Now()
@@ -204,22 +197,28 @@ func (w *loop) sendAnswer(ctx context.Context, log *slog.Logger, project *client
 	callCtx, cancel := bounded(ctx)
 	answered, err := project.AnswerRequest(callCtx, a.key, c.TaskID, a.request, a.body, *c.Claim())
 	cancel()
-	code, refused := answerRefusal(err)
-	switch {
-	case err == nil:
+	_, refusalClass := evalAnswerRefusal(err)
+	slot := projectReplaySlot(table, a.request, a.kind, false, !fallback, workeranswerreplay.SrvViewActiveNote)
+	switch evalAnswerSend(err == nil, refusalClass, fallback, a.kind, a.rebuilt) {
+	case workerguards.SendActionSettleOk:
+		stepWorkerAnswerReplay(slot, workeranswerreplay.SendOk{})
 		table.remove(a)
 		w.logSettled(log, a)
 		return answered, answerSent, nil
-	case refused && fallback && a.kind == answerResult && !a.rebuilt && code == api.CodeRevisionConflict:
-		w.fallBack(ctx, log, project, c, table, a)
-		return answered, answerRefusedNow, err
-	case refused:
-		table.remove(a)
-		if code == api.CodeIdempotencyMismatch {
-			log.Error("request answer key reused with another body", "request", a.request, "kind", a.kind, "key", a.key, "error", err)
-		} else {
-			log.Debug("request answer refused", "request", a.request, "kind", a.kind, "rebuilt", a.rebuilt, "error", err)
+	case workerguards.SendActionFallback:
+		if _, ok := stepWorkerAnswerReplay(slot, workeranswerreplay.SendRevConflict{}); ok {
+			w.fallBack(ctx, log, project, c, table, a)
 		}
+		return answered, answerRefusedNow, err
+	case workerguards.SendActionDropIdempotency:
+		stepWorkerAnswerReplay(slot, workeranswerreplay.SettleDrop{})
+		table.remove(a)
+		log.Error("request answer key reused with another body", "request", a.request, "kind", a.kind, "key", a.key, "error", err)
+		return answered, answerRefusedNow, err
+	case workerguards.SendActionDropRefused:
+		stepWorkerAnswerReplay(slot, workeranswerreplay.SettleDrop{})
+		table.remove(a)
+		log.Debug("request answer refused", "request", a.request, "kind", a.kind, "rebuilt", a.rebuilt, "error", err)
 		return answered, answerRefusedNow, err
 	default:
 		w.keepFailed(log, a, err)
@@ -263,6 +262,8 @@ func (w *loop) abandonExpired(log *slog.Logger, table *replayTable, a *answerAtt
 	if w.o.Now().Before(a.firstSent.Add(answerRetention)) {
 		return false
 	}
+	slot := projectReplaySlot(table, a.request, a.kind, false, false, workeranswerreplay.SrvViewActiveNote)
+	stepWorkerAnswerReplay(slot, workeranswerreplay.SettleDrop{})
 	table.remove(a)
 	log.Warn("request answer abandoned: still unsettled after its retention", "request", a.request, "kind", a.kind,
 		"key", a.key, "first_sent", a.firstSent, "retention", answerRetention)
@@ -303,6 +304,12 @@ func (w *loop) fallBack(ctx context.Context, log *slog.Logger, project *client.P
 	}
 	w.closeSettledRequestFiles(keyOf(c), requests)
 	next := fallbackAttempt(c, a, requests)
+	srv := workeranswerreplay.SrvViewHolderFinal
+	if next != nil {
+		srv = workeranswerreplay.SrvViewActiveNote
+	}
+	slot := projectReplaySlot(table, a.request, a.kind, true, false, srv)
+	stepWorkerAnswerReplay(slot, workeranswerreplay.FallbackResolve{})
 	if next == nil {
 		table.remove(a)
 		log.Debug("request acknowledgement dropped: the request was answered otherwise", "request", a.request)
@@ -320,12 +327,17 @@ func (w *loop) fallBack(ctx context.Context, log *slog.Logger, project *client.P
 // is not restarted, and starts its backoff afresh.
 func fallbackAttempt(c remote.Credential, a *answerAttempt, requests []api.CollabRequest) *answerAttempt {
 	i := slices.IndexFunc(requests, func(r api.CollabRequest) bool { return r.ID == a.request })
-	if i == -1 {
-		return nil
+	found := i != -1
+	var current api.CollabRequest
+	if found {
+		current = requests[i]
 	}
-	current := requests[i]
-	if current.TargetGeneration != c.Generation || current.Status != api.RequestAccepted ||
-		(current.Note != typedNote && current.Note != reservationNote) {
+	if !evalFallbackEligible(
+		found,
+		found && current.TargetGeneration == c.Generation,
+		found && current.Status == api.RequestAccepted,
+		found && (current.Note == typedNote || current.Note == reservationNote),
+	) {
 		return nil
 	}
 	body := api.CollabAnswer{Status: api.RequestAccepted, ExpectedRevision: current.Revision, Note: a.body.Note}
@@ -354,39 +366,49 @@ func (w *loop) rebuildAnswers(ctx context.Context, log *slog.Logger, project *cl
 		log.Debug("reading requests to rebuild answers failed; retrying next round", "error", err)
 		return
 	}
-	table.rebuilt = true
 	now := w.o.Now()
 	for _, r := range requests {
 		for _, a := range rebuiltAttempts(c, r, now) {
-			if table.pending(a.request, a.kind) != nil {
+			srv := workeranswerreplay.SrvViewActiveNote
+			switch a.kind {
+			case answerResult:
+				srv = workeranswerreplay.SrvViewAcked
+			case answerRejection:
+				srv = workeranswerreplay.SrvViewRejected
+			}
+			slot := projectReplaySlot(table, a.request, a.kind, false, false, srv)
+			if _, ok := stepWorkerAnswerReplay(slot, workeranswerreplay.Rebuild{}); !ok {
 				continue
 			}
 			a.firstSent, a.rebuilt = now, true
 			table.attempts = append(table.attempts, a)
 		}
 	}
+	table.rebuilt = true
 }
 
 // rebuiltAttempts derives the attempts of one request; see rebuildAnswers.
 // The typed note before an acknowledgement result comes first.
 func rebuiltAttempts(c remote.Credential, r api.CollabRequest, now time.Time) []*answerAttempt {
-	if r.TargetGeneration != c.Generation || now.Sub(r.UpdatedAt) > answerRetention || r.Revision < 2 {
+	action := evalRebuildClassify(c, r, now)
+	if action == workerguards.RebuildActionNone {
 		return nil
 	}
 	last := api.CollabAnswer{Status: r.Status, ExpectedRevision: r.Revision - 1, Note: r.Note}
-	switch {
-	case r.Status == api.RequestAccepted && r.Note == typedNote:
+	switch action {
+	case workerguards.RebuildActionTypedOnly:
 		return []*answerAttempt{{request: r.ID, kind: answerTyped, key: contentKey(c.ExecutionID, r.ID, last), body: last}}
-	case r.Status == api.RequestAccepted && (r.Note == ackedNote || r.Note == unconfirmedNote):
-		var attempts []*answerAttempt
-		if r.Revision >= 3 {
-			typed := api.CollabAnswer{Status: api.RequestAccepted, ExpectedRevision: r.Revision - 2, Note: typedNote}
-			attempts = append(attempts, &answerAttempt{request: r.ID, kind: answerTyped, key: contentKey(c.ExecutionID, r.ID, typed), body: typed})
+	case workerguards.RebuildActionResultOnly:
+		return []*answerAttempt{{request: r.ID, kind: answerResult, key: contentKey(c.ExecutionID, r.ID, last), body: last}}
+	case workerguards.RebuildActionTypedAndResult:
+		typed := api.CollabAnswer{Status: api.RequestAccepted, ExpectedRevision: r.Revision - 2, Note: typedNote}
+		return []*answerAttempt{
+			{request: r.ID, kind: answerTyped, key: contentKey(c.ExecutionID, r.ID, typed), body: typed},
+			{request: r.ID, kind: answerResult, key: contentKey(c.ExecutionID, r.ID, last), body: last},
 		}
-		return append(attempts, &answerAttempt{request: r.ID, kind: answerResult, key: contentKey(c.ExecutionID, r.ID, last), body: last})
-	case r.Status == api.RequestRejected && r.Note == staleNote:
+	case workerguards.RebuildActionStaleRejection:
 		return []*answerAttempt{{request: r.ID, kind: answerRejection, key: staleKey(c.ExecutionID, r.ID), body: last}}
-	case r.Status == api.RequestRejected && strings.HasPrefix(r.Note, expiredNote):
+	case workerguards.RebuildActionExpiredRejection:
 		return []*answerAttempt{{request: r.ID, kind: answerRejection, key: expiredKey(c.ExecutionID, r.ID, r.Note), body: last}}
 	}
 	return nil

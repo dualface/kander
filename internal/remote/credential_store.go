@@ -10,6 +10,8 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/clientcredential"
+	"github.com/dualface/kander/v2/internal/statemachine/clientlocalguards"
 )
 
 // ErrCredentialReleased prevents a delayed launcher or renewal from recreating
@@ -56,7 +58,7 @@ func withCredentialLock(home string, c Credential, name string, fn func() error)
 // SaveCredential serializes the latest pointer with release. The lock order is
 // task registry, then execution, so an old release cannot erase a newer pointer.
 func (s *Session) SaveCredential(c Credential) error {
-	if c.Generation == 0 {
+	if !evalCredentialHeadCheck(c.Generation == 0, false, 0, c.Generation, false) {
 		return &api.Error{Code: api.CodeLeaseInvalid, Message: config.Text("remote.credential_stale")}
 	}
 	return withCredentialLock(s.Home, c, "registry", func() error {
@@ -90,7 +92,18 @@ func (s *Session) SaveCredential(c Credential) error {
 				}
 			}
 		}
-		if found && (head.Generation > c.Generation || head.Generation == c.Generation && head.ExecutionID != c.ExecutionID) {
+		sameExec := !found || head.ExecutionID == c.ExecutionID
+		headGen := uint64(0)
+		if found {
+			headGen = head.Generation
+		}
+		headRank, candRank := rankGenerations(headGen, c.Generation)
+		headOK := evalCredentialHeadCheck(false, found, headGen, c.Generation, sameExec)
+		_, stepOK := stepClientCredential(
+			clientcredential.State{File: clientcredential.CredFileAbsent, HeadGen: headRank},
+			clientcredential.SaveNew{Gen: candRank, SameExecAsHead: sameExec},
+		)
+		if !headOK || !stepOK {
 			return &api.Error{Code: api.CodeLeaseInvalid, Message: config.Text("remote.credential_stale")}
 		}
 		if err := WriteCredential(s.Home, c); err != nil {
@@ -120,6 +133,10 @@ func WriteCredential(home string, c Credential) error {
 			return err
 		}
 		if released {
+			stepClientCredential(
+				clientcredential.State{File: clientcredential.CredFileReleased, Retained: true},
+				clientcredential.MergeWrite{IdMatch: true, Sess: sessStageOf(c.Session), SessCompatible: true},
+			)
 			return ErrCredentialReleased
 		}
 		path := filepath.Join(dir, c.ExecutionID+".json")
@@ -132,13 +149,24 @@ func WriteCredential(home string, c Credential) error {
 			if err := json.Unmarshal(oldBytes, &old); err != nil {
 				return errors.New("execution credential is damaged")
 			}
+			oldState := clientcredential.State{
+				File:          clientcredential.CredFileActive,
+				ExecGen:       1,
+				HeadGen:       1,
+				Lost:          old.Lost,
+				Delivered:     len(old.Delivered) > 0,
+				StopAttempted: len(old.StopAttempts) > 0,
+				SessionStage:  sessStageOf(old.Session),
+			}
 			if old.ResourceKind != c.ResourceKind || old.ProjectID != c.ProjectID || old.TaskID != c.TaskID || old.ExecutionID != c.ExecutionID || old.Generation != c.Generation || old.Token != c.Token || old.ClientID != c.ClientID || old.ServerURL != c.ServerURL {
+				stepClientCredential(oldState, clientcredential.MergeWrite{IdMatch: false, Sess: sessStageOf(c.Session), SessCompatible: true})
 				return errors.New("immutable execution credential conflict")
 			}
 			if old.RenewedAt.After(c.RenewedAt) {
 				c.RenewedAt = old.RenewedAt
 			}
 			if c.AgentPID != 0 && old.AgentPID != 0 && c.AgentPID != old.AgentPID {
+				stepClientCredential(oldState, clientcredential.MergeWrite{IdMatch: false, Sess: sessStageOf(c.Session), SessCompatible: true})
 				return errors.New("managed process identity conflict")
 			}
 			if c.AgentPID == 0 {
@@ -146,18 +174,30 @@ func WriteCredential(home string, c Credential) error {
 			}
 			for _, pair := range [][2]*string{{&c.AuthorityExecutionID, &old.AuthorityExecutionID}, {&c.AgentStart, &old.AgentStart}, {&c.BootID, &old.BootID}, {&c.Window, &old.Window}, {&c.Worktree, &old.Worktree}, {&c.ProjectDir, &old.ProjectDir}, {&c.Branch, &old.Branch}, {&c.BaseCommit, &old.BaseCommit}, {&c.CodeMode, &old.CodeMode}} {
 				if *pair[0] != "" && *pair[1] != "" && *pair[0] != *pair[1] {
+					stepClientCredential(oldState, clientcredential.MergeWrite{IdMatch: false, Sess: sessStageOf(c.Session), SessCompatible: true})
 					return errors.New("managed agent identity conflict")
 				}
 				if *pair[0] == "" {
 					*pair[0] = *pair[1]
 				}
 			}
-			switch {
-			case c.Session == "", sessionReferenceAdvances(c.Session, old.Session):
+			switch evalCredentialSessionMerge(c.Session, old.Session) {
+			case clientlocalguards.SessionMergeActionUseOld:
 				c.Session = old.Session
-			case old.Session == "", c.Session == old.Session, sessionReferenceAdvances(old.Session, c.Session):
+			case clientlocalguards.SessionMergeActionKeepCurrent:
 			default:
+				stepClientCredential(oldState, clientcredential.MergeWrite{IdMatch: true, Sess: sessStageOf(c.Session), SessCompatible: false})
 				return errors.New("managed agent session conflict")
+			}
+			if _, ok := stepClientCredential(oldState, clientcredential.MergeWrite{
+				IdMatch:        true,
+				NewLost:        c.Lost,
+				NewDelivered:   len(c.Delivered) > 0,
+				NewStop:        len(c.StopAttempts) > 0,
+				Sess:           sessStageOf(c.Session),
+				SessCompatible: true,
+			}); !ok {
+				return errors.New("execution credential merge refused")
 			}
 			for _, target := range old.StopAttempts {
 				if !slices.Contains(c.StopAttempts, target) {
@@ -211,18 +251,32 @@ func RemoveCredential(home string, c Credential, options ...CredentialRemovalOpt
 				return err
 			}
 			retained := c
+			fileState := clientcredential.CredFileAbsent
 			if found {
+				fileState = clientcredential.CredFileActive
 				if err := json.Unmarshal(previous, &retained); err != nil {
 					return err
 				}
 				if retained.ExecutionID != c.ExecutionID || retained.Generation != c.Generation {
+					stepClientCredential(
+						clientcredential.State{File: fileState, ExecGen: 1, HeadGen: 1},
+						clientcredential.Remove{IdMatch: false, CheckOk: true, PreserveRetained: opts.PreserveRetained},
+					)
 					return errors.New("execution history identity conflict")
 				}
 			}
+			remState := clientcredential.State{File: fileState}
+			if fileState == clientcredential.CredFileActive {
+				remState.ExecGen, remState.HeadGen = 1, 1
+			}
 			if opts.Check != nil {
 				if err := opts.Check(retained); err != nil {
+					stepClientCredential(remState, clientcredential.Remove{IdMatch: true, CheckOk: false, PreserveRetained: opts.PreserveRetained})
 					return err
 				}
+			}
+			if _, ok := stepClientCredential(remState, clientcredential.Remove{IdMatch: true, CheckOk: true, PreserveRetained: opts.PreserveRetained}); !ok {
+				return errors.New("execution credential removal refused")
 			}
 			if err := retainExecution(home, retained, found && !opts.PreserveRetained); err != nil {
 				return err

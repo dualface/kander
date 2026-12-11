@@ -14,6 +14,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/clientrequestreceipt"
 )
 
 type requestCall struct {
@@ -85,12 +86,26 @@ func (s *Session) requestCall(ctx context.Context, logical any, fresh *requestCa
 		if stored.Schema != 1 || stored.Phase != "pending" && stored.Phase != "complete" && stored.Phase != "failed" || stored.ServerURL != s.ServerURL || stored.ProjectID != s.Info.ID || stored.ClientID != s.Client.ClientID() || !api.ValidIdentity(stored.TaskID) || stored.Key == "" {
 			return value, false, errors.New(config.Text("remote.request_receipt_damaged", path))
 		}
-		if stored.Phase == "pending" {
-			fresh = &stored
-		}
 	}
+	rcState := projectReceiptState(exists, stored)
 	if fresh == nil {
-		return value, false, nil
+		var ok bool
+		rcState, ok = stepClientRequestReceipt(rcState, clientrequestreceipt.BeginRecover{})
+		if !ok {
+			return value, false, nil
+		}
+		fresh = &stored
+	} else {
+		newKey := uint64(1)
+		if clientrequestreceipt.IsPending(rcState, clientReceiptParams) {
+			fresh = &stored
+			newKey = 2
+		}
+		var ok bool
+		rcState, ok = stepClientRequestReceipt(rcState, clientrequestreceipt.BeginSend{NewKey: newKey})
+		if !ok {
+			return value, false, nil
+		}
 	}
 	found = true
 	store := func() error {
@@ -101,14 +116,27 @@ func (s *Session) requestCall(ctx context.Context, logical any, fresh *requestCa
 		}
 		return fs.WriteTextAtomic(s.Home, path, string(data), true)
 	}
-	if exists && stored.Phase == "pending" {
-		known, present, readErr := s.inspectRequestCall(ctx, *fresh, "")
+	if rcState.Call == clientrequestreceipt.CallStepInspecting {
+		known, present, mismatch, readErr := s.inspectRequestCall(ctx, *fresh, "")
 		if readErr != nil {
+			if mismatch {
+				rcState.ServerCommitted = true
+				stepClientRequestReceipt(rcState, clientrequestreceipt.InspectHit{FactsMatch: false})
+			} else {
+				stepClientRequestReceipt(rcState, clientrequestreceipt.SendTransient{})
+			}
 			return value, true, fmt.Errorf("%s: %w", config.Text("remote.request_pending", path, api.CollaborationRequestID(fresh.Key)), readErr)
 		}
 		if present {
+			rcState.ServerCommitted = true
+			stepClientRequestReceipt(rcState, clientrequestreceipt.InspectHit{FactsMatch: true})
 			fresh.Phase, fresh.Result = "complete", &known
 			return known, true, store()
+		}
+		var ok bool
+		rcState, ok = stepClientRequestReceipt(rcState, clientrequestreceipt.InspectMiss{})
+		if !ok {
+			return value, true, errors.New(config.Text("remote.request_recovery_mismatch"))
 		}
 	}
 	if err := store(); err != nil {
@@ -117,34 +145,39 @@ func (s *Session) requestCall(ctx context.Context, logical any, fresh *requestCa
 	value, sendErr := s.Project.CreateRequest(ctx, fresh.Key, fresh.TaskID, fresh.Input)
 	sendErr = RequestCreateError(fresh.Input.Kind, sendErr)
 	if sendErr == nil && !requestFactsMatch(*fresh, value) {
+		stepClientRequestReceipt(rcState, clientrequestreceipt.SendOk{FactsMatch: false})
 		return value, true, errors.New(config.Text("remote.request_recovery_mismatch"))
 	}
 	// Inspect central facts even after a response was lost. A typed dispatch may
 	// also have a canonical request from an earlier identical operation key.
-	if known, present, _ := s.inspectRequestCall(ctx, *fresh, value.ID); present {
+	if known, present, _, _ := s.inspectRequestCall(ctx, *fresh, value.ID); present {
 		value, sendErr = known, nil
 	}
 
 	if sendErr != nil {
 		if requestFailureKnown(sendErr) {
+			stepClientRequestReceipt(rcState, clientrequestreceipt.SendKnownFail{})
 			fresh.Phase = "failed"
 			if saveErr := store(); saveErr != nil {
 				return value, true, errors.Join(sendErr, saveErr)
 			}
+		} else {
+			stepClientRequestReceipt(rcState, clientrequestreceipt.SendTransient{})
 		}
 		if fresh.Phase == "pending" {
 			return value, true, fmt.Errorf("%s: %w", config.Text("remote.request_pending", path, api.CollaborationRequestID(fresh.Key)), sendErr)
 		}
 		return value, true, sendErr
 	}
+	stepClientRequestReceipt(rcState, clientrequestreceipt.SendOk{FactsMatch: true})
 	fresh.Phase, fresh.Result = "complete", &value
 	return value, true, store()
 }
 
-func (s *Session) inspectRequestCall(ctx context.Context, call requestCall, preferred string) (api.CollabRequest, bool, error) {
+func (s *Session) inspectRequestCall(ctx context.Context, call requestCall, preferred string) (api.CollabRequest, bool, bool, error) {
 	requests, err := s.Project.Requests(ctx, call.TaskID)
 	if err != nil {
-		return api.CollabRequest{}, false, err
+		return api.CollabRequest{}, false, false, err
 	}
 	for _, candidate := range requests {
 		exact := candidate.ID == api.CollaborationRequestID(call.Key) || preferred != "" && candidate.ID == preferred
@@ -153,13 +186,13 @@ func (s *Session) inspectRequestCall(ctx context.Context, call requestCall, pref
 			continue
 		}
 		if requestFactsMatch(call, candidate) {
-			return candidate, true, nil
+			return candidate, true, false, nil
 		}
 		if exact {
-			return candidate, false, errors.New(config.Text("remote.request_recovery_mismatch"))
+			return candidate, false, true, errors.New(config.Text("remote.request_recovery_mismatch"))
 		}
 	}
-	return api.CollabRequest{}, false, nil
+	return api.CollabRequest{}, false, false, nil
 }
 
 func requestFactsMatch(call requestCall, value api.CollabRequest) bool {
@@ -183,13 +216,5 @@ func requestFactsMatch(call requestCall, value api.CollabRequest) bool {
 }
 
 func requestFailureKnown(err error) bool {
-	var failure *api.Error
-	if !errors.As(err, &failure) {
-		return false
-	}
-	switch failure.Code {
-	case api.CodeInvalidRequest, api.CodeNotFound, api.CodeRevisionConflict, api.CodeHeldByOther, api.CodeLeaseInvalid, api.CodeLeaseActive, api.CodeClaimRequired, api.CodeEvidenceIncomplete, api.CodeProtocolIncompatible, api.CodeIdempotencyMismatch, api.CodeProjectMismatch, api.CodeProjectNotEmpty, api.CodeBoardRejected:
-		return true
-	}
-	return false
+	return evalRequestFailureCheck(err)
 }

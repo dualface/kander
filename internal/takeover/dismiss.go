@@ -8,6 +8,7 @@ import (
 	"github.com/dualface/kander/v2/internal/notify"
 	"github.com/dualface/kander/v2/internal/probe"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/statemachine/clientlocalguards"
 	"github.com/dualface/kander/v2/internal/terminal"
 )
 
@@ -45,10 +46,10 @@ func checkAgentPaneAt(backend terminal.Backend, address terminal.Address, parsed
 	if parsed {
 		tabID, paneID = address.Container, address.Pane
 		probeResult := notify.AgentNotifyProbe(backend, program, paneID, live, probe.DefaultCommandTimeout)
-		if probeResult.State == "stale" {
-			if !allowReverse {
-				return paneExit{}, remote.LocalExecutionRefused(remote.RefusalPaneStale, paneID, probeResult.Detail)
-			}
+		switch evalDismissPreSend(false, probeResult.State == "stale", allowReverse) {
+		case clientlocalguards.DismissSendVerdictPaneStale:
+			return paneExit{}, remote.LocalExecutionRefused(remote.RefusalPaneStale, paneID, probeResult.Detail)
+		case clientlocalguards.DismissSendVerdictReverseLookup:
 			discovered, err := reverseLookupStale(probeResult.Detail, func() (terminal.Address, error) {
 				return liveness.ReverseLookup(context.Background(), backend, program, live)
 			})
@@ -90,10 +91,10 @@ func checkProcessPaneAt(backend terminal.Backend, address terminal.Address, live
 		return paneExit{}, notInPath(backend)
 	}
 	probeResult := notify.ProcessNotifyProbe(backend, program, target.Pane, live, probe.DefaultCommandTimeout)
-	if probeResult.State == "stale" {
-		if !allowReverse {
-			return paneExit{}, remote.LocalExecutionRefused(remote.RefusalPaneStale, target.Pane, probeResult.Detail)
-		}
+	switch evalDismissPreSend(false, probeResult.State == "stale", allowReverse) {
+	case clientlocalguards.DismissSendVerdictPaneStale:
+		return paneExit{}, remote.LocalExecutionRefused(remote.RefusalPaneStale, target.Pane, probeResult.Detail)
+	case clientlocalguards.DismissSendVerdictReverseLookup:
 		location, err := reverseLookupStale(probeResult.Detail, func() (terminal.Address, error) {
 			return liveness.ReverseLookup(context.Background(), backend, program, live)
 		})

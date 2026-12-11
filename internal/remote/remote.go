@@ -23,6 +23,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/internal/statemachine/clientcredential"
 	"github.com/dualface/kander/v2/internal/statemachine/integrationaction"
 	"github.com/dualface/kander/v2/internal/statemachine/integrationclient"
 	"github.com/dualface/kander/v2/internal/statemachine/integrationclientguards"
@@ -416,7 +417,7 @@ func Credentials(home string) ([]Credential, error) {
 				if err != nil {
 					return nil, err
 				}
-				if released {
+				if clientcredential.IsReleased(projectCredentialFileState(true, released), clientCredentialParams) {
 					continue
 				}
 				var c Credential
@@ -469,11 +470,14 @@ func (s *Session) credentialFor(task, execution string) (Credential, bool, error
 		return Credential{}, false, nil
 	}
 	released, err := fs.RegularFileExists(s.Home, filepath.Join(dir, execution+".released"))
-	if err != nil || released {
+	if err != nil {
 		return Credential{}, false, err
 	}
+	if clientcredential.IsReleased(projectCredentialFileState(false, released), clientCredentialParams) {
+		return Credential{}, false, nil
+	}
 	data, ok, err := readSharedFileIfExists(s.Home, filepath.Join(dir, execution+".json"))
-	if err != nil || !ok {
+	if err != nil || !clientcredential.IsActive(projectCredentialFileState(ok, false), clientCredentialParams) {
 		return Credential{}, false, err
 	}
 	var c Credential

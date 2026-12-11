@@ -12,6 +12,8 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/statemachine/workerdelivery"
+	"github.com/dualface/kander/v2/internal/statemachine/workerguards"
 )
 
 const (
@@ -107,7 +109,7 @@ func (w *loop) readyRequests(ctx context.Context, log *slog.Logger, project *cli
 	var task *api.Task
 	var shown time.Time
 	for _, r := range requests {
-		if r.Status != api.RequestOpen && !reservedUntyped(r, c) || r.TargetGeneration != c.Generation || slices.Contains(c.Delivered, r.ID) {
+		if evalCandidateFilter(r, c) == workerguards.CandidateVerdictSkip {
 			continue
 		}
 		if task == nil {
@@ -124,10 +126,10 @@ func (w *loop) readyRequests(ctx context.Context, log *slog.Logger, project *cli
 		if w.rejectUnusable(ctx, log, project, c, r, *task) {
 			continue
 		}
-		if window == "" || session == "" {
+		switch evalRouteEligible(window, session, c.Window, c.Session) {
+		case workerguards.RouteVerdictMissingRoute:
 			continue
-		}
-		if c.Window != "" && c.Window != window || c.Session != "" && c.Session != session {
+		case workerguards.RouteVerdictRouteMismatch:
 			log.Warn("request routing differs from this execution's local facts", "request", r.ID)
 			continue
 		}
@@ -156,22 +158,25 @@ func (w *loop) readyRequests(ctx context.Context, log *slog.Logger, project *cli
 // either, whatever state it left on the server. The result does not depend on it. Any
 // other request is left alone.
 func (w *loop) rejectUnusable(ctx context.Context, log *slog.Logger, project *client.Project, c *remote.Credential, r api.CollabRequest, task api.Task) bool {
-	if r.Dispatch == nil {
-		return false
+	var alreadyRejecting, expired, revMatches bool
+	if r.Dispatch != nil {
+		alreadyRejecting = w.replayTableOf(keyOf(*c)).rejecting(r.ID)
+		expired = !r.Dispatch.ConfirmBy.IsZero() && !task.ObservedAt.Before(r.Dispatch.ConfirmBy)
+		revMatches = r.CardRevision == task.Revision
 	}
-	if w.replayTableOf(keyOf(*c)).rejecting(r.ID) {
+	switch evalProposalUsability(r.Dispatch != nil, alreadyRejecting, expired, revMatches) {
+	case workerguards.ProposalVerdictDropAlreadyRejecting:
 		return true
-	}
-	if !r.Dispatch.ConfirmBy.IsZero() && !task.ObservedAt.Before(r.Dispatch.ConfirmBy) {
+	case workerguards.ProposalVerdictRejectExpired:
 		w.rejectExpired(ctx, log, project, c, r)
 		return true
-	}
-	if r.CardRevision != task.Revision {
+	case workerguards.ProposalVerdictRejectStale:
 		body := api.CollabAnswer{Status: api.RequestRejected, ExpectedRevision: r.Revision, Note: staleNote}
 		w.submitAnswer(ctx, log, project, *c, &answerAttempt{request: r.ID, kind: answerRejection, key: staleKey(c.ExecutionID, r.ID), body: body})
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // rejectExpired answers a dispatch proposal whose acceptance window has
@@ -193,8 +198,7 @@ func (w *loop) rejectExpired(ctx context.Context, log *slog.Logger, project *cli
 // local list before the first character is typed, so an ID that is not on it
 // was never typed.
 func reservedUntyped(r api.CollabRequest, c *remote.Credential) bool {
-	return r.Status == api.RequestAccepted && r.Note == reservationNote &&
-		r.TargetGeneration == c.Generation && !slices.Contains(c.Delivered, r.ID)
+	return evalCandidateFilter(r, c) == workerguards.CandidateVerdictResumeReserved
 }
 
 // markDelivered adds the request ID to the local list and saves the credential.
@@ -244,6 +248,10 @@ func (w *loop) recheckProposal(ctx context.Context, log *slog.Logger, project *c
 // rejection was tried instead of a delivery, which takes it out of the requests
 // still waiting, whether or not the server received the rejection.
 func (w *loop) deliverResolved(ctx context.Context, log *slog.Logger, project *client.Project, c *remote.Credential, r api.CollabRequest, target *Target, window string) (rejected bool) {
+	deliv := projectWorkerDelivery(r, slices.Contains(c.Delivered, r.ID), workerdelivery.DelivStageIdle, 0)
+	if !workerdelivery.Deliverable(deliv, workerDeliveryParams) {
+		return false
+	}
 	resumed := reservedUntyped(r, c)
 	key := reservationKeyPrefix + c.ExecutionID + "-" + r.ID
 	if resumed {
@@ -259,8 +267,22 @@ func (w *loop) deliverResolved(ctx context.Context, log *slog.Logger, project *c
 		log.Warn("reserving request delivery failed", "request", r.ID, "resumed", resumed, "error", err)
 		return false
 	}
+	var ok bool
+	if resumed {
+		deliv, ok = stepWorkerDelivery(deliv, workerdelivery.Resume{})
+	} else {
+		deliv, ok = stepWorkerDelivery(deliv, workerdelivery.Reserve{})
+	}
+	if !ok {
+		return false
+	}
 	if resumed && r.Dispatch != nil {
 		if usable, rejected := w.recheckProposal(ctx, log, project, c, r); !usable {
+			if rejected {
+				stepWorkerDelivery(deliv, workerdelivery.RecheckReject{})
+			} else {
+				stepWorkerDelivery(deliv, workerdelivery.AbortBeforeMark{})
+			}
 			return rejected
 		}
 	}
@@ -270,17 +292,24 @@ func (w *loop) deliverResolved(ctx context.Context, log *slog.Logger, project *c
 	marker := newAckMarker()
 	dir, path, err := w.o.CreateRequestFile(requestBody(c.TaskID, r, marker))
 	if err != nil {
+		stepWorkerDelivery(deliv, workerdelivery.AbortBeforeMark{})
 		log.Error("private request file could not be created; nothing was typed", "request", r.ID, "error", err)
 		return false
 	}
 	save := func(saved remote.Credential) error { return remote.WriteCredential(w.o.Home, saved) }
 	if err := markDelivered(c, r.ID, save); err != nil {
+		stepWorkerDelivery(deliv, workerdelivery.AbortBeforeMark{})
 		w.closeRequestDir(log, r.ID, dir)
 		log.Error("request delivery intent could not be saved", "request", r.ID, "error", err)
 		return false
 	}
+	deliv, ok = stepWorkerDelivery(deliv, workerdelivery.MarkDelivered{})
+	if !ok || !workerdelivery.CanType(deliv, workerDeliveryParams) {
+		return false
+	}
 	err = target.Prompt(requestPointer(c.TaskID, r, path))
 	typedAt := w.o.Now()
+	deliv, _ = stepWorkerDelivery(deliv, workerdelivery.TypePrompt{Ok: err == nil})
 	scope := w.keepRequestFile(ctx, keyOf(*c), r.ID, dir, typedAt.Add(requestFileRetention))
 	if err != nil {
 		log.Warn("request delivery outcome unresolved; automatic retry suppressed", "request", r.ID, "error", err)
@@ -297,6 +326,7 @@ func (w *loop) deliverResolved(ctx context.Context, log *slog.Logger, project *c
 	revision := accepted.Revision
 	if outcome == answerSent {
 		revision = typed.Revision
+		stepWorkerDelivery(deliv, workerdelivery.RecordTyped{})
 	}
 	w.startAckObserver(scope, r.ID, revision, typedAt, cmp.Or(target.Window, window), marker, target.Seen)
 	log.Info("request typed", "request", r.ID, "kind", r.Kind)

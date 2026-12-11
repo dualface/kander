@@ -11,6 +11,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/statemachine/workerguards"
 )
 
 // renewConcurrency is the most renewals in flight at once. The server
@@ -203,8 +204,8 @@ func (w *loop) renewOne(ctx context.Context, c remote.Credential) (result renewa
 	} else {
 		w.serverAnswered(c.ServerURL, w.o.Now())
 	}
-	switch {
-	case err == nil:
+	switch evalRenewInitial(err, c.ResourceKind) {
+	case workerguards.RenewFirstActionConfirmed:
 		w.reconnected(log, c, now)
 		c.RenewedAt = now
 		if err := remote.WriteCredential(w.o.Home, c); err != nil && !errors.Is(err, remote.ErrCredentialReleased) {
@@ -214,11 +215,11 @@ func (w *loop) renewOne(ctx context.Context, c remote.Credential) (result renewa
 		w.owed[keyOf(c)] = struct{}{}
 		w.mu.Unlock()
 		w.notePolicy(c, renewal)
-	case api.IsCode(err, api.CodeTakenOver):
+	case workerguards.RenewFirstActionMarkLost:
 		// A newer generation took the lease over: this execution may never
 		// write again.
 		w.markLost(log, c, err.Error())
-	case api.IsCode(err, api.CodeLeaseInvalid) || api.IsCode(err, api.CodeHeldByOther) || api.IsCode(err, api.CodeNotFound) || c.ResourceKind == "integration" && api.IsCode(err, api.CodeRevisionConflict):
+	case workerguards.RenewFirstActionInspectView:
 		// A released claim is a normal end; a lost or replaced one ends this
 		// execution. Only the server's own view decides: a lease refusal while
 		// the view still shows this generation active or lapsed proves
@@ -245,11 +246,11 @@ func (w *loop) renewOne(ctx context.Context, c remote.Credential) (result renewa
 		if ctx.Err() != nil {
 			return
 		}
-		switch {
-		case lookupErr != nil && !api.IsCode(lookupErr, api.CodeNotFound):
+		switch evalRenewViewCheck(lookupErr, claim, c.Generation, err) {
+		case workerguards.RenewViewActionRetry:
 			// The refusal cannot be read against the server's view yet.
 			w.retry(c, now, errors.Join(err, lookupErr), false)
-		case claim != nil && claim.Generation == c.Generation && claim.Status == api.ClaimReleased:
+		case workerguards.RenewViewActionRemoveReleased:
 			// The owed work goes first: a log call can block, and the work loop
 			// must not start a step for a claim the server released.
 			w.withdrawWork(c)
@@ -257,7 +258,7 @@ func (w *loop) renewOne(ctx context.Context, c remote.Credential) (result renewa
 			if err := remote.RemoveCredential(w.o.Home, c); err != nil {
 				log.Error("credential removal failed", "error", err)
 			}
-		case claim != nil && claim.Generation == c.Generation && api.ClaimStands(claim.Status) && !api.IsCode(err, api.CodeRevisionConflict):
+		case workerguards.RenewViewActionRetryStillStanding:
 			// The refusal proves nothing while the server's view still shows
 			// this generation, so it is retried every renewal interval like an
 			// outage; without a disconnect record it would be retried every tick.

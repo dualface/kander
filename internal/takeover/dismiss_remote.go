@@ -12,6 +12,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/launch"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/statemachine/clientlocalguards"
 	"github.com/dualface/kander/v2/internal/terminal"
 )
 
@@ -36,7 +37,9 @@ func commandRemoteDismiss(cfg *config.Config, task string, timeout float64) erro
 	if err != nil {
 		return err
 	}
-	if card.State != "done" && card.State != "archived" {
+	stateDoneOrArchived := card.State == "done" || card.State == "archived"
+	if !stateDoneOrArchived {
+		evalDismissScenePreRPC(false, false, false, false)
 		return takeoverError("takeover.only_tasks_in_done_or_archived_can_be_dismissed", card.TaskID, card.State)
 	}
 	local, err := service.RetainedForDismiss(card)
@@ -48,28 +51,28 @@ func commandRemoteDismiss(cfg *config.Config, task string, timeout float64) erro
 	// the retained session, or only its agent for an execution started before
 	// remote starts confirmed the discovered session to the server.
 	recordedSession := local.Session
-	if local.Window == cardWindow && agentOnlySession(cardSession, local.Session) {
+	switch evalDismissScenePreRPC(true, local.Window == cardWindow, local.Session == cardSession, agentOnlySession(cardSession, local.Session)) {
+	case clientlocalguards.DismissPreVerdictOkAgentOnly:
 		recordedSession = cardSession
-	}
-	if recordedSession != cardSession || local.Window != cardWindow {
+	case clientlocalguards.DismissPreVerdictSceneMismatch:
 		return remote.LocalExecutionRefused(remote.RefusalSceneMismatch, remote.RefusalValue(local.Session), remote.RefusalValue(local.Window), remote.RefusalValue(cardSession), remote.RefusalValue(cardWindow))
 	}
 	record, err := service.Project.ExecutionRecord(ctx, card.TaskID)
 	if err != nil {
 		return err
 	}
-	if record.SelfClaimed() {
-		return remote.LocalExecutionRefused(remote.RefusalSelfClaimed, card.TaskID, record.Kind)
-	}
-	if mismatch := recordMismatch(record, board.MetadataFrom(card.Text, board.FieldOwner), recordedSession); mismatch != "" {
-		return remote.LocalExecutionRefused(remote.RefusalRecordMismatch, mismatch)
-	}
+	mismatch := recordMismatch(record, board.MetadataFrom(card.Text, board.FieldOwner), recordedSession)
 	backend, address, parsed := terminal.ParseWindow(local.Window)
-	if !parsed || !backend.Capabilities().Container {
-		return takeoverError("takeover.task_has_no_dismissible_terminal_container", local.Window)
-	}
+	containerSupported := parsed && backend.Capabilities().Container
 	agent, reference, _ := strings.Cut(local.Session, " ")
-	if agent == "" || reference == "" {
+	switch evalDismissRecordPostRPC(record.SelfClaimed(), mismatch == "", containerSupported, agent != "" && reference != "") {
+	case clientlocalguards.DismissPostVerdictSelfClaimed:
+		return remote.LocalExecutionRefused(remote.RefusalSelfClaimed, card.TaskID, record.Kind)
+	case clientlocalguards.DismissPostVerdictRecordMismatch:
+		return remote.LocalExecutionRefused(remote.RefusalRecordMismatch, mismatch)
+	case clientlocalguards.DismissPostVerdictNoContainer:
+		return takeoverError("takeover.task_has_no_dismissible_terminal_container", local.Window)
+	case clientlocalguards.DismissPostVerdictSessionInvalid:
 		return remote.LocalExecutionRefused(remote.RefusalSessionInvalid, local.Session)
 	}
 	session := launch.AgentSession{Agent: agent, Reference: reference}
@@ -112,7 +115,7 @@ func commandRemoteDismiss(cfg *config.Config, task string, timeout float64) erro
 	if err != nil {
 		return err
 	}
-	if changed := taskChanges(card, current, local); changed != "" {
+	if changed := taskChanges(card, current, local); evalDismissPreSend(changed != "", false, false) == clientlocalguards.DismissSendVerdictTaskChanged {
 		return remote.LocalExecutionRefused(remote.RefusalTaskChanged, card.TaskID, changed)
 	}
 	// The exit intent is recorded only once every pre-send check passed. A
@@ -187,4 +190,33 @@ func taskChanges(before, after api.Task, local remote.RetainedExecution) string 
 		changes = append(changes, remote.RefusalText("change_claim_generation", local.Generation, after.Claim.Generation))
 	}
 	return strings.Join(changes, "; ")
+}
+
+func evalDismissScenePreRPC(stateDoneOrArchived, windowMatch, sessionExact, agentOnlyValid bool) clientlocalguards.DismissPreVerdict {
+	st, _ := clientlocalguards.Step(clientlocalguards.Initial(clientlocalguards.Params{}), clientlocalguards.DismissScenePreRPC{
+		StateDoneOrArchived: stateDoneOrArchived,
+		WindowMatch:         windowMatch,
+		SessionExact:        sessionExact,
+		AgentOnlyValid:      agentOnlyValid,
+	}, clientlocalguards.Params{})
+	return st.DismissPre
+}
+
+func evalDismissRecordPostRPC(selfClaimed, recordMatch, containerSupported, sessionValid bool) clientlocalguards.DismissPostVerdict {
+	st, _ := clientlocalguards.Step(clientlocalguards.Initial(clientlocalguards.Params{}), clientlocalguards.DismissRecordPostRPC{
+		SelfClaimed:        selfClaimed,
+		RecordMatch:        recordMatch,
+		ContainerSupported: containerSupported,
+		SessionValid:       sessionValid,
+	}, clientlocalguards.Params{})
+	return st.DismissPost
+}
+
+func evalDismissPreSend(taskChanged, paneStale, allowReverse bool) clientlocalguards.DismissSendVerdict {
+	st, _ := clientlocalguards.Step(clientlocalguards.Initial(clientlocalguards.Params{}), clientlocalguards.DismissPreSend{
+		TaskChanged:  taskChanged,
+		PaneStale:    paneStale,
+		AllowReverse: allowReverse,
+	}, clientlocalguards.Params{})
+	return st.DismissSend
 }

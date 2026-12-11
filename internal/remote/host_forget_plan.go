@@ -14,6 +14,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/clientlocalguards"
 )
 
 // ForgetEntry is a secret-free item planned for removal or retained for attention.
@@ -175,8 +176,9 @@ func PlanServerForget(home, serverURL string) (*ServerForgetPlan, error) {
 		return nil, err
 	}
 	for _, f := range policies {
-		if !p.identify(f.Origin, f.ProjectID) {
-			known := false
+		identified := p.identify(f.Origin, f.ProjectID)
+		known := false
+		if !identified {
 			for _, record := range files {
 				if record.valid && p.owns(record.server) && config.PolicyCachePath(home, record.server, record.project) == f.Path {
 					known = true
@@ -188,21 +190,17 @@ func PlanServerForget(home, serverURL string) (*ServerForgetPlan, error) {
 					known = true
 				}
 			}
-			if known {
-				p.Kept = append(p.Kept, ForgetEntry{Path: f.Path, Reason: config.Text("host.forget_damaged"), NextStep: config.Text("host.forget_inspect")})
-			}
-			continue
 		}
+		pathCanonical := identified && f.Path == config.PolicyCachePath(home, f.Origin, f.ProjectID)
 		entry := ForgetEntry{Path: f.Path, policy: &f}
-		if f.Path != config.PolicyCachePath(home, f.Origin, f.ProjectID) {
-			p.keepDamaged(entry)
-			continue
-		}
-		if f.DecodeError != "" {
+		switch evalForgetPolicyFile(identified, known, pathCanonical, f.DecodeError != "") {
+		case clientlocalguards.ForgetPolicyVerdictKeepDamaged:
+			p.keepDamaged(ForgetEntry{Path: f.Path})
+		case clientlocalguards.ForgetPolicyVerdictKeepDecodeError:
 			entry.Reason = f.DecodeError
 			entry.NextStep = config.Text("host.forget_inspect")
 			p.Kept = append(p.Kept, entry)
-		} else {
+		case clientlocalguards.ForgetPolicyVerdictRemovePolicy:
 			p.PolicyCache.add(entry)
 		}
 	}
@@ -310,62 +308,68 @@ func (p *ServerForgetPlan) readFiles(tree, dir string, depth int, files *[]forge
 
 func (p *ServerForgetPlan) planFile(f forgetFile) error {
 	if !f.valid {
-		if p.namespaces[f.namespace] {
-			p.Kept = append(p.Kept, ForgetEntry{Path: f.path, Reason: config.Text("host.forget_damaged"), NextStep: config.Text("host.forget_inspect")})
+		if evalForgetRecordFile(f.tree, false, p.namespaces[f.namespace], false, false, false, false) == clientlocalguards.ForgetRecordVerdictKeepDamaged {
+			p.keepDamaged(ForgetEntry{Path: f.path})
 		}
 		return nil
 	}
 	if !p.owns(f.server) {
+		evalForgetRecordFile(f.tree, true, p.namespaces[f.namespace], false, false, false, false)
 		return nil
 	}
 	if f.namespace != projectNamespace(f.server, f.project) {
-		p.Kept = append(p.Kept, ForgetEntry{Path: f.path, Reason: config.Text("host.forget_identity"), NextStep: config.Text("host.forget_inspect")})
+		if evalForgetRecordFile(f.tree, true, true, true, false, false, false) == clientlocalguards.ForgetRecordVerdictKeepIdentityMismatch {
+			p.Kept = append(p.Kept, ForgetEntry{Path: f.path, Reason: config.Text("host.forget_identity"), NextStep: config.Text("host.forget_inspect")})
+		}
 		return nil
 	}
 	entry := ForgetEntry{Path: f.path}
+	bodyValid := false
+	stopUnfinished := false
 	switch f.tree {
 	case "executions":
 		var c Credential
-		if err := json.Unmarshal(f.data, &c); err != nil || !api.ValidIdentity(c.TaskID) || !api.ValidIdentity(c.ExecutionID) || !api.ValidIdentity(c.ProjectID) || (c.ResourceKind != "" && c.ResourceKind != "group" && c.ResourceKind != "integration") || filepath.Join(credentialDir(p.home, c.ServerURL, c.ProjectID, c.TaskID), c.ExecutionID+".json") != f.path {
-			entry.Reason = config.Text("host.forget_damaged")
-			entry.NextStep = config.Text("host.forget_inspect")
-			p.Kept = append(p.Kept, entry)
-			return nil
-		}
-		entry = forgetCredentialEntry(f.path, c)
-		if c.StopUnfinished() {
-			p.keepUnfinished(entry)
-		} else {
-			p.Credentials.add(entry)
+		if err := json.Unmarshal(f.data, &c); err == nil && api.ValidIdentity(c.TaskID) && api.ValidIdentity(c.ExecutionID) && api.ValidIdentity(c.ProjectID) && (c.ResourceKind == "" || c.ResourceKind == "group" || c.ResourceKind == "integration") && filepath.Join(credentialDir(p.home, c.ServerURL, c.ProjectID, c.TaskID), c.ExecutionID+".json") == f.path {
+			bodyValid = true
+			entry = forgetCredentialEntry(f.path, c)
+			stopUnfinished = c.StopUnfinished()
 		}
 	case "sessions":
 		var c ExecutionContext
-		if json.Unmarshal(f.data, &c) != nil || !api.ValidIdentity(c.ExecutionID) || executionContextPath(p.home, c.ServerURL, c.ProjectID, c.ExecutionID) != f.path {
-			p.keepDamaged(entry)
-			return nil
-		}
-		p.Sessions.add(entry)
+		bodyValid = json.Unmarshal(f.data, &c) == nil && api.ValidIdentity(c.ExecutionID) && executionContextPath(p.home, c.ServerURL, c.ProjectID, c.ExecutionID) == f.path
 	case "cache":
 		var c cachedList
-		if json.Unmarshal(f.data, &c) != nil {
-			p.keepDamaged(entry)
-			return nil
-		}
-		p.ViewCache.add(entry)
+		bodyValid = json.Unmarshal(f.data, &c) == nil
 	case "retained-executions":
 		var c RetainedExecution
-		if json.Unmarshal(f.data, &c) != nil {
-			p.keepDamaged(entry)
-			return nil
-		}
-		p.RetainedExecutions++
+		bodyValid = json.Unmarshal(f.data, &c) == nil
 	case "projects":
 		var marker struct {
 			Schema int `json:"schema"`
 		}
-		if json.Unmarshal(f.data, &marker) != nil || marker.Schema != 1 {
-			p.keepDamaged(entry)
+		bodyValid = json.Unmarshal(f.data, &marker) == nil && marker.Schema == 1
+	}
+	switch evalForgetRecordFile(f.tree, true, true, true, true, bodyValid, stopUnfinished) {
+	case clientlocalguards.ForgetRecordVerdictKeepDamaged:
+		p.keepDamaged(entry)
+	case clientlocalguards.ForgetRecordVerdictKeepStopUnfinished:
+		p.keepUnfinished(entry)
+	case clientlocalguards.ForgetRecordVerdictRemoveCredential:
+		p.Credentials.add(entry)
+	case clientlocalguards.ForgetRecordVerdictRemoveSession:
+		p.Sessions.add(entry)
+	case clientlocalguards.ForgetRecordVerdictRemoveViewCache:
+		p.ViewCache.add(entry)
+	case clientlocalguards.ForgetRecordVerdictCountRetained:
+		p.RetainedExecutions++
+	case clientlocalguards.ForgetRecordVerdictKeepDamagedAndProjectDir:
+		p.keepDamaged(entry)
+		worktrees, err := fs.DirectoryExists(p.home, filepath.Join(filepath.Dir(f.path), "worktrees"))
+		if err != nil {
+			return err
 		}
+		p.KeptDirectories = append(p.KeptDirectories, ForgetDirectory{Path: filepath.Dir(f.path), Worktrees: worktrees})
+	case clientlocalguards.ForgetRecordVerdictKeepProjectDirOnly:
 		worktrees, err := fs.DirectoryExists(p.home, filepath.Join(filepath.Dir(f.path), "worktrees"))
 		if err != nil {
 			return err
@@ -402,14 +406,15 @@ func (p *ServerForgetPlan) Execute(ctx context.Context) {
 			switch {
 			case e.credential != nil:
 				err = RemoveCredential(p.home, *e.credential, CredentialRemovalOptions{PreserveRetained: true, Check: func(current Credential) error {
-					if !p.owns(current.ServerURL) || current.TaskID != e.TaskID || current.ProjectID != e.credential.ProjectID {
+					switch evalForgetExecuteCheck(p.owns(current.ServerURL), current.TaskID == e.TaskID, current.ProjectID == e.credential.ProjectID, current.StopUnfinished()) {
+					case clientlocalguards.ForgetExecVerdictRefuseIdentity:
 						return errors.New(config.Text("host.forget_identity"))
-					}
-					if current.StopUnfinished() {
+					case clientlocalguards.ForgetExecVerdictRefuseStopUnfinished:
 						*e = forgetCredentialEntry(e.Path, current)
 						return errors.New(config.Text("host.forget_stop_unfinished"))
+					default:
+						return nil
 					}
-					return nil
 				}})
 			case e.policy != nil:
 				bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
