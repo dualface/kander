@@ -77,14 +77,17 @@ func (s *Server) reopenProject(u *unopenedProject) {
 		p, err := s.openProject(u.info, revision)
 		s.mu.Lock()
 		u.attempts++
+		if err == nil && !p.startupLeaseLive(s.now()) {
+			err = errors.New("startup lease floor expired before project publication")
+		}
 		if err != nil {
+			if p != nil {
+				if closeErr := p.discardOpen(); closeErr != nil {
+					s.log.Error("closing unpublished project failed", "project", u.info.ID, "error", closeErr)
+				}
+			}
 			if s.closing.Load() {
 				s.mu.Unlock()
-				if p != nil {
-					if closeErr := p.discardOpen(); closeErr != nil {
-						s.log.Error("closing unpublished project failed", "project", u.info.ID, "error", closeErr)
-					}
-				}
 				return
 			}
 			limit := openRetryMax

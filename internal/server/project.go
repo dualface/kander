@@ -56,6 +56,9 @@ type project struct {
 	indexRebuilding atomic.Bool
 	// recoverySettle records replay progress not yet followed by claim settlement. Guarded by mu.
 	recoverySettle bool
+	// startupLeaseFloor is the earliest expiry guaranteed by the most recent
+	// startupLeases pass. Publication gates require s.now().Before(startupLeaseFloor).
+	startupLeaseFloor time.Time
 	// policy is the current project policy (see policy.go). Writes replace it
 	// under mu after the file is written; reads load it without a lock.
 	policy atomic.Pointer[api.ProjectPolicy]

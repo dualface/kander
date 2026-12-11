@@ -240,6 +240,9 @@ func (p *project) tryIndexRebuild() (bool, error) {
 				clear(p.indexDirty)
 				if settled {
 					err = boundaryRefreshStartupLeases(p)
+					if err == nil && !p.startupLeaseLive(p.server.now()) {
+						err = errors.New("startup lease floor expired during index rebuild")
+					}
 				}
 			}
 		}

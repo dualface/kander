@@ -1,19 +1,26 @@
 package server
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/serverclaim"
 	"github.com/dualface/kander/v2/internal/statemachine/servergrouplease"
 	"github.com/dualface/kander/v2/internal/statemachine/serverintegration"
 )
 
-// boundaryRefreshStartupLeases is the startup/recovery publication-boundary
-// hook overridden only by kernel negative-control tests.
-var boundaryRefreshStartupLeases = (*project).refreshStartupLeases
+const maxStartupLeaseRefreshPasses = 3
+
+// boundaryRefreshStartupLeases and enforceStartupLeaseBarrier are publication-
+// boundary hooks overridden only by kernel negative-control tests.
+var (
+	boundaryRefreshStartupLeases = (*project).refreshStartupLeases
+	enforceStartupLeaseBarrier   = (*Server).enforceStartupLeasePublicationBarrier
+)
 
 // startupLeases gives every active lease of the project (task claims, group
 // leases, and integration target leases) at least one TTL from now, through
@@ -26,14 +33,24 @@ var boundaryRefreshStartupLeases = (*project).refreshStartupLeases
 // opening, and opening it again repeats the same writes.
 func (p *project) startupLeases() error {
 	deadline := p.server.now().Add(p.server.ttl)
-	return p.extendActiveLeases(func(expires time.Time) (time.Time, bool) {
+	if err := p.extendActiveLeases(func(expires time.Time) (time.Time, bool) {
 		return deadline, expires.Before(deadline)
-	}, func(err error) error { return err })
+	}, func(err error) error { return err }); err != nil {
+		return err
+	}
+	p.startupLeaseFloor = deadline
+	return nil
+}
+
+// startupLeaseLive reports whether every active lease extended by startupLeases
+// is still strictly unexpired at now.
+func (p *project) startupLeaseLive(now time.Time) bool {
+	return now.Before(p.startupLeaseFloor)
 }
 
 // refreshStartupLeases re-extends active leases at a publication boundary
-// (after reconcileIndex in project.open, after all projects finish opening
-// in Server.load, and after in-process recovery claim settlement + index
+// (after reconcileIndex in project.open, during Server.load's publication
+// barrier, and after in-process recovery claim settlement + index
 // reconciliation) and refreshes any dirty task-index rows whose claim expiry
 // moved. When the server clock has not advanced past the earlier extension,
 // no lease file or index row is written.
@@ -48,6 +65,71 @@ func (p *project) refreshStartupLeases() error {
 		clear(p.indexDirty)
 	}
 	return nil
+}
+
+// enforceStartupLeasePublicationBarrier ensures that every opened project in
+// s.projects still has startupLeaseLive(s.now()) == true at the exact moment
+// Server.load returns to begin HTTP serving. Because refreshing a sibling
+// project (including its dirty task-index rows) can consume time past an
+// earlier project's TTL, this runs up to maxStartupLeaseRefreshPasses passes
+// re-refreshing any lapsed project, isolates projects that repeatedly exceed
+// one full TTL on their own refresh so they cannot starve healthy siblings, and
+// applies a final fail-closed gate isolating any remaining project whose lease
+// floor is not strictly after s.now().
+func (s *Server) enforceStartupLeasePublicationBarrier(projects []api.Project) {
+	isolate := func(info api.Project, p *project, err error) {
+		delete(s.projects, info.ID)
+		delete(s.byName, info.Name)
+		if closeErr := p.discardOpen(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+		u := &unopenedProject{info: info, err: err, since: s.now(), attempts: 1}
+		s.unopened[info.ID] = u
+		s.logOpenFailure(u)
+	}
+	selfExceeded := map[string]int{}
+	for pass := 0; pass < maxStartupLeaseRefreshPasses; pass++ {
+		refreshed := false
+		for _, info := range projects {
+			p, ok := s.projects[info.ID]
+			if !ok || p.startupLeaseLive(s.now()) {
+				continue
+			}
+			refreshed = true
+			if err := boundaryRefreshStartupLeases(p); err != nil {
+				isolate(info, p, err)
+				continue
+			}
+			if !p.startupLeaseLive(s.now()) {
+				selfExceeded[info.ID]++
+				if selfExceeded[info.ID] >= 2 {
+					isolate(info, p, errors.New("startup lease refresh repeatedly exceeded lease TTL"))
+				}
+			}
+		}
+		if !refreshed {
+			break
+		}
+	}
+	// Final fail-closed gate: never expose an opened project whose lease floor
+	// is no longer strictly after the publication clock.
+	for {
+		isolatedAny := false
+		readyNow := s.now()
+		for _, info := range projects {
+			p, ok := s.projects[info.ID]
+			if !ok {
+				continue
+			}
+			if !p.startupLeaseLive(readyNow) {
+				isolatedAny = true
+				isolate(info, p, errors.New("startup lease floor expired before server became ready"))
+			}
+		}
+		if !isolatedAny {
+			break
+		}
+	}
 }
 
 // leaseExtension returns the new expiry of an active lease, and false to leave

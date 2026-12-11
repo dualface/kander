@@ -338,26 +338,10 @@ func (s *Server) load() error {
 			_, _ = boardrecovery.Step(openState, boardrecovery.OpenSucceed{}, boardrecovery.Params{})
 		}
 	}
-	// Refresh active leases across all opened projects at the serving
-	// publication boundary so earlier projects do not lapse while later
-	// projects open during Server.load.
+	// Enforce the startup lease publication barrier across all opened projects
+	// before Server.load returns and HTTP serving starts.
 	if s.maintenance == nil && s.offlineImportProject == "" {
-		for _, info := range projects {
-			p, ok := s.projects[info.ID]
-			if !ok {
-				continue
-			}
-			if err := boundaryRefreshStartupLeases(p); err != nil {
-				delete(s.projects, info.ID)
-				delete(s.byName, info.Name)
-				if closeErr := p.discardOpen(); closeErr != nil {
-					err = errors.Join(err, closeErr)
-				}
-				u := &unopenedProject{info: info, err: err, since: s.now(), attempts: 1}
-				s.unopened[info.ID] = u
-				s.logOpenFailure(u)
-			}
-		}
+		enforceStartupLeaseBarrier(s, projects)
 	}
 	return nil
 }

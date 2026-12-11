@@ -535,11 +535,134 @@ func TestStartupBoundaryRefreshSurvivesSlowIndexAndMultiProjectLoad(t *testing.T
 		}
 	})
 
-	t.Run("negative_control_bypassed_boundary_refresh_lapses_and_allows_takeover", func(t *testing.T) {
+	t.Run("recovers_when_sibling_final_refresh_exceeds_ttl", func(t *testing.T) {
 		dataDir, alphaID, taskID, gen, baseTime := setup(t)
-		orig := boundaryRefreshStartupLeases
+		cur := baseTime
+		clock := func() time.Time { return cur }
+
+		// During project.open and Pass 1 of Server.load's publication barrier:
+		// 1. After alpha's project.open finishes, beta opens and consumes 2*TTL (lapsing alpha).
+		// 2. Pass 1 of enforceStartupLeasePublicationBarrier refreshes alpha at T0+2*TTL,
+		//    and then a slow sibling final refresh on beta advances the clock by ANOTHER 2*TTL
+		//    (exceeding alpha's 90s TTL after alpha's Pass 1 refresh!).
+		// 3. Pass 2 detects that alpha (and beta) lapsed during Pass 1's sibling refresh,
+		//    re-refreshes them, and publishes BOTH live at T0+4*TTL.
+		origRefresh := boundaryRefreshStartupLeases
+		betaFinalSlowOnce := false
+		betaOpened := false
+		boundaryRefreshStartupLeases = func(p *project) error {
+			err := origRefresh(p)
+			switch p.info.Name {
+			case "beta":
+				if !betaOpened {
+					betaOpened = true
+					// Simulate beta opening consuming 2*TTL after alpha opened.
+					cur = cur.Add(2 * api.DefaultTTL)
+					// Also lapse beta's own floor so beta participates in Pass 1 refresh.
+					p.startupLeaseFloor = cur.Add(-time.Second)
+				} else if !betaFinalSlowOnce {
+					betaFinalSlowOnce = true
+					// PMQA-002 attack: beta's Pass 1 final refresh consumes 2*TTL after alpha's Pass 1 refresh!
+					cur = cur.Add(2 * api.DefaultTTL)
+				}
+			}
+			return err
+		}
+		t.Cleanup(func() { boundaryRefreshStartupLeases = origRefresh })
+
+		s, err := Open(Options{DataDir: dataDir, Now: clock, Logger: quietIndexLogger()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		if !betaFinalSlowOnce {
+			t.Fatal("test setup did not trigger sibling slow final refresh")
+		}
+		h := httptest.NewServer(s.Handler())
+		defer h.Close()
+
+		c, err := client.New(h.URL, "host-b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := c.Project(alphaID)
+		shown, err := p.Show(t.Context(), taskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if shown.Claim == nil || shown.Claim.Status != api.ClaimActive {
+			t.Fatalf("after slow sibling final refresh, alpha Show claim=%+v, want ClaimActive", shown.Claim)
+		}
+		wantMin := cur.Add(api.DefaultTTL)
+		if shown.Claim.ExpiresAt.Before(wantMin) {
+			t.Fatalf("alpha expiry=%v, want >= %v", shown.Claim.ExpiresAt, wantMin)
+		}
+		_, err = p.Takeover(t.Context(), "", taskID, api.ClaimRequest{
+			BranchMode:         "main-develop",
+			ClientID:           "host-b",
+			ExecutionID:        "competing-exec",
+			Owner:              "codex",
+			Decision:           "user:takeover",
+			ExpectedGeneration: gen,
+		})
+		if !api.IsCode(err, api.CodeLeaseActive) {
+			t.Fatalf("competing takeover after slow sibling final refresh: got %v, want CodeLeaseActive", err)
+		}
+	})
+
+	t.Run("isolates_chronically_slow_project_when_final_refresh_always_exceeds_ttl", func(t *testing.T) {
+		dataDir, alphaID, _, _, baseTime := setup(t)
+		cur := baseTime
+		clock := func() time.Time { return cur }
+
+		// beta's final refresh ALWAYS takes 2*TTL (chronically slow). The publication
+		// barrier must isolate beta into unopened (CodeNotReady) while re-refreshing
+		// and serving healthy alpha live!
+		origRefresh := boundaryRefreshStartupLeases
+		boundaryRefreshStartupLeases = func(p *project) error {
+			err := origRefresh(p)
+			if p.info.Name == "beta" {
+				cur = cur.Add(2 * api.DefaultTTL)
+			}
+			return err
+		}
+		t.Cleanup(func() { boundaryRefreshStartupLeases = origRefresh })
+
+		s, err := Open(Options{DataDir: dataDir, Now: clock, Logger: quietIndexLogger()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		h := httptest.NewServer(s.Handler())
+		defer h.Close()
+
+		c, err := client.New(h.URL, "host-b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Retries = 0
+		// Healthy alpha stays open and serving with live claims.
+		list, err := c.Project(alphaID).List(t.Context(), "")
+		if err != nil || len(list.Tasks) != 1 || list.Tasks[0].Claim == nil || list.Tasks[0].Claim.Status != api.ClaimActive {
+			t.Fatalf("healthy alpha list: tasks=%+v err=%v", list, err)
+		}
+		// Chronically slow beta is isolated as unopened (CodeNotReady), never served lapsed.
+		betaID := api.ProjectID("beta")
+		if _, err := c.Project(betaID).List(t.Context(), ""); !api.IsCode(err, api.CodeNotReady) {
+			t.Fatalf("chronically slow beta: got %v, want CodeNotReady", err)
+		}
+	})
+
+	t.Run("negative_control_bypassed_publication_barrier_lapses_and_allows_takeover", func(t *testing.T) {
+		dataDir, alphaID, taskID, gen, baseTime := setup(t)
+		origRefresh := boundaryRefreshStartupLeases
+		origBarrier := enforceStartupLeaseBarrier
 		boundaryRefreshStartupLeases = func(*project) error { return nil }
-		t.Cleanup(func() { boundaryRefreshStartupLeases = orig })
+		enforceStartupLeaseBarrier = func(*Server, []api.Project) {}
+		t.Cleanup(func() {
+			boundaryRefreshStartupLeases = origRefresh
+			enforceStartupLeaseBarrier = origBarrier
+		})
 
 		clock := makeSlowClock(dataDir, baseTime)
 		s, err := Open(Options{DataDir: dataDir, Now: clock, Logger: quietIndexLogger()})
@@ -560,7 +683,7 @@ func TestStartupBoundaryRefreshSurvivesSlowIndexAndMultiProjectLoad(t *testing.T
 			t.Fatal(err)
 		}
 		if shown.Claim == nil || shown.Claim.Status != api.ClaimLapsed {
-			t.Fatalf("negative control: without boundary refresh expected ClaimLapsed, got %+v", shown.Claim)
+			t.Fatalf("negative control: without publication barrier expected ClaimLapsed, got %+v", shown.Claim)
 		}
 		grant, err := p.Takeover(t.Context(), "", taskID, api.ClaimRequest{
 			BranchMode:         "main-develop",
@@ -571,7 +694,7 @@ func TestStartupBoundaryRefreshSurvivesSlowIndexAndMultiProjectLoad(t *testing.T
 			ExpectedGeneration: gen,
 		})
 		if err != nil || grant.Claim.Generation != gen+1 {
-			t.Fatalf("negative control: without boundary refresh expected competing takeover to succeed, got grant=%+v err=%v", grant, err)
+			t.Fatalf("negative control: without publication barrier expected competing takeover to succeed, got grant=%+v err=%v", grant, err)
 		}
 	})
 }
