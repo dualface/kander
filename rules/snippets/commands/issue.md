@@ -12,7 +12,7 @@ Reads GitHub issues and turns them into cards or triage sessions. Used by the us
 kander issue repo [--repo HOST/OWNER/REPO]
 kander issue list [--repo HOST/OWNER/REPO] [--state open|closed|all] [--label NAME] [--search TEXT] [--limit N]
 kander issue show NUMBER [--repo HOST/OWNER/REPO] [--comments]
-kander issue import NUMBER [--repo HOST/OWNER/REPO] [--comments] [--type feature|bug|chore|research] [--large] [--language LANG]
+kander issue import NUMBER [--repo HOST/OWNER/REPO] [--comments] [--type feature|bug|chore|research] [--large] [--difficulty <routine|standard|hard|frontier>] [--risk <low|medium|high|critical>] [--scale <S|M|L>] [--language LANG]
 kander issue triage NUMBER [--card TASK_ID] [--repo HOST/OWNER/REPO] [--agent NAME] [--launcher NAME]
 kander issue result NUMBER --card TASK_ID [--repo HOST/OWNER/REPO] [--agent NAME] [--launcher NAME] [--action start|inspect|apply|decide] [--file JSON]
 ```
@@ -22,7 +22,7 @@ kander issue result NUMBER --card TASK_ID [--repo HOST/OWNER/REPO] [--agent NAME
 - `repo [--repo HOST/OWNER/REPO]`: show the resolved repository. Without `--repo`, every `issue` subcommand uses the repository resolved from the checkout's Git remotes.
 - `list [--repo ...] [--state open|closed|all] [--label NAME] [--search TEXT] [--limit N]`: list issues. `--state` defaults to `open`. `--label` may repeat, up to 20 distinct labels compared without case, and an issue must carry every label. `--search` is GitHub issue search text added to the query; it is not the literal title match of `kander list --search`. `--limit` is 1 to 200; default 30.
 - `show NUMBER [--repo ...] [--comments]`: print one issue.
-- `import NUMBER [--repo ...] [--comments] [--type feature|bug|chore|research] [--large] [--language LANG]`: create a card from an issue. `--comments` also reads the issue comments. Without `--type`, the type comes from the issue labels. `--large` and `--language` work as for `kander new`.
+- `import NUMBER [--repo ...] [--comments] [--type feature|bug|chore|research] [--large] [--difficulty <routine|standard|hard|frontier>] [--risk <low|medium|high|critical>] [--scale <S|M|L>] [--language LANG]`: create a card from an issue. `--comments` also reads the issue comments. Without `--type`, the type comes from the issue labels. `--large`, `--difficulty`, `--risk`, `--scale`, and `--language` work as for `kander new`.
 - `triage NUMBER [--card TASK_ID] [--repo ...] [--agent NAME] [--launcher NAME]`: start a triage session.
 - `result NUMBER --card TASK_ID [--repo ...] [--agent NAME] [--launcher NAME] [--action start|inspect|apply|decide] [--file JSON]`: reconcile the completed result of the issue's work set (the anchor card plus its `SOURCE_ISSUE` siblings, `KANDER-ISSUE-RULES.md` "Completed Result Reconciliation"). `--card` is always the anchor card. `--action` defaults to `start`. `--file JSON` is the required input of `apply` and `decide`, at most 64 KiB; with `start` or `inspect` it is refused.
 - `--agent NAME`: for `triage` and `result`, a configured execution agent; default `kanban_agents.small`. With `result` it applies only to `--action start`; the other actions refuse it.

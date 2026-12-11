@@ -39,7 +39,7 @@ Every key is always present. A string field without a value is `""`.
 | `task_id`     | string         | the task ID                                            |
 | `title`       | string         | the card heading                                       |
 | `state`       | string         | `backlog`, `todo`, `working`, `review`, `done`, `archived`, `trash` |
-| `size`        | string         | `small` or `large`                                     |
+| `size`        | string         | `small` or `large` (derived from `DIFFICULTY` and `SCALE` on cards with the assessment lines) |
 | `type`        | string         | the `TYPE` field, for example `Feature`                |
 | `task_group`  | string         | the `TASK_GROUP` field (legacy discussion line included) |
 | `owner`       | string         | the `OWNER` field (executing agent)                    |

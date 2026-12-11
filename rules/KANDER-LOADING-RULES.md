@@ -50,6 +50,7 @@ Phase rules live in `snippets/`; prompts and rule references name what to read. 
 | Snippet | Read when |
 | --- | --- |
 | `snippets/card-content.md` | Creating, completing, updating, or reviewing card content |
+| `snippets/card-assessment.md` | Assessing DIFFICULTY, RISK, and SCALE: creating, reviewing, or raising them |
 | `snippets/execute-single.md` | Executing a card (start, resume, takeover) |
 | `snippets/orchestrate-sessions.md` | Orchestrating; a blocked executing agent |
 | `snippets/failure-recovery.md` | Terminating a card; a stopped or lost executing agent |
