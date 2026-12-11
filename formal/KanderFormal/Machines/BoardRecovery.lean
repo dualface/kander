@@ -118,7 +118,7 @@ def replayStepEvent : EventDecl where
     boolArg "unpartitionedRemain"
   ]
   guard :=
-    andE (orE (phaseIs "rebuilding") (andE (phaseIs "ready") (f "recoverySettle")))
+    andE (orE (phaseIs "rebuilding") (andE (phaseIs "ready") (orE (f "recoverySettle") (notE (f "leasesSettled")))))
       (andE (f "workerActive")
         (andE (orE (f "prepared") (f "unpartitioned"))
           (andE (orE (notE (a "preparedDeparted")) (f "prepared"))
@@ -130,7 +130,8 @@ def replayStepEvent : EventDecl where
   assigns := [
     ("prepared", a "preparedRemain"),
     ("unpartitioned", a "unpartitionedRemain"),
-    ("recoverySettle", orE (f "recoverySettle") (a "preparedDeparted"))
+    ("recoverySettle", orE (f "recoverySettle") (a "preparedDeparted")),
+    ("leasesSettled", .ite (a "preparedDeparted") (.boolLit false) (f "leasesSettled"))
   ]
 
 /-- `unlockBoard` `indexFull` path (`task_index.go:79-88`): a full import
@@ -149,26 +150,47 @@ def fullImportReconciledEvent : EventDecl where
 /-- `reconcileClaims` + `startupLeases` inside `recoverBoardTransactions`:
 runs once `after.Prepared == 0 && recoverySettle` (even when `unpartitioned`
 records still remain or `phase == ready` after `fullImportReconciled`),
-preserving `phase` and `indexValid` to match `task_index.go:79-88,204-213`. -/
+preserving `phase`, `indexValid`, and `leasesSettled = false` until the
+publication-boundary lease refresh passes its `> ttl/2` health gate
+(`confirmRecoveryLeases`). -/
 def settleClaimsEvent : EventDecl where
   name := "settleClaims"
   args := []
   guard := andE (orE (phaseIs "rebuilding") (phaseIs "ready"))
     (andE (f "workerActive") (andE (notE (f "prepared")) (f "recoverySettle")))
   assigns := [
-    ("recoverySettle", .boolLit false),
+    ("recoverySettle", .boolLit false)
+  ]
+
+/-- Publication-boundary lease refresh (`boundaryRefreshStartupLeases` +
+`startupLeaseHealthy(s.now())`) inside `tryIndexRebuild`: clears the pending
+recovery lease obligation (`leasesSettled := true`) only after all prepared and
+unpartitioned records are drained, claims are settled, and the boundary refresh
+retains `> ttl/2` reserve. -/
+def confirmRecoveryLeasesEvent : EventDecl where
+  name := "confirmRecoveryLeases"
+  args := []
+  guard := andE (orE (phaseIs "rebuilding") (phaseIs "ready"))
+    (andE (f "workerActive")
+      (andE (notE (f "prepared"))
+        (andE (notE (f "unpartitioned"))
+          (andE (notE (f "recoverySettle")) (notE (f "leasesSettled"))))))
+  assigns := [
     ("leasesSettled", .boolLit true)
   ]
 
 /-- `reconcileIndex` completion inside `tryIndexRebuild`: runs only when
-`Prepared == 0 && Unpartitioned == 0 && !recoverySettle`, marking the index
-trusted (`phase := ready, indexValid := true`) and releasing worker ownership. -/
+`Prepared == 0 && Unpartitioned == 0 && !recoverySettle && leasesSettled`,
+marking the index trusted (`phase := ready, indexValid := true`) and releasing
+worker ownership. -/
 def finishIndexRebuildEvent : EventDecl where
   name := "finishIndexRebuild"
   args := []
   guard := andE (orE (phaseIs "rebuilding") (phaseIs "ready"))
     (andE (f "workerActive")
-      (andE (notE (f "prepared")) (andE (notE (f "unpartitioned")) (notE (f "recoverySettle")))))
+      (andE (notE (f "prepared"))
+        (andE (notE (f "unpartitioned"))
+          (andE (notE (f "recoverySettle")) (f "leasesSettled")))))
   assigns := [
     ("phase", phaseLit "ready"),
     ("indexValid", .boolLit true),
@@ -186,16 +208,17 @@ def markImportBrokenEvent : EventDecl where
     ("indexValid", .boolLit false)
   ]
 
-/-- Early exit of `tryIndexRebuild` (`task_index.go:199-203`): clears worker
-ownership on server closing/shutdown, `importBroken`, or when neither
-`indexRebuilding` nor `recoverySettle` requires work. -/
+/-- Early exit of `tryIndexRebuild` (`task_index.go`): clears worker ownership
+on server closing/shutdown, `importBroken`, or when neither `indexRebuilding`,
+`recoverySettle`, nor pending recovery lease confirmation (`!leasesSettled`)
+requires work. -/
 def workerExitEvent : EventDecl where
   name := "workerExit"
   args := [boolArg "closing"]
   guard := andE (f "workerActive")
     (orE (a "closing")
       (orE (phaseIs "broken")
-        (andE (phaseNe "rebuilding") (notE (f "recoverySettle")))))
+        (andE (phaseNe "rebuilding") (andE (notE (f "recoverySettle")) (f "leasesSettled")))))
   assigns := [("workerActive", .boolLit false)]
 
 /-- Whether `recoverBoardTransactions` may execute claim and lease settlement. -/
@@ -223,6 +246,14 @@ def servesRequestsQuery : QueryDecl where
   ty := .base .bool
   body := phaseIs "ready"
 
+/-- Whether in-process recovery lease settlement and publication-boundary
+refresh are complete, allowing lease-liveness-sensitive competing claims,
+takeovers, reclaims, and lost-member audits to proceed. -/
+def leasesReadyQuery : QueryDecl where
+  name := "leasesReady"
+  ty := .base .bool
+  body := andE (notE (f "recoverySettle")) (f "leasesSettled")
+
 def boardRecoveryMachine : Machine where
   name := "boardrecovery"
   enums := [⟨"projectPhase", ["unopened", "openFailed", "ready", "rebuilding", "broken"]⟩]
@@ -247,6 +278,7 @@ def boardRecoveryMachine : Machine where
     replayStepEvent,
     fullImportReconciledEvent,
     settleClaimsEvent,
+    confirmRecoveryLeasesEvent,
     finishIndexRebuildEvent,
     markImportBrokenEvent,
     workerExitEvent
@@ -255,7 +287,8 @@ def boardRecoveryMachine : Machine where
     canSettleClaimsQuery,
     canReconcileIndexQuery,
     canStartWorkerQuery,
-    servesRequestsQuery
+    servesRequestsQuery,
+    leasesReadyQuery
   ]
 
 end KanderFormal.Machines.BoardRecovery

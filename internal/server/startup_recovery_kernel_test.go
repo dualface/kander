@@ -50,21 +50,27 @@ func TestBoardRecoveryPreparedVsUnpartitionedAndTwoTierPreconditions(t *testing.
 		UnpartitionedDeparted: false,
 		UnpartitionedRemain:   true,
 	}, boardrecovery.Params{})
-	if !ok || s1.Prepared || !s1.Unpartitioned || !s1.RecoverySettle {
+	if !ok || s1.Prepared || !s1.Unpartitioned || !s1.RecoverySettle || s1.LeasesSettled {
 		t.Fatalf("kernel ReplayStep unexpected: %+v %v", s1, ok)
+	}
+	if boardrecovery.LeasesReady(s1, boardrecovery.Params{}) {
+		t.Fatal("LeasesReady must be false while RecoverySettle=true")
 	}
 	if !boardrecovery.CanSettleClaims(s1, boardrecovery.Params{}) {
 		t.Fatal("Tier 1 CanSettleClaims must be true even while Unpartitioned=true")
 	}
 	s2, ok := boardrecovery.Step(s1, boardrecovery.SettleClaims{}, boardrecovery.Params{})
-	if !ok || s2.RecoverySettle || !s2.LeasesSettled {
+	if !ok || s2.RecoverySettle || s2.LeasesSettled {
 		t.Fatalf("kernel SettleClaims unexpected: %+v %v", s2, ok)
+	}
+	if boardrecovery.LeasesReady(s2, boardrecovery.Params{}) {
+		t.Fatal("LeasesReady must remain false until ConfirmRecoveryLeases succeeds")
 	}
 	if boardrecovery.CanReconcileIndex(s2, boardrecovery.Params{}) {
 		t.Fatal("Tier 2 CanReconcileIndex must remain false while Unpartitioned=true")
 	}
 	if _, ok := boardrecovery.Step(s2, boardrecovery.FinishIndexRebuild{}, boardrecovery.Params{}); ok {
-		t.Fatal("FinishIndexRebuild must be refused while Unpartitioned=true")
+		t.Fatal("FinishIndexRebuild must be refused while Unpartitioned=true or LeasesSettled=false")
 	}
 
 	// Now drive the production tryIndexRebuild path through the exact two-tier boundary:
@@ -141,11 +147,16 @@ func TestBoardRecoveryPreparedVsUnpartitionedAndTwoTierPreconditions(t *testing.
 		t.Fatalf("bypass negative control 1: FinishIndexRebuild must still refuse Unpartitioned=true: rebuilt=%v err=%v", rebuilt, err)
 	}
 
-	// Production-path bypass negative control 2: bypassing both CanReconcileIndex and
-	// FinishIndexRebuild erroneously transitions to Ready while leftover-unpart remains.
+	// Production-path bypass negative control 2: bypassing CanReconcileIndex,
+	// ConfirmRecoveryLeases, and FinishIndexRebuild erroneously transitions to
+	// Ready while leftover-unpart remains.
 	boardRecoveryCanReconcile = func(boardrecovery.State, boardrecovery.Params) bool { return true }
 	boardRecoveryStep = func(st boardrecovery.State, ev boardrecovery.Event, p boardrecovery.Params) (boardrecovery.State, bool) {
-		if _, isFinish := ev.(boardrecovery.FinishIndexRebuild); isFinish {
+		switch ev.(type) {
+		case boardrecovery.ConfirmRecoveryLeases:
+			st.LeasesSettled = true
+			return st, true
+		case boardrecovery.FinishIndexRebuild:
 			st.Phase = boardrecovery.ProjectPhaseReady
 			st.IndexValid = true
 			st.WorkerActive = false

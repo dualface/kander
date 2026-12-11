@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/statemachine/boardrecovery"
 )
@@ -26,6 +27,17 @@ func (p *project) recoveryState(prepared, unpartitioned bool) boardrecovery.Stat
 		IndexValid:     phase == boardrecovery.ProjectPhaseReady && p.index != nil,
 		WorkerActive:   p.indexWake != nil,
 	}
+}
+
+// requireRecoveryLeasesReady refuses lease-liveness-sensitive competing
+// admissions while an in-process recovery still owes claim settlement or a
+// healthy publication-boundary lease refresh (boardrecovery.LeasesReady).
+// The caller holds p.mu.
+func (p *project) requireRecoveryLeasesReady() error {
+	if boardrecovery.LeasesReady(p.recoveryState(false, false), boardrecovery.Params{}) {
+		return nil
+	}
+	return apiError(api.CodeNotReady, "project "+p.info.Name+" is recovering active leases; retry shortly")
 }
 
 func isPendingBoardTransaction(err error) bool {

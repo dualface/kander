@@ -33,6 +33,9 @@ var (
 // reconcileClaims writes claims; a failed write stops the project from
 // opening, and opening it again repeats the same writes.
 func (p *project) startupLeases() error {
+	if p.server.closing.Load() {
+		return closingError()
+	}
 	deadline := p.server.now().Add(p.server.ttl)
 	if err := p.extendActiveLeases(func(expires time.Time) (time.Time, bool) {
 		return deadline, expires.Before(deadline)
@@ -69,15 +72,28 @@ func (p *project) refreshStartupLeases() error {
 	return nil
 }
 
+// activateServing runs the serving-activation startup lease publication
+// barrier at most once per opened Server, shared across RunForeground
+// (immediately before httpServer.Serve) and every embedded Handler() on first
+// request admission. Concurrent first requests wait for the single barrier to
+// finish before entering any route handler.
+func (s *Server) activateServing() {
+	s.servingOnce.Do(func() {
+		s.refreshServingLeases()
+	})
+}
+
 // refreshServingLeases re-enforces the startup lease publication barrier when
-// HTTP request serving activates (first Handler() mount and RunForeground
-// immediately before httpServer.Serve). If Open() already left every opened
-// project with > ttl/2 reserve, this performs zero disk or index writes; if
-// port binding, listen-record persistence, or Ready callbacks eroded the
-// reserve, it refreshes stale projects (or isolates chronically slow ones)
-// before requests are served.
+// HTTP request serving activates (RunForeground immediately before
+// httpServer.Serve and embedded Handler() on first request admission). If
+// Open() already left every opened project with > ttl/2 reserve, this performs
+// zero disk or index writes; if port binding, listen-record persistence, Ready
+// callbacks, or delayed host setup eroded the reserve, it refreshes stale
+// projects (or isolates chronically slow ones) before requests are served.
+// Registration under s.mu ensures Server.Close waits for any in-flight
+// activation pass before releasing server.lock.
 func (s *Server) refreshServingLeases() {
-	if s.maintenance != nil || s.offlineImportProject != "" || s.closing.Load() {
+	if s.maintenance != nil || s.offlineImportProject != "" {
 		return
 	}
 	s.mu.Lock()
@@ -89,7 +105,9 @@ func (s *Server) refreshServingLeases() {
 	for _, p := range s.projects {
 		projects = append(projects, p.info)
 	}
+	s.servingWorkers.Add(1)
 	s.mu.Unlock()
+	defer s.servingWorkers.Done()
 	slices.SortFunc(projects, func(a, b api.Project) int { return strings.Compare(a.ID, b.ID) })
 	enforceStartupLeaseBarrier(s, projects)
 }
@@ -111,6 +129,10 @@ func (s *Server) enforceStartupLeasePublicationBarrier(projects []api.Project) {
 	}
 	isolate := func(info api.Project, p *project, err error) {
 		s.mu.Lock()
+		if s.closing.Load() {
+			s.mu.Unlock()
+			return
+		}
 		cur, ok := s.projects[info.ID]
 		if !ok || cur != p {
 			s.mu.Unlock()
@@ -137,13 +159,23 @@ func (s *Server) enforceStartupLeasePublicationBarrier(projects []api.Project) {
 	}
 	selfExceeded := map[string]int{}
 	for pass := 0; pass < maxStartupLeaseRefreshPasses; pass++ {
+		if s.closing.Load() {
+			return
+		}
 		refreshed := false
 		for _, info := range projects {
+			if s.closing.Load() {
+				return
+			}
 			p, ok := lookup(info.ID)
 			if !ok {
 				continue
 			}
 			p.mu.Lock()
+			if s.closing.Load() {
+				p.mu.Unlock()
+				return
+			}
 			if p.startupLeaseHealthy(s.now()) {
 				p.mu.Unlock()
 				continue
@@ -151,7 +183,11 @@ func (s *Server) enforceStartupLeasePublicationBarrier(projects []api.Project) {
 			refreshed = true
 			err := boundaryRefreshStartupLeases(p)
 			healthyAfter := err == nil && p.startupLeaseHealthy(s.now())
+			closingNow := s.closing.Load()
 			p.mu.Unlock()
+			if closingNow {
+				return
+			}
 			if err != nil {
 				isolate(info, p, err)
 				continue
@@ -170,14 +206,24 @@ func (s *Server) enforceStartupLeasePublicationBarrier(projects []api.Project) {
 	// Final fail-closed gate: never expose an opened project whose remaining
 	// startup lease reserve is <= ttl/2 at the publication clock.
 	for {
+		if s.closing.Load() {
+			return
+		}
 		isolatedAny := false
 		var minFloor time.Time
 		for _, info := range projects {
+			if s.closing.Load() {
+				return
+			}
 			p, ok := lookup(info.ID)
 			if !ok {
 				continue
 			}
 			p.mu.Lock()
+			if s.closing.Load() {
+				p.mu.Unlock()
+				return
+			}
 			floor := p.startupLeaseFloor
 			healthy := p.startupLeaseHealthy(s.now())
 			p.mu.Unlock()
@@ -227,6 +273,9 @@ func (p *project) extendActiveLeases(extend leaseExtension, fail func(error) err
 			continue
 		}
 		for _, name := range names {
+			if p.server.closing.Load() {
+				return closingError()
+			}
 			if err := k.extend(name, extend); err != nil {
 				if err := fail(err); err != nil {
 					return err

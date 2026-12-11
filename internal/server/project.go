@@ -539,6 +539,9 @@ func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) out
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
+	if err := p.requireRecoveryLeasesReady(); err != nil {
+		return outcome{err: err}
+	}
 	check := func() error { return p.checkSnapshotClaim(p.taskClaimCreatesSnapshot(id), revision, branchMode) }
 	run := func() outcome {
 		view, err := board.LoadBoard(p.board)
@@ -709,6 +712,9 @@ func (p *project) takeover(scope receiptScope, id string, req api.ClaimRequest, 
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
+	if err := p.requireRecoveryLeasesReady(); err != nil {
+		return outcome{err: err}
+	}
 	run := func() outcome {
 		t, err := p.show(id)
 		if err != nil {
@@ -886,6 +892,9 @@ func (p *project) reclaim(scope receiptScope, id string, req api.ClaimRequest) o
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
+	if err := p.requireRecoveryLeasesReady(); err != nil {
+		return outcome{err: err}
+	}
 	run := func() outcome {
 		t, err := p.show(id)
 		if err != nil {

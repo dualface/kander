@@ -104,6 +104,9 @@ func (p *project) recoverLostMember(ctx context.Context, scope receiptScope, inp
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
+	if err := p.requireRecoveryLeasesReady(); err != nil {
+		return outcome{err: err}
+	}
 	operation := "group-recover:" + input.Request.GroupID
 	return p.idempotent(scope, operation, input, func() outcome {
 		c, err := p.groupLease(input.Request.GroupID, h)

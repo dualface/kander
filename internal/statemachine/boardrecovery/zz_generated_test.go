@@ -32,6 +32,7 @@ var vectorEvents = []Event{
 	ReplayStep{PreparedDeparted: false, PreparedRemain: false, UnpartitionedDeparted: true, UnpartitionedRemain: false},
 	FullImportReconciled{},
 	SettleClaims{},
+	ConfirmRecoveryLeases{},
 	FinishIndexRebuild{},
 	MarkImportBroken{},
 	WorkerExit{Closing: false},
@@ -76,6 +77,8 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("fullImportReconciled")
 	case SettleClaims:
 		return vectortest.Event("settleClaims")
+	case ConfirmRecoveryLeases:
+		return vectortest.Event("confirmRecoveryLeases")
 	case FinishIndexRebuild:
 		return vectortest.Event("finishIndexRebuild")
 	case MarkImportBroken:
@@ -102,12 +105,17 @@ func encodeQueryServesRequests(s State, p Params) string {
 	return vectortest.Bool(ServesRequests(s, p))
 }
 
+func encodeQueryLeasesReady(s State, p Params) string {
+	return vectortest.Bool(LeasesReady(s, p))
+}
+
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
 		"canSettleClaims", encodeQueryCanSettleClaims(s, p),
 		"canReconcileIndex", encodeQueryCanReconcileIndex(s, p),
 		"canStartWorker", encodeQueryCanStartWorker(s, p),
 		"servesRequests", encodeQueryServesRequests(s, p),
+		"leasesReady", encodeQueryLeasesReady(s, p),
 	)
 }
 

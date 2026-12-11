@@ -243,7 +243,14 @@ func (p *project) tryIndexRebuild() (bool, error) {
 						err = errors.New("startup lease reserve below threshold during index rebuild")
 					}
 					if err == nil {
-						p.recoveryLeasePending = false
+						next, ok := boardRecoveryStep(state, boardrecovery.ConfirmRecoveryLeases{}, boardrecovery.Params{})
+						if !ok {
+							err = fmt.Errorf("board recovery kernel refused ConfirmRecoveryLeases (phase=%v prepared=%v unpartitioned=%v settle=%v leasesSettled=%v)",
+								state.Phase, state.Prepared, state.Unpartitioned, state.RecoverySettle, state.LeasesSettled)
+						} else {
+							state = next
+							p.recoveryLeasePending = !next.LeasesSettled
+						}
 					}
 				}
 			}

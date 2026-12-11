@@ -81,9 +81,10 @@ func RunForeground(ctx context.Context, options Options, listen string) error {
 		options.Ready(s.listen)
 	}
 	// Re-enforce the startup lease publication barrier immediately before
-	// Serve begins accepting HTTP requests so port binding, listen-record
-	// writes, or Ready callbacks cannot erode active lease reserve.
-	s.refreshServingLeases()
+	// Serve begins accepting HTTP requests (sharing s.servingOnce with
+	// Handler()) so port binding, listen-record writes, or Ready callbacks
+	// cannot erode active lease reserve.
+	s.activateServing()
 	// A background start points stderr at <data>/server.log, which then has a
 	// size cap; the capper stops with the server and is waited for.
 	capped := make(chan struct{})

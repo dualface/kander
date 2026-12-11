@@ -76,6 +76,7 @@ private theorem find_startWorker : M.findEvent "startWorker" = some startWorkerE
 private theorem find_replayStep : M.findEvent "replayStep" = some replayStepEvent := rfl
 private theorem find_fullImportReconciled : M.findEvent "fullImportReconciled" = some fullImportReconciledEvent := rfl
 private theorem find_settleClaims : M.findEvent "settleClaims" = some settleClaimsEvent := rfl
+private theorem find_confirmRecoveryLeases : M.findEvent "confirmRecoveryLeases" = some confirmRecoveryLeasesEvent := rfl
 private theorem find_finishIndexRebuild : M.findEvent "finishIndexRebuild" = some finishIndexRebuildEvent := rfl
 private theorem find_markImportBroken : M.findEvent "markImportBroken" = some markImportBrokenEvent := rfl
 private theorem find_workerExit : M.findEvent "workerExit" = some workerExitEvent := rfl
@@ -93,13 +94,15 @@ private theorem ty_worker : M.fieldTy "workerActive" = some (.scalar .bool) := r
 macro "br_simp" "[" ts:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
   `(tactic| simp [step, evalQuery, find_openSucceed, find_openFail, find_reopenPublish, find_faultPrepared,
       find_faultUnpartitioned, find_handOff, find_startWorker, find_replayStep,
-      find_fullImportReconciled, find_settleClaims, find_finishIndexRebuild, find_markImportBroken,
+      find_fullImportReconciled, find_settleClaims, find_confirmRecoveryLeases,
+      find_finishIndexRebuild, find_markImportBroken,
       find_workerExit, ctors_phase, size_phase, ty_phase, ty_prepared, ty_unpart, ty_settle,
       ty_leases, ty_idxValid, ty_worker, lookup, openSucceedEvent, openFailEvent, reopenPublishEvent,
       faultPreparedEvent, faultUnpartitionedEvent, handOffEvent, startWorkerEvent, replayStepEvent,
-      fullImportReconciledEvent, settleClaimsEvent, finishIndexRebuildEvent, markImportBrokenEvent,
+      fullImportReconciledEvent, settleClaimsEvent, confirmRecoveryLeasesEvent,
+      finishIndexRebuildEvent, markImportBrokenEvent,
       workerExitEvent, canSettleClaimsQuery, canReconcileIndexQuery, canStartWorkerQuery,
-      servesRequestsQuery, boolArg, f, a, andE, orE, notE, eqE, neE, phaseLit, phaseIs, phaseNe,
+      servesRequestsQuery, leasesReadyQuery, boolArg, f, a, andE, orE, notE, eqE, neE, phaseLit, phaseIs, phaseNe,
       bindArgs, Ty.conforms, STy.conforms, eval, evalCmp, boolAnd, boolOr, boolNot, indexOf,
       enumV, boolV, evalAssigns, applyUpdates, enc, map_ite, ite_and_self, ite_ite_none, $ts,*])
 
@@ -152,7 +155,7 @@ theorem step_startWorker (p : Params) (x : BR) (_hp : x.phase < 5) (closing : Bo
   by_cases h3 : x.phase = 3 <;> cases closing <;> cases hw : x.worker <;> br_simp [h3, hw]
 
 def ReplayGuard (x : BR) (pd pr ud ur : Bool) : Prop :=
-  (x.phase = 3 ∨ (x.phase = 2 ∧ x.settle = true)) ∧
+  (x.phase = 3 ∨ (x.phase = 2 ∧ (x.settle = true ∨ x.leases = false))) ∧
   x.worker = true ∧
   (x.prepared = true ∨ x.unpart = true) ∧
   (pd = false ∨ x.prepared = true) ∧
@@ -165,13 +168,94 @@ def ReplayGuard (x : BR) (pd pr ud ur : Bool) : Prop :=
 instance (x : BR) (pd pr ud ur : Bool) : Decidable (ReplayGuard x pd pr ud ur) := by
   unfold ReplayGuard; infer_instance
 
+private theorem eval_andE {env e1 e2 b1 b2} (h1 : eval env e1 = some (boolV b1))
+    (h2 : eval env e2 = some (boolV b2)) : eval env (andE e1 e2) = some (boolV (b1 && b2)) := by
+  simp [andE, eval, h1, h2, boolV, boolAnd]
+
+private theorem eval_orE {env e1 e2 b1 b2} (h1 : eval env e1 = some (boolV b1))
+    (h2 : eval env e2 = some (boolV b2)) : eval env (orE e1 e2) = some (boolV (b1 || b2)) := by
+  simp [orE, eval, h1, h2, boolV, boolOr]
+
+private theorem eval_notE {env e b} (h : eval env e = some (boolV b)) :
+    eval env (notE e) = some (boolV (!b)) := by
+  simp [notE, eval, h, boolV, boolNot]
+
 theorem step_replayStep (p : Params) (x : BR) (hp : x.phase < 5) (pd pr ud ur : Bool) :
     step M p (enc x) ⟨"replayStep", [boolV pd, boolV pr, boolV ud, boolV ur]⟩ =
       if ReplayGuard x pd pr ud ur then
-        some (enc { x with prepared := pr, unpart := ur, settle := x.settle || pd })
+        some (enc { x with prepared := pr, unpart := ur, settle := x.settle || pd,
+                           leases := if pd then false else x.leases })
       else none := by
-  have hph : x.phase = 0 ∨ x.phase = 1 ∨ x.phase = 2 ∨ x.phase = 3 ∨ x.phase = 4 := by omega
-  rcases hph with h | h | h | h | h <;> br_simp [ReplayGuard, h]
+  let args : List (String × Val) :=
+    [("preparedDeparted", boolV pd), ("preparedRemain", boolV pr),
+     ("unpartitionedDeparted", boolV ud), ("unpartitionedRemain", boolV ur)]
+  let env : Env := ⟨M, p, enc x, args, []⟩
+  have hbind : bindArgs M p replayStepEvent.args [boolV pd, boolV pr, boolV ud, boolV ur] = some args := by
+    simp [args, replayStepEvent, boolArg, bindArgs, Ty.conforms, STy.conforms, boolV]
+  have hf_ph3 : eval env (phaseIs "rebuilding") = some (boolV (decide (x.phase = 3))) := by
+    have : x.phase = 0 ∨ x.phase = 1 ∨ x.phase = 2 ∨ x.phase = 3 ∨ x.phase = 4 := by omega
+    rcases this with h | h | h | h | h <;>
+      simp [env, phaseIs, eqE, f, phaseLit, eval, evalCmp, lookup, ctors_phase, indexOf, enumV, boolV, enc, h]
+  have hf_ph2 : eval env (phaseIs "ready") = some (boolV (decide (x.phase = 2))) := by
+    have : x.phase = 0 ∨ x.phase = 1 ∨ x.phase = 2 ∨ x.phase = 3 ∨ x.phase = 4 := by omega
+    rcases this with h | h | h | h | h <;>
+      simp [env, phaseIs, eqE, f, phaseLit, eval, evalCmp, lookup, ctors_phase, indexOf, enumV, boolV, enc, h]
+  have hf_wk : eval env (f "workerActive") = some (boolV x.worker) := by simp [env, f, eval, lookup, enc]
+  have hf_pr : eval env (f "prepared") = some (boolV x.prepared) := by simp [env, f, eval, lookup, enc]
+  have hf_un : eval env (f "unpartitioned") = some (boolV x.unpart) := by simp [env, f, eval, lookup, enc]
+  have hf_st : eval env (f "recoverySettle") = some (boolV x.settle) := by simp [env, f, eval, lookup, enc]
+  have hf_ls : eval env (f "leasesSettled") = some (boolV x.leases) := by simp [env, f, eval, lookup, enc]
+  have ha_pd : eval env (a "preparedDeparted") = some (boolV pd) := by simp [env, args, a, eval, lookup]
+  have ha_pr : eval env (a "preparedRemain") = some (boolV pr) := by simp [env, args, a, eval, lookup]
+  have ha_ud : eval env (a "unpartitionedDeparted") = some (boolV ud) := by simp [env, args, a, eval, lookup]
+  have ha_ur : eval env (a "unpartitionedRemain") = some (boolV ur) := by simp [env, args, a, eval, lookup]
+  have hguard_raw : eval env replayStepEvent.guard = some (boolV (
+      (decide (x.phase = 3) || (decide (x.phase = 2) && (x.settle || !x.leases))) &&
+      (x.worker && ((x.prepared || x.unpart) &&
+        ((!pd || x.prepared) && ((!pr || x.prepared) && ((!ud || x.unpart) &&
+        ((!ur || (x.unpart || pd)) && ((!x.prepared || (pd || pr)) && (!x.unpart || (ud || ur))))))))))) :=
+    eval_andE (eval_orE hf_ph3 (eval_andE hf_ph2 (eval_orE hf_st (eval_notE hf_ls))))
+      (eval_andE hf_wk (eval_andE (eval_orE hf_pr hf_un)
+        (eval_andE (eval_orE (eval_notE ha_pd) hf_pr)
+          (eval_andE (eval_orE (eval_notE ha_pr) hf_pr)
+            (eval_andE (eval_orE (eval_notE ha_ud) hf_un)
+              (eval_andE (eval_orE (eval_notE ha_ur) (eval_orE hf_un ha_pd))
+                (eval_andE (eval_orE (eval_notE hf_pr) (eval_orE ha_pd ha_pr))
+                  (eval_orE (eval_notE hf_un) (eval_orE ha_ud ha_ur)))))))))
+  have hguard_eq : (
+      (decide (x.phase = 3) || (decide (x.phase = 2) && (x.settle || !x.leases))) &&
+      (x.worker && ((x.prepared || x.unpart) &&
+        ((!pd || x.prepared) && ((!pr || x.prepared) && ((!ud || x.unpart) &&
+        ((!ur || (x.unpart || pd)) && ((!x.prepared || (pd || pr)) && (!x.unpart || (ud || ur)))))))))) =
+      decide (ReplayGuard x pd pr ud ur) := by
+    apply Bool.eq_iff_iff.mpr
+    simp [ReplayGuard]
+  have hguard : eval env replayStepEvent.guard = some (boolV (decide (ReplayGuard x pd pr ud ur))) := by
+    rw [hguard_raw, hguard_eq]
+  have hassign : evalAssigns env replayStepEvent.assigns =
+      some [("prepared", boolV pr), ("unpartitioned", boolV ur),
+            ("recoverySettle", boolV (x.settle || pd)),
+            ("leasesSettled", boolV (if pd then false else x.leases))] := by
+    cases pd <;>
+      simp [env, args, replayStepEvent, f, a, orE, evalAssigns, eval, boolOr, lookup,
+        ty_prepared, ty_unpart, ty_settle, ty_leases, Ty.conforms, STy.conforms,
+        boolV, enc]
+  rw [step, find_replayStep]
+  change (bindArgs M p replayStepEvent.args [boolV pd, boolV pr, boolV ud, boolV ur]).bind
+      (fun a' => (eval ⟨M, p, enc x, a', []⟩ replayStepEvent.guard).bind
+        (fun g => if g = boolV true then
+          Option.map (applyUpdates (enc x)) (evalAssigns ⟨M, p, enc x, a', []⟩ replayStepEvent.assigns)
+        else none)) = _
+  rw [hbind]; dsimp only [Option.bind_some]
+  change (eval env replayStepEvent.guard).bind
+      (fun g => if g = boolV true then
+        Option.map (applyUpdates (enc x)) (evalAssigns env replayStepEvent.assigns)
+      else none) = _
+  rw [hguard]; dsimp only [Option.bind_some]
+  rw [hassign]
+  by_cases hrg : ReplayGuard x pd pr ud ur
+  · simp [hrg, boolV, applyUpdates, lookup, enc]
+  · simp [hrg, boolV]
 
 theorem step_fullImportReconciled (p : Params) (x : BR) (_hp : x.phase < 5) :
     step M p (enc x) ⟨"fullImportReconciled", []⟩ =
@@ -183,16 +267,25 @@ theorem step_fullImportReconciled (p : Params) (x : BR) (_hp : x.phase < 5) :
 theorem step_settleClaims (p : Params) (x : BR) (hp : x.phase < 5) :
     step M p (enc x) ⟨"settleClaims", []⟩ =
       if (x.phase = 3 ∨ x.phase = 2) ∧ x.worker = true ∧ x.prepared = false ∧ x.settle = true then
-        some (enc { x with settle := false, leases := true })
+        some (enc { x with settle := false })
       else none := by
   have : x.phase = 0 ∨ x.phase = 1 ∨ x.phase = 2 ∨ x.phase = 3 ∨ x.phase = 4 := by omega
   rcases this with h | h | h | h | h <;> cases hw : x.worker <;> cases hpr : x.prepared <;>
     cases hs : x.settle <;> br_simp [h, hw, hpr, hs]
 
+theorem step_confirmRecoveryLeases (p : Params) (x : BR) (hp : x.phase < 5) :
+    step M p (enc x) ⟨"confirmRecoveryLeases", []⟩ =
+      if (x.phase = 3 ∨ x.phase = 2) ∧ x.worker = true ∧
+          x.prepared = false ∧ x.unpart = false ∧ x.settle = false ∧ x.leases = false then
+        some (enc { x with leases := true })
+      else none := by
+  have : x.phase = 0 ∨ x.phase = 1 ∨ x.phase = 2 ∨ x.phase = 3 ∨ x.phase = 4 := by omega
+  rcases this with h | h | h | h | h <;> br_simp [h]
+
 theorem step_finishIndexRebuild (p : Params) (x : BR) (hp : x.phase < 5) :
     step M p (enc x) ⟨"finishIndexRebuild", []⟩ =
       if (x.phase = 3 ∨ x.phase = 2) ∧ x.worker = true ∧
-          x.prepared = false ∧ x.unpart = false ∧ x.settle = false then
+          x.prepared = false ∧ x.unpart = false ∧ x.settle = false ∧ x.leases = true then
         some (enc { x with phase := 2, idxValid := true, worker := false })
       else none := by
   have : x.phase = 0 ∨ x.phase = 1 ∨ x.phase = 2 ∨ x.phase = 3 ∨ x.phase = 4 := by omega
@@ -208,12 +301,15 @@ theorem step_markImportBroken (p : Params) (x : BR) (hp : x.phase < 5) :
 
 theorem step_workerExit (p : Params) (x : BR) (hp : x.phase < 5) (closing : Bool) :
     step M p (enc x) ⟨"workerExit", [boolV closing]⟩ =
-      if x.worker = true ∧ (closing = true ∨ x.phase = 4 ∨ (x.phase ≠ 3 ∧ x.settle = false)) then
+      if x.worker = true ∧ (closing = true ∨ x.phase = 4 ∨ (x.phase ≠ 3 ∧ x.settle = false ∧ x.leases = true)) then
         some (enc { x with worker := false })
       else none := by
   have : x.phase = 0 ∨ x.phase = 1 ∨ x.phase = 2 ∨ x.phase = 3 ∨ x.phase = 4 := by omega
-  rcases this with h | h | h | h | h <;> cases closing <;> cases hw : x.worker <;> cases hs : x.settle <;>
-    br_simp [h, hw, hs]
+  rcases this with h | h | h | h | h <;>
+    simp [step, find_workerExit, ctors_phase, ty_worker, lookup, workerExitEvent, boolArg,
+      f, a, andE, orE, notE, eqE, neE, phaseLit, phaseIs, phaseNe, bindArgs, Ty.conforms,
+      STy.conforms, eval, evalCmp, boolAnd, boolOr, boolNot, indexOf, enumV, boolV,
+      evalAssigns, applyUpdates, enc, h]
 
 /-! ## Query evaluation lemmas -/
 
@@ -233,6 +329,10 @@ theorem query_servesRequests (p : Params) (x : BR) (hp : x.phase < 5) :
   have : x.phase = 0 ∨ x.phase = 1 ∨ x.phase = 2 ∨ x.phase = 3 ∨ x.phase = 4 := by omega
   rcases this with h | h | h | h | h <;> br_simp [h]
 
+theorem query_leasesReady (p : Params) (x : BR) :
+    evalQuery M p (enc x) leasesReadyQuery = some (boolV (!x.settle && x.leases)) := by
+  cases hs : x.settle <;> cases hl : x.leases <;> br_simp [hs, hl]
+
 /-! ## SafetyCert and inductive invariant -/
 
 theorem init (p : Params) : Inv p (initial M p) := by
@@ -243,7 +343,8 @@ private theorem events_cases {ev : EventDecl} (h : ev ∈ M.events) :
     ev = openSucceedEvent ∨ ev = openFailEvent ∨ ev = reopenPublishEvent ∨
     ev = faultPreparedEvent ∨ ev = faultUnpartitionedEvent ∨ ev = handOffEvent ∨
     ev = startWorkerEvent ∨ ev = replayStepEvent ∨ ev = fullImportReconciledEvent ∨
-    ev = settleClaimsEvent ∨ ev = finishIndexRebuildEvent ∨ ev = markImportBrokenEvent ∨
+    ev = settleClaimsEvent ∨ ev = confirmRecoveryLeasesEvent ∨
+    ev = finishIndexRebuildEvent ∨ ev = markImportBrokenEvent ∨
     ev = workerExitEvent := by
   simpa [M, boardRecoveryMachine] using h
 
@@ -255,7 +356,7 @@ theorem step_inv (p : Params) (s s' : State) (e : Event)
   obtain ⟨hp, hinit, hidx, hbrk⟩ := hgood
   cases e with | mk en ea =>
   simp only at hname; subst hname
-  rcases events_cases hev with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  rcases events_cases hev with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · obtain ⟨rfl, -⟩ := bindArgs_nil hargs
     dsimp only [openSucceedEvent] at hstep; rw [step_openSucceed] at hstep
     split at hstep <;> cases hstep
@@ -324,6 +425,12 @@ theorem step_inv (p : Params) (s s' : State) (e : Event)
     refine ⟨_, rfl, ?_⟩; simp only [Good]
     exact ⟨hp, fun h01 => by rcases hc.1 with h | h <;> omega, hidx, hbrk⟩
   · obtain ⟨rfl, -⟩ := bindArgs_nil hargs
+    dsimp only [confirmRecoveryLeasesEvent] at hstep; rw [step_confirmRecoveryLeases p x hp] at hstep
+    split at hstep <;> cases hstep
+    rename_i hc
+    refine ⟨_, rfl, ?_⟩; simp only [Good]
+    exact ⟨hp, fun h01 => by rcases hc.1 with h | h <;> omega, hidx, hbrk⟩
+  · obtain ⟨rfl, -⟩ := bindArgs_nil hargs
     dsimp only [finishIndexRebuildEvent] at hstep; rw [step_finishIndexRebuild p x hp] at hstep
     split at hstep <;> cases hstep
     rename_i hc
@@ -364,27 +471,28 @@ theorem prepared_blocks_settle_and_rebuild (p : Params) (x : BR) (hp : x.phase <
   · rw [query_canReconcileIndex p x hp]; simp [hprep]
 
 /-- When `after.Prepared == 0 && recoverySettle == true` while `unpartitioned == true`,
-`settleClaims` succeeds (preserving `phase`) while `finishIndexRebuild` remains
-blocked until `unpartitioned` is cleared too. -/
+`settleClaims` succeeds (preserving `phase` and `leasesSettled`) while
+`finishIndexRebuild` remains blocked until `unpartitioned` is cleared and
+`leasesSettled = true`. -/
 theorem unpartitioned_blocks_rebuild_not_settle (p : Params) (x : BR) (hp : x.phase < 5)
     (hph : x.phase = 3 ∨ x.phase = 2) (hw : x.worker = true)
     (hnp : x.prepared = false) (hunp : x.unpart = true) (hset : x.settle = true) :
-    step M p (enc x) ⟨"settleClaims", []⟩ = some (enc { x with settle := false, leases := true }) ∧
-    step M p (enc { x with settle := false, leases := true }) ⟨"finishIndexRebuild", []⟩ = none ∧
+    step M p (enc x) ⟨"settleClaims", []⟩ = some (enc { x with settle := false }) ∧
+    step M p (enc { x with settle := false }) ⟨"finishIndexRebuild", []⟩ = none ∧
     evalQuery M p (enc x) canSettleClaimsQuery = some (boolV true) ∧
-    evalQuery M p (enc { x with settle := false, leases := true }) canReconcileIndexQuery = some (boolV false) := by
+    evalQuery M p (enc { x with settle := false }) canReconcileIndexQuery = some (boolV false) := by
   refine ⟨?_, ?_, ?_, ?_⟩
   · rw [step_settleClaims p x hp]; simp [hph, hw, hnp, hset]
-  · rw [step_finishIndexRebuild p { x with settle := false, leases := true } hp]; simp [hunp]
+  · rw [step_finishIndexRebuild p { x with settle := false } hp]; simp [hunp]
   · rw [query_canSettleClaims]; simp [hnp, hset]
-  · rw [query_canReconcileIndex p { x with settle := false, leases := true } hp]; simp [hunp]
+  · rw [query_canReconcileIndex p { x with settle := false } hp]; simp [hunp]
 
 /-- When no `prepared` records exist, departing `unpartitioned` records never
-flip `recoverySettle` from `false` to `true`. -/
+flip `recoverySettle` from `false` to `true` and never disturb `leasesSettled`. -/
 theorem unpartitioned_departure_does_not_set_recoverySettle (p : Params) (x : BR) (hp : x.phase < 5)
     (hnp : x.prepared = false) (pd pr ud ur : Bool) {s' : State}
     (hstep : step M p (enc x) ⟨"replayStep", [boolV pd, boolV pr, boolV ud, boolV ur]⟩ = some s') :
-    pd = false ∧ s' = enc { x with prepared := pr, unpart := ur, settle := x.settle } := by
+    pd = false ∧ s' = enc { x with prepared := pr, unpart := ur, settle := x.settle, leases := x.leases } := by
   rw [step_replayStep p x hp] at hstep
   split at hstep
   · rename_i hrg
@@ -404,22 +512,31 @@ theorem handOff_refused_while_worker_active (p : Params) (x : BR) (hp : x.phase 
     step M p (enc x) ⟨"handOff", []⟩ = none := by
   rw [step_handOff p x hp]; simp [hw]
 
-/-- `workerExit` accepts all 4 early-exit conditions (`closing`, `phase = broken`,
-`phase ≠ rebuilding ∧ !recoverySettle`) and refuses early exit when
-`phase = ready ∧ recoverySettle = true ∧ closing = false`. -/
+/-- `workerExit` accepts early exit on `closing`, `phase = broken`, or
+`phase ≠ rebuilding ∧ !recoverySettle ∧ leasesSettled`, and refuses early exit
+in `phase = ready` whenever `recoverySettle = true` OR `leasesSettled = false`
+(preventing `FullImportReconciled` from abandoning pending lease refresh). -/
 theorem workerExit_early_exits_and_settle_guard (p : Params) (x : BR) (hp : x.phase < 5)
     (hw : x.worker = true) :
     step M p (enc x) ⟨"workerExit", [boolV true]⟩ = some (enc { x with worker := false }) ∧
     (x.phase = 4 → step M p (enc x) ⟨"workerExit", [boolV false]⟩ = some (enc { x with worker := false })) ∧
-    (x.phase = 2 → x.settle = false →
+    (x.phase = 2 → x.settle = false → x.leases = true →
       step M p (enc x) ⟨"workerExit", [boolV false]⟩ = some (enc { x with worker := false })) ∧
     (x.phase = 2 → x.settle = true →
-      step M p (enc x) ⟨"workerExit", [boolV false]⟩ = none) := by
-  refine ⟨?_, ?_, ?_, ?_⟩
+      step M p (enc x) ⟨"workerExit", [boolV false]⟩ = none) ∧
+    (x.phase = 2 → x.leases = false →
+      step M p (enc x) ⟨"workerExit", [boolV false]⟩ = none) ∧
+    ((x.settle = true ∨ x.leases = false) →
+      evalQuery M p (enc x) leasesReadyQuery = some (boolV false)) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
   · rw [step_workerExit p x hp]; simp [hw]
   · intro h4; rw [step_workerExit p x hp]; simp [hw, h4]
-  · intro h2 hns; rw [step_workerExit p x hp]; simp [hw, h2, hns]
+  · intro h2 hns hl; rw [step_workerExit p x hp]; simp [hw, h2, hns, hl]
   · intro h2 hs; rw [step_workerExit p x hp]; simp [hw, h2, hs]
+  · intro h2 hnl; rw [step_workerExit p x hp]; simp [hw, h2, hnl]
+  · intro hblk; rw [query_leasesReady]; rcases hblk with hs | hnl
+    · simp [hs]
+    · simp [hnl]
 
 /-- Once `importBroken` (`phase = 4`) is marked, `startWorker`, `handOff`, and
 `finishIndexRebuild` are all blocked until a server restart. -/
@@ -433,16 +550,53 @@ theorem broken_blocks_rebuild_until_restart (p : Params) (x : BR) (h4 : x.phase 
   · rw [step_handOff p x hp]; simp [h4]
   · rw [step_finishIndexRebuild p x hp]; simp [h4]
 
+/-- PMQA-006 `ready` compatibility path: after `replayStep` clears `prepared`,
+a full import (`fullImportReconciled`) moves `phase` back to `ready` while
+preserving `recoverySettle = true, leasesSettled = false`; `settleClaims` clears
+`recoverySettle` but leaves `leasesSettled = false`, blocking BOTH `workerExit`
+and `finishIndexRebuild` AND keeping `leasesReady = false` across retries until
+`confirmRecoveryLeases` restores `leasesSettled = true`. -/
+theorem fullImport_ready_retry_preserves_lease_obligation (p : Params) :
+    let sFull : BR := ⟨2, false, false, true, false, true, true⟩
+    let sPending : BR := ⟨2, false, false, false, false, true, true⟩
+    let sConfirmed : BR := ⟨2, false, false, false, true, true, true⟩
+    let sDone : BR := ⟨2, false, false, false, true, true, false⟩
+    Reachable M p (enc sFull) ∧
+    step M p (enc sFull) ⟨"settleClaims", []⟩ = some (enc sPending) ∧
+    step M p (enc sPending) ⟨"workerExit", [boolV false]⟩ = none ∧
+    step M p (enc sPending) ⟨"finishIndexRebuild", []⟩ = none ∧
+    evalQuery M p (enc sPending) leasesReadyQuery = some (boolV false) ∧
+    step M p (enc sPending) ⟨"confirmRecoveryLeases", []⟩ = some (enc sConfirmed) ∧
+    step M p (enc sConfirmed) ⟨"finishIndexRebuild", []⟩ = some (enc sDone) ∧
+    evalQuery M p (enc sDone) leasesReadyQuery = some (boolV true) := by
+  have r0 : Reachable M p (enc ⟨0, false, false, false, false, false, false⟩) := .init
+  have rReady : Reachable M p (enc ⟨2, false, false, false, true, true, false⟩) :=
+    .step ⟨"openSucceed", []⟩ r0 (by rw [step_openSucceed]; rfl)
+  have rFaultP : Reachable M p (enc ⟨3, true, false, false, true, false, true⟩) :=
+    .step ⟨"faultPrepared", [boolV true]⟩ rReady (by rw [step_faultPrepared]; rfl)
+  have rAfterReplay : Reachable M p (enc ⟨3, false, false, true, false, false, true⟩) :=
+    .step ⟨"replayStep", [boolV true, boolV false, boolV false, boolV false]⟩ rFaultP
+      (by rw [step_replayStep p _ (by decide)]; rfl)
+  have rFullImport : Reachable M p (enc ⟨2, false, false, true, false, true, true⟩) :=
+    .step ⟨"fullImportReconciled", []⟩ rAfterReplay (by rw [step_fullImportReconciled p _ (by decide)]; rfl)
+  refine ⟨rFullImport, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [step_settleClaims p _ (by decide)]; rfl
+  · rw [step_workerExit p _ (by decide)]; rfl
+  · rw [step_finishIndexRebuild p _ (by decide)]; rfl
+  · rw [query_leasesReady]; rfl
+  · rw [step_confirmRecoveryLeases p _ (by decide)]; rfl
+  · rw [step_finishIndexRebuild p _ (by decide)]; rfl
+  · rw [query_leasesReady]; rfl
+
 /-- Non-empty reachability witnesses from `initial`: full recovery cycle
-(ending with `finishIndexRebuild`), `handOff` + worker backoff protection,
-`fullImportReconciled` (`ready && recoverySettle`) -> `settleClaims` ->
-`finishIndexRebuild`, `Unpartitioned`-only recovery, `broken` + `workerExit`,
-and `openFail`/`reopenPublish`. -/
+(ending with `confirmRecoveryLeases` -> `finishIndexRebuild`), `handOff` + worker
+backoff protection, `fullImportReconciled` (`ready && recoverySettle && !leasesSettled`),
+`Unpartitioned`-only recovery, `broken` + `workerExit`, and `openFail`/`reopenPublish`. -/
 theorem witness_all_recovery_paths_reachable (p : Params) :
     Reachable M p (enc ⟨2, false, false, false, true, true, false⟩) ∧
     Reachable M p (enc ⟨1, false, false, false, false, false, false⟩) ∧
     Reachable M p (enc ⟨3, true, false, false, true, false, true⟩) ∧
-    Reachable M p (enc ⟨2, false, false, true, true, true, true⟩) ∧
+    Reachable M p (enc ⟨2, false, false, true, false, true, true⟩) ∧
     Reachable M p (enc ⟨3, false, true, false, true, false, true⟩) ∧
     Reachable M p (enc ⟨4, false, false, false, true, false, false⟩) := by
   have r0 : Reachable M p (enc ⟨0, false, false, false, false, false, false⟩) := .init
@@ -452,15 +606,17 @@ theorem witness_all_recovery_paths_reachable (p : Params) :
     .step ⟨"openSucceed", []⟩ r0 (by rw [step_openSucceed]; rfl)
   have rFaultP : Reachable M p (enc ⟨3, true, false, false, true, false, true⟩) :=
     .step ⟨"faultPrepared", [boolV true]⟩ rReady (by rw [step_faultPrepared]; rfl)
-  have rAfterReplay : Reachable M p (enc ⟨3, false, false, true, true, false, true⟩) :=
+  have rAfterReplay : Reachable M p (enc ⟨3, false, false, true, false, false, true⟩) :=
     .step ⟨"replayStep", [boolV true, boolV false, boolV false, boolV false]⟩ rFaultP
       (by rw [step_replayStep p _ (by decide)]; rfl)
-  have rFullImport : Reachable M p (enc ⟨2, false, false, true, true, true, true⟩) :=
+  have rFullImport : Reachable M p (enc ⟨2, false, false, true, false, true, true⟩) :=
     .step ⟨"fullImportReconciled", []⟩ rAfterReplay (by rw [step_fullImportReconciled p _ (by decide)]; rfl)
-  have rSettledReady : Reachable M p (enc ⟨2, false, false, false, true, true, true⟩) :=
+  have rSettledReady : Reachable M p (enc ⟨2, false, false, false, false, true, true⟩) :=
     .step ⟨"settleClaims", []⟩ rFullImport (by rw [step_settleClaims p _ (by decide)]; rfl)
+  have rConfirmedReady : Reachable M p (enc ⟨2, false, false, false, true, true, true⟩) :=
+    .step ⟨"confirmRecoveryLeases", []⟩ rSettledReady (by rw [step_confirmRecoveryLeases p _ (by decide)]; rfl)
   have _rFinishedFromReady : Reachable M p (enc ⟨2, false, false, false, true, true, false⟩) :=
-    .step ⟨"finishIndexRebuild", []⟩ rSettledReady (by rw [step_finishIndexRebuild p _ (by decide)]; rfl)
+    .step ⟨"finishIndexRebuild", []⟩ rConfirmedReady (by rw [step_finishIndexRebuild p _ (by decide)]; rfl)
   have rFaultU : Reachable M p (enc ⟨3, false, true, false, true, false, true⟩) :=
     .step ⟨"faultUnpartitioned", []⟩ rReady (by rw [step_faultUnpartitioned]; rfl)
   have rBroken : Reachable M p (enc ⟨4, false, false, false, true, false, false⟩) :=
@@ -478,6 +634,7 @@ def audited : List Lean.Name := [
   ``handOff_refused_while_worker_active,
   ``workerExit_early_exits_and_settle_guard,
   ``broken_blocks_rebuild_until_restart,
+  ``fullImport_ready_retry_preserves_lease_obligation,
   ``witness_all_recovery_paths_reachable
 ]
 

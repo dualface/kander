@@ -95,7 +95,8 @@ type Server struct {
 	lock                 *fs.ExclusiveLock
 	lockFile             *os.File
 	ready                atomic.Bool
-	handlerActivated     atomic.Bool
+	servingOnce          sync.Once
+	servingWorkers       sync.WaitGroup
 	closing              atomic.Bool
 	closeOnce            func() error
 	indexWorkers         sync.WaitGroup
@@ -243,6 +244,9 @@ func (s *Server) close() error {
 	s.ready.Store(false)
 	s.mu.Unlock()
 	s.shutdownCancel()
+	// Wait for any in-flight serving-activation lease barrier before waiting
+	// for openWorkers, closing indexes, or releasing server.lock.
+	s.servingWorkers.Wait()
 	// An opener either published before closing or discards its private project.
 	s.openWorkers.Wait()
 	// Registration holds mu through publication. Snapshot its projects, then

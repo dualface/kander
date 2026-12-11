@@ -23,14 +23,16 @@ const maxBody = 32 << 20
 // maxWait bounds an event long poll.
 const maxWait = 60 * time.Second
 
-// Handler returns the /api/v1 routes. On its first activation on an opened
-// server, it re-enforces the startup lease publication barrier so any delay
-// between Open() and mounting the HTTP handler cannot expose a lapsed lease.
+// Handler returns the /api/v1 routes wrapped with the shared serving-activation
+// startup lease publication barrier. All returned handlers share s.servingOnce
+// so delayed listening or concurrent Handler() construction cannot admit a
+// first HTTP request before the publication barrier completes.
 func (s *Server) Handler() http.Handler {
-	if s.handlerActivated.CompareAndSwap(false, true) {
-		s.refreshServingLeases()
-	}
-	return s.routes().handler()
+	h := s.routes().handler()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.activateServing()
+		h.ServeHTTP(w, r)
+	})
 }
 
 type route struct {

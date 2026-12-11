@@ -10,7 +10,7 @@ partitioning, form migration, and startup lease recovery machines:
 - `JournalPartition` (stateful, `depth := 5`, 16 events)
 - `JournalDecode` (stateless decision table, `depth := 1`, exhaustive 100 rows)
 - `FormMigration` (stateless decision table, `depth := 1`, exhaustive 142 rows)
-- `BoardRecovery` (stateful, `depth := 5`, 21 events)
+- `BoardRecovery` (stateful, `depth := 5`, 22 events)
 - `ImportLeasePause` (stateless decision table, `depth := 1`, exhaustive 132 rows) -/
 namespace KanderFormal.Registry
 
@@ -41,12 +41,12 @@ def journalPartitionEvents : List Event :=
     ⟨"prune", [t, t]⟩,
     ⟨"prune", [f, f]⟩ ]
 
-/-- Vector alphabet for `boardrecovery` (21 events, `depth := 5`,
-`21^5 = 4,084,101` steps): reaches `finishIndexRebuild`, `handOff` backoff
-refusal, `fullImportReconciled` (`ready && recoverySettle`), `Unpartitioned`
-settlement skip, all 4 `workerExit` early-exit conditions, `openFail`
-(both offline target and normal isolation), `reopenPublish` (both normal and
-closing discard), and `startWorker` (both normal and closing refusal). -/
+/-- Vector alphabet for `boardrecovery` (22 events, `depth := 5`): reaches
+`confirmRecoveryLeases`, `finishIndexRebuild`, `handOff` backoff refusal,
+`fullImportReconciled` (`ready && recoverySettle` and `ready && !leasesSettled`),
+`Unpartitioned` settlement skip, all `workerExit` early-exit conditions,
+`openFail` (both offline target and normal isolation), `reopenPublish` (both
+normal and closing discard), and `startWorker` (both normal and closing refusal). -/
 def boardRecoveryEvents : List Event :=
   let t := boolV true
   let f := boolV false
@@ -67,6 +67,7 @@ def boardRecoveryEvents : List Event :=
     ⟨"replayStep", [f, f, t, f]⟩,
     ⟨"fullImportReconciled", []⟩,
     ⟨"settleClaims", []⟩,
+    ⟨"confirmRecoveryLeases", []⟩,
     ⟨"finishIndexRebuild", []⟩,
     ⟨"markImportBroken", []⟩,
     ⟨"workerExit", [f]⟩,
