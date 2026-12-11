@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net/http/httptest"
 	"os"
@@ -65,45 +66,48 @@ func TestBoardRecoveryPreparedVsUnpartitionedAndTwoTierPreconditions(t *testing.
 		t.Fatal("FinishIndexRebuild must be refused while Unpartitioned=true")
 	}
 
-	// Now drive shell through the exact two-tier boundary via s.indexFault:
+	// Now drive the production tryIndexRebuild path through the exact two-tier boundary:
 	// Pass 1 replays the prepared op (clearing after.Prepared) and leaves a committed
-	// record in pending/ (after.Unpartitioned > 0) before returning an error:
+	// record in pending/ (after.Unpartitioned > 0) while returning nil (NO simulated error!):
 	//   - Tier 1 (reconcileClaims + startupLeases) MUST run and clear recoverySettle=false.
-	//   - Tier 2 (reconcileIndex + FinishIndexRebuild) MUST stay blocked (indexRebuilding=true, indexWake!=nil).
-	// Pass 2 clears the fault, partitions the remaining Unpartitioned op without setting
-	// recoverySettle, runs reconcileIndex, and transitions to Ready with indexWake=nil.
+	//   - Tier 2 (reconcileIndex + FinishIndexRebuild) MUST be blocked directly by
+	//     boardRecoveryCanReconcile(state) receiving the real rescanned state (Unpartitioned=true).
+	// Production-path bypass negative control:
+	//   - Overriding boardRecoveryCanReconcile to return true causes reconcileIndex() to run
+	//     while Unpartitioned > 0 (catching bypass immediately), and FinishIndexRebuild still
+	//     refuses to transition to Ready unless also bypassed.
+	// Pass 2 restores the real kernel and board.RecoverTransactionsContext, partitions the
+	// remaining Unpartitioned op without setting recoverySettle, runs reconcileIndex once,
+	// and transitions to Ready with indexWake=nil.
 	reconcileCalls := 0
-	pass := 0
 	s.indexFault = func(_ *project, phase string) error {
-		switch phase {
-		case "recover":
-			pass++
-			if pass == 1 {
-				if err := board.RecoverTransactions(proj.board); err != nil {
-					return err
-				}
-				leftover := filepath.Join(proj.board, ".kander", "operations", "pending", "leftover-unpart.json")
-				if err := os.WriteFile(leftover, []byte(`{"schema":1,"operation_id":"leftover-unpart","phase":"committed"}`+"\n"), 0o600); err != nil {
-					return err
-				}
-				return errors.New("simulated crash before final commit rename")
-			}
-		case "reconcile":
+		if phase == "reconcile" {
 			reconcileCalls++
 		}
 		return nil
 	}
 	defer func() { s.indexFault = nil }()
 
+	origRecover := recoverBoardTransactionsFn
+	t.Cleanup(func() { recoverBoardTransactionsFn = origRecover })
+	leftoverPath := filepath.Join(proj.board, ".kander", "operations", "pending", "leftover-unpart.json")
+	recoverBoardTransactionsFn = func(ctx context.Context, root string) error {
+		if err := origRecover(ctx, root); err != nil {
+			return err
+		}
+		return os.WriteFile(leftoverPath, []byte(`{"schema":1,"operation_id":"leftover-unpart","phase":"committed"}`+"\n"), 0o600)
+	}
+
 	proj.mu.Lock()
 	proj.indexRebuilding.Store(true)
 	proj.indexWake = make(chan struct{}, 1)
 	proj.mu.Unlock()
 
-	// Pass 1: after.Prepared == 0, after.Unpartitioned == 1.
+	// Pass 1: recoverBoardTransactions returns (state{Unpartitioned: true}, true, nil).
+	// boardRecoveryCanReconcile(state) blocks Tier 2 with zero simulated replay error.
 	rebuilt, err := proj.tryIndexRebuild()
 	if err == nil || rebuilt {
-		t.Fatalf("pass 1 with residual Unpartitioned must fail Tier 2: rebuilt=%v err=%v", rebuilt, err)
+		t.Fatalf("pass 1 with residual Unpartitioned must be refused by CanReconcileIndex: rebuilt=%v err=%v", rebuilt, err)
 	}
 	proj.mu.Lock()
 	if proj.recoverySettle {
@@ -119,7 +123,53 @@ func TestBoardRecoveryPreparedVsUnpartitionedAndTwoTierPreconditions(t *testing.
 		t.Fatalf("pass 1: reconcileIndex must NOT run while Unpartitioned>0 (calls=%d)", reconcileCalls)
 	}
 
-	// Pass 2: leftover-unpart departs (Unpartitioned -> 0, Prepared stays 0), Tier 2 succeeds.
+	// Production-path bypass negative control 1: with leftover-unpart.json still
+	// sitting in pending/ and recover returning nil, bypassing CanReconcileIndex lets
+	// reconcileIndex() run erroneously while Unpartitioned > 0, and FinishIndexRebuild
+	// still catches the real state.Unpartitioned == true and refuses Ready.
+	recoverBoardTransactionsFn = func(context.Context, string) error { return nil }
+	origCanReconcile := boardRecoveryCanReconcile
+	origStep := boardRecoveryStep
+	boardRecoveryCanReconcile = func(boardrecovery.State, boardrecovery.Params) bool { return true }
+	rebuilt, err = proj.tryIndexRebuild()
+	boardRecoveryCanReconcile = origCanReconcile
+	if reconcileCalls != 1 {
+		t.Fatalf("bypass negative control 1: expected reconcileIndex to run when CanReconcileIndex is bypassed, got calls=%d err=%v", reconcileCalls, err)
+	}
+	if err == nil || rebuilt {
+		t.Fatalf("bypass negative control 1: FinishIndexRebuild must still refuse Unpartitioned=true: rebuilt=%v err=%v", rebuilt, err)
+	}
+
+	// Production-path bypass negative control 2: bypassing both CanReconcileIndex and
+	// FinishIndexRebuild erroneously transitions to Ready while leftover-unpart remains.
+	boardRecoveryCanReconcile = func(boardrecovery.State, boardrecovery.Params) bool { return true }
+	boardRecoveryStep = func(st boardrecovery.State, ev boardrecovery.Event, p boardrecovery.Params) (boardrecovery.State, bool) {
+		if _, isFinish := ev.(boardrecovery.FinishIndexRebuild); isFinish {
+			st.Phase = boardrecovery.ProjectPhaseReady
+			st.IndexValid = true
+			st.WorkerActive = false
+			return st, true
+		}
+		return origStep(st, ev, p)
+	}
+	rebuilt, err = proj.tryIndexRebuild()
+	boardRecoveryCanReconcile = origCanReconcile
+	boardRecoveryStep = origStep
+	if err != nil || !rebuilt {
+		t.Fatalf("bypass negative control 2: expected bypassed guards to falsely finish rebuild, got rebuilt=%v err=%v", rebuilt, err)
+	}
+	if _, statErr := os.Stat(leftoverPath); statErr != nil {
+		t.Fatalf("bypass negative control 2: leftover-unpart.json should still sit in pending/: %v", statErr)
+	}
+
+	// Pass 2: restore real recoverBoardTransactionsFn and rebuilding state;
+	// leftover-unpart departs (Unpartitioned -> 0, Prepared stays 0), Tier 2 succeeds cleanly.
+	recoverBoardTransactionsFn = origRecover
+	reconcileCalls = 0
+	proj.mu.Lock()
+	proj.indexRebuilding.Store(true)
+	proj.indexWake = make(chan struct{}, 1)
+	proj.mu.Unlock()
 	rebuilt, err = proj.tryIndexRebuild()
 	if err != nil || !rebuilt {
 		t.Fatalf("pass 2 must partition leftover-unpart and finish Tier 2: rebuilt=%v err=%v", rebuilt, err)
@@ -356,6 +406,174 @@ func TestStartupLeasesPreventDowntimeTakeoverAcrossAllThreeKernels(t *testing.T)
 	if !ok || !extendedInt.Live {
 		t.Fatalf("ServerIntegration.Startup failed: %+v %v", extendedInt, ok)
 	}
+}
+
+func TestStartupBoundaryRefreshSurvivesSlowIndexAndMultiProjectLoad(t *testing.T) {
+	setup := func(t *testing.T) (dataDir string, alphaID, taskID string, gen uint64, baseTime time.Time) {
+		t.Helper()
+		baseTime = time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+		dataDir = t.TempDir()
+		s, err := Open(Options{DataDir: dataDir, Now: func() time.Time { return baseTime }, Logger: quietIndexLogger()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := httptest.NewServer(s.Handler())
+		c, err := client.New(h.URL, "host-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		alpha, err := c.Register(t.Context(), "alpha", "https://example.invalid/test/alpha.git")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Register(t.Context(), "beta", "https://example.invalid/test/beta.git"); err != nil {
+			t.Fatal(err)
+		}
+		p := c.Project(alpha.ID)
+		task, err := p.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "slow-startup", Title: "Slow startup lease", Language: "en"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ready := task.Text
+		for _, old := range []string{"<FILL_IN>"} {
+			ready = string(bytes.ReplaceAll([]byte(ready), []byte(old), []byte("filled")))
+		}
+		ready = string(bytes.Replace([]byte(ready), []byte("## DISCUSSION\n"), []byte("## DISCUSSION\n\nSELF_REVIEW: PASS\n"), 1))
+		if _, err := p.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: ready, ExpectedRevision: task.Revision}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		grant, err := p.Claim(t.Context(), "", task.TaskID, api.ClaimRequest{
+			BranchMode:  "main-develop",
+			ClientID:    "host-a",
+			ExecutionID: "exec-alpha-1",
+			Owner:       "codex",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Close()
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		// Remove both index files so the next Open recreates them sequentially during reconcileIndex.
+		for _, name := range []string{"alpha", "beta"} {
+			root := projectRoot(dataDir, name)
+			for _, suffix := range []string{"", "-wal", "-shm"} {
+				_ = os.Remove(filepath.Join(root, "index.sqlite"+suffix))
+			}
+		}
+		return dataDir, alpha.ID, task.TaskID, grant.Claim.Generation, baseTime
+	}
+
+	makeSlowClock := func(dataDir string, baseTime time.Time) func() time.Time {
+		alphaIdx := filepath.Join(projectRoot(dataDir, "alpha"), "index.sqlite")
+		betaIdx := filepath.Join(projectRoot(dataDir, "beta"), "index.sqlite")
+		return func() time.Time {
+			_, betaErr := os.Stat(betaIdx)
+			if betaErr == nil {
+				// Both alpha and beta reached reconcileIndex: total 4*TTL elapsed since alpha's reconcileClaims.
+				return baseTime.Add(4 * api.DefaultTTL)
+			}
+			_, alphaErr := os.Stat(alphaIdx)
+			if alphaErr == nil {
+				// alpha reached reconcileIndex: 2*TTL elapsed (> DefaultTTL).
+				return baseTime.Add(2 * api.DefaultTTL)
+			}
+			return baseTime
+		}
+	}
+
+	t.Run("protected_by_boundary_refresh", func(t *testing.T) {
+		dataDir, alphaID, taskID, gen, baseTime := setup(t)
+		clock := makeSlowClock(dataDir, baseTime)
+		s, err := Open(Options{DataDir: dataDir, Now: clock, Logger: quietIndexLogger()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		h := httptest.NewServer(s.Handler())
+		defer h.Close()
+
+		c, err := client.New(h.URL, "host-b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := c.Project(alphaID)
+		// Immediately after Open (at T0 + 4*TTL), Show AND List must report ClaimActive.
+		shown, err := p.Show(t.Context(), taskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if shown.Claim == nil || shown.Claim.Status != api.ClaimActive {
+			t.Fatalf("Show after slow startup: claim=%+v, want ClaimActive", shown.Claim)
+		}
+		wantMin := baseTime.Add(5 * api.DefaultTTL)
+		if shown.Claim.ExpiresAt.Before(wantMin) {
+			t.Fatalf("Show expiry=%v, want >= %v", shown.Claim.ExpiresAt, wantMin)
+		}
+		list, err := p.List(t.Context(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list.Tasks) != 1 || list.Tasks[0].Claim == nil || list.Tasks[0].Claim.Status != api.ClaimActive {
+			t.Fatalf("List (task index) after slow startup: tasks=%+v, want ClaimActive", list.Tasks)
+		}
+		// Competing takeover must be rejected with CodeLeaseActive.
+		_, err = p.Takeover(t.Context(), "", taskID, api.ClaimRequest{
+			BranchMode:         "main-develop",
+			ClientID:           "host-b",
+			ExecutionID:        "competing-exec",
+			Owner:              "codex",
+			Decision:           "user:takeover",
+			ExpectedGeneration: gen,
+		})
+		if !api.IsCode(err, api.CodeLeaseActive) {
+			t.Fatalf("competing takeover after slow startup: got %v, want CodeLeaseActive", err)
+		}
+	})
+
+	t.Run("negative_control_bypassed_boundary_refresh_lapses_and_allows_takeover", func(t *testing.T) {
+		dataDir, alphaID, taskID, gen, baseTime := setup(t)
+		orig := boundaryRefreshStartupLeases
+		boundaryRefreshStartupLeases = func(*project) error { return nil }
+		t.Cleanup(func() { boundaryRefreshStartupLeases = orig })
+
+		clock := makeSlowClock(dataDir, baseTime)
+		s, err := Open(Options{DataDir: dataDir, Now: clock, Logger: quietIndexLogger()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		h := httptest.NewServer(s.Handler())
+		defer h.Close()
+
+		c, err := client.New(h.URL, "host-b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := c.Project(alphaID)
+		shown, err := p.Show(t.Context(), taskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if shown.Claim == nil || shown.Claim.Status != api.ClaimLapsed {
+			t.Fatalf("negative control: without boundary refresh expected ClaimLapsed, got %+v", shown.Claim)
+		}
+		grant, err := p.Takeover(t.Context(), "", taskID, api.ClaimRequest{
+			BranchMode:         "main-develop",
+			ClientID:           "host-b",
+			ExecutionID:        "competing-exec",
+			Owner:              "codex",
+			Decision:           "user:takeover",
+			ExpectedGeneration: gen,
+		})
+		if err != nil || grant.Claim.Generation != gen+1 {
+			t.Fatalf("negative control: without boundary refresh expected competing takeover to succeed, got grant=%+v err=%v", grant, err)
+		}
+	})
 }
 
 func TestMultiProjectOpenFaultIsolationAndOfflineMaintainFailFast(t *testing.T) {

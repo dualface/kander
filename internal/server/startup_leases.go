@@ -11,6 +11,10 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/serverintegration"
 )
 
+// boundaryRefreshStartupLeases is the startup/recovery publication-boundary
+// hook overridden only by kernel negative-control tests.
+var boundaryRefreshStartupLeases = (*project).refreshStartupLeases
+
 // startupLeases gives every active lease of the project (task claims, group
 // leases, and integration target leases) at least one TTL from now, through
 // each kernel's startup event. The server's downtime is not the holders'
@@ -25,6 +29,25 @@ func (p *project) startupLeases() error {
 	return p.extendActiveLeases(func(expires time.Time) (time.Time, bool) {
 		return deadline, expires.Before(deadline)
 	}, func(err error) error { return err })
+}
+
+// refreshStartupLeases re-extends active leases at a publication boundary
+// (after reconcileIndex in project.open, after all projects finish opening
+// in Server.load, and after in-process recovery claim settlement + index
+// reconciliation) and refreshes any dirty task-index rows whose claim expiry
+// moved. When the server clock has not advanced past the earlier extension,
+// no lease file or index row is written.
+func (p *project) refreshStartupLeases() error {
+	if err := p.startupLeases(); err != nil {
+		return err
+	}
+	if p.index != nil && len(p.indexDirty) > 0 {
+		if err := p.refreshIndex(); err != nil {
+			return err
+		}
+		clear(p.indexDirty)
+	}
+	return nil
 }
 
 // leaseExtension returns the new expiry of an active lease, and false to leave

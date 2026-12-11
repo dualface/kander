@@ -12,6 +12,8 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/journalpartition"
 )
 
+var journalPartitionStep = journalpartition.Step
+
 func journalDecodeAction(event journaldecode.Event) journaldecode.EntryAction {
 	next, _ := journaldecode.Step(journaldecode.State{}, event, journaldecode.Params{})
 	return next.Action
@@ -184,12 +186,14 @@ func RequirePublishedOperation(root, id string) error {
 	file := journalFile{name: id + ".json", partition: "pending"}
 	nameValid := journalName.MatchString(file.name)
 	if !nameValid {
-		_, _ = journalpartition.Step(
+		// Preserve I/O short-circuit: ask the kernel before taking the lock or touching disk.
+		if _, ok := journalPartitionStep(
 			journalpartition.State{Slot: journalpartition.SlotAbsent},
 			journalpartition.RequirePublished{NameValid: false, RecordValid: true},
 			journalpartition.Params{},
-		)
-		return kanbanError("board.transaction_invalid", id)
+		); !ok {
+			return kanbanError("board.transaction_invalid", id)
+		}
 	}
 	return withJournalLock(root, true, func() error {
 		data, found, err := fs.ReadRegularFileIfExists(root, file.path(root))
@@ -213,11 +217,14 @@ func RequirePublishedOperation(root, id string) error {
 				}
 			}
 		}
-		if _, ok := journalpartition.Step(
+		if _, ok := journalPartitionStep(
 			state,
 			journalpartition.RequirePublished{NameValid: nameValid, RecordValid: recordValid},
 			journalpartition.Params{},
 		); !ok {
+			if !nameValid {
+				return kanbanError("board.transaction_invalid", id)
+			}
 			if decodeErr != nil {
 				return decodeErr
 			}
@@ -321,7 +328,7 @@ func partitionJournalWithCheckpoint(root string, records []OperationRecord, opti
 					continue
 				}
 			}
-			if _, allowed := journalpartition.Step(
+			if _, allowed := journalPartitionStep(
 				state,
 				journalpartition.PartitionWindowAllowed{Maintenance: options.Maintenance, ActiveCards: hasActive},
 				journalpartition.Params{},
@@ -338,7 +345,7 @@ func partitionJournalWithCheckpoint(root string, records []OperationRecord, opti
 			if !ok {
 				return kanbanError("board.transaction_invalid", file.name)
 			}
-			next, move := journalpartition.Step(state, journalpartition.PartitionMove{}, journalpartition.Params{})
+			next, move := journalPartitionStep(state, journalpartition.PartitionMove{}, journalpartition.Params{})
 			if !move {
 				continue
 			}
@@ -365,7 +372,7 @@ func commitOperation(root, path string, record *OperationRecord, checkpoint func
 		if !ok {
 			return kanbanError("board.transaction_invalid", record.ID)
 		}
-		if next, marked := journalpartition.Step(state, journalpartition.MarkCommitted{}, journalpartition.Params{}); marked {
+		if next, marked := journalPartitionStep(state, journalpartition.MarkCommitted{}, journalpartition.Params{}); marked {
 			state = next
 			record.Phase = "committed"
 			if err := writeJSON(root, path, record, true); err != nil {
@@ -375,7 +382,7 @@ func commitOperation(root, path string, record *OperationRecord, checkpoint func
 				return err
 			}
 		}
-		if _, rename := journalpartition.Step(state, journalpartition.FinishCommitRename{}, journalpartition.Params{}); rename {
+		if _, rename := journalPartitionStep(state, journalpartition.FinishCommitRename{}, journalpartition.Params{}); rename {
 			target := control(root, "operations", "committed", record.ID+".json")
 			if filepath.Clean(path) != target {
 				if err := fs.Rename(root, path, target); err != nil {

@@ -365,3 +365,84 @@ func TestFormMigrationTamperStagingWindowStructureRefinement(t *testing.T) {
 		requireBoardErrorCode(t, migrationStructure(root, bTask, false), "board.migration_structure")
 	})
 }
+
+func TestFormMigrationOutOfBoundsPathReplayZeroMutation(t *testing.T) {
+	const body = "# Escaped\n- TYPE: Chore\n"
+	cases := []struct {
+		name string
+		from string
+		to   string
+	}{
+		{
+			name: "from_traversal_outside_root",
+			from: "../outside-20261210-oob-task.md",
+			to:   "todo/20261210-oob-task",
+		},
+		{
+			name: "to_traversal_outside_root",
+			from: "todo/20261210-oob-task.md",
+			to:   "../../escape-20261210-oob-task",
+		},
+		{
+			name: "from_to_mismatch_invalid_pair",
+			from: "todo/20261210-other-task.md",
+			to:   "todo/20261210-oob-task",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := t.TempDir()
+			root := filepath.Join(parent, "board")
+			if err := InitStorage(root); err != nil {
+				t.Fatal(err)
+			}
+			// Place a real card and an outside file to assert zero filesystem writes on refusal.
+			cardPath := legacyMigrationCard(t, root, "todo", "20261210-oob-task", false, body)
+			outsidePath := filepath.Join(parent, "outside-20261210-oob-task.md")
+			if err := os.WriteFile(outsidePath, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			opID := "op-oob-mig"
+			rec := OperationRecord{
+				Schema:    1,
+				ID:        opID,
+				Phase:     "prepared",
+				Purpose:   "migration",
+				Revisions: map[string]uint64{"20261210-oob-task": 1},
+				Migrations: []FormMigration{{
+					From:   tc.from,
+					To:     tc.to,
+					Before: body,
+					After:  body,
+				}},
+			}
+			opPath := control(root, "operations", "pending", opID+".json")
+			if err := os.MkdirAll(filepath.Dir(opPath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeJSON(root, opPath, rec, false); err != nil {
+				t.Fatal(err)
+			}
+
+			// Valid JSON journal carrying out-of-bounds migration paths must fail closed with zero mutation.
+			err := RecoverTransactions(root)
+			requireBoardErrorCode(t, err, "board.transaction_invalid")
+
+			if _, statErr := os.Lstat(control(root, "migrations", opID)); !os.IsNotExist(statErr) {
+				t.Fatalf("staging dir created on out-of-bounds migration refusal: %v", statErr)
+			}
+			if _, statErr := os.Lstat(filepath.Join(root, "todo", "20261210-oob-task")); !os.IsNotExist(statErr) {
+				t.Fatalf("target dir created on out-of-bounds migration refusal: %v", statErr)
+			}
+			if got, readErr := os.ReadFile(cardPath); readErr != nil || string(got) != body {
+				t.Fatalf("existing card altered on refusal: err=%v", readErr)
+			}
+			if got, readErr := os.ReadFile(outsidePath); readErr != nil || string(got) != body {
+				t.Fatalf("outside file altered on refusal: err=%v", readErr)
+			}
+			if exists, _ := fs.RegularFileExists(root, opPath); !exists {
+				t.Fatal("pending invalid migration record was removed instead of preserved as evidence")
+			}
+		})
+	}
+}

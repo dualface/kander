@@ -142,7 +142,10 @@ func (p *project) open() error {
 	if err := p.reconcileClaims(); err != nil {
 		return err
 	}
-	return p.reconcileIndex()
+	if err := p.reconcileIndex(); err != nil {
+		return err
+	}
+	return boundaryRefreshStartupLeases(p)
 }
 
 // reconcileClaims derives every claim from the committed card state: a

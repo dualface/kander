@@ -725,6 +725,122 @@ theorem tampered_or_duplicate_refused_zero_mutation (before after bad : List Cha
         projectSpec, projectRewrite, projectOrig, applyDecision_spec, expectedApplyDecision,
         rewriteDecision_spec, expectedRewriteDecision, hb, hba]
 
+theorem StepTrace.single {α : Type} {R : α → α → Prop} {a b : α} (h : R a b) : StepTrace R a b :=
+  StepTrace.cons h (StepTrace.nil b)
+
+theorem StepTrace.trans {α : Type} {R : α → α → Prop} {a b c : α}
+    (h1 : StepTrace R a b) (h2 : StepTrace R b c) : StepTrace R a c := by
+  induction h1 with
+  | nil _ => exact h2
+  | cons hs _ ih => exact StepTrace.cons hs (ih h2)
+
+/-- Lifting lemma: whenever `recoverMigration` succeeds from `d` to `d'`, there
+exists an explicit finite `StepTrace (MigrationStep before after) d d'`. -/
+theorem recoverMigration_stepTrace (before after : List Char) :
+    ∀ (budget : Nat) {d d' : MigrationDisk},
+      recoverMigration before after budget d = some d' →
+      StepTrace (MigrationStep before after) d d'
+  | 0, d, d', h => by
+    simp [recoverMigration] at h
+    subst h
+    exact StepTrace.nil d
+  | budget + 1, d, d', h => by
+    unfold recoverMigration at h
+    cases hfin : (d == finalMigrationDisk after) with
+    | true =>
+      simp [hfin] at h
+      subst h
+      exact StepTrace.nil d
+    | false =>
+      simp only [hfin, Bool.false_eq_true, ↓reduceIte] at h
+      cases hstep : atomicStep before after d with
+      | none => simp [hstep] at h
+      | some mid =>
+        simp only [hstep] at h
+        exact StepTrace.cons (MigrationStep.exec hstep)
+          (recoverMigration_stepTrace before after budget h)
+
+/-! ## Record path admission (`validateRecord` / `validateMigration`) -/
+
+/-- Concrete admission predicates verified by `validateRecord` and
+`validateMigration` (`internal/board/recovery.go:20-52`, `migration.go:183-214`)
+before any migration filesystem write runs. -/
+structure MigrationPathSpec where
+  fromSafe        : Bool
+  toSafe          : Bool
+  pairMatches     : Bool
+  writeNamesValid : Bool
+  recordIDValid   : Bool
+  afterExpected   : Bool
+  deriving DecidableEq
+
+def MigrationPathSpec.admitted (spec : MigrationPathSpec) : Bool :=
+  spec.fromSafe && spec.toSafe && spec.pairMatches &&
+    spec.writeNamesValid && spec.recordIDValid && spec.afterExpected
+
+/-- Guarded disk step modeling `applyRecordWithCheckpoint`: path and record
+admission (`spec.admitted = true`) strictly precedes any `MigrationStep` write. -/
+def ValidatedMigrationStep (spec : MigrationPathSpec) (before after : List Char)
+    (d d' : MigrationDisk) : Prop :=
+  spec.admitted = true ∧ MigrationStep before after d d'
+
+/-- Guarded recovery entry modeling `validateRecord` followed by `applyMigration`. -/
+def applyValidatedMigration (spec : MigrationPathSpec) (before after : List Char)
+    (budget : Nat) (d : MigrationDisk) : Option MigrationDisk :=
+  if !spec.admitted then none else recoverMigration before after budget d
+
+/-- Out-of-bounds or malformed migration record refusal with zero mutation:
+if ANY path-safety or record-admission check fails (`fromSafe`, `toSafe`,
+`pairMatches`, `writeNamesValid`, `recordIDValid`, or `afterExpected`), no
+first migration write can execute, every trace leaves the disk unchanged, and
+`applyValidatedMigration` returns `none`. -/
+theorem out_of_bounds_migration_refused_zero_mutation (spec : MigrationPathSpec)
+    (before after : List Char)
+    (hbad : spec.fromSafe = false ∨ spec.toSafe = false ∨ spec.pairMatches = false ∨
+      spec.writeNamesValid = false ∨ spec.recordIDValid = false ∨ spec.afterExpected = false) :
+    (∀ d d', ¬ ValidatedMigrationStep spec before after d d') ∧
+    (∀ d d', StepTrace (ValidatedMigrationStep spec before after) d d' → d' = d) ∧
+    (∀ budget d, applyValidatedMigration spec before after budget d = none) := by
+  have hna : spec.admitted = false := by
+    rcases hbad with h | h | h | h | h | h <;> simp [MigrationPathSpec.admitted, h]
+  have hno : ∀ d d', ¬ ValidatedMigrationStep spec before after d d' := by
+    intro d d' ⟨hadm, _⟩
+    rw [hna] at hadm
+    cases hadm
+  refine ⟨hno, ?_, ?_⟩
+  · intro d d' htr
+    induction htr with
+    | nil _ => rfl
+    | cons hstep _ _ => exact absurd hstep (hno _ _)
+  · intro budget d
+    simp [applyValidatedMigration, hna]
+
+private theorem stepTrace_map {α : Type} {R S : α → α → Prop}
+    (f : ∀ {x y}, R x y → S x y) {a b : α} (tr : StepTrace R a b) : StepTrace S a b := by
+  induction tr with
+  | nil _ => exact StepTrace.nil _
+  | cons hs _ ih => exact StepTrace.cons (f hs) ih
+
+/-- For an admitted migration record (`spec.admitted = true`), every reachable
+`ValidatedMigrationStep` cut preserves `OriginalBytesSafe` and converges via an
+explicit finite `StepTrace (ValidatedMigrationStep spec before after)` to
+`finalMigrationDisk after`. -/
+theorem admitted_migration_trace_converges (spec : MigrationPathSpec)
+    (hadm : spec.admitted = true) (before after : List Char) {d : MigrationDisk}
+    (htr : StepTrace (ValidatedMigrationStep spec before after) (initialMigrationDisk before) d) :
+    OriginalBytesSafe before after d ∧
+    applyValidatedMigration spec before after 9 d = some (finalMigrationDisk after) ∧
+    StepTrace (ValidatedMigrationStep spec before after) d (finalMigrationDisk after) := by
+  have hraw : StepTrace (MigrationStep before after) (initialMigrationDisk before) d :=
+    stepTrace_map (fun h => h.2) htr
+  have hsafe := original_bytes_never_lost before after hraw
+  have hconv := every_reachable_cut_converges before after hraw
+  have hsteps := recoverMigration_stepTrace before after 9 hconv
+  have hlift : StepTrace (ValidatedMigrationStep spec before after) d (finalMigrationDisk after) :=
+    stepTrace_map (fun h => ⟨hadm, h⟩) hsteps
+  refine ⟨hsafe, ?_, hlift⟩
+  simp [applyValidatedMigration, hadm, hconv]
+
 def audited : List Lean.Name := [
   ``wellTyped,
   ``init,
@@ -740,7 +856,9 @@ def audited : List Lean.Name := [
   ``original_bytes_never_lost,
   ``every_reachable_cut_converges,
   ``after_eq_before_fast_path,
-  ``tampered_or_duplicate_refused_zero_mutation
+  ``tampered_or_duplicate_refused_zero_mutation,
+  ``out_of_bounds_migration_refused_zero_mutation,
+  ``admitted_migration_trace_converges
 ]
 
 end KanderFormal.Proofs.FormMigration

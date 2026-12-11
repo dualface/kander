@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -91,9 +92,11 @@ func (p *project) unlockBoard() {
 			p.invalidateIndex(err)
 		} else {
 			clear(p.indexDirty)
-			if next, ok := boardrecovery.Step(p.recoveryState(false, false), boardrecovery.FullImportReconciled{}, boardrecovery.Params{}); ok {
-				p.indexRebuilding.Store(next.Phase == boardrecovery.ProjectPhaseRebuilding)
-			} else {
+			if p.indexRebuilding.Load() && p.indexWake != nil {
+				if next, ok := boardRecoveryStep(p.recoveryState(false, false), boardrecovery.FullImportReconciled{}, boardrecovery.Params{}); ok {
+					p.indexRebuilding.Store(next.Phase == boardrecovery.ProjectPhaseRebuilding)
+				}
+			} else if !p.importBroken {
 				p.indexRebuilding.Store(false)
 			}
 			p.wakeIndexRebuild()
@@ -212,7 +215,7 @@ func (p *project) tryIndexRebuild() (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	closing := p.server.closing.Load() || p.server.shutdown.Err() != nil
-	if _, exit := boardrecovery.Step(
+	if _, exit := boardRecoveryStep(
 		p.recoveryState(false, false),
 		boardrecovery.WorkerExit{Closing: closing},
 		boardrecovery.Params{},
@@ -220,16 +223,33 @@ func (p *project) tryIndexRebuild() (bool, error) {
 		p.indexWake = nil
 		return false, nil
 	}
+	var (
+		state   boardrecovery.State
+		settled bool
+	)
 	if err == nil {
-		err = p.recoverBoardTransactions()
+		state, settled, err = p.recoverBoardTransactions()
 	}
 	if err == nil {
-		if boardrecovery.CanReconcileIndex(p.recoveryState(false, false), boardrecovery.Params{}) {
+		if !boardRecoveryCanReconcile(state, boardrecovery.Params{}) {
+			err = fmt.Errorf("board recovery kernel refused index reconciliation (phase=%v prepared=%v unpartitioned=%v settle=%v)",
+				state.Phase, state.Prepared, state.Unpartitioned, state.RecoverySettle)
+		} else {
 			err = p.reconcileIndex()
+			if err == nil {
+				clear(p.indexDirty)
+				if settled {
+					err = boundaryRefreshStartupLeases(p)
+				}
+			}
 		}
 	}
 	if err == nil {
-		if next, ok := boardrecovery.Step(p.recoveryState(false, false), boardrecovery.FinishIndexRebuild{}, boardrecovery.Params{}); ok {
+		next, ok := boardRecoveryStep(state, boardrecovery.FinishIndexRebuild{}, boardrecovery.Params{})
+		if !ok {
+			err = fmt.Errorf("board recovery kernel refused FinishIndexRebuild (phase=%v prepared=%v unpartitioned=%v settle=%v)",
+				state.Phase, state.Prepared, state.Unpartitioned, state.RecoverySettle)
+		} else {
 			p.indexRebuilding.Store(next.Phase == boardrecovery.ProjectPhaseRebuilding)
 			if !next.WorkerActive {
 				p.indexWake = nil

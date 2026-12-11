@@ -36,17 +36,28 @@ func pruneCommitted(root string, checkpoint func(string) error) error {
 	if err != nil {
 		return err
 	}
+	stagingValid := true
+	badStagingName := ""
 	protected := map[string]bool{}
 	for _, entry := range staging {
 		if entry.Kind != fs.KindDirectory {
-			_, _ = journalpartition.Step(
-				journalpartition.State{Slot: journalpartition.SlotCommitted, Published: true},
-				journalpartition.Prune{StagingValid: false, WithinRetention: false},
-				journalpartition.Params{},
-			)
-			return kanbanError("board.transaction_invalid", entry.Name)
+			stagingValid = false
+			if badStagingName == "" {
+				badStagingName = entry.Name
+			}
+			continue
 		}
 		protected[entry.Name+".json"] = true
+	}
+	if !stagingValid {
+		// Preserve I/O short-circuit: ask the kernel before statting or removing committed files.
+		if _, ok := journalPartitionStep(
+			journalpartition.State{Slot: journalpartition.SlotCommitted, Published: true},
+			journalpartition.Prune{StagingValid: false, WithinRetention: false},
+			journalpartition.Params{},
+		); !ok {
+			return kanbanError("board.transaction_invalid", badStagingName)
+		}
 	}
 	type candidate struct {
 		file journalFile
@@ -82,10 +93,10 @@ func pruneCommitted(root string, checkpoint func(string) error) error {
 			StagedMigration: protected[c.file.name],
 			Published:       true,
 		}
-		if _, allow := journalpartition.Step(
+		if _, allow := journalPartitionStep(
 			state,
 			journalpartition.Prune{
-				StagingValid:    true,
+				StagingValid:    stagingValid,
 				WithinRetention: i < committedJournalRetention,
 			},
 			journalpartition.Params{},

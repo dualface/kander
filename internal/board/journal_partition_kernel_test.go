@@ -447,4 +447,43 @@ func TestJournalRetentionAndMigrationPinningRefinesKernel(t *testing.T) {
 	if next, ok := journalpartition.Step(unpinnedState, journalpartition.Prune{StagingValid: true, WithinRetention: false}, journalpartition.Params{}); !ok || next.Slot != journalpartition.SlotPruned {
 		t.Fatalf("unpinned state should accept Prune -> SlotPruned, got %+v %v", next, ok)
 	}
+
+	// Negative control 3 (production-path bypass detection): overriding journalPartitionStep to
+	// bypass NameValid / StagingValid refusals causes production RequirePublishedOperation and
+	// pruneCommitted to accept the invalid ID and delete the committed record respectively,
+	// proving both rejection branches are actively controlled by the kernel verdict.
+	t.Run("production_bypass_detection", func(t *testing.T) {
+		origStep := journalPartitionStep
+		t.Cleanup(func() { journalPartitionStep = origStep })
+
+		// 3a. Bad operation ID with real kernel refuses before disk access; bypassed kernel accepts.
+		requireBoardErrorCode(t, RequirePublishedOperation(root, "bad id"), "board.transaction_invalid")
+		journalPartitionStep = func(s journalpartition.State, ev journalpartition.Event, p journalpartition.Params) (journalpartition.State, bool) {
+			if _, isReq := ev.(journalpartition.RequirePublished); isReq {
+				return s, true
+			}
+			return origStep(s, ev, p)
+		}
+		if err := RequirePublishedOperation(root, "bad id"); err != nil {
+			t.Fatalf("bypassed RequirePublished guard must be observable (expected nil, got %v)", err)
+		}
+
+		// 3b. Invalid staging entry with bypassed Prune guard erroneously deletes hist-0001.json.
+		journalPartitionStep = func(s journalpartition.State, ev journalpartition.Event, p journalpartition.Params) (journalpartition.State, bool) {
+			if pr, isPrune := ev.(journalpartition.Prune); isPrune && !pr.StagingValid {
+				pr.StagingValid = true
+				return origStep(s, pr, p)
+			}
+			return origStep(s, ev, p)
+		}
+		err = withJournalLock(root, false, func() error {
+			return pruneCommitted(root, func(string) error { return nil })
+		})
+		if err != nil {
+			t.Fatalf("bypassed Prune StagingValid guard returned unexpected error: %v", err)
+		}
+		if exists, _ := fs.RegularFileExists(root, extra); exists {
+			t.Fatal("bypassed Prune StagingValid guard did not delete extra record; shell was not driven by kernel")
+		}
+	})
 }

@@ -228,6 +228,11 @@ theorem query_canReconcileIndex (p : Params) (x : BR) (hp : x.phase < 5) :
   rcases this with h | h | h | h | h <;> cases hpr : x.prepared <;> cases hu : x.unpart <;>
     cases hs : x.settle <;> br_simp [h, hpr, hu, hs]
 
+theorem query_servesRequests (p : Params) (x : BR) (hp : x.phase < 5) :
+    evalQuery M p (enc x) servesRequestsQuery = some (boolV (decide (x.phase = 2))) := by
+  have : x.phase = 0 ∨ x.phase = 1 ∨ x.phase = 2 ∨ x.phase = 3 ∨ x.phase = 4 := by omega
+  rcases this with h | h | h | h | h <;> br_simp [h]
+
 /-! ## SafetyCert and inductive invariant -/
 
 theorem init (p : Params) : Inv p (initial M p) := by
