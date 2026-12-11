@@ -489,3 +489,124 @@ func TestRecordAckProjectsReservedAndTypedSrvState(t *testing.T) {
 		t.Fatalf("expected replay table drained after typedNote receipt replay, open=%+v", rigLost.h.openAttempts(rigLost.c))
 	}
 }
+
+func TestHistoricalAckReplayAfterHolderDoneDoesNotStepRecordAck(t *testing.T) {
+	var mu sync.Mutex
+	var traces []workerKernelTrace
+	restore := setWorkerKernelObserver(func(tr workerKernelTrace) {
+		mu.Lock()
+		traces = append(traces, tr)
+		mu.Unlock()
+	})
+	defer restore()
+
+	resetTraces := func() []workerKernelTrace {
+		mu.Lock()
+		defer mu.Unlock()
+		out := slices.Clone(traces)
+		traces = nil
+		return out
+	}
+
+	// Case A (PMQA-007): fallback ackedNote commits with 503 (gatewayAuditFails),
+	// holder then answers done, and next round replayAnswers runs before deliver
+	// and receives the 2xx historical receipt. Reconciling live server state must
+	// step HolderFinish(Typed -> Finished) once and SettleDrop(HolderFinal), with
+	// ZERO RecordAck, ZERO RecordTyped, and ZERO SendOk.
+	rigHolder, _ := scenarioP(t, "replay-after-holder-done", gatewayAuditFails)
+	current := rigHolder.h.requests(rigHolder.c)[0]
+	decision, err := rigHolder.p.AnswerRequest(t.Context(), "", rigHolder.c.TaskID, rigHolder.r.ID, api.CollabAnswer{
+		ExpectedRevision: current.Revision, Status: api.RequestDone, Note: "holder handled the request",
+	}, *rigHolder.c.Claim())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resetTraces()
+
+	rigHolder.h.workAfter(answerBackoffFirst)
+	holderReplayTraces := resetTraces()
+
+	holderFinishCount := 0
+	settleDropHolderFinalCount := 0
+	for _, tr := range holderReplayTraces {
+		if !tr.Accepted {
+			continue
+		}
+		switch tr.Machine {
+		case "workerdelivery":
+			before, _ := tr.Before.(workerdelivery.State)
+			after, _ := tr.Expected.(workerdelivery.State)
+			if _, ok := tr.Event.(workerdelivery.RecordAck); ok {
+				t.Fatalf("historical ACK replay after holder done must not step RecordAck: %+v", tr)
+			}
+			if _, ok := tr.Event.(workerdelivery.RecordTyped); ok {
+				t.Fatalf("historical typed replay after holder done must not step RecordTyped: %+v", tr)
+			}
+			if _, ok := tr.Event.(workerdelivery.HolderFinish); ok {
+				if before.Srv != workerdelivery.SrvStateTyped || after.Srv != workerdelivery.SrvStateFinished {
+					t.Fatalf("unexpected HolderFinish transition during post-holder replay: %+v", tr)
+				}
+				holderFinishCount++
+			}
+		case "workeranswerreplay":
+			before, _ := tr.Before.(workeranswerreplay.State)
+			if _, ok := tr.Event.(workeranswerreplay.SendOk); ok {
+				t.Fatalf("historical replay after holder done must step SettleDrop(HolderFinal), not SendOk: %+v", tr)
+			}
+			if _, ok := tr.Event.(workeranswerreplay.SettleDrop); ok && before.Srv == workeranswerreplay.SrvViewHolderFinal {
+				settleDropHolderFinalCount++
+			}
+		}
+	}
+	if holderFinishCount != 1 {
+		t.Fatalf("expected exactly 1 HolderFinish(Typed->Finished) on post-holder replay, got %d", holderFinishCount)
+	}
+	if settleDropHolderFinalCount != 2 {
+		t.Fatalf("expected 2 SettleDrop(HolderFinal) events (typed + fallback), got %d", settleDropHolderFinalCount)
+	}
+	if got := rigHolder.h.requests(rigHolder.c)[0]; got.Status != decision.Status || got.Note != decision.Note || got.Revision != decision.Revision {
+		t.Fatalf("holder terminal answer must stay unchanged: got=%+v want=%+v", got, decision)
+	}
+	if len(rigHolder.h.openAttempts(rigHolder.c)) != 0 {
+		t.Fatalf("expected replay table drained after post-holder replay, open=%+v", rigHolder.h.openAttempts(rigHolder.c))
+	}
+
+	// Case B: same scenarioP setup WITHOUT holder answering done; live read
+	// confirms RequestAccepted with ackedNote, stepping RecordAck(Typed -> Acked)
+	// once with ZERO HolderFinish and ZERO duplicate RecordTyped.
+	rigActive, _ := scenarioP(t, "replay-while-acked-active", gatewayAuditFails)
+	_ = resetTraces()
+
+	rigActive.h.workAfter(answerBackoffFirst)
+	activeReplayTraces := resetTraces()
+
+	recordAckCount := 0
+	for _, tr := range activeReplayTraces {
+		if !tr.Accepted || tr.Machine != "workerdelivery" {
+			continue
+		}
+		before, _ := tr.Before.(workerdelivery.State)
+		after, _ := tr.Expected.(workerdelivery.State)
+		if _, ok := tr.Event.(workerdelivery.HolderFinish); ok {
+			t.Fatalf("active acked replay must not step HolderFinish: %+v", tr)
+		}
+		if _, ok := tr.Event.(workerdelivery.RecordTyped); ok {
+			t.Fatalf("active acked replay must not re-fire RecordTyped: %+v", tr)
+		}
+		if _, ok := tr.Event.(workerdelivery.RecordAck); ok {
+			if !before.Delivered || before.Srv != workerdelivery.SrvStateTyped || after.Srv != workerdelivery.SrvStateAcked {
+				t.Fatalf("unexpected RecordAck transition during active replay: %+v", tr)
+			}
+			recordAckCount++
+		}
+	}
+	if recordAckCount != 1 {
+		t.Fatalf("expected exactly 1 RecordAck(Typed->Acked) on active replay, got %d", recordAckCount)
+	}
+	if got := rigActive.h.requests(rigActive.c)[0]; got.Status != api.RequestAccepted || got.Note != ackedNote {
+		t.Fatalf("expected server request to remain accepted/acked, got %+v", got)
+	}
+	if len(rigActive.h.openAttempts(rigActive.c)) != 0 {
+		t.Fatalf("expected replay table drained after active replay, open=%+v", rigActive.h.openAttempts(rigActive.c))
+	}
+}

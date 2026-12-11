@@ -73,9 +73,10 @@ def SlotKind.toNat : SlotKind → Nat
   | .result => 1
   | .rejection => 2
 
-/-- Idempotency key identity class (`contentKey` vs legacy `randomKey`). -/
+/-- Idempotency key identity class (`contentKey`, `staleKey`, `expiredKey`, vs
+legacy `randomKey`). -/
 inductive ReceiptKeyKind where
-  | none | contentKey | randomKey
+  | none | contentKey | staleKey | expiredKey | randomKey
   deriving DecidableEq, Repr
 
 /-- Server-side stored idempotency receipt for one answer kind. -/
@@ -212,12 +213,16 @@ def replayReceiptSlotRel (wrP : Params) (w w' : WorkerAnswerReplay.War) : Prop :
   else step WAR wrP (WorkerAnswerReplay.enc w) ⟨"settleDrop", []⟩ = some (WorkerAnswerReplay.enc w')
 
 /-- Helper: advance `WorkerDelivery` when a replayed receipt settles an
-unconfirmed `typed` or `result` commit. -/
+unconfirmed `typed`, `result`, or `rejection` commit. -/
 def replayDelivRel (wdP : Params) (k : SlotKind) (wd wd' : WorkerDelivery.Wd) : Prop :=
   if k = .typed ∧ wd.stage = 3 ∧ wd.srv = 1 then
     step WD wdP (WorkerDelivery.enc wd) ⟨"recordTyped", []⟩ = some (WorkerDelivery.enc wd')
   else if k = .result ∧ wd.stage = 3 ∧ (wd.srv = 1 ∨ wd.srv = 3) then
     step WD wdP (WorkerDelivery.enc wd) ⟨"recordAck", []⟩ = some (WorkerDelivery.enc wd')
+  else if k = .rejection ∧ (wd.srv = 0 ∨ wd.srv = 1) ∧ wd.delivered = false ∧ wd.stage = 0 then
+    step WD wdP (WorkerDelivery.enc wd) ⟨"rejectProposal", []⟩ = some (WorkerDelivery.enc wd')
+  else if k = .rejection ∧ wd.srv = 1 ∧ wd.delivered = false ∧ wd.stage = 1 then
+    step WD wdP (WorkerDelivery.enc wd) ⟨"recheckReject", []⟩ = some (WorkerDelivery.enc wd')
   else wd' = wd
 
 /-- Helper: advance `WorkerDelivery` via `recordTyped` when `fallBack` reads
@@ -372,13 +377,14 @@ inductive JointStep (clP rqP wdP wrP : Params) : JointState → JointState → P
         resultSlot :=
           if wr'.attempt = 1 then ⟨wr', s.req.rev, .contentKey, false⟩
           else ⟨wr', 0, .none, false⟩ }
-  | workerSubmitRejection {s : JointState} {wr' : WorkerAnswerReplay.War} {wg1 : WorkerGuards.Wg}
+  | workerSubmitRejection {s : JointState} (rejKey : ReceiptKeyKind) {wr' : WorkerAnswerReplay.War} {wg1 : WorkerGuards.Wg}
+      (hRejKey : rejKey = .staleKey ∨ rejKey = .expiredKey)
       (hProp : s.req.prop = true ∧ (s.req.st = 1 ∨ s.req.st = 2))
       (hUsab : step WG wrP (WorkerGuards.enc wgZero)
         ⟨"proposalUsability", [boolV true, boolV false, boolV true, boolV true]⟩ = some (WorkerGuards.enc wg1))
       (hUsabV : wg1.proposal = 2)
       (hWr : step WAR wrP (WorkerAnswerReplay.enc s.rejSlot.war) ⟨"submit", [enumV 2]⟩ = some (WorkerAnswerReplay.enc wr')) :
-      JointStep clP rqP wdP wrP s { s with rejSlot := ⟨wr', s.req.rev, .contentKey, false⟩ }
+      JointStep clP rqP wdP wrP s { s with rejSlot := ⟨wr', s.req.rev, rejKey, false⟩ }
   | workerSendRejectionOk {s : JointState} {rq' : ServerRequest.Rq} {wd' : WorkerDelivery.Wd}
       {wt' wr' wj' : WorkerAnswerReplay.War}
       (hFresh : s.rejSlot.war.rebuilt = false ∧ s.rejSlot.war.openKind = 2)
@@ -396,6 +402,21 @@ inductive JointStep (clP rqP wdP wrP : Params) : JointState → JointState → P
         typedSlot := { s.typedSlot with war := wt' },
         resultSlot := { s.resultSlot with war := wr' },
         rejSlot := ⟨wj', 0, .none, false⟩,
+        rejReceipt := ⟨s.rejSlot.keyKind, s.rejSlot.expRev, true⟩,
+        noteKind := .rejected }
+  | workerSendRejectionLostReply {s : JointState} {rq' : ServerRequest.Rq}
+      {wt' wr' : WorkerAnswerReplay.War}
+      (hFresh : s.rejSlot.war.rebuilt = false ∧ s.rejSlot.war.openKind = 2 ∧ s.rejSlot.war.attempt = 1)
+      (hW : step SC clP (ServerClaim.enc s.claim) ⟨"write", [natV s.claim.gen, natV s.claim.gen, boolV false]⟩ = some (ServerClaim.enc s.claim))
+      (hRq : step SR rqP (ServerRequest.enc s.req)
+        ⟨"answer", [boolV true, natV s.claim.gen, enumV 4, natV s.rejSlot.expRev, boolV false, boolV true, natV s.req.prev]⟩ =
+        some (ServerRequest.enc rq'))
+      (hWt : holderDoneRel wrP s.typedSlot.war wt')
+      (hWr : holderDoneRel wrP s.resultSlot.war wr') :
+      JointStep clP rqP wdP wrP s { s with
+        req := rq',
+        typedSlot := { s.typedSlot with war := wt' },
+        resultSlot := { s.resultSlot with war := wr' },
         rejReceipt := ⟨s.rejSlot.keyKind, s.rejSlot.expRev, true⟩,
         noteKind := .rejected }
   | legacyWorkerCommitTyped {s : JointState} {rq' : ServerRequest.Rq} {wd' : WorkerDelivery.Wd}
@@ -466,16 +487,17 @@ inductive JointStep (clP rqP wdP wrP : Params) : JointState → JointState → P
         typedSlot := if wt'.attempt = 1 then ⟨wt', s.req.rev - 2, .contentKey, false⟩ else ⟨wt', 0, .none, false⟩,
         resultSlot := if wr'.attempt = 1 then ⟨wr', s.req.rev - 1, .contentKey, false⟩ else ⟨wr', 0, .none, false⟩,
         tableRebuilt := true }
-  | workerRebuildRejected {s : JointState} {wj' : WorkerAnswerReplay.War} {wg1 : WorkerGuards.Wg}
+  | workerRebuildRejected {s : JointState} (rejKey : ReceiptKeyKind) {wj' : WorkerAnswerReplay.War} {wg1 : WorkerGuards.Wg}
       (hNotReb : s.tableRebuilt = false)
       (hNote : s.noteKind = .rejected ∧ s.req.st = 4 ∧ 2 ≤ s.req.rev)
+      (hRejKey : rejKey = .staleKey ∨ rejKey = .expiredKey)
       (hCls : step WG wrP (WorkerGuards.enc wgZero)
-        ⟨"rebuildClassify", [boolV true, boolV true, enumV (if s.req.rev = 2 then 1 else 2), enumV 1, enumV 2]⟩ =
+        ⟨"rebuildClassify", [boolV true, boolV true, enumV (if s.req.rev = 2 then 1 else 2), enumV 1, enumV (if rejKey = .staleKey then 2 else 3)]⟩ =
         some (WorkerGuards.enc wg1))
-      (hAct : wg1.rebuild = 4)
+      (hAct : wg1.rebuild = (if rejKey = .staleKey then 4 else 5))
       (hWj : step WAR wrP (WorkerAnswerReplay.enc s.rejSlot.war) ⟨"rebuild", []⟩ = some (WorkerAnswerReplay.enc wj')) :
       JointStep clP rqP wdP wrP s { s with
-        rejSlot := if wj'.attempt = 1 then ⟨wj', s.req.rev - 1, .contentKey, false⟩ else ⟨wj', 0, .none, false⟩,
+        rejSlot := if wj'.attempt = 1 then ⟨wj', s.req.rev - 1, rejKey, false⟩ else ⟨wj', 0, .none, false⟩,
         tableRebuilt := true }
   | workerRebuildNone {s : JointState}
       (hNotReb : s.tableRebuilt = false) :
@@ -625,6 +647,7 @@ structure JointInv (clP rqP wdP wrP : Params) (s : JointState) : Prop where
     0 < (s.slot k).expRev ∧ (s.slot k).expRev ≤ s.req.rev ∧
     (((s.slot k).war.rebuilt = true ∨ s.req.st = 3 ∨ s.req.st = 4) → (s.slot k).expRev < s.req.rev)
   nonResultNotFallbackWait : s.typedSlot.war.attempt ≠ 2 ∧ s.rejSlot.war.attempt ≠ 2
+  rejReceiptMeansTerminal : s.rejReceipt.retained = true → 3 ≤ s.req.st
 
 theorem init_joint_inv (clP rqP wdP wrP : Params) : JointInv clP rqP wdP wrP initJoint where
   claimReach := .init
@@ -642,5 +665,6 @@ theorem init_joint_inv (clP rqP wdP wrP : Params) : JointInv clP rqP wdP wrP ini
   terminalResultFinal := by simp [initJoint]
   openExpRevBound := fun k => by cases k <;> simp [JointState.slot, initJoint, initSlot, initWar]
   nonResultNotFallbackWait := by decide
+  rejReceiptMeansTerminal := by simp [initJoint, emptyReceipt]
 
 end KanderFormal.Proofs.WorkerRequestProgress

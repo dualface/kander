@@ -42,15 +42,22 @@ theorem Path.trans {α : Type} {R : α → α → Prop} {a b c : α}
   | nil _ => exact p2
   | cons h _ ih => exact .cons h (ih p2)
 
+/-- Explicit user authorization evidence required for out-of-band standalone
+takeover (`internal/server/project.go`: `Decision != ""` after lease TTL) or
+group coordinator audit recovery (`internal/server/group_recovery.go`). -/
+structure UserAuthorization where
+  standaloneTakeoverApproved : Prop
+  groupAuditApproved : Prop
+
 /-- Explicit external TCB assumptions required for convergence liveness. -/
-structure ExternalTCB (pm : Params) (claimGen : Nat) where
+structure ExternalTCB (pm : Params) (auth : UserAuthorization) (claimGen : Nat) where
   leanKernelAndStdAxioms : Prop
   exclusiveReceiptFileLock : Prop
   atomicReceiptAndBoardTransactions : Prop
   monotonicServerClockAndSweepLiveness : Prop
   workerAndChildSchedulingLiveness : Prop
-  userAuthorizedTakeoverOnStuckBound : Prop
   genHeadroom : claimGen + 1 ≤ pm "maxGen"
+  standaloneTakeoverGranted : auth.standaloneTakeoverApproved
 
 /-- Disk-backed launch receipt phase (`launch-actions/<sha256>.json`). -/
 inductive ReceiptPhase where
@@ -61,6 +68,14 @@ inductive ReceiptPhase where
   | complete
   | failed
   | unresolved
+  deriving DecidableEq, Repr
+
+/-- Detached child process ownership mode (`BeginAction` `fresh = true` vs
+reopening an existing receipt into `recoverRemoteLaunch`, `remote_start.go:95`). -/
+inductive ChildMode where
+  | none
+  | fresh
+  | recovery
   deriving DecidableEq, Repr
 
 /-- Server execution record status (`board.ExecutionRecord.Status`). -/
@@ -74,7 +89,8 @@ inductive ExecRecordStatus where
 /-- Joint state coupling one `StartOrder`, the task's `ServerClaim`, server
 execution record status, disk-backed `LaunchReceipt`, host online/expiry facts,
 in-memory `hostAgent` tracking (with backoff/requeue state), detached child
-process state, and physical start/confirmation counters. -/
+process mode (`.none` / `.fresh` / `.recovery`), and physical start/confirmation
+counters. -/
 structure JointState where
   ord : StartOrder.Ord
   claim : ServerClaim.Cl
@@ -90,7 +106,7 @@ structure JointState where
   workerPendingOutcome : Bool
   workerOutcomeQueued : Bool
   workerOutcomeDue : Bool
-  childRunning : Bool
+  child : ChildMode
   agentStartedCount : Nat
   confirmedCount : Nat
 
@@ -109,7 +125,7 @@ def initJoint : JointState where
   workerPendingOutcome := false
   workerOutcomeQueued := false
   workerOutcomeDue := false
-  childRunning := false
+  child := .none
   agentStartedCount := 0
   confirmedCount := 0
 
@@ -117,22 +133,22 @@ def wgZero : WorkerGuards.Wg := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
 
 /-- Atomic cross-component transition relation stepping `StartOrder`,
 `ServerClaim`, and `WorkerGuards` directly via `KanderFormal.step`. -/
-inductive JointStep (pm : Params) : JointState → JointState → Prop where
+inductive JointStep (pm : Params) (auth : UserAuthorization) : JointState → JointState → Prop where
   | createOrder {s : JointState} {ord' : StartOrder.Ord} (inGroup : Bool)
       (hOrd : step SO pm (StartOrder.enc s.ord) ⟨"create", []⟩ = some (StartOrder.enc ord'))
       (hClean : s.receipt = .absent ∧ s.claimKeyFrozen = false ∧ s.receiptGen = 0 ∧
         s.execRecord = .absent ∧ s.agentStartedCount = 0 ∧ s.confirmedCount = 0 ∧
         s.orderExpired = false ∧ s.workerKnown = false ∧ s.workerQueued = false ∧
         s.workerPendingOutcome = false ∧ s.workerOutcomeQueued = false ∧
-        s.workerOutcomeDue = false ∧ s.childRunning = false) :
-      JointStep pm s { s with ord := ord', inTaskGroup := inGroup }
+        s.workerOutcomeDue = false ∧ s.child = .none) :
+      JointStep pm auth s { s with ord := ord', inTaskGroup := inGroup }
   | clockAdvanceExpire {s : JointState}
       (hPend : s.ord.st = 1) :
-      JointStep pm s { s with orderExpired := true }
+      JointStep pm auth s { s with orderExpired := true }
   | hostHeartbeatLost {s : JointState} :
-      JointStep pm s { s with hostOnline := false }
+      JointStep pm auth s { s with hostOnline := false }
   | hostHeartbeatResume {s : JointState} :
-      JointStep pm s { s with hostOnline := true }
+      JointStep pm auth s { s with hostOnline := true }
   | workerAcceptAndQueue {s : JointState} {ord' : StartOrder.Ord} {wg1 wg2 : WorkerGuards.Wg}
       (hTake : step WG pm (WorkerGuards.enc wgZero) ⟨"hostTakeOrder", [boolV true, enumV 0]⟩ = some (WorkerGuards.enc wg1))
       (hTakeAct : wg1.takeAction = 1)
@@ -142,7 +158,7 @@ inductive JointStep (pm : Params) : JointState → JointState → Prop where
         some (WorkerGuards.enc wg2))
       (hQueueAct : wg2.queueAction = 1)
       (hNotKnown : s.workerKnown = false) :
-      JointStep pm s { s with ord := ord', hostOnline := true, workerKnown := true, workerQueued := true }
+      JointStep pm auth s { s with ord := ord', hostOnline := true, workerKnown := true, workerQueued := true }
   | workerQueueAccepted {s : JointState} {wg1 wg2 : WorkerGuards.Wg}
       (hAcc : s.ord.st = 2)
       (hTake : step WG pm (WorkerGuards.enc wgZero) ⟨"hostTakeOrder", [boolV true, enumV 1]⟩ = some (WorkerGuards.enc wg1))
@@ -152,116 +168,119 @@ inductive JointStep (pm : Params) : JointState → JointState → Prop where
         some (WorkerGuards.enc wg2))
       (hQueueAct : wg2.queueAction = 1)
       (hNotKnown : s.workerKnown = false) :
-      JointStep pm s { s with hostOnline := true, workerKnown := true, workerQueued := true }
+      JointStep pm auth s { s with hostOnline := true, workerKnown := true, workerQueued := true }
   | workerRunPrecheckAbort {s : JointState} {wg1 : WorkerGuards.Wg}
       (hQueued : s.workerQueued = true)
       (hNotAcc : s.ord.st ≠ 2)
       (hPre : step WG pm (WorkerGuards.enc wgZero) ⟨"hostRunPrecheck", [boolV true, boolV false]⟩ = some (WorkerGuards.enc wg1))
       (hAbort : wg1.runAction = 1) :
-      JointStep pm s { s with workerQueued := false }
+      JointStep pm auth s { s with workerQueued := false }
   | workerSpawnChild {s : JointState} {wg1 : WorkerGuards.Wg} (readOk : Bool)
       (hQueued : s.workerQueued = true)
-      (hNoChild : s.childRunning = false)
+      (hNoChild : s.child = .none)
       (hPre : step WG pm (WorkerGuards.enc wgZero) ⟨"hostRunPrecheck", [boolV readOk, boolV (decide (s.ord.st = 2))]⟩ = some (WorkerGuards.enc wg1))
       (hProc : wg1.runAction = 0) :
-      JointStep pm s { s with
+      JointStep pm auth s { s with
         workerQueued := false,
-        childRunning := true,
+        child := match s.receipt with
+          | .absent => .fresh
+          | .failed => if s.ord.bgen = 0 then .fresh else .recovery
+          | _ => .recovery,
         receipt := match s.receipt with
           | .absent => .prepared
           | .failed => if s.ord.bgen = 0 then .prepared else .failed
           | r => r }
   | childPreClaimFail {s : JointState}
-      (hRun : s.childRunning = true)
+      (hFresh : s.child = .fresh)
       (hKnown : s.workerKnown = true)
       (hUnbound : s.ord.bgen = 0)
       (hRec : s.receipt = .prepared ∨ s.receipt = .claimPending ∨ s.receipt = .failed) :
-      JointStep pm s { s with
+      JointStep pm auth s { s with
         receipt := .failed,
-        childRunning := false,
+        child := .none,
         workerPendingOutcome := true,
         workerOutcomeQueued := true,
         workerOutcomeDue := false }
   | childFreezeClaimRequest {s : JointState}
-      (hRun : s.childRunning = true)
+      (hFresh : s.child = .fresh)
       (hRec : s.receipt = .prepared)
       (hUnbound : s.ord.bgen = 0) :
-      JointStep pm s { s with receipt := .claimPending, claimKeyFrozen := true }
+      JointStep pm auth s { s with receipt := .claimPending, claimKeyFrozen := true }
   | childClaimBindOnServer {s : JointState} {cl' : ServerClaim.Cl} {ord' : StartOrder.Ord}
-      (hRun : s.childRunning = true)
+      (hFresh : s.child = .fresh)
       (hRec : s.receipt = .claimPending)
       (hFrozen : s.claimKeyFrozen = true)
       (hUnbound : s.ord.bgen = 0)
       (hCl : step SC pm (ServerClaim.enc s.claim) ⟨"claim", [boolV true]⟩ = some (ServerClaim.enc cl'))
       (hOrd : step SO pm (StartOrder.enc s.ord) ⟨"claim", [boolV true, boolV true, natV cl'.gen]⟩ = some (StartOrder.enc ord')) :
-      JointStep pm s { s with
+      JointStep pm auth s { s with
         claim := cl', ord := ord', execRecord := .pending, receiptGen := cl'.gen }
   | childSaveLaunchingReceipt {s : JointState}
-      (hRun : s.childRunning = true)
+      (hFresh : s.child = .fresh)
       (hRec : s.receipt = .claimPending)
       (hOrdAcc : s.ord.st = 2)
       (hBound : s.ord.bgen = s.receiptGen ∧ s.receiptGen ≠ 0) :
-      JointStep pm s { s with receipt := .launching }
+      JointStep pm auth s { s with receipt := .launching }
   | childStartAgentProcess {s : JointState}
-      (hRun : s.childRunning = true)
+      (hFresh : s.child = .fresh)
       (hRec : s.receipt = .launching)
       (hOrdAcc : s.ord.st = 2)
       (hBound : s.ord.bgen = s.receiptGen ∧ s.receiptGen ≠ 0)
       (hNotYet : s.agentStartedCount = 0) :
-      JointStep pm s { s with agentStartedCount := s.agentStartedCount + 1 }
+      JointStep pm auth s { s with agentStartedCount := s.agentStartedCount + 1 }
   | childConfirmOnServer {s : JointState} {cl' : ServerClaim.Cl} {ord' : StartOrder.Ord}
-      (hRun : s.childRunning = true)
+      (hFresh : s.child = .fresh)
       (hRec : s.receipt = .launching)
       (hStarted : s.agentStartedCount = 1)
       (hCl : step SC pm (ServerClaim.enc s.claim) ⟨"write", [natV s.receiptGen, natV s.receiptGen, boolV false]⟩ = some (ServerClaim.enc cl'))
       (hOrd : step SO pm (StartOrder.enc s.ord) ⟨"confirm", [natV s.receiptGen]⟩ = some (StartOrder.enc ord')) :
-      JointStep pm s { s with
+      JointStep pm auth s { s with
         claim := cl', ord := ord', execRecord := .confirmed, confirmedCount := s.confirmedCount + 1 }
   | childSaveCompleteReceipt {s : JointState}
-      (hRun : s.childRunning = true)
+      (hFresh : s.child = .fresh)
       (hRec : s.receipt = .launching)
       (hStarted : s.ord.st = 3) :
-      JointStep pm s { s with receipt := .complete, childRunning := false }
+      JointStep pm auth s { s with receipt := .complete, child := .none }
   | childCompleteSaveFail {s : JointState}
-      (hRun : s.childRunning = true)
+      (hFresh : s.child = .fresh)
       (hRec : s.receipt = .launching)
       (hStarted : s.ord.st = 3) :
-      JointStep pm s { s with
-        childRunning := false,
+      JointStep pm auth s { s with
+        child := .none,
         workerPendingOutcome := s.workerKnown,
         workerOutcomeQueued := s.workerKnown,
         workerOutcomeDue := false }
   | childRollbackUnlaunched {s : JointState} {cl' : ServerClaim.Cl} {ord' : StartOrder.Ord}
-      (hRun : s.childRunning = true)
-      (hRec : s.receipt = .claimPending ∨ s.receipt = .launching)
+      (hChild : (s.child = .fresh ∧ (s.receipt = .claimPending ∨ s.receipt = .launching)) ∨
+        (s.child = .recovery ∧ s.receipt = .claimPending))
       (hBound : s.ord.bgen ≠ 0)
       (hNoExec : s.agentStartedCount = 0)
       (hCl : step SC pm (ServerClaim.enc s.claim) ⟨"rollback", [natV s.receiptGen, natV s.receiptGen]⟩ = some (ServerClaim.enc cl'))
       (hOrd : step SO pm (StartOrder.enc s.ord) ⟨"rollback", [natV s.receiptGen]⟩ = some (StartOrder.enc ord')) :
-      JointStep pm s { s with
-        claim := cl', ord := ord', execRecord := .ended, receipt := .failed, childRunning := false }
+      JointStep pm auth s { s with
+        claim := cl', ord := ord', execRecord := .ended, receipt := .failed, child := .none }
   | childRecoverCompleteReplay {s : JointState}
-      (hRun : s.childRunning = true)
+      (hRecov : s.child = .recovery)
       (hRec : s.receipt = .complete) :
-      JointStep pm s { s with
-        childRunning := false,
+      JointStep pm auth s { s with
+        child := .none,
         workerPendingOutcome := s.workerKnown,
         workerOutcomeQueued := s.workerKnown,
         workerOutcomeDue := false }
   | childRecoverUnresolved {s : JointState}
-      (hRun : s.childRunning = true)
+      (hRecov : s.child = .recovery)
       (hRec : s.receipt = .launching ∨ s.receipt = .unresolved) :
-      JointStep pm s { s with
+      JointStep pm auth s { s with
         receipt := .unresolved,
-        childRunning := false,
+        child := .none,
         workerPendingOutcome := s.workerKnown,
         workerOutcomeQueued := s.workerKnown,
         workerOutcomeDue := false }
   | childCrash {s : JointState} (observedExit : Bool)
-      (hRun : s.childRunning = true)
+      (hRun : s.child ≠ .none)
       (hObs : observedExit = true → s.workerKnown = true) :
-      JointStep pm s { s with
-        childRunning := false,
+      JointStep pm auth s { s with
+        child := .none,
         workerPendingOutcome := s.workerPendingOutcome || observedExit,
         workerOutcomeQueued := s.workerOutcomeQueued || observedExit,
         workerOutcomeDue := if observedExit then false else s.workerOutcomeDue }
@@ -279,11 +298,11 @@ inductive JointStep (pm : Params) : JointState → JointState → Prop where
           step WG pm (WorkerGuards.enc wg1)
             ⟨"hostSettleFailResult", [boolV false, boolV false]⟩ =
             some (WorkerGuards.enc wg2) ∧ wg2.settlePost = 2)) :
-      JointStep pm s { s with workerOutcomeQueued := false, workerOutcomeDue := false }
+      JointStep pm auth s { s with workerOutcomeQueued := false, workerOutcomeDue := false }
   | workerBackoffElapsed {s : JointState}
       (hOut : s.workerPendingOutcome = true)
       (hNotQ : s.workerOutcomeQueued = false) :
-      JointStep pm s { s with workerOutcomeDue := true }
+      JointStep pm auth s { s with workerOutcomeDue := true }
   | workerRequeueReport {s : JointState} {wg1 : WorkerGuards.Wg}
       (hAcc : s.ord.st = 2)
       (hKnown : s.workerKnown = true)
@@ -294,7 +313,7 @@ inductive JointStep (pm : Params) : JointState → JointState → Prop where
         ⟨"hostQueueOrder", [boolV true, boolV true, boolV true, boolV false, boolV true]⟩ =
         some (WorkerGuards.enc wg1))
       (hAct : wg1.queueAction = 2) :
-      JointStep pm s { s with hostOnline := true, workerOutcomeQueued := true, workerOutcomeDue := false }
+      JointStep pm auth s { s with hostOnline := true, workerOutcomeQueued := true, workerOutcomeDue := false }
   | workerSettleReportFail {s : JointState} {ord' : StartOrder.Ord} {wg1 wg2 : WorkerGuards.Wg}
       (hOut : s.workerPendingOutcome = true)
       (hOutQ : s.workerOutcomeQueued = true)
@@ -305,7 +324,7 @@ inductive JointStep (pm : Params) : JointState → JointState → Prop where
       (hOrd : step SO pm (StartOrder.enc s.ord) ⟨"fail", [boolV true]⟩ = some (StartOrder.enc ord'))
       (hPost : step WG pm (WorkerGuards.enc wg1) ⟨"hostSettleFailResult", [boolV true, boolV false]⟩ = some (WorkerGuards.enc wg2))
       (hDrop : wg2.settlePost = 0) :
-      JointStep pm s { s with
+      JointStep pm auth s { s with
         ord := ord', workerPendingOutcome := false, workerOutcomeQueued := false, workerOutcomeDue := false }
   | workerSettleDrop {s : JointState} {wg1 : WorkerGuards.Wg}
       (hOut : s.workerPendingOutcome = true)
@@ -314,65 +333,64 @@ inductive JointStep (pm : Params) : JointState → JointState → Prop where
         ⟨"hostSettleInspect", [boolV true, boolV false, boolV (decide (s.ord.st = 2)), boolV (decide (s.ord.bgen ≠ 0))]⟩ =
         some (WorkerGuards.enc wg1))
       (hDrop : wg1.settleRead = 0) :
-      JointStep pm s { s with
+      JointStep pm auth s { s with
         workerPendingOutcome := false, workerOutcomeQueued := false, workerOutcomeDue := false }
   | workerForgetFinished {s : JointState}
       (hTerm : s.ord.st = 3 ∨ s.ord.st = 4 ∨ s.ord.st = 5 ∨ s.ord.st = 6) :
-      JointStep pm s { s with
+      JointStep pm auth s { s with
         workerKnown := false, workerPendingOutcome := false,
         workerOutcomeQueued := false, workerOutcomeDue := false }
   | workerRestart {s : JointState} :
-      JointStep pm s { s with
+      JointStep pm auth s { s with
         workerKnown := false, workerQueued := false,
         workerPendingOutcome := false, workerOutcomeQueued := false, workerOutcomeDue := false }
   | sweepExpire {s : JointState} {ord' : StartOrder.Ord}
       (hExp : s.orderExpired = true)
       (hOrd : step SO pm (StartOrder.enc s.ord) ⟨"expire", [boolV true]⟩ = some (StartOrder.enc ord')) :
-      JointStep pm s { s with ord := ord' }
+      JointStep pm auth s { s with ord := ord' }
   | sweepHostLost {s : JointState} {ord' : StartOrder.Ord}
       (hOff : s.hostOnline = false)
       (hOrd : step SO pm (StartOrder.enc s.ord) ⟨"hostLost", [boolV true]⟩ = some (StartOrder.enc ord')) :
-      JointStep pm s { s with ord := ord' }
+      JointStep pm auth s { s with ord := ord' }
   | cancelOrder {s : JointState} {ord' : StartOrder.Ord}
       (hOrd : step SO pm (StartOrder.enc s.ord) ⟨"cancel", []⟩ = some (StartOrder.enc ord')) :
-      JointStep pm s { s with ord := ord' }
+      JointStep pm auth s { s with ord := ord' }
   | preemptByOtherClaim {s : JointState} {cl' : ServerClaim.Cl} {ord' : StartOrder.Ord}
       (hCl : step SC pm (ServerClaim.enc s.claim) ⟨"claim", [boolV true]⟩ = some (ServerClaim.enc cl'))
       (hOrd : step SO pm (StartOrder.enc s.ord) ⟨"preempt", []⟩ = some (StartOrder.enc ord')) :
-      JointStep pm s { s with claim := cl', ord := ord', execRecord := .pending }
+      JointStep pm auth s { s with claim := cl', ord := ord', execRecord := .pending }
   | leaseExpire {s : JointState} {cl' : ServerClaim.Cl}
       (hCl : step SC pm (ServerClaim.enc s.claim) ⟨"expire", []⟩ = some (ServerClaim.enc cl')) :
-      JointStep pm s { s with claim := cl' }
+      JointStep pm auth s { s with claim := cl' }
   | supersedeByRelease {s : JointState} {cl' : ServerClaim.Cl} {ord' : StartOrder.Ord}
       (stoppedObserved : Bool) (hStopped : stoppedObserved = true)
       (hCl : step SC pm (ServerClaim.enc s.claim) ⟨"release", [natV s.claim.gen, natV s.claim.gen]⟩ = some (ServerClaim.enc cl'))
       (hOrd : if s.ord.st = 2 ∧ s.ord.bgen = s.claim.gen ∧ s.ord.bgen ≠ 0 then
           step SO pm (StartOrder.enc s.ord) ⟨"supersede", [natV s.claim.gen]⟩ = some (StartOrder.enc ord')
         else ord' = s.ord) :
-      JointStep pm s { s with claim := cl', ord := ord', execRecord := .ended }
+      JointStep pm auth s { s with claim := cl', ord := ord', execRecord := .ended }
   | supersedeByLeave {s : JointState} {cl' : ServerClaim.Cl} {ord' : StartOrder.Ord}
       (hCl : step SC pm (ServerClaim.enc s.claim) ⟨"leave", [natV s.claim.gen, natV s.claim.gen, boolV false]⟩ = some (ServerClaim.enc cl'))
       (hOrd : if s.ord.st = 2 ∧ s.ord.bgen = s.claim.gen ∧ s.ord.bgen ≠ 0 then
           step SO pm (StartOrder.enc s.ord) ⟨"supersede", [natV s.claim.gen]⟩ = some (StartOrder.enc ord')
         else ord' = s.ord) :
-      JointStep pm s { s with claim := cl', ord := ord', execRecord := .ended }
+      JointStep pm auth s { s with claim := cl', ord := ord', execRecord := .ended }
   | supersedeByTakeover {s : JointState} {cl' : ServerClaim.Cl} {ord' : StartOrder.Ord}
-      (userDecision : Bool) (hDec : userDecision = true)
+      (hAuth : auth.standaloneTakeoverApproved)
       (hCl : step SC pm (ServerClaim.enc s.claim) ⟨"takeover", [natV s.claim.gen, boolV true, boolV false, natV 0, natV 0]⟩ = some (ServerClaim.enc cl'))
       (hOrd : if s.ord.st = 2 ∧ s.ord.bgen = s.claim.gen ∧ s.ord.bgen ≠ 0 then
           step SO pm (StartOrder.enc s.ord) ⟨"supersede", [natV s.claim.gen]⟩ = some (StartOrder.enc ord')
         else ord' = s.ord) :
-      JointStep pm s { s with claim := cl', ord := ord', execRecord := .ended }
+      JointStep pm auth s { s with claim := cl', ord := ord', execRecord := .ended }
   | supersedeByAudit {s : JointState} {cl' : ServerClaim.Cl} {ord' : StartOrder.Ord}
-      (userDecision : Bool)
+      (hAuth : auth.groupAuditApproved)
       (hGroup : s.inTaskGroup = true)
-      (hDec : userDecision = true)
       (hNotPending : s.execRecord ≠ .pending)
       (hCl : step SC pm (ServerClaim.enc s.claim) ⟨"audit", [natV s.claim.gen, boolV true]⟩ = some (ServerClaim.enc cl'))
       (hOrd : if s.ord.st = 2 ∧ s.ord.bgen = s.claim.gen ∧ s.ord.bgen ≠ 0 then
           step SO pm (StartOrder.enc s.ord) ⟨"supersede", [natV s.claim.gen]⟩ = some (StartOrder.enc ord')
         else ord' = s.ord) :
-      JointStep pm s { s with claim := cl', ord := ord', execRecord := .ended }
+      JointStep pm auth s { s with claim := cl', ord := ord', execRecord := .ended }
 
 /-- Joint safety invariant linking `StartOrder`, `ServerClaim`, `LaunchReceipt`,
 worker outcome tracking, and physical launch/confirmation counters across all
@@ -440,13 +458,13 @@ private theorem ord_conforms_props {pm : Params} {ord : StartOrder.Ord}
   exact ⟨hst, hbg, hp ord rfl⟩
 
 private theorem inv_meta_only {pm : Params} {s : JointState}
-    (hi : JointInv pm s) (ho oe wk wq wpo woq wod cr : Bool)
+    (hi : JointInv pm s) (ho oe wk wq wpo woq wod : Bool) (cm : ChildMode)
     (hPK : wpo = true → wk = true) :
     JointInv pm { s with
       hostOnline := ho, orderExpired := oe,
       workerKnown := wk, workerQueued := wq,
       workerPendingOutcome := wpo, workerOutcomeQueued := woq,
-      workerOutcomeDue := wod, childRunning := cr } where
+      workerOutcomeDue := wod, child := cm } where
   ordReach := hi.ordReach
   claimReach := hi.claimReach
   bgenLeClaimGen := hi.bgenLeClaimGen
@@ -559,8 +577,8 @@ private theorem inv_on_supersede {pm : Params} {s : JointState}
       nonStartedNoDangling := fun _ hD => hNoMatchDangling hD
     }
 
-theorem step_joint_inv {pm : Params} {s s' : JointState}
-    (hi : JointInv pm s) (hs : JointStep pm s s') : JointInv pm s' := by
+theorem step_joint_inv {pm : Params} {auth : UserAuthorization} {s s' : JointState}
+    (hi : JointInv pm s) (hs : JointStep pm auth s s') : JointInv pm s' := by
   obtain ⟨-, -, hOrdProps⟩ := ord_conforms_props hi.ordReach
   cases hs with
   | createOrder _ hOrd hClean =>
@@ -769,7 +787,7 @@ theorem step_joint_inv {pm : Params} {s s' : JointState}
     }
   | childCompleteSaveFail _ _ _ | childRecoverCompleteReplay _ _ =>
     exact inv_meta_only hi _ _ _ _ _ _ _ _ (fun h => h)
-  | childRollbackUnlaunched _ hRec hBound hNoExec hCl hOrd =>
+  | childRollbackUnlaunched hChild hBound hNoExec hCl hOrd =>
     have hCl' := hCl; have hOrd' := hOrd
     rw [ServerClaim.step_rollback pm s.claim s.receiptGen s.receiptGen] at hCl
     obtain ⟨_, hClEq⟩ := ite_some hCl; obtain rfl := ServerClaim.enc_inj hClEq.symm
@@ -777,11 +795,12 @@ theorem step_joint_inv {pm : Params} {s s' : JointState}
     obtain ⟨hOrdC, hOrdEq⟩ := ite_some hOrd; obtain rfl := StartOrder.enc_inj hOrdEq.symm
     have hNot3 : s.ord.st ≠ 3 := by have := hOrdC.2.1; omega
     have hc0 : s.confirmedCount = 0 := by
-      rcases hRec with hCP | hL
+      rcases hChild with ⟨_, hCP | hL⟩ | ⟨_, hCP⟩
       · exact (hi.claimPendingFacts hCP).2.2
       · rcases (hi.launchingFacts hL).2.2 with ⟨h3, _⟩ | ⟨_, h0⟩
         · exact absurd h3 hNot3
         · exact h0
+      · exact (hi.claimPendingFacts hCP).2.2
     exact {
       ordReach := .step _ hi.ordReach hOrd', claimReach := .step _ hi.claimReach hCl',
       bgenLeClaimGen := hi.bgenLeClaimGen, receiptGenMatch := hi.receiptGenMatch,
@@ -868,24 +887,24 @@ theorem step_joint_inv {pm : Params} {s s' : JointState}
     obtain ⟨_, hEq⟩ := ite_some hCl; obtain rfl := ServerClaim.enc_inj hEq.symm
     have hNe2 : (if s.claim.st = 0 then 0 else 4) ≠ 2 := by split <;> decide
     exact inv_on_supersede hi (.step _ hi.claimReach hCl') (Nat.le_refl _) (by rintro ⟨_, h2, _⟩; exact hNe2 h2) hOrd
-  | supersedeByTakeover _ _ hCl hOrd =>
+  | supersedeByTakeover _ hCl hOrd =>
     have hCl' := hCl; rw [ServerClaim.step_takeover pm s.claim s.claim.gen 0 0 true false] at hCl
     obtain ⟨_, hEq⟩ := ite_some hCl; obtain rfl := ServerClaim.enc_inj hEq.symm
     have hGenNe : s.claim.gen + 1 ≠ s.ord.bgen := by have := hi.bgenLeClaimGen; omega
     exact inv_on_supersede hi (.step _ hi.claimReach hCl') (by dsimp only; omega) (by rintro ⟨_, _, hg⟩; exact hGenNe hg) hOrd
-  | supersedeByAudit _ _ _ _ hCl hOrd =>
+  | supersedeByAudit _ _ _ hCl hOrd =>
     have hCl' := hCl; rw [ServerClaim.step_audit pm s.claim s.claim.gen true] at hCl
     obtain ⟨_, hEq⟩ := ite_some hCl; obtain rfl := ServerClaim.enc_inj hEq.symm
     exact inv_on_supersede hi (.step _ hi.claimReach hCl') (by dsimp only; omega) (by rintro ⟨_, h2, _⟩; simp at h2) hOrd
 
-theorem path_joint_inv {pm : Params} {s s' : JointState}
-    (hi : JointInv pm s) (hp : Path (JointStep pm) s s') : JointInv pm s' := by
+theorem path_joint_inv {pm : Params} {auth : UserAuthorization} {s s' : JointState}
+    (hi : JointInv pm s) (hp : Path (JointStep pm auth) s s') : JointInv pm s' := by
   induction hp with
   | nil _ => exact hi
   | cons hs _ ih => exact ih (step_joint_inv hi hs)
 
-theorem reachable_joint_inv {pm : Params} {s : JointState}
-    (hp : Path (JointStep pm) initJoint s) : JointInv pm s :=
+theorem reachable_joint_inv {pm : Params} {auth : UserAuthorization} {s : JointState}
+    (hp : Path (JointStep pm auth) initJoint s) : JointInv pm s :=
   path_joint_inv (init_joint_inv pm) hp
 
 end KanderFormal.Proofs.StartOrderWorkerProgress
