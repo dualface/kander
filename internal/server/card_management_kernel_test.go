@@ -68,6 +68,8 @@ func TestServerCardManagementAllSevenRoutesRefinement(t *testing.T) {
 	}
 	// 2d. Valid spec.md update adding CARD_REVIEW succeeds.
 	specText := strings.ReplaceAll(created.Text, "<FILL_IN>", "filled")
+	specText = strings.Replace(specText, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
+	specText = strings.Replace(specText, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
 	specText = strings.Replace(specText, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
 	specBody, _ := json.Marshal(api.Document{Path: "spec.md", Text: specText, SHA256: digest(specText), ExpectedRevision: created.Revision})
 	w = serveCardReq(t, f.s, http.MethodPut, base+"/tasks/"+created.TaskID+"/documents/spec.md", "cm-put-spec", string(specBody))

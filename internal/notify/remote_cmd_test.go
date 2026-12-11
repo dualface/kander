@@ -58,7 +58,7 @@ func remoteNotifyFixture(t *testing.T, slug string, now ...func() time.Time) (pr
 		t.Fatal(err)
 	}
 	project = connection.Project(info.ID)
-	card, err = project.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: slug, Title: "Notify a remote holder", Language: "en"})
+	card, err = project.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: slug, Title: "Notify a remote holder", Language: "en", Difficulty: "standard", Risk: "low", Scale: "S"})
 	if err != nil {
 		t.Fatal(err)
 	}

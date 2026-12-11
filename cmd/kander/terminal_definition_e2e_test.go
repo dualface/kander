@@ -440,7 +440,7 @@ func waitPaneDelivered(t *testing.T, state, pane, text string) {
 func readyCard(t *testing.T, slug string) string {
 	t.Helper()
 	service := currentCommandSession(t)
-	task, err := service.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: slug, Title: "Definition " + slug, Language: "en"})
+	task, err := service.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: slug, Title: "Definition " + slug, Language: "en", Difficulty: "standard", Risk: "low", Scale: "S"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -99,6 +99,8 @@ func TestIssueResultCoupledWithNormalGroupDelivery(t *testing.T) {
 			t.Fatal(err)
 		}
 		anchorText := strings.ReplaceAll(anchorCard.Text, "<FILL_IN>", "filled")
+		anchorText = strings.Replace(anchorText, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
+		anchorText = strings.Replace(anchorText, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
 		anchorText = strings.Replace(anchorText, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: verified\n", 1)
 		anchorText = strings.Replace(anchorText, "## SUMMARY", "## SUMMARY\n\nGroup delivery resolved the issue. Verified: go test ./...\n", 1)
 		if _, err := hostA.PutDocument(ctx, "anchor-prep", imported.TaskID, api.Document{

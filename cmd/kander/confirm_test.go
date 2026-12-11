@@ -61,7 +61,7 @@ func TestConfirmCLI(t *testing.T) {
 	p := c.Project(info.ID)
 	newCard := func(slug, description string) api.Task {
 		t.Helper()
-		card, err := p.NewTask(ctx, "", api.NewTask{Type: "feature", Slug: slug, Title: "CLI fixture", Description: description})
+		card, err := p.NewTask(ctx, "", api.NewTask{Type: "feature", Slug: slug, Title: "CLI fixture", Description: description, Difficulty: "standard", Risk: "low", Scale: "S"})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -207,7 +207,7 @@ func TestJSONBoardCommands(t *testing.T) {
 		t.Fatalf("config project_policy: %v", configured["project_policy"])
 	}
 
-	created := requireResult(t, runKander(t, "new", "--json", "chore", "json-output", "JSON", "output"), "new", "task_id", "state", "location", "revision")
+	created := requireResult(t, runKander(t, "new", "--json", "--difficulty", "standard", "--risk", "low", "--scale", "S", "chore", "json-output", "JSON", "output"), "new", "task_id", "state", "location", "revision")
 	id := created["task_id"].(string)
 	if created["state"] != "backlog" || created["location"] != "kander-server:command-fixture/"+id {
 		t.Fatalf("new: %v", created)
@@ -287,7 +287,7 @@ func TestJSONBoardCommands(t *testing.T) {
 	}
 
 	// pick: a backlog card named on the command line; the selection prompt is refused.
-	other := requireResult(t, runKander(t, "new", "--json", "chore", "pick-output", "Pick"), "new", "task_id")["task_id"].(string)
+	other := requireResult(t, runKander(t, "new", "--json", "--difficulty", "standard", "--risk", "low", "--scale", "S", "chore", "pick-output", "Pick"), "new", "task_id")["task_id"].(string)
 	var pickedCard api.Task
 	if pickedCard, err = session.Project.Show(t.Context(), other); err != nil {
 		t.Fatal(err)

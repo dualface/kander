@@ -75,6 +75,8 @@ func (f *reclaimTestServer) todo(p *client.Project, slug, group string) api.Task
 	}
 	text := strings.ReplaceAll(card.Text, "<FILL_IN>", "filled")
 	text = strings.Replace(text, "- TASK_BRANCH:", "- TASK_BRANCH: feat/"+slug, 1)
+	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
+	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\n", 1)
 	if group != "" {
 		text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: "+group, 1)
