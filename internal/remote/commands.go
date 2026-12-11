@@ -601,6 +601,9 @@ func runMove(task, state string, o moveOptions) error {
 			}
 		}
 	}
+	if reclaimsAfterMove(t.State, authorization.DispatchID, replayed) {
+		reclaimAfterDone(ctx, s, cfg, t)
+	}
 	if authorization.DispatchID != "" {
 		if t.MoveReceipt == nil || t.MoveReceipt.Dispatch == nil {
 			return fail(&api.Error{Code: api.CodeEvidenceIncomplete, Message: config.Text("remote.dispatch_receipt_missing")})

@@ -61,6 +61,7 @@ kander move 20261118-example-task archived --result cancelled --reason "Cancelle
 - A move into `archived/` deletes the review evidence and control records that belong only to archived cards (`KANDER-KANBAN-RULES.md` "Archived Review Evidence").
 - A move into `archived/` or `trash/` deletes no Git evidence ref. `kander gc` deletes these refs under its cleanup conditions (`snippets/commands/gc.md` "Evidence refs").
 - In distributed mode with a registered remote, a move into `done/`, a replayed one included, then runs the completion cleanup of the Git evidence refs below `refs/heads/kander/<project-id>/` (`snippets/commands/dispatch.md` "Distributed wrap-up evidence"): a standalone card's at once, a task group's once the group is finished. A cleanup that fails prints a warning with the refs it kept and the reason on standard error; the card stays in `done/` and the output and exit code are unchanged.
+- A move into `done/` without `--dispatch-id` that is not a replay then removes the card's task worktrees and local task branches (`snippets/commands/gc.md` "Automatic Removal") when the current directory is a checkout of the card's repository; elsewhere it says nothing and leaves them to the worker. The worktrees that stay because the command runs inside them or the executor is not seen stopped are one notice on standard error, as removed automatically once it stopped; every other entry that stays and every failure is its own notice. Standard output and the exit code are unchanged.
 
 **Reclaiming**
 

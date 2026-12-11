@@ -50,6 +50,7 @@
   "gc.client_claim_valid": "the claim of this generation still stands for this host",
   "gc.client_credential": "this host still holds the execution credential {{.V0}}",
   "gc.client_executor": "the executor may still run ({{.V0}}); run kander dismiss {{.V1}} first",
+  "gc.client_no_intent": "no worktree intent record, so Kander cannot confirm where it came from; if it is no longer needed, run git worktree remove {{.V0}}",
   "gc.client_not_worktree": "{{.V0}} is not a Git worktree registered in its repository",
   "gc.client_repository_mismatch": "the worktree belongs to {{.V0}}, not to the repository of the current checkout ({{.V1}})",
   "gc.client_head_mismatch": "the worktree has {{.V0}} checked out instead of {{.V1}}",

@@ -58,6 +58,13 @@ type Options struct {
 	// heartbeats for the projects of host.json and runs the start orders other
 	// hosts direct at it (host.go). A managed worker does; tests set it.
 	AcceptOrders bool
+	// ReclaimWorktrees makes the worker remove the task worktrees of the terminal cards of the
+	// registered projects (reclaim.go), every ReclaimInterval, by default ten minutes. The
+	// command sets it for managed and unmanaged workers.
+	ReclaimWorktrees bool
+	ReclaimInterval  time.Duration
+	// reclaimTask removes the worktrees of one card; tests replace it.
+	reclaimTask func(*remote.Session, context.Context, string, remote.TaskWorktreeOptions) remote.TaskWorktreeReport
 	// HostRescan is how often the host agent reads host.json for its servers,
 	// and HeartbeatWait the long poll of one heartbeat.
 	HostRescan    time.Duration
@@ -202,6 +209,7 @@ func managedOptions(o Options, managed bool, goos string) Options {
 	o.Managed = managed
 	o.ExitOnHandover = managed && goos != "windows"
 	o.AcceptOrders = managed
+	o.ReclaimWorktrees = true
 	return o
 }
 
@@ -284,6 +292,9 @@ func Serve(ctx context.Context, o Options) error {
 	}
 	if o.StartExecutable == nil {
 		o.StartExecutable = defaultStartExecutable
+	}
+	if o.ReclaimInterval <= 0 {
+		o.ReclaimInterval = defaultReclaimInterval
 	}
 	if o.EnvPoll <= 0 {
 		o.EnvPoll = envPollInterval
@@ -369,6 +380,8 @@ func Serve(ctx context.Context, o Options) error {
 		env.startRefresh(ctx)
 		defer env.stopRefresh()
 	}
+	w.startReclaim(ctx)
+	defer w.stopReclaim()
 	defer w.startHostAgent(ctx)()
 	idleSince := o.Now()
 	ticker := time.NewTicker(o.Tick)
@@ -454,6 +467,12 @@ type loop struct {
 	// policyWake wakes the policy loop after a renewal recorded a hint.
 	policyWake chan struct{}
 	policies   *renewals
+
+	// reclaiming is the running reclaim loop (reclaim.go); reclaimCursor and
+	// reclaimWarned belong to that loop.
+	reclaiming    *renewals
+	reclaimCursor string
+	reclaimWarned map[string]time.Time
 }
 
 type outage struct {
@@ -484,6 +503,8 @@ func newLoop(o Options) *loop {
 		policyHints:  map[policyProject]policyHint{},
 		policyWake:   make(chan struct{}, 1),
 		instance:     newWorkerID(),
+
+		reclaimWarned: map[string]time.Time{},
 	}
 }
 

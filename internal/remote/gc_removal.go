@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -268,24 +269,33 @@ func (r *gcRun) resumeRemovals(ctx context.Context, repos map[string]*gcReposito
 	tasks, complete := r.listTaskDirectories(dir, true)
 	r.localKnown = r.localKnown && complete
 	for _, task := range tasks {
-		entries, err := fs.ListDirectory(r.s.Home, filepath.Join(dir, task))
-		if err != nil {
-			r.fail(err)
+		r.resumeTaskRemovals(ctx, task, repos)
+	}
+}
+
+// resumeTaskRemovals is resumeRemovals for the records of one card.
+func (r *gcRun) resumeTaskRemovals(ctx context.Context, task string, repos map[string]*gcRepository) {
+	dir := filepath.Join(r.root, "gc-removals", task)
+	entries, err := fs.ListDirectory(r.s.Home, dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		r.fail(err)
+		r.unsure[task] = true
+		return
+	}
+	for _, entry := range entries {
+		generation, ok := intentGeneration(entry)
+		if !ok && strings.HasPrefix(entry.Name, "g") && strings.HasSuffix(entry.Name, ".json") {
 			r.unsure[task] = true
-			continue
 		}
-		for _, entry := range entries {
-			generation, ok := intentGeneration(entry)
-			if !ok && strings.HasPrefix(entry.Name, "g") && strings.HasSuffix(entry.Name, ".json") {
-				r.unsure[task] = true
-			}
-			if ok {
-				r.resumeRemoval(ctx, task, generation, filepath.Join(dir, task, entry.Name), repos)
-			}
+		if ok {
+			r.resumeRemoval(ctx, task, generation, filepath.Join(dir, entry.Name), repos)
 		}
-		if !r.opts.DryRun {
-			r.removeEmptyDirectory(filepath.Join(dir, task))
-		}
+	}
+	if !r.opts.DryRun {
+		r.removeEmptyDirectory(dir)
 	}
 }
 
@@ -393,7 +403,12 @@ func (r *gcRun) resumeRemoval(ctx context.Context, task string, generation uint6
 		return
 	}
 	r.work = true
-	if r.finishRemovalWithState(ctx, task, record, path, st) && main != "" {
-		r.removeEmptyDirectoryAt(main, filepath.Dir(expected))
+	if r.finishRemovalWithState(ctx, task, record, path, st) {
+		if !r.opts.DryRun {
+			r.removed = append(r.removed, ReclaimedWorktree{ID: id, Path: record.Path})
+		}
+		if main != "" {
+			r.removeEmptyDirectoryAt(main, filepath.Dir(expected))
+		}
 	}
 }

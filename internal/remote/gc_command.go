@@ -231,6 +231,10 @@ func (g *clientGC) pass(ctx context.Context, dryRun bool, plan *GCReport) GCRepo
 		if i == 0 {
 			opts.Checkout = g.checkout
 		}
+		opts.ScanCheckout = opts.Checkout
+		if opts.ScanCheckout == "" {
+			opts.ScanCheckout = registeredRoot(s)
+		}
 		report.Projects = append(report.Projects, s.CollectGarbage(ctx, opts))
 	}
 	if !dryRun && g.server != nil && plan.Server.Report != nil {
@@ -412,6 +416,17 @@ func printClientGC(w io.Writer, r GCReport) {
 	if r.Empty() && !r.Incomplete() {
 		fmt.Fprintln(w, config.Text("gc.nothing"))
 	}
+}
+
+// registeredRoot is the directory host.json registers for the project of s, or
+// empty: an unreadable record only skips the search for unrecorded worktrees.
+func registeredRoot(s *Session) string {
+	record, err := ReadHostRecord(s.Home)
+	if err != nil {
+		return ""
+	}
+	registration, _ := record.Registration(s.ServerURL, s.Info.Name)
+	return registration.Root
 }
 
 // printServerPart prints the server part with the lines of `kander server gc`.

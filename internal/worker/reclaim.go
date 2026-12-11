@@ -1,0 +1,189 @@
+package worker
+
+import (
+	"context"
+	"log/slog"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/remote"
+)
+
+// The reclaim loop removes the task worktrees of terminal cards of the projects
+// registered in host.json, with the protections of `kander gc` and without its
+// retention period. It runs beside the renewal and work loops and never extends
+// the life of a worker: it neither counts as a live claim nor delays the exit.
+
+const (
+	// defaultReclaimInterval is the pause between two rounds.
+	defaultReclaimInterval = 10 * time.Minute
+	// reclaimRoundBudget bounds one round; the cards left over start the next.
+	reclaimRoundBudget = 2 * time.Minute
+	// reclaimOpenTimeout bounds the read-only open of one registered project.
+	reclaimOpenTimeout = 15 * time.Second
+	// reclaimWarnInterval is the least time between two warnings of one card
+	// and reason.
+	reclaimWarnInterval = 10 * time.Minute
+)
+
+// reclaimTarget is one card with a worktree record in one registered project.
+type reclaimTarget struct {
+	key     string
+	task    string
+	session *remote.Session
+	cfg     *config.Config
+}
+
+// startReclaim starts the reclaim loop when the worker reclaims worktrees. It
+// does nothing while the loop runs.
+func (w *loop) startReclaim(ctx context.Context) {
+	if !w.o.ReclaimWorktrees {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.reclaiming != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	r := &renewals{cancel: cancel, done: make(chan struct{})}
+	w.reclaiming = r
+	after := w.o.After
+	if after == nil {
+		after = time.After
+	}
+	go func() {
+		defer close(r.done)
+		for ctx.Err() == nil {
+			w.reclaimRound(ctx)
+			select {
+			case <-ctx.Done():
+			case <-after(w.o.ReclaimInterval):
+			}
+		}
+	}()
+}
+
+// stopReclaim cancels the reclaim loop and waits until it has exited, which
+// releases every worktree lock it holds.
+func (w *loop) stopReclaim() {
+	w.mu.Lock()
+	r := w.reclaiming
+	w.reclaiming = nil
+	w.mu.Unlock()
+	if r == nil {
+		return
+	}
+	r.cancel()
+	<-r.done
+}
+
+// reclaimRound serves every card with a worktree record once, within the
+// budget of the round. Only the reclaim loop calls it.
+func (w *loop) reclaimRound(ctx context.Context) {
+	log := w.o.Logger.With("component", "reclaim")
+	started := w.o.Now()
+	w.forgetReclaimWarnings(started)
+	targets := w.reclaimTargets(ctx, log)
+	// The round resumes after the last card of the previous one, so a budget
+	// that runs out never starves the cards at the end of the order.
+	next := slices.IndexFunc(targets, func(t reclaimTarget) bool { return t.key > w.reclaimCursor })
+	if next > 0 {
+		targets = append(targets[next:], targets[:next]...)
+	}
+	for _, target := range targets {
+		if ctx.Err() != nil || w.o.Now().Sub(started) >= reclaimRoundBudget {
+			return
+		}
+		w.reclaimCard(ctx, log, target)
+		w.reclaimCursor = target.key
+	}
+}
+
+// reclaimTargets opens every registered project read-only and lists its cards
+// with a worktree record, in a stable order.
+func (w *loop) reclaimTargets(ctx context.Context, log *slog.Logger) []reclaimTarget {
+	record, err := remote.ReadHostRecord(w.o.Home)
+	if err != nil {
+		w.warnReclaim(log, "host", "host.json could not be read", "error", err)
+		return nil
+	}
+	var targets []reclaimTarget
+	for _, reg := range record.Projects {
+		if ctx.Err() != nil {
+			return targets
+		}
+		openCtx, cancel := context.WithTimeout(ctx, reclaimOpenTimeout)
+		session, cfg, err := remote.OpenRegistered(openCtx, w.o.Home, reg)
+		cancel()
+		var tasks []string
+		if err == nil {
+			tasks, err = session.WorktreeTasks()
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				w.warnReclaim(log, reg.ServerURL+"\x00"+reg.Project, "registered project could not be read for task worktrees", "project", reg.Project, "error", err.Error())
+			}
+			continue
+		}
+		for _, task := range tasks {
+			targets = append(targets, reclaimTarget{key: reg.ServerURL + "\x00" + reg.Project + "\x00" + task, task: task, session: session, cfg: cfg})
+		}
+	}
+	slices.SortFunc(targets, func(a, b reclaimTarget) int { return strings.Compare(a.key, b.key) })
+	return targets
+}
+
+// reclaimCard removes the worktrees of one card in a terminal state.
+func (w *loop) reclaimCard(ctx context.Context, log *slog.Logger, target reclaimTarget) {
+	ctx, cancel := context.WithTimeout(ctx, remote.TaskWorktreeTimeout)
+	defer cancel()
+	log = log.With("task", target.task)
+	card, err := target.session.Project.Show(ctx, target.task)
+	if err != nil {
+		w.warnReclaim(log, target.key+"\x00show", "card could not be read", "error", err.Error())
+		return
+	}
+	if !remote.TerminalState(card.State) {
+		return
+	}
+	reclaim := w.o.reclaimTask
+	if reclaim == nil {
+		reclaim = (*remote.Session).ReclaimTaskWorktrees
+	}
+	report := reclaim(target.session, ctx, target.task, remote.TaskWorktreeOptions{Mainline: config.MainlineBranch(target.cfg)})
+	for _, removed := range report.Removed {
+		log.Info("task worktree removed", "worktree", removed.ID, "path", removed.Path)
+	}
+	for _, kept := range report.Kept {
+		if kept.Wait == remote.WorktreeWaitExecutor {
+			log.Debug("task worktree kept", "entry", kept.ID, "reason", kept.Reason)
+			continue
+		}
+		w.warnReclaim(log, target.key+"\x00"+kept.Reason, "task worktree kept", "entry", kept.ID, "reason", kept.Reason)
+	}
+	for _, failure := range report.Errors {
+		w.warnReclaim(log, target.key+"\x00"+failure, "task worktree reclaim failed", "error", failure)
+	}
+}
+
+// warnReclaim logs a warning at most once in reclaimWarnInterval per key.
+func (w *loop) warnReclaim(log *slog.Logger, key, message string, args ...any) {
+	now := w.o.Now()
+	if last, warned := w.reclaimWarned[key]; warned && now.Sub(last) < reclaimWarnInterval {
+		return
+	}
+	w.reclaimWarned[key] = now
+	log.Warn(message, args...)
+}
+
+// forgetReclaimWarnings drops the warnings old enough to be repeated.
+func (w *loop) forgetReclaimWarnings(now time.Time) {
+	for key, at := range w.reclaimWarned {
+		if now.Sub(at) >= reclaimWarnInterval {
+			delete(w.reclaimWarned, key)
+		}
+	}
+}

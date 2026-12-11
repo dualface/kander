@@ -238,6 +238,7 @@ func (w *loop) tryHandover(ctx context.Context, h *handover, lock *workerLock) (
 	}
 	// The refresh supervisor writes worker.json: paused before the release, it cannot overwrite
 	// the record of the successor with this worker's pid, version, and managed flag.
+	w.stopReclaim()
 	w.env.stopRefresh()
 	w.stopLogCap()
 	lock.release()
@@ -267,6 +268,7 @@ func (w *loop) tryHandover(ctx context.Context, h *handover, lock *workerLock) (
 	w.startLogCap(ctx)
 	w.startRenewals(ctx)
 	w.env.startRefresh(ctx)
+	w.startReclaim(ctx)
 	return handoverNone, nil
 }
 

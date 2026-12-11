@@ -50,6 +50,7 @@
   "gc.client_claim_valid": "この世代の claim はこのホストでまだ有効です",
   "gc.client_credential": "このホストは実行認証情報 {{.V0}} をまだ保持しています",
   "gc.client_executor": "実行セッションがまだ動いている可能性があります（{{.V0}}）。先に kander dismiss {{.V1}} を実行してください",
+  "gc.client_no_intent": "worktree intent の記録がないため、Kander は由来を確認できません。不要であれば git worktree remove {{.V0}} を実行してください",
   "gc.client_not_worktree": "{{.V0}} はリポジトリに登録された Git worktree ではありません",
   "gc.client_repository_mismatch": "この worktree は {{.V0}} に属し、現在のチェックアウトのリポジトリ（{{.V1}}）ではありません",
   "gc.client_head_mismatch": "この worktree は {{.V1}} ではなく {{.V0}} をチェックアウトしています",
