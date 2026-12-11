@@ -42,6 +42,7 @@ import KanderFormal.Alphabets.HostRegistry
 import KanderFormal.Alphabets.IssueImport
 import KanderFormal.Alphabets.ResidualLedger
 import KanderFormal.Alphabets.ReviewPublication
+import KanderFormal.Alphabets.IntegrationClient
 
 /-
 The registry of machines: what the generator emits, the bounds of the
@@ -377,7 +378,7 @@ def memberEvents : List Event :=
     rcf 3 2 true 2 true 1, rcf 4 3 false 0 false 0, rcf 5 3 true 2 false 1, rcf 1 2 true 2 true 1,
     rcf 0 2 true 2 true 1 ]
 
-def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boardImportEntries ++ importPublicationEntries ++ journalReplayEntries ++ journalRecoveryEntries ++ rosterAssemblyEntries ++ completionEvidenceEntries ++ coordinatorEvidenceEntries ++ planEvidenceEntries ++ memberDeliveryEntries ++ issueAssessmentEntries ++ issueResultEntries ++ hostRegistryEntries ++ issueImportEntries ++ residualEntries ++ reviewPublicationEntries ++ [
+def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boardImportEntries ++ importPublicationEntries ++ journalReplayEntries ++ journalRecoveryEntries ++ rosterAssemblyEntries ++ completionEvidenceEntries ++ coordinatorEvidenceEntries ++ planEvidenceEntries ++ memberDeliveryEntries ++ issueAssessmentEntries ++ issueResultEntries ++ hostRegistryEntries ++ issueImportEntries ++ residualEntries ++ reviewPublicationEntries ++ integrationClientEntries ++ [
   { machine := Machines.ReviewCycle.machine, source := "KanderFormal/Machines/ReviewCycle.lean"
     vectors := { depth := 2, paramSets := [[]], natDomain := [] }, theorems := Proofs.ReviewCycle.audited },
   { machine := Machines.ReviewConclusion.machine, source := "KanderFormal/Machines/ReviewConclusion.lean"
