@@ -257,6 +257,9 @@ func (s *Session) SectionHasOverrides(section string) bool {
 		return false
 	}
 	for _, path := range OptionsSectionOverlayRoots(section) {
+		if len(path) == 1 && path[0] == "kanban_agent" && overlayHasUnknownKanbanAgent(s.overlayRaw) {
+			continue
+		}
 		if config.OverlayHas(s.overlayRaw, path...) {
 			return true
 		}
@@ -276,6 +279,9 @@ func (s *Session) RestoreSection(section string) error {
 	candidate := config.CloneOverlay(s.overlayRaw)
 	ignored := config.OverlayIgnored(s.scopeRaw, s.overlayRaw)
 	for _, path := range roots {
+		if len(path) == 1 && path[0] == "kanban_agent" && overlayHasUnknownKanbanAgent(candidate) {
+			continue
+		}
 		if len(path) > 0 && path[0] == "review_stages" {
 			expandReviewStagesOverlay(candidate)
 		}
@@ -308,6 +314,14 @@ func (s *Session) RestoreSection(section string) error {
 		s.setConfig(merged)
 	}
 	return nil
+}
+
+// overlayHasUnknownKanbanAgent reports whether overlay sets kanban_agent to a
+// non-empty agent name that this host does not know. The Execution page has no
+// editor control for kanban_agent, so whole-page inheritance restore preserves it.
+func overlayHasUnknownKanbanAgent(overlay map[string]any) bool {
+	legacy, ok := overlayStringAt(overlay, "kanban_agent")
+	return ok && legacy != "" && !config.HasAgent(legacy)
 }
 
 // RestoreInherit deletes an overlay key and refreshes the effective view.

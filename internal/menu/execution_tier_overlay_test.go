@@ -184,3 +184,62 @@ func TestProjectTabEditingHardPreservesInheritedFrontierOnSparseConfig(t *testin
 		t.Fatalf("frontier_model=%q want codex-m1", reloaded2.Models.Kanban["codex"]["frontier_model"])
 	}
 }
+
+func TestRestoreExecutionSectionPreservesUnknownKanbanAgentAndClearsKnownMirror(t *testing.T) {
+	t.Run("preserves unknown kanban_agent reference", func(t *testing.T) {
+		s, path := projectSession(t, func(cfg *config.Config) {
+			cfg.KanbanAgent = "claude"
+			for _, tier := range config.ExecutionTiers {
+				cfg.KanbanAgents[tier] = "claude"
+			}
+		}, `{"kanban_agent":"custom-host-agent","launcher":"foreground"}`)
+
+		if !s.SectionHasOverrides("execution") {
+			t.Fatal("expected launcher override to make execution section restorable")
+		}
+		if err := s.RestoreSection("execution"); err != nil {
+			t.Fatal(err)
+		}
+		if s.SectionHasOverrides("execution") {
+			t.Fatal("unknown kanban_agent alone must not count as a restorable execution override")
+		}
+		saved := savedOverlay(t, s, path)
+		if got, ok := config.OverlayGet(saved, "kanban_agent"); !ok || got != "custom-host-agent" {
+			t.Fatalf("saved kanban_agent=%v (present=%v), want custom-host-agent", got, ok)
+		}
+		if config.OverlayHas(saved, "launcher") {
+			t.Fatalf("launcher override should have been removed: %#v", saved)
+		}
+		reloaded, err := config.MergeOverlayOnRaw(s.scopeRaw, saved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reloaded.KanbanAgent != "custom-host-agent" {
+			t.Fatalf("reloaded kanban_agent=%q want custom-host-agent", reloaded.KanbanAgent)
+		}
+	})
+
+	t.Run("clears known mirrored kanban_agent", func(t *testing.T) {
+		s, path := projectSession(t, func(cfg *config.Config) {
+			cfg.KanbanAgent = "claude"
+			for _, tier := range config.ExecutionTiers {
+				cfg.KanbanAgents[tier] = "claude"
+			}
+		}, "")
+		s.SetExecutionAgent("hard", "codex")
+		if err := s.RestoreSection("execution"); err != nil {
+			t.Fatal(err)
+		}
+		saved := savedOverlay(t, s, path)
+		if config.OverlayHas(saved, "kanban_agent") {
+			t.Fatalf("known mirrored kanban_agent should be cleared: %#v", saved)
+		}
+		reloaded, err := config.MergeOverlayOnRaw(s.scopeRaw, saved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reloaded.KanbanAgent != "claude" || reloaded.KanbanAgents["hard"] != "claude" {
+			t.Fatalf("reloaded kanban_agent=%q hard=%q want claude", reloaded.KanbanAgent, reloaded.KanbanAgents["hard"])
+		}
+	})
+}
