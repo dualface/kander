@@ -61,14 +61,14 @@ To discharge `WorkflowProgress.lift_terminal_path` across the actual v2 server a
 
 ## 4. Explicit 6-Class External TCB Boundary (`ExternalTCBContract`)
 
-Every remaining assumption outside the Lean 4 kernel (`[propext, Classical.choice, Quot.sound]`, zero `sorry`, zero `native_decide`) is explicitly isolated in `UnifiedWorkflowModel.ExternalTCBContract`:
+Every remaining assumption outside the proved Lean 4 models (plus finite `uint64` counter headroom for `revision`, `generation`, `seq`, and `next` carried explicitly as subsystem preconditions) is isolated into the 6 explicit external TCB classes in `UnifiedWorkflowModel.ExternalTCBContract`:
 
-1. **OS / filesystem / SQLite durability & lock atomicity**: exclusive file/board locks, same-volume atomic rename/write, EOF append+sync, no-follow stat, collision-resistant SHA-256, and SQLite ACID recovery.
-2. **Git ≥ 2.38 & remote CAS semantics**: `git merge-tree`, object identity, ancestry verification, and atomic compare-and-swap ref updates (`update-ref` / remote push CAS).
-3. **External service, provider, and reviewer availability**: eventual reachability of the Kander server, issue provider API visibility, and passing external review runs.
-4. **OS process, terminal, and monotonic server clock fidelity**: process/tmux/terminal probes, detached worker spawning, and monotonic server clock ticks.
-5. **Human and leader authorization**: explicit user withdrawal references, human/leader residual triage, and issue-close consent decisions.
-6. **Finite `uint64` counter headroom**: non-overflowing card/batch/plan/policy/binding revisions, lease generations, and residual sequence numbers.
+1. **Lean 4 kernel and three standard axioms**: trust in the Lean 4 typechecker and `[propext, Classical.choice, Quot.sound]` (zero `sorry`, zero custom axioms, zero `native_decide`).
+2. **Unverified code/test/vector generators (compensated by differential vectors)**: the Lean-to-Go/test/vector emitters are ordinary Lean programs compensated by exhaustive bounded differential vector testing and byte-for-byte freshness checks in `scripts/formal-check.sh`.
+3. **OS / filesystem locks, atomic replacement, and hash primitives**: exclusive file/board locks, same-volume atomic rename/write, EOF append+sync, no-follow stat, SQLite ACID durability, and collision-resistant SHA-256 content hashes.
+4. **Physical network, clock, and scheduler liveness**: eventual reachability of the Kander service, monotonic server clock fidelity, OS process/terminal probes, and fair retry/recovery scheduling.
+5. **External Git CAS and GitHub issue-provider semantics**: Git ≥ 2.38 (`merge-tree`, ancestry, object identity), atomic remote CAS ref updates (`update-ref` / push CAS), and external issue-provider API comment/state visibility.
+6. **Human and external reviewer decision supply**: explicit user withdrawal references, human/leader residual triage, issue-close consent decisions, and passing external review runs.
 
 ## 5. Production Go Refinement Tests & Automated Coverage Gates
 

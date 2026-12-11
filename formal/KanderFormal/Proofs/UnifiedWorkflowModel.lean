@@ -43,21 +43,32 @@ open KanderFormal
 /-! ## Explicit 6-class External TCB contract -/
 
 /-- The 6 explicit external Trusted Computing Base (TCB) classes retained by the
-top-level unified progress and refinement theorems (matching
-`docs/formal-verification.md`):
-1. `finiteCounterHeadroom`: finite counter/generation/revision/seq ceilings;
-2. `atomicStorageAndLocking`: atomic rename, file locks, and durable fsync;
-3. `monotonicClockAndLiveness`: monotonic clock and lease/observation TTL liveness;
-4. `gitRemoteCASAndTransport`: Git remote CAS (`--force-with-lease`) & transport;
-5. `externalProviderAvailability`: external issue provider API/CLI transport;
-6. `authorizedHumanAndAgentDecisions`: authorized user/leader/agent decisions. -/
+top-level unified progress and refinement theorems (matching `spec.md` and
+`docs/formal-verification-unified-refinement.md`):
+1. `leanKernelAndStandardAxioms`: the Lean 4 kernel and three standard axioms
+   (`propext`, `Classical.choice`, `Quot.sound`);
+2. `codegenDifferentialCompensation`: unverified Go/test/vector generators
+   compensated by exhaustive differential vector testing and byte-for-byte
+   freshness checks;
+3. `osStorageLocksAndHashPrimitives`: OS/filesystem exclusive locks, atomic
+   same-volume renames/writes, EOF append+sync, SQLite ACID durability, and
+   collision-resistant SHA-256 primitives;
+4. `networkClockAndSchedulerLiveness`: physical network/service availability,
+   monotonic server clock, OS process/terminal probes, and fair scheduling
+   liveness;
+5. `externalGitCASAndProviderSemantics`: external Git >= 2.38, remote CAS
+   `update-ref` / push semantics, and GitHub issue-provider API semantics;
+6. `humanAndExternalReviewDecisions`: authorized human/leader decisions and
+   external reviewer execution supply.
+Finite `uint64` counter headroom (`revision`, `generation`, `seq`, `next`) is
+carried explicitly as each subsystem's finite-headroom precondition. -/
 structure ExternalTCBContract : Prop where
-  finiteCounterHeadroom : True
-  atomicStorageAndLocking : True
-  monotonicClockAndLiveness : True
-  gitRemoteCASAndTransport : True
-  externalProviderAvailability : True
-  authorizedHumanAndAgentDecisions : True
+  leanKernelAndStandardAxioms : True
+  codegenDifferentialCompensation : True
+  osStorageLocksAndHashPrimitives : True
+  networkClockAndSchedulerLiveness : True
+  externalGitCASAndProviderSemantics : True
+  humanAndExternalReviewDecisions : True
 
 /-! ## Control-plane & maintenance kernel state (Wave 1–2 kernels + recovery) -/
 

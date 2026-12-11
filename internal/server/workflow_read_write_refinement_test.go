@@ -332,6 +332,19 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 	if err != nil || !strings.Contains(docUpdated.Text, "rw-refreshed") {
 		t.Fatalf("GET /documents after fresh PUT: err=%v", err)
 	}
+	// Verify GET .../tasks/{task}/execution preserves monotonic Standing.Evidence across server restart.
+	esBeforeRestart, err := p.ExecutionState(ctx, memberID, own)
+	if err != nil || !esBeforeRestart.Standing.Evidence {
+		t.Fatalf("expected Standing.Evidence=true after document write before restart: %+v %v", esBeforeRestart.Standing, err)
+	}
+	restartDir, restartClock := f.dir, f.clock
+	f.stop()
+	f = start(t, restartDir, restartClock)
+	p, other = f.project("host-a"), f.project("host-b")
+	esAfterRestart, err := p.ExecutionState(ctx, memberID, own)
+	if err != nil || !esAfterRestart.Standing.Evidence {
+		t.Fatalf("Standing.Evidence regressed across server restart: %+v %v", esAfterRestart.Standing, err)
+	}
 
 	// GET .../tasks/{task}/decisions reflects RecordDecision & SetDecisionMode.
 	if _, err := p.RecordDecision(ctx, "rw-dec-1", memberID, api.DecisionHuman, api.DecisionInput{
@@ -660,6 +673,19 @@ func testRWIntegrationCleanupResidualsAndIssueResultViews(t *testing.T) {
 	det, err := p.Residual(ctx, deferredID)
 	if err != nil || det.Item.ItemID != deferredID {
 		t.Fatalf("GET /residuals/{item}: %+v %v", det, err)
+	}
+
+	// Standalone no-delivery card with a closed N/A plan must report Phase=="not-applicable"
+	// on GET .../tasks/{task}/integration!
+	naTask := todoTask(t, p, "rw-na-integration")
+	naGrant, err := claim(t, p, naTask.TaskID, "host-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeNoDeliveryPlan(t, p, naGrant, "")
+	naInt, err := p.TaskIntegration(ctx, naTask.TaskID)
+	if err != nil || naInt.Phase != "not-applicable" {
+		t.Fatalf("GET /tasks/{task}/integration on closed N/A no-delivery plan = %+v %v, want phase=not-applicable", naInt, err)
 	}
 
 	// Before delivery: GET .../tasks/{task}/integration returns 404, cleanup Ready=false,
