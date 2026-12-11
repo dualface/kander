@@ -80,12 +80,14 @@ func TestOpenCodeDefaultModels(t *testing.T) {
 	cfg := DefaultConfig()
 	for _, section := range []map[string]string{cfg.Models.Kanban["opencode"], cfg.Models.Review["opencode"], cfg.Models.Chat["opencode"]} {
 		if section["model"] != "opencode-go/deepseek-v4.1-flash" &&
-			section["large_model"] != "opencode-go/deepseek-v4.1-flash" {
+			section["hard_model"] != "opencode-go/deepseek-v4.1-flash" {
 			t.Fatalf("missing default model: %v", section)
 		}
 	}
-	if cfg.Models.Kanban["opencode"]["large_model"] != "opencode-go/deepseek-v4.1-flash" ||
-		cfg.Models.Kanban["opencode"]["small_model"] != "opencode-go/deepseek-v4.1-flash" {
+	if cfg.Models.Kanban["opencode"]["hard_model"] != "opencode-go/deepseek-v4.1-flash" ||
+		cfg.Models.Kanban["opencode"]["frontier_model"] != "opencode-go/deepseek-v4.1-flash" ||
+		cfg.Models.Kanban["opencode"]["standard_model"] != "opencode-go/deepseek-v4.1-flash" ||
+		cfg.Models.Kanban["opencode"]["routine_model"] != "opencode-go/deepseek-v4.1-flash" {
 		t.Fatalf("kanban=%v", cfg.Models.Kanban["opencode"])
 	}
 	if cfg.Models.Review["opencode"]["effort"] == "" || cfg.Models.Chat["opencode"]["effort"] == "" {

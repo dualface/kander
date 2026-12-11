@@ -335,7 +335,7 @@
   "launch.pane_does_not_exist_2": "pane 不存在: {{.V0}}",
   "launch.requires_exactly_one_of_message_or_message_file": "{{.V0}} 必须且只能提供 --message 或 --message-file 之一",
   "launch.resume_timeout_must_be_a_finite_number_greater_than": "resume 超时必须是大于 60 的有限秒数",
-  "launch.scale_agent": "{{.V0}}: {{.V1}}\t规模={{.V2}}\tAgent={{.V3}}",
+  "launch.scale_agent": "{{.V0}}: {{.V1}}\tSIZE={{.V2}}\ttier={{.V3}}\tAgent={{.V4}}",
   "launch.session_window": "{{.V0}}\t会话={{.V1}}\t窗口={{.V2}}",
   "launch.small_task": "小任务",
   "launch.start_only_accepts_tasks_in_todo_is_in": "start 只接受 todo 中的任务; {{.V0}} 在 {{.V1}}",

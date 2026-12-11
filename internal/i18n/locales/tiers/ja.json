@@ -1,0 +1,16 @@
+{
+  "tiers.frontier": "frontier",
+  "tiers.hard": "hard",
+  "tiers.standard": "standard",
+  "tiers.routine": "routine",
+  "tiers.agent_frontier": "Frontier タスク Agent",
+  "tiers.agent_hard": "Hard タスク Agent",
+  "tiers.agent_standard": "Standard タスク Agent",
+  "tiers.agent_routine": "Routine タスク Agent",
+  "tiers.model_frontier": "frontier タスク",
+  "tiers.model_hard": "hard タスク",
+  "tiers.model_standard": "standard タスク",
+  "tiers.model_routine": "routine タスク",
+  "tiers.unknown_execution_tier": "不明な実行ティア: {{.V0}}",
+  "tiers.tui_start_tier": "ティア：{{.V0}}"
+}

@@ -153,8 +153,8 @@ func repairValues(raw any) (*Config, error) {
 	}
 	if agent, err := validateAgentRef(provided["kanban_agent"], AgentNames(), "kanban_agent"); err == nil {
 		defaults.KanbanAgent = agent
-		for _, scale := range TaskScales {
-			defaults.KanbanAgents[scale] = agent
+		for _, tier := range ExecutionTiers {
+			defaults.KanbanAgents[tier] = agent
 		}
 	}
 	data, err := encodeConfig(defaults)
@@ -169,6 +169,7 @@ func repairValues(raw any) (*Config, error) {
 	fillMissingReviewStageScales(provided)
 	fillMissingReviewerScales(provided)
 	FoldLegacyReviewRoleKeys(provided)
+	FoldLegacyExecutionTierKeys(provided)
 	seedOmittedSections(root, provided)
 	recoverConfigFields(root, provided, root)
 	keepSharedKanbanModels(root, provided)

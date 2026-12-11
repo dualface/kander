@@ -59,8 +59,8 @@ func UnknownAgentRefs(cfg *Config) []AgentRef {
 		}
 	}
 	add("kanban_agent", cfg.KanbanAgent)
-	for _, scale := range TaskScales {
-		add("kanban_agents."+scale, cfg.KanbanAgents[scale])
+	for _, tier := range ExecutionTierDisplayOrder {
+		add("kanban_agents."+tier, cfg.KanbanAgents[tier])
 	}
 	add("chat_agent", cfg.ChatAgent)
 	for _, scale := range TaskScales {
@@ -89,7 +89,7 @@ func scanIgnored(root map[string]any) []Ignored {
 			add(IgnoredField, value, key)
 		}
 	}
-	scanKeys(root["kanban_agents"], reviewScaleSet(), add, "kanban_agents")
+	scanKeys(root["kanban_agents"], executionTierSet(), add, "kanban_agents")
 	scanKeys(root["review_mode"], reviewScaleSet(), add, "review_mode")
 	scanStructSection(root["tui"], reflect.TypeFor[TUI](), add, "tui")
 	scanStructSection(root["issue"], reflect.TypeFor[Issue](), add, "issue")

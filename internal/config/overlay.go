@@ -297,6 +297,8 @@ func mergeOverlayRaw(scope map[string]any, overlay map[string]any) (map[string]a
 	}
 	FoldLegacyReviewRoleKeys(scope)
 	FoldLegacyReviewRoleKeys(overlayCopy)
+	FoldLegacyExecutionTierKeys(scope)
+	FoldLegacyExecutionTierKeys(overlayCopy)
 	merged := deepMerge(scope, overlayCopy)
 	mergeReviewModelOwners(scope, overlayCopy, merged)
 	return merged, nil

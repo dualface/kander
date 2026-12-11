@@ -40,8 +40,10 @@ func TestAgyIsAnExecutionAndReviewAgent(t *testing.T) {
 func TestAgyDefaultModelsAndEfforts(t *testing.T) {
 	cfg := DefaultConfig()
 	kanban := cfg.Models.Kanban["agy"]
-	if kanban["large_model"] != "gemini-4-neon" || kanban["small_model"] != "gemini-4-neon" || kanban["model"] != "" ||
-		kanban["large_effort"] != "high" || kanban["small_effort"] != "medium" {
+	if kanban["hard_model"] != "gemini-4-neon" || kanban["frontier_model"] != "gemini-4-neon" ||
+		kanban["standard_model"] != "gemini-4-neon" || kanban["routine_model"] != "gemini-4-neon" || kanban["model"] != "" ||
+		kanban["hard_effort"] != "high" || kanban["frontier_effort"] != "high" ||
+		kanban["standard_effort"] != "medium" || kanban["routine_effort"] != "medium" {
 		t.Fatalf("kanban=%v", kanban)
 	}
 	for name, models := range map[string]map[string]string{"review": cfg.Models.Review["agy"], "chat": cfg.Models.Chat["agy"]} {

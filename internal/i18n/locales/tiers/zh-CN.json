@@ -1,0 +1,16 @@
+{
+  "tiers.frontier": "frontier",
+  "tiers.hard": "hard",
+  "tiers.standard": "standard",
+  "tiers.routine": "routine",
+  "tiers.agent_frontier": "Frontier 档 Agent",
+  "tiers.agent_hard": "Hard 档 Agent",
+  "tiers.agent_standard": "Standard 档 Agent",
+  "tiers.agent_routine": "Routine 档 Agent",
+  "tiers.model_frontier": "frontier 档",
+  "tiers.model_hard": "hard 档",
+  "tiers.model_standard": "standard 档",
+  "tiers.model_routine": "routine 档",
+  "tiers.unknown_execution_tier": "未知执行档位: {{.V0}}",
+  "tiers.tui_start_tier": "档位：{{.V0}}"
+}

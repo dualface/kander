@@ -252,16 +252,22 @@ func (d AgentDefinition) kanbanFields() map[string]string {
 	}
 	if d.effectiveSupportsEffort() {
 		return map[string]string{
-			"model":        "",
-			"large_model":  defaults.LargeModel,
-			"small_model":  defaults.SmallModel,
-			"large_effort": defaults.LargeEffort,
-			"small_effort": defaults.SmallEffort,
+			"model":           "",
+			"routine_model":   defaults.SmallModel,
+			"standard_model":  defaults.SmallModel,
+			"hard_model":      defaults.LargeModel,
+			"frontier_model":  defaults.LargeModel,
+			"routine_effort":  defaults.SmallEffort,
+			"standard_effort": defaults.SmallEffort,
+			"hard_effort":     defaults.LargeEffort,
+			"frontier_effort": defaults.LargeEffort,
 		}
 	}
 	return map[string]string{
-		"large_model": defaults.LargeModel,
-		"small_model": defaults.SmallModel,
+		"routine_model":  defaults.SmallModel,
+		"standard_model": defaults.SmallModel,
+		"hard_model":     defaults.LargeModel,
+		"frontier_model": defaults.LargeModel,
 	}
 }
 

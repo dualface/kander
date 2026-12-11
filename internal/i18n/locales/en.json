@@ -335,7 +335,7 @@
   "launch.pane_does_not_exist_2": "pane does not exist: {{.V0}}",
   "launch.requires_exactly_one_of_message_or_message_file": "{{.V0}} requires exactly one of --message or --message-file",
   "launch.resume_timeout_must_be_a_finite_number_greater_than": "resume timeout must be a finite number greater than 60",
-  "launch.scale_agent": "{{.V0}}: {{.V1}}\tscale={{.V2}}\tagent={{.V3}}",
+  "launch.scale_agent": "{{.V0}}: {{.V1}}\tsize={{.V2}}\ttier={{.V3}}\tagent={{.V4}}",
   "launch.session_window": "{{.V0}}\tsession={{.V1}}\twindow={{.V2}}",
   "launch.small_task": "small",
   "launch.start_only_accepts_tasks_in_todo_is_in": "start only accepts tasks in todo; {{.V0}} is in {{.V1}}",

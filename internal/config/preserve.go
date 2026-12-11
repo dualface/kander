@@ -11,6 +11,7 @@ import (
 // still has its unknown content reported and kept.
 func ignoredOfDocument(root map[string]any) []Ignored {
 	root = withoutRetiredKeys(root)
+	root = withoutLegacyExecutionTierKeys(root)
 	return scanIgnored(root)
 }
 

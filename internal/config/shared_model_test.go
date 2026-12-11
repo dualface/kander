@@ -25,21 +25,21 @@ func TestSavedSharedModelWinsOverSizeDefaults(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, scale := range TaskScales {
-				if got := KanbanModelFor(cfg.Models.Kanban["agy"], scale); got != "gemini-4-carbon" {
-					t.Fatalf("agy %s=%q", scale, got)
+			for _, tier := range ExecutionTiers {
+				if got := KanbanModelFor(cfg.Models.Kanban["agy"], tier); got != "gemini-4-carbon" {
+					t.Fatalf("agy %s=%q", tier, got)
 				}
 			}
 			if _, model, _ := ResolveChat(cfg); model != "gemini-4-carbon" {
 				t.Fatalf("chat=%q", model)
 			}
 			codex := cfg.Models.Kanban["codex"]
-			if large, small := KanbanModelFor(codex, "large"), KanbanModelFor(codex, "small"); large != "explicit" || small != "shared" {
-				t.Fatalf("codex large=%q small=%q", large, small)
+			if hard, frontier, standard, routine := KanbanModelFor(codex, "hard"), KanbanModelFor(codex, "frontier"), KanbanModelFor(codex, "standard"), KanbanModelFor(codex, "routine"); hard != "explicit" || frontier != "explicit" || standard != "shared" || routine != "shared" {
+				t.Fatalf("codex hard=%q frontier=%q standard=%q routine=%q", hard, frontier, standard, routine)
 			}
-			want := DefaultModels().Kanban["cursor"]["large_model"]
-			if got := cfg.Models.Kanban["cursor"]["large_model"]; got != want {
-				t.Fatalf("cursor large=%q want %q", got, want)
+			want := DefaultModels().Kanban["cursor"]["hard_model"]
+			if got := cfg.Models.Kanban["cursor"]["hard_model"]; got != want {
+				t.Fatalf("cursor hard=%q want %q", got, want)
 			}
 		})
 	}
