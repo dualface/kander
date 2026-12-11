@@ -60,7 +60,7 @@ func (p *project) reviewWriteChecked(scope receiptScope, operation string, reque
 			if err != nil {
 				return outcome{err: err}
 			}
-			if existing.Status == "published" {
+			if publicationIsPublished(&existing) {
 				value, err := p.publicationBinding(h.publication, operation, request, nil)
 				if err != nil {
 					return outcome{err: err}
@@ -88,7 +88,7 @@ func (p *project) reviewWriteChecked(scope receiptScope, operation string, reque
 			if err != nil {
 				return outcome{err: err}
 			}
-			if value.Status == "published" {
+			if publicationIsPublished(&value) {
 				return outcome{status: http.StatusOK, body: value.Result}
 			}
 			publication = &value
@@ -134,21 +134,20 @@ func (p *project) reviewWriteChecked(scope receiptScope, operation string, reque
 					return err
 				}
 			}
+			scopeOk := true
 			for _, id := range tx.ChangedTaskIDs() {
 				snapshot, err := tx.Snapshot(id)
 				if err != nil {
 					return err
 				}
 				if publication != nil && claimedState(snapshot.Entry.State) {
-					confirmed := false
-					for _, member := range publication.Members {
-						if member.TaskID == id {
-							confirmed = true
-							break
-						}
-					}
+					confirmed := slices.ContainsFunc(publication.Members, func(member api.PublicationMember) bool {
+						return member.TaskID == id
+					})
 					if !confirmed {
-						return apiError(api.CodeEvidenceIncomplete, "producer writes a card outside the confirmed member set")
+						scopeOk = false
+						_, err := p.commitPublication(publication, true, scopeOk, true)
+						return err
 					}
 				} else if h.basis != nil && claimedState(snapshot.Entry.State) {
 					if !slices.ContainsFunc(h.basis.members, func(member api.PublicationMember) bool { return member.TaskID == id }) {
@@ -172,7 +171,11 @@ func (p *project) reviewWriteChecked(scope receiptScope, operation string, reque
 				return err
 			}
 			if publication != nil {
-				publication.Status, publication.PublishedAt, publication.Result = "published", p.server.now(), raw
+				status, err := p.commitPublication(publication, true, scopeOk, len(raw) > 0)
+				if err != nil {
+					return err
+				}
+				publication.Status, publication.PublishedAt, publication.Result = status, p.server.now(), raw
 				if err := stageJSON(tx, publicationName(publication.ID), publication); err != nil {
 					return err
 				}

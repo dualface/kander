@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/reviewpublication"
 	"github.com/dualface/kander/v2/internal/statemachine/serverclaim"
 	"github.com/dualface/kander/v2/internal/statemachine/serverdelivery"
 	"github.com/dualface/kander/v2/internal/statemachine/servergrouplease"
@@ -395,3 +397,77 @@ func OpenDispatchRefusal(task, text string, read func(task, id string) (board.Di
 
 // SweepStartOrders runs one start order sweep at the server clock.
 func (s *Server) SweepStartOrders() { s.sweepStartOrders() }
+
+// PublicationState projects a persisted joint publication as seen by
+// memberTaskID. A missing publication projects to StatusNone.
+func (s *Server) PublicationState(id, pubID, memberTaskID string) (reviewpublication.State, error) {
+	p, err := s.project(id)
+	if err != nil {
+		return reviewpublication.State{}, err
+	}
+	value, err := p.readPublication(pubID)
+	if api.IsCode(err, api.CodeNotFound) {
+		return projectPublication(nil, memberTaskID), nil
+	}
+	if err != nil {
+		return reviewpublication.State{}, err
+	}
+	return projectPublication(&value, memberTaskID), nil
+}
+
+// MutatePublication rewrites the stored publication record for tests that seed
+// corrupt statuses, nil approvals maps, empty members, or conflicting approvals.
+func (s *Server) MutatePublication(id, pubID string, mutate func(*api.Publication)) error {
+	p, err := s.project(id)
+	if err != nil {
+		return err
+	}
+	if err := p.lockBoard(); err != nil {
+		return err
+	}
+	defer p.mu.Unlock()
+	value, err := p.readPublication(pubID)
+	if err != nil {
+		return err
+	}
+	mutate(&value)
+	return board.WithTransaction(p.board, board.LockScope{Groups: []string{serviceGroup}}, func(tx *board.Transaction) error {
+		return stageJSON(tx, publicationName(pubID), value)
+	})
+}
+
+// ReviewWriteOutOfScope runs reviewWrite under pubID with a producer that
+// writes a claimed card outside publication.Members, exercising the After
+// scopeOk check and reviewpublication.Commit refusal.
+func (s *Server) ReviewWriteOutOfScope(id, key, pubID, operation string, request any, tasks []string, extraTaskID string) error {
+	p, err := s.project(id)
+	if err != nil {
+		return err
+	}
+	h := holder{publication: pubID}
+	out := p.reviewWrite(receiptScope{key: key, holder: holderDigest(h)}, operation, request, func() ([]string, error) {
+		return tasks, nil
+	}, h, func(extension board.TransactionExtension) (any, error) {
+		scope := board.LockScope{Tasks: append(slices.Clone(tasks), extraTaskID), Groups: extension.Groups}
+		err := board.WithTransaction(p.board, scope, func(tx *board.Transaction) error {
+			if err := tx.Put(extraTaskID, "extra.md", "outside confirmed members\n"); err != nil {
+				return err
+			}
+			tx.SetOperationResult(map[string]string{"status": "forged"})
+			return nil
+		}, extension)
+		return map[string]string{"status": "forged"}, err
+	})
+	if out.err != nil {
+		return out.err
+	}
+	if out.status >= http.StatusBadRequest {
+		var refusal api.Error
+		raw, _ := out.body.(json.RawMessage)
+		if err := json.Unmarshal(raw, &refusal); err != nil {
+			return err
+		}
+		return &refusal
+	}
+	return nil
+}
