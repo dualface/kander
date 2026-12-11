@@ -1,0 +1,152 @@
+import KanderFormal.RegistryTypes
+import KanderFormal.Proofs.WorkerGuards
+import KanderFormal.Proofs.WorkerDelivery
+import KanderFormal.Proofs.WorkerAnswerReplay
+import KanderFormal.Proofs.ClientCredential
+import KanderFormal.Proofs.ClientRequestReceipt
+import KanderFormal.Proofs.ClientLocalGuards
+
+/-!
+Aggregate differential vector alphabets and registry entries for the six
+worker/start-order/client-recovery machines:
+`WorkerGuards`, `WorkerDelivery`, `WorkerAnswerReplay`,
+`ClientCredential`, `ClientRequestReceipt`, and `ClientLocalGuards`.
+Lives in its own module so `Registry.lean` takes a single import and concat line.
+-/
+namespace KanderFormal.Registry
+
+/-- Complete 13-event alphabet for `WorkerDelivery` (`depth := 5`, `maxTyped = 2`).
+Reaches `open`, `reserved`, `legacyReserved`, `typed`, `acked`, `rejected`,
+`finished`, `promptFailed`, pre-mark crash-and-resume, and post-mark crash
+suppression within `reachableWithin 4`. -/
+def workerDeliveryEvents : List Event :=
+  [ ⟨"seedLegacy", []⟩,
+    ⟨"reserve", []⟩,
+    ⟨"resume", []⟩,
+    ⟨"recheckReject", []⟩,
+    ⟨"abortBeforeMark", []⟩,
+    ⟨"markDelivered", []⟩,
+    ⟨"typePrompt", [boolV true]⟩,
+    ⟨"typePrompt", [boolV false]⟩,
+    ⟨"recordTyped", []⟩,
+    ⟨"recordAck", []⟩,
+    ⟨"rejectProposal", []⟩,
+    ⟨"holderFinish", []⟩,
+    ⟨"workerRestart", []⟩ ]
+
+/-- Complete 10-event alphabet for `WorkerAnswerReplay` (`depth := 6`).
+Reaches all three answer kinds (`typed`/`result`/`rejection`), single-round
+`fallbackWait` -> `fallbackResolve` (both active-note re-open and holder-done
+drop), `closedRej` refusal, and `workerRestart` -> `rebuild` -> zero-mutation
+receipt replay within `reachableWithin 5`. -/
+def workerAnswerReplayEvents : List Event :=
+  [ ⟨"submit", [enumV 0]⟩,
+    ⟨"submit", [enumV 1]⟩,
+    ⟨"submit", [enumV 2]⟩,
+    ⟨"sendOk", []⟩,
+    ⟨"sendRevConflict", []⟩,
+    ⟨"fallbackResolve", []⟩,
+    ⟨"settleDrop", []⟩,
+    ⟨"holderDone", []⟩,
+    ⟨"workerRestart", []⟩,
+    ⟨"rebuild", []⟩ ]
+
+/-- Curated 12-event alphabet for `ClientCredential` (`depth := 5`, `maxGen = 2`).
+Covers zero/stale/same-exec `saveNew`, `saveSuccessor` advancing `headGen` and
+clearing `latestPointsHere`, `mergeWrite` identity/compatibility refusals and
+monotonic fact/session upgrades, and `remove` from both `absent` and `active`
+plus `opts.Check` / identity refusals within `reachableWithin 4`. -/
+def clientCredentialEvents : List Event :=
+  let t := boolV true
+  let x := boolV false
+  [ ⟨"saveNew", [natV 0, x]⟩,
+    ⟨"saveNew", [natV 1, x]⟩,
+    ⟨"saveNew", [natV 1, t]⟩,
+    ⟨"saveNew", [natV 2, x]⟩,
+    ⟨"saveSuccessor", [natV 2]⟩,
+    ⟨"mergeWrite", [x, t, x, x, enumV 0, t]⟩,
+    ⟨"mergeWrite", [t, x, x, x, enumV 1, x]⟩,
+    ⟨"mergeWrite", [t, t, x, x, enumV 1, t]⟩,
+    ⟨"mergeWrite", [t, x, t, t, enumV 2, t]⟩,
+    ⟨"remove", [x, t, t]⟩,
+    ⟨"remove", [t, x, t]⟩,
+    ⟨"remove", [t, t, t]⟩ ]
+
+/-- Complete 12-event alphabet for `ClientRequestReceipt` (`depth := 5`, `maxKey = 2`).
+Covers zero-key refusal, pending key-freeze under `beginSend(2)`,
+`beginRecover` refusal outside `pending`, `inspectHit(true/false)`,
+`inspectMiss` resend with frozen key, `sendOk(true/false)`,
+`sendLostAfterCommit` recovery, `sendKnownFail`, `sendTransient`, and fresh
+`beginSend` after `complete`/`failed` within `reachableWithin 4`. -/
+def clientRequestReceiptEvents : List Event :=
+  [ ⟨"beginSend", [natV 0]⟩,
+    ⟨"beginSend", [natV 1]⟩,
+    ⟨"beginSend", [natV 2]⟩,
+    ⟨"beginRecover", []⟩,
+    ⟨"inspectHit", [boolV true]⟩,
+    ⟨"inspectHit", [boolV false]⟩,
+    ⟨"inspectMiss", []⟩,
+    ⟨"sendOk", [boolV true]⟩,
+    ⟨"sendOk", [boolV false]⟩,
+    ⟨"sendLostAfterCommit", []⟩,
+    ⟨"sendKnownFail", []⟩,
+    ⟨"sendTransient", []⟩ ]
+
+def workerClientRecoveryEntries : List Entry := [
+  { machine := Machines.WorkerGuards.workerGuardsMachine
+    source := "KanderFormal/Machines/WorkerGuards.lean"
+    vectors := {
+      depth := 1
+      paramSets := [[]]
+      natDomain := []
+      events := []
+    }
+    theorems := Proofs.WorkerGuards.audited },
+  { machine := Machines.WorkerDelivery.workerDeliveryMachine
+    source := "KanderFormal/Machines/WorkerDelivery.lean"
+    vectors := {
+      depth := 5
+      paramSets := [[("maxTyped", 2)]]
+      natDomain := []
+      events := workerDeliveryEvents
+    }
+    theorems := Proofs.WorkerDelivery.audited },
+  { machine := Machines.WorkerAnswerReplay.workerAnswerReplayMachine
+    source := "KanderFormal/Machines/WorkerAnswerReplay.lean"
+    vectors := {
+      depth := 6
+      paramSets := [[]]
+      natDomain := []
+      events := workerAnswerReplayEvents
+    }
+    theorems := Proofs.WorkerAnswerReplay.audited },
+  { machine := Machines.ClientCredential.clientCredentialMachine
+    source := "KanderFormal/Machines/ClientCredential.lean"
+    vectors := {
+      depth := 5
+      paramSets := [[("maxGen", 2)]]
+      natDomain := []
+      events := clientCredentialEvents
+    }
+    theorems := Proofs.ClientCredential.audited },
+  { machine := Machines.ClientRequestReceipt.clientRequestReceiptMachine
+    source := "KanderFormal/Machines/ClientRequestReceipt.lean"
+    vectors := {
+      depth := 5
+      paramSets := [[("maxKey", 2)]]
+      natDomain := []
+      events := clientRequestReceiptEvents
+    }
+    theorems := Proofs.ClientRequestReceipt.audited },
+  { machine := Machines.ClientLocalGuards.clientLocalGuardsMachine
+    source := "KanderFormal/Machines/ClientLocalGuards.lean"
+    vectors := {
+      depth := 1
+      paramSets := [[]]
+      natDomain := []
+      events := []
+    }
+    theorems := Proofs.ClientLocalGuards.audited }
+]
+
+end KanderFormal.Registry
