@@ -402,6 +402,244 @@ theorem policy_enforcement_guards (p : Params) (x : PP) :
       refine ⟨by rw [step_cacheBehind]; simp, by rw [step_cacheBehind]; simp,
         by rw [step_cacheStore]; simp⟩
 
+/-! ## Concrete Epoch identity immutability refinement -/
+
+/-- Epoch-bearing refinement of `ProjectPolicy` mirroring
+`internal/server/policy.go:325-357`: `epoch` is `none` while unset (`rev = 0`),
+the first `writeBegin` stages `pendingEpoch = some fresh`, `writeCommit`
+atomically installs `pendingEpoch` into `epoch` (reusing `x.epoch` once set),
+and every other transition including `recoverOpen` preserves `epoch` verbatim. -/
+structure PolicyWithEpoch (Epoch : Type) where
+  st : PP
+  epoch : Option Epoch
+  pendingEpoch : Option Epoch
+  deriving DecidableEq, Repr
+
+/-- Epoch update rule synchronized with `internal/server/policy.go:325-357`.
+`fresh` is consulted only when `writeBegin` runs on an unset policy (`rev = 0`);
+once `0 < rev`, `writeBegin` reuses `x.epoch` and ignores `fresh`. -/
+def nextEpoch {Epoch : Type} (fresh : Epoch) (x : PolicyWithEpoch Epoch) (e : Event) :
+    Option Epoch × Option Epoch :=
+  if e.name = "writeBegin" then
+    (x.epoch, if x.st.rev = 0 then some fresh else x.epoch)
+  else if e.name = "writeCommit" then
+    (x.pendingEpoch, x.pendingEpoch)
+  else if e.name = "writeFinish" ∨ e.name = "writeVoid" ∨
+      e.name = "writeVoidFailed" ∨ e.name = "recoverOpen" then
+    (x.epoch, none)
+  else
+    (x.epoch, x.pendingEpoch)
+
+/-- Single step of the epoch-bearing refinement synchronized with `step M`. -/
+def EpochStep {Epoch : Type} (p : Params) (fresh : Epoch)
+    (x : PolicyWithEpoch Epoch) (e : Event) (y : PolicyWithEpoch Epoch) : Prop :=
+  step M p (enc x.st) e = some (enc y.st) ∧
+    (y.epoch, y.pendingEpoch) = nextEpoch fresh x e
+
+/-- Reachability of `PolicyWithEpoch` from initial unset policy state under
+arbitrary per-step fresh epoch candidates. -/
+inductive EpochReachable {Epoch : Type} (p : Params) : PolicyWithEpoch Epoch → Prop where
+  | init : EpochReachable p ⟨⟨0, false, false, 0, 0, 0, false, false, false⟩, none, none⟩
+  | step (fresh : Epoch) (e : Event) {x y : PolicyWithEpoch Epoch} :
+      EpochReachable p x → EpochStep p fresh x e y → EpochReachable p y
+
+/-- Multi-step trace of `EpochStep` starting from any state `x`. -/
+inductive EpochTrace {Epoch : Type} (p : Params) :
+    PolicyWithEpoch Epoch → PolicyWithEpoch Epoch → Prop where
+  | refl (x : PolicyWithEpoch Epoch) : EpochTrace p x x
+  | cons (fresh : Epoch) (e : Event) {x y z : PolicyWithEpoch Epoch} :
+      EpochStep p fresh x e y → EpochTrace p y z → EpochTrace p x z
+
+structure EpochInv {Epoch : Type} (p : Params) (x : PolicyWithEpoch Epoch) : Prop where
+  reach : Reachable M p (enc x.st)
+  epochMatches : x.st.hasEpoch = x.epoch.isSome
+  pendingAtAudit : x.st.writePhase = 1 →
+    (x.st.rev = 0 → x.pendingEpoch.isSome = true) ∧
+    (0 < x.st.rev → x.pendingEpoch = x.epoch)
+
+private theorem epoch_inv_step {Epoch : Type} {p : Params} {fresh : Epoch}
+    {x y : PolicyWithEpoch Epoch} {e : Event}
+    (hi : EpochInv p x) (hs : EpochStep p fresh x e y) : EpochInv p y := by
+  obtain ⟨hstep, hne⟩ := hs
+  have hb := bounds_of_reach hi.reach
+  have P := props_of_reach hi.reach
+  have hr' : Reachable M p (enc y.st) := .step e hi.reach hstep
+  have hcheck : y.st.hasEpoch = y.epoch.isSome ∧
+      (y.st.writePhase = 1 →
+        (y.st.rev = 0 → y.pendingEpoch.isSome = true) ∧
+        (0 < y.st.rev → y.pendingEpoch = y.epoch)) := by
+    rcases accepted_cases hstep with
+      ⟨cv, vv, re, sv, rfl⟩ | ⟨exp, rm, cv, vv, sv, _, rfl⟩ |
+      rfl | rfl | rfl | rfl | ⟨df, dr, de, dv, rfl⟩ | ⟨km, rfl⟩ |
+      ⟨rr, _, rfl⟩ | ⟨cr, rr, bmv, bme, _, rfl⟩ | ⟨bmv, rfl⟩ |
+      ⟨aml, sr, lr, rl, na, hd, dom, rfl⟩ | ⟨cs, se, ngb, nrp, _, rfl⟩ | ⟨cs, se, ngb, _, rfl⟩
+    · rw [step_admitPut] at hstep; split at hstep
+      · have hst := (enc_inj (Option.some.inj hstep)).symm
+        simp [nextEpoch] at hne; rw [hst, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
+      · cases hstep
+    · rw [step_writeBegin] at hstep; split at hstep
+      · have hst := (enc_inj (Option.some.inj hstep)).symm
+        simp [nextEpoch] at hne; rw [hst, hne.1, hne.2]
+        refine ⟨hi.epochMatches, fun _ => ⟨fun hz => by dsimp at hz; simp [hz], fun hpos => by
+          dsimp at hpos
+          have hne0 : x.st.rev ≠ 0 := by omega
+          simp [hne0]⟩⟩
+      · cases hstep
+    · rw [step_writeCommit p x.st hb] at hstep; split at hstep
+      · rename_i hg
+        have hst := (enc_inj (Option.some.inj hstep)).symm
+        simp [nextEpoch] at hne; rw [hst, hne.1]
+        refine ⟨?_, fun h1 => by simp at h1⟩
+        by_cases hz : x.st.rev = 0
+        · exact ((hi.pendingAtAudit hg.1).1 hz).symm
+        · have hpos : 0 < x.st.rev := by omega
+          rw [(hi.pendingAtAudit hg.1).2 hpos, ← hi.epochMatches]
+          exact (P.epochIffRevPos.mpr hpos).symm
+      · cases hstep
+    · rw [step_writeFinish] at hstep; split at hstep
+      · have hst := (enc_inj (Option.some.inj hstep)).symm
+        simp [nextEpoch] at hne; rw [hst, hne.1]
+        exact ⟨hi.epochMatches, fun h1 => by simp at h1⟩
+      · cases hstep
+    · rw [step_writeVoid] at hstep; split at hstep
+      · have hst := (enc_inj (Option.some.inj hstep)).symm
+        simp [nextEpoch] at hne; rw [hst, hne.1]
+        exact ⟨hi.epochMatches, fun h1 => by simp at h1⟩
+      · cases hstep
+    · rw [step_writeVoidFailed] at hstep; split at hstep
+      · have hst := (enc_inj (Option.some.inj hstep)).symm
+        simp [nextEpoch] at hne; rw [hst, hne.1]
+        exact ⟨hi.epochMatches, fun h1 => by simp at h1⟩
+      · cases hstep
+    · rw [step_recoverOpen p x.st hb] at hstep; split at hstep
+      · have hst := (enc_inj (Option.some.inj hstep)).symm
+        simp [nextEpoch] at hne; rw [hst, hne.1]
+        exact ⟨hi.epochMatches, fun h1 => by simp at h1⟩
+      · cases hstep
+    · rw [step_checkApplied] at hstep; split at hstep
+      · have hst := (enc_inj (Option.some.inj hstep)).symm
+        simp [nextEpoch] at hne; rw [hst, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
+      · cases hstep
+    · rw [step_requireCurrent] at hstep; split at hstep
+      · have hst := (enc_inj (Option.some.inj hstep)).symm
+        simp [nextEpoch] at hne; rw [hst, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
+      · cases hstep
+    · rw [step_checkSnapshotClaim] at hstep; split at hstep
+      · have hst := (enc_inj (Option.some.inj hstep)).symm
+        simp [nextEpoch] at hne; rw [hst, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
+      · cases hstep
+    · rw [step_selectSnapshotSource] at hstep; split at hstep
+      · have hst := (enc_inj (Option.some.inj hstep)).symm
+        simp [nextEpoch] at hne; rw [hst, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
+      · cases hstep
+    · rw [step_checkBatchRole] at hstep; split at hstep
+      · have hst := (enc_inj (Option.some.inj hstep)).symm
+        simp [nextEpoch] at hne; rw [hst, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
+      · cases hstep
+    · rw [step_cacheBehind] at hstep; rw [Option.ite_none_right_eq_some] at hstep
+      obtain ⟨_, hstep⟩ := hstep
+      have hst := (enc_inj (Option.some.inj hstep)).symm
+      simp [nextEpoch] at hne; rw [hst, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
+    · rw [step_cacheStore] at hstep; rw [Option.ite_none_right_eq_some] at hstep
+      obtain ⟨_, hstep⟩ := hstep
+      have hst := (enc_inj (Option.some.inj hstep)).symm
+      simp [nextEpoch] at hne; rw [hst, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
+  exact ⟨hr', hcheck.1, hcheck.2⟩
+
+theorem epoch_reachable_inv {Epoch : Type} {p : Params} {x : PolicyWithEpoch Epoch}
+    (hr : EpochReachable p x) : EpochInv p x := by
+  induction hr with
+  | init => exact ⟨Reachable.init, rfl, fun h => by simp at h⟩
+  | step _ _ _ hs ih => exact epoch_inv_step ih hs
+
+/-- Concrete Epoch value immutability across a single step: once `x.epoch = some id`,
+EVERY accepted transition — including later `writeBegin`/`writeCommit` under any
+fresh candidate `fresh`, `writeVoid`, `writeVoidFailed`, and `recoverOpen` —
+preserves exact identifier equality `y.epoch = some id` (ruling out `e1 → e2`). -/
+theorem policy_epoch_value_immutable_step {Epoch : Type} {p : Params} {fresh : Epoch}
+    {x y : PolicyWithEpoch Epoch} {e : Event} {id : Epoch}
+    (hr : EpochReachable p x) (hs : EpochStep p fresh x e y) (heq : x.epoch = some id) :
+    y.epoch = some id := by
+  have hi := epoch_reachable_inv hr
+  have hhe : x.st.hasEpoch = true := by rw [hi.epochMatches, heq]; rfl
+  have hpos : 0 < x.st.rev := (props_of_reach hi.reach).epochIffRevPos.mp hhe
+  obtain ⟨hstep, hne⟩ := hs
+  by_cases hwb : e.name = "writeBegin"
+  · simp [nextEpoch, hwb] at hne; rw [hne.1, heq]
+  · by_cases hwc : e.name = "writeCommit"
+    · simp [nextEpoch, hwc] at hne
+      have hb := bounds_of_reach hi.reach
+      have hphase : x.st.writePhase = 1 := by
+        rcases accepted_cases hstep with
+          ⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, _, _, rfl⟩ |
+          rfl | rfl | rfl | rfl | ⟨_, _, _, _, rfl⟩ | ⟨_, rfl⟩ |
+          ⟨_, _, rfl⟩ | ⟨_, _, _, _, _, rfl⟩ | ⟨_, rfl⟩ |
+          ⟨_, _, _, _, _, _, _, rfl⟩ | ⟨_, _, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩
+        all_goals try simp at hwc
+        rw [step_writeCommit p x.st hb] at hstep
+        split at hstep
+        · rename_i hg; exact hg.1
+        · cases hstep
+      rw [hne.1, (hi.pendingAtAudit hphase).2 hpos, heq]
+    · by_cases hclear : e.name = "writeFinish" ∨ e.name = "writeVoid" ∨
+          e.name = "writeVoidFailed" ∨ e.name = "recoverOpen"
+      · simp [nextEpoch, hwb, hwc, hclear] at hne; rw [hne.1, heq]
+      · simp [nextEpoch, hwb, hwc, hclear] at hne; rw [hne.1, heq]
+
+/-- Concrete Epoch value immutability across any multi-step trace: once
+`x.epoch = some id`, every subsequent state along any `EpochTrace` retains the
+exact same identifier `z.epoch = some id`. -/
+theorem policy_epoch_value_immutable_trace {Epoch : Type} {p : Params}
+    {x z : PolicyWithEpoch Epoch} {id : Epoch}
+    (hr : EpochReachable p x) (ht : EpochTrace p x z) (heq : x.epoch = some id) :
+    z.epoch = some id := by
+  induction ht with
+  | refl _ => exact heq
+  | cons fresh e hs _ ih =>
+    have hy := policy_epoch_value_immutable_step hr hs heq
+    exact ih (.step fresh e hr hs) hy
+
+/-- First commit establishes the concrete `Epoch` identifier (`none → some fresh`),
+and every subsequent transition preserves `some fresh` verbatim. -/
+theorem policy_epoch_established_on_first_commit {Epoch : Type} {p : Params}
+    {x : PolicyWithEpoch Epoch} (fresh : Epoch)
+    (hr : EpochReachable p x) (hrev0 : x.st.rev = 0)
+    (hidle : x.st.writePhase = 0) (hnotbr : x.st.broken = false)
+    (hmax : 1 ≤ p "maxRev") :
+    x.epoch = none ∧
+    ∃ z, EpochTrace p x z ∧ z.st.rev = 1 ∧ z.st.hasEpoch = true ∧ z.epoch = some fresh ∧
+      ∀ w, EpochTrace p z w → w.epoch = some fresh := by
+  have hi := epoch_reachable_inv hr
+  have P := props_of_reach hi.reach
+  have hhe0 : x.st.hasEpoch = false := by
+    cases h : x.st.hasEpoch
+    · rfl
+    · have := P.epochIffRevPos.mp h; omega
+  have heqNone : x.epoch = none := by
+    cases hx : x.epoch
+    · rfl
+    · have := hi.epochMatches; simp [hhe0, hx] at this
+  let s1 : PP := { x.st with writePhase := 1, attempt := 1, attemptRev := 1, attemptSameEpoch := true }
+  let y1 : PolicyWithEpoch Epoch := ⟨s1, x.epoch, some fresh⟩
+  have hlt0 : 0 < p "maxRev" := by omega
+  have hs1 : EpochStep p fresh x
+      ⟨"writeBegin", [natV 0, boolV true, boolV true, boolV true, boolV true]⟩ y1 := by
+    refine ⟨?_, ?_⟩
+    · rw [step_writeBegin]; simp [hidle, hnotbr, hrev0, hlt0, s1, y1]
+    · simp [nextEpoch, hrev0, y1]
+  have hry1 : EpochReachable p y1 := .step fresh _ hr hs1
+  have hby1 := bounds_of_reach (epoch_reachable_inv hry1).reach
+  let s2 : PP := { s1 with rev := 1, hasEpoch := true, writePhase := 2, attempt := 2 }
+  let y2 : PolicyWithEpoch Epoch := ⟨s2, some fresh, some fresh⟩
+  have hs2 : EpochStep p fresh y1 ⟨"writeCommit", []⟩ y2 := by
+    refine ⟨?_, ?_⟩
+    · rw [step_writeCommit p s1 hby1]; simp [s1, s2, y2, hnotbr, hrev0]
+    · simp [nextEpoch, y1, y2]
+  have hry2 : EpochReachable p y2 := .step fresh _ hry1 hs2
+  refine ⟨heqNone, y2, .cons fresh _ hs1 (.cons fresh _ hs2 (.refl y2)), rfl, rfl, rfl, ?_⟩
+  intro w htw
+  exact policy_epoch_value_immutable_trace hry2 htw rfl
+
 /-! ## Negative controls -/
 
 /-- Negative control 1: without the `uint64` ceiling guard, adding 1 to
@@ -432,6 +670,51 @@ theorem neg_control_drop_member_decision_check :
       ⟨"checkBatchRole", [boolV false, boolV true, boolV true, boolV true, boolV true, boolV true, boolV false]⟩ = none := by
   dsimp only; rw [step_checkBatchRole]; simp [roleNeedsDecision]
 
+/-- Negative control 4: rotating a non-empty Epoch (`some 1 → some 2`) on a
+second CAS write satisfies the boolean `hasEpoch = true` projection, yet is
+forbidden by `EpochStep` (which enforces `y.epoch = some 1 ≠ some 2` even when
+offered `fresh = 2`). -/
+theorem neg_control_epoch_rotation_violates_immutability :
+    let p : Params := fun _ => 2
+    ∃ x : PolicyWithEpoch Nat,
+      EpochReachable p x ∧ x.st.rev = 1 ∧ x.epoch = some 1 ∧
+      (∀ y, EpochStep p 2 x
+        ⟨"writeBegin", [natV 1, boolV true, boolV true, boolV true, boolV true]⟩ y →
+        ∀ z, EpochStep p 2 y ⟨"writeCommit", []⟩ z →
+        z.st.rev = 2 ∧ z.st.hasEpoch = true ∧ z.epoch = some 1 ∧ z.epoch ≠ some 2) := by
+  let p : Params := fun _ => 2
+  let s0 : PP := ⟨0, false, false, 0, 0, 0, false, false, false⟩
+  let s1 : PP := { s0 with writePhase := 1, attempt := 1, attemptRev := 1, attemptSameEpoch := true }
+  let s2 : PP := { s1 with rev := 1, hasEpoch := true, writePhase := 2, attempt := 2 }
+  let s3 : PP := { s2 with writePhase := 0 }
+  let x0 : PolicyWithEpoch Nat := ⟨s0, none, none⟩
+  let x1 : PolicyWithEpoch Nat := ⟨s1, none, some 1⟩
+  let x2 : PolicyWithEpoch Nat := ⟨s2, some 1, some 1⟩
+  let x3 : PolicyWithEpoch Nat := ⟨s3, some 1, none⟩
+  have hst1 : EpochStep p 1 x0 ⟨"writeBegin", [natV 0, boolV true, boolV true, boolV true, boolV true]⟩ x1 :=
+    ⟨by rw [step_writeBegin]; simp [x0, x1, s0, s1, p], by simp [nextEpoch, x0, x1, s0]⟩
+  have hrx1 : EpochReachable p x1 := .step 1 _ .init hst1
+  have hst2 : EpochStep p 1 x1 ⟨"writeCommit", []⟩ x2 :=
+    ⟨by rw [step_writeCommit p s1 (bounds_of_reach (epoch_reachable_inv hrx1).reach)]; simp [x2, s1, s2, s0],
+     by simp [nextEpoch, x1, x2]⟩
+  have hrx2 : EpochReachable p x2 := .step 1 _ hrx1 hst2
+  have hst3 : EpochStep p 1 x2 ⟨"writeFinish", []⟩ x3 :=
+    ⟨by rw [step_writeFinish]; simp [x2, x3, s2, s3, s1, s0], by simp [nextEpoch, x2, x3]⟩
+  have hrx3 : EpochReachable p x3 := .step 1 _ hrx2 hst3
+  refine ⟨x3, hrx3, rfl, rfl, ?_⟩
+  intro y hy z hz
+  have hyep : y.epoch = some 1 := policy_epoch_value_immutable_step hrx3 hy rfl
+  have hzep : z.epoch = some 1 := policy_epoch_value_immutable_step (.step 2 _ hrx3 hy) hz hyep
+  have hy_st : y.st = { s3 with writePhase := 1, attempt := 1, attemptRev := 2, attemptSameEpoch := true } := by
+    have hstep := hy.1; rw [step_writeBegin] at hstep; simp [x3, s3, s2, s1, s0] at hstep
+    exact (enc_inj hstep).symm
+  have hz_st : z.st = ⟨2, true, false, 2, 2, 2, true, false, false⟩ := by
+    have hstep := hz.1
+    rw [step_writeCommit p y.st (bounds_of_reach (epoch_reachable_inv (.step 2 _ hrx3 hy)).reach)] at hstep
+    simp [hy_st, s3, s2, s1, s0] at hstep
+    exact (enc_inj hstep).symm
+  exact ⟨by rw [hz_st], by rw [hz_st], hzep, by rw [hzep]; decide⟩
+
 def audited : List Lean.Name := [
   ``wellTyped,
   ``init,
@@ -442,9 +725,14 @@ def audited : List Lean.Name := [
   ``policy_broken_blocks_writes_until_recovery,
   ``policy_crash_audit_soundness,
   ``policy_enforcement_guards,
+  ``epoch_reachable_inv,
+  ``policy_epoch_value_immutable_step,
+  ``policy_epoch_value_immutable_trace,
+  ``policy_epoch_established_on_first_commit,
   ``neg_control_drop_policy_ceiling_wraps_to_zero,
   ``neg_control_drop_broken_guard,
-  ``neg_control_drop_member_decision_check
+  ``neg_control_drop_member_decision_check,
+  ``neg_control_epoch_rotation_violates_immutability
 ]
 
 end KanderFormal.Proofs.ProjectPolicy

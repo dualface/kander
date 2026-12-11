@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -363,16 +364,40 @@ func TestPolicyRevisionUint64CeilingAndLargeRevision(t *testing.T) {
 		if err != nil || got.Revision != math.MaxUint64 || got.Epoch != seeded.Epoch {
 			t.Fatalf("policy after ceiling refusal = %+v %v", got, err)
 		}
-		// Repeating the same key replays the completed 409 receipt (not stuck pending).
-		_, err = f.put("k-ceil", math.MaxUint64, policyValues("main-develop"))
-		requireAPICode(t, err, api.CodePolicyRevisionConflict, 409)
 
+		// Verify the first ceiling refusal invoked WriteBegin(Room=false) and
+		// settled the persisted receipt to done (HTTP 409), not stuck pending.
 		mu.Lock()
 		if !hasObservedPolicyStep(*steps, func(s observedPolicyStep) bool {
 			ev, ok := s.event.(projectpolicy.WriteBegin)
 			return ok && !s.ok && !ev.Room
 		}) {
+			mu.Unlock()
 			t.Fatalf("expected refused WriteBegin with Room=false: %+v", *steps)
+		}
+		*steps = nil
+		mu.Unlock()
+
+		var rec receipt
+		found, recErr := readJSON(f.root(), (receiptScope{key: "k-ceil"}).receipt(policyOperation).rel(), &rec)
+		if recErr != nil || !found {
+			t.Fatalf("expected settled receipt for k-ceil, found=%v err=%v", found, recErr)
+		}
+		if rec.Status != receiptDone || rec.HTTP != http.StatusConflict {
+			t.Fatalf("receipt for k-ceil = %+v, want status=%q http=%d", rec, receiptDone, http.StatusConflict)
+		}
+
+		// Repeating the same key replays the completed 409 receipt without re-entering WriteBegin.
+		_, err = f.put("k-ceil", math.MaxUint64, policyValues("main-develop"))
+		requireAPICode(t, err, api.CodePolicyRevisionConflict, 409)
+
+		mu.Lock()
+		if hasObservedPolicyStep(*steps, func(s observedPolicyStep) bool {
+			_, ok := s.event.(projectpolicy.WriteBegin)
+			return ok
+		}) {
+			mu.Unlock()
+			t.Fatalf("replay of settled 409 receipt unexpectedly re-entered WriteBegin: %+v", *steps)
 		}
 		mu.Unlock()
 	})
