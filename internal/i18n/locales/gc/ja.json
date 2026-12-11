@@ -64,6 +64,7 @@
   "gc.client_runtime_unpublished": "run は finalize 済みですが、まだすべてのメンバーカードに公開されていません。公開にはその writer 資格情報が必要です",
   "gc.client_origin_unverified": "{{.V0}} の origin がプロジェクトの共通リモートであると確認できないため、統合と納品を確認できません: {{.V1}}",
   "gc.client_inside_unknown": "コマンドがこの worktree の中で実行されているか判定できません: {{.V0}}",
+  "gc.client_tip_changed": "ブランチの tip は {{.V1}} で、判定したコミット {{.V0}} ではありません",
   "gc.client_branch_moved": "worktree の削除後、ブランチが {{.V0}} から {{.V1}} に移動しました",
   "gc.client_removal_damaged": "削除記録 {{.V0}} が破損しています。手動で確認してください",
   "gc.client_directory_unidentified": "ディレクトリ内に接続先 server のプロジェクトを示す記録がありません",

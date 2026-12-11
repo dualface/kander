@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -294,8 +295,9 @@ func TestReclaimLoopLogs(t *testing.T) {
 	o.reclaimTask = func(*remote.Session, context.Context, string, remote.TaskWorktreeOptions) remote.TaskWorktreeReport {
 		return remote.TaskWorktreeReport{
 			Removed: []remote.ReclaimedWorktree{{ID: task + "/g1", Path: "/gone"}},
-			Kept:    []remote.GCEntry{{ID: task + "/g2", Reason: "uncommitted"}, {ID: task + "/g3", Reason: "running", Wait: remote.WorktreeWaitExecutor}},
-			Errors:  []string{"boom"},
+			Kept: []remote.GCEntry{{ID: task + "/g2", Reason: "uncommitted"}, {ID: task + "/g3", Reason: "running", Wait: remote.WorktreeWaitExecutor},
+				{ID: task + "/g4", Reason: "unconfirmed", Wait: remote.WorktreeWaitUnconfirmed}},
+			Errors: []string{"boom"},
 		}
 	}
 	w := newLoop(o)
@@ -308,6 +310,7 @@ func TestReclaimLoopLogs(t *testing.T) {
 		if matching(lines, "level=INFO", "task="+task, "worktree="+task+"/g1", "path=/gone") != 1 ||
 			matching(lines, "level=DEBUG", "reason=running") != 1 ||
 			matching(lines, "level=WARN", "reason=uncommitted") != warnings ||
+			matching(lines, "level=WARN", "reason=unconfirmed") != warnings ||
 			matching(lines, "level=WARN", "error=boom") != warnings {
 			t.Fatalf("lines (want %d warnings):\n%s", warnings, strings.Join(lines, ""))
 		}
@@ -351,6 +354,78 @@ func TestReclaimRoundSkipsBrokenProjectsAndResumesAfterItsBudget(t *testing.T) {
 	}
 	if lines := log.take(); matching(lines, "level=WARN", "project=gone") != 1 {
 		t.Fatalf("lines:\n%s", strings.Join(lines, ""))
+	}
+}
+
+// addHanging registers n projects and returns an open that never returns for
+// them, until the test ends, and serves every other registration.
+func (f *reclaimFixture) addHanging(n int) (func(context.Context, string, remote.ProjectRegistration) (*remote.Session, *config.Config, error), *atomic.Int32) {
+	f.t.Helper()
+	if err := remote.UpdateHostRecord(f.home, func(r *remote.HostRecord) error {
+		for i := range n {
+			r.Projects = append(r.Projects, remote.ProjectRegistration{ServerURL: f.http.URL, Project: fmt.Sprintf("hung-%d", i), Root: f.repo, RegisteredAt: time.Now()})
+		}
+		return nil
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+	release := make(chan struct{})
+	f.t.Cleanup(func() { close(release) })
+	opens := &atomic.Int32{}
+	return func(ctx context.Context, home string, reg remote.ProjectRegistration) (*remote.Session, *config.Config, error) {
+		if strings.HasPrefix(reg.Project, "hung-") {
+			opens.Add(1)
+			<-release
+			return nil, nil, errors.New("released")
+		}
+		return remote.OpenRegistered(ctx, home, reg)
+	}, opens
+}
+
+// Projects that never open cost the others nothing, and are not opened again
+// while the first open is still running.
+func TestReclaimRoundServesOtherProjectsWhileOpensHang(t *testing.T) {
+	f := newReclaimFixture(t)
+	_, path := f.card("served-card", true)
+	o := f.workerOptions()
+	log := &recordedLog{}
+	o.Logger = slog.New(slog.NewTextHandler(log, nil))
+	var opens *atomic.Int32
+	o.openProject, opens = f.addHanging(9)
+	o.reclaimOpenTimeout = 2 * time.Second
+	w := newLoop(o)
+	w.reclaimRound(t.Context())
+	if exists(path) {
+		t.Fatal("the card of the healthy project was not served")
+	}
+	w.reclaimRound(t.Context())
+	if got := opens.Load(); got != 9 {
+		t.Fatalf("%d opens of hung projects", got)
+	}
+	if lines := log.take(); matching(lines, "level=WARN", "project=hung-0") != 1 {
+		t.Fatalf("lines:\n%s", strings.Join(lines, ""))
+	}
+}
+
+// A stop does not wait for an open that ignores its context.
+func TestReclaimStopDoesNotWaitForAHungOpen(t *testing.T) {
+	f := newReclaimFixture(t)
+	o := f.workerOptions()
+	var opens *atomic.Int32
+	o.openProject, opens = f.addHanging(1)
+	o.ReclaimWorktrees, o.reclaimOpenTimeout = true, time.Hour
+	w := newLoop(o)
+	w.startReclaim(t.Context())
+	waitFor(t, "the open", func() bool { return opens.Load() == 1 })
+	stopped := make(chan struct{})
+	go func() {
+		w.stopReclaim()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(waitCap):
+		t.Fatal("the stop waited for the open")
 	}
 }
 

@@ -21,7 +21,7 @@ const (
 	defaultReclaimInterval = 10 * time.Minute
 	// reclaimRoundBudget bounds one round; the cards left over start the next.
 	reclaimRoundBudget = 2 * time.Minute
-	// reclaimOpenTimeout bounds the read-only open of one registered project.
+	// reclaimOpenTimeout bounds the read-only opens of the registered projects.
 	reclaimOpenTimeout = 15 * time.Second
 	// reclaimWarnInterval is the least time between two warnings of one card
 	// and reason.
@@ -83,6 +83,8 @@ func (w *loop) stopReclaim() {
 // reclaimRound serves every card with a worktree record once, within the
 // budget of the round. Only the reclaim loop calls it.
 func (w *loop) reclaimRound(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, reclaimRoundBudget)
+	defer cancel()
 	log := w.o.Logger.With("component", "reclaim")
 	started := w.o.Now()
 	w.forgetReclaimWarnings(started)
@@ -93,44 +95,93 @@ func (w *loop) reclaimRound(ctx context.Context) {
 	if next > 0 {
 		targets = append(targets[next:], targets[:next]...)
 	}
-	for _, target := range targets {
+	for i, target := range targets {
 		if ctx.Err() != nil || w.o.Now().Sub(started) >= reclaimRoundBudget {
 			return
 		}
 		w.reclaimCard(ctx, log, target)
+		if i > 0 && ctx.Err() != nil {
+			// Cut short by the round: it starts the next one with a full budget.
+			return
+		}
 		w.reclaimCursor = target.key
 	}
 }
 
+// reclaimProject is the outcome of opening one registered project.
+type reclaimProject struct {
+	key     string
+	reg     remote.ProjectRegistration
+	session *remote.Session
+	cfg     *config.Config
+	tasks   []string
+	err     error
+}
+
 // reclaimTargets opens every registered project read-only and lists its cards
-// with a worktree record, in a stable order.
+// with a worktree record, in a stable order. The projects open at once and share
+// one timeout, so one that hangs costs the others nothing, and a canceled round
+// leaves at once: an open holds no lock, and parts of it ignore the context.
 func (w *loop) reclaimTargets(ctx context.Context, log *slog.Logger) []reclaimTarget {
 	record, err := remote.ReadHostRecord(w.o.Home)
 	if err != nil {
 		w.warnReclaim(log, "host", "host.json could not be read", "error", err)
 		return nil
 	}
-	var targets []reclaimTarget
+	open, timeout := w.o.openProject, w.o.reclaimOpenTimeout
+	if open == nil {
+		open = remote.OpenRegistered
+	}
+	if timeout <= 0 {
+		timeout = reclaimOpenTimeout
+	}
+	openCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	results := make(chan reclaimProject, len(record.Projects))
+	pending := map[string]remote.ProjectRegistration{}
 	for _, reg := range record.Projects {
-		if ctx.Err() != nil {
-			return targets
-		}
-		openCtx, cancel := context.WithTimeout(ctx, reclaimOpenTimeout)
-		session, cfg, err := remote.OpenRegistered(openCtx, w.o.Home, reg)
-		cancel()
-		var tasks []string
-		if err == nil {
-			tasks, err = session.WorktreeTasks()
-		}
-		if err != nil {
-			if ctx.Err() == nil {
-				w.warnReclaim(log, reg.ServerURL+"\x00"+reg.Project, "registered project could not be read for task worktrees", "project", reg.Project, "error", err.Error())
-			}
+		key := reg.ServerURL + "\x00" + reg.Project
+		// An open that never returned is not started a second time.
+		if _, busy := w.reclaimOpening.LoadOrStore(key, true); busy {
+			w.warnReclaim(log, key, "registered project is still being opened", "project", reg.Project)
 			continue
 		}
-		for _, task := range tasks {
-			targets = append(targets, reclaimTarget{key: reg.ServerURL + "\x00" + reg.Project + "\x00" + task, task: task, session: session, cfg: cfg})
+		pending[key] = reg
+		go func() {
+			defer w.reclaimOpening.Delete(key)
+			p := reclaimProject{key: key, reg: reg}
+			p.session, p.cfg, p.err = open(openCtx, w.o.Home, reg)
+			if p.err == nil {
+				p.tasks, p.err = p.session.WorktreeTasks()
+			}
+			results <- p
+		}()
+	}
+	var targets []reclaimTarget
+	add := func(p reclaimProject) {
+		delete(pending, p.key)
+		if p.err != nil {
+			if ctx.Err() == nil {
+				w.warnReclaim(log, p.key, "registered project could not be read for task worktrees", "project", p.reg.Project, "error", p.err.Error())
+			}
+			return
 		}
+		for _, task := range p.tasks {
+			targets = append(targets, reclaimTarget{key: p.key + "\x00" + task, task: task, session: p.session, cfg: p.cfg})
+		}
+	}
+	for len(pending) > 0 && openCtx.Err() == nil {
+		select {
+		case p := <-results:
+			add(p)
+		case <-openCtx.Done():
+		}
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	for key, reg := range pending {
+		w.warnReclaim(log, key, "registered project did not open in time", "project", reg.Project)
 	}
 	slices.SortFunc(targets, func(a, b reclaimTarget) int { return strings.Compare(a.key, b.key) })
 	return targets
@@ -158,6 +209,8 @@ func (w *loop) reclaimCard(ctx context.Context, log *slog.Logger, target reclaim
 		log.Info("task worktree removed", "worktree", removed.ID, "path", removed.Path)
 	}
 	for _, kept := range report.Kept {
+		// A running executor is the normal wait; one whose stop cannot be
+		// confirmed may keep the worktree for good, so it warns.
 		if kept.Wait == remote.WorktreeWaitExecutor {
 			log.Debug("task worktree kept", "entry", kept.ID, "reason", kept.Reason)
 			continue

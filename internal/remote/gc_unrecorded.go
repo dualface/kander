@@ -59,6 +59,8 @@ func (r *gcRun) collectUnrecordedWorktrees(ctx context.Context) {
 			}
 			continue
 		}
+		// A kept worktree also keeps the evidence refs of a terminated card.
+		r.unsure[task] = true
 		found = append(found, GCEntry{ID: fmt.Sprintf("%s/g%d", task, generation), Reason: config.Text("gc.client_no_intent", path)})
 	}
 	slices.SortFunc(found, func(a, b GCEntry) int { return strings.Compare(a.ID, b.ID) })

@@ -65,6 +65,10 @@ type Options struct {
 	ReclaimInterval  time.Duration
 	// reclaimTask removes the worktrees of one card; tests replace it.
 	reclaimTask func(*remote.Session, context.Context, string, remote.TaskWorktreeOptions) remote.TaskWorktreeReport
+	// openProject and reclaimOpenTimeout open one registered project for the
+	// reclaim; tests replace them.
+	openProject        func(context.Context, string, remote.ProjectRegistration) (*remote.Session, *config.Config, error)
+	reclaimOpenTimeout time.Duration
 	// HostRescan is how often the host agent reads host.json for its servers,
 	// and HeartbeatWait the long poll of one heartbeat.
 	HostRescan    time.Duration
@@ -473,6 +477,9 @@ type loop struct {
 	reclaiming    *renewals
 	reclaimCursor string
 	reclaimWarned map[string]time.Time
+	// reclaimOpening holds the registrations still being opened, which an
+	// abandoned round can leave behind.
+	reclaimOpening sync.Map
 }
 
 type outage struct {

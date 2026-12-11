@@ -103,13 +103,13 @@ func TestReclaimKeepsWorktreeForEachProtectingCondition(t *testing.T) {
 			o.Probe = stoppedProbe("unknown")
 		}, func(*gcFixture, ExecutionWorktree) string {
 			return config.Text("gc.client_executor", "herdr:pane-1 unknown", gcTask)
-		}, WorktreeWaitExecutor},
+		}, WorktreeWaitUnconfirmed},
 		{"no registered probe", func(f *gcFixture, w ExecutionWorktree, o *TaskWorktreeOptions) {
 			f.retain(w, "herdr:pane-1")
 			o.Probe = nil
 		}, func(*gcFixture, ExecutionWorktree) string {
 			return config.Text("gc.client_executor", "herdr:pane-1 unknown", gcTask)
-		}, WorktreeWaitExecutor},
+		}, WorktreeWaitUnconfirmed},
 		{"command inside the worktree", func(f *gcFixture, w ExecutionWorktree, o *TaskWorktreeOptions) {
 			o.Checkout = filepath.Join(w.Path, "sub")
 		}, func(*gcFixture, ExecutionWorktree) string { return config.Text("gc.client_inside") }, WorktreeWaitInside},

@@ -47,6 +47,11 @@ func (r *gcRun) removeWorktree(ctx context.Context, w gcWorktree, repo string, r
 		r.report.Worktrees.keep(w.id, err.Error())
 		return false
 	}
+	// A commit made since the judgement is not judged: keep the worktree.
+	if tip != w.tip {
+		r.report.Worktrees.keep(w.id, config.Text("gc.client_tip_changed", w.tip, tip))
+		return false
+	}
 	st := clientgcremoval.Initial(clientGCRemovalParams)
 	nextRecord, ok := stepClientGCRemoval(st, clientgcremoval.WriteRecord{LockHeld: true, DryRun: r.opts.DryRun})
 	if !ok {

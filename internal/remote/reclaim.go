@@ -32,6 +32,8 @@ const (
 	WorktreeWaitInside WorktreeWait = "inside"
 	// WorktreeWaitExecutor is an executor that is not seen stopped.
 	WorktreeWaitExecutor WorktreeWait = "executor"
+	// WorktreeWaitUnconfirmed is an executor whose stop cannot be confirmed.
+	WorktreeWaitUnconfirmed WorktreeWait = "unconfirmed"
 )
 
 // ReclaimedWorktree is one worktree a pass removed: <task>/g<n> and its path.

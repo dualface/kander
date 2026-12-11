@@ -64,6 +64,7 @@
   "gc.client_runtime_unpublished": "the run is finalized but not yet published into every member card; the publication still needs its writer secret",
   "gc.client_origin_unverified": "the origin of {{.V0}} is not verified as the project's common remote, so integration and delivery cannot be checked: {{.V1}}",
   "gc.client_inside_unknown": "cannot tell whether the command runs inside this worktree: {{.V0}}",
+  "gc.client_tip_changed": "the branch tip is {{.V1}}, not the judged commit {{.V0}}",
   "gc.client_branch_moved": "the branch moved from {{.V0}} to {{.V1}} after its worktree was removed",
   "gc.client_removal_damaged": "the removal record {{.V0}} is damaged; check it by hand",
   "gc.client_directory_unidentified": "no record in the directory names a project of the bound server",

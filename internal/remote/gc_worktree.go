@@ -58,6 +58,8 @@ type gcWorktree struct {
 	main string
 	// intentPath is the intent record the worktree was read from.
 	intentPath string
+	// tip is the commit judgeWorktree read; only a branch still at it is removed.
+	tip string
 }
 
 // collectWorktrees removes the worktree and the task branch of each generation
@@ -295,7 +297,7 @@ func (r *gcRun) collectWorktree(ctx context.Context, summary api.TaskSummary, ge
 			r.fail(err)
 		}
 	}()
-	reason, wait, deferred, repo := r.judgeWorktree(ctx, w, repos, evidence)
+	reason, wait, deferred, repo := r.judgeWorktree(ctx, &w, repos, evidence)
 	switch {
 	case deferred:
 		r.report.Worktrees.Deferred = append(r.report.Worktrees.Deferred, GCEntry{ID: w.id, Reason: reason})
@@ -304,7 +306,11 @@ func (r *gcRun) collectWorktree(ctx context.Context, summary api.TaskSummary, ge
 		r.report.Worktrees.keepWaiting(w.id, reason, wait)
 		return
 	}
-	size := treeSize(expected)
+	var size int64
+	if !r.immediate {
+		// Only the gc reports freed bytes; the walk cannot be canceled.
+		size = treeSize(expected)
+	}
 	if r.opts.DryRun {
 		r.report.Worktrees.add(size)
 		r.report.Branches.add(0)
@@ -323,8 +329,8 @@ func (r *gcRun) collectWorktree(ctx context.Context, summary api.TaskSummary, ge
 // of the worktree and its branch tip. It returns the reason to keep the
 // worktree (empty when it may go), whether it waits for the executor, whether
 // a dry run defers it to the fetch of a real run, and the main repository it
-// belongs to.
-func (r *gcRun) judgeWorktree(ctx context.Context, w gcWorktree, repos map[string]*gcRepository, evidence map[string][]string) (reason string, wait WorktreeWait, deferred bool, repo string) {
+// belongs to. It records the judged tip in w.
+func (r *gcRun) judgeWorktree(ctx context.Context, w *gcWorktree, repos map[string]*gcRepository, evidence map[string][]string) (reason string, wait WorktreeWait, deferred bool, repo string) {
 	card, err := r.s.Project.Show(ctx, w.task)
 	if err != nil {
 		r.fail(err)
@@ -333,10 +339,10 @@ func (r *gcRun) judgeWorktree(ctx context.Context, w gcWorktree, repos map[strin
 	if !gcTerminalState(card.State) {
 		return config.Text("gc.client_card_changed", card.State), "", false, ""
 	}
-	if reason, wait := r.localExecution(ctx, w, card); reason != "" {
+	if reason, wait := r.localExecution(ctx, *w, card); reason != "" {
 		return reason, wait, false, ""
 	}
-	repo, reason = r.worktreeRepository(ctx, w)
+	repo, reason = r.worktreeRepository(ctx, *w)
 	if reason != "" {
 		return reason, "", false, ""
 	}
@@ -363,6 +369,7 @@ func (r *gcRun) judgeWorktree(ctx context.Context, w gcWorktree, repos map[strin
 	if err != nil {
 		return err.Error(), "", false, repo
 	}
+	w.tip = tip
 	if tip == w.intent.Base {
 		return "", "", false, repo
 	}
@@ -451,7 +458,11 @@ func (r *gcRun) localExecution(ctx context.Context, w gcWorktree, card api.Task)
 			if i < len(statuses) && statuses[i] != "" {
 				status = statuses[i]
 			}
-			return config.Text("gc.client_executor", execution.Window+" "+status, w.task), WorktreeWaitExecutor
+			wait := WorktreeWaitExecutor
+			if status == "unknown" {
+				wait = WorktreeWaitUnconfirmed
+			}
+			return config.Text("gc.client_executor", execution.Window+" "+status, w.task), wait
 		}
 	}
 	return "", ""
