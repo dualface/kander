@@ -32,6 +32,11 @@ func TestWrapTolerantPattern(t *testing.T) {
 		{"blank-required", "to: kb", "to:kb", false},
 		{"quoted-metacharacters", "? for help", "  ? for\n  help", true},
 		{"metacharacters-are-literal", "? for help", "x for help", false},
+		{"unwrapped-ideographic-space", "準備完了　入力待ち", "状態 準備完了　入力待ち", true},
+		{"ideographic-space-wraps", "準備完了　入力待ち", "準備完了\n入力待ち", true},
+		{"unwrapped-blank-count-is-exact", "a  b", "x a b", false},
+		{"unwrapped-single-blank-is-exact", "a b", "x a  b", false},
+		{"unwrapped-blank-kind-is-exact", "a b", "x a\tb", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			re := regexp.MustCompile(wrapTolerantPattern(tc.literal))
@@ -88,6 +93,7 @@ const (
 )
 
 type narrowLaunch struct {
+	label    string
 	agent    string
 	mode     string
 	terminal string
@@ -135,7 +141,11 @@ func runNarrowLaunch(t *testing.T, tc narrowLaunch) narrowResult {
 		plan.rename = sessionRename{}
 	}
 	argv := attachPrompt(&plan, []string{"agent"}, narrowPrompt)
-	_, result.err = launchAgent(plan, filepath.Join(dir, "context"), narrowLabel, process.ProcessInvocation{Argv: argv}, nil, nil, nil, true)
+	label := tc.label
+	if label == "" {
+		label = narrowLabel
+	}
+	_, result.err = launchAgent(plan, filepath.Join(dir, "context"), label, process.ProcessInvocation{Argv: argv}, nil, nil, nil, true)
 	result.delivered, result.stopped = b.delivered, b.stopped
 	return result
 }
@@ -263,4 +273,67 @@ func TestClassifyDialogOnWrappedScreen(t *testing.T) {
 	if d.observations.BlockedReason != want || hint == "" {
 		t.Fatalf("reason = %q, hint = %q", d.observations.BlockedReason, hint)
 	}
+}
+
+// Screens 40 columns wide: the echo wraps at the blank and inside the name,
+// the acknowledgement at the blank and inside the name.
+const (
+	name40      = "20261211-mobile-rename-wrap-detection-task"
+	echo40      = "❯ /rename\n20261211-mobile-rename-wrap-detection-ta\nsk\n"
+	claude40    = "  ⎿  Session renamed to:\n     20261211-mobile-rename-wrap-detecti\n     on-task\n"
+	cursor40    = "  Renamed chat to\n  20261211-mobile-rename-wrap-detection-\n  task\n"
+	composer40  = "────────────────────────────────────────\n❯ \n────────────────────────────────────────"
+	draft40     = "────────────────────────────────────────\n❯ /rename\n20261211-mobile-rename-wrap-detection-ta\nsk\n────────────────────────────────────────"
+	before40    = "Claude Code\n\n" + composer40
+	wrapRows40  = 40
+	rename40Cmd = "/rename " + name40
+)
+
+func TestRenameAt40Columns(t *testing.T) {
+	for _, screen := range []string{echo40, claude40, cursor40, composer40, draft40} {
+		for _, row := range strings.Split(screen, "\n") {
+			if n := len([]rune(row)); n > wrapRows40 {
+				t.Fatalf("fixture row %q has %d columns", row, n)
+			}
+		}
+	}
+	for _, tc := range []struct{ agent, acknowledgement string }{{"claude", claude40}, {"cursor", cursor40}} {
+		t.Run(tc.agent, func(t *testing.T) {
+			after := "Claude Code\n\n" + echo40 + tc.acknowledgement + "\n" + composer40
+			definition := config.AgentFor(tc.agent)
+			plan := LaunchPlan{agent: tc.agent, rename: resolveSessionRename(definition, nil)}
+			probe, err := newRenameProbe(plan, LaunchOutcome{}, name40)
+			if err != nil {
+				t.Fatal(err)
+			}
+			acks := probe.acknowledgements(after, rename40Cmd)
+			if len(acks) != 1 || !acks[0].hasEcho() {
+				t.Fatalf("acknowledgements = %+v", acks)
+			}
+			rest := after[:acks[0].echoStart] + after[acks[0].lineStart:]
+			restRows := strings.Split(rest, "\n")
+			for _, row := range strings.Split(echo40, "\n") {
+				if row != "" && slices.Contains(restRows, row) {
+					t.Fatalf("echo row %q left after removing the echo:\n%s", row, rest)
+				}
+			}
+			if renameDraftVisible(before40, rest, rename40Cmd) {
+				t.Fatalf("draft visible after removing the echo:\n%s", rest)
+			}
+			got := runNarrowLaunch(t, narrowLaunch{label: name40, agent: tc.agent, screens: []string{before40, after}})
+			if got.err != nil || len(got.warnings) != 0 {
+				t.Fatalf("err = %v, warnings = %q", got.err, got.warnings)
+			}
+			if !slices.Equal(got.delivered, []string{rename40Cmd, narrowPrompt}) {
+				t.Fatalf("pane input = %q", got.delivered)
+			}
+		})
+	}
+	t.Run("wrapped-draft-holds-the-prompt", func(t *testing.T) {
+		got := runNarrowLaunch(t, narrowLaunch{label: name40, agent: "claude", screens: []string{before40, "Claude Code\n\n" + echo40 + claude40 + "\n" + draft40}})
+		wantLaunchCode(t, got.err, "launch.pane_ready_timeout")
+		if !slices.Equal(got.delivered, []string{rename40Cmd}) {
+			t.Fatalf("pane input = %q", got.delivered)
+		}
+	})
 }

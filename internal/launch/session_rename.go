@@ -86,6 +86,9 @@ type renameProbe struct {
 	// echo matches the rename command, wrapped or not, at the end of the
 	// rows above an acknowledgement.
 	echo *regexp.Regexp
+	// wrapped reports a literal acknowledgement, whose matches are compared
+	// without soft wraps; a regex: acknowledgement is compared as matched.
+	wrapped bool
 }
 
 func newRenameProbe(plan LaunchPlan, outcome LaunchOutcome, name string) (renameProbe, error) {
@@ -100,6 +103,7 @@ func newRenameProbe(plan LaunchPlan, outcome LaunchOutcome, name string) (rename
 			match = strings.ReplaceAll(pattern, "{name}", regexp.QuoteMeta(name))
 		} else {
 			match = wrapTolerantPattern(strings.ReplaceAll(match, "{name}", name))
+			p.wrapped = true
 		}
 		if p.complete, err = regexp.Compile(match); err != nil {
 			return p, err
@@ -292,8 +296,11 @@ func (p renameProbe) acknowledgements(view, command string) []renameAcknowledgem
 		start := bounds[1] - len(content)
 		line := strings.LastIndexByte(view[:start], '\n') + 1
 		ack := renameAcknowledgement{
-			text: screenText(content), echoStart: line, lineStart: line,
+			text: strings.TrimSpace(content), echoStart: line, lineStart: line,
 			row: strings.Count(view[:line], "\n"),
+		}
+		if p.wrapped {
+			ack.text = screenText(content)
 		}
 		ack.echoStart = p.echoStart(view, line, command)
 		result = append(result, ack)

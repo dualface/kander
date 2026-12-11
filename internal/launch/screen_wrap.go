@@ -17,30 +17,35 @@ const screenBreak = `[^\S\n]*` + screenBorder + `?[^\S\n]*\n[^\S\n]*` + screenBo
 var screenBreakPattern = regexp.MustCompile(screenBreak)
 
 // wrapTolerantPattern returns a regular expression that matches literal as
-// a terminal shows it in a narrow pane. A blank run of the literal also
-// matches one soft wrap, and any two adjacent nonblank characters may be
-// split by one soft wrap: a long word wraps in the middle. Text between the
-// characters of the literal never matches, so other screen content cannot
-// complete it.
+// a terminal shows it in a narrow pane. Unwrapped text still matches only
+// the exact literal. A blank run of the literal may instead be one soft
+// wrap, and any two adjacent nonblank characters may be split by one soft
+// wrap: a long word wraps in the middle. Text between the characters of the
+// literal never matches, so other screen content cannot complete it.
 func wrapTolerantPattern(literal string) string {
 	var pattern strings.Builder
-	blank, previous := false, false
+	var blank strings.Builder
+	previous := false
+	flushBlank := func() {
+		pattern.WriteString(`(?:` + regexp.QuoteMeta(blank.String()) + `|` + screenBreak + `)`)
+		blank.Reset()
+	}
 	for _, r := range literal {
 		if unicode.IsSpace(r) {
-			blank = true
+			blank.WriteRune(r)
 			continue
 		}
 		switch {
-		case blank:
-			pattern.WriteString(`(?:[^\S\n]+|` + screenBreak + `)`)
+		case blank.Len() > 0:
+			flushBlank()
 		case previous:
 			pattern.WriteString(`(?:` + screenBreak + `)?`)
 		}
 		pattern.WriteString(regexp.QuoteMeta(string(r)))
-		blank, previous = false, true
+		previous = true
 	}
-	if blank {
-		pattern.WriteString(`(?:[^\S\n]+|` + screenBreak + `)`)
+	if blank.Len() > 0 {
+		flushBlank()
 	}
 	return pattern.String()
 }

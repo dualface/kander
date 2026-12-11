@@ -108,8 +108,9 @@ additional wait.
 A narrow pane wraps long screen text over several rows. A literal screen
 matcher (`prompt_delivery.ready.match`, a `blocked` match, and
 `rename_delivery.complete`) therefore also matches its text across soft
-wraps: a blank of the literal may become a line break, and a long word may
-break between any two characters. A break may carry trailing blanks,
+wraps: a blank run of the literal may become a line break, and a long word
+may break between any two characters. Unwrapped text must still match the
+literal exactly, blanks included. A break may carry trailing blanks,
 indentation, and one vertical border character on each side, as in a boxed
 dialog. Other text between the characters never matches. The rename command
 echo above an acknowledgement is recognized the same way, so an echo wrapped
