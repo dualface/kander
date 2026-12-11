@@ -32,5 +32,6 @@ import KanderFormal.Proofs.ResidualProgressInvariant
 import KanderFormal.Proofs.ResidualProgressJoint
 import KanderFormal.Proofs.ReviewPublicationRoster
 import KanderFormal.Proofs.ReviewPublicationProgress
+import KanderFormal.Proofs.ProjectPolicyDiskRecovery
 import KanderFormal.Proofs.ProjectPolicyRecovery
 import KanderFormal.Proofs.ProjectBindingRecovery

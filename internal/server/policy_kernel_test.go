@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -10,9 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/statemachine/projectpolicy"
 )
 
@@ -436,4 +439,244 @@ func TestPolicyKernelNegativeControls(t *testing.T) {
 	}, params); ok {
 		t.Fatal("RecoverOpen with missing disk epoch must be refused")
 	}
+}
+
+// TestPolicyScopedAuditRecoveryAndLegacyCompatibility verifies:
+// 1. Two attributed callers reusing the same Idempotency-Key do not cross-replay
+//    after a post-policy-replaced crash (B receives rev 2, never A's rev 1).
+// 2. When B crashes before replacement while A already committed the same bare
+//    key, B's retry commits rev 2 rather than replaying A's rev 1.
+// 3. Pre-upgrade legacy audit rows (empty Receipt) recover unambiguously on
+//    exact (key, expected+1, submitter/caller, canonical values) when holder is
+//    empty, reject cross-caller attribution, and refuse ambiguous ownership
+//    (claim-holder scope on legacy row or duplicate matching rows) with
+//    api.CodeEvidenceIncomplete instead of guessing the first row.
+func TestPolicyScopedAuditRecoveryAndLegacyCompatibility(t *testing.T) {
+	stripAuditReceipts := func(t *testing.T, f *policyFixture) {
+		t.Helper()
+		auditPath := filepath.Join(f.root(), policyAuditFile)
+		raw, err := os.ReadFile(auditPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out [][]byte
+		for _, line := range bytes.Split(bytes.TrimSpace(raw), []byte("\n")) {
+			if len(bytes.TrimSpace(line)) == 0 {
+				continue
+			}
+			var doc map[string]any
+			if err := json.Unmarshal(line, &doc); err != nil {
+				t.Fatal(err)
+			}
+			delete(doc, "receipt")
+			b, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, b)
+		}
+		if err := os.WriteFile(auditPath, append(bytes.Join(out, []byte("\n")), '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("dual-scope same-key crash after policy-replaced replays B rev 2 not A rev 1", func(t *testing.T) {
+		var caller atomic.Value
+		caller.Store("Dev One")
+		f := newPolicyFixture(t, Hooks{Attribution: func(context.Context) (string, bool) {
+			return caller.Load().(string), true
+		}})
+
+		first, err := f.put("k-shared", 0, policyValues("main-only"))
+		if err != nil || first.Revision != 1 || first.UpdatedBy != "Dev One" {
+			t.Fatalf("caller A write = %+v %v", first, err)
+		}
+
+		// Caller B legally reuses bare key "k-shared" in its own scope and crashes after policy.json replacement.
+		caller.Store("Dev Two")
+		f.policyProject().policyFaultHook = func(stage string) {
+			if stage == "policy-replaced" {
+				panic("injected crash after policy-replaced for caller B")
+			}
+		}
+		if _, err := f.put("k-shared", 1, policyValues("main-develop")); err == nil {
+			t.Fatal("expected injected crash for caller B")
+		}
+
+		f.restart()
+		if got, err := f.project.Policy(t.Context()); err != nil || got.Revision != 2 || got.UpdatedBy != "Dev Two" {
+			t.Fatalf("after restart policy = %+v %v, want rev 2 by Dev Two", got, err)
+		}
+		records := f.auditRecords()
+		if len(records) != 2 || records[0].Receipt == "" || records[1].Receipt == "" || records[0].Receipt == records[1].Receipt {
+			t.Fatalf("expected two distinct scoped audit rows, got %+v", records)
+		}
+
+		// Advance policy to rev 3 before caller B retries so replay must return B's original rev 2.
+		caller.Store("Dev Three")
+		third, err := f.put("k-third", 2, policyValues("main-only"))
+		if err != nil || third.Revision != 3 {
+			t.Fatalf("caller C rev 3 = %+v %v", third, err)
+		}
+
+		// Caller B retries "k-shared": must recover rev 2 (main-develop, Dev Two), NEVER A's rev 1.
+		caller.Store("Dev Two")
+		retryB, err := f.put("k-shared", 1, policyValues("main-develop"))
+		if err != nil {
+			t.Fatalf("caller B retry failed: %v", err)
+		}
+		if retryB.Revision != 2 || retryB.UpdatedBy != "Dev Two" || !strings.Contains(string(retryB.Values), "main-develop") {
+			t.Fatalf("caller B retry = %+v, want rev 2 main-develop by Dev Two", retryB)
+		}
+		// Subsequent retry of B replays B's settled done receipt with rev 2.
+		retryB2, err := f.put("k-shared", 1, policyValues("main-develop"))
+		if err != nil || retryB2.Revision != 2 || retryB2.UpdatedBy != "Dev Two" {
+			t.Fatalf("caller B second retry = %+v %v", retryB2, err)
+		}
+		// Caller A's receipt still replays rev 1 (main-only, Dev One).
+		caller.Store("Dev One")
+		retryA, err := f.put("k-shared", 0, policyValues("main-only"))
+		if err != nil || retryA.Revision != 1 || retryA.UpdatedBy != "Dev One" || !strings.Contains(string(retryA.Values), "main-only") {
+			t.Fatalf("caller A retry = %+v %v", retryA, err)
+		}
+		// Disk policy remains rev 3 with zero duplicate audit lines.
+		if got, err := f.project.Policy(t.Context()); err != nil || got.Revision != 3 {
+			t.Fatalf("final policy = %+v %v, want rev 3", got, err)
+		}
+		if len(f.auditRecords()) != 3 {
+			t.Fatalf("unexpected duplicate audit lines: %+v", f.auditRecords())
+		}
+	})
+
+	t.Run("dual-scope same-key crash before replace does not replay caller A", func(t *testing.T) {
+		var caller atomic.Value
+		caller.Store("Dev One")
+		f := newPolicyFixture(t, Hooks{Attribution: func(context.Context) (string, bool) {
+			return caller.Load().(string), true
+		}})
+
+		if _, err := f.put("k-void", 0, policyValues("main-only")); err != nil {
+			t.Fatal(err)
+		}
+		caller.Store("Dev Two")
+		f.policyProject().policyFaultHook = func(stage string) {
+			if stage == "audit-appended" {
+				panic("injected crash before policy replace")
+			}
+		}
+		if _, err := f.put("k-void", 1, policyValues("main-develop")); err == nil {
+			t.Fatal("expected injected crash")
+		}
+		f.restart()
+
+		retryB, err := f.put("k-void", 1, policyValues("main-develop"))
+		if err != nil || retryB.Revision != 2 || retryB.UpdatedBy != "Dev Two" || !strings.Contains(string(retryB.Values), "main-develop") {
+			t.Fatalf("caller B retry after voided attempt = %+v %v, want rev 2 by Dev Two", retryB, err)
+		}
+	})
+
+	t.Run("legacy unscoped audit rows recover uniquely and reject cross-caller or ambiguous ownership", func(t *testing.T) {
+		var caller atomic.Value
+		caller.Store("Dev One")
+		f := newPolicyFixture(t, Hooks{Attribution: func(context.Context) (string, bool) {
+			return caller.Load().(string), true
+		}})
+
+		if _, err := f.put("k-leg", 0, policyValues("main-only")); err != nil {
+			t.Fatal(err)
+		}
+		caller.Store("Dev Two")
+		f.policyProject().policyFaultHook = func(stage string) {
+			if stage == "policy-replaced" {
+				panic("injected crash after replace")
+			}
+		}
+		if _, err := f.put("k-leg", 1, policyValues("main-develop")); err == nil {
+			t.Fatal("expected injected crash")
+		}
+		// Simulate pre-upgrade audit log where neither row has a receipt field.
+		stripAuditReceipts(t, f)
+		f.restart()
+
+		// Caller B retrying expected=1 uniquely matches legacy rev 2 (Dev Two), ignoring legacy rev 1 (Dev One).
+		retryB, err := f.put("k-leg", 1, policyValues("main-develop"))
+		if err != nil || retryB.Revision != 2 || retryB.UpdatedBy != "Dev Two" {
+			t.Fatalf("legacy caller B recovery = %+v %v, want rev 2 by Dev Two", retryB, err)
+		}
+
+		// Cross-caller protection on legacy row: Dev Three with pending expected=0, same key & values as Dev One
+		// must NOT replay Dev One's legacy rev 1.
+		p := f.policyProject()
+		vals1, err := config.ValidatePolicyValues(policyValues("main-only"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		canon1, err := json.Marshal(vals1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req0 := api.PolicyWrite{ExpectedRevision: 0, Values: policyValues("main-only"), Submitter: "Dev Three"}
+		out, applied := p.policyApplied(receiptScope{key: "k-leg", caller: "Dev Three"}, req0, canon1, "Dev Three")
+		if applied || out.err != nil {
+			t.Fatalf("cross-caller legacy check = (%+v, %v), want not-applied", out, applied)
+		}
+
+		// Claim-holder-scoped request on matching legacy unscoped row must refuse with CodeEvidenceIncomplete.
+		out, applied = p.policyApplied(receiptScope{key: "k-leg", caller: "Dev One", holder: "holder-digest-1"}, req0, canon1, "Dev One")
+		if !applied || out.err == nil {
+			t.Fatalf("holder-scoped legacy check = (%+v, %v), want ambiguity refusal", out, applied)
+		}
+		requireAPICode(t, out.err, api.CodeEvidenceIncomplete, http.StatusUnprocessableEntity)
+
+		// Duplicate matching legacy rows must refuse with CodeEvidenceIncomplete instead of picking the first row.
+		auditPath := filepath.Join(f.root(), policyAuditFile)
+		dupRow := f.auditRecords()[0].policyAuditWrite
+		dupRow.Attempt = "dup-attempt-id"
+		dupLine, err := json.Marshal(dupRow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(auditPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(auditPath, append(raw, append(dupLine, '\n')...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, applied = p.policyApplied(receiptScope{key: "k-leg", caller: "Dev One"}, req0, canon1, "Dev One")
+		if !applied || out.err == nil {
+			t.Fatalf("duplicate legacy check = (%+v, %v), want ambiguity refusal", out, applied)
+		}
+		requireAPICode(t, out.err, api.CodeEvidenceIncomplete, http.StatusUnprocessableEntity)
+
+		// Duplicate matching scoped rows must also refuse with CodeEvidenceIncomplete instead of picking the first row.
+		scopedScope := receiptScope{key: "k-dup-scoped", caller: "Dev One"}
+		scopedDup := f.auditRecords()[0].policyAuditWrite
+		scopedDup.IdempotencyKey = "k-dup-scoped"
+		scopedDup.Receipt = scopedScope.receipt(policyOperation).name
+		scopedDup.Attempt = "scoped-dup-1"
+		line1, err := json.Marshal(scopedDup)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scopedDup.Attempt = "scoped-dup-2"
+		line2, err := json.Marshal(scopedDup)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err = os.ReadFile(auditPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = append(raw, append(line1, '\n')...)
+		raw = append(raw, append(line2, '\n')...)
+		if err := os.WriteFile(auditPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, applied = p.policyApplied(scopedScope, req0, canon1, "Dev One")
+		if !applied || out.err == nil {
+			t.Fatalf("duplicate scoped check = (%+v, %v), want ambiguity refusal", out, applied)
+		}
+		requireAPICode(t, out.err, api.CodeEvidenceIncomplete, http.StatusUnprocessableEntity)
+	})
 }
