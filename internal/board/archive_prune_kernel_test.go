@@ -316,13 +316,19 @@ func TestArchivePruneKernelRunDirFailurePreservesPredecessorLineage(t *testing.T
 		predName string
 		succName string
 	}{
-		{name: "pred_sorts_before_succ", predName: "pred-a-run", succName: "succ-z-run"},
-		{name: "succ_sorts_before_pred", predName: "pred-z-run", succName: "succ-a-run"},
+		{name: "pred_sorts_before_succ", predName: "a-pred", succName: "z-succ"},
+		{name: "succ_sorts_before_pred", predName: "z-pred", succName: "a-succ"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &backupFixture{root: tempBoard(t)}
 			pred := f.compactedRun(t, tc.predName)
 			succ := f.compactedRun(t, tc.succName)
+			if tc.name == "pred_sorts_before_succ" && !(pred.RunID < succ.RunID) {
+				t.Fatalf("expected pred %q < succ %q", pred.RunID, succ.RunID)
+			}
+			if tc.name == "succ_sorts_before_pred" && !(succ.RunID < pred.RunID) {
+				t.Fatalf("expected succ %q < pred %q", succ.RunID, pred.RunID)
+			}
 			editRun(t, f.root, succ.RunID, func(r *ReviewRun) {
 				r.PreviousRunID = pred.RunID
 			})

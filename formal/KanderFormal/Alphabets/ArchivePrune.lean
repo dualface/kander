@@ -1,5 +1,6 @@
 import KanderFormal.RegistryTypes
 import KanderFormal.Proofs.ArchivePrune
+import KanderFormal.Proofs.ArchivePruneComposition
 
 /-! Differential vector alphabets and registry entries for `ArchivePrune`
 (`depth := 7`, 12 curated events + 5 targeted traces for referenced-predecessor
@@ -98,7 +99,7 @@ def archivePruneEntries : List Entry := [
     source := "KanderFormal/Machines/ArchivePrune.lean"
     vectors := { depth := 7, paramSets := [[]], natDomain := [],
                  events := archivePruneEvents, traces := archivePruneTraces }
-    theorems := Proofs.ArchivePrune.audited },
+    theorems := Proofs.ArchivePrune.audited ++ Proofs.ArchivePruneComposition.audited },
   { machine := Machines.ArchivePruneGuards.archivePruneGuardsMachine
     source := "KanderFormal/Machines/ArchivePruneGuards.lean"
     vectors := { depth := 1, paramSets := [[]], natDomain := [] }
