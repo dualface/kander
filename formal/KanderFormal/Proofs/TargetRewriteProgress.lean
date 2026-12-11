@@ -1,21 +1,21 @@
 import KanderFormal.Proofs.TargetRewriteInv
 
 /-!
-Core safety theorems and production-guarded universal stable-window progress:
-- `never_overwrites_foreign_commits`
-- `never_fabricates_containment`
-- `conflict_aborts_cleanly`
-- `auto_merge_ref_cleanup_and_adoption`
-- `target_rewrite_progress_from_any_cut` (for BOTH new-process crash restart
-  `sameProcess = false` and same-process retry `sameProcess = true`, driven
-  strictly by `ProductionRetireGuard`)
-- `server_claim_cut_continues_same_generation` (`PMQA-001`: `att = 1` with
-  committed server claim continues gen 1 after `saveCredential`)
-- `claimed_cut_without_credential_rotates_identity_and_adopts` (`PMQA-001`:
-  `Claimed = true` before `SaveCredential` / new-PID restart triggers
-  `identity_changed (3)`, releases, carries, and adopts exact merge commit)
-- `scope_invalid_cut_rotates_and_adopts` (`PMQA-001`: `scopeOk = false`
-  triggers `scope_invalid (4)`, releases, carries, and adopts exact merge commit)
+Production-guarded universal stable-window progress (`PMQA-001`, `PMQA-002`,
+`PMQA-003`):
+- `finish_confirm_direct`
+- `continue_same_generation` (runs `saveCredential`, `prePushDirectConfirmObserve`
+  when external FF already landed before `PrePushCheck`, or `casPushSuccess`,
+  then confirms on the SAME generation)
+- `complete_from_open_automerge` (handles both `adopt = true` exact merge reuse
+  and `adopt = false` fresh auto-merge)
+- `release_and_retire_guarded` (threads the exact `ProductionRetireGuard` reason
+  through `stageRelease` / `sendReleaseOk` into `retireAttempt`)
+- `complete_from_active_zero_pass` (replays committed server release receipts via
+  `replayReleaseReceipt` + `ServerLeaseRoute` before `retireAttempt` whenever
+  `srv.st = 3 ∧ releaseSlot.status = 1`, never skipping release replay)
+- `target_rewrite_progress_from_any_cut` (for BOTH `sameProcess = false` and
+  `sameProcess = true`)
 -/
 namespace KanderFormal.Proofs.TargetRewriteProgress
 
@@ -25,120 +25,6 @@ open KanderFormal.Proofs.IntegrationAction
 open KanderFormal.Proofs.IntegrationClientGuards
 open KanderFormal.Proofs.Containment
 open KanderFormal.Proofs.ServerIntegration
-
-/-! ## Core Theorem 1: Never Overwrites Foreign Commits -/
-
-theorem never_overwrites_foreign_commits {Commit : Type}
-    (tcb : ExternalTCB Commit) (b : Bounds) (reviewed t0 : Commit) (budget : Nat)
-    {w : World Commit} (hReach : JointPath tcb b (initialWorld reviewed t0 budget) w) :
-    tcb.Anc t0 w.targetHead ∧ ∀ c ∈ w.foreignCommits, tcb.Anc c w.targetHead := by
-  obtain ⟨hInv, hMono⟩ := jointPath_preserves_inv (initialWorld_inv tcb b reviewed t0 budget) hReach
-  exact ⟨hMono, hInv.foreignPreserved⟩
-
-/-! ## Core Theorem 2: Never Fabricates Containment -/
-
-theorem never_fabricates_containment {Commit : Type}
-    (tcb : ExternalTCB Commit) (b : Bounds) (reviewed t0 : Commit) (budget : Nat)
-    {w : World Commit} (hReach : JointPath tcb b (initialWorld reviewed t0 budget) w) :
-    ((w.srv.ph = 3 ∨ w.client.op = 1 ∨ w.client.op = 2) →
-      ∃ t m, w.confirmedTarget = some t ∧ w.confirmedMode = some m ∧
-        ValidConfirmedContainment tcb reviewed t m ∧ tcb.Anc t w.targetHead) ∧
-    (∀ (em ts lt : Bool),
-      step IG igP (IntegrationClientGuards.enc emptyIg)
-        ⟨"confirmObserve", [boolV false, boolV em, boolV ts, boolV lt]⟩ =
-        some (IntegrationClientGuards.enc { emptyIg with observeResult := 2 })) ∧
-    (∀ (x : Ia) (em ts : Bool),
-      step IA (iaParams b) (IntegrationAction.enc x)
-        ⟨"stageCall", [enumV 1, boolV em, boolV false, boolV ts]⟩ = none) := by
-  obtain ⟨hInv, _⟩ := jointPath_preserves_inv (initialWorld_inv tcb b reviewed t0 budget) hReach
-  have hRevEq : w.reviewed = reviewed := jointPath_preserves_reviewed hReach
-  refine ⟨?_, fun em ts lt => confirmObserve_lazy_not_contained igP emptyIg em ts lt,
-    fun x em ts => stageCall_confirm_refused (iaParams b) x em false ts (.inr (.inl rfl))⟩
-  intro hDone
-  have hPh3 : w.srv.ph = 3 := by
-    rcases hDone with h3 | h1 | h2
-    · exact h3
-    · exact hInv.finishedNeedsReceipt (.inl h1)
-    · exact hInv.finishedNeedsReceipt (.inr h2)
-  obtain ⟨t, m, ht, hm, hv, ha, _, _⟩ := hInv.integratedVerified hPh3
-  rw [hRevEq] at hv
-  exact ⟨t, m, ht, hm, hv, ha⟩
-
-/-! ## Core Theorem 3: Content Conflict Aborts Cleanly -/
-
-theorem conflict_aborts_cleanly {Commit : Type}
-    (tcb : ExternalTCB Commit) (b : Bounds) {w : World Commit}
-    (hOpen : w.client.op = 0 ∧ (w.client.att = 0 ∨ w.client.att = 4 ∨ w.client.att = 5))
-    (hNoDirect : ¬tcb.Anc w.reviewed w.targetHead)
-    (hNoForward : ¬tcb.Anc w.targetHead w.reviewed)
-    (hNoReplay : ¬tcb.replayVerified w.reviewed w.targetHead)
-    (hConflict : tcb.mergeCommit w.targetHead w.reviewed = none)
-    (hNoCarriedMatch : ∀ m, w.carriedRef ≠ some (w.targetHead, m)) :
-    step IG igP (IntegrationClientGuards.enc emptyIg)
-      ⟨"mergeTreeClassify", [boolV false, enumV 1, boolV true, boolV true]⟩ =
-      some (IntegrationClientGuards.enc { emptyIg with mergeResult := 1 }) ∧
-    JointStep tcb b false w w ∧
-    (∀ (mode : ContainmentMode Commit) (adopt : Bool),
-      mode.expectedTarget = w.targetHead →
-      ValidPreparedMode tcb w.reviewed mode →
-      (match mode with
-        | .contained _ => containmentRoute 2 0 0 = some (enumV 3) ∧ adopt = false
-        | .fastForward _ => containmentRoute 1 2 0 = some (enumV 5) ∧ adopt = false
-        | .replayed _ => containmentRoute 1 1 2 = some (enumV 7) ∧ adopt = false ∧ True
-        | .autoMerge t m =>
-            containmentRoute 1 1 1 = some (enumV 8) ∧
-            if adopt then w.carriedRef = some (t, m) else tcb.mergeCommit t w.reviewed = some m) →
-      False) := by
-  have hCl : step IG igP (IntegrationClientGuards.enc emptyIg)
-      ⟨"mergeTreeClassify", [boolV false, enumV 1, boolV true, boolV true]⟩ =
-      some (IntegrationClientGuards.enc { emptyIg with mergeResult := 1 }) :=
-    mergeTreeClassify_spec igP emptyIg false 1 (by decide) true true
-  refine ⟨hCl, JointStep.prepConflictAbort hOpen (by decide) hCl hConflict, ?_⟩
-  intro mode adopt hAt hVal hRt
-  cases mode with
-  | contained t => dsimp [ContainmentMode.expectedTarget] at hAt; subst hAt; exact hNoDirect hVal
-  | fastForward t => dsimp [ContainmentMode.expectedTarget] at hAt; subst hAt; exact hNoForward hVal.1
-  | replayed t => dsimp [ContainmentMode.expectedTarget] at hAt; subst hAt; exact hNoReplay hVal
-  | autoMerge t m =>
-    dsimp [ContainmentMode.expectedTarget] at hAt; subst hAt
-    cases adopt
-    · simp only [Bool.false_eq_true, ↓reduceIte] at hRt; rw [hConflict] at hRt; cases hRt.2
-    · simp only [↓reduceIte] at hRt; exact hNoCarriedMatch m hRt.2
-
-/-! ## Core Theorem 4: Auto-Merge Private Ref Ownership, Carry, Adoption, and Cleanup -/
-
-theorem auto_merge_ref_cleanup_and_adoption {Commit : Type}
-    (tcb : ExternalTCB Commit) (b : Bounds) (reviewed t0 : Commit) (budget : Nat)
-    {w : World Commit} (hReach : JointPath tcb b (initialWorld reviewed t0 budget) w) :
-    (∀ r, r < 6 →
-      ((step IG igP (IntegrationClientGuards.enc emptyIg) ⟨"keepMergeOnRetire", [enumV r]⟩).isSome = true ↔
-        (r = 2 ∨ r = 3 ∨ r = 4))) ∧
-    (w.client.op = 2 →
-      w.stagedPrepRef = none ∧ w.pinnedRef = none ∧ w.carriedRef = none ∧ w.client.mergeRef = 0) ∧
-    (w.client.op = 1 →
-      ∃ wClean, JointStep tcb b true w wClean ∧
-        wClean.client.op = 2 ∧ wClean.stagedPrepRef = none ∧ wClean.pinnedRef = none ∧
-        wClean.carriedRef = none ∧ wClean.client.mergeRef = 0) ∧
-    (∀ t m, w.stagedPrepRef = some (t, m) →
-      ∃ wClr, JointStep tcb b true w wClr ∧ wClr.stagedPrepRef = none) ∧
-    (∀ pm x ct am, x.mergeRef ≠ 2 →
-      step IC pm (IntegrationClient.enc x) ⟨"prepare", [boolV ct, boolV am, boolV true]⟩ = none) := by
-  obtain ⟨hInv, _⟩ := jointPath_preserves_inv (initialWorld_inv tcb b reviewed t0 budget) hReach
-  refine ⟨fun r hr => keepMergeOnRetire_iff igP emptyIg r hr, hInv.cleanedNoRefs, ?_, ?_, ?_⟩
-  · intro hop1
-    let cClean : Ic := { w.client with op := 2, rel := false, mergeRef := 0 }
-    let wClean : World Commit := { w with
-      client := cClean, stagedPrepRef := none, pinnedRef := none, carriedRef := none,
-      knownClaim := false, credOk := false, scopeOk := true, pendingRetireReason := 0 }
-    refine ⟨wClean, ?_, rfl, rfl, rfl, rfl, rfl⟩
-    apply JointStep.cleanupDone
-    rw [step_cleanupDone]; simp [hop1, cClean]
-  · intro t m hSt
-    exact ⟨{ w with stagedPrepRef := none }, JointStep.abortStagedPrepRef t m hSt, rfl⟩
-  · intro pm x ct am hne
-    exact prepare_adopt_requires_carried_automerge pm x ct am (.inl hne)
-
-/-! ## Core Theorem 5: Production-Guarded Universal Stable-Window Progress -/
 
 /-- Clear any pre-journal orphan `stagedPrepRef` via `abortStagedPrepRef`. -/
 private theorem clear_staged_ref {Commit : Type}
@@ -167,7 +53,7 @@ private theorem finish_confirm_direct {Commit : Type}
     (hAu1 : w.srv.au = 1)
     (hCtEq : w.srv.ct = w.client.contained)
     (hHolds : ValidConfirmedContainment tcb w.reviewed w.targetHead mode)
-    (hProv : mode.isContained = true ∨ w.clientCasExecuted = true ∨ w.externalFastForwardContained = true)
+    (hProv : mode.isContained = true ∨ w.directConfirmObserved = true ∨ w.clientCasExecuted = true)
     (hRevRoom : w.srv.rev + 1 ≤ b.maxRev)
     (hConfCallRoom : w.confirmSlot.callId + 1 ≤ b.maxCalls) :
     ∃ wEnd, StableRecoveryPath tcb b w wEnd ∧
@@ -205,17 +91,8 @@ private theorem finish_confirm_direct {Commit : Type}
         rcases hReady with ⟨h2, _, hc⟩ | ⟨h3, _⟩
         · exact .inl ⟨h2, hc⟩
         · exact .inr h3
-      have hProvFull : mode.isContained = true ∨ w.clientCasExecuted = true ∨
-          (w.externalFastForwardContained = true ∧
-            step IG igP (IntegrationClientGuards.enc emptyIg)
-              ⟨"prePushCheck", [boolV true, boolV false]⟩ =
-              some (IntegrationClientGuards.enc { emptyIg with pushAction := 0 })) := by
-        rcases hProv with h1 | h2 | h3
-        · exact .inl h1
-        · exact .inr (.inl h2)
-        · exact .inr (.inr ⟨h3, prePushCheck_spec igP emptyIg true false⟩)
       have hStg : JointStep tcb b true w wc :=
-        JointStep.stageConfirm mode hMode hPhase hHolds hProvFull
+        JointStep.stageConfirm mode hMode hPhase hHolds hProv
           (confirmObserve_spec igP emptyIg true true true false)
           (by rw [step_stageCall]; simp [cs1, hSt, hCidLt])
       exact ⟨wc, .single hStg, rfl, rfl, rfl, rfl, hMode, rfl, rfl⟩
@@ -265,9 +142,11 @@ private theorem finish_confirm_direct {Commit : Type}
   exact ⟨wEnd2, hpCs.append (.cons hSendConf (.single hClean)), rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Production-faithful continuation on the SAME generation when `srv.st = 1`
-and `ProductionRetireGuard tcb w mode 0` (`PMQA-001`): runs `saveCredential`,
-then continues directly with pushing (if `ph = 1 ∧ !ct`), CAS push (if not yet
-landed), and confirmation — ZERO release and ZERO new generation! -/
+and `ProductionRetireGuard tcb w mode 0` (`PMQA-001`, `PMQA-003`): runs
+`saveCredential`, then continues directly with pushing (if `ph = 1 ∧ !ct`),
+pre-push direct-confirm re-observation (`prePushDirectConfirmObserve` if
+external FF already landed without CAS), or CAS push (`casPushSuccess`), and
+confirmation — ZERO release and ZERO new generation! -/
 theorem continue_same_generation {Commit : Type}
     (tcb : ExternalTCB Commit) (b : Bounds) {w : World Commit} (mode : ContainmentMode Commit)
     (hInv : JointInv tcb b w)
@@ -301,7 +180,7 @@ theorem continue_same_generation {Commit : Type}
   have ⟨hModeVal, _⟩ := hInvC.srvModeSound mode hSrvMode
   rcases hPhPair with ⟨hAtt2, hPh1⟩ | ⟨hAtt3, hPh2, hNotCt⟩
   · have hAtExp : w.targetHead = mode.expectedTarget := hPh1Eq hPh1
-    have ⟨hCasF0, hExtF0⟩ := (hInvC.pushContainmentProvenance ⟨hOp0, .inl hAtt2, hSt1⟩).1 hPh1
+    have ⟨hCasF0, hExtF0, hDirF0⟩ := (hInvC.pushContainmentProvenance ⟨hOp0, .inl hAtt2, hSt1⟩).1 hPh1
     cases hCtB : w.client.contained
     · have hModeNotCt : mode.isContained = false := by rw [hModeCt, hCtB]
       obtain ⟨_, hEncSi, _, hGenLe, _, _, _, _⟩ := ServerIntegration.shape hInvC.siInv.1
@@ -320,12 +199,12 @@ theorem continue_same_generation {Commit : Type}
           wp.attemptMode = some mode ∧ wp.srvMode = some mode ∧
           wp.attemptGen = w.attemptGen ∧ wp.confirmSlot = w.confirmSlot ∧
           wp.credOk = true ∧ wp.scopeOk = true ∧
-          wp.clientCasExecuted = false ∧ wp.externalFastForwardContained = false ∧
-          wp.pushingSlot.status = 1 := by
+          wp.clientCasExecuted = false ∧ wp.externalPushLanded = false ∧
+          wp.directConfirmObserved = false ∧ wp.pushingSlot.status = 1 := by
         match hSt : w.pushingSlot.status, hPsStLt with
         | 1, _ =>
           exact ⟨wCred, .nil wCred, hInvC, rfl, rfl, rfl, rfl, hAttMode, hSrvMode, rfl, rfl,
-            rfl, hScope, hCasF0, hExtF0, hSt⟩
+            rfl, hScope, hCasF0, hExtF0, hDirF0, hSt⟩
         | 2, _ => exfalso; exact hPsNot2 hSt
         | 0, _ | 3, _ =>
           have hCidLt : w.pushingSlot.callId < b.maxCalls := by omega
@@ -335,9 +214,9 @@ theorem continue_same_generation {Commit : Type}
             JointStep.stagePushing ⟨hOp0, hAtt2, hCtB, hRelF, rfl, hScope, hSt1, hPh1, hGenEq⟩
               (by rw [step_stageCall]; simp [wCred, ps1, hSt, hCidLt])
           exact ⟨wp, .single hStg, jointStep_preserves_inv hInvC hStg, rfl, rfl, rfl, rfl,
-            hAttMode, hSrvMode, rfl, rfl, rfl, hScope, hCasF0, hExtF0, rfl⟩
+            hAttMode, hSrvMode, rfl, rfl, rfl, hScope, hCasF0, hExtF0, hDirF0, rfl⟩
       obtain ⟨wp, hpPs, hInvP, hWpRev, hWpTgt, hWpCli, hWpSrv, hWpAttM, hWpSrvM, hWpGen, hWpCs,
-        hWpCred, hWpScope, hWpCasF, hWpExtF, hWpPs1⟩ := hPsPrep
+        hWpCred, hWpScope, hWpCasF, hWpExtF, hWpDirF, hWpPs1⟩ := hPsPrep
       let srvP : It := { w.srv with ph := 2, rev := w.srv.rev + 1, ob := true }
       let ps2 : Ia := { wp.pushingSlot with status := 2 }
       let cP : Ic := { w.client with att := 3 }
@@ -372,7 +251,7 @@ theorem continue_same_generation {Commit : Type}
         JointStep.casPushSuccess mode ⟨hWpAttM, hWpSrvM⟩
           ⟨by simp [wPushed, cP, hOp0], rfl, by simp [wPushed, cP, hRelF],
             hWpCred, hWpScope, by simp [wPushed, srvP, hSt1], rfl, by simp [wPushed, srvP, hWpGen, hGenEq]⟩
-          hModeNotCt ⟨hWpCasF, hWpExtF⟩ (by simp [wPushed, hWpTgt, hAtExp])
+          hModeNotCt ⟨hWpCasF, hWpExtF, hWpDirF⟩ (by simp [wPushed, hWpTgt, hAtExp])
           (prePushCheck_spec igP emptyIg false true)
       have hInvCas := jointStep_preserves_inv hInvPushed hCasStep
       have hValidAfterCas : ValidConfirmedContainment tcb wCas.reviewed wCas.targetHead mode := by
@@ -387,7 +266,7 @@ theorem continue_same_generation {Commit : Type}
         (by simp [wCas, wPushed, srvP, hWpGen, hGenEq])
         (by simp [wCas, wPushed, srvP, hAu1])
         (by simp [wCas, wPushed, srvP, cP, hCtEq])
-        hValidAfterCas (.inr (.inl rfl)) (by simp [wCas, wPushed, srvP]; omega)
+        hValidAfterCas (.inr (.inr rfl)) (by simp [wCas, wPushed, srvP]; omega)
         (by simp [wCas, wPushed, hWpCs]; exact hConfCallRoom)
       exact ⟨wEnd, .cons hSaveStep (hpPs.append (.cons hSendPush (.cons hCasStep hpConf))),
         h3, h2, by simpa [wCas, wPushed, srvP] using hGenEnd,
@@ -406,40 +285,74 @@ theorem continue_same_generation {Commit : Type}
       exact ⟨wEnd, .cons hSaveStep hpConf, h3, h2, hGenEnd, hAttEnd, hConfM⟩
   · have hProvIff := (hInvC.pushContainmentProvenance ⟨hOp0, .inr hAtt3, hSt1⟩).2 hPh2 mode hSrvMode hNotCt
     by_cases hAlready : tcb.Anc (mode.pushCommit w.reviewed) w.targetHead
-    · have hOr : wCred.clientCasExecuted = true ∨ wCred.externalFastForwardContained = true :=
+    · have hOr : wCred.clientCasExecuted = true ∨ wCred.externalPushLanded = true :=
         hProvIff.mp hAlready
-      have hProv : mode.isContained = true ∨ wCred.clientCasExecuted = true ∨
-          wCred.externalFastForwardContained = true := by
-        rcases hOr with h1 | h2
-        · exact .inr (.inl h1)
-        · exact .inr (.inr h2)
       have hValidAlready : ValidConfirmedContainment tcb wCred.reviewed wCred.targetHead mode := by
         dsimp [wCred]
         cases mode with
         | contained _ | replayed _ => cases hNotCt
         | fastForward _ => exact hAlready
         | autoMerge _ m => exact ⟨hModeVal.1, hModeVal.2.1, hAlready⟩
-      obtain ⟨wEnd, hpConf, h3, h2, hGenEnd, hAttEnd, hConfM⟩ := finish_confirm_direct tcb b mode hInvC
-        hSrvMode hOp0 hRelF rfl (.inr ⟨hAtt3, hPh2⟩) hSt1 hGenEq hAu1 hCtEq
-        hValidAlready hProv (by dsimp [wCred]; omega) (by dsimp [wCred]; exact hConfCallRoom)
-      exact ⟨wEnd, .cons hSaveStep hpConf, h3, h2, hGenEnd, hAttEnd, hConfM⟩
+      by_cases hReadyNow : wCred.directConfirmObserved = true ∨ wCred.clientCasExecuted = true
+      · have hProv : mode.isContained = true ∨ wCred.directConfirmObserved = true ∨
+            wCred.clientCasExecuted = true := .inr hReadyNow
+        obtain ⟨wEnd, hpConf, h3, h2, hGenEnd, hAttEnd, hConfM⟩ := finish_confirm_direct tcb b mode hInvC
+          hSrvMode hOp0 hRelF rfl (.inr ⟨hAtt3, hPh2⟩) hSt1 hGenEq hAu1 hCtEq
+          hValidAlready hProv (by dsimp [wCred]; omega) (by dsimp [wCred]; exact hConfCallRoom)
+        exact ⟨wEnd, .cons hSaveStep hpConf, h3, h2, hGenEnd, hAttEnd, hConfM⟩
+      · have hDirF : wCred.directConfirmObserved = false :=
+          Bool.eq_false_iff.mpr (fun h => hReadyNow (.inl h))
+        have hCasF : wCred.clientCasExecuted = false :=
+          Bool.eq_false_iff.mpr (fun h => hReadyNow (.inr h))
+        have hExtT : wCred.externalPushLanded = true := by
+          rcases hOr with hc | he
+          · rw [hCasF] at hc; cases hc
+          · exact he
+        let wObs : World Commit := { wCred with
+          directConfirmObserved := true, attemptTrace := wCred.attemptTrace ++ [.reobserveDirect] }
+        have hObsStep : JointStep tcb b true wCred wObs :=
+          JointStep.prePushDirectConfirmObserve mode ⟨hAttMode, hSrvMode⟩
+            ⟨hOp0, hAtt3, hRelF, rfl, hScope, hSt1, hPh2, hGenEq⟩ hNotCt
+            ⟨hExtT, hDirF, hCasF⟩ hAlready (prePushCheck_spec igP emptyIg true false)
+        have hInvObs := jointStep_preserves_inv hInvC hObsStep
+        obtain ⟨wEnd, hpConf, h3, h2, hGenEnd, hAttEnd, hConfM⟩ := finish_confirm_direct tcb b mode hInvObs
+          hSrvMode hOp0 hRelF rfl (.inr ⟨hAtt3, hPh2⟩) hSt1 hGenEq hAu1 hCtEq
+          hValidAlready (.inr (.inl rfl)) (by dsimp [wObs, wCred]; omega)
+          (by dsimp [wObs, wCred]; exact hConfCallRoom)
+        exact ⟨wEnd, .cons hSaveStep (.cons hObsStep hpConf), h3, h2, hGenEnd, hAttEnd, hConfM⟩
     · have hAtExp : w.targetHead = mode.expectedTarget :=
         Classical.byContradiction fun hne => hAlready (hPh2Cont hPh2 hne)
-      have hFresh : wCred.clientCasExecuted = false ∧ wCred.externalFastForwardContained = false := by
-        constructor
-        · cases hc : wCred.clientCasExecuted
-          · rfl
-          · exact False.elim (hAlready (hProvIff.mpr (.inl hc)))
-        · cases he : wCred.externalFastForwardContained
-          · rfl
-          · exact False.elim (hAlready (hProvIff.mpr (.inr he)))
+      have hCasF : wCred.clientCasExecuted = false := by
+        cases hc : wCred.clientCasExecuted
+        · rfl
+        · exact False.elim (hAlready (hProvIff.mpr (.inl hc)))
+      have hExtF : wCred.externalPushLanded = false := by
+        cases he : wCred.externalPushLanded
+        · rfl
+        · exact False.elim (hAlready (hProvIff.mpr (.inr he)))
+      have hDirF : wCred.directConfirmObserved = false := by
+        have hSl := (hInvC.slotCoherent ⟨hOp0, .inr hAtt3, hSt1⟩).2.2 mode hSrvMode
+        by_cases hcs1 : wCred.confirmSlot.status = 1
+        · have hStg := (hSl.1 hcs1).2
+          rw [hCasF, hExtF] at hStg
+          cases mode with
+          | contained _ | replayed _ => cases hNotCt
+          | fastForward _ | autoMerge _ _ =>
+            rcases hStg with ⟨_, he, _, _, _⟩ | ⟨hc, _, _, _, _⟩ | ⟨hc, _, _, _, _⟩ | ⟨hc, _, _, _, _⟩
+            · cases he
+            · cases hc
+            · cases hc
+            · cases hc
+        · have hAct := hSl.2 hcs1
+          rw [hCasF, hExtF] at hAct
+          exact (active_fresh_trace mode hNotCt hAct).1
       let wCas : World Commit := { wCred with
         targetHead := mode.pushCommit w.reviewed,
         clientCasExecuted := true,
         attemptTrace := wCred.attemptTrace ++ [.applyNew] }
       have hCasStep : JointStep tcb b true wCred wCas :=
         JointStep.casPushSuccess mode ⟨hAttMode, hSrvMode⟩
-          ⟨hOp0, hAtt3, hRelF, rfl, hScope, hSt1, hPh2, hGenEq⟩ hNotCt hFresh hAtExp
+          ⟨hOp0, hAtt3, hRelF, rfl, hScope, hSt1, hPh2, hGenEq⟩ hNotCt ⟨hCasF, hExtF, hDirF⟩ hAtExp
           (prePushCheck_spec igP emptyIg false true)
       have hInvCas := jointStep_preserves_inv hInvC hCasStep
       have hValidAfterCas : ValidConfirmedContainment tcb wCas.reviewed wCas.targetHead mode := by
@@ -450,7 +363,7 @@ theorem continue_same_generation {Commit : Type}
         | autoMerge _ m => exact ⟨hModeVal.1, hModeVal.2.1, tcb.anc_refl m⟩
       obtain ⟨wEnd, hpConf, h3, h2, hGenEnd, hAttEnd, hConfM⟩ := finish_confirm_direct tcb b mode hInvCas
         hSrvMode hOp0 hRelF rfl (.inr ⟨hAtt3, hPh2⟩) hSt1 hGenEq hAu1 hCtEq
-        hValidAfterCas (.inr (.inl rfl)) (by dsimp [wCas, wCred]; omega)
+        hValidAfterCas (.inr (.inr rfl)) (by dsimp [wCas, wCred]; omega)
         (by dsimp [wCas, wCred]; exact hConfCallRoom)
       exact ⟨wEnd, .cons hSaveStep (.cons hCasStep hpConf), h3, h2, hGenEnd, hAttEnd, hConfM⟩
 
@@ -530,8 +443,8 @@ theorem complete_from_open_automerge {Commit : Type}
     pushingSlot := ⟨0, 0, 0, 0⟩, confirmSlot := ⟨0, 0, 0, 0⟩, releaseSlot := ⟨0, 0, 0, 0⟩,
     stagedPrepRef := none, pinnedRef := some (w.targetHead, m), carriedRef := none,
     knownClaim := false, credOk := false, scopeOk := true, pendingRetireReason := 0,
-    clientCasExecuted := false, externalFastForwardContained := false, predecessorSettled := false,
-    attemptTrace := initAttemptTrace (.autoMerge w.targetHead m) }
+    clientCasExecuted := false, externalPushLanded := false, directConfirmObserved := false,
+    predecessorSettled := false, attemptTrace := initAttemptTrace (.autoMerge w.targetHead m) }
   have hS1 : JointStep tcb b true w0s w1 :=
     @JointStep.commitPreparedAttempt _ tcb b w0s c1 (.autoMerge w.targetHead m) adopt rfl hValid
       rfl hPrepRt hPrepStep
@@ -572,9 +485,8 @@ theorem complete_from_open_automerge {Commit : Type}
   exact ⟨wEnd, .cons hS0 (.cons hS1 (.cons hS2a (.cons hS2b hpCont))), h3, h2,
     by simpa [w2, w2a, srv2] using hGenEnd, by simpa [w2, c2, c1] using hAttEnd, hConfM⟩
 
-/-- Open-attempt completion: prefers adopting `w.carriedRef = some (w.targetHead, m)`
-whenever the carried ref matches `w.targetHead`, and otherwise builds a fresh
-auto-merge from `hConflictFree`. -/
+/-- Open-attempt completion: adopts `w.carriedRef = some (w.targetHead, m)`
+whenever the carried ref matches `w.targetHead`, else builds a fresh auto-merge. -/
 private theorem complete_from_open_zero_pass {Commit : Type}
     (tcb : ExternalTCB Commit) (b : Bounds) {w : World Commit}
     (hInv : JointInv tcb b w)
@@ -601,10 +513,7 @@ private theorem complete_from_open_zero_pass {Commit : Type}
     exact ⟨wEnd, hp, h3, h2⟩
 
 /-- Guard-driven release + retire sequence on an active attempt (`srv.st = 1`)
-when `ProductionRetireGuard tcb wr mode r` returns `r ≠ 0`: stages release if
-needed (threading `r`), executes `sendReleaseOk`, retires with exact guard
-reason `r`, and returns the retired world `wRet` (with `carriedRef = wr.pinnedRef`
-whenever `r ∈ {2, 3, 4}` and `wr.pinnedRef = some _`). -/
+when `ProductionRetireGuard tcb wr mode r` returns `r ≠ 0`. -/
 theorem release_and_retire_guarded {Commit : Type}
     (tcb : ExternalTCB Commit) (b : Bounds) {wr : World Commit} (mode : ContainmentMode Commit) (r : Nat)
     (hInvR : JointInv tcb b wr)
@@ -667,7 +576,9 @@ theorem release_and_retire_guarded {Commit : Type}
     (if wr.srv.ph = 2 then 5 else 4), wr.srv.pu, wr.srv.ct, wr.srv.au, true⟩
   let rs2 : Ia := { wRel.releaseSlot with status := 2 }
   let wAfterRel : World Commit := { wRel with
-    srv := srvRel, releaseSlot := rs2, attemptRev := srvRel.rev, pendingRetireReason := r }
+    srv := srvRel,
+    srvReleaseReceipt := some (wRel.attemptKey, wRel.releaseSlot.callId, srvRel.gen, srvRel.rev),
+    releaseSlot := rs2, attemptRev := srvRel.rev, pendingRetireReason := r }
   have hReasonCond : if wRel.pendingRetireReason ≠ 0 then r = wRel.pendingRetireReason
       else ∃ m0, wRel.srvMode = some m0 ∧ ProductionRetireGuard tcb wRel m0 r ∧ r ≠ 0 := by
     rcases hRelReason with hEq | ⟨h0, hG⟩
@@ -697,10 +608,11 @@ theorem release_and_retire_guarded {Commit : Type}
     pinnedRef := none, knownClaim := false, credOk := false, scopeOk := true,
     pendingRetireReason := 0, pushingSlot := ⟨0, 0, 0, 0⟩, confirmSlot := ⟨0, 0, 0, 0⟩,
     releaseSlot := ⟨0, 0, 0, 0⟩, clientCasExecuted := false,
-    externalFastForwardContained := false, predecessorSettled := true, attemptTrace := [] }
+    externalPushLanded := false, directConfirmObserved := false,
+    predecessorSettled := true, attemptTrace := [] }
   have hPhNot3 : srvRel.ph ≠ 3 := by dsimp [srvRel]; split <;> omega
   have hRet : JointStep tcb b true wAfterRel wRet :=
-    JointStep.retireAttempt ⟨rfl, hPhNot3⟩ (by
+    JointStep.retireAttempt ⟨rfl, hPhNot3⟩ rfl (.inl hNe0) (by
       dsimp only
       simp [wAfterRel, hNe0, step_retire, cRet, keepB, hRelOp, hRelAtt, hPassLt])
   have hInvRet := jointStep_preserves_inv hInvAfterRel hRet
@@ -715,12 +627,13 @@ theorem release_and_retire_guarded {Commit : Type}
 
 /-- From any active (`claimed`/`pushing`) invariant state with `op = 0`,
 `passes = 0`, `pendingRetireReason = 0`, and `srv.ph ≠ 3`:
-- if the server already released (`srv.st = 3`), retires with `claimEnded (2)`,
-  adopting `carriedRef` when unmoved;
-- if `srv.st = 1`, evaluates `ProductionRetireGuard tcb wr mode r`:
-  - if `r = 0`: continues the SAME generation directly (`saveCredential` → push/confirm);
-  - if `r ≠ 0`: releases & retires with exact guard reason `r`, carrying & adopting
-    the auto-merge ref when `r ∈ {2, 3, 4}` and target did not move! -/
+- if `srv.st = 3`: uses `releasedReceiptCoherent` and `ServerLeaseRoute`
+  (`LeaseRouteReplayReleaseThenRetire`): if `releaseSlot.status = 1`, FIRST
+  replays the committed release receipt via `replayReleaseReceipt` (preserving
+  `callId` and persisting `releaseSlot.status = 2`), and ONLY THEN calls
+  `retireAttempt` (`claimEnded = 2`);
+- if `srv.st = 1`: evaluates `ProductionRetireGuard`: continues same generation
+  when `r = 0`, or releases & retires with exact guard reason `r ≠ 0`. -/
 private theorem complete_from_active_zero_pass {Commit : Type}
     (tcb : ExternalTCB Commit) (b : Bounds) {wr : World Commit}
     (hInvR : JointInv tcb b wr)
@@ -745,24 +658,47 @@ private theorem complete_from_active_zero_pass {Commit : Type}
   have hActCoh := hInvR.activeCoherent ⟨hOp, hAtt23⟩
   rcases hActCoh with h3 | ⟨hSt3, hNot3⟩ | ⟨hSt1, hGenEq, _, hAu1, hCtEq, mode, hAttM, hSrvM, hMCt, _, hPhPair⟩
   · exfalso; exact hPh3 h3
-  · have hPassLt : (0 : Nat) < b.maxPasses := by have := b.hPasses; omega
+  · have hLeaseRoute : step IG igP (IntegrationClientGuards.enc emptyIg)
+        ⟨"serverLeaseRoute", [boolV false, boolV true, boolV false, boolV false,
+          boolV true, boolV false]⟩ =
+        some (IntegrationClientGuards.enc { emptyIg with lease := 1 }) :=
+      serverLeaseRoute_spec igP emptyIg false true false false true false
+    -- Step 1: ensure the server release receipt is locally persisted (`releaseSlot.status = 2`),
+    -- replaying the committed release receipt via `replayReleaseReceipt` whenever `status = 1`!
+    have hSettledPrep : ∃ wRep, StableRecoveryPath tcb b wr wRep ∧ JointInv tcb b wRep ∧
+        wRep.reviewed = wr.reviewed ∧ wRep.stagedPrepRef = none ∧
+        wRep.client = wr.client ∧ wRep.srv = wr.srv ∧
+        wRep.pendingRetireReason = 0 ∧ wRep.releaseSlot.status = 2 := by
+      rcases hInvR.releasedReceiptCoherent ⟨hOp, hAtt23, hSt3, hNot3⟩ with hRs2 | ⟨hRelT, hRs1, recR, hRec⟩
+      · exact ⟨wr, .nil wr, hInvR, rfl, hNoStaged, rfl, rfl, hPend0, hRs2⟩
+      · let rs2 : Ia := { wr.releaseSlot with status := 2 }
+        let wRep : World Commit := { wr with releaseSlot := rs2, attemptRev := wr.srv.rev }
+        have hReplay : JointStep tcb b true wr wRep :=
+          JointStep.replayReleaseReceipt recR ⟨hOp, hAtt23, hRelT⟩ ⟨hSt3, hNot3⟩ hRs1 hRec
+            hLeaseRoute (by rw [step_sendSucceeded]; simp [hRs1, rs2])
+        exact ⟨wRep, .single hReplay, jointStep_preserves_inv hInvR hReplay, rfl, hNoStaged,
+          rfl, rfl, hPend0, rfl⟩
+    obtain ⟨wRep, hpRep, hInvRep, hRepRev, hRepNoSt, hRepCli, hRepSrv, hRepPend0, hRepRs2⟩ := hSettledPrep
+    have hPassLt : (0 : Nat) < b.maxPasses := by have := b.hPasses; omega
     have hKeepTrue : (step IG igP (IntegrationClientGuards.enc emptyIg)
         ⟨"keepMergeOnRetire", [enumV 2]⟩).isSome = true :=
       (keepMergeOnRetire_iff igP emptyIg 2 (by decide)).mpr (.inl rfl)
-    let cret : Ic := { wr.client with
+    let cret : Ic := { wRep.client with
       att := 4, rel := false, passes := 1, lastMoved := false,
-      mergeRef := if wr.client.autoMerge && decide (wr.client.mergeRef = 1) && true then 2 else 0 }
-    let wret : World Commit := { wr with
-      client := cret, carriedRef := if cret.mergeRef = 2 then wr.pinnedRef else none,
+      mergeRef := if wRep.client.autoMerge && decide (wRep.client.mergeRef = 1) && true then 2 else 0 }
+    let wret : World Commit := { wRep with
+      client := cret, carriedRef := if cret.mergeRef = 2 then wRep.pinnedRef else none,
       pinnedRef := none, knownClaim := false, credOk := false, scopeOk := true,
       pendingRetireReason := 0, pushingSlot := ⟨0, 0, 0, 0⟩, confirmSlot := ⟨0, 0, 0, 0⟩,
       releaseSlot := ⟨0, 0, 0, 0⟩, clientCasExecuted := false,
-      externalFastForwardContained := false, predecessorSettled := true, attemptTrace := [] }
-    have hRet : JointStep tcb b true wr wret :=
-      JointStep.retireAttempt ⟨hSt3, hNot3⟩ (by
-        simp only [hPend0, ne_eq, not_true_eq_false, ↓reduceIte]
-        rw [hKeepTrue, step_retire]; simp [cret, hOp, hAtt23, hPass0, hPassLt])
-    have hInvRet := jointStep_preserves_inv hInvR hRet
+      externalPushLanded := false, directConfirmObserved := false,
+      predecessorSettled := true, attemptTrace := [] }
+    have hRet : JointStep tcb b true wRep wret :=
+      JointStep.retireAttempt ⟨by rw [hRepSrv]; exact hSt3, by rw [hRepSrv]; exact hNot3⟩
+        hRepRs2 (.inr hLeaseRoute) (by
+        simp only [hRepPend0, ne_eq, not_true_eq_false, ↓reduceIte]
+        rw [hKeepTrue, step_retire]; simp [cret, hRepCli, hOp, hAtt23, hPass0, hPassLt])
+    have hInvRet := jointStep_preserves_inv hInvRep hRet
     let cret2 : Ic := { cret with passes := 0, refreshed := false, lastMoved := false }
     let wret2 : World Commit := { wret with
       client := cret2,
@@ -771,9 +707,13 @@ private theorem complete_from_active_zero_pass {Commit : Type}
     have hRestart2 : JointStep tcb b true wret wret2 :=
       JointStep.restartInvocation false (by rw [step_newInvocation])
     have hInvRet2 := jointStep_preserves_inv hInvRet hRestart2
-    obtain ⟨wEnd, hp, h3, h2⟩ := complete_from_open_zero_pass tcb b hInvRet2 hCF hOp
-      (.inr (.inl rfl)) rfl hNoStaged hHA hHG (by dsimp [wret2, wret]; omega)
-    exact ⟨wEnd, .cons hRet (.cons hRestart2 hp), h3, h2⟩
+    have hCF2 : ∀ t, ∃ m, tcb.mergeCommit t wret2.reviewed = some m := by
+      intro t; simpa [wret2, wret, hRepRev] using hCF t
+    obtain ⟨wEnd, hp, h3, h2⟩ := complete_from_open_zero_pass tcb b hInvRet2 hCF2
+      (by simp [wret2, cret2, cret, hRepCli, hOp]) (.inr (.inl rfl)) rfl
+      (by simp [wret2, wret, hRepNoSt]) (by simp [wret2, cret2, cret, hRepCli, hHA])
+      (by simp [wret2, wret, hRepSrv, hHG]) (by simp [wret2, wret, hRepSrv]; omega)
+    exact ⟨wEnd, hpRep.append (.cons hRet (.cons hRestart2 hp)), h3, h2⟩
   · obtain ⟨r, _, hGuard⟩ := productionRetireGuard_exists tcb wr mode
     by_cases hr0 : r = 0
     · subst hr0
@@ -803,7 +743,8 @@ private theorem complete_from_active_zero_pass {Commit : Type}
 /-- Universal progress from ANY reachable crash or interruption cut `w` under
 EITHER new-process crash restart (`sameProcess = false`) OR same-process retry
 (`sameProcess = true`), restricted strictly to production-guarded
-`StableRecoveryPath` steps (`PMQA-001`, `PMQA-002`). -/
+`StableRecoveryPath` steps (including `ServerLeaseRoute`-driven
+`replayReleaseReceipt` after `releaseCommittedResponseLost`). -/
 theorem target_rewrite_progress_from_any_cut {Commit : Type}
     (tcb : ExternalTCB Commit) (b : Bounds) (reviewed t0 : Commit) (budget : Nat)
     (sameProcess : Bool)

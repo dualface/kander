@@ -147,54 +147,225 @@ def confirmAttemptTrace (mode : ContainmentMode Commit) (tr : List InFlightPush.
 
 /-- Exact path-projected `InFlightPush` trace invariant before `confirm` commits.
 Every event in `tr` corresponds 1-to-1 to a real transition executed by this
-attempt (`commitPreparedAttempt`, `externalAdvanceLandsPush`, `casPushSuccess`,
+attempt (`commitPreparedAttempt`, `externalAdvanceLandsPush`,
+`prePushDirectConfirmObserve`, `casPushRejectedContained`, `casPushSuccess`,
 `settlePredecessorPush`). -/
 def AttemptTraceActive (mode : ContainmentMode Commit)
-    (casExec extFF predSettled : Bool) (tr : List InFlightPush.Event) : Prop :=
+    (casExec extLanded directObs predSettled : Bool) (tr : List InFlightPush.Event) : Prop :=
   match mode with
   | .replayed _ =>
-      casExec = false ∧ extFF = false ∧ predSettled = true ∧ tr = []
+      casExec = false ∧ extLanded = false ∧ directObs = false ∧ predSettled = true ∧ tr = []
   | .contained _ =>
-      casExec = false ∧ extFF = false ∧ predSettled = true ∧ tr = [.applyOld, .observe]
+      casExec = false ∧ extLanded = false ∧ directObs = false ∧ predSettled = true ∧
+      tr = [.applyOld, .observe]
   | .fastForward _ | .autoMerge _ _ =>
-      (casExec = false ∧ extFF = false ∧ predSettled = false ∧ tr = [.observe]) ∨
-      (casExec = false ∧ extFF = true ∧ predSettled = true ∧ tr = [.observe, .applyOld]) ∨
-      (casExec = true ∧ extFF = false ∧ predSettled = false ∧ tr = [.observe, .applyNew]) ∨
-      (casExec = true ∧ extFF = false ∧ predSettled = true ∧ tr = [.observe, .applyNew, .applyOld])
+      (casExec = false ∧ extLanded = false ∧ directObs = false ∧ predSettled = false ∧
+        tr = [.observe]) ∨
+      (casExec = false ∧ extLanded = true ∧ directObs = false ∧ predSettled = true ∧
+        tr = [.observe, .applyOld]) ∨
+      (casExec = false ∧ extLanded = true ∧ directObs = true ∧ predSettled = true ∧
+        tr = [.observe, .applyOld, .reobserveDirect]) ∨
+      (casExec = true ∧ extLanded = true ∧ directObs = false ∧ predSettled = true ∧
+        tr = [.observe, .applyOld, .applyNew]) ∨
+      (casExec = true ∧ extLanded = false ∧ directObs = false ∧ predSettled = false ∧
+        tr = [.observe, .applyNew]) ∨
+      (casExec = true ∧ extLanded = false ∧ directObs = false ∧ predSettled = true ∧
+        tr = [.observe, .applyNew, .applyOld])
 
 /-- Stronger invariant once `confirm` is staged (`confirmSlot.status = 1`):
-non-contained modes MUST have reached containment via a real
-`externalAdvanceLandsPush` (`extFF = true, casExec = false`) or
-`casPushSuccess` (`casExec = true, extFF = false`) transition. -/
+non-contained modes MUST have reached `.ready false` via a real
+`prePushDirectConfirmObserve` (`directObs = true, casExec = false`),
+`casPushRejectedContained` (`casExec = true, extLanded = true`), or
+`casPushSuccess` (`casExec = true, extLanded = false`). -/
 def AttemptTraceStagedConfirm (mode : ContainmentMode Commit)
-    (casExec extFF predSettled : Bool) (tr : List InFlightPush.Event) : Prop :=
+    (casExec extLanded directObs predSettled : Bool) (tr : List InFlightPush.Event) : Prop :=
   match mode with
   | .replayed _ =>
-      casExec = false ∧ extFF = false ∧ predSettled = true ∧ tr = []
+      casExec = false ∧ extLanded = false ∧ directObs = false ∧ predSettled = true ∧ tr = []
   | .contained _ =>
-      casExec = false ∧ extFF = false ∧ predSettled = true ∧ tr = [.applyOld, .observe]
+      casExec = false ∧ extLanded = false ∧ directObs = false ∧ predSettled = true ∧
+      tr = [.applyOld, .observe]
   | .fastForward _ | .autoMerge _ _ =>
-      (casExec = false ∧ extFF = true ∧ predSettled = true ∧ tr = [.observe, .applyOld]) ∨
-      (casExec = true ∧ extFF = false ∧ predSettled = false ∧ tr = [.observe, .applyNew]) ∨
-      (casExec = true ∧ extFF = false ∧ predSettled = true ∧ tr = [.observe, .applyNew, .applyOld])
+      (casExec = false ∧ extLanded = true ∧ directObs = true ∧ predSettled = true ∧
+        tr = [.observe, .applyOld, .reobserveDirect]) ∨
+      (casExec = true ∧ extLanded = true ∧ directObs = false ∧ predSettled = true ∧
+        tr = [.observe, .applyOld, .applyNew]) ∨
+      (casExec = true ∧ extLanded = false ∧ directObs = false ∧ predSettled = false ∧
+        tr = [.observe, .applyNew]) ∨
+      (casExec = true ∧ extLanded = false ∧ directObs = false ∧ predSettled = true ∧
+        tr = [.observe, .applyNew, .applyOld])
 
 /-- Exact path-projected `InFlightPush` trace invariant of a confirmed receipt
 (`srv.ph = 3`), separating normalized replay, initially contained, pushing
-direct-confirm after external fast-forward (zero `.applyNew`), and actual
-client CAS (with honest `predecessorSettled` status). -/
+direct-confirm after external fast-forward (`reobserveDirect`, zero CAS),
+rejected CAS after external fast-forward (`applyNew` + `PostPushCheck`), and
+winning client CAS (with honest `predecessorSettled` status). -/
 def AttemptTraceConfirmed (mode : ContainmentMode Commit) (srvCt : Bool)
-    (casExec extFF predSettled : Bool) (tr : List InFlightPush.Event) : Prop :=
+    (casExec extLanded directObs predSettled : Bool) (tr : List InFlightPush.Event) : Prop :=
   match mode with
   | .replayed _ =>
-      srvCt = true ∧ casExec = false ∧ extFF = false ∧ predSettled = true ∧ tr = []
+      srvCt = true ∧ casExec = false ∧ extLanded = false ∧ directObs = false ∧
+      predSettled = true ∧ tr = []
   | .contained _ =>
-      casExec = false ∧ extFF = false ∧ predSettled = true ∧ tr = [.applyOld, .observe, .confirm]
+      casExec = false ∧ extLanded = false ∧ directObs = false ∧ predSettled = true ∧
+      tr = [.applyOld, .observe, .confirm]
   | .fastForward _ | .autoMerge _ _ =>
-      (casExec = false ∧ extFF = true ∧ predSettled = true ∧ tr = [.observe, .applyOld, .confirm]) ∨
-      (casExec = true ∧ extFF = false ∧ predSettled = false ∧ tr = [.observe, .applyNew, .confirm]) ∨
-      (casExec = true ∧ extFF = false ∧ predSettled = true ∧
+      (casExec = false ∧ extLanded = true ∧ directObs = true ∧ predSettled = true ∧
+        tr = [.observe, .applyOld, .reobserveDirect, .confirm]) ∨
+      (casExec = true ∧ extLanded = true ∧ directObs = false ∧ predSettled = true ∧
+        tr = [.observe, .applyOld, .applyNew, .confirm]) ∨
+      (casExec = true ∧ extLanded = false ∧ directObs = false ∧ predSettled = false ∧
+        tr = [.observe, .applyNew, .confirm]) ∨
+      (casExec = true ∧ extLanded = false ∧ directObs = false ∧ predSettled = true ∧
         (tr = [.observe, .applyNew, .applyOld, .confirm] ∨
          tr = [.observe, .applyNew, .confirm, .applyOld]))
+
+theorem initTrace_active (mode : ContainmentMode Commit) :
+    AttemptTraceActive mode false false false mode.isContained (initAttemptTrace mode) := by
+  cases mode <;> simp [AttemptTraceActive, initAttemptTrace, ContainmentMode.isContained]
+
+theorem staged_of_active_and_prov (mode : ContainmentMode Commit)
+    {cas ext dir pred : Bool} {tr : List InFlightPush.Event}
+    (hAct : AttemptTraceActive mode cas ext dir pred tr)
+    (hProv : mode.isContained = true ∨ dir = true ∨ cas = true) :
+    AttemptTraceStagedConfirm mode cas ext dir pred tr := by
+  cases mode with
+  | replayed _ | contained _ => exact hAct
+  | fastForward _ | autoMerge _ _ =>
+    rcases hAct with ⟨hc, _, hd, _, _⟩ | ⟨hc, _, hd, _, _⟩ | h3 | h4 | h5 | h6
+    · rcases hProv with hct | hdi | hca
+      · simp [ContainmentMode.isContained] at hct
+      · rw [hd] at hdi; cases hdi
+      · rw [hc] at hca; cases hca
+    · rcases hProv with hct | hdi | hca
+      · simp [ContainmentMode.isContained] at hct
+      · rw [hd] at hdi; cases hdi
+      · rw [hc] at hca; cases hca
+    · exact .inl h3
+    · exact .inr (.inl h4)
+    · exact .inr (.inr (.inl h5))
+    · exact .inr (.inr (.inr h6))
+
+theorem active_of_staged (mode : ContainmentMode Commit)
+    {cas ext dir pred : Bool} {tr : List InFlightPush.Event}
+    (hStg : AttemptTraceStagedConfirm mode cas ext dir pred tr) :
+    AttemptTraceActive mode cas ext dir pred tr := by
+  cases mode with
+  | replayed _ | contained _ => exact hStg
+  | fastForward _ | autoMerge _ _ =>
+    rcases hStg with h1 | h2 | h3 | h4
+    · exact .inr (.inr (.inl h1))
+    · exact .inr (.inr (.inr (.inl h2)))
+    · exact .inr (.inr (.inr (.inr (.inl h3))))
+    · exact .inr (.inr (.inr (.inr (.inr h4))))
+
+theorem confirmed_of_staged (mode : ContainmentMode Commit) (srvCt : Bool)
+    {cas ext dir pred : Bool} {tr : List InFlightPush.Event}
+    (hCt : mode.isContained = srvCt)
+    (hStg : AttemptTraceStagedConfirm mode cas ext dir pred tr) :
+    AttemptTraceConfirmed mode srvCt cas ext dir pred (confirmAttemptTrace mode tr) := by
+  cases mode with
+  | replayed _ =>
+    refine ⟨hCt.symm, hStg.1, hStg.2.1, hStg.2.2.1, hStg.2.2.2.1, rfl⟩
+  | contained _ =>
+    refine ⟨hStg.1, hStg.2.1, hStg.2.2.1, hStg.2.2.2.1, ?_⟩
+    simp [confirmAttemptTrace, hStg.2.2.2.2]
+  | fastForward _ | autoMerge _ _ =>
+    rcases hStg with ⟨hc, he, hd, hp, htr⟩ | ⟨hc, he, hd, hp, htr⟩ | ⟨hc, he, hd, hp, htr⟩ | ⟨hc, he, hd, hp, htr⟩
+    · exact .inl ⟨hc, he, hd, hp, by simp [confirmAttemptTrace, htr]⟩
+    · exact .inr (.inl ⟨hc, he, hd, hp, by simp [confirmAttemptTrace, htr]⟩)
+    · exact .inr (.inr (.inl ⟨hc, he, hd, hp, by simp [confirmAttemptTrace, htr]⟩))
+    · exact .inr (.inr (.inr ⟨hc, he, hd, hp, .inl (by simp [confirmAttemptTrace, htr])⟩))
+
+theorem staged_not_unready (mode : ContainmentMode Commit)
+    {ext pred : Bool} {tr : List InFlightPush.Event}
+    (hNotCt : mode.isContained = false)
+    (hStg : AttemptTraceStagedConfirm mode false ext false pred tr) : False := by
+  cases mode with
+  | replayed _ | contained _ => cases hNotCt
+  | fastForward _ | autoMerge _ _ =>
+    rcases hStg with ⟨_, _, hd, _, _⟩ | ⟨hc, _, _, _, _⟩ | ⟨hc, _, _, _, _⟩ | ⟨hc, _, _, _, _⟩
+    · cases hd
+    · cases hc
+    · cases hc
+    · cases hc
+
+theorem active_fresh_trace (mode : ContainmentMode Commit)
+    {dir pred : Bool} {tr : List InFlightPush.Event}
+    (hNotCt : mode.isContained = false)
+    (hAct : AttemptTraceActive mode false false dir pred tr) :
+    dir = false ∧ pred = false ∧ tr = [.observe] := by
+  cases mode with
+  | replayed _ | contained _ => cases hNotCt
+  | fastForward _ | autoMerge _ _ =>
+    rcases hAct with ⟨_, _, hd, hp, htr⟩ | ⟨_, he, _, _, _⟩ | ⟨_, he, _, _, _⟩ |
+      ⟨hc, _, _, _, _⟩ | ⟨hc, _, _, _, _⟩ | ⟨hc, _, _, _, _⟩
+    · exact ⟨hd, hp, htr⟩
+    · cases he
+    · cases he
+    · cases hc
+    · cases hc
+    · cases hc
+
+theorem active_ext_unobserved_trace (mode : ContainmentMode Commit)
+    {pred : Bool} {tr : List InFlightPush.Event}
+    (hNotCt : mode.isContained = false)
+    (hAct : AttemptTraceActive mode false true false pred tr) :
+    pred = true ∧ tr = [.observe, .applyOld] := by
+  cases mode with
+  | replayed _ | contained _ => cases hNotCt
+  | fastForward _ | autoMerge _ _ =>
+    rcases hAct with ⟨_, he, _, _, _⟩ | ⟨_, _, _, hp, htr⟩ | ⟨_, _, hd, _, _⟩ |
+      ⟨hc, _, _, _, _⟩ | ⟨hc, _, _, _, _⟩ | ⟨hc, _, _, _, _⟩
+    · cases he
+    · exact ⟨hp, htr⟩
+    · cases hd
+    · cases hc
+    · cases hc
+    · cases hc
+
+theorem active_settle_pred (mode : ContainmentMode Commit)
+    {ext dir : Bool} {tr : List InFlightPush.Event}
+    (hAct : AttemptTraceActive mode true ext dir false tr) :
+    AttemptTraceActive mode true ext dir true (tr ++ [.applyOld]) := by
+  cases mode with
+  | replayed _ | contained _ => cases hAct.1
+  | fastForward _ | autoMerge _ _ =>
+    rcases hAct with ⟨hc, _, _, _, _⟩ | ⟨hc, _, _, _, _⟩ | ⟨hc, _, _, _, _⟩ |
+      ⟨_, _, _, hp, _⟩ | ⟨_, he, hd, _, htr⟩ | ⟨_, _, _, hp, _⟩
+    · cases hc
+    · cases hc
+    · cases hc
+    · cases hp
+    · exact .inr (.inr (.inr (.inr (.inr ⟨rfl, he, hd, rfl, by simp [htr]⟩))))
+    · cases hp
+
+theorem staged_settle_pred (mode : ContainmentMode Commit)
+    {ext dir : Bool} {tr : List InFlightPush.Event}
+    (hStg : AttemptTraceStagedConfirm mode true ext dir false tr) :
+    AttemptTraceStagedConfirm mode true ext dir true (tr ++ [.applyOld]) := by
+  cases mode with
+  | replayed _ | contained _ => cases hStg.1
+  | fastForward _ | autoMerge _ _ =>
+    rcases hStg with ⟨hc, _, _, _, _⟩ | ⟨_, _, _, hp, _⟩ | ⟨_, he, hd, _, htr⟩ | ⟨_, _, _, hp, _⟩
+    · cases hc
+    · cases hp
+    · exact .inr (.inr (.inr ⟨rfl, he, hd, rfl, by simp [htr]⟩))
+    · cases hp
+
+theorem confirmed_settle_pred (mode : ContainmentMode Commit) (srvCt : Bool)
+    {ext dir : Bool} {tr : List InFlightPush.Event}
+    (hConf : AttemptTraceConfirmed mode srvCt true ext dir false tr) :
+    AttemptTraceConfirmed mode srvCt true ext dir true (tr ++ [.applyOld]) := by
+  cases mode with
+  | replayed _ => cases hConf.2.1
+  | contained _ => cases hConf.1
+  | fastForward _ | autoMerge _ _ =>
+    rcases hConf with ⟨hc, _, _, _, _⟩ | ⟨_, _, _, hp, _⟩ | ⟨_, he, hd, _, htr⟩ | ⟨_, _, _, hp, _⟩
+    · cases hc
+    · cases hp
+    · exact .inr (.inr (.inr ⟨rfl, he, hd, rfl, .inr (by simp [htr])⟩))
+    · cases hp
 
 def containmentRoute (direct forward replayed : Nat) : Option Val :=
   eval ⟨Machines.Containment.containmentMachine, fun _ => 0,
@@ -206,12 +377,13 @@ def containmentRoute (direct forward replayed : Nat) : Option Val :=
 
 /-- Joint state spanning the remote Git target ref, external rewrite budget,
 pre-journal staged auto-merge ref ownership (`stagedPrepRef`), committed private
-auto-merge refs (`pinnedRef`/`carriedRef`), per-attempt claim idempotency key
-and server claim receipt (`attemptKey`/`srvClaimReceipt`), production retirement
-guard inputs (`knownClaim`, `credOk`, `scopeOk`, `pendingRetireReason`), exact
-push provenance (`clientCasExecuted`, `externalFastForwardContained`,
-`predecessorSettled`, `attemptTrace`), the three client kernels, and the server
-`ServerIntegration` record. -/
+auto-merge refs (`pinnedRef`/`carriedRef`), per-attempt claim and release
+idempotency receipts (`attemptKey`, `srvClaimReceipt`, `srvReleaseReceipt`),
+production retirement guard inputs (`knownClaim`, `credOk`, `scopeOk`,
+`pendingRetireReason`), exact push provenance (`clientCasExecuted`,
+`externalPushLanded`, `directConfirmObserved`, `predecessorSettled`,
+`attemptTrace`), the three client kernels, and the server `ServerIntegration`
+record. -/
 structure World (Commit : Type) where
   reviewed : Commit
   targetHead : Commit
@@ -226,6 +398,7 @@ structure World (Commit : Type) where
   srvMode : Option (ContainmentMode Commit)
   attemptKey : Nat
   srvClaimReceipt : Option (Nat × Nat × Nat)
+  srvReleaseReceipt : Option (Nat × Nat × Nat × Nat)
   attemptGen : Nat
   attemptRev : Nat
   stagedPrepRef : Option (Commit × Commit)
@@ -238,7 +411,8 @@ structure World (Commit : Type) where
   confirmedTarget : Option Commit
   confirmedMode : Option (ContainmentMode Commit)
   clientCasExecuted : Bool
-  externalFastForwardContained : Bool
+  externalPushLanded : Bool
+  directConfirmObserved : Bool
   predecessorSettled : Bool
   attemptTrace : List InFlightPush.Event
 
@@ -256,6 +430,7 @@ def initialWorld (reviewed initialTarget : Commit) (rewriteBudget : Nat) : World
   srvMode := none
   attemptKey := 0
   srvClaimReceipt := none
+  srvReleaseReceipt := none
   attemptGen := 0
   attemptRev := 0
   stagedPrepRef := none
@@ -268,7 +443,8 @@ def initialWorld (reviewed initialTarget : Commit) (rewriteBudget : Nat) : World
   confirmedTarget := none
   confirmedMode := none
   clientCasExecuted := false
-  externalFastForwardContained := false
+  externalPushLanded := false
+  directConfirmObserved := false
   predecessorSettled := true
   attemptTrace := []
 

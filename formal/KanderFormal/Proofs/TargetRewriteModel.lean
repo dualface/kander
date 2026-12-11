@@ -21,9 +21,9 @@ open KanderFormal.Proofs.ServerIntegration
 - `true`: faithful production client recovery step on a quiescent target window
   (permitted inside `StableRecoveryPath`).
 - `false`: external target advance, external/predecessor push landing,
-  predecessor push settlement, network/transport fault, response loss,
-  expiration, scope invalidation, credential loss, content conflict abort, or
-  external ref deletion (permitted only in `JointPath`). -/
+  rejected-CAS race, predecessor push settlement, network/transport fault,
+  response loss, expiration, scope invalidation, credential loss, content
+  conflict abort, or external ref deletion (permitted only in `JointPath`). -/
 inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
     Bool → World Commit → World Commit → Prop where
   /-- Ordinary external target advance that does NOT constitute the first
@@ -34,7 +34,7 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
       (hNotFirstLand : ∀ mode,
         w.client.op = 0 ∧ w.client.att = 3 ∧ w.srv.st = 1 ∧ w.srv.ph = 2 ∧
         w.srvMode = some mode ∧ mode.isContained = false ∧
-        w.clientCasExecuted = false ∧ w.externalFastForwardContained = false →
+        w.clientCasExecuted = false ∧ w.externalPushLanded = false →
         ¬tcb.Anc (mode.pushCommit w.reviewed) t') :
       JointStep tcb b false w
         { w with
@@ -43,24 +43,71 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
           rewritesLeft := w.rewritesLeft - 1 }
 
   /-- External/predecessor fast-forward landing an active pushing attempt's
-  push commit BEFORE this client executes `UpdateRef` (`PMQA-003`). Emits
-  `.applyOld` directly on this transition and marks
-  `externalFastForwardContained := true` (`clientCasExecuted` remains `false`). -/
+  push commit BEFORE this client's CAS succeeds (`PMQA-003`). Emits `.applyOld`
+  and sets `externalPushLanded := true, predecessorSettled := true` without
+  assuming whether the client skips CAS (`prePushDirectConfirmObserve`) or
+  submits a CAS that Git rejects (`casPushRejectedContained`). -/
   | externalAdvanceLandsPush {w : World Commit} (mode : ContainmentMode Commit) (t' : Commit)
       (hBudget : w.rewritesLeft > 0)
       (hAnc : tcb.Anc w.targetHead t')
       (hPushing : w.client.op = 0 ∧ w.client.att = 3 ∧ w.srv.st = 1 ∧ w.srv.ph = 2 ∧
         w.srvMode = some mode ∧ mode.isContained = false ∧
-        w.clientCasExecuted = false ∧ w.externalFastForwardContained = false)
+        w.clientCasExecuted = false ∧ w.externalPushLanded = false)
       (hLands : tcb.Anc (mode.pushCommit w.reviewed) t') :
       JointStep tcb b false w
         { w with
           targetHead := t'
           foreignCommits := t' :: w.foreignCommits
           rewritesLeft := w.rewritesLeft - 1
-          externalFastForwardContained := true
+          externalPushLanded := true
           predecessorSettled := true
           attemptTrace := w.attemptTrace ++ [.applyOld] }
+
+  /-- Pre-push containment re-observation (`integrate.go:464-476`): external
+  fast-forward landed BEFORE `PrePushCheck`, so `PrePushCheck{Contains: true,
+  HeadAtExpected: false}` chooses `ConfirmDirectly` (`pushAction = 0`) and
+  NEVER invokes `UpdateRef`. Emits `.reobserveDirect` and sets
+  `directConfirmObserved := true` (`clientCasExecuted` remains `false`). -/
+  | prePushDirectConfirmObserve {w : World Commit} (mode : ContainmentMode Commit)
+      (hMode : w.attemptMode = some mode ∧ w.srvMode = some mode)
+      (hPhase : w.client.op = 0 ∧ w.client.att = 3 ∧ w.client.rel = false ∧
+        w.credOk = true ∧ w.scopeOk = true ∧
+        w.srv.st = 1 ∧ w.srv.ph = 2 ∧ w.srv.gen = w.attemptGen)
+      (hNotCt : mode.isContained = false)
+      (hExtReady : w.externalPushLanded = true ∧ w.directConfirmObserved = false ∧
+        w.clientCasExecuted = false)
+      (hContained : tcb.Anc (mode.pushCommit w.reviewed) w.targetHead)
+      (hPre : step IG igP (IntegrationClientGuards.enc emptyIg)
+        ⟨"prePushCheck", [boolV true, boolV false]⟩ =
+        some (IntegrationClientGuards.enc { emptyIg with pushAction := 0 })) :
+      JointStep tcb b true w
+        { w with
+          directConfirmObserved := true
+          attemptTrace := w.attemptTrace ++ [.reobserveDirect] }
+
+  /-- Racing client CAS rejected after external fast-forward (`integrate.go:490-502`):
+  external fast-forward landed AFTER `PrePushCheck{ProceedPush}` and BEFORE Git
+  applied `UpdateRef`, so Git rejects the stale expected-OID CAS as a no-op and
+  post-push re-observation via `PostPushCheck{VerifyOk: true, Contains: true,
+  HeadAtExpected: false}` returns `ConfirmedOnRemote` (`postPush = 0`). Emits
+  `.applyNew` and sets `clientCasExecuted := true` (leaving `targetHead` intact). -/
+  | casPushRejectedContained {w : World Commit} (mode : ContainmentMode Commit)
+      (hMode : w.attemptMode = some mode ∧ w.srvMode = some mode)
+      (hPhase : w.client.op = 0 ∧ w.client.att = 3 ∧ w.client.rel = false ∧
+        w.credOk = true ∧ w.scopeOk = true ∧
+        w.srv.st = 1 ∧ w.srv.ph = 2 ∧ w.srv.gen = w.attemptGen)
+      (hNotCt : mode.isContained = false)
+      (hExtReady : w.externalPushLanded = true ∧ w.directConfirmObserved = false ∧
+        w.clientCasExecuted = false)
+      (hMoved : w.targetHead ≠ mode.expectedTarget)
+      (hContained : tcb.Anc (mode.pushCommit w.reviewed) w.targetHead)
+      (hPost : step IG igP (IntegrationClientGuards.enc emptyIg)
+        ⟨"postPushCheck", [boolV true, boolV true, boolV false]⟩ =
+        some (IntegrationClientGuards.enc { emptyIg with postPush := 0 })) :
+      JointStep tcb b false w
+        { w with
+          clientCasExecuted := true
+          attemptTrace := w.attemptTrace ++ [.applyNew] }
 
   /-- Predecessor's in-flight CAS push command settles at Git as a rejected
   no-op after this client's CAS push succeeded (`PMQA-003`). Emits `.applyOld`
@@ -153,7 +200,8 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
           scopeOk := true
           pendingRetireReason := 0
           clientCasExecuted := false
-          externalFastForwardContained := false
+          externalPushLanded := false
+          directConfirmObserved := false
           predecessorSettled := mode.isContained
           attemptTrace := initAttemptTrace mode }
 
@@ -174,8 +222,7 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
 
   /-- Client receives (or replays via `w.attemptKey`) the committed claim grant
   and persists `Claimed = true` locally (`integrate.go:321-326`), BEFORE
-  `saveCredential` (`integrate.go:431`). `knownClaim` stays `false` for the
-  remainder of this invocation (`integrate.go:283`). -/
+  `saveCredential` (`integrate.go:431`). -/
   | clientPersistClaim {w : World Commit} {c' : Ic} (r : Nat)
       (hReceipt : w.srvClaimReceipt = some (w.attemptKey, w.srv.gen, r))
       (hCli : step IC (icParams b) (IntegrationClient.enc w.client) ⟨"claim", [boolV true]⟩ =
@@ -224,7 +271,8 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
           confirmSlot := ⟨0, 0, 0, 0⟩
           releaseSlot := ⟨0, 0, 0, 0⟩
           clientCasExecuted := false
-          externalFastForwardContained := false
+          externalPushLanded := false
+          directConfirmObserved := false
           predecessorSettled := true
           attemptTrace := [] }
 
@@ -253,7 +301,8 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
           confirmSlot := ⟨0, 0, 0, 0⟩
           releaseSlot := ⟨0, 0, 0, 0⟩
           clientCasExecuted := false
-          externalFastForwardContained := false
+          externalPushLanded := false
+          directConfirmObserved := false
           predecessorSettled := true
           attemptTrace := [] }
 
@@ -301,7 +350,8 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
         w.credOk = true ∧ w.scopeOk = true ∧
         w.srv.st = 1 ∧ w.srv.ph = 2 ∧ w.srv.gen = w.attemptGen)
       (hNotCt : mode.isContained = false)
-      (hFreshPush : w.clientCasExecuted = false ∧ w.externalFastForwardContained = false)
+      (hFreshPush : w.clientCasExecuted = false ∧ w.externalPushLanded = false ∧
+        w.directConfirmObserved = false)
       (hCas : w.targetHead = mode.expectedTarget)
       (hPre : step IG igP (IntegrationClientGuards.enc emptyIg)
         ⟨"prePushCheck", [boolV false, boolV true]⟩ =
@@ -334,20 +384,16 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
 
   /-- Stages the server `confirm` call (`integrate.go:515`). NEVER synthesizes
   push events (`attemptTrace` is untouched): non-contained attempts must have
-  already executed either `casPushSuccess` (`clientCasExecuted = true`) or
-  `externalAdvanceLandsPush` + `PrePushCheck{Contains: true} → ConfirmDirectly`
-  (`externalFastForwardContained = true`). -/
+  already executed `prePushDirectConfirmObserve` (`directConfirmObserved = true`),
+  `casPushRejectedContained`, or `casPushSuccess` (`clientCasExecuted = true`). -/
   | stageConfirm {w : World Commit} {cs' : Ia} (mode : ContainmentMode Commit)
       (hMode : w.srvMode = some mode)
       (hPhase : w.client.op = 0 ∧ w.client.rel = false ∧ w.credOk = true ∧
         ((w.client.att = 2 ∧ w.client.contained = true) ∨ w.client.att = 3) ∧
         w.srv.st = 1 ∧ w.srv.gen = w.attemptGen)
       (hHolds : ValidConfirmedContainment tcb w.reviewed w.targetHead mode)
-      (hProvenance : mode.isContained = true ∨ w.clientCasExecuted = true ∨
-        (w.externalFastForwardContained = true ∧
-          step IG igP (IntegrationClientGuards.enc emptyIg)
-            ⟨"prePushCheck", [boolV true, boolV false]⟩ =
-            some (IntegrationClientGuards.enc { emptyIg with pushAction := 0 })))
+      (hProvenance : mode.isContained = true ∨ w.directConfirmObserved = true ∨
+        w.clientCasExecuted = true)
       (hGuard : step IG igP (IntegrationClientGuards.enc emptyIg)
         ⟨"confirmObserve", [boolV true, boolV true, boolV true, boolV false]⟩ =
         some (IntegrationClientGuards.enc { emptyIg with observeResult := 0 }))
@@ -425,9 +471,9 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
       JointStep tcb b true w
         { w with client := c', releaseSlot := rs', pendingRetireReason := reason }
 
-  /-- Executes the staged release call on the server (`integrate.go:425`). If
-  resumed after a restart where transient `pendingRetireReason` was cleared to
-  `0`, re-evaluates `ProductionRetireGuard` to bind the exact retirement reason. -/
+  /-- Executes the staged release call on an ACTIVE server lease (`w.srv.st = 1`,
+  `integrate.go:425`), recording the server release idempotency receipt and
+  persisting `releaseSlot.status = 2` locally. -/
   | sendReleaseOk {w : World Commit} {rs' : Ia} {srv' : It} (reason : Nat)
       (hRel : w.client.op = 0 ∧ w.client.rel = true)
       (hReason : if w.pendingRetireReason ≠ 0 then reason = w.pendingRetireReason
@@ -441,17 +487,46 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
       JointStep tcb b true w
         { w with
           srv := srv'
+          srvReleaseReceipt := some (w.attemptKey, w.releaseSlot.callId, srv'.gen, srv'.rev)
           releaseSlot := rs'
           attemptRev := srv'.rev
           pendingRetireReason := reason }
 
+  /-- Server commits `release` and persists its idempotency receipt
+  (`srvReleaseReceipt`), but the HTTP response is lost before the client
+  persists `call.Result` (`releaseSlot.status` remains `1 = pending`). -/
   | releaseCommittedResponseLost {w : World Commit} {srv' : It}
       (hRel : w.client.op = 0 ∧ w.client.rel = true ∧ w.releaseSlot.status = 1)
       (hSrv : step SI (siParams b) (ServerIntegration.enc w.srv)
         ⟨"release", [boolV true, natV w.attemptGen, natV w.attemptGen, boolV true,
           natV w.srv.rev, boolV true, boolV true, boolV false, boolV true]⟩ =
         some (ServerIntegration.enc srv')) :
-      JointStep tcb b false w { w with srv := srv', attemptRev := srv'.rev }
+      JointStep tcb b false w
+        { w with
+          srv := srv'
+          srvReleaseReceipt := some (w.attemptKey, w.releaseSlot.callId, srv'.gen, srv'.rev)
+          attemptRev := srv'.rev }
+
+  /-- Client replays the already-committed server release receipt using the
+  persisted `(attemptKey, releaseSlot.callId)` after `ServerLeaseRoute` selects
+  `LeaseRouteReplayReleaseThenRetire` (`lease = 1`, `integrate.go:338-352`,
+  `integration_operation.go:178-210`), persisting `releaseSlot.status := 2`
+  locally WITHOUT executing a new server `release` transition (`PMQA-001`). -/
+  | replayReleaseReceipt {w : World Commit} {rs' : Ia} (r : Nat)
+      (hRel : w.client.op = 0 ∧ (w.client.att = 2 ∨ w.client.att = 3) ∧ w.client.rel = true)
+      (hSrvReleased : w.srv.st = 3 ∧ w.srv.ph ≠ 3)
+      (hSlotPending : w.releaseSlot.status = 1)
+      (hReceipt : w.srvReleaseReceipt = some (w.attemptKey, w.releaseSlot.callId, w.srv.gen, r))
+      (hLeaseRoute : step IG igP (IntegrationClientGuards.enc emptyIg)
+        ⟨"serverLeaseRoute", [boolV false, boolV true, boolV false, boolV false,
+          boolV true, boolV false]⟩ =
+        some (IntegrationClientGuards.enc { emptyIg with lease := 1 }))
+      (hAct : step IA (iaParams b) (IntegrationAction.enc w.releaseSlot) ⟨"sendSucceeded", []⟩ =
+        some (IntegrationAction.enc rs')) :
+      JointStep tcb b true w
+        { w with
+          releaseSlot := rs'
+          attemptRev := w.srv.rev }
 
   | sendReleaseUncertain {w : World Commit} {rs' : Ia}
       (hRel : w.client.op = 0 ∧ w.client.rel = true)
@@ -460,6 +535,7 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
       JointStep tcb b false w { w with releaseSlot := rs' }
 
   | sendReleaseKnownFail {w : World Commit} {c' : Ic} {rs' : Ia}
+      (hNotCommitted : w.srv.st = 1)
       (hAct : step IA (iaParams b) (IntegrationAction.enc w.releaseSlot) ⟨"sendKnownFailure", []⟩ =
         some (IntegrationAction.enc rs'))
       (hCli : step IC (icParams b) (IntegrationClient.enc w.client) ⟨"releaseFailed", []⟩ =
@@ -472,11 +548,19 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
         some (ServerIntegration.enc srv')) :
       JointStep tcb b false w { w with srv := srv', pendingRetireReason := 0 }
 
-  /-- Retires the attempt using the EXACT guard-selected reason threaded via
-  `w.pendingRetireReason` (or `claimEnded = 2` when the server lease already
-  ended externally / after restart, matching `integrate.go:353,358`). -/
+  /-- Retires the attempt ONLY after the server release receipt has been
+  persisted locally (`w.releaseSlot.status = 2`), using the EXACT guard-selected
+  reason threaded via `w.pendingRetireReason` (or `claimEnded = 2` via
+  `ServerLeaseRoute = LeaseRouteReplayReleaseThenRetire` after a restart,
+  matching `integrate.go:349-355`). -/
   | retireAttempt {w : World Commit} {c' : Ic}
       (hEnded : w.srv.st = 3 ∧ w.srv.ph ≠ 3)
+      (hReleaseSettled : w.releaseSlot.status = 2)
+      (hLeaseOrGuard : w.pendingRetireReason ≠ 0 ∨
+        step IG igP (IntegrationClientGuards.enc emptyIg)
+          ⟨"serverLeaseRoute", [boolV false, boolV true, boolV false, boolV false,
+            boolV true, boolV false]⟩ =
+          some (IntegrationClientGuards.enc { emptyIg with lease := 1 }))
       (hCli :
         let reason := if w.pendingRetireReason ≠ 0 then w.pendingRetireReason else 2
         step IC (icParams b) (IntegrationClient.enc w.client)
@@ -497,7 +581,8 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
           confirmSlot := ⟨0, 0, 0, 0⟩
           releaseSlot := ⟨0, 0, 0, 0⟩
           clientCasExecuted := false
-          externalFastForwardContained := false
+          externalPushLanded := false
+          directConfirmObserved := false
           predecessorSettled := true
           attemptTrace := [] }
 
@@ -603,8 +688,8 @@ structure JointInv (tcb : ExternalTCB Commit) (b : Bounds) (w : World Commit) : 
     ∃ t m, w.confirmedTarget = some t ∧ w.confirmedMode = some m ∧
       ValidConfirmedContainment tcb w.reviewed t m ∧ tcb.Anc t w.targetHead ∧
       w.client.attempts > 0 ∧
-      AttemptTraceConfirmed m w.srv.ct w.clientCasExecuted w.externalFastForwardContained
-        w.predecessorSettled w.attemptTrace
+      AttemptTraceConfirmed m w.srv.ct w.clientCasExecuted w.externalPushLanded
+        w.directConfirmObserved w.predecessorSettled w.attemptTrace
   finishedNeedsReceipt : (w.client.op = 1 ∨ w.client.op = 2) → w.srv.ph = 3
   cleanedNoRefs : w.client.op = 2 →
     w.stagedPrepRef = none ∧ w.pinnedRef = none ∧ w.carriedRef = none ∧ w.client.mergeRef = 0
@@ -618,8 +703,8 @@ structure JointInv (tcb : ExternalTCB Commit) (b : Bounds) (w : World Commit) : 
     ∃ mode, w.attemptMode = some mode ∧ mode.isContained = w.client.contained ∧
       mode.isAutoMerge = w.client.autoMerge ∧
       w.knownClaim = false ∧ w.clientCasExecuted = false ∧
-      w.externalFastForwardContained = false ∧ w.predecessorSettled = mode.isContained ∧
-      w.attemptTrace = initAttemptTrace mode
+      w.externalPushLanded = false ∧ w.directConfirmObserved = false ∧
+      w.predecessorSettled = mode.isContained ∧ w.attemptTrace = initAttemptTrace mode
   preparedCoherent : (w.client.op = 0 ∧ w.client.att = 1) →
     (¬ServerIntegration.Valid w.srv ∧ w.srv.ph ≠ 3 ∧
       ∀ k g r, w.srvClaimReceipt = some (k, g, r) → k ≠ w.attemptKey) ∨
@@ -645,20 +730,26 @@ structure JointInv (tcb : ExternalTCB Commit) (b : Bounds) (w : World Commit) : 
     (∀ mode, w.srvMode = some mode →
       (w.confirmSlot.status = 1 →
         ValidConfirmedContainment tcb w.reviewed w.targetHead mode ∧
-        AttemptTraceStagedConfirm mode w.clientCasExecuted w.externalFastForwardContained
-          w.predecessorSettled w.attemptTrace) ∧
+        AttemptTraceStagedConfirm mode w.clientCasExecuted w.externalPushLanded
+          w.directConfirmObserved w.predecessorSettled w.attemptTrace) ∧
       (w.confirmSlot.status ≠ 1 →
-        AttemptTraceActive mode w.clientCasExecuted w.externalFastForwardContained
-          w.predecessorSettled w.attemptTrace))
+        AttemptTraceActive mode w.clientCasExecuted w.externalPushLanded
+          w.directConfirmObserved w.predecessorSettled w.attemptTrace))
   pushContainmentProvenance :
     (w.client.op = 0 ∧ (w.client.att = 2 ∨ w.client.att = 3) ∧ w.srv.st = 1) →
-    (w.srv.ph = 1 → w.clientCasExecuted = false ∧ w.externalFastForwardContained = false) ∧
+    (w.srv.ph = 1 → w.clientCasExecuted = false ∧ w.externalPushLanded = false ∧
+      w.directConfirmObserved = false) ∧
     (w.srv.ph = 2 → ∀ mode, w.srvMode = some mode → mode.isContained = false →
       (tcb.Anc (mode.pushCommit w.reviewed) w.targetHead ↔
-        (w.clientCasExecuted = true ∨ w.externalFastForwardContained = true)))
+        (w.clientCasExecuted = true ∨ w.externalPushLanded = true)))
   releaseSlotCoherent : (w.client.op = 0 ∧ (w.client.att = 2 ∨ w.client.att = 3)) →
     (w.client.rel = false → w.releaseSlot.status = 0 ∨ w.releaseSlot.status = 3) ∧
     (w.client.rel = true ∧ w.srv.st = 1 → w.releaseSlot.status = 1)
+  releasedReceiptCoherent :
+    (w.client.op = 0 ∧ (w.client.att = 2 ∨ w.client.att = 3) ∧ w.srv.st = 3 ∧ w.srv.ph ≠ 3) →
+    w.releaseSlot.status = 2 ∨
+    (w.client.rel = true ∧ w.releaseSlot.status = 1 ∧
+      ∃ r, w.srvReleaseReceipt = some (w.attemptKey, w.releaseSlot.callId, w.srv.gen, r))
   stagedSound : ∀ t m, w.stagedPrepRef = some (t, m) →
     tcb.Anc t m ∧ tcb.Anc w.reviewed m ∧ ¬tcb.Anc m t
   pinnedSound : ∀ t m, w.pinnedRef = some (t, m) →
