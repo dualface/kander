@@ -25,6 +25,8 @@ import (
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/statemachine/boardrecovery"
+	"github.com/dualface/kander/v2/internal/statemachine/projectbinding"
+	"github.com/dualface/kander/v2/internal/statemachine/projectpolicy"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewpublication"
 )
 
@@ -77,6 +79,8 @@ type Server struct {
 	createFault          func(api.Task)
 	registryFault        func() error
 	publicationObserver  func(reviewpublication.State, reviewpublication.Event, reviewpublication.State, bool)
+	policyObserver       func(projectpolicy.State, projectpolicy.Event, projectpolicy.State, bool)
+	bindingObserver      func(projectbinding.State, projectbinding.Event, projectbinding.State, bool)
 	indexFault           func(*project, string) error
 	publicationFault     func(stage string) error // Interrupts a board publication in tests.
 	indexRetryDelay      func(attempt int) time.Duration
@@ -429,19 +433,41 @@ func (s *Server) routeBoardRemarks(root string) func() {
 // register returns the project of name, creating it on first use. The remote
 // of the first registration binds the name; a different remote is refused.
 func (s *Server) register(req api.RegisterProject) (api.Project, bool, error) {
-	if req.Remote != "" && !api.SafeGitRemote(req.Remote) {
-		return api.Project{}, false, apiError(api.CodeInvalidRequest, "Git remote must not contain credentials or query parameters")
+	remoteValid := req.Remote == "" || api.SafeGitRemote(req.Remote)
+	localValid := req.Local == "" || api.IsLocalRemote(req.Local)
+	modeValid := req.Mode == "" || req.Mode == "local"
+	modeLocal := req.Mode == "local"
+	hasRemote := req.Remote != ""
+	hasLocal := req.Local != ""
+	nameValid := api.ValidProjectName(req.Name)
+	baseEv := projectbinding.RegisterNew{
+		NameValid:   nameValid,
+		RemoteValid: remoteValid,
+		LocalValid:  localValid,
+		ModeValid:   modeValid,
+		ModeLocal:   modeLocal,
+		HasRemote:   hasRemote,
+		HasLocal:    hasLocal,
 	}
-	if (req.Local != "" && !api.IsLocalRemote(req.Local)) || (req.Mode != "" && req.Mode != "local") || (req.Mode == "local" && req.Local == "") {
-		return api.Project{}, false, apiError(api.CodeInvalidRequest, "invalid local repository binding or mode")
+	if !remoteValid {
+		_, err := s.decideRegisterNew(baseEv, req, apiError(api.CodeInvalidRequest, "Git remote must not contain credentials or query parameters"))
+		return api.Project{}, false, err
 	}
-	if !api.ValidProjectName(req.Name) {
-		return api.Project{}, false, apiError(api.CodeInvalidRequest, "invalid project name: "+api.ProjectNameRule)
+	if !localValid || !modeValid || (modeLocal && !hasLocal) {
+		_, err := s.decideRegisterNew(baseEv, req, apiError(api.CodeInvalidRequest, "invalid local repository binding or mode"))
+		return api.Project{}, false, err
+	}
+	if !nameValid {
+		_, err := s.decideRegisterNew(baseEv, req, apiError(api.CodeInvalidRequest, "invalid project name: "+api.ProjectNameRule))
+		return api.Project{}, false, err
 	}
 	s.mu.Lock()
 	if s.closing.Load() {
 		s.mu.Unlock()
-		return api.Project{}, false, closingError()
+		ev := baseEv
+		ev.Closing = true
+		_, err := s.decideRegisterNew(ev, req, closingError())
+		return api.Project{}, false, err
 	}
 	if id, ok := s.byName[req.Name]; ok {
 		p := s.projects[id]
@@ -450,21 +476,33 @@ func (s *Server) register(req api.RegisterProject) (api.Project, bool, error) {
 	}
 	defer s.mu.Unlock()
 	if u := s.unopened[api.ProjectID(req.Name)]; u != nil && u.info.Name == req.Name {
-		return api.Project{}, false, unopenedError(u.info.Name)
+		ev := baseEv
+		ev.Unopened = true
+		_, err := s.decideRegisterNew(ev, req, unopenedError(u.info.Name))
+		return api.Project{}, false, err
 	}
 	id := projectIDFor(req.Name)
 	if other, ok := s.projects[id]; ok {
-		return api.Project{}, false, apiError(api.CodeProjectMismatch, "project "+req.Name+" derives ID "+id+", which project "+other.info.Name+" already uses")
-	}
-	if other := s.unopened[id]; other != nil {
-		return api.Project{}, false, apiError(api.CodeProjectMismatch, "project "+req.Name+" derives ID "+id+", which project "+other.info.Name+" already uses")
-	}
-	if err := refuseOccupiedProjectDir(s.data, req.Name); err != nil {
+		ev := baseEv
+		ev.IdCollision = true
+		_, err := s.decideRegisterNew(ev, req, apiError(api.CodeProjectMismatch, "project "+req.Name+" derives ID "+id+", which project "+other.info.Name+" already uses"))
 		return api.Project{}, false, err
 	}
-	binding := req.Remote
-	if req.Mode == "local" || binding == "" {
-		binding = req.Local
+	if other := s.unopened[id]; other != nil {
+		ev := baseEv
+		ev.IdCollision = true
+		_, err := s.decideRegisterNew(ev, req, apiError(api.CodeProjectMismatch, "project "+req.Name+" derives ID "+id+", which project "+other.info.Name+" already uses"))
+		return api.Project{}, false, err
+	}
+	if err := refuseOccupiedProjectDir(s.data, req.Name); err != nil {
+		ev := baseEv
+		ev.DirOccupied = true
+		_, err = s.decideRegisterNew(ev, req, err)
+		return api.Project{}, false, err
+	}
+	binding, err := s.decideRegisterNew(baseEv, req, nil)
+	if err != nil {
+		return api.Project{}, false, err
 	}
 	info := api.Project{ID: id, Name: req.Name, Remote: binding, CreatedAt: s.now()}
 	if err := s.attach(info); err != nil {

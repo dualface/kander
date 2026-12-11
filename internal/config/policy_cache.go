@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/projectpolicy"
 )
 
 // EnvClientHome relocates the private client directory (tests, several
@@ -113,14 +114,36 @@ type PolicyCache struct {
 	Err error
 }
 
+func kernelCacheStatus(status PolicyCacheStatus) projectpolicy.CacheStatus {
+	switch status {
+	case PolicyCacheMissing:
+		return projectpolicy.CacheStatusMissing
+	case PolicyCacheInvalid:
+		return projectpolicy.CacheStatusInvalid
+	case PolicyCacheUnset:
+		return projectpolicy.CacheStatusUnset
+	case PolicyCacheSet:
+		return projectpolicy.CacheStatusSet
+	default:
+		return projectpolicy.CacheStatusInvalid
+	}
+}
+
 // Behind reports whether a policy version a server announced (an event or a
 // lease renewal) is newer than this cache, so the policy should be read
 // again. A missing or unusable cache is behind every set policy.
 func (c PolicyCache) Behind(epoch string, revision uint64) bool {
-	if c.Status != PolicyCacheSet && c.Status != PolicyCacheUnset {
-		return revision > 0
-	}
-	return policyVersionNewer(PolicySnapshot{Epoch: epoch, Revision: revision}, c.Snapshot)
+	_, ok := projectpolicy.Step(
+		projectpolicy.Initial(projectpolicy.Params{}),
+		projectpolicy.CacheBehind{
+			Status:          kernelCacheStatus(c.Status),
+			SameEpoch:       epoch == c.Snapshot.Epoch,
+			NextRevGtBase:   revision > c.Snapshot.Revision,
+			NextRevPositive: revision > 0,
+		},
+		projectpolicy.Params{},
+	)
+	return ok
 }
 
 // ReadPolicyCache reads the cache of one project of one server. It never
@@ -209,10 +232,17 @@ func BeginPolicyRefresh(ctx context.Context, home, serverURL, projectID string) 
 // removed and imported again are not kept. It reports whether it wrote.
 func (r *PolicyRefresh) Store(snapshot PolicySnapshot) (bool, error) {
 	current := ReadPolicyCache(r.home, r.serverURL, r.projectID)
-	if current.Status == PolicyCacheSet || current.Status == PolicyCacheUnset {
-		if !policyVersionNewer(snapshot, current.Snapshot) {
-			return false, nil
-		}
+	_, shouldWrite := projectpolicy.Step(
+		projectpolicy.Initial(projectpolicy.Params{}),
+		projectpolicy.CacheStore{
+			Status:        kernelCacheStatus(current.Status),
+			SameEpoch:     snapshot.Epoch == current.Snapshot.Epoch,
+			NextRevGtBase: snapshot.Revision > current.Snapshot.Revision,
+		},
+		projectpolicy.Params{},
+	)
+	if !shouldWrite {
+		return false, nil
 	}
 	record := policyCacheRecord{Schema: policyCacheSchema, Origin: PolicyOrigin(r.serverURL), ProjectID: r.projectID, PolicySnapshot: snapshot, StoredAt: time.Now().UTC()}
 	if record.Revision == 0 {
@@ -245,10 +275,6 @@ func StorePolicy(home, serverURL, projectID string, snapshot PolicySnapshot) (bo
 	}
 	defer refresh.End()
 	return refresh.Store(snapshot)
-}
-
-func policyVersionNewer(next, base PolicySnapshot) bool {
-	return next.Epoch != base.Epoch || next.Revision > base.Revision
 }
 
 // ensurePrivateDir creates dir below home, both private to the current user.

@@ -11,6 +11,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/projectbinding"
 )
 
 const bindingOperation = "project-binding"
@@ -54,33 +55,25 @@ func (p *project) rebind(scope receiptScope, req api.ProjectBindingUpdate, clien
 	defer p.unlockBoard()
 	p.server.mu.Lock()
 	defer p.server.mu.Unlock()
-	if p.bindingBroken {
-		return outcome{err: apiError(api.CodeNotReady, "restart the server to recover the repository binding audit")}
+	if p.bindingIsBroken() {
+		return outcome{err: p.decideRebindCheck(req, BindingBlockers{}, nil)}
 	}
 	check := func() error {
-		if req.ExpectedRemote != p.info.Remote {
-			return apiError(api.CodeRevisionConflict, "the current repository binding differs from expected_remote")
+		var blockers BindingBlockers
+		var scanErr error
+		if req.ExpectedRemote == p.info.Remote && p.bindingIsBound() && req.Remote != p.info.Remote {
+			blockers, scanErr = p.bindingBlockers()
 		}
-		if p.info.Remote == "" {
-			return apiError(api.CodeInvalidRequest, "initialize an unbound project with ordinary registration first")
-		}
-		if req.Remote == p.info.Remote {
-			return nil
-		}
-		blockers, err := p.bindingBlockers()
-		if err != nil {
-			return err
-		}
-		if !blockers.Empty() {
-			return apiError(api.CodeBindingBusy, blockers.Message())
-		}
-		return nil
+		return p.decideRebindCheck(req, blockers, scanErr)
 	}
 	run := func() outcome {
 		if req.Remote == p.info.Remote {
+			if err := p.decideRebindNoop(req); err != nil {
+				return outcome{err: err}
+			}
 			return outcome{status: http.StatusOK, body: p.view()}
 		}
-		return p.writeBinding(scope, req.Remote, clientID)
+		return p.writeBinding(scope, req.ExpectedRemote, req.Remote, clientID)
 	}
 	applied := func() (outcome, bool) {
 		records, err := p.readBindingAudit()
@@ -88,8 +81,12 @@ func (p *project) rebind(scope receiptScope, req api.ProjectBindingUpdate, clien
 			return outcome{err: err}, true
 		}
 		voided := bindingVoids(records)
+		wantReceipt := scope.receipt(bindingOperation).name
 		for _, r := range records {
-			if r.Void == "" && !voided[r.Attempt] && r.Receipt == scope.receipt(bindingOperation).name && r.Revision <= p.server.bindingRevisions[p.info.ID] {
+			if r.Void != "" {
+				continue
+			}
+			if p.decideBindingApplied(r, voided[r.Attempt], r.Receipt == wantReceipt) {
 				return outcome{status: http.StatusOK, body: r.Project}, true
 			}
 		}
@@ -123,7 +120,11 @@ func answerBindingWrite(out outcome) outcome {
 	return out
 }
 
-func (p *project) writeBinding(scope receiptScope, remote, clientID string) outcome {
+func (p *project) writeBinding(scope receiptScope, expectedRemote, remote, clientID string) outcome {
+	st, params, err := p.decideRebindBegin(expectedRemote, remote, clientID)
+	if err != nil {
+		return outcome{err: err}
+	}
 	attempt, err := newPolicyID()
 	if err != nil {
 		return outcome{err: err}
@@ -133,7 +134,7 @@ func (p *project) writeBinding(scope receiptScope, remote, clientID string) outc
 	next.Remote = remote
 	record := bindingAudit{Attempt: attempt, Revision: revision + 1, At: p.server.now(), ClientID: clientID, IdempotencyKey: scope.key, Receipt: scope.receipt(bindingOperation).name, OldRemote: p.info.Remote, NewRemote: remote, Project: next}
 	if err := p.appendBindingAudit(record); err != nil {
-		p.voidBinding(record)
+		p.voidBinding(st, params, record)
 		return outcome{err: err}
 	}
 	p.bindingFault("audit-appended")
@@ -143,10 +144,15 @@ func (p *project) writeBinding(scope receiptScope, remote, clientID string) outc
 	if err := p.server.writeRegistry(); err != nil {
 		p.info.Remote = old
 		p.server.bindingRevisions[p.info.ID] = revision
-		p.voidBinding(record)
+		p.voidBinding(st, params, record)
 		return outcome{err: err}
 	}
+	st, ok := p.stepBinding(st, projectbinding.RebindCommit{}, params)
+	if !ok {
+		return outcome{err: apiError(api.CodeInternal, "the project binding kernel refused rebind commit")}
+	}
 	p.bindingFault("registry-replaced")
+	p.stepBinding(st, projectbinding.RebindFinish{}, params)
 	p.log().Info("project repository rebound", "old_binding", old, "new_binding", remote)
 	return outcome{status: http.StatusOK, body: next}
 }
@@ -157,10 +163,13 @@ func (p *project) bindingFault(stage string) {
 	}
 }
 
-func (p *project) voidBinding(record bindingAudit) {
+func (p *project) voidBinding(st projectbinding.State, params projectbinding.Params, record bindingAudit) {
 	if err := p.appendBindingAudit(bindingAudit{At: p.server.now(), Void: record.Attempt}); err != nil {
-		p.bindingBroken = true
+		next, _ := p.stepBinding(st, projectbinding.RebindVoidFailed{}, params)
+		p.bindingBroken = projectbinding.IsBroken(next, params)
+		return
 	}
+	p.stepBinding(st, projectbinding.RebindVoid{}, params)
 }
 
 func bindingVoids(records []bindingAudit) map[string]bool {
@@ -180,7 +189,7 @@ func (p *project) openBindingAudit() error {
 	}
 	voided := bindingVoids(records)
 	for _, r := range records {
-		if r.Void == "" && !voided[r.Attempt] && r.Revision > p.bindingRevision {
+		if r.Void == "" && !voided[r.Attempt] && p.decideBindingAuditVoid(r) {
 			if err := p.appendBindingAudit(bindingAudit{At: p.server.now(), Void: r.Attempt}); err != nil {
 				return err
 			}
