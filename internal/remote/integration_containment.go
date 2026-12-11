@@ -15,7 +15,7 @@ import (
 // fast-forward, a replay of the review range, and a merge of the target with the
 // reviewed commit that the client generates. Other purposes keep the plain
 // contained or fast-forward decision.
-func (s *Session) integrationContainment(ctx context.Context, dir string, options IntegrationOptions, request *api.IntegrationRequest, carried *api.IntegrationRequest) error {
+func (s *Session) integrationContainment(ctx context.Context, dir string, options IntegrationOptions, request *api.IntegrationRequest, carried *api.IntegrationRequest) (bool, error) {
 	target := request.ExpectedTarget
 	facts := containment.State{Deliver: options.Purpose == "deliver", Via: options.ViaCommit != ""}
 	var replay *api.IntegrationReplay
@@ -24,7 +24,7 @@ func (s *Session) integrationContainment(ctx context.Context, dir string, option
 		switch containment.SelectRoute(facts, containment.Params{}) {
 		case containment.RouteLegacy:
 			request.AlreadyContained, err = s.integrationContains(ctx, dir, options.Commit, target)
-			return err
+			return false, err
 		case containment.RouteCarrier:
 			return s.viaContainment(ctx, dir, options, request, carried)
 		case containment.RouteCheckDirect:
@@ -36,20 +36,20 @@ func (s *Session) integrationContainment(ctx context.Context, dir string, option
 			facts.Replayed, err = ancestryAnswer(replay != nil, err)
 		case containment.RouteContained:
 			request.Containment, request.AlreadyContained = api.IntegrationContained, true
-			return nil
+			return false, nil
 		case containment.RouteForward:
 			request.Containment = api.IntegrationFastForward
-			return nil
+			return false, nil
 		case containment.RouteReplay:
 			request.Containment, request.AlreadyContained, request.Replay = api.IntegrationReplayed, true, replay
-			return nil
+			return false, nil
 		case containment.RouteMerge:
 			return s.autoMerge(ctx, dir, options, request, options.Commit, carried)
 		default:
-			return integrationFailure("remote.integration_input_required")
+			return false, integrationFailure("remote.integration_input_required")
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
 }
@@ -67,18 +67,18 @@ func ancestryAnswer(found bool, err error) (containment.Answer, error) {
 // the target itself carries it if it contains the carrier, and otherwise the
 // target and the carrier are merged. Either way the request records the
 // caller's carrier as the via source.
-func (s *Session) viaContainment(ctx context.Context, dir string, options IntegrationOptions, request *api.IntegrationRequest, carried *api.IntegrationRequest) error {
+func (s *Session) viaContainment(ctx context.Context, dir string, options IntegrationOptions, request *api.IntegrationRequest, carried *api.IntegrationRequest) (bool, error) {
 	via, target := options.ViaCommit, request.ExpectedTarget
 	if err := s.FetchCommit(ctx, dir, target); err != nil {
-		return err
+		return false, err
 	}
 	// The target was observed on the remote; any other carrier must be served by it.
 	if via != target {
 		if err := s.FetchCommit(ctx, dir, via); err != nil {
-			return errors.Join(err, s.transportFailure("integration_via_unavailable"))
+			return false, errors.Join(err, s.transportFailure("integration_via_unavailable"))
 		}
 		if err := s.transport().Serves(ctx, dir, via); err != nil {
-			return errors.Join(err, s.transportFailure("integration_via_unavailable"))
+			return false, errors.Join(err, s.transportFailure("integration_via_unavailable"))
 		}
 	}
 	var facts containment.State
@@ -93,17 +93,17 @@ func (s *Session) viaContainment(ctx context.Context, dir string, options Integr
 			facts.Kept, err = ancestryAnswer(gitAncestor(ctx, dir, via, target))
 		case containment.RouteForward:
 			request.Containment, request.ViaCommit, request.AlreadyContained = api.IntegrationVia, via, via == target
-			return nil
+			return false, nil
 		case containment.RouteContained:
 			request.Containment, request.ViaCommit, request.AlreadyContained, request.ViaSource = api.IntegrationVia, target, true, via
-			return nil
+			return false, nil
 		case containment.RouteMerge:
 			return s.autoMerge(ctx, dir, options, request, via, carried)
 		default:
-			return integrationFailure("remote.integration_via_invalid")
+			return false, integrationFailure("remote.integration_via_invalid")
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
 }
@@ -131,7 +131,7 @@ func (s *Session) reviewReplay(ctx context.Context, dir string, request *api.Int
 	if err := s.FetchCommit(ctx, dir, base); err != nil {
 		return nil, err
 	}
-	return findReplay(ctx, dir, base, request.Commit, target)
+	return s.findReplay(ctx, dir, base, request.Commit, target)
 }
 
 // integrationMemberEdges ties one contributing delivery to the integration and

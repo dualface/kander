@@ -23,6 +23,9 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/internal/statemachine/integrationaction"
+	"github.com/dualface/kander/v2/internal/statemachine/integrationclient"
+	"github.com/dualface/kander/v2/internal/statemachine/integrationclientguards"
 )
 
 // Environment variables. EnvExecutionID binds a process to one execution, so
@@ -81,6 +84,10 @@ type Session struct {
 	// the rest of the command works with the server's values. nil for a
 	// session built without a configuration.
 	config *config.Config
+	// Optional test-only observers recording production kernel transitions.
+	integrationClientObserver func(before integrationclient.State, ev integrationclient.Event, expected integrationclient.State, actual integrationclient.State, ok bool)
+	integrationActionObserver func(action string, before integrationaction.State, ev integrationaction.Event, expected integrationaction.State, actual integrationaction.State, ok bool)
+	integrationGuardObserver  func(ev integrationclientguards.Event, next integrationclientguards.State, ok bool)
 }
 
 // Home returns the private client directory of this user.

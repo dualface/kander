@@ -9,6 +9,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/probe"
+	"github.com/dualface/kander/v2/internal/statemachine/integrationclientguards"
 )
 
 // autoMergeRefPrefix holds the private ref that keeps a generated merge alive
@@ -44,31 +45,31 @@ func gitStatus(ctx context.Context, dir string, args ...string) (probe.Result, e
 // merge is built from objects only: it never touches the work tree, the index,
 // HEAD or a local branch. A conflict, a Git older than 2.38 and a missing Git
 // identity refuse the integration before the service is asked for anything.
-func (s *Session) autoMerge(ctx context.Context, dir string, options IntegrationOptions, request *api.IntegrationRequest, source string, carried *api.IntegrationRequest) error {
+func (s *Session) autoMerge(ctx context.Context, dir string, options IntegrationOptions, request *api.IntegrationRequest, source string, carried *api.IntegrationRequest) (bool, error) {
 	target := request.ExpectedTarget
-	if adopted, err := adoptAutoMerge(ctx, dir, carried, request, source); adopted || err != nil {
-		return err
+	if adopted, err := s.adoptAutoMerge(ctx, dir, carried, request, source); adopted || err != nil {
+		return adopted, err
 	}
 	if err := s.gitIdentity(ctx, dir); err != nil {
-		return err
+		return false, err
 	}
 	tree, conflicts, err := s.mergeTree(ctx, dir, target, source)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if len(conflicts) > 0 {
 		listed := conflicts[:min(len(conflicts), mergeConflictListed)]
-		return s.transportFailure("integration_auto_merge_conflict", strconv.Itoa(len(conflicts)), strings.Join(listed, ", "))
+		return false, s.transportFailure("integration_auto_merge_conflict", strconv.Itoa(len(conflicts)), strings.Join(listed, ", "))
 	}
 	message := autoMergeMessage(options, request, source)
 	commit, err := gitCommand(ctx, dir, "-c", "user.useConfigOnly=true", "commit-tree", tree, "-p", target, "-p", source, "-m", message)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !api.CommitSHA(commit) {
-		return integrationFailure("remote.git_unverified")
+		return false, integrationFailure("remote.git_unverified")
 	}
-	return recordAutoMerge(ctx, dir, request, commit, source)
+	return false, recordAutoMerge(ctx, dir, request, commit, source)
 }
 
 // recordAutoMerge pins the merge under the private ref of this attempt and
@@ -84,21 +85,16 @@ func recordAutoMerge(ctx context.Context, dir string, request *api.IntegrationRe
 	return nil
 }
 
-// carriesAutoMerge is the set of reasons that retire an attempt without
-// making its generated merge stale: the merge depends only on the observed
-// target and the commit it merges, never on the lease or the process.
-var carriesAutoMerge = map[string]bool{retireClaimEnded: true, retireIdentity: true, retireScope: true}
-
 // carriedAutoMerge is the request of the last attempt of the operation when
 // that attempt ended for a reason that keeps its merge usable: it was retired
-// for one of those reasons, or the service refused its claim.
+// for a carry-eligible reason, or the service refused its claim.
 func carriedAutoMerge(state *integrationOperation) *api.IntegrationRequest {
-	if len(state.Attempts) == 0 {
+	if state == nil || len(state.Attempts) == 0 {
+		evalCarryAutoMerge(false, false, false, integrationclientguards.RetireReasonNone, false)
 		return nil
 	}
 	last := state.Attempts[len(state.Attempts)-1]
-	ended := last.Retired && carriesAutoMerge[last.RetiredFor] || last.Failed && !last.Retired
-	if !ended || !last.Request.ViaAutoMerge {
+	if !evalCarryAutoMerge(true, last.Retired, last.Failed, retireReasonFromString(last.RetiredFor), last.Request.ViaAutoMerge) {
 		return nil
 	}
 	return &last.Request
@@ -107,17 +103,31 @@ func carriedAutoMerge(state *integrationOperation) *api.IntegrationRequest {
 // adoptAutoMerge reuses the merge of a retired attempt when the new attempt
 // observes the same target and merges the same commit, so a command that was
 // restarted after an interruption pushes the commit it first made.
-func adoptAutoMerge(ctx context.Context, dir string, carried *api.IntegrationRequest, request *api.IntegrationRequest, source string) (bool, error) {
+func (s *Session) adoptAutoMerge(ctx context.Context, dir string, carried *api.IntegrationRequest, request *api.IntegrationRequest, source string) (bool, error) {
 	viaSource := ""
 	if source != request.Commit {
 		viaSource = source
 	}
-	if carried == nil || carried.ExpectedTarget != request.ExpectedTarget || carried.Commit != request.Commit || carried.ViaSource != viaSource {
+	sameTarget := carried != nil && carried.ExpectedTarget == request.ExpectedTarget
+	sameCommit := carried != nil && carried.Commit == request.Commit
+	sameViaSource := carried != nil && carried.ViaSource == viaSource
+	if _, ok := s.evalGuard(integrationclientguards.AdoptInputs{
+		HasCarried:    carried != nil,
+		SameTarget:    sameTarget,
+		SameCommit:    sameCommit,
+		SameViaSource: sameViaSource,
+	}); !ok {
 		return false, nil
 	}
 	named, err := gitStatus(ctx, dir, "rev-parse", "--verify", "--quiet", autoMergeRef(carried.ExecutionID)+"^{commit}")
-	if err != nil || named.Code != 0 || strings.TrimSpace(named.Stdout) != carried.ViaCommit {
+	if err != nil {
 		return false, err
+	}
+	if _, ok := s.evalGuard(integrationclientguards.AdoptRefMatch{
+		CodeZero:   named.Code == 0,
+		ShaMatches: strings.TrimSpace(named.Stdout) == carried.ViaCommit,
+	}); !ok {
+		return false, nil
 	}
 	return true, recordAutoMerge(ctx, dir, request, carried.ViaCommit, source)
 }
@@ -162,26 +172,29 @@ func (s *Session) mergeTree(ctx context.Context, dir, target, source string) (st
 	if err != nil {
 		return "", nil, err
 	}
-	if result.Overflow {
-		return "", nil, integrationFailure("remote.git_unverified")
-	}
 	fields := strings.Split(result.Stdout, "\x00")
-	switch {
-	case result.Code == 0 && validObjectName(fields[0]):
-		return fields[0], nil, nil
-	case result.Code == 1 && validObjectName(fields[0]):
-		var paths []string
+	validTree := validObjectName(fields[0])
+	var paths []string
+	if result.Code == 1 && validTree {
 		for _, path := range fields[1:] {
 			if path == "" {
 				break
 			}
 			paths = append(paths, path)
 		}
-		if len(paths) == 0 {
-			return "", nil, integrationFailure("remote.git_unverified")
-		}
+	}
+	classified, _ := s.evalGuard(integrationclientguards.MergeTreeClassify{
+		Overflow:     result.Overflow,
+		Exit:         exitKindFromCode(result.Code),
+		ValidTree:    validTree,
+		HasConflicts: len(paths) > 0,
+	})
+	switch classified.MergeResult {
+	case integrationclientguards.MergeOutcomeClean:
+		return fields[0], nil, nil
+	case integrationclientguards.MergeOutcomeConflict:
 		return "", paths, nil
-	case result.Code == 129:
+	case integrationclientguards.MergeOutcomeGitTooOld:
 		return "", nil, s.transportFailure("integration_auto_merge_git_version", minimalGit)
 	default:
 		return "", nil, integrationFailure("remote.git_unverified")

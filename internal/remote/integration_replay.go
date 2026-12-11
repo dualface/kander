@@ -99,10 +99,15 @@ func patchesEqual(ctx context.Context, dir string, reviewed, replayed []string) 
 // commits of B..T, wherever they entered the target, so a replay behind a merge
 // and a replay that follows commits the target already held both qualify. A run
 // is a chain in which each commit has the previous one as its parent.
-func findReplay(ctx context.Context, dir, base, commit, target string) (*api.IntegrationReplay, error) {
+func (s *Session) findReplay(ctx context.Context, dir, base, commit, target string) (*api.IntegrationReplay, error) {
 	reviewed, ok, err := reviewCommits(ctx, dir, base, commit)
-	if err != nil || !ok || len(reviewed) > replayMaxCommits {
+	if err != nil {
 		return nil, err
+	}
+	// Short-circuit before listing target history when the review range fails
+	// the merge/emptiness/length guards.
+	if !s.evalReplayRangeOk(ok, len(reviewed) > 0, len(reviewed) <= replayMaxCommits, true) {
+		return nil, nil
 	}
 	listing, err := gitCommand(ctx, dir, "rev-list", "--reverse", "--parents", "--max-count="+strconv.Itoa(replayMaxChain+1), base+".."+target)
 	if err != nil {
@@ -111,19 +116,24 @@ func findReplay(ctx context.Context, dir, base, commit, target string) (*api.Int
 	var candidates []string
 	parent := map[string]string{}
 	children := map[string][]string{}
-	for _, line := range strings.Split(listing, "\n") {
+	chainWithinMax := true
+	for line := range strings.SplitSeq(listing, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
 			continue
 		}
 		if len(candidates) == replayMaxChain {
-			return nil, nil
+			chainWithinMax = false
+			break
 		}
 		candidates = append(candidates, fields[0])
 		if len(fields) == 2 {
 			parent[fields[0]] = fields[1]
 			children[fields[1]] = append(children[fields[1]], fields[0])
 		}
+	}
+	if !s.evalReplayRangeOk(ok, len(reviewed) > 0, len(reviewed) <= replayMaxCommits, chainWithinMax) {
+		return nil, nil
 	}
 	patches := map[string]string{}
 	patch := func(c string) (string, error) {
@@ -214,14 +224,15 @@ func (s *Session) verifyReplay(ctx context.Context, dir string, replay api.Integ
 	if err != nil {
 		return err
 	}
-	if !ok || !replayOK || len(reviewed) > replayMaxCommits {
+	// Lazy check before computing normalized diffs when range bounds fail.
+	if !s.evalVerifyReplayOk(ok, replayOK, len(reviewed) <= replayMaxCommits, true) {
 		return s.transportFailure("integration_recovery_required")
 	}
 	equal, err := patchesEqual(ctx, dir, reviewed, replayed)
 	if err != nil {
 		return err
 	}
-	if !equal {
+	if !s.evalVerifyReplayOk(ok, replayOK, len(reviewed) <= replayMaxCommits, equal) {
 		return s.transportFailure("integration_recovery_required")
 	}
 	return nil
