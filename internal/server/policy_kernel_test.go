@@ -442,16 +442,16 @@ func TestPolicyKernelNegativeControls(t *testing.T) {
 }
 
 // TestPolicyScopedAuditRecoveryAndLegacyCompatibility verifies:
-// 1. Two attributed callers reusing the same Idempotency-Key do not cross-replay
-//    after a post-policy-replaced crash (B receives rev 2, never A's rev 1).
-// 2. When B crashes before replacement while A already committed the same bare
-//    key, B's retry commits rev 2 rather than replaying A's rev 1.
-// 3. Pre-upgrade legacy unscoped audit rows (empty Receipt) NEVER silently replay
-//    for an unverified pending receipt, even when a single legacy candidate matches
-//    key, expected+1, normalized submitter, and canonical values (covering both
-//    holder-scope mismatch and whitespace-distinct raw caller attribution end-to-end
-//    over HTTP), while legacy rows at unrelated revisions do not block retry and
-//    duplicate scoped rows also refuse fail-closed with CodeEvidenceIncomplete.
+//  1. Two attributed callers reusing the same Idempotency-Key do not cross-replay
+//     after a post-policy-replaced crash (B receives rev 2, never A's rev 1).
+//  2. When B crashes before replacement while A already committed the same bare
+//     key, B's retry commits rev 2 rather than replaying A's rev 1.
+//  3. Pre-upgrade legacy unscoped audit rows (empty Receipt) NEVER silently replay
+//     for an unverified pending receipt, even when a single legacy candidate matches
+//     key, expected+1, normalized submitter, and canonical values (covering both
+//     holder-scope mismatch and whitespace-distinct raw caller attribution end-to-end
+//     over HTTP), while legacy rows at unrelated revisions do not block retry and
+//     duplicate scoped rows also refuse fail-closed with CodeEvidenceIncomplete.
 func TestPolicyScopedAuditRecoveryAndLegacyCompatibility(t *testing.T) {
 	stripAuditReceipts := func(t *testing.T, f *policyFixture) {
 		t.Helper()
