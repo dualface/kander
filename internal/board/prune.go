@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/archiveprune"
+	"github.com/dualface/kander/v2/internal/statemachine/archivepruneguards"
 	"github.com/dualface/kander/v2/internal/statemachine/completionevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/memberdelivery"
 	"github.com/dualface/kander/v2/internal/workflow"
@@ -134,6 +136,7 @@ func pruneArchived(root string, warnings *WarningLog) (report PruneReport, err e
 	}
 	defer func() { err = errors.Join(err, locks.close()) }()
 	if err = requireNoPendingOperations(root, warnings); err != nil {
+		_, _ = stepArchivePrune(archiveprune.Initial(archivePruneParams), archiveprune.WritePruneReceipt{TxPending: true})
 		return report, err
 	}
 	// stuck holds every run this round keeps for a receipt or backup it could
@@ -152,20 +155,25 @@ func pruneArchived(root string, warnings *WarningLog) (report PruneReport, err e
 	// could read it. A run kept for its backup that planning could not read
 	// may still exist, so this round removes nothing.
 	for _, id := range sortedKeys(stuck) {
-		if !plan.readRuns[id] {
+		if !archivePruneStuckReadAllowed(true, plan.readRuns[id]) {
 			return report, errors.Join(append(failures, reviewError(id+": unreadable run of an unsettled compaction backup"))...)
 		}
+	}
+	roundState, ok := stepArchivePrune(archiveprune.Initial(archivePruneParams), archiveprune.WritePruneReceipt{TxPending: false})
+	if !ok {
+		return report, errors.Join(append(failures, reviewError("archive prune receipt write refused"))...)
 	}
 	if err = writePruneReceipts(root, plan); err != nil {
 		return report, errors.Join(append(failures, err)...)
 	}
-	remove := func(path string, tree bool) {
+	remove := func(path string, tree bool) error {
 		files, bytes, e := removePath(root, path, tree)
 		report.Files += files
 		report.Bytes += bytes
 		if e != nil {
 			failures = append(failures, e)
 		}
+		return e
 	}
 	// Compaction receipts go before anything else. The prune receipt already
 	// covers their runs. Each receipt is first copied to compaction-backups/,
@@ -175,27 +183,14 @@ func pruneArchived(root string, warnings *WarningLog) (report PruneReport, err e
 	// plan, its predecessors and the other runs of its batch. Every kept run
 	// gets its receipt back; the backups of deleted runs go with them. The next
 	// round removes them all.
-	type removedReceipt struct {
-		data  []byte
-		files int
-		bytes int64
-	}
-	removedReceipts := map[string]removedReceipt{}
+	removedReceipts := map[string]removedCompactionReceipt{}
+	runStates := map[string]archiveprune.State{}
 	settled := len(stuck)
 	for _, id := range sortedKeys(plan.runs) {
-		path := compactionReceiptPath(root, id)
-		data, exists, e := readReceiptFile(root, path)
-		if e == nil && exists {
-			e = ensurePruneDir(root, "compaction-backups")
-		}
-		if e == nil && exists {
-			e = fs.WriteTextAtomic(root, compactionBackupPath(root, id), string(data), true)
-		}
-		if e == nil && exists {
-			var r removedReceipt
-			r.files, r.bytes, e = removePath(root, path, false)
-			r.data = data
-			removedReceipts[id] = r
+		st, r, e := backupAndRemoveCompactionReceipt(root, id, len(failures) > 0)
+		runStates[id] = st
+		if r != nil {
+			removedReceipts[id] = *r
 		}
 		if e != nil {
 			failures = append(failures, e)
@@ -228,19 +223,22 @@ func pruneArchived(root string, warnings *WarningLog) (report PruneReport, err e
 			continue
 		}
 		// The backup stays until the receipt is back, so a reader always finds one.
-		e := fs.WriteTextAtomic(root, compactionReceiptPath(root, id), string(r.data), false)
-		if e == nil {
-			_, e = fs.RemoveRegularFileIfExists(root, compactionBackupPath(root, id))
-		}
+		st, e := restoreKeptCompactionReceipt(root, id, runStates[id], r.data)
+		runStates[id] = st
 		if e != nil {
 			failures = append(failures, e)
 		}
 	}
+	copyFailedRun := map[string]bool{}
 	for _, path := range plan.copies {
-		remove(path, true)
+		if e := remove(path, true); e != nil {
+			if runID, ok := pruneCopyRunID(path); ok {
+				copyFailedRun[runID] = true
+			}
+		}
 	}
 	for _, path := range plan.copyFiles {
-		remove(path, false)
+		_ = remove(path, false)
 	}
 	for _, dir := range plan.reviews {
 		removeEmptyParents(root, dir, &failures)
@@ -249,13 +247,27 @@ func pruneArchived(root string, warnings *WarningLog) (report PruneReport, err e
 		return control(root, append([]string{"groups", reviewControlGroup}, parts...)...)
 	}
 	for _, id := range sortedKeys(plan.runs) {
-		failed := len(failures)
-		remove(review("runs", id), true)
-		if _, backedUp := removedReceipts[id]; backedUp && len(failures) == failed {
-			if _, e := fs.RemoveRegularFileIfExists(root, compactionBackupPath(root, id)); e != nil {
-				failures = append(failures, e)
+		st, ok := runStates[id]
+		if !ok {
+			st = archivePruneRunInitialState(false, len(failures) > 0)
+		}
+		st, _ = stepArchivePrune(st, archiveprune.RemoveCopies{Ok: !copyFailedRun[id]})
+		if nextRun, allowed := stepArchivePrune(st, archiveprune.RemoveRun{Ok: true}); allowed {
+			if remove(review("runs", id), true) == nil {
+				st = nextRun
+			} else {
+				st, _ = stepArchivePrune(st, archiveprune.RemoveRun{Ok: false})
 			}
 		}
+		if nextBkp, allowed := stepArchivePrune(st, archiveprune.RemoveBackupAfterRun{Ok: true}); allowed {
+			if _, e := fs.RemoveRegularFileIfExists(root, compactionBackupPath(root, id)); e != nil {
+				st, _ = stepArchivePrune(st, archiveprune.RemoveBackupAfterRun{Ok: false})
+				failures = append(failures, e)
+			} else {
+				st = nextBkp
+			}
+		}
+		runStates[id] = st
 	}
 	for _, id := range sortedKeys(plan.batches) {
 		remove(review("closures", id+".json"), false)
@@ -291,8 +303,11 @@ func pruneArchived(root string, warnings *WarningLog) (report PruneReport, err e
 	for _, name := range sortedKeys(plan.dispatches) {
 		report.Dispatches = append(report.Dispatches, strings.TrimSuffix(name, ".json"))
 	}
-	if err = errors.Join(failures...); err != nil {
-		return report, err
+	if !archivePruneCanClearIntent(roundState, runStates, plan.runs, len(failures) > 0) {
+		if err = errors.Join(failures...); err != nil {
+			return report, err
+		}
+		return report, reviewError("archive prune cannot clear pending intents")
 	}
 	return report, clearPruneIntents(root)
 }
@@ -325,7 +340,8 @@ func settleCompactionBackups(root string) (stuck map[string]bool, failures []err
 		if !ok || !ValidReviewID(id) {
 			// A link names no run to keep, but it is still reported: an
 			// unexpected link here is never silently accepted.
-			if entry.Kind == fs.KindLink {
+			dec := archivePruneSettleBackupDecision(false, entry.Kind, false, false, false)
+			if dec.BackupDecision == archivepruneguards.BackupActionFailInvalidLink || archivepruneguards.BlocksClearIntent(dec, archivePruneGuardsParams) {
 				failures = append(failures, reviewError(filepath.Join(dir, entry.Name)+": not a regular file"))
 			}
 			continue
@@ -344,41 +360,7 @@ func settleCompactionBackups(root string) (stuck map[string]bool, failures []err
 // settleCompactionBackup settles the backup of one run and reports whether
 // that run is known to be gone, so a failure need not keep it.
 func settleCompactionBackup(root, id string, kind fs.Kind) (gone bool, err error) {
-	backup := compactionBackupPath(root, id)
-	exists, err := fs.RegularFileExists(root, control(root, "groups", reviewControlGroup, "runs", id, "run.json"))
-	if err != nil {
-		return false, err
-	}
-	if kind != fs.KindFile {
-		// Such an entry is never removed, so its run is gone only when the run
-		// directory is: a run directory that lost its run.json may still be
-		// restored, and keeping the run keeps everything it reads.
-		notFile := reviewError(backup + ": not a regular file")
-		if exists {
-			return false, notFile
-		}
-		present, err := fs.DirectoryExists(root, control(root, "groups", reviewControlGroup, "runs", id))
-		if err != nil {
-			return false, errors.Join(notFile, err)
-		}
-		return !present, notFile
-	}
-	if exists {
-		data, ok, err := readReceiptFile(root, backup)
-		if err != nil || !ok {
-			// A backup that is gone already needs nothing more.
-			return false, err
-		}
-		if _, present, err := readReceiptFile(root, compactionReceiptPath(root, id)); err != nil {
-			return false, err
-		} else if !present {
-			if err = fs.WriteTextAtomic(root, compactionReceiptPath(root, id), string(data), false); err != nil {
-				return false, err
-			}
-		}
-	}
-	_, err = fs.RemoveRegularFileIfExists(root, backup)
-	return !exists, err
+	return settleCompactionBackupWithKernel(root, id, kind)
 }
 
 // RequireNoPendingOperations fails with board.transaction_pending while an
@@ -612,7 +594,7 @@ func planPrune(root string, report *PruneReport, keep map[string]bool) (*prunePl
 	}
 	for _, name := range dirNames(root, control(root, "groups"), warn) {
 		// Reserved control groups share the task-group spelling.
-		if !residualPruneGroupEligible(name) {
+		if !residualPruneGroupEligible(name) || !archivePruneGroupAllowed(name, true) {
 			continue
 		}
 		var v struct {
@@ -624,7 +606,8 @@ func planPrune(root string, report *PruneReport, keep map[string]bool) (*prunePl
 			}
 			continue
 		}
-		if workflow.CompletionAllows(completionevidence.CheckpointEligible{Owners: allSettled(slices.Collect(maps.Keys(v.Members))), Members: settledGroups[name]}) {
+		eligible := workflow.CompletionAllows(completionevidence.CheckpointEligible{Owners: allSettled(slices.Collect(maps.Keys(v.Members))), Members: settledGroups[name]})
+		if archivePruneGroupAllowed(name, eligible) {
 			plan.groups[name] = true
 		}
 	}

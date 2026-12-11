@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/compactionguards"
 )
 
 // compactedNames are the per-file originals compaction removes from
@@ -106,22 +107,43 @@ func readCompactionReceipt(root, runID string) (r compactionReceipt, exists bool
 	if !ValidReviewID(runID) {
 		return r, false, reviewError("run_id")
 	}
-	data, ok, err := readReceiptFile(root, compactionReceiptPath(root, runID))
-	if err == nil && !ok {
+	primaryData, primaryExists, primaryErr := readReceiptFile(root, compactionReceiptPath(root, runID))
+	var data []byte
+	if primaryErr != nil || primaryExists {
+		dec := compactionReadFallbackDecision(primaryErr != nil, primaryExists, false)
+		switch dec.Fallback {
+		case compactionguards.FallbackActionErrorNoFallback:
+			return r, false, primaryErr
+		case compactionguards.FallbackActionUsePrimary:
+			data = primaryData
+		default:
+			return r, false, primaryErr
+		}
+	} else {
 		// An archive cleanup that removed the receipt and stopped before it
 		// deleted the run leaves the copy it wrote first.
-		data, ok, err = readReceiptFile(root, compactionBackupPath(root, runID))
-	}
-	if err != nil || !ok {
-		return r, false, err
-	}
-	if json.Unmarshal(data, &r) != nil || r.Schema != 1 || r.RunID != runID || !slices.IsSorted(r.TaskIDs) || len(r.TaskIDs) == 0 {
-		return r, true, invalidCompactionReceipt(runID)
-	}
-	for _, f := range r.Files {
-		if !validCompactedFile(f) {
-			return r, true, invalidCompactionReceipt(runID)
+		backupData, backupExists, backupErr := readReceiptFile(root, compactionBackupPath(root, runID))
+		if backupErr != nil {
+			return r, false, backupErr
 		}
+		dec := compactionReadFallbackDecision(false, false, backupExists)
+		if !compactionguards.UsedBackup(dec, compactionGuardsParams) {
+			return r, false, nil
+		}
+		data = backupData
+	}
+	unmarshalOk := json.Unmarshal(data, &r) == nil
+	filesValid := unmarshalOk
+	if filesValid {
+		for _, f := range r.Files {
+			if !validCompactedFile(f) {
+				filesValid = false
+				break
+			}
+		}
+	}
+	if !compactionValidateReceipt(unmarshalOk && r.Schema == 1, r.RunID == runID, slices.IsSorted(r.TaskIDs) && len(r.TaskIDs) > 0, true, filesValid) {
+		return r, true, invalidCompactionReceipt(runID)
 	}
 	return r, true, nil
 }
@@ -136,7 +158,7 @@ func runCompaction(root, runID string, taskIDs []string) (compactionReceipt, boo
 	}
 	ids := slices.Clone(taskIDs)
 	slices.Sort(ids)
-	if !slices.Equal(ids, r.TaskIDs) {
+	if !compactionValidateReceipt(r.Schema == 1, r.RunID == runID, slices.IsSorted(r.TaskIDs) && len(r.TaskIDs) > 0, slices.Equal(ids, r.TaskIDs), true) {
 		return r, true, invalidCompactionReceipt(runID)
 	}
 	return r, true, nil
