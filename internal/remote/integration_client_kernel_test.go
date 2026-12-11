@@ -443,11 +443,11 @@ func TestIntegrationGuardsLazyShortCircuiting(t *testing.T) {
 		sess := &Session{}
 		req := &api.IntegrationRequest{ExpectedTarget: "t1", Commit: "c1"}
 		carried := &api.IntegrationRequest{ExecutionID: "old", ExpectedTarget: "t2", Commit: "c1", ViaCommit: "m1"}
-		adopted, err := sess.adoptAutoMerge(t.Context(), t.TempDir(), nil, nil, carried, req, "c1")
+		adopted, err := sess.adoptAutoMerge(t.Context(), t.TempDir(), nil, carried, req, "c1")
 		if err != nil || adopted {
 			t.Fatalf("target mismatch must short-circuit without calling git: adopted=%v err=%v", adopted, err)
 		}
-		adopted, err = sess.adoptAutoMerge(t.Context(), t.TempDir(), nil, nil, nil, req, "c1")
+		adopted, err = sess.adoptAutoMerge(t.Context(), t.TempDir(), nil, nil, req, "c1")
 		if err != nil || adopted {
 			t.Fatalf("nil carried must short-circuit without calling git: adopted=%v err=%v", adopted, err)
 		}
@@ -488,6 +488,22 @@ func TestIntegrationGuardsLazyShortCircuiting(t *testing.T) {
 		runTestGit(t, dir, "remote", "add", "origin", bare)
 		runTestGit(t, dir, "push", "-q", "origin", "refs/heads/v2:refs/heads/v2")
 
+		// Wrap git to count ls-remote target-observation Git calls directly (AC 8).
+		realGit, err := exec.LookPath("git")
+		if err != nil {
+			t.Fatal(err)
+		}
+		spyBin := t.TempDir()
+		lsRemoteLog := filepath.Join(t.TempDir(), "ls-remote.log")
+		spyGit := filepath.Join(spyBin, "git")
+		spyScript := "#!/bin/sh\ncase \"$*\" in *\"ls-remote\"*) echo \"$*\" >> \"$KANDER_TEST_LSREMOTE_LOG\";; esac\nexec \"$KANDER_TEST_REAL_GIT\" \"$@\"\n"
+		if err := os.WriteFile(spyGit, []byte(spyScript), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("KANDER_TEST_REAL_GIT", realGit)
+		t.Setenv("KANDER_TEST_LSREMOTE_LOG", lsRemoteLog)
+		t.Setenv("PATH", spyBin+string(os.PathListSeparator)+origPath)
+
 		obsCalls := 0
 		fakeProj := &countingObservationProject{
 			onObs: func() (api.IntegrationObservation, error) {
@@ -522,14 +538,23 @@ func TestIntegrationGuardsLazyShortCircuiting(t *testing.T) {
 			Actions: map[string]*integrationActionCall{},
 		}
 		state.Attempts = []*integrationAttempt{attempt}
-		_, err := sess.integrationActionCall(t.Context(), dir, nil, state, &integrationClientTracker{}, attempt, "confirm", client.Claim{})
+		_, err = sess.integrationActionCall(t.Context(), dir, nil, state, &integrationClientTracker{}, attempt, "confirm", client.Claim{})
 		if err == nil || !strings.Contains(err.Error(), "unresolved") {
 			t.Fatalf("confirm without containment must fail with recovery_required: %v", err)
 		}
-		// Only the initial observation before the confirm loop may run; the inner
-		// re-observation RPC must be skipped when !contains.
+		// Only the initial observation (1 RPC + 1 ls-remote) before the confirm loop
+		// may run; both the inner re-observation RPC and inner ls-remote Git call
+		// must be skipped when !contains.
 		if obsCalls != 1 {
 			t.Fatalf("expected exactly 1 IntegrationObservation call (lazy short-circuit), got %d", obsCalls)
+		}
+		rawLS, err := os.ReadFile(lsRemoteLog)
+		if err != nil {
+			t.Fatalf("read ls-remote log: %v", err)
+		}
+		lsCalls := len(strings.Split(strings.TrimSpace(string(rawLS)), "\n"))
+		if lsCalls != 1 {
+			t.Fatalf("expected exactly 1 git ls-remote call (lazy short-circuit), got %d: %q", lsCalls, string(rawLS))
 		}
 		foundShortCircuit := false
 		for _, ev := range guardEvents {

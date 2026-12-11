@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/probe"
 	"github.com/dualface/kander/v2/internal/statemachine/integrationclientguards"
 )
@@ -52,9 +54,9 @@ func gitStatus(ctx context.Context, dir string, args ...string) (probe.Result, e
 // merge is built from objects only: it never touches the work tree, the index,
 // HEAD or a local branch. A conflict, a Git older than 2.38 and a missing Git
 // identity refuse the integration before the service is asked for anything.
-func (s *Session) autoMerge(ctx context.Context, dir string, journal *ActionJournal, state *integrationOperation, options IntegrationOptions, request *api.IntegrationRequest, source string, carried *api.IntegrationRequest) (bool, error) {
+func (s *Session) autoMerge(ctx context.Context, dir string, journal *ActionJournal, options IntegrationOptions, request *api.IntegrationRequest, source string, carried *api.IntegrationRequest) (bool, error) {
 	target := request.ExpectedTarget
-	if adopted, err := s.adoptAutoMerge(ctx, dir, journal, state, carried, request, source); adopted || err != nil {
+	if adopted, err := s.adoptAutoMerge(ctx, dir, journal, carried, request, source); adopted || err != nil {
 		return adopted, err
 	}
 	if err := s.gitIdentity(ctx, dir); err != nil {
@@ -76,19 +78,100 @@ func (s *Session) autoMerge(ctx context.Context, dir string, journal *ActionJour
 	if !api.CommitSHA(commit) {
 		return false, integrationFailure("remote.git_unverified")
 	}
-	return false, s.recordAutoMerge(ctx, dir, journal, state, request, commit, source)
+	return false, s.recordAutoMerge(ctx, dir, journal, request, commit, source)
 }
 
-// recordAutoMerge records pending ref ownership in the local operation journal
-// BEFORE pinning the merge under the private ref of this attempt, so a hard
-// kill before state.Attempts is persisted leaves an owned ref that restart
-// cleans up deterministically.
-func (s *Session) recordAutoMerge(ctx context.Context, dir string, journal *ActionJournal, state *integrationOperation, request *api.IntegrationRequest, commit, source string) error {
-	if journal != nil && state != nil && !slices.Contains(state.PendingAutoMerges, request.ExecutionID) {
-		state.PendingAutoMerges = append(state.PendingAutoMerges, request.ExecutionID)
-		if err := storeIntegrationOperation(journal, state); err != nil {
-			return err
-		}
+// pendingAutoMergesPath returns the per-operation sidecar ownership file
+// stored under the exclusive ActionJournal lock outside the Schema 1 operation
+// journal JSON. Its non-.json suffix keeps it invisible to launch-action scans
+// and preserved if an older binary rewrites the Schema 1 journal.
+func pendingAutoMergesPath(journal *ActionJournal) string {
+	if journal == nil || journal.Path == "" {
+		return ""
+	}
+	return journal.Path + ".pending-auto-merges"
+}
+
+func (s *Session) readPendingAutoMerges(journal *ActionJournal) ([]string, error) {
+	path := pendingAutoMergesPath(journal)
+	if s == nil || s.Home == "" || path == "" {
+		return nil, nil
+	}
+	data, found, err := fs.ReadRegularFileIfExists(s.Home, path)
+	if err != nil || !found || len(strings.TrimSpace(string(data))) == 0 {
+		return nil, err
+	}
+	var ids []string
+	if err := json.Unmarshal(data, &ids); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+func (s *Session) writePendingAutoMerges(journal *ActionJournal, ids []string) error {
+	path := pendingAutoMergesPath(journal)
+	if s == nil || s.Home == "" || path == "" {
+		return nil
+	}
+	if len(ids) == 0 {
+		_, err := fs.RemoveRegularFileIfExists(s.Home, path)
+		return err
+	}
+	data, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	if err := fs.WriteTextAtomicPrivate(s.Home, path, string(data), true); err != nil {
+		return err
+	}
+	return syncActionFile(s.Home, path)
+}
+
+func (s *Session) registerPendingAutoMerge(journal *ActionJournal, executionID string) error {
+	if executionID == "" || pendingAutoMergesPath(journal) == "" {
+		return nil
+	}
+	ids, err := s.readPendingAutoMerges(journal)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(ids, executionID) {
+		return nil
+	}
+	return s.writePendingAutoMerges(journal, append(ids, executionID))
+}
+
+func (s *Session) unregisterPendingAutoMerge(journal *ActionJournal, executionID string) error {
+	if executionID == "" || pendingAutoMergesPath(journal) == "" {
+		return nil
+	}
+	ids, err := s.readPendingAutoMerges(journal)
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	next := slices.DeleteFunc(ids, func(id string) bool { return id == executionID })
+	return s.writePendingAutoMerges(journal, next)
+}
+
+func (s *Session) hasPendingAutoMerge(journal *ActionJournal, executionID string) (bool, error) {
+	if executionID == "" || pendingAutoMergesPath(journal) == "" {
+		return false, nil
+	}
+	ids, err := s.readPendingAutoMerges(journal)
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(ids, executionID), nil
+}
+
+// recordAutoMerge durably records pending ref ownership in the per-operation
+// sidecar BEFORE pinning the merge under the private ref of this attempt, so a
+// hard kill or mid-call cancellation before state.Attempts is persisted leaves
+// an owned ref that defer cleanup or restart removes deterministically without
+// altering the Schema 1 operation journal.
+func (s *Session) recordAutoMerge(ctx context.Context, dir string, journal *ActionJournal, request *api.IntegrationRequest, commit, source string) error {
+	if err := s.registerPendingAutoMerge(journal, request.ExecutionID); err != nil {
+		return err
 	}
 	if _, err := gitCommand(ctx, dir, "update-ref", autoMergeRef(request.ExecutionID), commit); err != nil {
 		return err
@@ -103,17 +186,6 @@ func (s *Session) recordAutoMerge(ctx context.Context, dir string, journal *Acti
 		}
 	}
 	return nil
-}
-
-func removePendingAutoMerge(state *integrationOperation, executionID string) bool {
-	if state == nil || len(state.PendingAutoMerges) == 0 {
-		return false
-	}
-	before := len(state.PendingAutoMerges)
-	state.PendingAutoMerges = slices.DeleteFunc(state.PendingAutoMerges, func(id string) bool {
-		return id == executionID
-	})
-	return len(state.PendingAutoMerges) != before
 }
 
 // carriedAutoMerge is the request of the last attempt of the operation when
@@ -134,7 +206,7 @@ func carriedAutoMerge(state *integrationOperation) *api.IntegrationRequest {
 // adoptAutoMerge reuses the merge of a retired attempt when the new attempt
 // observes the same target and merges the same commit, so a command that was
 // restarted after an interruption pushes the commit it first made.
-func (s *Session) adoptAutoMerge(ctx context.Context, dir string, journal *ActionJournal, state *integrationOperation, carried *api.IntegrationRequest, request *api.IntegrationRequest, source string) (bool, error) {
+func (s *Session) adoptAutoMerge(ctx context.Context, dir string, journal *ActionJournal, carried *api.IntegrationRequest, request *api.IntegrationRequest, source string) (bool, error) {
 	viaSource := ""
 	if source != request.Commit {
 		viaSource = source
@@ -160,7 +232,7 @@ func (s *Session) adoptAutoMerge(ctx context.Context, dir string, journal *Actio
 	}); !ok {
 		return false, nil
 	}
-	return true, s.recordAutoMerge(ctx, dir, journal, state, request, carried.ViaCommit, source)
+	return true, s.recordAutoMerge(ctx, dir, journal, request, carried.ViaCommit, source)
 }
 
 // autoMergeMessage is a fixed English commit message that names the target
@@ -290,54 +362,43 @@ func dropAutoMerge(ctx context.Context, dir string, request api.IntegrationReque
 	return dropAutoMergeRef(ctx, dir, request.ExecutionID)
 }
 
-// cleanupPendingAutoMerges deletes any pre-journal auto-merge refs left behind
-// by a process crash between git update-ref and state.Attempts persistence.
-func cleanupPendingAutoMerges(ctx context.Context, dir string, journal *ActionJournal, state *integrationOperation) error {
-	if state == nil || len(state.PendingAutoMerges) == 0 {
-		return nil
+// cleanupPendingAutoMerges deletes any pre-journal auto-merge refs recorded in
+// the per-operation sidecar (left behind by a process crash or cancelled update
+// between git update-ref and state.Attempts persistence). Ownership of an ID is
+// removed from the sidecar only after its ref deletion succeeds.
+func (s *Session) cleanupPendingAutoMerges(ctx context.Context, dir string, journal *ActionJournal, state *integrationOperation) error {
+	ids, err := s.readPendingAutoMerges(journal)
+	if err != nil || len(ids) == 0 {
+		return err
 	}
-	owned := make(map[string]struct{}, len(state.Attempts))
-	for _, attempt := range state.Attempts {
-		owned[attempt.Request.ExecutionID] = struct{}{}
+	owned := map[string]struct{}{}
+	if state != nil {
+		for _, attempt := range state.Attempts {
+			owned[attempt.Request.ExecutionID] = struct{}{}
+		}
 	}
-	for _, execID := range state.PendingAutoMerges {
+	for i, execID := range ids {
 		if _, ok := owned[execID]; ok {
 			continue
 		}
 		if err := dropAutoMergeRef(ctx, dir, execID); err != nil {
+			// Retain this ID and every subsequent uncleaned ID in the sidecar.
+			_ = s.writePendingAutoMerges(journal, ids[i:])
 			return err
 		}
 	}
-	state.PendingAutoMerges = nil
-	if journal != nil {
-		return storeIntegrationOperation(journal, state)
-	}
-	return nil
+	return s.writePendingAutoMerges(journal, nil)
 }
 
 // dropAutoMerges deletes the private refs of every attempt and any pending
-// pre-journal auto-merge ref of an operation.
-func dropAutoMerges(ctx context.Context, dir string, journal *ActionJournal, state *integrationOperation) error {
-	if state == nil {
-		return nil
-	}
-	for _, attempt := range state.Attempts {
-		if err := dropAutoMerge(ctx, dir, attempt.Request); err != nil {
-			return err
-		}
-	}
-	if len(state.PendingAutoMerges) > 0 {
-		for _, execID := range state.PendingAutoMerges {
-			if err := dropAutoMergeRef(ctx, dir, execID); err != nil {
-				return err
-			}
-		}
-		state.PendingAutoMerges = nil
-		if journal != nil {
-			if err := storeIntegrationOperation(journal, state); err != nil {
+// pre-journal auto-merge ref recorded in the per-operation sidecar.
+func (s *Session) dropAutoMerges(ctx context.Context, dir string, journal *ActionJournal, state *integrationOperation) error {
+	if state != nil {
+		for _, attempt := range state.Attempts {
+			if err := dropAutoMerge(ctx, dir, attempt.Request); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	return s.cleanupPendingAutoMerges(ctx, dir, journal, nil)
 }

@@ -27,23 +27,32 @@ const (
 )
 
 // prepareIntegration observes the target and decides how the reviewed commit
-// reaches it. A generated merge records pending ownership in the operation
-// journal before pinning its private ref; a normal failure of the preparation
-// deletes its private ref and clears pending ownership again, while a hard
-// process kill leaves an owned pending ref that restart cleans up.
-func (s *Session) prepareIntegration(ctx context.Context, dir string, journal *ActionJournal, state *integrationOperation, options IntegrationOptions, actor Credential, carried *api.IntegrationRequest) (request api.IntegrationRequest, adopted bool, err error) {
+// reaches it. A generated merge records pending ownership in the per-operation
+// sidecar before pinning its private ref; a failure (including cancellation
+// after git wrote the ref and before ViaAutoMerge is set) deletes the ref by
+// registered execution ID and removes sidecar ownership only once deletion is
+// confirmed. A hard kill leaves an owned sidecar entry that restart cleans up.
+func (s *Session) prepareIntegration(ctx context.Context, dir string, journal *ActionJournal, options IntegrationOptions, actor Credential, carried *api.IntegrationRequest) (request api.IntegrationRequest, adopted bool, err error) {
 	request = api.IntegrationRequest{Purpose: options.Purpose, TargetRef: options.TargetRef, Commit: options.Commit, GroupID: options.GroupID, ExecutionID: NewExecutionID(), ActorExecutionID: actor.ExecutionID, Decision: options.Decision}
 	defer func() {
 		if err == nil || errors.Is(err, errSimulatedAutoMergeRefCrash) {
 			return
 		}
-		if dropped := dropAutoMerge(ctx, dir, request); dropped != nil {
+		registered, checkErr := s.hasPendingAutoMerge(journal, request.ExecutionID)
+		if checkErr != nil {
+			err = errors.Join(err, checkErr)
+			return
+		}
+		if !registered && !request.ViaAutoMerge {
+			return
+		}
+		if dropped := dropAutoMergeRef(ctx, dir, request.ExecutionID); dropped != nil {
 			err = errors.Join(err, dropped)
 			return
 		}
-		if removePendingAutoMerge(state, request.ExecutionID) && journal != nil {
-			if saved := storeIntegrationOperation(journal, state); saved != nil {
-				err = errors.Join(err, saved)
+		if registered {
+			if cleared := s.unregisterPendingAutoMerge(journal, request.ExecutionID); cleared != nil {
+				err = errors.Join(err, cleared)
 			}
 		}
 	}()
@@ -78,7 +87,7 @@ func (s *Session) prepareIntegration(ctx context.Context, dir string, journal *A
 	if request.BaseCommit == "" {
 		return request, false, integrationFailure("remote.integration_input_required")
 	}
-	adopted, err = s.integrationContainment(ctx, dir, journal, state, options, &request, carried)
+	adopted, err = s.integrationContainment(ctx, dir, journal, options, &request, carried)
 	if err != nil {
 		return request, false, err
 	}
@@ -166,7 +175,7 @@ func (s *Session) Integrate(ctx context.Context, dir string, options Integration
 	case integrationclientguards.JournalRouteReturnResult:
 		// A completion whose cleanup failed is finished again by the next call.
 		_, _ = s.stepIntegrationClient(&state, &tracker, integrationclient.NewInvocation{}, nil)
-		err := dropAutoMerges(ctx, dir, journal, &state)
+		err := s.dropAutoMerges(ctx, dir, journal, &state)
 		if err == nil {
 			_, _ = s.stepIntegrationClient(&state, &tracker, integrationclient.CleanupDone{}, func() {
 				tracker.cleaned = true
@@ -175,7 +184,7 @@ func (s *Session) Integrate(ctx context.Context, dir string, options Integration
 		return *state.Result, err
 	case integrationclientguards.JournalRouteResumePending:
 		_, _ = s.stepIntegrationClient(&state, &tracker, integrationclient.NewInvocation{}, nil)
-		if err := cleanupPendingAutoMerges(ctx, dir, journal, &state); err != nil {
+		if err := s.cleanupPendingAutoMerges(ctx, dir, journal, &state); err != nil {
 			return api.Integration{}, err
 		}
 	}
@@ -221,7 +230,7 @@ func (s *Session) Integrate(ctx context.Context, dir string, options Integration
 			if integrationclient.HasCarriedMerge(curClient, integrationClientParams) {
 				carried = carriedAutoMerge(&state)
 			}
-			request, adopted, err := s.prepareIntegration(ctx, dir, journal, &state, options, actor, carried)
+			request, adopted, err := s.prepareIntegration(ctx, dir, journal, options, actor, carried)
 			if errors.Is(err, errTargetMoved) {
 				if carried != nil {
 					if err := dropAutoMerge(ctx, dir, *carried); err != nil {
@@ -247,17 +256,20 @@ func (s *Session) Integrate(ctx context.Context, dir string, options Integration
 				AdoptCarried: adopted,
 			}, func() {
 				state.Attempts = append(state.Attempts, attempt)
-				removePendingAutoMerge(&state, request.ExecutionID)
 				tracker.carriedCleared = false
 				tracker.lastMoved = false
 				tracker.serverPushing = false
 			}); !ok {
-				if dropAutoMerge(ctx, dir, request) == nil && removePendingAutoMerge(&state, request.ExecutionID) {
-					_ = storeIntegrationOperation(journal, &state)
+				if dropAutoMergeRef(ctx, dir, request.ExecutionID) == nil {
+					_ = s.unregisterPendingAutoMerge(journal, request.ExecutionID)
 				}
 				return api.Integration{}, s.transportFailure("integration_recovery_required")
 			}
 			if err := storeIntegrationOperation(journal, &state); err != nil {
+				return api.Integration{}, err
+			}
+			// Ownership is now durably in state.Attempts; clear the pre-journal sidecar entry.
+			if err := s.unregisterPendingAutoMerge(journal, request.ExecutionID); err != nil {
 				return api.Integration{}, err
 			}
 			// The carried merge is adopted or stale by now. The new attempt is in the

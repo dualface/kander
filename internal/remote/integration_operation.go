@@ -38,12 +38,11 @@ type integrationAttempt struct {
 	Actions        map[string]*integrationActionCall `json:"actions"`
 }
 type integrationOperation struct {
-	Schema            int                   `json:"schema"`
-	Options           IntegrationOptions    `json:"options"`
-	Actor             string                `json:"actor,omitempty"`
-	PendingAutoMerges []string              `json:"pending_auto_merges,omitempty"`
-	Attempts          []*integrationAttempt `json:"attempts"`
-	Result            *api.Integration      `json:"result,omitempty"`
+	Schema   int                   `json:"schema"`
+	Options  IntegrationOptions    `json:"options"`
+	Actor    string                `json:"actor,omitempty"`
+	Attempts []*integrationAttempt `json:"attempts"`
+	Result   *api.Integration      `json:"result,omitempty"`
 }
 
 func storeIntegrationOperation(journal *ActionJournal, value *integrationOperation) error {
@@ -234,7 +233,7 @@ func (s *Session) finishIntegration(ctx context.Context, dir string, journal *Ac
 	if err := storeIntegrationOperation(journal, state); err != nil {
 		return value, err
 	}
-	if err := dropAutoMerges(ctx, dir, journal, state); err != nil {
+	if err := s.dropAutoMerges(ctx, dir, journal, state); err != nil {
 		return value, err
 	}
 	credential := Credential{ResourceKind: "integration", ServerURL: s.ServerURL, ClientID: s.Client.ClientID(), ProjectID: s.Info.ID, TaskID: value.ID, ExecutionID: value.Request.ExecutionID, Generation: value.Generation}

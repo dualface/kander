@@ -71,7 +71,8 @@ theorem witness_multi_rewrite_automerge_confirm_reobserve :
   let w4 : World Nat := { w3s with
     client := c4, attemptMode := some (.autoMerge 3 11), attemptKey := 1,
     pushingSlot := ⟨0, 0, 0, 0⟩, confirmSlot := ⟨0, 0, 0, 0⟩, releaseSlot := ⟨0, 0, 0, 0⟩,
-    stagedPrepRef := none, pinnedRef := some (3, 11), carriedRef := none }
+    stagedPrepRef := none, pinnedRef := some (3, 11), carriedRef := none,
+    attemptTrace := initAttemptTrace (.autoMerge 3 11) }
   have s4 : JointStep natTCB witnessBounds true w3s w4 :=
     @JointStep.commitPreparedAttempt _ natTCB witnessBounds w3s c4 (.autoMerge 3 11) false rfl
       ⟨show 3 ≤ 11 by decide, show 10 ≤ 11 by decide⟩
@@ -99,7 +100,7 @@ theorem witness_multi_rewrite_automerge_confirm_reobserve :
       (by rw [ServerIntegration.step_pushing]; simp [w6, w5, w5a, srv5, srv7, witnessBounds, ServerIntegration.Owner, ServerIntegration.Actor])
       (by rw [step_sendSucceeded]; simp [w6])
       (by rw [step_enterPushing]; simp [w6, w5, c5, c4, c7, c2, w3, w2, w1, w0, initialWorld])
-  let w8 : World Nat := { w7 with targetHead := 11 }
+  let w8 : World Nat := { w7 with targetHead := 11, attemptTrace := [.observe, .applyNew] }
   have s8 : JointStep natTCB witnessBounds true w7 w8 :=
     JointStep.casPushSuccess (.autoMerge 3 11) ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl rfl
       (prePushCheck_spec igP emptyIg false true)
@@ -122,7 +123,8 @@ theorem witness_multi_rewrite_automerge_confirm_reobserve :
   let c12 : Ic := { c7 with op := 1 }
   let w12 : World Nat := { w11 with
     client := c12, confirmSlot := ⟨2, 1, 0, 1⟩, srv := srv12, attemptRev := 3,
-    confirmedTarget := some 12, confirmedMode := some (.autoMerge 3 11) }
+    confirmedTarget := some 12, confirmedMode := some (.autoMerge 3 11),
+    attemptTrace := confirmAttemptTrace (.autoMerge 3 11) w11.attemptTrace }
   have s12 : JointStep natTCB witnessBounds true w11 w12 :=
     JointStep.sendConfirmOk (.autoMerge 3 11) rfl
       ⟨show 3 ≤ 11 by decide, show 10 ≤ 11 by decide, show 11 ≤ 12 by decide⟩
@@ -163,7 +165,8 @@ theorem witness_crash_restart_adopt_automerge :
   let w1 : World Nat := { w0s with
     client := c1, attemptMode := some (.autoMerge 1 11), attemptKey := 1,
     pushingSlot := ⟨0, 0, 0, 0⟩, confirmSlot := ⟨0, 0, 0, 0⟩, releaseSlot := ⟨0, 0, 0, 0⟩,
-    stagedPrepRef := none, pinnedRef := some (1, 11), carriedRef := none }
+    stagedPrepRef := none, pinnedRef := some (1, 11), carriedRef := none,
+    attemptTrace := initAttemptTrace (.autoMerge 1 11) }
   have s1 : JointStep natTCB witnessBounds true w0s w1 :=
     @JointStep.commitPreparedAttempt _ natTCB witnessBounds w0s c1 (.autoMerge 1 11) false rfl
       ⟨show 1 ≤ 11 by decide, show 10 ≤ 11 by decide⟩
@@ -172,7 +175,8 @@ theorem witness_crash_restart_adopt_automerge :
   let c2 : Ic := { c1 with att := 5, rel := false, mergeRef := 2 }
   let w2 : World Nat := { w1 with
     client := c2, carriedRef := some (1, 11), pinnedRef := none,
-    pushingSlot := ⟨0, 0, 0, 0⟩, confirmSlot := ⟨0, 0, 0, 0⟩, releaseSlot := ⟨0, 0, 0, 0⟩ }
+    pushingSlot := ⟨0, 0, 0, 0⟩, confirmSlot := ⟨0, 0, 0, 0⟩, releaseSlot := ⟨0, 0, 0, 0⟩,
+    attemptTrace := [] }
   have s2 : JointStep natTCB witnessBounds false w1 w2 :=
     JointStep.claimFail
       ⟨by simp [w1, w0s, w0, initialWorld, ServerIntegration.Valid], by simp [w1, w0s, w0, initialWorld]⟩
@@ -195,7 +199,8 @@ theorem witness_crash_restart_adopt_automerge :
   let wMid : World Nat := { w3s with
     client := c4, attemptMode := some (.autoMerge 1 11), attemptKey := 2,
     pushingSlot := ⟨0, 0, 0, 0⟩, confirmSlot := ⟨0, 0, 0, 0⟩, releaseSlot := ⟨0, 0, 0, 0⟩,
-    stagedPrepRef := none, pinnedRef := some (1, 11), carriedRef := none }
+    stagedPrepRef := none, pinnedRef := some (1, 11), carriedRef := none,
+    attemptTrace := initAttemptTrace (.autoMerge 1 11) }
   have s4 : JointStep natTCB witnessBounds true w3s wMid :=
     @JointStep.commitPreparedAttempt _ natTCB witnessBounds w3s c4 (.autoMerge 1 11) true rfl
       ⟨show 1 ≤ 11 by decide, show 10 ≤ 11 by decide⟩
@@ -206,7 +211,7 @@ theorem witness_crash_restart_adopt_automerge :
   obtain ⟨wEnd, hFromMid, hPh3, hOp2, hStg, hPin, hCar, _, _, _, _⟩ :=
     target_rewrite_progress_from_any_cut natTCB witnessBounds 10 1 0 hToMid
       (fun t => ⟨max t 10 + 1, rfl⟩) trivial trivial trivial
-      (fun _ => by decide) (fun _ => by decide) (fun _ => by decide) (fun _ => by decide)
+      (fun _ => by decide) (fun _ => by decide) (fun _ => by decide) (fun _ => ⟨by decide, by decide, by decide⟩)
   exact ⟨wMid, wEnd, hToMid, rfl, rfl, rfl, hFromMid, hPh3, hOp2, hStg, hPin, hCar⟩
 
 /-! ## Witness 3 (`PMQA-001`): Server Claim Committed Before Local `Claimed` Persisted -/
@@ -238,7 +243,8 @@ theorem witness_server_claim_committed_before_client_persist :
   let w1 : World Nat := { w0s with
     client := c1, attemptMode := some (.autoMerge 1 11), attemptKey := 1,
     pushingSlot := ⟨0, 0, 0, 0⟩, confirmSlot := ⟨0, 0, 0, 0⟩, releaseSlot := ⟨0, 0, 0, 0⟩,
-    stagedPrepRef := none, pinnedRef := some (1, 11), carriedRef := none }
+    stagedPrepRef := none, pinnedRef := some (1, 11), carriedRef := none,
+    attemptTrace := initAttemptTrace (.autoMerge 1 11) }
   have s1 : JointStep natTCB witnessBounds true w0s w1 :=
     @JointStep.commitPreparedAttempt _ natTCB witnessBounds w0s c1 (.autoMerge 1 11) false rfl
       ⟨show 1 ≤ 11 by decide, show 10 ≤ 11 by decide⟩
@@ -250,63 +256,18 @@ theorem witness_server_claim_committed_before_client_persist :
   have s2a : JointStep natTCB witnessBounds true w1 wCut :=
     JointStep.serverCommitClaim ⟨rfl, rfl⟩ (by intro k g r h; simp [w1, w0s, w0, initialWorld] at h)
       (by rw [ServerIntegration.step_claim]; simp [w1, w0s, w0, initialWorld, witnessBounds, ServerIntegration.Valid, srvC, c1])
-  -- Crash & restart at wCut: client.att = 1, srv.st = 1, srv.gen = 1, srvClaimReceipt = some (1, 1, 1)
-  let cR : Ic := { c1 with passes := 0, refreshed := false, lastMoved := false }
-  let wR : World Nat := { wCut with client := cR }
-  have sR : JointStep natTCB witnessBounds true wCut wR :=
-    JointStep.restartInvocation (by rw [step_newInvocation])
-  -- Replay exact attemptKey = 1 -> recover gen 1 without any second server claim
-  let c2 : Ic := { cR with att := 2, rel := false, mergeRef := 1 }
-  let w2 : World Nat := { wR with client := c2, attemptGen := 1, attemptRev := 1 }
-  have s2b : JointStep natTCB witnessBounds true wR w2 :=
-    JointStep.clientPersistClaim 1 rfl
-      (by rw [step_claim (icParams witnessBounds) cR (by decide)]; simp [cR, c1, c2, w0, initialWorld])
-  let w3 : World Nat := { w2 with pushingSlot := ⟨1, 0, 0, 1⟩ }
-  have s3 : JointStep natTCB witnessBounds true w2 w3 :=
-    JointStep.stagePushing ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ (by rw [step_stageCall]; simp [w2, wR, wCut, w1, witnessBounds])
-  let srv4 : It := { srvC with ph := 2, rev := 2, ob := true }
-  let c4 : Ic := { c2 with att := 3 }
-  let w4 : World Nat := { w3 with client := c4, pushingSlot := ⟨2, 0, 0, 1⟩, srv := srv4, attemptRev := 2 }
-  have s4 : JointStep natTCB witnessBounds true w3 w4 :=
-    JointStep.sendPushingOk (.autoMerge 1 11) rfl rfl rfl
-      (by rw [ServerIntegration.step_pushing]; simp [w3, w2, wR, wCut, srvC, srv4, witnessBounds, ServerIntegration.Owner, ServerIntegration.Actor])
-      (by rw [step_sendSucceeded]; simp [w3])
-      (by rw [step_enterPushing]; simp [w3, w2, c2, cR, c1, c4, w0, initialWorld])
-  let w5 : World Nat := { w4 with targetHead := 11 }
-  have s5 : JointStep natTCB witnessBounds true w4 w5 :=
-    JointStep.casPushSuccess (.autoMerge 1 11) ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl rfl
-      (prePushCheck_spec igP emptyIg false true)
-  let w6 : World Nat := { w5 with confirmSlot := ⟨1, 1, 0, 1⟩ }
-  have s6 : JointStep natTCB witnessBounds true w5 w6 :=
-    JointStep.stageConfirm (.autoMerge 1 11) rfl ⟨rfl, rfl, .inr rfl, rfl, rfl⟩
-      ⟨show 1 ≤ 11 by decide, show 10 ≤ 11 by decide, show 11 ≤ 11 by decide⟩
-      (confirmObserve_spec igP emptyIg true true true false)
-      (by rw [step_stageCall]; simp [w5, w4, w3, w2, wR, wCut, w1, witnessBounds])
-  let srv7 : It := { srv4 with st := 3, ph := 3, live := false, rev := 3, ob := true }
-  let c7 : Ic := { c4 with op := 1 }
-  let w7 : World Nat := { w6 with
-    client := c7, confirmSlot := ⟨2, 1, 0, 1⟩, srv := srv7, attemptRev := 3,
-    confirmedTarget := some 11, confirmedMode := some (.autoMerge 1 11) }
-  have s7 : JointStep natTCB witnessBounds true w6 w7 :=
-    JointStep.sendConfirmOk (.autoMerge 1 11) rfl
-      ⟨show 1 ≤ 11 by decide, show 10 ≤ 11 by decide, show 11 ≤ 11 by decide⟩
-      (by rw [ServerIntegration.step_confirm]; simp [w6, w5, w4, w3, w2, srv4, srvC, srv7, witnessBounds, ServerIntegration.Owner, ServerIntegration.Actor])
-      (by rw [step_sendSucceeded]; simp [w6])
-      (by rw [step_confirmOk]; simp [w6, w5, w4, c4, c2, cR, c1, c7, w0, initialWorld])
-  let c8 : Ic := { c7 with op := 2, rel := false, mergeRef := 0 }
-  let w8 : World Nat := { w7 with client := c8, stagedPrepRef := none, pinnedRef := none, carriedRef := none }
-  have s8 : JointStep natTCB witnessBounds true w7 w8 :=
-    JointStep.cleanupDone (by rw [step_cleanupDone]; simp [w7, c7, c8])
-  exact ⟨wCut, w8, .cons s0 (.cons s1 (.single s2a)), rfl, rfl, rfl, rfl,
-    .cons sR
-      (.cons s2b
-        (.cons s3
-          (.cons s4
-            (.cons s5
-              (.cons s6
-                (.cons s7
-                  (.single s8))))))),
-    rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  -- Crash & restart at wCut: server_claim_cut_continues_same_generation proves direct gen-1 continuation!
+  have hToCut : JointPath natTCB witnessBounds w0 wCut := .cons s0 (.cons s1 (.single s2a))
+  have hNoRetCut : ¬ActiveNeedsRetire natTCB wCut (.autoMerge 1 11) := by
+    intro hRet
+    rcases hRet with ⟨_, hne⟩ | ⟨h2, _, _⟩ | ⟨_, hPin, _⟩
+    · exact hne rfl
+    · simp [wCut, srvC] at h2
+    · simp [wCut, w1] at hPin
+  obtain ⟨wEnd, hp, hPh3, hOp2, hGen1, hAtt1, hStg, hPin, hCar⟩ :=
+    server_claim_cut_continues_same_generation natTCB witnessBounds 10 1 0 hToCut
+      rfl rfl rfl rfl hNoRetCut (by decide)
+  exact ⟨wCut, wEnd, hToCut, rfl, rfl, rfl, rfl, hp, hPh3, hGen1, hOp2, hAtt1, hStg, hPin, hCar⟩
 
 /-! ## Witness 4 (`PMQA-002`): Orphan Staged Auto-Merge Ref Cleaned on Restart -/
 
@@ -332,8 +293,85 @@ theorem witness_orphan_staged_automerge_ref_cleaned_on_restart :
   obtain ⟨wEnd, hp, hPh3, hOp2, hStg, hPin, hCar, _, _, _, _⟩ :=
     target_rewrite_progress_from_any_cut natTCB witnessBounds 10 1 0 (.single s0)
       (fun t => ⟨max t 10 + 1, rfl⟩) trivial trivial trivial
-      (fun _ => by decide) (fun _ => by decide) (fun _ => by decide) (fun _ => by decide)
+      (fun _ => by decide) (fun _ => by decide) (fun _ => by decide) (fun _ => ⟨by decide, by decide, by decide⟩)
   exact ⟨wCut, wEnd, .single s0, rfl, rfl, hp, hPh3, hOp2, hStg, hPin, hCar⟩
+
+/-! ## Witness 5 (`PMQA-003`): Normalized Patch Replay Confirms with Zero Push -/
+
+private def replayNatTCB : ExternalTCB Nat where
+  Anc a b := a ≤ b
+  anc_refl _ := Nat.le_refl _
+  anc_trans h1 h2 := Nat.le_trans h1 h2
+  mergeCommit t r := some (max t r + 1)
+  merge_anc_target t r m h := by cases h; omega
+  merge_anc_source t r m h := by cases h; omega
+  replayVerified _ t := t = 2
+  gitIdentityAndVersion238 := True
+  serviceAndStorageAvailable := True
+  actorLeaseStanding := True
+
+/-- Concrete witness for normalized patch replay (`PMQA-003`): confirms directly
+from `reserved` (`srv.ct = true`) with ZERO Git push and `attemptTrace = []`
+(explicitly separated from `InFlightPush.Event.applyOld` / `.applyNew`). -/
+theorem witness_normalized_replay_no_push :
+    ∃ wEnd,
+      JointPath replayNatTCB witnessBounds (initialWorld 10 1 1) wEnd ∧
+      wEnd.srv.ph = 3 ∧ wEnd.srv.ct = true ∧ wEnd.client.op = 2 ∧
+      wEnd.confirmedMode = some (.replayed 2) ∧
+      wEnd.targetHead = 2 ∧
+      wEnd.attemptTrace = [] := by
+  let w0 := initialWorld 10 1 1
+  let w1 : World Nat := { w0 with targetHead := 2, foreignCommits := [2, 1], rewritesLeft := 0 }
+  have s1 : JointStep replayNatTCB witnessBounds false w0 w1 :=
+    JointStep.externalAdvance 2 (by decide) (show 1 ≤ 2 by decide)
+  let c2 : Ic := { w1.client with
+    att := 1, rel := false, attempts := 1, contained := true,
+    autoMerge := false, mergeRef := 0, lastMoved := false }
+  let w2 : World Nat := { w1 with
+    client := c2, attemptMode := some (.replayed 2), attemptKey := 1,
+    pushingSlot := ⟨0, 0, 0, 0⟩, confirmSlot := ⟨0, 0, 0, 0⟩, releaseSlot := ⟨0, 0, 0, 0⟩,
+    stagedPrepRef := none, pinnedRef := none, carriedRef := none,
+    attemptTrace := initAttemptTrace (.replayed 2) }
+  have s2 : JointStep replayNatTCB witnessBounds true w1 w2 :=
+    @JointStep.commitPreparedAttempt _ replayNatTCB witnessBounds w1 c2 (.replayed 2) false rfl rfl rfl
+      ⟨by decide, rfl,
+        (replayRangeOk_iff igP emptyIg true true true true).mpr ⟨rfl, rfl, rfl, rfl⟩,
+        (verifyReplayOk_iff igP emptyIg true true true true).mpr ⟨rfl, rfl, rfl, rfl⟩⟩
+      (by rw [step_prepare]; simp [ContainmentMode.isContained, ContainmentMode.isAutoMerge, w1, w0, initialWorld, witnessBounds, c2])
+  let srv3 : It := ⟨1, 1, 1, true, 1, 3, true, 1, false⟩
+  let w3a : World Nat := { w2 with
+    srv := srv3, srvMode := some (.replayed 2), srvClaimReceipt := some (1, 1, 1) }
+  have s3a : JointStep replayNatTCB witnessBounds true w2 w3a :=
+    JointStep.serverCommitClaim ⟨rfl, rfl⟩ (by intro k g r h; simp [w2, w1, w0, initialWorld] at h)
+      (by rw [ServerIntegration.step_claim]; simp [w2, w1, w0, initialWorld, witnessBounds, ServerIntegration.Valid, srv3, c2])
+  let c3 : Ic := { c2 with att := 2, rel := false, mergeRef := 0 }
+  let w3 : World Nat := { w3a with client := c3, attemptGen := 1, attemptRev := 1 }
+  have s3b : JointStep replayNatTCB witnessBounds true w3a w3 :=
+    JointStep.clientPersistClaim 1 rfl
+      (by rw [step_claim (icParams witnessBounds) c2 (by decide)]; simp [c2, c3, w1, w0, initialWorld])
+  let w4 : World Nat := { w3 with confirmSlot := ⟨1, 1, 0, 1⟩ }
+  have s4 : JointStep replayNatTCB witnessBounds true w3 w4 :=
+    JointStep.stageConfirm (.replayed 2) rfl ⟨rfl, rfl, .inl ⟨rfl, rfl⟩, rfl, rfl⟩
+      ⟨rfl, show 2 ≤ 2 by decide⟩
+      (confirmObserve_spec igP emptyIg true true true false)
+      (by rw [step_stageCall]; simp [w3, w3a, w2, witnessBounds])
+  let srv5 : It := { srv3 with st := 3, ph := 3, live := false, rev := 2, ob := true }
+  let c5 : Ic := { c3 with op := 1 }
+  let w5 : World Nat := { w4 with
+    client := c5, confirmSlot := ⟨2, 1, 0, 1⟩, srv := srv5, attemptRev := 2,
+    confirmedTarget := some 2, confirmedMode := some (.replayed 2),
+    attemptTrace := confirmAttemptTrace (.replayed 2) w4.attemptTrace }
+  have s5 : JointStep replayNatTCB witnessBounds true w4 w5 :=
+    JointStep.sendConfirmOk (.replayed 2) rfl ⟨rfl, show 2 ≤ 2 by decide⟩
+      (by rw [ServerIntegration.step_confirm]; simp [w4, w3, w3a, srv3, srv5, witnessBounds, ServerIntegration.Owner, ServerIntegration.Actor])
+      (by rw [step_sendSucceeded]; simp [w4])
+      (by rw [step_confirmOk]; simp [w4, w3, c3, c2, c5, w1, w0, initialWorld])
+  let c6 : Ic := { c5 with op := 2, rel := false, mergeRef := 0 }
+  let w6 : World Nat := { w5 with client := c6, stagedPrepRef := none, pinnedRef := none, carriedRef := none }
+  have s6 : JointStep replayNatTCB witnessBounds true w5 w6 :=
+    JointStep.cleanupDone (by rw [step_cleanupDone]; simp [w5, c5, c6])
+  exact ⟨w6, .cons s1 (.cons s2 (.cons s3a (.cons s3b (.cons s4 (.cons s5 (.single s6)))))),
+    rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ## Four Direct Negative Controls -/
 
@@ -380,12 +418,14 @@ def audited : List Lean.Name := [
   ``conflict_aborts_cleanly,
   ``auto_merge_ref_cleanup_and_adoption,
   ``target_rewrite_progress_from_any_cut,
+  ``server_claim_cut_continues_same_generation,
   ``confirmed_world_refines_group_push_recovery,
   ``confirmed_world_matches_inflight_push,
   ``witness_multi_rewrite_automerge_confirm_reobserve,
   ``witness_crash_restart_adopt_automerge,
   ``witness_server_claim_committed_before_client_persist,
   ``witness_orphan_staged_automerge_ref_cleaned_on_restart,
+  ``witness_normalized_replay_no_push,
   ``neg_control_prepare_contained_automerge_refused,
   ``neg_control_target_rollback_before_confirm_refused,
   ``neg_control_confirm_obs_budget_exhausted,

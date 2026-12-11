@@ -2,6 +2,7 @@ package remote_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -101,64 +103,190 @@ func TestIntegrationSplitClaimPersistenceReplay(t *testing.T) {
 	f.complete(result)
 }
 
-// TestIntegrationOrphanAutoMergeRefCrashCleanup reproduces the PMQA-002 split
-// persistence cut: a process creates refs/kander/auto-merge/<exec> during
-// prepareIntegration and is hard-killed (SIGKILL, skipping defer) BEFORE
-// state.Attempts is persisted. Because PendingAutoMerges is persisted to the
-// operation journal BEFORE git update-ref, restarting with the same OperationID
-// deterministically removes the orphan ref and converges with zero leaked refs.
+// TestIntegrationOrphanAutoMergeRefCrashCleanup verifies PMQA-002 and PMQA-006:
+//  1. Hard kill (SIGKILL) right after git update-ref and before state.Attempts
+//     persistence keeps Schema 1 operation JSON unchanged (no pending_auto_merges
+//     field), stores ownership in the per-operation sidecar file that survives a
+//     legacy Schema-1 journal rewrite, and deletes the orphan ref on restart.
+//  2. Cancellation after git update-ref wrote the ref and before ViaAutoMerge is
+//     set still deletes the ref in defer (by registered execution ID).
+//  3. When that defer deletion also fails, sidecar ownership is retained until
+//     the next restart deletes the orphan ref and converges with zero leaked refs.
 func TestIntegrationOrphanAutoMergeRefCrashCleanup(t *testing.T) {
-	f, _ := movingFixture(t)
-	rec := attachRefinementObserver(t, f.a)
+	t.Run("SIGKILL after git update-ref preserves Schema 1 and survives legacy journal rewrite", func(t *testing.T) {
+		f, _ := movingFixture(t)
+		rec := attachRefinementObserver(t, f.a)
 
-	var crashedExecID string
-	remote.InjectAutoMergeRefCrash(f.a, func(execID string) error {
-		crashedExecID = execID
-		return errors.New("simulated SIGKILL after git update-ref")
+		var crashedExecID string
+		remote.InjectAutoMergeRefCrash(f.a, func(execID string) error {
+			crashedExecID = execID
+			return errors.New("simulated SIGKILL after git update-ref")
+		})
+
+		options := f.options("orphan-automerge-crash")
+		if _, err := f.a.Integrate(t.Context(), f.first, options); err == nil {
+			t.Fatal("simulated hard crash after git update-ref must fail first invocation")
+		}
+		if crashedExecID == "" {
+			t.Fatal("afterAutoMergeRefHook was not invoked")
+		}
+		// Verify split state: zero persisted attempts, Schema 1 journal has NO
+		// pending_auto_merges key, sidecar holds [crashedExecID], and physical ref exists.
+		if attempts := f.attempts(options.OperationID); len(attempts) != 0 {
+			t.Fatalf("expected zero persisted attempts after pre-commit crash, got %+v", attempts)
+		}
+		rawJournal, sidecarPath := inspectJournalAndSidecarPath(t, f.a, options.OperationID)
+		if strings.Contains(string(rawJournal), "pending_auto_merges") {
+			t.Fatalf("Schema 1 operation journal must remain unchanged (found pending_auto_merges): %s", rawJournal)
+		}
+		if pending := readSidecarPendingAutoMerges(t, sidecarPath); len(pending) != 1 || pending[0] != crashedExecID {
+			t.Fatalf("expected sidecar [%s] on disk after simulated SIGKILL, got %v", crashedExecID, pending)
+		}
+		wantRef := "refs/kander/auto-merge/" + crashedExecID
+		if refs := f.privateRefs(); !strings.Contains(refs, wantRef) {
+			t.Fatalf("expected orphan private ref %s on disk after simulated SIGKILL, got %q", wantRef, refs)
+		}
+
+		// Simulate an older Schema-1 binary reading and rewriting the operation journal
+		// (only the original 5 Schema-1 fields): sidecar ownership must remain intact!
+		rewriteLegacySchema1Journal(t, f.a, options.OperationID)
+		if pending := readSidecarPendingAutoMerges(t, sidecarPath); len(pending) != 1 || pending[0] != crashedExecID {
+			t.Fatalf("legacy Schema-1 journal rewrite must not lose sidecar ownership, got %v", pending)
+		}
+
+		// Clear crash hook and restart with the same OperationID: orphan ref must be cleaned.
+		remote.InjectAutoMergeRefCrash(f.a, nil)
+		result, err := f.a.Integrate(t.Context(), f.first, options)
+		if err != nil {
+			t.Fatalf("restart after orphan auto-merge ref crash must converge: %v", err)
+		}
+		if result.Phase != "integrated" || result.Request.ExecutionID == crashedExecID {
+			t.Fatalf("unexpected result after restart: %+v (crashed=%s)", result, crashedExecID)
+		}
+		if _, err := os.Stat(sidecarPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected sidecar file %s removed after restart, got err=%v", sidecarPath, err)
+		}
+		if refs := f.privateRefs(); refs != "" {
+			t.Fatalf("orphan or active private ref leaked after restart convergence: %s", refs)
+		}
+		if !rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
+			_, ok := tr.Event.(integrationclient.CleanupDone)
+			return ok && tr.Accepted && tr.Actual.Op == integrationclient.OpPhaseCleaned
+		}) {
+			t.Fatal("expected CleanupDone on restart convergence")
+		}
+		f.complete(result)
 	})
 
-	options := f.options("orphan-automerge-crash")
-	if _, err := f.a.Integrate(t.Context(), f.first, options); err == nil {
-		t.Fatal("simulated hard crash after git update-ref must fail first invocation")
-	}
-	if crashedExecID == "" {
-		t.Fatal("afterAutoMergeRefHook was not invoked")
-	}
-	// Verify split state: zero persisted attempts, pending_auto_merges records the
-	// crashed execution ID, and the physical private ref exists on disk.
-	if attempts := f.attempts(options.OperationID); len(attempts) != 0 {
-		t.Fatalf("expected zero persisted attempts after pre-commit crash, got %+v", attempts)
-	}
-	if pending := readJournalPendingAutoMerges(t, f.a, options.OperationID); len(pending) != 1 || pending[0] != crashedExecID {
-		t.Fatalf("expected pending_auto_merges=[%s] on disk after simulated SIGKILL, got %v", crashedExecID, pending)
-	}
-	wantRef := "refs/kander/auto-merge/" + crashedExecID
-	if refs := f.privateRefs(); !strings.Contains(refs, wantRef) {
-		t.Fatalf("expected orphan private ref %s on disk after simulated SIGKILL, got %q", wantRef, refs)
-	}
+	t.Run("cancelled after git update-ref wrote ref cleans up in defer before ViaAutoMerge is set", func(t *testing.T) {
+		f, _ := movingFixture(t)
+		options := f.options("cancel-after-updateref")
+		marker := filepath.Join(f.root, "ref-written.marker")
+		f.gitWrapper(`case "$*" in *"update-ref refs/kander/auto-merge/"*)
+ if [ ! -e "$KANDER_TEST_REF_WRITTEN" ]; then
+   "$KANDER_TEST_REAL_GIT" "$@" || exit $?
+   : > "$KANDER_TEST_REF_WRITTEN"
+   sleep 5
+   exit 0
+ fi;;
+esac
+exec "$KANDER_TEST_REAL_GIT" "$@"
+`)
+		t.Setenv("KANDER_TEST_REF_WRITTEN", marker)
 
-	// Clear crash hook and restart with the same OperationID: orphan ref must be cleaned.
-	remote.InjectAutoMergeRefCrash(f.a, nil)
-	result, err := f.a.Integrate(t.Context(), f.first, options)
-	if err != nil {
-		t.Fatalf("restart after orphan auto-merge ref crash must converge: %v", err)
-	}
-	if result.Phase != "integrated" || result.Request.ExecutionID == crashedExecID {
-		t.Fatalf("unexpected result after restart: %+v (crashed=%s)", result, crashedExecID)
-	}
-	if pending := readJournalPendingAutoMerges(t, f.a, options.OperationID); len(pending) != 0 {
-		t.Fatalf("expected pending_auto_merges cleared after restart, got %v", pending)
-	}
-	if refs := f.privateRefs(); refs != "" {
-		t.Fatalf("orphan or active private ref leaked after restart convergence: %s", refs)
-	}
-	if !rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
-		_, ok := tr.Event.(integrationclient.CleanupDone)
-		return ok && tr.Accepted && tr.Actual.Op == integrationclient.OpPhaseCleaned
-	}) {
-		t.Fatal("expected CleanupDone on restart convergence")
-	}
-	f.complete(result)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			for range 400 {
+				if _, err := os.Stat(marker); err == nil {
+					cancel()
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
+
+		if _, err := f.a.Integrate(ctx, f.first, options); err == nil {
+			t.Fatal("cancelled git update-ref must fail first invocation")
+		}
+		// Even though ViaAutoMerge was never set before cancellation, defer deleted
+		// the ref by registered execution ID and cleared the sidecar!
+		if refs := f.privateRefs(); refs != "" {
+			t.Fatalf("defer failed to delete ref created before cancel: %s", refs)
+		}
+		_, sidecarPath := inspectJournalAndSidecarPath(t, f.a, options.OperationID)
+		if _, err := os.Stat(sidecarPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected sidecar removed after successful defer cleanup, got err=%v", err)
+		}
+		// Subsequent restart with healthy context converges cleanly (marker already exists).
+		result, err := f.a.Integrate(t.Context(), f.first, options)
+		if err != nil {
+			t.Fatalf("restart after cancelled prepare must converge: %v", err)
+		}
+		if refs := f.privateRefs(); refs != "" {
+			t.Fatalf("residual private refs after restart: %s", refs)
+		}
+		f.complete(result)
+	})
+
+	t.Run("cancelled update-ref with failed defer delete retains sidecar until restart cleans it", func(t *testing.T) {
+		f, _ := movingFixture(t)
+		options := f.options("cancel-and-defer-delete-fails")
+		marker := filepath.Join(f.root, "ref-written-2.marker")
+		failDelOnce := filepath.Join(f.root, "fail-del-once.flag")
+		f.gitWrapper(`case "$*" in
+ *"update-ref -d refs/kander/auto-merge/"*)
+   if [ ! -e "$KANDER_TEST_FAIL_DEL_ONCE" ]; then : > "$KANDER_TEST_FAIL_DEL_ONCE"; exit 1; fi;;
+ *"update-ref refs/kander/auto-merge/"*)
+   if [ ! -e "$KANDER_TEST_REF_WRITTEN" ]; then
+     "$KANDER_TEST_REAL_GIT" "$@" || exit $?
+     : > "$KANDER_TEST_REF_WRITTEN"
+     sleep 5
+     exit 0
+   fi;;
+esac
+exec "$KANDER_TEST_REAL_GIT" "$@"
+`)
+		t.Setenv("KANDER_TEST_REF_WRITTEN", marker)
+		t.Setenv("KANDER_TEST_FAIL_DEL_ONCE", failDelOnce)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			for range 400 {
+				if _, err := os.Stat(marker); err == nil {
+					cancel()
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
+
+		if _, err := f.a.Integrate(ctx, f.first, options); err == nil {
+			t.Fatal("cancelled update-ref + failed defer delete must return error")
+		}
+		// Because defer delete failed, the ref is still on disk AND the sidecar MUST
+		// retain its registered execution ID so restart deletes it.
+		if refs := f.privateRefs(); refs == "" {
+			t.Fatal("expected ref to remain on disk when defer update-ref -d failed")
+		}
+		_, sidecarPath := inspectJournalAndSidecarPath(t, f.a, options.OperationID)
+		if pending := readSidecarPendingAutoMerges(t, sidecarPath); len(pending) != 1 {
+			t.Fatalf("expected sidecar to retain 1 pending execution ID after failed defer delete, got %v", pending)
+		}
+		// Restart (marker + fail-del-once already exist): sidecar orphan is deleted and integration converges.
+		result, err := f.a.Integrate(t.Context(), f.first, options)
+		if err != nil {
+			t.Fatalf("restart must clean retained sidecar orphan and converge: %v", err)
+		}
+		if refs := f.privateRefs(); refs != "" {
+			t.Fatalf("residual private refs after restart cleanup: %s", refs)
+		}
+		if _, err := os.Stat(sidecarPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected sidecar removed after restart cleanup, got err=%v", err)
+		}
+		f.complete(result)
+	})
 }
 
 // TestIntegrationActionIdempotencyKeyAndBodyReuseOnRetry verifies PMQA-004 and
@@ -474,18 +602,53 @@ func readJournalAttemptClaimed(t *testing.T, s *remote.Session, operation string
 	return doc.Attempts[idx].Claimed
 }
 
-func readJournalPendingAutoMerges(t *testing.T, s *remote.Session, operation string) []string {
+func inspectJournalAndSidecarPath(t *testing.T, s *remote.Session, operation string) ([]byte, string) {
 	t.Helper()
 	journal, _, err := s.BeginAction("integration", operation)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer journal.Close()
-	var doc struct {
-		PendingAutoMerges []string `json:"pending_auto_merges"`
+	return append([]byte(nil), journal.Value.Result...), journal.Path + ".pending-auto-merges"
+}
+
+func readSidecarPendingAutoMerges(t *testing.T, sidecarPath string) []string {
+	t.Helper()
+	data, err := os.ReadFile(sidecarPath)
+	if err != nil {
+		t.Fatalf("read sidecar %s: %v", sidecarPath, err)
 	}
-	if err := json.Unmarshal(journal.Value.Result, &doc); err != nil {
+	var ids []string
+	if err := json.Unmarshal(data, &ids); err != nil {
+		t.Fatalf("decode sidecar %s: %v", sidecarPath, err)
+	}
+	return ids
+}
+
+func rewriteLegacySchema1Journal(t *testing.T, s *remote.Session, operation string) {
+	t.Helper()
+	journal, _, err := s.BeginAction("integration", operation)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return doc.PendingAutoMerges
+	defer journal.Close()
+	// Exact original 5-field Schema 1 integrationOperation struct (pre-task / ca2f5812).
+	var legacy struct {
+		Schema   int                       `json:"schema"`
+		Options  remote.IntegrationOptions `json:"options"`
+		Actor    string                    `json:"actor,omitempty"`
+		Attempts []json.RawMessage         `json:"attempts"`
+		Result   *api.Integration          `json:"result,omitempty"`
+	}
+	if err := json.Unmarshal(journal.Value.Result, &legacy); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(&legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal.Value.Result = encoded
+	if err := journal.Save(); err != nil {
+		t.Fatal(err)
+	}
 }

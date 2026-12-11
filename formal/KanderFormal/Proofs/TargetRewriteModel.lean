@@ -3,6 +3,7 @@ import KanderFormal.Proofs.IntegrationAction
 import KanderFormal.Proofs.IntegrationClientGuards
 import KanderFormal.Proofs.Containment
 import KanderFormal.Proofs.ServerIntegrationFlow
+import KanderFormal.Proofs.InFlightPush
 
 /-!
 Combined model for client integration under external target rewrites,
@@ -116,6 +117,55 @@ def ValidConfirmedContainment (tcb : ExternalTCB Commit) (reviewed observed : Co
   | .autoMerge t m => tcb.Anc t m ∧ tcb.Anc reviewed m ∧ tcb.Anc m observed
   | .replayed t => tcb.replayVerified reviewed t ∧ tcb.Anc t observed
 
+theorem validConfirmedContainment_mono {tcb : ExternalTCB Commit} {reviewed obs1 obs2 : Commit}
+    {mode : ContainmentMode Commit} (hVal : ValidConfirmedContainment tcb reviewed obs1 mode)
+    (hAnc : tcb.Anc obs1 obs2) : ValidConfirmedContainment tcb reviewed obs2 mode := by
+  cases mode with
+  | contained _ => exact ⟨hVal.1, tcb.anc_trans hVal.2 hAnc⟩
+  | fastForward _ => exact tcb.anc_trans hVal hAnc
+  | autoMerge _ _ => exact ⟨hVal.1, hVal.2.1, tcb.anc_trans hVal.2.2 hAnc⟩
+  | replayed _ => exact ⟨hVal.1, tcb.anc_trans hVal.2 hAnc⟩
+
+/-- Initial `InFlightPush` event trace emitted when preparing a containment mode:
+- `.replayed _`: `[]` (no-push normalized patch replay; distinct from `InFlightPush`)
+- `.contained _`: `[.applyOld, .observe]` (predecessor/external push already landed)
+- `.fastForward _` / `.autoMerge _ _`: `[.observe]` (entering `.pushing`). -/
+def initAttemptTrace : ContainmentMode Commit → List InFlightPush.Event
+  | .replayed _ => []
+  | .contained _ => [.applyOld, .observe]
+  | .fastForward _ | .autoMerge _ _ => [.observe]
+
+def confirmAttemptTrace (mode : ContainmentMode Commit) (tr : List InFlightPush.Event) :
+    List InFlightPush.Event :=
+  match mode with
+  | .replayed _ => []
+  | _ => tr ++ [.confirm]
+
+/-- Exact `InFlightPush` trace shape of an active attempt before `stageConfirm`. -/
+def AttemptTraceBeforeConfirm (mode : ContainmentMode Commit) (tr : List InFlightPush.Event) : Prop :=
+  match mode with
+  | .replayed _ => tr = []
+  | .contained _ => tr = [.applyOld, .observe]
+  | .fastForward _ | .autoMerge _ _ =>
+      tr = [.observe] ∨ tr = [.observe, .applyNew] ∨ tr = [.observe, .applyOld, .applyNew]
+
+/-- Exact `InFlightPush` trace shape of an attempt once `confirm` is staged. -/
+def AttemptTraceStagedConfirm (mode : ContainmentMode Commit) (tr : List InFlightPush.Event) : Prop :=
+  match mode with
+  | .replayed _ => tr = []
+  | .contained _ => tr = [.applyOld, .observe]
+  | .fastForward _ | .autoMerge _ _ =>
+      tr = [.observe, .applyNew] ∨ tr = [.observe, .applyOld, .applyNew]
+
+/-- Exact `InFlightPush` trace shape of a confirmed integration receipt. -/
+def AttemptTraceConfirmed (mode : ContainmentMode Commit) (srvCt : Bool)
+    (tr : List InFlightPush.Event) : Prop :=
+  match mode with
+  | .replayed _ => tr = [] ∧ srvCt = true
+  | .contained _ => tr = [.applyOld, .observe, .confirm]
+  | .fastForward _ | .autoMerge _ _ =>
+      tr = [.observe, .applyNew, .confirm] ∨ tr = [.observe, .applyOld, .applyNew, .confirm]
+
 def containmentRoute (direct forward replayed : Nat) : Option Val :=
   eval ⟨Machines.Containment.containmentMachine, fun _ => 0,
     [("deliver", boolV true), ("via", boolV false), ("direct", enumV direct),
@@ -150,6 +200,7 @@ structure World (Commit : Type) where
   carriedRef : Option (Commit × Commit)
   confirmedTarget : Option Commit
   confirmedMode : Option (ContainmentMode Commit)
+  attemptTrace : List InFlightPush.Event
 
 def initialWorld (reviewed initialTarget : Commit) (rewriteBudget : Nat) : World Commit where
   reviewed := reviewed
@@ -172,6 +223,19 @@ def initialWorld (reviewed initialTarget : Commit) (rewriteBudget : Nat) : World
   carriedRef := none
   confirmedTarget := none
   confirmedMode := none
+  attemptTrace := []
+
+/-- Exact production retirement trigger (`integrate.go:361-396`: `PreGitRetire`,
+`PushingMovedRetire`, `AutoMergeRetire`) authorizing `stageRelease` on an active
+attempt (`srv.st = 1 ∧ client.rel = false`). When this predicate does NOT hold,
+production continues the current generation directly without releasing. -/
+def ActiveNeedsRetire (tcb : ExternalTCB Commit) (w : World Commit)
+    (mode : ContainmentMode Commit) : Prop :=
+  (w.srv.ph = 1 ∧ w.targetHead ≠ mode.expectedTarget) ∨
+  (w.srv.ph = 2 ∧ w.targetHead ≠ mode.expectedTarget ∧
+    ¬tcb.Anc (mode.pushCommit w.reviewed) w.targetHead) ∨
+  (mode.isAutoMerge = true ∧ w.pinnedRef = none ∧
+    ¬tcb.Anc (mode.pushCommit w.reviewed) w.targetHead)
 
 def emptyIg : Ig := ⟨0, 0, 0, 0, 0, 0, 0⟩
 def igP : Params := fun _ => 0
@@ -273,7 +337,8 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
           releaseSlot := ⟨0, 0, 0, 0⟩
           stagedPrepRef := none
           pinnedRef := match mode with | .autoMerge t m => some (t, m) | _ => none
-          carriedRef := none }
+          carriedRef := none
+          attemptTrace := initAttemptTrace mode }
 
   /-- Server atomically commits `ClaimIntegration` for `w.attemptKey` and
   persists the idempotency receipt BEFORE the client persists `Claimed = true`
@@ -315,7 +380,8 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
           pinnedRef := none
           pushingSlot := ⟨0, 0, 0, 0⟩
           confirmSlot := ⟨0, 0, 0, 0⟩
-          releaseSlot := ⟨0, 0, 0, 0⟩ }
+          releaseSlot := ⟨0, 0, 0, 0⟩
+          attemptTrace := [] }
 
   | claimRefreshOk {w : World Commit} {c' : Ic}
       (hNotActive : ¬ServerIntegration.Valid w.srv ∧ w.srv.ph ≠ 3)
@@ -336,7 +402,8 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
           pinnedRef := none
           pushingSlot := ⟨0, 0, 0, 0⟩
           confirmSlot := ⟨0, 0, 0, 0⟩
-          releaseSlot := ⟨0, 0, 0, 0⟩ }
+          releaseSlot := ⟨0, 0, 0, 0⟩
+          attemptTrace := [] }
 
   | stagePushing {w : World Commit} {ps' : Ia}
       (hActive : w.client.op = 0 ∧ w.client.att = 2 ∧ w.client.contained = false ∧
@@ -380,7 +447,10 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
       (hPre : step IG igP (IntegrationClientGuards.enc emptyIg)
         ⟨"prePushCheck", [boolV false, boolV true]⟩ =
         some (IntegrationClientGuards.enc { emptyIg with pushAction := 1 })) :
-      JointStep tcb b true w { w with targetHead := mode.pushCommit w.reviewed }
+      JointStep tcb b true w
+        { w with
+          targetHead := mode.pushCommit w.reviewed
+          attemptTrace := [.observe, .applyNew] }
 
   | casPushRejectedByMove {w : World Commit} (mode : ContainmentMode Commit)
       (hMode : w.attemptMode = some mode)
@@ -414,7 +484,13 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
       (hAct : step IA (iaParams b) (IntegrationAction.enc w.confirmSlot)
         ⟨"stageCall", [enumV 1, boolV true, boolV true, boolV true]⟩ =
         some (IntegrationAction.enc cs')) :
-      JointStep tcb b true w { w with confirmSlot := cs' }
+      JointStep tcb b true w
+        { w with
+          confirmSlot := cs'
+          attemptTrace :=
+            if mode.isContained = false && w.attemptTrace == [.observe] then
+              [.observe, .applyOld, .applyNew]
+            else w.attemptTrace }
 
   | sendConfirmOk {w : World Commit} {c' : Ic} {cs' : Ia} {srv' : It} (mode : ContainmentMode Commit)
       (hMode : w.srvMode = some mode)
@@ -434,7 +510,8 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
           srv := srv'
           attemptRev := srv'.rev
           confirmedTarget := some w.targetHead
-          confirmedMode := some mode }
+          confirmedMode := some mode
+          attemptTrace := confirmAttemptTrace mode w.attemptTrace }
 
   | confirmCommittedResponseLost {w : World Commit} {srv' : It} (mode : ContainmentMode Commit)
       (hMode : w.srvMode = some mode)
@@ -449,7 +526,8 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
           srv := srv'
           attemptRev := srv'.rev
           confirmedTarget := some w.targetHead
-          confirmedMode := some mode }
+          confirmedMode := some mode
+          attemptTrace := confirmAttemptTrace mode w.attemptTrace }
 
   | sendConfirmUncertain {w : World Commit} {cs' : Ia}
       (hAct : step IA (iaParams b) (IntegrationAction.enc w.confirmSlot) ⟨"sendUncertain", []⟩ =
@@ -467,7 +545,12 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
         some (IntegrationClient.enc c')) :
       JointStep tcb b true w { w with client := c' }
 
-  | stageRelease {w : World Commit} {c' : Ic} {rs' : Ia}
+  /-- Production-guarded release staging (`PMQA-001`): permitted ONLY when a real
+  production retirement guard (`ActiveNeedsRetire`: `PreGitRetire`,
+  `PushingMovedRetire`, or `AutoMergeRetire`) triggers rotation. -/
+  | stageRelease {w : World Commit} {c' : Ic} {rs' : Ia} (mode : ContainmentMode Commit)
+      (hMode : w.srvMode = some mode)
+      (hWhy : ActiveNeedsRetire tcb w mode)
       (hSrv : w.srv.st = 1 ∧ w.srv.gen = w.attemptGen)
       (hCli : step IC (icParams b) (IntegrationClient.enc w.client) ⟨"startRelease", []⟩ =
         some (IntegrationClient.enc c'))
@@ -526,7 +609,8 @@ inductive JointStep (tcb : ExternalTCB Commit) (b : Bounds) :
           pinnedRef := none
           pushingSlot := ⟨0, 0, 0, 0⟩
           confirmSlot := ⟨0, 0, 0, 0⟩
-          releaseSlot := ⟨0, 0, 0, 0⟩ }
+          releaseSlot := ⟨0, 0, 0, 0⟩
+          attemptTrace := [] }
 
   | cleanupDone {w : World Commit} {c' : Ic}
       (hCli : step IC (icParams b) (IntegrationClient.enc w.client) ⟨"cleanupDone", []⟩ =
@@ -612,7 +696,7 @@ structure JointInv (tcb : ExternalTCB Commit) (b : Bounds) (w : World Commit) : 
   integratedVerified : w.srv.ph = 3 →
     ∃ t m, w.confirmedTarget = some t ∧ w.confirmedMode = some m ∧
       ValidConfirmedContainment tcb w.reviewed t m ∧ tcb.Anc t w.targetHead ∧
-      w.client.attempts > 0
+      w.client.attempts > 0 ∧ AttemptTraceConfirmed m w.srv.ct w.attemptTrace
   finishedNeedsReceipt : (w.client.op = 1 ∨ w.client.op = 2) → w.srv.ph = 3
   cleanedNoRefs : w.client.op = 2 →
     w.stagedPrepRef = none ∧ w.pinnedRef = none ∧ w.carriedRef = none ∧ w.client.mergeRef = 0
@@ -621,6 +705,9 @@ structure JointInv (tcb : ExternalTCB Commit) (b : Bounds) (w : World Commit) : 
   receiptKeyLe : ∀ k g r, w.srvClaimReceipt = some (k, g, r) → k ≤ w.attemptKey
   openNotValid : (w.client.op = 0 ∧ (w.client.att = 0 ∨ w.client.att = 4 ∨ w.client.att = 5)) →
     ¬ServerIntegration.Valid w.srv ∧ w.srv.ph ≠ 3
+  preparedMode : (w.client.op = 0 ∧ w.client.att = 1) →
+    ∃ mode, w.attemptMode = some mode ∧ mode.isContained = w.client.contained ∧
+      mode.isAutoMerge = w.client.autoMerge ∧ w.attemptTrace = initAttemptTrace mode
   preparedCoherent : (w.client.op = 0 ∧ w.client.att = 1) →
     (¬ServerIntegration.Valid w.srv ∧ w.srv.ph ≠ 3 ∧
       ∀ k g r, w.srvClaimReceipt = some (k, g, r) → k ≠ w.attemptKey) ∨
@@ -628,12 +715,26 @@ structure JointInv (tcb : ExternalTCB Commit) (b : Bounds) (w : World Commit) : 
       w.srvMode = w.attemptMode ∧
       w.srv.st = 1 ∧ w.srv.au = 1 ∧ w.srv.ct = w.client.contained ∧ w.srv.ph = 1)
   preparedSlotsIdle : (w.client.op = 0 ∧ w.client.att = 1) →
+    w.pushingSlot.status = 0 ∧ w.pushingSlot.callId = 0 ∧
+    w.confirmSlot.status = 0 ∧ w.confirmSlot.callId = 0 ∧
     w.releaseSlot.status = 0 ∧ w.releaseSlot.callId = 0
   activeCoherent : (w.client.op = 0 ∧ (w.client.att = 2 ∨ w.client.att = 3)) →
     w.srv.ph = 3 ∨
     (w.srv.st = 3 ∧ w.srv.ph ≠ 3) ∨
     (w.srv.st = 1 ∧ w.srv.gen = w.attemptGen ∧ w.srv.rev = w.attemptRev ∧ w.srv.au = 1 ∧
-      w.srv.ct = w.client.contained ∧ (w.srv.ph = 1 ∨ w.srv.ph = 2))
+      w.srv.ct = w.client.contained ∧
+      (∃ mode, w.attemptMode = some mode ∧ w.srvMode = some mode ∧
+        mode.isContained = w.client.contained ∧ mode.isAutoMerge = w.client.autoMerge ∧
+        ((w.client.att = 2 ∧ w.srv.ph = 1) ∨
+         (w.client.att = 3 ∧ w.srv.ph = 2 ∧ mode.isContained = false))))
+  slotCoherent : (w.client.op = 0 ∧ (w.client.att = 2 ∨ w.client.att = 3) ∧ w.srv.st = 1) →
+    (w.srv.ph = 1 → w.pushingSlot.status ≠ 2) ∧
+    w.confirmSlot.status ≠ 2 ∧
+    (∀ mode, w.srvMode = some mode →
+      (w.confirmSlot.status = 1 →
+        ValidConfirmedContainment tcb w.reviewed w.targetHead mode ∧
+        AttemptTraceStagedConfirm mode w.attemptTrace) ∧
+      (w.confirmSlot.status ≠ 1 → AttemptTraceBeforeConfirm mode w.attemptTrace))
   releaseSlotCoherent : (w.client.op = 0 ∧ (w.client.att = 2 ∨ w.client.att = 3)) →
     (w.client.rel = false → w.releaseSlot.status = 0 ∨ w.releaseSlot.status = 3) ∧
     (w.client.rel = true ∧ w.srv.st = 1 → w.releaseSlot.status = 1)
