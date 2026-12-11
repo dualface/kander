@@ -148,7 +148,7 @@ func (g gcRun) run(ctx context.Context, o gcOptions) api.ServerGCReport {
 			project.Errors = append(project.Errors, err.Error())
 		} else if err := importPending(target.root); err != nil {
 			dueInit := servergcreceipt.Initial(serverGCReceiptParams)
-			dueInit.LastDue = true
+			dueInit.DueState = servergcreceipt.DueVerdictDue
 			_, _ = stepServerGCReceipt(dueInit, servergcreceipt.StageIntent{
 				ImportPend: true,
 				TxPending:  false,
@@ -555,7 +555,7 @@ func (g gcRun) receiptBatch(target gcTarget, o gcOptions, names []string, carry 
 	if err := requireNoPendingReceiptStage(target.board); err != nil {
 		if !board.LockBusy(err) {
 			dueInit := servergcreceipt.Initial(serverGCReceiptParams)
-			dueInit.LastDue = true
+			dueInit.DueState = servergcreceipt.DueVerdictDue
 			_, _ = stepServerGCReceipt(dueInit, servergcreceipt.StageIntent{
 				ImportPend: false,
 				TxPending:  true,

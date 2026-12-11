@@ -106,18 +106,18 @@ theorem step_dropStaleRecord (p : Params) (x : CGR) (hd : x.dir < 2) (lockHeld d
   rcases hd01 with rfl | rfl <;> cases rec <;> cases lockHeld <;> cases dryRun <;> rfl
 
 theorem step_pruneRegistration (p : Params) (x : CGR) (hd : x.dir < 2) (hr : x.reg < 4)
-    (lockHeld dryRun pruneOk : Bool) :
-    step M p (enc x) ⟨"pruneRegistration", [boolV lockHeld, boolV dryRun, boolV pruneOk]⟩ =
+    (lockHeld dryRun stillRegistered stillPrunable : Bool) :
+    step M p (enc x) ⟨"pruneRegistration", [boolV lockHeld, boolV dryRun, boolV stillRegistered, boolV stillPrunable]⟩ =
       if x.recordPresent = true ∧ x.dir = 1 ∧ x.reg = 1 ∧
          lockHeld = true ∧ dryRun = false then
-        some (enc { x with reg := if pruneOk then 3 else 2 })
+        some (enc { x with reg := if !stillRegistered then 3 else if stillPrunable then 1 else 2 })
       else none := by
   cases x with | mk d r b i rec =>
   simp only at hd hr
   have hd01 : d = 0 ∨ d = 1 := by omega
   have hr03 : r = 0 ∨ r = 1 ∨ r = 2 ∨ r = 3 := by omega
   rcases hd01 with rfl | rfl <;> rcases hr03 with rfl | rfl | rfl | rfl <;>
-    cases rec <;> cases lockHeld <;> cases dryRun <;> cases pruneOk <;> rfl
+    cases rec <;> cases lockHeld <;> cases dryRun <;> cases stillRegistered <;> cases stillPrunable <;> rfl
 
 theorem step_observePinned (p : Params) (x : CGR) (hd : x.dir < 2) (hr : x.reg < 4) :
     step M p (enc x) ⟨"observePinned", []⟩ =
@@ -276,6 +276,13 @@ private theorem args_3b {p : Params} {n1 n2 n3 : String} {vs : List Val} {args :
   match bs, hlen with
   | [b1, b2, b3], _ => exact ⟨b1, b2, b3, rfl⟩
 
+private theorem args_4b {p : Params} {n1 n2 n3 n4 : String} {vs : List Val} {args : List (String × Val)}
+    (h : bindArgs M p [boolArg n1, boolArg n2, boolArg n3, boolArg n4] vs = some args) :
+    ∃ b1 b2 b3 b4, vs = [boolV b1, boolV b2, boolV b3, boolV b4] := by
+  obtain ⟨bs, rfl, hlen⟩ := args_bools (by intro d hd; simp [boolArg] at hd; rcases hd with rfl | rfl | rfl | rfl <;> rfl) h
+  match bs, hlen with
+  | [b1, b2, b3, b4], _ => exact ⟨b1, b2, b3, b4, rfl⟩
+
 theorem step_inv (p : Params) (s s' : State) (e : Event)
     (hi : Inv p s) (hstep : step M p s e = some s') : Inv p s' := by
   obtain ⟨hconf, x, rfl, hgood⟩ := hi
@@ -300,7 +307,7 @@ theorem step_inv (p : Params) (s s' : State) (e : Event)
     dsimp only [dropStaleRecordEvent] at hstep; rw [step_dropStaleRecord p x hd] at hstep
     split at hstep <;> cases hstep
     refine ⟨_, rfl, ?_⟩; simp_all [Good]
-  · obtain ⟨lh, dr, pok, rfl⟩ := args_3b hargs
+  · obtain ⟨lh, dr, sr, sp, rfl⟩ := args_4b hargs
     dsimp only [pruneRegistrationEvent] at hstep; rw [step_pruneRegistration p x hd hreg] at hstep
     split at hstep <;> cases hstep
     rename_i hg
@@ -309,7 +316,7 @@ theorem step_inv (p : Params) (s s' : State) (e : Event)
       cases hi2 : x.intentPresent
       · have := (hint hi2).2.1; omega
       · rfl
-    cases pok <;> refine ⟨_, rfl, ?_⟩ <;> simp_all [Good]
+    cases sr <;> cases sp <;> refine ⟨_, rfl, ?_⟩ <;> simp_all [Good]
   · obtain ⟨rfl, -⟩ := bindArgs_nil hargs
     dsimp only [observePinnedEvent] at hstep; rw [step_observePinned p x hd hreg] at hstep
     split at hstep <;> cases hstep
@@ -410,7 +417,7 @@ theorem moved_branch_never_deleted (p : Params) (x : CGR)
   · obtain ⟨lh, dr, rfl⟩ := args_2b hargs
     dsimp only [dropStaleRecordEvent] at hstep; rw [step_dropStaleRecord p x hd] at hstep
     split at hstep <;> cases hstep; exact ⟨_, rfl, hmoved⟩
-  · obtain ⟨lh, dr, pok, rfl⟩ := args_3b hargs
+  · obtain ⟨lh, dr, sr, sp, rfl⟩ := args_4b hargs
     dsimp only [pruneRegistrationEvent] at hstep; rw [step_pruneRegistration p x hd hreg] at hstep
     split at hstep <;> cases hstep; exact ⟨_, rfl, hmoved⟩
   · obtain ⟨rfl, -⟩ := bindArgs_nil hargs
@@ -471,7 +478,7 @@ ALL GC progress actions are refused (`pruneRegistration`, `unregisterDryRunCheck
 record safely intact until external `unlockRegistration` makes it `prunable`. -/
 theorem pinned_blocks_all_gc_actions (p : Params) (x : CGR)
     (hd : x.dir < 2) (hbr : x.branch < 3) (hpin : x.reg = 2) :
-    (∀ lh dr pok, step M p (enc x) ⟨"pruneRegistration", [boolV lh, boolV dr, boolV pok]⟩ = none) ∧
+    (∀ lh dr sr sp, step M p (enc x) ⟨"pruneRegistration", [boolV lh, boolV dr, boolV sr, boolV sp]⟩ = none) ∧
     step M p (enc x) ⟨"unregisterDryRunCheck", []⟩ = none ∧
     (∀ lh dr, step M p (enc x) ⟨"deleteBranch", [boolV lh, boolV dr]⟩ = none) ∧
     (∀ lh dr, step M p (enc x) ⟨"removeIntent", [boolV lh, boolV dr]⟩ = none) ∧
@@ -480,7 +487,7 @@ theorem pinned_blocks_all_gc_actions (p : Params) (x : CGR)
     evalQuery M p (enc x) dryRunUnregisterAllowsQuery = some (boolV false) := by
   have hr : x.reg < 4 := by omega
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · intro lh dr pok; rw [step_pruneRegistration p x hd hr]; simp [hpin]
+  · intro lh dr sr sp; rw [step_pruneRegistration p x hd hr]; simp [hpin]
   · rw [step_unregisterDryRunCheck p x hd hr]; simp [hpin]
   · intro lh dr; rw [step_deleteBranch p x hd hr hbr]; simp [hpin]
   · intro lh dr; rw [step_removeIntent p x hd hr hbr]; simp [hpin]
@@ -493,6 +500,21 @@ theorem pinned_blocks_all_gc_actions (p : Params) (x : CGR)
     simp only at hd hpin; subst hpin
     have hd01 : d = 0 ∨ d = 1 := by omega
     rcases hd01 with rfl | rfl <;> cases rec <;> rfl
+
+/-- Transient `git worktree prune` failure where Git still reports the entry as
+`prunable` (`stillRegistered = true, stillPrunable = true`) keeps `reg = prunable`
+(NOT `pinned`), preserves `DryRun` read-only admission, and allows a direct GC
+retry (`stillRegistered = false`) to unregister without any `unlockRegistration`. -/
+theorem transient_prune_failure_stays_prunable (p : Params) (x : CGR)
+    (hrec : x.recordPresent = true) (hd : x.dir = 1) (hpr : x.reg = 1) :
+    step M p (enc x) ⟨"pruneRegistration", [boolV true, boolV false, boolV true, boolV true]⟩ =
+      some (enc x) ∧
+    step M p (enc x) ⟨"unregisterDryRunCheck", []⟩ = some (enc x) ∧
+    step M p (enc x) ⟨"pruneRegistration", [boolV true, boolV false, boolV false, boolV false]⟩ =
+      some (enc { x with reg := 3 }) := by
+  cases x with | mk d r b i rec =>
+  simp only at hrec hd hpr; subst hrec hd hpr
+  exact ⟨rfl, rfl, rfl⟩
 
 /-- `DryRun` `unregister` (`unregisterDryRunCheck` and `dryRunUnregisterAllows`)
 admits `registered && prunable` (`reg = 1`) and `unregistered` (`reg = 3`) when
@@ -526,14 +548,14 @@ theorem dryRun_and_unlocked_never_mutate (p : Params) (x : CGR)
     (∀ lockHeld, step M p (enc x) ⟨"writeRecord", [boolV lockHeld, boolV true]⟩ = none) ∧
     (∀ unreg lockHeld, step M p (enc x) ⟨"removeWorktreeDir", [boolV unreg, boolV lockHeld, boolV true]⟩ = none) ∧
     (∀ lockHeld, step M p (enc x) ⟨"dropStaleRecord", [boolV lockHeld, boolV true]⟩ = none) ∧
-    (∀ lockHeld pok, step M p (enc x) ⟨"pruneRegistration", [boolV lockHeld, boolV true, boolV pok]⟩ = none) ∧
+    (∀ lockHeld sr sp, step M p (enc x) ⟨"pruneRegistration", [boolV lockHeld, boolV true, boolV sr, boolV sp]⟩ = none) ∧
     (∀ lockHeld, step M p (enc x) ⟨"deleteBranch", [boolV lockHeld, boolV true]⟩ = none) ∧
     (∀ lockHeld, step M p (enc x) ⟨"removeIntent", [boolV lockHeld, boolV true]⟩ = none) ∧
     (∀ lockHeld, step M p (enc x) ⟨"removeRecord", [boolV lockHeld, boolV true]⟩ = none) ∧
     (∀ dryRun, step M p (enc x) ⟨"writeRecord", [boolV false, boolV dryRun]⟩ = none) ∧
     (∀ unreg dryRun, step M p (enc x) ⟨"removeWorktreeDir", [boolV unreg, boolV false, boolV dryRun]⟩ = none) ∧
     (∀ dryRun, step M p (enc x) ⟨"dropStaleRecord", [boolV false, boolV dryRun]⟩ = none) ∧
-    (∀ dryRun pok, step M p (enc x) ⟨"pruneRegistration", [boolV false, boolV dryRun, boolV pok]⟩ = none) ∧
+    (∀ dryRun sr sp, step M p (enc x) ⟨"pruneRegistration", [boolV false, boolV dryRun, boolV sr, boolV sp]⟩ = none) ∧
     (∀ dryRun, step M p (enc x) ⟨"deleteBranch", [boolV false, boolV dryRun]⟩ = none) ∧
     (∀ dryRun, step M p (enc x) ⟨"removeIntent", [boolV false, boolV dryRun]⟩ = none) ∧
     (∀ dryRun, step M p (enc x) ⟨"removeRecord", [boolV false, boolV dryRun]⟩ = none) ∧
@@ -544,14 +566,14 @@ theorem dryRun_and_unlocked_never_mutate (p : Params) (x : CGR)
   · intro _; rw [step_writeRecord p x hd]; simp
   · intro _ _; rw [step_removeWorktreeDir p x hd]; simp
   · intro _; rw [step_dropStaleRecord p x hd]; simp
-  · intro _ _; rw [step_pruneRegistration p x hd hreg]; simp
+  · intro _ _ _; rw [step_pruneRegistration p x hd hreg]; simp
   · intro _; rw [step_deleteBranch p x hd hreg hbr]; simp
   · intro _; rw [step_removeIntent p x hd hreg hbr]; simp
   · intro _; rw [step_removeRecord p x hd hreg hbr]; simp
   · intro _; rw [step_writeRecord p x hd]; simp
   · intro _ _; rw [step_removeWorktreeDir p x hd]; simp
   · intro _; rw [step_dropStaleRecord p x hd]; simp
-  · intro _ _; rw [step_pruneRegistration p x hd hreg]; simp
+  · intro _ _ _; rw [step_pruneRegistration p x hd hreg]; simp
   · intro _; rw [step_deleteBranch p x hd hreg hbr]; simp
   · intro _; rw [step_removeIntent p x hd hreg hbr]; simp
   · intro _; rw [step_removeRecord p x hd hreg hbr]; simp
@@ -710,12 +732,12 @@ theorem arbitrary_cut_restart_converges {p : Params} {s : State} (h : Reachable 
           subst hit
           have hb01 : b = 0 ∨ b = 1 := by omega
           rcases hb01 with rfl | rfl
-          · exact ⟨[⟨"pruneRegistration", [boolV true, boolV false, boolV true]⟩,
+          · exact ⟨[⟨"pruneRegistration", [boolV true, boolV false, boolV false, boolV false]⟩,
                 ⟨"deleteBranch", [boolV true, boolV false]⟩,
                 ⟨"removeIntent", [boolV true, boolV false]⟩,
                 ⟨"removeRecord", [boolV true, boolV false]⟩],
               enc ⟨1, 3, 2, false, false⟩, by simp [isPureGCTrace], rfl, rfl⟩
-          · exact ⟨[⟨"pruneRegistration", [boolV true, boolV false, boolV true]⟩,
+          · exact ⟨[⟨"pruneRegistration", [boolV true, boolV false, boolV false, boolV false]⟩,
                 ⟨"removeIntent", [boolV true, boolV false]⟩,
                 ⟨"removeRecord", [boolV true, boolV false]⟩],
               enc ⟨1, 3, 1, false, false⟩, by simp [isPureGCTrace], rfl, rfl⟩
@@ -755,12 +777,12 @@ theorem arbitrary_cut_restart_converges {p : Params} {s : State} (h : Reachable 
     have hbne2 : b ≠ 2 := by intro h2; have := (hbr2 h2).2; omega
     have hb01 : b = 0 ∨ b = 1 := by omega
     rcases hb01 with rfl | rfl
-    · exact ⟨[⟨"pruneRegistration", [boolV true, boolV false, boolV true]⟩,
+    · exact ⟨[⟨"pruneRegistration", [boolV true, boolV false, boolV false, boolV false]⟩,
           ⟨"deleteBranch", [boolV true, boolV false]⟩,
           ⟨"removeIntent", [boolV true, boolV false]⟩,
           ⟨"removeRecord", [boolV true, boolV false]⟩],
         enc ⟨1, 3, 2, false, false⟩, by simp [isPureGCTrace], rfl, rfl⟩
-    · exact ⟨[⟨"pruneRegistration", [boolV true, boolV false, boolV true]⟩,
+    · exact ⟨[⟨"pruneRegistration", [boolV true, boolV false, boolV false, boolV false]⟩,
           ⟨"removeIntent", [boolV true, boolV false]⟩,
           ⟨"removeRecord", [boolV true, boolV false]⟩],
         enc ⟨1, 3, 1, false, false⟩, by simp [isPureGCTrace], rfl, rfl⟩
@@ -802,7 +824,7 @@ theorem witness_pruneRegistration_moved_branch_6step_converges (p : Params) :
   have h2 : Reachable M p (enc ⟨1, 1, 0, true, true⟩) :=
     Reachable.step ⟨"removeWorktreeDir", [boolV false, boolV true, boolV false]⟩ h1 rfl
   have h3 : Reachable M p (enc ⟨1, 3, 0, true, true⟩) :=
-    Reachable.step ⟨"pruneRegistration", [boolV true, boolV false, boolV true]⟩ h2 rfl
+    Reachable.step ⟨"pruneRegistration", [boolV true, boolV false, boolV false, boolV false]⟩ h2 rfl
   have h4 : Reachable M p (enc ⟨1, 3, 1, true, true⟩) :=
     Reachable.step ⟨"branchMoved", []⟩ h3 rfl
   have h5 : Reachable M p (enc ⟨1, 3, 1, false, true⟩) :=
@@ -818,7 +840,7 @@ theorem witness_pinned_stalls_until_unlock_converges (p : Params) :
     ∃ sPin sDone : State,
       Reachable M p sPin ∧ Reachable M p sDone ∧
       sPin = enc ⟨1, 2, 0, true, true⟩ ∧
-      step M p sPin ⟨"pruneRegistration", [boolV true, boolV false, boolV true]⟩ = none ∧
+      step M p sPin ⟨"pruneRegistration", [boolV true, boolV false, boolV false, boolV false]⟩ = none ∧
       evalQuery M p sPin canFinishRemovalQuery = some (boolV false) ∧
       sDone = enc ⟨1, 3, 2, false, false⟩ ∧
       evalQuery M p sDone isConvergedQuery = some (boolV true) := by
@@ -832,7 +854,7 @@ theorem witness_pinned_stalls_until_unlock_converges (p : Params) :
   have h4 : Reachable M p (enc ⟨1, 1, 0, true, true⟩) :=
     Reachable.step ⟨"unlockRegistration", []⟩ h3 rfl
   have h5 : Reachable M p (enc ⟨1, 3, 0, true, true⟩) :=
-    Reachable.step ⟨"pruneRegistration", [boolV true, boolV false, boolV true]⟩ h4 rfl
+    Reachable.step ⟨"pruneRegistration", [boolV true, boolV false, boolV false, boolV false]⟩ h4 rfl
   have h6 : Reachable M p (enc ⟨1, 3, 2, true, true⟩) :=
     Reachable.step ⟨"deleteBranch", [boolV true, boolV false]⟩ h5 rfl
   have h7 : Reachable M p (enc ⟨1, 3, 2, false, true⟩) :=
@@ -850,6 +872,7 @@ def audited : List Lean.Name := [
   ``branch_and_intent_require_unregistered_gone_dir,
   ``record_removed_after_intent,
   ``pinned_blocks_all_gc_actions,
+  ``transient_prune_failure_stays_prunable,
   ``dryRun_unregister_allows_prunable_readonly,
   ``stale_record_dropped_without_touching_branch_or_intent,
   ``dryRun_and_unlocked_never_mutate,

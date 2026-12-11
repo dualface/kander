@@ -82,18 +82,26 @@ def dropStaleRecordEvent : EventDecl where
   assigns := [("recordPresent", .boolLit false)]
 
 /-- Run `git worktree prune` in a real run when the worktree directory is gone
-and Git lists the entry as `prunable`. `pruneOk = true` clears the registration;
-`pruneOk = false` records that Git kept the registration (`pinned`). A `pinned`
-entry is refused until an external `unlockRegistration` makes it `prunable`. -/
+and Git lists the entry as `prunable`, then record the complete post-prune
+`worktreeRegistration` observation `(stillRegistered, stillPrunable)`:
+- `stillRegistered = false` -> `unregistered` (prune succeeded).
+- `stillRegistered = true, stillPrunable = true` -> stays `prunable` (transient
+  `git worktree prune` failure; retryable directly without external unlock and
+  still read-only admitted by `DryRun`).
+- `stillRegistered = true, stillPrunable = false` -> `pinned` (truly locked /
+  non-prunable; refused until external `unlockRegistration`). -/
 def pruneRegistrationEvent : EventDecl where
   name := "pruneRegistration"
-  args := [boolArg "lockHeld", boolArg "dryRun", boolArg "pruneOk"]
+  args := [boolArg "lockHeld", boolArg "dryRun", boolArg "stillRegistered", boolArg "stillPrunable"]
   guard := andE (f "recordPresent")
     (andE (dirIs "gone")
       (andE (regIs "prunable")
         (andE (a "lockHeld") (notE (a "dryRun")))))
   assigns := [
-    ("reg", .ite (a "pruneOk") (regLit "unregistered") (regLit "pinned"))
+    ("reg",
+      .ite (notE (a "stillRegistered"))
+        (regLit "unregistered")
+        (.ite (a "stillPrunable") (regLit "prunable") (regLit "pinned")))
   ]
 
 /-- External environment event: a `prunable` registration is observed as

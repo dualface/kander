@@ -231,6 +231,58 @@ func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
 		}
 	})
 
+	t.Run("cut 2b transient git worktree prune failure keeps prunable state and retries without unlock", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("shell git wrapper test requires POSIX sh")
+		}
+		f := newGCFixture(t)
+		f.card(gcTask, "done")
+		w := f.worktree(gcTask, 1)
+		tip := gcGit(t, f.repo, "rev-parse", "refs/heads/"+w.Branch)
+		origPath := os.Getenv("PATH")
+		wrapGit(t, gcRemoveLeavesRegistration)
+
+		steps := recordClientGCSteps(t)
+		res := f.run(false)
+		if !res.Incomplete() || exists(t, w.Path) || !f.registered(w.Path) || !f.branchExists(w.Branch) {
+			t.Fatalf("transient prune failure must keep registration and branch: %+v", res)
+		}
+		// Both kernel post-step state AND real Git+disk restart projection must be RegStatusPrunable (NOT Pinned!).
+		wantPrunable := clientgcremoval.State{
+			Dir: clientgcremoval.DirStatusGone, Reg: clientgcremoval.RegStatusPrunable,
+			Branch: clientgcremoval.BranchStatusMatchesTip, IntentPresent: true, RecordPresent: true,
+		}
+		if got := projectClientGCRemovalDisk(t, f, gcTask, w, tip); got != wantPrunable {
+			t.Fatalf("post-failure disk+Git projection = %+v, want %+v", got, wantPrunable)
+		}
+		var sawPruneStayedPrunable bool
+		for _, rec := range *steps {
+			if ev, ok := rec.event.(clientgcremoval.PruneRegistration); ok && ev.StillRegistered && ev.StillPrunable && rec.ok {
+				if rec.after.Reg != clientgcremoval.RegStatusPrunable {
+					t.Fatalf("transient prune failure must keep kernel Reg=Prunable, got %+v", rec.after)
+				}
+				sawPruneStayedPrunable = true
+			}
+		}
+		if !sawPruneStayedPrunable {
+			t.Fatalf("expected PruneRegistration(StillRegistered=true,StillPrunable=true) keeping Prunable, steps=%+v", *steps)
+		}
+
+		// Restore real Git: NO unlock needed — DryRun passes read-only and real run converges directly!
+		t.Setenv("PATH", origPath)
+		dry := f.run(true)
+		if dry.Incomplete() || dry.Branches.Count != 1 {
+			t.Fatalf("dry run on still-prunable entry failed: %+v", dry)
+		}
+		real := f.run(false)
+		if real.Incomplete() || f.registered(w.Path) || f.branchExists(w.Branch) {
+			t.Fatalf("direct retry without unlock did not converge: %+v", real)
+		}
+		if got := projectClientGCRemovalDisk(t, f, gcTask, w, tip); !clientgcremoval.IsConverged(got, clientGCRemovalParams) {
+			t.Fatalf("converged projection after retry = %+v", got)
+		}
+	})
+
 	t.Run("cut 3 moved branch preserved while intent and record still settle in order", func(t *testing.T) {
 		f := newGCFixture(t)
 		f.card(gcTask, "done")

@@ -24,8 +24,9 @@ var vectorEvents = []Event{
 	RemoveWorktreeDir{UnregisteredNow: false, LockHeld: true, DryRun: false},
 	DropStaleRecord{LockHeld: true, DryRun: false},
 	DropStaleRecord{LockHeld: true, DryRun: true},
-	PruneRegistration{LockHeld: true, DryRun: false, PruneOk: true},
-	PruneRegistration{LockHeld: true, DryRun: false, PruneOk: false},
+	PruneRegistration{LockHeld: true, DryRun: false, StillRegistered: false, StillPrunable: false},
+	PruneRegistration{LockHeld: true, DryRun: false, StillRegistered: true, StillPrunable: true},
+	PruneRegistration{LockHeld: true, DryRun: false, StillRegistered: true, StillPrunable: false},
 	ObservePinned{},
 	UnlockRegistration{},
 	UnregisterDryRunCheck{},
@@ -62,7 +63,7 @@ func encodeEvent(e Event) string {
 	case DropStaleRecord:
 		return vectortest.Event("dropStaleRecord", "lockHeld", vectortest.Bool(ev.LockHeld), "dryRun", vectortest.Bool(ev.DryRun))
 	case PruneRegistration:
-		return vectortest.Event("pruneRegistration", "lockHeld", vectortest.Bool(ev.LockHeld), "dryRun", vectortest.Bool(ev.DryRun), "pruneOk", vectortest.Bool(ev.PruneOk))
+		return vectortest.Event("pruneRegistration", "lockHeld", vectortest.Bool(ev.LockHeld), "dryRun", vectortest.Bool(ev.DryRun), "stillRegistered", vectortest.Bool(ev.StillRegistered), "stillPrunable", vectortest.Bool(ev.StillPrunable))
 	case ObservePinned:
 		return vectortest.Event("observePinned")
 	case UnlockRegistration:

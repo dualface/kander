@@ -336,3 +336,35 @@ func pruneCopyBatchID(path string) (string, bool) {
 	}
 	return base, true
 }
+
+// nextRemovablePruneRun selects the lexicographically first planned run that
+// has not been removed yet and is not referenced via PreviousRunID by any
+// remaining unremoved planned run, guaranteeing successors are deleted strictly
+// before their predecessors.
+func nextRemovablePruneRun(plan *prunePlan, removed map[string]bool) (string, bool) {
+	referenced := map[string]bool{}
+	for id := range plan.runs {
+		if removed[id] {
+			continue
+		}
+		if prev := plan.runPrev[id]; prev != "" && plan.runs[prev] && !removed[prev] {
+			referenced[prev] = true
+		}
+	}
+	for _, id := range sortedKeys(plan.runs) {
+		if !removed[id] && !referenced[id] {
+			return id, true
+		}
+	}
+	return "", false
+}
+
+func remainingUnremovedPruneRuns(plan *prunePlan, removed map[string]bool) []string {
+	var rem []string
+	for _, id := range sortedKeys(plan.runs) {
+		if !removed[id] {
+			rem = append(rem, id)
+		}
+	}
+	return rem
+}

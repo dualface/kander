@@ -103,6 +103,9 @@ type prunePlan struct {
 	// readRuns holds every run planning could read, kept or not; only those
 	// keep their batch, plan and predecessors when they are kept.
 	readRuns map[string]bool
+	// runPrev maps each readable run to its PreviousRunID so planned runs are
+	// removed strictly after any planned successor that references them.
+	runPrev map[string]string
 	// receipts maps a card to the evidence removed for it in this round.
 	receipts map[string]*pruneReceipt
 	// runCopies and batchCopies hold card-side review directories, and
@@ -261,24 +264,49 @@ func pruneArchived(root string, warnings *WarningLog) (report PruneReport, err e
 		return control(root, append([]string{"groups", reviewControlGroup}, parts...)...)
 	}
 	removedRuns := map[string]bool{}
-	runFailed := false
-	for _, id := range sortedKeys(plan.runs) {
+	for {
+		id, ok := nextRemovablePruneRun(plan, removedRuns)
+		if !ok {
+			if unremoved := remainingUnremovedPruneRuns(plan, removedRuns); len(unremoved) > 0 {
+				for _, cid := range unremoved {
+					stuck[cid] = true
+					failures = append(failures, reviewError(cid+": cyclic predecessor dependency prevents safe run removal"))
+				}
+				if e := replanPruneKeepingStuck(root, &plan, &report, stuck, stuckBatches, removedReceipts, runStates, &failures); e != nil {
+					return report, errors.Join(append(failures, e)...)
+				}
+			}
+			break
+		}
 		st, ok := runStates[id]
 		if !ok {
 			st = archivePruneRunInitialState(false)
 		}
 		st, _ = stepArchivePrune(st, archiveprune.RemoveCopies{Ok: true})
-		if nextRun, allowed := stepArchivePrune(st, archiveprune.RemoveRun{Ok: true}); allowed {
-			if remove(review("runs", id), true) == nil {
-				st = nextRun
-				removedRuns[id] = true
-			} else {
-				st, _ = stepArchivePrune(st, archiveprune.RemoveRun{Ok: false})
-				stuck[id] = true
-				runFailed = true
+		nextRun, allowed := stepArchivePrune(st, archiveprune.RemoveRun{Ok: true})
+		if !allowed {
+			runStates[id] = st
+			stuck[id] = true
+			failures = append(failures, reviewError(id+": archive prune run removal refused"))
+			if e := replanPruneKeepingStuck(root, &plan, &report, stuck, stuckBatches, removedReceipts, runStates, &failures); e != nil {
+				return report, errors.Join(append(failures, e)...)
 			}
+			continue
 		}
-		if nextBkp, allowed := stepArchivePrune(st, archiveprune.RemoveBackupAfterRun{Ok: true}); allowed {
+		if remove(review("runs", id), true) != nil {
+			st, _ = stepArchivePrune(st, archiveprune.RemoveRun{Ok: false})
+			runStates[id] = st
+			stuck[id] = true
+			// Withdraw this run's predecessors, parent batch/plan, and restore
+			// primary compaction receipts immediately before removing any other run.
+			if e := replanPruneKeepingStuck(root, &plan, &report, stuck, stuckBatches, removedReceipts, runStates, &failures); e != nil {
+				return report, errors.Join(append(failures, e)...)
+			}
+			continue
+		}
+		st = nextRun
+		removedRuns[id] = true
+		if nextBkp, bkpAllowed := stepArchivePrune(st, archiveprune.RemoveBackupAfterRun{Ok: true}); bkpAllowed {
 			if _, e := fs.RemoveRegularFileIfExists(root, compactionBackupPath(root, id)); e != nil {
 				st, _ = stepArchivePrune(st, archiveprune.RemoveBackupAfterRun{Ok: false})
 				failures = append(failures, e)
@@ -287,11 +315,6 @@ func pruneArchived(root string, warnings *WarningLog) (report PruneReport, err e
 			}
 		}
 		runStates[id] = st
-	}
-	if runFailed {
-		if e := replanPruneKeepingStuck(root, &plan, &report, stuck, stuckBatches, removedReceipts, runStates, &failures); e != nil {
-			return report, errors.Join(append(failures, e)...)
-		}
 	}
 	for _, id := range sortedKeys(removedReceipts) {
 		if removedRuns[id] {
@@ -527,8 +550,12 @@ func planPrune(root string, report *PruneReport, keep, keepBatches map[string]bo
 		})
 	}
 	plan.readRuns = map[string]bool{}
+	plan.runPrev = map[string]string{}
 	for id, v := range runs {
 		plan.readRuns[id] = true
+		if v.PreviousRunID != "" {
+			plan.runPrev[id] = v.PreviousRunID
+		}
 		_, hasBatch := batches[v.BatchID]
 		// Unfinished runs of final cards can never complete, so they go too,
 		// unless a review gate still holds the run's execution lock.

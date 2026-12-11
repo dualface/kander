@@ -120,19 +120,25 @@ func (r *gcRun) removeWorktree(ctx context.Context, w gcWorktree, repo string, r
 func (r *gcRun) unregisterWithState(ctx context.Context, repo, path string, cache *gcRepository, st clientgcremoval.State) (clientgcremoval.State, string) {
 	var pruneErr error
 	if !r.opts.DryRun {
-		if _, allowed := stepClientGCRemoval(st, clientgcremoval.PruneRegistration{LockHeld: true, DryRun: false, PruneOk: true}); allowed {
+		if _, allowed := stepClientGCRemoval(st, clientgcremoval.PruneRegistration{
+			LockHeld:        true,
+			DryRun:          false,
+			StillRegistered: false,
+			StillPrunable:   false,
+		}); allowed {
 			_, pruneErr = r.git(ctx, repo, "worktree", "prune")
 			if pruneErr == nil && cache != nil {
 				cache.pruned = false
 			}
-			registered, _, err := r.worktreeRegistration(ctx, repo, path)
+			registered, prunable, err := r.worktreeRegistration(ctx, repo, path)
 			if err != nil {
 				return st, config.Text("gc.client_registration_unknown", path, errors.Join(pruneErr, err).Error())
 			}
 			st, _ = stepClientGCRemoval(st, clientgcremoval.PruneRegistration{
-				LockHeld: true,
-				DryRun:   false,
-				PruneOk:  !registered,
+				LockHeld:        true,
+				DryRun:          false,
+				StillRegistered: registered,
+				StillPrunable:   prunable,
 			})
 		}
 	}

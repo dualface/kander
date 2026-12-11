@@ -334,16 +334,84 @@ func TestServerGCReceiptKernelShardRecoveryHandoffAndLockBusy(t *testing.T) {
 			t.Fatalf("unreadable receipt must remain in gc-receipts.json: found=%v intent=%+v", found, intent)
 		}
 
-		// Restore readability (recoverReadable): next GC deletes receipt and clears intent!
+		// Restore readability (recoverReadable): next GC MUST re-check current facts via CheckDue before removing!
 		if err := os.Chmod(recPath, 0o600); err != nil {
 			t.Fatal(err)
 		}
+		steps := recordServerGCSteps(t)
 		repDone, err := f.gc(api.ServerGCRequest{Project: "demo", OlderThan: "1h", LogKeep: 1 << 20})
 		if err != nil || repDone.Incomplete() || repDone.Projects[0].Receipts.Files != 1 || fileExists(recPath) {
 			t.Fatalf("recovery after readability restored failed: rep=%+v err=%v", repDone, err)
 		}
 		if _, found := readIntent(t, p.root); found {
 			t.Fatal("intent must be removed after readability recovery converges")
+		}
+		var sawCheckDueBeforeResume, sawResumeAfterCheck bool
+		for _, rec := range *steps {
+			switch rec.event.(type) {
+			case servergcreceipt.CheckDue:
+				if rec.ok && rec.after.DueState == servergcreceipt.DueVerdictDue {
+					sawCheckDueBeforeResume = true
+				}
+			case servergcreceipt.ResumeShardMember:
+				if sawCheckDueBeforeResume && rec.ok && rec.before.DueState == servergcreceipt.DueVerdictDue && rec.after.File == servergcreceipt.ReceiptFileStateAbsent {
+					sawResumeAfterCheck = true
+				}
+			}
+		}
+		if !sawCheckDueBeforeResume || !sawResumeAfterCheck {
+			t.Fatalf("recovery after readability restored must re-run CheckDue before ResumeShardMember deletion: check=%v resume=%v", sawCheckDueBeforeResume, sawResumeAfterCheck)
+		}
+	})
+
+	t.Run("unreadable staged receipt whose current facts are notDue hands off to scan without deletion", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("requires non-root Unix file permissions")
+		}
+		f := newGCFixture(t)
+		a := f.project("demo")
+		stubCompaction(t, noCompaction)
+		p := gcProject(t, f, "demo")
+		card := gcArchivedCard(t, a, "unreadable-notdue", "")
+		// Receipt is 3h old: staged with 10h retention (notDue on current facts) -> must NOT delete under stale pre-crash due!
+		name := writeReceipt(t, f.s, "demo", receipt{
+			Key:       "unreadable-notdue",
+			Operation: "move:" + card,
+			Digest:    "d",
+			Status:    receiptDone,
+			HTTP:      http.StatusOK,
+			CreatedAt: f.clock.now().UTC().Add(-3 * time.Hour),
+		})
+		member := intentMember(t, p.root, name, "10h")
+		if err := writeReceiptIntent(p.root, receiptIntent{Schema: 1, Receipts: []receiptIntentMember{member}}); err != nil {
+			t.Fatal(err)
+		}
+		recPath := receiptNamePath(p.root, name)
+		if err := os.Chmod(recPath, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(recPath, 0o600) })
+
+		// While unreadable: preserved in intent.
+		if _, err := f.gc(api.ServerGCRequest{Project: "demo", OlderThan: "10h", LogKeep: 1 << 20}); err != nil {
+			t.Fatal(err)
+		}
+		if !fileExists(recPath) {
+			t.Fatal("unreadable file must stay on disk")
+		}
+		// Restore readability under 10h retention: re-evaluation sees DueVerdictNotDue, hands off to scan, keeps file on disk!
+		if err := os.Chmod(recPath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rep, err := f.gc(api.ServerGCRequest{Project: "demo", OlderThan: "10h", LogKeep: 1 << 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Projects[0].Receipts.Settled != 1 || rep.Projects[0].Receipts.Files != 0 || !fileExists(recPath) {
+			t.Fatalf("recovered notDue receipt must settle and hand off without deletion: %+v", rep.Projects[0])
+		}
+		if _, found := readIntent(t, p.root); found {
+			t.Fatal("intent must be cleared after notDue handoff")
 		}
 	})
 
@@ -629,7 +697,7 @@ func TestServerGCReceiptKernelGuardNegativeControls(t *testing.T) {
 		prev := serverGCReceiptStepFunc
 		serverGCReceiptStepFunc = func(s servergcreceipt.State, e servergcreceipt.Event, pr servergcreceipt.Params) (servergcreceipt.State, bool) {
 			next, ok := prev(s, e, pr)
-			if ev, isRes := e.(servergcreceipt.ResumeShardMember); isRes && !s.LastDue && !ev.LockBusy {
+			if ev, isRes := e.(servergcreceipt.ResumeShardMember); isRes && s.DueState == servergcreceipt.DueVerdictNotDue && !ev.LockBusy {
 				next.Decided = true
 			}
 			return next, ok

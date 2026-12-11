@@ -6,15 +6,21 @@ sharded intent recovery (`internal/server/gc.go`).
 Combines:
 1. `checkDue`: the complete `receiptDue`/`groupReleaseDue`/`refusedOnceTerminal`/
    `receiptOperations` eligibility matrix (960 total input combinations),
-   storing its decision in `lastDue` (`isDue` query) so `stageIntent`,
-   `removeInBatch`, and `resumeShardMember` are directly gated by `checkDue`.
-2. Sharded `control/gc-receipts.json` intent staging, batch removal, external
-   replacement/corruption/unreadable transitions plus readability recovery
-   (`recoverReadable`), `importPending` & `txPending` gates, `DryRun`
-   zero-mutation discipline, `LockBusy` shard-stop suffix preservation,
-   `settleReceiptIntent` rewrite-before-`Settled`-count discipline, and dual
-   handoff to the subsequent scan for both content-hash-changed/damaged files
-   and `!due` members (`inIntent = false, decided = false, settled = true`). -/
+   storing its 3-way verdict (`unchecked` | `notDue` | `due`) into `dueState`
+   (`isDue` query) so `stageIntent`, `removeInBatch`, `canDeleteReceipt`, and
+   `resumeShardMember` are directly gated by a fresh `checkDue` evaluation.
+2. Crash/recovery re-verification discipline: `beginRecovery`,
+   `externalReplace`, `externalUnreadable`, and `recoverReadable` ALWAYS clear
+   `dueState` back to `unchecked`, and `resumeShardMember` on an `original`
+   non-`lockBusy` file refuses `dueState = unchecked`, preventing any recovery
+   path from reusing stale pre-crash `due` authorization without re-checking
+   current facts via `checkDue`.
+3. Sharded `control/gc-receipts.json` intent staging, batch removal,
+   `importPending` & `txPending` gates, `DryRun` zero-mutation discipline,
+   `LockBusy` shard-stop suffix preservation, `settleReceiptIntent`
+   rewrite-before-`Settled`-count discipline, and dual handoff to the
+   subsequent scan for both content-hash-changed/damaged files and `notDue`
+   members (`inIntent = false, decided = false, settled = true`). -/
 namespace KanderFormal.Machines.ServerGCReceipt
 
 open KanderFormal
@@ -25,6 +31,7 @@ def andE (x y : Expr) : Expr := .and x y
 def orE (x y : Expr) : Expr := .or x y
 def notE (x : Expr) : Expr := .not x
 def eqE (x y : Expr) : Expr := .cmp .eq x y
+def neE (x y : Expr) : Expr := .cmp .ne x y
 def boolArg (n : String) : ArgDecl := ⟨n, .scalar .bool⟩
 
 def opLit (c : String) : Expr := .enumLit "receiptOpKind" c
@@ -35,6 +42,10 @@ def tgtIs (c : String) : Expr := eqE (a "targetState") (tgtLit c)
 
 def fileLit (c : String) : Expr := .enumLit "receiptFileState" c
 def fileIs (c : String) : Expr := eqE (f "file") (fileLit c)
+
+def dueLit (c : String) : Expr := .enumLit "dueVerdict" c
+def dueIs (c : String) : Expr := eqE (f "dueState") (dueLit c)
+def dueNe (c : String) : Expr := neE (f "dueState") (dueLit c)
 
 def dueExpr : Expr :=
   andE (a "statusDone")
@@ -51,9 +62,10 @@ def dueExpr : Expr :=
                 (.boolLit false)))))))
 
 /-- Pure eligibility decision matching `receiptDue`, `groupReleaseDue`,
-`refusedOnceTerminal`, and `receiptOperations` (`internal/server/gc.go:575-738`).
-Evaluates `dueExpr` and latches the result into `lastDue` (`isDue` query),
-directly governing `stageIntent`, `removeInBatch`, and `resumeShardMember`. -/
+`refusedOnceTerminal`, and `receiptOperations` (`internal/server/gc.go`).
+Evaluates `dueExpr` and latches `due` or `notDue` into `dueState` (`isDue`
+query), directly governing `stageIntent`, `removeInBatch`, `canDeleteReceipt`,
+and `resumeShardMember`. -/
 def checkDueEvent : EventDecl where
   name := "checkDue"
   args := [
@@ -66,11 +78,11 @@ def checkDueEvent : EventDecl where
     ⟨"targetState", .scalar (.enum "targetStatus")⟩
   ]
   guard := .boolLit true
-  assigns := [("lastDue", dueExpr)]
+  assigns := [("dueState", .ite dueExpr (dueLit "due") (dueLit "notDue"))]
 
 /-- Stage a due original receipt into `control/gc-receipts.json` before any
 batch deletion (`receiptBatch`, `internal/server/gc.go`). Directly requires
-`lastDue = true` produced by `checkDue`, and refuses when an import or board
+`dueState = due` produced by `checkDue`, and refuses when an import or board
 transaction is pending or in `dryRun`. -/
 def stageIntentEvent : EventDecl where
   name := "stageIntent"
@@ -81,7 +93,7 @@ def stageIntentEvent : EventDecl where
   ]
   guard := andE (notE (f "inIntent"))
     (andE (fileIs "original")
-      (andE (f "lastDue")
+      (andE (dueIs "due")
         (andE (notE (a "importPend"))
           (andE (notE (a "txPending")) (notE (a "dryRun"))))))
   assigns := [
@@ -94,13 +106,13 @@ def stageIntentEvent : EventDecl where
   ]
 
 /-- Remove one staged receipt file during `receiptBatch`. Requires `inIntent`,
-`file = original`, `lastDue = true`, and `!stoppedBusy`. Keeps `inIntent = true`
+`file = original`, `dueState = due`, and `!stoppedBusy`. Keeps `inIntent = true`
 until `settleBatch` rewrites or removes `control/gc-receipts.json`. -/
 def removeInBatchEvent : EventDecl where
   name := "removeInBatch"
   args := [boolArg "ok"]
   guard := andE (f "inIntent")
-    (andE (fileIs "original") (andE (f "lastDue") (notE (f "stoppedBusy"))))
+    (andE (fileIs "original") (andE (dueIs "due") (notE (f "stoppedBusy"))))
   assigns := [
     ("file", .ite (a "ok") (fileLit "absent") (fileLit "original"))
   ]
@@ -119,43 +131,74 @@ def settleBatchEvent : EventDecl where
     ("intentRewritten", a "rewriteOk")
   ]
 
+/-- Crash/restart recovery boundary: entering `finishReceiptIntent` on a
+persisted intent member clears any stale pre-crash `dueState` to `unchecked`
+and clears `stoppedBusy`, forcing a fresh `checkDue` evaluation before any
+`original` file can be deleted or handed off. -/
+def beginRecoveryEvent : EventDecl where
+  name := "beginRecovery"
+  args := []
+  guard := f "inIntent"
+  assigns := [
+    ("dueState", dueLit "unchecked"),
+    ("stoppedBusy", .boolLit false)
+  ]
+
 /-- Environment event: between crash and restart, a staged receipt file was
-replaced with different content (hash mismatch) or corrupted JSON. -/
+replaced with different content (hash mismatch) or corrupted JSON. Clears any
+stale `dueState` back to `unchecked`. -/
 def externalReplaceEvent : EventDecl where
   name := "externalReplace"
   args := []
   guard := andE (f "inIntent") (fileIs "original")
-  assigns := [("file", fileLit "replaced")]
+  assigns := [
+    ("file", fileLit "replaced"),
+    ("dueState", dueLit "unchecked")
+  ]
 
 /-- Environment event: between crash and restart, a staged receipt file became
-unreadable on disk (e.g., permission error or transient I/O failure). -/
+unreadable on disk (e.g., permission error or transient I/O failure). Clears
+any stale `dueState` back to `unchecked`. -/
 def externalUnreadableEvent : EventDecl where
   name := "externalUnreadable"
   args := []
   guard := andE (f "inIntent") (fileIs "original")
-  assigns := [("file", fileLit "unreadable")]
+  assigns := [
+    ("file", fileLit "unreadable"),
+    ("dueState", dueLit "unchecked")
+  ]
 
 /-- Environment event: a temporarily unreadable staged receipt file becomes
-readable again once permissions or storage availability are restored. -/
+readable again once permissions or storage availability are restored. Keeps
+`dueState = unchecked` so recovery MUST re-evaluate `checkDue` against current
+facts before deleting or handing off the file. -/
 def recoverReadableEvent : EventDecl where
   name := "recoverReadable"
   args := []
   guard := andE (f "inIntent") (fileIs "unreadable")
-  assigns := [("file", fileLit "original")]
+  assigns := [
+    ("file", fileLit "original"),
+    ("dueState", dueLit "unchecked")
+  ]
 
 /-- Resume one valid intent member inside `finishReceiptIntent` /
-`finishIntentShard`, consuming `lastDue` produced by `checkDue`:
+`finishIntentShard`, consuming the fresh `dueState` produced by `checkDue`:
+- `original && !lockBusy` REQUIRES `dueState ≠ unchecked` (must have re-checked
+  current facts via `checkDue` first!).
 - `unreadable`: kept in intent and marked `decided = true`.
 - `absent`: `decided = true`, `settled = true`; cleared from intent on
   `!dryRun && rewriteOk`.
-- `replaced` (hash changed or damaged JSON) AND `original && !lockBusy && !lastDue`:
-  both set `decided = false` and `settled = true` so the subsequent scan
-  re-evaluates the file under current options (`handsOffToScan = true` once
-  removed from intent).
-- `original && lockBusy`: stops the shard immediately, keeping `inIntent = true`
-  and `stoppedBusy = true` so this member and the remaining suffix stay intact.
-- `original && !lockBusy && lastDue`: marks `decided = true`, removes file on
-  `!dryRun && removeOk`, and drops from intent on `!dryRun && removeOk && rewriteOk`.
+- `replaced` (hash changed or damaged JSON) AND `original && !lockBusy &&
+  dueState = notDue`: both set `decided = false` and `settled = true` so the
+  subsequent scan re-evaluates the file under current options
+  (`handsOffToScan = true` once removed from intent).
+- `original && lockBusy`: stops the shard immediately (permitted even when
+  `dueState = unchecked` since `LockBusy` occurs during `facts.scan()`),
+  keeping `inIntent = true` and `stoppedBusy = true` so this member and the
+  remaining suffix stay intact.
+- `original && !lockBusy && dueState = due`: marks `decided = true`, removes
+  file on `!dryRun && removeOk`, and drops from intent on
+  `!dryRun && removeOk && rewriteOk`.
 - Non-`dryRun` `settleReceiptIntent` failure (`rewriteOk = false`) never
   increments `Settled` (`settledCounted = false`) and preserves `inIntent = true`.
 - `dryRun = true` performs zero file or intent mutations. -/
@@ -170,12 +213,16 @@ def resumeShardMemberEvent : EventDecl where
     boolArg "rewriteOk"
   ]
   guard := andE (f "inIntent")
-    (andE (notE (a "importPend")) (notE (a "txPending")))
+    (andE (notE (a "importPend"))
+      (andE (notE (a "txPending"))
+        (.ite (andE (fileIs "original") (notE (a "lockBusy")))
+          (dueNe "unchecked")
+          (.boolLit true))))
   assigns := [
     ("file",
       .ite (andE (fileIs "original")
         (andE (notE (a "lockBusy"))
-          (andE (f "lastDue") (andE (notE (a "dryRun")) (a "removeOk")))))
+          (andE (dueIs "due") (andE (notE (a "dryRun")) (a "removeOk")))))
         (fileLit "absent")
         (f "file")),
     ("inIntent",
@@ -187,7 +234,7 @@ def resumeShardMemberEvent : EventDecl where
             (.boolLit false)
             (.ite (a "lockBusy")
               (.boolLit true)
-              (.ite (notE (f "lastDue"))
+              (.ite (dueIs "notDue")
                 (.boolLit false)
                 (.ite (a "removeOk") (.boolLit false) (.boolLit true))))))),
     ("decided",
@@ -195,16 +242,16 @@ def resumeShardMemberEvent : EventDecl where
         (.boolLit true)
         (.ite (fileIs "replaced")
           (.boolLit false)
-          (andE (notE (a "lockBusy")) (f "lastDue")))),
+          (andE (notE (a "lockBusy")) (dueIs "due")))),
     ("settled",
       .ite (orE (fileIs "absent") (fileIs "replaced"))
         (.boolLit true)
-        (andE (fileIs "original") (andE (notE (a "lockBusy")) (notE (f "lastDue"))))),
+        (andE (fileIs "original") (andE (notE (a "lockBusy")) (dueIs "notDue")))),
     ("settledCounted",
       andE
         (.ite (orE (fileIs "absent") (fileIs "replaced"))
           (.boolLit true)
-          (andE (fileIs "original") (andE (notE (a "lockBusy")) (notE (f "lastDue")))))
+          (andE (fileIs "original") (andE (notE (a "lockBusy")) (dueIs "notDue"))))
         (orE (a "dryRun") (a "rewriteOk"))),
     ("intentRewritten",
       .ite (orE (a "dryRun") (andE (fileIs "original") (a "lockBusy")))
@@ -236,24 +283,24 @@ def dropInvalidIntentMemberEvent : EventDecl where
     ("stoppedBusy", .boolLit false)
   ]
 
-/-- Latest eligibility result latched by `checkDue`. -/
+/-- Whether `checkDue` freshly evaluated `dueState = due`. -/
 def isDueQuery : QueryDecl where
   name := "isDue"
   ty := .base .bool
-  body := f "lastDue"
+  body := dueIs "due"
 
 /-- Whether deleting an original receipt file is authorized (staged in intent,
-file still original, `checkDue` confirmed `lastDue = true`, and not stopped on
-`LockBusy`). -/
+file still original, fresh `checkDue` confirmed `dueState = due`, and not
+stopped on `LockBusy`). -/
 def canDeleteReceiptQuery : QueryDecl where
   name := "canDeleteReceipt"
   ty := .base .bool
   body := andE (f "inIntent")
-    (andE (fileIs "original") (andE (f "lastDue") (notE (f "stoppedBusy"))))
+    (andE (fileIs "original") (andE (dueIs "due") (notE (f "stoppedBusy"))))
 
 /-- Whether this member was settled out of the intent without being marked
 `decided`, handing it off to the subsequent receipt scan (true for both
-content-hash-changed/damaged files and `!lastDue` members after intent rewrite). -/
+content-hash-changed/damaged files and `notDue` members after intent rewrite). -/
 def handsOffToScanQuery : QueryDecl where
   name := "handsOffToScan"
   ty := .base .bool
@@ -302,12 +349,17 @@ def serverGCReceiptMachine : Machine where
       "absent",
       "replaced",
       "unreadable"
+    ]⟩,
+    ⟨"dueVerdict", [
+      "unchecked",
+      "notDue",
+      "due"
     ]⟩
   ]
   params := []
   fields := [
     ⟨"file", .scalar (.enum "receiptFileState"), enumV 0⟩,
-    ⟨"lastDue", .scalar .bool, boolV false⟩,
+    ⟨"dueState", .scalar (.enum "dueVerdict"), enumV 0⟩,
     ⟨"inIntent", .scalar .bool, boolV false⟩,
     ⟨"decided", .scalar .bool, boolV false⟩,
     ⟨"settled", .scalar .bool, boolV false⟩,
@@ -320,6 +372,7 @@ def serverGCReceiptMachine : Machine where
     stageIntentEvent,
     removeInBatchEvent,
     settleBatchEvent,
+    beginRecoveryEvent,
     externalReplaceEvent,
     externalUnreadableEvent,
     recoverReadableEvent,

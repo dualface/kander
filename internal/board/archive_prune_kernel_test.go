@@ -307,6 +307,105 @@ func TestArchivePruneKernelCopyFailurePreservesDependenciesAndRetries(t *testing
 	}
 }
 
+func TestArchivePruneKernelRunDirFailurePreservesPredecessorLineage(t *testing.T) {
+	// Test BOTH alphabetical orderings between predecessor and successor so the
+	// dependency-ordered deletion cannot pass by alphabetical coincidence.
+	for _, tc := range []struct {
+		name     string
+		predName string
+		succName string
+	}{
+		{name: "pred_sorts_before_succ", predName: "pred-a-run", succName: "succ-z-run"},
+		{name: "succ_sorts_before_pred", predName: "pred-z-run", succName: "succ-a-run"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &backupFixture{root: tempBoard(t)}
+			pred := f.compactedRun(t, tc.predName)
+			succ := f.compactedRun(t, tc.succName)
+			editRun(t, f.root, succ.RunID, func(r *ReviewRun) {
+				r.PreviousRunID = pred.RunID
+			})
+			f.archive(t)
+			for _, cardID := range f.cards {
+				stagePrunePendingIntent(t, f.root, cardID)
+			}
+
+			var predBatch, succBatch ReviewBatch
+			if err := readControlJSON(f.root, reviewPath(f.root, "batches", pred.BatchID+".json"), &predBatch); err != nil {
+				t.Fatal(err)
+			}
+			if err := readControlJSON(f.root, reviewPath(f.root, "batches", succ.BatchID+".json"), &succBatch); err != nil {
+				t.Fatal(err)
+			}
+
+			// Inject a symlink inside the successor's control run directory so
+			// remove(review("runs", succ.RunID), true) fails via requireRegularTree
+			// while the predecessor's control run directory is completely healthy.
+			target := filepath.Join(t.TempDir(), "outside.txt")
+			if err := os.WriteFile(target, []byte("x\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			badLink := reviewPath(f.root, "runs", succ.RunID, "bad-link")
+			if err := os.Symlink(target, badLink); err != nil {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+
+			report, err := PruneArchived(f.root)
+			if err == nil || !strings.Contains(err.Error(), badLink) {
+				t.Fatalf("expected run-dir removal failure naming %s, got report=%+v err=%v", badLink, report, err)
+			}
+			if len(report.Runs) != 0 || len(report.Batches) != 0 || len(report.Plans) != 0 {
+				t.Fatalf("failed successor run removal must keep predecessor and both lineages: %+v", report)
+			}
+			// BOTH successor AND predecessor (plus their batches, closures, plans,
+			// primary compaction receipts, and pending prune intents) MUST stay intact!
+			mustKeep := []string{
+				reviewPath(f.root, "runs", succ.RunID, "run.json"),
+				reviewPath(f.root, "runs", pred.RunID, "run.json"),
+				reviewPath(f.root, "batches", succ.BatchID+".json"),
+				reviewPath(f.root, "batches", pred.BatchID+".json"),
+				reviewPath(f.root, "closures", succ.BatchID+".json"),
+				reviewPath(f.root, "closures", pred.BatchID+".json"),
+				reviewPath(f.root, "plans", succBatch.PlanID+".json"),
+				reviewPath(f.root, "plans", predBatch.PlanID+".json"),
+				compactionReceiptPath(f.root, succ.RunID),
+				compactionReceiptPath(f.root, pred.RunID),
+			}
+			for _, cardID := range f.cards {
+				mustKeep = append(mustKeep, control(f.root, "groups", pruneControlGroup, pruneIntentName(cardID)))
+			}
+			for _, p := range mustKeep {
+				if !pathExists(p) {
+					t.Fatalf("run-dir failure truncated lineage by deleting %s", p)
+				}
+			}
+			for _, rid := range []string{succ.RunID, pred.RunID} {
+				if pathExists(compactionBackupPath(f.root, rid)) {
+					t.Fatalf("compaction backup %s should have been cleaned after primary restore", rid)
+				}
+			}
+
+			// Remove the bad link: retry must prune both runs, batches, plans, and clear intents cleanly.
+			if err := os.Remove(badLink); err != nil {
+				t.Fatal(err)
+			}
+			retryRep, retryErr := PruneArchived(f.root)
+			if retryErr != nil {
+				t.Fatalf("retry PruneArchived after fixing run-dir failure failed: %v", retryErr)
+			}
+			if !slices.Contains(retryRep.Runs, succ.RunID) || !slices.Contains(retryRep.Runs, pred.RunID) {
+				t.Fatalf("retry did not prune both runs: %+v", retryRep)
+			}
+			for i, rid := range []string{pred.RunID, succ.RunID} {
+				after := projectArchivePruneDisk(t, f.root, f.cards[i], rid)
+				if !archiveprune.IsConverged(after, archivePruneParams) {
+					t.Fatalf("run %s did not converge after retry: %+v", rid, after)
+				}
+			}
+		})
+	}
+}
+
 func TestArchivePruneKernelRefusesPendingTransaction(t *testing.T) {
 	f := &backupFixture{root: tempBoard(t)}
 	run := f.compactedRun(t, "kernel-txpend")

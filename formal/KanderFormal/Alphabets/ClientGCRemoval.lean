@@ -2,21 +2,21 @@ import KanderFormal.RegistryTypes
 import KanderFormal.Proofs.ClientGCRemoval
 
 /-! Differential vector alphabet and registry entry for `ClientGCRemoval`
-(`depth := 6`, 18 curated events covering all 14 machine events, plus targeted
-multi-step traces covering the 11-step `pinned -> unlockRegistration ->
-converge` sequence, restart observations, and `preflightResume` refusals). -/
+(`depth := 6`, 19 curated events covering all 14 machine events including all
+three post-prune observations `unregistered`, still-`prunable` transient prune
+failure, and `pinned`, plus targeted multi-step traces). -/
 namespace KanderFormal.Registry
 
 open KanderFormal
 
-/-- Curated 15-event alphabet for `ClientGCRemoval` at `depth := 6`: covers
+/-- Curated 19-event alphabet for `ClientGCRemoval` at `depth := 6`: covers
 the 5-step normal removal path to `isConverged = true` (plus step-6 terminal
 queries/refusals), the 6-step `pruneRegistration` recovery path to
-`removeRecord`, `pruneRegistration` failure into `pinned` and refusal from
-`pinned`, `unlockRegistration` (`pinned -> prunable`), `unregisterDryRunCheck`
-read-only pass on `prunable` vs refusal on `pinned`, stale-record drop when
-`dir = present`, `branchMoved` preservation + intent/record convergence,
-`DryRun` and unlocked refusals, and `preflightResume`. -/
+`removeRecord`, transient `pruneRegistration` failure staying `prunable` vs
+locking into `pinned`, `observePinned`, `unlockRegistration`,
+`unregisterDryRunCheck`, stale-record drop when `dir = present`, `branchMoved`,
+`observeBranchGone`, `observeIntentGone`, `DryRun`/unlocked refusals, and
+`preflightResume`. -/
 def clientGCRemovalEvents : List Event :=
   let t := boolV true
   let f := boolV false
@@ -25,8 +25,9 @@ def clientGCRemovalEvents : List Event :=
     ⟨"removeWorktreeDir", [f, t, f]⟩,
     ⟨"dropStaleRecord", [t, f]⟩,
     ⟨"dropStaleRecord", [t, t]⟩,
-    ⟨"pruneRegistration", [t, f, t]⟩,
-    ⟨"pruneRegistration", [t, f, f]⟩,
+    ⟨"pruneRegistration", [t, f, f, f]⟩,    -- prune succeeded -> unregistered
+    ⟨"pruneRegistration", [t, f, t, t]⟩,    -- transient prune failure -> stays prunable
+    ⟨"pruneRegistration", [t, f, t, f]⟩,    -- became locked -> pinned
     ⟨"observePinned", []⟩,
     ⟨"unlockRegistration", []⟩,
     ⟨"unregisterDryRunCheck", []⟩,
@@ -39,22 +40,33 @@ def clientGCRemovalEvents : List Event :=
     ⟨"removeRecord", [t, f]⟩,
     ⟨"preflightResume", [t, t, t]⟩ ]
 
-/-- Targeted differential traces beyond depth 6 covering `pinned` safe stall,
-external `unlockRegistration` recovery to convergence, and `preflightResume`
-refusals. -/
+/-- Targeted differential traces beyond depth 6 covering transient prune failure
+staying `prunable` (no unlock needed), truly `pinned` safe stall + external
+`unlockRegistration` convergence, `preflightResume` refusals, and restart
+observations. -/
 def clientGCRemovalTraces : List (List Event) :=
   let t := boolV true
   let f := boolV false
-  [ -- Pinned worktree refuses pruneRegistration, unregisterDryRunCheck, deleteBranch;
-    -- after external unlockRegistration, prune -> branch -> intent -> record converges.
+  [ -- Transient git worktree prune failure keeps reg = prunable; DryRun passes
+    -- read-only and retry succeeds without any unlockRegistration.
     [ ⟨"writeRecord", [t, f]⟩,
       ⟨"removeWorktreeDir", [f, t, f]⟩,
-      ⟨"pruneRegistration", [t, f, f]⟩,
-      ⟨"pruneRegistration", [t, f, t]⟩,
+      ⟨"pruneRegistration", [t, f, t, t]⟩,
+      ⟨"unregisterDryRunCheck", []⟩,
+      ⟨"pruneRegistration", [t, f, f, f]⟩,
+      ⟨"deleteBranch", [t, f]⟩,
+      ⟨"removeIntent", [t, f]⟩,
+      ⟨"removeRecord", [t, f]⟩ ],
+    -- Truly pinned worktree refuses pruneRegistration, unregisterDryRunCheck,
+    -- deleteBranch; after external unlockRegistration, prune -> converge.
+    [ ⟨"writeRecord", [t, f]⟩,
+      ⟨"removeWorktreeDir", [f, t, f]⟩,
+      ⟨"pruneRegistration", [t, f, t, f]⟩,
+      ⟨"pruneRegistration", [t, f, f, f]⟩,
       ⟨"unregisterDryRunCheck", []⟩,
       ⟨"deleteBranch", [t, f]⟩,
       ⟨"unlockRegistration", []⟩,
-      ⟨"pruneRegistration", [t, f, t]⟩,
+      ⟨"pruneRegistration", [t, f, f, f]⟩,
       ⟨"deleteBranch", [t, f]⟩,
       ⟨"removeIntent", [t, f]⟩,
       ⟨"removeRecord", [t, f]⟩ ],
@@ -69,9 +81,9 @@ def clientGCRemovalTraces : List (List Event) :=
     [ ⟨"writeRecord", [t, f]⟩,
       ⟨"removeWorktreeDir", [f, t, f]⟩,
       ⟨"observePinned", []⟩,
-      ⟨"pruneRegistration", [t, f, t]⟩,
+      ⟨"pruneRegistration", [t, f, f, f]⟩,
       ⟨"unlockRegistration", []⟩,
-      ⟨"pruneRegistration", [t, f, t]⟩,
+      ⟨"pruneRegistration", [t, f, f, f]⟩,
       ⟨"observeBranchGone", []⟩,
       ⟨"observeIntentGone", []⟩,
       ⟨"removeRecord", [t, f]⟩ ] ]
