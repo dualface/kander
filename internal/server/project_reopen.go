@@ -77,8 +77,8 @@ func (s *Server) reopenProject(u *unopenedProject) {
 		p, err := s.openProject(u.info, revision)
 		s.mu.Lock()
 		u.attempts++
-		if err == nil && !p.startupLeaseLive(s.now()) {
-			err = errors.New("startup lease floor expired before project publication")
+		if err == nil && !p.startupLeaseHealthy(s.now()) {
+			err = errors.New("startup lease reserve below threshold before project publication")
 		}
 		if err != nil {
 			if p != nil {

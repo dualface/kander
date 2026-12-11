@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -412,8 +413,9 @@ func TestStartupBoundaryRefreshSurvivesSlowIndexAndMultiProjectLoad(t *testing.T
 	setup := func(t *testing.T) (dataDir string, alphaID, taskID string, gen uint64, baseTime time.Time) {
 		t.Helper()
 		baseTime = time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+		setupNow := baseTime
 		dataDir = t.TempDir()
-		s, err := Open(Options{DataDir: dataDir, Now: func() time.Time { return baseTime }, Logger: quietIndexLogger()})
+		s, err := Open(Options{DataDir: dataDir, Now: func() time.Time { return setupNow }, Logger: quietIndexLogger()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -426,9 +428,13 @@ func TestStartupBoundaryRefreshSurvivesSlowIndexAndMultiProjectLoad(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Give beta a strictly later CreatedAt so writeRegistry deterministically
+		// orders [alpha, beta] in projects.json across restarts.
+		setupNow = baseTime.Add(time.Second)
 		if _, err := c.Register(t.Context(), "beta", "https://example.invalid/test/beta.git"); err != nil {
 			t.Fatal(err)
 		}
+		setupNow = baseTime
 		p := c.Project(alpha.ID)
 		task, err := p.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "slow-startup", Title: "Slow startup lease", Language: "en"})
 		if err != nil {
@@ -650,6 +656,135 @@ func TestStartupBoundaryRefreshSurvivesSlowIndexAndMultiProjectLoad(t *testing.T
 		betaID := api.ProjectID("beta")
 		if _, err := c.Project(betaID).List(t.Context(), ""); !api.IsCode(err, api.CodeNotReady) {
 			t.Fatalf("chronically slow beta: got %v, want CodeNotReady", err)
+		}
+	})
+
+	t.Run("partial_ttl_erosion_re_refreshes_above_half_ttl", func(t *testing.T) {
+		dataDir, alphaID, taskID, gen, baseTime := setup(t)
+		cur := baseTime
+		clock := func() time.Time { return cur }
+
+		// Simulate beta opening consuming 89s of alpha's 90s TTL (leaving only 1s!).
+		// Because 1s <= ttl/2 (45s), startupLeaseHealthy is false and the publication
+		// barrier MUST re-refresh alpha to a full TTL instead of passing with 1s left.
+		origRefresh := boundaryRefreshStartupLeases
+		erodedOnce := false
+		boundaryRefreshStartupLeases = func(p *project) error {
+			err := origRefresh(p)
+			if p.info.Name == "beta" && !erodedOnce {
+				erodedOnce = true
+				cur = cur.Add(api.DefaultTTL - time.Second)
+			}
+			return err
+		}
+		t.Cleanup(func() { boundaryRefreshStartupLeases = origRefresh })
+
+		s, err := Open(Options{DataDir: dataDir, Now: clock, Logger: quietIndexLogger()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		h := httptest.NewServer(s.Handler())
+		defer h.Close()
+
+		c, err := client.New(h.URL, "host-b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := c.Project(alphaID)
+		shown, err := p.Show(t.Context(), taskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Alpha must have been re-refreshed at cur (T0+89s) to >= T0+89s+90s, NOT left with 1s!
+		wantMin := cur.Add(api.DefaultTTL)
+		if shown.Claim == nil || shown.Claim.Status != api.ClaimActive || shown.Claim.ExpiresAt.Before(wantMin) {
+			t.Fatalf("partial TTL erosion not refreshed: claim=%+v want expires>=%v", shown.Claim, wantMin)
+		}
+		_, err = p.Takeover(t.Context(), "", taskID, api.ClaimRequest{
+			BranchMode:         "main-develop",
+			ClientID:           "host-b",
+			ExecutionID:        "competing-exec",
+			Owner:              "codex",
+			Decision:           "user:takeover",
+			ExpectedGeneration: gen,
+		})
+		if !api.IsCode(err, api.CodeLeaseActive) {
+			t.Fatalf("competing takeover after partial TTL erosion: got %v, want CodeLeaseActive", err)
+		}
+	})
+
+	t.Run("run_foreground_refreshes_after_open_before_serve", func(t *testing.T) {
+		dataDir, alphaID, taskID, gen, baseTime := setup(t)
+		var curNanos atomic.Int64
+		curNanos.Store(baseTime.UnixNano())
+		clock := func() time.Time { return time.Unix(0, curNanos.Load()).UTC() }
+
+		// Advance clock by 2*DefaultTTL inside options.Ready (AFTER Open() returned
+		// and net.Listen + listen-record ran, BEFORE httpServer.Serve begins serving).
+		// RunForeground's pre-Serve refreshServingLeases must restore > ttl/2 reserve
+		// so the very first HTTP request sees ClaimActive and refuses Takeover.
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		addrCh := make(chan string, 1)
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- RunForeground(ctx, Options{
+				DataDir: dataDir,
+				Now:     clock,
+				Logger:  quietIndexLogger(),
+				Ready: func(listen string) {
+					curNanos.Add(int64(2 * api.DefaultTTL))
+					addrCh <- listen
+				},
+			}, "127.0.0.1:0")
+		}()
+
+		var addr string
+		select {
+		case addr = <-addrCh:
+		case err := <-errCh:
+			t.Fatalf("RunForeground exited before Ready: %v", err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for RunForeground Ready")
+		}
+		defer func() {
+			cancel()
+			if err := <-errCh; err != nil {
+				t.Errorf("RunForeground shutdown error: %v", err)
+			}
+		}()
+
+		c, err := client.New("http://"+addr, "host-b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := c.Project(alphaID)
+		shown, err := p.Show(t.Context(), taskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if shown.Claim == nil || shown.Claim.Status != api.ClaimActive {
+			t.Fatalf("first Show after post-Open Ready delay: claim=%+v, want ClaimActive", shown.Claim)
+		}
+		wantMin := clock().Add(api.DefaultTTL)
+		if shown.Claim.ExpiresAt.Before(wantMin) {
+			t.Fatalf("first Show expiry=%v, want >= %v", shown.Claim.ExpiresAt, wantMin)
+		}
+		list, err := p.List(t.Context(), "")
+		if err != nil || len(list.Tasks) != 1 || list.Tasks[0].Claim == nil || list.Tasks[0].Claim.Status != api.ClaimActive {
+			t.Fatalf("first List after post-Open Ready delay: tasks=%+v err=%v", list, err)
+		}
+		_, err = p.Takeover(t.Context(), "", taskID, api.ClaimRequest{
+			BranchMode:         "main-develop",
+			ClientID:           "host-b",
+			ExecutionID:        "competing-exec",
+			Owner:              "codex",
+			Decision:           "user:takeover",
+			ExpectedGeneration: gen,
+		})
+		if !api.IsCode(err, api.CodeLeaseActive) {
+			t.Fatalf("competing takeover after post-Open Ready delay: got %v, want CodeLeaseActive", err)
 		}
 	})
 

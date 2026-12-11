@@ -202,6 +202,54 @@ theorem mem_eraseIdx_of_ne (xs : List JournalEntry) (idx : Nat) (hidx : idx < xs
       · exact Or.inl rfl
       · exact Or.inr (ih k (Nat.lt_of_succ_lt_succ hidx) htl hne)
 
+/-- Number of entries in `xs` matching operation ID `opID`. -/
+def countID (opID : String) : List JournalEntry → Nat
+  | [] => 0
+  | e :: rest => (if e.id == opID then 1 else 0) + countID opID rest
+
+theorem countID_eq_zero_iff (opID : String) (xs : List JournalEntry) :
+    countID opID xs = 0 ↔ ∀ e ∈ xs, e.id ≠ opID := by
+  induction xs with
+  | nil => simp [countID]
+  | cons hd tl ih =>
+    simp only [countID, List.mem_cons, forall_eq_or_imp]
+    by_cases h : hd.id = opID
+    · simp [h]
+    · have hne : (hd.id == opID) = false := beq_false_of_ne h
+      simp [hne, h, ih]
+
+theorem countID_insertByModTime (opID : String) (e : JournalEntry) (xs : List JournalEntry) :
+    countID opID (insertByModTime e xs) = (if e.id == opID then 1 else 0) + countID opID xs := by
+  induction xs with
+  | nil => simp [insertByModTime, countID]
+  | cons hd tl ih =>
+    unfold insertByModTime
+    split
+    · simp [countID]
+    · simp only [countID, ih]; omega
+
+theorem countID_eraseIdx (opID : String) (xs : List JournalEntry) (idx : Nat) (hidx : idx < xs.length) :
+    countID opID (xs.eraseIdx idx) + (if (xs[idx]'hidx).id == opID then 1 else 0) = countID opID xs := by
+  induction xs generalizing idx with
+  | nil => cases hidx
+  | cons hd tl ih =>
+    cases idx with
+    | zero =>
+      simp only [List.eraseIdx_zero, List.tail_cons, List.getElem_cons_zero, countID]
+      omega
+    | succ k =>
+      simp only [List.eraseIdx_cons_succ, List.getElem_cons_succ, countID]
+      have h := ih k (Nat.lt_of_succ_lt_succ hidx)
+      omega
+
+/-- Physical-slot-to-disk-history correspondence once `activeRec` entered `committed/`:
+either the record is still on disk in `committed/` (`slot = 5` and present in `history`),
+or `pruneCommitted` deleted it (`slot = 6` and absent from `history`). -/
+def ActiveSlotMatchesHistory (opID : String) (activeModTime : Nat) (staged : Bool)
+    (activeRec : JP) (history : List JournalEntry) : Prop :=
+  (activeRec = ⟨5, staged, true⟩ ∧ ⟨opID, activeModTime, ⟨5, staged, true⟩⟩ ∈ history) ∨
+  (activeRec = ⟨6, staged, true⟩ ∧ ⟨opID, activeModTime, ⟨5, staged, true⟩⟩ ∉ history)
+
 /-! ## Multi-record journal partitioning and maintenance window -/
 
 def JournalEntry.partitionStep (e : JournalEntry) : JournalEntry :=

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -94,6 +95,7 @@ type Server struct {
 	lock                 *fs.ExclusiveLock
 	lockFile             *os.File
 	ready                atomic.Bool
+	handlerActivated     atomic.Bool
 	closing              atomic.Bool
 	closeOnce            func() error
 	indexWorkers         sync.WaitGroup
@@ -236,8 +238,10 @@ func Open(o Options) (*Server, error) {
 func (s *Server) Close() error { return s.closeOnce() }
 
 func (s *Server) close() error {
+	s.mu.Lock()
 	s.closing.Store(true)
 	s.ready.Store(false)
+	s.mu.Unlock()
 	s.shutdownCancel()
 	// An opener either published before closing or discards its private project.
 	s.openWorkers.Wait()
@@ -402,8 +406,9 @@ func (s *Server) openProject(info api.Project, bindingRevision uint64) (*project
 
 func (p *project) discardOpen() error {
 	p.releaseRemarks()
-	if p.index != nil {
-		return p.index.Close()
+	if idx := p.index; idx != nil {
+		p.index = nil
+		return idx.Close()
 	}
 	return nil
 }
@@ -490,7 +495,12 @@ func (s *Server) writeRegistry() error {
 		stored.BoardPath = ""
 		reg.Projects = append(reg.Projects, stored)
 	}
-	slices.SortFunc(reg.Projects, func(a, b api.Project) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	slices.SortFunc(reg.Projects, func(a, b api.Project) int {
+		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
 	return writeJSON(s.data, "projects.json", reg)
 }
 

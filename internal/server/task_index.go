@@ -92,12 +92,14 @@ func (p *project) unlockBoard() {
 			p.invalidateIndex(err)
 		} else {
 			clear(p.indexDirty)
-			if p.indexRebuilding.Load() && p.indexWake != nil {
-				if next, ok := boardRecoveryStep(p.recoveryState(false, false), boardrecovery.FullImportReconciled{}, boardrecovery.Params{}); ok {
-					p.indexRebuilding.Store(next.Phase == boardrecovery.ProjectPhaseRebuilding)
+			if !p.recoveryLeasePending {
+				if p.indexRebuilding.Load() && p.indexWake != nil {
+					if next, ok := boardRecoveryStep(p.recoveryState(false, false), boardrecovery.FullImportReconciled{}, boardrecovery.Params{}); ok {
+						p.indexRebuilding.Store(next.Phase == boardrecovery.ProjectPhaseRebuilding)
+					}
+				} else if !p.importBroken {
+					p.indexRebuilding.Store(false)
 				}
-			} else if !p.importBroken {
-				p.indexRebuilding.Store(false)
 			}
 			p.wakeIndexRebuild()
 		}
@@ -223,12 +225,9 @@ func (p *project) tryIndexRebuild() (bool, error) {
 		p.indexWake = nil
 		return false, nil
 	}
-	var (
-		state   boardrecovery.State
-		settled bool
-	)
+	var state boardrecovery.State
 	if err == nil {
-		state, settled, err = p.recoverBoardTransactions()
+		state, err = p.recoverBoardTransactions()
 	}
 	if err == nil {
 		if !boardRecoveryCanReconcile(state, boardrecovery.Params{}) {
@@ -238,10 +237,13 @@ func (p *project) tryIndexRebuild() (bool, error) {
 			err = p.reconcileIndex()
 			if err == nil {
 				clear(p.indexDirty)
-				if settled {
+				if p.recoveryLeasePending {
 					err = boundaryRefreshStartupLeases(p)
-					if err == nil && !p.startupLeaseLive(p.server.now()) {
-						err = errors.New("startup lease floor expired during index rebuild")
+					if err == nil && !p.startupLeaseHealthy(p.server.now()) {
+						err = errors.New("startup lease reserve below threshold during index rebuild")
+					}
+					if err == nil {
+						p.recoveryLeasePending = false
 					}
 				}
 			}

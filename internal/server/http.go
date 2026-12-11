@@ -23,8 +23,13 @@ const maxBody = 32 << 20
 // maxWait bounds an event long poll.
 const maxWait = 60 * time.Second
 
-// Handler returns the /api/v1 routes.
+// Handler returns the /api/v1 routes. On its first activation on an opened
+// server, it re-enforces the startup lease publication barrier so any delay
+// between Open() and mounting the HTTP handler cannot expose a lapsed lease.
 func (s *Server) Handler() http.Handler {
+	if s.handlerActivated.CompareAndSwap(false, true) {
+		s.refreshServingLeases()
+	}
 	return s.routes().handler()
 }
 

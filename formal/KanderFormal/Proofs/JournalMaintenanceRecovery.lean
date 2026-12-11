@@ -16,7 +16,9 @@ per-entry composite transition relation (`MaintStep`) that compose:
    maintenance-window gating, partitioning (`partitionMove`), two-step commits
    (`markCommitted` -> `pendingCommitted` -> `finishCommitRename` -> `committed`
    preserving `ModTime` in production `(ModTime, file.name)` order), visibility,
-   and single-entry `pruneCommitted` deletion steps (`MaintStep.pruneOne`);
+   and single-entry `pruneCommitted` deletion steps (`MaintStep.pruneOne`) that
+   advance `activeRec.slot` to `6` (`pruned`) whenever the active record itself
+   is deleted from disk, preserving exact `ActiveSlotMatchesHistory`;
 3. `Proofs.JournalDecode` for directory entry classification and record decode;
 4. `Proofs.FormMigration` (`ValidatedMigrationStep`, `original_bytes_never_lost`,
    `admitted_migration_trace_converges`, `out_of_bounds_migration_refused_zero_mutation`)
@@ -57,11 +59,11 @@ private abbrev p0 : Params := fun _ => 0
 `partitionJournalWithCheckpoint`, `commitOperation`, and `pruneCommitted`:
 - `ordCut`, `ordDisk`: ordinary staged files, entries, and versions on disk;
 - `migDisk`: legacy single-file card migration files on disk;
-- `activeRec`: the active operation's journal slot in `.kander/operations/`;
+- `activeRec`: the active operation's physical journal slot (`1, 3, 4, 5`, or
+  `6` once pruned from `committed/`);
 - `history`: live records in `.kander/operations/committed/` sorted descending
   by production `(ModTime, file.name)` order;
-- `activeInHistory`: whether `activeRec` has been renamed into `committed/`
-  (inserted at its preserved `(activeModTime, opID)` rank, NOT hardcoded rank 0). -/
+- `activeInHistory`: whether `activeRec` has passed commit-rename into `committed/`. -/
 structure MaintState (α : Type) (j : Journal α) where
   ordCut          : Cut j
   ordDisk         : Storage α
@@ -74,7 +76,8 @@ structure MaintState (α : Type) (j : Journal α) where
 step is gated directly by the Lean kernels (`JournalPartition`, `JournalDisk`,
 and `FormMigration.ValidatedMigrationStep`), including single-entry `pruneOne`
 deletion steps matching `checkpoint("journal-pruned")` after each removal in
-`internal/board/journal_retention.go:90-112`. -/
+`internal/board/journal_retention.go:90-112`. When `pruneOne` removes the entry
+whose ID is `opID`, it advances `activeRec.slot` to `6` (`pruned`). -/
 inductive MaintStep [DecidableEq α] {j : Journal α}
     (l : Layout j) (d0 : Storage α) (migSpec : MigrationPathSpec)
     (before after : List Char) (opID : String) (activeModTime : Nat)
@@ -119,7 +122,7 @@ inductive MaintStep [DecidableEq α] {j : Journal α}
           history := insertByModTime ⟨opID, activeModTime, jp'⟩ st.history,
           activeInHistory := true }
   | pruneOne {st : MaintState α j} {idx : Nat}
-      (hslot : st.activeRec.slot = 5)
+      (hslot : st.activeRec.slot = 5 ∨ st.activeRec.slot = 6)
       (hin : st.activeInHistory = true)
       (hidx : idx < st.history.length)
       (hstep : step Machines.JournalPartition.journalPartitionMachine p0
@@ -127,7 +130,9 @@ inductive MaintStep [DecidableEq α] {j : Journal α}
         ⟨"prune", [boolV stagingValid, boolV (decide (idx < retention))]⟩ =
         some (enc { (st.history[idx]'hidx).jp with slot := 6 })) :
       MaintStep l d0 migSpec before after opID activeModTime maintenance activeCards stagingValid retention st
-        { st with history := st.history.eraseIdx idx }
+        { st with
+          activeRec := if (st.history[idx]'hidx).id == opID then { st.activeRec with slot := 6 } else st.activeRec,
+          history := st.history.eraseIdx idx }
 
 def initialMaintState {j : Journal α} (d0 : Storage α) (before : List Char)
     (legacy staged : Bool) (history0 : List JournalEntry) : MaintState α j :=
@@ -197,9 +202,36 @@ private theorem enc_inj {a b : JP} (h : enc a = enc b) : a = b := by
   simp [enc, lookup] at hslot hst hpub
   cases a; cases b; cases hslot; cases hst; cases hpub; rfl
 
+private theorem pruneOne_preserves_active_slot {opID : String} {activeModTime : Nat} {staged : Bool}
+    {activeRec : JP} {hist : List JournalEntry} {idx : Nat} (hidx : idx < hist.length)
+    (hmatch : ActiveSlotMatchesHistory opID activeModTime staged activeRec hist)
+    (hcnt : countID opID hist ≤ 1) :
+    let rec' := if (hist[idx]'hidx).id == opID then { activeRec with slot := 6 } else activeRec
+    ActiveSlotMatchesHistory opID activeModTime staged rec' (hist.eraseIdx idx) ∧
+    countID opID (hist.eraseIdx idx) ≤ 1 := by
+  have hce := countID_eraseIdx opID hist idx hidx
+  by_cases hid : (hist[idx]'hidx).id = opID
+  · have hbe : ((hist[idx]'hidx).id == opID) = true := beq_iff_eq.mpr hid
+    simp only [hbe, ↓reduceIte] at hce ⊢
+    have hcnt0 : countID opID (hist.eraseIdx idx) = 0 := by omega
+    have hnoMem : ⟨opID, activeModTime, ⟨5, staged, true⟩⟩ ∉ hist.eraseIdx idx := by
+      intro hmem
+      have hall := (countID_eq_zero_iff opID (hist.eraseIdx idx)).mp hcnt0
+      exact hall _ hmem rfl
+    have hrec6 : ({ activeRec with slot := 6 } : JP) = ⟨6, staged, true⟩ := by
+      rcases hmatch with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> rfl
+    exact ⟨Or.inr ⟨hrec6, hnoMem⟩, by omega⟩
+  · have hbe : ((hist[idx]'hidx).id == opID) = false := beq_false_of_ne hid
+    simp only [hbe, Bool.false_eq_true, ↓reduceIte] at hce ⊢
+    refine ⟨?_, by omega⟩
+    rcases hmatch with ⟨hr5, hmem⟩ | ⟨hr6, hnot⟩
+    · refine Or.inl ⟨hr5, mem_eraseIdx_of_ne hist idx hidx hmem ?_⟩
+      intro heq; apply hid; exact congrArg JournalEntry.id heq.symm
+    · refine Or.inr ⟨hr6, fun hmem => hnot (List.Sublist.subset (List.eraseIdx_sublist hist idx) hmem)⟩
+
 /-- Invariant holding on every persistent crash cut reachable from an initial
 prepared state under `MaintStep` (including every intermediate single-entry
-`pruneOne` deletion prefix). -/
+`pruneOne` deletion prefix and physical `activeRec.slot = 6` when pruned). -/
 def ReachableMaintInv [DecidableEq α] {j : Journal α}
     (l : Layout j) (d0 : Storage α) (migSpec : MigrationPathSpec)
     (before after : List Char) (opID : String) (activeModTime : Nat)
@@ -208,13 +240,17 @@ def ReachableMaintInv [DecidableEq α] {j : Journal α}
   Trace (Durable l) (prepared j, d0) (st.ordCut, st.ordDisk) ∧
   StepTrace (ValidatedMigrationStep migSpec before after) (initialMigrationDisk before) st.migDisk ∧
   st.activeRec.staged = staged ∧
-  (st.activeRec.slot = 1 ∨ st.activeRec.slot = 3 ∨ st.activeRec.slot = 4 ∨ st.activeRec.slot = 5) ∧
-  ((st.activeRec.slot = 4 ∨ st.activeRec.slot = 5) →
+  (st.activeRec.slot = 1 ∨ st.activeRec.slot = 3 ∨ st.activeRec.slot = 4 ∨
+    st.activeRec.slot = 5 ∨ st.activeRec.slot = 6) ∧
+  ((st.activeRec.slot = 4 ∨ st.activeRec.slot = 5 ∨ st.activeRec.slot = 6) →
     st.ordCut = .committed ∧ st.ordDisk = atCut l d0 .committed ∧
     st.migDisk = finalMigrationDisk after ∧ st.activeRec.pub = true) ∧
-  (st.activeRec.slot ≠ 5 → st.activeInHistory = false ∧ st.history = history0) ∧
-  (st.activeRec.slot = 5 →
+  ((st.activeRec.slot ≠ 5 ∧ st.activeRec.slot ≠ 6) →
+    st.activeInHistory = false ∧ st.history = history0) ∧
+  ((st.activeRec.slot = 5 ∨ st.activeRec.slot = 6) →
     st.activeInHistory = true ∧
+    ActiveSlotMatchesHistory opID activeModTime staged st.activeRec st.history ∧
+    countID opID st.history ≤ 1 ∧
     HistoryProtectedFrom retention
       (insertByModTime ⟨opID, activeModTime, ⟨5, staged, true⟩⟩ history0) st.history) ∧
   (∀ e ∈ st.history, e.jp.slot < 7) ∧
@@ -224,20 +260,23 @@ private theorem maintStep_preserves_inv [DecidableEq α] {j : Journal α}
     {l : Layout j} {d0 : Storage α} {migSpec : MigrationPathSpec}
     {before after : List Char} {opID : String} {activeModTime : Nat}
     {staged : Bool} {history0 : List JournalEntry}
+    (hfresh : ∀ e ∈ history0, e.id ≠ opID)
     {maintenance activeCards stagingValid : Bool} {retention : Nat}
     {st st' : MaintState α j}
     (hinv : ReachableMaintInv l d0 migSpec before after opID activeModTime staged history0 retention st)
     (hstep : MaintStep l d0 migSpec before after opID activeModTime maintenance activeCards stagingValid retention st st') :
     ReachableMaintInv l d0 migSpec before after opID activeModTime staged history0 retention st' := by
-  rcases hinv with ⟨hord, hmig, hstg, hsl, hcomm, hnot5, h5, hhist, hsort⟩
+  rcases hinv with ⟨hord, hmig, hstg, hsl, hcomm, hnot56, h56, hhist, hsort⟩
+  have hcntBase : countID opID (insertByModTime ⟨opID, activeModTime, ⟨5, staged, true⟩⟩ history0) ≤ 1 := by
+    rw [countID_insertByModTime, (countID_eq_zero_iff opID history0).mpr hfresh]; simp
   cases hstep with
   | partitionActive _ hmove _ =>
     have hlt : st.activeRec.slot < 7 := by omega
     rw [step_partitionMove p0 st.activeRec hlt] at hmove
-    rcases hsl with h1 | h3 | h4 | h5s
+    rcases hsl with h1 | h3 | h4 | h5s | h6s
     · simp [h1] at hmove
       have hjp := enc_inj hmove; subst hjp
-      obtain ⟨hnin, hheq⟩ := hnot5 (by omega)
+      obtain ⟨hnin, hheq⟩ := hnot56 ⟨by omega, by omega⟩
       refine ⟨hord, hmig, hstg, Or.inr (Or.inl rfl), ?_, ?_, ?_, hhist, hsort⟩
       · intro h; simp at h
       · intro _; exact ⟨hnin, hheq⟩
@@ -246,17 +285,18 @@ private theorem maintStep_preserves_inv [DecidableEq α] {j : Journal α}
     · simp [h4] at hmove
       have hjp := enc_inj hmove; subst hjp
       obtain ⟨hc, hd, hm, _⟩ := hcomm (Or.inl h4)
-      obtain ⟨_, hheq⟩ := hnot5 (by omega)
+      obtain ⟨_, hheq⟩ := hnot56 ⟨by omega, by omega⟩
       have hrec : ({ st.activeRec with slot := 5, pub := true } : JP) = ⟨5, staged, true⟩ := by
         cases h : st.activeRec; simp [h] at hstg; simp [hstg]
       have hsort' : SortedByModTime (insertByModTime ⟨opID, activeModTime, ⟨5, staged, true⟩⟩ history0) := by
         rw [← hheq]; exact insertByModTime_sorted _ _ hsort
-      refine ⟨hord, hmig, hstg, Or.inr (Or.inr (Or.inr rfl)), ?_, ?_, ?_, ?_, ?_⟩
+      refine ⟨hord, hmig, hstg, Or.inr (Or.inr (Or.inr (Or.inl rfl))), ?_, ?_, ?_, ?_, ?_⟩
       · intro _; exact ⟨hc, hd, hm, rfl⟩
       · intro h; simp at h
       · intro _
         simp only [beq_self_eq_true, ↓reduceIte, hrec, hheq]
-        exact ⟨trivial, hsort', fun _ h => h, fun _ _ => rfl, fun _ h _ => h, fun _ h _ => h⟩
+        exact ⟨trivial, Or.inl ⟨rfl, (mem_insertByModTime _ _ _).mpr (Or.inl rfl)⟩, hcntBase,
+          hsort', fun _ h => h, fun _ _ => rfl, fun _ h _ => h, fun _ h _ => h⟩
       · intro e he
         simp only [beq_self_eq_true, ↓reduceIte] at he
         rw [mem_insertByModTime] at he
@@ -265,19 +305,20 @@ private theorem maintStep_preserves_inv [DecidableEq α] {j : Journal α}
         · exact hhist e he
       · simp only [beq_self_eq_true, ↓reduceIte, hrec, hheq]; exact hsort'
     · simp [h5s] at hmove
+    · simp [h6s] at hmove
   | replayOrd hs hdur =>
     refine ⟨ordTrace_trans hord (JournalPrefix.Trace.cons hdur (JournalPrefix.Trace.nil _)),
-      hmig, hstg, hsl, ?_, hnot5, h5, hhist, hsort⟩
-    intro h; dsimp only at h; rcases h with h4 | h5' <;> omega
+      hmig, hstg, hsl, ?_, hnot56, h56, hhist, hsort⟩
+    intro h; dsimp only at h; omega
   | replayMig hs hms =>
-    refine ⟨hord, StepTrace.trans hmig (StepTrace.single hms), hstg, hsl, ?_, hnot5, h5, hhist, hsort⟩
-    intro h; dsimp only at h; rcases h with h4 | h5' <;> omega
+    refine ⟨hord, StepTrace.trans hmig (StepTrace.single hms), hstg, hsl, ?_, hnot56, h56, hhist, hsort⟩
+    intro h; dsimp only at h; omega
   | markCommitted hslot ho hm hmk =>
     have hlt : st.activeRec.slot < 7 := by omega
     rw [step_markCommitted p0 st.activeRec hlt] at hmk
     simp [hslot] at hmk
     have hjp := enc_inj hmk; subst hjp
-    obtain ⟨hnin, hheq⟩ := hnot5 (by omega)
+    obtain ⟨hnin, hheq⟩ := hnot56 ⟨by omega, by omega⟩
     refine ⟨hord, hmig, hstg, Or.inr (Or.inr (Or.inl rfl)), ?_, ?_, ?_, hhist, hsort⟩
     · intro _; exact ⟨ho.1, ho.2, hm, rfl⟩
     · intro _; exact ⟨hnin, hheq⟩
@@ -285,23 +326,24 @@ private theorem maintStep_preserves_inv [DecidableEq α] {j : Journal α}
   | finishCommitRename _ hf =>
     have hlt : st.activeRec.slot < 7 := by omega
     rw [step_finishCommitRename p0 st.activeRec hlt] at hf
-    rcases hsl with h1 | h3 | h4 | h5s
+    rcases hsl with h1 | h3 | h4 | h5s | h6s
     · simp [h1] at hf
     · simp [h3] at hf
     · simp [h4] at hf
       have hjp := enc_inj hf; subst hjp
       obtain ⟨hc, hd, hm, _⟩ := hcomm (Or.inl h4)
-      obtain ⟨_, hheq⟩ := hnot5 (by omega)
+      obtain ⟨_, hheq⟩ := hnot56 ⟨by omega, by omega⟩
       have hrec : ({ st.activeRec with slot := 5, pub := true } : JP) = ⟨5, staged, true⟩ := by
         cases h : st.activeRec; simp [h] at hstg; simp [hstg]
       have hsort' : SortedByModTime (insertByModTime ⟨opID, activeModTime, ⟨5, staged, true⟩⟩ history0) := by
         rw [← hheq]; exact insertByModTime_sorted _ _ hsort
-      refine ⟨hord, hmig, hstg, Or.inr (Or.inr (Or.inr rfl)), ?_, ?_, ?_, ?_, ?_⟩
+      refine ⟨hord, hmig, hstg, Or.inr (Or.inr (Or.inr (Or.inl rfl))), ?_, ?_, ?_, ?_, ?_⟩
       · intro _; exact ⟨hc, hd, hm, rfl⟩
       · intro h; simp at h
       · intro _
         simp only [hrec, hheq]
-        exact ⟨trivial, hsort', fun _ h => h, fun _ _ => rfl, fun _ h _ => h, fun _ h _ => h⟩
+        exact ⟨trivial, Or.inl ⟨rfl, (mem_insertByModTime _ _ _).mpr (Or.inl rfl)⟩, hcntBase,
+          hsort', fun _ h => h, fun _ _ => rfl, fun _ h _ => h, fun _ h _ => h⟩
       · intro e he
         rw [mem_insertByModTime] at he
         rcases he with rfl | he
@@ -309,85 +351,118 @@ private theorem maintStep_preserves_inv [DecidableEq α] {j : Journal α}
         · exact hhist e he
       · simp only [hrec, hheq]; exact hsort'
     · simp [h5s] at hf
-  | pruneOne hs5 hin hidx hpr =>
-    obtain ⟨_, hprot⟩ := h5 hs5
+    · simp [h6s] at hf
+  | @pruneOne idx hs56 hin hidx hpr =>
+    obtain ⟨_, hmatch, hcnt, hprot⟩ := h56 hs56
     obtain ⟨hsv, _, _, _⟩ := prune_accept_facts (hhist _ (List.getElem_mem hidx)) hpr
     subst hsv
     have hprot' := pruneOne_preserves_protected hidx hhist hprot hpr
-    refine ⟨hord, hmig, hstg, Or.inr (Or.inr (Or.inr hs5)), hcomm,
-      fun hne5 => absurd hs5 hne5, ?_, ?_, eraseIdx_sorted _ _ hsort⟩
-    · intro _; exact ⟨hin, hprot'⟩
-    · intro e he
-      exact hhist e (List.Sublist.subset (List.eraseIdx_sublist st.history _) he)
+    obtain ⟨hmatch', hcnt'⟩ := pruneOne_preserves_active_slot hidx hmatch hcnt
+    have ⟨hc, hd, hm, hp⟩ := hcomm (Or.inr hs56)
+    have hslot' : (if (st.history[idx]'hidx).id == opID then { st.activeRec with slot := 6 } else st.activeRec).slot = 5 ∨
+        (if (st.history[idx]'hidx).id == opID then { st.activeRec with slot := 6 } else st.activeRec).slot = 6 := by
+      split <;> simp [hs56]
+    have hstg' : (if (st.history[idx]'hidx).id == opID then { st.activeRec with slot := 6 } else st.activeRec).staged = staged := by
+      split <;> simp [hstg]
+    have hpub' : (if (st.history[idx]'hidx).id == opID then { st.activeRec with slot := 6 } else st.activeRec).pub = true := by
+      split <;> simp [hp]
+    refine ⟨hord, hmig, hstg', Or.inr (Or.inr (Or.inr hslot')),
+      fun _ => ⟨hc, hd, hm, hpub'⟩,
+      fun ⟨hn5, hn6⟩ => by
+        dsimp only at hn5 hn6
+        rcases hslot' with h | h
+        · exact absurd h hn5
+        · exact absurd h hn6,
+      fun _ => ⟨hin, hmatch', hcnt', hprot'⟩,
+      fun e he => hhist e (List.Sublist.subset (List.eraseIdx_sublist st.history _) he),
+      eraseIdx_sorted _ _ hsort⟩
 
-/-- From ANY committed state `s5` (including after ANY crash-interrupted prefix
-of 0, 1, 2, ..., k `pruneOne` deletions), repeating single-entry `MaintStep.pruneOne`
-terminates at `stFinal` satisfying `HistoryFullyPruned` while preserving
-`HistoryProtectedFrom retention base stFinal.history`. -/
 private theorem finish_prune_prefix [DecidableEq α] {j : Journal α}
     (l : Layout j) (d0 : Storage α) (migSpec : MigrationPathSpec)
     (before after : List Char) (opID : String) (activeModTime : Nat)
-    (maintenance activeCards : Bool) (retention : Nat)
+    (staged : Bool) (maintenance activeCards : Bool) (retention : Nat)
     (base : List JournalEntry) :
-    ∀ (n : Nat) (s5 : MaintState α j),
-      s5.history.length = n →
-      s5.activeRec.slot = 5 →
-      s5.activeInHistory = true →
-      (∀ e ∈ s5.history, e.jp.slot < 7) →
-      HistoryProtectedFrom retention base s5.history →
+    ∀ (n : Nat) (s56 : MaintState α j),
+      s56.history.length = n →
+      (s56.activeRec.slot = 5 ∨ s56.activeRec.slot = 6) →
+      s56.activeInHistory = true →
+      ActiveSlotMatchesHistory opID activeModTime staged s56.activeRec s56.history →
+      countID opID s56.history ≤ 1 →
+      (∀ e ∈ s56.history, e.jp.slot < 7) →
+      HistoryProtectedFrom retention base s56.history →
       ∃ stF : MaintState α j,
-        StepTrace (MaintStep l d0 migSpec before after opID activeModTime maintenance activeCards true retention) s5 stF ∧
-        stF.ordCut = s5.ordCut ∧ stF.ordDisk = s5.ordDisk ∧
-        stF.migDisk = s5.migDisk ∧ stF.activeRec = s5.activeRec ∧
+        StepTrace (MaintStep l d0 migSpec before after opID activeModTime maintenance activeCards true retention) s56 stF ∧
+        stF.ordCut = s56.ordCut ∧ stF.ordDisk = s56.ordDisk ∧
+        stF.migDisk = s56.migDisk ∧
+        ActiveSlotMatchesHistory opID activeModTime staged stF.activeRec stF.history ∧
         stF.activeInHistory = true ∧
         HistoryFullyPruned retention stF.history ∧
         HistoryProtectedFrom retention base stF.history := by
   intro n
   induction n with
   | zero =>
-    intro s5 hlen hs5 hin hvalid hprot
-    have hempty : s5.history = [] := List.eq_nil_of_length_eq_zero hlen
-    refine ⟨s5, StepTrace.nil s5, rfl, rfl, rfl, rfl, hin, ?_, hprot⟩
+    intro s56 hlen _ hin hmatch _ _ hprot
+    have hempty : s56.history = [] := List.eq_nil_of_length_eq_zero hlen
+    refine ⟨s56, StepTrace.nil s56, rfl, rfl, rfl, hmatch, hin, ?_, hprot⟩
     intro i hi; rw [hempty] at hi; cases hi
   | succ k ih =>
-    intro s5 hlen hs5 hin hvalid hprot
-    cases hfind : findPrunableIdx retention s5.history with
+    intro s56 hlen hs56 hin hmatch hcnt hvalid hprot
+    cases hfind : findPrunableIdx retention s56.history with
     | none =>
-      exact ⟨s5, StepTrace.nil s5, rfl, rfl, rfl, rfl, hin,
+      exact ⟨s56, StepTrace.nil s56, rfl, rfl, rfl, hmatch, hin,
         findPrunableIdx_none hvalid hfind, hprot⟩
     | some idx =>
       obtain ⟨hidx, hge, h5, hnstg⟩ := findPrunableIdx_some hfind
       have hpr : step Machines.JournalPartition.journalPartitionMachine p0
-          (enc (s5.history[idx]'hidx).jp)
+          (enc (s56.history[idx]'hidx).jp)
           ⟨"prune", [boolV true, boolV (decide (idx < retention))]⟩ =
-          some (enc { (s5.history[idx]'hidx).jp with slot := 6 }) := by
+          some (enc { (s56.history[idx]'hidx).jp with slot := 6 }) := by
         rw [step_prune p0 _ (hvalid _ (List.getElem_mem hidx))]
         have hw : decide (idx < retention) = false := decide_eq_false (by omega)
         simp [hw, h5, hnstg]
       have hstep := MaintStep.pruneOne (l := l) (d0 := d0) (migSpec := migSpec)
         (before := before) (after := after) (opID := opID) (activeModTime := activeModTime)
         (maintenance := maintenance) (activeCards := activeCards) (stagingValid := true)
-        (retention := retention) hs5 hin hidx hpr
-      let sNext : MaintState α j := { s5 with history := s5.history.eraseIdx idx }
+        (retention := retention) hs56 hin hidx hpr
+      let rec' := if (s56.history[idx]'hidx).id == opID then { s56.activeRec with slot := 6 } else s56.activeRec
+      let sNext : MaintState α j := { s56 with activeRec := rec', history := s56.history.eraseIdx idx }
       have hlen' : sNext.history.length = k := by
         have hlt : idx < k + 1 := by omega
         simp [sNext, List.length_eraseIdx, hlen, hlt]
+      have hs56' : sNext.activeRec.slot = 5 ∨ sNext.activeRec.slot = 6 := by
+        dsimp only [sNext, rec']; split <;> simp [hs56]
+      obtain ⟨hmatch', hcnt'⟩ := pruneOne_preserves_active_slot hidx hmatch hcnt
       have hvalid' : ∀ e ∈ sNext.history, e.jp.slot < 7 := fun e he =>
-        hvalid e (List.Sublist.subset (List.eraseIdx_sublist s5.history idx) he)
+        hvalid e (List.Sublist.subset (List.eraseIdx_sublist s56.history idx) he)
       have hprot' := pruneOne_preserves_protected hidx hvalid hprot hpr
-      obtain ⟨stF, htr, hord, hdsk, hmig, hrec, hinF, hfp, hprF⟩ :=
-        ih sNext hlen' hs5 hin hvalid' hprot'
-      exact ⟨stF, StepTrace.cons hstep htr, hord, hdsk, hmig, hrec, hinF, hfp, hprF⟩
+      obtain ⟨stF, htr, hord, hdsk, hmig, hmatchF, hinF, hfp, hprF⟩ :=
+        ih sNext hlen' hs56' hin hmatch' hcnt' hvalid' hprot'
+      exact ⟨stF, StepTrace.cons hstep htr, hord, hdsk, hmig, hmatchF, hinF, hfp, hprF⟩
 
-/-- Main composite crash-recovery convergence theorem over the shared persistent
-state `MaintState` and per-entry `MaintStep` execution relation:
-From ANY crash cut `st` reachable from `initialMaintState` (whether `legacy`
-slot 1, `pendingPrepared` slot 3 mid-replay or mid-migration, `pendingCommitted`
-slot 4 `"journal-committed-phase"` before commit rename, OR slot 5 after ANY
-arbitrary prefix of 0, 1, ..., k single-entry `pruneOne` deletions), restarting
-converges to `stFinal` with ordinary replay, form migration, commit rename at
-preserved `(activeModTime, opID)` rank, and `HistoryFullyPruned` +
-`HistoryProtectedFrom` under production `(ModTime, file.name)` ordering. -/
+private theorem active_slot_queries {opID : String} {activeModTime : Nat} {staged : Bool}
+    {rec : JP} {hist : List JournalEntry}
+    (hmatch : ActiveSlotMatchesHistory opID activeModTime staged rec hist) :
+    evalQuery Machines.JournalPartition.journalPartitionMachine p0 (enc rec)
+      Machines.JournalPartition.publishedVisibleQuery = some (boolV true) ∧
+    evalQuery Machines.JournalPartition.journalPartitionMachine p0 (enc rec)
+      Machines.JournalPartition.classifyPendingQuery = some (enumV 0) := by
+  rcases hmatch with ⟨rfl, _⟩ | ⟨rfl, _⟩
+  · exact ⟨by rw [query_publishedVisible p0 _ (by simp)]; rfl,
+           by rw [query_classifyPending p0 _ (by simp)]; rfl⟩
+  · exact ⟨by rw [query_publishedVisible p0 _ (by simp)]; rfl,
+           by rw [query_classifyPending p0 _ (by simp)]; rfl⟩
+
+/-- Main composite crash-recovery convergence theorem over `MaintState` and
+per-entry `MaintStep`:
+From ANY crash cut `st` reachable from `initialMaintState` (slot 1 legacy,
+slot 3 mid-replay/mid-migration, slot 4 `"journal-committed-phase"`, or slot 5/6
+after ANY prefix of single-entry `pruneOne` deletions), restarting converges to
+`stFinal` satisfying:
+- ordinary staged replay at `.committed`, form migration at `finalMigrationDisk`,
+- `ActiveSlotMatchesHistory opID activeModTime staged stFinal.activeRec stFinal.history`
+  (physical slot `5` iff still on disk in `committed/`, physical slot `6` iff pruned),
+- `publishedVisible = true` and `classifyPending = none` in both slot 5 and slot 6,
+- `HistoryFullyPruned` and `HistoryProtectedFrom` under production `(ModTime, file.name)` order. -/
 theorem full_maintenance_recovery_converges [DecidableEq α]
     {j : Journal α} (l : Layout j) (d0 : Storage α) (good : Prepared l d0)
     (owners : Owners l) (ns : Names l d0) (old : InitialVersions l d0)
@@ -397,6 +472,7 @@ theorem full_maintenance_recovery_converges [DecidableEq α]
     (legacy staged : Bool) (history0 : List JournalEntry)
     (hhist0 : ∀ e ∈ history0, e.jp.slot < 7)
     (hsort0 : SortedByModTime history0)
+    (hfresh : ∀ e ∈ history0, e.id ≠ opID)
     (maintenance activeCards : Bool)
     (hwin : maintenance = true ∨ activeCards = false ∨ legacy = false)
     (retention : Nat)
@@ -413,7 +489,7 @@ theorem full_maintenance_recovery_converges [DecidableEq α]
       stFinal.ordCut = .committed ∧
       stFinal.ordDisk = atCut l d0 .committed ∧
       stFinal.migDisk = finalMigrationDisk after ∧
-      stFinal.activeRec = ⟨5, staged, true⟩ ∧
+      ActiveSlotMatchesHistory opID activeModTime staged stFinal.activeRec stFinal.history ∧
       evalQuery Machines.JournalPartition.journalPartitionMachine p0 (enc stFinal.activeRec)
         Machines.JournalPartition.publishedVisibleQuery = some (boolV true) ∧
       evalQuery Machines.JournalPartition.journalPartitionMachine p0 (enc stFinal.activeRec)
@@ -429,24 +505,30 @@ theorem full_maintenance_recovery_converges [DecidableEq α]
     · intro h; cases legacy <;> simp [initialMaintState] at h
     · intro _; exact ⟨rfl, rfl⟩
     · intro h; cases legacy <;> simp [initialMaintState] at h
-  have hinv := hreach.preserve (fun _ _ hi hs => maintStep_preserves_inv hi hs) hinv0
-  rcases hinv with ⟨hord, hmig, hstg, hsl, hcomm, hnot5, h5, hhist, hsort⟩
+  have hinv := hreach.preserve (fun _ _ hi hs => maintStep_preserves_inv hfresh hi hs) hinv0
+  rcases hinv with ⟨hord, hmig, hstg, hsl, hcomm, hnot56, h56, hhist, hsort⟩
   have hres := every_restart_finishes l d0 good owners ns old pending hord
   have ⟨hsafe, _, hmigSuffix⟩ := admitted_migration_trace_converges migSpec hadm before after hmig
   have hordSuffix : Trace (Durable l) (st.ordCut, st.ordDisk) (.committed, atCut l d0 .committed) := by
     obtain ⟨heq, hsuf⟩ := disk_prefix_finishes l d0 pending good old hord
     simpa [heq] using hsuf
+  have hcntBase : countID opID baseHist ≤ 1 := by
+    dsimp only [baseHist]
+    rw [countID_insertByModTime, (countID_eq_zero_iff opID history0).mpr hfresh]; simp
   refine ⟨hres, hsafe, hsort, ?_⟩
-  have finishFromSlot5 : ∀ (s5 : MaintState α j),
-      s5.ordCut = .committed → s5.ordDisk = atCut l d0 .committed →
-      s5.migDisk = finalMigrationDisk after →
-      s5.activeRec = ⟨5, staged, true⟩ → s5.activeInHistory = true →
-      (∀ e ∈ s5.history, e.jp.slot < 7) →
-      HistoryProtectedFrom retention baseHist s5.history →
+  have finishFromSlot56 : ∀ (s56 : MaintState α j),
+      s56.ordCut = .committed → s56.ordDisk = atCut l d0 .committed →
+      s56.migDisk = finalMigrationDisk after →
+      (s56.activeRec.slot = 5 ∨ s56.activeRec.slot = 6) → s56.activeInHistory = true →
+      ActiveSlotMatchesHistory opID activeModTime staged s56.activeRec s56.history →
+      countID opID s56.history ≤ 1 →
+      (∀ e ∈ s56.history, e.jp.slot < 7) →
+      HistoryProtectedFrom retention baseHist s56.history →
       ∃ stF,
-        StepTrace (MaintStep l d0 migSpec before after opID activeModTime maintenance activeCards true retention) s5 stF ∧
+        StepTrace (MaintStep l d0 migSpec before after opID activeModTime maintenance activeCards true retention) s56 stF ∧
         stF.ordCut = .committed ∧ stF.ordDisk = atCut l d0 .committed ∧
-        stF.migDisk = finalMigrationDisk after ∧ stF.activeRec = ⟨5, staged, true⟩ ∧
+        stF.migDisk = finalMigrationDisk after ∧
+        ActiveSlotMatchesHistory opID activeModTime staged stF.activeRec stF.history ∧
         evalQuery Machines.JournalPartition.journalPartitionMachine p0 (enc stF.activeRec)
           Machines.JournalPartition.publishedVisibleQuery = some (boolV true) ∧
         evalQuery Machines.JournalPartition.journalPartitionMachine p0 (enc stF.activeRec)
@@ -454,13 +536,12 @@ theorem full_maintenance_recovery_converges [DecidableEq α]
         stF.activeInHistory = true ∧
         HistoryFullyPruned retention stF.history ∧
         HistoryProtectedFrom retention baseHist stF.history := by
-    intro s5 hc hd hm hr5 hin hh hpr
-    obtain ⟨stF, htr, hordF, hdskF, hmigF, hrecF, hinF, hfp, hprF⟩ :=
-      finish_prune_prefix l d0 migSpec before after opID activeModTime maintenance activeCards
-        retention baseHist s5.history.length s5 rfl (by rw [hr5]) hin hh hpr
-    refine ⟨stF, htr, hordF.trans hc, hdskF.trans hd, hmigF.trans hm, hrecF.trans hr5, ?_, ?_, hinF, hfp, hprF⟩
-    · rw [hrecF, hr5, query_publishedVisible p0 _ (by simp)]; rfl
-    · rw [hrecF, hr5, query_classifyPending p0 _ (by simp)]; rfl
+    intro s56 hc hd hm hs56 hin hmatch hcnt hh hpr
+    obtain ⟨stF, htr, hordF, hdskF, hmigF, hmatchF, hinF, hfp, hprF⟩ :=
+      finish_prune_prefix l d0 migSpec before after opID activeModTime staged maintenance activeCards
+        retention baseHist s56.history.length s56 rfl hs56 hin hmatch hcnt hh hpr
+    obtain ⟨hq1, hq2⟩ := active_slot_queries hmatchF
+    exact ⟨stF, htr, hordF.trans hc, hdskF.trans hd, hmigF.trans hm, hmatchF, hq1, hq2, hinF, hfp, hprF⟩
   have finishFromSlot4 : ∀ (s4 : MaintState α j),
       s4.ordCut = .committed → s4.ordDisk = atCut l d0 .committed →
       s4.migDisk = finalMigrationDisk after →
@@ -469,7 +550,8 @@ theorem full_maintenance_recovery_converges [DecidableEq α]
       ∃ stF,
         StepTrace (MaintStep l d0 migSpec before after opID activeModTime maintenance activeCards true retention) s4 stF ∧
         stF.ordCut = .committed ∧ stF.ordDisk = atCut l d0 .committed ∧
-        stF.migDisk = finalMigrationDisk after ∧ stF.activeRec = ⟨5, staged, true⟩ ∧
+        stF.migDisk = finalMigrationDisk after ∧
+        ActiveSlotMatchesHistory opID activeModTime staged stF.activeRec stF.history ∧
         evalQuery Machines.JournalPartition.journalPartitionMachine p0 (enc stF.activeRec)
           Machines.JournalPartition.publishedVisibleQuery = some (boolV true) ∧
         evalQuery Machines.JournalPartition.journalPartitionMachine p0 (enc stF.activeRec)
@@ -492,18 +574,20 @@ theorem full_maintenance_recovery_converges [DecidableEq α]
       (before := before) (after := after) (opID := opID) (activeModTime := activeModTime)
       (maintenance := maintenance) (activeCards := activeCards) (stagingValid := true)
       (retention := retention) hnin hren
+    have heq5 : s5.history = baseHist := by simp [s5, baseHist, hheq]
     have hh5 : ∀ e ∈ s5.history, e.jp.slot < 7 := by
-      intro e he
-      simp only [s5, hheq] at he
+      intro e he; rw [heq5] at he; dsimp only [baseHist] at he
       rw [mem_insertByModTime] at he
       rcases he with rfl | he
       · simp
       · exact hhist0 e he
+    have hmatch5 : ActiveSlotMatchesHistory opID activeModTime staged s5.activeRec s5.history := by
+      refine Or.inl ⟨rfl, ?_⟩
+      rw [heq5]; exact (mem_insertByModTime _ _ _).mpr (Or.inl rfl)
     have hpr5 : HistoryProtectedFrom retention baseHist s5.history := by
-      have heq5 : s5.history = baseHist := by simp [s5, baseHist, hheq]
       rw [heq5]
       exact ⟨insertByModTime_sorted _ _ hsort0, fun _ h => h, fun _ _ => rfl, fun _ h _ => h, fun _ h _ => h⟩
-    obtain ⟨stF, htr5, rest⟩ := finishFromSlot5 s5 hc hd hm rfl rfl hh5 hpr5
+    obtain ⟨stF, htr5, rest⟩ := finishFromSlot56 s5 hc hd hm (Or.inl rfl) rfl hmatch5 (by rw [heq5]; exact hcntBase) hh5 hpr5
     exact ⟨stF, StepTrace.cons hstep45 htr5, rest⟩
   have finishFromSlot3 : ∀ (s3 : MaintState α j),
       Trace (Durable l) (s3.ordCut, s3.ordDisk) (.committed, atCut l d0 .committed) →
@@ -513,7 +597,8 @@ theorem full_maintenance_recovery_converges [DecidableEq α]
       ∃ stF,
         StepTrace (MaintStep l d0 migSpec before after opID activeModTime maintenance activeCards true retention) s3 stF ∧
         stF.ordCut = .committed ∧ stF.ordDisk = atCut l d0 .committed ∧
-        stF.migDisk = finalMigrationDisk after ∧ stF.activeRec = ⟨5, staged, true⟩ ∧
+        stF.migDisk = finalMigrationDisk after ∧
+        ActiveSlotMatchesHistory opID activeModTime staged stF.activeRec stF.history ∧
         evalQuery Machines.JournalPartition.journalPartitionMachine p0 (enc stF.activeRec)
           Machines.JournalPartition.publishedVisibleQuery = some (boolV true) ∧
         evalQuery Machines.JournalPartition.journalPartitionMachine p0 (enc stF.activeRec)
@@ -536,7 +621,7 @@ theorem full_maintenance_recovery_converges [DecidableEq α]
       (retention := retention) (st := s3b) hs3 ⟨rfl, rfl⟩ rfl hmk
     obtain ⟨stF, htr4, rest⟩ := finishFromSlot4 s4 rfl rfl rfl rfl hstg3 hnin3 hheq3
     exact ⟨stF, StepTrace.trans htrOrd (StepTrace.trans htrMig (StepTrace.cons hstep34 htr4)), rest⟩
-  rcases hsl with h1 | h3 | h4 | h5s
+  rcases hsl with h1 | h3 | h4 | h5s | h6s
   · have hlegTrue : legacy = true := by
       cases hl : legacy with
       | true => rfl
@@ -557,15 +642,16 @@ theorem full_maintenance_recovery_converges [DecidableEq α]
               (ReachableMaintInv l d0 migSpec before after opID activeModTime staged history0 retention b ∧
                 b.activeRec.slot ≠ 1) := by
             intro a b ⟨hi, hne1⟩ hst
-            refine ⟨maintStep_preserves_inv hi hst, ?_⟩
-            have hlt : a.activeRec.slot < 7 := by rcases hi.2.2.2.1 with h | h | h | h <;> omega
+            refine ⟨maintStep_preserves_inv hfresh hi hst, ?_⟩
+            have hlt : a.activeRec.slot < 7 := by rcases hi.2.2.2.1 with h | h | h | h | h <;> omega
             cases hst with
             | partitionActive _ hmove _ =>
               rw [step_partitionMove p0 _ hlt] at hmove
-              rcases hi.2.2.2.1 with h | h | h | h
+              rcases hi.2.2.2.1 with h | h | h | h | h
               · exact absurd h hne1
               · simp [h] at hmove
               · simp [h] at hmove; have hjp := enc_inj hmove; subst hjp; simp
+              · simp [h] at hmove
               · simp [h] at hmove
             | replayOrd hs _ => simp [hs]
             | replayMig hs _ => simp [hs]
@@ -574,12 +660,19 @@ theorem full_maintenance_recovery_converges [DecidableEq α]
               simp [hs] at hm; have hjp := enc_inj hm; subst hjp; simp
             | finishCommitRename _ hf =>
               rw [step_finishCommitRename p0 _ hlt] at hf
-              rcases hi.2.2.2.1 with h | h | h | h
+              rcases hi.2.2.2.1 with h | h | h | h | h
               · exact absurd h hne1
               · simp [h] at hf
               · simp [h] at hf; have hjp := enc_inj hf; subst hjp; simp
               · simp [h] at hf
-            | pruneOne hs _ _ _ => omega
+              · simp [h] at hf
+            | pruneOne hs _ _ _ =>
+              dsimp only
+              split
+              · simp
+              · rcases hs with h5 | h6
+                · simp [h5]
+                · simp [h6]
           exact (hx.preserve hcl ⟨hinv0', by simp [initialMaintState]⟩).2
         rw [hl] at hreach
         exact absurd h1 (hnever1 st hreach)
@@ -598,36 +691,40 @@ theorem full_maintenance_recovery_converges [DecidableEq α]
       (before := before) (after := after) (opID := opID) (activeModTime := activeModTime)
       (maintenance := maintenance) (activeCards := activeCards) (stagingValid := true)
       (retention := retention) hgate hmove (by intro h; simp at h)
-    obtain ⟨hnin, hheq⟩ := hnot5 (by omega)
+    obtain ⟨hnin, hheq⟩ := hnot56 ⟨by omega, by omega⟩
     obtain ⟨stF, htr3, rest⟩ := finishFromSlot3 s3 hordSuffix hmigSuffix rfl hstg hnin hheq
     exact ⟨stF, StepTrace.cons hstep13 htr3, rest⟩
-  · obtain ⟨hnin, hheq⟩ := hnot5 (by omega)
+  · obtain ⟨hnin, hheq⟩ := hnot56 ⟨by omega, by omega⟩
     exact finishFromSlot3 st hordSuffix hmigSuffix h3 hstg hnin hheq
   · obtain ⟨hc, hd, hm, _⟩ := hcomm (Or.inl h4)
-    obtain ⟨hnin, hheq⟩ := hnot5 (by omega)
+    obtain ⟨hnin, hheq⟩ := hnot56 ⟨by omega, by omega⟩
     exact finishFromSlot4 st hc hd hm h4 hstg hnin hheq
-  · obtain ⟨hc, hd, hm, hp⟩ := hcomm (Or.inr h5s)
-    obtain ⟨hin5, hpr5⟩ := h5 h5s
-    have hr5 : st.activeRec = ⟨5, staged, true⟩ := by
-      cases h : st.activeRec; simp [h] at h5s hstg hp; simp [h5s, hstg, hp]
-    exact finishFromSlot5 st hc hd hm hr5 hin5 hhist hpr5
+  · obtain ⟨hc, hd, hm, _⟩ := hcomm (Or.inr (Or.inl h5s))
+    obtain ⟨hin5, hmatch5, hcnt5, hpr5⟩ := h56 (Or.inl h5s)
+    exact finishFromSlot56 st hc hd hm (Or.inl h5s) hin5 hmatch5 hcnt5 hhist hpr5
+  · obtain ⟨hc, hd, hm, _⟩ := hcomm (Or.inr (Or.inr h6s))
+    obtain ⟨hin6, hmatch6, hcnt6, hpr6⟩ := h56 (Or.inr h6s)
+    exact finishFromSlot56 st hc hd hm (Or.inr h6s) hin6 hmatch6 hcnt6 hhist hpr6
 
 /-- Explicit `"journal-committed-phase"` + partial-prune crash-cut theorem:
-1. From a crash cut at `"journal-committed-phase"` (`slot = 4`), restarting runs
+1. From `"journal-committed-phase"` (`slot = 4`), restarting runs
    `partitionActive` (preserving `activeModTime` via `insertByModTime`), and from
    ANY crash-interrupted prefix of single-entry `MaintStep.pruneOne` deletions
-   (`stMid`), restart converges via `MaintStep.pruneOne` to `stFinal` with
-   `HistoryFullyPruned` and `HistoryProtectedFrom`.
+   (`stMid`), both `stMid` and the recovered `stFinal` preserve
+   `ActiveSlotMatchesHistory` (physical slot `5` iff on disk, `6` iff pruned),
+   `HistoryProtectedFrom`, and converge to `HistoryFullyPruned`.
 2. Concrete preserved-`ModTime` witness: an older unpinned `pendingCommitted`
    record (`modTime = 1`, `staged = false`) partitioned behind `retention = 1`
-   newer record (`modTime = 100`) lands at index 1 (`≥ retention`) and IS pruned
-   by `MaintStep.pruneOne` (matching Go `journal_retention.go`). -/
+   newer record (`modTime = 100`) lands at index 1 (`≥ retention`), is deleted
+   by `MaintStep.pruneOne`, AND advances its physical slot to `activeRec = ⟨6, false, true⟩`
+   (`pruned`) while `publishedVisible = true` and `classifyPending = none`. -/
 theorem unpartitioned_crash_cut_reaches_committed_and_prunes_safely [DecidableEq α]
     {j : Journal α} (l : Layout j) (d0 : Storage α) (migSpec : MigrationPathSpec)
     (before after : List Char) (opID : String) (activeModTime : Nat)
     (staged : Bool) (history0 : List JournalEntry)
     (hhist0 : ∀ e ∈ history0, e.jp.slot < 7)
     (hsort0 : SortedByModTime history0)
+    (hfresh : ∀ e ∈ history0, e.id ≠ opID)
     (retention : Nat) :
     let stCut : MaintState α j :=
       { ordCut := .committed, ordDisk := atCut l d0 .committed, migDisk := finalMigrationDisk after,
@@ -639,10 +736,15 @@ theorem unpartitioned_crash_cut_reaches_committed_and_prunes_safely [DecidableEq
     MaintStep l d0 migSpec before after opID activeModTime false true true retention stCut stRenamed ∧
     (∀ stMid : MaintState α j,
       StepTrace (MaintStep l d0 migSpec before after opID activeModTime false true true retention) stRenamed stMid →
+      ActiveSlotMatchesHistory opID activeModTime staged stMid.activeRec stMid.history ∧
       HistoryProtectedFrom retention baseHist stMid.history ∧
       ∃ stFinal : MaintState α j,
         StepTrace (MaintStep l d0 migSpec before after opID activeModTime false true true retention) stMid stFinal ∧
-        stFinal.activeRec = ⟨5, staged, true⟩ ∧
+        ActiveSlotMatchesHistory opID activeModTime staged stFinal.activeRec stFinal.history ∧
+        evalQuery Machines.JournalPartition.journalPartitionMachine p0 (enc stFinal.activeRec)
+          Machines.JournalPartition.publishedVisibleQuery = some (boolV true) ∧
+        evalQuery Machines.JournalPartition.journalPartitionMachine p0 (enc stFinal.activeRec)
+          Machines.JournalPartition.classifyPendingQuery = some (enumV 0) ∧
         HistoryFullyPruned retention stFinal.history ∧
         HistoryProtectedFrom retention baseHist stFinal.history) ∧
     (let newer : JournalEntry := ⟨"op-newer", 100, ⟨5, false, true⟩⟩
@@ -651,9 +753,10 @@ theorem unpartitioned_crash_cut_reaches_committed_and_prunes_safely [DecidableEq
        { ordCut := .committed, ordDisk := atCut l d0 .committed, migDisk := finalMigrationDisk after,
          activeRec := ⟨4, false, true⟩, history := [newer], activeInHistory := false }
      let stOldFinal : MaintState α j :=
-       { stOldCut with activeRec := ⟨5, false, true⟩, history := [newer], activeInHistory := true }
+       { stOldCut with activeRec := ⟨6, false, true⟩, history := [newer], activeInHistory := true }
      insertByModTime older [newer] = [newer, older] ∧
      StepTrace (MaintStep l d0 migSpec before after "op-older" 1 false true true 1) stOldCut stOldFinal ∧
+     ActiveSlotMatchesHistory "op-older" 1 false stOldFinal.activeRec stOldFinal.history ∧
      HistoryFullyPruned 1 stOldFinal.history) := by
   intro stCut baseHist stRenamed
   have hgate : step Machines.JournalPartition.journalPartitionMachine p0 (enc stCut.activeRec)
@@ -666,13 +769,19 @@ theorem unpartitioned_crash_cut_reaches_committed_and_prunes_safely [DecidableEq
     (before := before) (after := after) (opID := opID) (activeModTime := activeModTime)
     (maintenance := false) (activeCards := true) (stagingValid := true)
     (retention := retention) (st := stCut) hgate hmove (fun _ => rfl)
+  have hcntBase : countID opID baseHist ≤ 1 := by
+    dsimp only [baseHist]
+    rw [countID_insertByModTime, (countID_eq_zero_iff opID history0).mpr hfresh]; simp
   refine ⟨hstep1, ?_, ?_⟩
   · intro stMid htrMid
-    have hinvStart : stRenamed.activeRec = ⟨5, staged, true⟩ ∧
+    have hinvStart : (stRenamed.activeRec.slot = 5 ∨ stRenamed.activeRec.slot = 6) ∧
         stRenamed.activeInHistory = true ∧
+        ActiveSlotMatchesHistory opID activeModTime staged stRenamed.activeRec stRenamed.history ∧
+        countID opID stRenamed.history ≤ 1 ∧
         (∀ e ∈ stRenamed.history, e.jp.slot < 7) ∧
         HistoryProtectedFrom retention baseHist stRenamed.history := by
-      refine ⟨rfl, rfl, ?_, insertByModTime_sorted _ _ hsort0,
+      refine ⟨Or.inl rfl, rfl, Or.inl ⟨rfl, (mem_insertByModTime _ _ _).mpr (Or.inl rfl)⟩,
+        hcntBase, ?_, insertByModTime_sorted _ _ hsort0,
         fun _ h => h, fun _ _ => rfl, fun _ h _ => h, fun _ h _ => h⟩
       intro e he
       simp only [stRenamed, baseHist] at he
@@ -681,34 +790,46 @@ theorem unpartitioned_crash_cut_reaches_committed_and_prunes_safely [DecidableEq
       · simp
       · exact hhist0 e he
     have hpres : ∀ a b : MaintState α j,
-        (a.activeRec = ⟨5, staged, true⟩ ∧ a.activeInHistory = true ∧
-          (∀ e ∈ a.history, e.jp.slot < 7) ∧ HistoryProtectedFrom retention baseHist a.history) →
+        ((a.activeRec.slot = 5 ∨ a.activeRec.slot = 6) ∧ a.activeInHistory = true ∧
+          ActiveSlotMatchesHistory opID activeModTime staged a.activeRec a.history ∧
+          countID opID a.history ≤ 1 ∧ (∀ e ∈ a.history, e.jp.slot < 7) ∧
+          HistoryProtectedFrom retention baseHist a.history) →
         MaintStep l d0 migSpec before after opID activeModTime false true true retention a b →
-        (b.activeRec = ⟨5, staged, true⟩ ∧ b.activeInHistory = true ∧
-          (∀ e ∈ b.history, e.jp.slot < 7) ∧ HistoryProtectedFrom retention baseHist b.history) := by
-      intro a b ⟨hr, hin, hh, hp⟩ hst
+        ((b.activeRec.slot = 5 ∨ b.activeRec.slot = 6) ∧ b.activeInHistory = true ∧
+          ActiveSlotMatchesHistory opID activeModTime staged b.activeRec b.history ∧
+          countID opID b.history ≤ 1 ∧ (∀ e ∈ b.history, e.jp.slot < 7) ∧
+          HistoryProtectedFrom retention baseHist b.history) := by
+      intro a b ⟨hs56, hin, hm, hcnt, hh, hp⟩ hst
       cases hst with
-      | partitionActive _ hm _ => rw [hr, step_partitionMove p0 _ (by simp)] at hm; cases hm
-      | replayOrd hs _ => rw [hr] at hs; cases hs
-      | replayMig hs _ => rw [hr] at hs; cases hs
-      | markCommitted hs _ _ _ => rw [hr] at hs; cases hs
+      | partitionActive _ hm' _ =>
+        rcases hs56 with h5 | h6
+        · rw [step_partitionMove p0 _ (by omega)] at hm'; simp [h5] at hm'
+        · rw [step_partitionMove p0 _ (by omega)] at hm'; simp [h6] at hm'
+      | replayOrd hs _ => omega
+      | replayMig hs _ => omega
+      | markCommitted hs _ _ _ => omega
       | finishCommitRename hnin _ => rw [hin] at hnin; cases hnin
-      | pruneOne _ _ hidx hpr =>
-        exact ⟨hr, hin,
+      | @pruneOne idx _ _ hidx hpr =>
+        obtain ⟨hm', hcnt'⟩ := pruneOne_preserves_active_slot hidx hm hcnt
+        have hs' : (if (a.history[idx]'hidx).id == opID then { a.activeRec with slot := 6 } else a.activeRec).slot = 5 ∨
+            (if (a.history[idx]'hidx).id == opID then { a.activeRec with slot := 6 } else a.activeRec).slot = 6 := by
+          split <;> simp [hs56]
+        exact ⟨hs', hin, hm', hcnt',
           fun e he => hh e (List.Sublist.subset (List.eraseIdx_sublist a.history _) he),
           pruneOne_preserves_protected hidx hh hp hpr⟩
-    obtain ⟨hrMid, hinMid, hhMid, hpMid⟩ := htrMid.preserve hpres hinvStart
-    refine ⟨hpMid, ?_⟩
-    obtain ⟨stF, htrF, _, _, _, hrecF, _, hfp, hprF⟩ :=
-      finish_prune_prefix l d0 migSpec before after opID activeModTime false true
-        retention baseHist stMid.history.length stMid rfl (by rw [hrMid]) hinMid hhMid hpMid
-    exact ⟨stF, htrF, hrecF.trans hrMid, hfp, hprF⟩
+    obtain ⟨hsMid, hinMid, hmatchMid, hcntMid, hhMid, hpMid⟩ := htrMid.preserve hpres hinvStart
+    refine ⟨hmatchMid, hpMid, ?_⟩
+    obtain ⟨stF, htrF, _, _, _, hmatchF, _, hfp, hprF⟩ :=
+      finish_prune_prefix l d0 migSpec before after opID activeModTime staged false true
+        retention baseHist stMid.history.length stMid rfl hsMid hinMid hmatchMid hcntMid hhMid hpMid
+    obtain ⟨hq1, hq2⟩ := active_slot_queries hmatchF
+    exact ⟨stF, htrF, hmatchF, hq1, hq2, hfp, hprF⟩
   · dsimp only
     have hins : insertByModTime ⟨"op-older", 1, ⟨5, false, true⟩⟩
         [⟨"op-newer", 100, ⟨5, false, true⟩⟩] =
         [⟨"op-newer", 100, ⟨5, false, true⟩⟩, ⟨"op-older", 1, ⟨5, false, true⟩⟩] := by
       simp [insertByModTime, entryHigherRank]
-    refine ⟨hins, ?_, ?_⟩
+    refine ⟨hins, ?_, ?_, ?_⟩
     · let newer : JournalEntry := ⟨"op-newer", 100, ⟨5, false, true⟩⟩
       let stOldCut : MaintState α j :=
         { ordCut := .committed, ordDisk := atCut l d0 .committed, migDisk := finalMigrationDisk after,
@@ -740,8 +861,9 @@ theorem unpartitioned_crash_cut_reaches_committed_and_prunes_safely [DecidableEq
       have hs2 := MaintStep.pruneOne (l := l) (d0 := d0) (migSpec := migSpec)
         (before := before) (after := after) (opID := "op-older") (activeModTime := 1)
         (maintenance := false) (activeCards := true) (stagingValid := true)
-        (retention := 1) (st := stOldMid) (idx := 1) rfl rfl (by simp [stOldMid]) hpr
-      exact StepTrace.cons hs1' (StepTrace.single hs2)
+        (retention := 1) (st := stOldMid) (idx := 1) (Or.inl rfl) rfl (by simp [stOldMid]) hpr
+      exact StepTrace.cons hs1' (StepTrace.single (by simpa [stOldMid, newer] using hs2))
+    · refine Or.inr ⟨rfl, ?_⟩; simp
     · intro i hi
       have hi0 : i = 0 := by simp at hi; omega
       subst hi0

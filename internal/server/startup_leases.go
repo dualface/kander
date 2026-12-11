@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,15 +43,16 @@ func (p *project) startupLeases() error {
 	return nil
 }
 
-// startupLeaseLive reports whether every active lease extended by startupLeases
-// is still strictly unexpired at now.
-func (p *project) startupLeaseLive(now time.Time) bool {
-	return now.Before(p.startupLeaseFloor)
+// startupLeaseHealthy reports whether every active lease extended by
+// startupLeases still retains strictly more than half a TTL of reserve at now
+// (preventing near-expiry pass-through such as 1s remaining after slow startup).
+func (p *project) startupLeaseHealthy(now time.Time) bool {
+	return p.startupLeaseFloor.Sub(now) > p.server.ttl/2
 }
 
 // refreshStartupLeases re-extends active leases at a publication boundary
-// (after reconcileIndex in project.open, during Server.load's publication
-// barrier, and after in-process recovery claim settlement + index
+// (after reconcileIndex in project.open, during Server.load and serving
+// activation barriers, and after in-process recovery claim settlement + index
 // reconciliation) and refreshes any dirty task-index rows whose claim expiry
 // moved. When the server clock has not advanced past the earlier extension,
 // no lease file or index row is written.
@@ -67,43 +69,97 @@ func (p *project) refreshStartupLeases() error {
 	return nil
 }
 
+// refreshServingLeases re-enforces the startup lease publication barrier when
+// HTTP request serving activates (first Handler() mount and RunForeground
+// immediately before httpServer.Serve). If Open() already left every opened
+// project with > ttl/2 reserve, this performs zero disk or index writes; if
+// port binding, listen-record persistence, or Ready callbacks eroded the
+// reserve, it refreshes stale projects (or isolates chronically slow ones)
+// before requests are served.
+func (s *Server) refreshServingLeases() {
+	if s.maintenance != nil || s.offlineImportProject != "" || s.closing.Load() {
+		return
+	}
+	s.mu.Lock()
+	if s.closing.Load() || len(s.projects) == 0 {
+		s.mu.Unlock()
+		return
+	}
+	projects := make([]api.Project, 0, len(s.projects))
+	for _, p := range s.projects {
+		projects = append(projects, p.info)
+	}
+	s.mu.Unlock()
+	slices.SortFunc(projects, func(a, b api.Project) int { return strings.Compare(a.ID, b.ID) })
+	enforceStartupLeaseBarrier(s, projects)
+}
+
 // enforceStartupLeasePublicationBarrier ensures that every opened project in
-// s.projects still has startupLeaseLive(s.now()) == true at the exact moment
-// Server.load returns to begin HTTP serving. Because refreshing a sibling
-// project (including its dirty task-index rows) can consume time past an
-// earlier project's TTL, this runs up to maxStartupLeaseRefreshPasses passes
-// re-refreshing any lapsed project, isolates projects that repeatedly exceed
-// one full TTL on their own refresh so they cannot starve healthy siblings, and
-// applies a final fail-closed gate isolating any remaining project whose lease
-// floor is not strictly after s.now().
+// s.projects retains startupLeaseHealthy(s.now()) (> ttl/2 reserve) at the
+// publication boundary (end of Server.load and serving activation). Refreshing
+// a sibling project can consume time past an earlier project's reserve, so this
+// runs up to maxStartupLeaseRefreshPasses passes re-refreshing any project at
+// <= ttl/2 reserve, isolates projects that repeatedly fail to retain > ttl/2
+// reserve after their own refresh, and applies a final fail-closed gate
+// isolating any remaining project below the reserve threshold.
 func (s *Server) enforceStartupLeasePublicationBarrier(projects []api.Project) {
+	lookup := func(id string) (*project, bool) {
+		s.mu.Lock()
+		p, ok := s.projects[id]
+		s.mu.Unlock()
+		return p, ok
+	}
 	isolate := func(info api.Project, p *project, err error) {
+		s.mu.Lock()
+		cur, ok := s.projects[info.ID]
+		if !ok || cur != p {
+			s.mu.Unlock()
+			return
+		}
 		delete(s.projects, info.ID)
 		delete(s.byName, info.Name)
-		if closeErr := p.discardOpen(); closeErr != nil {
-			err = errors.Join(err, closeErr)
-		}
 		u := &unopenedProject{info: info, err: err, since: s.now(), attempts: 1}
 		s.unopened[info.ID] = u
 		s.logOpenFailure(u)
+		s.mu.Unlock()
+		p.mu.Lock()
+		if closeErr := p.discardOpen(); closeErr != nil {
+			s.log.Error("closing isolated project failed", "project", info.ID, "error", closeErr)
+		}
+		p.mu.Unlock()
+		// Start background reopening only after p.discardOpen closes SQLite
+		// and while holding s.mu so WaitGroup.Add cannot race with s.Close.
+		s.mu.Lock()
+		if s.ready.Load() && !s.closing.Load() && s.unopened[info.ID] == u {
+			s.openWorkers.Go(func() { s.reopenProject(u) })
+		}
+		s.mu.Unlock()
 	}
 	selfExceeded := map[string]int{}
 	for pass := 0; pass < maxStartupLeaseRefreshPasses; pass++ {
 		refreshed := false
 		for _, info := range projects {
-			p, ok := s.projects[info.ID]
-			if !ok || p.startupLeaseLive(s.now()) {
+			p, ok := lookup(info.ID)
+			if !ok {
+				continue
+			}
+			p.mu.Lock()
+			if p.startupLeaseHealthy(s.now()) {
+				p.mu.Unlock()
 				continue
 			}
 			refreshed = true
-			if err := boundaryRefreshStartupLeases(p); err != nil {
+			err := boundaryRefreshStartupLeases(p)
+			healthyAfter := err == nil && p.startupLeaseHealthy(s.now())
+			p.mu.Unlock()
+			if err != nil {
 				isolate(info, p, err)
 				continue
 			}
-			if !p.startupLeaseLive(s.now()) {
+			if !healthyAfter {
 				selfExceeded[info.ID]++
 				if selfExceeded[info.ID] >= 2 {
-					isolate(info, p, errors.New("startup lease refresh repeatedly exceeded lease TTL"))
+					isolate(info, p, errors.New("startup lease refresh repeatedly eroded lease reserve"))
 				}
 			}
 		}
@@ -111,22 +167,30 @@ func (s *Server) enforceStartupLeasePublicationBarrier(projects []api.Project) {
 			break
 		}
 	}
-	// Final fail-closed gate: never expose an opened project whose lease floor
-	// is no longer strictly after the publication clock.
+	// Final fail-closed gate: never expose an opened project whose remaining
+	// startup lease reserve is <= ttl/2 at the publication clock.
 	for {
 		isolatedAny := false
-		readyNow := s.now()
+		var minFloor time.Time
 		for _, info := range projects {
-			p, ok := s.projects[info.ID]
+			p, ok := lookup(info.ID)
 			if !ok {
 				continue
 			}
-			if !p.startupLeaseLive(readyNow) {
+			p.mu.Lock()
+			floor := p.startupLeaseFloor
+			healthy := p.startupLeaseHealthy(s.now())
+			p.mu.Unlock()
+			if !healthy {
 				isolatedAny = true
-				isolate(info, p, errors.New("startup lease floor expired before server became ready"))
+				isolate(info, p, errors.New("startup lease reserve below threshold before server became ready"))
+				continue
+			}
+			if minFloor.IsZero() || floor.Before(minFloor) {
+				minFloor = floor
 			}
 		}
-		if !isolatedAny {
+		if !isolatedAny && (minFloor.IsZero() || minFloor.Sub(s.now()) > s.ttl/2) {
 			break
 		}
 	}

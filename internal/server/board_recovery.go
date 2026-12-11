@@ -22,7 +22,7 @@ func (p *project) recoveryState(prepared, unpartitioned bool) boardrecovery.Stat
 		Prepared:       prepared,
 		Unpartitioned:  unpartitioned,
 		RecoverySettle: p.recoverySettle,
-		LeasesSettled:  !p.recoverySettle,
+		LeasesSettled:  !p.recoverySettle && !p.recoveryLeasePending,
 		IndexValid:     phase == boardrecovery.ProjectPhaseReady && p.index != nil,
 		WorkerActive:   p.indexWake != nil,
 	}
@@ -65,12 +65,15 @@ var (
 
 // recoverBoardTransactions runs under p.mu. Replay uses exclusive board
 // access. Settlement runs only when no prepared operation can still publish.
-// It returns the post-recovery kernel state derived from the final pending scan
-// and whether claim settlement ran in this pass.
-func (p *project) recoverBoardTransactions() (boardrecovery.State, bool, error) {
+// It returns the post-recovery kernel state derived from the final pending scan.
+// When claim settlement runs, p.recoveryLeasePending is latched true so
+// tryIndexRebuild retains the publication-boundary lease refresh obligation
+// across retries until it succeeds with > ttl/2 reserve right before
+// FinishIndexRebuild.
+func (p *project) recoverBoardTransactions() (boardrecovery.State, error) {
 	before, err := board.PendingOperationIDs(p.board)
 	if err != nil {
-		return p.recoveryState(false, false), false, err
+		return p.recoveryState(false, false), err
 	}
 	state := p.recoveryState(len(before.Prepared) > 0, len(before.Unpartitioned) > 0)
 	var replayErr error
@@ -78,7 +81,7 @@ func (p *project) recoverBoardTransactions() (boardrecovery.State, bool, error) 
 		replayErr = p.replayBoardTransactions()
 		after, err := board.PendingOperationIDs(p.board)
 		if err != nil {
-			return state, false, errors.Join(replayErr, err)
+			return state, errors.Join(replayErr, err)
 		}
 		// An attempt may make progress before hitting a conflict on another
 		// record. Partitioning alone can leave stale caches after a failed
@@ -92,7 +95,7 @@ func (p *project) recoverBoardTransactions() (boardrecovery.State, bool, error) 
 			UnpartitionedRemain:   len(after.Unpartitioned) > 0,
 		}, boardrecovery.Params{})
 		if !ok {
-			return state, false, errors.Join(replayErr, fmt.Errorf(
+			return state, errors.Join(replayErr, fmt.Errorf(
 				"board recovery kernel refused ReplayStep (phase=%v prepared=%v unpartitioned=%v)",
 				state.Phase, state.Prepared, state.Unpartitioned,
 			))
@@ -108,32 +111,31 @@ func (p *project) recoverBoardTransactions() (boardrecovery.State, bool, error) 
 		if state.Prepared {
 			var conflict *board.Error
 			if errors.As(replayErr, &conflict) && conflict.Code == "board.transaction_conflict" {
-				return state, false, &boardReplayConflict{err: replayErr, operations: after.Prepared}
+				return state, &boardReplayConflict{err: replayErr, operations: after.Prepared}
 			}
 			if replayErr != nil {
-				return state, false, replayErr
+				return state, replayErr
 			}
-			return state, false, fmt.Errorf("unfinished board transactions remain after recovery: %v", after.Prepared)
+			return state, fmt.Errorf("unfinished board transactions remain after recovery: %v", after.Prepared)
 		}
 	}
-	settled := false
 	if boardrecovery.CanSettleClaims(state, boardrecovery.Params{}) {
 		if err := p.reconcileClaims(); err != nil {
-			return state, false, errors.Join(replayErr, err)
+			return state, errors.Join(replayErr, err)
 		}
 		p.notifyBoardRecovery()
 		next, ok := boardRecoveryStep(state, boardrecovery.SettleClaims{}, boardrecovery.Params{})
 		if !ok {
-			return state, false, errors.Join(replayErr, fmt.Errorf(
+			return state, errors.Join(replayErr, fmt.Errorf(
 				"board recovery kernel refused SettleClaims (phase=%v prepared=%v unpartitioned=%v settle=%v)",
 				state.Phase, state.Prepared, state.Unpartitioned, state.RecoverySettle,
 			))
 		}
 		state = next
 		p.recoverySettle = state.RecoverySettle
-		settled = true
+		p.recoveryLeasePending = true
 	}
-	return state, settled, replayErr
+	return state, replayErr
 }
 
 func departedOperations(before, after []string) []string {
