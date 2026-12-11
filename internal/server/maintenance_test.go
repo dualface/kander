@@ -53,6 +53,8 @@ func newLegacyMaintenanceFixture(t *testing.T) *legacyMaintenanceFixture {
 	text := strings.ReplaceAll(string(raw), "<FILL_IN>", "filled")
 	text = strings.Replace(text, "- SIZE: small\n", "", 1)
 	text = strings.Replace(text, "- TASK_BRANCH:", "- TASK_BRANCH: legacy-task", 1)
+	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
+	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
 	fixture := &legacyMaintenanceFixture{source: root, data: t.TempDir(), idle: "20261112-legacy-idle-task", working: "20261112-legacy-working-task"}
 	for _, item := range []struct{ id, state string }{{fixture.idle, "backlog"}, {fixture.working, "working"}} {

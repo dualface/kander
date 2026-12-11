@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/terminal"
 )
@@ -271,17 +272,23 @@ func trimNL(s string) string {
 	return s
 }
 
-func reportLaunch(verb string, entry board.Entry, agentName string, plan LaunchPlan, outcome LaunchOutcome) error {
-	if outcome.Replayed {
-		fmt.Println(t("remote.launch_already_confirmed", entry.TaskID))
-		return nil
-	}
+func reportLaunch(verb string, entry board.Entry, tier, agentName string, plan LaunchPlan, outcome LaunchOutcome) error {
 	scale := entry.Kind
 	if id, ok := map[string]string{"large": "launch.large_task", "small": "launch.small_task"}[entry.Kind]; ok {
 		scale = t(id)
 	}
+	if tier == "" && entry.Kind != "" {
+		tier = config.LegacyExecutionTierForSize(entry.Kind)
+	}
+	if outcome.Replayed {
+		fmt.Println(t("remote.launch_already_confirmed", entry.TaskID))
+		if entry.Kind != "" || tier != "" || agentName != "" {
+			fmt.Println(t("launch.scale_agent", verb, entry.TaskID, scale, tier, agentName))
+		}
+		return nil
+	}
 	head := t(
-		"launch.scale_agent", verb, entry.TaskID, scale, agentName,
+		"launch.scale_agent", verb, entry.TaskID, scale, tier, agentName,
 	)
 	caps := plan.capabilities()
 	switch {

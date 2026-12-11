@@ -234,7 +234,7 @@ func resultEvidence(snapshot board.Snapshot, key string, repository Repository, 
 	if err != nil {
 		return ResultCard{}, err
 	}
-	if !assessmentAccepts(assessment.Report{Large: snapshot.Entry.Kind == "large", Found: hasReport, Nonblank: strings.TrimSpace(string(report)) != ""}) {
+	if !assessmentAccepts(assessment.Report{Large: board.UsesReport(snapshot.Entry.Kind, snapshot.Text), Found: hasReport, Nonblank: strings.TrimSpace(string(report)) != ""}) {
 		return ResultCard{}, resultError("large card " + taskID + " has no completion report")
 	}
 	summary, _ := board.SectionBody(snapshot.Text, "SUMMARY")

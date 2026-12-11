@@ -124,7 +124,14 @@ func (s *remoteReviewStore) Batch(id string) (board.ReviewBatch, error) {
 }
 func (s *remoteReviewStore) Snapshot(id string) (board.Snapshot, error) {
 	value, err := s.session.Project.Show(context.Background(), id)
-	return board.Snapshot{Entry: board.Entry{TaskID: id, State: value.State, Kind: board.MetadataFrom(value.Text, board.FieldSize)}, Text: value.Text, Revision: value.Revision, OperationID: value.OperationID}, err
+	if err != nil {
+		return board.Snapshot{}, err
+	}
+	kind, sizeErr := board.CardTextSize(value.Text)
+	if sizeErr != nil {
+		kind = "invalid"
+	}
+	return board.Snapshot{Entry: board.Entry{TaskID: id, State: value.State, Kind: kind}, Text: value.Text, Revision: value.Revision, OperationID: value.OperationID}, nil
 }
 
 // AdvanceBatch advances a planned batch with the authority of every plan member, as the

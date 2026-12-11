@@ -118,10 +118,15 @@ func dropUnknownRoles(layer map[string]any) {
 	if unknown(layer["chat_agent"]) {
 		delete(layer, "chat_agent")
 	}
-	if scales, ok := layer["kanban_agents"].(map[string]any); ok {
+	if agents, ok := layer["kanban_agents"].(map[string]any); ok {
+		for _, tier := range ExecutionTiers {
+			if unknown(agents[tier]) {
+				delete(agents, tier)
+			}
+		}
 		for _, scale := range TaskScales {
-			if unknown(scales[scale]) {
-				delete(scales, scale)
+			if unknown(agents[scale]) {
+				delete(agents, scale)
 			}
 		}
 	}

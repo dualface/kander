@@ -625,14 +625,16 @@ func TestSelectorFieldIndexAccountsForNestedModels(t *testing.T) {
 	if bind == nil {
 		t.Fatal("no binding")
 	}
-	large := bind.fieldIndex[scaleFocusKey("large")]
-	small := bind.fieldIndex[scaleFocusKey("small")]
-	if large != 0 {
-		t.Fatalf("大任务 Agent 应排在最前, got %d", large)
+	frontier := bind.fieldIndex[scaleFocusKey("frontier")]
+	hard := bind.fieldIndex[scaleFocusKey("hard")]
+	standard := bind.fieldIndex[scaleFocusKey("standard")]
+	routine := bind.fieldIndex[scaleFocusKey("routine")]
+	if frontier != 0 {
+		t.Fatalf("frontier agent should be first, got %d", frontier)
 	}
-	// The large task agent carries its model and reasoning effort below it, so the small task must be at least two positions further down.
-	if small < large+3 {
-		t.Fatalf("小任务 Agent 位置 %d 没有跳过大任务的模型字段", small)
+	// Each tier agent carries its model and reasoning effort below it, so the next tier must be at least three positions further down.
+	if hard < frontier+3 || standard < hard+3 || routine < standard+3 {
+		t.Fatalf("tier positions did not skip model fields: frontier=%d hard=%d standard=%d routine=%d", frontier, hard, standard, routine)
 	}
 	if got := len(bind.modelFields); got == 0 {
 		t.Fatal("模型字段没有建出来")

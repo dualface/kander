@@ -91,7 +91,7 @@ type toolReplacement struct {
 // says whether the scope document sets chat_agent itself, and sessionFiles
 // records per-agent confirmation to store an inherited session.file
 // declaration into the overlay. A missing or empty chat_agent is derived from
-// kanban_agents.large and follows its repaired value rather than prompting or
+// kanban_agents.hard and follows its repaired value rather than prompting or
 // auto-picking another agent.
 type toolRepairDecisions struct {
 	fields       map[string]string
@@ -110,20 +110,20 @@ func planToolReplacements(cfg *config.Config, agents map[string]agentState, chat
 	if config.HasAgent(cfg.KanbanAgent) && !agentUsable(agents[cfg.KanbanAgent]) {
 		plans = append(plans, toolReplacement{field: "kanban_agent", current: cfg.KanbanAgent, candidates: execution})
 	}
-	for _, scale := range config.TaskScales {
-		if selected := cfg.KanbanAgents[scale]; config.HasAgent(selected) && !agentUsable(agents[selected]) {
+	for _, tier := range config.ExecutionTierDisplayOrder {
+		if selected := cfg.KanbanAgents[tier]; config.HasAgent(selected) && !agentUsable(agents[selected]) {
 			plans = append(plans, toolReplacement{
-				field: "kanban_agents." + scale, current: selected, candidates: execution,
+				field: "kanban_agents." + tier, current: selected, candidates: execution,
 				defaultFrom: "kanban_agent", fallback: cfg.KanbanAgent,
 			})
 		}
 	}
-	// A chat_agent absent from the document inherits the repaired large-scale
+	// A chat_agent absent from the document inherits the repaired hard-tier
 	// agent at apply time, so only an explicitly configured value prompts.
 	if chatExplicit && cfg.ChatAgent != "" && config.HasAgent(cfg.ChatAgent) && !agentUsable(agents[cfg.ChatAgent]) {
 		plans = append(plans, toolReplacement{
 			field: "chat_agent", current: cfg.ChatAgent, candidates: execution,
-			defaultFrom: "kanban_agents.large",
+			defaultFrom: "kanban_agents.hard",
 		})
 	}
 	for _, scale := range config.TaskScales {
@@ -225,27 +225,27 @@ func repairConfiguredTools(cfg, policy *config.Config, agents map[string]agentSt
 		}
 		set("kanban_agent", &cfg.KanbanAgent, replacement)
 	}
-	for _, scale := range config.TaskScales {
-		selected := cfg.KanbanAgents[scale]
+	for _, tier := range config.ExecutionTierDisplayOrder {
+		selected := cfg.KanbanAgents[tier]
 		if agentUsable(agents[selected]) || !config.HasAgent(selected) {
 			continue
 		}
-		replacement := pick("kanban_agents."+scale, execution, cfg.KanbanAgent)
+		replacement := pick("kanban_agents."+tier, execution, cfg.KanbanAgent)
 		if replacement == "" {
-			noCandidate("kanban_agents."+scale, selected)
+			noCandidate("kanban_agents."+tier, selected)
 			continue
 		}
-		set("kanban_agents."+scale, &selected, replacement)
-		cfg.KanbanAgents[scale] = selected
+		set("kanban_agents."+tier, &selected, replacement)
+		cfg.KanbanAgents[tier] = selected
 	}
 	if cfg.ChatAgent == "" {
-		cfg.ChatAgent = cfg.KanbanAgents["large"]
+		cfg.ChatAgent = cfg.KanbanAgents["hard"]
 	}
 	if config.HasAgent(cfg.ChatAgent) && !agentUsable(agents[cfg.ChatAgent]) {
 		preferred := ""
 		if !decisions.chatExplicit {
-			// A derived chat_agent follows the repaired large-scale agent.
-			preferred = cfg.KanbanAgents["large"]
+			// A derived chat_agent follows the repaired hard-tier agent.
+			preferred = cfg.KanbanAgents["hard"]
 		}
 		replacement := pick("chat_agent", execution, preferred)
 		if replacement == "" {

@@ -22,7 +22,7 @@ func TestDoctorRepairsSmallTaskAgentUnavailable(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("code=%d %s", code, err)
 	}
-	if cfg := readDoctorConfig(t, h); cfg.KanbanAgents["small"] != "codex" || cfg.KanbanAgents["large"] != "codex" {
+	if cfg := readDoctorConfig(t, h); cfg.KanbanAgents["standard"] != "codex" || cfg.KanbanAgents["routine"] != "codex" || cfg.KanbanAgents["hard"] != "codex" || cfg.KanbanAgents["frontier"] != "codex" {
 		t.Fatalf("task agents not repaired: %v", cfg.KanbanAgents)
 	}
 }
@@ -40,7 +40,7 @@ func TestDoctorFailsWithoutAgents(t *testing.T) {
 	if !strings.Contains(err, "没有发现可执行 Agent") || !strings.Contains(err, "没有发现 Reviewer") {
 		t.Fatalf("%s", err)
 	}
-	if cfg := readDoctorConfig(t, h); cfg.KanbanAgents["small"] != "cursor" || cfg.KanbanAgent != "grok" {
+	if cfg := readDoctorConfig(t, h); cfg.KanbanAgents["standard"] != "cursor" || cfg.KanbanAgents["routine"] != "cursor" || cfg.KanbanAgent != "grok" {
 		t.Fatal("must preserve choices when no usable replacement exists")
 	}
 }

@@ -45,11 +45,16 @@ func freeTextConfig(t *testing.T) *config.Config {
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
 	cfg.KanbanAgent, cfg.ChatAgent = agent, agent
-	cfg.Models.Kanban[agent] = map[string]string{"large_model": "free-model", "small_model": "free-model"}
+	cfg.Models.Kanban[agent] = map[string]string{
+		"routine_model": "free-model", "standard_model": "free-model",
+		"hard_model": "free-model", "frontier_model": "free-model",
+	}
 	cfg.Models.Chat[agent] = map[string]string{"model": "free-model"}
 	cfg.Models.Review["droid"]["model"] = "free-model"
+	for _, tier := range config.ExecutionTiers {
+		cfg.KanbanAgents[tier] = agent
+	}
 	for _, scale := range config.TaskScales {
-		cfg.KanbanAgents[scale] = agent
 		for _, role := range config.ReviewRoles {
 			cfg.Reviewers[scale][role] = "droid"
 		}
@@ -92,7 +97,7 @@ func pageView(panel *optionsPanel) string {
 func TestModelFieldsWithListsAreSelects(t *testing.T) {
 	_, panel := openPanel(t)
 	pumpPanel(panel, panel.dispatch(sectionExecution))
-	for _, item := range [][2]string{{"kanban", "large_model"}, {"kanban", "large_effort"}, {"chat", "model"}, {"chat", "effort"}} {
+	for _, item := range [][2]string{{"kanban", "frontier_model"}, {"kanban", "frontier_effort"}, {"chat", "model"}, {"chat", "effort"}} {
 		if _, field := modelAt(t, panel, item[0], item[1]); !isModelSelect(field) {
 			t.Fatalf("%v is %T", item, field)
 		}
@@ -109,15 +114,15 @@ func TestModelFieldsWithListsAreSelects(t *testing.T) {
 func TestModelSelectChoosesListedModelAndEffortsFollow(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
-	cfg.KanbanAgents["large"] = "agy"
-	cfg.Models.Kanban["agy"]["large_effort"] = "medium"
+	cfg.KanbanAgents["frontier"] = "agy"
+	cfg.Models.Kanban["agy"]["frontier_effort"] = "medium"
 	_, panel := openPanel(t, cfg)
 	pumpPanel(panel, panel.dispatch(sectionExecution))
-	focusModel(t, panel, "kanban", "large_model")
+	focusModel(t, panel, "kanban", "frontier_model")
 	// gemini-4-carbon is listed before gemini-4-neon.
 	drivePanel(panel, keyMsg("left"))
 	entry := panel.session.Config.Models.Kanban["agy"]
-	if entry["large_model"] != "gemini-4-carbon" || entry["large_effort"] != "medium" {
+	if entry["frontier_model"] != "gemini-4-carbon" || entry["frontier_effort"] != "medium" {
 		t.Fatalf("entry=%v", entry)
 	}
 	if !strings.Contains(pageView(panel), "← gemini-4-carbon →") {
@@ -127,16 +132,16 @@ func TestModelSelectChoosesListedModelAndEffortsFollow(t *testing.T) {
 	// after high is the custom option; the agent list would offer xhigh there.
 	// The rebuild kept focus on the model.
 	drivePanel(panel, keyMsg("down"))
-	if _, effort := modelAt(t, panel, "kanban", "large_effort"); panel.form.GetFocusedField() != effort {
+	if _, effort := modelAt(t, panel, "kanban", "frontier_effort"); panel.form.GetFocusedField() != effort {
 		t.Fatal("focus did not stay on the model across the rebuild")
 	}
 	drivePanel(panel, keyMsg("right"))
-	if entry["large_effort"] != "high" || panel.custom != nil {
-		t.Fatalf("effort=%q custom=%v", entry["large_effort"], panel.custom)
+	if entry["frontier_effort"] != "high" || panel.custom != nil {
+		t.Fatalf("effort=%q custom=%v", entry["frontier_effort"], panel.custom)
 	}
 	drivePanel(panel, keyMsg("right"))
-	if panel.custom == nil || entry["large_effort"] != "high" {
-		t.Fatalf("effort=%q custom=%v", entry["large_effort"], panel.custom)
+	if panel.custom == nil || entry["frontier_effort"] != "high" {
+		t.Fatalf("effort=%q custom=%v", entry["frontier_effort"], panel.custom)
 	}
 }
 
@@ -146,15 +151,15 @@ func TestCustomModelInput(t *testing.T) {
 		t.Chdir(t.TempDir())
 		_, panel := openPanel(t)
 		pumpPanel(panel, panel.dispatch(sectionExecution))
-		focusModel(t, panel, "kanban", "large_model")
+		focusModel(t, panel, "kanban", "frontier_model")
 		// gpt-6.2-sol is the last listed model, so the custom option follows it.
 		drivePanel(panel, keyMsg("right"))
-		_, field := modelAt(t, panel, "kanban", "large_model")
+		_, field := modelAt(t, panel, "kanban", "frontier_model")
 		if _, ok := field.(*huh.Input); !ok || panel.form.GetFocusedField() != field {
 			t.Fatalf("custom did not open a focused input: %T", field)
 		}
 		typeRune(panel, 'X')
-		if got := panel.session.Config.Models.Kanban["codex"]["large_model"]; got != "gpt-6.2-sol" {
+		if got := panel.session.Config.Models.Kanban["codex"]["frontier_model"]; got != "gpt-6.2-sol" {
 			t.Fatalf("typed text applied before leaving: %q", got)
 		}
 		return panel
@@ -162,14 +167,14 @@ func TestCustomModelInput(t *testing.T) {
 	t.Run("leave", func(t *testing.T) {
 		panel := enterCustom(t)
 		drivePanel(panel, keyMsg("down"))
-		if got := panel.session.Config.Models.Kanban["codex"]["large_model"]; got != "gpt-6.2-solX" {
+		if got := panel.session.Config.Models.Kanban["codex"]["frontier_model"]; got != "gpt-6.2-solX" {
 			t.Fatalf("model=%q", got)
 		}
-		_, field := modelAt(t, panel, "kanban", "large_model")
+		_, field := modelAt(t, panel, "kanban", "frontier_model")
 		if !isModelSelect(field) || panel.custom != nil {
 			t.Fatalf("field did not return to its select: %T", field)
 		}
-		_, effort := modelAt(t, panel, "kanban", "large_effort")
+		_, effort := modelAt(t, panel, "kanban", "frontier_effort")
 		if panel.form.GetFocusedField() != effort {
 			t.Fatal("focus did not stay on the field moved to")
 		}
@@ -184,7 +189,7 @@ func TestCustomModelInput(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := loaded.Models.Kanban["codex"]["large_model"]; got != "gpt-6.2-solX" {
+		if got := loaded.Models.Kanban["codex"]["frontier_model"]; got != "gpt-6.2-solX" {
 			t.Fatalf("saved model=%q", got)
 		}
 	})
@@ -194,11 +199,11 @@ func TestCustomModelInput(t *testing.T) {
 		if panel.current != sectionExecution || panel.custom != nil {
 			t.Fatalf("esc left the page or kept the input: %q", panel.current)
 		}
-		_, field := modelAt(t, panel, "kanban", "large_model")
+		_, field := modelAt(t, panel, "kanban", "frontier_model")
 		if !isModelSelect(field) || panel.form.GetFocusedField() != field {
 			t.Fatalf("field=%T", field)
 		}
-		if got := panel.session.Config.Models.Kanban["codex"]["large_model"]; got != "gpt-6.2-sol" || panel.dirty {
+		if got := panel.session.Config.Models.Kanban["codex"]["frontier_model"]; got != "gpt-6.2-sol" || panel.dirty {
 			t.Fatalf("model=%q dirty=%v", got, panel.dirty)
 		}
 	})
@@ -208,8 +213,8 @@ func TestModelOutsideListIsShownAndKept(t *testing.T) {
 	t.Chdir(t.TempDir())
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
-	cfg.Models.Kanban["codex"]["large_model"] = "my-model"
-	cfg.Models.Kanban["codex"]["large_effort"] = "turbo"
+	cfg.Models.Kanban["codex"]["frontier_model"] = "my-model"
+	cfg.Models.Kanban["codex"]["frontier_effort"] = "turbo"
 	_, panel := openPanel(t, cfg)
 	pumpPanel(panel, panel.dispatch(sectionExecution))
 	view := pageView(panel)
@@ -221,20 +226,20 @@ func TestModelOutsideListIsShownAndKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if entry := loaded.Models.Kanban["codex"]; entry["large_model"] != "my-model" || entry["large_effort"] != "turbo" {
+	if entry := loaded.Models.Kanban["codex"]; entry["frontier_model"] != "my-model" || entry["frontier_effort"] != "turbo" {
 		t.Fatalf("saved=%v", entry)
 	}
 }
 
 func TestModelSelectOnProjectTab(t *testing.T) {
-	path := []string{"models", "kanban", "codex", "large_model"}
+	path := []string{"models", "kanban", "codex", "frontier_model"}
 	var overlayPath string
 	open := func(t *testing.T) (*optionsPanel, int) {
 		t.Helper()
 		_, panel := openPanel(t)
 		_, overlayPath = attachProjectTab(t, panel.session)
 		pumpPanel(panel, panel.dispatch(sectionExecution))
-		i, _ := modelAt(t, panel, "kanban", "large_model")
+		i, _ := modelAt(t, panel, "kanban", "frontier_model")
 		return panel, i
 	}
 	saved := func(t *testing.T, panel *optionsPanel) (any, bool) {
@@ -255,7 +260,7 @@ func TestModelSelectOnProjectTab(t *testing.T) {
 		if !strings.Contains(pageView(panel), label) {
 			t.Fatalf("missing %q:\n%s", label, pageView(panel))
 		}
-		focusModel(t, panel, "kanban", "large_model")
+		focusModel(t, panel, "kanban", "frontier_model")
 		drivePanel(panel, keyMsg("left"))
 		if got, _ := saved(t, panel); got != "gpt-6.2-astra" {
 			t.Fatalf("override=%v", got)
@@ -274,7 +279,7 @@ func TestModelSelectOnProjectTab(t *testing.T) {
 		setModelValue(panel, i, "gpt-6.2-astra")
 		panel.bind.apply(panel)
 		pumpPanel(panel, panel.rebuildSection())
-		i, _ = modelAt(t, panel, "kanban", "large_model")
+		i, _ = modelAt(t, panel, "kanban", "frontier_model")
 		setModelValue(panel, i, "")
 		panel.bind.apply(panel)
 		if got, ok := saved(t, panel); !ok || got != "" {
@@ -292,10 +297,10 @@ func TestModelSelectMouseClick(t *testing.T) {
 			break
 		}
 	}
-	if got := panel.session.Config.Models.Kanban["codex"]["large_model"]; got != "gpt-6.2-astra" || panel.current != sectionExecution {
+	if got := panel.session.Config.Models.Kanban["codex"]["frontier_model"]; got != "gpt-6.2-astra" || panel.current != sectionExecution {
 		t.Fatalf("model=%q section=%q", got, panel.current)
 	}
-	_, field := modelAt(t, panel, "kanban", "large_model")
+	_, field := modelAt(t, panel, "kanban", "frontier_model")
 	if panel.form.GetFocusedField() != field {
 		t.Fatal("click did not focus the model select")
 	}
@@ -318,7 +323,7 @@ func TestCustomAgentModelStaysInput(t *testing.T) {
 	})
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
-	cfg.KanbanAgents["large"] = "my-claude"
+	cfg.KanbanAgents["frontier"] = "my-claude"
 	_, panel := openPanel(t, cfg)
 	pumpPanel(panel, panel.dispatch(sectionExecution))
 	for i, field := range panel.bind.modelFields {
@@ -338,12 +343,12 @@ func TestEffortCLIDefaultSaves(t *testing.T) {
 		t.Chdir(t.TempDir())
 		_, panel := openPanel(t)
 		pumpPanel(panel, panel.dispatch(sectionExecution))
-		focusModel(t, panel, "kanban", "large_effort")
+		focusModel(t, panel, "kanban", "frontier_effort")
 		// high, medium, low, then the CLI default.
 		for range 3 {
 			drivePanel(panel, keyMsg("left"))
 		}
-		if got := panel.session.Config.Models.Kanban["codex"]["large_effort"]; got != "" {
+		if got := panel.session.Config.Models.Kanban["codex"]["frontier_effort"]; got != "" {
 			t.Fatalf("effort=%q", got)
 		}
 		i, _ := modelAt(t, panel, "chat", "effort")
@@ -357,7 +362,7 @@ func TestEffortCLIDefaultSaves(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, ok := loaded.Models.Kanban["codex"]["large_effort"]; !ok || got != "" {
+		if got, ok := loaded.Models.Kanban["codex"]["frontier_effort"]; !ok || got != "" {
 			t.Fatalf("saved effort=%q %v", got, ok)
 		}
 		if got, ok := loaded.Models.Chat["codex"]["effort"]; !ok || got != "" {
@@ -369,7 +374,7 @@ func TestEffortCLIDefaultSaves(t *testing.T) {
 		_, path := attachProjectTab(t, panel.session)
 		pumpPanel(panel, panel.dispatch(sectionExecution))
 		for _, value := range []string{"low", ""} {
-			i, _ := modelAt(t, panel, "kanban", "large_effort")
+			i, _ := modelAt(t, panel, "kanban", "frontier_effort")
 			setModelValue(panel, i, value)
 			panel.bind.apply(panel)
 			pumpPanel(panel, panel.rebuildSection())
@@ -381,7 +386,7 @@ func TestEffortCLIDefaultSaves(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, ok := config.OverlayGet(overlay, "models", "kanban", "codex", "large_effort"); !ok || got != "" {
+		if got, ok := config.OverlayGet(overlay, "models", "kanban", "codex", "frontier_effort"); !ok || got != "" {
 			t.Fatalf("override=%v %v", got, ok)
 		}
 	})

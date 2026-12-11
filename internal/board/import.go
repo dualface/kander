@@ -27,7 +27,7 @@ const (
 
 // importFields lists every metadata field a section body must never rewrite.
 var importFields = []string{
-	FieldType, FieldSize, FieldTaskGroup, FieldLanguage, FieldCreatedAt,
+	FieldType, FieldSize, FieldDifficulty, FieldRisk, FieldScale, FieldTaskGroup, FieldLanguage, FieldCreatedAt,
 	FieldSubmitter, FieldAssignee, FieldDecisionMode, FieldOwner, FieldSession, FieldWindow, FieldStartedAt, FieldFinishedAt,
 	FieldTaskBranch, FieldResult,
 }
@@ -77,6 +77,9 @@ type ImportRequest struct {
 	// Large selects the SIZE field only; imported cards are always directory
 	// cards so a later large card can grow plan.md and report.md in place.
 	Large bool
+	// Assessment selects DIFFICULTY, RISK, and SCALE header lines. When nil,
+	// the legacy template without those lines is rendered.
+	Assessment *Assessment
 	// Contract holds the seven fixed section bodies.
 	Contract ImportContract
 	// Files are the source attachments. At least one is required so a failed
@@ -144,9 +147,9 @@ func importTask(checkpoint func(string) error, root string, request ImportReques
 	canonical := prefix + "-" + request.Slug + "-task"
 	alternative := prefix + "-" + request.Slug + "-" + importHash(request.SourceKey) + "-task"
 	scope := LockScope{Tasks: []string{alternative, canonical}, ExclusiveBoard: true}
-	size := "small"
-	if request.Large {
-		size = "large"
+	size, includeSmallExtra, err := resolveCreateSize(request.Large, request.Assessment)
+	if err != nil {
+		return result, err
 	}
 	err = withTransactionCheckpoint(nil, root, scope, checkpoint, func(tx *Transaction) error {
 		view, err := scan(root)
@@ -217,7 +220,7 @@ func importTask(checkpoint func(string) error, root string, request ImportReques
 		if err != nil {
 			return err
 		}
-		text := renderImportedContract(request, size)
+		text := renderImportedContract(request, size, includeSmallExtra)
 		tx.record.Entries = append(tx.record.Entries, EntryChange{To: rel, Kind: "large", Text: text})
 		result = ImportResult{TaskID: id, State: "backlog", Path: target, SourceKey: request.SourceKey}
 		return nil

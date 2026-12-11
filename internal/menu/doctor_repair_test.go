@@ -63,7 +63,7 @@ func TestDoctorCreatesAndRepairsConfig(t *testing.T) {
 			if code != 0 || strings.Contains(out, "update  "+tildeIn(h, h.configPath)) || strings.Contains(out, "create  "+tildeIn(h, h.configPath)) {
 				t.Fatalf("a converged config was written again: doctor=%d %s", code, out)
 			}
-			if cfg.KanbanAgent != "claude" || cfg.KanbanAgents["large"] != "claude" || cfg.KanbanAgents["small"] != "claude" || cfg.Launcher != "foreground" || !cfg.WelcomeComplete {
+			if cfg.KanbanAgent != "claude" || cfg.KanbanAgents["frontier"] != "claude" || cfg.KanbanAgents["hard"] != "claude" || cfg.KanbanAgents["standard"] != "claude" || cfg.KanbanAgents["routine"] != "claude" || cfg.Launcher != "foreground" || !cfg.WelcomeComplete {
 				t.Fatalf("unusable result: %+v", cfg)
 			}
 			for _, role := range config.ReviewRoles {

@@ -27,16 +27,15 @@ func workingSpec(root, todoPath string) string {
 }
 
 func TestResolveExecutionUnpinnedMatchesConfiguration(t *testing.T) {
-	cfg := envConfig("codex", "tmux", map[string]string{"large": "codex", "small": "claude"})
+	cfg := envConfig("codex", "tmux", map[string]string{"routine": "claude", "standard": "claude", "hard": "codex", "frontier": "codex"})
 	cards := map[string]string{
 		"current": "# Card\n\n- TYPE: Chore\n- SIZE: small\n- OWNER: claude\n- SESSION: claude abc\n- WINDOW: tmux:$1:@2:%3\n- RESULT:\n\n## GOAL\n\n- EXEC_AGENT: grok\n",
 		"legacy":  "# 旧卡\n\n- 负责人: claude\n- 会话: claude abc\n- 窗口:\n- 开始时间:\n- 完成时间:\n",
 		"no-ids":  "# 旧卡\n\n- 负责人:\n- 开始时间:\n- 完成时间:\n",
 	}
 	for name, text := range cards {
-		for _, kind := range []string{"large", "small"} {
-			scale := kindScale(kind)
-			configured, _ := config.KanbanAgentFor(cfg, kind)
+		for _, tier := range config.ExecutionTiers {
+			configured, _ := config.KanbanAgentFor(cfg, tier)
 			for _, tc := range []struct {
 				agent string
 				mode  execMode
@@ -47,14 +46,14 @@ func TestResolveExecutionUnpinnedMatchesConfiguration(t *testing.T) {
 				{"pi", execTakeover, "pi"},
 				{"claude", execContinue, "claude"},
 			} {
-				choice, err := resolveExecution(cfg, text, kind, tc.agent, tc.mode)
+				choice, err := resolveExecution(cfg, text, tier, tc.agent, tc.mode)
 				if err != nil {
-					t.Fatalf("%s/%s/%v: %v", name, kind, tc.mode, err)
+					t.Fatalf("%s/%s/%v: %v", name, tier, tc.mode, err)
 				}
 				entry := cfg.Models.Kanban[tc.want]
-				want := execChoice{Agent: tc.want, Model: config.KanbanModelFor(entry, scale), Effort: entry[scale+"_effort"]}
+				want := execChoice{Agent: tc.want, Model: config.KanbanModelFor(entry, tier), Effort: config.KanbanEffortFor(entry, tier)}
 				if choice != want {
-					t.Fatalf("%s/%s/%v: choice=%+v want %+v", name, kind, tc.mode, choice, want)
+					t.Fatalf("%s/%s/%v: choice=%+v want %+v", name, tier, tc.mode, choice, want)
 				}
 				if choice.record != "" {
 					t.Fatalf("%s: unpinned card gained a record: %q", name, choice.record)
@@ -94,7 +93,7 @@ func TestStartPinnedCardUsesCardValuesAndRecordsSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	entry := cfg.Models.Kanban["claude"]
-	want := "- EXEC_RESOLVED: agent=claude(forced) model=" + config.KanbanModelFor(entry, "small") + "(config:small) effort=" + entry["small_effort"] + "(config:small)\n"
+	want := "- EXEC_RESOLVED: agent=claude(forced) model=" + config.KanbanModelFor(entry, "standard") + "(config:standard) effort=" + config.KanbanEffortFor(entry, "standard") + "(config:standard)\n"
 	if card := mustRead(t, workingSpec(root, partialPath)); !strings.Contains(card, want) {
 		t.Fatalf("card=%s want %s", card, want)
 	}
@@ -106,7 +105,7 @@ func TestStartPinnedCardUsesCardValuesAndRecordsSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	cursor := cfg.Models.Kanban["cursor"]
-	want = "- EXEC_RESOLVED: agent=cursor(cli) model=" + config.KanbanModelFor(cursor, "small") + "(config:small) effort=N/A\n"
+	want = "- EXEC_RESOLVED: agent=cursor(cli) model=" + config.KanbanModelFor(cursor, "standard") + "(config:standard) effort=N/A\n"
 	if card := mustRead(t, workingSpec(root, cliPath)); !strings.Contains(card, want) {
 		t.Fatalf("card=%s want %s", card, want)
 	}
@@ -148,9 +147,9 @@ func TestStartPinConflictsFailBeforeSideEffects(t *testing.T) {
 
 func TestExecutionRecordMarksAModelTheAgentDropsNotApplicable(t *testing.T) {
 	cfg := envConfig("codex", "tmux", nil)
-	cfg.Models.Kanban["droid"] = map[string]string{"large_model": "never-passed", "small_model": ""}
+	cfg.Models.Kanban["droid"] = map[string]string{"hard_model": "never-passed", "standard_model": ""}
 	text := "# Card\n\n- SIZE: large\n- RESULT:\n- EXEC_AGENT: droid\n\n## GOAL\n"
-	choice, err := resolveExecution(cfg, text, "large", "", execStart)
+	choice, err := resolveExecution(cfg, text, "hard", "", execStart)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +166,7 @@ func TestPinnedCustomAgentWithUnderscoreIsAccepted(t *testing.T) {
 	})
 	cfg := envConfig("codex", "tmux", nil)
 	text := "# Card\n\n- SIZE: large\n- RESULT:\n- EXEC_AGENT: my_agent\n- EXEC_MODEL: org_model.v2\n- EXEC_EFFORT: high\n\n## GOAL\n"
-	choice, err := resolveExecution(cfg, text, "large", "", execStart)
+	choice, err := resolveExecution(cfg, text, "hard", "", execStart)
 	if err != nil {
 		t.Fatal(err)
 	}

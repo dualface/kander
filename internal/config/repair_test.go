@@ -29,10 +29,10 @@ func TestRepairPreservesValidSettingsAndBacksUpOriginal(t *testing.T) {
 	if !result.Changed || result.Created || result.BackupPath == "" {
 		t.Fatalf("result=%+v", result)
 	}
-	if cfg.Language != "en" || cfg.KanbanAgent != "claude" || cfg.KanbanAgents["small"] != "claude" || cfg.Reviewers["large"]["PMQA"] != "claude" {
+	if cfg.Language != "en" || cfg.KanbanAgent != "claude" || cfg.KanbanAgents["standard"] != "claude" || cfg.Reviewers["large"]["PMQA"] != "claude" {
 		t.Fatalf("valid selections lost: %+v", cfg)
 	}
-	if cfg.TUI.Theme != "dark" || cfg.TUI.Refresh != 15 || cfg.TUI.Columns != DefaultTUIColumns || cfg.Models.Kanban["claude"]["large_model"] != "my-model" || cfg.Models.Review["codex"]["model"] != "custom-review" {
+	if cfg.TUI.Theme != "dark" || cfg.TUI.Refresh != 15 || cfg.TUI.Columns != DefaultTUIColumns || cfg.Models.Kanban["claude"]["hard_model"] != "my-model" || cfg.Models.Kanban["claude"]["frontier_model"] != "my-model" || cfg.Models.Review["codex"]["model"] != "custom-review" {
 		t.Fatalf("valid nested settings lost: %+v", cfg)
 	}
 	backup, err := os.ReadFile(result.BackupPath)

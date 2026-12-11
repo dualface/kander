@@ -146,14 +146,14 @@ func TestCustomAgentsModelsAndRepair(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.WelcomeComplete = true
 	cfg.KanbanAgent = "helper"
-	cfg.KanbanAgents["small"] = "plain"
-	cfg.KanbanAgents["large"] = "helper"
+	cfg.KanbanAgents["standard"] = "plain"
+	cfg.KanbanAgents["hard"] = "helper"
 	data, _ := json.Marshal(cfg)
 	got, err := ValidateJSON(data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Models.Kanban["helper"]["large_model"] != "custom-large" || got.Models.Kanban["plain"] == nil {
+	if got.Models.Kanban["helper"]["hard_model"] != "custom-large" || got.Models.Kanban["plain"] == nil {
 		t.Fatal(got.Models)
 	}
 	if len(AgentWarnings()) != 1 {
@@ -161,7 +161,7 @@ func TestCustomAgentsModelsAndRepair(t *testing.T) {
 	}
 	raw, _ := decodeJSON(data)
 	repaired, err := repairValues(raw)
-	if err != nil || repaired.KanbanAgents["small"] != "plain" {
+	if err != nil || repaired.KanbanAgents["standard"] != "plain" {
 		t.Fatalf("%+v %v", repaired, err)
 	}
 	root := raw.(map[string]any)

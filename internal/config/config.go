@@ -29,11 +29,13 @@ const (
 )
 
 var (
-	TaskScales       = []string{"large", "small"}
-	ReviewRoles      = []string{"PMQA", "Security"}
-	ReviewStageModes = []string{"auto", "skip", "required"}
-	Languages        = []string{"cn", "en", "ja"}
-	TUIThemes        = []string{"auto", "light", "light-warm", "light-contrast", "dark", "dark-soft", "dark-contrast", "tide", "dusk", "slate-dark", "slate-light", "matcha-zen", "bamboo-multiplex"}
+	TaskScales                = []string{"large", "small"}
+	ExecutionTiers            = []string{"routine", "standard", "hard", "frontier"}
+	ExecutionTierDisplayOrder = []string{"frontier", "hard", "standard", "routine"}
+	ReviewRoles               = []string{"PMQA", "Security"}
+	ReviewStageModes          = []string{"auto", "skip", "required"}
+	Languages                 = []string{"cn", "en", "ja"}
+	TUIThemes                 = []string{"auto", "light", "light-warm", "light-contrast", "dark", "dark-soft", "dark-contrast", "tide", "dusk", "slate-dark", "slate-light", "matcha-zen", "bamboo-multiplex"}
 )
 
 const (
@@ -51,9 +53,13 @@ const (
 )
 
 var modelIDFields = map[string]struct{}{
-	"model":       {},
-	"large_model": {},
-	"small_model": {},
+	"model":          {},
+	"large_model":    {},
+	"small_model":    {},
+	"routine_model":  {},
+	"standard_model": {},
+	"hard_model":     {},
+	"frontier_model": {},
 }
 
 var languageLabels = map[string]string{
@@ -285,9 +291,9 @@ func DefaultLauncher() string {
 
 func DefaultConfig() *Config {
 	agent := defaultAgentName()
-	agents := make(map[string]string, len(TaskScales))
-	for _, scale := range TaskScales {
-		agents[scale] = agent
+	agents := make(map[string]string, len(ExecutionTiers))
+	for _, tier := range ExecutionTiers {
+		agents[tier] = agent
 	}
 	return &Config{
 		SchemaVersion:   SchemaVersion,
@@ -426,47 +432,55 @@ func validateKanbanAgents(raw any, defaultAgent string, choices ...[]string) (ma
 	if !ok {
 		return nil, configErrorf("config.kanban_agents_must_be_a_json_object")
 	}
-	agents := make(map[string]string, len(TaskScales))
-	for _, scale := range TaskScales {
-		agents[scale] = defaultAgent
+	agents := make(map[string]string, len(ExecutionTiers))
+	for _, tier := range ExecutionTiers {
+		agents[tier] = defaultAgent
 	}
-	for _, scale := range TaskScales {
-		if _, exists := obj[scale]; !exists {
+	provided := make(map[string]bool, len(ExecutionTiers))
+	for _, tier := range ExecutionTiers {
+		if _, exists := obj[tier]; !exists {
 			continue
 		}
 		names := ExecutionAgents
 		if len(choices) > 0 {
 			names = choices[0]
 		}
-		agent, err := validateAgentRef(obj[scale], names, "kanban_agents."+scale)
+		agent, err := validateAgentRef(obj[tier], names, "kanban_agents."+tier)
 		if err != nil {
 			return nil, err
 		}
-		agents[scale] = agent
+		agents[tier] = agent
+		provided[tier] = true
+	}
+	if !provided["routine"] && provided["standard"] {
+		agents["routine"] = agents["standard"]
+	}
+	if !provided["frontier"] && provided["hard"] {
+		agents["frontier"] = agents["hard"]
 	}
 	return agents, nil
 }
 
-// KanbanAgentFor picks the execution agent for a task scale; an unknown scale is rejected.
-func KanbanAgentFor(cfg *Config, kind string) (string, error) {
+// KanbanAgentFor picks the execution agent for an execution tier; an unknown tier is rejected.
+func KanbanAgentFor(cfg *Config, tier string) (string, error) {
 	if cfg == nil || cfg.KanbanAgents == nil {
-		return "", configErrorf("config.unknown_task_scale", kind)
+		return "", configErrorf("tiers.unknown_execution_tier", tier)
 	}
-	if !contains(TaskScales, kind) {
-		return "", configErrorf("config.unknown_task_scale", kind)
+	if !slices.Contains(ExecutionTiers, tier) {
+		return "", configErrorf("tiers.unknown_execution_tier", tier)
 	}
-	return cfg.KanbanAgents[kind], nil
+	return cfg.KanbanAgents[tier], nil
 }
 
-// KanbanAgentsInUse lists the execution agents bound to task scales,
-// deduplicated, large first then small. kander config kanban-model lines and
-// the Options summary use this set so a Chat-only agent is not labeled as a
-// kanban model.
+// KanbanAgentsInUse lists the execution agents bound to execution tiers,
+// deduplicated in display order (frontier, hard, standard, routine).
+// kander config kanban-model lines and the Options summary use this set so a
+// Chat-only agent is not labeled as a kanban model.
 func KanbanAgentsInUse(cfg *Config) []string {
 	seen := map[string]struct{}{}
 	var out []string
-	for _, scale := range TaskScales {
-		agent := cfg.KanbanAgents[scale]
+	for _, tier := range ExecutionTierDisplayOrder {
+		agent := cfg.KanbanAgents[tier]
 		if _, ok := seen[agent]; ok {
 			continue
 		}
@@ -477,7 +491,7 @@ func KanbanAgentsInUse(cfg *Config) []string {
 }
 
 // ExecutionAgentsInUse lists the execution agents that will actually be launched,
-// deduplicated, large task first, then small, then the Chat Agent when it is
+// deduplicated in execution tier display order, then the Chat Agent when it is
 // not already in that set. Doctor uses this inventory only for configured-agent
 // availability checks; the rules integration coverage set lives in
 // internal/install (IntegrationAgents).
@@ -495,18 +509,30 @@ func ExecutionAgentsInUse(cfg *Config) []string {
 	return out
 }
 
-// sharedOnlyModelKeys names the size models that a saved kanban entry leaves out
-// while it writes the legacy shared model. Their built-in defaults must stay
-// empty, so that KanbanModelFor falls back to the shared value.
+// sharedOnlyModelKeys names the tier models that a saved kanban entry leaves out
+// (with no adjacent tier providing one) while it writes the legacy shared model.
+// Their built-in defaults must stay empty, so that KanbanModelFor falls back to
+// the shared value.
 func sharedOnlyModelKeys(saved map[string]any) []string {
 	if shared, _ := saved["model"].(string); shared == "" {
 		return nil
 	}
+	hasKey := func(key string) bool {
+		_, ok := saved[key]
+		return ok
+	}
 	var keys []string
-	for _, scale := range TaskScales {
-		if _, ok := saved[scale+"_model"]; !ok {
-			keys = append(keys, scale+"_model")
+	for _, tier := range ExecutionTiers {
+		if hasKey(tier + "_model") {
+			continue
 		}
+		if tier == "routine" && hasKey("standard_model") {
+			continue
+		}
+		if tier == "frontier" && hasKey("hard_model") {
+			continue
+		}
+		keys = append(keys, tier+"_model")
 	}
 	return keys
 }
@@ -572,6 +598,7 @@ func validateModels(raw any) (Models, error) {
 				)
 			}
 			fields := section.dest[agent]
+			providedFields := make(map[string]bool, len(entry))
 			for field, value := range entry {
 				if _, known := fields[field]; !known {
 					continue
@@ -602,6 +629,17 @@ func validateModels(raw any) (Models, error) {
 					return Models{}, agentDefinitionError("models.review_roles."+agent+"."+field, Text("config.agent_name"))
 				}
 				fields[field] = text
+				providedFields[field] = true
+			}
+			if section.name == "kanban" {
+				for _, suffix := range []string{"_model", "_effort"} {
+					if _, known := fields["routine"+suffix]; known && !providedFields["routine"+suffix] && providedFields["standard"+suffix] {
+						fields["routine"+suffix] = fields["standard"+suffix]
+					}
+					if _, known := fields["frontier"+suffix]; known && !providedFields["frontier"+suffix] && providedFields["hard"+suffix] {
+						fields["frontier"+suffix] = fields["hard"+suffix]
+					}
+				}
 			}
 			// An agent without a shared model field ignores the saved key.
 			if _, shared := fields["model"]; shared && section.name == "kanban" {
@@ -740,6 +778,8 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 	}
 	// Accept and drop retired keys (install_rules, rules) without failing or reporting them as ignored.
 	obj = withoutRetiredKeys(obj)
+	// Fold legacy large/small execution tier keys into the four difficulty tiers.
+	obj = withoutLegacyExecutionTierKeys(obj)
 	if schemaVersionOf(obj["schema_version"]) != SchemaVersion {
 		return nil, configErrorf(
 			"config.unsupported_schema_version_only_is_supported", obj["schema_version"], SchemaVersion,
@@ -769,9 +809,9 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 			return nil, err
 		}
 	} else {
-		kanbanAgents = make(map[string]string, len(TaskScales))
-		for _, scale := range TaskScales {
-			kanbanAgents[scale] = kanbanAgent
+		kanbanAgents = make(map[string]string, len(ExecutionTiers))
+		for _, tier := range ExecutionTiers {
+			kanbanAgents[tier] = kanbanAgent
 		}
 	}
 	chatAgent := ""

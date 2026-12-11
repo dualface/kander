@@ -8,6 +8,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/remote"
 )
@@ -27,6 +28,9 @@ func RemoteIndex(ctx context.Context, session *remote.Session) (Index, error) {
 // through the server's atomic source-key importer. Repeated imports preserve
 // the original source bytes and never create another anchor.
 func ImportRemote(ctx context.Context, session *remote.Session, provider IssueProvider, repository Repository, number int, options ImportOptions) (ImportResult, error) {
+	if (options.Difficulty != "" || options.Risk != "" || options.Scale != "") && session.Client.Protocol() < api.AssessmentProtocolVersion {
+		return ImportResult{}, &api.Error{Code: api.CodeProtocolIncompatible, Message: config.Text("remote.assessment_server_old")}
+	}
 	if err := repository.Validate(); err != nil {
 		return ImportResult{}, err
 	}
@@ -61,7 +65,9 @@ func ImportRemote(ctx context.Context, session *remote.Session, provider IssuePr
 		return ImportResult{}, err
 	}
 	raw, err := session.Project.ImportIssue(ctx, client.NewKey(), api.IssueImport{
-		Snapshot: encoded, Type: options.Type, Language: options.Language, Large: options.Large, Submitter: remote.GitSubmitter(ctx),
+		Snapshot: encoded, Type: options.Type, Language: options.Language, Large: options.Large,
+		Difficulty: options.Difficulty, Risk: options.Risk, Scale: options.Scale,
+		Submitter: remote.GitSubmitter(ctx),
 	})
 	if err != nil {
 		return ImportResult{}, err

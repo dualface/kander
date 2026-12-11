@@ -252,7 +252,7 @@ func TestUnknownAgentReferencesLoadAndFailOnUse(t *testing.T) {
 	for _, ref := range UnknownAgentRefs(cfg) {
 		got = append(got, ref.Field+"="+ref.Agent)
 	}
-	want := []string{"kanban_agent=newagent", "kanban_agents.large=newagent", "chat_agent=newchat", "reviewers.large.PMQA=newreviewer"}
+	want := []string{"kanban_agent=newagent", "kanban_agents.frontier=newagent", "kanban_agents.hard=newagent", "chat_agent=newchat", "reviewers.large.PMQA=newreviewer"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("refs=%v want %v", got, want)
 	}
@@ -260,7 +260,7 @@ func TestUnknownAgentReferencesLoadAndFailOnUse(t *testing.T) {
 	if err == nil || err.Error() != Text("config.agent_unknown_reference", "newagent") {
 		t.Fatalf("err=%v", err)
 	}
-	if KanbanAgentOrError(t, cfg, "large") != "newagent" || cfg.Models.Kanban["newagent"] != nil {
+	if KanbanAgentOrError(t, cfg, "hard") != "newagent" || cfg.Models.Kanban["newagent"] != nil {
 		t.Fatalf("the reference must stay as written without inventing models: %v", cfg.Models.Kanban["newagent"])
 	}
 	if cfg.Models.Chat["newchat"] != nil {
@@ -297,7 +297,7 @@ func TestSaveAndRepairKeepUnknownAgentReferences(t *testing.T) {
 		t.Helper()
 		saved := readScope(t, path)
 		for _, p := range [][]string{
-			{"kanban_agent"}, {"kanban_agents", "large"}, {"kanban_agents", "small"}, {"chat_agent"},
+			{"kanban_agent"}, {"kanban_agents", "frontier"}, {"kanban_agents", "hard"}, {"kanban_agents", "standard"}, {"kanban_agents", "routine"}, {"chat_agent"},
 			{"reviewers", "large", "PMQA"}, {"reviewers", "small", "Security"},
 		} {
 			if v, _ := jsonPath(saved, p...); v != "newagent" {

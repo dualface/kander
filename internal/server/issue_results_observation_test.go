@@ -247,6 +247,8 @@ func TestIssueResultMissingLargeReportBlocksAndRestartReadsBothEnds(t *testing.T
 		t.Fatal(err)
 	}
 	sibText := strings.ReplaceAll(sibling.Text, "<FILL_IN>", "filled")
+	sibText = strings.Replace(sibText, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
+	sibText = strings.Replace(sibText, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
 	sibText = strings.Replace(sibText, "## DISCUSSION\n", "## DISCUSSION\n\nSOURCE_ISSUE: "+f.sourceKey+" (anchor: "+f.cardID+")\nSELF_REVIEW: verified\n", 1)
 	if _, err := f.b.Project.PutDocument(t.Context(), "bind-sibling", sibling.TaskID, api.Document{
 		Path: "spec.md", Text: sibText, ExpectedRevision: sibling.Revision,
@@ -279,9 +281,10 @@ func TestIssueResultMissingLargeReportBlocksAndRestartReadsBothEnds(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	largeSibSpec := strings.Replace(sibShown.Text, "- SIZE: small", "- SIZE: large", 1)
+	largeSibSpec := strings.Replace(sibShown.Text, "- DIFFICULTY: standard", "- DIFFICULTY: hard", 1)
+	largeSibSpec = strings.Replace(largeSibSpec, "- SCALE: S", "- SCALE: M", 1)
 	if largeSibSpec == sibShown.Text {
-		t.Fatal("sibling spec.md did not contain - SIZE: small")
+		t.Fatal("sibling spec.md did not contain standard/S assessment fields")
 	}
 	sibUpdated, err := f.b.Project.PutDocument(t.Context(), "set-sibling-large", sibling.TaskID, api.Document{
 		Path: "spec.md", Text: largeSibSpec, ExpectedRevision: sibShown.Revision, ContractDecision: "test: upgrade sibling to large",
@@ -404,6 +407,8 @@ func TestIssueResultReopenedAcrossWorkVersionsRefusesOldConsentReference(t *test
 		t.Fatal(err)
 	}
 	sibText := strings.ReplaceAll(sibling.Text, "<FILL_IN>", "filled")
+	sibText = strings.Replace(sibText, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
+	sibText = strings.Replace(sibText, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
 	sibText = strings.Replace(sibText, "## DISCUSSION\n", "## DISCUSSION\n\nSOURCE_ISSUE: "+f.sourceKey+" (anchor: "+f.cardID+")\nSELF_REVIEW: verified\n", 1)
 	if _, err := f.b.Project.PutDocument(t.Context(), "bind-followup-sibling", sibling.TaskID, api.Document{
 		Path: "spec.md", Text: sibText, ExpectedRevision: sibling.Revision,

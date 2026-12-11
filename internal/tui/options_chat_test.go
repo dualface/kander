@@ -10,20 +10,23 @@ import (
 )
 
 func TestExecutionSectionOrderPutsChatBeforeLauncher(t *testing.T) {
-	_, panel := openPanel(t)
+	app, panel := openPanel(t)
+	app.Height = 80
 	pumpPanel(panel, panel.openSection(sectionExecution))
 	_, view := panel.view()
 	plain := ansi.Strip(view)
-	large := optionTitle(uiText("tui.titles.large"))
-	small := optionTitle(uiText("tui.titles.small"))
+	frontier := optionTitle(uiText("tiers.agent_frontier"))
+	hard := optionTitle(uiText("tiers.agent_hard"))
+	standard := optionTitle(uiText("tiers.agent_standard"))
+	routine := optionTitle(uiText("tiers.agent_routine"))
 	chat := optionTitle(uiText("tui.titles.chat"))
 	launcher := optionTitle(uiText("menu.launcher"))
-	li, si, ci, lai := strings.Index(plain, large), strings.Index(plain, small), strings.Index(plain, chat), strings.Index(plain, launcher)
-	if li < 0 || si < 0 || ci < 0 || lai < 0 {
+	fi, hi, si, ri, ci, lai := strings.Index(plain, frontier), strings.Index(plain, hard), strings.Index(plain, standard), strings.Index(plain, routine), strings.Index(plain, chat), strings.Index(plain, launcher)
+	if fi < 0 || hi < 0 || si < 0 || ri < 0 || ci < 0 || lai < 0 {
 		t.Fatalf("missing titles:\n%s", plain)
 	}
-	if !(li < si && si < ci && ci < lai) {
-		t.Fatalf("order large=%d small=%d chat=%d launcher=%d\n%s", li, si, ci, lai, plain)
+	if !(fi < hi && hi < si && si < ri && ri < ci && ci < lai) {
+		t.Fatalf("order frontier=%d hard=%d standard=%d routine=%d chat=%d launcher=%d\n%s", fi, hi, si, ri, ci, lai, plain)
 	}
 	indentModel := optionTitle(modelIndent + uiText("menu.field_model"))
 	if !strings.Contains(plain, indentModel) {

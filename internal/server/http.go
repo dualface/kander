@@ -139,7 +139,8 @@ func (s *Server) registerRoutes(mux *routeTable) {
 		if err != nil {
 			return outcome{err: err}
 		}
-		return p.newTask(scopeOf(r), req, submitter)
+		peer, _ := strconv.Atoi(r.Header.Get(api.HeaderProtocol))
+		return p.newTask(scopeOf(r), req, submitter, peer)
 	})
 	s.projectRoute(mux, "GET "+task, func(p *project, r *http.Request) outcome {
 		t, err := p.show(r.PathValue("task"))

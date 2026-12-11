@@ -85,6 +85,13 @@ type ImportOptions struct {
 	Type string
 	// Large selects the SIZE field. Imported cards are always directory cards.
 	Large bool
+	// Difficulty, Risk, and Scale set the initial assessment fields on the card.
+	Difficulty string
+	Risk       string
+	Scale      string
+	// Assessment controls whether assessment header lines are written on the board.
+	// Nil renders the legacy template unless one of Difficulty/Risk/Scale is set.
+	Assessment *board.Assessment
 	// Language is the LANGUAGE of the new card. It is required because the
 	// card keeps its language for its whole life.
 	Language string
@@ -451,15 +458,20 @@ func PublishImport(root string, record ImportSnapshot, options ImportOptions, ex
 	if err != nil {
 		return result, err
 	}
+	assessment := options.Assessment
+	if assessment == nil && (options.Difficulty != "" || options.Risk != "" || options.Scale != "") {
+		assessment = &board.Assessment{Difficulty: options.Difficulty, Risk: options.Risk, Scale: options.Scale, Present: true}
+	}
 	request := board.ImportRequest{
-		SourceKey: sourceKey,
-		Slug:      taskSlug(repository, number),
-		Title:     importTitle(record),
-		Kind:      taskType,
-		Language:  language,
-		Submitter: options.Submitter,
-		Large:     options.Large,
-		Contract:  BuildImportContract(record, requestedType, options.Large),
+		SourceKey:  sourceKey,
+		Slug:       taskSlug(repository, number),
+		Title:      importTitle(record),
+		Kind:       taskType,
+		Language:   language,
+		Submitter:  options.Submitter,
+		Large:      options.Large,
+		Assessment: assessment,
+		Contract:   BuildImportContract(record, requestedType, options.Large),
 		Files: []board.ImportFile{
 			{Name: SourceFileName, Data: encoded},
 			{Name: SourceMarkdownName, Data: []byte(RenderImportMarkdown(record))},
@@ -503,14 +515,10 @@ func BuildImportContract(record ImportSnapshot, requestedType string, large bool
 	if record.CommentsLoaded {
 		comments = fmt.Sprintf("Comments were imported with the snapshot (%d).", len(record.Comments))
 	}
-	size := "small"
-	if large {
-		size = "large"
-	}
 	data := importContractTemplateData{
 		Number: record.Issue.Number, Owner: record.Repository.Owner, Name: record.Repository.Name,
 		SourceKey: record.SourceKey, SourceURL: record.SourceURL, FetchedAt: record.FetchedAt,
-		Comments: comments, TypeNote: typeNote, Size: size,
+		Comments: comments, TypeNote: typeNote,
 	}
 	return board.ImportContract{
 		Goal:               renderImportContractTemplate("goal", data),

@@ -138,8 +138,8 @@ func startOrchestrator(request OrchestrateRequest, cfg *config.Config, loaded bo
 		}
 	}
 	// Orchestration may span several cards and review batches, so the session
-	// uses the large-tier agent even for one card unless the caller overrides it.
-	agent, launcher, err := sessionDefaults(cfg, "large", request.Agent, request.Launcher)
+	// uses the hard-tier agent even for one card unless the caller overrides it.
+	agent, launcher, err := sessionDefaults(cfg, "hard", request.Agent, request.Launcher)
 	if err != nil {
 		return result, err
 	}
@@ -165,8 +165,8 @@ func startOrchestrator(request OrchestrateRequest, cfg *config.Config, loaded bo
 		AgentDef:   config.AgentFor(agent),
 		TaskID:     tasks[0].TaskID,
 		Kind:       launchKindOrchestrate,
-		Model:      config.KanbanModelFor(orchModels, "large"),
-		Effort:     orchModels["large_effort"],
+		Model:      config.KanbanModelFor(orchModels, "hard"),
+		Effort:     config.KanbanEffortFor(orchModels, "hard"),
 		CWD:        filepath.Dir(request.Root),
 		ClientHome: orchClientHome,
 		Program:    program,
@@ -205,7 +205,7 @@ func startOrchestrator(request OrchestrateRequest, cfg *config.Config, loaded bo
 	if service != nil {
 		clientHome = service.Home
 	}
-	prepared, err := prepareKanbanArguments(agent, cfg.Models.Kanban[agent], "large", session, false, cfg, sessionSettingsSpec{
+	prepared, err := prepareKanbanArguments(agent, cfg.Models.Kanban[agent], "hard", session, false, cfg, sessionSettingsSpec{
 		LaunchDir:        filepath.Dir(request.Root),
 		Prefix:           window,
 		ClientHome:       clientHome,
@@ -229,7 +229,7 @@ func startOrchestrator(request OrchestrateRequest, cfg *config.Config, loaded bo
 	}
 	inv = withInvocationEnvironment(plan, inv, agentLaunchEnvironment(
 		config.AgentFor(agent), *program, filepath.Dir(request.Root), tasks[0].TaskID, launchKindOrchestrate,
-		session.Reference, config.KanbanModelFor(orchModels, "large"), orchModels["large_effort"], prepared.SettingsFile,
+		session.Reference, config.KanbanModelFor(orchModels, "hard"), config.KanbanEffortFor(orchModels, "hard"), prepared.SettingsFile,
 	))
 	var location func(LaunchOutcome) error
 	var paneSession func() (AgentSession, error)

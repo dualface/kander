@@ -21,7 +21,7 @@ import (
 const (
 	ignoredFieldCount = 5 // future_top, tui.future, server.token, agents.badagent.path, agents.badagent.dialect
 	ignoredAgentCount = 1 // models.kanban.newagent
-	unknownRefCount   = 4 // kanban_agent, kanban_agents.large, chat_agent, reviewers.large.PMQA
+	unknownRefCount   = 5 // kanban_agent, kanban_agents.frontier, kanban_agents.hard, chat_agent, reviewers.large.PMQA
 )
 
 func forwardCompatDocument(t *testing.T, withRefs bool) map[string]any {
@@ -108,7 +108,7 @@ func TestConfigJSONReportsIgnoredContentAsNotices(t *testing.T) {
 	for _, notice := range result.Notices {
 		text += notice.Code + " " + notice.Message + "\n"
 	}
-	for _, want := range []string{"future_top", "tui.future", "server.token", "models.kanban.newagent", "agents.badagent", "kanban_agent", "kanban_agents.large", "chat_agent", "reviewers.large.PMQA"} {
+	for _, want := range []string{"future_top", "tui.future", "server.token", "models.kanban.newagent", "agents.badagent", "kanban_agent", "kanban_agents.hard", "kanban_agents.frontier", "chat_agent", "reviewers.large.PMQA"} {
 		if strings.Count(text, want) < 1 {
 			t.Fatalf("no notice names %q:\n%s", want, text)
 		}
@@ -196,8 +196,8 @@ func TestConfigOutputEqualsThatWithoutTheIgnoredContent(t *testing.T) {
 				return doc
 			}},
 		// The overlay names an unknown agent for the legacy mirror kanban_agent while the scope
-		// sets none for the scales: both scales show what the scope gives, not a default.
-		{name: "an unknown kanban_agent in the project overlay", notices: 3,
+		// sets none for the tiers: all tiers show what the scope gives, not a default.
+		{name: "an unknown kanban_agent in the project overlay", notices: 5,
 			dirty:        withClaudeMirror,
 			clean:        withClaudeMirror,
 			dirtyOverlay: map[string]any{"kanban_agent": "futureagent", "tui": map[string]any{"refresh": 45}},
@@ -223,7 +223,7 @@ func TestConfigOutputEqualsThatWithoutTheIgnoredContent(t *testing.T) {
 			}},
 		// Both layers name an unknown agent for small; the overlay's wins, and removing it must
 		// not show the scope's.
-		{name: "unknown agents in both layers", notices: 1,
+		{name: "unknown agents in both layers", notices: 2,
 			dirty: func(t *testing.T) map[string]any {
 				doc := withSmallAgent(t, "oldfuture")
 				return doc
@@ -237,7 +237,7 @@ func TestConfigOutputEqualsThatWithoutTheIgnoredContent(t *testing.T) {
 			cleanOverlay: map[string]any{"tui": map[string]any{"refresh": 45}}},
 		// The project overlay moves small to an agent this version does not know: the output shows
 		// what the scope gives small, as the twin without that overlay value does.
-		{name: "an unknown agent in the project overlay", notices: 1,
+		{name: "an unknown agent in the project overlay", notices: 2,
 			dirty:        func(t *testing.T) map[string]any { return withSmallAgent(t, "claude") },
 			clean:        func(t *testing.T) map[string]any { return withSmallAgent(t, "claude") },
 			dirtyOverlay: map[string]any{"kanban_agents": map[string]any{"small": "futureagent"}, "tui": map[string]any{"refresh": 45}},
@@ -245,7 +245,7 @@ func TestConfigOutputEqualsThatWithoutTheIgnoredContent(t *testing.T) {
 		// The scope's tui holds only an unknown key and an unknown agent stands in for small; the
 		// overlay's empty tui is no part of the reference once the scope has none either, so both
 		// reference layers omit tui and the output shows the default tui. The agent is not shown.
-		{name: "an unknown tui key and an unknown small agent under an empty overlay tui", notices: 2,
+		{name: "an unknown tui key and an unknown small agent under an empty overlay tui", notices: 3,
 			dirty: func(t *testing.T) map[string]any {
 				doc := withSmallAgent(t, "futureagent")
 				doc["tui"] = map[string]any{"future": 1}
@@ -337,7 +337,7 @@ func TestConfigTextReportsUnknownAgentReferencesOnStderr(t *testing.T) {
 	if run.code != 0 {
 		t.Fatalf("code=%d stderr=%q", run.code, run.stderr)
 	}
-	for _, want := range []string{"kanban_agent", "kanban_agents.large", "chat_agent", "reviewers.large.PMQA", "newagent"} {
+	for _, want := range []string{"kanban_agent", "kanban_agents.hard", "kanban_agents.frontier", "chat_agent", "reviewers.large.PMQA", "newagent"} {
 		if !strings.Contains(run.stderr, want) {
 			t.Fatalf("stderr misses %q:\n%s", want, run.stderr)
 		}
@@ -393,7 +393,7 @@ func TestDoctorListsIgnoredContentAndStaysHealthy(t *testing.T) {
 		t.Fatalf("stderr with --json: %q", dirty.stderr)
 	}
 	joined := doctorText(dirty)
-	for _, want := range []string{"future_top", "tui.future", "server.token", "models.kanban.newagent", "agents.badagent", "kanban_agent", "kanban_agents.large", "chat_agent", "reviewers.large.PMQA"} {
+	for _, want := range []string{"future_top", "tui.future", "server.token", "models.kanban.newagent", "agents.badagent", "kanban_agent", "kanban_agents.hard", "kanban_agents.frontier", "chat_agent", "reviewers.large.PMQA"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("doctor lines miss %q:\n%s", want, joined)
 		}
@@ -441,7 +441,7 @@ func TestDoctorTextListsIgnoredContent(t *testing.T) {
 		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 	text := stdout + stderr
-	for _, want := range []string{"future_top", "tui.future", "server.token", "models.kanban.newagent", "agents.badagent", "kanban_agent", "kanban_agents.large", "chat_agent", "reviewers.large.PMQA"} {
+	for _, want := range []string{"future_top", "tui.future", "server.token", "models.kanban.newagent", "agents.badagent", "kanban_agent", "kanban_agents.hard", "kanban_agents.frontier", "chat_agent", "reviewers.large.PMQA"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("doctor text misses %q:\n%s", want, text)
 		}

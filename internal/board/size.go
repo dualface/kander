@@ -103,3 +103,10 @@ func addSize(text, size string) string {
 // TaskSize is the size of a card: its SIZE line, or for a card without one
 // small for the file form and large for the directory form.
 func TaskSize(e Entry, text string) (string, error) { return taskSize(e, text) }
+
+// CardTextSize is the size of a directory card from its body text: its SIZE
+// line, or "large" when the card has no SIZE line. Invalid or duplicate SIZE
+// lines return board.size_invalid.
+func CardTextSize(text string) (string, error) {
+	return taskSize(Entry{Path: "card"}, text)
+}

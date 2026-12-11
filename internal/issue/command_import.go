@@ -19,12 +19,28 @@ type issueImportOptions struct {
 	comments   bool
 	taskType   string
 	large      bool
+	difficulty string
+	risk       string
+	scale      string
 	language   string
 }
 
 func newImportCommand(factory func() IssueProvider, stdout, stderr io.Writer) *cobra.Command {
 	var options issueImportOptions
-	c := &cobra.Command{Use: "import NUMBER", Args: numberArgs}
+	c := &cobra.Command{
+		Use: "import NUMBER",
+		Args: func(c *cobra.Command, args []string) error {
+			if err := numberArgs(c, args); err != nil {
+				return err
+			}
+			if options.large {
+				if derived, decided := board.DeriveSize(options.difficulty, options.scale); decided && derived != "large" {
+					return command.Usage("board.size_conflicts_assessment", "large", derived)
+				}
+			}
+			return nil
+		},
+	}
 	c.RunE = func(_ *cobra.Command, args []string) error {
 		options.hasRepo, options.number = c.Flags().Changed("repo"), issueNumber(args)
 		return command.Exit(runImport(factory, options, stdout, stderr))
@@ -38,6 +54,24 @@ func newImportCommand(factory func() IssueProvider, stdout, stderr io.Writer) *c
 		return nil
 	})
 	c.Flags().BoolVar(&options.large, "large", false, "")
+	command.Checked(c.Flags(), &options.difficulty, "difficulty", "", func(value string) error {
+		if !board.ValidDifficulty(value) {
+			return command.Usage("remote.assessment_value_invalid", "--difficulty", command.Escape(value), strings.Join(board.Difficulties, ", "))
+		}
+		return nil
+	})
+	command.Checked(c.Flags(), &options.risk, "risk", "", func(value string) error {
+		if !board.ValidRisk(value) {
+			return command.Usage("remote.assessment_value_invalid", "--risk", command.Escape(value), strings.Join(board.Risks, ", "))
+		}
+		return nil
+	})
+	command.Checked(c.Flags(), &options.scale, "scale", "", func(value string) error {
+		if !board.ValidScale(value) {
+			return command.Usage("remote.assessment_value_invalid", "--scale", command.Escape(value), strings.Join(board.Scales, ", "))
+		}
+		return nil
+	})
 	command.Checked(c.Flags(), &options.language, "language", "", func(value string) error {
 		if strings.TrimSpace(value) == "" {
 			return command.Usage("issue.error_missing_value", "--language")
@@ -74,7 +108,11 @@ func runImport(factory func() IssueProvider, options issueImportOptions, stdout,
 	}
 	ctx, cancel := commandContext()
 	defer cancel()
-	importOptions := ImportOptions{Type: taskType, Large: options.large, Language: language, Comments: options.comments, languageFromConfig: fromConfig}
+	importOptions := ImportOptions{
+		Type: taskType, Large: options.large,
+		Difficulty: options.difficulty, Risk: options.risk, Scale: options.scale,
+		Language: language, Comments: options.comments, languageFromConfig: fromConfig,
+	}
 	result, err := importCard(ctx, provider, repository, options.number, importOptions)
 	if err != nil {
 		return fail(stderr, err, 1)

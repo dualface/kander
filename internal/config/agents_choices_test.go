@@ -197,8 +197,11 @@ func TestEmptyEffortIsTheCLIDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := cfg.Models.Kanban["codex"]["large_effort"]; !ok || got != "" {
-		t.Fatalf("kanban effort=%q %v", got, ok)
+	if got, ok := cfg.Models.Kanban["codex"]["hard_effort"]; !ok || got != "" {
+		t.Fatalf("kanban hard_effort=%q %v", got, ok)
+	}
+	if got, ok := cfg.Models.Kanban["codex"]["frontier_effort"]; !ok || got != "" {
+		t.Fatalf("kanban frontier_effort=%q %v", got, ok)
 	}
 	cfg.ChatAgent = "codex"
 	if _, _, effort := ResolveChat(cfg); effort != "" {

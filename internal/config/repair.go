@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -55,21 +56,33 @@ func repairAt(path string, adjust func(*Config)) (*Config, RepairResult, error) 
 		raw = nil
 	}
 	// Repair works on the settings this version knows. What it ignores stays in the
-	// file: saveConfigAt writes it back, and the comparison below counts it as kept.
+	// file: encodeConfigKeeping writes it back, and the comparison below counts it as kept.
 	var kept []Ignored
+	var foldedProvided map[string]any
 	if obj, ok := raw.(map[string]any); ok {
 		kept = ignoredOfDocument(obj)
+		foldedProvided = cloneRawObjectDeep(obj)
+		DropRetiredKeys(foldedProvided)
+		FoldLegacyExecutionTierKeys(foldedProvided)
 	}
 	cfg, err := repairValues(raw)
 	if err != nil {
 		return nil, result, err
 	}
+	beforeAgents := maps.Clone(cfg.KanbanAgents)
+	beforeModels := cloneKanbanModels(cfg.Models.Kanban)
 	if adjust != nil {
 		adjust(cfg)
 	}
 	payload, err := encodeConfigKeeping(cfg, kept)
 	if err != nil {
 		return nil, result, err
+	}
+	if exists && foldedProvided != nil {
+		payload, err = preserveExplicitExecutionKeys(payload, foldedProvided, beforeAgents, cfg.KanbanAgents, beforeModels, cfg.Models.Kanban)
+		if err != nil {
+			return nil, result, err
+		}
 	}
 	if _, err := ValidateJSON(payload); err != nil {
 		return nil, result, err
@@ -89,8 +102,11 @@ func repairAt(path string, adjust func(*Config)) (*Config, RepairResult, error) 
 		result.BackupPath = backup
 	}
 	// Directory creation and permission behavior follow Save; no legacy config migration or private permission check is introduced.
-	if _, err := saveConfigAt(filepath.Clean(path), cfg); err != nil {
-		return nil, result, err
+	if err := fs.EnsureInheritedDirectoryPath(filepath.Dir(abs)); err != nil {
+		return nil, result, wrapSaveError(path, err)
+	}
+	if err := fs.WriteTextAtomicInherited(anchor, abs, string(payload), true); err != nil {
+		return nil, result, wrapSaveError(path, err)
 	}
 	result.Created = !exists
 	result.Changed = true
@@ -153,8 +169,8 @@ func repairValues(raw any) (*Config, error) {
 	}
 	if agent, err := validateAgentRef(provided["kanban_agent"], AgentNames(), "kanban_agent"); err == nil {
 		defaults.KanbanAgent = agent
-		for _, scale := range TaskScales {
-			defaults.KanbanAgents[scale] = agent
+		for _, tier := range ExecutionTiers {
+			defaults.KanbanAgents[tier] = agent
 		}
 	}
 	data, err := encodeConfig(defaults)
@@ -169,6 +185,7 @@ func repairValues(raw any) (*Config, error) {
 	fillMissingReviewStageScales(provided)
 	fillMissingReviewerScales(provided)
 	FoldLegacyReviewRoleKeys(provided)
+	FoldLegacyExecutionTierKeys(provided)
 	seedOmittedSections(root, provided)
 	recoverConfigFields(root, provided, root)
 	keepSharedKanbanModels(root, provided)
@@ -307,4 +324,82 @@ func recoverConfigFields(target, provided, root map[string]any) {
 			recoverConfigFields(oldObject, newObject, root)
 		}
 	}
+}
+
+func cloneKanbanModels(src map[string]map[string]string) map[string]map[string]string {
+	if src == nil {
+		return nil
+	}
+	out := make(map[string]map[string]string, len(src))
+	for agent, entry := range src {
+		out[agent] = maps.Clone(entry)
+	}
+	return out
+}
+
+// preserveExplicitExecutionKeys keeps repaired execution tier keys explicit only
+// where the folded input already declared them or an adjust callback changed them.
+// Materializing default-only tier keys in global config.json would block adjacent
+// tier fallbacks from sparse project overlays after version refresh or doctor repair.
+func preserveExplicitExecutionKeys(
+	payload []byte,
+	foldedProvided map[string]any,
+	beforeAgents, afterAgents map[string]string,
+	beforeModels, afterModels map[string]map[string]string,
+) ([]byte, error) {
+	decoded, err := decodeJSON(payload)
+	if err != nil {
+		return nil, err
+	}
+	doc, ok := asObject(decoded)
+	if !ok {
+		return payload, nil
+	}
+	if docAgents, ok := asObject(doc["kanban_agents"]); ok {
+		origAgents, hasOrigAgents := asObject(foldedProvided["kanban_agents"])
+		for _, tier := range ExecutionTiers {
+			_, inOrig := origAgents[tier]
+			adjusted := afterAgents[tier] != beforeAgents[tier]
+			if !inOrig && !adjusted {
+				delete(docAgents, tier)
+			}
+		}
+		if len(docAgents) == 0 && !hasOrigAgents {
+			delete(doc, "kanban_agents")
+		}
+	}
+	if docModels, ok := asObject(doc["models"]); ok {
+		if docKanban, ok := asObject(docModels["kanban"]); ok {
+			origModels, _ := asObject(foldedProvided["models"])
+			origKanban, hasOrigKanban := asObject(origModels["kanban"])
+			for agent, entryRaw := range docKanban {
+				if !HasAgent(agent) {
+					continue
+				}
+				docEntry, ok := asObject(entryRaw)
+				if !ok {
+					continue
+				}
+				origEntry, hasOrigEntry := asObject(origKanban[agent])
+				for key := range docEntry {
+					_, inOrig := origEntry[key]
+					adjusted := afterModels[agent][key] != beforeModels[agent][key]
+					if !inOrig && !adjusted {
+						delete(docEntry, key)
+					}
+				}
+				if len(docEntry) == 0 && !hasOrigEntry {
+					delete(docKanban, agent)
+				}
+			}
+			if len(docKanban) == 0 && !hasOrigKanban {
+				delete(docModels, "kanban")
+			}
+		}
+	}
+	encoded, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(encoded, '\n'), nil
 }

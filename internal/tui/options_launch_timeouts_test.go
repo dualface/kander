@@ -12,7 +12,8 @@ import (
 )
 
 func TestExtendedLaunchTimeoutsSwitchFollowsLauncherAndSaves(t *testing.T) {
-	_, panel := openPanel(t)
+	app, panel := openPanel(t)
+	app.Height = 80
 	pumpPanel(panel, panel.openSection(sectionExecution))
 	_, view := panel.view()
 	plain := ansi.Strip(view)
@@ -53,7 +54,8 @@ func TestExtendedLaunchTimeoutsSeparatedByBlankLines(t *testing.T) {
 	if got := uiText("tui.extended_launch_timeouts_tip"); got != "延长启动超时为 120s" {
 		t.Fatalf("cn tip=%q", got)
 	}
-	_, panel := openPanel(t)
+	app, panel := openPanel(t)
+	app.Height = 80
 	pumpPanel(panel, panel.openSection(sectionExecution))
 	_, view := panel.view()
 	lines := strings.Split(ansi.Strip(view), "\n")

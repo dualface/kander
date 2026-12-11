@@ -323,11 +323,18 @@ func TestImplicitNativeResumeWithJSONRefusesBeforeTheReceiptAndReplaysCompletedO
 	restore = withTerminalDefaultLauncher(t)
 	defer restore()
 	code, stdout, stderr = commandtest.Capture(func() int { return RunResumeRemote(append([]string{"--json"}, args...)) })
-	if code != 0 || strings.Contains(stderr, "interactive_required") || !strings.Contains(stdout, "replayed") {
+	if code != 0 || strings.Contains(stderr, "interactive_required") || !strings.Contains(stdout, `"replayed":true`) || !strings.Contains(stdout, `"size":"small"`) || !strings.Contains(stdout, `"tier":"standard"`) {
 		t.Fatalf("replay: code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
 	}
 	if actual, _ := os.ReadFile(log); !bytes.Equal(afterTakeover, actual) {
 		t.Fatal("the replay invoked the terminal")
+	}
+	code, stdout, stderr = commandtest.Capture(func() int { return RunResumeRemote(args) })
+	if code != 0 || !strings.Contains(stdout, "tier=standard") {
+		t.Fatalf("text replay: code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
+	}
+	if actual, _ := os.ReadFile(log); !bytes.Equal(afterTakeover, actual) {
+		t.Fatal("the text replay invoked the terminal")
 	}
 }
 

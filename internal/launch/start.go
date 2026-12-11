@@ -14,6 +14,7 @@ type StartResult struct {
 	executionID string
 	TaskID      string
 	Size        string
+	Tier        string
 	Agent       string
 	Plan        LaunchPlan
 	Outcome     LaunchOutcome
@@ -51,7 +52,8 @@ func Start(root, agentOverride, launcherOverride, taskID string) (result StartRe
 	if problem := board.ValidateMutable(entry, original); problem != nil {
 		return result, problem
 	}
-	choice, err := resolveExecution(cfg, original, entry.Kind, agentOverride, execStart)
+	tier := executionTier(entry.Kind, original)
+	choice, err := resolveExecution(cfg, original, tier, agentOverride, execStart)
 	if err != nil {
 		return result, err
 	}
@@ -199,7 +201,7 @@ func Start(root, agentOverride, launcherOverride, taskID string) (result StartRe
 	}
 	launchStart = nowFn()
 	outcome, err := launchAgent(plan, root, name, inv, loc, paneCB, &session)
-	result.TaskID, result.Size, result.Agent = moved.TaskID, moved.Kind, agentName
+	result.TaskID, result.Size, result.Tier, result.Agent = moved.TaskID, moved.Kind, tier, agentName
 	result.Plan, result.Outcome = plan, outcome
 	if err != nil {
 		failure := asLaunchFailure(err)
@@ -230,6 +232,7 @@ type StartPreview struct {
 	TaskID   string
 	State    string
 	Size     string
+	Tier     string
 	Agent    string
 	Launcher string
 }
@@ -247,7 +250,8 @@ func PreviewStart(root, taskID string) (preview StartPreview, err error) {
 	if err != nil {
 		return StartPreview{}, err
 	}
-	choice, err := resolveExecution(cfg, snapshot.Text, snapshot.Entry.Kind, "", execStart)
+	tier := executionTier(snapshot.Entry.Kind, snapshot.Text)
+	choice, err := resolveExecution(cfg, snapshot.Text, tier, "", execStart)
 	if err != nil {
 		return StartPreview{}, err
 	}
@@ -261,7 +265,7 @@ func PreviewStart(root, taskID string) (preview StartPreview, err error) {
 	if err := agentPreflight(cfg, agent); err != nil {
 		return StartPreview{}, err
 	}
-	return StartPreview{TaskID: taskID, State: snapshot.Entry.State, Size: snapshot.Entry.Kind, Agent: agent, Launcher: launcher}, nil
+	return StartPreview{TaskID: taskID, State: snapshot.Entry.State, Size: snapshot.Entry.Kind, Tier: tier, Agent: agent, Launcher: launcher}, nil
 }
 
 // StartProblem runs, read-only, the checks the TUI start path makes for one

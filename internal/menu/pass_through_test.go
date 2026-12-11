@@ -45,24 +45,24 @@ func wantUnchanged(t *testing.T, s *Session, act func(), paths ...[]string) {
 }
 
 func claudeWithCLIDefaults(cfg *config.Config) {
-	cfg.KanbanAgents["large"], cfg.KanbanAgents["small"], cfg.ChatAgent = "codex", "codex", "codex"
-	for _, scale := range config.TaskScales {
-		cfg.Models.Kanban["claude"][scale+"_model"] = ""
-		cfg.Models.Kanban["claude"][scale+"_effort"] = ""
+	cfg.KanbanAgents["frontier"], cfg.KanbanAgents["hard"], cfg.KanbanAgents["standard"], cfg.KanbanAgents["routine"], cfg.ChatAgent = "codex", "codex", "codex", "codex", "codex"
+	for _, tier := range config.ExecutionTiers {
+		cfg.Models.Kanban["claude"][tier+"_model"] = ""
+		cfg.Models.Kanban["claude"][tier+"_effort"] = ""
 	}
 	cfg.Models.Chat["claude"] = map[string]string{"model": "", "effort": ""}
 }
 
 func TestPassingOverAnExecutionAgentKeepsItsSavedModels(t *testing.T) {
-	for _, scale := range config.TaskScales {
-		t.Run(scale, func(t *testing.T) {
+	for _, tier := range config.ExecutionTiers {
+		t.Run(tier, func(t *testing.T) {
 			s, _ := sessionWith(t, config.TargetScope, claudeWithCLIDefaults, nil)
 			wantUnchanged(t, s, func() {
-				s.SetExecutionAgent(scale, "claude")
-				s.SetExecutionAgent(scale, "grok")
+				s.SetExecutionAgent(tier, "claude")
+				s.SetExecutionAgent(tier, "grok")
 			}, []string{"models", "kanban", "claude"})
-			if got, _ := storedObject(t, "kanban_agents", scale); got != "grok" {
-				t.Fatalf("kanban_agents.%s=%v", scale, got)
+			if got, _ := storedObject(t, "kanban_agents", tier); got != "grok" {
+				t.Fatalf("kanban_agents.%s=%v", tier, got)
 			}
 		})
 	}
@@ -100,10 +100,10 @@ func TestPassingOverTheChatAgentKeepsItsEntry(t *testing.T) {
 func TestTheSelectedExecutionAgentTakesTheBuiltinDefault(t *testing.T) {
 	s, path := sessionWith(t, config.TargetScope, claudeWithCLIDefaults, nil)
 	for _, agent := range []string{"claude", "grok", "claude"} {
-		s.SetExecutionAgent("large", agent)
+		s.SetExecutionAgent("hard", agent)
 	}
-	want := config.DefaultModels().Kanban["claude"]["large_model"]
-	if got := savedConfig(t, s, path).Models.Kanban["claude"]["large_model"]; got != want {
+	want := config.DefaultModels().Kanban["claude"]["hard_model"]
+	if got := savedConfig(t, s, path).Models.Kanban["claude"]["hard_model"]; got != want {
 		t.Fatalf("saved model=%q want %q", got, want)
 	}
 }
@@ -119,8 +119,8 @@ func TestAnEditedPassingAgentKeepsWhatItShowed(t *testing.T) {
 	}
 	position.setAgent(s, "grok")
 	entry := savedConfig(t, s, path).Models.Kanban["claude"]
-	if entry["large_model"] != "m1" || entry["large_effort"] != shownEffort {
-		t.Fatalf("saved=%q/%q want m1/%q", entry["large_model"], entry["large_effort"], shownEffort)
+	if entry["hard_model"] != "m1" || entry["hard_effort"] != shownEffort {
+		t.Fatalf("saved=%q/%q want m1/%q", entry["hard_model"], entry["hard_effort"], shownEffort)
 	}
 }
 
@@ -128,7 +128,7 @@ func TestReturningToTheOriginalAgentChangesNothing(t *testing.T) {
 	s, _ := sessionWith(t, config.TargetScope, claudeWithCLIDefaults, nil)
 	wantUnchanged(t, s, func() {
 		for _, agent := range []string{"claude", "codex"} {
-			s.SetExecutionAgent("large", agent)
+			s.SetExecutionAgent("hard", agent)
 		}
 	}, []string{"models", "kanban", "claude"}, []string{"models", "kanban", "codex"})
 }
@@ -174,14 +174,14 @@ func sessionOnTrimmedConfig(t *testing.T, edit func(*config.Config), overlay map
 func TestPassingOverKeepsTheProjectTabInheritingTheChatModel(t *testing.T) {
 	codex := func(globalModel string) func(*config.Config) {
 		return func(cfg *config.Config) {
-			cfg.KanbanAgent, cfg.KanbanAgents["large"], cfg.ChatAgent = "codex", "codex", "codex"
-			cfg.Models.Kanban["claude"]["large_model"] = globalModel
+			cfg.KanbanAgent, cfg.KanbanAgents["hard"], cfg.ChatAgent = "codex", "codex", "codex"
+			cfg.Models.Kanban["claude"]["hard_model"] = globalModel
 		}
 	}
 	overlay := func() map[string]any {
 		out := map[string]any{}
 		config.OverlaySet(out, "claude", "chat_agent")
-		config.OverlaySet(out, "sonnet", "models", "kanban", "claude", "large_model")
+		config.OverlaySet(out, "sonnet", "models", "kanban", "claude", "hard_model")
 		return out
 	}
 	wantInherited := func(t *testing.T, s *Session) {
@@ -206,11 +206,11 @@ func TestPassingOverKeepsTheProjectTabInheritingTheChatModel(t *testing.T) {
 		s := sessionOnTrimmedConfig(t, codex("opus"), overlay(), "models")
 		// A model typed on the Project tab is what the Global switch writes.
 		setTarget(t, s, config.TargetOverlay)
-		s.SetExecutionAgent("large", "claude")
+		s.SetExecutionAgent("hard", "claude")
 		typeModel(s, executionPosition(), 0, "sonnet")
 		setTarget(t, s, config.TargetScope)
-		s.SetExecutionAgent("large", "claude")
-		s.SetExecutionAgent("large", "codex")
+		s.SetExecutionAgent("hard", "claude")
+		s.SetExecutionAgent("hard", "codex")
 		wantInherited(t, s)
 	})
 }
@@ -219,11 +219,11 @@ func TestPassingOverKeepsTheProjectTabInheritingTheChatModel(t *testing.T) {
 // saved values back.
 func TestASavedSelectionIsNoLongerPassedOver(t *testing.T) {
 	s, path := sessionWith(t, config.TargetScope, claudeWithCLIDefaults, nil)
-	s.SetExecutionAgent("large", "claude")
+	s.SetExecutionAgent("hard", "claude")
 	savedConfig(t, s, path)
-	s.SetExecutionAgent("large", "grok")
-	want := config.DefaultModels().Kanban["claude"]["large_model"]
-	if got := savedConfig(t, s, path).Models.Kanban["claude"]["large_model"]; got != want {
+	s.SetExecutionAgent("hard", "grok")
+	want := config.DefaultModels().Kanban["claude"]["hard_model"]
+	if got := savedConfig(t, s, path).Models.Kanban["claude"]["hard_model"]; got != want {
 		t.Fatalf("saved model=%q want %q", got, want)
 	}
 }

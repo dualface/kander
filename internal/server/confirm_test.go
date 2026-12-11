@@ -48,6 +48,7 @@ func confirmCard(t *testing.T, p *client.Project, slug, description, discussion 
 	t.Helper()
 	card, err := p.NewTask(t.Context(), "", api.NewTask{
 		Type: "feature", Slug: slug, Title: "Confirmation fixture", Language: "en", Description: description,
+		Difficulty: "standard", Risk: "low", Scale: "S",
 	})
 	if err != nil {
 		t.Fatal(err)

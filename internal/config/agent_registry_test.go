@@ -154,7 +154,8 @@ func TestRegistryExternalAgentFullMetadataAndDefaults(t *testing.T) {
 
 	// DefaultModels must include myagent in Kanban, Review (with default "high" effort), and Chat.
 	models := DefaultModels()
-	if models.Kanban["myagent"]["large_model"] != "custom-large" {
+	if models.Kanban["myagent"]["hard_model"] != "custom-large" || models.Kanban["myagent"]["frontier_model"] != "custom-large" ||
+		models.Kanban["myagent"]["standard_model"] != "custom-small" || models.Kanban["myagent"]["routine_model"] != "custom-small" {
 		t.Fatalf("Kanban defaults=%v", models.Kanban["myagent"])
 	}
 	if models.Review["myagent"]["effort"] != "high" {

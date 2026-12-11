@@ -124,9 +124,9 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		return result, launchError("launch.start_only_accepts_tasks_in_todo_is_in", task.TaskID, task.State)
 	}
 	original := task.Text
-	kind := board.MetadataFrom(original, "SIZE")
-	if kind != "large" {
-		kind = "small"
+	kind, err := board.CardTextSize(original)
+	if err != nil {
+		return result, err
 	}
 	// A new execution starts from the start branch on the registered remote,
 	// resolved before the claim so a refusal leaves the card in todo with no
@@ -201,7 +201,8 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if input.Native {
 		mode = execContinue
 	}
-	choice, err := resolveExecution(cfg, original, kind, agentOverride, mode)
+	tier := executionTier(kind, original)
+	choice, err := resolveExecution(cfg, original, tier, agentOverride, mode)
 	if err != nil {
 		return result, err
 	}
@@ -738,7 +739,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	launchStart = nowFn()
 	plan.diagnostics = &launchDiagnostics{}
 	outcome, err := launchAgent(plan, launchRoot, name, inv, location, paneCB, &agentSession, true)
-	result.TaskID, result.Size, result.Agent = task.TaskID, kind, agentName
+	result.TaskID, result.Size, result.Tier, result.Agent = task.TaskID, kind, tier, agentName
 	result.Plan, result.Outcome = plan, outcome
 	if err != nil {
 		failure := asLaunchFailure(err)
@@ -841,7 +842,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			return result, unresolved
 		}
 	}
-	journal.Value.Result, err = json.Marshal(taskLaunchReceipt{TaskID: task.TaskID, Size: kind, Agent: agentName, Launcher: plan.Launcher, Target: plan.Target, Container: outcome.Container, Pane: outcome.Pane, SessionMarked: outcome.SessionMarked})
+	journal.Value.Result, err = json.Marshal(taskLaunchReceipt{TaskID: task.TaskID, Size: kind, Tier: tier, Agent: agentName, Launcher: plan.Launcher, Target: plan.Target, Container: outcome.Container, Pane: outcome.Pane, SessionMarked: outcome.SessionMarked})
 	if err != nil {
 		return result, err
 	}
@@ -904,11 +905,12 @@ func PreviewRemoteStart(ctx context.Context, session *remote.Session, taskID str
 	if err != nil {
 		return StartPreview{}, err
 	}
-	size := board.MetadataFrom(task.Text, board.FieldSize)
-	if size != "large" {
-		size = "small"
+	size, err := board.CardTextSize(task.Text)
+	if err != nil {
+		return StartPreview{}, err
 	}
-	choice, err := resolveExecution(cfg, task.Text, size, "", execStart)
+	tier := executionTier(size, task.Text)
+	choice, err := resolveExecution(cfg, task.Text, tier, "", execStart)
 	if err != nil {
 		return StartPreview{}, err
 	}
@@ -919,5 +921,5 @@ func PreviewRemoteStart(ctx context.Context, session *remote.Session, taskID str
 	if err := agentPreflight(cfg, choice.Agent); err != nil {
 		return StartPreview{}, err
 	}
-	return StartPreview{TaskID: task.TaskID, State: task.State, Size: size, Agent: choice.Agent, Launcher: launcher}, nil
+	return StartPreview{TaskID: task.TaskID, State: task.State, Size: size, Tier: tier, Agent: choice.Agent, Launcher: launcher}, nil
 }

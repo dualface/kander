@@ -82,7 +82,7 @@ func TestExecutionPromptsCarryTheReportAndWaitingReminders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sizeText, err := render(goldenPaths, "size.md", map[string]string{"Size": "small"})
+	sizeText, err := render(goldenPaths, "size.md", sizePromptData{Field: "SIZE", Value: "small", Report: false, Size: "small"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,5 +166,63 @@ func TestPromptPrefixesFollowInstalledHead(t *testing.T) {
 	prefixes := codexPromptPrefixes("task-9")
 	if !startsWithAny("Custom start task-9; full instructions", prefixes) || !startsWithAny("执行 Kanban 任务 task-9.", prefixes) {
 		t.Fatalf("prefixes=%v", prefixes)
+	}
+}
+
+func TestSizePromptDocumentRequirements(t *testing.T) {
+	cases := []struct {
+		name    string
+		card    string
+		wantSub string
+	}{
+		{
+			name:    "scale S",
+			card:    "- LANGUAGE: en\n- SIZE: small\n- DIFFICULTY: standard\n- RISK: medium\n- SCALE: S\n",
+			wantSub: "This card keeps its plan and records in IMPLEMENTATION and needs a non-empty SUMMARY before completion (SCALE: S).",
+		},
+		{
+			name:    "scale M",
+			card:    "- LANGUAGE: en\n- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n",
+			wantSub: "This card keeps its plan in plan.md and needs a non-empty report.md before completion (SCALE: M).",
+		},
+		{
+			name:    "legacy small",
+			card:    "- LANGUAGE: en\n- SIZE: small\n",
+			wantSub: "This card keeps its plan and records in IMPLEMENTATION and needs a non-empty SUMMARY before completion (SIZE: small).",
+		},
+		{
+			name:    "legacy large",
+			card:    "- LANGUAGE: en\n- SIZE: large\n",
+			wantSub: "This card keeps its plan in plan.md and needs a non-empty report.md before completion (SIZE: large).",
+		},
+		{
+			name:    "missing size falls back to large",
+			card:    "- LANGUAGE: en\n",
+			wantSub: "This card keeps its plan in plan.md and needs a non-empty report.md before completion (SIZE: large).",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, build := range []func() (string, error){
+				func() (string, error) { return startAgentPrompt("20260101-golden-task", goldenPaths, "", tc.card) },
+				func() (string, error) {
+					return resumeAgentPrompt("20260101-golden-task", "continue", goldenPaths, "working", tc.card)
+				},
+				func() (string, error) {
+					return takeoverAgentPrompt("20260101-golden-task", "continue", goldenPaths, "codex", "working", tc.card)
+				},
+			} {
+				text, err := build()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(text, tc.wantSub) {
+					t.Fatalf("prompt missing %q:\n%s", tc.wantSub, text)
+				}
+				if strings.Contains(text, "DIFFICULTY") || strings.Contains(text, "RISK") {
+					t.Fatalf("prompt must not mention DIFFICULTY or RISK:\n%s", text)
+				}
+			}
+		})
 	}
 }

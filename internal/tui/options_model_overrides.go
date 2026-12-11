@@ -19,14 +19,24 @@ func (p *optionsPanel) modelSelectionOverrides(field menu.ModelField) [3]bool {
 	if len(path) != 4 {
 		return [3]bool{}
 	}
+	if path[1] == "kanban" {
+		for _, tier := range config.ExecutionTiers {
+			if field.FieldName() != tier+"_model" && field.FieldName() != tier+"_effort" {
+				continue
+			}
+			return [3]bool{
+				p.overridePresence("kanban_agents", tier),
+				p.overridePresence("models", "kanban", field.Agent, tier+"_model"),
+				p.overridePresence("models", "kanban", field.Agent, tier+"_effort"),
+			}
+		}
+		return [3]bool{}
+	}
 	for _, scale := range config.TaskScales {
 		if field.FieldName() != scale+"_model" && field.FieldName() != scale+"_effort" {
 			continue
 		}
-		agent := p.overridePresence("kanban_agents", scale)
-		if path[1] == "review_roles" {
-			agent = p.overridePresence("reviewers", scale, field.Agent)
-		}
+		agent := p.overridePresence("reviewers", scale, field.Agent)
 		return [3]bool{
 			agent,
 			p.overridePresence("models", path[1], field.Agent, scale+"_model"),

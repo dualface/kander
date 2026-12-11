@@ -11,13 +11,16 @@ The import operation is **idempotent**, **bounded**, and published within a **si
 ```sh
 kander issue import NUMBER [--repo HOST/OWNER/REPO] [--comments]
                            [--type feature|bug|chore|research] [--large]
-                           [--language LANG]
+                           [--difficulty <routine|standard|hard|frontier>]
+                           [--risk <low|medium|high|critical>]
+                           [--scale <S|M|L>] [--language LANG]
 ```
 
 - `--repo`: Target repository identity (e.g. `github.com/owner/repo` or `owner/repo`). Reuses existing `gh` CLI credentials without asking for tokens.
 - `--comments`: Fetches the issue conversation thread. Omitted by default to minimize bandwidth.
 - `--type`: Overrides automatic label inference.
-- `--large`: Explicitly sets `SIZE: large`. Imported cards are always created in directory form.
+- `--large`: Compatibility option for `SIZE: large` (must agree with derived `SIZE` when decided). Imported cards are always created in directory form.
+- `--difficulty`, `--risk`, `--scale`: Initial assessment fields (`routine|standard|hard|frontier`, `low|medium|high|critical`, `S|M|L`), working as for `kander new`.
 - `--language`: Sets the card's `LANGUAGE` field (defaults to the configured `agent_language`).
 - The global `--json` emits machine-readable output: `task_id`, `state`, `path`, `existing`, `source_key`, `source_url`, `comments_loaded`.
 

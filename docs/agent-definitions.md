@@ -38,9 +38,16 @@ An agent definition is a standalone Schema v2 JSON file that declares how Kander
 | `rename_delivery` | no | Confirmation/blocked screen matchers for `rename_command` |
 | `program_status` | no | OSC 7501 reporting declaration (`{"reports": true, "app": "<app>"}`) |
 | `session_settings` | no | JSON object rendered per launch into `<client home>/launch-settings/` with `{cwd}` expansion when `args.start`/`args.resume` uses `{session_settings}` |
-| `models` | no | `supports_effort`, `defaults` (`large_model`, `small_model`, `large_effort`, `small_effort`, `review_model`, `review_effort`), `choices`, and `effort_choices` |
+| `models` | no | `supports_effort`, `defaults` (`large_model`, `small_model`, `large_effort`, `small_effort` — mapped to the four `models.kanban.<agent>` execution tiers `frontier`/`hard` and `standard`/`routine` — plus `review_model`, `review_effort`), `choices`, and `effort_choices` |
 | `rules` | no | Project rules file target: `project`, optional `project_fallback`, and `integration` (`"markdown-reference"` or `"claude-import"`) |
 | `config_home` | no | Global config directory metadata (`default`, `env`) |
+
+### Models and Execution Tiers
+
+Model configuration spans two separate layers:
+
+- **Agent definition layer (`agents/<name>.json`)**: `models.defaults` keeps the compact two-value keys (`large_model`, `small_model`, `large_effort`, `small_effort`, plus `review_model` and `review_effort`). At load time Kander maps `large_*` to the default values of `frontier` and `hard`, and `small_*` to `standard` and `routine`.
+- **User and project configuration layer (`config.json` and `.kander-config.json`)**: execution routing uses the four difficulty tiers (`routine`, `standard`, `hard`, `frontier`) under `kanban_agents.<tier>` and `models.kanban.<agent>.<tier>_model` / `<tier>_effort`. Legacy `large`/`small` keys are folded per file on load, missing tiers fall back to their adjacent tier (`routine` <- `standard`, `frontier` <- `hard`) and shared `model`, and every config write persists four-tier keys only. See [Multi-Model Routing](multi-model-routing.md) for the full routing, folding, and fallback rules.
 
 ### Executable Name and Process Name
 

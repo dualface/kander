@@ -12,6 +12,9 @@ import (
 const (
 	FieldType         = "TYPE"
 	FieldSize         = "SIZE"
+	FieldDifficulty   = "DIFFICULTY"
+	FieldRisk         = "RISK"
+	FieldScale        = "SCALE"
 	FieldTaskGroup    = "TASK_GROUP"
 	FieldLanguage     = "LANGUAGE"
 	FieldCreatedAt    = "CREATED_AT"

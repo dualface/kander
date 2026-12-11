@@ -275,6 +275,8 @@ func TestBacklogStartMovesToTodoBeforeLaunchPreflight(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := strings.ReplaceAll(before.Text, "<FILL_IN>", "Ready")
+	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
+	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: Ready\n", 1)
 	if err := os.WriteFile(filepath.Join(path, "spec.md"), []byte(text), 0600); err != nil {
 		t.Fatal(err)

@@ -54,7 +54,7 @@ kander order show <order-id>
 kander order cancel <order-id>
 kander list [--agent-status] [backlog|todo|working|review|done|archived|trash]
 kander show [--document <relative-path>] <task-id>
-kander new [--large] [--language <agent language>] <feature|bug|chore|research> <slug> <title...>
+kander new [--large] [--difficulty <routine|standard|hard|frontier>] [--risk <low|medium|high|critical>] [--scale <S|M|L>] [--language <agent language>] <feature|bug|chore|research> <slug> <title...>
 kander assign <task-id> [<assignee>] [--expect-revision <revision>]
 kander decision record <task-id> --kind <human|leader> --file <JSON>
 kander decision list <task-id>
@@ -107,7 +107,7 @@ kander review <plan|extend-plan|assign|disposition|interpret|advance|close|aband
 kander issue repo [--repo HOST/OWNER/REPO]
 kander issue list [--repo HOST/OWNER/REPO] [--state open|closed|all] [--label NAME] [--search TEXT] [--limit N]
 kander issue show NUMBER [--repo HOST/OWNER/REPO] [--comments]
-kander issue import NUMBER [--repo HOST/OWNER/REPO] [--comments] [--type feature|bug|chore|research] [--large] [--language LANG]
+kander issue import NUMBER [--repo HOST/OWNER/REPO] [--comments] [--type feature|bug|chore|research] [--large] [--difficulty <routine|standard|hard|frontier>] [--risk <low|medium|high|critical>] [--scale <S|M|L>] [--language LANG]
 kander issue triage NUMBER [--card TASK_ID] [--repo HOST/OWNER/REPO] [--agent NAME] [--launcher NAME]
 kander issue result NUMBER --card TASK_ID [--repo HOST/OWNER/REPO] [--agent NAME] [--launcher NAME] [--action start|inspect|apply|decide] [--file JSON]
 ```
@@ -146,7 +146,7 @@ backlog, todo, working, review -> archived            only user-authorized termi
 any state except archived and trash -> trash          only on explicit user request
 ```
 
-- Entering `todo/` requires complete `GOAL`, `EXPECTED_OUTCOME`, `ACCEPTANCE_CRITERIA` (at least one top-level `- [ ]` item that can be judged), and `OUT_OF_SCOPE`. It also requires no `<FILL_IN>` placeholders in those four sections, and the `SELF_REVIEW:` line of "Post-Creation Self-Review" (large tasks and group members also the `CARD_REVIEW:` line). Entering `review/` requires `TASK_BRANCH`. The `done/` gate is in `snippets/execute-single.md` "Execution and Completion" with `snippets/review-evidence-gate.md` "Review Evidence Completion Gate"; the rest in `snippets/failure-recovery.md` "Termination and Cleanup".
+- Entering `todo/` requires complete `GOAL`, `EXPECTED_OUTCOME`, `ACCEPTANCE_CRITERIA` (at least one top-level `- [ ]` item that can be judged), and `OUT_OF_SCOPE`. It also requires no `<FILL_IN>` placeholders in those four sections, and the `SELF_REVIEW:` line of "Post-Creation Self-Review" (and the `CARD_REVIEW:` line when `snippets/card-assessment.md` requires it); a card with the assessment lines also needs a value in each of them. Entering `review/` requires `TASK_BRANCH`. The `done/` gate is in `snippets/execute-single.md` "Execution and Completion" with `snippets/review-evidence-gate.md` "Review Evidence Completion Gate"; the rest in `snippets/failure-recovery.md` "Termination and Cleanup".
 - The service keeps the state directories of a project. When it opens the project (at startup, when it retries a project that failed to open, and in offline `kander server maintain`), it creates each missing state directory, including the `review/` that an older board lacks. A state path occupied by a file, a symlink, or another reparse point always fails: the project does not open and its requests return `not_ready`, or the board operation fails. When a command reports a missing state directory or a state path that is not a directory, stop the affected board operations and report it to the service operator; never create, delete, or move a state directory yourself. The service operator fixes the path and restarts the server while no agent runs (`kander server restart`), so the service opens the project again.
 
 ## Entries and Documents
@@ -155,7 +155,7 @@ Before creating, completing, updating, or reviewing card content, read `snippets
 
 ### Invariants
 
-- Every new card is a directory `YYYYMMDD-short-slug-task/` containing a regular `spec.md`; `SIZE: small|large`, immediately after TYPE, determines task scale independently of directory form. Legacy `<task-id>.md` entries stay readable until explicit migration. `short-slug` contains only lowercase ASCII letters, digits, and hyphens; the entry name without extension is the task ID.
+- Every new card is a directory `YYYYMMDD-short-slug-task/` containing a regular `spec.md`; `SIZE: small|large` immediately follows TYPE, and the assessment lines `DIFFICULTY`, `RISK`, and `SCALE` follow `SIZE` (`snippets/card-assessment.md`); none of them depends on directory form. Legacy `<task-id>.md` entries stay readable until explicit migration. `short-slug` contains only lowercase ASCII letters, digits, and hyphens; the entry name without extension is the task ID.
 - Task IDs are unique across the board: never repeated across states, never both file and directory. A move moves the whole entry; the name never changes after creation, is never copied then deleted, and leaves no copies. Card directories use only relative links.
 - The card path changes with state moves. Before editing, obtain `kander show --json <task-id>`, prepare the replacement in a separate UTF-8 input file, and publish with `kander update` using that revision; never write a cached path directly. A revision conflict requires reading and reconciling the current document before retrying. New cards are created only through `kander new`; missing cards are never recreated by update or rollback.
 - Never put tokens, credentials, sensitive service addresses, or personal data that should not stay on this machine in a card.
@@ -187,14 +187,8 @@ Before creating, completing, updating, or reviewing card content, read `snippets
 
 ## Task Scale and Grouping
 
-- New cards always use directory form. `new` writes `SIZE: small` with IMPLEMENTATION/SUMMARY; `new --large` writes `SIZE: large` and requires a non-empty report.md for completion (a small card still needs its SUMMARY even with a report.md). Both require SELF_REVIEW before todo; large tasks and all group members also CARD_REVIEW. After todo, changing SIZE uses the contract-decision update flow. Never infer scale from a directory or report.md.
-- `SIZE` measures difficulty and risk, not file count; it selects the execution agent tier per `snippets/commands/start.md` "Start Parameters and Metadata", the review stage scale per `KANDER-REVIEW-RULES.md` "Review Stages", and the large-task documents. Choose `large` when any of the following holds, otherwise `small`; when unclear, choose `large`:
-  - Scope: several modules or phases, a release or rollback plan, or verification beyond a single targeted test run (so `plan.md` is needed to stay reviewable).
-  - Contract: adds or alters a schema, protocol, DTO, message, or interface shared across a module, process, platform client, or repository boundary, including one producer with a single consumer, whether or not this card touches every side.
-  - State: adds or alters concurrency, ordering, generation or epoch semantics, retry or reconnect behavior, or a state machine.
-  - Security: touches authentication, authorization, credentials, signing, cryptography, or another trust boundary.
-  - Uncertainty: a design choice is still open at creation, the card is a contract card of a task group, or it revises the design of an earlier delivery whose assumptions failed. A follow-up card that only applies deferred or non-blocking findings does not meet this by that fact alone.
-  A card whose whole change and verification fit one `IMPLEMENTATION` entry and meet none of these is `small`. Group membership grants no exemption: assess every member independently; how a request is split is governed by `KANDER-TASK-GROUP-RULES.md` "Task Splitting and Task Groups", not by `SIZE`.
+- New cards always use directory form. `snippets/card-assessment.md` defines the header fields `DIFFICULTY`, `RISK`, and `SCALE`, the `SIZE` that Kander derives from them, the card review condition, the documents, and the rules for cards without the fields. `new` and `issue import` write the three lines after `SIZE`, empty unless `--difficulty`, `--risk`, or `--scale` gives a value; `--large` stays for compatibility and must agree with the derived `SIZE`. Every card needs SELF_REVIEW before todo. Never infer scale from a directory or report.md.
+- Group membership grants no exemption: assess every member independently; how a request is split is governed by `KANDER-TASK-GROUP-RULES.md` "Task Splitting and Task Groups", not by these fields.
 - Cards keep optional task group fields and dependency records. Plan and execute task groups per `KANDER-TASK-GROUP-RULES.md`. Intake guidance belongs to `KANDER-TASK-INTAKE-RULES.md`; a user operating the board directly does not need it.
 - `kander new` creates the template in backlog; the caller fills in the full contract and the detailed plan per `snippets/card-content.md` "Required Plan for New Cards" from confirmed content, in the card's `LANGUAGE`, and never writes suggestions as user decisions.
 

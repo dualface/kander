@@ -65,7 +65,8 @@ func TestOptionsLauncherOffersHerdrCore(t *testing.T) {
 	}
 
 	cfg.Launcher = "herdr-core"
-	_, panel = openPanel(t, cfg)
+	app, panel := openPanel(t, cfg)
+	app.Height = 80
 	pumpPanel(panel, panel.openSection(sectionExecution))
 	if panel.bind == nil || panel.bind.launcher != "herdr-core" {
 		t.Fatalf("launcher field: %+v", panel.bind)

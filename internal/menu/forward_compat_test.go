@@ -97,8 +97,11 @@ func TestOptionsShowAndKeepUnknownAgentReferences(t *testing.T) {
 	if saved["kanban_agent"] != "newagent" || saved["chat_agent"] != "newagent" {
 		t.Fatalf("unknown references changed: %v %v", saved["kanban_agent"], saved["chat_agent"])
 	}
-	if got, _ := config.OverlayGet(saved, "kanban_agents", "large"); got != "newagent" {
-		t.Fatalf("kanban_agents.large=%v", got)
+	if got, _ := config.OverlayGet(saved, "kanban_agents", "hard"); got != "newagent" {
+		t.Fatalf("kanban_agents.hard=%v", got)
+	}
+	if got, _ := config.OverlayGet(saved, "kanban_agents", "frontier"); got != "newagent" {
+		t.Fatalf("kanban_agents.frontier=%v", got)
 	}
 	if got, _ := config.OverlayGet(saved, "reviewers", "large", "PMQA"); got != "newagent" {
 		t.Fatalf("reviewers.large.PMQA=%v", got)
@@ -142,12 +145,12 @@ func TestOptionsProjectSaveKeepsUnknownOverlayKeys(t *testing.T) {
 		t.Fatalf("an overlay with unknown keys must be saveable: %v", err)
 	}
 	saved := readDoc(t, loc.Path)
-	for _, p := range [][]string{{"future_overlay", "a"}, {"tui", "future"}, {"tui", "refresh"}, {"kanban_agents", "small"}} {
+	for _, p := range [][]string{{"future_overlay", "a"}, {"tui", "future"}, {"tui", "refresh"}, {"kanban_agents", "standard"}, {"kanban_agents", "routine"}} {
 		if _, ok := config.OverlayGet(saved, p...); !ok {
 			t.Fatalf("overlay save lost %v: %v", p, saved)
 		}
 	}
-	if got, _ := config.OverlayGet(saved, "kanban_agents", "small"); got != "otheragent" {
+	if got, _ := config.OverlayGet(saved, "kanban_agents", "standard"); got != "otheragent" {
 		t.Fatalf("an unknown agent reference in the overlay changed: %v", got)
 	}
 	if got, _ := config.OverlayGet(saved, "tui", "theme"); got != "dark" {
@@ -292,28 +295,34 @@ func TestEditingTheSmallScaleLeavesKanbanAgentAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session.SetExecutionAgent("small", "claude")
+	session.SetExecutionAgent("standard", "claude")
 	if session.Config.KanbanAgent != "newagent" {
 		t.Fatalf("kanban_agent was overwritten: %q", session.Config.KanbanAgent)
 	}
-	// Editing the large scale leaves a kanban_agent that names an unknown agent alone,
+	// Editing the hard tier leaves a kanban_agent that names an unknown agent alone,
 	// whether it equals the replaced value or not.
 	session.Config.KanbanAgent = "independentagent"
-	session.SetExecutionAgent("large", "claude")
+	session.SetExecutionAgent("hard", "claude")
 	if session.Config.KanbanAgent != "independentagent" {
 		t.Fatalf("an independent kanban_agent was overwritten: %q", session.Config.KanbanAgent)
 	}
 	session.Config.KanbanAgent = "newagent"
-	session.Config.KanbanAgents["large"] = "newagent"
-	session.SetExecutionAgent("large", "codex")
+	session.Config.KanbanAgents["hard"] = "newagent"
+	session.SetExecutionAgent("hard", "codex")
 	if session.Config.KanbanAgent != "newagent" {
-		t.Fatalf("an unknown kanban_agent was overwritten by a scale edit: %q", session.Config.KanbanAgent)
+		t.Fatalf("an unknown kanban_agent was overwritten by a tier edit: %q", session.Config.KanbanAgent)
 	}
 	session.Config.KanbanAgent = "claude"
-	session.Config.KanbanAgents["large"] = "claude"
-	session.SetExecutionAgent("large", "codex")
+	session.Config.KanbanAgents["hard"] = "claude"
+	session.SetExecutionAgent("hard", "codex")
 	if session.Config.KanbanAgent != "codex" {
-		t.Fatalf("a mirroring kanban_agent must follow the large scale: %q", session.Config.KanbanAgent)
+		t.Fatalf("a mirroring kanban_agent must follow the hard tier: %q", session.Config.KanbanAgent)
+	}
+	// Editing frontier or routine must not change kanban_agent.
+	session.SetExecutionAgent("frontier", "claude")
+	session.SetExecutionAgent("routine", "claude")
+	if session.Config.KanbanAgent != "codex" {
+		t.Fatalf("non-hard tier overwrote kanban_agent: %q", session.Config.KanbanAgent)
 	}
 }
 

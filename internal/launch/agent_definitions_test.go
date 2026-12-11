@@ -104,7 +104,7 @@ func TestBuiltinAgentArguments(t *testing.T) {
 				if resume {
 					want = test.resume
 				}
-				got, err := agentArguments(test.agent, map[string]string{"small_model": "model", "small_effort": "high"}, "small", session, resume)
+				got, err := agentArguments(test.agent, map[string]string{"standard_model": "model", "standard_effort": "high"}, "standard", session, resume)
 				if err != nil || !reflect.DeepEqual(got, want) {
 					t.Fatalf("%q != %q: %v", got, want, err)
 				}

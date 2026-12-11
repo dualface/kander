@@ -21,9 +21,9 @@ var contractTemplates = template.Must(
 // templateFields and templateSections give the templates short handles for the
 // schema constants.
 type templateFields struct {
-	Type, Size, TaskGroup, Language, CreatedAt, Owner, Session, Window string
-	StartedAt, FinishedAt, TaskBranch, Result                          string
-	Submitter, Request, Assignee, DecisionMode                         string
+	Type, Size, Difficulty, Risk, Scale, TaskGroup, Language, CreatedAt, Owner, Session, Window string
+	StartedAt, FinishedAt, TaskBranch, Result                                                   string
+	Submitter, Request, Assignee, DecisionMode                                                  string
 }
 
 type templateSections struct {
@@ -41,6 +41,10 @@ type templateData struct {
 	Title               string
 	Type                string
 	Size                string
+	HasAssessment       bool
+	Difficulty          string
+	Risk                string
+	Scale               string
 	Language            string
 	LanguageConstraint  string
 	Created             string
@@ -63,7 +67,8 @@ func newTemplateData(title, taskType, language, created string) templateData {
 		DefaultDecisionMode: DecisionModeLeader,
 		Placeholder:         Placeholder,
 		F: templateFields{
-			Type: FieldType, Size: FieldSize, TaskGroup: FieldTaskGroup, Language: FieldLanguage, CreatedAt: FieldCreatedAt,
+			Type: FieldType, Size: FieldSize, Difficulty: FieldDifficulty, Risk: FieldRisk, Scale: FieldScale,
+			TaskGroup: FieldTaskGroup, Language: FieldLanguage, CreatedAt: FieldCreatedAt,
 			Submitter: FieldSubmitter, Request: FieldRequest, Assignee: FieldAssignee, DecisionMode: FieldDecisionMode,
 			Owner: FieldOwner, Session: FieldSession, Window: FieldWindow,
 			StartedAt: FieldStartedAt, FinishedAt: FieldFinishedAt,
@@ -90,8 +95,15 @@ func renderTemplate(name string, data templateData) string {
 }
 
 // renderContract renders the card skeleton; language is the agent communication language recorded in the LANGUAGE field.
-func renderContract(title, taskType, language, submitter string, request bool) string {
+func renderContract(title, taskType, language, submitter string, request bool, size string, assessment *Assessment) string {
 	data := newTemplateData(title, typeNames[taskType], language, nowStamp())
+	data.Size = size
+	if assessment != nil {
+		data.HasAssessment = true
+		data.Difficulty = assessment.Difficulty
+		data.Risk = assessment.Risk
+		data.Scale = assessment.Scale
+	}
 	data.Submitter = submitter
 	if request {
 		data.RequestDocument = requestDocument
@@ -106,9 +118,15 @@ func smallTaskExtra() string {
 // renderImportedContract renders the card of an imported source. The title and
 // the section bodies describe the source. The skeleton and section headings
 // always come from this template.
-func renderImportedContract(request ImportRequest, size string) string {
+func renderImportedContract(request ImportRequest, size string, includeSmallExtra bool) string {
 	data := newTemplateData(request.Title, typeNames[request.Kind], request.Language, nowStamp())
 	data.Size = size
+	if request.Assessment != nil {
+		data.HasAssessment = true
+		data.Difficulty = request.Assessment.Difficulty
+		data.Risk = request.Assessment.Risk
+		data.Scale = request.Assessment.Scale
+	}
 	data.Submitter = request.Submitter
 	data.Bodies = templateBodies{
 		Goal:               request.Contract.Goal,
@@ -123,7 +141,7 @@ func renderImportedContract(request ImportRequest, size string) string {
 	// The contract always ends on a blank line, like the skeleton template, so
 	// the optional small-task sections start after a separating empty line.
 	text := strings.TrimRight(template, "\n") + "\n\n"
-	if size == "small" {
+	if includeSmallExtra {
 		text += smallTaskExtra()
 	}
 	return text

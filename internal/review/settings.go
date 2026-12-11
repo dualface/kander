@@ -317,9 +317,9 @@ func reviewScaleFromTask(taskInput string) string {
 	if err != nil {
 		return "large"
 	}
-	size := board.MetadataFrom(board.NormalizeLegacyCard(string(data)), board.FieldSize)
-	if size == "small" || size == "large" {
-		return size
+	size, err := board.CardTextSize(board.NormalizeLegacyCard(string(data)))
+	if err != nil {
+		return "large"
 	}
-	return "large"
+	return size
 }
