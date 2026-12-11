@@ -48,7 +48,7 @@ while IFS= read -r -d '' f; do
     fail "stale generated file: $rel"
   fi
 done < <(find "$root/internal/statemachine" -type f \
-  \( -name 'zz_generated*.go' -o -path '*/testdata/vectors.jsonl' \) -print0)
+  \( -name 'zz_generated*.go' -o -path '*/testdata/vectors.jsonl' -o -path '*/testdata/traces.jsonl' \) -print0)
 
 echo "== source digests"
 while IFS= read -r -d '' f; do

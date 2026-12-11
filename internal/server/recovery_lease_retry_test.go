@@ -477,6 +477,11 @@ func TestEmbeddedHandlerSharedFirstRequestActivationBarrier(t *testing.T) {
 		t.Cleanup(func() { boundaryRefreshStartupLeases = origRefresh })
 		entered := make(chan struct{})
 		release := make(chan struct{})
+		var releaseOnce sync.Once
+		releaseBarrier := func() { releaseOnce.Do(func() { close(release) }) }
+		// Registered AFTER defer srv1.Close()/srv2.Close() (LIFO), so any early
+		// t.Fatalf releases the blocked first request BEFORE srv.Close() waits.
+		defer releaseBarrier()
 		var enteredOnce sync.Once
 		boundaryRefreshStartupLeases = func(pr *project) error {
 			enteredOnce.Do(func() {
@@ -536,7 +541,7 @@ func TestEmbeddedHandlerSharedFirstRequestActivationBarrier(t *testing.T) {
 			t.Fatalf("route dispatched %d times before shared activation barrier completed, want 0", got)
 		}
 
-		close(release)
+		releaseBarrier()
 		if err := <-showErrCh; err != nil {
 			t.Fatalf("first handler Show error: %v", err)
 		}
@@ -718,6 +723,11 @@ func TestCloseWaitsForServingActivationAndBlocksPostCloseLeaseWrites(t *testing.
 	t.Cleanup(func() { boundaryRefreshStartupLeases = origRefresh })
 	inBarrier := make(chan struct{})
 	releaseBarrier := make(chan struct{})
+	var releaseOnce sync.Once
+	unblockBarrier := func() { releaseOnce.Do(func() { close(releaseBarrier) }) }
+	// Registered AFTER defer srv.Close() (LIFO) so any early t.Fatalf unblocks
+	// the first request before httptest.Server.Close drains connections.
+	defer unblockBarrier()
 	var barrierOnce sync.Once
 	var closeReturned atomic.Bool
 	var refreshCalls atomic.Int32
@@ -772,7 +782,7 @@ func TestCloseWaitsForServingActivationAndBlocksPostCloseLeaseWrites(t *testing.
 		t.Fatalf("expected ErrDataDirInUse while Close waits on activation barrier, got %v", openErr)
 	}
 
-	close(releaseBarrier)
+	unblockBarrier()
 	select {
 	case err := <-closeDone:
 		if err != nil {

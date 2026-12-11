@@ -77,4 +77,27 @@ def vectorLines (en : Entry) : List String := Id.run do
           ("next", encodeState m s'), ("queries", encodeQueries m p s)])
   return lines.toList
 
+/-- Lean-evaluated targeted multi-step differential traces (`testdata/traces.jsonl`).
+Each non-header line records one step `(params, trace, step, state, event,
+accepted, next, queries)` from `initial m p` along the registered event sequence. -/
+def traceLines (en : Entry) : List String := Id.run do
+  let m := en.machine
+  let b := en.vectors
+  let header := jsonObj [("machine", jsonStr m.name),
+    ("params", jsonArr (b.paramSets.map fun ps => encodeParams m (paramsOf ps))),
+    ("traces", toString b.traces.length)]
+  let mut lines := #[header]
+  for (pi, ps) in (List.range b.paramSets.length).zip b.paramSets do
+    let p := paramsOf ps
+    for (ti, tr) in (List.range b.traces.length).zip b.traces do
+      let mut s := initial m p
+      for (si, e) in (List.range tr.length).zip tr do
+        let (s', ok) := run m p s e
+        lines := lines.push (jsonObj [("params", toString pi), ("trace", toString ti),
+          ("step", toString si), ("state", encodeState m s), ("event", encodeEvent m e),
+          ("accepted", if ok then "true" else "false"), ("next", encodeState m s'),
+          ("queries", encodeQueries m p s)])
+        s := s'
+  return lines.toList
+
 end KanderFormal.Gen

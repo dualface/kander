@@ -16,6 +16,9 @@ structure VectorBounds where
   /-- When not empty, the event alphabet, replacing every event with every
   argument combination; for machines whose full alphabet is too large to walk. -/
   events : List Event := []
+  /-- Optional targeted multi-step traces evaluated directly by Lean and emitted
+  to `testdata/traces.jsonl` for differential replay beyond the BFS `depth`. -/
+  traces : List (List Event) := []
   deriving Inhabited
 
 structure Entry where

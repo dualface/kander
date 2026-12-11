@@ -28,6 +28,8 @@ def gen (repo out : System.FilePath) : IO Unit := do
     writeOut out (dir ++ "zz_generated.go") kernel
     writeOut out (dir ++ "zz_generated_test.go") (testFile en)
     writeOut out (dir ++ "testdata/vectors.jsonl") ("\n".intercalate (vectorLines en) ++ "\n")
+    if !en.vectors.traces.isEmpty then
+      writeOut out (dir ++ "testdata/traces.jsonl") ("\n".intercalate (traceLines en) ++ "\n")
 
 def main (args : List String) : IO UInt32 := do
   match args with
