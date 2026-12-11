@@ -27,31 +27,33 @@ const (
 	execContinue
 )
 
-func kindScale(kind string) string {
-	if kind == "large" {
-		return "large"
+// executionTier is the DIFFICULTY tier that selects the executor of a card.
+// A card without the assessment lines, or with an empty or unknown DIFFICULTY,
+// uses the legacy mapping of its SIZE: large -> hard, small -> standard.
+func executionTier(size, text string) string {
+	if a, err := board.AssessmentOf(size, text); err == nil && board.ValidDifficulty(a.Difficulty) {
+		return a.Difficulty
 	}
-	return "small"
+	return config.LegacyExecutionTierForSize(size)
 }
 
 // resolveExecution applies the card's EXEC_* pins on top of the configuration.
 // A forced value must agree with an explicit command-line value or the card
 // owner, otherwise the launch fails before any side effect.
-func resolveExecution(cfg *config.Config, text, kind, agent string, mode execMode) (execChoice, error) {
+func resolveExecution(cfg *config.Config, text, tier, agent string, mode execMode) (execChoice, error) {
 	pins, err := board.CardPinsOf(cfg, text)
 	if err != nil {
 		return execChoice{}, err
 	}
 	pin := pins.Exec
-	scale := kindScale(kind)
-	configSource := board.PinSourceConfig(scale)
+	configSource := board.PinSourceConfig(tier)
 	var agentItem board.ResolvedItem
 	switch {
 	case mode == execContinue:
 		if pin.Agent != "" && pin.Agent != agent {
 			return execChoice{}, launchError("launch.pin_owner_conflict", board.FieldExecAgent, pin.Agent, agent)
 		}
-		agentItem = board.ResolvedItem{Value: agent, Source: continuedAgentSource(cfg, pin, kind, agent)}
+		agentItem = board.ResolvedItem{Value: agent, Source: continuedAgentSource(cfg, pin, tier, agent)}
 	case agent != "":
 		if pin.Agent != "" && pin.Agent != agent {
 			return execChoice{}, launchError("launch.pin_agent_conflict", board.FieldExecAgent, pin.Agent, agent)
@@ -63,18 +65,18 @@ func resolveExecution(cfg *config.Config, text, kind, agent string, mode execMod
 	case pin.Agent != "":
 		agentItem = board.ResolvedItem{Value: pin.Agent, Source: board.PinSourceForced}
 	default:
-		configured, err := config.KanbanAgentFor(cfg, kind)
+		configured, err := config.KanbanAgentFor(cfg, tier)
 		if err != nil {
 			return execChoice{}, err
 		}
 		agentItem = board.ResolvedItem{Value: configured, Source: configSource}
 	}
 	entry := cfg.Models.Kanban[agentItem.Value]
-	modelItem := board.ResolvedItem{Value: config.KanbanModelFor(entry, scale), Source: configSource}
+	modelItem := board.ResolvedItem{Value: config.KanbanModelFor(entry, tier), Source: configSource}
 	if pin.Model != "" {
 		modelItem = board.ResolvedItem{Value: pin.Model, Source: board.PinSourceForced}
 	}
-	effortItem := board.ResolvedItem{Value: entry[scale+"_effort"], Source: configSource}
+	effortItem := board.ResolvedItem{Value: config.KanbanEffortFor(entry, tier), Source: configSource}
 	if pin.Effort != "" {
 		effortItem = board.ResolvedItem{Value: pin.Effort, Source: board.PinSourceForced}
 	}
@@ -92,12 +94,12 @@ func resolveExecution(cfg *config.Config, text, kind, agent string, mode execMod
 // continuedAgentSource labels the agent of a relaunch: the pin when there is
 // one, the configuration when the owner is still the configured agent, and
 // otherwise an earlier command-line choice.
-func continuedAgentSource(cfg *config.Config, pin board.StagePin, kind, agent string) string {
+func continuedAgentSource(cfg *config.Config, pin board.StagePin, tier, agent string) string {
 	if pin.Agent != "" {
 		return board.PinSourceForced
 	}
-	if configured, err := config.KanbanAgentFor(cfg, kind); err == nil && configured == agent {
-		return board.PinSourceConfig(kindScale(kind))
+	if configured, err := config.KanbanAgentFor(cfg, tier); err == nil && configured == agent {
+		return board.PinSourceConfig(tier)
 	}
 	return board.PinSourceCLI
 }

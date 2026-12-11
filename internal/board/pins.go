@@ -299,8 +299,9 @@ const (
 	PinSourceCLI    = "cli"
 )
 
-// PinSourceConfig is the source of a value taken from the configuration at one scale.
-func PinSourceConfig(scale string) string { return "config:" + scale }
+// PinSourceConfig is the source of a value taken from the configuration at one
+// execution tier or review scale.
+func PinSourceConfig(tierOrScale string) string { return "config:" + tierOrScale }
 
 // ResolvedItem is one resolved value with its source. An empty Value renders as
 // `-`; NotApplicable renders `N/A` for a model or effort the agent does not take.

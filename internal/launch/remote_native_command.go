@@ -186,7 +186,7 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 }
 
 func reportNativeReceipt(task string) int {
-	return startedExit("resume", board.Entry{TaskID: task}, "", LaunchPlan{}, LaunchOutcome{Replayed: true}, nil)
+	return startedExit("resume", board.Entry{TaskID: task}, "", "", LaunchPlan{}, LaunchOutcome{Replayed: true}, nil)
 }
 
 // nativeResumeLaunchReceipt reads the launch named by a pending command, including read errors.

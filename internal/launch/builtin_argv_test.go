@@ -20,16 +20,12 @@ func TestBuiltinAgentArgumentsMatchPreChangeOutput(t *testing.T) {
 	models := cfg.Models.Kanban
 	const sid = "session-id"
 	for _, agent := range []string{"codex", "claude", "grok", "cursor", "pi", "devin", "opencode", "kimi", "droid", "agy"} {
-		for _, kind := range []string{"large", "small"} {
+		for _, tier := range config.ExecutionTiers {
 			for _, resume := range []bool{false, true} {
 				for _, hasSession := range []bool{true, false} {
 					model := models[agent]
-					scale := "small"
-					if kind == "large" {
-						scale = "large"
-					}
-					modelID := config.KanbanModelFor(model, scale)
-					effort := model[scale+"_effort"]
+					modelID := config.KanbanModelFor(model, tier)
+					effort := config.KanbanEffortFor(model, tier)
 					ref := ""
 					if hasSession {
 						ref = sid
@@ -124,7 +120,7 @@ func TestBuiltinAgentArgumentsMatchPreChangeOutput(t *testing.T) {
 						}
 						want = append(want, "--effort", effort, "--dangerously-skip-permissions", "--prompt-interactive")
 					}
-					name := agent + "/" + kind
+					name := agent + "/" + tier
 					if resume {
 						name += "/resume"
 					} else {
@@ -136,7 +132,7 @@ func TestBuiltinAgentArgumentsMatchPreChangeOutput(t *testing.T) {
 						name += "/nosession"
 					}
 					t.Run(name, func(t *testing.T) {
-						got, err := agentArguments(agent, model, kind, AgentSession{Agent: agent, Reference: ref}, resume, cfg)
+						got, err := agentArguments(agent, model, tier, AgentSession{Agent: agent, Reference: ref}, resume, cfg)
 						if resume && !hasSession && resumableAgent(t, cfg, agent) {
 							// Resuming without a session ID continues no session.
 							if err == nil || got != nil {
@@ -257,7 +253,7 @@ func TestPiStartUsesAGeneratedUUIDSession(t *testing.T) {
 	if session.Agent != "pi" || !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(session.Reference) {
 		t.Fatalf("pi session %+v is not a generated UUID", session)
 	}
-	got, err := agentArguments("pi", cfg.Models.Kanban["pi"], "small", session, false, cfg)
+	got, err := agentArguments("pi", cfg.Models.Kanban["pi"], "standard", session, false, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

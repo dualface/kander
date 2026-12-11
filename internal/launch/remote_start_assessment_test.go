@@ -70,7 +70,7 @@ func TestRemoteStartAndPreviewSizeFallback(t *testing.T) {
 	cfg.Language = "en"
 	cfg.Launcher = "foreground"
 	cfg.KanbanAgent = "claude"
-	cfg.KanbanAgents = map[string]string{"large": "claude", "small": "claude"}
+	cfg.KanbanAgents = map[string]string{"routine": "claude", "standard": "claude", "hard": "claude", "frontier": "claude"}
 	cfg.Server.URL, cfg.Project.Name = hs.URL, name
 	if _, err := config.Save(cfg); err != nil {
 		t.Fatal(err)

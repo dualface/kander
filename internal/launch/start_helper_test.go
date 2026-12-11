@@ -34,7 +34,7 @@ func commandStart(root, agentOverride, launcherOverride, taskID string) error {
 		stepAside(result.TaskID, result.Plan, result.Outcome)
 		return nil
 	}
-	return reportLaunch(t("launch.started"), board.Entry{TaskID: result.TaskID, Kind: result.Size}, result.Agent, result.Plan, result.Outcome)
+	return reportLaunch(t("launch.started"), board.Entry{TaskID: result.TaskID, Kind: result.Size}, result.Tier, result.Agent, result.Plan, result.Outcome)
 }
 
 // startOrchestratorLocal runs the orchestrator start against the cards of a

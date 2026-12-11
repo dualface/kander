@@ -192,8 +192,8 @@ func TestStartChatUsesChatModelNotKanbanLarge(t *testing.T) {
 	loadEffective = func() (*config.Config, error) {
 		cfg := envConfig("codex", "tmux", map[string]string{"large": "codex", "small": "codex"})
 		cfg.ChatAgent = "claude"
-		cfg.Models.Kanban["claude"]["large_model"] = "kanban-large"
-		cfg.Models.Kanban["claude"]["large_effort"] = "high"
+		cfg.Models.Kanban["claude"]["hard_model"] = "kanban-hard"
+		cfg.Models.Kanban["claude"]["hard_effort"] = "high"
 		cfg.Models.Chat["claude"] = map[string]string{"model": "chat-only-model", "effort": "low"}
 		return cfg, nil
 	}
@@ -228,8 +228,8 @@ func TestStartChatFallsBackToLargeWhenChatKeysMissing(t *testing.T) {
 		cfg := envConfig("codex", "tmux", map[string]string{"large": "claude", "small": "codex"})
 		cfg.ChatAgent = ""
 		cfg.Models.Chat = map[string]map[string]string{}
-		cfg.Models.Kanban["claude"]["large_model"] = "legacy-large"
-		cfg.Models.Kanban["claude"]["large_effort"] = "high"
+		cfg.Models.Kanban["claude"]["hard_model"] = "legacy-large"
+		cfg.Models.Kanban["claude"]["hard_effort"] = "high"
 		return cfg, nil
 	}
 	t.Cleanup(func() { loadEffective = oldLoad })

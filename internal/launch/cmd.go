@@ -221,7 +221,7 @@ func runStart(agent, launcher string, rest []string) int {
 	if result.Superseded {
 		return supersededExit("start", result.TaskID, result.Plan, result.Outcome)
 	}
-	return startedExit("start", board.Entry{TaskID: result.TaskID, Kind: result.Size}, result.Agent, result.Plan, result.Outcome, nil)
+	return startedExit("start", board.Entry{TaskID: result.TaskID, Kind: result.Size}, result.Tier, result.Agent, result.Plan, result.Outcome, nil)
 }
 
 // runResume implements kander resume against the server.

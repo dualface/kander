@@ -79,10 +79,9 @@ func prepareAgentArguments(agent, modelID, effort string, session AgentSession, 
 	}, nil
 }
 
-func prepareKanbanArguments(agent string, model map[string]string, kind string, session AgentSession, resume bool, cfg *config.Config, spec sessionSettingsSpec) (preparedArgs, error) {
-	scale := kindScale(kind)
-	modelID := config.KanbanModelFor(model, scale)
-	return prepareAgentArguments(agent, modelID, model[scale+"_effort"], session, resume, cfg, spec)
+func prepareKanbanArguments(agent string, model map[string]string, tier string, session AgentSession, resume bool, cfg *config.Config, spec sessionSettingsSpec) (preparedArgs, error) {
+	modelID := config.KanbanModelFor(model, tier)
+	return prepareAgentArguments(agent, modelID, config.KanbanEffortFor(model, tier), session, resume, cfg, spec)
 }
 
 func prepareExecArguments(choice execChoice, session AgentSession, resume bool, cfg *config.Config, spec sessionSettingsSpec) (preparedArgs, error) {

@@ -18,6 +18,7 @@ type launchResult struct {
 	Action     string             `json:"action"`
 	TaskID     string             `json:"task_id"`
 	Size       string             `json:"size,omitempty"`
+	Tier       string             `json:"tier,omitempty"`
 	Agent      string             `json:"agent,omitempty"`
 	Launcher   string             `json:"launcher,omitempty"`
 	Address    string             `json:"address,omitempty"`
@@ -27,9 +28,9 @@ type launchResult struct {
 }
 
 // startedExit ends a start or a resume that launched an agent and returns its exit status.
-func startedExit(action string, entry board.Entry, agentName string, plan LaunchPlan, outcome LaunchOutcome, request *api.CollabRequest) int {
+func startedExit(action string, entry board.Entry, tier, agentName string, plan LaunchPlan, outcome LaunchOutcome, request *api.CollabRequest) int {
 	if command.JSON() {
-		result := launchResult{Action: action, TaskID: entry.TaskID, Size: entry.Kind, Agent: agentName, Replayed: outcome.Replayed, Request: request}
+		result := launchResult{Action: action, TaskID: entry.TaskID, Size: entry.Kind, Tier: tier, Agent: agentName, Replayed: outcome.Replayed, Request: request}
 		if plan.Launcher != "" {
 			result.Launcher = plan.Launcher
 			if plan.capabilities().Container {
@@ -43,7 +44,7 @@ func startedExit(action string, entry board.Entry, agentName string, plan Launch
 			return code
 		}
 	}
-	if err := reportLaunch(t("launch.started"), entry, agentName, plan, outcome); err != nil {
+	if err := reportLaunch(t("launch.started"), entry, tier, agentName, plan, outcome); err != nil {
 		return exitLaunch(err)
 	}
 	return 0

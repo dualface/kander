@@ -80,10 +80,24 @@ func envConfig(agent, launcher string, agents map[string]string) *config.Config 
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
 	cfg.KanbanAgent = agent
-	if agents == nil {
-		agents = map[string]string{"large": agent, "small": agent}
+	resolved := make(map[string]string, len(config.ExecutionTiers))
+	for _, tier := range config.ExecutionTiers {
+		resolved[tier] = agent
 	}
-	cfg.KanbanAgents = agents
+	if agents != nil {
+		if v, ok := agents["large"]; ok {
+			resolved["hard"], resolved["frontier"] = v, v
+		}
+		if v, ok := agents["small"]; ok {
+			resolved["routine"], resolved["standard"] = v, v
+		}
+		for _, tier := range config.ExecutionTiers {
+			if v, ok := agents[tier]; ok {
+				resolved[tier] = v
+			}
+		}
+	}
+	cfg.KanbanAgents = resolved
 	cfg.Launcher = launcher
 	return cfg
 }
@@ -214,7 +228,7 @@ func TestStartSelectsAgentByScaleAndRecordsWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "规模=小任务\tAgent=cursor") {
+	if !strings.Contains(out, "SIZE=小任务\ttier=standard\tAgent=cursor") {
 		t.Fatalf("stdout=%s", out)
 	}
 	cmd := lastCommand(t, root)
@@ -241,7 +255,7 @@ func TestStartSelectsAgentByScaleAndRecordsWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "规模=大任务\tAgent=codex") {
+	if !strings.Contains(out, "SIZE=大任务\ttier=hard\tAgent=codex") {
 		t.Fatalf("stdout=%s", out)
 	}
 	cmd = lastCommand(t, root)

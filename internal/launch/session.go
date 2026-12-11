@@ -87,18 +87,14 @@ func sessionFrom(text string) (AgentSession, error) {
 	return *session, nil
 }
 
-func agentArguments(agent string, model map[string]string, kind string, session AgentSession, resume bool, configs ...*config.Config) ([]string, error) {
+func agentArguments(agent string, model map[string]string, tier string, session AgentSession, resume bool, configs ...*config.Config) ([]string, error) {
 	var cfg *config.Config
 	if len(configs) > 0 {
 		cfg = configs[0]
 	}
-	scale := "small"
-	if kind == "large" {
-		scale = "large"
-	}
-	// The model is picked per task scale; an empty scale model falls back to the shared "model" key of legacy configs.
-	modelID := config.KanbanModelFor(model, scale)
-	return expandAgentInvocation(agent, modelID, model[scale+"_effort"], session, resume, cfg)
+	// The model is picked per execution tier; an empty tier model falls back to the shared "model" key of legacy configs.
+	modelID := config.KanbanModelFor(model, tier)
+	return expandAgentInvocation(agent, modelID, config.KanbanEffortFor(model, tier), session, resume, cfg)
 }
 
 func resolveAgentTemplate(agent string, session AgentSession, resume bool, cfg *config.Config) (config.AgentDefinition, []string, string, error) {
