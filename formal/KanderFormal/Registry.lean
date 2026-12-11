@@ -132,7 +132,8 @@ def planEvents : List Event :=
     ⟨"retarget", [natV 0, t, t, t, x]⟩,
     ⟨"addMembers", [t, t, t, t, t, t]⟩,
     ⟨"addMembers", [t, t, t, t, t, x]⟩,
-    ⟨"drop", [natV 1, t, t, x, x]⟩, ⟨"drop", [natV 1, t, t, t, t]⟩,
+    ⟨"drop", [natV 1, t, t, x, x, t, t]⟩, ⟨"drop", [natV 1, t, t, t, t, t, t]⟩,
+    ⟨"drop", [natV 1, t, t, t, t, x, t]⟩, ⟨"drop", [natV 1, t, t, t, t, t, x]⟩,
     ⟨"release", [t, t, t, t]⟩,
     ⟨"resolve", [t, t, t, t, t]⟩,
     ⟨"resolve", [t, t, t, t, x]⟩,
@@ -433,6 +434,8 @@ def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boa
       ``KanderFormal.Proofs.ReviewPlan.create_seal_groupCovered_refused,
       ``KanderFormal.Proofs.ReviewPlan.seal_groupCovered_refused,
       ``KanderFormal.Proofs.ReviewPlan.append_seal_groupCovered_refused,
+      ``KanderFormal.Proofs.ReviewPlan.drop_sealed_groupFree_refused,
+      ``KanderFormal.Proofs.ReviewPlan.drop_sealed_noUnplannedRuns_refused,
       ``KanderFormal.Proofs.ReviewPlan.reachable_inv
     ] },
   { machine := Machines.CardLifecycle.cardLifecycleMachine

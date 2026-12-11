@@ -42,7 +42,13 @@ func newMembersWorldWithPrePlan(t *testing.T, slug string, sealed bool, beforePl
 	p := ReviewPlan{Schema: 1, Sealed: sealed, PlanID: "plan-" + slug, Author: "coordinator", Basis: "fixture", CWD: "/repo", TaskIDs: []string{w.first}, Batches: []ReviewPlanBatch{
 		{BatchID: "first", TaskIDs: []string{w.first}, Base: sha("a"), TargetCommit: sha("b"), Requirements: noReviewRequirements()},
 	}}
-	if err := CreateReviewPlan(root, p); err != nil {
+	var err error
+	if beforePlan != nil {
+		err = CreateHistoricalReviewPlan(root, p)
+	} else {
+		err = CreateReviewPlan(root, p)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := deadEndClose(t, root, "first", map[string]ReviewRoleConclusion{}, nil); err != nil {

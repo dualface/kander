@@ -84,7 +84,7 @@ func TestReviewEntrancesRefineKernels(t *testing.T) {
 	})
 	refines(t, root, ids, kernelSteps{
 		members: bothMembers(ids, reviewobligation.Drop{Keep: 1}),
-		plan:    extendSteps(reviewplan.Extend{Drop: true}, reviewplan.Admit{Cas: true, OtherOp: true}, reviewplan.Drop{N: 1, Cas: true, Trailing: true}),
+		plan:    extendSteps(reviewplan.Extend{Drop: true}, reviewplan.Admit{Cas: true, OtherOp: true}, reviewplan.Drop{N: 1, Cas: true, Trailing: true, GroupFree: true, NoUnplannedRuns: true}),
 	}, false, func() error { return tryExtendOwed(root, p, ReviewPlanExtension{DropBatches: []string{"second"}}) })
 	p = readOwedPlan(t, root, p.PlanID)
 
@@ -232,7 +232,7 @@ func TestReleasedRecoveryRefinesKernels(t *testing.T) {
 			}
 			refines(t, root, ids, kernelSteps{
 				members: bothMembers(ids, reviewobligation.Drop{Keep: 1, Decision: x.Decision != ""}),
-				plan:    extendSteps(shape, reviewplan.Admit{Cas: true, OtherOp: true}, reviewplan.Drop{N: 1, Cas: true, Trailing: true}),
+				plan:    extendSteps(shape, reviewplan.Admit{Cas: true, OtherOp: true}, reviewplan.Drop{N: 1, Cas: true, Trailing: true, GroupFree: true, NoUnplannedRuns: true}),
 			}, false, func() error { return tryExtendOwed(root, p, x) })
 			p = readOwedPlan(t, root, p.PlanID)
 			if drop == "releaseDrop" {

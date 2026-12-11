@@ -540,28 +540,36 @@ func checkUnplannedReviewRunsGate(tx *Transaction, p ReviewPlan, importHistory, 
 // all. With enforce false every run record is still read and validated, but none
 // counts as unplanned; with skipAbandoned an abandoned run does not count either.
 func unplannedReviewRun(tx *Transaction, p ReviewPlan, ids []string, enforce, skipAbandoned bool) (batch string, listed bool, err error) {
+	batch, _, listed, err = unplannedReviewRunMember(tx, p, ids, enforce, skipAbandoned)
+	return batch, listed, err
+}
+
+// unplannedReviewRunMember is unplannedReviewRun, also returning the member ID
+// from ids whose run matched. It reuses the cached tx.reviewRuns() index under
+// the review control lock.
+func unplannedReviewRunMember(tx *Transaction, p ReviewPlan, ids []string, enforce, skipAbandoned bool) (batch, memberID string, listed bool, err error) {
 	planned := map[string]bool{}
 	for _, b := range p.Batches {
 		planned[b.BatchID] = true
 	}
 	index := tx.reviewRuns()
 	if errors.Is(index.err, os.ErrNotExist) {
-		return "", false, nil
+		return "", "", false, nil
 	}
 	if index.err != nil {
-		return "", false, index.err
+		return "", "", false, index.err
 	}
 	for i := range index.entries {
 		entry := &index.entries[i]
 		if !entry.valid {
-			return "", true, reviewError("invalid run entry")
+			return "", "", true, reviewError("invalid run entry")
 		}
 		entry.load(tx)
 		if entry.err != nil {
-			return "", true, entry.err
+			return "", "", true, entry.err
 		}
 		if !entry.exists {
-			return "", true, reviewError("missing run")
+			return "", "", true, reviewError("missing run")
 		}
 		run := entry.run
 		if skipAbandoned && reviewRunAbandoned(run) {
@@ -574,9 +582,9 @@ func unplannedReviewRun(tx *Transaction, p ReviewPlan, ids []string, enforce, sk
 				Planned:  planned[run.BatchID],
 				Resolved: resolvedBatch(p, run.BatchID) != nil,
 			}) {
-				return run.BatchID, true, nil
+				return run.BatchID, id, true, nil
 			}
 		}
 	}
-	return "", true, nil
+	return "", "", true, nil
 }

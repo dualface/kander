@@ -309,7 +309,11 @@ func UpdateDocument(root, id string, o UpdateOptions) error {
 	if err := checkPutDocumentUTF8Guard(utf8.ValidString(o.Text) && utf8.ValidString(o.ContractDecision), o.Document); err != nil {
 		return err
 	}
-	return WithTransaction(root, LockScope{Tasks: []string{id}}, func(tx *Transaction) error {
+	scope := LockScope{Tasks: []string{id}}
+	if o.Document == "spec.md" {
+		scope.Groups = []string{reviewControlGroup}
+	}
+	return WithTransaction(root, scope, func(tx *Transaction) error {
 		s, err := tx.Expect(id, "", o.ExpectedRevision)
 		if err != nil {
 			return err
@@ -351,6 +355,9 @@ func UpdateDocument(root, id string, o UpdateOptions) error {
 				state = "frozen"
 			}
 			specErr = rejectCheckpointedRegroup(tx, s.Text, text)
+			if specErr == nil {
+				specErr = rejectReviewedRegroup(tx, s, text)
+			}
 			if specErr == nil && len(fieldLines(s.Text, FieldSize)) > 0 && len(fieldLines(text, FieldSize)) == 0 {
 				specErr = kanbanError("board.size_invalid", id)
 			}
@@ -412,6 +419,26 @@ func rejectCheckpointedRegroup(tx *Transaction, before, after string) error {
 		if exists {
 			return withUpdateHint(kanbanError("board.update_group_checkpointed", group), "board.update_hint_group_checkpointed")
 		}
+	}
+	return nil
+}
+
+// rejectReviewedRegroup keeps review runs and review plan membership bound to
+// the card's task group: a card that already holds a plan pointer or any review
+// run record cannot change TASK_GROUP through an ordinary update.
+func rejectReviewedRegroup(tx *Transaction, s Snapshot, after string) error {
+	if s.Entry.State == "archived" || TaskGroupFrom(s.Text) == TaskGroupFrom(after) {
+		return nil
+	}
+	if p, planned, err := readTaskPlan(tx, s.Entry.TaskID); err != nil {
+		return err
+	} else if planned {
+		return reviewError("cannot change TASK_GROUP of " + s.Entry.TaskID + ": card belongs to review plan " + p.PlanID)
+	}
+	if reviewed, err := memberReviewed(tx, s); err != nil {
+		return err
+	} else if reviewed {
+		return reviewError("cannot change TASK_GROUP of " + s.Entry.TaskID + ": card has review run records")
 	}
 	return nil
 }

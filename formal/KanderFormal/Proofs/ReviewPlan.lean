@@ -334,6 +334,60 @@ theorem append_seal_groupCovered_refused {p : Params} {s : State}
     rw [hb'] at hgc'
     simp [appendEvent, appendFacts, boolArgs, lookup, boolV] at hgc'
 
+theorem find_drop : M.findEvent "drop" = some dropEvent := rfl
+
+/-- Dropping trailing batches to reopen a sealed plan is refused when a parallel
+active unsealed plan already exists for the same task group (`groupFree = false`). -/
+theorem drop_sealed_groupFree_refused {p : Params} {s : State}
+    {n cas trailing withoutRuns retainRoles noUnplanned : Val}
+    (hs : lookup "sealed" s = some (boolV true)) :
+    step M p s ⟨"drop", [n, cas, trailing, withoutRuns, retainRoles, boolV false, noUnplanned]⟩ = none := by
+  cases h : step M p s ⟨"drop", [n, cas, trailing, withoutRuns, retainRoles, boolV false, noUnplanned]⟩ with
+  | none => rfl
+  | some s' =>
+    obtain ⟨args, hb, hg⟩ := accepted_args find_drop h
+    have hb' := bind_pairs hb
+    obtain ⟨-, g⟩ := eval_and_true hg
+    obtain ⟨-, g⟩ := eval_and_true g
+    obtain ⟨-, g⟩ := eval_and_true g
+    obtain ⟨-, g⟩ := eval_and_true g
+    obtain ⟨g, -⟩ := eval_and_true g
+    obtain ⟨x, y, hx, hy, hc⟩ := eval_or_parts g
+    rw [eval_sealed hs] at hx
+    cases Option.some.inj hx
+    simp only [Bool.false_or] at hc
+    subst hc
+    obtain ⟨hgf, -⟩ := eval_and_true hy
+    have hgf' := arg_true hgf
+    rw [hb'] at hgf'
+    simp [dropEvent, boolArgs, lookup, boolV] at hgf'
+
+/-- Dropping trailing batches to reopen a sealed plan is refused when an unplanned
+active group sibling holds an off-plan review run (`noUnplannedRuns = false`). -/
+theorem drop_sealed_noUnplannedRuns_refused {p : Params} {s : State}
+    {n cas trailing withoutRuns retainRoles groupFree : Val}
+    (hs : lookup "sealed" s = some (boolV true)) :
+    step M p s ⟨"drop", [n, cas, trailing, withoutRuns, retainRoles, groupFree, boolV false]⟩ = none := by
+  cases h : step M p s ⟨"drop", [n, cas, trailing, withoutRuns, retainRoles, groupFree, boolV false]⟩ with
+  | none => rfl
+  | some s' =>
+    obtain ⟨args, hb, hg⟩ := accepted_args find_drop h
+    have hb' := bind_pairs hb
+    obtain ⟨-, g⟩ := eval_and_true hg
+    obtain ⟨-, g⟩ := eval_and_true g
+    obtain ⟨-, g⟩ := eval_and_true g
+    obtain ⟨-, g⟩ := eval_and_true g
+    obtain ⟨g, -⟩ := eval_and_true g
+    obtain ⟨x, y, hx, hy, hc⟩ := eval_or_parts g
+    rw [eval_sealed hs] at hx
+    cases Option.some.inj hx
+    simp only [Bool.false_or] at hc
+    subst hc
+    obtain ⟨-, hnu⟩ := eval_and_true hy
+    have hnu' := arg_true hnu
+    rw [hb'] at hnu'
+    simp [dropEvent, boolArgs, lookup, boolV] at hnu'
+
 /-! ## Theorem 6: invariant -/
 
 /-- A state without a plan is the initial state: no batch, closure, or seal
