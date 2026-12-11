@@ -49,6 +49,8 @@
   "gc.client_card_changed": "カードはもう終端状態ではありません（{{.V0}}）",
   "gc.client_claim_valid": "この世代の claim はこのホストでまだ有効です",
   "gc.client_credential": "このホストは実行認証情報 {{.V0}} をまだ保持しています",
+  "gc.client_credential_damaged": "実行認証情報 {{.V0}} をデコードできないため、このホストがまだその実行のために動けるか判断できません",
+  "gc.client_credential_receipt": "このホストは実行認証情報 {{.V0}} をまだ保持しています。起動記録 {{.V1}} を判定できません：{{.V2}}",
   "gc.client_executor": "実行セッションがまだ動いている可能性があります（{{.V0}}）。先に kander dismiss {{.V1}} を実行してください",
   "gc.client_no_intent": "worktree intent の記録がないため、Kander は由来を確認できません。不要であれば git worktree remove {{.V0}} を実行してください",
   "gc.client_not_worktree": "{{.V0}} はリポジトリに登録された Git worktree ではありません",

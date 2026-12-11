@@ -49,6 +49,8 @@
   "gc.client_card_changed": "the card is no longer in a terminal state ({{.V0}})",
   "gc.client_claim_valid": "the claim of this generation still stands for this host",
   "gc.client_credential": "this host still holds the execution credential {{.V0}}",
+  "gc.client_credential_damaged": "the execution credential {{.V0}} cannot be decoded, so Kander cannot tell whether this host still acts for the execution",
+  "gc.client_credential_receipt": "this host still holds the execution credential {{.V0}}; the launch receipt {{.V1}} cannot be judged: {{.V2}}",
   "gc.client_executor": "the executor may still run ({{.V0}}); run kander dismiss {{.V1}} first",
   "gc.client_no_intent": "no worktree intent record, so Kander cannot confirm where it came from; if it is no longer needed, run git worktree remove {{.V0}}",
   "gc.client_not_worktree": "{{.V0}} is not a Git worktree registered in its repository",
