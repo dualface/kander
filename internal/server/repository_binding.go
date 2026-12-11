@@ -1,9 +1,8 @@
 package server
 
 import (
-	"errors"
-
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/statemachine/projectbinding"
 )
 
 // bindRepository serializes binding decisions with all project work. It holds
@@ -20,50 +19,32 @@ func (s *Server) bindRepository(p *project, req api.RegisterProject) (api.Projec
 		return api.Project{}, false, err
 	}
 	defer p.unlockBoard()
-	current := p.info.Remote
-	switch {
-	case api.IsLocalRemote(current):
-		if req.Local != "" && req.Local != current {
-			return api.Project{}, false, bindingMismatch(p.info)
+	var blockers BindingBlockers
+	var scanErr error
+	if !p.bindingIsBound() && (req.Mode == "local" || req.Remote == "") && req.Local != "" {
+		p.bindingFault("local-scan")
+		blockers, scanErr = p.bindingBlockers()
+		if scanErr != nil && isPendingBoardTransaction(scanErr) {
+			// Registration has no projectRoute wrapper. The locked
+			// scan already found a prepared record, so let unlockBoard
+			// start recovery just as after a failed publication.
+			p.invalidateIndex(scanErr)
 		}
-		return p.view(), false, nil
-	case current != "":
-		if req.Mode == "local" || req.Remote != "" && req.Remote != current {
-			return api.Project{}, false, bindingMismatch(p.info)
-		}
-		return p.view(), false, nil
 	}
-	binding := req.Remote
-	if req.Mode == "local" || binding == "" {
+	next, params, err := p.decideRegisterExisting(req, blockers, scanErr)
+	if err != nil {
+		return api.Project{}, false, err
+	}
+	var binding string
+	switch next.LastAction {
+	case projectbinding.RegActionBindOrigin:
+		binding = req.Remote
+	case projectbinding.RegActionBindLocal:
 		binding = req.Local
-		if binding != "" {
-			p.bindingFault("local-scan")
-			blockers, err := p.bindingBlockers()
-			if err != nil {
-				// Registration has no projectRoute wrapper. The locked
-				// scan already found a prepared record, so let unlockBoard
-				// start recovery just as after a failed publication.
-				if isPendingBoardTransaction(err) {
-					p.invalidateIndex(err)
-				}
-				var incomplete *bindingScanError
-				if req.Mode == "" && errors.As(err, &incomplete) {
-					return p.view(), false, nil
-				}
-				return api.Project{}, false, err
-			}
-			if !blockers.Empty() {
-				if req.Mode == "local" {
-					return api.Project{}, false, apiError(api.CodeBindingBusy, blockers.Message())
-				}
-				return p.view(), false, nil
-			}
-		}
-	}
-	if binding == "" {
+	default:
 		return p.view(), false, nil
 	}
-	if err := s.publishBinding(p, binding); err != nil {
+	if err := s.publishBinding(p, next, params, binding); err != nil {
 		return api.Project{}, false, err
 	}
 	s.log.Info("project repository bound", "project", p.info.ID, "name", p.info.Name)
@@ -73,16 +54,18 @@ func (s *Server) bindRepository(p *project, req api.RegisterProject) (api.Projec
 // publishBinding records the first binding of p in the registry. The caller
 // holds the project lock. A shutdown that began during the scan refuses the
 // write, as register refuses a registration that arrives after it.
-func (s *Server) publishBinding(p *project, binding string) error {
+func (s *Server) publishBinding(p *project, st projectbinding.State, params projectbinding.Params, binding string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p.bindingFault("local-write")
-	if s.closing.Load() {
+	if _, ok := p.stepBinding(st, projectbinding.CommitFirstBind{Closing: s.closing.Load()}, params); !ok {
+		p.stepBinding(st, projectbinding.RollbackFirstBind{}, params)
 		return closingError()
 	}
 	p.info.Remote = binding
 	if err := s.writeRegistry(); err != nil {
 		p.info.Remote = ""
+		p.stepBinding(st, projectbinding.RollbackFirstBind{}, params)
 		return err
 	}
 	return nil

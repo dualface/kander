@@ -158,8 +158,8 @@ func (p *project) orderTarget(req api.NewStartOrder) (api.Task, hostRecord, erro
 	if (req.Agent != "" && !api.ValidIdentity(req.Agent)) || (req.Launcher != "" && !api.ValidIdentity(req.Launcher)) {
 		return api.Task{}, hostRecord{}, apiError(api.CodeInvalidRequest, "invalid agent or launcher name")
 	}
-	if p.info.Remote == "" {
-		return api.Task{}, hostRecord{}, apiError(api.CodeRemoteRequired, "project "+p.info.Name+" has no Git remote; a start on another host needs one")
+	if err := p.requireBoundForStartOrder(); err != nil {
+		return api.Task{}, hostRecord{}, err
 	}
 	task, err := p.show(req.TaskID)
 	if err != nil {
@@ -172,8 +172,8 @@ func (p *project) orderTarget(req api.NewStartOrder) (api.Task, hostRecord, erro
 	if !found {
 		return api.Task{}, hostRecord{}, apiError(api.CodeHostUnknown, "no host named "+req.Host+" has sent a heartbeat to this server")
 	}
-	if clientID, _, local := api.ParseLocalRemote(p.info.Remote); local && host.ClientID != clientID {
-		return api.Task{}, hostRecord{}, apiError(api.CodeRemoteRequired, "local project "+p.info.Name+" can start only on its bound host")
+	if err := p.decideAllowStartHost(host); err != nil {
+		return api.Task{}, hostRecord{}, err
 	}
 	return task, host, nil
 }
@@ -234,7 +234,7 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 		return result(http.StatusCreated, o, err)
 	}
 	check := func() error {
-		if !api.IsLocalRemote(p.info.Remote) {
+		if !p.bindingIsLocal() {
 			return nil
 		}
 		_, _, err := p.orderTarget(req)

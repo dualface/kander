@@ -19,11 +19,7 @@ import (
 // requireCurrentPolicy refuses a request whose policy revision is not the
 // current one while the project has a policy.
 func (p *project) requireCurrentPolicy(revision uint64) error {
-	current := p.policyView()
-	if current.Revision == 0 || revision == current.Revision {
-		return nil
-	}
-	return apiError(api.CodePolicyRevisionStale, "the project policy is at revision "+strconv.FormatUint(current.Revision, 10)+", the request was made with revision "+strconv.FormatUint(revision, 10)+"; read the policy again and retry")
+	return p.decideRequireCurrentPolicy(p.policyView(), revision)
 }
 
 // currentPolicyValues decodes the values of the current policy. ok is false
@@ -54,15 +50,16 @@ func validReportedBranchMode(mode string) error {
 // the policy and its revision, or, while the project has no policy, the branch
 // mode the client reported with revision 0.
 func (p *project) newBranchSnapshot(scope, reported string) (*api.BranchSnapshot, error) {
-	current, values, set, err := p.currentPolicyValues()
+	current, values, _, err := p.currentPolicyValues()
 	if err != nil {
 		return nil, err
 	}
-	if set {
-		return &api.BranchSnapshot{BranchMode: values.Git.BranchMode, PolicyRevision: current.Revision, Scope: scope}, nil
+	fromPolicy, err := p.decideSnapshotSource(current, reported)
+	if err != nil {
+		return nil, err
 	}
-	if !slices.Contains(config.GitBranchModes, reported) {
-		return nil, apiError(api.CodeInvalidRequest, "a first claim of a project without a policy needs the branch_mode of the client")
+	if fromPolicy {
+		return &api.BranchSnapshot{BranchMode: values.Git.BranchMode, PolicyRevision: current.Revision, Scope: scope}, nil
 	}
 	return &api.BranchSnapshot{BranchMode: reported, PolicyRevision: 0, Scope: scope}, nil
 }
@@ -72,16 +69,7 @@ func (p *project) newBranchSnapshot(scope, reported string) (*api.BranchSnapshot
 // policy: it needs a valid branch mode, also when the policy supplies the
 // snapshot's, and a current policy revision.
 func (p *project) checkSnapshotClaim(creates bool, revision uint64, branchMode string) error {
-	if err := validReportedBranchMode(branchMode); err != nil {
-		return err
-	}
-	if !creates {
-		return nil
-	}
-	if branchMode == "" {
-		return apiError(api.CodeInvalidRequest, "a first claim needs the branch_mode of the client")
-	}
-	return p.requireCurrentPolicy(revision)
+	return p.decideCheckSnapshotClaim(p.policyView(), creates, revision, branchMode)
 }
 
 // taskClaimCreatesSnapshot reports whether a claim of task id creates its
@@ -183,24 +171,20 @@ func (p *project) checkBatchRoles(b newReviewBatch, stages map[string]map[string
 	if err != nil {
 		return nil, nil, err
 	}
+	current := p.policyView()
 	var used map[string]string
 	var problems []string
 	for _, role := range reviewRoles {
-		requirement, ok := b.requirements[role]
-		if !ok || stages[scale][role] != "required" || !strings.HasPrefix(requirement, "N/A") {
+		recordDecision, problem := p.decideCheckBatchRole(current, b, scale, role, stages, known)
+		if problem != "" {
+			problems = append(problems, problem)
 			continue
 		}
-		decision := b.decisions[role]
-		switch {
-		case decision == "":
-			problems = append(problems, "batch "+b.id+": the project policy requires "+role+" for "+scale+" tasks; marking it N/A needs a decision record of a batch member")
-		case !known[decision]:
-			problems = append(problems, "batch "+b.id+": decision record "+strconv.Quote(decision)+" for "+role+" does not exist on any batch member")
-		default:
+		if recordDecision {
 			if used == nil {
 				used = map[string]string{}
 			}
-			used[role] = decision
+			used[role] = b.decisions[role]
 		}
 	}
 	return used, problems, nil

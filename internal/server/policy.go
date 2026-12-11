@@ -6,16 +6,16 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
+	"math"
 	"net/http"
 	"path/filepath"
-	"strconv"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/projectpolicy"
 )
 
 // The project policy lives beside the board, in the control directory of the
@@ -47,6 +47,7 @@ type policyAuditWrite struct {
 	UpdatedBy      string          `json:"updated_by"`
 	ClientID       string          `json:"client_id"`
 	IdempotencyKey string          `json:"idempotency_key"`
+	Receipt        string          `json:"receipt,omitempty"`
 	OldValues      json.RawMessage `json:"old_values"`
 	NewValues      json.RawMessage `json:"new_values"`
 }
@@ -139,8 +140,8 @@ func (p *project) openPolicy() error {
 	if err != nil {
 		return err
 	}
-	if found && (current.Revision == 0 || current.Epoch == "" || len(current.Values) == 0) {
-		return errors.New("control record " + policyFile + " of project " + p.info.Name + " is damaged")
+	if err := p.decideOpenPolicy(found, current); err != nil {
+		return err
 	}
 	// The policy is answered, and recorded as the old values of the next write,
 	// without the retired rules key.
@@ -158,7 +159,7 @@ func (p *project) voidUnappliedPolicy(current api.ProjectPolicy) error {
 	}
 	voided := voidedPolicyAttempts(records)
 	for _, r := range records {
-		if r.Void != nil || voided[r.Attempt] || r.appliedTo(current) {
+		if r.Void != nil || voided[r.Attempt] || !p.decidePolicyAuditVoid(current, r.policyAuditWrite) {
 			continue
 		}
 		if err := p.appendPolicyAudit(r.void(p.server.now())); err != nil {
@@ -253,10 +254,12 @@ func (p *project) appendPolicyLine(line []byte) error {
 func (p *project) putPolicy(scope receiptScope, req api.PolicyWrite, submitter, clientID string) outcome {
 	key := scope.key
 	if !api.ValidIdentity(clientID) {
+		p.decideAdmitPut(false, false, true, false, true)
 		return outcome{err: apiError(api.CodeInvalidRequest, api.HeaderClientID+" header is required and must be an identity")}
 	}
 	values, err := config.ValidatePolicyValues(req.Values)
 	if err != nil {
+		p.decideAdmitPut(false, true, false, false, true)
 		return outcome{err: apiError(api.CodeInvalidRequest, err.Error())}
 	}
 	canonical, err := json.Marshal(values)
@@ -267,7 +270,8 @@ func (p *project) putPolicy(scope receiptScope, req api.PolicyWrite, submitter, 
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
-	if p.policyBroken {
+	if p.policyIsBroken() {
+		p.decideAdmitPut(true, true, true, false, true)
 		return outcome{err: apiError(api.CodeNotReady, "project "+p.info.Name+" has a project policy write that could not be settled; restart the server to recover it")}
 	}
 	if api.ValidIdentity(key) {
@@ -275,11 +279,16 @@ func (p *project) putPolicy(scope receiptScope, req api.PolicyWrite, submitter, 
 		if err != nil {
 			return outcome{err: err}
 		}
+		var submitterErr error
 		if !found {
 			// A new request: refuse a bad submitter before its receipt exists.
-			if _, err := board.NormalizePersonField("submitter", submitter); err != nil {
-				return outcome{err: err}
+			_, submitterErr = board.NormalizePersonField("submitter", submitter)
+		}
+		if !p.decideAdmitPut(p.policyBroken, true, true, found, submitterErr == nil) {
+			if submitterErr != nil {
+				return outcome{err: submitterErr}
 			}
+			return outcome{err: apiError(api.CodeInvalidRequest, "project policy write refused")}
 		}
 	}
 	run := func() outcome {
@@ -287,9 +296,9 @@ func (p *project) putPolicy(scope receiptScope, req api.PolicyWrite, submitter, 
 		if err != nil {
 			return outcome{err: err}
 		}
-		return p.writePolicy(key, req.ExpectedRevision, canonical, updatedBy, clientID)
+		return p.writePolicy(scope, req.ExpectedRevision, canonical, updatedBy, clientID)
 	}
-	return answerPolicyWrite(p.idempotent(scope, policyOperation, req, run, func() (outcome, bool) { return p.policyApplied(key) }))
+	return answerPolicyWrite(p.idempotent(scope, policyOperation, req, run, func() (outcome, bool) { return p.policyApplied(scope, req.ExpectedRevision) }))
 }
 
 // policyReceiptExists reports whether a policy write in scope already has a
@@ -309,14 +318,14 @@ func (p *project) policyReceiptExists(scope receiptScope) (bool, error) {
 	return existing.Key == scope.key && existing.Operation == policyOperation, nil
 }
 
-func (p *project) writePolicy(key string, expected uint64, values json.RawMessage, updatedBy, clientID string) outcome {
+func (p *project) writePolicy(scope receiptScope, expected uint64, values json.RawMessage, updatedBy, clientID string) outcome {
 	current := p.policyView()
-	if expected != current.Revision {
-		return outcome{err: apiError(api.CodePolicyRevisionConflict, "the project policy is at revision "+strconv.FormatUint(current.Revision, 10)+", not "+strconv.FormatUint(expected, 10))}
+	st, params, err := p.decidePolicyWriteBegin(current, expected)
+	if err != nil {
+		return outcome{err: err}
 	}
 	epoch := current.Epoch
-	if current.Revision == 0 {
-		var err error
+	if !projectpolicy.IsSet(st, params) {
 		if epoch, err = newPolicyID(); err != nil {
 			return outcome{err: err}
 		}
@@ -325,24 +334,33 @@ func (p *project) writePolicy(key string, expected uint64, values json.RawMessag
 	if err != nil {
 		return outcome{err: err}
 	}
+	var receiptName string
+	if api.ValidIdentity(scope.key) {
+		receiptName = scope.receipt(policyOperation).name
+	}
 	record := policyAuditWrite{
 		Attempt: attempt, Epoch: epoch, Revision: current.Revision + 1, At: p.server.now(), UpdatedBy: updatedBy, ClientID: clientID,
-		IdempotencyKey: key, OldValues: current.Values, NewValues: values,
+		IdempotencyKey: scope.key, Receipt: receiptName, OldValues: current.Values, NewValues: values,
 	}
 	if err := p.appendPolicyAudit(record); err != nil {
 		// The line may be in the log although the append failed (a failed sync or
 		// close): void the attempt before anything may read it as a write.
-		p.voidPolicyAttempt(record)
+		p.voidPolicyAttempt(st, params, record)
 		return outcome{err: err}
 	}
 	p.policyFault("audit-appended")
 	next := record.policy()
 	if err := writeJSON(p.root, policyFile, next); err != nil {
-		p.voidPolicyAttempt(record)
+		p.voidPolicyAttempt(st, params, record)
 		return outcome{err: err}
+	}
+	st, ok := p.stepPolicy(st, projectpolicy.WriteCommit{}, params)
+	if !ok {
+		return outcome{err: apiError(api.CodeInternal, "the project policy kernel refused write commit")}
 	}
 	p.policy.Store(&next)
 	p.policyFault("policy-replaced")
+	p.stepPolicy(st, projectpolicy.WriteFinish{}, params)
 	// Only a write that ran announces itself: a retry answered from its receipt
 	// or from the audit log never reaches this point. A failed append rotates the
 	// event log, so every subscriber gets a reset and reads the policy anyway.
@@ -362,25 +380,60 @@ func (p *project) policyRenewal(renewal api.Renewal) api.Renewal {
 // voidPolicyAttempt cancels an attempt that did not take effect. When even the
 // void line cannot be written, policy writes of the project wait for the
 // startup recovery of a restart, which voids it.
-func (p *project) voidPolicyAttempt(record policyAuditWrite) {
+func (p *project) voidPolicyAttempt(st projectpolicy.State, params projectpolicy.Params, record policyAuditWrite) {
 	if err := p.appendPolicyAudit(record.void(p.server.now())); err != nil {
-		p.policyBroken = true
+		next, _ := p.stepPolicy(st, projectpolicy.WriteVoidFailed{}, params)
+		p.policyBroken = projectpolicy.IsBroken(next, params)
+		return
 	}
+	p.stepPolicy(st, projectpolicy.WriteVoid{}, params)
 }
 
-// policyApplied answers the retry of a write whose receipt stayed pending:
-// the write took effect when the audit log holds an attempt with its key that
-// no void line cancels. The answer is the policy that attempt produced, even
-// when later writes changed it since.
-func (p *project) policyApplied(key string) (outcome, bool) {
+// policyApplied answers the retry of a write whose receipt stayed pending.
+// Scoped audit lines match strictly by the pending request's receipt scope
+// name (binding operation, holder, raw caller attribution, and key), so two
+// callers reusing the same bare idempotency key never collide. Pre-upgrade
+// legacy audit lines without a receipt field cannot prove which receipt scope
+// wrote them: if any unvoided applied legacy row could correspond to this
+// request (same key and expected_revision + 1), recovery refuses fail-closed
+// with CodeEvidenceIncomplete instead of guessing ownership.
+func (p *project) policyApplied(scope receiptScope, expected uint64) (outcome, bool) {
+	if !api.ValidIdentity(scope.key) {
+		return outcome{}, false
+	}
 	records, err := p.readPolicyAudit()
 	if err != nil {
 		return outcome{err: err}, true
 	}
+	current := p.policyView()
 	voided := voidedPolicyAttempts(records)
+	wantReceipt := scope.receipt(policyOperation).name
+	var scopedMatches []policyAuditWrite
 	for _, r := range records {
-		if r.Void == nil && r.IdempotencyKey == key && !voided[r.Attempt] {
-			return outcome{status: http.StatusOK, body: r.policy()}, true
+		if r.Void != nil || r.Receipt == "" {
+			continue
+		}
+		if p.decidePolicyApplied(current, r.policyAuditWrite, voided[r.Attempt], r.Receipt == wantReceipt) {
+			scopedMatches = append(scopedMatches, r.policyAuditWrite)
+		}
+	}
+	if len(scopedMatches) == 1 {
+		return outcome{status: http.StatusOK, body: scopedMatches[0].policy()}, true
+	}
+	if len(scopedMatches) > 1 {
+		return outcome{err: apiError(api.CodeEvidenceIncomplete, "ambiguous project policy audit history for pending write")}, true
+	}
+	if expected == math.MaxUint64 {
+		return outcome{}, false
+	}
+	targetRev := expected + 1
+	for _, r := range records {
+		if r.Void != nil || r.Receipt != "" {
+			continue
+		}
+		if p.decidePolicyApplied(current, r.policyAuditWrite, voided[r.Attempt], r.IdempotencyKey == scope.key) &&
+			r.Revision == targetRev {
+			return outcome{err: apiError(api.CodeEvidenceIncomplete, "legacy project policy audit entry lacks receipt scope and cannot prove whether this pending write took effect; inspect the current policy before retrying")}, true
 		}
 	}
 	return outcome{}, false
