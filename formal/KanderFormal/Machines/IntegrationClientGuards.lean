@@ -6,7 +6,7 @@ Stateless exhaustive decision table for the integration client shell
 `integration_replay.go`, `integration_operation.go`).
 
 Evaluates every multi-boolean / enum pure business guard at `depth := 1`
-(358 exhaustive vectors) while preserving lazy Git and RPC I/O short-circuiting
+(360 exhaustive vectors) while preserving lazy Git and RPC I/O short-circuiting
 in the Go shell.
 -/
 namespace KanderFormal.Machines.IntegrationClientGuards
@@ -259,6 +259,18 @@ def serverLeaseRouteEvent : EventDecl where
             (leaseLit "recoveryRequired"))))
   )]
 
+/-- Retirement trigger when a prior invocation already staged a non-failed
+`"release"` action on an active lease: finish releasing and retire with
+`claimEnded` instead of proceeding to confirmation. -/
+def pendingReleaseRetireEvent : EventDecl where
+  name := "pendingReleaseRetire"
+  args := [boolArg "releasing"]
+  guard := tt
+  assigns := [(
+    "retire",
+    .ite (a "releasing") (retLit "claimEnded") (retLit "none")
+  )]
+
 def integrationClientGuardsMachine : Machine where
   name := "integrationclientguards"
   enums := [
@@ -299,7 +311,8 @@ def integrationClientGuardsMachine : Machine where
     postPushCheckEvent,
     intentRefusalMovedEvent,
     resumeJournalGuardEvent,
-    serverLeaseRouteEvent
+    serverLeaseRouteEvent,
+    pendingReleaseRetireEvent
   ]
   queries := []
 

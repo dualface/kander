@@ -16,8 +16,9 @@ import (
 // docs/formal-verification-integration-client.md.
 
 const (
-	integrationMaxAttempts = 32
-	integrationMaxPasses   = 3
+	integrationMaxAttempts    = 32
+	integrationMaxPasses      = 3
+	integrationMaxActionCalls = 1024
 )
 
 var (
@@ -26,7 +27,8 @@ var (
 		MaxPasses:   integrationMaxPasses,
 	}
 	integrationActionParams = integrationaction.Params{
-		MaxObs: confirmObservations,
+		MaxObs:   confirmObservations,
+		MaxCalls: integrationMaxActionCalls,
 	}
 )
 
@@ -39,6 +41,37 @@ type integrationClientTracker struct {
 	cleaned        bool
 	carriedCleared bool
 	serverPushing  bool
+	// actionKeys tracks distinct persisted action call idempotency keys seen
+	// per (attempt ExecutionID, action name) during this invocation so the
+	// IntegrationAction CallId projection verifies key preservation on
+	// SendUncertain and fresh key allocation on re-staging after failure.
+	actionKeys map[string][]string
+}
+
+func (tr *integrationClientTracker) actionCallID(attempt *integrationAttempt, action string, call *integrationActionCall) uint64 {
+	if call == nil || call.Key == "" {
+		return 0
+	}
+	if tr == nil {
+		return 1
+	}
+	if tr.actionKeys == nil {
+		tr.actionKeys = map[string][]string{}
+	}
+	execID := ""
+	if attempt != nil {
+		execID = attempt.Request.ExecutionID
+	}
+	slot := execID + "\x00" + action
+	keys := tr.actionKeys[slot]
+	for i, existing := range keys {
+		if existing == call.Key {
+			return uint64(i + 1)
+		}
+	}
+	keys = append(keys, call.Key)
+	tr.actionKeys[slot] = keys
+	return uint64(len(keys))
 }
 
 func hasNonFailedAction(attempt *integrationAttempt, name string) bool {
@@ -148,11 +181,16 @@ func integrationActionKind(action string) (integrationaction.ActionKind, bool) {
 	}
 }
 
-func projectIntegrationActionState(call *integrationActionCall, kind integrationaction.ActionKind, obsCount uint64) integrationaction.State {
+func projectIntegrationActionState(tr *integrationClientTracker, attempt *integrationAttempt, action string, kind integrationaction.ActionKind, obsCount uint64) integrationaction.State {
+	var call *integrationActionCall
+	if attempt != nil {
+		call = attempt.Actions[action]
+	}
 	out := integrationaction.State{
 		Status:   integrationaction.CallStatusIdle,
 		Kind:     kind,
 		ObsCount: obsCount,
+		CallId:   tr.actionCallID(attempt, action, call),
 	}
 	if call == nil {
 		return out
@@ -171,7 +209,7 @@ func projectIntegrationActionState(call *integrationActionCall, kind integration
 }
 
 func (s *Session) stepActionAndClient(state *integrationOperation, tr *integrationClientTracker, attempt *integrationAttempt, action string, kind integrationaction.ActionKind, obsCount *uint64, actEv integrationaction.Event, cliEv integrationclient.Event, apply func(nextAct integrationaction.State)) (integrationaction.State, bool) {
-	beforeAct := projectIntegrationActionState(attempt.Actions[action], kind, *obsCount)
+	beforeAct := projectIntegrationActionState(tr, attempt, action, kind, *obsCount)
 	nextAct, okAct := integrationaction.Step(beforeAct, actEv, integrationActionParams)
 	if !okAct {
 		if s != nil && s.integrationActionObserver != nil {
@@ -194,7 +232,7 @@ func (s *Session) stepActionAndClient(state *integrationOperation, tr *integrati
 	if apply != nil {
 		apply(nextAct)
 	}
-	actualAct := projectIntegrationActionState(attempt.Actions[action], kind, *obsCount)
+	actualAct := projectIntegrationActionState(tr, attempt, action, kind, *obsCount)
 	if s != nil && s.integrationActionObserver != nil {
 		s.integrationActionObserver(action, beforeAct, actEv, nextAct, actualAct, true)
 	}

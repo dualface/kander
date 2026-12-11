@@ -38,11 +38,12 @@ type integrationAttempt struct {
 	Actions        map[string]*integrationActionCall `json:"actions"`
 }
 type integrationOperation struct {
-	Schema   int                   `json:"schema"`
-	Options  IntegrationOptions    `json:"options"`
-	Actor    string                `json:"actor,omitempty"`
-	Attempts []*integrationAttempt `json:"attempts"`
-	Result   *api.Integration      `json:"result,omitempty"`
+	Schema            int                   `json:"schema"`
+	Options           IntegrationOptions    `json:"options"`
+	Actor             string                `json:"actor,omitempty"`
+	PendingAutoMerges []string              `json:"pending_auto_merges,omitempty"`
+	Attempts          []*integrationAttempt `json:"attempts"`
+	Result            *api.Integration      `json:"result,omitempty"`
 }
 
 func storeIntegrationOperation(journal *ActionJournal, value *integrationOperation) error {
@@ -69,7 +70,7 @@ func (s *Session) integrationActionCall(ctx context.Context, dir string, journal
 	}
 	id := api.IntegrationID(attempt.Request.TargetRef)
 	var obsCount uint64
-	actState := projectIntegrationActionState(attempt.Actions[action], kind, obsCount)
+	actState := projectIntegrationActionState(tracker, attempt, action, kind, obsCount)
 	if integrationaction.HasSavedResult(actState, integrationActionParams) {
 		if _, ok := s.stepActionAndClient(state, tracker, attempt, action, kind, &obsCount, integrationaction.ReplaySucceeded{}, nil, nil); !ok {
 			return api.Integration{}, s.transportFailure("integration_recovery_required")
@@ -83,7 +84,9 @@ func (s *Session) integrationActionCall(ctx context.Context, dir string, journal
 		}
 		execMatch := observation.Integration != nil && observation.Integration.Request.ExecutionID == attempt.Request.ExecutionID
 		if !execMatch {
-			_, _ = s.stepActionAndClient(state, tracker, attempt, action, kind, &obsCount, integrationaction.StageCall{Kind: kind, ExecMatch: false}, nil, nil)
+			if _, ok := s.stepActionAndClient(state, tracker, attempt, action, kind, &obsCount, integrationaction.StageCall{Kind: kind, ExecMatch: false}, nil, nil); !ok {
+				return api.Integration{}, s.transportFailure("integration_recovery_required")
+			}
 			return api.Integration{}, s.transportFailure("integration_recovery_required")
 		}
 		head, err := s.integrationTarget(ctx, dir, attempt.Request.TargetRef)
@@ -103,44 +106,49 @@ func (s *Session) integrationActionCall(ctx context.Context, dir string, journal
 				if err != nil {
 					return api.Integration{}, err
 				}
+				var obsSt integrationclientguards.State
+				var again string
+				execMatch := true
+				targetSame := false
 				if !contains {
 					// Short-circuit before re-observing service/remote: ConfirmObserve(!contains, ...)
-					// always classifies RecoveryRequired.
-					_, _ = s.evalGuard(integrationclientguards.ConfirmObserve{Contains: false})
-					_, _ = s.stepActionAndClient(state, tracker, attempt, action, kind, &obsCount, integrationaction.StageCall{Kind: kind, ExecMatch: true, Contains: false, TargetStable: false}, nil, nil)
-					return api.Integration{}, s.transportFailure("integration_recovery_required")
+					// classifies ObserveOutcomeRecoveryRequired without extra RPC/Git calls.
+					obsSt, _ = s.evalGuard(integrationclientguards.ConfirmObserve{Contains: false})
+				} else {
+					observation, err = s.Project.IntegrationObservation(ctx, id)
+					if err != nil {
+						return api.Integration{}, err
+					}
+					again, err = s.integrationTarget(ctx, dir, attempt.Request.TargetRef)
+					if err != nil {
+						return api.Integration{}, err
+					}
+					execMatch = observation.Integration != nil && observation.Integration.Request.ExecutionID == attempt.Request.ExecutionID
+					targetSame = again == head
+					curAct := projectIntegrationActionState(tracker, attempt, action, kind, obsCount)
+					lastTry := integrationaction.ObsBudgetExhausted(curAct, integrationActionParams)
+					obsSt, _ = s.evalGuard(integrationclientguards.ConfirmObserve{
+						Contains:   true,
+						ExecMatch:  execMatch,
+						TargetSame: targetSame,
+						LastTry:    lastTry,
+					})
 				}
-				observation, err = s.Project.IntegrationObservation(ctx, id)
-				if err != nil {
-					return api.Integration{}, err
-				}
-				again, err := s.integrationTarget(ctx, dir, attempt.Request.TargetRef)
-				if err != nil {
-					return api.Integration{}, err
-				}
-				execMatch := observation.Integration != nil && observation.Integration.Request.ExecutionID == attempt.Request.ExecutionID
-				targetSame := again == head
-				curAct := projectIntegrationActionState(attempt.Actions[action], kind, obsCount)
-				lastTry := integrationaction.ObsBudgetExhausted(curAct, integrationActionParams)
-				obsSt, _ := s.evalGuard(integrationclientguards.ConfirmObserve{
-					Contains:   true,
-					ExecMatch:  execMatch,
-					TargetSame: targetSame,
-					LastTry:    lastTry,
-				})
 				switch obsSt.ObserveResult {
 				case integrationclientguards.ObserveOutcomeConfirmed:
-					stageEv = integrationaction.StageCall{Kind: kind, ExecMatch: true, Contains: true, TargetStable: true}
+					stageEv = integrationaction.StageCall{Kind: kind, ExecMatch: execMatch, Contains: contains, TargetStable: targetSame}
 					goto stageReady
 				case integrationclientguards.ObserveOutcomeRetry:
-					if _, ok := s.stepActionAndClient(state, tracker, attempt, action, kind, &obsCount, integrationaction.ObserveConfirmMove{Contains: true, ExecMatch: execMatch}, nil, func(next integrationaction.State) {
+					if _, ok := s.stepActionAndClient(state, tracker, attempt, action, kind, &obsCount, integrationaction.ObserveConfirmMove{Contains: contains, ExecMatch: execMatch}, nil, func(next integrationaction.State) {
 						obsCount = next.ObsCount
 					}); !ok {
 						return api.Integration{}, s.transportFailure("integration_recovery_required")
 					}
 					head = again
 				default:
-					_, _ = s.stepActionAndClient(state, tracker, attempt, action, kind, &obsCount, integrationaction.StageCall{Kind: kind, ExecMatch: execMatch, Contains: true, TargetStable: targetSame}, nil, nil)
+					if _, ok := s.stepActionAndClient(state, tracker, attempt, action, kind, &obsCount, integrationaction.StageCall{Kind: kind, ExecMatch: execMatch, Contains: contains, TargetStable: targetSame}, nil, nil); !ok {
+						return api.Integration{}, s.transportFailure("integration_recovery_required")
+					}
 					return api.Integration{}, s.transportFailure("integration_recovery_required")
 				}
 			}
@@ -226,7 +234,7 @@ func (s *Session) finishIntegration(ctx context.Context, dir string, journal *Ac
 	if err := storeIntegrationOperation(journal, state); err != nil {
 		return value, err
 	}
-	if err := dropAutoMerges(ctx, dir, state); err != nil {
+	if err := dropAutoMerges(ctx, dir, journal, state); err != nil {
 		return value, err
 	}
 	credential := Credential{ResourceKind: "integration", ServerURL: s.ServerURL, ClientID: s.Client.ClientID(), ProjectID: s.Info.ID, TaskID: value.ID, ExecutionID: value.Request.ExecutionID, Generation: value.Generation}

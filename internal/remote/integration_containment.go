@@ -15,7 +15,7 @@ import (
 // fast-forward, a replay of the review range, and a merge of the target with the
 // reviewed commit that the client generates. Other purposes keep the plain
 // contained or fast-forward decision.
-func (s *Session) integrationContainment(ctx context.Context, dir string, options IntegrationOptions, request *api.IntegrationRequest, carried *api.IntegrationRequest) (bool, error) {
+func (s *Session) integrationContainment(ctx context.Context, dir string, journal *ActionJournal, state *integrationOperation, options IntegrationOptions, request *api.IntegrationRequest, carried *api.IntegrationRequest) (bool, error) {
 	target := request.ExpectedTarget
 	facts := containment.State{Deliver: options.Purpose == "deliver", Via: options.ViaCommit != ""}
 	var replay *api.IntegrationReplay
@@ -26,7 +26,7 @@ func (s *Session) integrationContainment(ctx context.Context, dir string, option
 			request.AlreadyContained, err = s.integrationContains(ctx, dir, options.Commit, target)
 			return false, err
 		case containment.RouteCarrier:
-			return s.viaContainment(ctx, dir, options, request, carried)
+			return s.viaContainment(ctx, dir, journal, state, options, request, carried)
 		case containment.RouteCheckDirect:
 			facts.Direct, err = ancestryAnswer(s.integrationContains(ctx, dir, options.Commit, target))
 		case containment.RouteCheckForward:
@@ -44,7 +44,7 @@ func (s *Session) integrationContainment(ctx context.Context, dir string, option
 			request.Containment, request.AlreadyContained, request.Replay = api.IntegrationReplayed, true, replay
 			return false, nil
 		case containment.RouteMerge:
-			return s.autoMerge(ctx, dir, options, request, options.Commit, carried)
+			return s.autoMerge(ctx, dir, journal, state, options, request, options.Commit, carried)
 		default:
 			return false, integrationFailure("remote.integration_input_required")
 		}
@@ -67,7 +67,7 @@ func ancestryAnswer(found bool, err error) (containment.Answer, error) {
 // the target itself carries it if it contains the carrier, and otherwise the
 // target and the carrier are merged. Either way the request records the
 // caller's carrier as the via source.
-func (s *Session) viaContainment(ctx context.Context, dir string, options IntegrationOptions, request *api.IntegrationRequest, carried *api.IntegrationRequest) (bool, error) {
+func (s *Session) viaContainment(ctx context.Context, dir string, journal *ActionJournal, state *integrationOperation, options IntegrationOptions, request *api.IntegrationRequest, carried *api.IntegrationRequest) (bool, error) {
 	via, target := options.ViaCommit, request.ExpectedTarget
 	if err := s.FetchCommit(ctx, dir, target); err != nil {
 		return false, err
@@ -98,7 +98,7 @@ func (s *Session) viaContainment(ctx context.Context, dir string, options Integr
 			request.Containment, request.ViaCommit, request.AlreadyContained, request.ViaSource = api.IntegrationVia, target, true, via
 			return false, nil
 		case containment.RouteMerge:
-			return s.autoMerge(ctx, dir, options, request, via, carried)
+			return s.autoMerge(ctx, dir, journal, state, options, request, via, carried)
 		default:
 			return false, integrationFailure("remote.integration_via_invalid")
 		}

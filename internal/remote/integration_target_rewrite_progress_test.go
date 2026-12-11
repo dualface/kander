@@ -372,11 +372,11 @@ func TestIntegrationAutoMergeCarryAndAdoptAcrossAllTriggers(t *testing.T) {
 }
 
 // TestIntegrationReleaseCrashReplayAndKnownFailureRecovery tests both:
-// 1. Mid-release transport crash (Releasing=true persisted) followed by restart
-//    when server still holds the lease (finishes release instead of confirming)
-//    and when server already released the lease (LeaseRouteReplayReleaseThenRetire).
-// 2. Release known failure (ReleaseFailed + SendKnownFailure) preserving active
-//    attempt phase and recovering cleanly on retry.
+//  1. Mid-release transport crash (Releasing=true persisted) followed by restart
+//     when server still holds the lease (finishes release instead of confirming)
+//     and when server already released the lease (LeaseRouteReplayReleaseThenRetire).
+//  2. Release known failure (ReleaseFailed + SendKnownFailure) preserving active
+//     attempt phase and recovering cleanly on retry.
 func TestIntegrationReleaseCrashReplayAndKnownFailureRecovery(t *testing.T) {
 	t.Run("mid-release transport failure replays release on active lease and converges", func(t *testing.T) {
 		f, _ := movingFixture(t)

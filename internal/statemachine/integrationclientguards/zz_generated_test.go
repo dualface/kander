@@ -387,6 +387,8 @@ var vectorEvents = []Event{
 	ServerLeaseRoute{IsIntegrated: true, StatusReleased: true, StatusLost: true, StatusStands: true, HasReleaseCall: false, ReleaseCallFailed: true},
 	ServerLeaseRoute{IsIntegrated: true, StatusReleased: true, StatusLost: true, StatusStands: true, HasReleaseCall: true, ReleaseCallFailed: false},
 	ServerLeaseRoute{IsIntegrated: true, StatusReleased: true, StatusLost: true, StatusStands: true, HasReleaseCall: true, ReleaseCallFailed: true},
+	PendingReleaseRetire{Releasing: false},
+	PendingReleaseRetire{Releasing: true},
 }
 
 func encodeParams(p Params) string {
@@ -439,6 +441,8 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("resumeJournalGuard", "fresh", vectortest.Bool(ev.Fresh), "decodedOk", vectortest.Bool(ev.DecodedOk), "schemaOne", vectortest.Bool(ev.SchemaOne), "sameOptions", vectortest.Bool(ev.SameOptions), "hasResult", vectortest.Bool(ev.HasResult))
 	case ServerLeaseRoute:
 		return vectortest.Event("serverLeaseRoute", "isIntegrated", vectortest.Bool(ev.IsIntegrated), "statusReleased", vectortest.Bool(ev.StatusReleased), "statusLost", vectortest.Bool(ev.StatusLost), "statusStands", vectortest.Bool(ev.StatusStands), "hasReleaseCall", vectortest.Bool(ev.HasReleaseCall), "releaseCallFailed", vectortest.Bool(ev.ReleaseCallFailed))
+	case PendingReleaseRetire:
+		return vectortest.Event("pendingReleaseRetire", "releasing", vectortest.Bool(ev.Releasing))
 	}
 	return "null"
 }

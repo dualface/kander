@@ -2,7 +2,9 @@ package remote
 
 import (
 	"context"
+	"errors"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -11,6 +13,11 @@ import (
 	"github.com/dualface/kander/v2/internal/probe"
 	"github.com/dualface/kander/v2/internal/statemachine/integrationclientguards"
 )
+
+// errSimulatedAutoMergeRefCrash is returned only by the test-only
+// afterAutoMergeRefHook to simulate SIGKILL between git update-ref and
+// state.Attempts persistence (skipping defer dropAutoMerge).
+var errSimulatedAutoMergeRefCrash = errors.New("simulated crash after auto-merge ref creation")
 
 // autoMergeRefPrefix holds the private ref that keeps a generated merge alive
 // until the target branch carries it. It is outside refs/heads and never pushed.
@@ -45,9 +52,9 @@ func gitStatus(ctx context.Context, dir string, args ...string) (probe.Result, e
 // merge is built from objects only: it never touches the work tree, the index,
 // HEAD or a local branch. A conflict, a Git older than 2.38 and a missing Git
 // identity refuse the integration before the service is asked for anything.
-func (s *Session) autoMerge(ctx context.Context, dir string, options IntegrationOptions, request *api.IntegrationRequest, source string, carried *api.IntegrationRequest) (bool, error) {
+func (s *Session) autoMerge(ctx context.Context, dir string, journal *ActionJournal, state *integrationOperation, options IntegrationOptions, request *api.IntegrationRequest, source string, carried *api.IntegrationRequest) (bool, error) {
 	target := request.ExpectedTarget
-	if adopted, err := s.adoptAutoMerge(ctx, dir, carried, request, source); adopted || err != nil {
+	if adopted, err := s.adoptAutoMerge(ctx, dir, journal, state, carried, request, source); adopted || err != nil {
 		return adopted, err
 	}
 	if err := s.gitIdentity(ctx, dir); err != nil {
@@ -69,12 +76,20 @@ func (s *Session) autoMerge(ctx context.Context, dir string, options Integration
 	if !api.CommitSHA(commit) {
 		return false, integrationFailure("remote.git_unverified")
 	}
-	return false, recordAutoMerge(ctx, dir, request, commit, source)
+	return false, s.recordAutoMerge(ctx, dir, journal, state, request, commit, source)
 }
 
-// recordAutoMerge pins the merge under the private ref of this attempt and
-// records it as the via commit of the request.
-func recordAutoMerge(ctx context.Context, dir string, request *api.IntegrationRequest, commit, source string) error {
+// recordAutoMerge records pending ref ownership in the local operation journal
+// BEFORE pinning the merge under the private ref of this attempt, so a hard
+// kill before state.Attempts is persisted leaves an owned ref that restart
+// cleans up deterministically.
+func (s *Session) recordAutoMerge(ctx context.Context, dir string, journal *ActionJournal, state *integrationOperation, request *api.IntegrationRequest, commit, source string) error {
+	if journal != nil && state != nil && !slices.Contains(state.PendingAutoMerges, request.ExecutionID) {
+		state.PendingAutoMerges = append(state.PendingAutoMerges, request.ExecutionID)
+		if err := storeIntegrationOperation(journal, state); err != nil {
+			return err
+		}
+	}
 	if _, err := gitCommand(ctx, dir, "update-ref", autoMergeRef(request.ExecutionID), commit); err != nil {
 		return err
 	}
@@ -82,7 +97,23 @@ func recordAutoMerge(ctx context.Context, dir string, request *api.IntegrationRe
 	if source != request.Commit {
 		request.ViaSource = source
 	}
+	if s != nil && s.afterAutoMergeRefHook != nil {
+		if err := s.afterAutoMergeRefHook(request.ExecutionID); err != nil {
+			return errors.Join(errSimulatedAutoMergeRefCrash, err)
+		}
+	}
 	return nil
+}
+
+func removePendingAutoMerge(state *integrationOperation, executionID string) bool {
+	if state == nil || len(state.PendingAutoMerges) == 0 {
+		return false
+	}
+	before := len(state.PendingAutoMerges)
+	state.PendingAutoMerges = slices.DeleteFunc(state.PendingAutoMerges, func(id string) bool {
+		return id == executionID
+	})
+	return len(state.PendingAutoMerges) != before
 }
 
 // carriedAutoMerge is the request of the last attempt of the operation when
@@ -103,7 +134,7 @@ func carriedAutoMerge(state *integrationOperation) *api.IntegrationRequest {
 // adoptAutoMerge reuses the merge of a retired attempt when the new attempt
 // observes the same target and merges the same commit, so a command that was
 // restarted after an interruption pushes the commit it first made.
-func (s *Session) adoptAutoMerge(ctx context.Context, dir string, carried *api.IntegrationRequest, request *api.IntegrationRequest, source string) (bool, error) {
+func (s *Session) adoptAutoMerge(ctx context.Context, dir string, journal *ActionJournal, state *integrationOperation, carried *api.IntegrationRequest, request *api.IntegrationRequest, source string) (bool, error) {
 	viaSource := ""
 	if source != request.Commit {
 		viaSource = source
@@ -129,7 +160,7 @@ func (s *Session) adoptAutoMerge(ctx context.Context, dir string, carried *api.I
 	}); !ok {
 		return false, nil
 	}
-	return true, recordAutoMerge(ctx, dir, request, carried.ViaCommit, source)
+	return true, s.recordAutoMerge(ctx, dir, journal, state, request, carried.ViaCommit, source)
 }
 
 // autoMergeMessage is a fixed English commit message that names the target
@@ -240,23 +271,72 @@ func (s *Session) autoMergeKept(ctx context.Context, dir string, request api.Int
 	return gitAncestor(ctx, dir, request.ViaCommit, head)
 }
 
+func dropAutoMergeRef(ctx context.Context, dir, executionID string) error {
+	if executionID == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	_, err := gitCommand(ctx, dir, "update-ref", "-d", autoMergeRef(executionID))
+	return err
+}
+
 // dropAutoMerge deletes the private ref of a generated merge, if any. A command
 // that was cancelled still removes its ref, so cleanup gets its own deadline.
 func dropAutoMerge(ctx context.Context, dir string, request api.IntegrationRequest) error {
 	if !request.ViaAutoMerge {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
-	_, err := gitCommand(ctx, dir, "update-ref", "-d", autoMergeRef(request.ExecutionID))
-	return err
+	return dropAutoMergeRef(ctx, dir, request.ExecutionID)
 }
 
-// dropAutoMerges deletes the private refs of every attempt of an operation.
-func dropAutoMerges(ctx context.Context, dir string, state *integrationOperation) error {
+// cleanupPendingAutoMerges deletes any pre-journal auto-merge refs left behind
+// by a process crash between git update-ref and state.Attempts persistence.
+func cleanupPendingAutoMerges(ctx context.Context, dir string, journal *ActionJournal, state *integrationOperation) error {
+	if state == nil || len(state.PendingAutoMerges) == 0 {
+		return nil
+	}
+	owned := make(map[string]struct{}, len(state.Attempts))
+	for _, attempt := range state.Attempts {
+		owned[attempt.Request.ExecutionID] = struct{}{}
+	}
+	for _, execID := range state.PendingAutoMerges {
+		if _, ok := owned[execID]; ok {
+			continue
+		}
+		if err := dropAutoMergeRef(ctx, dir, execID); err != nil {
+			return err
+		}
+	}
+	state.PendingAutoMerges = nil
+	if journal != nil {
+		return storeIntegrationOperation(journal, state)
+	}
+	return nil
+}
+
+// dropAutoMerges deletes the private refs of every attempt and any pending
+// pre-journal auto-merge ref of an operation.
+func dropAutoMerges(ctx context.Context, dir string, journal *ActionJournal, state *integrationOperation) error {
+	if state == nil {
+		return nil
+	}
 	for _, attempt := range state.Attempts {
 		if err := dropAutoMerge(ctx, dir, attempt.Request); err != nil {
 			return err
+		}
+	}
+	if len(state.PendingAutoMerges) > 0 {
+		for _, execID := range state.PendingAutoMerges {
+			if err := dropAutoMergeRef(ctx, dir, execID); err != nil {
+				return err
+			}
+		}
+		state.PendingAutoMerges = nil
+		if journal != nil {
+			if err := storeIntegrationOperation(journal, state); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

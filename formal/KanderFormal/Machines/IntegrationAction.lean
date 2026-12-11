@@ -46,21 +46,23 @@ def observeConfirmMoveEvent : EventDecl where
     ("obsCount", add1 (f "obsCount"))
   ]
 
-/-- Persist a fresh idempotency key and command input before sending the RPC.
-For `confirm`, requires `contains` and `targetStable`; for `pushing`/`release`,
-requires only `execMatch`. -/
+/-- Persist a fresh idempotency key (`callId + 1`) and command input before
+sending the RPC. For `confirm`, requires `contains` and `targetStable`; for
+`pushing`/`release`, requires only `execMatch`. -/
 def stageCallEvent : EventDecl where
   name := "stageCall"
   args := [kindArg "kind", boolArg "execMatch", boolArg "contains", boolArg "targetStable"]
   guard :=
     andE stageable
-      (andE (a "execMatch")
-        (orE (ne (a "kind") (kindLit "confirm"))
-          (andE (a "contains") (a "targetStable"))))
+      (andE (lt (f "callId") (p "maxCalls"))
+        (andE (a "execMatch")
+          (orE (ne (a "kind") (kindLit "confirm"))
+            (andE (a "contains") (a "targetStable")))))
   assigns := [
     ("status", statusLit "pending"),
     ("kind", a "kind"),
-    ("obsCount", .natLit 0)
+    ("obsCount", .natLit 0),
+    ("callId", add1 (f "callId"))
   ]
 
 /-- The RPC succeeded and its result was persisted (`call.Result != nil`). -/
@@ -103,11 +105,12 @@ def integrationActionMachine : Machine where
     { name := "callStatus", ctors := ["idle", "pending", "succeeded", "failed"] },
     { name := "actionKind", ctors := ["pushing", "confirm", "release"] }
   ]
-  params := ["maxObs"]
+  params := ["maxObs", "maxCalls"]
   fields := [
     { name := "status", ty := .scalar (.enum "callStatus"), init := enumV 0 },
     { name := "kind", ty := .scalar (.enum "actionKind"), init := enumV 0 },
-    { name := "obsCount", ty := .scalar (.nat "maxObs"), init := natV 0 }
+    { name := "obsCount", ty := .scalar (.nat "maxObs"), init := natV 0 },
+    { name := "callId", ty := .scalar (.nat "maxCalls"), init := natV 0 }
   ]
   events := [
     observeConfirmMoveEvent,

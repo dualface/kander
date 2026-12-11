@@ -88,6 +88,9 @@ type Session struct {
 	integrationClientObserver func(before integrationclient.State, ev integrationclient.Event, expected integrationclient.State, actual integrationclient.State, ok bool)
 	integrationActionObserver func(action string, before integrationaction.State, ev integrationaction.Event, expected integrationaction.State, actual integrationaction.State, ok bool)
 	integrationGuardObserver  func(ev integrationclientguards.Event, next integrationclientguards.State, ok bool)
+	// Optional test-only hook invoked right after git update-ref creates a
+	// private auto-merge ref and before state.Attempts is persisted.
+	afterAutoMergeRefHook func(executionID string) error
 }
 
 // Home returns the private client directory of this user.

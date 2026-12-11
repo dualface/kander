@@ -76,7 +76,7 @@ def integrationClientEntries : List Entry := [
     source := "KanderFormal/Machines/IntegrationAction.lean"
     vectors := {
       depth := 5
-      paramSets := [[("maxObs", 3)]]
+      paramSets := [[("maxObs", 3), ("maxCalls", 2)]]
       natDomain := []
       events := integrationActionEvents
     }

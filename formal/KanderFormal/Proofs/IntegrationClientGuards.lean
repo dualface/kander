@@ -57,6 +57,7 @@ theorem find_postPushCheck : M.findEvent "postPushCheck" = some postPushCheckEve
 theorem find_intentRefusalMoved : M.findEvent "intentRefusalMoved" = some intentRefusalMovedEvent := rfl
 theorem find_resumeJournalGuard : M.findEvent "resumeJournalGuard" = some resumeJournalGuardEvent := rfl
 theorem find_serverLeaseRoute : M.findEvent "serverLeaseRoute" = some serverLeaseRouteEvent := rfl
+theorem find_pendingReleaseRetire : M.findEvent "pendingReleaseRetire" = some pendingReleaseRetireEvent := rfl
 
 theorem sz_ret : M.enumSize "retireReason" = some 6 := rfl
 theorem sz_exit : M.enumSize "exitKind" = some 4 := rfl
@@ -320,6 +321,11 @@ theorem serverLeaseRoute_spec (pm : Params) (x : Ig) (isInt stRel stLost stStand
       · cases relFail <;> ig_simp [find_serverLeaseRoute, serverLeaseRouteEvent]
   · ig_simp [find_serverLeaseRoute, serverLeaseRouteEvent]
 
+theorem pendingReleaseRetire_spec (pm : Params) (x : Ig) (rel : Bool) :
+    step M pm (enc x) ⟨"pendingReleaseRetire", [boolV rel]⟩ =
+      some (enc { x with retire := if rel then 2 else 0 }) := by
+  cases rel <;> ig_simp [find_pendingReleaseRetire, pendingReleaseRetireEvent]
+
 /-- Negative control: `ClaimReleased` without a non-failed `"release"` action call
 must always route to `recoveryRequired` (4), never silently retiring the attempt. -/
 theorem serverLeaseRoute_released_without_call_refused (pm : Params) (x : Ig)
@@ -363,6 +369,7 @@ def audited : List Lean.Name := [
   ``intentRefusalMoved_iff,
   ``resumeJournalGuard_spec,
   ``serverLeaseRoute_spec,
+  ``pendingReleaseRetire_spec,
   ``serverLeaseRoute_released_without_call_refused,
   ``witness_guards_reachable
 ]

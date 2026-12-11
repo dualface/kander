@@ -80,3 +80,10 @@ func ObserveIntegrationKernels(
 		s.integrationGuardObserver = nil
 	}
 }
+
+// InjectAutoMergeRefCrash installs a test-only hook invoked immediately after
+// recordAutoMerge runs git update-ref and before state.Attempts is persisted.
+// Returning a non-nil error simulates SIGKILL (skipping defer dropAutoMerge).
+func InjectAutoMergeRefCrash(s *Session, fn func(executionID string) error) {
+	s.afterAutoMergeRefHook = fn
+}

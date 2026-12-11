@@ -291,7 +291,8 @@ func TestIntegrationClientRecoverIntegratedAndPassExhaustionQueries(t *testing.T
 }
 
 // TestIntegrationActionProjectionRefinesEveryKernelEvent checks every
-// IntegrationAction event, observation budget exhaustion, and refusal.
+// IntegrationAction event, CallId key-identity preservation/advancement,
+// observation budget exhaustion, and refusal (including negative controls).
 func TestIntegrationActionProjectionRefinesEveryKernelEvent(t *testing.T) {
 	sess := &Session{}
 	ObserveIntegrationKernels(sess, nil, func(tr IntegrationActionTrace) {
@@ -303,22 +304,29 @@ func TestIntegrationActionProjectionRefinesEveryKernelEvent(t *testing.T) {
 		}
 	}, nil)
 
-	attempt := &integrationAttempt{Actions: map[string]*integrationActionCall{}}
+	tr := &integrationClientTracker{}
+	attempt := &integrationAttempt{
+		Request: api.IntegrationRequest{ExecutionID: "exec-act"},
+		Actions: map[string]*integrationActionCall{},
+	}
 	var obs uint64
 
 	// Two moves succeed (obs 0->1->2), third move hits budget exhaustion (maxObs=3).
 	for i := range 2 {
-		if _, ok := sess.stepActionAndClient(nil, nil, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.ObserveConfirmMove{Contains: true, ExecMatch: true}, nil, func(next integrationaction.State) {
+		if _, ok := sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.ObserveConfirmMove{Contains: true, ExecMatch: true}, nil, func(next integrationaction.State) {
 			obs = next.ObsCount
 		}); !ok {
 			t.Fatalf("ObserveConfirmMove #%d must succeed", i+1)
 		}
 	}
-	cur := projectIntegrationActionState(attempt.Actions["confirm"], integrationaction.ActionKindConfirm, obs)
+	cur := projectIntegrationActionState(tr, attempt, "confirm", integrationaction.ActionKindConfirm, obs)
+	if cur.CallId != 0 {
+		t.Fatalf("idle call must project CallId=0, got %d", cur.CallId)
+	}
 	if !integrationaction.ObsBudgetExhausted(cur, integrationActionParams) {
 		t.Fatalf("expected ObsBudgetExhausted at obs=%d", obs)
 	}
-	if _, ok := sess.stepActionAndClient(nil, nil, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.ObserveConfirmMove{Contains: true, ExecMatch: true}, nil, nil); ok {
+	if _, ok := sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.ObserveConfirmMove{Contains: true, ExecMatch: true}, nil, nil); ok {
 		t.Fatal("ObserveConfirmMove must be refused at budget exhaustion")
 	}
 	// Negative controls: StageCall(confirm) refuses !contains, !targetStable, and !execMatch.
@@ -327,50 +335,95 @@ func TestIntegrationActionProjectionRefinesEveryKernelEvent(t *testing.T) {
 		{Kind: integrationaction.ActionKindConfirm, ExecMatch: true, Contains: true, TargetStable: false},
 		{Kind: integrationaction.ActionKindConfirm, ExecMatch: false, Contains: true, TargetStable: true},
 	} {
-		if _, ok := sess.stepActionAndClient(nil, nil, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, ev, nil, nil); ok {
+		if _, ok := sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, ev, nil, nil); ok {
 			t.Fatalf("StageCall %+v must be refused", ev)
 		}
 	}
 
-	// Stage -> SendUncertain (stays pending) -> SendKnownFailure -> re-Stage -> SendSucceeded -> ReplaySucceeded.
-	if _, ok := sess.stepActionAndClient(nil, nil, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.StageCall{Kind: integrationaction.ActionKindConfirm, ExecMatch: true, Contains: true, TargetStable: true}, nil, func(next integrationaction.State) {
+	// Stage -> SendUncertain (stays pending & keeps CallId=1) -> SendKnownFailure
+	// -> re-Stage (advances CallId=2) -> SendSucceeded -> ReplaySucceeded.
+	if _, ok := sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.StageCall{Kind: integrationaction.ActionKindConfirm, ExecMatch: true, Contains: true, TargetStable: true}, nil, func(next integrationaction.State) {
 		attempt.Actions["confirm"] = &integrationActionCall{Key: "c1"}
 		obs = next.ObsCount
 	}); !ok {
 		t.Fatal("StageCall(confirm) with verified facts must succeed")
 	}
-	if !integrationaction.NeedsRpc(projectIntegrationActionState(attempt.Actions["confirm"], integrationaction.ActionKindConfirm, obs), integrationActionParams) {
-		t.Fatal("staged call must satisfy NeedsRpc=true")
+	if got := projectIntegrationActionState(tr, attempt, "confirm", integrationaction.ActionKindConfirm, obs); !integrationaction.NeedsRpc(got, integrationActionParams) || got.CallId != 1 {
+		t.Fatalf("staged call must satisfy NeedsRpc=true and CallId=1, got %+v", got)
 	}
-	if _, ok := sess.stepActionAndClient(nil, nil, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.SendUncertain{}, nil, nil); !ok {
+	if _, ok := sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.SendUncertain{}, nil, nil); !ok {
 		t.Fatal("SendUncertain must succeed and preserve pending")
 	}
-	if _, ok := sess.stepActionAndClient(nil, nil, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.SendKnownFailure{}, nil, func(_ integrationaction.State) {
+	if got := projectIntegrationActionState(tr, attempt, "confirm", integrationaction.ActionKindConfirm, obs); got.CallId != 1 {
+		t.Fatalf("SendUncertain must keep CallId=1, got %+v", got)
+	}
+	if _, ok := sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.SendKnownFailure{}, nil, func(_ integrationaction.State) {
 		attempt.Actions["confirm"].Failed = true
 	}); !ok {
 		t.Fatal("SendKnownFailure must succeed")
 	}
-	if !integrationaction.CanStage(projectIntegrationActionState(attempt.Actions["confirm"], integrationaction.ActionKindConfirm, obs), integrationActionParams) {
+	if !integrationaction.CanStage(projectIntegrationActionState(tr, attempt, "confirm", integrationaction.ActionKindConfirm, obs), integrationActionParams) {
 		t.Fatal("failed call must allow re-staging")
 	}
-	if _, ok := sess.stepActionAndClient(nil, nil, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.StageCall{Kind: integrationaction.ActionKindConfirm, ExecMatch: true, Contains: true, TargetStable: true}, nil, func(next integrationaction.State) {
+	if _, ok := sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.StageCall{Kind: integrationaction.ActionKindConfirm, ExecMatch: true, Contains: true, TargetStable: true}, nil, func(next integrationaction.State) {
 		attempt.Actions["confirm"] = &integrationActionCall{Key: "c2"}
 		obs = next.ObsCount
 	}); !ok {
 		t.Fatal("re-staging after failure must succeed")
 	}
+	if got := projectIntegrationActionState(tr, attempt, "confirm", integrationaction.ActionKindConfirm, obs); got.CallId != 2 {
+		t.Fatalf("re-staged call must advance CallId to 2, got %+v", got)
+	}
 	res := api.Integration{ID: "refs/heads/v2", Phase: "integrated"}
-	if _, ok := sess.stepActionAndClient(nil, nil, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.SendSucceeded{}, nil, func(_ integrationaction.State) {
+	if _, ok := sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.SendSucceeded{}, nil, func(_ integrationaction.State) {
 		attempt.Actions["confirm"].Result = &res
 	}); !ok {
 		t.Fatal("SendSucceeded must succeed")
 	}
-	if !integrationaction.HasSavedResult(projectIntegrationActionState(attempt.Actions["confirm"], integrationaction.ActionKindConfirm, obs), integrationActionParams) {
-		t.Fatal("succeeded call must satisfy HasSavedResult=true")
+	if got := projectIntegrationActionState(tr, attempt, "confirm", integrationaction.ActionKindConfirm, obs); !integrationaction.HasSavedResult(got, integrationActionParams) || got.CallId != 2 {
+		t.Fatalf("succeeded call must satisfy HasSavedResult=true and CallId=2, got %+v", got)
 	}
-	if _, ok := sess.stepActionAndClient(nil, nil, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.ReplaySucceeded{}, nil, nil); !ok {
+	if _, ok := sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.ReplaySucceeded{}, nil, nil); !ok {
 		t.Fatal("ReplaySucceeded must succeed")
 	}
+
+	// PMQA-004 negative controls: verify that CallId projection detects both
+	// illegal key regeneration on SendUncertain and illegal stale-key reuse on re-stage.
+	t.Run("CallId projection catches key mutation on SendUncertain and key reuse on re-stage", func(t *testing.T) {
+		var mismatches []IntegrationActionTrace
+		negSess := &Session{}
+		ObserveIntegrationKernels(negSess, nil, func(trace IntegrationActionTrace) {
+			if trace.Accepted && trace.Actual != trace.Expected {
+				mismatches = append(mismatches, trace)
+			}
+		}, nil)
+		negTr := &integrationClientTracker{}
+		negAttempt := &integrationAttempt{
+			Request: api.IntegrationRequest{ExecutionID: "exec-neg"},
+			Actions: map[string]*integrationActionCall{"release": {Key: "key-1"}},
+		}
+		var negObs uint64
+		// Mutating call.Key during SendUncertain must diverge from expected CallId=1.
+		_, ok := negSess.stepActionAndClient(nil, negTr, negAttempt, "release", integrationaction.ActionKindRelease, &negObs, integrationaction.SendUncertain{}, nil, func(_ integrationaction.State) {
+			negAttempt.Actions["release"].Key = "key-mutated"
+		})
+		if !ok || len(mismatches) != 1 || mismatches[0].Expected.CallId != 1 || mismatches[0].Actual.CallId != 2 {
+			t.Fatalf("expected CallId mismatch (expected 1, actual 2) on mutated SendUncertain key, got ok=%v mismatches=%+v", ok, mismatches)
+		}
+		// Re-staging after failure with the SAME key must diverge from expected CallId+1.
+		mismatches = nil
+		negTr2 := &integrationClientTracker{}
+		negAttempt2 := &integrationAttempt{
+			Request: api.IntegrationRequest{ExecutionID: "exec-neg2"},
+			Actions: map[string]*integrationActionCall{"release": {Key: "key-old", Failed: true}},
+		}
+		_, ok = negSess.stepActionAndClient(nil, negTr2, negAttempt2, "release", integrationaction.ActionKindRelease, &negObs, integrationaction.StageCall{Kind: integrationaction.ActionKindRelease, ExecMatch: true}, nil, func(_ integrationaction.State) {
+			negAttempt2.Actions["release"] = &integrationActionCall{Key: "key-old"}
+		})
+		if !ok || len(mismatches) != 1 || mismatches[0].Expected.CallId != 2 || mismatches[0].Actual.CallId != 1 {
+			t.Fatalf("expected CallId mismatch (expected 2, actual 1) on reused failed key, got ok=%v mismatches=%+v", ok, mismatches)
+		}
+	})
 }
 
 // TestIntegrationGuardsLazyShortCircuiting proves that lazy guard wrappers avoid
@@ -390,11 +443,11 @@ func TestIntegrationGuardsLazyShortCircuiting(t *testing.T) {
 		sess := &Session{}
 		req := &api.IntegrationRequest{ExpectedTarget: "t1", Commit: "c1"}
 		carried := &api.IntegrationRequest{ExecutionID: "old", ExpectedTarget: "t2", Commit: "c1", ViaCommit: "m1"}
-		adopted, err := sess.adoptAutoMerge(t.Context(), t.TempDir(), carried, req, "c1")
+		adopted, err := sess.adoptAutoMerge(t.Context(), t.TempDir(), nil, nil, carried, req, "c1")
 		if err != nil || adopted {
 			t.Fatalf("target mismatch must short-circuit without calling git: adopted=%v err=%v", adopted, err)
 		}
-		adopted, err = sess.adoptAutoMerge(t.Context(), t.TempDir(), nil, req, "c1")
+		adopted, err = sess.adoptAutoMerge(t.Context(), t.TempDir(), nil, nil, nil, req, "c1")
 		if err != nil || adopted {
 			t.Fatalf("nil carried must short-circuit without calling git: adopted=%v err=%v", adopted, err)
 		}
@@ -556,6 +609,63 @@ func TestIntegrationGuardsLazyShortCircuiting(t *testing.T) {
 			if err := sess.verifyReplay(t.Context(), dir, tc.replay); err == nil || !strings.Contains(err.Error(), "unresolved") {
 				t.Fatalf("verifyReplay(%s) must return recovery_required: %v", tc.name, err)
 			}
+		}
+
+		// Over-limit (> replayMaxCommits) Git negative control: synthesize 257 linear
+		// commits with git fast-import and assert both findReplay and verifyReplay
+		// reject via RevWithinMax=false before scanning target history or patches.
+		var fi strings.Builder
+		fi.WriteString("commit refs/heads/overlimit\n")
+		fi.WriteString("mark :1\n")
+		fi.WriteString("committer Kernel Test <kernel@example.invalid> 1700000000 +0000\n")
+		fi.WriteString("data 4\nc001\n")
+		fi.WriteString("from " + base + "\n")
+		fi.WriteString("M 100644 inline over.txt\ndata 2\n0\n\n")
+		for i := 2; i <= replayMaxCommits+1; i++ {
+			fi.WriteString("commit refs/heads/overlimit\n")
+			fi.WriteString("committer Kernel Test <kernel@example.invalid> 1700000000 +0000\n")
+			fi.WriteString("data 4\nstep\n")
+			fi.WriteString("M 100644 inline over.txt\ndata 2\n1\n\n")
+		}
+		importCmd := exec.CommandContext(t.Context(), "git", "-C", dir, "fast-import", "--quiet")
+		importCmd.Stdin = strings.NewReader(fi.String())
+		if out, err := importCmd.CombinedOutput(); err != nil {
+			t.Fatalf("git fast-import: %s (%v)", out, err)
+		}
+		overTip := runTestGit(t, dir, "rev-parse", "refs/heads/overlimit")
+
+		var overGuards []IntegrationGuardTrace
+		ObserveIntegrationKernels(sess, nil, nil, func(tr IntegrationGuardTrace) {
+			overGuards = append(overGuards, tr)
+		})
+		rep, err = sess.findReplay(t.Context(), dir, base, overTip, otherCommit)
+		if err != nil || rep != nil {
+			t.Fatalf("over-limit review range must return nil replay: rep=%+v err=%v", rep, err)
+		}
+		sawRangeOverLimit := false
+		for _, g := range overGuards {
+			if rr, ok := g.Event.(integrationclientguards.ReplayRangeOk); ok && !rr.RevWithinMax && !g.Accepted {
+				sawRangeOverLimit = true
+			}
+		}
+		if !sawRangeOverLimit {
+			t.Fatalf("expected ReplayRangeOk{RevWithinMax:false} rejection, saw %+v", overGuards)
+		}
+		overGuards = nil
+		err = sess.verifyReplay(t.Context(), dir, api.IntegrationReplay{
+			ReviewBase: base, ReviewTarget: overTip, ReplayBase: base, ReplayTarget: otherCommit,
+		})
+		if err == nil || !strings.Contains(err.Error(), "unresolved") {
+			t.Fatalf("over-limit verifyReplay must return recovery_required: %v", err)
+		}
+		sawVerifyOverLimit := false
+		for _, g := range overGuards {
+			if vr, ok := g.Event.(integrationclientguards.VerifyReplayOk); ok && !vr.RevWithinMax && !g.Accepted {
+				sawVerifyOverLimit = true
+			}
+		}
+		if !sawVerifyOverLimit {
+			t.Fatalf("expected VerifyReplayOk{RevWithinMax:false} rejection, saw %+v", overGuards)
 		}
 	})
 }

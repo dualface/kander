@@ -13,7 +13,7 @@ var callStatusNames = [CallStatusCount]string{"idle", "pending", "succeeded", "f
 var actionKindNames = [ActionKindCount]string{"pushing", "confirm", "release"}
 
 var vectorParams = []Params{
-	{MaxObs: 3},
+	{MaxObs: 3, MaxCalls: 2},
 }
 
 var vectorEvents = []Event{
@@ -34,6 +34,7 @@ var vectorEvents = []Event{
 func encodeParams(p Params) string {
 	return vectortest.Object(
 		"maxObs", vectortest.Uint(uint64(p.MaxObs)),
+		"maxCalls", vectortest.Uint(uint64(p.MaxCalls)),
 	)
 }
 
@@ -42,6 +43,7 @@ func encodeState(s State) string {
 		"status", vectortest.Str(callStatusNames[s.Status]),
 		"kind", vectortest.Str(actionKindNames[s.Kind]),
 		"obsCount", vectortest.Uint(s.ObsCount),
+		"callId", vectortest.Uint(s.CallId),
 	)
 }
 
