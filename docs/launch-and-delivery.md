@@ -105,6 +105,17 @@ acknowledgement can hide a visible rename draft. Definitions with
 `rename_delivery.after_argv` or `prompt_delivery.mode: pane` do not enter this
 additional wait.
 
+A narrow pane wraps long screen text over several rows. A literal screen
+matcher (`prompt_delivery.ready.match`, a `blocked` match, and
+`rename_delivery.complete`) therefore also matches its text across soft
+wraps: a blank of the literal may become a line break, and a long word may
+break between any two characters. A break may carry trailing blanks,
+indentation, and one vertical border character on each side, as in a boxed
+dialog. Other text between the characters never matches. The rename command
+echo above an acknowledgement is recognized the same way, so an echo wrapped
+over several rows is not taken for a rename draft. A `regex:` matcher is
+applied as written; its author decides how it treats line breaks.
+
 An unsuccessful rename or a missing acknowledgement after three seconds
 warns and leaves an already delivered argv prompt alone. For a pending pane
 prompt, Kander continues if the composer is ready and has no leftover rename
