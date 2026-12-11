@@ -42,3 +42,7 @@ import KanderFormal.Proofs.TargetRewriteProgress
 import KanderFormal.Proofs.TargetRewriteRoutes
 import KanderFormal.Proofs.TargetRewriteBridge
 import KanderFormal.Proofs.TargetRewriteWitnesses
+import KanderFormal.Proofs.PreExistingDispatchCleanup
+import KanderFormal.Proofs.PreExistingDispatchProgress
+import KanderFormal.Proofs.DynamicRosterStrayClosure
+import KanderFormal.Proofs.DynamicRosterProgress
