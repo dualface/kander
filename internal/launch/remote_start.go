@@ -124,9 +124,9 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		return result, launchError("launch.start_only_accepts_tasks_in_todo_is_in", task.TaskID, task.State)
 	}
 	original := task.Text
-	kind := board.MetadataFrom(original, "SIZE")
-	if kind != "large" {
-		kind = "small"
+	kind, err := board.CardTextSize(original)
+	if err != nil {
+		return result, err
 	}
 	// A new execution starts from the start branch on the registered remote,
 	// resolved before the claim so a refusal leaves the card in todo with no
@@ -904,9 +904,9 @@ func PreviewRemoteStart(ctx context.Context, session *remote.Session, taskID str
 	if err != nil {
 		return StartPreview{}, err
 	}
-	size := board.MetadataFrom(task.Text, board.FieldSize)
-	if size != "large" {
-		size = "small"
+	size, err := board.CardTextSize(task.Text)
+	if err != nil {
+		return StartPreview{}, err
 	}
 	choice, err := resolveExecution(cfg, task.Text, size, "", execStart)
 	if err != nil {

@@ -23,7 +23,6 @@ type importContractTemplateData struct {
 	FetchedAt string
 	Comments  string
 	TypeNote  string
-	Size      string
 }
 
 func renderImportContractTemplate(name string, data importContractTemplateData) string {

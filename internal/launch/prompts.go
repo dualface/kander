@@ -107,19 +107,27 @@ func rulesAndLanguage(paths config.InstallPaths, language string) (string, error
 	return rules + " " + directive, nil
 }
 
+type sizePromptData struct {
+	Field  string
+	Value  string
+	Report bool
+	Size   string
+}
+
 // ruleLoadingWithLanguage joins the preamble fragments: rule loading, language directive, the
-// reporting reminder, the waiting reminder, and the SIZE sentence.
+// reporting reminder, the waiting reminder, and the document requirement sentence.
 func ruleLoadingWithLanguage(paths config.InstallPaths, cardText string) (string, error) {
 	lang, err := resolvePromptLanguage(cardText, paths)
 	if err != nil {
 		return "", err
 	}
-	size := board.MetadataFrom(cardText, board.FieldSize)
-	if size == "" {
-		size = "large"
+	size, err := board.CardTextSize(cardText)
+	if err != nil {
+		return "", err
 	}
-	if size != "small" && size != "large" {
-		return "", launchError("board.size_invalid", "prompt")
+	sizeData := sizePromptData{Field: board.FieldSize, Value: size, Report: size == "large", Size: size}
+	if a, aErr := board.AssessmentOf(size, cardText); aErr == nil && a.Present && a.Scale != "" {
+		sizeData = sizePromptData{Field: board.FieldScale, Value: a.Scale, Report: a.Scale == "M" || a.Scale == "L", Size: size}
 	}
 	preamble, err := rulesAndLanguage(paths, lang)
 	if err != nil {
@@ -133,7 +141,7 @@ func ruleLoadingWithLanguage(paths config.InstallPaths, cardText string) (string
 	if err != nil {
 		return "", err
 	}
-	sizeText, err := render(paths, "size.md", map[string]string{"Size": size})
+	sizeText, err := render(paths, "size.md", sizeData)
 	if err != nil {
 		return "", err
 	}

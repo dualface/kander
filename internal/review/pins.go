@@ -43,7 +43,7 @@ func boundReviewPinning(root string, taskIDs []string, role string, stores ...re
 			return reviewPinning{}, newGate(2, "review.pin_batch_conflict", board.ReviewPinField(role, "*"), taskIDs[0], id)
 		}
 		result.any = result.any || pins.Any()
-		sizes[kindOrSmall(snapshot.Entry.Kind)] = true
+		sizes[kindOrLarge(snapshot.Entry.Kind)] = true
 	}
 	if result.any {
 		result.scale = "large"
@@ -54,11 +54,11 @@ func boundReviewPinning(root string, taskIDs []string, role string, stores ...re
 	return result, nil
 }
 
-func kindOrSmall(kind string) string {
-	if kind == "large" {
-		return "large"
+func kindOrLarge(kind string) string {
+	if kind == "small" {
+		return "small"
 	}
-	return "small"
+	return "large"
 }
 
 // pinnedReviewer applies the role's agent pin to the command-line reviewer.

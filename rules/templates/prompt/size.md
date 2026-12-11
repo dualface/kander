@@ -1,1 +1,1 @@
-Task size is {{.Size}} (SIZE); directory form does not determine size. Follow the corresponding completion requirements.
+{{if .Report}}This card keeps its plan in plan.md and needs a non-empty report.md before completion ({{.Field}}: {{.Value}}).{{else}}This card keeps its plan and records in IMPLEMENTATION and needs a non-empty SUMMARY before completion ({{.Field}}: {{.Value}}).{{end}} Directory form does not decide the documents.
