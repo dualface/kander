@@ -10,7 +10,7 @@ partitioning, form migration, and startup lease recovery machines:
 - `JournalPartition` (stateful, `depth := 5`, 16 events)
 - `JournalDecode` (stateless decision table, `depth := 1`, exhaustive 100 rows)
 - `FormMigration` (stateless decision table, `depth := 1`, exhaustive 142 rows)
-- `BoardRecovery` (stateful, `depth := 5`, 22 events + 4 Lean-generated targeted multi-step traces)
+- `BoardRecovery` (stateful, `depth := 5`, 22 events + 6 Lean-generated targeted multi-step traces)
 - `ImportLeasePause` (stateless decision table, `depth := 1`, exhaustive 132 rows) -/
 namespace KanderFormal.Registry
 
@@ -114,7 +114,22 @@ def boardRecoveryTraces : List (List Event) :=
     -- Trace 3 (3 steps): Normal startup isolation openFail(false) -> reopenPublish(false) -> openFail(true) refused.
     [ ⟨"openFail", [f]⟩,
       ⟨"reopenPublish", [f]⟩,
-      ⟨"openFail", [t]⟩ ] ]
+      ⟨"openFail", [t]⟩ ],
+    -- Trace 4 (6 steps): PMQA-013 closing early exit from ready && !recoverySettle && !leasesSettled.
+    [ ⟨"openSucceed", []⟩,
+      ⟨"faultPrepared", [t]⟩,
+      ⟨"replayStep", [t, f, f, f]⟩,
+      ⟨"fullImportReconciled", []⟩,
+      ⟨"settleClaims", []⟩,
+      ⟨"workerExit", [t]⟩ ],
+    -- Trace 5 (7 steps): Import broken from ready && !recoverySettle && !leasesSettled -> workerExit(false) accepted.
+    [ ⟨"openSucceed", []⟩,
+      ⟨"faultPrepared", [t]⟩,
+      ⟨"replayStep", [t, f, f, f]⟩,
+      ⟨"fullImportReconciled", []⟩,
+      ⟨"settleClaims", []⟩,
+      ⟨"markImportBroken", []⟩,
+      ⟨"workerExit", [f]⟩ ] ]
 
 def journalRecoveryEntries : List Entry := [
   { machine := Machines.JournalPartition.journalPartitionMachine

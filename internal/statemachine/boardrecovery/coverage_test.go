@@ -41,6 +41,9 @@ type traceRow struct {
 //     - Trace 2 (8 steps): Partial Prepared replay -> two-tier Unpartitioned ->
 //     SettleClaims -> Unpartitioned clear -> ConfirmRecoveryLeases -> FinishIndexRebuild.
 //     - Trace 3 (3 steps): Normal startup isolation openFail(false) -> reopenPublish(false) -> openFail(true) refused.
+//     - Trace 4 (6 steps): PMQA-013 closing early exit (WorkerExit(true) accepted, clearing workerActive)
+//     from {phase:"ready", recoverySettle:false, leasesSettled:false, workerActive:true}.
+//     - Trace 5 (7 steps): MarkImportBroken from the same ready-compat state followed by accepted WorkerExit(false).
 func TestVectorsAndTargetedTracesCoverAllRecoveryPaths(t *testing.T) {
 	// Part 1: Verify vectors.jsonl retains openFail(false) and partial Prepared replay.
 	vf, err := os.Open("testdata/vectors.jsonl")
@@ -133,19 +136,21 @@ func TestVectorsAndTargetedTracesCoverAllRecoveryPaths(t *testing.T) {
 	if err := json.Unmarshal(tsc.Bytes(), &thdr); err != nil {
 		t.Fatalf("decode traces header: %v", err)
 	}
-	if thdr.Machine != "boardrecovery" || thdr.Traces < 4 {
+	if thdr.Machine != "boardrecovery" || thdr.Traces < 6 {
 		t.Fatalf("unexpected traces header: %+v", thdr)
 	}
 
 	var (
-		curTrace             = -1
-		curStep              = 0
-		st                   State
-		hitConfirmFinish     bool
-		hitReadyWorkerExitNo bool
-		hitPartialPrepared   bool
-		hitOpenFailFalse     bool
-		totalSteps           int
+		curTrace              = -1
+		curStep               = 0
+		st                    State
+		hitConfirmFinish      bool
+		hitReadyWorkerExitNo  bool
+		hitReadyWorkerExitYes bool
+		hitReadyBrokenExit    bool
+		hitPartialPrepared    bool
+		hitOpenFailFalse      bool
+		totalSteps            int
 	)
 	for tsc.Scan() {
 		var row traceRow
@@ -192,6 +197,14 @@ func TestVectorsAndTargetedTracesCoverAllRecoveryPaths(t *testing.T) {
 			st.Phase == ProjectPhaseReady && !st.RecoverySettle && !st.LeasesSettled && !LeasesReady(st, Params{}) {
 			hitReadyWorkerExitNo = true
 		}
+		if we, isExit := ev.(WorkerExit); isExit && we.Closing && accepted &&
+			st.Phase == ProjectPhaseReady && !st.RecoverySettle && !st.LeasesSettled && !next.WorkerActive {
+			hitReadyWorkerExitYes = true
+		}
+		if we, isExit := ev.(WorkerExit); isExit && !we.Closing && accepted &&
+			st.Phase == ProjectPhaseBroken && !st.RecoverySettle && !st.LeasesSettled && !next.WorkerActive {
+			hitReadyBrokenExit = true
+		}
 		if rs, isReplay := ev.(ReplayStep); isReplay && rs.PreparedDeparted && rs.PreparedRemain && accepted &&
 			next.Prepared && next.RecoverySettle && !next.LeasesSettled {
 			hitPartialPrepared = true
@@ -204,11 +217,11 @@ func TestVectorsAndTargetedTracesCoverAllRecoveryPaths(t *testing.T) {
 	if err := tsc.Err(); err != nil {
 		t.Fatalf("scan traces: %v", err)
 	}
-	if totalSteps != 26 {
-		t.Fatalf("replayed %d targeted trace steps, want 26", totalSteps)
+	if totalSteps != 39 {
+		t.Fatalf("replayed %d targeted trace steps, want 39", totalSteps)
 	}
-	if !hitConfirmFinish || !hitReadyWorkerExitNo || !hitPartialPrepared || !hitOpenFailFalse {
-		t.Fatalf("missing targeted differential hits: confirmFinish=%v readyWorkerExitNo=%v partialPrepared=%v openFailFalse=%v",
-			hitConfirmFinish, hitReadyWorkerExitNo, hitPartialPrepared, hitOpenFailFalse)
+	if !hitConfirmFinish || !hitReadyWorkerExitNo || !hitReadyWorkerExitYes || !hitReadyBrokenExit || !hitPartialPrepared || !hitOpenFailFalse {
+		t.Fatalf("missing targeted differential hits: confirmFinish=%v readyWorkerExitNo=%v readyWorkerExitYes=%v readyBrokenExit=%v partialPrepared=%v openFailFalse=%v",
+			hitConfirmFinish, hitReadyWorkerExitNo, hitReadyWorkerExitYes, hitReadyBrokenExit, hitPartialPrepared, hitOpenFailFalse)
 	}
 }
