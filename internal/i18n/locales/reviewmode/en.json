@@ -1,4 +1,7 @@
 {
+  "config.combined_review_object": "{{.V0}} must be a JSON object",
+  "config.combined_review_value": "{{.V0}} must be a string without line breaks or NUL",
+  "config.combined_review_agent_required": "{{.V0}} requires an agent when model or effort is set",
   "config.review_mode": "review mode",
   "config.review_mode_must_be_a_json_object": "review_mode must be a JSON object",
   "review.combined_incremental_refused": "a combined review is a first round only; re-review each role with its own run (--previous-run-id <ID>-pmqa or <ID>-security)",

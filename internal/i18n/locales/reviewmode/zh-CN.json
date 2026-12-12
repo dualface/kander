@@ -1,4 +1,7 @@
 {
+  "config.combined_review_object": "{{.V0}} 必须是 JSON 对象",
+  "config.combined_review_value": "{{.V0}} 必须是不含换行符或 NUL 的字符串",
+  "config.combined_review_agent_required": "{{.V0}} 设置模型或推理强度时必须指定 Agent",
   "config.review_mode": "审核模式",
   "config.review_mode_must_be_a_json_object": "review_mode 必须是 JSON object",
   "review.combined_incremental_refused": "组合审核只用于首轮；请按角色分别复审（--previous-run-id <ID>-pmqa 或 <ID>-security）",

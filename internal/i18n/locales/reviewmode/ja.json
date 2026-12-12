@@ -1,4 +1,7 @@
 {
+  "config.combined_review_object": "{{.V0}} は JSON オブジェクトである必要があります",
+  "config.combined_review_value": "{{.V0}} は改行や NUL を含まない文字列である必要があります",
+  "config.combined_review_agent_required": "{{.V0}} にモデルまたは推論強度を設定するには Agent の指定が必要です",
   "config.review_mode": "レビューモード",
   "config.review_mode_must_be_a_json_object": "review_mode は JSON オブジェクトでなければなりません",
   "review.combined_incremental_refused": "統合レビューは初回のみです。ロールごとに個別の run で再レビューしてください（--previous-run-id <ID>-pmqa または <ID>-security）",

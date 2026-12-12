@@ -12,7 +12,7 @@ const CombinedReviewRole = "PMQA+Security"
 func validateCombinedReview(raw any, reviewNames []string) (map[string]map[string]string, error) {
 	obj, ok := asObject(raw)
 	if !ok {
-		return nil, agentDefinitionError("combined_review", Text("config.agent_object"))
+		return nil, configErrorf("config.combined_review_object", "combined_review")
 	}
 	settings := make(map[string]map[string]string, len(TaskScales))
 	for _, scale := range TaskScales {
@@ -23,7 +23,7 @@ func validateCombinedReview(raw any, reviewNames []string) (map[string]map[strin
 		entry, ok := asObject(rawEntry)
 		path := "combined_review." + scale
 		if !ok {
-			return nil, agentDefinitionError(path, Text("config.agent_object"))
+			return nil, configErrorf("config.combined_review_object", path)
 		}
 		values := map[string]string{}
 		if rawAgent, exists := entry["agent"]; exists {
@@ -37,17 +37,17 @@ func validateCombinedReview(raw any, reviewNames []string) (map[string]map[strin
 			if rawValue, exists := entry[field]; exists {
 				value, ok := rawValue.(string)
 				if !ok {
-					return nil, agentDefinitionError(path+"."+field, Text("config.string"))
+					return nil, configErrorf("config.combined_review_value", path+"."+field)
 				}
 				if strings.ContainsAny(value, "\n\r\x00") {
-					return nil, configErrorf("config.models_must_not_contain_line_breaks_or_nul", "combined_review", scale, field)
+					return nil, configErrorf("config.combined_review_value", path+"."+field)
 				}
 				values[field] = value
 			}
 		}
 		if len(values) > 0 {
 			if values["agent"] == "" {
-				return nil, agentDefinitionError(path+".agent", Text("config.agent_name"))
+				return nil, configErrorf("config.combined_review_agent_required", path)
 			}
 			settings[scale] = values
 		}
