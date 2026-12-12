@@ -32,7 +32,6 @@ inductive Shell where
   | executionLedger
   | reviewFindings
   | reviewMechanical
-  | coordinator
   | coordinatorMember
   | wrapUpWitness
   deriving DecidableEq, Repr
@@ -61,7 +60,6 @@ def Shell.machine : Shell → Machine
   | .executionLedger => Machines.ExecutionLedger.executionLedgerMachine
   | .reviewMechanical => Machines.ReviewMechanical.reviewMechanicalMachine
   | .reviewFindings => Machines.ReviewFindings.reviewFindingsMachine
-  | .coordinator => Machines.Coordinator.coordinatorMachine
   | .coordinatorMember => Machines.CoordinatorMember.coordMemberMachine
   | .wrapUpWitness => Machines.WrapUpWitness.wrapUpWitnessMachine
 
@@ -89,7 +87,6 @@ def Shell.all : List Shell := [
   .executionLedger,
   .reviewFindings,
   .reviewMechanical,
-  .coordinator,
   .coordinatorMember,
   .wrapUpWitness]
 
@@ -120,11 +117,11 @@ theorem Shell.typed (k : Shell) : k.machine.wellTyped = true := by
   | executionLedger => exact ExecutionLedger.wellTyped
   | reviewMechanical => exact ReviewMechanical.wellTyped
   | reviewFindings => exact ReviewFindings.wellTyped
-  | coordinator => exact Coordinator.wellTyped
   | coordinatorMember => exact CoordinatorMember.wellTyped
   | wrapUpWitness => exact WrapUpWitness.wellTyped
 
 def dedicatedMachines : List Machine := [
+  Machines.Coordinator.coordinatorMachine,
   Machines.ServerReceipt.serverReceiptMachine,
   Machines.CardManagement.cardManagementMachine,
   Machines.BoardImport.boardImportMachine,

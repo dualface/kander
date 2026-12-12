@@ -52,7 +52,7 @@ private theorem setSlot_twice (xs : List MemberSlot) (idx : Nat) (a b : MemberSl
   · subst hi; simp [List.getElem_set_self]
   · simp [List.getElem_set_ne (Ne.symm hi)]
 
-private theorem prepare_review_slot {s : MultiState} {idx tid : Nat} {g : Goal}
+theorem prepare_review_slot {s : MultiState} {idx tid : Nat} {g : Goal}
     (hGet : s.members[idx]? = some (initSlot tid g))
     (hClaim1 : 1 ≤ s.bounds.maxClaimGen) (hRev2 : 2 ≤ s.bounds.maxDeliveryRev) :
     Path MultiTakeoverStep s { s with members := setSlot s.members idx (reviewSlot tid g) } := by
@@ -202,7 +202,7 @@ theorem prepare_init_prefix (bounds : MultiBounds) (gs : List Goal) (startID : N
 
 /-! ## Compact reusable step helpers for coordinator, member, and target takeovers -/
 
-private theorem coord_claim_step {s : MultiState}
+theorem coord_claim_step {s : MultiState}
     (hBnd : s.coord.gen ≤ s.bounds.maxCoordGen) (hNotV : ¬ServerGroupLease.Valid s.coord)
     (hRoom : s.coord.gen + 1 ≤ s.bounds.maxCoordGen) :
     MultiTakeoverStep s { s with coord := ⟨1, s.coord.gen + 1, true⟩ } := by
@@ -226,7 +226,7 @@ theorem coord_stand_eq {s : MultiState} (hSt : s.coord.st = 1)
   rw [ServerGroupLease.step_standing]
   simp [MultiBounds.coordParams, ServerGroupLease.Standing, hSt, hBnd]
 
-private theorem target_reserve_direct_step {s : MultiState} (contained : Bool)
+theorem target_reserve_direct_step {s : MultiState} (contained : Bool)
     (hRev : s.review = .reviewed) (hFit : fits (goals s)) (hLive : 0 < (goals s).count .deliver)
     (hReady : ∀ m ∈ s.members, MemberReadyForIntegration s.bounds m)
     (hCont : contained = remoteRosterClean s.remote s.members)

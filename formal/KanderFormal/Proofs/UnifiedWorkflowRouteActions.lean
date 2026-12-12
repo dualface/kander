@@ -107,6 +107,32 @@ def CoordClaim (s t : MultiState) : Prop :=
   ∃ expected room decision, CoordEvent s t ⟨"claim", [boolV false, natV 0, natV 0, boolV false,
     boolV false, natV expected, boolV room, boolV decision]⟩
 
+def CheckpointClaim (s t : MultiState) (r : Option PlanRoster) : Prop :=
+  let x := checkpointOf s r
+  step Coordinator.M (fun _ => s.bounds.maxCoordGen + checkpointExtra r) (Coordinator.enc x)
+    ⟨"claim", [natV x.rev, natV x.epoch, boolV false, boolV false, boolV true, boolV true, boolV true]⟩ =
+      some (Coordinator.enc (checkpointOf t r))
+
+theorem claim_advances_checkpoint {s t : MultiState} (r : Option PlanRoster)
+    (h : CoordClaim s t) : CheckpointClaim s t r := by
+  obtain ⟨g, room, d, h⟩ := h
+  unfold CoordEvent at h
+  rw [ServerGroupLease.step_claim] at h
+  simp only [Bool.false_eq_true, ite_false] at h
+  split at h
+  · rename_i ok
+    have eq := (ServerGroupLease.enc_inj (Option.some.inj h)).symm
+    have lim : s.coord.gen + 1 ≤ s.bounds.maxCoordGen := ok.2.2.2.2.2.2.2
+    unfold CheckpointClaim
+    dsimp only
+    rw [Coordinator.step_claim _ _ (by simp only [checkpointOf]; omega)
+      (by simp only [checkpointOf]; omega)]
+    simp [Coordinator.Replay, Coordinator.ClaimOk, checkpointOf, eq, Nat.add_right_comm,
+      show s.coord.gen ≤ s.bounds.maxCoordGen by omega,
+      show s.coord.gen ≤ s.bounds.maxCoordGen + checkpointExtra r by omega,
+      show s.coord.gen + 1 ≤ s.bounds.maxCoordGen + checkpointExtra r by omega, lim]
+  · cases h
+
 def CoordRenew (s t : MultiState) : Prop :=
   ∃ g tg, CoordEvent s t ⟨"renew", [boolV true, natV g, natV tg]⟩
 

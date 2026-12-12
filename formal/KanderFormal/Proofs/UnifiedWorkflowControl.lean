@@ -46,6 +46,7 @@ structure ControlPlaneParams where
   maintMode : Bool
   maintActiveCards : Bool
   maintRetention : Nat
+  checkpointParams : Params := fun _ => 8
   shellParams : Shell → Params := fun _ _ => 8
 
 structure ControlPlaneState where
@@ -491,8 +492,7 @@ theorem shell_conforms {cp : ControlPlaneParams} {c : ControlPlaneState}
     k.machine.StateConforms (cp.shellParams k) (c.shell k) :=
   reachable_conforms k.typed (hi.shellReach k)
 
-/-- Every legal protocol trace can actually run after startup. No unrelated kernel
-may have to mutate to manufacture its preconditions. -/
+/-- Local protocol reachability only. UnifiedStep also checks the owning board and lease. -/
 theorem shell_path (cp : ControlPlaneParams) (t0 : Nat) (exp0 : String → Nat)
     (k : Shell) {s : State} (hr : Reachable k.machine (cp.shellParams k) s) :
     ∃ c, WorkflowProgress.Path (ControlPlaneStep cp) (initialControlPlane cp t0 exp0) c ∧

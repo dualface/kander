@@ -50,11 +50,13 @@ def l2 := add l1 "t2"
 def l4 := {l2 with cards := updateMap l2.cards "t4" (some ⟨"t4", 1, true, [], []⟩)}
 def recorded : UnifiedState := ⟨waiting,slots,l4⟩
 
-theorem record_path : Path NoHumanTriageStep beforeRecords recorded := by
-  have a : NoHumanTriageStep beforeRecords ⟨waiting,slots,l1⟩ :=
+theorem record_first : NoHumanTriageStep beforeRecords ⟨waiting,slots,l1⟩ :=
     ⟨.recordOrdinary,rfl,.recordOrdinary (before := []) (sl := active "t1")
       (after := [active "t2",archived,active "t4"]) (cur := [item "t1" 1])
       (ordinary "t1") false [3] rfl rfl rfl rfl rfl (.inr rfl) rfl rfl rfl rfl⟩
+
+theorem record_path : Path NoHumanTriageStep beforeRecords recorded := by
+  have a := record_first
   have b : NoHumanTriageStep ⟨waiting,slots,l1⟩ ⟨waiting,slots,l2⟩ :=
     ⟨.recordOrdinary,rfl,.recordOrdinary (before := [active "t1"]) (sl := active "t2")
       (after := [archived,active "t4"]) (cur := [item "t2" 2])

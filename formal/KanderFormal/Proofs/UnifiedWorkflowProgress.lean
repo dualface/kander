@@ -128,6 +128,17 @@ private theorem outcomes_match {cfg : UnifiedConfig} {u : UnifiedState}
   simp only [Bool.and_eq_true, beq_iff_eq] at cond
   exact ⟨clear, ho, cond.1.symm.trans inv.goalsSyncResidual⟩
 
+/-- Absence is preserved. An existing protocol must reach a terminal state
+and drain its outstanding local work. -/
+def OrderDrained (a b : StartOrderWorkerProgress.JointState) : Prop :=
+  if a.ord.st = 0 then b = a else
+  (b.ord.st = 3 ∨ b.ord.st = 4 ∨ b.ord.st = 5 ∨ b.ord.st = 6) ∧ b.workerPendingOutcome = false
+
+def RequestDrained (a b : WorkerRequestProgress.JointState) : Prop :=
+  if a.req.st = 0 then b = a else
+  (b.req.st = 3 ∨ b.req.st = 4 ∨ b.req.st = 5) ∧
+    b.typedSlot.war.attempt = 0 ∧ b.resultSlot.war.attempt = 0 ∧ b.rejSlot.war.attempt = 0
+
 /-- Every legal phase has a constructive continuation. Live client work
 drains after the group is terminal, under the shell claim guard. -/
 theorem unified_workflow_progress
@@ -139,35 +150,41 @@ theorem unified_workflow_progress
     (hSoPref : StartOrderWorkerProgress.Path
       (StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth)
       StartOrderWorkerProgress.initJoint u.startOrder)
-    (hSoCreated : u.startOrder.ord.st ≠ 0)
     (hWrPref : WorkerRequestProgress.Path
       (WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP)
       WorkerRequestProgress.initJoint u.workerReq)
-    (hWrCreated : u.workerReq.req.st ≠ 0)
     (hMultiPref : WorkflowProgress.Path MultiTakeoverModel.MultiTakeoverStep
       (MultiTakeoverModel.initialState bounds (.deliver :: gs) startID) u.multiTakeover)
     (ready : WritesReady u.control)
-    (soTCB : StartOrderWorkerProgress.ExternalTCB cfg.startOrderParams cfg.startOrderAuth u.startOrder.claim.gen)
-    (wrTCB : WorkerRequestProgress.ExternalTCB cfg.wrRqP u.workerReq.req.rev)
+    (soTCB : u.startOrder.ord.st ≠ 0 → StartOrderWorkerProgress.ExternalTCB cfg.startOrderParams cfg.startOrderAuth u.startOrder.claim.gen)
+    (wrTCB : u.workerReq.req.st ≠ 0 → WorkerRequestProgress.ExternalTCB cfg.wrRqP u.workerReq.req.rev)
     (pending : u.issueSys = none → PhaseInputs u.residual.core ∧
       Nonempty (UnifiedProgressPreconditions cfg u gs grant goal))
     (admitted : ∀ sys, u.issueSys = some sys → AdmittedInputs cfg sys goal grant) :
     ∃ (v : UnifiedState) (sysEnd : IssueProviderModel.Sys),
       WorkflowProgress.Path (UnifiedStep cfg) u v ∧
-      (v.startOrder.ord.st = 3 ∨ v.startOrder.ord.st = 4 ∨ v.startOrder.ord.st = 5 ∨ v.startOrder.ord.st = 6) ∧
-      v.startOrder.workerPendingOutcome = false ∧
-      (v.workerReq.req.st = 3 ∨ v.workerReq.req.st = 4 ∨ v.workerReq.req.st = 5) ∧
-      v.workerReq.typedSlot.war.attempt = 0 ∧ v.workerReq.resultSlot.war.attempt = 0 ∧ v.workerReq.rejSlot.war.attempt = 0 ∧
+      OrderDrained u.startOrder v.startOrder ∧
+      RequestDrained u.workerReq v.workerReq ∧
       unifiedOutcomes v = some (.deliver :: gs) ∧
       v.reviewGateCleared = true ∧
       v.issueSys = some sysEnd ∧
       IssueProviderModel.satisfies goal sysEnd ∧
       IssueProviderModel.durableReadBack cfg.issueParams sysEnd =
         some ⟨sysEnd.rev, sysEnd.workSet, sysEnd.priorRecords, sysEnd.record, sysEnd.decisions⟩ := by
-  obtain ⟨soEnd, pSo, hSoTerm, hSoNoPend⟩ :=
-    StartOrderWorkerProgress.every_reachable_order_converges soTCB hSoPref hSoCreated
-  obtain ⟨wrEnd, pWr, hWrTerm, hWrT0, hWrR0, hWrJ0⟩ :=
-    WorkerRequestProgress.every_reachable_request_converges wrTCB hWrPref hWrCreated
+  obtain ⟨soEnd, pSo, hSo⟩ : ∃ t, StartOrderWorkerProgress.Path
+      (StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth)
+      u.startOrder t ∧ OrderDrained u.startOrder t := by
+    by_cases empty : u.startOrder.ord.st = 0
+    · exact ⟨_, .nil _, by simp [OrderDrained, empty]⟩
+    · simpa only [OrderDrained, ite_eq_right empty] using
+        StartOrderWorkerProgress.every_reachable_order_converges (soTCB empty) hSoPref empty
+  obtain ⟨wrEnd, pWr, hWr⟩ : ∃ t, WorkerRequestProgress.Path
+      (WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP)
+      u.workerReq t ∧ RequestDrained u.workerReq t := by
+    by_cases empty : u.workerReq.req.st = 0
+    · exact ⟨_, .nil _, by simp [RequestDrained, empty]⟩
+    · simpa only [RequestDrained, ite_eq_right empty] using
+        WorkerRequestProgress.every_reachable_request_converges (wrTCB empty) hWrPref empty
   have main : ∃ v sys, WorkflowProgress.Path (UnifiedStep cfg) u v ∧
       unifiedOutcomes v = some (.deliver :: gs) ∧ v.issueSys = some sys ∧
       v.startOrder = u.startOrder ∧ v.workerReq = u.workerReq ∧ v.control = u.control ∧
@@ -200,7 +217,7 @@ theorem unified_workflow_progress
   have p2 : WorkflowProgress.Path (UnifiedStep cfg) v1 v :=
     lift_workerReq_path (u := v1) writes ⟨_, hDone⟩ (hWrEq.symm ▸ pWr)
   exact ⟨v, sysEnd, pMain.append (p1.append p2),
-    hSoTerm, hSoNoPend, hWrTerm, hWrT0, hWrR0, hWrJ0,
+    hSo, hWr,
     hOut, hClrV, hIssSome, hSat, hRB⟩
 
 
@@ -220,11 +237,9 @@ theorem unified_workflow_progress_rework
     (hSoPref : StartOrderWorkerProgress.Path
       (StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth)
       StartOrderWorkerProgress.initJoint u.startOrder)
-    (hSoCreated : u.startOrder.ord.st ≠ 0)
     (hWrPref : WorkerRequestProgress.Path
       (WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP)
       WorkerRequestProgress.initJoint u.workerReq)
-    (hWrCreated : u.workerReq.req.st ≠ 0)
     (hCore : u.residual.core = .jointReview sMid)
     (_hPre : ∀ b, sMid ≠ .delivery b)
     (hAdm : JointReviewReworkOps.OpsAdmissible
@@ -234,17 +249,15 @@ theorem unified_workflow_progress_rework
     (pre : UnifiedProgressPreconditions cfg u gs grant goal) :
     ∃ (v : UnifiedState) (sysEnd : IssueProviderModel.Sys),
       WorkflowProgress.Path (UnifiedStep cfg) u v ∧
-      (v.startOrder.ord.st = 3 ∨ v.startOrder.ord.st = 4 ∨ v.startOrder.ord.st = 5 ∨ v.startOrder.ord.st = 6) ∧
-      v.startOrder.workerPendingOutcome = false ∧
-      (v.workerReq.req.st = 3 ∨ v.workerReq.req.st = 4 ∨ v.workerReq.req.st = 5) ∧
-      v.workerReq.typedSlot.war.attempt = 0 ∧ v.workerReq.resultSlot.war.attempt = 0 ∧ v.workerReq.rejSlot.war.attempt = 0 ∧
+      OrderDrained u.startOrder v.startOrder ∧
+      RequestDrained u.workerReq v.workerReq ∧
       unifiedOutcomes v = some (.deliver :: gs) ∧
       v.reviewGateCleared = true ∧
       v.issueSys = some sysEnd ∧
       IssueProviderModel.satisfies goal sysEnd ∧
       IssueProviderModel.durableReadBack cfg.issueParams sysEnd =
         some ⟨sysEnd.rev, sysEnd.workSet, sysEnd.priorRecords, sysEnd.record, sysEnd.decisions⟩ := by
-  apply unified_workflow_progress (grant := grant) hInv hSoPref hSoCreated hWrPref hWrCreated hMultiPref
+  apply unified_workflow_progress (grant := grant) hInv hSoPref hWrPref hMultiPref
     pre.writes pre.soTCB pre.wrTCB
   · intro _
     rw [hCore]

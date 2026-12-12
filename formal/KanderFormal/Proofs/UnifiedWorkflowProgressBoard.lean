@@ -114,6 +114,7 @@ theorem complete_delivery {cfg : UnifiedConfig} {u : UnifiedState}
     lift_residual_path ready noIssue (fun _ => inside) confirmed pr
   have p3 : WorkflowProgress.Path (UnifiedStep cfg) c { c with multiTakeover := t } :=
     lift_multiTakeover_path noIssue clr last ready ha
+      (unified_safety_invariants (p1.append (.cons e p2)) inv).1.idsSyncResidual
   have full := p1.append (.cons e (p2.append p3))
   have goal := (unified_safety_invariants full inv).1.goalsSyncResidual
   have ge : r.slots.map ResidualProgress.MemberSlot.goal = .deliver :: gs := by

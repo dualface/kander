@@ -39,7 +39,8 @@ theorem lift_multiTakeover_path {cfg : UnifiedConfig} {u : UnifiedState} {mt' : 
     (hNoIss : u.issueSys = none) (hClr : u.reviewGateCleared = true)
     (p : WorkflowProgress.Path MultiTakeoverModel.MultiTakeoverStep u.multiTakeover mt')
     (ready : WritesReady u.control)
-    (recorded : ∀ sl ∈ u.residual.slots, sl.goal = .deliver → ∃ c, u.residual.ledger.cards sl.taskID = some c ∧ c.recorded = true) :
+    (recorded : ∀ sl ∈ u.residual.slots, sl.goal = .deliver → ∃ c, u.residual.ledger.cards sl.taskID = some c ∧ c.recorded = true)
+    (keys : u.residual.slots.map ResidualProgress.MemberSlot.taskID = u.multiTakeover.members.map memberKey) :
     WorkflowProgress.Path (UnifiedStep cfg) u { u with multiTakeover := mt' } := by
   generalize hM : u.multiTakeover = m0 at p
   induction p generalizing u with
@@ -48,8 +49,8 @@ theorem lift_multiTakeover_path {cfg : UnifiedConfig} {u : UnifiedState} {mt' : 
   | @cons a b c h rest ih =>
     subst hM
     have h1 : UnifiedStep cfg u { u with multiTakeover := b } :=
-      .stepMultiTakeover hNoIss (fun _ => hClr) h (.inr recorded) ready
-    have h2 := ih (u := { u with multiTakeover := b }) hNoIss hClr ready recorded rfl
+      .stepMultiTakeover hNoIss (fun _ => hClr) h (.inr (keys.trans (step_keys h)) recorded) ready
+    have h2 := ih (u := { u with multiTakeover := b }) hNoIss hClr ready recorded (keys.trans (step_keys h)) rfl
     simpa using WorkflowProgress.Path.cons h1 h2
 
 theorem lift_before_finish_path {cfg : UnifiedConfig} {u : UnifiedState} {mt' : MultiTakeoverModel.MultiState}
@@ -236,19 +237,6 @@ theorem lift_residual_path {cfg : UnifiedConfig} {u : UnifiedState} {res' : Resi
     have h1 : UnifiedStep cfg u { u with residual := b } :=
       .stepResidual hNoIss hKeep (fun _ => hMtConf) ⟨h.choose, h.choose_spec.2⟩ ready
     have h2 := ih (u := { u with residual := b }) ready hNoIss hInB hMtConf rfl
-    simpa using WorkflowProgress.Path.cons h1 h2
-
-theorem lift_control_path {cfg : UnifiedConfig} {u : UnifiedState} {c' : ControlPlaneState}
-    (p : WorkflowProgress.Path (ControlPlaneStep cfg.control) u.control c') :
-    WorkflowProgress.Path (UnifiedStep cfg) u { u with control := c' } := by
-  generalize hC : u.control = c0 at p
-  induction p generalizing u with
-  | nil _ =>
-    cases u; simp only at hC; subst hC; exact .nil _
-  | @cons a b c h rest ih =>
-    subst hC
-    have h1 : UnifiedStep cfg u { u with control := b } := .stepControl h
-    have h2 := ih (u := { u with control := b }) rfl
     simpa using WorkflowProgress.Path.cons h1 h2
 
 theorem lift_issueClient_path {cfg : UnifiedConfig} {u : UnifiedState}
