@@ -43,12 +43,35 @@ theorem validReceipt_spec (pm : Params) (n : Nat) (decoded same schema hasTask :
       if decoded && (!same || (schema && hasTask)) then some (enc n) else none := by
   gc_step [validReceipt, find_validReceipt]
 
+private theorem find_rollbackClear : M.findEvent "rollbackClear" = some rollbackClear := rfl
+
+theorem rollbackClear_spec (pm : Params) (n : Nat)
+    (settled taskLaunch sameTask claimKey sameExecution sameClient pending held : Bool) :
+    step M pm (enc n) ⟨"rollbackClear", [boolV settled, boolV taskLaunch, boolV sameTask,
+      boolV claimKey, boolV sameExecution, boolV sameClient, boolV pending, boolV held]⟩ =
+      if settled && taskLaunch && sameTask && claimKey && sameExecution && sameClient &&
+        !pending && !held then some (enc n) else none := by
+  gc_step [rollbackClear, find_rollbackClear]
+
 private theorem find_launchClear : M.findEvent "launchClear" = some launchClear := rfl
 
-theorem launchClear_spec (pm : Params) (n : Nat) (same complete : Bool) :
-    step M pm (enc n) ⟨"launchClear", [boolV same, boolV complete]⟩ =
-      if !same || complete then some (enc n) else none := by
+theorem launchClear_spec (pm : Params) (n : Nat) (same complete rolledBack : Bool) :
+    step M pm (enc n) ⟨"launchClear", [boolV same, boolV complete, boolV rolledBack]⟩ =
+      if !same || complete || rolledBack then some (enc n) else none := by
   gc_step [launchClear, find_launchClear]
+
+/-- For a matching receipt without a successful launch, only the bound,
+settled failure can clear this gate. The executor probe and Git checks
+remain separate obligations of worktree_admission_iff. -/
+theorem failed_launch_clear_iff (pm : Params) (n : Nat)
+    (settled taskLaunch sameTask claimKey sameExecution sameClient pending held : Bool) :
+    let rollback := step M pm (enc n) ⟨"rollbackClear", [boolV settled, boolV taskLaunch,
+      boolV sameTask, boolV claimKey, boolV sameExecution, boolV sameClient, boolV pending, boolV held]⟩
+    step M pm (enc n) ⟨"launchClear", [boolV true, boolV false, boolV rollback.isSome]⟩ =
+      some (enc n) ↔
+      settled = true ∧ taskLaunch = true ∧ sameTask = true ∧ claimKey = true ∧
+      sameExecution = true ∧ sameClient = true ∧ pending = false ∧ held = false := by
+  simp [rollbackClear_spec, launchClear_spec, and_assoc]
 
 private theorem find_beginWorktree : M.findEvent "beginWorktree" = some beginWorktree := rfl
 
@@ -203,7 +226,9 @@ def audited : List Lean.Name := [
   ``stoppedSafely_spec,
   ``stoppedExecution_spec,
   ``validReceipt_spec,
+  ``rollbackClear_spec,
   ``launchClear_spec,
+  ``failed_launch_clear_iff,
   ``beginWorktree_spec,
   ``localClear_spec,
   ``judgeTip_spec,

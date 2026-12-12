@@ -86,9 +86,16 @@ cleanup. The Go shell in `internal/remote` supplies the following facts in order
 - `worktree_admission_iff` requires a terminal card with no standing claim
   for this client and generation, a missing or safely stopped credential,
   no unfinished launch, and stopped observations for every retained executor.
-  GC checks launch receipts even when the credential file is missing. Only
-  then can a clean tip qualify through the base commit, integration, or
-  delivery with remote evidence.
+  GC checks launch receipts even when the credential file is missing.
+  Only then can a clean tip qualify through the base commit, integration,
+  or delivery with remote evidence.
+- `failed_launch_clear_iff` lets a failed task launch clear the launch
+  check only when the frozen claim matches the execution and client, the
+  task and claim key are valid, the credential is absent and no settlement
+  request remains pending. This relies on the starter persisting `failed`
+  after confirmed rollback or release and credential removal. GC leaves
+  that retry receipt intact. Retained executors and Git still need to pass
+  their own checks.
 - `terminated_evidence_iff` requires a completed local scan before an
   archived or trashed task can qualify. An uncertain or retained worktree
   blocks that task. A failed Git registration scan blocks the whole pass
@@ -99,9 +106,9 @@ cleanup. The Go shell in `internal/remote` supplies the following facts in order
 - `forget_iff` requires a released claim owned by this client followed by
   a matching local credential for the task and generation.
 
-The 21 audited declarations include the four equivalences, one exact
-specification for each of 15 events, well-typedness and a reachable removal
-witness. Differential tests exercise 402 concrete events from the initial
+The 23 audited declarations include the five equivalences, one exact
+specification for each of 16 events, well-typedness and a reachable removal
+witness. Differential tests exercise 662 concrete events from the initial
 state and 98 traces that vary the later observations after valid prefixes.
 The proofs assume correct attribution and decoding of atomic file reads,
 exclusive locks, accurate service replies, Git status and ancestry, and

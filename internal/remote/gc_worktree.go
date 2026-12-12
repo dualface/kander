@@ -459,7 +459,7 @@ func (r *gcRun) localExecution(ctx context.Context, w gcWorktree, checking clien
 			return checking, reason, ""
 		}
 	}
-	unfinished, record, err := r.unfinishedLaunch(ctx, w.intent.ExecutionID)
+	unfinished, record, err := r.unfinishedLaunch(ctx, w.task, w.intent.ExecutionID, held)
 	if err != nil {
 		if held {
 			return checking, config.Text("gc.client_credential_receipt", credential, record, err.Error()), ""

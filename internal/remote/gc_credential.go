@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/statemachine/clientgcadmission"
 )
@@ -35,11 +36,11 @@ func (r *gcRun) stoppedExecution(w gcWorktree, path string, data []byte) (Retain
 		Generation: c.Generation, Session: c.Session, Window: c.Window, Worktree: c.Worktree, Branch: c.Branch, BaseCommit: c.BaseCommit}, ""
 }
 
-// unfinishedLaunch reports whether a launch receipt of the execution is not
-// complete. A receipt that cannot be decoded, or that names the execution but
+// unfinishedLaunch reports whether any launch receipt of the execution is
+// still unsettled. A receipt that cannot be decoded, or that names the execution but
 // has another schema or no task, cannot be judged: err then says why and
 // record names the receipt (the directory when it cannot be listed).
-func (r *gcRun) unfinishedLaunch(ctx context.Context, execution string) (unfinished bool, record string, err error) {
+func (r *gcRun) unfinishedLaunch(ctx context.Context, task, execution string, held bool) (unfinished bool, record string, err error) {
 	record = r.s.launchActionsDir()
 	err = r.s.readLaunchActions(ctx, func(name string, data []byte) error {
 		var action LocalAction
@@ -49,7 +50,20 @@ func (r *gcRun) unfinishedLaunch(ctx context.Context, execution string) (unfinis
 			record = name
 			return errors.New(config.Text("remote.launch_receipt_damaged"))
 		}
-		unfinished = unfinished || !gcCheck(clientgcadmission.LaunchClear{Matches: matches, Complete: action.Phase == "complete"})
+		// The starter writes failed only after service settlement and
+		// credential removal. A pending settlement still owns Result.
+		// A successful launch instead uses Result for the launch output.
+		claim := action.ClaimInput
+		rolledBack := gcCheck(clientgcadmission.RollbackClear{
+			Settled: action.failedAttempt(), TaskLaunch: action.Kind == "task-launch",
+			SameTask: action.TaskID == task, ClaimKey: api.ValidIdentity(action.ClaimKey),
+			SameExecution: claim != nil && claim.ExecutionID == execution,
+			SameClient:    claim != nil && claim.ClientID == r.s.Client.ClientID(),
+			Pending:       len(action.Result) != 0, Held: held,
+		})
+		unfinished = unfinished || !gcCheck(clientgcadmission.LaunchClear{
+			Matches: matches, Complete: action.Phase == "complete", RolledBack: rolledBack,
+		})
 		return nil
 	})
 	return unfinished, record, err

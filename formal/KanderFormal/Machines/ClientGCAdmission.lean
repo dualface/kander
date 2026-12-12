@@ -38,8 +38,16 @@ def stoppedExecution := check "stoppedExecution"
 def validReceipt := check "validReceipt" ["decoded", "matches", "schema", "hasTask"]
   (.and (arg "decoded") (.or (neg "matches") (.and (arg "schema") (arg "hasTask"))))
 
-def launchClear := check "launchClear" ["matches", "complete"]
-  (.or (neg "matches") (arg "complete"))
+/-- The starter commits the failed phase only after the service accepted
+rollback or release and credential removal succeeded. Pending cleanup
+and a different frozen claim cannot witness this execution's settlement. -/
+def rollbackClear := check "rollbackClear"
+  ["settled", "taskLaunch", "sameTask", "claimKey", "sameExecution", "sameClient", "pending", "held"]
+  (.and (arg "settled") (.and (arg "taskLaunch") (.and (arg "sameTask") (.and (arg "claimKey")
+    (.and (arg "sameExecution") (.and (arg "sameClient") (.and (neg "pending") (neg "held"))))))))
+
+def launchClear := check "launchClear" ["matches", "complete", "rolledBack"]
+  (.or (neg "matches") (.or (arg "complete") (arg "rolledBack")))
 
 def beginWorktree := transition "beginWorktree" "fresh" "checking"
   ["terminal", "standing", "sameClient", "sameGeneration"]
@@ -84,7 +92,7 @@ def clientGCAdmissionMachine : Machine where
   enums := [⟨"gcPhase", phases⟩]
   params := []
   fields := [⟨"phase", .scalar (.enum "gcPhase"), enumV 0⟩]
-  events := [stoppedSafely, stoppedExecution, validReceipt, launchClear, beginWorktree,
+  events := [stoppedSafely, stoppedExecution, validReceipt, rollbackClear, launchClear, beginWorktree,
     localClear, judgeTip, waitUnconfirmed, releasedClaim, forgetCredential, stableLock,
     runtimeLock, retireRuntime, localScan, confirmedTerminated]
   queries := []
