@@ -1,4 +1,5 @@
 import KanderFormal.Proofs.UnifiedWorkflowProdClock
+import KanderFormal.Proofs.UnifiedWorkflowRefinementReads
 import KanderFormal.Proofs.UnifiedWorkflowProgress
 import KanderFormal.Proofs.UnifiedWorkflowRefinementOps
 
@@ -167,7 +168,10 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
   | @stepMultiTakeover mt' hNoIss hGate hMt recorded ready =>
     have hPick : ∃ (entry : ProdWriteEntry) (renewTask : Option Nat),
         entryAllows entry (project a) { project a with multiTakeover := mt' } ∧
-        RenewBinding entry renewTask (project a) { project a with multiTakeover := mt' } := by
+        ∃ request, RenewBinding entry renewTask (project a) { project a with multiTakeover := mt' } request := by
+      have renewBinding_of_ne {e : ProdWriteEntry} (ne : e ≠ .postTaskRenew)
+          (u v : UnifiedState) : ∃ request, RenewBinding e none u v request :=
+        ⟨none, renewBinding_of_ne ne u v⟩
       cases hMt with
       | advanceToTodo hGet _ hMove =>
         exact ⟨.postTaskMove, none, Or.inr (Or.inl (memberSlotsRel_setSlot hGet
@@ -192,22 +196,18 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
         exact ⟨.postTaskMove, none, .inr (.inl (memberSlotsRel_setSlot hGet
           ⟨rfl, rfl, rfl, rfl, Or.inr ⟨card_move_col hMove, rfl⟩⟩)), renewBinding_of_ne (by decide) _ _⟩
       | expireMember hGet hExp => exact (active _ (.member hGet hExp)).elim
-      | @renewMember idx m cl' _ _ hGet hRen =>
+      | @renewMember idx m cl' gen tok hGet hRen =>
+        have kernel := hRen
         rw [ServerClaim.step_renew] at hRen
         split at hRen
         · rename_i hc
           have hEq := (ServerClaim.enc_inj (Option.some.inj hRen)).symm; subst hEq
           have hSt2 : m.claim.st = 2 := hc.2.2.1
-          have hSlot : RenewTargetSlot (project a)
-              { project a with multiTakeover := { (project a).multiTakeover with
-                  members := MultiTakeoverModel.setSlot (project a).multiTakeover.members idx
-                    { m with claim := { m.claim with live := true } } } } m.taskID :=
-            ⟨idx, m, { m with claim := { m.claim with live := true } }, hGet,
-              by simp [MultiTakeoverModel.setSlot, List.getElem?_set_self (List.getElem?_eq_some_iff.mp hGet).1],
-              rfl, rfl, hSt2, rfl, rfl⟩
           exact ⟨.postTaskRenew, some m.taskID,
             memberSlotsRel_setSlot hGet ⟨rfl, hSt2, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
-            ⟨fun _ => ⟨m.taskID, rfl, hSlot⟩, fun tid hT => by cases hT; exact ⟨rfl, hSlot⟩⟩⟩
+            some ⟨idx, m.taskID, gen, tok⟩,
+            fun _ => ⟨m.taskID, rfl, _, m, rfl, rfl, hGet, rfl, kernel, rfl⟩,
+            fun tid hT => by cases hT; exact ⟨rfl, _, m, rfl, rfl, hGet, rfl, kernel, rfl⟩⟩
         · cases hRen
       | releaseMember _ _ hGet hRel =>
         rw [ServerClaim.step_release] at hRel
@@ -271,7 +271,7 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
       | finishMember _ _ _ hGet _ _ _ _ _ _ _ _ _ hMove =>
         exact ⟨.postTaskMove, none, .inr (.inr (.inl (memberSlotsRel_setSlot hGet
           ⟨rfl, rfl, rfl, card_move_col hMove, rfl⟩))), renewBinding_of_ne (by decide) _ _⟩
-    obtain ⟨entry, renewTask, hAllow, hRB⟩ := hPick
+    obtain ⟨entry, renewTask, hAllow, _, hRB⟩ := hPick
     exact ⟨entry, renewTask, hAllow, .execUnified entry renewTask (.stepMultiTakeover hNoIss hGate hMt recorded ready) hAllow hRB⟩
   | stepTargetRewrite allowFaults hSome hs bound ready =>
     exact ⟨.loopSessionIntegrate, none, Or.inr (Or.inl rfl),
@@ -399,8 +399,7 @@ theorem prod_refines_unified_terminal_path
       readView pEnd = abstractReadViews (project pEnd) pEnd.controlFiles.claimExpiresAt
         false pEnd.env.now
         pEnd.controlFiles.groupBranchSnapshot pEnd.localJournals.eventLogCursor
-        pEnd.localJournals.eventRetentionFloor pEnd.boardFiles.compactionWarning
-        pEnd.boardFiles.deferredResidualIDs ∧
+        pEnd.localJournals.eventRetentionFloor pEnd.boardFiles.compactionWarning ∧
       (readView pEnd).outcomes = some (.deliver :: gs) ∧
       (readView pEnd).issueSys = some sysEnd ∧
       IssueProviderModel.satisfies goal sysEnd ∧
@@ -413,7 +412,6 @@ theorem prod_refines_unified_terminal_path
     abstractReadViews u a.controlFiles.claimExpiresAt a.taskIndex.rebuilding a.env.now
       a.controlFiles.groupBranchSnapshot a.localJournals.eventLogCursor
       a.localJournals.eventRetentionFloor a.boardFiles.compactionWarning
-      a.boardFiles.deferredResidualIDs
   have hLiftStep : ∀ a {u'}, ProdWellFormed cfg a → UnifiedStep cfg (project a) u' →
       ∃ b, WorkflowProgress.Path (ProdStep cfg) a b ∧ ProdWellFormed cfg b ∧ project b = u' := by
     intro a u' hWa hU
@@ -689,14 +687,12 @@ theorem neg_unflagged_stale_taskindex_violates_refinement (cfg : UnifiedConfig) 
       (abstractReadViews (project p) p.controlFiles.claimExpiresAt
         p.taskIndex.rebuilding p.env.now
         p.controlFiles.groupBranchSnapshot p.localJournals.eventLogCursor
-        p.localJournals.eventRetentionFloor p.boardFiles.compactionWarning
-        p.boardFiles.deferredResidualIDs).taskList := by
+        p.localJournals.eventRetentionFloor p.boardFiles.compactionWarning).taskList := by
   have hDiff : (readView p).taskList ≠
       (abstractReadViews (project p) p.controlFiles.claimExpiresAt
         p.taskIndex.rebuilding p.env.now
         p.controlFiles.groupBranchSnapshot p.localJournals.eventLogCursor
-        p.localJournals.eventRetentionFloor p.boardFiles.compactionWarning
-        p.boardFiles.deferredResidualIDs).taskList := by
+        p.localJournals.eventRetentionFloor p.boardFiles.compactionWarning).taskList := by
     simp [readView, abstractReadViews, project, hStaleIdx, hMt,
       renderVisibleList, authoritativeTaskRows, authoritativeRowOfSlot,
       MultiTakeoverProgress.readySlot, MultiTakeoverProgress.reviewSlot]
@@ -705,16 +701,22 @@ theorem neg_unflagged_stale_taskindex_violates_refinement (cfg : UnifiedConfig) 
 /-- Negative control 5 (`GET .../residuals` default hiding of `review-deferred`
 without masking the residual completion gate). -/
 theorem neg_default_residual_list_hides_deferred_without_masking_gate (p : ProdState)
-    (hDef : p.boardFiles.deferredResidualIDs = ["item-def-1"])
-    (hIdx : p.boardFiles.residual.ledger.taskIndex = ["item-open-1", "item-def-1"]) :
+    (it : ResidualLedgerModel.LedgerItem)
+    (hDef : it.category = 6) (hID : it.itemID = "item-def-1")
+    (hItems : it ∈ residualItems p.boardFiles.residual) :
     "item-def-1" ∉ (readView p).residuals.defaultItems ∧
     "item-def-1" ∈ (readView p).residuals.withDeferredItems ∧
     "item-def-1" ∈ (readView p).residuals.categoryDeferredItems ∧
     (readView p).outcomes = unifiedOutcomes (project p) := by
-  refine ⟨by simp [readView, renderResidualList, hDef, hIdx],
-    by simp [readView, renderResidualList, hDef, hIdx],
-    by simp [readView, renderResidualList, hDef, hIdx],
-    concreteOutcomes_eq_unifiedOutcomes p⟩
+  have hIn : "item-def-1" ∈ (readView p).residuals.categoryDeferredItems := by
+    simp only [readView, renderResidualList, renderResidualItems, List.mem_eraseDups, List.mem_map]
+    exact ⟨it, List.mem_filter.mpr ⟨hItems, by simp [hDef]⟩, hID⟩
+  refine ⟨?_, ?_, hIn, concreteOutcomes_eq_unifiedOutcomes p⟩
+  · change "item-def-1" ∉ (readView p).residuals.withDeferredItems.filter
+      (fun id => !(readView p).residuals.categoryDeferredItems.contains id)
+    simp [hIn]
+  · simp only [readView, renderResidualList, renderResidualItems, List.mem_eraseDups, List.mem_map]
+    exact ⟨it, hItems, hID⟩
 
 /-! ## Audit registry for `formal/Audit.lean` -/
 
@@ -731,6 +733,17 @@ def audited : List Lean.Name :=
     ``prod_step_refines_unified,
     ``evalProdWrite_rejected_preserves_readView,
     ``evalProdWrite_accepted_refines_prodStep,
+    ``renewBinding_request_target,
+    ``neg_live_renewal_sibling,
+    ``neg_dispatch_renewal,
+    ``renderResidualList_nodup,
+    ``neg_duplicate_deferred,
+    ``neg_dispatch_expiry_override,
+    ``held_sibling_expiry_unchanged,
+    ``execRead_agrees_with_project,
+    ``execRead_route,
+    ``neg_closed_batch_fix_evidence,
+    ``neg_group_cleanup_before_settlement,
     ``fromUnified_wf, ``ProdWellFormed.clockAgreement, ``reachable_expiry_boundary,
     ``passive_projection, ``expire_at_deadline, ``observation_at_deadline,
     ``clock_advance_flips_visibleClaim_lapsed,

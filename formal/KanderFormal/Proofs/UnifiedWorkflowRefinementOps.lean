@@ -162,8 +162,7 @@ theorem readView_agrees_with_project {cfg : UnifiedConfig} {p : ProdState}
     readView p = abstractReadViews (project p) p.controlFiles.claimExpiresAt
       p.taskIndex.rebuilding p.env.now
       p.controlFiles.groupBranchSnapshot p.localJournals.eventLogCursor
-      p.localJournals.eventRetentionFloor p.boardFiles.compactionWarning
-      p.boardFiles.deferredResidualIDs := by
+      p.localJournals.eventRetentionFloor p.boardFiles.compactionWarning := by
   unfold readView abstractReadViews
   have hOut := concreteOutcomes_eq_unifiedOutcomes p
   cases hReb : p.taskIndex.rebuilding with
@@ -429,20 +428,16 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
                       members := MultiTakeoverModel.setSlot p.controlFiles.multiTakeover.members idx
                         { m with claim := { m.claim with live := true } } } } :=
                 memberSlotsRel_setSlot hGet ⟨rfl, hSt2, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-              have hSlot : RenewTargetSlot (project p)
-                  { project p with multiTakeover :=
-                    { p.controlFiles.multiTakeover with
-                      members := MultiTakeoverModel.setSlot p.controlFiles.multiTakeover.members idx
-                        { m with claim := { m.claim with live := true } } } } m.taskID :=
-                ⟨idx, m, { m with claim := { m.claim with live := true } }, hGet,
-                  by simp [MultiTakeoverModel.setSlot, List.getElem?_set_self (List.getElem?_eq_some_iff.mp hGet).1],
-                  rfl, rfl, hSt2, rfl, rfl⟩
+              let request : RenewRequest := ⟨idx, m.taskID, presGen, presTokGen⟩
               have hRB : RenewBinding .postTaskRenew (some m.taskID) (project p)
                   { project p with multiTakeover :=
                     { p.controlFiles.multiTakeover with
                       members := MultiTakeoverModel.setSlot p.controlFiles.multiTakeover.members idx
-                        { m with claim := { m.claim with live := true } } } } :=
-                ⟨fun _ => ⟨m.taskID, rfl, hSlot⟩, fun tid hEq => by cases hEq; exact ⟨rfl, hSlot⟩⟩
+                        { m with claim := { m.claim with live := true } } } } (some request) := by
+                constructor
+                · exact fun _ => ⟨m.taskID, rfl, request, m, rfl, rfl, hGet, rfl, hRen, rfl⟩
+                · intro tid eq; cases eq
+                  exact ⟨rfl, request, m, rfl, rfl, hGet, rfl, hRen, rfl⟩
               exact hFromStep (.execUnified .postTaskRenew (some m.taskID) hU hAllow hRB)
   | targetConfirm reqGen reqCoordGen reqRev =>
     dsimp only at hAcc
@@ -554,7 +549,7 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
                       obtain ⟨m, hm, eq⟩ := mem
                       refine ⟨m, hm, ?_⟩
                       split at eq <;> subst n <;> exact ⟨rfl, done⟩)) ready
-                  exact hFromStep (.execUnified .postIntegrationAction none hU (Or.inl rfl)
+                  exact hFromStep (.execUnified (request := none) .postIntegrationAction none hU (Or.inl rfl)
                     ⟨(fun h => by cases h), (fun _ h => by cases h)⟩)
   | indexedListQuery =>
     dsimp only at hAcc
@@ -581,7 +576,7 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
           subst hAcc
           have hU : UnifiedStep cfg (project p) { project p with issueSys := some sys0 } :=
             .admitIssueResult gs ev sys0 (by simp [project, hIss]) hAdm ready
-          exact hFromStep (.execUnified .postIssuesResultsSave none hU rfl
+          exact hFromStep (.execUnified (request := none) .postIssuesResultsSave none hU rfl
             ⟨(fun h => by cases h), (fun _ h => by cases h)⟩)
   | routeDispatch entry renewTask uNext =>
     dsimp only at hAcc

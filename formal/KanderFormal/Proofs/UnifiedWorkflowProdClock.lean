@@ -6,7 +6,7 @@ open KanderFormal UnifiedWorkflow
 
 def fromUnified (u : UnifiedState) (now : Nat) (exp : Nat → Nat) : ProdState where
   boardFiles := ⟨u.reviewPub, u.preDispatch, u.dynStray, u.roster, u.dynReopen,
-    u.residual, u.reviewGateCleared, u.anchorEvidence, u.siblingEvidences, u.issueSys, none, []⟩
+    u.residual, u.reviewGateCleared, u.anchorEvidence, u.siblingEvidences, u.issueSys, none⟩
   controlFiles := ⟨u.multiTakeover, exp, u.targetRewrite, u.control, none⟩
   taskIndex := ⟨authoritativeTaskRows exp u.multiTakeover, false, 0⟩
   localJournals := ⟨u.startOrder, u.workerReq, 0, 0⟩
