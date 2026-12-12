@@ -5,13 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"path/filepath"
 	"strings"
 
 	"github.com/dualface/kander/v2/api"
-	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	checks "github.com/dualface/kander/v2/internal/statemachine/clientpublicationchecks"
 )
 
 // verificationIdentity ignores only the verification time that is regenerated
@@ -118,12 +117,21 @@ func (s *Session) freezePublicationMaterial(operation string, raw json.RawMessag
 	if err != nil {
 		return nil, err
 	}
+	same := false
 	if found {
 		old, err := verificationIdentity(operation, previous)
-		if err != nil || !bytes.Equal(old, logical) {
-			return nil, errors.New(config.Text("remote.review_material_conflict"))
-		}
+		same = err == nil && bytes.Equal(old, logical)
+	}
+	decision, err := publicationDecision(checks.Material{Locked: true, Found: found, Same: same})
+	if err != nil {
+		return nil, err
+	}
+	switch decision {
+	case checks.ResultReuse:
 		return json.RawMessage(previous), nil
+	case checks.ResultFreeze:
+	default:
+		return nil, publicationConflict()
 	}
 	if err := fs.WriteTextAtomic(s.Home, path, string(raw), false); err != nil {
 		return nil, err

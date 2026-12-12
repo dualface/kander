@@ -6,14 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"path/filepath"
 	"slices"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
-	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	checks "github.com/dualface/kander/v2/internal/statemachine/clientpublicationchecks"
 )
 
 // historyPath is the replay record of one operation and its logical material.
@@ -50,6 +49,12 @@ func (s *Session) publicationHistory(operation, replay string, raw json.RawMessa
 	if err != nil {
 		return nil, err
 	}
+	return s.lockedPublicationHistory(path, add)
+}
+
+// Both key formats use the same lock and length bound. Reading legacy
+// material releases that lock before any migration to the current key.
+func (s *Session) lockedPublicationHistory(path, add string) ([]string, error) {
 	file, err := fs.OpenLockFile(s.Home, path+".lock")
 	if err != nil {
 		return nil, err
@@ -60,14 +65,22 @@ func (s *Session) publicationHistory(operation, replay string, raw json.RawMessa
 		return nil, err
 	}
 	defer lock.Unlock()
-	ids, err = s.readHistory(path)
+	previous, found, err := fs.ReadRegularFileIfExists(s.Home, path)
 	if err != nil {
 		return nil, err
 	}
-	if add != "" && !slices.Contains(ids, add) {
-		if len(ids) >= 256 {
-			return nil, errors.New(config.Text("remote.review_material_conflict"))
-		}
+	var ids []string
+	valid := !found || json.Unmarshal(previous, &ids) == nil
+	decision, err := publicationDecision(checks.History{
+		Count: uint64(len(ids)), Locked: true, Valid: valid, Add: add != "", Present: slices.Contains(ids, add),
+	})
+	if err != nil {
+		return nil, err
+	}
+	switch decision {
+	case checks.ResultReuse:
+		return ids, nil
+	case checks.ResultAppend:
 		ids = append(ids, add)
 		data, err := json.Marshal(ids)
 		if err != nil {
@@ -76,6 +89,8 @@ func (s *Session) publicationHistory(operation, replay string, raw json.RawMessa
 		if err := fs.WriteTextAtomic(s.Home, path, string(data), true); err != nil {
 			return nil, err
 		}
+	default:
+		return nil, publicationConflict()
 	}
 	return ids, nil
 }
@@ -96,21 +111,7 @@ func (s *Session) legacyPrepareHistory(replay string, raw json.RawMessage, recor
 	if err != nil {
 		return nil, err
 	}
-	return s.readHistory(path)
-}
-
-// readHistory returns the publication IDs recorded in one replay record, or
-// none when the record does not exist.
-func (s *Session) readHistory(path string) ([]string, error) {
-	previous, found, err := fs.ReadRegularFileIfExists(s.Home, path)
-	if err != nil || !found {
-		return nil, err
-	}
-	var ids []string
-	if json.Unmarshal(previous, &ids) != nil || len(ids) > 256 {
-		return nil, errors.New(config.Text("remote.review_material_conflict"))
-	}
-	return ids, nil
+	return s.lockedPublicationHistory(path, "")
 }
 
 // completedReviewPublication recognizes a prior successful operation before
@@ -129,8 +130,15 @@ func (s *Session) completedReviewPublication(ctx context.Context, operation, rep
 		return nil, api.Publication{}, err
 	}
 	proof, publication, err := s.publishedAmong(ctx, operation, ids, logical)
-	if err != nil || proof != nil || recorded == "" || operation != "review-prepare" {
-		return proof, publication, err
+	if err != nil {
+		return nil, api.Publication{}, err
+	}
+	lookup, err := publicationDecision(checks.Legacy{Hit: proof != nil, Prepare: operation == "review-prepare", Recorded: recorded != ""})
+	if err != nil {
+		return nil, api.Publication{}, err
+	}
+	if lookup != checks.ResultAllow {
+		return proof, publication, nil
 	}
 	ids, err = s.legacyPrepareHistory(replay, raw, recorded)
 	if err != nil {
@@ -158,15 +166,20 @@ func (s *Session) publishedAmong(ctx context.Context, operation string, ids []st
 		if err != nil {
 			return nil, api.Publication{}, err
 		}
-		if publication.Operation != operation {
-			return nil, api.Publication{}, errors.New(config.Text("remote.review_material_conflict"))
+		material, materialErr := replayIdentity(operation, publication.Payload)
+		decision, err := publicationDecision(checks.Candidate{
+			SameOperation: publication.Operation == operation, SameMaterial: materialErr == nil && bytes.Equal(material, logical), Published: publication.Status == "published",
+		})
+		if err != nil {
+			return nil, api.Publication{}, err
 		}
-		material, err := replayIdentity(operation, publication.Payload)
-		if err != nil || !bytes.Equal(material, logical) {
-			return nil, api.Publication{}, errors.New(config.Text("remote.review_material_conflict"))
-		}
-		if publication.Status == "published" {
+		switch decision {
+		case checks.ResultSkip:
+			continue
+		case checks.ResultReplay:
 			return &client.Claim{PublicationID: id, PublicationPayload: publication.Payload}, publication, nil
+		default:
+			return nil, api.Publication{}, publicationConflict()
 		}
 	}
 	return nil, api.Publication{}, nil

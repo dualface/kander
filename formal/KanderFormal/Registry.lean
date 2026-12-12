@@ -50,6 +50,7 @@ import KanderFormal.Alphabets.WorkerClientRecovery
 import KanderFormal.Alphabets.ClientAdoption
 import KanderFormal.Alphabets.ClientTransport
 import KanderFormal.Alphabets.ClientLaunchReceipt
+import KanderFormal.Alphabets.ClientPublicationRoute
 import KanderFormal.Alphabets.PruneCompactionGC
 
 /-
@@ -387,7 +388,7 @@ def memberEvents : List Event :=
     rcf 3 2 true 2 true 1, rcf 4 3 false 0 false 0, rcf 5 3 true 2 false 1, rcf 1 2 true 2 true 1,
     rcf 0 2 true 2 true 1 ]
 
-def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boardImportEntries ++ importPublicationEntries ++ journalReplayEntries ++ journalRecoveryEntries ++ rosterAssemblyEntries ++ completionEvidenceEntries ++ coordinatorEvidenceEntries ++ planEvidenceEntries ++ reviewMechanicalEntries ++ memberDeliveryEntries ++ issueAssessmentEntries ++ issueResultEntries ++ hostRegistryEntries ++ issueImportEntries ++ residualEntries ++ reviewPublicationEntries ++ projectPolicyEntries ++ projectBindingEntries ++ integrationClientEntries ++ workerClientRecoveryEntries ++ clientAdoptionEntries ++ clientTransportEntries ++ clientLaunchReceiptEntries ++ pruneCompactionGCEntries ++ [
+def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boardImportEntries ++ importPublicationEntries ++ journalReplayEntries ++ journalRecoveryEntries ++ rosterAssemblyEntries ++ completionEvidenceEntries ++ coordinatorEvidenceEntries ++ planEvidenceEntries ++ reviewMechanicalEntries ++ memberDeliveryEntries ++ issueAssessmentEntries ++ issueResultEntries ++ hostRegistryEntries ++ issueImportEntries ++ residualEntries ++ reviewPublicationEntries ++ projectPolicyEntries ++ projectBindingEntries ++ integrationClientEntries ++ workerClientRecoveryEntries ++ clientAdoptionEntries ++ clientTransportEntries ++ clientLaunchReceiptEntries ++ clientPublicationEntries ++ pruneCompactionGCEntries ++ [
   { machine := Machines.ReviewCycle.machine, source := "KanderFormal/Machines/ReviewCycle.lean"
     vectors := { depth := 2, paramSets := [[]], natDomain := [] }, theorems := Proofs.ReviewCycle.audited },
   { machine := Machines.ReviewConclusion.machine, source := "KanderFormal/Machines/ReviewConclusion.lean"

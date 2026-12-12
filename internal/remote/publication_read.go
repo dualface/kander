@@ -8,6 +8,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
+	checks "github.com/dualface/kander/v2/internal/statemachine/clientpublicationchecks"
 )
 
 // readOnlyClientID names the client of a read-only session. It is no identity of this host: a
@@ -63,8 +64,8 @@ func OpenReadOnly(ctx context.Context, cfg *config.Config, dir string) (*Session
 // revision and generation. It describes what the publication stores and reads
 // no card, so it also holds for a member whose card changed since.
 func MemberConfirmed(publication api.Publication, member api.PublicationMember) bool {
-	approval, found := publication.Approvals[member.TaskID]
-	return found && approval.Digest == publication.Digest && approval.Revision == member.Revision && approval.Generation == member.Generation
+	approved, err := publicationApproval(publication, member)
+	return err == nil && approved
 }
 
 // UnconfirmedMembers lists, in task ID order, the members that
@@ -89,8 +90,9 @@ func (s *Session) MemberStale(ctx context.Context, member api.PublicationMember)
 	if err != nil {
 		return false, err
 	}
-	if task.Claim == nil || !api.ClaimStands(task.Claim.Status) {
-		return true, nil
-	}
-	return task.Revision != member.Revision || task.Claim.Generation != member.Generation, nil
+	decision, err := publicationDecision(checks.Current{
+		Standing:     task.Claim != nil && api.ClaimStands(task.Claim.Status),
+		SameRevision: task.Revision == member.Revision, SameGeneration: task.Claim != nil && task.Claim.Generation == member.Generation,
+	})
+	return decision != checks.ResultAllow, err
 }

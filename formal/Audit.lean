@@ -18,6 +18,7 @@ def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
   let mut failures : Array String := #[]
   let registered := KanderFormal.Registry.genericTheorems ++
     KanderFormal.Registry.entries.flatMap (·.theorems) ++
+    KanderFormal.Proofs.ClientPublicationProgress.audited ++
     KanderFormal.Proofs.ClientLaunchRecovery.progress ++
     KanderFormal.Proofs.ClientTransportProgress.audited ++
     KanderFormal.Proofs.NormalGroup.audited ++ KanderFormal.Proofs.GroupPushRecovery.audited ++

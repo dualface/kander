@@ -13,6 +13,8 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
+	checks "github.com/dualface/kander/v2/internal/statemachine/clientpublicationchecks"
+	route "github.com/dualface/kander/v2/internal/statemachine/clientpublicationroute"
 )
 
 func (s *Session) publicationPayload(operation string, value any) (json.RawMessage, error) {
@@ -82,7 +84,8 @@ func (s *Session) reviewAuthority(ctx context.Context, operation, replay string,
 	}
 	var members []api.PublicationMember
 	var shown map[string]api.Task
-	read, routed := false, false
+	read := false
+	flow := newPublicationFlow()
 	if len(tasks) == 1 {
 		// The holder's direct proof needs no saved result, and so does not
 		// depend on the local record directory that holds them.
@@ -96,11 +99,10 @@ func (s *Session) reviewAuthority(ctx context.Context, operation, replay string,
 		default:
 			read = true
 			if len(members) == 1 {
-				proof, joint, err := s.singleMemberAuthority(operation, tasks, members, shown)
+				proof, joint, err := s.singleMemberAuthority(&flow, operation, tasks, members, shown)
 				if err != nil || !joint {
 					return proof, false, err
 				}
-				routed = true
 			}
 		}
 	}
@@ -114,9 +116,12 @@ func (s *Session) reviewAuthority(ctx context.Context, operation, replay string,
 		// first, so a saved result never replaces the holder's direct proof
 		// and never answers a process that is neither holder nor coordinator.
 		if len(publication.Members) == 1 {
-			if proof, direct, err := s.replayRoute(ctx, operation, tasks, publication.Members[0].TaskID); err != nil || direct {
+			if proof, direct, err := s.replayRoute(ctx, &flow, operation, tasks, publication.Members[0].TaskID); err != nil || direct {
 				return proof, false, err
 			}
+		}
+		if err := flow.advance(route.Replay{}); err != nil {
+			return nil, false, err
 		}
 		return saved, true, nil
 	}
@@ -130,14 +135,24 @@ func (s *Session) reviewAuthority(ctx context.Context, operation, replay string,
 			return nil, false, err
 		}
 	}
-	if len(members) <= 1 && !routed {
-		proof, joint, err := s.singleMemberAuthority(operation, tasks, members, shown)
+	if len(members) <= 1 && flow.state.Phase != route.PhaseEligible {
+		proof, joint, err := s.singleMemberAuthority(&flow, operation, tasks, members, shown)
 		if err != nil || !joint {
 			return proof, false, err
 		}
 	}
-	if proof, err := s.coordinatorAuthority(ctx, operation, members, shown); err != nil || proof != nil {
-		return proof, false, err
+	proof, err := s.coordinatorAuthority(ctx, operation, members, shown)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := flow.advance(route.Choose{Coordinator: proof != nil}); err != nil {
+		return nil, false, err
+	}
+	if flow.state.Phase == route.PhaseCoordinator {
+		return proof, false, nil
+	}
+	if err := flow.advance(route.Freeze{}); err != nil {
+		return nil, false, err
 	}
 	raw, err = s.freezePublicationMaterial(operation, raw, members)
 	if err != nil {
@@ -147,6 +162,9 @@ func (s *Session) reviewAuthority(ctx context.Context, operation, replay string,
 	if err != nil {
 		return nil, false, err
 	}
+	if err := flow.advance(route.Record{}); err != nil {
+		return nil, false, err
+	}
 	if _, err := s.publicationHistory(operation, replay, raw, id); err != nil {
 		return nil, false, err
 	}
@@ -154,7 +172,10 @@ func (s *Session) reviewAuthority(ctx context.Context, operation, replay string,
 	if err != nil {
 		return nil, false, err
 	}
-	if prepared.Status == "published" {
+	if err := flow.advance(route.Prepare{Published: prepared.Status == "published"}); err != nil {
+		return nil, false, err
+	}
+	if flow.state.Phase == route.PhaseReplayed {
 		return &client.Claim{PublicationID: id, PublicationPayload: raw}, true, nil
 	}
 	var pending []string
@@ -163,19 +184,38 @@ func (s *Session) reviewAuthority(ctx context.Context, operation, replay string,
 		if err != nil {
 			return nil, false, err
 		}
-		if found && !credential.Lost && credential.Generation == member.Generation {
+		current, err := publicationHolder(found, credential, member)
+		if err != nil {
+			return nil, false, err
+		}
+		approved, err := publicationApproval(prepared, member)
+		if err != nil {
+			return nil, false, err
+		}
+		action, err := publicationDecision(checks.Confirmation{Current: current, Approved: approved})
+		if err != nil {
+			return nil, false, err
+		}
+		if err := flow.advance(route.Member{Pending: action == checks.ResultAsk}); err != nil {
+			return nil, false, err
+		}
+		switch action {
+		case checks.ResultConfirm:
 			prepared, err = s.Project.ConfirmPublication(ctx, id, api.PublicationApproval{TaskID: member.TaskID, Digest: prepared.Digest, Revision: member.Revision, Generation: member.Generation}, *credential.Claim())
 			if err != nil {
 				return nil, false, err
 			}
-		} else if _, approved := prepared.Approvals[member.TaskID]; !approved {
+		case checks.ResultAsk:
 			if err := s.requestConfirmation(ctx, id, member); err != nil {
 				return nil, false, err
 			}
 			pending = append(pending, member.TaskID)
+		case checks.ResultSkip:
+		default:
+			return nil, false, publicationConflict()
 		}
 	}
-	if len(pending) > 0 {
+	if !route.CanSubmit(flow.state, route.Params{}) {
 		return nil, false, &ConfirmationPending{Cause: &api.Error{Code: api.CodeEvidenceIncomplete, Message: config.Text("remote.review_confirmation_pending", id, strings.Join(pending, ", "))}}
 	}
 	return &client.Claim{PublicationID: id, PublicationPayload: raw}, false, nil
@@ -193,7 +233,14 @@ func (s *Session) requestConfirmation(ctx context.Context, id string, member api
 		return err
 	}
 	for _, request := range requests {
-		if request.Kind == api.RequestReview && request.TargetGeneration == member.Generation && request.Status != api.RequestSuperseded && strings.Contains(request.Message, id) {
+		duplicate, err := publicationDecision(checks.Duplicate{
+			Review: request.Kind == api.RequestReview, SameGeneration: request.TargetGeneration == member.Generation,
+			Superseded: request.Status == api.RequestSuperseded, NamesPublication: strings.Contains(request.Message, id),
+		})
+		if err != nil {
+			return err
+		}
+		if duplicate == checks.ResultAllow {
 			return nil
 		}
 	}
@@ -222,15 +269,17 @@ func publicationID(operation string, raw json.RawMessage, members []api.Publicat
 // direct reports that the proof or the refusal replaces the saved result. A card
 // that left the batch, or whose claim was released, leaves the saved result as
 // the answer, so a retry of a published operation still succeeds.
-func (s *Session) replayRoute(ctx context.Context, operation string, tasks []string, member string) (proof *client.Claim, direct bool, err error) {
+func (s *Session) replayRoute(ctx context.Context, flow *publicationFlow, operation string, tasks []string, member string) (proof *client.Claim, direct bool, err error) {
 	members, shown, err := s.liveReviewMembers(ctx, tasks)
-	if api.IsCode(err, api.CodeLeaseInvalid) {
-		return nil, false, nil
-	}
-	if err != nil || len(members) != 1 || members[0].TaskID != member {
+	released := api.IsCode(err, api.CodeLeaseInvalid)
+	if err != nil && !released {
 		return nil, false, err
 	}
-	proof, joint, err := s.singleMemberAuthority(operation, tasks, members, shown)
+	decision, err := publicationDecision(checks.Recheck{Released: released, Single: len(members) == 1, SameMember: len(members) == 1 && members[0].TaskID == member})
+	if err != nil || decision != checks.ResultAllow {
+		return nil, false, err
+	}
+	proof, joint, err := s.singleMemberAuthority(flow, operation, tasks, members, shown)
 	return proof, !joint, err
 }
 
@@ -245,10 +294,16 @@ func (s *Session) liveReviewMembers(ctx context.Context, tasks []string) ([]api.
 		if err != nil {
 			return nil, nil, err
 		}
-		if task.State != "working" && task.State != "review" {
+		decision, err := publicationDecision(checks.Live{
+			Active: task.State == "working" || task.State == "review", Standing: task.Claim != nil && api.ClaimStands(task.Claim.Status),
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		if decision == checks.ResultSkip {
 			continue
 		}
-		if task.Claim == nil || !api.ClaimStands(task.Claim.Status) {
+		if decision != checks.ResultAllow {
 			return nil, nil, &api.Error{Code: api.CodeLeaseInvalid, Message: "review member has no live execution: " + id}
 		}
 		members = append(members, api.PublicationMember{TaskID: id, Revision: task.Revision, Generation: task.Claim.Generation})
@@ -275,7 +330,7 @@ func (s *Session) liveReviewMembers(ctx context.Context, tasks []string) ([]api.
 // holder's confirmation of the exact material, or, when coordinatorAuthority
 // applies, the group lease and the card state. A process that merely claims to
 // be a coordinator gains none.
-func (s *Session) singleMemberAuthority(operation string, tasks []string, members []api.PublicationMember, shown map[string]api.Task) (proof *client.Claim, joint bool, err error) {
+func (s *Session) singleMemberAuthority(flow *publicationFlow, operation string, tasks []string, members []api.PublicationMember, shown map[string]api.Task) (proof *client.Claim, joint bool, err error) {
 	ids := tasks
 	if len(tasks) > 1 {
 		ids = make([]string, len(members))
@@ -284,28 +339,37 @@ func (s *Session) singleMemberAuthority(operation string, tasks []string, member
 		}
 	}
 	proof, err = s.ClaimsFor(ids)
-	if err != nil || len(members) == 0 {
-		return proof, false, err
+	if err != nil {
+		return nil, false, err
+	}
+	if len(members) == 0 {
+		if err := flow.advance(route.Single{Direct: true}); err != nil {
+			return nil, false, err
+		}
+		return proof, false, nil
 	}
 	member := members[0]
 	var held uint64
 	if proof != nil {
 		held = proof.Members[member.TaskID].Generation
 	}
-	if held == member.Generation {
-		return proof, false, nil
-	}
-	// The holder alone submits its own disposition of the findings. A
-	// coordinator that still holds a replaced generation's credential asks the
-	// current holder too, so the stale proof is never sent in its place.
-	if operation != "review-disposition" {
-		coordinator, err := s.coordinatesTask(shown[member.TaskID])
-		if err != nil || coordinator {
-			return nil, coordinator, err
+	facts := route.Single{Direct: held == member.Generation, Stale: held != 0 && held != member.Generation, Disposition: operation == "review-disposition"}
+	// Keep the coordinator lookup lazy. It cannot supplant the direct holder
+	// and a holder-only disposition never reads coordinator credentials.
+	if !facts.Direct && !facts.Disposition {
+		facts.Coordinator, err = s.coordinatesTask(shown[member.TaskID])
+		if err != nil {
+			return nil, false, err
 		}
 	}
-	if held != 0 {
+	if err := flow.advance(facts); err != nil {
+		return nil, false, err
+	}
+	switch flow.state.Phase {
+	case route.PhaseDirect:
 		return proof, false, nil
+	case route.PhaseEligible:
+		return nil, true, nil
 	}
 	claim := shown[member.TaskID].Claim
 	return nil, false, &api.Error{Code: api.CodeHeldByOther, Message: config.Text("remote.review_member_held_by_other", member.TaskID, claim.ExecutionID, claim.Owner, claim.Generation)}
@@ -324,12 +388,23 @@ func (s *Session) requireAbandonCaller(members []api.PublicationMember, shown ma
 		if err != nil {
 			return err
 		}
-		if found && !credential.Lost && credential.Generation == member.Generation {
-			return nil
-		}
-		coordinator, err := s.coordinatesTask(shown[member.TaskID])
-		if err != nil || coordinator {
+		held, err := publicationHolder(found, credential, member)
+		if err != nil {
 			return err
+		}
+		var coordinator bool
+		if !held {
+			coordinator, err = s.coordinatesTask(shown[member.TaskID])
+			if err != nil {
+				return err
+			}
+		}
+		decision, err := publicationDecision(checks.Abandon{Holder: held, Coordinator: coordinator})
+		if err != nil {
+			return err
+		}
+		if decision == checks.ResultAllow {
+			return nil
 		}
 	}
 	first := shown[members[0].TaskID].Claim
@@ -361,13 +436,17 @@ func (s *Session) ConfirmReviewPublication(ctx context.Context, id, task string)
 	if err != nil {
 		return api.Publication{}, err
 	}
-	if !found || credential.Lost {
-		return api.Publication{}, &api.Error{Code: api.CodeHeldByOther, Message: "this process does not hold the publication member"}
+	index := slices.IndexFunc(prepared.Members, func(member api.PublicationMember) bool { return member.TaskID == task })
+	decision, err := publicationDecision(checks.ConfirmTarget{Available: found && !credential.Lost, Member: index >= 0})
+	if err != nil {
+		return api.Publication{}, err
 	}
-	for _, member := range prepared.Members {
-		if member.TaskID == task {
-			return s.Project.ConfirmPublication(ctx, id, api.PublicationApproval{TaskID: task, Digest: prepared.Digest, Revision: member.Revision, Generation: member.Generation}, *credential.Claim())
-		}
+	switch decision {
+	case checks.ResultDeny:
+		return api.Publication{}, &api.Error{Code: api.CodeHeldByOther, Message: "this process does not hold the publication member"}
+	case checks.ResultConfirm:
+		member := prepared.Members[index]
+		return s.Project.ConfirmPublication(ctx, id, api.PublicationApproval{TaskID: task, Digest: prepared.Digest, Revision: member.Revision, Generation: member.Generation}, *credential.Claim())
 	}
 	return api.Publication{}, &api.Error{Code: api.CodeInvalidRequest, Message: "task is not a publication member"}
 }

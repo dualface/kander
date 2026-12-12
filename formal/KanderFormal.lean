@@ -1,4 +1,5 @@
 import KanderFormal.Registry
+import KanderFormal.Proofs.ClientPublicationProgress
 import KanderFormal.Proofs.ClientLaunchRecovery
 import KanderFormal.Proofs.ClientTransportProgress
 import KanderFormal.Gen.Sha256
