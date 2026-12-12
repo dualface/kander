@@ -11,6 +11,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/clientworktree"
 )
 
 // ExecutionWorktree is host-private routing data. Each generation owns a new
@@ -80,6 +81,8 @@ func (s *Session) PrepareWorktree(ctx context.Context, dir, base string, credent
 	if err := fs.EnsurePrivateDirectory(s.Home, filepath.Dir(intentPath), true); err != nil {
 		return result, err
 	}
+	params := clientworktree.Params{}
+	state := clientworktree.Initial(params)
 	err = withCredentialLock(s.Home, credential, "worktree-"+credential.ExecutionID, func() error {
 		previous, found, err := fs.ReadRegularFileIfExists(s.Home, intentPath)
 		if err != nil {
@@ -103,6 +106,16 @@ func (s *Session) PrepareWorktree(ctx context.Context, dir, base string, credent
 			if filepath.Clean(old.Path) != result.Path || old.Branch != result.Branch || old.Base != base || old.ExecutionID != credential.ExecutionID || old.Generation != credential.Generation {
 				return worktreeFailure()
 			}
+			switch old.Phase {
+			case "prepared":
+				state.Phase = clientworktree.PhasePrepared
+			case "creating":
+				state.Phase = clientworktree.PhaseCreating
+			case "ready":
+				state.Phase = clientworktree.PhaseReady
+			default:
+				return worktreeFailure()
+			}
 		}
 		// Every attempt checks the parent directories again before Git may
 		// create anything below them; a refusal before the first attempt
@@ -114,16 +127,30 @@ func (s *Session) PrepareWorktree(ctx context.Context, dir, base string, credent
 		} else if err := prepareProjectWorktreeDir(ctx, main, result.Path); err != nil {
 			return err
 		}
-		store := func(phase string) error {
-			result.Phase = phase
+		store := func() error {
+			switch state.Phase {
+			case clientworktree.PhasePrepared:
+				result.Phase = "prepared"
+			case clientworktree.PhaseCreating:
+				result.Phase = "creating"
+			case clientworktree.PhaseReady:
+				result.Phase = "ready"
+			default:
+				return worktreeFailure()
+			}
 			data, err := json.Marshal(result)
 			if err != nil {
 				return err
 			}
 			return fs.WriteTextAtomic(s.Home, intentPath, string(data), true)
 		}
+		var ok bool
 		if !found {
-			if err := store("prepared"); err != nil {
+			state, ok = clientworktree.Step(state, clientworktree.Prepare{Locked: true, Owner: true}, params)
+			if !ok {
+				return worktreeFailure()
+			}
+			if err := store(); err != nil {
 				return err
 			}
 		}
@@ -131,26 +158,40 @@ func (s *Session) PrepareWorktree(ctx context.Context, dir, base string, credent
 		if err != nil {
 			return err
 		}
+		var createErr error
 		if !ready {
-			if conflict {
+			var ownerErr error
+			if !conflict {
+				ownerErr = s.checkExecution(ctx, credential)
+			}
+			state, ok = clientworktree.Step(state, clientworktree.Create{Locked: true, Owner: ownerErr == nil, Vacant: !conflict}, params)
+			if !ok {
+				if ownerErr != nil {
+					return ownerErr
+				}
 				return worktreeFailure()
 			}
-			if err := s.checkExecution(ctx, credential); err != nil {
+			if err := store(); err != nil {
 				return err
 			}
-			if err := store("creating"); err != nil {
-				return err
-			}
-			_, createErr := gitCommand(ctx, dir, "worktree", "add", "-b", result.Branch, result.Path, base)
-			ready, _, err = inspectExecutionWorktree(ctx, dir, result)
-			if err != nil || !ready {
-				return errors.Join(createErr, err, worktreeFailure())
-			}
+			_, createErr = gitCommand(ctx, dir, "worktree", "add", "-b", result.Branch, result.Path, base)
+			ready, conflict, err = inspectExecutionWorktree(ctx, dir, result)
 		}
-		return store("ready")
+		state, ok = clientworktree.Step(state, clientworktree.Settle{Locked: true, Exact: err == nil && ready && !conflict}, params)
+		if !ok {
+			return errors.Join(createErr, err, worktreeFailure())
+		}
+		return store()
 	})
 	if err != nil {
 		return result, fmt.Errorf("%w: %s", err, intentPath)
+	}
+	ownerErr := s.checkExecution(ctx, credential)
+	if _, ok := clientworktree.Step(state, clientworktree.Attach{IdentityMatches: result.ExecutionID == credential.ExecutionID && result.Generation == credential.Generation, Owner: ownerErr == nil}, params); !ok {
+		if ownerErr != nil {
+			return result, ownerErr
+		}
+		return result, worktreeFailure()
 	}
 	credential.Worktree, credential.Branch, credential.BaseCommit = result.Path, result.Branch, result.Base
 	if err := WriteCredential(s.Home, credential); err != nil {

@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/statemachine/clientevidence"
 )
 
 // EvidenceCleanupTimeout bounds the whole completion cleanup: the scope read,
@@ -178,23 +180,29 @@ type evidenceCleanupOptions struct {
 // owned by prefix below integrations/.
 type evidenceOwnership struct {
 	project  string
-	tasks    map[string]bool
+	tasks    map[string]clientevidence.State
 	sources  map[string]bool
 	patterns []string
 }
 
 func newEvidenceOwnership(project string, scope api.EvidenceCleanup, opts evidenceCleanupOptions) (evidenceOwnership, error) {
 	invalid := errors.New(config.Text("remote.evidence_cleanup_scope_invalid"))
-	o := evidenceOwnership{project: project, tasks: map[string]bool{}, sources: map[string]bool{}}
+	o := evidenceOwnership{project: project, tasks: map[string]clientevidence.State{}, sources: map[string]bool{}}
 	if !api.ValidIdentity(project) || strings.ContainsAny(project, "*?[\\") {
 		return o, invalid
 	}
+	params := clientevidence.Params{}
+	empty := clientevidence.Initial(params)
 	for _, task := range scope.Tasks {
 		id, err := board.NormalizeTaskID(task)
 		if err != nil || id != task || strings.ContainsAny(task, "*?[\\") {
 			return o, invalid
 		}
-		o.tasks[id] = true
+		state, ok := clientevidence.Step(empty, clientevidence.Task{Done: true}, params)
+		if !ok {
+			return o, invalid
+		}
+		o.tasks[id] = state
 		o.patterns = append(o.patterns, taskEvidencePrefix(project, id)+"*")
 	}
 	for _, task := range scope.Terminated {
@@ -202,8 +210,11 @@ func newEvidenceOwnership(project string, scope api.EvidenceCleanup, opts eviden
 		if err != nil || id != task || strings.ContainsAny(task, "*?[\\") || slices.Contains(scope.Tasks, task) {
 			return o, invalid
 		}
-		if opts.terminated && opts.confirmed != nil && opts.confirmed(id) && !o.tasks[id] {
-			o.tasks[id] = true
+		state, eligible := clientevidence.Step(empty, clientevidence.Task{
+			Gc: opts.terminated, Confirmed: opts.terminated && opts.confirmed != nil && opts.confirmed(id),
+		}, params)
+		if _, exists := o.tasks[id]; eligible && !exists {
+			o.tasks[id] = state
 			o.patterns = append(o.patterns, taskEvidencePrefix(project, id)+"*")
 		}
 	}
@@ -227,21 +238,27 @@ func taskEvidencePrefix(project, task string) string {
 // owns accepts a listed ref only in its exact form: a task evidence ref must
 // be what DeliveryRef builds for one of the owned cards.
 func (o evidenceOwnership) owns(ref string) bool {
-	if o.sources[ref] {
-		return true
+	_, ok := o.owned(ref)
+	return ok
+}
+
+func (o evidenceOwnership) owned(ref string) (clientevidence.State, bool) {
+	params := clientevidence.Params{}
+	empty := clientevidence.Initial(params)
+	if state, ok := clientevidence.Step(empty, clientevidence.SourceRef{ExactSource: o.sources[ref]}, params); ok {
+		return state, true
 	}
-	for task := range o.tasks {
+	for task, eligible := range o.tasks {
 		rest, found := strings.CutPrefix(ref, taskEvidencePrefix(o.project, task))
 		if !found {
 			continue
 		}
 		generation, commit, found := strings.Cut(rest, "/")
 		value, err := strconv.ParseUint(strings.TrimPrefix(generation, "g"), 10, 64)
-		if found && strings.HasPrefix(generation, "g") && err == nil && api.CommitSHA(commit) && api.DeliveryRef(o.project, task, value, commit) == ref {
-			return true
-		}
+		canonical := found && strings.HasPrefix(generation, "g") && err == nil && api.CommitSHA(commit) && api.DeliveryRef(o.project, task, value, commit) == ref
+		return clientevidence.Step(eligible, clientevidence.TaskRef{Canonical: canonical}, params)
 	}
-	return false
+	return empty, false
 }
 
 func (s *Session) cleanEvidence(ctx context.Context, scope api.EvidenceCleanup, recorded string, opts evidenceCleanupOptions) EvidenceCleanupReport {
@@ -264,7 +281,9 @@ func (s *Session) cleanEvidence(ctx context.Context, scope api.EvidenceCleanup, 
 	if err != nil {
 		return unknown(err)
 	}
-	if err := s.transport().VerifyDeletion(ctx, dir); err != nil {
+	err = s.transport().VerifyDeletion(ctx, dir)
+	verified := err == nil
+	if !verified {
 		return unknown(err)
 	}
 	listed, err := listTransportEvidenceRefs(ctx, s.transport(), dir, ownership)
@@ -274,41 +293,51 @@ func (s *Session) cleanEvidence(ctx context.Context, scope api.EvidenceCleanup, 
 	if len(listed) == 0 {
 		return EvidenceCleanupReport{}
 	}
+	// Authorize every ref before submitting even the first batch.
+	params := clientevidence.Params{}
+	refs := slices.Sorted(maps.Keys(listed))
+	for _, ref := range refs {
+		owned, present := listed[ref]
+		next, ok := clientevidence.Step(owned, clientevidence.Remove{Listed: present, BindingVerified: verified}, params)
+		if !ok {
+			return unknown(errors.New(config.Text("remote.evidence_cleanup_scope_invalid")))
+		}
+		listed[ref] = next
+	}
 	var pushErr error
-	for batch := range slices.Chunk(listed, evidenceRefBatch) {
+	for batch := range slices.Chunk(refs, evidenceRefBatch) {
 		if err := s.transport().DeleteRefs(ctx, dir, batch); err != nil {
 			pushErr = errors.Join(pushErr, err)
 		}
 	}
-	report := EvidenceCleanupReport{Local: api.IsLocalRemote(s.Info.Remote), Deleted: listed}
-	if pushErr == nil {
-		return report
+	// A failed push may already have deleted some refs. Reconcile only the
+	// original list, keeping an unknown result distinct from known presence.
+	var remaining map[string]clientevidence.State
+	if pushErr != nil {
+		remaining, err = listTransportEvidenceRefs(ctx, s.transport(), dir, ownership)
 	}
-	// A refused or interrupted push may still have deleted some refs, and
-	// another client may have deleted others: only a ref the remote still
-	// lists is kept.
-	remaining, err := listTransportEvidenceRefs(ctx, s.transport(), dir, ownership)
-	report.Deleted = nil
-	if err != nil {
-		reason := errors.Join(pushErr, err).Error()
-		for _, ref := range listed {
-			report.Kept = append(report.Kept, KeptEvidenceRef{Ref: ref, Reason: reason, Unconfirmed: true})
-		}
-		return report
-	}
-	for _, ref := range listed {
-		if slices.Contains(remaining, ref) {
-			report.Kept = append(report.Kept, KeptEvidenceRef{Ref: ref, Reason: pushErr.Error()})
-		} else {
+	report := EvidenceCleanupReport{Local: api.IsLocalRemote(s.Info.Remote)}
+	for _, ref := range refs {
+		_, present := remaining[ref]
+		result, ok := clientevidence.Step(listed[ref], clientevidence.Reconcile{
+			Success: pushErr == nil, Relisted: pushErr != nil && err == nil, Present: present,
+		}, params)
+		if ok && result.Phase == clientevidence.PhaseDeleted {
 			report.Deleted = append(report.Deleted, ref)
+			continue
 		}
+		reason := errors.Join(pushErr, err)
+		if !ok {
+			reason = errors.New(config.Text("remote.evidence_cleanup_scope_invalid"))
+		}
+		report.Kept = append(report.Kept, KeptEvidenceRef{Ref: ref, Reason: reason.Error(), Unconfirmed: !ok || result.Phase == clientevidence.PhaseUnknown})
 	}
 	return report
 }
 
 // listTransportEvidenceRefs lists only the logical refs the cleanup owns.
-func listTransportEvidenceRefs(ctx context.Context, transport gitTransport, dir string, ownership evidenceOwnership) ([]string, error) {
-	var refs []string
+func listTransportEvidenceRefs(ctx context.Context, transport gitTransport, dir string, ownership evidenceOwnership) (map[string]clientevidence.State, error) {
+	refs := make(map[string]clientevidence.State)
 	for batch := range slices.Chunk(ownership.patterns, evidenceRefBatch) {
 		text, err := transport.ListRefs(ctx, dir, batch...)
 		if err != nil {
@@ -316,11 +345,13 @@ func listTransportEvidenceRefs(ctx context.Context, transport gitTransport, dir 
 		}
 		for line := range strings.Lines(text) {
 			_, ref, found := strings.Cut(strings.TrimSpace(line), "\t")
-			if found && ownership.owns(ref) && !slices.Contains(refs, ref) {
-				refs = append(refs, ref)
+			if !found {
+				continue
+			}
+			if state, ok := ownership.owned(ref); ok {
+				refs[ref] = state
 			}
 		}
 	}
-	slices.Sort(refs)
 	return refs, nil
 }

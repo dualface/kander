@@ -13,6 +13,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/probe"
+	"github.com/dualface/kander/v2/internal/statemachine/clientcontinuation"
 )
 
 const continuationLimit = 32 << 20
@@ -113,7 +114,8 @@ func (s *Session) CaptureContinuation(ctx context.Context, credential Credential
 		return value, err
 	}
 	again, err := captureContinuation(ctx, credential.Worktree)
-	if err != nil || value.Base != base || continuationDigest(value) != continuationDigest(again) {
+	params := clientcontinuation.Params{}
+	if _, ok := clientcontinuation.Step(clientcontinuation.Initial(params), clientcontinuation.Capture{BaseMatches: value.Base == base, EqualSnapshots: err == nil && continuationDigest(value) == continuationDigest(again)}, params); !ok {
 		return value, continuationFailure()
 	}
 	root, err := s.LocalDataRoot()
@@ -156,21 +158,30 @@ func (s *Session) RestoreContinuation(ctx context.Context, target ExecutionWorkt
 		if err != nil {
 			return err
 		}
-		if found && string(previous) != expected {
+		params := clientcontinuation.Params{}
+		state, ok := clientcontinuation.Step(clientcontinuation.Initial(params), clientcontinuation.Lock{
+			Owner: true, BaseMatches: value.Base == target.Base, IntentMatches: !found || string(previous) == expected,
+		}, params)
+		if !ok {
 			return continuationFailure()
 		}
 		actual, err := captureContinuation(ctx, target.Path)
 		if err != nil {
 			return err
 		}
-		if continuationDigest(actual) == expected {
+		if _, ok := clientcontinuation.Step(state, clientcontinuation.Recover{Exact: continuationDigest(actual) == expected}, params); ok {
 			return nil
 		}
-		if found || actual.Base != target.Base || actual.Index != "" || actual.Worktree != "" || len(actual.Files) != 0 {
+		state, ok = clientcontinuation.Step(state, clientcontinuation.Record{
+			NoIntent: !found, BaseMatches: actual.Base == target.Base, Clean: actual.Index == "" && actual.Worktree == "" && len(actual.Files) == 0,
+		}, params)
+		if !ok {
 			return continuationFailure()
 		}
-		if err := fs.WriteTextAtomic(s.Home, path, expected, false); err != nil {
-			return err
+		err = fs.WriteTextAtomic(s.Home, path, expected, false)
+		state, ok = clientcontinuation.Step(state, clientcontinuation.Apply{IntentSaved: err == nil}, params)
+		if !ok {
+			return errors.Join(err, continuationFailure())
 		}
 		for _, patch := range []struct {
 			Name, Text string
@@ -210,9 +221,17 @@ func (s *Session) RestoreContinuation(ctx context.Context, target ExecutionWorkt
 			}
 		}
 		actual, err = captureContinuation(ctx, target.Path)
-		if err != nil || continuationDigest(actual) != expected {
+		exact := err == nil && continuationDigest(actual) == expected
+		var ownerErr error
+		if exact {
+			ownerErr = s.checkExecution(ctx, credential)
+		}
+		if _, ok := clientcontinuation.Step(state, clientcontinuation.Finish{Exact: exact, Owner: ownerErr == nil}, params); !ok {
+			if ownerErr != nil {
+				return ownerErr
+			}
 			return continuationFailure()
 		}
-		return s.checkExecution(ctx, credential)
+		return nil
 	})
 }

@@ -71,6 +71,14 @@ func TestContinuationReconcilesExactSnapshotAndRefusesPartialReplay(t *testing.T
 	if got, _ := os.ReadFile(filepath.Join(target, "tracked.txt")); string(got) != "partial or subsequent work\n" {
 		t.Fatal("failed reconciliation changed target")
 	}
+	// A durable intent still fences a replay after a reset to a clean tree.
+	continuationTestGit(t, target, "reset", "--hard", base)
+	if err := s.RestoreContinuation(t.Context(), workspace, value, credential); err == nil {
+		t.Fatal("existing intent permitted a second apply on a clean target")
+	}
+	if got := continuationTestGit(t, target, "status", "--porcelain"); got != "" {
+		t.Fatalf("replay dirtied the target: %s", got)
+	}
 	if err := VerifyContinuation(t.Context(), source, value); err != nil {
 		t.Fatal(err)
 	}

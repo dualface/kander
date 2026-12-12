@@ -1,4 +1,5 @@
 import KanderFormal.Registry
+import KanderFormal.Proofs.ClientTransportProgress
 import KanderFormal.Gen.Sha256
 import KanderFormal.Gen.Vectors
 import KanderFormal.Gen.GoTest

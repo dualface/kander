@@ -13,6 +13,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/statemachine/clientrebind"
 )
 
 // RepositoryBinding contains both identities of a checkout. Local is present
@@ -61,7 +62,8 @@ func ResolveRepositoryBinding(ctx context.Context, home, dir string, readOnly bo
 		return result, err
 	}
 	var id string
-	if readOnly {
+	params := clientrebind.Params{}
+	if _, allocate := clientrebind.Step(clientrebind.Initial(params), clientrebind.Identity{ReadOnly: readOnly}, params); !allocate {
 		id, err = existingClientID(home)
 	} else {
 		id, err = ClientID(home)

@@ -95,3 +95,19 @@ cannot retry the same generation as a fresh removal in that pass.
 `gc_admission_test.go` injects refusals before writes, after Git errors,
 during restart and during dry-run planning, and checks the surviving files,
 branches and evidence.
+
+## Client worktree, continuation, cleanup, rebind and delivery
+
+[ClientTransport](../formal/KanderFormal/Machines/ClientTransport.lean) defines five independent protocols. The [registry entries](../formal/KanderFormal/Alphabets/ClientTransport.lean) use empty parameter sets and every Boolean argument combination at depth four. Three events suffice to reach each nonterminal phase. The counts below exclude the JSONL header.
+
+| Generated package under `internal/statemachine` | Vector rows | Production decisions in `internal/remote` |
+| --- | ---: | --- |
+| `clientworktree` | 100 | `worktree.go` decodes only prepared, creating and ready intents after checking the recorded identity. The kernel selects the persisted phase, guards creation on vacancy, reconciles an uncertain Git result against the exact registration and gates credential attachment on ownership. |
+| `clientcontinuation` | 168 | `continuation.go` requires two equal snapshots at the requested base. Recovery with a prior intent accepts only an exact final digest. Applying patches requires a clean target and a newly saved intent. |
+| `clientevidence` | 168 | `evidence_cleanup.go` admits canonical task refs of done cards and exact integration sources. A terminated card additionally needs GC confirmation. The client authorizes all listed refs before deletion and reconciles each original ref after a failed batch. A failed second listing leaves the outcome unknown. |
+| `clientrebind` | 196 | `repository_binding.go` keeps read-only identity lookup free of allocation. `rebind.go` checks the target, prompt and confirmation before compare-and-swap. `init.go` allows registration after a requested rebind only for an unchanged binding or an accepted update. |
+| `clientdelivery` | 210 | `git_delivery.go` checks the claim and commit, observes the immutable ref again after an attempted push, reuses only a matching versioned receipt and checks the content key. Fetch requires a matching task, commit, repository and observed ref. |
+
+[Transition proofs](../formal/KanderFormal/Proofs/ClientTransport.lean) cover every event and phase, including refusals and terminal phases. [Recovery proofs](../formal/KanderFormal/Proofs/ClientTransportProgress.lean) establish reachability of the three disk projections, conditional progress from restart cuts, refusal after missing authorization and reconciliation of uncertain effects. The 48 registered theorems use the standard axiom audit.
+
+These proofs assume accurate observations from Git, the service and the filesystem. The Go adapters remain responsible for lock scope, atomic writes, canonical paths, ref and commit parsing, digest equality, cancellation and live claim checks. Progress requires the stated successful observations. The tests in `client_transport_kernel_test.go`, `worktree_location_test.go` and `continuation_test.go` exercise premature registration, malformed or unconfirmed refs, mismatched receipts, an unknown intent phase and a clean target after a previous apply.

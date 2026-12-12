@@ -14,6 +14,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/probe"
 	"github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/internal/statemachine/clientdelivery"
 )
 
 // GitCommandTimeout bounds one Git process of this package. Tests replace it;
@@ -69,7 +70,8 @@ func (s *Session) PublishBaseline(ctx context.Context, dir, task, commit string,
 }
 func (s *Session) publishCommit(ctx context.Context, dir, task, commit, purpose string, credential Credential) (api.DeliveryEvidence, error) {
 	var value api.DeliveryEvidence
-	if credential.Lost || credential.ResourceKind != "" || credential.TaskID != task || credential.ProjectID != s.Info.ID || credential.ClientID != s.Client.ClientID() {
+	validCredential := !credential.Lost && credential.ResourceKind == "" && credential.TaskID == task && credential.ProjectID == s.Info.ID && credential.ClientID == s.Client.ClientID()
+	if !validCredential {
 		return value, &api.Error{Code: api.CodeLeaseInvalid, Message: config.Text("remote.git_credential_required")}
 	}
 	if err := s.transport().Verify(ctx, dir); err != nil {
@@ -92,28 +94,49 @@ func (s *Session) publishCommit(ctx context.Context, dir, task, commit, purpose 
 	if err != nil {
 		return value, err
 	}
-	if taskView.Claim == nil || taskView.Claim.Generation != credential.Generation || taskView.Claim.ExecutionID != credential.ExecutionID || !api.ClaimStands(taskView.Claim.Status) {
+	params := clientdelivery.Params{}
+	state, ok := clientdelivery.Step(clientdelivery.Initial(params), clientdelivery.Authorize{
+		Credential: validCredential, Commit: api.CommitSHA(commit),
+		Claim: taskView.Claim != nil && taskView.Claim.Generation == credential.Generation && taskView.Claim.ExecutionID == credential.ExecutionID && api.ClaimStands(taskView.Claim.Status),
+	}, params)
+	if !ok {
 		return value, &api.Error{Code: api.CodeLeaseInvalid, Message: config.Text("remote.git_owner_changed")}
 	}
 	ref := api.DeliveryRef(s.Info.ID, task, credential.Generation, commit)
 	exists, err := observeTransportRef(ctx, s.transport(), dir, ref, commit)
-	if err != nil {
-		return value, err
+	state, ok = clientdelivery.Step(state, clientdelivery.Observe{Known: err == nil, Exists: exists}, params)
+	if !ok {
+		if err != nil {
+			return value, err
+		}
+		return value, errors.New(config.Text("remote.git_publication_unconfirmed"))
 	}
-	if !exists {
+	if state.Phase == clientdelivery.PhaseMissing {
 		pushErr := s.transport().CreateRef(ctx, dir, ref, commit, false)
 		exists, err = observeTransportRef(ctx, s.transport(), dir, ref, commit)
-		if err != nil || !exists {
+		state, ok = clientdelivery.Step(state, clientdelivery.AfterPush{Known: err == nil, Exists: exists}, params)
+		if !ok {
 			return value, errors.Join(pushErr, err, errors.New(config.Text("remote.git_publication_unconfirmed")))
 		}
 	}
 	value = api.DeliveryEvidence{Purpose: purpose, TaskID: task, ExecutionID: credential.ExecutionID, Generation: credential.Generation, CardRevision: taskView.Revision, Commit: commit, Ref: ref, Remote: s.Info.Remote, ObservedAt: time.Now().UTC()}
 	// A deterministic key binds the inspected content version; retries cannot
 	// turn one upload into authority for an unrelated version.
-	if previous, err := s.Project.Delivery(ctx, task, commit); err == nil && previous.Purpose == value.Purpose && previous.ExecutionID == value.ExecutionID && previous.Generation == value.Generation && previous.CardRevision == value.CardRevision && previous.Remote == value.Remote && previous.Ref == value.Ref {
+	key := "delivery-" + digestDelivery(value)
+	previous, err := s.Project.Delivery(ctx, task, commit)
+	state, ok = clientdelivery.Step(state, clientdelivery.Receipt{
+		SameSubject: err == nil && previous.TaskID == task && previous.Commit == commit && previous.Purpose == value.Purpose && previous.ExecutionID == value.ExecutionID && previous.Remote == value.Remote && previous.Ref == value.Ref,
+		SameVersion: previous.Generation == value.Generation && previous.CardRevision == value.CardRevision,
+	}, params)
+	if !ok {
+		return value, errors.New(config.Text("remote.git_delivery_mismatch"))
+	}
+	if state.Phase == clientdelivery.PhaseReusing {
 		value = previous
 	}
-	key := "delivery-" + digestDelivery(value)
+	if _, ok := clientdelivery.Step(state, clientdelivery.Publish{KeyBound: key == "delivery-"+digestDelivery(value)}, params); !ok {
+		return value, errors.New(config.Text("remote.git_delivery_mismatch"))
+	}
 	return s.Project.PublishDelivery(ctx, key, value, *credential.Claim())
 }
 
@@ -124,14 +147,16 @@ func (s *Session) FetchDelivery(ctx context.Context, dir, task, commit string) (
 	if err != nil {
 		return value, err
 	}
-	if value.Remote != s.Info.Remote || value.Ref != api.DeliveryRef(s.Info.ID, task, value.Generation, commit) || !api.CommitSHA(commit) {
+	sameSubject := value.TaskID == task && value.Commit == commit && value.Remote == s.Info.Remote && value.Ref == api.DeliveryRef(s.Info.ID, task, value.Generation, commit) && api.CommitSHA(commit)
+	if !sameSubject {
 		return value, errors.New(config.Text("remote.git_delivery_mismatch"))
 	}
 	if err := s.transport().Verify(ctx, dir); err != nil {
 		return value, err
 	}
 	exists, err := observeTransportRef(ctx, s.transport(), dir, value.Ref, commit)
-	if err != nil || !exists {
+	params := clientdelivery.Params{}
+	if _, ok := clientdelivery.Step(clientdelivery.Initial(params), clientdelivery.Fetch{SameSubject: sameSubject, Bound: true, Observed: err == nil && exists}, params); !ok {
 		return value, errors.Join(err, s.transportFailure("git_commit_unavailable"))
 	}
 	if err := s.transport().FetchObject(ctx, dir, value.Ref); err != nil {

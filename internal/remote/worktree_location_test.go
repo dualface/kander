@@ -269,3 +269,37 @@ func TestPrepareWorktreeRefusesABareRepository(t *testing.T) {
 		t.Fatalf("nothing is created in Git's own worktrees directory: %v", err)
 	}
 }
+
+func TestPrepareWorktreeRefusesAnUnknownIntentPhase(t *testing.T) {
+	isolateGlobalGit(t)
+	f := newIntegrationGitFixture(t)
+	task := f.publishedBaseline()
+	branch := api.ExecutionBranch(f.a.Info.ID, task.TaskID, f.credential.Generation)
+	f.recordWorktreeIntent(task, branch)
+	path := f.intentFile(task)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var intent remote.ExecutionWorktree
+	if err := json.Unmarshal(data, &intent); err != nil {
+		t.Fatal(err)
+	}
+	intent.Phase = "unknown"
+	data, err = json.Marshal(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.a.PrepareWorktree(t.Context(), f.first, f.base, f.credential); err == nil {
+		t.Fatal("accepted an unknown worktree phase")
+	}
+	if after, err := os.ReadFile(path); err != nil || string(after) != string(data) {
+		t.Fatalf("intent changed on refusal: %q %v", after, err)
+	}
+	if _, err := os.Lstat(intent.Path); !os.IsNotExist(err) {
+		t.Fatalf("worktree created on refusal: %v", err)
+	}
+}

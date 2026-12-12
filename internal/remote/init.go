@@ -12,6 +12,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/statemachine/clientrebind"
 )
 
 // NewInitCommand builds kander init, which binds a checkout to a service project. It never
@@ -73,8 +74,9 @@ func runInit(args []string, url string, urlGiven bool, name string, nameGiven bo
 	}
 	ctx, cancel := commandContext()
 	defer cancel()
+	protocol := rebindProtocol{state: clientrebind.Initial(clientrebind.Params{})}
 	if rebind {
-		if err := rebindCheckout(ctx, cfg, dir, local, yes); err != nil {
+		if err := protocol.rebindCheckout(ctx, cfg, dir, local, yes); err != nil {
 			return fail(err)
 		}
 		if errors.Is(ctx.Err(), context.Canceled) {
@@ -83,6 +85,9 @@ func runInit(args []string, url string, urlGiven bool, name string, nameGiven bo
 		var finish context.CancelFunc
 		ctx, finish = commandContext()
 		defer finish()
+	}
+	if !protocol.advance(clientrebind.Register{Requested: rebind}) {
+		return fail(errors.New(config.Text("remote.rebind_project_unbound")))
 	}
 	session, err := OpenWith(ctx, cfg, dir, OpenOptions{QuietPolicy: true, LocalBinding: local})
 	if err != nil {

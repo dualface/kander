@@ -12,9 +12,20 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/statemachine/clientrebind"
 )
 
-func rebindCheckout(ctx context.Context, cfg *config.Config, dir string, local, yes bool) error {
+type rebindProtocol struct{ state clientrebind.State }
+
+func (r *rebindProtocol) advance(event clientrebind.Event) bool {
+	next, ok := clientrebind.Step(r.state, event, clientrebind.Params{})
+	if ok {
+		r.state = next
+	}
+	return ok
+}
+
+func (r *rebindProtocol) rebindCheckout(ctx context.Context, cfg *config.Config, dir string, local, yes bool) error {
 	if err := RequireBinding(cfg); err != nil {
 		return err
 	}
@@ -62,13 +73,13 @@ func rebindCheckout(ctx context.Context, cfg *config.Config, dir string, local, 
 	if err != nil {
 		return err
 	}
-	if info.Remote == "" {
+	if !r.advance(clientrebind.Inspect{Compatible: v.Protocol >= 6, Repository: local || target != "", Bound: info.Remote != ""}) {
 		return errors.New(config.Text("remote.rebind_project_unbound"))
 	}
-	if target != "" && target == info.Remote {
+	if r.advance(clientrebind.Unchanged{SameTarget: target != "" && target == info.Remote}) {
 		return nil
 	}
-	if !yes && !policyInteractive() {
+	if !r.advance(clientrebind.Prompt{Yes: yes, Interactive: !yes && policyInteractive()}) {
 		return command.Interactive(config.Text("remote.rebind_needs_yes"))
 	}
 	// Create a local identity only after the interactive gate. An origin target
@@ -99,20 +110,29 @@ func rebindCheckout(ctx context.Context, cfg *config.Config, dir string, local, 
 	remark("binding_change", config.Text("remote.rebind_preview", readableBinding(info.Remote), readableBinding(target)))
 	if !yes {
 		fmt.Fprint(stderr, config.Text("remote.rebind_confirm"))
-		if !confirmRebind(policyPromptIn) {
-			return command.Exit(1)
-		}
-		// A human question gets a fresh bounded request budget, while explicit
-		// cancellation still prevents the write.
-		if errors.Is(ctx.Err(), context.Canceled) {
+	}
+	confirmed := yes || confirmRebind(policyPromptIn)
+	if !r.advance(clientrebind.CompareSwap{Confirmed: confirmed, TargetValid: target != "" && target != info.Remote, NotCancelled: !errors.Is(ctx.Err(), context.Canceled)}) {
+		if ctx.Err() != nil && confirmed {
 			return ctx.Err()
 		}
+		return command.Exit(1)
+	}
+	if !yes {
+		// A human question gets a fresh bounded request budget, while explicit
+		// cancellation still prevents the write.
 		fresh, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		ctx = fresh
 	}
 	_, err = c.Project(info.ID).Rebind(ctx, client.NewKey(), api.ProjectBindingUpdate{ExpectedRemote: info.Remote, Remote: target})
-	return err
+	if !r.advance(clientrebind.Committed{Accepted: err == nil}) {
+		if err != nil {
+			return err
+		}
+		return command.Exit(1)
+	}
+	return nil
 }
 
 func readableBinding(remote string) string {
