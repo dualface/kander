@@ -13,6 +13,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
+	receipt "github.com/dualface/kander/v2/internal/statemachine/clientlaunchreceipt"
 )
 
 func recoverRemoteLaunch(ctx context.Context, service *remote.Session, journal *remote.ActionJournal) error {
@@ -20,8 +21,19 @@ func recoverRemoteLaunch(ctx context.Context, service *remote.Session, journal *
 	if value.ClaimInput == nil {
 		return launchError("remote.launch_reconciliation_required", journal.Path)
 	}
+	stopped, err := restartLaunchDecision(journal)
+	if err != nil {
+		return err
+	}
+	var disposition receipt.Event = receipt.Unresolve{}
+	if stopped {
+		disposition = receipt.AutoFail{}
+	}
+	settled, err := nextLaunchReceipt(journal, disposition)
+	if err != nil {
+		return err
+	}
 	var grant api.ClaimGrant
-	var err error
 	if value.Takeover {
 		if value.PreviousProof != nil {
 			grant, err = service.Project.Handoff(ctx, value.ClaimKey, value.TaskID, *value.ClaimInput, *value.PreviousProof)
@@ -45,14 +57,15 @@ func recoverRemoteLaunch(ctx context.Context, service *remote.Session, journal *
 	if err := service.SaveCredential(credential); err != nil {
 		return err
 	}
-	if value.LaunchStopProof().Stopped {
-		if err := abandonUnlaunchedGeneration(ctx, service, credential, value.Takeover, journal, ""); err != nil {
+	if stopped {
+		if err := commitAbandonment(ctx, service, credential, value.Takeover, journal, settled, ""); err != nil {
 			return err
 		}
 		return launchError("remote.launch_no_executor_reconciled", journal.Path)
 	}
 	_ = startRemoteWorker(service.Home)
-	value.Phase = "unresolved"
+	// A stale-policy retry may have refreshed ClaimInput during replay.
+	value.Phase = settled.Phase
 	if err := journal.SaveDurable(); err != nil {
 		return err
 	}
@@ -88,16 +101,25 @@ func claimJournaled(ctx context.Context, service *remote.Session, journal *remot
 }
 
 func freezeRemoteLaunch(journal *remote.ActionJournal, task string, input api.ClaimRequest, proof *client.Claim, takeover bool, taskFile string) error {
-	journal.Value.ClaimKey = client.NewKey()
-	journal.Value.ClaimInput, journal.Value.PreviousProof = &input, proof
-	journal.Value.TaskID, journal.Value.Takeover, journal.Value.TaskFile = task, takeover, taskFile
-	if input.Start != nil {
-		journal.Value.Session, journal.Value.Window = input.Start.Session, input.Start.Window
+	next, err := nextLaunchReceipt(journal, receipt.ClaimPending{})
+	if err != nil {
+		return err
 	}
-	journal.Value.Phase = "claim-pending"
-	// Frozen before the claim: until the launch records that it sent the agent
-	// command, the receipt proves the command was never sent.
-	journal.Value.AgentCommand = remote.AgentCommandPending
+	next.ClaimKey = client.NewKey()
+	next.ClaimInput, next.PreviousProof = &input, proof
+	next.TaskID, next.Takeover, next.TaskFile = task, takeover, taskFile
+	if input.Start != nil {
+		next.Session = input.Start.Session
+		if input.Start.Window != "" {
+			state, ok := receipt.Step(next.LaunchReceipt(), receipt.RecordWindow{}, receipt.Params{})
+			if !ok {
+				return launchError("remote.launch_reconciliation_required", journal.Path)
+			}
+			next = next.WithLaunchReceipt(state)
+			next.Window = input.Start.Window
+		}
+	}
+	journal.Value = next
 	return journal.SaveDurable()
 }
 
@@ -107,6 +129,15 @@ func freezeRemoteLaunch(journal *remote.ActionJournal, task string, input api.Cl
 var abandonUnlaunchedGenerationFn = abandonUnlaunchedGeneration
 
 func abandonUnlaunchedGeneration(ctx context.Context, service *remote.Session, credential remote.Credential, takeover bool, journal *remote.ActionJournal, reason string) error {
+	failed, err := nextLaunchReceipt(journal, receipt.Fail{})
+	if err != nil {
+		return err
+	}
+	return commitAbandonment(ctx, service, credential, takeover, journal, failed, reason)
+}
+
+// Only the live cleanup gate or a locked automatic rollback can stage failed.
+func commitAbandonment(ctx context.Context, service *remote.Session, credential remote.Credential, takeover bool, journal *remote.ActionJournal, failed remote.LocalAction, reason string) error {
 	var err error
 	if takeover {
 		state, readErr := service.Project.ExecutionState(ctx, credential.TaskID, *credential.Claim())
@@ -124,7 +155,7 @@ func abandonUnlaunchedGeneration(ctx context.Context, service *remote.Session, c
 	if err := remote.RemoveCredential(service.Home, credential); err != nil {
 		return err
 	}
-	journal.Value.Phase = "failed"
+	journal.Value = failed
 	return journal.Save()
 }
 
@@ -135,7 +166,7 @@ func journalAgentSession(journal *remote.ActionJournal, l sessionLaunch, cfg *co
 	if journal == nil {
 		return newAgentSessionWithContext(l, cfg)
 	}
-	if journal.Value.Phase == "session-ready" {
+	if receipt.ReuseSession(launchSnapshot(journal.Value), receipt.Params{}) {
 		name, reference, _ := strings.Cut(journal.Value.Session, " ")
 		if name != agent || reference != "" && !config.ValidSessionReference(reference) {
 			return AgentSession{}, launchError("remote.launch_reconciliation_required", journal.Path)
@@ -153,15 +184,19 @@ func journalAgentSession(journal *remote.ActionJournal, l sessionLaunch, cfg *co
 	if err := requireSessionAllocator(provider, l); err != nil {
 		return AgentSession{}, err
 	}
-	journal.Value.Phase = "allocating-session"
-	if err := journal.Save(); err != nil {
+	if err := saveLaunchTransition(journal, receipt.BeginAllocate{}, false); err != nil {
 		return AgentSession{}, err
 	}
 	session, err := newAgentSessionWithContext(l, cfg)
 	if err != nil {
 		return session, err
 	}
-	journal.Value.Session, journal.Value.Phase = session.Render(), "session-ready"
+	next, err := nextLaunchReceipt(journal, receipt.ReadyAllocate{})
+	if err != nil {
+		return session, err
+	}
+	next.Session = session.Render()
+	journal.Value = next
 	return session, journal.Save()
 }
 
@@ -175,15 +210,16 @@ func journalDeferredAgentSession(journal *remote.ActionJournal, l sessionLaunch,
 	if journal == nil {
 		return newAgentSessionWithContext(l, cfg)
 	}
-	if journal.Value.AllocationState == remote.AllocationReady {
+	if receipt.ReuseDeferred(launchSnapshot(journal.Value), receipt.Params{}) {
 		name, reference, _ := strings.Cut(journal.Value.Session, " ")
 		if name != agent || reference != "" && !config.ValidSessionReference(reference) {
 			return AgentSession{}, launchError("remote.launch_reconciliation_required", journal.Path)
 		}
 		return AgentSession{Agent: name, Reference: reference}, nil
 	}
-	if journal.Value.AllocationState == remote.AllocationPending {
-		return AgentSession{}, launchError("remote.launch_reconciliation_required", journal.Path)
+	allocating, err := nextLaunchReceipt(journal, receipt.BeginDeferred{})
+	if err != nil {
+		return AgentSession{}, err
 	}
 	provider, err := sessionProviderOf(cfg, agent)
 	if err != nil {
@@ -196,7 +232,7 @@ func journalDeferredAgentSession(journal *remote.ActionJournal, l sessionLaunch,
 	if err := requireSessionAllocator(provider, l); err != nil {
 		return AgentSession{}, err
 	}
-	journal.Value.AllocationState = remote.AllocationPending
+	journal.Value = allocating
 	if err := journal.Save(); err != nil {
 		return AgentSession{}, err
 	}
@@ -204,6 +240,11 @@ func journalDeferredAgentSession(journal *remote.ActionJournal, l sessionLaunch,
 	if err != nil {
 		return session, err
 	}
-	journal.Value.Session, journal.Value.AllocationState = session.Render(), remote.AllocationReady
+	next, err := nextLaunchReceipt(journal, receipt.ReadyDeferred{})
+	if err != nil {
+		return session, err
+	}
+	next.Session = session.Render()
+	journal.Value = next
 	return session, journal.Save()
 }

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 
 	"github.com/dualface/kander/v2/internal/fs"
+	control "github.com/dualface/kander/v2/internal/statemachine/clientlaunchcontrol"
+	receipt "github.com/dualface/kander/v2/internal/statemachine/clientlaunchreceipt"
 )
 
 // The message ids of LaunchStopProof.Reason. Each names the conclusion or the condition that
@@ -83,14 +85,21 @@ func (s *Session) TaskLaunchStopProof(ctx context.Context, credential Credential
 	if err != nil {
 		return LaunchStopProof{Reason: LaunchProofReceiptsUnavailable}, err
 	}
-	if ambiguous {
+	params := control.Params{}
+	selection, ok := control.Step(control.Initial(params), control.SelectReceipt{
+		Ambiguous: ambiguous, Found: name != "", OtherTask: otherTask,
+	}, params)
+	if !ok {
 		return refuse(LaunchProofAmbiguous)
 	}
-	if name == "" {
-		if otherTask {
-			return refuse(LaunchProofOtherTask)
-		}
+	switch selection.Result {
+	case control.ResultInspect:
+	case control.ResultMissing:
 		return refuse(LaunchProofNoReceipt)
+	case control.ResultOtherTask:
+		return refuse(LaunchProofOtherTask)
+	default:
+		return refuse(LaunchProofAmbiguous)
 	}
 	path := filepath.Join(s.launchActionsDir(), name)
 	file, err := fs.OpenExistingLockFile(s.Home, path+".lock")
@@ -106,7 +115,7 @@ func (s *Session) TaskLaunchStopProof(ctx context.Context, credential Credential
 		if err != nil {
 			return LaunchStopProof{Reason: LaunchProofReceiptsUnavailable}, err
 		}
-		return refuse(LaunchProofStarterRunning)
+		return launchStopDecision(receipt.State{}, held), nil
 	}
 	proof, err := s.readHeldTaskLaunch(path, credential)
 	if releaseErr := errors.Join(lock.Unlock(), file.Close()); releaseErr != nil && err == nil {
@@ -136,15 +145,30 @@ func (s *Session) readHeldTaskLaunch(path string, credential Credential) (Launch
 // LaunchStopProof evaluates a validated receipt under its exclusive lock.
 // Only the two phases before command delivery can prove a safe rollback.
 func (action *LocalAction) LaunchStopProof() LaunchStopProof {
-	switch {
-	case action.Window != "":
-		return LaunchStopProof{Reason: LaunchProofWindowRecorded}
-	case action.AgentCommand == AgentCommandSent:
-		return LaunchStopProof{Reason: LaunchProofCommandSent}
-	case action.AgentCommand != AgentCommandPending:
-		return LaunchStopProof{Reason: LaunchProofCommandUnrecorded}
-	case action.Phase != "claim-pending" && action.Phase != "launching":
+	return launchStopDecision(action.LaunchReceipt(), true)
+}
+
+func launchStopDecision(state receipt.State, held bool) LaunchStopProof {
+	params := control.Params{}
+	next, ok := control.Step(control.Initial(params), control.EvalStopProof{
+		LockHeld: held, PreCommand: receipt.PreCommand(state, receipt.Params{}),
+		WindowRecorded: state.WindowRecorded, Pending: state.Command == receipt.CommandPending, Sent: state.Command == receipt.CommandSent,
+	}, params)
+	if !ok {
 		return LaunchStopProof{Reason: LaunchProofAmbiguous}
 	}
-	return LaunchStopProof{Stopped: true, Reason: LaunchProofStopped}
+	switch next.Result {
+	case control.ResultRunning:
+		return LaunchStopProof{Reason: LaunchProofStarterRunning}
+	case control.ResultWindow:
+		return LaunchStopProof{Reason: LaunchProofWindowRecorded}
+	case control.ResultSent:
+		return LaunchStopProof{Reason: LaunchProofCommandSent}
+	case control.ResultUnrecorded:
+		return LaunchStopProof{Reason: LaunchProofCommandUnrecorded}
+	case control.ResultStopped:
+		return LaunchStopProof{Stopped: true, Reason: LaunchProofStopped}
+	default:
+		return LaunchStopProof{Reason: LaunchProofAmbiguous}
+	}
 }

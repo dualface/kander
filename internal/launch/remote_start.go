@@ -16,6 +16,7 @@ import (
 	"github.com/dualface/kander/v2/internal/issue"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
+	receipt "github.com/dualface/kander/v2/internal/statemachine/clientlaunchreceipt"
 )
 
 // remoteCall bounds one server call of a start.
@@ -92,18 +93,23 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if err := gateLaunch(cfg, launcherOverride, launchWouldStart(current, retryFailed)); err != nil {
 		return result, err
 	}
-	journal, fresh, err := session.BeginActionGated("task-launch", launchReceiptInput{task.TaskID, input}, retryFailed, actionGate(cfg, launcherOverride, retryFailed))
+	journal, _, err := session.BeginActionGated("task-launch", launchReceiptInput{task.TaskID, input}, retryFailed, actionGate(cfg, launcherOverride, retryFailed))
 	if err != nil {
 		return result, err
 	}
 	defer journal.Close()
-	if !fresh && journal.Value.Phase == "complete" && len(journal.Value.Result) != 0 {
+	snapshot := launchSnapshot(journal.Value)
+	params := receipt.Params{}
+	if receipt.Replay(snapshot, params) {
+		if len(journal.Value.Result) == 0 {
+			return result, launchError("remote.launch_reconciliation_required", journal.Path)
+		}
 		return completedRemoteLaunch(journal)
 	}
-	if !fresh && journal.Value.Phase == "failed" {
+	if receipt.Settled(snapshot, params) {
 		return result, launchError("remote.native_attempt_settled", journal.Path)
 	}
-	if !fresh && journal.Value.Phase != "failed" && journal.Value.Phase != "prepared" && journal.Value.Phase != "session-ready" {
+	if !receipt.Startable(snapshot, params) {
 		ctx, cancel := call()
 		defer cancel()
 		return result, recoverRemoteLaunch(ctx, session, journal)
@@ -487,9 +493,17 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	executionUpdate := func(u api.ExecutionUpdate) error {
 		ctx, cancel := call()
 		defer cancel()
+		var unresolved remote.LocalAction
+		if u.Action == api.ExecutionUnresolve {
+			next, err := nextLaunchReceipt(journal, receipt.Unresolve{})
+			if err != nil {
+				return err
+			}
+			unresolved = next
+		}
 		_, err := session.Project.Execution(ctx, client.NewKey(), task.TaskID, u, own)
 		if err == nil && u.Action == api.ExecutionUnresolve {
-			journal.Value.Phase = "unresolved"
+			journal.Value = unresolved
 			return journal.SaveDurable()
 		}
 		return err
@@ -587,8 +601,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			return err
 		}
 		promptAttempted = true
-		journal.Value.Phase = "prompt-attempted"
-		return journal.Save()
+		return saveLaunchTransition(journal, receipt.EnterPromptAttempted{}, false)
 	}
 	// The receipt must say sent before the command goes out, also after a system crash: the
 	// receipt stop proof reads a pending value as a command that was never sent.
@@ -600,8 +613,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		if err := check(); err != nil {
 			return err
 		}
-		journal.Value.AgentCommand = remote.AgentCommandSent
-		return journal.SaveDurable()
+		return saveLaunchTransition(journal, receipt.MarkCommandSent{}, true)
 	}
 	if input.Interrupt != nil {
 		plan.interrupted = input.Interrupt.checkpoint
@@ -610,19 +622,8 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		ctx, cancel := call()
 		defer cancel()
 		state, err := session.Project.ExecutionState(ctx, task.TaskID, own)
-		if api.IsCode(err, api.CodeHeldByOther) || api.IsCode(err, api.CodeLeaseInvalid) || api.IsCode(err, api.CodeTakenOver) {
-			return verdictSuperseded
-		}
-		if err != nil {
-			return verdictKeep
-		}
-		if state.Standing.Superseded {
-			return verdictSuperseded
-		}
-		if state.Standing.Evidence || promptAttempted {
-			return verdictKeep
-		}
-		return verdictCleanup
+		superseded := api.IsCode(err, api.CodeHeldByOther) || api.IsCode(err, api.CodeLeaseInvalid) || api.IsCode(err, api.CodeTakenOver) || (err == nil && state.Standing.Superseded)
+		return judgeLaunchPlan(superseded, err == nil, err == nil && state.Standing.Evidence, promptAttempted)
 	}
 
 	if !plan.capabilities().Container {
@@ -676,8 +677,13 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	var location func(LaunchOutcome) error
 	if plan.capabilities().Container {
 		location = func(outcome LaunchOutcome) error {
+			next, err := nextLaunchReceipt(journal, receipt.RecordWindow{})
+			if err != nil {
+				return err
+			}
 			credential.Window = locationOf(plan, outcome)
-			journal.Value.Window = credential.Window
+			next.Window = credential.Window
+			journal.Value = next
 			if err := journal.Save(); err != nil {
 				return err
 			}
@@ -735,8 +741,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		agentSession.Reference, choice.Model, choice.Effort, prepared.SettingsFile,
 	))
 	inv = withInvocationEnvironment(plan, inv, agentStartEnvironment(execution, input.StartOrder, agentName, codeMode))
-	journal.Value.Phase = "launching"
-	if err := journal.SaveDurable(); err != nil {
+	if err := saveLaunchTransition(journal, receipt.EnterLaunching{}, true); err != nil {
 		return result, err
 	}
 	name := windowName(board.Entry{TaskID: task.TaskID}, original)
@@ -755,7 +760,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			return result, nil
 		}
 		diagnosticOutcome := "unresolved"
-		if !failure.DeliveryUnknown && failure.Verdict == verdictCleanup && failure.CloseError == "" {
+		if liveLaunchCleanup(failure) {
 			ctx, cancel := call()
 			rollbackErr := abandonUnlaunchedGenerationFn(ctx, session, credential, input.Takeover, journal, plan.diagnostics.rollbackReason(failure.Err))
 			cancel()
@@ -846,11 +851,15 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			return result, unresolved
 		}
 	}
-	journal.Value.Result, err = json.Marshal(taskLaunchReceipt{TaskID: task.TaskID, Size: kind, Tier: tier, Agent: agentName, Launcher: plan.Launcher, Target: plan.Target, Container: outcome.Container, Pane: outcome.Pane, SessionMarked: outcome.SessionMarked})
+	completed, err := nextLaunchReceipt(journal, receipt.Complete{})
 	if err != nil {
 		return result, err
 	}
-	journal.Value.Phase = "complete"
+	completed.Result, err = json.Marshal(taskLaunchReceipt{TaskID: task.TaskID, Size: kind, Tier: tier, Agent: agentName, Launcher: plan.Launcher, Target: plan.Target, Container: outcome.Container, Pane: outcome.Pane, SessionMarked: outcome.SessionMarked})
+	if err != nil {
+		return result, err
+	}
+	journal.Value = completed
 	if err := journal.Save(); err != nil {
 		return result, &UnresolvedError{TaskID: task.TaskID, Window: credential.Window, Reason: err.Error(), Command: "kander"}
 	}

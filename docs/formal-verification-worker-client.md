@@ -163,3 +163,18 @@ and [signal tests](../internal/launch/interrupt_test.go) exercise the Go
 effects. The proofs assume accurate pane, provider and service observations,
 server idempotency for the frozen call, reliable signal delivery, mutual
 exclusion and atomic journal and credential replacement.
+
+## Task-launch receipt and stop proof
+
+[ClientLaunchReceipt](../formal/KanderFormal/Machines/ClientLaunchReceipt.lean) models one execution ID at a time. [The two registry entries](../formal/KanderFormal/Alphabets/ClientLaunchReceipt.lean) generate the following kernels.
+
+| Kernel | Differential replay | Production boundary |
+| --- | --- | --- |
+| `clientlaunchreceipt` | 14 events, depth 5, 252 state-event rows | [Journal creation](../internal/remote/local_action.go), [schema-1 codec](../internal/remote/launch_receipt.go), [starter](../internal/launch/remote_start.go), [allocation and recovery](../internal/launch/remote_launch_receipt.go) |
+| `clientlaunchcontrol` | Full Boolean alphabet, depth 1, 96 rows | [Live failure judgment and restart](../internal/launch/kernel.go), [locked stop proof](../internal/remote/launch_stop_proof.go) |
+
+The nine persisted phases are `prepared`, `allocating-session`, `session-ready`, `claim-pending`, `launching`, `prompt-attempted`, `complete`, `failed` and `unresolved`. Absent and unknown represent the initial and unrecognized inputs. A failed attempt can retry only under a new execution ID. The deferred session allocator changes `AllocationState` while preserving `claim-pending`. A deferred allocation in progress blocks a second allocation and entry into launch. The starter flushes the pending marker before the claim and the sent marker before issuing the agent command. An interrupted flush never authorizes the command.
+
+[Transition proofs](../formal/KanderFormal/Proofs/ClientLaunchReceipt.lean) cover every receipt event and show that a sent marker survives any finite sequence of accepted transitions. [Recovery proofs](../formal/KanderFormal/Proofs/ClientLaunchRecovery.lean) connect the snapshot query to the control decision and the automatic failure transition. Rollback after restart requires a matching receipt reread under its exclusive lock, a pending command, no window and either `claim-pending` or `launching`. A live starter can instead establish cleanup from a known delivery outcome, a cleanup verdict and successful closure. Supersession takes precedence over cleanup. A failed observation or evidence of work keeps the executor. The two entries and progress list register 32 theorems in the axiom audit.
+
+Finite recovery assumes retries eventually obtain the lock, settle the same claim and persist the outcome. Failed attempts that leave the last durable snapshot unchanged are stuttering steps. The filesystem, exclusive lock and flush guarantees, execution identity checks, service observations, process and pane operations and interruption callbacks remain Go or external obligations. [Negative controls](../internal/launch/kernel_test.go) check that rejected events preserve both the journal and its file. [Breakpoint tests](../internal/launch/start_order_breakpoint_test.go) compare the locked stop proof with real claim recovery, including sent, legacy and unknown receipts.

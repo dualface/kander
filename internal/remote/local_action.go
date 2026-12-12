@@ -70,8 +70,20 @@ type ActionJournal struct {
 	close func() error
 }
 
-func (a *ActionJournal) Save() error  { return a.save() }
-func (a *ActionJournal) Close() error { return a.close() }
+func (a *ActionJournal) Save() error { return a.save() }
+
+// LockHeld reports whether this handle still owns the journal lock.
+// The starter uses the handle synchronously until its deferred Close.
+func (a *ActionJournal) LockHeld() bool { return a.close != nil }
+
+func (a *ActionJournal) Close() error {
+	if !a.LockHeld() {
+		return nil
+	}
+	release := a.close
+	a.close = nil
+	return release()
+}
 
 // syncActionFile flushes a saved receipt; UseActionSyncForTest replaces it.
 var syncActionFile = fs.SyncFile
@@ -340,19 +352,15 @@ func (s *Session) beginActionGated(kind string, logical any, retryFailed bool, g
 			return nil, false, err
 		}
 	}
-	if existing != nil {
+	if existing != nil && !(retryFailed && existing.failedAttempt()) {
 		journal.Value = *existing
-		if journal.Value.Phase == "failed" && retryFailed {
-			journal.Value = LocalAction{Schema: 1, Kind: kind, ExecutionID: NewExecutionID(), Phase: "prepared"}
-			if err := journal.Save(); err != nil {
-				_ = journal.Close()
-				return nil, false, err
-			}
-			return journal, true, nil
-		}
 		return journal, false, nil
 	}
-	journal.Value = LocalAction{Schema: 1, Kind: kind, ExecutionID: NewExecutionID(), Phase: "prepared"}
+	journal.Value, err = newPreparedAction(kind)
+	if err != nil {
+		_ = journal.Close()
+		return nil, false, err
+	}
 	if err := journal.Save(); err != nil {
 		_ = journal.Close()
 		return nil, false, err
