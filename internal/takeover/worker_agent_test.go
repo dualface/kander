@@ -1,15 +1,20 @@
 package takeover
 
 import (
+	"context"
 	"errors"
-	"os/exec"
-
-	"github.com/dualface/kander/v2/internal/launch"
-	"github.com/dualface/kander/v2/internal/terminal"
-	"github.com/dualface/kander/v2/internal/worker"
 	"os"
+	"os/exec"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/dualface/kander/v2/internal/config"
+
+	"github.com/dualface/kander/v2/internal/launch"
+	"github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/internal/terminal"
+	"github.com/dualface/kander/v2/internal/worker"
 )
 
 func TestWorkerStopsBusySessionAndPreservesItsContainer(t *testing.T) {
@@ -27,7 +32,7 @@ func TestWorkerStopsBusySessionAndPreservesItsContainer(t *testing.T) {
 	// Hide the optional process inspector to exercise the supported exit-command
 	// fallback of a backend with session facts alone.
 	plain := struct{ terminal.Backend }{backend}
-	if err := stopWorkerPane(t.Context(), plain, program, address, launch.AgentSession{Agent: "claude", Reference: "session-1"}, nil); err != nil {
+	if err := stopWorkerPane(t.Context(), plain, program, address, launch.AgentSession{Agent: "claude", Reference: "session-1"}, nil, workerProcessOps{}); err != nil {
 		t.Fatal(err)
 	}
 	log, err := os.ReadFile(os.Getenv("KANBAN_HERDR_LOG") + ".prompt")
@@ -73,27 +78,84 @@ func TestWorkerStopReadinessOnlyLooksTheProgramUp(t *testing.T) {
 	}
 }
 
+type recheckedWorkerPane struct {
+	terminal.Backend
+	first, second terminal.PaneFacts
+	calls         []string
+}
+
+func (*recheckedWorkerPane) Capabilities() terminal.Capabilities {
+	return terminal.Capabilities{Container: true, PaneMetadata: true, ForegroundProcess: true}
+}
+
+func (b *recheckedWorkerPane) PaneFacts(context.Context, terminal.Conn, string) (terminal.PaneFacts, error) {
+	b.calls = append(b.calls, "pane")
+	if len(b.calls) == 1 {
+		return b.first, nil
+	}
+	return b.second, nil
+}
+
+func (b *recheckedWorkerPane) ProcessFacts(context.Context, terminal.Conn, string) ([]terminal.ForegroundProcess, error) {
+	b.calls = append(b.calls, "inspect")
+	return []terminal.ForegroundProcess{{PID: 123, Name: "agent"}}, nil
+}
+
+func (b *recheckedWorkerPane) DeliverText(context.Context, terminal.Conn, string, string) error {
+	b.calls = append(b.calls, "text")
+	return errors.New("unexpected exit command")
+}
+
 func TestWorkerPaneStillOwnedAfterProcessCollection(t *testing.T) {
-	_, address, ok := terminal.ParseWindow("herdr:w1:t8:w1:p8")
-	if !ok || address.Container == "" {
-		t.Fatal("fixture needs an owned container")
+	address := terminal.Address{Container: "original", Pane: "pane"}
+	session := launch.AgentSession{Agent: "agent", Reference: "session"}
+	lookup := func(string) (config.AgentDefinition, error) {
+		return config.AgentDefinition{ProcessName: "agent", ExitCommand: "/exit"}, nil
 	}
-	current := terminal.PaneFacts{Container: address.Container}
-	if !workerPaneStillOwned(current, address) {
-		t.Fatal("stable container refused")
-	}
-	current.Gone = true
-	if workerPaneStillOwned(current, address) {
-		t.Fatal("disappeared pane accepted")
-	}
-	current.Gone = false
-	current.Container = ""
-	if workerPaneStillOwned(current, address) {
-		t.Fatal("missing container accepted")
-	}
-	_, other, _ := terminal.ParseWindow("herdr:w1:t9:w1:p8")
-	current.Container = other.Container
-	if workerPaneStillOwned(current, address) {
-		t.Fatal("moved pane accepted")
+	first := terminal.PaneFacts{Container: address.Container, Command: "agent", SessionMarker: session.Reference, Dead: "0", InMode: "0"}
+	for _, tc := range []struct {
+		name, container string
+		gone, stable    bool
+	}{
+		{name: "gone", container: address.Container, gone: true},
+		{name: "missing container"},
+		{name: "moved", container: "other"},
+		{name: "stable", container: address.Container, stable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &recheckedWorkerPane{first: first, second: first}
+			b.second.Gone, b.second.Container = tc.gone, tc.container
+			target := process.ProcessFacts{PID: 123, Executable: "agent", Start: "fake-start"}
+			// Stop the positive control at the fake terminator, before the exit wait.
+			terminated := errors.New("fake termination")
+			ops := workerProcessOps{
+				observe: func(_ context.Context, pid int) (process.ProcessFacts, error) {
+					b.calls = append(b.calls, "observe")
+					if pid != target.PID {
+						t.Fatalf("observed PID %d", pid)
+					}
+					return target, nil
+				},
+				boot: func() (string, error) {
+					b.calls = append(b.calls, "boot")
+					return "fake-boot", nil
+				},
+				terminate: func(_ context.Context, facts process.ProcessFacts, boot string) error {
+					b.calls = append(b.calls, "terminate")
+					if facts != target || boot != "fake-boot" {
+						t.Fatalf("unexpected target: %+v %q", facts, boot)
+					}
+					return terminated
+				},
+			}
+			err := stopWorkerPane(t.Context(), b, "fake", address, session, lookup, ops)
+			want := []string{"pane", "inspect", "observe", "boot", "pane"}
+			if tc.stable {
+				want = append(want, "terminate")
+			}
+			if err == nil || errors.Is(err, terminated) != tc.stable || !slices.Equal(b.calls, want) {
+				t.Fatalf("calls %v, want %v, error %v", b.calls, want, err)
+			}
+		})
 	}
 }

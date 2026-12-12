@@ -49,7 +49,9 @@ func stopWorkerAgent(ctx context.Context, target worker.AgentAddress) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	return stopWorkerPane(ctx, backend, program, address, launch.AgentSession{Agent: agent, Reference: reference}, nil)
+	return stopWorkerPane(ctx, backend, program, address, launch.AgentSession{Agent: agent, Reference: reference}, nil, workerProcessOps{
+		observe: process.ObserveProcess, boot: process.BootIdentity, terminate: process.TerminateObserved,
+	})
 }
 func sameWorkerPane(ctx context.Context, backend terminal.Backend, pane terminal.PaneFacts, session launch.AgentSession, lookup config.AgentLookup) error {
 	if backend.Capabilities().AgentIdentity {
@@ -73,7 +75,16 @@ func sameWorkerPane(ctx context.Context, backend terminal.Backend, pane terminal
 	}
 	return nil
 }
-func stopWorkerPane(ctx context.Context, backend terminal.Backend, program string, address terminal.Address, session launch.AgentSession, lookup config.AgentLookup) error {
+
+// Keep all host process operations together so a synthetic pane can be
+// exercised without observing or signalling any real process.
+type workerProcessOps struct {
+	observe   func(context.Context, int) (process.ProcessFacts, error)
+	boot      func() (string, error)
+	terminate func(context.Context, process.ProcessFacts, string) error
+}
+
+func stopWorkerPane(ctx context.Context, backend terminal.Backend, program string, address terminal.Address, session launch.AgentSession, lookup config.AgentLookup, ops workerProcessOps) error {
 	conn := probeConn(program)
 	pane, err := backend.PaneFacts(ctx, conn, address.Pane)
 	if err != nil {
@@ -101,7 +112,7 @@ func stopWorkerPane(ctx context.Context, backend terminal.Backend, program strin
 				if candidate.Name != expected {
 					continue
 				}
-				facts, err := process.ObserveProcess(ctx, candidate.PID)
+				facts, err := ops.observe(ctx, candidate.PID)
 				if err != nil || facts.Executable != expected {
 					continue
 				}
@@ -113,7 +124,7 @@ func stopWorkerPane(ctx context.Context, backend terminal.Backend, program strin
 			if target != nil {
 				// Recheck the pane after process collection. The signal itself uses a
 				// pinned process handle, so PID reuse cannot redirect it.
-				boot, err := process.BootIdentity()
+				boot, err := ops.boot()
 				if err != nil {
 					return err
 				}
@@ -127,7 +138,7 @@ func stopWorkerPane(ctx context.Context, backend terminal.Backend, program strin
 				if err := sameWorkerPane(ctx, backend, current, session, lookup); err != nil {
 					return err
 				}
-				err = process.TerminateObserved(ctx, *target, boot)
+				err = ops.terminate(ctx, *target, boot)
 				if err == nil {
 					stopped = true
 				} else if !errors.Is(err, process.ErrProcessUnsupported) {
