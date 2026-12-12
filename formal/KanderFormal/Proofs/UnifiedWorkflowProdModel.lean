@@ -106,6 +106,47 @@ theorem prodReadEntry_complete (e : ProdReadEntry) : e ∈ ProdReadEntry.all := 
 
 /-! ## Fine-grained Frame-Condition Route Authorization (`entryAllows`) -/
 
+/-- A registration must execute the registration family of ProjectBinding.
+The binding revision lives here, independently of idempotency receipts. -/
+def RegistrationEvent (e : Event) : Prop :=
+  e.name ∈ ["registerNew", "registerExisting", "commitFirstBind", "rollbackFirstBind"]
+
+def OnlyProjectRegistration (u v : UnifiedState) : Prop :=
+  ∃ p e s, RegistrationEvent e ∧ step ProjectBinding.M p u.control.binding e = some s ∧
+    v = { u with control := { u.control with binding := s } }
+
+def OnlyCardMgmtRequestConfirm (u v : UnifiedState) : Prop :=
+  ∃ p args s, step CardManagement.M p u.control.cardMgmt ⟨"confirmRequest", args⟩ = some s ∧
+    v = { u with control := { u.control with cardMgmt := s } }
+
+def OnlyDeliveryAttestation (u v : UnifiedState) : Prop :=
+  ∃ a : Attestation, ∃ m, a.Valid u.multiTakeover m ∧
+    v = { u with multiTakeover := a.apply m u.multiTakeover }
+
+def OnlyUnstartedRemoveMember (u v : UnifiedState) : Prop :=
+  ∃ r r' m card, ActivePlan u r ∧ u.reviewGateCleared = false ∧
+    RosterStep u.multiTakeover r u.reviewPub r' u.reviewPub ∧
+    m ∈ u.multiTakeover.members ∧ m.claim.gen = 0 ∧ m.card.col < 2 ∧
+    r'.detached = (m.taskID, card) :: r.detached ∧
+    v = { u with roster := some r', residual := installWindow u.residual r'.window }
+
+/-- ExecutionLedger is shared by lifecycle and execution handlers. Its
+generic field event covers window, session and workspace journal writes. -/
+def ledgerOwner (e : Event) : ProdWriteEntry :=
+  match e.name with
+  | "claim" | "start" => .postTaskClaim
+  | "takeover" => .postTaskTakeover
+  | "reclaim" => .postTaskReclaim
+  | "recover" => .postGroupRecover
+  | "relocate" => .postTaskMove
+  | "write" => .putTaskDocument
+  | _ => .postTaskExecution
+
+def OnlyExecutionLedger (entry : ProdWriteEntry) (u v : UnifiedState) : Prop :=
+  ∃ p e s, ledgerOwner e = entry ∧
+    step Shell.executionLedger.machine p (u.control.shell .executionLedger) e = some s ∧
+    v = { u with control := putShell u.control .executionLedger s }
+
 def OnlyStartOrder (u u' : UnifiedState) : Prop := u' = { u with startOrder := u'.startOrder }
 def OnlyWorkerReq (u u' : UnifiedState) : Prop := u' = { u with workerReq := u'.workerReq }
 def OnlyRoster (u u' : UnifiedState) : Prop :=
@@ -347,35 +388,35 @@ categories (`Acquire`, `Takeover`, `Reclaim`, `Renew`, `Release`, `Expire`,
 `OnlyResWrapDispatch` locked to `CoreIsWrap` on both pre- and post-states (so
 wrap dispatch cannot execute transfer/receipt/transport/upload/seal steps), and
 multi-route categories shared only where multiple production routes trigger the
-same transition (e.g., `postTaskMove`/`postTaskConfirm` on `OnlyResFinishDone`). -/
+same transition. -/
 def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   match entry with
   -- Server/project admin & control-plane routes
   | .postServerImport | .postProjectImport | .loopOfflineImport => OnlyImportPub u u'
   | .postServerGC => OnlyServerGC u u'
-  | .postProjects => OnlyServerReceipt u u'
+  | .postProjects => OnlyProjectRegistration u u'
   | .putProjectPolicy => OnlyPolicy u u'
   | .postProjectBinding => OnlyBinding u u' ∨ OnlyShell entry u u'
   | .postHostHeartbeat => OnlyHostReg u u'
   | .postIssuesImport => OnlyIssueImport u u'
   -- Task lifecycle, documents, decisions & pairwise-disjoint claim categories
   | .postTasks => OnlyCardMgmt u u'
-  | .putTaskDocument => OnlyCardMgmt u u' ∨ OnlyEvidenceDoc u u'
+  | .putTaskDocument => OnlyCardMgmt u u' ∨ OnlyEvidenceDoc u u' ∨ OnlyExecutionLedger entry u u'
   | .postTaskMove =>
     OnlyCardMgmt u u' ∨ OnlyMtIntakeOrCancel u u' ∨ OnlyMtDone u u' ∨
-    OnlyResIntakeMove u u' ∨ OnlyResFinishDone u u'
-  | .postTaskConfirm => OnlyCardMgmt u u' ∨ OnlyMtDone u u' ∨ OnlyResFinishDone u u'
+    OnlyResIntakeMove u u' ∨ OnlyResFinishDone u u' ∨ OnlyMtDelivery u u' ∨ OnlyExecutionLedger entry u u'
+  | .postTaskConfirm => OnlyCardMgmtRequestConfirm u u'
   | .postTaskAssignee => OnlyCardMgmt u u'
   | .postTaskDecisionHuman | .postTaskDecisionLeader =>
     OnlyCardMgmt u u' ∨ OnlyMtIntakeOrCancel u u'
   | .postTaskDecisionMode => OnlyCardMgmt u u'
-  | .postTaskClaim => OnlyMtClaimAcquire u u'
-  | .postTaskTakeover => OnlyMtClaimTakeover u u'
-  | .postTaskReclaim => OnlyMtClaimReclaim u u'
+  | .postTaskClaim => OnlyMtClaimAcquire u u' ∨ OnlyExecutionLedger entry u u'
+  | .postTaskTakeover => OnlyMtClaimTakeover u u' ∨ OnlyExecutionLedger entry u u'
+  | .postTaskReclaim => OnlyMtClaimReclaim u u' ∨ OnlyExecutionLedger entry u u'
   | .postTaskRenew => OnlyMtClaimRenew u u'
-  | .postTaskExecution => (OnlyServerReceipt u u' ∨ OnlyMtClaimRelease u u') ∨ OnlyShell entry u u'
+  | .postTaskExecution => OnlyMtClaimRelease u u' ∨ OnlyExecutionLedger entry u u'
   | .postTaskObservation => OnlyServerReceipt u u'
-  | .postTaskDeliveries => OnlyMtDelivery u u'
+  | .postTaskDeliveries => OnlyDeliveryAttestation u u'
   -- Residual ledger routes (STRICTLY ledger-only: CANNOT touch residual.core or slots!)
   | .putTaskResiduals | .postResidualsTriageAgent | .postResidualsTriageHuman
   | .postResidualsTriageLeader | .postResidualsAcceptHuman | .postResidualsAcceptLeader =>
@@ -399,8 +440,8 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postGroupClaim | .postGroupRenew | .postGroupObservation | .postGroupRelease => OnlyMtCoord u u'
   | .postGroupReconcile => (OnlyDynReopen u u' ∨ OnlyTargetRewrite u u') ∨ OnlyShell entry u u'
   | .postGroupRecover => OnlyMtClaimAudit u u' ∨ OnlyDynReopen u u' ∨ OnlyTargetRewrite u u' ∨
-    u' = { u with residual := ResidualProgress.recoverHolders u.residual }
-  | .postGroupRemoveMember => OnlyMtIntakeOrCancel u u' ∨ OnlyDynStray u u' ∨ OnlyDynReopen u u' ∨ OnlyRoster u u'
+    u' = { u with residual := ResidualProgress.recoverHolders u.residual } ∨ OnlyExecutionLedger entry u u'
+  | .postGroupRemoveMember => OnlyUnstartedRemoveMember u u'
   -- Dispatches & integration target execution
   | .postDispatchAction => OnlyMtDispatch u u' ∨ OnlyPreDispatch u u' ∨ OnlyResWrapDispatch u u'
   | .postIntegrationClaim =>
@@ -418,6 +459,19 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .loopRebuildWorkerRecovery => OnlyMaint u u'
   | .loopBoardRecovery =>
     OnlyMaint u u'
+
+theorem ledgerAllows {u : UnifiedState} {e : Event} {p : Params} {s : State}
+    (h : step Shell.executionLedger.machine p (u.control.shell .executionLedger) e = some s) :
+    entryAllows (ledgerOwner e) u { u with control := putShell u.control .executionLedger s } := by
+  have frame : OnlyExecutionLedger (ledgerOwner e) u
+      { u with control := putShell u.control .executionLedger s } := ⟨p, e, s, rfl, h, rfl⟩
+  unfold ledgerOwner at *
+  split at frame <;> simp_all only [entryAllows, or_true]
+
+
+theorem ledgerNotRenew (e : Event) : ledgerOwner e ≠ .postTaskRenew := by
+  unfold ledgerOwner
+  split <;> decide
 
 /-! ## Concrete 5-Surface Production State (`ProdState`) with Persisted `claimExpiresAt` -/
 

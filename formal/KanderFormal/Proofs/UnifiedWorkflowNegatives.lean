@@ -91,6 +91,7 @@ theorem missing_record_refuses_finish (h : UnifiedStep cfg u v)
   intro done
   have permission : FinishRecorded u.residual u.multiTakeover v.multiTakeover := by
     cases h with
+    | attestDelivery _ _ _ valid _ => exact valid.recorded _
     | stepMultiTakeover _ _ _ fact _ => exact fact
     | _ => exact .inl fun n hn hd => ⟨n, hn, rfl, hd⟩
   cases permission with

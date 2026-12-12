@@ -352,10 +352,70 @@ theorem window_preserves_slots (s : ResidualProgress.UnifiedState) (w : ReviewBa
       exact ⟨inv.goalsMatch, inv.idsUnique, inv.coherent, inv.slotCol, inv.cardValid, inv.doneSync,
         inv.cancelSync, inv.execSync, inv.grantSync⟩
 
+/-- The delivery endpoint records evidence for the current version. A later
+move into review is a different operation with a different card revision. -/
+structure Attestation where
+  index : Nat
+  taskID : Nat
+  generation : Nat
+  tokenGen : Nat
+  revision : Nat
+  executionMatches : Bool
+  baseline : Bool
+
+open MultiTakeoverModel
+
+def Attestation.result (a : Attestation) (m : MemberSlot) : ServerDelivery.Dl :=
+  ⟨if a.baseline then 2 else 1, a.generation, a.revision, 1, m.delivery.everDelivered || !a.baseline⟩
+
+def Attestation.apply (a : Attestation) (m : MemberSlot) (mt : MultiState) : MultiState :=
+  { mt with members := setSlot mt.members a.index { m with delivery := a.result m } }
+
+def Attestation.publish (a : Attestation) (m : MemberSlot) : Event :=
+  ⟨"publish", [boolV m.claim.held, boolV a.executionMatches, boolV a.baseline, natV a.generation,
+    natV m.claim.gen, natV a.revision, natV m.cardRev]⟩
+
+structure Attestation.Valid (a : Attestation) (mt : MultiState) (m : MemberSlot) : Prop where
+  slot : mt.members[a.index]? = some m
+  id : m.taskID = a.taskID
+  write : step ServerClaim.M mt.bounds.claimParams (ServerClaim.enc m.claim)
+    ⟨"write", [natV a.generation, natV a.tokenGen, boolV false]⟩ = some (ServerClaim.enc m.claim)
+  standing : step ServerClaim.M mt.bounds.claimParams (ServerClaim.enc m.claim)
+    ⟨"standing", [natV a.generation]⟩ = some (ServerClaim.enc m.claim)
+  stored : step ServerDelivery.M mt.bounds.deliveryParams (ServerDelivery.enc m.delivery)
+    (a.publish m) = some (ServerDelivery.enc (a.result m))
+
+open MultiTakeoverProgress in
+theorem Attestation.Valid.preserve {a : Attestation} {m : MemberSlot} {mt : MultiState}
+    (h : a.Valid mt m) (inv : MultiInv mt) :
+    MultiInv (a.apply m mt) ∧ goals (a.apply m mt) = goals mt := by
+  refine ⟨{ inv with idsOrdered := ?_, membersValid := ?_ },
+    setSlot_map_eq _ _ m { m with delivery := a.result m } (·.goal) h.slot rfl⟩
+  · unfold Attestation.apply
+    dsimp only [setSlot]
+    rw [setSlot_map_eq _ _ m { m with delivery := a.result m } (·.taskID) h.slot rfl]
+    exact inv.idsOrdered
+  · intro x hx
+    rcases mem_setSlot_iff hx with rfl | old
+    · exact { inv.membersValid m (List.mem_of_getElem? h.slot) with }
+    · exact { inv.membersValid x old with }
+
+theorem Attestation.Valid.recorded {a : Attestation} {m : MemberSlot} {mt : MultiState}
+    (h : a.Valid mt m) (r : ResidualProgress.UnifiedState) :
+    FinishRecorded r mt (a.apply m mt) := by
+  refine .inl ?_
+  intro x hx done
+  rcases MultiTakeoverProgress.mem_setSlot_iff hx with rfl | old
+  · exact ⟨m, List.mem_of_getElem? h.slot, rfl, done⟩
+  · exact ⟨x, old, rfl, done⟩
+
 /-- Top-level unified workflow transition relation coupling ALL Wave 0–3
 subsystems, `MultiTakeoverProgress`, atomic review+residual completion gates,
 control-plane/maintenance recovery kernels, and `admitFromUnified` → `IssueProviderProgress`. -/
 inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → Prop where
+  | attestDelivery {u : UnifiedState} (a : Attestation) (m : MemberSlot)
+      (hNone : u.issueSys = none) (valid : a.Valid u.multiTakeover m) (ready : WritesReady u.control) :
+      UnifiedStep cfg u { u with multiTakeover := a.apply m u.multiTakeover }
   | stepStartOrder {u : UnifiedState} {so' : StartOrderWorkerProgress.JointState}
       (h : StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth u.startOrder so')
       (bound : ShellClaim u.multiTakeover u.startOrder.claim)
@@ -562,6 +622,13 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
       reviewSealedRequiresCleared := fun _ => rfl
       reviewClearedValid := fun _ => hCleared
       issueValid := fun sys h => by rw [hNoIss] at h; cases h }, rfl, rfl⟩
+  | attestDelivery a m hNone valid _ =>
+    obtain ⟨hi, goalsEq⟩ := valid.preserve hInv.multiInv
+    refine ⟨{ hInv with
+      multiInv := hi
+      preDispatchGoals := fun p hp => (hInv.preDispatchGoals p hp).trans goalsEq.symm
+      goalsSyncResidual := hInv.goalsSyncResidual.trans goalsEq.symm
+      issueValid := fun sys h => by rw [hNone] at h; cases h }, goalsEq, rfl⟩
   | stepMultiTakeover hNoIss hGate hs _ _ =>
     have hG := (MultiTakeoverProgress.multi_takeover_step_preserves_intent hs).1.symm
     refine ⟨{ hInv with
