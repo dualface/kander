@@ -197,6 +197,7 @@ theorem witnessInitialUnified_inv : UnifiedInv witnessUnifiedConfig witnessIniti
     residualCons := witnessResInit4_consistent
     idsSyncResidual := by decide
     goalsSyncResidual := by decide
+    linkedInv := fun _ => StartOrderWorkerProgress.init_joint_inv _
     startOrderInv := StartOrderWorkerProgress.init_joint_inv _
     workerReqInv := WorkerRequestProgress.init_joint_inv _ _ _ _
     controlInv := initialControlPlane_inv _ _ _

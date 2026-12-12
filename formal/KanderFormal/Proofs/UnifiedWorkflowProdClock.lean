@@ -6,12 +6,12 @@ open KanderFormal UnifiedWorkflow
 
 def fromUnified (u : UnifiedState) (now : Nat) (exp : Nat → Nat) : ProdState where
   boardFiles := ⟨u.reviewPub, u.preDispatch, u.dynStray, u.roster, u.dynReopen,
-    u.residual, u.reviewGateCleared, u.anchorEvidence, u.siblingEvidences, u.issueSys, none⟩
+    u.residual, u.reviewGateCleared, u.anchorEvidence, u.siblingEvidences, u.issueSys, none, [], fun _ _ => none⟩
   controlFiles := ⟨u.multiTakeover, exp, u.targetRewrite, u.control, none,
     if u.multiTakeover.coord.live then now + 90 else 0,
     if u.multiTakeover.target.live then now + 90 else 0,
-    "project", (u.control.startupLease.br "project").phase == 2⟩
-  taskIndex := ⟨authoritativeTaskRows exp u.multiTakeover, false, 0⟩
+    "project", (u.control.startupLease.br "project").phase == 2, false⟩
+  taskIndex := ⟨authoritativeTaskRows exp (projectTasks u.multiTakeover u.roster), false, 0⟩
   localJournals := ⟨u.startOrder, u.workerReq, 0, 0, 0, fun _ => .postProjects⟩
   env := ⟨now, true, 90⟩
 
@@ -26,11 +26,14 @@ theorem ProdWellFormed.clockAgreement {cfg : UnifiedConfig} {p : ProdState}
     (wf : ProdWellFormed cfg p) (indexed : p.taskIndex.rebuilding = false)
     {i : Nat} {m : MultiTakeoverModel.MemberSlot}
     (slot : p.controlFiles.multiTakeover.members[i]? = some m)
-    (held : m.claim.held = true) (live : m.claim.live = true) :
+    (held : m.claim.held = true) (active : m.claim.st = 2) :
     ((readView p).taskList.bind (fun rows => rows[i]?)).map (fun row => row.lapsed) =
       some (!(observedClaim p m).live) := by
-  simp [readView, indexed, wf.indexSynced indexed, authoritativeTaskRows, renderVisibleList,
-    List.getElem?_map, slot, authoritativeRowOfSlot, observedClaim, held, live]
+  have hi := (List.getElem?_eq_some_iff.mp slot).1
+  simp only [projectTasks, List.getElem?_append_left hi, readView, indexed,
+    wf.indexSynced indexed, authoritativeTaskRows, renderVisibleList, Bool.false_eq_true,
+    ↓reduceIte, Option.bind_some, List.getElem?_map, slot]
+  simp [authoritativeRowOfSlot, observedClaim, held, active]
   by_cases h : p.env.now < p.controlFiles.claimExpiresAt m.taskID
   · simp [h, Nat.not_le.mpr h]
   · simp [h, Nat.le_of_not_lt h]
@@ -71,8 +74,8 @@ theorem reachable_expiry_boundary (cfg : UnifiedConfig) :
     contradiction
   generalize hv : v = w at h
   cases h with
-  | before | sealed | waitForProtection => exact live (congrArg (fun s => s.multiTakeover.members) hv.symm)
-  | expire event due _ =>
+  | before | sealed | waitForProtection | recovering => exact live (congrArg (fun s => s.multiTakeover.members) hv.symm)
+  | expire event due _ _ =>
     cases event with
     | member => exact absurd due (by change ¬ 130 ≤ 129; decide)
     | _ => exact live (congrArg (fun s => s.multiTakeover.members) hv.symm)

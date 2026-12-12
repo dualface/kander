@@ -177,7 +177,7 @@ def executeCore (cfg : UnifiedConfig) (u : UnifiedState) (req : CoreWrite) :
         | some _ => none
         | none =>
           match h : executeTask cp.ledgerParams cfg.startOrderParams cfg.startOrderAuth
-              u.multiTakeover u.startOrder c r with
+              u.multiTakeover (taskOrder c u.startOrder r.taskID) c r with
           | none => none
           | some x => some ⟨ledgerOwner r.action.event, _,
               .executeTaskWrite r x h hi ⟨ready, idle⟩,
@@ -185,7 +185,7 @@ def executeCore (cfg : UnifiedConfig) (u : UnifiedState) (req : CoreWrite) :
       else none
     | .prepare q =>
       if idle : PolicyBindingReady c then
-        match h : prepareRuntime u.multiTakeover (runtimeRoster u) c q with
+        match h : prepareRuntime u.multiTakeover (runtimeRoster u) u.roster.isNone c q with
         | none => none
         | some run => some ⟨.postReviewsRuntimePrepare, _,
             .prepareRun q run h ⟨ready, idle⟩, ⟨q, run, h, rfl⟩, by decide⟩

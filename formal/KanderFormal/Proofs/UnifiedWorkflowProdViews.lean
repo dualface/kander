@@ -27,6 +27,7 @@ structure TaskDetailView where
   claimSt : Nat
   cardRev : Nat
   branchSnapshot : Option String
+  claimExpiresAt : Nat
   deriving DecidableEq, Repr
 
 /-- Rendered `GET .../tasks/{task}/execution` view: monotonic standing
@@ -48,6 +49,8 @@ structure EventCursor where
 structure ReadSelection where
   name : String := ""
   cursor : Option EventCursor := none
+  taskID : Nat := 0
+  path : String := ""
 
 structure EventsView where
   cursor : EventCursor
@@ -98,10 +101,12 @@ structure ReadMetadata where
   hint : Nat → ProdWriteEntry
   coordDeadline : Nat
   targetDeadline : Nat
+  standaloneDocs : List IssueProviderJoint.MemberEvidence
+  attachments : Nat → String → Option String
 
 def readMetadata (p : ProdState) : ReadMetadata :=
   ⟨p.controlFiles.projectName, p.controlFiles.projectOpen, p.localJournals.eventEpoch,
-    p.localJournals.eventAt, p.controlFiles.coordExpiresAt, p.controlFiles.targetExpiresAt⟩
+    p.localJournals.eventAt, p.controlFiles.coordExpiresAt, p.controlFiles.targetExpiresAt, p.boardFiles.standaloneDocs, p.boardFiles.attachments⟩
 
 inductive ProjectResponse where
   | found (name : String) (binding policy : State)
@@ -192,8 +197,7 @@ def memberIntegration (mt : MultiTakeoverModel.MultiState) (m : MultiTakeoverMod
   guard (ce.record.gen == gen && ce.memberGens m.taskID == some m.claim.gen)
   pure ce
 
-/-- Each row is keyed by task ID. The model abstracts selectors, so a lookup
-exposes the family of available records rather than inventing a request ID. -/
+/-- Project task rows are keyed by the task ID from the request path. -/
 structure TaskReads where
   decisions : List (Nat × Nat)
   standing : List (Nat × ServerClaim.Cl × Nat)
@@ -205,9 +209,11 @@ structure TaskReads where
   cleanup : List (Nat × CleanupRead)
   access : List (Nat × Nat × Nat × Nat)
 
-def renderTaskReads (mt : MultiTakeoverModel.MultiState) (exp : Nat → Nat) : TaskReads where
+def renderTaskReads (now : Nat) (mt : MultiTakeoverModel.MultiState) (exp : Nat → Nat) : TaskReads where
   decisions := mt.members.map fun m => (m.taskID, m.card.dec)
-  standing := mt.members.map fun m => (m.taskID, m.claim, if m.claim.held then exp m.taskID else 0)
+  standing := mt.members.map fun m =>
+    let deadline := if m.claim.held then exp m.taskID else 0
+    (m.taskID, {m.claim with live := m.claim.st == 2 && now < deadline}, deadline)
   deliveries := mt.members.map fun m => (m.taskID, m.delivery)
   dispatches := mt.members.map fun m => (m.taskID, m.dispatch)
   validation := mt.members.map fun m => (m.taskID, m.claim.gen, m.cycleBound, m.dispatch)
@@ -251,6 +257,7 @@ structure ReadViews where
   runtimeBatches : Nat → Option RuntimeBatch
   frozenRuns : Nat → Option FrozenRun
   launchStatus : StartOrderWorkerProgress.ExecRecordStatus
+  orders : Nat → StartOrder.Ord × StartOrderWorkerProgress.ExecRecordStatus
   requests : ServerRequest.Rq
   order : StartOrder.Ord
   preDispatch : Option PreExistingDispatchProgress.PreExistingJointState
@@ -293,16 +300,18 @@ structure ReadViews where
 
 def renderVisibleList (now : Nat) (rows : List TaskIndexRow) : List VisibleTaskListItem :=
   rows.map fun r =>
-    ⟨r.taskID, r.col, r.claimGen, r.claimHeld && decide (r.claimExpiresAt ≤ now), r.cardRev⟩
+    ⟨r.taskID, r.col, r.claimGen, r.claimHeld && r.claimSt == 2 && decide (r.claimExpiresAt ≤ now), r.cardRev⟩
 
-def renderTaskDetails (snap : Option String) (mt : MultiTakeoverModel.MultiState) : List TaskDetailView :=
+def renderTaskDetails (now : Nat) (exp : Nat → Nat) (snap : Option String) (mt : MultiTakeoverModel.MultiState) : List TaskDetailView :=
   mt.members.map fun m =>
-    ⟨m.taskID, m.card.col, m.claim.held, m.claim.gen, m.claim.st, m.cardRev,
-      if m.claim.held then snap else none⟩
+    let deadline := if m.claim.held then exp m.taskID else 0
+    let shown := if m.claim.st == 2 && deadline ≤ now then 5 else m.claim.st
+    ⟨m.taskID, m.card.col, m.claim.held, m.claim.gen, shown, m.cardRev,
+      if m.inGroup && m.claim.held then snap else none, deadline⟩
 
 def renderExecutions (now : Nat) (mt : MultiTakeoverModel.MultiState) : List ExecutionView :=
   mt.members.map fun m =>
-    ⟨m.taskID, m.claim.gen, now + 30, decide (m.goal = .deliver)⟩
+    ⟨m.taskID, m.claim.gen, now + 30, m.inGroup && decide (m.goal = .deliver)⟩
 
 /-- The index enumerates tasks, while the response enumerates active item IDs.
 Category 6 is review-deferred (see ResidualLedgerModel.reviewCategoryOf). -/
@@ -372,12 +381,13 @@ Reads `taskList` from `p.taskIndex` (failing closed with `none` when
 (`boardFiles`, `controlFiles`, `localJournals`, `env`) WITHOUT calling `project`! -/
 def readView (p : ProdState) : ReadViews where
   metadata := readMetadata p
-  tasks := renderTaskReads p.controlFiles.multiTakeover p.controlFiles.claimExpiresAt
+  tasks := renderTaskReads p.env.now (projectTasks p.controlFiles.multiTakeover p.boardFiles.roster) p.controlFiles.claimExpiresAt
   documents := p.boardFiles.anchorEvidence :: p.boardFiles.siblingEvidences
   executionRecord := p.controlFiles.control.execution
   runtimeBatches := p.controlFiles.control.batches
   frozenRuns := frozenAt p.controlFiles.control
   launchStatus := p.localJournals.startOrder.execRecord
+  orders := fun id => let s := taskOrder p.controlFiles.control p.localJournals.startOrder id; (s.ord, s.execRecord)
   requests := p.localJournals.workerReq.req
   order := p.localJournals.startOrder.ord
   preDispatch := p.boardFiles.preDispatch
@@ -403,8 +413,8 @@ def readView (p : ProdState) : ReadViews where
   taskList :=
     if p.taskIndex.rebuilding then none
     else some (renderVisibleList p.env.now p.taskIndex.rows)
-  taskDetails := renderTaskDetails p.controlFiles.groupBranchSnapshot p.controlFiles.multiTakeover
-  executions := renderExecutions p.env.now p.controlFiles.multiTakeover
+  taskDetails := renderTaskDetails p.env.now p.controlFiles.claimExpiresAt p.controlFiles.groupBranchSnapshot (projectTasks p.controlFiles.multiTakeover p.boardFiles.roster)
+  executions := renderExecutions p.env.now (projectTasks p.controlFiles.multiTakeover p.boardFiles.roster)
   coordGen := p.controlFiles.multiTakeover.coord.gen
   coordSt := p.controlFiles.multiTakeover.coord.st
   targetGen := p.controlFiles.multiTakeover.target.gen
@@ -429,12 +439,13 @@ def abstractReadViews (u : UnifiedState) (expMap : Nat → Nat) (rebuilding : Bo
     (snap : Option String) (cursor floor : Nat)
     (compWarn : Option String) (info : ReadMetadata) : ReadViews where
   metadata := info
-  tasks := renderTaskReads u.multiTakeover expMap
+  tasks := renderTaskReads now (projectTasks u.multiTakeover u.roster) expMap
   documents := u.anchorEvidence :: u.siblingEvidences
   executionRecord := u.control.execution
   runtimeBatches := u.control.batches
   frozenRuns := frozenAt u.control
   launchStatus := u.startOrder.execRecord
+  orders := fun id => let s := taskOrder u.control u.startOrder id; (s.ord, s.execRecord)
   requests := u.workerReq.req
   order := u.startOrder.ord
   preDispatch := u.preDispatch
@@ -459,9 +470,9 @@ def abstractReadViews (u : UnifiedState) (expMap : Nat → Nat) (rebuilding : Bo
   memberOutcomes := MultiTakeoverModel.multiOutcomes u.multiTakeover
   taskList :=
     if rebuilding then none
-    else some (renderVisibleList now (authoritativeTaskRows expMap u.multiTakeover))
-  taskDetails := renderTaskDetails snap u.multiTakeover
-  executions := renderExecutions now u.multiTakeover
+    else some (renderVisibleList now (authoritativeTaskRows expMap (projectTasks u.multiTakeover u.roster)))
+  taskDetails := renderTaskDetails now expMap snap (projectTasks u.multiTakeover u.roster)
+  executions := renderExecutions now (projectTasks u.multiTakeover u.roster)
   coordGen := u.multiTakeover.coord.gen
   coordSt := u.multiTakeover.coord.st
   targetGen := u.multiTakeover.target.gen
@@ -480,6 +491,49 @@ def abstractReadViews (u : UnifiedState) (expMap : Nat → Nat) (rebuilding : Bo
 
 /-! ## Explicit Read-Only Query Semantics (`execRead`, `readOnlyQuery`) -/
 
+inductive TaskResponse (α : Type) where
+  | found (value : α)
+  | notFound
+  | invalidPath
+
+inductive DocumentBody where
+  | spec (digest : Option Nat)
+  | text (content : String)
+  deriving DecidableEq, Repr
+
+structure DocumentView where
+  taskID : Nat
+  path : String
+  revision : Nat
+  body : DocumentBody
+  deriving DecidableEq, Repr
+
+def validDocumentPath (path : String) : Bool :=
+  !path.toList.contains '\\' && !path.toList.contains ':' && !path.toList.contains (Char.ofNat 0) &&
+  (path.toList.map Char.toLower != "spec.md".toList || path == "spec.md") &&
+  (path.toList.splitOn '/').all (fun s =>
+    !s.isEmpty && s.head? != some '.' && s.getLast? != some '.' && s.getLast? != some ' ')
+
+def ReadViews.withTask (rv : ReadViews) (req : ReadSelection)
+    (f : TaskDetailView → TaskResponse α) : TaskResponse α :=
+  match rv.taskDetails.find? (·.taskID == req.taskID) with
+  | none => .notFound
+  | some t => f t
+
+def ReadViews.document (rv : ReadViews) (req : ReadSelection) : TaskResponse DocumentView :=
+  rv.withTask req fun t =>
+    let ev := (rv.documents ++ rv.metadata.standaloneDocs).find? (·.taskID == t.taskID)
+    let found := fun body => TaskResponse.found (DocumentView.mk t.taskID req.path t.cardRev body)
+    if req.path == "spec.md" then found (.spec (ev.map (·.specDigest)))
+    else if ev.any (!·.isLarge) then .notFound
+    else if !validDocumentPath req.path then .invalidPath
+    else
+      let data := if req.path == "report.md" then ev.bind (·.report)
+        else rv.metadata.attachments t.taskID req.path
+      match data with
+      | none => .notFound
+      | some text => found (.text text)
+
 /-- Typed output returned by executing any of the 43 read-only entries
 (`36 GET + 5 read-only POST + 2 embedded Go APIs`). -/
 inductive ProdReadOutput where
@@ -487,21 +541,19 @@ inductive ProdReadOutput where
   | getProject (value : State × State)
   | getProjectPolicy (value : State)
   | getTasks (value : Option (List VisibleTaskListItem))
-  | getTask (value : List TaskDetailView)
-  | getTaskDocument (value : List IssueProviderJoint.MemberEvidence)
-  | getTaskDecisions (value : State × List (Nat × Nat))
-  | getTaskExecutionRecord (value : (Nat → Option ExecutionRecord) × StartOrderWorkerProgress.ExecRecordStatus)
-  | getTaskExecution (value : List ExecutionView × List (Nat × ServerClaim.Cl × Nat) × (Nat → Option ExecutionRecord))
-  | getTaskRequests (value : ServerRequest.Rq × Option PreExistingDispatchProgress.PreExistingJointState)
-  | getTaskDelivery (value : List (Nat × ServerDelivery.Dl))
-  | getTaskDispatch (value :
-      List (Nat × Dispatch.Dp) × Option (Nat → Dispatch.Dp) × Option PreExistingDispatchProgress.PreExistingJointState)
-  | getTaskDispatchReviewRange (value : Option (String × String))
-  | getTaskDispatchValidate (value :
-      (Nat → Nat → Nat → Bool) × List (Nat × Nat × Bool × Dispatch.Dp) ×
-      List (Nat × Option MultiTakeoverModel.CommittedExec))
-  | getTaskIntegration (value : List (Nat × Option MultiTakeoverModel.CommittedExec))
-  | getTaskEvidenceCleanup (value : List (Nat × CleanupRead))
+  | getTask (value : TaskResponse TaskDetailView)
+  | getTaskDocument (value : TaskResponse DocumentView)
+  | getTaskDecisions (value : TaskResponse (State × Nat))
+  | getTaskExecutionRecord (value : TaskResponse (ExecutionRecord × StartOrderWorkerProgress.ExecRecordStatus))
+  | getTaskExecution (value : TaskResponse (ExecutionView × ServerClaim.Cl × Nat × Option ExecutionRecord))
+  | getTaskRequests (value : TaskResponse (ServerRequest.Rq × Option PreExistingDispatchProgress.PreExistingJointState))
+  | getTaskDelivery (value : TaskResponse ServerDelivery.Dl)
+  | getTaskDispatch (value : TaskResponse (Dispatch.Dp × Option Dispatch.Dp × Option PreExistingDispatchProgress.PreExistingJointState))
+  | getTaskDispatchReviewRange (value : TaskResponse (String × String))
+  | getTaskDispatchValidate (value : TaskResponse
+      ((Nat → Nat → Bool) × (Nat × Bool × Dispatch.Dp) × Option MultiTakeoverModel.CommittedExec))
+  | getTaskIntegration (value : TaskResponse MultiTakeoverModel.CommittedExec)
+  | getTaskEvidenceCleanup (value : TaskResponse CleanupRead)
   | getGroup (value : ServerGroupLease.Gl × List Nat × State × List (Nat × State) × Option String)
   | getGroupEvidenceCleanup (value : CleanupRead)
   | getIntegration (value : ServerIntegration.It × (Nat → Option Nat))
@@ -523,7 +575,7 @@ inductive ProdReadOutput where
   | getIssuesIndex (value : State × List IssueProviderJoint.MemberEvidence)
   | getEvents (value : EventPage)
   | getHosts (value : HostRegistry.HostTable)
-  | getStartOrder (value : StartOrder.Ord)
+  | getStartOrder (value : TaskResponse StartOrder.Ord)
   | queryReviewsMembers (value : List Nat × (Nat → ReviewPublicationProgress.CardState))
   | queryCheck (value : State × List TaskDetailView × Option (List WorkflowProgress.Goal) × Option String)
   | querySnapshot (value : List TaskDetailView × List IssueProviderJoint.MemberEvidence × List Nat)
@@ -539,26 +591,41 @@ def ReadViews.projectByName (rv : ReadViews) (name : String) : ProjectResponse :
   else if !rv.metadata.opened then .notReady
   else .found name rv.bindingState rv.policyState
 
+def ReadViews.lookupTask (rv : ReadViews) (req : ReadSelection)
+    (f : Nat → Option α) : TaskResponse α :=
+  rv.withTask req fun t =>
+    match f t.taskID with
+    | none => .notFound
+    | some x => .found x
+
 /-- Pure read-only dispatch across all 43 endpoints. -/
 def selectRead (rv : ReadViews) (req : ReadSelection) : ProdReadEntry → ProdReadOutput
   | .getProjects => .getProjects (rv.projectByName req.name)
   | .getProject => .getProject (rv.bindingState, rv.policyState)
   | .getProjectPolicy => .getProjectPolicy rv.policyState
   | .getTasks => .getTasks rv.taskList
-  | .getTask => .getTask rv.taskDetails
-  | .getTaskDocument => .getTaskDocument rv.documents
-  | .getTaskDecisions => .getTaskDecisions (rv.cardManagement, rv.tasks.decisions)
-  | .getTaskExecutionRecord => .getTaskExecutionRecord (rv.executionRecord, rv.launchStatus)
-  | .getTaskExecution => .getTaskExecution (rv.executions, rv.tasks.standing, rv.executionRecord)
-  | .getTaskRequests => .getTaskRequests (rv.requests, rv.preDispatch)
-  | .getTaskDelivery => .getTaskDelivery rv.tasks.deliveries
-  | .getTaskDispatch =>
-    .getTaskDispatch (rv.tasks.dispatches, rv.review.fixes.map (·.dispatch), rv.preDispatch)
-  | .getTaskDispatchReviewRange => .getTaskDispatchReviewRange rv.review.dispatchRange
-  | .getTaskDispatchValidate =>
-    .getTaskDispatchValidate (rv.review.validFix, rv.tasks.validation, rv.tasks.receipts)
-  | .getTaskIntegration => .getTaskIntegration rv.tasks.receipts
-  | .getTaskEvidenceCleanup => .getTaskEvidenceCleanup rv.tasks.cleanup
+  | .getTask => .getTask (rv.withTask req .found)
+  | .getTaskDocument => .getTaskDocument (rv.document req)
+  | .getTaskDecisions => .getTaskDecisions (rv.lookupTask req fun id => do
+      pure (rv.cardManagement, ← rv.tasks.decisions.lookup id))
+  | .getTaskExecutionRecord => .getTaskExecutionRecord (rv.lookupTask req fun id =>
+      (rv.executionRecord id).map fun x => (x, (rv.orders id).2))
+  | .getTaskExecution => .getTaskExecution (rv.lookupTask req fun id => do
+      let e ← rv.executions.find? (·.taskID == id)
+      let (claim, deadline) ← rv.tasks.standing.lookup id
+      pure (e, claim, deadline, rv.executionRecord id))
+  | .getTaskRequests => .getTaskRequests (rv.withTask req fun _ => .found (rv.requests, rv.preDispatch))
+  | .getTaskDelivery => .getTaskDelivery (rv.lookupTask req fun id => rv.tasks.deliveries.lookup id)
+  | .getTaskDispatch => .getTaskDispatch (rv.lookupTask req fun id => do
+      let d ← rv.tasks.dispatches.lookup id
+      pure (d, rv.review.fixes.map (·.dispatch id), rv.preDispatch))
+  | .getTaskDispatchReviewRange => .getTaskDispatchReviewRange (rv.lookupTask req fun id => do
+      guard (rv.groupMembers.contains id)
+      rv.review.dispatchRange)
+  | .getTaskDispatchValidate => .getTaskDispatchValidate (rv.lookupTask req fun id => do
+      pure (rv.review.validFix id, ← rv.tasks.validation.lookup id, ← rv.tasks.receipts.lookup id))
+  | .getTaskIntegration => .getTaskIntegration (rv.lookupTask req fun id => (rv.tasks.receipts.lookup id).join)
+  | .getTaskEvidenceCleanup => .getTaskEvidenceCleanup (rv.lookupTask req fun id => rv.tasks.cleanup.lookup id)
   | .getGroup => .getGroup (rv.groupLease, rv.groupMembers, rv.checkpoint, rv.mirrors, rv.groupBranch)
   | .getGroupEvidenceCleanup => .getGroupEvidenceCleanup rv.groupCleanup
   | .getIntegration => .getIntegration (rv.target, rv.reserved)
@@ -581,11 +648,13 @@ def selectRead (rv : ReadViews) (req : ReadSelection) : ProdReadEntry → ProdRe
   | .getIssuesIndex => .getIssuesIndex (rv.issueImport, rv.documents.filter (·.boundToIssue))
   | .getEvents => .getEvents (rv.events.page req.cursor)
   | .getHosts => .getHosts rv.hosts
-  | .getStartOrder => .getStartOrder rv.order
+  | .getStartOrder => .getStartOrder (rv.lookupTask req fun id =>
+      let order := (rv.orders id).1
+      if order.st = 0 then none else some order)
   | .queryReviewsMembers => .queryReviewsMembers (rv.groupMembers, rv.publication.world)
   | .queryCheck => .queryCheck (rv.cardManagement, rv.taskDetails, rv.outcomes, rv.compactionWarning)
-  | .querySnapshot => .querySnapshot (rv.taskDetails, rv.documents, rv.groupMembers)
-  | .queryGroupFacts => .queryGroupFacts (rv.groupMembers, rv.memberOutcomes, rv.tasks.integrations)
+  | .querySnapshot => .querySnapshot (rv.taskDetails, rv.documents ++ rv.metadata.standaloneDocs, rv.groupMembers)
+  | .queryGroupFacts => .queryGroupFacts (rv.groupMembers, rv.memberOutcomes, rv.tasks.integrations.filter (fun e => rv.groupMembers.contains e.1))
   | .queryIssuesResultsView =>
     .queryIssuesResultsView (rv.outcomes, rv.issueSys, rv.documents)
   | .embeddedTaskAccess => .embeddedTaskAccess (rv.taskList.map (fun _ => rv.tasks.access))
