@@ -194,11 +194,13 @@ func reqFailCodeOf(code string) clientlocalguards.ReqFailCode {
 	}
 }
 
-func evalRequestFailureCheck(err error) bool {
+// RequestFailureKnown applies the request guard to a definitive refusal.
+// A transient HTTP status overrides even an otherwise definitive error code.
+func RequestFailureKnown(err error) bool {
 	var failure *api.Error
 	isAPI := errors.As(err, &failure)
 	code := clientlocalguards.ReqFailCodeOther
-	if isAPI {
+	if isAPI && failure.Status != 408 && failure.Status != 429 && failure.Status < 500 {
 		code = reqFailCodeOf(failure.Code)
 	}
 	_, ok := stepClientLocalGuards(clientlocalguards.RequestFailureCheck{

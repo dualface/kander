@@ -2,8 +2,6 @@ package launch
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -70,8 +68,7 @@ func takeoverInput(task, launcher, text string, agent *string, options DispatchO
 		input.Agent = *agent
 	}
 	if newRound {
-		digest := sha256.Sum256([]byte(task + "\x00" + options.ID))
-		input.PendingRequest = api.CollaborationRequestID("dispatch-proposal-" + hex.EncodeToString(digest[:]))
+		input.PendingRequest = api.CollaborationRequestID(dispatchProposalKey(task, options.ID))
 	}
 	return input
 }

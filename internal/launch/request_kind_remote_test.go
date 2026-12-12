@@ -1,7 +1,10 @@
 package launch
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"os"
@@ -305,5 +308,67 @@ func TestRemoteResumeThatBecomesANotifyKeepsTheRequestKind(t *testing.T) {
 		if code != 0 || json.Unmarshal(out, &request) != nil || request.Kind != tc.kind {
 			t.Errorf("%s: exit %d %s", tc.name, code, out)
 		}
+	}
+}
+
+// Lose the first committed response and block both HTTP retries and inspection
+// until the command returns. The next command must recover the same proposal.
+type lostProposalTransport struct {
+	next         http.RoundTripper
+	disconnected bool
+	posts        int
+}
+
+func (l *lostProposalTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if l.disconnected {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		return nil, io.ErrUnexpectedEOF
+	}
+	resp, err := l.next.RoundTrip(r)
+	if err == nil && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/requests") {
+		l.posts++
+		if l.posts == 1 {
+			l.disconnected = true
+			_ = resp.Body.Close()
+			return nil, io.ErrUnexpectedEOF
+		}
+	}
+	return resp, err
+}
+
+func TestRemoteDispatchProposalRecoversLostResponse(t *testing.T) {
+	for _, id := range []string{"explicit-id", ""} {
+		t.Run("id="+id, func(t *testing.T) {
+			f := newRequestKindFixture(t, "proposal-retry")
+			input := board.DispatchInput{ID: id, TaskID: f.task, Kind: "sync", Base: strings.Repeat("a", 40), Message: "Sync branch"}
+			raw, err := json.Marshal(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "intent.json")
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			lost := &lostProposalTransport{next: http.DefaultTransport}
+			http.DefaultTransport = lost
+			t.Cleanup(func() { http.DefaultTransport = lost.next })
+			prepare := func() int { return RunDispatchRemote([]string{"prepare", path}) }
+			if code, _ := captureStdout(t, prepare); code == 0 || !lost.disconnected {
+				t.Fatal("expected lost proposal response")
+			}
+			lost.disconnected = false
+			code, out := captureStdout(t, prepare)
+			var recovered api.CollabRequest
+			if code != 0 || json.Unmarshal(out, &recovered) != nil || recovered.Dispatch == nil {
+				t.Fatalf("retry: exit=%d output=%s", code, out)
+			}
+			key := fmt.Sprintf("dispatch-proposal-%x", sha256.Sum256([]byte(f.task+"\x00"+recovered.Dispatch.ID)))
+			requests := f.requests(t)
+			if lost.posts != 1 || len(requests) != 1 || requests[0].ID != recovered.ID || recovered.ID != api.CollaborationRequestID(key) {
+				t.Fatalf("posts=%d requests=%+v recovered=%+v", lost.posts, requests, recovered)
+			}
+		})
 	}
 }

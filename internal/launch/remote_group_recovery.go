@@ -111,8 +111,7 @@ func recoverRemoteCoordinatorMember(ctx context.Context, session *remote.Session
 	}
 	value, err := session.Project.CoordinatorAction(ctx, call.Key, request.GroupID, "recover", call.Input, call.Proof)
 	if err != nil {
-		var failure *api.Error
-		if errors.As(err, &failure) && failure.Status >= 400 && failure.Status < 500 {
+		if remote.RequestFailureKnown(err) {
 			journal.Value.Phase = "failed"
 			err = errors.Join(err, journal.Save())
 		}

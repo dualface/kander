@@ -2,11 +2,14 @@ package launch
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -147,5 +150,64 @@ func TestRemoteGroupRecoveryReplaysFrozenRequestAfterUnknownResponse(t *testing.
 	}
 	if _, err := os.Lstat(forbidden); !os.IsNotExist(err) {
 		t.Fatalf("recovery used local board: %v", err)
+	}
+}
+
+type retryRecoveryService struct {
+	remote.ProjectService
+	failure error
+	keys    []string
+}
+
+func (p *retryRecoveryService) CoordinatorAction(_ context.Context, key, group, action string, input any, proof client.Claim) (board.CoordinatorCheckpoint, error) {
+	p.keys = append(p.keys, key)
+	return board.CoordinatorCheckpoint{}, p.failure
+}
+
+func TestRemoteGroupRecoveryHTTPFailures(t *testing.T) {
+	for _, tc := range []struct {
+		status      int
+		code, phase string
+	}{
+		{408, api.CodeInvalidRequest, "pending"},
+		{429, api.CodeInvalidRequest, "pending"},
+		{500, api.CodeInvalidRequest, "pending"},
+		{409, api.CodeRevisionConflict, "failed"},
+		{400, api.CodeInvalidRequest, "failed"},
+	} {
+		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
+			service := &retryRecoveryService{failure: &api.Error{Status: tc.status, Code: tc.code}}
+			session := &remote.Session{Home: t.TempDir(), Project: service}
+			request := board.CoordinatorRecover{GroupID: "test-group", Member: "test-task"}
+			// Resume a frozen call, so no new authority can be derived.
+			journal, _, err := session.BeginAction("coordinator-recover", request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			journal.Value.Phase = "pending"
+			journal.Value.Result, err = json.Marshal(coordinatorRecoveryCall{Schema: 1, Key: "original", Input: api.GroupRecover{Request: request}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := journal.Save(); err != nil {
+				t.Fatal(err)
+			}
+			if err := journal.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := recoverRemoteCoordinatorMember(t.Context(), session, request); err == nil {
+				t.Fatal("expected service failure")
+			}
+			stored, found, err := session.PeekAction("coordinator-recover", request)
+			if err != nil || !found || stored.Phase != tc.phase {
+				t.Fatalf("phase=%q found=%t err=%v, want %q", stored.Phase, found, err, tc.phase)
+			}
+			if tc.phase == "pending" {
+				service.failure = nil
+				if _, err := recoverRemoteCoordinatorMember(t.Context(), session, request); err != nil || !slices.Equal(service.keys, []string{"original", "original"}) {
+					t.Fatalf("retry keys=%v err=%v", service.keys, err)
+				}
+			}
+		})
 	}
 }

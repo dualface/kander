@@ -235,5 +235,5 @@ func requestFactsMatch(call requestCall, value api.CollabRequest) bool {
 }
 
 func requestFailureKnown(err error) bool {
-	return evalRequestFailureCheck(err)
+	return RequestFailureKnown(err)
 }
