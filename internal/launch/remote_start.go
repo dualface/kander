@@ -495,6 +495,10 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		defer cancel()
 		var unresolved remote.LocalAction
 		if u.Action == api.ExecutionUnresolve {
+			// A lost cleanup response must replay its own frozen update first.
+			if len(journal.Value.Result) != 0 {
+				return nil
+			}
 			next, err := nextLaunchReceipt(journal, receipt.Unresolve{})
 			if err != nil {
 				return err

@@ -175,7 +175,15 @@ func TestRemoteStartSendsNothingWhenTheSentMarkCannotBeFlushed(t *testing.T) {
 		if err := json.Unmarshal(data, &receipt); err != nil {
 			return err
 		}
-		flushed = append(flushed, receipt.Phase+"/"+receipt.AgentCommand)
+		marker := receipt.Phase + "/" + receipt.AgentCommand
+		if len(receipt.Result) != 0 {
+			var op launchAbandonment
+			if err := json.Unmarshal(receipt.Result, &op); err != nil {
+				return err
+			}
+			marker += "/" + op.Update.Action
+		}
+		flushed = append(flushed, marker)
 		if receipt.AgentCommand == remote.AgentCommandSent {
 			return flushErr
 		}
@@ -184,10 +192,14 @@ func TestRemoteStartSendsNothingWhenTheSentMarkCannotBeFlushed(t *testing.T) {
 	if _, err := StartRemote("claude", launcher, card.TaskID); err == nil {
 		t.Fatal("the start succeeded although the sent mark was not flushed")
 	}
-	if !slices.Equal(flushed, []string{"claim-pending/pending", "launching/pending", "launching/sent"}) {
+	if !slices.Equal(flushed, []string{"claim-pending/pending", "launching/pending", "launching/sent", "launching/sent/rollback"}) {
 		t.Fatalf("unexpected launch flushes: %v", flushed)
 	}
 	if len(seen) != 0 {
 		t.Fatalf("the agent command was sent after a failed flush: %q", seen)
+	}
+	current, err := session.Project.Show(t.Context(), card.TaskID)
+	if err != nil || current.Claim == nil || !api.ClaimStands(current.Claim.Status) {
+		t.Fatalf("rollback sent before the intent flush: %v %v", current.Claim, err)
 	}
 }

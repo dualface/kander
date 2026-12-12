@@ -21,6 +21,13 @@ func recoverRemoteLaunch(ctx context.Context, service *remote.Session, journal *
 	if value.ClaimInput == nil {
 		return launchError("remote.launch_reconciliation_required", journal.Path)
 	}
+	if len(value.Result) != 0 {
+		// A sent launch can still carry its display result on the legacy
+		// recovery path. It must recover the credential and stay unresolved.
+		if _, err := completedRemoteLaunch(journal); value.AgentCommand != remote.AgentCommandSent || err != nil {
+			return recoverAbandonment(ctx, service, journal)
+		}
+	}
 	stopped, err := restartLaunchDecision(journal)
 	if err != nil {
 		return err
@@ -33,16 +40,7 @@ func recoverRemoteLaunch(ctx context.Context, service *remote.Session, journal *
 	if err != nil {
 		return err
 	}
-	var grant api.ClaimGrant
-	if value.Takeover {
-		if value.PreviousProof != nil {
-			grant, err = service.Project.Handoff(ctx, value.ClaimKey, value.TaskID, *value.ClaimInput, *value.PreviousProof)
-		} else {
-			grant, err = service.Project.Takeover(ctx, value.ClaimKey, value.TaskID, *value.ClaimInput)
-		}
-	} else {
-		grant, err = claimJournaled(ctx, service, journal, nil)
-	}
+	grant, err := replayLaunchGrant(ctx, service, journal)
 	if err != nil {
 		return errors.Join(err, launchError("remote.launch_reconciliation_required", journal.Path))
 	}
@@ -136,27 +134,15 @@ func abandonUnlaunchedGeneration(ctx context.Context, service *remote.Session, c
 	return commitAbandonment(ctx, service, credential, takeover, journal, failed, reason)
 }
 
-// Only the live cleanup gate or a locked automatic rollback can stage failed.
-func commitAbandonment(ctx context.Context, service *remote.Session, credential remote.Credential, takeover bool, journal *remote.ActionJournal, failed remote.LocalAction, reason string) error {
-	var err error
-	if takeover {
-		state, readErr := service.Project.ExecutionState(ctx, credential.TaskID, *credential.Claim())
-		if readErr != nil {
-			return readErr
-		}
-		presence := api.AgentObservation{Status: "stopped"}
-		_, err = service.Project.Execution(ctx, client.NewKey(), credential.TaskID, api.ExecutionUpdate{Action: api.ExecutionRelease, ExpectedRevision: state.Task.Revision, ObservationTicket: state.ObservationTicket, Presence: &presence, Decision: "launcher proved no executor delivery: " + journal.Value.ExecutionID}, *credential.Claim())
-	} else {
-		_, err = service.Project.Execution(ctx, client.NewKey(), credential.TaskID, api.ExecutionUpdate{Action: api.ExecutionRollback, Reason: reason}, *credential.Claim())
+func replayLaunchGrant(ctx context.Context, service *remote.Session, journal *remote.ActionJournal) (api.ClaimGrant, error) {
+	value := &journal.Value
+	if !value.Takeover {
+		return claimJournaled(ctx, service, journal, nil)
 	}
-	if err != nil {
-		return err
+	if value.PreviousProof != nil {
+		return service.Project.Handoff(ctx, value.ClaimKey, value.TaskID, *value.ClaimInput, *value.PreviousProof)
 	}
-	if err := remote.RemoveCredential(service.Home, credential); err != nil {
-		return err
-	}
-	journal.Value = failed
-	return journal.Save()
+	return service.Project.Takeover(ctx, value.ClaimKey, value.TaskID, *value.ClaimInput)
 }
 
 // journalAgentSession reserves session allocation too: custom allocation

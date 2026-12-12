@@ -111,6 +111,14 @@ var vectorEvents = []Event{
 	SelectReceipt{Ambiguous: true, Found: false, OtherTask: true},
 	SelectReceipt{Ambiguous: true, Found: true, OtherTask: false},
 	SelectReceipt{Ambiguous: true, Found: true, OtherTask: true},
+	SettleIntent{LockHeld: false, Identity: false, Settled: false},
+	SettleIntent{LockHeld: false, Identity: false, Settled: true},
+	SettleIntent{LockHeld: false, Identity: true, Settled: false},
+	SettleIntent{LockHeld: false, Identity: true, Settled: true},
+	SettleIntent{LockHeld: true, Identity: false, Settled: false},
+	SettleIntent{LockHeld: true, Identity: false, Settled: true},
+	SettleIntent{LockHeld: true, Identity: true, Settled: false},
+	SettleIntent{LockHeld: true, Identity: true, Settled: true},
 }
 
 func encodeParams(p Params) string {
@@ -135,6 +143,8 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("settleLive", "cleanup", vectortest.Bool(ev.Cleanup), "knownDelivery", vectortest.Bool(ev.KnownDelivery), "closed", vectortest.Bool(ev.Closed))
 	case SelectReceipt:
 		return vectortest.Event("selectReceipt", "ambiguous", vectortest.Bool(ev.Ambiguous), "found", vectortest.Bool(ev.Found), "otherTask", vectortest.Bool(ev.OtherTask))
+	case SettleIntent:
+		return vectortest.Event("settleIntent", "lockHeld", vectortest.Bool(ev.LockHeld), "identity", vectortest.Bool(ev.Identity), "settled", vectortest.Bool(ev.Settled))
 	}
 	return "null"
 }
