@@ -199,9 +199,10 @@ func mtSeedHistoricalIntegrationGen1(t *testing.T, f *fixture, base0, base1 stri
 //   - open residual + pending agent proposal on m1 with zero human triage
 //     before done, followed by later human triage settlement;
 //   - >= 2 consecutive coordinator takeovers (coord-a gen 1 -> coord-b gen 2 -> coord-c gen 3);
-//   - >= 2 target integration generations / takeovers (gen 1 historical committed
-//     execution -> gen 2 mid-push lapse -> gen 3 confirmed group delivery) with
-//     BOTH historical gen 1 and latest gen 3 executions readable;
+//   - >= 3 target integration generations / >= 2 consecutive mid-push takeovers
+//     (gen 1 historical committed execution -> gen 2 mid-push lapse -> gen 3
+//     mid-push lapse -> gen 4 confirmed group delivery) with BOTH historical
+//     gen 1 and latest gen 4 executions readable;
 //   - terminal IssueResult inspect/apply/close admitting ONLY [m0, m1, m3] and
 //     strictly excluding withdrawn m2, plus active/stale/withdrawn refusals.
 func TestMultiTakeoverFourMemberUnifiedWorkflowToIssueResult(t *testing.T) {

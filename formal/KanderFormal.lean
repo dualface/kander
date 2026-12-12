@@ -64,4 +64,5 @@ import KanderFormal.Proofs.UnifiedWorkflowModel
 import KanderFormal.Proofs.UnifiedWorkflowProgress
 import KanderFormal.Proofs.UnifiedWorkflow
 import KanderFormal.Proofs.UnifiedWorkflowProdModel
+import KanderFormal.Proofs.UnifiedWorkflowRefinementOps
 import KanderFormal.Proofs.UnifiedWorkflowRefinement

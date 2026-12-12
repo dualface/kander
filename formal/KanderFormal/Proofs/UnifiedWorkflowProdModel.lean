@@ -229,10 +229,76 @@ def OnlyServerReceipt (u u' : UnifiedState) : Prop :=
 
 def OnlyMtMembers (u u' : UnifiedState) : Prop :=
   u' = { u with multiTakeover := { u.multiTakeover with members := u'.multiTakeover.members } }
-def OnlyMtWithdraw (u u' : UnifiedState) : Prop :=
-  u' = { u with multiTakeover := { u.multiTakeover with
-    members := u'.multiTakeover.members,
-    reservedMembers := u'.multiTakeover.reservedMembers } }
+
+/-- Per-slot member-transition frame condition constraining WHICH fields of a
+`MemberSlot` a mutating route may alter. -/
+def MemberSlotsRel
+    (P : MultiTakeoverModel.MemberSlot → MultiTakeoverModel.MemberSlot → Prop)
+    (u u' : UnifiedState) : Prop :=
+  OnlyMtMembers u u' ∧
+  u'.multiTakeover.members.length = u.multiTakeover.members.length ∧
+  ∀ (i : Nat) m m', u.multiTakeover.members[i]? = some m →
+    u'.multiTakeover.members[i]? = some m' → m = m' ∨ P m m'
+
+def OnlyMtClaimAcquire (u u' : UnifiedState) : Prop :=
+  MemberSlotsRel (fun m m' =>
+    m.card.col = 1 ∧ m'.card.col = 2 ∧ m'.claim.held = true ∧
+    m'.delivery = m.delivery ∧ m'.cardRev = m.cardRev ∧ m'.dispatch = m.dispatch ∧
+    m'.archivedRecord = m.archivedRecord ∧ m'.doneResult = m.doneResult) u u'
+
+def OnlyMtClaimTakeover (u u' : UnifiedState) : Prop :=
+  MemberSlotsRel (fun m m' =>
+    m'.card = m.card ∧ m'.claim.gen = m.claim.gen + 1 ∧
+    m'.delivery = m.delivery ∧ m'.cardRev = m.cardRev ∧ m'.dispatch = m.dispatch ∧
+    m'.archivedRecord = m.archivedRecord ∧ m'.doneResult = m.doneResult) u u'
+
+def OnlyMtClaimReclaim (u u' : UnifiedState) : Prop :=
+  MemberSlotsRel (fun m m' =>
+    m.card.col = 3 ∧ m'.card.col = 2 ∧ m'.claim.gen = m.claim.gen + 1 ∧
+    m'.delivery = m.delivery ∧ m'.cardRev = m.cardRev ∧ m'.dispatch = m.dispatch ∧
+    m'.archivedRecord = m.archivedRecord ∧ m'.doneResult = m.doneResult) u u'
+
+def OnlyMtClaimRenew (u u' : UnifiedState) : Prop :=
+  MemberSlotsRel (fun m m' =>
+    m'.card = m.card ∧ m'.claim.gen = m.claim.gen ∧ m'.claim.live = true ∧
+    m'.delivery = m.delivery ∧ m'.cardRev = m.cardRev ∧ m'.dispatch = m.dispatch ∧
+    m'.archivedRecord = m.archivedRecord ∧ m'.doneResult = m.doneResult) u u'
+
+def OnlyMtClaimExpireRelease (u u' : UnifiedState) : Prop :=
+  MemberSlotsRel (fun m m' =>
+    m'.card = m.card ∧ m'.claim.gen = m.claim.gen ∧ m'.claim.live = false ∧
+    m'.delivery = m.delivery ∧ m'.cardRev = m.cardRev ∧ m'.dispatch = m.dispatch ∧
+    m'.archivedRecord = m.archivedRecord ∧ m'.doneResult = m.doneResult) u u'
+
+def OnlyMtClaimAudit (u u' : UnifiedState) : Prop :=
+  MemberSlotsRel (fun m m' =>
+    m'.card = m.card ∧ m'.cycleBound = false ∧
+    m'.delivery = m.delivery ∧ m'.cardRev = m.cardRev ∧ m'.dispatch = m.dispatch ∧
+    m'.archivedRecord = m.archivedRecord ∧ m'.doneResult = m.doneResult) u u'
+
+def OnlyMtDelivery (u u' : UnifiedState) : Prop :=
+  MemberSlotsRel (fun m m' =>
+    m'.claim = m.claim ∧ m'.dispatch = m.dispatch ∧
+    m'.archivedRecord = m.archivedRecord ∧ m'.doneResult = m.doneResult ∧
+    m'.cardRev = m.cardRev + 1 ∧ m'.card.col = 3) u u'
+
+def OnlyMtDispatch (u u' : UnifiedState) : Prop :=
+  MemberSlotsRel (fun m m' =>
+    m'.claim = m.claim ∧ m'.delivery = m.delivery ∧ m'.cardRev = m.cardRev ∧
+    m'.archivedRecord = m.archivedRecord ∧ m'.doneResult = m.doneResult ∧
+    (m'.card.col = m.card.col ∨ (m.card.col = 3 ∧ m'.card.col = 2))) u u'
+
+def OnlyMtDone (u u' : UnifiedState) : Prop :=
+  MemberSlotsRel (fun m m' =>
+    m'.delivery = m.delivery ∧ m'.cardRev = m.cardRev ∧
+    m'.archivedRecord = m.archivedRecord ∧ m'.card.col = 4 ∧ m'.doneResult.isSome) u u'
+
+def OnlyMtIntakeOrCancel (u u' : UnifiedState) : Prop :=
+  MemberSlotsRel (fun m m' =>
+    m'.delivery = m.delivery ∧ m'.cardRev = m.cardRev ∧
+    m'.dispatch = m.dispatch ∧ m'.doneResult = m.doneResult ∧
+    (m'.card.col = 1 ∨ (m'.card.col = 5 ∧ m'.archivedRecord.isSome))) u u'
+
 def OnlyMtCoord (u u' : UnifiedState) : Prop :=
   u' = { u with multiTakeover := { u.multiTakeover with coord := u'.multiTakeover.coord } }
 def OnlyMtReview (u u' : UnifiedState) : Prop :=
@@ -243,6 +309,7 @@ def OnlyMtTargetReserve (u u' : UnifiedState) : Prop :=
   u' = { u with multiTakeover := { u.multiTakeover with
     upload := u'.multiTakeover.upload,
     target := u'.multiTakeover.target,
+    reservedRef := u'.multiTakeover.reservedRef,
     reservedMembers := u'.multiTakeover.reservedMembers } }
 def OnlyMtTargetOnly (u u' : UnifiedState) : Prop :=
   u' = { u with multiTakeover := { u.multiTakeover with target := u'.multiTakeover.target } }
@@ -257,10 +324,76 @@ def OnlyMtRemotePush (u u' : UnifiedState) : Prop :=
     inFlightPushes := u'.multiTakeover.inFlightPushes,
     remote := u'.multiTakeover.remote } }
 
-/-- Fine-grained frame-condition route authorization predicate `entryAllows`:
+/-- Disjoint `ResidualProgress.FlowCore` phase classifiers separating joint
+review, paged upload, delivery transfer, intake, wrap dispatch, ledger-only
+recording/triage, and final `done` completion. -/
+def IsReviewBoard : WorkflowProgress.Board → Prop
+  | .intake _ | .review .. => True
+  | _ => False
+
+def IsUploadBoard : WorkflowProgress.Board → Prop
+  | .uploading .. => True
+  | _ => False
+
+def IsTransferBoard : WorkflowProgress.Board → Prop
+  | .transfer .. | .received | .racing .. | .wrap .. | .replacement .. => True
+  | _ => False
+
+def CoreIsReview : ResidualProgress.FlowCore → Prop
+  | .singleBatch b => IsReviewBoard b
+  | .jointReview (.delivery b) => IsReviewBoard b
+  | .jointReview _ => True
+
+def CoreIsUpload : ResidualProgress.FlowCore → Prop
+  | .singleBatch b | .jointReview (.delivery b) => IsUploadBoard b
+  | .jointReview _ => False
+
+def CoreIsTransfer : ResidualProgress.FlowCore → Prop
+  | .singleBatch b | .jointReview (.delivery b) => IsTransferBoard b
+  | .jointReview _ => False
+
+def CoreIsPreDeliveryJoint : ResidualProgress.FlowCore → Prop
+  | .jointReview j => ∀ b, j ≠ .delivery b
+  | .singleBatch _ => False
+
+def OnlyResLedger (u u' : UnifiedState) : Prop :=
+  OnlyResidual u u' ∧ u'.residual.core = u.residual.core ∧ u'.residual.slots = u.residual.slots
+
+def OnlyResJointReview (u u' : UnifiedState) : Prop :=
+  OnlyResidual u u' ∧ u'.residual.slots = u.residual.slots ∧
+  u'.residual.ledger = u.residual.ledger ∧ CoreIsReview u.residual.core ∧
+  (CoreIsReview u'.residual.core ∨ CoreIsPreDeliveryJoint u.residual.core)
+
+def OnlyResUpload (u u' : UnifiedState) : Prop :=
+  OnlyResidual u u' ∧ u'.residual.slots = u.residual.slots ∧
+  u'.residual.ledger = u.residual.ledger ∧
+  (CoreIsUpload u.residual.core ∨ CoreIsUpload u'.residual.core)
+
+def OnlyResTransfer (u u' : UnifiedState) : Prop :=
+  OnlyResidual u u' ∧ u'.residual.slots = u.residual.slots ∧
+  u'.residual.ledger = u.residual.ledger ∧ ¬ CoreIsPreDeliveryJoint u.residual.core ∧
+  ¬ CoreIsUpload u.residual.core ∧ ¬ CoreIsUpload u'.residual.core ∧ CoreIsTransfer u'.residual.core
+
+def OnlyResIntakeMove (u u' : UnifiedState) : Prop :=
+  OnlyResidual u u' ∧
+  ∃ xs xs', u.residual.core = .singleBatch (.intake xs) ∧ u'.residual.core = .singleBatch (.intake xs')
+
+def OnlyResWrapDispatch (u u' : UnifiedState) : Prop :=
+  OnlyResidual u u' ∧ InDeliveryCore u.residual.core ∧
+  u'.residual.slots.map (·.doneCommitted) = u.residual.slots.map (·.doneCommitted) ∧
+  u'.residual.ledger.cards = u.residual.ledger.cards
+
+def OnlyResFinishDone (u u' : UnifiedState) : Prop :=
+  OnlyResidual u u' ∧ InDeliveryCore u.residual.core ∧
+  u'.residual.slots.map (·.doneCommitted) ≠ u.residual.slots.map (·.doneCommitted)
+
+/-- Constructor-category route authorization predicate `entryAllows`:
 maps EVERY SINGLE ONE of the 68 mutating `ProdWriteEntry` entries (58 mutating
 non-GET HTTP routes + 10 background loops, with ZERO wildcard fallback and ZERO
-read-only POST queries!) to the exact state slice it is allowed to mutate. -/
+read-only POST queries) to its exact disjoint transition category — separating
+claim acquire / takeover / reclaim / renew / expire-release / audit / delivery /
+dispatch / done / cancel, and separating residual ledger-only writes from joint
+review, paged upload, delivery transfer, wrap dispatch, and `done` completion. -/
 def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   match entry with
   -- Server/project admin & control-plane routes
@@ -271,55 +404,62 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postProjectBinding => OnlyBinding u u'
   | .postHostHeartbeat => OnlyHostReg u u'
   | .postIssuesImport => OnlyIssueImport u u'
-  -- Task lifecycle, documents, decisions & claims
+  -- Task lifecycle, documents, decisions & claims (disjoint constructor categories)
   | .postTasks => OnlyCardMgmt u u'
   | .putTaskDocument => OnlyCardMgmt u u' ∨ OnlyEvidenceDoc u u'
-  | .postTaskMove => OnlyCardMgmt u u' ∨ OnlyMtWithdraw u u' ∨ OnlyResidual u u'
-  | .postTaskConfirm => OnlyCardMgmt u u' ∨ OnlyMtMembers u u' ∨ OnlyResidual u u'
-  | .postTaskAssignee => OnlyCardMgmt u u' ∨ OnlyResidual u u'
+  | .postTaskMove =>
+    OnlyCardMgmt u u' ∨ OnlyMtIntakeOrCancel u u' ∨ OnlyMtDone u u' ∨
+    OnlyResIntakeMove u u' ∨ OnlyResFinishDone u u'
+  | .postTaskConfirm => OnlyCardMgmt u u' ∨ OnlyMtDone u u' ∨ OnlyResFinishDone u u'
+  | .postTaskAssignee => OnlyCardMgmt u u'
   | .postTaskDecisionHuman | .postTaskDecisionLeader =>
-    OnlyCardMgmt u u' ∨ OnlyMtWithdraw u u' ∨ OnlyResidual u u'
-  | .postTaskDecisionMode => OnlyCardMgmt u u' ∨ OnlyResidual u u'
-  | .postTaskClaim | .postTaskTakeover | .postTaskReclaim | .postTaskRenew => OnlyMtMembers u u'
-  | .postTaskExecution => OnlyServerReceipt u u' ∨ OnlyMtMembers u u' ∨ OnlyResidual u u'
-  | .postTaskObservation => OnlyServerReceipt u u' ∨ OnlyMtMembers u u'
-  | .postTaskDeliveries => OnlyMtMembers u u'
-  -- Residuals
+    OnlyCardMgmt u u' ∨ OnlyMtIntakeOrCancel u u'
+  | .postTaskDecisionMode => OnlyCardMgmt u u'
+  | .postTaskClaim => OnlyMtClaimAcquire u u'
+  | .postTaskTakeover => OnlyMtClaimTakeover u u'
+  | .postTaskReclaim => OnlyMtClaimReclaim u u'
+  | .postTaskRenew => OnlyMtClaimRenew u u'
+  | .postTaskExecution => OnlyServerReceipt u u' ∨ OnlyMtClaimAudit u u'
+  | .postTaskObservation => OnlyServerReceipt u u' ∨ OnlyMtClaimExpireRelease u u'
+  | .postTaskDeliveries => OnlyMtDelivery u u'
+  -- Residual ledger routes (STRICTLY ledger-only: CANNOT touch residual.core or slots!)
   | .putTaskResiduals | .postResidualsTriageAgent | .postResidualsTriageHuman
   | .postResidualsTriageLeader | .postResidualsAcceptHuman | .postResidualsAcceptLeader =>
-    OnlyResidual u u'
+    OnlyResLedger u u'
   -- Worker requests & start orders
   | .postTaskRequests | .postTaskRequestAnswer | .loopWorkerServe => OnlyWorkerReq u u'
   | .postStartOrders | .postStartOrderAccept | .postStartOrderFail
   | .postStartOrderCancel | .loopStartOrderSweeper | .loopWorkerHostAgent => OnlyStartOrder u u'
   -- Review plans, batches, runtime & publications
-  | .postReviewsPlan => OnlyMtReview u u' ∨ OnlyResidual u u'
-  | .postReviewsBatchAggregate => OnlyReviewGate u u' ∨ OnlyResidual u u'
-  | .postReviewsClose => OnlyReviewGate u u' ∨ OnlyMtReview u u' ∨ OnlyResidual u u'
-  | .postReviewsAction => OnlyPreDispatch u u' ∨ OnlyDynStray u u' ∨ OnlyResidual u u'
-  | .postReviewsRuntimePrepare | .postReviewsRuntimeAction => OnlyResidual u u'
+  | .postReviewsPlan => OnlyMtReview u u' ∨ OnlyResJointReview u u'
+  | .postReviewsBatchAggregate => OnlyReviewGate u u' ∨ OnlyResJointReview u u'
+  | .postReviewsClose => OnlyReviewGate u u' ∨ OnlyMtReview u u' ∨ OnlyResJointReview u u'
+  | .postReviewsAction => OnlyPreDispatch u u' ∨ OnlyDynStray u u' ∨ OnlyResJointReview u u'
+  | .postReviewsRuntimePrepare | .postReviewsRuntimeAction =>
+    OnlyServerReceipt u u' ∨ OnlyReviewPub u u'
   | .postPublications | .postPublicationRosterParts | .postPublicationConfirm => OnlyReviewPub u u'
   -- Coordinator group leases, membership & reconciliation
   | .postGroupClaim | .postGroupRenew | .postGroupObservation | .postGroupRelease => OnlyMtCoord u u'
   | .postGroupReconcile | .postGroupRecover => OnlyDynReopen u u' ∨ OnlyTargetRewrite u u'
-  | .postGroupRemoveMember => OnlyMtWithdraw u u' ∨ OnlyDynStray u u' ∨ OnlyDynReopen u u'
+  | .postGroupRemoveMember => OnlyMtIntakeOrCancel u u' ∨ OnlyDynStray u u' ∨ OnlyDynReopen u u'
   -- Dispatches & integration target execution
-  | .postDispatchAction => OnlyMtMembers u u' ∨ OnlyPreDispatch u u' ∨ OnlyResidual u u'
+  | .postDispatchAction => OnlyMtDispatch u u' ∨ OnlyPreDispatch u u' ∨ OnlyResWrapDispatch u u'
   | .postIntegrationClaim =>
-    (OnlyMtTargetReserve u u' ∧ u'.multiTakeover.upload = u.multiTakeover.upload) ∨ OnlyResidual u u'
-  | .postIntegrationRosterParts => OnlyMtUpload u u' ∨ OnlyResidual u u'
-  | .postIntegrationRosterClaim => OnlyMtTargetReserve u u' ∨ OnlyResidual u u'
+    (OnlyMtTargetReserve u u' ∧ u'.multiTakeover.upload = u.multiTakeover.upload) ∨ OnlyResTransfer u u'
+  | .postIntegrationRosterParts => OnlyMtUpload u u' ∨ OnlyResUpload u u'
+  | .postIntegrationRosterClaim => OnlyMtTargetReserve u u' ∨ OnlyResUpload u u'
   | .postIntegrationRenew => OnlyMtTargetOnly u u'
-  | .postIntegrationAction => OnlyMtTargetAction u u' ∨ OnlyTargetRewrite u u'
+  | .postIntegrationAction => OnlyMtTargetAction u u' ∨ OnlyTargetRewrite u u' ∨ OnlyResTransfer u u'
   -- Issue-result publication (mutating save/client ONLY — NEVER read-only view!)
   | .postIssuesResultsSave | .loopIssueResultClient => OnlyIssueSys u u'
   -- Background maintenance & recovery loops
-  | .loopSessionIntegrate => OnlyMtRemotePush u u' ∨ OnlyTargetRewrite u u'
-  | .loopArchiveCleanupCompaction => OnlyArchiveCompactionGC u u'
+  | .loopSessionIntegrate => OnlyMtRemotePush u u' ∨ OnlyTargetRewrite u u' ∨ OnlyResTransfer u u'
+  | .loopArchiveCleanupCompaction => OnlyArchiveCompactionGC u u' ∨ OnlyResLedger u u'
   | .loopStartupOpenReopen => OnlyStartupLease u u'
   | .loopRebuildWorkerRecovery => OnlyMaint u u'
   | .loopBoardRecovery =>
-    OnlyMaint u u' ∨ OnlyMtMembers u u' ∨ OnlyMtCoord u u' ∨ OnlyMtUpload u u' ∨ OnlyMtTargetOnly u u'
+    OnlyMaint u u' ∨ OnlyMtClaimExpireRelease u u' ∨ OnlyMtCoord u u' ∨
+    OnlyMtUpload u u' ∨ OnlyMtTargetOnly u u'
 
 /-! ## Concrete 5-Surface Production State (`ProdState`) with Persisted `claimExpiresAt` -/
 
@@ -350,9 +490,10 @@ def authoritativeRowOfSlot (expMap : Nat → Nat) (m : MultiTakeoverModel.Member
 def authoritativeTaskRows (expMap : Nat → Nat) (mt : MultiTakeoverModel.MultiState) : List TaskIndexRow :=
   mt.members.map (authoritativeRowOfSlot expMap)
 
-/-- Persisted claim-expiry update on authoritative claim acquisition, renewal,
-takeover, reclaim, or release. Untouched by clock ticks and non-claim steps! -/
-def updateClaimExpiry (now : Nat) (oldExp : Nat → Nat)
+/-- Persisted claim-expiry update on authoritative claim acquisition, takeover,
+reclaim, release, OR live heartbeat renewal (`renewTask = some id` from
+`postTaskRenew`). Untouched by clock ticks and non-claim steps! -/
+def updateClaimExpiry (now : Nat) (renewTask : Option Nat) (oldExp : Nat → Nat)
     (oldMembers newMembers : List MultiTakeoverModel.MemberSlot) (id : Nat) : Nat :=
   match newMembers.find? (fun m => m.taskID == id) with
   | none => oldExp id
@@ -361,7 +502,8 @@ def updateClaimExpiry (now : Nat) (oldExp : Nat → Nat)
     else
       match oldMembers.find? (fun m => m.taskID == id) with
       | some m =>
-        if !m.claim.held || m'.claim.gen != m.claim.gen || (!m.claim.live && m'.claim.live) then
+        if !m.claim.held || m'.claim.gen != m.claim.gen || (!m.claim.live && m'.claim.live) ||
+           (renewTask == some id && m'.claim.live) then
           now + 30
         else oldExp id
       | none => now + 30
@@ -530,19 +672,50 @@ def renderResidualList (res : ResidualProgress.UnifiedState) (deferred : List St
   withDeferredItems := res.ledger.taskIndex ++ deferred
   categoryDeferredItems := deferred
 
-/-- Concrete board+control terminal outcome calculation directly from
-`BoardFileSurface` and `ControlFileSurface` WITHOUT invoking `project` or
-`unifiedOutcomes`! -/
+def collectMemberGoals (s : MultiTakeoverModel.MultiState) :
+    List MultiTakeoverModel.MemberSlot → Option (List WorkflowProgress.Goal)
+  | [] => some []
+  | m :: ms =>
+    match MultiTakeoverModel.slotOutcome s m, collectMemberGoals s ms with
+    | some g, some gs => some (g :: gs)
+    | _, _ => none
+
+def collectResidualTerminals :
+    List ResidualProgress.MemberSlot → Option (List ResidualProgress.CardTerminal)
+  | [] => some []
+  | sl :: rest =>
+    match sl.goal with
+    | .deliver =>
+      if sl.doneCommitted then
+        (collectResidualTerminals rest).map (ResidualProgress.CardTerminal.done :: ·)
+      else none
+    | .cancel =>
+      match sl.cancelArchived, sl.withdrawalAuth with
+      | some ac, some auth =>
+        if ReviewAdvanceEvidence.nonblank auth.decisionRef &&
+           ac.decisionRef == auth.decisionRef &&
+           WorkflowRecords.readsCancelled ac.record.val then
+          (collectResidualTerminals rest).map
+            (ResidualProgress.CardTerminal.archivedCancelled ac.record ac.decisionRef :: ·)
+        else none
+      | _, _ => none
+
+/-- Concrete board+control terminal outcome calculation directly scanning
+concrete `BoardFileSurface` slots and `ControlFileSurface` member slots WITHOUT
+invoking `project` or `unifiedOutcomes`. -/
 def concreteOutcomes (bf : BoardFileSurface) (cf : ControlFileSurface) :
     Option (List WorkflowProgress.Goal) :=
   if bf.reviewGateCleared then
-    match MultiTakeoverModel.multiOutcomes cf.multiTakeover, ResidualProgress.cardOutcomes bf.residual with
-    | some gs, some termCols =>
-      if (bf.residual.slots.map ResidualProgress.MemberSlot.goal == gs) &&
+    match collectMemberGoals cf.multiTakeover cf.multiTakeover.members,
+          bf.residual.core.outcomes,
+          collectResidualTerminals bf.residual.slots with
+    | some gs, some coreGs, some termCols =>
+      if (bf.residual.slots.map ResidualProgress.MemberSlot.goal == coreGs) &&
+         (bf.residual.slots.map ResidualProgress.MemberSlot.goal == gs) &&
          (termCols == bf.residual.slots.map ResidualProgress.expectedTerminalOfSlot) then
         some gs
       else none
-    | _, _ => none
+    | _, _, _ => none
   else none
 
 /-- Concrete production read-view function `readView : ProdState → ReadViews`.
@@ -662,8 +835,8 @@ structure ProdWellFormed (cfg : UnifiedConfig) (p : ProdState) : Prop where
 for newly granted/renewed/taken-over/reclaimed/released claims, advancing the
 shared `eventLog` cursor, and synchronously refreshing `taskIndex` (unless
 `rebuilding = true`). -/
-def applyUnifiedToProd (p : ProdState) (u' : UnifiedState) : ProdState :=
-  let nextExp := updateClaimExpiry p.env.now p.controlFiles.claimExpiresAt
+def applyUnifiedToProd (p : ProdState) (renewTask : Option Nat) (u' : UnifiedState) : ProdState :=
+  let nextExp := updateClaimExpiry p.env.now renewTask p.controlFiles.claimExpiresAt
     p.controlFiles.multiTakeover.members u'.multiTakeover.members
   { boardFiles :=
       { p.boardFiles with
@@ -692,29 +865,16 @@ def applyUnifiedToProd (p : ProdState) (u' : UnifiedState) : ProdState :=
         eventLogCursor := p.localJournals.eventLogCursor + 1 }
     env := p.env }
 
-theorem project_applyUnifiedToProd (p : ProdState) (u' : UnifiedState) :
-    project (applyUnifiedToProd p u') = u' := by
+theorem project_applyUnifiedToProd (p : ProdState) (renewTask : Option Nat) (u' : UnifiedState) :
+    project (applyUnifiedToProd p renewTask u') = u' := by
   rfl
 
-/-- Concrete production command step (`ProdStep cfg`):
-1. `execUnified`: executes ONLY a mutating `entry : ProdWriteEntry` (one of the
-   58 mutating non-GET HTTP routes or 10 background loops — NEVER a read-only
-   POST query!) whose `entryAllows entry hStep` guard holds for `hStep`;
-2. `invalidateIndex`: index write failure or prepared-tx handoff sets
-   `taskIndex.rebuilding := true` (fail-closed `CodeIndexRebuilding`);
-3. `rebuildIndex`: `loopRebuildWorkerRecovery` reconciles `taskIndex.rows`
-   from persisted `claimExpiresAt` + `controlFiles.multiTakeover` and clears
-   `rebuilding := false`;
-4. `trimEventLog`: bounded `eventLog` advances `eventRetentionFloor` (forcing
-   stale cursors to observe `resetRequired = true` while preserving `policyState`);
-5. `tickClock`: monotonic clock advance (`env.now := env.now + delta`) WITHOUT
-   rewriting `claimExpiresAt` or `taskIndex.rows`, so persisted lease expiry
-   genuinely drives `visibleClaim.lapsed` across the expiry boundary! -/
 inductive ProdStep (cfg : UnifiedConfig) : ProdState → ProdState → Prop where
-  | execUnified (entry : ProdWriteEntry) {p : ProdState} {u' : UnifiedState}
+  | execUnified (entry : ProdWriteEntry) (renewTask : Option Nat) {p : ProdState} {u' : UnifiedState}
       (hStep : UnifiedStep cfg (project p) u')
-      (hAllows : entryAllows entry (project p) u') :
-      ProdStep cfg p (applyUnifiedToProd p u')
+      (hAllows : entryAllows entry (project p) u')
+      (hRenew : renewTask.isSome → entry = .postTaskRenew) :
+      ProdStep cfg p (applyUnifiedToProd p renewTask u')
   | invalidateIndex {p : ProdState} :
       ProdStep cfg p { p with taskIndex := { p.taskIndex with rebuilding := true } }
   | rebuildIndex {p : ProdState} :
@@ -731,12 +891,8 @@ inductive ProdStep (cfg : UnifiedConfig) : ProdState → ProdState → Prop wher
 /-! ## Concrete Operational Request Evaluator (`evalProdWrite`) & Non-Tautological `ProdRefused` -/
 
 inductive ProdWriteError where
-  | staleMemberClaim
-  | staleTargetIntegration
-  | indexRebuilding
-  | admissionBlocked
-  | routeDisallowed
-  | invalidTransition
+  | staleMemberClaim | staleTargetIntegration | indexRebuilding
+  | admissionBlocked | routeDisallowed | invalidTransition
   deriving DecidableEq, Repr
 
 inductive ProdWriteOutcome where
@@ -744,37 +900,61 @@ inductive ProdWriteOutcome where
   | rejected (err : ProdWriteError) (next : ProdState)
 
 inductive ProdWriteRequest where
-  | memberWrite (idx : Nat) (presGen presTokGen : Nat) (isTakeover : Bool)
+  | memberRenew (idx : Nat) (presGen presTokGen : Nat)
   | targetConfirm (reqGen reqCoordGen reqRev : Nat)
   | indexedListQuery
   | issueAdmit (gs : List WorkflowProgress.Goal) (ev : IssueProviderJoint.GroupWorkEvidence)
   | routeDispatch (entry : ProdWriteEntry) (uNext : UnifiedState)
 
-/-- Concrete operational request evaluator returning `.accepted q` (with
-genuinely mutated successor `q` when guards/kernels pass) or `.rejected err p`
-when guards/kernels/route authorization fail. -/
+/-- Concrete operational request evaluator: EVERY accepted mutating branch
+executes its production Lean kernel, applies `applyUnifiedToProd`, and refines
+strictly to `ProdStep.execUnified` (proved universally in
+`evalProdWrite_accepted_refines_prodStep`), while EVERY rejected branch returns
+`.rejected err p` preserving `p` and `readView p`. -/
 noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
     ProdWriteRequest → ProdWriteOutcome
-  | .memberWrite idx presGen presTokGen isTakeover =>
-    match p.controlFiles.multiTakeover.members[idx]? with
-    | none => .rejected .staleMemberClaim p
-    | some m =>
-      match step ServerClaim.M p.controlFiles.multiTakeover.bounds.claimParams
-        (ServerClaim.enc m.claim) ⟨"write", [natV presGen, natV presTokGen, boolV isTakeover]⟩ with
+  | .memberRenew idx presGen presTokGen =>
+    let mt := p.controlFiles.multiTakeover
+    if p.boardFiles.issueSys.isSome then .rejected .admissionBlocked p
+    else if mt.review == .reviewed && !p.boardFiles.reviewGateCleared then .rejected .invalidTransition p
+    else
+      match mt.members[idx]? with
       | none => .rejected .staleMemberClaim p
-      | some _ =>
-        .accepted { p with
-          localJournals := { p.localJournals with eventLogCursor := p.localJournals.eventLogCursor + 1 } }
+      | some m =>
+        match step ServerClaim.M mt.bounds.claimParams (ServerClaim.enc m.claim)
+          ⟨"renew", [natV presGen, natV presTokGen]⟩ with
+        | none => .rejected .staleMemberClaim p
+        | some _ =>
+          let m' : MultiTakeoverModel.MemberSlot := { m with claim := { m.claim with live := true } }
+          let mt' : MultiTakeoverModel.MultiState :=
+            { mt with members := MultiTakeoverModel.setSlot mt.members idx m' }
+          .accepted (applyUnifiedToProd p (some m.taskID) { project p with multiTakeover := mt' })
   | .targetConfirm reqGen reqCoordGen reqRev =>
-    match step ServerIntegration.M p.controlFiles.multiTakeover.bounds.targetParams
-      (ServerIntegration.enc p.controlFiles.multiTakeover.target)
-      ⟨"confirm", [boolV true, natV reqGen, natV reqGen, boolV true, boolV true,
-        natV reqCoordGen, boolV true, boolV true, natV reqRev,
-        boolV true, boolV true, boolV true, boolV true]⟩ with
-    | none => .rejected .staleTargetIntegration p
-    | some _ =>
-      .accepted { p with
-        localJournals := { p.localJournals with eventLogCursor := p.localJournals.eventLogCursor + 1 } }
+    let mt := p.controlFiles.multiTakeover
+    if p.boardFiles.issueSys.isSome then .rejected .admissionBlocked p
+    else if mt.review == .reviewed && !p.boardFiles.reviewGateCleared then .rejected .invalidTransition p
+    else if !mt.remote.reviewed then .rejected .staleTargetIntegration p
+    else
+      match step ServerGroupLease.M mt.bounds.coordParams (ServerGroupLease.enc mt.coord)
+              ⟨"standing", [natV reqCoordGen]⟩,
+            step ServerIntegration.M mt.bounds.targetParams (ServerIntegration.enc mt.target)
+              ⟨"guard", [boolV true, natV reqGen, natV reqGen, boolV true, boolV true,
+                natV reqCoordGen, boolV true, boolV true, boolV true, boolV true]⟩,
+            step ServerIntegration.M mt.bounds.targetParams (ServerIntegration.enc mt.target)
+              ⟨"confirm", [boolV true, natV reqGen, natV reqGen, boolV true, boolV true,
+                natV reqCoordGen, boolV true, boolV true, natV reqRev,
+                boolV true, boolV true, boolV true, boolV true]⟩ with
+      | some _, some _, some _ =>
+        let it' : ServerIntegration.It :=
+          { mt.target with st := 3, ph := 3, live := false, rev := mt.target.rev + 1, ob := true }
+        let cmap := MultiTakeoverModel.confirmMemberMap mt.reservedMembers mt.members
+        let mt' : MultiTakeoverModel.MultiState :=
+          { mt with
+            target := it'
+            committedExecs := fun k => if k == it'.gen then some ⟨it', cmap⟩ else mt.committedExecs k
+            members := MultiTakeoverModel.attachReceipts it'.gen cmap mt.members }
+        .accepted (applyUnifiedToProd p none { project p with multiTakeover := mt' })
+      | _, _, _ => .rejected .staleTargetIntegration p
   | .indexedListQuery =>
     if p.taskIndex.rebuilding then .rejected .indexRebuilding p else .accepted p
   | .issueAdmit gs ev =>
@@ -782,18 +962,16 @@ noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
     else
       match admitFromUnified gs (project p) ev with
       | none => .rejected .admissionBlocked p
-      | some sys0 => .accepted (applyUnifiedToProd p { project p with issueSys := some sys0 })
+      | some sys0 => .accepted (applyUnifiedToProd p none { project p with issueSys := some sys0 })
   | .routeDispatch entry uNext =>
     letI := Classical.propDecidable
     if UnifiedStep cfg (project p) uNext ∧ entryAllows entry (project p) uNext then
-      .accepted (applyUnifiedToProd p uNext)
+      .accepted (applyUnifiedToProd p none uNext)
     else if UnifiedStep cfg (project p) uNext then
       .rejected .routeDisallowed p
     else
       .rejected .invalidTransition p
 
-/-- Non-tautological operational refusal predicate: `req` evaluated on `p`
-produces `.rejected err q` under `evalProdWrite`. -/
 def ProdRefused (cfg : UnifiedConfig) (p : ProdState) (req : ProdWriteRequest)
     (err : ProdWriteError) (q : ProdState) : Prop :=
   evalProdWrite cfg p req = .rejected err q

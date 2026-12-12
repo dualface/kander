@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -72,9 +73,13 @@ func testRWReviewRuntimeEvidenceCompactionAndQueries(t *testing.T) {
 		t.Fatalf("POST /groups/{group}/facts != authoritative board.CollectCoordinatorGitFacts:\n got: %+v\nwant: %+v", gotFacts, wantFacts)
 	}
 
-	// Multi-batch (>= 2 batches) rework plan:
-	// Batch 1 runs rework round 1 -> fix dispatch -> round 2 (run2) -> close batch 1;
-	// then extend plan with Batch 2, run clean review (run3) -> close batch 2 -> seal plan!
+	// Multi-batch (>= 2 batches) rework plan where BOTH batch 1 AND batch 2
+	// undergo genuine rework:
+	// - Batch 1: finding PM-01 -> assign member 0 -> fix dispatch -> holder
+	//   disposition + commit -> advance -> clean incremental run2 -> close batch 1;
+	// - Batch 2: extend plan -> finding PM-02 -> assign member 1 -> fix dispatch ->
+	//   holder disposition + commit -> advance -> clean incremental run4 -> close
+	//   batch 2 -> seal plan!
 	plan := w.plan("rw-rev-plan", required(), coordBase, coordTarget)
 	plan.Sealed = false
 	if err := w.writePlan(plan, "rw-rev-plan", w.proof()); err != nil {
@@ -86,8 +91,9 @@ func testRWReviewRuntimeEvidenceCompactionAndQueries(t *testing.T) {
 	publishAssigned(t, w, run2, map[string][]string{})
 	w.closeBatch(batch1, map[string]board.ReviewRoleConclusion{"PMQA": {RunID: run2.RunID, PassedAt: run2.Commit, Basis: "batch 1 clean post-rework"}})
 
-	// Extend plan with Batch 2 (second batch in the same multi-batch plan!).
+	// Extend plan with Batch 2 and drive a full rework round on Batch 2 (member 1, PM-02)!
 	const batch2Target = "9999999999999999999999999999999999999999"
+	const batch2FixTarget = "8888888888888888888888888888888888888888"
 	const batch2ID = "rw-rev-plan-b2"
 	planAfterB1 := readPlan(t, w.coordinator, plan.PlanID)
 	polCur, err := w.coordinator.Policy(ctx)
@@ -99,7 +105,7 @@ func testRWReviewRuntimeEvidenceCompactionAndQueries(t *testing.T) {
 		ExpectedRevision: planAfterB1.Revision,
 		PolicyRevision:   polCur.Revision,
 		Author:           "coordinator",
-		Basis:            "second batch for multi-batch refinement verification",
+		Basis:            "second batch for multi-batch rework refinement verification",
 		Batch: &board.ReviewPlanBatch{
 			BatchID:         batch2ID,
 			PreviousBatchID: batch1,
@@ -112,12 +118,13 @@ func testRWReviewRuntimeEvidenceCompactionAndQueries(t *testing.T) {
 	if _, err := w.coordinator.ReviewAction(ctx, "rw-add-batch-2", "extend-plan", addBatch2, w.proof()); err != nil {
 		t.Fatalf("extend-plan add batch 2: %v", err)
 	}
-	prep3 := w.prepareRequest("rw-run-b2", batch2ID, 2, required())
-	prep3.Input.Base = run2.Commit
-	prep3.Input.Commit = batch2Target
-	run3 := w.finalize(w.prepare(prep3), cleanReviewReport)
-	publishAssigned(t, w, run3, map[string][]string{})
-	w.closeBatch(batch2ID, map[string]board.ReviewRoleConclusion{"PMQA": {RunID: run3.RunID, PassedAt: batch2Target, Basis: "batch 2 clean"}})
+	prepB2R1 := w.prepareRequest("rw-run-b2-r1", batch2ID, 2, required())
+	prepB2R1.Input.Base = run2.Commit
+	prepB2R1.Input.Commit = batch2Target
+	prepB2R2 := fixFinding(t, w, prepB2R1, 1, "PM-02", "fix-round-b2", batch2FixTarget, "rw-run-b2-r2")
+	run4 := w.finalize(w.prepare(prepB2R2), cleanReviewReport)
+	publishAssigned(t, w, run4, map[string][]string{})
+	w.closeBatch(batch2ID, map[string]board.ReviewRoleConclusion{"PMQA": {RunID: run4.RunID, PassedAt: batch2FixTarget, Basis: "batch 2 clean post-rework"}})
 
 	// Seal the 2-batch plan!
 	sealExt := board.ReviewPlanExtension{
@@ -421,14 +428,31 @@ func testRWIntegrationCleanupResidualsAndIssueResultViews(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// GET .../issues/index parses and maps imported.SourceKey -> imported.TaskID.
+	// GET .../issues/index exact DeepEqual against authoritative issue.LoadIndex!
+	boardRoot, err := f.srv.BoardRoot(p.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
 	rawIdx, err := p.IssueIndex(ctx)
 	if err != nil {
 		t.Fatalf("GET /issues/index: %v", err)
 	}
-	var idxDoc map[string]any
-	if err := json.Unmarshal(rawIdx, &idxDoc); err != nil || !strings.Contains(string(rawIdx), imported.TaskID) || !strings.Contains(string(rawIdx), imported.SourceKey) {
-		t.Fatalf("GET /issues/index payload mismatch: %s (%v)", string(rawIdx), err)
+	var gotIdx issue.Index
+	if err := json.Unmarshal(rawIdx, &gotIdx); err != nil {
+		t.Fatalf("decode GET /issues/index: %v (raw=%s)", err, string(rawIdx))
+	}
+	wantIdx, err := issue.LoadIndex(boardRoot)
+	if err != nil {
+		t.Fatalf("authoritative issue.LoadIndex: %v", err)
+	}
+	// The HTTP handler masks server-local filesystem paths into secret-free
+	// `kander-server:<project>/<task>` logical paths; verify every field via DeepEqual.
+	for k, entry := range wantIdx {
+		entry.Path = "kander-server:demo/" + entry.TaskID
+		wantIdx[k] = entry
+	}
+	if !reflect.DeepEqual(gotIdx, wantIdx) || gotIdx[imported.SourceKey].TaskID != imported.TaskID {
+		t.Fatalf("GET /issues/index != authoritative issue.LoadIndex:\n got: %+v\nwant: %+v", gotIdx, wantIdx)
 	}
 
 	// Prepare BOTH group members (anchorCard + sibCard) in the same 2-member group!
@@ -487,22 +511,51 @@ func testRWIntegrationCleanupResidualsAndIssueResultViews(t *testing.T) {
 	}
 
 	// Default GET /residuals hides review-deferred; include_deferred=true returns both;
-	// category=review-deferred returns only deferred; GET /residuals/{item} returns exact item.
+	// category=review-deferred returns only deferred; GET /residuals/{item} returns full detail.
+	// Every query is compared with full DeepEqual against authoritative board.ListResiduals / ReadResidual!
 	defList, err := p.Residuals(ctx, client.ResidualFilter{Task: anchorCard.TaskID})
-	if err != nil || len(defList.Items) != 1 || defList.Items[0].ItemID != recRes.Items[0].ItemID || defList.Items[0].Text != "ordinary-rw-item" {
-		t.Fatalf("default GET /residuals should hide review-deferred: %+v %v", defList, err)
+	if err != nil {
+		t.Fatalf("default GET /residuals: %v", err)
+	}
+	wantDef, err := board.ListResiduals(boardRoot, board.ResidualFilter{Task: anchorCard.TaskID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(defList.Items) != 1 || !reflect.DeepEqual(defList.Items, wantDef) {
+		t.Fatalf("default GET /residuals != board.ListResiduals:\n got: %+v\nwant: %+v", defList.Items, wantDef)
 	}
 	incList, err := p.Residuals(ctx, client.ResidualFilter{Task: anchorCard.TaskID, IncludeDeferred: true})
-	if err != nil || len(incList.Items) != 2 {
-		t.Fatalf("GET /residuals?include_deferred=true: %+v %v", incList, err)
+	if err != nil {
+		t.Fatalf("GET /residuals?include_deferred=true: %v", err)
+	}
+	wantInc, err := board.ListResiduals(boardRoot, board.ResidualFilter{Task: anchorCard.TaskID, IncludeDeferred: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(incList.Items) != 2 || !reflect.DeepEqual(incList.Items, wantInc) {
+		t.Fatalf("GET /residuals?include_deferred=true != board.ListResiduals:\n got: %+v\nwant: %+v", incList.Items, wantInc)
 	}
 	catList, err := p.Residuals(ctx, client.ResidualFilter{Task: anchorCard.TaskID, Categories: []string{board.ResidualCategoryReviewDeferred}})
-	if err != nil || len(catList.Items) != 1 || catList.Items[0].ItemID != deferredID || catList.Items[0].Text != "deferred-rw-item" {
-		t.Fatalf("GET /residuals?category=review-deferred: %+v %v", catList, err)
+	if err != nil {
+		t.Fatalf("GET /residuals?category=review-deferred: %v", err)
+	}
+	wantCat, err := board.ListResiduals(boardRoot, board.ResidualFilter{Task: anchorCard.TaskID, Categories: []string{board.ResidualCategoryReviewDeferred}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catList.Items) != 1 || !reflect.DeepEqual(catList.Items, wantCat) {
+		t.Fatalf("GET /residuals?category=review-deferred != board.ListResiduals:\n got: %+v\nwant: %+v", catList.Items, wantCat)
 	}
 	det, err := p.Residual(ctx, deferredID)
-	if err != nil || det.Item.ItemID != deferredID || det.Item.Category != board.ResidualCategoryReviewDeferred || det.Item.Text != "deferred-rw-item" {
-		t.Fatalf("GET /residuals/{item}: %+v %v", det, err)
+	if err != nil {
+		t.Fatalf("GET /residuals/{item}: %v", err)
+	}
+	wantDet, err := board.ReadResidual(boardRoot, deferredID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(det, wantDet) {
+		t.Fatalf("GET /residuals/{item} != board.ReadResidual:\n got: %+v\nwant: %+v", det, wantDet)
 	}
 
 	// Standalone no-delivery card with closed N/A plan reports Phase=="not-applicable"
@@ -531,8 +584,12 @@ func testRWIntegrationCleanupResidualsAndIssueResultViews(t *testing.T) {
 	if err != nil || gclBefore.Ready {
 		t.Fatalf("GroupEvidenceCleanup before terminal: %+v %v", gclBefore, err)
 	}
-	if _, err := p.IssueResult(ctx, api.IssueResultQuery{SourceKey: imported.SourceKey, TaskID: anchorCard.TaskID}); err == nil {
-		t.Fatal("POST /issues/results/view admitted non-done group")
+	_, err = p.IssueResult(ctx, api.IssueResultQuery{SourceKey: imported.SourceKey, TaskID: anchorCard.TaskID})
+	expectCode(t, err, api.CodeInvalidRequest)
+	if !strings.Contains(err.Error(), "work set incomplete") ||
+		!strings.Contains(err.Error(), anchorCard.TaskID) ||
+		!strings.Contains(err.Error(), sibCard.TaskID) {
+		t.Fatalf("POST /issues/results/view refusal message did not identify pending group cards: %v", err)
 	}
 
 	// Deliver BOTH members in ONE group integration (target gen 2)!
@@ -569,17 +626,40 @@ func testRWIntegrationCleanupResidualsAndIssueResultViews(t *testing.T) {
 	}
 	confirmGroupIntegration(t, f, p, ig, base1, v2)
 
-	// GET .../integrations/{id}, /observation, /executions/{hist & latest}, /tasks/{task}/integration for BOTH members!
+	// GET .../integrations/{id}, /observation, /executions/{hist & latest}, /tasks/{task}/integration
+	// compared with full DeepEqual against authoritative persisted service JSON files on disk!
+	svcRoot := filepath.Join(boardRoot, ".kander", "groups", "00000000-service-group")
+	rawCurInt, err := os.ReadFile(filepath.Join(svcRoot, "integrations", targetID, "current.json"))
+	if err != nil {
+		t.Fatalf("read persisted current.json: %v", err)
+	}
+	var diskCurInt struct {
+		Value api.Integration `json:"value"`
+	}
+	if err := json.Unmarshal(rawCurInt, &diskCurInt); err != nil {
+		t.Fatalf("decode persisted current.json: %v", err)
+	}
 	curInt, err := p.Integration(ctx, targetID)
-	if err != nil || curInt.Generation != 2 || curInt.Phase != "integrated" || curInt.ObservedTarget != v2 {
-		t.Fatalf("GET /integrations/{id}: %+v %v", curInt, err)
+	if err != nil || !reflect.DeepEqual(curInt, diskCurInt.Value) || curInt.Generation != 2 || curInt.Phase != "integrated" {
+		t.Fatalf("GET /integrations/{id} != persisted current.json:\n got: %+v\nwant: %+v (err=%v)", curInt, diskCurInt.Value, err)
 	}
 	obs, err := p.IntegrationObservation(ctx, targetID)
-	if err != nil || obs.Ticket == "" || obs.Integration == nil || obs.Integration.Generation != 2 {
-		t.Fatalf("GET /integrations/{id}/observation: %+v %v", obs, err)
+	if err != nil || obs.Ticket == "" || obs.Integration == nil || !reflect.DeepEqual(*obs.Integration, diskCurInt.Value) {
+		t.Fatalf("GET /integrations/{id}/observation != persisted current.json:\n got: %+v\nwant: %+v (err=%v)", obs, diskCurInt.Value, err)
 	}
-	if hist, err := p.IntegrationExecution(ctx, targetID, histExecID); err != nil || hist.Generation != 1 || hist.ObservedTarget != base1 {
-		t.Fatalf("GET /integrations/{id}/executions/{hist}: %+v %v", hist, err)
+	for _, execID := range []string{histExecID, "rw-target-gen2"} {
+		rawExec, err := os.ReadFile(filepath.Join(svcRoot, "integrations", targetID, "executions", execID+".json"))
+		if err != nil {
+			t.Fatalf("read persisted execution %s: %v", execID, err)
+		}
+		var diskExec api.Integration
+		if err := json.Unmarshal(rawExec, &diskExec); err != nil {
+			t.Fatalf("decode persisted execution %s: %v", execID, err)
+		}
+		gotExec, err := p.IntegrationExecution(ctx, targetID, execID)
+		if err != nil || !reflect.DeepEqual(gotExec, diskExec) {
+			t.Fatalf("GET /integrations/{id}/executions/%s != persisted execution JSON:\n got: %+v\nwant: %+v (err=%v)", execID, gotExec, diskExec, err)
+		}
 	}
 	latestExec, err := p.IntegrationExecution(ctx, targetID, "rw-target-gen2")
 	if err != nil || latestExec.Generation != 2 || latestExec.ObservedTarget != v2 || len(latestExec.Request.Members) != 2 {
@@ -590,9 +670,17 @@ func testRWIntegrationCleanupResidualsAndIssueResultViews(t *testing.T) {
 		byID[im.TaskID] = im
 	}
 	for _, tid := range memberIDs {
+		rawTaskInt, err := os.ReadFile(filepath.Join(svcRoot, "task-integrations", tid, strconv.FormatUint(byID[tid].Generation, 10)+".json"))
+		if err != nil {
+			t.Fatalf("read persisted task-integration %s: %v", tid, err)
+		}
+		var diskTaskInt api.Integration
+		if err := json.Unmarshal(rawTaskInt, &diskTaskInt); err != nil {
+			t.Fatalf("decode persisted task-integration %s: %v", tid, err)
+		}
 		ti, err := p.TaskIntegration(ctx, tid)
-		if err != nil || ti.Phase != "integrated" || ti.Generation != 2 || ti.Request.ExecutionID != "rw-target-gen2" {
-			t.Fatalf("GET /tasks/%s/integration: %+v %v", tid, ti, err)
+		if err != nil || !reflect.DeepEqual(ti, diskTaskInt) {
+			t.Fatalf("GET /tasks/%s/integration != persisted task-integration JSON:\n got: %+v\nwant: %+v (err=%v)", tid, ti, diskTaskInt, err)
 		}
 	}
 

@@ -185,23 +185,145 @@ func hasFuncDecl(file *ast.File, name string) bool {
 	return false
 }
 
-func isErrorOnlyOutcomeReturn(body *ast.BlockStmt) bool {
-	if len(body.List) != 1 {
+func exprHasCall(expr ast.Expr) bool {
+	has := false
+	ast.Inspect(expr, func(n ast.Node) bool {
+		if _, ok := n.(*ast.CallExpr); ok {
+			has = true
+			return false
+		}
+		return true
+	})
+	return has
+}
+
+func condOnlyPureChecks(expr ast.Expr) bool {
+	allowed := true
+	ast.Inspect(expr, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		// Only `r.PathValue("...")` is allowed inside an error-guard condition.
+		if !exprMatchesSelector(call.Fun, "r", "PathValue") || len(call.Args) != 1 {
+			allowed = false
+			return false
+		}
+		lit, ok := call.Args[0].(*ast.BasicLit)
+		if !ok || lit.Kind != token.STRING {
+			allowed = false
+			return false
+		}
+		return false
+	})
+	return allowed
+}
+
+func isDecodeErrInit(stmt ast.Stmt) bool {
+	as, ok := stmt.(*ast.AssignStmt)
+	if !ok || as.Tok != token.DEFINE || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
 		return false
 	}
-	ret, ok := body.List[0].(*ast.ReturnStmt)
+	if !exprMatchesIdent(as.Lhs[0], "err") {
+		return false
+	}
+	call, ok := as.Rhs[0].(*ast.CallExpr)
+	return ok && exprMatchesIdent(call.Fun, "decode")
+}
+
+// isPureErrorGuardIf accepts ONLY side-effect-free validation guards of the form:
+//   - `if err := decode(r, &input); err != nil { return outcome{err: err} }`
+//   - `if <pure cond> { return outcome{err: apiError(...)} }`
+//   - `if <pure cond> { return outcome{err: errOwnedRecoveryNotStopped()} }`
+//
+// Any arbitrary call (e.g. `p.forceRecoverGroup(input)` in `err`, `Init`, or `Cond`),
+// extra statements in the body, or unknown error constructor fails the gate.
+func isPureErrorGuardIf(st *ast.IfStmt) bool {
+	if st.Else != nil || len(st.Body.List) != 1 {
+		return false
+	}
+	hasDecodeInit := false
+	if st.Init != nil {
+		if !isDecodeErrInit(st.Init) {
+			return false
+		}
+		hasDecodeInit = true
+	}
+	if !condOnlyPureChecks(st.Cond) {
+		return false
+	}
+	ret, ok := st.Body.List[0].(*ast.ReturnStmt)
 	if !ok || len(ret.Results) != 1 {
 		return false
 	}
 	cl, ok := ret.Results[0].(*ast.CompositeLit)
-	if !ok || !exprMatchesIdent(cl.Type, "outcome") {
-		return false
-	}
-	if len(cl.Elts) != 1 {
+	if !ok || !exprMatchesIdent(cl.Type, "outcome") || len(cl.Elts) != 1 {
 		return false
 	}
 	kv, ok := cl.Elts[0].(*ast.KeyValueExpr)
-	return ok && exprMatchesIdent(kv.Key, "err")
+	if !ok || !exprMatchesIdent(kv.Key, "err") {
+		return false
+	}
+	// Case 1: `err` bound directly by `err := decode(...)` in the same if-init.
+	if exprMatchesIdent(kv.Value, "err") {
+		return hasDecodeInit
+	}
+	// Case 2: whitelisted pure error constructor with zero side-effecting call args.
+	call, ok := kv.Value.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	fnIdent, ok := call.Fun.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	pureErrConstructors := map[string]bool{
+		"apiError":                   true,
+		"errOwnedRecoveryNotStopped": true,
+	}
+	if !pureErrConstructors[fnIdent.Name] {
+		return false
+	}
+	for _, arg := range call.Args {
+		if exprHasCall(arg) {
+			return false
+		}
+	}
+	return true
+}
+
+func callTargetLabel(expr ast.Expr) string {
+	switch e := expr.(type) {
+	case *ast.Ident:
+		return e.Name
+	case *ast.SelectorExpr:
+		if id, ok := e.X.(*ast.Ident); ok {
+			return id.Name + "." + e.Sel.Name
+		}
+		if sub, ok := e.X.(*ast.SelectorExpr); ok {
+			return callTargetLabel(sub) + "." + e.Sel.Name
+		}
+		return "?." + e.Sel.Name
+	case *ast.FuncLit:
+		return "func()"
+	default:
+		return "unknown"
+	}
+}
+
+func waitGroupGoBodyLabel(arg ast.Expr) string {
+	fl, ok := arg.(*ast.FuncLit)
+	if !ok {
+		return callTargetLabel(arg)
+	}
+	if len(fl.Body.List) == 1 {
+		if es, ok := fl.Body.List[0].(*ast.ExprStmt); ok {
+			if call, ok := es.X.(*ast.CallExpr); ok {
+				return callTargetLabel(call.Fun)
+			}
+		}
+	}
+	return "func()"
 }
 
 // TestWorkflowCoverageASTGate statically parses every multiplexed sub-action
@@ -361,7 +483,7 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 				if st.Else != nil {
 					t.Fatalf("groups.go /recover (%s): unexpected else branch; classify explicitly", fset.Position(st.Pos()))
 				}
-				if isErrorOnlyOutcomeReturn(st.Body) {
+				if isPureErrorGuardIf(st) {
 					continue
 				}
 				// Non-error-guard branch must be a registered recovery mode!
@@ -477,17 +599,30 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 			slices.Sorted(maps.Keys(codeLoopLinks)),
 			slices.Sorted(maps.Keys(docLoopLinks)))
 
-		// 3. Scan EVERY non-test .go file in internal/server for background `go ...`
-		//    launches so adding an undocumented background goroutine file fails the gate!
-		allowedGoStmtFiles := map[string]bool{
-			"server.go":               true, // runStartOrderSweeps
-			"main.go":                 true, // foreground signal/shutdown & import interrupt
-			"gc.go":                   true, // bounded GC worker coordination
-			"gc_command.go":           true, // CLI GC progress/signal helper
-			"import_emit.go":          true, // progress heartbeat ticker
-			"import_stream.go":        true, // streaming upload pipe
-			"import_upload_client.go": true, // streaming upload client pipe
+		// 3. Package-wide scan of EVERY non-test .go file in internal/server for
+		//    BOTH `go ...` (*ast.GoStmt) AND `*.Go(...)` (sync.WaitGroup.Go)
+		//    launches keyed by exact `(file, enclosingFunc, callee)` signature
+		//    and exact multiplicity, plus bidirectional coupling from every
+		//    long-lived server background loop to `## Execution outside HTTP`.
+		type launchSpec struct {
+			count   int
+			docLink string // non-empty for long-lived background loops documented in Execution outside HTTP
 		}
+		expectedLaunches := map[string]launchSpec{
+			"server.go:Open:go:s.runStartOrderSweeps":                                                         {count: 1, docLink: "../internal/server/start_orders.go"},
+			"server.go:Open:wg.Go:s.openWorkers.Go(s.reopenProject)":                                          {count: 1, docLink: "../internal/server/project_reopen.go"},
+			"startup_leases.go:enforceStartupLeasePublicationBarrier:wg.Go:s.openWorkers.Go(s.reopenProject)": {count: 1, docLink: "../internal/server/project_reopen.go"},
+			"task_index.go:startIndexRebuild:wg.Go:p.server.indexWorkers.Go(p.rebuildIndex)":                  {count: 1, docLink: "../internal/server/task_index.go"},
+			"gc.go:gcRoute:go:func()":                                                                         {count: 1},
+			"gc_command.go:askGC:go:func()":                                                                   {count: 1},
+			"import_emit.go:newImportEmitter:go:e.repeat":                                                     {count: 1},
+			"import_stage.go:copyImportFiles:wg.Go:workers.Go(func())":                                        {count: 1},
+			"import_stream.go:streamImport:go:func()":                                                         {count: 1},
+			"import_upload_client.go:uploadImport:go:func()":                                                  {count: 1},
+			"main.go:RunForeground:go:func()":                                                                 {count: 2},
+			"main.go:watchImportInterrupt:go:func()":                                                          {count: 1},
+		}
+		actualLaunches := make(map[string]int)
 		entries, err := os.ReadDir(".")
 		if err != nil {
 			t.Fatal(err)
@@ -498,15 +633,47 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 				continue
 			}
 			fset, f := parseASTFile(t, name)
-			ast.Inspect(f, func(n ast.Node) bool {
-				if gs, ok := n.(*ast.GoStmt); ok {
-					if !allowedGoStmtFiles[name] {
-						t.Errorf("undocumented background goroutine in internal/server/%s (%s): add to Execution outside HTTP and AST gate",
-							name, fset.Position(gs.Pos()))
-					}
+			for _, decl := range f.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || fn.Body == nil {
+					continue
 				}
-				return true
-			})
+				enclosing := fn.Name.Name
+				ast.Inspect(fn.Body, func(n ast.Node) bool {
+					switch node := n.(type) {
+					case *ast.GoStmt:
+						key := name + ":" + enclosing + ":go:" + callTargetLabel(node.Call.Fun)
+						actualLaunches[key]++
+						if _, ok := expectedLaunches[key]; !ok {
+							t.Errorf("undocumented goroutine launch %q (%s): register in Execution outside HTTP and AST gate",
+								key, fset.Position(node.Pos()))
+						}
+					case *ast.CallExpr:
+						se, ok := node.Fun.(*ast.SelectorExpr)
+						if ok && se.Sel.Name == "Go" && len(node.Args) == 1 {
+							key := name + ":" + enclosing + ":wg.Go:" + callTargetLabel(se) + "(" + waitGroupGoBodyLabel(node.Args[0]) + ")"
+							actualLaunches[key]++
+							if _, ok := expectedLaunches[key]; !ok {
+								t.Errorf("undocumented WaitGroup.Go launch %q (%s): register in Execution outside HTTP and AST gate",
+									key, fset.Position(node.Pos()))
+							}
+						}
+					}
+					return true
+				})
+			}
+		}
+		// Bidirectional check: every registered goroutine launch must exist with exact count,
+		// and every long-lived server background loop must be present in Execution outside HTTP.
+		for key, spec := range expectedLaunches {
+			if got := actualLaunches[key]; got != spec.count {
+				t.Errorf("goroutine launch %q count = %d, want %d (update AST gate and Execution outside HTTP if changed)",
+					key, got, spec.count)
+			}
+			if spec.docLink != "" && !docLoopLinks[spec.docLink] {
+				t.Errorf("AST-discovered server background loop %q expects %q in Execution outside HTTP doc table",
+					key, spec.docLink)
+			}
 		}
 	})
 }

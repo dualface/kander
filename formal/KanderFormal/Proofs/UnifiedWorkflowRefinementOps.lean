@@ -1,0 +1,632 @@
+import KanderFormal.Proofs.UnifiedWorkflowProdModel
+
+/-! Operational production read/write refinement lemmas (`UnifiedWorkflowRefinementOps`):
+1. `lift_unified_terminal_path` & `readOnlyQuery_preserves_state`;
+2. Structural `concreteOutcomes_eq_unifiedOutcomes` & `readView_agrees_with_project`;
+3. `prod_step_refines_unified`;
+4. `evalProdWrite_rejected_preserves_readView` & universal
+   `evalProdWrite_accepted_refines_prodStep` covering ALL 5 `ProdWriteRequest`
+   constructors (`.memberRenew`, `.targetConfirm`, `.indexedListQuery`,
+   `.issueAdmit`, `.routeDispatch`);
+5. `clock_advance_flips_visibleClaim_lapsed` & live-renewal theorem
+   `renew_refreshes_claimExpiresAt_and_keeps_visibleClaim_live`. -/
+namespace KanderFormal.Proofs.UnifiedWorkflowRefinement
+
+open KanderFormal UnifiedWorkflow
+
+/-! ## 1. General transfer theorem & read-only query preservation -/
+
+theorem lift_unified_terminal_path {σ V : Type} {cfg : UnifiedConfig}
+    (inv : σ → Prop)
+    (command : σ → σ → Prop)
+    (project : σ → UnifiedState)
+    (readView : σ → V)
+    (abstractView : σ → UnifiedState → V)
+    (liftStep : ∀ a {u'}, inv a → UnifiedStep cfg (project a) u' →
+      ∃ b, WorkflowProgress.Path command a b ∧ inv b ∧ project b = u')
+    (viewAgrees : ∀ a, inv a → readView a = abstractView a (project a))
+    {v : UnifiedState} (a : σ) (hInv : inv a)
+    (p : WorkflowProgress.Path (UnifiedStep cfg) (project a) v) :
+    ∃ b : σ,
+      WorkflowProgress.Path command a b ∧
+      inv b ∧
+      project b = v ∧
+      readView b = abstractView b v := by
+  have liftPath : ∀ {s t : UnifiedState}, WorkflowProgress.Path (UnifiedStep cfg) s t →
+      ∀ x : σ, inv x → project x = s → ∃ y : σ, WorkflowProgress.Path command x y ∧ inv y ∧ project y = t := by
+    intro s t path
+    induction path with
+    | nil _ => intro x hIx hx; exact ⟨x, .nil _, hIx, hx⟩
+    | cons e _ ih =>
+      intro x hIx hx
+      obtain ⟨mid, p1, hImid, hMid⟩ := liftStep x hIx (hx ▸ e)
+      obtain ⟨y, p2, hIy, hY⟩ := ih mid hImid hMid
+      exact ⟨y, p1.append p2, hIy, hY⟩
+  obtain ⟨b, pCmd, hIb, hProj⟩ := liftPath p a hInv rfl
+  exact ⟨b, pCmd, hIb, hProj, by rw [viewAgrees b hIb, hProj]⟩
+
+theorem readOnlyQuery_preserves_state (entry : ProdReadEntry) (p : ProdState) :
+    (readOnlyQuery entry p).1 = p ∧
+    project (readOnlyQuery entry p).1 = project p ∧
+    readView (readOnlyQuery entry p).1 = readView p :=
+  ⟨rfl, rfl, rfl⟩
+
+/-! ## 2. Structural concrete read-view agreement -/
+
+private theorem collectMemberGoals_eq_mapM (s : MultiTakeoverModel.MultiState)
+    (ms : List MultiTakeoverModel.MemberSlot) :
+    collectMemberGoals s ms = ms.mapM (MultiTakeoverModel.slotOutcome s) := by
+  induction ms with
+  | nil => rfl
+  | cons m rest ih =>
+    simp only [collectMemberGoals, List.mapM_cons, bind, Option.bind, ih]
+    cases MultiTakeoverModel.slotOutcome s m with
+    | none => rfl
+    | some g =>
+      cases rest.mapM (MultiTakeoverModel.slotOutcome s) with
+      | none => rfl
+      | some gs => rfl
+
+private def slotTerminalFn (sl : ResidualProgress.MemberSlot) : Option ResidualProgress.CardTerminal :=
+  match sl.goal with
+  | .deliver => if sl.doneCommitted then some .done else none
+  | .cancel =>
+    match sl.cancelArchived, sl.withdrawalAuth with
+    | some ac, some auth =>
+      if ReviewAdvanceEvidence.nonblank auth.decisionRef &&
+          ac.decisionRef == auth.decisionRef &&
+          WorkflowRecords.readsCancelled ac.record.val then
+        some (.archivedCancelled ac.record ac.decisionRef)
+      else none
+    | _, _ => none
+
+private theorem collectResidualTerminals_eq_mapM (slots : List ResidualProgress.MemberSlot) :
+    collectResidualTerminals slots = slots.mapM slotTerminalFn := by
+  induction slots with
+  | nil => rfl
+  | cons sl rest ih =>
+    simp only [collectResidualTerminals, List.mapM_cons, bind, Option.bind, ih, slotTerminalFn]
+    cases sl.goal with
+    | deliver =>
+      cases sl.doneCommitted with
+      | false => rfl
+      | true =>
+        simp only [↓reduceIte, Option.map]
+        cases rest.mapM slotTerminalFn <;> rfl
+    | cancel =>
+      cases sl.cancelArchived with
+      | none => rfl
+      | some ac =>
+        cases sl.withdrawalAuth with
+        | none => rfl
+        | some auth =>
+          dsimp only
+          split
+          · simp only [Option.map]; cases rest.mapM slotTerminalFn <;> rfl
+          · rfl
+
+/-- Structural proof (not `rfl`) that concrete board+control terminal scan
+`concreteOutcomes` equals `unifiedOutcomes (project p)`. -/
+theorem concreteOutcomes_eq_unifiedOutcomes (p : ProdState) :
+    concreteOutcomes p.boardFiles p.controlFiles = unifiedOutcomes (project p) := by
+  unfold concreteOutcomes unifiedOutcomes MultiTakeoverModel.multiOutcomes
+    ResidualProgress.cardOutcomes project
+  dsimp only
+  rw [collectMemberGoals_eq_mapM, collectResidualTerminals_eq_mapM]
+  change (if p.boardFiles.reviewGateCleared = true then
+      match p.controlFiles.multiTakeover.members.mapM (MultiTakeoverModel.slotOutcome p.controlFiles.multiTakeover),
+            p.boardFiles.residual.core.outcomes,
+            p.boardFiles.residual.slots.mapM slotTerminalFn with
+      | some gs, some coreGs, some termCols =>
+        if ((p.boardFiles.residual.slots.map ResidualProgress.MemberSlot.goal == coreGs) &&
+            (p.boardFiles.residual.slots.map ResidualProgress.MemberSlot.goal == gs) &&
+            (termCols == p.boardFiles.residual.slots.map ResidualProgress.expectedTerminalOfSlot)) = true then
+          some gs
+        else none
+      | _, _, _ => none
+    else none) =
+    (if p.boardFiles.reviewGateCleared = true then
+      match p.controlFiles.multiTakeover.members.mapM (MultiTakeoverModel.slotOutcome p.controlFiles.multiTakeover),
+            match p.boardFiles.residual.core.outcomes with
+            | none => none
+            | some gs =>
+              if (p.boardFiles.residual.slots.map ResidualProgress.MemberSlot.goal == gs) = true then
+                p.boardFiles.residual.slots.mapM slotTerminalFn
+              else none with
+      | some gs, some outs =>
+        if ((p.boardFiles.residual.slots.map ResidualProgress.MemberSlot.goal == gs) &&
+            (outs == p.boardFiles.residual.slots.map ResidualProgress.expectedTerminalOfSlot)) = true then
+          some gs
+        else none
+      | _, _ => none
+    else none)
+  cases p.boardFiles.reviewGateCleared with
+  | false => rfl
+  | true =>
+    cases p.controlFiles.multiTakeover.members.mapM
+        (MultiTakeoverModel.slotOutcome p.controlFiles.multiTakeover) with
+    | none => rfl
+    | some gs =>
+      cases p.boardFiles.residual.core.outcomes with
+      | none => rfl
+      | some coreGs =>
+        cases hEq : (p.boardFiles.residual.slots.map ResidualProgress.MemberSlot.goal == coreGs) with
+        | false =>
+          cases p.boardFiles.residual.slots.mapM slotTerminalFn <;> simp [hEq]
+        | true =>
+          cases p.boardFiles.residual.slots.mapM slotTerminalFn <;> simp [hEq]
+
+theorem readView_agrees_with_project {cfg : UnifiedConfig} {p : ProdState}
+    (hWF : ProdWellFormed cfg p) :
+    readView p = abstractReadViews (project p) p.controlFiles.claimExpiresAt
+      p.taskIndex.rebuilding p.env.now
+      p.controlFiles.groupBranchSnapshot p.localJournals.eventLogCursor
+      p.localJournals.eventRetentionFloor p.boardFiles.compactionWarning
+      p.boardFiles.deferredResidualIDs := by
+  unfold readView abstractReadViews
+  have hOut := concreteOutcomes_eq_unifiedOutcomes p
+  cases hReb : p.taskIndex.rebuilding with
+  | true => simp [hOut, project]
+  | false =>
+    have hSync := hWF.indexSynced hReb
+    simp [hSync, hOut, project]
+
+/-! ## 3. Shared helpers for constructor-category `entryAllows` -/
+
+theorem memberSlotsRel_setSlot {u : UnifiedState} {idx : Nat}
+    {m m' : MultiTakeoverModel.MemberSlot}
+    {P : MultiTakeoverModel.MemberSlot → MultiTakeoverModel.MemberSlot → Prop}
+    (hGet : u.multiTakeover.members[idx]? = some m) (hP : P m m') :
+    MemberSlotsRel P u
+      { u with multiTakeover := { u.multiTakeover with
+          members := MultiTakeoverModel.setSlot u.multiTakeover.members idx m' } } := by
+  refine ⟨rfl, by simp [MultiTakeoverModel.setSlot], fun i x y hx hy => ?_⟩
+  by_cases hi : i = idx
+  · subst hi
+    rw [hGet] at hx; cases hx
+    have hLt : i < u.multiTakeover.members.length := (List.getElem?_eq_some_iff.mp hGet).1
+    simp [MultiTakeoverModel.setSlot, List.getElem?_set_self hLt] at hy
+    cases hy; exact .inr hP
+  · simp [MultiTakeoverModel.setSlot, List.getElem?_set_ne (Ne.symm hi)] at hy
+    rw [hx] at hy; cases hy; exact .inl rfl
+
+theorem card_move_col {c c' : CardLifecycle.Card} {to : Nat} {m : Bool}
+    (h : step CardLifecycle.M MultiTakeoverModel.MultiBounds.cardParams (CardLifecycle.enc c)
+      ⟨"move", [enumV to, boolV m]⟩ = some (CardLifecycle.enc c')) : c'.col = to := by
+  rw [CardLifecycle.step_move] at h
+  split at h
+  · have hEq := CardLifecycle.enc_inj (Option.some.inj h)
+    subst hEq; rfl
+  · cases h
+
+theorem nextWrapSlot_doneCommitted (sl : ResidualProgress.MemberSlot)
+    (w w' : WorkflowRecords.Wrap) (d : Option ResidualProgress.CallerExecFact) :
+    (ResidualProgress.nextWrapSlot sl w w' d).doneCommitted = sl.doneCommitted := by
+  cases w <;> cases w' <;> rfl
+
+theorem replaceSlot_doneCommitted_ne
+    (before after : List ResidualProgress.MemberSlot)
+    (sl sl' : ResidualProgress.MemberSlot)
+    (hOld : sl.doneCommitted = false) (hNew : sl'.doneCommitted = true) :
+    (ResidualProgress.replaceSlot before sl' after).map (·.doneCommitted) ≠
+    (before ++ [sl] ++ after).map (·.doneCommitted) := by
+  intro hEq
+  have hAt := congrArg (fun xs => xs[before.length]?) hEq
+  simp [ResidualProgress.replaceSlot, hOld, hNew] at hAt
+
+/-! ## 4. Forward step refinement & universal operational `evalProdWrite` theorems -/
+
+theorem prod_step_refines_unified {cfg : UnifiedConfig} {p q : ProdState}
+    (hWF : ProdWellFormed cfg p) (hStep : ProdStep cfg p q) :
+    ProdWellFormed cfg q ∧
+    (project q = project p ∨ UnifiedStep cfg (project p) (project q)) := by
+  cases hStep with
+  | execUnified _ _ hU _ _ =>
+    have hInv' := (unified_step_preserves_inv hU hWF.unifiedInv).1
+    refine ⟨?_, .inr hU⟩
+    refine ⟨by simpa [project_applyUnifiedToProd] using hInv', ?_, ?_⟩
+    · intro hReb
+      simp only [applyUnifiedToProd] at hReb ⊢
+      cases hOld : p.taskIndex.rebuilding with
+      | true => simp [hOld] at hReb
+      | false => simp
+    · simp only [applyUnifiedToProd]; have := hWF.eventBounds; omega
+  | invalidateIndex =>
+    exact ⟨⟨hWF.unifiedInv, fun h => by simp at h, hWF.eventBounds⟩, .inl rfl⟩
+  | rebuildIndex =>
+    exact ⟨⟨hWF.unifiedInv, fun _ => rfl, hWF.eventBounds⟩, .inl rfl⟩
+  | trimEventLog newFloor _ hCur =>
+    exact ⟨⟨hWF.unifiedInv, hWF.indexSynced, hCur⟩, .inl rfl⟩
+  | tickClock delta =>
+    exact ⟨⟨hWF.unifiedInv, hWF.indexSynced, hWF.eventBounds⟩, .inl rfl⟩
+
+theorem evalProdWrite_rejected_preserves_readView {cfg : UnifiedConfig} {p q : ProdState}
+    {req : ProdWriteRequest} {err : ProdWriteError}
+    (hRef : ProdRefused cfg p req err q) :
+    q = p ∧ project q = project p ∧ readView q = readView p := by
+  unfold ProdRefused evalProdWrite at hRef
+  cases req with
+  | memberRenew idx presGen presTokGen =>
+    dsimp only at hRef
+    split at hRef
+    · cases hRef; exact ⟨rfl, rfl, rfl⟩
+    · split at hRef
+      · cases hRef; exact ⟨rfl, rfl, rfl⟩
+      · cases hGet : p.controlFiles.multiTakeover.members[idx]? with
+        | none => simp [hGet] at hRef; obtain ⟨_, rfl⟩ := hRef; exact ⟨rfl, rfl, rfl⟩
+        | some m =>
+          simp only [hGet] at hRef
+          cases hK : step ServerClaim.M p.controlFiles.multiTakeover.bounds.claimParams
+              (ServerClaim.enc m.claim) ⟨"renew", [natV presGen, natV presTokGen]⟩ with
+          | none => simp [hK] at hRef; obtain ⟨_, rfl⟩ := hRef; exact ⟨rfl, rfl, rfl⟩
+          | some _ => simp [hK] at hRef
+  | targetConfirm reqGen reqCoordGen reqRev =>
+    dsimp only at hRef
+    split at hRef
+    · cases hRef; exact ⟨rfl, rfl, rfl⟩
+    · split at hRef
+      · cases hRef; exact ⟨rfl, rfl, rfl⟩
+      · split at hRef
+        · cases hRef; exact ⟨rfl, rfl, rfl⟩
+        · cases hC : step ServerGroupLease.M p.controlFiles.multiTakeover.bounds.coordParams
+              (ServerGroupLease.enc p.controlFiles.multiTakeover.coord) ⟨"standing", [natV reqCoordGen]⟩ <;>
+          cases hG : step ServerIntegration.M p.controlFiles.multiTakeover.bounds.targetParams
+              (ServerIntegration.enc p.controlFiles.multiTakeover.target)
+              ⟨"guard", [boolV true, natV reqGen, natV reqGen, boolV true, boolV true,
+                natV reqCoordGen, boolV true, boolV true, boolV true, boolV true]⟩ <;>
+          cases hK : step ServerIntegration.M p.controlFiles.multiTakeover.bounds.targetParams
+              (ServerIntegration.enc p.controlFiles.multiTakeover.target)
+              ⟨"confirm", [boolV true, natV reqGen, natV reqGen, boolV true, boolV true,
+                natV reqCoordGen, boolV true, boolV true, natV reqRev,
+                boolV true, boolV true, boolV true, boolV true]⟩ <;>
+          simp [hC, hG, hK] at hRef
+          all_goals (obtain ⟨_, rfl⟩ := hRef; exact ⟨rfl, rfl, rfl⟩)
+  | indexedListQuery =>
+    dsimp only at hRef
+    cases hReb : p.taskIndex.rebuilding with
+    | true => simp [hReb] at hRef; obtain ⟨_, rfl⟩ := hRef; exact ⟨rfl, rfl, rfl⟩
+    | false => simp [hReb] at hRef
+  | issueAdmit gs ev =>
+    dsimp only at hRef
+    cases hSome : p.boardFiles.issueSys.isSome with
+    | true => simp [hSome] at hRef; obtain ⟨_, rfl⟩ := hRef; exact ⟨rfl, rfl, rfl⟩
+    | false =>
+      simp only [hSome, Bool.false_eq_true, ↓reduceIte] at hRef
+      cases hAdm : admitFromUnified gs (project p) ev with
+      | none => simp [hAdm] at hRef; obtain ⟨_, rfl⟩ := hRef; exact ⟨rfl, rfl, rfl⟩
+      | some _ => simp [hAdm] at hRef
+  | routeDispatch entry uNext =>
+    dsimp only at hRef
+    letI := Classical.propDecidable
+    by_cases hU : UnifiedStep cfg (project p) uNext
+    · by_cases hA : entryAllows entry (project p) uNext
+      · simp [hU, hA] at hRef
+      · simp [hU, hA] at hRef; obtain ⟨_, rfl⟩ := hRef; exact ⟨rfl, rfl, rfl⟩
+    · simp [hU] at hRef; obtain ⟨_, rfl⟩ := hRef; exact ⟨rfl, rfl, rfl⟩
+
+/-- Universal refinement theorem for `evalProdWrite`: EVERY accepted request
+(across ALL 5 constructors of `ProdWriteRequest` — `.memberRenew`,
+`.targetConfirm`, `.indexedListQuery`, `.issueAdmit`, `.routeDispatch`) either
+stutters (`q = p` for read-only `.indexedListQuery`) or strictly executes a
+valid constrained `ProdStep cfg p q`, preserving `ProdWellFormed cfg q` and
+refining to stuttering or `UnifiedStep cfg (project p) (project q)`! -/
+theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : ProdState}
+    {req : ProdWriteRequest}
+    (hWF : ProdWellFormed cfg p)
+    (hAcc : evalProdWrite cfg p req = .accepted q) :
+    (q = p ∨ ProdStep cfg p q) ∧
+    ProdWellFormed cfg q ∧
+    (project q = project p ∨ UnifiedStep cfg (project p) (project q)) := by
+  have hFromStep : ProdStep cfg p q →
+      (q = p ∨ ProdStep cfg p q) ∧ ProdWellFormed cfg q ∧
+      (project q = project p ∨ UnifiedStep cfg (project p) (project q)) := fun hs =>
+    let ⟨hW, hU⟩ := prod_step_refines_unified hWF hs
+    ⟨.inr hs, hW, hU⟩
+  unfold evalProdWrite at hAcc
+  cases req with
+  | memberRenew idx presGen presTokGen =>
+    dsimp only at hAcc
+    cases hIss : p.boardFiles.issueSys with
+    | some _ => simp [hIss] at hAcc
+    | none =>
+      simp only [hIss, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at hAcc
+      split at hAcc
+      · cases hAcc
+      · rename_i hNotBlocked
+        cases hGet : p.controlFiles.multiTakeover.members[idx]? with
+        | none => simp [hGet] at hAcc
+        | some m =>
+          simp only [hGet] at hAcc
+          cases hK : step ServerClaim.M p.controlFiles.multiTakeover.bounds.claimParams
+              (ServerClaim.enc m.claim) ⟨"renew", [natV presGen, natV presTokGen]⟩ with
+          | none => simp [hK] at hAcc
+          | some _ =>
+            simp only [hK, ProdWriteOutcome.accepted.injEq] at hAcc
+            subst hAcc
+            have hRen : step ServerClaim.M p.controlFiles.multiTakeover.bounds.claimParams
+                (ServerClaim.enc m.claim) ⟨"renew", [natV presGen, natV presTokGen]⟩ =
+                some (ServerClaim.enc { m.claim with live := true }) := by
+              rw [ServerClaim.step_renew] at hK ⊢
+              split at hK
+              · split
+                · rfl
+                · contradiction
+              · cases hK
+            have hMt : MultiTakeoverModel.MultiTakeoverStep p.controlFiles.multiTakeover
+                { p.controlFiles.multiTakeover with
+                  members := MultiTakeoverModel.setSlot p.controlFiles.multiTakeover.members idx
+                    { m with claim := { m.claim with live := true } } } :=
+              .renewMember presGen presTokGen hGet hRen
+            have hGate : MultiStepRespectsReviewGate (project p).reviewGateCleared
+                (project p).multiTakeover
+                { p.controlFiles.multiTakeover with
+                  members := MultiTakeoverModel.setSlot p.controlFiles.multiTakeover.members idx
+                    { m with claim := { m.claim with live := true } } } := by
+              intro hRev
+              simp only [project] at hRev ⊢
+              cases hCl : p.boardFiles.reviewGateCleared with
+              | true => rfl
+              | false => simp [hRev, hCl] at hNotBlocked
+            have hU : UnifiedStep cfg (project p)
+                { project p with multiTakeover :=
+                  { p.controlFiles.multiTakeover with
+                    members := MultiTakeoverModel.setSlot p.controlFiles.multiTakeover.members idx
+                      { m with claim := { m.claim with live := true } } } } :=
+              .stepMultiTakeover (by simp [project, hIss]) hGate hMt
+            have hAllow : entryAllows .postTaskRenew (project p)
+                { project p with multiTakeover :=
+                  { p.controlFiles.multiTakeover with
+                    members := MultiTakeoverModel.setSlot p.controlFiles.multiTakeover.members idx
+                      { m with claim := { m.claim with live := true } } } } :=
+              memberSlotsRel_setSlot hGet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+            exact hFromStep (.execUnified .postTaskRenew (some m.taskID) hU hAllow (fun _ => rfl))
+  | targetConfirm reqGen reqCoordGen reqRev =>
+    dsimp only at hAcc
+    cases hIss : p.boardFiles.issueSys with
+    | some _ => simp [hIss] at hAcc
+    | none =>
+      simp only [hIss, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at hAcc
+      split at hAcc
+      · cases hAcc
+      · rename_i hNotBlocked
+        cases hRevR : p.controlFiles.multiTakeover.remote.reviewed with
+        | false => simp [hRevR] at hAcc
+        | true =>
+          simp only [hRevR, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hAcc
+          cases hC : step ServerGroupLease.M p.controlFiles.multiTakeover.bounds.coordParams
+              (ServerGroupLease.enc p.controlFiles.multiTakeover.coord) ⟨"standing", [natV reqCoordGen]⟩ with
+          | none => simp [hC] at hAcc
+          | some _ =>
+            cases hG : step ServerIntegration.M p.controlFiles.multiTakeover.bounds.targetParams
+                (ServerIntegration.enc p.controlFiles.multiTakeover.target)
+                ⟨"guard", [boolV true, natV reqGen, natV reqGen, boolV true, boolV true,
+                  natV reqCoordGen, boolV true, boolV true, boolV true, boolV true]⟩ with
+            | none => simp [hC, hG] at hAcc
+            | some _ =>
+              cases hK : step ServerIntegration.M p.controlFiles.multiTakeover.bounds.targetParams
+                  (ServerIntegration.enc p.controlFiles.multiTakeover.target)
+                  ⟨"confirm", [boolV true, natV reqGen, natV reqGen, boolV true, boolV true,
+                    natV reqCoordGen, boolV true, boolV true, natV reqRev,
+                    boolV true, boolV true, boolV true, boolV true]⟩ with
+              | none => simp [hC, hG, hK] at hAcc
+              | some _ =>
+                simp only [hC, hG, hK, ProdWriteOutcome.accepted.injEq] at hAcc
+                subst hAcc
+                have hCoord : step ServerGroupLease.M p.controlFiles.multiTakeover.bounds.coordParams
+                    (ServerGroupLease.enc p.controlFiles.multiTakeover.coord) ⟨"standing", [natV reqCoordGen]⟩ =
+                    some (ServerGroupLease.enc p.controlFiles.multiTakeover.coord) := by
+                  rw [ServerGroupLease.step_standing] at hC ⊢
+                  split at hC
+                  · split
+                    · rfl
+                    · contradiction
+                  · cases hC
+                have hGuard : step ServerIntegration.M p.controlFiles.multiTakeover.bounds.targetParams
+                    (ServerIntegration.enc p.controlFiles.multiTakeover.target)
+                    ⟨"guard", [boolV true, natV reqGen, natV reqGen, boolV true, boolV true,
+                      natV reqCoordGen, boolV true, boolV true, boolV true, boolV true]⟩ =
+                    some (ServerIntegration.enc p.controlFiles.multiTakeover.target) := by
+                  rw [ServerIntegration.step_guard] at hG ⊢
+                  split at hG
+                  · split
+                    · rfl
+                    · contradiction
+                  · cases hG
+                have hConf : step ServerIntegration.M p.controlFiles.multiTakeover.bounds.targetParams
+                    (ServerIntegration.enc p.controlFiles.multiTakeover.target)
+                    ⟨"confirm", [boolV true, natV reqGen, natV reqGen, boolV true, boolV true,
+                      natV reqCoordGen, boolV true, boolV true, natV reqRev,
+                      boolV true, boolV true, boolV true, boolV true]⟩ =
+                    some (ServerIntegration.enc
+                      { p.controlFiles.multiTakeover.target with
+                        st := 3, ph := 3, live := false,
+                        rev := p.controlFiles.multiTakeover.target.rev + 1, ob := true }) := by
+                  rw [ServerIntegration.step_confirm] at hK ⊢
+                  split at hK
+                  · split
+                    · rfl
+                    · contradiction
+                  · cases hK
+                let it' : ServerIntegration.It :=
+                  { p.controlFiles.multiTakeover.target with
+                    st := 3, ph := 3, live := false,
+                    rev := p.controlFiles.multiTakeover.target.rev + 1, ob := true }
+                let cmap := MultiTakeoverModel.confirmMemberMap
+                  p.controlFiles.multiTakeover.reservedMembers p.controlFiles.multiTakeover.members
+                let mt' : MultiTakeoverModel.MultiState :=
+                  { p.controlFiles.multiTakeover with
+                    target := it'
+                    committedExecs := fun k => if k == it'.gen then some ⟨it', cmap⟩
+                      else p.controlFiles.multiTakeover.committedExecs k
+                    members := MultiTakeoverModel.attachReceipts it'.gen cmap
+                      p.controlFiles.multiTakeover.members }
+                have hMt : MultiTakeoverModel.MultiTakeoverStep p.controlFiles.multiTakeover mt' :=
+                  .confirmTarget reqGen reqGen reqCoordGen reqRev true hRevR hCoord hGuard hConf
+                have hGate : MultiStepRespectsReviewGate (project p).reviewGateCleared
+                    (project p).multiTakeover mt' := by
+                  intro hRev
+                  simp only [project] at hRev ⊢
+                  cases hCl : p.boardFiles.reviewGateCleared with
+                  | true => rfl
+                  | false =>
+                    simp only [hCl, Bool.not_false, Bool.and_true, beq_iff_eq] at hNotBlocked
+                    exact absurd hRev hNotBlocked
+                have hU : UnifiedStep cfg (project p) { project p with multiTakeover := mt' } :=
+                  .stepMultiTakeover (by simp [project, hIss]) hGate hMt
+                exact hFromStep (.execUnified .postIntegrationAction none hU (Or.inl rfl) (by simp))
+  | indexedListQuery =>
+    dsimp only at hAcc
+    cases hReb : p.taskIndex.rebuilding with
+    | true => simp [hReb] at hAcc
+    | false =>
+      simp only [hReb, Bool.false_eq_true, ↓reduceIte, ProdWriteOutcome.accepted.injEq] at hAcc
+      subst hAcc
+      exact ⟨.inl rfl, hWF, .inl rfl⟩
+  | issueAdmit gs ev =>
+    dsimp only at hAcc
+    cases hIss : p.boardFiles.issueSys with
+    | some _ => simp [hIss] at hAcc
+    | none =>
+      simp only [hIss, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at hAcc
+      cases hAdm : admitFromUnified gs (project p) ev with
+      | none => simp [hAdm] at hAcc
+      | some sys0 =>
+        simp only [hAdm, ProdWriteOutcome.accepted.injEq] at hAcc
+        subst hAcc
+        have hU : UnifiedStep cfg (project p) { project p with issueSys := some sys0 } :=
+          .admitIssueResult gs ev sys0 (by simp [project, hIss]) hAdm
+        exact hFromStep (.execUnified .postIssuesResultsSave none hU rfl (by simp))
+  | routeDispatch entry uNext =>
+    dsimp only at hAcc
+    letI := Classical.propDecidable
+    by_cases hU : UnifiedStep cfg (project p) uNext
+    · by_cases hA : entryAllows entry (project p) uNext
+      · simp only [hU, hA, and_self, ↓reduceIte, ProdWriteOutcome.accepted.injEq] at hAcc
+        subst hAcc
+        exact hFromStep (.execUnified entry none hU hA (by simp))
+      · simp [hU, hA] at hAcc
+    · simp [hU] at hAcc
+
+/-! ## 5. Clock-driven lease lapse & live `postTaskRenew` expiry-refresh theorems -/
+
+theorem clock_advance_flips_visibleClaim_lapsed {cfg : UnifiedConfig} {p : ProdState}
+    (hWF : ProdWellFormed cfg p)
+    (hNoReb : p.taskIndex.rebuilding = false)
+    (hNow : p.env.now = 100)
+    (hExp : p.controlFiles.claimExpiresAt 1 = 130)
+    (hMem : p.controlFiles.multiTakeover.members = [MultiTakeoverProgress.readySlot 1 .deliver]) :
+    let q : ProdState := { p with env := { p.env with now := p.env.now + 30 } }
+    ProdStep cfg p q ∧
+    ProdWellFormed cfg q ∧
+    q.controlFiles.claimExpiresAt 1 = 130 ∧
+    q.taskIndex.rows = p.taskIndex.rows ∧
+    (readView p).taskList = some [⟨1, 3, 1, false, 2⟩] ∧
+    (readView q).taskList = some [⟨1, 3, 1, true, 2⟩] := by
+  intro q
+  have hStep : ProdStep cfg p q := .tickClock 30
+  have hWFq := (prod_step_refines_unified hWF hStep).1
+  have hRows : p.taskIndex.rows = [⟨1, 3, true, 1, 2, 130, 2⟩] := by
+    have hSync := hWF.indexSynced hNoReb
+    simp [hSync, authoritativeTaskRows, authoritativeRowOfSlot, hMem,
+      MultiTakeoverProgress.readySlot, MultiTakeoverProgress.reviewSlot, hExp]
+  have hListP : (readView p).taskList = some [⟨1, 3, 1, false, 2⟩] := by
+    simp [readView, hNoReb, hRows, renderVisibleList, hNow]
+  have hListQ : (readView q).taskList = some [⟨1, 3, 1, true, 2⟩] := by
+    simp [q, readView, hNoReb, hRows, renderVisibleList, hNow]
+  exact ⟨hStep, hWFq, hExp, rfl, hListP, hListQ⟩
+
+/-- Live heartbeat renewal theorem (`PMQA-001` item 2):
+with two held & live members (task 1 and task 2, both expiring at `130`),
+ticking `+20` (`now = 120`), calling `evalProdWrite cfg p1 (.memberRenew 0 1 1)`
+on task 1 (which is ALREADY `live = true` and keeps `gen = 1`!) genuinely
+refreshes persisted `claimExpiresAt 1 := 150` while leaving sibling task 2 at
+`130`; then ticking another `+20` (`now = 140 > 130`), `GET .../tasks` renders
+task 1 as `lapsed = false` and sibling task 2 as `lapsed = true`! -/
+theorem renew_refreshes_claimExpiresAt_and_keeps_visibleClaim_live
+    {cfg : UnifiedConfig} {p : ProdState}
+    (hWF : ProdWellFormed cfg p)
+    (hNoIss : p.boardFiles.issueSys = none)
+    (hGate : p.boardFiles.reviewGateCleared = true)
+    (hNoReb : p.taskIndex.rebuilding = false)
+    (hNow : p.env.now = 100)
+    (hExp1 : p.controlFiles.claimExpiresAt 1 = 130)
+    (hExp2 : p.controlFiles.claimExpiresAt 2 = 130)
+    (hMt : p.controlFiles.multiTakeover =
+      { MultiTakeoverModel.initialState MultiTakeoverProgress.witnessBounds [.deliver, .deliver] 1 with
+        members := [MultiTakeoverProgress.readySlot 1 .deliver, MultiTakeoverProgress.readySlot 2 .deliver] }) :
+    ∃ p1 p2 p3 : ProdState,
+      ProdStep cfg p p1 ∧
+      evalProdWrite cfg p1 (.memberRenew 0 1 1) = .accepted p2 ∧
+      ProdStep cfg p1 p2 ∧
+      ProdStep cfg p2 p3 ∧
+      p2.controlFiles.claimExpiresAt 1 = 150 ∧
+      p2.controlFiles.claimExpiresAt 2 = 130 ∧
+      (readView p).taskList = some [⟨1, 3, 1, false, 2⟩, ⟨2, 3, 1, false, 2⟩] ∧
+      (readView p3).taskList = some [⟨1, 3, 1, false, 2⟩, ⟨2, 3, 1, true, 2⟩] := by
+  let p1 : ProdState := { p with env := { p.env with now := p.env.now + 20 } }
+  have hS1 : ProdStep cfg p p1 := .tickClock 20
+  have hWF1 := (prod_step_refines_unified hWF hS1).1
+  have hOk : step ServerClaim.M p1.controlFiles.multiTakeover.bounds.claimParams
+      (ServerClaim.enc (MultiTakeoverProgress.readySlot 1 .deliver).claim)
+      ⟨"renew", [natV 1, natV 1]⟩ =
+      some (ServerClaim.enc { (MultiTakeoverProgress.readySlot 1 .deliver).claim with live := true }) := by
+    rw [ServerClaim.step_renew]
+    simp [p1, hMt, MultiTakeoverModel.initialState, MultiTakeoverProgress.witnessBounds,
+      MultiTakeoverModel.MultiBounds.claimParams, MultiTakeoverProgress.readySlot,
+      MultiTakeoverProgress.reviewSlot, ServerClaim.Holder]
+  let m1' : MultiTakeoverModel.MemberSlot :=
+    { MultiTakeoverProgress.readySlot 1 .deliver with
+      claim := { (MultiTakeoverProgress.readySlot 1 .deliver).claim with live := true } }
+  let mt2 : MultiTakeoverModel.MultiState :=
+    { p1.controlFiles.multiTakeover with
+      members := MultiTakeoverModel.setSlot p1.controlFiles.multiTakeover.members 0 m1' }
+  let p2 : ProdState := applyUnifiedToProd p1 (some 1) { project p1 with multiTakeover := mt2 }
+  have hAcc2 : evalProdWrite cfg p1 (.memberRenew 0 1 1) = .accepted p2 := by
+    unfold evalProdWrite
+    simp only [p1, hNoIss, Option.isSome_none, Bool.false_eq_true, ↓reduceIte, hGate,
+      Bool.not_true, Bool.and_false]
+    have hGet0 : p.controlFiles.multiTakeover.members[0]? =
+        some (MultiTakeoverProgress.readySlot 1 .deliver) := by simp [hMt]
+    rw [hGet0]
+    dsimp only
+    rw [show step ServerClaim.M p.controlFiles.multiTakeover.bounds.claimParams _ _ = _ from hOk]
+    rfl
+  have hE1' : p2.controlFiles.claimExpiresAt 1 = 150 := by
+    simp [p2, p1, mt2, m1', applyUnifiedToProd, updateClaimExpiry, hMt, hNow,
+      MultiTakeoverModel.setSlot, MultiTakeoverProgress.readySlot, MultiTakeoverProgress.reviewSlot]
+  have hE2' : p2.controlFiles.claimExpiresAt 2 = 130 := by
+    simp [p2, p1, mt2, m1', applyUnifiedToProd, updateClaimExpiry, hMt, hExp2,
+      MultiTakeoverModel.setSlot, MultiTakeoverProgress.readySlot, MultiTakeoverProgress.reviewSlot]
+  have hNoReb2 : p2.taskIndex.rebuilding = false := by
+    simp [p2, p1, applyUnifiedToProd, hNoReb]
+  have hMems2 : p2.controlFiles.multiTakeover.members =
+      [MultiTakeoverProgress.readySlot 1 .deliver, MultiTakeoverProgress.readySlot 2 .deliver] := by
+    simp [p2, p1, mt2, m1', applyUnifiedToProd, hMt, MultiTakeoverModel.setSlot,
+      MultiTakeoverProgress.readySlot, MultiTakeoverProgress.reviewSlot]
+  have hRef2 := evalProdWrite_accepted_refines_prodStep hWF1 hAcc2
+  have hS2 : ProdStep cfg p1 p2 := by
+    rcases hRef2.1 with hEq | hSt
+    · exfalso
+      have hCur := congrArg (fun x => x.localJournals.eventLogCursor) hEq
+      simp only [p2, applyUnifiedToProd] at hCur
+      omega
+    · exact hSt
+  have hWF2 := hRef2.2.1
+  let p3 : ProdState := { p2 with env := { p2.env with now := p2.env.now + 20 } }
+  have hS3 : ProdStep cfg p2 p3 := .tickClock 20
+  have hNow2 : p2.env.now = 120 := by
+    simp [p2, p1, applyUnifiedToProd, hNow]
+  have hRows2 : p2.taskIndex.rows = [⟨1, 3, true, 1, 2, 150, 2⟩, ⟨2, 3, true, 1, 2, 130, 2⟩] := by
+    have hSync := hWF2.indexSynced hNoReb2
+    simp [hSync, authoritativeTaskRows, authoritativeRowOfSlot, hMems2,
+      MultiTakeoverProgress.readySlot, MultiTakeoverProgress.reviewSlot, hE1', hE2']
+  have hList0 : (readView p).taskList = some [⟨1, 3, 1, false, 2⟩, ⟨2, 3, 1, false, 2⟩] := by
+    have hSync := hWF.indexSynced hNoReb
+    simp [readView, hNoReb, hSync, authoritativeTaskRows, authoritativeRowOfSlot, hMt,
+      MultiTakeoverProgress.readySlot, MultiTakeoverProgress.reviewSlot, hExp1, hExp2,
+      renderVisibleList, hNow]
+  have hList3 : (readView p3).taskList = some [⟨1, 3, 1, false, 2⟩, ⟨2, 3, 1, true, 2⟩] := by
+    simp [p3, readView, hNoReb2, hRows2, renderVisibleList, hNow2]
+  exact ⟨p1, p2, p3, hS1, hAcc2, hS2, hS3, hE1', hE2', hList0, hList3⟩
+
+end KanderFormal.Proofs.UnifiedWorkflowRefinement

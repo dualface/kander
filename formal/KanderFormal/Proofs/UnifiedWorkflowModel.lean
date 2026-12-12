@@ -560,6 +560,29 @@ theorem initForWork_ws_inv (p : Params) (body : String) (w : Nat)
 def MultiStepRespectsReviewGate (cleared : Bool) (_s s' : MultiTakeoverModel.MultiState) : Prop :=
   s'.review = .reviewed → cleared = true
 
+/-- True once `residual.core` has crossed the review/seal gate into delivery
+transfer (`JointReviewProgress.JointState.delivery` or single-batch post-review
+delivery), after which any further `stepResidual` wrap-up or `done` move MUST
+be backed by a confirmed `MultiTakeover` integration. -/
+def InDeliveryCore : ResidualProgress.FlowCore → Prop
+  | .jointReview (.delivery _) => True
+  | .singleBatch (.transfer ..) | .singleBatch (.wrap ..)
+  | .singleBatch .received | .singleBatch (.racing ..)
+  | .singleBatch (.replacement ..) => True
+  | _ => False
+
+/-- Causal delivery confirmation prerequisite (`PMQA-002`): every deliverable
+member in `mt` has been confirmed in an immutable committed integration
+execution (`committedExecs rg = some ce` with `ce.memberGens m.taskID = some m.claim.gen`,
+`remote.reviewed = true`, and `remote.advances = 1`), and every `.cancel`
+member holds zero receipt. -/
+def MultiTakeoverDeliveryConfirmed (mt : MultiTakeoverModel.MultiState) : Prop :=
+  (∀ m ∈ mt.members, m.goal = .deliver →
+    ∃ rg ce, mt.committedExecs rg = some ce ∧
+      ce.memberGens m.taskID = some m.claim.gen ∧
+      mt.remote.reviewed = true ∧ mt.remote.advances = 1) ∧
+  (∀ m ∈ mt.members, m.goal = .cancel → m.receiptGen = none)
+
 /-- Top-level unified workflow transition relation coupling ALL Wave 0–3
 subsystems, `MultiTakeoverProgress`, atomic review+residual completion gates,
 control-plane/maintenance recovery kernels, and `admitFromUnified` → `IssueProviderProgress`. -/
@@ -606,10 +629,13 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
   /-- Single authoritative multi-batch rework + Wave 0 fix-dispatch + atomic
   residual ledger completion step (`ResidualProgress.NoHumanTriageStep`):
   once `reviewGateCleared = true`, cannot regress `residual.core` out of
-  `ReviewFlowClearedCore`. -/
+  `ReviewFlowClearedCore`; once `InDeliveryCore u.residual.core` holds,
+  cannot advance delivery transfer, wrap-up, or `done` until
+  `MultiTakeoverDeliveryConfirmed u.multiTakeover` holds. -/
   | stepResidual {u : UnifiedState} {res' : ResidualProgress.UnifiedState}
       (hNoIssue : u.issueSys = none)
       (hKeepCleared : u.reviewGateCleared = true → ReviewFlowClearedCore res'.core)
+      (hMtConfirmed : InDeliveryCore u.residual.core → MultiTakeoverDeliveryConfirmed u.multiTakeover)
       (hStep : ResidualProgress.NoHumanTriageStep u.residual res') :
       UnifiedStep cfg u { u with residual := res' }
   | stepControl {u : UnifiedState} {c' : ControlPlaneState}
@@ -737,7 +763,7 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
       targetRewriteInv := fun w' hw' => by
         simp only [Option.some.injEq] at hw'; subst hw'
         exact TargetRewriteProgress.jointStep_preserves_inv (hInv.targetRewriteInv _ hSome) hs }, rfl, rfl⟩
-  | stepResidual hNoIss hKeep hs =>
+  | stepResidual hNoIss hKeep _ hs =>
     obtain ⟨k, _, hLab⟩ := hs
     have hCons' := (ResidualProgressInvariant.consistent_step hLab hInv.residualCons).1
     have hG := (ResidualProgress.labeled_step_preserves_goals hLab).2.1

@@ -212,7 +212,7 @@ theorem step_monotone {s t : MultiState} (h : MultiTakeoverStep s t) (hInv : Mul
   | prepareWrap hGet _ _ _ _ _ | endWrap _ _ hGet _ | acceptWrap _ _ hGet _ _ _ _ =>
     exact ⟨Nat.le_refl _, Nat.le_refl _, Nat.le_refl _,
       same_other_slot _ _ _ hGet (Nat.le_refl _) (Nat.le_refl _), fun _ _ hx => hx⟩
-  | finishMember _ _ hGet _ _ _ _ _ _ _ _ hLeave _ =>
+  | finishMember _ _ _ hGet _ _ _ _ _ _ _ _ hLeave _ =>
     rw [ServerClaim.step_leave] at hLeave
     split at hLeave
     · have hEq := (ServerClaim.enc_inj (Option.some.inj hLeave)).symm; subst hEq
@@ -226,20 +226,17 @@ theorem step_monotone {s t : MultiState} (h : MultiTakeoverStep s t) (hInv : Mul
       fun _ _ _ h1 h2 => by rw [h1] at h2; cases h2; exact ⟨Nat.le_refl _, Nat.le_refl _⟩,
       fun _ _ hx => hx⟩
 
-/-- Cross-path authority safety & takeover fencing across arbitrary interleaved
+/-- Cross-path single-authority safety and monotonicity across arbitrary
 `ServerClaim`, `ServerGroupLease`, and `ServerIntegration` handoffs:
 1. Monotonicity of coordinator gen, target gen/rev, per-member claim gen/cardRev,
    and immutability of committed execution history.
-2. Cross-path coordinator fencing: any coordinator generation `gOld` authorized at `s`
-   is permanently fenced at `t` (refused by `ServerGroupLease.require` and `standing`)
-   once a takeover advances `s.coord.gen < t.coord.gen`.
-3. Cross-path target fencing: any target generation `gOld` authorized at `s` is
-   permanently fenced at `t` (refused by `ServerIntegration.requireOwner` and `guard`)
-   once a takeover advances `s.target.gen < t.target.gen`.
-4. Cross-path member fencing: any member claim generation `gOld` standing at `s`
-   is permanently fenced at `t` (refused by `ServerClaim.standing` and `write`)
-   once a member takeover advances `m1.claim.gen < m2.claim.gen`.
-5. Single-authority uniqueness at `t`. -/
+2. Path-derived coordinator fencing: every coordinator generation `gOld < s.coord.gen`
+   is permanently fenced at `t` (derived via `s.coord.gen ≤ t.coord.gen` from `p`).
+3. Path-derived target fencing: every target generation `gOld < s.target.gen` is
+   permanently fenced at `t` (derived via `s.target.gen ≤ t.target.gen` from `p`).
+4. Path-derived member fencing: every member claim generation `gOld < m1.claim.gen`
+   is permanently fenced at `t` (derived via `m1.claim.gen ≤ m2.claim.gen` from `p`).
+5. Single-authority uniqueness at `t` across coordinator, target, and member kernels. -/
 theorem multi_takeover_authority_safety {s t : MultiState}
     (hInv : MultiInv s) (p : Path MultiTakeoverStep s t) :
     s.coord.gen ≤ t.coord.gen ∧
@@ -248,32 +245,37 @@ theorem multi_takeover_authority_safety {s t : MultiState}
     (∀ (i : Nat) (m1 m2 : MemberSlot), s.members[i]? = some m1 → t.members[i]? = some m2 →
       m1.claim.gen ≤ m2.claim.gen ∧ m1.cardRev ≤ m2.cardRev) ∧
     (∀ g ce, s.committedExecs g = some ce → t.committedExecs g = some ce) ∧
-    (∀ hdr gOld tgOld,
-      step ServerGroupLease.M s.bounds.coordParams (ServerGroupLease.enc s.coord)
-        ⟨"require", [boolV hdr, natV gOld, natV tgOld]⟩ ≠ none →
-      s.coord.gen < t.coord.gen →
+    (∀ hdr gOld tgOld, gOld < s.coord.gen →
       step ServerGroupLease.M t.bounds.coordParams (ServerGroupLease.enc t.coord)
         ⟨"require", [boolV hdr, natV gOld, natV tgOld]⟩ = none ∧
       step ServerGroupLease.M t.bounds.coordParams (ServerGroupLease.enc t.coord)
         ⟨"standing", [natV gOld]⟩ = none) ∧
-    (∀ hdr gOld tgOld c al ag ae ac,
-      step ServerIntegration.M s.bounds.targetParams (ServerIntegration.enc s.target)
-        ⟨"requireOwner", [boolV hdr, natV gOld, natV tgOld, boolV c]⟩ ≠ none →
-      s.target.gen < t.target.gen →
+    (∀ hdr gOld tgOld c al ag ae ac, gOld < s.target.gen →
       step ServerIntegration.M t.bounds.targetParams (ServerIntegration.enc t.target)
         ⟨"requireOwner", [boolV hdr, natV gOld, natV tgOld, boolV c]⟩ = none ∧
       step ServerIntegration.M t.bounds.targetParams (ServerIntegration.enc t.target)
         ⟨"guard", [boolV hdr, natV gOld, natV tgOld, boolV c, boolV al, natV ag,
           boolV ae, boolV ac, boolV true, boolV true]⟩ = none) ∧
     (∀ (i : Nat) (m1 m2 : MemberSlot) (gOld tgOld : Nat),
-      s.members[i]? = some m1 → t.members[i]? = some m2 →
-      step ServerClaim.M s.bounds.claimParams (ServerClaim.enc m1.claim)
-        ⟨"standing", [natV gOld]⟩ ≠ none →
-      m1.claim.gen < m2.claim.gen →
+      s.members[i]? = some m1 → t.members[i]? = some m2 → gOld < m1.claim.gen →
       step ServerClaim.M t.bounds.claimParams (ServerClaim.enc m2.claim)
         ⟨"standing", [natV gOld]⟩ = none ∧
       step ServerClaim.M t.bounds.claimParams (ServerClaim.enc m2.claim)
-        ⟨"write", [natV gOld, natV tgOld, boolV false]⟩ = none) := by
+        ⟨"write", [natV gOld, natV tgOld, boolV false]⟩ = none) ∧
+    ((∀ g1 g2,
+        step ServerGroupLease.M t.bounds.coordParams (ServerGroupLease.enc t.coord) ⟨"standing", [natV g1]⟩ ≠ none →
+        step ServerGroupLease.M t.bounds.coordParams (ServerGroupLease.enc t.coord) ⟨"standing", [natV g2]⟩ ≠ none →
+        g1 = g2) ∧
+     (∀ g1 g2 ag1 ag2,
+        step ServerIntegration.M t.bounds.targetParams (ServerIntegration.enc t.target)
+          ⟨"guard", [boolV true, natV g1, natV g1, boolV true, boolV true, natV ag1, boolV true, boolV true, boolV true, boolV true]⟩ ≠ none →
+        step ServerIntegration.M t.bounds.targetParams (ServerIntegration.enc t.target)
+          ⟨"guard", [boolV true, natV g2, natV g2, boolV true, boolV true, natV ag2, boolV true, boolV true, boolV true, boolV true]⟩ ≠ none →
+        g1 = g2 ∧ ag1 = ag2) ∧
+     (∀ (i : Nat) (m : MemberSlot) (g1 g2 : Nat), t.members[i]? = some m →
+        step ServerClaim.M t.bounds.claimParams (ServerClaim.enc m.claim) ⟨"standing", [natV g1]⟩ ≠ none →
+        step ServerClaim.M t.bounds.claimParams (ServerClaim.enc m.claim) ⟨"standing", [natV g2]⟩ ≠ none →
+        g1 = g2)) := by
   have hMono : s.coord.gen ≤ t.coord.gen ∧ s.target.gen ≤ t.target.gen ∧ s.target.rev ≤ t.target.rev ∧
       (∀ (i : Nat) (m1 m2 : MemberSlot), s.members[i]? = some m1 → t.members[i]? = some m2 →
         m1.claim.gen ≤ m2.claim.gen ∧ m1.cardRev ≤ m2.cardRev) ∧
@@ -298,32 +300,125 @@ theorem multi_takeover_authority_safety {s t : MultiState}
       obtain ⟨g12, r12⟩ := hm1 i m1 m2 h1 h2
       obtain ⟨g23, r23⟩ := hm2 i m2 m3 h2 h3
       exact ⟨Nat.le_trans g12 g23, Nat.le_trans r12 r23⟩
-  refine ⟨hMono.1, hMono.2.1, hMono.2.2.1, hMono.2.2.2.1, hMono.2.2.2.2, ?_, ?_, ?_⟩
-  · intro hdr gOld tgOld hReqS hLt
-    have hEqG : gOld = s.coord.gen := (ServerGroupLease.holder_unique _ _ hReqS hReqS).1
+  refine ⟨hMono.1, hMono.2.1, hMono.2.2.1, hMono.2.2.2.1, hMono.2.2.2.2, ?_, ?_, ?_, ?_⟩
+  · intro hdr gOld tgOld hLt
     have hNe : gOld ≠ t.coord.gen := by omega
     constructor
     · rw [ServerGroupLease.step_require]
       simp [ServerGroupLease.Holder, hNe]
     · rw [ServerGroupLease.step_standing]
       simp [ServerGroupLease.Standing, hNe.symm]
-  · intro hdr gOld tgOld c al ag ae ac hOwnS hLt
-    have hEqG : gOld = s.target.gen := (ServerIntegration.owner_unique _ _ hOwnS hOwnS).1
+  · intro hdr gOld tgOld c al ag ae ac hLt
     have hNe : gOld ≠ t.target.gen := by omega
     constructor
     · exact (ServerIntegration.stale_refused t.bounds.targetParams t.target hdr gOld tgOld c al ag ae ac (.inl hNe)).1
     · rw [ServerIntegration.step_guard]
       simp [ServerIntegration.Owner, hNe]
-  · intro i m1 m2 gOld tgOld h1 h2 hStandS hLt
-    rw [ServerClaim.step_standing] at hStandS
-    have hEqG : gOld = m1.claim.gen := by
-      split at hStandS
-      · rename_i hc; exact hc.2.2.symm
-      · exact absurd rfl hStandS
+  · intro i m1 m2 gOld tgOld h1 h2 hLt
+    have hLe := (hMono.2.2.2.1 i m1 m2 h1 h2).1
     have hNe : gOld ≠ m2.claim.gen := by omega
     constructor
     · rw [ServerClaim.step_standing]; simp [ServerClaim.Standing, hNe.symm]
     · rw [ServerClaim.step_write]; simp [ServerClaim.Holder, hNe]
+  · refine ⟨?_, ?_, ?_⟩
+    · intro g1 g2 h1 h2
+      rw [ServerGroupLease.step_standing] at h1 h2
+      split at h1
+      · rename_i hc1
+        split at h2
+        · rename_i hc2; exact hc1.2.2.symm.trans hc2.2.2
+        · exact absurd rfl h2
+      · exact absurd rfl h1
+    · intro g1 g2 ag1 ag2 h1 h2
+      rw [ServerIntegration.step_guard] at h1 h2
+      split at h1
+      · rename_i hc1
+        split at h2
+        · rename_i hc2
+          simp [ServerIntegration.Owner, ServerIntegration.Actor] at hc1 hc2
+          omega
+        · exact absurd rfl h2
+      · exact absurd rfl h1
+    · intro i m g1 g2 _ h1 h2
+      rw [ServerClaim.step_standing] at h1 h2
+      split at h1
+      · rename_i hc1
+        split at h2
+        · rename_i hc2; exact hc1.2.2.symm.trans hc2.2.2
+        · exact absurd rfl h2
+      · exact absurd rfl h1
+
+/-- Guard-dependent service push/confirm authority theorem:
+1. Any `applyCurrentPush` requires standing coordinator & integration guard,
+   forcing exact generation match `att.execGen = s.target.gen`, `att.authGen = s.coord.gen`,
+   and active standing records `s.coord.st = 1 ∧ s.target.st = 1`.
+2. Any `applyRacedPush` (fenced by `ServerIntegration.guard = none`) cannot pass
+   `confirmTarget` for `(att.execGen, att.authGen)` on `s` or `s'`.
+3. Any `confirmTarget` requires standing coordinator & integration guard plus
+   `s.remote.reviewed = true ∧ s.remote.ref = 1 ∧ s.remote.advances = 1` under `MultiInv`. -/
+theorem guarded_intent_and_confirm_require_active_authority {s : MultiState} (hInv : MultiInv s) :
+    (∀ (idx : Nat) (att : InFlightAttempt), s.inFlightPushes[idx]? = some att →
+      step ServerGroupLease.M s.bounds.coordParams (ServerGroupLease.enc s.coord) ⟨"standing", [natV att.authGen]⟩ =
+        some (ServerGroupLease.enc s.coord) →
+      step ServerIntegration.M s.bounds.targetParams (ServerIntegration.enc s.target)
+        ⟨"guard", [boolV true, natV att.execGen, natV att.execGen, boolV true, boolV true,
+          natV att.authGen, boolV true, boolV true, boolV true, boolV true]⟩ =
+        some (ServerIntegration.enc s.target) →
+      att.execGen = s.target.gen ∧ att.authGen = s.coord.gen ∧ s.coord.st = 1 ∧ s.target.st = 1) ∧
+    (∀ (att : InFlightAttempt),
+      step ServerIntegration.M s.bounds.targetParams (ServerIntegration.enc s.target)
+        ⟨"guard", [boolV true, natV att.execGen, natV att.execGen, boolV true, boolV true,
+          natV att.authGen, boolV true, boolV true, boolV true, boolV true]⟩ = none →
+      ∀ expRev room it',
+        step ServerIntegration.M s.bounds.targetParams (ServerIntegration.enc s.target)
+          ⟨"confirm", [boolV true, natV att.execGen, natV att.execGen, boolV true, boolV true,
+            natV att.authGen, boolV true, boolV true, natV expRev, boolV room,
+            boolV true, boolV true, boolV true]⟩ ≠ some (ServerIntegration.enc it')) ∧
+    (∀ g tg ag expRev room it',
+      s.remote.reviewed = true →
+      step ServerGroupLease.M s.bounds.coordParams (ServerGroupLease.enc s.coord) ⟨"standing", [natV ag]⟩ =
+        some (ServerGroupLease.enc s.coord) →
+      step ServerIntegration.M s.bounds.targetParams (ServerIntegration.enc s.target)
+        ⟨"guard", [boolV true, natV g, natV tg, boolV true, boolV true, natV ag,
+          boolV true, boolV true, boolV true, boolV true]⟩ = some (ServerIntegration.enc s.target) →
+      step ServerIntegration.M s.bounds.targetParams (ServerIntegration.enc s.target)
+        ⟨"confirm", [boolV true, natV g, natV tg, boolV true, boolV true, natV ag,
+          boolV true, boolV true, natV expRev, boolV room, boolV true, boolV true, boolV true]⟩ =
+        some (ServerIntegration.enc it') →
+      g = s.target.gen ∧ ag = s.coord.gen ∧ s.coord.st = 1 ∧ s.target.st = 1 ∧
+      s.remote.ref = 1 ∧ s.remote.advances = 1) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro idx att _ hCoord hGuard
+    rw [ServerGroupLease.step_standing] at hCoord
+    split at hCoord
+    · rename_i hc
+      rw [ServerIntegration.step_guard] at hGuard
+      split at hGuard
+      · rename_i hg
+        simp [ServerGroupLease.Standing, ServerIntegration.Owner, ServerIntegration.Actor] at hc hg
+        omega
+      · cases hGuard
+    · cases hCoord
+  · intro att hFenced expRev room it' hConf
+    rw [ServerIntegration.step_confirm] at hConf
+    split at hConf
+    · rename_i hc
+      rw [ServerIntegration.step_guard] at hFenced
+      simp [MultiBounds.targetParams, ServerIntegration.Owner, ServerIntegration.Actor] at hc hFenced
+      omega
+    · cases hConf
+  · intro g tg ag expRev room it' hRev hCoord hGuard _
+    rw [ServerGroupLease.step_standing] at hCoord
+    split at hCoord
+    · rename_i hc
+      rw [ServerIntegration.step_guard] at hGuard
+      split at hGuard
+      · rename_i hg
+        simp [ServerGroupLease.Standing, ServerIntegration.Owner, ServerIntegration.Actor] at hc hg
+        exact ⟨by omega, by omega, by omega, by omega,
+          by simpa [hRev] using hInv.remoteMatch.1, by simpa [hRev] using hInv.remoteMatch.2⟩
+      · cases hGuard
+    · cases hCoord
 
 /-- Single-step persistence of an archived/withdrawn slot and its exclusion from
 every newly committed target execution (including post-reservation withdrawals
@@ -379,7 +474,7 @@ theorem archived_slot_excluded_step {s t : MultiState} (h : MultiTakeoverStep s 
   | endWrap _ _ hGet _ =>
     have hP := hSameSlot _ _ _ hGet (fun hi => by subst hi; rw [h1] at hGet; cases hGet; exact ⟨h5, hArch1.2.2.2.2.1, hArch1.2.2.2.2.2⟩) h2
     exact ⟨hP.1, hP.2.1, hP.2.2, fun _ _ hNew hOld => by rw [hOld] at hNew; cases hNew⟩
-  | finishMember _ _ hGet h2' _ _ _ _ _ _ _ _ _ =>
+  | finishMember _ _ _ hGet h2' _ _ _ _ _ _ _ _ _ =>
     have hP := hSameSlot _ _ _ hGet (fun hi => by subst hi; rw [h1] at hGet; cases hGet; omega) h2
     exact ⟨hP.1, hP.2.1, hP.2.2, fun _ _ hNew hOld => by rw [hOld] at hNew; cases hNew⟩
   | @confirmTarget it' _ _ _ _ _ _ _ _ _ =>

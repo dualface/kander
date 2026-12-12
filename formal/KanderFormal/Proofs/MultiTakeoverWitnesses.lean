@@ -40,6 +40,7 @@ def reviewSlot (tid : Nat) (g : Goal) : MemberSlot where
   receiptGen := none
   receiptMemberGen := none
   archivedRecord := none
+  doneResult := none
 
 def readySlot (tid : Nat) : Goal → MemberSlot
   | .deliver => reviewSlot tid .deliver
@@ -54,9 +55,10 @@ def readySlot (tid : Nat) : Goal → MemberSlot
       dispatch := initDispatch
       receiptGen := none
       receiptMemberGen := none
-      archivedRecord := some cancelledRecord }
+      archivedRecord := some cancelledRecord
+      doneResult := none }
 
-private theorem standingReviewSlot_reviewSlot (tid : Nat) (g : Goal) :
+theorem standingReviewSlot_reviewSlot (tid : Nat) (g : Goal) :
     standingReviewSlot (reviewSlot tid g) = true := by
   unfold standingReviewSlot reviewSlot
   simp only [beq_self_eq_true, Bool.not_false, Option.isNone_none, Bool.and_true, Bool.true_and]
@@ -132,9 +134,13 @@ private theorem prepare_init_slot {s : MultiState} {idx tid : Nat} {g : Goal}
     have hMove := card_move_step initCard 5 (by unfold CardLifecycle.Table initCard; decide)
     have hExc : CardLifecycle.excludedAfter initCard 5 true = true := by decide
     have hGuard := cancelEvidenceGuard_of_cancelled (m := initSlot tid .cancel) (by simp [initSlot])
+    have hNeEmpty : (!s.members.isEmpty) = true := by
+      cases hms : s.members with
+      | nil => simp [hms] at hGet
+      | cons _ _ => rfl
     have hRet : memberAccepts "retainWithdrawal"
-        [true, (⟨5, true, initCard.dec, CardLifecycle.excludedAfter initCard 5 true⟩ : CardLifecycle.Card).col == 5] = true := by
-      decide
+        [!s.members.isEmpty, (⟨5, true, initCard.dec, CardLifecycle.excludedAfter initCard 5 true⟩ : CardLifecycle.Card).col == 5] = true := by
+      rw [memberAccepts_retainWithdrawal_iff]; exact ⟨hNeEmpty, rfl⟩
     have hStep := MultiTakeoverStep.archiveCancelMember cancelledRecord hGet rfl
       (by dsimp [initSlot]; decide) hGuard hRet hMove (.inl ⟨rfl, rfl⟩)
     simpa [readySlot, initSlot, initCard, initClaim, initDelivery, initDispatch, hExc] using
@@ -240,7 +246,7 @@ private theorem coord_expire_step {s : MultiState} (hLive : s.coord.live = true)
     rw [ServerGroupLease.step_expire]; simp [hLive]
   exact .expireCoord hExp
 
-private theorem coord_stand_eq {s : MultiState} (hSt : s.coord.st = 1)
+theorem coord_stand_eq {s : MultiState} (hSt : s.coord.st = 1)
     (hBnd : s.coord.gen ≤ s.bounds.maxCoordGen) :
     step ServerGroupLease.M s.bounds.coordParams (ServerGroupLease.enc s.coord)
       ⟨"standing", [natV s.coord.gen]⟩ = some (ServerGroupLease.enc s.coord) := by
@@ -250,13 +256,14 @@ private theorem coord_stand_eq {s : MultiState} (hSt : s.coord.st = 1)
 private theorem target_reserve_direct_step {s : MultiState} (contained : Bool)
     (hRev : s.review = .reviewed) (hFit : fits (goals s)) (hLive : 0 < (goals s).count .deliver)
     (hReady : ∀ m ∈ s.members, MemberReadyForIntegration s.bounds m)
-    (hCont : contained = true → s.remote.reviewed = true)
+    (hCont : contained = s.remote.reviewed)
     (hCoordSt : s.coord.st = 1) (hCoordBnd : s.coord.gen ≤ s.bounds.maxCoordGen)
     (hNotV : ¬ServerIntegration.Valid s.target)
     (hGenRoom : s.target.gen + 1 ≤ s.bounds.maxTargetGen)
     (hRevRoom : s.target.rev + 1 ≤ s.bounds.maxTargetRev) :
     MultiTakeoverStep s { s with
       target := ⟨1, s.target.gen + 1, s.target.rev + 1, true, 1, 3, contained, s.coord.gen, false⟩
+      reservedRef := s.remote.ref
       reservedMembers := rosterMemberMap s.members } := by
   have hCG : step ServerIntegration.M s.bounds.targetParams (ServerIntegration.enc s.target)
       ⟨"claimGuard", [boolV true, boolV true, boolV true]⟩ = some (ServerIntegration.enc s.target) := by
@@ -279,7 +286,7 @@ private theorem target_push_step {s : MultiState}
     (hRevRoom : s.target.rev + 1 ≤ s.bounds.maxTargetRev) :
     MultiTakeoverStep s { s with
       target := { s.target with ph := 2, rev := s.target.rev + 1, ob := true }
-      inFlightPushes := s.inFlightPushes ++ [⟨s.target.gen, s.target.au, 0, 1, false⟩] } := by
+      inFlightPushes := s.inFlightPushes ++ [⟨s.target.gen, s.target.au, s.reservedRef, s.reservedRef + 1, false⟩] } := by
   have hGuard : step ServerIntegration.M s.bounds.targetParams (ServerIntegration.enc s.target)
       ⟨"guard", [boolV true, natV s.target.gen, natV s.target.gen, boolV true, boolV true,
         natV s.target.au, boolV true, boolV true, boolV true, boolV true]⟩ =
@@ -304,7 +311,7 @@ private theorem target_expire_step {s : MultiState} (hLive : s.target.live = tru
     rw [ServerIntegration.step_expire]; simp [hLive]
   exact .expireTarget hE
 
-private theorem target_confirm_step {s : MultiState}
+theorem target_confirm_step {s : MultiState}
     (hRem : s.remote.reviewed = true)
     (hCoordSt : s.coord.st = 1) (hCoordBnd : s.coord.gen ≤ s.bounds.maxCoordGen)
     (hAu : s.target.au = s.coord.gen) (hSt : s.target.st = 1)
@@ -416,15 +423,15 @@ private theorem path_committed_implies_reviewed {s t : MultiState}
 
 def goals4 : List Goal := [.deliver, .deliver, .cancel, .deliver]
 
-private def w4M0 : MemberSlot := { reviewSlot 1 .deliver with
+def w4M0 : MemberSlot := { reviewSlot 1 .deliver with
   claim := ⟨true, 2, 2, true⟩, delivery := ⟨1, 2, 3, 1, true⟩, cardRev := 3, cycleBound := true }
-private def w4M1 : MemberSlot := { reviewSlot 2 .deliver with
+def w4M1 : MemberSlot := { reviewSlot 2 .deliver with
   claim := ⟨true, 2, 2, true⟩, delivery := ⟨1, 2, 3, 1, true⟩, cardRev := 3, cycleBound := true }
-private def w4M2w : MemberSlot := { reviewSlot 3 .cancel with
+def w4M2w : MemberSlot := { reviewSlot 3 .cancel with
   card := ⟨5, true, 0, true⟩, claim := ⟨false, 4, 1, true⟩,
   archivedRecord := some cancelledRecord, receiptGen := none, receiptMemberGen := none }
-private def w4MembersPre : List MemberSlot := [w4M0, w4M1, reviewSlot 3 .cancel, reviewSlot 4 .deliver]
-private def w4MembersPost : List MemberSlot := [w4M0, w4M1, w4M2w, reviewSlot 4 .deliver]
+def w4MembersPre : List MemberSlot := [w4M0, w4M1, reviewSlot 3 .cancel, reviewSlot 4 .deliver]
+def w4MembersPost : List MemberSlot := [w4M0, w4M1, w4M2w, reviewSlot 4 .deliver]
 
 private theorem w4_ready_deliver {m : MemberSlot}
     (hm : m = w4M0 ∨ m = w4M1 ∨ m = reviewSlot 4 .deliver) :
@@ -449,31 +456,37 @@ private theorem w4_ready_post : ∀ m ∈ w4MembersPost, MemberReadyForIntegrati
   · exact .inl ⟨rfl, rfl, rfl, rfl, rfl⟩
   · exact w4_ready_deliver (.inr (.inr rfl))
 
-private def w4_s6c : MultiState :=
+def w4_s6w : MultiState :=
   { initialState witnessBounds goals4 1 with
     members := w4MembersPost, review := .reviewed, coord := ⟨1, 3, true⟩,
-    target := ⟨1, 1, 2, false, 2, 3, false, 3, true⟩,
+    target := ⟨1, 1, 2, true, 2, 3, false, 3, true⟩,
+    reservedRef := 0,
     reservedMembers := rosterMemberMap w4MembersPre,
     inFlightPushes := [⟨1, 3, 0, 1, false⟩] }
 
-private def w4_s7a : MultiState :=
+def w4_s6c : MultiState :=
+  { w4_s6w with target := ⟨1, 1, 2, false, 2, 3, false, 3, true⟩ }
+
+def w4_s7a : MultiState :=
   { w4_s6c with
     target := ⟨1, 2, 3, true, 1, 3, false, 3, false⟩,
+    reservedRef := 0,
     reservedMembers := rosterMemberMap w4MembersPost }
 
-private def w4_s7e : MultiState :=
+def w4_s7e : MultiState :=
   { w4_s7a with
     target := ⟨1, 2, 4, false, 2, 3, false, 3, true⟩,
     inFlightPushes := [⟨1, 3, 0, 1, false⟩, ⟨2, 3, 0, 1, false⟩] }
 
-private def w4_s8a : MultiState :=
+def w4_s8a : MultiState :=
   { w4_s7e with
     target := ⟨1, 3, 5, true, 1, 3, false, 3, false⟩,
+    reservedRef := 0,
     reservedMembers := rosterMemberMap w4MembersPost }
 
-private theorem w4_phase1 :
-    Path MultiTakeoverStep (initialState witnessBounds goals4 1) w4_s6c ∧
-    w4_s6c.reservedMembers 3 = some 1 := by
+theorem w4_s6w_reachable :
+    Path MultiTakeoverStep (initialState witnessBounds goals4 1) w4_s6w ∧
+    w4_s6w.reservedMembers 3 = some 1 := by
   let s0 := initialState witnessBounds goals4 1
   have pPrep0 := prepare_review_slot (s := s0) (idx := 0) (tid := 1) (g := .deliver) rfl (by decide) (by decide)
   let s0a : MultiState := { s0 with members := [reviewSlot 1 .deliver, initSlot 2 .deliver, initSlot 3 .cancel, initSlot 4 .deliver] }
@@ -511,9 +524,9 @@ private theorem w4_phase1 :
   have h5d : MultiTakeoverStep s5c s5d := coord_expire_step rfl
   let s5 : MultiState := { s5d with coord := ⟨1, 3, true⟩ }
   have h5e : MultiTakeoverStep s5d s5 := coord_claim_step (by decide) (by simp [s5d, ServerGroupLease.Valid]) (by decide)
-  let s6a : MultiState := { s5 with target := ⟨1, 1, 1, true, 1, 3, false, 3, false⟩, reservedMembers := rosterMemberMap w4MembersPre }
+  let s6a : MultiState := { s5 with target := ⟨1, 1, 1, true, 1, 3, false, 3, false⟩, reservedRef := 0, reservedMembers := rosterMemberMap w4MembersPre }
   have h6a : MultiTakeoverStep s5 s6a :=
-    target_reserve_direct_step false rfl (by unfold fits; decide) (by decide) hReady3 (fun h => h) rfl (by decide)
+    target_reserve_direct_step false rfl (by unfold fits; decide) (by decide) hReady3 rfl rfl (by decide)
       (by simp [s5, s5d, s5c, s5b, s5a, s4, s3, s1, s0, initialState, ServerIntegration.Valid]) (by decide) (by decide)
   let s6b : MultiState := { s6a with target := ⟨1, 1, 2, true, 2, 3, false, 3, true⟩, inFlightPushes := [⟨1, 3, 0, 1, false⟩] }
   have h6b : MultiTakeoverStep s6a s6b :=
@@ -533,23 +546,27 @@ private theorem w4_phase1 :
     rw [ServerClaim.step_leave]
     simp [s6b, s6a, s5, s5d, s5c, s5b, s5a, s4, s3, s1, s0, initialState, witnessBounds,
       MultiBounds.claimParams, reviewSlot, ServerClaim.Holder]
-  let s6w : MultiState := { s6b with members := w4MembersPost }
-  have h6w : MultiTakeoverStep s6b s6w :=
+  have h6w : MultiTakeoverStep s6b w4_s6w :=
     MultiTakeoverStep.withdrawAfterReserve (s := s6b) (idx := 2) (m := reviewSlot 3 .cancel)
       cancelledRecord rfl rfl rfl ⟨rfl, .inr rfl⟩ hRes3
-      (cancelEvidenceGuard_of_cancelled (by decide)) (by decide) hMvW hLvW
-  have h6c : MultiTakeoverStep s6w w4_s6c := target_expire_step rfl
+      (cancelEvidenceGuard_of_cancelled (by decide))
+      (by rw [memberAccepts_retainWithdrawal_iff]; exact ⟨rfl, rfl⟩) hMvW hLvW
   exact ⟨pPrep0.append (pPrep1.append (pPrep2.append (pPrep3.append (pTk0.append (pTk1.append
     (.cons hS4 (.cons h5a (.cons h5b (.cons h5c (.cons h5d (.cons h5e
-      (.cons h6a (.cons h6b (.cons h6w (.cons h6c (.nil _)))))))))))))))), hRes3⟩
+      (.cons h6a (.cons h6b (.cons h6w (.nil _))))))))))))))), hRes3⟩
 
-private theorem w4_phase2 :
+private theorem w4_phase1 :
+    Path MultiTakeoverStep (initialState witnessBounds goals4 1) w4_s6c ∧
+    w4_s6c.reservedMembers 3 = some 1 :=
+  ⟨w4_s6w_reachable.1.append (.cons (target_expire_step rfl) (.nil _)), w4_s6w_reachable.2⟩
+
+theorem w4_phase2 :
     Path MultiTakeoverStep w4_s6c w4_s7a ∧
     Path MultiTakeoverStep w4_s7a w4_s7e ∧
     Path MultiTakeoverStep w4_s7e w4_s8a := by
   have h7a : MultiTakeoverStep w4_s6c w4_s7a :=
-    target_reserve_direct_step false rfl (by unfold fits; decide) (by decide) w4_ready_post (fun h => h)
-      rfl (by decide) (by simp [w4_s6c, ServerIntegration.Valid]) (by decide) (by decide)
+    target_reserve_direct_step false rfl (by unfold fits; decide) (by decide) w4_ready_post rfl
+      rfl (by decide) (by simp [w4_s6c, w4_s6w, ServerIntegration.Valid]) (by decide) (by decide)
   let s7b : MultiState := { w4_s7a with
     target := ⟨1, 2, 4, true, 2, 3, false, 3, true⟩,
     inFlightPushes := [⟨1, 3, 0, 1, false⟩, ⟨2, 3, 0, 1, false⟩] }
@@ -557,9 +574,12 @@ private theorem w4_phase2 :
     target_push_step rfl (by decide) rfl rfl rfl rfl (by decide) (by decide) (by decide)
   have h7e : MultiTakeoverStep s7b w4_s7e := target_expire_step rfl
   have h8a : MultiTakeoverStep w4_s7e w4_s8a :=
-    target_reserve_direct_step false rfl (by unfold fits; decide) (by decide) w4_ready_post (fun h => h)
+    target_reserve_direct_step false rfl (by unfold fits; decide) (by decide) w4_ready_post rfl
       rfl (by decide) (by simp [w4_s7e, ServerIntegration.Valid]) (by decide) (by decide)
   exact ⟨.cons h7a (.nil _), .cons h7b (.cons h7e (.nil _)), .cons h8a (.nil _)⟩
+
+theorem w4_s8a_reachable : Path MultiTakeoverStep (initialState witnessBounds goals4 1) w4_s8a :=
+  w4_phase1.1.append (w4_phase2.1.append (w4_phase2.2.1.append w4_phase2.2.2))
 
 private theorem w4_phase3 :
     ∃ s10 : MultiState,
@@ -575,20 +595,20 @@ private theorem w4_phase3 :
     target_push_step rfl (by decide) rfl rfl rfl rfl (by decide) (by decide) (by decide)
   have hFence1 : step ServerIntegration.M s8b.bounds.targetParams (ServerIntegration.enc s8b.target)
       ⟨"guard", [boolV true, natV 1, natV 1, boolV true, boolV true, natV 3, boolV true, boolV true, boolV true, boolV true]⟩ = none := by
-    rw [ServerIntegration.step_guard]; simp [s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, initialState, witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner]
+    rw [ServerIntegration.step_guard]; simp [s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, initialState, witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner]
   let s8c : MultiState := { s8b with
     inFlightPushes := [⟨1, 3, 0, 1, true⟩, ⟨2, 3, 0, 1, false⟩, ⟨3, 3, 0, 1, false⟩], remote := ⟨1, true, 1⟩ }
   have h8c : MultiTakeoverStep s8b s8c := .applyRacedPush (idx := 0) (att := ⟨1, 3, 0, 1, false⟩) rfl rfl hFence1
   have hFence2 : step ServerIntegration.M s8c.bounds.targetParams (ServerIntegration.enc s8c.target)
       ⟨"guard", [boolV true, natV 2, natV 2, boolV true, boolV true, natV 3, boolV true, boolV true, boolV true, boolV true]⟩ = none := by
-    rw [ServerIntegration.step_guard]; simp [s8c, s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, initialState, witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner]
+    rw [ServerIntegration.step_guard]; simp [s8c, s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, initialState, witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner]
   let s8d : MultiState := { s8c with
     inFlightPushes := [⟨1, 3, 0, 1, true⟩, ⟨2, 3, 0, 1, true⟩, ⟨3, 3, 0, 1, false⟩], remote := ⟨1, true, 1⟩ }
   have h8d : MultiTakeoverStep s8c s8d := .applyRacedPush (idx := 1) (att := ⟨2, 3, 0, 1, false⟩) rfl rfl hFence2
   have hGuard8d : step ServerIntegration.M s8d.bounds.targetParams (ServerIntegration.enc s8d.target)
       ⟨"guard", [boolV true, natV 3, natV 3, boolV true, boolV true, natV 3, boolV true, boolV true, boolV true, boolV true]⟩ =
       some (ServerIntegration.enc s8d.target) := by
-    rw [ServerIntegration.step_guard]; simp [s8d, s8c, s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, initialState, witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner, ServerIntegration.Actor]
+    rw [ServerIntegration.step_guard]; simp [s8d, s8c, s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, initialState, witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner, ServerIntegration.Actor]
   let s8e : MultiState := { s8d with
     inFlightPushes := [⟨1, 3, 0, 1, true⟩, ⟨2, 3, 0, 1, true⟩, ⟨3, 3, 0, 1, true⟩], remote := ⟨1, true, 1⟩ }
   have h8e : MultiTakeoverStep s8d s8e :=
@@ -608,7 +628,7 @@ private theorem w4_phase3 :
     have hR := w4_ready_post m0 hm0
     by_cases hc : (standingReviewSlot m0 && (conf3 m0.taskID == some m0.claim.gen)) = true
     · simp only [hc, ↓reduceIte]
-      simp only [s8e, s8d, s8c, s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4MembersPost, List.mem_cons, List.not_mem_nil, or_false] at hm0
+      simp only [s8e, s8d, s8c, s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, w4MembersPost, List.mem_cons, List.not_mem_nil, or_false] at hm0
       rcases hm0 with rfl | rfl | rfl | rfl
       · rcases hR with h4 | h3; exact .inl ⟨h4.1, h4.2.1, h4.2.2.1, by simp⟩; exact .inr h3
       · rcases hR with h4 | h3; exact .inl ⟨h4.1, h4.2.1, h4.2.2.1, by simp⟩; exact .inr h3
@@ -619,10 +639,10 @@ private theorem w4_phase3 :
     have hEq := (attachReceipts_map_goal 3 conf3 s8e.members)
     simpa [MultiTakeoverModel.goals, s9, hEq] using (by decide : goals s8e = goals4)
   let s9r : MultiState := { s9 with
-    target := ⟨1, 4, 8, true, 1, 3, true, 3, false⟩, reservedMembers := rosterMemberMap s9.members }
+    target := ⟨1, 4, 8, true, 1, 3, true, 3, false⟩, reservedRef := 1, reservedMembers := rosterMemberMap s9.members }
   have h9r : MultiTakeoverStep s9 s9r :=
     target_reserve_direct_step true rfl (by rw [hGoals9]; unfold fits; decide) (by rw [hGoals9]; decide)
-      hReady9 (fun _ => rfl) rfl (by decide) (by simp [s9, it3c, ServerIntegration.Valid]) (by decide) (by decide)
+      hReady9 rfl rfl (by decide) (by simp [s9, it3c, ServerIntegration.Valid]) (by decide) (by decide)
   let it4c : ServerIntegration.It := ⟨3, 4, 9, false, 3, 3, true, 3, true⟩
   let conf4 := confirmMemberMap s9r.reservedMembers s9r.members
   let s10 : MultiState := { s9r with
@@ -758,6 +778,7 @@ private theorem paged_reserve_cycle {s : MultiState}
     (hOrd : (s.members.map (·.taskID)).Pairwise (· < ·)) (hNe : s.members ≠ [])
     (hLive : 0 < (goals s).count .deliver)
     (hReady : ∀ m ∈ s.members, MemberReadyForIntegration s.bounds m)
+    (hRemF : s.remote.reviewed = false)
     (hCoordSt : s.coord.st = 1) (hCoordBnd : s.coord.gen ≤ s.bounds.maxCoordGen)
     (hNotV : ¬ServerIntegration.Valid s.target)
     (hGenRoom : s.target.gen + 1 ≤ s.bounds.maxTargetGen)
@@ -765,6 +786,7 @@ private theorem paged_reserve_cycle {s : MultiState}
     Path MultiTakeoverStep s { s with
       upload := none
       target := ⟨1, s.target.gen + 1, s.target.rev + 1, true, 1, 3, false, s.coord.gen, false⟩
+      reservedRef := s.remote.ref
       reservedMembers := rosterMemberMap s.members } := by
   let pages := singleUploadPages s.members
   have hCoord := coord_stand_eq hCoordSt hCoordBnd
@@ -796,9 +818,10 @@ private theorem paged_reserve_cycle {s : MultiState}
   have hRes : MultiTakeoverStep su { s with
       upload := none
       target := ⟨1, s.target.gen + 1, s.target.rev + 1, true, 1, 3, false, s.coord.gen, false⟩
+      reservedRef := s.remote.ref
       reservedMembers := rosterMemberMap s.members } :=
     .reserveFromUpload s.target.gen s.target.rev s.coord.gen true true false (s := su) hRev
-      (u := ⟨pages, [], true, s.coord.gen⟩) rfl rfl rfl hFresh hSnap hLive hReady (fun h => by cases h)
+      (u := ⟨pages, [], true, s.coord.gen⟩) rfl rfl rfl hFresh hSnap hLive hReady hRemF.symm
       hCoord hCG hCT
   exact (Path.cons hStart (by simpa [su] using hSend)).append (.cons hRes (.nil _))
 
@@ -859,9 +882,9 @@ theorem multi_takeover_paged_257_witness :
   have hS3 : MultiTakeoverStep s2 s3 := coord_claim_step (by decide) (by simp [s2, s1, s0, initialState, ServerGroupLease.Valid]) (by decide)
   have hOrd1 := (path_preserves_inv (pPrep.append (.cons hS2 (.cons hS3 (.nil _)))) hInv0).idsOrdered
   -- Paged reserve #1 (gen 1) -> expire -> coord takeover #1 (1 -> 2)
-  let s4 : MultiState := { s3 with target := ⟨1, 1, 1, true, 1, 3, false, 1, false⟩, reservedMembers := rosterMemberMap s1.members }
+  let s4 : MultiState := { s3 with target := ⟨1, 1, 1, true, 1, 3, false, 1, false⟩, reservedRef := 0, reservedMembers := rosterMemberMap s1.members }
   have pR1 : Path MultiTakeoverStep s3 s4 :=
-    paged_reserve_cycle rfl rfl hNotFit1 hOrd1 hNeMem1 hLive1 hReady1 rfl (by decide)
+    paged_reserve_cycle rfl rfl hNotFit1 hOrd1 hNeMem1 hLive1 hReady1 rfl rfl (by decide)
       (by simp [s3, s2, s1, s0, initialState, ServerIntegration.Valid]) (by decide) (by decide)
   let s5a : MultiState := { s4 with target := ⟨1, 1, 1, false, 1, 3, false, 1, false⟩ }
   have h5a : MultiTakeoverStep s4 s5a := target_expire_step rfl
@@ -870,9 +893,9 @@ theorem multi_takeover_paged_257_witness :
   let s5 : MultiState := { s5b with coord := ⟨1, 2, true⟩ }
   have h5c : MultiTakeoverStep s5b s5 := coord_claim_step (by decide) (by simp [s5b, ServerGroupLease.Valid]) (by decide)
   -- Paged reserve #2 (gen 2) -> expire -> coord takeover #2 (2 -> 3)
-  let s6 : MultiState := { s5 with target := ⟨1, 2, 2, true, 1, 3, false, 2, false⟩, reservedMembers := rosterMemberMap s1.members }
+  let s6 : MultiState := { s5 with target := ⟨1, 2, 2, true, 1, 3, false, 2, false⟩, reservedRef := 0, reservedMembers := rosterMemberMap s1.members }
   have pR2 : Path MultiTakeoverStep s5 s6 :=
-    paged_reserve_cycle rfl rfl hNotFit1 hOrd1 hNeMem1 hLive1 hReady1 rfl (by decide)
+    paged_reserve_cycle rfl rfl hNotFit1 hOrd1 hNeMem1 hLive1 hReady1 rfl rfl (by decide)
       (by simp [s5, s5b, s5a, ServerIntegration.Valid]) (by decide) (by decide)
   let s7a : MultiState := { s6 with target := ⟨1, 2, 2, false, 1, 3, false, 2, false⟩ }
   have h7a : MultiTakeoverStep s6 s7a := target_expire_step rfl
@@ -881,9 +904,9 @@ theorem multi_takeover_paged_257_witness :
   let s7 : MultiState := { s7b with coord := ⟨1, 3, true⟩ }
   have h7c : MultiTakeoverStep s7b s7 := coord_claim_step (by decide) (by simp [s7b, ServerGroupLease.Valid]) (by decide)
   -- Paged reserve #3 (gen 3)
-  let s8 : MultiState := { s7 with target := ⟨1, 3, 3, true, 1, 3, false, 3, false⟩, reservedMembers := rosterMemberMap s1.members }
+  let s8 : MultiState := { s7 with target := ⟨1, 3, 3, true, 1, 3, false, 3, false⟩, reservedRef := 0, reservedMembers := rosterMemberMap s1.members }
   have pR3 : Path MultiTakeoverStep s7 s8 :=
-    paged_reserve_cycle rfl rfl hNotFit1 hOrd1 hNeMem1 hLive1 hReady1 rfl (by decide)
+    paged_reserve_cycle rfl rfl hNotFit1 hOrd1 hNeMem1 hLive1 hReady1 rfl rfl (by decide)
       (by simp [s7, s7b, s7a, ServerIntegration.Valid]) (by decide) (by decide)
   let pPref : Path MultiTakeoverStep s0 s8 :=
     pPrep.append (.cons hS2 (.cons hS3 (pR1.append (.cons h5a (.cons h5b (.cons h5c
@@ -955,7 +978,7 @@ theorem multi_takeover_paged_257_witness :
           rename_i rg; cases hce : t.committedExecs rg <;> simp [hce] at hOut0
     exact ⟨m0, List.getElem_mem hPos, hG0, hCol4⟩
   obtain ⟨m0, hm0, hG0, hCol4⟩ := hM0In
-  obtain ⟨_, _, _, _, rg, ce, hRec⟩ := ((hInvT.membersValid m0 hm0).deliverProps hG0).2 hCol4
+  obtain ⟨_, _, _, _, _, rg, ce, hRec⟩ := ((hInvT.membersValid m0 hm0).deliverProps hG0).2 hCol4
   have hRevT : t.remote.reviewed = true :=
     path_committed_implies_reviewed (pPref.append pSuf) (fun _ => rfl) ⟨rg, ce, hRec.2.1⟩
   exact ⟨t, pPref.append pSuf, goals257_exceeds_inline, hOut,

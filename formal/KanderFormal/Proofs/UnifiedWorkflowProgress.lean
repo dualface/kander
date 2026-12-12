@@ -59,12 +59,92 @@ theorem lift_multiTakeover_path {cfg : UnifiedConfig} {u : UnifiedState} {mt' : 
     have h2 := ih (u := { u with multiTakeover := b }) hNoIss hClr rfl
     simpa using WorkflowProgress.Path.cons h1 h2
 
-private def InDeliveryCore : ResidualProgress.FlowCore → Prop
-  | .jointReview (.delivery _) => True
-  | .singleBatch (.transfer ..) | .singleBatch (.wrap ..)
-  | .singleBatch .received | .singleBatch (.racing ..)
-  | .singleBatch (.replacement ..) => True
-  | _ => False
+/-! ## Lifting helper paths into `UnifiedStep` (with causal MultiTakeover gate!) -/
+
+private theorem path_remote_reviewed_monotone {s t : MultiTakeoverModel.MultiState}
+    (p : WorkflowProgress.Path MultiTakeoverModel.MultiTakeoverStep s t) :
+    s.remote.reviewed = true → t.remote.reviewed = true := by
+  induction p with
+  | nil _ => exact id
+  | cons h _ ih =>
+    intro hR; apply ih
+    cases h with
+    | applyCurrentPush _ _ _ _ | applyRacedPush _ _ _ =>
+      unfold MultiTakeoverModel.applyRemoteCAS; split <;> simp [hR]
+    | _ => exact hR
+
+private theorem path_committed_implies_reviewed {s t : MultiTakeoverModel.MultiState}
+    (p : WorkflowProgress.Path MultiTakeoverModel.MultiTakeoverStep s t) :
+    (∀ g, s.committedExecs g = none) →
+    (∃ g ce, t.committedExecs g = some ce) →
+    t.remote.reviewed = true := by
+  induction p with
+  | nil _ => intro hNone ⟨g, ce, hSome⟩; rw [hNone g] at hSome; cases hSome
+  | cons h rest ih =>
+    intro hNone hEx
+    cases h with
+    | confirmTarget _ _ _ _ _ hRem _ _ _ => exact path_remote_reviewed_monotone rest hRem
+    | _ => exact ih hNone hEx
+
+private theorem mapM_some_mem {α β : Type} {f : α → Option β} {xs : List α} {ys : List β}
+    (h : xs.mapM f = some ys) {x : α} (hx : x ∈ xs) : ∃ y, f x = some y := by
+  induction xs generalizing ys with
+  | nil => cases hx
+  | cons a rest ih =>
+    rw [List.mapM_cons] at h
+    cases hfa : f a with
+    | none => simp [hfa] at h
+    | some b =>
+      simp only [hfa, Option.pure_def, Option.bind_eq_bind, Option.bind_some] at h
+      cases hR : rest.mapM f with
+      | none => simp [hR] at h
+      | some bs =>
+        rcases List.mem_cons.mp hx with rfl | hIn
+        · exact ⟨b, hfa⟩
+        · exact ih hR hIn
+
+/-- Any reachable `MultiTakeover` state that has attained `multiOutcomes = some gs`
+satisfies `MultiTakeoverDeliveryConfirmed`: every `.deliver` member is confirmed
+in an immutable committed execution with `remote.reviewed = true ∧ remote.advances = 1`,
+and every `.cancel` member holds zero receipt. -/
+theorem multi_takeover_confirmed_of_outcomes
+    {bounds : MultiTakeoverModel.MultiBounds} {gs0 gs : List WorkflowProgress.Goal}
+    {startID : Nat} {mt : MultiTakeoverModel.MultiState}
+    (p : WorkflowProgress.Path MultiTakeoverModel.MultiTakeoverStep
+      (MultiTakeoverModel.initialState bounds gs0 startID) mt)
+    (hOut : MultiTakeoverModel.multiOutcomes mt = some gs) :
+    MultiTakeoverDeliveryConfirmed mt := by
+  have hInv := MultiTakeoverProgress.path_preserves_inv p
+    (MultiTakeoverProgress.initialState_inv bounds gs0 startID)
+  refine ⟨?_, ?_⟩
+  · intro m hm hDel
+    obtain ⟨y, hy⟩ := mapM_some_mem hOut hm
+    unfold MultiTakeoverModel.slotOutcome at hy
+    rw [hDel] at hy
+    cases hrg : m.receiptGen with
+    | none => simp [hrg] at hy
+    | some rg =>
+      simp only [hrg] at hy
+      cases hce : mt.committedExecs rg with
+      | none => simp [hce] at hy
+      | some ce =>
+        simp only [hce] at hy
+        split at hy
+        · rename_i hCond
+          simp only [Bool.and_eq_true, beq_iff_eq] at hCond
+          have hRev : mt.remote.reviewed = true :=
+            path_committed_implies_reviewed p (fun _ => rfl) ⟨rg, ce, hce⟩
+          have hAdv : mt.remote.advances = 1 := by simpa [hRev] using hInv.remoteMatch.2
+          exact ⟨rg, ce, hce, hCond.2, hRev, hAdv⟩
+        · cases hy
+  · intro m hm hCan
+    obtain ⟨y, hy⟩ := mapM_some_mem hOut hm
+    simp only [MultiTakeoverModel.slotOutcome, hCan] at hy
+    split at hy
+    · rename_i hCond
+      simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at hCond
+      exact hCond.2
+    · cases hy
 
 private theorem inDeliveryCore_implies_cleared {c : ResidualProgress.FlowCore}
     (h : InDeliveryCore c) : ReviewFlowClearedCore c := by
@@ -99,6 +179,7 @@ private theorem noHumanTriageStep_preserves_inDeliveryCore
 theorem lift_residual_path {cfg : UnifiedConfig} {u : UnifiedState} {res' : ResidualProgress.UnifiedState}
     (hNoIss : u.issueSys = none)
     (hIn : u.reviewGateCleared = true → InDeliveryCore u.residual.core)
+    (hMtConf : MultiTakeoverDeliveryConfirmed u.multiTakeover)
     (p : WorkflowProgress.Path ResidualProgress.NoHumanTriageStep u.residual res') :
     WorkflowProgress.Path (UnifiedStep cfg) u { u with residual := res' } := by
   generalize hR : u.residual = r0 at p
@@ -111,8 +192,9 @@ theorem lift_residual_path {cfg : UnifiedConfig} {u : UnifiedState} {res' : Resi
       fun hc => noHumanTriageStep_preserves_inDeliveryCore h (hIn hc)
     have hKeep : u.reviewGateCleared = true → ReviewFlowClearedCore b.core :=
       fun hc => inDeliveryCore_implies_cleared (hInB hc)
-    have h1 : UnifiedStep cfg u { u with residual := b } := .stepResidual hNoIss hKeep h
-    have h2 := ih (u := { u with residual := b }) hNoIss hInB rfl
+    have h1 : UnifiedStep cfg u { u with residual := b } :=
+      .stepResidual hNoIss hKeep (fun _ => hMtConf) h
+    have h2 := ih (u := { u with residual := b }) hNoIss hInB hMtConf rfl
     simpa using WorkflowProgress.Path.cons h1 h2
 
 theorem lift_control_path {cfg : UnifiedConfig} {u : UnifiedState} {c' : ControlPlaneState}
@@ -164,19 +246,15 @@ private theorem joint_outcomes_eq_goals {j : JointReviewProgress.JointState}
     exact (WorkflowProgress.outcomes_eq_goals h).symm
   | _ => simp [JointReviewProgress.outcomes] at h
 
-/-- Constructively splits ANY pre-delivery `JointReviewProgress.JointStep` path
-on `u.residual.core = .jointReview j0` right at entry into `.delivery`:
-1. Every pre-delivery rework/batch/seal/upload step runs via `UnifiedStep.stepResidual`;
-2. Upon reaching `.jointReview (.delivery (.transfer gsJ snap))`, fires
-   `UnifiedStep.clearReviewGate` directly on that authoritative `u.residual.core`
-   (if not already cleared);
-3. Executes `ResidualProgressWrap.finish_transfer_from_consistent` via
-   `UnifiedStep.stepResidual` with ZERO human/leader residual triage, reaching
-   `cardOutcomes = some (slots.map expectedTerminalOfSlot)`. -/
+/-- Phase 1 constructive review-gate path (`PMQA-002`): drives ANY pre-delivery
+`JointReviewProgress.JointStep` path on `u.residual.core = .jointReview j0` right
+up to `.jointReview (.delivery (.transfer gsJ snap))` and fires
+`UnifiedStep.clearReviewGate`, STOPPING BEFORE any wrap-up or `done` move so
+that `MultiTakeover` delivery confirmation MUST run before `stepResidual` can
+finish the transfer! -/
 theorem split_joint_path_with_review_gate
     {cfg : UnifiedConfig} {j0 jEnd : JointReviewProgress.JointState}
     {gsJ : List WorkflowProgress.Goal}
-    (oracle : ResidualProgress.ExecAuthOracle)
     (pJ : WorkflowProgress.Path JointReviewProgress.JointStep j0 jEnd)
     (hOut : JointReviewProgress.outcomes jEnd = some gsJ) :
     ∀ {u : UnifiedState},
@@ -185,20 +263,10 @@ theorem split_joint_path_with_review_gate
       u.reviewGateCleared = false →
       u.residual.core = .jointReview j0 →
       (∀ b, j0 ≠ .delivery b) →
-      (∀ sl ∈ u.residual.slots, sl.goal = .deliver → sl.holderClaimed = true) →
-      (∀ sl ∈ u.residual.slots, sl.goal = .deliver →
-        ResidualProgress.PreparedOrGrantAuthorized
-          (ResidualProgress.nextWrapSlot sl .waiting .prepared none) .prepared oracle) →
-      u.residual.ledger.seq + (u.residual.slots.map fun sl => sl.reviewDisps.length).sum <
-        ResidualLedgerModel.uint64Limit →
-      (∀ sl ∈ u.residual.slots,
-        (ResidualLedgerModel.cardOrInit u.residual.ledger sl.taskID).next + sl.reviewDisps.length <
-          ResidualLedgerModel.uint64Limit) →
-      ∃ u1 : UnifiedState,
+      ∃ (u1 : UnifiedState) (snap : GroupPushRecovery.Snapshot),
         WorkflowProgress.Path (UnifiedStep cfg) u u1 ∧
         u1.reviewGateCleared = true ∧
-        ResidualProgress.cardOutcomes u1.residual =
-          some (u1.residual.slots.map ResidualProgress.expectedTerminalOfSlot) ∧
+        u1.residual = ⟨.jointReview (.delivery (.transfer gsJ snap)), u.residual.slots, u.residual.ledger⟩ ∧
         u1.multiTakeover = u.multiTakeover ∧
         u1.issueSys = none ∧
         u1.startOrder = u.startOrder ∧
@@ -207,12 +275,12 @@ theorem split_joint_path_with_review_gate
         u1.siblingEvidences = u.siblingEvidences := by
   induction pJ with
   | @nil jA =>
-    intro u _ _ _ _ hPre _ _ _ _
+    intro u _ _ _ _ hPre
     cases jA with
     | delivery b => exact absurd rfl (hPre b)
     | _ => simp [JointReviewProgress.outcomes] at hOut
   | @cons jA jB jC hj pRest ih =>
-    intro u hInv hNoIss hUnset hCore hPre hHolders hOracle hSeqRoom hNextRoom
+    intro u hInv hNoIss hUnset hCore hPre
     have hStepRes : ResidualProgress.NoHumanTriageStep u.residual
         ⟨.jointReview jB, u.residual.slots, u.residual.ledger⟩ := by
       cases hR : u.residual with
@@ -222,7 +290,13 @@ theorem split_joint_path_with_review_gate
     let uB : UnifiedState := { u with residual := ⟨.jointReview jB, u.residual.slots, u.residual.ledger⟩ }
     have hKeepB : u.reviewGateCleared = true → ReviewFlowClearedCore (.jointReview jB) :=
       fun hc => by rw [hUnset] at hc; cases hc
-    have hStepB : UnifiedStep cfg u uB := .stepResidual hNoIss hKeepB hStepRes
+    have hNotDelivA : ¬ InDeliveryCore u.residual.core := by
+      rw [hCore]
+      cases hA : jA with
+      | delivery b => exact absurd hA (hPre b)
+      | _ => intro h; cases h
+    have hStepB : UnifiedStep cfg u uB :=
+      .stepResidual hNoIss hKeepB (fun hIn => False.elim (hNotDelivA hIn)) hStepRes
     have hInvB := (unified_step_preserves_inv hStepB hInv).1
     cases hJ : jB with
     | delivery bB =>
@@ -242,52 +316,29 @@ theorem split_joint_path_with_review_gate
       let uC : UnifiedState := { uB with reviewGateCleared := true }
       have hStepClr : UnifiedStep cfg uB uC :=
         .clearReviewGate hUnset (by simp [uB, ReviewFlowClearedCore, ReviewFlowCleared])
-      have hInvC := (unified_step_preserves_inv hStepClr hInvB).1
-      have hExecT : ∀ i sl, u.residual.slots[i]? = some sl → sl.goal = .deliver →
-          ResidualProgress.SlotExecAuthorized
-            (.jointReview (.delivery (.transfer gsJ snap))) i sl oracle := fun i sl hi hDel =>
-        hOracle sl (List.mem_of_getElem? hi) hDel
-      obtain ⟨resEnd, pFin, hCardOut⟩ :=
-        ResidualProgressWrap.finish_transfer_from_consistent true oracle gsJ snap
-          u.residual.slots u.residual.ledger hInvB.residualCons hHolders hExecT hSeqRoom hNextRoom
-      have hResPres := ResidualProgressInvariant.consistent_path (noHuman_to_residualUnified pFin) hInvB.residualCons
-      let u1 : UnifiedState := { uC with residual := resEnd }
-      have pFinLift : WorkflowProgress.Path (UnifiedStep cfg) uC u1 :=
-        lift_residual_path hNoIss (fun _ => trivial) pFin
-      have hGoalsResEq : resEnd.slots.map ResidualProgress.MemberSlot.goal =
-          u.residual.slots.map ResidualProgress.MemberSlot.goal := by
-        have hG := (unified_safety_invariants pFinLift hInvC).2.2.1
-        simpa [u1, uC, uB] using hG
-      have hExpEq : resEnd.slots.map ResidualProgress.expectedTerminalOfSlot =
-          u.residual.slots.map ResidualProgress.expectedTerminalOfSlot :=
-        ResidualProgressWrap.map_expectedTerminal_eq hGoalsResEq hResPres.2.2.2.1
-      have hCardOut' : ResidualProgress.cardOutcomes resEnd =
-          some (resEnd.slots.map ResidualProgress.expectedTerminalOfSlot) := by
-        rw [hExpEq]; exact hCardOut
-      exact ⟨u1, .cons hStepB (.cons hStepClr pFinLift), rfl, hCardOut',
+      exact ⟨uC, snap, .cons hStepB (.cons hStepClr (.nil _)), rfl, rfl,
         rfl, hNoIss, rfl, rfl, rfl, rfl⟩
     | _ =>
       subst hJ
-      obtain ⟨u1, pTail, hClr1, hOut1, hMt1, hNoIss1, hSo1, hWr1, hAnc1, hSib1⟩ :=
-        ih hOut hInvB hNoIss hUnset rfl (fun _ h => by cases h) hHolders hOracle hSeqRoom hNextRoom
-      exact ⟨u1, .cons hStepB pTail, hClr1, hOut1, hMt1, hNoIss1, hSo1, hWr1, hAnc1, hSib1⟩
+      obtain ⟨u1, snap, pTail, hClr1, hRes1, hMt1, hNoIss1, hSo1, hWr1, hAnc1, hSib1⟩ :=
+        ih hOut hInvB hNoIss hUnset rfl (fun _ h => by cases h)
+      exact ⟨u1, snap, .cons hStepB pTail, hClr1, hRes1, hMt1, hNoIss1, hSo1, hWr1, hAnc1, hSib1⟩
 
-/-! ## General end-to-end unified progress theorems (ZERO pre-assumed paths!) -/
+/-! ## General end-to-end unified progress theorems (causal order enforced!) -/
 
-/-- End-to-end unified progress constructively bridging:
+/-- End-to-end unified progress in strict causal order (`PMQA-002`):
 1. Multi-batch rework + Wave 0 fix-dispatch (`JointReviewReworkOps.rework_ops_can_finish`)
-   directly on `u.residual.core = .jointReview sMid`,
-2. `UnifiedStep.clearReviewGate` fired on that authoritative `u.residual.core`,
+   directly on `u.residual.core = .jointReview sMid`, followed by `UnifiedStep.clearReviewGate`;
+2. Generalized arbitrary-roster multi-takeover delivery (`MultiTakeoverProgress`,
+   covering both `≤ 256` inline and `> 256` protocol-8 paged upload), establishing
+   `MultiTakeoverDeliveryConfirmed` (`committedExecs`, `remote.reviewed = true`,
+   `remote.advances = 1`, `.cancel` zero receipt);
 3. Atomic residual ledger completion gate (`ResidualProgressWrap.finish_transfer_from_consistent`,
-   ZERO human/leader triage),
-4. Generalized arbitrary-roster multi-takeover delivery (`MultiTakeoverProgress`,
-   covering both `≤ 256` inline and `> 256` protocol-8 paged upload),
-5. `unifiedOutcomes = some (.deliver :: gs)` → direct `admitFromUnified`
+   ZERO human/leader triage), unlocked ONLY AFTER Step 2 established
+   `MultiTakeoverDeliveryConfirmed`;
+4. `unifiedOutcomes = some (.deliver :: gs)` → direct `admitFromUnified`
    (excluding `.cancel` siblings) → `IssueProviderProgress` durable committed
-   issue publication.
-
-ZERO pre-assumed `hReviewClear`, `hResPath`, `hResDone`, or placeholder `True`
-TCB hypotheses! -/
+   issue publication. -/
 theorem unified_rework_residual_to_issue_outcome
     {cfg : UnifiedConfig} {bounds : MultiTakeoverModel.MultiBounds}
     {gs : List WorkflowProgress.Goal} {startID : Nat}
@@ -321,7 +372,6 @@ theorem unified_rework_residual_to_issue_outcome
         ⟨u.anchorEvidence, IssueProviderJoint.deliveredSiblings gs u.siblingEvidences⟩) ∧
       (∀ g ce, u.multiTakeover.committedExecs g = some ce → v.multiTakeover.committedExecs g = some ce) ∧
       v.multiTakeover.remote.advances = (if v.multiTakeover.remote.reviewed then 1 else 0) := by
-  -- Derive `JointReviewProgress.goals sMid = .deliver :: gs` and `live` from `UnifiedInv`!
   have hGoalsMt0 : MultiTakeoverModel.goals u.multiTakeover = .deliver :: gs := by
     have hEq := (MultiTakeoverProgress.multi_takeover_preserves_intent hMultiPref).1.symm
     have hInit : MultiTakeoverModel.goals (MultiTakeoverModel.initialState bounds (.deliver :: gs) startID) =
@@ -345,29 +395,57 @@ theorem unified_rework_residual_to_issue_outcome
       have hCleared := hInv.reviewClearedValid hC
       rw [hCore] at hCleared
       cases hAdm <;> exact False.elim hCleared
-  -- Phase A: construct rework → clearReviewGate → delivery → atomic residual completion path
+  -- Phase A: construct rework → clearReviewGate stopping at `.delivery (.transfer ...)` (before any `done`!)
   obtain ⟨jEnd, pJ, hJOut⟩ :=
     JointReviewReworkOps.rework_ops_can_finish sMid ops mkEntry basis pages o header actor hLive hAdm
-  obtain ⟨u1, pA, hClr1, hResDone1, hMt1, hNoIss1, hSo1, hWr1, hAnc1, hSib1⟩ :=
-    split_joint_path_with_review_gate pre.oracle pJ hJOut hInv hNoIss hUnset hCore hPre
-      pre.holdersClaimed pre.oracleAuthorized pre.resSeqRoom pre.resNextRoom
-  -- Phase B: drive generalized multi-takeover delivery to multiOutcomes = some (.deliver :: gs)
+  have hJOut' : JointReviewProgress.outcomes jEnd = some (.deliver :: gs) := by
+    rw [hGoalsMid] at hJOut; exact hJOut
+  obtain ⟨u1, snap, pA, hClr1, hRes1, hMt1, hNoIss1, hSo1, hWr1, hAnc1, hSib1⟩ :=
+    split_joint_path_with_review_gate pJ hJOut' hInv hNoIss hUnset hCore hPre
+  -- Phase B: drive generalized multi-takeover delivery BEFORE residual wrap-up/done!
   obtain ⟨mtEnd, pMt, hMtOut, hMtHist, hMtRem⟩ :=
     MultiTakeoverProgress.multi_takeover_reachable_progress bounds (.deliver :: gs) startID hMultiPref pre.multiTCB
   let u2 : UnifiedState := { u1 with multiTakeover := mtEnd }
   have pB : WorkflowProgress.Path (UnifiedStep cfg) u1 u2 :=
     lift_multiTakeover_path hNoIss1 hClr1 (hMt1.symm ▸ pMt)
-  -- Verify unifiedOutcomes u2 = some (.deliver :: gs)
+  have hMtConf2 : MultiTakeoverDeliveryConfirmed u2.multiTakeover :=
+    multi_takeover_confirmed_of_outcomes (hMultiPref.append pMt) hMtOut
   have hInv2 := (unified_safety_invariants (pA.append pB) hInv).1
+  -- Phase C: NOW unlocked by `MultiTakeoverDeliveryConfirmed`, run atomic residual completion gate!
+  have hExecT : ∀ i sl, u.residual.slots[i]? = some sl → sl.goal = .deliver →
+      ResidualProgress.SlotExecAuthorized
+        (.jointReview (.delivery (.transfer (.deliver :: gs) snap))) i sl pre.oracle := fun i sl hi hDel =>
+    pre.oracleAuthorized sl (List.mem_of_getElem? hi) hDel
+  have hConsU2 : ResidualProgress.ConsistentState
+      ⟨.jointReview (.delivery (.transfer (.deliver :: gs) snap)), u.residual.slots, u.residual.ledger⟩ := by
+    simpa [u2, hRes1] using hInv2.residualCons
+  obtain ⟨resEnd, pFin, hCardOut⟩ :=
+    ResidualProgressWrap.finish_transfer_from_consistent true pre.oracle (.deliver :: gs) snap
+      u.residual.slots u.residual.ledger hConsU2 pre.holdersClaimed hExecT pre.resSeqRoom pre.resNextRoom
+  have hResPres := ResidualProgressInvariant.consistent_path (noHuman_to_residualUnified pFin) hConsU2
+  let u3 : UnifiedState := { u2 with residual := resEnd }
+  have pC : WorkflowProgress.Path (UnifiedStep cfg) u2 u3 :=
+    lift_residual_path hNoIss1 (by intro _; simp [u2, hRes1, InDeliveryCore]) hMtConf2 (by simpa [u2, hRes1] using pFin)
+  have hInv3 := (unified_safety_invariants pC hInv2).1
   have hGoalsMtEnd : MultiTakeoverModel.goals mtEnd = .deliver :: gs := by
     have hEq := (MultiTakeoverProgress.multi_takeover_preserves_intent pMt).1.symm
     exact hEq.trans hGoalsMt0
-  have hGoalsRes2 : u1.residual.slots.map ResidualProgress.MemberSlot.goal = .deliver :: gs := by
-    simpa [u2, hGoalsMtEnd] using hInv2.goalsSyncResidual
-  have hOut2 : unifiedOutcomes u2 = some (.deliver :: gs) := by
+  have hGoalsRes3 : resEnd.slots.map ResidualProgress.MemberSlot.goal = .deliver :: gs := by
+    simpa [u3, u2, hGoalsMtEnd] using hInv3.goalsSyncResidual
+  have hGoalsResEq : resEnd.slots.map ResidualProgress.MemberSlot.goal =
+      u.residual.slots.map ResidualProgress.MemberSlot.goal := by
+    have hG := (unified_safety_invariants pC hInv2).2.2.1
+    simpa [u3, u2, hRes1] using hG
+  have hExpEq : resEnd.slots.map ResidualProgress.expectedTerminalOfSlot =
+      u.residual.slots.map ResidualProgress.expectedTerminalOfSlot :=
+    ResidualProgressWrap.map_expectedTerminal_eq hGoalsResEq hResPres.2.2.2.1
+  have hCardOut' : ResidualProgress.cardOutcomes resEnd =
+      some (resEnd.slots.map ResidualProgress.expectedTerminalOfSlot) := by
+    rw [hExpEq]; exact hCardOut
+  have hOut3 : unifiedOutcomes u3 = some (.deliver :: gs) := by
     unfold unifiedOutcomes
-    simp only [u2, hClr1, ↓reduceIte, hMtOut, hResDone1, hGoalsRes2, beq_self_eq_true, Bool.and_self]
-  -- Phase C: admit via admitFromUnified and drive IssueProviderProgress to durable committed state
+    simp only [u3, u2, hClr1, ↓reduceIte, hMtOut, hCardOut', hGoalsRes3, beq_self_eq_true, Bool.and_self]
+  -- Phase D: admit via admitFromUnified and drive IssueProviderProgress to durable committed state
   let delivered := IssueProviderJoint.deliveredSiblings gs u.siblingEvidences
   let ev : IssueProviderJoint.GroupWorkEvidence := ⟨u.anchorEvidence, delivered⟩
   let sys0 := IssueProviderModel.initForWork (1 + delivered.length) (some (IssueProviderJoint.workSetOf ev))
@@ -377,28 +455,28 @@ theorem unified_rework_residual_to_issue_outcome
   have hWorkOk : IssueAssessment.accepts "workAdmission"
       [u.anchorEvidence.boundToIssue, decide (u.anchorEvidence.anchorTaskID = u.anchorEvidence.taskID), true] = true := by
     simp only [pre.ancBound, pre.ancSelf, decide_true]; decide
-  have hAdmU : admitFromUnified gs u2 ev = some sys0 := by
+  have hAdmU : admitFromUnified gs u3 ev = some sys0 := by
     unfold admitFromUnified
-    rw [hOut2]
-    have hEqAnc : u2.anchorEvidence = u.anchorEvidence := hAnc1
-    have hEqSib : u2.siblingEvidences = u.siblingEvidences := hSib1
+    rw [hOut3]
+    have hEqAnc : u3.anchorEvidence = u.anchorEvidence := hAnc1
+    have hEqSib : u3.siblingEvidences = u.siblingEvidences := hSib1
     dsimp only
     rw [hReady]
     simp only [hEqAnc, hEqSib, pre.sibLen, hWorkOk, pre.ancRep, pre.sibAdm, ev, delivered, sys0, and_self, ↓reduceIte]
-  let u3 : UnifiedState := { u2 with issueSys := some sys0 }
-  have hStepAdm : UnifiedStep cfg u2 u3 := .admitIssueResult gs ev sys0 hNoIss1 hAdmU
+  let u4 : UnifiedState := { u3 with issueSys := some sys0 }
+  have hStepAdm : UnifiedStep cfg u3 u4 := .admitIssueResult gs ev sys0 hNoIss1 hAdmU
   obtain ⟨sysEnd, pIss, hSat, hReadBack⟩ :=
     IssueProviderProgress.authorized_progress_from_clean
       (p := cfg.issueParams) (author := cfg.issueAuthor) (body := cfg.issueBody)
       (grant := grant) (s := sys0) (.inl rfl) rfl rfl (fun _ _ he _ => by cases he)
       pre.issRoom goal pre.issInputs
   obtain ⟨_, _, _, hWsEnd⟩ := IssueProviderModel.clientPath_preserves_versions pIss
-  let v : UnifiedState := { u3 with issueSys := some sysEnd }
-  have pC : WorkflowProgress.Path (UnifiedStep cfg) u3 v := lift_issueClient_path rfl pIss
+  let v : UnifiedState := { u4 with issueSys := some sysEnd }
+  have pD : WorkflowProgress.Path (UnifiedStep cfg) u4 v := lift_issueClient_path rfl pIss
   have pFull : WorkflowProgress.Path (UnifiedStep cfg) u v :=
-    pA.append (pB.append (.cons hStepAdm pC))
-  exact ⟨v, sysEnd, pFull, hOut2, hClr1, rfl, hSo1, hWr1, hSat, hReadBack, hWsEnd,
-    (by simpa [v, u3, u2, hMt1] using hMtHist), (by simpa [v, u3, u2] using hMtRem)⟩
+    pA.append (pB.append (pC.append (.cons hStepAdm pD)))
+  exact ⟨v, sysEnd, pFull, hOut3, hClr1, rfl, hSo1, hWr1, hSat, hReadBack, hWsEnd,
+    (by simpa [v, u4, u3, u2, hMt1] using hMtHist), (by simpa [v, u4, u3, u2] using hMtRem)⟩
 
 /-- Top-level unified workflow progress theorem under the substantive
 `UnifiedProgressPreconditions` (every field directly consumed; ZERO `True`

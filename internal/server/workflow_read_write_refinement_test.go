@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -38,10 +40,12 @@ func rawGET(t *testing.T, baseURL, clientID, path string) (int, []byte) {
 	return resp.StatusCode, body
 }
 
-// TestWorkflowReadWriteRefinement verifies read-write refinement agreement
-// across all 36 state-sensitive GET routes, all 5 read-only POST queries,
-// embedded server.Subscribe, refusal full-view snapshot preservation, and
-// real stale-GET fencing (with fresh-GET recovery).
+// TestWorkflowReadWriteRefinement verifies HTTP/disk read-write refinement
+// across the 36 state-sensitive GET routes, 5 read-only POST queries, and
+// embedded server.Subscribe (alongside SQLite taskindex & eventRetention=4096
+// overflow checks in task_index_refinement_test.go), including authoritative
+// disk/board DeepEqual checks, refusal full-view snapshot preservation, and
+// real stale-GET fencing with fresh-GET recovery.
 func TestWorkflowReadWriteRefinement(t *testing.T) {
 	t.Run("ProjectPolicyHostsStartOrdersAndSubscribe", testRWProjectPolicyHostsStartOrdersAndSubscribe)
 	t.Run("TaskClaimViewVsVisibleClaimAndExecutionState", testRWTaskClaimViewVsVisibleClaimAndExecutionState)
@@ -143,7 +147,7 @@ func testRWProjectPolicyHostsStartOrdersAndSubscribe(t *testing.T) {
 		t.Fatalf("refused PUT /policy mutated project views:\nbefore: %+v\nafter:  %+v", snapBeforeRefusal, snapAfterRefusal)
 	}
 
-	// 4. GET /api/v1/hosts reflects POST /api/v1/hosts/heartbeat.
+	// 4. GET /api/v1/hosts reflects persisted hosts.json with full DeepEqual!
 	if _, err := cli.Heartbeat(ctx, api.HostHeartbeat{
 		ClientID:      "rw-host-a",
 		Name:          "rw-box",
@@ -156,8 +160,38 @@ func testRWProjectPolicyHostsStartOrdersAndSubscribe(t *testing.T) {
 		t.Fatal(err)
 	}
 	hosts, err := cli.Hosts(ctx)
-	if err != nil || len(hosts.Hosts) != 1 || hosts.Hosts[0].Name != "rw-box" || hosts.Hosts[0].ClientID != "rw-host-a" {
-		t.Fatalf("GET /hosts: %+v %v", hosts, err)
+	if err != nil {
+		t.Fatalf("GET /hosts: %v", err)
+	}
+	rawHosts, err := os.ReadFile(filepath.Join(dir, "hosts.json"))
+	if err != nil {
+		t.Fatalf("read persisted hosts.json: %v", err)
+	}
+	var diskHosts struct {
+		Hosts []struct {
+			api.HostHeartbeat
+			LastHeartbeat time.Time `json:"last_heartbeat"`
+		} `json:"hosts"`
+	}
+	if err := json.Unmarshal(rawHosts, &diskHosts); err != nil {
+		t.Fatalf("decode persisted hosts.json: %v", err)
+	}
+	if len(diskHosts.Hosts) != 1 {
+		t.Fatalf("persisted hosts.json count = %d, want 1", len(diskHosts.Hosts))
+	}
+	wantHost := api.Host{
+		ClientID:      diskHosts.Hosts[0].ClientID,
+		Name:          diskHosts.Hosts[0].Name,
+		WorkerID:      diskHosts.Hosts[0].WorkerID,
+		Version:       diskHosts.Hosts[0].Version,
+		Accepting:     diskHosts.Hosts[0].Accepting,
+		OrderProtocol: diskHosts.Hosts[0].OrderProtocol,
+		Projects:      diskHosts.Hosts[0].Projects,
+		LastHeartbeat: diskHosts.Hosts[0].LastHeartbeat,
+		Online:        true,
+	}
+	if !reflect.DeepEqual(hosts, api.HostList{Hosts: []api.Host{wantHost}}) {
+		t.Fatalf("GET /hosts != persisted hosts.json projection:\n got: %+v\nwant: %+v", hosts, api.HostList{Hosts: []api.Host{wantHost}})
 	}
 
 	// 5. GET /api/v1/projects/{project}/start-orders/{order} reflects create & cancel.
@@ -187,10 +221,12 @@ func testRWProjectPolicyHostsStartOrdersAndSubscribe(t *testing.T) {
 	// the exact eventLog: verify (a) live notification matches exact task event,
 	// (b) un-aged valid epoch:seq cursor returns Reset=false with DeepEqual event
 	// sequence and strictly ascending policy revisions on both HTTP & Subscribe,
-	// (c) valid pre-overflow epoch:seq cursor returns Reset=true with EQUAL tip
-	// Cursor on both HTTP & Subscribe after 270 PutPolicy writes, and
-	// (d) valid post-overflow cursor within the 256-event window still returns
-	// Reset=false with exact trailing policy events!
+	// (c) valid pre-restart epoch:seq cursor returns Reset=true with EQUAL tip
+	// Cursor and non-lagging PolicyRevision on both HTTP & Subscribe after server
+	// restart (same-epoch eventRetention=4096 overflow is verified in
+	// TestWorkflowReadWriteEventRetentionOverflowAndSubscribe), and
+	// (d) resuming from the fresh post-restart cursor returns Reset=false with
+	// exact trailing policy events on both HTTP & Subscribe!
 	page0, err := p.Events(ctx, "", 0)
 	if err != nil || !strings.Contains(page0.Cursor, ":") {
 		t.Fatalf("initial GET /events did not return valid epoch:seq cursor: %+v %v", page0, err)
@@ -605,9 +641,21 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	boardRoot, err := f.srv.BoardRoot(p.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
 	decs, err := p.Decisions(ctx, memberID)
-	if err != nil || len(decs.Decisions) != 1 || decs.Decisions[0].Answer != "A" || decs.Decisions[0].Question != "Proceed with refinement check?" {
-		t.Fatalf("GET /decisions: %+v %v", decs, err)
+	if err != nil {
+		t.Fatalf("GET /decisions: %v", err)
+	}
+	wantDecs, err := board.Decisions(boardRoot, memberID)
+	if err != nil {
+		t.Fatalf("authoritative board.Decisions: %v", err)
+	}
+	if len(wantDecs) != 1 || !reflect.DeepEqual(decs.Decisions, wantDecs) {
+		t.Fatalf("GET /decisions != authoritative board.Decisions:\n got: %+v\nwant: %+v",
+			decs.Decisions, wantDecs)
 	}
 
 	// GET .../tasks/{task}/requests reflects CreateRequest & AnswerRequest.
@@ -632,10 +680,6 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 	}
 
 	// Authoritative comparison for read-only POST /check AND POST /snapshot!
-	boardRoot, err := f.srv.BoardRoot(p.ID())
-	if err != nil {
-		t.Fatal(err)
-	}
 	chk, err := p.Check(ctx, api.CheckQuery{})
 	if err != nil {
 		t.Fatalf("POST /check: %v", err)
@@ -648,34 +692,79 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 		t.Fatalf("POST /check != authoritative board.CheckBoard:\n got: code=%d output=%q diagnostics=%v\nwant: code=%d output=%q diagnostics=%v",
 			chk.Code, chk.Output, chk.Diagnostics, wantCode, wantOut, wantErrs)
 	}
-	snap, err := p.Snapshot(ctx, api.SnapshotQuery{})
+	snap, err := p.Snapshot(ctx, api.SnapshotQuery{Groups: []string{req.Request.GroupID}})
 	if err != nil {
 		t.Fatalf("POST /snapshot: %v", err)
 	}
-	var warnLog board.WarningLog
-	authBoard, err := board.ScanContext(ctx, boardRoot, &warnLog)
+	scannedAuth, err := board.ScanDispatchesContext(ctx, boardRoot, nil)
 	if err != nil {
-		t.Fatalf("authoritative board.ScanContext: %v", err)
+		t.Fatalf("authoritative board.ScanDispatchesContext: %v", err)
 	}
-	if len(snap.View.Cards) != len(authBoard.Entries) || len(snap.View.Cards) == 0 {
-		t.Fatalf("POST /snapshot card count = %d, authoritative = %d", len(snap.View.Cards), len(authBoard.Entries))
+	wantView, err := board.CaptureView(scannedAuth, "project:"+p.ID())
+	if err != nil {
+		t.Fatalf("authoritative board.CaptureView: %v", err)
 	}
-	for _, sc := range snap.View.Cards {
-		ent, ok := authBoard.Entries[sc.TaskID]
-		if !ok {
-			t.Fatalf("POST /snapshot returned unknown card %s", sc.TaskID)
+	if !reflect.DeepEqual(snap.View, wantView) {
+		t.Fatalf("POST /snapshot View != authoritative board.CaptureView:\n got: %+v\nwant: %+v", snap.View, wantView)
+	}
+	// Verify snap.Claims directly against persisted service claim files on disk!
+	claimDir := filepath.Join(boardRoot, ".kander", "groups", "00000000-service-group", "claims")
+	wantClaims := map[string]*api.ClaimView{}
+	for id := range scannedAuth.Entries {
+		rawClaim, readErr := os.ReadFile(filepath.Join(claimDir, id+".json"))
+		if os.IsNotExist(readErr) {
+			continue
 		}
-		wantRev, err := authBoard.Revision(sc.TaskID)
-		if err != nil {
-			t.Fatal(err)
+		if readErr != nil {
+			t.Fatalf("read persisted claim %s: %v", id, readErr)
 		}
-		wantText, err := authBoard.Document(sc.TaskID)
-		if err != nil {
-			t.Fatal(err)
+		var diskClaim struct {
+			Observation    *api.AgentObservation `json:"observation,omitempty"`
+			ClientID       string                `json:"client_id"`
+			ExecutionID    string                `json:"execution_id"`
+			Owner          string                `json:"owner"`
+			Generation     uint64                `json:"generation"`
+			Status         string                `json:"status"`
+			ExpiresAt      time.Time             `json:"expires_at"`
+			RenewedAt      time.Time             `json:"renewed_at"`
+			BranchSnapshot *api.BranchSnapshot   `json:"branch_snapshot,omitempty"`
 		}
-		if sc.State != ent.State || sc.Revision != wantRev || sc.Text != wantText {
-			t.Fatalf("POST /snapshot card %s disagrees with authoritative board: state=%q/%q rev=%d/%d textEq=%v",
-				sc.TaskID, sc.State, ent.State, sc.Revision, wantRev, sc.Text == wantText)
+		if err := json.Unmarshal(rawClaim, &diskClaim); err != nil {
+			t.Fatalf("decode persisted claim %s: %v", id, err)
 		}
+		status := diskClaim.Status
+		if status == "active" && !f.clock.now().Before(diskClaim.ExpiresAt) {
+			status = "lapsed"
+		}
+		wantClaims[id] = &api.ClaimView{
+			Observation:    diskClaim.Observation,
+			ClientID:       diskClaim.ClientID,
+			ExecutionID:    diskClaim.ExecutionID,
+			Owner:          diskClaim.Owner,
+			Generation:     diskClaim.Generation,
+			Status:         status,
+			ExpiresAt:      diskClaim.ExpiresAt,
+			RenewedAt:      diskClaim.RenewedAt,
+			BranchSnapshot: diskClaim.BranchSnapshot,
+		}
+	}
+	if !reflect.DeepEqual(snap.Claims, wantClaims) {
+		t.Fatalf("POST /snapshot Claims != persisted claim files:\n got: %+v\nwant: %+v", snap.Claims, wantClaims)
+	}
+	grpView, err := p.Group(ctx, req.Request.GroupID)
+	if err != nil {
+		t.Fatalf("GET /groups/{group} for snapshot comparison: %v", err)
+	}
+	wantCoord := map[string]api.CoordinatorSummary{
+		req.Request.GroupID: {
+			GroupID:     req.Request.GroupID,
+			Claim:       grpView.Claim,
+			Revision:    grpView.Checkpoint.Revision,
+			Epoch:       grpView.Checkpoint.Authority.Epoch,
+			ContentHash: grpView.Checkpoint.ContentHash,
+		},
+	}
+	if !reflect.DeepEqual(snap.Coordinators, wantCoord) {
+		t.Fatalf("POST /snapshot Coordinators != GET /groups projection:\n got: %+v\nwant: %+v", snap.Coordinators, wantCoord)
 	}
 }

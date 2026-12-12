@@ -78,6 +78,7 @@ structure MemberSlot where
   receiptGen : Option Nat
   receiptMemberGen : Option Nat
   archivedRecord : Option ArchiveRecord
+  doneResult : Option Result
 
 def initSlot (taskID : Nat) (goal : Goal) : MemberSlot where
   taskID := taskID
@@ -91,6 +92,7 @@ def initSlot (taskID : Nat) (goal : Goal) : MemberSlot where
   receiptGen := none
   receiptMemberGen := none
   archivedRecord := none
+  doneResult := none
 
 def initSlots (gs : List Goal) (startID : Nat := 1) : List MemberSlot :=
   (gs.zipIdx startID).map fun (g, id) => initSlot id g
@@ -147,6 +149,7 @@ structure MultiState where
   coord : ServerGroupLease.Gl
   upload : Option UploadSession
   target : ServerIntegration.It
+  reservedRef : Nat
   reservedMembers : Nat → Option Nat
   committedExecs : Nat → Option CommittedExec
   inFlightPushes : List InFlightAttempt
@@ -159,6 +162,7 @@ def initialState (bounds : MultiBounds) (gs : List Goal) (startID : Nat := 1) : 
   coord := ⟨0, 0, false⟩
   upload := none
   target := ⟨0, 0, 0, false, 0, 0, false, 0, false⟩
+  reservedRef := 0
   reservedMembers := fun _ => none
   committedExecs := fun _ => none
   inFlightPushes := []
@@ -174,10 +178,10 @@ def currentVersions (s : MultiState) : List RosterAssembly.VersionedMember :=
 
 /-- Runtime standing predicate evaluated from card/claim/delivery/archive fields
 and `MemberDelivery` (`contributorStanding`, `publication`), never reading the
-static `goal` label. -/
+static `goal` label and without duplicating `contributorStanding`'s `col == 3`
+or `claim.st == 2` checks outside the kernel call. -/
 def standingReviewSlot (m : MemberSlot) : Bool :=
-  m.card.col == 3 && !m.card.exc && m.claim.held && m.claim.st == 2 &&
-  m.archivedRecord.isNone &&
+  !m.card.exc && m.claim.held && m.archivedRecord.isNone &&
   memberAccepts "contributorStanding" [m.card.col == 3, m.claim.st == 2] &&
   memberAccepts "publication"
     [m.delivery.pur != 0, m.delivery.pur == 2, m.delivery.rrev == m.cardRev,
@@ -357,7 +361,7 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
       (hCan : m.goal = .cancel)
       (hCol : m.card.col < 4)
       (hGuard : CancelEvidenceGuard m rec)
-      (hRetain : memberAccepts "retainWithdrawal" [true, c'.col == 5] = true)
+      (hRetain : memberAccepts "retainWithdrawal" [!s.members.isEmpty, c'.col == 5] = true)
       (hMove : step CardLifecycle.M MultiBounds.cardParams (CardLifecycle.enc m.card)
         ⟨"move", [enumV 5, boolV true]⟩ = some (CardLifecycle.enc c'))
       (hClaim : (m.claim.held = false ∧ cl' = m.claim) ∨
@@ -378,7 +382,7 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
       (hTargetActive : s.target.st = 1 ∧ (s.target.ph = 1 ∨ s.target.ph = 2))
       (hReserved : s.reservedMembers m.taskID = some m.claim.gen)
       (hGuard : CancelEvidenceGuard m rec)
-      (hRetain : memberAccepts "retainWithdrawal" [true, c'.col == 5] = true)
+      (hRetain : memberAccepts "retainWithdrawal" [!s.members.isEmpty, c'.col == 5] = true)
       (hMove : step CardLifecycle.M MultiBounds.cardParams (CardLifecycle.enc m.card)
         ⟨"move", [enumV 5, boolV true]⟩ = some (CardLifecycle.enc c'))
       (hLeave : step ServerClaim.M s.bounds.claimParams (ServerClaim.enc m.claim)
@@ -525,7 +529,7 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
       (hFit : fits (goals s))
       (hLive : 0 < (goals s).count .deliver)
       (hReady : ∀ m ∈ s.members, MemberReadyForIntegration s.bounds m)
-      (hCont : contained = true → s.remote.reviewed = true)
+      (hCont : contained = s.remote.reviewed)
       (hCoord : step ServerGroupLease.M s.bounds.coordParams (ServerGroupLease.enc s.coord)
         ⟨"standing", [natV actorGen]⟩ = some (ServerGroupLease.enc s.coord))
       (hGuard : step ServerIntegration.M s.bounds.targetParams (ServerIntegration.enc s.target)
@@ -533,7 +537,8 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
       (hClaim : step ServerIntegration.M s.bounds.targetParams (ServerIntegration.enc s.target)
         ⟨"claim", [natV expGen, natV expRev, boolV roomGen, boolV roomRev, boolV false,
           boolV true, boolV true, natV actorGen, enumV 3, boolV contained]⟩ = some (ServerIntegration.enc it')) :
-      MultiTakeoverStep s { s with target := it', reservedMembers := rosterMemberMap s.members }
+      MultiTakeoverStep s { s with
+        target := it', reservedRef := s.remote.ref, reservedMembers := rosterMemberMap s.members }
 
   | reserveFromUpload {s : MultiState} {u : UploadSession} {it' : ServerIntegration.It}
       (expGen expRev actorGen : Nat) (roomGen roomRev contained : Bool)
@@ -546,7 +551,7 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
         (uploadPageMembers u.stored) (currentVersions s) = true)
       (hLive : 0 < (goals s).count .deliver)
       (hReady : ∀ m ∈ s.members, MemberReadyForIntegration s.bounds m)
-      (hCont : contained = true → s.remote.reviewed = true)
+      (hCont : contained = s.remote.reviewed)
       (hCoord : step ServerGroupLease.M s.bounds.coordParams (ServerGroupLease.enc s.coord)
         ⟨"standing", [natV actorGen]⟩ = some (ServerGroupLease.enc s.coord))
       (hGuard : step ServerIntegration.M s.bounds.targetParams (ServerIntegration.enc s.target)
@@ -555,7 +560,7 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
         ⟨"claim", [natV expGen, natV expRev, boolV roomGen, boolV roomRev, boolV false,
           boolV true, boolV true, natV actorGen, enumV 3, boolV contained]⟩ = some (ServerIntegration.enc it')) :
       MultiTakeoverStep s { s with
-        upload := none, target := it', reservedMembers := rosterMemberMap s.members }
+        upload := none, target := it', reservedRef := s.remote.ref, reservedMembers := rosterMemberMap s.members }
 
   | renewTarget {s : MultiState} {it' : ServerIntegration.It}
       (g tg ag : Nat)
@@ -592,7 +597,7 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
           boolV true, boolV true, natV expRev, boolV room, boolV true, boolV true]⟩ = some (ServerIntegration.enc it')) :
       MultiTakeoverStep s { s with
         target := it'
-        inFlightPushes := s.inFlightPushes ++ [⟨it'.gen, it'.au, 0, 1, false⟩] }
+        inFlightPushes := s.inFlightPushes ++ [⟨it'.gen, it'.au, s.reservedRef, s.reservedRef + 1, false⟩] }
 
   | applyCurrentPush {s : MultiState} {idx : Nat} {att : InFlightAttempt}
       (hGet : s.inFlightPushes[idx]? = some att)
@@ -673,14 +678,15 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
 
   | finishMember {s : MultiState} {idx : Nat} {m : MemberSlot} {rg : Nat} {ce : CommittedExec}
       {dp1 dp2 : Dispatch.Dp} {cl' : ServerClaim.Cl} {c' : CardLifecycle.Card}
-      (g tg : Nat)
+      (g tg : Nat) (res : Result)
       (hGet : s.members[idx]? = some m)
       (hCol : m.card.col = 2)
       (hRec : HasCurrentReceipt s m rg ce)
       (hWrapId : completionAccepts "wrapIdentity"
         [boolV false, boolV (ce.memberGens m.taskID == some m.claim.gen),
          boolV (m.receiptGen == some rg), boolV (m.receiptMemberGen == some m.claim.gen)] = true)
-      (hDoneRes : completionAccepts "explicitResult" [enumV 2, enumV 1, boolV (m.card.col == 4)] = true)
+      (hDoneRes : completionAccepts "explicitResult"
+        [enumV (if c'.col == 4 then 2 else 0), enumV (resultCode res), boolV (m.card.col == 4)] = true)
       (hComp : step ServerIntegration.M s.bounds.targetParams (ServerIntegration.enc ce.record)
         ⟨"completion", [boolV true, boolV false, boolV false, boolV false, boolV true, boolV true]⟩ =
         some (ServerIntegration.enc ce.record))
@@ -697,7 +703,8 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
       (hMove : step CardLifecycle.M MultiBounds.cardParams (CardLifecycle.enc m.card)
         ⟨"move", [enumV 4, boolV true]⟩ = some (CardLifecycle.enc c')) :
       MultiTakeoverStep s { s with
-        members := setSlot s.members idx { m with dispatch := dp2, claim := cl', card := c' } }
+        members := setSlot s.members idx
+          { m with dispatch := dp2, claim := cl', card := c', doneResult := some res } }
 
 /-- Read terminal outcome of one member slot from authoritative persisted state. -/
 def slotOutcome (s : MultiState) (m : MemberSlot) : Option Goal :=
@@ -713,6 +720,7 @@ def slotOutcome (s : MultiState) (m : MemberSlot) : Option Goal :=
       match s.committedExecs rg with
       | some ce =>
         if m.card.col == 4 && !m.claim.held && m.dispatch.rcmp && m.dispatch.settled &&
+           m.doneResult == some .completed &&
            m.receiptMemberGen == some m.claim.gen && ce.record.ph == 3 &&
            ce.record.st == 3 && ce.record.pu == 3 && ce.record.ob &&
            ce.memberGens m.taskID == some m.claim.gen then

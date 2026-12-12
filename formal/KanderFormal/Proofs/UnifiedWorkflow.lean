@@ -308,21 +308,31 @@ theorem unified_rework_residual_takeover_to_issue_witness :
   let u1 : UnifiedState := { witnessInitialUnified with
     residual := ⟨.jointReview jReady, witnessResSlots4, witnessResLedger4⟩ }
   have hS1 : UnifiedStep witnessUnifiedConfig witnessInitialUnified u1 :=
-    .stepResidual rfl (fun h => by cases h) ⟨.joint, rfl, .stepJointPreDelivery (fun _ h => by cases h) hPrepDeliv⟩
+    .stepResidual rfl (fun h => by cases h) (fun hIn => False.elim hIn)
+      ⟨.joint, rfl, .stepJointPreDelivery (fun _ h => by cases h) hPrepDeliv⟩
   let u2 : UnifiedState := { u1 with reviewGateCleared := true }
   have hS2 : UnifiedStep witnessUnifiedConfig u1 u2 := .clearReviewGate rfl trivial
   let u3 : UnifiedState := { u2 with
     residual := ⟨.jointReview (.delivery (.transfer MultiTakeoverProgress.goals4 GroupPushRecovery.start)),
       witnessResSlots4, witnessResLedger4⟩ }
   have hS3 : UnifiedStep witnessUnifiedConfig u2 u3 :=
-    .stepResidual rfl (fun _ => trivial)
+    .stepResidual rfl (fun _ => trivial) (fun hIn => False.elim hIn)
       ⟨.joint, rfl, .stepJointPreDelivery (fun _ h => by dsimp [jReady] at h; cases h) hResDirect⟩
-  have hInv3 := (unified_safety_invariants (.cons hS1 (.cons hS2 (.cons hS3 (.nil _)))) hInv0).1
-  -- Step 2: atomic 4-slot residual completion gate on that SAME `u3.residual`
+  -- Step 2: upgraded 4-member multi-takeover witness BEFORE residual wrap-up/done (`PMQA-002` causal order!)
+  obtain ⟨_, _, _, _, mtEnd, p1, p2a, p2b, p2c, p3, _, _, _, _, _, hMtOut, hC3, hT4, hCom3, hCom4, hRef1, hAdv1, _⟩ :=
+    MultiTakeoverProgress.multi_takeover_four_member_witness
+  let pMt := p1.append (p2a.append (p2b.append (p2c.append p3)))
+  let u4 : UnifiedState := { u3 with multiTakeover := mtEnd }
+  have pMtLift : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) u3 u4 :=
+    lift_multiTakeover_path rfl rfl pMt
+  have hMtConf4 : MultiTakeoverDeliveryConfirmed u4.multiTakeover :=
+    multi_takeover_confirmed_of_outcomes pMt hMtOut
+  have hInv4 := (unified_safety_invariants (.cons hS1 (.cons hS2 (.cons hS3 pMtLift))) hInv0).1
+  -- Step 3: NOW unlocked by `MultiTakeoverDeliveryConfirmed u4.multiTakeover`, run atomic 4-slot residual completion gate!
   let oracle : ResidualProgress.ExecAuthOracle := fun tid r e => some ⟨tid, ⟨r, e⟩, true, true⟩
   obtain ⟨resEnd, pRes, hResOut⟩ :=
     ResidualProgressWrap.finish_transfer_from_consistent true oracle MultiTakeoverProgress.goals4
-      GroupPushRecovery.start witnessResSlots4 witnessResLedger4 hInv3.residualCons
+      GroupPushRecovery.start witnessResSlots4 witnessResLedger4 hInv4.residualCons
       (fun sl hsl hDel => by
         simp only [witnessResSlots4, List.mem_cons, List.not_mem_nil, or_false] at hsl
         rcases hsl with rfl | rfl | rfl | rfl <;> simp_all)
@@ -334,19 +344,12 @@ theorem unified_rework_residual_takeover_to_issue_witness :
         rcases hsl with rfl | rfl | rfl | rfl <;>
           simp [ResidualLedgerModel.cardOrInit, witnessResLedger4, ResidualLedgerModel.initCard,
             ResidualLedgerModel.uint64Limit])
-  let u4 : UnifiedState := { u3 with residual := resEnd }
-  have pResLift : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) u3 u4 :=
-    lift_residual_path rfl (fun _ => trivial) pRes
-  -- Step 3: upgraded 4-member multi-takeover witness (2 consecutive lapsed target takeovers + mid-push withdraw)
-  obtain ⟨_, _, _, _, mtEnd, p1, p2a, p2b, p2c, p3, _, _, _, _, _, hMtOut, hC3, hT4, hCom3, hCom4, hRef1, hAdv1, _⟩ :=
-    MultiTakeoverProgress.multi_takeover_four_member_witness
-  let pMt := p1.append (p2a.append (p2b.append (p2c.append p3)))
-  let u5 : UnifiedState := { u4 with multiTakeover := mtEnd }
-  have pMtLift : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) u4 u5 :=
-    lift_multiTakeover_path rfl rfl pMt
+  let u5 : UnifiedState := { u4 with residual := resEnd }
+  have pResLift : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) u4 u5 :=
+    lift_residual_path rfl (fun _ => trivial) hMtConf4 pRes
   -- Step 4: verify unifiedOutcomes u5 = some goals4, admitFromUnified, and publish issue!
   have pTo5 : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified u5 :=
-    .cons hS1 (.cons hS2 (.cons hS3 (pResLift.append pMtLift)))
+    .cons hS1 (.cons hS2 (.cons hS3 (pMtLift.append pResLift)))
   have hInv5 := (unified_safety_invariants pTo5 hInv0).1
   have hGoals4Mt : MultiTakeoverModel.goals mtEnd = MultiTakeoverProgress.goals4 := by
     have hEq := (MultiTakeoverProgress.multi_takeover_preserves_intent pMt).1.symm
@@ -356,7 +359,7 @@ theorem unified_rework_residual_takeover_to_issue_witness :
     exact hEq.trans hI
   have hGoals4Res : resEnd.slots.map ResidualProgress.MemberSlot.goal = MultiTakeoverProgress.goals4 := by
     simpa [u5, u4, hGoals4Mt] using hInv5.goalsSyncResidual
-  have hResPres := ResidualProgressInvariant.consistent_path (noHuman_to_residualUnified pRes) hInv3.residualCons
+  have hResPres := ResidualProgressInvariant.consistent_path (noHuman_to_residualUnified pRes) hInv4.residualCons
   have hExpEq : resEnd.slots.map ResidualProgress.expectedTerminalOfSlot =
       witnessResSlots4.map ResidualProgress.expectedTerminalOfSlot :=
     ResidualProgressWrap.map_expectedTerminal_eq (by rw [hGoals4Res]; rfl) hResPres.2.2.2.1
@@ -579,6 +582,27 @@ theorem neg_cross_group_evidence_blocks_admitFromUnified
     simp [hAnc, hSib, IssueProviderJoint.deliveredSiblings, hAllF]
   · simp [hEv]
 
+/-- Negative control 8 (`PMQA-002`): once `u.residual.core` enters `.delivery`,
+attempting ANY `UnifiedStep.stepResidual` (including wrap-up or `done`) BEFORE
+`MultiTakeover` confirms delivery (`committedExecs` empty) is strictly REFUSED! -/
+theorem neg_unconfirmed_multi_takeover_blocks_residual_done
+    (cfg : UnifiedConfig) (u : UnifiedState)
+    (hIn : InDeliveryCore u.residual.core)
+    (hDelivMem : ∃ m ∈ u.multiTakeover.members, m.goal = .deliver)
+    (hNoComm : ∀ g, u.multiTakeover.committedExecs g = none) :
+    ∀ res', u.residual ≠ res' → ¬ UnifiedStep cfg u { u with residual := res' } := by
+  intro res' hNe hStep
+  generalize hv : ({ u with residual := res' } : UnifiedState) = v at hStep
+  cases hStep with
+  | stepResidual _ _ hMtConf _ =>
+    obtain ⟨m, hm, hDel⟩ := hDelivMem
+    obtain ⟨rg, ce, hCe, _⟩ := (hMtConf hIn).1 m hm hDel
+    rw [hNoComm rg] at hCe
+    cases hCe
+  | _ =>
+    have hEq : res' = u.residual := congrArg UnifiedState.residual hv
+    exact hNe hEq.symm
+
 /-! ## Audit registry for `formal/Audit.lean` -/
 
 def audited : List Lean.Name :=
@@ -592,6 +616,7 @@ def audited : List Lean.Name :=
     ``controlPlaneStep_preserves_inv,
     ``unified_step_preserves_inv,
     ``unified_safety_invariants,
+    ``multi_takeover_confirmed_of_outcomes,
     ``split_joint_path_with_review_gate,
     ``unified_rework_residual_to_issue_outcome,
     ``unified_workflow_progress,
@@ -602,6 +627,7 @@ def audited : List Lean.Name :=
     ``neg_expired_fix_dispatch_blocks_clear_and_delivery,
     ``neg_stale_generation_blocks_unified_write_and_confirm,
     ``neg_missing_large_report_blocks_admitFromUnified,
-    ``neg_cross_group_evidence_blocks_admitFromUnified ]
+    ``neg_cross_group_evidence_blocks_admitFromUnified,
+    ``neg_unconfirmed_multi_takeover_blocks_residual_done ]
 
 end KanderFormal.Proofs.UnifiedWorkflow

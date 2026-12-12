@@ -42,6 +42,55 @@ theorem completionAccepts_wrapIdentity_iff (a b c d : Bool) :
       a = true ∨ (b = true ∧ c = true ∧ d = true) := by
   cases a <;> cases b <;> cases c <;> cases d <;> decide
 
+/-- Extract live review-slot standing (`card.col = 3`, `claim.st = 2`,
+`card.exc = false`, `claim.held = true`, `archivedRecord = none`, and
+publication binding) directly from `MemberDelivery.contributorStanding`
+and `MemberDelivery.publication` inside `standingReviewSlot`. -/
+theorem standingReviewSlot_extract {m : MemberSlot} (h : standingReviewSlot m = true) :
+    m.card.col = 3 ∧ m.claim.st = 2 ∧ m.card.exc = false ∧ m.claim.held = true ∧
+    m.archivedRecord = none := by
+  unfold standingReviewSlot at h
+  simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
+  have hCS := (memberAccepts_contributorStanding_iff _ _).mp h.1.2
+  simp only [beq_iff_eq] at hCS
+  have hArch : m.archivedRecord = none := by
+    cases ha : m.archivedRecord with
+    | none => rfl
+    | some _ => simp [ha] at h
+  exact ⟨hCS.1, hCS.2, h.1.1.1.1, h.1.1.1.2, hArch⟩
+
+/-- Extract `c'.col = 4 ∧ res = .completed` directly from `CompletionEvidence.explicitResult`
+when finishing a member from `m.card.col = 2`. -/
+theorem doneResult_extract {m : MemberSlot} {c' : CardLifecycle.Card} {res : Result}
+    (hCol2 : m.card.col = 2)
+    (h : completionAccepts "explicitResult"
+      [enumV (if c'.col == 4 then 2 else 0), enumV (resultCode res), boolV (m.card.col == 4)] = true) :
+    c'.col = 4 ∧ res = .completed := by
+  have hFromF : (m.card.col == 4) = false := by simp [hCol2]
+  rw [hFromF] at h
+  by_cases h4 : c'.col = 4
+  · have hT : (c'.col == 4) = true := by simp [h4]
+    rw [hT] at h
+    cases res with
+    | completed => exact ⟨h4, rfl⟩
+    | _ => simp [resultCode] at h; exact absurd h (by decide)
+  · have hF : (c'.col == 4) = false := by simp [h4]
+    rw [hF] at h
+    cases res <;> (simp [resultCode] at h; exact absurd h (by decide))
+
+/-- Extract wrap-up receipt identity directly from `CompletionEvidence.wrapIdentity`. -/
+theorem wrapIdentity_extract {m : MemberSlot} {rg : Nat} {ce : CommittedExec}
+    (h : completionAccepts "wrapIdentity"
+      [boolV false, boolV (ce.memberGens m.taskID == some m.claim.gen),
+       boolV (m.receiptGen == some rg), boolV (m.receiptMemberGen == some m.claim.gen)] = true) :
+    ce.memberGens m.taskID = some m.claim.gen ∧
+    m.receiptGen = some rg ∧ m.receiptMemberGen = some m.claim.gen := by
+  have hEx := (completionAccepts_wrapIdentity_iff _ _ _ _).mp h
+  rcases hEx with hF | ⟨h1, h2, h3⟩
+  · cases hF
+  · simp only [beq_iff_eq] at h1 h2 h3
+    exact ⟨h1, h2, h3⟩
+
 /-- `CancelEvidenceGuard` (evaluating `CompletionEvidence` and `MemberDelivery.archiveDecision`
 on the live slot and candidate `ArchiveRecord`) forces `rec = cancelledRecord` and `m.card.col ≠ 4`. -/
 theorem cancelEvidenceGuard_extract {m : MemberSlot} {rec : ArchiveRecord}
@@ -142,7 +191,11 @@ theorem find_unique_of_pairwise {ms : List MemberSlot}
 
 theorem standingReviewSlot_false_of_col5 {m : MemberSlot} (h5 : m.card.col = 5) :
     standingReviewSlot m = false := by
-  simp [standingReviewSlot, h5]
+  cases hS : standingReviewSlot m with
+  | false => rfl
+  | true =>
+    have hCol3 := (standingReviewSlot_extract hS).1
+    omega
 
 theorem confirmMemberMap_none_of_col5 {reserved : Nat → Option Nat} {ms : List MemberSlot}
     (hOrd : (ms.map (·.taskID)).Pairwise (· < ·)) {m : MemberSlot}
@@ -164,7 +217,7 @@ theorem multi_takeover_step_preserves_intent {s t : MultiState} (h : MultiTakeov
   | auditMember _ hGet _ | takeoverMember _ _ _ _ hGet _
   | reclaimMember _ _ _ _ hGet _ _ _ | prepareWrap hGet _ _ _ _ _
   | endWrap _ _ hGet _ | acceptWrap _ _ hGet _ _ _ _
-  | finishMember _ _ hGet _ _ _ _ _ _ _ _ _ _ =>
+  | finishMember _ _ _ hGet _ _ _ _ _ _ _ _ _ _ =>
     exact ⟨by simp only [MultiTakeoverModel.goals, setSlot]; apply Eq.symm; apply setSlot_map_eq _ _ _ _ (·.goal) hGet; rfl,
       by simp only [setSlot]; apply Eq.symm; apply setSlot_map_eq _ _ _ _ (·.taskID) hGet; rfl, rfl⟩
   | confirmTarget _ _ _ _ _ _ _ _ _ =>
@@ -202,20 +255,23 @@ structure SlotInv (s : MultiState) (m : MemberSlot) : Prop where
   deliverProps : m.goal = .deliver →
     m.card.col ≠ 5 ∧
     (m.card.col = 4 → m.claim.held = false ∧ m.dispatch.bound = false ∧ m.dispatch.rcmp = true ∧
-      m.dispatch.settled = true ∧ ∃ rg ce, HasCurrentReceipt s m rg ce)
+      m.dispatch.settled = true ∧ m.doneResult = some .completed ∧
+      ∃ rg ce, HasCurrentReceipt s m rg ce)
 
 structure MultiInv (s : MultiState) : Prop where
   idsOrdered : (s.members.map (·.taskID)).Pairwise (· < ·)
   remoteMatch : s.remote.ref = (if s.remote.reviewed then 1 else 0) ∧
     s.remote.advances = (if s.remote.reviewed then 1 else 0)
   inFlightValid : ∀ a ∈ s.inFlightPushes,
-    1 ≤ a.execGen ∧ a.execGen ≤ s.target.gen ∧ a.expectedRef = 0 ∧ a.targetRef = 1
+    1 ≤ a.execGen ∧ a.execGen ≤ s.target.gen ∧ a.authGen ≤ s.coord.gen ∧
+    a.expectedRef = 0 ∧ a.targetRef = a.expectedRef + 1
   coordValid : s.coord.st < 5 ∧ s.coord.st ≠ 4 ∧ s.coord.gen ≤ s.bounds.maxCoordGen
   targetValid : s.target.st < 5 ∧ s.target.st ≠ 4 ∧ s.target.ph < 6 ∧ s.target.pu < 4 ∧
     s.target.gen ≤ s.bounds.maxTargetGen ∧ s.target.rev ≤ s.bounds.maxTargetRev ∧
     s.target.au ≤ s.bounds.maxCoordGen ∧
     (s.target.st = 1 → s.target.gen ≠ 0 ∧ s.target.rev ≠ 0 ∧ s.target.pu = 3 ∧
-      (s.target.ph = 1 ∨ s.target.ph = 2) ∧ (s.target.ct = true → s.remote.reviewed = true))
+      (s.target.ph = 1 ∨ s.target.ph = 2) ∧ (s.target.ct = true → s.remote.reviewed = true) ∧
+      (s.target.ct = false → s.reservedRef = 0))
   committedValid : ∀ g ce, s.committedExecs g = some ce →
     g ≠ 0 ∧ g ≤ s.target.gen ∧ (s.target.st = 1 → g < s.target.gen) ∧
     ce.record.gen = g ∧ ce.record.ph = 3 ∧ ce.record.st = 3 ∧ ce.record.pu = 3 ∧
@@ -270,8 +326,8 @@ private theorem slotInv_change_state {s s' : MultiState} {m : MemberSlot}
   intro hDel
   obtain ⟨hNot5, hDone⟩ := hInv.deliverProps hDel
   refine ⟨hNot5, fun hCol4 => ?_⟩
-  obtain ⟨hH, hBnd, hRcmp, hSet, rg, ce, hRec⟩ := hDone hCol4
-  exact ⟨hH, hBnd, hRcmp, hSet, rg, ce,
+  obtain ⟨hH, hBnd, hRcmp, hSet, hDoneRes, rg, ce, hRec⟩ := hDone hCol4
+  exact ⟨hH, hBnd, hRcmp, hSet, hDoneRes, rg, ce,
     hRec.1, hComm rg ce hRec.2.1, hRec.2.2⟩
 
 private theorem setSlot_preserve_inv {s : MultiState} {idx : Nat} {m m' : MemberSlot}
@@ -516,7 +572,8 @@ theorem step_preserves_inv {s t : MultiState} (h : MultiTakeoverStep s t) (hInv 
     split at hClaim
     · rename_i hCond
       have hEq := (ServerGroupLease.enc_inj (Option.some.inj hClaim)).symm; subst hEq
-      exact ⟨hInv.idsOrdered, hInv.remoteMatch, hInv.inFlightValid,
+      exact ⟨hInv.idsOrdered, hInv.remoteMatch,
+        (fun a ha => let h := hInv.inFlightValid a ha; ⟨h.1, h.2.1, Nat.le_succ_of_le h.2.2.1, h.2.2.2⟩),
         ⟨by dsimp; omega, by dsimp; omega, hCond.2.2.2.2.2.2.2⟩,
         hInv.targetValid, hInv.committedValid,
         fun m hm => slotInv_change_state (hInv.membersValid m hm) rfl (fun _ _ hx => hx)⟩
@@ -574,7 +631,11 @@ theorem step_preserves_inv {s t : MultiState} (h : MultiTakeoverStep s t) (hInv 
         hInv.coordValid,
         ⟨by dsimp; omega, by dsimp; omega, by dsimp; omega, by dsimp; omega,
           hCond.2.2.2.2.1, hCond.2.2.2.2.2.1, hCond.2.2.1,
-          fun _ => ⟨by dsimp; omega, by dsimp; omega, rfl, .inl rfl, hCont⟩⟩, ?_,
+          fun _ => ⟨by dsimp; omega, by dsimp; omega, rfl, .inl rfl,
+            (fun hct => hCont.symm.trans hct),
+            (fun hcf => by
+              have hRevF : s.remote.reviewed = false := hCont.symm.trans hcf
+              simpa [hRevF] using hInv.remoteMatch.1)⟩⟩, ?_,
         fun m hm => slotInv_change_state (hInv.membersValid m hm) rfl (fun _ _ hx => hx)⟩
       intro g ce hce
       obtain ⟨hg0, hg1, _, hrg, hph, hst, hpu, hob⟩ := hInv.committedValid g ce hce
@@ -592,7 +653,11 @@ theorem step_preserves_inv {s t : MultiState} (h : MultiTakeoverStep s t) (hInv 
         hInv.coordValid,
         ⟨by dsimp; omega, by dsimp; omega, by dsimp; omega, by dsimp; omega,
           hCond.2.2.2.2.1, hCond.2.2.2.2.2.1, hCond.2.2.1,
-          fun _ => ⟨by dsimp; omega, by dsimp; omega, rfl, .inl rfl, hCont⟩⟩, ?_,
+          fun _ => ⟨by dsimp; omega, by dsimp; omega, rfl, .inl rfl,
+            (fun hct => hCont.symm.trans hct),
+            (fun hcf => by
+              have hRevF : s.remote.reviewed = false := hCont.symm.trans hcf
+              simpa [hRevF] using hInv.remoteMatch.1)⟩⟩, ?_,
         fun m hm => slotInv_change_state (hInv.membersValid m hm) rfl (fun _ _ hx => hx)⟩
       intro g ce hce
       obtain ⟨hg0, hg1, _, hrg, hph, hst, hpu, hob⟩ := hInv.committedValid g ce hce
@@ -631,33 +696,49 @@ theorem step_preserves_inv {s t : MultiState} (h : MultiTakeoverStep s t) (hInv 
       exact ⟨hg0, hg1, fun h1 => by dsimp at h1; omega, hrg, hph, hst, hpu, hob⟩
     · cases hRel
 
-  | recordPushIntent _ _ _ _ _ _ _ hPush =>
+  | recordPushIntent _ _ ag _ _ hCoord hGuard hPush =>
     rw [ServerIntegration.step_pushing] at hPush
     split at hPush
     · rename_i hCond
       have hEq := (ServerIntegration.enc_inj (Option.some.inj hPush)).symm; subst hEq
       simp only [MultiBounds.targetParams] at hCond
       have hSt1 : s.target.st = 1 := hCond.2.2.2.2.2.1.2.1
+      have hCtF : s.target.ct = false := hCond.2.2.2.2.2.2.2.2.2.2.1
+      have hResRef0 : s.reservedRef = 0 := (hInv.targetValid.2.2.2.2.2.2.2 hSt1).2.2.2.2.2 hCtF
       have hGenPos : 1 ≤ s.target.gen := Nat.pos_of_ne_zero (hInv.targetValid.2.2.2.2.2.2.2 hSt1).1
+      rw [ServerGroupLease.step_standing] at hCoord
+      have hAgEq : s.coord.gen = ag := by
+        split at hCoord
+        · rename_i hc; exact hc.2.2
+        · cases hCoord
+      rw [ServerIntegration.step_guard] at hGuard
+      have hAuEq : s.target.au = ag := by
+        split at hGuard
+        · rename_i hg
+          simp [ServerIntegration.Owner, ServerIntegration.Actor] at hg
+          omega
+        · cases hGuard
+      have hAuLe : s.target.au ≤ s.coord.gen := by omega
       refine ⟨hInv.idsOrdered, hInv.remoteMatch, ?_, hInv.coordValid,
         ⟨hInv.targetValid.1, hInv.targetValid.2.1, by dsimp; omega, hInv.targetValid.2.2.2.1,
           hInv.targetValid.2.2.2.2.1, hCond.2.2.2.2.1, hInv.targetValid.2.2.2.2.2.2.1,
           fun _ => ⟨(hInv.targetValid.2.2.2.2.2.2.2 hSt1).1, by dsimp; omega,
             (hInv.targetValid.2.2.2.2.2.2.2 hSt1).2.2.1, .inr rfl,
-            fun hct => absurd hct (by dsimp; simp [hCond.2.2.2.2.2.2.2.2.2.2.1])⟩⟩,
+            fun hct => absurd hct (by dsimp; simp [hCtF]),
+            fun _ => hResRef0⟩⟩,
         hInv.committedValid,
         fun m hm => slotInv_change_state (hInv.membersValid m hm) rfl (fun _ _ hx => hx)⟩
       intro a ha
       rcases List.mem_append.mp ha with hOld | hNew
       · exact hInv.inFlightValid a hOld
       · simp only [List.mem_singleton] at hNew; subst hNew
-        exact ⟨hGenPos, Nat.le_refl _, rfl, rfl⟩
+        exact ⟨hGenPos, Nat.le_refl _, hAuLe, hResRef0, rfl⟩
     · cases hPush
 
   | @applyCurrentPush idx att hGet _ _ _ | @applyRacedPush idx att hGet _ _ =>
     have hAtt := hInv.inFlightValid att (List.mem_of_getElem? hGet)
-    have hExp0 : att.expectedRef = 0 := hAtt.2.2.1
-    have hTgt1 : att.targetRef = 1 := hAtt.2.2.2
+    have hExp0 : att.expectedRef = 0 := hAtt.2.2.2.1
+    have hTgt1 : att.targetRef = 1 := by rw [hAtt.2.2.2.2, hExp0]
     have hRem : (applyRemoteCAS s.remote att.expectedRef att.targetRef).ref =
         (if (applyRemoteCAS s.remote att.expectedRef att.targetRef).reviewed then 1 else 0) ∧
       (applyRemoteCAS s.remote att.expectedRef att.targetRef).advances =
@@ -680,7 +761,8 @@ theorem step_preserves_inv {s t : MultiState} (h : MultiTakeoverStep s t) (hInv 
         hInv.targetValid.2.2.2.2.1, hInv.targetValid.2.2.2.2.2.1, hInv.targetValid.2.2.2.2.2.2.1,
         fun h1 => ⟨(hInv.targetValid.2.2.2.2.2.2.2 h1).1, (hInv.targetValid.2.2.2.2.2.2.2 h1).2.1,
           (hInv.targetValid.2.2.2.2.2.2.2 h1).2.2.1, (hInv.targetValid.2.2.2.2.2.2.2 h1).2.2.2.1,
-          fun hct => hRevImp ((hInv.targetValid.2.2.2.2.2.2.2 h1).2.2.2.2 hct)⟩⟩,
+          fun hct => hRevImp ((hInv.targetValid.2.2.2.2.2.2.2 h1).2.2.2.2.1 hct),
+          (hInv.targetValid.2.2.2.2.2.2.2 h1).2.2.2.2.2⟩⟩,
       hInv.committedValid,
       fun m hm => slotInv_change_state (hInv.membersValid m hm) rfl (fun _ _ hx => hx)⟩
     intro a ha
@@ -727,9 +809,7 @@ theorem step_preserves_inv {s t : MultiState} (h : MultiTakeoverStep s t) (hInv 
         by_cases hC : (standingReviewSlot m && (confirmMemberMap s.reservedMembers s.members m.taskID == some m.claim.gen)) = true
         · simp only [hC, ↓reduceIte]
           have hStand : standingReviewSlot m = true := (Bool.and_eq_true _ _).mp hC |>.1
-          have hCol3 : m.card.col = 3 := by
-            simp only [standingReviewSlot, Bool.and_eq_true, beq_iff_eq] at hStand
-            exact hStand.1.1.1.1.1.1
+          have hCol3 : m.card.col = 3 := (standingReviewSlot_extract hStand).1
           refine ⟨hM.colBound, hM.claimStBound, hM.claimGenBound, hM.heldSync, hM.unclaimedCol,
             hM.heldGenPos, hM.revPos, hM.dpBound, hM.dpBoundOpen,
             hM.nonArchivedProps, fun h5 => by dsimp at h5; omega,
@@ -816,8 +896,10 @@ theorem step_preserves_inv {s t : MultiState} (h : MultiTakeoverStep s t) (hInv 
           fun _ => ⟨by dsimp; omega, fun h4 => by dsimp at h4; omega⟩⟩
     · cases hAcc
 
-  | @finishMember idx m rg ce dp1 dp2 cl' c' _ _ hGet hCol hRec _ _ _ _ hDpComp hDpSet hLeave hMove =>
+  | @finishMember idx m rg ce dp1 dp2 cl' c' _ _ res hGet hCol hRec hWrapId hDoneRes _ _ hDpComp hDpSet hLeave hMove =>
     obtain ⟨_, rfl⟩ := card_move_extract hMove
+    have hDoneEx := doneResult_extract hCol hDoneRes
+    have hWrapEx := wrapIdentity_extract hWrapId
     rw [Dispatch.step_complete] at hDpComp
     split at hDpComp
     · have hEq1 := (Dispatch.enc_inj (Option.some.inj hDpComp)).symm; subst hEq1
@@ -846,13 +928,17 @@ theorem step_preserves_inv {s t : MultiState} (h : MultiTakeoverStep s t) (hInv 
               fun _ => ⟨excludedAfter_false_of_lt5 hNA.1 (by omega), hNA.2⟩,
               fun h5 => by dsimp at h5; omega,
               fun hCan => False.elim (by dsimp at hCan; rw [hDel] at hCan; cases hCan),
-              fun _ => ⟨(by dsimp; omega), fun _ => ⟨rfl, rfl, rfl, rfl, rg, ce,
-                ⟨hRec.1, hRec.2.1, hRec.2.2.1, by
+              fun _ => ⟨(by dsimp; omega), fun _ => ⟨rfl, rfl, rfl, rfl,
+                congrArg some hDoneEx.2, rg, ce,
+                ⟨hWrapEx.2.1, hRec.2.1, hRec.2.2.1, by
                   rw [memberAccepts_receiptMember_iff]
                   exact ⟨by simp [hRecEx.2.2.2.2.2.2.1, hRecEx.2.2.2.2.2.2.2.1,
                       hRecEx.2.2.2.2.2.2.2.2.1, hRecEx.2.2.2.2.2.2.2.2.2.1],
-                    by simp [hDel], by simp [hRecEx.2.2.2.2.2.2.2.2.2.2]⟩,
-                  hRec.2.2.2.2⟩⟩⟩⟩
+                    by simp [hDel], by simp [hWrapEx.1]⟩,
+                  by
+                    rw [completionAccepts_receiptMember_iff]
+                    exact ⟨by simp [hWrapEx.1], by simp [hWrapEx.2.2],
+                      by simp [hRecEx.2.2.2.2.2.2.2.2.2.1, hWrapEx.2.1, hRecEx.2.2.2.2.2.1]⟩⟩⟩⟩⟩
         · cases hLeave
       · cases hDpSet
     · cases hDpComp

@@ -158,6 +158,10 @@ func TestWorkflowEntryCoverageLinksAndNoOpenGaps(t *testing.T) {
 	for _, header := range []string{"\n| HTTP route |", "\n| GET route |"} {
 		rows := extractCoverageRouteRows(t, text, header)
 		for pattern, row := range rows {
+			if len(row.cols) != 4 {
+				t.Errorf("route %s has %d columns, want 4", pattern, len(row.cols))
+				continue
+			}
 			for idx, col := range row.cols {
 				trimmed := strings.TrimSpace(col)
 				if trimmed == "" || trimmed == "-" || trimmed == "N/A" {
@@ -167,14 +171,36 @@ func TestWorkflowEntryCoverageLinksAndNoOpenGaps(t *testing.T) {
 					t.Errorf("route %s column %d contains placeholder %q: %q", pattern, idx, bad, trimmed)
 				}
 			}
-			// Every non-exempt route must carry at least one concrete file/doc link in its row.
-			joined := strings.Join(row.cols[1:], " | ")
+			// Column 1 (Production entry) MUST link to a production .go source file.
+			if !strings.Contains(row.cols[1], ".go)") {
+				t.Errorf("route %s production-entry column lacks .go link: %q", pattern, strings.TrimSpace(row.cols[1]))
+			}
+			// Column 2 (Service evidence) MUST independently link to a _test.go file
+			// (checked separately from cols[1], NEVER concatenated with production source links!).
+			if !strings.Contains(row.cols[2], "_test.go)") {
+				t.Errorf("route %s service-evidence column lacks _test.go link: %q", pattern, strings.TrimSpace(row.cols[2]))
+			}
+			// Column 3 (Proof / refinement boundary):
+			// - exact 5 AC7 exempt/probe/metadata routes MUST NOT claim ProdReadEntry/ProdWriteEntry;
+			// - EVERY non-exempt business route MUST independently reference a .lean proof/machine
+			//   or a ProdReadEntry/ProdWriteEntry symbol in column 3.
+			col3 := row.cols[3]
+			hasProofRef := strings.Contains(col3, ".lean)") ||
+				strings.Contains(col3, "ProdReadEntry.") ||
+				strings.Contains(col3, "ProdWriteEntry.")
 			if exemptRoutes[pattern] {
 				foundExempt[pattern] = true
-			} else if !strings.Contains(joined, "](") {
-				t.Errorf("non-exempt route %s lacks concrete proof/test link in evidence columns: %s", pattern, joined)
+				if strings.Contains(col3, "ProdReadEntry.") || strings.Contains(col3, "ProdWriteEntry.") {
+					t.Errorf("exempt route %s unexpectedly references Prod*Entry in column 3: %q", pattern, strings.TrimSpace(col3))
+				}
+			} else if !hasProofRef {
+				t.Errorf("non-exempt route %s proof/refinement column lacks .lean or Prod*Entry reference: %q",
+					pattern, strings.TrimSpace(col3))
 			}
 		}
+	}
+	if len(foundExempt) != len(exemptRoutes) {
+		t.Errorf("exempt route count = %d, want %d", len(foundExempt), len(exemptRoutes))
 	}
 	for ex := range exemptRoutes {
 		if !foundExempt[ex] {
