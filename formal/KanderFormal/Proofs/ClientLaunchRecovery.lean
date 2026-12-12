@@ -1,9 +1,10 @@
 import KanderFormal.Proofs.ClientLaunchReceipt
 
 /-! Agreement at every crash cut and progress after finitely many transient
-failures. A failed attempt to read, flush or contact the service stutters at
-the last durable snapshot. Once the required IO succeeds, the next decision
-is deterministic. A live cleanup has distinct, positive closure evidence. -/
+failures. Before settlement, failed reads stutter at the last durable
+snapshot. During settlement, a lost service response can advance the service
+independently of the local marker and credential. A live cleanup has
+distinct, positive closure evidence. -/
 namespace KanderFormal.Proofs.ClientLaunchRecovery
 open KanderFormal KanderFormal.Machines.ClientLaunchReceipt KanderFormal.Proofs.ClientLaunchReceipt
 
@@ -119,11 +120,93 @@ theorem finite_recovery (p : Params) (states : Nat → Snapshot) (n : Nat)
     rw [ite_eq_left ⟨h.2.1, h.2.2.2, h.2.2.1⟩]
   · exact Or.inr ⟨h, ite_eq_left (by omega)⟩
 
+theorem settlement_gate (p : Params) (held identity settled : Bool) :
+    step control p (outcome 0) ⟨"settleIntent", [boolV held, boolV identity, boolV settled]⟩ =
+      some (outcome 8) ↔ held ∧ identity ∧ settled := by
+  have verdict : step control p (outcome 0) ⟨"settleIntent", [boolV held, boolV identity, boolV settled]⟩ =
+      some (outcome (if held && identity && settled then 8 else 7)) := by
+    cases held <;> cases identity <;> cases settled <;> rfl
+  rw [verdict]
+  cases held <;> cases identity <;> cases settled <;> decide
+
+/-- A frozen launch binds the execution, generation and exact keyed update.
+The service transaction atomically changes the claim and records that identity.
+A duplicate returns the original receipt, even if a successor now holds the task. -/
+structure Operation where
+  execution : Nat
+  generation : Nat
+  keyedUpdate : Nat
+  deriving DecidableEq
+
+structure Pending where
+  disk : Operation
+  service : Option Operation
+  writes : Nat
+  credential : Bool
+
+def commit (s : Pending) : Pending :=
+  match s.service with
+  | none => { s with service := some s.disk, writes := s.writes + 1 }
+  | some _ => s
+
+def accepts (p : Params) (s : Pending) : Prop :=
+  step control p (outcome 0) ⟨"settleIntent", [boolV true,
+    boolV (decide (s.service = some s.disk)), boolV s.service.isSome]⟩ = some (outcome 8)
+
+theorem foreign_receipt_refused (p : Params) (op other : Operation) (n : Nat) (c : Bool)
+    (different : other ≠ op) : ¬ accepts p (commit ⟨op, some other, n, c⟩) := by
+  unfold accepts
+  rw [settlement_gate]
+  simp [commit, different]
+
+inductive Cut where
+  | beforeSend | lostReply | afterRemoval
+
+def interrupt (s : Pending) : Cut → Pending
+  | .beforeSend => s
+  | .lostReply => commit s
+  | .afterRemoval => { commit s with credential := false }
+
+/-- Any finite sequence of failed attempts leaves the same frozen intent.
+After one successful retry there is exactly one service mutation, no old
+credential and the terminal phase is the one authorized by the receipt. -/
+theorem joint_recovery (p : Params) (x : Snapshot) (op : Operation)
+    (phase : x.phase = 4 ∨ x.phase = 5) (cuts : List Cut) (s : Pending)
+    (reachable : s = ⟨op, none, 0, true⟩ ∨ ∃ c, s = ⟨op, some op, 1, c⟩) :
+    let response := commit (cuts.foldl interrupt s)
+    accepts p response ∧
+    { response with credential := false } = (⟨op, some op, 1, false⟩ : Pending) ∧
+    step receipt p (enc x) ⟨"fail", []⟩ = some (enc {x with phase := 8}) := by
+  induction cuts generalizing s with
+  | nil =>
+    dsimp
+    rw [step_fail, ite_eq_left phase]
+    rcases reachable with rfl | ⟨c, rfl⟩ <;> exact ⟨by unfold accepts; rw [settlement_gate]; simp [commit], rfl, rfl⟩
+  | cons cut rest ih =>
+    apply ih (interrupt s cut)
+    rcases reachable with rfl | ⟨c, rfl⟩ <;> cases cut <;> simp [interrupt, commit]
+
+/-- The automatic path starts from a locked stop decision. The generated
+settlement gate following any number of interruptions accepts exactly the
+original operation and the saved phase agrees with automatic rollback. -/
+theorem automatic_joint_recovery (p : Params) (x : Snapshot) (op : Operation)
+    (authorized : restart p x true = some (outcome 5)) (cuts : List Cut) :
+    let response := commit (cuts.foldl interrupt ⟨op, none, 0, true⟩)
+    accepts p response ∧
+    { response with credential := false } = (⟨op, some op, 1, false⟩ : Pending) ∧
+    step receipt p (enc x) ⟨"fail", []⟩ =
+      step receipt p (enc x) ⟨"autoFail", []⟩ := by
+  rw [restart_iff] at authorized
+  have h := joint_recovery p x op authorized.2.1 cuts ⟨op, none, 0, true⟩ (.inl rfl)
+  refine ⟨h.1, h.2.1, ?_⟩
+  rw [step_autoFail, ite_eq_left ⟨authorized.2.1, authorized.2.2.2, authorized.2.2.1⟩]
+  exact h.2.2
+
 def audited : List Lean.Name := [
   ``controlWellTyped, ``recover_and_stop_proof_agree, ``proof_reason, ``stop_iff, ``restart_iff,
-  ``automatic_failure_iff_stop, ``sent_command_never_auto_rolled_back, ``select_receipt, ``judge_plan, ``live_cleanup]
+  ``automatic_failure_iff_stop, ``sent_command_never_auto_rolled_back, ``select_receipt, ``judge_plan, ``live_cleanup, ``settlement_gate]
 
 def progress : List Lean.Name := [
-  ``allocation_progress, ``finite_recovery]
+  ``allocation_progress, ``finite_recovery, ``foreign_receipt_refused, ``joint_recovery, ``automatic_joint_recovery]
 
 end KanderFormal.Proofs.ClientLaunchRecovery

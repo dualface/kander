@@ -93,13 +93,17 @@ def settleLive := decision "settleLive" ["cleanup", "knownDelivery", "closed"]
   (.ite (.and (.arg "cleanup") (.and (.arg "knownDelivery") (.arg "closed")))
     (result "cleanup") (result "keep"))
 
+def settleIntent := decision "settleIntent" ["lockHeld", "identity", "settled"]
+  (.ite (.and (.arg "lockHeld") (.and (.arg "identity") (.arg "settled")))
+    (result "cleanup") (result "keep"))
+
 def control : Machine where
   name := "clientlaunchcontrol"
   enums := [⟨"result", ["ambiguous", "running", "window", "sent", "unrecorded",
     "stopped", "superseded", "keep", "cleanup", "inspect", "otherTask", "missing"]⟩]
   params := []
   fields := [⟨"result", .scalar (.enum "result"), enumV 0⟩]
-  events := [stop "evalStopProof", stop "recoverOnRestart", judgePlan, settleLive, selectReceipt]
+  events := [stop "evalStopProof", stop "recoverOnRestart", judgePlan, settleLive, selectReceipt, settleIntent]
   queries := []
 
 end KanderFormal.Machines.ClientLaunchReceipt
