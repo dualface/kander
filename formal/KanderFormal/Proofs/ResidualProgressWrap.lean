@@ -1,4 +1,4 @@
-import KanderFormal.Proofs.ResidualProgress
+import KanderFormal.Proofs.ResidualProgressRecorded
 
 /-!
 Atomic `.wrap`, `.transfer`, and `.replacement` completion helpers for
@@ -16,7 +16,6 @@ namespace KanderFormal.Proofs.ResidualProgressWrap
 open KanderFormal ResidualLedger ResidualEffective CompletionEvidence ResidualLedgerModel
 open WorkflowProgress WorkflowRecords JointReviewProgress ResidualProgress
 
-/-! ## Counter headroom and `stageDoneResidualsStep` success lemmas -/
 
 private theorem appendUniqueRunID_nodup {acc : List String} (h : acc.Nodup) (r : String) :
     (appendUniqueRunID acc r).Nodup := by
@@ -191,10 +190,10 @@ theorem stageDone_succeeds_when_recorded (l : ProjectLedger) (sl : MemberSlot)
       (∀ tid, tid ≠ sl.taskID → l'.cards tid = l.cards tid) ∧
       (cardOrInit l' sl.taskID).taskID = sl.taskID ∧
       0 < (cardOrInit l' sl.taskID).next ∧
-      (cardOrInit l' sl.taskID).next < uint64Limit := by
+      (cardOrInit l' sl.taskID).next < uint64Limit ∧ Recorded l' sl.taskID := by
   rcases hRec with ⟨c0, hc0, hRec0⟩
   have hLenLe := selectLatestCardDisps_length_le sl.taskID sl.reviewDisps
-  obtain ⟨seq', c', hApp, hS, hN, hT, _, hP⟩ :=
+  obtain ⟨seq', c', hApp, hS, hN, hT, hR, hP⟩ :=
     appendReviewDisps_succeeds_with_room sl.taskID sl.groupID l.seq (cardOrInit l sl.taskID)
       (selectLatestCardDisps sl.taskID sl.reviewDisps)
       (by omega) (by omega) hCardValid.2.1
@@ -206,32 +205,34 @@ theorem stageDone_succeeds_when_recorded (l : ProjectLedger) (sl : MemberSlot)
     simp only [Bool.false_eq_true, ↓reduceIte, Bool.not_true, hApp]
     by_cases hSame : (c' == cardOrInit l sl.taskID) = true
     · simp only [hSame, ↓reduceIte]
-      exact ⟨l, rfl, by omega, rfl, rfl, fun _ _ => rfl, hCardValid.1, hCardValid.2.1, hCardValid.2.2⟩
+      exact ⟨l, rfl, by omega, rfl, rfl, fun _ _ => rfl, hCardValid.1, hCardValid.2.1, hCardValid.2.2, c0, hc0, hRec0⟩
     · simp only [hSame, Bool.false_eq_true, ↓reduceIte]
       let lNext : ProjectLedger := { l with
         seq := seq'
         cards := updateMap l.cards sl.taskID (some c')
         taskIndex := insertSortedUnique sl.taskID l.taskIndex }
-      refine ⟨lNext, rfl, by dsimp [lNext]; omega, rfl, rfl, ?_, ?_, ?_, ?_⟩
+      refine ⟨lNext, rfl, by dsimp [lNext]; omega, rfl, rfl, ?_, ?_, ?_, ?_, ?_⟩
       · intro tid hNe; simp [lNext, updateMap, hNe]
       · simp only [lNext, cardOrInit, updateMap, ↓reduceIte]; exact hT.trans hCardValid.1
       · simp [lNext, cardOrInit, updateMap, hP]
       · simp [lNext, cardOrInit, updateMap]; omega
+      · exact ⟨c', by simp [lNext, updateMap], by simpa [cardOrInit, hc0, hRec0] using hR⟩
   | true =>
     simp only [↓reduceIte, hc0, Option.isSome_some, hRec0, hRecOK, Bool.not_true, Bool.false_eq_true, hApp]
     by_cases hSame : (c' == cardOrInit l sl.taskID) = true
     · simp only [hSame, ↓reduceIte]
-      exact ⟨l, rfl, by omega, rfl, rfl, fun _ _ => rfl, hCardValid.1, hCardValid.2.1, hCardValid.2.2⟩
+      exact ⟨l, rfl, by omega, rfl, rfl, fun _ _ => rfl, hCardValid.1, hCardValid.2.1, hCardValid.2.2, c0, hc0, hRec0⟩
     · simp only [hSame, Bool.false_eq_true, ↓reduceIte]
       let lNext : ProjectLedger := { l with
         seq := seq'
         cards := updateMap l.cards sl.taskID (some c')
         taskIndex := insertSortedUnique sl.taskID l.taskIndex }
-      refine ⟨lNext, rfl, by dsimp [lNext]; omega, rfl, rfl, ?_, ?_, ?_, ?_⟩
+      refine ⟨lNext, rfl, by dsimp [lNext]; omega, rfl, rfl, ?_, ?_, ?_, ?_, ?_⟩
       · intro tid hNe; simp [lNext, updateMap, hNe]
       · simp only [lNext, cardOrInit, updateMap, ↓reduceIte]; exact hT.trans hCardValid.1
       · simp [lNext, cardOrInit, updateMap, hP]
       · simp [lNext, cardOrInit, updateMap]; omega
+      · exact ⟨c', by simp [lNext, updateMap], by simpa [cardOrInit, hc0, hRec0] using hR⟩
 
 private theorem record_none_in_active_col (l : ProjectLedger) (taskID groupID : String)
     (grant : Bool) (col : BoardCol)
@@ -283,7 +284,7 @@ theorem ensure_recorded_in_active_col
     (hCardValid : (cardOrInit l sl.taskID).taskID = sl.taskID ∧
       0 < (cardOrInit l sl.taskID).next ∧ (cardOrInit l sl.taskID).next < uint64Limit) :
     ∃ l',
-      WorkflowProgress.Path NoHumanTriageStep ⟨core, before ++ [sl] ++ after, l⟩
+      WorkflowProgress.Path RecordedStep ⟨core, before ++ [sl] ++ after, l⟩
         ⟨core, before ++ [sl] ++ after, l'⟩ ∧
       (∃ c, l'.cards sl.taskID = some c ∧ c.recorded = true) ∧
       l'.seq = l.seq ∧
@@ -307,15 +308,21 @@ theorem ensure_recorded_in_active_col
     have hStepRec : recordResidualsStep l sl.taskID sl.groupID sl.wrapUpGrantActive true [] =
         some (l', c'.items.filter fun it => !it.superseded) :=
       record_none_in_active_col l sl.taskID sl.groupID sl.wrapUpGrantActive col hColAct hBC hCardValid
-    have hStep : NoHumanTriageStep ⟨core, before ++ [sl] ++ after, l⟩ ⟨core, before ++ [sl] ++ after, l'⟩ := by
+    have keep : DoneRecorded ⟨core, before ++ [sl] ++ after, l⟩ → DoneRecorded ⟨core, before ++ [sl] ++ after, l'⟩ := by
+      intro h
+      refine record_update_preserves (h := h) (id := sl.taskID) ?_ ⟨c', ?_, rfl⟩ ?_
+      · rfl
+      · simp [l', updateMap]
+      · intro tid hne; simp [l', updateMap, hne]
+    have hStep : RecordedStep ⟨core, before ++ [sl] ++ after, l⟩ ⟨core, before ++ [sl] ++ after, l'⟩ := by
       cases hGr : sl.wrapUpGrantActive with
       | false =>
         rw [hGr] at hStepRec
-        exact ⟨.recordOrdinary, rfl, .recordOrdinary cf true [] hGoal hHolder hGr
+        exact ⟨.recordOrdinary, keep, .recordOrdinary cf true [] hGoal hHolder hGr
           (hGrantMatch.trans hGr) hNotDone hCol hCaller hCard hExec hStepRec⟩
       | true =>
         rw [hGr] at hStepRec
-        exact ⟨.recordGrant, rfl, .recordWrapUpGrant cf true [] hGoal hHolder hGr
+        exact ⟨.recordGrant, keep, .recordWrapUpGrant cf true [] hGoal hHolder hGr
           (hGrantMatch.trans hGr) hNotDone hCol hCaller hCard hExec hStepRec⟩
     refine ⟨l', .cons hStep (.nil _), ⟨c', by simp [l', updateMap], rfl⟩, rfl, rfl, rfl,
       fun tid hne => by simp [l', updateMap, hne], ?_, ?_⟩
@@ -407,7 +414,7 @@ private theorem complete_accepted_wrap_member
     (hSeq : l.seq + sl.reviewDisps.length < uint64Limit)
     (hNext : (cardOrInit l sl.taskID).next + sl.reviewDisps.length < uint64Limit) :
     ∃ l1,
-      WorkflowProgress.Path NoHumanTriageStep
+      WorkflowProgress.Path RecordedStep
         ⟨core, doneSlots ++ [sl] ++ restSlots, l⟩
         ⟨withBoard core (.wrap (doneWs ++ [some .done] ++ restWs)),
           doneSlots ++ [{ sl with doneCommitted := true, execBound := false, execAuth := none, wrapUpGrantActive := false }] ++ restSlots, l1⟩ ∧
@@ -427,15 +434,15 @@ private theorem complete_accepted_wrap_member
   have hCardValidR : (cardOrInit lRec sl.taskID).taskID = sl.taskID ∧
       0 < (cardOrInit lRec sl.taskID).next ∧ (cardOrInit lRec sl.taskID).next < uint64Limit :=
     ⟨hTIdR, hNextR ▸ hCardValid.2.1, hNextR ▸ hCardValid.2.2⟩
-  obtain ⟨lStage, hStage, hSeqS, _, hBCS, hOtherCS, _, _, _⟩ :=
+  obtain ⟨lStage, hStage, hSeqS, _, hBCS, hOtherCS, _, _, _, hRecS⟩ :=
     stageDone_succeeds_when_recorded lRec sl hHasRec hCardValidR
       (by rw [hSeqR]; exact hSeq) (by rw [hNextR]; exact hNext)
-  have hDoneStep : NoHumanTriageStep
+  have hDoneStep : RecordedStep
       ⟨core, doneSlots ++ [sl] ++ restSlots, lRec⟩
       ⟨withBoard core (.wrap (doneWs ++ [some .done] ++ restWs)),
         doneSlots ++ [{ sl with doneCommitted := true, execBound := false, execAuth := none, wrapUpGrantActive := false }] ++ restSlots,
         { lStage with boardCards := updateMap lStage.boardCards sl.taskID (some .done) }⟩ :=
-    ⟨.completeWrap, rfl,
+    ⟨.completeWrap, (by intro h; refine complete_preserves (h := h) doneSlots restSlots sl _ ?_ rfl ?_ hRecS hOtherCS <;> rfl),
       LabeledStep.completeWrapMember (after := restSlots) cf hCore hLen
         hGoal hHolder hNotDone hCaller hCard hExecCore WorkflowRecords.wrap_checked.2.2.1 hStage⟩
   refine ⟨{ lStage with boardCards := updateMap lStage.boardCards sl.taskID (some .done) },
@@ -480,7 +487,7 @@ theorem finish_wrap_suffix
     let mkCore (ws : List (Option WorkflowRecords.Wrap)) : FlowCore :=
       if isJoint then .jointReview (.delivery (.wrap ws)) else .singleBatch (.wrap ws)
     ∃ finalSlots l',
-      WorkflowProgress.Path NoHumanTriageStep
+      WorkflowProgress.Path RecordedStep
         ⟨mkCore (doneWs ++ remWs), doneSlots ++ remSlots, l⟩
         ⟨mkCore (doneWs ++ remWs.map finishedWrap), doneSlots ++ finalSlots, l'⟩ ∧
       finalSlots.map MemberSlot.goal = remSlots.map MemberSlot.goal ∧
@@ -559,7 +566,7 @@ theorem finish_wrap_suffix
         have hFinishOne : ∃ slDone l1,
             slDone.goal = .deliver ∧ slDone.taskID = sl.taskID ∧ slDone.doneCommitted = true ∧
             slDone.withdrawalAuth = sl.withdrawalAuth ∧
-            WorkflowProgress.Path NoHumanTriageStep
+            WorkflowProgress.Path RecordedStep
               ⟨mkCore (doneWs ++ [some w] ++ restWs), doneSlots ++ [sl] ++ restSlots, l⟩
               ⟨mkCore (doneWs ++ [some .done] ++ restWs), doneSlots ++ [slDone] ++ restSlots, l1⟩ ∧
             l1.seq ≤ l.seq + sl.reviewDisps.length ∧
@@ -567,18 +574,18 @@ theorem finish_wrap_suffix
             (∀ tid, tid ≠ sl.taskID → l1.cards tid = l.cards tid) := by
           have hMkAdv (u u' : WorkflowRecords.Wrap) (da : Option CallerExecFact) (slCur : MemberSlot) (lCur : ProjectLedger)
               (hGCur : slCur.goal = .deliver) (hNeD : u' ≠ .done) (hWS : WorkflowRecords.wrapStep u u' = true) :
-              NoHumanTriageStep
+              RecordedStep
                 ⟨mkCore (doneWs ++ [some u] ++ restWs), doneSlots ++ [slCur] ++ restSlots, lCur⟩
                 ⟨mkCore (doneWs ++ [some u'] ++ restWs),
                   doneSlots ++ [nextWrapSlot slCur u u' da] ++ restSlots,
                   { lCur with boardCards := updateMap lCur.boardCards slCur.taskID (some (wrapToCol u')) }⟩ := by
-            refine ⟨.wrapAdvance, rfl, ?_⟩
+            refine ⟨.wrapAdvance, trivial, ?_⟩
             simpa [hWithBoard, replaceSlot] using
               LabeledStep.advanceWrapMember da (hCoreEq (doneWs ++ [some u] ++ restWs)) hLen hGCur hNeD hWS
           let GoalOne (wCur : WorkflowRecords.Wrap) (slCur : MemberSlot) (lCur : ProjectLedger) : Prop :=
             ∃ slDone l1, slDone.goal = .deliver ∧ slDone.taskID = sl.taskID ∧ slDone.doneCommitted = true ∧
               slDone.withdrawalAuth = sl.withdrawalAuth ∧
-              WorkflowProgress.Path NoHumanTriageStep
+              WorkflowProgress.Path RecordedStep
                 ⟨mkCore (doneWs ++ [some wCur] ++ restWs), doneSlots ++ [slCur] ++ restSlots, lCur⟩
                 ⟨mkCore (doneWs ++ [some .done] ++ restWs), doneSlots ++ [slDone] ++ restSlots, l1⟩ ∧
               l1.seq ≤ l.seq + sl.reviewDisps.length ∧
@@ -623,10 +630,10 @@ theorem finish_wrap_suffix
               GoalOne wCur slCur lCur := by
             let slG : MemberSlot := { slCur with execEpoch := slCur.execEpoch + 1, execAuth := none, wrapUpGrantActive := true }
             let lG : ProjectLedger := { lCur with boardCards := updateMap lCur.boardCards slCur.taskID (some .review) }
-            have hSG : NoHumanTriageStep
+            have hSG : RecordedStep
                 ⟨mkCore (doneWs ++ [some wCur] ++ restWs), doneSlots ++ [slCur] ++ restSlots, lCur⟩
                 ⟨mkCore (doneWs ++ [some .prepared] ++ restWs), doneSlots ++ [slG] ++ restSlots, lG⟩ := by
-              refine ⟨.authorizeGrant ⟨slCur.execRound, slCur.execEpoch⟩ fact, rfl, ?_⟩
+              refine ⟨.authorizeGrant ⟨slCur.execRound, slCur.execEpoch⟩ fact, trivial, ?_⟩
               simpa [hWithBoard, replaceSlot, slG, lG] using
                 LabeledStep.authorizeWrapUpGrant ⟨slCur.execRound, slCur.execEpoch⟩ fact
                   (hCoreEq (doneWs ++ [some wCur] ++ restWs)) hLen hGCur hHCur hNDCur hGrant
@@ -723,7 +730,7 @@ theorem finish_wrap_suffix
             have hEq := hC1 x.taskID (hOtherNotSl x hx)
             simpa [cardOrInit, hEq] using hNextRoom x (List.mem_cons_of_mem _ hx))
         refine ⟨slDone :: finRest, l', ?_, by simp [hGR, hSDGoal, hGoalDeliv], by simp [hWR, hSDWith], ?_⟩
-        · have pOne' : WorkflowProgress.Path NoHumanTriageStep
+        · have pOne' : WorkflowProgress.Path RecordedStep
               ⟨mkCore (doneWs ++ some w :: restWs), doneSlots ++ sl :: restSlots, l⟩
               ⟨mkCore ((doneWs ++ [some .done]) ++ restWs), (doneSlots ++ [slDone]) ++ restSlots, l1⟩ := by
             simpa [List.append_assoc] using pOne
@@ -737,15 +744,15 @@ theorem lift_nonTerminal_path {isJoint : Bool} {slots : List MemberSlot} {l : Pr
     {b1 b2 : WorkflowProgress.Board} (p : WorkflowProgress.Path NonTerminalBoardStep b1 b2) :
     let mkCore (b : WorkflowProgress.Board) : FlowCore :=
       if isJoint then .jointReview (.delivery b) else .singleBatch b
-    WorkflowProgress.Path NoHumanTriageStep ⟨mkCore b1, slots, l⟩ ⟨mkCore b2, slots, l⟩ := by
+    WorkflowProgress.Path RecordedStep ⟨mkCore b1, slots, l⟩ ⟨mkCore b2, slots, l⟩ := by
   induction p with
   | nil _ => exact .nil _
   | @cons x y _ e _ ih =>
-    have hStep : NoHumanTriageStep ⟨if isJoint then .jointReview (.delivery x) else .singleBatch x, slots, l⟩
+    have hStep : RecordedStep ⟨if isJoint then .jointReview (.delivery x) else .singleBatch x, slots, l⟩
         ⟨if isJoint then .jointReview (.delivery y) else .singleBatch y, slots, l⟩ := by
       cases isJoint
-      · exact ⟨.board, rfl, .stepNonTerminalBoard (.single e)⟩
-      · exact ⟨.board, rfl, .stepNonTerminalBoard (.joint e)⟩
+      · exact ⟨.board, trivial, .stepNonTerminalBoard (.single e)⟩
+      · exact ⟨.board, trivial, .stepNonTerminalBoard (.joint e)⟩
     exact .cons hStep ih
 
 theorem transfer_nonTerminal_path (gs : List WorkflowProgress.Goal)
@@ -802,7 +809,7 @@ theorem finish_transfer_from_consistent
     (hNextRoom : ∀ sl ∈ slots, (cardOrInit l sl.taskID).next + sl.reviewDisps.length < uint64Limit) :
     let core0 : FlowCore := if isJoint then .jointReview (.delivery (.transfer gs snap)) else .singleBatch (.transfer gs snap)
     ∃ t : UnifiedState,
-      WorkflowProgress.Path NoHumanTriageStep ⟨core0, slots, l⟩ t ∧
+      WorkflowProgress.Path RecordedStep ⟨core0, slots, l⟩ t ∧
       cardOutcomes t = some (slots.map expectedTerminalOfSlot) := by
   have hReach : GroupPushRecovery.Reachable snap := by
     cases isJoint <;> exact hCons.coherent.2
@@ -866,7 +873,7 @@ theorem finish_replacement_from_consistent
     (hNextRoom : ∀ sl ∈ slots, (cardOrInit l sl.taskID).next + sl.reviewDisps.length < uint64Limit) :
     let core0 : FlowCore := if isJoint then .jointReview (.delivery (.replacement c doneA doneB)) else .singleBatch (.replacement c doneA doneB)
     ∃ t : UnifiedState,
-      WorkflowProgress.Path NoHumanTriageStep ⟨core0, slots, l⟩ t ∧
+      WorkflowProgress.Path RecordedStep ⟨core0, slots, l⟩ t ∧
       cardOutcomes t = some (slots.map expectedTerminalOfSlot) := by
   have hGoalsEq : slots.map MemberSlot.goal = [.deliver, .deliver, .cancel] := by
     cases isJoint <;> exact hCons.goalsMatch
@@ -888,7 +895,7 @@ theorem finish_replacement_from_consistent
     have h := hCons.execSync 1 s1 rfl; cases isJoint <;> exact h.2
   have hStepA : ∃ s0' l1,
       s0'.goal = .deliver ∧ s0'.doneCommitted = true ∧ s0'.withdrawalAuth = s0.withdrawalAuth ∧
-      WorkflowProgress.Path NoHumanTriageStep ⟨mkCore doneA doneB, [s0, s1, s2], l⟩
+      WorkflowProgress.Path RecordedStep ⟨mkCore doneA doneB, [s0, s1, s2], l⟩
         ⟨mkCore true doneB, [s0', s1, s2], l1⟩ ∧
       l1.seq ≤ l.seq + s0.reviewDisps.length ∧
       l1.boardCards s1.taskID = l.boardCards s1.taskID ∧
@@ -915,13 +922,13 @@ theorem finish_replacement_from_consistent
       have hCV : (cardOrInit lRec s0.taskID).taskID = s0.taskID ∧
           0 < (cardOrInit lRec s0.taskID).next ∧ (cardOrInit lRec s0.taskID).next < uint64Limit := by
         have h0 := hCons.cardValid s0 (by simp); exact ⟨hTIdR, hNextR ▸ h0.2.1, hNextR ▸ h0.2.2⟩
-      obtain ⟨lStage, hStage, hSeqS, _, hBCS, hOtherCS, _, _, _⟩ :=
+      obtain ⟨lStage, hStage, hSeqS, _, hBCS, hOtherCS, _, _, _, hRecS⟩ :=
         stageDone_succeeds_when_recorded lRec s0 hHasRec hCV
           (by rw [hSeqR]; simp at hSeqRoom; omega) (by rw [hNextR]; exact hNextRoom s0 (by simp))
-      have hDone0 : NoHumanTriageStep ⟨mkCore false doneB, [s0, s1, s2], lRec⟩
+      have hDone0 : RecordedStep ⟨mkCore false doneB, [s0, s1, s2], lRec⟩
           ⟨mkCore true doneB, [{ s0 with doneCommitted := true, execBound := false, wrapUpGrantActive := false }, s1, s2],
             { lStage with boardCards := updateMap lStage.boardCards s0.taskID (some .done) }⟩ := by
-        refine ⟨.completeRepl0, rfl, ?_⟩
+        refine ⟨.completeRepl0, (by intro h; refine complete_preserves (h := h) [] [s1, s2] s0 _ ?_ rfl ?_ hRecS hOtherCS <;> rfl), ?_⟩
         simpa [hWB] using LabeledStep.completeReplacement0 (hCoreEq false doneB) hg0
           (hHolders s0 (by simp) hg0) hNotDone0 (hOk true) hStage
       exact ⟨{ s0 with doneCommitted := true, execBound := false, wrapUpGrantActive := false },
@@ -931,7 +938,7 @@ theorem finish_replacement_from_consistent
   obtain ⟨s0', l1, hg0', hd0', hw0', pA, hSeq1, hBC1, hC1⟩ := hStepA
   have hStepB : ∃ s1' l2,
       s1'.goal = .deliver ∧ s1'.doneCommitted = true ∧ s1'.withdrawalAuth = s1.withdrawalAuth ∧
-      WorkflowProgress.Path NoHumanTriageStep ⟨mkCore true doneB, [s0', s1, s2], l1⟩
+      WorkflowProgress.Path RecordedStep ⟨mkCore true doneB, [s0', s1, s2], l1⟩
         ⟨mkCore true true, [s0', s1', s2], l2⟩ := by
     cases doneB with
     | true =>
@@ -962,14 +969,14 @@ theorem finish_replacement_from_consistent
       have hCVR : (cardOrInit lRec s1.taskID).taskID = s1.taskID ∧
           0 < (cardOrInit lRec s1.taskID).next ∧ (cardOrInit lRec s1.taskID).next < uint64Limit :=
         ⟨hTIdR, hNextR ▸ hCV1.2.1, hNextR ▸ hCV1.2.2⟩
-      obtain ⟨lStage, hStage, _, _, _, _, _, _, _⟩ :=
+      obtain ⟨lStage, hStage, _, _, _, hOtherCS, _, _, _, hRecS⟩ :=
         stageDone_succeeds_when_recorded lRec s1 hHasRec hCVR
           (by rw [hSeqR]; simp at hSeqRoom; omega)
           (by rw [hNextR]; simpa [cardOrInit, hC1] using hNextRoom s1 (by simp))
-      have hDone1 : NoHumanTriageStep ⟨mkCore true false, [s0', s1, s2], lRec⟩
+      have hDone1 : RecordedStep ⟨mkCore true false, [s0', s1, s2], lRec⟩
           ⟨mkCore true true, [s0', { s1 with doneCommitted := true, execBound := false, wrapUpGrantActive := false }, s2],
             { lStage with boardCards := updateMap lStage.boardCards s1.taskID (some .done) }⟩ := by
-        refine ⟨.completeRepl1, rfl, ?_⟩
+        refine ⟨.completeRepl1, (by intro h; refine complete_preserves (h := h) [s0'] [s2] s1 _ ?_ rfl ?_ hRecS hOtherCS <;> rfl), ?_⟩
         simpa [hWB] using LabeledStep.completeReplacement1 (hCoreEq true false) hg1
           (hHolders s1 (by simp) hg1) hNotDone1 (hOk false) hStage
       exact ⟨{ s1 with doneCommitted := true, execBound := false, wrapUpGrantActive := false },

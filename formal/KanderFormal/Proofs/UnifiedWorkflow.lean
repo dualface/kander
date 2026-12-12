@@ -576,11 +576,14 @@ theorem neg_unconfirmed_multi_takeover_blocks_residual_done
     obtain ⟨rg, ce, hCe, _⟩ := (hMtConf hIn).1 m hm hDel
     rw [hNoComm rg] at hCe
     cases hCe
-  | recoverHolders _ confirmed _ =>
+  | recoverHolders _ confirmed _ _ =>
     obtain ⟨m, hm, hDel⟩ := hDelivMem
     obtain ⟨rg, ce, hCe, _⟩ := confirmed.1 m hm hDel
     rw [hNoComm rg] at hCe
     cases hCe
+  | stepRoster current _ _ _ =>
+    have plan := current.2
+    split at plan <;> simp_all [InDeliveryCore]
   | _ =>
     have hEq : res' = u.residual := congrArg UnifiedState.residual hv
     exact hNe hEq.symm
@@ -602,6 +605,11 @@ def audited : List Lean.Name :=
     ``split_joint_path_with_review_gate,
     ``unified_rework_residual_to_issue_outcome,
     ``unified_workflow_progress,
+    ``unified_workflow_progress_rework,
+    ``ResidualProgress.recovered_receipt_scoped,
+    ``complete_delivery,
+    ``single_progress,
+    ``review_progress,
     ``Rework.rework_path,
     ``MultiTakeoverProgress.w4_phase3,
     ``confirmed_then_finish,

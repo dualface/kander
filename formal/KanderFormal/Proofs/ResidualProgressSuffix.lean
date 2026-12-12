@@ -53,7 +53,67 @@ private theorem upload_prefix_nonTerminal (stored front suffix : List WorkflowPr
 
 /-! ## Atomic `.intake` member completion -/
 
-private theorem finish_intake_members
+theorem review_to_transfer (gs : List WorkflowProgress.Goal) (q : WorkflowRecords.Review)
+    (hLive : 0 < gs.count .deliver) :
+    WorkflowProgress.Path NonTerminalBoardStep (.review gs q) (.transfer gs GroupPushRecovery.start) := by
+    obtain ⟨n, hn⟩ : ∃ n, gs.count .deliver = n + 1 := ⟨gs.count .deliver - 1, by omega⟩
+    obtain ⟨hClose, hRes⟩ := hn ▸ WorkflowRecords.count_checked n
+    have pToSealed : WorkflowProgress.Path NonTerminalBoardStep (.review gs q) (.review gs .sealed) := by
+      cases q with
+      | running =>
+        exact .cons (.publish WorkflowRecords.review_checked.2.1)
+          (.cons (.close hClose) (.cons (.seal WorkflowRecords.review_checked.2.2) (.nil _)))
+      | published =>
+        exact .cons (.close hClose) (.cons (.seal WorkflowRecords.review_checked.2.2) (.nil _))
+      | closed => exact .cons (.seal WorkflowRecords.review_checked.2.2) (.nil _)
+      | sealed => exact .nil _
+    have pSealedToTransfer : WorkflowProgress.Path NonTerminalBoardStep (.review gs .sealed) (.transfer gs GroupPushRecovery.start) := by
+      by_cases hSmall : WorkflowProgress.fits gs
+      · exact .cons (.reserve hSmall hRes) (.nil _)
+      · let ps := singlePages' gs 0
+        have hSame : WorkflowProgress.pageGoals ps = gs := single_goals' gs 0
+        have hOrd : WorkflowProgress.Ordered ps := (single_order' gs 0).1
+        have hStart : NonTerminalBoardStep (.review gs .sealed) (.uploading [] ps true) :=
+          hSame ▸ NonTerminalBoardStep.startUpload (hSame ▸ hSmall) hOrd
+        have hSend : WorkflowProgress.Path NonTerminalBoardStep (.uploading [] ps true) (.uploading ps [] true) := by
+          simpa using upload_prefix_nonTerminal [] ps [] true (by simpa using hOrd)
+        have hNonempty : ps ≠ [] := by intro h; simp [h, WorkflowProgress.pageGoals] at hSame; rw [hSame] at hLive; simp at hLive
+        have hReady : RosterAssembly.claimReady true (!ps.isEmpty) true true true = true := by
+          simpa [RosterAssembly.complete_claim] using hNonempty
+        have hClaim : NonTerminalBoardStep (.uploading ps [] true) (.transfer gs GroupPushRecovery.start) :=
+          hSame ▸ NonTerminalBoardStep.claimUpload (by decide +kernel) hReady (hSame ▸ hRes)
+        exact .cons hStart (hSend.append (.cons hClaim (.nil _)))
+    exact pToSealed.append pSealedToTransfer
+
+theorem upload_to_transfer (stored rest : List WorkflowProgress.UploadPage) (fresh : Bool)
+    (hLive : 0 < (WorkflowProgress.pageGoals (stored ++ rest)).count .deliver)
+    (hOrd : WorkflowProgress.Ordered (stored ++ rest)) :
+    WorkflowProgress.Path NonTerminalBoardStep (.uploading stored rest fresh)
+      (.transfer (WorkflowProgress.pageGoals (stored ++ rest)) GroupPushRecovery.start) := by
+    obtain ⟨n, hn⟩ : ∃ n, (WorkflowProgress.pageGoals (stored ++ rest)).count .deliver = n + 1 := ⟨_, (Nat.sub_add_cancel hLive).symm⟩
+    have hRes := hn ▸ (WorkflowRecords.count_checked n).2
+    have hNonempty : stored ++ rest ≠ [] := by intro h; simp [h, WorkflowProgress.pageGoals] at hLive
+    have hReady : RosterAssembly.claimReady true (!(stored ++ rest).isEmpty) true true true = true := by
+      simpa [RosterAssembly.complete_claim] using hNonempty
+    have hSend : WorkflowProgress.Path NonTerminalBoardStep (.uploading stored rest fresh) (.uploading (stored ++ rest) [] fresh) := by
+      simpa using upload_prefix_nonTerminal stored rest [] fresh (by simpa using hOrd)
+    let ps := stored ++ rest
+    have hTick : WorkflowProgress.Path NonTerminalBoardStep (.uploading ps [] fresh) (.uploading ps [] true) := by
+      cases fresh with
+      | true => exact .nil _
+      | false =>
+        let frozen := (ps ++ []).flatMap (fun (p : WorkflowProgress.UploadPage) => p.members.map Prod.fst)
+        exact .cons (.refreshUpload frozen true true true (by
+          rw [RosterAssembly.refresh_binding, (RosterAssembly.same_members_iff _ frozen).mpr rfl]; rfl)) (.nil _)
+    exact ((hSend.append hTick).append (.cons (.claimUpload (by decide +kernel) hReady hRes) (.nil _)))
+
+def IntakeStep (a b : UnifiedState) : Prop :=
+  RecordedStep a b ∧ ∃ xs, a.core = .singleBatch (.intake xs)
+
+theorem intake_recorded {a b} (p : WorkflowProgress.Path IntakeStep a b) :
+    WorkflowProgress.Path RecordedStep a b := p.lift id (fun e => e.1)
+
+theorem finish_intake_members
     (doneMs remMs : List WorkflowProgress.Member)
     (doneSlots remSlots : List MemberSlot) (l : ProjectLedger)
     (hLen : doneMs.length = doneSlots.length)
@@ -75,7 +135,7 @@ private theorem finish_intake_members
       ∃ auth, sl.withdrawalAuth = some auth ∧ ReviewAdvanceEvidence.nonblank auth.reasonText = true ∧
         auth.refKind = .authorized ∧ ReviewAdvanceEvidence.nonblank auth.decisionRef = true) :
     ∃ finSlots l',
-      WorkflowProgress.Path NoHumanTriageStep
+      WorkflowProgress.Path IntakeStep
         ⟨.singleBatch (.intake (doneMs ++ remMs)), doneSlots ++ remSlots, l⟩
         ⟨.singleBatch (.intake (doneMs ++ (remMs.map WorkflowProgress.Member.goal).map WorkflowProgress.expected)),
           doneSlots ++ finSlots, l'⟩ ∧
@@ -131,7 +191,7 @@ private theorem finish_intake_members
           l1.seq = l.seq ∧ l1.activation = l.activation ∧ l1.cards = l.cards ∧
           (∀ tid, tid ≠ sl.taskID → l1.boardCards tid = l.boardCards tid) ∧
           l1.boardCards sl.taskID = (match m.goal with | .deliver => some .review | .cancel => some .archived) ∧
-          WorkflowProgress.Path NoHumanTriageStep
+          WorkflowProgress.Path IntakeStep
             ⟨.singleBatch (.intake (doneMs ++ [m] ++ restMs)), doneSlots ++ [sl] ++ restSlots, l⟩
             ⟨.singleBatch (.intake (doneMs ++ [WorkflowProgress.expected m.goal] ++ restMs)),
               doneSlots ++ [sl1] ++ restSlots, l1⟩ := by
@@ -147,12 +207,12 @@ private theorem finish_intake_members
               rw [hReas, hRefKind]; exact WorkflowRecords.withdrawal_checked st
             have hRC : WorkflowRecords.readsCancelled WorkflowRecords.authorized.val = true := by decide
             let ac : ArchivedCancellation := ⟨WorkflowRecords.authorized, auth.decisionRef⟩
-            have hStp : NoHumanTriageStep
+            have hStp : IntakeStep
                 ⟨.singleBatch (.intake (doneMs ++ [.task .cancel st] ++ restMs)), doneSlots ++ [sl] ++ restSlots, l⟩
                 ⟨.singleBatch (.intake (doneMs ++ [.archived WorkflowRecords.authorized] ++ restMs)),
                   doneSlots ++ [{ sl with cancelArchived := some ac }] ++ restSlots,
                   { l with boardCards := updateMap l.boardCards sl.taskID (some .archived) }⟩ := by
-              refine ⟨.archiveCancel, rfl, ?_⟩
+              refine ⟨⟨.archiveCancel, trivial, ?_⟩, _, rfl⟩
               simpa [replaceSlot, ac, WorkflowRecords.authorized] using
                 LabeledStep.archiveCancelledMember (after := restSlots) auth .cancelled
                   WorkflowRecords.authorized.val hLen hGoalHd hAuth hTD hW hRC
@@ -175,51 +235,51 @@ private theorem finish_intake_members
                 (fun _ => hDelNone), (fun h => by rw [hGoalHd] at h; cases h),
                 rfl, rfl, rfl, (fun _ _ => rfl), hBC, .nil _⟩
             | working =>
-              have hS3 : NoHumanTriageStep
+              have hS3 : IntakeStep
                   ⟨.singleBatch (.intake (doneMs ++ [.task .deliver .working] ++ restMs)), doneSlots ++ [sl] ++ restSlots, l⟩
                   ⟨.singleBatch (.intake (doneMs ++ [.task .deliver .review] ++ restMs)), doneSlots ++ [sl] ++ restSlots,
                     { l with boardCards := updateMap l.boardCards sl.taskID (some .review) }⟩ :=
-                ⟨.intakeAdvance, rfl, LabeledStep.advanceIntakeMember hLen hGoalHd a3⟩
+                ⟨⟨.intakeAdvance, trivial, LabeledStep.advanceIntakeMember hLen hGoalHd a3⟩, _, rfl⟩
               exact ⟨sl, { l with boardCards := updateMap l.boardCards sl.taskID (some .review) },
                 rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
                 (fun _ => hDelNone), (fun h => by rw [hGoalHd] at h; cases h),
                 rfl, rfl, rfl, (fun tid hne => by simp [updateMap, hne]),
                 (by simp [updateMap, WorkflowProgress.Member.goal]), .cons hS3 (.nil _)⟩
             | todo =>
-              have hS2 : NoHumanTriageStep
+              have hS2 : IntakeStep
                   ⟨.singleBatch (.intake (doneMs ++ [.task .deliver .todo] ++ restMs)), doneSlots ++ [sl] ++ restSlots, l⟩
                   ⟨.singleBatch (.intake (doneMs ++ [.task .deliver .working] ++ restMs)), doneSlots ++ [sl] ++ restSlots,
                     { l with boardCards := updateMap l.boardCards sl.taskID (some .working) }⟩ :=
-                ⟨.intakeAdvance, rfl, LabeledStep.advanceIntakeMember hLen hGoalHd a2⟩
+                ⟨⟨.intakeAdvance, trivial, LabeledStep.advanceIntakeMember hLen hGoalHd a2⟩, _, rfl⟩
               let lW : ProjectLedger := { l with boardCards := updateMap l.boardCards sl.taskID (some .working) }
-              have hS3 : NoHumanTriageStep
+              have hS3 : IntakeStep
                   ⟨.singleBatch (.intake (doneMs ++ [.task .deliver .working] ++ restMs)), doneSlots ++ [sl] ++ restSlots, lW⟩
                   ⟨.singleBatch (.intake (doneMs ++ [.task .deliver .review] ++ restMs)), doneSlots ++ [sl] ++ restSlots,
                     { lW with boardCards := updateMap lW.boardCards sl.taskID (some .review) }⟩ :=
-                ⟨.intakeAdvance, rfl, LabeledStep.advanceIntakeMember hLen hGoalHd a3⟩
+                ⟨⟨.intakeAdvance, trivial, LabeledStep.advanceIntakeMember hLen hGoalHd a3⟩, _, rfl⟩
               exact ⟨sl, { lW with boardCards := updateMap lW.boardCards sl.taskID (some .review) },
                 rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
                 (fun _ => hDelNone), (fun h => by rw [hGoalHd] at h; cases h),
                 rfl, rfl, rfl, (fun tid hne => by simp [updateMap, hne, lW]),
                 (by simp [updateMap, WorkflowProgress.Member.goal]), .cons hS2 (.cons hS3 (.nil _))⟩
             | backlog =>
-              have hS1 : NoHumanTriageStep
+              have hS1 : IntakeStep
                   ⟨.singleBatch (.intake (doneMs ++ [.task .deliver .backlog] ++ restMs)), doneSlots ++ [sl] ++ restSlots, l⟩
                   ⟨.singleBatch (.intake (doneMs ++ [.task .deliver .todo] ++ restMs)), doneSlots ++ [sl] ++ restSlots,
                     { l with boardCards := updateMap l.boardCards sl.taskID (some .todo) }⟩ :=
-                ⟨.intakeAdvance, rfl, LabeledStep.advanceIntakeMember hLen hGoalHd a1⟩
+                ⟨⟨.intakeAdvance, trivial, LabeledStep.advanceIntakeMember hLen hGoalHd a1⟩, _, rfl⟩
               let lT : ProjectLedger := { l with boardCards := updateMap l.boardCards sl.taskID (some .todo) }
-              have hS2 : NoHumanTriageStep
+              have hS2 : IntakeStep
                   ⟨.singleBatch (.intake (doneMs ++ [.task .deliver .todo] ++ restMs)), doneSlots ++ [sl] ++ restSlots, lT⟩
                   ⟨.singleBatch (.intake (doneMs ++ [.task .deliver .working] ++ restMs)), doneSlots ++ [sl] ++ restSlots,
                     { lT with boardCards := updateMap lT.boardCards sl.taskID (some .working) }⟩ :=
-                ⟨.intakeAdvance, rfl, LabeledStep.advanceIntakeMember hLen hGoalHd a2⟩
+                ⟨⟨.intakeAdvance, trivial, LabeledStep.advanceIntakeMember hLen hGoalHd a2⟩, _, rfl⟩
               let lW : ProjectLedger := { lT with boardCards := updateMap lT.boardCards sl.taskID (some .working) }
-              have hS3 : NoHumanTriageStep
+              have hS3 : IntakeStep
                   ⟨.singleBatch (.intake (doneMs ++ [.task .deliver .working] ++ restMs)), doneSlots ++ [sl] ++ restSlots, lW⟩
                   ⟨.singleBatch (.intake (doneMs ++ [.task .deliver .review] ++ restMs)), doneSlots ++ [sl] ++ restSlots,
                     { lW with boardCards := updateMap lW.boardCards sl.taskID (some .review) }⟩ :=
-                ⟨.intakeAdvance, rfl, LabeledStep.advanceIntakeMember hLen hGoalHd a3⟩
+                ⟨⟨.intakeAdvance, trivial, LabeledStep.advanceIntakeMember hLen hGoalHd a3⟩, _, rfl⟩
               exact ⟨sl, { lW with boardCards := updateMap lW.boardCards sl.taskID (some .review) },
                 rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
                 (fun _ => hDelNone), (fun h => by rw [hGoalHd] at h; cases h),
@@ -287,7 +347,7 @@ private theorem finish_intake_members
       refine ⟨sl1 :: finRest, l', ?_, hSeqR.trans hSeq1, hActR.trans hAct1, hCR.trans hC1,
         by simp [hG1, hGR], by simp [hId1, hIdR], by simp [hH1, hHR], by simp [hD1, hDR],
         by simp [hDc1, hDcR], by simp [hEb1, hEbR], by simp [hEa1, hEaR], by simp [hWg1, hWgR], by simp [hWa1, hWaR], ?_, ?_⟩
-      · have pOne' : WorkflowProgress.Path NoHumanTriageStep
+      · have pOne' : WorkflowProgress.Path IntakeStep
             ⟨.singleBatch (.intake (doneMs ++ m :: restMs)), doneSlots ++ sl :: restSlots, l⟩
             ⟨.singleBatch (.intake ((doneMs ++ [WorkflowProgress.expected m.goal]) ++ restMs)),
               (doneSlots ++ [sl1]) ++ restSlots, l1⟩ := by simpa [List.append_assoc] using pOne
@@ -301,7 +361,7 @@ private theorem finish_intake_members
 
 /-! ## Universal 8-constructor board completion from `ConsistentState` -/
 
-private theorem map_expected_goals (gs : List WorkflowProgress.Goal) :
+theorem map_expected_goals (gs : List WorkflowProgress.Goal) :
     (gs.map WorkflowProgress.expected).map WorkflowProgress.Member.goal = gs := by
   induction gs with
   | nil => rfl
@@ -318,7 +378,7 @@ theorem finish_board_from_consistent
     (hHolders : ∀ sl ∈ slots, sl.goal = .deliver → sl.holderClaimed = true)
     (hExec : ∀ i sl, slots[i]? = some sl → sl.goal = .deliver →
       SlotExecAuthorized (if isJoint then .jointReview (.delivery b) else .singleBatch b) i sl oracle)
-    (hWithdraw : ∀ sl ∈ slots, sl.goal = .cancel →
+    (hWithdraw : ∀ xs, b = .intake xs → ∀ sl ∈ slots, sl.goal = .cancel →
       ∃ auth, sl.withdrawalAuth = some auth ∧ ReviewAdvanceEvidence.nonblank auth.reasonText = true ∧
         auth.refKind = .authorized ∧ ReviewAdvanceEvidence.nonblank auth.decisionRef = true)
     (hSeqRoom : l.seq + (slots.map fun sl => sl.reviewDisps.length).sum < uint64Limit)
@@ -326,7 +386,7 @@ theorem finish_board_from_consistent
     (hIntakeSingle : ∀ xs, b = .intake xs → isJoint = false) :
     let core0 : FlowCore := if isJoint then .jointReview (.delivery b) else .singleBatch b
     ∃ t : UnifiedState,
-      WorkflowProgress.Path NoHumanTriageStep ⟨core0, slots, l⟩ t ∧
+      WorkflowProgress.Path RecordedStep ⟨core0, slots, l⟩ t ∧
       cardOutcomes t = some (slots.map expectedTerminalOfSlot) := by
   have hFromReview : ∀ (gs : List WorkflowProgress.Goal) (q : WorkflowRecords.Review)
       (slots' : List MemberSlot) (l' : ProjectLedger)
@@ -336,39 +396,12 @@ theorem finish_board_from_consistent
         SlotExecAuthorized (if isJoint then .jointReview (.delivery (.review gs q)) else .singleBatch (.review gs q)) i sl oracle)
       (hS' : l'.seq + (slots'.map fun sl => sl.reviewDisps.length).sum < uint64Limit)
       (hN' : ∀ sl ∈ slots', (cardOrInit l' sl.taskID).next + sl.reviewDisps.length < uint64Limit),
-      ∃ t, WorkflowProgress.Path NoHumanTriageStep
+      ∃ t, WorkflowProgress.Path RecordedStep
           ⟨if isJoint then .jointReview (.delivery (.review gs q)) else .singleBatch (.review gs q), slots', l'⟩ t ∧
         cardOutcomes t = some (slots'.map expectedTerminalOfSlot) := by
     intro gs q slots' l' hC hH' hE' hS' hN'
     have hLive : 0 < gs.count .deliver := by cases isJoint <;> exact hC.coherent
-    obtain ⟨n, hn⟩ : ∃ n, gs.count .deliver = n + 1 := ⟨gs.count .deliver - 1, by omega⟩
-    obtain ⟨hClose, hRes⟩ := hn ▸ WorkflowRecords.count_checked n
-    have pToSealed : WorkflowProgress.Path NonTerminalBoardStep (.review gs q) (.review gs .sealed) := by
-      cases q with
-      | running =>
-        exact .cons (.publish WorkflowRecords.review_checked.2.1)
-          (.cons (.close hClose) (.cons (.seal WorkflowRecords.review_checked.2.2) (.nil _)))
-      | published =>
-        exact .cons (.close hClose) (.cons (.seal WorkflowRecords.review_checked.2.2) (.nil _))
-      | closed => exact .cons (.seal WorkflowRecords.review_checked.2.2) (.nil _)
-      | sealed => exact .nil _
-    have pSealedToTransfer : WorkflowProgress.Path NonTerminalBoardStep (.review gs .sealed) (.transfer gs GroupPushRecovery.start) := by
-      by_cases hSmall : WorkflowProgress.fits gs
-      · exact .cons (.reserve hSmall hRes) (.nil _)
-      · let ps := singlePages' gs 0
-        have hSame : WorkflowProgress.pageGoals ps = gs := single_goals' gs 0
-        have hOrd : WorkflowProgress.Ordered ps := (single_order' gs 0).1
-        have hStart : NonTerminalBoardStep (.review gs .sealed) (.uploading [] ps true) :=
-          hSame ▸ NonTerminalBoardStep.startUpload (hSame ▸ hSmall) hOrd
-        have hSend : WorkflowProgress.Path NonTerminalBoardStep (.uploading [] ps true) (.uploading ps [] true) := by
-          simpa using upload_prefix_nonTerminal [] ps [] true (by simpa using hOrd)
-        have hNonempty : ps ≠ [] := by intro h; simp [h, WorkflowProgress.pageGoals] at hSame; rw [hSame] at hLive; simp at hLive
-        have hReady : RosterAssembly.claimReady true (!ps.isEmpty) true true true = true := by
-          simpa [RosterAssembly.complete_claim] using hNonempty
-        have hClaim : NonTerminalBoardStep (.uploading ps [] true) (.transfer gs GroupPushRecovery.start) :=
-          hSame ▸ NonTerminalBoardStep.claimUpload (by decide +kernel) hReady (hSame ▸ hRes)
-        exact .cons hStart (hSend.append (.cons hClaim (.nil _)))
-    have p1 := lift_nonTerminal_path (isJoint := isJoint) (slots := slots') (l := l') (pToSealed.append pSealedToTransfer)
+    have p1 := lift_nonTerminal_path (isJoint := isJoint) (slots := slots') (l := l') (review_to_transfer gs q hLive)
     have hConsT : ConsistentState ⟨if isJoint then .jointReview (.delivery (.transfer gs GroupPushRecovery.start)) else .singleBatch (.transfer gs GroupPushRecovery.start), slots', l'⟩ := {
       goalsMatch := by cases isJoint <;> exact hC.goalsMatch
       idsUnique := hC.idsUnique
@@ -392,23 +425,9 @@ theorem finish_board_from_consistent
   | uploading stored rest fresh =>
     have hLive : 0 < (WorkflowProgress.pageGoals (stored ++ rest)).count .deliver := by cases isJoint <;> exact hCons.coherent.1
     have hOrd : WorkflowProgress.Ordered (stored ++ rest) := by cases isJoint <;> exact hCons.coherent.2
-    obtain ⟨n, hn⟩ : ∃ n, (WorkflowProgress.pageGoals (stored ++ rest)).count .deliver = n + 1 := ⟨_, (Nat.sub_add_cancel hLive).symm⟩
-    have hRes := hn ▸ (WorkflowRecords.count_checked n).2
-    have hNonempty : stored ++ rest ≠ [] := by intro h; simp [h, WorkflowProgress.pageGoals] at hLive
-    have hReady : RosterAssembly.claimReady true (!(stored ++ rest).isEmpty) true true true = true := by
-      simpa [RosterAssembly.complete_claim] using hNonempty
-    have hSend : WorkflowProgress.Path NonTerminalBoardStep (.uploading stored rest fresh) (.uploading (stored ++ rest) [] fresh) := by
-      simpa using upload_prefix_nonTerminal stored rest [] fresh (by simpa using hOrd)
     let ps := stored ++ rest
-    have hTick : WorkflowProgress.Path NonTerminalBoardStep (.uploading ps [] fresh) (.uploading ps [] true) := by
-      cases fresh with
-      | true => exact .nil _
-      | false =>
-        let frozen := (ps ++ []).flatMap (fun (p : WorkflowProgress.UploadPage) => p.members.map Prod.fst)
-        exact .cons (.refreshUpload frozen true true true (by
-          rw [RosterAssembly.refresh_binding, (RosterAssembly.same_members_iff _ frozen).mpr rfl]; rfl)) (.nil _)
     have p1 := lift_nonTerminal_path (isJoint := isJoint) (slots := slots) (l := l)
-      ((hSend.append hTick).append (.cons (.claimUpload (by decide +kernel) hReady hRes) (.nil _)))
+      (upload_to_transfer stored rest fresh hLive hOrd)
     have hConsT : ConsistentState ⟨if isJoint then .jointReview (.delivery (.transfer (WorkflowProgress.pageGoals ps) GroupPushRecovery.start)) else .singleBatch (.transfer (WorkflowProgress.pageGoals ps) GroupPushRecovery.start), slots, l⟩ := {
       goalsMatch := by cases isJoint <;> exact hCons.goalsMatch
       idsUnique := hCons.idsUnique
@@ -534,7 +553,8 @@ theorem finish_board_from_consistent
         (fun _ _ h => by cases h) (fun i sl hi => by simpa [memberColOfCore] using hCons.slotCol i sl hi)
         (fun i sl hi => ⟨fun hd => ((hCons.cancelSync i sl hi).1 hd).1,
           fun hc ha => ((hCons.cancelSync i sl hi).2 hc).mp (by simpa [memberColOfCore] using ha)⟩)
-        hWithdraw
+        (hWithdraw xs rfl)
+    have pIn := intake_recorded pIn
     let gs := xs.map WorkflowProgress.Member.goal
     by_cases hZero : gs.count .deliver = 0
     · refine ⟨⟨.singleBatch (.intake (gs.map WorkflowProgress.expected)), finSlots, l1⟩, pIn, ?_⟩
@@ -589,10 +609,10 @@ theorem finish_board_from_consistent
       have hOpen : NonTerminalBoardStep (.intake (gs.map WorkflowProgress.expected)) (.review gs .running) := by
         simpa [hReady] using NonTerminalBoardStep.openPlan (xs := gs.map WorkflowProgress.expected)
           (by rw [hReady]) (by rw [hReady]; exact hLive) WorkflowRecords.review_checked.1
-      have pOpen : WorkflowProgress.Path NoHumanTriageStep
+      have pOpen : WorkflowProgress.Path RecordedStep
           ⟨.singleBatch (.intake (gs.map WorkflowProgress.expected)), finSlots, l1⟩
           ⟨.singleBatch (.review gs .running), finSlots, l1⟩ :=
-        .cons ⟨.board, rfl, .stepNonTerminalBoard (.single hOpen)⟩ (.nil _)
+        .cons ⟨.board, trivial, .stepNonTerminalBoard (.single hOpen)⟩ (.nil _)
       have hColRev : ∀ i, memberColOfBoard (.review gs .running) i =
           memberColOfBoard (.intake (gs.map WorkflowProgress.expected)) i := fun i =>
         nonTerminalBoard_col hOpen i

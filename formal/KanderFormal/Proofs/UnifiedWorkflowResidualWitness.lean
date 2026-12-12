@@ -39,7 +39,7 @@ theorem confirm_transfer : Path NoHumanTriageStep transfer beforeRecords := by
   obtain ⟨ops, t, ok, ready⟩ := GroupPushRecovery.transfer_can_confirm .initial
   have p := (ResidualProgressWrap.transfer_nonTerminal_path MultiTakeoverProgress.goals4 ops ok).append
     (.cons (.receipts ready) (.nil _))
-  exact ResidualProgressWrap.lift_nonTerminal_path (isJoint := true) (slots := slots) (l := emptyLedger) p
+  exact recorded_no_triage <| ResidualProgressWrap.lift_nonTerminal_path (isJoint := true) (slots := slots) (l := emptyLedger) p
 
 def item (tid : String) (seq : Nat) : LedgerItem :=
   ⟨tid ++ ".001", tid, "g1", .record, 3, "", "", "", "agent", false, seq⟩

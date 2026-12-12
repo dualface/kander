@@ -909,7 +909,7 @@ theorem workflow_residual_prefix_can_finish
   dsimp only at hCoreMid hConsMid hSlotGoalEq hWithEq hHoldMid hWithMid hExecMid hSeqRoom hNextRoom
   subst hCoreMid
   obtain ⟨t, pFin, hOut⟩ := finish_board_from_consistent false oracle bMid slotsMid ledgerMid
-    hConsMid hHoldMid hExecMid hWithMid hSeqRoom hNextRoom (fun _ _ => rfl)
-  exact ⟨t, pFin, by rw [hOut, map_expectedTerminal_eq hSlotGoalEq hWithEq]⟩
+    hConsMid hHoldMid hExecMid (fun _ _ => hWithMid) hSeqRoom hNextRoom (fun _ _ => rfl)
+  exact ⟨t, recorded_no_triage pFin, by rw [hOut, map_expectedTerminal_eq hSlotGoalEq hWithEq]⟩
 
 end KanderFormal.Proofs.ResidualProgressInvariant

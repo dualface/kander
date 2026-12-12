@@ -67,6 +67,7 @@ import KanderFormal.Proofs.MultiTakeoverWitnesses
 import KanderFormal.Proofs.MultiTakeoverRefusals
 import KanderFormal.Proofs.UnifiedWorkflowModel
 import KanderFormal.Proofs.UnifiedWorkflowNegatives
+import KanderFormal.Proofs.UnifiedWorkflowPrefixChecks
 import KanderFormal.Proofs.UnifiedWorkflowProgress
 import KanderFormal.Proofs.UnifiedWorkflow
 import KanderFormal.Proofs.UnifiedWorkflowProdModel

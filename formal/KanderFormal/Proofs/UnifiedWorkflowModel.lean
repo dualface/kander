@@ -439,6 +439,8 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
         residual := installWindow u.residual r'.window }
   | recoverHolders {u : UnifiedState} (hNoIssue : u.issueSys = none)
       (confirmed : MultiTakeoverDeliveryConfirmed u.multiTakeover)
+      (readyMembers : ∀ i m, i < u.multiTakeover.members.length → u.multiTakeover.members[i]? = some m →
+        MultiTakeoverProgress.SlotWrapReady u.multiTakeover m)
       (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with residual := ResidualProgress.recoverHolders u.residual }
   | stepControl {u : UnifiedState} {c' : ControlPlaneState}
@@ -599,7 +601,7 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
     rcases roster_publication update with eq | transition
     · exact eq ▸ hInv.reviewPubInv
     · exact reviewPubStep_preserves_inv hInv.reviewPubInv transition
-  | recoverHolders noIssue _ _ =>
+  | recoverHolders noIssue _ _ _ =>
     have hg := ResidualProgress.recoverHolders_goals u.residual
     exact ⟨{ hInv with
       residualCons := ResidualProgress.recoverHolders_consistent _ hInv.residualCons
@@ -695,13 +697,14 @@ structure UnifiedProgressPreconditions (cfg : UnifiedConfig) (u : UnifiedState)
   -- Generalized MultiTakeover finite counter headroom (`HasSuffixRoom`) plus
   -- minimal cumulative-Git non-withdrawn-landing precondition (`NoCancelLanded`,
   -- TCB class 5/6: no `.cancel` member commit already landed in Git ancestry):
-  multiTCB : MultiTakeoverProgress.MultiTakeoverTCB u.multiTakeover
+  multiTCB : MultiTakeoverProgress.ProgressBudget u.multiTakeover
   -- Atomic residual ledger finite headroom & execution-authority oracle:
-  oracle : ResidualProgress.ExecAuthOracle
-  holdersClaimed : ∀ sl ∈ u.residual.slots, sl.goal = .deliver → sl.holderClaimed = true
-  oracleAuthorized : ∀ sl ∈ u.residual.slots, sl.goal = .deliver →
-    ResidualProgress.PreparedOrGrantAuthorized
-      (ResidualProgress.nextWrapSlot sl .waiting .prepared none) .prepared oracle
+  writes : WritesReady u.control
+  dispatch : DispatchClear u.preDispatch
+  doneRecorded : ResidualProgress.DoneRecorded u.residual
+  withdrawal : ∀ xs, u.residual.core = .singleBatch (.intake xs) → ∀ sl ∈ u.residual.slots, sl.goal = .cancel →
+    ∃ auth, sl.withdrawalAuth = some auth ∧ ReviewAdvanceEvidence.nonblank auth.reasonText = true ∧
+      auth.refKind = .authorized ∧ ReviewAdvanceEvidence.nonblank auth.decisionRef = true
   resSeqRoom : u.residual.ledger.seq + (u.residual.slots.map fun sl => sl.reviewDisps.length).sum <
     ResidualLedgerModel.uint64Limit
   resNextRoom : ∀ sl ∈ u.residual.slots,

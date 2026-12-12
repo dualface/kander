@@ -78,6 +78,7 @@ def transitionDependencies (env : Environment) : NameSet := Id.run do
     KanderFormal.Proofs.MultiTakeoverProgress.audited ++
     KanderFormal.Proofs.UnifiedWorkflow.controlAudited ++
     KanderFormal.Proofs.UnifiedWorkflow.causalAudited ++
+    KanderFormal.Proofs.UnifiedWorkflow.prefixAudited ++
     KanderFormal.Proofs.UnifiedWorkflow.audited ++
     KanderFormal.Proofs.UnifiedWorkflowRefinement.audited
   for n in registered do

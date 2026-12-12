@@ -86,7 +86,7 @@ theorem split_joint_path_at_delivery
         hOracle sl (List.mem_of_getElem? hi) hDel
       obtain ⟨t, pFin, hCardOut⟩ :=
         finish_transfer_from_consistent true oracle gs snap slots l hConsB hHolders hExecT hSeqRoom hNextRoom
-      exact ⟨t, .cons hStepU pFin, hCardOut⟩
+      exact ⟨t, .cons hStepU (recorded_no_triage pFin), hCardOut⟩
     | _ =>
       subst hJ
       obtain ⟨t, pRestU, hCardOut⟩ := ih (fun _ h => by cases h) hOut hConsB

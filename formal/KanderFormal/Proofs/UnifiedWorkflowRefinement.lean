@@ -1,3 +1,4 @@
+import KanderFormal.Proofs.UnifiedWorkflowProgress
 import KanderFormal.Proofs.UnifiedWorkflowRefinementOps
 
 /-! Constructor-category route lifting, terminal path refinement, negative
@@ -287,9 +288,9 @@ theorem unifiedStep_lifts_to_prodStep {cfg : UnifiedConfig} {a : ProdState} {u' 
     obtain ⟨k, hLab⟩ := hs
     obtain ⟨entry, hNe, hAllow⟩ := lift_residual_labeled_entry (u := project a) rfl hLab
     exact ⟨entry, none, hAllow, .execUnified entry none (.stepResidual hNoIss hKeep hMtConf ⟨k, hLab⟩ ready) hAllow (renewBinding_of_ne hNe _ _)⟩
-  | recoverHolders noneYet confirmed ready =>
+  | recoverHolders noneYet confirmed membersReady ready =>
     exact ⟨.postGroupRecover, none, .inr (.inr (.inr rfl)), .execUnified .postGroupRecover none
-      (.recoverHolders noneYet confirmed ready) (.inr (.inr (.inr rfl))) (renewBinding_of_ne (by decide) _ _)⟩
+      (.recoverHolders noneYet confirmed membersReady ready) (.inr (.inr (.inr rfl))) (renewBinding_of_ne (by decide) _ _)⟩
   | stepRoster current gate update ready =>
     have hu := UnifiedStep.stepRoster (cfg := cfg) current gate update ready
     cases update with
