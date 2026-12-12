@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/config"
@@ -113,9 +114,21 @@ func (r *gcRun) skipProbe(w gcWorktree, launch gcLaunch, name string, e Retained
 	})
 	return gcCheck(clientgcadmission.SkipProbe{
 		Undelivered: launch.undelivered, Identity: identity,
-		Session: e.Session != "" && e.Session == a.Session && (e.Session == a.ClaimInput.Start.Session || a.AllocationState == AllocationReady),
+		Session: matchesRollbackSession(a, e.Session),
 		Window:  e.Window != "",
 		Workspace: (e.Worktree == "" || e.Worktree == i.Path) &&
 			(e.Branch == "" || e.Branch == i.Branch) && (e.BaseCommit == "" || e.BaseCommit == i.Base),
 	})
+}
+
+// Deferred allocation saves the new session in the receipt before updating
+// the credential. A rollback between writes retains the frozen agent name.
+func matchesRollbackSession(a *LocalAction, retained string) bool {
+	frozen := a.ClaimInput.Start.Session
+	if frozen == a.Session {
+		return retained != "" && retained == frozen
+	}
+	agent, reference, ok := strings.Cut(a.Session, " ")
+	return a.AllocationState == AllocationReady && ok && agent != "" && agent == frozen &&
+		config.ValidSessionReference(reference) && (retained == frozen || retained == a.Session)
 }

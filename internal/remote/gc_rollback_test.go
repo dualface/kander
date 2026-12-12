@@ -192,6 +192,25 @@ func TestGCRolledBackProbeRequiresExactUndeliveredRecord(t *testing.T) {
 		{"legacy", func(a *LocalAction, _ *RetainedExecution) { a.AgentCommand = "" }},
 		{"no start", func(a *LocalAction, _ *RetainedExecution) { a.ClaimInput.Start = nil }},
 		{"foreign frozen session", func(a *LocalAction, _ *RetainedExecution) { a.ClaimInput.Start.Session = "codex other" }},
+		{"unconfirmed allocation", func(a *LocalAction, e *RetainedExecution) {
+			a.ClaimInput.Start.Session, e.Session, a.AllocationState = "codex", "codex", AllocationPending
+		}},
+		{"other allocated agent", func(a *LocalAction, e *RetainedExecution) {
+			a.ClaimInput.Start.Session, e.Session, a.AllocationState = "other", "other", AllocationReady
+		}},
+		{"invalid allocation", func(a *LocalAction, e *RetainedExecution) {
+			a.ClaimInput.Start.Session, e.Session, a.AllocationState, a.Session = "codex", "codex", AllocationReady, "codex bad id"
+		}},
+		{"unrelated allocation", func(a *LocalAction, e *RetainedExecution) {
+			a.ClaimInput.Start.Session, e.Session, a.AllocationState = "codex", "codex other", AllocationReady
+		}},
+		{"sent after allocation", func(a *LocalAction, e *RetainedExecution) {
+			a.ClaimInput.Start.Session, e.Session, a.AllocationState, a.AgentCommand = "codex", "codex", AllocationReady, AgentCommandSent
+		}},
+		{"non-container allocation", func(a *LocalAction, e *RetainedExecution) {
+			a.ClaimInput.Start.Session, e.Session, a.AllocationState = "codex", "codex", AllocationReady
+			a.ClaimInput.Start.Window, a.Window, e.Window = "terminal", "terminal", "terminal"
+		}},
 		{"foreign predecessor", func(a *LocalAction, _ *RetainedExecution) { a.Takeover = true; a.ClaimInput.ExpectedGeneration = 9 }},
 		{"unexpected predecessor", func(a *LocalAction, _ *RetainedExecution) { a.ClaimInput.ExpectedGeneration = 9 }},
 		{"addressed start", func(a *LocalAction, _ *RetainedExecution) { a.ClaimInput.Start.Window = gcPane }},
@@ -234,5 +253,82 @@ func TestGCRolledBackProbeRequiresExactUndeliveredRecord(t *testing.T) {
 				t.Fatalf("unsafe reclaim: %+v", got)
 			}
 		})
+	}
+}
+
+// ExerciseDeferredRollback persists the receipt and credential separately in
+// launch order. Recovery can find the original session on the card even after
+// the journal has recorded the allocated session.
+func ExerciseDeferredRollback(t *testing.T, probe ExecutorProbe) {
+	for _, tc := range []struct {
+		name, allocation, session string
+		updated                   bool
+	}{
+		{"before allocation", "", "codex", false},
+		{"allocation in progress", AllocationPending, "codex", false},
+		{"receipt only", AllocationReady, "codex first", false},
+		{"credential updated", AllocationReady, "codex first", true},
+	} {
+		for _, mode := range []string{"gc", "worker"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				f := newGCFixture(t)
+				f.card(gcTask, "done")
+				takeover := mode == "worker"
+				generation := uint64(1)
+				if takeover {
+					generation = 3
+				}
+				w := f.worktree(gcTask, generation)
+				c := Credential{
+					ServerURL: f.s.ServerURL, ClientID: f.s.Client.ClientID(), ProjectID: f.s.Info.ID,
+					TaskID: gcTask, ExecutionID: w.ExecutionID, Generation: generation, Token: "fixture", Session: "codex",
+				}
+				a := LocalAction{
+					Schema: 1, Kind: "task-launch", TaskID: gcTask, ExecutionID: c.ExecutionID, Phase: "claim-pending",
+					Session: c.Session, AgentCommand: AgentCommandPending, ClaimKey: client.NewKey(), Takeover: takeover,
+					ClaimInput: &api.ClaimRequest{
+						ClientID: c.ClientID, ExecutionID: c.ExecutionID, ExpectedGeneration: generation - 1,
+						Start: &api.StartInput{Session: c.Session},
+					},
+				}
+				f.writeJSON(f.s.launchActionsDir(), "first.json", a)
+				if err := f.s.SaveCredential(c); err != nil {
+					t.Fatal(err)
+				}
+				c.Worktree, c.Branch, c.BaseCommit = w.Path, w.Branch, w.Base
+				if err := WriteCredential(f.s.Home, c); err != nil {
+					t.Fatal(err)
+				}
+				a.Session, a.AllocationState = tc.session, tc.allocation
+				f.writeJSON(f.s.launchActionsDir(), "first.json", a)
+				if tc.updated {
+					c.Session = a.Session
+					if err := WriteCredential(f.s.Home, c); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := RemoveCredential(f.s.Home, c); err != nil {
+					t.Fatal(err)
+				}
+				opts := f.options(false)
+				opts.Probe = probe
+				if got := f.s.CollectGarbage(t.Context(), opts); got.Worktrees.Count != 0 || !f.registered(w.Path) {
+					t.Fatalf("unsettled: %+v", got)
+				}
+				a.Phase = "failed"
+				f.writeJSON(f.s.launchActionsDir(), "first.json", a)
+				if mode == "worker" {
+					got := f.s.ReclaimTaskWorktrees(t.Context(), gcTask, TaskWorktreeOptions{Checkout: opts.Checkout, Mainline: opts.Mainline})
+					if len(got.Removed) != 1 || len(got.Errors) != 0 {
+						t.Fatalf("reclaim: %+v", got)
+					}
+				} else if got := f.s.CollectGarbage(t.Context(), opts); got.Worktrees.Count != 1 || got.Branches.Count != 1 {
+					t.Fatalf("gc: %+v", got)
+				}
+				if f.registered(w.Path) || exists(t, w.Path) || f.branchExists(w.Branch) {
+					t.Fatal("worktree or branch remains")
+				}
+			})
+		}
 	}
 }

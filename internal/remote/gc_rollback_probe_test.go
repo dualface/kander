@@ -9,4 +9,5 @@ import (
 
 func TestGCRolledBackBeforePane(t *testing.T) {
 	remote.ExerciseRollbackBeforePane(t, liveness.ObserveExecutors)
+	remote.ExerciseDeferredRollback(t, liveness.ObserveExecutors)
 }

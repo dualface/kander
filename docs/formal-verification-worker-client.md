@@ -102,10 +102,13 @@ cleanup. The Go shell in `internal/remote` supplies the following facts in order
   identity. The retained file and worktree intent must agree on execution
   and generation within the same server, project, client and task. The
   frozen predecessor of a takeover must precede that generation by one.
-  The session must match the receipt and the frozen start unless deferred
-  allocation supplied the receipt’s session. Any recorded workspace facts must
-  match the intent. This covers a checkpoint before the credential records
-  the workspace. All other retained executors still need a stopped probe.
+  Normally the retained session must match both the receipt and the frozen start.
+  Deferred allocation writes a full session to the receipt before updating
+  the credential. When `AllocationReady` records a valid reference for the
+  frozen agent, either that full session or the original bare agent name
+  can survive rollback. Any recorded workspace facts must match the intent.
+  This covers a checkpoint before the credential records the workspace.
+  All other retained executors still need a stopped probe.
   The exemption leaves the retained record and all Git checks intact.
 - `terminated_evidence_iff` requires a completed local scan before an
   archived or trashed task can qualify. An uncertain or retained worktree
