@@ -35,6 +35,11 @@ import (
 // detached by Controller just like the distributed executable.
 func TestMain(m *testing.M) {
 	serveFakeHC()
+	// On Windows the review runner re-executes os.Executable for its
+	// job object bootstrap, which is this test binary in CLI tests.
+	if runtime.GOOS == "windows" && len(os.Args) >= 3 && os.Args[1] == "review" && os.Args[2] == "job-bootstrap" {
+		os.Exit(cli.Run(append([]string{"kander"}, os.Args[1:]...)))
+	}
 	// A worker of the host start tests runs `kander start` through this binary.
 	if os.Getenv(cliChildEnv) == "1" && len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-test.") {
 		os.Exit(cli.Run(append([]string{"kander"}, os.Args[1:]...)))
