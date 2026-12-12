@@ -123,10 +123,28 @@ def OnlyTargetRewrite (u u' : UnifiedState) : Prop := u' = { u with targetRewrit
 def OnlyEvidenceDoc (u u' : UnifiedState) : Prop :=
   u' = { u with anchorEvidence := u'.anchorEvidence, siblingEvidences := u'.siblingEvidences }
 
+/-- The shell contribution to an owning route is exactly one protocol cell.
+Execution still requires its actual production event via ControlPlaneStep.shell. -/
+def shellOwner : Shell → ProdWriteEntry
+  | .coordinator | .coordinatorMember | .coordinatorEvidence | .wrapUpWitness => .postGroupReconcile
+  | .clientReviewRuntime | .clientReviewPair => .postReviewsRuntimeAction
+  | .clientPublicationRoute | .clientPublicationChecks => .postPublications
+  | .reviewFindings | .reviewMechanical => .postReviewsBatchAggregate
+  | .executionLedger => .postTaskExecution
+  | .clientRebind => .postProjectBinding
+  | .clientGCAdmission => .loopArchiveCleanupCompaction
+  | .clientLaunchReceipt | .clientLaunchControl | .clientWorktree | .clientContinuation
+  | .clientAdoption | .clientResume => .loopWorkerHostAgent
+  | .workerHandover | .workerSchedule | .clientCredential | .clientRequestReceipt
+  | .clientLocalGuards | .clientEvidence | .clientDelivery => .loopWorkerServe
+
+def OnlyShell (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
+  ∃ (k : Shell) (s : State), shellOwner k = entry ∧ u' = { u with control := putShell u.control k s }
+
 def OnlyPolicy (u u' : UnifiedState) : Prop :=
-  u' = { u with control := { u.control with policy := u'.control.policy } }
+  u' = { u with control := { u.control with policy := u'.control.policy, policyLog := u'.control.policyLog } }
 def OnlyBinding (u u' : UnifiedState) : Prop :=
-  u' = { u with control := { u.control with binding := u'.control.binding } }
+  u' = { u with control := { u.control with binding := u'.control.binding, bindingLog := u'.control.bindingLog } }
 def OnlyHostReg (u u' : UnifiedState) : Prop :=
   u' = { u with control := { u.control with hostReg := u'.control.hostReg } }
 def OnlyIssueImport (u u' : UnifiedState) : Prop :=
@@ -136,7 +154,7 @@ def OnlyServerGC (u u' : UnifiedState) : Prop :=
 def OnlyStartupLease (u u' : UnifiedState) : Prop :=
   u' = { u with control := { u.control with startupLease := u'.control.startupLease } }
 def OnlyImportPub (u u' : UnifiedState) : Prop :=
-  u' = { u with control := { u.control with importPub := u'.control.importPub } }
+  u' = { u with control := { u.control with importPub := u'.control.importPub, importLeasePause := u'.control.importLeasePause } }
 def OnlyMaint (u u' : UnifiedState) : Prop :=
   u' = { u with control := { u.control with maint := u'.control.maint } }
 def OnlyArchiveCompactionGC (u u' : UnifiedState) : Prop :=
@@ -337,7 +355,7 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postServerGC => OnlyServerGC u u'
   | .postProjects => OnlyServerReceipt u u'
   | .putProjectPolicy => OnlyPolicy u u'
-  | .postProjectBinding => OnlyBinding u u'
+  | .postProjectBinding => OnlyBinding u u' ∨ OnlyShell entry u u'
   | .postHostHeartbeat => OnlyHostReg u u'
   | .postIssuesImport => OnlyIssueImport u u'
   -- Task lifecycle, documents, decisions & pairwise-disjoint claim categories
@@ -355,7 +373,7 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postTaskTakeover => OnlyMtClaimTakeover u u'
   | .postTaskReclaim => OnlyMtClaimReclaim u u'
   | .postTaskRenew => OnlyMtClaimRenew u u'
-  | .postTaskExecution => OnlyServerReceipt u u' ∨ OnlyMtClaimRelease u u'
+  | .postTaskExecution => (OnlyServerReceipt u u' ∨ OnlyMtClaimRelease u u') ∨ OnlyShell entry u u'
   | .postTaskObservation => OnlyServerReceipt u u'
   | .postTaskDeliveries => OnlyMtDelivery u u'
   -- Residual ledger routes (STRICTLY ledger-only: CANNOT touch residual.core or slots!)
@@ -363,20 +381,23 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postResidualsTriageLeader | .postResidualsAcceptHuman | .postResidualsAcceptLeader =>
     OnlyResLedger u u'
   -- Worker requests & start orders
-  | .postTaskRequests | .postTaskRequestAnswer | .loopWorkerServe => OnlyWorkerReq u u'
+  | .postTaskRequests | .postTaskRequestAnswer => OnlyWorkerReq u u'
+  | .loopWorkerServe => OnlyWorkerReq u u' ∨ OnlyShell entry u u'
   | .postStartOrders | .postStartOrderAccept | .postStartOrderFail
-  | .postStartOrderCancel | .loopStartOrderSweeper | .loopWorkerHostAgent => OnlyStartOrder u u'
+  | .postStartOrderCancel | .loopStartOrderSweeper => OnlyStartOrder u u'
+  | .loopWorkerHostAgent => OnlyStartOrder u u' ∨ OnlyShell entry u u'
   -- Review plans, batches, runtime & publications
   | .postReviewsPlan => OnlyMtReview u u' ∨ OnlyResJointReview u u'
-  | .postReviewsBatchAggregate => OnlyReviewGate u u' ∨ OnlyResJointReview u u'
+  | .postReviewsBatchAggregate => (OnlyReviewGate u u' ∨ OnlyResJointReview u u') ∨ OnlyShell entry u u'
   | .postReviewsClose => OnlyReviewGate u u' ∨ OnlyMtReview u u' ∨ OnlyResJointReview u u'
   | .postReviewsAction => OnlyPreDispatch u u' ∨ OnlyDynStray u u' ∨ OnlyResJointReview u u' ∨ OnlyRoster u u'
-  | .postReviewsRuntimePrepare | .postReviewsRuntimeAction =>
-    OnlyServerReceipt u u' ∨ OnlyReviewPub u u'
-  | .postPublications | .postPublicationRosterParts | .postPublicationConfirm => OnlyReviewPub u u'
+  | .postReviewsRuntimePrepare => OnlyServerReceipt u u' ∨ OnlyReviewPub u u'
+  | .postReviewsRuntimeAction => (OnlyServerReceipt u u' ∨ OnlyReviewPub u u') ∨ OnlyShell entry u u'
+  | .postPublications => OnlyReviewPub u u' ∨ OnlyShell entry u u'
+  | .postPublicationRosterParts | .postPublicationConfirm => OnlyReviewPub u u'
   -- Coordinator group leases, membership & reconciliation/recovery
   | .postGroupClaim | .postGroupRenew | .postGroupObservation | .postGroupRelease => OnlyMtCoord u u'
-  | .postGroupReconcile => OnlyDynReopen u u' ∨ OnlyTargetRewrite u u'
+  | .postGroupReconcile => (OnlyDynReopen u u' ∨ OnlyTargetRewrite u u') ∨ OnlyShell entry u u'
   | .postGroupRecover => OnlyMtClaimAudit u u' ∨ OnlyDynReopen u u' ∨ OnlyTargetRewrite u u'
   | .postGroupRemoveMember => OnlyMtIntakeOrCancel u u' ∨ OnlyDynStray u u' ∨ OnlyDynReopen u u' ∨ OnlyRoster u u'
   -- Dispatches & integration target execution
@@ -391,7 +412,7 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postIssuesResultsSave | .loopIssueResultClient => OnlyIssueSys u u'
   -- Background maintenance & recovery loops
   | .loopSessionIntegrate => OnlyMtRemotePush u u' ∨ OnlyTargetRewrite u u' ∨ OnlyResTransfer u u'
-  | .loopArchiveCleanupCompaction => OnlyArchiveCompactionGC u u' ∨ OnlyResLedger u u'
+  | .loopArchiveCleanupCompaction => (OnlyArchiveCompactionGC u u' ∨ OnlyResLedger u u') ∨ OnlyShell entry u u'
   | .loopStartupOpenReopen => OnlyStartupLease u u'
   | .loopRebuildWorkerRecovery => OnlyMaint u u'
   | .loopBoardRecovery =>

@@ -125,8 +125,8 @@ private theorem lift_residual_labeled_entry {u : UnifiedState} {r0 res' : Residu
   | decideTriageLeader => exact ⟨.postResidualsTriageLeader, by decide, ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
   | acceptProposalsHuman => exact ⟨.postResidualsAcceptHuman, by decide, ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
   | acceptProposalsLeader => exact ⟨.postResidualsAcceptLeader, by decide, ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
-  | pruneArchived => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inr ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
-  | deleteExternalTarget => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inr ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
+  | pruneArchived => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inl (Or.inr ⟨rfl, by simp [hEq], by simp [hEq]⟩)⟩
+  | deleteExternalTarget => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inl (Or.inr ⟨rfl, by simp [hEq], by simp [hEq]⟩)⟩
 
 private theorem renewBinding_of_ne {e : ProdWriteEntry} (hNe : e ≠ .postTaskRenew)
     (u u' : UnifiedState) : RenewBinding e none u u' :=
@@ -134,7 +134,7 @@ private theorem renewBinding_of_ne {e : ProdWriteEntry} (hNe : e ≠ .postTaskRe
 
 /-- Every abstract `UnifiedStep` — including every `MultiTakeoverStep` (37
 constructors), every `ResidualProgress.NoHumanTriageStep` (15 live constructors),
-and every `ControlPlaneStep` (13 constructors) — lifts to an owning mutating
+and every `ControlPlaneStep` — lifts to an owning mutating
 `ProdWriteEntry` and exact `renewTask` satisfying constructor-category
 `entryAllows` and bidirectional `RenewBinding` (`renewMember` passes
 `some m.taskID` so `claimExpiresAt` unconditionally refreshes to `now + 30`,
@@ -220,8 +220,8 @@ theorem unifiedStep_lifts_to_prodStep {cfg : UnifiedConfig} {a : ProdState} {u' 
         split at hRel
         · rename_i hc
           have hEq := (ServerClaim.enc_inj (Option.some.inj hRel)).symm; subst hEq
-          exact ⟨.postTaskExecution, none, Or.inr (memberSlotsRel_setSlot hGet
-            ⟨rfl, hc.2.2.1, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩), renewBinding_of_ne (by decide) _ _⟩
+          exact ⟨.postTaskExecution, none, Or.inl (Or.inr (memberSlotsRel_setSlot hGet
+            ⟨rfl, hc.2.2.1, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩)), renewBinding_of_ne (by decide) _ _⟩
         · cases hRel
       | auditMember _ hGet hAud =>
         rw [ServerClaim.step_audit] at hAud
@@ -299,16 +299,24 @@ theorem unifiedStep_lifts_to_prodStep {cfg : UnifiedConfig} {a : ProdState} {u' 
   | @stepControl c' hC =>
     have hPick : ∃ entry : ProdWriteEntry, entry ≠ .postTaskRenew ∧ entryAllows entry (project a) { project a with control := c' } := by
       cases hC with
+      | @shell k e s h =>
+        refine ⟨shellOwner k, by cases k <;> decide, ?_⟩
+        have frame : OnlyShell (shellOwner k) (project a)
+            { project a with control := putShell (project a).control k s } := ⟨k, s, rfl, rfl⟩
+        cases k <;> exact Or.inr frame
+      | recoverPolicy => exact ⟨.putProjectPolicy, by decide, rfl⟩
+      | recoverBinding => exact ⟨.postProjectBinding, by decide, Or.inl rfl⟩
+      | beginImport | resumeImport => exact ⟨.postProjectImport, by decide, rfl⟩
       | cardMgmt => exact ⟨.postTasks, by decide, rfl⟩
       | serverReceipt => exact ⟨.postProjects, by decide, rfl⟩
       | policy => exact ⟨.putProjectPolicy, by decide, rfl⟩
-      | binding => exact ⟨.postProjectBinding, by decide, rfl⟩
+      | binding => exact ⟨.postProjectBinding, by decide, Or.inl rfl⟩
       | hostHeartbeat => exact ⟨.postHostHeartbeat, by decide, rfl⟩
       | issueImport => exact ⟨.postIssuesImport, by decide, rfl⟩
-      | archivePrune => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inl rfl⟩
-      | reviewCompaction => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inl rfl⟩
+      | archivePrune => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inl (Or.inl rfl)⟩
+      | reviewCompaction => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inl (Or.inl rfl)⟩
       | serverGC => exact ⟨.postServerGC, by decide, rfl⟩
-      | clientGC => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inl rfl⟩
+      | clientGC => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inl (Or.inl rfl)⟩
       | startupLoad => exact ⟨.loopStartupOpenReopen, by decide, rfl⟩
       | importPub => exact ⟨.postProjectImport, by decide, rfl⟩
       | maintStep => exact ⟨.loopRebuildWorkerRecovery, by decide, rfl⟩
@@ -484,12 +492,14 @@ theorem neg_wrong_route_refused_by_entryAllows (cfg : UnifiedConfig) (p : ProdSt
     · exact hNotUp hU2
   · rintro ⟨i, m, m', hx, hy, hSt2, hGenSucc, hLiveT⟩ hAllow
     simp only [entryAllows, OnlyServerReceipt, OnlyMtClaimRelease, MemberSlotsRel] at hAllow
-    rcases hAllow with hRec | hRel
+    rcases hAllow with (hRec | hRel) | ⟨k, s, _, hFrame⟩
     · have hMemEq := congrArg (fun u => u.multiTakeover.members) hRec
       rw [hMemEq] at hy; rw [hx] at hy; cases hy; omega
     · rcases hRel.2.2 i m m' hx hy with rfl | ⟨_, _, hSt3, hGenEq, hLiveF, _, _, _, _, _⟩
       · omega
       · omega
+    · have hMemEq := congrArg (fun u => u.multiTakeover.members) hFrame
+      rw [hMemEq] at hy; rw [hx] at hy; cases hy; omega
   · intro hNe hAllow
     simp only [entryAllows, OnlyServerReceipt] at hAllow
     have hEq := congrArg (fun u => u.multiTakeover.members) hAllow
