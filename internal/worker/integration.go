@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/statemachine/workerschedule"
 )
 
 // An integration lease belongs to the command process that can push the ref.
@@ -15,7 +16,7 @@ func (w *loop) integrationWork(ctx context.Context, log *slog.Logger, c remote.C
 	observeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	observation := w.observe(observeCtx, c)
 	cancel()
-	if observation.Status == "stopped" {
+	if scheduleAllows(workerschedule.EndLease{Integration: c.ResourceKind == "integration", Stopped: observation.Status == "stopped"}) {
 		w.endIntegration(log, c, observation.Reason)
 		return false
 	}

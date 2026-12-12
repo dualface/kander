@@ -2,6 +2,8 @@ import KanderFormal.Gen.Vectors
 import KanderFormal.Proofs.ClientGCAdmission
 import KanderFormal.RegistryTypes
 import KanderFormal.Proofs.WorkerGuards
+import KanderFormal.Proofs.WorkerSchedule
+import KanderFormal.Proofs.WorkerHandover
 import KanderFormal.Proofs.WorkerDelivery
 import KanderFormal.Proofs.WorkerAnswerReplay
 import KanderFormal.Proofs.ClientCredential
@@ -9,10 +11,10 @@ import KanderFormal.Proofs.ClientRequestReceipt
 import KanderFormal.Proofs.ClientLocalGuards
 
 /-!
-Aggregate differential vector alphabets and registry entries for the seven
-worker/start-order/client-recovery machines:
-`WorkerGuards`, `WorkerDelivery`, `WorkerAnswerReplay`,
-`ClientCredential`, `ClientRequestReceipt`, `ClientLocalGuards`, and `ClientGCAdmission`.
+Aggregate differential vector alphabets and registry entries for the nine
+worker/start-order/client-recovery machines. The worker machines cover
+handover, scheduling, guards, delivery and replay. Client machines cover
+credentials, request receipts, local guards and garbage collection admission.
 Lives in its own module so `Registry.lean` takes a single import and concat line.
 -/
 namespace KanderFormal.Registry
@@ -120,6 +122,28 @@ def clientGCAdmissionTraces : List (List Event) :=
     | _ => none
 
 def workerClientRecoveryEntries : List Entry := [
+  { machine := Machines.WorkerHandover.workerHandoverMachine
+    source := "KanderFormal/Machines/WorkerHandover.lean"
+    vectors := {
+      depth := 2
+      paramSets := [[]]
+      natDomain := []
+      traces := let drain := Proofs.WorkerHandover.drain
+                let restore := Proofs.WorkerHandover.restore
+                [drain ++ restore, drain ++ [⟨"retire", []⟩, ⟨"startLog", []⟩],
+         drain ++ [⟨"retakeLock", [boolV false]⟩, ⟨"startLog", []⟩] ++ restore,
+         (drain.take 4) ++ [⟨"releaseLock", []⟩] ++ drain.drop 4]
+    }
+    theorems := Proofs.WorkerHandover.audited },
+  { machine := Machines.WorkerSchedule.workerScheduleMachine
+    source := "KanderFormal/Machines/WorkerSchedule.lean"
+    vectors := {
+      depth := 2
+      paramSets := [[("limit", 4)]]
+      natDomain := [0, 1, 2, 4, 5]
+      traces := [List.replicate 4 ⟨"backoff", [boolV true, natV 1, natV 4]⟩]
+    }
+    theorems := Proofs.WorkerSchedule.audited },
   { machine := Machines.WorkerGuards.workerGuardsMachine
     source := "KanderFormal/Machines/WorkerGuards.lean"
     vectors := {

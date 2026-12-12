@@ -9,6 +9,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/statemachine/workerschedule"
 )
 
 const (
@@ -62,10 +63,13 @@ func (w *loop) gateRenewals(due []remote.Credential, now time.Time) []remote.Cre
 	for _, c := range due {
 		s := w.servers[c.ServerURL]
 		o, failed := w.disconnected[keyOf(c)]
-		if s != nil && failed && !o.last.Before(s.since) {
-			if now.Before(s.nextAttempt) || selected[c.ServerURL] {
-				continue
-			}
+		failedHere := s != nil && failed && !o.last.Before(s.since)
+		if !scheduleAllows(workerschedule.AllowRenewal{
+			FailedHere: failedHere, Due: s != nil && !now.Before(s.nextAttempt), Selected: selected[c.ServerURL],
+		}) {
+			continue
+		}
+		if failedHere {
 			selected[c.ServerURL] = true
 		}
 		kept = append(kept, c)
@@ -153,7 +157,7 @@ func (w *loop) recordRenewalResults(started time.Time, credentials []remote.Cred
 				allTransport = false
 			}
 		}
-		if !allTransport {
+		if !scheduleAllows(workerschedule.EnterOutage{Observed: len(rs) > 0, AllTransport: allTransport}) {
 			continue
 		}
 		t := timings[url]
@@ -175,18 +179,18 @@ func (w *loop) recordRenewalResults(started time.Time, credentials []remote.Cred
 		}
 		// A newly stored credential gets its own attempt, but must not postpone
 		// or advance the failed credentials' existing probe schedule.
-		if entering || probeFailed {
-			step := t.interval
-			if started.Sub(s.since) >= t.ttl {
-				if s.step == 0 {
-					s.step = 30 * time.Second
-				} else {
-					s.step *= 2
-				}
-				s.step = min(s.step, cmp.Or(w.o.RenewBackoffCap, renewBackoffCap))
-				step = s.step
+		if scheduleAllows(workerschedule.MoveProbe{Entering: entering, ProbeFailed: probeFailed}) {
+			cap := w.o.RenewBackoffCap
+			if cap <= 0 {
+				cap = renewBackoffCap
 			}
-			s.nextAttempt = started.Add(step)
+			delay, ok := nextProbeDelay(s.step, cap, started.Sub(s.since) >= t.ttl)
+			if !ok {
+				events = append(events, outageLog{slog.LevelError, "renewal backoff rejected", []any{"server", url}})
+				continue
+			}
+			s.step = delay
+			s.nextAttempt = started.Add(cmp.Or(delay, t.interval))
 		}
 	}
 	// Log summaries even on ticks with no probe. A muted long episode gets a

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -68,7 +69,8 @@ type answerAttempt struct {
 	window  string
 	// srvState tracks the last observed WorkerDelivery server phase for this
 	// attempt so RecordTyped/RecordAck project the confirmed server state.
-	srvState workerdelivery.SrvState
+	srvState  workerdelivery.SrvState
+	rechecked bool // Rejection during confirmation of an earlier reservation.
 }
 
 // replayTable holds the open attempts of one credential in the order they were
@@ -187,6 +189,8 @@ func (w *loop) submitAnswer(ctx context.Context, log *slog.Logger, project *clie
 	return w.sendAnswer(ctx, log, project, c, table, a, true)
 }
 
+var errAnswerTransition = errors.New("worker rejected the answer transition")
+
 // sendAnswer sends an open attempt and classifies the result: a 2xx or a
 // deterministic refusal settles it, anything else keeps it for a send after
 // its backoff. With fallback set, a revision conflict of an acknowledgement
@@ -195,6 +199,9 @@ func (w *loop) sendAnswer(ctx context.Context, log *slog.Logger, project *client
 	// Checked before every send, not once per round: an earlier call of the
 	// same round, or the read of a fallback, can take the clock past the
 	// retention.
+	if table.pending(a.request, a.kind) != a {
+		return api.CollabRequest{}, answerDuplicate, errAnswerTransition
+	}
 	if w.abandonExpired(log, table, a) {
 		return api.CollabRequest{}, answerAbandoned, nil
 	}
@@ -203,38 +210,35 @@ func (w *loop) sendAnswer(ctx context.Context, log *slog.Logger, project *client
 	cancel()
 	_, refusalClass := evalAnswerRefusal(err)
 	slot := projectReplaySlot(table, a.request, a.kind, false, !fallback, workeranswerreplay.SrvViewActiveNote)
-	switch evalAnswerSend(err == nil, refusalClass, fallback, a.kind, a.rebuilt) {
+	action := evalAnswerSend(err == nil, refusalClass, fallback, a.kind, a.rebuilt)
+	switch action {
 	case workerguards.SendActionSettleOk:
-		if a.rebuilt {
-			stepWorkerAnswerReplay(slot, workeranswerreplay.SendOk{})
-		} else if a.failures == 0 {
-			stepWorkerAnswerReplay(slot, workeranswerreplay.SendOk{})
-			w.settleDeliveryState(c, table, a)
-		} else {
-			w.reconcileReplayedDeliveryState(ctx, project, c, table, a, fallback)
+		if w.settleAnswer(ctx, project, c, table, a, slot) {
+			table.remove(a)
+			w.logSettled(log, a)
+			return answered, answerSent, nil
 		}
-		table.remove(a)
-		w.logSettled(log, a)
-		return answered, answerSent, nil
 	case workerguards.SendActionFallback:
 		if _, ok := stepWorkerAnswerReplay(slot, workeranswerreplay.SendRevConflict{}); ok {
 			w.fallBack(ctx, log, project, c, table, a)
+			return answered, answerRefusedNow, err
 		}
-		return answered, answerRefusedNow, err
-	case workerguards.SendActionDropIdempotency:
-		stepWorkerAnswerReplay(slot, workeranswerreplay.SettleDrop{})
-		table.remove(a)
-		log.Error("request answer key reused with another body", "request", a.request, "kind", a.kind, "key", a.key, "error", err)
-		return answered, answerRefusedNow, err
-	case workerguards.SendActionDropRefused:
-		stepWorkerAnswerReplay(slot, workeranswerreplay.SettleDrop{})
-		table.remove(a)
-		log.Debug("request answer refused", "request", a.request, "kind", a.kind, "rebuilt", a.rebuilt, "error", err)
-		return answered, answerRefusedNow, err
+	case workerguards.SendActionDropIdempotency, workerguards.SendActionDropRefused:
+		if _, ok := stepWorkerAnswerReplay(slot, workeranswerreplay.SettleDrop{}); ok {
+			table.remove(a)
+			if action == workerguards.SendActionDropIdempotency {
+				log.Error("request answer key reused with another body", "request", a.request, "kind", a.kind, "key", a.key, "error", err)
+			} else {
+				log.Debug("request answer refused", "request", a.request, "kind", a.kind, "rebuilt", a.rebuilt, "error", err)
+			}
+			return answered, answerRefusedNow, err
+		}
 	default:
 		w.keepFailed(log, a, err)
 		return answered, answerKept, err
 	}
+	w.keepFailed(log, a, errAnswerTransition)
+	return answered, answerKept, errAnswerTransition
 }
 
 // keepFailed schedules the next send of an attempt after a transient failure
@@ -274,7 +278,10 @@ func (w *loop) abandonExpired(log *slog.Logger, table *replayTable, a *answerAtt
 		return false
 	}
 	slot := projectReplaySlot(table, a.request, a.kind, false, false, workeranswerreplay.SrvViewActiveNote)
-	stepWorkerAnswerReplay(slot, workeranswerreplay.SettleDrop{})
+	if _, ok := stepWorkerAnswerReplay(slot, workeranswerreplay.SettleDrop{}); !ok || table.pending(a.request, a.kind) != a {
+		log.Error("cannot drop expired answer", "request", a.request, "error", errAnswerTransition)
+		return true
+	}
 	table.remove(a)
 	log.Warn("request answer abandoned: still unsettled after its retention", "request", a.request, "kind", a.kind,
 		"key", a.key, "first_sent", a.firstSent, "retention", answerRetention)
@@ -315,41 +322,32 @@ func (w *loop) fallBack(ctx context.Context, log *slog.Logger, project *client.P
 	}
 	key := keyOf(c)
 	curSrv := w.deliverySrvState(key, a.request, a.srvState)
-	w.closeSettledRequestFiles(key, requests)
 	next := fallbackAttempt(c, a, requests)
 	srv := workeranswerreplay.SrvViewHolderFinal
 	if next != nil {
 		srv = workeranswerreplay.SrvViewActiveNote
 	}
 	slot := projectReplaySlot(table, a.request, a.kind, true, false, srv)
-	stepWorkerAnswerReplay(slot, workeranswerreplay.FallbackResolve{})
+	resolved, ok := stepWorkerAnswerReplay(slot, workeranswerreplay.FallbackResolve{})
+	if !ok || (resolved.Attempt == workeranswerreplay.AttemptSlotOpen) != (next != nil) {
+		w.keepFailed(log, a, errAnswerTransition)
+		return
+	}
 	if next == nil {
-		if curSrv != workerdelivery.SrvStateFinished && curSrv != workerdelivery.SrvStateRejected {
-			deliv := workerdelivery.State{
-				Srv:        curSrv,
-				Delivered:  slices.Contains(c.Delivered, a.request),
-				Stage:      workerdelivery.DelivStagePrompted,
-				TypedCount: 1,
-			}
-			if fin, ok := stepWorkerDelivery(deliv, workerdelivery.HolderFinish{}); ok {
-				w.updateDeliverySrvState(key, table, a.request, fin.Srv)
-			}
+		if !w.recordDelivery(c, table, a, workerdelivery.HolderFinish{}) {
+			w.keepFailed(log, a, errAnswerTransition)
+			return
 		}
+		w.closeSettledRequestFiles(key, requests)
 		table.remove(a)
 		log.Debug("request acknowledgement dropped: the request was answered otherwise", "request", a.request)
 		return
 	}
-	if next.srvState == workerdelivery.SrvStateTyped && curSrv == workerdelivery.SrvStateReserved {
-		deliv := workerdelivery.State{
-			Srv:        curSrv,
-			Delivered:  slices.Contains(c.Delivered, a.request),
-			Stage:      workerdelivery.DelivStagePrompted,
-			TypedCount: 1,
-		}
-		if obs, ok := stepWorkerDelivery(deliv, workerdelivery.RecordTyped{}); ok {
-			w.updateDeliverySrvState(key, table, a.request, obs.Srv)
-		}
+	if next.srvState == workerdelivery.SrvStateTyped && curSrv == workerdelivery.SrvStateReserved && !w.recordDelivery(c, table, a, workerdelivery.RecordTyped{}) {
+		w.keepFailed(log, a, errAnswerTransition)
+		return
 	}
+	w.closeSettledRequestFiles(key, requests)
 	table.replace(a, next)
 	// One fallback per request and round: a second conflict means the request
 	// moved again, and the result is not written.
@@ -368,115 +366,87 @@ func (w *loop) updateDeliverySrvState(key credentialKey, table *replayTable, req
 	}
 }
 
-func (w *loop) settleDeliveryState(c remote.Credential, table *replayTable, a *answerAttempt) {
+// recordDelivery applies the corresponding delivery transition before a
+// replay slot can be removed. An older receipt cannot regress a later state.
+func (w *loop) recordDelivery(c remote.Credential, table *replayTable, a *answerAttempt, event workerdelivery.Event) bool {
 	key := keyOf(c)
 	cur := w.deliverySrvState(key, a.request, a.srvState)
-	deliv := workerdelivery.State{
-		Srv:        cur,
-		Delivered:  slices.Contains(c.Delivered, a.request),
-		Stage:      workerdelivery.DelivStagePrompted,
-		TypedCount: 1,
+	if cur == workerdelivery.SrvStateFinished || cur == workerdelivery.SrvStateRejected {
+		return true
 	}
-	switch a.kind {
-	case answerTyped:
-		if cur == workerdelivery.SrvStateReserved {
-			if next, ok := stepWorkerDelivery(deliv, workerdelivery.RecordTyped{}); ok {
-				w.updateDeliverySrvState(key, table, a.request, next.Srv)
-			}
-		}
-	case answerResult:
-		if cur == workerdelivery.SrvStateReserved || cur == workerdelivery.SrvStateTyped {
-			if next, ok := stepWorkerDelivery(deliv, workerdelivery.RecordAck{}); ok {
-				w.updateDeliverySrvState(key, table, a.request, next.Srv)
-			}
+	deliv := workerdelivery.State{Srv: cur, Delivered: slices.Contains(c.Delivered, a.request), Stage: workerdelivery.DelivStagePrompted, TypedCount: 1}
+	if a.kind == answerRejection {
+		deliv.Stage, deliv.TypedCount = workerdelivery.DelivStageIdle, 0
+		if a.rechecked {
+			deliv.Stage = workerdelivery.DelivStageReserved
 		}
 	}
-}
-
-// reconcileReplayedDeliveryState reconciles the WorkerAnswerReplay and
-// WorkerDelivery kernels when a retried managed answer (a.failures > 0) returns
-// 2xx. A 2xx on a retry may be a stored historical idempotency receipt after
-// the holder already finished the request, so we inspect live server state
-// before stepping RecordTyped, RecordAck, or HolderFinish.
-func (w *loop) reconcileReplayedDeliveryState(ctx context.Context, project *client.Project, c remote.Credential, table *replayTable, a *answerAttempt, fallback bool) {
-	readCtx, stopRead := bounded(ctx)
-	requests, err := project.Requests(readCtx, c.TaskID)
-	stopRead()
-	if err != nil {
-		slot := projectReplaySlot(table, a.request, a.kind, false, !fallback, workeranswerreplay.SrvViewActiveNote)
-		stepWorkerAnswerReplay(slot, workeranswerreplay.SendOk{})
-		return
-	}
-	key := keyOf(c)
-	cur := w.deliverySrvState(key, a.request, a.srvState)
-	w.closeSettledRequestFiles(key, requests)
-	i := slices.IndexFunc(requests, func(r api.CollabRequest) bool { return r.ID == a.request })
-	markHolderFinished := func() {
-		slot := projectReplaySlot(table, a.request, a.kind, false, !fallback, workeranswerreplay.SrvViewHolderFinal)
-		stepWorkerAnswerReplay(slot, workeranswerreplay.SettleDrop{})
-		if cur == workerdelivery.SrvStateFinished || cur == workerdelivery.SrvStateRejected {
-			return
-		}
-		stage := workerdelivery.DelivStagePrompted
-		var typedCount uint64 = 1
-		if a.kind == answerRejection {
-			stage = workerdelivery.DelivStageIdle
-			typedCount = 0
-		}
-		deliv := workerdelivery.State{
-			Srv:        cur,
-			Delivered:  slices.Contains(c.Delivered, a.request),
-			Stage:      stage,
-			TypedCount: typedCount,
-		}
-		if fin, ok := stepWorkerDelivery(deliv, workerdelivery.HolderFinish{}); ok {
-			w.updateDeliverySrvState(key, table, a.request, fin.Srv)
-		}
-	}
-	if i == -1 {
-		markHolderFinished()
-		return
-	}
-	current := requests[i]
-	switch current.Status {
-	case api.RequestDone, api.RequestSuperseded:
-		markHolderFinished()
-	case api.RequestRejected:
-		if a.kind == answerRejection {
-			slot := projectReplaySlot(table, a.request, a.kind, false, !fallback, workeranswerreplay.SrvViewActiveNote)
-			stepWorkerAnswerReplay(slot, workeranswerreplay.SendOk{})
-			w.updateDeliverySrvState(key, table, a.request, workerdelivery.SrvStateRejected)
-			return
-		}
-		markHolderFinished()
-	case api.RequestAccepted:
-		slot := projectReplaySlot(table, a.request, a.kind, false, !fallback, workeranswerreplay.SrvViewActiveNote)
-		stepWorkerAnswerReplay(slot, workeranswerreplay.SendOk{})
-		deliv := workerdelivery.State{
-			Srv:        cur,
-			Delivered:  slices.Contains(c.Delivered, a.request),
-			Stage:      workerdelivery.DelivStagePrompted,
-			TypedCount: 1,
-		}
+	if event == nil {
 		switch a.kind {
 		case answerTyped:
-			if current.Note == typedNote && cur == workerdelivery.SrvStateReserved {
-				if next, ok := stepWorkerDelivery(deliv, workerdelivery.RecordTyped{}); ok {
-					w.updateDeliverySrvState(key, table, a.request, next.Srv)
-				}
+			if cur == workerdelivery.SrvStateTyped || cur == workerdelivery.SrvStateAcked {
+				return true
 			}
+			event = workerdelivery.RecordTyped{}
 		case answerResult:
-			if (current.Note == ackedNote || current.Note == unconfirmedNote) &&
-				(cur == workerdelivery.SrvStateReserved || cur == workerdelivery.SrvStateTyped) {
-				if next, ok := stepWorkerDelivery(deliv, workerdelivery.RecordAck{}); ok {
-					w.updateDeliverySrvState(key, table, a.request, next.Srv)
-				}
+			if cur == workerdelivery.SrvStateAcked {
+				return true
 			}
+			event = workerdelivery.RecordAck{}
+		case answerRejection:
+			event = workerdelivery.RejectProposal{}
+			if a.rechecked {
+				event = workerdelivery.RecheckReject{}
+			}
+		default:
+			return false
 		}
-	default:
-		slot := projectReplaySlot(table, a.request, a.kind, false, !fallback, workeranswerreplay.SrvViewActiveNote)
-		stepWorkerAnswerReplay(slot, workeranswerreplay.SendOk{})
 	}
+	next, ok := stepWorkerDelivery(deliv, event)
+	if !ok {
+		return false
+	}
+	w.updateDeliverySrvState(key, table, a.request, next.Srv)
+	return true
+}
+
+// A retried 2xx may be a historical receipt. Observe the live request
+// before advancing delivery. Rebuilt attempts only close a receipt slot.
+func (w *loop) settleAnswer(ctx context.Context, project *client.Project, c remote.Credential, table *replayTable, a *answerAttempt, slot workeranswerreplay.State) bool {
+	var event workeranswerreplay.Event = workeranswerreplay.SendOk{}
+	var delivery workerdelivery.Event
+	record := !a.rebuilt
+	var requests []api.CollabRequest
+	if record && a.failures > 0 {
+		readCtx, cancel := bounded(ctx)
+		var err error
+		requests, err = project.Requests(readCtx, c.TaskID)
+		cancel()
+		if err != nil {
+			// A receipt alone tells us nothing about the live delivery state.
+			_, ok := stepWorkerAnswerReplay(slot, event)
+			return ok
+		}
+		i := slices.IndexFunc(requests, func(r api.CollabRequest) bool { return r.ID == a.request })
+		if i < 0 || requests[i].Status == api.RequestDone || requests[i].Status == api.RequestSuperseded ||
+			(requests[i].Status == api.RequestRejected && a.kind != answerRejection) {
+			slot.Srv = workeranswerreplay.SrvViewHolderFinal
+			event = workeranswerreplay.SettleDrop{}
+			delivery = workerdelivery.HolderFinish{}
+		} else {
+			r := requests[i]
+			record = r.Status == api.RequestRejected && a.kind == answerRejection ||
+				r.Status == api.RequestAccepted && ((a.kind == answerTyped && r.Note == typedNote) ||
+					(a.kind == answerResult && (r.Note == ackedNote || r.Note == unconfirmedNote)))
+		}
+	}
+	if _, ok := stepWorkerAnswerReplay(slot, event); !ok || (record && !w.recordDelivery(c, table, a, delivery)) {
+		return false
+	}
+	if !a.rebuilt && a.failures > 0 {
+		w.closeSettledRequestFiles(keyOf(c), requests)
+	}
+	return true
 }
 
 // fallbackAttempt is the attempt that replaces an acknowledgement result after

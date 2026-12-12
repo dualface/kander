@@ -343,7 +343,7 @@ func (h *hostAgent) takeOrders(ctx context.Context, log *slog.Logger, c *client.
 		h.mu.Lock()
 		_, known := h.known[order.ID]
 		out := h.outcomes[order.ID]
-		queueAction := evalHostQueueOrder(accepted, known, out != nil, out != nil && out.queued, out != nil && !time.Now().Before(out.due))
+		queueAction := evalHostQueueOrder(accepted, known, out != nil, out != nil && out.queued, out != nil && !h.now().Before(out.due))
 		if accepted {
 			h.known[order.ID] = c.ServerURL()
 		}
@@ -591,7 +591,7 @@ func (h *hostAgent) settle(ctx context.Context, log *slog.Logger, project *clien
 	h.mu.Lock()
 	if out := h.outcomes[id]; out != nil {
 		out.backoff = min(max(2*out.backoff, minReportBackoff), maxReportBackoff)
-		out.due = time.Now().Add(out.backoff)
+		out.due = h.now().Add(out.backoff)
 		log.Warn("start order failure could not be reported; a later heartbeat retries it", "code", failure.Code, "error", err, "retry_in", out.backoff)
 	}
 	h.mu.Unlock()

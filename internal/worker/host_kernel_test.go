@@ -142,8 +142,9 @@ func TestHostAgentTakeOrdersAndSettleThroughKernel(t *testing.T) {
 	}
 	cl.Retries = 0
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	now := time.Unix(1000, 0)
 	agent := &hostAgent{
-		o:        Options{Home: t.TempDir(), Logger: logger},
+		o:        Options{Home: t.TempDir(), Logger: logger, Now: func() time.Time { return now }},
 		log:      logger,
 		queue:    make(chan queuedOrder, 8),
 		known:    map[string]string{},
@@ -186,8 +187,17 @@ func TestHostAgentTakeOrdersAndSettleThroughKernel(t *testing.T) {
 		agent.mu.Unlock()
 		t.Fatalf("expected outcome with initial backoff %v, got %+v", minReportBackoff, out)
 	}
-	out.due = time.Now().Add(-time.Second)
+	due := out.due
 	agent.mu.Unlock()
+	if !due.Equal(now.Add(minReportBackoff)) {
+		t.Fatalf("retry scheduled outside injected clock: %s", due)
+	}
+	now = due.Add(-time.Nanosecond)
+	agent.takeOrders(t.Context(), logger, cl, acceptedOrders)
+	if len(agent.queue) != 0 {
+		t.Fatal("queued before injected deadline")
+	}
+	now = due
 
 	agent.takeOrders(t.Context(), logger, cl, acceptedOrders)
 	if len(agent.queue) != 1 {

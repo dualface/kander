@@ -123,7 +123,7 @@ func (w *loop) readyRequests(ctx context.Context, log *slog.Logger, project *cli
 			task, shown = &t, w.o.Now()
 			window, session = board.MetadataFrom(task.Text, board.FieldWindow), board.MetadataFrom(task.Text, board.FieldSession)
 		}
-		if w.rejectUnusable(ctx, log, project, c, r, *task) {
+		if w.rejectUnusable(ctx, log, project, c, r, *task, false) {
 			continue
 		}
 		switch evalRouteEligible(window, session, c.Window, c.Session) {
@@ -157,7 +157,7 @@ func (w *loop) readyRequests(ctx context.Context, log *slog.Logger, project *cli
 // sent; a rejection that was refused or abandoned is not registered again
 // either, whatever state it left on the server. The result does not depend on it. Any
 // other request is left alone.
-func (w *loop) rejectUnusable(ctx context.Context, log *slog.Logger, project *client.Project, c *remote.Credential, r api.CollabRequest, task api.Task) bool {
+func (w *loop) rejectUnusable(ctx context.Context, log *slog.Logger, project *client.Project, c *remote.Credential, r api.CollabRequest, task api.Task, rechecked bool) bool {
 	var alreadyRejecting, expired, revMatches bool
 	if r.Dispatch != nil {
 		alreadyRejecting = w.replayTableOf(keyOf(*c)).rejecting(r.ID)
@@ -168,11 +168,15 @@ func (w *loop) rejectUnusable(ctx context.Context, log *slog.Logger, project *cl
 	case workerguards.ProposalVerdictDropAlreadyRejecting:
 		return true
 	case workerguards.ProposalVerdictRejectExpired:
-		w.rejectExpired(ctx, log, project, c, r)
+		w.rejectExpired(ctx, log, project, c, r, rechecked)
 		return true
 	case workerguards.ProposalVerdictRejectStale:
 		body := api.CollabAnswer{Status: api.RequestRejected, ExpectedRevision: r.Revision, Note: staleNote}
-		w.submitAnswer(ctx, log, project, *c, &answerAttempt{request: r.ID, kind: answerRejection, key: staleKey(c.ExecutionID, r.ID), body: body})
+		w.submitAnswer(ctx, log, project, *c, &answerAttempt{
+			request: r.ID, kind: answerRejection, rechecked: rechecked,
+			srvState: projectWorkerDelivery(r, false, workerdelivery.DelivStageIdle, 0).Srv,
+			key:      staleKey(c.ExecutionID, r.ID), body: body,
+		})
 		return true
 	default:
 		return false
@@ -183,14 +187,18 @@ func (w *loop) rejectUnusable(ctx context.Context, log *slog.Logger, project *cl
 // elapsed. While the delivery of the execution is blocked, the note names the
 // reason, so the one who sent the proposal can tell a blocked terminal from an
 // idle agent. The blocked state itself does not change.
-func (w *loop) rejectExpired(ctx context.Context, log *slog.Logger, project *client.Project, c *remote.Credential, r api.CollabRequest) {
+func (w *loop) rejectExpired(ctx context.Context, log *slog.Logger, project *client.Project, c *remote.Credential, r api.CollabRequest, rechecked bool) {
 	note := expiredNote
 	if state, blocked := w.blockOf(keyOf(*c)); blocked {
 		note += fmt.Sprintf("; delivery was blocked before sending since %s: %s", state.since.UTC().Format(time.RFC3339), state.reason)
 		log.Warn("dispatch proposal expired while request delivery was blocked", "request", r.ID, "blocked_since", state.since, "reason", state.reason)
 	}
 	body := api.CollabAnswer{Status: api.RequestRejected, ExpectedRevision: r.Revision, Note: note}
-	w.submitAnswer(ctx, log, project, *c, &answerAttempt{request: r.ID, kind: answerRejection, key: expiredKey(c.ExecutionID, r.ID, note), body: body})
+	w.submitAnswer(ctx, log, project, *c, &answerAttempt{
+		request: r.ID, kind: answerRejection, rechecked: rechecked,
+		srvState: projectWorkerDelivery(r, false, workerdelivery.DelivStageIdle, 0).Srv,
+		key:      expiredKey(c.ExecutionID, r.ID, note), body: body,
+	})
 }
 
 // reservedUntyped reports a request this worker reserved and never typed, the
@@ -230,10 +238,16 @@ func (w *loop) recheckProposal(ctx context.Context, log *slog.Logger, project *c
 		log.Warn("reading the task failed", "request", r.ID, "error", err)
 		return false, false
 	}
-	if w.rejectUnusable(ctx, log, project, c, r, task) {
+	if w.rejectUnusable(ctx, log, project, c, r, task, true) {
 		return false, true
 	}
 	return true, false
+}
+
+func abortDelivery(log *slog.Logger, id string, deliv workerdelivery.State) {
+	if _, ok := stepWorkerDelivery(deliv, workerdelivery.AbortBeforeMark{}); !ok {
+		log.Error("delivery abort rejected", "request", id)
+	}
 }
 
 // deliverResolved reserves the delivery of a request whose target was resolved,
@@ -278,10 +292,8 @@ func (w *loop) deliverResolved(ctx context.Context, log *slog.Logger, project *c
 	}
 	if resumed && r.Dispatch != nil {
 		if usable, rejected := w.recheckProposal(ctx, log, project, c, r); !usable {
-			if rejected {
-				stepWorkerDelivery(deliv, workerdelivery.RecheckReject{})
-			} else {
-				stepWorkerDelivery(deliv, workerdelivery.AbortBeforeMark{})
+			if !rejected {
+				abortDelivery(log, r.ID, deliv)
 			}
 			return rejected
 		}
@@ -292,25 +304,30 @@ func (w *loop) deliverResolved(ctx context.Context, log *slog.Logger, project *c
 	marker := newAckMarker()
 	dir, path, err := w.o.CreateRequestFile(requestBody(c.TaskID, r, marker))
 	if err != nil {
-		stepWorkerDelivery(deliv, workerdelivery.AbortBeforeMark{})
+		abortDelivery(log, r.ID, deliv)
 		log.Error("private request file could not be created; nothing was typed", "request", r.ID, "error", err)
 		return false
 	}
 	save := func(saved remote.Credential) error { return remote.WriteCredential(w.o.Home, saved) }
 	if err := markDelivered(c, r.ID, save); err != nil {
-		stepWorkerDelivery(deliv, workerdelivery.AbortBeforeMark{})
+		abortDelivery(log, r.ID, deliv)
 		w.closeRequestDir(log, r.ID, dir)
 		log.Error("request delivery intent could not be saved", "request", r.ID, "error", err)
 		return false
 	}
 	deliv, ok = stepWorkerDelivery(deliv, workerdelivery.MarkDelivered{})
 	if !ok || !workerdelivery.CanType(deliv, workerDeliveryParams) {
+		w.closeRequestDir(log, r.ID, dir)
 		return false
 	}
 	err = target.Prompt(requestPointer(c.TaskID, r, path))
 	typedAt := w.o.Now()
-	deliv, _ = stepWorkerDelivery(deliv, workerdelivery.TypePrompt{Ok: err == nil})
+	deliv, ok = stepWorkerDelivery(deliv, workerdelivery.TypePrompt{Ok: err == nil})
 	scope := w.keepRequestFile(ctx, keyOf(*c), r.ID, dir, typedAt.Add(requestFileRetention))
+	if !ok {
+		log.Error("delivery prompt transition rejected; automatic retry suppressed", "request", r.ID)
+		return false
+	}
 	if err != nil {
 		log.Warn("request delivery outcome unresolved; automatic retry suppressed", "request", r.ID, "error", err)
 		return false
@@ -321,7 +338,7 @@ func (w *loop) deliverResolved(ctx context.Context, log *slog.Logger, project *c
 	body := api.CollabAnswer{Status: api.RequestAccepted, ExpectedRevision: accepted.Revision, Note: typedNote}
 	typed, outcome, _ := w.submitAnswer(ctx, log, project, *c, &answerAttempt{
 		request: r.ID, kind: answerTyped, key: contentKey(c.ExecutionID, r.ID, body), body: body,
-		srvState: workerdelivery.SrvStateReserved,
+		srvState: deliv.Srv,
 	})
 	// Without a 2xx the typed note may or may not be committed: the result
 	// expects the reservation revision, and its fallback covers a committed

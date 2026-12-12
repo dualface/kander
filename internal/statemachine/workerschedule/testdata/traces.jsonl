@@ -1,0 +1,5 @@
+{"machine":"workerschedule","params":[{"limit":4}],"traces":1}
+{"params":0,"trace":0,"step":0,"state":{"delay":0},"event":{"event":"backoff","args":{"pastTTL":true,"first":1,"cap":4}},"accepted":true,"next":{"delay":1},"queries":{}}
+{"params":0,"trace":0,"step":1,"state":{"delay":1},"event":{"event":"backoff","args":{"pastTTL":true,"first":1,"cap":4}},"accepted":true,"next":{"delay":2},"queries":{}}
+{"params":0,"trace":0,"step":2,"state":{"delay":2},"event":{"event":"backoff","args":{"pastTTL":true,"first":1,"cap":4}},"accepted":true,"next":{"delay":4},"queries":{}}
+{"params":0,"trace":0,"step":3,"state":{"delay":4},"event":{"event":"backoff","args":{"pastTTL":true,"first":1,"cap":4}},"accepted":true,"next":{"delay":4},"queries":{}}

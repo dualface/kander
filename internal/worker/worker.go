@@ -30,6 +30,7 @@ import (
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/servicectl"
+	"github.com/dualface/kander/v2/internal/statemachine/workerschedule"
 	"github.com/dualface/kander/v2/internal/version"
 )
 
@@ -698,11 +699,11 @@ func (w *loop) stopMarked(ctx context.Context, stopped map[credentialKey]struct{
 	return true
 }
 
-// marked reports whether a lease is marked lost and not stopped yet.
-func (w *loop) marked() bool {
+// marksClear checks the marks after the renewal goroutine has joined.
+func (w *loop) marksClear() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return len(w.lostMarks) > 0
+	return scheduleAllows(workerschedule.ClearMarks{Renewing: w.renewing != nil, Marked: len(w.lostMarks) > 0})
 }
 
 // warnSlow logs a round that took longer than the shortest renewal interval of

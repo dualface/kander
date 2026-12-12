@@ -14,6 +14,7 @@ import (
 	"github.com/dualface/kander/v2/internal/probe"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/statemachine/workerhandover"
 	"github.com/dualface/kander/v2/internal/version"
 )
 
@@ -215,6 +216,36 @@ const (
 	handoverTaken                       // another worker holds the lock now; exit
 )
 
+type handoverFlow struct {
+	state workerhandover.State
+}
+
+type handoverStep struct {
+	event  workerhandover.Event
+	effect func()
+}
+
+func (f *handoverFlow) advance(event workerhandover.Event) bool {
+	next, ok := workerhandover.Step(f.state, event, workerhandover.Params{})
+	emitWorkerKernelTrace("workerhandover", f.state, event, next, ok)
+	if ok {
+		f.state = next
+	}
+	return ok
+}
+
+// Each synchronous effect must complete before the next transition. A
+// rejected transition cannot release the lock or start a background loop.
+func (f *handoverFlow) apply(steps ...handoverStep) error {
+	for _, step := range steps {
+		if !f.advance(step.event) {
+			return fmt.Errorf("worker handover rejected %T in phase %d", step.event, f.state.Phase)
+		}
+		step.effect()
+	}
+	return nil
+}
+
 // tryHandover hands the work to the replaced binary once. The order is fixed:
 // probe with renewals running, stop background work, release the lock,
 // start and confirm. Resume work only after taking the lock back.
@@ -224,13 +255,15 @@ func (w *loop) tryHandover(ctx context.Context, h *handover, lock *workerLock) (
 		w.host.resumeOrders()
 		return handoverNone, nil
 	}
-	if !w.host.pauseOrders() {
+	idle := w.host.pauseOrders()
+	if !idle {
 		return handoverNone, nil
 	}
 	log := w.o.Logger.With("executable", h.executable)
-	if err := w.o.Probe(ctx, h.executable); err != nil {
+	probeErr := w.o.Probe(ctx, h.executable)
+	if probeErr != nil {
 		w.host.resumeOrders()
-		log.Warn("replaced worker binary is not usable; handover skipped", "error", err)
+		log.Warn("replaced worker binary is not usable; handover skipped", "error", probeErr)
 		h.fail(w.o, current)
 		return handoverNone, nil
 	}
@@ -238,23 +271,34 @@ func (w *loop) tryHandover(ctx context.Context, h *handover, lock *workerLock) (
 		w.host.resumeOrders()
 		return handoverNone, nil
 	}
-	if !w.settleLostMarks(ctx) {
+	clear := w.settleLostMarks(ctx)
+	flow := handoverFlow{state: workerhandover.Initial(workerhandover.Params{})}
+	if !flow.advance(workerhandover.DrainRenewals{Idle: idle, ProbePassed: probeErr == nil, MarksClear: clear}) {
+		if clear {
+			w.startRenewals(ctx)
+		}
 		w.host.resumeOrders()
 		log.Warn("a lost lease could not be stopped yet; handover postponed")
 		return handoverNone, nil
 	}
 	// The refresh supervisor writes worker.json: paused before the release, it cannot overwrite
 	// the record of the successor with this worker's pid, version, and managed flag.
-	w.stopHost()
-	w.stopPolicyRefresh()
-	w.stopAckObservers()
-	w.stopReclaim()
-	w.env.stopRefresh()
-	w.stopLogCap()
-	lock.release()
+	if err := flow.apply(
+		handoverStep{workerhandover.StopHost{}, w.stopHost},
+		handoverStep{workerhandover.StopPolicy{}, w.stopPolicyRefresh},
+		handoverStep{workerhandover.StopObservers{}, w.stopAckObservers},
+		handoverStep{workerhandover.StopReclaim{}, w.stopReclaim},
+		handoverStep{workerhandover.StopEnvironment{}, w.env.stopRefresh},
+		handoverStep{workerhandover.StopLog{}, w.stopLogCap},
+		handoverStep{workerhandover.ReleaseLock{}, lock.release},
+	); err != nil {
+		return handoverNone, err
+	}
 	if w.o.ExitOnHandover {
 		// The service manager starts the replaced binary once this process exits.
-		w.closeRequestFiles()
+		if err := flow.apply(handoverStep{workerhandover.Retire{}, w.closeRequestFiles}); err != nil {
+			return handoverNone, err
+		}
 		log.Info("worker exits for its service manager to start the replaced binary", "old_version", version.String())
 		return handoverDone, nil
 	}
@@ -263,26 +307,34 @@ func (w *loop) tryHandover(ctx context.Context, h *handover, lock *workerLock) (
 		err = w.confirm(ctx, next)
 	}
 	if err == nil {
-		w.closeRequestFiles()
+		if err := flow.apply(handoverStep{workerhandover.Retire{}, w.closeRequestFiles}); err != nil {
+			return handoverNone, err
+		}
 		log.Info("worker handed over", "old_version", version.String(), "new_pid", next.PID())
 		return handoverDone, nil
 	}
 	log.Error("worker handover failed; continuing with this binary", "error", err)
 	h.fail(w.o, current)
-	if err := lock.acquire(ctx); errors.Is(err, ErrRunning) {
-		// Another worker took the lock meanwhile; it serves this home now.
-		return handoverTaken, nil
-	} else if err != nil {
-		return handoverNone, err
+	acquireErr := lock.acquire(ctx)
+	if !flow.advance(workerhandover.RetakeLock{Acquired: acquireErr == nil}) {
+		if errors.Is(acquireErr, ErrRunning) {
+			// Another worker took the lock meanwhile; it serves this home now.
+			return handoverTaken, flow.apply(handoverStep{workerhandover.Retire{}, w.closeRequestFiles})
+		}
+		if acquireErr != nil {
+			return handoverNone, acquireErr
+		}
+		return handoverNone, errors.New("worker handover rejected lock recovery")
 	}
-	w.startLogCap(ctx)
-	w.startRenewals(ctx)
-	w.startPolicyRefresh(ctx)
-	w.env.startRefresh(ctx)
-	w.startReclaim(ctx)
-	w.startHost(ctx)
-	w.resumeAckObservers()
-	return handoverNone, nil
+	return handoverNone, flow.apply(
+		handoverStep{workerhandover.StartLog{}, func() { w.startLogCap(ctx) }},
+		handoverStep{workerhandover.StartRenewals{}, func() { w.startRenewals(ctx) }},
+		handoverStep{workerhandover.StartPolicy{}, func() { w.startPolicyRefresh(ctx) }},
+		handoverStep{workerhandover.StartEnvironment{}, func() { w.env.startRefresh(ctx) }},
+		handoverStep{workerhandover.StartReclaim{}, func() { w.startReclaim(ctx) }},
+		handoverStep{workerhandover.StartHost{}, func() { w.startHost(ctx) }},
+		handoverStep{workerhandover.ResumeObservers{}, w.resumeAckObservers},
+	)
 }
 
 // settleLostMarks stops the agents of the leases marked lost before the
@@ -300,7 +352,7 @@ func (w *loop) settleLostMarks(ctx context.Context) bool {
 		for w.stopMarked(ctx, stopped) {
 		}
 		w.stopRenewals()
-		if !w.marked() {
+		if w.marksClear() {
 			return true
 		}
 		w.startRenewals(ctx)

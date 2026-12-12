@@ -330,7 +330,7 @@ func waitGroupGoBodyLabel(arg ast.Expr) string {
 // dispatch site (8 sites) and verifies 1-to-1 correspondence with the sub-tables
 // in docs/workflow-entry-coverage.md, plus AST-verifies every recover branch,
 // every background loop entrypoint in Execution outside HTTP, and every
-// background goroutine launch file in internal/server.
+// background goroutine launch file in internal/server and internal/worker.
 func TestWorkflowCoverageASTGate(t *testing.T) {
 	docBytes, err := os.ReadFile(filepath.Join("..", "..", "docs", "workflow-entry-coverage.md"))
 	if err != nil {
@@ -532,6 +532,7 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 		astLoops := []loopSpec{
 			{"../internal/server/board_recovery.go", "board_recovery.go", "recoverBoardTransactions"},
 			{"../internal/worker/worker.go", filepath.Join("..", "worker", "worker.go"), "Serve"},
+			{"../internal/worker/reclaim.go", filepath.Join("..", "worker", "reclaim.go"), "startReclaim"},
 			{"../internal/remote/integrate.go", filepath.Join("..", "remote", "integrate.go"), "Integrate"},
 			{"../internal/board/prune.go", filepath.Join("..", "board", "prune.go"), "PruneArchived"},
 			{"../internal/server/start_orders.go", "start_orders.go", "runStartOrderSweeps"},
@@ -604,10 +605,6 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 		//    launches keyed by exact `(file, enclosingFunc, callee)` signature
 		//    and exact multiplicity, plus bidirectional coupling from every
 		//    long-lived server background loop to `## Execution outside HTTP`.
-		type launchSpec struct {
-			count   int
-			docLink string // non-empty for long-lived background loops documented in Execution outside HTTP
-		}
 		expectedLaunches := map[string]launchSpec{
 			"server.go:Open:go:s.runStartOrderSweeps":                                                         {count: 1, docLink: "../internal/server/start_orders.go"},
 			"server.go:Open:wg.Go:s.openWorkers.Go(s.reopenProject)":                                          {count: 1, docLink: "../internal/server/project_reopen.go"},
@@ -622,58 +619,94 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 			"main.go:RunForeground:go:func()":                                                                 {count: 2},
 			"main.go:watchImportInterrupt:go:func()":                                                          {count: 1},
 		}
-		actualLaunches := make(map[string]int)
-		entries, err := os.ReadDir(".")
-		if err != nil {
-			t.Fatal(err)
+		checkLaunches(t, ".", expectedLaunches, docLoopLinks)
+		checkLaunches(t, filepath.Join("..", "worker"), workerLaunches(t, doc), docLoopLinks)
+	})
+}
+
+type launchSpec struct {
+	count   int
+	docLink string // non-empty for long-lived background loops documented in Execution outside HTTP
+}
+
+// The inventory is an independent, count-sensitive contract. It includes
+// platform-specific files even when the current build excludes them.
+func workerLaunches(t *testing.T, doc string) map[string]launchSpec {
+	t.Helper()
+	const header = "### Worker goroutine launches\n\n| Launch site | Count | Lifetime |\n| --- | --- | --- |\n"
+	_, table, ok := strings.Cut(doc, header)
+	if !ok {
+		t.Fatal("missing worker goroutine inventory")
+	}
+	table, _, _ = strings.Cut(table, "\n\n")
+	launches := map[string]launchSpec{}
+	for row := range strings.SplitSeq(table, "\n") {
+		cols := strings.Split(strings.Trim(row, "|"), "|")
+		if len(cols) != 3 || strings.TrimSpace(cols[2]) == "" {
+			t.Fatalf("invalid worker launch row %q", row)
 		}
-		for _, ent := range entries {
-			name := ent.Name()
-			if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-				continue
+		key := strings.Trim(strings.TrimSpace(cols[0]), "`")
+		count, err := strconv.Atoi(strings.TrimSpace(cols[1]))
+		if err != nil || count < 1 || launches[key].count != 0 {
+			t.Fatalf("invalid count or duplicate worker launch %q", row)
+		}
+		launches[key] = launchSpec{count: count}
+	}
+	return launches
+}
+
+func checkLaunches(t *testing.T, dir string, expectedLaunches map[string]launchSpec, docLoopLinks map[string]bool) {
+	t.Helper()
+	actualLaunches := make(map[string]int)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		fset, f := parseASTFile(t, filepath.Join(dir, name))
+		for _, decl := range f.Decls {
+			enclosing := "<package>"
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				enclosing = fn.Name.Name
 			}
-			fset, f := parseASTFile(t, name)
-			for _, decl := range f.Decls {
-				fn, ok := decl.(*ast.FuncDecl)
-				if !ok || fn.Body == nil {
-					continue
-				}
-				enclosing := fn.Name.Name
-				ast.Inspect(fn.Body, func(n ast.Node) bool {
-					switch node := n.(type) {
-					case *ast.GoStmt:
-						key := name + ":" + enclosing + ":go:" + callTargetLabel(node.Call.Fun)
+			ast.Inspect(decl, func(n ast.Node) bool {
+				switch node := n.(type) {
+				case *ast.GoStmt:
+					key := name + ":" + enclosing + ":go:" + callTargetLabel(node.Call.Fun)
+					actualLaunches[key]++
+					if _, ok := expectedLaunches[key]; !ok {
+						t.Errorf("undocumented goroutine launch %q (%s): register in Execution outside HTTP and AST gate",
+							key, fset.Position(node.Pos()))
+					}
+				case *ast.CallExpr:
+					se, ok := ast.Unparen(node.Fun).(*ast.SelectorExpr)
+					if ok && se.Sel.Name == "Go" && len(node.Args) == 1 {
+						key := name + ":" + enclosing + ":wg.Go:" + callTargetLabel(se) + "(" + waitGroupGoBodyLabel(node.Args[0]) + ")"
 						actualLaunches[key]++
 						if _, ok := expectedLaunches[key]; !ok {
-							t.Errorf("undocumented goroutine launch %q (%s): register in Execution outside HTTP and AST gate",
+							t.Errorf("undocumented WaitGroup.Go launch %q (%s): register in Execution outside HTTP and AST gate",
 								key, fset.Position(node.Pos()))
 						}
-					case *ast.CallExpr:
-						se, ok := node.Fun.(*ast.SelectorExpr)
-						if ok && se.Sel.Name == "Go" && len(node.Args) == 1 {
-							key := name + ":" + enclosing + ":wg.Go:" + callTargetLabel(se) + "(" + waitGroupGoBodyLabel(node.Args[0]) + ")"
-							actualLaunches[key]++
-							if _, ok := expectedLaunches[key]; !ok {
-								t.Errorf("undocumented WaitGroup.Go launch %q (%s): register in Execution outside HTTP and AST gate",
-									key, fset.Position(node.Pos()))
-							}
-						}
 					}
-					return true
-				})
-			}
+				}
+				return true
+			})
 		}
-		// Bidirectional check: every registered goroutine launch must exist with exact count,
-		// and every long-lived server background loop must be present in Execution outside HTTP.
-		for key, spec := range expectedLaunches {
-			if got := actualLaunches[key]; got != spec.count {
-				t.Errorf("goroutine launch %q count = %d, want %d (update AST gate and Execution outside HTTP if changed)",
-					key, got, spec.count)
-			}
-			if spec.docLink != "" && !docLoopLinks[spec.docLink] {
-				t.Errorf("AST-discovered server background loop %q expects %q in Execution outside HTTP doc table",
-					key, spec.docLink)
-			}
+	}
+	// Bidirectional check: every registered goroutine launch must exist with exact count,
+	// and every long-lived background loop must be present in Execution outside HTTP.
+	for key, spec := range expectedLaunches {
+		if got := actualLaunches[key]; got != spec.count {
+			t.Errorf("goroutine launch %q count = %d, want %d (update AST gate and Execution outside HTTP if changed)",
+				key, got, spec.count)
 		}
-	})
+		if spec.docLink != "" && !docLoopLinks[spec.docLink] {
+			t.Errorf("AST-discovered background loop %q expects %q in Execution outside HTTP doc table",
+				key, spec.docLink)
+		}
+	}
 }

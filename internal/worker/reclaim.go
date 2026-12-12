@@ -9,6 +9,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/statemachine/workerschedule"
 )
 
 // The reclaim loop removes the task worktrees of terminal cards of the projects
@@ -40,12 +41,9 @@ type reclaimTarget struct {
 // startReclaim starts the reclaim loop when the worker reclaims worktrees. It
 // does nothing while the loop runs.
 func (w *loop) startReclaim(ctx context.Context) {
-	if !w.o.ReclaimWorktrees {
-		return
-	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.reclaiming != nil {
+	if !scheduleAllows(workerschedule.StartLoop{Enabled: w.o.ReclaimWorktrees, Running: w.reclaiming != nil}) {
 		return
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -98,7 +96,7 @@ func (w *loop) reclaimRound(ctx context.Context) {
 	for _, target := range targets {
 		// The round never cancels a card: a removal cut short can leave a
 		// directory that no later run takes for clean.
-		if ctx.Err() != nil || w.o.Now().Sub(started) > reclaimRoundBudget-remote.TaskWorktreeTimeout {
+		if !admitReclaimCard(ctx.Err() != nil, w.o.Now().Sub(started)) {
 			return
 		}
 		w.reclaimCard(ctx, log, target)
@@ -197,7 +195,7 @@ func (w *loop) reclaimCard(ctx context.Context, log *slog.Logger, target reclaim
 		w.warnReclaim(log, target.key+"\x00show", "card could not be read", "error", err.Error())
 		return
 	}
-	if !remote.TerminalState(card.State) {
+	if !scheduleAllows(workerschedule.Reclaim{Terminal: remote.TerminalState(card.State), Cancelled: ctx.Err() != nil}) {
 		return
 	}
 	reclaim := w.o.reclaimTask
@@ -211,7 +209,7 @@ func (w *loop) reclaimCard(ctx context.Context, log *slog.Logger, target reclaim
 	for _, kept := range report.Kept {
 		// A running executor is the normal wait; one whose stop cannot be
 		// confirmed may keep the worktree for good, so it warns.
-		if kept.Wait == remote.WorktreeWaitExecutor {
+		if scheduleAllows(workerschedule.QuietWait{Executor: kept.Wait == remote.WorktreeWaitExecutor, Unconfirmed: kept.Wait == remote.WorktreeWaitUnconfirmed}) {
 			log.Debug("task worktree kept", "entry", kept.ID, "reason", kept.Reason)
 			continue
 		}
