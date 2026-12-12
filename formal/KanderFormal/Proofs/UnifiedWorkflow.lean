@@ -1,3 +1,4 @@
+import KanderFormal.Proofs.UnifiedWorkflowNegatives
 import KanderFormal.Proofs.UnifiedWorkflowProgress
 import KanderFormal.Proofs.MultiTakeoverRefusals
 import KanderFormal.Proofs.UnifiedWorkflowReworkWitness
@@ -222,6 +223,18 @@ private theorem review_prefix :
   .cons (review_step Rework.seal_plan (by intro _ h; cases h)) (
   .nil _)))))))))
 
+private theorem no_done_before_records {a b : MultiTakeoverModel.MultiState}
+    (path : WorkflowProgress.Path MultiTakeoverProgress.BeforeFinish a b)
+    (start : ∀ m ∈ a.members, m.card.col ≠ 4) :
+    ∀ m ∈ b.members, m.card.col ≠ 4 := by
+  induction path with
+  | nil => exact start
+  | cons edge _ ih =>
+    apply ih
+    intro m hm done
+    obtain ⟨old, mem, _, was⟩ := edge.2 m hm done
+    exact start old mem was
+
 /-- Execution from an open finding through a dispatched fix, follow-up review,
 competing takeover pushes, author records, completion, both triage decisions
 and durable publication for exactly the three delivered members. -/
@@ -229,6 +242,13 @@ theorem unified_rework_residual_takeover_to_issue_witness :
     ∃ (v : UnifiedState) (sysEnd : IssueProviderModel.Sys),
       WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified v ∧
       UnifiedInv witnessUnifiedConfig v ∧
+      (∃ cut, WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified cut ∧
+        MultiTakeoverDeliveryConfirmed cut.multiTakeover ∧
+        cut.residual.ledger.cards "t1" = none ∧
+        (∀ t m, UnifiedStep witnessUnifiedConfig cut t → t.multiTakeover.members[0]? = some m →
+          m.card.col ≠ 4) ∧
+        ResidualLedgerModel.triageBatchStep cut.residual.ledger 2 "owner" "" true false false
+          [Ledger.decision "t1"] = none) ∧
       v.residual = Ledger.triaged ∧
       unifiedOutcomes v = some MultiTakeoverProgress.goals4 ∧
       3 ≤ v.multiTakeover.coord.gen ∧
@@ -352,7 +372,21 @@ theorem unified_rework_residual_takeover_to_issue_witness :
   have pFull : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified v :=
     pTo5.append (.cons hStepAdm (lift_issueClient_path rd rfl pIss))
   have hInvV := (unified_safety_invariants pFull hInv0).1
-  exact ⟨v, sysEnd, pFull, hInvV, rfl, hOut5, hC3, hT4, hCom3, hCom4, hRef1, hAdv1, rfl, hSat, hRB, hWsEnd⟩
+  have pre : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified u4 :=
+    (pServe.append review_prefix).append (.cons hS1 (.cons hS2 (.cons hS3 pBefore)))
+  have early := no_done_before_records before (by
+    intro m mem
+    change m ∈ [MultiTakeoverModel.initSlot 1 .deliver, MultiTakeoverModel.initSlot 2 .deliver,
+      MultiTakeoverModel.initSlot 3 .cancel, MultiTakeoverModel.initSlot 4 .deliver] at mem
+    simp at mem
+    rcases mem with rfl | rfl | rfl | rfl <;> decide)
+  have refuses : ∀ t m, UnifiedStep witnessUnifiedConfig u4 t →
+      t.multiTakeover.members[0]? = some m → m.card.col ≠ 4 := by
+    intro t m ht hm
+    apply missing_record_refuses_finish ht 0 m (Ledger.active "t1") hm (fun n hn _ => early n hn) rfl rfl
+    rintro ⟨_, hc, _⟩
+    cases hc
+  exact ⟨v, sysEnd, pFull, hInvV, ⟨u4, pre, confirmed, rfl, refuses, rfl⟩, rfl, hOut5, hC3, hT4, hCom3, hCom4, hRef1, hAdv1, rfl, hSat, hRB, hWsEnd⟩
 
 /-! ## Direct Cross-Subsystem Negative Controls (on single `u.residual.core`!) -/
 
