@@ -1,3 +1,4 @@
+import KanderFormal.Proofs.UnifiedWorkflowProdClock
 import KanderFormal.Proofs.UnifiedWorkflowProgress
 import KanderFormal.Proofs.UnifiedWorkflowRefinementOps
 
@@ -730,6 +731,7 @@ def audited : List Lean.Name :=
     ``prod_step_refines_unified,
     ``evalProdWrite_rejected_preserves_readView,
     ``evalProdWrite_accepted_refines_prodStep,
+    ``fromUnified_wf, ``ProdWellFormed.clockAgreement, ``reachable_expiry_boundary,
     ``passive_projection, ``expire_at_deadline, ``observation_at_deadline,
     ``clock_advance_flips_visibleClaim_lapsed,
     ``renew_refreshes_claimExpiresAt_and_keeps_visibleClaim_live,

@@ -168,7 +168,7 @@ private theorem local_path (cfg : UnifiedConfig) (clear : Bool) :
     (.cons (.stepWorkerRequest e8 fresh ready) (.nil _))))))))
 
 private def todo : MemberSlot := { initSlot 1 .deliver with card := ⟨1, true, 0, false⟩ }
-private def claimed : MemberSlot := { todo with card := ⟨2, true, 0, false⟩, claim := first }
+def claimed : MemberSlot := { todo with card := ⟨2, true, 0, false⟩, claim := first }
 private def lapsed : MemberSlot := { claimed with claim := ⟨true, 2, 1, false⟩ }
 private def successor : MemberSlot := { lapsed with claim := ⟨true, 2, 2, true⟩ }
 private def atMember (m : MemberSlot) : MultiState := { mt0 with members := [m] }
