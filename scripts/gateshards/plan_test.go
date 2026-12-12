@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +21,56 @@ func TestCommittedPlanIsValid(t *testing.T) {
 	}
 	if !slices.Equal(names, []string{"ubuntu", "macos", "windows"}) {
 		t.Errorf("platforms %v, want ubuntu, macos, windows", names)
+	}
+}
+
+func TestWindowsServerRosterTestsHaveDedicatedShards(t *testing.T) {
+	plan, err := LoadPlan(filepath.Join("..", "..", filepath.FromSlash(defaultPlan)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	windows, err := plan.Platform("windows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []string{
+		"TestGroupDeliveryRosterBoundaries",
+		"TestMultiTakeoverPaged257RosterAcrossCoordinatorAndTargetTakeover",
+	}
+	shardsByTest := map[string]string{}
+	var ownerSkip *regexp.Regexp
+	for _, shard := range windows.Shards {
+		calls := Calls(windows, &shard, []string{"internal/server"})
+		for _, call := range calls {
+			if !slices.Contains(call.Args, "./internal/server") {
+				continue
+			}
+			if call.Name == "internal-server-owner" {
+				if index := slices.Index(call.Args, "-skip"); index >= 0 {
+					ownerSkip, err = regexp.Compile(call.Args[index+1])
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			for _, name := range tests {
+				if !slices.Contains(call.Args, exactTests([]string{name})) {
+					continue
+				}
+				if len(calls) != 1 {
+					t.Errorf("%s shares Windows shard %s with other calls", name, shard.Name)
+				}
+				if previous := shardsByTest[name]; previous != "" {
+					t.Errorf("%s is in both Windows shards %s and %s", name, previous, shard.Name)
+				}
+				shardsByTest[name] = shard.Name
+			}
+		}
+	}
+	for _, name := range tests {
+		if shardsByTest[name] == "" || ownerSkip == nil || !ownerSkip.MatchString(name) {
+			t.Errorf("%s needs a dedicated Windows shard and an owner exclusion", name)
+		}
 	}
 }
 
