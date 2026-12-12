@@ -112,6 +112,39 @@ func ReviewerFor(cfg *Config, scale, role string) string {
 	return agent
 }
 
+// ReviewModelFor resolves overrides only for their owning reviewer. Bound entries
+// inherit empty values directly from that agent, never from legacy role keys.
+// Unbound legacy entries belong to the configured reviewer at the requested scale.
+func ReviewModelFor(cfg *Config, agent, role, scale string) (model, effort string) {
+	if cfg == nil {
+		return "", ""
+	}
+	if role == CombinedReviewRole {
+		return combinedReviewModel(cfg, agent, scale)
+	}
+	agentEntry := cfg.Models.Review[agent]
+	roleEntry := cfg.Models.ReviewRoles[role]
+	owner := roleEntry[scale+"_agent"]
+	if owner != "" && owner != agent || owner == "" && ReviewerFor(cfg, scale, role) != agent {
+		return agentEntry["model"], agentEntry["effort"]
+	}
+	model = roleEntry[scale+"_model"]
+	if model == "" && owner == "" {
+		model = roleEntry["model"]
+	}
+	if model == "" {
+		model = agentEntry["model"]
+	}
+	effort = roleEntry[scale+"_effort"]
+	if effort == "" && owner == "" {
+		effort = roleEntry["effort"]
+	}
+	if effort == "" {
+		effort = agentEntry["effort"]
+	}
+	return model, effort
+}
+
 func normalizeReviewersField(obj map[string]any) error {
 	raw, exists := obj["reviewers"]
 	if !exists {
