@@ -44,8 +44,7 @@ func (s *Session) PolicyAnnounced(epoch string, revision uint64) bool {
 	if revision == 0 {
 		return false
 	}
-	known := s.CurrentPolicy()
-	return epoch != known.Epoch || revision > known.Revision
+	return config.KnownPolicy(PolicySnapshot(s.CurrentPolicy())).Behind(epoch, revision)
 }
 
 // BranchMode is the git.branch_mode in effect for this session: the policy
@@ -55,10 +54,25 @@ func (s *Session) PolicyAnnounced(epoch string, revision uint64) bool {
 func (s *Session) BranchMode() string {
 	sessionPolicyMu.Lock()
 	defer sessionPolicyMu.Unlock()
+	return s.branchModeLocked()
+}
+
+func (s *Session) branchModeLocked() string {
 	if s.config == nil {
 		return config.DefaultGit().BranchMode
 	}
 	return s.config.Git.BranchMode
+}
+
+// requestPolicy reads both request fields from the same adopted version.
+func (s *Session) requestPolicy() (uint64, string) {
+	sessionPolicyMu.Lock()
+	defer sessionPolicyMu.Unlock()
+	var revision uint64
+	if s.Info.Policy != nil {
+		revision = s.Info.Policy.Revision
+	}
+	return revision, s.branchModeLocked()
 }
 
 // RefreshPolicy reads the project policy again with the policy refresh
@@ -83,9 +97,13 @@ func (s *Session) RefreshPolicy(ctx context.Context) error {
 func (s *Session) AdoptPolicy(policy api.ProjectPolicy) {
 	sessionPolicyMu.Lock()
 	defer sessionPolicyMu.Unlock()
+	snapshot := PolicySnapshot(policy)
+	if current := s.Info.Policy; current != nil && !config.KnownPolicy(PolicySnapshot(*current)).Accepts(snapshot) {
+		return
+	}
 	s.Info.Policy = &policy
 	if s.config != nil {
-		config.ApplyServerPolicy(s.config, PolicySnapshot(policy))
+		config.ApplyServerPolicy(s.config, snapshot)
 	}
 }
 
@@ -97,7 +115,7 @@ func (s *Session) AdoptPolicy(policy api.ProjectPolicy) {
 // refreshed runs between the two attempts, after the refresh, so a caller
 // can adapt what depends on the policy (a start branch, a journal).
 func (s *Session) WithCurrentPolicy(ctx context.Context, send func(revision uint64, branchMode string) error, refreshed func() error) error {
-	err := send(s.PolicyRevision(), s.BranchMode())
+	err := send(s.requestPolicy())
 	if !api.IsCode(err, api.CodePolicyRevisionStale) {
 		return err
 	}
@@ -109,7 +127,7 @@ func (s *Session) WithCurrentPolicy(ctx context.Context, send func(revision uint
 			return err
 		}
 	}
-	return s.StillStale(ctx, send(s.PolicyRevision(), s.BranchMode()))
+	return s.StillStale(ctx, send(s.requestPolicy()))
 }
 
 // StillStale turns a second stale refusal, the one after a refresh, into an

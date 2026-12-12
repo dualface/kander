@@ -215,7 +215,13 @@ func (s *Session) requestCall(ctx context.Context, logical any, fresh *requestCa
 	}
 	// Inspect central facts even after a response was lost. A typed dispatch may
 	// also have a canonical request from an earlier identical operation key.
-	if known, present, _, _ := s.inspectRequestCall(ctx, *fresh, value.ID); present {
+	known, present, mismatch, readErr := s.inspectRequestCall(ctx, *fresh, value.ID)
+	if mismatch {
+		// A conflicting authoritative record must never settle the pending receipt.
+		stepClientRequestReceipt(rcState, clientrequestreceipt.SendOk{FactsMatch: false})
+		return api.CollabRequest{}, true, readErr
+	}
+	if present {
 		value, sendErr = known, nil
 	}
 

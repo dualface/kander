@@ -668,8 +668,13 @@ func claim(ctx context.Context, s *Session, task, owner, decision string, decisi
 		if err := reclaimRefusal(current.Claim, execution); err != nil {
 			return fail(err)
 		}
-		req.PolicyRevision, req.BranchMode = s.PolicyRevision(), s.BranchMode()
-		grant, err = s.Project.Reclaim(ctx, client.NewKey(), task, req)
+		key := client.NewKey()
+		err = s.WithCurrentPolicy(ctx, func(revision uint64, branchMode string) error {
+			req.PolicyRevision, req.BranchMode = revision, branchMode
+			var sendErr error
+			grant, sendErr = s.Project.Reclaim(ctx, key, task, req)
+			return sendErr
+		}, nil)
 	}
 	if err != nil {
 		return fail(err)

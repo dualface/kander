@@ -1,6 +1,7 @@
 package remote_test
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -147,5 +148,32 @@ func TestRequestReceiptRestartNeverRebindsUncertaintyToSuccessor(t *testing.T) {
 	requests, err := f.holder.Requests(t.Context(), f.grant.Task.TaskID)
 	if err != nil || len(requests) != 1 {
 		t.Fatalf("recovery submitted to successor: %+v %v", requests, err)
+	}
+}
+
+type conflictingRequestFacts struct {
+	remote.ProjectService
+	input api.CollabRequest
+}
+
+func (c *conflictingRequestFacts) CreateRequest(_ context.Context, key, task string, in api.NewCollabRequest) (api.CollabRequest, error) {
+	c.input = api.CollabRequest{ID: api.CollaborationRequestID(key), TaskID: task, FromClient: "sender", Kind: in.Kind, Message: in.Message, TargetGeneration: in.TargetGeneration, CardRevision: in.CardRevision}
+	return c.input, nil
+}
+
+func (c *conflictingRequestFacts) Requests(context.Context, string) ([]api.CollabRequest, error) {
+	got := c.input
+	got.Message = "conflicting fact"
+	return []api.CollabRequest{got}, nil
+}
+
+func TestRequestReceiptRejectsConflictingFactsAfterSend(t *testing.T) {
+	f := newRequestReceiptFixture(t, false)
+	svc := &conflictingRequestFacts{ProjectService: f.sender.Project}
+	f.sender.Project = svc
+	in := api.NewCollabRequest{Kind: api.RequestSync, Message: "original", TargetGeneration: 1}
+	got, err := f.sender.SendRequest(t.Context(), "post-conflict", f.grant.Task.TaskID, in, "logical")
+	if err == nil || got.ID != "" || svc.input.ID == "" {
+		t.Fatalf("conflicting request was accepted: %+v %v", got, err)
 	}
 }

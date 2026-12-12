@@ -129,6 +129,30 @@ func kernelCacheStatus(status PolicyCacheStatus) projectpolicy.CacheStatus {
 	}
 }
 
+// Accepts reports whether the generated cache rule admits a new snapshot.
+// Reimporting a project changes the epoch and restarts its revision counter.
+func (current PolicyCache) Accepts(snapshot PolicySnapshot) bool {
+	_, shouldWrite := projectpolicy.Step(
+		projectpolicy.Initial(projectpolicy.Params{}),
+		projectpolicy.CacheStore{
+			Status:        kernelCacheStatus(current.Status),
+			SameEpoch:     snapshot.Epoch == current.Snapshot.Epoch,
+			NextRevGtBase: snapshot.Revision > current.Snapshot.Revision,
+		},
+		projectpolicy.Params{},
+	)
+	return shouldWrite
+}
+
+// KnownPolicy represents a previously accepted server answer, including an unset policy.
+func KnownPolicy(snapshot PolicySnapshot) PolicyCache {
+	status := PolicyCacheSet
+	if snapshot.Revision == 0 {
+		status = PolicyCacheUnset
+	}
+	return PolicyCache{Status: status, Snapshot: snapshot}
+}
+
 // Behind reports whether a policy version a server announced (an event or a
 // lease renewal) is newer than this cache, so the policy should be read
 // again. A missing or unusable cache is behind every set policy.
@@ -232,16 +256,7 @@ func BeginPolicyRefresh(ctx context.Context, home, serverURL, projectID string) 
 // removed and imported again are not kept. It reports whether it wrote.
 func (r *PolicyRefresh) Store(snapshot PolicySnapshot) (bool, error) {
 	current := ReadPolicyCache(r.home, r.serverURL, r.projectID)
-	_, shouldWrite := projectpolicy.Step(
-		projectpolicy.Initial(projectpolicy.Params{}),
-		projectpolicy.CacheStore{
-			Status:        kernelCacheStatus(current.Status),
-			SameEpoch:     snapshot.Epoch == current.Snapshot.Epoch,
-			NextRevGtBase: snapshot.Revision > current.Snapshot.Revision,
-		},
-		projectpolicy.Params{},
-	)
-	if !shouldWrite {
+	if !current.Accepts(snapshot) {
 		return false, nil
 	}
 	record := policyCacheRecord{Schema: policyCacheSchema, Origin: PolicyOrigin(r.serverURL), ProjectID: r.projectID, PolicySnapshot: snapshot, StoredAt: time.Now().UTC()}
@@ -387,23 +402,36 @@ func addPolicyOverrides(cfg *Config, values PolicyValues, layers []policyLayer) 
 
 // rememberedPolicies holds, per cache file, the last policy a server answered in the running
 // command. command.Execute forgets them when a command starts.
-var rememberedPolicies sync.Map
+var (
+	rememberedMu       sync.Mutex
+	rememberedPolicies = make(map[string]PolicySnapshot)
+)
 
 // ForgetServerPolicies drops the policies RememberServerPolicy recorded.
-func ForgetServerPolicies() { rememberedPolicies.Clear() }
+func ForgetServerPolicies() {
+	rememberedMu.Lock()
+	defer rememberedMu.Unlock()
+	clear(rememberedPolicies)
+}
 
-// RememberServerPolicy records the policy a server answered for one project in the running
-// command. Load prefers it over the cache file until the next command starts.
+// RememberServerPolicy records the newest policy per project in this command.
+// The comparison and the replacement share a lock across concurrent refreshes.
 func RememberServerPolicy(home, serverURL, projectID string, snapshot PolicySnapshot) {
-	rememberedPolicies.Store(PolicyCachePath(home, serverURL, projectID), snapshot)
+	key := PolicyCachePath(home, serverURL, projectID)
+	rememberedMu.Lock()
+	defer rememberedMu.Unlock()
+	if current, ok := rememberedPolicies[key]; ok && !KnownPolicy(current).Accepts(snapshot) {
+		return
+	}
+	rememberedPolicies[key] = snapshot
 }
 
 func rememberedPolicy(home, serverURL, projectID string) (PolicySnapshot, bool) {
-	value, ok := rememberedPolicies.Load(PolicyCachePath(home, serverURL, projectID))
-	if !ok {
-		return PolicySnapshot{}, false
-	}
-	return value.(PolicySnapshot), true
+	key := PolicyCachePath(home, serverURL, projectID)
+	rememberedMu.Lock()
+	defer rememberedMu.Unlock()
+	value, ok := rememberedPolicies[key]
+	return value, ok
 }
 
 // ApplyPolicyCache applies the result of a cache read to cfg the way Load

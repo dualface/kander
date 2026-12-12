@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/statemachine/projectpolicy"
@@ -122,4 +123,25 @@ func TestPolicyCacheKernelRefinement(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestRememberServerPolicySerializesRevisionChecks(t *testing.T) {
+	home := t.TempDir()
+	const url, project = "http://127.0.0.1", "p-1"
+	remember := func(epoch string, rev uint64) {
+		RememberServerPolicy(home, url, project, PolicySnapshot{Epoch: epoch, Revision: rev})
+	}
+	var wg sync.WaitGroup
+	for rev := range uint64(64) {
+		wg.Go(func() { remember("first", rev+1) })
+	}
+	wg.Wait()
+	remember("first", 1)
+	if got, ok := rememberedPolicy(home, url, project); !ok || got.Revision != 64 {
+		t.Fatalf("stale answer replaced the newest revision: %+v", got)
+	}
+	remember("next", 1)
+	if got, ok := rememberedPolicy(home, url, project); !ok || got.Epoch != "next" || got.Revision != 1 {
+		t.Fatalf("reimported policy was ignored: %+v", got)
+	}
 }

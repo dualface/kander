@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -261,5 +262,51 @@ func TestSecondStaleRefusalWithoutTheServerRevisionKeepsTheChangedMessage(t *tes
 		if !strings.Contains(errOut, want) {
 			t.Fatalf("message lacks %q: %q", want, errOut)
 		}
+	}
+}
+
+func TestReclaimRetriesStalePolicyWithSameKey(t *testing.T) {
+	type attempt struct {
+		key string
+		req api.ClaimRequest
+	}
+	calls := make(chan attempt, 3)
+	var url string
+	srv := startPolicyServer(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/reclaim") {
+				next.ServeHTTP(w, r)
+				return
+			}
+			var req api.ClaimRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			calls <- attempt{r.Header.Get(api.HeaderIdempotencyKey), req}
+			code := api.CodeInvalidRequest
+			if len(calls) == 1 {
+				bumpPolicy(t, url)
+				code = api.CodePolicyRevisionStale
+			}
+			w.Header().Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(api.Error{Code: code, Message: "test refusal"})
+		})
+	})
+	url = srv.url()
+	a := newServiceClient(t, url, nil)
+	a.use(t)
+	if code, _, out := runService(remote.NewPolicyCommand, "init", "--yes"); code != 0 {
+		t.Fatal(out)
+	}
+	id := todoCard(t, openSession(t), "retry-reclaim")
+	code, _, out := runService(remote.NewMoveCommand, id, "working", "--owner", "codex", "--decision", "test")
+	if code == 0 || len(calls) != 2 {
+		t.Fatalf("got %d calls, code %d, %s", len(calls), code, out)
+	}
+	first, second := <-calls, <-calls
+	if first.key == "" || first.key != second.key || first.req.PolicyRevision != 1 || second.req.PolicyRevision != 2 || first.req.ExecutionID != second.req.ExecutionID {
+		t.Fatalf("unexpected retries: %+v %+v", first, second)
 	}
 }

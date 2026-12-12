@@ -583,3 +583,20 @@ func TestRefreshPolicyStopsOnCancellationBeforeTheLock(t *testing.T) {
 		t.Fatalf("err=%v fetched=%v", err, fetched)
 	}
 }
+
+func TestSessionPolicyRefreshGuards(t *testing.T) {
+	s := &Session{}
+	s.AdoptPolicy(api.ProjectPolicy{Epoch: "one", Revision: 9, UpdatedBy: "initial"})
+	s.AdoptPolicy(api.ProjectPolicy{Epoch: "one", Revision: 4})
+	s.AdoptPolicy(api.ProjectPolicy{Epoch: "one", Revision: 9})
+	if got := s.CurrentPolicy(); got.Revision != 9 || got.UpdatedBy != "initial" {
+		t.Fatalf("non-advancing update changed policy: %+v", got)
+	}
+	if s.PolicyAnnounced("one", 9) || s.PolicyAnnounced("two", 0) || !s.PolicyAnnounced("one", 10) || !s.PolicyAnnounced("two", 1) {
+		t.Fatal("announcement did not respect epoch, revision and legacy zero")
+	}
+	s.AdoptPolicy(api.ProjectPolicy{Epoch: "two", Revision: 1})
+	if got := s.CurrentPolicy(); got.Revision != 1 || got.Epoch != "two" {
+		t.Fatalf("new epoch was ignored: %+v", got)
+	}
+}

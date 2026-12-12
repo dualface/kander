@@ -57,7 +57,7 @@ func PolicySnapshot(p api.ProjectPolicy) config.PolicySnapshot {
 // command (config.RememberServerPolicy), so a later configuration read uses it even when the cache
 // cannot be written. err is the error of fetch, or of ctx when it ended before the lock; cacheErr
 // is a lock or write failure of the cache, which never fails the caller. When the lock cannot be
-// taken within its short wait, fetch runs without it and nothing is stored.
+// taken within its short wait, fetch still updates the command-local policy but skips the disk write.
 func RefreshPolicy(ctx context.Context, home, serverURL, projectID string, fetch func() (*api.ProjectPolicy, error)) (cacheErr, err error) {
 	// The wait for the lock has a short bound of its own (policyLockBudget): a refresh another
 	// process holds up, waiting for a slow answer, runs its request without the lock and stores
