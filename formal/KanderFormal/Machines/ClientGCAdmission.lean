@@ -1,0 +1,92 @@
+import KanderFormal.Semantics
+
+/-!
+Each judgement starts at fresh. Stable and runtime are distinct lock
+observations. Scanned is only issued after both recorded and unrecorded
+worktrees have been inspected. Worktree checks are sequenced so that a tip
+witness by itself never grants permission to remove a checkout.
+-/
+namespace KanderFormal.Machines.ClientGCAdmission
+
+open KanderFormal
+
+def arg (name : String) : Expr := .arg name
+def neg (name : String) : Expr := .not (.arg name)
+def atPhase (name : String) : Expr := .cmp .eq (.field "phase") (.enumLit "gcPhase" name)
+def transition (name src dst : String) (args : List String) (test : Expr) : EventDecl where
+  name := name
+  args := args.map fun n => ⟨n, .scalar .bool⟩
+  guard := .and (atPhase src) test
+  assigns := [("phase", .enumLit "gcPhase" dst)]
+
+def check (name : String) (args : List String) (test : Expr) : EventDecl where
+  name := name
+  args := args.map fun n => ⟨n, .scalar .bool⟩
+  guard := test
+  assigns := []
+
+def stoppedSafely := check "stoppedSafely"
+  ["lost", "task", "zeroPid", "window", "session", "stoppedTarget", "unfinished"]
+  (.and (arg "lost") (.and (arg "task") (.and (arg "zeroPid") (.and (arg "window")
+    (.and (arg "session") (.and (arg "stoppedTarget") (neg "unfinished")))))))
+
+def stoppedExecution := check "stoppedExecution"
+  ["safe", "project", "server", "client", "generation", "task", "execution"]
+  (.and (arg "safe") (.and (arg "project") (.and (arg "server") (.and (arg "client")
+    (.and (arg "generation") (.and (arg "task") (arg "execution")))))))
+
+def validReceipt := check "validReceipt" ["decoded", "matches", "schema", "hasTask"]
+  (.and (arg "decoded") (.or (neg "matches") (.and (arg "schema") (arg "hasTask"))))
+
+def launchClear := check "launchClear" ["matches", "complete"]
+  (.or (neg "matches") (arg "complete"))
+
+def beginWorktree := transition "beginWorktree" "fresh" "checking"
+  ["terminal", "standing", "sameClient", "sameGeneration"]
+  (.and (arg "terminal") (.not (.and (arg "standing") (.and (arg "sameClient") (arg "sameGeneration")))))
+
+def localClear := transition "localClear" "checking" "idle"
+  ["hasCredential", "stopped", "unfinished", "allStopped"]
+  (.and (.or (neg "hasCredential") (arg "stopped")) (.and (neg "unfinished") (arg "allStopped")))
+
+def judgeTip := transition "judgeTip" "idle" "removable"
+  ["clean", "base", "integrated", "delivered", "evidence"]
+  (.and (arg "clean") (.or (arg "base") (.or (arg "integrated") (.and (arg "delivered") (arg "evidence")))))
+
+def waitUnconfirmed := check "waitUnconfirmed" ["observed", "unknown"]
+  (.or (neg "observed") (arg "unknown"))
+
+def releasedClaim := transition "releasedClaim" "fresh" "released"
+  ["released", "own"] (.and (arg "released") (arg "own"))
+
+def forgetCredential := transition "forgetCredential" "released" "forget"
+  ["found", "generation", "task"] (.and (arg "found") (.and (arg "generation") (arg "task")))
+
+def stableLock := transition "stableLock" "fresh" "stable" ["held"] (arg "held")
+def runtimeLock := transition "runtimeLock" "stable" "locked" ["held"] (arg "held")
+
+/-- Only abandoned runs bypass publication. A missing run with a pending
+finalization may still need its local originals. -/
+def retireRuntime := transition "retireRuntime" "locked" "retired"
+  ["found", "pending", "abandoned", "finalized", "published"]
+  (.or (.and (neg "found") (neg "pending"))
+    (.and (arg "found") (.or (arg "abandoned") (.and (arg "finalized") (arg "published")))))
+
+def localScan := transition "localScan" "fresh" "scanned" ["known"] (arg "known")
+def confirmedTerminated := transition "confirmedTerminated" "scanned" "confirmed"
+  ["unsure", "archived", "trash"] (.and (neg "unsure") (.or (arg "archived") (arg "trash")))
+
+def phases := ["fresh", "checking", "idle", "removable", "released", "forget",
+  "stable", "locked", "retired", "scanned", "confirmed"]
+
+def clientGCAdmissionMachine : Machine where
+  name := "clientgcadmission"
+  enums := [⟨"gcPhase", phases⟩]
+  params := []
+  fields := [⟨"phase", .scalar (.enum "gcPhase"), enumV 0⟩]
+  events := [stoppedSafely, stoppedExecution, validReceipt, launchClear, beginWorktree,
+    localClear, judgeTip, waitUnconfirmed, releasedClaim, forgetCredential, stableLock,
+    runtimeLock, retireRuntime, localScan, confirmedTerminated]
+  queries := []
+
+end KanderFormal.Machines.ClientGCAdmission

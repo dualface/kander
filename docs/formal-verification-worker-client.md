@@ -57,3 +57,41 @@ All single-machine theorems and both cross-flow progress proofs pass `formal/Aud
 - **Worker delivery and answer-replay kernel tests:** `internal/worker/request_kernel_test.go` verifies `workerdelivery` and `workeranswerreplay` refinement, pre-/post-mark crash cuts, legacy reservation isolation, `ProposalUsability`/`RouteEligible`/`CanResolveGate`, HTTP 5xx transient classification, live worker restart rebuilding both `typed` (`rev-2`) and `result` (`rev-1`) against a live server with zero server mutation, `RecordAck` across all three live paths (pre-commit 503 -> `RecordAck(Reserved->Acked)` at rev 3, normal 2xx -> `RecordTyped` then `RecordAck(Typed->Acked)` at rev 4, and `gatewayLostReply` -> `SendRevConflict` -> `FallbackResolve` -> live `RecordTyped(Reserved->Typed)` -> `RecordAck(Typed->Acked)` at rev 4 with zero speculative `RecordAck` from `Reserved` and clean `typedNote` receipt replay), `TestHistoricalAckReplayAfterHolderDoneDoesNotStepRecordAck` (post-holder-`done` historical ACK receipt replay steps `HolderFinish(Typed->Finished)` once and `SettleDrop(HolderFinal)` with zero `RecordAck`/`RecordTyped`/`SendOk`, while active-request replay steps `RecordAck(Typed->Acked)` once after live observation), single fallback preserving holder answers, and `closedRejections` permanence.
 - **Client local recovery and `host forget` kernel tests:** `internal/remote/client_local_kernel_test.go` verifies `clientcredential`, `clientrequestreceipt`, and `clientlocalguards` refinement, monotonic credential heads, pointwise per-ID/per-target `MergeWrite` preservation, `RemoveCredential` successor-`latest` preservation and idempotent `.released` removal traces, `ClientRequestReceipt` `inspectMiss` frozen key + frozen input resend and lost-response recovery, all `remote` `LocalExecutionRefused` conditions and 6 coordinator sub-reasons, and `host forget` proxy/probe fail-closed, `projects` damaged dual-action, and locked `StopUnfinished` TOCTOU preservation.
 - **Remote `dismiss` kernel tests:** `internal/takeover/dismiss_kernel_test.go` verifies `DismissScenePreRPC`, `DismissRecordPostRPC`, `DismissTargetPostRPC`, and `DismissPreSend` across all `takeover` `LocalExecutionRefused` conditions, plus live counters proving `DismissScenePreRPC` short-circuits with zero `ExecutionRecord` RPCs and `DismissRecordPostRPC` short-circuits `self_claimed` and `record_mismatch` with zero `terminal.ParseWindow` calls.
+
+## Client GC admission and removal
+
+The generated `clientgcadmission` kernel decides which observations permit
+cleanup. The Go shell in `internal/remote` supplies the following facts in order.
+
+- `worktree_admission_iff` requires a terminal card with no standing claim
+  for this client and generation, a missing or safely stopped credential,
+  no unfinished launch, and stopped observations for every retained executor.
+  GC checks launch receipts even when the credential file is missing. Only
+  then can a clean tip qualify through the base commit, integration, or
+  delivery with remote evidence.
+- `terminated_evidence_iff` requires a completed local scan before an
+  archived or trashed task can qualify. An uncertain or retained worktree
+  blocks that task. A failed Git registration scan blocks the whole pass
+  from deleting terminated evidence.
+- `runtime_admission_iff` requires the stable lock followed by the runtime
+  lock. An existing run must be abandoned or finalized and published to
+  every member. A missing run with pending finalization keeps its originals.
+- `forget_iff` requires a released claim owned by this client followed by
+  a matching local credential for the task and generation.
+
+The 21 audited declarations include the four equivalences, one exact
+specification for each of 15 events, well-typedness and a reachable removal
+witness. Differential tests exercise 402 concrete events from the initial
+state and 98 traces that vary the later observations after valid prefixes.
+The proofs assume correct attribution and decoding of atomic file reads,
+exclusive locks, accurate service replies, Git status and ancestry, and
+executor probes. They do not prove filesystem or network behavior.
+
+The separate `clientgcremoval` kernel gates the writes. A fresh dry run
+simulates the successful transitions on a private copy before counting
+anything. A real run checks the record and directory steps before its first
+write and checks observed outcomes again if Git fails. A refused restart
+cannot retry the same generation as a fresh removal in that pass.
+`gc_admission_test.go` injects refusals before writes, after Git errors,
+during restart and during dry-run planning, and checks the surviving files,
+branches and evidence.

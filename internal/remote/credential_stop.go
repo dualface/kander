@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+
+	"github.com/dualface/kander/v2/internal/statemachine/clientgcadmission"
 )
 
 // StopTarget identifies the process incarnation or terminal session a worker must stop.
@@ -32,6 +34,9 @@ func (c Credential) StopUnfinished() bool {
 // current target has no successful stop result, and one whose target is a
 // process (only a terminal session can be observed afterwards) are excluded.
 func (c Credential) StoppedSafely() bool {
-	return c.Lost && c.ResourceKind == "" && c.AgentPID == 0 && c.Window != "" && c.Session != "" &&
-		c.StopResult == "stopped: "+c.StopTarget() && !c.StopUnfinished()
+	return gcCheck(clientgcadmission.StoppedSafely{
+		Lost: c.Lost, Task: c.ResourceKind == "", ZeroPid: c.AgentPID == 0,
+		Window: c.Window != "", Session: c.Session != "", StoppedTarget: c.StopResult == "stopped: "+c.StopTarget(),
+		Unfinished: c.StopUnfinished(),
+	})
 }

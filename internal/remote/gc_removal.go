@@ -52,10 +52,20 @@ func (r *gcRun) removeWorktree(ctx context.Context, w gcWorktree, repo string, r
 		r.report.Worktrees.keep(w.id, config.Text("gc.client_tip_changed", w.tip, tip))
 		return false
 	}
-	st := clientgcremoval.Initial(clientGCRemovalParams)
-	nextRecord, ok := stepClientGCRemoval(st, clientgcremoval.WriteRecord{LockHeld: true, DryRun: r.opts.DryRun})
+	// Plan the success path on a private model before the first write. In
+	// dry-run mode only the hypothetical kernel transitions are evaluated.
+	st, ok := stepClientGCRemoval(clientgcremoval.Initial(clientGCRemovalParams), clientgcremoval.WriteRecord{LockHeld: true})
 	if !ok {
+		r.report.Worktrees.keep(w.id, config.Text("gc.client_step_refused"))
 		return false
+	}
+	removed, ok := stepClientGCRemoval(st, clientgcremoval.RemoveWorktreeDir{UnregisteredNow: true, LockHeld: true})
+	if !ok || (r.opts.DryRun && !planRemovalTail(removed)) {
+		r.report.Worktrees.keep(w.id, config.Text("gc.client_step_refused"))
+		return false
+	}
+	if r.opts.DryRun {
+		return true
 	}
 	record := gcRemoval{Schema: 1, Repository: repo, Path: w.intent.Path, Branch: w.intent.Branch, Tip: tip, ExecutionID: w.intent.ExecutionID, Generation: w.intent.Generation}
 	path := r.removalPath(w.task, w.intent.Generation)
@@ -68,8 +78,6 @@ func (r *gcRun) removeWorktree(ctx context.Context, w gcWorktree, repo string, r
 		r.report.Worktrees.keep(w.id, err.Error())
 		return false
 	}
-	st = nextRecord
-	repos[repo].pruned = true
 	if _, err := r.git(ctx, repo, "worktree", "remove", w.intent.Path); err != nil {
 		// A Git error does not prove the worktree is still there: the removal
 		// may have finished before the process was reaped, or stopped after
@@ -97,9 +105,17 @@ func (r *gcRun) removeWorktree(ctx context.Context, w gcWorktree, repo string, r
 			r.report.Worktrees.keep(w.id, config.Text("gc.client_registration_unknown", w.intent.Path, regErr.Error()))
 			return false
 		}
-		st, _ = stepClientGCRemoval(st, clientgcremoval.RemoveWorktreeDir{UnregisteredNow: !registered, LockHeld: true, DryRun: r.opts.DryRun})
+		st, ok = stepClientGCRemoval(st, clientgcremoval.RemoveWorktreeDir{UnregisteredNow: !registered, LockHeld: true})
+		if !ok {
+			r.report.Worktrees.keep(w.id, config.Text("gc.client_step_refused"))
+			return false
+		}
 		if registered && !prunable {
-			st, _ = stepClientGCRemoval(st, clientgcremoval.ObservePinned{})
+			st, ok = stepClientGCRemoval(st, clientgcremoval.ObservePinned{})
+			if !ok {
+				r.report.Worktrees.keep(w.id, config.Text("gc.client_step_refused"))
+				return false
+			}
 		}
 		var reason string
 		st, reason = r.unregisterWithState(ctx, repo, w.intent.Path, repos[repo], st)
@@ -108,7 +124,8 @@ func (r *gcRun) removeWorktree(ctx context.Context, w gcWorktree, repo string, r
 			return false
 		}
 	} else {
-		st, _ = stepClientGCRemoval(st, clientgcremoval.RemoveWorktreeDir{UnregisteredNow: true, LockHeld: true, DryRun: r.opts.DryRun})
+		st = removed
+		repos[repo].pruned = true
 	}
 	if r.finishRemovalWithState(ctx, w.task, record, path, st) && w.main != "" {
 		r.removeEmptyDirectoryAt(w.main, filepath.Dir(filepath.Clean(w.intent.Path)))
@@ -140,12 +157,16 @@ func (r *gcRun) unregisterWithState(ctx context.Context, repo, path string, cach
 			if err != nil {
 				return st, config.Text("gc.client_registration_unknown", path, errors.Join(pruneErr, err).Error())
 			}
-			st, _ = stepClientGCRemoval(st, clientgcremoval.PruneRegistration{
+			next, ok := stepClientGCRemoval(st, clientgcremoval.PruneRegistration{
 				LockHeld:        true,
 				DryRun:          false,
 				StillRegistered: registered,
 				StillPrunable:   prunable,
 			})
+			if !ok {
+				return st, config.Text("gc.client_step_refused")
+			}
+			st = next
 		}
 	}
 	if r.opts.DryRun {
@@ -184,6 +205,28 @@ func (r *gcRun) worktreeRegistration(ctx context.Context, repo, path string) (re
 	return registered, prunable, nil
 }
 
+// planRemovalTail simulates the successful branch and record cleanup on a
+// value copy. No caller can use the simulated state for a real write.
+func planRemovalTail(st clientgcremoval.State) bool {
+	if st.Reg == clientgcremoval.RegStatusPrunable {
+		next, ok := stepClientGCRemoval(st, clientgcremoval.PruneRegistration{LockHeld: true})
+		if !ok {
+			return false
+		}
+		st = next
+	}
+	for _, event := range []clientgcremoval.Event{
+		clientgcremoval.DeleteBranch{LockHeld: true}, clientgcremoval.RemoveIntent{LockHeld: true}, clientgcremoval.RemoveRecord{LockHeld: true},
+	} {
+		next, ok := stepClientGCRemoval(st, event)
+		if !ok {
+			return false
+		}
+		st = next
+	}
+	return clientgcremoval.IsConverged(st, clientGCRemovalParams)
+}
+
 // finishRemovalWithState deletes the task branch while it still has the
 // recorded tip, then the intent record and the removal record. A branch that
 // moved stays and is reported; a failed deletion keeps both records for the
@@ -207,10 +250,18 @@ func (r *gcRun) finishRemovalWithState(ctx context.Context, task string, record 
 		}
 		st = nextBranch
 	case current != record.Tip:
-		st, _ = stepClientGCRemoval(st, clientgcremoval.BranchMoved{})
+		next, ok := stepClientGCRemoval(st, clientgcremoval.BranchMoved{})
+		if !ok {
+			r.report.Branches.keep(record.Branch, config.Text("gc.client_step_refused"))
+			return false
+		}
+		st = next
 		r.report.Branches.keep(record.Branch, config.Text("gc.client_branch_moved", record.Tip, current))
 	case r.opts.DryRun:
-		_, _ = stepClientGCRemoval(st, clientgcremoval.DeleteBranch{LockHeld: true, DryRun: true})
+		if !planRemovalTail(st) {
+			r.report.Branches.keep(record.Branch, config.Text("gc.client_step_refused"))
+			return false
+		}
 		r.report.Branches.add(0)
 	default:
 		nextBranch, ok := stepClientGCRemoval(st, clientgcremoval.DeleteBranch{LockHeld: true, DryRun: false})
@@ -226,7 +277,6 @@ func (r *gcRun) finishRemovalWithState(ctx context.Context, task string, record 
 		r.report.Branches.add(0)
 	}
 	if r.opts.DryRun {
-		_, _ = stepClientGCRemoval(st, clientgcremoval.RemoveIntent{LockHeld: true, DryRun: true})
 		return false
 	}
 	intent := filepath.Join(r.root, "worktree-intents", task, fmt.Sprintf("g%d.json", record.Generation))
@@ -238,6 +288,7 @@ func (r *gcRun) finishRemovalWithState(ctx context.Context, task string, record 
 	if intentExists {
 		nextIntent, ok := stepClientGCRemoval(st, clientgcremoval.RemoveIntent{LockHeld: true, DryRun: false})
 		if !ok {
+			r.report.Branches.keep(record.Branch, config.Text("gc.client_step_refused"))
 			return false
 		}
 		if _, err := fs.RemoveRegularFileIfExists(r.s.Home, intent); err != nil {
@@ -248,12 +299,14 @@ func (r *gcRun) finishRemovalWithState(ctx context.Context, task string, record 
 	} else {
 		nextIntent, ok := stepClientGCRemoval(st, clientgcremoval.ObserveIntentGone{})
 		if !ok {
+			r.report.Branches.keep(record.Branch, config.Text("gc.client_step_refused"))
 			return false
 		}
 		st = nextIntent
 	}
 	nextRecord, ok := stepClientGCRemoval(st, clientgcremoval.RemoveRecord{LockHeld: true, DryRun: false})
 	if !ok {
+		r.report.Branches.keep(record.Branch, config.Text("gc.client_step_refused"))
 		return false
 	}
 	if _, err := fs.RemoveRegularFileIfExists(r.s.Home, path); err != nil {
@@ -305,13 +358,17 @@ func (r *gcRun) resumeTaskRemovals(ctx context.Context, task string, repos map[s
 }
 
 func (r *gcRun) resumeRemoval(ctx context.Context, task string, generation uint64, path string, repos map[string]*gcRepository) {
+	id := fmt.Sprintf("%s/g%d", task, generation)
 	keptWorktrees, keptBranches := len(r.report.Worktrees.Kept), len(r.report.Branches.Kept)
 	defer func() {
 		if len(r.report.Worktrees.Kept) > keptWorktrees || len(r.report.Branches.Kept) > keptBranches {
 			r.unsure[task] = true
+			if r.blockedRemovals == nil {
+				r.blockedRemovals = make(map[string]bool)
+			}
+			r.blockedRemovals[id] = true
 		}
 	}()
-	id := fmt.Sprintf("%s/g%d", task, generation)
 	var record gcRemoval
 	data, err := fs.ReadRegularFile(r.s.Home, path)
 	if err == nil {
@@ -328,32 +385,19 @@ func (r *gcRun) resumeRemoval(ctx context.Context, task string, generation uint6
 		(main == "" || filepath.Clean(record.Repository) == main) &&
 		api.KnownExecutionBranch(record.Branch, r.s.Info.ID, task, generation) && api.CommitSHA(record.Tip) &&
 		api.ValidIdentity(record.ExecutionID) && filepath.IsAbs(record.Repository)
+	// Do not project a fictional restart state for a damaged record or
+	// an unavailable lock. Only the locked observation can enter preflight.
 	if !recordValid {
-		_, _ = stepClientGCRemoval(projectClientGCRemovalRestartState(false, clientgcremoval.RegStatusPrunable), clientgcremoval.PreflightResume{
-			RecordValid: false,
-			LockHeld:    false,
-			RepoOk:      false,
-		})
 		r.report.Worktrees.keep(id, config.Text("gc.client_removal_damaged", path))
 		return
 	}
 	lockPath := filepath.Join(credentialDir(r.s.Home, r.s.ServerURL, r.s.Info.ID, task), "worktree-"+record.ExecutionID+".lock")
 	release, held, err := r.tryLock(lockPath)
 	if err != nil {
-		_, _ = stepClientGCRemoval(projectClientGCRemovalRestartState(false, clientgcremoval.RegStatusPrunable), clientgcremoval.PreflightResume{
-			RecordValid: true,
-			LockHeld:    false,
-			RepoOk:      false,
-		})
 		r.report.Worktrees.keep(id, err.Error())
 		return
 	}
 	if !held {
-		_, _ = stepClientGCRemoval(projectClientGCRemovalRestartState(false, clientgcremoval.RegStatusPrunable), clientgcremoval.PreflightResume{
-			RecordValid: true,
-			LockHeld:    false,
-			RepoOk:      false,
-		})
 		r.report.Worktrees.keep(id, config.Text("gc.client_locked", lockPath))
 		return
 	}
@@ -369,23 +413,25 @@ func (r *gcRun) resumeRemoval(ctx context.Context, task string, generation uint6
 	}
 	if exists {
 		st := projectClientGCRemovalRestartState(true, clientgcremoval.RegStatusRegistered)
-		if _, preOk := stepClientGCRemoval(st, clientgcremoval.PreflightResume{
-			RecordValid: true,
-			LockHeld:    true,
-			RepoOk:      false,
-		}); preOk {
-			if _, dropOk := stepClientGCRemoval(st, clientgcremoval.DropStaleRecord{LockHeld: true, DryRun: r.opts.DryRun}); dropOk {
-				if _, err := fs.RemoveRegularFileIfExists(r.s.Home, path); err != nil {
-					r.fail(err)
-				}
+		if _, ok := stepClientGCRemoval(st, clientgcremoval.PreflightResume{RecordValid: recordValid, LockHeld: held}); !ok {
+			r.report.Worktrees.keep(id, config.Text("gc.client_step_refused"))
+			return
+		}
+		if _, ok := stepClientGCRemoval(st, clientgcremoval.DropStaleRecord{LockHeld: held}); !ok {
+			r.report.Worktrees.keep(id, config.Text("gc.client_step_refused"))
+			return
+		}
+		if !r.opts.DryRun {
+			if _, err := fs.RemoveRegularFileIfExists(r.s.Home, path); err != nil {
+				r.report.Worktrees.keep(id, err.Error())
 			}
 		}
 		return
 	}
 	_, repoErr := r.git(ctx, record.Repository, "rev-parse", "--git-common-dir")
 	if _, preOk := stepClientGCRemoval(projectClientGCRemovalRestartState(false, clientgcremoval.RegStatusPrunable), clientgcremoval.PreflightResume{
-		RecordValid: true,
-		LockHeld:    true,
+		RecordValid: recordValid,
+		LockHeld:    held,
 		RepoOk:      repoErr == nil,
 	}); !preOk {
 		if repoErr != nil {

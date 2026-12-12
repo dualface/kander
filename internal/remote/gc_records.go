@@ -17,6 +17,7 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/clientgcadmission"
 )
 
 // collectReviewRuntime removes the local runtime directory of each review run
@@ -58,22 +59,29 @@ func (r *gcRun) collectRuntime(ctx context.Context, id, dir string) {
 		r.report.ReviewRuntime.keep(id, err.Error())
 		return
 	}
-	if !held {
+	if held {
+		defer r.releaseLock(releaseStable)
+	}
+	stable, ok := gcBegin(clientgcadmission.StableLock{Held: held})
+	if !ok {
 		r.report.ReviewRuntime.keep(id, config.Text("gc.client_locked", stablePath))
 		return
 	}
-	defer r.releaseLock(releaseStable)
 	lockPath := filepath.Join(dir, "runtime.lock")
 	release, held, err := r.tryLock(lockPath)
 	if err != nil {
 		r.report.ReviewRuntime.keep(id, err.Error())
 		return
 	}
-	if !held {
+	locked, ok := clientgcadmission.Step(stable, clientgcadmission.RuntimeLock{Held: held}, clientgcadmission.Params{})
+	if !ok {
+		if held {
+			r.releaseLock(release)
+		}
 		r.report.ReviewRuntime.keep(id, config.Text("gc.client_locked", lockPath))
 		return
 	}
-	remove, reason, err := r.runtimeDone(ctx, id, dir)
+	remove, reason, err := r.runtimeDone(ctx, id, dir, locked)
 	if err != nil || !remove {
 		r.releaseLock(release)
 		switch {
@@ -107,14 +115,14 @@ func (r *gcRun) collectRuntime(ctx context.Context, id, dir string) {
 
 // runtimeDone reports whether the run needs its runtime directory no more. A
 // reason is set when the directory is a candidate that stays.
-func (r *gcRun) runtimeDone(ctx context.Context, id, dir string) (bool, string, error) {
+func (r *gcRun) runtimeDone(ctx context.Context, id, dir string, locked clientgcadmission.State) (bool, string, error) {
 	pending, err := fs.RegularFileExists(r.s.Home, filepath.Join(dir, "pending-finalization.json"))
 	if err != nil {
 		return false, "", err
 	}
 	raw, err := r.s.Project.ReviewResource(ctx, "runs", id)
 	if api.IsCode(err, api.CodeNotFound) {
-		if pending {
+		if !gcAllows(locked, clientgcadmission.RetireRuntime{Pending: pending}) {
 			return false, config.Text("gc.client_runtime_pending"), nil
 		}
 		return true, "", nil
@@ -126,15 +134,15 @@ func (r *gcRun) runtimeDone(ctx context.Context, id, dir string) (bool, string, 
 	if err := json.Unmarshal(raw, &run); err != nil {
 		return false, "", err
 	}
-	switch {
-	case run.Abandonment != nil:
+	if gcAllows(locked, clientgcadmission.RetireRuntime{
+		Found: true, Pending: pending, Abandoned: run.Abandonment != nil, Finalized: run.Phase == "finalized", Published: runPublished(run),
+	}) {
 		return true, "", nil
-	case run.Phase != "finalized":
-		return false, "", nil
-	case !runPublished(run):
+	}
+	if run.Phase == "finalized" {
 		return false, config.Text("gc.client_runtime_unpublished"), nil
 	}
-	return true, "", nil
+	return false, "", nil
 }
 
 // runPublished reports whether a run was published into every member card.

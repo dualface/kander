@@ -1,3 +1,5 @@
+import KanderFormal.Gen.Vectors
+import KanderFormal.Proofs.ClientGCAdmission
 import KanderFormal.RegistryTypes
 import KanderFormal.Proofs.WorkerGuards
 import KanderFormal.Proofs.WorkerDelivery
@@ -7,10 +9,10 @@ import KanderFormal.Proofs.ClientRequestReceipt
 import KanderFormal.Proofs.ClientLocalGuards
 
 /-!
-Aggregate differential vector alphabets and registry entries for the six
+Aggregate differential vector alphabets and registry entries for the seven
 worker/start-order/client-recovery machines:
 `WorkerGuards`, `WorkerDelivery`, `WorkerAnswerReplay`,
-`ClientCredential`, `ClientRequestReceipt`, and `ClientLocalGuards`.
+`ClientCredential`, `ClientRequestReceipt`, `ClientLocalGuards`, and `ClientGCAdmission`.
 Lives in its own module so `Registry.lean` takes a single import and concat line.
 -/
 namespace KanderFormal.Registry
@@ -96,6 +98,27 @@ def clientRequestReceiptEvents : List Event :=
     ⟨"sendKnownFail", []⟩,
     ⟨"sendTransient", []⟩ ]
 
+/-- Depth one covers all Boolean combinations at entry. Replay each later
+stage with every argument tuple on a successful prefix too. This avoids
+enumerating the fourth power of the 402-event alphabet. -/
+def clientGCAdmissionTraces : List (List Event) :=
+  let t := boolV true
+  let f := boolV false
+  let beginTree : Event := ⟨"beginWorktree", [t, f, t, t]⟩
+  let idle : Event := ⟨"localClear", [t, t, f, t]⟩
+  let stable : Event := ⟨"stableLock", [t]⟩
+  let locked : Event := ⟨"runtimeLock", [t]⟩
+  let events := Gen.alphabet Machines.ClientGCAdmission.clientGCAdmissionMachine []
+  events.filterMap fun e =>
+    match e.name with
+    | "localClear" => some [beginTree, e]
+    | "judgeTip" => some [beginTree, idle, e]
+    | "runtimeLock" => some [stable, e]
+    | "retireRuntime" => some [stable, locked, e]
+    | "forgetCredential" => some [⟨"releasedClaim", [t, t]⟩, e]
+    | "confirmedTerminated" => some [⟨"localScan", [t]⟩, e]
+    | _ => none
+
 def workerClientRecoveryEntries : List Entry := [
   { machine := Machines.WorkerGuards.workerGuardsMachine
     source := "KanderFormal/Machines/WorkerGuards.lean"
@@ -150,7 +173,12 @@ def workerClientRecoveryEntries : List Entry := [
       natDomain := []
       events := []
     }
-    theorems := Proofs.ClientLocalGuards.audited }
+    theorems := Proofs.ClientLocalGuards.audited },
+  { machine := Machines.ClientGCAdmission.clientGCAdmissionMachine
+    source := "KanderFormal/Machines/ClientGCAdmission.lean"
+    vectors := { depth := 1, paramSets := [[]], natDomain := [], events := [],
+                 traces := clientGCAdmissionTraces }
+    theorems := Proofs.ClientGCAdmission.audited }
 ]
 
 end KanderFormal.Registry

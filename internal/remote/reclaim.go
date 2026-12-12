@@ -14,6 +14,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/clientgcadmission"
 )
 
 // The reclaim of one card removes its task worktrees as soon as its executor
@@ -227,11 +228,17 @@ func (s *Session) recordedRepositories(root, task string) []string {
 // worker has not caught up yet.
 func (s *Session) ForgetReleasedCredential(card api.Task) error {
 	claim := card.Claim
-	if claim == nil || claim.Status != api.ClaimReleased || claim.ClientID != s.Client.ClientID() {
+	if claim == nil {
+		return nil
+	}
+	released, ok := gcBegin(clientgcadmission.ReleasedClaim{Released: claim.Status == api.ClaimReleased, Own: claim.ClientID == s.Client.ClientID()})
+	if !ok {
 		return nil
 	}
 	credential, found, err := s.credentialFor(card.TaskID, claim.ExecutionID)
-	if err != nil || !found || credential.Generation != claim.Generation || credential.ResourceKind != "" {
+	if err != nil || !gcAllows(released, clientgcadmission.ForgetCredential{
+		Found: found, Generation: credential.Generation == claim.Generation, Task: credential.ResourceKind == "",
+	}) {
 		return err
 	}
 	return RemoveCredential(s.Home, credential)

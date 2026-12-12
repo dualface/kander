@@ -23,7 +23,8 @@ func (r *gcRun) collectUnrecordedWorktrees(ctx context.Context) {
 	}
 	listing, err := r.git(ctx, r.opts.ScanCheckout, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
-		// The directory is no Git checkout: there is nothing to search.
+		// A failed scan is not evidence that the registration list is empty.
+		r.localKnown = false
 		return
 	}
 	var main, path string
@@ -47,6 +48,7 @@ func (r *gcRun) collectUnrecordedWorktrees(ctx context.Context) {
 		intent := filepath.Join(r.root, "worktree-intents", task, fmt.Sprintf("g%d.json", generation))
 		recorded, err := fs.RegularFileExists(r.s.Home, intent)
 		if err != nil {
+			r.unsure[task] = true
 			r.fail(err)
 			continue
 		}
@@ -55,6 +57,7 @@ func (r *gcRun) collectUnrecordedWorktrees(ctx context.Context) {
 		}
 		if exists, err := fs.DirectoryExists(main, path); err != nil || !exists {
 			if err != nil {
+				r.unsure[task] = true
 				r.fail(err)
 			}
 			continue

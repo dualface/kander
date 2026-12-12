@@ -16,6 +16,7 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/clientgcadmission"
 )
 
 // gcRepository caches what the worktree category learns about one main
@@ -228,6 +229,9 @@ func (r *gcRun) collectWorktree(ctx context.Context, summary api.TaskSummary, ge
 		}
 	}()
 	w := gcWorktree{id: fmt.Sprintf("%s/g%d", summary.TaskID, generation), task: summary.TaskID, intentPath: intentPath}
+	if r.blockedRemovals[w.id] {
+		return
+	}
 	data, err := fs.ReadRegularFile(r.s.Home, intentPath)
 	if err == nil {
 		err = json.Unmarshal(data, &w.intent)
@@ -311,15 +315,13 @@ func (r *gcRun) collectWorktree(ctx context.Context, summary api.TaskSummary, ge
 		// Only the gc reports freed bytes; the walk cannot be canceled.
 		size = treeSize(expected)
 	}
-	if r.opts.DryRun {
-		r.report.Worktrees.add(size)
-		r.report.Branches.add(0)
-		absent = true
-		return
-	}
 	if r.removeWorktree(ctx, w, repo, repos) {
 		r.report.Worktrees.add(size)
-		r.removed = append(r.removed, ReclaimedWorktree{ID: w.id, Path: w.intent.Path})
+		if r.opts.DryRun {
+			r.report.Branches.add(0)
+		} else {
+			r.removed = append(r.removed, ReclaimedWorktree{ID: w.id, Path: w.intent.Path})
+		}
 		absent = true
 	}
 }
@@ -336,10 +338,21 @@ func (r *gcRun) judgeWorktree(ctx context.Context, w *gcWorktree, repos map[stri
 		r.fail(err)
 		return err.Error(), "", false, ""
 	}
-	if !gcTerminalState(card.State) {
-		return config.Text("gc.client_card_changed", card.State), "", false, ""
+	start := clientgcadmission.BeginWorktree{Terminal: gcTerminalState(card.State)}
+	if c := card.Claim; c != nil {
+		start.Standing = api.ClaimStands(c.Status)
+		start.SameClient = c.ClientID == r.s.Client.ClientID()
+		start.SameGeneration = c.Generation == w.intent.Generation
 	}
-	if reason, wait := r.localExecution(ctx, *w, card); reason != "" {
+	checking, ok := gcBegin(start)
+	if !ok {
+		if !start.Terminal {
+			return config.Text("gc.client_card_changed", card.State), "", false, ""
+		}
+		return config.Text("gc.client_claim_valid"), "", false, ""
+	}
+	idle, reason, wait := r.localExecution(ctx, *w, checking)
+	if reason != "" {
 		return reason, wait, false, ""
 	}
 	repo, reason = r.worktreeRepository(ctx, *w)
@@ -370,7 +383,8 @@ func (r *gcRun) judgeWorktree(ctx context.Context, w *gcWorktree, repos map[stri
 		return err.Error(), "", false, repo
 	}
 	w.tip = tip
-	if tip == w.intent.Base {
+	facts := clientgcadmission.JudgeTip{Clean: status == "", Base: tip == w.intent.Base}
+	if gcAllows(idle, facts) {
 		return "", "", false, repo
 	}
 	// Integration and delivery evidence count only from the project's own
@@ -409,73 +423,100 @@ func (r *gcRun) judgeWorktree(ctx context.Context, w *gcWorktree, repos map[stri
 		if err != nil {
 			return err.Error(), "", false, repo
 		}
-		if contained {
+		facts.Integrated = contained
+		if gcAllows(idle, facts) {
 			return "", "", false, repo
 		}
 	}
-	if card.Delivery != nil && card.Delivery.Commit == tip {
+	facts.Delivered = card.Delivery != nil && card.Delivery.Commit == tip
+	if facts.Delivered {
 		refs, err := r.taskEvidence(ctx, repo, w.task, evidence)
 		if err != nil {
 			return err.Error(), "", false, repo
 		}
-		if slices.Contains(refs, tip) {
+		facts.Evidence = slices.Contains(refs, tip)
+		if gcAllows(idle, facts) {
 			return "", "", false, repo
 		}
 	}
 	return r.bindingText("gc.client_unintegrated", tip, target), "", false, repo
 }
 
-// localExecution is the reason to keep a worktree while this host can still
-// act for the generation: a standing claim, an unreleased credential, or a
-// retained executor the probe does not see stopped. Only the last one waits
-// for the executor. A lost task credential whose worker already stopped its
-// terminal is not held: its window and session count as one more executor
-// for the probe, and the credential file stays as it is.
-func (r *gcRun) localExecution(ctx context.Context, w gcWorktree, card api.Task) (string, WorktreeWait) {
-	if c := card.Claim; c != nil && api.ClaimStands(c.Status) && c.ClientID == r.s.Client.ClientID() && c.Generation == w.intent.Generation {
-		return config.Text("gc.client_claim_valid"), ""
-	}
+// localExecution produces an idle judgement only after checking both the
+// current credential and the retained executors. Launch actions can outlive
+// the credential file, so every generation needs the receipt check.
+func (r *gcRun) localExecution(ctx context.Context, w gcWorktree, checking clientgcadmission.State) (clientgcadmission.State, string, WorktreeWait) {
 	credential := filepath.Join(credentialDir(r.s.Home, r.s.ServerURL, r.s.Info.ID, w.task), w.intent.ExecutionID+".json")
 	data, held, err := readSharedFileIfExists(r.s.Home, credential)
 	if err != nil {
-		return err.Error(), ""
+		return checking, err.Error(), ""
 	}
-	var current *RetainedExecution
+	var current RetainedExecution
 	if held {
-		execution, reason := r.stoppedExecution(ctx, w, credential, data)
+		var reason string
+		current, reason = r.stoppedExecution(w, credential, data)
 		if reason != "" {
-			return reason, ""
+			return checking, reason, ""
 		}
-		current = &execution
 	}
-	executions, err := r.retainedExecutions(w)
+	unfinished, record, err := r.unfinishedLaunch(ctx, w.intent.ExecutionID)
 	if err != nil {
-		return err.Error(), ""
+		if held {
+			return checking, config.Text("gc.client_credential_receipt", credential, record, err.Error()), ""
+		}
+		return checking, config.Text("gc.client_launch_unconfirmed", record, err.Error()), ""
 	}
-	if current != nil {
-		// The credential is the newest record of its execution.
-		executions = slices.DeleteFunc(executions, func(e RetainedExecution) bool { return e.ExecutionID == current.ExecutionID })
-		executions = append(executions, *current)
+	facts := clientgcadmission.LocalClear{HasCredential: held, Stopped: current.ExecutionID != "", Unfinished: unfinished}
+	var reason string
+	var wait WorktreeWait
+	if !unfinished {
+		executions, err := r.retainedExecutions(w)
+		if err != nil {
+			return checking, err.Error(), ""
+		}
+		if held {
+			// The credential is the newest record of its execution.
+			executions = slices.DeleteFunc(executions, func(e RetainedExecution) bool { return e.ExecutionID == current.ExecutionID })
+			executions = append(executions, current)
+		}
+		reason, wait = r.executorWait(ctx, w.task, executions)
+		facts.AllStopped = reason == ""
 	}
+	idle, ok := clientgcadmission.Step(checking, facts, clientgcadmission.Params{})
+	if ok {
+		return idle, "", ""
+	}
+	if reason != "" {
+		return checking, reason, wait
+	}
+	if held {
+		return checking, config.Text("gc.client_credential", credential), ""
+	}
+	return checking, config.Text("gc.client_launch_pending", w.intent.ExecutionID), ""
+}
+
+func (r *gcRun) executorWait(ctx context.Context, task string, executions []RetainedExecution) (string, WorktreeWait) {
 	if len(executions) == 0 {
 		return "", ""
 	}
-	statuses := make([]string, len(executions))
+	var statuses []string
 	if r.opts.Probe != nil {
 		statuses = r.opts.Probe(ctx, executions)
 	}
 	for i, execution := range executions {
-		if i >= len(statuses) || statuses[i] != "stopped" {
-			status := "unknown"
-			if i < len(statuses) && statuses[i] != "" {
-				status = statuses[i]
-			}
-			wait := WorktreeWaitExecutor
-			if status == "unknown" {
-				wait = WorktreeWaitUnconfirmed
-			}
-			return config.Text("gc.client_executor", execution.Window+" "+status, w.task), wait
+		observed := i < len(statuses) && statuses[i] != ""
+		status := "unknown"
+		if observed {
+			status = statuses[i]
 		}
+		if status == "stopped" {
+			continue
+		}
+		wait := WorktreeWaitExecutor
+		if gcCheck(clientgcadmission.WaitUnconfirmed{Observed: observed, Unknown: status == "unknown"}) {
+			wait = WorktreeWaitUnconfirmed
+		}
+		return config.Text("gc.client_executor", execution.Window+" "+status, task), wait
 	}
 	return "", ""
 }

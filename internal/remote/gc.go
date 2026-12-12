@@ -13,6 +13,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/clientgcadmission"
 )
 
 // GCOptions selects one pass of the client gc of one project. A dry run only
@@ -153,7 +154,10 @@ type gcRun struct {
 	repository string
 	// localKnown requires a complete worktree scan, or no client project directory.
 	localKnown bool
+	scan       clientgcadmission.State
 	unsure     map[string]bool
+	// A failed restart must not be retried as a new removal later in this pass.
+	blockedRemovals map[string]bool
 	// immediate removes a worktree whatever the completion time of its card.
 	immediate bool
 	// removed lists the worktrees this pass removed from disk.
@@ -285,6 +289,11 @@ func (s *Session) CollectGarbage(ctx context.Context, opts GCOptions) GCProject 
 		r.collectLocal(ctx)
 	}
 	r.collectUnrecordedWorktrees(ctx)
+	// A failed scan cannot authorize terminated evidence, even if the
+	// per-task uncertainty map happens to be empty.
+	if scan, ok := gcBegin(clientgcadmission.LocalScan{Known: r.localKnown}); ok {
+		r.scan = scan
+	}
 	r.collectEvidenceRefs(ctx)
 	report.work = r.work
 	return report
@@ -341,7 +350,7 @@ func (r *gcRun) terminalTask(id string) (api.TaskSummary, bool) {
 // pass agree there is no worktree left in this client home.
 func (r *gcRun) confirmedTerminated(task string) bool {
 	state := r.tasks[task].State
-	return r.localKnown && !r.unsure[task] && (state == "archived" || state == "trash")
+	return gcAllows(r.scan, clientgcadmission.ConfirmedTerminated{Unsure: r.unsure[task], Archived: state == "archived", Trash: state == "trash"})
 }
 
 func (r *gcRun) evidenceOptions() evidenceCleanupOptions {
