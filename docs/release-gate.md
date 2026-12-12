@@ -74,4 +74,4 @@ It lists, per platform and suite (`<os> native`, `ubuntu-latest race`), the test
 
 ## Limits
 
-GitHub runs at most 20 jobs of a public repository at a time, 5 of them on macOS. The plan, the race shards, the dsh jobs and the plan job together stay within that.
+GitHub runs at most 20 jobs of a public repository at a time, 5 of them on macOS. The plan, the race shards, the dsh jobs and the plan job together stay within that. Windows runs the two long server roster tests in their own shards so that the server owner stays within its 30-minute test timeout.

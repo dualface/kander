@@ -482,7 +482,7 @@
         },
         {
           "name": "3",
-          "estimate_seconds": 536,
+          "estimate_seconds": 1000,
           "entries": [
             {
               "package": "internal/server",
@@ -493,9 +493,11 @@
                 "TestCoordinatorReviewRefusesMixedProofsWhenRecoveringAPreparedRun",
                 "TestCoordinatorReviewRefusesWithoutAuthority",
                 "TestCoordinatorReviewWritesEveryOperation",
+                "TestGroupDeliveryRosterBoundaries",
                 "TestIntegrationContainmentKindsNeedExactEdges",
                 "TestLargeUploadStagingIsRemovedAtEveryEnd",
                 "TestLivenessObservationsKeepOneReceiptPerExecution",
+                "TestMultiTakeoverPaged257RosterAcrossCoordinatorAndTargetTakeover",
                 "TestUploadOfMoreFilesThanTheOldDefaultLimit"
               ]
             }
@@ -645,6 +647,30 @@
             },
             {
               "package": "rules"
+            }
+          ]
+        },
+        {
+          "name": "7",
+          "estimate_seconds": 795,
+          "entries": [
+            {
+              "package": "internal/server",
+              "tests": [
+                "TestGroupDeliveryRosterBoundaries"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "8",
+          "estimate_seconds": 850,
+          "entries": [
+            {
+              "package": "internal/server",
+              "tests": [
+                "TestMultiTakeoverPaged257RosterAcrossCoordinatorAndTargetTakeover"
+              ]
             }
           ]
         }

@@ -21,6 +21,10 @@ func TestBoardImportShellRefinesKernel(t *testing.T) {
 	initState := boardimport.Initial(p)
 
 	t.Run("record-layout", func(t *testing.T) {
+		serviceClaim, err := filepath.Rel("board", servicePath("claims", "20261210-a-task.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
 		cases := []struct {
 			name    string
 			rel     string
@@ -32,7 +36,7 @@ func TestBoardImportShellRefinesKernel(t *testing.T) {
 			{"known dispatch record", ".kander/groups/00000000-dispatch-group/d1.json", false, true, true},
 			{"atomic remnant under .kander", ".kander/groups/00000000-dispatch-group/.d1.json.42.123456789.tmp", true, true, false},
 			{"unknown .kander file", ".kander/groups/00000000-unknown-group/x.json", false, true, false},
-			{"v2 service claim", filepath.ToSlash(strings.TrimPrefix(servicePath("claims", "20261210-a-task.json"), "board/")), false, true, false},
+			{"v2 service claim", filepath.ToSlash(serviceClaim), false, true, false},
 		}
 		for _, tc := range cases {
 			want, ok := boardimport.Step(initState, boardimport.CheckRecordLayout{
