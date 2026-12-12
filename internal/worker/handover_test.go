@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,8 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/config"
 	kfs "github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -42,6 +45,18 @@ func TestMain(m *testing.M) {
 
 func playProbeTarget(mode string) int {
 	switch mode {
+	case "pending-start":
+		path := os.Getenv(probePIDFileEnv)
+		if err := os.WriteFile(path, []byte("started"), 0o600); err != nil {
+			return 1
+		}
+		for range 1500 {
+			if _, err := os.Stat(path + ".finish"); err == nil {
+				return 0
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return 2
 	case "log-cap":
 		return serveLogCapChild()
 	case "ok":
@@ -532,4 +547,308 @@ func TestProbeExecutableTimeoutReapsTheProcessTree(t *testing.T) {
 		_, err := process.ObserveProcess(t.Context(), pid)
 		return errors.Is(err, process.ErrProcessGone)
 	})
+}
+
+// Hold real heartbeat and policy responses at the client boundary. Their
+// cancellation must complete while this worker still owns the lock.
+type handoverTransport struct {
+	t                    *testing.T
+	home                 string
+	heartbeats, policies atomic.Int32
+}
+
+func (p *handoverTransport) checkLock() {
+	if held, err := remote.WorkerHeld(p.home); err != nil || !held {
+		p.t.Errorf("background work without worker.lock: held=%v err=%v", held, err)
+	}
+}
+
+func (p *handoverTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	res, err := http.DefaultTransport.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	var active *atomic.Int32
+	switch {
+	case req.URL.Path == api.HostHeartbeatRoute:
+		active = &p.heartbeats
+	case strings.HasSuffix(req.URL.Path, "/policy"):
+		active = &p.policies
+	default:
+		return res, nil
+	}
+	defer res.Body.Close()
+	if active.Add(1) != 1 {
+		p.t.Errorf("concurrent requests to %s", req.URL.Path)
+	}
+	defer active.Add(-1)
+	<-req.Context().Done()
+	p.checkLock()
+	return nil, req.Context().Err()
+}
+
+func TestHandoverDrainsBackgroundWorkUnderLock(t *testing.T) {
+	for _, outcome := range []string{"success", "spawn failure", "confirm failure", "taken", "managed exit"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx := t.Context()
+			t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
+			if _, err := config.Save(config.DefaultConfig()); err != nil {
+				t.Fatal(err)
+			}
+			r := newRig(t)
+			t.Setenv(remote.EnvClientHome, r.home)
+			p := &handoverTransport{t: t, home: r.home}
+			client.SetDefaultTransport(p)
+			defer client.SetDefaultTransport(nil)
+			project := r.project("host-a")
+			cred := remote.Credential{ServerURL: r.http.URL, ClientID: "host-a", ProjectID: project.ID()}
+			if _, err := remote.RegisterProject(r.home, r.http.URL, "demo", t.TempDir(), r.now()); err != nil {
+				t.Fatal(err)
+			}
+			lock := &workerLock{home: r.home}
+			if err := lock.acquire(ctx); err != nil {
+				t.Fatal(err)
+			}
+			defer lock.release()
+			next := &workerLock{home: r.home}
+			defer next.release()
+			o := r.options()
+			o.AcceptOrders = true
+			o.Version = func() string { return "dev" }
+			o.HostRescan = time.Hour
+			o.ExitOnHandover = outcome == "managed exit"
+			o.waitForAckPoll = func(ctx context.Context, _ time.Time) bool { return ctx.Err() == nil }
+			self, err := newHandover(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.writeExecutable("v2")
+			var probes atomic.Int32
+			drained := func() {
+				t.Helper()
+				if p.heartbeats.Load() != 0 || p.policies.Load() != 0 || probes.Load() != 0 {
+					t.Fatal("background work survived lock release")
+				}
+			}
+			r.spawn = func(string, string) (Successor, error) {
+				drained()
+				switch outcome {
+				case "spawn failure":
+					return nil, errors.New("failed to spawn")
+				case "taken":
+					if err := next.acquire(ctx); err != nil {
+						t.Fatal(err)
+					}
+					return nil, errors.New("another worker took over")
+				}
+				return &fakeSuccessor{pid: 123}, nil
+			}
+			successor := newLoop(o)
+			defer successor.stopHost()
+			o.Held = func(string) (bool, error) {
+				drained()
+				if outcome == "confirm failure" {
+					return false, errors.New("confirmation failed")
+				}
+				if err := next.acquire(ctx); err != nil {
+					t.Fatal(err)
+				}
+				successor.startHost(ctx)
+				waitFor(t, "successor heartbeat", func() bool { return p.heartbeats.Load() == 1 })
+				c, err := client.New(r.http.URL, "host-a")
+				if err != nil {
+					t.Fatal(err)
+				}
+				list, err := c.Hosts(ctx)
+				if err != nil || len(list.Hosts) != 1 || list.Hosts[0].Conflict != "" || list.Hosts[0].WorkerID != successor.instance {
+					t.Fatalf("unexpected hosts during confirmation: %+v, %v", list, err)
+				}
+				return true, nil
+			}
+			w := newLoop(o)
+			defer w.closeRequestFiles()
+			defer w.stopRenewals()
+			w.startHost(ctx)
+			defer w.stopHost()
+			w.startPolicyRefresh(ctx)
+			defer w.stopPolicyRefresh()
+			defer w.stopAckObservers()
+			hint := api.Renewal{PolicyEpoch: "epoch", PolicyRevision: 1}
+			w.notePolicy(cred, hint)
+			dir, path, err := o.CreateRequestFile("pending")
+			if err != nil {
+				t.Fatal(err)
+			}
+			scope := w.keepRequestFile(ctx, keyOf(cred), "request", dir, r.now().Add(requestFileRetention))
+			var calls atomic.Int32
+			w.startAckObserver(scope, "request", 1, scope.files["request"].srvState, r.now(), "window", "marker", func(ctx context.Context, _ string) (bool, error) {
+				probes.Add(1)
+				defer probes.Add(-1)
+				if calls.Add(1) == 1 {
+					<-ctx.Done()
+					p.checkLock()
+					return false, ctx.Err()
+				}
+				p.checkLock()
+				return true, nil
+			})
+			waitFor(t, "in-flight background work", func() bool { return p.heartbeats.Load() == 1 && p.policies.Load() == 1 && probes.Load() == 1 })
+			got, err := w.tryHandover(ctx, self, lock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch outcome {
+			case "spawn failure", "confirm failure":
+				if got != handoverNone || lock.file == nil || scope.ctx.Err() != nil {
+					t.Fatalf("failed to resume: %v", got)
+				}
+				if data, err := os.ReadFile(path); err != nil || string(data) != "pending" {
+					t.Fatalf("request lost: %q, %v", data, err)
+				}
+				w.notePolicy(cred, hint)
+				waitFor(t, "resumed background work", func() bool {
+					return p.heartbeats.Load() == 1 && p.policies.Load() == 1 && scope.snapshotResults()["request"].note == ackedNote
+				})
+			default:
+				want := handoverDone
+				if outcome == "taken" {
+					want = handoverTaken
+				}
+				if got != want || w.hostStop != nil || w.policies != nil || calls.Load() != 1 {
+					t.Fatalf("old worker restarted: %v", got)
+				}
+				successor.stopHost()
+				drained()
+			}
+		})
+	}
+}
+
+func TestHandoverKeepsCompletedAckAcrossPause(t *testing.T) {
+	h := newHarness(t)
+	w := h.loop
+	w.o.waitForAckPoll = func(ctx context.Context, _ time.Time) bool { return ctx.Err() == nil }
+	dir, _, err := w.o.CreateRequestFile("pending")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := w.keepRequestFile(t.Context(), credentialKey{}, "request", dir, h.now().Add(requestFileRetention))
+	seen := make(chan struct{})
+	w.startAckObserver(scope, "request", 1, scope.files["request"].srvState, h.now(), "window", "marker", func(ctx context.Context, _ string) (bool, error) {
+		close(seen)
+		<-ctx.Done()
+		return true, nil
+	})
+	<-seen
+	w.stopAckObservers()
+	h.advance(ackWindow)
+	w.resumeAckObservers()
+	w.ackObservers.Wait()
+	if got := scope.snapshotResults()["request"].note; got != ackedNote {
+		t.Fatalf("ack lost across pause: %s", got)
+	}
+}
+
+func TestHandoverWaitsForDetachedStart(t *testing.T) {
+	for _, outcome := range []string{"success", "rollback"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx := t.Context()
+			const origin = "https://example.invalid/app.git"
+			t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
+			if _, err := config.Save(config.DefaultConfig()); err != nil {
+				t.Fatal(err)
+			}
+			var reports atomic.Int32
+			h := newHarnessWrapped(t, 0, func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch {
+					case strings.HasSuffix(r.URL.Path, "/start-orders/so-1"):
+						_ = json.NewEncoder(w).Encode(api.StartOrder{ID: "so-1", State: api.StartOrderAccepted})
+					case strings.HasSuffix(r.URL.Path, "/start-orders/so-1/fail"):
+						reports.Add(1)
+						_ = json.NewEncoder(w).Encode(api.StartOrder{ID: "so-1", State: api.StartOrderFailed})
+					default:
+						next.ServeHTTP(w, r)
+					}
+				})
+			})
+			t.Setenv(remote.EnvClientHome, h.home)
+			cl, err := client.New(h.http.URL, "host-a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			project, err := cl.Register(ctx, "app", origin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root := t.TempDir()
+			for _, args := range [][]string{{"init", "-q", root}, {"-C", root, "remote", "add", "origin", origin}} {
+				if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+					t.Fatalf("git: %v %s", err, out)
+				}
+			}
+			overlay := fmt.Sprintf(`{"server":{"url":%q},"project":{"name":"app"}}`, h.http.URL)
+			if err := os.WriteFile(filepath.Join(root, config.OverlayFilename), []byte(overlay), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := remote.RegisterProject(h.home, h.http.URL, "app", root, h.now()); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(t.TempDir(), "child")
+			t.Setenv(probeModeEnv, "pending-start")
+			t.Setenv(probePIDFileEnv, marker)
+			r := newRigOn(t, h)
+			o := r.options()
+			o.AcceptOrders = true
+			o.HostRescan = time.Hour
+			o.HeartbeatWait = time.Second
+			o.Version = func() string { return "dev" }
+			var starts atomic.Int32
+			o.StartExecutable = func() (string, error) { starts.Add(1); return os.Executable() }
+			o.Held = func(string) (bool, error) { return true, nil }
+			r.spawn = func(string, string) (Successor, error) {
+				if outcome == "rollback" {
+					return nil, errors.New("spawn failed")
+				}
+				return &fakeSuccessor{pid: 123}, nil
+			}
+			w := newLoop(o)
+			lock := &workerLock{home: r.home}
+			if err := lock.acquire(ctx); err != nil {
+				t.Fatal(err)
+			}
+			defer lock.release()
+			self, err := newHandover(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.writeExecutable("v2")
+			w.startRenewals(ctx)
+			defer w.stopRenewals()
+			defer w.stopPolicyRefresh()
+			w.startHost(ctx)
+			defer w.stopHost()
+			host := w.host
+			order := queuedOrder{client: cl, order: api.StartOrder{ProjectID: project.ID, ID: "so-1", TaskID: "example", State: api.StartOrderAccepted}}
+			host.queue <- order
+			waitFor(t, "detached child", func() bool { _, err := os.Stat(marker); return err == nil })
+			renewals := w.renewing
+			if got, err := w.tryHandover(ctx, self, lock); err != nil || got != handoverNone || lock.file == nil || w.renewing != renewals || r.spawns.Load() != 0 {
+				t.Fatalf("released while start pending: %v %v", got, err)
+			}
+			// Even an already queued order cannot slip between this one and the retry.
+			host.queue <- order
+			if err := os.WriteFile(marker+".finish", nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "start settled", func() bool { host.mu.Lock(); defer host.mu.Unlock(); return !host.running && reports.Load() == 1 })
+			want := handoverDone
+			if outcome == "rollback" {
+				want = handoverNone
+			}
+			if got, err := w.tryHandover(ctx, self, lock); err != nil || got != want || starts.Load() != 1 || r.spawns.Load() != 1 {
+				t.Fatalf("retry: %v %v starts=%d spawns=%d", got, err, starts.Load(), r.spawns.Load())
+			}
+		})
+	}
 }

@@ -48,7 +48,7 @@ func requestBody(task string, r api.CollabRequest, marker string) string {
 type requestFile struct {
 	dir      *fs.TempDir
 	expires  time.Time
-	cancel   context.CancelFunc
+	observer *ackObserver
 	srvState workerdelivery.SrvState
 }
 
@@ -102,8 +102,8 @@ func (w *loop) closeRequestFile(scope *deliveryScope, id string) {
 	if !ok {
 		return
 	}
-	if file.cancel != nil {
-		file.cancel()
+	if file.observer != nil {
+		file.observer.cancel(nil)
 	}
 	scope.dropResult(id)
 	delete(scope.files, id)

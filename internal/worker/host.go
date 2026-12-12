@@ -52,12 +52,16 @@ type hostAgent struct {
 	workerID string
 	log      *slog.Logger
 	queue    chan queuedOrder
-	// mu guards known, outcomes, and loops. known holds the orders this worker
-	// queued, with their server, so an order is run once per worker process; a
+	// mu guards the order queue state and heartbeat loops. While paused,
+	// execute waits for the next handover decision before starting an order.
+	mu      sync.Mutex
+	paused  chan struct{}
+	running bool
+	// known holds the orders queued with their server so the worker
+	// does not run an order twice. A
 	// new process runs the orders accepted earlier that are not final again, and
 	// the launch receipt of the order keeps that from starting a second agent.
 	// An order a heartbeat of its server no longer lists is final and forgotten.
-	mu    sync.Mutex
 	known map[string]string
 	// outcomes holds the failure of each order this worker has not reported
 	// yet: the read or the report did not reach the server. A heartbeat that
@@ -86,13 +90,36 @@ func newWorkerID() string {
 	return "w-" + hex.EncodeToString(b)
 }
 
+func (w *loop) startHost(ctx context.Context) {
+	if w.hostStop == nil {
+		w.hostStop = w.startHostAgent(ctx)
+	}
+}
+
+func (w *loop) stopHost() {
+	if w.hostStop != nil {
+		w.hostStop()
+		w.hostStop = nil
+	}
+}
+
 // startHostAgent starts the host agent when the worker takes orders and
 // returns the function that stops it.
 func (w *loop) startHostAgent(ctx context.Context) func() {
 	if !w.o.AcceptOrders {
 		return func() {}
 	}
-	h := &hostAgent{o: w.o, env: w.env, workerID: newWorkerID(), log: w.o.Logger.With("component", "host"), queue: make(chan queuedOrder, 64), known: map[string]string{}, outcomes: map[string]*orderOutcome{}, loops: map[string]context.CancelFunc{}}
+	h := &hostAgent{o: w.o, env: w.env, workerID: w.instance, log: w.o.Logger.With("component", "host"), queue: make(chan queuedOrder, 64), known: map[string]string{}, outcomes: map[string]*orderOutcome{}, loops: map[string]context.CancelFunc{}}
+	// A failed handover may have interrupted a report retry. Keep the
+	// original idempotency key, but let the next heartbeat queue the retry.
+	if previous := w.host; previous != nil {
+		for id, outcome := range previous.outcomes {
+			outcome.queued = false
+			h.outcomes[id] = outcome
+			h.known[id] = previous.known[id]
+		}
+	}
+	w.host = h
 	ctx, cancel := context.WithCancel(ctx)
 	h.wg.Add(2)
 	go h.supervise(ctx)
@@ -362,6 +389,52 @@ type queuedOrder struct {
 	report bool
 }
 
+// pauseOrders fences the next start against handover. A detached start
+// already running must finish under the lock, with renewals still running.
+// The work loop retries on its next tick instead of waiting for the child.
+func (h *hostAgent) pauseOrders() bool {
+	if h == nil {
+		return true
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.paused == nil {
+		h.paused = make(chan struct{})
+	}
+	return !h.running
+}
+
+func (h *hostAgent) resumeOrders() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.paused != nil {
+		close(h.paused)
+		h.paused = nil
+	}
+}
+
+func (h *hostAgent) beginOrder(ctx context.Context) bool {
+	for ctx.Err() == nil {
+		h.mu.Lock()
+		paused := h.paused
+		if paused == nil {
+			h.running = true
+			h.mu.Unlock()
+			return true
+		}
+		h.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-paused:
+		}
+	}
+	return false
+}
+
 // execute runs the queued orders one at a time: one repository and one
 // terminal take one start at a time, as a person running kander start would.
 func (h *hostAgent) execute(ctx context.Context) {
@@ -375,7 +448,13 @@ func (h *hostAgent) execute(ctx context.Context) {
 				h.settle(ctx, h.log.With("order", queued.order.ID, "task", queued.order.TaskID), queued.client.Project(queued.order.ProjectID), queued.order.ID)
 				continue
 			}
+			if !h.beginOrder(ctx) {
+				return
+			}
 			h.run(ctx, queued.client, queued.order)
+			h.mu.Lock()
+			h.running = false
+			h.mu.Unlock()
 		}
 	}
 }
