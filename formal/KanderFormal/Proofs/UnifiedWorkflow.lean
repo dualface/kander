@@ -74,9 +74,6 @@ private def witnessRewriteTCB : TargetRewriteProgress.ExternalTCB Nat where
   merge_anc_source t r m hm := by simp at hm; omega
   merge_strict_target t r m hm := by simp at hm; omega
   replayVerified _ _ := True
-  gitIdentityAndVersion238 := True
-  serviceAndStorageAvailable := True
-  actorLeaseStanding := True
 
 private def witnessRewriteBounds : TargetRewriteProgress.Bounds :=
   ⟨8, 8, 8, 8, 8, 16, 8, by decide, by decide, by decide, by decide⟩

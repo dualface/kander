@@ -237,7 +237,7 @@ private theorem pubStep_published_preserves {s1 s2 : ReviewPublicationProgress.M
     (hStep : ReviewPublicationProgress.PubStep s1 s2) (hPub : s1.status = 2) :
     s2.status = 2 ∧ s2.material = s1.material := by
   cases hStep with
-  | uploadRosterPart | repeatRosterPart | prepareRetry | confirmMember | replayPublish =>
+  | concurrentChange | uploadRosterPart | repeatRosterPart | prepareRetry | confirmMember | replayPublish =>
     exact ⟨hPub, rfl⟩
   | startInline _ _ _ _ hK =>
     have hK0 := hK 0
@@ -277,7 +277,7 @@ private theorem pubPath_has_prepared_commit
     by_cases h2 : s2.status = 2
     · have h1Prep : s1.status = 1 ∧ s2.material = s1.material := by
         cases st with
-        | uploadRosterPart | repeatRosterPart | prepareRetry | confirmMember | replayPublish =>
+        | concurrentChange | uploadRosterPart | repeatRosterPart | prepareRetry | confirmMember | replayPublish =>
           exact absurd h2 hStart
         | startInline | startPaged => simp at h2
         | commitPublish _ _ _ _ _ _ _ _ hBind _ _ =>

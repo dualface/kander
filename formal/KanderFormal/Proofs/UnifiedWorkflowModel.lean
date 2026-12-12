@@ -348,11 +348,15 @@ theorem controlPlaneInv_maint_converges {cp : ControlPlaneParams} {c : ControlPl
 
 /-- Structural safety invariant for `ReviewPublicationProgress.MultiPubState`:
 `status ∈ {0, 1, 2}`, prepared state (`status = 1`) maintains `ValidPartialPrepared`
-on every stored approval, and published state (`status = 2`) carries both
+on the current world or a frozen pre-drift snapshot with an outdated member,
+and published state (`status = 2`) carries both
 `material` and `publishedResult`. -/
 def ReviewPubInv (s : ReviewPublicationProgress.MultiPubState) : Prop :=
   s.status < 3 ∧
-  (s.status = 1 → ∀ mat, s.material = some mat → ReviewPublicationProgress.ValidPartialPrepared s mat) ∧
+  (s.status = 1 → ∀ mat, s.material = some mat →
+    ReviewPublicationProgress.ValidPartialPrepared s mat ∨
+    (ReviewPublicationProgress.Outdated s mat ∧
+      ∃ world, ReviewPublicationProgress.ValidPartialPrepared { s with world := world } mat)) ∧
   (s.status = 2 → s.material.isSome ∧ s.publishedResult.isSome)
 
 theorem initialPub_inv (world : Nat → ReviewPublicationProgress.CardState) :
@@ -361,20 +365,46 @@ theorem initialPub_inv (world : Nat → ReviewPublicationProgress.CardState) :
    fun h => by simp [ReviewPublicationProgress.initialPub] at h,
    fun h => by simp [ReviewPublicationProgress.initialPub] at h⟩
 
+open ReviewPublicationProgress in
 theorem reviewPubStep_preserves_inv {s s' : ReviewPublicationProgress.MultiPubState}
     (hInv : ReviewPubInv s) (hStep : ReviewPublicationProgress.PubStep s s') :
     ReviewPubInv s' := by
+  have hEdge := hStep
   cases hStep with
+  | concurrentChange id d _ =>
+    refine ⟨hInv.1, fun hs mat hm => ?_, hInv.2.2⟩
+    rcases hInv.2.1 hs mat hm with hv | ⟨⟨m, hmem, hd⟩, world, hv⟩
+    · by_cases hit : ∃ m ∈ mat.members, m.id = id
+      · obtain ⟨m, hmem, rfl⟩ := hit
+        obtain ⟨hr, -, hc⟩ := hv.2.2.2.1 m hmem
+        have hg := ((claimStanding_iff ..).mp hc).2
+        refine .inr ⟨⟨m, hmem, ?_⟩, s.world, hv⟩
+        cases d <;> simp [interfere, changed, hr, hg]
+      · have same : ∀ m ∈ mat.members, (interfere s id d).world m.id = s.world m.id := by
+          intro m hmem
+          have hne : m.id ≠ id := fun he => hit ⟨m, hmem, he⟩
+          simp [interfere, hne]
+        refine .inl ⟨hs, hm, hv.2.2.1, ?_, ?_⟩
+        · intro m hmem; rw [same m hmem]; exact hv.2.2.2.1 m hmem
+        · intro m hmem a ha
+          unfold approvalMatches
+          rw [same m hmem]
+          exact hv.2.2.2.2 m hmem a ha
+    · refine .inr ⟨⟨m, hmem, ?_⟩, world, hv⟩
+      simp only [interfere]
+      split
+      · cases d <;> simp only [changed] <;> omega
+      · exact hd
   | uploadRosterPart _ _ _ _ _ _ _ _ _ => exact hInv
   | repeatRosterPart _ _ _ _ _ _ _ _ => exact hInv
   | startInline mat hVal _ hMatch _ =>
     refine ⟨by simp, fun _ m hm => ?_, fun h => by simp at h⟩
     simp only [Option.some.injEq] at hm; subst hm
-    exact ⟨rfl, rfl, hVal, hMatch, fun _ _ _ h => by cases h⟩
+    exact .inl ⟨rfl, rfl, hVal, hMatch, fun _ _ _ h => by cases h⟩
   | startPaged _ mat _ _ _ hVal hMatch _ =>
     refine ⟨by simp, fun _ m hm => ?_, fun h => by simp at h⟩
     simp only [Option.some.injEq] at hm; subst hm
-    exact ⟨rfl, rfl, hVal, hMatch, fun _ _ _ h => by cases h⟩
+    exact .inl ⟨rfl, rfl, hVal, hMatch, fun _ _ _ h => by cases h⟩
   | prepareRetry _ _ _ _ _ => exact hInv
   | confirmMember mat m reqDig reqRev reqGen presGen presTok hMat hMem appr hRec hKern =>
     have hK := hKern
@@ -385,7 +415,14 @@ theorem reviewPubStep_preserves_inv {s s' : ReviewPublicationProgress.MultiPubSt
     refine ⟨hInv.1, fun _ mat' hMat' => ?_, fun h2 => by dsimp only at h2; omega⟩
     dsimp only at hMat'
     rw [hMat] at hMat'; cases hMat'
-    refine ⟨hSt1, hMat, hVpp.2.2.1, hVpp.2.2.2.1, ?_⟩
+    rcases hVpp with hVpp | ⟨ho, world, hv⟩
+    case inr =>
+      have same := (outdated_path_cannot_publish hSt1 hMat ho (.cons hEdge (.nil _))).2.2
+      refine .inr ⟨ho, world, hSt1, hMat, hv.2.2.1, hv.2.2.2.1, ?_⟩
+      intro x hx a ha
+      rw [same] at ha
+      exact hv.2.2.2.2 x hx a ha
+    refine .inl ⟨hSt1, hMat, hVpp.2.2.1, hVpp.2.2.2.1, ?_⟩
     intro x hx a ha
     dsimp only at ha
     by_cases hEq : x.id = m.id

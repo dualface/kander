@@ -49,13 +49,10 @@ structure UserAuthorization where
   standaloneTakeoverApproved : Prop
   groupAuditApproved : Prop
 
-/-- Explicit external TCB assumptions required for convergence liveness. -/
+/-- Proof inputs for convergence. We trust the Lean kernel and audited standard axioms.
+Exclusive receipt locking, atomic receipt and board transactions, monotonic server
+time, eventual sweeps and worker/child scheduling remain operational assumptions. -/
 structure ExternalTCB (pm : Params) (auth : UserAuthorization) (claimGen : Nat) where
-  leanKernelAndStdAxioms : Prop
-  exclusiveReceiptFileLock : Prop
-  atomicReceiptAndBoardTransactions : Prop
-  monotonicServerClockAndSweepLiveness : Prop
-  workerAndChildSchedulingLiveness : Prop
   genHeadroom : claimGen + 1 ≤ pm "maxGen"
   standaloneTakeoverGranted : auth.standaloneTakeoverApproved
 

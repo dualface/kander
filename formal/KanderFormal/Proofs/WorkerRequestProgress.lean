@@ -1,4 +1,4 @@
-import KanderFormal.Proofs.WorkerRequestInv
+import KanderFormal.Proofs.WorkerRequestProgressPipeline
 
 /-!
 Cross-workflow safety theorems, direct `ServerRequest`-backed zero-mutation
@@ -449,6 +449,47 @@ theorem every_reachable_request_converges {clP rqP wdP wrP : Params} {s : JointS
         (mkHD _ hT3) (mkHD _ hR3) (mkHD _ hJ3)
     obtain ⟨t, pt, hTerm, hT0, hR0, hJ0⟩ := drain_all_slots (hp.trans (.cons step1 (.nil _))) (.inl rfl)
     exact ⟨t, .cons step1 pt, hTerm, hT0, hR0, hJ0⟩
+
+/-- With room for three delivery answers and a terminal holder answer, the
+continuation actually delivers before settling and draining all three slots. -/
+theorem ready_request_pipeline_converges {clP rqP wdP wrP : Params} {s : JointState}
+    (hp : Path (JointStep clP rqP wdP wrP) initJoint s)
+    (ready : DeliveryReady s) (ht : 0 < wdP "maxTyped") (hr : s.req.rev + 4 ≤ rqP "maxRev") :
+    ∃ a t, DeliveredThrough clP rqP wdP wrP s a ∧ Path (JointStep clP rqP wdP wrP) a t ∧
+      (t.req.st = 3 ∨ t.req.st = 4 ∨ t.req.st = 5) ∧
+      t.typedSlot.war.attempt = 0 ∧ t.resultSlot.war.attempt = 0 ∧ t.rejSlot.war.attempt = 0 := by
+  obtain ⟨a, ha⟩ := ready_request_reaches_ack hp ready ht (by omega)
+  have hpa := hp.trans ha.path
+  obtain ⟨t, pt⟩ := every_reachable_request_converges
+    ⟨by rw [ha.1]; exact hr⟩ hpa (by rw [ha.2.1]; decide)
+  exact ⟨a, t, ha, pt⟩
+
+/-- No full delivery can fit if the revision budget runs out before ack. -/
+theorem neg_short_revision_budget_blocks_ack {clP rqP wdP wrP : Params} {s a : JointState}
+    (hp : Path (JointStep clP rqP wdP wrP) initJoint s)
+    (hr : rqP "maxRev" < s.req.rev + 3) : ¬DeliveredThrough clP rqP wdP wrP s a := by
+  intro ha
+  have hi := reachable_joint_inv (hp.trans ha.path)
+  obtain ⟨yr, he, -, hrev, -⟩ := ServerRequest.shape (reachable_conforms ServerRequest.wellTyped hi.reqReach)
+  have := ServerRequest.enc_inj he; subst this
+  exact Nat.not_le_of_gt hr (ha.1 ▸ hrev)
+
+/-- The four spare revisions suffice for a real claim and request created from scratch. -/
+theorem witness_delivery_with_exact_headroom :
+    let p : Params := fun _ => 5
+    ∃ s a t, Path (JointStep p p p p) initJoint s ∧ DeliveredThrough p p p p s a ∧
+      Path (JointStep p p p p) a t ∧ (t.req.st = 3 ∨ t.req.st = 4 ∨ t.req.st = 5) ∧
+      t.typedSlot.war.attempt = 0 ∧ t.resultSlot.war.attempt = 0 ∧ t.rejSlot.war.attempt = 0 := by
+  intro p
+  let c := { initJoint with claim := ⟨true, 2, 1, true⟩ }
+  have e1 : JointStep p p p p initJoint c :=
+    JointStep.claimTask rfl (by rw [ServerClaim.step_claim p _ true]; rfl)
+  let s := { c with req := ⟨1, 1, 1, false, 0⟩, noteKind := .none }
+  have e2 : JointStep p p p p c s :=
+    JointStep.createRequest false 0 (by rw [ServerClaim.step_standing]; rfl) (by rw [ServerRequest.step_create]; rfl)
+  have hp : Path (JointStep p p p p) initJoint s := .cons e1 (.cons e2 (.nil _))
+  obtain ⟨a, t, q⟩ := ready_request_pipeline_converges hp ⟨rfl, rfl, rfl, rfl⟩ (by decide) (by decide)
+  exact ⟨s, a, t, hp, q⟩
 
 /-! ## Non-empty reachability witnesses and negative controls -/
 
@@ -914,6 +955,11 @@ def audited : List Lean.Name := [
   ``rebuilt_never_mutates_server_request,
   ``fallback_preserves_holder_answer,
   ``every_reachable_request_converges,
+  ``DeliveredThrough.path,
+  ``ready_request_reaches_ack,
+  ``ready_request_pipeline_converges,
+  ``neg_short_revision_budget_blocks_ack,
+  ``witness_delivery_with_exact_headroom,
   ``witness_restart_r2_content_keys_hit_receipts,
   ``witness_restart_r3_legacy_keys_hit_server_fence,
   ``witness_lost_typed_reply_fallback_observes_typed_and_acks,

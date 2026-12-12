@@ -51,11 +51,10 @@ theorem Path.trans {α : Type} {R : α → α → Prop} {a b c : α}
   | nil _ => exact p2
   | cons h _ ih => exact .cons h (ih p2)
 
-/-- Explicit external TCB assumptions required for request convergence liveness. -/
+/-- Revision bound for convergence. We trust the Lean kernel and audited standard axioms.
+Atomic credential and board transactions and availability of a holder decision or
+handoff remain operational assumptions. -/
 structure ExternalTCB (rqP : Params) (rev : Nat) where
-  leanKernelAndStdAxioms : Prop
-  atomicCredentialAndBoardTransactions : Prop
-  holderDecisionOrHandoffAvailable : Prop
   revHeadroom : rev + 1 ≤ rqP "maxRev"
 
 /-- Exact server-side note class carried on the collaboration request. -/
