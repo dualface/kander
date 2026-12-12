@@ -50,6 +50,11 @@ func (p *project) reviewWriteChecked(scope receiptScope, operation string, reque
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
+	return p.reviewWriteCheckedLocked(scope, operation, request, tasks, h, check, apply)
+}
+
+// The caller holds the project lock across any read preceding admission.
+func (p *project) reviewWriteCheckedLocked(scope receiptScope, operation string, request any, tasks func() ([]string, error), h holder, check func() error, apply func(board.TransactionExtension) (any, error)) outcome {
 	coordinatorGroup := ""
 	run := func() outcome {
 		if err := h.coordinatorConflict(); err != nil {

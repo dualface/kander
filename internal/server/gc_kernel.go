@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -24,6 +25,36 @@ var (
 
 func stepServerGCReceipt(s servergcreceipt.State, e servergcreceipt.Event) (servergcreceipt.State, bool) {
 	return serverGCReceiptStepFunc(s, e, serverGCReceiptParams)
+}
+
+// admitReceiptPass isolates the two publication barriers from eligibility.
+// Ask whether an otherwise due original could be staged or resumed. This
+// also fences dry-run scans. Only the per-file transitions below can grant
+// deletion after checking retention, identity and the actual dry-run flag.
+func admitReceiptPass(importErr, txErr error, resume bool) error {
+	if txErr != nil && board.LockBusy(txErr) {
+		return txErr
+	}
+	st := servergcreceipt.Initial(serverGCReceiptParams)
+	st.DueState = servergcreceipt.DueVerdictDue
+	var ev servergcreceipt.Event = servergcreceipt.StageIntent{ImportPend: importErr != nil, TxPending: txErr != nil}
+	if resume {
+		st.InIntent = true
+		ev = servergcreceipt.ResumeShardMember{ImportPend: importErr != nil, TxPending: txErr != nil}
+	}
+	if _, ok := stepServerGCReceipt(st, ev); !ok {
+		if importErr != nil {
+			return importErr
+		}
+		if txErr != nil {
+			return txErr
+		}
+		return errors.New("idempotency receipts: kernel refused receipt pass")
+	}
+	if importErr != nil || txErr != nil {
+		return errors.New("idempotency receipts: kernel admitted an unsettled publication")
+	}
+	return nil
 }
 
 func classifyReceiptOperation(operation string) (kind servergcreceipt.ReceiptOpKind, targetID string) {

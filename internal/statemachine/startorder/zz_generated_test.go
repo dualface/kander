@@ -88,10 +88,20 @@ func encodeQueryCancellable(s State, p Params) string {
 	return vectortest.Bool(Cancellable(s, p))
 }
 
+func encodeQueryRetryAccept(s State, p Params) string {
+	return vectortest.Bool(RetryAccept(s, p))
+}
+
+func encodeQueryRetryCancel(s State, p Params) string {
+	return vectortest.Bool(RetryCancel(s, p))
+}
+
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
 		"open", encodeQueryOpen(s, p),
 		"cancellable", encodeQueryCancellable(s, p),
+		"retryAccept", encodeQueryRetryAccept(s, p),
+		"retryCancel", encodeQueryRetryCancel(s, p),
 	)
 }
 

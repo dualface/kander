@@ -831,11 +831,11 @@ The theorems whose statements carried the lease clock in the holder are restated
 | Event | Guard | Effect |
 | --- | --- | --- |
 | `create` | none | pending |
-| `accept(target)` | pending, target | accepted |
+| `accept(target)` | pending, target | accepted. The read-only `retryAccept` acknowledges only unbound accepted orders for the target. |
 | `claim(target, task, gen)` | accepted, unbound, target, task, gen ≠ 0 | binds gen |
 | `confirm(gen)`, `rollback(gen)`, `supersede(gen)` | accepted, bound to gen | started; failed; failed |
 | `fail(target)` | accepted, unbound, target | failed |
-| `cancel` | pending, or accepted and unbound | cancelled |
+| `cancel` | pending, or accepted and unbound | cancelled. The read-only `retryCancel` preserves the original reason and timestamp for unbound cancelled orders. |
 | `expire(due)` | pending, due | expired |
 | `hostLost(lost)` | accepted, unbound, lost | failed |
 | `preempt` | pending or accepted, unbound | failed |

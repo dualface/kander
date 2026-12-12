@@ -77,6 +77,14 @@ macro "ite_close" : tactic =>
   `(tactic| ((try split) <;> (try split) <;> first | rfl | (exfalso; simp_all; done) | (simp_all; done) |
     (exfalso; simp_all; omega)))
 
+theorem retry_accept (p : Params) (x : Ord) :
+    evalQuery M p (enc x) retryAcceptQuery = some (boolV (decide (x.st = 2 ∧ x.bgen = 0))) := by
+  so_simp [evalQuery, retryAcceptQuery]
+
+theorem retry_cancel (p : Params) (x : Ord) :
+    evalQuery M p (enc x) retryCancelQuery = some (boolV (decide (x.st = 5 ∧ x.bgen = 0))) := by
+  so_simp [evalQuery, retryCancelQuery]
+
 theorem step_create (p : Params) (x : Ord) :
     step M p (enc x) ⟨"create", []⟩ = if x.st = 0 then some (enc ⟨1, x.bgen⟩) else none := by
   so_simp [] <;> ite_close

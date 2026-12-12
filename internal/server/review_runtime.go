@@ -97,24 +97,26 @@ func (s *Server) reviewRuntimeRoutes(mux *routeTable) {
 		if err := p.lockBoard(); err != nil {
 			return outcome{err: err}
 		}
+		// A concurrent request must observe either the immutable run or no
+		// preparation at all. Keep the lock through first publication too.
+		defer p.unlockBoard()
 		existing, found, lookupErr := board.LookupReviewRun(p.board, request.Input.RunID)
 		if lookupErr == nil && found {
 			writer, writerErr := p.writer(request.Input.RunID, client, secret)
 			if writerErr != nil {
-				p.mu.Unlock()
 				return outcome{err: writerErr}
 			}
 			if writer.PrepareDigest != prepareIdentityDigest(request, existing.KanderVersion) {
-				p.mu.Unlock()
 				return outcome{err: apiError(api.CodeIdempotencyMismatch, "review run identity cannot be reused with different inputs")}
 			}
-			p.mu.Unlock()
-			if err := board.RequireReviewRunNotAbandoned(existing); err != nil {
+			// Keep the original writer and freshness rules, but recheck the
+			// current cards and batch through the board's Retry transition.
+			run, err := board.RetryPreparedReviewRun(p.board, request.Input, request.Requirements, request.Advance, request.Originals)
+			if err != nil {
 				return outcome{err: err}
 			}
-			return outcome{status: http.StatusOK, body: board.ReviewPreparation{Run: existing, Fresh: false}}
+			return outcome{status: http.StatusOK, body: board.ReviewPreparation{Run: run, Fresh: false}}
 		}
-		p.mu.Unlock()
 		if lookupErr != nil {
 			return outcome{err: lookupErr}
 		}
@@ -148,7 +150,7 @@ func (s *Server) reviewRuntimeRoutes(mux *routeTable) {
 			attest, err = p.checkNewReviewBatches(revision, []newReviewBatch{{id: request.Input.BatchID, taskIDs: request.Input.TaskIDs, requirements: request.Requirements, decisions: request.RequirementDecisions}})
 			return err
 		}
-		return p.reviewWriteChecked(scopeOf(r), "review-prepare", request, scope, holderOf(r), check, func(extension board.TransactionExtension) (any, error) {
+		return p.reviewWriteCheckedLocked(scopeOf(r), "review-prepare", request, scope, holderOf(r), check, func(extension board.TransactionExtension) (any, error) {
 			writer := reviewWriter{PrepareDigest: requestDigest("review-prepare", request), RunID: request.Input.RunID, ClientID: client, Hash: request.WriterHash, Generations: map[string]uint64{}}
 			bind := board.TransactionExtension{Before: func(tx *board.Transaction) error {
 				var old reviewWriter

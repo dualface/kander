@@ -74,16 +74,22 @@ func (p *project) unlockBoard() {
 	// A closure, because the lease pause below can create the map.
 	defer func() { clear(p.indexDirty) }()
 	if p.importBroken {
-		_, _ = boardrecovery.Step(
-			boardrecovery.State{
-				Phase:        boardrecovery.ProjectPhaseRebuilding,
-				WorkerActive: p.indexWake != nil,
-			},
-			boardrecovery.MarkImportBroken{},
-			boardrecovery.Params{},
-		)
-		p.indexRebuilding.Store(true)
-		p.wakeIndexRebuild()
+		// Project the phase before the import failure was latched.
+		state := p.recoveryState(false, false)
+		state.Phase = boardrecovery.ProjectPhaseReady
+		if p.indexRebuilding.Load() {
+			state.Phase = boardrecovery.ProjectPhaseRebuilding
+		}
+		state.IndexValid = state.Phase == boardrecovery.ProjectPhaseReady && p.index != nil
+		next, ok := boardRecoveryStep(state, boardrecovery.MarkImportBroken{}, boardrecovery.Params{})
+		if !ok || next.Phase != boardrecovery.ProjectPhaseBroken || next.IndexValid {
+			p.invalidateIndex(errors.New("board recovery kernel refused broken import"))
+			return
+		}
+		p.indexRebuilding.Store(!next.IndexValid)
+		if next.WorkerActive {
+			p.wakeIndexRebuild()
+		}
 		return
 	}
 	if p.indexFull {

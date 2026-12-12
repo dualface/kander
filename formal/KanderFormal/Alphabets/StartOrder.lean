@@ -28,6 +28,8 @@ def startOrderEvents : List Event :=
 /-- The audited theorems of the start order machine. -/
 def startOrderTheorems : List Name := [
   ``KanderFormal.Proofs.StartOrder.wellTyped,
+  ``KanderFormal.Proofs.StartOrder.retry_accept,
+  ``KanderFormal.Proofs.StartOrder.retry_cancel,
   ``KanderFormal.Proofs.StartOrder.terminal_stable,
   ``KanderFormal.Proofs.StartOrder.claim_spec,
   ``KanderFormal.Proofs.StartOrder.claim_refused,

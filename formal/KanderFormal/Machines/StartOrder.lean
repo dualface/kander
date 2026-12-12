@@ -128,6 +128,13 @@ def openQuery : QueryDecl := { name := "open", ty := .base .bool, body := orE (s
 def cancellableQuery : QueryDecl :=
   { name := "cancellable", ty := .base .bool, body := orE (stIs "pending") (andE (stIs "accepted") unbound) }
 
+/-- A retry reads the existing result without a second transition. Only
+an unbound order can acknowledge either command again. -/
+def retryAcceptQuery : QueryDecl :=
+  { name := "retryAccept", ty := .base .bool, body := andE (stIs "accepted") unbound }
+def retryCancelQuery : QueryDecl :=
+  { name := "retryCancel", ty := .base .bool, body := andE (stIs "cancelled") unbound }
+
 def startOrderMachine : Machine where
   name := "startorder"
   enums := [{ name := "st", ctors := ["none", "pending", "accepted", "started", "failed", "cancelled", "expired"] }]
@@ -138,6 +145,6 @@ def startOrderMachine : Machine where
   ]
   events := [createEvent, acceptEvent, claimEvent, confirmEvent, rollbackEvent, supersedeEvent, failEvent,
     cancelEvent, expireEvent, hostLostEvent, preemptEvent]
-  queries := [openQuery, cancellableQuery]
+  queries := [openQuery, cancellableQuery, retryAcceptQuery, retryCancelQuery]
 
 end KanderFormal.Machines.StartOrder
