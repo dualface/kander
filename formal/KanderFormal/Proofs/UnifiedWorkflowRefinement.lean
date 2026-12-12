@@ -1,5 +1,7 @@
 import KanderFormal.Proofs.UnifiedWorkflowProdClock
 import KanderFormal.Proofs.UnifiedWorkflowRefinementReads
+import KanderFormal.Proofs.UnifiedWorkflowRouteControls
+import KanderFormal.Proofs.UnifiedWorkflowRouteLifts
 import KanderFormal.Proofs.UnifiedWorkflowProgress
 import KanderFormal.Proofs.UnifiedWorkflowRefinementOps
 
@@ -68,6 +70,7 @@ private theorem lift_residual_labeled_entry {u : UnifiedState} {r0 res' : Residu
     (hEq : u.residual = r0)
     (hLab : ResidualProgress.LabeledStep k r0 res') :
     ∃ entry : ProdWriteEntry, entry ≠ .postTaskRenew ∧ entryAllows entry u { u with residual := res' } := by
+  have label := hLab
   cases hLab with
   | stepNonTerminalBoard h =>
     exact lift_nonTerminalBoard_entry hEq h
@@ -101,8 +104,10 @@ private theorem lift_residual_labeled_entry {u : UnifiedState} {r0 res' : Residu
           (·.doneCommitted) = u.residual.slots.map (·.doneCommitted) := by
       rw [hEq]; simp [ResidualProgress.replaceSlot]
     exact ⟨.postDispatchAction, by decide, Or.inr (Or.inr ⟨rfl, hWrap, hWrap', hDoneEq, by simp [hEq]⟩)⟩
-  | recordOrdinary => exact ⟨.putTaskResiduals, by decide, ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
-  | recordWrapUpGrant => exact ⟨.putTaskResiduals, by decide, ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
+  | recordOrdinary => exact ⟨.putTaskResiduals, by decide,
+    ⟨⟨rfl, by simp [hEq], by simp [hEq]⟩, .inl (by rw [hEq]; exact label)⟩⟩
+  | recordWrapUpGrant => exact ⟨.putTaskResiduals, by decide,
+    ⟨⟨rfl, by simp [hEq], by simp [hEq]⟩, .inr (by rw [hEq]; exact label)⟩⟩
   | @completeWrapMember core bs as before after sl l l' _ hCore _ _ _ hNotDone _ _ _ _ _ =>
     have hIn : InDeliveryCore u.residual.core := by rw [hEq]; rcases hCore with rfl | rfl <;> trivial
     have hNe : (ResidualProgress.replaceSlot before
@@ -123,13 +128,20 @@ private theorem lift_residual_labeled_entry {u : UnifiedState} {r0 res' : Residu
         (·.doneCommitted)) ≠ u.residual.slots.map (·.doneCommitted) := by
       rw [hEq]; simp [hNotDone]
     exact ⟨.postTaskMove, by decide, .inr (.inr (.inr (.inr (.inl ⟨rfl, hIn, hNe⟩))))⟩
-  | proposeTriage => exact ⟨.postResidualsTriageAgent, by decide, ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
-  | decideTriageHuman => exact ⟨.postResidualsTriageHuman, by decide, ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
-  | decideTriageLeader => exact ⟨.postResidualsTriageLeader, by decide, ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
-  | acceptProposalsHuman => exact ⟨.postResidualsAcceptHuman, by decide, ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
-  | acceptProposalsLeader => exact ⟨.postResidualsAcceptLeader, by decide, ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
-  | pruneArchived => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inl (Or.inr ⟨rfl, by simp [hEq], by simp [hEq]⟩)⟩
-  | deleteExternalTarget => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inl (Or.inr ⟨rfl, by simp [hEq], by simp [hEq]⟩)⟩
+  | proposeTriage => exact ⟨.postResidualsTriageAgent, by decide,
+    ⟨⟨rfl, by simp [hEq], by simp [hEq]⟩, by rw [hEq]; exact label⟩⟩
+  | decideTriageHuman => exact ⟨.postResidualsTriageHuman, by decide,
+    ⟨⟨rfl, by simp [hEq], by simp [hEq]⟩, by rw [hEq]; exact label⟩⟩
+  | decideTriageLeader => exact ⟨.postResidualsTriageLeader, by decide,
+    ⟨⟨rfl, by simp [hEq], by simp [hEq]⟩, by rw [hEq]; exact label⟩⟩
+  | acceptProposalsHuman => exact ⟨.postResidualsAcceptHuman, by decide,
+    ⟨⟨rfl, by simp [hEq], by simp [hEq]⟩, by rw [hEq]; exact label⟩⟩
+  | acceptProposalsLeader => exact ⟨.postResidualsAcceptLeader, by decide,
+    ⟨⟨rfl, by simp [hEq], by simp [hEq]⟩, by rw [hEq]; exact label⟩⟩
+  | pruneArchived => exact ⟨.loopArchiveCleanupCompaction, by decide,
+    .inr ⟨⟨rfl, by simp [hEq], by simp [hEq]⟩, .inl (by rw [hEq]; exact label)⟩⟩
+  | deleteExternalTarget => exact ⟨.loopArchiveCleanupCompaction, by decide,
+    .inr ⟨⟨rfl, by simp [hEq], by simp [hEq]⟩, .inr (by rw [hEq]; exact label)⟩⟩
 
 private theorem renewBinding_of_ne {e : ProdWriteEntry} (hNe : e ≠ .postTaskRenew)
     (u u' : UnifiedState) : RenewBinding e none u u' :=
@@ -144,9 +156,11 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
       ProdStep cfg a (applyUnifiedToProd a renewTask u') := by
   cases hU with
   | stepStartOrder hs bound ready =>
-    exact ⟨.postStartOrders, none, rfl, .execUnified .postStartOrders none (.stepStartOrder hs bound ready) rfl (renewBinding_of_ne (by decide) _ _)⟩
+    obtain ⟨e, ne, ha⟩ := order_route_lift (project a) hs
+    exact ⟨e, none, ha, .execUnified e none (.stepStartOrder hs bound ready) ha (renewBinding_of_ne ne _ _)⟩
   | stepWorkerRequest hs bound ready =>
-    exact ⟨.postTaskRequests, none, rfl, .execUnified .postTaskRequests none (.stepWorkerRequest hs bound ready) rfl (renewBinding_of_ne (by decide) _ _)⟩
+    obtain ⟨e, ne, ha⟩ := request_route_lift (project a) hs
+    exact ⟨e, none, ha, .execUnified e none (.stepWorkerRequest hs bound ready) ha (renewBinding_of_ne ne _ _)⟩
   | stepPreExisting hSome hs bound ready =>
     exact ⟨.postDispatchAction, none, Or.inr (Or.inl rfl),
       .execUnified .postDispatchAction none (.stepPreExisting hSome hs bound ready) (Or.inr (Or.inl rfl)) (renewBinding_of_ne (by decide) _ _)⟩
@@ -157,7 +171,8 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
     exact ⟨.postGroupReconcile, none, .inl (.inl rfl),
       .execUnified .postGroupReconcile none (.stepDynamicReopen hSome hs bound ready) (.inl (.inl rfl)) (renewBinding_of_ne (by decide) _ _)⟩
   | stepReviewPub hs bound ready =>
-    exact ⟨.postPublicationConfirm, none, rfl, .execUnified .postPublicationConfirm none (.stepReviewPub hs bound ready) rfl (renewBinding_of_ne (by decide) _ _)⟩
+    obtain ⟨e, ne, ha⟩ := publication_route_lift (project a) hs
+    exact ⟨e, none, ha, .execUnified e none (.stepReviewPub hs bound ready) ha (renewBinding_of_ne ne _ _)⟩
   | clearReviewGate hUnset hCleared bound ready =>
     exact ⟨.postReviewsClose, none, Or.inl rfl,
       .execUnified .postReviewsClose none (.clearReviewGate hUnset hCleared bound ready) (Or.inl rfl) (renewBinding_of_ne (by decide) _ _)⟩
@@ -239,26 +254,61 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
             ⟨hCol, card_move_col hMove, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩), renewBinding_of_ne (by decide) _ _⟩
         · cases hTk
       | sealReview => exact ⟨.postReviewsClose, none, Or.inr (Or.inl rfl), renewBinding_of_ne (by decide) _ _⟩
-      | claimCoord => exact ⟨.postGroupClaim, none, rfl, renewBinding_of_ne (by decide) _ _⟩
-      | renewCoord => exact ⟨.postGroupRenew, none, rfl, renewBinding_of_ne (by decide) _ _⟩
+      | claimCoord g room d h =>
+        exact ⟨.postGroupClaim, none, ⟨rfl, g, room, d, h⟩,
+          renewBinding_of_ne (by decide) _ _⟩
+      | renewCoord g tg h =>
+        exact ⟨.postGroupRenew, none, ⟨rfl, g, tg, h⟩,
+          renewBinding_of_ne (by decide) _ _⟩
       | expireCoord h => exact (active _ (.coordinator h)).elim
-      | stopCoord => exact ⟨.postGroupObservation, none, rfl, renewBinding_of_ne (by decide) _ _⟩
-      | releaseCoord => exact ⟨.postGroupRelease, none, rfl, renewBinding_of_ne (by decide) _ _⟩
-      | startPagedUpload => exact ⟨.postIntegrationRosterParts, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
-      | storeUploadPart => exact ⟨.postIntegrationRosterParts, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
-      | repeatUploadPart => exact ⟨.postIntegrationRosterParts, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
+      | stopCoord g tg h =>
+        exact ⟨.postGroupObservation, none, ⟨rfl, g, tg, h⟩,
+          renewBinding_of_ne (by decide) _ _⟩
+      | releaseCoord g tg h =>
+        exact ⟨.postGroupRelease, none, ⟨rfl, g, tg, h⟩,
+          renewBinding_of_ne (by decide) _ _⟩
+      | startPagedUpload _ _ up =>
+        refine ⟨.postIntegrationRosterParts, none, .inl ⟨rfl, ?_⟩, renewBinding_of_ne (by decide) _ _⟩
+        rintro ⟨a, hs, hf, ht⟩
+        simp [up] at hs
+      | storeUploadPart _ up =>
+        refine ⟨.postIntegrationRosterParts, none, .inl ⟨rfl, ?_⟩, renewBinding_of_ne (by decide) _ _⟩
+        rintro ⟨a, hs, hf, ht⟩
+        rw [up] at hs; cases hs; simp [hf] at ht
+      | repeatUploadPart _ _ up =>
+        refine ⟨.postIntegrationRosterParts, none, .inl ⟨rfl, ?_⟩, renewBinding_of_ne (by decide) _ _⟩
+        rintro ⟨a, hs, hf, ht⟩
+        rw [up] at hs; cases hs; rw [up] at ht; have e := congrArg MultiTakeoverModel.UploadSession.fresh (Option.some.inj ht); simp [hf] at e
       | expireUpload h hFresh => exact (active _ (.upload h hFresh)).elim
-      | refreshUpload => exact ⟨.postIntegrationRosterParts, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
-      | abortUpload => exact ⟨.postIntegrationRosterParts, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
-      | reserveDirect => exact ⟨.postIntegrationClaim, none, Or.inl ⟨rfl, rfl⟩, renewBinding_of_ne (by decide) _ _⟩
-      | reserveFromUpload => exact ⟨.postIntegrationRosterClaim, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
-      | renewTarget => exact ⟨.postIntegrationRenew, none, rfl, renewBinding_of_ne (by decide) _ _⟩
+      | refreshUpload up =>
+        refine ⟨.postIntegrationRosterParts, none, .inl ⟨rfl, ?_⟩, renewBinding_of_ne (by decide) _ _⟩
+        rintro ⟨a, hs, hf, ht⟩
+        rw [up] at hs; cases hs; simp at ht
+      | abortUpload up =>
+        refine ⟨.postIntegrationRosterParts, none, .inl ⟨rfl, ?_⟩, renewBinding_of_ne (by decide) _ _⟩
+        rintro ⟨a, hs, hf, ht⟩
+        rw [up] at hs; cases hs; simp at ht
+      | reserveDirect g r a rg rr c _ _ _ _ _ _ _ h =>
+        exact ⟨.postIntegrationClaim, none, .inl ⟨rfl, ⟨g, r, a, rg, rr, c, h⟩, rfl⟩,
+          renewBinding_of_ne (by decide) _ _⟩
+      | reserveFromUpload g r a rg rr c _ up _ _ _ _ _ _ _ _ _ h =>
+        exact ⟨.postIntegrationRosterClaim, none, .inl ⟨rfl, ⟨g, r, a, rg, rr, c, h⟩, by simp [up], rfl⟩,
+          renewBinding_of_ne (by decide) _ _⟩
+      | renewTarget g tg ag _ h =>
+        exact ⟨.postIntegrationRenew, none, ⟨rfl, g, tg, ag, h⟩,
+          renewBinding_of_ne (by decide) _ _⟩
       | expireTarget h => exact (active _ (.target h)).elim
-      | releaseTarget => exact ⟨.postIntegrationAction, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
-      | recordPushIntent => exact ⟨.postIntegrationAction, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
+      | releaseTarget g tg rev room _ h =>
+        exact ⟨.postIntegrationAction, none, .inl ⟨rfl, .inl ⟨rfl, g, tg, rev, room, h⟩⟩,
+          renewBinding_of_ne (by decide) _ _⟩
+      | recordPushIntent g tg ag rev room _ _ h =>
+        exact ⟨.postIntegrationAction, none, .inl ⟨rfl, .inr (.inl ⟨rfl, g, tg, ag, rev, room, h⟩)⟩,
+          renewBinding_of_ne (by decide) _ _⟩
       | applyCurrentPush => exact ⟨.loopSessionIntegrate, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
       | applyRacedPush => exact ⟨.loopSessionIntegrate, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
-      | confirmTarget => exact ⟨.postIntegrationAction, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
+      | confirmTarget g tg ag rev room _ _ _ _ _ h =>
+        exact ⟨.postIntegrationAction, none, .inl ⟨rfl, .inr (.inr ⟨rfl, g, tg, ag, rev, room, h⟩)⟩,
+          renewBinding_of_ne (by decide) _ _⟩
       | prepareWrap hGet =>
         exact ⟨.postDispatchAction, none, Or.inl (memberSlotsRel_setSlot hGet
           ⟨rfl, rfl, rfl, rfl, rfl, Or.inl rfl⟩), renewBinding_of_ne (by decide) _ _⟩
@@ -288,8 +338,8 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
     have hu := UnifiedStep.stepRoster (cfg := cfg) current gate update ready
     cases update with
     | add =>
-      exact ⟨.postReviewsAction, none, .inr (.inr (.inr ⟨_, rfl, rfl⟩)), .execUnified .postReviewsAction
-        none hu (.inr (.inr (.inr ⟨_, rfl, rfl⟩))) (renewBinding_of_ne (by decide) _ _)⟩
+      exact ⟨.postReviewsAction, none, .inr (.inr (.inr (.inl ⟨_, rfl, rfl⟩))), .execUnified .postReviewsAction
+        none hu (.inr (.inr (.inr (.inl ⟨_, rfl, rfl⟩)))) (renewBinding_of_ne (by decide) _ _)⟩
     | remove params req m card coord member id live peer free unclaimed auth =>
       have step := RosterStep.remove (pub := (project a).reviewPub) params req m card coord member id live peer free unclaimed auth
       exact ⟨.postGroupRemoveMember, none,
@@ -301,6 +351,8 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
     have hPick : ∃ entry : ProdWriteEntry, entry ≠ .postTaskRenew ∧ entryAllows entry (project a) { project a with control := c' } := by
       cases hC with
       | @shell k e s h =>
+        by_cases reclaim : ReclaimSchedule k e
+        · exact ⟨.loopWorkerReclaim, by decide, _, k, e, s, reclaim, h, rfl⟩
         refine ⟨if k = .executionLedger then ledgerOwner e else shellOwner k, ?_, ?_⟩
         · split
           · exact ledgerNotRenew e
@@ -326,10 +378,10 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
         · exact ⟨.postProjectBinding, by decide, Or.inl rfl⟩
       | hostHeartbeat => exact ⟨.postHostHeartbeat, by decide, rfl⟩
       | issueImport => exact ⟨.postIssuesImport, by decide, rfl⟩
-      | archivePrune => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inl (Or.inl rfl)⟩
-      | reviewCompaction => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inl (Or.inl rfl)⟩
+      | archivePrune => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inl rfl⟩
+      | reviewCompaction => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inl rfl⟩
       | serverGC => exact ⟨.postServerGC, by decide, rfl⟩
-      | clientGC => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inl (Or.inl rfl)⟩
+      | clientGC => exact ⟨.loopClientGC, by decide, Or.inl rfl⟩
       | startupLoad => exact ⟨.loopStartupOpenReopen, by decide, rfl⟩
       | importPub => exact ⟨.postProjectImport, by decide, rfl⟩
       | maintStep => exact ⟨.loopRebuildWorkerRecovery, by decide, rfl⟩
@@ -515,14 +567,14 @@ theorem neg_wrong_route_refused_by_entryAllows (cfg : UnifiedConfig) (p : ProdSt
       · omega
   · intro hNe hAllow
     simp only [entryAllows, OnlyResLedger] at hAllow
-    exact hNe hAllow.2.1
+    exact hNe hAllow.1.2.1
   · intro hNe hAllow
     simp only [entryAllows, OnlyCardMgmt] at hAllow
     have hEq := congrArg UnifiedState.residual hAllow
     exact hNe hEq
   · intro hPre hNotUp hNe hAllow
     simp only [entryAllows, OnlyMtUpload, OnlyResUpload] at hAllow
-    rcases hAllow with hUp | ⟨_, _, _, hU1 | hU2⟩
+    rcases hAllow with ⟨hUp, _⟩ | ⟨_, _, _, hU1 | hU2⟩
     · have hEq := congrArg UnifiedState.residual hUp
       exact hNe hEq
     · cases hC : (project p).residual.core with
@@ -722,6 +774,17 @@ theorem neg_default_residual_list_hides_deferred_without_masking_gate (p : ProdS
 
 def audited : List Lean.Name :=
   [ ``prodWriteEntry_count,
+    ``prodWriteEntry_nodup,
+    ``order_route_lift,
+    ``request_route_lift,
+    ``publication_route_lift,
+    ``Triage.proposed,
+    ``Triage.humanAccept,
+    ``Triage.leaderAccept,
+    ``human_leader_triage_prod_paths,
+    ``neg_cross_route_actions,
+    ``neg_target_action_arbitrary_members,
+    ``neg_gc_cross_surface,
     ``prodWriteEntry_complete,
     ``prodReadEntry_count,
     ``prodReadEntry_complete,
@@ -744,6 +807,7 @@ def audited : List Lean.Name :=
     ``execRead_route,
     ``neg_closed_batch_fix_evidence,
     ``neg_group_cleanup_before_settlement,
+    ``passive_expiry_not_a_write,
     ``fromUnified_wf, ``ProdWellFormed.clockAgreement, ``reachable_expiry_boundary,
     ``passive_projection, ``expire_at_deadline, ``observation_at_deadline,
     ``clock_advance_flips_visibleClaim_lapsed,

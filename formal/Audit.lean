@@ -80,6 +80,7 @@ def transitionDependencies (env : Environment) : NameSet := Id.run do
     KanderFormal.Proofs.UnifiedWorkflow.causalAudited ++
     KanderFormal.Proofs.UnifiedWorkflow.prefixAudited ++
     KanderFormal.Proofs.UnifiedWorkflow.audited ++
+    KanderFormal.Proofs.UnifiedWorkflowRefinement.requestAudited ++
     KanderFormal.Proofs.UnifiedWorkflowRefinement.audited
   for n in registered do
     match env.find? n with

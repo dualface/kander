@@ -74,4 +74,32 @@ theorem reachable_expiry_boundary (cfg : UnifiedConfig) :
     | member => exact absurd due (by change ¬ 130 ≤ 129; decide)
     | _ => exact live (congrArg (fun s => s.multiTakeover.members) hv.symm)
 
+/-- The first active claim can lapse at the clock boundary, but neither
+recovery nor an execution, observation or renewal request owns this step. -/
+theorem passive_expiry_not_a_write (cfg : UnifiedConfig) :
+    let u := Prefix.running cfg true Prefix.claimed
+    let p := fromUnified u 100 (fun _ => 130)
+    let v := lapseMember p 0 Prefix.claimed
+    ¬entryAllows .loopBoardRecovery u v ∧ ¬entryAllows .postTaskObservation u v ∧
+    ¬entryAllows .postTaskRenew u v ∧ ¬entryAllows .postTaskExecution u v := by
+  intro u p v
+  have diff : v.multiTakeover.members ≠ u.multiTakeover.members := by
+    intro h
+    have e := congrArg (List.map (fun m : MultiTakeoverModel.MemberSlot => m.claim.live)) h
+    change [false] = [true] at e
+    contradiction
+  let old := Prefix.claimed
+  let expired := {old with claim := {old.claim with live := false}}
+  have changed : old ≠ expired := fun h => diff (congrArg (fun a => [a]) h.symm)
+  refine ⟨fun h => diff (congrArg (fun s => s.multiTakeover.members) h),
+    fun h => diff (congrArg (fun s => s.multiTakeover.members) h), ?_, ?_⟩
+  · intro renew
+    have live := ((renew.2.2 0 old expired rfl rfl).resolve_left changed).2.2.2.1
+    contradiction
+  · rintro (release | ⟨_,_,_,_,_,same⟩)
+    · have released := ((release.2.2 0 old expired rfl rfl).resolve_left changed).2.2.1
+      change 2 = 3 at released
+      contradiction
+    · exact diff (congrArg (fun s => s.multiTakeover.members) same)
+
 end KanderFormal.Proofs.UnifiedWorkflowRefinement

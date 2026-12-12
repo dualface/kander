@@ -1,13 +1,14 @@
 import KanderFormal.Proofs.MultiTakeoverWitnesses
-import KanderFormal.Proofs.UnifiedWorkflowProdModel
+import KanderFormal.Proofs.UnifiedWorkflowProdEval
+import KanderFormal.Proofs.UnifiedWorkflowProdViews
 
 /-! Operational production read/write refinement lemmas (`UnifiedWorkflowRefinementOps`):
 1. `lift_unified_terminal_path` & `readOnlyQuery_preserves_state`;
 2. Structural `concreteOutcomes_eq_unifiedOutcomes` & `readView_agrees_with_project`;
 3. `prod_step_refines_unified`;
 4. `evalProdWrite_rejected_preserves_readView` & universal
-   `evalProdWrite_accepted_refines_prodStep` covering ALL 5 `ProdWriteRequest`
-   constructors (`.memberRenew`, `.targetConfirm`, `.indexedListQuery`,
+   `evalProdWrite_accepted_refines_prodStep` covering all six `ProdWriteRequest`
+   constructors (`.core`, `.memberRenew`, `.targetConfirm`, `.indexedListQuery`,
    `.issueAdmit`, `.routeDispatch`);
 5. `clock_advance_flips_visibleClaim_lapsed` & live-renewal theorem
    `renew_refreshes_claimExpiresAt_and_keeps_visibleClaim_live`. -/
@@ -563,7 +564,8 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
                       obtain ⟨m, hm, eq⟩ := mem
                       refine ⟨m, hm, ?_⟩
                       split at eq <;> subst n <;> exact ⟨rfl, done⟩)) ready
-                  exact hFromStep (.execUnified (request := none) .postIntegrationAction none hU (Or.inl rfl)
+                  exact hFromStep (.execUnified (request := none) .postIntegrationAction none hU
+                    (.inl ⟨rfl, .inr (.inr ⟨rfl, reqGen, reqGen, reqCoordGen, reqRev, true, hConf⟩)⟩)
                     ⟨(fun h => by cases h), (fun _ h => by cases h)⟩)
   | indexedListQuery =>
     dsimp only at hAcc

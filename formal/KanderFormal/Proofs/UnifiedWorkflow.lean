@@ -185,6 +185,23 @@ private theorem witnessResInit4_consistent : ResidualProgress.ConsistentState wi
     | 0 | 1 | 2 | 3 => simp [witnessResInit4, Ledger.slots] at hi; subst hi; simp [Ledger.active, Ledger.archived] at hg
     | _ + 4 => simp [witnessResInit4, Ledger.slots] at hi
 
+theorem witnessInitialUnified_inv : UnifiedInv witnessUnifiedConfig witnessInitialUnified := {
+    multiInv := MultiTakeoverProgress.initialState_inv _ _ _
+    reviewPubInv := initialPub_inv _
+    preDispatchGoals := fun _ h => by simp [witnessInitialUnified] at h
+    dynStrayInv := fun _ h => by simp [witnessInitialUnified] at h
+    dynReopenInv := fun _ h => by simp [witnessInitialUnified] at h
+    targetRewriteInv := fun _ h => by simp [witnessInitialUnified] at h
+    reviewSealedRequiresCleared := fun h => by simp [witnessInitialUnified, MultiTakeoverModel.initialState] at h
+    reviewClearedValid := fun h => by simp [witnessInitialUnified] at h
+    residualCons := witnessResInit4_consistent
+    goalsSyncResidual := by decide
+    startOrderInv := StartOrderWorkerProgress.init_joint_inv _
+    workerReqInv := WorkerRequestProgress.init_joint_inv _ _ _ _
+    controlInv := initialControlPlane_inv _ _ _
+    issueValid := fun _ h => by simp [witnessInitialUnified] at h
+  }
+
 private theorem witness_reserve_ok :
     ReviewedDelivery.reserve witnessPlan sealedState
       (ReviewedDelivery.recordedWindow witnessSealWindow witnessCompletedSlots.reverse (fun _ => "c1"))
@@ -249,6 +266,10 @@ theorem unified_rework_residual_takeover_to_issue_witness :
           m.card.col ≠ 4) ∧
         ResidualLedgerModel.triageBatchStep cut.residual.ledger 2 "owner" "" true false false
           [Ledger.decision "t1"] = none) ∧
+      (∃ closed, WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified closed ∧
+        UnifiedInv witnessUnifiedConfig closed ∧ closed.issueSys = none ∧
+        closed.residual = Ledger.finished4 ∧ MultiTakeoverDeliveryConfirmed closed.multiTakeover ∧
+        WritesReady closed.control) ∧
       v.residual = Ledger.triaged ∧
       unifiedOutcomes v = some MultiTakeoverProgress.goals4 ∧
       3 ≤ v.multiTakeover.coord.gen ∧
@@ -262,22 +283,7 @@ theorem unified_rework_residual_takeover_to_issue_witness :
       IssueProviderModel.durableReadBack witnessUnifiedConfig.issueParams sysEnd =
         some ⟨sysEnd.rev, sysEnd.workSet, sysEnd.priorRecords, sysEnd.record, sysEnd.decisions⟩ ∧
       sysEnd.workSet = some (IssueProviderJoint.workSetOf ⟨witnessAnchor, [witnessSib2, witnessSib4]⟩) := by
-  have hInv0 : UnifiedInv witnessUnifiedConfig witnessInitialUnified := {
-    multiInv := MultiTakeoverProgress.initialState_inv _ _ _
-    reviewPubInv := initialPub_inv _
-    preDispatchGoals := fun _ h => by simp [witnessInitialUnified] at h
-    dynStrayInv := fun _ h => by simp [witnessInitialUnified] at h
-    dynReopenInv := fun _ h => by simp [witnessInitialUnified] at h
-    targetRewriteInv := fun _ h => by simp [witnessInitialUnified] at h
-    reviewSealedRequiresCleared := fun h => by simp [witnessInitialUnified, MultiTakeoverModel.initialState] at h
-    reviewClearedValid := fun h => by simp [witnessInitialUnified] at h
-    residualCons := witnessResInit4_consistent
-    goalsSyncResidual := by decide
-    startOrderInv := StartOrderWorkerProgress.init_joint_inv _
-    workerReqInv := WorkerRequestProgress.init_joint_inv _ _ _ _
-    controlInv := initialControlPlane_inv _ _ _
-    issueValid := fun _ h => by simp [witnessInitialUnified] at h
-  }
+  have hInv0 := witnessInitialUnified_inv
   have pServe : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified served :=
     lift_control_path (initial_to_servingControlPlane witnessControlParams 0 (fun _ => 10))
   have rd := served_ready
@@ -386,7 +392,9 @@ theorem unified_rework_residual_takeover_to_issue_witness :
     apply missing_record_refuses_finish ht 0 m (Ledger.active "t1") hm (fun n hn _ => early n hn) rfl rfl
     rintro ⟨_, hc, _⟩
     cases hc
-  exact ⟨v, sysEnd, pFull, hInvV, ⟨u4, pre, confirmed, rfl, refuses, rfl⟩, rfl, hOut5, hC3, hT4, hCom3, hCom4, hRef1, hAdv1, rfl, hSat, hRB, hWsEnd⟩
+  have pClosed := pre.append (pRecords.append (pFinish.append pCards))
+  exact ⟨v, sysEnd, pFull, hInvV, ⟨u4, pre, confirmed, rfl, refuses, rfl⟩,
+    ⟨closedCards, pClosed, (unified_safety_invariants pClosed hInv0).1, rfl, rfl, hEnd, rd⟩, rfl, hOut5, hC3, hT4, hCom3, hCom4, hRef1, hAdv1, rfl, hSat, hRB, hWsEnd⟩
 
 /-! ## Direct Cross-Subsystem Negative Controls (on single `u.residual.core`!) -/
 
@@ -510,7 +518,7 @@ theorem neg_stale_generation_blocks_unified_write_and_confirm
   | stepMultiTakeover _ _ hs _ _ =>
     exact MultiTakeoverProgress.refuse_stale_coord_confirm _ (hMt ▸ hs)
   | _ =>
-    rw [hMt]; exact ⟨by intro h; cases h, rfl⟩
+    rw [hMt]; exact ⟨(by intro h; cases h), rfl⟩
 
 /-- Negative control 6: even after unified board completion (`unifiedOutcomes = some [.deliver, .deliver]`),
 a large delivered sibling lacking `report.md` (`report = none`) causes
