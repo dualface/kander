@@ -63,7 +63,6 @@ private theorem lift_nonTerminalBoard_entry {u : UnifiedState} {core core' : Res
 private theorem lift_residual_labeled_entry {u : UnifiedState} {r0 res' : ResidualProgress.UnifiedState}
     {k : ResidualProgress.StepKind}
     (hEq : u.residual = r0)
-    (hNoHum : k.isHumanOrLeaderTriage = false)
     (hLab : ResidualProgress.LabeledStep k r0 res') :
     ∃ entry : ProdWriteEntry, entry ≠ .postTaskRenew ∧ entryAllows entry u { u with residual := res' } := by
   cases hLab with
@@ -74,8 +73,8 @@ private theorem lift_residual_labeled_entry {u : UnifiedState} {r0 res' : Residu
       cases j with
       | delivery b => exact absurd rfl (hPre b)
       | _ => trivial
-    exact ⟨.postReviewsAction, by decide, Or.inr (Or.inr ⟨rfl, by simp [hEq], by simp [hEq],
-      by simp [hEq, hRev], Or.inr (by simp [hEq, CoreIsPreDeliveryJoint]; exact hPre)⟩)⟩
+    exact ⟨.postReviewsAction, by decide, Or.inr (Or.inr (Or.inl ⟨rfl, by simp [hEq], by simp [hEq],
+      by simp [hEq, hRev], Or.inr (by simp [hEq, CoreIsPreDeliveryJoint]; exact hPre)⟩))⟩
   | advanceIntakeMember =>
     exact ⟨.postTaskMove, by decide, Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, _, _, by rw [hEq], rfl⟩)))⟩
   | archiveCancelledMember =>
@@ -122,10 +121,10 @@ private theorem lift_residual_labeled_entry {u : UnifiedState} {r0 res' : Residu
       rw [hEq]; simp [hNotDone]
     exact ⟨.postTaskConfirm, by decide, Or.inr (Or.inr ⟨rfl, hIn, hNe⟩)⟩
   | proposeTriage => exact ⟨.postResidualsTriageAgent, by decide, ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
-  | decideTriageHuman => simp [ResidualProgress.StepKind.isHumanOrLeaderTriage] at hNoHum
-  | decideTriageLeader => simp [ResidualProgress.StepKind.isHumanOrLeaderTriage] at hNoHum
-  | acceptProposalsHuman => simp [ResidualProgress.StepKind.isHumanOrLeaderTriage] at hNoHum
-  | acceptProposalsLeader => simp [ResidualProgress.StepKind.isHumanOrLeaderTriage] at hNoHum
+  | decideTriageHuman => exact ⟨.postResidualsTriageHuman, by decide, ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
+  | decideTriageLeader => exact ⟨.postResidualsTriageLeader, by decide, ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
+  | acceptProposalsHuman => exact ⟨.postResidualsAcceptHuman, by decide, ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
+  | acceptProposalsLeader => exact ⟨.postResidualsAcceptLeader, by decide, ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
   | pruneArchived => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inr ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
   | deleteExternalTarget => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inr ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
 
@@ -146,25 +145,25 @@ theorem unifiedStep_lifts_to_prodStep {cfg : UnifiedConfig} {a : ProdState} {u' 
       entryAllows entry (project a) u' ∧
       ProdStep cfg a (applyUnifiedToProd a renewTask u') := by
   cases hU with
-  | stepStartOrder hs =>
-    exact ⟨.postStartOrders, none, rfl, .execUnified .postStartOrders none (.stepStartOrder hs) rfl (renewBinding_of_ne (by decide) _ _)⟩
-  | stepWorkerRequest hs =>
-    exact ⟨.postTaskRequests, none, rfl, .execUnified .postTaskRequests none (.stepWorkerRequest hs) rfl (renewBinding_of_ne (by decide) _ _)⟩
-  | stepPreExisting hSome hs =>
+  | stepStartOrder hs bound ready =>
+    exact ⟨.postStartOrders, none, rfl, .execUnified .postStartOrders none (.stepStartOrder hs bound ready) rfl (renewBinding_of_ne (by decide) _ _)⟩
+  | stepWorkerRequest hs bound ready =>
+    exact ⟨.postTaskRequests, none, rfl, .execUnified .postTaskRequests none (.stepWorkerRequest hs bound ready) rfl (renewBinding_of_ne (by decide) _ _)⟩
+  | stepPreExisting hSome hs bound ready =>
     exact ⟨.postDispatchAction, none, Or.inr (Or.inl rfl),
-      .execUnified .postDispatchAction none (.stepPreExisting hSome hs) (Or.inr (Or.inl rfl)) (renewBinding_of_ne (by decide) _ _)⟩
-  | stepDynamicStray hSome hs =>
+      .execUnified .postDispatchAction none (.stepPreExisting hSome hs bound ready) (Or.inr (Or.inl rfl)) (renewBinding_of_ne (by decide) _ _)⟩
+  | stepDynamicStray hSome hs bound ready =>
     exact ⟨.postReviewsAction, none, Or.inr (Or.inl rfl),
-      .execUnified .postReviewsAction none (.stepDynamicStray hSome hs) (Or.inr (Or.inl rfl)) (renewBinding_of_ne (by decide) _ _)⟩
-  | stepDynamicReopen hSome hs =>
-    exact ⟨.postGroupRemoveMember, none, Or.inr (Or.inr rfl),
-      .execUnified .postGroupRemoveMember none (.stepDynamicReopen hSome hs) (Or.inr (Or.inr rfl)) (renewBinding_of_ne (by decide) _ _)⟩
-  | stepReviewPub hs =>
-    exact ⟨.postPublicationConfirm, none, rfl, .execUnified .postPublicationConfirm none (.stepReviewPub hs) rfl (renewBinding_of_ne (by decide) _ _)⟩
-  | clearReviewGate hUnset hCleared =>
+      .execUnified .postReviewsAction none (.stepDynamicStray hSome hs bound ready) (Or.inr (Or.inl rfl)) (renewBinding_of_ne (by decide) _ _)⟩
+  | stepDynamicReopen hSome hs bound ready =>
+    exact ⟨.postGroupRemoveMember, none, Or.inr (Or.inr (Or.inl rfl)),
+      .execUnified .postGroupRemoveMember none (.stepDynamicReopen hSome hs bound ready) (Or.inr (Or.inr (Or.inl rfl))) (renewBinding_of_ne (by decide) _ _)⟩
+  | stepReviewPub hs bound ready =>
+    exact ⟨.postPublicationConfirm, none, rfl, .execUnified .postPublicationConfirm none (.stepReviewPub hs bound ready) rfl (renewBinding_of_ne (by decide) _ _)⟩
+  | clearReviewGate hUnset hCleared bound ready =>
     exact ⟨.postReviewsClose, none, Or.inl rfl,
-      .execUnified .postReviewsClose none (.clearReviewGate hUnset hCleared) (Or.inl rfl) (renewBinding_of_ne (by decide) _ _)⟩
-  | @stepMultiTakeover mt' hNoIss hGate hMt =>
+      .execUnified .postReviewsClose none (.clearReviewGate hUnset hCleared bound ready) (Or.inl rfl) (renewBinding_of_ne (by decide) _ _)⟩
+  | @stepMultiTakeover mt' hNoIss hGate hMt recorded ready =>
     have hPick : ∃ (entry : ProdWriteEntry) (renewTask : Option Nat),
         entryAllows entry (project a) { project a with multiTakeover := mt' } ∧
         RenewBinding entry renewTask (project a) { project a with multiTakeover := mt' } := by
@@ -279,15 +278,24 @@ theorem unifiedStep_lifts_to_prodStep {cfg : UnifiedConfig} {a : ProdState} {u' 
         exact ⟨.postTaskConfirm, none, Or.inr (Or.inl (memberSlotsRel_setSlot hGet
           ⟨rfl, rfl, rfl, card_move_col hMove, rfl⟩)), renewBinding_of_ne (by decide) _ _⟩
     obtain ⟨entry, renewTask, hAllow, hRB⟩ := hPick
-    exact ⟨entry, renewTask, hAllow, .execUnified entry renewTask (.stepMultiTakeover hNoIss hGate hMt) hAllow hRB⟩
-  | stepTargetRewrite allowFaults hSome hs =>
+    exact ⟨entry, renewTask, hAllow, .execUnified entry renewTask (.stepMultiTakeover hNoIss hGate hMt recorded ready) hAllow hRB⟩
+  | stepTargetRewrite allowFaults hSome hs bound ready =>
     exact ⟨.loopSessionIntegrate, none, Or.inr (Or.inl rfl),
-      .execUnified .loopSessionIntegrate none (.stepTargetRewrite allowFaults hSome hs)
+      .execUnified .loopSessionIntegrate none (.stepTargetRewrite allowFaults hSome hs bound ready)
         (Or.inr (Or.inl rfl)) (renewBinding_of_ne (by decide) _ _)⟩
-  | @stepResidual res' hNoIss hKeep hMtConf hs =>
-    obtain ⟨k, hNoHum, hLab⟩ := hs
-    obtain ⟨entry, hNe, hAllow⟩ := lift_residual_labeled_entry (u := project a) rfl hNoHum hLab
-    exact ⟨entry, none, hAllow, .execUnified entry none (.stepResidual hNoIss hKeep hMtConf ⟨k, hNoHum, hLab⟩) hAllow (renewBinding_of_ne hNe _ _)⟩
+  | @stepResidual res' hNoIss hKeep hMtConf hs ready =>
+    obtain ⟨k, hLab⟩ := hs
+    obtain ⟨entry, hNe, hAllow⟩ := lift_residual_labeled_entry (u := project a) rfl hLab
+    exact ⟨entry, none, hAllow, .execUnified entry none (.stepResidual hNoIss hKeep hMtConf ⟨k, hLab⟩ ready) hAllow (renewBinding_of_ne hNe _ _)⟩
+  | stepRoster current gate update ready =>
+    have hu := UnifiedStep.stepRoster (cfg := cfg) current gate update ready
+    cases update with
+    | add =>
+      exact ⟨.postReviewsAction, none, .inr (.inr (.inr ⟨_, rfl, rfl⟩)), .execUnified .postReviewsAction
+        none hu (.inr (.inr (.inr ⟨_, rfl, rfl⟩))) (renewBinding_of_ne (by decide) _ _)⟩
+    | remove =>
+      exact ⟨.postGroupRemoveMember, none, .inr (.inr (.inr ⟨_, rfl, rfl⟩)), .execUnified .postGroupRemoveMember
+        none hu (.inr (.inr (.inr ⟨_, rfl, rfl⟩))) (renewBinding_of_ne (by decide) _ _)⟩
   | @stepControl c' hC =>
     have hPick : ∃ entry : ProdWriteEntry, entry ≠ .postTaskRenew ∧ entryAllows entry (project a) { project a with control := c' } := by
       cases hC with
@@ -306,18 +314,18 @@ theorem unifiedStep_lifts_to_prodStep {cfg : UnifiedConfig} {a : ProdState} {u' 
       | maintStep => exact ⟨.loopRebuildWorkerRecovery, by decide, rfl⟩
     obtain ⟨entry, hNe, hAllow⟩ := hPick
     exact ⟨entry, none, hAllow, .execUnified entry none (.stepControl hC) hAllow (renewBinding_of_ne hNe _ _)⟩
-  | attachAnchorReport rep hNoIss =>
+  | attachAnchorReport rep hNoIss ready =>
     exact ⟨.putTaskDocument, none, Or.inr rfl,
-      .execUnified .putTaskDocument none (.attachAnchorReport rep hNoIss) (Or.inr rfl) (renewBinding_of_ne (by decide) _ _)⟩
-  | attachSiblingReport rep hNoIss hSibs =>
+      .execUnified .putTaskDocument none (.attachAnchorReport rep hNoIss ready) (Or.inr rfl) (renewBinding_of_ne (by decide) _ _)⟩
+  | attachSiblingReport rep hNoIss hSibs ready =>
     exact ⟨.putTaskDocument, none, Or.inr rfl,
-      .execUnified .putTaskDocument none (.attachSiblingReport rep hNoIss hSibs) (Or.inr rfl) (renewBinding_of_ne (by decide) _ _)⟩
-  | admitIssueResult gs ev sys0 hNone hAdm =>
+      .execUnified .putTaskDocument none (.attachSiblingReport rep hNoIss hSibs ready) (Or.inr rfl) (renewBinding_of_ne (by decide) _ _)⟩
+  | admitIssueResult gs ev sys0 hNone hAdm ready =>
     exact ⟨.postIssuesResultsSave, none, rfl,
-      .execUnified .postIssuesResultsSave none (.admitIssueResult gs ev sys0 hNone hAdm) rfl (renewBinding_of_ne (by decide) _ _)⟩
-  | stepIssueProvider hSome hs =>
+      .execUnified .postIssuesResultsSave none (.admitIssueResult gs ev sys0 hNone hAdm ready) rfl (renewBinding_of_ne (by decide) _ _)⟩
+  | stepIssueProvider hSome hs ready =>
     exact ⟨.postIssuesResultsSave, none, rfl,
-      .execUnified .postIssuesResultsSave none (.stepIssueProvider hSome hs) rfl (renewBinding_of_ne (by decide) _ _)⟩
+      .execUnified .postIssuesResultsSave none (.stepIssueProvider hSome hs ready) rfl (renewBinding_of_ne (by decide) _ _)⟩
 
 /-! ## 2. Concrete terminal path refinement (`prod_refines_unified_terminal_path`) -/
 
@@ -510,6 +518,7 @@ then fresh generation read from `readView` ACCEPTED via `applyUnifiedToProd`
 refining to `ProdStep` and refreshing `claimExpiresAt`!): -/
 theorem neg_stale_get_claim_gen_refused_then_fresh_accepted {cfg : UnifiedConfig} {p : ProdState}
     (hWF : ProdWellFormed cfg p)
+    (ready : WritesReady (project p).control)
     (hNoIss : p.boardFiles.issueSys = none)
     (hGate : p.boardFiles.reviewGateCleared = true)
     (hMem : p.controlFiles.multiTakeover =
@@ -530,6 +539,7 @@ theorem neg_stale_get_claim_gen_refused_then_fresh_accepted {cfg : UnifiedConfig
       MultiTakeoverModel.MultiBounds.claimParams, ServerClaim.Holder]
   have hRef : ProdRefused cfg p (.memberRenew 0 1 1) .staleMemberClaim p := by
     unfold ProdRefused evalProdWrite
+    simp only [ready, not_true_eq_false, ↓reduceIte]
     simp only [hNoIss, Option.isSome_none, Bool.false_eq_true, ↓reduceIte, hGate,
       Bool.not_true, Bool.and_false]
     have hGet0 : p.controlFiles.multiTakeover.members[0]? =
@@ -558,6 +568,7 @@ theorem neg_stale_get_claim_gen_refused_then_fresh_accepted {cfg : UnifiedConfig
   let q : ProdState := applyUnifiedToProd p (some 1) { project p with multiTakeover := mt' }
   have hAcc : evalProdWrite cfg p (.memberRenew 0 2 2) = .accepted q := by
     unfold evalProdWrite
+    simp only [ready, not_true_eq_false, ↓reduceIte]
     simp only [hNoIss, Option.isSome_none, Bool.false_eq_true, ↓reduceIte, hGate,
       Bool.not_true, Bool.and_false]
     have hGet0 : p.controlFiles.multiTakeover.members[0]? = some m' := by simp [hMem, m']
@@ -580,6 +591,7 @@ theorem neg_stale_get_claim_gen_refused_then_fresh_accepted {cfg : UnifiedConfig
 with `remote` already clean and matching target gen 2 (`remoteOk = true`),
 stale `reqGen = 1` is rejected specifically by `ServerIntegration.guard = none`. -/
 theorem neg_stale_get_target_gen_refused (cfg : UnifiedConfig) (p : ProdState)
+    (ready : WritesReady (project p).control)
     (hNoIss : p.boardFiles.issueSys = none)
     (hGate : p.boardFiles.reviewGateCleared = true)
     (hMt : p.controlFiles.multiTakeover =
@@ -606,6 +618,7 @@ theorem neg_stale_get_target_gen_refused (cfg : UnifiedConfig) (p : ProdState)
     rw [hMt]; decide
   have hRef : ProdRefused cfg p (.targetConfirm 1 1 4) .staleTargetIntegration p := by
     unfold ProdRefused evalProdWrite
+    simp only [ready, not_true_eq_false, ↓reduceIte]
     simp only [hNoIss, Option.isSome_none, Bool.false_eq_true, ↓reduceIte, hGate,
       Bool.not_true, Bool.and_false, hRemOk]
     rw [hFailG]

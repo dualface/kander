@@ -1,4 +1,4 @@
-import KanderFormal.Proofs.UnifiedWorkflow
+import KanderFormal.Proofs.UnifiedWorkflowModel
 
 /-! Concrete production-state refinement model (`ProdState`, `project`,
 `ProdWriteEntry` for the 58 mutating non-GET HTTP routes + 10 background loops =
@@ -108,6 +108,10 @@ theorem prodReadEntry_complete (e : ProdReadEntry) : e ∈ ProdReadEntry.all := 
 
 def OnlyStartOrder (u u' : UnifiedState) : Prop := u' = { u with startOrder := u'.startOrder }
 def OnlyWorkerReq (u u' : UnifiedState) : Prop := u' = { u with workerReq := u'.workerReq }
+def OnlyRoster (u u' : UnifiedState) : Prop :=
+  ∃ r, u'.roster = some r ∧ u' = { u with
+    roster := some r, reviewPub := u'.reviewPub,
+    residual := installWindow u.residual r.window }
 def OnlyReviewPub (u u' : UnifiedState) : Prop := u' = { u with reviewPub := u'.reviewPub }
 def OnlyIssueSys (u u' : UnifiedState) : Prop := u' = { u with issueSys := u'.issueSys }
 def OnlyResidual (u u' : UnifiedState) : Prop := u' = { u with residual := u'.residual }
@@ -366,7 +370,7 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postReviewsPlan => OnlyMtReview u u' ∨ OnlyResJointReview u u'
   | .postReviewsBatchAggregate => OnlyReviewGate u u' ∨ OnlyResJointReview u u'
   | .postReviewsClose => OnlyReviewGate u u' ∨ OnlyMtReview u u' ∨ OnlyResJointReview u u'
-  | .postReviewsAction => OnlyPreDispatch u u' ∨ OnlyDynStray u u' ∨ OnlyResJointReview u u'
+  | .postReviewsAction => OnlyPreDispatch u u' ∨ OnlyDynStray u u' ∨ OnlyResJointReview u u' ∨ OnlyRoster u u'
   | .postReviewsRuntimePrepare | .postReviewsRuntimeAction =>
     OnlyServerReceipt u u' ∨ OnlyReviewPub u u'
   | .postPublications | .postPublicationRosterParts | .postPublicationConfirm => OnlyReviewPub u u'
@@ -374,7 +378,7 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postGroupClaim | .postGroupRenew | .postGroupObservation | .postGroupRelease => OnlyMtCoord u u'
   | .postGroupReconcile => OnlyDynReopen u u' ∨ OnlyTargetRewrite u u'
   | .postGroupRecover => OnlyMtClaimAudit u u' ∨ OnlyDynReopen u u' ∨ OnlyTargetRewrite u u'
-  | .postGroupRemoveMember => OnlyMtIntakeOrCancel u u' ∨ OnlyDynStray u u' ∨ OnlyDynReopen u u'
+  | .postGroupRemoveMember => OnlyMtIntakeOrCancel u u' ∨ OnlyDynStray u u' ∨ OnlyDynReopen u u' ∨ OnlyRoster u u'
   -- Dispatches & integration target execution
   | .postDispatchAction => OnlyMtDispatch u u' ∨ OnlyPreDispatch u u' ∨ OnlyResWrapDispatch u u'
   | .postIntegrationClaim =>
@@ -448,6 +452,7 @@ structure BoardFileSurface where
   reviewPub : ReviewPublicationProgress.MultiPubState
   preDispatch : Option PreExistingDispatchProgress.PreExistingJointState
   dynStray : Option DynamicRosterStrayClosure.GroupStrayState
+  roster : Option PlanRoster := none
   dynReopen : Option DynamicRosterReopen.ReopenedBoard
   residual : ResidualProgress.UnifiedState
   reviewGateCleared : Bool
@@ -503,6 +508,7 @@ def project (p : ProdState) : UnifiedState where
   reviewPub := p.boardFiles.reviewPub
   preDispatch := p.boardFiles.preDispatch
   dynStray := p.boardFiles.dynStray
+  roster := p.boardFiles.roster
   dynReopen := p.boardFiles.dynReopen
   targetRewrite := p.controlFiles.targetRewrite
   residual := p.boardFiles.residual
@@ -776,6 +782,7 @@ def applyUnifiedToProd (p : ProdState) (renewTask : Option Nat) (u' : UnifiedSta
         reviewPub := u'.reviewPub
         preDispatch := u'.preDispatch
         dynStray := u'.dynStray
+        roster := u'.roster
         dynReopen := u'.dynReopen
         residual := u'.residual
         reviewGateCleared := u'.reviewGateCleared
@@ -864,7 +871,9 @@ noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
     ProdWriteRequest → ProdWriteOutcome
   | .memberRenew idx presGen presTokGen =>
     let mt := p.controlFiles.multiTakeover
-    if p.boardFiles.issueSys.isSome then .rejected .admissionBlocked p
+    letI : Decidable (¬ WritesReady (project p).control) := Classical.propDecidable _
+    if ¬ WritesReady (project p).control then .rejected .admissionBlocked p
+    else if p.boardFiles.issueSys.isSome then .rejected .admissionBlocked p
     else if mt.review == .reviewed && !p.boardFiles.reviewGateCleared then .rejected .invalidTransition p
     else
       match mt.members[idx]? with
@@ -884,7 +893,9 @@ noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
       MultiTakeoverModel.remoteRosterClean mt.remote mt.members &&
       mt.remote.lastRoster.all (fun x => mt.reservedMembers x.1 == some x.2) &&
       (mt.target.ct || mt.remote.landedExecGen == some mt.target.gen)
-    if p.boardFiles.issueSys.isSome then .rejected .admissionBlocked p
+    letI : Decidable (¬ WritesReady (project p).control) := Classical.propDecidable _
+    if ¬ WritesReady (project p).control then .rejected .admissionBlocked p
+    else if p.boardFiles.issueSys.isSome then .rejected .admissionBlocked p
     else if mt.review == .reviewed && !p.boardFiles.reviewGateCleared then .rejected .invalidTransition p
     else if !remoteOk then .rejected .staleTargetIntegration p
     else
@@ -911,7 +922,9 @@ noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
   | .indexedListQuery =>
     if p.taskIndex.rebuilding then .rejected .indexRebuilding p else .accepted p
   | .issueAdmit gs ev =>
-    if p.boardFiles.issueSys.isSome then .rejected .admissionBlocked p
+    letI : Decidable (¬ WritesReady (project p).control) := Classical.propDecidable _
+    if ¬ WritesReady (project p).control then .rejected .admissionBlocked p
+    else if p.boardFiles.issueSys.isSome then .rejected .admissionBlocked p
     else
       match admitFromUnified gs (project p) ev with
       | none => .rejected .admissionBlocked p

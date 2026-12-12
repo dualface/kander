@@ -1,34 +1,11 @@
-import KanderFormal.Proofs.MultiTakeoverRefusals
-import KanderFormal.Proofs.JointReviewProgress
-import KanderFormal.Proofs.JointReviewReworkOps
-import KanderFormal.Proofs.JointReviewReclaim
-import KanderFormal.Proofs.JointReviewHttpCuts
+import KanderFormal.Proofs.MultiTakeoverProgress
+import KanderFormal.Proofs.UnifiedWorkflowControl
+import KanderFormal.Proofs.UnifiedWorkflowCoupling
+import KanderFormal.Proofs.ResidualProgressHolders
 import KanderFormal.Proofs.ResidualProgressJoint
-import KanderFormal.Proofs.ReviewPublicationProgress
-import KanderFormal.Proofs.ReviewPublicationRoster
-import KanderFormal.Proofs.PreExistingDispatchProgress
-import KanderFormal.Proofs.PreExistingDispatchProposals
-import KanderFormal.Proofs.DynamicRosterProgress
-import KanderFormal.Proofs.DynamicRosterAddMembers
-import KanderFormal.Proofs.DynamicRosterStrayClosure
-import KanderFormal.Proofs.DynamicRosterReopen
-import KanderFormal.Proofs.TargetRewriteProgress
 import KanderFormal.Proofs.IssueProviderJoint
 import KanderFormal.Proofs.StartOrderWorkerProgress
 import KanderFormal.Proofs.WorkerRequestProgress
-import KanderFormal.Proofs.JournalMaintenanceRecovery
-import KanderFormal.Proofs.StartupLeaseRecovery
-import KanderFormal.Proofs.ImportPublicationRecovery
-import KanderFormal.Proofs.ProjectPolicyRecovery
-import KanderFormal.Proofs.ProjectBindingRecovery
-import KanderFormal.Proofs.ArchivePrune
-import KanderFormal.Proofs.ReviewCompaction
-import KanderFormal.Proofs.ServerGCReceipt
-import KanderFormal.Proofs.ClientGCRemoval
-import KanderFormal.Proofs.CardManagement
-import KanderFormal.Proofs.ServerReceipt
-import KanderFormal.Proofs.HostRegistry
-import KanderFormal.Proofs.IssueImport
 
 /-! Top-level unified workflow state, transition relation (`UnifiedStep`),
 control-plane & maintenance recovery invariant (`ControlPlaneInv`, directly
@@ -40,309 +17,6 @@ subsystems and `MultiTakeoverProgress`. -/
 namespace KanderFormal.Proofs.UnifiedWorkflow
 
 open KanderFormal
-
-/-! ## Control-plane & maintenance recovery state (Wave 1–2 kernels + recovery) -/
-
-/-- Boxed `JournalMaintenanceRecovery.MaintState` carrying its journal descriptor. -/
-structure MaintBox where
-  journal : JournalPrefix.Journal Nat
-  state : JournalMaintenanceRecovery.MaintState Nat journal
-
-structure ControlPlaneParams where
-  cardMgmt : Params
-  serverReceipt : Params
-  policy : Params
-  binding : Params
-  hostMaxR : Nat
-  issueImport : Params
-  archivePrune : Params
-  reviewCompaction : Params
-  serverGC : Params
-  clientGC : Params
-  startupTTL : Nat
-  importIntent : ImportPublicationRecovery.IntentRecord
-  importTargetDigest : ImportPublicationRecovery.Digest
-  importSourceDigest : ImportPublicationRecovery.Digest
-  -- Real `JournalMaintenanceRecovery` configuration:
-  maintJournal : JournalPrefix.Journal Nat
-  maintLayout : JournalDisk.Layout maintJournal
-  maintD0 : JournalDisk.Storage Nat
-  maintMigSpec : FormMigration.MigrationPathSpec
-  maintBefore : List Char
-  maintAfter : List Char
-  maintOpID : String
-  maintModTime : Nat
-  maintLegacy : Bool
-  maintStaged : Bool
-  maintHistory0 : List JournalMaintenanceOrder.JournalEntry
-  maintMode : Bool
-  maintActiveCards : Bool
-  maintRetention : Nat
-
-structure ControlPlaneState where
-  cardMgmt : State
-  serverReceipt : State
-  policy : State
-  binding : State
-  hostReg : HostRegistry.HostTable
-  issueImport : State
-  archivePrune : State
-  reviewCompaction : State
-  serverGC : State
-  clientGC : State
-  startupLease : StartupLeaseRecovery.MultiProjectState
-  importPub : ImportPublicationRecovery.PubFS
-  maint : MaintBox
-
-def initialControlPlane (cp : ControlPlaneParams) (t0 : Nat) (exp0 : String → Nat) : ControlPlaneState where
-  cardMgmt := initial CardManagement.M cp.cardMgmt
-  serverReceipt := initial ServerReceipt.M cp.serverReceipt
-  policy := initial ProjectPolicy.M cp.policy
-  binding := initial ProjectBinding.M cp.binding
-  hostReg := []
-  issueImport := initial IssueImport.M cp.issueImport
-  archivePrune := initial Machines.ArchivePrune.archivePruneMachine cp.archivePrune
-  reviewCompaction := initial Machines.ReviewCompaction.reviewCompactionMachine cp.reviewCompaction
-  serverGC := initial Machines.ServerGCReceipt.serverGCReceiptMachine cp.serverGC
-  clientGC := initial Machines.ClientGCRemoval.clientGCRemovalMachine cp.clientGC
-  startupLease := StartupLeaseRecovery.initialMultiProjectState t0 exp0
-  importPub := ImportPublicationRecovery.finalFS cp.importSourceDigest
-  maint := ⟨cp.maintJournal,
-    JournalMaintenanceRecovery.initialMaintState cp.maintD0 cp.maintBefore
-      cp.maintLegacy cp.maintStaged cp.maintHistory0⟩
-
-/-- Safety invariant for `StartupLeaseRecovery.MultiProjectState`:
-1. Serving is active only after `Open()` completed with no offline failure;
-2. Every project board-recovery phase remains within `{0, 1, 2}`;
-3. Once `closing = true`, `ServerLoadStep` can never extend leases or activate serving. -/
-def StartupLeaseInv (ttl : Nat) (sl : StartupLeaseRecovery.MultiProjectState) : Prop :=
-  (sl.serving = true → sl.opened = true ∧ sl.offlineFailed = false) ∧
-  (∀ id, (sl.br id).phase < 3) ∧
-  (sl.closing = true → ∀ sl', StartupLeaseRecovery.ServerLoadStep ttl sl sl' →
-    sl'.leaseExp = sl.leaseExp ∧ sl'.serving = sl.serving ∧ sl'.closing = true)
-
-theorem initialStartupLeaseInv (ttl t0 : Nat) (exp0 : String → Nat) :
-    StartupLeaseInv ttl (StartupLeaseRecovery.initialMultiProjectState t0 exp0) := by
-  refine ⟨fun h => by simp [StartupLeaseRecovery.initialMultiProjectState] at h,
-    fun _ => by simp [StartupLeaseRecovery.initialMultiProjectState],
-    fun h => by simp [StartupLeaseRecovery.initialMultiProjectState] at h⟩
-
-theorem startupLoadStep_preserves_inv {ttl : Nat} {sl sl' : StartupLeaseRecovery.MultiProjectState}
-    (hInv : StartupLeaseInv ttl sl) (hStep : StartupLeaseRecovery.ServerLoadStep ttl sl sl') :
-    StartupLeaseInv ttl sl' := by
-  obtain ⟨hServ, hPh, _⟩ := hInv
-  refine ⟨?_, ?_, fun hcl _ hs => StartupLeaseRecovery.serverLoadStep_closing_blocks_refresh_and_publish ttl hs hcl⟩
-  · cases hStep with
-    | loadOpenSucceed _ _ _ _ hns _ _ _ => intro h; simp [hns] at h
-    | loadOpenFail _ _ _ _ hns _ _ _ => intro h; simp [hns] at h
-    | refreshProjectLease _ _ hns _ _ _ => intro h; simp [hns] at h
-    | isolateLapsedProject _ hns _ _ _ _ => intro h; simp [hns] at h
-    | finishOpenLoad _ hns _ _ _ => intro h; simp [hns] at h
-    | constructHandler ho _ hnof => intro _; exact ⟨ho, hnof⟩
-    | postOpenSetup _ _ hns _ => intro h; simp [hns] at h
-    | publishServerReady ho _ _ hnof _ => intro _; exact ⟨ho, hnof⟩
-    | reopenRetryFail _ _ hserv _ _ => intro _; exact hServ hserv
-    | reopenRetryPublish _ _ _ hserv _ _ => intro _; exact hServ hserv
-    | beginClosing => exact hServ
-  · intro x
-    cases hStep with
-    | loadOpenSucceed id _ _ _ _ _ _ _ =>
-      dsimp only [StartupLeaseRecovery.updateFn]
-      split
-      · simp
-      · exact hPh x
-    | loadOpenFail id off _ _ _ _ _ _ =>
-      dsimp only [StartupLeaseRecovery.updateFn]
-      split
-      · cases off <;> simp
-      · exact hPh x
-    | isolateLapsedProject id _ _ _ _ _ =>
-      dsimp only [StartupLeaseRecovery.updateFn]
-      split
-      · simp
-      · exact hPh x
-    | reopenRetryPublish id _ _ _ _ _ =>
-      dsimp only [StartupLeaseRecovery.updateFn]
-      split
-      · cases sl.closing <;> simp
-      · exact hPh x
-    | _ => exact hPh x
-
-private theorem stepTrace_append {α : Type} {R : α → α → Prop} {a b c : α}
-    (t1 : FormMigration.StepTrace R a b) (t2 : FormMigration.StepTrace R b c) :
-    FormMigration.StepTrace R a c := by
-  induction t1 with
-  | nil _ => exact t2
-  | cons h _ ih => exact .cons h (ih t2)
-
-structure ControlPlaneInv (cp : ControlPlaneParams) (c : ControlPlaneState) : Prop where
-  cardMgmtInv : CardManagement.Inv cp.cardMgmt c.cardMgmt
-  serverReceiptInv : ServerReceipt.Inv cp.serverReceipt c.serverReceipt
-  policyInv : ProjectPolicy.Inv cp.policy c.policy
-  bindingInv : ProjectBinding.Inv cp.binding c.binding
-  hostRegReach : HostRegistry.RegistryReachable cp.hostMaxR c.hostReg
-  issueImportInv : IssueImport.Inv cp.issueImport c.issueImport
-  archivePruneInv : ArchivePrune.Inv cp.archivePrune c.archivePrune
-  reviewCompactionInv : ReviewCompaction.Inv cp.reviewCompaction c.reviewCompaction
-  serverGCInv : ServerGCReceipt.Inv cp.serverGC c.serverGC
-  clientGCInv : ClientGCRemoval.Inv cp.clientGC c.clientGC
-  startupLeaseInv : StartupLeaseInv cp.startupTTL c.startupLease
-  importPubCut : ImportPublicationRecovery.ReachableCut cp.importTargetDigest cp.importSourceDigest c.importPub
-  maintTrace : ∃ hJ : c.maint.journal = cp.maintJournal,
-    FormMigration.StepTrace
-      (JournalMaintenanceRecovery.MaintStep cp.maintLayout cp.maintD0 cp.maintMigSpec
-        cp.maintBefore cp.maintAfter cp.maintOpID cp.maintModTime
-        cp.maintMode cp.maintActiveCards true cp.maintRetention)
-      (JournalMaintenanceRecovery.initialMaintState cp.maintD0 cp.maintBefore
-        cp.maintLegacy cp.maintStaged cp.maintHistory0)
-      (hJ ▸ c.maint.state)
-
-theorem initialControlPlane_inv (cp : ControlPlaneParams) (t0 : Nat) (exp0 : String → Nat) :
-    ControlPlaneInv cp (initialControlPlane cp t0 exp0) where
-  cardMgmtInv := CardManagement.init cp.cardMgmt
-  serverReceiptInv := ServerReceipt.init cp.serverReceipt
-  policyInv := ProjectPolicy.init cp.policy
-  bindingInv := ProjectBinding.init cp.binding
-  hostRegReach := .init
-  issueImportInv := IssueImport.init cp.issueImport
-  archivePruneInv := ArchivePrune.init cp.archivePrune
-  reviewCompactionInv := ReviewCompaction.init cp.reviewCompaction
-  serverGCInv := ServerGCReceipt.init cp.serverGC
-  clientGCInv := ClientGCRemoval.init cp.clientGC
-  startupLeaseInv := initialStartupLeaseInv cp.startupTTL t0 exp0
-  importPubCut := by
-    unfold initialControlPlane ImportPublicationRecovery.ReachableCut ImportPublicationRecovery.finalFS
-    dsimp only
-    split <;> simp
-  maintTrace := ⟨rfl, FormMigration.StepTrace.nil _⟩
-
-/-- Control-plane atomic kernel/recovery transition directly executing
-`JournalMaintenanceRecovery.MaintStep` and `StartupLeaseRecovery.ServerLoadStep`. -/
-inductive ControlPlaneStep (cp : ControlPlaneParams) : ControlPlaneState → ControlPlaneState → Prop where
-  | cardMgmt {c : ControlPlaneState} {e : Event} {s' : State}
-      (h : step CardManagement.M cp.cardMgmt c.cardMgmt e = some s') :
-      ControlPlaneStep cp c { c with cardMgmt := s' }
-  | serverReceipt {c : ControlPlaneState} {e : Event} {s' : State}
-      (h : step ServerReceipt.M cp.serverReceipt c.serverReceipt e = some s') :
-      ControlPlaneStep cp c { c with serverReceipt := s' }
-  | policy {c : ControlPlaneState} {e : Event} {s' : State}
-      (h : step ProjectPolicy.M cp.policy c.policy e = some s') :
-      ControlPlaneStep cp c { c with policy := s' }
-  | binding {c : ControlPlaneState} {e : Event} {s' : State}
-      (h : step ProjectBinding.M cp.binding c.binding e = some s') :
-      ControlPlaneStep cp c { c with binding := s' }
-  | hostHeartbeat {c : ControlPlaneState} (inp : HostRegistry.HeartbeatInput)
-      {reg' : HostRegistry.HostTable} {ok : Bool}
-      (hRes : HostRegistry.registryStep cp.hostMaxR c.hostReg inp = (reg', ok)) :
-      ControlPlaneStep cp c { c with hostReg := reg' }
-  | issueImport {c : ControlPlaneState} {e : Event} {s' : State}
-      (h : step IssueImport.M cp.issueImport c.issueImport e = some s') :
-      ControlPlaneStep cp c { c with issueImport := s' }
-  | archivePrune {c : ControlPlaneState} {e : Event} {s' : State}
-      (h : step Machines.ArchivePrune.archivePruneMachine cp.archivePrune c.archivePrune e = some s') :
-      ControlPlaneStep cp c { c with archivePrune := s' }
-  | reviewCompaction {c : ControlPlaneState} {e : Event} {s' : State}
-      (h : step Machines.ReviewCompaction.reviewCompactionMachine cp.reviewCompaction c.reviewCompaction e = some s') :
-      ControlPlaneStep cp c { c with reviewCompaction := s' }
-  | serverGC {c : ControlPlaneState} {e : Event} {s' : State}
-      (h : step Machines.ServerGCReceipt.serverGCReceiptMachine cp.serverGC c.serverGC e = some s') :
-      ControlPlaneStep cp c { c with serverGC := s' }
-  | clientGC {c : ControlPlaneState} {e : Event} {s' : State}
-      (h : step Machines.ClientGCRemoval.clientGCRemovalMachine cp.clientGC c.clientGC e = some s') :
-      ControlPlaneStep cp c { c with clientGC := s' }
-  | startupLoad {c : ControlPlaneState} {sl' : StartupLeaseRecovery.MultiProjectState}
-      (h : StartupLeaseRecovery.ServerLoadStep cp.startupTTL c.startupLease sl') :
-      ControlPlaneStep cp c { c with startupLease := sl' }
-  | importPub {c : ControlPlaneState} {fs' : ImportPublicationRecovery.PubFS}
-      (hValid : ImportPublicationRecovery.projectIntentValid cp.importIntent = true)
-      (hStep : ImportPublicationRecovery.PubStep cp.importIntent c.importPub fs')
-      (hCut' : ImportPublicationRecovery.ReachableCut cp.importTargetDigest cp.importSourceDigest fs') :
-      ControlPlaneStep cp c { c with importPub := fs' }
-  | maintStep {c : ControlPlaneState} {st' : JournalMaintenanceRecovery.MaintState Nat cp.maintJournal}
-      (hJ : c.maint.journal = cp.maintJournal)
-      (hStep : JournalMaintenanceRecovery.MaintStep cp.maintLayout cp.maintD0 cp.maintMigSpec
-        cp.maintBefore cp.maintAfter cp.maintOpID cp.maintModTime
-        cp.maintMode cp.maintActiveCards true cp.maintRetention
-        (hJ ▸ c.maint.state) st') :
-      ControlPlaneStep cp c { c with maint := ⟨cp.maintJournal, st'⟩ }
-
-theorem controlPlaneStep_preserves_inv {cp : ControlPlaneParams} {c c' : ControlPlaneState}
-    (h : ControlPlaneStep cp c c') (hInv : ControlPlaneInv cp c) :
-    ControlPlaneInv cp c' := by
-  cases h with
-  | cardMgmt hs => exact { hInv with cardMgmtInv := CardManagement.step_inv _ _ _ _ hInv.cardMgmtInv hs }
-  | serverReceipt hs => exact { hInv with serverReceiptInv := ServerReceipt.step_inv _ _ _ _ hInv.serverReceiptInv hs }
-  | policy hs => exact { hInv with policyInv := ProjectPolicy.step_inv _ _ _ _ hInv.policyInv hs }
-  | binding hs => exact { hInv with bindingInv := ProjectBinding.step_inv _ _ _ _ hInv.bindingInv hs }
-  | hostHeartbeat inp hRes => exact { hInv with hostRegReach := .step inp hInv.hostRegReach hRes }
-  | issueImport hs => exact { hInv with issueImportInv := IssueImport.step_inv _ _ _ _ hInv.issueImportInv hs }
-  | archivePrune hs => exact { hInv with archivePruneInv := ArchivePrune.step_inv _ _ _ _ hInv.archivePruneInv hs }
-  | reviewCompaction hs => exact { hInv with reviewCompactionInv := ReviewCompaction.step_inv _ _ _ _ hInv.reviewCompactionInv hs }
-  | serverGC hs => exact { hInv with serverGCInv := ServerGCReceipt.step_inv _ _ _ _ hInv.serverGCInv hs }
-  | clientGC hs => exact { hInv with clientGCInv := ClientGCRemoval.step_inv _ _ _ _ hInv.clientGCInv hs }
-  | startupLoad hs => exact { hInv with startupLeaseInv := startupLoadStep_preserves_inv hInv.startupLeaseInv hs }
-  | importPub _ _ hCut' => exact { hInv with importPubCut := hCut' }
-  | maintStep hJ hs =>
-    obtain ⟨hJ0, hTr0⟩ := hInv.maintTrace
-    have hEq : hJ0 = hJ := Subsingleton.elim _ _
-    subst hEq
-    exact { hInv with
-      maintTrace := ⟨rfl, stepTrace_append hTr0 (.cons hs (.nil _))⟩ }
-
-/-- Direct invocation of `JournalMaintenanceRecovery.full_maintenance_recovery_converges`
-from `ControlPlaneInv`: any reachable maintenance state in `ControlPlaneState`
-converges via `ControlPlaneStep.maintStep` to committed + safely pruned state
-with `OriginalBytesSafe` and `HistoryProtectedFrom`. -/
-theorem controlPlaneInv_maint_converges {cp : ControlPlaneParams} {c : ControlPlaneState}
-    (hInv : ControlPlaneInv cp c)
-    (good : JournalDisk.Prepared cp.maintLayout cp.maintD0)
-    (owners : JournalRescan.Owners cp.maintLayout)
-    (ns : JournalRescan.Names cp.maintLayout cp.maintD0)
-    (old : JournalDisk.InitialVersions cp.maintLayout cp.maintD0)
-    (pending : cp.maintD0.committed = false)
-    (hadm : cp.maintMigSpec.admitted = true)
-    (hhist0 : ∀ e ∈ cp.maintHistory0, e.jp.slot < 7)
-    (hsort0 : JournalMaintenanceOrder.SortedByModTime cp.maintHistory0)
-    (hfresh : ∀ e ∈ cp.maintHistory0, e.id ≠ cp.maintOpID)
-    (hwin : cp.maintMode = true ∨ cp.maintActiveCards = false ∨ cp.maintLegacy = false) :
-    ∃ cFinal : ControlPlaneState,
-      WorkflowProgress.Path (ControlPlaneStep cp) c cFinal ∧
-      ∃ hJf : cFinal.maint.journal = cp.maintJournal,
-        (hJf ▸ cFinal.maint.state).ordCut = .committed ∧
-        (hJf ▸ cFinal.maint.state).activeInHistory = true ∧
-        JournalMaintenanceOrder.HistoryFullyPruned cp.maintRetention (hJf ▸ cFinal.maint.state).history := by
-  obtain ⟨hJ0, hTr0⟩ := hInv.maintTrace
-  obtain ⟨_, _, _, stFinal, hTrace, hCut, _, _, _, _, _, hInHist, hPruned, _⟩ :=
-    JournalMaintenanceRecovery.full_maintenance_recovery_converges
-      cp.maintLayout cp.maintD0 good owners ns old pending cp.maintMigSpec hadm
-      cp.maintBefore cp.maintAfter cp.maintOpID cp.maintModTime cp.maintLegacy cp.maintStaged
-      cp.maintHistory0 hhist0 hsort0 hfresh cp.maintMode cp.maintActiveCards hwin cp.maintRetention
-      hTr0
-  have hLift : ∀ (a b : JournalMaintenanceRecovery.MaintState Nat cp.maintJournal),
-      FormMigration.StepTrace
-        (JournalMaintenanceRecovery.MaintStep cp.maintLayout cp.maintD0 cp.maintMigSpec
-          cp.maintBefore cp.maintAfter cp.maintOpID cp.maintModTime
-          cp.maintMode cp.maintActiveCards true cp.maintRetention) a b →
-      ∀ (c0 : ControlPlaneState) (hJ : c0.maint.journal = cp.maintJournal),
-        (hJ ▸ c0.maint.state) = a →
-        WorkflowProgress.Path (ControlPlaneStep cp) c0 { c0 with maint := ⟨cp.maintJournal, b⟩ } := by
-    intro a b tr
-    induction tr with
-    | nil x =>
-      intro c0 hJ hEq
-      cases c0 with
-      | mk cm sr po bi hr ii ap rc sg cg sl ip mt =>
-        cases mt with
-        | mk j st =>
-          dsimp only at hJ hEq; subst hJ; subst hEq; exact .nil _
-    | @cons x y z hStep _ ih =>
-      intro c0 hJ hEq
-      have hStep1 : ControlPlaneStep cp c0 { c0 with maint := ⟨cp.maintJournal, y⟩ } :=
-        .maintStep hJ (hEq.symm ▸ hStep)
-      have hRest := ih { c0 with maint := ⟨cp.maintJournal, y⟩ } rfl rfl
-      exact .cons hStep1 (by simpa using hRest)
-  exact ⟨{ c with maint := ⟨cp.maintJournal, stFinal⟩ },
-    hLift _ stFinal hTrace c hJ0 rfl, rfl, hCut, hInHist, hPruned⟩
 
 /-! ## `ReviewPublicationProgress` invariant and preservation across `PubStep` -/
 
@@ -513,6 +187,7 @@ structure UnifiedState where
   reviewPub : ReviewPublicationProgress.MultiPubState
   preDispatch : Option PreExistingDispatchProgress.PreExistingJointState
   dynStray : Option DynamicRosterStrayClosure.GroupStrayState
+  roster : Option PlanRoster := none
   dynReopen : Option DynamicRosterReopen.ReopenedBoard
   targetRewrite : Option (TargetRewriteProgress.World Nat)
   residual : ResidualProgress.UnifiedState
@@ -624,36 +299,102 @@ def MultiTakeoverDeliveryConfirmed (mt : MultiTakeoverModel.MultiState) : Prop :
       mt.remote.reviewed = true ∧ mt.remote.advances = mt.remote.ref ∧ 0 < mt.remote.ref) ∧
   (∀ m ∈ mt.members, m.goal = .cancel → m.receiptGen = none)
 
+def WritesReady (c : ControlPlaneState) : Prop :=
+  BusinessReady c ∧ PolicyBindingReady c
+
+/-- Pending pre-existing proposals must be resolved before clearing review. -/
+def DispatchClear : Option PreExistingDispatchProgress.PreExistingJointState → Prop
+  | some (.preRework ..) => False
+  | _ => True
+
+/-- Once the whole group is terminal, the local shells can still drain
+outstanding notifications. During execution the lease must match. -/
+inductive ShellClaim (mt : MultiTakeoverModel.MultiState) (c : ServerClaim.Cl) : Prop where
+  | terminal (done : ∃ gs, MultiTakeoverModel.multiOutcomes mt = some gs)
+  | current (bound : ∃ m, mt.members.head? = some m ∧ m.inGroup = true ∧ m.claim = c)
+
+/-- Do not confuse an ordinary member transition with newly reaching done. -/
+inductive FinishRecorded (r : ResidualProgress.UnifiedState) (a b : MultiTakeoverModel.MultiState) : Prop where
+  | inl (unchanged : ∀ m ∈ b.members, m.card.col = 4 →
+      ∃ n ∈ a.members, n.taskID = m.taskID ∧ n.card.col = 4)
+  | inr (all : ∀ sl ∈ r.slots, sl.goal = .deliver →
+      ∃ c, r.ledger.cards sl.taskID = some c ∧ c.recorded = true)
+  | aligned (check : ∀ (i : Nat) (m : MultiTakeoverModel.MemberSlot), b.members[i]? = some m → m.card.col = 4 →
+      (∀ n ∈ a.members, n.taskID = m.taskID → n.card.col ≠ 4) →
+      ∃ (sl : ResidualProgress.MemberSlot), ∃ c, r.slots[i]? = some sl ∧ r.ledger.cards sl.taskID = some c ∧ c.recorded = true)
+
+/-- Read the very plan and seal window that the next review step uses.
+A new group can first attach its coordinator snapshot here. -/
+def ActivePlan (u : UnifiedState) (r : PlanRoster) : Prop :=
+  (u.roster = some r ∨ (u.roster = none ∧ r.detached = [])) ∧
+  match u.residual.core with
+  | .jointReview (.schedule p _ _ w ..) | .jointReview (.rework p _ _ _ _ _ _ w ..) =>
+    p = r.plan ∧ w = r.window
+  | _ => False
+
+def installWindow (s : ResidualProgress.UnifiedState) (w : ReviewBatchClosure.SealWindow) :
+    ResidualProgress.UnifiedState :=
+  match s.core with
+  | .jointReview (.schedule p a b _ c d e) =>
+    { s with core := .jointReview (.schedule p a b w c d e) }
+  | .jointReview (.rework p a b c d e f _ g h i j) =>
+    { s with core := .jointReview (.rework p a b c d e f w g h i j) }
+  | _ => s
+
+theorem window_preserves_slots (s : ResidualProgress.UnifiedState) (w : ReviewBatchClosure.SealWindow) :
+    (installWindow s w).slots = s.slots ∧
+    (ResidualProgress.ConsistentState s → ResidualProgress.ConsistentState (installWindow s w)) := by
+  rcases s with ⟨core, slots, ledger⟩
+  cases core with
+  | singleBatch => exact ⟨rfl, id⟩
+  | jointReview j =>
+    cases j <;> refine ⟨rfl, fun inv => ?_⟩ <;>
+      exact ⟨inv.goalsMatch, inv.idsUnique, inv.coherent, inv.slotCol, inv.cardValid, inv.doneSync,
+        inv.cancelSync, inv.execSync, inv.grantSync⟩
+
 /-- Top-level unified workflow transition relation coupling ALL Wave 0–3
 subsystems, `MultiTakeoverProgress`, atomic review+residual completion gates,
 control-plane/maintenance recovery kernels, and `admitFromUnified` → `IssueProviderProgress`. -/
 inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → Prop where
   | stepStartOrder {u : UnifiedState} {so' : StartOrderWorkerProgress.JointState}
-      (h : StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth u.startOrder so') :
+      (h : StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth u.startOrder so')
+      (bound : ShellClaim u.multiTakeover u.startOrder.claim)
+      (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with startOrder := so' }
   | stepWorkerRequest {u : UnifiedState} {wr' : WorkerRequestProgress.JointState}
-      (h : WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP u.workerReq wr') :
+      (h : WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP u.workerReq wr')
+      (bound : ShellClaim u.multiTakeover u.workerReq.claim)
+      (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with workerReq := wr' }
   | stepPreExisting {u : UnifiedState} {p p' : PreExistingDispatchProgress.PreExistingJointState}
       (hSome : u.preDispatch = some p)
-      (hStep : PreExistingDispatchProgress.PreExistingJointStep cfg.preDpP cfg.preRqP p p') :
+      (hStep : PreExistingDispatchProgress.PreExistingJointStep cfg.preDpP cfg.preRqP p p')
+      (bound : PreDispatchBound u.multiTakeover p)
+      (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with preDispatch := some p' }
   | stepDynamicStray {u : UnifiedState} {d d' : DynamicRosterStrayClosure.GroupStrayState}
       (hSome : u.dynStray = some d)
-      (hStep : DynamicRosterStrayClosure.GroupPlanStrayStep d d') :
+      (hStep : DynamicRosterStrayClosure.GroupPlanStrayStep d d')
+      (bound : StrayBound u.multiTakeover u.roster d')
+      (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with dynStray := some d' }
   | stepDynamicReopen {u : UnifiedState} {r r' : DynamicRosterReopen.ReopenedBoard}
       (hSome : u.dynReopen = some r)
-      (hStep : DynamicRosterReopen.ReopenedStep r r') :
+      (hStep : DynamicRosterReopen.ReopenedStep r r')
+      (bound : reopenedIDs r' = activeIDs u.multiTakeover u.roster)
+      (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with dynReopen := some r' }
   | stepReviewPub {u : UnifiedState} {rp' : ReviewPublicationProgress.MultiPubState}
-      (hStep : ReviewPublicationProgress.PubStep u.reviewPub rp') :
+      (hStep : ReviewPublicationProgress.PubStep u.reviewPub rp')
+      (bound : PublicationBound u.multiTakeover rp')
+      (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with reviewPub := rp' }
   /-- Cross-subsystem review → delivery gate evaluated directly on the single
   authoritative `u.residual.core` (no second decoupled review copy!). -/
   | clearReviewGate {u : UnifiedState}
       (hUnset : u.reviewGateCleared = false)
-      (hCleared : ReviewFlowClearedCore u.residual.core) :
+      (hCleared : ReviewFlowClearedCore u.residual.core) (dispatch : DispatchClear u.preDispatch)
+      (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with reviewGateCleared := true }
   /-- Generalized multi-takeover step (all 9 production Lean kernels): cannot
   seal review until `u.reviewGateCleared = true`, and once `issueSys` is
@@ -661,14 +402,18 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
   | stepMultiTakeover {u : UnifiedState} {mt' : MultiTakeoverModel.MultiState}
       (hNoIssue : u.issueSys = none)
       (hGate : MultiStepRespectsReviewGate u.reviewGateCleared u.multiTakeover mt')
-      (hStep : MultiTakeoverModel.MultiTakeoverStep u.multiTakeover mt') :
+      (hStep : MultiTakeoverModel.MultiTakeoverStep u.multiTakeover mt')
+      (recorded : FinishRecorded u.residual u.multiTakeover mt')
+      (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with multiTakeover := mt' }
   | stepTargetRewrite {u : UnifiedState} (allowFaults : Bool) {w w' : TargetRewriteProgress.World Nat}
       (hSome : u.targetRewrite = some w)
-      (hStep : TargetRewriteProgress.JointStep cfg.targetRewriteTCB cfg.targetRewriteBounds allowFaults w w') :
+      (hStep : TargetRewriteProgress.JointStep cfg.targetRewriteTCB cfg.targetRewriteBounds allowFaults w w')
+      (bound : TargetBound u.multiTakeover w')
+      (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with targetRewrite := some w' }
   /-- Single authoritative multi-batch rework + Wave 0 fix-dispatch + atomic
-  residual ledger completion step (`ResidualProgress.NoHumanTriageStep`):
+  residual ledger completion step (`ResidualProgress.UnifiedStep`):
   once `reviewGateCleared = true`, cannot regress `residual.core` out of
   `ReviewFlowClearedCore`; once `InDeliveryCore u.residual.core` holds,
   cannot advance delivery transfer, wrap-up, or `done` until
@@ -681,27 +426,44 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
       (hNoIssue : u.issueSys = none)
       (hKeepCleared : u.reviewGateCleared = true → ReviewFlowClearedCore res'.core)
       (hMtConfirmed : InDeliveryCore u.residual.core → MultiTakeoverDeliveryConfirmed u.multiTakeover)
-      (hStep : ResidualProgress.NoHumanTriageStep u.residual res') :
+      (hStep : ResidualProgress.UnifiedStep u.residual res')
+      (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with residual := res' }
+  | stepRoster {u : UnifiedState} {r r' : PlanRoster} {pub'}
+      (current : ActivePlan u r)
+      (openReview : u.reviewGateCleared = false)
+      (update : RosterStep u.multiTakeover r u.reviewPub r' pub')
+      (ready : WritesReady u.control) :
+      UnifiedStep cfg u { u with
+        roster := some r', reviewPub := pub',
+        residual := installWindow u.residual r'.window }
+  | recoverHolders {u : UnifiedState} (hNoIssue : u.issueSys = none)
+      (confirmed : MultiTakeoverDeliveryConfirmed u.multiTakeover)
+      (ready : WritesReady u.control) :
+      UnifiedStep cfg u { u with residual := ResidualProgress.recoverHolders u.residual }
   | stepControl {u : UnifiedState} {c' : ControlPlaneState}
       (hStep : ControlPlaneStep cfg.control u.control c') :
       UnifiedStep cfg u { u with control := c' }
   | attachAnchorReport {u : UnifiedState} (report : Option String)
-      (hNoIssue : u.issueSys = none) :
+      (hNoIssue : u.issueSys = none)
+      (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with anchorEvidence := { u.anchorEvidence with report := report } }
   | attachSiblingReport {u : UnifiedState} {before after : List IssueProviderJoint.MemberEvidence}
       {m : IssueProviderJoint.MemberEvidence} (report : Option String)
       (hNoIssue : u.issueSys = none)
-      (hSibs : u.siblingEvidences = before ++ [m] ++ after) :
+      (hSibs : u.siblingEvidences = before ++ [m] ++ after)
+      (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with siblingEvidences := before ++ [{ m with report := report }] ++ after }
   | admitIssueResult {u : UnifiedState} (gs : List WorkflowProgress.Goal)
       (ev : IssueProviderJoint.GroupWorkEvidence) (sys0 : IssueProviderModel.Sys)
       (hNone : u.issueSys = none)
-      (hAdm : admitFromUnified gs u ev = some sys0) :
+      (hAdm : admitFromUnified gs u ev = some sys0)
+      (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with issueSys := some sys0 }
   | stepIssueProvider {u : UnifiedState} {sys sys' : IssueProviderModel.Sys}
       (hSome : u.issueSys = some sys)
-      (hStep : IssueProviderModel.Step cfg.issueParams cfg.issueAuthor cfg.issueBody sys sys') :
+      (hStep : IssueProviderModel.Step cfg.issueParams cfg.issueAuthor cfg.issueBody sys sys')
+      (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with issueSys := some sys' }
 
 /-! ## Top-level Unified Invariant covering EVERY subsystem -/
@@ -765,29 +527,29 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
     MultiTakeoverModel.goals v.multiTakeover = MultiTakeoverModel.goals u.multiTakeover ∧
     v.residual.slots.map ResidualProgress.MemberSlot.goal = u.residual.slots.map ResidualProgress.MemberSlot.goal := by
   cases hStep with
-  | stepStartOrder hs =>
+  | stepStartOrder hs _ _ =>
     exact ⟨{ hInv with startOrderInv := StartOrderWorkerProgress.step_joint_inv hInv.startOrderInv hs }, rfl, rfl⟩
-  | stepWorkerRequest hs =>
+  | stepWorkerRequest hs _ _ =>
     exact ⟨{ hInv with workerReqInv := WorkerRequestProgress.step_joint_inv hInv.workerReqInv hs }, rfl, rfl⟩
-  | stepPreExisting hSome hs =>
+  | stepPreExisting hSome hs _ _ =>
     refine ⟨{ hInv with
       preDispatchGoals := fun p' hp' => by
         simp only [Option.some.injEq] at hp'; subst hp'
         exact (preExistingStep_preserves_goals hs).trans (hInv.preDispatchGoals _ hSome) }, rfl, rfl⟩
-  | stepDynamicStray hSome hs =>
+  | stepDynamicStray hSome hs _ _ =>
     refine ⟨{ hInv with
       dynStrayInv := fun d' hd' => by
         simp only [Option.some.injEq] at hd'; subst hd'
         exact DynamicRosterStrayClosure.groupPlanStrayStep_preserves_inv (hInv.dynStrayInv _ hSome) hs }, rfl, rfl⟩
-  | stepDynamicReopen hSome hs =>
+  | stepDynamicReopen hSome hs _ _ =>
     refine ⟨{ hInv with
       dynReopenInv := fun r' hr' i rec hAnc => by
         simp only [Option.some.injEq] at hr'; subst hr'
         exact DynamicRosterReopen.historical_done_immutable_across_reopened_steps
           (.cons hs (.nil _)) i rec (hInv.dynReopenInv _ hSome i rec hAnc) }, rfl, rfl⟩
-  | stepReviewPub hs =>
+  | stepReviewPub hs _ _ =>
     exact ⟨{ hInv with reviewPubInv := reviewPubStep_preserves_inv hInv.reviewPubInv hs }, rfl, rfl⟩
-  | clearReviewGate hUnset hCleared =>
+  | clearReviewGate hUnset hCleared _ _ =>
     have hNoIss : u.issueSys = none := by
       cases hi : u.issueSys with
       | none => rfl
@@ -798,7 +560,7 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
       reviewSealedRequiresCleared := fun _ => rfl
       reviewClearedValid := fun _ => hCleared
       issueValid := fun sys h => by rw [hNoIss] at h; cases h }, rfl, rfl⟩
-  | stepMultiTakeover hNoIss hGate hs =>
+  | stepMultiTakeover hNoIss hGate hs _ _ =>
     have hG := (MultiTakeoverProgress.multi_takeover_step_preserves_intent hs).1.symm
     refine ⟨{ hInv with
       multiInv := MultiTakeoverProgress.step_preserves_inv hs hInv.multiInv
@@ -806,13 +568,13 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
       reviewSealedRequiresCleared := hGate
       goalsSyncResidual := hInv.goalsSyncResidual.trans hG.symm
       issueValid := fun sys h => by rw [hNoIss] at h; cases h }, hG, rfl⟩
-  | stepTargetRewrite _ hSome hs =>
+  | stepTargetRewrite _ hSome hs _ _ =>
     refine ⟨{ hInv with
       targetRewriteInv := fun w' hw' => by
         simp only [Option.some.injEq] at hw'; subst hw'
         exact TargetRewriteProgress.jointStep_preserves_inv (hInv.targetRewriteInv _ hSome) hs }, rfl, rfl⟩
-  | stepResidual hNoIss hKeep _ hs =>
-    obtain ⟨k, _, hLab⟩ := hs
+  | stepResidual hNoIss hKeep _ hs _ =>
+    obtain ⟨k, hLab⟩ := hs
     have hCons' := (ResidualProgressInvariant.consistent_step hLab hInv.residualCons).1
     have hG := (ResidualProgress.labeled_step_preserves_goals hLab).2.1
     refine ⟨{ hInv with
@@ -820,17 +582,40 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
       residualCons := hCons'
       goalsSyncResidual := hG.trans hInv.goalsSyncResidual
       issueValid := fun sys h => by rw [hNoIss] at h; cases h }, rfl, hG⟩
+  | @stepRoster _ r' _ _ off update _ =>
+    obtain ⟨slots, cons⟩ := window_preserves_slots u.residual r'.window
+    have no : u.issueSys = none := by
+      cases h : u.issueSys with
+      | none => rfl
+      | some sys =>
+        obtain ⟨⟨gs, out⟩, _⟩ := hInv.issueValid sys h
+        simp [unifiedOutcomes, off] at out
+    refine ⟨{ hInv with
+      reviewPubInv := ?_
+      reviewClearedValid := fun h => by rw [off] at h; cases h
+      residualCons := cons hInv.residualCons
+      goalsSyncResidual := by simp only [slots]; exact hInv.goalsSyncResidual
+      issueValid := fun sys h => by rw [no] at h; cases h }, rfl, by simp only [slots]⟩
+    rcases roster_publication update with eq | transition
+    · exact eq ▸ hInv.reviewPubInv
+    · exact reviewPubStep_preserves_inv hInv.reviewPubInv transition
+  | recoverHolders noIssue _ _ =>
+    have hg := ResidualProgress.recoverHolders_goals u.residual
+    exact ⟨{ hInv with
+      residualCons := ResidualProgress.recoverHolders_consistent _ hInv.residualCons
+      goalsSyncResidual := hg.trans hInv.goalsSyncResidual
+      issueValid := fun sys h => by rw [noIssue] at h; cases h }, rfl, hg⟩
   | stepControl hs =>
     exact ⟨{ hInv with controlInv := controlPlaneStep_preserves_inv hs hInv.controlInv }, rfl, rfl⟩
-  | attachAnchorReport _ hNoIss | attachSiblingReport _ hNoIss _ =>
+  | attachAnchorReport _ hNoIss _ | attachSiblingReport _ hNoIss _ _ =>
     exact ⟨{ hInv with issueValid := fun sys h => by rw [hNoIss] at h; cases h }, rfl, rfl⟩
-  | admitIssueResult gs ev sys0 _ hAdm =>
+  | admitIssueResult gs ev sys0 _ hAdm _ =>
     obtain ⟨hOut, _, _, hSysEq⟩ := admitFromUnified_implies_outcomes hAdm
     refine ⟨{ hInv with
       issueValid := fun sys hEq => by
         simp only [Option.some.injEq] at hEq; subst hEq; subst hSysEq
         exact ⟨⟨gs, hOut⟩, initForWork_ws_inv cfg.issueParams cfg.issueBody _ _⟩ }, rfl, rfl⟩
-  | stepIssueProvider hSome hs =>
+  | stepIssueProvider hSome hs _ =>
     obtain ⟨hOut, hSysInv⟩ := hInv.issueValid _ hSome
     refine ⟨{ hInv with
       issueValid := fun sys hEq => by
@@ -854,7 +639,7 @@ theorem unifiedStep_startup_publish_protects_leases {cfg : UnifiedConfig} {u v :
       intro id hPh
       exact (StartupLeaseRecovery.serverLoadStep_publish_requires_every_ready_project_live
         p cfg.control.startupTTL hsl hBefore hAfter id hPh).1
-    | _ => simp [hBefore] at hAfter
+    | _ => simp [putShell, hBefore] at hAfter
   | _ => simp [hBefore] at hAfter
 
 /-- Path-level unified safety invariants across ANY finite `UnifiedStep` path.
