@@ -42,6 +42,10 @@ kander config
 - Without `--json`: a project policy line that says where the four project policy values come from (see "Project policy" below).
 - With `--json`: one object, the merged effective configuration, and no server request. Among other keys it holds `issue.result_on_done` (`auto`, `ask`, or `off`; `auto` when missing), the completion handoff mode of `KANDER-ISSUE-RULES.md` "Completion Handoff", `agents.claude.executor_code_mode` (`false` when missing), the Code Mode switch of the claude executors this host starts, and the top-level object `project_policy` (see "Project policy" below). Remarks are `notices`: `agent_warning` for an agent warning, `config_ignored` for each setting this version ignores (an unknown key, a `models.*` entry of an unknown agent), `agent_unusable` for each `agents` entry it cannot use and each role that names an agent it does not know, and the project policy remarks below. Stderr stays empty.
 
+## Combined review settings
+
+`combined_review.large` and `combined_review.small` hold independent `agent`, `model`, and `effort` settings for the `PMQA+Security` invocation. A configured group needs an Agent. Empty or omitted models and efforts inherit the selected Agent's review values. A project overlay can inherit or override the group. Changing its Agent drops inherited model and effort values bound to the previous Agent. An absent combined group leaves legacy combined invocations on the separate Agents and the PMQA model and effort. See `KANDER-REVIEW-RULES.md` "Combined Review".
+
 ## Project policy
 
 The server keeps one project policy per project (`snippets/commands/policy.md`): `git.branch_mode`, `review_stages`, `agent_language`, and `issue.result_on_done`. `kander config` never asks the server for it. It reads the local policy cache that the last command that opened the project wrote, keyed by the server and the project.

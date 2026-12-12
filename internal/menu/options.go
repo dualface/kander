@@ -407,6 +407,10 @@ func (s *Session) SetReviewer(scale, role, agent string) {
 	model, effort := config.ReviewModelFor(s.Config, previous, role, scale)
 	s.rememberShownModels(position, previous, modelPair{model, effort})
 	picked := s.switchedModels(position, agent)
+	if role == config.CombinedReviewRole {
+		s.setCombinedReviewSelection(scale, agent, picked.model, picked.effort)
+		return
+	}
 	if s.Config.Reviewers == nil {
 		s.Config.Reviewers = map[string]map[string]string{}
 	}
@@ -759,6 +763,10 @@ func (s *Session) ReviewModelFieldsFor(role, scale string) []ModelField {
 
 // seedReviewRole presents the same effective values used by the review runner.
 func (s *Session) seedReviewRole(role, scale, reviewer string) map[string]string {
+	if role == config.CombinedReviewRole {
+		model, effort := config.ReviewModelFor(s.Config, reviewer, role, scale)
+		return map[string]string{scale + "_model": model, scale + "_effort": effort}
+	}
 	entry := s.Config.Models.ReviewRoles[role]
 	if entry == nil {
 		entry = map[string]string{}
@@ -918,6 +926,9 @@ func NewSessionForTest(existing *config.Config) (*Session, error) {
 // calls this one function, so the list cannot drift between them. The sections hold
 // plain strings only, so a value copy shares nothing with src.
 func copyScopeSections(dst, src *config.Config) {
+	if src.CombinedReview != nil {
+		dst.CombinedReview = cloneReviewStages(src.CombinedReview)
+	}
 	dst.Server = src.Server
 	dst.Project = src.Project
 	dst.Host = src.Host

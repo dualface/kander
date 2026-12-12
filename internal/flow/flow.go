@@ -12,7 +12,7 @@ const (
 )
 
 // CombinedRole is the role of the node of a combined review stage.
-const CombinedRole = "PMQA+Security"
+const CombinedRole = config.CombinedReviewRole
 
 // Node is one process block. Role and Mode are empty for an execution node;
 // Tier is set for execution nodes and empty for review nodes.
@@ -111,10 +111,8 @@ func reviewNode(cfg *config.Config, scale, role string) Node {
 	return Node{Role: role, Model: model, Effort: effort}
 }
 
-// combinedNode returns the node of a combined review stage. The scale runs one combined review
-// when its review mode is combined, neither role is skipped, and both roles select the same
-// reviewer; otherwise the two stages stay separate. The node shows the PMQA settings, which the
-// combined reviewer runs with, and is required only when both roles are.
+// combinedNode shows the prospective first-round combination when both stages
+// can run. Without combined settings, both legacy roles must select one reviewer.
 func combinedNode(cfg *config.Config, scale string) (Node, bool) {
 	if config.ReviewModeFor(cfg, scale) != config.ReviewModeCombined {
 		return Node{}, false
@@ -127,11 +125,10 @@ func combinedNode(cfg *config.Config, scale string) (Node, bool) {
 		}
 		required = required && mode == "required"
 	}
-	if config.ReviewerFor(cfg, scale, "PMQA") != config.ReviewerFor(cfg, scale, "Security") {
+	if cfg.CombinedReview[scale]["agent"] == "" && config.ReviewerFor(cfg, scale, "PMQA") != config.ReviewerFor(cfg, scale, "Security") {
 		return Node{}, false
 	}
-	node := reviewNode(cfg, scale, "PMQA")
-	node.Role = CombinedRole
+	node := reviewNode(cfg, scale, CombinedRole)
 	node.Mode = "auto"
 	if required {
 		node.Mode = "required"

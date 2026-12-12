@@ -119,9 +119,10 @@ func TestRepairDropsOnlyTheInvalidBindingValue(t *testing.T) {
 // field whose JSON tag omits a zero value. A new such field fails the guard test
 // below until it gets a sample here.
 var omittedSectionSamples = map[string]any{
-	"server":  map[string]any{"url": bindingURL},
-	"project": map[string]any{"name": bindingProject},
-	"host":    map[string]any{"name": "build-host"},
+	"server":          map[string]any{"url": bindingURL},
+	"project":         map[string]any{"name": bindingProject},
+	"host":            map[string]any{"name": "build-host"},
+	"combined_review": map[string]any{"small": map[string]any{"agent": "codex", "model": "combined"}},
 }
 
 // TestRepairKeepsEveryOmittableSection guards the encoded-defaults recovery of

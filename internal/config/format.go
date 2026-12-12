@@ -110,6 +110,11 @@ func FormatReviewersSummary(cfg *Config) []string {
 			Text("config.small")+" "+small,
 		)
 	}
+	for _, scale := range TaskScales {
+		if cfg.CombinedReview[scale]["agent"] != "" {
+			lines = append(lines, Text("config."+scale)+" "+formatReviewerRoleLine(cfg, scale, CombinedReviewRole))
+		}
+	}
 	return lines
 }
 

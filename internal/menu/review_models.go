@@ -34,6 +34,29 @@ func (s *Session) setReviewRoleSelection(role, scale, reviewer, model, effort st
 	}
 }
 
+// setCombinedReviewSelection publishes the agent and its settings as one edit.
+func (s *Session) setCombinedReviewSelection(scale, reviewer, model, effort string) {
+	values := map[string]string{"agent": reviewer, "model": model, "effort": effort}
+	edit := func(raw map[string]any) {
+		for field, value := range values {
+			config.OverlaySet(raw, value, "combined_review", scale, field)
+		}
+	}
+	if s.EditingOverlay() {
+		if err := s.applyOverlayEdit(edit); err != nil {
+			s.keepOverlayDraft(edit)
+		}
+		return
+	}
+	if s.Config.CombinedReview == nil {
+		s.Config.CombinedReview = map[string]map[string]string{}
+	}
+	s.Config.CombinedReview[scale] = values
+	for field, value := range values {
+		s.noteOverride([]string{"combined_review", scale, field}, value)
+	}
+}
+
 func (s *Session) noteReviewModelOverride(field ModelField, value string) {
 	scale := reviewScaleForField(field.field)
 	reviewer := config.ReviewerFor(s.Config, scale, field.Agent)
@@ -42,6 +65,10 @@ func (s *Session) noteReviewModelOverride(field ModelField, value string) {
 		model = value
 	} else {
 		effort = value
+	}
+	if field.Agent == config.CombinedReviewRole {
+		s.setCombinedReviewSelection(scale, reviewer, model, effort)
+		return
 	}
 	s.setReviewRoleSelection(field.Agent, scale, reviewer, model, effort)
 }

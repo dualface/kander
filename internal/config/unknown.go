@@ -64,6 +64,7 @@ func UnknownAgentRefs(cfg *Config) []AgentRef {
 	}
 	add("chat_agent", cfg.ChatAgent)
 	for _, scale := range TaskScales {
+		add("combined_review."+scale+".agent", cfg.CombinedReview[scale]["agent"])
 		for _, role := range ReviewRoles {
 			add("reviewers."+scale+"."+role, cfg.Reviewers[scale][role])
 		}
@@ -91,6 +92,11 @@ func scanIgnored(root map[string]any) []Ignored {
 	}
 	scanKeys(root["kanban_agents"], executionTierSet(), add, "kanban_agents")
 	scanKeys(root["review_mode"], reviewScaleSet(), add, "review_mode")
+	scanKeys(root["combined_review"], reviewScaleSet(), add, "combined_review")
+	for _, scale := range TaskScales {
+		entry, _ := OverlayGet(root, "combined_review", scale)
+		scanKeys(entry, map[string]struct{}{"agent": {}, "model": {}, "effort": {}}, add, "combined_review", scale)
+	}
 	scanStructSection(root["tui"], reflect.TypeFor[TUI](), add, "tui")
 	scanStructSection(root["issue"], reflect.TypeFor[Issue](), add, "issue")
 	scanStructSection(root["git"], reflect.TypeFor[Git](), add, "git")

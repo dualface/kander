@@ -4,11 +4,12 @@ import (
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/config"
 )
 
 // combinedReviewRole is the role of a combined review: one reviewer invocation that
 // covers PMQA and Security and is recorded as one run of each role.
-const combinedReviewRole = "PMQA+Security"
+const combinedReviewRole = config.CombinedReviewRole
 
 func parseReviewRole(roleInput string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(roleInput)) {

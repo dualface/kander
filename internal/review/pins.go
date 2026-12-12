@@ -12,9 +12,10 @@ import (
 // task-bound review run. scale is set only when a bound card pins anything:
 // the common card size, or large for a mixed-size batch.
 type reviewPinning struct {
-	pin   board.StagePin
-	any   bool
-	scale string
+	pin       board.StagePin
+	any       bool
+	scale     string
+	cardScale string
 }
 
 // boundReviewPinning reads the bound cards and requires them to agree on the
@@ -45,11 +46,12 @@ func boundReviewPinning(root string, taskIDs []string, role string, stores ...re
 		result.any = result.any || pins.Any()
 		sizes[kindOrLarge(snapshot.Entry.Kind)] = true
 	}
+	result.cardScale = "large"
+	if len(sizes) == 1 && sizes["small"] {
+		result.cardScale = "small"
+	}
 	if result.any {
-		result.scale = "large"
-		if len(sizes) == 1 && sizes["small"] {
-			result.scale = "small"
-		}
+		result.scale = result.cardScale
 	}
 	return result, nil
 }

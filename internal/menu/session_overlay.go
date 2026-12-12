@@ -241,7 +241,7 @@ func OptionsSectionOverlayRoots(section string) [][]string {
 	case "execution":
 		return [][]string{{"kanban_agent"}, {"kanban_agents"}, {"chat_agent"}, {"launcher"}, {"extended_launch_timeouts"}, {"models", "kanban"}, {"models", "chat"}}
 	case "review":
-		return [][]string{{"reviewers"}, {"review_mode"}, {"models", "review_roles"}}
+		return [][]string{{"reviewers"}, {"review_mode"}, {"combined_review"}, {"models", "review_roles"}}
 	case "review_stages":
 		return [][]string{{"review_stages"}}
 	case "workflow":
@@ -354,6 +354,10 @@ func (s *Session) RestoreInherit(path ...string) error {
 			field = path[3]
 		}
 		config.OverlayDeleteReviewRoleModel(candidate, path[2], field)
+	}
+	if len(path) == 3 && path[0] == "combined_review" && path[2] == "agent" {
+		config.OverlayDelete(candidate, "combined_review", path[1], "model")
+		config.OverlayDelete(candidate, "combined_review", path[1], "effort")
 	}
 	if len(path) == 2 && path[0] == "kanban_agents" {
 		agent, _ := overlayStringAt(candidate, path...)

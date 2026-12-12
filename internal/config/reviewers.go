@@ -1,6 +1,9 @@
 package config
 
-import "strings"
+import (
+	"cmp"
+	"strings"
+)
 
 func defaultReviewerRoles(agent string) map[string]string {
 	out := make(map[string]string, len(ReviewRoles))
@@ -90,8 +93,11 @@ func validateReviewers(raw any, reviewNames []string) (map[string]map[string]str
 // A missing scale or role falls back to the default agent name.
 func ReviewerFor(cfg *Config, scale, role string) string {
 	fallback := defaultAgentName()
-	if cfg == nil || cfg.Reviewers == nil {
+	if cfg == nil {
 		return fallback
+	}
+	if role == CombinedReviewRole {
+		return cmp.Or(cfg.CombinedReview[scale]["agent"], ReviewerFor(cfg, scale, "PMQA"))
 	}
 	if !contains(TaskScales, scale) || !contains(ReviewRoles, role) {
 		return fallback

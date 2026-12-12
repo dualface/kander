@@ -147,6 +147,7 @@ type Config struct {
 	Reviewers       map[string]map[string]string `json:"reviewers"`
 	ReviewStages    map[string]map[string]string `json:"review_stages"`
 	ReviewMode      map[string]string            `json:"review_mode"`
+	CombinedReview  map[string]map[string]string `json:"combined_review,omitempty"`
 	Models          Models                       `json:"models"`
 	TUI             TUI                          `json:"tui"`
 	Issue           Issue                        `json:"issue"`
@@ -190,6 +191,9 @@ func Clone(src *Config) *Config {
 	out.ChatAgent = src.ChatAgent
 	out.Reviewers = cloneNested(src.Reviewers)
 	out.ReviewStages = cloneNested(src.ReviewStages)
+	if src.CombinedReview != nil {
+		out.CombinedReview = cloneNested(src.CombinedReview)
+	}
 	if src.ReviewMode != nil {
 		out.ReviewMode = cloneStringMap(src.ReviewMode)
 	}
@@ -258,6 +262,9 @@ func DefaultTUI() TUI {
 func ReviewModelFor(cfg *Config, agent, role, scale string) (model, effort string) {
 	if cfg == nil {
 		return "", ""
+	}
+	if role == CombinedReviewRole {
+		return combinedReviewModel(cfg, agent, scale)
 	}
 	agentEntry := cfg.Models.Review[agent]
 	roleEntry := cfg.Models.ReviewRoles[role]
@@ -853,6 +860,13 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 			return nil, err
 		}
 	}
+	var combinedReview map[string]map[string]string
+	if raw, exists := obj["combined_review"]; exists {
+		combinedReview, err = validateCombinedReview(raw, reviewNames)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var models Models
 	if _, exists := obj["models"]; exists {
 		models, err = validateModels(obj["models"])
@@ -927,6 +941,7 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 		Reviewers:       reviewers,
 		ReviewStages:    stages,
 		ReviewMode:      reviewMode,
+		CombinedReview:  combinedReview,
 		Models:          models,
 		TUI:             tui,
 		Issue:           issue,

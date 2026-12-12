@@ -304,6 +304,7 @@ func TestEscapeKeepsSectionEdits(t *testing.T) {
 		t.Fatalf("section=%q", panel.current)
 	}
 	before := panel.session.Config.Reviewers["large"]["PMQA"]
+	drivePanel(panel, keyMsg("down"))
 	// ←→ edits in place, with no need to Enter through the whole section.
 	drivePanel(panel, keyMsg("right"))
 	after := panel.session.Config.Reviewers["large"]["PMQA"]
@@ -768,6 +769,7 @@ func TestReviewModelInputSavesPMRole(t *testing.T) {
 		t.Fatal("review section should have reviewer and model fields per scale")
 	}
 	before := panel.session.Config.Models.ReviewRoles["PMQA"]["large_model"]
+	drivePanel(panel, keyMsg("down"))
 	drivePanel(panel, keyMsg("down"))
 	modelIndex := panel.bind.fieldIndex[modelFocusKey(panel.bind.modelFields[0])]
 	if panel.form.GetFocusedField() != focusableFieldAt(panel.bind, modelIndex) {

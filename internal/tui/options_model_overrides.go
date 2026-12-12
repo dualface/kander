@@ -16,6 +16,14 @@ func (p *optionsPanel) modelSelectionOverrides(field menu.ModelField) [3]bool {
 			p.overridePresence("models", "chat", field.Agent, "effort"),
 		}
 	}
+	if field.Agent == config.CombinedReviewRole {
+		scale := path[1]
+		return [3]bool{
+			p.overridePresence("combined_review", scale, "agent"),
+			p.overridePresence("combined_review", scale, "model"),
+			p.overridePresence("combined_review", scale, "effort"),
+		}
+	}
 	if len(path) != 4 {
 		return [3]bool{}
 	}

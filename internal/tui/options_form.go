@@ -339,9 +339,7 @@ func (p *optionsPanel) reviewSummary() string {
 		return ""
 	}
 	cfg := p.session.Config
-	return roleScalePreview(config.ReviewRoles, func(scale, role string) string {
-		return config.ReviewerFor(cfg, scale, role)
-	})
+	return reviewAgentPreview(cfg)
 }
 
 func (p *optionsPanel) reviewStagesSummary() string {
@@ -635,6 +633,10 @@ func modelOverlayPath(field menu.ModelField) []string {
 	case "chat":
 		return []string{"models", "chat", field.Agent, field.FieldName()}
 	case "review":
+		if field.Agent == config.CombinedReviewRole {
+			scale, key, _ := strings.Cut(field.FieldName(), "_")
+			return []string{"combined_review", scale, key}
+		}
 		return []string{"models", "review_roles", field.Agent, field.FieldName()}
 	}
 	name := field.FieldName()
@@ -664,20 +666,20 @@ func (p *optionsPanel) reviewGroup(bind *formBinding) *huh.Group {
 			bind.addSpacer()
 		}
 		bind.formFields = append(bind.formFields, huh.NewNote().Title(t(scaleTitles[scale])))
-		for _, role := range config.ReviewRoles {
+		bind.addReviewModeField(p, scale)
+		for _, role := range reviewOptionsRoles(cfg, scale) {
 			value := config.ReviewerFor(cfg, scale, role)
 			focus := reviewerFocusKey(role, scale)
 			bind.reviewers[focus] = &value
 			bind.fieldIndex[focus] = bind.focusable
 			bind.addField(huh.NewSelect[string]().
-				Title(p.inheritTitle(role, value, "reviewers", scale, role)).
+				Title(p.inheritTitle(role, value, reviewerOverlayPath(scale, role)...)).
 				Options(toOptions(session.ReviewerChoicesFor(value))...).
 				Value(bind.reviewers[focus]).
 				Inline(true))
 
 			p.addModelInputs(bind, session.ReviewModelFieldsFor(role, scale))
 		}
-		bind.addReviewModeField(p, scale)
 	}
 	bind.addPageRestore(p)
 	return huh.NewGroup(bind.formFields...)
@@ -788,9 +790,8 @@ func (b *formBinding) apply(p *optionsPanel) {
 	case sectionReview:
 		session := p.session
 		b.applyModels(p)
-		b.applyReviewModes(p)
-		for _, role := range config.ReviewRoles {
-			for _, scale := range config.TaskScales {
+		for _, scale := range config.TaskScales {
+			for _, role := range reviewOptionsRoles(session.Config, scale) {
 				focus := reviewerFocusKey(role, scale)
 				value := b.reviewers[focus]
 				if value == nil {
@@ -803,6 +804,7 @@ func (b *formBinding) apply(p *optionsPanel) {
 				}
 			}
 		}
+		b.applyReviewModes(p)
 	case sectionReviewStages:
 		session := p.session
 		for _, role := range config.ReviewRoles {

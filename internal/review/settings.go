@@ -293,6 +293,10 @@ func reviewerFromConfig(role, scale string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return configuredReviewer(cfg, role, scale)
+}
+
+func configuredReviewer(cfg *config.Config, role, scale string) (string, error) {
 	if scale == "" {
 		scale = "large"
 	}

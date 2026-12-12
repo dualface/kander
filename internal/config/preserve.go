@@ -177,6 +177,9 @@ func (n *jsonTree) insertAt(path, trail, full []string, value *jsonTree) {
 // keys are empty, and the legacy role object of models.review_roles that holds only
 // unknown fields.
 func mayCreate(prefix, full []string) bool {
+	if len(prefix) <= 2 && prefix[0] == "combined_review" {
+		return true
+	}
 	if prefix[0] == "agents" {
 		return true
 	}

@@ -40,8 +40,6 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 		return 2
 	}
 	rest := append([]string(nil), positional...)
-	// The reviewer runs with the settings of the PMQA role.
-	rest[3] = combinedRoles[0]
 	if len(options.tasks) == 0 {
 		return runUnboundCombinedReview(cliAgent, rest)
 	}
@@ -79,17 +77,8 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 		}()
 		existing[i], exists[i] = run, found
 	}
-	// A lone run is refused, also a PMQA run that was prepared while the Security prepare waited
-	// for holder confirmation or failed: the message says how to settle it.
-	if exists[0] != exists[1] {
-		found, missing := runIDs[0], runIDs[1]
-		if exists[1] {
-			found, missing = missing, found
-		}
-		userError(config.Text("review.combined_orphan_run", found, missing))
-		return 2
-	}
-	replay := exists[0]
+	replay := exists[0] || exists[1]
+	orphan := exists[0] != exists[1]
 	if err := requireCombinedRequirements(store, options); err != nil {
 		return setupFailure(err)
 	}
@@ -107,19 +96,30 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 	if scale == "" {
 		scale = reviewScaleFromTask(rest[4])
 	}
-	for i, role := range combinedRoles {
-		if agents[i] == "" {
-			if agents[i], err = reviewerFromConfig(role, scale); err != nil {
-				userError(err.Error())
-				return 1
-			}
-		}
+	// Explicit combined settings use the bound cards' size. Keep the legacy
+	// spec-based selection for unpinned batches without combined settings.
+	settingsRole := combinedRoles[0]
+	cfg, err = config.Load(false)
+	if err != nil {
+		return setupFailure(err)
 	}
-	if agents[0] != agents[1] {
-		userError(config.Text("review.combined_reviewer_mismatch", agents[0], agents[1]))
+	if cfg.CombinedReview[pinnings[0].cardScale]["agent"] != "" {
+		scale = pinnings[0].cardScale
+		settingsRole = combinedReviewRole
+	}
+	if orphan && settingsRole != combinedReviewRole {
+		found, missing := runIDs[0], runIDs[1]
+		if exists[1] {
+			found, missing = missing, found
+		}
+		userError(config.Text("review.combined_orphan_run", found, missing))
 		return 2
 	}
-	ctx, err := validateContextMode(agents[0], rest, replay, pinnings[0].scale)
+	if err := completeCombinedReviewers(cfg, &agents, settingsRole, scale); err != nil {
+		return setupFailure(err)
+	}
+	rest[3] = settingsRole
+	ctx, err := validateContextMode(agents[0], rest, replay, scale)
 	var pmqa, security board.Resolution
 	if err == nil {
 		pmqa, err = resolveReviewPin(&ctx, pinnings[0], combinedRoles[0], sources[0], scale)
@@ -160,6 +160,25 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 			options.advanceFile = ""
 		}
 	}
+	if orphan {
+		// Recovery must reconstruct the same combined settings. A single-role
+		// invocation would instead read that role's independent settings.
+		index := 0
+		if exists[1] {
+			index = 1
+			options.advanceFile = ""
+		}
+		options.runID = runIDs[index]
+		ctx.role, ctx.resolved = combinedRoles[index], resolved[index]
+		fresh, err := archiveInvocation(&ctx, options, rest, root, existing[index].FindingsSchema, store)
+		if err != nil {
+			return setupFailure(err)
+		}
+		if fresh {
+			return setupFailure(archiveError("combined run state mismatch"))
+		}
+		return ctx.archive.recover()
+	}
 	executions, err := prepareCombinedRuns(ctx, options, rest, root, store, runIDs, existing, replay, resolved)
 	if err != nil {
 		userError(err.Error())
@@ -175,30 +194,45 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 	return executeInterruptible(ctx)
 }
 
-// runUnboundCombinedReview runs one reviewer for both roles and prints its whole report. Both
-// roles must select the same reviewer.
+// completeCombinedReviewers fills each unpinned slot with the combined Agent
+// when configured, otherwise with that slot's legacy role selection.
+func completeCombinedReviewers(cfg *config.Config, agents *[2]string, settingsRole, scale string) error {
+	for i, role := range combinedRoles {
+		if agents[i] != "" {
+			continue
+		}
+		if settingsRole == combinedReviewRole {
+			role = settingsRole
+		}
+		agent, err := configuredReviewer(cfg, role, scale)
+		if err != nil {
+			return err
+		}
+		agents[i] = agent
+	}
+	if agents[0] != agents[1] {
+		return newGate(2, "review.combined_reviewer_mismatch", agents[0], agents[1])
+	}
+	return nil
+}
+
+// runUnboundCombinedReview runs one reviewer for both roles and prints its whole report.
 func runUnboundCombinedReview(cliAgent string, rest []string) int {
-	agent := cliAgent
+	cfg, err := config.Load(false)
+	if err != nil {
+		return setupFailure(err)
+	}
 	scale := reviewScaleFromTask(rest[4])
-	if agent == "" {
-		var agents [2]string
-		for i, role := range combinedRoles {
-			var err error
-			if agents[i], err = reviewerFromConfig(role, scale); err != nil {
-				userError(err.Error())
-				return 1
-			}
-		}
-		if agents[0] != agents[1] {
-			userError(config.Text("review.combined_reviewer_mismatch", agents[0], agents[1]))
-			return 2
-		}
-		agent = agents[0]
+	settingsRole := combinedRoles[0]
+	if cfg.CombinedReview[scale]["agent"] != "" {
+		settingsRole = combinedReviewRole
 	}
-	ctx, err := validateContextMode(agent, rest, false, "")
-	if err == nil {
-		_, err = applyReviewPin(&ctx, reviewPinning{}, combinedRoles[0], "", scale)
+	agents := [2]string{cliAgent, cliAgent}
+	if err := completeCombinedReviewers(cfg, &agents, settingsRole, scale); err != nil {
+		return setupFailure(err)
 	}
+	rest[3] = settingsRole
+	ctx, err := validateContextMode(agents[0], rest, false, scale)
 	if err != nil {
 		return setupFailure(err)
 	}
@@ -243,7 +277,7 @@ func requireCombinedRequirements(store reviewStore, options archiveOptions) erro
 }
 
 // requireSecurityPinAgreement refuses a Security model or effort pin that differs from the values
-// the reviewer runs with, which are PMQA's: a pin never falls back silently.
+// the reviewer runs with after applying PMQA pins.
 func requireSecurityPinAgreement(ctx reviewContext, pin board.StagePin) error {
 	for _, item := range []struct{ field, pinned, used string }{
 		{"MODEL", pin.Model, ctx.settings.model},

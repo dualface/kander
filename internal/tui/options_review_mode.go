@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"strings"
+
 	"github.com/charmbracelet/huh"
 
 	"github.com/dualface/kander/v2/internal/config"
@@ -8,8 +10,34 @@ import (
 
 func reviewModeFocusKey(scale string) string { return "review_mode:" + scale }
 
-// addReviewModeField adds the review mode selector of one task scale below the reviewers of that
-// scale on the review page.
+func reviewOptionsRoles(cfg *config.Config, scale string) []string {
+	if config.ReviewModeFor(cfg, scale) == config.ReviewModeCombined {
+		return []string{config.CombinedReviewRole}
+	}
+	return config.ReviewRoles
+}
+
+func reviewAgentPreview(cfg *config.Config) string {
+	values := map[string]string{}
+	for _, scale := range config.TaskScales {
+		roles := reviewOptionsRoles(cfg, scale)
+		agents := make([]string, 0, len(roles))
+		for _, role := range roles {
+			agents = append(agents, role+" "+config.ReviewerFor(cfg, scale, role))
+		}
+		values[scale] = strings.Join(agents, " · ")
+	}
+	return scaleValuePreview(values["large"], values["small"])
+}
+
+func reviewerOverlayPath(scale, role string) []string {
+	if role == config.CombinedReviewRole {
+		return []string{"combined_review", scale, "agent"}
+	}
+	return []string{"reviewers", scale, role}
+}
+
+// addReviewModeField places the mode before the review settings it controls.
 func (b *formBinding) addReviewModeField(p *optionsPanel, scale string) {
 	value := config.ReviewModeFor(p.session.Config, scale)
 	key := reviewModeFocusKey(scale)
@@ -40,10 +68,8 @@ func (b *formBinding) applyReviewModes(p *optionsPanel) {
 		if value == nil || config.ReviewModeFor(session.Config, scale) == *value {
 			continue
 		}
-		path := []string{"review_mode", scale}
-		before := p.overridePresence(path...)
 		session.SetReviewMode(scale, *value)
 		p.markDirty()
-		p.rebuildIfOverrideChanged(before, reviewModeFocusKey(scale), path...)
+		p.rebuildAt(reviewModeFocusKey(scale))
 	}
 }
