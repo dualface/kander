@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"reflect"
+	"sync"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
@@ -16,6 +16,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/statemachine/clientreviewruntime"
 )
 
 type remoteReviewStore struct {
@@ -24,6 +25,9 @@ type remoteReviewStore struct {
 	// writers holds the private writer secret of each run this store locked. A combined review
 	// locks two runs on one store, so each run keeps its own secret.
 	writers map[string]string
+	// Protect the lock lifetime through each writer RPC, including its response.
+	mu       sync.Mutex
+	runtimes map[string]*reviewRuntime
 	// decisions are the --requirement-decision values: the decision record
 	// that justifies each role the project policy requires but the
 	// requirements of a new batch mark N/A.
@@ -33,6 +37,8 @@ type remoteReviewStore struct {
 // setRequirementDecisions takes the --requirement-decision values for the
 // prepare request of a run that creates its batch.
 func (s *remoteReviewStore) setRequirementDecisions(decisions map[string]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.decisions = decisions
 }
 
@@ -65,6 +71,10 @@ func (s *remoteReviewStore) Lock(id string) (func() error, error) {
 		return nil, errors.Join(err, stableFile.Close())
 	}
 	releaseStable := func() error { return errors.Join(stable.Unlock(), stableFile.Close()) }
+	runtime := &reviewRuntime{}
+	if err := runtime.step(clientreviewruntime.LockID{ValidID: board.ValidReviewID(id), Acquired: stable != nil}); err != nil {
+		return nil, errors.Join(err, releaseStable())
+	}
 	dir := filepath.Join(s.root, id)
 	if err := fs.EnsurePrivateDirectory(s.root, dir, true); err != nil {
 		return nil, errors.Join(err, releaseStable())
@@ -78,6 +88,9 @@ func (s *remoteReviewStore) Lock(id string) (func() error, error) {
 		return nil, errors.Join(err, file.Close(), releaseStable())
 	}
 	unlock := func() error { return errors.Join(lock.Unlock(), file.Close(), releaseStable()) }
+	if err := runtime.step(clientreviewruntime.LockRuntime{Acquired: lock != nil}); err != nil {
+		return nil, errors.Join(err, unlock())
+	}
 	secretPath := filepath.Join(dir, "writer-secret")
 	data, found, err := fs.ReadRegularFileIfExists(s.root, secretPath)
 	if err == nil && !found {
@@ -87,17 +100,38 @@ func (s *remoteReviewStore) Lock(id string) (func() error, error) {
 			err = fs.WriteTextAtomic(s.root, secretPath, string(data), false)
 		}
 	}
-	if err == nil && len(data) != 64 {
+	if err == nil && !validWriterSecret(string(data)) {
 		err = archiveError("damaged private review writer")
 	}
 	if err != nil {
 		return nil, errors.Join(err, unlock())
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := runtime.step(clientreviewruntime.BindWriter{ValidSecret: validWriterSecret(string(data)), Exclusive: s.runtimes[id] == nil}); err != nil {
+		return nil, errors.Join(err, unlock())
+	}
+	if err := fs.SyncFile(s.root, secretPath); err != nil {
+		return nil, errors.Join(err, unlock())
+	}
+	if s.runtimes == nil {
+		s.runtimes = map[string]*reviewRuntime{}
+	}
+	s.runtimes[id] = runtime
 	if s.writers == nil {
 		s.writers = map[string]string{}
 	}
 	s.writers[id] = string(data)
-	return unlock, nil
+	return func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if err := runtime.step(clientreviewruntime.Unlock{Owner: s.runtimes[id] == runtime}); err != nil {
+			return err
+		}
+		delete(s.runtimes, id)
+		delete(s.writers, id)
+		return unlock()
+	}, nil
 }
 func (s *remoteReviewStore) Lookup(id string) (board.ReviewRun, bool, error) {
 	run, err := s.Run(id)
@@ -157,11 +191,15 @@ func (s *remoteReviewStore) AdvanceBatch(request board.ReviewBatchAdvance) error
 // Authorize obtains the authority a prepare of input needs, holder confirmation included, and
 // writes no run. A later Prepare of the same input finds the authority already given.
 func (s *remoteReviewStore) Authorize(input board.ReviewInput, requirements map[string]string, advance *board.ReviewAdvance, originals map[string][]byte, version string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	_, _, err := s.prepareAuthority(input, requirements, advance, originals, version)
 	return err
 }
 
 func (s *remoteReviewStore) Prepare(input board.ReviewInput, requirements map[string]string, advance *board.ReviewAdvance, originals map[string][]byte, version string) (board.ReviewRun, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	request, proof, err := s.prepareAuthority(input, requirements, advance, originals, version)
 	if err != nil {
 		return board.ReviewRun{}, false, err
@@ -186,12 +224,18 @@ func (s *remoteReviewStore) Prepare(input board.ReviewInput, requirements map[st
 	if err == nil {
 		err = json.Unmarshal(raw, &result)
 	}
+	if err == nil {
+		err = s.prepared(input, result)
+	}
 	return result.Run, result.Fresh, err
 }
 
 // prepareAuthority builds the prepare request of input and obtains its authority: the proof of
 // the caller's own claim, a coordinator write, or the confirmation of every holder.
 func (s *remoteReviewStore) prepareAuthority(input board.ReviewInput, requirements map[string]string, advance *board.ReviewAdvance, originals map[string][]byte, version string) (api.ReviewPrepare, *client.Claim, error) {
+	if err := s.runtimes[input.RunID].step(clientreviewruntime.Authorize{Writer: validWriterSecret(s.writers[input.RunID])}); err != nil {
+		return api.ReviewPrepare{}, nil, err
+	}
 	input.CWD = "project:" + s.session.Info.ID
 	request := api.ReviewPrepare{Input: input, Requirements: requirements, RequirementDecisions: s.decisions, Advance: advance, Originals: originals, Version: version, WriterHash: board.ReviewDigest([]byte(s.writers[input.RunID]))}
 	ids := input.TaskIDs
@@ -209,9 +253,18 @@ func (s *remoteReviewStore) prepareAuthority(input board.ReviewInput, requiremen
 	// The run may exist from a client of another version, which keyed its joint
 	// publication by that version.
 	var recorded string
-	if existing, found, err := s.Lookup(input.RunID); err != nil {
+	existing, found, err := s.Lookup(input.RunID)
+	if err != nil {
 		return request, nil, err
-	} else if found {
+	}
+	pending, err := fs.RegularFileExists(s.root, s.pendingPath(input.RunID))
+	if err != nil {
+		return request, nil, err
+	}
+	if err := s.runtimes[input.RunID].step(clientreviewruntime.Admit{Existing: found, Pending: pending}); err != nil {
+		return request, nil, err
+	}
+	if found {
 		recorded = existing.KanderVersion
 	}
 	proof, err := s.session.PrepareReviewAuthority(context.Background(), request, ids, recorded)
@@ -236,6 +289,14 @@ func awaitingRun(run string, err error) error {
 	return &api.Error{Code: pending.Cause.Code, Message: config.Text("remote.review_run_confirmation_pending", run, pending.Cause.Message)}
 }
 func (s *remoteReviewStore) Staging(id string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.staging(id)
+}
+func (s *remoteReviewStore) staging(id string) (string, error) {
+	if err := s.runtimes[id].step(clientreviewruntime.Staging{Writer: validWriterSecret(s.writers[id])}); err != nil {
+		return "", err
+	}
 	if !board.ValidReviewID(id) {
 		return "", archiveError("run identity")
 	}
@@ -256,6 +317,19 @@ func (s *remoteReviewStore) Staging(id string) (string, error) {
 	return dir, nil
 }
 func (s *remoteReviewStore) runtime(run, action string, payload any, out any) error {
+	writer := validWriterSecret(s.writers[run])
+	var event clientreviewruntime.Event
+	switch action {
+	case "update", "artifact":
+		event = clientreviewruntime.Edit{Writer: writer}
+	case "finalize":
+		event = clientreviewruntime.Submit{Writer: writer}
+	default:
+		return archiveError("unknown review runtime action")
+	}
+	if err := s.runtimes[run].step(event); err != nil {
+		return err
+	}
 	raw, err := s.session.Project.ReviewRuntime(context.Background(), client.NewKey(), run, action, payload, &client.Claim{ReviewWriter: s.writers[run]})
 	if err == nil && out != nil {
 		err = json.Unmarshal(raw, out)
@@ -263,6 +337,11 @@ func (s *remoteReviewStore) runtime(run, action string, payload any, out any) er
 	return err
 }
 func (s *remoteReviewStore) Update(run board.ReviewRun) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.runtimes[run.RunID].matches(run) {
+		return archiveError("run identity conflict")
+	}
 	return s.runtime(run.RunID, "update", run, nil)
 }
 
@@ -289,56 +368,43 @@ func (s *remoteReviewStore) Artifact(id, name string, data []byte) error {
 	}
 	// Pass the already encoded request through the client without encoding
 	// the artifact's base64 data a second time.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.runtime(id, "artifact", json.RawMessage(encoded), nil)
 }
 func (s *remoteReviewStore) Finalize(run board.ReviewRun, report []byte) (board.ReviewRun, error) {
-	dir, err := s.Staging(run.RunID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := run.RunID
+	req, err := s.pendingRequest(run, report)
 	if err != nil {
 		return run, err
 	}
-	request := api.ReviewFinalize{Run: run, Report: report}
-	pendingPath := filepath.Join(s.root, run.RunID, "pending-finalization.json")
-	if report == nil && run.ExecutionStatus == "interrupted" {
-		data, found, err := fs.ReadRegularFileIfExists(s.root, pendingPath)
-		if err != nil {
-			return run, err
-		}
-		if found {
-			if err := json.Unmarshal(data, &request); err != nil {
-				return run, err
-			}
-			if !reflect.DeepEqual(request.Run.ReviewInput, run.ReviewInput) {
-				return run, archiveError("pending finalization identity conflict")
-			}
-			err = s.runtime(run.RunID, "finalize", request, &run)
-			return run, err
-		}
-	}
-
-	for _, name := range []string{"output.raw", "stdout.log", "error.log", board.ReviewProcessEvidence} {
-		data, found, err := fs.ReadRegularFileIfExists(s.root, filepath.Join(dir, name))
-		if err != nil {
-			return run, err
-		}
-		if found {
-			request.Files = append(request.Files, api.ReviewArtifact{Name: name, Data: data, Digest: board.ReviewDigest(data)})
-		}
-	}
-	// Retain exact pending material before transport. It remains local evidence
-	// on lease loss; a retry never silently reruns the reviewer process.
-	data, err := json.Marshal(request)
-	if err != nil {
+	if err := fs.SyncFile(s.root, s.pendingPath(id)); err != nil {
 		return run, err
 	}
-	if err := fs.WriteTextAtomic(s.root, pendingPath, string(data), true); err != nil {
+	var result board.ReviewRun
+	if err := s.runtime(id, "finalize", req, &result); err != nil {
 		return run, err
 	}
-	err = s.runtime(run.RunID, "finalize", request, &run)
-	return run, err
+	r := s.runtimes[id]
+	if err := r.step(clientreviewruntime.Finalize{Matching: r.matches(result), Finalized: result.Phase == "finalized"}); err != nil {
+		return run, err
+	}
+	return result, nil
 }
 func (s *remoteReviewStore) Publish(id string) (board.ReviewRun, map[string]error, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.runtimes[id]
+	if r == nil {
+		return board.ReviewRun{}, nil, archiveError("review writer lock required")
+	}
 	run, err := s.Run(id)
 	if err != nil {
+		return run, nil, err
+	}
+	if err := r.step(clientreviewruntime.Publish{Writer: validWriterSecret(s.writers[id]), Finalized: run.Phase == "finalized" && r.matches(run)}); err != nil {
 		return run, nil, err
 	}
 	proof, err := s.session.ReviewAuthority(context.Background(), "review-publish:"+id, id, run.TaskIDs)
@@ -351,7 +417,11 @@ func (s *remoteReviewStore) Publish(id string) (board.ReviewRun, map[string]erro
 	proof.ReviewWriter = s.writers[id]
 	raw, err := s.session.Project.ReviewRuntime(context.Background(), client.NewKey(), id, "publish", map[string]string{}, proof)
 	if err == nil {
+		run = board.ReviewRun{}
 		err = json.Unmarshal(raw, &run)
+	}
+	if err == nil {
+		err = r.step(clientreviewruntime.Published{Matching: r.matches(run), Finalized: run.Phase == "finalized", AllMembers: allReviewMembersPublished(run)})
 	}
 	return run, nil, err
 }
@@ -375,7 +445,27 @@ func (s *remoteReviewStore) Incremental(id string) ([]byte, error) {
 func (s *remoteReviewStore) Remaining(ids []string) ([]string, error) {
 	return s.session.Project.ReviewRemaining(context.Background(), ids)
 }
-func (s *remoteReviewStore) Complete(id string) error                    { _, err := s.status(id); return err }
+func (s *remoteReviewStore) Complete(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.runtimes[id]
+	if r == nil {
+		return archiveError("review writer lock required")
+	}
+	_, err := s.status(id)
+	if err != nil {
+		return err
+	}
+	next := *r
+	if err := next.step(clientreviewruntime.Clean{Writer: validWriterSecret(s.writers[id]), Confirmed: true}); err != nil {
+		return err
+	}
+	if _, err := fs.RemoveRegularFileIfExists(s.root, s.pendingPath(id)); err != nil {
+		return err
+	}
+	*r = next
+	return nil
+}
 func (s *remoteReviewStore) NeedsInterpretation(id string) (bool, error) { return s.status(id) }
 func (s *remoteReviewStore) status(id string) (bool, error) {
 	raw, err := s.session.Project.ReviewEvidence(context.Background(), id, "status", "")

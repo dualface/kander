@@ -130,6 +130,14 @@ func TestRemoteReviewRetriesAfterClientUpgrade(t *testing.T) {
 	if run.Phase != "finalized" || run.ExecutionStatus != "ok" || run.Published[task.TaskID] {
 		t.Fatalf("the interruption must leave a finished, unpublished run: %+v", run)
 	}
+	store, err := newRemoteReviewStore(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := store.pendingPath(run.RunID)
+	if _, err := os.Stat(pending); err != nil {
+		t.Fatalf("pending evidence removed before publication: %v", err)
+	}
 	launched := readFile(t, h.argvLog)
 
 	// The binary is replaced: it has another version and no reviewer to launch.
@@ -148,6 +156,9 @@ func TestRemoteReviewRetriesAfterClientUpgrade(t *testing.T) {
 	run = serviceRun(t, session, "upgrade-run")
 	if !run.Published[task.TaskID] || run.KanderVersion != "v-a" {
 		t.Fatalf("retry did not publish the run it found: %+v", run)
+	}
+	if _, err := os.Stat(pending); !os.IsNotExist(err) {
+		t.Fatalf("pending evidence remained after publication: %v", err)
 	}
 	published, err := session.Project.Show(t.Context(), task.TaskID)
 	if err != nil {

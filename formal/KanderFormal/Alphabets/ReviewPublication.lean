@@ -1,3 +1,5 @@
+import KanderFormal.Proofs.ClientReviewRuntime
+import KanderFormal.Proofs.ClientReviewPair
 import KanderFormal.RegistryTypes
 import KanderFormal.Proofs.ReviewPublication
 
@@ -56,6 +58,42 @@ def reviewPublicationEvents : List Event :=
   ]
 
 def reviewPublicationEntries : List Entry := [
+  { machine := Machines.ClientReviewRuntime.clientReviewRuntimeMachine
+    source := "KanderFormal/Machines/ClientReviewRuntime.lean"
+    vectors := {
+      depth := 2
+      paramSets := [[]]
+      natDomain := []
+      traces :=
+        let acquire := Proofs.ClientReviewRuntime.acquire
+        let publication := Proofs.ClientReviewRuntime.publication
+        [acquire ++ Proofs.ClientReviewRuntime.retryPending ++ publication,
+         acquire ++ Proofs.ClientReviewRuntime.retryFinal ++ publication,
+         acquire ++ [⟨"authorize", [boolV true]⟩, Proofs.ClientReviewRuntime.yes "prepare" 3,
+            Proofs.ClientReviewRuntime.yes "launch" 2, ⟨"edit", [boolV true]⟩,
+            ⟨"freeze", [boolV true, boolV true, boolV false]⟩,
+            Proofs.ClientReviewRuntime.yes "clean" 2, Proofs.ClientReviewRuntime.yes "finalize" 2,
+            Proofs.ClientReviewRuntime.yes "clean" 2] ++ publication ++ [⟨"unlock", [boolV true]⟩]]
+    }
+    theorems := Proofs.ClientReviewRuntime.audited },
+  { machine := Machines.ClientReviewPair.clientReviewPairMachine
+    source := "KanderFormal/Machines/ClientReviewPair.lean"
+    vectors := {
+      depth := 2
+      paramSets := [[]]
+      natDomain := []
+      traces := [
+        [⟨"start", [boolV false, boolV false]⟩, ⟨"authorizeFirst", [boolV true]⟩,
+         ⟨"authorizeSecond", [boolV true]⟩, ⟨"prepareFirst", [boolV true, boolV true]⟩,
+         ⟨"prepareSecond", [boolV false, boolV true]⟩] ++ Proofs.ClientReviewPair.retireLone,
+        [⟨"loneFirst", [boolV true, boolV false]⟩] ++ Proofs.ClientReviewPair.retireLone,
+        [⟨"start", [boolV false, boolV false]⟩, ⟨"authorizeFirst", [boolV true]⟩,
+         ⟨"authorizeSecond", [boolV true]⟩, ⟨"prepareFirst", [boolV true, boolV true]⟩,
+         ⟨"launch", [boolV true]⟩, ⟨"prepareSecond", [boolV true, boolV true]⟩,
+         ⟨"launch", [boolV true]⟩],
+        [⟨"both", [boolV true, boolV true]⟩, ⟨"replay", [boolV false, boolV false]⟩]]
+    }
+    theorems := Proofs.ClientReviewPair.audited },
   { machine := Machines.ReviewPublication.reviewPublicationMachine
     source := "KanderFormal/Machines/ReviewPublication.lean"
     vectors := { depth := 4, paramSets := [[]], natDomain := [], events := reviewPublicationEvents }

@@ -106,7 +106,7 @@ func TestRemoteCombinedReviewPublishesBothRuns(t *testing.T) {
 	}
 }
 
-func TestRemoteCombinedReviewRefusesALonePreparedPMQARun(t *testing.T) {
+func TestRemoteCombinedReviewRecoversALonePreparedPMQARun(t *testing.T) {
 	var fail atomic.Bool
 	fail.Store(true)
 	session, task, args, launches := remoteCombinedHarness(t, &fail)
@@ -129,15 +129,19 @@ func TestRemoteCombinedReviewRefusesALonePreparedPMQARun(t *testing.T) {
 	if run := readRun("combined-pmqa"); run.Phase != "prepared" {
 		t.Fatalf("PMQA run %+v", run)
 	}
-	// The same run ID is refused with status 2 and starts no reviewer, even once the service
-	// accepts the Security prepare again.
+	// A retry recovers the lone run but cannot report a successful pair.
 	fail.Store(false)
 	code, _, stderr := captureRun(t, args)
 	if code != 2 || launchCount(t, launches) != 0 || !strings.Contains(stderr, "combined review run combined-pmqa exists but combined-security does not") {
 		t.Fatalf("retry: %d launches=%d %s", code, launchCount(t, launches), stderr)
 	}
-	// The recovery the message gives: a single-role review of the lone run records it as
-	// interrupted without a launch, and a combined review with a new run ID runs once.
+	if run := readRun("combined-pmqa"); run.Phase != "finalized" || run.ExecutionStatus != "interrupted" || !run.Published[task.TaskID] {
+		t.Fatalf("unsettled partial prepare: %+v", run)
+	}
+	if _, err := session.Project.ReviewResource(t.Context(), "runs", "combined-security"); !api.IsCode(err, api.CodeNotFound) {
+		t.Fatalf("recovery created a missing partner: %v", err)
+	}
+	// A single-role retry replays the interruption. A fresh pair runs once.
 	single := append([]string(nil), args...)
 	single[4], single[12] = "combined-pmqa", "PMQA"
 	captureRun(t, single)

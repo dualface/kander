@@ -10,6 +10,7 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/clientreviewpair"
 )
 
 // combinedRoles are the roles of a combined review in report order.
@@ -77,8 +78,12 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 		}()
 		existing[i], exists[i] = run, found
 	}
-	replay := exists[0] || exists[1]
-	orphan := exists[0] != exists[1]
+	var pair combinedRuntime
+	if err := pair.inspect(exists); err != nil {
+		return setupFailure(err)
+	}
+	replay := pair.state.Phase != clientreviewpair.PhaseAbsent
+	orphan := pair.state.Phase == clientreviewpair.PhaseFirstOnly || pair.state.Phase == clientreviewpair.PhaseSecondOnly
 	if err := requireCombinedRequirements(store, options); err != nil {
 		return setupFailure(err)
 	}
@@ -107,13 +112,15 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 		scale = pinnings[0].cardScale
 		settingsRole = combinedReviewRole
 	}
-	if orphan && settingsRole != combinedReviewRole {
-		found, missing := runIDs[0], runIDs[1]
-		if exists[1] {
-			found, missing = missing, found
+	lone := 0
+	if orphan {
+		if pair.state.Phase == clientreviewpair.PhaseSecondOnly {
+			lone = 1
 		}
-		userError(config.Text("review.combined_orphan_run", found, missing))
-		return 2
+		if err := pair.recoverOne(existing[lone], combinedRoles[lone], runIDs[lone], settingsRole == combinedReviewRole); err != nil {
+			userError(config.Text("review.combined_orphan_run", runIDs[lone], runIDs[1-lone]))
+			return 2
+		}
 	}
 	if err := completeCombinedReviewers(cfg, &agents, settingsRole, scale); err != nil {
 		return setupFailure(err)
@@ -163,9 +170,8 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 	if orphan {
 		// Recovery must reconstruct the same combined settings. A single-role
 		// invocation would instead read that role's independent settings.
-		index := 0
-		if exists[1] {
-			index = 1
+		index := lone
+		if index == 1 {
 			options.advanceFile = ""
 		}
 		options.runID = runIDs[index]
@@ -174,19 +180,25 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 		if err != nil {
 			return setupFailure(err)
 		}
-		if fresh {
-			return setupFailure(archiveError("combined run state mismatch"))
+		if err := pair.step(clientreviewpair.Retire{Fresh: fresh, Matching: ctx.archive.run.RunID == runIDs[index] && ctx.archive.run.Role == combinedRoles[index]}); err != nil {
+			return setupFailure(err)
 		}
-		return ctx.archive.recover()
+		userError(config.Text("review.combined_partial_recovery", runIDs[index], runIDs[1-index]))
+		// A single archived result never constitutes a successful combined review.
+		ctx.archive.recover()
+		return 2
 	}
-	executions, err := prepareCombinedRuns(ctx, options, rest, root, store, runIDs, existing, replay, resolved)
+	executions, err := prepareCombinedRuns(ctx, options, rest, root, store, runIDs, existing, replay, resolved, &pair)
 	if err != nil {
 		userError(err.Error())
 		return 2
 	}
 	ctx.reportLanguage = executions[0].run.ReportLanguage
-	if replay {
+	if pair.state.Phase == clientreviewpair.PhaseSettled {
 		return firstFailure(executions[0].recover(), executions[1].recover())
+	}
+	if err := pair.step(clientreviewpair.Launch{BothReady: executions[0] != nil && executions[1] != nil}); err != nil {
+		return setupFailure(err)
 	}
 	ctx.archive = executions[0]
 	ctx.archive.partner = executions[1]
@@ -393,8 +405,9 @@ func firstFailure(codes ...int) int {
 // leaves both for the same recovery. Before either is written, the authority of both prepares is
 // obtained: when holders must confirm, a wait for either confirmation leaves no run behind, and the
 // same run ID goes on once both are given.
-func prepareCombinedRuns(ctx reviewContext, options archiveOptions, rest []string, root string, store reviewStore, runIDs [2]string, existing [2]board.ReviewRun, replay bool, resolved [2]string) ([2]*archiveExecution, error) {
+func prepareCombinedRuns(ctx reviewContext, options archiveOptions, rest []string, root string, store reviewStore, runIDs [2]string, existing [2]board.ReviewRun, replay bool, resolved [2]string, pair *combinedRuntime) ([2]*archiveExecution, error) {
 	var executions [2]*archiveExecution
+	var created [2]bool
 	for _, authorizeOnly := range []bool{true, false} {
 		for i, role := range combinedRoles {
 			runOptions := options
@@ -414,15 +427,28 @@ func prepareCombinedRuns(ctx reviewContext, options archiveOptions, rest []strin
 			runCtx.role = role
 			runCtx.resolved = resolved[i]
 			fresh, err := archiveInvocation(&runCtx, runOptions, rest, root, findingsSchema, store)
-			if err == nil && !authorizeOnly && fresh == replay {
-				err = archiveError("combined run state mismatch")
+			if err == nil && !replay {
+				switch {
+				case authorizeOnly && i == 0:
+					err = pair.step(clientreviewpair.AuthorizeFirst{Authorized: true})
+				case authorizeOnly:
+					err = pair.step(clientreviewpair.AuthorizeSecond{Authorized: true})
+				default:
+					err = pair.prepared(i, fresh, runCtx.archive.run, runIDs[i])
+				}
 			}
 			if err != nil {
 				return executions, err
 			}
 			if !authorizeOnly {
 				executions[i] = runCtx.archive
+				created[i] = fresh
 			}
+		}
+	}
+	if replay {
+		if err := pair.step(clientreviewpair.Replay{FreshFirst: created[0], FreshSecond: created[1]}); err != nil {
+			return executions, err
 		}
 	}
 	return executions, nil

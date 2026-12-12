@@ -15,6 +15,7 @@ import (
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/clientreviewruntime"
 	"github.com/dualface/kander/v2/internal/version"
 )
 
@@ -207,6 +208,9 @@ func archiveInvocation(ctx *reviewContext, options archiveOptions, arguments []s
 	if err != nil {
 		return false, err
 	}
+	if fresh && !archiveAllows(clientreviewruntime.PhasePrepared, clientreviewruntime.Launch{Fresh: fresh, Prepared: run.Phase == "prepared" && run.RunID == input.RunID}) {
+		return false, archiveError("review runtime transition refused")
+	}
 	staging, err := store.Staging(run.RunID)
 	if err != nil {
 		return false, err
@@ -337,7 +341,7 @@ func (a *archiveExecution) finishRun(code int) int {
 	return a.publish()
 }
 func (a *archiveExecution) recover() int {
-	if a.run.Phase != "finalized" {
+	if archiveAllows(clientreviewruntime.PhasePrepared, clientreviewruntime.Recover{Finalized: a.run.Phase == "finalized"}) {
 		a.run.ExecutionStatus = "interrupted"
 		a.run.ExitCode = 2
 		a.run.FailureReason = config.Text("review.archive_interrupted")
@@ -381,7 +385,10 @@ func (a *archiveExecution) publish() int {
 			command.Notify("review_card_published", config.Text("review.archive_card_published", id, run.RunID, run.ExecutionStatus))
 		}
 	}
-	if len(failures) > 0 {
+	if !archiveAllows(clientreviewruntime.PhaseFinalized, clientreviewruntime.Settle{Finalized: run.Phase == "finalized", AllMembers: allReviewMembersPublished(run), NoFailures: len(failures) == 0}) {
+		if len(failures) == 0 {
+			userError(archiveError("incomplete publication").Error())
+		}
 		return 2
 	}
 	markPublished(run.RunID)
