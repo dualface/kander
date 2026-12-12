@@ -98,7 +98,7 @@ theorem refuse_preempt_active_member_claim :
       simp [s, setSlot] at hGet'; subst hGet'; rfl
     | finishMember _ _ _ hGet h2 _ _ _ _ _ _ _ _ _ =>
       obtain ⟨rfl, rfl⟩ := single_getElem? hGet; simp [m, readySlot, reviewSlot] at h2
-    | confirmTarget _ _ _ _ _ _ _ _ hC =>
+    | confirmTarget _ _ _ _ _ _ _ _ _ _ hC =>
       rw [ServerIntegration.step_confirm] at hC
       simp [s, initialState, witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner] at hC
     | _ => simp [s] at hGet'; subst hGet'; rfl
@@ -155,7 +155,7 @@ theorem refuse_preempt_active_target_exec :
     split at hP
     · have hEq := ServerIntegration.enc_inj (Option.some.inj hP); subst hEq; rfl
     · cases hP
-  | confirmTarget _ _ _ _ _ _ _ _ hC =>
+  | confirmTarget _ _ _ _ _ _ _ _ _ _ hC =>
     rw [ServerIntegration.step_confirm] at hC
     split at hC
     · have hEq := ServerIntegration.enc_inj (Option.some.inj hC); subst hEq; rfl
@@ -174,11 +174,11 @@ theorem refuse_preempt_active_target_exec :
 theorem refuse_stale_coord_confirm :
     let it : ServerIntegration.It := ⟨1, 1, 2, true, 2, 3, false, 1, true⟩
     let s : MultiState := { initialState witnessBounds [.deliver] 1 with
-      review := .reviewed, coord := ⟨2, 1, true⟩, target := it, remote := ⟨1, true, 1⟩ }
+      review := .reviewed, coord := ⟨2, 1, true⟩, target := it, remote := ⟨1, true, 1, some 1, []⟩ }
     ∀ s', MultiTakeoverStep s s' → s'.target.ph ≠ 3 ∧ s'.committedExecs 1 = none := by
   intro it s s' hStep
   cases hStep with
-  | confirmTarget _ _ _ _ _ _ hCoord _ _ =>
+  | confirmTarget _ _ _ _ _ _ _ _ hCoord _ _ =>
     rw [ServerGroupLease.step_standing] at hCoord
     simp [s, initialState, witnessBounds, MultiBounds.coordParams, ServerGroupLease.Standing] at hCoord
   | reserveDirect _ _ _ _ _ _ _ _ _ _ _ hCoord _ _ =>
@@ -202,150 +202,243 @@ theorem refuse_stale_coord_confirm :
   | _ => exact ⟨by simp [s, it], rfl⟩
 
 /-- Positive witness for post-reservation withdrawal excluded at SAME-generation
-confirmation (`PMQA-005`): starting from `initialState witnessBounds goals4 1`,
-target `gen 1` reserves with `w4_s6w.reservedMembers 3 = some 1`, member #2 (task 3)
-withdraws mid-push via `withdrawAfterReserve`, and **SAME target `gen 1`** executes
-`applyCurrentPush` and `confirmTarget`, producing `committedExecs 1 = some ce`
-with `ce.memberGens 3 = none`, all three live contributors confirmed
-(`ce.memberGens 1 = some 2`, `2 = some 2`, `4 = some 1`), and zero receipt on task 3. -/
-def w4_s6w_pushed : MultiState :=
-  { w4_s6w with inFlightPushes := [⟨1, 3, 0, 1, true⟩], remote := ⟨1, true, 1⟩ }
+confirmation (`PMQA-005`): starting from reachable `w4_s6a` (`target.gen = 1, ph = 1`,
+`reservedMembers 3 = some 1`), member #2 (task 3) withdraws via `withdrawAfterReserve`,
+then **SAME target `gen 1`** records push intent with the live clean roster
+(`w4RosterPost`, excluding task 3), lands `applyCurrentPush` (`remote = ⟨1, true, 1, some 1, w4RosterPost⟩`),
+and executes `confirmTarget`, producing `committedExecs 1 = some ce` with
+`ce.memberGens 1 = some 2`, `2 = some 2`, `3 = none`, `4 = some 1`, zero task-3 entry in
+`remote.landedRoster`, and zero receipt on task 3. -/
+def w4_s6a_pushed : MultiState :=
+  { w4_s6a with
+    members := w4MembersPost,
+    target := ⟨1, 1, 2, true, 2, 3, false, 3, true⟩,
+    inFlightPushes := [⟨1, 3, 0, 1, w4RosterPost, true⟩],
+    remote := ⟨1, true, 1, some 1, w4RosterPost⟩ }
 
-theorem w4_s6w_pushed_reachable :
-    Path MultiTakeoverStep (initialState witnessBounds goals4 1) w4_s6w_pushed ∧
-    w4_s6w_pushed.reservedMembers 3 = some 1 := by
-  have hGuard : step ServerIntegration.M w4_s6w.bounds.targetParams (ServerIntegration.enc w4_s6w.target)
+theorem w4_s6a_pushed_reachable :
+    Path MultiTakeoverStep (initialState witnessBounds goals4 1) w4_s6a_pushed ∧
+    w4_s6a_pushed.reservedMembers 3 = some 1 := by
+  let s6aw : MultiState := { w4_s6a with members := w4MembersPost }
+  have hMvW : step CardLifecycle.M MultiBounds.cardParams (CardLifecycle.enc (reviewSlot 3 .cancel).card)
+      ⟨"move", [enumV 5, boolV true]⟩ = some (CardLifecycle.enc ⟨5, true, 0, true⟩) := by
+    have h := card_move_step (reviewSlot 3 .cancel).card 5 (by unfold CardLifecycle.Table reviewSlot; decide)
+    have hExcW : CardLifecycle.excludedAfter ⟨3, true, 0, false⟩ 5 true = true := by decide
+    simpa [reviewSlot, hExcW] using h
+  have hLvW : step ServerClaim.M w4_s6a.bounds.claimParams (ServerClaim.enc (reviewSlot 3 .cancel).claim)
+      ⟨"leave", [natV 1, natV 1, boolV true]⟩ = some (ServerClaim.enc ⟨false, 4, 1, true⟩) := by
+    rw [ServerClaim.step_leave]
+    simp [w4_s6a, initialState, witnessBounds, MultiBounds.claimParams, reviewSlot, ServerClaim.Holder]
+  have hWithdraw : MultiTakeoverStep w4_s6a s6aw :=
+    MultiTakeoverStep.withdrawAfterReserve (s := w4_s6a) (idx := 2) (m := reviewSlot 3 .cancel)
+      cancelledRecord rfl rfl rfl ⟨rfl, .inl rfl⟩ w4_s6a_reachable.2
+      (cancelEvidenceGuard_of_cancelled (by decide))
+      (by rw [memberAccepts_retainWithdrawal_iff]; exact ⟨rfl, rfl⟩) hMvW hLvW
+  let s6ap : MultiState := { s6aw with
+    target := ⟨1, 1, 2, true, 2, 3, false, 3, true⟩,
+    inFlightPushes := [⟨1, 3, 0, 1, w4RosterPost, false⟩] }
+  have hIntent : MultiTakeoverStep s6aw s6ap := by
+    simpa [s6ap, s6aw, w4_s6a, initialState, rosterPairs_w4Post] using
+      target_push_step (s := s6aw) rfl (by decide) rfl rfl rfl rfl (by decide) (by decide) (by decide)
+  have hGuard : step ServerIntegration.M s6ap.bounds.targetParams (ServerIntegration.enc s6ap.target)
       ⟨"guard", [boolV true, natV 1, natV 1, boolV true, boolV true, natV 3,
-        boolV true, boolV true, boolV true, boolV true]⟩ = some (ServerIntegration.enc w4_s6w.target) := by
+        boolV true, boolV true, boolV true, boolV true]⟩ = some (ServerIntegration.enc s6ap.target) := by
     rw [ServerIntegration.step_guard]
-    simp [w4_s6w, initialState, witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner, ServerIntegration.Actor]
-  have hPush : MultiTakeoverStep w4_s6w w4_s6w_pushed :=
-    .applyCurrentPush (idx := 0) (att := ⟨1, 3, 0, 1, false⟩) rfl rfl
-      (coord_stand_eq (s := w4_s6w) rfl (by decide)) hGuard
-  exact ⟨w4_s6w_reachable.1.append (.cons hPush (.nil _)), w4_s6w_reachable.2⟩
+    simp [s6ap, s6aw, w4_s6a, initialState, witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner, ServerIntegration.Actor]
+  have hPush : MultiTakeoverStep s6ap w4_s6a_pushed := by
+    simpa [w4_s6a_pushed, s6ap, s6aw, w4_s6a, initialState, settleAttemptAt, applyRemoteCAS] using
+      MultiTakeoverStep.applyCurrentPush (s := s6ap) (idx := 0) (att := ⟨1, 3, 0, 1, w4RosterPost, false⟩)
+        rfl rfl (coord_stand_eq (s := s6ap) rfl (by decide)) hGuard
+  exact ⟨w4_s6a_reachable.1.append (.cons hWithdraw (.cons hIntent (.cons hPush (.nil _)))), w4_s6a_reachable.2⟩
 
 theorem multi_takeover_post_reserve_withdraw_same_gen_confirm_witness :
     ∃ sConf : MultiState, ∃ ce : CommittedExec,
-      Path MultiTakeoverStep (initialState witnessBounds goals4 1) w4_s6w_pushed ∧
-      MultiTakeoverStep w4_s6w_pushed sConf ∧
-      w4_s6w_pushed.target.gen = 1 ∧
-      w4_s6w_pushed.reservedMembers 3 = some 1 ∧
+      Path MultiTakeoverStep (initialState witnessBounds goals4 1) w4_s6a_pushed ∧
+      MultiTakeoverStep w4_s6a_pushed sConf ∧
+      w4_s6a_pushed.target.gen = 1 ∧
+      w4_s6a_pushed.reservedMembers 3 = some 1 ∧
       sConf.committedExecs 1 = some ce ∧
       ce.memberGens 1 = some 2 ∧
       ce.memberGens 2 = some 2 ∧
       ce.memberGens 3 = none ∧
       ce.memberGens 4 = some 1 ∧
+      (∀ g', (3, g') ∉ sConf.remote.landedRoster) ∧
       (∀ m, sConf.members[2]? = some m → m.card.col = 5 ∧ m.receiptGen = none ∧ m.receiptMemberGen = none) := by
-  let it1c : ServerIntegration.It := ⟨3, 1, 3, false, 3, 3, false, 3, true⟩
-  let conf1 := confirmMemberMap w4_s6w_pushed.reservedMembers w4_s6w_pushed.members
-  let sConf : MultiState := { w4_s6w_pushed with
-    target := it1c
-    committedExecs := fun k => if k == 1 then some ⟨it1c, conf1⟩ else w4_s6w_pushed.committedExecs k
-    members := attachReceipts 1 conf1 w4_s6w_pushed.members }
-  have hConf : MultiTakeoverStep w4_s6w_pushed sConf :=
-    target_confirm_step (s := w4_s6w_pushed) rfl rfl (by decide) rfl rfl (.inr rfl)
-      (by decide) (by decide) (by decide)
-  have hSt0 : standingReviewSlot w4M0 = true := by
-    unfold standingReviewSlot w4M0 reviewSlot
-    simp only [beq_self_eq_true, Bool.not_false, Option.isNone_none, Bool.and_true, Bool.true_and]
-    have h1 : memberAccepts "contributorStanding" [true, true] = true := by decide
-    have h2 : memberAccepts "publication" [true, false, true, true, true] = true := by decide
-    simp [h1, h2]
-  have hSt1 : standingReviewSlot w4M1 = true := by
-    unfold standingReviewSlot w4M1 reviewSlot
-    simp only [beq_self_eq_true, Bool.not_false, Option.isNone_none, Bool.and_true, Bool.true_and]
-    have h1 : memberAccepts "contributorStanding" [true, true] = true := by decide
-    have h2 : memberAccepts "publication" [true, false, true, true, true] = true := by decide
-    simp [h1, h2]
-  have hSt3 : standingReviewSlot (reviewSlot 4 .deliver) = true := standingReviewSlot_reviewSlot 4 .deliver
+  have hSt0 := standingReviewSlot_w4M0
+  have hSt1 := standingReviewSlot_w4M1
+  have hSt3 := standingReviewSlot_reviewSlot 4 .deliver
   have hSt2F : standingReviewSlot w4M2w = false := standingReviewSlot_false_of_col5 rfl
   have hRes1 : rosterMemberMap w4MembersPre 1 = some 2 := by
-    unfold rosterMemberMap
-    have hF : w4MembersPre.find? (fun m => m.taskID == 1) = some w4M0 := by
-      simp [w4MembersPre, w4M0, reviewSlot]
+    unfold rosterMemberMap; have hF : w4MembersPre.find? (fun m => m.taskID == 1) = some w4M0 := by simp [w4MembersPre, w4M0, reviewSlot]
     rw [hF]; dsimp only; rw [hSt0]; rfl
   have hRes2 : rosterMemberMap w4MembersPre 2 = some 2 := by
-    unfold rosterMemberMap
-    have hF : w4MembersPre.find? (fun m => m.taskID == 2) = some w4M1 := by
-      simp [w4MembersPre, w4M0, w4M1, reviewSlot]
+    unfold rosterMemberMap; have hF : w4MembersPre.find? (fun m => m.taskID == 2) = some w4M1 := by simp [w4MembersPre, w4M0, w4M1, reviewSlot]
     rw [hF]; dsimp only; rw [hSt1]; rfl
   have hRes4 : rosterMemberMap w4MembersPre 4 = some 1 := by
-    unfold rosterMemberMap
-    have hF : w4MembersPre.find? (fun m => m.taskID == 4) = some (reviewSlot 4 .deliver) := by
-      simp [w4MembersPre, w4M0, w4M1, reviewSlot]
+    unfold rosterMemberMap; have hF : w4MembersPre.find? (fun m => m.taskID == 4) = some (reviewSlot 4 .deliver) := by simp [w4MembersPre, w4M0, w4M1, reviewSlot]
     rw [hF]; dsimp only; rw [hSt3]; rfl
+  have hClean : remoteRosterClean w4_s6a_pushed.remote w4_s6a_pushed.members = true := by
+    simp [w4_s6a_pushed, remoteRosterClean, rosterPairs_w4Post]
+  have hRemRes : ∀ p ∈ w4_s6a_pushed.remote.landedRoster, w4_s6a_pushed.reservedMembers p.1 = some p.2 := by
+    intro p hp
+    simp only [w4_s6a_pushed, w4RosterPost, List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl | rfl
+    · exact hRes1
+    · exact hRes2
+    · exact hRes4
+  let it1c : ServerIntegration.It := ⟨3, 1, 3, false, 3, 3, false, 3, true⟩
+  let conf1 := confirmMemberMap w4_s6a_pushed.reservedMembers w4_s6a_pushed.members
+  let sConf : MultiState := { w4_s6a_pushed with
+    target := it1c
+    committedExecs := fun k => if k == 1 then some ⟨it1c, conf1⟩ else w4_s6a_pushed.committedExecs k
+    members := attachReceipts 1 conf1 w4_s6a_pushed.members }
+  have hConf : MultiTakeoverStep w4_s6a_pushed sConf :=
+    target_confirm_step (s := w4_s6a_pushed) hClean hRemRes (.inr rfl) rfl (by decide) rfl rfl (.inr rfl)
+      (by decide) (by decide) (by decide)
   have hC1 : conf1 1 = some 2 := by
     unfold conf1 confirmMemberMap
-    have hF : w4_s6w_pushed.members.find? (fun m => m.taskID == 1) = some w4M0 := by
-      simp [w4_s6w_pushed, w4_s6w, w4MembersPost, w4M0, reviewSlot]
-    rw [hF]; dsimp only; rw [hSt0]; simp [w4_s6w_pushed, w4_s6w, hRes1, w4M0]
+    have hF : w4_s6a_pushed.members.find? (fun m => m.taskID == 1) = some w4M0 := by simp [w4_s6a_pushed, w4MembersPost, w4M0, reviewSlot]
+    rw [hF]; dsimp only; rw [hSt0]; simp [w4_s6a_pushed, w4_s6a, hRes1, w4M0]
   have hC2 : conf1 2 = some 2 := by
     unfold conf1 confirmMemberMap
-    have hF : w4_s6w_pushed.members.find? (fun m => m.taskID == 2) = some w4M1 := by
-      simp [w4_s6w_pushed, w4_s6w, w4MembersPost, w4M0, w4M1, reviewSlot]
-    rw [hF]; dsimp only; rw [hSt1]; simp [w4_s6w_pushed, w4_s6w, hRes2, w4M1]
+    have hF : w4_s6a_pushed.members.find? (fun m => m.taskID == 2) = some w4M1 := by simp [w4_s6a_pushed, w4MembersPost, w4M0, w4M1, reviewSlot]
+    rw [hF]; dsimp only; rw [hSt1]; simp [w4_s6a_pushed, w4_s6a, hRes2, w4M1]
   have hC3 : conf1 3 = none := by
     unfold conf1 confirmMemberMap
-    have hF : w4_s6w_pushed.members.find? (fun m => m.taskID == 3) = some w4M2w := by
-      simp [w4_s6w_pushed, w4_s6w, w4MembersPost, w4M0, w4M1, w4M2w, reviewSlot]
+    have hF : w4_s6a_pushed.members.find? (fun m => m.taskID == 3) = some w4M2w := by simp [w4_s6a_pushed, w4MembersPost, w4M0, w4M1, w4M2w, reviewSlot]
     rw [hF]; dsimp only; rw [hSt2F]; rfl
   have hC4 : conf1 4 = some 1 := by
     unfold conf1 confirmMemberMap
-    have hF : w4_s6w_pushed.members.find? (fun m => m.taskID == 4) = some (reviewSlot 4 .deliver) := by
-      simp [w4_s6w_pushed, w4_s6w, w4MembersPost, w4M0, w4M1, w4M2w, reviewSlot]
-    rw [hF]; dsimp only; rw [hSt3]; simp [w4_s6w_pushed, w4_s6w, hRes4, reviewSlot]
-  refine ⟨sConf, ⟨it1c, conf1⟩, w4_s6w_pushed_reachable.1, hConf, rfl, w4_s6w_pushed_reachable.2,
-    rfl, hC1, hC2, hC3, hC4, ?_⟩
+    have hF : w4_s6a_pushed.members.find? (fun m => m.taskID == 4) = some (reviewSlot 4 .deliver) := by simp [w4_s6a_pushed, w4MembersPost, w4M0, w4M1, w4M2w, reviewSlot]
+    rw [hF]; dsimp only; rw [hSt3]; simp [w4_s6a_pushed, w4_s6a, hRes4, reviewSlot]
+  refine ⟨sConf, ⟨it1c, conf1⟩, w4_s6a_pushed_reachable.1, hConf, rfl, w4_s6a_pushed_reachable.2,
+    rfl, hC1, hC2, hC3, hC4, (fun g' hIn => by simp [sConf, w4_s6a_pushed, w4RosterPost] at hIn), ?_⟩
   intro m hm
-  simp only [sConf, attachReceipts, w4_s6w_pushed, w4_s6w, w4MembersPost, List.map_cons,
+  simp only [sConf, attachReceipts, w4_s6a_pushed, w4MembersPost, List.map_cons,
     List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at hm
   rw [hSt2F] at hm; simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte] at hm
   subst hm; exact ⟨rfl, rfl, rfl⟩
 
-/-- Negative control 5 (system-level on reachable state `w4_s8a`): after two consecutive
-target takeovers (`gen 1 → 2 → 3`) with `remote = ⟨0, false, 0⟩` (NOT yet advanced!) and
-stale gen-1 and gen-2 in-flight pushes still queued:
-1. `ServerIntegration.guard` and `confirm` both refuse stale `g = 1`;
-2. NO `MultiTakeoverStep` from reachable `w4_s8a` can execute `applyCurrentPush`
-   for gen-1 or gen-2 (guard fenced!) or create `committedExecs 1 = some _` or
-   `committedExecs 2 = some _`. -/
-theorem refuse_stale_target_gen_confirm :
-    Path MultiTakeoverStep (initialState witnessBounds goals4 1) w4_s8a ∧
-    w4_s8a.remote = ⟨0, false, 0⟩ ∧
-    (step ServerIntegration.M w4_s8a.bounds.targetParams (ServerIntegration.enc w4_s8a.target)
+/-- Reachable state where stale gen-1's pre-withdrawal push (carrying withdrawn
+task 3 in `w4RosterPre`) wins Git CAS first from `w4_s8b`, leaving a tainted
+remote at `ref = 1`. -/
+def w4_s8b_tainted : MultiState :=
+  { w4_s8b with
+    inFlightPushes := [⟨1, 3, 0, 1, w4RosterPre, true⟩, ⟨2, 3, 0, 1, w4RosterPost, false⟩, ⟨3, 3, 0, 1, w4RosterPost, false⟩],
+    remote := ⟨1, true, 1, some 1, w4RosterPre⟩ }
+
+theorem w4_s8b_tainted_reachable :
+    Path MultiTakeoverStep (initialState witnessBounds goals4 1) w4_s8b_tainted := by
+  have hFence1 : step ServerIntegration.M w4_s8b.bounds.targetParams (ServerIntegration.enc w4_s8b.target)
       ⟨"guard", [boolV true, natV 1, natV 1, boolV true, boolV true, natV 3,
-        boolV true, boolV true, boolV true, boolV true]⟩ = none) ∧
-    (step ServerIntegration.M w4_s8a.bounds.targetParams (ServerIntegration.enc w4_s8a.target)
-      ⟨"confirm", [boolV true, natV 1, natV 1, boolV true, boolV true, natV 3, boolV true, boolV true,
-        natV 5, boolV true, boolV true, boolV true, boolV true]⟩ = none) ∧
-    (∀ s', MultiTakeoverStep w4_s8a s' →
-      s'.committedExecs 1 = none ∧ s'.committedExecs 2 = none ∧
-      (∀ (idx : Nat) (att : InFlightAttempt), w4_s8a.inFlightPushes[idx]? = some att →
-        step ServerIntegration.M w4_s8a.bounds.targetParams (ServerIntegration.enc w4_s8a.target)
-          ⟨"guard", [boolV true, natV att.execGen, natV att.execGen, boolV true, boolV true,
-            natV att.authGen, boolV true, boolV true, boolV true, boolV true]⟩ = none)) := by
-  have hFencedAll : ∀ (idx : Nat) (att : InFlightAttempt), w4_s8a.inFlightPushes[idx]? = some att →
-      step ServerIntegration.M w4_s8a.bounds.targetParams (ServerIntegration.enc w4_s8a.target)
-        ⟨"guard", [boolV true, natV att.execGen, natV att.execGen, boolV true, boolV true,
-          natV att.authGen, boolV true, boolV true, boolV true, boolV true]⟩ = none := by
-    intro idx att hGet
-    match idx with
-    | 0 =>
-      simp [w4_s8a, w4_s7e] at hGet; subst hGet
-      rw [ServerIntegration.step_guard]
-      simp [w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, initialState, witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner]
-    | 1 =>
-      simp [w4_s8a, w4_s7e] at hGet; subst hGet
-      rw [ServerIntegration.step_guard]
-      simp [w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, initialState, witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner]
-    | _ + 2 => simp [w4_s8a, w4_s7e] at hGet
-  refine ⟨w4_s8a_reachable, rfl, hFencedAll 0 _ rfl, ?_, ?_⟩
-  · rw [ServerIntegration.step_confirm]
-    simp [w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, initialState, witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner]
+        boolV true, boolV true, boolV true, boolV true]⟩ = none := by
+    rw [ServerIntegration.step_guard]
+    simp [w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, w4_s6a, initialState, witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner]
+  have hStep : MultiTakeoverStep w4_s8b w4_s8b_tainted := by
+    simpa [w4_s8b_tainted, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, w4_s6a, initialState,
+      settleAttemptAt, applyRemoteCAS] using
+      MultiTakeoverStep.applyRacedPush (s := w4_s8b) (idx := 0) (att := ⟨1, 3, 0, 1, w4RosterPre, false⟩) rfl rfl hFence1
+  exact w4_s8b_reachable.append (.cons hStep (.nil _))
+
+/-- Negative control 5 (system-level on genuinely REACHABLE states `w4_s8c_clean`
+and `w4_s8b_tainted`, closing `PMQA-N02` and `PMQA-005` content-level refusal):
+1. On reachable `w4_s8c_clean` (`remote.reviewed = true`, `remoteRosterClean = true`,
+   `target.gen = 3`):
+   - Positive contrast: active `gen 3` CAN execute `confirmTarget` (`∃ s3, ... s3.committedExecs 3 = some _`);
+   - Stale fencing: stale `gen 1` and `gen 2` are BOTH fenced by `ServerIntegration.guard = none`
+     and `confirm = none` EVEN THOUGH `remote.reviewed = true ∧ remoteRosterClean = true`,
+     and NO `MultiTakeoverStep` from `w4_s8c_clean` can commit `committedExecs 1` or `2`.
+2. On reachable `w4_s8b_tainted` (where stale `gen 1`'s raced push carrying withdrawn
+   task 3 landed at `ref = 1`):
+   - `remoteRosterClean = false`;
+   - NO `MultiTakeoverStep` from `w4_s8b_tainted` (neither stale `gen 1` nor active `gen 3`)
+     can confirm ANY target execution (`s'.target.ph ≠ 3 ∧ ∀ g, s'.committedExecs g = none`). -/
+theorem refuse_stale_target_gen_confirm :
+    Path MultiTakeoverStep (initialState witnessBounds goals4 1) w4_s8c_clean ∧
+    w4_s8c_clean.remote.reviewed = true ∧
+    remoteRosterClean w4_s8c_clean.remote w4_s8c_clean.members = true ∧
+    (∃ s3, MultiTakeoverStep w4_s8c_clean s3 ∧ (s3.committedExecs 3).isSome) ∧
+    (∀ gOld, (gOld = 1 ∨ gOld = 2) →
+      step ServerIntegration.M w4_s8c_clean.bounds.targetParams (ServerIntegration.enc w4_s8c_clean.target)
+        ⟨"guard", [boolV true, natV gOld, natV gOld, boolV true, boolV true, natV 3,
+          boolV true, boolV true, boolV true, boolV true]⟩ = none ∧
+      step ServerIntegration.M w4_s8c_clean.bounds.targetParams (ServerIntegration.enc w4_s8c_clean.target)
+        ⟨"confirm", [boolV true, natV gOld, natV gOld, boolV true, boolV true, natV 3, boolV true, boolV true,
+          natV 6, boolV true, boolV true, boolV true, boolV true]⟩ = none) ∧
+    (∀ s', MultiTakeoverStep w4_s8c_clean s' →
+      s'.committedExecs 1 = none ∧ s'.committedExecs 2 = none) ∧
+    Path MultiTakeoverStep (initialState witnessBounds goals4 1) w4_s8b_tainted ∧
+    remoteRosterClean w4_s8b_tainted.remote w4_s8b_tainted.members = false ∧
+    (∀ s', MultiTakeoverStep w4_s8b_tainted s' →
+      s'.target.ph ≠ 3 ∧ ∀ g, s'.committedExecs g = none) := by
+  have hCleanC : remoteRosterClean w4_s8c_clean.remote w4_s8c_clean.members = true := by
+    simp [w4_s8c_clean, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, remoteRosterClean, rosterPairs_w4Post]
+  have hOrdPost : (w4MembersPost.map (·.taskID)).Pairwise (· < ·) := by
+    simp [w4MembersPost, w4M0, w4M1, w4M2w, reviewSlot]
+  have hRemResC : ∀ p ∈ w4_s8c_clean.remote.landedRoster, w4_s8c_clean.reservedMembers p.1 = some p.2 := by
+    intro p hp
+    have hp' : p ∈ rosterPairs w4MembersPost := by simpa [w4_s8c_clean, rosterPairs_w4Post] using hp
+    exact rosterMemberMap_of_mem_rosterPairs hOrdPost hp'
+  have hContrast : ∃ s3, MultiTakeoverStep w4_s8c_clean s3 ∧ (s3.committedExecs 3).isSome := by
+    have hConf := target_confirm_step (s := w4_s8c_clean) hCleanC hRemResC (.inr rfl) rfl (by decide)
+      rfl rfl (.inr rfl) (by decide) (by decide) (by decide)
+    exact ⟨_, hConf, by simp [w4_s8c_clean, w4_s8b]⟩
+  have hDirty : remoteRosterClean w4_s8b_tainted.remote w4_s8b_tainted.members = false := by
+    simp [w4_s8b_tainted, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, remoteRosterClean,
+      rosterPairs_w4Post, w4RosterPre, w4RosterPost]
+  refine ⟨w4_s8c_clean_reachable, rfl, hCleanC, hContrast, ?_, ?_, w4_s8b_tainted_reachable, hDirty, ?_⟩
+  · intro gOld hg
+    rcases hg with rfl | rfl
+    · constructor
+      · rw [ServerIntegration.step_guard]
+        simp [w4_s8c_clean, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, w4_s6a, initialState, witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner]
+      · rw [ServerIntegration.step_confirm]
+        simp [w4_s8c_clean, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, w4_s6a, initialState, witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner]
+    · constructor
+      · rw [ServerIntegration.step_guard]
+        simp [w4_s8c_clean, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, w4_s6a, initialState, witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner]
+      · rw [ServerIntegration.step_confirm]
+        simp [w4_s8c_clean, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, w4_s6a, initialState, witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner]
   · intro s' hStep
     cases hStep with
-    | confirmTarget _ _ _ _ _ hRem _ _ _ => simp [w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, initialState] at hRem
-    | _ => exact ⟨rfl, rfl, hFencedAll⟩
+    | confirmTarget _ _ _ _ _ _ _ _ _ _ hConf =>
+      rw [ServerIntegration.step_confirm] at hConf
+      split at hConf
+      · have hEq := (ServerIntegration.enc_inj (Option.some.inj hConf)).symm; subst hEq
+        exact ⟨by simp [w4_s8c_clean, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, w4_s6a, initialState],
+          by simp [w4_s8c_clean, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, w4_s6a, initialState]⟩
+      · cases hConf
+    | _ => exact ⟨rfl, rfl⟩
+  · intro s' hStep
+    cases hStep with
+    | confirmTarget _ _ _ _ _ hClean _ _ _ _ _ =>
+      rw [hDirty] at hClean; cases hClean
+    | reserveDirect _ _ _ _ _ _ _ _ _ _ _ _ _ hCl =>
+      rw [ServerIntegration.step_claim] at hCl
+      simp [w4_s8b_tainted, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, w4_s6a, initialState,
+        witnessBounds, MultiBounds.targetParams, ServerIntegration.Valid] at hCl
+    | reserveFromUpload _ _ _ _ _ _ _ hU _ _ _ _ _ _ _ _ _ _ =>
+      simp [w4_s8b_tainted, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, w4_s6a, initialState] at hU
+    | renewTarget _ _ _ _ hRen =>
+      rw [ServerIntegration.step_renew] at hRen
+      split at hRen
+      · have hEq := (ServerIntegration.enc_inj (Option.some.inj hRen)).symm; subst hEq
+        exact ⟨by decide, fun _ => rfl⟩
+      · cases hRen
+    | expireTarget hE =>
+      rw [ServerIntegration.step_expire] at hE; simp [w4_s8b_tainted, w4_s8b] at hE
+      have hEq := (ServerIntegration.enc_inj hE).symm; subst hEq; exact ⟨by decide, fun _ => rfl⟩
+    | releaseTarget _ _ _ _ _ hR =>
+      rw [ServerIntegration.step_release] at hR
+      split at hR
+      · have hEq := (ServerIntegration.enc_inj (Option.some.inj hR)).symm; subst hEq
+        exact ⟨by decide, fun _ => rfl⟩
+      · cases hR
+    | recordPushIntent _ _ _ _ _ _ _ hP =>
+      rw [ServerIntegration.step_pushing] at hP
+      simp [w4_s8b_tainted, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, w4_s6a, initialState,
+        witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner, ServerIntegration.Actor] at hP
+    | _ => exact ⟨by simp [w4_s8b_tainted, w4_s8b], fun _ => rfl⟩
 
 /-- Negative control 6: after a member holder takeover (`claim.gen = 2` while receipt records `memberGen = 1`),
 no `MultiTakeoverStep` can prepare wrap or finish the member without re-integration. -/
@@ -357,7 +450,7 @@ theorem refuse_stale_member_receipt_finish :
     let s : MultiState := { initialState witnessBounds [.deliver] 1 with
       members := [m], review := .reviewed, coord := ⟨1, 1, true⟩, target := itC,
       committedExecs := fun k => if k == 1 then some ⟨itC, fun id => if id == 1 then some 1 else none⟩ else none,
-      remote := ⟨1, true, 1⟩ }
+      remote := ⟨1, true, 1, some 1, [(1, 1)]⟩ }
     ∀ s', MultiTakeoverStep s s' → ∀ m', s'.members[0]? = some m' →
       m'.dispatch.bound = false ∧ m'.card.col ≠ 4 := by
   intro itC m s s' hStep m' hGet'
@@ -393,7 +486,7 @@ theorem refuse_stale_member_receipt_finish :
     · cases hMove
   | archiveCancelMember _ hGet hCan _ _ _ _ _ | withdrawAfterReserve _ hGet hCan _ _ _ _ _ _ _ =>
     obtain ⟨rfl, rfl⟩ := single_getElem? hGet; simp [m, readySlot, reviewSlot] at hCan
-  | confirmTarget _ _ _ _ _ _ _ _ hC =>
+  | confirmTarget _ _ _ _ _ _ _ _ _ _ hC =>
     rw [ServerIntegration.step_confirm] at hC
     simp [s, itC, initialState, witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner] at hC
   | _ => simp [s] at hGet'; subst hGet'; simp [m, readySlot, reviewSlot, initDispatch]
@@ -415,9 +508,9 @@ theorem refuse_stale_member_holder_republish :
   have hInv := path_preserves_inv w4_s6w_reachable.1 (initialState_inv witnessBounds goals4 1)
   refine ⟨w4_s6w_reachable.1, fun tg => ?_, ?_, ?_⟩
   · rw [ServerClaim.step_write]
-    simp [w4_s6w, initialState, witnessBounds, MultiBounds.claimParams, w4M0, ServerClaim.Holder]
+    simp [w4_s6w, w4_s6a, initialState, witnessBounds, MultiBounds.claimParams, w4M0, ServerClaim.Holder]
   · rw [ServerClaim.step_standing]
-    simp [w4_s6w, initialState, witnessBounds, MultiBounds.claimParams, w4M0, ServerClaim.Standing]
+    simp [w4_s6w, w4_s6a, initialState, witnessBounds, MultiBounds.claimParams, w4M0, ServerClaim.Standing]
   · intro s' hStep m' hGet'
     have hGe2 : 2 ≤ m'.claim.gen := (step_monotone hStep hInv).2.2.2.1 0 w4M0 m' rfl hGet' |>.1
     refine ⟨hGe2, ?_⟩
@@ -465,8 +558,8 @@ theorem refuse_stale_member_holder_republish :
     | reclaimMember _ _ _ _ hGet _ _ _ | prepareWrap hGet _ _ _ _ _ | endWrap _ _ hGet _
     | acceptWrap _ _ hGet _ _ _ _ | finishMember _ _ _ hGet _ _ _ _ _ _ _ _ _ _ =>
       exact False.elim (hUnchRev hGet hGet' rfl)
-    | confirmTarget _ _ _ _ _ hRem _ _ _ =>
-      simp [w4_s6w, initialState] at hRem
+    | confirmTarget _ _ _ _ _ hClean _ _ _ _ _ =>
+      simp [w4_s6w, w4_s6a, initialState, remoteRosterClean] at hClean
     | _ =>
       simp only [w4_s6w, w4MembersPost, List.getElem?_cons_zero, Option.some.injEq] at hGet'
       subst hGet'; exact absurd rfl hRevNe
@@ -557,7 +650,7 @@ theorem refuse_ceiling_exhausted_takeover :
     obtain ⟨rfl, rfl⟩ := single_getElem? hGet; simp [m, readySlot, reviewSlot] at h2
   | advanceToTodo hGet h0 _ =>
     obtain ⟨rfl, rfl⟩ := single_getElem? hGet; simp [m, readySlot, reviewSlot] at h0
-  | confirmTarget _ _ _ _ _ _ _ _ hC =>
+  | confirmTarget _ _ _ _ _ _ _ _ _ _ hC =>
     rw [ServerIntegration.step_confirm] at hC
     simp [s, b, initialState, MultiBounds.targetParams, ServerIntegration.Owner] at hC
   | _ => simp [s] at hGet'; subst hGet'; decide
@@ -591,7 +684,7 @@ theorem refuse_stale_upload_after_coord_takeover :
   | recordPushIntent _ _ _ _ _ _ _ hP =>
     rw [ServerIntegration.step_pushing] at hP
     simp [s, initialState, witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner] at hP
-  | confirmTarget _ _ _ _ _ _ _ _ hC =>
+  | confirmTarget _ _ _ _ _ _ _ _ _ _ hC =>
     rw [ServerIntegration.step_confirm] at hC
     simp [s, initialState, witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner] at hC
   | expireTarget hE =>
@@ -601,23 +694,24 @@ theorem refuse_stale_upload_after_coord_takeover :
     simp [s, initialState, witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner] at hR
   | _ => rfl
 
-/-- Negative control 11 (system-level on genuinely REACHABLE state `w4_s6w_pushed`):
-even when `w4_s6w_pushed.reservedMembers 3 = some 1` still retains task 3 (withdrawn mid-push
-via `withdrawAfterReserve` while target gen 1 was active) AND target gen 1 is ready to confirm
-(`remote = ⟨1, true, 1⟩`), NO `MultiTakeoverStep` from `w4_s6w_pushed` (including `confirmTarget`
-by SAME gen 1!) can attach a receipt to task 3 or include task 3 in `committedExecs`. -/
+/-- Negative control 11 (system-level on genuinely REACHABLE state `w4_s6a_pushed`):
+even when `w4_s6a_pushed.reservedMembers 3 = some 1` still retains task 3 (withdrawn
+via `withdrawAfterReserve` while target gen 1 was active) AND target gen 1 is ready
+to confirm (`remote = ⟨1, true, 1, some 1, w4RosterPost⟩`), NO `MultiTakeoverStep`
+from `w4_s6a_pushed` (including `confirmTarget` by SAME gen 1!) can attach a receipt
+to task 3 or include task 3 in `committedExecs`. -/
 theorem refuse_receipt_after_post_reserve_withdrawal :
-    Path MultiTakeoverStep (initialState witnessBounds goals4 1) w4_s6w_pushed ∧
-    w4_s6w_pushed.reservedMembers 3 = some 1 ∧
-    ∀ s', MultiTakeoverStep w4_s6w_pushed s' →
+    Path MultiTakeoverStep (initialState witnessBounds goals4 1) w4_s6a_pushed ∧
+    w4_s6a_pushed.reservedMembers 3 = some 1 ∧
+    ∀ s', MultiTakeoverStep w4_s6a_pushed s' →
       (∀ m', s'.members[2]? = some m' → m'.receiptGen = none ∧ m'.receiptMemberGen = none) ∧
       (∀ g ce, s'.committedExecs g = some ce → ce.memberGens 3 = none) := by
-  have hInv : MultiInv w4_s6w_pushed :=
-    path_preserves_inv w4_s6w_pushed_reachable.1 (initialState_inv witnessBounds goals4 1)
-  refine ⟨w4_s6w_pushed_reachable.1, w4_s6w_pushed_reachable.2, fun s' hStep => ?_⟩
+  have hInv : MultiInv w4_s6a_pushed :=
+    path_preserves_inv w4_s6a_pushed_reachable.1 (initialState_inv witnessBounds goals4 1)
+  refine ⟨w4_s6a_pushed_reachable.1, w4_s6a_pushed_reachable.2, fun s' hStep => ?_⟩
   have hLen : s'.members.length = 4 := by
     have hG := (multi_takeover_step_preserves_intent hStep).1
-    simpa [MultiTakeoverModel.goals, w4_s6w_pushed, w4_s6w, w4MembersPost] using congrArg List.length hG.symm
+    simpa [MultiTakeoverModel.goals, w4_s6a_pushed, w4MembersPost] using congrArg List.length hG.symm
   obtain ⟨m', hGet'⟩ : ∃ m', s'.members[2]? = some m' :=
     ⟨s'.members[2], List.getElem?_eq_getElem (by omega)⟩
   obtain ⟨_, hRg, hRm, hExcl⟩ := archived_slot_excluded_step hStep hInv (i := 2) (m1 := w4M2w) rfl hGet' rfl
@@ -627,10 +721,12 @@ theorem refuse_receipt_after_post_reserve_withdrawal :
 
 /-- Negative control 12: forged/unauthorized `ArchiveRecord` inputs (missing reason,
 missing decision reference, or `.completed` on a non-done card) are rejected by
-`CancelEvidenceGuard` (`CompletionEvidence` + `MemberDelivery.archiveDecision`). -/
+`CancelEvidenceGuard`, and non-group slots (`inGroup = false`) are rejected by
+`MemberDelivery.retainWithdrawal`. -/
 theorem refuse_unauthorized_archive_record (m : MemberSlot) (rec : ArchiveRecord)
     (hBad : rec.reason = false ∨ rec.reference ≠ .authorized ∨ rec.result ≠ .cancelled ∨ rec.column ≠ 5) :
-    ¬CancelEvidenceGuard m rec := by
+    ¬CancelEvidenceGuard m rec ∧ memberAccepts "retainWithdrawal" [false, true] = false := by
+  refine ⟨?_, by decide⟩
   intro hGuard
   obtain ⟨hEq, _⟩ := cancelEvidenceGuard_extract hGuard
   subst hEq
@@ -647,7 +743,6 @@ def audited : List Lean.Name :=
     ``multi_takeover_preserves_intent,
     ``standingReviewSlot_extract,
     ``doneResult_extract,
-    ``wrapIdentity_extract,
     ``cancelEvidenceGuard_extract,
     ``hasCurrentReceipt_extract,
     ``initialState_inv,
@@ -655,6 +750,7 @@ def audited : List Lean.Name :=
     ``path_preserves_inv,
     ``multi_takeover_authority_safety,
     ``guarded_intent_and_confirm_require_active_authority,
+    ``confirmed_remote_excludes_withdrawn,
     ``withdrawn_member_excluded_from_confirm,
     ``multi_push_advances_match_ref,
     ``multi_takeover_reachable_progress,

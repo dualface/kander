@@ -194,7 +194,7 @@ theorem step_monotone {s t : MultiState} (h : MultiTakeoverStep s t) (hInv : Mul
         fun _ _ _ h1 h2 => by rw [h1] at h2; cases h2; exact ⟨Nat.le_refl _, Nat.le_refl _⟩,
         fun _ _ hx => hx⟩
     · cases hPush
-  | confirmTarget _ _ _ _ _ _ _ _ hConf =>
+  | confirmTarget _ _ _ _ _ _ _ _ _ _ hConf =>
     rw [ServerIntegration.step_confirm] at hConf
     split at hConf
     · rename_i hCond
@@ -230,12 +230,16 @@ theorem step_monotone {s t : MultiState} (h : MultiTakeoverStep s t) (hInv : Mul
 `ServerClaim`, `ServerGroupLease`, and `ServerIntegration` handoffs:
 1. Monotonicity of coordinator gen, target gen/rev, per-member claim gen/cardRev,
    and immutability of committed execution history.
-2. Path-derived coordinator fencing: every coordinator generation `gOld < s.coord.gen`
-   is permanently fenced at `t` (derived via `s.coord.gen ≤ t.coord.gen` from `p`).
-3. Path-derived target fencing: every target generation `gOld < s.target.gen` is
-   permanently fenced at `t` (derived via `s.target.gen ≤ t.target.gen` from `p`).
-4. Path-derived member fencing: every member claim generation `gOld < m1.claim.gen`
-   is permanently fenced at `t` (derived via `m1.claim.gen ≤ m2.claim.gen` from `p`).
+2. Coordinator fencing: every prior coordinator generation `gOld < t.coord.gen`
+   is fenced at `t` (combined with `s.coord.gen ≤ t.coord.gen`, this fences both
+   generations already stale at `s` and the active holder at `s` after takeover
+   `s.coord.gen < t.coord.gen`).
+3. Target fencing: every prior target generation `gOld < t.target.gen` is fenced
+   at `t` (fencing both pre-existing stale generations and `s.target.gen` after
+   target takeover `s.target.gen < t.target.gen`).
+4. Member fencing: every prior member claim generation `gOld < m2.claim.gen` is
+   fenced at `t` (fencing both pre-existing stale generations and `m1.claim.gen`
+   after holder takeover `m1.claim.gen < m2.claim.gen`).
 5. Single-authority uniqueness at `t` across coordinator, target, and member kernels. -/
 theorem multi_takeover_authority_safety {s t : MultiState}
     (hInv : MultiInv s) (p : Path MultiTakeoverStep s t) :
@@ -245,19 +249,19 @@ theorem multi_takeover_authority_safety {s t : MultiState}
     (∀ (i : Nat) (m1 m2 : MemberSlot), s.members[i]? = some m1 → t.members[i]? = some m2 →
       m1.claim.gen ≤ m2.claim.gen ∧ m1.cardRev ≤ m2.cardRev) ∧
     (∀ g ce, s.committedExecs g = some ce → t.committedExecs g = some ce) ∧
-    (∀ hdr gOld tgOld, gOld < s.coord.gen →
+    (∀ hdr gOld tgOld, gOld < t.coord.gen →
       step ServerGroupLease.M t.bounds.coordParams (ServerGroupLease.enc t.coord)
         ⟨"require", [boolV hdr, natV gOld, natV tgOld]⟩ = none ∧
       step ServerGroupLease.M t.bounds.coordParams (ServerGroupLease.enc t.coord)
         ⟨"standing", [natV gOld]⟩ = none) ∧
-    (∀ hdr gOld tgOld c al ag ae ac, gOld < s.target.gen →
+    (∀ hdr gOld tgOld c al ag ae ac, gOld < t.target.gen →
       step ServerIntegration.M t.bounds.targetParams (ServerIntegration.enc t.target)
         ⟨"requireOwner", [boolV hdr, natV gOld, natV tgOld, boolV c]⟩ = none ∧
       step ServerIntegration.M t.bounds.targetParams (ServerIntegration.enc t.target)
         ⟨"guard", [boolV hdr, natV gOld, natV tgOld, boolV c, boolV al, natV ag,
           boolV ae, boolV ac, boolV true, boolV true]⟩ = none) ∧
     (∀ (i : Nat) (m1 m2 : MemberSlot) (gOld tgOld : Nat),
-      s.members[i]? = some m1 → t.members[i]? = some m2 → gOld < m1.claim.gen →
+      s.members[i]? = some m1 → t.members[i]? = some m2 → gOld < m2.claim.gen →
       step ServerClaim.M t.bounds.claimParams (ServerClaim.enc m2.claim)
         ⟨"standing", [natV gOld]⟩ = none ∧
       step ServerClaim.M t.bounds.claimParams (ServerClaim.enc m2.claim)
@@ -314,8 +318,7 @@ theorem multi_takeover_authority_safety {s t : MultiState}
     · exact (ServerIntegration.stale_refused t.bounds.targetParams t.target hdr gOld tgOld c al ag ae ac (.inl hNe)).1
     · rw [ServerIntegration.step_guard]
       simp [ServerIntegration.Owner, hNe]
-  · intro i m1 m2 gOld tgOld h1 h2 hLt
-    have hLe := (hMono.2.2.2.1 i m1 m2 h1 h2).1
+  · intro i m1 m2 gOld tgOld _ _ hLt
     have hNe : gOld ≠ m2.claim.gen := by omega
     constructor
     · rw [ServerClaim.step_standing]; simp [ServerClaim.Standing, hNe.symm]
@@ -355,7 +358,8 @@ theorem multi_takeover_authority_safety {s t : MultiState}
 2. Any `applyRacedPush` (fenced by `ServerIntegration.guard = none`) cannot pass
    `confirmTarget` for `(att.execGen, att.authGen)` on `s` or `s'`.
 3. Any `confirmTarget` requires standing coordinator & integration guard plus
-   `s.remote.reviewed = true ∧ s.remote.ref = 1 ∧ s.remote.advances = 1` under `MultiInv`. -/
+   `remoteRosterClean s.remote s.members = true` (giving `s.remote.reviewed = true`,
+   `s.remote.advances = s.remote.ref`, `0 < s.remote.ref`, and exact live roster match). -/
 theorem guarded_intent_and_confirm_require_active_authority {s : MultiState} (hInv : MultiInv s) :
     (∀ (idx : Nat) (att : InFlightAttempt), s.inFlightPushes[idx]? = some att →
       step ServerGroupLease.M s.bounds.coordParams (ServerGroupLease.enc s.coord) ⟨"standing", [natV att.authGen]⟩ =
@@ -375,7 +379,7 @@ theorem guarded_intent_and_confirm_require_active_authority {s : MultiState} (hI
             natV att.authGen, boolV true, boolV true, natV expRev, boolV room,
             boolV true, boolV true, boolV true]⟩ ≠ some (ServerIntegration.enc it')) ∧
     (∀ g tg ag expRev room it',
-      s.remote.reviewed = true →
+      remoteRosterClean s.remote s.members = true →
       step ServerGroupLease.M s.bounds.coordParams (ServerGroupLease.enc s.coord) ⟨"standing", [natV ag]⟩ =
         some (ServerGroupLease.enc s.coord) →
       step ServerIntegration.M s.bounds.targetParams (ServerIntegration.enc s.target)
@@ -386,7 +390,8 @@ theorem guarded_intent_and_confirm_require_active_authority {s : MultiState} (hI
           boolV true, boolV true, natV expRev, boolV room, boolV true, boolV true, boolV true]⟩ =
         some (ServerIntegration.enc it') →
       g = s.target.gen ∧ ag = s.coord.gen ∧ s.coord.st = 1 ∧ s.target.st = 1 ∧
-      s.remote.ref = 1 ∧ s.remote.advances = 1) := by
+      s.remote.reviewed = true ∧ s.remote.advances = s.remote.ref ∧ 0 < s.remote.ref ∧
+      s.remote.landedRoster = rosterPairs s.members) := by
   refine ⟨?_, ?_, ?_⟩
   · intro idx att _ hCoord hGuard
     rw [ServerGroupLease.step_standing] at hCoord
@@ -407,7 +412,8 @@ theorem guarded_intent_and_confirm_require_active_authority {s : MultiState} (hI
       simp [MultiBounds.targetParams, ServerIntegration.Owner, ServerIntegration.Actor] at hc hFenced
       omega
     · cases hConf
-  · intro g tg ag expRev room it' hRev hCoord hGuard _
+  · intro g tg ag expRev room it' hClean hCoord hGuard _
+    obtain ⟨hRev, hRos⟩ := remoteRosterClean_extract hClean
     rw [ServerGroupLease.step_standing] at hCoord
     split at hCoord
     · rename_i hc
@@ -415,10 +421,54 @@ theorem guarded_intent_and_confirm_require_active_authority {s : MultiState} (hI
       split at hGuard
       · rename_i hg
         simp [ServerGroupLease.Standing, ServerIntegration.Owner, ServerIntegration.Actor] at hc hg
-        exact ⟨by omega, by omega, by omega, by omega,
-          by simpa [hRev] using hInv.remoteMatch.1, by simpa [hRev] using hInv.remoteMatch.2⟩
+        exact ⟨by omega, by omega, by omega, by omega, hRev, hInv.remoteMatch.1,
+          hInv.remoteMatch.2.mp hRev, hRos⟩
       · cases hGuard
     · cases hCoord
+
+/-- Content-level remote confirmation safety (`PMQA-005`):
+whenever `confirmTarget`'s remote guards hold on a state satisfying `MultiInv s`:
+1. `s.remote.reviewed = true` and `s.remote.landedRoster = rosterPairs s.members`;
+2. unless the target was reserved as already-contained (`s.target.ct = true`),
+   `s.remote.landedExecGen = some s.target.gen` (the confirmed remote commit was
+   produced by the active generation's own push, not a stale fenced push);
+3. NO withdrawn/archived member (`m.card.col = 5`) appears in `s.remote.landedRoster`
+   or in `confirmMemberMap s.reservedMembers s.members`;
+4. every `(tid, mgen) ∈ s.remote.landedRoster` matches a live standing review member
+   in `s.members` and is recorded in `confirmMemberMap s.reservedMembers s.members`. -/
+theorem confirmed_remote_excludes_withdrawn {s : MultiState} (hInv : MultiInv s)
+    (hClean : remoteRosterClean s.remote s.members = true)
+    (hRes : ∀ p ∈ s.remote.landedRoster, s.reservedMembers p.1 = some p.2)
+    (hOwn : s.target.ct = true ∨ s.remote.landedExecGen = some s.target.gen) :
+    s.remote.reviewed = true ∧
+    s.remote.landedRoster = rosterPairs s.members ∧
+    (s.target.ct = false → s.remote.landedExecGen = some s.target.gen) ∧
+    (∀ m ∈ s.members, m.card.col = 5 →
+      (∀ g', (m.taskID, g') ∉ s.remote.landedRoster) ∧
+      confirmMemberMap s.reservedMembers s.members m.taskID = none) ∧
+    (∀ tid mgen, (tid, mgen) ∈ s.remote.landedRoster →
+      (∃ m ∈ s.members, m.taskID = tid ∧ standingReviewSlot m = true ∧ m.claim.gen = mgen) ∧
+      confirmMemberMap s.reservedMembers s.members tid = some mgen) := by
+  obtain ⟨hRev, hRos⟩ := remoteRosterClean_extract hClean
+  refine ⟨hRev, hRos, ?_, ?_, ?_⟩
+  · intro hCtF
+    rcases hOwn with hCtT | hGen
+    · rw [hCtF] at hCtT; cases hCtT
+    · exact hGen
+  · intro m hm h5
+    refine ⟨fun g' hIn => ?_, confirmMemberMap_none_of_col5 hInv.idsOrdered hm h5⟩
+    rw [hRos] at hIn
+    obtain ⟨m', hm', hStand, hId, _⟩ := mem_rosterPairs_iff.mp hIn
+    have hEq := unique_of_pairwise_taskID hInv.idsOrdered hm' hm hId
+    subst hEq
+    rw [standingReviewSlot_false_of_col5 h5] at hStand; cases hStand
+  · intro tid mgen hIn
+    have hInP : (tid, mgen) ∈ rosterPairs s.members := hRos ▸ hIn
+    obtain ⟨m, hm, hStand, rfl, rfl⟩ := mem_rosterPairs_iff.mp hInP
+    refine ⟨⟨m, hm, rfl, hStand, rfl⟩, ?_⟩
+    unfold confirmMemberMap
+    rw [find_unique_of_pairwise hInv.idsOrdered hm]
+    simp [hStand, hRes (m.taskID, m.claim.gen) hIn]
 
 /-- Single-step persistence of an archived/withdrawn slot and its exclusion from
 every newly committed target execution (including post-reservation withdrawals
@@ -477,7 +527,7 @@ theorem archived_slot_excluded_step {s t : MultiState} (h : MultiTakeoverStep s 
   | finishMember _ _ _ hGet h2' _ _ _ _ _ _ _ _ _ =>
     have hP := hSameSlot _ _ _ hGet (fun hi => by subst hi; rw [h1] at hGet; cases hGet; omega) h2
     exact ⟨hP.1, hP.2.1, hP.2.2, fun _ _ hNew hOld => by rw [hOld] at hNew; cases hNew⟩
-  | @confirmTarget it' _ _ _ _ _ _ _ _ _ =>
+  | @confirmTarget it' _ _ _ _ _ _ _ _ _ _ _ =>
     simp only [attachReceipts, List.getElem?_map, h1, Option.map_some, Option.some.injEq] at h2
     rw [standingReviewSlot_false_of_col5 h5] at h2
     simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte] at h2
@@ -536,18 +586,28 @@ theorem withdrawn_member_excluded_from_confirm {s t : MultiState}
       rw [hNewC] at hSame; cases hSame
       exact hStepEx g ce hB hNoneA
 
-/-- Multi-push Git CAS at-most-once remote advancement and withdrawn-member
-zero-receipt safety across arbitrary finite rosters and arbitrary interleaved takeovers. -/
+/-- Multi-push Git CAS remote advancement invariant (`advances = ref`,
+`reviewed ↔ 0 < ref`, same-base CAS at-most-once no-op for any second push at
+the same `expectedRef`) and withdrawn-member zero-receipt safety across
+arbitrary finite rosters and arbitrary interleaved takeovers. -/
 theorem multi_push_advances_match_ref {bounds : MultiBounds} {gs : List Goal} {startID : Nat}
     {s : MultiState} (p : Path MultiTakeoverStep (initialState bounds gs startID) s) :
-    s.remote.ref = (if s.remote.reviewed then 1 else 0) ∧
-    s.remote.advances = (if s.remote.reviewed then 1 else 0) ∧
+    s.remote.advances = s.remote.ref ∧
+    (s.remote.reviewed = true ↔ 0 < s.remote.ref) ∧
+    (∀ base g1 g2 r1 r2, s.remote.ref = base →
+      let rFirst := applyRemoteCAS s.remote base (base + 1) g1 r1
+      applyRemoteCAS rFirst base (base + 1) g2 r2 = rFirst) ∧
     (∀ m ∈ s.members, m.card.col = 5 →
       m.card.exc = true ∧ m.claim.held = false ∧ m.archivedRecord = some cancelledRecord ∧
       m.receiptGen = none ∧ m.receiptMemberGen = none) ∧
     (∀ m ∈ s.members, m.goal = .deliver → m.card.col ≠ 5) := by
   have hInv := path_preserves_inv p (initialState_inv bounds gs startID)
-  refine ⟨hInv.remoteMatch.1, hInv.remoteMatch.2, ?_, ?_⟩
+  refine ⟨hInv.remoteMatch.1, hInv.remoteMatch.2, ?_, ?_, ?_⟩
+  · intro base g1 g2 r1 r2 hRef
+    dsimp only [applyRemoteCAS]
+    have hEq : (s.remote.ref == base) = true := by simp [hRef]
+    have hNe : ((base + 1) == base) = false := by simp
+    simp [hEq, hNe]
   · intro m hm h5
     have hA := (hInv.membersValid m hm).archivedProps h5
     exact ⟨hA.2.1, hA.2.2.1, hA.2.2.2.1, hA.2.2.2.2.1, hA.2.2.2.2.2⟩

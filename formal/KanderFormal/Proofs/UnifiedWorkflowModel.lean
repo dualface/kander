@@ -574,13 +574,13 @@ def InDeliveryCore : ResidualProgress.FlowCore → Prop
 /-- Causal delivery confirmation prerequisite (`PMQA-002`): every deliverable
 member in `mt` has been confirmed in an immutable committed integration
 execution (`committedExecs rg = some ce` with `ce.memberGens m.taskID = some m.claim.gen`,
-`remote.reviewed = true`, and `remote.advances = 1`), and every `.cancel`
-member holds zero receipt. -/
+`remote.reviewed = true`, `remote.advances = remote.ref`, and `0 < remote.ref`),
+and every `.cancel` member holds zero receipt. -/
 def MultiTakeoverDeliveryConfirmed (mt : MultiTakeoverModel.MultiState) : Prop :=
   (∀ m ∈ mt.members, m.goal = .deliver →
     ∃ rg ce, mt.committedExecs rg = some ce ∧
       ce.memberGens m.taskID = some m.claim.gen ∧
-      mt.remote.reviewed = true ∧ mt.remote.advances = 1) ∧
+      mt.remote.reviewed = true ∧ mt.remote.advances = mt.remote.ref ∧ 0 < mt.remote.ref) ∧
   (∀ m ∈ mt.members, m.goal = .cancel → m.receiptGen = none)
 
 /-- Top-level unified workflow transition relation coupling ALL Wave 0–3
@@ -631,7 +631,11 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
   once `reviewGateCleared = true`, cannot regress `residual.core` out of
   `ReviewFlowClearedCore`; once `InDeliveryCore u.residual.core` holds,
   cannot advance delivery transfer, wrap-up, or `done` until
-  `MultiTakeoverDeliveryConfirmed u.multiTakeover` holds. -/
+  `MultiTakeoverDeliveryConfirmed u.multiTakeover` holds.
+  Note (`PMQA-N08`): `UnifiedInv.goalsSyncResidual` aligns `multiTakeover` and
+  `residual` members positionally by their goal vectors (rather than matching
+  `String` vs `Nat` task IDs), and the abstract `ResidualProgress` `.transfer`
+  step runs after `multiTakeover` settles `mt.remote` without re-driving `mt.remote`. -/
   | stepResidual {u : UnifiedState} {res' : ResidualProgress.UnifiedState}
       (hNoIssue : u.issueSys = none)
       (hKeepCleared : u.reviewGateCleared = true → ReviewFlowClearedCore res'.core)
@@ -674,6 +678,9 @@ structure UnifiedInv (cfg : UnifiedConfig) (u : UnifiedState) : Prop where
   reviewSealedRequiresCleared : u.multiTakeover.review = .reviewed → u.reviewGateCleared = true
   reviewClearedValid : u.reviewGateCleared = true → ReviewFlowClearedCore u.residual.core
   residualCons : ResidualProgress.ConsistentState u.residual
+  /-- Positional goal-vector synchronization between `residual.slots` and
+  `multiTakeover.members` (modeling scope note: aligns by positional goal vector
+  rather than `String`-to-`Nat` task-ID equality). -/
   goalsSyncResidual : u.residual.slots.map ResidualProgress.MemberSlot.goal =
     MultiTakeoverModel.goals u.multiTakeover
   startOrderInv : StartOrderWorkerProgress.JointInv cfg.startOrderParams u.startOrder
@@ -818,8 +825,8 @@ theorem unified_safety_invariants {cfg : UnifiedConfig} {u v : UnifiedState}
     u.multiTakeover.coord.gen ≤ v.multiTakeover.coord.gen ∧
     u.multiTakeover.target.gen ≤ v.multiTakeover.target.gen ∧
     (∀ g ce, u.multiTakeover.committedExecs g = some ce → v.multiTakeover.committedExecs g = some ce) ∧
-    v.multiTakeover.remote.ref = (if v.multiTakeover.remote.reviewed then 1 else 0) ∧
-    v.multiTakeover.remote.advances = (if v.multiTakeover.remote.reviewed then 1 else 0) := by
+    v.multiTakeover.remote.advances = v.multiTakeover.remote.ref ∧
+    (v.multiTakeover.remote.reviewed = true ↔ 0 < v.multiTakeover.remote.ref) := by
   induction p with
   | nil _ =>
     exact ⟨hInv, rfl, rfl, Nat.le_refl _, Nat.le_refl _, fun _ _ h => h,

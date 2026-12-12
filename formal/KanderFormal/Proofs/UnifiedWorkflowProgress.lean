@@ -83,7 +83,8 @@ private theorem path_committed_implies_reviewed {s t : MultiTakeoverModel.MultiS
   | cons h rest ih =>
     intro hNone hEx
     cases h with
-    | confirmTarget _ _ _ _ _ hRem _ _ _ => exact path_remote_reviewed_monotone rest hRem
+    | confirmTarget _ _ _ _ _ hClean _ _ _ _ _ =>
+      exact path_remote_reviewed_monotone rest (MultiTakeoverProgress.remoteRosterClean_extract hClean).1
     | _ => exact ih hNone hEx
 
 private theorem mapM_some_mem {α β : Type} {f : α → Option β} {xs : List α} {ys : List β}
@@ -105,7 +106,7 @@ private theorem mapM_some_mem {α β : Type} {f : α → Option β} {xs : List �
 
 /-- Any reachable `MultiTakeover` state that has attained `multiOutcomes = some gs`
 satisfies `MultiTakeoverDeliveryConfirmed`: every `.deliver` member is confirmed
-in an immutable committed execution with `remote.reviewed = true ∧ remote.advances = 1`,
+in an immutable committed execution with `remote.reviewed = true ∧ remote.advances = remote.ref ∧ 0 < remote.ref`,
 and every `.cancel` member holds zero receipt. -/
 theorem multi_takeover_confirmed_of_outcomes
     {bounds : MultiTakeoverModel.MultiBounds} {gs0 gs : List WorkflowProgress.Goal}
@@ -134,8 +135,7 @@ theorem multi_takeover_confirmed_of_outcomes
           simp only [Bool.and_eq_true, beq_iff_eq] at hCond
           have hRev : mt.remote.reviewed = true :=
             path_committed_implies_reviewed p (fun _ => rfl) ⟨rg, ce, hce⟩
-          have hAdv : mt.remote.advances = 1 := by simpa [hRev] using hInv.remoteMatch.2
-          exact ⟨rg, ce, hce, hCond.2, hRev, hAdv⟩
+          exact ⟨rg, ce, hce, hCond.2, hRev, hInv.remoteMatch.1, hInv.remoteMatch.2.mp hRev⟩
         · cases hy
   · intro m hm hCan
     obtain ⟨y, hy⟩ := mapM_some_mem hOut hm
@@ -371,7 +371,8 @@ theorem unified_rework_residual_to_issue_outcome
       sysEnd.workSet = some (IssueProviderJoint.workSetOf
         ⟨u.anchorEvidence, IssueProviderJoint.deliveredSiblings gs u.siblingEvidences⟩) ∧
       (∀ g ce, u.multiTakeover.committedExecs g = some ce → v.multiTakeover.committedExecs g = some ce) ∧
-      v.multiTakeover.remote.advances = (if v.multiTakeover.remote.reviewed then 1 else 0) := by
+      v.multiTakeover.remote.advances = v.multiTakeover.remote.ref ∧
+      (v.multiTakeover.remote.reviewed = true ↔ 0 < v.multiTakeover.remote.ref) := by
   have hGoalsMt0 : MultiTakeoverModel.goals u.multiTakeover = .deliver :: gs := by
     have hEq := (MultiTakeoverProgress.multi_takeover_preserves_intent hMultiPref).1.symm
     have hInit : MultiTakeoverModel.goals (MultiTakeoverModel.initialState bounds (.deliver :: gs) startID) =
@@ -403,7 +404,7 @@ theorem unified_rework_residual_to_issue_outcome
   obtain ⟨u1, snap, pA, hClr1, hRes1, hMt1, hNoIss1, hSo1, hWr1, hAnc1, hSib1⟩ :=
     split_joint_path_with_review_gate pJ hJOut' hInv hNoIss hUnset hCore hPre
   -- Phase B: drive generalized multi-takeover delivery BEFORE residual wrap-up/done!
-  obtain ⟨mtEnd, pMt, hMtOut, hMtHist, hMtRem⟩ :=
+  obtain ⟨mtEnd, pMt, hMtOut, hMtHist, hMtAdv, hMtRev, _, _⟩ :=
     MultiTakeoverProgress.multi_takeover_reachable_progress bounds (.deliver :: gs) startID hMultiPref pre.multiTCB
   let u2 : UnifiedState := { u1 with multiTakeover := mtEnd }
   have pB : WorkflowProgress.Path (UnifiedStep cfg) u1 u2 :=
@@ -476,7 +477,8 @@ theorem unified_rework_residual_to_issue_outcome
   have pFull : WorkflowProgress.Path (UnifiedStep cfg) u v :=
     pA.append (pB.append (pC.append (.cons hStepAdm pD)))
   exact ⟨v, sysEnd, pFull, hOut3, hClr1, rfl, hSo1, hWr1, hSat, hReadBack, hWsEnd,
-    (by simpa [v, u4, u3, u2, hMt1] using hMtHist), (by simpa [v, u4, u3, u2] using hMtRem)⟩
+    (by simpa [v, u4, u3, u2, hMt1] using hMtHist),
+    (by simpa [v, u4, u3, u2] using hMtAdv), (by simpa [v, u4, u3, u2] using hMtRev)⟩
 
 /-- Top-level unified workflow progress theorem under the substantive
 `UnifiedProgressPreconditions` (every field directly consumed; ZERO `True`
@@ -529,7 +531,7 @@ theorem unified_workflow_progress
     StartOrderWorkerProgress.every_reachable_order_converges pre.soTCB hSoPref hSoCreated
   obtain ⟨wrEnd, pWr, hWrTerm, hWrT0, hWrR0, hWrJ0⟩ :=
     WorkerRequestProgress.every_reachable_request_converges pre.wrTCB hWrPref hWrCreated
-  obtain ⟨v0, sysEnd, pMain, hOut, hClrV, hIssSome, hSoEq, hWrEq, hSat, hRB, _, _, _⟩ :=
+  obtain ⟨v0, sysEnd, pMain, hOut, hClrV, hIssSome, hSoEq, hWrEq, hSat, hRB, _, _, _, _⟩ :=
     unified_rework_residual_to_issue_outcome (cfg := cfg) (bounds := bounds) (gs := gs) (startID := startID)
       (u := u) (sMid := sMid) (ops := ops) (mkEntry := mkEntry) (basis := basis)
       (pages := pages) (o := o) (header := header) (actor := actor)

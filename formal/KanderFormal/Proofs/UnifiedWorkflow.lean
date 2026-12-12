@@ -319,7 +319,7 @@ theorem unified_rework_residual_takeover_to_issue_witness :
     .stepResidual rfl (fun _ => trivial) (fun hIn => False.elim hIn)
       ⟨.joint, rfl, .stepJointPreDelivery (fun _ h => by dsimp [jReady] at h; cases h) hResDirect⟩
   -- Step 2: upgraded 4-member multi-takeover witness BEFORE residual wrap-up/done (`PMQA-002` causal order!)
-  obtain ⟨_, _, _, _, mtEnd, p1, p2a, p2b, p2c, p3, _, _, _, _, _, hMtOut, hC3, hT4, hCom3, hCom4, hRef1, hAdv1, _⟩ :=
+  obtain ⟨_, _, _, _, mtEnd, p1, p2a, p2b, p2c, p3, _, _, _, _, _, hMtOut, hC3, hT4, hCom3, hCom4, hRef1, hAdv1, _, _, _⟩ :=
     MultiTakeoverProgress.multi_takeover_four_member_witness
   let pMt := p1.append (p2a.append (p2b.append (p2c.append p3)))
   let u4 : UnifiedState := { u3 with multiTakeover := mtEnd }
@@ -525,7 +525,7 @@ theorem neg_stale_generation_blocks_unified_write_and_confirm
       { MultiTakeoverModel.initialState MultiTakeoverProgress.witnessBounds [.deliver] 1 with
         review := .reviewed, coord := ⟨2, 1, true⟩,
         target := ⟨1, 1, 2, true, 2, 3, false, 1, true⟩,
-        remote := ⟨1, true, 1⟩ }) :
+        remote := ⟨1, true, 1, some 1, []⟩ }) :
     ∀ v, UnifiedStep cfg u v →
       v.multiTakeover.target.ph ≠ 3 ∧ v.multiTakeover.committedExecs 1 = none := by
   intro v hStep

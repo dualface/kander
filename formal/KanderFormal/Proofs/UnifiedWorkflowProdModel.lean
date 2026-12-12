@@ -17,75 +17,25 @@ open KanderFormal UnifiedWorkflow
 inductive ProdWriteEntry where
   -- 58 mutating non-GET business HTTP routes (excluding POST /api/v1/server/shutdown
   -- and excluding the 5 read-only POST queries which live strictly in ProdReadEntry!)
-  | postServerImport
-  | postServerGC
-  | postProjectImport
-  | postProjects
-  | putProjectPolicy
-  | postProjectBinding
-  | postTasks
-  | putTaskDocument
-  | postTaskMove
-  | postTaskConfirm
-  | postTaskAssignee
-  | postTaskDecisionHuman
-  | postTaskDecisionLeader
-  | postTaskDecisionMode
-  | putTaskResiduals
-  | postResidualsTriageAgent
-  | postResidualsTriageHuman
-  | postResidualsTriageLeader
-  | postResidualsAcceptHuman
-  | postResidualsAcceptLeader
-  | postTaskClaim
-  | postTaskTakeover
-  | postTaskReclaim
-  | postTaskExecution
-  | postTaskRenew
-  | postTaskRequests
-  | postTaskRequestAnswer
-  | postReviewsPlan
-  | postReviewsBatchAggregate
-  | postReviewsClose
-  | postReviewsAction
-  | postReviewsRuntimePrepare
-  | postReviewsRuntimeAction
-  | postTaskObservation
-  | postGroupClaim
-  | postGroupRenew
-  | postGroupObservation
-  | postGroupRelease
-  | postGroupReconcile
-  | postGroupRemoveMember
-  | postGroupRecover
-  | postDispatchAction
-  | postTaskDeliveries
-  | postIntegrationClaim
-  | postIntegrationRosterParts
-  | postIntegrationRosterClaim
-  | postIntegrationRenew
-  | postIntegrationAction
-  | postIssuesImport
-  | postIssuesResultsSave
-  | postPublications
-  | postPublicationRosterParts
-  | postPublicationConfirm
-  | postHostHeartbeat
-  | postStartOrders
-  | postStartOrderAccept
-  | postStartOrderFail
-  | postStartOrderCancel
+  | postServerImport | postServerGC | postProjectImport | postProjects
+  | putProjectPolicy | postProjectBinding | postTasks | putTaskDocument
+  | postTaskMove | postTaskConfirm | postTaskAssignee | postTaskDecisionHuman
+  | postTaskDecisionLeader | postTaskDecisionMode | putTaskResiduals | postResidualsTriageAgent
+  | postResidualsTriageHuman | postResidualsTriageLeader | postResidualsAcceptHuman | postResidualsAcceptLeader
+  | postTaskClaim | postTaskTakeover | postTaskReclaim | postTaskExecution
+  | postTaskRenew | postTaskRequests | postTaskRequestAnswer | postReviewsPlan
+  | postReviewsBatchAggregate | postReviewsClose | postReviewsAction | postReviewsRuntimePrepare
+  | postReviewsRuntimeAction | postTaskObservation | postGroupClaim | postGroupRenew
+  | postGroupObservation | postGroupRelease | postGroupReconcile | postGroupRemoveMember
+  | postGroupRecover | postDispatchAction | postTaskDeliveries | postIntegrationClaim
+  | postIntegrationRosterParts | postIntegrationRosterClaim | postIntegrationRenew | postIntegrationAction
+  | postIssuesImport | postIssuesResultsSave | postPublications | postPublicationRosterParts
+  | postPublicationConfirm | postHostHeartbeat | postStartOrders | postStartOrderAccept
+  | postStartOrderFail | postStartOrderCancel
   -- 10 background loops outside HTTP
-  | loopBoardRecovery
-  | loopWorkerServe
-  | loopSessionIntegrate
-  | loopArchiveCleanupCompaction
-  | loopStartOrderSweeper
-  | loopWorkerHostAgent
-  | loopIssueResultClient
-  | loopOfflineImport
-  | loopRebuildWorkerRecovery
-  | loopStartupOpenReopen
+  | loopBoardRecovery | loopWorkerServe | loopSessionIntegrate | loopArchiveCleanupCompaction
+  | loopStartOrderSweeper | loopWorkerHostAgent | loopIssueResultClient | loopOfflineImport
+  | loopRebuildWorkerRecovery | loopStartupOpenReopen
   deriving DecidableEq, Repr
 
 def ProdWriteEntry.all : List ProdWriteEntry :=
@@ -121,51 +71,19 @@ theorem prodWriteEntry_complete (e : ProdWriteEntry) : e ∈ ProdWriteEntry.all 
 
 inductive ProdReadEntry where
   -- 36 state-sensitive GET routes (excluding 3 probes + GET /api/v1/server)
-  | getProjects
-  | getProject
-  | getProjectPolicy
-  | getTasks
-  | getTask
-  | getTaskDocument
-  | getTaskDecisions
-  | getTaskExecutionRecord
-  | getTaskExecution
-  | getTaskRequests
-  | getTaskDelivery
-  | getTaskDispatch
-  | getTaskDispatchReviewRange
-  | getTaskDispatchValidate
-  | getTaskIntegration
-  | getTaskEvidenceCleanup
-  | getGroup
-  | getGroupEvidenceCleanup
-  | getIntegration
-  | getIntegrationExecution
-  | getIntegrationObservation
-  | getResiduals
-  | getResidualItem
-  | getReviewPlan
-  | getReviewBatch
-  | getReviewBatchView
-  | getReviewRun
-  | getReviewEvidence
-  | getReviewEvidenceIncremental
-  | getReviewEvidenceStatus
-  | getReviewProgress
-  | getPublication
-  | getIssuesIndex
-  | getEvents
-  | getHosts
-  | getStartOrder
+  | getProjects | getProject | getProjectPolicy | getTasks
+  | getTask | getTaskDocument | getTaskDecisions | getTaskExecutionRecord
+  | getTaskExecution | getTaskRequests | getTaskDelivery | getTaskDispatch
+  | getTaskDispatchReviewRange | getTaskDispatchValidate | getTaskIntegration | getTaskEvidenceCleanup
+  | getGroup | getGroupEvidenceCleanup | getIntegration | getIntegrationExecution
+  | getIntegrationObservation | getResiduals | getResidualItem | getReviewPlan
+  | getReviewBatch | getReviewBatchView | getReviewRun | getReviewEvidence
+  | getReviewEvidenceIncremental | getReviewEvidenceStatus | getReviewProgress | getPublication
+  | getIssuesIndex | getEvents | getHosts | getStartOrder
   -- 5 read-only POST queries (NEVER in ProdWriteEntry!)
-  | queryReviewsMembers
-  | queryCheck
-  | querySnapshot
-  | queryGroupFacts
-  | queryIssuesResultsView
+  | queryReviewsMembers | queryCheck | querySnapshot | queryGroupFacts | queryIssuesResultsView
   -- 2 embedded Go APIs
-  | embeddedTaskAccess
-  | embeddedSubscribe
+  | embeddedTaskAccess | embeddedSubscribe
   deriving DecidableEq, Repr
 
 def ProdReadEntry.all : List ProdReadEntry :=
@@ -248,31 +166,37 @@ def OnlyMtClaimAcquire (u u' : UnifiedState) : Prop :=
 
 def OnlyMtClaimTakeover (u u' : UnifiedState) : Prop :=
   MemberSlotsRel (fun m m' =>
-    m'.card = m.card ∧ m'.claim.gen = m.claim.gen + 1 ∧
+    m'.card = m.card ∧ m'.claim.st = 2 ∧ m'.claim.gen = m.claim.gen + 1 ∧ m'.claim.live = true ∧
     m'.delivery = m.delivery ∧ m'.cardRev = m.cardRev ∧ m'.dispatch = m.dispatch ∧
     m'.archivedRecord = m.archivedRecord ∧ m'.doneResult = m.doneResult) u u'
 
 def OnlyMtClaimReclaim (u u' : UnifiedState) : Prop :=
   MemberSlotsRel (fun m m' =>
-    m.card.col = 3 ∧ m'.card.col = 2 ∧ m'.claim.gen = m.claim.gen + 1 ∧
+    m.card.col = 3 ∧ m'.card.col = 2 ∧ m'.claim.st = 2 ∧ m'.claim.gen = m.claim.gen + 1 ∧ m'.claim.live = true ∧
     m'.delivery = m.delivery ∧ m'.cardRev = m.cardRev ∧ m'.dispatch = m.dispatch ∧
     m'.archivedRecord = m.archivedRecord ∧ m'.doneResult = m.doneResult) u u'
 
 def OnlyMtClaimRenew (u u' : UnifiedState) : Prop :=
   MemberSlotsRel (fun m m' =>
-    m'.card = m.card ∧ m'.claim.gen = m.claim.gen ∧ m'.claim.live = true ∧
+    m'.card = m.card ∧ m'.claim.st = 2 ∧ m'.claim.gen = m.claim.gen ∧ m'.claim.live = true ∧
     m'.delivery = m.delivery ∧ m'.cardRev = m.cardRev ∧ m'.dispatch = m.dispatch ∧
     m'.archivedRecord = m.archivedRecord ∧ m'.doneResult = m.doneResult) u u'
 
-def OnlyMtClaimExpireRelease (u u' : UnifiedState) : Prop :=
+def OnlyMtClaimRelease (u u' : UnifiedState) : Prop :=
   MemberSlotsRel (fun m m' =>
-    m'.card = m.card ∧ m'.claim.gen = m.claim.gen ∧ m'.claim.live = false ∧
+    m'.card = m.card ∧ m.claim.st = 2 ∧ m'.claim.st = 3 ∧ m'.claim.gen = m.claim.gen ∧ m'.claim.live = false ∧
+    m'.delivery = m.delivery ∧ m'.cardRev = m.cardRev ∧ m'.dispatch = m.dispatch ∧
+    m'.archivedRecord = m.archivedRecord ∧ m'.doneResult = m.doneResult) u u'
+
+def OnlyMtClaimExpire (u u' : UnifiedState) : Prop :=
+  MemberSlotsRel (fun m m' =>
+    m'.card = m.card ∧ m'.claim.st = m.claim.st ∧ m'.claim.gen = m.claim.gen ∧ m.claim.live = true ∧ m'.claim.live = false ∧
     m'.delivery = m.delivery ∧ m'.cardRev = m.cardRev ∧ m'.dispatch = m.dispatch ∧
     m'.archivedRecord = m.archivedRecord ∧ m'.doneResult = m.doneResult) u u'
 
 def OnlyMtClaimAudit (u u' : UnifiedState) : Prop :=
   MemberSlotsRel (fun m m' =>
-    m'.card = m.card ∧ m'.cycleBound = false ∧
+    m'.card = m.card ∧ m'.claim.st = 4 ∧ m'.claim.gen = m.claim.gen + 1 ∧ m'.claim.live = false ∧ m'.cycleBound = false ∧
     m'.delivery = m.delivery ∧ m'.cardRev = m.cardRev ∧ m'.dispatch = m.dispatch ∧
     m'.archivedRecord = m.archivedRecord ∧ m'.doneResult = m.doneResult) u u'
 
@@ -378,8 +302,12 @@ def OnlyResIntakeMove (u u' : UnifiedState) : Prop :=
   OnlyResidual u u' ∧
   ∃ xs xs', u.residual.core = .singleBatch (.intake xs) ∧ u'.residual.core = .singleBatch (.intake xs')
 
+def CoreIsWrap : ResidualProgress.FlowCore → Prop
+  | .singleBatch (.wrap ..) | .jointReview (.delivery (.wrap ..)) => True
+  | _ => False
+
 def OnlyResWrapDispatch (u u' : UnifiedState) : Prop :=
-  OnlyResidual u u' ∧ InDeliveryCore u.residual.core ∧
+  OnlyResidual u u' ∧ CoreIsWrap u.residual.core ∧ CoreIsWrap u'.residual.core ∧
   u'.residual.slots.map (·.doneCommitted) = u.residual.slots.map (·.doneCommitted) ∧
   u'.residual.ledger.cards = u.residual.ledger.cards
 
@@ -388,12 +316,16 @@ def OnlyResFinishDone (u u' : UnifiedState) : Prop :=
   u'.residual.slots.map (·.doneCommitted) ≠ u.residual.slots.map (·.doneCommitted)
 
 /-- Constructor-category route authorization predicate `entryAllows`:
-maps EVERY SINGLE ONE of the 68 mutating `ProdWriteEntry` entries (58 mutating
-non-GET HTTP routes + 10 background loops, with ZERO wildcard fallback and ZERO
-read-only POST queries) to its exact disjoint transition category — separating
-claim acquire / takeover / reclaim / renew / expire-release / audit / delivery /
-dispatch / done / cancel, and separating residual ledger-only writes from joint
-review, paged upload, delivery transfer, wrap dispatch, and `done` completion. -/
+maps all 68 mutating `ProdWriteEntry` entries (58 mutating non-GET HTTP routes
++ 10 background loops, ZERO wildcard fallback, ZERO read-only POST queries) to
+their exact transition categories — with 7 pairwise-disjoint member-claim
+categories (`Acquire`, `Takeover`, `Reclaim`, `Renew`, `Release`, `Expire`,
+`Audit`) matching the production Go handlers (`execution.go` for `release`,
+`observations.go` for receipt-only observation, `group_recovery.go` for `audit`),
+`OnlyResWrapDispatch` locked to `CoreIsWrap` on both pre- and post-states (so
+wrap dispatch cannot execute transfer/receipt/transport/upload/seal steps), and
+multi-route categories shared only where multiple production routes trigger the
+same transition (e.g., `postTaskMove`/`postTaskConfirm` on `OnlyResFinishDone`). -/
 def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   match entry with
   -- Server/project admin & control-plane routes
@@ -404,7 +336,7 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postProjectBinding => OnlyBinding u u'
   | .postHostHeartbeat => OnlyHostReg u u'
   | .postIssuesImport => OnlyIssueImport u u'
-  -- Task lifecycle, documents, decisions & claims (disjoint constructor categories)
+  -- Task lifecycle, documents, decisions & pairwise-disjoint claim categories
   | .postTasks => OnlyCardMgmt u u'
   | .putTaskDocument => OnlyCardMgmt u u' ∨ OnlyEvidenceDoc u u'
   | .postTaskMove =>
@@ -419,8 +351,8 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postTaskTakeover => OnlyMtClaimTakeover u u'
   | .postTaskReclaim => OnlyMtClaimReclaim u u'
   | .postTaskRenew => OnlyMtClaimRenew u u'
-  | .postTaskExecution => OnlyServerReceipt u u' ∨ OnlyMtClaimAudit u u'
-  | .postTaskObservation => OnlyServerReceipt u u' ∨ OnlyMtClaimExpireRelease u u'
+  | .postTaskExecution => OnlyServerReceipt u u' ∨ OnlyMtClaimRelease u u'
+  | .postTaskObservation => OnlyServerReceipt u u'
   | .postTaskDeliveries => OnlyMtDelivery u u'
   -- Residual ledger routes (STRICTLY ledger-only: CANNOT touch residual.core or slots!)
   | .putTaskResiduals | .postResidualsTriageAgent | .postResidualsTriageHuman
@@ -438,9 +370,10 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postReviewsRuntimePrepare | .postReviewsRuntimeAction =>
     OnlyServerReceipt u u' ∨ OnlyReviewPub u u'
   | .postPublications | .postPublicationRosterParts | .postPublicationConfirm => OnlyReviewPub u u'
-  -- Coordinator group leases, membership & reconciliation
+  -- Coordinator group leases, membership & reconciliation/recovery
   | .postGroupClaim | .postGroupRenew | .postGroupObservation | .postGroupRelease => OnlyMtCoord u u'
-  | .postGroupReconcile | .postGroupRecover => OnlyDynReopen u u' ∨ OnlyTargetRewrite u u'
+  | .postGroupReconcile => OnlyDynReopen u u' ∨ OnlyTargetRewrite u u'
+  | .postGroupRecover => OnlyMtClaimAudit u u' ∨ OnlyDynReopen u u' ∨ OnlyTargetRewrite u u'
   | .postGroupRemoveMember => OnlyMtIntakeOrCancel u u' ∨ OnlyDynStray u u' ∨ OnlyDynReopen u u'
   -- Dispatches & integration target execution
   | .postDispatchAction => OnlyMtDispatch u u' ∨ OnlyPreDispatch u u' ∨ OnlyResWrapDispatch u u'
@@ -458,7 +391,7 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .loopStartupOpenReopen => OnlyStartupLease u u'
   | .loopRebuildWorkerRecovery => OnlyMaint u u'
   | .loopBoardRecovery =>
-    OnlyMaint u u' ∨ OnlyMtClaimExpireRelease u u' ∨ OnlyMtCoord u u' ∨
+    OnlyMaint u u' ∨ OnlyMtClaimExpire u u' ∨ OnlyMtCoord u u' ∨
     OnlyMtUpload u u' ∨ OnlyMtTargetOnly u u'
 
 /-! ## Concrete 5-Surface Production State (`ProdState`) with Persisted `claimExpiresAt` -/
@@ -869,11 +802,26 @@ theorem project_applyUnifiedToProd (p : ProdState) (renewTask : Option Nat) (u' 
     project (applyUnifiedToProd p renewTask u') = u' := by
   rfl
 
+/-- True iff slot `i` in `u → u'` is the live renewed claim slot with `taskID = tid`. -/
+def RenewTargetSlot (u u' : UnifiedState) (tid : Nat) : Prop :=
+  ∃ (i : Nat) (m m' : MultiTakeoverModel.MemberSlot),
+    u.multiTakeover.members[i]? = some m ∧ u'.multiTakeover.members[i]? = some m' ∧
+    m.taskID = tid ∧ m'.taskID = tid ∧ m'.claim.st = 2 ∧ m'.claim.live = true ∧
+    m'.claim.gen = m.claim.gen
+
+/-- Bidirectional binding between `.postTaskRenew` and `renewTask` (`PMQA-001(c)`):
+every `.postTaskRenew` step MUST carry `renewTask = some tid` bound to the actual
+renewed slot (so `updateClaimExpiry` unconditionally writes `now + 30`, matching
+`internal/server/project.go:690-691`), and no other route may set `renewTask`. -/
+def RenewBinding (entry : ProdWriteEntry) (renewTask : Option Nat) (u u' : UnifiedState) : Prop :=
+  (entry = .postTaskRenew → ∃ tid, renewTask = some tid ∧ RenewTargetSlot u u' tid) ∧
+  (∀ tid, renewTask = some tid → entry = .postTaskRenew ∧ RenewTargetSlot u u' tid)
+
 inductive ProdStep (cfg : UnifiedConfig) : ProdState → ProdState → Prop where
   | execUnified (entry : ProdWriteEntry) (renewTask : Option Nat) {p : ProdState} {u' : UnifiedState}
       (hStep : UnifiedStep cfg (project p) u')
       (hAllows : entryAllows entry (project p) u')
-      (hRenew : renewTask.isSome → entry = .postTaskRenew) :
+      (hRenew : RenewBinding entry renewTask (project p) u') :
       ProdStep cfg p (applyUnifiedToProd p renewTask u')
   | invalidateIndex {p : ProdState} :
       ProdStep cfg p { p with taskIndex := { p.taskIndex with rebuilding := true } }
@@ -904,13 +852,14 @@ inductive ProdWriteRequest where
   | targetConfirm (reqGen reqCoordGen reqRev : Nat)
   | indexedListQuery
   | issueAdmit (gs : List WorkflowProgress.Goal) (ev : IssueProviderJoint.GroupWorkEvidence)
-  | routeDispatch (entry : ProdWriteEntry) (uNext : UnifiedState)
+  | routeDispatch (entry : ProdWriteEntry) (renewTask : Option Nat) (uNext : UnifiedState)
 
-/-- Concrete operational request evaluator: EVERY accepted mutating branch
-executes its production Lean kernel, applies `applyUnifiedToProd`, and refines
-strictly to `ProdStep.execUnified` (proved universally in
-`evalProdWrite_accepted_refines_prodStep`), while EVERY rejected branch returns
-`.rejected err p` preserving `p` and `readView p`. -/
+/-- Request evaluator (`PMQA-001(d)`): the four concrete operational constructors
+(`memberRenew`, `targetConfirm`, `indexedListQuery`, `issueAdmit`) execute the
+production Lean kernels/evaluators directly, while the generic specification-level
+`routeDispatch` constructor decides `UnifiedStep ∧ entryAllows ∧ RenewBinding` via
+`Classical.propDecidable`. Every accepted branch refines to `ProdStep`, and every
+rejected branch returns `.rejected err p` preserving `p` and `readView p`. -/
 noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
     ProdWriteRequest → ProdWriteOutcome
   | .memberRenew idx presGen presTokGen =>
@@ -931,9 +880,13 @@ noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
           .accepted (applyUnifiedToProd p (some m.taskID) { project p with multiTakeover := mt' })
   | .targetConfirm reqGen reqCoordGen reqRev =>
     let mt := p.controlFiles.multiTakeover
+    let remoteOk : Bool :=
+      MultiTakeoverModel.remoteRosterClean mt.remote mt.members &&
+      mt.remote.landedRoster.all (fun x => mt.reservedMembers x.1 == some x.2) &&
+      (mt.target.ct || mt.remote.landedExecGen == some mt.target.gen)
     if p.boardFiles.issueSys.isSome then .rejected .admissionBlocked p
     else if mt.review == .reviewed && !p.boardFiles.reviewGateCleared then .rejected .invalidTransition p
-    else if !mt.remote.reviewed then .rejected .staleTargetIntegration p
+    else if !remoteOk then .rejected .staleTargetIntegration p
     else
       match step ServerGroupLease.M mt.bounds.coordParams (ServerGroupLease.enc mt.coord)
               ⟨"standing", [natV reqCoordGen]⟩,
@@ -963,11 +916,12 @@ noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
       match admitFromUnified gs (project p) ev with
       | none => .rejected .admissionBlocked p
       | some sys0 => .accepted (applyUnifiedToProd p none { project p with issueSys := some sys0 })
-  | .routeDispatch entry uNext =>
+  | .routeDispatch entry renewTask uNext =>
     letI := Classical.propDecidable
-    if UnifiedStep cfg (project p) uNext ∧ entryAllows entry (project p) uNext then
-      .accepted (applyUnifiedToProd p none uNext)
-    else if UnifiedStep cfg (project p) uNext then
+    if UnifiedStep cfg (project p) uNext ∧ entryAllows entry (project p) uNext ∧
+        RenewBinding entry renewTask (project p) uNext then
+      .accepted (applyUnifiedToProd p renewTask uNext)
+    else if UnifiedStep cfg (project p) uNext ∧ ¬ entryAllows entry (project p) uNext then
       .rejected .routeDisallowed p
     else
       .rejected .invalidTransition p

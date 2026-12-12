@@ -65,10 +65,13 @@ def resultCode : WorkflowRecords.Result → Nat
   | .duplicate => 4
   | .wontfix => 5
 
-/-- One slot in an arbitrary finite ordered group roster. -/
+/-- One slot in an arbitrary finite ordered group roster. `inGroup` mirrors
+`card.TaskGroup != ""` (`internal/board/prune.go:589`); group multi-takeover
+slots carry `inGroup = true` while `inGroup = false` fails `retainWithdrawal`. -/
 structure MemberSlot where
   taskID : Nat
   goal : Goal
+  inGroup : Bool := true
   card : CardLifecycle.Card
   claim : ServerClaim.Cl
   delivery : ServerDelivery.Dl
@@ -83,6 +86,7 @@ structure MemberSlot where
 def initSlot (taskID : Nat) (goal : Goal) : MemberSlot where
   taskID := taskID
   goal := goal
+  inGroup := true
   card := ⟨0, false, 0, false⟩
   claim := ⟨false, 0, 0, false⟩
   delivery := ⟨0, 0, 0, 0, false⟩
@@ -117,21 +121,26 @@ structure UploadSession where
   coordGen : Nat
 
 /-- One submitted in-flight Git CAS push attempt carrying owner generation,
-authority generation, expected base ref OID, and target reviewed ref OID. -/
+authority generation, expected base ref OID, target ref OID, and the ordered
+`(taskID, claim.gen)` contributor roster baked into the pushed commit. -/
 structure InFlightAttempt where
   execGen : Nat
   authGen : Nat
   expectedRef : Nat
   targetRef : Nat
+  roster : List (Nat × Nat)
   settled : Bool
   deriving DecidableEq, Repr
 
-/-- Remote target ref state: current ref OID (`0` = base, `1` = reviewed),
-reviewed indicator, and total successful Git CAS advances. -/
+/-- Remote target ref state: current ref OID (`0` = base, `k` = `k`-th CAS
+advance), reviewed indicator, total successful Git CAS advances, and the
+execution generation and contributor roster of the currently landed commit. -/
 structure RemoteTarget where
   ref : Nat
   reviewed : Bool
   advances : Nat
+  landedExecGen : Option Nat := none
+  landedRoster : List (Nat × Nat) := []
   deriving DecidableEq, Repr
 
 /-- Immutable committed execution record written under `integrations/<id>/executions/<gen>`. -/
@@ -166,7 +175,7 @@ def initialState (bounds : MultiBounds) (gs : List Goal) (startID : Nat := 1) : 
   reservedMembers := fun _ => none
   committedExecs := fun _ => none
   inFlightPushes := []
-  remote := ⟨0, false, 0⟩
+  remote := ⟨0, false, 0, none, []⟩
 
 def goals (s : MultiState) : List Goal := s.members.map (·.goal)
 
@@ -194,6 +203,17 @@ def rosterMemberMap (members : List MemberSlot) : Nat → Option Nat :=
     match members.find? (fun m => m.taskID == tid) with
     | some m => if standingReviewSlot m then some m.claim.gen else none
     | none => none
+
+/-- Ordered `(taskID, claim.gen)` snapshot of live standing review contributors
+carried by a push attempt and recorded on `RemoteTarget.landedRoster`. -/
+def rosterPairs (members : List MemberSlot) : List (Nat × Nat) :=
+  members.filterMap fun m => if standingReviewSlot m then some (m.taskID, m.claim.gen) else none
+
+/-- True iff the remote target has been reviewed and its landed commit roster
+exactly matches the current live standing review contributors (no withdrawn or
+superseded member and no missing live contributor). -/
+def remoteRosterClean (r : RemoteTarget) (members : List MemberSlot) : Bool :=
+  r.reviewed && (r.landedRoster == rosterPairs members)
 
 /-- Filter the reserved snapshot against live runtime member standing at
 confirmation time. Any member withdrawn/archived after reservation (including
@@ -280,9 +300,11 @@ def CancelEvidenceGuard (m : MemberSlot) (rec : ArchiveRecord) : Prop :=
     [rec.reason, rec.result == .cancelled, rec.reference != .missing, rec.reference == .authorized] = true
 
 /-- Pure Git compare-and-swap update (`--force-with-lease=<expectedRef>`) on
-`RemoteTarget`. Depends only on `r.ref == expectedRef`, NOT on `r.reviewed`. -/
-def applyRemoteCAS (r : RemoteTarget) (expectedRef targetRef : Nat) : RemoteTarget :=
-  if r.ref == expectedRef then ⟨targetRef, true, r.advances + 1⟩ else r
+`RemoteTarget`. Depends only on `r.ref == expectedRef`, recording the winning
+attempt's `execGen` and `roster` when CAS succeeds. -/
+def applyRemoteCAS (r : RemoteTarget) (expectedRef targetRef execGen : Nat)
+    (roster : List (Nat × Nat)) : RemoteTarget :=
+  if r.ref == expectedRef then ⟨targetRef, true, r.advances + 1, some execGen, roster⟩ else r
 
 /-- Update a single in-flight push attempt at index `idx`. -/
 def settleAttemptAt (ps : List InFlightAttempt) (idx : Nat) : List InFlightAttempt :=
@@ -361,7 +383,7 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
       (hCan : m.goal = .cancel)
       (hCol : m.card.col < 4)
       (hGuard : CancelEvidenceGuard m rec)
-      (hRetain : memberAccepts "retainWithdrawal" [!s.members.isEmpty, c'.col == 5] = true)
+      (hRetain : memberAccepts "retainWithdrawal" [m.inGroup, c'.col == 5] = true)
       (hMove : step CardLifecycle.M MultiBounds.cardParams (CardLifecycle.enc m.card)
         ⟨"move", [enumV 5, boolV true]⟩ = some (CardLifecycle.enc c'))
       (hClaim : (m.claim.held = false ∧ cl' = m.claim) ∨
@@ -382,7 +404,7 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
       (hTargetActive : s.target.st = 1 ∧ (s.target.ph = 1 ∨ s.target.ph = 2))
       (hReserved : s.reservedMembers m.taskID = some m.claim.gen)
       (hGuard : CancelEvidenceGuard m rec)
-      (hRetain : memberAccepts "retainWithdrawal" [!s.members.isEmpty, c'.col == 5] = true)
+      (hRetain : memberAccepts "retainWithdrawal" [m.inGroup, c'.col == 5] = true)
       (hMove : step CardLifecycle.M MultiBounds.cardParams (CardLifecycle.enc m.card)
         ⟨"move", [enumV 5, boolV true]⟩ = some (CardLifecycle.enc c'))
       (hLeave : step ServerClaim.M s.bounds.claimParams (ServerClaim.enc m.claim)
@@ -529,7 +551,7 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
       (hFit : fits (goals s))
       (hLive : 0 < (goals s).count .deliver)
       (hReady : ∀ m ∈ s.members, MemberReadyForIntegration s.bounds m)
-      (hCont : contained = s.remote.reviewed)
+      (hCont : contained = remoteRosterClean s.remote s.members)
       (hCoord : step ServerGroupLease.M s.bounds.coordParams (ServerGroupLease.enc s.coord)
         ⟨"standing", [natV actorGen]⟩ = some (ServerGroupLease.enc s.coord))
       (hGuard : step ServerIntegration.M s.bounds.targetParams (ServerIntegration.enc s.target)
@@ -551,7 +573,7 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
         (uploadPageMembers u.stored) (currentVersions s) = true)
       (hLive : 0 < (goals s).count .deliver)
       (hReady : ∀ m ∈ s.members, MemberReadyForIntegration s.bounds m)
-      (hCont : contained = s.remote.reviewed)
+      (hCont : contained = remoteRosterClean s.remote s.members)
       (hCoord : step ServerGroupLease.M s.bounds.coordParams (ServerGroupLease.enc s.coord)
         ⟨"standing", [natV actorGen]⟩ = some (ServerGroupLease.enc s.coord))
       (hGuard : step ServerIntegration.M s.bounds.targetParams (ServerIntegration.enc s.target)
@@ -597,7 +619,7 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
           boolV true, boolV true, natV expRev, boolV room, boolV true, boolV true]⟩ = some (ServerIntegration.enc it')) :
       MultiTakeoverStep s { s with
         target := it'
-        inFlightPushes := s.inFlightPushes ++ [⟨it'.gen, it'.au, s.reservedRef, s.reservedRef + 1, false⟩] }
+        inFlightPushes := s.inFlightPushes ++ [⟨it'.gen, it'.au, s.reservedRef, s.reservedRef + 1, rosterPairs s.members, false⟩] }
 
   | applyCurrentPush {s : MultiState} {idx : Nat} {att : InFlightAttempt}
       (hGet : s.inFlightPushes[idx]? = some att)
@@ -610,7 +632,7 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
         some (ServerIntegration.enc s.target)) :
       MultiTakeoverStep s { s with
         inFlightPushes := settleAttemptAt s.inFlightPushes idx
-        remote := applyRemoteCAS s.remote att.expectedRef att.targetRef }
+        remote := applyRemoteCAS s.remote att.expectedRef att.targetRef att.execGen att.roster }
 
   | applyRacedPush {s : MultiState} {idx : Nat} {att : InFlightAttempt}
       (hGet : s.inFlightPushes[idx]? = some att)
@@ -620,11 +642,13 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
           natV att.authGen, boolV true, boolV true, boolV true, boolV true]⟩ = none) :
       MultiTakeoverStep s { s with
         inFlightPushes := settleAttemptAt s.inFlightPushes idx
-        remote := applyRemoteCAS s.remote att.expectedRef att.targetRef }
+        remote := applyRemoteCAS s.remote att.expectedRef att.targetRef att.execGen att.roster }
 
   | confirmTarget {s : MultiState} {it' : ServerIntegration.It}
       (g tg ag expRev : Nat) (room : Bool)
-      (hReviewed : s.remote.reviewed = true)
+      (hRemoteClean : remoteRosterClean s.remote s.members = true)
+      (hRemoteReserved : ∀ p ∈ s.remote.landedRoster, s.reservedMembers p.1 = some p.2)
+      (hRemoteOwner : s.target.ct = true ∨ s.remote.landedExecGen = some s.target.gen)
       (hCoord : step ServerGroupLease.M s.bounds.coordParams (ServerGroupLease.enc s.coord)
         ⟨"standing", [natV ag]⟩ = some (ServerGroupLease.enc s.coord))
       (hGuard : step ServerIntegration.M s.bounds.targetParams (ServerIntegration.enc s.target)

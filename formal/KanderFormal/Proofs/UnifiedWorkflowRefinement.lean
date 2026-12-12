@@ -12,7 +12,7 @@ private theorem lift_nonTerminalBoard_entry {u : UnifiedState} {core core' : Res
     {slots l}
     (hEq : u.residual = ⟨core, slots, l⟩)
     (h : ResidualProgress.LiftBoardStep ResidualProgress.NonTerminalBoardStep core core') :
-    ∃ entry : ProdWriteEntry,
+    ∃ entry : ProdWriteEntry, entry ≠ .postTaskRenew ∧
       entryAllows entry u { u with residual := ⟨core', slots, l⟩ } := by
   have pick : ∀ {b b' : WorkflowProgress.Board},
       ResidualProgress.NonTerminalBoardStep b b' →
@@ -42,20 +42,20 @@ private theorem lift_nonTerminalBoard_entry {u : UnifiedState} {core core' : Res
   cases h with
   | @single b b' hb =>
     rcases pick hb with ⟨h1, h2⟩ | hUp | ⟨hNu1, hNu2, hTr⟩
-    · exact ⟨.postReviewsClose, Or.inr (Or.inr ⟨rfl, by simp [hEq], by simp [hEq],
+    · exact ⟨.postReviewsClose, by decide, Or.inr (Or.inr ⟨rfl, by simp [hEq], by simp [hEq],
         by simp [hEq, CoreIsReview, h1], Or.inl (by simp [CoreIsReview, h2])⟩)⟩
-    · exact ⟨.postIntegrationRosterParts, Or.inr ⟨rfl, by simp [hEq], by simp [hEq],
+    · exact ⟨.postIntegrationRosterParts, by decide, Or.inr ⟨rfl, by simp [hEq], by simp [hEq],
         by simp [hEq, CoreIsUpload]; exact hUp⟩⟩
-    · exact ⟨.postIntegrationAction, Or.inr (Or.inr ⟨rfl, by simp [hEq], by simp [hEq],
+    · exact ⟨.postIntegrationAction, by decide, Or.inr (Or.inr ⟨rfl, by simp [hEq], by simp [hEq],
         by simp [hEq, CoreIsPreDeliveryJoint], by simp [hEq, CoreIsUpload]; exact hNu1,
         by simp [CoreIsUpload]; exact hNu2, by simp [CoreIsTransfer]; exact hTr⟩)⟩
   | @joint b b' hb =>
     rcases pick hb with ⟨h1, h2⟩ | hUp | ⟨hNu1, hNu2, hTr⟩
-    · exact ⟨.postReviewsClose, Or.inr (Or.inr ⟨rfl, by simp [hEq], by simp [hEq],
+    · exact ⟨.postReviewsClose, by decide, Or.inr (Or.inr ⟨rfl, by simp [hEq], by simp [hEq],
         by simp [hEq, CoreIsReview, h1], Or.inl (by simp [CoreIsReview, h2])⟩)⟩
-    · exact ⟨.postIntegrationRosterParts, Or.inr ⟨rfl, by simp [hEq], by simp [hEq],
+    · exact ⟨.postIntegrationRosterParts, by decide, Or.inr ⟨rfl, by simp [hEq], by simp [hEq],
         by simp [hEq, CoreIsUpload]; exact hUp⟩⟩
-    · exact ⟨.postIntegrationAction, Or.inr (Or.inr ⟨rfl, by simp [hEq], by simp [hEq],
+    · exact ⟨.postIntegrationAction, by decide, Or.inr (Or.inr ⟨rfl, by simp [hEq], by simp [hEq],
         by simp [hEq, CoreIsPreDeliveryJoint],
         by simp [hEq, CoreIsUpload]; exact hNu1,
         by simp [CoreIsUpload]; exact hNu2, by simp [CoreIsTransfer]; exact hTr⟩)⟩
@@ -65,7 +65,7 @@ private theorem lift_residual_labeled_entry {u : UnifiedState} {r0 res' : Residu
     (hEq : u.residual = r0)
     (hNoHum : k.isHumanOrLeaderTriage = false)
     (hLab : ResidualProgress.LabeledStep k r0 res') :
-    ∃ entry : ProdWriteEntry, entryAllows entry u { u with residual := res' } := by
+    ∃ entry : ProdWriteEntry, entry ≠ .postTaskRenew ∧ entryAllows entry u { u with residual := res' } := by
   cases hLab with
   | stepNonTerminalBoard h =>
     exact lift_nonTerminalBoard_entry hEq h
@@ -74,29 +74,33 @@ private theorem lift_residual_labeled_entry {u : UnifiedState} {r0 res' : Residu
       cases j with
       | delivery b => exact absurd rfl (hPre b)
       | _ => trivial
-    exact ⟨.postReviewsAction, Or.inr (Or.inr ⟨rfl, by simp [hEq], by simp [hEq],
+    exact ⟨.postReviewsAction, by decide, Or.inr (Or.inr ⟨rfl, by simp [hEq], by simp [hEq],
       by simp [hEq, hRev], Or.inr (by simp [hEq, CoreIsPreDeliveryJoint]; exact hPre)⟩)⟩
   | advanceIntakeMember =>
-    exact ⟨.postTaskMove, Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, _, _, by rw [hEq], rfl⟩)))⟩
+    exact ⟨.postTaskMove, by decide, Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, _, _, by rw [hEq], rfl⟩)))⟩
   | archiveCancelledMember =>
-    exact ⟨.postTaskMove, Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, _, _, by rw [hEq], rfl⟩)))⟩
+    exact ⟨.postTaskMove, by decide, Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, _, _, by rw [hEq], rfl⟩)))⟩
   | @advanceWrapMember core bs as before after sl l w w' d hCore _ _ _ _ =>
-    have hIn : InDeliveryCore u.residual.core := by rw [hEq]; rcases hCore with rfl | rfl <;> trivial
+    have hWrap : CoreIsWrap u.residual.core := by rw [hEq]; rcases hCore with rfl | rfl <;> trivial
+    have hWrap' : CoreIsWrap (ResidualProgress.withBoard core (.wrap (bs ++ [some w'] ++ as))) := by
+      rcases hCore with rfl | rfl <;> trivial
     have hDoneEq :
         (ResidualProgress.replaceSlot before (ResidualProgress.nextWrapSlot sl w w' d) after).map
           (·.doneCommitted) = u.residual.slots.map (·.doneCommitted) := by
       rw [hEq]; simp [ResidualProgress.replaceSlot, nextWrapSlot_doneCommitted]
-    exact ⟨.postDispatchAction, Or.inr (Or.inr ⟨rfl, hIn, hDoneEq, by simp [hEq]⟩)⟩
+    exact ⟨.postDispatchAction, by decide, Or.inr (Or.inr ⟨rfl, hWrap, hWrap', hDoneEq, by simp [hEq]⟩)⟩
   | @authorizeWrapUpGrant core bs as before after sl l w _ _ hCore _ _ _ _ _ =>
-    have hIn : InDeliveryCore u.residual.core := by rw [hEq]; rcases hCore with rfl | rfl <;> trivial
+    have hWrap : CoreIsWrap u.residual.core := by rw [hEq]; rcases hCore with rfl | rfl <;> trivial
+    have hWrap' : CoreIsWrap (ResidualProgress.withBoard core (.wrap (bs ++ [some .prepared] ++ as))) := by
+      rcases hCore with rfl | rfl <;> trivial
     have hDoneEq :
         (ResidualProgress.replaceSlot before
           { sl with execEpoch := sl.execEpoch + 1, execAuth := none, wrapUpGrantActive := true } after).map
           (·.doneCommitted) = u.residual.slots.map (·.doneCommitted) := by
       rw [hEq]; simp [ResidualProgress.replaceSlot]
-    exact ⟨.postDispatchAction, Or.inr (Or.inr ⟨rfl, hIn, hDoneEq, by simp [hEq]⟩)⟩
-  | recordOrdinary => exact ⟨.putTaskResiduals, ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
-  | recordWrapUpGrant => exact ⟨.putTaskResiduals, ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
+    exact ⟨.postDispatchAction, by decide, Or.inr (Or.inr ⟨rfl, hWrap, hWrap', hDoneEq, by simp [hEq]⟩)⟩
+  | recordOrdinary => exact ⟨.putTaskResiduals, by decide, ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
+  | recordWrapUpGrant => exact ⟨.putTaskResiduals, by decide, ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
   | @completeWrapMember core bs as before after sl l l' _ hCore _ _ _ hNotDone _ _ _ _ _ =>
     have hIn : InDeliveryCore u.residual.core := by rw [hEq]; rcases hCore with rfl | rfl <;> trivial
     have hNe : (ResidualProgress.replaceSlot before
@@ -104,191 +108,216 @@ private theorem lift_residual_labeled_entry {u : UnifiedState} {r0 res' : Residu
         (·.doneCommitted) ≠ u.residual.slots.map (·.doneCommitted) := by
       rw [hEq]
       exact replaceSlot_doneCommitted_ne before after sl _ hNotDone rfl
-    exact ⟨.postTaskConfirm, Or.inr (Or.inr ⟨rfl, hIn, hNe⟩)⟩
+    exact ⟨.postTaskConfirm, by decide, Or.inr (Or.inr ⟨rfl, hIn, hNe⟩)⟩
   | @completeReplacement0 core _ _ s0 s1 s2 _ _ hCore _ _ hNotDone _ _ =>
     have hIn : InDeliveryCore u.residual.core := by rw [hEq]; rcases hCore with rfl | rfl <;> trivial
     have hNe : ([{ s0 with doneCommitted := true, execBound := false, wrapUpGrantActive := false }, s1, s2].map
         (·.doneCommitted)) ≠ u.residual.slots.map (·.doneCommitted) := by
       rw [hEq]; simp [hNotDone]
-    exact ⟨.postTaskConfirm, Or.inr (Or.inr ⟨rfl, hIn, hNe⟩)⟩
+    exact ⟨.postTaskConfirm, by decide, Or.inr (Or.inr ⟨rfl, hIn, hNe⟩)⟩
   | @completeReplacement1 core _ _ s0 s1 s2 _ _ hCore _ _ hNotDone _ _ =>
     have hIn : InDeliveryCore u.residual.core := by rw [hEq]; rcases hCore with rfl | rfl <;> trivial
     have hNe : ([s0, { s1 with doneCommitted := true, execBound := false, wrapUpGrantActive := false }, s2].map
         (·.doneCommitted)) ≠ u.residual.slots.map (·.doneCommitted) := by
       rw [hEq]; simp [hNotDone]
-    exact ⟨.postTaskConfirm, Or.inr (Or.inr ⟨rfl, hIn, hNe⟩)⟩
-  | proposeTriage => exact ⟨.postResidualsTriageAgent, ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
+    exact ⟨.postTaskConfirm, by decide, Or.inr (Or.inr ⟨rfl, hIn, hNe⟩)⟩
+  | proposeTriage => exact ⟨.postResidualsTriageAgent, by decide, ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
   | decideTriageHuman => simp [ResidualProgress.StepKind.isHumanOrLeaderTriage] at hNoHum
   | decideTriageLeader => simp [ResidualProgress.StepKind.isHumanOrLeaderTriage] at hNoHum
   | acceptProposalsHuman => simp [ResidualProgress.StepKind.isHumanOrLeaderTriage] at hNoHum
   | acceptProposalsLeader => simp [ResidualProgress.StepKind.isHumanOrLeaderTriage] at hNoHum
-  | pruneArchived => exact ⟨.loopArchiveCleanupCompaction, Or.inr ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
-  | deleteExternalTarget => exact ⟨.loopArchiveCleanupCompaction, Or.inr ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
+  | pruneArchived => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inr ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
+  | deleteExternalTarget => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inr ⟨rfl, by simp [hEq], by simp [hEq]⟩⟩
+
+private theorem renewBinding_of_ne {e : ProdWriteEntry} (hNe : e ≠ .postTaskRenew)
+    (u u' : UnifiedState) : RenewBinding e none u u' :=
+  ⟨fun h => absurd h hNe, fun _ h => by cases h⟩
 
 /-- Every abstract `UnifiedStep` — including every `MultiTakeoverStep` (37
 constructors), every `ResidualProgress.NoHumanTriageStep` (15 live constructors),
 and every `ControlPlaneStep` (13 constructors) — lifts to an owning mutating
-`ProdWriteEntry` satisfying constructor-category `entryAllows`! -/
+`ProdWriteEntry` and exact `renewTask` satisfying constructor-category
+`entryAllows` and bidirectional `RenewBinding` (`renewMember` passes
+`some m.taskID` so `claimExpiresAt` unconditionally refreshes to `now + 30`,
+while all other routes pass `none`)! -/
 theorem unifiedStep_lifts_to_prodStep {cfg : UnifiedConfig} {a : ProdState} {u' : UnifiedState}
     (hU : UnifiedStep cfg (project a) u') :
-    ∃ entry : ProdWriteEntry,
+    ∃ (entry : ProdWriteEntry) (renewTask : Option Nat),
       entryAllows entry (project a) u' ∧
-      ProdStep cfg a (applyUnifiedToProd a none u') := by
+      ProdStep cfg a (applyUnifiedToProd a renewTask u') := by
   cases hU with
   | stepStartOrder hs =>
-    exact ⟨.postStartOrders, rfl, .execUnified .postStartOrders none (.stepStartOrder hs) rfl (by simp)⟩
+    exact ⟨.postStartOrders, none, rfl, .execUnified .postStartOrders none (.stepStartOrder hs) rfl (renewBinding_of_ne (by decide) _ _)⟩
   | stepWorkerRequest hs =>
-    exact ⟨.postTaskRequests, rfl, .execUnified .postTaskRequests none (.stepWorkerRequest hs) rfl (by simp)⟩
+    exact ⟨.postTaskRequests, none, rfl, .execUnified .postTaskRequests none (.stepWorkerRequest hs) rfl (renewBinding_of_ne (by decide) _ _)⟩
   | stepPreExisting hSome hs =>
-    exact ⟨.postDispatchAction, Or.inr (Or.inl rfl),
-      .execUnified .postDispatchAction none (.stepPreExisting hSome hs) (Or.inr (Or.inl rfl)) (by simp)⟩
+    exact ⟨.postDispatchAction, none, Or.inr (Or.inl rfl),
+      .execUnified .postDispatchAction none (.stepPreExisting hSome hs) (Or.inr (Or.inl rfl)) (renewBinding_of_ne (by decide) _ _)⟩
   | stepDynamicStray hSome hs =>
-    exact ⟨.postReviewsAction, Or.inr (Or.inl rfl),
-      .execUnified .postReviewsAction none (.stepDynamicStray hSome hs) (Or.inr (Or.inl rfl)) (by simp)⟩
+    exact ⟨.postReviewsAction, none, Or.inr (Or.inl rfl),
+      .execUnified .postReviewsAction none (.stepDynamicStray hSome hs) (Or.inr (Or.inl rfl)) (renewBinding_of_ne (by decide) _ _)⟩
   | stepDynamicReopen hSome hs =>
-    exact ⟨.postGroupRemoveMember, Or.inr (Or.inr rfl),
-      .execUnified .postGroupRemoveMember none (.stepDynamicReopen hSome hs) (Or.inr (Or.inr rfl)) (by simp)⟩
+    exact ⟨.postGroupRemoveMember, none, Or.inr (Or.inr rfl),
+      .execUnified .postGroupRemoveMember none (.stepDynamicReopen hSome hs) (Or.inr (Or.inr rfl)) (renewBinding_of_ne (by decide) _ _)⟩
   | stepReviewPub hs =>
-    exact ⟨.postPublicationConfirm, rfl, .execUnified .postPublicationConfirm none (.stepReviewPub hs) rfl (by simp)⟩
+    exact ⟨.postPublicationConfirm, none, rfl, .execUnified .postPublicationConfirm none (.stepReviewPub hs) rfl (renewBinding_of_ne (by decide) _ _)⟩
   | clearReviewGate hUnset hCleared =>
-    exact ⟨.postReviewsClose, Or.inl rfl,
-      .execUnified .postReviewsClose none (.clearReviewGate hUnset hCleared) (Or.inl rfl) (by simp)⟩
+    exact ⟨.postReviewsClose, none, Or.inl rfl,
+      .execUnified .postReviewsClose none (.clearReviewGate hUnset hCleared) (Or.inl rfl) (renewBinding_of_ne (by decide) _ _)⟩
   | @stepMultiTakeover mt' hNoIss hGate hMt =>
-    have hPick : ∃ entry : ProdWriteEntry, entryAllows entry (project a) { project a with multiTakeover := mt' } := by
+    have hPick : ∃ (entry : ProdWriteEntry) (renewTask : Option Nat),
+        entryAllows entry (project a) { project a with multiTakeover := mt' } ∧
+        RenewBinding entry renewTask (project a) { project a with multiTakeover := mt' } := by
       cases hMt with
       | advanceToTodo hGet _ hMove =>
-        exact ⟨.postTaskMove, Or.inr (Or.inl (memberSlotsRel_setSlot hGet
-          ⟨rfl, rfl, rfl, rfl, Or.inl (card_move_col hMove)⟩))⟩
+        exact ⟨.postTaskMove, none, Or.inr (Or.inl (memberSlotsRel_setSlot hGet
+          ⟨rfl, rfl, rfl, rfl, Or.inl (card_move_col hMove)⟩)), renewBinding_of_ne (by decide) _ _⟩
       | claimMember hGet hCol hMove hClaim =>
         rw [ServerClaim.step_claim] at hClaim
         split at hClaim
         · have hEq := ServerClaim.enc_inj (Option.some.inj hClaim); subst hEq
-          exact ⟨.postTaskClaim, memberSlotsRel_setSlot hGet
-            ⟨hCol, card_move_col hMove, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
+          exact ⟨.postTaskClaim, none, memberSlotsRel_setSlot hGet
+            ⟨hCol, card_move_col hMove, rfl, rfl, rfl, rfl, rfl, rfl⟩, renewBinding_of_ne (by decide) _ _⟩
         · cases hClaim
       | submitMember _ _ hGet _ _ _ _ hMove _ _ =>
-        exact ⟨.postTaskDeliveries, memberSlotsRel_setSlot hGet
-          ⟨rfl, rfl, rfl, rfl, rfl, card_move_col hMove⟩⟩
+        exact ⟨.postTaskDeliveries, none, memberSlotsRel_setSlot hGet
+          ⟨rfl, rfl, rfl, rfl, rfl, card_move_col hMove⟩, renewBinding_of_ne (by decide) _ _⟩
       | republishMember _ _ hGet _ hCol _ _ _ _ _ =>
-        exact ⟨.postTaskDeliveries, memberSlotsRel_setSlot hGet
-          ⟨rfl, rfl, rfl, rfl, rfl, hCol⟩⟩
+        exact ⟨.postTaskDeliveries, none, memberSlotsRel_setSlot hGet
+          ⟨rfl, rfl, rfl, rfl, rfl, hCol⟩, renewBinding_of_ne (by decide) _ _⟩
       | archiveCancelMember _ hGet _ _ _ _ hMove _ =>
-        exact ⟨.postTaskMove, Or.inr (Or.inl (memberSlotsRel_setSlot hGet
-          ⟨rfl, rfl, rfl, rfl, Or.inr ⟨card_move_col hMove, rfl⟩⟩))⟩
+        exact ⟨.postTaskMove, none, Or.inr (Or.inl (memberSlotsRel_setSlot hGet
+          ⟨rfl, rfl, rfl, rfl, Or.inr ⟨card_move_col hMove, rfl⟩⟩)), renewBinding_of_ne (by decide) _ _⟩
       | withdrawAfterReserve _ hGet _ _ _ _ _ _ hMove _ =>
-        exact ⟨.postGroupRemoveMember, Or.inl (memberSlotsRel_setSlot hGet
-          ⟨rfl, rfl, rfl, rfl, Or.inr ⟨card_move_col hMove, rfl⟩⟩)⟩
+        exact ⟨.postGroupRemoveMember, none, Or.inl (memberSlotsRel_setSlot hGet
+          ⟨rfl, rfl, rfl, rfl, Or.inr ⟨card_move_col hMove, rfl⟩⟩), renewBinding_of_ne (by decide) _ _⟩
       | expireMember hGet hExp =>
         rw [ServerClaim.step_expire] at hExp
         split at hExp
-        · have h := ServerClaim.enc_inj (Option.some.inj hExp); subst h
-          exact ⟨.postTaskObservation, Or.inr (memberSlotsRel_setSlot hGet
-            ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩)⟩
+        · rename_i hLiveT
+          have h := ServerClaim.enc_inj (Option.some.inj hExp); subst h
+          exact ⟨.loopBoardRecovery, none, Or.inr (Or.inl (memberSlotsRel_setSlot hGet
+            ⟨rfl, rfl, rfl, hLiveT, rfl, rfl, rfl, rfl, rfl, rfl⟩)), renewBinding_of_ne (by decide) _ _⟩
         · cases hExp
-      | renewMember _ _ hGet hRen =>
+      | @renewMember idx m cl' _ _ hGet hRen =>
         rw [ServerClaim.step_renew] at hRen
         split at hRen
-        · have h := ServerClaim.enc_inj (Option.some.inj hRen); subst h
-          exact ⟨.postTaskRenew, memberSlotsRel_setSlot hGet
-            ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
+        · rename_i hc
+          have hEq := (ServerClaim.enc_inj (Option.some.inj hRen)).symm; subst hEq
+          have hSt2 : m.claim.st = 2 := hc.2.2.1
+          have hSlot : RenewTargetSlot (project a)
+              { project a with multiTakeover := { (project a).multiTakeover with
+                  members := MultiTakeoverModel.setSlot (project a).multiTakeover.members idx
+                    { m with claim := { m.claim with live := true } } } } m.taskID :=
+            ⟨idx, m, { m with claim := { m.claim with live := true } }, hGet,
+              by simp [MultiTakeoverModel.setSlot, List.getElem?_set_self (List.getElem?_eq_some_iff.mp hGet).1],
+              rfl, rfl, hSt2, rfl, rfl⟩
+          exact ⟨.postTaskRenew, some m.taskID,
+            memberSlotsRel_setSlot hGet ⟨rfl, hSt2, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+            ⟨fun _ => ⟨m.taskID, rfl, hSlot⟩, fun tid hT => by cases hT; exact ⟨rfl, hSlot⟩⟩⟩
         · cases hRen
       | releaseMember _ _ hGet hRel =>
         rw [ServerClaim.step_release] at hRel
         split at hRel
-        · have h := ServerClaim.enc_inj (Option.some.inj hRel); subst h
-          exact ⟨.postTaskObservation, Or.inr (memberSlotsRel_setSlot hGet
-            ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩)⟩
+        · rename_i hc
+          have hEq := (ServerClaim.enc_inj (Option.some.inj hRel)).symm; subst hEq
+          exact ⟨.postTaskExecution, none, Or.inr (memberSlotsRel_setSlot hGet
+            ⟨rfl, hc.2.2.1, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩), renewBinding_of_ne (by decide) _ _⟩
         · cases hRel
-      | auditMember _ hGet _ =>
-        exact ⟨.postTaskExecution, Or.inr (memberSlotsRel_setSlot hGet
-          ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩)⟩
+      | auditMember _ hGet hAud =>
+        rw [ServerClaim.step_audit] at hAud
+        split at hAud
+        · have hEq := (ServerClaim.enc_inj (Option.some.inj hAud)).symm; subst hEq
+          exact ⟨.postGroupRecover, none, Or.inl (memberSlotsRel_setSlot hGet
+            ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩), renewBinding_of_ne (by decide) _ _⟩
+        · cases hAud
       | takeoverMember _ _ _ _ hGet hTk =>
         rw [ServerClaim.step_takeover] at hTk
         split at hTk
-        · have h := ServerClaim.enc_inj (Option.some.inj hTk); subst h
-          exact ⟨.postTaskTakeover, memberSlotsRel_setSlot hGet
-            ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
+        · have hEq := (ServerClaim.enc_inj (Option.some.inj hTk)).symm; subst hEq
+          exact ⟨.postTaskTakeover, none, memberSlotsRel_setSlot hGet
+            ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, renewBinding_of_ne (by decide) _ _⟩
         · cases hTk
       | reclaimMember _ _ _ _ hGet hCol hMove hTk =>
         rw [ServerClaim.step_takeover] at hTk
         split at hTk
-        · have h := ServerClaim.enc_inj (Option.some.inj hTk); subst h
-          exact ⟨.postTaskReclaim, memberSlotsRel_setSlot hGet
-            ⟨hCol, card_move_col hMove, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
+        · have hEq := (ServerClaim.enc_inj (Option.some.inj hTk)).symm; subst hEq
+          exact ⟨.postTaskReclaim, none, memberSlotsRel_setSlot hGet
+            ⟨hCol, card_move_col hMove, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, renewBinding_of_ne (by decide) _ _⟩
         · cases hTk
-      | sealReview => exact ⟨.postReviewsClose, Or.inr (Or.inl rfl)⟩
-      | claimCoord => exact ⟨.postGroupClaim, rfl⟩
-      | renewCoord => exact ⟨.postGroupRenew, rfl⟩
-      | expireCoord => exact ⟨.postGroupObservation, rfl⟩
-      | stopCoord => exact ⟨.postGroupObservation, rfl⟩
-      | releaseCoord => exact ⟨.postGroupRelease, rfl⟩
-      | startPagedUpload => exact ⟨.postIntegrationRosterParts, Or.inl rfl⟩
-      | storeUploadPart => exact ⟨.postIntegrationRosterParts, Or.inl rfl⟩
-      | repeatUploadPart => exact ⟨.postIntegrationRosterParts, Or.inl rfl⟩
-      | expireUpload => exact ⟨.postIntegrationRosterParts, Or.inl rfl⟩
-      | refreshUpload => exact ⟨.postIntegrationRosterParts, Or.inl rfl⟩
-      | abortUpload => exact ⟨.postIntegrationRosterParts, Or.inl rfl⟩
-      | reserveDirect => exact ⟨.postIntegrationClaim, Or.inl ⟨rfl, rfl⟩⟩
-      | reserveFromUpload => exact ⟨.postIntegrationRosterClaim, Or.inl rfl⟩
-      | renewTarget => exact ⟨.postIntegrationRenew, rfl⟩
-      | expireTarget => exact ⟨.postIntegrationAction, Or.inl rfl⟩
-      | releaseTarget => exact ⟨.postIntegrationAction, Or.inl rfl⟩
-      | recordPushIntent => exact ⟨.postIntegrationAction, Or.inl rfl⟩
-      | applyCurrentPush => exact ⟨.loopSessionIntegrate, Or.inl rfl⟩
-      | applyRacedPush => exact ⟨.loopSessionIntegrate, Or.inl rfl⟩
-      | confirmTarget => exact ⟨.postIntegrationAction, Or.inl rfl⟩
+      | sealReview => exact ⟨.postReviewsClose, none, Or.inr (Or.inl rfl), renewBinding_of_ne (by decide) _ _⟩
+      | claimCoord => exact ⟨.postGroupClaim, none, rfl, renewBinding_of_ne (by decide) _ _⟩
+      | renewCoord => exact ⟨.postGroupRenew, none, rfl, renewBinding_of_ne (by decide) _ _⟩
+      | expireCoord => exact ⟨.postGroupObservation, none, rfl, renewBinding_of_ne (by decide) _ _⟩
+      | stopCoord => exact ⟨.postGroupObservation, none, rfl, renewBinding_of_ne (by decide) _ _⟩
+      | releaseCoord => exact ⟨.postGroupRelease, none, rfl, renewBinding_of_ne (by decide) _ _⟩
+      | startPagedUpload => exact ⟨.postIntegrationRosterParts, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
+      | storeUploadPart => exact ⟨.postIntegrationRosterParts, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
+      | repeatUploadPart => exact ⟨.postIntegrationRosterParts, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
+      | expireUpload => exact ⟨.postIntegrationRosterParts, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
+      | refreshUpload => exact ⟨.postIntegrationRosterParts, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
+      | abortUpload => exact ⟨.postIntegrationRosterParts, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
+      | reserveDirect => exact ⟨.postIntegrationClaim, none, Or.inl ⟨rfl, rfl⟩, renewBinding_of_ne (by decide) _ _⟩
+      | reserveFromUpload => exact ⟨.postIntegrationRosterClaim, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
+      | renewTarget => exact ⟨.postIntegrationRenew, none, rfl, renewBinding_of_ne (by decide) _ _⟩
+      | expireTarget => exact ⟨.postIntegrationAction, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
+      | releaseTarget => exact ⟨.postIntegrationAction, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
+      | recordPushIntent => exact ⟨.postIntegrationAction, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
+      | applyCurrentPush => exact ⟨.loopSessionIntegrate, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
+      | applyRacedPush => exact ⟨.loopSessionIntegrate, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
+      | confirmTarget => exact ⟨.postIntegrationAction, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
       | prepareWrap hGet =>
-        exact ⟨.postDispatchAction, Or.inl (memberSlotsRel_setSlot hGet
-          ⟨rfl, rfl, rfl, rfl, rfl, Or.inl rfl⟩)⟩
+        exact ⟨.postDispatchAction, none, Or.inl (memberSlotsRel_setSlot hGet
+          ⟨rfl, rfl, rfl, rfl, rfl, Or.inl rfl⟩), renewBinding_of_ne (by decide) _ _⟩
       | endWrap _ _ hGet =>
-        exact ⟨.postDispatchAction, Or.inl (memberSlotsRel_setSlot hGet
-          ⟨rfl, rfl, rfl, rfl, rfl, Or.inl rfl⟩)⟩
+        exact ⟨.postDispatchAction, none, Or.inl (memberSlotsRel_setSlot hGet
+          ⟨rfl, rfl, rfl, rfl, rfl, Or.inl rfl⟩), renewBinding_of_ne (by decide) _ _⟩
       | acceptWrap _ _ hGet hCol _ _ hMove =>
-        exact ⟨.postDispatchAction, Or.inl (memberSlotsRel_setSlot hGet
-          ⟨rfl, rfl, rfl, rfl, rfl, Or.inr ⟨hCol, card_move_col hMove⟩⟩)⟩
+        exact ⟨.postDispatchAction, none, Or.inl (memberSlotsRel_setSlot hGet
+          ⟨rfl, rfl, rfl, rfl, rfl, Or.inr ⟨hCol, card_move_col hMove⟩⟩), renewBinding_of_ne (by decide) _ _⟩
       | finishMember _ _ _ hGet _ _ _ _ _ _ _ _ _ hMove =>
-        exact ⟨.postTaskConfirm, Or.inr (Or.inl (memberSlotsRel_setSlot hGet
-          ⟨rfl, rfl, rfl, card_move_col hMove, rfl⟩))⟩
-    obtain ⟨entry, hAllow⟩ := hPick
-    exact ⟨entry, hAllow, .execUnified entry none (.stepMultiTakeover hNoIss hGate hMt) hAllow (by simp)⟩
+        exact ⟨.postTaskConfirm, none, Or.inr (Or.inl (memberSlotsRel_setSlot hGet
+          ⟨rfl, rfl, rfl, card_move_col hMove, rfl⟩)), renewBinding_of_ne (by decide) _ _⟩
+    obtain ⟨entry, renewTask, hAllow, hRB⟩ := hPick
+    exact ⟨entry, renewTask, hAllow, .execUnified entry renewTask (.stepMultiTakeover hNoIss hGate hMt) hAllow hRB⟩
   | stepTargetRewrite allowFaults hSome hs =>
-    exact ⟨.loopSessionIntegrate, Or.inr (Or.inl rfl),
+    exact ⟨.loopSessionIntegrate, none, Or.inr (Or.inl rfl),
       .execUnified .loopSessionIntegrate none (.stepTargetRewrite allowFaults hSome hs)
-        (Or.inr (Or.inl rfl)) (by simp)⟩
+        (Or.inr (Or.inl rfl)) (renewBinding_of_ne (by decide) _ _)⟩
   | @stepResidual res' hNoIss hKeep hMtConf hs =>
     obtain ⟨k, hNoHum, hLab⟩ := hs
-    obtain ⟨entry, hAllow⟩ := lift_residual_labeled_entry (u := project a) rfl hNoHum hLab
-    exact ⟨entry, hAllow, .execUnified entry none (.stepResidual hNoIss hKeep hMtConf ⟨k, hNoHum, hLab⟩) hAllow (by simp)⟩
+    obtain ⟨entry, hNe, hAllow⟩ := lift_residual_labeled_entry (u := project a) rfl hNoHum hLab
+    exact ⟨entry, none, hAllow, .execUnified entry none (.stepResidual hNoIss hKeep hMtConf ⟨k, hNoHum, hLab⟩) hAllow (renewBinding_of_ne hNe _ _)⟩
   | @stepControl c' hC =>
-    have hPick : ∃ entry : ProdWriteEntry, entryAllows entry (project a) { project a with control := c' } := by
+    have hPick : ∃ entry : ProdWriteEntry, entry ≠ .postTaskRenew ∧ entryAllows entry (project a) { project a with control := c' } := by
       cases hC with
-      | cardMgmt => exact ⟨.postTasks, rfl⟩
-      | serverReceipt => exact ⟨.postProjects, rfl⟩
-      | policy => exact ⟨.putProjectPolicy, rfl⟩
-      | binding => exact ⟨.postProjectBinding, rfl⟩
-      | hostHeartbeat => exact ⟨.postHostHeartbeat, rfl⟩
-      | issueImport => exact ⟨.postIssuesImport, rfl⟩
-      | archivePrune => exact ⟨.loopArchiveCleanupCompaction, Or.inl rfl⟩
-      | reviewCompaction => exact ⟨.loopArchiveCleanupCompaction, Or.inl rfl⟩
-      | serverGC => exact ⟨.postServerGC, rfl⟩
-      | clientGC => exact ⟨.loopArchiveCleanupCompaction, Or.inl rfl⟩
-      | startupLoad => exact ⟨.loopStartupOpenReopen, rfl⟩
-      | importPub => exact ⟨.postProjectImport, rfl⟩
-      | maintStep => exact ⟨.loopRebuildWorkerRecovery, rfl⟩
-    obtain ⟨entry, hAllow⟩ := hPick
-    exact ⟨entry, hAllow, .execUnified entry none (.stepControl hC) hAllow (by simp)⟩
+      | cardMgmt => exact ⟨.postTasks, by decide, rfl⟩
+      | serverReceipt => exact ⟨.postProjects, by decide, rfl⟩
+      | policy => exact ⟨.putProjectPolicy, by decide, rfl⟩
+      | binding => exact ⟨.postProjectBinding, by decide, rfl⟩
+      | hostHeartbeat => exact ⟨.postHostHeartbeat, by decide, rfl⟩
+      | issueImport => exact ⟨.postIssuesImport, by decide, rfl⟩
+      | archivePrune => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inl rfl⟩
+      | reviewCompaction => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inl rfl⟩
+      | serverGC => exact ⟨.postServerGC, by decide, rfl⟩
+      | clientGC => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inl rfl⟩
+      | startupLoad => exact ⟨.loopStartupOpenReopen, by decide, rfl⟩
+      | importPub => exact ⟨.postProjectImport, by decide, rfl⟩
+      | maintStep => exact ⟨.loopRebuildWorkerRecovery, by decide, rfl⟩
+    obtain ⟨entry, hNe, hAllow⟩ := hPick
+    exact ⟨entry, none, hAllow, .execUnified entry none (.stepControl hC) hAllow (renewBinding_of_ne hNe _ _)⟩
   | attachAnchorReport rep hNoIss =>
-    exact ⟨.putTaskDocument, Or.inr rfl,
-      .execUnified .putTaskDocument none (.attachAnchorReport rep hNoIss) (Or.inr rfl) (by simp)⟩
+    exact ⟨.putTaskDocument, none, Or.inr rfl,
+      .execUnified .putTaskDocument none (.attachAnchorReport rep hNoIss) (Or.inr rfl) (renewBinding_of_ne (by decide) _ _)⟩
   | attachSiblingReport rep hNoIss hSibs =>
-    exact ⟨.putTaskDocument, Or.inr rfl,
-      .execUnified .putTaskDocument none (.attachSiblingReport rep hNoIss hSibs) (Or.inr rfl) (by simp)⟩
+    exact ⟨.putTaskDocument, none, Or.inr rfl,
+      .execUnified .putTaskDocument none (.attachSiblingReport rep hNoIss hSibs) (Or.inr rfl) (renewBinding_of_ne (by decide) _ _)⟩
   | admitIssueResult gs ev sys0 hNone hAdm =>
-    exact ⟨.postIssuesResultsSave, rfl,
-      .execUnified .postIssuesResultsSave none (.admitIssueResult gs ev sys0 hNone hAdm) rfl (by simp)⟩
+    exact ⟨.postIssuesResultsSave, none, rfl,
+      .execUnified .postIssuesResultsSave none (.admitIssueResult gs ev sys0 hNone hAdm) rfl (renewBinding_of_ne (by decide) _ _)⟩
   | stepIssueProvider hSome hs =>
-    exact ⟨.postIssuesResultsSave, rfl,
-      .execUnified .postIssuesResultsSave none (.stepIssueProvider hSome hs) rfl (by simp)⟩
+    exact ⟨.postIssuesResultsSave, none, rfl,
+      .execUnified .postIssuesResultsSave none (.stepIssueProvider hSome hs) rfl (renewBinding_of_ne (by decide) _ _)⟩
 
 /-! ## 2. Concrete terminal path refinement (`prod_refines_unified_terminal_path`) -/
 
@@ -344,8 +373,8 @@ theorem prod_refines_unified_terminal_path
   have hLiftStep : ∀ a {u'}, ProdWellFormed cfg a → UnifiedStep cfg (project a) u' →
       ∃ b, WorkflowProgress.Path (ProdStep cfg) a b ∧ ProdWellFormed cfg b ∧ project b = u' := by
     intro a u' hWa hU
-    obtain ⟨_, _, hs⟩ := unifiedStep_lifts_to_prodStep hU
-    exact ⟨applyUnifiedToProd a none u', .cons hs (.nil _), (prod_step_refines_unified hWa hs).1, rfl⟩
+    obtain ⟨_, renewTask, _, hs⟩ := unifiedStep_lifts_to_prodStep hU
+    exact ⟨applyUnifiedToProd a renewTask u', .cons hs (.nil _), (prod_step_refines_unified hWa hs).1, rfl⟩
   obtain ⟨pMid, pProd1, hWFMid, hProjMid, _⟩ :=
     lift_unified_terminal_path (ProdWellFormed cfg) (ProdStep cfg) project readView absView
       hLiftStep (fun _ hW => readView_agrees_with_project hW) p hWF pUni
@@ -368,18 +397,22 @@ theorem prod_refines_unified_terminal_path
 
 /-! ## 3. Route-Misuse, Stale-Read, Stale-Index, and Deferred-Filter Negative Controls -/
 
-/-- Negative control 1 (constructor-category route-misuse refusals):
+/-- Negative control 1 (constructor-category route-misuse & `RenewBinding` refusals):
 1. `PUT .../policy` CANNOT mutate `multiTakeover`;
 2. `POST .../tasks/{task}/claim` CANNOT mutate `multiTakeover.target`, CANNOT
    execute `submitMember` (`cardRev` bump), and CANNOT move a non-done card to
    `done` (`col = 4`);
-3. `PUT .../residuals` CANNOT mutate `residual.core` (e.g., seal review, advance
-   delivery transfer, or complete a card);
+3. `PUT .../residuals` CANNOT mutate `residual.core`;
 4. `POST .../tasks/{task}/assignee` CANNOT mutate `residual` at all;
-5. `POST .../integrations/{id}/roster/parts` CANNOT advance a pre-delivery joint
-   review state (non-upload);
-6. Any valid `UnifiedStep` violating `entryAllows` is operationally rejected by
-   `evalProdWrite` with `.rejected .routeDisallowed p`! -/
+5. `POST .../integrations/{id}/roster/parts` CANNOT advance pre-delivery joint review;
+6. `POST .../tasks/{task}/execution` CANNOT execute `takeoverMember` (`st = 2, gen + 1, live = true`);
+7. `POST .../tasks/{task}/observation` CANNOT mutate `multiTakeover.members` at all;
+8. `POST .../tasks/{task}/dispatches/actions/{action}` CANNOT mutate `residual`
+   outside `CoreIsWrap` (blocking delivery transfer/receipts/transport/storePart/seal/replacement);
+9. Valid `UnifiedStep` violating `entryAllows` is operationally rejected by
+   `evalProdWrite` with `.rejected .routeDisallowed p`;
+10. `.routeDispatch .postTaskRenew none uNext` is rejected with `.invalidTransition`
+    by bidirectional `RenewBinding` (forbidding no-refresh renewal). -/
 theorem neg_wrong_route_refused_by_entryAllows (cfg : UnifiedConfig) (p : ProdState)
     (uNext : UnifiedState) :
     (uNext.multiTakeover ≠ (project p).multiTakeover → ¬ entryAllows .putProjectPolicy (project p) uNext) ∧
@@ -392,9 +425,19 @@ theorem neg_wrong_route_refused_by_entryAllows (cfg : UnifiedConfig) (p : ProdSt
     (uNext.residual ≠ (project p).residual → ¬ entryAllows .postTaskAssignee (project p) uNext) ∧
     (CoreIsPreDeliveryJoint (project p).residual.core → ¬ CoreIsUpload uNext.residual.core →
       uNext.residual ≠ (project p).residual → ¬ entryAllows .postIntegrationRosterParts (project p) uNext) ∧
+    ((∃ (i : Nat) (m m' : MultiTakeoverModel.MemberSlot),
+        (project p).multiTakeover.members[i]? = some m ∧ uNext.multiTakeover.members[i]? = some m' ∧
+        m'.claim.st = 2 ∧ m'.claim.gen = m.claim.gen + 1 ∧ m'.claim.live = true) →
+      ¬ entryAllows .postTaskExecution (project p) uNext) ∧
+    (uNext.multiTakeover.members ≠ (project p).multiTakeover.members →
+      ¬ entryAllows .postTaskObservation (project p) uNext) ∧
+    ((¬ CoreIsWrap (project p).residual.core ∨ ¬ CoreIsWrap uNext.residual.core) →
+      uNext.residual ≠ (project p).residual → ¬ entryAllows .postDispatchAction (project p) uNext) ∧
     (UnifiedStep cfg (project p) uNext → ¬ entryAllows .putProjectPolicy (project p) uNext →
-      ProdRefused cfg p (.routeDispatch .putProjectPolicy uNext) .routeDisallowed p) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      ProdRefused cfg p (.routeDispatch .putProjectPolicy none uNext) .routeDisallowed p) ∧
+    (UnifiedStep cfg (project p) uNext → entryAllows .postTaskRenew (project p) uNext →
+      ProdRefused cfg p (.routeDispatch .postTaskRenew none uNext) .invalidTransition p) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro hNe hAllow
     simp only [entryAllows, OnlyPolicy] at hAllow
     have hEq := congrArg UnifiedState.multiTakeover hAllow
@@ -428,15 +471,39 @@ theorem neg_wrong_route_refused_by_entryAllows (cfg : UnifiedConfig) (p : ProdSt
       | singleBatch _ => simp [CoreIsPreDeliveryJoint, hC] at hPre
       | jointReview j =>
         cases j with
-        | delivery b =>
-          simp only [CoreIsPreDeliveryJoint, hC] at hPre
-          exact hPre b rfl
+        | delivery b => simp only [CoreIsPreDeliveryJoint, hC] at hPre; exact hPre b rfl
         | _ => simp [CoreIsUpload, hC] at hU1
     · exact hNotUp hU2
+  · rintro ⟨i, m, m', hx, hy, hSt2, hGenSucc, hLiveT⟩ hAllow
+    simp only [entryAllows, OnlyServerReceipt, OnlyMtClaimRelease, MemberSlotsRel] at hAllow
+    rcases hAllow with hRec | hRel
+    · have hMemEq := congrArg (fun u => u.multiTakeover.members) hRec
+      rw [hMemEq] at hy; rw [hx] at hy; cases hy; omega
+    · rcases hRel.2.2 i m m' hx hy with rfl | ⟨_, _, hSt3, hGenEq, hLiveF, _, _, _, _, _⟩
+      · omega
+      · omega
+  · intro hNe hAllow
+    simp only [entryAllows, OnlyServerReceipt] at hAllow
+    have hEq := congrArg (fun u => u.multiTakeover.members) hAllow
+    exact hNe hEq
+  · intro hNotWrap hNe hAllow
+    simp only [entryAllows, OnlyMtDispatch, MemberSlotsRel, OnlyMtMembers, OnlyPreDispatch, OnlyResWrapDispatch] at hAllow
+    rcases hAllow with hMt | hPre | hWrap
+    · have hEq := congrArg UnifiedState.residual hMt.1; exact hNe hEq
+    · have hEq := congrArg UnifiedState.residual hPre; exact hNe hEq
+    · rcases hNotWrap with h1 | h2
+      · exact h1 hWrap.2.1
+      · exact h2 hWrap.2.2.1
   · intro hU hNotAllow
     unfold ProdRefused evalProdWrite
     letI := Classical.propDecidable
     simp [hU, hNotAllow]
+  · intro hU hAllow
+    unfold ProdRefused evalProdWrite
+    letI := Classical.propDecidable
+    have hNotRB : ¬ RenewBinding .postTaskRenew none (project p) uNext := by
+      intro hRB; obtain ⟨_, hEq, _⟩ := hRB.1 rfl; cases hEq
+    simp [hU, hAllow, hNotRB]
 
 /-- Negative control 2 (stale GET claim generation refused by `evalProdWrite`,
 then fresh generation read from `readView` ACCEPTED via `applyUnifiedToProd`
@@ -509,7 +576,9 @@ theorem neg_stale_get_claim_gen_refused_then_fresh_accepted {cfg : UnifiedConfig
     · exact hSt
   exact ⟨q, hAcc, hStepQ, hExpQ, hCurQ⟩
 
-/-- Negative control 3 (stale GET target generation refused by `evalProdWrite`): -/
+/-- Negative control 3 (stale GET target generation refused by `evalProdWrite`):
+with `remote` already clean and matching target gen 2 (`remoteOk = true`),
+stale `reqGen = 1` is rejected specifically by `ServerIntegration.guard = none`. -/
 theorem neg_stale_get_target_gen_refused (cfg : UnifiedConfig) (p : ProdState)
     (hNoIss : p.boardFiles.issueSys = none)
     (hGate : p.boardFiles.reviewGateCleared = true)
@@ -517,7 +586,7 @@ theorem neg_stale_get_target_gen_refused (cfg : UnifiedConfig) (p : ProdState)
       { MultiTakeoverModel.initialState MultiTakeoverProgress.witnessBounds [.deliver] 1 with
         coord := ⟨1, 1, true⟩,
         target := ⟨1, 2, 4, true, 2, 3, false, 1, true⟩,
-        remote := ⟨1, true, 1⟩ }) :
+        remote := ⟨1, true, 1, some 2, []⟩ }) :
     ProdRefused cfg p (.targetConfirm 1 1 4) .staleTargetIntegration p ∧
     (readView p).targetGen = 2 ∧
     (∀ q, ProdRefused cfg p (.targetConfirm 1 1 4) .staleTargetIntegration q → readView q = readView p) := by
@@ -527,12 +596,18 @@ theorem neg_stale_get_target_gen_refused (cfg : UnifiedConfig) (p : ProdState)
         natV 1, boolV true, boolV true, boolV true, boolV true]⟩ = none := by
     rw [ServerIntegration.step_guard]
     simp [hMt, ServerIntegration.Owner]
+  have hRemOk : (MultiTakeoverModel.remoteRosterClean p.controlFiles.multiTakeover.remote
+      p.controlFiles.multiTakeover.members &&
+      p.controlFiles.multiTakeover.remote.landedRoster.all
+        (fun x => p.controlFiles.multiTakeover.reservedMembers x.1 == some x.2) &&
+      (p.controlFiles.multiTakeover.target.ct ||
+        p.controlFiles.multiTakeover.remote.landedExecGen ==
+          some p.controlFiles.multiTakeover.target.gen)) = true := by
+    rw [hMt]; decide
   have hRef : ProdRefused cfg p (.targetConfirm 1 1 4) .staleTargetIntegration p := by
     unfold ProdRefused evalProdWrite
     simp only [hNoIss, Option.isSome_none, Bool.false_eq_true, ↓reduceIte, hGate,
-      Bool.not_true, Bool.and_false]
-    have hRevT : p.controlFiles.multiTakeover.remote.reviewed = true := by simp [hMt]
-    simp only [hRevT, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      Bool.not_true, Bool.and_false, hRemOk]
     rw [hFailG]
     cases step ServerGroupLease.M p.controlFiles.multiTakeover.bounds.coordParams
         (ServerGroupLease.enc p.controlFiles.multiTakeover.coord) ⟨"standing", [natV 1]⟩ <;> rfl
