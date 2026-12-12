@@ -46,6 +46,18 @@ def rollbackClear := check "rollbackClear"
   (.and (arg "settled") (.and (arg "taskLaunch") (.and (arg "sameTask") (.and (arg "claimKey")
     (.and (arg "sameExecution") (.and (arg "sameClient") (.and (neg "pending") (neg "held"))))))))
 
+def undelivered := check "undelivered"
+  ["rollback", "unique", "pendingCommand", "unaddressed", "window", "process"]
+  (.and (arg "rollback") (.and (arg "unique") (.and (arg "pendingCommand") (.and (arg "unaddressed") (.and (neg "window") (neg "process"))))))
+
+def retainedIdentity := check "retainedIdentity"
+  ["server", "project", "client", "task", "execution", "generation"]
+  (.and (arg "server") (.and (arg "project") (.and (arg "client") (.and (arg "task") (.and (arg "execution") (arg "generation"))))))
+
+def skipProbe := check "skipProbe"
+  ["undelivered", "identity", "session", "window", "workspace"]
+  (.and (arg "undelivered") (.and (arg "identity") (.and (arg "session") (.and (neg "window") (arg "workspace")))))
+
 def launchClear := check "launchClear" ["matches", "complete", "rolledBack"]
   (.or (neg "matches") (.or (arg "complete") (arg "rolledBack")))
 
@@ -92,7 +104,8 @@ def clientGCAdmissionMachine : Machine where
   enums := [⟨"gcPhase", phases⟩]
   params := []
   fields := [⟨"phase", .scalar (.enum "gcPhase"), enumV 0⟩]
-  events := [stoppedSafely, stoppedExecution, validReceipt, rollbackClear, launchClear, beginWorktree,
+  events := [stoppedSafely, stoppedExecution, validReceipt, rollbackClear, launchClear,
+    undelivered, retainedIdentity, skipProbe, beginWorktree,
     localClear, judgeTip, waitUnconfirmed, releasedClaim, forgetCredential, stableLock,
     runtimeLock, retireRuntime, localScan, confirmedTerminated]
   queries := []
