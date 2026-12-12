@@ -217,6 +217,28 @@ theorem replaceSlot_doneCommitted_ne
 
 /-! ## 4. Forward step refinement & universal operational `evalProdWrite` theorems -/
 
+theorem passive_projection {p : ProdState} {u : UnifiedState} {deadline : Nat}
+    (event : PassiveExpiry p u deadline) (delta : Nat) :
+    project (clockCut p u delta) = u ∧
+    authoritativeTaskRows p.controlFiles.claimExpiresAt u.multiTakeover =
+      authoritativeTaskRows p.controlFiles.claimExpiresAt p.controlFiles.multiTakeover := by
+  cases event with
+  | @member i m c slot expires =>
+    rw [ServerClaim.step_expire] at expires
+    split at expires
+    · have eq := ServerClaim.enc_inj (Option.some.inj expires)
+      subst c
+      refine ⟨rfl, ?_⟩
+      change p.controlFiles.multiTakeover.members[i]? = some m at slot
+      simp only [authoritativeTaskRows, project, MultiTakeoverModel.setSlot, List.map_set]
+      obtain ⟨hi, hm⟩ := List.getElem?_eq_some_iff.mp slot
+      subst m
+      have eq := List.set_getElem_self (as := p.controlFiles.multiTakeover.members.map (authoritativeRowOfSlot p.controlFiles.claimExpiresAt)) (i := i) (by simpa using hi)
+      rw [List.getElem_map] at eq
+      exact eq
+    · contradiction
+  | _ => exact ⟨rfl, rfl⟩
+
 theorem prod_step_refines_unified {cfg : UnifiedConfig} {p q : ProdState}
     (hWF : ProdWellFormed cfg p) (hStep : ProdStep cfg p q) :
     ProdWellFormed cfg q ∧
@@ -238,8 +260,16 @@ theorem prod_step_refines_unified {cfg : UnifiedConfig} {p q : ProdState}
     exact ⟨⟨hWF.unifiedInv, fun _ => rfl, hWF.eventBounds⟩, .inl rfl⟩
   | trimEventLog newFloor _ hCur =>
     exact ⟨⟨hWF.unifiedInv, hWF.indexSynced, hCur⟩, .inl rfl⟩
-  | tickClock delta =>
-    exact ⟨⟨hWF.unifiedInv, hWF.indexSynced, hWF.eventBounds⟩, .inl rfl⟩
+  | tickClock delta cut =>
+    cases cut with
+    | expire event _ transition =>
+      obtain ⟨projection, rows⟩ := passive_projection event delta
+      refine ⟨⟨?_, fun h => (hWF.indexSynced h).trans rows.symm, hWF.eventBounds⟩, .inr ?_⟩
+      · rw [projection]
+        exact (unified_step_preserves_inv transition hWF.unifiedInv).1
+      · rw [projection]
+        exact transition
+    | _ => exact ⟨⟨hWF.unifiedInv, hWF.indexSynced, hWF.eventBounds⟩, .inl rfl⟩
 
 theorem evalProdWrite_rejected_preserves_readView {cfg : UnifiedConfig} {p q : ProdState}
     {req : ProdWriteRequest} {err : ProdWriteError}
@@ -564,13 +594,57 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
 
 /-! ## 5. Clock-driven lease lapse & live `postTaskRenew` expiry-refresh theorems -/
 
+def lapseMember (p : ProdState) (i : Nat) (m : MultiTakeoverModel.MemberSlot) : UnifiedState :=
+  { project p with multiTakeover := { (project p).multiTakeover with
+    members := MultiTakeoverModel.setSlot (project p).multiTakeover.members i
+      {m with claim := { m.claim with live := false }} } }
+
+theorem expire_at_deadline {cfg : UnifiedConfig} {p : ProdState} {i delta : Nat}
+    {m : MultiTakeoverModel.MemberSlot}
+    (slot : p.controlFiles.multiTakeover.members[i]? = some m)
+    (live : m.claim.live = true) (due : p.controlFiles.claimExpiresAt m.taskID ≤ p.env.now + delta)
+    (noIssue : p.boardFiles.issueSys = none) (gate : p.boardFiles.reviewGateCleared = true)
+    (ready : WritesReady (project p).control) :
+    ProdStep cfg p (clockCut p (lapseMember p i m) delta) ∧
+    ((clockCut p (lapseMember p i m) delta).controlFiles.multiTakeover.members[i]?).map
+      (fun n => n.claim.live) = some false := by
+  have expires : step ServerClaim.M (project p).multiTakeover.bounds.claimParams
+      (ServerClaim.enc m.claim) ⟨"expire", []⟩ =
+        some (ServerClaim.enc {m.claim with live := false}) := by
+    rw [ServerClaim.step_expire]
+    simp [live]
+  have recorded : FinishRecorded (project p).residual (project p).multiTakeover
+      (lapseMember p i m).multiTakeover := by
+    apply FinishRecorded.inl
+    intro n hn done
+    obtain ⟨j,hj⟩ := List.mem_iff_getElem?.mp hn
+    simp only [lapseMember, project, MultiTakeoverModel.setSlot, List.getElem?_set] at hj
+    split at hj
+    · split at hj
+      · cases hj
+        exact ⟨m,List.mem_of_getElem? slot,rfl,done⟩
+      · contradiction
+    · exact ⟨n,List.mem_of_getElem? hj,rfl,done⟩
+  refine ⟨.tickClock _ (.expire (.member slot expires) due
+    (.stepMultiTakeover noIssue (fun _ => gate) (.expireMember slot expires) recorded ready)), ?_⟩
+  obtain ⟨hi, _⟩ := List.getElem?_eq_some_iff.mp slot
+  simp [clockCut, lapseMember, project, MultiTakeoverModel.setSlot, hi]
+
+theorem observation_at_deadline {p : ProdState} {m : MultiTakeoverModel.MemberSlot}
+    (due : p.controlFiles.claimExpiresAt m.taskID ≤ p.env.now) :
+    (observedClaim p m).live = false := by
+  simp [observedClaim, Nat.not_lt.mpr due]
+
 theorem clock_advance_flips_visibleClaim_lapsed {cfg : UnifiedConfig} {p : ProdState}
     (hWF : ProdWellFormed cfg p)
+    (hNoIss : p.boardFiles.issueSys = none)
+    (hGate : p.boardFiles.reviewGateCleared = true)
+    (ready : WritesReady (project p).control)
     (hNoReb : p.taskIndex.rebuilding = false)
     (hNow : p.env.now = 100)
     (hExp : p.controlFiles.claimExpiresAt 1 = 130)
     (hMem : p.controlFiles.multiTakeover.members = [MultiTakeoverProgress.readySlot 1 .deliver]) :
-    let q : ProdState := { p with env := { p.env with now := p.env.now + 30 } }
+    let q : ProdState := clockCut p (lapseMember p 0 (MultiTakeoverProgress.readySlot 1 .deliver)) 30
     ProdStep cfg p q ∧
     ProdWellFormed cfg q ∧
     q.controlFiles.claimExpiresAt 1 = 130 ∧
@@ -578,7 +652,9 @@ theorem clock_advance_flips_visibleClaim_lapsed {cfg : UnifiedConfig} {p : ProdS
     (readView p).taskList = some [⟨1, 3, 1, false, 2⟩] ∧
     (readView q).taskList = some [⟨1, 3, 1, true, 2⟩] := by
   intro q
-  have hStep : ProdStep cfg p q := .tickClock 30
+  have hStep : ProdStep cfg p q := (expire_at_deadline (i := 0)
+    (m := MultiTakeoverProgress.readySlot 1 .deliver) (by simp [hMem]) rfl
+    (by change p.controlFiles.claimExpiresAt 1 ≤ _; omega) hNoIss hGate ready).1
   have hWFq := (prod_step_refines_unified hWF hStep).1
   have hRows : p.taskIndex.rows = [⟨1, 3, true, 1, 2, 130, 2⟩] := by
     have hSync := hWF.indexSynced hNoReb
@@ -587,7 +663,7 @@ theorem clock_advance_flips_visibleClaim_lapsed {cfg : UnifiedConfig} {p : ProdS
   have hListP : (readView p).taskList = some [⟨1, 3, 1, false, 2⟩] := by
     simp [readView, hNoReb, hRows, renderVisibleList, hNow]
   have hListQ : (readView q).taskList = some [⟨1, 3, 1, true, 2⟩] := by
-    simp [q, readView, hNoReb, hRows, renderVisibleList, hNow]
+    simp [q, clockCut, readView, hNoReb, hRows, renderVisibleList, hNow]
   exact ⟨hStep, hWFq, hExp, rfl, hListP, hListQ⟩
 
 /-- Live heartbeat renewal theorem (`PMQA-001` item 2):
@@ -620,7 +696,11 @@ theorem renew_refreshes_claimExpiresAt_and_keeps_visibleClaim_live
       (readView p).taskList = some [⟨1, 3, 1, false, 2⟩, ⟨2, 3, 1, false, 2⟩] ∧
       (readView p3).taskList = some [⟨1, 3, 1, false, 2⟩, ⟨2, 3, 1, true, 2⟩] := by
   let p1 : ProdState := { p with env := { p.env with now := p.env.now + 20 } }
-  have hS1 : ProdStep cfg p p1 := .tickClock 20
+  have hS1 : ProdStep cfg p p1 := .tickClock 20 (.before (by
+    intro m hm _
+    simp [hMt] at hm
+    rcases hm with rfl | rfl <;> simp [MultiTakeoverProgress.readySlot,
+      MultiTakeoverProgress.reviewSlot, hExp1, hExp2, hNow]))
   have hWF1 := (prod_step_refines_unified hWF hS1).1
   have hOk : step ServerClaim.M p1.controlFiles.multiTakeover.bounds.claimParams
       (ServerClaim.enc (MultiTakeoverProgress.readySlot 1 .deliver).claim)
@@ -670,10 +750,12 @@ theorem renew_refreshes_claimExpiresAt_and_keeps_visibleClaim_live
       omega
     · exact hSt
   have hWF2 := hRef2.2.1
-  let p3 : ProdState := { p2 with env := { p2.env with now := p2.env.now + 20 } }
-  have hS3 : ProdStep cfg p2 p3 := .tickClock 20
+  let p3 := clockCut p2 (lapseMember p2 1 (MultiTakeoverProgress.readySlot 2 .deliver)) 20
   have hNow2 : p2.env.now = 120 := by
     simp [p2, p1, applyUnifiedToProd, hNow]
+  have hS3 : ProdStep cfg p2 p3 := (expire_at_deadline (i := 1) (p := p2)
+    (m := MultiTakeoverProgress.readySlot 2 .deliver) (by simp [hMems2]) rfl
+    (by change p2.controlFiles.claimExpiresAt 2 ≤ _; omega) hNoIss hGate ready).1
   have hRows2 : p2.taskIndex.rows = [⟨1, 3, true, 1, 2, 150, 2⟩, ⟨2, 3, true, 1, 2, 130, 2⟩] := by
     have hSync := hWF2.indexSynced hNoReb2
     simp [hSync, authoritativeTaskRows, authoritativeRowOfSlot, hMems2,
@@ -684,7 +766,7 @@ theorem renew_refreshes_claimExpiresAt_and_keeps_visibleClaim_live
       MultiTakeoverProgress.readySlot, MultiTakeoverProgress.reviewSlot, hExp1, hExp2,
       renderVisibleList, hNow]
   have hList3 : (readView p3).taskList = some [⟨1, 3, 1, false, 2⟩, ⟨2, 3, 1, true, 2⟩] := by
-    simp [p3, readView, hNoReb2, hRows2, renderVisibleList, hNow2]
+    simp [p3, clockCut, readView, hNoReb2, hRows2, renderVisibleList, hNow2]
   exact ⟨p1, p2, p3, hS1, hAcc2, hS2, hS3, hE1', hE2', hList0, hList3⟩
 
 end KanderFormal.Proofs.UnifiedWorkflowRefinement

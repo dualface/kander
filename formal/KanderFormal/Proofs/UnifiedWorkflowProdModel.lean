@@ -417,8 +417,7 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .loopStartupOpenReopen => OnlyStartupLease u u'
   | .loopRebuildWorkerRecovery => OnlyMaint u u'
   | .loopBoardRecovery =>
-    OnlyMaint u u' ∨ OnlyMtClaimExpire u u' ∨ OnlyMtCoord u u' ∨
-    OnlyMtUpload u u' ∨ OnlyMtTargetOnly u u'
+    OnlyMaint u u'
 
 /-! ## Concrete 5-Surface Production State (`ProdState`) with Persisted `claimExpiresAt` -/
 
@@ -846,6 +845,53 @@ def RenewBinding (entry : ProdWriteEntry) (renewTask : Option Nat) (u u' : Unifi
   (entry = .postTaskRenew → ∃ tid, renewTask = some tid ∧ RenewTargetSlot u u' tid) ∧
   (∀ tid, renewTask = some tid → entry = .postTaskRenew ∧ RenewTargetSlot u u' tid)
 
+/-- Expiry is an observation of the service clock. Only task claims have
+persisted deadlines in the concrete surface. The three other lease kinds
+carry environment expiry events in their respective protocols. -/
+inductive PassiveExpiry (p : ProdState) : UnifiedState → Nat → Prop where
+  | member {i : Nat} {m : MultiTakeoverModel.MemberSlot} {c : ServerClaim.Cl}
+      (slot : (project p).multiTakeover.members[i]? = some m)
+      (expires : step ServerClaim.M (project p).multiTakeover.bounds.claimParams
+        (ServerClaim.enc m.claim) ⟨"expire", []⟩ = some (ServerClaim.enc c)) :
+      PassiveExpiry p { project p with multiTakeover := { (project p).multiTakeover with
+        members := MultiTakeoverModel.setSlot (project p).multiTakeover.members i { m with claim := c } } }
+        (p.controlFiles.claimExpiresAt m.taskID)
+  | coordinator {g : ServerGroupLease.Gl} (expires : step ServerGroupLease.M
+      (project p).multiTakeover.bounds.coordParams (ServerGroupLease.enc (project p).multiTakeover.coord)
+      ⟨"expire", []⟩ = some (ServerGroupLease.enc g)) :
+      PassiveExpiry p { project p with multiTakeover := { (project p).multiTakeover with coord := g } } (p.env.now + 1)
+  | upload {u : MultiTakeoverModel.UploadSession}
+      (found : (project p).multiTakeover.upload = some u) (fresh : u.fresh = true) :
+      PassiveExpiry p { project p with multiTakeover := { (project p).multiTakeover with
+        upload := some { u with fresh := false } } } (p.env.now + 1)
+  | target {t : ServerIntegration.It} (expires : step ServerIntegration.M
+      (project p).multiTakeover.bounds.targetParams (ServerIntegration.enc (project p).multiTakeover.target)
+      ⟨"expire", []⟩ = some (ServerIntegration.enc t)) :
+      PassiveExpiry p { project p with multiTakeover := { (project p).multiTakeover with target := t } } (p.env.now + 1)
+
+/-- Only the observed live bit changes on a passive cut. Persisted deadlines,
+event cursor and SQLite rows are independent of the clock. -/
+def clockCut (p : ProdState) (u : UnifiedState) (delta : Nat) : ProdState :=
+  { p with env := { p.env with now := p.env.now + delta }
+           controlFiles := { p.controlFiles with multiTakeover := u.multiTakeover } }
+
+/-- Service reads sample liveness at the observation time, even between
+two separate per-slot kernel expiry transitions. -/
+def observedClaim (p : ProdState) (m : MultiTakeoverModel.MemberSlot) : ServerClaim.Cl :=
+  { m.claim with live := m.claim.live && decide (p.env.now < p.controlFiles.claimExpiresAt m.taskID) }
+
+/-- Between live deadlines, or after issue admission has sealed the board,
+a clock sample changes only the service time. Active expiry always uses the
+kernel and the recorded deadline. -/
+inductive ClockObservation (cfg : UnifiedConfig) (p : ProdState) (delta : Nat) : UnifiedState → Prop where
+  | before (safe : ∀ m ∈ p.controlFiles.multiTakeover.members, m.claim.live = true →
+      p.env.now + delta < p.controlFiles.claimExpiresAt m.taskID) :
+      ClockObservation cfg p delta (project p)
+  | sealed (closed : (project p).issueSys ≠ none) : ClockObservation cfg p delta (project p)
+  | expire {u : UnifiedState} {deadline : Nat} (event : PassiveExpiry p u deadline)
+      (due : deadline ≤ p.env.now + delta)
+      (transition : UnifiedStep cfg (project p) u) : ClockObservation cfg p delta u
+
 inductive ProdStep (cfg : UnifiedConfig) : ProdState → ProdState → Prop where
   | execUnified (entry : ProdWriteEntry) (renewTask : Option Nat) {p : ProdState} {u' : UnifiedState}
       (hStep : UnifiedStep cfg (project p) u')
@@ -862,8 +908,8 @@ inductive ProdStep (cfg : UnifiedConfig) : ProdState → ProdState → Prop wher
       (hLe : p.localJournals.eventRetentionFloor ≤ newFloor)
       (hCur : newFloor ≤ p.localJournals.eventLogCursor) :
       ProdStep cfg p { p with localJournals := { p.localJournals with eventRetentionFloor := newFloor } }
-  | tickClock {p : ProdState} (delta : Nat) :
-      ProdStep cfg p { p with env := { p.env with now := p.env.now + delta } }
+  | tickClock {p : ProdState} {u : UnifiedState} (delta : Nat)
+      (cut : ClockObservation cfg p delta u) : ProdStep cfg p (clockCut p u delta)
 
 /-! ## Concrete Operational Request Evaluator (`evalProdWrite`) & Non-Tautological `ProdRefused` -/
 

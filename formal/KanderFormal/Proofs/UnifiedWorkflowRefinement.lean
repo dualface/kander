@@ -133,15 +133,10 @@ private theorem renewBinding_of_ne {e : ProdWriteEntry} (hNe : e ≠ .postTaskRe
     (u u' : UnifiedState) : RenewBinding e none u u' :=
   ⟨fun h => absurd h hNe, fun _ h => by cases h⟩
 
-/-- Every abstract `UnifiedStep` — including every `MultiTakeoverStep` (37
-constructors), every `ResidualProgress.UnifiedStep` (including human and leader triage),
-and every `ControlPlaneStep` — lifts to an owning mutating
-`ProdWriteEntry` and exact `renewTask` satisfying constructor-category
-`entryAllows` and bidirectional `RenewBinding` (`renewMember` passes
-`some m.taskID` so `claimExpiresAt` unconditionally refreshes to `now + 30`,
-while all other routes pass `none`)! -/
-theorem unifiedStep_lifts_to_prodStep {cfg : UnifiedConfig} {a : ProdState} {u' : UnifiedState}
-    (hU : UnifiedStep cfg (project a) u') :
+/-- Passive expiry is handled separately, without an HTTP request. -/
+private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : UnifiedState}
+    (hU : UnifiedStep cfg (project a) u')
+    (active : ∀ d, ¬ PassiveExpiry a u' d) :
     ∃ (entry : ProdWriteEntry) (renewTask : Option Nat),
       entryAllows entry (project a) u' ∧
       ProdStep cfg a (applyUnifiedToProd a renewTask u') := by
@@ -191,14 +186,7 @@ theorem unifiedStep_lifts_to_prodStep {cfg : UnifiedConfig} {a : ProdState} {u' 
       | withdrawAfterReserve _ hGet _ _ _ _ _ _ hMove _ =>
         exact ⟨.postGroupRemoveMember, none, Or.inl (memberSlotsRel_setSlot hGet
           ⟨rfl, rfl, rfl, rfl, Or.inr ⟨card_move_col hMove, rfl⟩⟩), renewBinding_of_ne (by decide) _ _⟩
-      | expireMember hGet hExp =>
-        rw [ServerClaim.step_expire] at hExp
-        split at hExp
-        · rename_i hLiveT
-          have h := ServerClaim.enc_inj (Option.some.inj hExp); subst h
-          exact ⟨.loopBoardRecovery, none, Or.inr (Or.inl (memberSlotsRel_setSlot hGet
-            ⟨rfl, rfl, rfl, hLiveT, rfl, rfl, rfl, rfl, rfl, rfl⟩)), renewBinding_of_ne (by decide) _ _⟩
-        · cases hExp
+      | expireMember hGet hExp => exact (active _ (.member hGet hExp)).elim
       | @renewMember idx m cl' _ _ hGet hRen =>
         rw [ServerClaim.step_renew] at hRen
         split at hRen
@@ -248,19 +236,19 @@ theorem unifiedStep_lifts_to_prodStep {cfg : UnifiedConfig} {a : ProdState} {u' 
       | sealReview => exact ⟨.postReviewsClose, none, Or.inr (Or.inl rfl), renewBinding_of_ne (by decide) _ _⟩
       | claimCoord => exact ⟨.postGroupClaim, none, rfl, renewBinding_of_ne (by decide) _ _⟩
       | renewCoord => exact ⟨.postGroupRenew, none, rfl, renewBinding_of_ne (by decide) _ _⟩
-      | expireCoord => exact ⟨.postGroupObservation, none, rfl, renewBinding_of_ne (by decide) _ _⟩
+      | expireCoord h => exact (active _ (.coordinator h)).elim
       | stopCoord => exact ⟨.postGroupObservation, none, rfl, renewBinding_of_ne (by decide) _ _⟩
       | releaseCoord => exact ⟨.postGroupRelease, none, rfl, renewBinding_of_ne (by decide) _ _⟩
       | startPagedUpload => exact ⟨.postIntegrationRosterParts, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
       | storeUploadPart => exact ⟨.postIntegrationRosterParts, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
       | repeatUploadPart => exact ⟨.postIntegrationRosterParts, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
-      | expireUpload => exact ⟨.postIntegrationRosterParts, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
+      | expireUpload h hFresh => exact (active _ (.upload h hFresh)).elim
       | refreshUpload => exact ⟨.postIntegrationRosterParts, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
       | abortUpload => exact ⟨.postIntegrationRosterParts, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
       | reserveDirect => exact ⟨.postIntegrationClaim, none, Or.inl ⟨rfl, rfl⟩, renewBinding_of_ne (by decide) _ _⟩
       | reserveFromUpload => exact ⟨.postIntegrationRosterClaim, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
       | renewTarget => exact ⟨.postIntegrationRenew, none, rfl, renewBinding_of_ne (by decide) _ _⟩
-      | expireTarget => exact ⟨.postIntegrationAction, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
+      | expireTarget h => exact (active _ (.target h)).elim
       | releaseTarget => exact ⟨.postIntegrationAction, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
       | recordPushIntent => exact ⟨.postIntegrationAction, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
       | applyCurrentPush => exact ⟨.loopSessionIntegrate, none, Or.inl rfl, renewBinding_of_ne (by decide) _ _⟩
@@ -339,6 +327,16 @@ theorem unifiedStep_lifts_to_prodStep {cfg : UnifiedConfig} {a : ProdState} {u' 
     exact ⟨.postIssuesResultsSave, none, rfl,
       .execUnified .postIssuesResultsSave none (.stepIssueProvider hSome hs ready) rfl (renewBinding_of_ne (by decide) _ _)⟩
 
+theorem unifiedStep_lifts_to_prodStep {cfg : UnifiedConfig} {a : ProdState} {u' : UnifiedState}
+    (hU : UnifiedStep cfg (project a) u') :
+    ∃ b, ProdStep cfg a b ∧ project b = u' := by
+  by_cases passive : ∃ d, PassiveExpiry a u' d
+  · obtain ⟨d, event⟩ := passive
+    exact ⟨clockCut a u' (d - a.env.now), .tickClock _ (.expire event (by omega) hU),
+      (passive_projection event _).1⟩
+  · obtain ⟨_, task, _, step⟩ := lift_active_write hU (fun d h => passive ⟨d, h⟩)
+    exact ⟨applyUnifiedToProd a task u', step, rfl⟩
+
 /-! ## 2. Concrete terminal path refinement (`prod_refines_unified_terminal_path`) -/
 
 theorem prod_refines_unified_terminal_path
@@ -371,6 +369,11 @@ theorem prod_refines_unified_terminal_path
     ∃ (pEnd : ProdState) (sysEnd : IssueProviderModel.Sys),
       WorkflowProgress.Path (ProdStep cfg) p pEnd ∧
       ProdWellFormed cfg pEnd ∧
+      (∃ mid tick stale, WorkflowProgress.Path (ProdStep cfg) p mid ∧
+        tick = clockCut mid (project mid) 1 ∧ ProdStep cfg mid tick ∧
+        stale = {tick with taskIndex := {tick.taskIndex with rebuilding := true}} ∧
+        ProdStep cfg tick stale ∧ (readView stale).taskList = none ∧
+        ProdStep cfg stale pEnd ∧ pEnd.taskIndex.indexVersion = mid.taskIndex.indexVersion + 1) ∧
       pEnd.taskIndex.rebuilding = false ∧
       readView pEnd = abstractReadViews (project pEnd) pEnd.controlFiles.claimExpiresAt
         false pEnd.env.now
@@ -393,18 +396,24 @@ theorem prod_refines_unified_terminal_path
   have hLiftStep : ∀ a {u'}, ProdWellFormed cfg a → UnifiedStep cfg (project a) u' →
       ∃ b, WorkflowProgress.Path (ProdStep cfg) a b ∧ ProdWellFormed cfg b ∧ project b = u' := by
     intro a u' hWa hU
-    obtain ⟨_, renewTask, _, hs⟩ := unifiedStep_lifts_to_prodStep hU
-    exact ⟨applyUnifiedToProd a renewTask u', .cons hs (.nil _), (prod_step_refines_unified hWa hs).1, rfl⟩
+    obtain ⟨b, hs, hp⟩ := unifiedStep_lifts_to_prodStep hU
+    exact ⟨b, .cons hs (.nil _), (prod_step_refines_unified hWa hs).1, hp⟩
   obtain ⟨pMid, pProd1, hWFMid, hProjMid, _⟩ :=
     lift_unified_terminal_path (ProdWellFormed cfg) (ProdStep cfg) project readView absView
       hLiftStep (fun _ hW => readView_agrees_with_project hW) p hWF pUni
-  let pEnd : ProdState := { pMid with
-    taskIndex := ⟨authoritativeTaskRows pMid.controlFiles.claimExpiresAt pMid.controlFiles.multiTakeover,
-      false, pMid.taskIndex.indexVersion + 1⟩ }
+  let tick := clockCut pMid (project pMid) 1
+  have time : ProdStep cfg pMid tick := .tickClock 1 (.sealed (by rw [hProjMid, hIssV]; simp))
+  let stale := {tick with taskIndex := { tick.taskIndex with rebuilding := true }}
+  have invalidate : ProdStep cfg tick stale := .invalidateIndex
+  let pEnd : ProdState := { stale with
+    taskIndex := ⟨authoritativeTaskRows stale.controlFiles.claimExpiresAt stale.controlFiles.multiTakeover,
+      false, stale.taskIndex.indexVersion + 1⟩ }
+  have rebuild : ProdStep cfg stale pEnd := .rebuildIndex
   have pProdFull : WorkflowProgress.Path (ProdStep cfg) p pEnd :=
-    pProd1.append (.cons .rebuildIndex (.nil _))
+    pProd1.append (.cons time (.cons invalidate (.cons rebuild (.nil _))))
   have hWFEnd : ProdWellFormed cfg pEnd :=
-    (prod_step_refines_unified hWFMid .rebuildIndex).1
+    (prod_step_refines_unified (prod_step_refines_unified
+      (prod_step_refines_unified hWFMid time).1 invalidate).1 rebuild).1
   have hProjEnd : project pEnd = v := hProjMid
   have hViewEnd := readView_agrees_with_project hWFEnd
   have hOutEnd : (readView pEnd).outcomes = some (.deliver :: gs) := by
@@ -413,7 +422,8 @@ theorem prod_refines_unified_terminal_path
   have hIssEnd : (readView pEnd).issueSys = some sysEnd := by
     have : pEnd.boardFiles.issueSys = (project pEnd).issueSys := rfl
     simp [readView, this, hProjEnd, hIssV]
-  exact ⟨pEnd, sysEnd, pProdFull, hWFEnd, rfl, hViewEnd, hOutEnd, hIssEnd, hSat, hRB⟩
+  exact ⟨pEnd, sysEnd, pProdFull, hWFEnd,
+    ⟨pMid,tick,stale,pProd1,rfl,time,rfl,invalidate,rfl,rebuild,rfl⟩, rfl, hViewEnd, hOutEnd, hIssEnd, hSat, hRB⟩
 
 /-! ## 3. Route-Misuse, Stale-Read, Stale-Index, and Deferred-Filter Negative Controls -/
 
@@ -693,6 +703,7 @@ def audited : List Lean.Name :=
     ``prod_step_refines_unified,
     ``evalProdWrite_rejected_preserves_readView,
     ``evalProdWrite_accepted_refines_prodStep,
+    ``passive_projection, ``expire_at_deadline, ``observation_at_deadline,
     ``clock_advance_flips_visibleClaim_lapsed,
     ``renew_refreshes_claimExpiresAt_and_keeps_visibleClaim_live,
     ``unifiedStep_lifts_to_prodStep,
