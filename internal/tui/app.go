@@ -440,7 +440,12 @@ func (a *App) cardMetaLine(task Task, width int) string {
 		return full
 	}
 	// Keep the assessment intact before spending space on variable-width names.
-	if width < displayWidth(label+dot)+4 {
+	// Clipped names need one character and an ellipsis. Short names can fit as-is.
+	minName := 4
+	if group != "" {
+		minName = min(minName, displayWidth(group))
+	}
+	if width < displayWidth(label+dot)+minName {
 		return label
 	}
 	if group == "" {
@@ -451,7 +456,7 @@ func (a *App) cardMetaLine(task Task, width int) string {
 	}
 	remaining := width - displayWidth(label+dot+dot)
 	groupWidth := max(remaining/2, remaining-displayWidth(owner))
-	if groupWidth < 4 {
+	if groupWidth < minName || remaining < minName+min(4, displayWidth(owner)) {
 		return label + dot + group
 	}
 	return label + dot + clipText(group, groupWidth) + dot + owner

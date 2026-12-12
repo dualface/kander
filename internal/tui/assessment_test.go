@@ -62,3 +62,15 @@ func TestAssessmentNarrowGroup(t *testing.T) {
 		t.Fatal(line)
 	}
 }
+
+func TestAssessmentSingleMemberShortGroup(t *testing.T) {
+	app := labelTestApp()
+	task := Task{TaskID: "example", State: "working", TaskGroup: "20260930-g1", Owner: "codex", Difficulty: "hard", Risk: "high", Scale: "M"}
+	app.Model.SetBoard(BoardPayload{Tasks: []Task{task}})
+	for _, width := range []int{20, 21, 22, 25} {
+		line := app.boardCardLines(app.Model.Tasks[0], width)[2]
+		if !strings.Contains(line, "Hard / High / M") || !strings.Contains(line, "g1") || displayWidth(line) > width {
+			t.Errorf("width %d: %q", width, line)
+		}
+	}
+}
