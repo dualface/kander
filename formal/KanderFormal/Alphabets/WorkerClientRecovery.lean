@@ -1,3 +1,4 @@
+import KanderFormal.Proofs.ClientResume
 import KanderFormal.Gen.Vectors
 import KanderFormal.Proofs.ClientGCAdmission
 import KanderFormal.RegistryTypes
@@ -11,10 +12,10 @@ import KanderFormal.Proofs.ClientRequestReceipt
 import KanderFormal.Proofs.ClientLocalGuards
 
 /-!
-Aggregate differential vector alphabets and registry entries for the nine
+Aggregate differential vector alphabets and registry entries for the
 worker/start-order/client-recovery machines. The worker machines cover
 handover, scheduling, guards, delivery and replay. Client machines cover
-credentials, request receipts, local guards and garbage collection admission.
+credentials, request receipts, local guards, garbage collection admission and native resume.
 Lives in its own module so `Registry.lean` takes a single import and concat line.
 -/
 namespace KanderFormal.Registry
@@ -122,6 +123,19 @@ def clientGCAdmissionTraces : List (List Event) :=
     | _ => none
 
 def workerClientRecoveryEntries : List Entry := [
+  { machine := Machines.ClientResume.clientResumeMachine
+    source := "KanderFormal/Machines/ClientResume.lean"
+    vectors := {
+      depth := 3
+      paramSets := [[]]
+      natDomain := []
+      traces := [
+        [Proofs.ClientResume.freeze, ⟨"redecide", [boolV false]⟩, Proofs.ClientResume.freeze,
+         Proofs.ClientResume.replay, Proofs.ClientResume.finish, ⟨"rotate", [boolV true, boolV true]⟩],
+        [Proofs.ClientResume.freeze, ⟨"redecide", [boolV true]⟩, Proofs.ClientResume.replay,
+         Proofs.ClientResume.finish, ⟨"rotate", [boolV false, boolV true]⟩]]
+    }
+    theorems := Proofs.ClientResume.audited },
   { machine := Machines.WorkerHandover.workerHandoverMachine
     source := "KanderFormal/Machines/WorkerHandover.lean"
     vectors := {

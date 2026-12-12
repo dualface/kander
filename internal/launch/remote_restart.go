@@ -9,6 +9,7 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/statemachine/clientresume"
 )
 
 type remoteLaunchInput struct {
@@ -43,10 +44,10 @@ func ResumeRemote(agent, launcher, task, message, decision, base string, native 
 }
 
 func prepareRemoteRestart(ctx context.Context, session *remote.Session, task api.Task, cwd string, input remoteLaunchInput) (out remoteRestart, err error) {
-	if task.State != "working" && task.State != "review" {
+	if !resumeAllows(clientresume.ResumableState{Working: task.State == "working", Review: task.State == "review"}) {
 		return out, launchError("launch.only_tasks_in_review_or_working_can_be_resumed", task.TaskID, task.State)
 	}
-	if strings.TrimSpace(input.Decision) == "" {
+	if !resumeAllows(clientresume.Decision{Specified: strings.TrimSpace(input.Decision) != ""}) {
 		return out, launchError("remote.takeover_decision_required")
 	}
 	out.Request.Decision, out.Request.ExpectedRevision = input.Decision, task.Revision
@@ -61,12 +62,12 @@ func prepareRemoteRestart(ctx context.Context, session *remote.Session, task api
 		copy := credential
 		out.Subject = &copy
 	}
-	local = local && task.Claim != nil && task.Claim.ClientID == session.Client.ClientID() && credential.ExecutionID == task.Claim.ExecutionID
-	if input.Native && !local {
+	local = local && task.Claim != nil && task.Claim.ClientID == session.Client.ClientID() && sameResumeExecution(task.Claim, credential)
+	if !resumeAllows(clientresume.RestartLocal{Native: input.Native, LocalHolder: local}) {
 		return out, launchError("remote.native_requires_local_execution")
 	}
 	if task.Claim != nil && task.Claim.Status == api.ClaimActive {
-		if !local || credential.Lost {
+		if !resumeAllows(clientresume.ActiveHolder{LocalHolder: local, Lost: credential.Lost}) {
 			return out, &api.Error{Code: api.CodeLeaseActive, Message: t("remote.execution_holder_required")}
 		}
 		state, err := session.Project.ExecutionState(ctx, task.TaskID, *credential.Claim())
@@ -96,7 +97,7 @@ func prepareRemoteRestart(ctx context.Context, session *remote.Session, task api
 		if err != nil {
 			return out, err
 		}
-		if credential.Session != out.Session.Render() || credential.Window != board.MetadataFrom(task.Text, board.FieldWindow) {
+		if !resumeAllows(clientresume.Identity{SameSession: credential.Session == out.Session.Render(), SameWindow: credential.Window == board.MetadataFrom(task.Text, board.FieldWindow)}) {
 			return out, launchError("launch.start_identity_changed")
 		}
 		if err := refuseUnprovenStop(task.TaskID, observeLocalExecutionEvidence(ctx, session, credential), input.Native); err != nil {
@@ -109,7 +110,7 @@ func prepareRemoteRestart(ctx context.Context, session *remote.Session, task api
 			return out, err
 		}
 		epoch, err := strconv.ParseUint(board.MetadataFrom(task.Text, "EXECUTION_EPOCH"), 10, 64)
-		if err != nil || epoch != value.Authorization.Epoch {
+		if !resumeAllows(clientresume.Epoch{Parsed: err == nil, SameEpoch: epoch == value.Authorization.Epoch}) {
 			return out, launchError("board.dispatch_conflict", id)
 		}
 		mode := "retain"
@@ -130,7 +131,7 @@ func prepareRemoteRestart(ctx context.Context, session *remote.Session, task api
 			if err != nil {
 				return out, err
 			}
-			if head != input.Base {
+			if !resumeAllows(clientresume.Base{Specified: input.Base != "", SameHead: head == input.Base}) {
 				return out, launchError("remote.native_base_not_worktree_head", head, input.Base)
 			}
 		}
@@ -181,11 +182,11 @@ func prepareRemoteRestart(ctx context.Context, session *remote.Session, task api
 // command was never sent, so the session it would continue never ran. A takeover or a release
 // accepts that proof.
 func refuseUnprovenStop(task string, observed localObservation, native bool) error {
-	if observed.Presence.Status != "stopped" {
-		return launchError("remote.restart_needs_stopped")
+	if resumeAllows(clientresume.StopProof{Stopped: observed.Presence.Status == "stopped", Native: native, ReceiptOnly: observed.ReceiptProof}) {
+		return nil
 	}
-	if native && observed.ReceiptProof {
+	if observed.Presence.Status == "stopped" && native && observed.ReceiptProof {
 		return launchError("remote.native_unlaunched_requires_takeover", task)
 	}
-	return nil
+	return launchError("remote.restart_needs_stopped")
 }

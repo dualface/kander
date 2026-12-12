@@ -2,7 +2,6 @@ package launch
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/statemachine/clientresume"
 )
 
 func runRemoteResume(cfg *config.Config, agent *string, launcher, task, message, messageFile string, messageSet bool, timeout float64, options DispatchOptions) int {
@@ -23,7 +23,8 @@ func runRemoteResume(cfg *config.Config, agent *string, launcher, task, message,
 	if err != nil {
 		return fail(err)
 	}
-	if agent != nil || options.Decision != "" {
+	implicit := resumeAllows(clientresume.Implicit{Agent: agent != nil, Decision: options.Decision != ""})
+	if !implicit {
 		// An explicit takeover starts an agent unless it replays a completed launch. Refuse it
 		// before the session creates the client identity or registers the project, when no
 		// receipt of this project under the keys the takeover can have is one to replay.
@@ -54,7 +55,7 @@ func runRemoteResume(cfg *config.Config, agent *string, launcher, task, message,
 	if err != nil {
 		return fail(err)
 	}
-	if agent == nil && options.Decision == "" {
+	if implicit {
 		return runImplicitNativeResume(ctx, session, card, launcher, text, messageFile, timeout, options)
 	}
 	return runRemoteResumeLaunch(ctx, session, card, agent, launcher, text, messageFile, timeout, options, nil)
@@ -85,7 +86,7 @@ func takeoverRounds(options DispatchOptions) []bool {
 
 func runRemoteResumeLaunch(ctx context.Context, session *remote.Session, card api.Task, agent *string, launcher, text, messageFile string, timeout float64, options DispatchOptions, journal *remote.ActionJournal) int {
 	var err error
-	if strings.TrimSpace(options.Decision) == "" {
+	if !resumeAllows(clientresume.Decision{Specified: strings.TrimSpace(options.Decision) != ""}) {
 		return fail(launchError("remote.takeover_decision_required"))
 	}
 	newRound := options.ID != "" || options.Kind != "" || options.Base != "" || options.EvidenceFile != ""
@@ -104,17 +105,17 @@ func runRemoteResumeLaunch(ctx context.Context, session *remote.Session, card ap
 			return fail(err)
 		}
 		if options.ID == bound {
-			if text != dispatch.Input.Message || options.Kind != "" && options.Kind != dispatch.Input.Kind || options.Base != "" && options.Base != dispatch.Input.Base {
+			if !resumeAllows(clientresume.Proposal{SameMessage: text == dispatch.Input.Message, SameKind: options.Kind == "" || options.Kind == dispatch.Input.Kind, SameBase: options.Base == "" || options.Base == dispatch.Input.Base}) {
 				return fail(launchError("remote.dispatch_proposal_changed"))
 			}
 			// The successor this very command launched prepared the dispatch: the command
 			// replays its own launch. Otherwise the takeover keeps the bound dispatch.
 			newRound = retry.replay
-		} else if dispatch.State != board.DispatchCompleted {
+		} else if !resumeAllows(clientresume.DispatchAllowed{SameDispatch: options.ID == bound, Completed: dispatch.State == board.DispatchCompleted}) {
 			return fail(launchError("remote.finish_dispatch_before_restart"))
 		}
 	}
-	if card.State == "review" && board.TaskGroupFrom(card.Text) != "" && !newRound && bound == "" {
+	if resumeAllows(clientresume.ReviewRound{Review: card.State == "review", Grouped: board.TaskGroupFrom(card.Text) != "", NewRound: newRound, Bound: bound != ""}) {
 		record, err := session.Project.ExecutionRecord(ctx, card.TaskID)
 		if err != nil {
 			return fail(err)
@@ -126,7 +127,7 @@ func runRemoteResumeLaunch(ctx context.Context, session *remote.Session, card ap
 	// The server derives the request key from the task and the dispatch ID alone, so a handoff
 	// would supersede a proposal the ID already names, and the new generation could never
 	// receive one under the same ID. Only a retry of this very command replays.
-	if newRound && options.ID != "" && bound != options.ID && !retry.replay && retry.request != nil {
+	if newRound && !resumeAllows(clientresume.RoundAllowed{Named: options.ID != "", SameDispatch: bound == options.ID, Replaying: retry.replay, ExistsRequest: retry.request != nil}) {
 		return fail(launchError("remote.dispatch_proposal_superseded_by_handoff", options.ID, retry.request.TargetGeneration))
 	}
 	if newRound && retry.request == nil {
@@ -143,21 +144,19 @@ func runRemoteResumeLaunch(ctx context.Context, session *remote.Session, card ap
 	input := takeoverInput(card.TaskID, launcher, text, agent, options, newRound)
 	if journal != nil {
 		state := nativeResumeIntent{Input: input, Options: options, NewRound: newRound}
-		data, err := json.Marshal(state)
-		if err != nil {
-			return fail(err)
-		}
-		journal.Value.Result, journal.Value.Phase = data, "pending"
-		if err := journal.Save(); err != nil {
+		if err := saveResumeStep(journal, clientresume.Freeze{
+			SameTask: input.TaskID == card.TaskID, SameDecision: input.Decision == "native-resume:"+journal.Value.ExecutionID,
+			Native: input.Native, Confirmed: input.Takeover && journal.Value.ExecutionID != "",
+		}, &state); err != nil {
 			return fail(err)
 		}
 	}
-	return executeRemoteResume(input, options, newRound, messageFile, timeout, journal)
+	return executeRemoteResume(session, input, options, newRound, messageFile, timeout, journal)
 }
 
 // executeRemoteResume runs after the session of the host was opened, so the launch skips the
 // check that precedes the session.
-func executeRemoteResume(input remoteLaunchInput, options DispatchOptions, newRound bool, messageFile string, timeout float64, journal *remote.ActionJournal) int {
+func executeRemoteResume(reader receiptReader, input remoteLaunchInput, options DispatchOptions, newRound bool, messageFile string, timeout float64, journal *remote.ActionJournal) int {
 	input.SessionChecked = true
 	interrupt := installLaunchInterrupt()
 	defer interrupt.close()
@@ -177,7 +176,7 @@ func executeRemoteResume(input remoteLaunchInput, options DispatchOptions, newRo
 		interrupt.finish()
 		return supersededExit("resume", result.TaskID, result.Plan, result.Outcome)
 	}
-	code, queued := queueResumeRound(input, options, newRound, messageFile, timeout, journal, result)
+	code, queued := queueResumeRound(reader, input, options, newRound, messageFile, timeout, journal, result)
 	interrupt.finish()
 	if code >= 0 {
 		return code
@@ -187,7 +186,15 @@ func executeRemoteResume(input remoteLaunchInput, options DispatchOptions, newRo
 
 // queueResumeRound queues the new round of a resume and completes its command receipt. It
 // returns the exit status of a failure, or -1 with the queued request when both succeeded.
-func queueResumeRound(input remoteLaunchInput, options DispatchOptions, newRound bool, messageFile string, timeout float64, journal *remote.ActionJournal, result StartResult) (int, *api.CollabRequest) {
+func queueResumeRound(reader receiptReader, input remoteLaunchInput, options DispatchOptions, newRound bool, messageFile string, timeout float64, journal *remote.ActionJournal, result StartResult) (int, *api.CollabRequest) {
+	var state nativeResumeIntent
+	if journal != nil {
+		var err error
+		state, err = completedResumeChild(reader, &journal.Value, input, options, newRound, result)
+		if err != nil {
+			return fail(err), nil
+		}
+	}
 	var queued *api.CollabRequest
 	if newRound {
 		request, generation, err := queueResumeRequest(input.TaskID, input.Message, timeout, options, result.executionID)
@@ -203,17 +210,11 @@ func queueResumeRound(input remoteLaunchInput, options DispatchOptions, newRound
 		queued = &request
 	}
 	if journal != nil {
-		var state nativeResumeIntent
-		if err := json.Unmarshal(journal.Value.Result, &state); err != nil {
-			return fail(err), nil
-		}
 		state.CompletedExecution = result.executionID
-		data, err := json.Marshal(state)
-		if err != nil {
-			return fail(err), nil
-		}
-		journal.Value.Result, journal.Value.Phase = data, "complete"
-		if err := journal.Save(); err != nil {
+		if err := saveResumeStep(journal, clientresume.Finish{
+			SameInput: state.Options == options && state.NewRound == newRound, ChildMatches: result.TaskID == state.Input.TaskID,
+			ExecutionKnown: result.executionID != "", RoundReady: !newRound || queued != nil,
+		}, &state); err != nil {
 			return fail(err), nil
 		}
 	}
@@ -251,7 +252,7 @@ func reconcileTakeoverRetry(ctx context.Context, session *remote.Session, card a
 		return retry, nil
 	}
 	receipt, found, err := session.PeekAction("task-launch", launchReceiptInput{card.TaskID, takeoverInput(card.TaskID, launcher, text, agent, options, true)})
-	if err != nil || !found || receipt.Phase == "failed" || receipt.ExecutionID == "" {
+	if err != nil || !resumeAllows(clientresume.RetryClaim{Found: found, Failed: receipt.Phase == "failed", Identified: receipt.ExecutionID != ""}) {
 		return retry, err
 	}
 	if card.Claim == nil || card.Claim.ExecutionID != receipt.ExecutionID {
@@ -261,7 +262,7 @@ func reconcileTakeoverRetry(ctx context.Context, session *remote.Session, card a
 		}
 		return retry, launchError("remote.takeover_retry_claim_moved", options.ID, retry.request.TargetGeneration, current)
 	}
-	retry.replay = retry.request.TargetGeneration == card.Claim.Generation
+	retry.replay = resumeAllows(clientresume.ReplayRound{SameExecution: card.Claim.ExecutionID == receipt.ExecutionID, SameGeneration: retry.request.TargetGeneration == card.Claim.Generation})
 	return retry, nil
 }
 
@@ -275,7 +276,7 @@ var queueResumeRequest = func(task, message string, timeout float64, options Dis
 // generation, or one the server already superseded or rejected. Printing it as queued would
 // leave the successor waiting for a proposal that never arrives.
 func checkResumeRequest(request api.CollabRequest, generation uint64) error {
-	if request.TargetGeneration == generation && request.Status != api.RequestSuperseded && request.Status != api.RequestRejected {
+	if resumeAllows(clientresume.RequestCurrent{SameGeneration: request.TargetGeneration == generation, Superseded: request.Status == api.RequestSuperseded, Rejected: request.Status == api.RequestRejected}) {
 		return nil
 	}
 	return launchError("remote.resume_request_not_current", request.ID, request.TargetGeneration, request.Status, generation)

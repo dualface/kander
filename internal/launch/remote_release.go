@@ -11,6 +11,7 @@ import (
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/statemachine/clientresume"
 )
 
 func commandRemoteRelease(cfg *config.Config, task, decision string) error {
@@ -31,7 +32,7 @@ func commandRemoteRelease(cfg *config.Config, task, decision string) error {
 	if err != nil {
 		return err
 	}
-	if !found || credential.Lost {
+	if !resumeAllows(clientresume.ActiveHolder{LocalHolder: found, Lost: credential.Lost}) {
 		return launchError("remote.execution_holder_required")
 	}
 	state, err := session.Project.ExecutionState(ctx, task, *credential.Claim())
@@ -47,9 +48,9 @@ func commandRemoteRelease(cfg *config.Config, task, decision string) error {
 		presence = api.AgentObservation{Status: "stopped", Reason: t("remote.self_claim_stop_declared"), ObservedAt: time.Now().UTC()}
 	} else {
 		presence = observeExecution(ctx, session, credential).Presence
-		if presence.Status != "stopped" {
-			return launchError("remote.restart_needs_stopped")
-		}
+	}
+	if !resumeAllows(clientresume.Release{Found: found, Lost: credential.Lost, Stopped: presence.Status == "stopped"}) {
+		return launchError("remote.restart_needs_stopped")
 	}
 	if _, err := session.Project.Execution(ctx, client.NewKey(), task, api.ExecutionUpdate{Action: api.ExecutionRelease, ExpectedRevision: state.Task.Revision, ObservationTicket: state.ObservationTicket, Presence: &presence, Decision: decision}, *credential.Claim()); err != nil {
 		return err

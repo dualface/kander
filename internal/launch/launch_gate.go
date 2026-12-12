@@ -6,6 +6,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/statemachine/clientresume"
 )
 
 // The launcher gate. With --json a launcher that takes the terminal is refused, but only by a
@@ -33,43 +34,32 @@ import (
 // call the same decision again under the lock of the receipt, with the state it has then, so a
 // retry that read an older state cannot rewrite a receipt before it is refused.
 func launchWouldStart(existing *remote.LocalAction, retryFailed bool) bool {
-	if existing == nil {
-		return true
+	var phase string
+	if existing != nil {
+		phase = existing.Phase
 	}
-	switch existing.Phase {
-	case "prepared", "session-ready":
-		return true
-	case "failed":
-		// BeginAction starts a new attempt over a failed receipt; BeginActionGated with
-		// retryFailed false keeps it and replays the failure.
-		return retryFailed
-	}
-	// complete replays; every other phase is reconciled by the recovery of the launch.
-	return false
+	return resumeAllows(clientresume.BeginLaunch{Absent: existing == nil, Prepared: phase == "prepared", Ready: phase == "session-ready", Failed: phase == "failed", Retry: retryFailed})
 }
 
 // nativeResumeWouldStart is launchWouldStart for the command receipt of an implicit resume.
 // child is the receipt of the launch the command wraps, canContinue is whether this host holds a
 // stopped executor to continue, and execution is the execution ID of the current credential.
 func nativeResumeWouldStart(existing, child *remote.LocalAction, canContinue bool, execution string) bool {
-	if existing == nil {
-		return canContinue
-	}
-	var saved nativeResumeIntent
-	if len(existing.Result) != 0 {
-		_ = json.Unmarshal(existing.Result, &saved)
-	}
-	switch existing.Phase {
-	case "pending":
-		if launchWouldStart(child, false) {
-			return canContinue
+	var event clientresume.Event = clientresume.PreparedLaunch{Continuing: canContinue}
+	if existing != nil {
+		var saved nativeResumeIntent
+		if len(existing.Result) != 0 && json.Unmarshal(existing.Result, &saved) != nil {
+			return true
 		}
-		return launchWouldStart(child, !saved.Input.Native)
-	case "complete":
-		// The receipt of an older execution is replayed; a later confirmed stop continues anew.
-		return canContinue && saved.CompletedExecution != "" && saved.CompletedExecution == execution
+		switch existing.Phase {
+		case "pending":
+			event = clientresume.PendingLaunch{Handed: !launchWouldStart(child, false), Continuing: canContinue, RetryChild: launchWouldStart(child, !saved.Input.Native)}
+		case "complete":
+			event = clientresume.CompletedLaunch{Continuing: canContinue, SameExecution: saved.CompletedExecution != "" && saved.CompletedExecution == execution}
+		}
 	}
-	return canContinue
+	_, ok := resumeStep(existing, event)
+	return ok
 }
 
 // gateLaunch refuses launcher for cfg when the call starts an agent.

@@ -7,6 +7,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/statemachine/clientresume"
 )
 
 // observeExecution is the local probe the refusals of notify and a plain resume use. Tests
@@ -16,8 +17,11 @@ var observeExecution = observeLocalExecutionEvidence
 // holdsExecution reports whether this host holds the card's current execution: the claim stands
 // on this client, and the local credential names that execution and is not lost.
 func holdsExecution(session *remote.Session, card api.Task, credential remote.Credential, found bool) bool {
-	return found && !credential.Lost && card.Claim != nil && api.ClaimStands(card.Claim.Status) &&
-		card.Claim.ClientID == session.Client.ClientID() && card.Claim.ExecutionID == credential.ExecutionID
+	return resumeAllows(clientresume.SameHolder{
+		Found: found, Lost: credential.Lost, Standing: card.Claim != nil && api.ClaimStands(card.Claim.Status),
+		SameClient:    card.Claim != nil && card.Claim.ClientID == session.Client.ClientID(),
+		SameExecution: sameResumeExecution(card.Claim, credential),
+	})
 }
 
 // selfClaimReleasable reports whether the card's current execution is a self-claim that the
@@ -30,18 +34,17 @@ func holdsExecution(session *remote.Session, card api.Task, credential remote.Cr
 // declaredTakeoverStop). Group members keep the probe: their recovery follows the group rules. A
 // server that answers without a record yields the zero record, which never qualifies.
 func selfClaimReleasable(card api.Task, record board.ExecutionRecord) bool {
-	return !record.ExecutionTerminal() &&
-		(record.Kind == board.ExecutionClaim || record.Kind == board.ExecutionReclaim) &&
-		record.Session == "" && record.Window == "" &&
-		board.TaskGroupFrom(card.Text) == ""
+	return resumeAllows(clientresume.SelfClaim{
+		Terminal: record.ExecutionTerminal(), ClaimKind: record.Kind == board.ExecutionClaim || record.Kind == board.ExecutionReclaim,
+		BlankRecord: record.Session == "" && record.Window == "", Ungrouped: board.TaskGroupFrom(card.Text) == "",
+	})
 }
 
 // declaredSelfClaimStop adds the local credential to selfClaimReleasable: it records no agent
 // process, window, or session, so no probe and no launch receipt can observe the execution, and
 // only the user's decision can declare that the claiming session ended.
 func declaredSelfClaimStop(card api.Task, record board.ExecutionRecord, credential remote.Credential) bool {
-	return selfClaimReleasable(card, record) &&
-		credential.AgentPID == 0 && credential.Window == "" && credential.Session == ""
+	return resumeAllows(clientresume.Declare{Eligible: selfClaimReleasable(card, record), NoProcess: credential.AgentPID == 0, NoLocation: credential.Window == "" && credential.Session == ""})
 }
 
 // launcherlessTakeover reports whether the card's current execution is a legacy launcherless
@@ -51,12 +54,12 @@ func declaredSelfClaimStop(card api.Task, record board.ExecutionRecord, credenti
 // non-empty Session in its claim request, so an empty session separates the two on the server
 // side. Group members keep the probe.
 func launcherlessTakeover(card api.Task, record board.ExecutionRecord) bool {
-	return record.Kind == board.ExecutionTakeover &&
-		record.Status == board.ExecutionPending &&
-		record.Session == "" && record.Window == "" &&
-		board.MetadataFrom(card.Text, board.FieldSession) == "" &&
-		board.MetadataFrom(card.Text, board.FieldWindow) == "" &&
-		board.TaskGroupFrom(card.Text) == ""
+	return resumeAllows(clientresume.Legacy{
+		Takeover: record.Kind == board.ExecutionTakeover, Pending: record.Status == board.ExecutionPending,
+		BlankRecord: record.Session == "" && record.Window == "",
+		BlankCard:   board.MetadataFrom(card.Text, board.FieldSession) == "" && board.MetadataFrom(card.Text, board.FieldWindow) == "",
+		Ungrouped:   board.TaskGroupFrom(card.Text) == "",
+	})
 }
 
 // declaredTakeoverStop adds the holding host's local facts to launcherlessTakeover: the local
@@ -69,12 +72,11 @@ func launcherlessTakeover(card api.Task, record board.ExecutionRecord) bool {
 // receipt, or a receipt for this task all return false and keep the ordinary probe. Group members
 // keep the probe.
 func declaredTakeoverStop(ctx context.Context, session *remote.Session, card api.Task, record board.ExecutionRecord, credential remote.Credential) bool {
-	if !launcherlessTakeover(card, record) ||
-		credential.AgentPID != 0 || credential.Window != "" || credential.Session != "" {
+	if !resumeAllows(clientresume.Declare{Eligible: launcherlessTakeover(card, record), NoProcess: credential.AgentPID == 0, NoLocation: credential.Window == "" && credential.Session == ""}) {
 		return false
 	}
 	proof, err := session.TaskLaunchStopProof(ctx, credential)
-	return err == nil && (proof.Reason == remote.LaunchProofNoReceipt || proof.Reason == remote.LaunchProofOtherTask)
+	return resumeAllows(clientresume.NoLaunch{Readable: err == nil, Missing: proof.Reason == remote.LaunchProofNoReceipt, OtherTask: proof.Reason == remote.LaunchProofOtherTask})
 }
 
 // currentExecutionRecord reads the card's current execution record for refuseUnresumable.
@@ -100,7 +102,7 @@ func withoutRecordRoute(record board.ExecutionRecord, err error) (board.Executio
 // nothing; probe is called at most once, and only for the holder of a launcher-started unfinished
 // start (not a launcherless takeover).
 func refuseUnresumable(card api.Task, record board.ExecutionRecord, holder bool, probe func() localObservation) error {
-	if record.ExecutionTerminal() {
+	if resumeAllows(clientresume.PlainResume{Terminal: record.ExecutionTerminal(), Claimed: record.SelfClaimed(), Unfinished: record.StartUnfinished()}) {
 		return nil
 	}
 	if record.SelfClaimed() {
@@ -117,9 +119,7 @@ func refuseUnresumable(card api.Task, record board.ExecutionRecord, holder bool,
 		}
 		return launchError("launch.execution_has_no_session", card.TaskID, record.Kind)
 	}
-	if !record.StartUnfinished() {
-		return nil
-	}
+
 	if launcherlessTakeover(card, record) {
 		// The text follows the claim, never the holder: while the claim is active only its holder
 		// may release it; once it is lapsed, lost or released any host may take over. Keep the
