@@ -6,6 +6,68 @@ namespace KanderFormal.Proofs.UnifiedWorkflow
 
 open MultiTakeoverModel MultiTakeoverProgress WorkflowProgress
 
+private theorem service_preserves_mirror {s t : MultiState} (h : MultiTakeoverStep s t) :
+    t.mirror = s.mirror := by cases h <;> rfl
+
+/-- No other workflow operation can publish a new coordinator mirror. -/
+theorem mirror_change_checked {cfg : UnifiedConfig} {u v : UnifiedState}
+    (step : UnifiedStep cfg u v) (change : v.multiTakeover.mirror ≠ u.multiTakeover.mirror) :
+    ∃ q next, CheckedReconcile cfg.control.checkpointParams u.multiTakeover u.roster u.control q next ∧
+      v.multiTakeover = reconcileResult u.multiTakeover u.roster q next ∧
+      (checkpointOf v.multiTakeover v.roster).rev = (checkpointOf u.multiTakeover u.roster).rev + 1 := by
+  cases step with
+  | reconcile q next checked =>
+    refine ⟨q, next, checked, rfl, ?_⟩
+    cases eq : changedMirrors u.multiTakeover next
+    · exact (change (by simp [reconcileResult, eq])).elim
+    · simp [reconcileResult, checkpointOf, checkpointExtra, eq, Nat.add_right_comm, Nat.add_assoc]; omega
+  | stepMultiTakeover _ _ h => exact (change (service_preserves_mirror h)).elim
+  | stepTargetCommit _ _ write => exact (change (service_preserves_mirror write.service)).elim
+  | executeTaskWrite => unfold ExecutionCommit.apply at change; split at change <;> exact (change rfl).elim
+  | _ => exact (change rfl).elim
+
+/-- A valid member read may block on revision regression or failed delivery
+evidence. A kernel acceptance of the bare block event supplies neither. -/
+theorem block_requires_evidence {p : Params} {mt : MultiState} {r c q next}
+    (h : CheckedReconcile p mt r c q next) {m : MemberSlot}
+    (member : m ∈ mt.members) (active : m.inGroup = true)
+    (fits : CoordinatorMember.Fits p (mt.mirror.entries m.taskID))
+    (blocked : (next m.taskID).blocked = true) :
+    m.cardRev < (mt.mirror.entries m.taskID).rev ∨
+      deliveryAllowed c m (q.reports m.taskID) = false := by
+  by_cases backwards : m.cardRev < (mt.mirror.entries m.taskID).rev
+  · exact .inl backwards
+  cases ok : deliveryAllowed c m (q.reports m.taskID)
+  · exact .inr rfl
+  have good := CoordinatorMember.accept_clears_block (y := next m.taskID)
+    fits (h.verified m member active) rfl
+  apply False.elim
+  apply (show true ≠ false from by decide)
+  refine blocked.symm.trans (good ?_)
+  unfold memberDecision
+  simp only [backwards, ok, ite_true, ite_false]
+  split
+  · exact .inr (.inl ⟨_,_,_,rfl⟩)
+  split
+  · exact .inr (.inr ⟨_,_,_,_,_,_,_,_,rfl⟩)
+  · exact .inl ⟨_,_,_,_,_,_,_,rfl⟩
+
+theorem mirror_epoch_not_ahead {cfg : UnifiedConfig} {u v : UnifiedState}
+    (p : Path (UnifiedStep cfg) u v) (inv : UnifiedInv cfg u)
+    (initial : u.multiTakeover.mirror.epoch ≤ u.multiTakeover.coord.gen) :
+    v.multiTakeover.mirror.epoch ≤ v.multiTakeover.coord.gen := by
+  induction p with
+  | nil => exact initial
+  | @cons a b _ h _ ih =>
+    have facts := unified_safety_invariants (.cons h (.nil _)) inv
+    apply ih facts.1
+    by_cases eq : b.multiTakeover.mirror = a.multiTakeover.mirror
+    · rw [eq]; exact Nat.le_trans initial facts.2.2.2.1
+    obtain ⟨q, next, _, result, _⟩ := mirror_change_checked h eq
+    rw [result]
+    unfold reconcileResult
+    split <;> first | exact initial | exact Nat.le_refl _
+
 def groupIDs (u : UnifiedState) := u.multiTakeover.members.map MemberSlot.taskID
 
 private theorem single_membership {cfg : UnifiedConfig} {u v : UnifiedState}

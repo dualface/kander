@@ -264,6 +264,7 @@ structure ReadViews where
   reviewFindings : State
   reviewMechanical : State
   cardManagement : State
+  mirrors : List (Nat × State)
   checkpoint : State
   groupBranch : Option String
   issueImport : State
@@ -390,6 +391,8 @@ def readView (p : ProdState) : ReadViews where
   reviewFindings := p.controlFiles.control.shell .reviewFindings
   reviewMechanical := p.controlFiles.control.shell .reviewMechanical
   cardManagement := p.controlFiles.control.cardMgmt
+  mirrors := (p.controlFiles.multiTakeover.members.filter (·.inGroup)).map fun m =>
+    (m.taskID, CoordinatorMember.enc (p.controlFiles.multiTakeover.mirror.entries m.taskID))
   checkpoint := Coordinator.enc (checkpointOf p.controlFiles.multiTakeover p.boardFiles.roster)
   groupBranch := p.controlFiles.groupBranchSnapshot
   issueImport := p.controlFiles.control.issueImport
@@ -445,6 +448,8 @@ def abstractReadViews (u : UnifiedState) (expMap : Nat → Nat) (rebuilding : Bo
   reviewFindings := u.control.shell .reviewFindings
   reviewMechanical := u.control.shell .reviewMechanical
   cardManagement := u.control.cardMgmt
+  mirrors := (u.multiTakeover.members.filter (·.inGroup)).map fun m =>
+    (m.taskID, CoordinatorMember.enc (u.multiTakeover.mirror.entries m.taskID))
   checkpoint := Coordinator.enc (checkpointOf u.multiTakeover u.roster)
   groupBranch := snap
   issueImport := u.control.issueImport
@@ -497,7 +502,7 @@ inductive ProdReadOutput where
       List (Nat × Option MultiTakeoverModel.CommittedExec))
   | getTaskIntegration (value : List (Nat × Option MultiTakeoverModel.CommittedExec))
   | getTaskEvidenceCleanup (value : List (Nat × CleanupRead))
-  | getGroup (value : ServerGroupLease.Gl × List Nat × State × Option String)
+  | getGroup (value : ServerGroupLease.Gl × List Nat × State × List (Nat × State) × Option String)
   | getGroupEvidenceCleanup (value : CleanupRead)
   | getIntegration (value : ServerIntegration.It × (Nat → Option Nat))
   | getIntegrationExecution (value : Nat → Option MultiTakeoverModel.CommittedExec)
@@ -554,7 +559,7 @@ def selectRead (rv : ReadViews) (req : ReadSelection) : ProdReadEntry → ProdRe
     .getTaskDispatchValidate (rv.review.validFix, rv.tasks.validation, rv.tasks.receipts)
   | .getTaskIntegration => .getTaskIntegration rv.tasks.receipts
   | .getTaskEvidenceCleanup => .getTaskEvidenceCleanup rv.tasks.cleanup
-  | .getGroup => .getGroup (rv.groupLease, rv.groupMembers, rv.checkpoint, rv.groupBranch)
+  | .getGroup => .getGroup (rv.groupLease, rv.groupMembers, rv.checkpoint, rv.mirrors, rv.groupBranch)
   | .getGroupEvidenceCleanup => .getGroupEvidenceCleanup rv.groupCleanup
   | .getIntegration => .getIntegration (rv.target, rv.reserved)
   | .getIntegrationExecution => .getIntegrationExecution rv.historicalExec

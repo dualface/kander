@@ -80,22 +80,22 @@ theorem finish_recovered_board (r : ResidualProgress.UnifiedState) (h : Consiste
 /-- The join used by all delivery phases. The path is split at confirmation,
 so the first new member completion is strictly after the recorded suffix. -/
 theorem complete_delivery {cfg : UnifiedConfig} {u : UnifiedState}
-    {bounds : MultiTakeoverModel.MultiBounds} {gs : List WorkflowProgress.Goal} {startID : Nat}
+    {gs : List WorkflowProgress.Goal}
     (ready : WritesReady u.control) (clr : u.reviewGateCleared = true)
     (noIssue : u.issueSys = none) (inv : UnifiedInv cfg u)
     (inside : InDeliveryCore u.residual.core)
     (legal : ∀ xs, u.residual.core ≠ .jointReview (.delivery (.intake xs)))
-    (mt : WorkflowProgress.Path MultiTakeoverModel.MultiTakeoverStep
-      (MultiTakeoverModel.initialState bounds (.deliver :: gs) startID) u.multiTakeover)
+    (mt : UnifiedProgressPrefix cfg u gs)
     (tcb : MultiTakeoverProgress.ProgressBudget u.multiTakeover) (room : LedgerRoom u.residual) :
     ∃ r t, WorkflowProgress.Path (UnifiedStep cfg) u { u with residual := r, multiTakeover := t } ∧
       unifiedOutcomes { u with residual := r, multiTakeover := t } = some (.deliver :: gs) := by
   obtain ⟨mid, t, first, slots, last, out, -⟩ :=
-    MultiTakeoverProgress.multi_takeover_reachable_split_progress bounds (.deliver :: gs) startID mt tcb
-  have confirmed := confirmed_before_finish (mt.append (MultiTakeoverProgress.before_path first)) slots
+    MultiTakeoverProgress.multi_takeover_invariant_split_progress (.deliver :: gs) inv.multiInv mt.goals tcb
   let a := { u with multiTakeover := mid }
   have p1 : WorkflowProgress.Path (UnifiedStep cfg) u a :=
     lift_before_finish_path noIssue clr first ready
+  have confirmed := confirmed_before_finish (unified_safety_invariants p1 inv).1.multiInv
+    (reviewed_along_prefix p1 mt.reviewed) slots
   let b := { a with residual := ResidualProgress.recoverHolders u.residual }
   have e : UnifiedStep cfg a b := .recoverHolders noIssue confirmed slots ready
   obtain ⟨board, hb, hi⟩ : ∃ board, (u.residual.core = .singleBatch board ∨
@@ -119,11 +119,8 @@ theorem complete_delivery {cfg : UnifiedConfig} {u : UnifiedState}
   have goal := (unified_safety_invariants full inv).1.goalsSyncResidual
   have ge : r.slots.map ResidualProgress.MemberSlot.goal = .deliver :: gs := by
     have ge := (MultiTakeoverProgress.multi_takeover_preserves_intent
-      ((mt.append (MultiTakeoverProgress.before_path first)).append last)).1.symm
-    exact goal.trans (ge.trans (by
-      unfold MultiTakeoverModel.goals MultiTakeoverModel.initialState MultiTakeoverModel.initSlots
-      rw [List.map_map]
-      exact MultiTakeoverProgress.list_map_fst_zipIdx _ _))
+      ((MultiTakeoverProgress.before_path first).append last)).1.symm
+    exact goal.trans (ge.trans mt.goals)
   exact ⟨r, t, full, by simp [unifiedOutcomes, clr, out, hr, ge]⟩
 
 end KanderFormal.Proofs.UnifiedWorkflow

@@ -290,8 +290,8 @@ theorem ledger_confirmation :
 
 open DynamicRosterProgress in
 private def removal (claimed : Bool) : CoreWrite :=
-  .removeMember 1 ⟨true, 2, 1, false, 0⟩ 1 1 3
-    ⟨2, 1, 0, 4, claimed, true, true, true, true, true⟩
+  .removeMember 1 ⟨true, 1, 1, false, 0⟩ 1 1 3
+    ⟨1, 1, 0, 4, claimed, true, true, true, true, true⟩
 
 /-- The fourth group member is an unplanned peer. Only the review window
 differs from the four-member witness, preserving all residual slot facts. -/
@@ -629,6 +629,73 @@ theorem wrong_runtime_route :
   · rintro (eq | ⟨_, _, _, eq⟩) <;> cases congrArg (fun u => u.control.prepareCount) eq
   · intro eq; cases congrArg (fun u => u.control.prepareCount) eq
 
+private def heldBoard := { (project started).multiTakeover with coord := ⟨1, 1, true⟩ }
+private def owned := { project started with multiTakeover := heldBoard }
+private def failed : GroupObservation := ⟨1, 1, 1, [(1, 1, true)]⟩
+private def denied : Mirrors := fun _ => ⟨0, 0, 0, 0, true, false⟩
+private def synced := { owned with multiTakeover := reconcileResult heldBoard owned.roster failed denied }
+
+set_option maxRecDepth 8000 in
+set_option maxHeartbeats 3000000 in
+private theorem reconcile_ok : CheckedReconcile cfg.control.checkpointParams heldBoard
+    owned.roster owned.control failed denied := by
+  refine ⟨?_, rfl, by decide, by decide, rfl, ?_, ?_, ?_⟩
+  · rw [ServerGroupLease.step_require]; rfl
+  · intro m mem _
+    change m ∈ [Prefix.claimed] at mem
+    obtain rfl := List.mem_singleton.mp mem
+    exact CoordinatorMember.step_block cfg.control.checkpointParams
+      ⟨0,0,0,0,false,false⟩ (by simp [CoordinatorMember.Fits])
+  · dsimp only
+    rw [Coordinator.step_reconcile _ _ (by decide) (by decide)]
+    rfl
+  · rw [ServerGroupLease.step_writeAfter]; rfl
+
+set_option maxRecDepth 10000 in
+set_option maxHeartbeats 5000000 in
+theorem pending_delivery_blocks_mirror :
+    WorkflowProgress.Path (UnifiedStep cfg) (Prefix.seed witnessUnifiedConfig true) owned ∧
+    UnifiedStep cfg owned synced ∧ entryAllows .postGroupReconcile owned synced ∧
+    let v := readView (fromUnified synced 100 (fun _ => 130))
+    v.checkpoint = Coordinator.enc ⟨true,2,1,true,1⟩ ∧
+    v.mirrors = [(1, CoordinatorMember.enc (denied 1))] ∧
+    synced.multiTakeover.members = owned.multiTakeover.members := by
+  have start := (core_write_refines (req := begin) ledger_rollback_and_fences.2.1).2
+  have lease : UnifiedStep cfg (project started) owned :=
+    .stepMultiTakeover rfl (by intro h; cases h)
+      (.claimCoord 0 true true (by rw [ServerGroupLease.step_claim]; rfl))
+      (.inl fun m mem hd => ⟨m, mem, rfl, hd⟩) liveReady
+  exact ⟨reached.1.append (.cons start (.cons lease (.nil _))),
+    .reconcile failed denied reconcile_ok liveReady, .inl (.inr ⟨_,failed,denied,reconcile_ok,rfl⟩),
+    rfl, rfl, rfl⟩
+
+set_option maxRecDepth 10000 in
+set_option maxHeartbeats 4000000 in
+theorem local_block_needs_failure :
+    step CoordinatorMember.M cfg.control.checkpointParams
+      (CoordinatorMember.enc (heldBoard.mirror.entries 1)) ⟨"block", []⟩ =
+        some (CoordinatorMember.enc (denied 1)) ∧
+    ¬ CheckedReconcile cfg.control.checkpointParams heldBoard owned.roster owned.control
+      {failed with rows := [(1, 1, false)]} denied ∧
+    (∀ next, ¬ CheckedReconcile cfg.control.checkpointParams heldBoard owned.roster owned.control
+      {failed with rows := [(1, 2, true)]} next) ∧
+    (∀ next, ¬ CheckedReconcile cfg.control.checkpointParams heldBoard owned.roster owned.control
+      {failed with rows := [(2, 1, true)]} next) ∧
+    ¬ CheckedReconcile cfg.control.checkpointParams heldBoard owned.roster owned.control
+      {failed with expected := 0} denied := by
+  refine ⟨CoordinatorMember.step_block _ _ (by unfold CoordinatorMember.Fits; decide), ?_, ?_, ?_, ?_⟩
+  · intro h
+    have ev := h.verified Prefix.claimed (by exact List.mem_singleton_self _) rfl
+    change some (CoordinatorMember.enc ⟨1,1,1,0,false,false⟩) = some (CoordinatorMember.enc (denied 1)) at ev
+    cases ev
+  · intro _ h; cases h.snapshot
+  · intro _ h; cases h.members
+  · intro h
+    have ev := h.checkpoint
+    dsimp only at ev
+    rw [Coordinator.step_reconcile _ _ (by decide) (by decide)] at ev
+    cases ev
+
 end CoreExamples
 
 def transactionAudited : List Lean.Name := [
@@ -641,6 +708,9 @@ def transactionAudited : List Lean.Name := [
 ]
 
 def requestAudited : List Lean.Name := [
+  ``mirror_epoch_not_ahead, ``claim_checkpoint_read,
+  ``mirror_change_checked, ``block_requires_evidence,
+  ``CoreExamples.pending_delivery_blocks_mirror, ``CoreExamples.local_block_needs_failure,
   ``CoreExamples.live_holder_fences_checkpoint,
   ``Rewrite.rewrite_advances_authority, ``Rewrite.stale_server_snapshot_refused,
   ``Rewrite.stale_remote_snapshot_refused,

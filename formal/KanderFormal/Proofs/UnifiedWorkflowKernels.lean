@@ -9,7 +9,6 @@ namespace KanderFormal.Proofs.UnifiedWorkflow
 open KanderFormal
 
 inductive Shell where
-  | coordinatorEvidence
   | clientReviewRuntime
   | clientReviewPair
   | clientResume
@@ -31,12 +30,10 @@ inductive Shell where
   | clientPublicationChecks
   | reviewFindings
   | reviewMechanical
-  | coordinatorMember
   | wrapUpWitness
   deriving DecidableEq, Repr
 
 def Shell.machine : Shell → Machine
-  | .coordinatorEvidence => Machines.CoordinatorEvidence.coordinatorEvidenceMachine
   | .clientReviewRuntime => Machines.ClientReviewRuntime.clientReviewRuntimeMachine
   | .clientReviewPair => Machines.ClientReviewPair.clientReviewPairMachine
   | .clientResume => Machines.ClientResume.clientResumeMachine
@@ -58,11 +55,9 @@ def Shell.machine : Shell → Machine
   | .clientPublicationChecks => Machines.ClientPublicationRoute.checks
   | .reviewMechanical => Machines.ReviewMechanical.reviewMechanicalMachine
   | .reviewFindings => Machines.ReviewFindings.reviewFindingsMachine
-  | .coordinatorMember => Machines.CoordinatorMember.coordMemberMachine
   | .wrapUpWitness => Machines.WrapUpWitness.wrapUpWitnessMachine
 
 def Shell.all : List Shell := [
-  .coordinatorEvidence,
   .clientReviewRuntime,
   .clientReviewPair,
   .clientResume,
@@ -84,14 +79,12 @@ def Shell.all : List Shell := [
   .clientPublicationChecks,
   .reviewFindings,
   .reviewMechanical,
-  .coordinatorMember,
   .wrapUpWitness]
 
 theorem Shell.enumerated (k : Shell) : k ∈ Shell.all := by cases k <;> decide
 
 theorem Shell.typed (k : Shell) : k.machine.wellTyped = true := by
   cases k with
-  | coordinatorEvidence => exact CoordinatorEvidence.wellTyped
   | clientReviewRuntime => exact ClientReviewRuntime.wellTyped
   | clientReviewPair => exact ClientReviewPair.wellTyped
   | clientResume => exact ClientResume.wellTyped
@@ -113,10 +106,11 @@ theorem Shell.typed (k : Shell) : k.machine.wellTyped = true := by
   | clientPublicationChecks => exact ClientPublicationRoute.checks_typed
   | reviewMechanical => exact ReviewMechanical.wellTyped
   | reviewFindings => exact ReviewFindings.wellTyped
-  | coordinatorMember => exact CoordinatorMember.wellTyped
   | wrapUpWitness => exact WrapUpWitness.wellTyped
 
 def dedicatedMachines : List Machine := [
+  Machines.CoordinatorMember.coordMemberMachine,
+  Machines.CoordinatorEvidence.coordinatorEvidenceMachine,
   Machines.Coordinator.coordinatorMachine,
   Machines.ExecutionLedger.executionLedgerMachine,
   Machines.ServerReceipt.serverReceiptMachine,

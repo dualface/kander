@@ -168,8 +168,8 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
     exact ⟨.postReviewsAction, none, Or.inr (Or.inl rfl),
       .execUnified .postReviewsAction none (.stepDynamicStray hSome hs bound ready) (Or.inr (Or.inl rfl)) (renewBinding_of_ne (by decide) _ _) due⟩
   | stepDynamicReopen hSome hs bound ready =>
-    exact ⟨.postGroupReconcile, none, .inl (.inl rfl),
-      .execUnified .postGroupReconcile none (.stepDynamicReopen hSome hs bound ready) (.inl (.inl rfl)) (renewBinding_of_ne (by decide) _ _) due⟩
+    exact ⟨.postGroupReconcile, none, .inl (.inl (.inl rfl)),
+      .execUnified .postGroupReconcile none (.stepDynamicReopen hSome hs bound ready) (.inl (.inl (.inl rfl))) (renewBinding_of_ne (by decide) _ _) due⟩
   | stepReviewPub hs bound ready =>
     obtain ⟨e, ne, ha⟩ := publication_route_lift (project a) hs
     exact ⟨e, none, ha, .execUnified e none (.stepReviewPub hs bound ready) ha (renewBinding_of_ne ne _ _) due⟩
@@ -374,6 +374,10 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
     | true =>
       exact ⟨.postTaskClaim, none, .inr (.inl ⟨_, _, current, op, rfl⟩), .execUnified .postTaskClaim none hu
         (.inr (.inl ⟨_, _, current, op, rfl⟩)) (renewBinding_of_ne (by decide) _ _) due⟩
+  | reconcile q next checked ready =>
+    exact ⟨.postGroupReconcile, none, .inl (.inr ⟨_, q, next, checked, rfl⟩),
+      .execUnified .postGroupReconcile none (.reconcile q next checked ready)
+        (.inl (.inr ⟨_, q, next, checked, rfl⟩)) (renewBinding_of_ne (by decide) _ _) due⟩
   | @stepControl c' hC scope =>
     have hPick : ∃ entry : ProdWriteEntry, entry ≠ .postTaskRenew ∧ entryAllows entry (project a) { project a with control := c' } := by
       cases hC with
@@ -454,8 +458,8 @@ private theorem path_well_formed {cfg : UnifiedConfig} {p q : ProdState}
 /-! ## 2. Concrete terminal path refinement (`prod_refines_unified_terminal_path`) -/
 
 theorem prod_refines_unified_terminal_path
-    {cfg : UnifiedConfig} {bounds : MultiTakeoverModel.MultiBounds}
-    {gs : List WorkflowProgress.Goal} {startID : Nat}
+    {cfg : UnifiedConfig}
+    {gs : List WorkflowProgress.Goal}
     {p : ProdState} {sMid : JointReviewProgress.JointState}
     {ops : List JointReviewReworkOps.ReworkOp}
     {mkEntry : ReviewAdvanceRounds.Batch → ReviewBatchClosure.Entry} {basis : String}
@@ -475,8 +479,7 @@ theorem prod_refines_unified_terminal_path
     (hPre : ∀ b, sMid ≠ .delivery b)
     (hAdm : JointReviewReworkOps.OpsAdmissible
       (JointReviewReworkOps.ReworkReadyToClose mkEntry basis pages o header) ops sMid)
-    (hMultiPref : WorkflowProgress.Path MultiTakeoverModel.MultiTakeoverStep
-      (MultiTakeoverModel.initialState bounds (.deliver :: gs) startID) (project p).multiTakeover)
+    (hMultiPref : UnifiedProgressPrefix cfg (project p) gs)
     (pre : UnifiedProgressPreconditions cfg (project p) gs grant goal) :
     ∃ (pEnd : ProdState) (sysEnd : IssueProviderModel.Sys),
       WorkflowProgress.Path (ProdStep cfg) p pEnd ∧
@@ -496,7 +499,7 @@ theorem prod_refines_unified_terminal_path
       IssueProviderModel.satisfies goal sysEnd ∧
       IssueProviderModel.durableReadBack cfg.issueParams sysEnd =
         some ⟨sysEnd.rev, sysEnd.workSet, sysEnd.priorRecords, sysEnd.record, sysEnd.decisions⟩ := by
-  obtain ⟨v, sysEnd, pUni, _, _, hOutV, _, hIssV, hSat, hRB⟩ :=
+  obtain ⟨v, sysEnd, pUni, _, _, hOutV, _, hIssV, hSat, hRB, _⟩ :=
     unified_workflow_progress_rework (actor := actor) hWF.unifiedInv hNoIss
       hSoPref hWrPref hCore hPre hAdm hMultiPref pre
   let absView : ProdState → UnifiedState → ReadViews := fun a u =>

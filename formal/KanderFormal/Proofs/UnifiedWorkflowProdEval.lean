@@ -210,7 +210,8 @@ def executeCore (cfg : UnifiedConfig) (u : UnifiedState) (req : CoreWrite) :
       | (_, true) => some ⟨.postHostHeartbeat, _, .stepControl (.hostHeartbeat input ready h), rfl, by decide⟩
     | .removeMember id z generation tokenGen index request =>
       let lease := u.multiTakeover.coord
-      if generation == lease.gen && tokenGen == lease.gen then
+      if generation == lease.gen && tokenGen == lease.gen &&
+          Coordinator.enc z == Coordinator.enc (checkpointOf u.multiTakeover u.roster) then
         match attachPlan u id z with
         | none => none
         | some r =>

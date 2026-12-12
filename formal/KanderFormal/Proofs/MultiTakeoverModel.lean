@@ -1,3 +1,4 @@
+import KanderFormal.Proofs.CoordinatorMember
 import KanderFormal.Proofs.ServerClaim
 import KanderFormal.Proofs.ServerGroupLease
 import KanderFormal.Proofs.ServerIntegration
@@ -153,7 +154,14 @@ structure CommittedExec where
 
 inductive ReviewStage | intake | reviewed deriving DecidableEq, Repr
 
-/-- Full state of the generalized multi-takeover workflow. -/
+/-- Reconciliation history is independent of transient service availability. -/
+structure GroupMirror where
+  entries : Nat → CoordinatorMember.Mb := fun _ => ⟨0, 0, 0, 0, false, false⟩
+  version : Nat := 0
+  epoch : Nat := 0
+  removals : Nat := 0
+  request : List (Nat × Nat × Bool) := []
+
 structure MultiState where
   bounds : MultiBounds
   members : List MemberSlot
@@ -166,6 +174,7 @@ structure MultiState where
   committedExecs : Nat → Option CommittedExec
   inFlightPushes : List InFlightAttempt
   remote : RemoteTarget
+  mirror : GroupMirror := {}
 
 def initialState (bounds : MultiBounds) (gs : List Goal) (startID : Nat := 1) : MultiState where
   bounds := bounds

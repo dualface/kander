@@ -443,20 +443,15 @@ theorem cell_requires_owner {cfg : UnifiedConfig} {u v : UnifiedState}
   | stepControl _ scope => exact scope
   | _ => intro k diff; exact (diff rfl).elim
 
-/-- A fresh service has no coordinator. Blocking a member is legal in the
-local machine but cannot update the shared board until the lease is held. -/
-theorem no_unowned_block (cfg : UnifiedConfig) :
+theorem no_unowned_block (cfg : UnifiedConfig) (q : GroupObservation) (next : Mirrors) :
     let u := serving cfg true
-    let s := CoordinatorMember.enc ⟨0, 0, 0, 0, true, false⟩
     Path (UnifiedStep (config cfg)) (seed cfg true) u ∧
-    ShellEnabled cfg.control u.control .coordinatorMember ⟨"block", []⟩ s ∧
-    ¬ UnifiedStep (config cfg) u { u with control := putShell u.control .coordinatorMember s } := by
-  refine ⟨boot cfg true, ⟨(on cfg true).1, (on cfg true).2, ?_⟩, ?_⟩
-  · exact CoordinatorMember.step_block (cfg.control.shellParams .coordinatorMember)
-      ⟨0, 0, 0, 0, false, false⟩ (by simp [CoordinatorMember.Fits])
-  · intro h
-    have auth := cell_requires_owner h .coordinatorMember (by intro eq; cases eq)
-    exact Nat.zero_ne_one auth.1.1
+    ¬ CheckedReconcile cfg.control.checkpointParams u.multiTakeover u.roster u.control q next := by
+  refine ⟨boot cfg true, ?_⟩
+  intro h
+  have lease := h.lease
+  rw [ServerGroupLease.step_require] at lease
+  simp [ServerGroupLease.Holder, serving, seed, mt0, initialState] at lease
 
 end KanderFormal.Proofs.UnifiedWorkflow.Prefix
 

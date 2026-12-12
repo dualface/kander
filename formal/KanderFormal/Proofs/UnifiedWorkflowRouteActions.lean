@@ -109,9 +109,10 @@ def CoordClaim (s t : MultiState) : Prop :=
 
 def CheckpointClaim (s t : MultiState) (r : Option PlanRoster) : Prop :=
   let x := checkpointOf s r
-  step Coordinator.M (fun _ => s.bounds.maxCoordGen + checkpointExtra r) (Coordinator.enc x)
+  step Coordinator.M (fun _ => s.bounds.maxCoordGen + checkpointExtra s r) (Coordinator.enc x)
     ⟨"claim", [natV x.rev, natV x.epoch, boolV false, boolV false, boolV true, boolV true, boolV true]⟩ =
-      some (Coordinator.enc (checkpointOf t r))
+      some (Coordinator.enc ⟨decide (0 < t.coord.gen), t.coord.gen + checkpointExtra s r,
+        t.coord.gen, false, blockedCount s⟩)
 
 theorem claim_advances_checkpoint {s t : MultiState} (r : Option PlanRoster)
     (h : CoordClaim s t) : CheckpointClaim s t r := by
@@ -129,9 +130,31 @@ theorem claim_advances_checkpoint {s t : MultiState} (r : Option PlanRoster)
       (by simp only [checkpointOf]; omega)]
     simp [Coordinator.Replay, Coordinator.ClaimOk, checkpointOf, eq, Nat.add_right_comm,
       show s.coord.gen ≤ s.bounds.maxCoordGen by omega,
-      show s.coord.gen ≤ s.bounds.maxCoordGen + checkpointExtra r by omega,
-      show s.coord.gen + 1 ≤ s.bounds.maxCoordGen + checkpointExtra r by omega, lim]
+      show s.coord.gen ≤ s.bounds.maxCoordGen + checkpointExtra s r by omega,
+      show s.coord.gen + 1 ≤ s.bounds.maxCoordGen + checkpointExtra s r by omega, lim]
   · cases h
+
+/-- On a reachable claim the group read exposes exactly the kernel result,
+including clearing the preceding holder's retry identity. -/
+theorem claim_checkpoint_read {s : MultiState} {g : ServerGroupLease.Gl} (r : Option PlanRoster)
+    (bound : s.mirror.epoch ≤ s.coord.gen) (h : CoordClaim s { s with coord := g }) :
+    let x := checkpointOf s r
+    step Coordinator.M (fun _ => s.bounds.maxCoordGen + checkpointExtra s r) (Coordinator.enc x)
+      ⟨"claim", [natV x.rev, natV x.epoch, boolV false, boolV false, boolV true, boolV true, boolV true]⟩ =
+        some (Coordinator.enc (checkpointOf { s with coord := g } r)) := by
+  have result := claim_advances_checkpoint r h
+  obtain ⟨expected,room,decision,lease⟩ := h
+  unfold CoordEvent at lease
+  rw [ServerGroupLease.step_claim] at lease
+  simp only [Bool.false_eq_true, ite_false] at lease
+  split at lease
+  · have eq := (ServerGroupLease.enc_inj (Option.some.inj lease)).symm
+    change g = _ at eq
+    have different : s.mirror.epoch ≠ g.gen := by rw [eq]; dsimp; omega
+    have diff : (s.mirror.epoch == g.gen) = false := by simpa using different
+    simpa only [CheckpointClaim, checkpointOf, checkpointExtra, blockedCount, diff,
+      Bool.and_false, Bool.false_and] using result
+  · cases lease
 
 def CoordRenew (s t : MultiState) : Prop :=
   ∃ g tg, CoordEvent s t ⟨"renew", [boolV true, natV g, natV tg]⟩

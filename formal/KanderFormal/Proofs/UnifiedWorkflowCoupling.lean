@@ -47,13 +47,18 @@ structure PlanRoster where
   detached : List (Nat × CardLifecycle.Card) := []
   soloClaims : List (Nat × ServerClaim.Cl) := []
 
-def checkpointExtra (r : Option PlanRoster) : Nat :=
-  r.elim 0 fun x => x.coordinator.rev - x.coordinator.epoch
+def removalCount (r : Option PlanRoster) : Nat := r.elim 0 fun x => x.detached.length
 
-/-- The lease owns the epoch. Non-claim revisions survive a change of holder. -/
+def checkpointExtra (s : MultiState) (r : Option PlanRoster) := s.mirror.version + removalCount r
+
+def blockedCount (s : MultiState) :=
+  (s.members.filter fun m => m.inGroup && (s.mirror.entries m.taskID).blocked).length
+
+/-- A new claim or removal invalidates the preceding request identity. -/
 def checkpointOf (s : MultiState) (r : Option PlanRoster) : Coordinator.Gp :=
-  ⟨decide (0 < s.coord.gen), s.coord.gen + checkpointExtra r, s.coord.gen,
-    false, r.elim 0 fun x => x.coordinator.blocked⟩
+  ⟨decide (0 < s.coord.gen), s.coord.gen + checkpointExtra s r, s.coord.gen,
+    s.mirror.version != 0 && s.mirror.epoch == s.coord.gen &&
+      s.mirror.removals == removalCount r, blockedCount s⟩
 
 def activeIDs (mt : MultiState) (roster : Option PlanRoster) : List Nat :=
   let ids := (mt.members.filter (·.inGroup)).map (·.taskID)

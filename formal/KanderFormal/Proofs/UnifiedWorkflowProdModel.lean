@@ -194,7 +194,7 @@ def OnlyEvidenceDoc (u u' : UnifiedState) : Prop :=
 /-- The shell contribution to an owning route is exactly one protocol cell.
 Execution still requires its actual production event via ControlPlaneStep.shell. -/
 def shellOwner : Shell → ProdWriteEntry
-  | .coordinatorMember | .coordinatorEvidence | .wrapUpWitness => .postGroupReconcile
+  | .wrapUpWitness => .postGroupReconcile
   | .clientReviewRuntime | .clientReviewPair => .postReviewsRuntimeAction
   | .clientPublicationRoute | .clientPublicationChecks => .postPublications
   | .reviewFindings | .reviewMechanical => .postReviewsBatchAggregate
@@ -477,7 +477,9 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postGroupRenew => OnlyMtCoord u u' ∧ CoordRenew u.multiTakeover u'.multiTakeover
   | .postGroupObservation => OnlyMtCoord u u' ∧ CoordObserve u.multiTakeover u'.multiTakeover
   | .postGroupRelease => OnlyMtCoord u u' ∧ CoordRelease u.multiTakeover u'.multiTakeover
-  | .postGroupReconcile => (OnlyDynReopen u u' ∨ OnlyTargetRewrite u u') ∨ OnlyShell entry u u'
+  | .postGroupReconcile => ((OnlyDynReopen u u' ∨ OnlyTargetRewrite u u') ∨
+      ∃ p q next, CheckedReconcile p u.multiTakeover u.roster u.control q next ∧
+        u' = { u with multiTakeover := reconcileResult u.multiTakeover u.roster q next }) ∨ OnlyShell entry u u'
   | .postGroupRecover => OnlyMtClaimAudit u u' ∨ OnlyDynReopen u u' ∨ OnlyTargetRewrite u u' ∨
     u' = { u with residual := ResidualProgress.recoverHolders u.residual }
   | .postGroupRemoveMember => OnlyUnstartedRemoveMember u u'

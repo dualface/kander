@@ -48,36 +48,18 @@ structure UnifiedProgressPreconditions (cfg : UnifiedConfig) (u : UnifiedState)
     (IssueProviderModel.initForWork (1 + (IssueProviderJoint.deliveredSiblings gs u.siblingEvidences).length)
       (some (IssueProviderJoint.workSetOf ⟨u.anchorEvidence, IssueProviderJoint.deliveredSiblings gs u.siblingEvidences⟩)))
 
-private theorem prefix_goals
-    {bounds : MultiTakeoverModel.MultiBounds}
-    {gs : List WorkflowProgress.Goal} {startID : Nat}
-    {u : UnifiedState}
-    (hMultiPref : WorkflowProgress.Path MultiTakeoverModel.MultiTakeoverStep
-      (MultiTakeoverModel.initialState bounds (.deliver :: gs) startID) u.multiTakeover)
-    : MultiTakeoverModel.goals u.multiTakeover = .deliver :: gs := by
-    have hEq := (MultiTakeoverProgress.multi_takeover_preserves_intent hMultiPref).1.symm
-    have hInit : MultiTakeoverModel.goals (MultiTakeoverModel.initialState bounds (.deliver :: gs) startID) =
-        .deliver :: gs := by
-      unfold MultiTakeoverModel.goals MultiTakeoverModel.initialState MultiTakeoverModel.initSlots
-      rw [List.map_map]
-      have : ((fun x => x.goal) ∘ fun (p : WorkflowProgress.Goal × Nat) => MultiTakeoverModel.initSlot p.2 p.1) =
-          Prod.fst := rfl
-      rw [this, MultiTakeoverProgress.list_map_fst_zipIdx]
-    exact hEq.trans hInit
-
 /-- All pending phases converge through the same ordered join. The sealed
 roster is confirmed first. Recording and atomic residual completion then
 authorize the multi-takeover finish suffix and issue admission. -/
 theorem unified_rework_residual_to_issue_outcome
-    {cfg : UnifiedConfig} {bounds : MultiTakeoverModel.MultiBounds}
-    {gs : List WorkflowProgress.Goal} {startID : Nat}
+    {cfg : UnifiedConfig}
+    {gs : List WorkflowProgress.Goal}
     {u : UnifiedState}
     {grant : Option IssueProviderModel.UserGrant} {goal : IssueProviderModel.Outcome}
     (hInv : UnifiedInv cfg u)
     (hNoIss : u.issueSys = none)
     (phase : PhaseInputs u.residual.core)
-    (hMultiPref : WorkflowProgress.Path MultiTakeoverModel.MultiTakeoverStep
-      (MultiTakeoverModel.initialState bounds (.deliver :: gs) startID) u.multiTakeover)
+    (hMultiPref : UnifiedProgressPrefix cfg u gs)
     (pre : UnifiedProgressPreconditions cfg u gs grant goal) :
     ∃ (v : UnifiedState) (sysEnd : IssueProviderModel.Sys),
       WorkflowProgress.Path (UnifiedStep cfg) u v ∧
@@ -95,7 +77,7 @@ theorem unified_rework_residual_to_issue_outcome
       (∀ g ce, u.multiTakeover.committedExecs g = some ce → v.multiTakeover.committedExecs g = some ce) ∧
       v.multiTakeover.remote.advances = v.multiTakeover.remote.ref ∧
       (v.multiTakeover.remote.reviewed = true ↔ 0 < v.multiTakeover.remote.ref) := by
-  have goals := prefix_goals (u := u) hMultiPref
+  have goals := hMultiPref.goals
   have hg := hInv.residualCons.goalsMatch.symm.trans (hInv.goalsSyncResidual.trans goals)
   have live : 0 < u.residual.core.goals.count .deliver := by rw [hg]; simp
   have room : LedgerRoom u.residual := ⟨pre.resSeqRoom, pre.resNextRoom, pre.doneRecorded⟩
@@ -109,8 +91,10 @@ theorem unified_rework_residual_to_issue_outcome
       exact single_progress pre.writes pre.dispatch hNoIss room hInv pre.withdrawal hc live
   obtain ⟨r, pA, roomA, inA, legal⟩ := bridge
   let u1 := { u with reviewGateCleared := true, residual := r }
+  obtain ⟨initial, empty, hist⟩ := hMultiPref.history
+  have updated : UnifiedProgressPrefix cfg u1 gs := ⟨⟨initial, empty, hist.append pA⟩, goals⟩
   obtain ⟨rEnd, mtEnd, pB, hOut3⟩ := complete_delivery (u := u1) pre.writes rfl hNoIss
-    (unified_safety_invariants pA hInv).1 inA legal hMultiPref pre.multiTCB roomA
+    (unified_safety_invariants pA hInv).1 inA legal updated pre.multiTCB roomA
   let u3 := { u1 with residual := rEnd, multiTakeover := mtEnd }
   -- Phase D: admit via admitFromUnified and drive IssueProviderProgress to durable committed state
   let delivered := IssueProviderJoint.deliveredSiblings gs u.siblingEvidences
@@ -156,7 +140,7 @@ structure AdmittedInputs (cfg : UnifiedConfig) (s : IssueProviderModel.Sys)
     IssueProviderModel.hasUncertainCloseOn s.stateVer s.decisions)
   inputs : ¬IssueProviderProgress.MissingInput cfg.issueParams cfg.issueAuthor cfg.issueBody goal grant s
 
-private theorem outcomes_match {cfg : UnifiedConfig} {u : UnifiedState}
+theorem outcomes_match {cfg : UnifiedConfig} {u : UnifiedState}
     {gs : List WorkflowProgress.Goal} (h : unifiedOutcomes u = some gs)
     (inv : UnifiedInv cfg u) :
     u.reviewGateCleared = true ∧ MultiTakeoverModel.multiOutcomes u.multiTakeover = some gs ∧
@@ -186,8 +170,8 @@ def RequestDrained (a b : WorkerRequestProgress.JointState) : Prop :=
 /-- Every legal phase has a constructive continuation. Live client work
 drains after the group is terminal, under the shell claim guard. -/
 theorem unified_workflow_progress
-    {cfg : UnifiedConfig} {bounds : MultiTakeoverModel.MultiBounds}
-    {gs : List WorkflowProgress.Goal} {startID : Nat}
+    {cfg : UnifiedConfig}
+    {gs : List WorkflowProgress.Goal}
     {u : UnifiedState}
     {grant : Option IssueProviderModel.UserGrant} {goal : IssueProviderModel.Outcome}
     (hInv : UnifiedInv cfg u)
@@ -197,8 +181,7 @@ theorem unified_workflow_progress
     (hWrPref : WorkerRequestProgress.Path
       (WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP)
       WorkerRequestProgress.initJoint u.workerReq)
-    (hMultiPref : WorkflowProgress.Path MultiTakeoverModel.MultiTakeoverStep
-      (MultiTakeoverModel.initialState bounds (.deliver :: gs) startID) u.multiTakeover)
+    (hMultiPref : UnifiedProgressPrefix cfg u gs)
     (ready : WritesReady u.control)
     (soTCB : u.startOrder.ord.st ≠ 0 → StartOrderWorkerProgress.ExternalTCB cfg.startOrderParams cfg.startOrderAuth u.startOrder.claim.gen)
     (wrTCB : u.workerReq.req.st ≠ 0 → WorkerRequestProgress.ExternalTCB cfg.wrRqP u.workerReq.req.rev)
@@ -214,7 +197,9 @@ theorem unified_workflow_progress
       v.issueSys = some sysEnd ∧
       IssueProviderModel.satisfies goal sysEnd ∧
       IssueProviderModel.durableReadBack cfg.issueParams sysEnd =
-        some ⟨sysEnd.rev, sysEnd.workSet, sysEnd.priorRecords, sysEnd.record, sysEnd.decisions⟩ := by
+        some ⟨sysEnd.rev, sysEnd.workSet, sysEnd.priorRecords, sysEnd.record, sysEnd.decisions⟩ ∧
+      (u.issueSys = none → sysEnd.workSet = some (IssueProviderJoint.workSetOf
+        ⟨u.anchorEvidence, IssueProviderJoint.deliveredSiblings gs u.siblingEvidences⟩)) := by
   obtain ⟨soEnd, pSo, hSo⟩ : ∃ t, StartOrderWorkerProgress.Path
       (StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth)
       u.startOrder t ∧ OrderDrained u.startOrder t := by
@@ -233,25 +218,27 @@ theorem unified_workflow_progress
       unifiedOutcomes v = some (.deliver :: gs) ∧ v.issueSys = some sys ∧
       v.startOrder = u.startOrder ∧ v.workerReq = u.workerReq ∧ v.control = u.control ∧
       IssueProviderModel.satisfies goal sys ∧ IssueProviderModel.durableReadBack cfg.issueParams sys =
-        some ⟨sys.rev, sys.workSet, sys.priorRecords, sys.record, sys.decisions⟩ := by
+        some ⟨sys.rev, sys.workSet, sys.priorRecords, sys.record, sys.decisions⟩ ∧
+      (u.issueSys = none → sys.workSet = some (IssueProviderJoint.workSetOf
+        ⟨u.anchorEvidence, IssueProviderJoint.deliveredSiblings gs u.siblingEvidences⟩)) := by
     cases h : u.issueSys with
     | none =>
       obtain ⟨stage, ⟨pre⟩⟩ := pending h
-      obtain ⟨v, sys, p, out, _, hs, ho, hw, hc, sat, rb, -⟩ :=
+      obtain ⟨v, sys, p, out, _, hs, ho, hw, hc, sat, rb, ws, -⟩ :=
         unified_rework_residual_to_issue_outcome hInv h stage hMultiPref pre
-      exact ⟨v, sys, p, out, hs, ho, hw, hc, sat, rb⟩
+      exact ⟨v, sys, p, out, hs, ho, hw, hc, sat, rb, fun _ => ws⟩
     | some sys =>
       obtain ⟨⟨_, out⟩, inv⟩ := hInv.issueValid sys h
       have facts := admitted sys h
-      have eq := (outcomes_match out hInv).2.2.trans (prefix_goals (u := u) hMultiPref)
+      have eq := (outcomes_match out hInv).2.2.trans (hMultiPref.goals)
       rw [eq] at out
       rcases IssueProviderProgress.invariant_classified_progress (author := cfg.issueAuthor)
           inv facts.room goal grant with post | close | missing | ⟨t, path, _, _, sat, rb, -⟩
       · exact False.elim (facts.post post)
       · exact False.elim (facts.close close)
       · exact False.elim (facts.inputs missing)
-      · exact ⟨_, t, lift_issueClient_path ready h path, out, rfl, rfl, rfl, rfl, sat, rb⟩
-  obtain ⟨v0, sysEnd, pMain, hOut, hIssSome, hSoEq, hWrEq, hCtrl, hSat, hRB⟩ := main
+      · exact ⟨_, t, lift_issueClient_path ready h path, out, rfl, rfl, rfl, rfl, sat, rb, fun absent => by cases absent⟩
+  obtain ⟨v0, sysEnd, pMain, hOut, hIssSome, hSoEq, hWrEq, hCtrl, hSat, hRB, ws⟩ := main
   obtain ⟨hClrV, hDone, -⟩ := outcomes_match hOut (unified_safety_invariants pMain hInv).1
   have writes : WritesReady v0.control := hCtrl.symm ▸ ready
   let v1 : UnifiedState := { v0 with startOrder := soEnd }
@@ -262,13 +249,13 @@ theorem unified_workflow_progress
     lift_workerReq_path (u := v1) writes ⟨_, hDone⟩ (hWrEq.symm ▸ pWr)
   exact ⟨v, sysEnd, pMain.append (p1.append p2),
     hSo, hWr,
-    hOut, hClrV, hIssSome, hSat, hRB⟩
+    hOut, hClrV, hIssSome, hSat, hRB, ws⟩
 
 
 /-- Rework specialization used by the production refinement bridge. -/
 theorem unified_workflow_progress_rework
-    {cfg : UnifiedConfig} {bounds : MultiTakeoverModel.MultiBounds}
-    {gs : List WorkflowProgress.Goal} {startID : Nat}
+    {cfg : UnifiedConfig}
+    {gs : List WorkflowProgress.Goal}
     {u : UnifiedState} {sMid : JointReviewProgress.JointState}
     {ops : List JointReviewReworkOps.ReworkOp}
     {mkEntry : ReviewAdvanceRounds.Batch → ReviewBatchClosure.Entry} {basis : String}
@@ -288,8 +275,7 @@ theorem unified_workflow_progress_rework
     (_hPre : ∀ b, sMid ≠ .delivery b)
     (hAdm : JointReviewReworkOps.OpsAdmissible
       (JointReviewReworkOps.ReworkReadyToClose mkEntry basis pages o header) ops sMid)
-    (hMultiPref : WorkflowProgress.Path MultiTakeoverModel.MultiTakeoverStep
-      (MultiTakeoverModel.initialState bounds (.deliver :: gs) startID) u.multiTakeover)
+    (hMultiPref : UnifiedProgressPrefix cfg u gs)
     (pre : UnifiedProgressPreconditions cfg u gs grant goal) :
     ∃ (v : UnifiedState) (sysEnd : IssueProviderModel.Sys),
       WorkflowProgress.Path (UnifiedStep cfg) u v ∧
@@ -300,7 +286,9 @@ theorem unified_workflow_progress_rework
       v.issueSys = some sysEnd ∧
       IssueProviderModel.satisfies goal sysEnd ∧
       IssueProviderModel.durableReadBack cfg.issueParams sysEnd =
-        some ⟨sysEnd.rev, sysEnd.workSet, sysEnd.priorRecords, sysEnd.record, sysEnd.decisions⟩ := by
+        some ⟨sysEnd.rev, sysEnd.workSet, sysEnd.priorRecords, sysEnd.record, sysEnd.decisions⟩ ∧
+      (u.issueSys = none → sysEnd.workSet = some (IssueProviderJoint.workSetOf
+        ⟨u.anchorEvidence, IssueProviderJoint.deliveredSiblings gs u.siblingEvidences⟩)) := by
   apply unified_workflow_progress (grant := grant) hInv hSoPref hWrPref hMultiPref
     pre.writes pre.soTCB pre.wrTCB
   · intro _

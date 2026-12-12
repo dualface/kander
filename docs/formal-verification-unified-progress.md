@@ -2,13 +2,19 @@
 
 [UnifiedWorkflowProgress.lean](../formal/KanderFormal/Proofs/UnifiedWorkflowProgress.lean)
 proves `unified_workflow_progress` for invariant states with reachable
-multi-takeover, start-order and worker-request prefixes. Uncreated orders and requests remain
+unified, start-order and worker-request prefixes. Uncreated orders and requests remain
 unchanged, with no liveness or counter assumptions for absent work. Existing
 orders settle and existing requests drain their three replay slots. The
 finite continuation reaches the requested group outcomes, a cleared review
 gate and a durably readable issue result. The four-member witness starts and
 ends without creating either optional protocol.
 This is an existence guarantee under cooperative scheduling and delivery.
+
+`UnifiedProgressPrefix` follows the unified transition history from a board
+with no prior committed execution. It checks the goals of surviving members.
+The [middle-removal witness](../formal/KanderFormal/Proofs/UnifiedWorkflowGap.lean)
+removes task 2, retains IDs 1, 3 and 4, and proves durable issue publication
+for tasks 1 and 4 after task 3 withdraws.
 
 ## Phase inputs
 

@@ -51,9 +51,9 @@ reservation at the target generation ceiling, reaches `multiOutcomes t = some gs
 `t.remote.advances = if t.remote.reviewed then 1 else 0` when starting from
 `s.remote.reviewed = false`, and zero extra pushes (`t.remote = s.remote`) when
 `s` is already normalized and `remoteRosterClean`. -/
-theorem multi_takeover_reachable_split_progress
-    (bounds : MultiBounds) (gs : List Goal) (startID : Nat := 1) {s : MultiState}
-    (hPref : Path MultiTakeoverStep (initialState bounds gs startID) s)
+theorem multi_takeover_invariant_split_progress
+    (gs : List Goal) {s : MultiState} (hInvS : MultiInv s)
+    (hGoalsS : MultiTakeoverModel.goals s = gs)
     (budget : ProgressBudget s) :
     ∃ mid t : MultiState,
       Path BeforeFinish s mid ∧
@@ -68,12 +68,6 @@ theorem multi_takeover_reachable_split_progress
       (s.remote.reviewed = false → t.remote.advances = if t.remote.reviewed then 1 else 0) ∧
       ((∀ m ∈ s.members, SlotNormalized s.bounds m) → remoteRosterClean s.remote s.members = true →
         t.remote = s.remote) := by
-  have hInvS := path_preserves_inv hPref (initialState_inv bounds gs startID)
-  have hGoalsInit : MultiTakeoverModel.goals (initialState bounds gs startID) = gs := by
-    unfold MultiTakeoverModel.goals initialState initSlots; rw [List.map_map]
-    exact list_map_fst_zipIdx gs startID
-  have hGoalsS : MultiTakeoverModel.goals s = gs :=
-    (multi_takeover_preserves_intent hPref).1.symm.trans hGoalsInit
   have hNoCancel : NoCancelLanded s := budget.elim (·.noCancelLanded) (·.clean)
   -- Phase 0: abort any in-progress stale upload so upload = none
   have hP0 : ∃ s0, Path BeforeFinish s s0 ∧ s0.upload = none ∧
@@ -479,6 +473,31 @@ theorem multi_takeover_reachable_split_progress
           · have := hInvS.remoteMatch.2.1.mpr (Nat.pos_of_ne_zero h0); rw [hF] at this; cases this
         rw [hRem1S, hF]; exact hInvS.remoteMatch.1.trans hRef0),
       (fun _ _ => hRem1S)⟩
+
+theorem multi_takeover_reachable_split_progress
+    (bounds : MultiBounds) (gs : List Goal) (startID : Nat := 1) {s : MultiState}
+    (hPref : Path MultiTakeoverStep (initialState bounds gs startID) s)
+    (budget : ProgressBudget s) :
+    ∃ mid t : MultiState,
+      Path BeforeFinish s mid ∧
+      (∀ i m, i < mid.members.length → mid.members[i]? = some m → SlotWrapReady mid m) ∧
+      Path MultiTakeoverStep mid t ∧
+      multiOutcomes t = some gs ∧
+      (∀ g ce, s.committedExecs g = some ce → t.committedExecs g = some ce) ∧
+      t.remote.advances = t.remote.ref ∧
+      (t.remote.reviewed = true ↔ 0 < t.remote.ref) ∧
+      t.remote.advances ≤ s.remote.advances + 1 ∧
+      NoCancelLanded t ∧
+      (s.remote.reviewed = false → t.remote.advances = if t.remote.reviewed then 1 else 0) ∧
+      ((∀ m ∈ s.members, SlotNormalized s.bounds m) → remoteRosterClean s.remote s.members = true →
+        t.remote = s.remote) := by
+  have hInvS := path_preserves_inv hPref (initialState_inv bounds gs startID)
+  have hGoalsInit : MultiTakeoverModel.goals (initialState bounds gs startID) = gs := by
+    unfold MultiTakeoverModel.goals initialState initSlots; rw [List.map_map]
+    exact list_map_fst_zipIdx gs startID
+  have hGoalsS : MultiTakeoverModel.goals s = gs :=
+    (multi_takeover_preserves_intent hPref).1.symm.trans hGoalsInit
+  exact multi_takeover_invariant_split_progress gs hInvS hGoalsS budget
 
 theorem multi_takeover_reachable_progress
     (bounds : MultiBounds) (gs : List Goal) (startID : Nat := 1) {s : MultiState}

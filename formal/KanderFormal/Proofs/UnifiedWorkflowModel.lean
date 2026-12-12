@@ -1,3 +1,4 @@
+import KanderFormal.Proofs.UnifiedWorkflowReconcile
 import KanderFormal.Proofs.UnifiedWorkflowDetach
 import KanderFormal.Proofs.UnifiedWorkflowMutation
 import KanderFormal.Proofs.MultiTakeoverProgress
@@ -460,8 +461,6 @@ def LiveMember (mt : MultiState) : Prop :=
 
 /-- Local execution is authorized by the owning workflow snapshot. -/
 def CellEnabled (u : UnifiedState) : Shell → Prop
-  | .coordinatorMember | .coordinatorEvidence =>
-    ServerGroupLease.Valid u.multiTakeover.coord ∧ activeIDs u.multiTakeover u.roster ≠ []
   | .clientRequestReceipt => u.workerReq.req.st ≠ 0
   | .clientGCAdmission => ∃ m ∈ u.multiTakeover.members, m.card.col ≥ 4
   | .clientRebind => ¬ LiveMember u.multiTakeover ∧ ¬ ServerGroupLease.Valid u.multiTakeover.coord
@@ -642,6 +641,10 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
         MultiTakeoverProgress.SlotWrapReady u.multiTakeover m)
       (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with residual := ResidualProgress.recoverHolders u.residual }
+  | reconcile {u : UnifiedState} (q : GroupObservation) (next : Mirrors)
+      (checked : CheckedReconcile cfg.control.checkpointParams u.multiTakeover u.roster u.control q next)
+      (ready : WritesReady u.control) :
+      UnifiedStep cfg u { u with multiTakeover := reconcileResult u.multiTakeover u.roster q next }
   | stepControl {u : UnifiedState} {c' : ControlPlaneState}
       (hStep : ControlPlaneStep cfg.control u.control c')
       (scope : ProtocolBound u c' := by intro k diff; exact (diff rfl).elim) :
@@ -879,6 +882,9 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
         simpa only [ResidualProgress.recoverHolders, List.map_map, Function.comp_def, eq] using hInv.idsSyncResidual
       goalsSyncResidual := hg.trans hInv.goalsSyncResidual
       issueValid := fun sys h => by rw [noIssue] at h; cases h }, .refl _, by rw [hg]; exact .refl _⟩
+  | reconcile =>
+    exact ⟨{ hInv with multiInv := { hInv.multiInv with
+      membersValid := fun m hm => { hInv.multiInv.membersValid m hm with } } }, .refl _, .refl _⟩
   | stepControl hs _ =>
     exact ⟨{ hInv with controlInv := controlPlaneStep_preserves_inv hs hInv.controlInv }, .refl _, .refl _⟩
   | attachAnchorReport _ hNoIss _ | attachSiblingReport _ hNoIss _ _ =>

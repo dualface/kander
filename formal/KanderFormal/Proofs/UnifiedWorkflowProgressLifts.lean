@@ -157,15 +157,56 @@ theorem multi_takeover_confirmed_of_outcomes
     · cases hy
 
 
-theorem confirmed_before_finish {bounds : MultiTakeoverModel.MultiBounds} {gs : List WorkflowProgress.Goal}
-    {startID : Nat} {mt : MultiTakeoverModel.MultiState}
-    (p : WorkflowProgress.Path MultiTakeoverModel.MultiTakeoverStep
-      (MultiTakeoverModel.initialState bounds gs startID) mt)
+/-- Committed executions can only appear after a reviewed remote push. -/
+def CommittedReviewed (m : MultiTakeoverModel.MultiState) : Prop :=
+  (∃ g ce, m.committedExecs g = some ce) → m.remote.reviewed = true
+
+theorem reviewed_step {s t : MultiTakeoverModel.MultiState}
+    (step : MultiTakeoverModel.MultiTakeoverStep s t)
+    (h : CommittedReviewed s) : CommittedReviewed t := by
+  by_cases ex : ∃ g ce, s.committedExecs g = some ce
+  · exact fun _ => path_remote_reviewed_monotone (.cons step (.nil _)) (h ex)
+  · apply path_committed_implies_reviewed (.cons step (.nil _))
+    intro g
+    cases he : s.committedExecs g with
+    | none => rfl
+    | some ce => exact (ex ⟨g, ce, he⟩).elim
+
+/-- The prefix follows actual group edits. IDs need only be ordered, never
+contiguous. The goals refer to the surviving members at the cut. -/
+structure UnifiedProgressPrefix (cfg : UnifiedConfig) (u : UnifiedState)
+    (gs : List WorkflowProgress.Goal) : Prop where
+  history : ∃ a : UnifiedState, (∀ g, a.multiTakeover.committedExecs g = none) ∧
+    WorkflowProgress.Path (UnifiedStep cfg) a u
+  goals : MultiTakeoverModel.goals u.multiTakeover = .deliver :: gs
+
+theorem reviewed_along_prefix {cfg : UnifiedConfig} {u v : UnifiedState}
+    (p : WorkflowProgress.Path (UnifiedStep cfg) u v) (h : CommittedReviewed u.multiTakeover) :
+    CommittedReviewed v.multiTakeover := by
+  induction p with
+  | nil => exact h
+  | cons e _ ih =>
+    apply ih
+    cases e with
+    | stepMultiTakeover _ _ hs => exact reviewed_step hs h
+    | stepTargetCommit _ _ write => exact reviewed_step write.service h
+    | executeTaskWrite => unfold ExecutionCommit.apply; split <;> exact h
+    | _ => exact h
+
+theorem UnifiedProgressPrefix.reviewed {cfg : UnifiedConfig} {u : UnifiedState}
+    {gs : List WorkflowProgress.Goal} (prefixPath : UnifiedProgressPrefix cfg u gs) :
+    CommittedReviewed u.multiTakeover := by
+  obtain ⟨a, empty, p⟩ := prefixPath.history
+  apply reviewed_along_prefix p
+  rintro ⟨g, ce, he⟩
+  rw [empty g] at he
+  cases he
+
+theorem confirmed_before_finish {mt : MultiTakeoverModel.MultiState}
+    (hi : MultiTakeoverProgress.MultiInv mt) (reviewed : CommittedReviewed mt)
     (ready : ∀ i m, i < mt.members.length → mt.members[i]? = some m →
       MultiTakeoverProgress.SlotWrapReady mt m) :
     MultiTakeoverDeliveryConfirmed mt := by
-  have hi := MultiTakeoverProgress.path_preserves_inv p
-    (MultiTakeoverProgress.initialState_inv bounds gs startID)
   have each : ∀ m ∈ mt.members, MultiTakeoverProgress.SlotWrapReady mt m := by
     intro m hm
     obtain ⟨i, h, rfl⟩ := List.mem_iff_getElem.mp hm
@@ -181,7 +222,7 @@ theorem confirmed_before_finish {bounds : MultiTakeoverModel.MultiBounds} {gs : 
       · exact h3.2.2.2.2.2.2.2
     obtain ⟨g, ce, h⟩ := receipts
     obtain ⟨-, -, -, -, hce, -, -, -, -, -, member⟩ := MultiTakeoverProgress.hasCurrentReceipt_extract h
-    have rev := path_committed_implies_reviewed p (fun _ => rfl) ⟨g, ce, hce⟩
+    have rev := reviewed ⟨g, ce, hce⟩
     exact ⟨g, ce, hce, member, rev, hi.remoteMatch.1, hi.remoteMatch.2.1.mp rev⟩
   · intro m hm hc
     have hr := each m hm
