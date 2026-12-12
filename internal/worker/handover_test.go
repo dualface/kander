@@ -45,6 +45,18 @@ func TestMain(m *testing.M) {
 
 func playProbeTarget(mode string) int {
 	switch mode {
+	case "pending-start":
+		path := os.Getenv(probePIDFileEnv)
+		if err := os.WriteFile(path, []byte("started"), 0o600); err != nil {
+			return 1
+		}
+		for range 1500 {
+			if _, err := os.Stat(path + ".finish"); err == nil {
+				return 0
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return 2
 	case "log-cap":
 		return serveLogCapChild()
 	case "ok":
@@ -707,6 +719,135 @@ func TestHandoverDrainsBackgroundWorkUnderLock(t *testing.T) {
 				}
 				successor.stopHost()
 				drained()
+			}
+		})
+	}
+}
+
+func TestHandoverKeepsCompletedAckAcrossPause(t *testing.T) {
+	h := newHarness(t)
+	w := h.loop
+	w.o.waitForAckPoll = func(ctx context.Context, _ time.Time) bool { return ctx.Err() == nil }
+	dir, _, err := w.o.CreateRequestFile("pending")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := w.keepRequestFile(t.Context(), credentialKey{}, "request", dir, h.now().Add(requestFileRetention))
+	seen := make(chan struct{})
+	w.startAckObserver(scope, "request", 1, scope.files["request"].srvState, h.now(), "window", "marker", func(ctx context.Context, _ string) (bool, error) {
+		close(seen)
+		<-ctx.Done()
+		return true, nil
+	})
+	<-seen
+	w.stopAckObservers()
+	h.advance(ackWindow)
+	w.resumeAckObservers()
+	w.ackObservers.Wait()
+	if got := scope.snapshotResults()["request"].note; got != ackedNote {
+		t.Fatalf("ack lost across pause: %s", got)
+	}
+}
+
+func TestHandoverWaitsForDetachedStart(t *testing.T) {
+	for _, outcome := range []string{"success", "rollback"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx := t.Context()
+			const origin = "https://example.invalid/app.git"
+			t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
+			if _, err := config.Save(config.DefaultConfig()); err != nil {
+				t.Fatal(err)
+			}
+			var reports atomic.Int32
+			h := newHarnessWrapped(t, 0, func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch {
+					case strings.HasSuffix(r.URL.Path, "/start-orders/so-1"):
+						_ = json.NewEncoder(w).Encode(api.StartOrder{ID: "so-1", State: api.StartOrderAccepted})
+					case strings.HasSuffix(r.URL.Path, "/start-orders/so-1/fail"):
+						reports.Add(1)
+						_ = json.NewEncoder(w).Encode(api.StartOrder{ID: "so-1", State: api.StartOrderFailed})
+					default:
+						next.ServeHTTP(w, r)
+					}
+				})
+			})
+			t.Setenv(remote.EnvClientHome, h.home)
+			cl, err := client.New(h.http.URL, "host-a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			project, err := cl.Register(ctx, "app", origin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root := t.TempDir()
+			for _, args := range [][]string{{"init", "-q", root}, {"-C", root, "remote", "add", "origin", origin}} {
+				if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+					t.Fatalf("git: %v %s", err, out)
+				}
+			}
+			overlay := fmt.Sprintf(`{"server":{"url":%q},"project":{"name":"app"}}`, h.http.URL)
+			if err := os.WriteFile(filepath.Join(root, config.OverlayFilename), []byte(overlay), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := remote.RegisterProject(h.home, h.http.URL, "app", root, h.now()); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(t.TempDir(), "child")
+			t.Setenv(probeModeEnv, "pending-start")
+			t.Setenv(probePIDFileEnv, marker)
+			r := newRigOn(t, h)
+			o := r.options()
+			o.AcceptOrders = true
+			o.HostRescan = time.Hour
+			o.HeartbeatWait = time.Second
+			o.Version = func() string { return "dev" }
+			var starts atomic.Int32
+			o.StartExecutable = func() (string, error) { starts.Add(1); return os.Executable() }
+			o.Held = func(string) (bool, error) { return true, nil }
+			r.spawn = func(string, string) (Successor, error) {
+				if outcome == "rollback" {
+					return nil, errors.New("spawn failed")
+				}
+				return &fakeSuccessor{pid: 123}, nil
+			}
+			w := newLoop(o)
+			lock := &workerLock{home: r.home}
+			if err := lock.acquire(ctx); err != nil {
+				t.Fatal(err)
+			}
+			defer lock.release()
+			self, err := newHandover(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.writeExecutable("v2")
+			w.startRenewals(ctx)
+			defer w.stopRenewals()
+			defer w.stopPolicyRefresh()
+			w.startHost(ctx)
+			defer w.stopHost()
+			host := w.host
+			order := queuedOrder{client: cl, order: api.StartOrder{ProjectID: project.ID, ID: "so-1", TaskID: "example", State: api.StartOrderAccepted}}
+			host.queue <- order
+			waitFor(t, "detached child", func() bool { _, err := os.Stat(marker); return err == nil })
+			renewals := w.renewing
+			if got, err := w.tryHandover(ctx, self, lock); err != nil || got != handoverNone || lock.file == nil || w.renewing != renewals || r.spawns.Load() != 0 {
+				t.Fatalf("released while start pending: %v %v", got, err)
+			}
+			// Even an already queued order cannot slip between this one and the retry.
+			host.queue <- order
+			if err := os.WriteFile(marker+".finish", nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "start settled", func() bool { host.mu.Lock(); defer host.mu.Unlock(); return !host.running && reports.Load() == 1 })
+			want := handoverDone
+			if outcome == "rollback" {
+				want = handoverNone
+			}
+			if got, err := w.tryHandover(ctx, self, lock); err != nil || got != want || starts.Load() != 1 || r.spawns.Load() != 1 {
+				t.Fatalf("retry: %v %v starts=%d spawns=%d", got, err, starts.Load(), r.spawns.Load())
 			}
 		})
 	}

@@ -442,6 +442,7 @@ type loop struct {
 	instance string
 	// Serve and its synchronous handovers own the host and log cap.
 	hostStop func()
+	host     *hostAgent
 	// Track even observers whose request files have already been removed.
 	ackObservers sync.WaitGroup
 	logCap       *renewals

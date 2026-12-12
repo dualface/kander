@@ -221,15 +221,25 @@ const (
 func (w *loop) tryHandover(ctx context.Context, h *handover, lock *workerLock) (handoverResult, error) {
 	current, ok := h.due(w.o)
 	if !ok {
+		w.host.resumeOrders()
+		return handoverNone, nil
+	}
+	if !w.host.pauseOrders() {
 		return handoverNone, nil
 	}
 	log := w.o.Logger.With("executable", h.executable)
 	if err := w.o.Probe(ctx, h.executable); err != nil {
+		w.host.resumeOrders()
 		log.Warn("replaced worker binary is not usable; handover skipped", "error", err)
 		h.fail(w.o, current)
 		return handoverNone, nil
 	}
+	if ctx.Err() != nil {
+		w.host.resumeOrders()
+		return handoverNone, nil
+	}
 	if !w.settleLostMarks(ctx) {
+		w.host.resumeOrders()
 		log.Warn("a lost lease could not be stopped yet; handover postponed")
 		return handoverNone, nil
 	}

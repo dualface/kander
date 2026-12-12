@@ -103,7 +103,7 @@ func (w *loop) closeRequestFile(scope *deliveryScope, id string) {
 		return
 	}
 	if file.observer != nil {
-		file.observer.cancel()
+		file.observer.cancel(nil)
 	}
 	scope.dropResult(id)
 	delete(scope.files, id)

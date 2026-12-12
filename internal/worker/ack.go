@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"time"
@@ -29,8 +30,10 @@ type ackResult struct {
 	note     string
 }
 
+var errAckPaused = errors.New("acknowledgement paused for handover")
+
 type ackObserver struct {
-	cancel context.CancelFunc
+	cancel context.CancelCauseFunc
 	// Written only by the observer, read only after all observers stopped.
 	resume func()
 }
@@ -41,7 +44,7 @@ func (w *loop) stopAckObservers() {
 	for _, scope := range w.deliveries {
 		for _, file := range scope.files {
 			if file.observer != nil {
-				file.observer.cancel()
+				file.observer.cancel(errAckPaused)
 			}
 		}
 	}
@@ -62,25 +65,28 @@ func (w *loop) startAckObserver(scope *deliveryScope, id string, revision uint64
 	if seen == nil {
 		return
 	}
-	ctx, cancel := context.WithCancel(scope.ctx)
+	ctx, cancel := context.WithCancelCause(scope.ctx)
 	file := scope.files[id]
 	obs := &ackObserver{cancel: cancel}
 	file.observer = obs
 	scope.files[id] = file
 	w.ackObservers.Go(func() {
-		defer cancel()
+		defer cancel(nil)
 		note := w.observeAcknowledgement(ctx, typedAt, marker, seen)
 		scope.mu.Lock()
 		defer scope.mu.Unlock()
 		// File removal cancels first and then takes mu to delete the
 		// result, so cancellation cannot leave a result behind.
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && context.Cause(ctx) != errAckPaused {
+			return
+		}
+		if note == "" {
 			// A handover may have interrupted an in-flight poll. Keep the
 			// original deadline and never restart a published observation.
 			obs.resume = func() {
 				w.startAckObserver(scope, id, revision, srvState, typedAt, window, marker, seen)
 			}
-		} else if note != "" {
+		} else {
 			scope.results[id] = ackResult{revision: revision, srvState: srvState, typedAt: typedAt, window: window, note: note}
 		}
 	})
