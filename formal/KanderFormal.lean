@@ -23,6 +23,7 @@ import KanderFormal.Proofs.IssueProviderJoint
 import KanderFormal.Proofs.ImportPublicationRecovery
 import KanderFormal.Proofs.JournalMaintenanceOrder
 import KanderFormal.Proofs.JournalMaintenanceRecovery
+import KanderFormal.Proofs.JournalMaintenanceRecoveryBatch
 import KanderFormal.Proofs.StartupLeaseOpen
 import KanderFormal.Proofs.StartupLeaseRecovery
 import KanderFormal.Proofs.ResidualLedgerModel

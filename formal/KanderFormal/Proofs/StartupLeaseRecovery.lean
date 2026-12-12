@@ -770,7 +770,139 @@ theorem neg_ctrl_dropping_service_group_guard_overwrites_lease :
     applyImportPause false false false false true false 50 30 [l] = [l] := by
   decide
 
+/-- A sweep over any finite registry. Before serving this loads projects,
+after activation it publishes previously isolated projects. Reserve is
+checked at the common deadline, so later siblings cannot erode it. -/
+theorem finite_registry_sweep (ttl deadline : Nat) (cost : String → Nat)
+    (ps : List String) (s : MultiProjectState)
+    (unique : ps.Nodup) (fresh : ∀ i ∈ ps, (s.br i).phase = 0)
+    (mode : s.opened = s.serving) (nc : s.closing = false) (ok : s.offlineFailed = false)
+    (budget : s.now + (ps.map cost).sum ≤ deadline)
+    (reserve : deadline + ttl / 2 < s.now + ttl)
+    (live : ∀ i, (s.br i).phase = 2 → deadline + ttl / 2 < s.leaseExp i) :
+    ∃ t, StepTrace (ServerLoadStep ttl) s t ∧
+      t.now = s.now + (ps.map cost).sum ∧ t.serving = s.serving ∧ t.opened = s.opened ∧
+      t.closing = false ∧ t.offlineFailed = false ∧
+      (∀ i, (t.br i).phase = if i ∈ ps then 2 else (s.br i).phase) ∧
+      ∀ i, (t.br i).phase = 2 → deadline + ttl / 2 < t.leaseExp i := by
+  induction ps generalizing s with
+  | nil => exact ⟨s, .nil _, by simp, rfl, rfl, nc, ok, by simp, live⟩
+  | cons i ps ih =>
+    simp only [List.map_cons, List.sum_cons] at budget
+    have hz := fresh i (by simp)
+    obtain ⟨hi, hp⟩ := List.nodup_cons.mp unique
+    let u : MultiProjectState := { s with
+      br := updateFn s.br i { s.br i with phase := 2, leases := true, idxValid := true }
+      leaseExp := updateFn s.leaseExp i (extendStartupLease s.now ttl (s.leaseExp i))
+      now := s.now + cost i }
+    have ext : deadline + ttl / 2 < u.leaseExp i := by
+      simp [u, updateFn, extendStartupLease]
+      split <;> omega
+    have edge : ServerLoadStep ttl s u := by
+      cases hs : s.serving with
+      | false =>
+        apply ServerLoadStep.loadOpenSucceed i 0 (cost i) (mode.trans hs) hs nc ok
+        rw [step_openSucceed, ite_eq_left hz]
+      | true =>
+        have gate : s.closing = false →
+            healthyAt (s.now + 0 + cost i) ttl (extendStartupLease (s.now + 0) ttl (s.leaseExp i)) = true := by
+          simp [u, updateFn] at ext
+          simp [healthyAt]
+          omega
+        have h := step_reopenPublish p0 (s.br i) s.closing
+        rw [ite_eq_left hz] at h
+        have he := ServerLoadStep.reopenRetryPublish (ttl := ttl) (s := s) i 0 (cost i) hs gate
+          (by simp only [nc, Bool.false_eq_true, ↓reduceIte] at h ⊢; exact h)
+        simpa only [u, Nat.add_zero, nc, Bool.false_eq_true, ↓reduceIte] using he
+    have uf : ∀ k ∈ ps, (u.br k).phase = 0 := by
+      intro k hk
+      have ne : k ≠ i := by rintro rfl; contradiction
+      simpa [u, updateFn, ne] using fresh k (by simp [hk])
+    have ul : ∀ k, (u.br k).phase = 2 → deadline + ttl / 2 < u.leaseExp k := by
+      intro k
+      by_cases eq : k = i
+      · subst k; exact fun _ => ext
+      simpa [u, updateFn, eq] using live k
+    obtain ⟨t, tr, ht, hs, ho, hc, hf, phases, hl⟩ :=
+      ih u hp uf mode nc ok (by simp [u]; omega) (by simp [u]; omega) ul
+    refine ⟨t, .cons edge tr, by simp [ht, u, Nat.add_assoc], hs, ho, hc, hf, ?_, hl⟩
+    intro k
+    rw [phases]
+    by_cases eq : k = i
+    · subst k; simp [hi, u, updateFn]
+    simp [eq, u, updateFn]
+
+private theorem isolate_registry (ttl : Nat) (ps : List String) (s : MultiProjectState)
+    (h : ∀ i ∈ ps, (s.br i).phase = 0) (ho : s.opened = false)
+    (hs : s.serving = false) (hc : s.closing = false) (hf : s.offlineFailed = false) :
+    StepTrace (ServerLoadStep ttl) s s := by
+  induction ps with
+  | nil => exact .nil _
+  | cons i ps ih =>
+    have hz := h i (by simp)
+    have he := ServerLoadStep.loadOpenFail (ttl := ttl) (s := s) i false 0 ho hs hc hf
+      (by rw [step_openFail, ite_eq_left hz])
+    have hu : updateFn s.br i { s.br i with phase := 0 } = s.br := by
+      funext k; by_cases eq : k = i
+      · subst k; simp [updateFn, ← hz]
+      simp [updateFn, eq]
+    change ServerLoadStep ttl s {s with br := updateFn s.br i {s.br i with phase := 0}, offlineFailed := false} at he
+    rw [hu, ← hf] at he
+    exact .cons he (ih (fun k hk => h k (by simp [hk])))
+
+/-- Any disjoint split of a finite registry into immediate successes and
+failed opens. Activate only the first set, then reopen every failed project
+in order. The time bound is on a successful sweep, not on registry size. -/
+theorem finite_registry_load_reopen (ready retry : List String)
+    (unique : (ready ++ retry).Nodup) (ttl now : Nat) (cost exp : String → Nat)
+    (fast : (ready.map cost).sum + (retry.map cost).sum + ttl / 2 < ttl) :
+    ∃ opened serving final,
+      StepTrace (ServerLoadStep ttl) (initialMultiProjectState now exp) opened ∧
+      opened.serving = false ∧ ServerLoadStep ttl opened serving ∧ serving.serving = true ∧
+      (∀ i, (serving.br i).phase = if i ∈ ready then 2 else 0) ∧
+      (∀ i, (serving.br i).phase = 2 → healthyAt serving.now ttl (serving.leaseExp i) = true) ∧
+      StepTrace (ServerLoadStep ttl) serving final ∧ final.serving = true ∧
+      (∀ i, (final.br i).phase = if i ∈ ready ++ retry then 2 else 0) ∧
+      ∀ i, (final.br i).phase = 2 → healthyAt final.now ttl (final.leaseExp i) = true := by
+  let d := now + (ready.map cost).sum + (retry.map cost).sum
+  let s := initialMultiProjectState now exp
+  obtain ⟨hu, hv, disj⟩ := List.nodup_append.mp unique
+  have fail := isolate_registry ttl retry s (fun _ _ => rfl) rfl rfl rfl rfl
+  obtain ⟨u, tu, time, hs, ho, hc, hf, ph, live⟩ :=
+    finite_registry_sweep ttl d cost ready s hu (fun _ _ => rfl) rfl rfl rfl
+      (by simp [d, s, initialMultiProjectState]) (by simp [d, s, initialMultiProjectState]; omega)
+      (by intro i; simp [s, initialMultiProjectState])
+  change u.now = now + _ at time
+  have safe : ∀ i, (u.br i).phase = 2 → healthyAt u.now ttl (u.leaseExp i) = true := by
+    intro i hi
+    have h := live i hi
+    unfold d at h
+    simp only [healthyAt, decide_eq_true_eq]; omega
+  let v := { u with opened := true }
+  let w := { v with serving := true }
+  have op : ServerLoadStep ttl u v := .finishOpenLoad ho hs hc hf safe
+  have pub : ServerLoadStep ttl v w := .publishServerReady rfl hs hc hf safe
+  have fresh : ∀ i ∈ retry, (w.br i).phase = 0 := by
+    intro i hi
+    have ne : i ∉ ready := fun h => disj i h i hi rfl
+    change (u.br i).phase = 0
+    rw [ph]; simp [ne, s, initialMultiProjectState]
+  obtain ⟨t, tr, ht, hserv, _, _, _, pt, lt⟩ :=
+    finite_registry_sweep ttl d cost retry w hv fresh rfl hc hf
+      (by simp [w, v, time, d]) (by simp [w, v, time, d]; omega) live
+  refine ⟨v, w, t, .trans fail (.trans tu (.single op)), hs, pub, rfl, ph, safe, tr, hserv, ?_, ?_⟩
+  · intro i
+    change (t.br i).phase = _
+    rw [pt]
+    change (if i ∈ retry then 2 else (u.br i).phase) = _
+    rw [ph]
+    by_cases h : i ∈ retry <;> simp [h, s, initialMultiProjectState]
+  · intro i hi
+    have eq : t.now = d := by simp [ht, w, v, time, d]
+    simpa [healthyAt, eq] using lt i hi
+
 def audited : List Lean.Name := [
+  ``finite_registry_sweep, ``finite_registry_load_reopen,
   ``prepared_vs_unpartitioned_settlement_split,
   ``two_tier_settlement_preconditions,
   ``StartupLeaseOpen.liveAt_extendStartupLease,

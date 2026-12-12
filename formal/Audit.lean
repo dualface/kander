@@ -33,6 +33,7 @@ def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
     KanderFormal.Proofs.IssueProviderJoint.audited ++
     KanderFormal.Proofs.ImportPublicationRecovery.audited ++
     KanderFormal.Proofs.JournalMaintenanceRecovery.audited ++
+    KanderFormal.Proofs.JournalMaintenanceRecovery.batchAudited ++
     KanderFormal.Proofs.StartupLeaseRecovery.audited ++
     KanderFormal.Proofs.ResidualLedgerModel.audited ++
     KanderFormal.Proofs.ResidualLedgerWitnesses.audited ++
