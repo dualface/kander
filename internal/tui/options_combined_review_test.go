@@ -96,3 +96,27 @@ func TestReviewModeSwitchKeepsFocusAndDrafts(t *testing.T) {
 		t.Fatalf("saved models = %v, want %v", got, want)
 	}
 }
+
+func TestFirstCombinedModeSaveKeepsDisplayedSelection(t *testing.T) {
+	initial := config.DefaultConfig()
+	initial.WelcomeComplete = true
+	initial.Reviewers["large"]["PMQA"], initial.Reviewers["large"]["Security"] = "codex", "claude"
+	initial.Models.ReviewRoles["PMQA"]["large_model"] = "shown-model"
+	initial.Models.ReviewRoles["PMQA"]["large_effort"] = "medium"
+	_, panel := openPanel(t, initial)
+	pumpPanel(panel, panel.dispatch(sectionReview))
+	drivePanel(panel, keyMsg("right"))
+	drivePanel(panel, keyMsg("enter"))
+	saved, err := config.LoadScope(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"agent": "codex", "model": "shown-model", "effort": "medium"}
+	if got := saved.CombinedReview["large"]; !maps.Equal(got, want) {
+		t.Fatalf("saved combined settings = %v, want %v", got, want)
+	}
+	if config.ReviewModeFor(saved, "large") != config.ReviewModeCombined ||
+		saved.Reviewers["large"]["Security"] != "claude" || len(saved.CombinedReview["small"]) != 0 {
+		t.Fatalf("mode change affected another reviewer or scale: %v", saved.CombinedReview)
+	}
+}

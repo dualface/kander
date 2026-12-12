@@ -429,6 +429,13 @@ func (s *Session) SetReviewer(scale, role, agent string) {
 // as one combined review. Like the reviewers it is client configuration and never project
 // policy: the Project tab writes it to the overlay.
 func (s *Session) SetReviewMode(scale, mode string) {
+	if mode == config.ReviewModeCombined && config.ReviewModeFor(s.Config, scale) != mode && s.Config.CombinedReview[scale]["agent"] == "" {
+		// Save the selection the combined form will display. Loading an old
+		// combined configuration still keeps the legacy reviewer checks.
+		reviewer := config.ReviewerFor(s.Config, scale, config.CombinedReviewRole)
+		model, effort := config.ReviewModelFor(s.Config, reviewer, config.CombinedReviewRole, scale)
+		s.setCombinedReviewSelection(scale, reviewer, model, effort)
+	}
 	if s.Config.ReviewMode == nil {
 		s.Config.ReviewMode = config.DefaultReviewMode()
 	}

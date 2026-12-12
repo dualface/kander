@@ -250,7 +250,14 @@ func seedOmittedSections(root, provided map[string]any) {
 			continue
 		}
 		if _, ok := asObject(provided[name]); ok {
-			root[name] = map[string]any{}
+			section := map[string]any{}
+			if name == "combined_review" {
+				// Recover either valid scale even when the other fails validation.
+				for _, scale := range TaskScales {
+					section[scale] = map[string]any{}
+				}
+			}
+			root[name] = section
 		}
 	}
 }

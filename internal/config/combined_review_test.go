@@ -28,3 +28,23 @@ func TestCombinedReviewOverlayModelOwnership(t *testing.T) {
 		t.Fatalf("legacy fallback model = %q", model)
 	}
 }
+
+func TestRepairKeepsValidCombinedReviewScale(t *testing.T) {
+	setupHome(t)
+	doc := scopeDocument(t)
+	doc["combined_review"] = map[string]any{
+		"large": map[string]any{"agent": "codex", "effort": 1},
+		"small": map[string]any{"agent": "claude", "model": "small-combined"},
+	}
+	writeScope(t, doc)
+	repaired, _, err := Repair(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := repaired.CombinedReview["small"]; got["agent"] != "claude" || got["model"] != "small-combined" {
+		t.Fatalf("lost valid scale: %v", repaired.CombinedReview)
+	}
+	if _, exists := repaired.CombinedReview["large"]; exists {
+		t.Fatalf("invalid scale was retained: %v", repaired.CombinedReview)
+	}
+}

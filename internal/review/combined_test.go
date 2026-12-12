@@ -200,7 +200,7 @@ func TestCombinedReviewRefusesBeforeTheReviewerStarts(t *testing.T) {
 	refusals := map[string]string{
 		"security not required": "needs PMQA and Security required in batch batch, but Security is not",
 		"reviewers differ":      "PMQA selects codex and Security selects claude",
-		"security pin differs":  "REVIEW_SECURITY_MODEL pins other-model but a combined review runs with the PMQA value",
+		"security pin differs":  "REVIEW_SECURITY_MODEL pins other-model but this combined review runs with",
 		"orphan run":            "combined review run stable-pmqa exists but stable-security does not",
 		"base ID too long":      "is too long for a combined review",
 	}

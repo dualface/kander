@@ -146,6 +146,16 @@ func TestBuildChartCombinedReview(t *testing.T) {
 	if node := got.Stages[0].Nodes[0]; node.Role != CombinedRole || node.Mode != "required" || node.Model != "pm-large" {
 		t.Fatalf("node=%+v", node)
 	}
+	independent := base()
+	independent.Reviewers["large"]["Security"] = "grok"
+	independent.CombinedReview = map[string]map[string]string{
+		"large": {"agent": "codex", "model": "combined-model", "effort": "medium"},
+	}
+	stages := BuildChart(independent, "large").Stages
+	want := Node{Role: CombinedRole, Mode: "required", Model: "combined-model", Effort: "medium"}
+	if len(stages) != 1 || len(stages[0].Nodes) != 1 || stages[0].Nodes[0] != want {
+		t.Fatalf("combined preview = %+v, want %+v", stages, want)
+	}
 	auto := base()
 	auto.ReviewStages["large"]["Security"] = "auto"
 	if node := BuildChart(auto, "large").Stages[0].Nodes[0]; node.Mode != "auto" {

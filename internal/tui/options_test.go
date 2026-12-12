@@ -332,6 +332,7 @@ func TestEnterSavesReviewSection(t *testing.T) {
 	configPath := os.Getenv(config.EnvConfig)
 	pumpPanel(panel, panel.dispatch(sectionReview))
 	before := panel.session.Config.Reviewers["large"]["PMQA"]
+	drivePanel(panel, keyMsg("down"))
 	drivePanel(panel, keyMsg("right"))
 	after := panel.session.Config.Reviewers["large"]["PMQA"]
 	if after == before {
@@ -826,6 +827,7 @@ func TestReviewerAgentPerScaleIndependent(t *testing.T) {
 	pumpPanel(panel, panel.dispatch(sectionReview))
 	beforeLarge := config.ReviewerFor(panel.session.Config, "large", "PMQA")
 	beforeSmall := config.ReviewerFor(panel.session.Config, "small", "PMQA")
+	drivePanel(panel, keyMsg("down"))
 	drivePanel(panel, keyMsg("right"))
 	afterLarge := config.ReviewerFor(panel.session.Config, "large", "PMQA")
 	afterSmall := config.ReviewerFor(panel.session.Config, "small", "PMQA")
@@ -886,6 +888,7 @@ func TestOptionsSaveLeavesOverlayIsolated(t *testing.T) {
 	_, panel := openPanel(t)
 	pumpPanel(panel, panel.dispatch(sectionReview))
 	before := panel.session.Config.Reviewers["large"]["PMQA"]
+	drivePanel(panel, keyMsg("down"))
 	drivePanel(panel, keyMsg("right"))
 	after := panel.session.Config.Reviewers["large"]["PMQA"]
 	if after == before {
