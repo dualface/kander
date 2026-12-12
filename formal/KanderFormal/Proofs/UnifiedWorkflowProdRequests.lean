@@ -91,6 +91,20 @@ theorem registration_not_receipt :
   rintro ⟨_, _, _, _, _, eq⟩
   cases congrArg (fun u => lookup "otherScopeWrites" u.control.serverReceipt) eq
 
+theorem confirmation_cannot_finish :
+    AtFirstClaim ∧
+    (∀ v, entryAllows .postTaskConfirm (project p) v →
+      v.multiTakeover = live.multiTakeover ∧ v.residual = live.residual) ∧
+    (∀ v : UnifiedState, (v.multiTakeover.members[0]?).map (fun m => m.card.col) = some 4 →
+      ¬entryAllows .postTaskConfirm (project p) v) := by
+  refine ⟨reached, ?_, ?_⟩
+  · intro v h
+    obtain ⟨_, _, _, _, rfl⟩ := h
+    exact ⟨rfl, rfl⟩
+  · intro v done h
+    obtain ⟨_, _, _, _, rfl⟩ := h
+    cases done
+
 private def create : CoreWrite := .create true true true true true true true
 private def confirm : CoreWrite := .confirm true true true true true false
 
@@ -256,7 +270,8 @@ def requestAudited : List Lean.Name := [
   ``ledgerAllows, ``ledgerNotRenew, ``core_write_refines, ``core_write_refusal, ``delivery_frame,
   ``removal_requires_unstarted,
   ``CoreExamples.registration_not_receipt, ``CoreExamples.request_confirmation,
-  ``CoreExamples.deliveries_do_not_submit, ``CoreExamples.ledger_rollback_and_fences,
+  ``CoreExamples.confirmation_cannot_finish, ``CoreExamples.deliveries_do_not_submit,
+  ``CoreExamples.ledger_rollback_and_fences,
   ``CoreExamples.ledger_execution_actions, ``CoreExamples.only_unstarted_peers_detach
 ]
 
