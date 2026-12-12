@@ -34,6 +34,8 @@ func main() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "--version":
+		fmt.Println("herdr 1.0")
 	case "mux":
 		runMux(os.Args[2:])
 	case "cli":
@@ -398,6 +400,17 @@ func TestAgentPluginLifecycleEndToEnd(t *testing.T) {
 	}
 	helperBin := filepath.Join(helperDir, "helper"+ext)
 	buildAgentPluginHelper(t, helperBin)
+	// Give Doctor a terminal tool on clean runners so it can report the
+	// broken definition without asking to install a terminal.
+	terminalBin := t.TempDir()
+	versionTool, err := os.ReadFile(helperBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(terminalBin, "herdr"+ext), versionTool, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", terminalBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	// Register cross-platform fakemux terminal definition.
 	if err := os.WriteFile(filepath.Join(termDir, "fakemux.json"), []byte(crossPlatformFakeMuxDefinition(helperBin)), 0o600); err != nil {
@@ -533,6 +546,7 @@ func TestAgentPluginLifecycleEndToEnd(t *testing.T) {
 	cfg.WelcomeComplete = true
 	cfg.Language, cfg.AgentLanguage = "en", "en"
 	cfg.KanbanAgent = "fakeagent"
+	cfg.ChatAgent = "fakeagent"
 	cfg.KanbanAgents = map[string]string{"large": "fakeagent", "small": "fakeagent"}
 	cfg.Reviewers = map[string]map[string]string{
 		"large": {"PMQA": "fakeagent", "Security": "fakeagent"},
@@ -563,7 +577,7 @@ func TestAgentPluginLifecycleEndToEnd(t *testing.T) {
 	}
 	docBroken := runKander(t, "doctor", "--json")
 	if docBroken.code != 1 || !strings.Contains(docBroken.stdout, "claude.json") {
-		t.Fatalf("doctor --json with broken claude.json exit=%d out=%s", docBroken.code, docBroken.stdout)
+		t.Fatalf("doctor --json with broken claude.json exit=%d stdout=%s stderr=%s", docBroken.code, docBroken.stdout, docBroken.stderr)
 	}
 	if err := os.Remove(brokenClaude); err != nil {
 		t.Fatal(err)

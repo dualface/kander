@@ -29,10 +29,15 @@ func TestDoctorJSONReportsInvalidAgentDefinition(t *testing.T) {
 	}
 	isolateMenuAgentDirs(t, share)
 
+	// Exercise the diagnostic once Doctor can run without unrelated prompts.
+	oldConfirmations := confirmationsOf
+	confirmationsOf = func(TerminalTools, []install.PathKanderBinary) []string { return nil }
+	t.Cleanup(func() { confirmationsOf = oldConfirmations })
+
 	preserveBoundLanguage(t)
-	code, out, _ := commandtest.Capture(func() int { return commandtest.Run(NewDoctorCommand(), "--json") })
+	code, out, stderr := commandtest.Capture(func() int { return commandtest.Run(NewDoctorCommand(), "--json") })
 	if code != 1 {
-		t.Fatalf("doctor --json with broken agent def exit=%d, want 1; out=%s", code, out)
+		t.Fatalf("doctor --json with broken agent def exit=%d, want 1; stdout=%s stderr=%s", code, out, stderr)
 	}
 	var payload struct {
 		Healthy bool `json:"healthy"`

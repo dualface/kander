@@ -23,6 +23,13 @@ import (
 	"github.com/dualface/kander/v2/internal/worker"
 )
 
+func setResidualCLIFixtureAuthor(t *testing.T) {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "user.name")
+	t.Setenv("GIT_CONFIG_VALUE_0", "Residual fixture author")
+}
+
 func closeResidualCLIFixturePlan(t *testing.T, session *remote.Session, task api.Task) {
 	t.Helper()
 	credential, found, err := session.Credential(task.TaskID)
@@ -108,6 +115,7 @@ func decodeCLIResult[T any](t *testing.T, raw string) T {
 //     returns 0 records;
 //   - explicit cancellation archives a card with result=cancelled and decision.
 func TestServiceCLIResidualProgressLifecycle(t *testing.T) {
+	setResidualCLIFixtureAuthor(t)
 	session, _ := moveServiceFixture(t)
 	ctx := t.Context()
 
@@ -324,6 +332,7 @@ func startIsolatedCLIServer(t *testing.T, dataDir string, cfg *config.Config, re
 //     `kander residual triage --accept-proposed` to refuse atomically with zero
 //     ledger writes, followed by recovery with a fresh valid proposal.
 func TestServiceCLIResidualWrapUpGrantAndTargetDeletion(t *testing.T) {
+	setResidualCLIFixtureAuthor(t)
 	t.Chdir(t.TempDir())
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
 	forbidden := filepath.Join(t.TempDir(), "forbidden-board")

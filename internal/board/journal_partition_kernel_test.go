@@ -159,7 +159,7 @@ func TestJournalPartitionCommitAndPendingRefinement(t *testing.T) {
 		ID:        opID,
 		Phase:     "prepared",
 		Revisions: map[string]uint64{s.Entry.TaskID: s.Revision + 1},
-		Files:     []FileChange{{Path: filepath.ToSlash(filepath.Join(s.Entry.State, s.Entry.TaskID, "spec.md")), Before: &before, After: updated}},
+		Files:     []FileChange{{Path: filepath.Join(s.Entry.State, s.Entry.TaskID, "spec.md"), Before: &before, After: updated}},
 	}
 	pendingPath := control(root, "operations", "pending", opID+".json")
 	if err := writeOperation(root, pendingPath, rec, false); err != nil {

@@ -313,6 +313,7 @@ func TestRegistryRejectsSymlinkAndDirectory(t *testing.T) {
 }
 
 func TestLegacyConfigJSONProtocolFieldsIgnoredAndConfigDirMisplaced(t *testing.T) {
+	claudeDir := filepath.Join(t.TempDir(), "my-claude")
 	base, _ := json.Marshal(DefaultConfig())
 	var root map[string]any
 	if err := json.Unmarshal(base, &root); err != nil {
@@ -331,7 +332,7 @@ func TestLegacyConfigJSONProtocolFieldsIgnoredAndConfigDirMisplaced(t *testing.T
 			"executor_code_mode": true,
 		},
 		"claude": map[string]any{
-			"config_dir":         "/tmp/my-claude",
+			"config_dir":         claudeDir,
 			"executor_code_mode": true,
 		},
 	}
@@ -340,7 +341,7 @@ func TestLegacyConfigJSONProtocolFieldsIgnoredAndConfigDirMisplaced(t *testing.T
 	if err != nil {
 		t.Fatalf("legacy config.json should load without error: %v", err)
 	}
-	if cfg.Agents["claude"].ConfigDir != "/tmp/my-claude" || !cfg.Agents["claude"].ExecutorCodeMode {
+	if cfg.Agents["claude"].ConfigDir != claudeDir || !cfg.Agents["claude"].ExecutorCodeMode {
 		t.Fatalf("claude host settings lost: %+v", cfg.Agents["claude"])
 	}
 	if _, ok := cfg.Agents["cursor"]; ok {

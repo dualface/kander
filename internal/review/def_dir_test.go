@@ -15,7 +15,9 @@ func TestReviewDefDirExpansionAndProgramResolution(t *testing.T) {
 	defDir := t.TempDir()
 	scriptName := "rev.sh"
 	if runtime.GOOS == "windows" {
-		scriptName = "rev.cmd"
+		// Use a direct executable on Windows. Batch-script argument
+		// framing has its own tests in the process package.
+		scriptName = "rev.exe"
 	}
 	scriptPath := filepath.Join(defDir, scriptName)
 	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {

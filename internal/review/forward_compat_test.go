@@ -29,7 +29,7 @@ func TestUnknownReviewerAgentsFailOnUse(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "newreviewer") {
 		t.Fatalf("a role naming an unknown reviewer must fail on use and name it: %v", err)
 	}
-	_, _, err = splitAgentArgs([]string{"futureagent", "/abs/path"})
+	_, _, err = splitAgentArgs([]string{"futureagent", filepath.Join(t.TempDir(), "review")})
 	if err == nil || !strings.Contains(err.Error(), "futureagent") {
 		t.Fatalf("an explicit unknown reviewer must name the agent: %v", err)
 	}

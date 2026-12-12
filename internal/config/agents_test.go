@@ -12,7 +12,7 @@ import (
 func TestAgentDefinitionFallbacksAndClone(t *testing.T) {
 	_, dir := withTempAgentDir(t)
 	claudeOverride := minimalExternalAgentDoc("claude")
-	claudeOverride["path"] = filepath.Join(string(filepath.Separator), "bin", "wrapper")
+	claudeOverride["path"] = filepath.Join(t.TempDir(), "wrapper")
 	claudeOverride["process_name"] = "node"
 	writeAgentJSON(t, dir, "claude", claudeOverride)
 
