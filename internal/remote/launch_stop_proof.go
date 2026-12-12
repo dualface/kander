@@ -130,13 +130,21 @@ func (s *Session) readHeldTaskLaunch(path string, credential Credential) (Launch
 		// the lock may belong to another execution than the one found before.
 		return LaunchStopProof{Reason: LaunchProofAmbiguous}, nil
 	}
+	return action.LaunchStopProof(), nil
+}
+
+// LaunchStopProof evaluates a validated receipt under its exclusive lock.
+// Only the two phases before command delivery can prove a safe rollback.
+func (action *LocalAction) LaunchStopProof() LaunchStopProof {
 	switch {
 	case action.Window != "":
-		return LaunchStopProof{Reason: LaunchProofWindowRecorded}, nil
+		return LaunchStopProof{Reason: LaunchProofWindowRecorded}
 	case action.AgentCommand == AgentCommandSent:
-		return LaunchStopProof{Reason: LaunchProofCommandSent}, nil
+		return LaunchStopProof{Reason: LaunchProofCommandSent}
 	case action.AgentCommand != AgentCommandPending:
-		return LaunchStopProof{Reason: LaunchProofCommandUnrecorded}, nil
+		return LaunchStopProof{Reason: LaunchProofCommandUnrecorded}
+	case action.Phase != "claim-pending" && action.Phase != "launching":
+		return LaunchStopProof{Reason: LaunchProofAmbiguous}
 	}
-	return LaunchStopProof{Stopped: true, Reason: LaunchProofStopped}, nil
+	return LaunchStopProof{Stopped: true, Reason: LaunchProofStopped}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
@@ -166,14 +167,25 @@ func TestRemoteStartSendsNothingWhenTheSentMarkCannotBeFlushed(t *testing.T) {
 	flushErr := errors.New("flush refused by the test")
 	var flushed []string
 	t.Cleanup(remote.UseActionSyncForTest(func(root, path string) error {
-		flushed = append(flushed, path)
-		return flushErr
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var receipt remote.LocalAction
+		if err := json.Unmarshal(data, &receipt); err != nil {
+			return err
+		}
+		flushed = append(flushed, receipt.Phase+"/"+receipt.AgentCommand)
+		if receipt.AgentCommand == remote.AgentCommandSent {
+			return flushErr
+		}
+		return nil
 	}))
 	if _, err := StartRemote("claude", launcher, card.TaskID); err == nil {
 		t.Fatal("the start succeeded although the sent mark was not flushed")
 	}
-	if len(flushed) == 0 {
-		t.Fatal("the start never flushed the sent mark")
+	if !slices.Equal(flushed, []string{"claim-pending/pending", "launching/pending", "launching/sent"}) {
+		t.Fatalf("unexpected launch flushes: %v", flushed)
 	}
 	if len(seen) != 0 {
 		t.Fatalf("the agent command was sent after a failed flush: %q", seen)

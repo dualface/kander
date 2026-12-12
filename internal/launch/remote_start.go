@@ -488,6 +488,10 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		ctx, cancel := call()
 		defer cancel()
 		_, err := session.Project.Execution(ctx, client.NewKey(), task.TaskID, u, own)
+		if err == nil && u.Action == api.ExecutionUnresolve {
+			journal.Value.Phase = "unresolved"
+			return journal.SaveDurable()
+		}
 		return err
 	}
 	launchDir := projectDir
@@ -732,7 +736,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	))
 	inv = withInvocationEnvironment(plan, inv, agentStartEnvironment(execution, input.StartOrder, agentName, codeMode))
 	journal.Value.Phase = "launching"
-	if err := journal.Save(); err != nil {
+	if err := journal.SaveDurable(); err != nil {
 		return result, err
 	}
 	name := windowName(board.Entry{TaskID: task.TaskID}, original)

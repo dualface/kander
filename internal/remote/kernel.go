@@ -171,7 +171,8 @@ func reqFailCodeOf(code string) clientlocalguards.ReqFailCode {
 		return clientlocalguards.ReqFailCodeRevisionConflict
 	case api.CodeHeldByOther:
 		return clientlocalguards.ReqFailCodeHeldByOther
-	case api.CodeLeaseInvalid:
+	case api.CodeLeaseInvalid, api.CodeTakenOver:
+		// A superseded generation permanently invalidates the supplied lease.
 		return clientlocalguards.ReqFailCodeLeaseInvalid
 	case api.CodeLeaseActive:
 		return clientlocalguards.ReqFailCodeLeaseActive
@@ -194,11 +195,13 @@ func reqFailCodeOf(code string) clientlocalguards.ReqFailCode {
 	}
 }
 
-func evalRequestFailureCheck(err error) bool {
+// RequestFailureKnown applies the request guard to a definitive refusal.
+// A transient HTTP status overrides even an otherwise definitive error code.
+func RequestFailureKnown(err error) bool {
 	var failure *api.Error
 	isAPI := errors.As(err, &failure)
 	code := clientlocalguards.ReqFailCodeOther
-	if isAPI {
+	if isAPI && failure.Status != 408 && failure.Status != 429 && failure.Status < 500 {
 		code = reqFailCodeOf(failure.Code)
 	}
 	_, ok := stepClientLocalGuards(clientlocalguards.RequestFailureCheck{

@@ -288,10 +288,10 @@ func TestStartOrderBreakpointBoundLaunchingUnresolvedAndTakeoverRetires(t *testi
 		_ = journal.Close()
 		t.Fatal(err)
 	}
-	// Advance local durable receipt to launching BEFORE physical exec/confirm,
-	// then crash before ExecutionConfirm.
+	// Crash after the command boundary but before ExecutionConfirm.
 	journal.Value.Phase = "launching"
-	if err := journal.Save(); err != nil {
+	journal.Value.AgentCommand = remote.AgentCommandSent
+	if err := journal.SaveDurable(); err != nil {
 		_ = journal.Close()
 		t.Fatal(err)
 	}
@@ -364,5 +364,68 @@ func TestStartOrderBreakpointBoundLaunchingUnresolvedAndTakeoverRetires(t *testi
 	}
 	if superseded.State != api.StartOrderFailed || superseded.Reason == nil || superseded.Reason.Code != api.OrderReasonSuperseded {
 		t.Fatalf("expected bound order failed(superseded) after standalone Takeover, got %+v", superseded)
+	}
+}
+
+// Both observers reopen the same receipt after the starter releases its lock.
+func TestStartOrderBreakpointRecoveryMatchesStopProof(t *testing.T) {
+	for _, phase := range []string{"claim-pending", "launching", "prompt-attempted", "unresolved", "unknown"} {
+		for _, window := range []string{"", "tmux:$1:@1:%1"} {
+			for _, command := range []string{"", remote.AgentCommandPending, remote.AgentCommandSent} {
+				t.Run(phase+"/"+window+"/"+command, func(t *testing.T) {
+					checkRecoveryStopProof(t, phase, window, command)
+				})
+			}
+		}
+	}
+}
+
+func checkRecoveryStopProof(t *testing.T, phase, window, command string) {
+	rig := newBreakpointRig(t)
+	task, order := rig.acceptOrder(t, "bp-matrix")
+	session := rig.target
+	journal, _, err := session.BeginAction("task-launch", task.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := api.ClaimRequest{
+		ClientID: session.Client.ClientID(), ExecutionID: journal.Value.ExecutionID, Owner: "codex",
+		PolicyRevision: session.PolicyRevision(), BranchMode: session.BranchMode(),
+		StartOrderID: order.ID, Start: &api.StartInput{Session: "codex pending"},
+	}
+	if err := freezeRemoteLaunch(journal, task.TaskID, req, nil, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claimJournaled(t.Context(), session, journal, nil); err != nil {
+		t.Fatal(err)
+	}
+	journal.Value.Phase, journal.Value.Window, journal.Value.AgentCommand = phase, window, command
+	if err := journal.SaveDurable(); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.Close(); err != nil {
+		t.Fatal(err)
+	}
+	want := (phase == "claim-pending" || phase == "launching") && window == "" && command == remote.AgentCommandPending
+	proof, err := session.TaskLaunchStopProof(t.Context(), remote.Credential{TaskID: task.TaskID, ExecutionID: req.ExecutionID})
+	if err != nil || proof.Stopped != want {
+		t.Fatalf("proof=%+v err=%v, want stopped=%t", proof, err, want)
+	}
+	reopened, fresh, err := session.BeginAction("task-launch", task.TaskID)
+	if err != nil || fresh {
+		t.Fatalf("reopen: fresh=%t err=%v", fresh, err)
+	}
+	defer reopened.Close()
+	err = recoverRemoteLaunch(t.Context(), session, reopened)
+	if want {
+		after, readErr := session.Project.StartOrder(t.Context(), order.ID)
+		if readErr != nil || after.State != api.StartOrderFailed || after.Reason == nil || after.Reason.Code != api.OrderReasonRolledBack || reopened.Value.Phase != "failed" {
+			t.Fatalf("rollback: order=%+v readErr=%v recovery=%v", after, readErr, err)
+		}
+		return
+	}
+	requireUnresolved(t, err)
+	if reopened.Value.Phase != "unresolved" {
+		t.Fatalf("phase=%q, want unresolved", reopened.Value.Phase)
 	}
 }

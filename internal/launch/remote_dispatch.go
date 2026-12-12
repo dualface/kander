@@ -3,6 +3,8 @@ package launch
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -23,6 +25,12 @@ type dispatchArguments struct {
 	action   string
 	args     []string
 	decision string
+}
+
+// Dispatch, notify and resume must identify the same proposal across commands.
+func dispatchProposalKey(task, dispatch string) string {
+	digest := sha256.Sum256([]byte(task + "\x00" + dispatch))
+	return "dispatch-proposal-" + hex.EncodeToString(digest[:])
 }
 
 func runRemoteDispatch(a dispatchArguments, cfg *config.Config) int {
@@ -64,11 +72,19 @@ func runRemoteDispatch(a dispatchArguments, cfg *config.Config) int {
 		return 0
 	}
 	var task string
+	// Identify the original intent before filling in a dispatch ID or
+	// computing evidence that can change across retries.
+	logical := remote.DispatchProposal(input)
 	var act api.DispatchCommand
 	action := a.action
 	switch action {
 	case "prepare":
 		task = input.TaskID
+		if recovered, found, err := session.RecoverRequest(ctx, logical); err != nil {
+			return fail(err)
+		} else if found {
+			return command.Object(recovered)
+		}
 		if input.ID == "" {
 			input.ID, err = board.NewDispatchID()
 			if err != nil {
@@ -163,9 +179,13 @@ func runRemoteDispatch(a dispatchArguments, cfg *config.Config) int {
 		if err != nil {
 			return fail(err)
 		}
-		request, err := session.Project.CreateRequest(ctx, client.NewKey(), current.TaskID, api.NewCollabRequest{Kind: kind, Message: act.Input.Message, Dispatch: act.Input, CardRevision: current.Revision, TargetGeneration: current.Claim.Generation})
+		key := dispatchProposalKey(current.TaskID, act.Input.ID)
+		request, err := session.SendRequest(ctx, key, current.TaskID, api.NewCollabRequest{
+			Kind: kind, Message: act.Input.Message, Dispatch: act.Input,
+			CardRevision: current.Revision, TargetGeneration: current.Claim.Generation,
+		}, logical)
 		if err != nil {
-			return fail(remote.RequestCreateError(kind, err))
+			return fail(err)
 		}
 		// This is explicitly a proposal, never a fabricated prepared dispatch.
 		if code := command.Object(request); code != 0 {

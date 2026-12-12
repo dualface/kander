@@ -3,8 +3,6 @@ package launch
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"os"
 	"reflect"
 	"time"
@@ -179,8 +177,7 @@ func notifyRemoteRequest(task, message, messageFile, pane string, messageSet boo
 	request.TargetGeneration = card.Claim.Generation
 	key := client.NewKey()
 	if request.Dispatch != nil {
-		digest := sha256.Sum256([]byte(card.TaskID + "\x00" + request.Dispatch.ID))
-		key = "dispatch-proposal-" + hex.EncodeToString(digest[:])
+		key = dispatchProposalKey(card.TaskID, request.Dispatch.ID)
 	}
 	return session.SendRequest(ctx, key, card.TaskID, request, logical)
 }

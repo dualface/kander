@@ -11,11 +11,17 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/clientrequestreceipt"
 )
+
+// DispatchProposal identifies a prepare intent before an optional ID and
+// evidence defaults are filled in. Unlike notes, a retry after output failure
+// must recover the original generated ID.
+type DispatchProposal board.DispatchInput
 
 type requestCall struct {
 	Schema    int                  `json:"schema"`
@@ -28,6 +34,8 @@ type requestCall struct {
 	Phase     string               `json:"phase"`
 	Result    *api.CollabRequest   `json:"result,omitempty"`
 	UpdatedAt time.Time            `json:"updated_at"`
+
+	ProposalDigest string `json:"proposal_digest,omitempty"`
 }
 
 // RecoverRequest reconciles an earlier uncertain call before a command derives
@@ -55,6 +63,19 @@ func (s *Session) requestCall(ctx context.Context, logical any, fresh *requestCa
 		return value, false, err
 	}
 	sum := sha256.Sum256(identity)
+	proposal, preparing := logical.(DispatchProposal)
+	var digest string
+	if preparing {
+		digest = hex.EncodeToString(sum[:])
+		if proposal.ID != "" {
+			// Serialize corrections under the original ID. The digest still
+			// distinguishes changed evidence from a retry of a pending call.
+			sum = sha256.Sum256([]byte("dispatch-proposal\x00" + proposal.TaskID + "\x00" + proposal.ID))
+		}
+		if fresh != nil {
+			fresh.ProposalDigest = digest
+		}
+	}
 	root, err := s.LocalDataRoot()
 	if err != nil {
 		return value, false, err
@@ -85,6 +106,36 @@ func (s *Session) requestCall(ctx context.Context, logical any, fresh *requestCa
 		}
 		if stored.Schema != 1 || stored.Phase != "pending" && stored.Phase != "complete" && stored.Phase != "failed" || stored.ServerURL != s.ServerURL || stored.ProjectID != s.Info.ID || stored.ClientID != s.Client.ClientID() || !api.ValidIdentity(stored.TaskID) || stored.Key == "" {
 			return value, false, errors.New(config.Text("remote.request_receipt_damaged", path))
+		}
+	}
+	if preparing && exists {
+		switch stored.Phase {
+		case "pending":
+			if stored.ProposalDigest != digest {
+				return value, false, &api.Error{Code: api.CodeIdempotencyMismatch, Message: config.Text("remote.dispatch_proposal_changed")}
+			}
+		case "complete":
+			// An explicit ID is also checked by the command against the
+			// current server proposal. An implicit ID exists only here.
+			if proposal.ID == "" {
+				known, present, _, err := s.inspectRequestCall(ctx, stored, "")
+				if err == nil && !present {
+					err = errors.New(config.Text("remote.request_recovery_mismatch"))
+				}
+				return known, true, err
+			}
+		case "failed":
+			if fresh != nil && proposal.ID != "" {
+				// The service retained the refusal under the first key. A
+				// corrected attempt must remain replayable under its own key.
+				next := requestInputDigest(fresh.TaskID, fresh.Input)
+				if next == requestInputDigest(stored.TaskID, stored.Input) {
+					fresh.Key = stored.Key
+				} else {
+					sum := sha256.Sum256([]byte(fresh.Key + "\x00" + next))
+					fresh.Key = "dispatch-proposal-" + hex.EncodeToString(sum[:])
+				}
+			}
 		}
 	}
 	rcState := projectReceiptState(exists, stored)
@@ -235,5 +286,5 @@ func requestFactsMatch(call requestCall, value api.CollabRequest) bool {
 }
 
 func requestFailureKnown(err error) bool {
-	return evalRequestFailureCheck(err)
+	return RequestFailureKnown(err)
 }

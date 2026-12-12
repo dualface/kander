@@ -241,12 +241,12 @@ func readRemoteSessionFacts(t *testing.T, session *remote.Session, taskID string
 		t.Fatalf("credentials=%+v err=%v", credentials, err)
 	}
 	facts.credential = credentials[0].Session
-	facts.journal = launchJournalSession(t, session)
+	facts.journal = launchJournal(t, session).Session
 	return facts
 }
 
-// launchJournalSession reads the session of the one task-launch receipt.
-func launchJournalSession(t *testing.T, session *remote.Session) string {
+// launchJournal reads the one task-launch receipt.
+func launchJournal(t *testing.T, session *remote.Session) remote.LocalAction {
 	t.Helper()
 	root, err := session.LocalDataRoot()
 	if err != nil {
@@ -256,7 +256,7 @@ func launchJournalSession(t *testing.T, session *remote.Session) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var found []string
+	var found []remote.LocalAction
 	for _, file := range files {
 		data, err := os.ReadFile(file)
 		if err != nil {
@@ -267,11 +267,11 @@ func launchJournalSession(t *testing.T, session *remote.Session) string {
 			t.Fatal(err)
 		}
 		if receipt.Kind == "task-launch" {
-			found = append(found, receipt.Session)
+			found = append(found, receipt)
 		}
 	}
 	if len(found) != 1 {
-		t.Fatalf("task-launch receipts=%q", found)
+		t.Fatalf("task-launch receipts=%d", len(found))
 	}
 	return found[0]
 }
@@ -343,6 +343,9 @@ func TestRemoteCodexStartKeepsThePaneWhenTheSessionConfirmationFails(t *testing.
 	}
 	if record.Status != board.ExecutionUnresolved {
 		t.Fatalf("execution record status=%q, want %q", record.Status, board.ExecutionUnresolved)
+	}
+	if phase := launchJournal(t, session).Phase; phase != "unresolved" {
+		t.Fatalf("launch receipt phase=%q, want unresolved", phase)
 	}
 	current, err := session.Project.Show(t.Context(), task.TaskID)
 	if err != nil || current.State != "working" {
