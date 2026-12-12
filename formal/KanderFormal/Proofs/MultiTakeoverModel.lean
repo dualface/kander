@@ -133,14 +133,17 @@ structure InFlightAttempt where
   deriving DecidableEq, Repr
 
 /-- Remote target ref state: current ref OID (`0` = base, `k` = `k`-th CAS
-advance), reviewed indicator, total successful Git CAS advances, and the
-execution generation and contributor roster of the currently landed commit. -/
+advance), reviewed indicator, total successful Git CAS advances, the execution
+generation of the latest landed push, the cumulative Git ancestry contributor
+history (`landedRoster`, appended monotonically on every CAS advance), and the
+latest pushed commit's contributor roster (`lastRoster`). -/
 structure RemoteTarget where
   ref : Nat
   reviewed : Bool
   advances : Nat
   landedExecGen : Option Nat := none
   landedRoster : List (Nat × Nat) := []
+  lastRoster : List (Nat × Nat) := []
   deriving DecidableEq, Repr
 
 /-- Immutable committed execution record written under `integrations/<id>/executions/<gen>`. -/
@@ -175,7 +178,7 @@ def initialState (bounds : MultiBounds) (gs : List Goal) (startID : Nat := 1) : 
   reservedMembers := fun _ => none
   committedExecs := fun _ => none
   inFlightPushes := []
-  remote := ⟨0, false, 0, none, []⟩
+  remote := ⟨0, false, 0, none, [], []⟩
 
 def goals (s : MultiState) : List Goal := s.members.map (·.goal)
 
@@ -209,29 +212,36 @@ carried by a push attempt and recorded on `RemoteTarget.landedRoster`. -/
 def rosterPairs (members : List MemberSlot) : List (Nat × Nat) :=
   members.filterMap fun m => if standingReviewSlot m then some (m.taskID, m.claim.gen) else none
 
-/-- True iff the remote target has been reviewed and its landed commit roster
-exactly matches the current live standing review contributors (no withdrawn or
-superseded member and no missing live contributor). -/
+/-- Runtime computable check: true iff NO archived/withdrawn slot
+(`m.card.col == 5`) appears anywhere in the cumulative Git ancestry
+`r.landedRoster`. Evaluates only runtime slot state, never reading `goal`. -/
+def noWithdrawnInLanded (r : RemoteTarget) (members : List MemberSlot) : Bool :=
+  r.landedRoster.all fun p =>
+    members.all fun m => !(m.taskID == p.1 && m.card.col == 5)
+
+/-- True iff the remote target has been reviewed, its latest landed commit
+roster (`r.lastRoster`) exactly matches the current live standing review
+contributors (`rosterPairs members`), AND the cumulative Git ancestry
+(`r.landedRoster`) contains NO withdrawn/archived (`col = 5`) member. -/
 def remoteRosterClean (r : RemoteTarget) (members : List MemberSlot) : Bool :=
-  r.reviewed && (r.landedRoster == rosterPairs members)
+  r.reviewed && (r.lastRoster == rosterPairs members) && noWithdrawnInLanded r members
 
-/-- Monotone permanent-ineligibility predicate for a historically standing pair
-`(m.taskID, g)`: once a slot finishes (`col = 4`), withdraws (`col = 5`),
-releases (`st = 3`), is audited (`st = 4`), or advances past generation `g`
-(`g < m.claim.gen`), `(m.taskID, g)` can never again appear in `rosterPairs`. -/
-def PairDead (m : MemberSlot) (g : Nat) : Prop :=
-  m.card.col = 4 ∨ m.card.col = 5 ∨ m.claim.st = 3 ∨ m.claim.st = 4 ∨ g < m.claim.gen
-
-/-- Permanent cumulative Git remote taint predicate: either cumulative pushes
-introduced non-strictly-increasing / duplicate task IDs in `landedRoster`, or
-some already-landed `(tid, g)` belongs to a slot that is permanently `PairDead`
-(including a withdrawn `col = 5` member whose work landed before withdrawal or
-via an old-generation raced push). Under cumulative Git ancestry, `RemoteTainted`
-is monotone and permanently blocks `confirmTarget`. -/
+/-- Permanent cumulative Git remote taint predicate (`PMQA-011` Scheme 1):
+some already-landed entry `(tid, g)` in the cumulative Git ancestry
+`s.remote.landedRoster` belongs to a withdrawn/archived member (`m.card.col = 5`).
+Normal deliverable member takeovers (`g < m.claim.gen`) do NOT taint the remote
+and can legitimately re-integrate on top of the current target tip. -/
 def RemoteTainted (s : MultiState) : Prop :=
-  ¬ (s.remote.landedRoster.map Prod.fst).Pairwise (· < ·) ∨
-  ∃ p ∈ s.remote.landedRoster, ∃ m ∈ s.members,
-    m.taskID = p.1 ∧ p.2 ≤ m.claim.gen ∧ PairDead m p.2
+  ∃ p ∈ s.remote.landedRoster, ∃ m ∈ s.members, m.taskID = p.1 ∧ m.card.col = 5
+
+/-- Exact minimal non-taint precondition for reachable-prefix progress under
+cumulative Git ancestry (`PMQA-011` Scheme 1): no `.cancel` member's work has
+already landed in `s.remote.landedRoster`. Permits arbitrary deliverable member
+takeovers (including after a push landed and before confirmation), coordinator
+takeovers, target takeovers, and multi-push CAS races — excluding ONLY prefixes
+where a withdrawn/cancelled member's work already entered Git history. -/
+def NoCancelLanded (s : MultiState) : Prop :=
+  ∀ p ∈ s.remote.landedRoster, ∀ m ∈ s.members, m.taskID = p.1 → m.goal ≠ .cancel
 
 /-- Filter the reserved snapshot against live runtime member standing at
 confirmation time. Any member withdrawn/archived after reservation (including
@@ -319,16 +329,15 @@ def CancelEvidenceGuard (m : MemberSlot) (rec : ArchiveRecord) : Prop :=
 
 /-- Exact cumulative Git compare-and-swap update (`--force-with-lease=<expectedRef>`)
 on `RemoteTarget`. When `r.ref == expectedRef`, advances `ref` to `targetRef`,
-sets `reviewed := true`, increments `advances`, records `some execGen`, and
+sets `reviewed := true`, increments `advances`, records `some execGen`,
 accumulates `r.landedRoster ++ roster` to model Git commit ancestry
-(`internal/remote/integrate.go:80`, `worktree.go:57`, `transport_origin.go:38`):
-already-landed work remains an ancestor of every later forward push and cannot
-be erased by re-pushing on top of it. Competing pushes at a stale `expectedRef`
-are Git CAS no-ops. -/
+(`internal/remote/integrate.go:80`, `worktree.go:57`, `transport_origin.go:38`),
+and records `lastRoster := roster` for the latest commit's contributor set.
+Competing pushes at a stale `expectedRef` are Git CAS no-ops. -/
 def applyRemoteCAS (r : RemoteTarget) (expectedRef targetRef execGen : Nat)
     (roster : List (Nat × Nat)) : RemoteTarget :=
   if r.ref == expectedRef then
-    ⟨targetRef, true, r.advances + 1, some execGen, r.landedRoster ++ roster⟩
+    ⟨targetRef, true, r.advances + 1, some execGen, r.landedRoster ++ roster, roster⟩
   else r
 
 /-- Update a single in-flight push attempt at index `idx`. -/
@@ -672,7 +681,7 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
   | confirmTarget {s : MultiState} {it' : ServerIntegration.It}
       (g tg ag expRev : Nat) (room : Bool)
       (hRemoteClean : remoteRosterClean s.remote s.members = true)
-      (hRemoteReserved : ∀ p ∈ s.remote.landedRoster, s.reservedMembers p.1 = some p.2)
+      (hRemoteReserved : ∀ p ∈ s.remote.lastRoster, s.reservedMembers p.1 = some p.2)
       (hRemoteOwner : s.target.ct = true ∨ s.remote.landedExecGen = some s.target.gen)
       (hCoord : step ServerGroupLease.M s.bounds.coordParams (ServerGroupLease.enc s.coord)
         ⟨"standing", [natV ag]⟩ = some (ServerGroupLease.enc s.coord))

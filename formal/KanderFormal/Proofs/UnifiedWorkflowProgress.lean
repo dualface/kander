@@ -404,7 +404,7 @@ theorem unified_rework_residual_to_issue_outcome
   obtain ⟨u1, snap, pA, hClr1, hRes1, hMt1, hNoIss1, hSo1, hWr1, hAnc1, hSib1⟩ :=
     split_joint_path_with_review_gate pJ hJOut' hInv hNoIss hUnset hCore hPre
   -- Phase B: drive generalized multi-takeover delivery BEFORE residual wrap-up/done!
-  obtain ⟨mtEnd, pMt, hMtOut, hMtHist, hMtAdv, hMtRev, _, _⟩ :=
+  obtain ⟨mtEnd, pMt, hMtOut, hMtHist, hMtAdv, hMtRev, _, _, _, _⟩ :=
     MultiTakeoverProgress.multi_takeover_reachable_progress bounds (.deliver :: gs) startID hMultiPref pre.multiTCB
   let u2 : UnifiedState := { u1 with multiTakeover := mtEnd }
   have pB : WorkflowProgress.Path (UnifiedStep cfg) u1 u2 :=

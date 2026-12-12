@@ -525,7 +525,7 @@ theorem neg_stale_generation_blocks_unified_write_and_confirm
       { MultiTakeoverModel.initialState MultiTakeoverProgress.witnessBounds [.deliver] 1 with
         review := .reviewed, coord := ⟨2, 1, true⟩,
         target := ⟨1, 1, 2, true, 2, 3, false, 1, true⟩,
-        remote := ⟨1, true, 1, some 1, []⟩ }) :
+        remote := ⟨1, true, 1, some 1, [], []⟩ }) :
     ∀ v, UnifiedStep cfg u v →
       v.multiTakeover.target.ph ≠ 3 ∧ v.multiTakeover.committedExecs 1 = none := by
   intro v hStep

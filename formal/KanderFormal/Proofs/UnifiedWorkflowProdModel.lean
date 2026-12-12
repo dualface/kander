@@ -882,7 +882,7 @@ noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
     let mt := p.controlFiles.multiTakeover
     let remoteOk : Bool :=
       MultiTakeoverModel.remoteRosterClean mt.remote mt.members &&
-      mt.remote.landedRoster.all (fun x => mt.reservedMembers x.1 == some x.2) &&
+      mt.remote.lastRoster.all (fun x => mt.reservedMembers x.1 == some x.2) &&
       (mt.target.ct || mt.remote.landedExecGen == some mt.target.gen)
     if p.boardFiles.issueSys.isSome then .rejected .admissionBlocked p
     else if mt.review == .reviewed && !p.boardFiles.reviewGateCleared then .rejected .invalidTransition p

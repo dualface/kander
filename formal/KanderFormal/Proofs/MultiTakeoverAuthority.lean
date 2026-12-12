@@ -391,7 +391,7 @@ theorem guarded_intent_and_confirm_require_active_authority {s : MultiState} (hI
         some (ServerIntegration.enc it') →
       g = s.target.gen ∧ ag = s.coord.gen ∧ s.coord.st = 1 ∧ s.target.st = 1 ∧
       s.remote.reviewed = true ∧ s.remote.advances = s.remote.ref ∧ 0 < s.remote.ref ∧
-      s.remote.landedRoster = rosterPairs s.members) := by
+      s.remote.lastRoster = rosterPairs s.members) := by
   refine ⟨?_, ?_, ?_⟩
   · intro idx att _ hCoord hGuard
     rw [ServerGroupLease.step_standing] at hCoord
@@ -413,7 +413,7 @@ theorem guarded_intent_and_confirm_require_active_authority {s : MultiState} (hI
       omega
     · cases hConf
   · intro g tg ag expRev room it' hClean hCoord hGuard _
-    obtain ⟨hRev, hRos⟩ := remoteRosterClean_extract hClean
+    obtain ⟨hRev, hRos, _⟩ := remoteRosterClean_extract hClean
     rw [ServerGroupLease.step_standing] at hCoord
     split at hCoord
     · rename_i hc

@@ -870,7 +870,9 @@ structure UnifiedProgressPreconditions (cfg : UnifiedConfig) (u : UnifiedState)
   -- StartOrder & WorkerRequest liveness & finite headroom:
   soTCB : StartOrderWorkerProgress.ExternalTCB cfg.startOrderParams cfg.startOrderAuth u.startOrder.claim.gen
   wrTCB : WorkerRequestProgress.ExternalTCB cfg.wrRqP u.workerReq.req.rev
-  -- Generalized MultiTakeover finite counter headroom:
+  -- Generalized MultiTakeover finite counter headroom (`HasSuffixRoom`) plus
+  -- minimal cumulative-Git non-withdrawn-landing precondition (`NoCancelLanded`,
+  -- TCB class 5/6: no `.cancel` member commit already landed in Git ancestry):
   multiTCB : MultiTakeoverProgress.MultiTakeoverTCB u.multiTakeover
   -- Atomic residual ledger finite headroom & execution-authority oracle:
   oracle : ResidualProgress.ExecAuthOracle

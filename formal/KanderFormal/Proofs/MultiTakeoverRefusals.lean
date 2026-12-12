@@ -174,7 +174,7 @@ theorem refuse_preempt_active_target_exec :
 theorem refuse_stale_coord_confirm :
     let it : ServerIntegration.It := ⟨1, 1, 2, true, 2, 3, false, 1, true⟩
     let s : MultiState := { initialState witnessBounds [.deliver] 1 with
-      review := .reviewed, coord := ⟨2, 1, true⟩, target := it, remote := ⟨1, true, 1, some 1, []⟩ }
+      review := .reviewed, coord := ⟨2, 1, true⟩, target := it, remote := ⟨1, true, 1, some 1, [], []⟩ }
     ∀ s', MultiTakeoverStep s s' → s'.target.ph ≠ 3 ∧ s'.committedExecs 1 = none := by
   intro it s s' hStep
   cases hStep with
@@ -214,7 +214,7 @@ def w4_s6a_pushed : MultiState :=
     members := w4MembersPost,
     target := ⟨1, 1, 2, true, 2, 3, false, 3, true⟩,
     inFlightPushes := [⟨1, 3, 0, 1, w4RosterPost, true⟩],
-    remote := ⟨1, true, 1, some 1, w4RosterPost⟩ }
+    remote := ⟨1, true, 1, some 1, w4RosterPost, w4RosterPost⟩ }
 
 theorem w4_s6a_pushed_reachable :
     Path MultiTakeoverStep (initialState witnessBounds goals4 1) w4_s6a_pushed ∧
@@ -278,8 +278,9 @@ theorem multi_takeover_post_reserve_withdraw_same_gen_confirm_witness :
     unfold rosterMemberMap; have hF : w4MembersPre.find? (fun m => m.taskID == 4) = some (reviewSlot 4 .deliver) := by simp [w4MembersPre, w4M0, w4M1, reviewSlot]
     rw [hF]; dsimp only; rw [hSt3]; rfl
   have hClean : remoteRosterClean w4_s6a_pushed.remote w4_s6a_pushed.members = true := by
-    simp [w4_s6a_pushed, remoteRosterClean, rosterPairs_w4Post]
-  have hRemRes : ∀ p ∈ w4_s6a_pushed.remote.landedRoster, w4_s6a_pushed.reservedMembers p.1 = some p.2 := by
+    simp only [w4_s6a_pushed, remoteRosterClean, rosterPairs_w4Post, Bool.and_eq_true, beq_self_eq_true, true_and]
+    decide
+  have hRemRes : ∀ p ∈ w4_s6a_pushed.remote.lastRoster, w4_s6a_pushed.reservedMembers p.1 = some p.2 := by
     intro p hp
     simp only [w4_s6a_pushed, w4RosterPost, List.mem_cons, List.not_mem_nil, or_false] at hp
     rcases hp with rfl | rfl | rfl
@@ -325,7 +326,7 @@ remote at `ref = 1`. -/
 def w4_s8b_tainted : MultiState :=
   { w4_s8b with
     inFlightPushes := [⟨1, 3, 0, 1, w4RosterPre, true⟩, ⟨2, 3, 0, 1, w4RosterPost, false⟩, ⟨3, 3, 0, 1, w4RosterPost, false⟩],
-    remote := ⟨1, true, 1, some 1, w4RosterPre⟩ }
+    remote := ⟨1, true, 1, some 1, w4RosterPre, w4RosterPre⟩ }
 
 theorem w4_s8b_tainted_reachable :
     Path MultiTakeoverStep (initialState witnessBounds goals4 1) w4_s8b_tainted := by
@@ -378,10 +379,12 @@ theorem refuse_stale_target_gen_confirm :
       remoteRosterClean t.remote t.members = false ∧
       ∀ g, t.committedExecs g = none) := by
   have hCleanC : remoteRosterClean w4_s8c_clean.remote w4_s8c_clean.members = true := by
-    simp [w4_s8c_clean, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, remoteRosterClean, rosterPairs_w4Post]
+    simp only [w4_s8c_clean, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w,
+      remoteRosterClean, rosterPairs_w4Post, Bool.and_eq_true, beq_self_eq_true, true_and]
+    decide
   have hOrdPost : (w4MembersPost.map (·.taskID)).Pairwise (· < ·) := by
     simp [w4MembersPost, w4M0, w4M1, w4M2w, reviewSlot]
-  have hRemResC : ∀ p ∈ w4_s8c_clean.remote.landedRoster, w4_s8c_clean.reservedMembers p.1 = some p.2 := by
+  have hRemResC : ∀ p ∈ w4_s8c_clean.remote.lastRoster, w4_s8c_clean.reservedMembers p.1 = some p.2 := by
     intro p hp
     have hp' : p ∈ rosterPairs w4MembersPost := by simpa [w4_s8c_clean, rosterPairs_w4Post] using hp
     exact rosterMemberMap_of_mem_rosterPairs hOrdPost hp'
@@ -390,8 +393,9 @@ theorem refuse_stale_target_gen_confirm :
       rfl rfl (.inr rfl) (by decide) (by decide) (by decide)
     exact ⟨_, hConf, by simp [w4_s8c_clean, w4_s8b]⟩
   have hDirty : remoteRosterClean w4_s8b_tainted.remote w4_s8b_tainted.members = false := by
-    simp [w4_s8b_tainted, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, remoteRosterClean,
-      rosterPairs_w4Post, w4RosterPre, w4RosterPost]
+    simp only [w4_s8b_tainted, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w,
+      remoteRosterClean, rosterPairs_w4Post]
+    decide
   refine ⟨w4_s8c_clean_reachable, rfl, hCleanC, hContrast, ?_, ?_, w4_s8b_tainted_reachable, hDirty, ?_⟩
   · intro gOld hg
     rcases hg with rfl | rfl
@@ -420,8 +424,8 @@ theorem refuse_stale_target_gen_confirm :
     have hInLR : (3, 1) ∈ w4_s8b_tainted.remote.landedRoster := by
       simp [w4_s8b_tainted, w4RosterPre]
     have hTainted : RemoteTainted w4_s8b_tainted :=
-      .inr ⟨(3, 1), hInLR, w4M2w, by simp [w4_s8b_tainted, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, w4MembersPost],
-        rfl, Nat.le_refl _, .inr (.inl rfl)⟩
+      ⟨(3, 1), hInLR, w4M2w, by simp [w4_s8b_tainted, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, w4MembersPost],
+        rfl, rfl⟩
     obtain ⟨hSub, _, hNotClean, hCommEq⟩ := tainted_remote_permanently_blocks_confirm hInvTainted hTainted pTaint
     exact ⟨hSub (3, 1) hInLR, hNotClean, fun g => by rw [hCommEq]; rfl⟩
 
@@ -435,7 +439,7 @@ theorem refuse_stale_member_receipt_finish :
     let s : MultiState := { initialState witnessBounds [.deliver] 1 with
       members := [m], review := .reviewed, coord := ⟨1, 1, true⟩, target := itC,
       committedExecs := fun k => if k == 1 then some ⟨itC, fun id => if id == 1 then some 1 else none⟩ else none,
-      remote := ⟨1, true, 1, some 1, [(1, 1)]⟩ }
+      remote := ⟨1, true, 1, some 1, [(1, 1)], [(1, 1)]⟩ }
     ∀ s', MultiTakeoverStep s s' → ∀ m', s'.members[0]? = some m' →
       m'.dispatch.bound = false ∧ m'.card.col ≠ 4 := by
   intro itC m s s' hStep m' hGet'
@@ -721,6 +725,107 @@ theorem refuse_unauthorized_archive_record (m : MemberSlot) (rec : ArchiveRecord
   · exact h rfl
   · exact h rfl
 
+/-- Positive witness for post-push, pre-confirmation deliverable member takeover
+(`PMQA-011` Scheme 1): from genuinely reachable `w4_s8c_clean` (where push
+`0 → 1` already landed `[(1, 2), (2, 2), (4, 1)]` at `target.ph = 2` before
+confirmation), deliverable member #1 (slot 0) lapses (`expireMember`) and is
+taken over (`takeoverMember`, `gen 2 → 3`). At the resulting state `sTk`:
+- `remoteRosterClean sTk.remote sTk.members = false` (mirroring
+  `integration_validation.go:203-205` refusing confirmation on stale gen 2);
+- `¬ RemoteTainted sTk` and `NoCancelLanded sTk` (earlier deliverable gen-2
+  history is legitimate, NOT taint);
+- `multi_takeover_reachable_progress` converges from `sTk` to a terminal state
+  `t` with `multiOutcomes t = some goals4`, cumulative Git history still
+  containing `(1, 2)`, zero withdrawn `#3` entries anywhere in `landedRoster`,
+  and `t.remote.advances ≤ 2` (re-pushing `1 → 2` cleanly and confirming!). -/
+theorem post_push_member_takeover_reintegrates_and_confirms :
+    ∃ sTk t : MultiState,
+      Path MultiTakeoverStep (initialState witnessBounds goals4 1) sTk ∧
+      Path MultiTakeoverStep sTk t ∧
+      sTk.remote.ref = 1 ∧
+      (1, 2) ∈ sTk.remote.landedRoster ∧
+      remoteRosterClean sTk.remote sTk.members = false ∧
+      ¬ RemoteTainted sTk ∧
+      NoCancelLanded sTk ∧
+      multiOutcomes t = some goals4 ∧
+      (1, 2) ∈ t.remote.landedRoster ∧
+      (∀ g', (3, g') ∉ t.remote.landedRoster) ∧
+      t.remote.advances ≤ 2 := by
+  let m0Exp : MemberSlot := { w4M0 with claim := { w4M0.claim with live := false } }
+  let m0Tk : MemberSlot := { m0Exp with claim := { m0Exp.claim with st := 2, gen := 3, live := true }, cycleBound := false }
+  let sExp : MultiState := { w4_s8c_clean with members := [m0Exp, w4M1, w4M2w, reviewSlot 4 .deliver] }
+  let sTk : MultiState := { sExp with members := [m0Tk, w4M1, w4M2w, reviewSlot 4 .deliver] }
+  have hExp : MultiTakeoverStep w4_s8c_clean sExp := by
+    have hE : step ServerClaim.M w4_s8c_clean.bounds.claimParams (ServerClaim.enc w4M0.claim)
+        ⟨"expire", []⟩ = some (ServerClaim.enc m0Exp.claim) := by
+      rw [ServerClaim.step_expire]; rfl
+    exact MultiTakeoverStep.expireMember (s := w4_s8c_clean) (idx := 0) (m := w4M0) rfl hE
+  have hTk : MultiTakeoverStep sExp sTk := by
+    have hT : step ServerClaim.M sExp.bounds.claimParams (ServerClaim.enc m0Exp.claim)
+        ⟨"takeover", [natV 2, boolV true, boolV false, natV 2, natV 2]⟩ =
+        some (ServerClaim.enc m0Tk.claim) := by
+      rw [ServerClaim.step_takeover]
+      simp [sExp, w4_s8c_clean, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, w4_s6a,
+        initialState, witnessBounds, MultiBounds.claimParams, ServerClaim.Valid, m0Exp, m0Tk, w4M0, reviewSlot]
+    exact MultiTakeoverStep.takeoverMember (s := sExp) (idx := 0) (m := m0Exp) 2 2 2 false rfl hT
+  let pToTk : Path MultiTakeoverStep (initialState witnessBounds goals4 1) sTk :=
+    w4_s8c_clean_reachable.append (.cons hExp (.cons hTk (.nil _)))
+  have hNotClean : remoteRosterClean sTk.remote sTk.members = false := by
+    cases h : remoteRosterClean sTk.remote sTk.members
+    · rfl
+    · have hEq := (remoteRosterClean_extract h).2.1
+      have hMem : (1, 2) ∈ rosterPairs sTk.members := by
+        rw [← hEq]; simp [sTk, sExp, w4_s8c_clean, w4RosterPost]
+      rw [rosterPairs, List.mem_filterMap] at hMem
+      rcases hMem with ⟨m, hm, hSome⟩
+      simp only [sTk, List.mem_cons, List.not_mem_nil, or_false] at hm
+      rcases hm with rfl | rfl | rfl | rfl <;>
+        (split at hSome <;> simp [m0Tk, m0Exp, w4M0, w4M1, w4M2w, reviewSlot] at hSome)
+  have hNoTaint : ¬ RemoteTainted sTk := by
+    rintro ⟨p, hp, m, hm, hId, h5⟩
+    simp only [sTk, sExp, w4_s8c_clean, w4RosterPost, List.mem_cons, List.not_mem_nil, or_false] at hp hm
+    rcases hm with rfl | rfl | rfl | rfl
+    · simp [m0Tk, m0Exp, w4M0, reviewSlot] at h5
+    · simp [w4M1, reviewSlot] at h5
+    · rcases hp with rfl | rfl | rfl <;> simp [w4M2w, reviewSlot] at hId
+    · simp [reviewSlot] at h5
+  have hNoCan : NoCancelLanded sTk := by
+    intro p hp m hm hId hCan
+    simp only [sTk, sExp, w4_s8c_clean, w4RosterPost, List.mem_cons, List.not_mem_nil, or_false] at hp hm
+    rcases hm with rfl | rfl | rfl | rfl
+    · simp [m0Tk, m0Exp, w4M0, reviewSlot] at hCan
+    · simp [w4M1, reviewSlot] at hCan
+    · rcases hp with rfl | rfl | rfl <;> simp [w4M2w, reviewSlot] at hId
+    · simp [reviewSlot] at hCan
+  have hRoomTk : HasSuffixRoom sTk := by
+    refine ⟨by decide, by decide, by decide, fun m hm => ?_⟩
+    simp only [sTk, List.mem_cons, List.not_mem_nil, or_false] at hm
+    rcases hm with rfl | rfl | rfl | rfl <;>
+      simp [sTk, sExp, w4_s8c_clean, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, w4_s6a,
+        initialState, witnessBounds, m0Tk, m0Exp, w4M0, w4M1, w4M2w, reviewSlot, initDispatch]
+  obtain ⟨t, pSuf, hOut, _, _, _, hAdvLe, hNoCanT, _, _⟩ :=
+    multi_takeover_reachable_progress witnessBounds goals4 1 pToTk ⟨hRoomTk, hNoCan⟩
+  have hIn12 : (1, 2) ∈ sTk.remote.landedRoster := by simp [sTk, sExp, w4_s8c_clean, w4RosterPost]
+  have hNo3T : ∀ g', (3, g') ∉ t.remote.landedRoster := by
+    intro g' hIn
+    have hInt := multi_takeover_preserves_intent pSuf
+    have hLenT : t.members.length = 4 := by
+      simpa [MultiTakeoverModel.goals, sTk] using congrArg List.length hInt.1.symm
+    have h2T : t.members[2]? = some t.members[2] := List.getElem?_eq_getElem (by omega)
+    have hId3 : t.members[2].taskID = 3 := by
+      have hEq := congrArg (fun xs => xs[2]?) hInt.2.1
+      simp only [List.getElem?_map, h2T, Option.map_some, sTk, w4M2w, reviewSlot,
+        List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at hEq
+      exact hEq.symm
+    have hG3 : t.members[2].goal = .cancel := by
+      have hEq := congrArg (fun xs => xs[2]?) hInt.1
+      simp only [MultiTakeoverModel.goals, List.getElem?_map, h2T, Option.map_some, sTk, w4M2w,
+        reviewSlot, List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at hEq
+      exact hEq.symm
+    exact hNoCanT (3, g') hIn t.members[2] (List.getElem_mem (by omega)) hId3 hG3
+  exact ⟨sTk, t, pToTk, pSuf, rfl, hIn12, hNotClean, hNoTaint, hNoCan, hOut,
+    path_landedRoster_subset pSuf (1, 2) hIn12, hNo3T, hAdvLe⟩
+
 /-! ## Audit registry for `formal/Audit.lean` -/
 
 def audited : List Lean.Name :=
@@ -742,6 +847,7 @@ def audited : List Lean.Name :=
     ``multi_takeover_reachable_progress,
     ``multi_takeover_four_member_witness,
     ``multi_takeover_post_reserve_withdraw_same_gen_confirm_witness,
+    ``post_push_member_takeover_reintegrates_and_confirms,
     ``goals257_exceeds_inline,
     ``multi_takeover_paged_257_witness,
     ``refuse_preempt_active_member_claim,

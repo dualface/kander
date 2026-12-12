@@ -586,7 +586,7 @@ theorem neg_stale_get_target_gen_refused (cfg : UnifiedConfig) (p : ProdState)
       { MultiTakeoverModel.initialState MultiTakeoverProgress.witnessBounds [.deliver] 1 with
         coord := ⟨1, 1, true⟩,
         target := ⟨1, 2, 4, true, 2, 3, false, 1, true⟩,
-        remote := ⟨1, true, 1, some 2, []⟩ }) :
+        remote := ⟨1, true, 1, some 2, [], []⟩ }) :
     ProdRefused cfg p (.targetConfirm 1 1 4) .staleTargetIntegration p ∧
     (readView p).targetGen = 2 ∧
     (∀ q, ProdRefused cfg p (.targetConfirm 1 1 4) .staleTargetIntegration q → readView q = readView p) := by
@@ -598,7 +598,7 @@ theorem neg_stale_get_target_gen_refused (cfg : UnifiedConfig) (p : ProdState)
     simp [hMt, ServerIntegration.Owner]
   have hRemOk : (MultiTakeoverModel.remoteRosterClean p.controlFiles.multiTakeover.remote
       p.controlFiles.multiTakeover.members &&
-      p.controlFiles.multiTakeover.remote.landedRoster.all
+      p.controlFiles.multiTakeover.remote.lastRoster.all
         (fun x => p.controlFiles.multiTakeover.reservedMembers x.1 == some x.2) &&
       (p.controlFiles.multiTakeover.target.ct ||
         p.controlFiles.multiTakeover.remote.landedExecGen ==

@@ -410,7 +410,7 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
       · rename_i hNotBlocked
         cases hRemOk : (MultiTakeoverModel.remoteRosterClean p.controlFiles.multiTakeover.remote
             p.controlFiles.multiTakeover.members &&
-            p.controlFiles.multiTakeover.remote.landedRoster.all
+            p.controlFiles.multiTakeover.remote.lastRoster.all
               (fun x => p.controlFiles.multiTakeover.reservedMembers x.1 == some x.2) &&
             (p.controlFiles.multiTakeover.target.ct ||
               p.controlFiles.multiTakeover.remote.landedExecGen ==

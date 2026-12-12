@@ -199,11 +199,33 @@ theorem unique_of_pairwise_taskID {ms : List MemberSlot}
   have hf2 := find_unique_of_pairwise hOrd h2
   rw [hId] at hf1; rw [hf1] at hf2; exact Option.some.inj hf2
 
+theorem noWithdrawnInLanded_iff {r : RemoteTarget} {ms : List MemberSlot} :
+    noWithdrawnInLanded r ms = true ↔
+      ∀ p ∈ r.landedRoster, ∀ m ∈ ms, m.taskID = p.1 → m.card.col ≠ 5 := by
+  unfold noWithdrawnInLanded
+  simp only [List.all_eq_true, Bool.not_eq_true', Bool.and_eq_false_iff, beq_eq_false_iff_ne]
+  constructor
+  · intro h p hp m hm hId h5
+    rcases h p hp m hm with hNe | hNe5
+    · exact hNe hId
+    · exact hNe5 h5
+  · intro h p hp m hm
+    by_cases hId : m.taskID = p.1
+    · exact .inr (h p hp m hm hId)
+    · exact .inl hId
+
+theorem noWithdrawnInLanded_attachReceipts (r : RemoteTarget) (tgen : Nat)
+    (cmap : Nat → Option Nat) (ms : List MemberSlot) :
+    noWithdrawnInLanded r (attachReceipts tgen cmap ms) = noWithdrawnInLanded r ms := by
+  unfold noWithdrawnInLanded attachReceipts
+  congr 1; funext p; rw [List.all_map]; congr 1; funext m; dsimp; split <;> rfl
+
 theorem remoteRosterClean_extract {r : RemoteTarget} {ms : List MemberSlot}
     (h : remoteRosterClean r ms = true) :
-    r.reviewed = true ∧ r.landedRoster = rosterPairs ms := by
+    r.reviewed = true ∧ r.lastRoster = rosterPairs ms ∧ noWithdrawnInLanded r ms = true := by
   unfold remoteRosterClean at h
-  simp only [Bool.and_eq_true, beq_iff_eq] at h; exact h
+  simp only [Bool.and_eq_true, beq_iff_eq] at h
+  exact ⟨h.1.1, h.1.2, h.2⟩
 
 theorem mem_rosterPairs_iff {ms : List MemberSlot} {tid g : Nat} :
     (tid, g) ∈ rosterPairs ms ↔
