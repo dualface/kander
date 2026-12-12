@@ -2,6 +2,7 @@ package remote
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -11,7 +12,7 @@ import (
 
 // A second launcher has its own action key. The original failed launch
 // remains on disk after the later invocation completes the task.
-func rollbackGCFixture(t *testing.T) (*gcFixture, ExecutionWorktree, LocalAction) {
+func rollbackGCFixture(t *testing.T, window string) (*gcFixture, ExecutionWorktree, LocalAction) {
 	t.Helper()
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
@@ -19,7 +20,10 @@ func rollbackGCFixture(t *testing.T) (*gcFixture, ExecutionWorktree, LocalAction
 	c := Credential{
 		ServerURL: f.s.ServerURL, ClientID: f.s.Client.ClientID(), ProjectID: f.s.Info.ID,
 		TaskID: gcTask, ExecutionID: w.ExecutionID, Generation: w.Generation,
-		Token: "fixture", Session: "codex first", Window: gcPane, Worktree: w.Path, Branch: w.Branch, BaseCommit: w.Base,
+		Token: "fixture", Session: "codex first", Window: window,
+	}
+	if window != "" {
+		c.Worktree, c.Branch, c.BaseCommit = w.Path, w.Branch, w.Base
 	}
 	if err := f.s.SaveCredential(c); err != nil {
 		t.Fatal(err)
@@ -32,7 +36,7 @@ func rollbackGCFixture(t *testing.T) (*gcFixture, ExecutionWorktree, LocalAction
 	})
 	return f, w, LocalAction{
 		Schema: 1, Kind: "task-launch", TaskID: gcTask, ExecutionID: w.ExecutionID, Phase: "failed",
-		AgentCommand: AgentCommandPending, ClaimKey: client.NewKey(),
+		Session: c.Session, AgentCommand: AgentCommandPending, ClaimKey: client.NewKey(),
 		ClaimInput: &api.ClaimRequest{ClientID: c.ClientID, ExecutionID: c.ExecutionID, Start: &api.StartInput{Session: c.Session}},
 	}
 }
@@ -40,7 +44,7 @@ func rollbackGCFixture(t *testing.T) (*gcFixture, ExecutionWorktree, LocalAction
 func TestGCRolledBackLaunchAllowsReclaim(t *testing.T) {
 	for _, mode := range []string{"gc", "worker"} {
 		t.Run(mode, func(t *testing.T) {
-			f, w, action := rollbackGCFixture(t)
+			f, w, action := rollbackGCFixture(t, gcPane)
 			f.writeJSON(f.s.launchActionsDir(), "first.json", action)
 			if plan := f.run(true); plan.Worktrees.Count != 1 || !f.registered(w.Path) {
 				t.Fatalf("settled launch preview: %+v", plan)
@@ -89,7 +93,7 @@ func TestGCRolledBackLaunchRequiresSettlementAndSafeTree(t *testing.T) {
 		{"unintegrated", func(f *gcFixture, w ExecutionWorktree, _ *LocalAction) { f.commit(w, "new commit\n") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, w, action := rollbackGCFixture(t)
+			f, w, action := rollbackGCFixture(t, gcPane)
 			tc.change(f, w, &action)
 			f.writeJSON(f.s.launchActionsDir(), "first.json", action)
 			for _, dry := range []bool{true, false} {
@@ -97,6 +101,137 @@ func TestGCRolledBackLaunchRequiresSettlementAndSafeTree(t *testing.T) {
 				if got.Worktrees.Count != 0 || len(got.Worktrees.Kept) != 1 || !exists(t, w.Path) || !f.registered(w.Path) || !f.branchExists(w.Branch) {
 					t.Fatalf("dry=%v: unsafe reclaim: %+v", dry, got)
 				}
+			}
+		})
+	}
+}
+
+func rollbackBeforePane(t *testing.T) (*gcFixture, ExecutionWorktree, LocalAction, RetainedExecution, string) {
+	t.Helper()
+	f, w, a := rollbackGCFixture(t, "")
+	dir := filepath.Join(f.s.Home, "retained-executions", projectNamespace(f.s.ServerURL, f.s.Info.ID), gcTask)
+	data, err := os.ReadFile(filepath.Join(dir, w.ExecutionID+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e RetainedExecution
+	if err := json.Unmarshal(data, &e); err != nil {
+		t.Fatal(err)
+	}
+	return f, w, a, e, dir
+}
+
+// ExerciseRollbackBeforePane lets the external test inject the production
+// liveness probe, which imports remote. The worker uses its registered probe.
+func ExerciseRollbackBeforePane(t *testing.T, probe ExecutorProbe) {
+	t.Helper()
+	for _, mode := range []string{"gc", "worker"} {
+		t.Run(mode, func(t *testing.T) {
+			f, w, a, e, dir := rollbackBeforePane(t)
+			if got := probe(t.Context(), []RetainedExecution{e}); len(got) != 1 || got[0] != "unknown" {
+				t.Fatalf("session without a window: %v", got)
+			}
+			opts := f.options(false)
+			opts.Probe = probe
+			run := func(want int) {
+				t.Helper()
+				if mode == "worker" {
+					got := f.s.ReclaimTaskWorktrees(t.Context(), gcTask, TaskWorktreeOptions{Checkout: opts.Checkout, Mainline: opts.Mainline})
+					if len(got.Removed) != want || len(got.Errors) != 0 {
+						t.Fatalf("worker: %+v", got)
+					}
+				} else {
+					got := f.s.CollectGarbage(t.Context(), opts)
+					if got.Worktrees.Count != want || got.Branches.Count != want {
+						t.Fatalf("gc: %+v", got)
+					}
+				}
+			}
+			run(0) // No proof yet.
+			if mode == "worker" {
+				a.Takeover = true
+				a.AllocationState = AllocationReady
+				a.ClaimInput.Start.Session = "codex"
+				e.Worktree, e.Branch, e.BaseCommit = w.Path, w.Branch, w.Base
+				f.writeJSON(dir, e.ExecutionID+".json", e)
+			}
+			f.writeJSON(f.s.launchActionsDir(), "first.json", a)
+			other := e
+			other.ExecutionID = "other-execution"
+			f.writeJSON(dir, other.ExecutionID+".json", other)
+			run(0) // Another unknown executor shares the generation.
+			if err := os.Remove(filepath.Join(dir, other.ExecutionID+".json")); err != nil {
+				t.Fatal(err)
+			}
+			f.write(w.Path, "unsaved", "edit")
+			run(0)
+			if err := os.Remove(filepath.Join(w.Path, "unsaved")); err != nil {
+				t.Fatal(err)
+			}
+			opts.DryRun = true
+			if plan := f.s.CollectGarbage(t.Context(), opts); plan.Worktrees.Count != 1 || !f.registered(w.Path) {
+				t.Fatalf("preview: %+v", plan)
+			}
+			opts.DryRun = false
+			run(1)
+			run(0)
+			if f.registered(w.Path) || exists(t, w.Path) || f.branchExists(w.Branch) || !exists(t, filepath.Join(dir, w.ExecutionID+".json")) || !exists(t, filepath.Join(f.s.launchActionsDir(), "first.json")) {
+				t.Fatal("expected only the worktree and branch to be removed")
+			}
+		})
+	}
+}
+
+func TestGCRolledBackProbeRequiresExactUndeliveredRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*LocalAction, *RetainedExecution)
+	}{
+		{"successful", func(a *LocalAction, _ *RetainedExecution) { a.Phase = "complete" }},
+		{"sent", func(a *LocalAction, _ *RetainedExecution) { a.AgentCommand = AgentCommandSent }},
+		{"legacy", func(a *LocalAction, _ *RetainedExecution) { a.AgentCommand = "" }},
+		{"no start", func(a *LocalAction, _ *RetainedExecution) { a.ClaimInput.Start = nil }},
+		{"foreign frozen session", func(a *LocalAction, _ *RetainedExecution) { a.ClaimInput.Start.Session = "codex other" }},
+		{"foreign predecessor", func(a *LocalAction, _ *RetainedExecution) { a.Takeover = true; a.ClaimInput.ExpectedGeneration = 9 }},
+		{"unexpected predecessor", func(a *LocalAction, _ *RetainedExecution) { a.ClaimInput.ExpectedGeneration = 9 }},
+		{"addressed start", func(a *LocalAction, _ *RetainedExecution) { a.ClaimInput.Start.Window = gcPane }},
+		{"addressed receipt", func(a *LocalAction, _ *RetainedExecution) { a.Window = gcPane }},
+		{"pid", func(a *LocalAction, _ *RetainedExecution) { a.AgentPID = 1 }},
+		{"process start", func(a *LocalAction, _ *RetainedExecution) { a.AgentStart = "1" }},
+		{"boot", func(a *LocalAction, _ *RetainedExecution) { a.BootID = "boot" }},
+		{"server", func(_ *LocalAction, e *RetainedExecution) { e.ServerURL = "other" }},
+		{"client", func(_ *LocalAction, e *RetainedExecution) { e.ClientID = "other" }},
+		{"project", func(_ *LocalAction, e *RetainedExecution) { e.ProjectID = "other" }},
+		{"task", func(_ *LocalAction, e *RetainedExecution) { e.TaskID = "other" }},
+		{"execution", func(_ *LocalAction, e *RetainedExecution) { e.ExecutionID = "other" }},
+		{"generation", func(_ *LocalAction, e *RetainedExecution) { e.Generation++ }},
+		{"session", func(_ *LocalAction, e *RetainedExecution) { e.Session = "codex other" }},
+		{"window", func(_ *LocalAction, e *RetainedExecution) { e.Window = gcPane }},
+		{"path", func(_ *LocalAction, e *RetainedExecution) { e.Worktree = "other" }},
+		{"branch", func(_ *LocalAction, e *RetainedExecution) { e.Branch = "other" }},
+		{"base", func(_ *LocalAction, e *RetainedExecution) { e.BaseCommit = "other" }},
+		{"duplicate", func(*LocalAction, *RetainedExecution) {}},
+		{"misnamed", func(*LocalAction, *RetainedExecution) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, w, a, e, dir := rollbackBeforePane(t)
+			e.Worktree = w.Path
+			tc.change(&a, &e)
+			f.writeJSON(f.s.launchActionsDir(), "first.json", a)
+			if tc.name == "duplicate" {
+				f.writeJSON(f.s.launchActionsDir(), "another.json", a)
+			}
+			name := w.ExecutionID + ".json"
+			if tc.name == "misnamed" {
+				if err := os.Remove(filepath.Join(dir, name)); err != nil {
+					t.Fatal(err)
+				}
+				name = "other.json"
+			}
+			f.writeJSON(dir, name, e)
+			f.probe = []string{"unknown"}
+			if got := f.run(false); got.Worktrees.Count != 0 || len(got.Worktrees.Kept) != 1 || !f.registered(w.Path) || !f.branchExists(w.Branch) {
+				t.Fatalf("unsafe reclaim: %+v", got)
 			}
 		})
 	}

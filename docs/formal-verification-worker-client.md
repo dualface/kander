@@ -96,6 +96,17 @@ cleanup. The Go shell in `internal/remote` supplies the following facts in order
   after confirmed rollback or release and credential removal. GC leaves
   that retry receipt intact. Retained executors and Git still need to pass
   their own checks.
+- `skip_probe_iff` exempts one session-only record when a unique settled
+  rollback receipt proves the command was still pending. The frozen start
+  and receipt must have no window and the receipt must have no process
+  identity. The retained file and worktree intent must agree on execution
+  and generation within the same server, project, client and task. The
+  frozen predecessor of a takeover must precede that generation by one.
+  The session must match the receipt and the frozen start unless deferred
+  allocation supplied the receipt’s session. Any recorded workspace facts must
+  match the intent. This covers a checkpoint before the credential records
+  the workspace. All other retained executors still need a stopped probe.
+  The exemption leaves the retained record and all Git checks intact.
 - `terminated_evidence_iff` requires a completed local scan before an
   archived or trashed task can qualify. An uncertain or retained worktree
   blocks that task. A failed Git registration scan blocks the whole pass
@@ -106,9 +117,9 @@ cleanup. The Go shell in `internal/remote` supplies the following facts in order
 - `forget_iff` requires a released claim owned by this client followed by
   a matching local credential for the task and generation.
 
-The 23 audited declarations include the five equivalences, one exact
-specification for each of 16 events, well-typedness and a reachable removal
-witness. Differential tests exercise 662 concrete events from the initial
+The 27 audited declarations include the six equivalences, one exact
+specification for each of 19 events, well-typedness and a reachable removal
+witness. Differential tests exercise 822 concrete events from the initial
 state and 98 traces that vary the later observations after valid prefixes.
 The proofs assume correct attribution and decoding of atomic file reads,
 exclusive locks, accurate service replies, Git status and ancestry, and

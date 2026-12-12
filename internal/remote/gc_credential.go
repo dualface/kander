@@ -36,12 +36,21 @@ func (r *gcRun) stoppedExecution(w gcWorktree, path string, data []byte) (Retain
 		Generation: c.Generation, Session: c.Session, Window: c.Window, Worktree: c.Worktree, Branch: c.Branch, BaseCommit: c.BaseCommit}, ""
 }
 
-// unfinishedLaunch reports whether any launch receipt of the execution is
+type gcLaunch struct {
+	unfinished  bool
+	receipt     *LocalAction
+	undelivered bool
+}
+
+// assessLaunch reports whether any launch receipt of the execution is
 // still unsettled. A receipt that cannot be decoded, or that names the execution but
 // has another schema or no task, cannot be judged: err then says why and
 // record names the receipt (the directory when it cannot be listed).
-func (r *gcRun) unfinishedLaunch(ctx context.Context, task, execution string, held bool) (unfinished bool, record string, err error) {
+func (r *gcRun) assessLaunch(ctx context.Context, task, execution string, held bool) (launch gcLaunch, record string, err error) {
 	record = r.s.launchActionsDir()
+	var matchesCount int
+	var candidate clientgcadmission.Undelivered
+
 	err = r.s.readLaunchActions(ctx, func(name string, data []byte) error {
 		var action LocalAction
 		decoded := json.Unmarshal(data, &action) == nil
@@ -61,10 +70,52 @@ func (r *gcRun) unfinishedLaunch(ctx context.Context, task, execution string, he
 			SameClient:    claim != nil && claim.ClientID == r.s.Client.ClientID(),
 			Pending:       len(action.Result) != 0, Held: held,
 		})
-		unfinished = unfinished || !gcCheck(clientgcadmission.LaunchClear{
+		if matches {
+			matchesCount++
+			launch.receipt = &action
+			candidate = clientgcadmission.Undelivered{
+				Rollback: rolledBack, PendingCommand: action.AgentCommand == AgentCommandPending,
+				Unaddressed: claim != nil && claim.Start != nil && claim.Start.Session != "" && claim.Start.Window == "",
+				Window:      action.Window != "", Process: action.AgentPID != 0 || action.AgentStart != "" || action.BootID != "",
+			}
+		}
+		launch.unfinished = launch.unfinished || !gcCheck(clientgcadmission.LaunchClear{
 			Matches: matches, Complete: action.Phase == "complete", RolledBack: rolledBack,
 		})
 		return nil
 	})
-	return unfinished, record, err
+	candidate.Unique = matchesCount == 1
+	launch.undelivered = gcCheck(candidate)
+	return launch, record, err
+}
+
+// skipProbe binds the receipt to one retained row through the worktree
+// intent. An interruption just after PrepareWorktree can precede the
+// credential's workspace update, so only recorded workspace facts must match.
+func (r *gcRun) skipProbe(w gcWorktree, launch gcLaunch, name string, e RetainedExecution) bool {
+	a := launch.receipt
+	if a == nil || a.ClaimInput == nil || a.ClaimInput.Start == nil {
+		return false
+	}
+	i := w.intent
+	// Takeovers freeze the predecessor generation. A fresh claim does not.
+	generation := i.Generation != 0 && e.Generation == i.Generation
+	if a.Takeover {
+		generation = generation && a.ClaimInput.ExpectedGeneration == i.Generation-1
+	} else {
+		generation = generation && a.ClaimInput.ExpectedGeneration == 0
+	}
+	identity := gcCheck(clientgcadmission.RetainedIdentity{
+		Server: e.ServerURL == r.s.ServerURL, Project: e.ProjectID == r.s.Info.ID,
+		Client: e.ClientID == r.s.Client.ClientID(), Task: e.TaskID == w.task,
+		Execution:  e.ExecutionID == i.ExecutionID && name == i.ExecutionID+".json",
+		Generation: generation,
+	})
+	return gcCheck(clientgcadmission.SkipProbe{
+		Undelivered: launch.undelivered, Identity: identity,
+		Session: e.Session != "" && e.Session == a.Session && (e.Session == a.ClaimInput.Start.Session || a.AllocationState == AllocationReady),
+		Window:  e.Window != "",
+		Workspace: (e.Worktree == "" || e.Worktree == i.Path) &&
+			(e.Branch == "" || e.Branch == i.Branch) && (e.BaseCommit == "" || e.BaseCommit == i.Base),
+	})
 }

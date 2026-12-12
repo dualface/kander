@@ -103,7 +103,7 @@ def clientRequestReceiptEvents : List Event :=
 
 /-- Depth one covers all Boolean combinations at entry. Replay each later
 stage with every argument tuple on a successful prefix too. This avoids
-enumerating the fourth power of the 662-event alphabet. -/
+enumerating the fourth power of the 822-event alphabet. -/
 def clientGCAdmissionTraces : List (List Event) :=
   let t := boolV true
   let f := boolV false

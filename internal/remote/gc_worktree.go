@@ -459,18 +459,18 @@ func (r *gcRun) localExecution(ctx context.Context, w gcWorktree, checking clien
 			return checking, reason, ""
 		}
 	}
-	unfinished, record, err := r.unfinishedLaunch(ctx, w.task, w.intent.ExecutionID, held)
+	launch, record, err := r.assessLaunch(ctx, w.task, w.intent.ExecutionID, held)
 	if err != nil {
 		if held {
 			return checking, config.Text("gc.client_credential_receipt", credential, record, err.Error()), ""
 		}
 		return checking, config.Text("gc.client_launch_unconfirmed", record, err.Error()), ""
 	}
-	facts := clientgcadmission.LocalClear{HasCredential: held, Stopped: current.ExecutionID != "", Unfinished: unfinished}
+	facts := clientgcadmission.LocalClear{HasCredential: held, Stopped: current.ExecutionID != "", Unfinished: launch.unfinished}
 	var reason string
 	var wait WorktreeWait
-	if !unfinished {
-		executions, err := r.retainedExecutions(w)
+	if !launch.unfinished {
+		executions, err := r.retainedExecutions(w, launch)
 		if err != nil {
 			return checking, err.Error(), ""
 		}
@@ -524,7 +524,7 @@ func (r *gcRun) executorWait(ctx context.Context, task string, executions []Reta
 // retainedExecutions lists the retained executions of this generation that
 // record an executor. One that records neither a window nor a session had no
 // executor Kander started, so there is nothing to probe.
-func (r *gcRun) retainedExecutions(w gcWorktree) ([]RetainedExecution, error) {
+func (r *gcRun) retainedExecutions(w gcWorktree, launch gcLaunch) ([]RetainedExecution, error) {
 	dir := filepath.Join(r.s.Home, "retained-executions", projectNamespace(r.s.ServerURL, r.s.Info.ID), w.task)
 	entries, err := fs.ListDirectory(r.s.Home, dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -549,7 +549,7 @@ func (r *gcRun) retainedExecutions(w gcWorktree) ([]RetainedExecution, error) {
 		if value.Generation != w.intent.Generation && filepath.Clean(value.Worktree) != filepath.Clean(w.intent.Path) {
 			continue
 		}
-		if value.Window != "" || value.Session != "" {
+		if (value.Window != "" || value.Session != "") && !r.skipProbe(w, launch, entry.Name, value) {
 			out = append(out, value)
 		}
 	}

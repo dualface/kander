@@ -53,6 +53,42 @@ theorem rollbackClear_spec (pm : Params) (n : Nat)
         !pending && !held then some (enc n) else none := by
   gc_step [rollbackClear, find_rollbackClear]
 
+private theorem find_undelivered : M.findEvent "undelivered" = some undelivered := rfl
+
+theorem undelivered_spec (pm : Params) (n : Nat) (rollback unique pendingCommand unaddressed window process : Bool) :
+    step M pm (enc n) ⟨"undelivered", [boolV rollback, boolV unique, boolV pendingCommand, boolV unaddressed, boolV window, boolV process]⟩ =
+      if rollback && unique && pendingCommand && unaddressed && !window && !process then some (enc n) else none := by
+  gc_step [undelivered, find_undelivered]
+
+private theorem find_retainedIdentity : M.findEvent "retainedIdentity" = some retainedIdentity := rfl
+
+theorem retainedIdentity_spec (pm : Params) (n : Nat) (server project client task execution generation : Bool) :
+    step M pm (enc n) ⟨"retainedIdentity", [boolV server, boolV project, boolV client, boolV task, boolV execution, boolV generation]⟩ =
+      if server && project && client && task && execution && generation then some (enc n) else none := by
+  gc_step [retainedIdentity, find_retainedIdentity]
+
+private theorem find_skipProbe : M.findEvent "skipProbe" = some skipProbe := rfl
+
+theorem skipProbe_spec (pm : Params) (n : Nat) (pending identity session window workspace : Bool) :
+    step M pm (enc n) ⟨"skipProbe", [boolV pending, boolV identity, boolV session, boolV window, boolV workspace]⟩ =
+      if pending && identity && session && !window && workspace then some (enc n) else none := by
+  gc_step [skipProbe, find_skipProbe]
+
+theorem skip_probe_iff (pm : Params) (n : Nat)
+    (rollback unique pendingCommand unaddressed window process server project client task
+      execution generation session retainedWindow workspace : Bool) :
+    let pending := step M pm (enc n) ⟨"undelivered", [boolV rollback, boolV unique,
+      boolV pendingCommand, boolV unaddressed, boolV window, boolV process]⟩
+    let identity := step M pm (enc n) ⟨"retainedIdentity", [boolV server, boolV project,
+      boolV client, boolV task, boolV execution, boolV generation]⟩
+    step M pm (enc n) ⟨"skipProbe", [boolV pending.isSome, boolV identity.isSome,
+      boolV session, boolV retainedWindow, boolV workspace]⟩ = some (enc n) ↔
+      rollback = true ∧ unique = true ∧ pendingCommand = true ∧ unaddressed = true ∧
+      window = false ∧ process = false ∧ server = true ∧ project = true ∧ client = true ∧
+      task = true ∧ execution = true ∧ generation = true ∧ session = true ∧
+      retainedWindow = false ∧ workspace = true := by
+  simp [undelivered_spec, retainedIdentity_spec, skipProbe_spec, and_assoc]
+
 private theorem find_launchClear : M.findEvent "launchClear" = some launchClear := rfl
 
 theorem launchClear_spec (pm : Params) (n : Nat) (same complete rolledBack : Bool) :
@@ -227,6 +263,10 @@ def audited : List Lean.Name := [
   ``stoppedExecution_spec,
   ``validReceipt_spec,
   ``rollbackClear_spec,
+  ``undelivered_spec,
+  ``retainedIdentity_spec,
+  ``skipProbe_spec,
+  ``skip_probe_iff,
   ``launchClear_spec,
   ``failed_launch_clear_iff,
   ``beginWorktree_spec,
