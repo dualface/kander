@@ -173,9 +173,10 @@ func TestRemoteGroupRecoveryHTTPFailures(t *testing.T) {
 		{429, api.CodeInvalidRequest, "pending"},
 		{500, api.CodeInvalidRequest, "pending"},
 		{409, api.CodeRevisionConflict, "failed"},
+		{409, api.CodeTakenOver, "failed"},
 		{400, api.CodeInvalidRequest, "failed"},
 	} {
-		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
+		t.Run(strconv.Itoa(tc.status)+"/"+tc.code, func(t *testing.T) {
 			service := &retryRecoveryService{failure: &api.Error{Status: tc.status, Code: tc.code}}
 			session := &remote.Session{Home: t.TempDir(), Project: service}
 			request := board.CoordinatorRecover{GroupID: "test-group", Member: "test-task"}

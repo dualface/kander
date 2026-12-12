@@ -85,6 +85,8 @@ kander dispatch show <task-id> <id>
 
 The evidence shape follows the kind: `fix` carries only a fix binding, `wrap-up` only a wrap-up binding, and `sync` carries no evidence. `kander notify` (also for a resume that only queues) and a non-holder `kander dispatch prepare` check the shape before they send a new proposal, and a `kander resume` that starts a new round checks it before the handoff; each of them refuses a mismatch with exit status 1 and `board.dispatch_evidence_invalid`. The holder's `prepare` checks it again.
 
+A non-holder's `dispatch prepare` saves the proposal before sending it. Retry an interrupted command with its original intent file. Even if output failed after the server accepted the proposal, an intent without a dispatch ID recovers the generated ID from its local receipt. Supply a new dispatch ID to start a separate round. After a definite refusal that created no proposal, the same client can correct the evidence under the same dispatch ID. It saves a separate operation key for the corrected request.
+
 ---
 
 ## 3. `fix` Review Evidence Binding

@@ -171,7 +171,8 @@ func reqFailCodeOf(code string) clientlocalguards.ReqFailCode {
 		return clientlocalguards.ReqFailCodeRevisionConflict
 	case api.CodeHeldByOther:
 		return clientlocalguards.ReqFailCodeHeldByOther
-	case api.CodeLeaseInvalid:
+	case api.CodeLeaseInvalid, api.CodeTakenOver:
+		// A superseded generation permanently invalidates the supplied lease.
 		return clientlocalguards.ReqFailCodeLeaseInvalid
 	case api.CodeLeaseActive:
 		return clientlocalguards.ReqFailCodeLeaseActive

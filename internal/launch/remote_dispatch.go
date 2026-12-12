@@ -74,7 +74,7 @@ func runRemoteDispatch(a dispatchArguments, cfg *config.Config) int {
 	var task string
 	// Identify the original intent before filling in a dispatch ID or
 	// computing evidence that can change across retries.
-	logical := struct{ Proposal board.DispatchInput }{input}
+	logical := remote.DispatchProposal(input)
 	var act api.DispatchCommand
 	action := a.action
 	switch action {

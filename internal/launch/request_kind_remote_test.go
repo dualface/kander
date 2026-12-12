@@ -372,3 +372,72 @@ func TestRemoteDispatchProposalRecoversLostResponse(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoteDispatchProposalCorrectedEvidenceReusesDispatchID(t *testing.T) {
+	f := newRequestKindFixture(t, "proposal-correction")
+	var evidence board.DispatchEvidence
+	data, err := os.ReadFile(f.evidence)
+	if err != nil || json.Unmarshal(data, &evidence) != nil {
+		t.Fatalf("evidence: %v", err)
+	}
+	input := board.DispatchInput{ID: "fix-first", TaskID: f.task, Kind: "fix", Base: f.reviewed.Commit, Message: "Fix the finding", Evidence: evidence}
+	path := filepath.Join(t.TempDir(), "intent.json")
+	prepare := func(previous string) int {
+		input.Evidence.Fix.Findings[0].PreviousRunID = previous
+		raw, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, _ := captureStdout(t, func() int { return RunDispatchRemote([]string{"prepare", path}) })
+		return code
+	}
+	if prepare("earlier") == 0 || len(f.requests(t)) != 0 {
+		t.Fatal("invalid evidence created a proposal")
+	}
+	if prepare("") != 0 {
+		t.Fatal("corrected proposal refused")
+	}
+	requests := f.requests(t)
+	if len(requests) != 1 || requests[0].Dispatch == nil || requests[0].Dispatch.ID != input.ID {
+		t.Fatalf("unexpected proposals: %+v", requests)
+	}
+}
+
+func TestRemoteDispatchProposalRecoversAfterOutputFailure(t *testing.T) {
+	f := newRequestKindFixture(t, "proposal-output")
+	raw, err := json.Marshal(board.DispatchInput{TaskID: f.task, Kind: "sync", Base: strings.Repeat("a", 40), Message: "Sync branch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "intent.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prepare := func() int { return RunDispatchRemote([]string{"prepare", path}) }
+	// Use a read-only output file: the proposal commits but printing it fails.
+	out, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	func() {
+		original := os.Stdout
+		os.Stdout = out
+		defer func() { os.Stdout = original }()
+		if prepare() == 0 {
+			t.Fatal("missing output error")
+		}
+	}()
+	first := f.requests(t)
+	if len(first) != 1 {
+		t.Fatalf("created %d requests", len(first))
+	}
+	code, data := captureStdout(t, prepare)
+	var recovered api.CollabRequest
+	if code != 0 || json.Unmarshal(data, &recovered) != nil || recovered.ID != first[0].ID || len(f.requests(t)) != 1 {
+		t.Fatalf("retry: code=%d request=%s", code, data)
+	}
+}
