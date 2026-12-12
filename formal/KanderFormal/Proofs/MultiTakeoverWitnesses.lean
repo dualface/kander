@@ -595,7 +595,8 @@ theorem w4_s8c_clean_step : MultiTakeoverStep w4_s8b w4_s8c_clean := by
 theorem w4_s8c_clean_reachable : Path MultiTakeoverStep (initialState witnessBounds goals4 1) w4_s8c_clean :=
   w4_s8b_reachable.append (.cons w4_s8c_clean_step (.nil _))
 
-private theorem w4_phase3 :
+set_option maxHeartbeats 3000000 in
+theorem w4_phase3 :
     ∃ s10 : MultiState,
       Path MultiTakeoverStep w4_s8a s10 ∧
       HasSuffixRoom s10 ∧
@@ -603,7 +604,10 @@ private theorem w4_phase3 :
       remoteRosterClean s10.remote s10.members = true ∧
       s10.coord.gen = 3 ∧ s10.target.gen = 4 ∧
       (s10.committedExecs 3).isSome ∧ (s10.committedExecs 4).isSome ∧
-      s10.remote = ⟨1, true, 1, some 3, w4RosterPost, w4RosterPost⟩ := by
+      s10.remote = ⟨1, true, 1, some 3, w4RosterPost, w4RosterPost⟩ ∧
+      Path (fun a b => MultiTakeoverStep a b ∧ ∀ m ∈ b.members, m.card.col ≠ 4) w4_s8a s10 ∧
+      ∀ m ∈ s10.members, m.goal = .deliver → m.card.col ≠ 4 ∧
+        ∃ ce, HasCurrentReceipt s10 m 4 ce ∧ ce.memberGens m.taskID = some m.claim.gen := by
   have hFence1 : step ServerIntegration.M w4_s8c_clean.bounds.targetParams (ServerIntegration.enc w4_s8c_clean.target)
       ⟨"guard", [boolV true, natV 1, natV 1, boolV true, boolV true, natV 3, boolV true, boolV true, boolV true, boolV true]⟩ = none := by
     rw [ServerIntegration.step_guard]
@@ -727,11 +731,20 @@ private theorem w4_phase3 :
   have hClean10 : remoteRosterClean s10.remote s10.members = true := by
     unfold remoteRosterClean; simp only [s10, rosterPairs_attachReceipts, noWithdrawnInLanded_attachReceipts]; exact hClean9
   refine ⟨s10, .cons w4_s8b_step (.cons w4_s8c_clean_step (.cons h8d (.cons h8e (.cons h9 (.cons h9r (.cons h10 (.nil _))))))),
-    hRoom10, hNorm10, hClean10, rfl, rfl, ?_, ?_, rfl⟩
+    hRoom10, hNorm10, hClean10, rfl, rfl, ?_, ?_, rfl, ?_, ?_⟩
   · change (if (3 == 4) = true then some ⟨it4c, conf4⟩ else if (3 == 3) = true then some ⟨it3c, conf3⟩ else s8e.committedExecs 3).isSome = true
     rfl
   · change (if (4 == 4) = true then some ⟨it4c, conf4⟩ else s9r.committedExecs 4).isSome = true
     rfl
+
+  · refine .cons ⟨w4_s8b_step, ?_⟩ (.cons ⟨w4_s8c_clean_step, ?_⟩ (.cons ⟨h8d, ?_⟩
+      (.cons ⟨h8e, ?_⟩ (.cons ⟨h9, ?_⟩ (.cons ⟨h9r, ?_⟩ (.cons ⟨h10, ?_⟩ (.nil _)))))))
+    all_goals decide +kernel
+  · intro m hm hg
+    change m ∈ [_, _, _, _] at hm
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
+    rcases hm with rfl | rfl | rfl | rfl
+    all_goals first | exact ⟨by decide, ⟨it4c,conf4⟩, ⟨rfl,rfl,rfl,rfl,rfl⟩,rfl⟩ | cases hg
 
 /-- Concrete 4-member witness (`[deliver, deliver, cancel, deliver]`) exercising:
 - ≥ 2 member holder takeovers (`gen 1 → 2` on slots 0 and 1);
@@ -772,7 +785,7 @@ theorem multi_takeover_four_member_witness :
         ∀ g ce, t.committedExecs g = some ce → ce.memberGens m.taskID = none := by
   obtain ⟨p1, hRes3⟩ := w4_phase1
   obtain ⟨p2a, p2b, p2c⟩ := w4_phase2
-  obtain ⟨s10, p3, hRoom10, hNorm10, hClean10, hCg10, hTg10, hCom3_10, hCom4_10, hRem10⟩ := w4_phase3
+  obtain ⟨s10, p3, hRoom10, hNorm10, hClean10, hCg10, hTg10, hCom3_10, hCom4_10, hRem10, _, _⟩ := w4_phase3
   let pToS10 := p1.append (p2a.append (p2b.append (p2c.append p3)))
   have hNoCan10 : NoCancelLanded s10 := by
     intro p hp m hm hId hCan
