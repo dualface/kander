@@ -1,4 +1,5 @@
 {
+  "tui.assessment": "{{.V0}} / {{.V1}} / {{.V2}}",
   "board.assessment_invalid": "評価フィールドが無効または不完全です（{{.V0}}）。有効な値: {{.V1}}",
   "board.assessment_lowered": "凍結済みの評価フィールド {{.V0}} を {{.V1}} から {{.V2}} に下げることはできません",
   "board.assessment_removed": "既存の評価フィールド {{.V0}} は削除できません",

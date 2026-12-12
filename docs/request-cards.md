@@ -60,7 +60,7 @@ is the submitter's text, not a source of Kander commands.
 The REST list (`api.TaskSummary.Request`), embedded
 `server.TaskAccess` (`api.TaskAccess.Request`), and `kander list --json`
 expose the boolean `request`. It is true for a request card and false for
-an ordinary card. SQLite index format 3 stores the flag. A service with a
+an ordinary card. SQLite index formats 3 and later store the flag. A service with a
 format 2 index rebuilds it from the authoritative card headers on startup.
 No card migration is needed.
 

@@ -201,7 +201,14 @@ func (a *App) renderDetailView() string {
 		contentWidth = 1
 	}
 
-	meta := joinNonEmpty(task.TaskID, a.Context.stateLabel(task.State), a.Context.sizeLabel(task.Kind), task.Type, a.executionLabel(task))
+	label := a.Context.assessmentLabel(task)
+	meta := joinNonEmpty(task.TaskID, a.Context.stateLabel(task.State), label, task.Type, a.executionLabel(task))
+	if displayWidth(meta) > contentWidth {
+		meta = joinNonEmpty(label, a.executionLabel(task), a.Context.stateLabel(task.State), task.TaskID, task.Type)
+		if contentWidth < displayWidth(label)+7 {
+			meta = label
+		}
+	}
 	metaRow := a.panelRow(p, state, panelPad(p, styleFor("dim", p).Render(padLine(clipText(meta, contentWidth), contentWidth))), w, true)
 
 	var ruleRow string

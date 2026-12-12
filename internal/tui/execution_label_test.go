@@ -48,11 +48,11 @@ func TestExecutionLabel(t *testing.T) {
 func TestCardMetaLineShowsExecutionHost(t *testing.T) {
 	app := labelTestApp()
 	claimed := claimedTask("claude", api.ClaimActive, labelClientID)
-	if line := app.cardMetaLine(claimed); !strings.Contains(line, " claude@lab5900 ") {
+	if line := app.cardMetaLine(claimed, app.Width); !strings.Contains(line, " claude@lab5900 ") {
 		t.Fatalf("card meta line %q has no execution host", line)
 	}
 	plain := claimedTask("claude", "", "")
-	if line := app.cardMetaLine(plain); !strings.Contains(line, " claude ") || strings.Contains(line, "@") {
+	if line := app.cardMetaLine(plain, app.Width); !strings.Contains(line, " claude ") || strings.Contains(line, "@") {
 		t.Fatalf("card meta line without claim changed: %q", line)
 	}
 }

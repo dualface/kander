@@ -17,6 +17,9 @@ type TaskSummary struct {
 	Title            string       `json:"title"`
 	State            string       `json:"state"`
 	Kind             string       `json:"kind"`
+	Difficulty       string       `json:"difficulty,omitempty"`
+	Risk             string       `json:"risk,omitempty"`
+	Scale            string       `json:"scale,omitempty"`
 	Type             string       `json:"type"`
 	TaskGroup        string       `json:"task_group"`
 	Owner            string       `json:"owner"`
@@ -84,10 +87,14 @@ func TaskSummaryOf(entry Entry, text string) TaskSummary {
 		taskType = "-"
 	}
 	return TaskSummary{
-		TaskID:       entry.TaskID,
-		Title:        TitleFrom(text),
-		State:        entry.State,
-		Kind:         kind,
+		TaskID: entry.TaskID,
+		Title:  TitleFrom(text),
+		State:  entry.State,
+		Kind:   kind,
+		// Only explicit values belong in a summary. AssessmentOf maps legacy SIZE for routing.
+		Difficulty:   MetadataFrom(text, FieldDifficulty),
+		Risk:         MetadataFrom(text, FieldRisk),
+		Scale:        MetadataFrom(text, FieldScale),
 		Type:         taskType,
 		TaskGroup:    taskGroupFrom(text),
 		Owner:        MetadataFrom(text, FieldOwner),

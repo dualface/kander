@@ -1,4 +1,5 @@
 {
+  "tui.assessment": "{{.V0}} / {{.V1}} / {{.V2}}",
   "board.assessment_invalid": "评估字段非法或不完整（{{.V0}}）；允许的值：{{.V1}}",
   "board.assessment_lowered": "已冻结的评估字段 {{.V0}} 不能从 {{.V1}} 调低为 {{.V2}}",
   "board.assessment_removed": "不能删除已存在的评估字段 {{.V0}}",

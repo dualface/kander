@@ -8,6 +8,13 @@ Board snapshots and single-card detail are coordinated reads owned by `internal/
 - `TaskPayload` / `TaskPayloadContext` use `ScanTargets`: they still enforce path safety, duplicate IDs of the requested card, LANGUAGE/SIZE (including historical form), and pending-transaction rejection, but they do not open unrelated card bodies.
 - TUI display calls these APIs. Callers that need lock-wait cancellation pass a context; the context bounds lock acquisition, not every OS read.
 
+The remote board reads explicit difficulty, risk and scale from list summaries
+or their cached copies. Detail reads them from the card header. Both display
+the values in that order (for example, Hard / High / M). If any value is
+missing or invalid, including in older snapshots, the localized SIZE label
+remains visible. Narrow columns prioritize the label and group over time and
+type. Changing just one assessment field invalidates the board snapshot.
+
 ## Asynchronous TUI scheduler
 
 Periodic refresh (`r` / the refresh interval), opening or updating a detail, and start-result recovery queue dedicated board/detail reads. They do not occupy the single `pendingWork` slot used by start, Issues, chat, task-action writes, or focus.

@@ -38,7 +38,11 @@ func TestRequestCardIndexRebuildsFromFormatTwo(t *testing.T) {
 	}
 
 	// Restore the old schema and leave its ordinary rows in place.
-	editTestIndex(t, path, "ALTER TABLE tasks DROP COLUMN request; PRAGMA user_version=2;")
+	editTestIndex(t, path, `ALTER TABLE tasks DROP COLUMN difficulty;
+		ALTER TABLE tasks DROP COLUMN risk;
+		ALTER TABLE tasks DROP COLUMN scale;
+		ALTER TABLE tasks DROP COLUMN request;
+		PRAGMA user_version=2;`)
 	reopened, err := Open(Options{DataDir: dir, Logger: quietIndexLogger()})
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +58,7 @@ func TestRequestCardIndexRebuildsFromFormatTwo(t *testing.T) {
 	}
 	defer db.Close()
 	var format int
-	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&format); err != nil || format != 3 {
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&format); err != nil || format != 4 {
 		t.Fatalf("rebuilt index format = %d, err = %v", format, err)
 	}
 }

@@ -224,6 +224,9 @@ type TaskSummary struct {
 	Title        string       `json:"title"`
 	State        string       `json:"state"`
 	Kind         string       `json:"kind"`
+	Difficulty   string       `json:"difficulty,omitempty"`
+	Risk         string       `json:"risk,omitempty"`
+	Scale        string       `json:"scale,omitempty"`
 	Type         string       `json:"type"`
 	TaskGroup    string       `json:"task_group"`
 	Owner        string       `json:"owner"`

@@ -1,4 +1,5 @@
 {
+  "tui.assessment": "{{.V0}} / {{.V1}} / {{.V2}}",
   "board.assessment_invalid": "Invalid or incomplete assessment fields ({{.V0}}); allowed values: {{.V1}}",
   "board.assessment_lowered": "Cannot lower frozen assessment field {{.V0}} from {{.V1}} to {{.V2}}",
   "board.assessment_removed": "Cannot remove existing assessment field {{.V0}}",

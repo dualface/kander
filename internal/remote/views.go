@@ -74,6 +74,7 @@ func (s *Session) ListView(ctx context.Context, allowStale bool) (board.BoardVie
 	}
 	for _, item := range list.Tasks {
 		summary := board.TaskSummary{
+			Difficulty: item.Difficulty, Risk: item.Risk, Scale: item.Scale,
 			TaskID: item.TaskID, Title: item.Title, State: item.State, Kind: item.Kind, Type: item.Type, TaskGroup: item.TaskGroup,
 			Owner: item.Owner, Submitter: item.Submitter, Request: item.Request, Assignee: item.Assignee, DecisionMode: item.DecisionMode, CreatedAt: item.CreatedAt, StartedAt: item.StartedAt,
 			CompletedAt: item.CompletedAt, Time: item.Time, Result: item.Result,
@@ -107,6 +108,11 @@ func (s *Session) TaskView(ctx context.Context, id string) (board.TaskSummary, e
 	kind := board.MetadataFrom(task.Text, board.FieldSize)
 	entry := board.Entry{TaskID: task.TaskID, State: task.State, Kind: kind}
 	summary := board.TaskSummaryOf(entry, task.Text)
+	// Show omits storage form. Only the list can distinguish legacy files
+	// from directories when the header predates SIZE.
+	if kind == "" && summary.Kind == "small" {
+		summary.Kind = ""
+	}
 	summary.Document = task.Text
 	if task.Claim != nil {
 		summary.ClaimStatus, summary.ClaimClientID = task.Claim.Status, task.Claim.ClientID

@@ -222,6 +222,9 @@ func (a *App) applyDetailTask(next Task, err error) bool {
 		return a.Model.DetailError != previous
 	}
 	a.Model.DetailError = ""
+	if next.Kind == "" && a.Detail != nil && a.Detail.TaskID == next.TaskID {
+		next.Kind = a.Detail.Kind
+	}
 	changed := a.Detail == nil ||
 		a.Detail.Document != next.Document ||
 		a.Detail.Title != next.Title ||
@@ -229,6 +232,9 @@ func (a *App) applyDetailTask(next Task, err error) bool {
 		a.Detail.State != next.State ||
 		a.Detail.Owner != next.Owner ||
 		a.Detail.Kind != next.Kind ||
+		a.Detail.Difficulty != next.Difficulty ||
+		a.Detail.Risk != next.Risk ||
+		a.Detail.Scale != next.Scale ||
 		a.Detail.TaskGroup != next.TaskGroup ||
 		a.Detail.Type != next.Type
 	a.Detail = &next

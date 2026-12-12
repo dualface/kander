@@ -160,6 +160,11 @@ summaries, revisions, and only the claim inputs needed for a public view.
 Lease status is calculated at query time from the service clock. The index
 holds no claim tokens or original card documents.
 
+Index format 4 adds the optional task list fields `difficulty`, `risk`, and
+`scale`. Startup rebuilds older projections from card headers. Empty values
+are omitted from JSON. The service never fills these fields from `kind`,
+which continues to carry SIZE for older clients and the CLI.
+
 Canonical board publications identify their changed card revisions and
 claim files. The service refreshes those rows synchronously, under the
 project lock, before answering the write. This does not depend on events

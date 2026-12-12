@@ -129,6 +129,12 @@ func TestTaskIndexStartupRepairsDerivedRowsAndFiles(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"previous format": func(t *testing.T, path, _ string) {
+			for _, column := range []string{"difficulty", "risk", "scale"} {
+				editTestIndex(t, path, "ALTER TABLE tasks DROP COLUMN "+column)
+			}
+			editTestIndex(t, path, "PRAGMA user_version=3")
+		},
 		"format mismatch": func(t *testing.T, path, _ string) {
 			editTestIndex(t, path, "PRAGMA user_version=999")
 		},
@@ -187,6 +193,9 @@ func TestTaskIndexStartupRepairsDerivedRowsAndFiles(t *testing.T) {
 			list, err := project.list(t.Context(), api.TaskListOptions{Search: "rash"})
 			if err != nil || len(list.Tasks) != 1 || list.Tasks[0].Assignee != "alice" || list.Tasks[0].Claim.Status != api.ClaimActive {
 				t.Fatalf("recovered list: %+v %v", list, err)
+			}
+			if got := list.Tasks[0]; got.Difficulty != "standard" || got.Risk != "low" || got.Scale != "S" || got.Kind != "small" {
+				t.Fatalf("recovered assessment: %+v", got)
 			}
 		})
 	}

@@ -412,19 +412,49 @@ func (a *App) copySelectedTaskID() {
 	a.copyText(selected.TaskID)
 }
 
-func (a *App) cardMetaLine(task Task) string {
-	var groupOrType string
-	if task.TaskGroup != "" {
-		groupOrType = compactGroup(task.TaskGroup)
-	} else {
-		parts := []string{}
-		if task.Type != "" {
-			parts = append(parts, task.Type)
-		}
-		parts = append(parts, a.Context.sizeLabel(task.Kind))
-		groupOrType = strings.Join(parts, " / ")
+func (c pageContext) assessmentLabel(task Task) string {
+	if !board.ValidDifficulty(task.Difficulty) || !board.ValidRisk(task.Risk) || !board.ValidScale(task.Scale) {
+		return c.sizeLabel(task.Kind)
 	}
-	return compactTime(orDash(task.Time)) + " " + a.Glyphs["dot"] + " " + a.executionLabel(task) + " " + a.Glyphs["dot"] + " " + groupOrType
+	// The validated wire values are ASCII identifiers in every locale.
+	title := func(value string) string { return strings.ToUpper(value[:1]) + value[1:] }
+	return t("tui.assessment", title(task.Difficulty), title(task.Risk), task.Scale)
+}
+
+func (a *App) cardMetaLine(task Task, width int) string {
+	label := a.Context.assessmentLabel(task)
+	group := compactGroup(task.TaskGroup)
+	prefix := task.Type
+	if group != "" {
+		prefix = group
+	}
+	suffix := label
+	if prefix != "" {
+		suffix = prefix + " / " + label
+	}
+	dot := " " + a.Glyphs["dot"] + " "
+	owner := a.executionLabel(task)
+	lead := compactTime(orDash(task.Time)) + dot + owner + dot
+	full := lead + suffix
+	if displayWidth(full) <= width {
+		return full
+	}
+	// Keep the assessment intact before spending space on variable-width names.
+	if width < displayWidth(label+dot)+4 {
+		return label
+	}
+	if group == "" {
+		if displayWidth(lead+label) <= width {
+			return lead + label
+		}
+		return label + dot + owner
+	}
+	remaining := width - displayWidth(label+dot+dot)
+	groupWidth := max(remaining/2, remaining-displayWidth(owner))
+	if groupWidth < 4 {
+		return label + dot + group
+	}
+	return label + dot + clipText(group, groupWidth) + dot + owner
 }
 
 func orDash(value string) string {
@@ -442,7 +472,7 @@ func (a *App) boardCardLines(task Task, contentWidth int) []string {
 	return []string{
 		clipText(a.agentMarkText(task)+title, contentWidth),
 		clipText(task.TaskID, contentWidth),
-		clipText(a.cardMetaLine(task), contentWidth),
+		clipText(a.cardMetaLine(task, contentWidth), contentWidth),
 	}
 }
 

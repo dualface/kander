@@ -27,6 +27,7 @@ func (p *project) scanList(ctx context.Context) (api.TaskList, error) {
 	out := api.TaskList{ObservedAt: now, Tasks: []api.TaskSummary{}, Cursor: cursor, Warnings: view.Warnings}
 	for _, t := range view.Tasks {
 		s := api.TaskSummary{
+			Difficulty: t.Difficulty, Risk: t.Risk, Scale: t.Scale,
 			TaskID: t.TaskID, Title: t.Title, State: t.State, Kind: t.Kind, Type: t.Type, Session: t.Session, Window: t.Window,
 			TaskGroup: t.TaskGroup, Owner: t.Owner, Submitter: t.Submitter, Request: t.Request, Assignee: t.Assignee, DecisionMode: t.DecisionMode, CreatedAt: t.CreatedAt,
 			StartedAt: t.StartedAt, CompletedAt: t.CompletedAt, Time: t.Time, Result: t.Result,

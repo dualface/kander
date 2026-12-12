@@ -104,3 +104,53 @@ func TestMachineListUsesRemoteWorkerFactsWithoutInventingProcessExit(t *testing.
 		t.Fatal("confirmed agent exit was discarded")
 	}
 }
+
+type assessmentService struct {
+	ProjectService
+	list api.TaskList
+	err  error
+}
+
+func (s assessmentService) List(context.Context, string) (api.TaskList, error) {
+	return s.list, s.err
+}
+
+func TestAssessmentListCacheAndDetail(t *testing.T) {
+	service := assessmentService{list: api.TaskList{Tasks: []api.TaskSummary{
+		{TaskID: "new", Kind: "large", Difficulty: "hard", Risk: "high", Scale: "M"},
+		{TaskID: "old", Kind: "large"},
+	}}}
+	s := &Session{Home: t.TempDir(), ServerURL: "http://example.invalid", Info: api.Project{ID: "mixed"}, Project: service}
+	for _, stale := range []bool{false, true} {
+		if stale {
+			s.Project = assessmentService{err: &client.TransportError{Err: context.DeadlineExceeded}}
+		}
+		view, err := s.ListView(t.Context(), true)
+		if err != nil || view.Stale != stale || len(view.Tasks) != 2 {
+			t.Fatalf("snapshot: %+v %v", view, err)
+		}
+		for i, item := range service.list.Tasks {
+			got := view.Tasks[i]
+			if got.Kind != item.Kind || got.Difficulty != item.Difficulty || got.Risk != item.Risk || got.Scale != item.Scale {
+				t.Fatalf("stale=%v: %+v", stale, got)
+			}
+			text := "# Example\n\n- SIZE: large\n"
+			if i == 0 {
+				text += "- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n"
+			}
+			s.Project = sceneService{task: api.Task{TaskID: item.TaskID, Text: text}}
+			detail, err := s.TaskView(t.Context(), item.TaskID)
+			if err != nil || detail.Kind != got.Kind || detail.Difficulty != got.Difficulty || detail.Risk != got.Risk || detail.Scale != got.Scale {
+				t.Fatalf("detail: %+v %v", detail, err)
+			}
+		}
+	}
+}
+
+func TestTaskViewLeavesPreSizeKindForList(t *testing.T) {
+	s := Session{Project: sceneService{task: api.Task{TaskID: "old", Text: "# Old\n"}}}
+	detail, err := s.TaskView(t.Context(), "old")
+	if err != nil || detail.Kind != "" {
+		t.Fatalf("inferred storage form: %+v %v", detail, err)
+	}
+}
