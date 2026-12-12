@@ -443,6 +443,7 @@ theorem neg_unclosed_review_batch_blocks_delivery
     | reviewed =>
       have hT := hGate hR
       simp [hUnset] at hT
+  | executeTaskWrite => unfold ExecutionCommit.apply; split <;> exact ⟨hUnset, hIntake⟩
   | _ => exact ⟨hUnset, hIntake⟩
 
 /-- Negative control 3: a Wave 0 prepared-but-unaccepted fix dispatch in
@@ -471,6 +472,7 @@ theorem neg_unaccepted_fix_dispatch_blocks_clear_and_delivery
     | reviewed =>
       have hT := hGate hR
       simp [hUnset] at hT
+  | executeTaskWrite => unfold ExecutionCommit.apply; split <;> exact ⟨hUnset, hIntake⟩
   | _ => exact ⟨hUnset, hIntake⟩
 
 /-- Negative control 4: a Wave 0 expired fix dispatch (`beforeDeadline = false`
@@ -517,6 +519,10 @@ theorem neg_stale_generation_blocks_unified_write_and_confirm
   cases hStep with
   | stepMultiTakeover _ _ hs _ _ =>
     exact MultiTakeoverProgress.refuse_stale_coord_confirm _ (hMt ▸ hs)
+  | executeTaskWrite =>
+    unfold ExecutionCommit.apply
+    split <;> change u.multiTakeover.target.ph ≠ 3 ∧ u.multiTakeover.committedExecs 1 = none <;>
+      rw [hMt] <;> exact ⟨(by intro h; cases h), rfl⟩
   | _ =>
     rw [hMt]; exact ⟨(by intro h; cases h), rfl⟩
 

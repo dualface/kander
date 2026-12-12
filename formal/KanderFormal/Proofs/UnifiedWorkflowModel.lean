@@ -1,3 +1,4 @@
+import KanderFormal.Proofs.UnifiedWorkflowMutation
 import KanderFormal.Proofs.MultiTakeoverProgress
 import KanderFormal.Proofs.UnifiedWorkflowControl
 import KanderFormal.Proofs.UnifiedWorkflowCoupling
@@ -409,16 +410,72 @@ theorem Attestation.Valid.recorded {a : Attestation} {m : MemberSlot} {mt : Mult
   · exact ⟨m, List.mem_of_getElem? h.slot, rfl, done⟩
   · exact ⟨x, old, rfl, done⟩
 
+/-- Resolve the active plan against the authoritative joint-review window.
+A stale cached roster cannot reopen a sealed or replaced batch. -/
+def runtimeRoster (u : UnifiedState) : Option PlanRoster := do
+  let r ← u.roster
+  match u.residual.core with
+  | .jointReview (.schedule p _ _ w ..) | .jointReview (.rework p _ _ _ _ _ _ w ..) =>
+    guard (!p.sealed && r.window.revision == w.revision && r.window.memberIDs == w.memberIDs)
+    return { r with window := w, plan := p }
+  | _ => none
+
+namespace ExecutionCommit
+
+variable {pm : Params} {auth : StartOrderWorkerProgress.UserAuthorization} {u : UnifiedState}
+  {r : ExecutionRequest} (x : ExecutionCommit pm auth u.multiTakeover u.startOrder r)
+
+def apply (u : UnifiedState) (y : ExecutionCommit pm auth u.multiTakeover u.startOrder r) :
+    UnifiedState :=
+  { u with
+    multiTakeover := if r.action.event.name = "start" then u.multiTakeover else y.board
+    control := y.store u.control
+    startOrder := y.order.next }
+
+theorem recorded (u : UnifiedState) (y : ExecutionCommit pm auth u.multiTakeover u.startOrder r) :
+    FinishRecorded u.residual u.multiTakeover (y.apply u).multiTakeover := by
+  refine .inl ?_
+  intro n hn done
+  unfold apply at hn
+  dsimp only at hn
+  split at hn
+  · exact ⟨n, hn, rfl, done⟩
+  rcases MultiTakeoverProgress.mem_setSlot_iff hn with rfl | old
+  · have work := y.working
+    unfold updated changeSlot at done
+    split at done <;> simp only at done <;> omega
+  · exact ⟨n, old, rfl, done⟩
+
+end ExecutionCommit
+
+/-- Once the order has bound a generation, only the atomic task
+transaction may confirm or roll back its bound order. Local receipt writes
+and terminal cleanup remain possible. -/
+def OrderWritable (u : UnifiedState) (next : StartOrderWorkerProgress.JointState) : Prop :=
+  (∃ gs, multiOutcomes u.multiTakeover = some gs) ∨
+  u.startOrder.ord.bgen = 0 ∨
+  next.ord = u.startOrder.ord ∧ next.claim = u.startOrder.claim ∧ next.execRecord = u.startOrder.execRecord
+
 /-- Top-level unified workflow transition relation coupling ALL Wave 0–3
 subsystems, `MultiTakeoverProgress`, atomic review+residual completion gates,
 control-plane/maintenance recovery kernels, and `admitFromUnified` → `IssueProviderProgress`. -/
 inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → Prop where
+  | executeTaskWrite {u : UnifiedState} (r : ExecutionRequest)
+      (x : ExecutionCommit cfg.startOrderParams cfg.startOrderAuth u.multiTakeover u.startOrder r)
+      (ok : executeTask cfg.control.ledgerParams cfg.startOrderParams cfg.startOrderAuth
+        u.multiTakeover u.startOrder u.control r = some x)
+      (hNone : u.issueSys = none) (ready : WritesReady u.control) :
+      UnifiedStep cfg u (x.apply u)
+  | prepareRun {u : UnifiedState} (q : PrepareRequest) (run : PreparedRun)
+      (ok : prepareRuntime u.multiTakeover (runtimeRoster u) u.control q = some run)
+      (ready : WritesReady u.control) :
+      UnifiedStep cfg u { u with control := publishRun u.control q run }
   | attestDelivery {u : UnifiedState} (a : Attestation) (m : MemberSlot)
       (hNone : u.issueSys = none) (valid : a.Valid u.multiTakeover m) (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with multiTakeover := a.apply m u.multiTakeover }
   | stepStartOrder {u : UnifiedState} {so' : StartOrderWorkerProgress.JointState}
       (h : StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth u.startOrder so')
-      (bound : ShellClaim u.multiTakeover u.startOrder.claim)
+      (bound : ShellClaim u.multiTakeover u.startOrder.claim) (atomic : OrderWritable u so')
       (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with startOrder := so' }
   | stepWorkerRequest {u : UnifiedState} {wr' : WorkerRequestProgress.JointState}
@@ -589,7 +646,7 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
     MultiTakeoverModel.goals v.multiTakeover = MultiTakeoverModel.goals u.multiTakeover ∧
     v.residual.slots.map ResidualProgress.MemberSlot.goal = u.residual.slots.map ResidualProgress.MemberSlot.goal := by
   cases hStep with
-  | stepStartOrder hs _ _ =>
+  | stepStartOrder hs _ _ _ =>
     exact ⟨{ hInv with startOrderInv := StartOrderWorkerProgress.step_joint_inv hInv.startOrderInv hs }, rfl, rfl⟩
   | stepWorkerRequest hs _ _ =>
     exact ⟨{ hInv with workerReqInv := WorkerRequestProgress.step_joint_inv hInv.workerReqInv hs }, rfl, rfl⟩
@@ -622,6 +679,25 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
       reviewSealedRequiresCleared := fun _ => rfl
       reviewClearedValid := fun _ => hCleared
       issueValid := fun sys h => by rw [hNoIss] at h; cases h }, rfl, rfl⟩
+  | prepareRun q run ok _ =>
+    exact ⟨{ hInv with controlInv := { hInv.controlInv with } }, rfl, rfl⟩
+  | executeTaskWrite r x _ hNone _ =>
+    have so : StartOrderWorkerProgress.JointInv cfg.startOrderParams x.order.next := by
+      rcases x.order.transition with eq | ⟨_, step⟩
+      · rw [eq]; exact hInv.startOrderInv
+      · exact StartOrderWorkerProgress.step_joint_inv hInv.startOrderInv step
+    have ci : ControlPlaneInv cfg.control (x.store u.control) := { hInv.controlInv with }
+    unfold ExecutionCommit.apply
+    split
+    · exact ⟨{ hInv with controlInv := ci, startOrderInv := so }, rfl, rfl⟩
+    obtain ⟨hi, goalsEq⟩ := x.preserve hInv.multiInv
+    exact ⟨{ hInv with
+      multiInv := hi
+      controlInv := ci
+      startOrderInv := so
+      preDispatchGoals := fun p hp => (hInv.preDispatchGoals p hp).trans goalsEq.symm
+      goalsSyncResidual := hInv.goalsSyncResidual.trans goalsEq.symm
+      issueValid := fun sys h => by rw [hNone] at h; cases h }, goalsEq, rfl⟩
   | attestDelivery a m hNone valid _ =>
     obtain ⟨hi, goalsEq⟩ := valid.preserve hInv.multiInv
     refine ⟨{ hInv with
@@ -709,7 +785,7 @@ theorem unifiedStep_startup_publish_protects_leases {cfg : UnifiedConfig} {u v :
       exact (StartupLeaseRecovery.serverLoadStep_publish_requires_every_ready_project_live
         p cfg.control.startupTTL hsl hBefore hAfter id hPh).1
     | _ => simp [putShell, hBefore] at hAfter
-  | _ => simp [hBefore] at hAfter
+  | _ => simp [ExecutionCommit.apply, ExecutionCommit.store, publishRun, hBefore] at hAfter
 
 /-- Path-level unified safety invariants across ANY finite `UnifiedStep` path.
 Per-base Git CAS maintains `remote.advances = remote.ref` and
@@ -743,6 +819,9 @@ theorem unified_safety_invariants {cfg : UnifiedConfig} {u v : UnifiedState}
       | stepMultiTakeover _ _ hs =>
         have hM := MultiTakeoverProgress.step_monotone hs hInv.multiInv
         exact ⟨hM.1, hM.2.1, hM.2.2.2.2⟩
+      | executeTaskWrite =>
+        unfold ExecutionCommit.apply
+        split <;> exact ⟨Nat.le_refl _, Nat.le_refl _, fun _ _ h => h⟩
       | _ => exact ⟨Nat.le_refl _, Nat.le_refl _, fun _ _ h => h⟩
     exact ⟨hInv3, hGm'.trans hGm, hGres'.trans hGres,
       Nat.le_trans hMono.1 hCg', Nat.le_trans hMono.2.1 hTg',

@@ -50,8 +50,8 @@ private theorem write {p : ProdState} {l l' : ProjectLedger} {k : ResidualProgre
   have h : UnifiedStep witnessUnifiedConfig (project p) next :=
     .stepResidual noneYet (fun _ => trivial) (fun _ => confirmed) ⟨k, by rw [eq]; exact label⟩ ready
   have ha := route (project p) eq
-  have hs : ProdStep witnessUnifiedConfig p (applyUnifiedToProd p none next) :=
-    .execUnified (request := none) e none h ha ⟨fun h => absurd h ne, fun _ h => by cases h⟩
+  have hs : ProdStep witnessUnifiedConfig p (applyUnifiedToProd p none next e) :=
+    .execUnified (request := none) e none h ha ⟨fun h => absurd h ne, fun _ h => by cases h⟩ (.unchanged rfl rfl)
   have wf' := (prod_step_refines_unified wf hs).1
   refine ⟨_, ⟨ha, hs, ?_, wf'⟩, wf', noneYet, rfl, confirmed, ready⟩
   rw [eq]

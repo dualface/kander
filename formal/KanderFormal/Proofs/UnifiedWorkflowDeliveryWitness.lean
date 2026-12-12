@@ -6,7 +6,7 @@ open MultiTakeoverModel MultiTakeoverProgress WorkflowProgress
 
 /-- Until the first confirmed execution, monotone history and the slot invariant
 rule out a done member at every intermediate state. -/
-private theorem before_commits {a b : MultiState} (inv : MultiInv a)
+theorem before_commits {a b : MultiState} (inv : MultiInv a)
     (p : Path MultiTakeoverStep a b) (empty : ∀ g, b.committedExecs g = none) :
     Path BeforeFinish a b := by
   induction p with

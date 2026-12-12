@@ -49,6 +49,10 @@ theorem stale_start_order_refused (h : UnifiedStep cfg u v)
     v.startOrder = u.startOrder := by
   cases h with
   | stepStartOrder => contradiction
+  | executeTaskWrite r x _ _ _ =>
+    rcases x.order.transition with eq | ⟨bound, _⟩
+    · exact eq
+    · exact False.elim (stale (.current bound))
   | _ => rfl
 
 theorem stale_worker_request_refused (h : UnifiedStep cfg u v)
@@ -91,6 +95,7 @@ theorem missing_record_refuses_finish (h : UnifiedStep cfg u v)
   intro done
   have permission : FinishRecorded u.residual u.multiTakeover v.multiTakeover := by
     cases h with
+    | executeTaskWrite r x _ _ _ => exact x.recorded _
     | attestDelivery _ _ _ valid _ => exact valid.recorded _
     | stepMultiTakeover _ _ _ fact _ => exact fact
     | _ => exact .inl fun n hn hd => ⟨n, hn, rfl, hd⟩

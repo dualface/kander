@@ -29,7 +29,6 @@ inductive Shell where
   | clientLaunchControl
   | clientPublicationRoute
   | clientPublicationChecks
-  | executionLedger
   | reviewFindings
   | reviewMechanical
   | coordinator
@@ -58,7 +57,6 @@ def Shell.machine : Shell → Machine
   | .clientLaunchControl => Machines.ClientLaunchReceipt.control
   | .clientPublicationRoute => Machines.ClientPublicationRoute.publicationRoute
   | .clientPublicationChecks => Machines.ClientPublicationRoute.checks
-  | .executionLedger => Machines.ExecutionLedger.executionLedgerMachine
   | .reviewMechanical => Machines.ReviewMechanical.reviewMechanicalMachine
   | .reviewFindings => Machines.ReviewFindings.reviewFindingsMachine
   | .coordinator => Machines.Coordinator.coordinatorMachine
@@ -86,7 +84,6 @@ def Shell.all : List Shell := [
   .clientLaunchControl,
   .clientPublicationRoute,
   .clientPublicationChecks,
-  .executionLedger,
   .reviewFindings,
   .reviewMechanical,
   .coordinator,
@@ -117,7 +114,6 @@ theorem Shell.typed (k : Shell) : k.machine.wellTyped = true := by
   | clientLaunchControl => exact ClientLaunchReceipt.controlWellTyped
   | clientPublicationRoute => exact ClientPublicationRoute.route_typed
   | clientPublicationChecks => exact ClientPublicationRoute.checks_typed
-  | executionLedger => exact ExecutionLedger.wellTyped
   | reviewMechanical => exact ReviewMechanical.wellTyped
   | reviewFindings => exact ReviewFindings.wellTyped
   | coordinator => exact Coordinator.wellTyped
@@ -125,6 +121,7 @@ theorem Shell.typed (k : Shell) : k.machine.wellTyped = true := by
   | wrapUpWitness => exact WrapUpWitness.wellTyped
 
 def dedicatedMachines : List Machine := [
+  Machines.ExecutionLedger.executionLedgerMachine,
   Machines.ServerReceipt.serverReceiptMachine,
   Machines.CardManagement.cardManagementMachine,
   Machines.BoardImport.boardImportMachine,

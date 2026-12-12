@@ -24,38 +24,12 @@ procedure is used by this interpreter. -/
 
 open MultiTakeoverModel DynamicRosterProgress
 
-inductive ExecutionAction where
-  | start (revision : Nat) (chain : Bool)
-  | confirm (fence : Nat) (matching session : Bool)
-  | unresolve (fence revision : Nat) (launcher window : Bool)
-  | adopt (fence : Nat) (decision identity : Bool)
-  | rollback (fence revision : Nat) (launcher toTodo : Bool) (restoredKind restoredStatus : Nat)
-  | window (fence : Nat)
-  | session (fence : Nat)
-  | workspace (fence revision : Nat) (remote currentBranch : Bool)
-  | restore (revision : Nat) (same changed : Bool)
-
-def ExecutionAction.event : ExecutionAction → Event
-  | .start r chain => ⟨"start", [natV r, boolV chain]⟩
-  | .confirm f m s => ⟨"confirm", [natV f, boolV m, boolV s]⟩
-  | .unresolve f r l w => ⟨"unresolve", [natV f, natV r, boolV l, boolV w]⟩
-  | .adopt f d i => ⟨"adopt", [natV f, boolV d, boolV i]⟩
-  | .rollback f r l t k s => ⟨"rollback", [natV f, natV r, boolV l, boolV t, enumV k, enumV s]⟩
-  | .window f | .session f => ⟨"field", [natV f, boolV true]⟩
-  | .workspace f _ _ _ => ⟨"field", [natV f, boolV true]⟩
-  | .restore r s c => ⟨"restore", [natV r, boolV s, boolV c]⟩
-
-def ExecutionAction.admitted (s : State) : ExecutionAction → Bool
-  | .workspace _ r remote current =>
-    remote && current && r != 0 && lookup "rev" s == some (natV r) &&
-      (lookup "status" s == some (enumV 1) || lookup "status" s == some (enumV 3))
-  | _ => true
-
 inductive CoreWrite where
   | register (e : Event)
   | create (slug title kind submitter description free request : Bool)
   | confirm (canonical nonzero revision actor reviewed questions : Bool)
-  | execute (action : ExecutionAction)
+  | execute (request : ExecutionRequest)
+  | prepare (request : PrepareRequest)
   | deliver (a : Attestation)
   | policy (e : Event)
   | serverGC (e : Event)
@@ -189,16 +163,24 @@ def executeCore (cfg : UnifiedConfig) (u : UnifiedState) (req : CoreWrite) :
       | none => none
       | some s => some ⟨.postTaskConfirm, _, .stepControl (.cardMgmt ready h),
           ⟨_, _, s, h, rfl⟩, by decide⟩
-    | .execute action =>
-      let k := Shell.executionLedger
-      let e := action.event
-      if action.admitted (c.shell k) then
-        if idle : PolicyBindingReady c then
-          match h : step k.machine (cp.shellParams k) (c.shell k) e with
+    | .execute r =>
+      if idle : PolicyBindingReady c then
+        match hi : u.issueSys with
+        | some _ => none
+        | none =>
+          match h : executeTask cp.ledgerParams cfg.startOrderParams cfg.startOrderAuth
+              u.multiTakeover u.startOrder c r with
           | none => none
-          | some s => some ⟨ledgerOwner e, _,
-              .stepControl (.shell k (e := e) ⟨ready, idle, h⟩), ledgerAllows h, ledgerNotRenew e⟩
-        else none
+          | some x => some ⟨ledgerOwner r.action.event, _,
+              .executeTaskWrite r x h hi ⟨ready, idle⟩,
+              ledgerAllows cfg r x h, ledgerNotRenew r.action.event⟩
+      else none
+    | .prepare q =>
+      if idle : PolicyBindingReady c then
+        match h : prepareRuntime u.multiTakeover (runtimeRoster u) c q with
+        | none => none
+        | some run => some ⟨.postReviewsRuntimePrepare, _,
+            .prepareRun q run h ⟨ready, idle⟩, ⟨q, run, h, rfl⟩, by decide⟩
       else none
     | .deliver a =>
       if idle : PolicyBindingReady c then checkDelivery cfg u ⟨ready, idle⟩ a else none
@@ -249,7 +231,8 @@ noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
   | .core request =>
     match executeCore cfg (project p) request with
     | none => .rejected .invalidTransition p
-    | some m => .accepted (applyUnifiedToProd p none m.next)
+    | some m => if LeaseWriteReady p m.next then .accepted (applyUnifiedToProd p none m.next m.entry)
+      else .rejected .invalidTransition p
   | .memberRenew idx presGen presTokGen =>
     let mt := p.controlFiles.multiTakeover
     letI : Decidable (¬ WritesReady (project p).control) := Classical.propDecidable _
@@ -298,7 +281,7 @@ noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
             target := it'
             committedExecs := fun k => if k == it'.gen then some ⟨it', cmap⟩ else mt.committedExecs k
             members := MultiTakeoverModel.attachReceipts it'.gen cmap mt.members }
-        .accepted (applyUnifiedToProd p none { project p with multiTakeover := mt' })
+        .accepted (applyUnifiedToProd p none { project p with multiTakeover := mt' } .postIntegrationAction)
       | _, _, _ => .rejected .staleTargetIntegration p
   | .indexedListQuery =>
     if p.taskIndex.rebuilding then .rejected .indexRebuilding p else .accepted p
@@ -309,12 +292,12 @@ noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
     else
       match admitFromUnified gs (project p) ev with
       | none => .rejected .admissionBlocked p
-      | some sys0 => .accepted (applyUnifiedToProd p none { project p with issueSys := some sys0 })
+      | some sys0 => .accepted (applyUnifiedToProd p none { project p with issueSys := some sys0 } .postIssuesResultsSave)
   | .routeDispatch entry renewTask uNext =>
     letI := Classical.propDecidable
     if UnifiedStep cfg (project p) uNext ∧ entryAllows entry (project p) uNext ∧
-        RenewBinding entry renewTask (project p) uNext then
-      .accepted (applyUnifiedToProd p renewTask uNext)
+        RenewBinding entry renewTask (project p) uNext ∧ LeaseWriteReady p uNext then
+      .accepted (applyUnifiedToProd p renewTask uNext entry)
     else if UnifiedStep cfg (project p) uNext ∧ ¬ entryAllows entry (project p) uNext then
       .rejected .routeDisallowed p
     else

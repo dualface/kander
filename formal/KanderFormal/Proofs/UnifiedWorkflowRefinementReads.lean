@@ -46,7 +46,7 @@ theorem neg_dispatch_renewal (cfg : UnifiedConfig) (p : ProdState)
     cases eq
   simp only [ProdRefused, evalProdWrite]
   split
-  · rename_i h; exact (noRequest h.2.2).elim
+  · rename_i h; exact (noRequest h.2.2.1).elim
   · split <;> exact ⟨_, rfl⟩
 
 private theorem distinct_ids (ids : List String) : ids.eraseDups.Nodup := by
@@ -89,7 +89,7 @@ theorem neg_dispatch_expiry_override (cfg : UnifiedConfig) (p : ProdState)
     cases eq
   simp only [ProdRefused, evalProdWrite]
   split
-  · rename_i h; exact (noRequest h.2.2).elim
+  · rename_i h; exact (noRequest h.2.2.1).elim
   · split <;> exact ⟨_, rfl⟩
 
 /-- Even a live-bit change cannot implicitly extend a held sibling's lease. -/
@@ -104,11 +104,11 @@ theorem held_sibling_expiry_unchanged {now id : Nat} {refresh : Option Nat}
   simp [updateClaimExpiry, old, new, held, stillHeld, same, different]
 
 theorem execRead_agrees_with_project {cfg : UnifiedConfig} {p : ProdState}
-    (wf : ProdWellFormed cfg p) (entry : ProdReadEntry) :
-    execRead entry p = selectRead (abstractReadViews (project p) p.controlFiles.claimExpiresAt
+    (wf : ProdWellFormed cfg p) (entry : ProdReadEntry) (req : ReadSelection) :
+    execRead entry p req = selectRead (abstractReadViews (project p) p.controlFiles.claimExpiresAt
       p.taskIndex.rebuilding p.env.now p.controlFiles.groupBranchSnapshot
       p.localJournals.eventLogCursor p.localJournals.eventRetentionFloor
-      p.boardFiles.compactionWarning) entry := by
+      p.boardFiles.compactionWarning (readMetadata p)) req entry := by
   rw [execRead, readView_agrees_with_project wf]
 
 /-- Each read route returns its own result type. This discriminant also catches
@@ -158,8 +158,8 @@ def outputRoute : ProdReadOutput → ProdReadEntry
   | .embeddedTaskAccess _ => .embeddedTaskAccess
   | .embeddedSubscribe _ => .embeddedSubscribe
 
-theorem execRead_route (entry : ProdReadEntry) (p : ProdState) :
-    outputRoute (execRead entry p) = entry := by
+theorem execRead_route (entry : ProdReadEntry) (p : ProdState) (req : ReadSelection) :
+    outputRoute (execRead entry p req) = entry := by
   cases entry <;> rfl
 
 theorem neg_closed_batch_fix_evidence (r : ReviewRead) (h : r.active = none)

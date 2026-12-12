@@ -46,7 +46,40 @@ structure ControlPlaneParams where
   maintMode : Bool
   maintActiveCards : Bool
   maintRetention : Nat
+  ledgerParams : Params := fun _ => 8
   shellParams : Shell → Params := fun _ _ => 8
+
+structure ExecutionRecord where
+  generation : Nat
+  launchRevision : Nat
+  boundOrder : Bool
+  ledger : State
+
+structure ReviewInput where
+  runID : Nat
+  planID : Nat
+  batch : Nat
+  revision : Nat
+  cards : List (Nat × Nat × Nat)
+  role : Nat
+  digest : Nat
+  deriving DecidableEq, BEq
+
+structure FrozenRun where
+  input : ReviewInput
+  run : State
+
+structure RuntimeBatch where
+  planID : Nat
+  revision : Nat
+  requirements : Nat
+  members : List Nat
+  deriving DecidableEq, BEq
+
+structure PreparedRun where
+  frozen : FrozenRun
+  client : Nat
+  writerHash : Nat
 
 structure ControlPlaneState where
   cardMgmt : State
@@ -63,6 +96,10 @@ structure ControlPlaneState where
   importPub : ImportPublicationRecovery.PubFS
   maint : MaintBox
   importLeasePause : Bool
+  execution : Nat → Option ExecutionRecord := fun _ => none
+  batches : Nat → Option RuntimeBatch := fun _ => none
+  prepareCount : Nat := 0
+  prepared : Nat → Option PreparedRun := fun _ => none
   shell : Shell → State
   policyLog : List (ProjectPolicyDiskRecovery.PolicyAuditLine Nat Nat Nat Nat Nat)
   bindingLog : List (ProjectBindingRecovery.BindingAuditLine Nat Nat Nat)

@@ -38,13 +38,75 @@ structure ExecutionView where
   integrationApplicable : Bool
   deriving DecidableEq, Repr
 
-/-- Rendered `GET .../events` & embedded `server.Subscribe` view over shared
-`eventLog`, with bounded `reset` and non-lagging `policyState`. -/
+/-- The numeric epoch stands for the service's fresh nonce. Missing and
+malformed wire cursors both decode to none. -/
+structure EventCursor where
+  epoch : Nat
+  seq : Nat
+  deriving DecidableEq, Repr
+
+structure ReadSelection where
+  name : String := ""
+  cursor : Option EventCursor := none
+
 structure EventsView where
-  cursor : Nat
+  cursor : EventCursor
   retentionFloor : Nat
-  resetRequired : Nat → Bool
+  eventAt : Nat → ProdWriteEntry
   policyState : State
+
+structure EventHint where
+  cursor : EventCursor
+  cause : ProdWriteEntry
+  deriving DecidableEq, Repr
+
+structure EventPage where
+  cursor : EventCursor
+  reset : Bool
+  events : List EventHint
+  deriving DecidableEq, Repr
+
+/-- HTTP returns the entire retained suffix, in sequence order. A cursor
+outside the current window returns only a reset at the current head. -/
+def EventsView.page (v : EventsView) (request : Option EventCursor) : EventPage :=
+  match request with
+  | none => ⟨v.cursor, true, []⟩
+  | some c =>
+    if c.epoch != v.cursor.epoch || c.seq > v.cursor.seq || c.seq < v.retentionFloor then
+      ⟨v.cursor, true, []⟩
+    else
+      ⟨v.cursor, false, (List.range' (c.seq + 1) (v.cursor.seq - c.seq)).map
+        fun i => ⟨⟨v.cursor.epoch, i⟩, v.eventAt i⟩⟩
+
+inductive Notification where
+  | reset (cursor : EventCursor)
+  | change (hint : EventHint)
+  deriving DecidableEq, Repr
+
+/-- Subscribe starts from the HTTP page under the event lock. Its initial
+64-entry channel cannot take an oversized backlog and is reset instead. -/
+def EventPage.subscribe (page : EventPage) : List Notification :=
+  if page.reset || page.events.length > 64 then [.reset page.cursor]
+  else page.events.map Notification.change
+
+/-- A concrete board is scoped to a single registration. Registry name,
+availability and control-file clock metadata are not part of UnifiedState. -/
+structure ReadMetadata where
+  name : String
+  opened : Bool
+  epoch : Nat
+  hint : Nat → ProdWriteEntry
+  coordDeadline : Nat
+  targetDeadline : Nat
+
+def readMetadata (p : ProdState) : ReadMetadata :=
+  ⟨p.controlFiles.projectName, p.controlFiles.projectOpen, p.localJournals.eventEpoch,
+    p.localJournals.eventAt, p.controlFiles.coordExpiresAt, p.controlFiles.targetExpiresAt⟩
+
+inductive ProjectResponse where
+  | found (name : String) (binding policy : State)
+  | notFound
+  | notReady
 
 /-- Rendered `GET .../residuals` view distinguishing default hiding of
 `review-deferred` vs `include_deferred=true` or explicit `category=review-deferred`. -/
@@ -182,9 +244,12 @@ def renderResidualItem (ledger : ResidualLedgerModel.ProjectLedger)
 routes, 5 read-only POST queries, and embedded `server.TaskAccess` &
 `server.Subscribe`. -/
 structure ReadViews where
+  metadata : ReadMetadata
   tasks : TaskReads
   documents : List IssueProviderJoint.MemberEvidence
-  executionRecord : State
+  executionRecord : Nat → Option ExecutionRecord
+  runtimeBatches : Nat → Option RuntimeBatch
+  frozenRuns : Nat → Option FrozenRun
   launchStatus : StartOrderWorkerProgress.ExecRecordStatus
   requests : ServerRequest.Rq
   order : StartOrder.Ord
@@ -305,14 +370,17 @@ Reads `taskList` from `p.taskIndex` (failing closed with `none` when
 `rebuilding = true`) and computes every other view directly from concrete files
 (`boardFiles`, `controlFiles`, `localJournals`, `env`) WITHOUT calling `project`! -/
 def readView (p : ProdState) : ReadViews where
+  metadata := readMetadata p
   tasks := renderTaskReads p.controlFiles.multiTakeover p.controlFiles.claimExpiresAt
   documents := p.boardFiles.anchorEvidence :: p.boardFiles.siblingEvidences
-  executionRecord := p.controlFiles.control.shell .executionLedger
+  executionRecord := p.controlFiles.control.execution
+  runtimeBatches := p.controlFiles.control.batches
+  frozenRuns := frozenAt p.controlFiles.control
   launchStatus := p.localJournals.startOrder.execRecord
   requests := p.localJournals.workerReq.req
   order := p.localJournals.startOrder.ord
   preDispatch := p.boardFiles.preDispatch
-  target := p.controlFiles.multiTakeover.target
+  target := observedTarget p.env.now p.controlFiles.targetExpiresAt p.controlFiles.multiTakeover.target
   observationExpiry := p.env.now + 30
   reserved := p.controlFiles.multiTakeover.reservedMembers
   groupMembers := activeIDs p.controlFiles.multiTakeover p.boardFiles.roster
@@ -327,7 +395,7 @@ def readView (p : ProdState) : ReadViews where
   issueImport := p.controlFiles.control.issueImport
   residualItem := renderResidualItem p.boardFiles.residual.ledger
   reviewGoals := p.boardFiles.residual.core.goals
-  groupLease := p.controlFiles.multiTakeover.coord
+  groupLease := observedCoordinator p.env.now p.controlFiles.coordExpiresAt p.controlFiles.multiTakeover.coord
   memberOutcomes := MultiTakeoverModel.multiOutcomes p.controlFiles.multiTakeover
   taskList :=
     if p.taskIndex.rebuilding then none
@@ -346,8 +414,8 @@ def readView (p : ProdState) : ReadViews where
   bindingState := p.controlFiles.control.binding
   hosts := p.controlFiles.control.hostReg
   startOrderSt := p.localJournals.startOrder.ord.st
-  events := ⟨p.localJournals.eventLogCursor, p.localJournals.eventRetentionFloor,
-    fun req => decide (req < p.localJournals.eventRetentionFloor),
+  events := ⟨⟨p.localJournals.eventEpoch, p.localJournals.eventLogCursor⟩,
+    p.localJournals.eventRetentionFloor, p.localJournals.eventAt,
     p.controlFiles.control.policy⟩
   outcomes := concreteOutcomes p.boardFiles p.controlFiles
   issueSys := p.boardFiles.issueSys
@@ -356,15 +424,18 @@ def readView (p : ProdState) : ReadViews where
 `u : UnifiedState`, persisted `expMap`, and environment/presentation metadata. -/
 def abstractReadViews (u : UnifiedState) (expMap : Nat → Nat) (rebuilding : Bool) (now : Nat)
     (snap : Option String) (cursor floor : Nat)
-    (compWarn : Option String) : ReadViews where
+    (compWarn : Option String) (info : ReadMetadata) : ReadViews where
+  metadata := info
   tasks := renderTaskReads u.multiTakeover expMap
   documents := u.anchorEvidence :: u.siblingEvidences
-  executionRecord := u.control.shell .executionLedger
+  executionRecord := u.control.execution
+  runtimeBatches := u.control.batches
+  frozenRuns := frozenAt u.control
   launchStatus := u.startOrder.execRecord
   requests := u.workerReq.req
   order := u.startOrder.ord
   preDispatch := u.preDispatch
-  target := u.multiTakeover.target
+  target := observedTarget now info.targetDeadline u.multiTakeover.target
   observationExpiry := now + 30
   reserved := u.multiTakeover.reservedMembers
   groupMembers := activeIDs u.multiTakeover u.roster
@@ -379,7 +450,7 @@ def abstractReadViews (u : UnifiedState) (expMap : Nat → Nat) (rebuilding : Bo
   issueImport := u.control.issueImport
   residualItem := renderResidualItem u.residual.ledger
   reviewGoals := u.residual.core.goals
-  groupLease := u.multiTakeover.coord
+  groupLease := observedCoordinator now info.coordDeadline u.multiTakeover.coord
   memberOutcomes := MultiTakeoverModel.multiOutcomes u.multiTakeover
   taskList :=
     if rebuilding then none
@@ -398,7 +469,7 @@ def abstractReadViews (u : UnifiedState) (expMap : Nat → Nat) (rebuilding : Bo
   bindingState := u.control.binding
   hosts := u.control.hostReg
   startOrderSt := u.startOrder.ord.st
-  events := ⟨cursor, floor, fun req => decide (req < floor), u.control.policy⟩
+  events := ⟨⟨info.epoch, cursor⟩, floor, info.hint, u.control.policy⟩
   outcomes := unifiedOutcomes u
   issueSys := u.issueSys
 
@@ -407,15 +478,15 @@ def abstractReadViews (u : UnifiedState) (expMap : Nat → Nat) (rebuilding : Bo
 /-- Typed output returned by executing any of the 43 read-only entries
 (`36 GET + 5 read-only POST + 2 embedded Go APIs`). -/
 inductive ProdReadOutput where
-  | getProjects (value : List (State × State))
+  | getProjects (value : ProjectResponse)
   | getProject (value : State × State)
   | getProjectPolicy (value : State)
   | getTasks (value : Option (List VisibleTaskListItem))
   | getTask (value : List TaskDetailView)
   | getTaskDocument (value : List IssueProviderJoint.MemberEvidence)
   | getTaskDecisions (value : State × List (Nat × Nat))
-  | getTaskExecutionRecord (value : State × StartOrderWorkerProgress.ExecRecordStatus)
-  | getTaskExecution (value : List ExecutionView × List (Nat × ServerClaim.Cl × Nat) × State)
+  | getTaskExecutionRecord (value : (Nat → Option ExecutionRecord) × StartOrderWorkerProgress.ExecRecordStatus)
+  | getTaskExecution (value : List ExecutionView × List (Nat × ServerClaim.Cl × Nat) × (Nat → Option ExecutionRecord))
   | getTaskRequests (value : ServerRequest.Rq × Option PreExistingDispatchProgress.PreExistingJointState)
   | getTaskDelivery (value : List (Nat × ServerDelivery.Dl))
   | getTaskDispatch (value :
@@ -434,18 +505,18 @@ inductive ProdReadOutput where
   | getResiduals (value : ResidualListView)
   | getResidualItem (value : String → String → Option ResidualItemRead)
   | getReviewPlan (value : Option ReviewBatchDispositions.Plan × Option Nat × List ReviewBatchClosure.Batch)
-  | getReviewBatch (value : Option ReviewAdvanceRounds.Batch × List ReviewBatchClosure.Batch)
+  | getReviewBatch (value : (Nat → Option RuntimeBatch) × Option ReviewAdvanceRounds.Batch × List ReviewBatchClosure.Batch)
   | getReviewBatchView (value :
       Option ReviewAdvanceRounds.Batch × List ReviewBatchSchedule.Slot ×
       List ReviewBatchSchedule.Action × Option ReviewBatchClosure.SealWindow × Option String)
-  | getReviewRun (value : List ReviewReworkProgress.Run × Option ReviewCopyProgress.Copies × Option String)
+  | getReviewRun (value : (Nat → Option FrozenRun) × List ReviewReworkProgress.Run × Option ReviewCopyProgress.Copies × Option String)
   | getReviewEvidence (value : (Nat → Option (String × String)) × Option ReviewCopyProgress.Copies)
   | getReviewEvidenceIncremental (value : List ReviewConclusion.Node × List ReviewAdvanceEvidence.Change)
   | getReviewEvidenceStatus (value : Nat × Option Val × State)
   | getReviewProgress (value : List Nat × Option ReviewBatchClosure.SealWindow × List WorkflowProgress.Goal × Bool)
   | getPublication (value : ReviewPublicationProgress.MultiPubState)
   | getIssuesIndex (value : State × List IssueProviderJoint.MemberEvidence)
-  | getEvents (value : EventsView)
+  | getEvents (value : EventPage)
   | getHosts (value : HostRegistry.HostTable)
   | getStartOrder (value : StartOrder.Ord)
   | queryReviewsMembers (value : List Nat × (Nat → ReviewPublicationProgress.CardState))
@@ -455,11 +526,17 @@ inductive ProdReadOutput where
   | queryIssuesResultsView (value :
       Option (List WorkflowProgress.Goal) × Option IssueProviderModel.Sys × List IssueProviderJoint.MemberEvidence)
   | embeddedTaskAccess (value : Option (List (Nat × Nat × Nat × Nat)))
-  | embeddedSubscribe (value : EventsView)
+  | embeddedSubscribe (value : List Notification)
+
+def ReadViews.projectByName (rv : ReadViews) (name : String) : ProjectResponse :=
+  if name != rv.metadata.name || lookup "registered" rv.bindingState != some (boolV true) then
+    .notFound
+  else if !rv.metadata.opened then .notReady
+  else .found name rv.bindingState rv.policyState
 
 /-- Pure read-only dispatch across all 43 endpoints. -/
-def selectRead (rv : ReadViews) : ProdReadEntry → ProdReadOutput
-  | .getProjects => .getProjects [(rv.bindingState, rv.policyState)]
+def selectRead (rv : ReadViews) (req : ReadSelection) : ProdReadEntry → ProdReadOutput
+  | .getProjects => .getProjects (rv.projectByName req.name)
   | .getProject => .getProject (rv.bindingState, rv.policyState)
   | .getProjectPolicy => .getProjectPolicy rv.policyState
   | .getTasks => .getTasks rv.taskList
@@ -485,10 +562,10 @@ def selectRead (rv : ReadViews) : ProdReadEntry → ProdReadOutput
   | .getResiduals => .getResiduals rv.residuals
   | .getResidualItem => .getResidualItem rv.residualItem
   | .getReviewPlan => .getReviewPlan (rv.review.plan, rv.review.window.map (·.revision), rv.review.slots.map (·.batch))
-  | .getReviewBatch => .getReviewBatch (rv.review.active, rv.review.slots.map (·.batch))
+  | .getReviewBatch => .getReviewBatch (rv.runtimeBatches, rv.review.active, rv.review.slots.map (·.batch))
   | .getReviewBatchView =>
     .getReviewBatchView (rv.review.active, rv.review.slots, rv.review.pending, rv.review.window, rv.compactionWarning)
-  | .getReviewRun => .getReviewRun ((rv.review.active.map (·.runs)).getD [], rv.review.copies, rv.compactionWarning)
+  | .getReviewRun => .getReviewRun (rv.frozenRuns, (rv.review.active.map (·.runs)).getD [], rv.review.copies, rv.compactionWarning)
   | .getReviewEvidence => .getReviewEvidence (rv.review.originals, rv.review.copies)
   | .getReviewEvidenceIncremental => .getReviewEvidenceIncremental (rv.review.chain, (rv.review.active.map (·.changes)).getD [])
   | .getReviewEvidenceStatus => .getReviewEvidenceStatus (rv.publication.status,
@@ -497,7 +574,7 @@ def selectRead (rv : ReadViews) : ProdReadEntry → ProdReadOutput
   | .getReviewProgress => .getReviewProgress (rv.groupMembers, rv.review.window, rv.reviewGoals, rv.reviewGateCleared)
   | .getPublication => .getPublication rv.publication
   | .getIssuesIndex => .getIssuesIndex (rv.issueImport, rv.documents.filter (·.boundToIssue))
-  | .getEvents => .getEvents rv.events
+  | .getEvents => .getEvents (rv.events.page req.cursor)
   | .getHosts => .getHosts rv.hosts
   | .getStartOrder => .getStartOrder rv.order
   | .queryReviewsMembers => .queryReviewsMembers (rv.groupMembers, rv.publication.world)
@@ -507,14 +584,14 @@ def selectRead (rv : ReadViews) : ProdReadEntry → ProdReadOutput
   | .queryIssuesResultsView =>
     .queryIssuesResultsView (rv.outcomes, rv.issueSys, rv.documents)
   | .embeddedTaskAccess => .embeddedTaskAccess (rv.taskList.map (fun _ => rv.tasks.access))
-  | .embeddedSubscribe => .embeddedSubscribe rv.events
+  | .embeddedSubscribe => .embeddedSubscribe (rv.events.page req.cursor).subscribe
 
-def execRead (entry : ProdReadEntry) (p : ProdState) : ProdReadOutput :=
-  selectRead (readView p) entry
+def execRead (entry : ProdReadEntry) (p : ProdState) (req : ReadSelection := {}) : ProdReadOutput :=
+  selectRead (readView p) req entry
 
 /-- Read-only execution step for all 43 read entries: strictly returns `(p, out)`
 with ZERO mutation to any storage surface. -/
-def readOnlyQuery (entry : ProdReadEntry) (p : ProdState) : ProdState × ProdReadOutput :=
-  (p, execRead entry p)
+def readOnlyQuery (entry : ProdReadEntry) (p : ProdState) (req : ReadSelection := {}) : ProdState × ProdReadOutput :=
+  (p, execRead entry p req)
 
 end KanderFormal.Proofs.UnifiedWorkflowRefinement
