@@ -99,8 +99,9 @@
       "review_effort": "high"
     },
     "choices": [
-      {"id": "gpt-6.2-astra", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"]},
-      {"id": "gpt-6.2-sol", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"]}
+      {"id": "gpt-6.3-astra", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"]},
+      {"id": "gpt-6.2-sol", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"]},
+      {"id": "gpt-6.1-sol", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"]}
     ],
     "effort_choices": ["low", "medium", "high", "xhigh", "max", "ultra"]
   }

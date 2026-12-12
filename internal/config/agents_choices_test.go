@@ -22,8 +22,12 @@ func TestModelChoicesCoverBuiltinDefaults(t *testing.T) {
 		for _, choice := range choices {
 			ids = append(ids, choice.ID)
 		}
-		// The panel keeps the definition order, so each list is sorted by ID.
-		if !slices.IsSorted(ids) {
+		if name == "codex" {
+			want := []string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-sol"}
+			if !slices.Equal(ids, want) {
+				t.Fatalf("%s: model_choices=%v, want %v", name, ids, want)
+			}
+		} else if !slices.IsSorted(ids) {
 			t.Fatalf("%s: model_choices are not sorted: %v", name, ids)
 		}
 		var d AgentModelDefaults
@@ -31,6 +35,9 @@ func TestModelChoicesCoverBuiltinDefaults(t *testing.T) {
 		if emb.Models != nil {
 			d = emb.Models.Defaults
 			effortChoices = emb.Models.EffortChoices
+		}
+		if name == "codex" && (d.LargeModel != "gpt-6.2-sol" || d.SmallModel != "gpt-6.2-sol" || d.ReviewModel != "gpt-6.2-sol") {
+			t.Fatalf("%s: unexpected default models: %+v", name, d)
 		}
 		// droid has no list, so its model field stays free text.
 		for _, model := range []string{d.LargeModel, d.SmallModel, d.ReviewModel} {

@@ -149,17 +149,20 @@ func TestCustomModelInput(t *testing.T) {
 	enterCustom := func(t *testing.T) *optionsPanel {
 		t.Helper()
 		t.Chdir(t.TempDir())
-		_, panel := openPanel(t)
+		cfg := config.DefaultConfig()
+		cfg.WelcomeComplete = true
+		cfg.Models.Kanban["codex"]["frontier_model"] = "gpt-6.1-sol"
+		_, panel := openPanel(t, cfg)
 		pumpPanel(panel, panel.dispatch(sectionExecution))
 		focusModel(t, panel, "kanban", "frontier_model")
-		// gpt-6.2-sol is the last listed model, so the custom option follows it.
+		// gpt-6.1-sol is the last listed model, so the custom option follows it.
 		drivePanel(panel, keyMsg("right"))
 		_, field := modelAt(t, panel, "kanban", "frontier_model")
 		if _, ok := field.(*huh.Input); !ok || panel.form.GetFocusedField() != field {
 			t.Fatalf("custom did not open a focused input: %T", field)
 		}
 		typeRune(panel, 'X')
-		if got := panel.session.Config.Models.Kanban["codex"]["frontier_model"]; got != "gpt-6.2-sol" {
+		if got := panel.session.Config.Models.Kanban["codex"]["frontier_model"]; got != "gpt-6.1-sol" {
 			t.Fatalf("typed text applied before leaving: %q", got)
 		}
 		return panel
@@ -167,7 +170,7 @@ func TestCustomModelInput(t *testing.T) {
 	t.Run("leave", func(t *testing.T) {
 		panel := enterCustom(t)
 		drivePanel(panel, keyMsg("down"))
-		if got := panel.session.Config.Models.Kanban["codex"]["frontier_model"]; got != "gpt-6.2-solX" {
+		if got := panel.session.Config.Models.Kanban["codex"]["frontier_model"]; got != "gpt-6.1-solX" {
 			t.Fatalf("model=%q", got)
 		}
 		_, field := modelAt(t, panel, "kanban", "frontier_model")
@@ -178,7 +181,7 @@ func TestCustomModelInput(t *testing.T) {
 		if panel.form.GetFocusedField() != effort {
 			t.Fatal("focus did not stay on the field moved to")
 		}
-		if !strings.Contains(pageView(panel), "← gpt-6.2-solX →") {
+		if !strings.Contains(pageView(panel), "← gpt-6.1-solX →") {
 			t.Fatalf("view:\n%s", pageView(panel))
 		}
 	})
@@ -189,7 +192,7 @@ func TestCustomModelInput(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := loaded.Models.Kanban["codex"]["frontier_model"]; got != "gpt-6.2-solX" {
+		if got := loaded.Models.Kanban["codex"]["frontier_model"]; got != "gpt-6.1-solX" {
 			t.Fatalf("saved model=%q", got)
 		}
 	})
@@ -203,7 +206,7 @@ func TestCustomModelInput(t *testing.T) {
 		if !isModelSelect(field) || panel.form.GetFocusedField() != field {
 			t.Fatalf("field=%T", field)
 		}
-		if got := panel.session.Config.Models.Kanban["codex"]["frontier_model"]; got != "gpt-6.2-sol" || panel.dirty {
+		if got := panel.session.Config.Models.Kanban["codex"]["frontier_model"]; got != "gpt-6.1-sol" || panel.dirty {
 			t.Fatalf("model=%q dirty=%v", got, panel.dirty)
 		}
 	})
@@ -213,12 +216,12 @@ func TestModelOutsideListIsShownAndKept(t *testing.T) {
 	t.Chdir(t.TempDir())
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
-	cfg.Models.Kanban["codex"]["frontier_model"] = "my-model"
+	cfg.Models.Kanban["codex"]["frontier_model"] = "gpt-6.2-astra"
 	cfg.Models.Kanban["codex"]["frontier_effort"] = "turbo"
 	_, panel := openPanel(t, cfg)
 	pumpPanel(panel, panel.dispatch(sectionExecution))
 	view := pageView(panel)
-	if !strings.Contains(view, "← my-model →") || !strings.Contains(view, "← turbo →") {
+	if !strings.Contains(view, "← gpt-6.2-astra →") || !strings.Contains(view, "← turbo →") {
 		t.Fatalf("view:\n%s", view)
 	}
 	drivePanel(panel, keyMsg("enter"))
@@ -226,7 +229,7 @@ func TestModelOutsideListIsShownAndKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if entry := loaded.Models.Kanban["codex"]; entry["frontier_model"] != "my-model" || entry["frontier_effort"] != "turbo" {
+	if entry := loaded.Models.Kanban["codex"]; entry["frontier_model"] != "gpt-6.2-astra" || entry["frontier_effort"] != "turbo" {
 		t.Fatalf("saved=%v", entry)
 	}
 }
@@ -253,19 +256,27 @@ func TestModelSelectOnProjectTab(t *testing.T) {
 		}
 		return config.OverlayGet(overlay, path...)
 	}
-	t.Run("inherited label and listed choice", func(t *testing.T) {
-		panel, _ := open(t)
-		field := panel.bind.modelFields[0]
-		label := optionTitle(modelIndent+field.Short) + "  " + panel.session.FormatInherited("gpt-6.2-sol")
-		if !strings.Contains(pageView(panel), label) {
-			t.Fatalf("missing %q:\n%s", label, pageView(panel))
-		}
-		focusModel(t, panel, "kanban", "frontier_model")
-		drivePanel(panel, keyMsg("left"))
-		if got, _ := saved(t, panel); got != "gpt-6.2-astra" {
-			t.Fatalf("override=%v", got)
-		}
-	})
+	for _, test := range []struct {
+		key   string
+		model string
+	}{
+		{key: "left", model: "gpt-6.3-astra"},
+		{key: "right", model: "gpt-6.1-sol"},
+	} {
+		t.Run("save "+test.model, func(t *testing.T) {
+			panel, _ := open(t)
+			field := panel.bind.modelFields[0]
+			label := optionTitle(modelIndent+field.Short) + "  " + panel.session.FormatInherited("gpt-6.2-sol")
+			if !strings.Contains(pageView(panel), label) {
+				t.Fatalf("missing %q:\n%s", label, pageView(panel))
+			}
+			focusModel(t, panel, "kanban", "frontier_model")
+			drivePanel(panel, keyMsg(test.key))
+			if got, _ := saved(t, panel); got != test.model {
+				t.Fatalf("override=%v, want %s", got, test.model)
+			}
+		})
+	}
 	t.Run("inherited CLI default", func(t *testing.T) {
 		panel, i := open(t)
 		setModelValue(panel, i, "")
@@ -276,7 +287,7 @@ func TestModelSelectOnProjectTab(t *testing.T) {
 	})
 	t.Run("overridden CLI default", func(t *testing.T) {
 		panel, i := open(t)
-		setModelValue(panel, i, "gpt-6.2-astra")
+		setModelValue(panel, i, "gpt-6.3-astra")
 		panel.bind.apply(panel)
 		pumpPanel(panel, panel.rebuildSection())
 		i, _ = modelAt(t, panel, "kanban", "frontier_model")
@@ -297,7 +308,7 @@ func TestModelSelectMouseClick(t *testing.T) {
 			break
 		}
 	}
-	if got := panel.session.Config.Models.Kanban["codex"]["frontier_model"]; got != "gpt-6.2-astra" || panel.current != sectionExecution {
+	if got := panel.session.Config.Models.Kanban["codex"]["frontier_model"]; got != "gpt-6.3-astra" || panel.current != sectionExecution {
 		t.Fatalf("model=%q section=%q", got, panel.current)
 	}
 	_, field := modelAt(t, panel, "kanban", "frontier_model")
@@ -402,7 +413,8 @@ func TestCustomModelCommitsBeforeAClickedReviewerSwitch(t *testing.T) {
 	if got := panel.bind.modelFields[0].Value(); got != "gpt-6.2-sol" {
 		t.Fatalf("setup: model=%q", got)
 	}
-	// gpt-6.2-sol is the last listed codex model, so the custom option follows it.
+	drivePanel(panel, keyMsg("right"))
+	// gpt-6.1-sol is the last listed Codex model, so the custom option follows it.
 	drivePanel(panel, keyMsg("right"))
 	if panel.custom == nil {
 		t.Fatal("custom input did not open")
@@ -425,12 +437,12 @@ func TestCustomModelCommitsBeforeAClickedReviewerSwitch(t *testing.T) {
 	if reviewer == "codex" || panel.custom != nil {
 		t.Fatalf("reviewer=%q custom=%v", reviewer, panel.custom)
 	}
-	if model, _ := config.ReviewModelFor(panel.session.Config, reviewer, "PMQA", "large"); model == "gpt-6.2-solX" {
+	if model, _ := config.ReviewModelFor(panel.session.Config, reviewer, "PMQA", "large"); model == "gpt-6.1-solX" {
 		t.Fatalf("the text typed for codex went to %s", reviewer)
 	}
 	// Switching back shows the text typed for codex.
 	panel.session.SetReviewer("large", "PMQA", "codex")
-	if model, _ := config.ReviewModelFor(panel.session.Config, "codex", "PMQA", "large"); model != "gpt-6.2-solX" {
+	if model, _ := config.ReviewModelFor(panel.session.Config, "codex", "PMQA", "large"); model != "gpt-6.1-solX" {
 		t.Fatalf("codex model=%q", model)
 	}
 }
