@@ -373,7 +373,10 @@ func TestAgentPluginLifecycleEndToEnd(t *testing.T) {
 	t.Setenv(config.EnvLang, "en")
 	t.Setenv(config.EnvLangCLI, "1")
 	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
-	t.Setenv("TMPDIR", t.TempDir())
+	reviewTemp := t.TempDir()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, reviewTemp)
+	}
 
 	// Isolate the working directory in a temporary git repository with a bare origin.
 	fixtureRepo := initGitRepoWithBareOrigin(t)

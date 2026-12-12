@@ -313,7 +313,8 @@ func TestRegistryRejectsSymlinkAndDirectory(t *testing.T) {
 }
 
 func TestLegacyConfigJSONProtocolFieldsIgnoredAndConfigDirMisplaced(t *testing.T) {
-	claudeDir := filepath.Join(t.TempDir(), "my-claude")
+	dirs := t.TempDir()
+	claudeDir := filepath.Join(dirs, "my-claude")
 	base, _ := json.Marshal(DefaultConfig())
 	var root map[string]any
 	if err := json.Unmarshal(base, &root); err != nil {
@@ -325,10 +326,10 @@ func TestLegacyConfigJSONProtocolFieldsIgnoredAndConfigDirMisplaced(t *testing.T
 			"args": map[string]any{"start": []string{"--x"}},
 		},
 		"cursor": map[string]any{
-			"config_dir": "/tmp/custom-cursor",
+			"config_dir": filepath.Join(dirs, "custom-cursor"),
 		},
 		"external": map[string]any{
-			"config_dir":         "/tmp/external",
+			"config_dir":         filepath.Join(dirs, "external"),
 			"executor_code_mode": true,
 		},
 		"claude": map[string]any{
