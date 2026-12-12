@@ -104,8 +104,7 @@ func commandRemoteDismiss(cfg *config.Config, task string, timeout float64) erro
 		return err
 	}
 	if pane.Gone {
-		journal.Value.Phase = "complete"
-		if err := journal.Save(); err != nil {
+		if err := saveDismiss(journal, false, true); err != nil {
 			return err
 		}
 		dismissed(t("remote.execution_target_gone", card.TaskID, local.Window), "target_gone")
@@ -141,19 +140,36 @@ func commandRemoteDismiss(cfg *config.Config, task string, timeout float64) erro
 	if err != nil {
 		return err
 	}
-	journal.Value.Phase = "exiting"
-	if err := journal.Save(); err != nil {
+	if err := saveDismiss(journal, true, false); err != nil {
 		return err
 	}
 	if err := exit.send(session, exitCommand, timeout); err != nil {
 		return err
 	}
-	journal.Value.Phase = "complete"
-	if err := journal.Save(); err != nil {
+	if err := saveDismiss(journal, false, false); err != nil {
 		return err
 	}
 	dismissed(t("remote.execution_dismissed", card.TaskID), "dismissed")
 	return nil
+}
+
+// saveDismiss records intent before a send and completion after a send or
+// an observed disappearance. A rejected transition never touches the receipt.
+func saveDismiss(journal *remote.ActionJournal, send, gone bool) error {
+	p := clientlocalguards.Params{}
+	_, ok := clientlocalguards.Step(clientlocalguards.Initial(p), clientlocalguards.DismissWrite{
+		Prepared: journal.Value.Phase == "prepared", Exiting: journal.Value.Phase == "exiting",
+		Send: send, Gone: gone,
+	}, p)
+	if !ok {
+		return takeoverError("remote.launch_reconciliation_required", journal.Path)
+	}
+	if send {
+		journal.Value.Phase = "exiting"
+	} else {
+		journal.Value.Phase = "complete"
+	}
+	return journal.SaveDurable()
 }
 
 // agentOnlySession reports whether the card session is only the agent of the

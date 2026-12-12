@@ -919,6 +919,26 @@ var vectorEvents = []Event{
 	ForgetExecuteCheck{OwnsServer: true, SameTask: true, SameProject: false, StopUnfinished: true},
 	ForgetExecuteCheck{OwnsServer: true, SameTask: true, SameProject: true, StopUnfinished: false},
 	ForgetExecuteCheck{OwnsServer: true, SameTask: true, SameProject: true, StopUnfinished: true},
+	DismissWrite{Prepared: false, Exiting: false, Send: false, Gone: false},
+	DismissWrite{Prepared: false, Exiting: false, Send: false, Gone: true},
+	DismissWrite{Prepared: false, Exiting: false, Send: true, Gone: false},
+	DismissWrite{Prepared: false, Exiting: false, Send: true, Gone: true},
+	DismissWrite{Prepared: false, Exiting: true, Send: false, Gone: false},
+	DismissWrite{Prepared: false, Exiting: true, Send: false, Gone: true},
+	DismissWrite{Prepared: false, Exiting: true, Send: true, Gone: false},
+	DismissWrite{Prepared: false, Exiting: true, Send: true, Gone: true},
+	DismissWrite{Prepared: true, Exiting: false, Send: false, Gone: false},
+	DismissWrite{Prepared: true, Exiting: false, Send: false, Gone: true},
+	DismissWrite{Prepared: true, Exiting: false, Send: true, Gone: false},
+	DismissWrite{Prepared: true, Exiting: false, Send: true, Gone: true},
+	DismissWrite{Prepared: true, Exiting: true, Send: false, Gone: false},
+	DismissWrite{Prepared: true, Exiting: true, Send: false, Gone: true},
+	DismissWrite{Prepared: true, Exiting: true, Send: true, Gone: false},
+	DismissWrite{Prepared: true, Exiting: true, Send: true, Gone: true},
+	DismissRecheck{Gone: false, SameContainer: false},
+	DismissRecheck{Gone: false, SameContainer: true},
+	DismissRecheck{Gone: true, SameContainer: false},
+	DismissRecheck{Gone: true, SameContainer: true},
 }
 
 func encodeParams(p Params) string {
@@ -982,6 +1002,10 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("forgetRecordFile", "tree", vectortest.Str(forgetTreeNames[ev.Tree]), "headerValid", vectortest.Bool(ev.HeaderValid), "knownNamespace", vectortest.Bool(ev.KnownNamespace), "ownedServer", vectortest.Bool(ev.OwnedServer), "namespaceMatches", vectortest.Bool(ev.NamespaceMatches), "bodyValid", vectortest.Bool(ev.BodyValid), "stopUnfinished", vectortest.Bool(ev.StopUnfinished))
 	case ForgetExecuteCheck:
 		return vectortest.Event("forgetExecuteCheck", "ownsServer", vectortest.Bool(ev.OwnsServer), "sameTask", vectortest.Bool(ev.SameTask), "sameProject", vectortest.Bool(ev.SameProject), "stopUnfinished", vectortest.Bool(ev.StopUnfinished))
+	case DismissWrite:
+		return vectortest.Event("dismissWrite", "prepared", vectortest.Bool(ev.Prepared), "exiting", vectortest.Bool(ev.Exiting), "send", vectortest.Bool(ev.Send), "gone", vectortest.Bool(ev.Gone))
+	case DismissRecheck:
+		return vectortest.Event("dismissRecheck", "gone", vectortest.Bool(ev.Gone), "sameContainer", vectortest.Bool(ev.SameContainer))
 	}
 	return "null"
 }

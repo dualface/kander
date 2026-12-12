@@ -335,6 +335,7 @@ func TestMechanicalFixAndNonMechanicalRerunGate(t *testing.T) {
 					t.Fatal(e)
 				}
 				claims, e := ReviewMechanicalClaims(v, r)
+				checkMechanicalRejections(t, v, r, claims)
 				if e != nil {
 					t.Fatal(e)
 				}
@@ -731,5 +732,55 @@ func TestBatchCloseVerifiesEveryPredecessorCopy(t *testing.T) {
 	progress, err := ReviewTaskProgress(root, member)
 	if err != nil || progress.Status != "closed" {
 		t.Fatalf("member after three batches: %+v, %v", progress, err)
+	}
+}
+
+func checkMechanicalRejections(t *testing.T, v ReviewBatchView, r ReviewCloseRequest, claims []ReviewMechanicalGit) {
+	t.Helper()
+	if len(claims) != 1 {
+		t.Fatalf("expected one claim, got %d", len(claims))
+	}
+	base := r.Mechanical[0]
+	extra := base
+	extra.RecordID += "-other"
+	for _, rows := range [][]ReviewMechanicalAssessment{nil, {base, base}, {base, extra}} {
+		r.Mechanical = rows
+		if _, err := ReviewMechanicalClaims(v, r); err == nil {
+			t.Fatal("missing, duplicate or unused assessment accepted")
+		}
+	}
+	for name, change := range map[string]func(*ReviewMechanicalAssessment){
+		"author":    func(a *ReviewMechanicalAssessment) { a.Author += "x" },
+		"finding":   func(a *ReviewMechanicalAssessment) { a.Finding.FindingID += "x" },
+		"category":  func(a *ReviewMechanicalAssessment) { a.Category += "x" },
+		"reported":  func(a *ReviewMechanicalAssessment) { a.ReportedCategory += "x" },
+		"report":    func(a *ReviewMechanicalAssessment) { a.ReportHash += "x" },
+		"commit":    func(a *ReviewMechanicalAssessment) { a.FixCommit += "x" },
+		"basis":     func(a *ReviewMechanicalAssessment) { a.Basis = " " },
+		"facts":     func(a *ReviewMechanicalAssessment) { a.Facts = " " },
+		"length":    func(a *ReviewMechanicalAssessment) { a.DiffHash = "abcd" },
+		"hex":       func(a *ReviewMechanicalAssessment) { a.DiffHash = strings.Repeat("g", 64) },
+		"empty":     func(a *ReviewMechanicalAssessment) { a.Paths = nil },
+		"order":     func(a *ReviewMechanicalAssessment) { a.Paths = []string{"b", "a"} },
+		"duplicate": func(a *ReviewMechanicalAssessment) { a.Paths = []string{"a", "a"} },
+		"escape":    func(a *ReviewMechanicalAssessment) { a.Paths = []string{"../a"} },
+		"unclean":   func(a *ReviewMechanicalAssessment) { a.Paths = []string{"a/../b"} },
+		"absolute":  func(a *ReviewMechanicalAssessment) { a.Paths = []string{"/a"} },
+		"unsafe":    func(a *ReviewMechanicalAssessment) { a.Paths = []string{"a\nb"} },
+	} {
+		row := base
+		change(&row)
+		r.Mechanical = []ReviewMechanicalAssessment{row}
+		if _, err := ReviewMechanicalClaims(v, r); err == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+	r.Mechanical = []ReviewMechanicalAssessment{base}
+	altered := claims[0]
+	altered.Paths = []string{"other"}
+	for _, rows := range [][]ReviewMechanicalGit{nil, {altered}, {claims[0], claims[0]}} {
+		if verifyMechanicalEvidence(v, r, ReviewGitEvidence{Mechanical: rows}) == nil {
+			t.Error("unbound Git evidence accepted")
+		}
 	}
 }

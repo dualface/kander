@@ -507,3 +507,45 @@ func TestRemoteDismissRefusesAnUnverifiableSessionIdentity(t *testing.T) {
 		t.Fatal("a terminal operation ran against an unverified pane")
 	}
 }
+
+func TestRemoteDismissFlushFailurePreventsSend(t *testing.T) {
+	d := newRemoteDismiss(t, "dismiss-flush")
+	d.retain(t, nil)
+	bindDismissProcess(t, "", "")
+	calls := 0
+	t.Cleanup(remote.UseActionSyncForTest(func(root, path string) error {
+		calls++
+		return os.ErrPermission
+	}))
+	if code, _, _ := d.run(t); code == 0 || calls != 1 {
+		t.Fatalf("exit %d, flush calls %d", code, calls)
+	}
+	if d.terminalLog("prompt") || d.terminalLog("close") {
+		t.Fatal("sent exit after failed flush")
+	}
+	if code, _, _ := d.run(t); code == 0 || calls != 1 || d.terminalLog("prompt") || d.terminalLog("close") {
+		t.Fatalf("uncertain send replayed, code %d calls %d", code, calls)
+	}
+}
+
+func TestRemoteDismissFlushesBothLiveTransitions(t *testing.T) {
+	d := newRemoteDismiss(t, "dismiss-steps")
+	d.retain(t, nil)
+	bindDismissProcess(t, "", "")
+	var phases []string
+	t.Cleanup(remote.UseActionSyncForTest(func(root, path string) error {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var receipt struct{ Phase string }
+		if err = json.Unmarshal(data, &receipt); err != nil {
+			return err
+		}
+		phases = append(phases, receipt.Phase)
+		return nil
+	}))
+	if code, _, out := d.run(t); code != 0 || strings.Join(phases, ",") != "exiting,complete" {
+		t.Fatalf("exit %d, flushed %v, %s", code, phases, out)
+	}
+}

@@ -492,7 +492,18 @@ theorem witness_client_guards_reachable :
   · exact .step _ h0 (dismissScenePreRPC_lazy_mismatch (fun _ => 0) initClg true true)
   · exact .step _ h0 (forgetRecordFile_projects_damaged_dual_action (fun _ => 0) initClg true false)
 
+theorem dismiss_write_spec (pm : Params) (prepared exiting send gone : Bool) :
+    (step M pm (initial M pm) ⟨"dismissWrite", [boolV prepared, boolV exiting, boolV send, boolV gone]⟩).isSome =
+      ((prepared != exiting) && (if send then prepared && !gone else exiting || gone)) := by
+  cases prepared <;> cases exiting <;> cases send <;> cases gone <;> rfl
+
+theorem dismiss_recheck_spec (pm : Params) (gone same : Bool) :
+    (step M pm (initial M pm) ⟨"dismissRecheck", [boolV gone, boolV same]⟩).isSome =
+      (!gone && same) := by
+  cases gone <;> cases same <;> rfl
+
 def audited : List Lean.Name := [
+  ``dismiss_write_spec, ``dismiss_recheck_spec,
   ``wellTyped,
   ``reachable_inv,
   ``credentialHeadCheck_iff,

@@ -7,7 +7,7 @@ local_execution,request_receipt,host_forget,host_forget_probe,host_forget_plan}.
 and `internal/takeover/{dismiss_remote,dismiss}.go`).
 
 Evaluates every pure multi-boolean / enum guard at `depth := 1` (`events := []`,
-100% exhaustive, 876 vectors) while preserving lazy RPC and filesystem I/O
+100% exhaustive, 888 vectors) while preserving lazy RPC and filesystem I/O
 short-circuiting in the Go shells.
 -/
 namespace KanderFormal.Machines.ClientLocalGuards
@@ -368,6 +368,22 @@ def forgetExecuteCheckEvent : EventDecl where
         (fevLit "allowRemove"))
   )]
 
+/-- A missing pane permits direct completion. A live pane requires a durable
+exiting intent before the send and can complete only after that send. -/
+def dismissWriteEvent : EventDecl where
+  name := "dismissWrite"
+  args := [boolArg "prepared", boolArg "exiting", boolArg "send", boolArg "gone"]
+  guard := andE (ne (a "prepared") (a "exiting"))
+    (.ite (a "send") (andE (a "prepared") (notE (a "gone")))
+      (orE (a "exiting") (a "gone")))
+  assigns := []
+
+def dismissRecheckEvent : EventDecl where
+  name := "dismissRecheck"
+  args := [boolArg "gone", boolArg "sameContainer"]
+  guard := andE (notE (a "gone")) (a "sameContainer")
+  assigns := []
+
 def clientLocalGuardsMachine : Machine where
   name := "clientlocalguards"
   enums := [
@@ -436,7 +452,9 @@ def clientLocalGuardsMachine : Machine where
     forgetProbeClassifyEvent,
     forgetPolicyFileEvent,
     forgetRecordFileEvent,
-    forgetExecuteCheckEvent
+    forgetExecuteCheckEvent,
+    dismissWriteEvent,
+    dismissRecheckEvent
   ]
   queries := []
 

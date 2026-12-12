@@ -9,6 +9,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/launch"
 	"github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/internal/statemachine/clientlocalguards"
 	"github.com/dualface/kander/v2/internal/terminal"
 	"github.com/dualface/kander/v2/internal/worker"
 )
@@ -112,15 +113,18 @@ func stopWorkerPane(ctx context.Context, backend terminal.Backend, program strin
 			if target != nil {
 				// Recheck the pane after process collection. The signal itself uses a
 				// pinned process handle, so PID reuse cannot redirect it.
+				boot, err := process.BootIdentity()
+				if err != nil {
+					return err
+				}
 				current, err := backend.PaneFacts(ctx, conn, address.Pane)
 				if err != nil {
 					return err
 				}
-				if err := sameWorkerPane(ctx, backend, current, session, lookup); err != nil {
-					return err
+				if !workerPaneStillOwned(current, address) {
+					return errors.New("lost execution pane disappeared or moved to another container")
 				}
-				boot, err := process.BootIdentity()
-				if err != nil {
+				if err := sameWorkerPane(ctx, backend, current, session, lookup); err != nil {
 					return err
 				}
 				err = process.TerminateObserved(ctx, *target, boot)
@@ -150,4 +154,13 @@ func stopWorkerPane(ctx context.Context, backend terminal.Backend, program strin
 		_, err = processWaitExit(backend, program, address, session, 10, lookup)
 	}
 	return err
+}
+
+// workerPaneStillOwned checks the second observation taken after process collection.
+func workerPaneStillOwned(current terminal.PaneFacts, address terminal.Address) bool {
+	p := clientlocalguards.Params{}
+	_, ok := clientlocalguards.Step(clientlocalguards.Initial(p), clientlocalguards.DismissRecheck{
+		Gone: current.Gone, SameContainer: current.Container == address.Container,
+	}, p)
+	return ok
 }

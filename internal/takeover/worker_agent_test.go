@@ -72,3 +72,28 @@ func TestWorkerStopReadinessOnlyLooksTheProgramUp(t *testing.T) {
 		t.Fatal("the readiness check typed into the pane")
 	}
 }
+
+func TestWorkerPaneStillOwnedAfterProcessCollection(t *testing.T) {
+	_, address, ok := terminal.ParseWindow("herdr:w1:t8:w1:p8")
+	if !ok || address.Container == "" {
+		t.Fatal("fixture needs an owned container")
+	}
+	current := terminal.PaneFacts{Container: address.Container}
+	if !workerPaneStillOwned(current, address) {
+		t.Fatal("stable container refused")
+	}
+	current.Gone = true
+	if workerPaneStillOwned(current, address) {
+		t.Fatal("disappeared pane accepted")
+	}
+	current.Gone = false
+	current.Container = ""
+	if workerPaneStillOwned(current, address) {
+		t.Fatal("missing container accepted")
+	}
+	_, other, _ := terminal.ParseWindow("herdr:w1:t9:w1:p8")
+	current.Container = other.Container
+	if workerPaneStillOwned(current, address) {
+		t.Fatal("moved pane accepted")
+	}
+}
