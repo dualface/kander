@@ -33,7 +33,7 @@ private def obligation : ReviewObligation.St :=
     recRoles := fun _ => false, recFloor := 0, recReleased := false }
 private def window : ReviewBatchClosure.SealWindow :=
   ⟨1, 1, [1], fun _ => false, fun _ => obligation, [], [⟨1, true, false⟩], true⟩
-private def roster : PlanRoster := ⟨1, window, plan, ⟨true, 1, 1, false, 0⟩, []⟩
+private def roster : PlanRoster := ⟨1, window, plan, ⟨true, 1, 1, false, 0⟩, [], []⟩
 private def rows : List ReviewedDelivery.SourceRow :=
   [⟨⟨1, 1, 1⟩, .inr (JointReviewProgress.snapshotFromRecord ⟨1, "exec", 1, 1, "head"⟩ [])⟩]
 private def pending : PreExistingDispatchProgress.PreExistingJointState :=
@@ -95,6 +95,7 @@ theorem seed_inv (cfg : UnifiedConfig) (clear : Bool) : UnifiedInv (config cfg) 
   reviewSealedRequiresCleared := by intro h; cases h
   reviewClearedValid := by intro h; cases h
   residualCons := residual_inv clear
+  idsSyncResidual := rfl
   goalsSyncResidual := rfl
   startOrderInv := StartOrderWorkerProgress.init_joint_inv _
   workerReqInv := WorkerRequestProgress.init_joint_inv _ _ _ _
@@ -280,6 +281,7 @@ theorem takeover_freezes_pending_projection (cfg : UnifiedConfig) :
     cases eq
     have bad := (bound.2 successor (List.mem_singleton_self _)).2.1
     cases bad
+  | stepDetach _ _ _ _ _ _ _ idle => exact False.elim idle
   | _ => rfl
 
 /-- The same report write is blocked before startup and after the board
@@ -352,7 +354,7 @@ theorem conflicting_member_blocks_publication (cfg : UnifiedConfig) :
       intro v step hp
       cases step with
       | stepReviewPub _ bound _ => exact denied (hp ▸ bound)
-      | stepRoster active _ update _ => exact roster_locked cfg active update
+      | stepRoster active _ update _ _ => exact roster_locked cfg active update
       | _ => cases congrArg ReviewPublicationProgress.MultiPubState.status hp
     exact noChange _ h rfl
 
@@ -413,7 +415,12 @@ theorem live_roster_refusals (cfg : UnifiedConfig) :
   have locked : ∀ v, UnifiedStep (config cfg) (running cfg false successor) v → v.roster = some roster := by
     intro v h
     cases h with
-    | stepRoster active _ update _ => exact (roster_locked cfg active update).elim
+    | stepRoster active _ update _ _ => exact (roster_locked cfg active update).elim
+    | stepDetach _ active _ update => exact (roster_locked cfg active update).elim
+    | stepDetached _ current op =>
+      cases current
+      cases op with
+      | move _ _ _ _ get | claim _ _ _ _ _ get => simp [roster] at get
     | _ => rfl
   refine ⟨takeover_path cfg false, on cfg false, ⟨.inl rfl, rfl, rfl⟩, rfl, rfl, locked, ?_, ?_⟩
   · intro h
@@ -423,11 +430,33 @@ theorem live_roster_refusals (cfg : UnifiedConfig) :
     have eq : detachedPlan = roster := Option.some.inj (locked _ h)
     cases congrArg PlanRoster.detached eq
 
+theorem cell_requires_owner {cfg : UnifiedConfig} {u v : UnifiedState}
+    (h : UnifiedStep cfg u v) : ProtocolBound u v.control := by
+  cases h with
+  | stepControl _ scope => exact scope
+  | _ => intro k diff; exact (diff rfl).elim
+
+/-- A fresh service has no coordinator. Blocking a member is legal in the
+local machine but cannot update the shared board until the lease is held. -/
+theorem no_unowned_block (cfg : UnifiedConfig) :
+    let u := serving cfg true
+    let s := CoordinatorMember.enc ⟨0, 0, 0, 0, true, false⟩
+    Path (UnifiedStep (config cfg)) (seed cfg true) u ∧
+    ShellEnabled cfg.control u.control .coordinatorMember ⟨"block", []⟩ s ∧
+    ¬ UnifiedStep (config cfg) u { u with control := putShell u.control .coordinatorMember s } := by
+  refine ⟨boot cfg true, ⟨(on cfg true).1, (on cfg true).2, ?_⟩, ?_⟩
+  · exact CoordinatorMember.step_block (cfg.control.shellParams .coordinatorMember)
+      ⟨0, 0, 0, 0, false, false⟩ (by simp [CoordinatorMember.Fits])
+  · intro h
+    have auth := cell_requires_owner h .coordinatorMember (by intro eq; cases eq)
+    exact Nat.zero_ne_one auth.1.1
+
 end KanderFormal.Proofs.UnifiedWorkflow.Prefix
 
 namespace KanderFormal.Proofs.UnifiedWorkflow
 
 def prefixAudited : List Lean.Name := [
+  ``Prefix.cell_requires_owner, ``Prefix.no_unowned_block,
   ``Prefix.seed_inv, ``Prefix.claim_path, ``Prefix.takeover_path, ``Prefix.old_lease_blocks_both_clients,
   ``Prefix.pending_proposal_blocks_review, ``Prefix.conflicting_member_blocks_publication,
   ``Prefix.takeover_freezes_pending_projection, ``Prefix.startup_and_import_fence,

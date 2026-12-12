@@ -1,3 +1,5 @@
+import KanderFormal.Proofs.UnifiedWorkflowRewriteWitness
+import KanderFormal.Proofs.UnifiedWorkflowMembership
 import KanderFormal.Proofs.UnifiedWorkflowProdClock
 import KanderFormal.Proofs.UnifiedWorkflow
 
@@ -36,9 +38,55 @@ theorem delivery_frame {u v : UnifiedState} (h : entryAllows .postTaskDeliveries
 
 theorem removal_requires_unstarted {u v : UnifiedState} (h : entryAllows .postGroupRemoveMember u v) :
     (∃ m ∈ u.multiTakeover.members, m.claim.gen = 0 ∧ m.card.col < 2) ∧
-    v.multiTakeover = u.multiTakeover := by
-  obtain ⟨_, _, m, _, _, _, _, mem, gen, col, _, rfl⟩ := h
-  exact ⟨⟨m, mem, gen, col⟩, rfl⟩
+    (∃ i m, u.multiTakeover.members[i]? = some m ∧ v.multiTakeover = detachGroup u.multiTakeover i) := by
+  obtain ⟨_, _, m, _, _, _, _, mem, gen, col, _, i, get, rfl⟩ := h
+  exact ⟨⟨m, mem, gen, col⟩, i, m, get, rfl⟩
+
+/-- Ordered IDs ensure erasing a peer removes its only occurrence. The result
+is independent of its position, even after earlier removals shifted indices. -/
+theorem detach_removes_id {mt : MultiState} {i : Nat} {m : MemberSlot}
+    (inv : MultiTakeoverProgress.MultiInv mt) (slot : mt.members[i]? = some m) :
+    m.taskID ∉ (detachGroup mt i).members.map MemberSlot.taskID := by
+  have distinct : (mt.members.map MemberSlot.taskID).Nodup := inv.idsOrdered.imp Nat.ne_of_lt
+  have found : (mt.members.map MemberSlot.taskID)[i]? = some m.taskID := by
+    rw [List.getElem?_map, slot]; rfl
+  rw [show (detachGroup mt i).members = mt.members.eraseIdx i by rfl, erase_map]
+  intro present
+  obtain ⟨j, lt, ne, eq⟩ := List.mem_eraseIdx_iff_getElem.mp present
+  exact ne ((List.Nodup.getElem?_inj lt distinct).mp (by rw [List.getElem?_eq_getElem lt, eq, found]))
+
+private theorem cleanup_excludes_missing {mt : MultiState} {id : Nat}
+    (absent : id ∉ mt.members.map MemberSlot.taskID) :
+    id ∉ (renderCleanup mt).tasks ∧ id ∉ (renderCleanup mt).terminated := by
+  have skip (pred : MemberSlot → Bool) :
+      id ∉ ((mt.members.filter (·.inGroup)).filter pred).map MemberSlot.taskID :=
+    fun h => absent (((List.filter_sublist.trans List.filter_sublist).map MemberSlot.taskID).subset h)
+  simp only [renderCleanup]
+  split
+  · exact ⟨skip _, skip _⟩
+  · simp
+
+/-- A production remove transfers the selected card out of every future
+group lookup. This covers the slot required by claim and completion, the
+delivery route, both reservation views and the two cleanup lists. -/
+theorem removed_peer_excluded {cfg : UnifiedConfig} {u v : UnifiedState}
+    (inv : UnifiedInv cfg u) (remove : entryAllows .postGroupRemoveMember u v) :
+    ∃ m ∈ u.multiTakeover.members, ∃ r card,
+      v.roster = some r ∧ r.detached.head? = some (m.taskID, card) ∧
+      ∀ w, WorkflowProgress.Path (UnifiedStep cfg) v w →
+        (∀ (j : Nat) (n : MemberSlot), w.multiTakeover.members[j]? = some n → n.taskID ≠ m.taskID) ∧
+        (∀ a : Attestation, a.taskID = m.taskID → ∀ n, ¬a.Valid w.multiTakeover n) ∧
+        rosterMemberMap w.multiTakeover.members m.taskID = none ∧
+        (∀ gen, (m.taskID, gen) ∉ rosterPairs w.multiTakeover.members) ∧
+        m.taskID ∉ (renderCleanup w.multiTakeover).tasks ∧
+        m.taskID ∉ (renderCleanup w.multiTakeover).terminated := by
+  obtain ⟨_, r, m, card, _, _, _, mem, _, _, transfer, i, slot, rfl⟩ := remove
+  refine ⟨m, mem, r, card, rfl, by rw [transfer]; rfl, ?_⟩
+  intro w path
+  have out : m.taskID ∉ groupIDs (withoutPeer u r i) := detach_removes_id inv.multiInv slot
+  obtain ⟨lookup, delivery, reserve, pairs⟩ := absent_peer_stays_out path out
+  exact ⟨lookup, delivery, reserve, pairs,
+    cleanup_excludes_missing (fun h => out ((membership_conservation path).1.subset h))⟩
 
 namespace CoreExamples
 
@@ -244,7 +292,7 @@ theorem only_unstarted_peers_detach :
     (∃ q, evalProdWrite witnessUnifiedConfig holder (.core (removal false)) = .accepted q ∧
       ProdStep witnessUnifiedConfig holder q ∧
       activeIDs (project q).multiTakeover (project q).roster = [1, 2, 3] ∧
-      (project q).multiTakeover.members = leased.multiTakeover.members) ∧
+      (project q).multiTakeover.members = leased.multiTakeover.members.eraseIdx 3) ∧
     ProdRefused witnessUnifiedConfig holder (.core (removal true)) .invalidTransition holder ∧
     AtFirstClaim ∧ (∀ v, ¬entryAllows .postGroupRemoveMember (project p) v) ∧
     ProdRefused cfg p (.routeDispatch .postGroupRemoveMember none reviewed) .routeDisallowed p := by
@@ -263,9 +311,91 @@ theorem only_unstarted_peers_detach :
     ⟨_, success, (core_write_refines success).1, rfl, rfl⟩, rfl, reached, blocked,
     refuse_wrong_handler submit (blocked _)⟩
 
+/- A real removal leaves three group rows and transfers the fourth to the
+independent claim store. An ordinary group member can still advance. -/
+set_option maxRecDepth 10000 in
+set_option maxHeartbeats 3000000 in
+theorem detached_task_claims_independently :
+    ∃ q : ProdState, evalProdWrite witnessUnifiedConfig holder (.core (removal false)) = .accepted q ∧
+      ProdStep witnessUnifiedConfig holder q ∧
+      (project q).residual.slots.map (·.taskID) = ["t1", "t2", "t3"] ∧
+      ∃ v, WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) (project q) v ∧
+        groupIDs v = [1,2,3] ∧
+        (∃ r, v.roster = some r ∧ r.detached = [(4, ⟨2,true,0,false⟩)] ∧
+          r.soloClaims = [(4, ⟨true,2,1,true⟩)]) ∧
+        (∀ a : Attestation, a.taskID = 4 → ∀ m, ¬a.Valid v.multiTakeover m) ∧
+        rosterMemberMap v.multiTakeover.members 4 = none ∧
+        (∀ gen, (4,gen) ∉ rosterPairs v.multiTakeover.members) ∧
+        v.multiTakeover.members[0]?.map (·.card.col) = some 1 := by
+  let q := applyUnifiedToProd holder none
+    (match executeCore witnessUnifiedConfig leased (removal false) with
+     | some m => m.next
+     | none => leased)
+  have ok : evalProdWrite witnessUnifiedConfig holder (.core (removal false)) = .accepted q := rfl
+  let u := project q
+  let r : PlanRoster := ⟨1, window, Rework.witnessPlan, ⟨true,2,1,false,0⟩, [], []⟩
+  let base := u.roster.getD r
+  have hr : u.roster = some base := rfl
+  have ready : WritesReady u.control :=
+    ⟨servingControlPlane_ready _ _ _, servingControlPlane_policyBindingReady _ _ _⟩
+  let todo : CardLifecycle.Card := ⟨1,true,0,false⟩
+  let working : CardLifecycle.Card := ⟨2,true,0,false⟩
+  let one := { base with detached := [(4,todo)] }
+  let two := { one with detached := [(4,working)], soloClaims := [(4, ⟨true,2,1,true⟩)] }
+  let t := { u with roster := some one }
+  let w := { t with roster := some two }
+  have next : UnifiedStep witnessUnifiedConfig u t :=
+    .stepDetached false hr (.move 0 4 ⟨0,false,0,false⟩ todo rfl (by decide) rfl
+      (by rw [CardLifecycle.step_move]; rfl)) ready
+  have claim : UnifiedStep witnessUnifiedConfig t w :=
+    .stepDetached true (r := one) rfl (.claim 0 4 todo working ⟨true,2,1,true⟩ rfl
+      (by decide) (by decide) rfl (by rw [CardLifecycle.step_move]; rfl)
+      (by rw [ServerClaim.step_claim]; rfl)) ready
+  let v := { w with multiTakeover := { w.multiTakeover with
+    members :=
+    setSlot w.multiTakeover.members 0 { initSlot 1 .deliver with card := todo } } }
+  have group : UnifiedStep witnessUnifiedConfig w v :=
+    .stepMultiTakeover rfl (by intro h; cases h)
+      (.advanceToTodo (m := initSlot 1 .deliver) (idx := 0) (c' := todo) rfl rfl
+        (by rw [CardLifecycle.step_move]; rfl))
+      (.inl (by
+        intro m mem hd
+        rcases MultiTakeoverProgress.mem_setSlot_iff mem with rfl | old
+        · cases hd
+        · exact ⟨m, old, rfl, hd⟩)) ready
+  have path : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) u v :=
+    .cons next (.cons claim (.cons group (.nil _)))
+  obtain ⟨_, denied, snapshot, pairs⟩ := absent_peer_stays_out path (id := 4) (by decide)
+  exact ⟨q, ok, (core_write_refines ok).1, rfl, v, path, rfl,
+    ⟨two,rfl,rfl,rfl⟩, denied, snapshot, pairs, rfl⟩
+
+/-- Even a well-formed second checkpoint claim cannot replace a live holder. -/
+theorem live_holder_fences_checkpoint :
+    WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) groupSeed leased ∧
+    CheckpointClaim leased.multiTakeover
+      { leased.multiTakeover with coord := ⟨1, 2, true⟩ } leased.roster ∧
+    ∀ v, ¬ entryAllows .postGroupClaim leased v := by
+  refine ⟨group_path, ?_, ?_⟩
+  · unfold CheckpointClaim
+    dsimp only
+    rw [Coordinator.step_claim _ _ (by decide) (by decide)]
+    rfl
+  · intro v h
+    obtain ⟨_, ⟨g, room, d, claim⟩, _⟩ := h
+    unfold CoordEvent at claim
+    rw [ServerGroupLease.step_claim] at claim
+    have valid : ServerGroupLease.Valid leased.multiTakeover.coord := ⟨rfl, rfl⟩
+    simp [valid] at claim
+
 end CoreExamples
 
 def requestAudited : List Lean.Name := [
+  ``CoreExamples.live_holder_fences_checkpoint,
+  ``Rewrite.rewrite_advances_authority, ``Rewrite.stale_server_snapshot_refused,
+  ``Rewrite.stale_remote_snapshot_refused,
+  ``detach_removes_id, ``removed_peer_excluded,
+  ``detachGroup_inv, ``detachResidual_inv, ``membership_conservation, ``no_detach_preserves_intent,
+  ``absent_peer_stays_out, ``CoreExamples.detached_task_claims_independently,
   ``Attestation.Valid.preserve, ``Attestation.Valid.recorded, ``witnessInitialUnified_inv,
   ``ledgerAllows, ``ledgerNotRenew, ``core_write_refines, ``core_write_refusal, ``delivery_frame,
   ``removal_requires_unstarted,

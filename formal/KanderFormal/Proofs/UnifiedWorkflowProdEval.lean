@@ -116,8 +116,14 @@ private def attachPlan (u : UnifiedState) (id : Nat) (z : Coordinator.Gp) :
     | jointReview j =>
       cases j with
       | schedule p _ _ w _ _ _ | rework p _ _ _ _ _ _ w _ _ _ _ =>
-        exact some ⟨⟨id, w, p, z, []⟩, .inr ⟨hr, rfl⟩, by rw [hc]; exact ⟨rfl, rfl⟩⟩
+        exact some ⟨⟨id, w, p, z, [], []⟩, .inr ⟨hr, rfl, rfl⟩, by rw [hc]; exact ⟨rfl, rfl⟩⟩
       | _ => exact none
+
+private instance (p : Option PreExistingDispatchProgress.PreExistingJointState) :
+    Decidable (DispatchClear p) := by
+  cases p with
+  | none => exact isTrue trivial
+  | some x => cases x <;> unfold DispatchClear <;> infer_instance
 
 private def detach (cfg : UnifiedConfig) (u : UnifiedState) (ready : WritesReady u.control)
     (r : PlanRoster) (current : ActivePlan u r) (params : Params)
@@ -125,7 +131,7 @@ private def detach (cfg : UnifiedConfig) (u : UnifiedState) (ready : WritesReady
   let mt := u.multiTakeover
   let lease := mt.coord
   let gp := mt.bounds.coordParams
-  let z := r.coordinator
+  let z := checkpointOf mt (some r)
   let z' : Coordinator.Gp := ⟨z.exists_, z.rev + 1, z.epoch, false, req.blockedAfter⟩
   match hm : mt.members[index]? with
   | none => none
@@ -158,8 +164,10 @@ private def detach (cfg : UnifiedConfig) (u : UnifiedState) (ready : WritesReady
             params req m c' z' member hr.2.1 hr.2.2.1
             (by simpa using hp) hr.2.2.2.1 free
             (.remove z z' c c' r.window h.1 h.2.1 h.2.2.1 h.2.2.2.1 h.2.2.2.2)
-          some ⟨.postGroupRemoveMember, _, .stepRoster current hr.1 move ready,
-            ⟨_, _, m, c', current, hr.1, move, member, free.1, free.2, rfl, rfl⟩, by decide⟩
+          if idle : DispatchClear u.preDispatch then
+            some ⟨.postGroupRemoveMember, _, .stepDetach index current hr.1 move hm rfl free idle ready,
+              ⟨_, _, m, c', current, hr.1, move, member, free.1, free.2, rfl, index, hm, rfl⟩, by decide⟩
+          else none
         else none
       else none
     else none
@@ -197,7 +205,11 @@ def executeCore (cfg : UnifiedConfig) (u : UnifiedState) (req : CoreWrite) :
           match h : step k.machine (cp.shellParams k) (c.shell k) e with
           | none => none
           | some s => some ⟨ledgerOwner e, _,
-              .stepControl (.shell k (e := e) ⟨ready, idle, h⟩), ledgerAllows h, ledgerNotRenew e⟩
+              .stepControl (.shell k (e := e) ⟨ready, idle, h⟩) (by
+                intro j diff
+                by_cases eq : j = k
+                · subst j; trivial
+                · exact (diff (by simp [putShell, eq])).elim), ledgerAllows h, ledgerNotRenew e⟩
         else none
       else none
     | .deliver a =>
@@ -225,7 +237,7 @@ def executeCore (cfg : UnifiedConfig) (u : UnifiedState) (req : CoreWrite) :
         | none => none
         | some r =>
           if idle : PolicyBindingReady c then
-            detach cfg u ⟨ready, idle⟩ r.val r.property (cp.shellParams .coordinator) index request
+            detach cfg u ⟨ready, idle⟩ r.val r.property cp.checkpointParams index request
           else none
       else none
   else none

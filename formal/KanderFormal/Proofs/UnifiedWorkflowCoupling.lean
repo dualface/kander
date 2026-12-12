@@ -45,6 +45,15 @@ structure PlanRoster where
   plan : ReviewBatchDispositions.Plan
   coordinator : Coordinator.Gp
   detached : List (Nat × CardLifecycle.Card) := []
+  soloClaims : List (Nat × ServerClaim.Cl) := []
+
+def checkpointExtra (r : Option PlanRoster) : Nat :=
+  r.elim 0 fun x => x.coordinator.rev - x.coordinator.epoch
+
+/-- The lease owns the epoch. Non-claim revisions survive a change of holder. -/
+def checkpointOf (s : MultiState) (r : Option PlanRoster) : Coordinator.Gp :=
+  ⟨decide (0 < s.coord.gen), s.coord.gen + checkpointExtra r, s.coord.gen,
+    false, r.elim 0 fun x => x.coordinator.blocked⟩
 
 def activeIDs (mt : MultiState) (roster : Option PlanRoster) : List Nat :=
   let ids := (mt.members.filter (·.inGroup)).map (·.taskID)
@@ -78,7 +87,7 @@ inductive RosterStep (mt : MultiState) :
       (free : m.taskID ∉ r.window.memberIDs)
       (unclaimed : m.claim.gen = 0 ∧ m.card.col < 2)
       (auth : AuthorizedRemoveMemberStep mt.bounds.coordParams params MultiBounds.cardParams
-        mt.coord req (r.coordinator, m.card, r.window)
+        mt.coord req (checkpointOf mt (some r), m.card, r.window)
           (coord', card', removePeerWindow r.window req.removedID)) :
       RosterStep mt r pub { r with
         window := removePeerWindow r.window req.removedID,

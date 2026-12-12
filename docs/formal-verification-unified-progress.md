@@ -2,10 +2,12 @@
 
 [UnifiedWorkflowProgress.lean](../formal/KanderFormal/Proofs/UnifiedWorkflowProgress.lean)
 proves `unified_workflow_progress` for invariant states with reachable
-multi-takeover, start-order and worker-request prefixes. The existing local
-order and request must have been created. The result is a finite authorized
-continuation with the requested group outcomes, a cleared review gate, a
-durably readable issue result, a settled order and three empty replay slots.
+multi-takeover, start-order and worker-request prefixes. Uncreated orders and requests remain
+unchanged, with no liveness or counter assumptions for absent work. Existing
+orders settle and existing requests drain their three replay slots. The
+finite continuation reaches the requested group outcomes, a cleared review
+gate and a durably readable issue result. The four-member witness starts and
+ends without creating either optional protocol.
 This is an existence guarantee under cooperative scheduling and delivery.
 
 ## Phase inputs
@@ -46,7 +48,11 @@ work already present in cumulative remote history.
 
 [UnifiedWorkflowProgressBoard.lean](../formal/KanderFormal/Proofs/UnifiedWorkflowProgressBoard.lean)
 projects the confirmed claims onto the corresponding residual slots in
-goal-vector order. [Holder recovery](../formal/KanderFormal/Proofs/ResidualProgressHolders.lean)
+goal-vector order. The invariant pairs every numeric task ID with its
+canonical ledger key (`t` followed by the decimal ID). The completion
+proof uses that exact key. The four-member witness records the first
+task and proves the second still cannot finish. Exchanging two same-goal
+ledger slots violates the invariant. [Holder recovery](../formal/KanderFormal/Proofs/ResidualProgressHolders.lean)
 models a successful receipt delivery. The caller must match the unfinished
 card and the dispatch round and epoch due for its phase. The dispatch kernel
 still validates execution authority. A finished card receives no active

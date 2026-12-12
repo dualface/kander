@@ -130,7 +130,11 @@ def OnlyUnstartedRemoveMember (u v : UnifiedState) : Prop :=
     RosterStep u.multiTakeover r u.reviewPub r' u.reviewPub ∧
     m ∈ u.multiTakeover.members ∧ m.claim.gen = 0 ∧ m.card.col < 2 ∧
     r'.detached = (m.taskID, card) :: r.detached ∧
-    v = { u with roster := some r', residual := installWindow u.residual r'.window }
+    ∃ i, u.multiTakeover.members[i]? = some m ∧ v = withoutPeer u r' i
+
+def OnlyDetached (claim : Bool) (u v : UnifiedState) : Prop :=
+  ∃ r r', u.roster = some r ∧ DetachedStep u.multiTakeover r claim r' ∧
+    v = { u with roster := some r' }
 
 /-- ExecutionLedger is shared by lifecycle and execution handlers. Its
 generic field event covers window, session and workspace journal writes. -/
@@ -162,6 +166,9 @@ def OnlyReviewGate (u u' : UnifiedState) : Prop := u' = { u with reviewGateClear
 def OnlyPreDispatch (u u' : UnifiedState) : Prop := u' = { u with preDispatch := u'.preDispatch }
 def OnlyDynStray (u u' : UnifiedState) : Prop := u' = { u with dynStray := u'.dynStray }
 def OnlyDynReopen (u u' : UnifiedState) : Prop := u' = { u with dynReopen := u'.dynReopen }
+def OnlyTargetCommit (u v : UnifiedState) : Prop :=
+  ∃ w w', RewriteWriteback u v.multiTakeover w w' ∧
+    v = { u with multiTakeover := v.multiTakeover, targetRewrite := some w' }
 def OnlyTargetRewrite (u u' : UnifiedState) : Prop := u' = { u with targetRewrite := u'.targetRewrite }
 def OnlyEvidenceDoc (u u' : UnifiedState) : Prop :=
   u' = { u with anchorEvidence := u'.anchorEvidence, siblingEvidences := u'.siblingEvidences }
@@ -169,7 +176,7 @@ def OnlyEvidenceDoc (u u' : UnifiedState) : Prop :=
 /-- The shell contribution to an owning route is exactly one protocol cell.
 Execution still requires its actual production event via ControlPlaneStep.shell. -/
 def shellOwner : Shell → ProdWriteEntry
-  | .coordinator | .coordinatorMember | .coordinatorEvidence | .wrapUpWitness => .postGroupReconcile
+  | .coordinatorMember | .coordinatorEvidence | .wrapUpWitness => .postGroupReconcile
   | .clientReviewRuntime | .clientReviewPair => .postReviewsRuntimeAction
   | .clientPublicationRoute | .clientPublicationChecks => .postPublications
   | .reviewFindings | .reviewMechanical => .postReviewsBatchAggregate
@@ -399,13 +406,13 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .putTaskDocument => OnlyCardMgmt u u' ∨ OnlyEvidenceDoc u u' ∨ OnlyExecutionLedger entry u u'
   | .postTaskMove =>
     OnlyCardMgmt u u' ∨ OnlyMtIntakeOrCancel u u' ∨ OnlyMtDone u u' ∨
-    OnlyResIntakeMove u u' ∨ OnlyResFinishDone u u' ∨ OnlyMtDelivery u u' ∨ OnlyExecutionLedger entry u u'
+    OnlyResIntakeMove u u' ∨ OnlyResFinishDone u u' ∨ OnlyMtDelivery u u' ∨ OnlyDetached false u u' ∨ OnlyExecutionLedger entry u u'
   | .postTaskConfirm => OnlyCardMgmtRequestConfirm u u'
   | .postTaskAssignee => OnlyCardMgmt u u'
   | .postTaskDecisionHuman | .postTaskDecisionLeader =>
     OnlyCardMgmt u u' ∨ OnlyMtIntakeOrCancel u u'
   | .postTaskDecisionMode => OnlyCardMgmt u u'
-  | .postTaskClaim => OnlyMtClaimAcquire u u' ∨ OnlyExecutionLedger entry u u'
+  | .postTaskClaim => OnlyMtClaimAcquire u u' ∨ OnlyDetached true u u' ∨ OnlyExecutionLedger entry u u'
   | .postTaskTakeover => OnlyMtClaimTakeover u u' ∨ OnlyExecutionLedger entry u u'
   | .postTaskReclaim => OnlyMtClaimReclaim u u' ∨ OnlyExecutionLedger entry u u'
   | .postTaskRenew => OnlyMtClaimRenew u u'
@@ -449,7 +456,7 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postPublicationRosterParts => OnlyReviewPub u u' ∧ PublicationRoster u.reviewPub u'.reviewPub
   | .postPublicationConfirm => OnlyReviewPub u u' ∧ PublicationConfirm u.reviewPub u'.reviewPub
   -- Coordinator group leases, membership & reconciliation/recovery
-  | .postGroupClaim => OnlyMtCoord u u' ∧ CoordClaim u.multiTakeover u'.multiTakeover
+  | .postGroupClaim => OnlyMtCoord u u' ∧ CoordClaim u.multiTakeover u'.multiTakeover ∧ CheckpointClaim u.multiTakeover u'.multiTakeover u.roster
   | .postGroupRenew => OnlyMtCoord u u' ∧ CoordRenew u.multiTakeover u'.multiTakeover
   | .postGroupObservation => OnlyMtCoord u u' ∧ CoordObserve u.multiTakeover u'.multiTakeover
   | .postGroupRelease => OnlyMtCoord u u' ∧ CoordRelease u.multiTakeover u'.multiTakeover
@@ -470,7 +477,7 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   -- Issue-result publication (mutating save/client ONLY — NEVER read-only view!)
   | .postIssuesResultsSave | .loopIssueResultClient => OnlyIssueSys u u'
   -- Background maintenance & recovery loops
-  | .loopSessionIntegrate => OnlyMtRemotePush u u' ∨ OnlyTargetRewrite u u' ∨ OnlyResTransfer u u'
+  | .loopSessionIntegrate => OnlyMtRemotePush u u' ∨ OnlyTargetRewrite u u' ∨ OnlyResTransfer u u' ∨ OnlyTargetCommit u u'
   | .loopArchiveCleanupCompaction =>
     OnlyArchiveCompactionGC u u' ∨ (OnlyResLedger u u' ∧
       (ResidualProgress.LabeledStep .prune u.residual u'.residual ∨

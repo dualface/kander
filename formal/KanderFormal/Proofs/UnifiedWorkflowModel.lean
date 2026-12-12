@@ -1,3 +1,4 @@
+import KanderFormal.Proofs.UnifiedWorkflowDetach
 import KanderFormal.Proofs.MultiTakeoverProgress
 import KanderFormal.Proofs.UnifiedWorkflowControl
 import KanderFormal.Proofs.UnifiedWorkflowCoupling
@@ -313,20 +314,33 @@ inductive ShellClaim (mt : MultiTakeoverModel.MultiState) (c : ServerClaim.Cl) :
   | terminal (done : ∃ gs, MultiTakeoverModel.multiOutcomes mt = some gs)
   | current (bound : ∃ m, mt.members.head? = some m ∧ m.inGroup = true ∧ m.claim = c)
 
+/-- The service uses numeric IDs in the takeover kernel and text keys in
+the residual ledger. Both use the same canonical identity. -/
+abbrev memberKey (m : MultiTakeoverModel.MemberSlot) := "t" ++ toString m.taskID
+
+theorem step_keys {a b : MultiTakeoverModel.MultiState}
+    (h : MultiTakeoverModel.MultiTakeoverStep a b) :
+    a.members.map memberKey = b.members.map memberKey := by
+  have e := (MultiTakeoverProgress.multi_takeover_step_preserves_intent h).2.1
+  simpa only [List.map_map, Function.comp_def] using
+    congrArg (List.map fun id : Nat => "t" ++ toString id) e
+
 /-- Do not confuse an ordinary member transition with newly reaching done. -/
 inductive FinishRecorded (r : ResidualProgress.UnifiedState) (a b : MultiTakeoverModel.MultiState) : Prop where
   | inl (unchanged : ∀ m ∈ b.members, m.card.col = 4 →
       ∃ n ∈ a.members, n.taskID = m.taskID ∧ n.card.col = 4)
-  | inr (all : ∀ sl ∈ r.slots, sl.goal = .deliver →
+  | inr (keys : r.slots.map ResidualProgress.MemberSlot.taskID = b.members.map memberKey)
+      (all : ∀ sl ∈ r.slots, sl.goal = .deliver →
       ∃ c, r.ledger.cards sl.taskID = some c ∧ c.recorded = true)
   | aligned (check : ∀ (i : Nat) (m : MultiTakeoverModel.MemberSlot), b.members[i]? = some m → m.card.col = 4 →
       (∀ n ∈ a.members, n.taskID = m.taskID → n.card.col ≠ 4) →
-      ∃ (sl : ResidualProgress.MemberSlot), ∃ c, r.slots[i]? = some sl ∧ r.ledger.cards sl.taskID = some c ∧ c.recorded = true)
+      ∃ (sl : ResidualProgress.MemberSlot), ∃ c, r.slots[i]? = some sl ∧ sl.taskID = memberKey m ∧
+        r.ledger.cards sl.taskID = some c ∧ c.recorded = true)
 
 /-- Read the very plan and seal window that the next review step uses.
 A new group can first attach its coordinator snapshot here. -/
 def ActivePlan (u : UnifiedState) (r : PlanRoster) : Prop :=
-  (u.roster = some r ∨ (u.roster = none ∧ r.detached = [])) ∧
+  (u.roster = some r ∨ (u.roster = none ∧ r.detached = [] ∧ r.soloClaims = [])) ∧
   match u.residual.core with
   | .jointReview (.schedule p _ _ w ..) | .jointReview (.rework p _ _ _ _ _ _ w ..) =>
     p = r.plan ∧ w = r.window
@@ -351,6 +365,37 @@ theorem window_preserves_slots (s : ResidualProgress.UnifiedState) (w : ReviewBa
     cases j <;> refine ⟨rfl, fun inv => ?_⟩ <;>
       exact ⟨inv.goalsMatch, inv.idsUnique, inv.coherent, inv.slotCol, inv.cardValid, inv.doneSync,
         inv.cancelSync, inv.execSync, inv.grantSync⟩
+
+def withoutPeer (u : UnifiedState) (r : PlanRoster) (i : Nat) : UnifiedState :=
+  { u with
+    preDispatch := none
+    multiTakeover := detachGroup u.multiTakeover i
+    roster := some r
+    residual := detachResidual u.residual r.window i
+    siblingEvidences := if i = 0 then u.siblingEvidences else u.siblingEvidences.eraseIdx (i-1) }
+
+def detachedCount (u : UnifiedState) := (u.roster.map (fun r => r.detached.length)).getD 0
+
+theorem ActivePlan.count {u : UnifiedState} {r} (h : ActivePlan u r) :
+    detachedCount u = r.detached.length := by
+  rcases h.1 with a | ⟨a,b,_⟩
+  · simp [detachedCount, a]
+  · simp [detachedCount, a, b]
+
+/-- A rewrite client can advance the shared server generation, reserved
+roster, receipt map or Git ref only via the corresponding business step.
+The revision/ref test excludes unrelated writes and passive clock cuts. -/
+structure RewriteWriteback (u : UnifiedState) (mt : MultiTakeoverModel.MultiState)
+    (w w' : TargetRewriteProgress.World Nat) : Prop where
+  observed : u.targetRewrite = some w
+  before : TargetBound u.multiTakeover w
+  after : TargetBound mt w'
+  service : MultiTakeoverModel.MultiTakeoverStep u.multiTakeover mt
+  changed : mt.target.rev ≠ u.multiTakeover.target.rev ∨ mt.remote.ref ≠ u.multiTakeover.remote.ref
+  gate : MultiStepRespectsReviewGate u.reviewGateCleared u.multiTakeover mt
+  sealed : u.reviewGateCleared = true
+  recorded : FinishRecorded u.residual u.multiTakeover mt
+  noIssue : u.issueSys = none
 
 /-- The delivery endpoint records evidence for the current version. A later
 move into review is a different operation with a different card revision. -/
@@ -408,6 +453,27 @@ theorem Attestation.Valid.recorded {a : Attestation} {m : MemberSlot} {mt : Mult
   rcases MultiTakeoverProgress.mem_setSlot_iff hx with rfl | old
   · exact ⟨m, List.mem_of_getElem? h.slot, rfl, done⟩
   · exact ⟨x, old, rfl, done⟩
+
+def LiveMember (mt : MultiState) : Prop :=
+  ∃ m ∈ mt.members, m.inGroup = true ∧ m.claim.held = true ∧ m.claim.live = true
+
+/-- Local execution is authorized by the owning workflow snapshot. -/
+def CellEnabled (u : UnifiedState) : Shell → Prop
+  | .coordinatorMember | .coordinatorEvidence =>
+    ServerGroupLease.Valid u.multiTakeover.coord ∧ activeIDs u.multiTakeover u.roster ≠ []
+  | .clientRequestReceipt => u.workerReq.req.st ≠ 0
+  | .clientGCAdmission => ∃ m ∈ u.multiTakeover.members, m.card.col ≥ 4
+  | .clientRebind => ¬ LiveMember u.multiTakeover ∧ ¬ ServerGroupLease.Valid u.multiTakeover.coord
+  | .wrapUpWitness => MultiTakeoverDeliveryConfirmed u.multiTakeover
+  | .workerHandover | .workerSchedule =>
+    LiveMember u.multiTakeover ∨ u.startOrder.ord.st ≠ 0 ∨ u.workerReq.req.st ≠ 0
+  | .executionLedger => True
+  | .clientReviewRuntime | .clientReviewPair | .reviewMechanical | .reviewFindings =>
+    (∃ r, ActivePlan u r) ∨ LiveMember u.multiTakeover
+  | _ => LiveMember u.multiTakeover
+
+def ProtocolBound (u : UnifiedState) (c : ControlPlaneState) : Prop :=
+  ∀ k, c.shell k ≠ u.control.shell k → CellEnabled u k
 
 /-- Top-level unified workflow transition relation coupling ALL Wave 0–3
 subsystems, `MultiTakeoverProgress`, atomic review+residual completion gates,
@@ -469,18 +535,22 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
   | stepTargetRewrite {u : UnifiedState} (allowFaults : Bool) {w w' : TargetRewriteProgress.World Nat}
       (hSome : u.targetRewrite = some w)
       (hStep : TargetRewriteProgress.JointStep cfg.targetRewriteTCB cfg.targetRewriteBounds allowFaults w w')
+      (before : TargetBound u.multiTakeover w)
       (bound : TargetBound u.multiTakeover w')
       (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with targetRewrite := some w' }
+  | stepTargetCommit {u : UnifiedState} {mt} {w w' : TargetRewriteProgress.World Nat}
+      (stable : Bool)
+      (client : TargetRewriteProgress.JointStep cfg.targetRewriteTCB cfg.targetRewriteBounds stable w w')
+      (write : RewriteWriteback u mt w w') (ready : WritesReady u.control) :
+      UnifiedStep cfg u { u with multiTakeover := mt, targetRewrite := some w' }
   /-- Single authoritative multi-batch rework + Wave 0 fix-dispatch + atomic
   residual ledger completion step (`ResidualProgress.UnifiedStep`):
   once `reviewGateCleared = true`, cannot regress `residual.core` out of
   `ReviewFlowClearedCore`; once `InDeliveryCore u.residual.core` holds,
   cannot advance delivery transfer, wrap-up, or `done` until
   `MultiTakeoverDeliveryConfirmed u.multiTakeover` holds.
-  Note (`PMQA-N08`): `UnifiedInv.goalsSyncResidual` aligns `multiTakeover` and
-  `residual` members positionally by their goal vectors (rather than matching
-  `String` vs `Nat` task IDs), and the abstract `ResidualProgress` `.transfer`
+  The two projections share goal and task identity vectors. The ledger transfer
   step runs after `multiTakeover` settles `mt.remote` without re-driving `mt.remote`. -/
   | stepResidual {u : UnifiedState} {res' : ResidualProgress.UnifiedState}
       (hNoIssue : u.issueSys = none)
@@ -493,10 +563,23 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
       (current : ActivePlan u r)
       (openReview : u.reviewGateCleared = false)
       (update : RosterStep u.multiTakeover r u.reviewPub r' pub')
+      (kept : r'.detached = r.detached)
       (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with
         roster := some r', reviewPub := pub',
         residual := installWindow u.residual r'.window }
+  | stepDetach {u : UnifiedState} {r r' : PlanRoster} {m card} (i : Nat)
+      (current : ActivePlan u r) (off : u.reviewGateCleared = false)
+      (update : RosterStep u.multiTakeover r u.reviewPub r' u.reviewPub)
+      (slot : u.multiTakeover.members[i]? = some m)
+      (removed : r'.detached = (m.taskID, card) :: r.detached)
+      (free : m.claim.gen = 0 ∧ m.card.col < 2)
+      (idle : DispatchClear u.preDispatch) (ready : WritesReady u.control) :
+      UnifiedStep cfg u (withoutPeer u r' i)
+  | stepDetached {u : UnifiedState} {r r'} (claim : Bool)
+      (current : u.roster = some r) (op : DetachedStep u.multiTakeover r claim r')
+      (ready : WritesReady u.control) :
+      UnifiedStep cfg u { u with roster := some r' }
   | recoverHolders {u : UnifiedState} (hNoIssue : u.issueSys = none)
       (confirmed : MultiTakeoverDeliveryConfirmed u.multiTakeover)
       (readyMembers : ∀ i m, i < u.multiTakeover.members.length → u.multiTakeover.members[i]? = some m →
@@ -504,7 +587,8 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
       (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with residual := ResidualProgress.recoverHolders u.residual }
   | stepControl {u : UnifiedState} {c' : ControlPlaneState}
-      (hStep : ControlPlaneStep cfg.control u.control c') :
+      (hStep : ControlPlaneStep cfg.control u.control c')
+      (scope : ProtocolBound u c' := by intro k diff; exact (diff rfl).elim) :
       UnifiedStep cfg u { u with control := c' }
   | attachAnchorReport {u : UnifiedState} (report : Option String)
       (hNoIssue : u.issueSys = none)
@@ -543,9 +627,8 @@ structure UnifiedInv (cfg : UnifiedConfig) (u : UnifiedState) : Prop where
   reviewSealedRequiresCleared : u.multiTakeover.review = .reviewed → u.reviewGateCleared = true
   reviewClearedValid : u.reviewGateCleared = true → ReviewFlowClearedCore u.residual.core
   residualCons : ResidualProgress.ConsistentState u.residual
-  /-- Positional goal-vector synchronization between `residual.slots` and
-  `multiTakeover.members` (modeling scope note: aligns by positional goal vector
-  rather than `String`-to-`Nat` task-ID equality). -/
+  idsSyncResidual : u.residual.slots.map ResidualProgress.MemberSlot.taskID =
+    u.multiTakeover.members.map memberKey
   goalsSyncResidual : u.residual.slots.map ResidualProgress.MemberSlot.goal =
     MultiTakeoverModel.goals u.multiTakeover
   startOrderInv : StartOrderWorkerProgress.JointInv cfg.startOrderParams u.startOrder
@@ -586,31 +669,31 @@ owning subsystem, preserving `UnifiedInv` and goal-vector alignment across
 theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
     (hStep : UnifiedStep cfg u v) (hInv : UnifiedInv cfg u) :
     UnifiedInv cfg v ∧
-    MultiTakeoverModel.goals v.multiTakeover = MultiTakeoverModel.goals u.multiTakeover ∧
-    v.residual.slots.map ResidualProgress.MemberSlot.goal = u.residual.slots.map ResidualProgress.MemberSlot.goal := by
+    (MultiTakeoverModel.goals v.multiTakeover).Sublist (MultiTakeoverModel.goals u.multiTakeover) ∧
+    (v.residual.slots.map ResidualProgress.MemberSlot.goal).Sublist (u.residual.slots.map ResidualProgress.MemberSlot.goal) := by
   cases hStep with
   | stepStartOrder hs _ _ =>
-    exact ⟨{ hInv with startOrderInv := StartOrderWorkerProgress.step_joint_inv hInv.startOrderInv hs }, rfl, rfl⟩
+    exact ⟨{ hInv with startOrderInv := StartOrderWorkerProgress.step_joint_inv hInv.startOrderInv hs }, .refl _, .refl _⟩
   | stepWorkerRequest hs _ _ =>
-    exact ⟨{ hInv with workerReqInv := WorkerRequestProgress.step_joint_inv hInv.workerReqInv hs }, rfl, rfl⟩
+    exact ⟨{ hInv with workerReqInv := WorkerRequestProgress.step_joint_inv hInv.workerReqInv hs }, .refl _, .refl _⟩
   | stepPreExisting hSome hs _ _ =>
     refine ⟨{ hInv with
       preDispatchGoals := fun p' hp' => by
         simp only [Option.some.injEq] at hp'; subst hp'
-        exact (preExistingStep_preserves_goals hs).trans (hInv.preDispatchGoals _ hSome) }, rfl, rfl⟩
+        exact (preExistingStep_preserves_goals hs).trans (hInv.preDispatchGoals _ hSome) }, .refl _, .refl _⟩
   | stepDynamicStray hSome hs _ _ =>
     refine ⟨{ hInv with
       dynStrayInv := fun d' hd' => by
         simp only [Option.some.injEq] at hd'; subst hd'
-        exact DynamicRosterStrayClosure.groupPlanStrayStep_preserves_inv (hInv.dynStrayInv _ hSome) hs }, rfl, rfl⟩
+        exact DynamicRosterStrayClosure.groupPlanStrayStep_preserves_inv (hInv.dynStrayInv _ hSome) hs }, .refl _, .refl _⟩
   | stepDynamicReopen hSome hs _ _ =>
     refine ⟨{ hInv with
       dynReopenInv := fun r' hr' i rec hAnc => by
         simp only [Option.some.injEq] at hr'; subst hr'
         exact DynamicRosterReopen.historical_done_immutable_across_reopened_steps
-          (.cons hs (.nil _)) i rec (hInv.dynReopenInv _ hSome i rec hAnc) }, rfl, rfl⟩
+          (.cons hs (.nil _)) i rec (hInv.dynReopenInv _ hSome i rec hAnc) }, .refl _, .refl _⟩
   | stepReviewPub hs _ _ =>
-    exact ⟨{ hInv with reviewPubInv := reviewPubStep_preserves_inv hInv.reviewPubInv hs }, rfl, rfl⟩
+    exact ⟨{ hInv with reviewPubInv := reviewPubStep_preserves_inv hInv.reviewPubInv hs }, .refl _, .refl _⟩
   | clearReviewGate hUnset hCleared _ _ =>
     have hNoIss : u.issueSys = none := by
       cases hi : u.issueSys with
@@ -621,27 +704,43 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
     refine ⟨{ hInv with
       reviewSealedRequiresCleared := fun _ => rfl
       reviewClearedValid := fun _ => hCleared
-      issueValid := fun sys h => by rw [hNoIss] at h; cases h }, rfl, rfl⟩
+      issueValid := fun sys h => by rw [hNoIss] at h; cases h }, .refl _, .refl _⟩
   | attestDelivery a m hNone valid _ =>
     obtain ⟨hi, goalsEq⟩ := valid.preserve hInv.multiInv
     refine ⟨{ hInv with
       multiInv := hi
       preDispatchGoals := fun p hp => (hInv.preDispatchGoals p hp).trans goalsEq.symm
+      idsSyncResidual := hInv.idsSyncResidual.trans
+        (MultiTakeoverProgress.setSlot_map_eq _ _ m { m with delivery := a.result m } memberKey valid.slot rfl).symm
       goalsSyncResidual := hInv.goalsSyncResidual.trans goalsEq.symm
-      issueValid := fun sys h => by rw [hNone] at h; cases h }, goalsEq, rfl⟩
+      issueValid := fun sys h => by rw [hNone] at h; cases h }, by rw [goalsEq]; exact .refl _, .refl _⟩
   | stepMultiTakeover hNoIss hGate hs _ _ =>
     have hG := (MultiTakeoverProgress.multi_takeover_step_preserves_intent hs).1.symm
     refine ⟨{ hInv with
       multiInv := MultiTakeoverProgress.step_preserves_inv hs hInv.multiInv
       preDispatchGoals := fun p hp => (hInv.preDispatchGoals p hp).trans hG.symm
       reviewSealedRequiresCleared := hGate
+      idsSyncResidual := hInv.idsSyncResidual.trans (step_keys hs)
       goalsSyncResidual := hInv.goalsSyncResidual.trans hG.symm
-      issueValid := fun sys h => by rw [hNoIss] at h; cases h }, hG, rfl⟩
-  | stepTargetRewrite _ hSome hs _ _ =>
+      issueValid := fun sys h => by rw [hNoIss] at h; cases h }, by rw [hG]; exact .refl _, .refl _⟩
+  | stepTargetCommit _ client write _ =>
+    have hG := (MultiTakeoverProgress.multi_takeover_step_preserves_intent write.service).1.symm
+    refine ⟨{ hInv with
+      multiInv := MultiTakeoverProgress.step_preserves_inv write.service hInv.multiInv
+      preDispatchGoals := fun p hp => (hInv.preDispatchGoals p hp).trans hG.symm
+      reviewSealedRequiresCleared := write.gate
+      idsSyncResidual := hInv.idsSyncResidual.trans (step_keys write.service)
+      goalsSyncResidual := hInv.goalsSyncResidual.trans hG.symm
+      issueValid := fun sys h => by rw [write.noIssue] at h; cases h
+      targetRewriteInv := fun w' hw' => by
+        simp only [Option.some.injEq] at hw'; subst hw'
+        exact TargetRewriteProgress.jointStep_preserves_inv (hInv.targetRewriteInv _ write.observed) client },
+      by rw [hG]; exact .refl _, .refl _⟩
+  | stepTargetRewrite _ hSome hs _ _ _ =>
     refine ⟨{ hInv with
       targetRewriteInv := fun w' hw' => by
         simp only [Option.some.injEq] at hw'; subst hw'
-        exact TargetRewriteProgress.jointStep_preserves_inv (hInv.targetRewriteInv _ hSome) hs }, rfl, rfl⟩
+        exact TargetRewriteProgress.jointStep_preserves_inv (hInv.targetRewriteInv _ hSome) hs }, .refl _, .refl _⟩
   | stepResidual hNoIss hKeep _ hs _ =>
     obtain ⟨k, hLab⟩ := hs
     have hCons' := (ResidualProgressInvariant.consistent_step hLab hInv.residualCons).1
@@ -649,9 +748,10 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
     refine ⟨{ hInv with
       reviewClearedValid := hKeep
       residualCons := hCons'
+      idsSyncResidual := (ResidualProgress.labeled_step_preserves_goals hLab).2.2.trans hInv.idsSyncResidual
       goalsSyncResidual := hG.trans hInv.goalsSyncResidual
-      issueValid := fun sys h => by rw [hNoIss] at h; cases h }, rfl, hG⟩
-  | @stepRoster _ r' _ _ off update _ =>
+      issueValid := fun sys h => by rw [hNoIss] at h; cases h }, .refl _, by rw [hG]; exact .refl _⟩
+  | @stepRoster _ r' _ _ off update _ _ =>
     obtain ⟨slots, cons⟩ := window_preserves_slots u.residual r'.window
     have no : u.issueSys = none := by
       cases h : u.issueSys with
@@ -663,33 +763,62 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
       reviewPubInv := ?_
       reviewClearedValid := fun h => by rw [off] at h; cases h
       residualCons := cons hInv.residualCons
+      idsSyncResidual := by simp only [slots]; exact hInv.idsSyncResidual
       goalsSyncResidual := by simp only [slots]; exact hInv.goalsSyncResidual
-      issueValid := fun sys h => by rw [no] at h; cases h }, rfl, by simp only [slots]⟩
+      issueValid := fun sys h => by rw [no] at h; cases h }, .refl _, by rw [slots]; exact .refl _⟩
     rcases roster_publication update with eq | transition
     · exact eq ▸ hInv.reviewPubInv
     · exact reviewPubStep_preserves_inv hInv.reviewPubInv transition
+  | stepDetached => exact ⟨{ hInv with }, .refl _, .refl _⟩
+  | @stepDetach _ r' _ _ i current off _ _ _ _ idle _ =>
+    have openPlan : IsOpenPlan u.residual.core := by
+      have h := current.2
+      split at h <;> simp_all [IsOpenPlan]
+    have no : u.issueSys = none := by
+      cases h : u.issueSys with
+      | none => rfl
+      | some sys =>
+        obtain ⟨⟨gs, out⟩, _⟩ := hInv.issueValid sys h
+        simp [unifiedOutcomes, off] at out
+    refine ⟨{ hInv with
+      multiInv := detachGroup_inv _ _ hInv.multiInv
+      preDispatchGoals := by intro p h; cases h
+      reviewClearedValid := fun h => by dsimp only [withoutPeer] at h; rw [off] at h; cases h
+      residualCons := detachResidual_inv _ _ _ hInv.residualCons openPlan
+      idsSyncResidual := by
+        dsimp only [withoutPeer, detachResidual, detachGroup]
+        rw [erase_map, hInv.idsSyncResidual, erase_map]
+      goalsSyncResidual := by
+        dsimp only [withoutPeer, detachResidual, detachGroup, MultiTakeoverModel.goals]
+        rw [erase_map, hInv.goalsSyncResidual, erase_map]; rfl
+      issueValid := fun sys h => by dsimp only [withoutPeer] at h; rw [no] at h; cases h },
+      (u.multiTakeover.members.eraseIdx_sublist i).map _, (u.residual.slots.eraseIdx_sublist i).map _⟩
   | recoverHolders noIssue _ _ _ =>
     have hg := ResidualProgress.recoverHolders_goals u.residual
     exact ⟨{ hInv with
       residualCons := ResidualProgress.recoverHolders_consistent _ hInv.residualCons
+      idsSyncResidual := by
+        have eq : ∀ sl, (ResidualProgress.recoverHolder sl).taskID = sl.taskID := by
+          intro sl; unfold ResidualProgress.recoverHolder; split <;> rfl
+        simpa only [ResidualProgress.recoverHolders, List.map_map, Function.comp_def, eq] using hInv.idsSyncResidual
       goalsSyncResidual := hg.trans hInv.goalsSyncResidual
-      issueValid := fun sys h => by rw [noIssue] at h; cases h }, rfl, hg⟩
-  | stepControl hs =>
-    exact ⟨{ hInv with controlInv := controlPlaneStep_preserves_inv hs hInv.controlInv }, rfl, rfl⟩
+      issueValid := fun sys h => by rw [noIssue] at h; cases h }, .refl _, by rw [hg]; exact .refl _⟩
+  | stepControl hs _ =>
+    exact ⟨{ hInv with controlInv := controlPlaneStep_preserves_inv hs hInv.controlInv }, .refl _, .refl _⟩
   | attachAnchorReport _ hNoIss _ | attachSiblingReport _ hNoIss _ _ =>
-    exact ⟨{ hInv with issueValid := fun sys h => by rw [hNoIss] at h; cases h }, rfl, rfl⟩
+    exact ⟨{ hInv with issueValid := fun sys h => by rw [hNoIss] at h; cases h }, .refl _, .refl _⟩
   | admitIssueResult gs ev sys0 _ hAdm _ =>
     obtain ⟨hOut, _, _, hSysEq⟩ := admitFromUnified_implies_outcomes hAdm
     refine ⟨{ hInv with
       issueValid := fun sys hEq => by
         simp only [Option.some.injEq] at hEq; subst hEq; subst hSysEq
-        exact ⟨⟨gs, hOut⟩, initForWork_ws_inv cfg.issueParams cfg.issueBody _ _⟩ }, rfl, rfl⟩
+        exact ⟨⟨gs, hOut⟩, initForWork_ws_inv cfg.issueParams cfg.issueBody _ _⟩ }, .refl _, .refl _⟩
   | stepIssueProvider hSome hs _ =>
     obtain ⟨hOut, hSysInv⟩ := hInv.issueValid _ hSome
     refine ⟨{ hInv with
       issueValid := fun sys hEq => by
         simp only [Option.some.injEq] at hEq; subst hEq
-        exact ⟨hOut, IssueProviderInvariant.step_preserves_inv hSysInv hs⟩ }, rfl, rfl⟩
+        exact ⟨hOut, IssueProviderInvariant.step_preserves_inv hSysInv hs⟩ }, .refl _, .refl _⟩
 
 /-- Any `UnifiedStep` that activates `startupLease.serving` (`false → true`)
 guarantees every ready project holds strictly more than `ttl / 2` lease reserve
@@ -702,13 +831,14 @@ theorem unifiedStep_startup_publish_protects_leases {cfg : UnifiedConfig} {u v :
       StartupLeaseRecovery.healthyAt v.control.startupLease.now cfg.control.startupTTL
         (v.control.startupLease.leaseExp id) = true := by
   cases hStep with
-  | stepControl hc =>
+  | stepControl hc _ =>
     cases hc with
     | startupLoad hsl =>
       intro id hPh
       exact (StartupLeaseRecovery.serverLoadStep_publish_requires_every_ready_project_live
         p cfg.control.startupTTL hsl hBefore hAfter id hPh).1
     | _ => simp [putShell, hBefore] at hAfter
+  | stepDetach => simp [withoutPeer, hBefore] at hAfter
   | _ => simp [hBefore] at hAfter
 
 /-- Path-level unified safety invariants across ANY finite `UnifiedStep` path.
@@ -721,8 +851,8 @@ confirmation in `tainted_remote_permanently_blocks_confirm`). -/
 theorem unified_safety_invariants {cfg : UnifiedConfig} {u v : UnifiedState}
     (p : WorkflowProgress.Path (UnifiedStep cfg) u v) (hInv : UnifiedInv cfg u) :
     UnifiedInv cfg v ∧
-    MultiTakeoverModel.goals v.multiTakeover = MultiTakeoverModel.goals u.multiTakeover ∧
-    v.residual.slots.map ResidualProgress.MemberSlot.goal = u.residual.slots.map ResidualProgress.MemberSlot.goal ∧
+    (MultiTakeoverModel.goals v.multiTakeover).Sublist (MultiTakeoverModel.goals u.multiTakeover) ∧
+    (v.residual.slots.map ResidualProgress.MemberSlot.goal).Sublist (u.residual.slots.map ResidualProgress.MemberSlot.goal) ∧
     u.multiTakeover.coord.gen ≤ v.multiTakeover.coord.gen ∧
     u.multiTakeover.target.gen ≤ v.multiTakeover.target.gen ∧
     (∀ g ce, u.multiTakeover.committedExecs g = some ce → v.multiTakeover.committedExecs g = some ce) ∧
@@ -730,7 +860,7 @@ theorem unified_safety_invariants {cfg : UnifiedConfig} {u v : UnifiedState}
     (v.multiTakeover.remote.reviewed = true ↔ 0 < v.multiTakeover.remote.ref) := by
   induction p with
   | nil _ =>
-    exact ⟨hInv, rfl, rfl, Nat.le_refl _, Nat.le_refl _, fun _ _ h => h,
+    exact ⟨hInv, .refl _, .refl _, Nat.le_refl _, Nat.le_refl _, fun _ _ h => h,
       hInv.multiInv.remoteMatch.1, hInv.multiInv.remoteMatch.2.1⟩
   | @cons s1 s2 s3 hStep rest ih =>
     obtain ⟨hInv2, hGm, hGres⟩ := unified_step_preserves_inv hStep hInv
@@ -740,6 +870,9 @@ theorem unified_safety_invariants {cfg : UnifiedConfig} {u v : UnifiedState}
         s1.multiTakeover.target.gen ≤ s2.multiTakeover.target.gen ∧
         (∀ g ce, s1.multiTakeover.committedExecs g = some ce → s2.multiTakeover.committedExecs g = some ce) := by
       cases hStep with
+      | stepTargetCommit _ _ write =>
+        have hM := MultiTakeoverProgress.step_monotone write.service hInv.multiInv
+        exact ⟨hM.1, hM.2.1, hM.2.2.2.2⟩
       | stepMultiTakeover _ _ hs =>
         have hM := MultiTakeoverProgress.step_monotone hs hInv.multiInv
         exact ⟨hM.1, hM.2.1, hM.2.2.2.2⟩
@@ -759,8 +892,8 @@ structure UnifiedProgressPreconditions (cfg : UnifiedConfig) (u : UnifiedState)
     (gs : List WorkflowProgress.Goal) (grant : Option IssueProviderModel.UserGrant)
     (goal : IssueProviderModel.Outcome) where
   -- StartOrder & WorkerRequest liveness & finite headroom:
-  soTCB : StartOrderWorkerProgress.ExternalTCB cfg.startOrderParams cfg.startOrderAuth u.startOrder.claim.gen
-  wrTCB : WorkerRequestProgress.ExternalTCB cfg.wrRqP u.workerReq.req.rev
+  soTCB : u.startOrder.ord.st ≠ 0 → StartOrderWorkerProgress.ExternalTCB cfg.startOrderParams cfg.startOrderAuth u.startOrder.claim.gen
+  wrTCB : u.workerReq.req.st ≠ 0 → WorkerRequestProgress.ExternalTCB cfg.wrRqP u.workerReq.req.rev
   -- Generalized MultiTakeover finite counter headroom (`HasSuffixRoom`) plus
   -- minimal cumulative-Git non-withdrawn-landing precondition (`NoCancelLanded`,
   -- TCB class 5/6: no `.cancel` member commit already landed in Git ancestry):

@@ -255,7 +255,7 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
         · cases hTk
       | sealReview => exact ⟨.postReviewsClose, none, Or.inr (Or.inl rfl), renewBinding_of_ne (by decide) _ _⟩
       | claimCoord g room d h =>
-        exact ⟨.postGroupClaim, none, ⟨rfl, g, room, d, h⟩,
+        exact ⟨.postGroupClaim, none, ⟨rfl, ⟨g, room, d, h⟩, claim_advances_checkpoint _ ⟨g, room, d, h⟩⟩,
           renewBinding_of_ne (by decide) _ _⟩
       | renewCoord g tg h =>
         exact ⟨.postGroupRenew, none, ⟨rfl, g, tg, h⟩,
@@ -323,9 +323,13 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
           ⟨rfl, rfl, rfl, card_move_col hMove, rfl⟩))), renewBinding_of_ne (by decide) _ _⟩
     obtain ⟨entry, renewTask, hAllow, _, hRB⟩ := hPick
     exact ⟨entry, renewTask, hAllow, .execUnified entry renewTask (.stepMultiTakeover hNoIss hGate hMt recorded ready) hAllow hRB⟩
-  | stepTargetRewrite allowFaults hSome hs bound ready =>
+  | stepTargetCommit stable client write ready =>
+    exact ⟨.loopSessionIntegrate, none, .inr (.inr (.inr ⟨_, _, write, rfl⟩)),
+      .execUnified .loopSessionIntegrate none (.stepTargetCommit stable client write ready)
+        (.inr (.inr (.inr ⟨_, _, write, rfl⟩))) (renewBinding_of_ne (by decide) _ _)⟩
+  | stepTargetRewrite allowFaults hSome hs before bound ready =>
     exact ⟨.loopSessionIntegrate, none, Or.inr (Or.inl rfl),
-      .execUnified .loopSessionIntegrate none (.stepTargetRewrite allowFaults hSome hs bound ready)
+      .execUnified .loopSessionIntegrate none (.stepTargetRewrite allowFaults hSome hs before bound ready)
         (Or.inr (Or.inl rfl)) (renewBinding_of_ne (by decide) _ _)⟩
   | @stepResidual res' hNoIss hKeep hMtConf hs ready =>
     obtain ⟨k, hLab⟩ := hs
@@ -334,20 +338,35 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
   | recoverHolders noneYet confirmed membersReady ready =>
     exact ⟨.postGroupRecover, none, .inr (.inr (.inr (.inl rfl))), .execUnified .postGroupRecover none
       (.recoverHolders noneYet confirmed membersReady ready) (.inr (.inr (.inr (.inl rfl)))) (renewBinding_of_ne (by decide) _ _)⟩
-  | stepRoster current gate update ready =>
-    have hu := UnifiedStep.stepRoster (cfg := cfg) current gate update ready
+  | stepRoster current gate update kept ready =>
+    have hu := UnifiedStep.stepRoster (cfg := cfg) current gate update kept ready
     cases update with
     | add =>
       exact ⟨.postReviewsAction, none, .inr (.inr (.inr (.inl ⟨_, rfl, rfl⟩))), .execUnified .postReviewsAction
         none hu (.inr (.inr (.inr (.inl ⟨_, rfl, rfl⟩)))) (renewBinding_of_ne (by decide) _ _)⟩
-    | remove params req m card coord member id live peer free unclaimed auth =>
-      have step := RosterStep.remove (pub := (project a).reviewPub) params req m card coord member id live peer free unclaimed auth
-      exact ⟨.postGroupRemoveMember, none,
-        ⟨_, _, m, card, current, gate, step, member, unclaimed.1, unclaimed.2, rfl, rfl⟩,
-        .execUnified .postGroupRemoveMember none hu
-          ⟨_, _, m, card, current, gate, step, member, unclaimed.1, unclaimed.2, rfl, rfl⟩
-          (renewBinding_of_ne (by decide) _ _)⟩
-  | @stepControl c' hC =>
+    | remove => simp at kept
+  | @stepDetach r r' m card i current gate update slot removed free idle ready =>
+    have hu := UnifiedStep.stepDetach (cfg := cfg) i current gate update slot removed free idle ready
+    have ha : entryAllows .postGroupRemoveMember (project a) (withoutPeer (project a) r' i) := by
+      refine ⟨r, r', m, card, current, gate, update, List.mem_of_getElem? slot, ?_, ?_, removed, i, slot, rfl⟩
+      · exact free.1
+      · exact free.2
+    exact ⟨.postGroupRemoveMember, none, ha, .execUnified .postGroupRemoveMember none hu ha
+      (renewBinding_of_ne (by decide) _ _)⟩
+  | stepDetached claim current op ready =>
+    have hu := UnifiedStep.stepDetached (cfg := cfg) claim current op ready
+    cases claim with
+    | false =>
+      have ha := fun {r r'} (hr : (project a).roster = some r)
+          (step : DetachedStep (project a).multiTakeover r false r') =>
+        show entryAllows .postTaskMove (project a) { project a with roster := some r' } from
+          .inr (.inr (.inr (.inr (.inr (.inr (.inl ⟨_, _, hr, step, rfl⟩))))))
+      exact ⟨_, none, ha current op, .execUnified .postTaskMove none hu (ha current op)
+        (renewBinding_of_ne (by decide) _ _)⟩
+    | true =>
+      exact ⟨.postTaskClaim, none, .inr (.inl ⟨_, _, current, op, rfl⟩), .execUnified .postTaskClaim none hu
+        (.inr (.inl ⟨_, _, current, op, rfl⟩)) (renewBinding_of_ne (by decide) _ _)⟩
+  | @stepControl c' hC scope =>
     have hPick : ∃ entry : ProdWriteEntry, entry ≠ .postTaskRenew ∧ entryAllows entry (project a) { project a with control := c' } := by
       cases hC with
       | @shell k e s h =>
@@ -386,7 +405,7 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
       | importPub => exact ⟨.postProjectImport, by decide, rfl⟩
       | maintStep => exact ⟨.loopRebuildWorkerRecovery, by decide, rfl⟩
     obtain ⟨entry, hNe, hAllow⟩ := hPick
-    exact ⟨entry, none, hAllow, .execUnified entry none (.stepControl hC) hAllow (renewBinding_of_ne hNe _ _)⟩
+    exact ⟨entry, none, hAllow, .execUnified entry none (.stepControl hC scope) hAllow (renewBinding_of_ne hNe _ _)⟩
   | attachAnchorReport rep hNoIss ready =>
     exact ⟨.putTaskDocument, none, .inr (.inl rfl),
       .execUnified .putTaskDocument none (.attachAnchorReport rep hNoIss ready) (.inr (.inl rfl)) (renewBinding_of_ne (by decide) _ _)⟩
@@ -427,11 +446,9 @@ theorem prod_refines_unified_terminal_path
     (hSoPref : StartOrderWorkerProgress.Path
       (StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth)
       StartOrderWorkerProgress.initJoint (project p).startOrder)
-    (hSoCreated : (project p).startOrder.ord.st ≠ 0)
     (hWrPref : WorkerRequestProgress.Path
       (WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP)
       WorkerRequestProgress.initJoint (project p).workerReq)
-    (hWrCreated : (project p).workerReq.req.st ≠ 0)
     (hCore : (project p).residual.core = .jointReview sMid)
     (hPre : ∀ b, sMid ≠ .delivery b)
     (hAdm : JointReviewReworkOps.OpsAdmissible
@@ -457,9 +474,9 @@ theorem prod_refines_unified_terminal_path
       IssueProviderModel.satisfies goal sysEnd ∧
       IssueProviderModel.durableReadBack cfg.issueParams sysEnd =
         some ⟨sysEnd.rev, sysEnd.workSet, sysEnd.priorRecords, sysEnd.record, sysEnd.decisions⟩ := by
-  obtain ⟨v, sysEnd, pUni, _, _, _, _, _, _, hOutV, _, hIssV, hSat, hRB⟩ :=
+  obtain ⟨v, sysEnd, pUni, _, _, hOutV, _, hIssV, hSat, hRB⟩ :=
     unified_workflow_progress_rework (actor := actor) hWF.unifiedInv hNoIss
-      hSoPref hSoCreated hWrPref hWrCreated hCore hPre hAdm hMultiPref pre
+      hSoPref hWrPref hCore hPre hAdm hMultiPref pre
   let absView : ProdState → UnifiedState → ReadViews := fun a u =>
     abstractReadViews u a.controlFiles.claimExpiresAt a.taskIndex.rebuilding a.env.now
       a.controlFiles.groupBranchSnapshot a.localJournals.eventLogCursor
@@ -545,13 +562,17 @@ theorem neg_wrong_route_refused_by_entryAllows (cfg : UnifiedConfig) (p : ProdSt
     exact hNe hEq
   · intro hNe hAllow
     simp only [entryAllows, OnlyMtClaimAcquire, MemberSlotsRel, OnlyMtMembers] at hAllow
-    rcases hAllow with h | ⟨_, _, _, _, _, h⟩
+    rcases hAllow with h | ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, _, h⟩
     · exact hNe (congrArg (fun u => u.multiTakeover.target) h.1)
+    · exact hNe (congrArg (fun u => u.multiTakeover.target) h)
     · exact hNe (congrArg (fun u => u.multiTakeover.target) h)
   · rintro ⟨i, m, m', hx, hy, hBad⟩ hAllow
     simp only [entryAllows, OnlyMtClaimAcquire, MemberSlotsRel] at hAllow
-    rcases hAllow with hAllow | ⟨_, _, _, _, _, eq⟩
+    rcases hAllow with hAllow | hOther
     case inr =>
+      have eq : uNext.multiTakeover = (project p).multiTakeover := by
+        rcases hOther with ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, _, h⟩ <;>
+          (rw [h])
       rw [eq] at hy
       change (project p).multiTakeover.members[i]? = some m' at hy
       rw [hx] at hy; cases hy
@@ -793,6 +814,7 @@ def audited : List Lean.Name :=
     ``readOnlyQuery_preserves_state,
     ``concreteOutcomes_eq_unifiedOutcomes,
     ``readView_agrees_with_project,
+    ``claim_advances_checkpoint,
     ``prod_step_refines_unified,
     ``evalProdWrite_rejected_preserves_readView,
     ``evalProdWrite_accepted_refines_prodStep,

@@ -38,10 +38,19 @@ theorem pending_dispatch_blocks_clear (pending : ¬ DispatchClear u.preDispatch)
 theorem stale_target_snapshot_refused (h : UnifiedStep cfg u v)
     (changed : v.targetRewrite ≠ u.targetRewrite) {w}
     (snapshot : v.targetRewrite = some w) :
-    w.targetHead = u.multiTakeover.remote.ref ∧ w.srv = u.multiTakeover.target := by
+    w.targetHead = v.multiTakeover.remote.ref ∧ w.srv = v.multiTakeover.target := by
   cases h with
-  | stepTargetRewrite _ _ _ bound _ =>
+  | stepTargetCommit _ _ write _ => cases snapshot; exact write.after
+  | stepTargetRewrite _ _ _ _ bound _ =>
     cases snapshot; exact bound
+  | _ => exact False.elim (changed rfl)
+
+theorem stale_target_input_refused (h : UnifiedStep cfg u v)
+    (changed : v.targetRewrite ≠ u.targetRewrite) :
+    ∃ w, u.targetRewrite = some w ∧ TargetBound u.multiTakeover w := by
+  cases h with
+  | stepTargetCommit _ _ write _ => exact ⟨_, write.observed, write.before⟩
+  | stepTargetRewrite _ eq _ before _ _ => exact ⟨_, eq, before⟩
   | _ => exact False.elim (changed rfl)
 
 theorem stale_start_order_refused (h : UnifiedStep cfg u v)
@@ -73,11 +82,33 @@ theorem publication_checks_main_cards (h : UnifiedStep cfg u v)
       (v.roster ≠ none ∧ PublicationBound u.multiTakeover u.reviewPub) := by
   cases h with
   | stepReviewPub _ bound _ => exact .inl bound
-  | stepRoster _ _ update _ =>
+  | stepRoster _ _ update _ _ =>
     cases update with
     | add _ _ _ _ bound _ => exact .inr ⟨by simp, bound⟩
     | remove => exact False.elim (changed rfl)
   | _ => exact False.elim (changed rfl)
+
+/-- A newly completed delivery must resolve to the completing service
+member's own key, even if every other ledger entry has been recorded. -/
+theorem own_record_at_finish {r : ResidualProgress.UnifiedState} {a b : MultiTakeoverModel.MultiState}
+    (gate : FinishRecorded r a b) {i : Nat} {m : MultiTakeoverModel.MemberSlot}
+    {sl : ResidualProgress.MemberSlot} (member : b.members[i]? = some m)
+    (slot : r.slots[i]? = some sl) (delivery : sl.goal = .deliver)
+    (fresh : ∀ n ∈ a.members, n.taskID = m.taskID → n.card.col ≠ 4) (done : m.card.col = 4) :
+    sl.taskID = memberKey m ∧ ∃ c, r.ledger.cards (memberKey m) = some c ∧ c.recorded = true := by
+  cases gate with
+  | inl old =>
+    obtain ⟨n, hn, eq, hd⟩ := old m (List.mem_of_getElem? member) done
+    exact (fresh n hn eq hd).elim
+  | inr keys all =>
+    have eq := congrArg (fun ids => ids[i]?) keys
+    simp only [List.getElem?_map, slot, member, Option.map_some, Option.some.injEq] at eq
+    exact ⟨eq, eq ▸ all sl (List.mem_of_getElem? slot) delivery⟩
+  | aligned check =>
+    obtain ⟨s, c, pos, key, rec⟩ := check i m member done fresh
+    rw [slot] at pos
+    cases pos
+    exact ⟨key, c, key ▸ rec⟩
 
 /-- The position used here is the stable alignment of the Nat-valued
 service ID and the String-valued ledger key. No sibling can pay this debt. -/
@@ -92,26 +123,22 @@ theorem missing_record_refuses_finish (h : UnifiedStep cfg u v)
   have permission : FinishRecorded u.residual u.multiTakeover v.multiTakeover := by
     cases h with
     | attestDelivery _ _ _ valid _ => exact valid.recorded _
+    | stepDetach i => exact .inl fun n hn hd => ⟨n, (List.eraseIdx_sublist _ i).subset hn, rfl, hd⟩
+    | stepTargetCommit _ _ write => exact write.recorded
     | stepMultiTakeover _ _ _ fact _ => exact fact
     | _ => exact .inl fun n hn hd => ⟨n, hn, rfl, hd⟩
-  cases permission with
-  | inl old =>
-    obtain ⟨n, hn, eq, hd⟩ := old m (List.mem_of_getElem? member) done
-    exact fresh n hn eq hd
-  | inr all => exact missing (all sl (List.mem_of_getElem? slot) delivery)
-  | aligned check =>
-    obtain ⟨s, c, pos, hc⟩ := check i m member done fresh
-    rw [slot] at pos
-    cases pos
-    exact missing ⟨c, hc⟩
+  obtain ⟨key, recorded⟩ := own_record_at_finish permission member slot delivery fresh done
+  rw [key] at missing
+  exact missing recorded
 
 def causalAudited : List Lean.Name := [
+  ``own_record_at_finish,
   ``roster_publication,
   ``window_preserves_slots,
   ``offline_preserves_business_state,
   ``reachable_import_pause_blocks_writes,
   ``pending_dispatch_blocks_clear,
-  ``stale_target_snapshot_refused,
+  ``stale_target_snapshot_refused, ``stale_target_input_refused,
   ``stale_start_order_refused,
   ``stale_worker_request_refused,
   ``foreign_roster_refused,

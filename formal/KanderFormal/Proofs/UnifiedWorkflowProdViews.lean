@@ -322,7 +322,7 @@ def readView (p : ProdState) : ReadViews where
   reviewFindings := p.controlFiles.control.shell .reviewFindings
   reviewMechanical := p.controlFiles.control.shell .reviewMechanical
   cardManagement := p.controlFiles.control.cardMgmt
-  checkpoint := p.controlFiles.control.shell .coordinator
+  checkpoint := Coordinator.enc (checkpointOf p.controlFiles.multiTakeover p.boardFiles.roster)
   groupBranch := p.controlFiles.groupBranchSnapshot
   issueImport := p.controlFiles.control.issueImport
   residualItem := renderResidualItem p.boardFiles.residual.ledger
@@ -374,7 +374,7 @@ def abstractReadViews (u : UnifiedState) (expMap : Nat → Nat) (rebuilding : Bo
   reviewFindings := u.control.shell .reviewFindings
   reviewMechanical := u.control.shell .reviewMechanical
   cardManagement := u.control.cardMgmt
-  checkpoint := u.control.shell .coordinator
+  checkpoint := Coordinator.enc (checkpointOf u.multiTakeover u.roster)
   groupBranch := snap
   issueImport := u.control.issueImport
   residualItem := renderResidualItem u.residual.ledger
