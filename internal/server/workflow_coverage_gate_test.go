@@ -542,6 +542,7 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 			{"../internal/worker/worker.go", filepath.Join("..", "worker", "worker.go"), "Serve"},
 			{"../internal/worker/reclaim.go", filepath.Join("..", "worker", "reclaim.go"), "startReclaim"},
 			{"../internal/remote/integrate.go", filepath.Join("..", "remote", "integrate.go"), "Integrate"},
+			{"../internal/remote/gc.go", filepath.Join("..", "remote", "gc.go"), "Session.CollectGarbage"},
 			{"../internal/board/prune.go", filepath.Join("..", "board", "prune.go"), "PruneArchived"},
 			{"../internal/server/start_orders.go", "start_orders.go", "runStartOrderSweeps"},
 			{"../internal/worker/host.go", filepath.Join("..", "worker", "host.go"), "supervise"},
@@ -588,10 +589,10 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 				continue
 			}
 			cols := strings.Split(strings.Trim(line, "|"), "|")
-			if len(cols) != 3 {
-				t.Fatalf("Execution outside HTTP malformed row (want 3 cols, got %d): %s", len(cols), line)
+			if len(cols) != 4 {
+				t.Fatalf("Execution outside HTTP malformed row (want 4 cols, got %d): %s", len(cols), line)
 			}
-			if strings.TrimSpace(cols[1]) == "" || strings.TrimSpace(cols[2]) == "" {
+			if strings.TrimSpace(cols[1]) == "" || strings.TrimSpace(cols[2]) == "" || strings.TrimSpace(cols[3]) == "" {
 				t.Fatalf("Execution outside HTTP row has empty evidence/boundary column: %s", line)
 			}
 			rowCount++

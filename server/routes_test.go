@@ -252,3 +252,223 @@ func TestWorkflowEntryCoverageLinksAndNoOpenGaps(t *testing.T) {
 		}
 	}
 }
+
+// Keep the route identities independent of both the model and the coverage tables.
+var productionEntries = map[string]string{
+	"POST /api/v1/server/import":                                                        "ProdWriteEntry.postServerImport",
+	"POST /api/v1/server/gc":                                                            "ProdWriteEntry.postServerGC",
+	"POST /api/v1/projects/{name}/import":                                               "ProdWriteEntry.postProjectImport",
+	"POST /api/v1/projects":                                                             "ProdWriteEntry.postProjects",
+	"PUT /api/v1/projects/{project}/policy":                                             "ProdWriteEntry.putProjectPolicy",
+	"POST /api/v1/projects/{project}/binding":                                           "ProdWriteEntry.postProjectBinding",
+	"POST /api/v1/projects/{project}/tasks":                                             "ProdWriteEntry.postTasks",
+	"PUT /api/v1/projects/{project}/tasks/{task}/documents/{path...}":                   "ProdWriteEntry.putTaskDocument",
+	"POST /api/v1/projects/{project}/tasks/{task}/move":                                 "ProdWriteEntry.postTaskMove",
+	"POST /api/v1/projects/{project}/tasks/{task}/confirm":                              "ProdWriteEntry.postTaskConfirm",
+	"POST /api/v1/projects/{project}/tasks/{task}/assignee":                             "ProdWriteEntry.postTaskAssignee",
+	"POST /api/v1/projects/{project}/tasks/{task}/decisions/human":                      "ProdWriteEntry.postTaskDecisionHuman",
+	"POST /api/v1/projects/{project}/tasks/{task}/decisions/leader":                     "ProdWriteEntry.postTaskDecisionLeader",
+	"POST /api/v1/projects/{project}/tasks/{task}/decision-mode":                        "ProdWriteEntry.postTaskDecisionMode",
+	"PUT /api/v1/projects/{project}/tasks/{task}/residuals":                             "ProdWriteEntry.putTaskResiduals",
+	"POST /api/v1/projects/{project}/residuals/triage/agent":                            "ProdWriteEntry.postResidualsTriageAgent",
+	"POST /api/v1/projects/{project}/residuals/triage/human":                            "ProdWriteEntry.postResidualsTriageHuman",
+	"POST /api/v1/projects/{project}/residuals/triage/leader":                           "ProdWriteEntry.postResidualsTriageLeader",
+	"POST /api/v1/projects/{project}/residuals/accept/human":                            "ProdWriteEntry.postResidualsAcceptHuman",
+	"POST /api/v1/projects/{project}/residuals/accept/leader":                           "ProdWriteEntry.postResidualsAcceptLeader",
+	"POST /api/v1/projects/{project}/tasks/{task}/claim":                                "ProdWriteEntry.postTaskClaim",
+	"POST /api/v1/projects/{project}/tasks/{task}/takeover":                             "ProdWriteEntry.postTaskTakeover",
+	"POST /api/v1/projects/{project}/tasks/{task}/reclaim":                              "ProdWriteEntry.postTaskReclaim",
+	"POST /api/v1/projects/{project}/tasks/{task}/execution":                            "ProdWriteEntry.postTaskExecution",
+	"POST /api/v1/projects/{project}/tasks/{task}/renew":                                "ProdWriteEntry.postTaskRenew",
+	"POST /api/v1/projects/{project}/tasks/{task}/requests":                             "ProdWriteEntry.postTaskRequests",
+	"POST /api/v1/projects/{project}/tasks/{task}/requests/{request}/answer":            "ProdWriteEntry.postTaskRequestAnswer",
+	"POST /api/v1/projects/{project}/reviews/plan":                                      "ProdWriteEntry.postReviewsPlan",
+	"POST /api/v1/projects/{project}/reviews/batches/{batch}/aggregate":                 "ProdWriteEntry.postReviewsBatchAggregate",
+	"POST /api/v1/projects/{project}/reviews/close":                                     "ProdWriteEntry.postReviewsClose",
+	"POST /api/v1/projects/{project}/reviews/actions/{action}":                          "ProdWriteEntry.postReviewsAction",
+	"POST /api/v1/projects/{project}/reviews/runtime/prepare":                           "ProdWriteEntry.postReviewsRuntimePrepare",
+	"POST /api/v1/projects/{project}/reviews/runtime/{run}/{action}":                    "ProdWriteEntry.postReviewsRuntimeAction",
+	"POST /api/v1/projects/{project}/reviews/members":                                   "ProdReadEntry.queryReviewsMembers",
+	"POST /api/v1/projects/{project}/tasks/{task}/observation":                          "ProdWriteEntry.postTaskObservation",
+	"POST /api/v1/projects/{project}/check":                                             "ProdReadEntry.queryCheck",
+	"POST /api/v1/projects/{project}/snapshot":                                          "ProdReadEntry.querySnapshot",
+	"POST /api/v1/projects/{project}/groups/{group}/claim":                              "ProdWriteEntry.postGroupClaim",
+	"POST /api/v1/projects/{project}/groups/{group}/renew":                              "ProdWriteEntry.postGroupRenew",
+	"POST /api/v1/projects/{project}/groups/{group}/observation":                        "ProdWriteEntry.postGroupObservation",
+	"POST /api/v1/projects/{project}/groups/{group}/release":                            "ProdWriteEntry.postGroupRelease",
+	"POST /api/v1/projects/{project}/groups/{group}/facts":                              "ProdReadEntry.queryGroupFacts",
+	"POST /api/v1/projects/{project}/groups/{group}/reconcile":                          "ProdWriteEntry.postGroupReconcile",
+	"POST /api/v1/projects/{project}/groups/{group}/remove-member":                      "ProdWriteEntry.postGroupRemoveMember",
+	"POST /api/v1/projects/{project}/groups/{group}/recover":                            "ProdWriteEntry.postGroupRecover",
+	"POST /api/v1/projects/{project}/tasks/{task}/dispatches/actions/{action}":          "ProdWriteEntry.postDispatchAction",
+	"POST /api/v1/projects/{project}/tasks/{task}/deliveries":                           "ProdWriteEntry.postTaskDeliveries",
+	"POST /api/v1/projects/{project}/integrations/{integration}/claim":                  "ProdWriteEntry.postIntegrationClaim",
+	"POST /api/v1/projects/{project}/integrations/{integration}/rosters/{roster}/parts": "ProdWriteEntry.postIntegrationRosterParts",
+	"POST /api/v1/projects/{project}/integrations/{integration}/rosters/{roster}/claim": "ProdWriteEntry.postIntegrationRosterClaim",
+	"POST /api/v1/projects/{project}/integrations/{integration}/renew":                  "ProdWriteEntry.postIntegrationRenew",
+	"POST /api/v1/projects/{project}/integrations/{integration}":                        "ProdWriteEntry.postIntegrationAction",
+	"POST /api/v1/projects/{project}/issues/import":                                     "ProdWriteEntry.postIssuesImport",
+	"POST /api/v1/projects/{project}/issues/results/view":                               "ProdReadEntry.queryIssuesResultsView",
+	"POST /api/v1/projects/{project}/issues/results/save":                               "ProdWriteEntry.postIssuesResultsSave",
+	"POST /api/v1/projects/{project}/publications":                                      "ProdWriteEntry.postPublications",
+	"POST /api/v1/projects/{project}/publications/{publication}/roster-parts":           "ProdWriteEntry.postPublicationRosterParts",
+	"POST /api/v1/projects/{project}/publications/{publication}/confirm":                "ProdWriteEntry.postPublicationConfirm",
+	"POST /api/v1/hosts/heartbeat":                                                      "ProdWriteEntry.postHostHeartbeat",
+	"POST /api/v1/projects/{project}/start-orders":                                      "ProdWriteEntry.postStartOrders",
+	"POST /api/v1/projects/{project}/start-orders/{order}/accept":                       "ProdWriteEntry.postStartOrderAccept",
+	"POST /api/v1/projects/{project}/start-orders/{order}/fail":                         "ProdWriteEntry.postStartOrderFail",
+	"POST /api/v1/projects/{project}/start-orders/{order}/cancel":                       "ProdWriteEntry.postStartOrderCancel",
+	"GET /api/v1/projects":                                                              "ProdReadEntry.getProjects",
+	"GET /api/v1/projects/{project}":                                                    "ProdReadEntry.getProject",
+	"GET /api/v1/projects/{project}/policy":                                             "ProdReadEntry.getProjectPolicy",
+	"GET /api/v1/projects/{project}/tasks":                                              "ProdReadEntry.getTasks",
+	"GET /api/v1/projects/{project}/tasks/{task}":                                       "ProdReadEntry.getTask",
+	"GET /api/v1/projects/{project}/tasks/{task}/documents/{path...}":                   "ProdReadEntry.getTaskDocument",
+	"GET /api/v1/projects/{project}/tasks/{task}/decisions":                             "ProdReadEntry.getTaskDecisions",
+	"GET /api/v1/projects/{project}/tasks/{task}/execution/record":                      "ProdReadEntry.getTaskExecutionRecord",
+	"GET /api/v1/projects/{project}/tasks/{task}/execution":                             "ProdReadEntry.getTaskExecution",
+	"GET /api/v1/projects/{project}/tasks/{task}/requests":                              "ProdReadEntry.getTaskRequests",
+	"GET /api/v1/projects/{project}/tasks/{task}/deliveries/{commit}":                   "ProdReadEntry.getTaskDelivery",
+	"GET /api/v1/projects/{project}/tasks/{task}/dispatches/{dispatch}":                 "ProdReadEntry.getTaskDispatch",
+	"GET /api/v1/projects/{project}/tasks/{task}/dispatches/review-range":               "ProdReadEntry.getTaskDispatchReviewRange",
+	"GET /api/v1/projects/{project}/tasks/{task}/dispatches/{dispatch}/validate":        "ProdReadEntry.getTaskDispatchValidate",
+	"GET /api/v1/projects/{project}/tasks/{task}/integration":                           "ProdReadEntry.getTaskIntegration",
+	"GET /api/v1/projects/{project}/tasks/{task}/evidence-cleanup":                      "ProdReadEntry.getTaskEvidenceCleanup",
+	"GET /api/v1/projects/{project}/groups/{group}":                                     "ProdReadEntry.getGroup",
+	"GET /api/v1/projects/{project}/groups/{group}/evidence-cleanup":                    "ProdReadEntry.getGroupEvidenceCleanup",
+	"GET /api/v1/projects/{project}/integrations/{integration}":                         "ProdReadEntry.getIntegration",
+	"GET /api/v1/projects/{project}/integrations/{integration}/executions/{execution}":  "ProdReadEntry.getIntegrationExecution",
+	"GET /api/v1/projects/{project}/integrations/{integration}/observation":             "ProdReadEntry.getIntegrationObservation",
+	"GET /api/v1/projects/{project}/residuals":                                          "ProdReadEntry.getResiduals",
+	"GET /api/v1/projects/{project}/residuals/{item}":                                   "ProdReadEntry.getResidualItem",
+	"GET /api/v1/projects/{project}/reviews/plans/{plan}":                               "ProdReadEntry.getReviewPlan",
+	"GET /api/v1/projects/{project}/reviews/batches/{batch}":                            "ProdReadEntry.getReviewBatch",
+	"GET /api/v1/projects/{project}/reviews/batches/{batch}/view":                       "ProdReadEntry.getReviewBatchView",
+	"GET /api/v1/projects/{project}/reviews/runs/{run}":                                 "ProdReadEntry.getReviewRun",
+	"GET /api/v1/projects/{project}/reviews/evidence/{run}/{kind}/{name}":               "ProdReadEntry.getReviewEvidence",
+	"GET /api/v1/projects/{project}/reviews/evidence/{run}/incremental":                 "ProdReadEntry.getReviewEvidenceIncremental",
+	"GET /api/v1/projects/{project}/reviews/evidence/{run}/status":                      "ProdReadEntry.getReviewEvidenceStatus",
+	"GET /api/v1/projects/{project}/reviews/progress/{task}":                            "ProdReadEntry.getReviewProgress",
+	"GET /api/v1/projects/{project}/publications/{publication}":                         "ProdReadEntry.getPublication",
+	"GET /api/v1/projects/{project}/issues/index":                                       "ProdReadEntry.getIssuesIndex",
+	"GET /api/v1/projects/{project}/events":                                             "ProdReadEntry.getEvents",
+	"GET /api/v1/hosts":                                                                 "ProdReadEntry.getHosts",
+	"GET /api/v1/projects/{project}/start-orders/{order}":                               "ProdReadEntry.getStartOrder",
+}
+
+// Parse the declaration, not the auxiliary .all lists. Fail closed if a
+// constructor acquires fields or the enum syntax changes.
+func leanEntrySet(t *testing.T, src string, kind string) map[string]bool {
+	t.Helper()
+	_, body, ok := strings.Cut(src, "\ninductive "+kind+" where")
+	if !ok {
+		t.Fatalf("missing %s", kind)
+	}
+	body, _, ok = strings.Cut(body, "\n  deriving")
+	if !ok {
+		t.Fatalf("unterminated %s", kind)
+	}
+	var clean strings.Builder
+	for line := range strings.SplitSeq(body, "\n") {
+		code, _, _ := strings.Cut(line, "--")
+		clean.WriteString(code + " ")
+	}
+	valid := regexp.MustCompile("^[a-z][a-zA-Z0-9]*$")
+	set := map[string]bool{}
+	for i, item := range strings.Split(clean.String(), "|") {
+		name := strings.TrimSpace(item)
+		if i == 0 && name == "" {
+			continue
+		}
+		key := kind + "." + name
+		if !valid.MatchString(name) || set[key] {
+			t.Fatalf("invalid or duplicate %s", key)
+		}
+		set[key] = true
+	}
+	return set
+}
+
+func TestWorkflowEntryCoverageMatchesLean(t *testing.T) {
+	doc, err := os.ReadFile("../docs/workflow-entry-coverage.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile("../formal/KanderFormal/Proofs/UnifiedWorkflowProdModel.lean")
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := leanEntrySet(t, string(src), "ProdReadEntry")
+	for k := range leanEntrySet(t, string(src), "ProdWriteEntry") {
+		missing[k] = true
+	}
+	symbol := regexp.MustCompile(`\bProd(?:Write|Read)Entry\.[[:alnum:]_']+`)
+	consume := func(where, cell, want string) {
+		names := symbol.FindAllString(cell, -1)
+		if want == "" && len(names) == 0 {
+			return
+		}
+		if len(names) != 1 || names[0] != want || !missing[want] || strings.Count(cell, "ProdReadEntry.")+strings.Count(cell, "ProdWriteEntry.") != 1 {
+			t.Errorf("%s: expected one unused Lean constructor %q, got %v", where, want, names)
+			return
+		}
+		delete(missing, want)
+	}
+	for _, header := range []string{"\n| HTTP route |", "\n| GET route |"} {
+		for pattern, row := range extractCoverageRouteRows(t, string(doc), header) {
+			if len(row.cols) != 4 {
+				t.Fatalf("bad route row %s", pattern)
+			}
+			consume(pattern, row.cols[3], productionEntries[pattern])
+		}
+	}
+	_, table, _ := strings.Cut(string(doc), "\n| Starting point |")
+	table, _, _ = strings.Cut(table, "\n\n")
+	loops := map[string]string{
+		"[Board recovery]": "BoardRecovery", "[Worker worktree reclamation]": "WorkerReclaim",
+		"[Session.CollectGarbage]": "ClientGC", "[Worker Serve]": "WorkerServe",
+		"[Session.Integrate]": "SessionIntegrate", "[Archive cleanup]": "ArchiveCleanupCompaction",
+		"[start-order sweeper]": "StartOrderSweeper", "[Worker host agent]": "WorkerHostAgent",
+		"[Issue result submission, launch, and decision]": "IssueResultClient",
+		"[OfflineGC.Run]": "OfflineGC", "[Server.gcRoute]": "", "[servicectl.LogCapper.Run]": "",
+		"[offline command]": "OfflineImport", "[The rebuild worker]": "RebuildWorkerRecovery", "[project.open]": "StartupOpenReopen",
+	}
+	for line := range strings.SplitSeq(table, "\n") {
+		if !strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "| ---") {
+			continue
+		}
+		cols := strings.Split(strings.Trim(line, "|"), "|")
+		if len(cols) != 4 {
+			t.Fatalf("bad background row %s", line)
+		}
+		matched := false
+		for key, loop := range loops {
+			if !strings.Contains(cols[0], key+"(") {
+				continue
+			}
+			if loop != "" {
+				loop = "ProdWriteEntry.loop" + loop
+			}
+			consume(key, cols[3], loop)
+			delete(loops, key)
+			matched = true
+			break
+		}
+		if !matched {
+			t.Errorf("unexpected background entry %s", cols[0])
+		}
+	}
+	if len(loops) > 0 {
+		t.Errorf("missing background entries %v", loops)
+	}
+	_, line, _ := strings.Cut(string(doc), "Embedded Go read APIs in ")
+	line, _, _ = strings.Cut(line, "\n")
+	for _, name := range []string{"TaskAccess", "Subscribe"} {
+		_, part, _ := strings.Cut(line, "server."+name+"`")
+		part, _, _ = strings.Cut(part, " and ")
+		consume(name, part, "ProdReadEntry.embedded"+name)
+	}
+	for key := range missing {
+		t.Errorf("undocumented Lean constructor %s", key)
+	}
+}
