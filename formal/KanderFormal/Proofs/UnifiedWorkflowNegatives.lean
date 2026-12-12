@@ -54,14 +54,17 @@ theorem stale_target_input_refused (h : UnifiedStep cfg u v)
   | _ => exact False.elim (changed rfl)
 
 theorem stale_start_order_refused (h : UnifiedStep cfg u v)
-    (stale : ¬ ShellClaim u.multiTakeover u.startOrder.claim) :
+    (stale : ¬ OrderClaim u.multiTakeover u.control.orderTask u.startOrder.claim) :
     v.startOrder = u.startOrder := by
   cases h with
   | stepStartOrder => contradiction
   | executeTaskWrite r x _ _ _ =>
-    rcases x.order.transition with eq | ⟨bound, _⟩
-    · exact eq
-    · exact False.elim (stale (.current bound))
+    change putFocus u.control u.startOrder r.taskID x.order.next = _
+    by_cases e : r.taskID = u.control.orderTask
+    · rcases x.order.transition with eq | ⟨bound, _⟩
+      · simp [putFocus, eq, taskOrder, e]
+      · exact (stale (by simpa [taskOrder, e] using bound)).elim
+    · simp [putFocus, e]
   | _ => rfl
 
 theorem stale_worker_request_refused (h : UnifiedStep cfg u v)

@@ -488,16 +488,16 @@ def runtimeRoster (u : UnifiedState) : Option PlanRoster := do
 namespace ExecutionCommit
 
 variable {pm : Params} {auth : StartOrderWorkerProgress.UserAuthorization} {u : UnifiedState}
-  {r : ExecutionRequest} (x : ExecutionCommit pm auth u.multiTakeover u.startOrder r)
+  {r : ExecutionRequest} (x : ExecutionCommit pm auth u.multiTakeover (taskOrder u.control u.startOrder r.taskID) r)
 
-def apply (u : UnifiedState) (y : ExecutionCommit pm auth u.multiTakeover u.startOrder r) :
+def apply (u : UnifiedState) (y : ExecutionCommit pm auth u.multiTakeover (taskOrder u.control u.startOrder r.taskID) r) :
     UnifiedState :=
   { u with
     multiTakeover := if r.action.event.name = "start" then u.multiTakeover else y.board
     control := y.store u.control
-    startOrder := y.order.next }
+    startOrder := putFocus u.control u.startOrder r.taskID y.order.next }
 
-theorem recorded (u : UnifiedState) (y : ExecutionCommit pm auth u.multiTakeover u.startOrder r) :
+theorem recorded (u : UnifiedState) (y : ExecutionCommit pm auth u.multiTakeover (taskOrder u.control u.startOrder r.taskID) r) :
     FinishRecorded u.residual u.multiTakeover (y.apply u).multiTakeover := by
   refine .inl ?_
   intro n hn done
@@ -526,21 +526,29 @@ subsystems, `MultiTakeoverProgress`, atomic review+residual completion gates,
 control-plane/maintenance recovery kernels, and `admitFromUnified` → `IssueProviderProgress`. -/
 inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → Prop where
   | executeTaskWrite {u : UnifiedState} (r : ExecutionRequest)
-      (x : ExecutionCommit cfg.startOrderParams cfg.startOrderAuth u.multiTakeover u.startOrder r)
+      (x : ExecutionCommit cfg.startOrderParams cfg.startOrderAuth u.multiTakeover (taskOrder u.control u.startOrder r.taskID) r)
       (ok : executeTask cfg.control.ledgerParams cfg.startOrderParams cfg.startOrderAuth
-        u.multiTakeover u.startOrder u.control r = some x)
+        u.multiTakeover (taskOrder u.control u.startOrder r.taskID) u.control r = some x)
       (hNone : u.issueSys = none) (ready : WritesReady u.control) :
       UnifiedStep cfg u (x.apply u)
   | prepareRun {u : UnifiedState} (q : PrepareRequest) (run : PreparedRun)
-      (ok : prepareRuntime u.multiTakeover (runtimeRoster u) u.control q = some run)
+      (ok : prepareRuntime u.multiTakeover (runtimeRoster u) u.roster.isNone u.control q = some run)
       (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with control := publishRun u.control q run }
   | attestDelivery {u : UnifiedState} (a : Attestation) (m : MemberSlot)
       (hNone : u.issueSys = none) (valid : a.Valid u.multiTakeover m) (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with multiTakeover := a.apply m u.multiTakeover }
+  | stepLinkedOrder {u : UnifiedState} (id : Nat) {next : StartOrderWorkerProgress.JointState}
+      (linked : id ≠ u.control.orderTask)
+      (h : StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth
+        (u.control.otherOrders id) next)
+      (bound : OrderClaim u.multiTakeover id (u.control.otherOrders id).claim)
+      (atomic : OrderFrame (u.control.otherOrders id) next)
+      (ready : WritesReady u.control) :
+      UnifiedStep cfg u { u with control := putOrder u.control id next }
   | stepStartOrder {u : UnifiedState} {so' : StartOrderWorkerProgress.JointState}
       (h : StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth u.startOrder so')
-      (bound : ShellClaim u.multiTakeover u.startOrder.claim) (atomic : OrderWritable u so')
+      (bound : OrderClaim u.multiTakeover u.control.orderTask u.startOrder.claim) (atomic : OrderWritable u so')
       (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with startOrder := so' }
   | stepWorkerRequest {u : UnifiedState} {wr' : WorkerRequestProgress.JointState}
@@ -687,6 +695,7 @@ structure UnifiedInv (cfg : UnifiedConfig) (u : UnifiedState) : Prop where
     u.multiTakeover.members.map memberKey
   goalsSyncResidual : u.residual.slots.map ResidualProgress.MemberSlot.goal =
     MultiTakeoverModel.goals u.multiTakeover
+  linkedInv : ∀ key, StartOrderWorkerProgress.JointInv cfg.startOrderParams (u.control.otherOrders key)
   startOrderInv : StartOrderWorkerProgress.JointInv cfg.startOrderParams u.startOrder
   workerReqInv : WorkerRequestProgress.JointInv cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP u.workerReq
   controlInv : ControlPlaneInv cfg.control u.control
@@ -728,6 +737,13 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
     (MultiTakeoverModel.goals v.multiTakeover).Sublist (MultiTakeoverModel.goals u.multiTakeover) ∧
     (v.residual.slots.map ResidualProgress.MemberSlot.goal).Sublist (u.residual.slots.map ResidualProgress.MemberSlot.goal) := by
   cases hStep with
+  | stepLinkedOrder id other h _ _ _ =>
+    refine ⟨{ hInv with controlInv := { hInv.controlInv with }, linkedInv := ?_ }, .refl _, .refl _⟩
+    intro key
+    dsimp only [putOrder]
+    split
+    · exact StartOrderWorkerProgress.step_joint_inv (hInv.linkedInv id) h
+    · exact hInv.linkedInv key
   | stepStartOrder hs _ _ _ =>
     exact ⟨{ hInv with startOrderInv := StartOrderWorkerProgress.step_joint_inv hInv.startOrderInv hs }, .refl _, .refl _⟩
   | stepWorkerRequest hs _ _ =>
@@ -764,18 +780,16 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
   | prepareRun q run ok _ =>
     exact ⟨{ hInv with controlInv := { hInv.controlInv with } }, .refl _, .refl _⟩
   | executeTaskWrite r x _ hNone _ =>
-    have so : StartOrderWorkerProgress.JointInv cfg.startOrderParams x.order.next := by
-      rcases x.order.transition with eq | ⟨_, step⟩
-      · rw [eq]; exact hInv.startOrderInv
-      · exact StartOrderWorkerProgress.step_joint_inv hInv.startOrderInv step
+    obtain ⟨so, linked⟩ := order_inv x.order u.control u.startOrder rfl hInv.startOrderInv hInv.linkedInv
     have ci : ControlPlaneInv cfg.control (x.store u.control) := { hInv.controlInv with }
     unfold ExecutionCommit.apply
     split
-    · exact ⟨{ hInv with controlInv := ci, startOrderInv := so }, .refl _, .refl _⟩
+    · exact ⟨{ hInv with controlInv := ci, linkedInv := linked, startOrderInv := so }, .refl _, .refl _⟩
     obtain ⟨hi, goalsEq⟩ := x.preserve hInv.multiInv
     exact ⟨{ hInv with
       multiInv := hi
       controlInv := ci
+      linkedInv := linked
       startOrderInv := so
       idsSyncResidual := hInv.idsSyncResidual.trans (MultiTakeoverProgress.setSlot_map_eq _ _ _ x.updated memberKey x.slot (by unfold memberKey ExecutionCommit.updated changeSlot; split <;> rfl)).symm
       preDispatchGoals := fun p hp => (hInv.preDispatchGoals p hp).trans goalsEq.symm
@@ -880,7 +894,8 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
       goalsSyncResidual := hg.trans hInv.goalsSyncResidual
       issueValid := fun sys h => by rw [noIssue] at h; cases h }, .refl _, by rw [hg]; exact .refl _⟩
   | stepControl hs _ =>
-    exact ⟨{ hInv with controlInv := controlPlaneStep_preserves_inv hs hInv.controlInv }, .refl _, .refl _⟩
+    exact ⟨{ hInv with controlInv := controlPlaneStep_preserves_inv hs hInv.controlInv,
+                       linkedInv := by cases hs <;> exact hInv.linkedInv }, .refl _, .refl _⟩
   | attachAnchorReport _ hNoIss _ | attachSiblingReport _ hNoIss _ _ =>
     exact ⟨{ hInv with issueValid := fun sys h => by rw [hNoIss] at h; cases h }, .refl _, .refl _⟩
   | admitIssueResult gs ev sys0 _ hAdm _ =>
@@ -915,7 +930,7 @@ theorem unifiedStep_startup_publish_protects_leases {cfg : UnifiedConfig} {u v :
         p cfg.control.startupTTL hsl hBefore hAfter id hPh).1
     | _ => simp [putShell, hBefore] at hAfter
   | stepDetach => simp [withoutPeer, hBefore] at hAfter
-  | _ => simp [ExecutionCommit.apply, ExecutionCommit.store, publishRun, hBefore] at hAfter
+  | _ => simp [ExecutionCommit.apply, ExecutionCommit.store, putOrder, publishRun, hBefore] at hAfter
 
 /-- Path-level unified safety invariants across ANY finite `UnifiedStep` path.
 Per-base Git CAS maintains `remote.advances = remote.ref` and

@@ -155,6 +155,12 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
       entryAllows entry (project a) u' ∧
       ProdStep cfg a (applyUnifiedToProd a renewTask u' entry) := by
   cases hU with
+  | @stepLinkedOrder id next other hs bound atomic ready =>
+    obtain ⟨e, ne, ha⟩ := named_order_route_lift (p := cfg.startOrderParams) (auth := cfg.startOrderAuth)
+      (project a) id (t := next) (by simpa [taskOrder, other] using hs)
+    simp only [putFocus, ite_eq_right other] at ha
+    exact ⟨e, none, ha, .execUnified e none (.stepLinkedOrder id other hs bound atomic ready)
+      ha (renewBinding_of_ne ne _ _) due⟩
   | stepStartOrder hs bound atomic ready =>
     obtain ⟨e, ne, ha⟩ := order_route_lift (project a) hs
     exact ⟨e, none, ha, .execUnified e none (.stepStartOrder hs bound atomic ready) ha (renewBinding_of_ne ne _ _) due⟩
@@ -422,12 +428,13 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
     exact ⟨.postIssuesResultsSave, none, rfl,
       .execUnified .postIssuesResultsSave none (.stepIssueProvider hSome hs ready) rfl (renewBinding_of_ne (by decide) _ _) due⟩
 
-theorem unifiedStep_lifts_to_prodStep {cfg : UnifiedConfig} {a : ProdState} {u' : UnifiedState}
+private theorem lift_published {cfg : UnifiedConfig} {a : ProdState} {u' : UnifiedState}
+    (published : a.controlFiles.recoveryLeasePending = false)
     (hU : UnifiedStep cfg (project a) u') :
     ∃ b, WorkflowProgress.Path (ProdStep cfg) a b ∧ project b = u' := by
   by_cases passive : ∃ d, PassiveExpiry a u' d
   · obtain ⟨d, event⟩ := passive
-    exact ⟨clockCut a u' (d - a.env.now), .cons (.tickClock _ (.expire event (by omega) hU)) (.nil _),
+    exact ⟨clockCut a u' (d - a.env.now), .cons (.tickClock _ (.expire event (by omega) hU published)) (.nil _),
       (passive_projection event _).1⟩
   by_cases due : LeaseWriteReady a u'
   · obtain ⟨e, task, _, step⟩ := lift_active_write hU (fun d h => passive ⟨d, h⟩) due
@@ -436,14 +443,24 @@ theorem unifiedStep_lifts_to_prodStep {cfg : UnifiedConfig} {a : ProdState} {u' 
   let c := clockCut a (project a) delta
   have wait : ProdStep cfg a c := .tickClock _ (.waitForProtection u' hU due rfl)
   have reached : LeaseWriteReady c u' := by
+    refine ⟨?_, .inl published⟩
     change takeoverFloor a u' ≤ a.env.now + (takeoverFloor a u' - a.env.now)
     omega
   by_cases expiry : ∃ d, PassiveExpiry c u' d
   · obtain ⟨d, event⟩ := expiry
-    exact ⟨clockCut c u' (d - c.env.now), .cons wait (.cons (.tickClock _ (.expire event (by omega) hU))
+    exact ⟨clockCut c u' (d - c.env.now), .cons wait (.cons (.tickClock _ (.expire event (by omega) hU published))
       (.nil _)), (passive_projection event _).1⟩
   obtain ⟨e, task, _, hs⟩ := lift_active_write (a := c) hU (fun d h => expiry ⟨d, h⟩) reached
   exact ⟨_, .cons wait (.cons hs (.nil _)), rfl⟩
+
+theorem unifiedStep_lifts_to_prodStep {cfg : UnifiedConfig} {a : ProdState} {u' : UnifiedState}
+    (hU : UnifiedStep cfg (project a) u') :
+    ∃ b, WorkflowProgress.Path (ProdStep cfg) a b ∧ project b = u' := by
+  cases h : a.controlFiles.recoveryLeasePending with
+  | false => exact lift_published h hU
+  | true =>
+    obtain ⟨b,path,eq⟩ := lift_published (a := publishIndex a) rfl hU
+    exact ⟨b, .cons .rebuildIndex path, eq⟩
 
 private theorem path_well_formed {cfg : UnifiedConfig} {p q : ProdState}
     (path : WorkflowProgress.Path (ProdStep cfg) p q) (wf : ProdWellFormed cfg p) : ProdWellFormed cfg q := by
@@ -515,9 +532,7 @@ theorem prod_refines_unified_terminal_path
   have time : ProdStep cfg pMid tick := .tickClock 1 (.sealed (by rw [hProjMid, hIssV]; simp))
   let stale := {tick with taskIndex := { tick.taskIndex with rebuilding := true }}
   have invalidate : ProdStep cfg tick stale := .invalidateIndex
-  let pEnd : ProdState := { stale with
-    taskIndex := ⟨authoritativeTaskRows stale.controlFiles.claimExpiresAt stale.controlFiles.multiTakeover,
-      false, stale.taskIndex.indexVersion + 1⟩ }
+  let pEnd := publishIndex stale
   have rebuild : ProdStep cfg stale pEnd := .rebuildIndex
   have pProdFull : WorkflowProgress.Path (ProdStep cfg) p pEnd :=
     pProd1.append (.cons time (.cons invalidate (.cons rebuild (.nil _))))
@@ -669,6 +684,7 @@ theorem neg_stale_get_claim_gen_refused_then_fresh_accepted {cfg : UnifiedConfig
     (ready : WritesReady (project p).control)
     (hNoIss : p.boardFiles.issueSys = none)
     (hGate : p.boardFiles.reviewGateCleared = true)
+    (hSolo : p.boardFiles.roster = none)
     (hMem : p.controlFiles.multiTakeover =
       { MultiTakeoverModel.initialState MultiTakeoverProgress.witnessBounds [.deliver] 1 with
         members := [{ MultiTakeoverProgress.readySlot 1 .deliver with claim := ⟨true, 2, 2, true⟩ }] }) :
@@ -698,7 +714,7 @@ theorem neg_stale_get_claim_gen_refused_then_fresh_accepted {cfg : UnifiedConfig
     rw [hFail]
   refine ⟨hRef, fun _ hR => (evalProdWrite_rejected_preserves_readView hR).2.2, ?_⟩
   intro td hTd
-  simp only [readView, renderTaskDetails, hMem, List.map_cons, List.map_nil,
+  simp only [readView, renderTaskDetails, projectTasks, hSolo, List.append_nil, hMem, List.map_cons, List.map_nil,
     List.mem_cons, List.not_mem_nil, or_false] at hTd
   subst hTd
   refine ⟨rfl, ?_⟩
@@ -725,7 +741,7 @@ theorem neg_stale_get_claim_gen_refused_then_fresh_accepted {cfg : UnifiedConfig
     rw [show step ServerClaim.M _ _ _ = _ from hOk]
     rfl
   have hExpQ : q.controlFiles.claimExpiresAt 1 = p.env.now + p.env.leaseTTL := by
-    simp [q, mt', m', applyUnifiedToProd, updateClaimExpiry, hMem, MultiTakeoverModel.setSlot,
+    simp [q, mt', m', applyUnifiedToProd, updateClaimExpiry, projectTasks, project, hSolo, hMem, MultiTakeoverModel.setSlot,
       MultiTakeoverProgress.readySlot, MultiTakeoverProgress.reviewSlot]
   have hCurQ : q.localJournals.eventLogCursor = p.localJournals.eventLogCursor := rfl
   have hRefQ := evalProdWrite_accepted_refines_prodStep hWF hAcc
@@ -790,7 +806,7 @@ theorem neg_unflagged_stale_taskindex_violates_refinement (cfg : UnifiedConfig) 
         p.controlFiles.groupBranchSnapshot p.localJournals.eventLogCursor
         p.localJournals.eventRetentionFloor p.boardFiles.compactionWarning (readMetadata p)).taskList := by
     simp [readView, abstractReadViews, project, hStaleIdx, hMt,
-      renderVisibleList, authoritativeTaskRows, authoritativeRowOfSlot,
+      renderVisibleList, projectTasks, authoritativeTaskRows, authoritativeRowOfSlot,
       MultiTakeoverProgress.readySlot, MultiTakeoverProgress.reviewSlot]
   refine ⟨fun hWF => hDiff (congrArg ReadViews.taskList (readView_agrees_with_project hWF)), hDiff⟩
 

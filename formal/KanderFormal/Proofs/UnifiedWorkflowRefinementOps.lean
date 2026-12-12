@@ -220,8 +220,8 @@ theorem replaceSlot_doneCommitted_ne
 theorem passive_projection {p : ProdState} {u : UnifiedState} {deadline : Nat}
     (event : PassiveExpiry p u deadline) (delta : Nat) :
     project (clockCut p u delta) = u ∧
-    authoritativeTaskRows p.controlFiles.claimExpiresAt u.multiTakeover =
-      authoritativeTaskRows p.controlFiles.claimExpiresAt p.controlFiles.multiTakeover := by
+    authoritativeTaskRows p.controlFiles.claimExpiresAt (projectTasks u.multiTakeover p.boardFiles.roster) =
+      authoritativeTaskRows p.controlFiles.claimExpiresAt (projectTasks p.controlFiles.multiTakeover p.boardFiles.roster) := by
   cases event with
   | @member i m c slot expires =>
     rw [ServerClaim.step_expire] at expires
@@ -230,12 +230,12 @@ theorem passive_projection {p : ProdState} {u : UnifiedState} {deadline : Nat}
       subst c
       refine ⟨rfl, ?_⟩
       change p.controlFiles.multiTakeover.members[i]? = some m at slot
-      simp only [authoritativeTaskRows, project, MultiTakeoverModel.setSlot, List.map_set]
+      simp only [authoritativeTaskRows, projectTasks, List.map_append, project, MultiTakeoverModel.setSlot, List.map_set]
       obtain ⟨hi, hm⟩ := List.getElem?_eq_some_iff.mp slot
       subst m
       have eq := List.set_getElem_self (as := p.controlFiles.multiTakeover.members.map (authoritativeRowOfSlot p.controlFiles.claimExpiresAt)) (i := i) (by simpa using hi)
       rw [List.getElem_map] at eq
-      exact eq
+      exact congrArg (· ++ _) eq
     · contradiction
   | _ => exact ⟨rfl, rfl⟩
 
@@ -250,6 +250,10 @@ theorem prod_step_refines_unified {cfg : UnifiedConfig} {p q : ProdState}
     refine ⟨by simpa [project_applyUnifiedToProd] using hInv', ?_, ?_⟩
     · intro hReb
       simp only [applyUnifiedToProd] at hReb ⊢
+      split at hReb
+      · contradiction
+      rename_i noReplay
+      simp only [noReplay]
       cases hOld : p.taskIndex.rebuilding with
       | true => simp [hOld] at hReb
       | false => simp
@@ -262,7 +266,7 @@ theorem prod_step_refines_unified {cfg : UnifiedConfig} {p q : ProdState}
     exact ⟨⟨hWF.unifiedInv, hWF.indexSynced, hCur⟩, .inl rfl⟩
   | tickClock delta cut =>
     cases cut with
-    | expire event _ transition =>
+    | expire event _ transition _ =>
       obtain ⟨projection, rows⟩ := passive_projection event delta
       refine ⟨⟨?_, fun h => (hWF.indexSynced h).trans rows.symm, hWF.eventBounds⟩, .inr ?_⟩
       · rw [projection]
@@ -456,7 +460,13 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
                 · exact fun _ => ⟨m.taskID, rfl, request, m, rfl, rfl, hGet, rfl, hRen, rfl⟩
                 · intro tid eq; cases eq
                   exact ⟨rfl, request, m, rfl, rfl, hGet, rfl, hRen, rfl⟩
-              exact hFromStep (.execUnified .postTaskRenew (some m.taskID) hU hAllow hRB (.unchanged rfl rfl))
+              exact hFromStep (.execUnified .postTaskRenew (some m.taskID) hU hAllow hRB (.unchanged rfl rfl (by
+                simp only [generationKeys, MultiTakeoverModel.setSlot, List.map_set]
+                have hi := List.getElem?_eq_some_iff.mp hGet
+                have e := List.set_getElem_self (as := generationKeys p.controlFiles.multiTakeover)
+                  (i := idx) (by simpa [generationKeys] using hi.1)
+                simp only [generationKeys, List.getElem_map, hi.2] at e
+                exact e.symm)))
   | targetConfirm reqGen reqCoordGen reqRev =>
     dsimp only at hAcc
     split at hAcc
@@ -569,7 +579,12 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
                       split at eq <;> subst n <;> exact ⟨rfl, done⟩)) ready
                   exact hFromStep (.execUnified (request := none) .postIntegrationAction none hU
                     (.inl ⟨rfl, .inr (.inr ⟨rfl, reqGen, reqGen, reqCoordGen, reqRev, true, hConf⟩)⟩)
-                    ⟨(fun h => by cases h), (fun _ h => by cases h)⟩ (.unchanged rfl rfl))
+                    ⟨(fun h => by cases h), (fun _ h => by cases h)⟩ (.unchanged rfl rfl (by
+                      simp only [generationKeys, MultiTakeoverModel.attachReceipts, List.map_map]
+                      apply List.map_congr_left
+                      intro m _
+                      simp only [Function.comp_def]
+                      split <;> rfl)))
   | indexedListQuery =>
     dsimp only at hAcc
     cases hReb : p.taskIndex.rebuilding with
@@ -617,6 +632,7 @@ theorem expire_at_deadline {cfg : UnifiedConfig} {p : ProdState} {i delta : Nat}
     {m : MultiTakeoverModel.MemberSlot}
     (slot : p.controlFiles.multiTakeover.members[i]? = some m)
     (live : m.claim.live = true) (due : p.controlFiles.claimExpiresAt m.taskID ≤ p.env.now + delta)
+    (published : p.controlFiles.recoveryLeasePending = false)
     (noIssue : p.boardFiles.issueSys = none) (gate : p.boardFiles.reviewGateCleared = true)
     (ready : WritesReady (project p).control) :
     ProdStep cfg p (clockCut p (lapseMember p i m) delta) ∧
@@ -640,7 +656,7 @@ theorem expire_at_deadline {cfg : UnifiedConfig} {p : ProdState} {i delta : Nat}
       · contradiction
     · exact ⟨n,List.mem_of_getElem? hj,rfl,done⟩
   refine ⟨.tickClock _ (.expire (.member slot expires) due
-    (.stepMultiTakeover noIssue (fun _ => gate) (.expireMember slot expires) recorded ready)), ?_⟩
+    (.stepMultiTakeover noIssue (fun _ => gate) (.expireMember slot expires) recorded ready) published), ?_⟩
   obtain ⟨hi, _⟩ := List.getElem?_eq_some_iff.mp slot
   simp [clockCut, lapseMember, project, MultiTakeoverModel.setSlot, hi]
 
@@ -654,6 +670,8 @@ theorem clock_advance_flips_visibleClaim_lapsed {cfg : UnifiedConfig} {p : ProdS
     (hNoIss : p.boardFiles.issueSys = none)
     (hGate : p.boardFiles.reviewGateCleared = true)
     (ready : WritesReady (project p).control)
+    (pub : p.controlFiles.recoveryLeasePending = false)
+    (hSolo : p.boardFiles.roster = none)
     (hNoReb : p.taskIndex.rebuilding = false)
     (hNow : p.env.now = 100)
     (hExp : p.controlFiles.claimExpiresAt 1 = 130)
@@ -668,11 +686,11 @@ theorem clock_advance_flips_visibleClaim_lapsed {cfg : UnifiedConfig} {p : ProdS
   intro q
   have hStep : ProdStep cfg p q := (expire_at_deadline (i := 0)
     (m := MultiTakeoverProgress.readySlot 1 .deliver) (by simp [hMem]) rfl
-    (by change p.controlFiles.claimExpiresAt 1 ≤ _; omega) hNoIss hGate ready).1
+    (by change p.controlFiles.claimExpiresAt 1 ≤ _; omega) pub hNoIss hGate ready).1
   have hWFq := (prod_step_refines_unified hWF hStep).1
   have hRows : p.taskIndex.rows = [⟨1, 3, true, 1, 2, 130, 2⟩] := by
     have hSync := hWF.indexSynced hNoReb
-    simp [hSync, authoritativeTaskRows, authoritativeRowOfSlot, hMem,
+    simp [hSync, projectTasks, hSolo, authoritativeTaskRows, authoritativeRowOfSlot, hMem,
       MultiTakeoverProgress.readySlot, MultiTakeoverProgress.reviewSlot, hExp]
   have hListP : (readView p).taskList = some [⟨1, 3, 1, false, 2⟩] := by
     simp [readView, hNoReb, hRows, renderVisibleList, hNow]
@@ -692,6 +710,8 @@ theorem renew_refreshes_claimExpiresAt_and_keeps_visibleClaim_live
     (hWF : ProdWellFormed cfg p)
     (hNoIss : p.boardFiles.issueSys = none)
     (hGate : p.boardFiles.reviewGateCleared = true)
+    (pub : p.controlFiles.recoveryLeasePending = false)
+    (hSolo : p.boardFiles.roster = none)
     (hNoReb : p.taskIndex.rebuilding = false)
     (ready : WritesReady (project p).control)
     (hNow : p.env.now = 100)
@@ -747,13 +767,13 @@ theorem renew_refreshes_claimExpiresAt_and_keeps_visibleClaim_live
     rw [show step ServerClaim.M p.controlFiles.multiTakeover.bounds.claimParams _ _ = _ from hOk]
     rfl
   have hE1' : p2.controlFiles.claimExpiresAt 1 = 150 := by
-    simp [p2, p1, mt2, m1', applyUnifiedToProd, updateClaimExpiry, hMt, hNow, hTTL,
+    simp [p2, p1, mt2, m1', applyUnifiedToProd, updateClaimExpiry, projectTasks, project, hSolo, hMt, hNow, hTTL,
       MultiTakeoverModel.setSlot, MultiTakeoverProgress.readySlot, MultiTakeoverProgress.reviewSlot]
   have hE2' : p2.controlFiles.claimExpiresAt 2 = 130 := by
-    simp [p2, p1, mt2, m1', applyUnifiedToProd, updateClaimExpiry, hMt, hExp2, leaseRefresh, recoveryCut,
+    simp [p2, p1, mt2, m1', applyUnifiedToProd, updateClaimExpiry, projectTasks, project, hSolo, hMt, hExp2, leaseRefresh, recoveryCut,
       MultiTakeoverModel.setSlot, MultiTakeoverProgress.readySlot, MultiTakeoverProgress.reviewSlot]
   have hNoReb2 : p2.taskIndex.rebuilding = false := by
-    simp [p2, p1, applyUnifiedToProd, hNoReb]
+    simp [p2, p1, applyUnifiedToProd, settleReplay, hNoReb]
   have hMems2 : p2.controlFiles.multiTakeover.members =
       [MultiTakeoverProgress.readySlot 1 .deliver, MultiTakeoverProgress.readySlot 2 .deliver] := by
     simp [p2, p1, mt2, m1', applyUnifiedToProd, hMt, MultiTakeoverModel.setSlot,
@@ -767,14 +787,15 @@ theorem renew_refreshes_claimExpiresAt_and_keeps_visibleClaim_live
     simp [p2, p1, applyUnifiedToProd, hNow]
   have hS3 : ProdStep cfg p2 p3 := (expire_at_deadline (i := 1) (p := p2)
     (m := MultiTakeoverProgress.readySlot 2 .deliver) (by simp [hMems2]) rfl
-    (by change p2.controlFiles.claimExpiresAt 2 ≤ _; omega) hNoIss hGate ready).1
+    (by change p2.controlFiles.claimExpiresAt 2 ≤ _; omega) (by simp [p2,p1,applyUnifiedToProd,settleReplay,pub]) hNoIss hGate ready).1
   have hRows2 : p2.taskIndex.rows = [⟨1, 3, true, 1, 2, 150, 2⟩, ⟨2, 3, true, 1, 2, 130, 2⟩] := by
     have hSync := hWF2.indexSynced hNoReb2
-    simp [hSync, authoritativeTaskRows, authoritativeRowOfSlot, hMems2,
+    have hSolo : p2.boardFiles.roster = none := hSolo
+    simp [hSync, projectTasks, hSolo, authoritativeTaskRows, authoritativeRowOfSlot, hMems2,
       MultiTakeoverProgress.readySlot, MultiTakeoverProgress.reviewSlot, hE1', hE2']
   have hList0 : (readView p).taskList = some [⟨1, 3, 1, false, 2⟩, ⟨2, 3, 1, false, 2⟩] := by
     have hSync := hWF.indexSynced hNoReb
-    simp [readView, hNoReb, hSync, authoritativeTaskRows, authoritativeRowOfSlot, hMt,
+    simp [readView, hNoReb, hSync, projectTasks, hSolo, authoritativeTaskRows, authoritativeRowOfSlot, hMt,
       MultiTakeoverProgress.readySlot, MultiTakeoverProgress.reviewSlot, hExp1, hExp2,
       renderVisibleList, hNow]
   have hList3 : (readView p3).taskList = some [⟨1, 3, 1, false, 2⟩, ⟨2, 3, 1, true, 2⟩] := by

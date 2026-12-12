@@ -5,31 +5,42 @@ namespace KanderFormal.Proofs.UnifiedWorkflowRefinement
 
 open KanderFormal UnifiedWorkflow
 
-theorem order_route_lift {p auth} (u : UnifiedState) {t}
-    (h : StartOrderWorkerProgress.JointStep p auth u.startOrder t) :
-    ∃ e, e ≠ ProdWriteEntry.postTaskRenew ∧ entryAllows e u { u with startOrder := t } := by
+theorem named_order_route_lift {p auth} (u : UnifiedState) (id : Nat) {t}
+    (h : StartOrderWorkerProgress.JointStep p auth (taskOrder u.control u.startOrder id) t) :
+    ∃ e, e ≠ ProdWriteEntry.postTaskRenew ∧ entryAllows e u
+      { u with control := putOrder u.control id t, startOrder := putFocus u.control u.startOrder id t } := by
+  have frame : ∀ {action : StartOrderWorkerProgress.JointState → StartOrderWorkerProgress.JointState → Prop}
+      {next}, action (taskOrder u.control u.startOrder id) next →
+      OnlyStartOrder action u { u with control := putOrder u.control id next, startOrder := putFocus u.control u.startOrder id next } :=
+    fun h => ⟨id, _, h, rfl⟩
   cases h with
-  | createOrder _ h _ => exact ⟨.postStartOrders, by decide, rfl, rfl, p, h⟩
-  | workerAcceptAndQueue _ _ h _ _ _ => exact ⟨.postStartOrderAccept, by decide, rfl, rfl, p, h⟩
-  | workerSettleReportFail a b _ _ h _ _ => exact ⟨.postStartOrderFail, by decide, rfl, a, b, rfl, p, h⟩
-  | cancelOrder h => exact ⟨.postStartOrderCancel, by decide, rfl, rfl, p, h⟩
-  | sweepExpire a h => exact ⟨.loopStartOrderSweeper, by decide, rfl, rfl, .inl ⟨a, p, h⟩⟩
-  | sweepHostLost a h => exact ⟨.loopStartOrderSweeper, by decide, rfl, rfl, .inr ⟨a, p, h⟩⟩
+  | createOrder _ h _ => exact ⟨.postStartOrders, by decide, frame ⟨rfl, p, h⟩⟩
+  | workerAcceptAndQueue _ _ h _ _ _ => exact ⟨.postStartOrderAccept, by decide, frame ⟨rfl, p, h⟩⟩
+  | workerSettleReportFail a b _ _ h _ _ => exact ⟨.postStartOrderFail, by decide, frame ⟨a, b, rfl, p, h⟩⟩
+  | cancelOrder h => exact ⟨.postStartOrderCancel, by decide, frame ⟨rfl, p, h⟩⟩
+  | sweepExpire a h => exact ⟨.loopStartOrderSweeper, by decide, frame ⟨rfl, .inl ⟨a, p, h⟩⟩⟩
+  | sweepHostLost a h => exact ⟨.loopStartOrderSweeper, by decide, frame ⟨rfl, .inr ⟨a, p, h⟩⟩⟩
   | childClaimBindOnServer _ _ _ _ _ h =>
-    exact ⟨.loopWorkerHostAgent, by decide, .inl ⟨rfl, .inr (.inl ⟨p, h⟩)⟩⟩
+    exact ⟨.loopWorkerHostAgent, by decide, .inl (frame (.inr (.inl ⟨p, h⟩)))⟩
   | childConfirmOnServer _ _ _ _ h =>
-    exact ⟨.loopWorkerHostAgent, by decide, .inl ⟨rfl, .inr (.inr (.inl ⟨p, h⟩))⟩⟩
+    exact ⟨.loopWorkerHostAgent, by decide, .inl (frame (.inr (.inr (.inl ⟨p, h⟩))))⟩
   | childRollbackUnlaunched _ _ _ _ _ h =>
-    exact ⟨.loopWorkerHostAgent, by decide, .inl ⟨rfl, .inr (.inr (.inr (.inl ⟨p, h⟩)))⟩⟩
+    exact ⟨.loopWorkerHostAgent, by decide, .inl (frame (.inr (.inr (.inr (.inl ⟨p, h⟩)))))⟩
   | preemptByOtherClaim _ h =>
-    exact ⟨.loopWorkerHostAgent, by decide, .inl ⟨rfl, .inr (.inr (.inr (.inr (.inl ⟨rfl, p, h⟩))))⟩⟩
+    exact ⟨.loopWorkerHostAgent, by decide, .inl (frame (.inr (.inr (.inr (.inr (.inl ⟨rfl, p, h⟩))))))⟩
   | supersedeByRelease _ _ _ h | supersedeByLeave _ h | supersedeByTakeover _ _ h
   | supersedeByAudit _ _ _ _ h =>
-    refine ⟨.loopWorkerHostAgent, by decide, .inl ⟨rfl, ?_⟩⟩
+    refine ⟨.loopWorkerHostAgent, by decide, .inl (frame (?_))⟩
     split at h
     · exact .inr (.inr (.inr (.inr (.inr ⟨p, h⟩))))
     · exact .inl h
-  | _ => exact ⟨.loopWorkerHostAgent, by decide, .inl ⟨rfl, .inl rfl⟩⟩
+  | _ => exact ⟨.loopWorkerHostAgent, by decide, .inl (frame (.inl rfl))⟩
+
+theorem order_route_lift {p auth} (u : UnifiedState) {t}
+    (h : StartOrderWorkerProgress.JointStep p auth u.startOrder t) :
+    ∃ e, e ≠ ProdWriteEntry.postTaskRenew ∧ entryAllows e u { u with startOrder := t } := by
+  simpa [putOrder, putFocus] using named_order_route_lift (p := p) (auth := auth)
+    u u.control.orderTask (t := t) (by simpa [taskOrder] using h)
 
 theorem request_route_lift {cl rq wd wr} (u : UnifiedState) {t}
     (h : WorkerRequestProgress.JointStep cl rq wd wr u.workerReq t) :

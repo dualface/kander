@@ -141,14 +141,14 @@ def ledgerOwner (e : Event) : ProdWriteEntry :=
 
 def OnlyExecutionLedger (entry : ProdWriteEntry) (u v : UnifiedState) : Prop :=
   ∃ (cfg : UnifiedConfig) (r : ExecutionRequest)
-    (x : ExecutionCommit cfg.startOrderParams cfg.startOrderAuth u.multiTakeover u.startOrder r),
+    (x : ExecutionCommit cfg.startOrderParams cfg.startOrderAuth u.multiTakeover (taskOrder u.control u.startOrder r.taskID) r),
     ledgerOwner r.action.event = entry ∧
     executeTask cfg.control.ledgerParams cfg.startOrderParams cfg.startOrderAuth
-      u.multiTakeover u.startOrder u.control r = some x ∧
+      u.multiTakeover (taskOrder u.control u.startOrder r.taskID) u.control r = some x ∧
     v = x.apply u
 
 def OnlyRuntimePrepare (u v : UnifiedState) : Prop :=
-  ∃ q run, prepareRuntime u.multiTakeover (runtimeRoster u) u.control q = some run ∧
+  ∃ q run, prepareRuntime u.multiTakeover (runtimeRoster u) u.roster.isNone u.control q = some run ∧
     v = { u with control := publishRun u.control q run }
 
 theorem OnlyExecutionLedger.claim_frame {u v : UnifiedState}
@@ -171,7 +171,11 @@ theorem OnlyExecutionLedger.fence_frame {entry : ProdWriteEntry} {u v : UnifiedS
       (fun m => (m.taskID, m.claim.gen, m.claim.live)) x.slot
       (by unfold ExecutionCommit.updated changeSlot; split <;> rfl)
 
-def OnlyStartOrder (u u' : UnifiedState) : Prop := u' = { u with startOrder := u'.startOrder }
+open StartOrderWorkerProgress in
+def OnlyStartOrder (action : JointState → JointState → Prop) (u v : UnifiedState) : Prop :=
+  ∃ id next, action (taskOrder u.control u.startOrder id) next ∧
+    v = { u with control := putOrder u.control id next,
+                 startOrder := putFocus u.control u.startOrder id next }
 def OnlyWorkerReq (u u' : UnifiedState) : Prop := u' = { u with workerReq := u'.workerReq }
 def OnlyRoster (u u' : UnifiedState) : Prop :=
   ∃ r, u'.roster = some r ∧ u' = { u with
@@ -454,12 +458,12 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postTaskRequests => OnlyWorkerReq u u' ∧ RequestCreate u.workerReq u'.workerReq
   | .postTaskRequestAnswer => OnlyWorkerReq u u' ∧ RequestAnswer u.workerReq u'.workerReq
   | .loopWorkerServe => (OnlyWorkerReq u u' ∧ RequestWorker u.workerReq u'.workerReq) ∨ OnlyShell entry u u'
-  | .postStartOrders => OnlyStartOrder u u' ∧ OrderCreate u.startOrder u'.startOrder
-  | .postStartOrderAccept => OnlyStartOrder u u' ∧ OrderAccept u.startOrder u'.startOrder
-  | .postStartOrderFail => OnlyStartOrder u u' ∧ OrderFail u.startOrder u'.startOrder
-  | .postStartOrderCancel => OnlyStartOrder u u' ∧ OrderCancel u.startOrder u'.startOrder
-  | .loopStartOrderSweeper => OnlyStartOrder u u' ∧ OrderSweep u.startOrder u'.startOrder
-  | .loopWorkerHostAgent => (OnlyStartOrder u u' ∧ OrderHost u.startOrder u'.startOrder) ∨ OnlyShell entry u u'
+  | .postStartOrders => OnlyStartOrder OrderCreate u u'
+  | .postStartOrderAccept => OnlyStartOrder OrderAccept u u'
+  | .postStartOrderFail => OnlyStartOrder OrderFail u u'
+  | .postStartOrderCancel => OnlyStartOrder OrderCancel u u'
+  | .loopStartOrderSweeper => OnlyStartOrder OrderSweep u u'
+  | .loopWorkerHostAgent => (OnlyStartOrder OrderHost u u') ∨ OnlyShell entry u u'
   -- Review plans, batches, runtime & publications
   | .postReviewsPlan => OnlyMtReview u u' ∨ OnlyResJointReview u u'
   | .postReviewsBatchAggregate => (OnlyReviewGate u u' ∨ OnlyResJointReview u u' ∨
@@ -509,9 +513,9 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
     OnlyMaint u u'
 
 theorem ledgerAllows {u : UnifiedState} (cfg : UnifiedConfig) (r : ExecutionRequest)
-    (x : ExecutionCommit cfg.startOrderParams cfg.startOrderAuth u.multiTakeover u.startOrder r)
+    (x : ExecutionCommit cfg.startOrderParams cfg.startOrderAuth u.multiTakeover (taskOrder u.control u.startOrder r.taskID) r)
     (h : executeTask cfg.control.ledgerParams cfg.startOrderParams cfg.startOrderAuth
-      u.multiTakeover u.startOrder u.control r = some x) :
+      u.multiTakeover (taskOrder u.control u.startOrder r.taskID) u.control r = some x) :
     entryAllows (ledgerOwner r.action.event) u (x.apply u) := by
   have frame : OnlyExecutionLedger (ledgerOwner r.action.event) u (x.apply u) :=
     ⟨cfg, r, x, rfl, h, rfl⟩
@@ -548,6 +552,16 @@ def authoritativeRowOfSlot (expMap : Nat → Nat) (m : MultiTakeoverModel.Member
   claimExpiresAt := if m.claim.held then expMap m.taskID else 0
   cardRev := m.cardRev
 
+/-- The project task store includes standalone cards after removal. Group
+operations deliberately continue to use the active member list only. -/
+def projectTasks (mt : MultiTakeoverModel.MultiState) (roster : Option PlanRoster) :=
+  let solo := match roster with
+    | none => []
+    | some r => r.detached.map fun (id,card) =>
+      let row := MultiTakeoverModel.initSlot id .deliver
+      { row with inGroup := false, card := card, claim := (r.soloClaims.lookup id).getD row.claim }
+  { mt with members := mt.members ++ solo }
+
 def authoritativeTaskRows (expMap : Nat → Nat) (mt : MultiTakeoverModel.MultiState) : List TaskIndexRow :=
   mt.members.map (authoritativeRowOfSlot expMap)
 
@@ -568,7 +582,7 @@ def updateClaimExpiry (now : Nat) (renewTask : Option Nat) (oldExp : Nat → Nat
         if !m.claim.held || m'.claim.gen != m.claim.gen ||
            (renewTask == some id && m'.claim.live) then
           now + ttl
-        else if refresh then max (oldExp id) (now + ttl) else oldExp id
+        else if refresh && m'.claim.st == 2 then max (oldExp id) (now + ttl) else oldExp id
       | none => now + ttl
 
 /-- Surface 1: Authoritative board/review/dispatch/residual/issue-result files.
@@ -586,6 +600,8 @@ structure BoardFileSurface where
   siblingEvidences : List IssueProviderJoint.MemberEvidence
   issueSys : Option IssueProviderModel.Sys
   compactionWarning : Option String
+  standaloneDocs : List IssueProviderJoint.MemberEvidence := []
+  attachments : Nat → String → Option String := fun _ _ => none
 
 /-- Surface 2: Authoritative server control files (claims + persisted
 `claimExpiresAt`, group leases, integrations + historical executions, policy,
@@ -600,6 +616,7 @@ structure ControlFileSurface where
   targetExpiresAt : Nat
   projectName : String
   projectOpen : Bool
+  recoveryLeasePending : Bool := false
 
 /-- Surface 3: Rebuildable SQLite `index.sqlite` projection (`taskindex`). -/
 structure TaskIndexSurface where
@@ -657,13 +674,13 @@ def project (p : ProdState) : UnifiedState where
 /-- Well-formedness invariant on concrete `ProdState`:
 1. Projected `UnifiedState` satisfies `UnifiedInv cfg`;
 2. Whenever `taskIndex.rebuilding = false`, `taskIndex.rows` EXACTLY matches
-   `authoritativeTaskRows p.controlFiles.claimExpiresAt p.controlFiles.multiTakeover`
+   `authoritativeTaskRows p.controlFiles.claimExpiresAt (projectTasks p.controlFiles.multiTakeover p.boardFiles.roster)`
    (persisted lease expiration timestamps, independent of `env.now`!);
 3. Event retention floor never exceeds cursor (`eventRetentionFloor ≤ eventLogCursor`). -/
 structure ProdWellFormed (cfg : UnifiedConfig) (p : ProdState) : Prop where
   unifiedInv : UnifiedInv cfg (project p)
   indexSynced : p.taskIndex.rebuilding = false →
-    p.taskIndex.rows = authoritativeTaskRows p.controlFiles.claimExpiresAt p.controlFiles.multiTakeover
+    p.taskIndex.rows = authoritativeTaskRows p.controlFiles.claimExpiresAt (projectTasks p.controlFiles.multiTakeover p.boardFiles.roster)
   eventBounds : p.localJournals.eventRetentionFloor ≤ p.localJournals.eventLogCursor
 
 /-- Recovery publishes a new stream only on an actual project open, replay
@@ -674,6 +691,8 @@ def recoveryCut (p : ProdState) (u : UnifiedState) (entry : ProdWriteEntry) : Bo
   let b := u.control
   let id := p.controlFiles.projectName
   match entry with
+  | .postServerImport | .postProjectImport | .loopOfflineImport =>
+    a.importPub.intentPresent && !b.importPub.intentPresent
   | .loopStartupOpenReopen =>
     (!a.startupLease.opened && b.startupLease.opened) ||
     ((a.startupLease.br id).phase != 2 && (b.startupLease.br id).phase == 2)
@@ -689,6 +708,10 @@ def leaseRefresh (p : ProdState) (u : UnifiedState) (entry : ProdWriteEntry) : B
   match entry with
   | .loopStartupOpenReopen => recoveryCut p u entry ||
       p.controlFiles.control.startupLease.leaseExp id < u.control.startupLease.leaseExp id
+  | _ => false
+
+def settleReplay (p : ProdState) (u : UnifiedState) (entry : ProdWriteEntry) : Bool :=
+  match entry with
   | .loopRebuildWorkerRecovery | .loopBoardRecovery =>
     p.controlFiles.control.maint.state.activeRec.slot == 3 && u.control.maint.state.activeRec.slot == 4
   | _ => false
@@ -724,11 +747,13 @@ def applyUnifiedToProd (p : ProdState) (renewTask : Option Nat) (u' : UnifiedSta
   let retry := retryPrepare entry p.controlFiles.control u'.control
   -- Lease heartbeats persist control data without emitting a board notification.
   let quiet := retry || entry == .postTaskRenew || entry == .postGroupRenew ||
-    entry == .postIntegrationRenew
+    entry == .postIntegrationRenew || entry == .postServerImport || entry == .postProjectImport ||
+    entry == .loopOfflineImport || entry == .loopBoardRecovery || entry == .loopRebuildWorkerRecovery
   let prev := p.localJournals.eventLogCursor
   let deadline := leaseDeadline p.env.now p.env.leaseTTL
+  let tasks := projectTasks b u'.roster
   let nextExp := fun id => updateClaimExpiry p.env.now renewTask p.controlFiles.claimExpiresAt
-    a.members b.members id p.env.leaseTTL refresh
+    (projectTasks a p.boardFiles.roster).members tasks.members id p.env.leaseTTL refresh
   { boardFiles :=
       { p.boardFiles with
         reviewPub := u'.reviewPub
@@ -740,10 +765,15 @@ def applyUnifiedToProd (p : ProdState) (renewTask : Option Nat) (u' : UnifiedSta
         reviewGateCleared := u'.reviewGateCleared
         anchorEvidence := u'.anchorEvidence
         siblingEvidences := u'.siblingEvidences
+        standaloneDocs := if entry == .postGroupRemoveMember then
+          (p.boardFiles.siblingEvidences.filter fun e =>
+            !u'.siblingEvidences.any (·.taskID == e.taskID)) ++ p.boardFiles.standaloneDocs
+          else p.boardFiles.standaloneDocs
         issueSys := u'.issueSys }
     controlFiles :=
       { p.controlFiles with
         multiTakeover := u'.multiTakeover
+        recoveryLeasePending := p.controlFiles.recoveryLeasePending || settleReplay p u' entry
         claimExpiresAt := nextExp
         coordExpiresAt := deadline p.controlFiles.coordExpiresAt a.coord.gen b.coord.gen
           a.coord.st b.coord.st (entry == .postGroupRenew) refresh
@@ -758,8 +788,9 @@ def applyUnifiedToProd (p : ProdState) (renewTask : Option Nat) (u' : UnifiedSta
         targetRewrite := u'.targetRewrite
         control := u'.control }
     taskIndex :=
-      if p.taskIndex.rebuilding then p.taskIndex
-      else ⟨authoritativeTaskRows nextExp u'.multiTakeover, false,
+      if settleReplay p u' entry then {p.taskIndex with rebuilding := true}
+      else if p.taskIndex.rebuilding then p.taskIndex
+      else ⟨authoritativeTaskRows nextExp tasks, false,
         if retry then p.taskIndex.indexVersion else p.taskIndex.indexVersion + 1⟩
     localJournals :=
       { p.localJournals with
@@ -838,19 +869,33 @@ def clockCut (p : ProdState) (u : UnifiedState) (delta : Nat) : ProdState :=
 /-- Service reads sample liveness at the observation time, even between
 two separate per-slot kernel expiry transitions. -/
 def observedClaim (p : ProdState) (m : MultiTakeoverModel.MemberSlot) : ServerClaim.Cl :=
-  { m.claim with live := m.claim.live && decide (p.env.now < p.controlFiles.claimExpiresAt m.taskID) }
+  { m.claim with live := m.claim.held && m.claim.st == 2 && decide (p.env.now < p.controlFiles.claimExpiresAt m.taskID) }
 
 /-- A recovered lease can still have a sampled false live bit until its
 holder renews. The durable protection floor must also block a new generation.
 A same-generation write does not need to wait for its own lease to expire. -/
+def generationKeys (mt : MultiTakeoverModel.MultiState) :=
+  mt.members.map fun m => (m.taskID, m.claim.gen)
+
+def memberFloor (p : ProdState) (u : UnifiedState) : Nat :=
+  let old := p.controlFiles.multiTakeover
+  if generationKeys old = generationKeys u.multiTakeover then 0 else
+  old.members.foldl (fun floor m =>
+    if m.claim.held && m.claim.st == 2 && u.multiTakeover.members.any
+        (fun n => n.taskID == m.taskID && n.claim.gen != m.claim.gen && n.claim.st == 2) then
+      max floor (p.controlFiles.claimExpiresAt m.taskID)
+    else floor) 0
+
 def takeoverFloor (p : ProdState) (u : UnifiedState) : Nat :=
   let m := p.controlFiles.multiTakeover
-  max (if m.coord.gen != u.multiTakeover.coord.gen && m.coord.st == 1 then
+  max (memberFloor p u) (max (if m.coord.gen != u.multiTakeover.coord.gen && m.coord.st == 1 then
         p.controlFiles.coordExpiresAt else 0)
       (if m.target.gen != u.multiTakeover.target.gen && m.target.st == 1 then
-        p.controlFiles.targetExpiresAt else 0)
+        p.controlFiles.targetExpiresAt else 0))
 
-def LeaseWriteReady (p : ProdState) (u : UnifiedState) := takeoverFloor p u ≤ p.env.now
+def LeaseWriteReady (p : ProdState) (u : UnifiedState) :=
+  takeoverFloor p u ≤ p.env.now ∧
+  (p.controlFiles.recoveryLeasePending = false ∨ takeoverFloor p u = 0)
 
 instance (p : ProdState) (u : UnifiedState) : Decidable (LeaseWriteReady p u) := by
   unfold LeaseWriteReady
@@ -858,14 +903,17 @@ instance (p : ProdState) (u : UnifiedState) : Decidable (LeaseWriteReady p u) :=
 
 theorem LeaseWriteReady.unchanged {p : ProdState} {u : UnifiedState}
     (cg : p.controlFiles.multiTakeover.coord.gen = u.multiTakeover.coord.gen)
-    (tg : p.controlFiles.multiTakeover.target.gen = u.multiTakeover.target.gen) :
+    (tg : p.controlFiles.multiTakeover.target.gen = u.multiTakeover.target.gen)
+    (keys : generationKeys p.controlFiles.multiTakeover = generationKeys u.multiTakeover := by rfl) :
     LeaseWriteReady p u := by
-  simp [LeaseWriteReady, takeoverFloor, cg, tg]
+  simp [LeaseWriteReady, takeoverFloor, cg, tg, memberFloor, keys]
 
 /-- Between live deadlines, or after issue admission has sealed the board,
 a clock sample changes only the service time. Active expiry always uses the
 kernel and the recorded deadline. -/
 inductive ClockObservation (cfg : UnifiedConfig) (p : ProdState) (delta : Nat) : UnifiedState → Prop where
+  | recovering (pending : p.controlFiles.recoveryLeasePending = true) :
+      ClockObservation cfg p delta (project p)
   | before (safe : ∀ m ∈ p.controlFiles.multiTakeover.members, m.claim.live = true →
       p.env.now + delta < p.controlFiles.claimExpiresAt m.taskID)
       (coord : p.controlFiles.multiTakeover.coord.live = true → p.env.now + delta < p.controlFiles.coordExpiresAt)
@@ -877,7 +925,27 @@ inductive ClockObservation (cfg : UnifiedConfig) (p : ProdState) (delta : Nat) :
   | sealed (closed : (project p).issueSys ≠ none) : ClockObservation cfg p delta (project p)
   | expire {u : UnifiedState} {deadline : Nat} (event : PassiveExpiry p u deadline)
       (due : deadline ≤ p.env.now + delta)
-      (transition : UnifiedStep cfg (project p) u) : ClockObservation cfg p delta u
+      (transition : UnifiedStep cfg (project p) u)
+      (published : p.controlFiles.recoveryLeasePending = false := by rfl) : ClockObservation cfg p delta u
+
+/-- Successful reconciliation publishes the rebuilt index and consumes the
+one-shot settlement flag at the current service time. A failed attempt
+publishes neither the refreshed deadlines nor a usable task index. -/
+def publishIndex (p : ProdState) : ProdState :=
+  let c := p.controlFiles
+  let mt := projectTasks c.multiTakeover p.boardFiles.roster
+  let pending := c.recoveryLeasePending
+  let extend := fun exp => max exp (p.env.now + p.env.leaseTTL)
+  let expires := fun id =>
+    if pending && mt.members.any (fun m => m.taskID == id && m.claim.held && m.claim.st == 2)
+    then extend (c.claimExpiresAt id) else c.claimExpiresAt id
+  { p with
+    controlFiles := {c with
+      recoveryLeasePending := false
+      claimExpiresAt := expires
+      coordExpiresAt := if pending && mt.coord.st == 1 then extend c.coordExpiresAt else c.coordExpiresAt
+      targetExpiresAt := if pending && mt.target.st == 1 then extend c.targetExpiresAt else c.targetExpiresAt }
+    taskIndex := ⟨authoritativeTaskRows expires mt, false, p.taskIndex.indexVersion + 1⟩ }
 
 inductive ProdStep (cfg : UnifiedConfig) : ProdState → ProdState → Prop where
   | execUnified (entry : ProdWriteEntry) (renewTask : Option Nat) {p : ProdState} {u' : UnifiedState}
@@ -889,10 +957,7 @@ inductive ProdStep (cfg : UnifiedConfig) : ProdState → ProdState → Prop wher
       ProdStep cfg p (applyUnifiedToProd p renewTask u' entry)
   | invalidateIndex {p : ProdState} :
       ProdStep cfg p { p with taskIndex := { p.taskIndex with rebuilding := true } }
-  | rebuildIndex {p : ProdState} :
-      ProdStep cfg p { p with
-        taskIndex := ⟨authoritativeTaskRows p.controlFiles.claimExpiresAt p.controlFiles.multiTakeover,
-          false, p.taskIndex.indexVersion + 1⟩ }
+  | rebuildIndex {p : ProdState} : ProdStep cfg p (publishIndex p)
   | trimEventLog {p : ProdState} (newFloor : Nat)
       (hLe : p.localJournals.eventRetentionFloor ≤ newFloor)
       (hCur : newFloor ≤ p.localJournals.eventLogCursor) :

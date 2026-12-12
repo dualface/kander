@@ -97,6 +97,7 @@ theorem seed_inv (cfg : UnifiedConfig) (clear : Bool) : UnifiedInv (config cfg) 
   residualCons := residual_inv clear
   idsSyncResidual := rfl
   goalsSyncResidual := rfl
+  linkedInv := fun _ => StartOrderWorkerProgress.init_joint_inv _
   startOrderInv := StartOrderWorkerProgress.init_joint_inv _
   workerReqInv := WorkerRequestProgress.init_joint_inv _ _ _ _
   controlInv := initialControlPlane_inv _ _ _
@@ -129,12 +130,10 @@ private theorem fresh : ShellClaim mt0 ⟨false, 0, 0, false⟩ :=
   .current ⟨initSlot 1 .deliver, rfl, rfl, rfl⟩
 
 open StartOrderWorkerProgress in
-theorem local_path_from (cfg : UnifiedConfig) (u : UnifiedState)
-    (openForWrites : WritesReady u.control)
-    (fresh : ShellClaim u.multiTakeover initJoint.claim) :
-    WorkflowProgress.Path (UnifiedStep (config cfg))
-      { u with startOrder := initJoint, workerReq := WorkerRequestProgress.initJoint }
-      { u with startOrder := order, workerReq := { WorkerRequestProgress.initJoint with claim := first } } := by
+private theorem bind_path (cfg : UnifiedConfig) (atOrder : JointState → UnifiedState)
+    (lift : ∀ {s t}, JointStep two cfg.startOrderAuth s t → s.ord.bgen = 0 →
+      s.claim = initJoint.claim → UnifiedStep (config cfg) (atOrder s) (atOrder t)) :
+    WorkflowProgress.Path (UnifiedStep (config cfg)) (atOrder initJoint) (atOrder order) := by
   let a := cfg.startOrderAuth
   let s1 := { initJoint with ord := ⟨1, 0⟩ }
   have e1 : JointStep two a initJoint s1 :=
@@ -159,21 +158,59 @@ theorem local_path_from (cfg : UnifiedConfig) (u : UnifiedState)
   have e7 : JointStep two a frozen order :=
     .childClaimBindOnServer (cl' := first) (ord' := ⟨2, 1⟩) rfl rfl rfl rfl
       (by rw [ServerClaim.step_claim two _ true]; rfl) (by rw [StartOrder.step_claim]; rfl)
+  exact .cons (lift e1 rfl rfl) (.cons (lift e2 rfl rfl) (.cons (lift e3 rfl rfl)
+    (.cons (lift e4 rfl rfl) (.cons (lift e5 rfl rfl) (.cons (lift e6 rfl rfl)
+      (.cons (lift e7 rfl rfl) (.nil _)))))))
+
+open StartOrderWorkerProgress in
+theorem linked_path_from (cfg : UnifiedConfig) (u : UnifiedState) (id : Nat)
+    (other : id ≠ u.control.orderTask) (empty : u.control.otherOrders id = initJoint)
+    (current : OrderClaim u.multiTakeover id initJoint.claim) (ready : WritesReady u.control) :
+    WorkflowProgress.Path (UnifiedStep (config cfg)) u { u with control := putOrder u.control id order } := by
+  let fill := fun s => { u with control := putOrder u.control id s }
+  have start : fill initJoint = u := by
+    have eq : (putOrder u.control id initJoint).otherOrders = u.control.otherOrders := by
+      funext key; by_cases h : key = id <;> simp [putOrder, h, other, empty]
+    unfold fill
+    change { u with control := { u.control with otherOrders := (putOrder u.control id initJoint).otherOrders } } = u
+    rw [eq]
+  have result : WorkflowProgress.Path (UnifiedStep (config cfg)) (fill initJoint) (fill order) := by
+    apply bind_path cfg fill
+    intro s t step unbound cl
+    have here : (fill s).control.otherOrders id = s := by simp [fill, putOrder, other]
+    have edge := UnifiedStep.stepLinkedOrder (u := fill s) (cfg := config cfg) id (next := t)
+      other (by rw [here]; exact step) (by rw [here, cl]; exact current)
+      (.inl (by rw [here]; exact unbound)) ready
+    have eq : (putOrder (fill s).control id t).otherOrders = (fill t).control.otherOrders := by
+      funext key; by_cases h : key = id <;> simp [fill, putOrder, h, other]
+    change UnifiedStep _ _ { u with control := { u.control with
+      otherOrders := (putOrder (fill s).control id t).otherOrders } } at edge
+    rw [eq] at edge
+    exact edge
+  rw [start] at result
+  exact result
+
+open StartOrderWorkerProgress in
+theorem local_path_from (cfg : UnifiedConfig) (u : UnifiedState)
+    (openForWrites : WritesReady u.control)
+    (fresh : ShellClaim u.multiTakeover initJoint.claim)
+    (current : OrderClaim u.multiTakeover u.control.orderTask initJoint.claim) :
+    WorkflowProgress.Path (UnifiedStep (config cfg))
+      { u with startOrder := initJoint, workerReq := WorkerRequestProgress.initJoint }
+      { u with startOrder := order, workerReq := { WorkerRequestProgress.initJoint with claim := first } } := by
   have e8 : WorkerRequestProgress.JointStep two cfg.wrRqP cfg.wrWdP cfg.wrWrP
       WorkerRequestProgress.initJoint { WorkerRequestProgress.initJoint with claim := first } :=
     .claimTask rfl (by rw [ServerClaim.step_claim]; rfl)
-  exact .cons (.stepStartOrder e1 fresh (.inr (.inl rfl)) openForWrites)
-    (.cons (.stepStartOrder e2 fresh (.inr (.inl rfl)) openForWrites)
-    (.cons (.stepStartOrder e3 fresh (.inr (.inl rfl)) openForWrites)
-    (.cons (.stepStartOrder e4 fresh (.inr (.inl rfl)) openForWrites)
-    (.cons (.stepStartOrder e5 fresh (.inr (.inl rfl)) openForWrites)
-    (.cons (.stepStartOrder e6 fresh (.inr (.inl rfl)) openForWrites)
-    (.cons (.stepStartOrder e7 fresh (.inr (.inl rfl)) openForWrites)
-    (.cons (.stepWorkerRequest e8 fresh openForWrites) (.nil _))))))))
+  have path := bind_path cfg
+    (fun s => { u with startOrder := s, workerReq := WorkerRequestProgress.initJoint })
+    (fun h unbound cl => .stepStartOrder h (by dsimp only; rw [cl]; exact current)
+      (.inr (.inl unbound)) openForWrites)
+  exact path.append (.cons (.stepWorkerRequest e8 fresh openForWrites) (.nil _))
 
 private theorem local_path (cfg : UnifiedConfig) (clear : Bool) :
     WorkflowProgress.Path (UnifiedStep (config cfg)) (serving cfg clear) (claimedLocal cfg clear) :=
   local_path_from cfg (serving cfg clear) (on cfg clear) fresh
+    (.current ⟨initSlot 1 .deliver, List.mem_cons_self, rfl, rfl, rfl⟩)
 
 private def todo : MemberSlot := { initSlot 1 .deliver with card := ⟨1, true, 0, false⟩ }
 def claimed : MemberSlot := { todo with card := ⟨2, true, 0, false⟩, claim := first }
@@ -237,6 +274,12 @@ theorem old_lease_blocks_both_clients (cfg : UnifiedConfig) :
     ¬UnifiedStep (config cfg) old { old with startOrder := launch } ∧
     ¬UnifiedStep (config cfg) old { old with workerReq := lost } := by
   have ok : ShellClaim (atMember claimed) first := .current ⟨claimed, rfl, rfl, rfl⟩
+  have matching : OrderClaim (atMember claimed) 1 first :=
+    .current ⟨claimed, List.mem_cons_self, rfl, rfl, rfl⟩
+  have wrong : ¬ OrderClaim (atMember successor) 1 first := by
+    rintro (done | ⟨m, mem, _, _, eq⟩)
+    · exact stale (.terminal done)
+    · obtain rfl := List.mem_singleton.mp mem; cases eq
   have receipt : StartOrderWorkerProgress.JointStep two cfg.startOrderAuth order
       { order with receipt := .launching } :=
     .childSaveLaunchingReceipt rfl rfl rfl ⟨rfl, by decide⟩
@@ -244,11 +287,11 @@ theorem old_lease_blocks_both_clients (cfg : UnifiedConfig) :
       (running cfg false claimed).workerReq
       { (running cfg false claimed).workerReq with claim := ⟨true, 2, 1, false⟩ } :=
     .leaseExpire (cl' := ⟨true, 2, 1, false⟩) (by rw [ServerClaim.step_expire]; rfl)
-  refine ⟨claim_path cfg false, .stepStartOrder receipt ok (.inr (.inr ⟨rfl, rfl, rfl⟩)) (on cfg false),
+  refine ⟨claim_path cfg false, .stepStartOrder receipt matching (.inr (.inr ⟨rfl, rfl, rfl⟩)) (on cfg false),
     .stepWorkerRequest lease ok (on cfg false), takeover_path cfg false, on cfg false,
-    fun v h => ⟨stale_start_order_refused h stale, stale_worker_request_refused h stale⟩, ?_, ?_⟩
+    fun v h => ⟨stale_start_order_refused h wrong, stale_worker_request_refused h stale⟩, ?_, ?_⟩
   · intro h
-    cases congrArg StartOrderWorkerProgress.JointState.receipt (stale_start_order_refused h stale)
+    cases congrArg StartOrderWorkerProgress.JointState.receipt (stale_start_order_refused h wrong)
   · intro h
     cases congrArg (fun s => s.claim.live) (stale_worker_request_refused h stale)
 

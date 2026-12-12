@@ -123,13 +123,25 @@ theorem neg_cross_route_actions (u v : UnifiedState) :
         exact answer.2.2.2.2.2.1.2.2.1 create.2.2.2.1
       · cases b
     · cases a
-  · rintro ⟨_, _, _, a⟩ ⟨_, _, _, b⟩
+  · rintro ⟨id, t, ⟨_, p, a⟩, first⟩ ⟨key, t', ⟨_, q, b⟩, second⟩
+    have eq := congrArg (fun s => taskOrder s.control s.startOrder id) (first.symm.trans second)
+    dsimp only at eq
+    rw [read_written_order, read_written_order, ite_eq_left rfl] at eq
     rw [StartOrder.step_accept] at a
     rw [StartOrder.step_cancel] at b
     split at a
-    · split at b
-      · have eq := StartOrder.enc_inj (Option.some.inj (a.trans b.symm))
-        cases eq
+    · rename_i yes
+      split at b
+      · by_cases same : id = key
+        · rw [ite_eq_left same] at eq
+          subst t'
+          have impossible := StartOrder.enc_inj (Option.some.inj (a.trans b.symm))
+          cases impossible
+        · rw [ite_eq_right same] at eq
+          have fact := StartOrder.enc_inj (Option.some.inj a)
+          rw [eq] at fact
+          have original := congrArg StartOrder.Ord.st fact
+          simp [yes] at original
       · cases b
     · cases a
   · rintro ne ⟨_, _, _, _, _, _, h⟩

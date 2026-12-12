@@ -131,8 +131,8 @@ theorem no_early_group_expiry {cfg : UnifiedConfig} {p : ProdState} {u : Unified
     (cut : ClockObservation cfg p delta u) (early : p.env.now + delta < p.controlFiles.coordExpiresAt) :
     u.multiTakeover.coord = p.controlFiles.multiTakeover.coord := by
   cases cut with
-  | before | sealed | waitForProtection => rfl
-  | expire event due _ =>
+  | before | sealed | waitForProtection | recovering => rfl
+  | expire event due _ _ =>
     cases event with
     | coordinator => exact (Nat.not_le.mpr early due).elim
     | _ => rfl
@@ -141,8 +141,8 @@ theorem no_early_target_expiry {cfg : UnifiedConfig} {p : ProdState} {u : Unifie
     (cut : ClockObservation cfg p delta u) (early : p.env.now + delta < p.controlFiles.targetExpiresAt) :
     u.multiTakeover.target = p.controlFiles.multiTakeover.target := by
   cases cut with
-  | before | sealed | waitForProtection => rfl
-  | expire event due _ =>
+  | before | sealed | waitForProtection | recovering => rfl
+  | expire event due _ _ =>
     cases event with
     | target => exact (Nat.not_le.mpr early due).elim
     | _ => rfl
@@ -356,8 +356,170 @@ theorem partition_recovery_resets :
       ⟨(fun h => by cases h), (fun _ h => by cases h)⟩ (.unchanged rfl rfl),
     rfl,rfl,rfl,rfl,rfl⟩
 
+open ImportPublicationRecovery
+
+private def importCut (s : ProdState) (fs : PubFS) :=
+  applyUnifiedToProd s none {project s with control := {(project s).control with
+    importPub := fs, importLeasePause := true}} .postProjectImport
+
+private theorem publication (s : ProdState) (fs : PubFS)
+    (pause : (project s).control.importLeasePause = true)
+    (next : PubStep cfg.control.importIntent (project s).control.importPub fs) :
+    ProdStep cfg s (importCut s fs) := by
+  unfold importCut
+  rw [← pause]
+  exact .execUnified (request := none) .postProjectImport none
+    (.stepControl (.importPub rfl rfl rfl next)) rfl
+    ⟨(by intro h; cases h), (by intro i h; cases h)⟩ (.unchanged rfl rfl)
+
+private def begun := importCut p (preparedFS 0 1)
+private def backed := importCut begun ⟨true,.absent,.tree 1,.tree 0,.absent⟩
+private def moved := importCut backed ⟨true,.tree 1,.absent,.tree 0,.absent⟩
+private def receipt := importCut moved ⟨true,.tree 1,.absent,.tree 0,.matched⟩
+private def interrupted := importCut receipt ⟨true,.tree 1,.absent,.partialRem,.matched⟩
+private def cleaned (s : ProdState) := importCut s ⟨true,.tree 1,.absent,.absent,.matched⟩
+private def completed (s : ProdState) := importCut (cleaned s) (finalFS 1)
+private def resumed (s : ProdState) := applyUnifiedToProd s none
+  {project s with control := {(project s).control with importLeasePause := false}} .postProjectImport
+
+private def ImportObservation (s : ProdState) :=
+  let done := completed s
+  let active := resumed done
+  let req : ReadSelection := {cursor := some ⟨0,0⟩}
+  ProdStep cfg s (cleaned s) ∧ ProdStep cfg (cleaned s) done ∧ ProdStep cfg done active ∧
+  BusinessReady (project active).control ∧
+  execRead .getEvents (cleaned s) req = .getEvents ⟨⟨0,0⟩,false,[]⟩ ∧
+  execRead .getEvents done req = .getEvents ⟨⟨1,0⟩,true,[]⟩ ∧
+  execRead .embeddedSubscribe active req = .embeddedSubscribe [.reset ⟨1,0⟩] ∧
+  execRead .getEvents active {cursor := some ⟨1,0⟩} = .getEvents ⟨⟨1,0⟩,false,[]⟩
+
+/-- Both paths start with the real import gate and replace the board, then
+persist the snapshot receipt. Partial backup deletion uses the recovery
+kernel to retry cleanup. Only clearing the durable intent rotates the epoch. -/
+theorem online_import_resets :
+    ProdWellFormed cfg p ∧ Path (ProdStep cfg) p receipt ∧
+    ProdStep cfg receipt interrupted ∧ ImportObservation receipt ∧ ImportObservation interrupted := by
+  have startStep : ProdStep cfg p begun :=
+    .execUnified (request := none) .postProjectImport none
+      (.stepControl (.beginImport ready.1 false false rfl)) rfl
+      ⟨(by intro h; cases h), (by intro i h; cases h)⟩ (.unchanged rfl rfl)
+  have path : Path (ProdStep cfg) p receipt :=
+    .cons startStep (.cons (publication begun _ rfl (.exec rfl))
+      (.cons (publication backed _ rfl (.exec rfl))
+        (.cons (publication moved _ rfl (.exec rfl)) (.nil _))))
+  refine ⟨reachable_renewals.2.1,path,publication receipt _ rfl (.crashDuringRemoveBackup rfl),?_,?_⟩
+  all_goals
+    unfold ImportObservation
+    intro done active req
+    refine ⟨publication _ _ rfl (.exec rfl),publication _ _ rfl (.exec rfl),?_,
+      ⟨ready.1.1,ready.1.2.1,rfl,rfl⟩,rfl,rfl,rfl,rfl⟩
+    exact .execUnified (request := none) .postProjectImport none
+      (.stepControl (.resumeImport rfl false false false false false rfl)) rfl
+      ⟨(by intro h; cases h), (by intro i h; cases h)⟩ (.unchanged rfl rfl)
+
+open JournalMaintenanceRecovery FormMigration
+
+private abbrev cp := cfg.control
+private abbrev Replay := MaintStep cp.maintLayout cp.maintD0 cp.maintMigSpec cp.maintBefore
+  cp.maintAfter cp.maintOpID cp.maintModTime cp.maintMode cp.maintActiveCards true cp.maintRetention
+
+private def initialJournal : MaintState Nat cp.maintJournal :=
+  initialMaintState cp.maintD0 cp.maintBefore cp.maintLegacy cp.maintStaged cp.maintHistory0
+
+private def journalAt (disk : MigrationDisk) : MaintState Nat cp.maintJournal :=
+  { initialJournal with
+    ordCut := .committed, ordDisk := JournalDisk.atCut cp.maintLayout cp.maintD0 .committed,
+    migDisk := disk }
+
+private def replayed := journalAt (finalMigrationDisk cp.maintAfter)
+
+private theorem migrationPath {a b : MigrationDisk}
+    (tr : StepTrace (ValidatedMigrationStep cp.maintMigSpec cp.maintBefore cp.maintAfter) a b) :
+    StepTrace Replay (journalAt a) (journalAt b) := by
+  induction tr with
+  | nil => exact .nil _
+  | cons step _ ih => exact .cons (.replayMig rfl step) ih
+
+private theorem replayPath : StepTrace Replay initialJournal replayed := by
+  have tr := admitted_migration_trace_converges cp.maintMigSpec rfl cp.maintBefore cp.maintAfter (.nil _)
+  exact .cons (.replayOrd rfl (.startEntries _))
+    (.cons (.replayOrd rfl (.startVersions _))
+      (.cons (.replayOrd rfl (.commit _)) (migrationPath tr.2.2)))
+
+private def beforeSettlement :=
+  { renewed with controlFiles := { renewed.controlFiles with
+    control := { renewed.controlFiles.control with maint := ⟨cp.maintJournal, replayed⟩ } } }
+
+private theorem beforeSettlement_wf : ProdWellFormed cfg beforeSettlement := by
+  have wf := reachable_renewals.2.2.2.1
+  exact ⟨{wf.unifiedInv with controlInv := {wf.unifiedInv.controlInv with
+    maintTrace := ⟨rfl,replayPath⟩}}, wf.indexSynced, wf.eventBounds⟩
+
+private def marked := {project beforeSettlement with control := {beforeSettlement.controlFiles.control with
+    maint := ⟨cp.maintJournal,{replayed with activeRec := ⟨4,false,true⟩}⟩}}
+private def settling := applyUnifiedToProd beforeSettlement none marked .loopRebuildWorkerRecovery
+private def delayed := clockCut settling marked 110
+private def published := publishIndex delayed
+private def newOwner := {marked with multiTakeover := nextOwner}
+private def newTarget := {marked with multiTakeover := nextTarget}
+private def replaceMember := {marked with multiTakeover := {acquired with members :=
+  [{reviewSlot 1 .deliver with claim := ⟨true,2,2,true⟩}]}}
+
+private theorem settleStep : ProdStep cfg beforeSettlement settling := by
+  have step : UnifiedStep cfg (project beforeSettlement) marked := by
+    apply UnifiedStep.stepControl
+    apply ControlPlaneStep.maintStep rfl true true ((pendingJournalDecoded_iff rfl).mpr ⟨rfl,rfl⟩)
+    apply MaintStep.markCommitted rfl ⟨rfl,rfl⟩ rfl
+    rw [JournalPartition.step_markCommitted _ _ (by decide)]
+    rfl
+    intro k diff; exact (diff rfl).elim
+  exact .execUnified (request := none) .loopRebuildWorkerRecovery none step rfl
+    ⟨(by intro h; cases h), (by intro i h; cases h)⟩ (.unchanged rfl rfl)
+
+/-- The service clock passes all three former deadlines while reconciliation
+is in flight. Publication samples the later clock, writes all three deadlines,
+and updates the indexed row. An unrelated later rebuild does not renew again. -/
+theorem delayed_index_publication :
+    ProdWellFormed cfg beforeSettlement ∧ ProdStep cfg beforeSettlement settling ∧
+    settling.env.now = 120 ∧ settling.controlFiles.recoveryLeasePending = true ∧
+    settling.controlFiles.claimExpiresAt 1 = 190 ∧ settling.controlFiles.coordExpiresAt = 210 ∧
+    settling.controlFiles.targetExpiresAt = 210 ∧ (readView settling).taskList = none ∧
+    ProdStep cfg settling delayed ∧ delayed.env.now = 230 ∧
+    ¬LeaseWriteReady delayed newOwner ∧ ¬LeaseWriteReady delayed newTarget ∧
+    ¬LeaseWriteReady delayed replaceMember ∧ ProdStep cfg delayed published ∧
+    ProdWellFormed cfg published ∧ published.controlFiles.recoveryLeasePending = false ∧
+    published.controlFiles.claimExpiresAt 1 = 320 ∧ published.controlFiles.coordExpiresAt = 320 ∧
+    published.controlFiles.targetExpiresAt = 320 ∧
+    published.taskIndex.rows = [⟨1,3,true,1,2,320,2⟩] ∧
+    (readView published).taskList = some [⟨1,3,1,false,2⟩] ∧
+    ¬LeaseWriteReady published newOwner ∧ ¬LeaseWriteReady published newTarget ∧
+    ¬LeaseWriteReady published replaceMember ∧
+    let later := clockCut published marked 89
+    ProdStep cfg published later ∧ ProdStep cfg later (publishIndex later) ∧
+    (publishIndex later).controlFiles.coordExpiresAt = 320 ∧
+    (publishIndex later).controlFiles.targetExpiresAt = 320 ∧
+    (publishIndex later).controlFiles.claimExpiresAt 1 = 320 ∧
+    ¬LeaseWriteReady later newOwner ∧ ¬LeaseWriteReady later newTarget ∧
+    ¬LeaseWriteReady later replaceMember ∧
+    ProdStep cfg later (clockCut later (lapseMember later 0 (reviewSlot 1 .deliver)) 1) := by
+  have wait : ProdStep cfg settling delayed := .tickClock 110 (.recovering rfl)
+  have current := (prod_step_refines_unified beforeSettlement_wf settleStep).1
+  have wf := (prod_step_refines_unified (prod_step_refines_unified current wait).1 .rebuildIndex).1
+  refine ⟨beforeSettlement_wf,settleStep,rfl,rfl,rfl,rfl,rfl,rfl,wait,rfl,
+    by decide,by decide,by decide,.rebuildIndex,wf,rfl,rfl,rfl,rfl,rfl,rfl,
+    by decide,by decide,by decide,?_⟩
+  intro later
+  have tick : ProdStep cfg published later := .tickClock 89 (.before (by
+    intro m hm _
+    change m ∈ [reviewSlot 1 .deliver] at hm
+    obtain rfl := List.mem_singleton.mp hm
+    decide) (fun _ => by decide) (fun _ => by decide))
+  exact ⟨tick,.rebuildIndex,rfl,rfl,rfl,by unfold later; decide,by unfold later; decide,by unfold later; decide,
+    (expire_at_deadline (p := later) (i := 0) (delta := 1) (m := reviewSlot 1 .deliver) rfl rfl
+      (Nat.le_refl 320) rfl rfl rfl ⟨ready.1,ready.2⟩).1⟩
+
 def audited : List Lean.Name :=
-  [ ``partition_recovery_resets, ``reachable_renewals, ``no_early_group_expiry, ``no_early_target_expiry,
+  [ ``delayed_index_publication, ``online_import_resets, ``partition_recovery_resets, ``reachable_renewals, ``no_early_group_expiry, ``no_early_target_expiry,
     ``reachable_group_target_expiry, ``recovery_protects_leases, ``http_subscribe_same_window,
     ``event_order_and_reopen_reset, ``events_in_order, ``retention_reset, ``named_project_lookup ]
 

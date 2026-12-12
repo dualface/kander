@@ -105,7 +105,7 @@ private theorem reached : AtFirstClaim := by
   have path := Prefix.claim_path witnessUnifiedConfig true
   exact ⟨path, fromUnified_wf (unified_safety_invariants path (Prefix.seed_inv _ _)).1 _ _⟩
 
-private def after (s : ProdState) (r : CoreWrite) : ProdState :=
+def after (s : ProdState) (r : CoreWrite) : ProdState :=
   match executeCore cfg (project s) r with
   | none => s
   | some m => applyUnifiedToProd s none m.next m.entry
@@ -273,8 +273,8 @@ theorem ledger_confirmation :
   let launch := { u with startOrder := { u.startOrder with receipt := .launching } }
   let sent := { launch with startOrder := { launch.startOrder with commandSent := true } }
   let agent := { sent with startOrder := { sent.startOrder with agentStartedCount := 1 } }
-  have claimed : ShellClaim u.multiTakeover u.startOrder.claim :=
-    .current ⟨Prefix.claimed, rfl, rfl, rfl⟩
+  have claimed : OrderClaim u.multiTakeover 1 u.startOrder.claim :=
+    .current ⟨Prefix.claimed, List.mem_cons_self, rfl, rfl, rfl⟩
   have a : UnifiedStep cfg u launch :=
     .stepStartOrder (.childSaveLaunchingReceipt rfl rfl rfl ⟨rfl, by decide⟩)
       claimed (.inr (.inr ⟨rfl, rfl, rfl⟩)) liveReady
@@ -299,7 +299,7 @@ private def window := { Rework.witnessSealWindow with
   memberIDs := [1, 2, 3]
   peers := [⟨1, true, false⟩, ⟨2, true, false⟩, ⟨3, false, true⟩, ⟨4, false, false⟩] }
 
-private def groupSeed := { witnessInitialUnified with
+def groupSeed := { witnessInitialUnified with
   residual := installWindow witnessInitialUnified.residual window }
 
 private def groupOpen := { groupSeed with
@@ -354,6 +354,26 @@ theorem only_unstarted_peers_detach :
     ⟨_, success, (core_write_refines success).1, rfl, rfl⟩, rfl, reached, blocked,
     refuse_wrong_handler submit (blocked _)⟩
 
+/- The path chooses both the task and the document. A missing report,
+an unsafe path, and a missing task all fail. -/
+set_option maxRecDepth 10000 in
+set_option maxHeartbeats 3000000 in
+theorem task_path_selection :
+    ProdWellFormed witnessUnifiedConfig holder ∧
+    execRead .getTask holder {taskID := 1} = .getTask (.found ⟨1,0,false,0,0,1,none,0⟩) ∧
+    execRead .getTask holder {taskID := 2} = .getTask (.found ⟨2,0,false,0,0,1,none,0⟩) ∧
+    execRead .getTask holder {taskID := 5} = .getTask .notFound ∧
+    execRead .getTaskDocument holder {taskID := 1, path := "spec.md"} =
+      .getTaskDocument (.found ⟨1,"spec.md",1,.spec (some 101)⟩) ∧
+    execRead .getTaskDocument holder {taskID := 2, path := "spec.md"} =
+      .getTaskDocument (.found ⟨2,"spec.md",1,.spec (some 102)⟩) ∧
+    execRead .getTaskDocument holder {taskID := 2, path := "report.md"} =
+      .getTaskDocument (.found ⟨2,"report.md",1,.text "sib2 unified report"⟩) ∧
+    execRead .getTaskDocument holder {taskID := 3, path := "report.md"} = .getTaskDocument .notFound ∧
+    execRead .getTaskDocument holder {taskID := 5, path := "spec.md"} = .getTaskDocument .notFound ∧
+    execRead .getTaskDocument holder {taskID := 1, path := "../spec.md"} = .getTaskDocument .invalidPath :=
+  ⟨only_unstarted_peers_detach.2.1, rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩
+
 /- A real removal leaves three group rows and transfers the fourth to the
 independent claim store. An ordinary group member can still advance. -/
 set_option maxRecDepth 10000 in
@@ -362,7 +382,21 @@ theorem detached_task_claims_independently :
     ∃ q : ProdState, evalProdWrite witnessUnifiedConfig holder (.core (removal false)) = .accepted q ∧
       ProdStep witnessUnifiedConfig holder q ∧
       (project q).residual.slots.map (·.taskID) = ["t1", "t2", "t3"] ∧
-      ∃ v, WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) (project q) v ∧
+      execRead .getTask q {taskID := 4} = .getTask (.found ⟨4,0,false,0,0,1,none,0⟩) ∧
+      ∃ s, WorkflowProgress.Path (ProdStep witnessUnifiedConfig) q s ∧
+        ProdWellFormed witnessUnifiedConfig s ∧ (readView s).groupMembers = [1,2,3] ∧
+        s.taskIndex.rows[3]? = some ⟨4,2,true,1,2,190,1⟩ ∧
+        (readView s).taskList.bind (·[3]?) = some ⟨4,2,1,false,1⟩ ∧
+        execRead .getTask s {taskID := 4} = .getTask (.found ⟨4,2,true,1,2,1,none,190⟩) ∧
+        execRead .getTaskDocument s {taskID := 4, path := "spec.md"} =
+          .getTaskDocument (.found ⟨4,"spec.md",1,.spec (some 104)⟩) ∧
+        execRead .getTaskExecution s {taskID := 4} =
+          .getTaskExecution (.found (⟨4,1,130,false⟩,⟨true,2,1,true⟩,190,none)) ∧
+        (publishIndex s).taskIndex.rows = s.taskIndex.rows ∧
+        (∃ later, ProdStep witnessUnifiedConfig s later ∧ later.env.now = 190 ∧
+         execRead .getTask later {taskID := 4} = .getTask (.found ⟨4,2,true,1,5,1,none,190⟩) ∧
+         (readView later).taskList.bind (·[3]?) = some ⟨4,2,1,true,1⟩) ∧
+        ∃ v, WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) (project q) v ∧
         groupIDs v = [1,2,3] ∧
         (∃ r, v.roster = some r ∧ r.detached = [(4, ⟨2,true,0,false⟩)] ∧
           r.soloClaims = [(4, ⟨true,2,1,true⟩)]) ∧
@@ -409,7 +443,32 @@ theorem detached_task_claims_independently :
   have path : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) u v :=
     .cons next (.cons claim (.cons group (.nil _)))
   obtain ⟨_, denied, snapshot, pairs⟩ := absent_peer_stays_out path (id := 4) (by decide)
-  exact ⟨q, ok, (core_write_refines ok).1, rfl, v, path, rfl,
+  let moved := applyUnifiedToProd q none t .postTaskMove
+  let solo := applyUnifiedToProd moved none w .postTaskClaim
+  have moveStep : ProdStep witnessUnifiedConfig q moved := by
+    have allowed : OnlyDetached false u t :=
+      ⟨base,one,hr,.move 0 4 ⟨0,false,0,false⟩ todo rfl (by decide) rfl
+        (by rw [CardLifecycle.step_move]; rfl),rfl⟩
+    exact .execUnified (request := none) .postTaskMove none next
+      (.inr (.inr (.inr (.inr (.inr (.inr allowed))))))
+      ⟨(by intro h; cases h), (by intro i h; cases h)⟩ (.unchanged rfl rfl)
+  have soloStep : ProdStep witnessUnifiedConfig moved solo := by
+    have allowed : OnlyDetached true t w :=
+      ⟨one,two,rfl,.claim 0 4 todo working ⟨true,2,1,true⟩ rfl (by decide) (by decide) rfl
+        (by rw [CardLifecycle.step_move]; rfl) (by rw [ServerClaim.step_claim]; rfl),rfl⟩
+    exact .execUnified (request := none) .postTaskClaim none claim (.inr (.inl allowed))
+      ⟨(by intro h; cases h), (by intro i h; cases h)⟩ (.unchanged rfl rfl)
+  have wf := (prod_step_refines_unified only_unstarted_peers_detach.2.1 (core_write_refines ok).1).1
+  have valid := (prod_step_refines_unified (prod_step_refines_unified wf moveStep).1 soloStep).1
+  let expired := {w with multiTakeover := {w.multiTakeover with coord := ⟨1,1,false⟩}}
+  have boundary : ProdStep witnessUnifiedConfig solo (clockCut solo expired 90) :=
+    .tickClock 90 (.expire (.coordinator (g := ⟨1,1,false⟩)
+      (by rw [ServerGroupLease.step_expire]; rfl)) (Nat.le_refl 190)
+      (.stepMultiTakeover rfl (by intro h; cases h)
+        (.expireCoord (by rw [ServerGroupLease.step_expire]; rfl))
+        (.inl (fun m mem done => ⟨m,mem,rfl,done⟩)) ready))
+  exact ⟨q, ok, (core_write_refines ok).1, rfl, rfl, solo, .cons moveStep (.cons soloStep (.nil _)),
+    valid,rfl,rfl,rfl,rfl,rfl,rfl,rfl,⟨_,boundary,rfl,rfl,rfl⟩,v, path, rfl,
     ⟨two,rfl,rfl,rfl⟩, denied, snapshot, pairs, rfl⟩
 
 /-- Even a well-formed second checkpoint claim cannot replace a live holder. -/
@@ -435,16 +494,17 @@ private def ticket (idx id : Nat) (a : ExecutionAction) : CoreWrite :=
 private def secondStart := ticket 1 2 (.start 0 true)
 private def undo := ExecutionAction.rollback 1 1 true true 0 0
 
-private def activePair : UnifiedState :=
+def activePair : UnifiedState :=
   { groupOpen with
+    control := putOrder groupOpen.control 2 Prefix.order
     multiTakeover := { groupOpen.multiTakeover with
       members := [Prefix.claimed, { Prefix.claimed with taskID := 2 },
         initSlot 3 .cancel, initSlot 4 .deliver] }
     startOrder := Prefix.order
     workerReq := { WorkerRequestProgress.initJoint with claim := Prefix.claimed.claim } }
 
-private def pair := fromUnified activePair 100 (fun _ => 130)
-private def both := after (after pair begin) secondStart
+def pair := fromUnified activePair 100 (fun _ => 130)
+def both := after (after pair begin) secondStart
 
 set_option maxRecDepth 8000 in
 set_option maxHeartbeats 3000000 in
@@ -460,10 +520,15 @@ theorem pair_reached :
     { group_inv with
       dynReopenInv := by intro _ h; cases h
       targetRewriteInv := by intro _ h; cases h
+      linkedInv := fun _ => StartOrderWorkerProgress.init_joint_inv _
       startOrderInv := StartOrderWorkerProgress.init_joint_inv _
       workerReqInv := WorkerRequestProgress.init_joint_inv _ _ _ _ }
   have order := Prefix.local_path_from witnessUnifiedConfig groupOpen ready
     (.current ⟨initSlot 1 .deliver, rfl, rfl, rfl⟩)
+    (.current ⟨initSlot 1 .deliver, List.mem_cons_self, rfl, rfl, rfl⟩)
+  let once := { groupOpen with startOrder := Prefix.order, workerReq := { WorkerRequestProgress.initJoint with claim := Prefix.claimed.claim } }
+  have order2 := Prefix.linked_path_from witnessUnifiedConfig once 2 (by decide) rfl
+    (.current ⟨initSlot 2 .deliver, List.mem_cons_of_mem _ List.mem_cons_self, rfl, rfl, rfl⟩) ready
   let first := initSlot 1 .deliver
   let second := initSlot 2 .deliver
   let todo1 := { first with card := ⟨1, true, 0, false⟩ }
@@ -489,14 +554,14 @@ theorem pair_reached :
     (.claimMember (idx := 1) (m := todo2) (c' := Prefix.claimed.card)
       (cl' := Prefix.claimed.claim) rfl rfl rfl rfl) (by decide) (by decide)
   have path : WorkflowProgress.Path (UnifiedStep cfg) groupSeed activePair :=
-    (boot.append order).append (.cons a (.cons b (.cons c (.cons d (.nil _)))))
+    ((boot.append order).append order2).append (.cons a (.cons b (.cons c (.cons d (.nil _)))))
   exact ⟨path, fromUnified_wf (unified_safety_invariants path initial).1 _ _⟩
 
 private def snapshot (s : ProdState) :=
-  match execRead .getTask s with
-  | .getTask rows => rows.map fun (m : TaskDetailView) =>
-    (m.taskID, m.col, m.cardRev, m.claimHeld, m.claimGen, m.claimSt)
-  | _ => []
+  [1,2].filterMap fun id =>
+    match execRead .getTask s {taskID := id} with
+    | .getTask (.found m) => some (m.taskID, m.col, m.cardRev, m.claimHeld, m.claimGen, m.claimSt)
+    | _ => none
 
 private def ledgerStatus (s : ProdState) (id : Nat) :=
   ((readView s).executionRecord id).bind (fun rec' => lookup "status" rec'.ledger)
@@ -547,7 +612,7 @@ theorem order_only_rollback_refused :
 private def beforeReview := Prefix.running witnessUnifiedConfig false Prefix.claimed
 private def inReview := { beforeReview with multiTakeover := reviewed.multiTakeover }
 private def reviewState := fromUnified inReview 100 (fun _ => 130)
-private def prep : PrepareRequest := ⟨⟨17, 1, 33, 1, [(1, 2, 1)], 1, 55⟩, 8, 72, true, 63⟩
+private def prep : PrepareRequest := ⟨⟨17, 1, 33, 1, [(1, 2, 1)], 1, 55⟩, 8, 72, 72, 1, false, true, 63⟩
 private def prepared := after reviewState (.prepare prep)
 
 private def readRun (out : ProdReadOutput) (id : Nat) : Option FrozenRun :=
@@ -646,7 +711,7 @@ def requestAudited : List Lean.Name := [
   ``Rewrite.stale_remote_snapshot_refused,
   ``detach_removes_id, ``removed_peer_excluded,
   ``detachGroup_inv, ``detachResidual_inv, ``membership_conservation, ``no_detach_preserves_intent,
-  ``absent_peer_stays_out, ``CoreExamples.detached_task_claims_independently,
+  ``CoreExamples.task_path_selection, ``absent_peer_stays_out, ``CoreExamples.detached_task_claims_independently,
   ``Attestation.Valid.preserve, ``Attestation.Valid.recorded, ``witnessInitialUnified_inv,
   ``ledgerAllows, ``ledgerNotRenew, ``core_write_refines, ``core_write_refusal, ``delivery_frame,
   ``removal_requires_unstarted,
