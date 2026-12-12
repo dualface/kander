@@ -276,6 +276,11 @@ theorem evalProdWrite_rejected_preserves_readView {cfg : UnifiedConfig} {p q : P
     q = p ∧ project q = project p ∧ readView q = readView p := by
   unfold ProdRefused evalProdWrite at hRef
   cases req with
+  | core request =>
+    dsimp only at hRef
+    split at hRef
+    · cases hRef; exact ⟨rfl, rfl, rfl⟩
+    · cases hRef
   | memberRenew idx presGen presTokGen =>
     dsimp only at hRef
     split at hRef
@@ -341,7 +346,7 @@ theorem evalProdWrite_rejected_preserves_readView {cfg : UnifiedConfig} {p q : P
       · cases hRef; exact ⟨rfl, rfl, rfl⟩
 
 /-- Universal refinement theorem for `evalProdWrite`: EVERY accepted request
-(across ALL 5 constructors of `ProdWriteRequest` — `.memberRenew`,
+(across all constructors of `ProdWriteRequest` — `.core`, `.memberRenew`,
 `.targetConfirm`, `.indexedListQuery`, `.issueAdmit`, `.routeDispatch`) either
 stutters (`q = p` for read-only `.indexedListQuery`) or strictly executes a
 valid constrained `ProdStep cfg p q`, preserving `ProdWellFormed cfg q` and
@@ -360,6 +365,15 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
     ⟨.inr hs, hW, hU⟩
   unfold evalProdWrite at hAcc
   cases req with
+  | core request =>
+    dsimp only at hAcc
+    split at hAcc
+    · cases hAcc
+    · rename_i m h
+      cases hAcc
+      have rb : RenewBinding m.entry none (project p) m.next :=
+        ⟨fun e => (m.notRenew e).elim, fun _ h => by cases h⟩
+      exact hFromStep (.execUnified m.entry none m.transition m.allowed rb)
   | memberRenew idx presGen presTokGen =>
     dsimp only at hAcc
     split at hAcc
