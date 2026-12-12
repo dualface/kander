@@ -118,3 +118,48 @@ branches and evidence.
 [Transition proofs](../formal/KanderFormal/Proofs/ClientTransport.lean) cover every event and phase, including refusals and terminal phases. [Recovery proofs](../formal/KanderFormal/Proofs/ClientTransportProgress.lean) establish reachability of the three disk projections, conditional progress from restart cuts, refusal after missing authorization and reconciliation of uncertain effects. The 48 registered theorems use the standard axiom audit.
 
 These proofs assume accurate observations from Git, the service and the filesystem. The Go adapters remain responsible for lock scope, atomic writes, canonical paths, ref and commit parsing, digest equality, cancellation and live claim checks. Progress requires the stated successful observations. The tests in `client_transport_kernel_test.go`, `worktree_location_test.go` and `continuation_test.go` exercise premature registration, malformed or unconfirmed refs, mismatched receipts, an unknown intent phase and a clean target after a previous apply.
+
+## Adoption, member recovery and launch interruptions
+
+[ClientAdoption](../formal/KanderFormal/Machines/ClientAdoption.lean)
+generates the `clientadoption` kernel. The
+[proofs](../formal/KanderFormal/Proofs/ClientAdoption.lean) include exact
+step specifications, a reachable adoption witness and recovery from every
+durable repair prefix. The [registry entry](../formal/KanderFormal/Alphabets/ClientAdoption.lean)
+includes 506 concrete events and 93 additional traces for later transitions.
+
+- [Adoption](../internal/launch/remote_adopt.go) checks the holder, unfinished
+  start, window, session and liveness. [Pane repair](../internal/launch/remote_adopt_marker.go)
+  requires a unique candidate for a bare resumable session and verifies
+  identity before changing the marker. A conflicting marker blocks repair.
+  Each accepted transition authorizes one write. Failure stops the attempt
+  and preserves the completed prefix. A new attempt can repair a lagging
+  credential only if the marker confirms the server session.
+  `repair_from_every_cut` gives the remaining effects after the last
+  interruption. A repair requires a fresh identity check and live probe
+  before adoption. An already aligned session uses the initial observation.
+- [Coordinator recovery](../internal/launch/remote_group_recovery.go) checks
+  the journal under the action lock, including before replacing a known
+  failure. `held_authority_iff` requires the local holder, a matching
+  credential, a stopped observation and an unchanged revision for a held
+  member. A lost lease instead carries its predecessor generation.
+  The client freezes the call before dispatch. An uncertain response
+  preserves the pending key, input and authority, while a known rejection
+  uses `remote.RequestFailureKnown` and records failure. A completed receipt
+  returns its result directly. `finite_lost_replies` and
+  `retry_frozen_after_restart` prove convergence after finitely many lost
+  replies followed by success. Missing or inconsistent payloads block replay.
+- [Signal handling](../internal/launch/interrupt.go) projects observations
+  under the delivery mutex. `signal_wins_before_delivery` and
+  `delivered_survives_signal` specify the two sides of that boundary.
+  A foreground SIGINT belongs to the agent. Cancellation reporting requires
+  a proven unclaimed, rolled-back or released outcome.
+
+[Negative controls](../internal/launch/kernel_adoption_test.go) refuse each
+repair step, dispatch and response handling, and check the durable state
+before retry. [Adoption tests](../internal/launch/remote_adopt_recovery_test.go),
+[member recovery tests](../internal/launch/remote_group_recovery_test.go)
+and [signal tests](../internal/launch/interrupt_test.go) exercise the Go
+effects. The proofs assume accurate pane, provider and service observations,
+server idempotency for the frozen call, reliable signal delivery, mutual
+exclusion and atomic journal and credential replacement.

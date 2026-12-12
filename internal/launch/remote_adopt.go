@@ -15,6 +15,7 @@ import (
 	"github.com/dualface/kander/v2/internal/liveness"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/statemachine/clientadoption"
 )
 
 func commandRemoteAdopt(cfg *config.Config, task, decision string) error {
@@ -35,52 +36,54 @@ func commandRemoteAdopt(cfg *config.Config, task, decision string) error {
 	if err != nil {
 		return err
 	}
-	if !found || credential.Lost {
+	protocol := newAdoptionProtocol()
+	if !protocol.advance(clientadoption.Holder{Found: found, Lost: credential.Lost}) {
 		return launchError("remote.execution_holder_required")
 	}
 	state, err := session.Project.ExecutionState(ctx, task, *credential.Claim())
 	if err != nil {
 		return err
 	}
-	if declaredTakeoverStop(ctx, session, state.Task, state.Record, credential) {
+	declared := declaredTakeoverStop(ctx, session, state.Task, state.Record, credential)
+	unfinished := protocol.advance(clientadoption.Unfinished{Declared: declared, UnfinishedStart: state.Record.StartUnfinished()})
+	if !unfinished && declared {
 		return launchError("remote.launcherless_takeover_release_first", task)
 	}
 	snapshot := board.Snapshot{Entry: board.Entry{TaskID: task, State: state.Task.State}, Text: state.Task.Text, Revision: state.Task.Revision}
 	if err := board.CheckAdoptable(snapshot, state.Record); err != nil {
 		return err
 	}
-	if !state.Record.StartUnfinished() {
+	if !unfinished {
 		return launchError("board.adopt_needs_unfinished_start", task, state.Record.Status)
 	}
 	cardSession := board.MetadataFrom(state.Task.Text, board.FieldSession)
-	if credential.Session == "" || credential.Window != board.MetadataFrom(state.Task.Text, board.FieldWindow) {
+	// A server-only repair can be resumed only with the matching pane marker.
+	parsed := parseSessionValue(cardSession)
+	if !protocol.advance(clientadoption.Identify{
+		SessionKnown: credential.Session != "", WindowSame: credential.Window == board.MetadataFrom(state.Task.Text, board.FieldWindow),
+		SessionSame: credential.Session == cardSession, Reconcilable: parsed != nil && parsed.Reference != "" && parsed.Agent == credential.Session,
+	}) {
 		return launchError("launch.start_identity_changed")
-	}
-	if credential.Session != cardSession {
-		// Only an earlier repair that wrote the server but not the local
-		// credential can be reconciled. The pane must corroborate it below.
-		parsed := parseSessionValue(cardSession)
-		if parsed == nil || parsed.Reference == "" || parsed.Agent != credential.Session {
-			return launchError("launch.start_identity_changed")
-		}
 	}
 	observed := observeLocalExecutionEvidence(ctx, session, credential)
 	presence, unmarked := observed.Presence, observed.Unmarked
-	if presence.Status != "alive" && !unmarked {
+	if !protocol.advance(clientadoption.Observe{Alive: presence.Status == "alive", Unmarked: unmarked}) {
 		return launchError("launch.adopt_liveness_unconfirmed", task, presence.Status, presence.Reason)
 	}
-	repaired, err := repairRemoteAdoptSession(ctx, cfg, cwd, session, state, &credential)
-	if err != nil {
+	if err := repairRemoteAdoptSession(ctx, cfg, cwd, session, state, &credential, &protocol); err != nil {
 		return err
 	}
-	if repaired {
+	if protocol.Phase == clientadoption.ProtocolPhaseRepaired {
 		state, err = recheckRemoteAdoption(ctx, session, credential, state, credential.Session, false)
 		if err != nil {
 			return err
 		}
+		if !protocol.advance(clientadoption.Recheck{}) {
+			return launchError("launch.adopt_changed_after_marker", task)
+		}
 		presence = observeLocalExecution(ctx, session, credential)
 	}
-	if presence.Status != "alive" {
+	if !protocol.advance(clientadoption.ServerAdopt{Alive: presence.Status == "alive"}) {
 		return launchError("launch.adopt_liveness_unconfirmed", task, presence.Status, presence.Reason)
 	}
 	_, err = session.Project.Execution(ctx, client.NewKey(), task, api.ExecutionUpdate{Action: api.ExecutionAdopt, ExpectedRevision: state.Task.Revision, ObservationTicket: state.ObservationTicket, Presence: &presence, Decision: decision}, *credential.Claim())

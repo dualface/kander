@@ -8,6 +8,7 @@ import (
 	"syscall"
 
 	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/statemachine/clientadoption"
 )
 
 // Signal handling of a start or a resume that starts a new execution (the starter): the first
@@ -88,15 +89,20 @@ func (li *launchInterrupt) receive(sig os.Signal) {
 	}
 	li.mu.Lock()
 	defer li.mu.Unlock()
-	switch {
-	case li.finished:
+	decision, ok := clientadoption.Step(clientadoption.Initial(clientadoption.Params{}), clientadoption.Signal{
+		Finished: li.finished, Foreground: li.foregroundAgent, Interrupt: sig == os.Interrupt, Seen: li.first != nil, Delivered: li.delivered,
+	}, clientadoption.Params{})
+	if !ok {
 		return
-	case li.foregroundAgent && sig == os.Interrupt:
-		// The foreground agent owns the terminal and its Ctrl+C.
-		return
-	case li.first != nil:
+	}
+	switch decision.Phase {
+	case clientadoption.ProtocolPhaseStopping, clientadoption.ProtocolPhaseContinuing, clientadoption.ProtocolPhaseSilent:
+	// The first signal that belongs to this launch.
+	case clientadoption.ProtocolPhaseExitNow:
 		// A signal that was queued before the first one restored the default disposition.
 		exitOnLaunchSignal(sig)
+		return
+	default:
 		return
 	}
 	li.first = sig
@@ -107,10 +113,10 @@ func (li *launchInterrupt) receive(sig os.Signal) {
 		stopLaunchSignals(li.interrupts)
 	}
 	close(li.done)
-	switch {
-	case !li.delivered:
+	switch decision.Phase {
+	case clientadoption.ProtocolPhaseStopping:
 		li.notify("launch_warning", t("launchsignal.warning_stopping", launchSignalName(sig))+"\n")
-	case !li.foregroundAgent:
+	case clientadoption.ProtocolPhaseContinuing:
 		li.notify("launch_warning", t("launchsignal.warning_continuing", launchSignalName(sig))+"\n")
 	}
 }
@@ -122,7 +128,7 @@ func (li *launchInterrupt) checkpoint() error {
 	}
 	li.mu.Lock()
 	defer li.mu.Unlock()
-	if li.delivered {
+	if adoptionAllows(clientadoption.Checkpoint{Delivered: li.delivered, Seen: li.first != nil}) {
 		return nil
 	}
 	return li.interrupted()
@@ -137,18 +143,18 @@ func (li *launchInterrupt) deliver(foreground bool) error {
 	}
 	li.mu.Lock()
 	defer li.mu.Unlock()
-	if err := li.interrupted(); err != nil {
-		return err
+	if !adoptionAllows(clientadoption.Deliver{Seen: li.first != nil}) {
+		return li.interrupted()
 	}
 	li.delivered = true
 	li.foregroundAgent = foreground
 	return nil
 }
 
-// interrupted is the interruption error of the first signal, nil before it. The caller holds mu.
+// interrupted reports a refused checkpoint or delivery. The caller holds mu.
 func (li *launchInterrupt) interrupted() error {
 	if li.first == nil {
-		return nil
+		return launchError("launchsignal.interrupted", "unknown")
 	}
 	return &launchInterruptedError{Signal: li.first, cause: launchError("launchsignal.interrupted", launchSignalName(li.first))}
 }
@@ -258,7 +264,10 @@ func releasedOutcome(takeover bool) cancelOutcome {
 // signal number), or nil when err is no proven cancellation.
 func cancelledFailure(err error) (int, error) {
 	var interrupted *launchInterruptedError
-	if !errors.As(err, &interrupted) || interrupted.outcome == cancelUnproven {
+	if !errors.As(err, &interrupted) || !adoptionAllows(clientadoption.Cancellation{
+		Interrupted: interrupted.Signal != nil, Unclaimed: interrupted.outcome == cancelUnclaimed,
+		RolledBack: interrupted.outcome == cancelRolledBack, Released: interrupted.outcome == cancelReleased,
+	}) {
 		return 0, nil
 	}
 	id := map[cancelOutcome]string{
