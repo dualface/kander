@@ -45,7 +45,7 @@ func recoverRemoteLaunch(ctx context.Context, service *remote.Session, journal *
 	if err := service.SaveCredential(credential); err != nil {
 		return err
 	}
-	if value.Phase == "claim-pending" && (value.AgentCommand == "" || value.AgentCommand == remote.AgentCommandPending) {
+	if value.LaunchStopProof().Stopped {
 		if err := abandonUnlaunchedGeneration(ctx, service, credential, value.Takeover, journal, ""); err != nil {
 			return err
 		}
@@ -53,7 +53,7 @@ func recoverRemoteLaunch(ctx context.Context, service *remote.Session, journal *
 	}
 	_ = startRemoteWorker(service.Home)
 	value.Phase = "unresolved"
-	if err := journal.Save(); err != nil {
+	if err := journal.SaveDurable(); err != nil {
 		return err
 	}
 	return &UnresolvedError{TaskID: current.TaskID, Window: credential.Window, Reason: fmt.Sprintf("%s (%s)", t("remote.launch_reconciliation_required", journal.Path), value.ExecutionID), Command: "kander"}
@@ -98,7 +98,7 @@ func freezeRemoteLaunch(journal *remote.ActionJournal, task string, input api.Cl
 	// Frozen before the claim: until the launch records that it sent the agent
 	// command, the receipt proves the command was never sent.
 	journal.Value.AgentCommand = remote.AgentCommandPending
-	return journal.Save()
+	return journal.SaveDurable()
 }
 
 // abandonUnlaunchedGeneration is used only after the launcher proves that no
