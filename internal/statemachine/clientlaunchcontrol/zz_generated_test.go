@@ -119,6 +119,26 @@ var vectorEvents = []Event{
 	SettleIntent{LockHeld: true, Identity: false, Settled: true},
 	SettleIntent{LockHeld: true, Identity: true, Settled: false},
 	SettleIntent{LockHeld: true, Identity: true, Settled: true},
+	SendIntent{LockHeld: false, Flushed: false},
+	SendIntent{LockHeld: false, Flushed: true},
+	SendIntent{LockHeld: true, Flushed: false},
+	SendIntent{LockHeld: true, Flushed: true},
+	RefreshRelease{Refused: false, Holder: false, Stopped: false, Pending: false},
+	RefreshRelease{Refused: false, Holder: false, Stopped: false, Pending: true},
+	RefreshRelease{Refused: false, Holder: false, Stopped: true, Pending: false},
+	RefreshRelease{Refused: false, Holder: false, Stopped: true, Pending: true},
+	RefreshRelease{Refused: false, Holder: true, Stopped: false, Pending: false},
+	RefreshRelease{Refused: false, Holder: true, Stopped: false, Pending: true},
+	RefreshRelease{Refused: false, Holder: true, Stopped: true, Pending: false},
+	RefreshRelease{Refused: false, Holder: true, Stopped: true, Pending: true},
+	RefreshRelease{Refused: true, Holder: false, Stopped: false, Pending: false},
+	RefreshRelease{Refused: true, Holder: false, Stopped: false, Pending: true},
+	RefreshRelease{Refused: true, Holder: false, Stopped: true, Pending: false},
+	RefreshRelease{Refused: true, Holder: false, Stopped: true, Pending: true},
+	RefreshRelease{Refused: true, Holder: true, Stopped: false, Pending: false},
+	RefreshRelease{Refused: true, Holder: true, Stopped: false, Pending: true},
+	RefreshRelease{Refused: true, Holder: true, Stopped: true, Pending: false},
+	RefreshRelease{Refused: true, Holder: true, Stopped: true, Pending: true},
 }
 
 func encodeParams(p Params) string {
@@ -145,6 +165,10 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("selectReceipt", "ambiguous", vectortest.Bool(ev.Ambiguous), "found", vectortest.Bool(ev.Found), "otherTask", vectortest.Bool(ev.OtherTask))
 	case SettleIntent:
 		return vectortest.Event("settleIntent", "lockHeld", vectortest.Bool(ev.LockHeld), "identity", vectortest.Bool(ev.Identity), "settled", vectortest.Bool(ev.Settled))
+	case SendIntent:
+		return vectortest.Event("sendIntent", "lockHeld", vectortest.Bool(ev.LockHeld), "flushed", vectortest.Bool(ev.Flushed))
+	case RefreshRelease:
+		return vectortest.Event("refreshRelease", "refused", vectortest.Bool(ev.Refused), "holder", vectortest.Bool(ev.Holder), "stopped", vectortest.Bool(ev.Stopped), "pending", vectortest.Bool(ev.Pending))
 	}
 	return "null"
 }

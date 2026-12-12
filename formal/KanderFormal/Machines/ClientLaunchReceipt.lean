@@ -97,13 +97,22 @@ def settleIntent := decision "settleIntent" ["lockHeld", "identity", "settled"]
   (.ite (.and (.arg "lockHeld") (.and (.arg "identity") (.arg "settled")))
     (result "cleanup") (result "keep"))
 
+def sendIntent := decision "sendIntent" ["lockHeld", "flushed"]
+  (.ite (.and (.arg "lockHeld") (.arg "flushed")) (result "cleanup") (result "keep"))
+
+def refreshRelease := decision "refreshRelease" ["refused", "holder", "stopped", "pending"]
+  (.ite (.and (.arg "refused") (.arg "holder"))
+    (.ite (.and (.arg "stopped") (.arg "pending")) (result "cleanup") (result "keep"))
+    (result "ambiguous"))
+
 def control : Machine where
   name := "clientlaunchcontrol"
   enums := [⟨"result", ["ambiguous", "running", "window", "sent", "unrecorded",
     "stopped", "superseded", "keep", "cleanup", "inspect", "otherTask", "missing"]⟩]
   params := []
   fields := [⟨"result", .scalar (.enum "result"), enumV 0⟩]
-  events := [stop "evalStopProof", stop "recoverOnRestart", judgePlan, settleLive, selectReceipt, settleIntent]
+  events := [stop "evalStopProof", stop "recoverOnRestart", judgePlan, settleLive, selectReceipt, settleIntent,
+    sendIntent, refreshRelease]
   queries := []
 
 end KanderFormal.Machines.ClientLaunchReceipt

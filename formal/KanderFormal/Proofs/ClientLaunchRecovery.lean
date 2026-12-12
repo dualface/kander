@@ -129,6 +129,36 @@ theorem settlement_gate (p : Params) (held identity settled : Bool) :
   rw [verdict]
   cases held <;> cases identity <;> cases settled <;> decide
 
+theorem intent_send_iff (p : Params) (held flushed : Bool) :
+    step control p (outcome 0) ⟨"sendIntent", [boolV held, boolV flushed]⟩ =
+      some (outcome 8) ↔ held ∧ flushed := by
+  have verdict : step control p (outcome 0) ⟨"sendIntent", [boolV held, boolV flushed]⟩ =
+      some (outcome (if held && flushed then 8 else 7)) := by
+    cases held <;> cases flushed <;> rfl
+  rw [verdict]
+  cases held <;> cases flushed <;> decide
+
+def refresh (p : Params) (refused holder stopped pending : Bool) : Option State :=
+  step control p (outcome 0) ⟨"refreshRelease",
+    [boolV refused, boolV holder, boolV stopped, boolV pending]⟩
+
+theorem refresh_iff (p : Params) (refused holder stopped pending : Bool) :
+    refresh p refused holder stopped pending = some (outcome 8) ↔
+      refused ∧ holder ∧ stopped ∧ pending := by
+  have verdict : refresh p refused holder stopped pending =
+      some (outcome (if refused && holder then if stopped && pending then 8 else 7 else 0)) := by
+    cases refused <;> cases holder <;> cases stopped <;> cases pending <;> rfl
+  rw [verdict]
+  cases refused <;> cases holder <;> cases stopped <;> cases pending <;> decide
+
+theorem refresh_unresolved (p : Params) (x : Snapshot) (stopped pending : Bool)
+    (phase : x.phase = 4 ∨ x.phase = 5) (uncertain : stopped = false ∨ pending = false) :
+    refresh p true true stopped pending = some (outcome 7) ∧
+    step receipt p (enc x) ⟨"unresolve", []⟩ = some (enc { x with phase := 9 }) := by
+  constructor
+  · cases stopped <;> cases pending <;> first | rfl | simp at uncertain
+  · rw [step_unresolve, ite_eq_left (.inl phase)]
+
 /-- A frozen launch binds the execution, generation and exact keyed update.
 The service transaction atomically changes the claim and records that identity.
 A duplicate returns the original receipt, even if a successor now holds the task. -/
@@ -160,10 +190,10 @@ theorem foreign_receipt_refused (p : Params) (op other : Operation) (n : Nat) (c
   simp [commit, different]
 
 inductive Cut where
-  | beforeSend | lostReply | afterRemoval
+  | beforeSend | syncFailure | lostReply | afterRemoval
 
 def interrupt (s : Pending) : Cut → Pending
-  | .beforeSend => s
+  | .beforeSend | .syncFailure => s
   | .lostReply => commit s
   | .afterRemoval => { commit s with credential := false }
 
@@ -202,11 +232,33 @@ theorem automatic_joint_recovery (p : Params) (x : Snapshot) (op : Operation)
   rw [step_autoFail, ite_eq_left ⟨authorized.2.1, authorized.2.2.2, authorized.2.2.1⟩]
   exact h.2.2
 
+/-- Replacement follows an exact refusal with no service mutation. Only
+the update identity changes. All subsequent attempts, including repeated
+sync failures and a lost reply, share the new execution-bound operation. -/
+theorem refreshed_joint_recovery (p : Params) (x : Snapshot) (op : Operation)
+    (newKey : Nat) (refused holder pending held flushed : Bool) (cuts : List Cut)
+    (stopped : restart p x held = some (outcome 5))
+    (allowed : refresh p refused holder true pending = some (outcome 8))
+    (sent : step control p (outcome 0) ⟨"sendIntent", [boolV held, boolV flushed]⟩ =
+      some (outcome 8)) :
+    let updated := {op with keyedUpdate := newKey}
+    let response := commit (cuts.foldl interrupt ⟨updated, none, 0, true⟩)
+    refused ∧ holder ∧ pending ∧ flushed ∧ accepts p response ∧
+      {response with credential := false} = (⟨updated, some updated, 1, false⟩ : Pending) ∧
+      step receipt p (enc x) ⟨"fail", []⟩ = some (enc {x with phase := 8}) := by
+  rw [restart_iff] at stopped
+  rw [refresh_iff] at allowed
+  rw [intent_send_iff] at sent
+  refine ⟨allowed.1, allowed.2.1, allowed.2.2.2, sent.2, ?_⟩
+  exact joint_recovery p x {op with keyedUpdate := newKey} stopped.2.1 cuts _ (.inl rfl)
+
 def audited : List Lean.Name := [
   ``controlWellTyped, ``recover_and_stop_proof_agree, ``proof_reason, ``stop_iff, ``restart_iff,
-  ``automatic_failure_iff_stop, ``sent_command_never_auto_rolled_back, ``select_receipt, ``judge_plan, ``live_cleanup, ``settlement_gate]
+  ``automatic_failure_iff_stop, ``sent_command_never_auto_rolled_back, ``select_receipt, ``judge_plan, ``live_cleanup, ``settlement_gate,
+  ``intent_send_iff, ``refresh_iff, ``refresh_unresolved]
 
 def progress : List Lean.Name := [
-  ``allocation_progress, ``finite_recovery, ``foreign_receipt_refused, ``joint_recovery, ``automatic_joint_recovery]
+  ``allocation_progress, ``finite_recovery, ``foreign_receipt_refused, ``joint_recovery, ``automatic_joint_recovery,
+  ``refreshed_joint_recovery]
 
 end KanderFormal.Proofs.ClientLaunchRecovery
