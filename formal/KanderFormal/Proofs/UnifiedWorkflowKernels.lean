@@ -29,7 +29,6 @@ inductive Shell where
   | clientLaunchControl
   | clientPublicationRoute
   | clientPublicationChecks
-  | executionLedger
   | reviewFindings
   | reviewMechanical
   | coordinatorMember
@@ -57,7 +56,6 @@ def Shell.machine : Shell → Machine
   | .clientLaunchControl => Machines.ClientLaunchReceipt.control
   | .clientPublicationRoute => Machines.ClientPublicationRoute.publicationRoute
   | .clientPublicationChecks => Machines.ClientPublicationRoute.checks
-  | .executionLedger => Machines.ExecutionLedger.executionLedgerMachine
   | .reviewMechanical => Machines.ReviewMechanical.reviewMechanicalMachine
   | .reviewFindings => Machines.ReviewFindings.reviewFindingsMachine
   | .coordinatorMember => Machines.CoordinatorMember.coordMemberMachine
@@ -84,7 +82,6 @@ def Shell.all : List Shell := [
   .clientLaunchControl,
   .clientPublicationRoute,
   .clientPublicationChecks,
-  .executionLedger,
   .reviewFindings,
   .reviewMechanical,
   .coordinatorMember,
@@ -114,7 +111,6 @@ theorem Shell.typed (k : Shell) : k.machine.wellTyped = true := by
   | clientLaunchControl => exact ClientLaunchReceipt.controlWellTyped
   | clientPublicationRoute => exact ClientPublicationRoute.route_typed
   | clientPublicationChecks => exact ClientPublicationRoute.checks_typed
-  | executionLedger => exact ExecutionLedger.wellTyped
   | reviewMechanical => exact ReviewMechanical.wellTyped
   | reviewFindings => exact ReviewFindings.wellTyped
   | coordinatorMember => exact CoordinatorMember.wellTyped
@@ -122,6 +118,7 @@ theorem Shell.typed (k : Shell) : k.machine.wellTyped = true := by
 
 def dedicatedMachines : List Machine := [
   Machines.Coordinator.coordinatorMachine,
+  Machines.ExecutionLedger.executionLedgerMachine,
   Machines.ServerReceipt.serverReceiptMachine,
   Machines.CardManagement.cardManagementMachine,
   Machines.BoardImport.boardImportMachine,

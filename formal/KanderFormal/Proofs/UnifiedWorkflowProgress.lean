@@ -4,6 +4,50 @@ namespace KanderFormal.Proofs.UnifiedWorkflow
 
 open KanderFormal
 
+/-! ## Substantive external progress preconditions (ZERO `True` placeholder fields!) -/
+
+/-- Substantive mathematical preconditions required by `unified_workflow_progress`
+and `prod_refines_unified_terminal_path` (explicitly pairing each subsystem's
+finite counter headroom and external authorization/oracle/evidence inputs with
+the 6 external TCB classes documented in `docs/formal-verification-unified-refinement.md`).
+Every single field is directly consumed by the progress proof. -/
+structure UnifiedProgressPreconditions (cfg : UnifiedConfig) (u : UnifiedState)
+    (gs : List WorkflowProgress.Goal) (grant : Option IssueProviderModel.UserGrant)
+    (goal : IssueProviderModel.Outcome) where
+  -- StartOrder & WorkerRequest liveness & finite headroom:
+  soTCB : u.startOrder.ord.st ≠ 0 → StartOrderWorkerProgress.ExternalTCB cfg.startOrderParams cfg.startOrderAuth u.startOrder.claim.gen
+  wrTCB : u.workerReq.req.st ≠ 0 → WorkerRequestProgress.ExternalTCB cfg.wrRqP u.workerReq.req.rev
+  -- Generalized MultiTakeover finite counter headroom (`HasSuffixRoom`) plus
+  -- minimal cumulative-Git non-withdrawn-landing precondition (`NoCancelLanded`,
+  -- TCB class 5/6: no `.cancel` member commit already landed in Git ancestry):
+  multiTCB : MultiTakeoverProgress.ProgressBudget u.multiTakeover
+  -- Atomic residual ledger finite headroom & execution-authority oracle:
+  writes : WritesReady u.control
+  dispatch : DispatchClear u.preDispatch
+  doneRecorded : ResidualProgress.DoneRecorded u.residual
+  withdrawal : ∀ xs, u.residual.core = .singleBatch (.intake xs) → ∀ sl ∈ u.residual.slots, sl.goal = .cancel →
+    ∃ auth, sl.withdrawalAuth = some auth ∧ ReviewAdvanceEvidence.nonblank auth.reasonText = true ∧
+      auth.refKind = .authorized ∧ ReviewAdvanceEvidence.nonblank auth.decisionRef = true
+  resSeqRoom : u.residual.ledger.seq + (u.residual.slots.map fun sl => sl.reviewDisps.length).sum <
+    ResidualLedgerModel.uint64Limit
+  resNextRoom : ∀ sl ∈ u.residual.slots,
+    (ResidualLedgerModel.cardOrInit u.residual.ledger sl.taskID).next + sl.reviewDisps.length <
+    ResidualLedgerModel.uint64Limit
+  -- Issue-provider group admission evidence, headroom & external user grant/inputs:
+  sibLen : u.siblingEvidences.length = gs.length
+  ancBound : u.anchorEvidence.boundToIssue = true
+  ancSelf : u.anchorEvidence.anchorTaskID = u.anchorEvidence.taskID
+  ancRep : IssueAssessment.accepts "report"
+    [u.anchorEvidence.isLarge, u.anchorEvidence.reportFound, u.anchorEvidence.reportNonblank] = true
+  sibAdm : IssueProviderJoint.allMembersAdmitted u.anchorEvidence.taskID [u.anchorEvidence.taskID]
+    (IssueProviderJoint.deliveredSiblings gs u.siblingEvidences) = true
+  issRoom : IssueProviderInvariant.HasRoom 5 cfg.issueParams
+    (IssueProviderModel.initForWork (1 + (IssueProviderJoint.deliveredSiblings gs u.siblingEvidences).length)
+      (some (IssueProviderJoint.workSetOf ⟨u.anchorEvidence, IssueProviderJoint.deliveredSiblings gs u.siblingEvidences⟩)))
+  issInputs : ¬ IssueProviderProgress.MissingInput cfg.issueParams cfg.issueAuthor cfg.issueBody goal grant
+    (IssueProviderModel.initForWork (1 + (IssueProviderJoint.deliveredSiblings gs u.siblingEvidences).length)
+      (some (IssueProviderJoint.workSetOf ⟨u.anchorEvidence, IssueProviderJoint.deliveredSiblings gs u.siblingEvidences⟩)))
+
 private theorem prefix_goals
     {bounds : MultiTakeoverModel.MultiBounds}
     {gs : List WorkflowProgress.Goal} {startID : Nat}

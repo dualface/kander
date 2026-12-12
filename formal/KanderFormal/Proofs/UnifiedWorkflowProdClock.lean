@@ -7,10 +7,13 @@ open KanderFormal UnifiedWorkflow
 def fromUnified (u : UnifiedState) (now : Nat) (exp : Nat → Nat) : ProdState where
   boardFiles := ⟨u.reviewPub, u.preDispatch, u.dynStray, u.roster, u.dynReopen,
     u.residual, u.reviewGateCleared, u.anchorEvidence, u.siblingEvidences, u.issueSys, none⟩
-  controlFiles := ⟨u.multiTakeover, exp, u.targetRewrite, u.control, none⟩
+  controlFiles := ⟨u.multiTakeover, exp, u.targetRewrite, u.control, none,
+    if u.multiTakeover.coord.live then now + 90 else 0,
+    if u.multiTakeover.target.live then now + 90 else 0,
+    "project", (u.control.startupLease.br "project").phase == 2⟩
   taskIndex := ⟨authoritativeTaskRows exp u.multiTakeover, false, 0⟩
-  localJournals := ⟨u.startOrder, u.workerReq, 0, 0⟩
-  env := ⟨now, true⟩
+  localJournals := ⟨u.startOrder, u.workerReq, 0, 0, 0, fun _ => .postProjects⟩
+  env := ⟨now, true, 90⟩
 
 theorem fromUnified_wf {cfg : UnifiedConfig} {u : UnifiedState} (inv : UnifiedInv cfg u)
     (now : Nat) (exp : Nat → Nat) : ProdWellFormed cfg (fromUnified u now exp) :=
@@ -68,7 +71,7 @@ theorem reachable_expiry_boundary (cfg : UnifiedConfig) :
     contradiction
   generalize hv : v = w at h
   cases h with
-  | before | sealed => exact live (congrArg (fun s => s.multiTakeover.members) hv.symm)
+  | before | sealed | waitForProtection => exact live (congrArg (fun s => s.multiTakeover.members) hv.symm)
   | expire event due _ =>
     cases event with
     | member => exact absurd due (by change ¬ 130 ≤ 129; decide)
@@ -96,10 +99,10 @@ theorem passive_expiry_not_a_write (cfg : UnifiedConfig) :
   · intro renew
     have live := ((renew.2.2 0 old expired rfl rfl).resolve_left changed).2.2.2.1
     contradiction
-  · rintro (release | ⟨_,_,_,_,_,same⟩)
+  · rintro (release | ledger)
     · have released := ((release.2.2 0 old expired rfl rfl).resolve_left changed).2.2.1
       change 2 = 3 at released
       contradiction
-    · exact diff (congrArg (fun s => s.multiTakeover.members) same)
+    · cases ledger.fence_frame
 
 end KanderFormal.Proofs.UnifiedWorkflowRefinement

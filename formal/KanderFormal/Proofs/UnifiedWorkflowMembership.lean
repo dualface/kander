@@ -12,6 +12,12 @@ private theorem single_membership {cfg : UnifiedConfig} {u v : UnifiedState}
     (h : UnifiedStep cfg u v) : (groupIDs v).Sublist (groupIDs u) ∧
     (groupIDs v).length + detachedCount v = (groupIDs u).length + detachedCount u := by
   cases h with
+  | executeTaskWrite r x =>
+    have id : x.updated.taskID = x.member.taskID := by
+      unfold ExecutionCommit.updated changeSlot; split <;> rfl
+    have e := setSlot_map_eq _ _ _ x.updated MemberSlot.taskID x.slot id
+    unfold ExecutionCommit.apply
+    split <;> simp only [groupIDs, detachedCount, ExecutionCommit.board, setSlot, e] <;> exact ⟨.refl _, trivial⟩
   | stepTargetCommit _ _ write =>
     have e := (multi_takeover_step_preserves_intent write.service).2.1
     simp only [groupIDs, detachedCount, e]

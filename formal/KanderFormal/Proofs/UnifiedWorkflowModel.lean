@@ -1,4 +1,5 @@
 import KanderFormal.Proofs.UnifiedWorkflowDetach
+import KanderFormal.Proofs.UnifiedWorkflowMutation
 import KanderFormal.Proofs.MultiTakeoverProgress
 import KanderFormal.Proofs.UnifiedWorkflowControl
 import KanderFormal.Proofs.UnifiedWorkflowCoupling
@@ -467,7 +468,6 @@ def CellEnabled (u : UnifiedState) : Shell → Prop
   | .wrapUpWitness => MultiTakeoverDeliveryConfirmed u.multiTakeover
   | .workerHandover | .workerSchedule =>
     LiveMember u.multiTakeover ∨ u.startOrder.ord.st ≠ 0 ∨ u.workerReq.req.st ≠ 0
-  | .executionLedger => True
   | .clientReviewRuntime | .clientReviewPair | .reviewMechanical | .reviewFindings =>
     (∃ r, ActivePlan u r) ∨ LiveMember u.multiTakeover
   | _ => LiveMember u.multiTakeover
@@ -475,16 +475,72 @@ def CellEnabled (u : UnifiedState) : Shell → Prop
 def ProtocolBound (u : UnifiedState) (c : ControlPlaneState) : Prop :=
   ∀ k, c.shell k ≠ u.control.shell k → CellEnabled u k
 
+/-- Resolve the active plan against the authoritative joint-review window.
+A stale cached roster cannot reopen a sealed or replaced batch. -/
+def runtimeRoster (u : UnifiedState) : Option PlanRoster := do
+  let r ← u.roster
+  match u.residual.core with
+  | .jointReview (.schedule p _ _ w ..) | .jointReview (.rework p _ _ _ _ _ _ w ..) =>
+    guard (!p.sealed && r.window.revision == w.revision && r.window.memberIDs == w.memberIDs)
+    return { r with window := w, plan := p }
+  | _ => none
+
+namespace ExecutionCommit
+
+variable {pm : Params} {auth : StartOrderWorkerProgress.UserAuthorization} {u : UnifiedState}
+  {r : ExecutionRequest} (x : ExecutionCommit pm auth u.multiTakeover u.startOrder r)
+
+def apply (u : UnifiedState) (y : ExecutionCommit pm auth u.multiTakeover u.startOrder r) :
+    UnifiedState :=
+  { u with
+    multiTakeover := if r.action.event.name = "start" then u.multiTakeover else y.board
+    control := y.store u.control
+    startOrder := y.order.next }
+
+theorem recorded (u : UnifiedState) (y : ExecutionCommit pm auth u.multiTakeover u.startOrder r) :
+    FinishRecorded u.residual u.multiTakeover (y.apply u).multiTakeover := by
+  refine .inl ?_
+  intro n hn done
+  unfold apply at hn
+  dsimp only at hn
+  split at hn
+  · exact ⟨n, hn, rfl, done⟩
+  rcases MultiTakeoverProgress.mem_setSlot_iff hn with rfl | old
+  · have work := y.working
+    unfold updated changeSlot at done
+    split at done <;> simp only at done <;> omega
+  · exact ⟨n, old, rfl, done⟩
+
+end ExecutionCommit
+
+/-- Once the order has bound a generation, only the atomic task
+transaction may confirm or roll back its bound order. Local receipt writes
+and terminal cleanup remain possible. -/
+def OrderWritable (u : UnifiedState) (next : StartOrderWorkerProgress.JointState) : Prop :=
+  (∃ gs, multiOutcomes u.multiTakeover = some gs) ∨
+  u.startOrder.ord.bgen = 0 ∨
+  next.ord = u.startOrder.ord ∧ next.claim = u.startOrder.claim ∧ next.execRecord = u.startOrder.execRecord
+
 /-- Top-level unified workflow transition relation coupling ALL Wave 0–3
 subsystems, `MultiTakeoverProgress`, atomic review+residual completion gates,
 control-plane/maintenance recovery kernels, and `admitFromUnified` → `IssueProviderProgress`. -/
 inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → Prop where
+  | executeTaskWrite {u : UnifiedState} (r : ExecutionRequest)
+      (x : ExecutionCommit cfg.startOrderParams cfg.startOrderAuth u.multiTakeover u.startOrder r)
+      (ok : executeTask cfg.control.ledgerParams cfg.startOrderParams cfg.startOrderAuth
+        u.multiTakeover u.startOrder u.control r = some x)
+      (hNone : u.issueSys = none) (ready : WritesReady u.control) :
+      UnifiedStep cfg u (x.apply u)
+  | prepareRun {u : UnifiedState} (q : PrepareRequest) (run : PreparedRun)
+      (ok : prepareRuntime u.multiTakeover (runtimeRoster u) u.control q = some run)
+      (ready : WritesReady u.control) :
+      UnifiedStep cfg u { u with control := publishRun u.control q run }
   | attestDelivery {u : UnifiedState} (a : Attestation) (m : MemberSlot)
       (hNone : u.issueSys = none) (valid : a.Valid u.multiTakeover m) (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with multiTakeover := a.apply m u.multiTakeover }
   | stepStartOrder {u : UnifiedState} {so' : StartOrderWorkerProgress.JointState}
       (h : StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth u.startOrder so')
-      (bound : ShellClaim u.multiTakeover u.startOrder.claim)
+      (bound : ShellClaim u.multiTakeover u.startOrder.claim) (atomic : OrderWritable u so')
       (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with startOrder := so' }
   | stepWorkerRequest {u : UnifiedState} {wr' : WorkerRequestProgress.JointState}
@@ -672,7 +728,7 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
     (MultiTakeoverModel.goals v.multiTakeover).Sublist (MultiTakeoverModel.goals u.multiTakeover) ∧
     (v.residual.slots.map ResidualProgress.MemberSlot.goal).Sublist (u.residual.slots.map ResidualProgress.MemberSlot.goal) := by
   cases hStep with
-  | stepStartOrder hs _ _ =>
+  | stepStartOrder hs _ _ _ =>
     exact ⟨{ hInv with startOrderInv := StartOrderWorkerProgress.step_joint_inv hInv.startOrderInv hs }, .refl _, .refl _⟩
   | stepWorkerRequest hs _ _ =>
     exact ⟨{ hInv with workerReqInv := WorkerRequestProgress.step_joint_inv hInv.workerReqInv hs }, .refl _, .refl _⟩
@@ -705,6 +761,26 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
       reviewSealedRequiresCleared := fun _ => rfl
       reviewClearedValid := fun _ => hCleared
       issueValid := fun sys h => by rw [hNoIss] at h; cases h }, .refl _, .refl _⟩
+  | prepareRun q run ok _ =>
+    exact ⟨{ hInv with controlInv := { hInv.controlInv with } }, .refl _, .refl _⟩
+  | executeTaskWrite r x _ hNone _ =>
+    have so : StartOrderWorkerProgress.JointInv cfg.startOrderParams x.order.next := by
+      rcases x.order.transition with eq | ⟨_, step⟩
+      · rw [eq]; exact hInv.startOrderInv
+      · exact StartOrderWorkerProgress.step_joint_inv hInv.startOrderInv step
+    have ci : ControlPlaneInv cfg.control (x.store u.control) := { hInv.controlInv with }
+    unfold ExecutionCommit.apply
+    split
+    · exact ⟨{ hInv with controlInv := ci, startOrderInv := so }, .refl _, .refl _⟩
+    obtain ⟨hi, goalsEq⟩ := x.preserve hInv.multiInv
+    exact ⟨{ hInv with
+      multiInv := hi
+      controlInv := ci
+      startOrderInv := so
+      idsSyncResidual := hInv.idsSyncResidual.trans (MultiTakeoverProgress.setSlot_map_eq _ _ _ x.updated memberKey x.slot (by unfold memberKey ExecutionCommit.updated changeSlot; split <;> rfl)).symm
+      preDispatchGoals := fun p hp => (hInv.preDispatchGoals p hp).trans goalsEq.symm
+      goalsSyncResidual := hInv.goalsSyncResidual.trans goalsEq.symm
+      issueValid := fun sys h => by rw [hNone] at h; cases h }, by rw [goalsEq]; exact .refl _, .refl _⟩
   | attestDelivery a m hNone valid _ =>
     obtain ⟨hi, goalsEq⟩ := valid.preserve hInv.multiInv
     refine ⟨{ hInv with
@@ -839,7 +915,7 @@ theorem unifiedStep_startup_publish_protects_leases {cfg : UnifiedConfig} {u v :
         p cfg.control.startupTTL hsl hBefore hAfter id hPh).1
     | _ => simp [putShell, hBefore] at hAfter
   | stepDetach => simp [withoutPeer, hBefore] at hAfter
-  | _ => simp [hBefore] at hAfter
+  | _ => simp [ExecutionCommit.apply, ExecutionCommit.store, publishRun, hBefore] at hAfter
 
 /-- Path-level unified safety invariants across ANY finite `UnifiedStep` path.
 Per-base Git CAS maintains `remote.advances = remote.ref` and
@@ -876,53 +952,12 @@ theorem unified_safety_invariants {cfg : UnifiedConfig} {u v : UnifiedState}
       | stepMultiTakeover _ _ hs =>
         have hM := MultiTakeoverProgress.step_monotone hs hInv.multiInv
         exact ⟨hM.1, hM.2.1, hM.2.2.2.2⟩
+      | executeTaskWrite =>
+        unfold ExecutionCommit.apply
+        split <;> exact ⟨Nat.le_refl _, Nat.le_refl _, fun _ _ h => h⟩
       | _ => exact ⟨Nat.le_refl _, Nat.le_refl _, fun _ _ h => h⟩
     exact ⟨hInv3, hGm'.trans hGm, hGres'.trans hGres,
       Nat.le_trans hMono.1 hCg', Nat.le_trans hMono.2.1 hTg',
       fun g ce h => hCom' g ce (hMono.2.2 g ce h), hRef3, hRem3⟩
-
-/-! ## Substantive external progress preconditions (ZERO `True` placeholder fields!) -/
-
-/-- Substantive mathematical preconditions required by `unified_workflow_progress`
-and `prod_refines_unified_terminal_path` (explicitly pairing each subsystem's
-finite counter headroom and external authorization/oracle/evidence inputs with
-the 6 external TCB classes documented in `docs/formal-verification-unified-refinement.md`).
-Every single field is directly consumed by the progress proof. -/
-structure UnifiedProgressPreconditions (cfg : UnifiedConfig) (u : UnifiedState)
-    (gs : List WorkflowProgress.Goal) (grant : Option IssueProviderModel.UserGrant)
-    (goal : IssueProviderModel.Outcome) where
-  -- StartOrder & WorkerRequest liveness & finite headroom:
-  soTCB : u.startOrder.ord.st ≠ 0 → StartOrderWorkerProgress.ExternalTCB cfg.startOrderParams cfg.startOrderAuth u.startOrder.claim.gen
-  wrTCB : u.workerReq.req.st ≠ 0 → WorkerRequestProgress.ExternalTCB cfg.wrRqP u.workerReq.req.rev
-  -- Generalized MultiTakeover finite counter headroom (`HasSuffixRoom`) plus
-  -- minimal cumulative-Git non-withdrawn-landing precondition (`NoCancelLanded`,
-  -- TCB class 5/6: no `.cancel` member commit already landed in Git ancestry):
-  multiTCB : MultiTakeoverProgress.ProgressBudget u.multiTakeover
-  -- Atomic residual ledger finite headroom & execution-authority oracle:
-  writes : WritesReady u.control
-  dispatch : DispatchClear u.preDispatch
-  doneRecorded : ResidualProgress.DoneRecorded u.residual
-  withdrawal : ∀ xs, u.residual.core = .singleBatch (.intake xs) → ∀ sl ∈ u.residual.slots, sl.goal = .cancel →
-    ∃ auth, sl.withdrawalAuth = some auth ∧ ReviewAdvanceEvidence.nonblank auth.reasonText = true ∧
-      auth.refKind = .authorized ∧ ReviewAdvanceEvidence.nonblank auth.decisionRef = true
-  resSeqRoom : u.residual.ledger.seq + (u.residual.slots.map fun sl => sl.reviewDisps.length).sum <
-    ResidualLedgerModel.uint64Limit
-  resNextRoom : ∀ sl ∈ u.residual.slots,
-    (ResidualLedgerModel.cardOrInit u.residual.ledger sl.taskID).next + sl.reviewDisps.length <
-    ResidualLedgerModel.uint64Limit
-  -- Issue-provider group admission evidence, headroom & external user grant/inputs:
-  sibLen : u.siblingEvidences.length = gs.length
-  ancBound : u.anchorEvidence.boundToIssue = true
-  ancSelf : u.anchorEvidence.anchorTaskID = u.anchorEvidence.taskID
-  ancRep : IssueAssessment.accepts "report"
-    [u.anchorEvidence.isLarge, u.anchorEvidence.reportFound, u.anchorEvidence.reportNonblank] = true
-  sibAdm : IssueProviderJoint.allMembersAdmitted u.anchorEvidence.taskID [u.anchorEvidence.taskID]
-    (IssueProviderJoint.deliveredSiblings gs u.siblingEvidences) = true
-  issRoom : IssueProviderInvariant.HasRoom 5 cfg.issueParams
-    (IssueProviderModel.initForWork (1 + (IssueProviderJoint.deliveredSiblings gs u.siblingEvidences).length)
-      (some (IssueProviderJoint.workSetOf ⟨u.anchorEvidence, IssueProviderJoint.deliveredSiblings gs u.siblingEvidences⟩)))
-  issInputs : ¬ IssueProviderProgress.MissingInput cfg.issueParams cfg.issueAuthor cfg.issueBody goal grant
-    (IssueProviderModel.initForWork (1 + (IssueProviderJoint.deliveredSiblings gs u.siblingEvidences).length)
-      (some (IssueProviderJoint.workSetOf ⟨u.anchorEvidence, IssueProviderJoint.deliveredSiblings gs u.siblingEvidences⟩)))
 
 end KanderFormal.Proofs.UnifiedWorkflow

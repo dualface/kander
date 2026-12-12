@@ -16,7 +16,7 @@ theorem lift_startOrder_path {cfg : UnifiedConfig} {u : UnifiedState} {so' : Sta
     cases u; simp only at hS; subst hS; exact .nil _
   | @cons a b c h rest ih =>
     subst hS
-    have h1 : UnifiedStep cfg u { u with startOrder := b } := .stepStartOrder h (.terminal done) ready
+    have h1 : UnifiedStep cfg u { u with startOrder := b } := .stepStartOrder h (.terminal done) (.inl done) ready
     have h2 := ih (u := { u with startOrder := b }) ready done rfl
     simpa using WorkflowProgress.Path.cons h1 h2
 
