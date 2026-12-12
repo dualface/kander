@@ -116,7 +116,7 @@ func workflowBranches(root ast.Node) []string {
 
 // Require each named call or fact in its own handler. Inspect all branches
 // independently so new modes cannot disappear behind an allowlist of names.
-func checkWorkflowSite(site workflowSite, root ast.Node) error {
+func checkWorkflowSite(site workflowSite, root ast.Node, expected []string) error {
 	want := []string{}
 	for range site.errors {
 		want = append(want, "err != nil")
@@ -136,6 +136,9 @@ func checkWorkflowSite(site workflowSite, root ast.Node) error {
 				want = append(want, cond)
 			}
 		}
+	}
+	if err := checkWorkflowEffects(root, required, expected); err != nil {
+		return err
 	}
 	got := workflowBranches(root)
 	ast.Inspect(root, func(n ast.Node) bool {
@@ -192,7 +195,7 @@ func checkHTTPModes(t *testing.T, doc string) {
 			}
 			root = &ast.BlockStmt{List: []ast.Stmt{root.(*ast.BlockStmt), locked.(*ast.BlockStmt)}}
 		}
-		if err := checkWorkflowSite(site, root); err != nil {
+		if err := checkWorkflowSite(site, root, workflowEffectPaths[site.file+" "+site.target]); err != nil {
 			t.Errorf("%s %s: %v", site.file, site.target, err)
 			continue
 		}
@@ -220,6 +223,9 @@ func TestWorkflowModeDrift(t *testing.T) {
 		valid      bool
 	}{
 		{"exact", "if req.Accept { p.accept() } else { p.deferRequest() }", true},
+		{"swapped effects", "if req.Accept { p.deferRequest() } else { p.accept() }", false},
+		{"changed parameter", "if req.Accept { p.accept(false) } else { p.deferRequest() }", false},
+		{"discarded result", "if req.Accept { _ = p.accept() } else { p.deferRequest() }", false},
 		{"new nested mode", "if req.Accept { if req.Fast { return }; p.accept() } else { p.deferRequest() }", false},
 		{"removed branch", "if req.Accept { p.accept() }; p.deferRequest()", false},
 		{"retargeted effect", "if req.Accept { p.reject() } else { p.deferRequest() }", false},
@@ -235,7 +241,8 @@ func TestWorkflowModeDrift(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := checkWorkflowSite(site, root); (err == nil) != tc.valid {
+			want := []string{"call p.accept @ if req.Accept / p.accept()", "call p.deferRequest @ else req.Accept / p.deferRequest()"}
+			if err := checkWorkflowSite(site, root, want); (err == nil) != tc.valid {
 				t.Fatalf("want valid=%t, got %v", tc.valid, err)
 			}
 		})
@@ -366,5 +373,36 @@ func TestWorkflowCollaborationDrift(t *testing.T) {
 	})
 	if _, err := collaborationActions(f); err == nil {
 		t.Fatal("deleted answer dispatch was accepted")
+	}
+}
+
+func TestWorkflowSwitchEffectDrift(t *testing.T) {
+	site := workflowSite{file: "fixture.go", target: "handler", modes: map[string][]string{
+		"accept": {"switch mode", "case 1", "call p.accept"},
+		"defer":  {"case 2", "call p.deferRequest"},
+	}}
+	want := []string{"call p.accept @ switch mode / case 1 / return p.accept(req)", "call p.deferRequest @ switch mode / case 2 / return p.deferRequest(req)"}
+	for _, tc := range []struct {
+		name, first, second string
+		valid               bool
+	}{
+		{"aligned", "return p.accept(req)", "return p.deferRequest(req)", true},
+		{"swapped", "return p.deferRequest(req)", "return p.accept(req)", false},
+		{"wrong input", "return p.accept(other)", "return p.deferRequest(req)", false},
+		{"ignored result", "p.accept(req); return nil", "return p.deferRequest(req)", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := parser.ParseFile(token.NewFileSet(), site.file, "package fixture;func handler()error{switch mode{case 1:"+tc.first+";case 2:"+tc.second+"};return nil}", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, err := workflowBody(f, site.target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := checkWorkflowSite(site, root, want); (err == nil) != tc.valid {
+				t.Fatalf("want valid=%t, got %v", tc.valid, err)
+			}
+		})
 	}
 }
