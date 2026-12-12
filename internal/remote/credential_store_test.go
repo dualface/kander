@@ -1,8 +1,9 @@
 package remote
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
-	"github.com/dualface/kander/v2/internal/client"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/client"
 )
 
 func TestCredentialWritersPreserveLauncherAndWorkerFacts(t *testing.T) {
@@ -166,5 +168,68 @@ func TestCredentialSessionDiscoveryIsMonotonic(t *testing.T) {
 	discovered.Session = "devin another-reference"
 	if err := WriteCredential(session.Home, discovered); err == nil {
 		t.Fatal("replaced an immutable discovered session")
+	}
+}
+
+func TestRemoveCredentialRetainedSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		existing, preserve bool
+	}{
+		{"preserve existing", true, true},
+		{"create missing while preserving", false, true},
+		{"replace existing by default", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := &Session{Home: t.TempDir(), Info: api.Project{ID: "project"}}
+			c := Credential{
+				ProjectID: "project", TaskID: "20261212-snapshot-task", ExecutionID: "exec-one", Generation: 1, Token: "secret",
+				Worktree: "/current", Branch: "current", BaseCommit: "current-base",
+			}
+			if err := session.SaveCredential(c); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(session.Home, "retained-executions", projectNamespace(c.ServerURL, c.ProjectID), c.TaskID, c.ExecutionID+".json")
+			var before []byte
+			if tc.existing {
+				old := c
+				old.Worktree, old.Branch, old.BaseCommit = "/prior", "prior", "prior-base"
+				if err := retainExecution(session.Home, old, true); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				before, err = os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := RemoveCredential(session.Home, c, CredentialRemovalOptions{PreserveRetained: tc.preserve}); err != nil {
+				t.Fatal(err)
+			}
+			dir := credentialDir(session.Home, c.ServerURL, c.ProjectID, c.TaskID)
+			if _, err := os.Stat(filepath.Join(dir, c.ExecutionID+".released")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, c.ExecutionID+".json")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("credential removal: stat error = %v", err)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.existing && tc.preserve {
+				if !bytes.Equal(after, before) {
+					t.Fatal("preserved snapshot changed")
+				}
+				return
+			}
+			var got RetainedExecution
+			if err := json.Unmarshal(after, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Worktree != c.Worktree || got.Branch != c.Branch || got.BaseCommit != c.BaseCommit {
+				t.Fatalf("unexpected recovery facts: %+v", got)
+			}
+		})
 	}
 }

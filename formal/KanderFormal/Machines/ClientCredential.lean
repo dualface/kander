@@ -51,6 +51,7 @@ def saveNewEvent : EventDecl where
           (orE (lt (f "headGen") (a "gen"))
             (andE (eq (f "headGen") (a "gen")) (a "sameExecAsHead")))))
   assigns := [
+    ("replaceRetained", ff),
     ("file", cfLit "active"),
     ("execGen", a "gen"),
     ("headGen", a "gen"),
@@ -65,6 +66,7 @@ def saveSuccessorEvent : EventDecl where
   args := [genArg "gen"]
   guard := andE (ne (a "gen") zero) (lt (f "headGen") (a "gen"))
   assigns := [
+    ("replaceRetained", ff),
     ("headGen", a "gen"),
     ("latestPointsHere", ff)
   ]
@@ -78,6 +80,7 @@ def mergeWriteEvent : EventDecl where
     boolArg "newStop", enumArg "sess" "sessStage", boolArg "sessCompatible"]
   guard := andE (cfIs "active") (andE (a "idMatch") (a "sessCompatible"))
   assigns := [
+    ("replaceRetained", ff),
     ("lost", orE (f "lost") (a "newLost")),
     ("delivered", orE (f "delivered") (a "newDelivered")),
     ("stopAttempted", orE (f "stopAttempted") (a "newStop")),
@@ -101,6 +104,7 @@ def removeEvent : EventDecl where
   assigns := [
     ("file", cfLit "released"),
     ("retained", tt),
+    ("replaceRetained", notE (a "preserveRetained")),
     ("latestPointsHere", ff)
   ]
 
@@ -124,6 +128,13 @@ def hasRetainedQuery : QueryDecl where
   ty := .base .bool
   body := f "retained"
 
+/-- Permission to overwrite an existing snapshot on this removal. Missing
+snapshots are always created. The caller also needs a live credential. -/
+def shouldReplaceRetainedQuery : QueryDecl where
+  name := "shouldReplaceRetained"
+  ty := .base .bool
+  body := f "replaceRetained"
+
 def clientCredentialMachine : Machine where
   name := "clientcredential"
   enums := [
@@ -140,9 +151,10 @@ def clientCredentialMachine : Machine where
     { name := "delivered", ty := .scalar .bool, init := boolV false },
     { name := "stopAttempted", ty := .scalar .bool, init := boolV false },
     { name := "sessionStage", ty := .scalar (.enum "sessStage"), init := enumV 0 },
-    { name := "retained", ty := .scalar .bool, init := boolV false }
+    { name := "retained", ty := .scalar .bool, init := boolV false },
+    { name := "replaceRetained", ty := .scalar .bool, init := boolV false }
   ]
   events := [saveNewEvent, saveSuccessorEvent, mergeWriteEvent, removeEvent]
-  queries := [isActiveQuery, isReleasedQuery, isLatestQuery, hasRetainedQuery]
+  queries := [isActiveQuery, isReleasedQuery, isLatestQuery, hasRetainedQuery, shouldReplaceRetainedQuery]
 
 end KanderFormal.Machines.ClientCredential

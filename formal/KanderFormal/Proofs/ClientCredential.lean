@@ -28,28 +28,30 @@ structure Cc where
   stopAttempted : Bool
   sessionStage : Nat
   retained : Bool
+  replaceRetained : Bool
   deriving DecidableEq, Repr
 
 def enc (x : Cc) : State :=
   [("file", enumV x.file), ("execGen", natV x.execGen), ("headGen", natV x.headGen),
     ("latestPointsHere", boolV x.latestPointsHere), ("lost", boolV x.lost),
     ("delivered", boolV x.delivered), ("stopAttempted", boolV x.stopAttempted),
-    ("sessionStage", enumV x.sessionStage), ("retained", boolV x.retained)]
+    ("sessionStage", enumV x.sessionStage), ("retained", boolV x.retained),
+    ("replaceRetained", boolV x.replaceRetained)]
 
 theorem enc_inj {x y : Cc} (h : enc x = enc y) : x = y := by
-  obtain ⟨_, _, _, _, _, _, _, _, _⟩ := x
-  obtain ⟨_, _, _, _, _, _, _, _, _⟩ := y
+  obtain ⟨_, _, _, _, _, _, _, _, _, _⟩ := x
+  obtain ⟨_, _, _, _, _, _, _, _, _, _⟩ := y
   simp [enc, enumV, natV, boolV] at h
-  obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := h
+  obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := h
   rfl
 
 theorem shape {pm : Params} {s : State} (h : M.StateConforms pm s) :
     ∃ x, s = enc x ∧ x.file < 3 ∧ x.execGen ≤ pm "maxGen" ∧ x.headGen ≤ pm "maxGen" ∧ x.sessionStage < 3 := by
   obtain ⟨hn, hc⟩ := h
   match s, hn with
-  | [(_, v1), (_, v2), (_, v3), (_, v4), (_, v5), (_, v6), (_, v7), (_, v8), (_, v9)], hn =>
+  | [(_, v1), (_, v2), (_, v3), (_, v4), (_, v5), (_, v6), (_, v7), (_, v8), (_, v9), (_, v10)], hn =>
     simp [clientCredentialMachine] at hn
-    obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := hn
+    obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := hn
     obtain ⟨t1, ht1, c1⟩ := hc "file" v1 (by simp [lookup])
     obtain ⟨t2, ht2, c2⟩ := hc "execGen" v2 (by simp [lookup])
     obtain ⟨t3, ht3, c3⟩ := hc "headGen" v3 (by simp [lookup])
@@ -59,6 +61,7 @@ theorem shape {pm : Params} {s : State} (h : M.StateConforms pm s) :
     obtain ⟨t7, ht7, c7⟩ := hc "stopAttempted" v7 (by simp [lookup])
     obtain ⟨t8, ht8, c8⟩ := hc "sessionStage" v8 (by simp [lookup])
     obtain ⟨t9, ht9, c9⟩ := hc "retained" v9 (by simp [lookup])
+    obtain ⟨t10, ht10, c10⟩ := hc "replaceRetained" v10 (by simp [lookup])
     cases (rfl : M.fieldTy "file" = some (.scalar (.enum "credFile"))).symm.trans ht1
     cases (rfl : M.fieldTy "execGen" = some (.scalar (.nat "maxGen"))).symm.trans ht2
     cases (rfl : M.fieldTy "headGen" = some (.scalar (.nat "maxGen"))).symm.trans ht3
@@ -68,6 +71,7 @@ theorem shape {pm : Params} {s : State} (h : M.StateConforms pm s) :
     cases (rfl : M.fieldTy "stopAttempted" = some (.scalar .bool)).symm.trans ht7
     cases (rfl : M.fieldTy "sessionStage" = some (.scalar (.enum "sessStage"))).symm.trans ht8
     cases (rfl : M.fieldTy "retained" = some (.scalar .bool)).symm.trans ht9
+    cases (rfl : M.fieldTy "replaceRetained" = some (.scalar .bool)).symm.trans ht10
     obtain ⟨fi, rfl, hfi⟩ := conforms_enum (rfl : M.enumSize "credFile" = some 3) c1
     obtain ⟨eg, rfl, heg⟩ := conforms_nat c2
     obtain ⟨hg, rfl, hhg⟩ := conforms_nat c3
@@ -77,7 +81,8 @@ theorem shape {pm : Params} {s : State} (h : M.StateConforms pm s) :
     obtain ⟨sa, rfl⟩ := conforms_bool c7
     obtain ⟨ss, rfl, hss⟩ := conforms_enum (rfl : M.enumSize "sessStage" = some 3) c8
     obtain ⟨rt, rfl⟩ := conforms_bool c9
-    exact ⟨⟨fi, eg, hg, lp, lo, dl, sa, ss, rt⟩, rfl, hfi, heg, hhg, hss⟩
+    obtain ⟨rp, rfl⟩ := conforms_bool c10
+    exact ⟨⟨fi, eg, hg, lp, lo, dl, sa, ss, rt, rp⟩, rfl, hfi, heg, hhg, hss⟩
 
 theorem find_saveNew : M.findEvent "saveNew" = some saveNewEvent := rfl
 theorem find_saveSuccessor : M.findEvent "saveSuccessor" = some saveSuccessorEvent := rfl
@@ -98,9 +103,11 @@ theorem ty_sa : M.fieldTy "stopAttempted" = some (.scalar .bool) := rfl
 theorem ty_ss : M.fieldTy "sessionStage" = some (.scalar (.enum "sessStage")) := rfl
 theorem ty_rt : M.fieldTy "retained" = some (.scalar .bool) := rfl
 
+theorem ty_rp : M.fieldTy "replaceRetained" = some (.scalar .bool) := rfl
+
 macro "cc_simp" "[" ts:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
   `(tactic| simp [step, sz_cf, sz_ss, ct_cf, ct_ss,
-      ty_fi, ty_eg, ty_hg, ty_lp, ty_lo, ty_dl, ty_sa, ty_ss, ty_rt, lookup,
+      ty_fi, ty_eg, ty_hg, ty_lp, ty_lo, ty_dl, ty_sa, ty_ss, ty_rt, ty_rp, lookup,
       cfLit, ssLit, cfIs, ssIs, boolArg, genArg, enumArg, f, a, tt, ff, eq, ne, lt,
       andE, orE, notE, zero, bindArgs, Ty.conforms, STy.conforms, eval, evalCmp,
       boolAnd, boolOr, boolNot, indexOf, enumV, boolV, natV, evalAssigns, applyUpdates, enc, $ts,*])
@@ -109,7 +116,7 @@ theorem step_saveNew (pm : Params) (x : Cc) (g : Nat) (same : Bool) :
     step M pm (enc x) ⟨"saveNew", [natV g, boolV same]⟩ =
       if g ≤ pm "maxGen" ∧ g ≠ 0 ∧ x.file ≠ 2 ∧ (x.file = 0 ∨ x.execGen = g) ∧
           (x.headGen < g ∨ (x.headGen = g ∧ same = true)) then
-        some (enc { x with file := 1, execGen := g, headGen := g, latestPointsHere := true })
+        some (enc { x with replaceRetained := false, file := 1, execGen := g, headGen := g, latestPointsHere := true })
       else none := by
   by_cases hle : g ≤ pm "maxGen"
   · by_cases hg0 : g = 0
@@ -140,7 +147,7 @@ theorem step_saveNew (pm : Params) (x : Cc) (g : Nat) (same : Bool) :
 theorem step_saveSuccessor (pm : Params) (x : Cc) (g : Nat) :
     step M pm (enc x) ⟨"saveSuccessor", [natV g]⟩ =
       if g ≤ pm "maxGen" ∧ g ≠ 0 ∧ x.headGen < g then
-        some (enc { x with headGen := g, latestPointsHere := false })
+        some (enc { x with replaceRetained := false, headGen := g, latestPointsHere := false })
       else none := by
   by_cases hle : g ≤ pm "maxGen"
   · by_cases hg0 : g = 0 <;> by_cases hlt : x.headGen < g <;>
@@ -152,7 +159,7 @@ theorem step_mergeWrite (pm : Params) (x : Cc) (hss : x.sessionStage < 3)
     step M pm (enc x) ⟨"mergeWrite", [boolV idOk, boolV nl, boolV nd, boolV ns, enumV sess, boolV sComp]⟩ =
       if x.file = 1 ∧ idOk = true ∧ sComp = true then
         some (enc { x with
-          lost := x.lost || nl,
+          replaceRetained := false, lost := x.lost || nl,
           delivered := x.delivered || nd,
           stopAttempted := x.stopAttempted || ns,
           sessionStage := if sess = 2 then 2 else if sess = 1 ∧ x.sessionStage = 0 then 1 else x.sessionStage })
@@ -171,7 +178,7 @@ theorem step_mergeWrite (pm : Params) (x : Cc) (hss : x.sessionStage < 3)
 theorem step_remove (pm : Params) (x : Cc) (idOk chkOk pr : Bool) :
     step M pm (enc x) ⟨"remove", [boolV idOk, boolV chkOk, boolV pr]⟩ =
       if (x.file ≠ 1 ∨ idOk = true) ∧ chkOk = true then
-        some (enc { x with file := 2, retained := true, latestPointsHere := false })
+        some (enc { x with file := 2, retained := true, replaceRetained := !pr, latestPointsHere := false })
       else none := by
   by_cases hf1 : x.file = 1 <;> cases idOk <;> cases chkOk <;>
     cc_simp [find_remove, removeEvent, hf1]
@@ -236,18 +243,18 @@ theorem accepted_result {pm : Params} {x : Cc} {e : Event} {s' : State}
     (hss : x.sessionStage < 3) (h : step M pm (enc x) e = some s') :
     (∃ g same, e = ⟨"saveNew", [natV g, boolV same]⟩ ∧ g ≤ pm "maxGen" ∧ g ≠ 0 ∧ x.file ≠ 2 ∧
       (x.file = 0 ∨ x.execGen = g) ∧ (x.headGen < g ∨ (x.headGen = g ∧ same = true)) ∧
-      s' = enc { x with file := 1, execGen := g, headGen := g, latestPointsHere := true }) ∨
+      s' = enc { x with replaceRetained := false, file := 1, execGen := g, headGen := g, latestPointsHere := true }) ∨
     (∃ g, e = ⟨"saveSuccessor", [natV g]⟩ ∧ g ≤ pm "maxGen" ∧ g ≠ 0 ∧ x.headGen < g ∧
-      s' = enc { x with headGen := g, latestPointsHere := false }) ∨
+      s' = enc { x with replaceRetained := false, headGen := g, latestPointsHere := false }) ∨
     (∃ idOk nl nd ns sess sComp, sess < 3 ∧
       e = ⟨"mergeWrite", [boolV idOk, boolV nl, boolV nd, boolV ns, enumV sess, boolV sComp]⟩ ∧
       x.file = 1 ∧ idOk = true ∧ sComp = true ∧
       s' = enc { x with
-        lost := x.lost || nl, delivered := x.delivered || nd, stopAttempted := x.stopAttempted || ns,
+        replaceRetained := false, lost := x.lost || nl, delivered := x.delivered || nd, stopAttempted := x.stopAttempted || ns,
         sessionStage := if sess = 2 then 2 else if sess = 1 ∧ x.sessionStage = 0 then 1 else x.sessionStage }) ∨
     (∃ idOk chkOk pr, e = ⟨"remove", [boolV idOk, boolV chkOk, boolV pr]⟩ ∧
       (x.file ≠ 1 ∨ idOk = true) ∧ chkOk = true ∧
-      s' = enc { x with file := 2, retained := true, latestPointsHere := false }) := by
+      s' = enc { x with file := 2, retained := true, replaceRetained := !pr, latestPointsHere := false }) := by
   rcases accepted_cases h with ⟨g, same, rfl⟩ | ⟨g, rfl⟩ | ⟨idOk, nl, nd, ns, sess, sComp, hs, rfl⟩ | ⟨idOk, chkOk, pr, rfl⟩
   · rw [step_saveNew] at h; obtain ⟨⟨c1, c2, c3, c4, c5⟩, rfl⟩ := ite_some_enc h
     exact .inl ⟨g, same, rfl, c1, c2, c3, c4, c5, rfl⟩
@@ -273,7 +280,7 @@ def Inv (pm : Params) (s : State) : Prop :=
 theorem init (pm : Params) : Inv pm (initial M pm) := by
   refine ⟨initial_conforms wellTyped pm, ?_⟩
   intro x hx
-  have : x = ⟨0, 0, 0, false, false, false, false, 0, false⟩ := enc_inj (hx.symm.trans rfl)
+  have : x = ⟨0, 0, 0, false, false, false, false, 0, false, false⟩ := enc_inj (hx.symm.trans rfl)
   subst this
   exact ⟨fun _ => ⟨rfl, rfl⟩, by simp, by simp, by simp⟩
 
@@ -327,8 +334,24 @@ theorem released_irreversible {pm : Params} {x y : Cc} {e : Event}
 `<exec>.json` is `absent` (`file = 0`). -/
 theorem remove_from_absent_tombstones (pm : Params) (x : Cc) (hab : x.file = 0) (idOk pr : Bool) :
     step M pm (enc x) ⟨"remove", [boolV idOk, boolV true, boolV pr]⟩ =
-      some (enc { x with file := 2, retained := true, latestPointsHere := false }) := by
+      some (enc { x with file := 2, retained := true, replaceRetained := !pr, latestPointsHere := false }) := by
   rw [step_remove]; simp [hab]
+
+theorem remove_preserveRetained_forbids_replace (pm : Params) (x y : Cc) (idOk chkOk : Bool)
+    (h : step M pm (enc x) ⟨"remove", [boolV idOk, boolV chkOk, boolV true]⟩ = some (enc y)) :
+    y.retained = true ∧ y.replaceRetained = false := by
+  rw [step_remove] at h
+  obtain ⟨_, hs⟩ := ite_some_enc h
+  obtain rfl := enc_inj hs
+  exact ⟨rfl, rfl⟩
+
+theorem remove_default_allows_replace (pm : Params) (x y : Cc) (idOk chkOk : Bool)
+    (h : step M pm (enc x) ⟨"remove", [boolV idOk, boolV chkOk, boolV false]⟩ = some (enc y)) :
+    y.retained = true ∧ y.replaceRetained = true := by
+  rw [step_remove] at h
+  obtain ⟨_, hs⟩ := ite_some_enc h
+  obtain rfl := enc_inj hs
+  exact ⟨rfl, rfl⟩
 
 /-- Task-level `latest-generation` head is strictly monotonic non-decreasing across every step. -/
 theorem head_gen_monotone {pm : Params} {x y : Cc} {e : Event}
@@ -398,26 +421,26 @@ theorem remove_check_refused_unchanged (pm : Params) (x : Cc) (idOk chkOk pr : B
 private def p2 : Params := fun _ => 2
 
 theorem witness_absent_remove_tombstone :
-    Reachable M p2 (enc ⟨2, 0, 0, false, false, false, false, 0, true⟩) := by
-  have h0 : Reachable M p2 (enc ⟨0, 0, 0, false, false, false, false, 0, false⟩) := .init
+    Reachable M p2 (enc ⟨2, 0, 0, false, false, false, false, 0, true, true⟩) := by
+  have h0 : Reachable M p2 (enc ⟨0, 0, 0, false, false, false, false, 0, false, false⟩) := .init
   exact .step _ h0 (remove_from_absent_tombstones p2 _ rfl true false)
 
 theorem witness_save_merge_remove :
-    Reachable M p2 (enc ⟨2, 1, 1, false, true, true, true, 2, true⟩) := by
-  have h0 : Reachable M p2 (enc ⟨0, 0, 0, false, false, false, false, 0, false⟩) := .init
-  have h1 : Reachable M p2 (enc ⟨1, 1, 1, true, false, false, false, 0, false⟩) :=
+    Reachable M p2 (enc ⟨2, 1, 1, false, true, true, true, 2, true, true⟩) := by
+  have h0 : Reachable M p2 (enc ⟨0, 0, 0, false, false, false, false, 0, false, false⟩) := .init
+  have h1 : Reachable M p2 (enc ⟨1, 1, 1, true, false, false, false, 0, false, false⟩) :=
     .step _ h0 (by rw [step_saveNew p2 _ 1 true]; rfl)
-  have h2 : Reachable M p2 (enc ⟨1, 1, 1, true, false, false, false, 1, false⟩) :=
+  have h2 : Reachable M p2 (enc ⟨1, 1, 1, true, false, false, false, 1, false, false⟩) :=
     .step _ h1 (by rw [step_mergeWrite p2 _ (by decide) true false false false 1 (by decide) true]; rfl)
-  have h3 : Reachable M p2 (enc ⟨1, 1, 1, true, true, true, true, 2, false⟩) :=
+  have h3 : Reachable M p2 (enc ⟨1, 1, 1, true, true, true, true, 2, false, false⟩) :=
     .step _ h2 (by rw [step_mergeWrite p2 _ (by decide) true true true true 2 (by decide) true]; rfl)
   exact .step _ h3 (by rw [step_remove p2 _ true true false]; rfl)
 
 theorem witness_successor_blocks_stale_save :
     ∃ x, Reachable M p2 (enc x) ∧ x.headGen = 2 ∧ x.latestPointsHere = false ∧
       step M p2 (enc x) ⟨"saveNew", [natV 1, boolV true]⟩ = none := by
-  have h0 : Reachable M p2 (enc ⟨0, 0, 0, false, false, false, false, 0, false⟩) := .init
-  have h1 : Reachable M p2 (enc ⟨0, 0, 2, false, false, false, false, 0, false⟩) :=
+  have h0 : Reachable M p2 (enc ⟨0, 0, 0, false, false, false, false, 0, false, false⟩) := .init
+  have h1 : Reachable M p2 (enc ⟨0, 0, 2, false, false, false, false, 0, false, false⟩) :=
     .step _ h0 (by rw [step_saveSuccessor p2 _ 2]; rfl)
   exact ⟨_, h1, rfl, rfl, stale_save_refused p2 _ 1 true (.inr (.inl (by decide)))⟩
 
@@ -426,6 +449,8 @@ def audited : List Lean.Name := [
   ``reachable_inv,
   ``released_irreversible,
   ``remove_from_absent_tombstones,
+  ``remove_preserveRetained_forbids_replace,
+  ``remove_default_allows_replace,
   ``head_gen_monotone,
   ``stale_save_refused,
   ``facts_monotone,

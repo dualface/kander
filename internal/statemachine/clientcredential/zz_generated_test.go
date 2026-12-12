@@ -29,6 +29,7 @@ var vectorEvents = []Event{
 	Remove{IdMatch: false, CheckOk: true, PreserveRetained: true},
 	Remove{IdMatch: true, CheckOk: false, PreserveRetained: true},
 	Remove{IdMatch: true, CheckOk: true, PreserveRetained: true},
+	Remove{IdMatch: true, CheckOk: true, PreserveRetained: false},
 }
 
 func encodeParams(p Params) string {
@@ -48,6 +49,7 @@ func encodeState(s State) string {
 		"stopAttempted", vectortest.Bool(s.StopAttempted),
 		"sessionStage", vectortest.Str(sessStageNames[s.SessionStage]),
 		"retained", vectortest.Bool(s.Retained),
+		"replaceRetained", vectortest.Bool(s.ReplaceRetained),
 	)
 }
 
@@ -81,12 +83,17 @@ func encodeQueryHasRetained(s State, p Params) string {
 	return vectortest.Bool(HasRetained(s, p))
 }
 
+func encodeQueryShouldReplaceRetained(s State, p Params) string {
+	return vectortest.Bool(ShouldReplaceRetained(s, p))
+}
+
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
 		"isActive", encodeQueryIsActive(s, p),
 		"isReleased", encodeQueryIsReleased(s, p),
 		"isLatest", encodeQueryIsLatest(s, p),
 		"hasRetained", encodeQueryHasRetained(s, p),
+		"shouldReplaceRetained", encodeQueryShouldReplaceRetained(s, p),
 	)
 }
 

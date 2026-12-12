@@ -51,7 +51,7 @@ def workerAnswerReplayEvents : List Event :=
     ⟨"workerRestart", []⟩,
     ⟨"rebuild", []⟩ ]
 
-/-- Curated 12-event alphabet for `ClientCredential` (`depth := 5`, `maxGen = 2`).
+/-- Curated 13-event alphabet for `ClientCredential` (`depth := 5`, `maxGen = 2`).
 Covers zero/stale/same-exec `saveNew`, `saveSuccessor` advancing `headGen` and
 clearing `latestPointsHere`, `mergeWrite` identity/compatibility refusals and
 monotonic fact/session upgrades, and `remove` from both `absent` and `active`
@@ -70,7 +70,8 @@ def clientCredentialEvents : List Event :=
     ⟨"mergeWrite", [t, x, t, t, enumV 2, t]⟩,
     ⟨"remove", [x, t, t]⟩,
     ⟨"remove", [t, x, t]⟩,
-    ⟨"remove", [t, t, t]⟩ ]
+    ⟨"remove", [t, t, t]⟩,
+    ⟨"remove", [t, t, x]⟩ ]
 
 /-- Curated 14-event alphabet for `ClientRequestReceipt` (`depth := 5`, `maxKey = 2`).
 Covers zero-key/zero-input refusal, pending key+input freeze under `beginSend(2,2)`

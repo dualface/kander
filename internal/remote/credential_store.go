@@ -331,7 +331,8 @@ func RemoveCredential(home string, c Credential, options ...CredentialRemovalOpt
 			if !ok {
 				return errors.New("execution credential removal refused")
 			}
-			if err := retainExecution(home, retained, found && !opts.PreserveRetained && clientcredential.HasRetained(next, clientCredentialParams)); err != nil {
+			replace := found && clientcredential.ShouldReplaceRetained(next, clientCredentialParams)
+			if err := retainExecution(home, retained, replace); err != nil {
 				return err
 			}
 			if clientcredential.IsReleased(next, clientCredentialParams) {
