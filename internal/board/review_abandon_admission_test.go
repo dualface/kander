@@ -211,7 +211,7 @@ func TestAbandonedOffPlanResolutionDoesNotExcuseAnAddedMember(t *testing.T) {
 		if e != nil {
 			return e
 		}
-		if ev.NoUnplannedRuns {
+		if ev.CandidateClear {
 			t.Fatal("a resolution of the plan excused the run of an added member")
 		}
 		return nil

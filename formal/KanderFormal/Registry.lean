@@ -31,6 +31,8 @@ import KanderFormal.Proofs.DispatchGrant
 import KanderFormal.Proofs.ReviewRun
 import KanderFormal.Proofs.ReviewFindings
 import KanderFormal.Proofs.ReviewDisposition
+import KanderFormal.Proofs.ReviewResolution
+import KanderFormal.Gen.Vectors
 import KanderFormal.Proofs.Coordinator
 import KanderFormal.Proofs.CoordinatorMember
 import KanderFormal.Proofs.WrapUpWitness
@@ -137,8 +139,10 @@ def planEvents : List Event :=
     ⟨"sync", [t, t, t]⟩,
     ⟨"retarget", [natV 0, t, t, t, t]⟩,
     ⟨"retarget", [natV 0, t, t, t, x]⟩,
-    ⟨"addMembers", [t, t, t, t, t, t]⟩,
-    ⟨"addMembers", [t, t, t, t, t, x]⟩,
+    ⟨"addMembers", [t, t, t, t, t, t, t, t]⟩,
+    ⟨"addMembers", [t, t, t, t, t, x, t, t]⟩,
+    ⟨"addMembers", [t, t, t, t, t, t, x, t]⟩,
+    ⟨"addMembers", [t, t, t, t, t, t, t, x]⟩,
     ⟨"drop", [natV 1, t, t, x, x, t, t]⟩, ⟨"drop", [natV 1, t, t, t, t, t, t]⟩,
     ⟨"drop", [natV 1, t, t, t, t, x, t]⟩, ⟨"drop", [natV 1, t, t, t, t, t, x]⟩,
     ⟨"release", [t, t, t, t]⟩,
@@ -323,6 +327,13 @@ def dispositionEvents : List Event :=
   (List.range 12).map (fun i => wd 0 0 (some i))
 
 
+/-- Every resolution argument tuple is checked separately from the
+depth-four chain exploration. Read-only events leave every pair unchanged. -/
+def resolutionTraces : List (List Event) :=
+  Machines.ReviewDisposition.resolutionChecks.flatMap fun ev =>
+    (Gen.argTuples Machines.ReviewDisposition.reviewDispositionMachine [] ev.args).map fun args =>
+      [⟨ev.name, args⟩]
+
 /-- The coordinator checkpoint vector alphabet. Revisions and epochs are 0 to 2;
 each event is tried with every fact holding and with one fact failing: a claim
 of a new checkpoint, of an existing one at the right and at wrong revisions, with
@@ -435,6 +446,7 @@ def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boa
       ``KanderFormal.Proofs.ReviewPlan.sealed_append,
       ``KanderFormal.Proofs.ReviewPlan.sealed_seal,
       ``KanderFormal.Proofs.ReviewPlan.sealed_admit,
+      ``KanderFormal.Proofs.ReviewPlan.addMembers_facts,
       ``KanderFormal.Proofs.ReviewPlan.sealed_addMembers,
       ``KanderFormal.Proofs.ReviewPlan.addMembers_refused,
       ``KanderFormal.Proofs.ReviewPlan.create_groupFree_refused,
@@ -721,8 +733,9 @@ def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boa
     ] },
   { machine := Machines.ReviewDisposition.reviewDispositionMachine
     source := "KanderFormal/Machines/ReviewDisposition.lean"
-    vectors := { depth := 4, paramSets := [[]], natDomain := [], events := dispositionEvents }
-    theorems := Proofs.ReviewCopyProgress.audited ++ Proofs.ReviewAdvanceRounds.audited ++ Proofs.ReviewBatchDispositions.audited ++ [
+    vectors := { depth := 4, paramSets := [[]], natDomain := [], events := dispositionEvents,
+                 traces := resolutionTraces }
+    theorems := Proofs.ReviewDisposition.resolutionTheorems ++ Proofs.ReviewCopyProgress.audited ++ Proofs.ReviewAdvanceRounds.audited ++ Proofs.ReviewBatchDispositions.audited ++ [
       ``KanderFormal.Proofs.ReviewDisposition.wellTyped,
       ``KanderFormal.Proofs.ReviewDisposition.reachable_chain_assigned,
       ``KanderFormal.Proofs.ReviewDisposition.assign_once,

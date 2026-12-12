@@ -90,6 +90,18 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("submit", "status", vectortest.Str(statusNames[ev.Status]), "dup", vectortest.Str(dupNames[ev.Dup]), "ref", vectortest.Str(refNames[ev.Ref]), "gate", vectortest.Bool(ev.Gate), "security", vectortest.Bool(ev.Security), "expect", vectortest.Bool(ev.Expect), "exec", vectortest.Bool(ev.Exec), "full", vectortest.Bool(ev.Full), "current", vectortest.Bool(ev.Current), "ledger", vectortest.Bool(ev.Ledger), "available", vectortest.Bool(ev.Available), "shape", vectortest.Bool(ev.Shape), "authorOk", vectortest.Bool(ev.AuthorOk), "fieldsOk", vectortest.Bool(ev.FieldsOk), "bound", vectortest.Bool(ev.Bound), "evidenceOk", vectortest.Bool(ev.EvidenceOk), "waiverOk", vectortest.Bool(ev.WaiverOk))
 	case Withdraw:
 		return vectortest.Event("withdraw", "dup", vectortest.Str(dupNames[ev.Dup]), "ref", vectortest.Str(refNames[ev.Ref]), "expect", vectortest.Bool(ev.Expect), "declared", vectortest.Bool(ev.Declared), "excluded", vectortest.Bool(ev.Excluded), "named", vectortest.Bool(ev.Named), "ledger", vectortest.Bool(ev.Ledger), "available", vectortest.Bool(ev.Available), "shape", vectortest.Bool(ev.Shape), "authorOk", vectortest.Bool(ev.AuthorOk), "fieldsOk", vectortest.Bool(ev.FieldsOk), "bound", vectortest.Bool(ev.Bound), "evidenceOk", vectortest.Bool(ev.EvidenceOk), "waiverOk", vectortest.Bool(ev.WaiverOk))
+	case ResolveReference:
+		return vectortest.Event("resolveReference", "known", vectortest.Bool(ev.Known), "seen", vectortest.Bool(ev.Seen))
+	case ResolveDecision:
+		return vectortest.Event("resolveDecision", "status", vectortest.Str(statusNames[ev.Status]), "gate", vectortest.Bool(ev.Gate), "decision", vectortest.Bool(ev.Decision), "hasFix", vectortest.Bool(ev.HasFix))
+	case ResolveStatus:
+		return vectortest.Event("resolveStatus", "status", vectortest.Str(statusNames[ev.Status]), "gate", vectortest.Bool(ev.Gate), "basis", vectortest.Bool(ev.Basis))
+	case ResolveEvidence:
+		return vectortest.Event("resolveEvidence", "status", vectortest.Str(statusNames[ev.Status]), "validFix", vectortest.Bool(ev.ValidFix), "verified", vectortest.Bool(ev.Verified), "hasFix", vectortest.Bool(ev.HasFix), "hasVerification", vectortest.Bool(ev.HasVerification))
+	case ResolveOrder:
+		return vectortest.Event("resolveOrder", "status", vectortest.Str(statusNames[ev.Status]), "sameCommit", vectortest.Bool(ev.SameCommit))
+	case ResolveCovered:
+		return vectortest.Event("resolveCovered", "seen", vectortest.Bool(ev.Seen))
 	}
 	return "null"
 }

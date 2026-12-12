@@ -111,7 +111,7 @@ func memberAdditionFacts(tx *Transaction, p ReviewPlan, group, id string, cas bo
 	if err != nil {
 		return
 	}
-	if ev.NoUnplannedRuns = batch == ""; !ev.NoUnplannedRuns {
+	if ev.CandidateClear = batch == ""; !ev.CandidateClear {
 		parts = append(parts, t("board.review_add_member_unplanned_run", id, batch, p.PlanID))
 	}
 	return
@@ -130,6 +130,21 @@ func addPlanMembers(tx *Transaction, pk *planKernel, p *ReviewPlan, x ReviewPlan
 	if err != nil {
 		return err
 	}
+	// Every event sees the same transaction snapshot. A candidate is
+	// checked against the plan's batches below, while remaining siblings
+	// must have no run at all.
+	_, free, _, parallel, unplanned, err := groupPlanFacts(tx, *p)
+	if err != nil {
+		return err
+	}
+	remaining := slices.DeleteFunc(unplanned, func(id string) bool { return containsID(ids, id) })
+	var batch, memberID string
+	if len(remaining) > 0 {
+		batch, memberID, _, err = unplannedReviewRunMember(tx, ReviewPlan{}, remaining, true, false)
+		if err != nil {
+			return err
+		}
+	}
 	cas := p.Revision == x.ExpectedRevision
 	cycles := make(map[string]string, len(ids))
 	for _, id := range ids {
@@ -137,34 +152,20 @@ func addPlanMembers(tx *Transaction, pk *planKernel, p *ReviewPlan, x ReviewPlan
 		if e != nil {
 			return e
 		}
+		ev.GroupFree, ev.NoUnplannedRuns = free, batch == ""
 		if !pk.step(ev) {
-			return reviewRefusal("plan member addition refused", t("board.review_add_members_next"), parts...)
+			switch {
+			case len(parts) > 0:
+				return reviewRefusal("plan member addition refused", t("board.review_add_members_next"), parts...)
+			case !ev.GroupFree:
+				return parallelGroupPlanRefusal(group, parallel)
+			case !ev.NoUnplannedRuns:
+				return reviewError(fmt.Sprintf("add_members cannot reactivate plan %s: unplanned execution batch %s for unplanned group member %s", p.PlanID, batch, memberID))
+			default:
+				return reviewRefusal("plan member addition refused", t("board.review_add_members_next"))
+			}
 		}
 		cycles[id] = planCycle(s)
-	}
-	if group != "" {
-		_, free, _, parallel, unplanned, err := groupPlanFacts(tx, *p)
-		if err != nil {
-			return err
-		}
-		if !free {
-			return parallelGroupPlanRefusal(group, parallel)
-		}
-		remUnplanned := make([]string, 0, len(unplanned))
-		for _, id := range unplanned {
-			if !containsID(ids, id) {
-				remUnplanned = append(remUnplanned, id)
-			}
-		}
-		if len(remUnplanned) > 0 {
-			batch, memberID, _, err := unplannedReviewRunMember(tx, ReviewPlan{}, remUnplanned, true, false)
-			if err != nil {
-				return err
-			}
-			if batch != "" {
-				return reviewError(fmt.Sprintf("add_members cannot reactivate plan %s: unplanned execution batch %s for unplanned group member %s", p.PlanID, batch, memberID))
-			}
-		}
 	}
 	members, err := normalizedReviewTasks(slices.Concat(p.TaskIDs, ids))
 	if err != nil {

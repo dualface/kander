@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/statemachine/reviewdisposition"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 )
 
@@ -316,21 +317,21 @@ func batchResolutionCheck(tx *Transaction, p ReviewPlan, r ReviewBatchResolution
 	for _, f := range r.Findings {
 		ref := FindingRef{RunID: f.RunID, FindingID: f.FindingID}
 		item, ok := items[ref]
-		if !ok {
-			return facts, reviewError(t("board.review_resolve_finding_unknown", ref.key(), r.BatchID))
-		}
-		if seen[ref] {
+		if !resolutionAllows(reviewdisposition.ResolveReference{Known: ok, Seen: seen[ref]}) {
+			if !ok {
+				return facts, reviewError(t("board.review_resolve_finding_unknown", ref.key(), r.BatchID))
+			}
 			return facts, reviewError(t("board.review_resolve_finding_duplicate", ref.key()))
 		}
 		seen[ref] = true
 		if err = validateResolvedFinding(f, ref, item.finding); err != nil {
 			return facts, err
 		}
+		if !resolutionAllows(reviewdisposition.ResolveOrder{Status: kernelDispositionStatus(f.Status), SameCommit: f.FixCommit == item.run.Commit}) {
+			return facts, reviewError(t("board.review_resolve_fix_order", ref.key(), item.run.Commit))
+		}
 		if f.Status != "fixed" {
 			continue
-		}
-		if f.FixCommit == item.run.Commit {
-			return facts, reviewError(t("board.review_resolve_fix_order", ref.key(), item.run.Commit))
 		}
 		conclusion, err := conclusionCommit(closure, item.run)
 		if err != nil {
@@ -339,7 +340,7 @@ func batchResolutionCheck(tx *Transaction, p ReviewPlan, r ReviewBatchResolution
 		facts.edges = append(facts.edges, ReviewGitEdge{Ancestor: item.run.Commit, Descendant: f.FixCommit}, ReviewGitEdge{Ancestor: f.FixCommit, Descendant: conclusion})
 	}
 	for ref := range items {
-		if !seen[ref] {
+		if !resolutionAllows(reviewdisposition.ResolveCovered{Seen: seen[ref]}) {
 			return facts, reviewError(t("board.review_resolve_finding_missing", ref.key()))
 		}
 	}
@@ -428,22 +429,32 @@ func resolutionItems(tx *Transaction, facts *batchResolutionFacts) (map[FindingR
 	return items, nil
 }
 
-// validateResolvedFinding keeps the rules of validateDisposition, with one addition:
-// a must-fix finding that was not fixed needs a user decision, because this entrance
-// has no author round and basis text alone proves nothing.
+// Resolution reads the findings selected by runFindings through
+// reviewfindings.Available. It never assigns a card or appends an author
+// record, so the read-only checks can start with an empty pair.
+func resolutionAllows(event reviewdisposition.Event) bool {
+	_, ok := stepPair(reviewdisposition.Initial(dispositionParams), event)
+	return ok
+}
+
 func validateResolvedFinding(f ReviewResolvedFinding, ref FindingRef, item ReviewFinding) error {
 	id := ref.key()
-	must := mustFix(item.Tier)
-	if must && strings.TrimSpace(f.Decision) == "" && (f.Status != "fixed" || f.FixCommit == "") {
+	gate, status := mustFix(item.Tier), kernelDispositionStatus(f.Status)
+	if !resolutionAllows(reviewdisposition.ResolveDecision{
+		Status: status, Gate: gate, Decision: strings.TrimSpace(f.Decision) != "", HasFix: f.FixCommit != "",
+	}) {
 		return reviewError(t("board.review_resolve_must_fix", id))
 	}
-	if f.Status != "fixed" && f.Status != "rejected" && (f.Status != "deferred" || must) || strings.TrimSpace(f.Basis) == "" {
+	if !resolutionAllows(reviewdisposition.ResolveStatus{Status: status, Gate: gate, Basis: strings.TrimSpace(f.Basis) != ""}) {
 		return reviewError(t("board.review_resolve_status", id))
 	}
-	if f.Status == "fixed" && (!validCommit(f.FixCommit) || strings.TrimSpace(f.Verification) == "") {
-		return reviewError(t("board.review_resolve_fixed", id))
-	}
-	if f.Status != "fixed" && (f.FixCommit != "" || f.Verification != "") {
+	if !resolutionAllows(reviewdisposition.ResolveEvidence{
+		Status: status, ValidFix: validCommit(f.FixCommit), Verified: strings.TrimSpace(f.Verification) != "",
+		HasFix: f.FixCommit != "", HasVerification: f.Verification != "",
+	}) {
+		if status == reviewdisposition.StatusFixed {
+			return reviewError(t("board.review_resolve_fixed", id))
+		}
 		return reviewError(t("board.review_resolve_fix_evidence", id))
 	}
 	return nil

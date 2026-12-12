@@ -47,8 +47,10 @@ var vectorEvents = []Event{
 	Sync{Cas: true, CyclesCurrent: true, Targets: true},
 	Retarget{At: 0, Cas: true, Binding: true, Chain: true, TargetKept: true},
 	Retarget{At: 0, Cas: true, Binding: true, Chain: true, TargetKept: false},
-	AddMembers{Cas: true, Active: true, Free: true, Group: true, Language: true, NoUnplannedRuns: true},
-	AddMembers{Cas: true, Active: true, Free: true, Group: true, Language: true, NoUnplannedRuns: false},
+	AddMembers{Cas: true, Active: true, Free: true, Group: true, Language: true, CandidateClear: true, GroupFree: true, NoUnplannedRuns: true},
+	AddMembers{Cas: true, Active: true, Free: true, Group: true, Language: true, CandidateClear: false, GroupFree: true, NoUnplannedRuns: true},
+	AddMembers{Cas: true, Active: true, Free: true, Group: true, Language: true, CandidateClear: true, GroupFree: false, NoUnplannedRuns: true},
+	AddMembers{Cas: true, Active: true, Free: true, Group: true, Language: true, CandidateClear: true, GroupFree: true, NoUnplannedRuns: false},
 	Drop{N: 1, Cas: true, Trailing: true, WithoutRuns: false, RetainRoles: false, GroupFree: true, NoUnplannedRuns: true},
 	Drop{N: 1, Cas: true, Trailing: true, WithoutRuns: true, RetainRoles: true, GroupFree: true, NoUnplannedRuns: true},
 	Drop{N: 1, Cas: true, Trailing: true, WithoutRuns: true, RetainRoles: true, GroupFree: false, NoUnplannedRuns: true},
@@ -100,7 +102,7 @@ func encodeEvent(e Event) string {
 	case Retarget:
 		return vectortest.Event("retarget", "at", vectortest.Uint(ev.At), "cas", vectortest.Bool(ev.Cas), "binding", vectortest.Bool(ev.Binding), "chain", vectortest.Bool(ev.Chain), "targetKept", vectortest.Bool(ev.TargetKept))
 	case AddMembers:
-		return vectortest.Event("addMembers", "cas", vectortest.Bool(ev.Cas), "active", vectortest.Bool(ev.Active), "free", vectortest.Bool(ev.Free), "group", vectortest.Bool(ev.Group), "language", vectortest.Bool(ev.Language), "noUnplannedRuns", vectortest.Bool(ev.NoUnplannedRuns))
+		return vectortest.Event("addMembers", "cas", vectortest.Bool(ev.Cas), "active", vectortest.Bool(ev.Active), "free", vectortest.Bool(ev.Free), "group", vectortest.Bool(ev.Group), "language", vectortest.Bool(ev.Language), "candidateClear", vectortest.Bool(ev.CandidateClear), "groupFree", vectortest.Bool(ev.GroupFree), "noUnplannedRuns", vectortest.Bool(ev.NoUnplannedRuns))
 	case Drop:
 		return vectortest.Event("drop", "n", vectortest.Uint(ev.N), "cas", vectortest.Bool(ev.Cas), "trailing", vectortest.Bool(ev.Trailing), "withoutRuns", vectortest.Bool(ev.WithoutRuns), "retainRoles", vectortest.Bool(ev.RetainRoles), "groupFree", vectortest.Bool(ev.GroupFree), "noUnplannedRuns", vectortest.Bool(ev.NoUnplannedRuns))
 	case Release:

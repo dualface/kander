@@ -127,6 +127,43 @@ def withdrawEvent : EventDecl where
   guard := andE writableE (andE (f "assigned") (andE (allArgs withdrawFacts) chainE))
   assigns := [("chain", tt)]
 
+/-! ## Resolution of an off-plan batch
+
+The covering closure does not give the resolver an author chain. These
+checks read the findings selected by ReviewFindings without modifying the
+assignment, chain or closure. Each check corresponds to a distinct diagnostic.
+-/
+
+def resolutionCheck (name : String) (args : List ArgDecl) (guard : Expr) : EventDecl where
+  name := name
+  args := args
+  guard := guard
+  assigns := []
+
+def resolveReference := resolutionCheck "resolveReference" (boolArgs ["known", "seen"])
+  (andE (a "known") (notE (a "seen")))
+
+def resolveDecision := resolutionCheck "resolveDecision"
+  (statusArg :: boolArgs ["gate", "decision", "hasFix"])
+  (orE (notE (a "gate")) (orE (a "decision") (andE (statusIs "fixed") (a "hasFix"))))
+
+def resolveStatus := resolutionCheck "resolveStatus" (statusArg :: boolArgs ["gate", "basis"])
+  (andE (a "basis") (orE (statusIs "fixed") (orE (statusIs "rejected")
+    (andE (statusIs "deferred") (notE (a "gate"))))))
+
+def resolveEvidence := resolutionCheck "resolveEvidence"
+  (statusArg :: boolArgs ["validFix", "verified", "hasFix", "hasVerification"])
+  (.ite (statusIs "fixed") (andE (a "validFix") (a "verified"))
+    (andE (notE (a "hasFix")) (notE (a "hasVerification"))))
+
+def resolveOrder := resolutionCheck "resolveOrder" (statusArg :: boolArgs ["sameCommit"])
+  (orE (notE (statusIs "fixed")) (notE (a "sameCommit")))
+
+def resolveCovered := resolutionCheck "resolveCovered" (boolArgs ["seen"]) (a "seen")
+
+def resolutionChecks := [resolveReference, resolveDecision, resolveStatus,
+  resolveEvidence, resolveOrder, resolveCovered]
+
 /-! ## Machine -/
 
 def reviewDispositionMachine : Machine where
@@ -142,7 +179,7 @@ def reviewDispositionMachine : Machine where
     { name := "chain", ty := .scalar .bool, init := boolV false },
     { name := "closed", ty := .scalar .bool, init := boolV false }
   ]
-  events := [assignEvent, closeEvent, submitEvent, withdrawEvent]
+  events := [assignEvent, closeEvent, submitEvent, withdrawEvent] ++ resolutionChecks
   queries := [
     { name := "writable", ty := .base .bool, body := writableE },
     { name := "recorded", ty := .base .bool, body := f "chain" }

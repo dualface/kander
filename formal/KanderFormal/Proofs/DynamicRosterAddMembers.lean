@@ -126,7 +126,7 @@ theorem unassigned_member_refuses_seal (p : ReviewBatchDispositions.Plan)
 
 private theorem plan_addMembers_open (p : ReviewBatchDispositions.Plan) (hOpen : p.sealed = false) :
     step ReviewPlan.M (fun _ => p.closed.length) p.state
-      ⟨"addMembers", List.replicate 6 (boolV true)⟩ = some p.state := by
+      ⟨"addMembers", List.replicate 8 (boolV true)⟩ = some p.state := by
   simp [step, ReviewPlan.find_addMembers, Machines.ReviewPlan.addMembersEvent,
     Machines.ReviewPlan.addMembersFacts, Machines.ReviewPlan.boolArgs,
     Machines.ReviewPlan.andE, Machines.ReviewPlan.notE, Machines.ReviewPlan.f,
@@ -209,6 +209,8 @@ structure AddMembersRequest where
   free : Bool
   inGroup : Bool
   sameLanguage : Bool
+  candidateClear : Bool
+  groupFree : Bool
   noUnplannedRuns : Bool
   deriving DecidableEq
 
@@ -314,7 +316,7 @@ def AddMembersAuthorized (planID : Nat) (w0 : ReviewBatchClosure.SealWindow) (re
    `planID`, derived `addMembersPayloadDigest req`, live roster + new member, and
    atomic `status = 1 -> 2` commit transition `PubStep sPubPre sPubPost`).
 2. Computes CAS directly from `decide (req.expectedPlanRev = w0.revision)` and
-   feeds `req`'s actual 5 fact booleans into `Machines.ReviewPlan.addMembers`.
+   feeds `req`'s actual 7 fact booleans into `Machines.ReviewPlan.addMembers`.
 3. Produces `(planID, addMemberWindow w0 req.newMemberID batchCount, p0, sPubPost)`. -/
 inductive AuthorizedAddMembersStep (batchCount : Nat) (req : AddMembersRequest) :
     (Nat × ReviewBatchClosure.SealWindow × ReviewBatchDispositions.Plan × ReviewPublicationProgress.MultiPubState) →
@@ -325,7 +327,7 @@ inductive AuthorizedAddMembersStep (batchCount : Nat) (req : AddMembersRequest) 
       (hKernel : step ReviewPlan.M (fun _ => p0.closed.length) p0.state
         ⟨"addMembers", [boolV (decide (req.expectedPlanRev = w0.revision)),
           boolV req.active, boolV req.free, boolV req.inGroup,
-          boolV req.sameLanguage, boolV req.noUnplannedRuns]⟩ = some p0.state) :
+          boolV req.sameLanguage, boolV req.candidateClear, boolV req.groupFree, boolV req.noUnplannedRuns]⟩ = some p0.state) :
       AuthorizedAddMembersStep batchCount req
         (planID, w0, p0, sPubPre)
         (planID, addMemberWindow w0 req.newMemberID batchCount, p0, sPubPost)
@@ -347,7 +349,7 @@ theorem authorized_add_members_forces_cas {batchCount : Nat} {req : AddMembersRe
       rw [hDec] at hKernel
       have hNone : step ReviewPlan.M (fun _ => p0.closed.length) p0.state
           ⟨"addMembers", [boolV false, boolV req.active, boolV req.free, boolV req.inGroup,
-            boolV req.sameLanguage, boolV req.noUnplannedRuns]⟩ = none :=
+            boolV req.sameLanguage, boolV req.candidateClear, boolV req.groupFree, boolV req.noUnplannedRuns]⟩ = none :=
         (ReviewPlan.addMembers_refused ⟨rfl, rfl, by simp⟩).1
       rw [hNone] at hKernel; cases hKernel
 
@@ -487,7 +489,7 @@ theorem add_members_then_batch_seal_reaches_done
     (hReqCas : req.expectedPlanRev = w0.revision)
     (hReqNew : req.newMemberID = newMember.id)
     (hReqFacts : req.active = true ∧ req.free = true ∧ req.inGroup = true ∧
-      req.sameLanguage = true ∧ req.noUnplannedRuns = true)
+      req.sameLanguage = true ∧ req.candidateClear = true ∧ req.groupFree = true ∧ req.noUnplannedRuns = true)
     (hOpen : p0.sealed = false) (hCount : p0.count = rs.length)
     (hClosed0 : p0.closed = ReviewBatchSchedule.layout rs 1)
     (hTouched0 : p0.touched.length = p0.closed.length)
@@ -625,12 +627,12 @@ theorem add_members_then_batch_seal_reaches_done
       obtain ⟨m, hInOld, hIdEq⟩ := hOldCovers id hMem hNotEx
       exact ⟨m, hSplit ▸ List.mem_append_left _ hInOld, hIdEq⟩
     · exact ⟨newMember, hSplit ▸ List.mem_append_right _ (List.mem_singleton.mpr rfl), hReqNew.symm⟩
-  obtain ⟨hAct, hFree, hGrp, hLang, hNoUnp⟩ := hReqFacts
+  obtain ⟨hAct, hFree, hGrp, hLang, hCandidate, hGroupFree, hNoUnp⟩ := hReqFacts
   have hKernelAdd : step ReviewPlan.M (fun _ => p0.closed.length) p0.state
       ⟨"addMembers", [boolV (decide (req.expectedPlanRev = w0.revision)),
         boolV req.active, boolV req.free, boolV req.inGroup,
-        boolV req.sameLanguage, boolV req.noUnplannedRuns]⟩ = some p0.state := by
-    rw [hReqCas, decide_eq_true rfl, hAct, hFree, hGrp, hLang, hNoUnp]
+        boolV req.sameLanguage, boolV req.candidateClear, boolV req.groupFree, boolV req.noUnplannedRuns]⟩ = some p0.state := by
+    rw [hReqCas, decide_eq_true rfl, hAct, hFree, hGrp, hLang, hCandidate, hGroupFree, hNoUnp]
     exact plan_addMembers_open p0 hOpen
   have hAuthStep : AuthorizedAddMembersStep rs.length req (planID, w0, p0, sPubPre) (planID, w1, p0, sPubPost) := by
     have hEqW : addMemberWindow w0 req.newMemberID rs.length = w1 := by rw [hReqNew]
@@ -652,13 +654,17 @@ theorem add_members_refused_sealed (p : Params) (s : State) (vs : List Val)
     step ReviewPlan.M p s ⟨"addMembers", vs⟩ = none :=
   ReviewPlan.sealed_addMembers hs
 
-theorem add_members_refused_five_facts (p : Params) (s : State) (v1 v2 v3 v4 v5 : Val) :
-    step ReviewPlan.M p s ⟨"addMembers", [v1, boolV false, v2, v3, v4, v5]⟩ = none ∧
-    step ReviewPlan.M p s ⟨"addMembers", [v1, v2, boolV false, v3, v4, v5]⟩ = none ∧
-    step ReviewPlan.M p s ⟨"addMembers", [v1, v2, v3, boolV false, v4, v5]⟩ = none ∧
-    step ReviewPlan.M p s ⟨"addMembers", [v1, v2, v3, v4, boolV false, v5]⟩ = none ∧
-    step ReviewPlan.M p s ⟨"addMembers", [v1, v2, v3, v4, v5, boolV false]⟩ = none :=
+theorem add_members_refused_seven_facts (p : Params) (s : State) (v1 v2 v3 v4 v5 v6 v7 : Val) :
+    step ReviewPlan.M p s ⟨"addMembers", [v1, boolV false, v2, v3, v4, v5, v6, v7]⟩ = none ∧
+    step ReviewPlan.M p s ⟨"addMembers", [v1, v2, boolV false, v3, v4, v5, v6, v7]⟩ = none ∧
+    step ReviewPlan.M p s ⟨"addMembers", [v1, v2, v3, boolV false, v4, v5, v6, v7]⟩ = none ∧
+    step ReviewPlan.M p s ⟨"addMembers", [v1, v2, v3, v4, boolV false, v5, v6, v7]⟩ = none ∧
+    step ReviewPlan.M p s ⟨"addMembers", [v1, v2, v3, v4, v5, boolV false, v6, v7]⟩ = none ∧
+    step ReviewPlan.M p s ⟨"addMembers", [v1, v2, v3, v4, v5, v6, boolV false, v7]⟩ = none ∧
+    step ReviewPlan.M p s ⟨"addMembers", [v1, v2, v3, v4, v5, v6, v7, boolV false]⟩ = none :=
   ⟨(ReviewPlan.addMembers_refused ⟨rfl, rfl, by simp⟩).1,
+   (ReviewPlan.addMembers_refused ⟨rfl, rfl, by simp⟩).1,
+   (ReviewPlan.addMembers_refused ⟨rfl, rfl, by simp⟩).1,
    (ReviewPlan.addMembers_refused ⟨rfl, rfl, by simp⟩).1,
    (ReviewPlan.addMembers_refused ⟨rfl, rfl, by simp⟩).1,
    (ReviewPlan.addMembers_refused ⟨rfl, rfl, by simp⟩).1,
@@ -711,9 +717,9 @@ theorem witness_add_members_authorized_and_stale_cas_refused :
     let w0 : ReviewBatchClosure.SealWindow :=
       ⟨1, 1, [0], fun _ => false, fun _ => st0, [], [⟨0, true, false⟩, ⟨1, false, false⟩], true⟩
     let w1 := addMemberWindow w0 1 1
-    let reqStale : AddMembersRequest := ⟨7, 1, 0, 1, 10, 20, true, true, true, true, true⟩
-    let reqOk : AddMembersRequest := ⟨7, 1, 1, 1, 10, 20, true, true, true, true, true⟩
-    let reqBasisEdited : AddMembersRequest := ⟨7, 1, 1, 1, 10, 21, true, true, true, true, true⟩
+    let reqStale : AddMembersRequest := ⟨7, 1, 0, 1, 10, 20, true, true, true, true, true, true, true⟩
+    let reqOk : AddMembersRequest := ⟨7, 1, 1, 1, 10, 20, true, true, true, true, true, true, true⟩
+    let reqBasisEdited : AddMembersRequest := ⟨7, 1, 1, 1, 10, 21, true, true, true, true, true, true, true⟩
     let m0 : RosterAssembly.VersionedMember := ⟨0, 2, 1⟩
     let m1 : RosterAssembly.VersionedMember := ⟨1, 2, 1⟩
     let matStale : ReviewPublicationProgress.PreparedMaterial :=
@@ -759,9 +765,9 @@ theorem witness_add_members_authorized_and_stale_cas_refused :
       recRoles := fun _ => false, recFloor := 0, recReleased := false }
   let w0 : ReviewBatchClosure.SealWindow :=
     ⟨1, 1, [0], fun _ => false, fun _ => st0, [], [⟨0, true, false⟩, ⟨1, false, false⟩], true⟩
-  let reqStale : AddMembersRequest := ⟨7, 1, 0, 1, 10, 20, true, true, true, true, true⟩
-  let reqOk : AddMembersRequest := ⟨7, 1, 1, 1, 10, 20, true, true, true, true, true⟩
-  let reqBasisEdited : AddMembersRequest := ⟨7, 1, 1, 1, 10, 21, true, true, true, true, true⟩
+  let reqStale : AddMembersRequest := ⟨7, 1, 0, 1, 10, 20, true, true, true, true, true, true, true⟩
+  let reqOk : AddMembersRequest := ⟨7, 1, 1, 1, 10, 20, true, true, true, true, true, true, true⟩
+  let reqBasisEdited : AddMembersRequest := ⟨7, 1, 1, 1, 10, 21, true, true, true, true, true, true, true⟩
   let m0 : RosterAssembly.VersionedMember := ⟨0, 2, 1⟩
   let m1 : RosterAssembly.VersionedMember := ⟨1, 2, 1⟩
   let matStale : ReviewPublicationProgress.PreparedMaterial :=
@@ -804,7 +810,7 @@ theorem witness_add_members_authorized_and_stale_cas_refused :
         rcases hm with rfl | rfl <;> exact ⟨rfl, rfl, by decide⟩)
       (fun _ h => h) (fun _ h => h) p0 [s0] e1 w0 (fun _ => "c") rows [page] o
       (fun id hId _ => by simp only [w0, List.mem_singleton] at hId; subst hId; exact ⟨m0, by simp, rfl⟩)
-      rfl ⟨by decide, by decide⟩ rfl rfl rfl rfl ⟨rfl, rfl, rfl, rfl, rfl⟩
+      rfl ⟨by decide, by decide⟩ rfl rfl rfl rfl ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
       rfl rfl rfl rfl (by decide) (by decide) rfl
       (by simp [w0, m1]) (by decide) rfl
       (fun id hId _ => by simp only [w0, List.mem_singleton] at hId; subst hId; exact ⟨0, by decide, by decide⟩)
@@ -860,7 +866,7 @@ def auditedAddMembers : List Lean.Name := [
   ``add_members_obligation_refuses_before_batch_completes_after,
   ``add_members_then_batch_seal_reaches_done,
   ``add_members_refused_sealed,
-  ``add_members_refused_five_facts,
+  ``add_members_refused_seven_facts,
   ``add_members_refused_missing_new_holder_confirmation,
   ``witness_add_members_authorized_and_stale_cas_refused
 ]

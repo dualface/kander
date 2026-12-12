@@ -177,14 +177,17 @@ inductive GroupPlanStrayStep : GroupStrayState → GroupStrayState → Prop
           plans := putPlan s.plans s.nextPlan ⟨true, sealFlag, members, batches, kparams, kstate'⟩
           nextPlan := s.nextPlan + 1 }
   | extendAddMembers (pid : Nat) (p : PlanMeta) (added : List Nat) (kstate' : State)
+      (groupFree noUnplannedRuns : Bool)
       (hPlan : s.plans pid = some p)
       (hInGroup : p.inGroup = true)
       (hAddedValid : ∀ tid ∈ added,
         cardInGroupActive s tid ∧ (s.cards tid).plan = none ∧ (s.cards tid).runs = [])
-      (hGroupFree : groupFreeFor s pid)
-      (hRemNoStray : ∀ tid, unplannedSibling s (p.members ++ added) tid → (s.cards tid).runs = [])
+      (hFreeFact : groupFree = true ↔ groupFreeFor s pid)
+      (hRemFact : noUnplannedRuns = true ↔
+        ∀ tid, unplannedSibling s (p.members ++ added) tid → (s.cards tid).runs = [])
       (hKernel : step ReviewPlan.M p.kparams p.kstate
-        ⟨"addMembers", [boolV true, boolV true, boolV true, boolV true, boolV true, boolV true]⟩ =
+        ⟨"addMembers", [boolV true, boolV true, boolV true, boolV true, boolV true, boolV true,
+          boolV groupFree, boolV noUnplannedRuns]⟩ =
         some kstate') :
       GroupPlanStrayStep s
         { s with
@@ -430,7 +433,10 @@ theorem groupPlanStrayStep_preserves_inv {s t : GroupStrayState}
         exact hRunsNe (hNoUnpS.2 tid ⟨⟨hIG, hActT⟩, hNoPlan, hNotIn⟩)
       · simp [putPlan, hEq] at hp
         exact hFreeS pid p hEq hp hUnsealed (hOldAct pid p hEq hp hAct)
-  | extendAddMembers pid0 p0 added kstate' hPlan0 hInGroup0 hAddedValid hGroupFree0 hRemNoStray hKernel =>
+  | extendAddMembers pid0 p0 added kstate' free clear hPlan0 hInGroup0 hAddedValid hFreeFact hRemFact hKernel =>
+    obtain ⟨-, -, -, -, -, -, hf, hc⟩ := ReviewPlan.addMembers_facts hKernel
+    have hGroupFree0 := hFreeFact.mp (by simpa [boolV] using hf)
+    have hRemNoStray := hRemFact.mp (by simpa [boolV] using hc)
     obtain ⟨hKPl0, hKSe0⟩ := hInv.wfKernel pid0 p0 hPlan0
     obtain ⟨hUnsealed0, hKId⟩ := addMembers_post hKPl0 hKSe0 hKernel
     subst hKId

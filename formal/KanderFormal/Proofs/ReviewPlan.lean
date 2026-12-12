@@ -213,10 +213,11 @@ theorem sealed_admit {p : Params} {s s' : State} {cas otherOp batchOnly owed : V
 theorem find_addMembers : M.findEvent "addMembers" = some addMembersEvent := rfl
 
 /-- An accepted member addition had every fact: the plan CAS, started, free,
-group, language, and no run in an unplanned batch. -/
-theorem addMembers_facts {p : Params} {s s' : State} {v1 v2 v3 v4 v5 v6 : Val}
-    (h : step M p s ⟨"addMembers", [v1, v2, v3, v4, v5, v6]⟩ = some s') :
-    v1 = boolV true ∧ v2 = boolV true ∧ v3 = boolV true ∧ v4 = boolV true ∧ v5 = boolV true ∧ v6 = boolV true := by
+group, language, no off-plan candidate run, group freedom and no stray peer run. -/
+theorem addMembers_facts {p : Params} {s s' : State} {v1 v2 v3 v4 v5 v6 v7 v8 : Val}
+    (h : step M p s ⟨"addMembers", [v1, v2, v3, v4, v5, v6, v7, v8]⟩ = some s') :
+    v1 = boolV true ∧ v2 = boolV true ∧ v3 = boolV true ∧ v4 = boolV true ∧ v5 = boolV true ∧ v6 = boolV true ∧
+      v7 = boolV true ∧ v8 = boolV true := by
   obtain ⟨args, hb, hg⟩ := accepted_args find_addMembers h
   have hf := allArgs_true (eval_and_true (eval_and_true hg).2).2
   rw [bind_pairs hb] at hf
@@ -238,7 +239,7 @@ theorem sealed_addMembers {p : Params} {s : State} {vs : List Val} (hs : lookup 
 /-- When any fact of a member addition does not hold, the event is refused and the
 state stays as it was. -/
 theorem addMembers_refused {p : Params} {s : State} {e : Event}
-    (h : e.name = "addMembers" ∧ e.args.length = 6 ∧ boolV false ∈ e.args) :
+    (h : e.name = "addMembers" ∧ e.args.length = 8 ∧ boolV false ∈ e.args) :
     step M p s e = none ∧ run M p s e = (s, false) := by
   have hn : step M p s e = none := by
     cases hs : step M p s e with
@@ -248,9 +249,9 @@ theorem addMembers_refused {p : Params} {s : State} {e : Event}
       obtain ⟨n, as⟩ := e
       obtain ⟨rfl, hl, hf⟩ := h
       match as, hl with
-      | [v1, v2, v3, v4, v5, v6], _ =>
-        obtain ⟨h1, h2, h3, h4, h5, h6⟩ := addMembers_facts hs
-        simp [h1, h2, h3, h4, h5, h6, boolV] at hf
+      | [v1, v2, v3, v4, v5, v6, v7, v8], _ =>
+        obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := addMembers_facts hs
+        simp [h1, h2, h3, h4, h5, h6, h7, h8, boolV] at hf
   exact ⟨hn, by simp [run, hn]⟩
 
 /-! ## Group plan exclusivity and coverage -/

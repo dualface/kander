@@ -95,13 +95,16 @@ def admitEvent : EventDecl where
     (orE (notE (f "sealed")) (orE (a "otherOp") (andE (a "batchOnly") (a "owed")))))
   assigns := []
 
-def addMembersFacts : List String := ["cas", "active", "free", "group", "language", "noUnplannedRuns"]
+def addMembersFacts : List String :=
+  ["cas", "active", "free", "group", "language", "candidateClear", "groupFree", "noUnplannedRuns"]
 
 /-- `add_members` adds started members of the plan's group to a plan that is not
 sealed. The plan CAS matched; every new member is started (`active`), is no
 member of a plan yet and has no exclusion (`free`), belongs to the group of a
 group plan (`group`), reports in the plan's language (`language`), and has no
-run in a batch outside the plan (`noUnplannedRuns`). The plan machine records no
+run in a batch outside the plan (`candidateClear`). Every event in the same
+request carries the same absence of a parallel plan (`groupFree`) and of runs
+on remaining unplanned peers (`noUnplannedRuns`). The plan machine records no
 members: each member's obligations live in the review obligation machine, where
 the new member is the state `create` reaches followed by the plan's batches
 with the member in none of them. -/

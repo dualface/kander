@@ -542,7 +542,7 @@ func TestAddMembersRefinesKernels(t *testing.T) {
 	refines(t, w.root, []string{w.first, w.second}, kernelSteps{}, true, func() error {
 		return ExtendReviewPlan(w.root, ReviewPlanExtension{PlanID: w.plan.PlanID, ExpectedRevision: w.plan.Revision + 1, AddMembers: []string{w.second}, Author: "coordinator", Basis: "stale"})
 	})
-	facts := reviewplan.AddMembers{Cas: true, Active: true, Free: true, Group: true, Language: true, NoUnplannedRuns: true}
+	facts := reviewplan.AddMembers{Cas: true, Active: true, Free: true, Group: true, Language: true, CandidateClear: true, GroupFree: true, NoUnplannedRuns: true}
 	refines(t, w.root, ids, kernelSteps{
 		plan: extendSteps(reviewplan.Extend{AddMembers: true}, reviewplan.Admit{Cas: true}, facts),
 	}, false, func() error { return w.extend(ReviewPlanExtension{AddMembers: []string{w.second}}) })

@@ -46,9 +46,12 @@ theorem step_inv (p : Params) (s s' : State) (e : Event) (hi : Inv p s)
   obtain ⟨z, rfl⟩ := shape hc
   obtain ⟨P1⟩ := hp z rfl
   intro y hy
-  rcases accepted_cases h with rfl | rfl |
+  rcases accepted_cases h with hSame | rfl | rfl |
     ⟨st, du, rf, g, se, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11, e12, rfl⟩ |
     ⟨du, rf, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11, e12, rfl⟩
+  · have hEq := enc_inj (hSame.symm.trans hy)
+    subst y
+    exact ⟨P1⟩
   · rw [step_assign] at h; split at h <;> cases h; have := enc_inj hy; subst this
     exact ⟨by simp⟩
   · rw [step_close] at h; split at h <;> cases h; have := enc_inj hy; subst this
@@ -309,9 +312,12 @@ theorem closed_refused (p : Params) (z : Dp) (hc : z.closed = true) (st du rf : 
 theorem written_frozen {p : Params} {z y : Dp} {e : Event} {s' : State} (h : step M p (enc z) e = some s')
     (hy : s' = enc y) : (z.assigned = true → y.assigned = true) ∧ (z.chain = true → y.chain = true) ∧
       (z.closed = true → y.closed = true) := by
-  rcases accepted_cases h with rfl | rfl |
+  rcases accepted_cases h with hSame | rfl | rfl |
     ⟨st, du, rf, g, se, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11, e12, rfl⟩ |
     ⟨du, rf, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11, e12, rfl⟩
+  · have hEq := enc_inj (hSame.symm.trans hy)
+    subst y
+    simp
   · rw [step_assign] at h; split at h <;> cases h; have := enc_inj hy; subst this; simp
   · rw [step_close] at h; split at h <;> cases h; have := enc_inj hy; subst this; simp
   · rw [step_submit] at h; split at h <;> cases h; have := enc_inj hy; subst this; simp
