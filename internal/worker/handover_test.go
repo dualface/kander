@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,8 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/config"
 	kfs "github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -532,4 +535,179 @@ func TestProbeExecutableTimeoutReapsTheProcessTree(t *testing.T) {
 		_, err := process.ObserveProcess(t.Context(), pid)
 		return errors.Is(err, process.ErrProcessGone)
 	})
+}
+
+// Hold real heartbeat and policy responses at the client boundary. Their
+// cancellation must complete while this worker still owns the lock.
+type handoverTransport struct {
+	t                    *testing.T
+	home                 string
+	heartbeats, policies atomic.Int32
+}
+
+func (p *handoverTransport) checkLock() {
+	if held, err := remote.WorkerHeld(p.home); err != nil || !held {
+		p.t.Errorf("background work without worker.lock: held=%v err=%v", held, err)
+	}
+}
+
+func (p *handoverTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	res, err := http.DefaultTransport.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	var active *atomic.Int32
+	switch {
+	case req.URL.Path == api.HostHeartbeatRoute:
+		active = &p.heartbeats
+	case strings.HasSuffix(req.URL.Path, "/policy"):
+		active = &p.policies
+	default:
+		return res, nil
+	}
+	defer res.Body.Close()
+	if active.Add(1) != 1 {
+		p.t.Errorf("concurrent requests to %s", req.URL.Path)
+	}
+	defer active.Add(-1)
+	<-req.Context().Done()
+	p.checkLock()
+	return nil, req.Context().Err()
+}
+
+func TestHandoverDrainsBackgroundWorkUnderLock(t *testing.T) {
+	for _, outcome := range []string{"success", "spawn failure", "confirm failure", "taken", "managed exit"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx := t.Context()
+			t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
+			if _, err := config.Save(config.DefaultConfig()); err != nil {
+				t.Fatal(err)
+			}
+			r := newRig(t)
+			t.Setenv(remote.EnvClientHome, r.home)
+			p := &handoverTransport{t: t, home: r.home}
+			client.SetDefaultTransport(p)
+			defer client.SetDefaultTransport(nil)
+			project := r.project("host-a")
+			cred := remote.Credential{ServerURL: r.http.URL, ClientID: "host-a", ProjectID: project.ID()}
+			if _, err := remote.RegisterProject(r.home, r.http.URL, "demo", t.TempDir(), r.now()); err != nil {
+				t.Fatal(err)
+			}
+			lock := &workerLock{home: r.home}
+			if err := lock.acquire(ctx); err != nil {
+				t.Fatal(err)
+			}
+			defer lock.release()
+			next := &workerLock{home: r.home}
+			defer next.release()
+			o := r.options()
+			o.AcceptOrders = true
+			o.Version = func() string { return "dev" }
+			o.HostRescan = time.Hour
+			o.ExitOnHandover = outcome == "managed exit"
+			o.waitForAckPoll = func(ctx context.Context, _ time.Time) bool { return ctx.Err() == nil }
+			self, err := newHandover(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.writeExecutable("v2")
+			var probes atomic.Int32
+			drained := func() {
+				t.Helper()
+				if p.heartbeats.Load() != 0 || p.policies.Load() != 0 || probes.Load() != 0 {
+					t.Fatal("background work survived lock release")
+				}
+			}
+			r.spawn = func(string, string) (Successor, error) {
+				drained()
+				switch outcome {
+				case "spawn failure":
+					return nil, errors.New("failed to spawn")
+				case "taken":
+					if err := next.acquire(ctx); err != nil {
+						t.Fatal(err)
+					}
+					return nil, errors.New("another worker took over")
+				}
+				return &fakeSuccessor{pid: 123}, nil
+			}
+			successor := newLoop(o)
+			defer successor.stopHost()
+			o.Held = func(string) (bool, error) {
+				drained()
+				if outcome == "confirm failure" {
+					return false, errors.New("confirmation failed")
+				}
+				if err := next.acquire(ctx); err != nil {
+					t.Fatal(err)
+				}
+				successor.startHost(ctx)
+				waitFor(t, "successor heartbeat", func() bool { return p.heartbeats.Load() == 1 })
+				c, err := client.New(r.http.URL, "host-a")
+				if err != nil {
+					t.Fatal(err)
+				}
+				list, err := c.Hosts(ctx)
+				if err != nil || len(list.Hosts) != 1 || list.Hosts[0].Conflict != "" || list.Hosts[0].WorkerID != successor.instance {
+					t.Fatalf("unexpected hosts during confirmation: %+v, %v", list, err)
+				}
+				return true, nil
+			}
+			w := newLoop(o)
+			defer w.closeRequestFiles()
+			defer w.stopRenewals()
+			w.startHost(ctx)
+			defer w.stopHost()
+			w.startPolicyRefresh(ctx)
+			defer w.stopPolicyRefresh()
+			defer w.stopAckObservers()
+			hint := api.Renewal{PolicyEpoch: "epoch", PolicyRevision: 1}
+			w.notePolicy(cred, hint)
+			dir, path, err := o.CreateRequestFile("pending")
+			if err != nil {
+				t.Fatal(err)
+			}
+			scope := w.keepRequestFile(ctx, keyOf(cred), "request", dir, r.now().Add(requestFileRetention))
+			var calls atomic.Int32
+			w.startAckObserver(scope, "request", 1, scope.files["request"].srvState, r.now(), "window", "marker", func(ctx context.Context, _ string) (bool, error) {
+				probes.Add(1)
+				defer probes.Add(-1)
+				if calls.Add(1) == 1 {
+					<-ctx.Done()
+					p.checkLock()
+					return false, ctx.Err()
+				}
+				p.checkLock()
+				return true, nil
+			})
+			waitFor(t, "in-flight background work", func() bool { return p.heartbeats.Load() == 1 && p.policies.Load() == 1 && probes.Load() == 1 })
+			got, err := w.tryHandover(ctx, self, lock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch outcome {
+			case "spawn failure", "confirm failure":
+				if got != handoverNone || lock.file == nil || scope.ctx.Err() != nil {
+					t.Fatalf("failed to resume: %v", got)
+				}
+				if data, err := os.ReadFile(path); err != nil || string(data) != "pending" {
+					t.Fatalf("request lost: %q, %v", data, err)
+				}
+				w.notePolicy(cred, hint)
+				waitFor(t, "resumed background work", func() bool {
+					return p.heartbeats.Load() == 1 && p.policies.Load() == 1 && scope.snapshotResults()["request"].note == ackedNote
+				})
+			default:
+				want := handoverDone
+				if outcome == "taken" {
+					want = handoverTaken
+				}
+				if got != want || w.hostStop != nil || w.policies != nil || calls.Load() != 1 {
+					t.Fatalf("old worker restarted: %v", got)
+				}
+				successor.stopHost()
+				drained()
+			}
+		})
+	}
 }

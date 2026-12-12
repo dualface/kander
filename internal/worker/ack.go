@@ -29,28 +29,61 @@ type ackResult struct {
 	note     string
 }
 
+type ackObserver struct {
+	cancel context.CancelFunc
+	// Written only by the observer, read only after all observers stopped.
+	resume func()
+}
+
+// Pause probes without cancelling their credential scopes or deleting the
+// request files. Only the work loop starts observers and calls Wait.
+func (w *loop) stopAckObservers() {
+	for _, scope := range w.deliveries {
+		for _, file := range scope.files {
+			if file.observer != nil {
+				file.observer.cancel()
+			}
+		}
+	}
+	w.ackObservers.Wait()
+}
+
+func (w *loop) resumeAckObservers() {
+	for _, scope := range w.deliveries {
+		for _, file := range scope.files {
+			if obs := file.observer; obs != nil && obs.resume != nil {
+				obs.resume()
+			}
+		}
+	}
+}
+
 func (w *loop) startAckObserver(scope *deliveryScope, id string, revision uint64, srvState workerdelivery.SrvState, typedAt time.Time, window, marker string, seen func(context.Context, string) (bool, error)) {
 	if seen == nil {
 		return
 	}
 	ctx, cancel := context.WithCancel(scope.ctx)
 	file := scope.files[id]
-	file.cancel = cancel
+	obs := &ackObserver{cancel: cancel}
+	file.observer = obs
 	scope.files[id] = file
-	go func() {
+	w.ackObservers.Go(func() {
 		defer cancel()
 		note := w.observeAcknowledgement(ctx, typedAt, marker, seen)
-		if note == "" {
-			return
-		}
 		scope.mu.Lock()
 		defer scope.mu.Unlock()
 		// File removal cancels first and then takes mu to delete the
 		// result, so cancellation cannot leave a result behind.
-		if ctx.Err() == nil {
+		if ctx.Err() != nil {
+			// A handover may have interrupted an in-flight poll. Keep the
+			// original deadline and never restart a published observation.
+			obs.resume = func() {
+				w.startAckObserver(scope, id, revision, srvState, typedAt, window, marker, seen)
+			}
+		} else if note != "" {
 			scope.results[id] = ackResult{revision: revision, srvState: srvState, typedAt: typedAt, window: window, note: note}
 		}
-	}()
+	})
 }
 
 func (w *loop) observeAcknowledgement(ctx context.Context, typedAt time.Time, marker string, seen func(context.Context, string) (bool, error)) string {

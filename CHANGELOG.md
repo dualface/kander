@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix (v2, worker) — During upgrades the old worker stops heartbeats, policy refreshes and acknowledgement probes before releasing its lock. If the replacement fails to start, the worker resumes pending probes with the original request files and deadlines.
+
 ## v2.0.0-beta.17 — 2026-12-12
 
 - Feature (v2, TUI, review) — The Review and models page lets you choose Combined or Separate first for each task size. Combined review uses its own Agent, model, and reasoning effort. Both sets of edits are kept when switching modes, and older configurations retain their legacy settings until a combined reviewer is configured.

@@ -216,11 +216,8 @@ const (
 )
 
 // tryHandover hands the work to the replaced binary once. The order is fixed:
-// probe, stop the renewal loop and the refresh supervisor, release the lock, start, confirm. Renewals
-// continue during the probe and stop before the lock is released, so only the
-// worker that holds worker.lock acts on credentials. A failure after the
-// release takes the lock back and resumes the renewals and the refresh
-// supervisor, so no lease lapses while the old code keeps running.
+// probe with renewals running, stop background work, release the lock,
+// start and confirm. Resume work only after taking the lock back.
 func (w *loop) tryHandover(ctx context.Context, h *handover, lock *workerLock) (handoverResult, error) {
 	current, ok := h.due(w.o)
 	if !ok {
@@ -238,6 +235,9 @@ func (w *loop) tryHandover(ctx context.Context, h *handover, lock *workerLock) (
 	}
 	// The refresh supervisor writes worker.json: paused before the release, it cannot overwrite
 	// the record of the successor with this worker's pid, version, and managed flag.
+	w.stopHost()
+	w.stopPolicyRefresh()
+	w.stopAckObservers()
 	w.stopReclaim()
 	w.env.stopRefresh()
 	w.stopLogCap()
@@ -267,8 +267,11 @@ func (w *loop) tryHandover(ctx context.Context, h *handover, lock *workerLock) (
 	}
 	w.startLogCap(ctx)
 	w.startRenewals(ctx)
+	w.startPolicyRefresh(ctx)
 	w.env.startRefresh(ctx)
 	w.startReclaim(ctx)
+	w.startHost(ctx)
+	w.resumeAckObservers()
 	return handoverNone, nil
 }
 

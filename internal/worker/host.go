@@ -86,13 +86,26 @@ func newWorkerID() string {
 	return "w-" + hex.EncodeToString(b)
 }
 
+func (w *loop) startHost(ctx context.Context) {
+	if w.hostStop == nil {
+		w.hostStop = w.startHostAgent(ctx)
+	}
+}
+
+func (w *loop) stopHost() {
+	if w.hostStop != nil {
+		w.hostStop()
+		w.hostStop = nil
+	}
+}
+
 // startHostAgent starts the host agent when the worker takes orders and
 // returns the function that stops it.
 func (w *loop) startHostAgent(ctx context.Context) func() {
 	if !w.o.AcceptOrders {
 		return func() {}
 	}
-	h := &hostAgent{o: w.o, env: w.env, workerID: newWorkerID(), log: w.o.Logger.With("component", "host"), queue: make(chan queuedOrder, 64), known: map[string]string{}, outcomes: map[string]*orderOutcome{}, loops: map[string]context.CancelFunc{}}
+	h := &hostAgent{o: w.o, env: w.env, workerID: w.instance, log: w.o.Logger.With("component", "host"), queue: make(chan queuedOrder, 64), known: map[string]string{}, outcomes: map[string]*orderOutcome{}, loops: map[string]context.CancelFunc{}}
 	ctx, cancel := context.WithCancel(ctx)
 	h.wg.Add(2)
 	go h.supervise(ctx)

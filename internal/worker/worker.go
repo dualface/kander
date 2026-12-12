@@ -386,7 +386,8 @@ func Serve(ctx context.Context, o Options) error {
 	}
 	w.startReclaim(ctx)
 	defer w.stopReclaim()
-	defer w.startHostAgent(ctx)()
+	w.startHost(ctx)
+	defer w.stopHost()
 	idleSince := o.Now()
 	ticker := time.NewTicker(o.Tick)
 	defer ticker.Stop()
@@ -437,10 +438,13 @@ type loop struct {
 	// env is the base environment of this worker (environment.go); nil when it resolves none.
 	// Serve sets it before any loop runs.
 	env *environment
-	// instance names this worker process in the not-run record of an agent stop (lost_agent.go).
+	// instance identifies this process across host restarts and lost-agent stop attempts.
 	instance string
-	// logCap belongs to Serve and its synchronous handover calls.
-	logCap *renewals
+	// Serve and its synchronous handovers own the host and log cap.
+	hostStop func()
+	// Track even observers whose request files have already been removed.
+	ackObservers sync.WaitGroup
+	logCap       *renewals
 
 	// mu guards every field below. It is held for map reads and writes only,
 	// never across a call to the server or the file system.
