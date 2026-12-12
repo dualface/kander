@@ -133,7 +133,7 @@ private theorem renewBinding_of_ne {e : ProdWriteEntry} (hNe : e ≠ .postTaskRe
   ⟨fun h => absurd h hNe, fun _ h => by cases h⟩
 
 /-- Every abstract `UnifiedStep` — including every `MultiTakeoverStep` (37
-constructors), every `ResidualProgress.NoHumanTriageStep` (15 live constructors),
+constructors), every `ResidualProgress.UnifiedStep` (including human and leader triage),
 and every `ControlPlaneStep` — lifts to an owning mutating
 `ProdWriteEntry` and exact `renewTask` satisfying constructor-category
 `entryAllows` and bidirectional `RenewBinding` (`renewMember` passes
@@ -287,6 +287,9 @@ theorem unifiedStep_lifts_to_prodStep {cfg : UnifiedConfig} {a : ProdState} {u' 
     obtain ⟨k, hLab⟩ := hs
     obtain ⟨entry, hNe, hAllow⟩ := lift_residual_labeled_entry (u := project a) rfl hLab
     exact ⟨entry, none, hAllow, .execUnified entry none (.stepResidual hNoIss hKeep hMtConf ⟨k, hLab⟩ ready) hAllow (renewBinding_of_ne hNe _ _)⟩
+  | recoverHolders noneYet confirmed ready =>
+    exact ⟨.postGroupRecover, none, .inr (.inr (.inr rfl)), .execUnified .postGroupRecover none
+      (.recoverHolders noneYet confirmed ready) (.inr (.inr (.inr rfl))) (renewBinding_of_ne (by decide) _ _)⟩
   | stepRoster current gate update ready =>
     have hu := UnifiedStep.stepRoster (cfg := cfg) current gate update ready
     cases update with
@@ -379,7 +382,7 @@ theorem prod_refines_unified_terminal_path
       IssueProviderModel.durableReadBack cfg.issueParams sysEnd =
         some ⟨sysEnd.rev, sysEnd.workSet, sysEnd.priorRecords, sysEnd.record, sysEnd.decisions⟩ := by
   obtain ⟨v, sysEnd, pUni, _, _, _, _, _, _, hOutV, _, hIssV, hSat, hRB⟩ :=
-    unified_workflow_progress (actor := actor) hWF.unifiedInv hNoIss
+    unified_workflow_progress_rework (actor := actor) hWF.unifiedInv hNoIss
       hSoPref hSoCreated hWrPref hWrCreated hCore hPre hAdm hMultiPref pre
   let absView : ProdState → UnifiedState → ReadViews := fun a u =>
     abstractReadViews u a.controlFiles.claimExpiresAt a.taskIndex.rebuilding a.env.now

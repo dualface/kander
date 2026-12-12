@@ -116,7 +116,18 @@ def itemEffectiveState (c : CardLedger) (itemID : String) : Nat :=
   ResidualEffective.effStateOf (itemEffSt c itemID)
 
 def itemProposalPending (c : CardLedger) (itemID : String) : Bool :=
-  ResidualEffective.pendingOf (itemEffSt c itemID)
+  let m := Machines.ResidualEffective.residualEffectiveMachine
+  let st := ResidualEffective.enc (itemEffSt c itemID)
+  match eval ⟨m, fun _ => 2^32 - 1, st, [], []⟩ m.queries[1]!.body with
+  | some (.scalar (.bool pending)) => pending
+  | _ => false
+
+theorem itemProposalPending_eq (c : CardLedger) (itemID : String) :
+    itemProposalPending c itemID = ResidualEffective.pendingOf (itemEffSt c itemID) := by
+  unfold itemProposalPending
+  dsimp only
+  rw [ResidualEffective.eval_proposalPending]
+  rfl
 
 /-- Return the latest `agent` proposal record for `itemID` when `itemProposalPending`
 holds (strict `>` scan order, matching `effectiveResidual`). -/
@@ -955,6 +966,7 @@ theorem prune_preserves_residual_ledger (s : ProjectLedger) :
   simp [pruneGroupStep, hPre, hElig]
 
 def audited : List Lean.Name := [
+  ``itemProposalPending_eq,
   ``counterRoomSteps_iff,
   ``activation_immutable_after_first_open,
   ``record_wrapUp_none_preserves_items,

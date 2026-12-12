@@ -779,7 +779,7 @@ theorem consistent_step {k : StepKind} {s t : UnifiedState}
         | 2 => simp at hi; subst hi; have hW := (hCons.grantSync 2 s2 rfl hg).2.2.1; rcases hCore with rfl | rfl <;> cases hW
         | _ + 3 => simp at hi
     }, rfl, rfl, rfl, fun ⟨_, hc⟩ => by rcases hCore with rfl | rfl <;> (try exact ⟨_, rfl⟩); cases hc⟩
-  | .proposeTriage _ _ hTr | .decideTriageHuman _ _ hTr | .decideTriageLeader _ _ _ hTr =>
+  | .proposeTriage _ _ hTr | .decideTriageHuman _ _ _ hTr | .decideTriageLeader _ _ _ _ _ hTr =>
     obtain ⟨hBC, hMeta⟩ := triageBatchStep_preserves_meta hTr
     refine ⟨{
       goalsMatch := hCons.goalsMatch
@@ -794,7 +794,7 @@ theorem consistent_step {k : StepKind} {s t : UnifiedState}
       execSync := hCons.execSync
       grantSync := hCons.grantSync
     }, rfl, rfl, rfl, fun h => h⟩
-  | .acceptProposalsHuman _ _ _ _ _ hAcc | .acceptProposalsLeader _ _ _ _ _ _ hAcc =>
+  | .acceptProposalsHuman _ _ _ _ _ _ hAcc | .acceptProposalsLeader _ _ _ _ _ _ _ _ hAcc =>
     obtain ⟨hBC, hMeta⟩ := acceptProposalsStep_preserves_meta hAcc
     refine ⟨{
       goalsMatch := hCons.goalsMatch

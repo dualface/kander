@@ -171,9 +171,9 @@ def humanDone := {finished4 with ledger := human.1}
 def triaged := {finished4 with ledger := leader.1}
 
 theorem human_step : LabeledStep .decideHuman finished4 humanDone :=
-  .decideTriageHuman (recs := human.2) "owner" [decision "t1"] rfl
+  .decideTriageHuman (recs := human.2) "owner" [decision "t1"] rfl rfl
 theorem leader_step : LabeledStep .decideLeader humanDone triaged :=
-  .decideTriageLeader (recs := leader.2) "leader" "decision-2" [decision "t2"] rfl
+  .decideTriageLeader (recs := leader.2) "leader" "decision-2" [decision "t2"] rfl rfl rfl
 theorem terminal_triage :
     cardOutcomes finished4 = some (slots.map expectedTerminalOfSlot) ∧
     triaged.ledger.seq = 4 ∧ human.2.length = 1 ∧ leader.2.length = 1 ∧

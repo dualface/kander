@@ -104,4 +104,17 @@ theorem missing_record_refuses_finish (h : UnifiedStep cfg u v)
     cases pos
     exact missing ⟨c, hc⟩
 
+def causalAudited : List Lean.Name := [
+  ``roster_publication,
+  ``window_preserves_slots,
+  ``offline_preserves_business_state,
+  ``reachable_import_pause_blocks_writes,
+  ``pending_dispatch_blocks_clear,
+  ``stale_target_snapshot_refused,
+  ``stale_start_order_refused,
+  ``stale_worker_request_refused,
+  ``foreign_roster_refused,
+  ``publication_checks_main_cards,
+  ``missing_record_refuses_finish]
+
 end KanderFormal.Proofs.UnifiedWorkflow

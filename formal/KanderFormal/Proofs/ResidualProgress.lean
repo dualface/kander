@@ -612,20 +612,26 @@ inductive LabeledStep : StepKind → UnifiedState → UnifiedState → Prop
       LabeledStep .proposeTriage ⟨core, slots, l⟩ ⟨core, slots, l'⟩
   | decideTriageHuman {core : FlowCore} {slots : List MemberSlot} {l l' : ProjectLedger}
       {recs : List LedgerTriage} (author : String) (entries : List TriageInput)
+      (hAuthor : ReviewAdvanceEvidence.nonblank author = true)
       (hTr : triageBatchStep l 2 author "" true false false entries = some (l', recs)) :
       LabeledStep .decideHuman ⟨core, slots, l⟩ ⟨core, slots, l'⟩
   | decideTriageLeader {core : FlowCore} {slots : List MemberSlot} {l l' : ProjectLedger}
       {recs : List LedgerTriage} (author decision : String) (entries : List TriageInput)
+      (hAuthor : ReviewAdvanceEvidence.nonblank author = true)
+      (hDecision : ReviewAdvanceEvidence.nonblank decision = true)
       (hTr : triageBatchStep l 3 author decision true true true entries = some (l', recs)) :
       LabeledStep .decideLeader ⟨core, slots, l⟩ ⟨core, slots, l'⟩
   | acceptProposalsHuman {core : FlowCore} {slots : List MemberSlot} {l l' : ProjectLedger}
       {recs : List LedgerTriage} (author : String) (cats : List Nat) (taskF : Option String)
       (refTaskOf : String → String) (labelValid : String → Bool)
+      (hAuthor : ReviewAdvanceEvidence.nonblank author = true)
       (hAcc : acceptProposalsStep l 2 author "" true false false cats taskF refTaskOf labelValid = some (l', recs)) :
       LabeledStep .acceptHuman ⟨core, slots, l⟩ ⟨core, slots, l'⟩
   | acceptProposalsLeader {core : FlowCore} {slots : List MemberSlot} {l l' : ProjectLedger}
       {recs : List LedgerTriage} (author decision : String) (cats : List Nat) (taskF : Option String)
       (refTaskOf : String → String) (labelValid : String → Bool)
+      (hAuthor : ReviewAdvanceEvidence.nonblank author = true)
+      (hDecision : ReviewAdvanceEvidence.nonblank decision = true)
       (hAcc : acceptProposalsStep l 3 author decision true true true cats taskF refTaskOf labelValid = some (l', recs)) :
       LabeledStep .acceptLeader ⟨core, slots, l⟩ ⟨core, slots, l'⟩
   | pruneArchived {core : FlowCore} {slots : List MemberSlot} {l : ProjectLedger} :

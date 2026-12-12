@@ -1,3 +1,4 @@
+import KanderFormal.Proofs.MultiTakeoverWitnesses
 import KanderFormal.Proofs.UnifiedWorkflowProdModel
 
 /-! Operational production read/write refinement lemmas (`UnifiedWorkflowRefinementOps`):

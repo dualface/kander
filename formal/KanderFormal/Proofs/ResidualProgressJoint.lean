@@ -554,7 +554,7 @@ theorem deliver_with_pending_proposal_completes_then_human_decides :
     ⟨.completeWrap, rfl, .completeWrapMember (before := []) (after := []) (bs := []) (as := [])
       cf11 (Or.inl rfl) rfl rfl rfl rfl rfl rfl hEx1 WorkflowRecords.wrap_checked.2.2.1 w1_stage⟩
   have hS4 : UnifiedStep sDone sFinal :=
-    ⟨.acceptHuman, .acceptProposalsHuman "human-1" [] none (fun r => r) (fun _ => false) w1_acc⟩
+    ⟨.acceptHuman, .acceptProposalsHuman "human-1" [] none (fun r => r) (fun _ => false) rfl w1_acc⟩
   have hOutDone : cardOutcomes sDone = some [.done] := by
     have hw : WorkflowProgress.outcomes (.wrap [some .done]) = some [.deliver] := by decide
     simp [cardOutcomes, FlowCore.outcomes, sDone, hw, w1SlotDone, w1Slot]
