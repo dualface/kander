@@ -1,3 +1,4 @@
+import KanderFormal.Proofs.ClientLaunchRecovery
 import KanderFormal.Proofs.StartOrderWorkerModel
 
 /-!
@@ -27,6 +28,47 @@ theorem pending_never_started {pm : Params} {auth : UserAuthorization} {s : Join
     | childSaveSent => simp
     | childStartAgentProcess _ _ _ _ sent => exact fun h => Bool.noConfusion (sent.symm.trans h)
     | _ => exact old
+
+/-- A prompt write is never reachable without the durable command marker. -/
+theorem prompt_requires_sent {pm : Params} {auth : UserAuthorization} {s : JointState}
+    (hp : Path (JointStep pm auth) initJoint s) :
+    s.promptAttempted = true → s.commandSent = true := by
+  suffices ∀ {a b}, Path (JointStep pm auth) a b → (a.promptAttempted = true →
+      a.commandSent = true) → b.promptAttempted = true → b.commandSent = true from
+    this hp (by simp [initJoint])
+  intro a b path
+  induction path with
+  | nil => exact fun ha => ha
+  | cons hs _ ih =>
+    intro old
+    apply ih
+    cases hs with
+    | childSaveSent => exact fun _ => rfl
+    | childPromptAttempted _ _ sent => exact fun _ => sent
+    | _ => exact old
+
+/-- Projection of the live launch cut to the generated receipt kernel. The
+deferred allocation field no longer affects recovery after entering launching. -/
+def liveSnapshot (s : JointState) : ClientLaunchReceipt.Snapshot :=
+  ⟨if s.diskPhase = .promptAttempted then 6 else 5,
+   if s.commandSent then 2 else 1, 0, s.windowRecorded⟩
+
+/-- The worker's recovery branch agrees with the checked launch kernel even
+when a window was recorded before the send or the prompt was attempted. -/
+theorem joint_restart_iff {pm : Params} {auth : UserAuthorization} {s : JointState}
+    (hp : Path (JointStep pm auth) initJoint s) (launch : s.receipt = .launching) :
+    ClientLaunchRecovery.restart pm (liveSnapshot s) true =
+      some (ClientLaunchRecovery.outcome 5) ↔
+      s.commandSent = false ∧ s.windowRecorded = false ∧ s.agentStartedCount = 0 := by
+  rw [ClientLaunchRecovery.restart_iff]
+  cases sent : s.commandSent with
+  | false =>
+    have h : s.promptAttempted = false := by
+      cases p : s.promptAttempted with
+      | false => rfl
+      | true => exact Bool.noConfusion (sent.symm.trans (prompt_requires_sent hp p))
+    simp [liveSnapshot, JointState.diskPhase, launch, sent, h, pending_never_started hp sent]
+  | true => simp [liveSnapshot, sent]
 
 /-- Safety corollary 1 (AC2): every start order binds at most one generation and
 starts/confirms at most one agent executor, even across crashes and restarts. -/
@@ -837,6 +879,8 @@ theorem neg_unauthorized_takeover_or_audit_impossible {pm : Params} {s s' : Join
 def audited : List Lean.Name := [
   ``reachable_joint_inv,
   ``pending_never_started,
+  ``prompt_requires_sent,
+  ``joint_restart_iff,
   ``no_duplicate_executor_start,
   ``started_iff_unique_confirmed_claim,
   ``non_started_terminal_no_dangling_lease,
