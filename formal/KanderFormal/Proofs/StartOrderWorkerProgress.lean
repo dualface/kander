@@ -10,6 +10,24 @@ namespace KanderFormal.Proofs.StartOrderWorkerProgress
 
 open KanderFormal KanderFormal.Proofs.Scalar
 
+/-- The durable send fence precedes every physical start, even if the child dies. -/
+theorem pending_never_started {pm : Params} {auth : UserAuthorization} {s : JointState}
+    (hp : Path (JointStep pm auth) initJoint s) (h : s.commandSent = false) :
+    s.agentStartedCount = 0 := by
+  suffices ∀ {a b}, Path (JointStep pm auth) a b → (a.commandSent = false →
+      a.agentStartedCount = 0) → b.commandSent = false → b.agentStartedCount = 0 from
+    this hp (fun _ => rfl) h
+  intro a b path
+  induction path with
+  | nil => exact fun ha => ha
+  | cons hs _ ih =>
+    intro old
+    apply ih
+    cases hs with
+    | childSaveSent => simp
+    | childStartAgentProcess _ _ _ _ sent => exact fun h => Bool.noConfusion (sent.symm.trans h)
+    | _ => exact old
+
 /-- Safety corollary 1 (AC2): every start order binds at most one generation and
 starts/confirms at most one agent executor, even across crashes and restarts. -/
 theorem no_duplicate_executor_start {pm : Params} {auth : UserAuthorization} {s : JointState}
@@ -231,14 +249,26 @@ private theorem finish_from_launched {pm : Params} {auth : UserAuthorization} {s
   obtain ⟨t, pt, hTerm, hpo⟩ := clear_terminal_outcome (pm := pm) (auth := auth) (s := s2) (.inl rfl)
   exact ⟨t, .cons step1 (.cons step2 pt), hTerm, hpo⟩
 
+/-- A fresh child may have flushed the marker before this continuation.
+Only the missing marker requires a new write. -/
+private theorem flush_send {pm : Params} {auth : UserAuthorization} {s : JointState}
+    (fresh : s.child = .fresh) (launch : s.receipt = .launching) (n : s.agentStartedCount = 0) :
+    Path (JointStep pm auth) s { s with commandSent := true } := by
+  cases h : s.commandSent with
+  | false => exact .cons (JointStep.childSaveSent fresh launch n h) (.nil _)
+  | true =>
+    have eq : { s with commandSent := true } = s := by rw [← h]
+    rw [eq]
+    exact .nil _
+
 /-- Universal convergence theorem (AC2, PMQA-001): under explicit `ExternalTCB`
 (providing actual `tcb.standaloneTakeoverGranted : auth.standaloneTakeoverApproved`),
 every reachable created start order (`ord.st ≠ 0`) admits a finite authorized
 continuation to a legal terminal state (`started`/`failed`/`cancelled`/`expired`)
 with `workerPendingOutcome = false`:
 - `.fresh` child on bound `claimPending`/`launching` finishes normal launch + confirm;
-- `.recovery` child on bound `claimPending` rolls back the unlaunched generation (`childRollbackUnlaunched`);
-- `.recovery` child on bound `launching`/`unresolved` conservatively records `unresolved`
+- `.recovery` child on bound `claimPending` or `launching` before the send fence rolls back the unlaunched generation (`childRollbackUnlaunched`);
+- `.recovery` child past the send fence conservatively records `unresolved`
   (`childRecoverUnresolved`, NEVER starting an agent) and retires via TTL `leaseExpire`
   + user-authorized `supersedeByTakeover` (`tcb.standaloneTakeoverGranted`);
 - no child running (`.none`) on a bound order retires via TTL `leaseExpire` +
@@ -287,17 +317,11 @@ theorem every_reachable_order_converges {pm : Params} {auth : UserAuthorization}
         obtain ⟨t, pt, ht4, htpo⟩ := retire_crashed_bound_order hi hS hb0 tcb.genHeadroom tcb.standaloneTakeoverGranted
         exact ⟨t, pt, .inr (.inl ht4), htpo⟩
       | recovery =>
-        cases hr : s.receipt with
-        | absent => exact absurd hr (hi.boundReceiptNotPrep hb0).1
-        | prepared => exact absurd hr (hi.boundReceiptNotPrep hb0).2
-        | complete => exact absurd (hi.completeFacts hr).1 (by omega)
-        | failed =>
-          obtain ⟨t, pt, ht4, htpo⟩ := retire_crashed_bound_order hi hS hb0 tcb.genHeadroom tcb.standaloneTakeoverGranted
-          exact ⟨t, pt, .inr (.inl ht4), htpo⟩
-        | claimPending =>
-          -- Production `recoverRemoteLaunch` (`remote_launch_receipt.go:48`) rolls back unlaunched `claim-pending`.
+        have rollback (hPhase : s.receipt = .claimPending ∨ (s.receipt = .launching ∧ s.commandSent = false ∧ s.windowRecorded = false))
+            (ha0 : s.agentStartedCount = 0) :
+            ∃ t, Path (JointStep pm auth) s t ∧
+              (t.ord.st = 3 ∨ t.ord.st = 4 ∨ t.ord.st = 5 ∨ t.ord.st = 6) ∧ t.workerPendingOutcome = false := by
           obtain ⟨hstC, hgenC, hheldC⟩ := hi.acceptedBoundActive hS hb0
-          obtain ⟨-, ha0, -⟩ := hi.claimPendingFacts hr
           have hRGen : s.receiptGen = s.ord.bgen := hi.receiptGenMatch
           have hClRb : step SC pm (ServerClaim.enc s.claim)
               ⟨"rollback", [natV s.receiptGen, natV s.receiptGen]⟩ =
@@ -308,16 +332,27 @@ theorem every_reachable_order_converges {pm : Params} {auth : UserAuthorization}
             rw [StartOrder.step_rollback]; simp [hS, hb0, hRGen, hbg]
           let s1 : JointState := { s with claim := ⟨false, 4, s.claim.gen, s.claim.live⟩, ord := { s.ord with st := 4 }, execRecord := .ended, receipt := .failed, child := .none }
           have step1 : JointStep pm auth s s1 :=
-            JointStep.childRollbackUnlaunched (.inr ⟨hCh, hr⟩) hb0 ha0 hClRb hOrdRb
+            JointStep.childRollbackUnlaunched (.inr hCh) hPhase hb0 ha0 hClRb hOrdRb
           obtain ⟨t, pt, hTerm, hpo⟩ := clear_terminal_outcome (pm := pm) (auth := auth) (s := s1) (.inr (.inl rfl))
           exact ⟨t, .cons step1 pt, hTerm, hpo⟩
+        cases hr : s.receipt with
+        | absent => exact absurd hr (hi.boundReceiptNotPrep hb0).1
+        | prepared => exact absurd hr (hi.boundReceiptNotPrep hb0).2
+        | complete => exact absurd (hi.completeFacts hr).1 (by omega)
+        | failed =>
+          obtain ⟨t, pt, ht4, htpo⟩ := retire_crashed_bound_order hi hS hb0 tcb.genHeadroom tcb.standaloneTakeoverGranted
+          exact ⟨t, pt, .inr (.inl ht4), htpo⟩
+        | claimPending =>
+          exact rollback (.inl hr) (hi.claimPendingFacts hr).2.1
         | launching =>
-          -- Production `recoverRemoteLaunch` (`remote_launch_receipt.go:55`) marks `.unresolved` and NEVER launches.
-          let s1 : JointState := { s with receipt := .unresolved, child := .none, workerPendingOutcome := s.workerKnown, workerOutcomeQueued := s.workerKnown, workerOutcomeDue := false }
-          have step1 : JointStep pm auth s s1 := JointStep.childRecoverUnresolved hCh (.inl hr)
-          have hi1 := step_joint_inv hi step1
-          obtain ⟨t, pt, ht4, htpo⟩ := retire_crashed_bound_order hi1 hS hb0 tcb.genHeadroom tcb.standaloneTakeoverGranted
-          exact ⟨t, .cons step1 pt, .inr (.inl ht4), htpo⟩
+          by_cases seen : s.commandSent = true ∨ s.windowRecorded = true
+          · let s1 : JointState := { s with receipt := .unresolved, child := .none, workerPendingOutcome := s.workerKnown, workerOutcomeQueued := s.workerKnown, workerOutcomeDue := false }
+            have step1 : JointStep pm auth s s1 := JointStep.childRecoverUnresolved hCh (.inl ⟨hr, seen⟩)
+            have hi1 := step_joint_inv hi step1
+            obtain ⟨t, pt, ht4, htpo⟩ := retire_crashed_bound_order hi1 hS hb0 tcb.genHeadroom tcb.standaloneTakeoverGranted
+            exact ⟨t, .cons step1 pt, .inr (.inl ht4), htpo⟩
+          · simp only [not_or, Bool.not_eq_true] at seen
+            exact rollback (.inr ⟨hr, seen⟩) (pending_never_started hp seen.1)
         | unresolved =>
           let s1 : JointState := { s with receipt := .unresolved, child := .none, workerPendingOutcome := s.workerKnown, workerOutcomeQueued := s.workerKnown, workerOutcomeDue := false }
           have step1 : JointStep pm auth s s1 := JointStep.childRecoverUnresolved hCh (.inr hr)
@@ -342,23 +377,27 @@ theorem every_reachable_order_converges {pm : Params} {auth : UserAuthorization}
           let s1 := { s with receipt := .launching }
           have step1 : JointStep pm auth s s1 :=
             JointStep.childSaveLaunchingReceipt hCh hr hS ⟨hRGen.symm, by omega⟩
-          let s2 := { s1 with agentStartedCount := s1.agentStartedCount + 1 }
-          have step2 : JointStep pm auth s1 s2 :=
-            JointStep.childStartAgentProcess hCh rfl hS ⟨hRGen.symm, by dsimp only [s1]; omega⟩ ha0
+          let sent := { s1 with commandSent := true }
+          have save : Path (JointStep pm auth) s1 sent := flush_send hCh rfl ha0
+          let s2 := { sent with agentStartedCount := s1.agentStartedCount + 1 }
+          have step2 : JointStep pm auth sent s2 :=
+            JointStep.childStartAgentProcess hCh rfl hS ⟨hRGen.symm, by change s.receiptGen ≠ 0; omega⟩ rfl ha0
           obtain ⟨t, pt, hTerm, hpo⟩ := finish_from_launched (pm := pm) (auth := auth) (s := s2)
             hCh rfl hS hb0 hbg hRGen (by simp [s2, s1, ha0]) hstC hgenC
-          exact ⟨t, .cons step1 (.cons step2 pt), hTerm, hpo⟩
+          exact ⟨t, .cons step1 (save.trans (.cons step2 pt)), hTerm, hpo⟩
         | launching =>
           obtain ⟨hstC, hgenC, -⟩ := hi.acceptedBoundActive hS hb0
           obtain ⟨-, haLe, -⟩ := hi.launchingFacts hr
           have hRGen : s.receiptGen = s.ord.bgen := hi.receiptGenMatch
           by_cases ha0 : s.agentStartedCount = 0
-          · let s1 := { s with agentStartedCount := s.agentStartedCount + 1 }
-            have step1 : JointStep pm auth s s1 :=
-              JointStep.childStartAgentProcess hCh hr hS ⟨hRGen.symm, by omega⟩ ha0
+          · let sent := { s with commandSent := true }
+            have save : Path (JointStep pm auth) s sent := flush_send hCh hr ha0
+            let s1 := { sent with agentStartedCount := s.agentStartedCount + 1 }
+            have step1 : JointStep pm auth sent s1 :=
+              JointStep.childStartAgentProcess hCh hr hS ⟨hRGen.symm, by change s.receiptGen ≠ 0; omega⟩ rfl ha0
             obtain ⟨t, pt, hTerm, hpo⟩ := finish_from_launched (pm := pm) (auth := auth) (s := s1)
               hCh hr hS hb0 hbg hRGen (by simp [s1, ha0]) hstC hgenC
-            exact ⟨t, .cons step1 pt, hTerm, hpo⟩
+            exact ⟨t, save.trans (.cons step1 pt), hTerm, hpo⟩
           · have ha1 : s.agentStartedCount = 1 := by omega
             exact finish_from_launched hCh hr hS hb0 hbg hRGen ha1 hstC hgenC
 
@@ -391,30 +430,42 @@ private theorem prefix_to_spawn (auth : UserAuthorization) : Path (JointStep p2 
   exact .cons e1 (.cons e2 (.cons e3 (.nil _)))
 
 /-- Witness 1: full separated normal launch pipeline (`create -> accept -> spawn(.fresh) ->
-freezeClaim -> claimBind -> saveLaunching -> startAgent -> confirmOnServer ->
+allocate -> ready -> freezeClaim -> claimBind -> saveLaunching -> saveSent -> startAgent -> prompt -> confirmOnServer ->
 saveComplete`) reaches `started` with `agentStartedCount = 1` and `confirmedCount = 1`. -/
 theorem witness_normal_launch_to_started :
-    ∃ t, Path (JointStep p2 noAuth) initJoint t ∧
+    ∃ a r p t, Path (JointStep p2 noAuth) initJoint a ∧ a.diskPhase = .allocatingSession ∧
+      JointStep p2 noAuth a r ∧ r.diskPhase = .sessionReady ∧
+      Path (JointStep p2 noAuth) r p ∧ p.diskPhase = .promptAttempted ∧
+      Path (JointStep p2 noAuth) p t ∧
       t.ord.st = 3 ∧ t.receipt = .complete ∧ t.agentStartedCount = 1 ∧ t.confirmedCount = 1 := by
   let s3 := s3Prepared; have p3 := prefix_to_spawn noAuth
-  let s4 := { s3 with receipt := .claimPending, claimKeyFrozen := true }
-  have e4 : JointStep p2 noAuth s3 s4 := JointStep.childFreezeClaimRequest rfl rfl rfl
+  let alloc := { s3 with allocation := .allocating }
+  have start : JointStep p2 noAuth s3 alloc := JointStep.childBeginAllocate rfl rfl rfl
+  let ready := { alloc with allocation := .ready }
+  have finish : JointStep p2 noAuth alloc ready := JointStep.childSessionReady rfl rfl rfl
+  let s4 := { ready with receipt := .claimPending, claimKeyFrozen := true }
+  have e4 : JointStep p2 noAuth ready s4 := JointStep.childFreezeClaimRequest rfl rfl (by decide) rfl
   let s5 := { s4 with claim := ⟨true, 2, 1, true⟩, ord := ⟨2, 1⟩, execRecord := .pending, receiptGen := 1 }
   have e5 : JointStep p2 noAuth s4 s5 :=
     JointStep.childClaimBindOnServer rfl rfl rfl rfl
       (by rw [ServerClaim.step_claim p2 _ true]; rfl) (by rw [StartOrder.step_claim]; rfl)
-  let s6 := { s5 with receipt := .launching }
-  have e6 : JointStep p2 noAuth s5 s6 := JointStep.childSaveLaunchingReceipt rfl rfl rfl ⟨rfl, by decide⟩
+  let pending := { s5 with receipt := .launching }
+  have save : JointStep p2 noAuth s5 pending := JointStep.childSaveLaunchingReceipt rfl rfl rfl ⟨rfl, by decide⟩
+  let s6 := { pending with commandSent := true }
+  have e6 : JointStep p2 noAuth pending s6 := JointStep.childSaveSent rfl rfl rfl rfl
   let s7 := { s6 with agentStartedCount := 1 }
-  have e7 : JointStep p2 noAuth s6 s7 := JointStep.childStartAgentProcess rfl rfl rfl ⟨rfl, by decide⟩ rfl
-  let s8 := { s7 with ord := ⟨3, 1⟩, execRecord := .confirmed, confirmedCount := 1 }
-  have e8 : JointStep p2 noAuth s7 s8 :=
+  have e7 : JointStep p2 noAuth s6 s7 := JointStep.childStartAgentProcess rfl rfl rfl ⟨rfl, by decide⟩ rfl rfl
+  let prompt := { s7 with promptAttempted := true }
+  have deliver : JointStep p2 noAuth s7 prompt := JointStep.childPromptAttempted rfl rfl rfl rfl rfl
+  let s8 := { prompt with ord := ⟨3, 1⟩, execRecord := .confirmed, confirmedCount := 1 }
+  have e8 : JointStep p2 noAuth prompt s8 :=
     JointStep.childConfirmOnServer rfl rfl rfl
       (by rw [ServerClaim.step_write]; rfl) (by rw [StartOrder.step_confirm]; rfl)
   let s9 := { s8 with receipt := .complete, child := .none }
   have e9 : JointStep p2 noAuth s8 s9 := JointStep.childSaveCompleteReceipt rfl rfl rfl
-  exact ⟨s9, p3.trans (.cons e4 (.cons e5 (.cons e6 (.cons e7 (.cons e8 (.cons e9 (.nil _))))))),
-    rfl, rfl, rfl, rfl⟩
+  exact ⟨alloc, ready, prompt, s9, p3.trans (.cons start (.nil _)), rfl, finish, rfl,
+    .cons e4 (.cons e5 (.cons save (.cons e6 (.cons e7 (.cons deliver (.nil _)))))), rfl,
+    .cons e8 (.cons e9 (.nil _)), rfl, rfl, rfl, rfl⟩
 
 /-- Witness 2 (PMQA-001 freeze-before-bind crash cut): `.fresh` child writes
 frozen `claim-pending` receipt and crashes BEFORE `childClaimBindOnServer`;
@@ -425,7 +476,7 @@ theorem witness_freeze_before_bind_crash_cut :
       t.agentStartedCount = 0 ∧ t.workerPendingOutcome = false := by
   let s3 := s3Prepared; have p3 := prefix_to_spawn noAuth
   let s4 := { s3 with receipt := .claimPending, claimKeyFrozen := true }
-  have e4 : JointStep p2 noAuth s3 s4 := JointStep.childFreezeClaimRequest rfl rfl rfl
+  have e4 : JointStep p2 noAuth s3 s4 := JointStep.childFreezeClaimRequest rfl rfl (by decide) rfl
   let s5 := { s4 with child := .none, workerPendingOutcome := true, workerOutcomeQueued := true, workerOutcomeDue := false }
   have e5 : JointStep p2 noAuth s4 s5 := JointStep.childCrash true (by decide) (fun _ => rfl)
   let s6 := { s5 with ord := ⟨4, 0⟩, workerPendingOutcome := false, workerOutcomeQueued := false, workerOutcomeDue := false }
@@ -436,8 +487,51 @@ theorem witness_freeze_before_bind_crash_cut :
       (by rw [StartOrder.step_fail]; rfl) (by rw [WorkerGuards.hostSettleFailResult_spec]; rfl) rfl
   exact ⟨s6, p3.trans (.cons e4 (.cons e5 (.cons e6 (.nil _)))), rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- A crash after persisting launching, before persisting sent, admits a real
+rollback under no takeover authority. The physical start count stays zero. -/
+theorem witness_pending_launch_rollback :
+    ∃ r t, Path (JointStep p2 noAuth) initJoint r ∧
+      r.child = .recovery ∧ r.diskPhase = .launching ∧ r.commandSent = false ∧
+      JointStep p2 noAuth r t ∧ t.diskPhase = .failed ∧ t.ord.st = 4 ∧
+      t.claim.held = false ∧ t.agentStartedCount = 0 := by
+  let s3 := s3Prepared; have p3 := prefix_to_spawn noAuth
+  let s4 := { s3 with receipt := .claimPending, claimKeyFrozen := true }
+  have e4 : JointStep p2 noAuth s3 s4 := JointStep.childFreezeClaimRequest rfl rfl (by decide) rfl
+  let s5 := { s4 with claim := ⟨true, 2, 1, true⟩, ord := ⟨2, 1⟩, execRecord := .pending, receiptGen := 1 }
+  have e5 : JointStep p2 noAuth s4 s5 :=
+    JointStep.childClaimBindOnServer rfl rfl rfl rfl
+      (by rw [ServerClaim.step_claim p2 _ true]; rfl) (by rw [StartOrder.step_claim]; rfl)
+  let s6 := { s5 with receipt := .launching }
+  have e6 : JointStep p2 noAuth s5 s6 := JointStep.childSaveLaunchingReceipt rfl rfl rfl ⟨rfl, by decide⟩
+  let s7 := { s6 with child := .none, workerPendingOutcome := true, workerOutcomeQueued := true, workerOutcomeDue := false }
+  have e7 : JointStep p2 noAuth s6 s7 := JointStep.childCrash true (by decide) (fun _ => rfl)
+  let s8 := { s7 with workerPendingOutcome := false, workerOutcomeQueued := false, workerOutcomeDue := false }
+  have e8 : JointStep p2 noAuth s7 s8 :=
+    JointStep.workerSettleDrop (wg1 := { wgZero with settleRead := 0 }) rfl rfl
+      (by rw [WorkerGuards.hostSettleInspect_spec]; rfl) rfl
+  let s9 := { s8 with workerKnown := false, workerQueued := false, workerPendingOutcome := false, workerOutcomeQueued := false, workerOutcomeDue := false }
+  have e9 : JointStep p2 noAuth s8 s9 := JointStep.workerRestart
+  let s10 := { s9 with hostOnline := true, workerKnown := true, workerQueued := true }
+  have e10 : JointStep p2 noAuth s9 s10 :=
+    JointStep.workerQueueAccepted rfl
+      (wg1 := { wgZero with takeAction := 2 }) (wg2 := { wgZero with takeAction := 2, queueAction := 1 })
+      (by rw [WorkerGuards.hostTakeOrder_spec p2 wgZero true 1 (by decide)]; rfl) rfl
+      (by rw [WorkerGuards.hostQueueOrder_spec]; rfl) rfl rfl
+  -- Spawning on existing `.launching` receipt produces `.recovery`, NOT `.fresh`!
+  let s11 := { s10 with workerQueued := false, child := .recovery }
+  have e11 : JointStep p2 noAuth s10 s11 :=
+    JointStep.workerSpawnChild true rfl rfl (wg1 := { wgZero with runAction := 0 })
+      (by rw [WorkerGuards.hostRunPrecheck_spec]; rfl) rfl
+  let rolled := { s11 with claim := ⟨false, 4, 1, true⟩, ord := ⟨4, 1⟩, execRecord := .ended, receipt := .failed, child := .none }
+  have rb : JointStep p2 noAuth s11 rolled :=
+    JointStep.childRollbackUnlaunched (.inr rfl) (.inr ⟨rfl, rfl, rfl⟩) (by decide) rfl
+      (by rw [ServerClaim.step_rollback]; simp [s11, s10, s9, s8, s7, s6, s5, p2, ServerClaim.Holder])
+      (by rw [StartOrder.step_rollback]; rfl)
+  exact ⟨s11, rolled, p3.trans (.cons e4 (.cons e5 (.cons e6 (.cons e7 (.cons e8
+    (.cons e9 (.cons e10 (.cons e11 (.nil _))))))))), rfl, rfl, rfl, rb, rfl, rfl, rfl, rfl⟩
+
 /-- Witness 3 (PMQA-001 save-launching-before-exec crash cut): `.fresh` child
-binds claim, writes `.launching` receipt, and crashes BEFORE `childStartAgentProcess`;
+binds claim, persists the sent fence, and crashes BEFORE `childStartAgentProcess`;
 on restart, `workerSpawnChild` sees existing `.launching` receipt and spawns a
 `.recovery` child (`s11.child = .recovery`, which CANNOT start an agent), marks
 `.unresolved` (`agentStartedCount = 0`), and TTL `leaseExpire` + user-authorized
@@ -447,13 +541,15 @@ theorem witness_save_launching_before_exec_crash_cut :
       t.ord.st = 4 ∧ t.receipt = .unresolved ∧ t.agentStartedCount = 0 ∧ t.claim.gen = 2 := by
   let s3 := s3Prepared; have p3 := prefix_to_spawn approvedAuth
   let s4 := { s3 with receipt := .claimPending, claimKeyFrozen := true }
-  have e4 : JointStep p2 approvedAuth s3 s4 := JointStep.childFreezeClaimRequest rfl rfl rfl
+  have e4 : JointStep p2 approvedAuth s3 s4 := JointStep.childFreezeClaimRequest rfl rfl (by decide) rfl
   let s5 := { s4 with claim := ⟨true, 2, 1, true⟩, ord := ⟨2, 1⟩, execRecord := .pending, receiptGen := 1 }
   have e5 : JointStep p2 approvedAuth s4 s5 :=
     JointStep.childClaimBindOnServer rfl rfl rfl rfl
       (by rw [ServerClaim.step_claim p2 _ true]; rfl) (by rw [StartOrder.step_claim]; rfl)
-  let s6 := { s5 with receipt := .launching }
-  have e6 : JointStep p2 approvedAuth s5 s6 := JointStep.childSaveLaunchingReceipt rfl rfl rfl ⟨rfl, by decide⟩
+  let pending := { s5 with receipt := .launching }
+  have save : JointStep p2 approvedAuth s5 pending := JointStep.childSaveLaunchingReceipt rfl rfl rfl ⟨rfl, by decide⟩
+  let s6 := { pending with commandSent := true }
+  have e6 : JointStep p2 approvedAuth pending s6 := JointStep.childSaveSent rfl rfl rfl rfl
   let s7 := { s6 with child := .none, workerPendingOutcome := true, workerOutcomeQueued := true, workerOutcomeDue := false }
   have e7 : JointStep p2 approvedAuth s6 s7 := JointStep.childCrash true (by decide) (fun _ => rfl)
   let s8 := { s7 with workerPendingOutcome := false, workerOutcomeQueued := false, workerOutcomeDue := false }
@@ -474,7 +570,7 @@ theorem witness_save_launching_before_exec_crash_cut :
     JointStep.workerSpawnChild true rfl rfl (wg1 := { wgZero with runAction := 0 })
       (by rw [WorkerGuards.hostRunPrecheck_spec]; rfl) rfl
   let s12 := { s11 with receipt := .unresolved, child := .none, workerPendingOutcome := true, workerOutcomeQueued := true, workerOutcomeDue := false }
-  have e12 : JointStep p2 approvedAuth s11 s12 := JointStep.childRecoverUnresolved rfl (.inl rfl)
+  have e12 : JointStep p2 approvedAuth s11 s12 := JointStep.childRecoverUnresolved rfl (.inl ⟨rfl,.inl rfl⟩)
   let s13 := { s12 with claim := ⟨true, 2, 1, false⟩ }
   have e13 : JointStep p2 approvedAuth s12 s13 := JointStep.leaseExpire (by rw [ServerClaim.step_expire]; rfl)
   let s14 := { s13 with claim := ⟨true, 2, 2, true⟩, ord := ⟨4, 1⟩, execRecord := .ended }
@@ -487,8 +583,8 @@ theorem witness_save_launching_before_exec_crash_cut :
         · rw [StartOrder.step_supersede]; rfl
         · rename_i h; exact absurd ⟨rfl, rfl, by decide⟩ h)
   exact ⟨s14,
-    p3.trans (.cons e4 (.cons e5 (.cons e6 (.cons e7 (.cons e8 (.cons e9
-      (.cons e10 (.cons e11 (.cons e12 (.cons e13 (.cons e14 (.nil _)))))))))))),
+    p3.trans (.cons e4 (.cons e5 (.cons save (.cons e6 (.cons e7 (.cons e8 (.cons e9
+      (.cons e10 (.cons e11 (.cons e12 (.cons e13 (.cons e14 (.nil _))))))))))))),
     rfl, rfl, rfl, rfl⟩
 
 /-- Witness 4 (PMQA-001 started+launching crash cut): server commits
@@ -500,15 +596,17 @@ theorem witness_started_launching_crash_cut :
       t.agentStartedCount = 1 ∧ t.confirmedCount = 1 := by
   let s3 := s3Prepared; have p3 := prefix_to_spawn noAuth
   let s4 := { s3 with receipt := .claimPending, claimKeyFrozen := true }
-  have e4 : JointStep p2 noAuth s3 s4 := JointStep.childFreezeClaimRequest rfl rfl rfl
+  have e4 : JointStep p2 noAuth s3 s4 := JointStep.childFreezeClaimRequest rfl rfl (by decide) rfl
   let s5 := { s4 with claim := ⟨true, 2, 1, true⟩, ord := ⟨2, 1⟩, execRecord := .pending, receiptGen := 1 }
   have e5 : JointStep p2 noAuth s4 s5 :=
     JointStep.childClaimBindOnServer rfl rfl rfl rfl
       (by rw [ServerClaim.step_claim p2 _ true]; rfl) (by rw [StartOrder.step_claim]; rfl)
-  let s6 := { s5 with receipt := .launching }
-  have e6 : JointStep p2 noAuth s5 s6 := JointStep.childSaveLaunchingReceipt rfl rfl rfl ⟨rfl, by decide⟩
+  let pending := { s5 with receipt := .launching }
+  have save : JointStep p2 noAuth s5 pending := JointStep.childSaveLaunchingReceipt rfl rfl rfl ⟨rfl, by decide⟩
+  let s6 := { pending with commandSent := true }
+  have e6 : JointStep p2 noAuth pending s6 := JointStep.childSaveSent rfl rfl rfl rfl
   let s7 := { s6 with agentStartedCount := 1 }
-  have e7 : JointStep p2 noAuth s6 s7 := JointStep.childStartAgentProcess rfl rfl rfl ⟨rfl, by decide⟩ rfl
+  have e7 : JointStep p2 noAuth s6 s7 := JointStep.childStartAgentProcess rfl rfl rfl ⟨rfl, by decide⟩ rfl rfl
   let s8 := { s7 with ord := ⟨3, 1⟩, execRecord := .confirmed, confirmedCount := 1 }
   have e8 : JointStep p2 noAuth s7 s8 :=
     JointStep.childConfirmOnServer rfl rfl rfl
@@ -517,7 +615,7 @@ theorem witness_started_launching_crash_cut :
   have e9 : JointStep p2 noAuth s8 s9 := JointStep.childCompleteSaveFail rfl rfl rfl
   let s10 := { s9 with workerKnown := false, workerQueued := false, workerPendingOutcome := false, workerOutcomeQueued := false, workerOutcomeDue := false }
   have e10 : JointStep p2 noAuth s9 s10 := JointStep.workerRestart
-  exact ⟨s10, p3.trans (.cons e4 (.cons e5 (.cons e6 (.cons e7 (.cons e8 (.cons e9 (.cons e10 (.nil _)))))))),
+  exact ⟨s10, p3.trans (.cons e4 (.cons e5 (.cons save (.cons e6 (.cons e7 (.cons e8 (.cons e9 (.cons e10 (.nil _))))))))),
     rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Witness 5 (PMQA-001 backoff + requeue `settle` retry): pre-claim failure hits
@@ -559,15 +657,17 @@ theorem witness_restart_mid_launch_no_double_start :
       t.ord.st = 4 ∧ t.receipt = .unresolved ∧ t.agentStartedCount = 1 ∧ t.claim.gen = 2 := by
   let s3 := s3Prepared; have p3 := prefix_to_spawn approvedAuth
   let s4 := { s3 with receipt := .claimPending, claimKeyFrozen := true }
-  have e4 : JointStep p2 approvedAuth s3 s4 := JointStep.childFreezeClaimRequest rfl rfl rfl
+  have e4 : JointStep p2 approvedAuth s3 s4 := JointStep.childFreezeClaimRequest rfl rfl (by decide) rfl
   let s5 := { s4 with claim := ⟨true, 2, 1, true⟩, ord := ⟨2, 1⟩, execRecord := .pending, receiptGen := 1 }
   have e5 : JointStep p2 approvedAuth s4 s5 :=
     JointStep.childClaimBindOnServer rfl rfl rfl rfl
       (by rw [ServerClaim.step_claim p2 _ true]; rfl) (by rw [StartOrder.step_claim]; rfl)
-  let s6 := { s5 with receipt := .launching }
-  have e6 : JointStep p2 approvedAuth s5 s6 := JointStep.childSaveLaunchingReceipt rfl rfl rfl ⟨rfl, by decide⟩
+  let pending := { s5 with receipt := .launching }
+  have save : JointStep p2 approvedAuth s5 pending := JointStep.childSaveLaunchingReceipt rfl rfl rfl ⟨rfl, by decide⟩
+  let s6 := { pending with commandSent := true }
+  have e6 : JointStep p2 approvedAuth pending s6 := JointStep.childSaveSent rfl rfl rfl rfl
   let s7 := { s6 with agentStartedCount := 1 }
-  have e7 : JointStep p2 approvedAuth s6 s7 := JointStep.childStartAgentProcess rfl rfl rfl ⟨rfl, by decide⟩ rfl
+  have e7 : JointStep p2 approvedAuth s6 s7 := JointStep.childStartAgentProcess rfl rfl rfl ⟨rfl, by decide⟩ rfl rfl
   let s8 := { s7 with workerKnown := false, workerQueued := false, workerPendingOutcome := false, workerOutcomeQueued := false, workerOutcomeDue := false }
   have e8 : JointStep p2 approvedAuth s7 s8 := JointStep.workerRestart
   let s9 := { s8 with child := .none, workerPendingOutcome := false, workerOutcomeQueued := false, workerOutcomeDue := false }
@@ -583,7 +683,7 @@ theorem witness_restart_mid_launch_no_double_start :
     JointStep.workerSpawnChild true rfl rfl (wg1 := { wgZero with runAction := 0 })
       (by rw [WorkerGuards.hostRunPrecheck_spec]; rfl) rfl
   let s12 := { s11 with receipt := .unresolved, child := .none, workerPendingOutcome := true, workerOutcomeQueued := true, workerOutcomeDue := false }
-  have e12 : JointStep p2 approvedAuth s11 s12 := JointStep.childRecoverUnresolved rfl (.inl rfl)
+  have e12 : JointStep p2 approvedAuth s11 s12 := JointStep.childRecoverUnresolved rfl (.inl ⟨rfl,.inl rfl⟩)
   let s13 := { s12 with workerPendingOutcome := false, workerOutcomeQueued := false, workerOutcomeDue := false }
   have e13 : JointStep p2 approvedAuth s12 s13 :=
     JointStep.workerSettleDrop (wg1 := { wgZero with settleRead := 0 }) rfl rfl
@@ -600,8 +700,8 @@ theorem witness_restart_mid_launch_no_double_start :
         · rw [StartOrder.step_supersede]; rfl
         · rename_i h; exact absurd ⟨rfl, rfl, by decide⟩ h)
   exact ⟨s15,
-    p3.trans (.cons e4 (.cons e5 (.cons e6 (.cons e7 (.cons e8 (.cons e9
-      (.cons e10 (.cons e11 (.cons e12 (.cons e13 (.cons e14 (.cons e15 (.nil _))))))))))))),
+    p3.trans (.cons e4 (.cons e5 (.cons save (.cons e6 (.cons e7 (.cons e8 (.cons e9
+      (.cons e10 (.cons e11 (.cons e12 (.cons e13 (.cons e14 (.cons e15 (.nil _)))))))))))))),
     rfl, rfl, rfl, rfl⟩
 
 /-- Witness 7: pending order expires after server clock advances past deadline. -/
@@ -699,12 +799,13 @@ theorem neg_unauthorized_takeover_or_audit_impossible {pm : Params} {s s' : Join
   | workerForgetFinished | workerRestart | clockAdvanceExpire
   | hostHeartbeatLost | hostHeartbeatResume =>
     exact ⟨rfl, fun h => absurd (by rw [hOrd]) h⟩
+  | childBeginAllocate hF | childSessionReady hF | childRecordWindow hF | childSaveSent hF | childPromptAttempted hF
   | childFreezeClaimRequest hF | childClaimBindOnServer hF | childSaveLaunchingReceipt hF
   | childStartAgentProcess hF | childConfirmOnServer hF | childSaveCompleteReceipt hF
   | childCompleteSaveFail hF | childPreClaimFail hF =>
     cases hCh.symm.trans hF
   | childRollbackUnlaunched hC =>
-    rcases hC with ⟨hF, _⟩ | ⟨hR, _⟩
+    rcases hC with hF | hR
     · cases hCh.symm.trans hF
     · cases hCh.symm.trans hR
   | childRecoverUnresolved hR | childRecoverCompleteReplay hR =>
@@ -735,6 +836,7 @@ theorem neg_unauthorized_takeover_or_audit_impossible {pm : Params} {s s' : Join
 
 def audited : List Lean.Name := [
   ``reachable_joint_inv,
+  ``pending_never_started,
   ``no_duplicate_executor_start,
   ``started_iff_unique_confirmed_claim,
   ``non_started_terminal_no_dangling_lease,
@@ -742,6 +844,7 @@ def audited : List Lean.Name := [
   ``settle_drops_bound_order,
   ``every_reachable_order_converges,
   ``witness_normal_launch_to_started,
+  ``witness_pending_launch_rollback,
   ``witness_freeze_before_bind_crash_cut,
   ``witness_save_launching_before_exec_crash_cut,
   ``witness_started_launching_crash_cut,

@@ -13,7 +13,7 @@ restarts (`internal/server/start_orders.go`, `internal/server/execution.go`,
 Every persistence write and external effect is separated into its own atomic step:
 - `childFreezeClaimRequest` writes local `claim-pending` + frozen key BEFORE
   `childClaimBindOnServer` commits `ServerClaim.claim` + `StartOrder.claim`.
-- `childSaveLaunchingReceipt` writes local `launching` BEFORE
+- `childSaveLaunchingReceipt` persists pending. `childSaveSent` persists sent before
   `childStartAgentProcess` executes `launchAgent`.
 - `childConfirmOnServer` commits `StartOrder.confirm` (`started`) BEFORE
   `childSaveCompleteReceipt` / `childCompleteSaveFail` writes local `complete`.
@@ -61,6 +61,17 @@ structure ExternalTCB (pm : Params) (auth : UserAuthorization) (claimGen : Nat) 
 
 /-- Disk-backed launch receipt phase (`launch-actions/<sha256>.json`). -/
 inductive ReceiptPhase where
+  | absent | prepared | allocatingSession | sessionReady | claimPending
+  | launching | promptAttempted | complete | failed | unresolved
+  deriving DecidableEq, Repr
+
+inductive Allocation where
+  | none | allocating | ready
+  deriving DecidableEq, Repr
+
+/-- Order invariants identify phases with the same claim and count constraints.
+The actual receipt also records allocation, the command fence and prompt delivery. -/
+inductive ReceiptCut where
   | absent
   | prepared
   | claimPending
@@ -96,7 +107,11 @@ structure JointState where
   claim : ServerClaim.Cl
   execRecord : ExecRecordStatus
   inTaskGroup : Bool
-  receipt : ReceiptPhase
+  receipt : ReceiptCut
+  allocation : Allocation := .none
+  commandSent : Bool := false
+  windowRecorded : Bool := false
+  promptAttempted : Bool := false
   claimKeyFrozen : Bool
   receiptGen : Nat
   hostOnline : Bool
@@ -109,6 +124,19 @@ structure JointState where
   child : ChildMode
   agentStartedCount : Nat
   confirmedCount : Nat
+
+def JointState.diskPhase (s : JointState) : ReceiptPhase :=
+  match s.receipt with
+  | .absent => .absent
+  | .prepared => match s.allocation with
+    | .none => .prepared
+    | .allocating => .allocatingSession
+    | .ready => .sessionReady
+  | .claimPending => .claimPending
+  | .launching => if s.promptAttempted then .promptAttempted else .launching
+  | .complete => .complete
+  | .failed => .failed
+  | .unresolved => .unresolved
 
 def initJoint : JointState where
   ord := ⟨0, 0⟩
@@ -182,6 +210,7 @@ inductive JointStep (pm : Params) (auth : UserAuthorization) : JointState → Jo
       (hProc : wg1.runAction = 0) :
       JointStep pm auth s { s with
         workerQueued := false,
+        allocation := if s.receipt = .failed ∧ s.ord.bgen = 0 then .none else s.allocation,
         child := match s.receipt with
           | .absent => .fresh
           | .failed => if s.ord.bgen = 0 then .fresh else .recovery
@@ -201,9 +230,16 @@ inductive JointStep (pm : Params) (auth : UserAuthorization) : JointState → Jo
         workerPendingOutcome := true,
         workerOutcomeQueued := true,
         workerOutcomeDue := false }
+  | childBeginAllocate {s : JointState} (hFresh : s.child = .fresh)
+      (hRec : s.receipt = .prepared) (hIdle : s.allocation = .none) :
+      JointStep pm auth s { s with allocation := .allocating }
+  | childSessionReady {s : JointState} (hFresh : s.child = .fresh)
+      (hRec : s.receipt = .prepared) (hAlloc : s.allocation = .allocating) :
+      JointStep pm auth s { s with allocation := .ready }
   | childFreezeClaimRequest {s : JointState}
       (hFresh : s.child = .fresh)
       (hRec : s.receipt = .prepared)
+      (hReady : s.allocation ≠ .allocating)
       (hUnbound : s.ord.bgen = 0) :
       JointStep pm auth s { s with receipt := .claimPending, claimKeyFrozen := true }
   | childClaimBindOnServer {s : JointState} {cl' : ServerClaim.Cl} {ord' : StartOrder.Ord}
@@ -221,12 +257,22 @@ inductive JointStep (pm : Params) (auth : UserAuthorization) : JointState → Jo
       (hOrdAcc : s.ord.st = 2)
       (hBound : s.ord.bgen = s.receiptGen ∧ s.receiptGen ≠ 0) :
       JointStep pm auth s { s with receipt := .launching }
+  | childRecordWindow {s : JointState} (hFresh : s.child = .fresh)
+      (hRec : s.receipt = .launching) (hNew : s.windowRecorded = false) :
+      JointStep pm auth s { s with windowRecorded := true }
+  | childSaveSent {s : JointState} (hFresh : s.child = .fresh)
+      (hRec : s.receipt = .launching) (hNotStarted : s.agentStartedCount = 0) (hPending : s.commandSent = false) :
+      JointStep pm auth s { s with commandSent := true }
+  | childPromptAttempted {s : JointState} (hFresh : s.child = .fresh)
+      (hRec : s.receipt = .launching) (hSent : s.commandSent = true)
+      (hRunning : s.agentStartedCount = 1) (hFirst : s.promptAttempted = false) :
+      JointStep pm auth s { s with promptAttempted := true }
   | childStartAgentProcess {s : JointState}
       (hFresh : s.child = .fresh)
       (hRec : s.receipt = .launching)
       (hOrdAcc : s.ord.st = 2)
       (hBound : s.ord.bgen = s.receiptGen ∧ s.receiptGen ≠ 0)
-      (hNotYet : s.agentStartedCount = 0) :
+      (hSent : s.commandSent = true) (hNotYet : s.agentStartedCount = 0) :
       JointStep pm auth s { s with agentStartedCount := s.agentStartedCount + 1 }
   | childConfirmOnServer {s : JointState} {cl' : ServerClaim.Cl} {ord' : StartOrder.Ord}
       (hFresh : s.child = .fresh)
@@ -251,8 +297,8 @@ inductive JointStep (pm : Params) (auth : UserAuthorization) : JointState → Jo
         workerOutcomeQueued := s.workerKnown,
         workerOutcomeDue := false }
   | childRollbackUnlaunched {s : JointState} {cl' : ServerClaim.Cl} {ord' : StartOrder.Ord}
-      (hChild : (s.child = .fresh ∧ (s.receipt = .claimPending ∨ s.receipt = .launching)) ∨
-        (s.child = .recovery ∧ s.receipt = .claimPending))
+      (hChild : s.child = .fresh ∨ s.child = .recovery)
+      (hRec : s.receipt = .claimPending ∨ (s.receipt = .launching ∧ s.commandSent = false ∧ s.windowRecorded = false))
       (hBound : s.ord.bgen ≠ 0)
       (hNoExec : s.agentStartedCount = 0)
       (hCl : step SC pm (ServerClaim.enc s.claim) ⟨"rollback", [natV s.receiptGen, natV s.receiptGen]⟩ = some (ServerClaim.enc cl'))
@@ -269,7 +315,7 @@ inductive JointStep (pm : Params) (auth : UserAuthorization) : JointState → Jo
         workerOutcomeDue := false }
   | childRecoverUnresolved {s : JointState}
       (hRecov : s.child = .recovery)
-      (hRec : s.receipt = .launching ∨ s.receipt = .unresolved) :
+      (hRec : (s.receipt = .launching ∧ (s.commandSent = true ∨ s.windowRecorded = true)) ∨ s.receipt = .unresolved) :
       JointStep pm auth s { s with
         receipt := .unresolved,
         child := .none,
@@ -659,6 +705,11 @@ theorem step_joint_inv {pm : Params} {auth : UserAuthorization} {s s' : JointSta
       by_cases hb0 : s.ord.bgen = 0
       · simp [hb0]
       · simp [hb0]; exact hi.failedReceiptFacts hsr
+  | childBeginAllocate | childSessionReady | childRecordWindow | childSaveSent | childPromptAttempted =>
+    exact ⟨hi.ordReach, hi.claimReach, hi.bgenLeClaimGen, hi.receiptGenMatch,
+      hi.pendingOutcomeKnown, hi.unboundReceipt, hi.boundReceiptNotPrep, hi.claimPendingFacts,
+      hi.launchingFacts, hi.unresolvedFacts, hi.completeFacts, hi.failedReceiptFacts,
+      hi.startedIffConfirmed, hi.acceptedBoundActive, hi.nonStartedNoDangling⟩
   | childPreClaimFail _ hKnown hUnbound _ =>
     obtain ⟨-, ha0, hc0⟩ := hi.unboundReceipt hUnbound
     have hNot3 : s.ord.st ≠ 3 := fun h3 => by have := hi.startedIffConfirmed.mp h3; omega
@@ -675,7 +726,7 @@ theorem step_joint_inv {pm : Params} {auth : UserAuthorization} {s s' : JointSta
       acceptedBoundActive := hi.acceptedBoundActive,
       nonStartedNoDangling := hi.nonStartedNoDangling
     }
-  | childFreezeClaimRequest _ _ hUnbound =>
+  | childFreezeClaimRequest _ _ _ hUnbound =>
     obtain ⟨-, ha0, hc0⟩ := hi.unboundReceipt hUnbound
     have hNot3 : s.ord.st ≠ 3 := fun h3 => by have := hi.startedIffConfirmed.mp h3; omega
     exact {
@@ -725,7 +776,7 @@ theorem step_joint_inv {pm : Params} {auth : UserAuthorization} {s s' : JointSta
       acceptedBoundActive := hi.acceptedBoundActive,
       nonStartedNoDangling := hi.nonStartedNoDangling
     }
-  | childStartAgentProcess _ hRec hOrdAcc hBound hNotYet =>
+  | childStartAgentProcess _ hRec hOrdAcc hBound _ hNotYet =>
     obtain ⟨hbgNe, _, hConf⟩ := hi.launchingFacts hRec
     have hNotSt : s.ord.st ≠ 3 := by omega
     have hc0 : s.confirmedCount = 0 := by
@@ -787,7 +838,7 @@ theorem step_joint_inv {pm : Params} {auth : UserAuthorization} {s s' : JointSta
     }
   | childCompleteSaveFail _ _ _ | childRecoverCompleteReplay _ _ =>
     exact inv_meta_only hi _ _ _ _ _ _ _ _ (fun h => h)
-  | childRollbackUnlaunched hChild hBound hNoExec hCl hOrd =>
+  | childRollbackUnlaunched _ hChild hBound hNoExec hCl hOrd =>
     have hCl' := hCl; have hOrd' := hOrd
     rw [ServerClaim.step_rollback pm s.claim s.receiptGen s.receiptGen] at hCl
     obtain ⟨_, hClEq⟩ := ite_some hCl; obtain rfl := ServerClaim.enc_inj hClEq.symm
@@ -795,12 +846,11 @@ theorem step_joint_inv {pm : Params} {auth : UserAuthorization} {s s' : JointSta
     obtain ⟨hOrdC, hOrdEq⟩ := ite_some hOrd; obtain rfl := StartOrder.enc_inj hOrdEq.symm
     have hNot3 : s.ord.st ≠ 3 := by have := hOrdC.2.1; omega
     have hc0 : s.confirmedCount = 0 := by
-      rcases hChild with ⟨_, hCP | hL⟩ | ⟨_, hCP⟩
+      rcases hChild with hCP | ⟨hL, _⟩
       · exact (hi.claimPendingFacts hCP).2.2
       · rcases (hi.launchingFacts hL).2.2 with ⟨h3, _⟩ | ⟨_, h0⟩
         · exact absurd h3 hNot3
         · exact h0
-      · exact (hi.claimPendingFacts hCP).2.2
     exact {
       ordReach := .step _ hi.ordReach hOrd', claimReach := .step _ hi.claimReach hCl',
       bgenLeClaimGen := hi.bgenLeClaimGen, receiptGenMatch := hi.receiptGenMatch,
@@ -816,7 +866,7 @@ theorem step_joint_inv {pm : Params} {auth : UserAuthorization} {s s' : JointSta
     have hUnres : s.ord.bgen ≠ 0 ∧ s.agentStartedCount ≤ 1 ∧
         ((s.ord.st = 3 ∧ s.agentStartedCount = 1 ∧ s.confirmedCount = 1) ∨
          (s.ord.st ≠ 3 ∧ s.confirmedCount = 0)) := by
-      rcases hRec with hL | hU
+      rcases hRec with ⟨hL, _⟩ | hU
       · exact hi.launchingFacts hL
       · exact hi.unresolvedFacts hU
     exact {
