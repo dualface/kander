@@ -575,7 +575,11 @@ def InDeliveryCore : ResidualProgress.FlowCore → Prop
 member in `mt` has been confirmed in an immutable committed integration
 execution (`committedExecs rg = some ce` with `ce.memberGens m.taskID = some m.claim.gen`,
 `remote.reviewed = true`, `remote.advances = remote.ref`, and `0 < remote.ref`),
-and every `.cancel` member holds zero receipt. -/
+and every `.cancel` member holds zero receipt. Note on advancement scope
+(`PMQA-N09`): `remote.advances = remote.ref` holds across arbitrary cumulative
+Git CAS paths (at most one CAS advance per expected base ref), while a clean
+untainted delivery from `remote.reviewed = false` advances the remote at most
+once globally (`advances = 1`, proved in `multi_takeover_reachable_progress`). -/
 def MultiTakeoverDeliveryConfirmed (mt : MultiTakeoverModel.MultiState) : Prop :=
   (∀ m ∈ mt.members, m.goal = .deliver →
     ∃ rg ce, mt.committedExecs rg = some ce ∧
@@ -816,7 +820,13 @@ theorem unifiedStep_startup_publish_protects_leases {cfg : UnifiedConfig} {u v :
     | _ => simp [hBefore] at hAfter
   | _ => simp [hBefore] at hAfter
 
-/-- Path-level unified safety invariants across ANY finite `UnifiedStep` path. -/
+/-- Path-level unified safety invariants across ANY finite `UnifiedStep` path.
+Per-base Git CAS maintains `remote.advances = remote.ref` and
+`remote.reviewed = true ↔ 0 < remote.ref` globally across arbitrary cumulative
+pushes (an untainted delivery from `remote.reviewed = false` achieves global
+single-advance `advances = if reviewed then 1 else 0` in
+`multi_takeover_reachable_progress`, while any tainted remote permanently blocks
+confirmation in `tainted_remote_permanently_blocks_confirm`). -/
 theorem unified_safety_invariants {cfg : UnifiedConfig} {u v : UnifiedState}
     (p : WorkflowProgress.Path (UnifiedStep cfg) u v) (hInv : UnifiedInv cfg u) :
     UnifiedInv cfg v ∧
@@ -830,7 +840,7 @@ theorem unified_safety_invariants {cfg : UnifiedConfig} {u v : UnifiedState}
   induction p with
   | nil _ =>
     exact ⟨hInv, rfl, rfl, Nat.le_refl _, Nat.le_refl _, fun _ _ h => h,
-      hInv.multiInv.remoteMatch.1, hInv.multiInv.remoteMatch.2⟩
+      hInv.multiInv.remoteMatch.1, hInv.multiInv.remoteMatch.2.1⟩
   | @cons s1 s2 s3 hStep rest ih =>
     obtain ⟨hInv2, hGm, hGres⟩ := unified_step_preserves_inv hStep hInv
     obtain ⟨hInv3, hGm', hGres', hCg', hTg', hCom', hRef3, hRem3⟩ := ih hInv2

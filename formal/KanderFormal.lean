@@ -57,6 +57,7 @@ import KanderFormal.Proofs.WorkerRequestProgress
 import KanderFormal.Proofs.MultiTakeoverModel
 import KanderFormal.Proofs.MultiTakeoverSafety
 import KanderFormal.Proofs.MultiTakeoverAuthority
+import KanderFormal.Proofs.MultiTakeoverRemote
 import KanderFormal.Proofs.MultiTakeoverProgress
 import KanderFormal.Proofs.MultiTakeoverWitnesses
 import KanderFormal.Proofs.MultiTakeoverRefusals

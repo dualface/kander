@@ -773,13 +773,14 @@ theorem multi_takeover_four_member_witness :
   obtain ⟨s10, p3, hRoom10, hNorm10, hClean10, hCg10, hTg10, hCom3_10, hCom4_10, hRem10⟩ := w4_phase3
   let pToS10 := p1.append (p2a.append (p2b.append (p2c.append p3)))
   obtain ⟨t, pSuf, hOut, hHist, _, _, _, hSameRemT⟩ :=
-    multi_takeover_reachable_progress witnessBounds goals4 1 pToS10 ⟨hRoom10⟩
+    multi_takeover_reachable_progress witnessBounds goals4 1 pToS10 ⟨hRoom10, .inr (.inr ⟨hNorm10, hClean10⟩)⟩
   have hInv0 := initialState_inv witnessBounds goals4 1
   have hInv6c := path_preserves_inv p1 hInv0
   have hInv10 := path_preserves_inv pToS10 hInv0
   have hInvT := path_preserves_inv pSuf hInv10
   have hSafe10 := multi_takeover_authority_safety hInv10 pSuf
-  have hRemT : t.remote = ⟨1, true, 1, some 3, w4RosterPost⟩ := (hSameRemT hNorm10 hClean10).trans hRem10
+  have hRemT : t.remote = ⟨1, true, 1, some 3, w4RosterPost⟩ :=
+    (hSameRemT (by rw [hRem10])).trans hRem10
   have hCom3 : (t.committedExecs 3).isSome := by
     cases h : s10.committedExecs 3 with | none => simp [h] at hCom3_10 | some ce => rw [hHist 3 ce h]; rfl
   have hCom4 : (t.committedExecs 4).isSome := by
@@ -927,8 +928,8 @@ theorem multi_takeover_paged_257_witness :
   have hRoom8 : HasSuffixRoom s8 := ⟨by decide, by decide, by decide, fun m hm => by
     obtain ⟨tid, rfl⟩ := hEachReady1 m hm
     simp [s8, s7, s7b, s7a, s6, s5, s5b, s5a, s4, s3, s2, s1, s0, initialState, witnessBounds, readySlot, reviewSlot, initDispatch]⟩
-  obtain ⟨t, pSuf, hOut, _, hAdvEq, hRevIff, hAdvLe, _⟩ :=
-    multi_takeover_reachable_progress witnessBounds goals257 1 pPref ⟨hRoom8⟩
+  obtain ⟨t, pSuf, hOut, _, _, _, hAdvSingle, _⟩ :=
+    multi_takeover_reachable_progress witnessBounds goals257 1 pPref ⟨hRoom8, .inl rfl⟩
   have hInv8 := path_preserves_inv pPref hInv0
   have hInvT := path_preserves_inv pSuf hInv8
   have hSafe := multi_takeover_authority_safety hInv8 pSuf
@@ -964,8 +965,7 @@ theorem multi_takeover_paged_257_witness :
       rename_i rg; cases hce : t.committedExecs rg <;> simp [hce] at hOut0
   obtain ⟨_, _, _, _, _, rg, ce, hRec⟩ := ((hInvT.membersValid m0 (List.getElem_mem hPos)).deliverProps hG0).2 hCol4
   have hRevT : t.remote.reviewed = true := path_committed_implies_reviewed (pPref.append pSuf) (fun _ => rfl) ⟨rg, ce, hRec.2.1⟩
-  have hRefPos : 0 < t.remote.ref := hRevIff.mp hRevT
-  exact ⟨t, pPref.append pSuf, goals257_exceeds_inline, hOut, hSafe.1, hSafe.2.1,
-    by dsimp [s8, s7, s7b, s7a, s6, s5, s5b, s5a, s4, s3, s2, s1, s0, initialState] at hAdvLe; omega⟩
+  have hAdv1 : t.remote.advances = 1 := by simpa [hRevT] using hAdvSingle rfl
+  exact ⟨t, pPref.append pSuf, goals257_exceeds_inline, hOut, hSafe.1, hSafe.2.1, hAdv1⟩
 
 end KanderFormal.Proofs.MultiTakeoverProgress

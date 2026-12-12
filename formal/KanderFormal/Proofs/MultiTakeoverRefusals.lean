@@ -350,9 +350,13 @@ and `w4_s8b_tainted`, closing `PMQA-N02` and `PMQA-005` content-level refusal):
      and NO `MultiTakeoverStep` from `w4_s8c_clean` can commit `committedExecs 1` or `2`.
 2. On reachable `w4_s8b_tainted` (where stale `gen 1`'s raced push carrying withdrawn
    task 3 landed at `ref = 1`):
-   - `remoteRosterClean = false`;
-   - NO `MultiTakeoverStep` from `w4_s8b_tainted` (neither stale `gen 1` nor active `gen 3`)
-     can confirm ANY target execution (`s'.target.ph ≠ 3 ∧ ∀ g, s'.committedExecs g = none`). -/
+   - `remoteRosterClean = false` and `RemoteTainted w4_s8b_tainted`;
+   - By `tainted_remote_permanently_blocks_confirm`, along EVERY `MultiTakeoverPath`
+     of ANY length from `w4_s8b_tainted` (including arbitrary expiry, takeover,
+     re-reservation at `reservedRef ≥ 1`, and forward cumulative re-pushes
+     `1 → 2 → 3 → ...`), `(3, 1)` remains in `t.remote.landedRoster`,
+     `remoteRosterClean` stays `false`, and NO target execution can ever be
+     confirmed (`∀ g, t.committedExecs g = none`). -/
 theorem refuse_stale_target_gen_confirm :
     Path MultiTakeoverStep (initialState witnessBounds goals4 1) w4_s8c_clean ∧
     w4_s8c_clean.remote.reviewed = true ∧
@@ -369,8 +373,10 @@ theorem refuse_stale_target_gen_confirm :
       s'.committedExecs 1 = none ∧ s'.committedExecs 2 = none) ∧
     Path MultiTakeoverStep (initialState witnessBounds goals4 1) w4_s8b_tainted ∧
     remoteRosterClean w4_s8b_tainted.remote w4_s8b_tainted.members = false ∧
-    (∀ s', MultiTakeoverStep w4_s8b_tainted s' →
-      s'.target.ph ≠ 3 ∧ ∀ g, s'.committedExecs g = none) := by
+    (∀ {t}, Path MultiTakeoverStep w4_s8b_tainted t →
+      (3, 1) ∈ t.remote.landedRoster ∧
+      remoteRosterClean t.remote t.members = false ∧
+      ∀ g, t.committedExecs g = none) := by
   have hCleanC : remoteRosterClean w4_s8c_clean.remote w4_s8c_clean.members = true := by
     simp [w4_s8c_clean, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, remoteRosterClean, rosterPairs_w4Post]
   have hOrdPost : (w4MembersPost.map (·.taskID)).Pairwise (· < ·) := by
@@ -409,36 +415,15 @@ theorem refuse_stale_target_gen_confirm :
           by simp [w4_s8c_clean, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, w4_s6a, initialState]⟩
       · cases hConf
     | _ => exact ⟨rfl, rfl⟩
-  · intro s' hStep
-    cases hStep with
-    | confirmTarget _ _ _ _ _ hClean _ _ _ _ _ =>
-      rw [hDirty] at hClean; cases hClean
-    | reserveDirect _ _ _ _ _ _ _ _ _ _ _ _ _ hCl =>
-      rw [ServerIntegration.step_claim] at hCl
-      simp [w4_s8b_tainted, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, w4_s6a, initialState,
-        witnessBounds, MultiBounds.targetParams, ServerIntegration.Valid] at hCl
-    | reserveFromUpload _ _ _ _ _ _ _ hU _ _ _ _ _ _ _ _ _ _ =>
-      simp [w4_s8b_tainted, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, w4_s6a, initialState] at hU
-    | renewTarget _ _ _ _ hRen =>
-      rw [ServerIntegration.step_renew] at hRen
-      split at hRen
-      · have hEq := (ServerIntegration.enc_inj (Option.some.inj hRen)).symm; subst hEq
-        exact ⟨by decide, fun _ => rfl⟩
-      · cases hRen
-    | expireTarget hE =>
-      rw [ServerIntegration.step_expire] at hE; simp [w4_s8b_tainted, w4_s8b] at hE
-      have hEq := (ServerIntegration.enc_inj hE).symm; subst hEq; exact ⟨by decide, fun _ => rfl⟩
-    | releaseTarget _ _ _ _ _ hR =>
-      rw [ServerIntegration.step_release] at hR
-      split at hR
-      · have hEq := (ServerIntegration.enc_inj (Option.some.inj hR)).symm; subst hEq
-        exact ⟨by decide, fun _ => rfl⟩
-      · cases hR
-    | recordPushIntent _ _ _ _ _ _ _ hP =>
-      rw [ServerIntegration.step_pushing] at hP
-      simp [w4_s8b_tainted, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, w4_s6a, initialState,
-        witnessBounds, MultiBounds.targetParams, ServerIntegration.Owner, ServerIntegration.Actor] at hP
-    | _ => exact ⟨by simp [w4_s8b_tainted, w4_s8b], fun _ => rfl⟩
+  · intro t pTaint
+    have hInvTainted := path_preserves_inv w4_s8b_tainted_reachable (initialState_inv witnessBounds goals4 1)
+    have hInLR : (3, 1) ∈ w4_s8b_tainted.remote.landedRoster := by
+      simp [w4_s8b_tainted, w4RosterPre]
+    have hTainted : RemoteTainted w4_s8b_tainted :=
+      .inr ⟨(3, 1), hInLR, w4M2w, by simp [w4_s8b_tainted, w4_s8b, w4_s8a, w4_s7e, w4_s7a, w4_s6c, w4_s6w, w4MembersPost],
+        rfl, Nat.le_refl _, .inr (.inl rfl)⟩
+    obtain ⟨hSub, _, hNotClean, hCommEq⟩ := tainted_remote_permanently_blocks_confirm hInvTainted hTainted pTaint
+    exact ⟨hSub (3, 1) hInLR, hNotClean, fun g => by rw [hCommEq]; rfl⟩
 
 /-- Negative control 6: after a member holder takeover (`claim.gen = 2` while receipt records `memberGen = 1`),
 no `MultiTakeoverStep` can prepare wrap or finish the member without re-integration. -/
@@ -750,6 +735,7 @@ def audited : List Lean.Name :=
     ``path_preserves_inv,
     ``multi_takeover_authority_safety,
     ``guarded_intent_and_confirm_require_active_authority,
+    ``tainted_remote_permanently_blocks_confirm,
     ``confirmed_remote_excludes_withdrawn,
     ``withdrawn_member_excluded_from_confirm,
     ``multi_push_advances_match_ref,

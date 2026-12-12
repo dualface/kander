@@ -215,6 +215,24 @@ superseded member and no missing live contributor). -/
 def remoteRosterClean (r : RemoteTarget) (members : List MemberSlot) : Bool :=
   r.reviewed && (r.landedRoster == rosterPairs members)
 
+/-- Monotone permanent-ineligibility predicate for a historically standing pair
+`(m.taskID, g)`: once a slot finishes (`col = 4`), withdraws (`col = 5`),
+releases (`st = 3`), is audited (`st = 4`), or advances past generation `g`
+(`g < m.claim.gen`), `(m.taskID, g)` can never again appear in `rosterPairs`. -/
+def PairDead (m : MemberSlot) (g : Nat) : Prop :=
+  m.card.col = 4 ∨ m.card.col = 5 ∨ m.claim.st = 3 ∨ m.claim.st = 4 ∨ g < m.claim.gen
+
+/-- Permanent cumulative Git remote taint predicate: either cumulative pushes
+introduced non-strictly-increasing / duplicate task IDs in `landedRoster`, or
+some already-landed `(tid, g)` belongs to a slot that is permanently `PairDead`
+(including a withdrawn `col = 5` member whose work landed before withdrawal or
+via an old-generation raced push). Under cumulative Git ancestry, `RemoteTainted`
+is monotone and permanently blocks `confirmTarget`. -/
+def RemoteTainted (s : MultiState) : Prop :=
+  ¬ (s.remote.landedRoster.map Prod.fst).Pairwise (· < ·) ∨
+  ∃ p ∈ s.remote.landedRoster, ∃ m ∈ s.members,
+    m.taskID = p.1 ∧ p.2 ≤ m.claim.gen ∧ PairDead m p.2
+
 /-- Filter the reserved snapshot against live runtime member standing at
 confirmation time. Any member withdrawn/archived after reservation (including
 mid-push) fails `standingReviewSlot` and is excluded from the committed record. -/
@@ -299,12 +317,19 @@ def CancelEvidenceGuard (m : MemberSlot) (rec : ArchiveRecord) : Prop :=
   memberAccepts "archiveDecision"
     [rec.reason, rec.result == .cancelled, rec.reference != .missing, rec.reference == .authorized] = true
 
-/-- Pure Git compare-and-swap update (`--force-with-lease=<expectedRef>`) on
-`RemoteTarget`. Depends only on `r.ref == expectedRef`, recording the winning
-attempt's `execGen` and `roster` when CAS succeeds. -/
+/-- Exact cumulative Git compare-and-swap update (`--force-with-lease=<expectedRef>`)
+on `RemoteTarget`. When `r.ref == expectedRef`, advances `ref` to `targetRef`,
+sets `reviewed := true`, increments `advances`, records `some execGen`, and
+accumulates `r.landedRoster ++ roster` to model Git commit ancestry
+(`internal/remote/integrate.go:80`, `worktree.go:57`, `transport_origin.go:38`):
+already-landed work remains an ancestor of every later forward push and cannot
+be erased by re-pushing on top of it. Competing pushes at a stale `expectedRef`
+are Git CAS no-ops. -/
 def applyRemoteCAS (r : RemoteTarget) (expectedRef targetRef execGen : Nat)
     (roster : List (Nat × Nat)) : RemoteTarget :=
-  if r.ref == expectedRef then ⟨targetRef, true, r.advances + 1, some execGen, roster⟩ else r
+  if r.ref == expectedRef then
+    ⟨targetRef, true, r.advances + 1, some execGen, r.landedRoster ++ roster⟩
+  else r
 
 /-- Update a single in-flight push attempt at index `idx`. -/
 def settleAttemptAt (ps : List InFlightAttempt) (idx : Nat) : List InFlightAttempt :=

@@ -422,53 +422,10 @@ theorem guarded_intent_and_confirm_require_active_authority {s : MultiState} (hI
       · rename_i hg
         simp [ServerGroupLease.Standing, ServerIntegration.Owner, ServerIntegration.Actor] at hc hg
         exact ⟨by omega, by omega, by omega, by omega, hRev, hInv.remoteMatch.1,
-          hInv.remoteMatch.2.mp hRev, hRos⟩
+          hInv.remoteMatch.2.1.mp hRev, hRos⟩
       · cases hGuard
     · cases hCoord
 
-/-- Content-level remote confirmation safety (`PMQA-005`):
-whenever `confirmTarget`'s remote guards hold on a state satisfying `MultiInv s`:
-1. `s.remote.reviewed = true` and `s.remote.landedRoster = rosterPairs s.members`;
-2. unless the target was reserved as already-contained (`s.target.ct = true`),
-   `s.remote.landedExecGen = some s.target.gen` (the confirmed remote commit was
-   produced by the active generation's own push, not a stale fenced push);
-3. NO withdrawn/archived member (`m.card.col = 5`) appears in `s.remote.landedRoster`
-   or in `confirmMemberMap s.reservedMembers s.members`;
-4. every `(tid, mgen) ∈ s.remote.landedRoster` matches a live standing review member
-   in `s.members` and is recorded in `confirmMemberMap s.reservedMembers s.members`. -/
-theorem confirmed_remote_excludes_withdrawn {s : MultiState} (hInv : MultiInv s)
-    (hClean : remoteRosterClean s.remote s.members = true)
-    (hRes : ∀ p ∈ s.remote.landedRoster, s.reservedMembers p.1 = some p.2)
-    (hOwn : s.target.ct = true ∨ s.remote.landedExecGen = some s.target.gen) :
-    s.remote.reviewed = true ∧
-    s.remote.landedRoster = rosterPairs s.members ∧
-    (s.target.ct = false → s.remote.landedExecGen = some s.target.gen) ∧
-    (∀ m ∈ s.members, m.card.col = 5 →
-      (∀ g', (m.taskID, g') ∉ s.remote.landedRoster) ∧
-      confirmMemberMap s.reservedMembers s.members m.taskID = none) ∧
-    (∀ tid mgen, (tid, mgen) ∈ s.remote.landedRoster →
-      (∃ m ∈ s.members, m.taskID = tid ∧ standingReviewSlot m = true ∧ m.claim.gen = mgen) ∧
-      confirmMemberMap s.reservedMembers s.members tid = some mgen) := by
-  obtain ⟨hRev, hRos⟩ := remoteRosterClean_extract hClean
-  refine ⟨hRev, hRos, ?_, ?_, ?_⟩
-  · intro hCtF
-    rcases hOwn with hCtT | hGen
-    · rw [hCtF] at hCtT; cases hCtT
-    · exact hGen
-  · intro m hm h5
-    refine ⟨fun g' hIn => ?_, confirmMemberMap_none_of_col5 hInv.idsOrdered hm h5⟩
-    rw [hRos] at hIn
-    obtain ⟨m', hm', hStand, hId, _⟩ := mem_rosterPairs_iff.mp hIn
-    have hEq := unique_of_pairwise_taskID hInv.idsOrdered hm' hm hId
-    subst hEq
-    rw [standingReviewSlot_false_of_col5 h5] at hStand; cases hStand
-  · intro tid mgen hIn
-    have hInP : (tid, mgen) ∈ rosterPairs s.members := hRos ▸ hIn
-    obtain ⟨m, hm, hStand, rfl, rfl⟩ := mem_rosterPairs_iff.mp hInP
-    refine ⟨⟨m, hm, rfl, hStand, rfl⟩, ?_⟩
-    unfold confirmMemberMap
-    rw [find_unique_of_pairwise hInv.idsOrdered hm]
-    simp [hStand, hRes (m.taskID, m.claim.gen) hIn]
 
 /-- Single-step persistence of an archived/withdrawn slot and its exclusion from
 every newly committed target execution (including post-reservation withdrawals
@@ -586,32 +543,5 @@ theorem withdrawn_member_excluded_from_confirm {s t : MultiState}
       rw [hNewC] at hSame; cases hSame
       exact hStepEx g ce hB hNoneA
 
-/-- Multi-push Git CAS remote advancement invariant (`advances = ref`,
-`reviewed ↔ 0 < ref`, same-base CAS at-most-once no-op for any second push at
-the same `expectedRef`) and withdrawn-member zero-receipt safety across
-arbitrary finite rosters and arbitrary interleaved takeovers. -/
-theorem multi_push_advances_match_ref {bounds : MultiBounds} {gs : List Goal} {startID : Nat}
-    {s : MultiState} (p : Path MultiTakeoverStep (initialState bounds gs startID) s) :
-    s.remote.advances = s.remote.ref ∧
-    (s.remote.reviewed = true ↔ 0 < s.remote.ref) ∧
-    (∀ base g1 g2 r1 r2, s.remote.ref = base →
-      let rFirst := applyRemoteCAS s.remote base (base + 1) g1 r1
-      applyRemoteCAS rFirst base (base + 1) g2 r2 = rFirst) ∧
-    (∀ m ∈ s.members, m.card.col = 5 →
-      m.card.exc = true ∧ m.claim.held = false ∧ m.archivedRecord = some cancelledRecord ∧
-      m.receiptGen = none ∧ m.receiptMemberGen = none) ∧
-    (∀ m ∈ s.members, m.goal = .deliver → m.card.col ≠ 5) := by
-  have hInv := path_preserves_inv p (initialState_inv bounds gs startID)
-  refine ⟨hInv.remoteMatch.1, hInv.remoteMatch.2, ?_, ?_, ?_⟩
-  · intro base g1 g2 r1 r2 hRef
-    dsimp only [applyRemoteCAS]
-    have hEq : (s.remote.ref == base) = true := by simp [hRef]
-    have hNe : ((base + 1) == base) = false := by simp
-    simp [hEq, hNe]
-  · intro m hm h5
-    have hA := (hInv.membersValid m hm).archivedProps h5
-    exact ⟨hA.2.1, hA.2.2.1, hA.2.2.2.1, hA.2.2.2.2.1, hA.2.2.2.2.2⟩
-  · intro m hm hDel
-    exact ((hInv.membersValid m hm).deliverProps hDel).1
 
 end KanderFormal.Proofs.MultiTakeoverProgress

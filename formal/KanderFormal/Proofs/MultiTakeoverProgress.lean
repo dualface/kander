@@ -1,4 +1,4 @@
-import KanderFormal.Proofs.MultiTakeoverAuthority
+import KanderFormal.Proofs.MultiTakeoverRemote
 
 /-! Constructive general progress theorem (`multi_takeover_reachable_progress`)
 for arbitrary finite rosters (`≤ 256` inline and `> 256` protocol-8 paged
@@ -36,47 +36,7 @@ theorem list_map_fst_zipIdx {α : Type _} (xs : List α) (n : Nat) :
   | nil => rfl
   | cons x rest ih => simp [List.zipIdx_cons, ih]
 
-/-! ## Concrete external TCB & headroom assumptions for progress -/
-
-/-- Explicit finite headroom precondition required for the generalized
-multi-takeover progress continuation. All non-headroom external assumptions
-(service responsiveness, Git CAS availability, authorized operator decisions)
-are realized by choosing valid transition steps in the existential witness. -/
-structure MultiTakeoverTCB (s : MultiState) : Prop where
-  headroom : HasSuffixRoom s
-
-/-! ## Protocol-8 single-member upload pages for arbitrary finite rosters -/
-
-def singleUploadPages : List MemberSlot → List MultiUploadPage
-  | [] => []
-  | m :: rest =>
-    ⟨[(slotVersion m, m.goal)], [], by change RosterAssembly.partOK 1 0 = true; decide⟩ ::
-      singleUploadPages rest
-
-theorem singleUploadPages_members (ms : List MemberSlot) :
-    uploadPageMembers (singleUploadPages ms) = ms.map slotVersion := by
-  induction ms with
-  | nil => rfl
-  | cons m rest ih => simpa [singleUploadPages, uploadPageMembers] using ih
-
-theorem singleUploadPages_goals (ms : List MemberSlot) :
-    uploadPageGoals (singleUploadPages ms) = ms.map (·.goal) := by
-  induction ms with
-  | nil => rfl
-  | cons m rest ih => simpa [singleUploadPages, uploadPageGoals] using ih
-
-theorem singleUploadPages_ordered (ms : List MemberSlot)
-    (hOrd : (ms.map (·.taskID)).Pairwise (· < ·)) :
-    uploadOrdered (singleUploadPages ms) := by
-  unfold uploadOrdered
-  rw [singleUploadPages_members, List.map_map]
-  exact hOrd
-
-theorem singleUploadPages_nonempty {ms : List MemberSlot} (hNe : ms ≠ []) :
-    (!(singleUploadPages ms).isEmpty) = true := by
-  cases ms with
-  | nil => exact absurd rfl hNe
-  | cons _ _ => rfl
+/-! ## Protocol-8 paged upload delivery loop -/
 
 theorem send_upload_pages (rem : List MultiUploadPage) :
     ∀ (s : MultiState) (stored : List MultiUploadPage) (fresh : Bool) (cg : Nat),
@@ -652,12 +612,31 @@ private theorem all_terminal_outcomes {s : MultiState} (hInv : MultiInv s)
 
 /-! ## Top-level general multi-takeover progress theorem -/
 
+/-- Explicit substantive preconditions required for the generalized
+multi-takeover progress continuation:
+1. `headroom`: bounded `uint64` counter headroom for the completion suffix.
+2. `remoteUntainted`: under cumulative Git ancestry (`applyRemoteCAS` appending
+   `r.landedRoster ++ roster`), either no remote commit has landed yet
+   (`s.remote.reviewed = false`), OR every `.deliver` member is already terminal
+   (`col = 4`), OR the already-landed remote commit is already clean for the
+   normalized standing roster. A prefix whose remote was already tainted by a
+   withdrawn or superseded member's commit is permanently blocked from
+   confirmation (`tainted_remote_permanently_blocks_confirm`). -/
+structure MultiTakeoverTCB (s : MultiState) : Prop where
+  headroom : HasSuffixRoom s
+  remoteUntainted :
+    s.remote.reviewed = false ∨
+    (∀ m ∈ s.members, m.goal = .deliver → m.card.col = 4) ∨
+    ((∀ m ∈ s.members, SlotNormalized s.bounds m) ∧ remoteRosterClean s.remote s.members = true)
+
 /-- General reachable progress theorem for arbitrary finite rosters (`≤ 256` inline
 and `> 256` protocol-8 paged upload) and arbitrary finite interleaved takeovers plus
-multi-push CAS races. From ANY reachable state `s` under `MultiTakeoverTCB s`, reaches
-`multiOutcomes t = some gs` preserving `committedExecs`, `remote.advances = remote.ref`,
-`advances ≤ s.remote.advances + 1`, and keeping `t.remote = s.remote` when `s` is already
-normalized and `remoteRosterClean`. -/
+multi-push CAS races. From ANY reachable untainted state `s` under
+`MultiTakeoverTCB s`, reaches `multiOutcomes t = some gs` preserving `committedExecs`,
+`remote.advances = remote.ref`, `reviewed ↔ 0 < ref`, exact global single-advance
+`t.remote.advances = if t.remote.reviewed then 1 else 0` when starting from
+`s.remote.reviewed = false`, and zero extra pushes (`t.remote = s.remote`) when
+starting from an already-clean `s.remote.reviewed = true`. -/
 theorem multi_takeover_reachable_progress
     (bounds : MultiBounds) (gs : List Goal) (startID : Nat := 1) {s : MultiState}
     (hPref : Path MultiTakeoverStep (initialState bounds gs startID) s)
@@ -668,9 +647,8 @@ theorem multi_takeover_reachable_progress
       (∀ g ce, s.committedExecs g = some ce → t.committedExecs g = some ce) ∧
       t.remote.advances = t.remote.ref ∧
       (t.remote.reviewed = true ↔ 0 < t.remote.ref) ∧
-      t.remote.advances ≤ s.remote.advances + 1 ∧
-      ((∀ m ∈ s.members, SlotNormalized s.bounds m) → remoteRosterClean s.remote s.members = true →
-        t.remote = s.remote) := by
+      (s.remote.reviewed = false → t.remote.advances = if t.remote.reviewed then 1 else 0) ∧
+      (s.remote.reviewed = true → t.remote = s.remote) := by
   have hInvS := path_preserves_inv hPref (initialState_inv bounds gs startID)
   have hGoalsInit : MultiTakeoverModel.goals (initialState bounds gs startID) = gs := by
     unfold MultiTakeoverModel.goals initialState initSlots; rw [List.map_map]
@@ -711,7 +689,7 @@ theorem multi_takeover_reachable_progress
   -- Phase 2: check if any `.deliver` member is still unfinished (col = 3)
   by_cases hAnyUnfin : ∃ m ∈ s1.members, m.goal = .deliver ∧ m.card.col = 3
   · -- Phase 3: seal review, stand coordinator, reserve (inline or paged), push if needed, confirm
-    obtain ⟨mUnf, hmUnf, hGUnf, _⟩ := hAnyUnfin
+    obtain ⟨mUnf, hmUnf, hGUnf, hCol3Unf⟩ := hAnyUnfin
     have hLive1 : 0 < (MultiTakeoverModel.goals s1).count .deliver :=
       List.count_pos_iff.mpr (List.mem_map.mpr ⟨mUnf, hmUnf, hGUnf⟩)
     have hP3a : ∃ s2, Path MultiTakeoverStep s1 s2 ∧ s2.review = .reviewed ∧
@@ -816,10 +794,12 @@ theorem multi_takeover_reachable_progress
         simpa [s4u] using (Path.cons hStart hSend).append (.cons hRes (.nil _))
     let s5 := { s4 with upload := none, target := itRes, reservedRef := s4.remote.ref, reservedMembers := rosterMemberMap s4.members }
     have hInv5 := path_preserves_inv hP3d hInv4
-    -- 3e. Push if remote roster not yet clean, then confirm target
+    -- 3e. Push once (0 → 1) when s.remote.reviewed = false, or skip pushing when clean4 = true
+    have hRemEq4 : s4.remote = s.remote := hRem4.trans (hRem3.trans (hRem2.trans (hRem1.trans hRem0)))
     have hP3e : ∃ s6, Path MultiTakeoverStep s5 s6 ∧ remoteRosterClean s6.remote s6.members = true ∧
         (s6.target.ct = true ∨ s6.remote.landedExecGen = some s6.target.gen) ∧
-        s6.remote.advances ≤ s4.remote.advances + 1 ∧ (clean4 = true → s6.remote = s4.remote) ∧
+        (s.remote.reviewed = false → s6.remote.advances = if s6.remote.reviewed then 1 else 0) ∧
+        (s.remote.reviewed = true → s6.remote = s.remote) ∧
         s6.bounds = s5.bounds ∧ s6.members = s5.members ∧ s6.coord = s5.coord ∧
         s6.reservedMembers = s5.reservedMembers ∧ s6.target.st = 1 ∧
         s6.target.gen = itRes.gen ∧ s6.target.au = itRes.au ∧
@@ -827,10 +807,29 @@ theorem multi_takeover_reachable_progress
         s6.target.rev ≠ 0 ∧ s6.target.rev + 1 ≤ s6.bounds.maxTargetRev := by
       cases hCleanR : clean4 with
       | true =>
+        have hRevS : s.remote.reviewed = true := by
+          have := (remoteRosterClean_extract (show remoteRosterClean s4.remote s4.members = true from hCleanR)).1
+          rwa [hRemEq4] at this
         exact ⟨s5, .nil _, by simpa [s5, clean4] using hCleanR, .inl (by simp [s5, itRes, hCleanR]),
-          Nat.le_succ _, fun _ => rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-          .inl ⟨rfl, by simp [s5, itRes, hCleanR]⟩, by dsimp [s5, itRes]; omega, by dsimp [s5, itRes]; omega⟩
+          (fun hF => by rw [hRevS] at hF; cases hF), (fun _ => by simpa [s5] using hRemEq4),
+          rfl, rfl, rfl, rfl, rfl, rfl, rfl, .inl ⟨rfl, by simp [s5, itRes, hCleanR]⟩,
+          by dsimp [s5, itRes]; omega, by dsimp [s5, itRes]; omega⟩
       | false =>
+        have hUnrevS : s.remote.reviewed = false := by
+          rcases tcb.remoteUntainted with hF | hAll4 | ⟨hNormS, hCleanS⟩
+          · exact hF
+          · have h4 := path_preserves_all_deliver_col4 (p0.append p1) hAll4 mUnf hmUnf hGUnf
+            omega
+          · have hMemEqS : s4.members = s.members :=
+              hMem4.trans (hMem3.trans (hMem2.trans ((hId1 (by simpa [hMem0, hB0] using hNormS)).trans hMem0)))
+            have hC4 : clean4 = true := by simpa [clean4, hRemEq4, hMemEqS] using hCleanS
+            rw [hC4] at hCleanR; cases hCleanR
+        have hRef0S : s.remote.ref = 0 := by
+          by_cases h0 : s.remote.ref = 0
+          · exact h0
+          · have := hInvS.remoteMatch.2.1.mpr (Nat.pos_of_ne_zero h0); rw [hUnrevS] at this; cases this
+        have hAdv0S : s.remote.advances = 0 := hInvS.remoteMatch.1.trans hRef0S
+        have hLandNilS : s.remote.landedRoster = [] := hInvS.remoteMatch.2.2 hRef0S
         have hAG : s5.coord.gen ≤ s5.bounds.maxCoordGen := by dsimp [s5]; rw [hCo4, hB4]; exact hCGen3
         have hGuard5 : step ServerIntegration.M s5.bounds.targetParams (ServerIntegration.enc s5.target)
             ⟨"guard", [boolV true, natV itRes.gen, natV itRes.gen, boolV true, boolV true,
@@ -860,10 +859,10 @@ theorem multi_takeover_reachable_progress
           simp [MultiBounds.targetParams, s5p, s5, itP, itRes, ServerIntegration.Owner, ServerIntegration.Actor, hTGenRoom4, hAG]
         have hStepA := MultiTakeoverStep.applyCurrentPush hGetAtt rfl hCoordStand4 hGuard5p
         refine ⟨_, .cons hStepP (.cons hStepA (.nil _)),
-          by simp [s5p, s5, attP, applyRemoteCAS, remoteRosterClean],
+          by simp [s5p, s5, attP, applyRemoteCAS, remoteRosterClean, hRemEq4, hLandNilS],
           .inr (by simp [s5p, s5, attP, applyRemoteCAS]),
-          by simp [s5p, s5, attP, applyRemoteCAS],
-          (fun hT => by cases hT),
+          (fun _ => by simp [s5p, s5, attP, applyRemoteCAS, hRemEq4, hAdv0S]),
+          (fun hT => by rw [hUnrevS] at hT; cases hT),
           rfl, rfl, rfl, rfl, rfl, rfl, rfl, .inr rfl, (by dsimp [s5p, s5, itP, itRes]; omega),
           (by dsimp [s5p, s5, itP, itRes]; omega)⟩
     obtain ⟨s6, p3e, hClean6, hOwn6, hAdv6, hSameRem6, hB6, hMem6, hCo6, hRes6, hTSt6, _, hTAu6, hTPh6, hTRevPos6, hTRevRoom6⟩ := hP3e
@@ -953,16 +952,10 @@ theorem multi_takeover_reachable_progress
       exact hTerm8 i _ (hLen8 ▸ hi) (List.getElem?_eq_getElem hi)
     let pFull : Path MultiTakeoverStep s s8 :=
       p0.append (p1.append (p3a.append (p3b.append (p3c.append (hP3d.append (p3e.append (.cons hStepConf p4)))))))
-    have hRemEq4 : s4.remote = s.remote := hRem4.trans (hRem3.trans (hRem2.trans (hRem1.trans hRem0)))
-    have hAdv8 : s8.remote.advances ≤ s.remote.advances + 1 := by
-      simpa [hRem8, s7, hRemEq4] using hAdv6
     refine ⟨s8, pFull, by rw [all_terminal_outcomes hInv8 hAllTerm8, (multi_takeover_preserves_intent pFull).1.symm, hGoalsS],
-      (multi_takeover_authority_safety hInvS pFull).2.2.2.2.1, hInv8.remoteMatch.1, hInv8.remoteMatch.2, hAdv8, ?_⟩
-    intro hNormS hCleanS
-    have hMemEqS : s4.members = s.members :=
-      hMem4.trans (hMem3.trans (hMem2.trans ((hId1 (by simpa [hMem0, hB0] using hNormS)).trans hMem0)))
-    have hC4 : clean4 = true := by simpa [clean4, hRemEq4, hMemEqS] using hCleanS
-    simpa [hRem8, s7, hRemEq4] using hSameRem6 hC4
+      (multi_takeover_authority_safety hInvS pFull).2.2.2.2.1, hInv8.remoteMatch.1, hInv8.remoteMatch.2.1,
+      (fun hF => by simpa [hRem8, s7] using hAdv6 hF),
+      (fun hT => by simpa [hRem8, s7] using hSameRem6 hT)⟩
   · -- Phase 2 fast path: every member is already terminal!
     have hAllTerm1 : ∀ m ∈ s1.members, (m.goal = .cancel → m.card.col = 5) ∧ (m.goal = .deliver → m.card.col = 4) := by
       intro m hm; have hN := hAllNorm1 m hm; constructor
@@ -973,8 +966,14 @@ theorem multi_takeover_reachable_progress
         · exact absurd ⟨m, hm, hDel, h3.1⟩ hAnyUnfin
     let pFull := p0.append p1
     have hRem1S : s1.remote = s.remote := hRem1.trans hRem0
-    exact ⟨s1, pFull, by rw [all_terminal_outcomes hInv1 hAllTerm1, hGoals1],
-      (multi_takeover_authority_safety hInvS pFull).2.2.2.2.1, hInv1.remoteMatch.1, hInv1.remoteMatch.2,
-      by rw [hRem1S]; exact Nat.le_succ _, fun _ _ => hRem1S⟩
+    refine ⟨s1, pFull, by rw [all_terminal_outcomes hInv1 hAllTerm1, hGoals1],
+      (multi_takeover_authority_safety hInvS pFull).2.2.2.2.1, hInv1.remoteMatch.1, hInv1.remoteMatch.2.1,
+      (fun hF => by
+        have hRef0 : s.remote.ref = 0 := by
+          by_cases h0 : s.remote.ref = 0
+          · exact h0
+          · have := hInvS.remoteMatch.2.1.mpr (Nat.pos_of_ne_zero h0); rw [hF] at this; cases this
+        rw [hRem1S, hF]; exact hInvS.remoteMatch.1.trans hRef0),
+      (fun _ => hRem1S)⟩
 
 end KanderFormal.Proofs.MultiTakeoverProgress

@@ -285,7 +285,8 @@ structure SlotInv (s : MultiState) (m : MemberSlot) : Prop where
 
 structure MultiInv (s : MultiState) : Prop where
   idsOrdered : (s.members.map (·.taskID)).Pairwise (· < ·)
-  remoteMatch : s.remote.advances = s.remote.ref ∧ (s.remote.reviewed = true ↔ 0 < s.remote.ref)
+  remoteMatch : s.remote.advances = s.remote.ref ∧ (s.remote.reviewed = true ↔ 0 < s.remote.ref) ∧
+    (s.remote.ref = 0 → s.remote.landedRoster = [])
   inFlightValid : ∀ a ∈ s.inFlightPushes,
     1 ≤ a.execGen ∧ a.execGen ≤ s.target.gen ∧ a.authGen ≤ s.coord.gen ∧
     a.expectedRef ≤ s.remote.ref ∧ a.targetRef = a.expectedRef + 1
@@ -319,7 +320,7 @@ private theorem initSlots_ids (gs : List Goal) (startID : Nat) :
 
 theorem initialState_inv (bounds : MultiBounds) (gs : List Goal) (startID : Nat := 1) :
     MultiInv (initialState bounds gs startID) := by
-  refine ⟨(initSlots_ids gs startID).1, ⟨rfl, by simp [initialState]⟩, (fun _ h => by cases h),
+  refine ⟨(initSlots_ids gs startID).1, ⟨rfl, by simp [initialState], fun _ => rfl⟩, (fun _ h => by cases h),
     ⟨by dsimp [initialState]; omega, by dsimp [initialState]; omega, Nat.zero_le _⟩,
     ⟨by dsimp [initialState]; omega, by dsimp [initialState]; omega, by dsimp [initialState]; omega,
       by dsimp [initialState]; omega, Nat.zero_le _, Nat.zero_le _, Nat.zero_le _,
@@ -385,7 +386,7 @@ private theorem excludedAfter_false_of_lt5 {x : CardLifecycle.Card} {to : Nat}
   have h6 : to ≠ 6 := by omega
   simp [hExc, h5, h6]
 
-private theorem mem_settleAttemptAt_iff {ps : List InFlightAttempt} {idx : Nat} {a : InFlightAttempt}
+theorem mem_settleAttemptAt_iff {ps : List InFlightAttempt} {idx : Nat} {a : InFlightAttempt}
     (h : a ∈ settleAttemptAt ps idx) :
     a ∈ ps ∨ ∃ orig ∈ ps, a = { orig with settled := true } := by
   unfold settleAttemptAt at h
@@ -762,10 +763,11 @@ theorem step_preserves_inv {s t : MultiState} (h : MultiTakeoverStep s t) (hInv 
       dsimp only [rem', applyRemoteCAS]; split
       · rename_i hEq; simp only [beq_iff_eq] at hEq; dsimp; omega
       · exact Nat.le_refl _
-    have hRem : rem'.advances = rem'.ref ∧ (rem'.reviewed = true ↔ 0 < rem'.ref) := by
+    have hRem : rem'.advances = rem'.ref ∧ (rem'.reviewed = true ↔ 0 < rem'.ref) ∧
+        (rem'.ref = 0 → rem'.landedRoster = []) := by
       dsimp only [rem', applyRemoteCAS]; split
       · rename_i hEq; simp only [beq_iff_eq] at hEq
-        exact ⟨by have := hInv.remoteMatch.1; dsimp; omega, by simp [hTgtSucc]⟩
+        exact ⟨by have := hInv.remoteMatch.1; dsimp; omega, by simp [hTgtSucc], fun h0 => by dsimp at h0; omega⟩
       · exact hInv.remoteMatch
     have hRevImp : s.remote.reviewed = true → rem'.reviewed = true := by
       intro hr; dsimp only [rem', applyRemoteCAS]; split <;> simp [hr]

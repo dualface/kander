@@ -135,7 +135,7 @@ theorem multi_takeover_confirmed_of_outcomes
           simp only [Bool.and_eq_true, beq_iff_eq] at hCond
           have hRev : mt.remote.reviewed = true :=
             path_committed_implies_reviewed p (fun _ => rfl) ⟨rg, ce, hce⟩
-          exact ⟨rg, ce, hce, hCond.2, hRev, hInv.remoteMatch.1, hInv.remoteMatch.2.mp hRev⟩
+          exact ⟨rg, ce, hce, hCond.2, hRev, hInv.remoteMatch.1, hInv.remoteMatch.2.1.mp hRev⟩
         · cases hy
   · intro m hm hCan
     obtain ⟨y, hy⟩ := mapM_some_mem hOut hm
