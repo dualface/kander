@@ -27,41 +27,43 @@ def GroupObservation.reports (q : GroupObservation) (id : Nat) : MemberReport :=
 def unconfirmedExecution (c : ControlPlaneState) (m : MemberSlot) : Bool :=
   match c.execution m.taskID with
   | none => false
-  | some x => x.generation == m.claim.gen &&
+  | some x => x.released.isNone && x.generation == m.claim.gen &&
     (lookup "status" x.ledger == some (enumV 1) || lookup "status" x.ledger == some (enumV 3))
 
 def evidenceAllows (name : String) (args : List Bool) : Bool :=
   let mach := Machines.CoordinatorEvidence.coordinatorEvidenceMachine
   (run mach (fun _ => 0) (initial mach (fun _ => 0)) ⟨name, args.map boolV⟩).2
 
-def commitValid (s : String) : Bool :=
-  s.length == 40 && s.toList.all fun ch => ch.isDigit || ('a' ≤ ch && ch ≤ 'f')
+abbrev commitValid := validOID
 
 /-- The verifier is external. Only its verdict on the exact production
 tuple can justify recording an unbound delivery. -/
-def firstDelivery (src : DeliverySource) (m : MemberSlot) (q : GroupObservation)
+def firstDelivery (m : MemberSlot) (q : GroupObservation)
     (report : MemberReport) : Bool :=
-  let facts : GitDelivery := ⟨m.taskID, src.branch, src.target, report.commit⟩
+  let facts : GitDelivery := ⟨m.taskID, m.git.branch, m.git.target, report.commit⟩
   let verdicts := q.checks.filter (·.1 == facts)
   evidenceAllows "unboundObservation" [report.dispatch != 0, report.epoch != 0, !report.base.isEmpty] &&
     (report.commit.isEmpty ||
-      (evidenceAllows "firstDelivery" [m.card.col == 3, !src.branch.isEmpty,
+      (evidenceAllows "firstDelivery" [m.card.col == 3, m.git.valid,
           commitValid report.commit, !verdicts.isEmpty] &&
-        !src.target.isEmpty && src.branch != src.target && verdicts.all (·.2)))
+        m.git.branch != m.git.target && verdicts.all (·.2)))
 
 def deliveryAllowed (c : ControlPlaneState) (m : MemberSlot) (q : GroupObservation) : Bool :=
   let report := q.reports m.taskID
-  let src := c.deliverySource m.taskID m.claim.gen m.cardRev
   let pending := unconfirmedExecution c m
   evidenceAllows "observeDelivery" [pending, !report.commit.isEmpty] &&
-    (pending || if !m.dispatch.bound then firstDelivery src m q report
-    else evidenceAllows "dispatchBinding"
-      [report.dispatch == m.dispatch.round && report.epoch == m.dispatch.epoch,
-       report.base == src.base] &&
-      match src.completed with
+    (pending || if !m.dispatch.bound then firstDelivery m q report
+    else match m.dispatchRecord with
+    | none => false
+    | some record =>
+      evidenceAllows "dispatchBinding"
+        [report.dispatch == m.dispatch.round && report.epoch == m.dispatch.epoch &&
+          record.matchesMember m,
+         report.base == record.base] &&
+      match record.completed with
       | none => report.commit.isEmpty
       | some (commit, col) => evidenceAllows "completionRecord"
-          [commit == report.commit, commitValid report.commit, col == 3, col == 4])
+          [commit == record.source && commit == report.commit, commitValid report.commit, col == 3, col == 4])
 
 def mirrorColumn (m : MemberSlot) : Nat := m.card.col - 1
 
@@ -90,7 +92,10 @@ def deliveryAfter (mt : MultiState) (q : GroupObservation) (next : Mirrors) (id 
   | none => old
   | some m =>
     if (next id).blocked || (next id).confirmed || m.card.col ≥ 5 then old
-    else if commit.isEmpty then old.filter (·.1 == m.claim.gen)
+    else if commit.isEmpty then
+      match settledDelivery m with
+      | some source => some (m.claim.gen, source)
+      | none => old.filter (·.1 == m.claim.gen)
     else some (m.claim.gen, commit)
 
 def changedMirrors (mt : MultiState) (q : GroupObservation) (next : Mirrors) : Bool :=

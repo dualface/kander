@@ -50,7 +50,7 @@ private theorem group_path :
     .claimCoord (gl' := ⟨1, 1, true⟩) 0 true true (by rw [ServerGroupLease.step_claim]; rfl)
   exact openPath.append (.cons (.stepMultiTakeover rfl (by intro h; cases h) claim
     (.inl fun m hm hd => ⟨m, hm, rfl, hd⟩)
-    ⟨servingControlPlane_ready _ _ _, servingControlPlane_policyBindingReady _ _ _⟩) (.nil _))
+    ⟨servingControlPlane_ready _ _ _, servingControlPlane_policyBindingReady _ _ _⟩ (.same_members rfl)) (.nil _))
 
 private def removed := match executeCore witnessUnifiedConfig leased removal with
   | some m => m.next
@@ -105,8 +105,9 @@ private theorem phase : PhaseInputs cut.residual.core :=
 
 private theorem pre : UnifiedProgressPreconditions witnessUnifiedConfig cut
     [.cancel,.deliver] none .publishedOnly where
-  soTCB := by intro h; cases h
-  linkedTCB := by intro _ _ h; cases h
+  stops := by
+    have clear : NoBindings cut.control cut.startOrder := NoBindings.init (fun _ => rfl)
+    exact fun id h => (clear id h).elim
   wrTCB := fun h => (h rfl).elim
   multiTCB := by
     refine .inl ⟨⟨by decide, by decide, by decide, ?_⟩, ?_⟩
@@ -160,11 +161,11 @@ theorem middle_removal_to_publication :
       ∃ ws, sys.workSet = some ws ∧ ws.anchor.taskID :: ws.siblings.map (·.taskID) = [1,4] := by
   have inv := (unified_safety_invariants pathToCut group_inv).1
   have pref : UnifiedProgressPrefix witnessUnifiedConfig cut [.cancel,.deliver] :=
-    ⟨⟨groupSeed, fun _ => rfl, pathToCut⟩, rfl⟩
+    ⟨⟨groupSeed, fun _ => rfl, pathToCut⟩, rfl, orders_aligned_follow pathToCut (NoBindings.init (fun _ => rfl)).aligned⟩
   obtain ⟨v, sys, path, _, _, _, done, _, issue, sat, rb, ws⟩ :=
     unified_workflow_progress (grant := none) (goal := .publishedOnly) inv
       (FiniteOrders.follow pathToCut (.empty (fun _ => rfl))) (.nil _)
-      pref openReady pre.soTCB pre.linkedTCB pre.wrTCB (fun _ => ⟨phase, ⟨pre⟩⟩)
+      pref openReady pre.wrTCB (fun _ => ⟨phase, ⟨pre⟩⟩)
       (fun _ eq => by cases eq)
   have endInv := (unified_safety_invariants path inv).1
   have equal := pref.goals.trans (outcomes_match done endInv).2.2

@@ -65,7 +65,7 @@ theorem reachable_expiry_boundary (cfg : UnifiedConfig) :
         (.expireMember (idx := 0) (m := Prefix.claimed)
           (cl' := {Prefix.claimed.claim with live := false}) rfl (by rw [ServerClaim.step_expire]; rfl))
         (.inl (by intro m hm; change m ∈ [_] at hm; simp at hm; subst m; intro h; cases h))
-        ⟨servingControlPlane_ready _ _ _, servingControlPlane_policyBindingReady _ _ _⟩))
+        ⟨servingControlPlane_ready cfg.control 0 (fun _ => 10), servingControlPlane_policyBindingReady cfg.control 0 (fun _ => 10)⟩ (.expire (i := 0) (m := Prefix.claimed) rfl)))
   refine ⟨path, wf, ?_, advance, (prod_step_refines_unified wf advance).1, rfl, rfl, rfl⟩
   intro h
   have live : (project p).multiTakeover.members ≠ v.multiTakeover.members := by
@@ -103,10 +103,12 @@ theorem passive_expiry_not_a_write (cfg : UnifiedConfig) :
   · intro renew
     have live := ((renew.2.2 0 old expired rfl rfl).resolve_left changed).2.2.2.1
     contradiction
-  · rintro (release | ledger)
+  · rintro (release | ledger | txn)
     · have released := ((release.2.2 0 old expired rfl rfl).resolve_left changed).2.2.1
       change 2 = 3 at released
       contradiction
     · cases ledger.fence_frame
+    · have h := ((txn.slot_frame (i := 0) (m := old) (n := expired) rfl rfl).resolve_left changed).2.2 rfl
+      cases h.1
 
 end KanderFormal.Proofs.UnifiedWorkflowRefinement

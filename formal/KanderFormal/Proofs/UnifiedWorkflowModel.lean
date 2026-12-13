@@ -1,3 +1,4 @@
+import KanderFormal.Proofs.UnifiedWorkflowOrderTxn
 import KanderFormal.Proofs.UnifiedWorkflowReconcile
 import KanderFormal.Proofs.UnifiedWorkflowDetach
 import KanderFormal.Proofs.UnifiedWorkflowReadKeys
@@ -56,6 +57,7 @@ structure UnifiedConfig where
   issueParams : Params
   issueAuthor : Nat
   issueBody : String
+  stopVerified : Nat → Nat → Nat → State → StopTicket → Prop := fun _ _ _ _ _ => False
 
 /-- Review-stage clearance predicate on `JointReviewProgress.JointState`. -/
 def ReviewFlowCleared : JointReviewProgress.JointState → Prop
@@ -423,14 +425,31 @@ def restartOrder (u : UnifiedState) (id : Nat) :=
 transaction may confirm or roll back its bound order. Local receipt writes
 and terminal cleanup remain possible. -/
 def OrderWritable (u : UnifiedState) (next : StartOrderWorkerProgress.JointState) : Prop :=
-  (∃ gs, multiOutcomes u.multiTakeover = some gs) ∨
-  u.startOrder.ord.bgen = 0 ∨
-  next.ord = u.startOrder.ord ∧ next.claim = u.startOrder.claim ∧ next.execRecord = u.startOrder.execRecord
+  OrderFrame u.startOrder next
+
+def applyTxn {lp pm auth} (u : UnifiedState) (id : Nat)
+    (x : OrderTxn lp pm auth u.multiTakeover u.control u.startOrder id) :=
+  { u with
+    multiTakeover := x.board
+    control := x.store u.control
+    startOrder := putFocus u.control u.startOrder id x.next }
+
+/-- An external ticket is checked at the transaction against this exact
+holder, card version and execution ledger. A release consumes the binding. -/
+def StopVerified {lp pm auth mt c f id} (cfg : UnifiedConfig)
+    (x : OrderTxn lp pm auth mt c f id) : Prop :=
+  x.kind = .release → ∃ ticket, x.record.released = some ticket ∧
+    cfg.stopVerified id x.before.claim.gen x.before.cardRev x.record.ledger ticket
 
 /-- Top-level unified workflow transition relation coupling ALL Wave 0–3
 subsystems, `MultiTakeoverProgress`, atomic review+residual completion gates,
 control-plane/maintenance recovery kernels, and `admitFromUnified` → `IssueProviderProgress`. -/
 inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → Prop where
+  | orderTxn {u : UnifiedState} (id : Nat)
+      (txn : OrderTxn cfg.control.ledgerParams cfg.startOrderParams cfg.startOrderAuth
+        u.multiTakeover u.control u.startOrder id)
+      (clear : u.issueSys = none) (ready : WritesReady u.control) (evidence : StopVerified cfg txn) :
+      UnifiedStep cfg u (applyTxn u id txn)
   | executeTaskWrite {u : UnifiedState} (r : ExecutionRequest)
       (x : ExecutionCommit cfg.startOrderParams cfg.startOrderAuth u.multiTakeover (taskOrder u.control u.startOrder r.taskID) r)
       (ok : executeTask cfg.control.ledgerParams cfg.startOrderParams cfg.startOrderAuth
@@ -453,7 +472,7 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
       (h : StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth
         (u.control.otherOrders id) next)
       (bound : OrderClaim u.multiTakeover id (u.control.otherOrders id).claim)
-      (atomic : OrderFrame (u.control.otherOrders id) next ∨ (∃ gs, multiOutcomes u.multiTakeover = some gs))
+      (atomic : OrderFrame (u.control.otherOrders id) next)
       (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with control := putOrder u.control id next }
   | stepStartOrder {u : UnifiedState} {so' : StartOrderWorkerProgress.JointState}
@@ -504,7 +523,8 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
       (hGate : MultiStepRespectsReviewGate u.reviewGateCleared u.multiTakeover mt')
       (hStep : MultiTakeoverModel.MultiTakeoverStep u.multiTakeover mt')
       (recorded : FinishRecorded u.residual u.multiTakeover mt')
-      (ready : WritesReady u.control) :
+      (ready : WritesReady u.control)
+      (sync : OrdersStable u.control u.startOrder u.multiTakeover mt') :
       UnifiedStep cfg u { u with multiTakeover := mt' }
   | stepTargetRewrite {u : UnifiedState} (allowFaults : Bool) {w w' : TargetRewriteProgress.World Nat}
       (hSome : u.targetRewrite = some w)
@@ -651,6 +671,23 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
     (MultiTakeoverModel.goals v.multiTakeover).Sublist (MultiTakeoverModel.goals u.multiTakeover) ∧
     (v.residual.slots.map ResidualProgress.MemberSlot.goal).Sublist (u.residual.slots.map ResidualProgress.MemberSlot.goal) := by
   cases hStep with
+  | orderTxn id txn clear _ =>
+    have old : StartOrderWorkerProgress.JointInv cfg.startOrderParams (taskOrder u.control u.startOrder id) := by
+      unfold taskOrder; split; exact hInv.startOrderInv; exact hInv.linkedInv _
+    have stored := StartOrderWorkerProgress.step_joint_inv old txn.order
+    have hG := (MultiTakeoverProgress.multi_takeover_step_preserves_intent txn.service).1.symm
+    refine ⟨{ hInv with
+      multiInv := MultiTakeoverProgress.step_preserves_inv txn.service hInv.multiInv
+      preDispatchGoals := fun p hp => (hInv.preDispatchGoals p hp).trans hG.symm
+      idsSyncResidual := hInv.idsSyncResidual.trans (step_keys txn.service)
+      goalsSyncResidual := hInv.goalsSyncResidual.trans hG.symm
+      controlInv := { hInv.controlInv with }
+      linkedInv := ?_
+      startOrderInv := ?_
+      issueValid := fun sys h => by simp only [applyTxn] at h; rw [clear] at h; cases h },
+      by dsimp only [applyTxn, OrderTxn.board]; rw [hG]; exact .refl _, .refl _⟩
+    · intro key; dsimp only [applyTxn, OrderTxn.store, putOrder]; split; exact stored; exact hInv.linkedInv _
+    · dsimp only [applyTxn, putFocus]; split; exact stored; exact hInv.startOrderInv
   | reorder id ok _ =>
     have old : StartOrderWorkerProgress.JointInv cfg.startOrderParams (taskOrder u.control u.startOrder id) := by
       unfold taskOrder; split; exact hInv.startOrderInv; exact hInv.linkedInv _
@@ -854,7 +891,7 @@ theorem unifiedStep_startup_publish_protects_leases {cfg : UnifiedConfig} {u v :
         p cfg.control.startupTTL hsl hBefore hAfter id hPh).1
     | _ => simp [putShell, hBefore] at hAfter
   | stepDetach => simp [withoutPeer, hBefore] at hAfter
-  | _ => simp [restartOrder, ExecutionCommit.apply, ExecutionCommit.store, putOrder, publishRun, hBefore] at hAfter
+  | _ => simp [applyTxn, OrderTxn.store, restartOrder, ExecutionCommit.apply, ExecutionCommit.store, putOrder, publishRun, hBefore] at hAfter
 
 /-- Path-level unified safety invariants across ANY finite `UnifiedStep` path.
 Per-base Git CAS maintains `remote.advances = remote.ref` and

@@ -139,6 +139,41 @@ def OnlyDetached (claim : Bool) (u v : UnifiedState) : Prop :=
 def ledgerOwner (e : Event) : ProdWriteEntry :=
   if e.name = "start" then .postTaskClaim else .postTaskExecution
 
+def OnlyOrderTxn (k : OrderTxnKind) (u v : UnifiedState) : Prop :=
+  ∃ (cfg : UnifiedConfig) (id : Nat)
+    (x : OrderTxn cfg.control.ledgerParams cfg.startOrderParams cfg.startOrderAuth
+      u.multiTakeover u.control u.startOrder id),
+    StopVerified cfg x ∧ x.kind = k ∧ v = applyTxn u id x
+
+theorem OnlyOrderTxn.slot_frame {k u v} (h : OnlyOrderTxn k u v)
+    {i : Nat} {m n : MultiTakeoverModel.MemberSlot}
+    (before : u.multiTakeover.members[i]? = some m)
+    (after : v.multiTakeover.members[i]? = some n) :
+    m = n ∨ (n.cardRev = m.cardRev ∧ (k = .bind → n.card.col = 2) ∧
+      (k = .release → n.claim.st = 3 ∧ n.claim.gen = m.claim.gen)) := by
+  obtain ⟨cfg, id, x, _, rfl, rfl⟩ := h
+  by_cases eq : i = x.index
+  · subst i
+    rw [x.slot] at before
+    cases before
+    have lt := (List.getElem?_eq_some_iff.mp x.slot).1
+    simp only [applyTxn, OrderTxn.board, MultiTakeoverModel.setSlot,
+      List.getElem?_set_self lt, Option.some.injEq] at after
+    subst n
+    refine .inr ⟨x.sameRev, ?_, fun h => ⟨?_, x.releaseGen h⟩⟩
+    · intro kind
+      have e := x.effect
+      rw [kind] at e
+      cases e with
+      | bind _ _ _ working => exact working.working
+    · have e := x.effect
+      rw [h] at e
+      cases e with
+      | release _ _ _ _ _ state => exact state
+  · simp only [applyTxn, OrderTxn.board, MultiTakeoverModel.setSlot,
+      List.getElem?_set_ne (Ne.symm eq), before, Option.some.injEq] at after
+    exact .inl after
+
 def OnlyExecutionLedger (entry : ProdWriteEntry) (u v : UnifiedState) : Prop :=
   ∃ (cfg : UnifiedConfig) (r : ExecutionRequest)
     (x : ExecutionCommit cfg.startOrderParams cfg.startOrderAuth u.multiTakeover (taskOrder u.control u.startOrder r.taskID) r),
@@ -433,11 +468,11 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postTaskDecisionHuman | .postTaskDecisionLeader =>
     OnlyCardMgmt u u' ∨ OnlyMtIntakeOrCancel u u'
   | .postTaskDecisionMode => OnlyCardMgmt u u'
-  | .postTaskClaim => OnlyMtClaimAcquire u u' ∨ OnlyDetached true u u' ∨ OnlyExecutionLedger entry u u'
+  | .postTaskClaim => OnlyMtClaimAcquire u u' ∨ OnlyDetached true u u' ∨ OnlyExecutionLedger entry u u' ∨ OnlyOrderTxn .bind u u'
   | .postTaskTakeover => OnlyMtClaimTakeover u u'
   | .postTaskReclaim => OnlyMtClaimReclaim u u'
   | .postTaskRenew => OnlyMtClaimRenew u u'
-  | .postTaskExecution => OnlyMtClaimRelease u u' ∨ OnlyExecutionLedger entry u u'
+  | .postTaskExecution => OnlyMtClaimRelease u u' ∨ OnlyExecutionLedger entry u u' ∨ OnlyOrderTxn .release u u'
   | .postTaskObservation => OnlyServerReceipt u u'
   | .postTaskDeliveries => OnlyDeliveryAttestation u u'
   -- Residual ledger routes (STRICTLY ledger-only: CANNOT touch residual.core or slots!)

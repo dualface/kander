@@ -9,9 +9,10 @@ set_option maxRecDepth 10000
 set_option maxHeartbeats 3000000
 
 private def reviewedGroup := reviewing afterSeal
-
-private def cut := { reviewedGroup with
-  control := putOrder reviewedGroup.control 2 {Prefix.order with inTaskGroup := true} }
+private def todo := { reviewedGroup with multiTakeover := { reviewedGroup.multiTakeover with
+  members := [initSlot 1 .deliver, Prefix.todoAt 2, initSlot 3 .cancel, initSlot 4 .deliver] } }
+private def second := { Prefix.claimed with taskID := 2 }
+private def cut := Prefix.boundAt todo 1 2
 
 private theorem live : WritesReady reviewedGroup.control :=
   ⟨servingControlPlane_ready _ _ _, servingControlPlane_policyBindingReady _ _ _⟩
@@ -21,15 +22,39 @@ private theorem bound : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig)
     .cons (.stepControl (.startupLoad (.finishOpenLoad rfl rfl rfl rfl (by intro id h; cases h))))
       (.cons (.stepControl (.startupLoad (.publishServerReady rfl rfl rfl rfl (by intro id h; cases h))))
         (.nil _))
-  have claim : OrderClaim reviewedGroup.multiTakeover 2 StartOrderWorkerProgress.initJoint.claim :=
-    .current ⟨initSlot 2 .deliver, List.mem_cons_of_mem _ List.mem_cons_self, rfl, rfl, rfl⟩
-  exact (boot.append review_prefix).append
-    (Prefix.linked_path_with witnessUnifiedConfig (by decide) true reviewedGroup 2 (by decide) rfl claim live)
+  have move : UnifiedStep witnessUnifiedConfig reviewedGroup todo := by
+    refine .stepMultiTakeover rfl (by intro h; cases h)
+      (.advanceToTodo (idx := 1) (m := initSlot 2 .deliver) (c' := (Prefix.todoAt 2).card)
+        rfl rfl rfl) (.inl ?_) live (.no_orders (.init (fun _ => rfl)))
+    intro m mem done
+    change m ∈ [initSlot 1 .deliver, Prefix.todoAt 2, initSlot 3 .cancel, initSlot 4 .deliver] at mem
+    simp at mem
+    rcases mem with rfl | rfl | rfl | rfl <;> cases done
+  exact (boot.append review_prefix).append (.cons move
+    (Prefix.bind_at witnessUnifiedConfig todo 1 2 (by decide) rfl rfl (by decide) rfl rfl rfl live))
 
 private theorem onlySecond (id : Nat) (other : id ≠ 2) :
     orderAt cut id = StartOrderWorkerProgress.initJoint := by
-  simp only [orderAt, cut, taskOrder, putOrder, other, false_and, ↓reduceIte]
+  simp only [orderAt, cut, Prefix.boundAt, taskOrder, putOrder, other, false_and, ↓reduceIte]
   split <;> rfl
+
+private theorem stops : StopInputs witnessUnifiedConfig cut := by
+  intro id openOrder m mem key prior found
+  by_cases eq : id = 2
+  · cases eq
+    change m ∈ [initSlot 1 .deliver, second, initSlot 3 .cancel, initSlot 4 .deliver] at mem
+    change some Prefix.pendingRecord = some prior at found
+    cases found
+    simp at mem
+    rcases mem with rfl | rfl | rfl | rfl <;> first | cases key | skip
+    exact ⟨⟨2,1,1,"Executor stopped",true,true⟩,
+      ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩,rfl,rfl,rfl,rfl,rfl⟩
+  · rw [onlySecond _ eq] at openOrder
+    cases openOrder.1
+
+private theorem reachedPrefix : UnifiedProgressPrefix witnessUnifiedConfig cut [.deliver,.cancel,.deliver] :=
+  ⟨⟨witnessInitialUnified, fun _ => rfl, bound⟩, rfl,
+    orders_aligned_follow bound ((NoBindings.init (fun _ => rfl)).aligned)⟩
 
 private def header : UploadHeader :=
   ⟨false,"","",false,"",none,1,"deliver","refs/heads/v2",base,base,target,"g1","exec","coord",1,""⟩
@@ -41,18 +66,12 @@ private theorem phase : PhaseInputs cut.residual.core :=
 
 private theorem pre : UnifiedProgressPreconditions witnessUnifiedConfig cut
     [.deliver,.cancel,.deliver] none .publishedOnly where
-  soTCB := by intro h; cases h
-  linkedTCB := by
-    intro id other created boundGen
-    by_cases eq : id = 2
-    · subst id; exact ⟨by decide, rfl⟩
-    simp only [cut, putOrder, eq, false_and, ↓reduceIte] at created
-    cases created
+  stops := stops
   wrTCB := fun h => (h rfl).elim
   multiTCB := by
     refine .inl ⟨⟨by decide, by decide, by decide, ?_⟩, ?_⟩
     · intro m hm
-      change m ∈ [initSlot 1 .deliver, initSlot 2 .deliver, initSlot 3 .cancel, initSlot 4 .deliver] at hm
+      change m ∈ [initSlot 1 .deliver, second, initSlot 3 .cancel, initSlot 4 .deliver] at hm
       simp at hm
       rcases hm with rfl | rfl | rfl | rfl <;> decide
     · intro p hp; cases hp
@@ -80,16 +99,20 @@ private theorem pre : UnifiedProgressPreconditions witnessUnifiedConfig cut
     simp only [IssueProviderProgress.MissingInput, IssueProviderModel.initForWork]
     decide
 
-/-- Only task two has an order. It has already accepted and bound a
-generation. The full workflow publishes its issue and settles that order
-without manufacturing a foreground order or any other journal. -/
+/-- Only the second member has an active order. Its release is an actual
+task transaction before the suffix that delivers the group and publishes. -/
 theorem second_order_only_converges :
     WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified cut ∧
+    cut.multiTakeover.members[1]? = some second ∧ cut.control.execution 2 = some Prefix.pendingRecord ∧
     cut.startOrder = StartOrderWorkerProgress.initJoint ∧
     (orderAt cut 2).ord = ⟨2,1⟩ ∧ (orderAt cut 2).execRecord = .pending ∧
     (∀ id, id ≠ 2 → orderAt cut id = StartOrderWorkerProgress.initJoint) ∧
     ¬ AllOrdersDrained cut cut ∧
-    ∃ v sys, WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) cut v ∧
+    ∃ w v sys, UnifiedStep witnessUnifiedConfig cut w ∧
+      w.issueSys = none ∧ (orderAt w 2).ord.st = 4 ∧ (orderAt w 2).execRecord = .ended ∧
+      ((w.control.execution 2).bind (·.released)).isSome = true ∧
+      (∃ (i : Nat) (m : MemberSlot), w.multiTakeover.members[i]? = some m ∧ m.taskID = 2 ∧ m.claim.st = 3 ∧ m.claim.gen = 1) ∧
+      WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) w v ∧
       unifiedOutcomes v = some MultiTakeoverProgress.goals4 ∧
       v.issueSys = some sys ∧ IssueProviderModel.satisfies .publishedOnly sys ∧
       AllOrdersDrained cut v ∧ v.startOrder = StartOrderWorkerProgress.initJoint ∧
@@ -97,29 +120,53 @@ theorem second_order_only_converges :
       3 ≤ (orderAt v 2).ord.st ∧ (orderAt v 2).workerPendingOutcome = false := by
   have inv := (unified_safety_invariants bound witnessInitialUnified_inv).1
   have finite := FiniteOrders.follow bound (.empty (fun _ => rfl))
+  have active : OpenBinding (orderAt cut 2) := ⟨rfl, by decide⟩
+  obtain ⟨x,step,_,closed,after,ended,stored,pref,⟨pre'⟩⟩ :=
+    release_prefix inv reachedPrefix rfl pre active
+  let w := applyTxn cut 2 x
+  have read : ∀ j, orderAt w j = if j = 2 then x.next else orderAt cut j :=
+    fun j => read_written_order cut.control cut.startOrder 2 j x.next
+  have row : w.multiTakeover.members[x.index]? = some x.after :=
+    List.getElem?_set_self (List.getElem?_eq_some_iff.mp x.slot).1
+  have gen : x.before.claim.gen = 1 := by
+    have mem := List.mem_of_getElem? x.slot
+    have key := x.identity
+    change x.before ∈ [initSlot 1 .deliver, second, initSlot 3 .cancel, initSlot 4 .deliver] at mem
+    simp at mem
+    rcases mem with eq | eq | eq | eq <;> rw [eq] at key ⊢ <;> first | rfl | cases key
   obtain ⟨v, sys, path, first, orders, _, done, _, issue, sat, -⟩ :=
-    unified_workflow_progress (grant := none) (goal := .publishedOnly) inv finite (.nil _)
-      ⟨⟨witnessInitialUnified, fun _ => rfl, bound⟩, rfl⟩ live pre.soTCB pre.linkedTCB pre.wrTCB
-      (fun _ => ⟨phase, ⟨pre⟩⟩) (fun _ eq => by cases eq)
-  have active : (orderAt cut 2).ord.st ≠ 0 := by decide
-  have second := orders.2 2
-  rw [OrderDrained, ite_eq_right active] at second
-  refine ⟨bound, rfl, rfl, rfl, onlySecond, ?_, v, sys, path, done, issue, sat,
-    orders, first, ?_, ?_, second.2⟩
+    unified_workflow_progress (u := w) (grant := none) (goal := .publishedOnly)
+      (unified_step_preserves_inv step inv).1 (finite.write 2 x.next) (.nil _)
+      pref live pre.wrTCB (fun _ => ⟨phase, ⟨pre'⟩⟩) (fun _ eq => by cases eq)
+  have all : AllOrdersDrained cut v := by
+    refine ⟨orders.1, ?_⟩
+    intro j
+    have d := orders.2 j
+    rw [read] at d
+    split at d
+    · subst j; simpa [OrderDrained,closed,active.1] using d
+    exact d
+  have last := all.2 2
+  simp only [OrderDrained, active.1, Nat.reduceEqDiff, ↓reduceIte] at last
+  have here : orderAt w 2 = x.next := by rw [read, ite_eq_left rfl]
+  refine ⟨bound, rfl, rfl, rfl, rfl, rfl, onlySecond, ?_, w, v, sys, step, rfl,
+    by rw [here,closed], by rw [here,ended], stored, ⟨_,_,row,x.key,?_,?_⟩, path,
+    done,issue,sat,all,first,?_,?_,last.2⟩
   · intro bad
-    have h := (bad.2 2)
-    rw [OrderDrained, ite_eq_right active] at h
-    rcases h.1 with h | h | h | h <;> cases h
+    have h := bad.2 2
+    simp [OrderDrained, active.1] at h
+  · rw [after]; rfl
+  · rw [after]; exact gen
   · intro id other
-    have h := orders.2 id
+    have h := all.2 id
     rw [onlySecond id other] at h
     exact h
-  · have h := second.1
+  · have h := last.1
     omega
 
 def audited : List Lean.Name := [
   ``FiniteOrders.empty, ``FiniteOrders.write, ``FiniteOrders.follow,
-  ``lift_linked_order_path, ``drain_linked_orders, ``Prefix.linked_path_with,
+  ``lift_linked_order_path, ``drain_linked_orders,
   ``review_prefix, ``second_order_only_converges
 ]
 

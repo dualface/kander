@@ -39,7 +39,7 @@ private theorem prefixPath : Path (UnifiedStep cfg) seed start := by
     prepare_init_prefix cleared.multiTakeover.bounds [.deliver] 1 (by decide) (by decide) 1 (by decide)
   have sealedStep : MultiTakeoverStep prepared reviewed := .sealReview rfl (by decide) memberReady
   have before := before_commits (initialState_inv _ _ _) (prep.append (.cons sealedStep (.nil _))) (fun _ => rfl)
-  exact boot.append (.cons gate (lift_before_finish_path rfl rfl before ready))
+  exact boot.append (.cons gate (lift_before_finish_path rfl rfl (.init (fun _ => rfl)) before ready))
 
 private theorem seed_inv : UnifiedInv cfg seed :=
   { Prefix.seed_inv witnessUnifiedConfig true with
@@ -66,7 +66,7 @@ private theorem atBoard {s t : MultiState} (hs : s.members = reviewed.members)
     intro m hm done
     change m ∈ t.members at hm
     rw [ht, ← hs] at hm
-    exact ⟨m, hm, rfl, done⟩)) ready
+    exact ⟨m, hm, rfl, done⟩)) ready (.same_members (ht.trans hs.symm))
 
 private theorem claim : ProdStep cfg p owner := by
   have k : CoordEvent reviewed owned ⟨"claim", [boolV false, natV 0, natV 0, boolV false,

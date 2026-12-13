@@ -80,7 +80,7 @@ theorem detached_task_claims_independently :
         intro m mem hd
         rcases MultiTakeoverProgress.mem_setSlot_iff mem with rfl | old
         · cases hd
-        · exact ⟨m, old, rfl, hd⟩)) ready
+        · exact ⟨m, old, rfl, hd⟩)) ready (.no_orders (.init (fun _ => rfl)))
   have path : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) u v :=
     .cons next (.cons claim (.cons group (.nil _)))
   obtain ⟨_, denied, snapshot, pairs⟩ := absent_peer_stays_out path (id := 4) (by decide)
@@ -107,7 +107,7 @@ theorem detached_task_claims_independently :
       (by rw [ServerGroupLease.step_expire]; rfl)) (Nat.le_refl 190)
       (.stepMultiTakeover rfl (by intro h; cases h)
         (.expireCoord (by rw [ServerGroupLease.step_expire]; rfl))
-        (.inl (fun m mem done => ⟨m,mem,rfl,done⟩)) ready))
+        (.inl (fun m mem done => ⟨m,mem,rfl,done⟩)) ready (.same_members rfl)))
   exact ⟨q, rfl, ok, (core_write_refines ok).1, rfl, rfl, moveStep, soloStep,
     solo, rfl, .cons moveStep (.cons soloStep (.nil _)),
     valid,rfl,rfl,rfl,rfl,rfl,rfl,rfl,⟨_,boundary,rfl,rfl,rfl⟩,v, path, rfl,

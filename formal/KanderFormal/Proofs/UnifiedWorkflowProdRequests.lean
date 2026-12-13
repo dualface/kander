@@ -1,3 +1,4 @@
+import KanderFormal.Proofs.UnifiedWorkflowDispatchChecks
 import KanderFormal.Proofs.UnifiedWorkflowRewriteWitness
 import KanderFormal.Proofs.UnifiedWorkflowMembership
 import KanderFormal.Proofs.UnifiedWorkflowProdClock
@@ -94,7 +95,7 @@ theorem removed_peer_excluded {cfg : UnifiedConfig} {u v : UnifiedState}
 namespace CoreExamples
 
 private def cfg := Prefix.config witnessUnifiedConfig
-private def live := Prefix.running witnessUnifiedConfig true Prefix.claimed
+private def live := Prefix.plain witnessUnifiedConfig true
 private def p := fromUnified live 100 (fun _ => 130)
 
 def AtFirstClaim : Prop :=
@@ -102,7 +103,7 @@ def AtFirstClaim : Prop :=
   ProdWellFormed cfg p
 
 private theorem reached : AtFirstClaim := by
-  have path := Prefix.claim_path witnessUnifiedConfig true
+  have path := Prefix.plain_path witnessUnifiedConfig true
   exact ⟨path, fromUnified_wf (unified_safety_invariants path (Prefix.seed_inv _ _)).1 _ _⟩
 
 def after (s : ProdState) (r : CoreWrite) : ProdState :=
@@ -175,16 +176,21 @@ private def att : Attestation := ⟨0, 1, 1, 1, 1, true, false⟩
 private def reviewed := { live with multiTakeover := { live.multiTakeover with
   members := [MultiTakeoverProgress.reviewSlot 1 .deliver] } }
 
-private theorem submit : UnifiedStep cfg (project p) reviewed := by
-  have hs : MultiTakeoverStep live.multiTakeover reviewed.multiTakeover :=
+private def submitted (spec : TaskGit) := { live with multiTakeover := { live.multiTakeover with
+  members := [{ MultiTakeoverProgress.reviewSlot 1 .deliver with git := spec }] } }
+
+private theorem submitSpec (spec : TaskGit) (valid : spec.valid = true) : UnifiedStep cfg (project p) (submitted spec) := by
+  have hs : MultiTakeoverStep live.multiTakeover (submitted spec).multiTakeover :=
     .submitMember (idx := 0) (m := Prefix.claimed) (c' := ⟨3, true, 0, false⟩)
       (dl' := ⟨1, 1, 2, 1, true⟩) 1 1 rfl rfl rfl
       (by rw [ServerClaim.step_write]; rfl) (by rw [ServerClaim.step_standing]; rfl)
-      rfl (by rw [ServerDelivery.step_publish]; rfl) (by decide)
-  refine .stepMultiTakeover rfl (by intro h; cases h) hs (.inl ?_) liveReady
+      rfl (by rw [ServerDelivery.step_publish]; rfl) (by decide) spec valid
+  refine .stepMultiTakeover rfl (by intro h; cases h) hs (.inl ?_) liveReady (.no_orders (.init (fun _ => rfl)))
   intro m mem done
   obtain rfl := List.mem_singleton.mp mem
   cases done
+
+private theorem submit : UnifiedStep cfg (project p) reviewed := submitSpec (MultiTakeoverProgress.reviewGit 1) (by decide)
 
 set_option maxRecDepth 6000 in
 theorem deliveries_do_not_submit :
@@ -206,7 +212,9 @@ theorem deliveries_do_not_submit :
 
 private def taskOne (action : ExecutionAction) : CoreWrite := .execute ⟨0, 1, 1, 1, action⟩
 private def begin : CoreWrite := taskOne (.start 0 true)
-private def started := after p begin
+private def started := fromUnified (Prefix.running witnessUnifiedConfig true Prefix.claimed) 100 (fun _ => 130)
+private theorem startPath : WorkflowProgress.Path (UnifiedStep cfg) (Prefix.seed witnessUnifiedConfig true)
+    (project started) := Prefix.claim_path witnessUnifiedConfig true
 private def rollback : CoreWrite := taskOne (.rollback 1 1 true true 0 0)
 private def unresolved : CoreWrite := taskOne (.unresolve 1 1 true false)
 private def ledger (s : ProdState) : State :=
@@ -217,7 +225,8 @@ private def status (s : ProdState) :=
 set_option maxRecDepth 6000 in
 set_option maxHeartbeats 2000000 in
 theorem ledger_rollback_and_fences :
-    AtFirstClaim ∧ evalProdWrite cfg p (.core begin) = .accepted started ∧
+    WorkflowProgress.Path (UnifiedStep cfg) (Prefix.seed witnessUnifiedConfig true) (project started) ∧
+    ProdRefused cfg started (.core begin) .invalidTransition started ∧
     status started = some (enumV 1) ∧
     evalProdWrite cfg started (.core rollback) = .accepted (after started rollback) ∧
     status (after started rollback) = some (enumV 4) ∧
@@ -235,10 +244,11 @@ theorem ledger_rollback_and_fences :
       .invalidTransition started ∧
     ProdRefused cfg p (.routeDispatch .postTaskExecution none receipt) .routeDisallowed p := by
   have hs : UnifiedStep cfg (project p) receipt := registration_not_receipt.2.2.2.1
-  refine ⟨reached, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, refuse_wrong_handler hs ?_⟩
+  refine ⟨startPath, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, refuse_wrong_handler hs ?_⟩
   intro h
-  rcases h with rel | ⟨_, _, _, _, _, eq⟩
+  rcases h with rel | ⟨_, _, _, _, _, eq⟩ | ⟨_,_,_,_,_,eq⟩
   · cases congrArg (fun u => lookup "otherScopeWrites" u.control.serverReceipt) rel.1
+  · cases congrArg (fun u => lookup "otherScopeWrites" u.control.serverReceipt) eq
   · cases congrArg (fun u => lookup "otherScopeWrites" u.control.serverReceipt) eq
 
 private def accepts (s : ProdState) (op : ExecutionAction) : Prop :=
@@ -248,7 +258,8 @@ private def accepts (s : ProdState) (op : ExecutionAction) : Prop :=
 set_option maxRecDepth 6000 in
 set_option maxHeartbeats 3000000 in
 theorem ledger_execution_actions :
-    AtFirstClaim ∧ evalProdWrite cfg p (.core begin) = .accepted started ∧
+    WorkflowProgress.Path (UnifiedStep cfg) (Prefix.seed witnessUnifiedConfig true) (project started) ∧
+    ProdRefused cfg started (.core begin) .invalidTransition started ∧
     ProdRefused cfg started (.core (taskOne (.confirm 1 true false))) .invalidTransition started ∧
     accepts started (.window 1) ∧ accepts started (.session 1) ∧
     accepts started (.workspace 1 1 true true) ∧
@@ -257,7 +268,7 @@ theorem ledger_execution_actions :
     status (after started unresolved) = some (enumV 3) ∧
     accepts (after started unresolved) (.adopt 1 true true) ∧
     status (after (after started unresolved) (taskOne (.adopt 1 true true))) = some (enumV 2) :=
-  ⟨reached, rfl, rfl, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, rfl, rfl, rfl, ⟨rfl, rfl⟩, rfl⟩
+  ⟨startPath, rfl, rfl, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, rfl, rfl, rfl, ⟨rfl, rfl⟩, rfl⟩
 
 open StartOrderWorkerProgress in
 set_option maxRecDepth 8000 in
@@ -277,16 +288,15 @@ theorem ledger_confirmation :
     .current ⟨Prefix.claimed, List.mem_cons_self, rfl, rfl, rfl⟩
   have a : UnifiedStep cfg u launch :=
     .stepStartOrder (.childSaveLaunchingReceipt rfl rfl rfl ⟨rfl, by decide⟩)
-      claimed (.inr (.inr ⟨rfl, rfl, rfl⟩)) liveReady
+      claimed (.inr ⟨rfl, rfl, rfl⟩) liveReady
   have b : UnifiedStep cfg launch sent :=
     .stepStartOrder (.childSaveSent rfl rfl rfl rfl)
-      claimed (.inr (.inr ⟨rfl, rfl, rfl⟩)) liveReady
+      claimed (.inr ⟨rfl, rfl, rfl⟩) liveReady
   have d : UnifiedStep cfg sent agent :=
     .stepStartOrder (.childStartAgentProcess rfl rfl rfl ⟨rfl, by decide⟩ rfl rfl)
-      claimed (.inr (.inr ⟨rfl, rfl, rfl⟩)) liveReady
-  have e := (core_write_refines (req := begin) ledger_rollback_and_fences.2.1).2
+      claimed (.inr ⟨rfl, rfl, rfl⟩) liveReady
   exact ⟨fromUnified agent 100 (fun _ => 130),
-    reached.1.append (.cons e (.cons a (.cons b (.cons d (.nil _))))), ⟨rfl, rfl⟩, rfl, rfl, rfl, rfl⟩
+    startPath.append (.cons a (.cons b (.cons d (.nil _)))), ⟨rfl, rfl⟩, rfl, rfl, rfl, rfl⟩
 
 open DynamicRosterProgress in
 def removal (claimed : Bool) : CoreWrite :=
@@ -325,7 +335,7 @@ private theorem group_path :
     .claimCoord (gl' := ⟨1, 1, true⟩) 0 true true (by rw [ServerGroupLease.step_claim]; rfl)
   exact openPath.append (.cons (.stepMultiTakeover rfl (by intro h; cases h) claim
     (.inl fun m hm hd => ⟨m, hm, rfl, hd⟩)
-    ⟨servingControlPlane_ready _ _ _, servingControlPlane_policyBindingReady _ _ _⟩) (.nil _))
+    ⟨servingControlPlane_ready _ _ _, servingControlPlane_policyBindingReady _ _ _⟩ (.same_members rfl)) (.nil _))
 
 set_option maxRecDepth 10000 in
 set_option maxHeartbeats 3000000 in
@@ -397,17 +407,15 @@ private def ticket (idx id : Nat) (a : ExecutionAction) : CoreWrite :=
 private def secondStart := ticket 1 2 (.start 0 true)
 private def undo := ExecutionAction.rollback 1 1 true true 0 0
 
-def activePair : UnifiedState :=
+private def twoTodo : UnifiedState :=
   { groupOpen with
-    control := putOrder groupOpen.control 2 Prefix.order
     multiTakeover := { groupOpen.multiTakeover with
-      members := [Prefix.claimed, { Prefix.claimed with taskID := 2 },
-        initSlot 3 .cancel, initSlot 4 .deliver] }
-    startOrder := Prefix.order
+      members := [Prefix.todoAt 1, Prefix.todoAt 2, initSlot 3 .cancel, initSlot 4 .deliver] }
     workerReq := { WorkerRequestProgress.initJoint with claim := Prefix.claimed.claim } }
 
+def activePair := Prefix.boundAt (Prefix.boundAt twoTodo 0 1) 1 2
 def pair := fromUnified activePair 100 (fun _ => 130)
-def both := after (after pair begin) secondStart
+def both := pair
 
 set_option maxRecDepth 8000 in
 set_option maxHeartbeats 3000000 in
@@ -426,38 +434,33 @@ theorem pair_reached :
       linkedInv := fun _ => StartOrderWorkerProgress.init_joint_inv _
       startOrderInv := StartOrderWorkerProgress.init_joint_inv _
       workerReqInv := WorkerRequestProgress.init_joint_inv _ _ _ _ }
-  have order := Prefix.local_path_from witnessUnifiedConfig groupOpen ready
-    (.current ⟨initSlot 1 .deliver, rfl, rfl, rfl⟩)
-    (.current ⟨initSlot 1 .deliver, List.mem_cons_self, rfl, rfl, rfl⟩)
-  let once := { groupOpen with startOrder := Prefix.order, workerReq := { WorkerRequestProgress.initJoint with claim := Prefix.claimed.claim } }
-  have order2 := Prefix.linked_path_from witnessUnifiedConfig once 2 (by decide) rfl
-    (.current ⟨initSlot 2 .deliver, List.mem_cons_of_mem _ List.mem_cons_self, rfl, rfl, rfl⟩) ready
   let first := initSlot 1 .deliver
   let second := initSlot 2 .deliver
   let todo1 := { first with card := ⟨1, true, 0, false⟩ }
   let todo2 := { second with card := ⟨1, true, 0, false⟩ }
-  let state := fun m n => { activePair with multiTakeover := { groupOpen.multiTakeover with
+  let state := fun m n => { twoTodo with multiTakeover := { groupOpen.multiTakeover with
     members := [m, n, initSlot 3 .cancel, initSlot 4 .deliver] } }
   have move : ∀ m n x y, MultiTakeoverStep (state m n).multiTakeover (state x y).multiTakeover →
       x.card.col ≠ 4 → y.card.col ≠ 4 → UnifiedStep cfg (state m n) (state x y) := by
     intro m n x y step hx hy
-    refine .stepMultiTakeover rfl (by intro h; cases h) step (.inl ?_) ready
+    refine .stepMultiTakeover rfl (by intro h; cases h) step (.inl ?_) ready (.no_orders (.init (fun _ => rfl)))
     intro slot member done
     change slot ∈ [x,y,initSlot 3 .cancel,initSlot 4 .deliver] at member
     simp at member
     rcases member with rfl | rfl | rfl | rfl <;> contradiction
   have a := move first second todo1 second
     (.advanceToTodo (idx := 0) (m := first) (c' := todo1.card) rfl rfl rfl) (by decide) (by decide)
-  have b := move todo1 second Prefix.claimed second
-    (.claimMember (idx := 0) (m := todo1) (c' := Prefix.claimed.card)
-      (cl' := Prefix.claimed.claim) rfl rfl rfl rfl) (by decide) (by decide)
-  have c := move Prefix.claimed second Prefix.claimed todo2
+  have b := move todo1 second todo1 todo2
     (.advanceToTodo (idx := 1) (m := second) (c' := todo2.card) rfl rfl rfl) (by decide) (by decide)
-  have d := move Prefix.claimed todo2 Prefix.claimed { Prefix.claimed with taskID := 2 }
-    (.claimMember (idx := 1) (m := todo2) (c' := Prefix.claimed.card)
-      (cl' := Prefix.claimed.claim) rfl rfl rfl rfl) (by decide) (by decide)
+  have worker : UnifiedStep cfg groupOpen (state first second) :=
+    .stepWorkerRequest (wr' := twoTodo.workerReq)
+      (.claimTask rfl (by rw [ServerClaim.step_claim]; rfl))
+      (.current ⟨first,rfl,rfl,rfl⟩) ready
+  have firstPath := Prefix.bind_at cfg twoTodo 0 1 (by decide) rfl rfl (by decide) rfl rfl rfl ready
+  have secondPath := Prefix.bind_at cfg (Prefix.boundAt twoTodo 0 1) 1 2
+    (by decide) rfl rfl (by decide) rfl rfl rfl ready
   have path : WorkflowProgress.Path (UnifiedStep cfg) groupSeed activePair :=
-    ((boot.append order).append order2).append (.cons a (.cons b (.cons c (.cons d (.nil _)))))
+    (boot.append (.cons worker (.cons a (.cons b (.nil _))))).append (firstPath.append secondPath)
   exact ⟨path, fromUnified_wf (unified_safety_invariants path initial).1 _ _⟩
 
 private def snapshot (s : ProdState) :=
@@ -473,6 +476,7 @@ set_option maxRecDepth 10000 in
 set_option maxHeartbeats 3000000 in
 theorem rollback_isolated :
     WorkflowProgress.Path (UnifiedStep cfg) groupSeed (project both) ∧ ProdWellFormed cfg both ∧
+    ProdRefused cfg both (.core secondStart) .invalidTransition both ∧
     ProdRefused cfg both (.core (ticket 0 2 undo)) .invalidTransition both ∧
     ProdRefused cfg both (.core (ticket 1 1 undo)) .invalidTransition both ∧
     evalProdWrite cfg both (.core rollback) = .accepted (after both rollback) ∧
@@ -486,10 +490,7 @@ theorem rollback_isolated :
     ledgerStatus (after both (ticket 1 2 undo)) 2 = some (enumV 4) ∧
     (readView (after both (ticket 1 2 undo))).order.st = 2 ∧
     ProdRefused cfg (after both rollback) (.core rollback) .invalidTransition (after both rollback) := by
-  have first := core_write_refines (cfg := cfg) (p := pair) (q := after pair begin) (req := begin) rfl
-  have second := core_write_refines (cfg := cfg) (p := after pair begin) (q := both) (req := secondStart) rfl
-  have wf := (prod_step_refines_unified (prod_step_refines_unified pair_reached.2 first.1).1 second.1).1
-  exact ⟨pair_reached.1.append (.cons first.2 (.cons second.2 (.nil _))), wf,
+  exact ⟨pair_reached.1, pair_reached.2, rfl,
     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /- The child could legally roll back in isolation. The generic worker
@@ -506,13 +507,12 @@ theorem order_only_rollback_refused :
   refine ⟨.childRollbackUnlaunched (cl' := ⟨false,4,1,true⟩) (ord' := ⟨4,1⟩)
     (.inl rfl) (.inl rfl) (by decide) rfl rfl rfl, ?_,
     refuse_wrong_handler (core_write_refines ledger_rollback_and_fences.2.2.2.1).2 ?_⟩
-  · rintro (⟨_, done⟩ | unbound | ⟨same, _⟩)
-    · cases done
+  · rintro (⟨unbound, _⟩ | ⟨same, _⟩)
     · cases unbound
     · cases same
   · intro eq; cases congrArg (fun s => s.startOrder.ord.st) eq
 
-private def beforeReview := Prefix.running witnessUnifiedConfig false Prefix.claimed
+private def beforeReview := Prefix.plain witnessUnifiedConfig false
 private def inReview := { beforeReview with multiTakeover := reviewed.multiTakeover }
 private def reviewState := fromUnified inReview 100 (fun _ => 130)
 private def prep : PrepareRequest := ⟨⟨17, 1, 33, 1, [(1, 2, 1)], 1, 55⟩, 8, 72, 72, 1, false, true, 63⟩
@@ -536,11 +536,11 @@ private theorem readyForReview :
       (.submitMember (idx := 0) (m := Prefix.claimed) (c' := ⟨3, true, 0, false⟩)
         (dl' := ⟨1, 1, 2, 1, true⟩) 1 1 rfl rfl rfl
         (by rw [ServerClaim.step_write]; rfl) (by rw [ServerClaim.step_standing]; rfl)
-        rfl (by rw [ServerDelivery.step_publish]; rfl) (by decide)) (.inl ?_) liveReady
+        rfl (by rw [ServerDelivery.step_publish]; rfl) (by decide) (MultiTakeoverProgress.reviewGit 1) (by decide)) (.inl ?_) liveReady (.no_orders (.init (fun _ => rfl)))
     intro m mem done
     obtain rfl := List.mem_singleton.mp mem
     cases done
-  have path := (Prefix.claim_path witnessUnifiedConfig false).append (.cons step (.nil _))
+  have path := (Prefix.plain_path witnessUnifiedConfig false).append (.cons step (.nil _))
   exact ⟨path, fromUnified_wf (unified_safety_invariants path (Prefix.seed_inv _ _)).1 _ _⟩
 
 set_option maxRecDepth 8000 in
@@ -633,12 +633,11 @@ theorem pending_delivery_blocks_mirror :
     v.checkpoint = Coordinator.enc ⟨true,2,1,true,1⟩ ∧
     v.mirrors = [(1, CoordinatorMember.enc (denied 1))] ∧
     synced.multiTakeover.members = owned.multiTakeover.members := by
-  have start := (core_write_refines (req := begin) ledger_rollback_and_fences.2.1).2
   have lease : UnifiedStep cfg (project started) owned :=
     .stepMultiTakeover rfl (by intro h; cases h)
       (.claimCoord 0 true true (by rw [ServerGroupLease.step_claim]; rfl))
-      (.inl fun m mem hd => ⟨m, mem, rfl, hd⟩) liveReady
-  exact ⟨reached.1.append (.cons start (.cons lease (.nil _))),
+      (.inl fun m mem hd => ⟨m, mem, rfl, hd⟩) liveReady (.same_members rfl)
+  exact ⟨startPath.append (.cons lease (.nil _)),
     .reconcile failed denied reconcile_ok liveReady, .inl (.inr ⟨_,failed,denied,reconcile_ok,rfl⟩),
     rfl, rfl, rfl⟩
 
@@ -691,7 +690,7 @@ theorem working_delivery_refused :
   have lease : UnifiedStep cfg (project p) beforeFirst :=
     .stepMultiTakeover rfl (by intro h; cases h)
       (.claimCoord 0 true true (by rw [ServerGroupLease.step_claim]; rfl))
-      (.inl fun m mem hd => ⟨m, mem, rfl, hd⟩) liveReady
+      (.inl fun m mem hd => ⟨m, mem, rfl, hd⟩) liveReady (.same_members rfl)
   have failedStep := CoordinatorMember.step_block cfg.control.checkpointParams
     ⟨0,0,0,0,false,false⟩ (by simp [CoordinatorMember.Fits])
   refine ⟨reached.1.append (.cons lease (.nil _)), rfl, ?_, ?_, rfl⟩
@@ -719,8 +718,8 @@ theorem first_delivery_verified :
     result.mirror.version = 1 ∧
     (∀ next, CheckedReconcile cfg.control.checkpointParams mt reviewed.roster reviewed.control
       { q with checks := [] } next → next 1 = denied 1) ∧
-    firstDelivery ⟨"", "v2", "", none⟩ (MultiTakeoverProgress.reviewSlot 1 .deliver) q report = false ∧
-    firstDelivery ⟨"v2", "v2", "", none⟩ (MultiTakeoverProgress.reviewSlot 1 .deliver) q report = false ∧
+    firstDelivery { MultiTakeoverProgress.reviewSlot 1 .deliver with git := ⟨"","v2"⟩ } q report = false ∧
+    firstDelivery { MultiTakeoverProgress.reviewSlot 1 .deliver with git := ⟨"v2","v2"⟩ } q report = false ∧
     commitValid "deadbeef" = false ∧ commitValid "ABCDEF1234567890abcdef1234567890abcdef12" = false ∧
     deliveryAllowed reviewed.control (MultiTakeoverProgress.reviewSlot 1 .deliver)
       {q with checks := [({verdict with taskID := 2},true)]} = false ∧
@@ -729,7 +728,7 @@ theorem first_delivery_verified :
   have lease : UnifiedStep cfg reviewed afterSubmit :=
     .stepMultiTakeover rfl (by intro h; cases h)
       (.claimCoord 0 true true (by rw [ServerGroupLease.step_claim]; rfl))
-      (.inl fun m mem hd => ⟨m, mem, rfl, hd⟩) liveReady
+      (.inl fun m mem hd => ⟨m, mem, rfl, hd⟩) liveReady (.same_members rfl)
   have checked : CheckedReconcile cfg.control.checkpointParams afterSubmit.multiTakeover
       reviewed.roster reviewed.control (observation 2) accepted := by
     refine ⟨?_, rfl, by decide, by decide, rfl, ?_, ?_, ?_⟩
@@ -749,6 +748,57 @@ theorem first_delivery_verified :
   exact CoordinatorMember.enc_inj (Option.some.inj (ev.symm.trans
     (CoordinatorMember.step_block cfg.control.checkpointParams
       ⟨0,0,0,0,false,false⟩ (by simp [CoordinatorMember.Fits]))))
+
+private def renamed : MemberSlot :=
+  { MultiTakeoverProgress.reviewSlot 1 .deliver with git := ⟨"task/replacement", "v2"⟩ }
+
+private def differentBranch :=
+  { reviewed with multiTakeover := { reviewed.multiTakeover with members := [renamed] } }
+
+private def differentLease :=
+  { differentBranch with multiTakeover := { differentBranch.multiTakeover with coord := ⟨1,1,true⟩ } }
+
+/- Identical task ID, generation, revision and commit, different submitted
+branch. A successful check on the old branch cannot authorize this write. -/
+set_option maxRecDepth 12000 in
+set_option maxHeartbeats 6000000 in
+theorem stale_branch_blocks_delivery :
+    let mt := differentLease.multiTakeover
+    let q := observation 2
+    let result := reconcileResult mt differentLease.roster q denied
+    WorkflowProgress.Path (UnifiedStep cfg) (Prefix.seed witnessUnifiedConfig true)
+      { differentLease with multiTakeover := result } ∧
+    q.rows = observationRows mt q ∧ result.mirror.deliveries 1 = none ∧
+    deliveryAllowed differentLease.control renamed q = false ∧
+    deliveryAllowed differentLease.control renamed
+      {q with checks := [({verdict with branch := renamed.git.branch},true)]} = true ∧
+    deliveryAllowed differentLease.control renamed
+      {q with checks := [({verdict with branch := renamed.git.branch, target := "old"},true)]} = false ∧
+    (∀ next, CheckedReconcile cfg.control.checkpointParams mt differentLease.roster
+      differentLease.control q next → next 1 = denied 1) := by
+  have lease : UnifiedStep cfg differentBranch differentLease :=
+    .stepMultiTakeover rfl (by intro h; cases h)
+      (.claimCoord 0 true true (by rw [ServerGroupLease.step_claim]; rfl))
+      (.inl fun m mem hd => ⟨m, mem, rfl, hd⟩) liveReady (.same_members rfl)
+  have refused := CoordinatorMember.step_block cfg.control.checkpointParams
+    ⟨0,0,0,0,false,false⟩ (by simp [CoordinatorMember.Fits])
+  have checked : CheckedReconcile cfg.control.checkpointParams differentLease.multiTakeover
+      differentLease.roster differentLease.control (observation 2) denied := by
+    refine ⟨?_, rfl, by decide, by decide, rfl, ?_, ?_, ?_⟩
+    · rw [ServerGroupLease.step_require]; rfl
+    · intro m mem _
+      change m ∈ [renamed] at mem
+      obtain rfl := List.mem_singleton.mp mem
+      exact refused
+    · dsimp only; rw [Coordinator.step_reconcile _ _ (by decide) (by decide)]; rfl
+    · rw [ServerGroupLease.step_writeAfter]; rfl
+  refine ⟨reached.1.append (.cons (submitSpec renamed.git (by decide)) (.cons lease
+    (.cons (.reconcile (observation 2) denied checked liveReady) (.nil _)))),
+    rfl,rfl,rfl,rfl,rfl,?_⟩
+  intro next h
+  have ev := h.verified renamed (by exact List.mem_singleton_self _) rfl
+  exact CoordinatorMember.enc_inj (Option.some.inj (ev.symm.trans refused))
+
 private def requesting := { activePair with workerReq :=
   { activePair.workerReq with req := ⟨1,1,1,false,0⟩, noteKind := .none } }
 
@@ -803,14 +853,17 @@ end CoreExamples
 def transactionAudited : List Lean.Name := [
   ``ExecutionCommit.sibling_unchanged, ``ExecutionCommit.rollback_restores_todo,
   ``CoreExamples.order_only_rollback_refused, ``ExecutionCommit.preserve, ``ExecutionCommit.recorded, ``OnlyExecutionLedger.claim_frame,
-  ``OnlyExecutionLedger.fence_frame, ``retry_no_rewrite, ``Prefix.local_path_from,
+  ``OnlyOrderTxn.slot_frame, ``OnlyExecutionLedger.fence_frame, ``retry_no_rewrite, ``Prefix.bind_at,
   ``CoreExamples.ledger_confirmation, ``CoreExamples.pair_reached, ``CoreExamples.rollback_isolated,
   ``CoreExamples.prepare_creates_readable_run, ``CoreExamples.retry_authenticates_frozen_batch,
   ``CoreExamples.wrong_runtime_route
 ]
 
 def requestAudited : List Lean.Name := [
-  ``CoreExamples.working_delivery_refused, ``CoreExamples.first_delivery_verified,
+  ``DispatchChecks.settled_round_adopted, ``DispatchChecks.stale_receipts_rejected,
+  ``DispatchChecks.invalid_card_fields, ``MultiTakeoverProgress.finish_prefix_with,
+  ``MultiTakeoverProgress.finish_slot_at, ``MultiTakeoverProgress.reviewGit_valid,
+  ``CoreExamples.working_delivery_refused, ``CoreExamples.first_delivery_verified, ``CoreExamples.stale_branch_blocks_delivery,
   ``CoreExamples.orders_by_id, ``CoreExamples.requests_by_task, ``CanReorder.scope, ``CanReorder.inv,
   ``mirror_epoch_not_ahead, ``claim_checkpoint_read,
   ``mirror_change_checked, ``block_requires_evidence,

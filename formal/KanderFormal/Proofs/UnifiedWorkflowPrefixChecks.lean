@@ -1,3 +1,4 @@
+import KanderFormal.Proofs.UnifiedWorkflowOrderBinding
 import KanderFormal.Proofs.UnifiedWorkflowNegatives
 
 /-! Reachable counterexamples to dropping the cross-subsystem checks. A
@@ -12,6 +13,7 @@ private def two : Params := fun _ => 2
 
 def config (cfg : UnifiedConfig) : UnifiedConfig :=
   { cfg with
+    control := {cfg.control with ledgerParams := fun _ => 8}
     preRqP := fun _ => 8
     startOrderParams := two, wrClP := two, dynReopenDoneAnchor := fun _ => none
     targetRewriteTCB := {
@@ -52,7 +54,6 @@ private def residual (clear : Bool) : ResidualProgress.UnifiedState :=
     [⟨"t1", "g1", .deliver, true, [], true, false, 0, 0, none, false, false, none, none⟩],
     ⟨some "activation", 1, fun _ => some .review, fun _ => none, ["t1"]⟩⟩
 
-private def first : ServerClaim.Cl := ⟨true, 2, 1, true⟩
 private def mt0 := initialState ⟨2, 2, 2, 4, 2, 2, 2⟩ [.deliver] 1
 private def pub := ReviewPublicationProgress.initialPub (fun _ => ⟨1, first, 1, 1⟩)
 private def rewrite := TargetRewriteProgress.initialWorld 3 0 1
@@ -115,147 +116,106 @@ private theorem boot (cfg : UnifiedConfig) (clear : Bool) :
 private theorem on (cfg : UnifiedConfig) (clear : Bool) : WritesReady (serving cfg clear).control :=
   ⟨servingControlPlane_ready _ _ _, servingControlPlane_policyBindingReady _ _ _⟩
 
-open StartOrderWorkerProgress in
-def order : JointState :=
-  { initJoint with
-    ord := ⟨2, 1⟩, hostOnline := true, workerKnown := true, child := .fresh, allocation := .ready
-    receipt := .claimPending, claimKeyFrozen := true, claim := first, execRecord := .pending
-    receiptGen := 1 }
-
-private def claimedLocal (cfg : UnifiedConfig) (clear : Bool) : UnifiedState :=
-  { serving cfg clear with
-    startOrder := order, workerReq := { WorkerRequestProgress.initJoint with claim := first } }
-
-private theorem fresh : ShellClaim mt0 ⟨false, 0, 0, false⟩ :=
-  .current ⟨initSlot 1 .deliver, rfl, rfl, rfl⟩
-
-open StartOrderWorkerProgress in
-private theorem bind_path (cfg : UnifiedConfig) (room : 1 ≤ cfg.startOrderParams "maxGen") (group : Bool) (atOrder : JointState → UnifiedState)
-    (lift : ∀ {s t}, JointStep cfg.startOrderParams cfg.startOrderAuth s t → s.ord.bgen = 0 →
-      s.claim = initJoint.claim → UnifiedStep cfg (atOrder s) (atOrder t)) :
-    WorkflowProgress.Path (UnifiedStep cfg) (atOrder initJoint) (atOrder {order with inTaskGroup := group}) := by
-  let a := cfg.startOrderAuth
-  let s1 := { initJoint with ord := ⟨1, 0⟩, inTaskGroup := group }
-  have e1 : JointStep cfg.startOrderParams a initJoint s1 :=
-    .createOrder group (by rw [StartOrder.step_create]; rfl) (by simp [initJoint])
-  let s2 := { s1 with ord := ⟨2, 0⟩, hostOnline := true, workerKnown := true, workerQueued := true }
-  have e2 : JointStep cfg.startOrderParams a s1 s2 :=
-    .workerAcceptAndQueue
-      (wg1 := { wgZero with takeAction := 1 }) (wg2 := { wgZero with takeAction := 1, queueAction := 1 })
-      (by rw [WorkerGuards.hostTakeOrder_spec cfg.startOrderParams wgZero true 0 (by decide)]; rfl) rfl
-      (by rw [StartOrder.step_accept]; rfl)
-      (by rw [WorkerGuards.hostQueueOrder_spec]; rfl) rfl rfl
-  let s3 := { s2 with workerQueued := false, child := .fresh, receipt := .prepared }
-  have e3 : JointStep cfg.startOrderParams a s2 s3 :=
-    .workerSpawnChild true rfl rfl (wg1 := { wgZero with runAction := 0 })
-      (by rw [WorkerGuards.hostRunPrecheck_spec]; rfl) rfl
-  let alloc := { s3 with allocation := .allocating }
-  let ready := { alloc with allocation := .ready }
-  let frozen := { ready with receipt := .claimPending, claimKeyFrozen := true }
-  have e4 : JointStep cfg.startOrderParams a s3 alloc := .childBeginAllocate rfl rfl rfl
-  have e5 : JointStep cfg.startOrderParams a alloc ready := .childSessionReady rfl rfl rfl
-  have e6 : JointStep cfg.startOrderParams a ready frozen := .childFreezeClaimRequest rfl rfl (by intro h; cases h) rfl
-  have e7 : JointStep cfg.startOrderParams a frozen {order with inTaskGroup := group} :=
-    .childClaimBindOnServer (cl' := first) (ord' := ⟨2, 1⟩) rfl rfl rfl rfl
-      (by rw [ServerClaim.step_claim]; simp [frozen, ready, alloc, s3, s2, s1, initJoint, room, first]) (by rw [StartOrder.step_claim]; simp [frozen, ready, alloc, s3, s2, first, room])
-  exact .cons (lift e1 rfl rfl) (.cons (lift e2 rfl rfl) (.cons (lift e3 rfl rfl)
-    (.cons (lift e4 rfl rfl) (.cons (lift e5 rfl rfl) (.cons (lift e6 rfl rfl)
-      (.cons (lift e7 rfl rfl) (.nil _)))))))
-
-open StartOrderWorkerProgress in
-theorem linked_path_with (cfg : UnifiedConfig) (room : 1 ≤ cfg.startOrderParams "maxGen") (group : Bool) (u : UnifiedState) (id : Nat)
-    (other : id ≠ u.control.orderTask) (empty : u.control.otherOrders id = initJoint)
-    (current : OrderClaim u.multiTakeover id initJoint.claim) (ready : WritesReady u.control) :
-    WorkflowProgress.Path (UnifiedStep cfg) u { u with control := putOrder u.control id {order with inTaskGroup := group} } := by
-  let fill := fun s => { u with control := putOrder u.control id s }
-  have start : fill initJoint = u := by
-    have eq : (putOrder u.control id initJoint).otherOrders = u.control.otherOrders := by
-      funext key; by_cases h : key = id <;> simp [putOrder, h, other, empty]
-    unfold fill
-    change { u with control := { u.control with otherOrders := (putOrder u.control id initJoint).otherOrders } } = u
-    rw [eq]
-  have result : WorkflowProgress.Path (UnifiedStep cfg) (fill initJoint) (fill {order with inTaskGroup := group}) := by
-    apply bind_path cfg room group fill
-    intro s t step unbound cl
-    have here : (fill s).control.otherOrders id = s := by simp [fill, putOrder, other]
-    have edge := UnifiedStep.stepLinkedOrder (u := fill s) (cfg := cfg) id (next := t)
-      other (by rw [here]; exact step) (by rw [here, cl]; exact current)
-      (.inl (.inl (by rw [here]; exact unbound))) ready
-    have eq : (putOrder (fill s).control id t).otherOrders = (fill t).control.otherOrders := by
-      funext key; by_cases h : key = id <;> simp [fill, putOrder, h, other]
-    change UnifiedStep _ _ { u with control := { u.control with
-      otherOrders := (putOrder (fill s).control id t).otherOrders } } at edge
-    rw [eq] at edge
-    exact edge
-  rw [start] at result
-  exact result
-
-open StartOrderWorkerProgress in
-theorem linked_path_from (cfg : UnifiedConfig) (u : UnifiedState) (id : Nat)
-    (other : id ≠ u.control.orderTask) (empty : u.control.otherOrders id = initJoint)
-    (current : OrderClaim u.multiTakeover id initJoint.claim) (ready : WritesReady u.control) :
-    WorkflowProgress.Path (UnifiedStep (config cfg)) u { u with control := putOrder u.control id order } :=
-  linked_path_with (config cfg) (by change 1 ≤ 2; decide) false u id other empty current ready
-
-open StartOrderWorkerProgress in
-theorem local_path_from (cfg : UnifiedConfig) (u : UnifiedState)
-    (openForWrites : WritesReady u.control)
-    (fresh : ShellClaim u.multiTakeover initJoint.claim)
-    (current : OrderClaim u.multiTakeover u.control.orderTask initJoint.claim) :
-    WorkflowProgress.Path (UnifiedStep (config cfg))
-      { u with startOrder := initJoint, workerReq := WorkerRequestProgress.initJoint }
-      { u with startOrder := order, workerReq := { WorkerRequestProgress.initJoint with claim := first } } := by
-  have e8 : WorkerRequestProgress.JointStep two cfg.wrRqP cfg.wrWdP cfg.wrWrP
-      WorkerRequestProgress.initJoint { WorkerRequestProgress.initJoint with claim := first } :=
-    .claimTask rfl (by rw [ServerClaim.step_claim]; rfl)
-  have path := bind_path (config cfg) (by change 1 ≤ 2; decide) false
-    (fun s => { u with startOrder := s, workerReq := WorkerRequestProgress.initJoint })
-    (fun h unbound cl => .stepStartOrder h (by dsimp only; rw [cl]; exact current)
-      (.inr (.inl unbound)) openForWrites)
-  exact path.append (.cons (.stepWorkerRequest e8 fresh openForWrites) (.nil _))
-
-private theorem local_path (cfg : UnifiedConfig) (clear : Bool) :
-    WorkflowProgress.Path (UnifiedStep (config cfg)) (serving cfg clear) (claimedLocal cfg clear) :=
-  local_path_from cfg (serving cfg clear) (on cfg clear) fresh
-    (.current ⟨initSlot 1 .deliver, List.mem_cons_self, rfl, rfl, rfl⟩)
-
-private def todo : MemberSlot := { initSlot 1 .deliver with card := ⟨1, true, 0, false⟩ }
-def claimed : MemberSlot := { todo with card := ⟨2, true, 0, false⟩, claim := first }
-private def lapsed : MemberSlot := { claimed with claim := ⟨true, 2, 1, false⟩ }
-private def successor : MemberSlot := { lapsed with claim := ⟨true, 2, 2, true⟩ }
 private def atMember (m : MemberSlot) : MultiState := { mt0 with members := [m] }
-def running (cfg : UnifiedConfig) (clear : Bool) (m : MemberSlot) : UnifiedState :=
-  { claimedLocal cfg clear with multiTakeover := atMember m }
+private def localClaim (cfg : UnifiedConfig) (clear : Bool) (m : MemberSlot) :=
+  { serving cfg clear with multiTakeover := atMember m
+                           workerReq := { WorkerRequestProgress.initJoint with claim := first } }
 
-private theorem advance (cfg : UnifiedConfig) (clear : Bool) (a b : MemberSlot)
-    (step : MultiTakeoverStep (atMember a) (atMember b)) (notDone : b.card.col ≠ 4) :
-    UnifiedStep (config cfg) (running cfg clear a) (running cfg clear b) :=
-  .stepMultiTakeover rfl (by intro h; cases h) step (.inl (by
-    intro m hm hd
-    simp [atMember] at hm
-    exact (notDone (hm ▸ hd)).elim)) (on cfg clear)
+private def todo := todoAt 1
+def plain (cfg : UnifiedConfig) (clear : Bool) := localClaim cfg clear claimed
+
+private theorem pending_path (cfg : UnifiedConfig) (clear : Bool) :
+    Path (UnifiedStep (config cfg)) (seed cfg clear) (localClaim cfg clear todo) := by
+  have worker : UnifiedStep (config cfg) (serving cfg clear) (localClaim cfg clear (initSlot 1 .deliver)) :=
+    .stepWorkerRequest (wr' := (plain cfg clear).workerReq)
+      (.claimTask rfl (by rw [ServerClaim.step_claim]; rfl))
+      (.current ⟨initSlot 1 .deliver, rfl, rfl, rfl⟩) (on cfg clear)
+  have move : UnifiedStep (config cfg) (localClaim cfg clear (initSlot 1 .deliver)) (localClaim cfg clear todo) := by
+    refine .stepMultiTakeover rfl (by intro h; cases h)
+      (.advanceToTodo (idx := 0) (m := initSlot 1 .deliver) (c' := todo.card) rfl rfl rfl)
+      (.inl ?_) (on cfg clear) (.no_orders (.init (fun _ => rfl)))
+    intro m mem done; obtain rfl := List.mem_singleton.mp mem; cases done
+  exact (boot cfg clear).append (.cons worker (.cons move (.nil _)))
+
+theorem plain_path (cfg : UnifiedConfig) (clear : Bool) :
+    Path (UnifiedStep (config cfg)) (seed cfg clear) (plain cfg clear) := by
+  have e : UnifiedStep (config cfg) (localClaim cfg clear todo) (plain cfg clear) := by
+    refine .stepMultiTakeover rfl (by intro h; cases h)
+      (.claimMember (idx := 0) (m := todo) (cl' := first) (c' := claimed.card) rfl rfl rfl
+        (by rw [ServerClaim.step_claim]; rfl)) (.inl ?_) (on cfg clear) (.no_orders (.init (fun _ => rfl)))
+    intro m mem done; obtain rfl := List.mem_singleton.mp mem; cases done
+  exact (pending_path cfg clear).append (.cons e (.nil _))
+
+def running (cfg : UnifiedConfig) (clear : Bool) (m : MemberSlot) :=
+  { boundAt (localClaim cfg clear todo) 0 1 with multiTakeover := atMember m }
 
 theorem claim_path (cfg : UnifiedConfig) (clear : Bool) :
-    Path (UnifiedStep (config cfg)) (seed cfg clear) (running cfg clear claimed) := by
-  have e1 : MultiTakeoverStep (atMember (initSlot 1 .deliver)) (atMember todo) :=
-    .advanceToTodo (idx := 0) (m := initSlot 1 .deliver) (c' := todo.card) rfl rfl rfl
-  have e2 : MultiTakeoverStep (atMember todo) (atMember claimed) :=
-    .claimMember (idx := 0) (m := todo) (cl' := first) (c' := claimed.card) rfl rfl rfl
-      (by rw [ServerClaim.step_claim]; rfl)
-  exact (boot cfg clear).append ((local_path cfg clear).append
-    (.cons (advance cfg clear _ _ e1 (by decide))
-      (.cons (advance cfg clear _ _ e2 (by decide)) (.nil _))))
+    Path (UnifiedStep (config cfg)) (seed cfg clear) (running cfg clear claimed) :=
+  (pending_path cfg clear).append (bind_at (config cfg) (localClaim cfg clear todo) 0 1
+    (by change 1 ≤ 2; decide) rfl rfl (by change 1 ≤ 2; decide) rfl rfl rfl (on cfg clear))
+
+private def lapsed : MemberSlot := { claimed with claim := ⟨true, 2, 1, false⟩ }
+private def successor : MemberSlot := { lapsed with claim := ⟨true, 2, 2, true⟩ }
+
+private def confirm : ExecutionRequest := ⟨0, 1, 1, 1, .confirm 1 true false⟩
+private def launched (cfg : UnifiedConfig) (clear : Bool) := { running cfg clear claimed with
+  startOrder := { order with receipt := .launching, commandSent := true, agentStartedCount := 1 } }
+
+private def confirmResult (cfg : UnifiedConfig) (clear : Bool) :=
+  let u := launched cfg clear
+  executeTask (config cfg).control.ledgerParams two cfg.startOrderAuth u.multiTakeover
+    (taskOrder u.control u.startOrder 1) u.control confirm
+
+set_option maxRecDepth 8000
+set_option maxHeartbeats 2000000
+
+private def confirmed (cfg : UnifiedConfig) (clear : Bool) :=
+  (confirmResult cfg clear).get (by rfl)
+
+private def settled (cfg : UnifiedConfig) (clear : Bool) (m : MemberSlot) :=
+  { ExecutionCommit.apply (r := confirm) (launched cfg clear) (confirmed cfg clear) with multiTakeover := atMember m }
 
 theorem takeover_path (cfg : UnifiedConfig) (clear : Bool) :
-    Path (UnifiedStep (config cfg)) (seed cfg clear) (running cfg clear successor) := by
+    Path (UnifiedStep (config cfg)) (seed cfg clear) (settled cfg clear successor) := by
+  let u := running cfg clear claimed
+  let a := { u with startOrder := { order with receipt := .launching } }
+  let b := { a with startOrder := { a.startOrder with commandSent := true } }
+  have current : OrderClaim (atMember claimed) 1 first :=
+    .current ⟨claimed, List.mem_cons_self, rfl, rfl, rfl⟩
+  have x : UnifiedStep (config cfg) u a :=
+    .stepStartOrder (.childSaveLaunchingReceipt rfl rfl rfl ⟨rfl, by change (1 : Nat) ≠ 0; decide⟩)
+      current (.inr ⟨rfl,rfl,rfl⟩) (on cfg clear)
+  have y : UnifiedStep (config cfg) a b :=
+    .stepStartOrder (.childSaveSent rfl rfl rfl rfl) current (.inr ⟨rfl,rfl,rfl⟩) (on cfg clear)
+  have z : UnifiedStep (config cfg) b (launched cfg clear) :=
+    .stepStartOrder (.childStartAgentProcess rfl rfl rfl ⟨rfl, by change (1 : Nat) ≠ 0; decide⟩ rfl rfl)
+      current (.inr ⟨rfl,rfl,rfl⟩) (on cfg clear)
+  have done : UnifiedStep (config cfg) (launched cfg clear) (settled cfg clear claimed) :=
+    .executeTaskWrite (cfg := config cfg) (u := launched cfg clear) confirm (confirmed cfg clear) rfl rfl (by exact on cfg clear)
+  have none : NoBindings (settled cfg clear claimed).control (settled cfg clear claimed).startOrder := by
+    intro id active
+    by_cases h : id = 1
+    · subst id; cases active.1
+    · have eq : taskOrder (settled cfg clear claimed).control (settled cfg clear claimed).startOrder id =
+          StartOrderWorkerProgress.initJoint := by
+        unfold taskOrder
+        rw [ite_eq_right (show id ≠ (settled cfg clear claimed).control.orderTask from h)]
+        change (putOrder (running cfg clear claimed).control 1 _).otherOrders id = _
+        simp [putOrder, h, running, boundAt]; rfl
+      rw [eq] at active; cases active.1
+  have advance : ∀ a b, MultiTakeoverStep (atMember a) (atMember b) → b.card.col ≠ 4 →
+      UnifiedStep (config cfg) (settled cfg clear a) (settled cfg clear b) := by
+    intro m n edge nd
+    refine .stepMultiTakeover rfl (by intro h; cases h) edge (.inl ?_) (on cfg clear) (.no_orders none)
+    intro a mem hd; obtain rfl := List.mem_singleton.mp mem; exact (nd hd).elim
   have expired : MultiTakeoverStep (atMember claimed) (atMember lapsed) :=
     .expireMember (idx := 0) (m := claimed) (cl' := lapsed.claim) rfl
       (by rw [ServerClaim.step_expire]; rfl)
   have taken : MultiTakeoverStep (atMember lapsed) (atMember successor) :=
     .takeoverMember (idx := 0) (m := lapsed) (cl' := successor.claim) 1 0 0 false rfl
       (by rw [ServerClaim.step_takeover]; rfl)
-  exact (claim_path cfg clear).append (.cons (advance cfg clear _ _ expired (by decide))
-    (.cons (advance cfg clear _ _ taken (by decide)) (.nil _)))
+  exact (claim_path cfg clear).append (.cons x (.cons y (.cons z (.cons done
+    (.cons (advance _ _ expired (by decide)) (.cons (advance _ _ taken (by decide)) (.nil _)))))))
 
 private theorem stale : ¬ ShellClaim (atMember successor) first := by
   intro h
@@ -270,7 +230,7 @@ private theorem stale : ¬ ShellClaim (atMember successor) first := by
 first lease is current, then refused after the second claim. -/
 theorem old_lease_blocks_both_clients (cfg : UnifiedConfig) :
     let live := running cfg false claimed
-    let old := running cfg false successor
+    let old := settled cfg false successor
     let launch := { order with receipt := .launching }
     let lost := { live.workerReq with claim := ⟨true, 2, 1, false⟩ }
     Path (UnifiedStep (config cfg)) (seed cfg false) live ∧
@@ -284,8 +244,9 @@ theorem old_lease_blocks_both_clients (cfg : UnifiedConfig) :
   have matching : OrderClaim (atMember claimed) 1 first :=
     .current ⟨claimed, List.mem_cons_self, rfl, rfl, rfl⟩
   have wrong : ¬ OrderClaim (atMember successor) 1 first := by
-    rintro (done | ⟨m, mem, _, _, eq⟩)
+    rintro (done | ⟨m, mem, _, _, eq⟩ | ⟨m, mem, _, _, eq⟩)
     · exact stale (.terminal done)
+    · obtain rfl := List.mem_singleton.mp mem; cases eq
     · obtain rfl := List.mem_singleton.mp mem; cases eq
   have receipt : StartOrderWorkerProgress.JointStep two cfg.startOrderAuth order
       { order with receipt := .launching } :=
@@ -294,11 +255,11 @@ theorem old_lease_blocks_both_clients (cfg : UnifiedConfig) :
       (running cfg false claimed).workerReq
       { (running cfg false claimed).workerReq with claim := ⟨true, 2, 1, false⟩ } :=
     .leaseExpire (cl' := ⟨true, 2, 1, false⟩) (by rw [ServerClaim.step_expire]; rfl)
-  refine ⟨claim_path cfg false, .stepStartOrder receipt matching (.inr (.inr ⟨rfl, rfl, rfl⟩)) (on cfg false),
+  refine ⟨claim_path cfg false, .stepStartOrder receipt matching (.inr ⟨rfl, rfl, rfl⟩) (on cfg false),
     .stepWorkerRequest lease ok (on cfg false), takeover_path cfg false, on cfg false,
     fun v h => ⟨stale_start_order_refused h wrong, stale_worker_request_refused h stale⟩, ?_, ?_⟩
   · intro h
-    cases congrArg StartOrderWorkerProgress.JointState.receipt (stale_start_order_refused h wrong)
+    cases congrArg (fun s => s.ord.st) (stale_start_order_refused h wrong)
   · intro h
     cases congrArg (fun s => s.claim.live) (stale_worker_request_refused h stale)
 
@@ -326,7 +287,7 @@ theorem pending_proposal_blocks_review (cfg : UnifiedConfig) :
 /-- The same pending proposal, once aligned to the live card, cannot be
 cleaned using the previous generation after takeover. -/
 theorem takeover_freezes_pending_projection (cfg : UnifiedConfig) :
-    let u := running cfg true successor
+    let u := settled cfg true successor
     Path (UnifiedStep (config cfg)) (seed cfg true) u ∧ UnifiedInv (config cfg) u ∧
     WritesReady u.control ∧
     (∀ v, UnifiedStep (config cfg) u v → v.preDispatch = u.preDispatch) := by
@@ -373,7 +334,7 @@ private theorem prepare : ReviewPublicationProgress.PubStep pub prepared := by
   · intro id; rw [ReviewPublication.step_prepare]; rfl
 
 private theorem roster_locked (cfg : UnifiedConfig) {r r' : PlanRoster} {p : ReviewPublicationProgress.MultiPubState}
-    (active : ActivePlan (running cfg false successor) r)
+    (active : ActivePlan (settled cfg false successor) r)
     (update : RosterStep (atMember successor) r pub r' p) : False := by
   rcases active.1 with eq | ⟨eq, _⟩
   · cases eq
@@ -388,7 +349,7 @@ private theorem roster_locked (cfg : UnifiedConfig) {r r' : PlanRoster} {p : Rev
 
 theorem conflicting_member_blocks_publication (cfg : UnifiedConfig) :
     let live := running cfg false claimed
-    let old := running cfg false successor
+    let old := settled cfg false successor
     Path (UnifiedStep (config cfg)) (seed cfg false) live ∧
     UnifiedStep (config cfg) live { live with reviewPub := prepared } ∧
     Path (UnifiedStep (config cfg)) (seed cfg false) old ∧ WritesReady old.control ∧
@@ -406,7 +367,7 @@ theorem conflicting_member_blocks_publication (cfg : UnifiedConfig) :
       obtain ⟨m, hm, _, _, _, claim⟩ := bound material rfl ⟨1, 1, 1⟩ (List.mem_singleton_self _)
       obtain rfl := List.mem_singleton.mp hm
       cases claim
-    have noChange : ∀ v, UnifiedStep (config cfg) (running cfg false successor) v →
+    have noChange : ∀ v, UnifiedStep (config cfg) (settled cfg false successor) v →
         v.reviewPub = prepared → False := by
       intro v step hp
       cases step with
@@ -421,7 +382,7 @@ private def advanced : TargetRewriteProgress.World Nat :=
 /-- An external advance is legal in the rewrite machine, but does not
 change the group head by itself. -/
 theorem rewrite_head_mismatch (cfg : UnifiedConfig) :
-    let u := running cfg false successor
+    let u := settled cfg false successor
     Path (UnifiedStep (config cfg)) (seed cfg false) u ∧
     WritesReady u.control ∧ u.targetRewrite = some rewrite ∧ TargetBound u.multiTakeover rewrite ∧
     TargetRewriteProgress.JointStep (config cfg).targetRewriteTCB (config cfg).targetRewriteBounds
@@ -437,7 +398,7 @@ theorem rewrite_head_mismatch (cfg : UnifiedConfig) :
 private def nextForeign : DynamicRosterReopen.ReopenedBoard := .admitting [.active 2 .deliver .todo]
 
 theorem foreign_reopen (cfg : UnifiedConfig) :
-    let u := running cfg false successor
+    let u := settled cfg false successor
     Path (UnifiedStep (config cfg)) (seed cfg false) u ∧ WritesReady u.control ∧
     u.dynReopen = some foreign ∧ DynamicRosterReopen.ReopenedStep foreign nextForeign ∧
     ¬UnifiedStep (config cfg) u { u with dynReopen := some nextForeign } := by
@@ -459,7 +420,7 @@ private def detachedPlan : PlanRoster :=
 its own. It cannot attach an outsider, re-add task one, or detach the
 already running holder. The plan and review are open throughout. -/
 theorem live_roster_refusals (cfg : UnifiedConfig) :
-    let u := running cfg false successor
+    let u := settled cfg false successor
     Path (UnifiedStep (config cfg)) (seed cfg false) u ∧ WritesReady u.control ∧
     ActivePlan u roster ∧ u.reviewGateCleared = false ∧
     step ReviewPlan.M (fun _ => plan.closed.length) plan.state
@@ -469,7 +430,7 @@ theorem live_roster_refusals (cfg : UnifiedConfig) :
       roster := some foreignPlan, residual := installWindow u.residual foreignPlan.window } ∧
     ¬UnifiedStep (config cfg) u { u with
       roster := some detachedPlan, residual := installWindow u.residual detachedPlan.window } := by
-  have locked : ∀ v, UnifiedStep (config cfg) (running cfg false successor) v → v.roster = some roster := by
+  have locked : ∀ v, UnifiedStep (config cfg) (settled cfg false successor) v → v.roster = some roster := by
     intro v h
     cases h with
     | stepRoster active _ update _ _ => exact (roster_locked cfg active update).elim
@@ -509,7 +470,7 @@ namespace KanderFormal.Proofs.UnifiedWorkflow
 
 def prefixAudited : List Lean.Name := [
   ``Prefix.cell_requires_owner, ``Prefix.no_unowned_block,
-  ``Prefix.seed_inv, ``Prefix.claim_path, ``Prefix.takeover_path, ``Prefix.old_lease_blocks_both_clients,
+  ``Prefix.seed_inv, ``Prefix.plain_path, ``Prefix.claim_path, ``Prefix.takeover_path, ``Prefix.old_lease_blocks_both_clients,
   ``Prefix.pending_proposal_blocks_review, ``Prefix.conflicting_member_blocks_publication,
   ``Prefix.takeover_freezes_pending_projection, ``Prefix.startup_and_import_fence,
   ``Prefix.rewrite_head_mismatch, ``Prefix.foreign_reopen, ``Prefix.live_roster_refusals

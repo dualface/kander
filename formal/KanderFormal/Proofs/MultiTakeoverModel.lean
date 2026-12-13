@@ -66,6 +66,48 @@ def resultCode : WorkflowRecords.Result → Nat
   | .duplicate => 4
   | .wontfix => 5
 
+/-- Parsed Git fields persisted with the task document. The empty target
+selects the mainline, as in IntegrationTargetOf. -/
+structure TaskGit where
+  branch : String := ""
+  target : String := ""
+
+def validTargetSegment (s : List Char) : Bool :=
+  let ascii := fun c : Char => c.isAlpha || c.isDigit
+  s.head?.any ascii && s.all (fun c => ascii c || ['.', '_', '-'].contains c) &&
+    !(".lock".toList.isSuffixOf s) && s.getLast? != some '.' &&
+    !(s.zip s.tail).contains ('.', '.')
+
+/-- IntegrationTargetOf accepts an omitted target and otherwise validates
+the complete branch, including each slash-separated component. -/
+def validTarget (s : String) : Bool :=
+  let chars := s.toList
+  s.isEmpty || (chars.length ≤ 100 && s != "HEAD" &&
+    !("refs/".toList.isPrefixOf chars) && !("group/".toList.isPrefixOf chars) &&
+    (chars.splitOn '/').all validTargetSegment)
+
+def TaskGit.valid (spec : TaskGit) : Bool :=
+  !spec.branch.isEmpty && validTarget spec.target
+
+def validOID (s : String) : Bool :=
+  s.length == 40 && s.toList.all fun ch => ch.isDigit || ('a' ≤ ch && ch ≤ 'f')
+
+/-- A Git integration source supplied with verified wrap-up evidence.
+The same object is the dispatch base and completion delivery. -/
+abbrev WrapSource := { s : String // validOID s = true }
+
+/-- Immutable input of a wrap-up dispatch, with its completion receipt. -/
+structure DispatchRecord where
+  task : Nat
+  generation : Nat
+  integration : Nat
+  target : String
+  round : Nat
+  epoch : Nat
+  base : String
+  source : String
+  completed : Option (String × Nat) := none
+
 /-- One slot in an arbitrary finite ordered group roster. `inGroup` mirrors
 `card.TaskGroup != ""` (`internal/board/prune.go:589`); group multi-takeover
 slots carry `inGroup = true` while `inGroup = false` fails `retainWithdrawal`. -/
@@ -83,6 +125,32 @@ structure MemberSlot where
   receiptMemberGen : Option Nat
   archivedRecord : Option ArchiveRecord
   doneResult : Option Result
+  git : TaskGit := {}
+  dispatchRecord : Option DispatchRecord := none
+
+def preparedDispatch (m : MemberSlot) (rg : Nat) (d : Dispatch.Dp) (source : WrapSource) : DispatchRecord :=
+  ⟨m.taskID, m.claim.gen, rg, m.git.target, d.round, d.epoch, source.val, source.val, none⟩
+
+def DispatchRecord.matchesMember (r : DispatchRecord) (m : MemberSlot) : Bool :=
+  r.task == m.taskID && r.generation == m.claim.gen && m.receiptGen == some r.integration &&
+  m.receiptMemberGen == some r.generation && r.target == m.git.target &&
+  r.round == m.dispatch.round && r.epoch == m.dispatch.epoch &&
+  r.base == r.source && validOID r.source
+
+def completedDispatch (m : MemberSlot) (col : Nat) : Option DispatchRecord := do
+  let r ← m.dispatchRecord
+  guard (r.matchesMember m)
+  pure { r with completed := some (r.source, col) }
+
+/-- Settled rounds are no longer authorized. The chain walker still
+carries a completed receipt into the mirror for this task and claim cycle. -/
+def settledDelivery (m : MemberSlot) : Option String := do
+  guard (!m.dispatch.bound && m.dispatch.settled && m.dispatch.rcmp && m.dispatch.ph == 4)
+  let r ← m.dispatchRecord
+  guard (r.matchesMember m)
+  let (commit, col) ← r.completed
+  guard (commit == r.source && col == 4 && m.card.col == col)
+  pure commit
 
 def initSlot (taskID : Nat) (goal : Goal) : MemberSlot where
   taskID := taskID
@@ -401,10 +469,11 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
           natV (m.cardRev + 1), natV (m.cardRev + 1)]⟩ = some (ServerDelivery.enc dl'))
       (hMemPub : memberAccepts "publication"
         [dl'.pur != 0, dl'.pur == 2, dl'.rrev == m.cardRev + 1, dl'.rgen == m.claim.gen,
-         g == m.claim.gen] = true) :
+         g == m.claim.gen] = true)
+      (spec : TaskGit) (valid : spec.valid = true) :
       MultiTakeoverStep s { s with
         members := setSlot s.members idx
-          { m with card := c', delivery := dl', cardRev := m.cardRev + 1, cycleBound := true } }
+          { m with git := spec, card := c', delivery := dl', cardRev := m.cardRev + 1, cycleBound := true } }
 
   | republishMember {s : MultiState} {idx : Nat} {m : MemberSlot}
       {dl' : ServerDelivery.Dl}
@@ -726,8 +795,11 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
         ⟨"wrapUp", [boolV false, boolV true, boolV true, natV rg, boolV true, boolV true, boolV true,
           boolV true, boolV true, boolV true, boolV true]⟩ = some (ServerIntegration.enc ce.record))
       (hPrep : step Dispatch.M s.bounds.dispatchParams (Dispatch.enc m.dispatch)
-        ⟨"prepare", [enumV 2, enumV 1, boolV true, boolV true]⟩ = some (Dispatch.enc dp')) :
-      MultiTakeoverStep s { s with members := setSlot s.members idx { m with dispatch := dp' } }
+        ⟨"prepare", [enumV 2, enumV 1, boolV true, boolV true]⟩ = some (Dispatch.enc dp'))
+      (source : WrapSource) :
+      MultiTakeoverStep s { s with
+        members := setSlot s.members idx
+          { m with dispatch := dp', dispatchRecord := some (preparedDispatch m rg dp' source) } }
 
   | endWrap {s : MultiState} {idx : Nat} {m : MemberSlot} {dp' : Dispatch.Dp}
       (decided toFailed : Bool)
@@ -776,10 +848,12 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
       (hLeave : step ServerClaim.M s.bounds.claimParams (ServerClaim.enc m.claim)
         ⟨"leave", [natV g, natV tg, boolV false]⟩ = some (ServerClaim.enc cl'))
       (hMove : step CardLifecycle.M MultiBounds.cardParams (CardLifecycle.enc m.card)
-        ⟨"move", [enumV 4, boolV true]⟩ = some (CardLifecycle.enc c')) :
+        ⟨"move", [enumV 4, boolV true]⟩ = some (CardLifecycle.enc c'))
+      (bound : (completedDispatch m c'.col).isSome = true) :
       MultiTakeoverStep s { s with
         members := setSlot s.members idx
-          { m with dispatch := dp2, claim := cl', card := c', doneResult := some res } }
+          { m with dispatch := dp2, claim := cl', card := c',
+                   doneResult := some res, dispatchRecord := completedDispatch m c'.col } }
 
 /-- Read terminal outcome of one member slot from authoritative persisted state. -/
 def slotOutcome (s : MultiState) (m : MemberSlot) : Option Goal :=

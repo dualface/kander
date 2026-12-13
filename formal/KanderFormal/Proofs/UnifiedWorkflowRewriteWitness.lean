@@ -60,7 +60,7 @@ private theorem reach : Path (UnifiedStep cfg) seed start := by
     coord_claim_step (by decide) (fun h => by cases h.1) (by decide)
   have path := before_commits (initialState_inv _ _ _) (cardsPath.append (.cons reviewStep (.cons claim (.nil _))))
     (fun _ => rfl)
-  exact boot.append (.cons gate (lift_before_finish_path rfl rfl path ready))
+  exact boot.append (.cons gate (lift_before_finish_path rfl rfl (.init (fun _ => rfl)) path ready))
 
 private def ff : ContainmentMode Nat := .fastForward 0
 private def prepared : World Nat := { world with
@@ -107,7 +107,7 @@ theorem stale_server_snapshot_refused :
     (∀ v, UnifiedStep cfg stale v → v.targetRewrite = stale.targetRewrite) := by
   have old : Path (UnifiedStep cfg) seed localClient := reach.append (.cons prepare (.nil _))
   refine ⟨inv, old.append (.cons (.stepMultiTakeover rfl (fun _ => rfl) reserve
-    (.inl fun m hm hd => ⟨m,hm,rfl,hd⟩) ready) (.nil _)), ready, clientClaim, rfl, rfl, ?_⟩
+    (.inl fun m hm hd => ⟨m,hm,rfl,hd⟩) ready (.same_members rfl)) (.nil _)), ready, clientClaim, rfl, rfl, ?_⟩
   intro v step
   apply Classical.byContradiction
   intro changed
@@ -205,7 +205,7 @@ theorem stale_remote_snapshot_refused :
     JointStep cfg.targetRewriteTCB cfg.targetRewriteBounds true approved pushed ∧
     (∀ v, UnifiedStep cfg stale v → v.targetRewrite = stale.targetRewrite) := by
   have race : UnifiedStep cfg (clientState approved pending) (clientState approved landed) :=
-    .stepMultiTakeover rfl (fun _ => rfl) land (.inl fun m hm hd => ⟨m,hm,rfl,hd⟩) ready
+    .stepMultiTakeover rfl (fun _ => rfl) land (.inl fun m hm hd => ⟨m,hm,rfl,hd⟩) ready (.same_members rfl)
   refine ⟨beforeCAS.append (.cons race (.nil _)), ready, rfl, by decide, cas, ?_⟩
   intro v step
   apply Classical.byContradiction

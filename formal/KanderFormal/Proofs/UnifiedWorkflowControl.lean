@@ -17,14 +17,6 @@ structure MaintBox where
   journal : JournalPrefix.Journal Nat
   state : JournalMaintenanceRecovery.MaintState Nat journal
 
-/-- Metadata from the task and the corresponding immutable dispatch record.
-The lookup is indexed by task, claim generation and card revision. -/
-structure DeliverySource where
-  branch : String := ""
-  target : String := ""
-  base : String := ""
-  completed : Option (String × Nat) := none
-
 structure ControlPlaneParams where
   cardMgmt : Params
   serverReceipt : Params
@@ -57,14 +49,22 @@ structure ControlPlaneParams where
   maintRetention : Nat
   checkpointParams : Params := fun _ => 8
   ledgerParams : Params := fun _ => 8
-  deliverySource : Nat → Nat → Nat → DeliverySource := fun _ _ _ => {}
   shellParams : Shell → Params := fun _ _ => 8
+
+structure StopTicket where
+  taskID : Nat
+  generation : Nat
+  revision : Nat
+  decision : String
+  stopped : Bool
+  fresh : Bool
 
 structure ExecutionRecord where
   generation : Nat
   launchRevision : Nat
   boundOrder : Bool
   ledger : State
+  released : Option StopTicket := none
 
 structure ReviewInput where
   runID : Nat
@@ -109,7 +109,6 @@ structure ControlPlaneState where
   maint : MaintBox
   importLeasePause : Bool
   -- The focused worker journal keeps its stable task key across roster edits.
-  deliverySource : Nat → Nat → Nat → DeliverySource := fun _ _ _ => {}
   orderTask : Nat := 1
   otherOrders : Nat → StartOrderWorkerProgress.JointState := fun _ => StartOrderWorkerProgress.initJoint
   execution : Nat → Option ExecutionRecord := fun _ => none
@@ -180,7 +179,6 @@ def initialControlPlane (cp : ControlPlaneParams) (t0 : Nat) (exp0 : String → 
   binding := initial ProjectBinding.M cp.binding
   hostReg := []
   importLeasePause := false
-  deliverySource := cp.deliverySource
   shell := fun k => initial k.machine (cp.shellParams k)
   policyLog := []
   bindingLog := []

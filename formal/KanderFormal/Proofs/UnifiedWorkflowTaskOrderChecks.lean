@@ -14,6 +14,38 @@ theorem commit_updates_own_order {pm auth} (s : UnifiedState) (r : ExecutionRequ
       if id = r.taskID then x.order.next else taskOrder s.control s.startOrder id :=
   read_written_order s.control s.startOrder r.taskID id x.order.next
 
+/-- The persisted task, execution and order are projections of one accepted
+transaction. Every other task retains both records, even at the same generation. -/
+theorem order_txn_persists_together {lp pm auth id} (p : ProdState)
+    (x : OrderTxn lp pm auth (project p).multiTakeover (project p).control (project p).startOrder id) :
+    let route := if x.kind = .bind then ProdWriteEntry.postTaskClaim else .postTaskExecution
+    let dst := applyUnifiedToProd p none (applyTxn (project p) id x) route
+    dst.controlFiles.multiTakeover.members[x.index]? = some x.after ∧
+    dst.controlFiles.control.execution id = some x.record ∧
+    taskOrder dst.controlFiles.control dst.localJournals.startOrder id = x.next ∧
+    x.after.claim = x.next.claim ∧
+    ∀ k, k ≠ id →
+      dst.controlFiles.control.execution k = p.controlFiles.control.execution k ∧
+      taskOrder dst.controlFiles.control dst.localJournals.startOrder k =
+        taskOrder p.controlFiles.control p.localJournals.startOrder k := by
+  intro route dst
+  have written (k : Nat) :
+      taskOrder dst.controlFiles.control dst.localJournals.startOrder k =
+        if k = id then x.next else taskOrder p.controlFiles.control p.localJournals.startOrder k :=
+    read_written_order (project p).control (project p).startOrder id k x.next
+  refine ⟨?_, ?_, by rw [written, ite_eq_left rfl], ?_, ?_⟩
+  · exact List.getElem?_set_self (List.getElem?_eq_some_iff.mp x.slot).1
+  · change (if id = id then some x.record else _) = _
+    rw [ite_eq_left rfl]
+  · have e := x.effect
+    generalize x.kind = kind at e
+    cases e with
+    | bind _ _ _ _ same => exact same
+    | release _ _ _ _ same => exact same
+  · intro k ne
+    rw [written, ite_eq_right ne]
+    exact ⟨ite_eq_right ne, rfl⟩
+
 theorem bound_order_settlement {pm auth mt s} {q : ExecutionRequest} {m : MemberSlot}
     {slot : mt.members[q.index]? = some m} {id : m.taskID = q.taskID}
     {result : OrderResult pm auth mt s q.taskID}
@@ -93,11 +125,11 @@ private theorem process_started :
     ⟨servingControlPlane_ready witnessUnifiedConfig.control 0 (fun _ => 10),
      servingControlPlane_policyBindingReady witnessUnifiedConfig.control 0 (fun _ => 10)⟩
   have a : UnifiedStep cfg u v := .stepLinkedOrder 2 (next := launch) (by decide)
-    (.childSaveLaunchingReceipt rfl rfl rfl ⟨rfl, by decide⟩) live (.inl (.inr ⟨rfl,rfl,rfl⟩)) ready
+    (.childSaveLaunchingReceipt rfl rfl rfl ⟨rfl, by decide⟩) live (.inr ⟨rfl,rfl,rfl⟩) ready
   have b : UnifiedStep cfg v w := .stepLinkedOrder 2 (next := sent) (by decide)
-    (.childSaveSent rfl rfl rfl rfl) live (.inl (.inr ⟨rfl,rfl,rfl⟩)) ready
+    (.childSaveSent rfl rfl rfl rfl) live (.inr ⟨rfl,rfl,rfl⟩) ready
   have c : UnifiedStep cfg w z := .stepLinkedOrder 2 (next := running) (by decide)
-    (.childStartAgentProcess rfl rfl rfl ⟨rfl, by decide⟩ rfl rfl) live (.inl (.inr ⟨rfl,rfl,rfl⟩)) ready
+    (.childStartAgentProcess rfl rfl rfl ⟨rfl, by decide⟩ rfl rfl) live (.inr ⟨rfl,rfl,rfl⟩) ready
   have path : WorkflowProgress.Path (UnifiedStep cfg) u z := .cons a (.cons b (.cons c (.nil _)))
   have inv := (unified_safety_invariants path both_orders_bound.2.1.unifiedInv).1
   exact ⟨both_orders_bound.1.append path, fromUnified_wf inv _ _⟩
@@ -174,12 +206,12 @@ theorem direct_claim_without_plan :
   have move : UnifiedStep cfg serving (task todo) := by
     refine .stepMultiTakeover rfl (by intro h; cases h)
       (.advanceToTodo (idx := 0) (m := initSlot 1 .deliver) (c' := todo.card) rfl rfl rfl)
-      (.inl ?_) ready
+      (.inl ?_) ready (.no_orders (.init (fun _ => rfl)))
     intro m mem done; obtain rfl := List.mem_singleton.mp mem; cases done
   have claim : UnifiedStep cfg (task todo) (task Prefix.claimed) := by
     refine .stepMultiTakeover rfl (by intro h; cases h)
       (.claimMember (idx := 0) (m := todo) (c' := Prefix.claimed.card)
-        (cl' := Prefix.claimed.claim) rfl rfl rfl rfl) (.inl ?_) ready
+        (cl' := Prefix.claimed.claim) rfl rfl rfl rfl) (.inl ?_) ready (.no_orders (.init (fun _ => rfl)))
     intro m mem done; obtain rfl := List.mem_singleton.mp mem; cases done
   have path := boot.append (.cons move (.cons claim (.nil _)))
   exact ⟨path, fromUnified_wf (unified_safety_invariants path initial).1 _ _, rfl, rfl, rfl, rfl⟩
@@ -240,8 +272,8 @@ end Independent
 end TaskOrderChecks
 
 def taskOrderAudited : List Lean.Name := [
-  ``read_written_order, ``order_inv, ``named_order_route_lift, ``Prefix.linked_path_from,
-  ``commit_updates_own_order, ``bound_order_settlement,
+  ``read_written_order, ``order_inv, ``named_order_route_lift,
+  ``order_txn_persists_together, ``commit_updates_own_order, ``bound_order_settlement,
   ``TaskOrderChecks.both_orders_bound, ``TaskOrderChecks.confirm_second_then_rollback_first,
   ``TaskOrderChecks.Independent.direct_claim_without_plan,
   ``TaskOrderChecks.Independent.independent_create_retry,

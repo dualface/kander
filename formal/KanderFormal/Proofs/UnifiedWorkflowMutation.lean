@@ -72,8 +72,12 @@ inductive OrderClaim (mt : MultiState) (id : Nat) (c : ServerClaim.Cl) : Prop wh
   | terminal (done : ∃ gs, multiOutcomes mt = some gs)
   | current (bound : ∃ m ∈ mt.members, m.taskID = id ∧ m.inGroup = true ∧ m.claim = c)
 
+  | lapsed (bound : ∃ m ∈ mt.members, m.taskID = id ∧ m.inGroup = true ∧
+      m.claim = {c with live := m.claim.live})
+
 def OrderFrame (s next : JointState) : Prop :=
-  s.ord.bgen = 0 ∨ next.ord = s.ord ∧ next.claim = s.claim ∧ next.execRecord = s.execRecord
+  (s.ord.bgen = 0 ∧ next.ord.bgen = 0 ∧ next.claim = s.claim ∧ next.execRecord = s.execRecord) ∨
+  next.ord = s.ord ∧ next.claim = s.claim ∧ next.execRecord = s.execRecord
 
 structure OrderResult (params : Params) (auth : UserAuthorization) (mt : MultiState)
     (s : JointState) (id : Nat) where
@@ -153,18 +157,23 @@ def runLedger (pm : Params) (boundOrder : Bool) (r : ExecutionRequest) (m : Memb
       pure (s, m.cardRev)
     | _ => do
       let old ← prior
-      guard (old.generation == r.generation && revisionOf old.ledger == m.cardRev)
+      guard (old.released.isNone && old.generation == r.generation && revisionOf old.ledger == m.cardRev)
       guard (old.boundOrder == boundOrder)
       if r.action.undo then guard (old.launchRevision == m.cardRev && m.card.col == 2 &&
         !m.dispatch.bound && m.delivery.rgen != r.generation)
       pure (old.ledger, old.launchRevision)
   guard (r.action.admitted before)
   let after ← step ledger pm before e
-  return ⟨r.generation, launch, boundOrder, after⟩
+  return ⟨r.generation, launch, boundOrder, after, none⟩
 
 def changeSlot (m : MemberSlot) (undo : Bool) (rev : Nat) : MemberSlot :=
   if undo then { m with card := { m.card with col := 1 }, cardRev := rev, claim := ⟨false, 4, m.claim.gen, m.claim.live⟩ }
   else { m with cardRev := rev }
+
+def PendingMatches (m : MemberSlot) (q : ExecutionRequest) (r : ExecutionRecord) (s : JointState) :=
+  s.ord.st != 2 || s.ord.bgen == 0 ||
+    (!q.action.undo && m.card.col == 2 && m.inGroup && m.claim.held && m.claim.st == 2 &&
+      m.claim.gen == s.claim.gen && r.generation == s.claim.gen && r.boundOrder && r.released.isNone)
 
 structure ExecutionCommit (pm : Params) (auth : UserAuthorization) (mt : MultiState)
     (s : JointState) (r : ExecutionRequest) where
@@ -175,6 +184,7 @@ structure ExecutionCommit (pm : Params) (auth : UserAuthorization) (mt : MultiSt
   record : ExecutionRecord
   positive : 1 ≤ revisionOf record.ledger
   order : OrderResult pm auth mt s r.taskID
+  sync : PendingMatches member r record order.next = true
 
 def executeTask (lp pm : Params) (auth : UserAuthorization) (mt : MultiState)
     (s : JointState) (c : ControlPlaneState) (r : ExecutionRequest) :
@@ -193,7 +203,9 @@ def executeTask (lp pm : Params) (auth : UserAuthorization) (mt : MultiState)
           let rec' ← runLedger lp boundOrder r m (c.execution r.taskID)
           let order ← settleOrder pm auth mt s r m h id
           if pos : 1 ≤ revisionOf rec'.ledger then
-            some ⟨m, h, id, w, rec', pos, order⟩
+            if sync : PendingMatches m r rec' order.next = true then
+              some ⟨m, h, id, w, rec', pos, order, sync⟩
+            else none
           else none
         else none
       else none

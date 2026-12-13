@@ -1,14 +1,17 @@
-import KanderFormal.Proofs.UnifiedWorkflowModel
+import KanderFormal.Proofs.UnifiedWorkflowOrderAlignment
 namespace KanderFormal.Proofs.UnifiedWorkflow
 
 open KanderFormal
 
 /-! ## Subsystem path lifters into `WorkflowProgress.Path (UnifiedStep cfg)` -/
 
+def LocalOrderStep (cfg : UnifiedConfig) (a b : StartOrderWorkerProgress.JointState) : Prop :=
+  StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth a b ∧ OrderFrame a b
+
 theorem lift_startOrder_path {cfg : UnifiedConfig} {u : UnifiedState} {so' : StartOrderWorkerProgress.JointState}
     (ready : WritesReady u.control) (done : ∃ gs, MultiTakeoverModel.multiOutcomes u.multiTakeover = some gs)
     (p : StartOrderWorkerProgress.Path
-      (StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth) u.startOrder so') :
+      (LocalOrderStep cfg) u.startOrder so') :
     WorkflowProgress.Path (UnifiedStep cfg) u { u with startOrder := so' } := by
   generalize hS : u.startOrder = so0 at p
   induction p generalizing u with
@@ -16,7 +19,7 @@ theorem lift_startOrder_path {cfg : UnifiedConfig} {u : UnifiedState} {so' : Sta
     cases u; simp only at hS; subst hS; exact .nil _
   | @cons a b c h rest ih =>
     subst hS
-    have h1 : UnifiedStep cfg u { u with startOrder := b } := .stepStartOrder h (.terminal done) (.inl done) ready
+    have h1 : UnifiedStep cfg u { u with startOrder := b } := .stepStartOrder h.1 (.terminal done) h.2 ready
     have h2 := ih (u := { u with startOrder := b }) ready done rfl
     simpa using WorkflowProgress.Path.cons h1 h2
 
@@ -37,6 +40,7 @@ theorem lift_workerReq_path {cfg : UnifiedConfig} {u : UnifiedState} {wr' : Work
 
 theorem lift_multiTakeover_path {cfg : UnifiedConfig} {u : UnifiedState} {mt' : MultiTakeoverModel.MultiState}
     (hNoIss : u.issueSys = none) (hClr : u.reviewGateCleared = true)
+    (idle : NoBindings u.control u.startOrder)
     (p : WorkflowProgress.Path MultiTakeoverModel.MultiTakeoverStep u.multiTakeover mt')
     (ready : WritesReady u.control)
     (recorded : ∀ sl ∈ u.residual.slots, sl.goal = .deliver → ∃ c, u.residual.ledger.cards sl.taskID = some c ∧ c.recorded = true)
@@ -49,12 +53,13 @@ theorem lift_multiTakeover_path {cfg : UnifiedConfig} {u : UnifiedState} {mt' : 
   | @cons a b c h rest ih =>
     subst hM
     have h1 : UnifiedStep cfg u { u with multiTakeover := b } :=
-      .stepMultiTakeover hNoIss (fun _ => hClr) h (.inr (keys.trans (step_keys h)) recorded) ready
-    have h2 := ih (u := { u with multiTakeover := b }) hNoIss hClr ready recorded (keys.trans (step_keys h)) rfl
+      .stepMultiTakeover hNoIss (fun _ => hClr) h (.inr (keys.trans (step_keys h)) recorded) ready (.no_orders idle)
+    have h2 := ih (u := { u with multiTakeover := b }) hNoIss hClr idle ready recorded (keys.trans (step_keys h)) rfl
     simpa using WorkflowProgress.Path.cons h1 h2
 
 theorem lift_before_finish_path {cfg : UnifiedConfig} {u : UnifiedState} {mt' : MultiTakeoverModel.MultiState}
     (hNoIss : u.issueSys = none) (hClr : u.reviewGateCleared = true)
+    (idle : NoBindings u.control u.startOrder)
     (p : WorkflowProgress.Path MultiTakeoverProgress.BeforeFinish u.multiTakeover mt')
     (ready : WritesReady u.control) :
     WorkflowProgress.Path (UnifiedStep cfg) u { u with multiTakeover := mt' } := by
@@ -65,8 +70,8 @@ theorem lift_before_finish_path {cfg : UnifiedConfig} {u : UnifiedState} {mt' : 
   | @cons a b c h rest ih =>
     subst hM
     have h1 : UnifiedStep cfg u { u with multiTakeover := b } :=
-      .stepMultiTakeover hNoIss (fun _ => hClr) h.1 (.inl h.2) ready
-    have h2 := ih (u := { u with multiTakeover := b }) hNoIss hClr ready rfl
+      .stepMultiTakeover hNoIss (fun _ => hClr) h.1 (.inl h.2) ready (.no_orders idle)
+    have h2 := ih (u := { u with multiTakeover := b }) hNoIss hClr idle ready rfl
     simpa using WorkflowProgress.Path.cons h1 h2
 
 /-! ## Lifting helper paths into `UnifiedStep` (with causal MultiTakeover gate!) -/
@@ -179,6 +184,7 @@ structure UnifiedProgressPrefix (cfg : UnifiedConfig) (u : UnifiedState)
   history : ∃ a : UnifiedState, (∀ g, a.multiTakeover.committedExecs g = none) ∧
     WorkflowProgress.Path (UnifiedStep cfg) a u
   goals : MultiTakeoverModel.goals u.multiTakeover = .deliver :: gs
+  aligned : Aligned u
 
 theorem reviewed_along_prefix {cfg : UnifiedConfig} {u v : UnifiedState}
     (p : WorkflowProgress.Path (UnifiedStep cfg) u v) (h : CommittedReviewed u.multiTakeover) :

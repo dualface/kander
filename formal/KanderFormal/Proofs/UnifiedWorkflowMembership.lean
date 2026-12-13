@@ -74,6 +74,10 @@ private theorem single_membership {cfg : UnifiedConfig} {u v : UnifiedState}
     (h : UnifiedStep cfg u v) : (groupIDs v).Sublist (groupIDs u) ∧
     (groupIDs v).length + detachedCount v = (groupIDs u).length + detachedCount u := by
   cases h with
+  | orderTxn _ x =>
+    have e := (multi_takeover_step_preserves_intent x.service).2.1
+    exact ⟨by unfold groupIDs; exact e ▸ List.Sublist.refl _, by
+      unfold groupIDs; dsimp only [applyTxn, OrderTxn.board] at *; rw [← e]; rfl⟩
   | executeTaskWrite r x =>
     have id : x.updated.taskID = x.member.taskID := by
       unfold ExecutionCommit.updated changeSlot; split <;> rfl

@@ -201,14 +201,18 @@ private theorem normalize_deliver_from_held (s : MultiState) (idx : Nat) (m : Me
   rcases hCol with hCol2 | hCol3
   · have hColB2 : mB.card.col = 2 := by rw [hCardB, hCol2]
     have hMove := card_move_step mB.card 3 (by unfold CardLifecycle.Table; omega)
+    let git : TaskGit := ⟨"task/" ++ toString mB.taskID, ""⟩
+    have valid : git.valid = true := by
+      simp [TaskGit.valid, git, String.isEmpty_iff, validTarget]
     let m1 : MemberSlot := { mB with
+      git := git
       card := ⟨3, true, mB.card.dec, CardLifecycle.excludedAfter mB.card 3 true⟩
       delivery := ⟨1, mB.claim.gen, mB.cardRev + 1, 1, true⟩
       cardRev := mB.cardRev + 1
       cycleBound := true }
     have hSetEq : setSlot sB.members idx m1 = setSlot s.members idx m1 := setSlot_setSlot s.members idx mB m1
     have hStepC := MultiTakeoverStep.submitMember mB.claim.gen mB.claim.gen hGetB hColB2
-      hUnbndB hWrite hStand hMove hPub hMemPub
+      hUnbndB hWrite hStand hMove hPub hMemPub git valid
     have hExc3 : CardLifecycle.excludedAfter mB.card 3 true = false := by
       unfold CardLifecycle.excludedAfter; simp [hCardB, hNAm.1]
     refine ⟨{ s with members := setSlot s.members idx m1 }, m1,
@@ -408,22 +412,24 @@ def SlotWrapReady (s : MultiState) (m : MemberSlot) : Prop :=
       m.dispatch.bound = false ∧ m.dispatch.round + 1 ≤ s.bounds.maxRound ∧ 1 ≤ s.bounds.maxEpoch ∧
       ∃ rg ce, HasCurrentReceipt s m rg ce)
 
-private theorem finish_slot_at (s : MultiState) (idx : Nat) (m : MemberSlot)
+theorem finish_slot_at (source : WrapSource) (s : MultiState) (idx : Nat) (m : MemberSlot)
     (hInv : MultiInv s) (hGet : s.members[idx]? = some m) (hReady : SlotWrapReady s m) :
     ∃ s1 m1, Path MultiTakeoverStep s s1 ∧
       s1 = { s with members := setSlot s.members idx m1 } ∧
-      (m1.goal = .cancel → m1.card.col = 5) ∧ (m1.goal = .deliver → m1.card.col = 4) := by
+      (m1.goal = .cancel → m1.card.col = 5) ∧ (m1.goal = .deliver → m1.card.col = 4) ∧
+      (m.goal = .deliver → m.card.col = 3 → settledDelivery m1 = some source.val ∧
+        m1.taskID = m.taskID ∧ m1.claim.gen = m.claim.gen ∧ m1.card.col = 4) := by
   have hLt := (List.getElem?_eq_some_iff.mp hGet).1
   cases hG : m.goal with
   | cancel =>
     simp only [SlotWrapReady, hG] at hReady
-    refine ⟨s, m, .nil _, ?_, (fun _ => hReady.1), (fun h => by rw [hG] at h; cases h)⟩
+    refine ⟨s, m, .nil _, ?_, (fun _ => hReady.1), (fun h => by rw [hG] at h; cases h), (fun h => by simp at h)⟩
     cases s; simp only [setSlot, MultiState.mk.injEq, true_and, and_true]
     exact (list_set_getElem?_self hGet).symm
   | deliver =>
     simp only [SlotWrapReady, hG] at hReady
     rcases hReady with hCol4 | ⟨hCol3, hHeld, hSt2, hGenBnd, hUnbnd, hRndRoom, hEpRoom, rg, ce, hRec⟩
-    · refine ⟨s, m, .nil _, ?_, (fun h => by rw [hG] at h; cases h), (fun _ => hCol4)⟩
+    · refine ⟨s, m, .nil _, ?_, (fun h => by rw [hG] at h; cases h), (fun _ => hCol4), (fun _ h => by omega)⟩
       cases s; simp only [setSlot, MultiState.mk.injEq, true_and, and_true]
       exact (list_set_getElem?_self hGet).symm
     · have hRecEx := hasCurrentReceipt_extract hRec
@@ -451,10 +457,10 @@ private theorem finish_slot_at (s : MultiState) (idx : Nat) (m : MemberSlot)
           ⟨"prepare", [enumV 2, enumV 1, boolV true, boolV true]⟩ = some (Dispatch.enc dpP) := by
         rw [Dispatch.step_prepare]
         simp [MultiBounds.dispatchParams, hUnbnd, hRndRoom, hEpRoom, dpP]
-      let mP := { m with dispatch := dpP }
+      let mP := { m with dispatch := dpP, dispatchRecord := some (preparedDispatch m rg dpP source) }
       let sP := { s with members := setSlot s.members idx mP }
       have hStep1 : MultiTakeoverStep s sP :=
-        .prepareWrap hGet hCol3 hStand hRec hWrapEv hPrep
+        .prepareWrap hGet hCol3 hStand hRec hWrapEv hPrep source
       -- Step 2: acceptWrap
       have hGetP : sP.members[idx]? = some mP := by simp [sP, setSlot, List.getElem?_set_self hLt]
       have hWriteP : step ServerClaim.M sP.bounds.claimParams (ServerClaim.enc mP.claim)
@@ -511,17 +517,34 @@ private theorem finish_slot_at (s : MultiState) (idx : Nat) (m : MemberSlot)
       have hDoneResA : completionAccepts "explicitResult"
           [enumV (if c4.col == 4 then 2 else 0), enumV (resultCode .completed), boolV (mA.card.col == 4)] = true := by
         dsimp [c4, mA, c2, resultCode]; decide
-      let mF := { mA with dispatch := dpS, claim := clF, card := c4, doneResult := some .completed }
+      have matchOK : (preparedDispatch m rg dpP source).matchesMember mA = true := by
+        simp [DispatchRecord.matchesMember, preparedDispatch, mA, mP, dpA, dpP,
+          hRecEx.2.2.1, hRecEx.2.2.2.1, source.property]
+      have receipt : completedDispatch mA c4.col =
+          some {preparedDispatch m rg dpP source with completed := some (source.val, 4)} := by
+        simp [completedDispatch, show mA.dispatchRecord = some (preparedDispatch m rg dpP source) from rfl,
+          matchOK, c4, guard]
+        rfl
+      let mF := { mA with dispatch := dpS, claim := clF, card := c4, doneResult := some .completed, dispatchRecord := completedDispatch mA c4.col }
       let sF := { s with members := setSlot s.members idx mF }
       have hSetAF : setSlot sA.members idx mF = setSlot s.members idx mF := setSlot_setSlot s.members idx mA mF
       have hStep3 : MultiTakeoverStep sA sF := by
         have h := MultiTakeoverStep.finishMember mA.claim.gen mA.claim.gen .completed hGetA rfl hRecA
-          hWrapIdA hDoneResA hCompEv hWrapEv hDpComp hDpSet hLeave hMove4
+          hWrapIdA hDoneResA hCompEv hWrapEv hDpComp hDpSet hLeave hMove4 (by rw [receipt]; rfl)
         simpa [sA, sF, hSetAF, mF, c4] using h
-      exact ⟨sF, mF, .cons hStep1 (.cons hStep2 (.cons hStep3 (.nil _))), rfl,
-        (fun h => by dsimp [mF, mA, mP] at h; rw [hG] at h; cases h), (fun _ => rfl)⟩
+      refine ⟨sF, mF, .cons hStep1 (.cons hStep2 (.cons hStep3 (.nil _))), rfl,
+        (fun h => by dsimp [mF, mA, mP] at h; rw [hG] at h; cases h), (fun _ => rfl), ?_⟩
+      intro _ _
+      refine ⟨?_,rfl,rfl,rfl⟩
+      simp only [mF, receipt]
+      simp [settledDelivery, guard, DispatchRecord.matchesMember, preparedDispatch,
+        dpS, dpC, dpA, dpP, mA, mP, c4, clF, hRecEx.2.2.1, hRecEx.2.2.2.1, source.property]
 
-theorem finish_prefix (k : Nat) :
+/-- The progress trace can use any externally supplied valid integration
+source per member. This sample instantiates the existential theorem only. -/
+def exampleSource : WrapSource := ⟨"1234567890abcdef1234567890abcdef12345678", by decide⟩
+
+theorem finish_prefix_with (sources : MemberSlot → WrapSource) (k : Nat) :
     ∀ (s : MultiState), MultiInv s → k ≤ s.members.length →
       (∀ i m, i < k → s.members[i]? = some m → SlotWrapReady s m) →
       ∃ s1, Path MultiTakeoverStep s s1 ∧
@@ -553,7 +576,7 @@ theorem finish_prefix (k : Nat) :
         · exact .inl h4
         · refine .inr ⟨h3, hH, hSt, hB0 ▸ hGB, hUb, hB0 ▸ hRR, hB0 ▸ hER, rg, ce,
             hRec.1, hCom0 ▸ hRec.2.1, hRec.2.2⟩
-    obtain ⟨s1, m1, p1, hEq1, hCan1, hDel1⟩ := finish_slot_at s0 k m hInv0 hGet0 hReady0
+    obtain ⟨s1, m1, p1, hEq1, hCan1, hDel1, _⟩ := finish_slot_at (sources m) s0 k m hInv0 hGet0 hReady0
     have hLt0 : k < s0.members.length := by omega
     refine ⟨s1, p0.append p1, by rw [hEq1, hB0], by rw [hEq1, hRem0], by rw [hEq1, hCom0],
       by rw [hEq1]; simp [setSlot, hLen0], ?_, ?_⟩
@@ -570,6 +593,17 @@ theorem finish_prefix (k : Nat) :
       have hNe : k ≠ j := by omega
       simp only [setSlot, List.getElem?_set_ne hNe]
       exact hUnch0 j (by omega)
+
+theorem finish_prefix (k : Nat) :
+  ∀ (s : MultiState), MultiInv s → k ≤ s.members.length →
+      (∀ i m, i < k → s.members[i]? = some m → SlotWrapReady s m) →
+      ∃ s1, Path MultiTakeoverStep s s1 ∧
+        s1.bounds = s.bounds ∧ s1.remote = s.remote ∧ s1.committedExecs = s.committedExecs ∧
+        s1.members.length = s.members.length ∧
+        (∀ i m, i < k → s1.members[i]? = some m →
+          (m.goal = .cancel → m.card.col = 5) ∧ (m.goal = .deliver → m.card.col = 4)) ∧
+        (∀ j, k ≤ j → s1.members[j]? = s.members[j]?) :=
+  finish_prefix_with (fun _ => exampleSource) k
 
 /-! ## Phase 5: Terminal outcome read-back -/
 

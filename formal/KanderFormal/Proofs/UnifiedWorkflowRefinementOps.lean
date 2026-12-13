@@ -447,7 +447,15 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
                   intro n mem done
                   rcases List.mem_or_eq_of_mem_set mem with h | rfl
                   · exact ⟨n, h, rfl, done⟩
-                  · exact ⟨m, List.mem_of_getElem? hGet, rfl, done⟩)) ready
+                  · exact ⟨m, List.mem_of_getElem? hGet, rfl, done⟩)) ready (by
+                  intro aligned id active
+                  obtain ⟨⟨a, mem, key, own⟩, recd⟩ := aligned id active
+                  refine ⟨?_, recd⟩
+                  by_cases same : a = m
+                  · subst a
+                    refine ⟨{m with claim := {m.claim with live := true}}, List.mem_of_getElem? (i := idx) ?_, key, {own with}⟩
+                    simp [MultiTakeoverModel.setSlot, (List.getElem?_eq_some_iff.mp hGet).1]
+                  exact ⟨a, keep_other hGet mem same _, key, own⟩)
               have hAllow : entryAllows .postTaskRenew (project p)
                   { project p with multiTakeover :=
                     { p.controlFiles.multiTakeover with
@@ -580,7 +588,13 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
                       simp only [mt', MultiTakeoverModel.attachReceipts, List.mem_map] at mem
                       obtain ⟨m, hm, eq⟩ := mem
                       refine ⟨m, hm, ?_⟩
-                      split at eq <;> subst n <;> exact ⟨rfl, done⟩)) ready
+                      split at eq <;> subst n <;> exact ⟨rfl, done⟩)) ready (by
+                      intro aligned id active
+                      obtain ⟨⟨a, mem, key, own⟩, recd⟩ := aligned id active
+                      refine ⟨?_, recd⟩
+                      simp only [mt', MultiTakeoverModel.attachReceipts, List.mem_map]
+                      refine ⟨_, ⟨a, mem, rfl⟩, ?_⟩
+                      split <;> exact ⟨key, {own with}⟩)
                   exact hFromStep (.execUnified (request := none) .postIntegrationAction none hU
                     (.inl ⟨rfl, .inr (.inr ⟨rfl, reqGen, reqGen, reqCoordGen, reqRev, true, hConf⟩)⟩)
                     ⟨(fun h => by cases h), (fun _ h => by cases h)⟩ (.unchanged rfl rfl (by
@@ -660,7 +674,7 @@ theorem expire_at_deadline {cfg : UnifiedConfig} {p : ProdState} {i delta : Nat}
       · contradiction
     · exact ⟨n,List.mem_of_getElem? hj,rfl,done⟩
   refine ⟨.tickClock _ (.expire (.member slot expires) due
-    (.stepMultiTakeover noIssue (fun _ => gate) (.expireMember slot expires) recorded ready) published), ?_⟩
+    (.stepMultiTakeover noIssue (fun _ => gate) (.expireMember slot expires) recorded ready (.expire slot)) published), ?_⟩
   obtain ⟨hi, _⟩ := List.getElem?_eq_some_iff.mp slot
   simp [clockCut, lapseMember, project, MultiTakeoverModel.setSlot, hi]
 

@@ -28,12 +28,18 @@ abbrev initTarget : ServerIntegration.It := ⟨0, 0, 0, false, 0, 0, false, 0, f
 
 def witnessBounds : MultiBounds := ⟨16, 16, 16, 32, 16, 16, 8⟩
 
+def reviewGit (tid : Nat) : TaskGit := ⟨"task/" ++ toString tid, "v2"⟩
+
+theorem reviewGit_valid (tid : Nat) : (reviewGit tid).valid = true := by
+  have h : validTarget "v2" = true := by decide
+  simp [TaskGit.valid, reviewGit, h]
+
 def reviewSlot (tid : Nat) (g : Goal) : MemberSlot :=
-  ⟨tid, g, true, ⟨3, true, 0, false⟩, ⟨true, 2, 1, true⟩, ⟨1, 1, 2, 1, true⟩, 2, true, initDispatch, none, none, none, none⟩
+  ⟨tid, g, true, ⟨3, true, 0, false⟩, ⟨true, 2, 1, true⟩, ⟨1, 1, 2, 1, true⟩, 2, true, initDispatch, none, none, none, none, reviewGit tid, none⟩
 
 def readySlot (tid : Nat) : Goal → MemberSlot
   | .deliver => reviewSlot tid .deliver
-  | .cancel => ⟨tid, .cancel, true, ⟨5, true, 0, true⟩, initClaim, initDelivery, 1, false, initDispatch, none, none, some cancelledRecord, none⟩
+  | .cancel => ⟨tid, .cancel, true, ⟨5, true, 0, true⟩, initClaim, initDelivery, 1, false, initDispatch, none, none, some cancelledRecord, none, {}, none⟩
 
 theorem standingReviewSlot_reviewSlot (tid : Nat) (g : Goal) :
     standingReviewSlot (reviewSlot tid g) = true := by
@@ -98,7 +104,7 @@ theorem prepare_review_slot {s : MultiState} {idx tid : Nat} {g : Goal}
        (1 : Nat) == m2.claim.gen, (1 : Nat) == m2.claim.gen] = true := by
     dsimp [m2, m1, initSlot]; decide
   have hS3 : MultiTakeoverStep s2 { s with members := setSlot s.members idx (reviewSlot tid g) } := by
-    have h := MultiTakeoverStep.submitMember 1 1 hGet2 rfl rfl hWr hSt hM3 hPub hMemPub
+    have h := MultiTakeoverStep.submitMember 1 1 hGet2 rfl rfl hWr hSt hM3 hPub hMemPub (reviewGit tid) (reviewGit_valid tid)
     simpa [s2, m2, m1, reviewSlot, initSlot, initDispatch, hE3, setSlot_twice] using h
   exact .cons hS1 (.cons hS2 (.cons hS3 (.nil _)))
 

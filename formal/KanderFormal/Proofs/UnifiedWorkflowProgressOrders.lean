@@ -16,9 +16,6 @@ def AllOrdersDrained (u v : UnifiedState) : Prop :=
   v.control.orderTask = u.control.orderTask ∧
   ∀ id, OrderDrained (orderAt u id) (orderAt v id)
 
-def LinkedTCB (cfg : UnifiedConfig) (c : ControlPlaneState) :=
-  ∀ id, id ≠ c.orderTask → RecoveryBudget cfg.startOrderParams cfg.startOrderAuth (c.otherOrders id)
-
 /-- Finite support is derived from writes, independently of the current
 member roster. This also covers journals of former group members. -/
 def FiniteOrders (c : ControlPlaneState) : Prop :=
@@ -46,6 +43,7 @@ theorem FiniteOrders.follow {cfg : UnifiedConfig} {u v : UnifiedState}
   | cons e _ ih =>
     apply ih
     cases e with
+    | orderTxn id x => exact h.write id x.next
     | reorder id => exact h.write id _
     | stepLinkedOrder id _ step => exact h.write id _
     | executeTaskWrite r x => exact h.write r.taskID x.order.next
@@ -55,7 +53,7 @@ theorem FiniteOrders.follow {cfg : UnifiedConfig} {u v : UnifiedState}
 theorem lift_linked_order_path {cfg : UnifiedConfig} {u : UnifiedState} {id : Nat} {t : JointState}
     (ready : WritesReady u.control) (done : ∃ gs, MultiTakeoverModel.multiOutcomes u.multiTakeover = some gs)
     (other : id ≠ u.control.orderTask)
-    (p : Path (JointStep cfg.startOrderParams cfg.startOrderAuth) (u.control.otherOrders id) t) :
+    (p : Path (LocalOrderStep cfg) (u.control.otherOrders id) t) :
     WorkflowProgress.Path (UnifiedStep cfg) u { u with control := putOrder u.control id t } := by
   generalize hS : u.control.otherOrders id = s at p
   induction p generalizing u with
@@ -68,7 +66,7 @@ theorem lift_linked_order_path {cfg : UnifiedConfig} {u : UnifiedState} {id : Na
   | @cons a b c step rest ih =>
     subst hS
     let v := {u with control := putOrder u.control id b}
-    have edge : UnifiedStep cfg u v := .stepLinkedOrder id other step (.terminal done) (.inr done) ready
+    have edge : UnifiedStep cfg u v := .stepLinkedOrder id other step.1 (.terminal done) step.2 ready
     have tail := ih (u := v) ready done other (by simp [v, putOrder, other])
     have same : (putOrder v.control id c).otherOrders = (putOrder u.control id c).otherOrders := by
       funext key; by_cases h : key = id <;> simp [v, putOrder, h, other]
@@ -77,9 +75,34 @@ theorem lift_linked_order_path {cfg : UnifiedConfig} {u : UnifiedState} {id : Na
     rw [same] at tail
     exact .cons edge tail
 
+theorem drain_unbound {cfg : UnifiedConfig} {s : JointState}
+    (valid : JointInv cfg.startOrderParams s) (idle : ¬ OpenBinding s) :
+    ∃ t, Path (LocalOrderStep cfg) s t ∧ OrderDrained s t := by
+  by_cases empty : s.ord.st = 0
+  · exact ⟨s, .nil _, by simp [OrderDrained, empty]⟩
+  obtain ⟨hc, prop⟩ := StartOrder.reachable_inv valid.ordReach
+  obtain ⟨o, enc, st, _⟩ := StartOrder.shape hc
+  obtain rfl := StartOrder.enc_inj enc
+  have clear : ∀ a : JointState, (a.ord.st = 3 ∨ a.ord.st = 4 ∨ a.ord.st = 5 ∨ a.ord.st = 6) →
+      ∃ t, Path (LocalOrderStep cfg) a t ∧ OrderDrained s t := by
+    intro a term
+    exact ⟨_, .cons ⟨.workerForgetFinished term, .inr ⟨rfl,rfl,rfl⟩⟩ (.nil _),
+      by rw [OrderDrained, ite_eq_right empty]; exact ⟨term, rfl⟩⟩
+  by_cases live : s.ord.st = 1 ∨ s.ord.st = 2
+  · have unbound : s.ord.bgen = 0 := by
+      rcases live with one | two
+      · exact (prop _ rfl).pendingUnbound one
+      exact Classical.byContradiction (fun ne => idle ⟨two,ne⟩)
+    let a := {s with ord := {s.ord with st := 5}}
+    have cancel : JointStep cfg.startOrderParams cfg.startOrderAuth s a :=
+      .cancelOrder (by rw [StartOrder.step_cancel]; simp [unbound,live])
+    obtain ⟨t,p,h⟩ := clear a (.inr (.inr (.inl rfl)))
+    exact ⟨t, .cons ⟨cancel, .inl ⟨unbound,unbound,rfl,rfl⟩⟩ p, h⟩
+  exact clear s (by omega)
+
 private theorem drainKeys {cfg : UnifiedConfig} (u : UnifiedState)
     (ready : WritesReady u.control) (done : ∃ gs, MultiTakeoverModel.multiOutcomes u.multiTakeover = some gs)
-    (valid : ∀ id, JointInv cfg.startOrderParams (u.control.otherOrders id)) (tcb : LinkedTCB cfg u.control) (keys : List Nat) :
+    (valid : ∀ id, JointInv cfg.startOrderParams (u.control.otherOrders id)) (idle : ∀ id, id ≠ u.control.orderTask → ¬ OpenBinding (u.control.otherOrders id)) (keys : List Nat) :
     ∃ c, WorkflowProgress.Path (UnifiedStep cfg) u {u with control := c} ∧
       c.orderTask = u.control.orderTask ∧ WritesReady c ∧
       (∀ id ∈ keys, id ≠ u.control.orderTask →
@@ -101,8 +124,8 @@ private theorem drainKeys {cfg : UnifiedConfig} (u : UnifiedState)
     have fresh : id ∉ keys := fun h => skip (.inl h)
     have other : id ≠ u.control.orderTask := fun h => skip (.inr (.inl h))
     have created : (u.control.otherOrders id).ord.st ≠ 0 := fun h => skip (.inr (.inr h))
-    obtain ⟨t, steps, terminal, clear⟩ :=
-      every_order_converges_of_inv (tcb id other) (valid id) created
+    obtain ⟨t, steps, terminal⟩ :=
+      drain_unbound (cfg := cfg) (valid id) (idle id other)
     have linked : id ≠ c.orderTask := focus.symm ▸ other
     have update := lift_linked_order_path (cfg := cfg) (u := {u with control := c})
       (t := t) live done linked (by rw [untouched id fresh]; exact steps)
@@ -110,9 +133,7 @@ private theorem drainKeys {cfg : UnifiedConfig} (u : UnifiedState)
     · intro key mem diff
       rcases List.mem_cons.mp mem with eq | old
       · subst key
-        simp only [putOrder, linked, ne_eq, not_false_eq_true, and_self, ↓reduceIte, OrderDrained,
-          ite_eq_right created]
-        exact ⟨terminal, clear⟩
+        simpa [putOrder, linked] using terminal
       have ne : key ≠ id := fun eq => fresh (eq ▸ old)
       simpa [putOrder, ne] using settled key old diff
     · intro key mem
@@ -122,13 +143,13 @@ private theorem drainKeys {cfg : UnifiedConfig} (u : UnifiedState)
 
 theorem drain_linked_orders {cfg : UnifiedConfig} (u : UnifiedState) (finite : FiniteOrders u.control)
     (ready : WritesReady u.control) (done : ∃ gs, MultiTakeoverModel.multiOutcomes u.multiTakeover = some gs)
-    (valid : ∀ id, JointInv cfg.startOrderParams (u.control.otherOrders id)) (tcb : LinkedTCB cfg u.control) :
+    (valid : ∀ id, JointInv cfg.startOrderParams (u.control.otherOrders id)) (idle : ∀ id, id ≠ u.control.orderTask → ¬ OpenBinding (u.control.otherOrders id)) :
     ∃ c, WorkflowProgress.Path (UnifiedStep cfg) u {u with control := c} ∧
       c.orderTask = u.control.orderTask ∧
       ∀ id, id ≠ u.control.orderTask →
         OrderDrained (u.control.otherOrders id) (c.otherOrders id) := by
   obtain ⟨keys, cover⟩ := finite
-  obtain ⟨c, path, focus, _, settled, untouched⟩ := drainKeys u ready done valid tcb keys
+  obtain ⟨c, path, focus, _, settled, untouched⟩ := drainKeys u ready done valid idle keys
   refine ⟨c, path, focus, ?_⟩
   intro id other
   by_cases h : id ∈ keys

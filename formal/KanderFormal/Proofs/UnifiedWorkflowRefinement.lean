@@ -156,6 +156,17 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
       entryAllows entry (project a) u' ∧
       ProdStep cfg a (applyUnifiedToProd a renewTask u' entry) := by
   cases hU with
+  | orderTxn id txn clear ready evidence =>
+    have edge := UnifiedStep.orderTxn (cfg := cfg) (u := project a) id txn clear ready evidence
+    cases hk : txn.kind with
+    | bind =>
+      have allow : entryAllows .postTaskClaim (project a) (applyTxn (project a) id txn) :=
+        .inr (.inr (.inr ⟨cfg, id, txn, evidence, hk, rfl⟩))
+      exact ⟨_, none, allow, .execUnified .postTaskClaim none edge allow (renewBinding_of_ne (by decide) _ _) due⟩
+    | release =>
+      have allow : entryAllows .postTaskExecution (project a) (applyTxn (project a) id txn) :=
+        .inr (.inr ⟨cfg, id, txn, evidence, hk, rfl⟩)
+      exact ⟨_, none, allow, .execUnified .postTaskExecution none edge allow (renewBinding_of_ne (by decide) _ _) due⟩
   | reorder id ok ready =>
     exact ⟨.postStartOrders, none, .inr ⟨_, id, ok, rfl⟩,
       .execUnified .postStartOrders none (.reorder id ok ready) (.inr ⟨_, id, ok, rfl⟩)
@@ -199,7 +210,7 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
     exact ⟨.postTaskDeliveries, none, ⟨receipt, m, valid, rfl⟩,
       .execUnified .postTaskDeliveries none (.attestDelivery receipt m noIssue valid ready)
         ⟨receipt, m, valid, rfl⟩ (renewBinding_of_ne (by decide) _ _) due⟩
-  | @stepMultiTakeover mt' hNoIss hGate hMt recorded ready =>
+  | @stepMultiTakeover mt' hNoIss hGate hMt recorded ready stable =>
     have hPick : ∃ (entry : ProdWriteEntry) (renewTask : Option Nat),
         entryAllows entry (project a) { project a with multiTakeover := mt' } ∧
         ∃ request, RenewBinding entry renewTask (project a) { project a with multiTakeover := mt' } request := by
@@ -341,7 +352,7 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
         exact ⟨.postTaskMove, none, .inr (.inr (.inl (memberSlotsRel_setSlot hGet
           ⟨rfl, rfl, rfl, card_move_col hMove, rfl⟩))), renewBinding_of_ne (by decide) _ _⟩
     obtain ⟨entry, renewTask, hAllow, _, hRB⟩ := hPick
-    exact ⟨entry, renewTask, hAllow, .execUnified entry renewTask (.stepMultiTakeover hNoIss hGate hMt recorded ready) hAllow hRB due⟩
+    exact ⟨entry, renewTask, hAllow, .execUnified entry renewTask (.stepMultiTakeover hNoIss hGate hMt recorded ready stable) hAllow hRB due⟩
   | stepTargetCommit stable client write ready =>
     exact ⟨.loopSessionIntegrate, none, .inr (.inr (.inr ⟨_, _, write, rfl⟩)),
       .execUnified .loopSessionIntegrate none (.stepTargetCommit stable client write ready)
@@ -606,18 +617,29 @@ theorem neg_wrong_route_refused_by_entryAllows (cfg : UnifiedConfig) (p : ProdSt
     exact hNe hEq
   · intro hNe hAllow
     simp only [entryAllows, OnlyMtClaimAcquire, MemberSlotsRel, OnlyMtMembers] at hAllow
-    rcases hAllow with h | ⟨_, _, _, _, h⟩ | ledger
+    rcases hAllow with h | ⟨_, _, _, _, h⟩ | ledger | ⟨_, _, _, _, _, rfl⟩
     · exact hNe (congrArg (fun u => u.multiTakeover.target) h.1)
     · exact hNe (congrArg (fun u => u.multiTakeover.target) h)
     · exact hNe (congrArg (fun mt => mt.target) ledger.claim_frame)
+    · exact hNe rfl
   · rintro ⟨i, m, m', hx, hy, hBad⟩ hAllow
     simp only [entryAllows, OnlyMtClaimAcquire, MemberSlotsRel] at hAllow
     rcases hAllow with hAllow | hOther
     case inr =>
+      rcases hOther with detached | (ledger | txn)
+      · obtain ⟨_, _, _, _, rfl⟩ := detached
+        change (project p).multiTakeover.members[i]? = some m' at hy
+        rw [hx] at hy; cases hy
+        exact hBad.elim (fun f => f rfl) (fun f => f.1 f.2)
+      case inr.inr =>
+        rcases txn.slot_frame hx hy with rfl | ⟨rev, col, _⟩
+        · exact hBad.elim (fun f => f rfl) (fun f => f.1 f.2)
+        · have working := col rfl
+          rcases hBad with bad | ⟨_, done⟩
+          · exact bad rev
+          · omega
       have eq : uNext.multiTakeover = (project p).multiTakeover := by
-        rcases hOther with ⟨_, _, _, _, h⟩ | ledger
-        · rw [h]
-        · exact ledger.claim_frame
+        exact ledger.claim_frame
       rw [eq] at hy
       change (project p).multiTakeover.members[i]? = some m' at hy
       rw [hx] at hy; cases hy
@@ -652,7 +674,7 @@ theorem neg_wrong_route_refused_by_entryAllows (cfg : UnifiedConfig) (p : ProdSt
     · exact hNotUp hU2
   · rintro ⟨i, m, m', hx, hy, hSt2, hGenSucc, hLiveT⟩ hAllow
     simp only [entryAllows, OnlyMtClaimRelease, MemberSlotsRel] at hAllow
-    rcases hAllow with hRel | ledger
+    rcases hAllow with hRel | ledger | txn
     · rcases hRel.2.2 i m m' hx hy with rfl | ⟨_, _, hSt3, hGenEq, hLiveF, _, _, _, _, _⟩
       · omega
       · omega
@@ -660,6 +682,10 @@ theorem neg_wrong_route_refused_by_entryAllows (cfg : UnifiedConfig) (p : ProdSt
       simp only [List.getElem?_map, hx, hy, Option.map_some, Option.some.injEq, Prod.mk.injEq] at he
       have gen := he.2.1
       omega
+    · rcases txn.slot_frame hx hy with rfl | ⟨_, _, release⟩
+      · omega
+      · have same := (release rfl).2
+        omega
   · intro hNe hAllow
     simp only [entryAllows, OnlyServerReceipt] at hAllow
     have hEq := congrArg (fun u => u.multiTakeover.members) hAllow

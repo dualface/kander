@@ -85,7 +85,7 @@ theorem complete_delivery {cfg : UnifiedConfig} {u : UnifiedState}
     (noIssue : u.issueSys = none) (inv : UnifiedInv cfg u)
     (inside : InDeliveryCore u.residual.core)
     (legal : ∀ xs, u.residual.core ≠ .jointReview (.delivery (.intake xs)))
-    (mt : UnifiedProgressPrefix cfg u gs)
+    (mt : UnifiedProgressPrefix cfg u gs) (idle : NoBindings u.control u.startOrder)
     (tcb : MultiTakeoverProgress.ProgressBudget u.multiTakeover) (room : LedgerRoom u.residual) :
     ∃ r t, WorkflowProgress.Path (UnifiedStep cfg) u { u with residual := r, multiTakeover := t } ∧
       unifiedOutcomes { u with residual := r, multiTakeover := t } = some (.deliver :: gs) := by
@@ -93,7 +93,7 @@ theorem complete_delivery {cfg : UnifiedConfig} {u : UnifiedState}
     MultiTakeoverProgress.multi_takeover_invariant_split_progress (.deliver :: gs) inv.multiInv mt.goals tcb
   let a := { u with multiTakeover := mid }
   have p1 : WorkflowProgress.Path (UnifiedStep cfg) u a :=
-    lift_before_finish_path noIssue clr first ready
+    lift_before_finish_path noIssue clr idle first ready
   have confirmed := confirmed_before_finish (unified_safety_invariants p1 inv).1.multiInv
     (reviewed_along_prefix p1 mt.reviewed) slots
   let b := { a with residual := ResidualProgress.recoverHolders u.residual }
@@ -113,7 +113,7 @@ theorem complete_delivery {cfg : UnifiedConfig} {u : UnifiedState}
   have p2 : WorkflowProgress.Path (UnifiedStep cfg) b c :=
     lift_residual_path ready noIssue (fun _ => inside) confirmed pr
   have p3 : WorkflowProgress.Path (UnifiedStep cfg) c { c with multiTakeover := t } :=
-    lift_multiTakeover_path noIssue clr last ready ha
+    lift_multiTakeover_path noIssue clr idle last ready ha
       (unified_safety_invariants (p1.append (.cons e p2)) inv).1.idsSyncResidual
   have full := p1.append (.cons e (p2.append p3))
   have goal := (unified_safety_invariants full inv).1.goalsSyncResidual

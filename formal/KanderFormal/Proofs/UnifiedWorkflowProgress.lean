@@ -1,4 +1,4 @@
-import KanderFormal.Proofs.UnifiedWorkflowProgressOrders
+import KanderFormal.Proofs.UnifiedWorkflowOrderRelease
 import KanderFormal.Proofs.UnifiedWorkflowProgressReview
 
 namespace KanderFormal.Proofs.UnifiedWorkflow
@@ -16,8 +16,7 @@ structure UnifiedProgressPreconditions (cfg : UnifiedConfig) (u : UnifiedState)
     (gs : List WorkflowProgress.Goal) (grant : Option IssueProviderModel.UserGrant)
     (goal : IssueProviderModel.Outcome) where
   -- StartOrder & WorkerRequest liveness & finite headroom:
-  soTCB : StartOrderWorkerProgress.RecoveryBudget cfg.startOrderParams cfg.startOrderAuth u.startOrder
-  linkedTCB : LinkedTCB cfg u.control
+  stops : StopInputs cfg u
   wrTCB : u.workerReq.req.st ≠ 0 → WorkerRequestProgress.ExternalTCB cfg.wrRqP u.workerReq.req.rev
   -- Generalized MultiTakeover finite counter headroom (`HasSuffixRoom`) plus
   -- minimal cumulative-Git non-withdrawn-landing precondition (`NoCancelLanded`,
@@ -61,6 +60,7 @@ theorem unified_rework_residual_to_issue_outcome
     (hInv : UnifiedInv cfg u)
     (hNoIss : u.issueSys = none)
     (phase : PhaseInputs u.residual.core)
+    (idle : NoBindings u.control u.startOrder)
     (hMultiPref : UnifiedProgressPrefix cfg u gs)
     (pre : UnifiedProgressPreconditions cfg u gs grant goal) :
     ∃ (v : UnifiedState) (sysEnd : IssueProviderModel.Sys),
@@ -94,9 +94,9 @@ theorem unified_rework_residual_to_issue_outcome
   obtain ⟨r, pA, roomA, inA, legal⟩ := bridge
   let u1 := { u with reviewGateCleared := true, residual := r }
   obtain ⟨initial, empty, hist⟩ := hMultiPref.history
-  have updated : UnifiedProgressPrefix cfg u1 gs := ⟨⟨initial, empty, hist.append pA⟩, goals⟩
+  have updated : UnifiedProgressPrefix cfg u1 gs := ⟨⟨initial, empty, hist.append pA⟩, goals, orders_aligned_follow pA hMultiPref.aligned⟩
   obtain ⟨rEnd, mtEnd, pB, hOut3⟩ := complete_delivery (u := u1) pre.writes rfl hNoIss
-    (unified_safety_invariants pA hInv).1 inA legal updated pre.multiTCB roomA
+    (unified_safety_invariants pA hInv).1 inA legal updated idle pre.multiTCB roomA
   let u3 := { u1 with residual := rEnd, multiTakeover := mtEnd }
   -- Phase D: admit via admitFromUnified and drive IssueProviderProgress to durable committed state
   let delivered := IssueProviderJoint.deliveredSiblings gs u.siblingEvidences
@@ -167,7 +167,7 @@ def RequestDrained (a b : WorkerRequestProgress.JointState) : Prop :=
 
 /-- Every legal phase has a constructive continuation. Live client work
 drains after the group is terminal, under the shell claim guard. -/
-theorem unified_workflow_progress
+private theorem workflow_progress_clear
     {cfg : UnifiedConfig}
     {gs : List WorkflowProgress.Goal}
     {u : UnifiedState}
@@ -179,8 +179,7 @@ theorem unified_workflow_progress
       WorkerRequestProgress.initJoint u.workerReq)
     (hMultiPref : UnifiedProgressPrefix cfg u gs)
     (ready : WritesReady u.control)
-    (soTCB : StartOrderWorkerProgress.RecoveryBudget cfg.startOrderParams cfg.startOrderAuth u.startOrder)
-    (linkedTCB : LinkedTCB cfg u.control)
+    (idle : NoBindings u.control u.startOrder)
     (wrTCB : u.workerReq.req.st ≠ 0 → WorkerRequestProgress.ExternalTCB cfg.wrRqP u.workerReq.req.rev)
     (pending : u.issueSys = none → PhaseInputs u.residual.core ∧
       Nonempty (UnifiedProgressPreconditions cfg u gs grant goal))
@@ -198,13 +197,8 @@ theorem unified_workflow_progress
         some ⟨sysEnd.rev, sysEnd.workSet, sysEnd.priorRecords, sysEnd.record, sysEnd.decisions⟩ ∧
       (u.issueSys = none → sysEnd.workSet = some (IssueProviderJoint.workSetOf
         ⟨u.anchorEvidence, IssueProviderJoint.deliveredSiblings gs u.siblingEvidences⟩)) := by
-  obtain ⟨soEnd, pSo, hSo⟩ : ∃ t, StartOrderWorkerProgress.Path
-      (StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth)
-      u.startOrder t ∧ OrderDrained u.startOrder t := by
-    by_cases empty : u.startOrder.ord.st = 0
-    · exact ⟨_, .nil _, by simp [OrderDrained, empty]⟩
-    · simpa only [OrderDrained, ite_eq_right empty] using
-        StartOrderWorkerProgress.every_order_converges_of_inv soTCB hInv.startOrderInv empty
+  obtain ⟨soEnd, pSo, hSo⟩ := drain_unbound (cfg := cfg) hInv.startOrderInv
+    (by simpa [taskOrder] using idle u.control.orderTask)
   obtain ⟨wrEnd, pWr, hWr⟩ : ∃ t, WorkerRequestProgress.Path
       (WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP)
       u.workerReq t ∧ RequestDrained u.workerReq t := by
@@ -223,7 +217,7 @@ theorem unified_workflow_progress
     | none =>
       obtain ⟨stage, ⟨pre⟩⟩ := pending h
       obtain ⟨v, sys, p, out, _, hs, ho, hw, hc, sat, rb, ws, -⟩ :=
-        unified_rework_residual_to_issue_outcome hInv h stage hMultiPref pre
+        unified_rework_residual_to_issue_outcome hInv h stage idle hMultiPref pre
       exact ⟨v, sys, p, out, hs, ho, hw, hc, sat, rb, fun _ => ws⟩
     | some sys =>
       obtain ⟨⟨_, out⟩, inv⟩ := hInv.issueValid sys h
@@ -248,7 +242,9 @@ theorem unified_workflow_progress
   obtain ⟨c, p3, focus, drained⟩ := drain_linked_orders (cfg := cfg) v
     (show FiniteOrders v0.control from hCtrl.symm ▸ linked) writes ⟨_, hDone⟩
     (unified_safety_invariants pMain hInv).1.linkedInv
-    (show LinkedTCB cfg v0.control from hCtrl.symm ▸ linkedTCB)
+    (by
+      change ∀ id, id ≠ v0.control.orderTask → ¬ OpenBinding (v0.control.otherOrders id)
+      rw [hCtrl]; intro id other; simpa [taskOrder, other] using idle id)
   have eq : v.control = u.control := hCtrl
   have allSettled : AllOrdersDrained u {v with control := c} := by
     rw [eq] at focus drained
@@ -261,6 +257,117 @@ theorem unified_workflow_progress
     hSo, allSettled, hWr,
     hOut, hClrV, hIssSome, hSat, hRB, ws⟩
 
+
+theorem release_prefix {cfg : UnifiedConfig} {u : UnifiedState} {id gs grant goal}
+    (inv : UnifiedInv cfg u) (pref : UnifiedProgressPrefix cfg u gs)
+    (clear : u.issueSys = none) (pre : UnifiedProgressPreconditions cfg u gs grant goal)
+    (active : OpenBinding (orderAt u id)) :
+    ∃ x : OrderTxn cfg.control.ledgerParams cfg.startOrderParams cfg.startOrderAuth
+        u.multiTakeover u.control u.startOrder id,
+      UnifiedStep cfg u (applyTxn u id x) ∧ x.kind = .release ∧ x.next.ord.st = 4 ∧
+      x.after = stoppedMember x.before ∧ x.next.execRecord = .ended ∧ x.record.released.isSome = true ∧
+      UnifiedProgressPrefix cfg (applyTxn u id x) gs ∧
+      Nonempty (UnifiedProgressPreconditions cfg (applyTxn u id x) gs grant goal) := by
+  obtain ⟨x,kind,verified,closed,working,after,ended,stored⟩ :=
+    release_bound inv pref.aligned pre.stops active
+  have step : UnifiedStep cfg u (applyTxn u id x) := .orderTxn id x clear pre.writes verified
+  obtain ⟨a,empty,p⟩ := pref.history
+  exact ⟨x,step,kind,closed,after,ended,stored,
+    ⟨⟨a,empty,p.append (.cons step (.nil _))⟩,
+      (MultiTakeoverProgress.multi_takeover_step_preserves_intent x.service).1.symm.trans pref.goals,
+      orders_aligned_step step pref.aligned⟩,
+    ⟨{pre with stops := stops_after_release x closed pre.stops
+               multiTCB := release_budget x working after pre.multiTCB}⟩⟩
+
+private theorem no_issue_if_open {cfg : UnifiedConfig} {u : UnifiedState} {id : Nat}
+    (inv : UnifiedInv cfg u) (aligned : Aligned u)
+    (active : OpenBinding (orderAt u id)) : u.issueSys = none := by
+  cases h : u.issueSys with
+  | none => rfl
+  | some sys =>
+    obtain ⟨_,out⟩ := (inv.issueValid sys h).1
+    obtain ⟨m,mem,_,own⟩ := (aligned id active).1
+    obtain ⟨y,hy⟩ := mapM_some_mem (outcomes_match out inv).2.1 mem
+    cases g : m.goal <;> cases r : m.receiptGen <;>
+      simp [MultiTakeoverModel.slotOutcome,g,r,own.working] at hy
+    split at hy <;> cases hy
+
+/-- Settle each live binding in the service before any group advance.
+Absent journals stay absent throughout. -/
+theorem unified_workflow_progress
+    {cfg : UnifiedConfig}
+    {gs : List WorkflowProgress.Goal}
+    {u : UnifiedState}
+    {grant : Option IssueProviderModel.UserGrant} {goal : IssueProviderModel.Outcome}
+    (hInv : UnifiedInv cfg u)
+    (linked : FiniteOrders u.control)
+    (hWrPref : WorkerRequestProgress.Path
+      (WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP)
+      WorkerRequestProgress.initJoint u.workerReq)
+    (hMultiPref : UnifiedProgressPrefix cfg u gs)
+    (ready : WritesReady u.control)
+    (wrTCB : u.workerReq.req.st ≠ 0 → WorkerRequestProgress.ExternalTCB cfg.wrRqP u.workerReq.req.rev)
+    (pending : u.issueSys = none → PhaseInputs u.residual.core ∧
+      Nonempty (UnifiedProgressPreconditions cfg u gs grant goal))
+    (admitted : ∀ sys, u.issueSys = some sys → AdmittedInputs cfg sys goal grant) :
+    ∃ (v : UnifiedState) (sysEnd : IssueProviderModel.Sys),
+      WorkflowProgress.Path (UnifiedStep cfg) u v ∧
+      OrderDrained u.startOrder v.startOrder ∧
+      AllOrdersDrained u v ∧
+      RequestDrained u.workerReq v.workerReq ∧
+      unifiedOutcomes v = some (.deliver :: gs) ∧
+      v.reviewGateCleared = true ∧
+      v.issueSys = some sysEnd ∧
+      IssueProviderModel.satisfies goal sysEnd ∧
+      IssueProviderModel.durableReadBack cfg.issueParams sysEnd =
+        some ⟨sysEnd.rev, sysEnd.workSet, sysEnd.priorRecords, sysEnd.record, sysEnd.decisions⟩ ∧
+      (u.issueSys = none → sysEnd.workSet = some (IssueProviderJoint.workSetOf
+        ⟨u.anchorEvidence, IssueProviderJoint.deliveredSiblings gs u.siblingEvidences⟩)) := by
+  have cover : ∃ keys : List Nat, ∀ id, OpenBinding (orderAt u id) → id ∈ keys := by
+    obtain ⟨keys,h⟩ := linked
+    refine ⟨u.control.orderTask :: keys, ?_⟩
+    intro id active
+    by_cases e : id = u.control.orderTask
+    · exact List.mem_cons.mpr (.inl e)
+    have st : (u.control.otherOrders id).ord.st = 2 := by
+      simpa [orderAt,taskOrder,e] using active.1
+    exact List.mem_cons.mpr (.inr (h id (by omega)))
+  obtain ⟨keys,cover⟩ := cover
+  induction keys generalizing u with
+  | nil =>
+    exact workflow_progress_clear hInv linked hWrPref hMultiPref ready
+      (fun id active => (List.not_mem_nil (cover id active)).elim) wrTCB pending admitted
+  | cons id keys ih =>
+    by_cases active : OpenBinding (orderAt u id)
+    · have clear := no_issue_if_open hInv hMultiPref.aligned active
+      obtain ⟨phase,⟨pre⟩⟩ := pending clear
+      obtain ⟨x,step,_,closed,_,_,_,pref,⟨pre'⟩⟩ := release_prefix hInv hMultiPref clear pre active
+      let w := applyTxn u id x
+      have read : ∀ j, orderAt w j = if j = id then x.next else orderAt u j :=
+        fun j => read_written_order u.control u.startOrder id j x.next
+      have rest : ∀ j, OpenBinding (orderAt w j) → j ∈ keys := by
+        intro j hj
+        rw [read] at hj
+        split at hj
+        · have := hj.1; omega
+        rename_i other
+        exact (List.mem_cons.mp (cover j hj)).resolve_left other
+      obtain ⟨v,sys,path,_,orders,req,tail⟩ := ih (u := w)
+        (unified_step_preserves_inv step hInv).1 (linked.write id x.next)
+        hWrPref pref ready wrTCB (fun _ => ⟨phase,⟨pre'⟩⟩) admitted rest
+      have all : AllOrdersDrained u v := by
+        refine ⟨orders.1, ?_⟩
+        intro j
+        have d := orders.2 j
+        rw [read] at d
+        split at d
+        · subst j; simpa [OrderDrained,closed,active.1] using d
+        exact d
+      have first : OrderDrained u.startOrder v.startOrder := by
+        simpa [orderAt,taskOrder,all.1] using all.2 u.control.orderTask
+      exact ⟨v,sys,.cons step path,first,all,req,tail⟩
+    exact ih hInv linked hWrPref hMultiPref ready wrTCB pending admitted
+      (fun j hj => (List.mem_cons.mp (cover j hj)).resolve_left (by intro e; subst j; contradiction))
 
 /-- Rework specialization used by the production refinement bridge. -/
 theorem unified_workflow_progress_rework
@@ -299,7 +406,7 @@ theorem unified_workflow_progress_rework
       (u.issueSys = none → sysEnd.workSet = some (IssueProviderJoint.workSetOf
         ⟨u.anchorEvidence, IssueProviderJoint.deliveredSiblings gs u.siblingEvidences⟩)) := by
   apply unified_workflow_progress (grant := grant) hInv linked hWrPref hMultiPref
-    pre.writes pre.soTCB pre.linkedTCB pre.wrTCB
+    pre.writes pre.wrTCB
   · intro _
     rw [hCore]
     exact ⟨ReviewInputs.rework ops mkEntry basis pages o header actor hAdm, ⟨pre⟩⟩

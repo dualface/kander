@@ -1,4 +1,7 @@
+import KanderFormal.Proofs.UnifiedWorkflowOrderBinding
 import KanderFormal.Proofs.UnifiedWorkflowNegatives
+import KanderFormal.Proofs.UnifiedWorkflowOrderBinding
+import KanderFormal.Proofs.UnifiedWorkflowOrderGuards
 import KanderFormal.Proofs.UnifiedWorkflowProgress
 import KanderFormal.Proofs.MultiTakeoverRefusals
 import KanderFormal.Proofs.UnifiedWorkflowReworkWitness
@@ -41,8 +44,6 @@ private def witnessMaintMigSpec : FormMigration.MigrationPathSpec :=
   ⟨true, true, true, true, true, true⟩
 
 private def witnessControlParams : ControlPlaneParams where
-  deliverySource := fun id gen _ =>
-    if id == 1 && gen == 1 then { branch := "task/1", target := "v2" } else {}
   cardMgmt := defaultParams
   serverReceipt := defaultParams
   policy := defaultParams
@@ -86,6 +87,9 @@ private def witnessRewriteBounds : TargetRewriteProgress.Bounds :=
   ⟨8, 8, 8, 8, 8, 16, 8, by decide, by decide, by decide, by decide⟩
 
 def witnessUnifiedConfig : UnifiedConfig where
+  stopVerified := fun id gen rev ledger ticket =>
+    id = 2 ∧ gen = 1 ∧ rev = 1 ∧ ledger = Prefix.pendingRecord.ledger ∧
+    ticket = ⟨2,1,1,"Executor stopped",true,true⟩
   control := witnessControlParams
   startOrderParams := defaultParams
   startOrderAuth := ⟨true, true⟩
@@ -324,14 +328,14 @@ theorem unified_rework_residual_takeover_to_issue_witness :
     confirmed_then_finish
   let u4 : UnifiedState := { u3 with multiTakeover := mid }
   have pBefore : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) u3 u4 :=
-    lift_before_finish_path rfl rfl before rd
+    lift_before_finish_path rfl rfl (.init (fun _ => rfl)) before rd
   let recorded := { u4 with residual := Ledger.recorded }
   have pRecords : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) u4 recorded :=
     lift_residual_path rd rfl (fun _ => trivial) confirmed
       (Ledger.confirm_transfer.append Ledger.record_path)
   let delivered := { recorded with multiTakeover := mtEnd }
   have pFinish : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) recorded delivered :=
-    lift_multiTakeover_path rfl rfl finish rd Ledger.all_recorded (by
+    lift_multiTakeover_path rfl rfl (.init (fun _ => rfl)) finish rd Ledger.all_recorded (by
       exact (show Ledger.recorded.slots.map ResidualProgress.MemberSlot.taskID =
         u3.multiTakeover.members.map memberKey by decide).trans
         (by
@@ -571,7 +575,7 @@ theorem neg_stale_generation_blocks_unified_write_and_confirm
     split <;> change u.multiTakeover.target.ph ≠ 3 ∧ u.multiTakeover.committedExecs 1 = none <;>
       rw [hMt] <;> exact ⟨(by intro h; cases h), rfl⟩
   | _ =>
-    try dsimp only [restartOrder, withoutPeer, detachGroup]
+    try dsimp only [applyTxn, OrderTxn.board, restartOrder, withoutPeer, detachGroup]
     rw [hMt]; exact ⟨(by intro h; cases h), rfl⟩
 
 /-- Negative control 6: even after unified board completion (`unifiedOutcomes = some [.deliver, .deliver]`),
@@ -666,6 +670,17 @@ def audited : List Lean.Name :=
     ``multi_takeover_confirmed_of_outcomes,
     ``split_joint_path_with_review_gate,
     ``unified_rework_residual_to_issue_outcome,
+    ``Prefix.bind_at,
+    ``OrdersStable.expire,
+    ``orders_aligned_step,
+    ``stops_after_release,
+    ``release_budget,
+    ``orders_aligned_follow,
+    ``bound_change_requires_service,
+    ``verified_release_evidence,
+    ``release_bound,
+    ``release_prefix,
+    ``drain_unbound,
     ``unified_workflow_progress,
     ``unified_workflow_progress_rework,
     ``ResidualProgress.recovered_receipt_scoped,

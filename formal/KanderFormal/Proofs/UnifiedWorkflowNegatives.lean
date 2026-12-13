@@ -61,6 +61,11 @@ theorem stale_start_order_refused (h : UnifiedStep cfg u v)
     by_cases e : id = u.control.orderTask
     · exact (stale (by simpa [taskOrder, e] using ok.scope)).elim
     · simp [restartOrder, putFocus, e]
+  | orderTxn id txn =>
+    change putFocus u.control u.startOrder id txn.next = _
+    by_cases e : id = u.control.orderTask
+    · exact (stale (by simpa [taskOrder, e] using txn.scope)).elim
+    simp [putFocus, e]
   | stepStartOrder => contradiction
   | executeTaskWrite r x _ _ _ =>
     change putFocus u.control u.startOrder r.taskID x.order.next = _
@@ -133,6 +138,12 @@ theorem missing_record_refuses_finish (h : UnifiedStep cfg u v)
   intro done
   have permission : FinishRecorded u.residual u.multiTakeover v.multiTakeover := by
     cases h with
+    | orderTxn _ txn =>
+      refine .inl ?_
+      intro n mem complete
+      rcases MultiTakeoverProgress.mem_setSlot_iff mem with rfl | old
+      · exact (txn.notDone complete).elim
+      exact ⟨n, old, rfl, complete⟩
     | executeTaskWrite r x _ _ _ => exact x.recorded _
     | attestDelivery _ _ _ valid _ => exact valid.recorded _
     | stepDetach i => exact .inl fun n hn hd => ⟨n, (List.eraseIdx_sublist _ i).subset hn, rfl, hd⟩
