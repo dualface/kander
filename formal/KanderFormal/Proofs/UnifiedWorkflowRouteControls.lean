@@ -113,7 +113,21 @@ theorem neg_cross_route_actions (u v : UnifiedState) :
     · have eq := congrArg ServerGroupLease.Gl.gen (ServerGroupLease.enc_inj (Option.some.inj h)).symm
       exact ne eq
     · cases h
-  · rintro ⟨_, _, _, _, _, a⟩ ⟨_, _, _, _, _, b⟩
+  · rintro ⟨id, t, ⟨_, _, _, _, a⟩, first⟩ ⟨key, z, ⟨_, _, _, _, b⟩, second⟩
+    have eq := congrArg (fun s => requestAt s.control s.workerReq id) (first.symm.trans second)
+    rw [read_written_request, read_written_request, ite_eq_left rfl] at eq
+    by_cases same : id = key
+    case neg =>
+      rw [ite_eq_right same] at eq
+      have result := ServerRequest.enc_inj (ServerRequest.create_result _ _ _ _ _ _ _ a)
+      rw [ServerRequest.step_create] at a
+      split at a
+      · rename_i h
+        rw [eq] at result
+        have bad := congrArg ServerRequest.Rq.st result
+        exact Nat.zero_ne_one (h.2.2.2.1.symm.trans bad)
+      · cases a
+    subst key
     rw [ServerRequest.step_create] at a
     rw [ServerRequest.step_answer] at b
     split at a

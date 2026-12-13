@@ -206,9 +206,41 @@ def DispatchClear : Option PreExistingDispatchProgress.PreExistingJointState →
 
 /-- Once the whole group is terminal, the local shells can still drain
 outstanding notifications. During execution the lease must match. -/
-inductive ShellClaim (mt : MultiTakeoverModel.MultiState) (c : ServerClaim.Cl) : Prop where
+inductive ShellClaim (mt : MultiTakeoverModel.MultiState) (c : ServerClaim.Cl) (id : Nat := 1) : Prop where
   | terminal (done : ∃ gs, MultiTakeoverModel.multiOutcomes mt = some gs)
-  | current (bound : ∃ m, mt.members.head? = some m ∧ m.inGroup = true ∧ m.claim = c)
+  | current (bound : ∃ m ∈ mt.members, m.taskID = id ∧ m.inGroup = true ∧ m.claim = c)
+
+/-- A local drain cannot create a request. A new post observes the claim
+of the named card even if its journal was empty. -/
+inductive RequestBinding (u : UnifiedState) (id : Nat) (s t : WorkerRequestProgress.JointState) : Prop where
+  | localStep (bound : ShellClaim u.multiTakeover s.claim id)
+      (existing : s.req.st ≠ 0 ∨ t.req.st = 0)
+  | independent (existing : s.req.st ≠ 0)
+      (bound : ∃ m ∈ (u.roster.map (·.detached)).getD [], m.taskID = id ∧ m.claim = s.claim)
+  | post (fresh : s.req.st = 0) (observed : s.claim.gen = 0 ∨ ShellClaim u.multiTakeover s.claim id)
+      (active : ∃ m ∈ u.multiTakeover.members ++ (u.roster.map (·.detached)).getD [],
+        m.taskID = id ∧ (m.card.col = 2 ∨ m.card.col = 3) ∧ m.claim = t.claim)
+
+def FiniteRequests (c : ControlPlaneState) : Prop :=
+  ∃ keys : List Nat, ∀ id, (c.otherRequests id).req.st ≠ 0 → id ∈ keys
+
+theorem FiniteRequests.empty {c : ControlPlaneState}
+    (h : ∀ id, c.otherRequests id = WorkerRequestProgress.initJoint) : FiniteRequests c :=
+  ⟨[], fun id ne => (ne (by rw [h]; rfl)).elim⟩
+
+theorem FiniteRequests.write {c : ControlPlaneState}
+    (h : FiniteRequests c) (id : Nat) (next : WorkerRequestProgress.JointState) :
+    FiniteRequests (putRequest c id next) := by
+  obtain ⟨keys, cover⟩ := h
+  refine ⟨id :: keys, ?_⟩
+  intro key active
+  by_cases e : key = id
+  · exact List.mem_cons.mpr (.inl e)
+  exact List.mem_cons.mpr (.inr (cover key (by simpa [putRequest, e] using active)))
+
+def RequestPrefix (cfg : UnifiedConfig) (s : WorkerRequestProgress.JointState) :=
+  WorkerRequestProgress.Path (WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP)
+    WorkerRequestProgress.initJoint s
 
 /-- The service uses numeric IDs in the takeover kernel and text keys in
 the residual ledger. Both use the same canonical identity. -/
@@ -480,9 +512,14 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
       (bound : OrderClaim u.multiTakeover u.control.orderTask u.startOrder.claim) (atomic : OrderWritable u so')
       (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with startOrder := so' }
+  | stepOtherRequest {u : UnifiedState} (id : Nat) (other : id ≠ u.control.requestTask)
+      {t : WorkerRequestProgress.JointState}
+      (h : WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP (u.control.otherRequests id) t)
+      (bound : RequestBinding u id (u.control.otherRequests id) t) (ready : WritesReady u.control) :
+      UnifiedStep cfg u { u with control := putRequest u.control id t }
   | stepWorkerRequest {u : UnifiedState} {wr' : WorkerRequestProgress.JointState}
       (h : WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP u.workerReq wr')
-      (bound : ShellClaim u.multiTakeover u.workerReq.claim)
+      (bound : RequestBinding u u.control.requestTask u.workerReq wr')
       (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with workerReq := wr' }
   | stepPreExisting {u : UnifiedState} {p p' : PreExistingDispatchProgress.PreExistingJointState}
@@ -631,6 +668,8 @@ structure UnifiedInv (cfg : UnifiedConfig) (u : UnifiedState) : Prop where
     MultiTakeoverModel.goals u.multiTakeover
   linkedInv : ∀ key, StartOrderWorkerProgress.JointInv cfg.startOrderParams (u.control.otherOrders key)
   startOrderInv : StartOrderWorkerProgress.JointInv cfg.startOrderParams u.startOrder
+  finiteRequests : FiniteRequests u.control
+  requestsValid : ∀ id, RequestPrefix cfg (u.control.otherRequests id)
   workerReqInv : WorkerRequestProgress.JointInv cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP u.workerReq
   controlInv : ControlPlaneInv cfg.control u.control
   issueValid : ∀ sys, u.issueSys = some sys →
@@ -704,6 +743,15 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
     · exact hInv.linkedInv key
   | stepStartOrder hs _ _ _ =>
     exact ⟨{ hInv with startOrderInv := StartOrderWorkerProgress.step_joint_inv hInv.startOrderInv hs }, .refl _, .refl _⟩
+  | stepOtherRequest id _ hs _ _ =>
+    refine ⟨{ hInv with
+      controlInv := { hInv.controlInv with },
+      finiteRequests := hInv.finiteRequests.write id _, requestsValid := ?_ }, .refl _, .refl _⟩
+    intro key
+    dsimp only [putRequest]
+    split
+    · exact WorkerRequestProgress.Path.trans (hInv.requestsValid id) (.cons hs (.nil _))
+    · exact hInv.requestsValid _
   | stepWorkerRequest hs _ _ =>
     exact ⟨{ hInv with workerReqInv := WorkerRequestProgress.step_joint_inv hInv.workerReqInv hs }, .refl _, .refl _⟩
   | stepPreExisting hSome hs _ _ =>
@@ -856,6 +904,8 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
       membersValid := fun m hm => { hInv.multiInv.membersValid m hm with } } }, .refl _, .refl _⟩
   | stepControl hs _ =>
     exact ⟨{ hInv with controlInv := controlPlaneStep_preserves_inv hs hInv.controlInv,
+                       finiteRequests := by cases hs <;> exact hInv.finiteRequests,
+                       requestsValid := by cases hs <;> exact hInv.requestsValid,
                        linkedInv := by cases hs <;> exact hInv.linkedInv }, .refl _, .refl _⟩
   | attachAnchorReport _ hNoIss _ | attachSiblingReport _ hNoIss _ _ =>
     exact ⟨{ hInv with issueValid := fun sys h => by rw [hNoIss] at h; cases h }, .refl _, .refl _⟩
@@ -891,7 +941,7 @@ theorem unifiedStep_startup_publish_protects_leases {cfg : UnifiedConfig} {u v :
         p cfg.control.startupTTL hsl hBefore hAfter id hPh).1
     | _ => simp [putShell, hBefore] at hAfter
   | stepDetach => simp [withoutPeer, hBefore] at hAfter
-  | _ => simp [applyTxn, OrderTxn.store, restartOrder, ExecutionCommit.apply, ExecutionCommit.store, putOrder, publishRun, hBefore] at hAfter
+  | _ => simp [putRequest, applyTxn, OrderTxn.store, restartOrder, ExecutionCommit.apply, ExecutionCommit.store, putOrder, publishRun, hBefore] at hAfter
 
 /-- Path-level unified safety invariants across ANY finite `UnifiedStep` path.
 Per-base Git CAS maintains `remote.advances = remote.ref` and

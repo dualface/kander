@@ -433,6 +433,8 @@ theorem pair_reached :
       targetRewriteInv := by intro _ h; cases h
       linkedInv := fun _ => StartOrderWorkerProgress.init_joint_inv _
       startOrderInv := StartOrderWorkerProgress.init_joint_inv _
+      finiteRequests := .empty (fun _ => rfl)
+      requestsValid := fun _ => .nil _
       workerReqInv := WorkerRequestProgress.init_joint_inv _ _ _ _ }
   let first := initSlot 1 .deliver
   let second := initSlot 2 .deliver
@@ -455,7 +457,7 @@ theorem pair_reached :
   have worker : UnifiedStep cfg groupOpen (state first second) :=
     .stepWorkerRequest (wr' := twoTodo.workerReq)
       (.claimTask rfl (by rw [ServerClaim.step_claim]; rfl))
-      (.current ⟨first,rfl,rfl,rfl⟩) ready
+      (.localStep (.current ⟨first,List.mem_cons_self,rfl,rfl,rfl⟩) (.inr rfl)) ready
   have firstPath := Prefix.bind_at cfg twoTodo 0 1 (by decide) rfl rfl (by decide) rfl rfl rfl ready
   have secondPath := Prefix.bind_at cfg (Prefix.boundAt twoTodo 0 1) 1 2
     (by decide) rfl rfl (by decide) rfl rfl rfl ready
@@ -814,10 +816,11 @@ theorem requests_by_task :
   have edge : UnifiedStep cfg (project pair) requesting :=
     .stepWorkerRequest (wr' := requesting.workerReq) (.createRequest false 0
       (by rw [ServerClaim.step_standing]; rfl) (by rw [ServerRequest.step_create]; rfl))
-      (.current ⟨Prefix.claimed, rfl, rfl, rfl⟩) liveReady
+      (.post rfl (.inr (.current ⟨Prefix.claimed, List.mem_cons_self, rfl, rfl, rfl⟩))
+        ⟨Prefix.claimed, List.mem_cons_self, rfl, .inl rfl, rfl⟩) liveReady
   exact ⟨pair_reached.1.append (.cons edge (.nil _)),
     .execUnified (request := none) .postTaskRequests none edge
-      ⟨rfl, rfl, false, 0, cfg.wrRqP, by rw [ServerRequest.step_create]; rfl⟩
+      ⟨1, requesting.workerReq, ⟨rfl, false, 0, cfg.wrRqP, by rw [ServerRequest.step_create]; rfl⟩, rfl⟩
       ⟨(by intro h; cases h), (by intro i h; cases h)⟩ (.unchanged rfl rfl), rfl, rfl, rfl⟩
 
 private def failedOrder := after both rollback

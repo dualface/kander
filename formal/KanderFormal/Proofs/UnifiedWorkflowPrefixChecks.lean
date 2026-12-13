@@ -100,6 +100,8 @@ theorem seed_inv (cfg : UnifiedConfig) (clear : Bool) : UnifiedInv (config cfg) 
   goalsSyncResidual := rfl
   linkedInv := fun _ => StartOrderWorkerProgress.init_joint_inv _
   startOrderInv := StartOrderWorkerProgress.init_joint_inv _
+  finiteRequests := .empty (fun _ => rfl)
+  requestsValid := fun _ => .nil _
   workerReqInv := WorkerRequestProgress.init_joint_inv _ _ _ _
   controlInv := initialControlPlane_inv _ _ _
   issueValid := by intro sys h; cases h
@@ -129,7 +131,7 @@ private theorem pending_path (cfg : UnifiedConfig) (clear : Bool) :
   have worker : UnifiedStep (config cfg) (serving cfg clear) (localClaim cfg clear (initSlot 1 .deliver)) :=
     .stepWorkerRequest (wr' := (plain cfg clear).workerReq)
       (.claimTask rfl (by rw [ServerClaim.step_claim]; rfl))
-      (.current ⟨initSlot 1 .deliver, rfl, rfl, rfl⟩) (on cfg clear)
+      (.localStep (.current ⟨initSlot 1 .deliver, List.mem_cons_self, rfl, rfl, rfl⟩) (.inr rfl)) (on cfg clear)
   have move : UnifiedStep (config cfg) (localClaim cfg clear (initSlot 1 .deliver)) (localClaim cfg clear todo) := by
     refine .stepMultiTakeover rfl (by intro h; cases h)
       (.advanceToTodo (idx := 0) (m := initSlot 1 .deliver) (c' := todo.card) rfl rfl rfl)
@@ -222,8 +224,8 @@ private theorem stale : ¬ ShellClaim (atMember successor) first := by
   cases h with
   | terminal done => obtain ⟨gs, hg⟩ := done; cases hg
   | current bound =>
-    obtain ⟨m, head, _, same⟩ := bound
-    cases head
+    obtain ⟨m, mem, _, _, same⟩ := bound
+    obtain rfl := List.mem_singleton.mp mem
     cases same
 
 /-- The exact local receipt and lease transitions are executable while the
@@ -240,7 +242,7 @@ theorem old_lease_blocks_both_clients (cfg : UnifiedConfig) :
     (∀ v, UnifiedStep (config cfg) old v → v.startOrder = old.startOrder ∧ v.workerReq = old.workerReq) ∧
     ¬UnifiedStep (config cfg) old { old with startOrder := launch } ∧
     ¬UnifiedStep (config cfg) old { old with workerReq := lost } := by
-  have ok : ShellClaim (atMember claimed) first := .current ⟨claimed, rfl, rfl, rfl⟩
+  have ok : ShellClaim (atMember claimed) first := .current ⟨claimed, List.mem_cons_self, rfl, rfl, rfl⟩
   have matching : OrderClaim (atMember claimed) 1 first :=
     .current ⟨claimed, List.mem_cons_self, rfl, rfl, rfl⟩
   have wrong : ¬ OrderClaim (atMember successor) 1 first := by
@@ -256,12 +258,12 @@ theorem old_lease_blocks_both_clients (cfg : UnifiedConfig) :
       { (running cfg false claimed).workerReq with claim := ⟨true, 2, 1, false⟩ } :=
     .leaseExpire (cl' := ⟨true, 2, 1, false⟩) (by rw [ServerClaim.step_expire]; rfl)
   refine ⟨claim_path cfg false, .stepStartOrder receipt matching (.inr ⟨rfl, rfl, rfl⟩) (on cfg false),
-    .stepWorkerRequest lease ok (on cfg false), takeover_path cfg false, on cfg false,
-    fun v h => ⟨stale_start_order_refused h wrong, stale_worker_request_refused h stale⟩, ?_, ?_⟩
+    .stepWorkerRequest lease (.localStep ok (.inr rfl)) (on cfg false), takeover_path cfg false, on cfg false,
+    fun v h => ⟨stale_start_order_refused h wrong, stale_worker_request_refused h stale (by change 1 ≠ 0; decide) (.inl rfl)⟩, ?_, ?_⟩
   · intro h
     cases congrArg (fun s => s.ord.st) (stale_start_order_refused h wrong)
   · intro h
-    cases congrArg (fun s => s.claim.live) (stale_worker_request_refused h stale)
+    cases congrArg (fun s => s.claim.live) (stale_worker_request_refused h stale (by change 1 ≠ 0; decide) (.inl rfl))
 
 private def blocked : Bool :=
   match pending with

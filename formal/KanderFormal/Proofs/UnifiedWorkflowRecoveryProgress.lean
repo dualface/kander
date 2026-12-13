@@ -35,60 +35,73 @@ private theorem Rebuilt.prepend {cfg : UnifiedConfig} {p q : ProdState}
   exact ⟨t,.cons s path,proj.trans same,done,openIndex,by omega⟩
 
 private theorem afterIndex (cfg : UnifiedConfig) (p : ProdState)
-    (hidden : p.taskIndex.rebuilding = true) (ok : p.controlFiles.recovery.canIndex)
+    (hidden : p.taskIndex.rebuilding = true) (ok : IndexClear p)
     (index : p.controlFiles.recovery.indexed = true)
     (fresh : p.controlFiles.recovery.reserve = none) : Rebuilt cfg p := by
   cases due : p.controlFiles.recovery.renewal with
   | false =>
     have pass := (RecoveryPlan.publish_iff p.controlFiles.recovery p.env.now p.env.leaseTTL).mpr
-      ⟨ok,index,by simp [due]⟩
-    exact ⟨_,.cons (.recovery hidden (.publish pass)) (.nil _),rfl,rfl,rfl,rfl⟩
+      ⟨ok.2.2,index,by simp [due]⟩
+    exact ⟨_,.cons (.recovery hidden (.publish ⟨ok.1,ok.2.1,pass⟩)) (.nil _),rfl,rfl,rfl,rfl⟩
   | true =>
     let q := refreshBoundary p
     have step : ProdStep cfg p q := .recovery hidden (.refresh ok index due fresh)
     have pass : q.controlFiles.recovery.canPublish q.env.now q.env.leaseTTL := by
-      refine (RecoveryPlan.publish_iff ..).mpr ⟨ok,index,fun _ => ⟨rebuildFloor p,rfl,?_⟩⟩
+      refine (RecoveryPlan.publish_iff ..).mpr ⟨ok.2.2,index,fun _ => ⟨rebuildFloor p,rfl,?_⟩⟩
       change p.env.now + p.env.leaseTTL / 2 < p.env.now + max 1 p.env.leaseTTL
       omega
-    exact ⟨_,.cons step (.cons (.recovery rfl (.publish pass)) (.nil _)),rfl,rfl,rfl,rfl⟩
+    exact ⟨_,.cons step (.cons (.recovery rfl (.publish ⟨ok.1,ok.2.1,pass⟩)) (.nil _)),rfl,rfl,rfl,rfl⟩
+
+theorem scanStep {p : ProdState} {cfg : UnifiedConfig} (hidden : p.taskIndex.rebuilding = true) :
+    ProdStep cfg p (rescan p) := .recovery hidden (.scan _ rfl)
 
 private theorem afterSettlement (cfg : UnifiedConfig) (p : ProdState)
-    (hidden : p.taskIndex.rebuilding = true) (ok : p.controlFiles.recovery.canIndex) :
-    Rebuilt cfg p :=
-  (afterIndex cfg (reconcileIndex p) rfl ok rfl rfl).prepend (.recovery hidden (.reconcile ok)) rfl rfl
+    (hidden : p.taskIndex.rebuilding = true) (clear : MainClear (project p))
+    (ok : p.controlFiles.recovery.canIndex) : Rebuilt cfg p := by
+  have guard : IndexClear (rescan p) := ⟨rfl,clear,ok⟩
+  have run := afterIndex cfg (reconcileIndex (rescan p)) rfl guard rfl rfl
+  exact (run.prepend (.recovery rfl (.reconcile guard)) rfl rfl).prepend (scanStep hidden) rfl rfl
+
+theorem no_prepared {p : ProdState} (clear : MainClear (project p))
+    (empty : p.controlFiles.recovery.queue.ops = []) : (pendingScan p).prepared = [] := by
+  simp only [MainClear,project] at clear
+  rcases clear with h | h <;> simp [pendingScan,h,empty]
 
 private theorem drainPartitions (cfg : UnifiedConfig) (p : ProdState)
-    (hidden : p.taskIndex.rebuilding = true) (empty : p.controlFiles.recovery.queue.ops = []) :
-    Rebuilt cfg p := by
+    (hidden : p.taskIndex.rebuilding = true) (clear : MainClear (project p))
+    (empty : p.controlFiles.recovery.queue.ops = []) : Rebuilt cfg p := by
   generalize h : p.controlFiles.recovery.unpartitioned = ids
   induction ids generalizing p with
   | nil =>
     cases due : p.controlFiles.recovery.settlement with
-    | false => exact afterSettlement cfg p hidden ((RecoveryPlan.index_iff _).mpr ⟨empty,h,due⟩)
+    | false => exact afterSettlement cfg p hidden clear ((RecoveryPlan.index_iff _).mpr ⟨empty,h,due⟩)
     | true =>
-      have step : ProdStep cfg p (staging p p.controlFiles.recovery.settled true) :=
-        .recovery hidden (.settle ((RecoveryPlan.settle_iff _).mpr ⟨empty,due⟩))
-      exact (afterSettlement cfg (staging p p.controlFiles.recovery.settled true) rfl ((RecoveryPlan.index_iff _).mpr ⟨empty,h,rfl⟩)).prepend
-        step rfl rfl
+      let s := staging (rescan p) (rescan p).controlFiles.recovery.settled true
+      have step : ProdStep cfg (rescan p) s :=
+        .recovery rfl (.settle rfl (no_prepared (p := p) clear empty)
+          ((RecoveryPlan.settle_iff _).mpr ⟨empty,due⟩))
+      have run := afterSettlement cfg s rfl clear ((RecoveryPlan.index_iff _).mpr ⟨empty,h,rfl⟩)
+      exact (run.prepend step rfl rfl).prepend (scanStep hidden) rfl rfl
   | cons id rest ih =>
-    let s := staging p (p.controlFiles.recovery.partition rest) true
-    have step : ProdStep cfg p s :=
-      .recovery hidden (.partition id rest h
+    let s := staging (rescan p) ((rescan p).controlFiles.recovery.partition rest) true
+    have step : ProdStep cfg (rescan p) s :=
+      .recovery rfl (.partition (p := rescan p) rfl id rest h
         (by rw [JournalPartition.step_finishCommitRename _ _ (by decide)]; rfl)
         (RecoveryPlan.partition_head h))
-    exact (ih s rfl empty rfl).prepend step rfl rfl
+    exact ((ih s rfl clear empty rfl).prepend step rfl rfl).prepend (scanStep hidden) rfl rfl
 
-theorem recovery_worker_progress (cfg : UnifiedConfig) (p : ProdState)
-    (hidden : p.taskIndex.rebuilding = true) : Rebuilt cfg p := by
+theorem companion_recovery_progress (cfg : UnifiedConfig) (p : ProdState)
+    (hidden : p.taskIndex.rebuilding = true) (clear : MainClear (project p)) : Rebuilt cfg p := by
   generalize h : p.controlFiles.recovery.queue.ops = ops
   induction ops generalizing p with
-  | nil => exact drainPartitions cfg p hidden h
+  | nil => exact drainPartitions cfg p hidden clear h
   | cons op rest ih =>
     obtain ⟨_,tail,run⟩ := p.controlFiles.recovery.queue.next (by simp [h])
-    let s := staging p (p.controlFiles.recovery.replay tail) true
-    have step : ProdStep cfg p s :=
-      .recovery hidden (.replay _ tail run (RecoveryPlan.replay_head run))
-    exact (ih s rfl (List.cons.inj (run.head.symm.trans h)).2).prepend step rfl rfl
+    let s := staging (rescan p) ((rescan p).controlFiles.recovery.replay tail) true
+    have step : ProdStep cfg (rescan p) s :=
+      .recovery rfl (.replay (p := rescan p) rfl _ tail run (RecoveryPlan.replay_head run))
+    exact ((ih s rfl clear (List.cons.inj (run.head.symm.trans h)).2).prepend step rfl rfl).prepend
+      (scanStep hidden) rfl rfl
 
 /-- The only way to return a visible list from a rebuilding state is a
 successful worker publication. This includes execution of arbitrary writes,
@@ -96,7 +109,7 @@ clock steps, re-invalidation, retry and log retention in the case split. -/
 theorem visible_index_requires_publication {cfg : UnifiedConfig} {p q : ProdState}
     (hidden : p.taskIndex.rebuilding = true) (step : ProdStep cfg p q)
     (visible : q.taskIndex.rebuilding = false) :
-    p.controlFiles.recovery.canPublish p.env.now p.env.leaseTTL ∧ q = publishIndex p := by
+    PublishReady p ∧ q = publishIndex p := by
   cases step with
   | execUnified =>
     simp only [applyUnifiedToProd, hidden, ↓reduceIte] at visible
@@ -108,9 +121,21 @@ theorem visible_index_requires_publication {cfg : UnifiedConfig} {p q : ProdStat
     | _ => cases visible
   | _ => exact (Bool.noConfusion (hidden.symm.trans visible))
 
+theorem visible_index_requires_complete_scan {cfg : UnifiedConfig} {p q : ProdState}
+    (hidden : p.taskIndex.rebuilding = true) (step : ProdStep cfg p q)
+    (visible : q.taskIndex.rebuilding = false) :
+    CurrentScan p ∧ MainClear (project p) ∧ (pendingScan p).prepared = [] ∧
+      (pendingScan p).unpartitioned = [] := by
+  have ok := (visible_index_requires_publication hidden step visible).1
+  obtain ⟨empty,parts,_⟩ := (RecoveryPlan.index_iff _).mp ok.2.2.1
+  refine ⟨ok.1,ok.2.1,no_prepared ok.2.1 empty,?_⟩
+  have clear := ok.2.1
+  simp only [MainClear,project] at clear
+  rcases clear with h | h <;> simp [pendingScan,h,parts]
+
 theorem failed_recovery_keeps_list_closed {cfg : UnifiedConfig} {p q : ProdState}
     (hidden : p.taskIndex.rebuilding = true) (step : ProdStep cfg p q)
-    (blocked : ¬p.controlFiles.recovery.canPublish p.env.now p.env.leaseTTL) :
+    (blocked : ¬PublishReady p) :
     q.taskIndex.rebuilding = true ∧ execRead .getTasks q = .getTasks none := by
   cases h : q.taskIndex.rebuilding with
   | false => exact (blocked (visible_index_requires_publication hidden step h).1).elim

@@ -1,4 +1,4 @@
-import KanderFormal.Proofs.UnifiedWorkflowRecoveryProgress
+import KanderFormal.Proofs.UnifiedWorkflowRecoveryJournal
 import KanderFormal.Proofs.UnifiedWorkflowProdClock
 import KanderFormal.Proofs.UnifiedWorkflowRefinementReads
 import KanderFormal.Proofs.UnifiedWorkflowRouteControls
@@ -180,6 +180,13 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
   | stepStartOrder hs bound atomic ready =>
     obtain ⟨e, ne, ha⟩ := order_route_lift (project a) hs
     exact ⟨e, none, ha, .execUnified e none (.stepStartOrder hs bound atomic ready) ha (renewBinding_of_ne ne _ _) due⟩
+  | @stepOtherRequest id other t hs bound ready =>
+    obtain ⟨e, ne, ha⟩ := named_request_route_lift (cl := cfg.wrClP) (rq := cfg.wrRqP)
+      (wd := cfg.wrWdP) (wr := cfg.wrWrP) (project a) id (t := t)
+      (by simpa [requestAt, other] using hs)
+    simp only [writeRequest, ite_eq_right other] at ha
+    exact ⟨e, none, ha, .execUnified e none (.stepOtherRequest id other hs bound ready)
+      ha (renewBinding_of_ne ne _ _) due⟩
   | stepWorkerRequest hs bound ready =>
     obtain ⟨e, ne, ha⟩ := request_route_lift (project a) hs
     exact ⟨e, none, ha, .execUnified e none (.stepWorkerRequest hs bound ready) ha (renewBinding_of_ne ne _ _) due⟩
@@ -449,6 +456,7 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
       .execUnified .postIssuesResultsSave none (.stepIssueProvider hSome hs ready) rfl (renewBinding_of_ne (by decide) _ _) due⟩
 
 private theorem lift_published {cfg : UnifiedConfig} {a : ProdState} {u' : UnifiedState}
+    (clear : MainClear (project a))
     (published : a.controlFiles.recoveryLeasePending = false)
     (hU : UnifiedStep cfg (project a) u') :
     ∃ b, WorkflowProgress.Path (ProdStep cfg) a b ∧ project b = u' := by
@@ -463,7 +471,7 @@ private theorem lift_published {cfg : UnifiedConfig} {a : ProdState} {u' : Unifi
   let c := clockCut a (project a) delta
   have wait : ProdStep cfg a c := .tickClock _ (.waitForProtection u' hU due rfl)
   have reached : LeaseWriteReady c u' := by
-    refine ⟨?_, .inl published⟩
+    refine ⟨?_, .inl published, .inr (.inr (.inl clear))⟩
     change takeoverFloor a u' ≤ a.env.now + (takeoverFloor a u' - a.env.now)
     omega
   by_cases expiry : ∃ d, PassiveExpiry c u' d
@@ -474,14 +482,15 @@ private theorem lift_published {cfg : UnifiedConfig} {a : ProdState} {u' : Unifi
   exact ⟨_, .cons wait (.cons hs (.nil _)), rfl⟩
 
 theorem unifiedStep_lifts_to_prodStep {cfg : UnifiedConfig} {a : ProdState} {u' : UnifiedState}
+    (clear : MainClear (project a))
     (hU : UnifiedStep cfg (project a) u') :
     ∃ b, WorkflowProgress.Path (ProdStep cfg) a b ∧ project b = u' := by
   cases h : a.controlFiles.recoveryLeasePending with
-  | false => exact lift_published h hU
+  | false => exact lift_published clear h hU
   | true =>
-    obtain ⟨s,worker,proj,published,_⟩ := recovery_worker_progress cfg (invalidate a) rfl
+    obtain ⟨s,worker,proj,published,_⟩ := companion_recovery_progress cfg (invalidate a) rfl clear
     have same : project s = project a := proj
-    obtain ⟨b,path,eq⟩ := lift_published published (same.symm ▸ hU : UnifiedStep cfg (project s) u')
+    obtain ⟨b,path,eq⟩ := lift_published (a := s) (same.symm ▸ clear) published (same.symm ▸ hU : UnifiedStep cfg (project s) u')
     exact ⟨b, .cons .invalidateIndex (worker.append path), eq⟩
 
 private theorem path_well_formed {cfg : UnifiedConfig} {p q : ProdState}
@@ -502,6 +511,7 @@ theorem prod_refines_unified_terminal_path
     {o : ReviewedDelivery.Observation} {header : JointReviewProgress.UploadHeader}
     {actor : JointReviewProgress.UploadActor}
     {grant : Option IssueProviderModel.UserGrant} {goal : IssueProviderModel.Outcome}
+    (inputs : RecoveryInputs cfg.control)
     (hWF : ProdWellFormed cfg p)
     (hNoIss : (project p).issueSys = none)
     (linked : FiniteOrders (project p).control)
@@ -527,32 +537,46 @@ theorem prod_refines_unified_terminal_path
         false pEnd.env.now
         pEnd.controlFiles.groupBranchSnapshot pEnd.localJournals.eventLogCursor
         pEnd.localJournals.eventRetentionFloor pEnd.boardFiles.compactionWarning (readMetadata pEnd) ∧
-      AllOrdersDrained (project p) (project pEnd) ∧
+      AllOrdersDrained (project p) (project pEnd) ∧ AllRequestsDrained (project p) (project pEnd) ∧
       (readView pEnd).outcomes = some (.deliver :: gs) ∧
       (readView pEnd).issueSys = some sysEnd ∧
       IssueProviderModel.satisfies goal sysEnd ∧
       IssueProviderModel.durableReadBack cfg.issueParams sysEnd =
         some ⟨sysEnd.rev, sysEnd.workSet, sysEnd.priorRecords, sysEnd.record, sysEnd.decisions⟩ := by
-  obtain ⟨v, sysEnd, pUni, _, orders, _, hOutV, _, hIssV, hSat, hRB, _⟩ :=
-    unified_workflow_progress_rework (actor := actor) hWF.unifiedInv hNoIss
-      linked hWrPref hCore hPre hAdm hMultiPref pre
+  have start : ProdStep cfg p (invalidate p) := .invalidateIndex
+  obtain ⟨base,box,worker,same,history,clean,_⟩ :=
+    recovery_worker_progress inputs (prod_step_refines_unified hWF start).1 rfl
+  have initial : WorkflowProgress.Path (ProdStep cfg) p base := .cons start worker
+  have valid := path_well_formed initial hWF
+  have recovered : UnifiedInv cfg (withJournal (project p) box) := same ▸ valid.unifiedInv
+  have prefix' : UnifiedProgressPrefix cfg (withJournal (project p) box) gs := by
+    obtain ⟨a,empty,hist⟩ := hMultiPref.history
+    exact ⟨⟨a,empty,hist.append (same ▸ history)⟩,hMultiPref.goals,hMultiPref.aligned⟩
+  have pre' : UnifiedProgressPreconditions cfg (withJournal (project p) box) gs grant goal :=
+    {pre with}
+  obtain ⟨v, sysEnd, pUni, _, orders, _, requests, hOutV, _, hIssV, hSat, hRB, _⟩ :=
+    unified_workflow_progress_rework (actor := actor) recovered hNoIss
+      linked hWrPref hCore hPre hAdm prefix' pre'
   let absView : ProdState → UnifiedState → ReadViews := fun a u =>
     abstractReadViews u a.controlFiles.claimExpiresAt a.taskIndex.rebuilding a.env.now
       a.controlFiles.groupBranchSnapshot a.localJournals.eventLogCursor
       a.localJournals.eventRetentionFloor a.boardFiles.compactionWarning (readMetadata a)
-  have hLiftStep : ∀ a {u'}, ProdWellFormed cfg a → UnifiedStep cfg (project a) u' →
-      ∃ b, WorkflowProgress.Path (ProdStep cfg) a b ∧ ProdWellFormed cfg b ∧ project b = u' := by
+  let inv := fun a => ProdWellFormed cfg a ∧ MainClear (project a)
+  have hLiftStep : ∀ a {u'}, inv a → UnifiedStep cfg (project a) u' →
+      ∃ b, WorkflowProgress.Path (ProdStep cfg) a b ∧ inv b ∧ project b = u' := by
     intro a u' hWa hU
-    obtain ⟨b, hs, hp⟩ := unifiedStep_lifts_to_prodStep hU
-    exact ⟨b, hs, path_well_formed hs hWa, hp⟩
-  obtain ⟨pMid, pProd1, hWFMid, hProjMid, _⟩ :=
-    lift_unified_terminal_path (ProdWellFormed cfg) (ProdStep cfg) project readView absView
-      hLiftStep (fun _ hW => readView_agrees_with_project hW) p hWF pUni
+    obtain ⟨b, hs, hp⟩ := unifiedStep_lifts_to_prodStep hWa.2 hU
+    exact ⟨b, hs, ⟨path_well_formed hs hWa.1, hp.symm ▸ hWa.2.preserved hU⟩, hp⟩
+  obtain ⟨pMid, suffix, hWFMid, hProjMid, _⟩ :=
+    lift_unified_terminal_path inv (ProdStep cfg) project readView absView
+      hLiftStep (fun _ hW => readView_agrees_with_project hW.1) base ⟨valid,clean⟩
+      (same.symm ▸ pUni : WorkflowProgress.Path (UnifiedStep cfg) (project base) v)
+  have pProd1 := initial.append suffix
   let tick := clockCut pMid (project pMid) 1
   have time : ProdStep cfg pMid tick := .tickClock 1 (.sealed (by rw [hProjMid, hIssV]; simp))
   let stale := invalidate tick
   have invalidated : ProdStep cfg tick stale := .invalidateIndex
-  obtain ⟨pEnd,rebuild,unchanged,_,visible,version⟩ := recovery_worker_progress cfg stale rfl
+  obtain ⟨pEnd,rebuild,unchanged,_,visible,version⟩ := companion_recovery_progress cfg stale rfl hWFMid.2
   have pProdFull : WorkflowProgress.Path (ProdStep cfg) p pEnd :=
     pProd1.append (.cons time (.cons invalidated rebuild))
   have hWFEnd := path_well_formed pProdFull hWF
@@ -566,7 +590,7 @@ theorem prod_refines_unified_terminal_path
     have : pEnd.boardFiles.issueSys = (project pEnd).issueSys := rfl
     simp [readView, this, hProjEnd, hIssV]
   exact ⟨pEnd, sysEnd, pProdFull, hWFEnd,
-    ⟨pMid,tick,stale,pProd1,rfl,time,rfl,invalidated,rfl,rebuild,version⟩, visible, hViewEnd, hProjEnd.symm ▸ orders, hOutEnd, hIssEnd, hSat, hRB⟩
+    ⟨pMid,tick,stale,pProd1,rfl,time,rfl,invalidated,rfl,rebuild,version⟩, visible, hViewEnd, hProjEnd.symm ▸ orders, hProjEnd.symm ▸ requests, hOutEnd, hIssEnd, hSat, hRB⟩
 
 /-! ## 3. Route-Misuse, Stale-Read, Stale-Index, and Deferred-Filter Negative Controls -/
 
@@ -869,7 +893,7 @@ def audited : List Lean.Name :=
   [ ``prodWriteEntry_count,
     ``prodWriteEntry_nodup,
     ``order_route_lift,
-    ``request_route_lift,
+    ``named_request_route_lift, ``read_written_request, ``request_route_lift,
     ``publication_route_lift,
     ``Triage.proposed,
     ``Triage.humanAccept,
@@ -906,7 +930,7 @@ def audited : List Lean.Name :=
     ``passive_projection, ``expire_at_deadline, ``observation_at_deadline,
     ``clock_advance_flips_visibleClaim_lapsed,
     ``renew_refreshes_claimExpiresAt_and_keeps_visibleClaim_live,
-    ``recovery_worker_progress, ``visible_index_requires_publication, ``failed_recovery_keeps_list_closed,
+    ``visible_index_requires_complete_scan, ``MainClear.preserved, ``companion_recovery_progress, ``recovery_worker_progress, ``visible_index_requires_publication, ``failed_recovery_keeps_list_closed,
     ``RecoveryPlan.settle_iff, ``RecoveryPlan.publish_iff, ``RecoveryPlan.index_iff,
     ``mark_enters_recovery, ``RecoveryPlan.primary_mark,
     ``RecoveryPlan.replay_head, ``RecoveryPlan.partition_head, ``ReplayQueue.next,

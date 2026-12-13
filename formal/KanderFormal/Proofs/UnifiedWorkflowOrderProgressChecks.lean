@@ -67,6 +67,7 @@ private theorem phase : PhaseInputs cut.residual.core :=
 private theorem pre : UnifiedProgressPreconditions witnessUnifiedConfig cut
     [.deliver,.cancel,.deliver] none .publishedOnly where
   stops := stops
+  otherTCB := fun _ _ h => (h rfl).elim
   wrTCB := fun h => (h rfl).elim
   multiTCB := by
     refine .inl ⟨⟨by decide, by decide, by decide, ?_⟩, ?_⟩
@@ -134,10 +135,10 @@ theorem second_order_only_converges :
     change x.before ∈ [initSlot 1 .deliver, second, initSlot 3 .cancel, initSlot 4 .deliver] at mem
     simp at mem
     rcases mem with eq | eq | eq | eq <;> rw [eq] at key ⊢ <;> first | rfl | cases key
-  obtain ⟨v, sys, path, first, orders, _, done, _, issue, sat, -⟩ :=
+  obtain ⟨v, sys, path, first, orders, _, _, done, _, issue, sat, -⟩ :=
     unified_workflow_progress (u := w) (grant := none) (goal := .publishedOnly)
       (unified_step_preserves_inv step inv).1 (finite.write 2 x.next) (.nil _)
-      pref live pre.wrTCB (fun _ => ⟨phase, ⟨pre'⟩⟩) (fun _ eq => by cases eq)
+      pref live pre.wrTCB pre.otherTCB (fun _ => ⟨phase, ⟨pre'⟩⟩) (fun _ eq => by cases eq)
   have all : AllOrdersDrained cut v := by
     refine ⟨orders.1, ?_⟩
     intro j

@@ -108,6 +108,7 @@ private theorem pre : UnifiedProgressPreconditions witnessUnifiedConfig cut
   stops := by
     have clear : NoBindings cut.control cut.startOrder := NoBindings.init (fun _ => rfl)
     exact fun id h => (clear id h).elim
+  otherTCB := fun _ _ h => (h rfl).elim
   wrTCB := fun h => (h rfl).elim
   multiTCB := by
     refine .inl ⟨⟨by decide, by decide, by decide, ?_⟩, ?_⟩
@@ -162,10 +163,10 @@ theorem middle_removal_to_publication :
   have inv := (unified_safety_invariants pathToCut group_inv).1
   have pref : UnifiedProgressPrefix witnessUnifiedConfig cut [.cancel,.deliver] :=
     ⟨⟨groupSeed, fun _ => rfl, pathToCut⟩, rfl, orders_aligned_follow pathToCut (NoBindings.init (fun _ => rfl)).aligned⟩
-  obtain ⟨v, sys, path, _, _, _, done, _, issue, sat, rb, ws⟩ :=
+  obtain ⟨v, sys, path, _, _, _, _, done, _, issue, sat, rb, ws⟩ :=
     unified_workflow_progress (grant := none) (goal := .publishedOnly) inv
       (FiniteOrders.follow pathToCut (.empty (fun _ => rfl))) (.nil _)
-      pref openReady pre.wrTCB (fun _ => ⟨phase, ⟨pre⟩⟩)
+      pref openReady pre.wrTCB pre.otherTCB (fun _ => ⟨phase, ⟨pre⟩⟩)
       (fun _ eq => by cases eq)
   have endInv := (unified_safety_invariants path inv).1
   have equal := pref.goals.trans (outcomes_match done endInv).2.2

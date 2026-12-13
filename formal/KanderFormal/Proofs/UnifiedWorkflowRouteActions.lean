@@ -53,9 +53,9 @@ def RequestEvent (s t : WorkerRequestProgress.JointState) (e : Event) : Prop :=
   ∃ p, step ServerRequest.M p (ServerRequest.enc s.req) e = some (ServerRequest.enc t.req)
 
 def RequestCreate (s t : WorkerRequestProgress.JointState) : Prop :=
-  t = { s with req := t.req, noteKind := .none } ∧
+  t = { s with claim := t.claim, req := t.req, noteKind := .none } ∧
   ∃ prop rev, RequestEvent s t
-    ⟨"create", [boolV s.claim.held, boolV true, natV s.claim.gen, boolV prop, natV rev]⟩
+    ⟨"create", [boolV t.claim.held, boolV true, natV t.claim.gen, boolV prop, natV rev]⟩
 
 def RequestAnswer (s t : WorkerRequestProgress.JointState) : Prop :=
   t.claim = s.claim ∧ ∃ ans rev, RequestEvent s t
