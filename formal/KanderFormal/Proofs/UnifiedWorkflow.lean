@@ -41,6 +41,8 @@ private def witnessMaintMigSpec : FormMigration.MigrationPathSpec :=
   ⟨true, true, true, true, true, true⟩
 
 private def witnessControlParams : ControlPlaneParams where
+  deliverySource := fun id gen _ =>
+    if id == 1 && gen == 1 then { branch := "task/1", target := "v2" } else {}
   cardMgmt := defaultParams
   serverReceipt := defaultParams
   policy := defaultParams
@@ -211,13 +213,13 @@ private theorem witness_reserve_ok :
       GroupPushRecovery.record .reserved := by
   decide
 
-private def served : UnifiedState :=
+def served : UnifiedState :=
   { witnessInitialUnified with control := servingControlPlane witnessControlParams 0 (fun _ => 10) }
 
 private theorem served_ready : WritesReady served.control :=
   ⟨servingControlPlane_ready _ _ _, servingControlPlane_policyBindingReady _ _ _⟩
 
-private def reviewing (j : JointReviewProgress.JointState) : UnifiedState :=
+def reviewing (j : JointReviewProgress.JointState) : UnifiedState :=
   { served with residual := ⟨.jointReview j, Ledger.slots, Ledger.emptyLedger⟩ }
 
 private theorem review_step {j k : JointReviewProgress.JointState}
@@ -229,7 +231,7 @@ private theorem review_step {j k : JointReviewProgress.JointState}
       cases j <;> first | contradiction | exact (pre _ rfl).elim)
     ⟨.joint, .stepJointPreDelivery pre p⟩ served_ready
 
-private theorem review_prefix :
+theorem review_prefix :
     WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) served (reviewing afterSeal) :=
   .cons (review_step Rework.publish (by intro _ h; cases h)) (
   .cons (review_step Rework.prepare (by intro _ h; cases h)) (

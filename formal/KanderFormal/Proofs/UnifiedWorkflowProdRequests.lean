@@ -696,7 +696,9 @@ theorem wrong_runtime_route :
 
 private def heldBoard := { (project started).multiTakeover with coord := ⟨1, 1, true⟩ }
 private def owned := { project started with multiTakeover := heldBoard }
-private def failed : GroupObservation := ⟨1, 1, 1, [(1, 1, true)]⟩
+private def sha : String := "1234567890abcdef1234567890abcdef12345678"
+private def report : MemberReport := {commit := sha}
+private def failed : GroupObservation := ⟨1, 1, 1, [(1, 1, report)], []⟩
 private def denied : Mirrors := fun _ => ⟨0, 0, 0, 0, true, false⟩
 private def synced := { owned with multiTakeover := reconcileResult heldBoard owned.roster failed denied }
 
@@ -741,11 +743,11 @@ theorem local_block_needs_failure :
       (CoordinatorMember.enc (heldBoard.mirror.entries 1)) ⟨"block", []⟩ =
         some (CoordinatorMember.enc (denied 1)) ∧
     ¬ CheckedReconcile cfg.control.checkpointParams heldBoard owned.roster owned.control
-      {failed with rows := [(1, 1, false)]} denied ∧
+      {failed with rows := [(1, 1, {})]} denied ∧
     (∀ next, ¬ CheckedReconcile cfg.control.checkpointParams heldBoard owned.roster owned.control
-      {failed with rows := [(1, 2, true)]} next) ∧
+      {failed with rows := [(1, 2, report)]} next) ∧
     (∀ next, ¬ CheckedReconcile cfg.control.checkpointParams heldBoard owned.roster owned.control
-      {failed with rows := [(2, 1, true)]} next) ∧
+      {failed with rows := [(2, 1, report)]} next) ∧
     ¬ CheckedReconcile cfg.control.checkpointParams heldBoard owned.roster owned.control
       {failed with expected := 0} denied := by
   refine ⟨CoordinatorMember.step_block _ _ (by unfold CoordinatorMember.Fits; decide), ?_, ?_, ?_, ?_⟩
@@ -761,6 +763,87 @@ theorem local_block_needs_failure :
     rw [Coordinator.step_reconcile _ _ (by decide) (by decide)] at ev
     cases ev
 
+private def verdict : GitDelivery := ⟨1, "task/1", "v2", sha⟩
+private def observation (rev : Nat) : GroupObservation :=
+  ⟨1,1,1,[(1,rev,report)],[(verdict,true)]⟩
+
+private def beforeFirst := { live with multiTakeover := heldBoard }
+private def accepted : Mirrors := fun _ => ⟨2,2,2,0,false,false⟩
+private def afterSubmit := { reviewed with multiTakeover := { reviewed.multiTakeover with
+  coord := ⟨1,1,true⟩ } }
+
+set_option maxRecDepth 12000 in
+set_option maxHeartbeats 5000000 in
+theorem working_delivery_refused :
+    WorkflowProgress.Path (UnifiedStep cfg) (Prefix.seed witnessUnifiedConfig true) beforeFirst ∧
+    unconfirmedExecution live.control Prefix.claimed = false ∧
+    CheckedReconcile cfg.control.checkpointParams heldBoard live.roster live.control
+      (observation 1) denied ∧
+    (∀ next, CheckedReconcile cfg.control.checkpointParams heldBoard live.roster live.control
+      (observation 1) next → next 1 = denied 1) ∧
+    (reconcileResult heldBoard live.roster (observation 1) denied).mirror.deliveries 1 = none := by
+  have lease : UnifiedStep cfg (project p) beforeFirst :=
+    .stepMultiTakeover rfl (by intro h; cases h)
+      (.claimCoord 0 true true (by rw [ServerGroupLease.step_claim]; rfl))
+      (.inl fun m mem hd => ⟨m, mem, rfl, hd⟩) liveReady
+  have failedStep := CoordinatorMember.step_block cfg.control.checkpointParams
+    ⟨0,0,0,0,false,false⟩ (by simp [CoordinatorMember.Fits])
+  refine ⟨reached.1.append (.cons lease (.nil _)), rfl, ?_, ?_, rfl⟩
+  · refine ⟨?_, rfl, by decide, by decide, rfl, ?_, ?_, ?_⟩
+    · rw [ServerGroupLease.step_require]; rfl
+    · intro m mem _
+      change m ∈ [Prefix.claimed] at mem
+      obtain rfl := List.mem_singleton.mp mem
+      exact failedStep
+    · dsimp only; rw [Coordinator.step_reconcile _ _ (by decide) (by decide)]; rfl
+    · rw [ServerGroupLease.step_writeAfter]; rfl
+  · intro next h
+    have ev := h.verified Prefix.claimed (by exact List.mem_singleton_self _) rfl
+    exact CoordinatorMember.enc_inj (Option.some.inj (ev.symm.trans failedStep))
+
+set_option maxRecDepth 12000 in
+set_option maxHeartbeats 7000000 in
+theorem first_delivery_verified :
+    let mt := afterSubmit.multiTakeover
+    let q := observation 2
+    let result := reconcileResult mt reviewed.roster q accepted
+    WorkflowProgress.Path (UnifiedStep cfg) (Prefix.seed witnessUnifiedConfig true)
+      { afterSubmit with multiTakeover := result } ∧
+    result.mirror.deliveries 1 = some (1,sha) ∧
+    result.mirror.version = 1 ∧
+    (∀ next, CheckedReconcile cfg.control.checkpointParams mt reviewed.roster reviewed.control
+      { q with checks := [] } next → next 1 = denied 1) ∧
+    firstDelivery ⟨"", "v2", "", none⟩ (MultiTakeoverProgress.reviewSlot 1 .deliver) q report = false ∧
+    firstDelivery ⟨"v2", "v2", "", none⟩ (MultiTakeoverProgress.reviewSlot 1 .deliver) q report = false ∧
+    commitValid "deadbeef" = false ∧ commitValid "ABCDEF1234567890abcdef1234567890abcdef12" = false ∧
+    deliveryAllowed reviewed.control (MultiTakeoverProgress.reviewSlot 1 .deliver)
+      {q with checks := [({verdict with taskID := 2},true)]} = false ∧
+    deliveryAllowed reviewed.control (MultiTakeoverProgress.reviewSlot 1 .deliver)
+      {q with checks := [(verdict,false)]} = false := by
+  have lease : UnifiedStep cfg reviewed afterSubmit :=
+    .stepMultiTakeover rfl (by intro h; cases h)
+      (.claimCoord 0 true true (by rw [ServerGroupLease.step_claim]; rfl))
+      (.inl fun m mem hd => ⟨m, mem, rfl, hd⟩) liveReady
+  have checked : CheckedReconcile cfg.control.checkpointParams afterSubmit.multiTakeover
+      reviewed.roster reviewed.control (observation 2) accepted := by
+    refine ⟨?_, rfl, by decide, by decide, rfl, ?_, ?_, ?_⟩
+    · rw [ServerGroupLease.step_require]; rfl
+    · intro m mem _
+      change m ∈ [MultiTakeoverProgress.reviewSlot 1 .deliver] at mem
+      obtain rfl := List.mem_singleton.mp mem
+      rfl
+    · dsimp only; rw [Coordinator.step_reconcile _ _ (by decide) (by decide)]; rfl
+    · rw [ServerGroupLease.step_writeAfter]; rfl
+  refine ⟨reached.1.append (.cons submit (.cons lease
+    (.cons (.reconcile (observation 2) accepted checked liveReady) (.nil _)))),
+    rfl,rfl,?_,rfl,rfl,rfl,rfl,rfl,rfl⟩
+  intro next h
+  have ev := h.verified (MultiTakeoverProgress.reviewSlot 1 .deliver)
+    (by exact List.mem_singleton_self _) rfl
+  exact CoordinatorMember.enc_inj (Option.some.inj (ev.symm.trans
+    (CoordinatorMember.step_block cfg.control.checkpointParams
+      ⟨0,0,0,0,false,false⟩ (by simp [CoordinatorMember.Fits]))))
+
 end CoreExamples
 
 def transactionAudited : List Lean.Name := [
@@ -773,6 +856,7 @@ def transactionAudited : List Lean.Name := [
 ]
 
 def requestAudited : List Lean.Name := [
+  ``CoreExamples.working_delivery_refused, ``CoreExamples.first_delivery_verified,
   ``mirror_epoch_not_ahead, ``claim_checkpoint_read,
   ``mirror_change_checked, ``block_requires_evidence,
   ``CoreExamples.pending_delivery_blocks_mirror, ``CoreExamples.local_block_needs_failure,

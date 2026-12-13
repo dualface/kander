@@ -18,7 +18,7 @@ theorem mirror_change_checked {cfg : UnifiedConfig} {u v : UnifiedState}
   cases step with
   | reconcile q next checked =>
     refine ⟨q, next, checked, rfl, ?_⟩
-    cases eq : changedMirrors u.multiTakeover next
+    cases eq : changedMirrors u.multiTakeover q next
     · exact (change (by simp [reconcileResult, eq])).elim
     · simp [reconcileResult, checkpointOf, checkpointExtra, eq, Nat.add_right_comm, Nat.add_assoc]; omega
   | stepMultiTakeover _ _ h => exact (change (service_preserves_mirror h)).elim
@@ -34,10 +34,10 @@ theorem block_requires_evidence {p : Params} {mt : MultiState} {r c q next}
     (fits : CoordinatorMember.Fits p (mt.mirror.entries m.taskID))
     (blocked : (next m.taskID).blocked = true) :
     m.cardRev < (mt.mirror.entries m.taskID).rev ∨
-      deliveryAllowed c m (q.reports m.taskID) = false := by
+      deliveryAllowed c m q = false := by
   by_cases backwards : m.cardRev < (mt.mirror.entries m.taskID).rev
   · exact .inl backwards
-  cases ok : deliveryAllowed c m (q.reports m.taskID)
+  cases ok : deliveryAllowed c m q
   · exact .inr rfl
   have good := CoordinatorMember.accept_clears_block (y := next m.taskID)
     fits (h.verified m member active) rfl

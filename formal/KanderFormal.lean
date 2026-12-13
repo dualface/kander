@@ -76,6 +76,7 @@ import KanderFormal.Proofs.UnifiedWorkflowProdEval
 import KanderFormal.Proofs.UnifiedWorkflowProdClock
 import KanderFormal.Proofs.UnifiedWorkflowProdRequests
 import KanderFormal.Proofs.UnifiedWorkflowGap
+import KanderFormal.Proofs.UnifiedWorkflowOrderProgressChecks
 import KanderFormal.Proofs.UnifiedWorkflowTaskOrderChecks
 import KanderFormal.Proofs.UnifiedWorkflowLeaseChecks
 import KanderFormal.Proofs.UnifiedWorkflowRefinementOps

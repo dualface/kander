@@ -154,13 +154,21 @@ structure CommittedExec where
 
 inductive ReviewStage | intake | reviewed deriving DecidableEq, Repr
 
+structure MemberReport where
+  commit : String := ""
+  dispatch : Nat := 0
+  epoch : Nat := 0
+  base : String := ""
+  deriving BEq
+
 /-- Reconciliation history is independent of transient service availability. -/
 structure GroupMirror where
   entries : Nat → CoordinatorMember.Mb := fun _ => ⟨0, 0, 0, 0, false, false⟩
   version : Nat := 0
   epoch : Nat := 0
   removals : Nat := 0
-  request : List (Nat × Nat × Bool) := []
+  request : List (Nat × Nat × MemberReport) := []
+  deliveries : Nat → Option (Nat × String) := fun _ => none
 
 structure MultiState where
   bounds : MultiBounds

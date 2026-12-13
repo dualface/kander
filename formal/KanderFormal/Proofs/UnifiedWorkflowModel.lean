@@ -542,7 +542,7 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
       (h : StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth
         (u.control.otherOrders id) next)
       (bound : OrderClaim u.multiTakeover id (u.control.otherOrders id).claim)
-      (atomic : OrderFrame (u.control.otherOrders id) next)
+      (atomic : OrderFrame (u.control.otherOrders id) next ∨ (∃ gs, multiOutcomes u.multiTakeover = some gs))
       (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with control := putOrder u.control id next }
   | stepStartOrder {u : UnifiedState} {so' : StartOrderWorkerProgress.JointState}

@@ -7,11 +7,22 @@ namespace KanderFormal.Proofs.UnifiedWorkflow
 
 open KanderFormal MultiTakeoverModel
 
+structure GitDelivery where
+  taskID : Nat
+  branch : String
+  target : String
+  commit : String
+  deriving BEq
+
 structure GroupObservation where
   generation : Nat
   tokenGen : Nat
   expected : Nat
-  rows : List (Nat × Nat × Bool)
+  rows : List (Nat × Nat × MemberReport)
+  checks : List (GitDelivery × Bool) := []
+
+def GroupObservation.reports (q : GroupObservation) (id : Nat) : MemberReport :=
+  ((q.rows.lookup id).map Prod.snd).getD {}
 
 def unconfirmedExecution (c : ControlPlaneState) (m : MemberSlot) : Bool :=
   match c.execution m.taskID with
@@ -19,18 +30,40 @@ def unconfirmedExecution (c : ControlPlaneState) (m : MemberSlot) : Bool :=
   | some x => x.generation == m.claim.gen &&
     (lookup "status" x.ledger == some (enumV 1) || lookup "status" x.ledger == some (enumV 3))
 
-/-- A stale observation rejects the request. An invalid delivery observed on
-a pending execution is a member failure and preserves its last accepted row. -/
-def deliveryAllowed (c : ControlPlaneState) (m : MemberSlot) (reported : Bool) : Bool :=
+def evidenceAllows (name : String) (args : List Bool) : Bool :=
   let mach := Machines.CoordinatorEvidence.coordinatorEvidenceMachine
-  (run mach (fun _ => 0) (initial mach (fun _ => 0))
-    ⟨"observeDelivery", [boolV (unconfirmedExecution c m), boolV reported]⟩).2
+  (run mach (fun _ => 0) (initial mach (fun _ => 0)) ⟨name, args.map boolV⟩).2
 
-def mirrorColumn (m : MemberSlot) : Nat :=
-  m.card.col - 1
+def commitValid (s : String) : Bool :=
+  s.length == 40 && s.toList.all fun ch => ch.isDigit || ('a' ≤ ch && ch ≤ 'f')
 
-def GroupObservation.reports (q : GroupObservation) (id : Nat) : Bool :=
-  (q.rows.lookup id).any (·.2)
+/-- The verifier is external. Only its verdict on the exact production
+tuple can justify recording an unbound delivery. -/
+def firstDelivery (src : DeliverySource) (m : MemberSlot) (q : GroupObservation)
+    (report : MemberReport) : Bool :=
+  let facts : GitDelivery := ⟨m.taskID, src.branch, src.target, report.commit⟩
+  let verdicts := q.checks.filter (·.1 == facts)
+  evidenceAllows "unboundObservation" [report.dispatch != 0, report.epoch != 0, !report.base.isEmpty] &&
+    (report.commit.isEmpty ||
+      (evidenceAllows "firstDelivery" [m.card.col == 3, !src.branch.isEmpty,
+          commitValid report.commit, !verdicts.isEmpty] &&
+        !src.target.isEmpty && src.branch != src.target && verdicts.all (·.2)))
+
+def deliveryAllowed (c : ControlPlaneState) (m : MemberSlot) (q : GroupObservation) : Bool :=
+  let report := q.reports m.taskID
+  let src := c.deliverySource m.taskID m.claim.gen m.cardRev
+  let pending := unconfirmedExecution c m
+  evidenceAllows "observeDelivery" [pending, !report.commit.isEmpty] &&
+    (pending || if !m.dispatch.bound then firstDelivery src m q report
+    else evidenceAllows "dispatchBinding"
+      [report.dispatch == m.dispatch.round && report.epoch == m.dispatch.epoch,
+       report.base == src.base] &&
+      match src.completed with
+      | none => report.commit.isEmpty
+      | some (commit, col) => evidenceAllows "completionRecord"
+          [commit == report.commit, commitValid report.commit, col == 3, col == 4])
+
+def mirrorColumn (m : MemberSlot) : Nat := m.card.col - 1
 
 def memberDecision (c : ControlPlaneState) (m : MemberSlot) (q : GroupObservation)
     (old : CoordinatorMember.Mb) : Event :=
@@ -40,7 +73,7 @@ def memberDecision (c : ControlPlaneState) (m : MemberSlot) (q : GroupObservatio
   else if col ≥ 4 then
     ⟨"acceptTerminal", [enumV col, natV m.cardRev, natV m.cardRev, natV m.dispatch.round,
       boolV m.dispatch.bound, boolV true, boolV true, boolV false]⟩
-  else if deliveryAllowed c m (q.reports m.taskID) then
+  else if deliveryAllowed c m q then
     ⟨"accept", [enumV col, natV m.cardRev, natV m.cardRev, natV m.dispatch.round,
       boolV false, boolV true, boolV false]⟩
   else ⟨"block", []⟩
@@ -50,14 +83,26 @@ abbrev Mirrors := Nat → CoordinatorMember.Mb
 def observationRows (mt : MultiState) (q : GroupObservation) :=
   (mt.members.filter (·.inGroup)).map fun m => (m.taskID, m.cardRev, q.reports m.taskID)
 
-def changedMirrors (mt : MultiState) (next : Mirrors) : Bool :=
+def deliveryAfter (mt : MultiState) (q : GroupObservation) (next : Mirrors) (id : Nat) :=
+  let old := mt.mirror.deliveries id
+  let commit := (q.reports id).commit
+  match mt.members.find? (fun m => m.taskID == id && m.inGroup) with
+  | none => old
+  | some m =>
+    if (next id).blocked || (next id).confirmed || m.card.col ≥ 5 then old
+    else if commit.isEmpty then old.filter (·.1 == m.claim.gen)
+    else some (m.claim.gen, commit)
+
+def changedMirrors (mt : MultiState) (q : GroupObservation) (next : Mirrors) : Bool :=
   mt.members.any fun m => m.inGroup &&
-    CoordinatorMember.enc (next m.taskID) != CoordinatorMember.enc (mt.mirror.entries m.taskID)
+    (CoordinatorMember.enc (next m.taskID) != CoordinatorMember.enc (mt.mirror.entries m.taskID) ||
+      deliveryAfter mt q next m.taskID != mt.mirror.deliveries m.taskID)
 
 def reconcileResult (mt : MultiState) (r : Option PlanRoster) (q : GroupObservation)
     (next : Mirrors) : MultiState :=
-  { mt with mirror := if changedMirrors mt next then {
+  { mt with mirror := if changedMirrors mt q next then {
       entries := fun id => if (activeIDs mt r).contains id then next id else mt.mirror.entries id
+      deliveries := deliveryAfter mt q next
       version := mt.mirror.version + 1
       epoch := mt.coord.gen
       removals := removalCount r
@@ -81,7 +126,7 @@ structure CheckedReconcile (p : Params) (mt : MultiState) (r : Option PlanRoster
     step Coordinator.M p (Coordinator.enc old)
       ⟨"reconcile", [boolV true, boolV true, natV q.generation, natV q.expected,
         boolV (q.rows == mt.mirror.request && q.expected + 1 == old.rev),
-        boolV true, boolV true, boolV true, boolV false, boolV (changedMirrors mt next),
+        boolV true, boolV true, boolV true, boolV false, boolV (changedMirrors mt q next),
         natV after.blocked, boolV (old.rev < p "maxRev")]⟩ = some (Coordinator.enc after)
   commit : step ServerGroupLease.M mt.bounds.coordParams (ServerGroupLease.enc mt.coord)
     ⟨"writeAfter", [boolV true, natV q.generation, natV q.tokenGen, boolV true]⟩ =

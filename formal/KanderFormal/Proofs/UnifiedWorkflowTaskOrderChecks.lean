@@ -93,11 +93,11 @@ private theorem process_started :
     ⟨servingControlPlane_ready witnessUnifiedConfig.control 0 (fun _ => 10),
      servingControlPlane_policyBindingReady witnessUnifiedConfig.control 0 (fun _ => 10)⟩
   have a : UnifiedStep cfg u v := .stepLinkedOrder 2 (next := launch) (by decide)
-    (.childSaveLaunchingReceipt rfl rfl rfl ⟨rfl, by decide⟩) live (.inr ⟨rfl,rfl,rfl⟩) ready
+    (.childSaveLaunchingReceipt rfl rfl rfl ⟨rfl, by decide⟩) live (.inl (.inr ⟨rfl,rfl,rfl⟩)) ready
   have b : UnifiedStep cfg v w := .stepLinkedOrder 2 (next := sent) (by decide)
-    (.childSaveSent rfl rfl rfl rfl) live (.inr ⟨rfl,rfl,rfl⟩) ready
+    (.childSaveSent rfl rfl rfl rfl) live (.inl (.inr ⟨rfl,rfl,rfl⟩)) ready
   have c : UnifiedStep cfg w z := .stepLinkedOrder 2 (next := running) (by decide)
-    (.childStartAgentProcess rfl rfl rfl ⟨rfl, by decide⟩ rfl rfl) live (.inr ⟨rfl,rfl,rfl⟩) ready
+    (.childStartAgentProcess rfl rfl rfl ⟨rfl, by decide⟩ rfl rfl) live (.inl (.inr ⟨rfl,rfl,rfl⟩)) ready
   have path : WorkflowProgress.Path (UnifiedStep cfg) u z := .cons a (.cons b (.cons c (.nil _)))
   have inv := (unified_safety_invariants path both_orders_bound.2.1.unifiedInv).1
   exact ⟨both_orders_bound.1.append path, fromUnified_wf inv _ _⟩

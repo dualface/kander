@@ -1,3 +1,4 @@
+import KanderFormal.Proofs.UnifiedWorkflowProgressOrders
 import KanderFormal.Proofs.UnifiedWorkflowProgressReview
 
 namespace KanderFormal.Proofs.UnifiedWorkflow
@@ -15,7 +16,8 @@ structure UnifiedProgressPreconditions (cfg : UnifiedConfig) (u : UnifiedState)
     (gs : List WorkflowProgress.Goal) (grant : Option IssueProviderModel.UserGrant)
     (goal : IssueProviderModel.Outcome) where
   -- StartOrder & WorkerRequest liveness & finite headroom:
-  soTCB : u.startOrder.ord.st ≠ 0 → StartOrderWorkerProgress.ExternalTCB cfg.startOrderParams cfg.startOrderAuth u.startOrder.claim.gen
+  soTCB : StartOrderWorkerProgress.RecoveryBudget cfg.startOrderParams cfg.startOrderAuth u.startOrder
+  linkedTCB : LinkedTCB cfg u.control
   wrTCB : u.workerReq.req.st ≠ 0 → WorkerRequestProgress.ExternalTCB cfg.wrRqP u.workerReq.req.rev
   -- Generalized MultiTakeover finite counter headroom (`HasSuffixRoom`) plus
   -- minimal cumulative-Git non-withdrawn-landing precondition (`NoCancelLanded`,
@@ -158,10 +160,6 @@ theorem outcomes_match {cfg : UnifiedConfig} {u : UnifiedState}
 
 /-- Absence is preserved. An existing protocol must reach a terminal state
 and drain its outstanding local work. -/
-def OrderDrained (a b : StartOrderWorkerProgress.JointState) : Prop :=
-  if a.ord.st = 0 then b = a else
-  (b.ord.st = 3 ∨ b.ord.st = 4 ∨ b.ord.st = 5 ∨ b.ord.st = 6) ∧ b.workerPendingOutcome = false
-
 def RequestDrained (a b : WorkerRequestProgress.JointState) : Prop :=
   if a.req.st = 0 then b = a else
   (b.req.st = 3 ∨ b.req.st = 4 ∨ b.req.st = 5) ∧
@@ -175,15 +173,14 @@ theorem unified_workflow_progress
     {u : UnifiedState}
     {grant : Option IssueProviderModel.UserGrant} {goal : IssueProviderModel.Outcome}
     (hInv : UnifiedInv cfg u)
-    (hSoPref : StartOrderWorkerProgress.Path
-      (StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth)
-      StartOrderWorkerProgress.initJoint u.startOrder)
+    (linked : FiniteOrders u.control)
     (hWrPref : WorkerRequestProgress.Path
       (WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP)
       WorkerRequestProgress.initJoint u.workerReq)
     (hMultiPref : UnifiedProgressPrefix cfg u gs)
     (ready : WritesReady u.control)
-    (soTCB : u.startOrder.ord.st ≠ 0 → StartOrderWorkerProgress.ExternalTCB cfg.startOrderParams cfg.startOrderAuth u.startOrder.claim.gen)
+    (soTCB : StartOrderWorkerProgress.RecoveryBudget cfg.startOrderParams cfg.startOrderAuth u.startOrder)
+    (linkedTCB : LinkedTCB cfg u.control)
     (wrTCB : u.workerReq.req.st ≠ 0 → WorkerRequestProgress.ExternalTCB cfg.wrRqP u.workerReq.req.rev)
     (pending : u.issueSys = none → PhaseInputs u.residual.core ∧
       Nonempty (UnifiedProgressPreconditions cfg u gs grant goal))
@@ -191,6 +188,7 @@ theorem unified_workflow_progress
     ∃ (v : UnifiedState) (sysEnd : IssueProviderModel.Sys),
       WorkflowProgress.Path (UnifiedStep cfg) u v ∧
       OrderDrained u.startOrder v.startOrder ∧
+      AllOrdersDrained u v ∧
       RequestDrained u.workerReq v.workerReq ∧
       unifiedOutcomes v = some (.deliver :: gs) ∧
       v.reviewGateCleared = true ∧
@@ -206,7 +204,7 @@ theorem unified_workflow_progress
     by_cases empty : u.startOrder.ord.st = 0
     · exact ⟨_, .nil _, by simp [OrderDrained, empty]⟩
     · simpa only [OrderDrained, ite_eq_right empty] using
-        StartOrderWorkerProgress.every_reachable_order_converges (soTCB empty) hSoPref empty
+        StartOrderWorkerProgress.every_order_converges_of_inv soTCB hInv.startOrderInv empty
   obtain ⟨wrEnd, pWr, hWr⟩ : ∃ t, WorkerRequestProgress.Path
       (WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP)
       u.workerReq t ∧ RequestDrained u.workerReq t := by
@@ -247,8 +245,20 @@ theorem unified_workflow_progress
   let v : UnifiedState := { v1 with workerReq := wrEnd }
   have p2 : WorkflowProgress.Path (UnifiedStep cfg) v1 v :=
     lift_workerReq_path (u := v1) writes ⟨_, hDone⟩ (hWrEq.symm ▸ pWr)
-  exact ⟨v, sysEnd, pMain.append (p1.append p2),
-    hSo, hWr,
+  obtain ⟨c, p3, focus, drained⟩ := drain_linked_orders (cfg := cfg) v
+    (show FiniteOrders v0.control from hCtrl.symm ▸ linked) writes ⟨_, hDone⟩
+    (unified_safety_invariants pMain hInv).1.linkedInv
+    (show LinkedTCB cfg v0.control from hCtrl.symm ▸ linkedTCB)
+  have eq : v.control = u.control := hCtrl
+  have allSettled : AllOrdersDrained u {v with control := c} := by
+    rw [eq] at focus drained
+    refine ⟨focus, ?_⟩
+    intro id
+    by_cases primary : id = u.control.orderTask
+    · simpa only [orderAt, taskOrder, focus, primary, ↓reduceIte] using hSo
+    simpa only [orderAt, taskOrder, focus, ite_eq_right primary] using drained id primary
+  exact ⟨_, sysEnd, pMain.append (p1.append (p2.append p3)),
+    hSo, allSettled, hWr,
     hOut, hClrV, hIssSome, hSat, hRB, ws⟩
 
 
@@ -265,9 +275,7 @@ theorem unified_workflow_progress_rework
     {grant : Option IssueProviderModel.UserGrant} {goal : IssueProviderModel.Outcome}
     (hInv : UnifiedInv cfg u)
     (hNoIss : u.issueSys = none)
-    (hSoPref : StartOrderWorkerProgress.Path
-      (StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth)
-      StartOrderWorkerProgress.initJoint u.startOrder)
+    (linked : FiniteOrders u.control)
     (hWrPref : WorkerRequestProgress.Path
       (WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP)
       WorkerRequestProgress.initJoint u.workerReq)
@@ -280,6 +288,7 @@ theorem unified_workflow_progress_rework
     ∃ (v : UnifiedState) (sysEnd : IssueProviderModel.Sys),
       WorkflowProgress.Path (UnifiedStep cfg) u v ∧
       OrderDrained u.startOrder v.startOrder ∧
+      AllOrdersDrained u v ∧
       RequestDrained u.workerReq v.workerReq ∧
       unifiedOutcomes v = some (.deliver :: gs) ∧
       v.reviewGateCleared = true ∧
@@ -289,8 +298,8 @@ theorem unified_workflow_progress_rework
         some ⟨sysEnd.rev, sysEnd.workSet, sysEnd.priorRecords, sysEnd.record, sysEnd.decisions⟩ ∧
       (u.issueSys = none → sysEnd.workSet = some (IssueProviderJoint.workSetOf
         ⟨u.anchorEvidence, IssueProviderJoint.deliveredSiblings gs u.siblingEvidences⟩)) := by
-  apply unified_workflow_progress (grant := grant) hInv hSoPref hWrPref hMultiPref
-    pre.writes pre.soTCB pre.wrTCB
+  apply unified_workflow_progress (grant := grant) hInv linked hWrPref hMultiPref
+    pre.writes pre.soTCB pre.linkedTCB pre.wrTCB
   · intro _
     rw [hCore]
     exact ⟨ReviewInputs.rework ops mkEntry basis pages o header actor hAdm, ⟨pre⟩⟩

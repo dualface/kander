@@ -486,9 +486,7 @@ theorem prod_refines_unified_terminal_path
     {grant : Option IssueProviderModel.UserGrant} {goal : IssueProviderModel.Outcome}
     (hWF : ProdWellFormed cfg p)
     (hNoIss : (project p).issueSys = none)
-    (hSoPref : StartOrderWorkerProgress.Path
-      (StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth)
-      StartOrderWorkerProgress.initJoint (project p).startOrder)
+    (linked : FiniteOrders (project p).control)
     (hWrPref : WorkerRequestProgress.Path
       (WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP)
       WorkerRequestProgress.initJoint (project p).workerReq)
@@ -511,14 +509,15 @@ theorem prod_refines_unified_terminal_path
         false pEnd.env.now
         pEnd.controlFiles.groupBranchSnapshot pEnd.localJournals.eventLogCursor
         pEnd.localJournals.eventRetentionFloor pEnd.boardFiles.compactionWarning (readMetadata pEnd) ∧
+      AllOrdersDrained (project p) (project pEnd) ∧
       (readView pEnd).outcomes = some (.deliver :: gs) ∧
       (readView pEnd).issueSys = some sysEnd ∧
       IssueProviderModel.satisfies goal sysEnd ∧
       IssueProviderModel.durableReadBack cfg.issueParams sysEnd =
         some ⟨sysEnd.rev, sysEnd.workSet, sysEnd.priorRecords, sysEnd.record, sysEnd.decisions⟩ := by
-  obtain ⟨v, sysEnd, pUni, _, _, hOutV, _, hIssV, hSat, hRB, _⟩ :=
+  obtain ⟨v, sysEnd, pUni, _, orders, _, hOutV, _, hIssV, hSat, hRB, _⟩ :=
     unified_workflow_progress_rework (actor := actor) hWF.unifiedInv hNoIss
-      hSoPref hWrPref hCore hPre hAdm hMultiPref pre
+      linked hWrPref hCore hPre hAdm hMultiPref pre
   let absView : ProdState → UnifiedState → ReadViews := fun a u =>
     abstractReadViews u a.controlFiles.claimExpiresAt a.taskIndex.rebuilding a.env.now
       a.controlFiles.groupBranchSnapshot a.localJournals.eventLogCursor
@@ -551,7 +550,7 @@ theorem prod_refines_unified_terminal_path
     have : pEnd.boardFiles.issueSys = (project pEnd).issueSys := rfl
     simp [readView, this, hProjEnd, hIssV]
   exact ⟨pEnd, sysEnd, pProdFull, hWFEnd,
-    ⟨pMid,tick,stale,pProd1,rfl,time,rfl,invalidate,rfl,rebuild,rfl⟩, rfl, hViewEnd, hOutEnd, hIssEnd, hSat, hRB⟩
+    ⟨pMid,tick,stale,pProd1,rfl,time,rfl,invalidate,rfl,rebuild,rfl⟩, rfl, hViewEnd, hProjEnd.symm ▸ orders, hOutEnd, hIssEnd, hSat, hRB⟩
 
 /-! ## 3. Route-Misuse, Stale-Read, Stale-Index, and Deferred-Filter Negative Controls -/
 

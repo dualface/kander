@@ -105,7 +105,8 @@ private theorem phase : PhaseInputs cut.residual.core :=
 
 private theorem pre : UnifiedProgressPreconditions witnessUnifiedConfig cut
     [.cancel,.deliver] none .publishedOnly where
-  soTCB := fun h => (h rfl).elim
+  soTCB := by intro h; cases h
+  linkedTCB := by intro _ _ h; cases h
   wrTCB := fun h => (h rfl).elim
   multiTCB := by
     refine .inl ⟨⟨by decide, by decide, by decide, ?_⟩, ?_⟩
@@ -160,9 +161,10 @@ theorem middle_removal_to_publication :
   have inv := (unified_safety_invariants pathToCut group_inv).1
   have pref : UnifiedProgressPrefix witnessUnifiedConfig cut [.cancel,.deliver] :=
     ⟨⟨groupSeed, fun _ => rfl, pathToCut⟩, rfl⟩
-  obtain ⟨v, sys, path, _, _, done, _, issue, sat, rb, ws⟩ :=
-    unified_workflow_progress (grant := none) (goal := .publishedOnly) inv (.nil _) (.nil _)
-      pref openReady pre.soTCB pre.wrTCB (fun _ => ⟨phase, ⟨pre⟩⟩)
+  obtain ⟨v, sys, path, _, _, _, done, _, issue, sat, rb, ws⟩ :=
+    unified_workflow_progress (grant := none) (goal := .publishedOnly) inv
+      (FiniteOrders.follow pathToCut (.empty (fun _ => rfl))) (.nil _)
+      pref openReady pre.soTCB pre.linkedTCB pre.wrTCB (fun _ => ⟨phase, ⟨pre⟩⟩)
       (fun _ eq => by cases eq)
   have endInv := (unified_safety_invariants path inv).1
   have equal := pref.goals.trans (outcomes_match done endInv).2.2
