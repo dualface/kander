@@ -271,32 +271,38 @@ def PrepareRequest.batch (q : PrepareRequest) : RuntimeBatch :=
 def frozenAt (c : ControlPlaneState) (id : Nat) : Option FrozenRun :=
   (c.prepared id).map (·.frozen)
 
-def frozenCard (mt : MultiState) (id rev gen : Nat) : Bool :=
-  mt.members.any fun m => m.taskID == id && (m.card.col == 2 || m.card.col == 3) &&
-    m.cardRev == rev && m.claim.gen == gen && m.claim.held && m.claim.st == 2 && m.claim.live
+/-- ServerClaim standing and holder checks use an active generation even
+when a read would display the lease as lapsed. -/
+def frozenCard (rows : List MemberSlot) (id rev gen : Nat) : Bool :=
+  rows.any fun m => m.taskID == id && (m.card.col == 2 || m.card.col == 3) &&
+    m.cardRev == rev && gen != 0 && m.claim.gen == gen && m.claim.held && m.claim.st == 2
 
 /-- Plan ID zero denotes an independent batch. A missing or stale view
 of a persisted plan does not authorize the independent path. -/
-def checkBatch (mt : MultiState) (roster : Option PlanRoster) (unplanned : Bool) (i : ReviewInput) : Bool :=
-  match roster with
+def checkBatch (mt : MultiState) (roster : Option PlanRoster) (ownership : Option PlanRoster) (i : ReviewInput) : Bool :=
+  if i.planID == 0 then
+    match i.cards, ownership with
+    | [(id, rev, gen)], none => i.revision == 1 && frozenCard mt.members id rev gen
+    | [(id, rev, gen)], some r =>
+      i.revision == 1 && !r.window.memberIDs.contains id && !mt.members.any (·.taskID == id) &&
+        frozenCard (r.detached.filter fun m => !m.inGroup) id rev gen
+    | _, _ => false
+  else match roster with
   | some r =>
-    i.planID != 0 && i.planID == r.planID && i.revision == r.window.revision &&
+    i.planID == r.planID && i.revision == r.window.revision &&
     r.window.expected == r.window.revision && !i.cards.isEmpty &&
     i.cards.map Prod.fst == r.window.memberIDs.filter (fun id => !r.window.excluded id) &&
-    i.cards.all fun (id, rev, gen) => (activeIDs mt (some r)).contains id && frozenCard mt id rev gen
-  | none =>
-    match i.cards with
-    | [(id, rev, gen)] => unplanned && i.planID == 0 && i.revision == 1 && frozenCard mt id rev gen
-    | _ => false
+    i.cards.all fun (id, rev, gen) => (activeIDs mt (some r)).contains id && frozenCard mt.members id rev gen
+  | none => false
 
 /-- Version is recorded once. The digest in ReviewInput identifies the
 originals, reviewer, model, base and target independently of client version. -/
-def prepareRuntime (mt : MultiState) (roster : Option PlanRoster) (unplanned : Bool)
+def prepareRuntime (mt : MultiState) (roster : Option PlanRoster) (ownership : Option PlanRoster)
     (c : ControlPlaneState) (q : PrepareRequest) : Option PreparedRun := do
   let i := q.input
   let ids := i.runID != 0 && i.batch != 0 && i.role != 0 && i.digest != 0 &&
     q.client != 0 && q.writerHash != 0 && q.writerHash == q.presentedHash
-  let cards := checkBatch mt roster unplanned i
+  let cards := checkBatch mt roster ownership i
   let batch := c.batches i.batch
   let sameBatch := batch == some q.batch && !q.advance
   let newBatch := batch.isNone && q.requirements != 0 && !q.advance

@@ -46,6 +46,7 @@ theorem FiniteOrders.follow {cfg : UnifiedConfig} {u v : UnifiedState}
   | cons e _ ih =>
     apply ih
     cases e with
+    | reorder id => exact h.write id _
     | stepLinkedOrder id _ step => exact h.write id _
     | executeTaskWrite r x => exact h.write r.taskID x.order.next
     | stepControl change => cases change <;> exact h

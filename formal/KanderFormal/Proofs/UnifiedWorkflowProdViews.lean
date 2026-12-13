@@ -47,6 +47,7 @@ structure EventCursor where
   deriving DecidableEq, Repr
 
 structure ReadSelection where
+  orderID : Nat := 0
   name : String := ""
   cursor : Option EventCursor := none
   taskID : Nat := 0
@@ -102,11 +103,13 @@ structure ReadMetadata where
   coordDeadline : Nat
   targetDeadline : Nat
   standaloneDocs : List IssueProviderJoint.MemberEvidence
+  orderDirectory : List StoredOrder
   attachments : Nat → String → Option String
 
 def readMetadata (p : ProdState) : ReadMetadata :=
   ⟨p.controlFiles.projectName, p.controlFiles.projectOpen, p.localJournals.eventEpoch,
-    p.localJournals.eventAt, p.controlFiles.coordExpiresAt, p.controlFiles.targetExpiresAt, p.boardFiles.standaloneDocs, p.boardFiles.attachments⟩
+    p.localJournals.eventAt, p.controlFiles.coordExpiresAt, p.controlFiles.targetExpiresAt, p.boardFiles.standaloneDocs,
+    p.controlFiles.orderDirectory, p.boardFiles.attachments⟩
 
 inductive ProjectResponse where
   | found (name : String) (binding policy : State)
@@ -258,9 +261,9 @@ structure ReadViews where
   frozenRuns : Nat → Option FrozenRun
   launchStatus : StartOrderWorkerProgress.ExecRecordStatus
   orders : Nat → StartOrder.Ord × StartOrderWorkerProgress.ExecRecordStatus
-  requests : ServerRequest.Rq
+  requests : Nat → List ServerRequest.Rq
   order : StartOrder.Ord
-  preDispatch : Option PreExistingDispatchProgress.PreExistingJointState
+  preDispatch : Nat → List ServerRequest.Rq
   target : ServerIntegration.It
   observationExpiry : Nat
   reserved : Nat → Option Nat
@@ -388,9 +391,9 @@ def readView (p : ProdState) : ReadViews where
   frozenRuns := frozenAt p.controlFiles.control
   launchStatus := p.localJournals.startOrder.execRecord
   orders := fun id => let s := taskOrder p.controlFiles.control p.localJournals.startOrder id; (s.ord, s.execRecord)
-  requests := p.localJournals.workerReq.req
+  requests := taskRequests p.controlFiles.multiTakeover p.localJournals.workerReq.req p.boardFiles.preDispatch
   order := p.localJournals.startOrder.ord
-  preDispatch := p.boardFiles.preDispatch
+  preDispatch := proposals p.boardFiles.preDispatch
   target := observedTarget p.env.now p.controlFiles.targetExpiresAt p.controlFiles.multiTakeover.target
   observationExpiry := p.env.now + 30
   reserved := p.controlFiles.multiTakeover.reservedMembers
@@ -446,9 +449,9 @@ def abstractReadViews (u : UnifiedState) (expMap : Nat → Nat) (rebuilding : Bo
   frozenRuns := frozenAt u.control
   launchStatus := u.startOrder.execRecord
   orders := fun id => let s := taskOrder u.control u.startOrder id; (s.ord, s.execRecord)
-  requests := u.workerReq.req
+  requests := taskRequests u.multiTakeover u.workerReq.req u.preDispatch
   order := u.startOrder.ord
-  preDispatch := u.preDispatch
+  preDispatch := proposals u.preDispatch
   target := observedTarget now info.targetDeadline u.multiTakeover.target
   observationExpiry := now + 30
   reserved := u.multiTakeover.reservedMembers
@@ -546,9 +549,9 @@ inductive ProdReadOutput where
   | getTaskDecisions (value : TaskResponse (State × Nat))
   | getTaskExecutionRecord (value : TaskResponse (ExecutionRecord × StartOrderWorkerProgress.ExecRecordStatus))
   | getTaskExecution (value : TaskResponse (ExecutionView × ServerClaim.Cl × Nat × Option ExecutionRecord))
-  | getTaskRequests (value : TaskResponse (ServerRequest.Rq × Option PreExistingDispatchProgress.PreExistingJointState))
+  | getTaskRequests (value : TaskResponse (List ServerRequest.Rq))
   | getTaskDelivery (value : TaskResponse ServerDelivery.Dl)
-  | getTaskDispatch (value : TaskResponse (Dispatch.Dp × Option Dispatch.Dp × Option PreExistingDispatchProgress.PreExistingJointState))
+  | getTaskDispatch (value : TaskResponse (Dispatch.Dp × Option Dispatch.Dp × List ServerRequest.Rq))
   | getTaskDispatchReviewRange (value : TaskResponse (String × String))
   | getTaskDispatchValidate (value : TaskResponse
       ((Nat → Nat → Bool) × (Nat × Bool × Dispatch.Dp) × Option MultiTakeoverModel.CommittedExec))
@@ -575,7 +578,7 @@ inductive ProdReadOutput where
   | getIssuesIndex (value : State × List IssueProviderJoint.MemberEvidence)
   | getEvents (value : EventPage)
   | getHosts (value : HostRegistry.HostTable)
-  | getStartOrder (value : TaskResponse StartOrder.Ord)
+  | getStartOrder (value : TaskResponse StoredOrder)
   | queryReviewsMembers (value : List Nat × (Nat → ReviewPublicationProgress.CardState))
   | queryCheck (value : State × List TaskDetailView × Option (List WorkflowProgress.Goal) × Option String)
   | querySnapshot (value : List TaskDetailView × List IssueProviderJoint.MemberEvidence × List Nat)
@@ -614,11 +617,11 @@ def selectRead (rv : ReadViews) (req : ReadSelection) : ProdReadEntry → ProdRe
       let e ← rv.executions.find? (·.taskID == id)
       let (claim, deadline) ← rv.tasks.standing.lookup id
       pure (e, claim, deadline, rv.executionRecord id))
-  | .getTaskRequests => .getTaskRequests (rv.withTask req fun _ => .found (rv.requests, rv.preDispatch))
+  | .getTaskRequests => .getTaskRequests (rv.withTask req fun t => .found (rv.requests t.taskID))
   | .getTaskDelivery => .getTaskDelivery (rv.lookupTask req fun id => rv.tasks.deliveries.lookup id)
   | .getTaskDispatch => .getTaskDispatch (rv.lookupTask req fun id => do
       let d ← rv.tasks.dispatches.lookup id
-      pure (d, rv.review.fixes.map (·.dispatch id), rv.preDispatch))
+      pure (d, rv.review.fixes.map (·.dispatch id), rv.preDispatch id))
   | .getTaskDispatchReviewRange => .getTaskDispatchReviewRange (rv.lookupTask req fun id => do
       guard (rv.groupMembers.contains id)
       rv.review.dispatchRange)
@@ -648,9 +651,9 @@ def selectRead (rv : ReadViews) (req : ReadSelection) : ProdReadEntry → ProdRe
   | .getIssuesIndex => .getIssuesIndex (rv.issueImport, rv.documents.filter (·.boundToIssue))
   | .getEvents => .getEvents (rv.events.page req.cursor)
   | .getHosts => .getHosts rv.hosts
-  | .getStartOrder => .getStartOrder (rv.lookupTask req fun id =>
-      let order := (rv.orders id).1
-      if order.st = 0 then none else some order)
+  | .getStartOrder => .getStartOrder (match rv.metadata.orderDirectory.find? (·.orderID == req.orderID) with
+      | some row => .found row
+      | none => .notFound)
   | .queryReviewsMembers => .queryReviewsMembers (rv.groupMembers, rv.publication.world)
   | .queryCheck => .queryCheck (rv.cardManagement, rv.taskDetails, rv.outcomes, rv.compactionWarning)
   | .querySnapshot => .querySnapshot (rv.taskDetails, rv.documents ++ rv.metadata.standaloneDocs, rv.groupMembers)

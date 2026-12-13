@@ -394,7 +394,7 @@ func TestWorkflowEntryCoverageMatchesLean(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src, err := os.ReadFile("../formal/KanderFormal/Proofs/UnifiedWorkflowProdModel.lean")
+	src, err := os.ReadFile("../formal/KanderFormal/Proofs/UnifiedWorkflowProdRoutes.lean")
 	if err != nil {
 		t.Fatal(err)
 	}

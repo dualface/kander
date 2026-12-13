@@ -86,21 +86,22 @@ theorem detachResidual_inv (s : ResidualProgress.UnifiedState) (w : ReviewBatchC
 /-- Independent cards retain their own move and claim history. Neither
 operation puts the task back in the group member array. -/
 inductive DetachedStep (mt : MultiState) (r : PlanRoster) : Bool → PlanRoster → Prop where
-  | move (i id : Nat) (c d : CardLifecycle.Card)
-      (get : r.detached[i]? = some (id, c)) (out : id ∉ mt.members.map MultiTakeoverModel.MemberSlot.taskID)
-      (old : c.col = 0)
-      (move : step CardLifecycle.M MultiBounds.cardParams (CardLifecycle.enc c)
+  | move (i : Nat) (m : MultiTakeoverModel.MemberSlot) (d : CardLifecycle.Card)
+      (get : r.detached[i]? = some m) (out : m.taskID ∉ mt.members.map MultiTakeoverModel.MemberSlot.taskID)
+      (room : m.cardRev < revisionLimit)
+      (old : m.card.col = 0)
+      (move : step CardLifecycle.M MultiBounds.cardParams (CardLifecycle.enc m.card)
         ⟨"move", [enumV 1, boolV true]⟩ = some (CardLifecycle.enc d)) :
-      DetachedStep mt r false { r with detached := r.detached.set i (id,d) }
-  | claim (i id : Nat) (c d : CardLifecycle.Card) (cl : ServerClaim.Cl)
-      (get : r.detached[i]? = some (id, c)) (out : id ∉ mt.members.map MultiTakeoverModel.MemberSlot.taskID)
-      (fresh : id ∉ r.soloClaims.map Prod.fst) (old : c.col = 1)
-      (move : step CardLifecycle.M MultiBounds.cardParams (CardLifecycle.enc c)
+      DetachedStep mt r false { r with detached := r.detached.set i (detachedWrite m d) }
+  | claim (i : Nat) (m : MultiTakeoverModel.MemberSlot) (d : CardLifecycle.Card) (cl : ServerClaim.Cl)
+      (get : r.detached[i]? = some m) (out : m.taskID ∉ mt.members.map MultiTakeoverModel.MemberSlot.taskID)
+      (room : m.cardRev < revisionLimit)
+      (fresh : m.claim.gen = 0) (old : m.card.col = 1)
+      (move : step CardLifecycle.M MultiBounds.cardParams (CardLifecycle.enc m.card)
         ⟨"move", [enumV 2, boolV true]⟩ = some (CardLifecycle.enc d))
-      (claim : step ServerClaim.M mt.bounds.claimParams (ServerClaim.enc ⟨false,0,0,false⟩)
+      (claim : step ServerClaim.M mt.bounds.claimParams (ServerClaim.enc m.claim)
         ⟨"claim", [boolV true]⟩ = some (ServerClaim.enc cl)) :
       DetachedStep mt r true { r with
-        detached := r.detached.set i (id,d)
-        soloClaims := (id,cl) :: r.soloClaims }
+        detached := r.detached.set i { detachedWrite m d with claim := cl } }
 
 end KanderFormal.Proofs.UnifiedWorkflow

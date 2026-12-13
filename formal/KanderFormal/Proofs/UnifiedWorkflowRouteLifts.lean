@@ -14,7 +14,7 @@ theorem named_order_route_lift {p auth} (u : UnifiedState) (id : Nat) {t}
       OnlyStartOrder action u { u with control := putOrder u.control id next, startOrder := putFocus u.control u.startOrder id next } :=
     fun h => ⟨id, _, h, rfl⟩
   cases h with
-  | createOrder _ h _ => exact ⟨.postStartOrders, by decide, frame ⟨rfl, p, h⟩⟩
+  | createOrder _ h _ => exact ⟨.postStartOrders, by decide, .inl (frame ⟨rfl, p, h⟩)⟩
   | workerAcceptAndQueue _ _ h _ _ _ => exact ⟨.postStartOrderAccept, by decide, frame ⟨rfl, p, h⟩⟩
   | workerSettleReportFail a b _ _ h _ _ => exact ⟨.postStartOrderFail, by decide, frame ⟨a, b, rfl, p, h⟩⟩
   | cancelOrder h => exact ⟨.postStartOrderCancel, by decide, frame ⟨rfl, p, h⟩⟩
