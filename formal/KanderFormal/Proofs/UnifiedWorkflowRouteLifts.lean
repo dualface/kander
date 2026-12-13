@@ -42,25 +42,35 @@ theorem order_route_lift {p auth} (u : UnifiedState) {t}
   simpa [putOrder, putFocus] using named_order_route_lift (p := p) (auth := auth)
     u u.control.orderTask (t := t) (by simpa [taskOrder] using h)
 
-theorem request_route_lift {cl rq wd wr} (u : UnifiedState) {t}
-    (h : WorkerRequestProgress.JointStep cl rq wd wr u.workerReq t) :
-    ∃ e, e ≠ ProdWriteEntry.postTaskRenew ∧ entryAllows e u { u with workerReq := t } := by
+theorem named_request_route_lift {cl rq wd wr} (u : UnifiedState) (id : Nat) {t}
+    (h : WorkerRequestProgress.JointStep cl rq wd wr (requestAt u.control u.workerReq id) t) :
+    ∃ e, e ≠ ProdWriteEntry.postTaskRenew ∧ entryAllows e u (writeRequest u id t) := by
+  have frame : ∀ {action : WorkerRequestProgress.JointState → WorkerRequestProgress.JointState → Prop}
+      {next}, action (requestAt u.control u.workerReq id) next →
+      OnlyWorkerReq action u (writeRequest u id next) := fun h => ⟨id, _, h, rfl⟩
   cases h with
+  | createNote _ _ h => exact ⟨.postTaskRequests, by decide, frame ⟨rfl, false, 0, rq, h⟩⟩
   | createRequest prop rev _ h =>
-    exact ⟨.postTaskRequests, by decide, rfl, rfl, prop, rev, rq, h⟩
+    exact ⟨.postTaskRequests, by decide, frame ⟨rfl, prop, rev, rq, h⟩⟩
   | seedLegacyReservation _ h _ _ _ | workerReserve _ _ _ h _
   | workerSendTypedOk _ _ _ _ h _ _ | workerSendTypedLostReply _ _ h
   | workerSendAckOk _ _ _ _ h _ _ | workerSendAckLostReply _ _ h
   | workerSendRejectionOk _ _ h _ _ _ _ | workerSendRejectionLostReply _ _ h _ _
   | legacyWorkerCommitTyped _ h _ | legacyWorkerCommitAcked _ h _
   | holderAnswerTerminal _ _ _ h _ _ _ _ =>
-    exact ⟨.postTaskRequestAnswer, by decide, rfl, rfl, _, _, rq, h⟩
-  | handoffSupersede _ h _ _ _ _ => exact ⟨.loopWorkerServe, by decide, .inl ⟨rfl, .inr ⟨rq, h⟩⟩⟩
+    exact ⟨.postTaskRequestAnswer, by decide, frame ⟨rfl, _, _, rq, h⟩⟩
+  | handoffSupersede _ h _ _ _ _ => exact ⟨.loopWorkerServe, by decide, .inl (frame (.inr ⟨rq, h⟩))⟩
   | serverEvictReceipt k | workerClockAdvanceRetention k
   | workerSendRebuiltReceiptHit k | workerReplayReceiptHit k | workerSendRebuiltServerRefused k
   | workerDropOnTerminalServerRefusal k | workerAbandonExpired k | workerForgetOnClaimEnded k =>
-    cases k <;> exact ⟨.loopWorkerServe, by decide, .inl ⟨rfl, .inl rfl⟩⟩
-  | _ => exact ⟨.loopWorkerServe, by decide, .inl ⟨rfl, .inl rfl⟩⟩
+    cases k <;> exact ⟨.loopWorkerServe, by decide, .inl (frame (.inl rfl))⟩
+  | _ => exact ⟨.loopWorkerServe, by decide, .inl (frame (.inl rfl))⟩
+
+theorem request_route_lift {cl rq wd wr} (u : UnifiedState) {t}
+    (h : WorkerRequestProgress.JointStep cl rq wd wr u.workerReq t) :
+    ∃ e, e ≠ ProdWriteEntry.postTaskRenew ∧ entryAllows e u { u with workerReq := t } := by
+  simpa only [writeRequest, ↓reduceIte] using named_request_route_lift (cl := cl) (rq := rq)
+    (wd := wd) (wr := wr) u u.control.requestTask (t := t) (by simpa [requestAt] using h)
 
 private theorem accepted_guard {g : Prop} [Decidable g] {x y : State}
     (h : (if g then some x else none) = some y) : g := by

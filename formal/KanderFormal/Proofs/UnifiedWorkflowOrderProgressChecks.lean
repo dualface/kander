@@ -48,6 +48,7 @@ private theorem pre : UnifiedProgressPreconditions witnessUnifiedConfig cut
     · subst id; exact ⟨by decide, rfl⟩
     simp only [cut, putOrder, eq, false_and, ↓reduceIte] at created
     cases created
+  otherTCB := fun _ _ h => (h rfl).elim
   wrTCB := fun h => (h rfl).elim
   multiTCB := by
     refine .inl ⟨⟨by decide, by decide, by decide, ?_⟩, ?_⟩
@@ -97,9 +98,9 @@ theorem second_order_only_converges :
       3 ≤ (orderAt v 2).ord.st ∧ (orderAt v 2).workerPendingOutcome = false := by
   have inv := (unified_safety_invariants bound witnessInitialUnified_inv).1
   have finite := FiniteOrders.follow bound (.empty (fun _ => rfl))
-  obtain ⟨v, sys, path, first, orders, _, done, _, issue, sat, -⟩ :=
+  obtain ⟨v, sys, path, first, orders, _, _, done, _, issue, sat, -⟩ :=
     unified_workflow_progress (grant := none) (goal := .publishedOnly) inv finite (.nil _)
-      ⟨⟨witnessInitialUnified, fun _ => rfl, bound⟩, rfl⟩ live pre.soTCB pre.linkedTCB pre.wrTCB
+      ⟨⟨witnessInitialUnified, fun _ => rfl, bound⟩, rfl⟩ live pre.soTCB pre.linkedTCB pre.wrTCB pre.otherTCB
       (fun _ => ⟨phase, ⟨pre⟩⟩) (fun _ eq => by cases eq)
   have active : (orderAt cut 2).ord.st ≠ 0 := by decide
   have second := orders.2 2

@@ -201,6 +201,8 @@ theorem witnessInitialUnified_inv : UnifiedInv witnessUnifiedConfig witnessIniti
     goalsSyncResidual := by decide
     linkedInv := fun _ => StartOrderWorkerProgress.init_joint_inv _
     startOrderInv := StartOrderWorkerProgress.init_joint_inv _
+    finiteRequests := .empty (fun _ => rfl)
+    requestsValid := fun _ => .nil _
     workerReqInv := WorkerRequestProgress.init_joint_inv _ _ _ _
     controlInv := initialControlPlane_inv _ _ _
     issueValid := fun _ h => by simp [witnessInitialUnified] at h

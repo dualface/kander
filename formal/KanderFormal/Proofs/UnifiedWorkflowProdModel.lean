@@ -196,14 +196,14 @@ def markReplay (p : ProdState) (u : UnifiedState) (entry : ProdWriteEntry) : Boo
   | _ => false
 
 def journalAfterWrite (p : ProdState) (u : UnifiedState) (entry : ProdWriteEntry) :=
-  let r := p.controlFiles.recovery.retry
+  let r := p.controlFiles.recovery
   let id := p.controlFiles.control.maint.journal.operation
   if markReplay p u entry then r.marked id
   else if (entry == .loopRebuildWorkerRecovery || entry == .loopBoardRecovery) &&
       p.controlFiles.control.maint.state.activeRec.slot == 4 &&
       u.control.maint.state.activeRec.slot == 5 then
     r.partition (r.unpartitioned.erase id)
-  else r
+  else r.retry
 
 /-- A successful heartbeat extends even an already-live lease. Other writes
 preserve the deadline, except for acquisition, release and startup recovery. -/
@@ -383,23 +383,45 @@ def takeoverFloor (p : ProdState) (u : UnifiedState) : Nat :=
       (if m.target.gen != u.multiTakeover.target.gen && m.target.st == 1 then
         p.controlFiles.targetExpiresAt else 0))
 
+def MainClear (u : UnifiedState) : Prop :=
+  u.control.maint.state.activeRec.slot = 5 ∨ u.control.maint.state.activeRec.slot = 6
+
+/-- A scan reads the active journal directly, in addition to the durable
+companion operation queue. The primary may be prepared even when the queue
+is empty. A pending directory rename can already be in both sources. -/
+def pendingScan (p : ProdState) : PendingScan :=
+  let c := p.controlFiles
+  let r := c.recovery
+  let id := c.control.maint.journal.operation
+  let slot := c.control.maint.state.activeRec.slot
+  let ops := r.queue.ops.map JournalMaintenanceRecovery.PendingOp.id
+  ⟨r.revision, id, slot, if slot == 1 || slot == 3 then id :: ops else ops,
+    if slot == 4 then id :: r.unpartitioned.erase id else r.unpartitioned⟩
+
+def CurrentScan (p : ProdState) := p.controlFiles.recovery.checked = some (pendingScan p)
+
+def ReplayGate (p : ProdState) (u : UnifiedState) :=
+  (project p).control.maint.state.activeRec.slot = u.control.maint.state.activeRec.slot ∨
+    p.taskIndex.rebuilding = false ∨ MainClear (project p) ∨ CurrentScan p
+
 def LeaseWriteReady (p : ProdState) (u : UnifiedState) :=
   takeoverFloor p u ≤ p.env.now ∧
   (p.controlFiles.recoveryLeasePending = false ∨
     (p.controlFiles.multiTakeover.coord.gen = u.multiTakeover.coord.gen ∧
      p.controlFiles.multiTakeover.target.gen = u.multiTakeover.target.gen ∧
-     generationKeys p.controlFiles.multiTakeover = generationKeys u.multiTakeover))
+     generationKeys p.controlFiles.multiTakeover = generationKeys u.multiTakeover)) ∧ ReplayGate p u
 
 instance (p : ProdState) (u : UnifiedState) : Decidable (LeaseWriteReady p u) := by
-  unfold LeaseWriteReady
+  unfold LeaseWriteReady ReplayGate MainClear CurrentScan
   infer_instance
 
 theorem LeaseWriteReady.unchanged {p : ProdState} {u : UnifiedState}
     (cg : p.controlFiles.multiTakeover.coord.gen = u.multiTakeover.coord.gen)
     (tg : p.controlFiles.multiTakeover.target.gen = u.multiTakeover.target.gen)
-    (keys : generationKeys p.controlFiles.multiTakeover = generationKeys u.multiTakeover := by rfl) :
+    (keys : generationKeys p.controlFiles.multiTakeover = generationKeys u.multiTakeover := by rfl)
+    (gate : ReplayGate p u := by exact .inl rfl) :
     LeaseWriteReady p u := by
-  simp [LeaseWriteReady, takeoverFloor, cg, tg, memberFloor, keys]
+  simp [LeaseWriteReady, takeoverFloor, cg, tg, memberFloor, keys, gate]
 
 /-- Between live deadlines, or after issue admission has sealed the board,
 a clock sample changes only the service time. Active expiry always uses the
@@ -434,6 +456,16 @@ def staging (p : ProdState) (r : RecoveryPlan) (rotate : Bool := false) :=
 
 def invalidate (p : ProdState) := staging p p.controlFiles.recovery.retry
 
+def rescan (p : ProdState) :=
+  staging p {p.controlFiles.recovery with
+    checked := some (pendingScan p)
+    indexed := false, reserve := none}
+
+def IndexClear (p : ProdState) := CurrentScan p ∧ MainClear (project p) ∧ p.controlFiles.recovery.canIndex
+
+def PublishReady (p : ProdState) := CurrentScan p ∧ MainClear (project p) ∧
+  p.controlFiles.recovery.canPublish p.env.now p.env.leaseTTL
+
 def reconcileIndex (p : ProdState) :=
   let q := staging p p.controlFiles.recovery.reconciled
   let rows := authoritativeTaskRows p.controlFiles.claimExpiresAt
@@ -464,7 +496,7 @@ def refreshBoundary (p : ProdState) : ProdState :=
 
 def publishIndex (p : ProdState) : ProdState :=
   { p with
-    controlFiles := {p.controlFiles with recovery := {}}
+    controlFiles := {p.controlFiles with recovery := { revision := p.controlFiles.recovery.revision + 1 }}
     taskIndex := ⟨authoritativeTaskRows p.controlFiles.claimExpiresAt
       (projectTasks p.controlFiles.multiTakeover p.boardFiles.roster), false, p.taskIndex.indexVersion + 1⟩ }
 
@@ -484,34 +516,36 @@ def RecoveryFault.atStage (r : RecoveryPlan) : RecoveryFault → Prop
 exactly one prepared operation or partitions one committed record. Only
 the last constructor can make the index visible. -/
 inductive RecoveryStep (p : ProdState) : ProdState → Prop where
-  | scan (q : ReplayQueue) (partitions : List String)
+  | scan (result : PendingScan) (complete : result = pendingScan p) : RecoveryStep p (rescan p)
+  | enqueue (q : ReplayQueue) (partitions : List String)
       (empty : p.controlFiles.recovery.queue.ops = [])
       (unique : (q.ops.map JournalMaintenanceRecovery.PendingOp.id ++
         partitions ++ p.controlFiles.recovery.unpartitioned).Nodup) :
       RecoveryStep p (staging p {p.controlFiles.recovery.retry with
         queue := q, unpartitioned := partitions ++ p.controlFiles.recovery.unpartitioned})
-  | replay (op : JournalMaintenanceRecovery.PendingOp Nat) (tail : ReplayQueue)
+  | replay (checked : CurrentScan p) (op : JournalMaintenanceRecovery.PendingOp Nat) (tail : ReplayQueue)
       (run : p.controlFiles.recovery.queue.Departed tail op)
       (gate : p.controlFiles.recovery.replayAccepted (p.controlFiles.recovery.replay tail) true false) :
       RecoveryStep p (staging p (p.controlFiles.recovery.replay tail) true)
-  | partition (id : String) (tail : List String)
+  | partition (checked : CurrentScan p) (id : String) (tail : List String)
       (found : p.controlFiles.recovery.unpartitioned = id :: tail)
       (rename : step Machines.JournalPartition.journalPartitionMachine RecoveryPlan.params
         (JournalPartition.enc ⟨4,false,true⟩) ⟨"finishCommitRename",[]⟩ =
           some (JournalPartition.enc ⟨5,false,true⟩))
       (gate : p.controlFiles.recovery.replayAccepted (p.controlFiles.recovery.partition tail) false true) :
       RecoveryStep p (staging p (p.controlFiles.recovery.partition tail) true)
-  | settle (ok : p.controlFiles.recovery.canSettle) :
+  | settle (checked : CurrentScan p) (clear : (pendingScan p).prepared = [])
+      (ok : p.controlFiles.recovery.canSettle) :
       RecoveryStep p (staging p p.controlFiles.recovery.settled true)
-  | reconcile (ok : p.controlFiles.recovery.canIndex) :
+  | reconcile (ok : IndexClear p) :
       RecoveryStep p (reconcileIndex p)
-  | refresh (ok : p.controlFiles.recovery.canIndex)
+  | refresh (ok : IndexClear p)
       (index : p.controlFiles.recovery.indexed = true) (due : p.controlFiles.recovery.renewal = true)
       (fresh : p.controlFiles.recovery.reserve = none) :
       RecoveryStep p (refreshBoundary p)
   | retry (failure : RecoveryFault) (fault : failure.atStage p.controlFiles.recovery) :
       RecoveryStep p (invalidate p)
-  | publish (guarded : p.controlFiles.recovery.canPublish p.env.now p.env.leaseTTL) :
+  | publish (guarded : PublishReady p) :
       RecoveryStep p (publishIndex p)
 
 inductive ProdStep (cfg : UnifiedConfig) : ProdState → ProdState → Prop where

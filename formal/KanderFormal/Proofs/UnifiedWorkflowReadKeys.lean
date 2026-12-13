@@ -52,9 +52,18 @@ def proposals (pre : Option PreExistingDispatchProgress.PreExistingJointState)
   | some (.preRework _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ props) => (props id).map (·.req)
   | _ => []
 
-def taskRequests (mt : MultiState) (q : ServerRequest.Rq)
+/-- Each task owns its worker protocol, including replay slots. The local
+journal keeps its original key when group members move or leave. -/
+def requestAt (c : ControlPlaneState) (focus : WorkerRequestProgress.JointState) (id : Nat) :=
+  if id = c.requestTask then focus else c.otherRequests id
+
+def putRequest (c : ControlPlaneState) (id : Nat) (t : WorkerRequestProgress.JointState) :=
+  { c with otherRequests := fun k => if k = id then t else c.otherRequests k }
+
+def taskRequests (c : ControlPlaneState) (focus : WorkerRequestProgress.JointState)
     (pre : Option PreExistingDispatchProgress.PreExistingJointState) (id : Nat) :=
   let prior := proposals pre id
-  if mt.members.head?.map (·.taskID) = some id ∧ q.st ≠ 0 then q :: prior else prior
+  let q := (requestAt c focus id).req
+  if q.st ≠ 0 then q :: prior else prior
 
 end KanderFormal.Proofs.UnifiedWorkflow

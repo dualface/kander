@@ -81,16 +81,17 @@ private theorem drainKeys {cfg : UnifiedConfig} (u : UnifiedState)
     (ready : WritesReady u.control) (done : ∃ gs, MultiTakeoverModel.multiOutcomes u.multiTakeover = some gs)
     (valid : ∀ id, JointInv cfg.startOrderParams (u.control.otherOrders id)) (tcb : LinkedTCB cfg u.control) (keys : List Nat) :
     ∃ c, WorkflowProgress.Path (UnifiedStep cfg) u {u with control := c} ∧
+      c.requestTask = u.control.requestTask ∧ c.otherRequests = u.control.otherRequests ∧
       c.orderTask = u.control.orderTask ∧ WritesReady c ∧
       (∀ id ∈ keys, id ≠ u.control.orderTask →
         OrderDrained (u.control.otherOrders id) (c.otherOrders id)) ∧
       ∀ id ∉ keys, c.otherOrders id = u.control.otherOrders id := by
   induction keys with
-  | nil => exact ⟨_, .nil _, rfl, ready, by simp, fun _ _ => rfl⟩
+  | nil => exact ⟨_, .nil _, rfl, rfl, rfl, ready, by simp, fun _ _ => rfl⟩
   | cons id keys ih =>
-    obtain ⟨c, path, focus, live, settled, untouched⟩ := ih
+    obtain ⟨c, path, keyEq, rowsEq, focus, live, settled, untouched⟩ := ih
     by_cases skip : id ∈ keys ∨ id = u.control.orderTask ∨ (u.control.otherOrders id).ord.st = 0
-    · refine ⟨c, path, focus, live, ?_, fun key h => untouched key (fun m => h (List.mem_cons_of_mem _ m))⟩
+    · refine ⟨c, path, keyEq, rowsEq, focus, live, ?_, fun key h => untouched key (fun m => h (List.mem_cons_of_mem _ m))⟩
       intro key mem other
       rcases List.mem_cons.mp mem with rfl | old
       · by_cases prior : key ∈ keys
@@ -106,7 +107,7 @@ private theorem drainKeys {cfg : UnifiedConfig} (u : UnifiedState)
     have linked : id ≠ c.orderTask := focus.symm ▸ other
     have update := lift_linked_order_path (cfg := cfg) (u := {u with control := c})
       (t := t) live done linked (by rw [untouched id fresh]; exact steps)
-    refine ⟨putOrder c id t, path.append update, focus, live, ?_, ?_⟩
+    refine ⟨putOrder c id t, path.append update, keyEq, rowsEq, focus, live, ?_, ?_⟩
     · intro key mem diff
       rcases List.mem_cons.mp mem with eq | old
       · subst key
@@ -124,12 +125,13 @@ theorem drain_linked_orders {cfg : UnifiedConfig} (u : UnifiedState) (finite : F
     (ready : WritesReady u.control) (done : ∃ gs, MultiTakeoverModel.multiOutcomes u.multiTakeover = some gs)
     (valid : ∀ id, JointInv cfg.startOrderParams (u.control.otherOrders id)) (tcb : LinkedTCB cfg u.control) :
     ∃ c, WorkflowProgress.Path (UnifiedStep cfg) u {u with control := c} ∧
-      c.orderTask = u.control.orderTask ∧
+      c.requestTask = u.control.requestTask ∧ c.otherRequests = u.control.otherRequests ∧
+      c.orderTask = u.control.orderTask ∧ WritesReady c ∧
       ∀ id, id ≠ u.control.orderTask →
         OrderDrained (u.control.otherOrders id) (c.otherOrders id) := by
   obtain ⟨keys, cover⟩ := finite
-  obtain ⟨c, path, focus, _, settled, untouched⟩ := drainKeys u ready done valid tcb keys
-  refine ⟨c, path, focus, ?_⟩
+  obtain ⟨c, path, keyEq, rowsEq, focus, live, settled, untouched⟩ := drainKeys u ready done valid tcb keys
+  refine ⟨c, path, keyEq, rowsEq, focus, live, ?_⟩
   intro id other
   by_cases h : id ∈ keys
   · exact settled id h other

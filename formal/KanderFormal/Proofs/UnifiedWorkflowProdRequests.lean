@@ -425,9 +425,11 @@ theorem pair_reached :
       targetRewriteInv := by intro _ h; cases h
       linkedInv := fun _ => StartOrderWorkerProgress.init_joint_inv _
       startOrderInv := StartOrderWorkerProgress.init_joint_inv _
+      finiteRequests := .empty (fun _ => rfl)
+      requestsValid := fun _ => .nil _
       workerReqInv := WorkerRequestProgress.init_joint_inv _ _ _ _ }
   have order := Prefix.local_path_from witnessUnifiedConfig groupOpen ready
-    (.current ⟨initSlot 1 .deliver, rfl, rfl, rfl⟩)
+    (.current ⟨initSlot 1 .deliver, List.mem_cons_self, rfl, rfl, rfl⟩)
     (.current ⟨initSlot 1 .deliver, List.mem_cons_self, rfl, rfl, rfl⟩)
   let once := { groupOpen with startOrder := Prefix.order, workerReq := { WorkerRequestProgress.initJoint with claim := Prefix.claimed.claim } }
   have order2 := Prefix.linked_path_from witnessUnifiedConfig once 2 (by decide) rfl
@@ -764,10 +766,11 @@ theorem requests_by_task :
   have edge : UnifiedStep cfg (project pair) requesting :=
     .stepWorkerRequest (wr' := requesting.workerReq) (.createRequest false 0
       (by rw [ServerClaim.step_standing]; rfl) (by rw [ServerRequest.step_create]; rfl))
-      (.current ⟨Prefix.claimed, rfl, rfl, rfl⟩) liveReady
+      (.post rfl (.inr (.current ⟨Prefix.claimed, List.mem_cons_self, rfl, rfl, rfl⟩))
+        ⟨Prefix.claimed, List.mem_cons_self, rfl, .inl rfl, rfl⟩) liveReady
   exact ⟨pair_reached.1.append (.cons edge (.nil _)),
     .execUnified (request := none) .postTaskRequests none edge
-      ⟨rfl, rfl, false, 0, cfg.wrRqP, by rw [ServerRequest.step_create]; rfl⟩
+      ⟨1, requesting.workerReq, ⟨rfl, false, 0, cfg.wrRqP, by rw [ServerRequest.step_create]; rfl⟩, rfl⟩
       ⟨(by intro h; cases h), (by intro i h; cases h)⟩ (.unchanged rfl rfl), rfl, rfl, rfl⟩
 
 private def failedOrder := after both rollback

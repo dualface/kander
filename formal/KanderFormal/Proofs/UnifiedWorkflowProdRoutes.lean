@@ -176,7 +176,23 @@ def OnlyStartOrder (action : JointState → JointState → Prop) (u v : UnifiedS
   ∃ id next, action (taskOrder u.control u.startOrder id) next ∧
     v = { u with control := putOrder u.control id next,
                  startOrder := putFocus u.control u.startOrder id next }
-def OnlyWorkerReq (u u' : UnifiedState) : Prop := u' = { u with workerReq := u'.workerReq }
+def writeRequest (u : UnifiedState) (id : Nat) (t : WorkerRequestProgress.JointState) :=
+  if id = u.control.requestTask then { u with workerReq := t }
+  else { u with control := putRequest u.control id t }
+
+theorem read_written_request (u : UnifiedState) (id key : Nat) (t : WorkerRequestProgress.JointState) :
+    let v := writeRequest u id t
+    requestAt v.control v.workerReq key =
+      if key = id then t else requestAt u.control u.workerReq key := by
+  by_cases e : id = u.control.requestTask
+  · by_cases h : key = u.control.requestTask <;> simp [writeRequest, requestAt, e, h]
+  by_cases k : key = id
+  · subst key; simp [writeRequest, requestAt, putRequest, e]
+  simp [writeRequest, requestAt, putRequest, e, k]
+
+def OnlyWorkerReq (action : WorkerRequestProgress.JointState → WorkerRequestProgress.JointState → Prop)
+    (u v : UnifiedState) : Prop :=
+  ∃ id t, action (requestAt u.control u.workerReq id) t ∧ v = writeRequest u id t
 def OnlyRoster (u u' : UnifiedState) : Prop :=
   ∃ r, u'.roster = some r ∧ u' = { u with
     roster := some r, reviewPub := u'.reviewPub,
@@ -455,9 +471,9 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postResidualsAcceptLeader => OnlyResLedger u u' ∧
     ResidualProgress.LabeledStep .acceptLeader u.residual u'.residual
   -- Worker requests & start orders
-  | .postTaskRequests => OnlyWorkerReq u u' ∧ RequestCreate u.workerReq u'.workerReq
-  | .postTaskRequestAnswer => OnlyWorkerReq u u' ∧ RequestAnswer u.workerReq u'.workerReq
-  | .loopWorkerServe => (OnlyWorkerReq u u' ∧ RequestWorker u.workerReq u'.workerReq) ∨ OnlyShell entry u u'
+  | .postTaskRequests => OnlyWorkerReq RequestCreate u u'
+  | .postTaskRequestAnswer => OnlyWorkerReq RequestAnswer u u'
+  | .loopWorkerServe => (OnlyWorkerReq RequestWorker u u') ∨ OnlyShell entry u u'
   | .postStartOrders => OnlyStartOrder OrderCreate u u' ∨
       ∃ pm id, CanReorder pm u.multiTakeover id (taskOrder u.control u.startOrder id) ∧ u' = restartOrder u id
   | .postStartOrderAccept => OnlyStartOrder OrderAccept u u'

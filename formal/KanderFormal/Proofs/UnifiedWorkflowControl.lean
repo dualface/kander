@@ -1,4 +1,5 @@
 import KanderFormal.Proofs.StartOrderWorkerModel
+import KanderFormal.Proofs.WorkerRequestModel
 import KanderFormal.Proofs.UnifiedWorkflowKernels
 import KanderFormal.Proofs.WorkflowProgress
 import KanderFormal.Proofs.JournalMaintenanceRecovery
@@ -110,6 +111,8 @@ structure ControlPlaneState where
   importLeasePause : Bool
   -- The focused worker journal keeps its stable task key across roster edits.
   deliverySource : Nat → Nat → Nat → DeliverySource := fun _ _ _ => {}
+  requestTask : Nat := 1
+  otherRequests : Nat → WorkerRequestProgress.JointState := fun _ => WorkerRequestProgress.initJoint
   orderTask : Nat := 1
   otherOrders : Nat → StartOrderWorkerProgress.JointState := fun _ => StartOrderWorkerProgress.initJoint
   execution : Nat → Option ExecutionRecord := fun _ => none

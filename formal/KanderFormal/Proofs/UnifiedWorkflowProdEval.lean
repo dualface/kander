@@ -25,6 +25,7 @@ procedure is used by this interpreter. -/
 open MultiTakeoverModel DynamicRosterProgress
 
 inductive CoreWrite where
+  | note (taskID generation : Nat)
   | register (e : Event)
   | create (slug title kind submitter description free request : Bool)
   | confirm (canonical nonzero revision actor reviewed questions : Bool)
@@ -146,12 +147,85 @@ private def detach (cfg : UnifiedConfig) (u : UnifiedState) (ready : WritesReady
       else none
     else none
 
+/-- Projecting an active task into a new worker journal does not assume
+reachability. Claim, expiry and takeover construct every bounded generation. -/
+theorem active_claim_reachable (p : Params) (g : Nat) (live : Bool)
+    (positive : 0 < g) (bounded : g ≤ p "maxGen") :
+    Reachable ServerClaim.M p (ServerClaim.enc ⟨true,2,g,live⟩) := by
+  induction g generalizing live with
+  | zero => omega
+  | succ n ih =>
+    have active : Reachable ServerClaim.M p (ServerClaim.enc ⟨true,2,n+1,true⟩) := by
+      by_cases h : n = 0
+      · subst n
+        have initialStateReach : Reachable ServerClaim.M p (ServerClaim.enc ⟨false,0,0,false⟩) := .init
+        exact .step ⟨"claim", [boolV true]⟩ initialStateReach (by rw [ServerClaim.step_claim]; simp [bounded])
+      · exact .step ⟨"takeover", [natV n, boolV true, boolV false, natV 0, natV 0]⟩
+          (ih false (by omega) (by omega)) (by
+            rw [ServerClaim.step_takeover]
+            simp [ServerClaim.Valid, bounded, show n ≤ p "maxGen" by omega])
+    cases live
+    · exact .step ⟨"expire", []⟩ active (by rw [ServerClaim.step_expire]; rfl)
+    · exact active
+
+private def postNote (cfg : UnifiedConfig) (u : UnifiedState) (ready : WritesReady u.control)
+    (id generation : Nat) : Option (CoreMutation cfg u) :=
+  let s := requestAt u.control u.workerReq id
+  let rows := u.multiTakeover.members ++ (u.roster.map (·.detached)).getD []
+  match found : rows.find? (·.taskID == id) with
+  | none => none
+  | some m =>
+    let c := m.claim
+    let r : ServerRequest.Rq := ⟨1,1,c.gen,false,0⟩
+    if current : (m.card.col = 2 ∨ m.card.col = 3) ∧ generation = c.gen ∧
+        c.held = true ∧ c.st = 2 ∧ 0 < c.gen ∧ c.gen ≤ cfg.wrClP "maxGen" ∧
+        (s.claim.gen = 0 ∨ (u.multiTakeover.members.find? (·.taskID == id)).isSome = true ∧ m.inGroup = true ∧
+          ServerClaim.enc c = ServerClaim.enc s.claim) then
+      if checked : s.req.st = 0 ∧
+          step ServerClaim.M cfg.wrClP (ServerClaim.enc c) ⟨"standing", [natV c.gen]⟩ =
+            some (ServerClaim.enc c) ∧
+          step ServerRequest.M cfg.wrRqP (ServerRequest.enc s.req)
+            ⟨"create", [boolV c.held, boolV true, natV c.gen, boolV false, natV 0]⟩ =
+            some (ServerRequest.enc r) then
+        let t := {s with claim := c, req := r, noteKind := WorkerRequestProgress.ReqNoteKind.none}
+        have reach : Reachable ServerClaim.M cfg.wrClP (ServerClaim.enc c) := by
+          obtain ⟨_,_,held,active,pos,bound,_⟩ := current
+          have eq : c = ⟨true,2,c.gen,c.live⟩ := by rw [← held, ← active]
+          exact eq.symm ▸ active_claim_reachable cfg.wrClP c.gen c.live pos bound
+        have edge : WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP s t :=
+          .createNote reach checked.2.1 checked.2.2
+        have key : m.taskID = id := by have h := List.find?_some found; exact eq_of_beq h
+        have auth : RequestBinding u id s t := by
+          refine .post checked.1 ?_ ⟨m, List.mem_of_find?_eq_some found, key, current.1, rfl⟩
+          rcases current.2.2.2.2.2.2 with fresh | ⟨mem, group, same⟩
+          · exact .inl fresh
+          · have here : m ∈ u.multiTakeover.members := by
+              unfold rows at found
+              rw [List.find?_append] at found
+              cases h : u.multiTakeover.members.find? (·.taskID == id) with
+              | none => rw [h] at mem; cases mem
+              | some n => rw [h] at found; cases found; exact List.mem_of_find?_eq_some h
+            exact .inr (.current ⟨m, here, key, group, ServerClaim.enc_inj same⟩)
+        have move : UnifiedStep cfg u (writeRequest u id t) := by
+          by_cases focus : id = u.control.requestTask
+          · rw [writeRequest, ite_eq_left focus]
+            exact .stepWorkerRequest (by simpa only [s, requestAt, ite_eq_left focus] using edge)
+              (by simpa only [s, requestAt, focus, ↓reduceIte] using auth) ready
+          · rw [writeRequest, ite_eq_right focus]
+            exact .stepOtherRequest id focus (by simpa only [s, requestAt, ite_eq_right focus] using edge)
+              (by simpa only [s, requestAt, ite_eq_right focus] using auth) ready
+        some ⟨.postTaskRequests, _, move, ⟨id,t,⟨rfl,false,0,cfg.wrRqP,checked.2.2⟩,rfl⟩, by decide⟩
+      else none
+    else none
+
 def executeCore (cfg : UnifiedConfig) (u : UnifiedState) (req : CoreWrite) :
     Option (CoreMutation cfg u) :=
   if ready : BusinessReady u.control then
     let cp := cfg.control
     let c := u.control
     match req with
+    | .note id gen =>
+      if idle : PolicyBindingReady c then postNote cfg u ⟨ready, idle⟩ id gen else none
     | .register e =>
       if reg : RegistrationEvent e ∧ lookup "writePhase" c.policy = some (enumV 0) ∧
           lookup "broken" c.policy = some (boolV false) then

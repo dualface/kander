@@ -39,7 +39,20 @@ theorem ReplayQueue.next (q : ReplayQueue) (pending : q.ops ≠ []) :
     exact ⟨op, ⟨keep,ops,final.history,⟨out,tail⟩⟩,rfl,rfl,
       .cons op cut final crash keepHist read suffix committed visible clean safe (.nil _)⟩
 
+/-- The filesystem observation records both pending classes. The revision
+changes even if replay rewrites a record under the same operation ID. -/
+structure PendingScan where
+  revision : Nat
+  primaryID : String
+  primarySlot : Nat
+  prepared : List String
+  unpartitioned : List String
+  deriving DecidableEq
+
 structure RecoveryPlan where
+  revision : Nat := 0
+  checked : Option PendingScan := none
+  -- Durable companion journals, independent of the worker’s last scan.
   queue : ReplayQueue := .empty
   unpartitioned : List String := []
   settlement : Bool := false
@@ -53,7 +66,8 @@ def pending (r : RecoveryPlan) := !r.queue.ops.isEmpty || r.settlement || r.rene
 
 /-- Any further mutation or failure invalidates the previous successful
 reconcile and health sample. The durable queues and obligations survive. -/
-def retry (r : RecoveryPlan) := {r with indexed := false, reserve := none}
+def retry (r : RecoveryPlan) :=
+  {r with revision := r.revision + 1, checked := none, indexed := false, reserve := none}
 
 def marked (r : RecoveryPlan) (id : String) :=
   {r.retry with settlement := true, unpartitioned := id :: r.unpartitioned}

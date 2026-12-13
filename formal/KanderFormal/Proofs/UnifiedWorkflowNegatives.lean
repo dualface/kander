@@ -72,10 +72,19 @@ theorem stale_start_order_refused (h : UnifiedStep cfg u v)
   | _ => rfl
 
 theorem stale_worker_request_refused (h : UnifiedStep cfg u v)
-    (stale : ¬ ShellClaim u.multiTakeover u.workerReq.claim) :
+    (stale : ¬ ShellClaim u.multiTakeover u.workerReq.claim u.control.requestTask)
+    (bound : u.workerReq.claim.gen ≠ 0)
+    (group : u.workerReq.req.st = 0 ∨
+      ∀ m ∈ (u.roster.map (·.detached)).getD [], m.taskID ≠ u.control.requestTask) :
     v.workerReq = u.workerReq := by
   cases h with
-  | stepWorkerRequest => contradiction
+  | stepWorkerRequest _ auth =>
+    cases auth with
+    | localStep => contradiction
+    | independent created row =>
+      obtain ⟨m, mem, key, _⟩ := row
+      exact (group.elim created (fun h => h m mem key)).elim
+    | post _ h => exact (h.elim bound stale).elim
   | _ => rfl
 
 theorem foreign_roster_refused (h : UnifiedStep cfg u v) (changed : v.dynReopen ≠ u.dynReopen)

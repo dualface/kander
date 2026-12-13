@@ -1,4 +1,4 @@
-import KanderFormal.Proofs.UnifiedWorkflowRecoveryProgress
+import KanderFormal.Proofs.UnifiedWorkflowRecoveryJournal
 import KanderFormal.Proofs.UnifiedWorkflowProdRequests
 
 /-! Deadline witnesses start with a real open, one delivered member and
@@ -354,7 +354,7 @@ theorem partition_recovery_resets :
     · intro h; cases h
   exact ⟨fromUnified_wf inv _ _,
     .execUnified (request := none) .loopRebuildWorkerRecovery none transition rfl
-      ⟨(fun h => by cases h), (fun _ h => by cases h)⟩ (.unchanged rfl rfl),
+      ⟨(fun h => by cases h), (fun _ h => by cases h)⟩ (.unchanged rfl rfl rfl (.inr (.inl rfl))),
     rfl,rfl,rfl,rfl,rfl⟩
 
 open ImportPublicationRecovery
@@ -483,7 +483,10 @@ private def peer : PendingOp Nat where
 private def peers := ReplayQueue.scan 1 [peer] [] (by simp) .nil
   (by simp) (by simp)
 
-private def scanned := staging beforeSettlement {queue := peers}
+private def invalid := invalidate beforeSettlement
+private def oneScan := rescan invalid
+private def withPeer := staging oneScan {oneScan.controlFiles.recovery.retry with queue := peers}
+private def scanned := rescan withPeer
 private def settling := applyUnifiedToProd scanned none marked .loopRebuildWorkerRecovery
 private def blocked := invalidate settling
 
@@ -496,9 +499,9 @@ private def tailQueue : ReplayQueue := ⟨1,[],Classical.choose replayPeer,⟨_,
 private theorem head : peers.Departed tailQueue peer :=
   ⟨rfl,rfl,Classical.choose_spec replayPeer⟩
 
-private def drained := staging blocked (blocked.controlFiles.recovery.replay tailQueue) true
+private def drained := staging (rescan blocked) ((rescan blocked).controlFiles.recovery.replay tailQueue) true
 private def unpartitioned := invalidate drained
-private def claimsSettled := staging unpartitioned unpartitioned.controlFiles.recovery.settled true
+private def claimsSettled := staging (rescan unpartitioned) (rescan unpartitioned).controlFiles.recovery.settled true
 private def completedJournal :=
   { replayed with
     activeRec := ⟨5,false,true⟩
@@ -508,10 +511,10 @@ private def completedJournal :=
 private def committed := {marked with control := {marked.control with
   maint := ⟨cp.maintJournal,completedJournal⟩}}
 private def partitionDone :=
-  applyUnifiedToProd claimsSettled none committed .loopRebuildWorkerRecovery
+  applyUnifiedToProd (rescan claimsSettled) none committed .loopRebuildWorkerRecovery
 private def indexFailed := invalidate partitionDone
 private def delayed := clockCut indexFailed committed 110
-private def indexed := reconcileIndex delayed
+private def indexed := reconcileIndex (rescan delayed)
 private def extended := refreshBoundary indexed
 private def published := publishIndex extended
 private def newOwner := {committed with multiTakeover := nextOwner}
@@ -528,19 +531,24 @@ private theorem markStep : ProdStep cfg scanned settling := by
     rfl
     intro k diff; exact (diff rfl).elim
   exact .execUnified (request := none) .loopRebuildWorkerRecovery none step rfl
-    ⟨(by intro h; cases h), (by intro i h; cases h)⟩ (.unchanged rfl rfl)
+    ⟨(by intro h; cases h), (by intro i h; cases h)⟩ (.unchanged rfl rfl rfl (.inr (.inr (.inr rfl))))
+
+private theorem peerArrives : ProdStep cfg oneScan withPeer :=
+  .recovery rfl (.enqueue peers [] rfl (by change ["peer"].Nodup; simp))
 
 private theorem prefixScan : Path (ProdStep cfg) beforeSettlement settling :=
-  .cons .invalidateIndex (.cons (.recovery rfl (.scan peers [] rfl (by change ["peer"].Nodup; simp)))
-    (.cons markStep (.nil _)))
+  .cons .invalidateIndex (.cons (scanStep rfl) (.cons peerArrives
+    (.cons (scanStep rfl) (.cons markStep (.nil _)))))
 
-private theorem replayStep : ProdStep cfg blocked drained :=
-  .recovery rfl (.replay peer tailQueue head (RecoveryPlan.replay_head head))
+private theorem replayStep : Path (ProdStep cfg) blocked drained :=
+  .cons (scanStep rfl) (.cons (.recovery rfl
+    (.replay (p := rescan blocked) rfl peer tailQueue head (RecoveryPlan.replay_head head))) (.nil _))
 
-private theorem settleStep : ProdStep cfg unpartitioned claimsSettled :=
-  .recovery rfl (.settle ((RecoveryPlan.settle_iff _).mpr ⟨rfl,rfl⟩))
+private theorem settleStep : Path (ProdStep cfg) unpartitioned claimsSettled :=
+  .cons (scanStep rfl) (.cons (.recovery rfl
+    (.settle rfl rfl ((RecoveryPlan.settle_iff _).mpr ⟨rfl,rfl⟩))) (.nil _))
 
-private theorem partitionStep : ProdStep cfg claimsSettled partitionDone := by
+private theorem renameStep : ProdStep cfg (rescan claimsSettled) partitionDone := by
   have step : UnifiedStep cfg (project claimsSettled) committed := by
     apply UnifiedStep.stepControl
     apply ControlPlaneStep.maintStep rfl true true (by intro h; cases h)
@@ -549,26 +557,42 @@ private theorem partitionStep : ProdStep cfg claimsSettled partitionDone := by
     rfl
     intro k diff; exact (diff rfl).elim
   exact .execUnified (request := none) .loopRebuildWorkerRecovery none step rfl
-    ⟨(by intro h; cases h), (by intro i h; cases h)⟩ (.unchanged rfl rfl)
+    ⟨(by intro h; cases h), (by intro i h; cases h)⟩ (.unchanged rfl rfl rfl (.inr (.inr (.inr rfl))))
+
+private theorem partitionStep : Path (ProdStep cfg) claimsSettled partitionDone :=
+  .cons (scanStep rfl) (.cons renameStep (.nil _))
 
 private theorem readyForIndex : partitionDone.controlFiles.recovery.canIndex :=
   (RecoveryPlan.index_iff _).mpr ⟨rfl,rfl,rfl⟩
 
-private theorem retries : Path (ProdStep cfg) settling delayed :=
-  .cons (.recovery rfl (.retry .replay (.inl (by intro h; cases h))))
-    (.cons replayStep (.cons (.recovery rfl (.retry .claims ((RecoveryPlan.settle_iff _).mpr ⟨rfl,rfl⟩)))
-      (.cons settleStep (.cons partitionStep (.cons (.recovery rfl (.retry .index readyForIndex))
-        (.cons (.tickClock 110 (.recovering rfl)) (.nil _)))))))
+private theorem failedAttempt {s : ProdState} (hidden : s.taskIndex.rebuilding = true)
+    (reason : RecoveryFault) (guard : reason.atStage (rescan s).controlFiles.recovery) :
+    Path (ProdStep cfg) s (invalidate s) :=
+  .cons (scanStep hidden) (.cons (.recovery rfl (.retry reason guard)) (.nil _))
 
-private theorem indexStep : ProdStep cfg delayed indexed :=
-  .recovery rfl (.reconcile readyForIndex)
+private theorem replayFailure : Path (ProdStep cfg) settling blocked :=
+  failedAttempt rfl .replay (.inl (by intro h; cases h))
+
+private theorem settlementFailure : Path (ProdStep cfg) drained unpartitioned :=
+  failedAttempt rfl .claims ((RecoveryPlan.settle_iff _).mpr ⟨rfl,rfl⟩)
+
+private theorem indexFailure : Path (ProdStep cfg) partitionDone indexFailed :=
+  failedAttempt rfl .index readyForIndex
+
+private theorem retries : Path (ProdStep cfg) settling delayed :=
+  replayFailure.append (replayStep.append (settlementFailure.append
+    (settleStep.append (partitionStep.append (indexFailure.append
+      (.cons (.tickClock 110 (.recovering rfl)) (.nil _)))))))
+
+private theorem indexStep : Path (ProdStep cfg) delayed indexed :=
+  .cons (scanStep rfl) (.cons (.recovery rfl (.reconcile ⟨rfl,.inl rfl,readyForIndex⟩)) (.nil _))
 
 private theorem extendStep : ProdStep cfg indexed extended :=
-  .recovery rfl (.refresh readyForIndex rfl rfl rfl)
+  .recovery rfl (.refresh ⟨rfl,.inl rfl,readyForIndex⟩ rfl rfl rfl)
 
 private theorem publishStep : ProdStep cfg extended published :=
-  .recovery rfl (.publish ((RecoveryPlan.publish_iff ..).mpr
-    ⟨readyForIndex,rfl,fun _ => ⟨320,rfl,by change 230 + 90 / 2 < 320; decide⟩⟩))
+  .recovery rfl (.publish ⟨rfl,.inl rfl,(RecoveryPlan.publish_iff ..).mpr
+    ⟨readyForIndex,rfl,fun _ => ⟨320,rfl,by change 230 + 90 / 2 < 320; decide⟩⟩⟩)
 
 private def NoPublication (s : ProdState) :=
   execRead .getTasks s = .getTasks none ∧
@@ -576,14 +600,14 @@ private def NoPublication (s : ProdState) :=
   ∀ q, ProdStep cfg s q → q.taskIndex.rebuilding = true ∧ execRead .getTasks q = .getTasks none
 
 private theorem locked {s : ProdState} (hidden : s.taskIndex.rebuilding = true)
-    (guarded : ¬s.controlFiles.recovery.canPublish s.env.now s.env.leaseTTL) :
+    (guarded : ¬PublishReady s) :
     NoPublication s := by
   refine ⟨by simp [execRead,selectRead,readView,hidden],by simp [ProdRefused,evalProdWrite,hidden],?_⟩
   exact fun _ step => failed_recovery_keeps_list_closed hidden step guarded
 
 private theorem notIndexed {s : ProdState} (hidden : s.taskIndex.rebuilding = true)
     (failed : s.controlFiles.recovery.indexed = false) : NoPublication s :=
-  locked hidden (fun ok => Bool.noConfusion (failed.symm.trans ok.2.1))
+  locked hidden (fun ok => Bool.noConfusion (failed.symm.trans ok.2.2.2.1))
 
 /-- The first mark leaves one prepared peer and one unpartitioned
 commit. After replay, a failed settlement still blocks all publication.
@@ -594,30 +618,29 @@ theorem partial_replay_blocks_publication :
     settling.controlFiles.recovery.queue.ops.map PendingOp.id = ["peer"] ∧
     settling.controlFiles.recovery.unpartitioned = ["op-unified"] ∧
     ¬settling.controlFiles.recovery.canSettle ∧ ¬settling.controlFiles.recovery.canIndex ∧
-    NoPublication settling ∧ ProdStep cfg settling blocked ∧ NoPublication blocked ∧
-    ProdStep cfg blocked drained ∧ drained.controlFiles.recovery.queue.ops = [] ∧
-    ProdStep cfg drained unpartitioned ∧ unpartitioned.controlFiles.recovery.settlement = true ∧
-    NoPublication unpartitioned ∧ ProdStep cfg unpartitioned claimsSettled ∧
+    NoPublication settling ∧ Path (ProdStep cfg) settling blocked ∧ NoPublication blocked ∧
+    Path (ProdStep cfg) blocked drained ∧ drained.controlFiles.recovery.queue.ops = [] ∧
+    Path (ProdStep cfg) drained unpartitioned ∧ unpartitioned.controlFiles.recovery.settlement = true ∧
+    NoPublication unpartitioned ∧ Path (ProdStep cfg) unpartitioned claimsSettled ∧
     claimsSettled.controlFiles.recovery.renewal = true ∧
     ¬claimsSettled.controlFiles.recovery.canIndex ∧ NoPublication claimsSettled ∧
-    ProdStep cfg claimsSettled partitionDone ∧ ProdStep cfg partitionDone indexFailed ∧
+    Path (ProdStep cfg) claimsSettled partitionDone ∧ Path (ProdStep cfg) partitionDone indexFailed ∧
     NoPublication indexFailed ∧ indexFailed.controlFiles.claimExpiresAt 1 = 190 ∧
     indexFailed.controlFiles.coordExpiresAt = 210 ∧ indexFailed.controlFiles.targetExpiresAt = 210 ∧
-    ProdStep cfg indexFailed delayed ∧ ProdStep cfg delayed indexed ∧ NoPublication indexed := by
+    ProdStep cfg indexFailed delayed ∧ Path (ProdStep cfg) delayed indexed ∧ NoPublication indexed := by
   refine ⟨beforeSettlement_wf,prefixScan,rfl,rfl,?_,?_,notIndexed rfl rfl,
-    .recovery rfl (.retry .replay (.inl (by intro h; cases h))),notIndexed rfl rfl,
-    replayStep,rfl,.recovery rfl (.retry .claims ((RecoveryPlan.settle_iff _).mpr ⟨rfl,rfl⟩)),
+    replayFailure,notIndexed rfl rfl,replayStep,rfl,settlementFailure,
     rfl,notIndexed rfl rfl,settleStep,rfl,?_,notIndexed rfl rfl,partitionStep,
-    .recovery rfl (.retry .index readyForIndex),notIndexed rfl rfl,rfl,rfl,rfl,
+    indexFailure,notIndexed rfl rfl,rfl,rfl,rfl,
     .tickClock 110 (.recovering rfl),indexStep,locked rfl ?_⟩
   · intro h; cases ((RecoveryPlan.settle_iff _).mp h).1
   · intro h; cases ((RecoveryPlan.index_iff _).mp h).1
   · intro h; cases ((RecoveryPlan.index_iff _).mp h).2.1
-  · intro h; obtain ⟨_,e,_⟩ := (h.2.2.1 rfl).1; cases e
+  · intro h; obtain ⟨_,e,_⟩ := (h.2.2.2.2.1 rfl).1; cases e
 
 private def tooSlow := clockCut extended committed 45
 private def unhealthy := invalidate tooSlow
-private def retried := reconcileIndex unhealthy
+private def retried := reconcileIndex (rescan unhealthy)
 private def refreshedAgain := refreshBoundary retried
 private def healthy := publishIndex refreshedAgain
 
@@ -630,22 +653,23 @@ theorem confirmation_retry :
     ProdStep cfg tooSlow unhealthy ∧ NoPublication unhealthy ∧
     unhealthy.controlFiles.recovery.renewal = true ∧
     unhealthy.controlFiles.claimExpiresAt 1 = 320 ∧
-    ProdStep cfg unhealthy retried ∧ ProdStep cfg retried refreshedAgain ∧
+    Path (ProdStep cfg) unhealthy retried ∧ ProdStep cfg retried refreshedAgain ∧
     ProdStep cfg refreshedAgain healthy ∧
     healthy.controlFiles.claimExpiresAt 1 = 365 ∧ healthy.controlFiles.coordExpiresAt = 365 ∧
     healthy.controlFiles.targetExpiresAt = 365 ∧
     healthy.taskIndex.rows = [⟨1,3,true,1,2,365,2⟩] ∧
     execRead .getTasks healthy = .getTasks (some [⟨1,3,1,false,2⟩]) ∧
     healthy.controlFiles.recoveryLeasePending = false := by
-  refine ⟨(prefixScan.append retries).append (.cons indexStep (.cons extendStep (.nil _))),
+  refine ⟨(prefixScan.append retries).append (indexStep.append (.cons extendStep (.nil _))),
     .tickClock 45 (.recovering rfl),rfl,locked rfl ?_,
     .recovery rfl (.retry .confirm ⟨(by intro h; cases h),rfl⟩),notIndexed rfl rfl,rfl,rfl,
-    .recovery rfl (.reconcile readyForIndex),.recovery rfl (.refresh readyForIndex rfl rfl rfl),
-    .recovery rfl (.publish ((RecoveryPlan.publish_iff ..).mpr
-      ⟨readyForIndex,rfl,fun _ => ⟨365,rfl,by change 275 + 90 / 2 < 365; decide⟩⟩)),
+    .cons (scanStep rfl) (.cons (.recovery rfl (.reconcile ⟨rfl,.inl rfl,readyForIndex⟩)) (.nil _)),
+    .recovery rfl (.refresh ⟨rfl,.inl rfl,readyForIndex⟩ rfl rfl rfl),
+    .recovery rfl (.publish ⟨rfl,.inl rfl,(RecoveryPlan.publish_iff ..).mpr
+      ⟨readyForIndex,rfl,fun _ => ⟨365,rfl,by change 275 + 90 / 2 < 365; decide⟩⟩⟩),
     rfl,rfl,rfl,rfl,rfl,rfl⟩
   intro ok
-  obtain ⟨deadline,e,h⟩ := (ok.2.2.1 rfl).1
+  obtain ⟨deadline,e,h⟩ := (ok.2.2.2.2.1 rfl).1
   change some 320 = some deadline at e
   obtain rfl := Option.some.inj e
   exact (Nat.lt_irrefl 320) h
@@ -675,15 +699,15 @@ theorem delayed_index_publication :
     ¬LeaseWriteReady published newOwner ∧ ¬LeaseWriteReady published newTarget ∧
     ¬LeaseWriteReady published replaceMember ∧
     let later := clockCut published committed 89
-    ProdStep cfg published later ∧ Path (ProdStep cfg) later (publishIndex later) ∧
-    (publishIndex later).controlFiles.coordExpiresAt = 320 ∧
-    (publishIndex later).controlFiles.targetExpiresAt = 320 ∧
-    (publishIndex later).controlFiles.claimExpiresAt 1 = 320 ∧
+    ProdStep cfg published later ∧ Path (ProdStep cfg) later (publishIndex (reconcileIndex (rescan (invalidate later)))) ∧
+    (publishIndex (reconcileIndex (rescan (invalidate later)))).controlFiles.coordExpiresAt = 320 ∧
+    (publishIndex (reconcileIndex (rescan (invalidate later)))).controlFiles.targetExpiresAt = 320 ∧
+    (publishIndex (reconcileIndex (rescan (invalidate later)))).controlFiles.claimExpiresAt 1 = 320 ∧
     ¬LeaseWriteReady later newOwner ∧ ¬LeaseWriteReady later newTarget ∧
     ¬LeaseWriteReady later replaceMember ∧
     ProdStep cfg later (clockCut later (lapseMember later 0 (reviewSlot 1 .deliver)) 1) := by
   have success : Path (ProdStep cfg) delayed published :=
-    .cons indexStep (.cons extendStep (.cons publishStep (.nil _)))
+    indexStep.append (.cons extendStep (.cons publishStep (.nil _)))
   have wf := wf_path beforeSettlement_wf ((prefixScan.append retries).append success)
   refine ⟨beforeSettlement_wf,prefixScan,rfl,rfl,rfl,rfl,rfl,rfl,retries,rfl,
     by decide,by decide,by decide,success,wf,rfl,rfl,rfl,rfl,rfl,rfl,
@@ -694,18 +718,89 @@ theorem delayed_index_publication :
     change m ∈ [reviewSlot 1 .deliver] at hm
     obtain rfl := List.mem_singleton.mp hm
     decide) (fun _ => by decide) (fun _ => by decide))
-  have restart : Path (ProdStep cfg) later (publishIndex later) :=
-    .cons .invalidateIndex (.cons (.recovery rfl (.reconcile ((RecoveryPlan.index_iff _).mpr ⟨rfl,rfl,rfl⟩)))
-      (.cons (.recovery rfl (.publish ((RecoveryPlan.publish_iff ..).mpr
-        ⟨(RecoveryPlan.index_iff _).mpr ⟨rfl,rfl,rfl⟩,rfl,by intro h; cases h⟩))) (.nil _)))
+  have restart : Path (ProdStep cfg) later (publishIndex (reconcileIndex (rescan (invalidate later)))) :=
+    .cons .invalidateIndex (.cons (scanStep rfl)
+      (.cons (.recovery rfl (.reconcile ⟨rfl,.inl rfl,(RecoveryPlan.index_iff _).mpr ⟨rfl,rfl,rfl⟩⟩))
+        (.cons (.recovery rfl (.publish ⟨rfl,.inl rfl,(RecoveryPlan.publish_iff ..).mpr
+          ⟨(RecoveryPlan.index_iff _).mpr ⟨rfl,rfl,rfl⟩,rfl,by intro h; cases h⟩⟩)) (.nil _))))
   exact ⟨tick,restart,rfl,rfl,rfl,by unfold later; decide,by unfold later; decide,by unfold later; decide,
     (expire_at_deadline (p := later) (i := 0) (delta := 1) (m := reviewSlot 1 .deliver) rfl rfl
       (Nat.le_refl 320) rfl rfl rfl ⟨ready.1,ready.2⟩).1⟩
 
+private def blank := {pendingScan invalid with prepared := []}
+private def scanFailed := invalidate oneScan
+private def cleanScan := rescan delayed
+private def failedClean := invalidate cleanScan
+
+theorem scan_covers_active_journal :
+    ProdWellFormed cfg beforeSettlement ∧ ProdStep cfg beforeSettlement invalid ∧
+    invalid.controlFiles.control.maint.state.activeRec.slot = 3 ∧
+    invalid.controlFiles.recovery.queue.ops = [] ∧
+    (pendingScan invalid).prepared = ["op-unified"] ∧
+    ¬ CurrentScan invalid ∧ ¬ IndexClear invalid ∧ NoPublication invalid ∧
+    ¬ ReplayGate invalid marked ∧
+    ProdRefused cfg invalid (.routeDispatch .loopRebuildWorkerRecovery none marked)
+      .invalidTransition invalid ∧
+    blank ≠ pendingScan invalid ∧
+    ProdStep cfg invalid oneScan ∧ CurrentScan oneScan ∧ ¬ IndexClear oneScan ∧ NoPublication oneScan ∧
+    ProdStep cfg oneScan scanFailed ∧ (pendingScan scanFailed).prepared = (pendingScan oneScan).prepared ∧
+    pendingScan scanFailed ≠ pendingScan oneScan ∧ ¬CurrentScan scanFailed ∧ NoPublication scanFailed ∧
+    ProdStep cfg oneScan withPeer ∧ (pendingScan withPeer).prepared = ["op-unified","peer"] ∧
+    pendingScan oneScan ≠ pendingScan withPeer ∧ ¬CurrentScan withPeer ∧ ¬ReplayGate withPeer marked ∧
+    ProdStep cfg withPeer scanned ∧ CurrentScan scanned ∧ ProdStep cfg scanned settling ∧
+    ¬CurrentScan settling ∧ (pendingScan settling).prepared = ["peer"] ∧
+    (pendingScan settling).unpartitioned = ["op-unified"] := by
+  have gate : ¬ReplayGate invalid marked := by unfold ReplayGate CurrentScan MainClear; decide
+  have denied : ¬LeaseWriteReady invalid marked := fun h => gate h.2.2
+  have ok : entryAllows .loopRebuildWorkerRecovery (project invalid) marked := rfl
+  exact ⟨beforeSettlement_wf,.invalidateIndex,rfl,rfl,rfl,(by intro h; cases h),
+    (fun h => by cases h.1),notIndexed rfl rfl,gate,by simp [ProdRefused,evalProdWrite,denied,ok],
+    by decide,scanStep rfl,rfl,(fun h => by rcases h.2.1 with h|h <;> cases h),notIndexed rfl rfl,
+    .recovery rfl (.retry .scan trivial),rfl,by decide,(by intro h; cases h),notIndexed rfl rfl,
+    peerArrives,rfl,by decide,(by intro h; cases h),by unfold ReplayGate CurrentScan MainClear; decide,
+    scanStep rfl,rfl,markStep,(by intro h; cases h),rfl,rfl⟩
+
+theorem stale_clean_scan :
+    Path (ProdStep cfg) beforeSettlement delayed ∧
+    delayed.controlFiles.recovery.canIndex ∧ ¬IndexClear delayed ∧
+    ProdStep cfg delayed cleanScan ∧ IndexClear cleanScan ∧
+    ProdStep cfg cleanScan failedClean ∧ (pendingScan failedClean).prepared = [] ∧
+    pendingScan cleanScan ≠ pendingScan failedClean ∧ ¬IndexClear failedClean ∧ NoPublication failedClean ∧
+    ProdStep cfg failedClean (rescan failedClean) ∧ IndexClear (rescan failedClean) ∧
+    ProdStep cfg (rescan failedClean) (reconcileIndex (rescan failedClean)) ∧
+    Path (ProdStep cfg) delayed published := by
+  have fresh : IndexClear (rescan failedClean) := ⟨rfl,.inl rfl,readyForIndex⟩
+  exact ⟨prefixScan.append retries,readyForIndex,(fun h => by cases h.1),scanStep rfl,
+    ⟨rfl,.inl rfl,readyForIndex⟩,.recovery rfl (.retry .scan trivial),rfl,
+    fun h => Nat.ne_of_lt (Nat.lt_succ_self _) (congrArg PendingScan.revision h),
+    (fun h => by cases h.1),notIndexed rfl rfl,scanStep rfl,fresh,.recovery rfl (.reconcile fresh),
+    indexStep.append (.cons extendStep (.cons publishStep (.nil _)))⟩
+
+private def inputs : RecoveryInputs cp where
+  good := by constructor <;> intro i <;> exact Fin.elim0 i
+  owners := by constructor <;> intro i <;> exact Fin.elim0 i
+  names := by
+    refine ⟨Fin.elim0,fun _ => false,?_,?_,?_,?_,?_,?_,?_⟩ <;> intro i <;> exact Fin.elim0 i
+  old := fun i => Fin.elim0 i
+  pending := rfl
+  admitted := rfl
+  valid := by intro e h; cases h
+  sorted := .nil
+  fresh := by intro e h; cases h
+  window := .inl rfl
+
+theorem scan_progress_from_slot_three :
+    ∃ q, Path (ProdStep cfg) beforeSettlement q ∧ MainClear (project q) ∧ q.taskIndex.rebuilding = false := by
+  obtain ⟨q,_,path,_,_,clean,_,visible,_⟩ :=
+    recovery_worker_progress (cfg := cfg) (p := invalid) inputs
+      (prod_step_refines_unified beforeSettlement_wf .invalidateIndex).1 rfl
+  exact ⟨q,.cons .invalidateIndex path,clean,visible⟩
+
 end
 
 def audited : List Lean.Name :=
-  [ ``partial_replay_blocks_publication, ``confirmation_retry, ``delayed_index_publication,
+  [ ``scan_covers_active_journal, ``stale_clean_scan, ``scan_progress_from_slot_three,
+    ``partial_replay_blocks_publication, ``confirmation_retry, ``delayed_index_publication,
     ``online_import_resets, ``partition_recovery_resets, ``reachable_renewals, ``no_early_group_expiry, ``no_early_target_expiry,
     ``reachable_group_target_expiry, ``recovery_protects_leases, ``http_subscribe_same_window,
     ``event_order_and_reopen_reset, ``events_in_order, ``retention_reset, ``named_project_lookup ]
