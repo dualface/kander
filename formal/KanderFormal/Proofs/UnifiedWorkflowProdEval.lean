@@ -25,6 +25,7 @@ procedure is used by this interpreter. -/
 open MultiTakeoverModel DynamicRosterProgress
 
 inductive CoreWrite where
+  | editSpec (request : SpecEdit)
   | note (taskID generation : Nat)
   | register (e : Event)
   | create (slug title kind submitter description free request : Bool)
@@ -218,12 +219,50 @@ private def postNote (cfg : UnifiedConfig) (u : UnifiedState) (ready : WritesRea
       else none
     else none
 
+/-- Resolve the row by task ID before checking the submitted revision,
+holder credentials, document digest, dispatch authorization and contract. -/
+def editReviewSpec (cfg : UnifiedConfig) (u : UnifiedState) (ready : WritesReady u.control)
+    (q : SpecEdit) : Option (CoreMutation cfg u) :=
+  let mt := u.multiTakeover
+  let i := mt.members.findIdx (·.taskID == q.taskID)
+  match slot : mt.members[i]? with
+  | none => none
+  | some m =>
+    match clear : u.issueSys with
+    | some _ => none
+    | none =>
+      if ok : m.card.col = 3 ∧ q.authorized mt.bounds m ∧
+          (mt.review = .reviewed → u.reviewGateCleared = true) then
+        let next := {mt with members := setSlot mt.members i (q.apply m)}
+        have orders : OrdersStable u.control u.startOrder mt next := by
+          intro aligned id active
+          obtain ⟨⟨a, mem, key, own⟩, recd⟩ := aligned id active
+          have ne : a ≠ m := fun e => by
+            have col := own.working
+            rw [e,ok.1] at col
+            cases col
+          exact ⟨⟨a, keep_other slot mem ne _, key, own⟩, recd⟩
+        have history : FinishRecorded u.residual mt next := by
+          apply FinishRecorded.inl
+          intro a member done
+          rcases MultiTakeoverProgress.mem_setSlot_iff member with rfl | old
+          · change m.card.col = 4 at done
+            rw [ok.1] at done
+            cases done
+          exact ⟨a,old,rfl,done⟩
+        some ⟨.putTaskDocument, _,
+          .stepMultiTakeover (mt' := next) clear (fun h => ok.2.2 h) (.editSpec q slot ok.1 ok.2.1) history ready orders,
+          .inr (.inr ⟨i,m,q,slot,ok.1,ok.2.1,rfl⟩), by decide⟩
+      else none
+
 def executeCore (cfg : UnifiedConfig) (u : UnifiedState) (req : CoreWrite) :
     Option (CoreMutation cfg u) :=
   if ready : BusinessReady u.control then
     let cp := cfg.control
     let c := u.control
     match req with
+    | .editSpec q =>
+      if idle : PolicyBindingReady c then editReviewSpec cfg u ⟨ready, idle⟩ q else none
     | .note id gen =>
       if idle : PolicyBindingReady c then postNote cfg u ⟨ready, idle⟩ id gen else none
     | .register e =>

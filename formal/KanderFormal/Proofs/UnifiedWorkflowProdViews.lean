@@ -202,6 +202,7 @@ def memberIntegration (mt : MultiTakeoverModel.MultiState) (m : MultiTakeoverMod
 
 /-- Project task rows are keyed by the task ID from the request path. -/
 structure TaskReads where
+  edits : List (Nat × Nat × String × String)
   decisions : List (Nat × Nat)
   standing : List (Nat × ServerClaim.Cl × Nat)
   deliveries : List (Nat × ServerDelivery.Dl)
@@ -213,6 +214,8 @@ structure TaskReads where
   access : List (Nat × Nat × Nat × Nat)
 
 def renderTaskReads (now : Nat) (mt : MultiTakeoverModel.MultiState) (exp : Nat → Nat) : TaskReads where
+  edits := mt.members.filterMap fun m => m.specDigest.map fun digest =>
+    (m.taskID, digest, m.git.branch, m.git.target)
   decisions := mt.members.map fun m => (m.taskID, m.card.dec)
   standing := mt.members.map fun m =>
     let deadline := if m.claim.held then exp m.taskID else 0
@@ -378,6 +381,12 @@ def concreteOutcomes (bf : BoardFileSurface) (cf : ControlFileSurface) :
     | _, _, _ => none
   else none
 
+def currentDocuments (mt : MultiTakeoverModel.MultiState) (docs : List IssueProviderJoint.MemberEvidence) :=
+  docs.map fun d =>
+    match (mt.members.find? (·.taskID == d.taskID)).bind (·.specDigest) with
+    | some digest => {d with specDigest := digest}
+    | none => d
+
 /-- Concrete production read-view function `readView : ProdState → ReadViews`.
 Reads `taskList` from `p.taskIndex` (failing closed with `none` when
 `rebuilding = true`) and computes every other view directly from concrete files
@@ -385,7 +394,8 @@ Reads `taskList` from `p.taskIndex` (failing closed with `none` when
 def readView (p : ProdState) : ReadViews where
   metadata := readMetadata p
   tasks := renderTaskReads p.env.now (projectTasks p.controlFiles.multiTakeover p.boardFiles.roster) p.controlFiles.claimExpiresAt
-  documents := p.boardFiles.anchorEvidence :: p.boardFiles.siblingEvidences
+  documents := currentDocuments (projectTasks p.controlFiles.multiTakeover p.boardFiles.roster)
+    (p.boardFiles.anchorEvidence :: p.boardFiles.siblingEvidences)
   executionRecord := p.controlFiles.control.execution
   runtimeBatches := p.controlFiles.control.batches
   frozenRuns := frozenAt p.controlFiles.control
@@ -443,7 +453,8 @@ def abstractReadViews (u : UnifiedState) (expMap : Nat → Nat) (rebuilding : Bo
     (compWarn : Option String) (info : ReadMetadata) : ReadViews where
   metadata := info
   tasks := renderTaskReads now (projectTasks u.multiTakeover u.roster) expMap
-  documents := u.anchorEvidence :: u.siblingEvidences
+  documents := currentDocuments (projectTasks u.multiTakeover u.roster)
+    (u.anchorEvidence :: u.siblingEvidences)
   executionRecord := u.control.execution
   runtimeBatches := u.control.batches
   frozenRuns := frozenAt u.control
@@ -501,6 +512,7 @@ inductive TaskResponse (α : Type) where
 
 inductive DocumentBody where
   | spec (digest : Option Nat)
+  | editedSpec (digest : Nat) (branch target : String)
   | text (content : String)
   deriving DecidableEq, Repr
 
@@ -527,7 +539,10 @@ def ReadViews.document (rv : ReadViews) (req : ReadSelection) : TaskResponse Doc
   rv.withTask req fun t =>
     let ev := (rv.documents ++ rv.metadata.standaloneDocs).find? (·.taskID == t.taskID)
     let found := fun body => TaskResponse.found (DocumentView.mk t.taskID req.path t.cardRev body)
-    if req.path == "spec.md" then found (.spec (ev.map (·.specDigest)))
+    if req.path == "spec.md" then
+      match rv.tasks.edits.lookup t.taskID with
+      | some (digest, branch, target) => found (.editedSpec digest branch target)
+      | none => found (.spec (ev.map (·.specDigest)))
     else if ev.any (!·.isLarge) then .notFound
     else if !validDocumentPath req.path then .invalidPath
     else

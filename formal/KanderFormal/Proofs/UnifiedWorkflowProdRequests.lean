@@ -676,8 +676,17 @@ private def observation (rev : Nat) : GroupObservation :=
 
 private def beforeFirst := { live with multiTakeover := heldBoard }
 private def accepted : Mirrors := fun _ => ⟨2,2,2,0,false,false⟩
-private def afterSubmit := { reviewed with multiTakeover := { reviewed.multiTakeover with
+def afterSubmit := { reviewed with multiTakeover := { reviewed.multiTakeover with
   coord := ⟨1,1,true⟩ } }
+
+theorem submitted_snapshot :
+    WorkflowProgress.Path (UnifiedStep cfg) (Prefix.seed witnessUnifiedConfig true) afterSubmit ∧
+    WritesReady afterSubmit.control := by
+  have lease : UnifiedStep cfg reviewed afterSubmit :=
+    .stepMultiTakeover rfl (by intro h; cases h)
+      (.claimCoord 0 true true (by rw [ServerGroupLease.step_claim]; rfl))
+      (.inl fun m mem hd => ⟨m, mem, rfl, hd⟩) liveReady (.same_members rfl)
+  exact ⟨reached.1.append (.cons submit (.cons lease (.nil _))), liveReady⟩
 
 set_option maxRecDepth 12000 in
 set_option maxHeartbeats 5000000 in

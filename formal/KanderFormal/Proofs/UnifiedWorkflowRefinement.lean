@@ -235,12 +235,16 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
           exact ⟨.postTaskClaim, none, .inl (memberSlotsRel_setSlot hGet
             ⟨hCol, card_move_col hMove, rfl, rfl, rfl, rfl, rfl, rfl⟩), renewBinding_of_ne (by decide) _ _⟩
         · cases hClaim
-      | submitMember _ _ hGet _ _ _ _ hMove _ _ =>
+      | @editSpec i m q hGet col auth =>
+        exact ⟨.putTaskDocument, none, .inr (.inr ⟨i,m,q,hGet,col,auth,rfl⟩), renewBinding_of_ne (by decide) _ _⟩
+      | submitMember _ _ hGet _ _ _ _ hMove _ pub =>
         exact ⟨.postTaskMove, none, .inr (.inr (.inr (.inr (.inr (.inl (memberSlotsRel_setSlot hGet
-          ⟨rfl, rfl, rfl, rfl, rfl, card_move_col hMove⟩)))))), renewBinding_of_ne (by decide) _ _⟩
-      | republishMember _ _ hGet _ hCol _ _ _ _ _ =>
+          ⟨rfl, rfl, rfl, rfl, rfl, card_move_col hMove,
+            eq_of_beq (MultiTakeoverProgress.memberAccepts_publication_iff .. |>.mp pub).2.2.1⟩)))))), renewBinding_of_ne (by decide) _ _⟩
+      | republishMember _ _ hGet _ hCol _ _ _ _ pub =>
         exact ⟨.postTaskMove, none, .inr (.inr (.inr (.inr (.inr (.inl (memberSlotsRel_setSlot hGet
-          ⟨rfl, rfl, rfl, rfl, rfl, hCol⟩)))))), renewBinding_of_ne (by decide) _ _⟩
+          ⟨rfl, rfl, rfl, rfl, rfl, hCol,
+            eq_of_beq (MultiTakeoverProgress.memberAccepts_publication_iff .. |>.mp pub).2.2.1⟩)))))), renewBinding_of_ne (by decide) _ _⟩
       | archiveCancelMember _ hGet _ _ _ _ hMove _ =>
         exact ⟨.postTaskMove, none, Or.inr (Or.inl (memberSlotsRel_setSlot hGet
           ⟨rfl, rfl, rfl, rfl, Or.inr ⟨card_move_col hMove, rfl⟩⟩)), renewBinding_of_ne (by decide) _ _⟩
@@ -443,11 +447,11 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
     obtain ⟨entry, hNe, hAllow⟩ := hPick
     exact ⟨entry, none, hAllow, .execUnified entry none (.stepControl hC scope) hAllow (renewBinding_of_ne hNe _ _) due⟩
   | attachAnchorReport rep hNoIss ready =>
-    exact ⟨.putTaskDocument, none, .inr rfl,
-      .execUnified .putTaskDocument none (.attachAnchorReport rep hNoIss ready) (.inr rfl) (renewBinding_of_ne (by decide) _ _) due⟩
+    exact ⟨.putTaskDocument, none, .inr (.inl rfl),
+      .execUnified .putTaskDocument none (.attachAnchorReport rep hNoIss ready) (.inr (.inl rfl)) (renewBinding_of_ne (by decide) _ _) due⟩
   | attachSiblingReport rep hNoIss hSibs ready =>
-    exact ⟨.putTaskDocument, none, .inr rfl,
-      .execUnified .putTaskDocument none (.attachSiblingReport rep hNoIss hSibs ready) (.inr rfl) (renewBinding_of_ne (by decide) _ _) due⟩
+    exact ⟨.putTaskDocument, none, .inr (.inl rfl),
+      .execUnified .putTaskDocument none (.attachSiblingReport rep hNoIss hSibs ready) (.inr (.inl rfl)) (renewBinding_of_ne (by decide) _ _) due⟩
   | admitIssueResult gs ev sys0 hNone hAdm ready =>
     exact ⟨.postIssuesResultsSave, none, rfl,
       .execUnified .postIssuesResultsSave none (.admitIssueResult gs ev sys0 hNone hAdm ready) rfl (renewBinding_of_ne (by decide) _ _) due⟩
