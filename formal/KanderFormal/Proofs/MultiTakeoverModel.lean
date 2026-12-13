@@ -1,3 +1,4 @@
+import KanderFormal.Proofs.CardManagementSteps
 import KanderFormal.Proofs.CoordinatorMember
 import KanderFormal.Proofs.ServerClaim
 import KanderFormal.Proofs.ServerGroupLease
@@ -127,6 +128,64 @@ structure MemberSlot where
   doneResult : Option Result
   git : TaskGit := {}
   dispatchRecord : Option DispatchRecord := none
+  specDigest : Option Nat := none
+
+/-- HTTP has parsed the header and calculated the digest of the received
+bytes. Only the two Git fields are editable in this projection of spec.md. -/
+structure SpecEdit where
+  taskID : Nat
+  expected : Nat
+  generation : Nat
+  tokenGen : Nat
+  holderTask : Nat
+  git : TaskGit
+  digest : Nat
+  received : Nat
+  path : String := "spec.md"
+  round : Nat := 0
+  epoch : Nat := 0
+  decision : Bool := false
+
+def SpecEdit.change (q : SpecEdit) (m : MemberSlot) : Nat :=
+  if q.git.target == m.git.target then 0 else 2
+
+def SpecEdit.apply (q : SpecEdit) (m : MemberSlot) : MemberSlot :=
+  { m with
+    card := {m.card with dec :=
+      if CardLifecycle.records m.card (q.change m) q.decision then m.card.dec + 1 else m.card.dec}
+    git := q.git
+    cardRev := m.cardRev + 1
+    specDigest := some q.received }
+
+/-- The projected body is a Lean String with a single parsed header.
+The final card-management gate receives the actual column and the same
+request facts as the board transaction. -/
+def SpecEdit.commitGate (q : SpecEdit) (m : MemberSlot) : Bool :=
+  let state := CardManagement.enc ⟨true, m.card.col, false, 0, 0, m.card.dec⟩
+  let spec := q.path == "spec.md"
+  (step CardManagement.M MultiBounds.cardParams state
+    ⟨"putDocument", [boolV spec, boolV (q.digest == q.received), boolV true,
+      boolV (q.expected == m.cardRev), boolV (m.claim.held && q.holderTask == m.taskID),
+      boolV (!m.dispatch.bound), boolV spec, enumV 0, boolV q.decision,
+      boolV (validTarget q.git.target)]⟩).isSome
+
+/-- Compare-and-swap an unbound review document. A target change edits
+the frozen contract. A branch-only change leaves that contract intact. -/
+def SpecEdit.authorized (q : SpecEdit) (b : MultiBounds) (m : MemberSlot) : Prop :=
+  q.taskID = m.taskID ∧ q.expected = m.cardRev ∧ q.path = "spec.md" ∧ q.digest = q.received ∧
+  validTarget q.git.target = true ∧ m.dispatch.bound = false ∧ m.delivery.rrev ≤ m.cardRev ∧
+  step ServerClaim.M b.claimParams (ServerClaim.enc m.claim)
+    ⟨"write", [natV q.generation, natV q.tokenGen, boolV false]⟩ = some (ServerClaim.enc m.claim) ∧
+  step Dispatch.M b.dispatchParams (Dispatch.enc m.dispatch)
+    ⟨"exec", [natV q.round, natV q.epoch, boolV false, boolV false, boolV true]⟩ =
+      some (Dispatch.enc m.dispatch) ∧
+  step CardLifecycle.M MultiBounds.cardParams (CardLifecycle.enc m.card)
+    ⟨"update", [enumV (q.change m), boolV q.decision]⟩ = some (CardLifecycle.enc (q.apply m).card) ∧
+  m.cardRev < 18446744073709551615 ∧ q.commitGate m = true
+
+instance (q : SpecEdit) (b : MultiBounds) (m : MemberSlot) : Decidable (q.authorized b m) := by
+  unfold SpecEdit.authorized
+  infer_instance
 
 def preparedDispatch (m : MemberSlot) (rg : Nat) (d : Dispatch.Dp) (source : WrapSource) : DispatchRecord :=
   ⟨m.taskID, m.claim.gen, rg, m.git.target, d.round, d.epoch, source.val, source.val, none⟩
@@ -477,6 +536,11 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
       MultiTakeoverStep s { s with
         members := setSlot s.members idx
           { m with git := spec, card := c', delivery := dl', cardRev := m.cardRev + 1, cycleBound := true } }
+
+  | editSpec {s : MultiState} {idx : Nat} {m : MemberSlot} (q : SpecEdit)
+      (hGet : s.members[idx]? = some m) (review : m.card.col = 3)
+      (auth : q.authorized s.bounds m) :
+      MultiTakeoverStep s {s with members := setSlot s.members idx (q.apply m)}
 
   | republishMember {s : MultiState} {idx : Nat} {m : MemberSlot}
       {dl' : ServerDelivery.Dl}

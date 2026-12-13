@@ -257,7 +257,7 @@ theorem multi_takeover_step_preserves_intent {s t : MultiState} (h : MultiTakeov
     goals s = goals t ∧ s.members.map (·.taskID) = t.members.map (·.taskID) ∧ s.bounds = t.bounds := by
   cases h with
   | advanceToTodo hGet _ _ | claimMember _ hGet _ _ _
-  | submitMember _ _ hGet _ _ _ _ _ _ _ | republishMember _ _ hGet _ _ _ _ _ _ _
+  | editSpec _ hGet _ _ | submitMember _ _ hGet _ _ _ _ _ _ _ | republishMember _ _ hGet _ _ _ _ _ _ _
   | archiveCancelMember _ hGet _ _ _ _ _ _ | withdrawAfterReserve _ hGet _ _ _ _ _ _ _ _
   | expireMember hGet _ | renewMember _ _ hGet _ | releaseMember _ _ hGet _
   | auditMember _ hGet _ | takeoverMember _ _ _ _ hGet _
@@ -471,7 +471,12 @@ theorem step_preserves_inv {s t : MultiState} (h : MultiTakeoverStep s t) (hInv 
         fun _ => by dsimp; omega,
         fun _ => ⟨by dsimp; omega, fun h4 => by dsimp at h4; omega⟩⟩
 
-  | @republishMember idx m dl' _ _ hGet hDel hCol _ _ _ _ _ =>
+  | @editSpec idx m q hGet hCol _ =>
+    have inv := hInv.membersValid _ (List.mem_of_getElem? hGet)
+    exact setSlot_preserve_inv hInv hGet rfl
+      { inv with revPos := Nat.succ_pos _, deliverProps := fun _ =>
+          ⟨by change m.card.col ≠ 5; omega, fun h => by change m.card.col = 4 at h; omega⟩ }
+  | @republishMember idx m dl' _ _ hGet _ hCol _ _ _ _ _ =>
     have hM := hInv.membersValid _ (List.mem_of_getElem? hGet)
     exact setSlot_preserve_inv hInv hGet rfl
       ⟨hM.inGroupTrue, hM.colBound, hM.claimStBound, hM.claimGenBound, hM.heldSync, hM.unclaimedCol,

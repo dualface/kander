@@ -43,7 +43,7 @@ theorem step_monotone {s t : MultiState} (h : MultiTakeoverStep s t) (hInv : Mul
   | submitMember _ _ hGet _ _ _ _ _ _ _ =>
     exact ⟨Nat.le_refl _, Nat.le_refl _, Nat.le_refl _,
       same_other_slot _ _ _ hGet (Nat.le_refl _) (Nat.le_succ _), fun _ _ hx => hx⟩
-  | republishMember _ _ hGet _ _ _ _ _ _ _ =>
+  | editSpec _ hGet _ _ | republishMember _ _ hGet _ _ _ _ _ _ _ =>
     exact ⟨Nat.le_refl _, Nat.le_refl _, Nat.le_refl _,
       same_other_slot _ _ _ hGet (Nat.le_refl _) (Nat.le_succ _), fun _ _ hx => hx⟩
   | @archiveCancelMember idx m c' cl' _ hGet _ _ _ _ _ hClaim =>
@@ -462,7 +462,7 @@ theorem archived_slot_excluded_step {s t : MultiState} (h : MultiTakeoverStep s 
   | submitMember _ _ hGet h2' _ _ _ _ _ _ =>
     have hP := hSameSlot _ _ _ hGet (fun hi => by subst hi; rw [h1] at hGet; cases hGet; omega) h2
     exact ⟨hP.1, hP.2.1, hP.2.2, fun _ _ hNew hOld => by rw [hOld] at hNew; cases hNew⟩
-  | republishMember _ _ hGet _ h3 _ _ _ _ _ =>
+  | editSpec _ hGet h3 _ | republishMember _ _ hGet _ h3 _ _ _ _ _ =>
     have hP := hSameSlot _ _ _ hGet (fun hi => by subst hi; rw [h1] at hGet; cases hGet; omega) h2
     exact ⟨hP.1, hP.2.1, hP.2.2, fun _ _ hNew hOld => by rw [hOld] at hNew; cases hNew⟩
   | archiveCancelMember _ hGet _ hLt4 _ _ _ _ =>

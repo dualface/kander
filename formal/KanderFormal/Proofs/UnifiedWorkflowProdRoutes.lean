@@ -243,6 +243,12 @@ def OnlyTargetCommit (u v : UnifiedState) : Prop :=
   ∃ w w', RewriteWriteback u v.multiTakeover w w' ∧
     v = { u with multiTakeover := v.multiTakeover, targetRewrite := some w' }
 def OnlyTargetRewrite (u u' : UnifiedState) : Prop := u' = { u with targetRewrite := u'.targetRewrite }
+def OnlySpecEdit (u v : UnifiedState) : Prop :=
+  ∃ (i : Nat) (m : MultiTakeoverModel.MemberSlot) (q : MultiTakeoverModel.SpecEdit),
+    u.multiTakeover.members[i]? = some m ∧ m.card.col = 3 ∧ q.authorized u.multiTakeover.bounds m ∧
+    v = {u with multiTakeover := {u.multiTakeover with
+      members := MultiTakeoverModel.setSlot u.multiTakeover.members i (q.apply m)}}
+
 def OnlyEvidenceDoc (u u' : UnifiedState) : Prop :=
   u' = { u with anchorEvidence := u'.anchorEvidence, siblingEvidences := u'.siblingEvidences }
 
@@ -343,7 +349,7 @@ def OnlyMtDelivery (u u' : UnifiedState) : Prop :=
   MemberSlotsRel (fun m m' =>
     m'.claim = m.claim ∧ m'.dispatch = m.dispatch ∧
     m'.archivedRecord = m.archivedRecord ∧ m'.doneResult = m.doneResult ∧
-    m'.cardRev = m.cardRev + 1 ∧ m'.card.col = 3) u u'
+    m'.cardRev = m.cardRev + 1 ∧ m'.card.col = 3 ∧ m'.delivery.rrev = m'.cardRev) u u'
 
 def OnlyMtDispatch (u u' : UnifiedState) : Prop :=
   MemberSlotsRel (fun m m' =>
@@ -475,7 +481,7 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postIssuesImport => OnlyIssueImport u u'
   -- Task lifecycle, documents, decisions & pairwise-disjoint claim categories
   | .postTasks => OnlyCardMgmt u u'
-  | .putTaskDocument => OnlyCardMgmt u u' ∨ OnlyEvidenceDoc u u'
+  | .putTaskDocument => OnlyCardMgmt u u' ∨ OnlyEvidenceDoc u u' ∨ OnlySpecEdit u u'
   | .postTaskMove =>
     OnlyCardMgmt u u' ∨ OnlyMtIntakeOrCancel u u' ∨ OnlyMtDone u u' ∨
     OnlyResIntakeMove u u' ∨ OnlyResFinishDone u u' ∨ OnlyMtDelivery u u' ∨ OnlyDetached false u u'
