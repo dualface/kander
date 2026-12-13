@@ -57,6 +57,10 @@ theorem stale_start_order_refused (h : UnifiedStep cfg u v)
     (stale : ¬ OrderClaim u.multiTakeover u.control.orderTask u.startOrder.claim) :
     v.startOrder = u.startOrder := by
   cases h with
+  | reorder id ok _ =>
+    by_cases e : id = u.control.orderTask
+    · exact (stale (by simpa [taskOrder, e] using ok.scope)).elim
+    · simp [restartOrder, putFocus, e]
   | stepStartOrder => contradiction
   | executeTaskWrite r x _ _ _ =>
     change putFocus u.control u.startOrder r.taskID x.order.next = _

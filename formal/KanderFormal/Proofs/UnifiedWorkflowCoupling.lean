@@ -44,8 +44,14 @@ structure PlanRoster where
   window : ReviewBatchClosure.SealWindow
   plan : ReviewBatchDispositions.Plan
   coordinator : Coordinator.Gp
-  detached : List (Nat × CardLifecycle.Card) := []
-  soloClaims : List (Nat × ServerClaim.Cl) := []
+  detached : List MemberSlot := []
+
+/-- A board transaction touches a task once, including when removing its
+group field from spec.md. Carry the entire slot into the project store. -/
+def detachedWrite (m : MemberSlot) (c : CardLifecycle.Card) : MemberSlot :=
+  { m with inGroup := false, card := c, cardRev := m.cardRev + 1 }
+
+def revisionLimit : Nat := 18446744073709551615
 
 def removalCount (r : Option PlanRoster) : Nat := r.elim 0 fun x => x.detached.length
 
@@ -64,7 +70,7 @@ def activeIDs (mt : MultiState) (roster : Option PlanRoster) : List Nat :=
   let ids := (mt.members.filter (·.inGroup)).map (·.taskID)
   match roster with
   | none => ids
-  | some r => ids.filter fun i => !r.detached.any (·.1 == i)
+  | some r => ids.filter fun i => !r.detached.any (·.taskID == i)
 
 def StrayBound (mt : MultiState) (roster : Option PlanRoster)
     (s : DynamicRosterStrayClosure.GroupStrayState) : Prop :=
@@ -90,13 +96,13 @@ inductive RosterStep (mt : MultiState) :
       (live : m.taskID ∈ activeIDs mt (some r))
       (peer : ∃ p ∈ r.window.peers, p.id = m.taskID)
       (free : m.taskID ∉ r.window.memberIDs)
-      (unclaimed : m.claim.gen = 0 ∧ m.card.col < 2)
+      (unclaimed : m.claim.gen = 0 ∧ m.card.col < 2) (room : m.cardRev < revisionLimit)
       (auth : AuthorizedRemoveMemberStep mt.bounds.coordParams params MultiBounds.cardParams
         mt.coord req (checkpointOf mt (some r), m.card, r.window)
           (coord', card', removePeerWindow r.window req.removedID)) :
       RosterStep mt r pub { r with
         window := removePeerWindow r.window req.removedID,
-        coordinator := coord', detached := (m.taskID, card') :: r.detached } pub
+        coordinator := coord', detached := detachedWrite m card' :: r.detached } pub
 
 theorem roster_publication {mt : MultiState} {r r' : PlanRoster} {p q}
     (h : RosterStep mt r p r' q) : p = q ∨ ReviewPublicationProgress.PubStep p q := by

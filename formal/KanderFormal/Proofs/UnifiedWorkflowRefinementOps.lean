@@ -259,9 +259,13 @@ theorem prod_step_refines_unified {cfg : UnifiedConfig} {p q : ProdState}
       | false => simp
     · simp only [applyUnifiedToProd]; have := hWF.eventBounds; split <;> first | omega | split <;> omega
   | invalidateIndex =>
-    exact ⟨⟨hWF.unifiedInv, fun h => by simp at h, hWF.eventBounds⟩, .inl rfl⟩
-  | rebuildIndex =>
-    exact ⟨⟨hWF.unifiedInv, fun _ => rfl, hWF.eventBounds⟩, .inl rfl⟩
+    exact ⟨⟨hWF.unifiedInv, fun h => Bool.noConfusion h, hWF.eventBounds⟩, .inl rfl⟩
+  | recovery _ action =>
+    cases action with
+    | publish => exact ⟨⟨hWF.unifiedInv, fun _ => rfl, hWF.eventBounds⟩, .inl rfl⟩
+    | replay | partition | settle =>
+      exact ⟨⟨hWF.unifiedInv, fun h => Bool.noConfusion h, Nat.le_refl 0⟩, .inl rfl⟩
+    | _ => exact ⟨⟨hWF.unifiedInv, fun h => Bool.noConfusion h, hWF.eventBounds⟩, .inl rfl⟩
   | trimEventLog newFloor _ hCur =>
     exact ⟨⟨hWF.unifiedInv, hWF.indexSynced, hCur⟩, .inl rfl⟩
   | tickClock delta cut =>
@@ -773,7 +777,7 @@ theorem renew_refreshes_claimExpiresAt_and_keeps_visibleClaim_live
     simp [p2, p1, mt2, m1', applyUnifiedToProd, updateClaimExpiry, projectTasks, project, hSolo, hMt, hExp2, leaseRefresh, recoveryCut,
       MultiTakeoverModel.setSlot, MultiTakeoverProgress.readySlot, MultiTakeoverProgress.reviewSlot]
   have hNoReb2 : p2.taskIndex.rebuilding = false := by
-    simp [p2, p1, applyUnifiedToProd, settleReplay, hNoReb]
+    simp [p2, p1, applyUnifiedToProd, markReplay, hNoReb]
   have hMems2 : p2.controlFiles.multiTakeover.members =
       [MultiTakeoverProgress.readySlot 1 .deliver, MultiTakeoverProgress.readySlot 2 .deliver] := by
     simp [p2, p1, mt2, m1', applyUnifiedToProd, hMt, MultiTakeoverModel.setSlot,
@@ -787,7 +791,7 @@ theorem renew_refreshes_claimExpiresAt_and_keeps_visibleClaim_live
     simp [p2, p1, applyUnifiedToProd, hNow]
   have hS3 : ProdStep cfg p2 p3 := (expire_at_deadline (i := 1) (p := p2)
     (m := MultiTakeoverProgress.readySlot 2 .deliver) (by simp [hMems2]) rfl
-    (by change p2.controlFiles.claimExpiresAt 2 ≤ _; omega) (by simp [p2,p1,applyUnifiedToProd,settleReplay,pub]) hNoIss hGate ready).1
+    (by change p2.controlFiles.claimExpiresAt 2 ≤ _; omega) (by simpa [p2,p1,applyUnifiedToProd,markReplay,journalAfterWrite,ControlFileSurface.recoveryLeasePending,RecoveryPlan.pending,RecoveryPlan.retry] using pub) hNoIss hGate ready).1
   have hRows2 : p2.taskIndex.rows = [⟨1, 3, true, 1, 2, 150, 2⟩, ⟨2, 3, true, 1, 2, 130, 2⟩] := by
     have hSync := hWF2.indexSynced hNoReb2
     have hSolo : p2.boardFiles.roster = none := hSolo

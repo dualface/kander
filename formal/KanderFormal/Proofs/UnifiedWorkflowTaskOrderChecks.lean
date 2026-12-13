@@ -48,10 +48,10 @@ private def both := CoreExamples.both
 private def rollback (i id : Nat) : CoreWrite := .execute ⟨i, id, 1, 1, .rollback 1 1 true true 0 0⟩
 private def confirm (i id : Nat) : CoreWrite := .execute ⟨i, id, 1, 1, .confirm 1 true false⟩
 private def observe (s : ProdState) (id : Nat) : Option (Nat × Nat × ExecRecordStatus × Bool) :=
-  match execRead .getStartOrder s {taskID := id},
+  match execRead .getStartOrder s {orderID := 100 + id},
       execRead .getTaskExecutionRecord s {taskID := id} with
   | .getStartOrder (.found o), .getTaskExecutionRecord (.found (r, status)) =>
-    some (o.st, o.bgen, status, r.boundOrder)
+    if o.taskID = id then some (o.order.st, o.order.bgen, status, r.boundOrder) else none
   | _, _ => none
 
 set_option maxRecDepth 10000

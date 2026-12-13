@@ -90,7 +90,7 @@ private def attachPlan (u : UnifiedState) (id : Nat) (z : Coordinator.Gp) :
     | jointReview j =>
       cases j with
       | schedule p _ _ w _ _ _ | rework p _ _ _ _ _ _ w _ _ _ _ =>
-        exact some ⟨⟨id, w, p, z, [], []⟩, .inr ⟨hr, rfl, rfl⟩, by rw [hc]; exact ⟨rfl, rfl⟩⟩
+        exact some ⟨⟨id, w, p, z, []⟩, .inr ⟨hr, rfl⟩, by rw [hc]; exact ⟨rfl, rfl⟩⟩
       | _ => exact none
 
 private instance (p : Option PreExistingDispatchProgress.PreExistingJointState) :
@@ -116,7 +116,7 @@ private def detach (cfg : UnifiedConfig) (u : UnifiedState) (ready : WritesReady
         m.taskID ∈ activeIDs mt (some r) ∧ m.taskID ∉ r.window.memberIDs ∧
         m.claim.gen = 0 ∧ m.card.col < 2 ∧
         (activeIDs mt (some r)).any (· != m.taskID) = true then
-      if hp : r.window.peers.any (·.id == m.taskID) = true then
+      if hp : m.cardRev < revisionLimit ∧ r.window.peers.any (·.id == m.taskID) = true then
         if h : step ServerGroupLease.M gp (ServerGroupLease.enc lease)
             ⟨"require", [boolV true, natV lease.gen, natV lease.gen]⟩ = some (ServerGroupLease.enc lease) ∧
           step ServerGroupLease.M gp (ServerGroupLease.enc lease)
@@ -136,7 +136,7 @@ private def detach (cfg : UnifiedConfig) (u : UnifiedState) (ready : WritesReady
           let free := And.intro hr.2.2.2.2.1 hr.2.2.2.2.2.1
           let move := RosterStep.remove (mt := mt) (r := r) (pub := u.reviewPub)
             params req m c' z' member hr.2.1 hr.2.2.1
-            (by simpa using hp) hr.2.2.2.1 free
+            (by simpa using hp.2) hr.2.2.2.1 free hp.1
             (.remove z z' c c' r.window h.1 h.2.1 h.2.2.1 h.2.2.2.1 h.2.2.2.2)
           if idle : DispatchClear u.preDispatch then
             some ⟨.postGroupRemoveMember, _, .stepDetach index current hr.1 move hm rfl free idle ready,
@@ -185,7 +185,7 @@ def executeCore (cfg : UnifiedConfig) (u : UnifiedState) (req : CoreWrite) :
       else none
     | .prepare q =>
       if idle : PolicyBindingReady c then
-        match h : prepareRuntime u.multiTakeover (runtimeRoster u) u.roster.isNone c q with
+        match h : prepareFor u q with
         | none => none
         | some run => some ⟨.postReviewsRuntimePrepare, _,
             .prepareRun q run h ⟨ready, idle⟩, ⟨q, run, h, rfl⟩, by decide⟩

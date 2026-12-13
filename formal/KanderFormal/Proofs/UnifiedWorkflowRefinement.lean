@@ -1,3 +1,4 @@
+import KanderFormal.Proofs.UnifiedWorkflowRecoveryProgress
 import KanderFormal.Proofs.UnifiedWorkflowProdClock
 import KanderFormal.Proofs.UnifiedWorkflowRefinementReads
 import KanderFormal.Proofs.UnifiedWorkflowRouteControls
@@ -155,6 +156,10 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
       entryAllows entry (project a) u' ∧
       ProdStep cfg a (applyUnifiedToProd a renewTask u' entry) := by
   cases hU with
+  | reorder id ok ready =>
+    exact ⟨.postStartOrders, none, .inr ⟨_, id, ok, rfl⟩,
+      .execUnified .postStartOrders none (.reorder id ok ready) (.inr ⟨_, id, ok, rfl⟩)
+        (renewBinding_of_ne (by decide) _ _) due⟩
   | @stepLinkedOrder id next other hs bound atomic ready =>
     obtain ⟨e, ne, ha⟩ := named_order_route_lift (p := cfg.startOrderParams) (auth := cfg.startOrderAuth)
       (project a) id (t := next) (by simpa [taskOrder, other] using hs)
@@ -463,8 +468,10 @@ theorem unifiedStep_lifts_to_prodStep {cfg : UnifiedConfig} {a : ProdState} {u' 
   cases h : a.controlFiles.recoveryLeasePending with
   | false => exact lift_published h hU
   | true =>
-    obtain ⟨b,path,eq⟩ := lift_published (a := publishIndex a) rfl hU
-    exact ⟨b, .cons .rebuildIndex path, eq⟩
+    obtain ⟨s,worker,proj,published,_⟩ := recovery_worker_progress cfg (invalidate a) rfl
+    have same : project s = project a := proj
+    obtain ⟨b,path,eq⟩ := lift_published published (same.symm ▸ hU : UnifiedStep cfg (project s) u')
+    exact ⟨b, .cons .invalidateIndex (worker.append path), eq⟩
 
 private theorem path_well_formed {cfg : UnifiedConfig} {p q : ProdState}
     (path : WorkflowProgress.Path (ProdStep cfg) p q) (wf : ProdWellFormed cfg p) : ProdWellFormed cfg q := by
@@ -503,9 +510,9 @@ theorem prod_refines_unified_terminal_path
       ProdWellFormed cfg pEnd ∧
       (∃ mid tick stale, WorkflowProgress.Path (ProdStep cfg) p mid ∧
         tick = clockCut mid (project mid) 1 ∧ ProdStep cfg mid tick ∧
-        stale = {tick with taskIndex := {tick.taskIndex with rebuilding := true}} ∧
+        stale = invalidate tick ∧
         ProdStep cfg tick stale ∧ (readView stale).taskList = none ∧
-        ProdStep cfg stale pEnd ∧ pEnd.taskIndex.indexVersion = mid.taskIndex.indexVersion + 1) ∧
+        WorkflowProgress.Path (ProdStep cfg) stale pEnd ∧ pEnd.taskIndex.indexVersion = mid.taskIndex.indexVersion + 1) ∧
       pEnd.taskIndex.rebuilding = false ∧
       readView pEnd = abstractReadViews (project pEnd) pEnd.controlFiles.claimExpiresAt
         false pEnd.env.now
@@ -533,17 +540,15 @@ theorem prod_refines_unified_terminal_path
       hLiftStep (fun _ hW => readView_agrees_with_project hW) p hWF pUni
   let tick := clockCut pMid (project pMid) 1
   have time : ProdStep cfg pMid tick := .tickClock 1 (.sealed (by rw [hProjMid, hIssV]; simp))
-  let stale := {tick with taskIndex := { tick.taskIndex with rebuilding := true }}
-  have invalidate : ProdStep cfg tick stale := .invalidateIndex
-  let pEnd := publishIndex stale
-  have rebuild : ProdStep cfg stale pEnd := .rebuildIndex
+  let stale := invalidate tick
+  have invalidated : ProdStep cfg tick stale := .invalidateIndex
+  obtain ⟨pEnd,rebuild,unchanged,_,visible,version⟩ := recovery_worker_progress cfg stale rfl
   have pProdFull : WorkflowProgress.Path (ProdStep cfg) p pEnd :=
-    pProd1.append (.cons time (.cons invalidate (.cons rebuild (.nil _))))
-  have hWFEnd : ProdWellFormed cfg pEnd :=
-    (prod_step_refines_unified (prod_step_refines_unified
-      (prod_step_refines_unified hWFMid time).1 invalidate).1 rebuild).1
-  have hProjEnd : project pEnd = v := hProjMid
+    pProd1.append (.cons time (.cons invalidated rebuild))
+  have hWFEnd := path_well_formed pProdFull hWF
+  have hProjEnd : project pEnd = v := unchanged.trans hProjMid
   have hViewEnd := readView_agrees_with_project hWFEnd
+  rw [visible] at hViewEnd
   have hOutEnd : (readView pEnd).outcomes = some (.deliver :: gs) := by
     change concreteOutcomes pEnd.boardFiles pEnd.controlFiles = some (.deliver :: gs)
     rw [concreteOutcomes_eq_unifiedOutcomes, hProjEnd, hOutV]
@@ -551,7 +556,7 @@ theorem prod_refines_unified_terminal_path
     have : pEnd.boardFiles.issueSys = (project pEnd).issueSys := rfl
     simp [readView, this, hProjEnd, hIssV]
   exact ⟨pEnd, sysEnd, pProdFull, hWFEnd,
-    ⟨pMid,tick,stale,pProd1,rfl,time,rfl,invalidate,rfl,rebuild,rfl⟩, rfl, hViewEnd, hOutEnd, hIssEnd, hSat, hRB⟩
+    ⟨pMid,tick,stale,pProd1,rfl,time,rfl,invalidated,rfl,rebuild,version⟩, visible, hViewEnd, hOutEnd, hIssEnd, hSat, hRB⟩
 
 /-! ## 3. Route-Misuse, Stale-Read, Stale-Index, and Deferred-Filter Negative Controls -/
 
@@ -876,6 +881,10 @@ def audited : List Lean.Name :=
     ``passive_projection, ``expire_at_deadline, ``observation_at_deadline,
     ``clock_advance_flips_visibleClaim_lapsed,
     ``renew_refreshes_claimExpiresAt_and_keeps_visibleClaim_live,
+    ``recovery_worker_progress, ``visible_index_requires_publication, ``failed_recovery_keeps_list_closed,
+    ``RecoveryPlan.settle_iff, ``RecoveryPlan.publish_iff, ``RecoveryPlan.index_iff,
+    ``mark_enters_recovery, ``RecoveryPlan.primary_mark,
+    ``RecoveryPlan.replay_head, ``RecoveryPlan.partition_head, ``ReplayQueue.next,
     ``unifiedStep_lifts_to_prodStep,
     ``prod_refines_unified_terminal_path,
     ``neg_wrong_route_refused_by_entryAllows,

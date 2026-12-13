@@ -569,7 +569,7 @@ theorem neg_stale_generation_blocks_unified_write_and_confirm
     split <;> change u.multiTakeover.target.ph ≠ 3 ∧ u.multiTakeover.committedExecs 1 = none <;>
       rw [hMt] <;> exact ⟨(by intro h; cases h), rfl⟩
   | _ =>
-    try dsimp only [withoutPeer, detachGroup]
+    try dsimp only [restartOrder, withoutPeer, detachGroup]
     rw [hMt]; exact ⟨(by intro h; cases h), rfl⟩
 
 /-- Negative control 6: even after unified board completion (`unifiedOutcomes = some [.deliver, .deliver]`),

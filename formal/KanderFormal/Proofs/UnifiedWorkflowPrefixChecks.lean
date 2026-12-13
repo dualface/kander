@@ -33,7 +33,7 @@ private def obligation : ReviewObligation.St :=
     recRoles := fun _ => false, recFloor := 0, recReleased := false }
 private def window : ReviewBatchClosure.SealWindow :=
   ⟨1, 1, [1], fun _ => false, fun _ => obligation, [], [⟨1, true, false⟩], true⟩
-private def roster : PlanRoster := ⟨1, window, plan, ⟨true, 1, 1, false, 0⟩, [], []⟩
+private def roster : PlanRoster := ⟨1, window, plan, ⟨true, 1, 1, false, 0⟩, []⟩
 private def rows : List ReviewedDelivery.SourceRow :=
   [⟨⟨1, 1, 1⟩, .inr (JointReviewProgress.snapshotFromRecord ⟨1, "exec", 1, 1, "head"⟩ [])⟩]
 private def pending : PreExistingDispatchProgress.PreExistingJointState :=
@@ -374,7 +374,7 @@ private theorem roster_locked (cfg : UnifiedConfig) {r r' : PlanRoster} {p : Rev
     | add n req live fresh =>
       have same : req.newMemberID = 1 := List.mem_singleton.mp live
       exact fresh (List.mem_singleton.mpr same)
-    | remove _ _ m _ _ member _ _ _ _ free _ =>
+    | remove _ _ m _ _ member _ _ _ _ free _ _ =>
       obtain rfl := List.mem_singleton.mp member
       cases free.1
   · cases eq
@@ -446,7 +446,7 @@ private def foreignPlan : PlanRoster :=
 private def detachedPlan : PlanRoster :=
   { roster with
     window := DynamicRosterProgress.removePeerWindow window 1
-    detached := [(1, successor.card)] }
+    detached := [detachedWrite successor successor.card] }
 
 /-- A request with all positive client bits could pass the plan kernel on
 its own. It cannot attach an outsider, re-add task one, or detach the
@@ -470,7 +470,7 @@ theorem live_roster_refusals (cfg : UnifiedConfig) :
     | stepDetached _ current op =>
       cases current
       cases op with
-      | move _ _ _ _ get | claim _ _ _ _ _ get => simp [roster] at get
+      | move _ _ _ get | claim _ _ _ _ get => simp [roster] at get
     | _ => rfl
   refine ⟨takeover_path cfg false, on cfg false, ⟨.inl rfl, rfl, rfl⟩, rfl, rfl, locked, ?_, ?_⟩
   · intro h
