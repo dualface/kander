@@ -94,6 +94,40 @@ structure PreparedRun where
   client : Nat
   writerHash : Nat
 
+abbrev RequestKey := Nat × Nat
+
+/-- The positive key models the opaque ID derived from Idempotency-Key.
+The receipt scope and sender are distinct identities. -/
+structure NoteInput where
+  taskID : Nat
+  generation : Nat
+  key : Nat
+  scope : Nat
+  sender : Nat
+  message : String
+  cardRevision : Nat := 0
+  deriving DecidableEq, BEq, Repr
+
+def NoteInput.address (n : NoteInput) : RequestKey := (n.taskID, n.key)
+
+/-- White_Space as used by the server's strings.TrimSpace. -/
+private def noteSpace (c : Char) : Bool :=
+  let v := c.toNat
+  (9 ≤ v && v ≤ 13) || (0x2000 ≤ v && v ≤ 0x200a) ||
+    [32,0x85,0xa0,0x1680,0x2028,0x2029,0x202f,0x205f,0x3000].contains v
+
+def NoteInput.valid (n : NoteInput) : Bool :=
+  n.key != 0 && n.sender != 0 && n.taskID != 0 &&
+    n.message.utf8ByteSize ≤ 65536 && n.message.toList.any (!noteSpace ·)
+
+/-- A request's creation result is immutable even after an answer. -/
+structure NoteReceipt where
+  input : NoteInput
+  status : Nat
+  original : ServerRequest.Rq
+
+def NoteInput.receipt (n : NoteInput) : NoteReceipt := ⟨n,201,⟨1,1,n.generation,false,0⟩⟩
+
 structure ControlPlaneState where
   cardMgmt : State
   serverReceipt : State
@@ -110,8 +144,9 @@ structure ControlPlaneState where
   maint : MaintBox
   importLeasePause : Bool
   -- The focused worker journal keeps its stable task key across roster edits.
-  requestTask : Nat := 1
-  otherRequests : Nat → WorkerRequestProgress.JointState := fun _ => WorkerRequestProgress.initJoint
+  requestTask : RequestKey := (1,0)
+  notes : List NoteReceipt := []
+  otherRequests : RequestKey → WorkerRequestProgress.JointState := fun _ => WorkerRequestProgress.initJoint
   orderTask : Nat := 1
   otherOrders : Nat → StartOrderWorkerProgress.JointState := fun _ => StartOrderWorkerProgress.initJoint
   execution : Nat → Option ExecutionRecord := fun _ => none

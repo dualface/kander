@@ -14,11 +14,30 @@ theorem commit_updates_own_order {pm auth} (s : UnifiedState) (r : ExecutionRequ
       if id = r.taskID then x.order.next else taskOrder s.control s.startOrder id :=
   read_written_order s.control s.startOrder r.taskID id x.order.next
 
+/-- The pending ledger and launch fence refer to the published working card.
+A verified release changes the execution record without rewriting that card. -/
+theorem order_revision_fence {lp pm auth mt c f id} (x : OrderTxn lp pm auth mt c f id) :
+    (x.kind = .bind → x.after.cardRev = x.before.cardRev + 1 ∧
+      x.record.launchRevision = x.after.cardRev ∧ revisionOf x.record.ledger = x.after.cardRev ∧
+      lookup "recRev" x.record.ledger = some (natV x.after.cardRev)) ∧
+    (x.kind = .release → x.after.cardRev = x.before.cardRev) := by
+  constructor
+  · intro k
+    have e := x.effect
+    rw [k] at e
+    cases e with
+    | bind _ _ _ _ _ _ _ _ _ launch published recorded =>
+      exact ⟨by rw [x.revision, k]; rfl, launch, published, recorded⟩
+  · intro k; rw [x.revision, k]; rfl
+
 /-- The persisted task, execution and order are projections of one accepted
 transaction. Every other task retains both records, even at the same generation. -/
 theorem order_txn_persists_together {lp pm auth id} (p : ProdState)
     (x : OrderTxn lp pm auth (project p).multiTakeover (project p).control (project p).startOrder id) :
-    let route := if x.kind = .bind then ProdWriteEntry.postTaskClaim else .postTaskExecution
+    let route := match x.kind with
+      | .bind => ProdWriteEntry.postTaskClaim
+      | .release => .postTaskExecution
+      | .takeover _ => .postTaskTakeover
     let dst := applyUnifiedToProd p none (applyTxn (project p) id x) route
     dst.controlFiles.multiTakeover.members[x.index]? = some x.after ∧
     dst.controlFiles.control.execution id = some x.record ∧
@@ -42,6 +61,7 @@ theorem order_txn_persists_together {lp pm auth id} (p : ProdState)
     cases e with
     | bind _ _ _ _ same => exact same
     | release _ _ _ _ same => exact same
+    | takeover _ _ _ _ same => exact same
   · intro k ne
     rw [written, ite_eq_right ne]
     exact ⟨ite_eq_right ne, rfl⟩
@@ -77,7 +97,7 @@ namespace TaskOrderChecks
 
 private def cfg := Prefix.config witnessUnifiedConfig
 private def both := CoreExamples.both
-private def rollback (i id : Nat) : CoreWrite := .execute ⟨i, id, 1, 1, .rollback 1 1 true true 0 0⟩
+private def rollback (i id : Nat) : CoreWrite := .execute ⟨i, id, 1, 1, .rollback 1 2 true true 0 0⟩
 private def confirm (i id : Nat) : CoreWrite := .execute ⟨i, id, 1, 1, .confirm 1 true false⟩
 private def observe (s : ProdState) (id : Nat) : Option (Nat × Nat × ExecRecordStatus × Bool) :=
   match execRead .getStartOrder s {orderID := 100 + id},
@@ -88,6 +108,22 @@ private def observe (s : ProdState) (id : Nat) : Option (Nat × Nat × ExecRecor
 
 set_option maxRecDepth 10000
 set_option maxHeartbeats 700000
+
+theorem claim_revision_checked :
+    let start := fun expected => startBoundLedger (fun _ => 8) expected 0 1 1
+      (Prefix.todoAt 1) Prefix.boundMember none
+    start 0 = some Prefix.pendingRecord ∧ start 1 = some Prefix.pendingRecord ∧
+    start 2 = none :=
+  ⟨rfl, rfl, rfl⟩
+
+theorem successor_revision_required :
+    WorkflowProgress.Path (UnifiedStep cfg) CoreExamples.groupSeed (project both) ∧
+    ((project both).multiTakeover.members[1]?.map (·.cardRev)) = some 2 ∧
+    ((readView both).executionRecord 2).map (fun x =>
+      (x.launchRevision, revisionOf x.ledger, lookup "recRev" x.ledger)) = some (2,2,some (natV 2)) ∧
+    ProdRefused cfg both (.core (.execute ⟨1,2,1,1,.rollback 1 1 true true 0 0⟩)) .invalidTransition both ∧
+    evalProdWrite cfg both (.core (rollback 1 2)) = .accepted (CoreExamples.after both (rollback 1 2)) :=
+  ⟨CoreExamples.pair_reached.1, rfl, rfl, rfl, rfl⟩
 
 theorem both_orders_bound :
     WorkflowProgress.Path (UnifiedStep cfg) CoreExamples.groupSeed (project both) ∧
@@ -100,7 +136,7 @@ theorem both_orders_bound :
     evalProdWrite cfg both (.core (rollback 1 2)) = .accepted (CoreExamples.after both (rollback 1 2)) ∧
     observe (CoreExamples.after both (rollback 1 2)) 1 = some (2,1,.pending,true) ∧
     observe (CoreExamples.after both (rollback 1 2)) 2 = some (4,1,.ended,true) ∧
-    ProdRefused cfg both (.core (.execute ⟨1, 2, 2, 2, .rollback 1 1 true true 0 0⟩))
+    ProdRefused cfg both (.core (.execute ⟨1, 2, 2, 2, .rollback 1 2 true true 0 0⟩))
       .invalidTransition both ∧
     ProdRefused cfg both (.core (confirm 1 2)) .invalidTransition both :=
   ⟨CoreExamples.rollback_isolated.1, CoreExamples.rollback_isolated.2.1,
@@ -119,8 +155,8 @@ private def agent := fromUnified z 100 (fun _ => 130)
 private theorem process_started :
     WorkflowProgress.Path (UnifiedStep cfg) CoreExamples.groupSeed (project agent) ∧
     ProdWellFormed cfg agent := by
-  have live : OrderClaim u.multiTakeover 2 Prefix.claimed.claim :=
-    .current ⟨{Prefix.claimed with taskID := 2}, List.mem_cons_of_mem _ List.mem_cons_self, rfl, rfl, rfl⟩
+  have live : OrderClaim u.multiTakeover 2 Prefix.boundMember.claim :=
+    .current ⟨{Prefix.boundMember with taskID := 2}, List.mem_cons_of_mem _ List.mem_cons_self, rfl, rfl, rfl⟩
   have ready : WritesReady u.control :=
     ⟨servingControlPlane_ready witnessUnifiedConfig.control 0 (fun _ => 10),
      servingControlPlane_policyBindingReady witnessUnifiedConfig.control 0 (fun _ => 10)⟩
@@ -210,7 +246,7 @@ theorem direct_claim_without_plan :
     intro m mem done; obtain rfl := List.mem_singleton.mp mem; cases done
   have claim : UnifiedStep cfg (task todo) (task Prefix.claimed) := by
     refine .stepMultiTakeover rfl (by intro h; cases h)
-      (.claimMember (idx := 0) (m := todo) (c' := Prefix.claimed.card)
+      (.claimMember false (idx := 0) (m := todo) (c' := Prefix.claimed.card)
         (cl' := Prefix.claimed.claim) rfl rfl rfl rfl) (.inl ?_) ready (.no_orders (.init (fun _ => rfl)))
     intro m mem done; obtain rfl := List.mem_singleton.mp mem; cases done
   have path := boot.append (.cons move (.cons claim (.nil _)))
@@ -273,6 +309,7 @@ end TaskOrderChecks
 
 def taskOrderAudited : List Lean.Name := [
   ``read_written_order, ``order_inv, ``named_order_route_lift,
+  ``TaskOrderChecks.claim_revision_checked, ``order_revision_fence, ``TaskOrderChecks.successor_revision_required,
   ``order_txn_persists_together, ``commit_updates_own_order, ``bound_order_settlement,
   ``TaskOrderChecks.both_orders_bound, ``TaskOrderChecks.confirm_second_then_rollback_first,
   ``TaskOrderChecks.Independent.direct_claim_without_plan,

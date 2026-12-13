@@ -11,12 +11,15 @@ namespace KanderFormal.Proofs.UnifiedWorkflowRefinement
 
 open KanderFormal UnifiedWorkflow MultiTakeoverModel
 
-/-- Operational writes never take the indexed query's stutter branch. -/
+/-- Fresh operational writes commit. Replaying a note reads its receipt. -/
 theorem core_write_refines {cfg : UnifiedConfig} {p q : ProdState} {req : CoreWrite}
-    (ok : evalProdWrite cfg p (.core req) = .accepted q) :
+    (ok : evalProdWrite cfg p (.core req) = .accepted q)
+    (fresh : (replayReceipt p req).isSome = false := by rfl) :
     ProdStep cfg p q ∧ UnifiedStep cfg (project p) (project q) := by
   unfold evalProdWrite at ok
   dsimp only at ok
+  rw [fresh] at ok
+  simp only [Bool.false_eq_true, ↓reduceIte] at ok
   split at ok
   · cases ok
   · rename_i m h
@@ -212,11 +215,11 @@ theorem deliveries_do_not_submit :
 
 private def taskOne (action : ExecutionAction) : CoreWrite := .execute ⟨0, 1, 1, 1, action⟩
 private def begin : CoreWrite := taskOne (.start 0 true)
-private def started := fromUnified (Prefix.running witnessUnifiedConfig true Prefix.claimed) 100 (fun _ => 130)
+private def started := fromUnified (Prefix.running witnessUnifiedConfig true Prefix.boundMember) 100 (fun _ => 130)
 private theorem startPath : WorkflowProgress.Path (UnifiedStep cfg) (Prefix.seed witnessUnifiedConfig true)
     (project started) := Prefix.claim_path witnessUnifiedConfig true
-private def rollback : CoreWrite := taskOne (.rollback 1 1 true true 0 0)
-private def unresolved : CoreWrite := taskOne (.unresolve 1 1 true false)
+private def rollback : CoreWrite := taskOne (.rollback 1 2 true true 0 0)
+private def unresolved : CoreWrite := taskOne (.unresolve 1 2 true false)
 private def ledger (s : ProdState) : State :=
   ((readView s).executionRecord 1).map (·.ledger) |>.getD []
 private def status (s : ProdState) :=
@@ -231,16 +234,16 @@ theorem ledger_rollback_and_fences :
     evalProdWrite cfg started (.core rollback) = .accepted (after started rollback) ∧
     status (after started rollback) = some (enumV 4) ∧
     lookup "col" (ledger (after started rollback)) = some (enumV 0) ∧
-    ProdRefused cfg started (.core (taskOne (.rollback 2 1 true true 0 0))) .invalidTransition started ∧
+    ProdRefused cfg started (.core (taskOne (.rollback 2 2 true true 0 0))) .invalidTransition started ∧
     ProdRefused cfg started (.core (taskOne (.rollback 1 0 true true 0 0))) .invalidTransition started ∧
-    ProdRefused cfg started (.core (taskOne (.rollback 1 1 false true 0 0))) .invalidTransition started ∧
+    ProdRefused cfg started (.core (taskOne (.rollback 1 2 false true 0 0))) .invalidTransition started ∧
     (project (after started rollback)).multiTakeover.members.map
-      (fun m => (m.taskID, m.card.col, m.cardRev, m.claim.held, m.claim.st)) = [(1, 1, 2, false, 4)] ∧
+      (fun m => (m.taskID, m.card.col, m.cardRev, m.claim.held, m.claim.st)) = [(1, 1, 3, false, 4)] ∧
     (readView (after started rollback)).order.st = 4 ∧
     (readView (after started rollback)).launchStatus = .ended ∧
-    ProdRefused cfg started (.core (.execute ⟨0, 1, 2, 1, .rollback 1 1 true true 0 0⟩))
+    ProdRefused cfg started (.core (.execute ⟨0, 1, 2, 1, .rollback 1 2 true true 0 0⟩))
       .invalidTransition started ∧
-    ProdRefused cfg started (.core (.execute ⟨0, 1, 1, 2, .rollback 1 1 true true 0 0⟩))
+    ProdRefused cfg started (.core (.execute ⟨0, 1, 1, 2, .rollback 1 2 true true 0 0⟩))
       .invalidTransition started ∧
     ProdRefused cfg p (.routeDispatch .postTaskExecution none receipt) .routeDisallowed p := by
   have hs : UnifiedStep cfg (project p) receipt := registration_not_receipt.2.2.2.1
@@ -262,8 +265,8 @@ theorem ledger_execution_actions :
     ProdRefused cfg started (.core begin) .invalidTransition started ∧
     ProdRefused cfg started (.core (taskOne (.confirm 1 true false))) .invalidTransition started ∧
     accepts started (.window 1) ∧ accepts started (.session 1) ∧
-    accepts started (.workspace 1 1 true true) ∧
-    ProdRefused cfg started (.core (taskOne (.workspace 1 1 true false))) .invalidTransition started ∧
+    accepts started (.workspace 1 2 true true) ∧
+    ProdRefused cfg started (.core (taskOne (.workspace 1 2 true false))) .invalidTransition started ∧
     evalProdWrite cfg started (.core unresolved) = .accepted (after started unresolved) ∧
     status (after started unresolved) = some (enumV 3) ∧
     accepts (after started unresolved) (.adopt 1 true true) ∧
@@ -285,7 +288,7 @@ theorem ledger_confirmation :
   let sent := { launch with startOrder := { launch.startOrder with commandSent := true } }
   let agent := { sent with startOrder := { sent.startOrder with agentStartedCount := 1 } }
   have claimed : OrderClaim u.multiTakeover 1 u.startOrder.claim :=
-    .current ⟨Prefix.claimed, List.mem_cons_self, rfl, rfl, rfl⟩
+    .current ⟨Prefix.boundMember, List.mem_cons_self, rfl, rfl, rfl⟩
   have a : UnifiedStep cfg u launch :=
     .stepStartOrder (.childSaveLaunchingReceipt rfl rfl rfl ⟨rfl, by decide⟩)
       claimed (.inr ⟨rfl, rfl, rfl⟩) liveReady
@@ -405,7 +408,7 @@ private def ticket (idx id : Nat) (a : ExecutionAction) : CoreWrite :=
   .execute ⟨idx, id, 1, 1, a⟩
 
 private def secondStart := ticket 1 2 (.start 0 true)
-private def undo := ExecutionAction.rollback 1 1 true true 0 0
+private def undo := ExecutionAction.rollback 1 2 true true 0 0
 
 private def twoTodo : UnifiedState :=
   { groupOpen with
@@ -482,12 +485,12 @@ theorem rollback_isolated :
     ProdRefused cfg both (.core (ticket 0 2 undo)) .invalidTransition both ∧
     ProdRefused cfg both (.core (ticket 1 1 undo)) .invalidTransition both ∧
     evalProdWrite cfg both (.core rollback) = .accepted (after both rollback) ∧
-    (snapshot (after both rollback)).take 2 = [(1,1,2,false,1,4), (2,2,1,true,1,2)] ∧
+    (snapshot (after both rollback)).take 2 = [(1,1,3,false,1,4), (2,2,2,true,1,2)] ∧
     ledgerStatus (after both rollback) 1 = some (enumV 4) ∧
     ledgerStatus (after both rollback) 2 = some (enumV 1) ∧
     (readView (after both rollback)).order.st = 4 ∧
     evalProdWrite cfg both (.core (ticket 1 2 undo)) = .accepted (after both (ticket 1 2 undo)) ∧
-    (snapshot (after both (ticket 1 2 undo))).take 2 = [(1,2,1,true,1,2), (2,1,2,false,1,4)] ∧
+    (snapshot (after both (ticket 1 2 undo))).take 2 = [(1,2,2,true,1,2), (2,1,3,false,1,4)] ∧
     ledgerStatus (after both (ticket 1 2 undo)) 1 = some (enumV 1) ∧
     ledgerStatus (after both (ticket 1 2 undo)) 2 = some (enumV 4) ∧
     (readView (after both (ticket 1 2 undo))).order.st = 2 ∧
@@ -602,22 +605,22 @@ theorem wrong_runtime_route :
   · rintro (eq | ⟨_, _, _, eq⟩) <;> cases congrArg (fun u => u.control.prepareCount) eq
   · intro eq; cases congrArg (fun u => u.control.prepareCount) eq
 
-private def heldBoard := { (project started).multiTakeover with coord := ⟨1, 1, true⟩ }
-private def owned := { project started with multiTakeover := heldBoard }
+private def launchBoard := { (project started).multiTakeover with coord := ⟨1, 1, true⟩ }
+private def owned := { project started with multiTakeover := launchBoard }
 private def sha : String := "1234567890abcdef1234567890abcdef12345678"
 private def report : MemberReport := {commit := sha}
-private def failed : GroupObservation := ⟨1, 1, 1, [(1, 1, report)], []⟩
+private def failed : GroupObservation := ⟨1, 1, 1, [(1, 2, report)], []⟩
 private def denied : Mirrors := fun _ => ⟨0, 0, 0, 0, true, false⟩
-private def synced := { owned with multiTakeover := reconcileResult heldBoard owned.roster failed denied }
+private def synced := { owned with multiTakeover := reconcileResult launchBoard owned.roster failed denied }
 
 set_option maxRecDepth 8000 in
 set_option maxHeartbeats 3000000 in
-private theorem reconcile_ok : CheckedReconcile cfg.control.checkpointParams heldBoard
+private theorem reconcile_ok : CheckedReconcile cfg.control.checkpointParams launchBoard
     owned.roster owned.control failed denied := by
   refine ⟨?_, rfl, by decide, by decide, rfl, ?_, ?_, ?_⟩
   · rw [ServerGroupLease.step_require]; rfl
   · intro m mem _
-    change m ∈ [Prefix.claimed] at mem
+    change m ∈ [Prefix.boundMember] at mem
     obtain rfl := List.mem_singleton.mp mem
     exact CoordinatorMember.step_block cfg.control.checkpointParams
       ⟨0,0,0,0,false,false⟩ (by simp [CoordinatorMember.Fits])
@@ -647,20 +650,20 @@ set_option maxRecDepth 10000 in
 set_option maxHeartbeats 4000000 in
 theorem local_block_needs_failure :
     step CoordinatorMember.M cfg.control.checkpointParams
-      (CoordinatorMember.enc (heldBoard.mirror.entries 1)) ⟨"block", []⟩ =
+      (CoordinatorMember.enc (launchBoard.mirror.entries 1)) ⟨"block", []⟩ =
         some (CoordinatorMember.enc (denied 1)) ∧
-    ¬ CheckedReconcile cfg.control.checkpointParams heldBoard owned.roster owned.control
-      {failed with rows := [(1, 1, {})]} denied ∧
-    (∀ next, ¬ CheckedReconcile cfg.control.checkpointParams heldBoard owned.roster owned.control
-      {failed with rows := [(1, 2, report)]} next) ∧
-    (∀ next, ¬ CheckedReconcile cfg.control.checkpointParams heldBoard owned.roster owned.control
+    ¬ CheckedReconcile cfg.control.checkpointParams launchBoard owned.roster owned.control
+      {failed with rows := [(1, 2, {})]} denied ∧
+    (∀ next, ¬ CheckedReconcile cfg.control.checkpointParams launchBoard owned.roster owned.control
+      {failed with rows := [(1, 1, report)]} next) ∧
+    (∀ next, ¬ CheckedReconcile cfg.control.checkpointParams launchBoard owned.roster owned.control
       {failed with rows := [(2, 1, report)]} next) ∧
-    ¬ CheckedReconcile cfg.control.checkpointParams heldBoard owned.roster owned.control
+    ¬ CheckedReconcile cfg.control.checkpointParams launchBoard owned.roster owned.control
       {failed with expected := 0} denied := by
   refine ⟨CoordinatorMember.step_block _ _ (by unfold CoordinatorMember.Fits; decide), ?_, ?_, ?_, ?_⟩
   · intro h
-    have ev := h.verified Prefix.claimed (by exact List.mem_singleton_self _) rfl
-    change some (CoordinatorMember.enc ⟨1,1,1,0,false,false⟩) = some (CoordinatorMember.enc (denied 1)) at ev
+    have ev := h.verified Prefix.boundMember (by exact List.mem_singleton_self _) rfl
+    change some (CoordinatorMember.enc ⟨1,2,2,0,false,false⟩) = some (CoordinatorMember.enc (denied 1)) at ev
     cases ev
   · intro _ h; cases h.snapshot
   · intro _ h; cases h.members
@@ -674,6 +677,7 @@ private def verdict : GitDelivery := ⟨1, "task/1", "v2", sha⟩
 private def observation (rev : Nat) : GroupObservation :=
   ⟨1,1,1,[(1,rev,report)],[(verdict,true)]⟩
 
+private def heldBoard := { live.multiTakeover with coord := ⟨1, 1, true⟩ }
 private def beforeFirst := { live with multiTakeover := heldBoard }
 private def accepted : Mirrors := fun _ => ⟨2,2,2,0,false,false⟩
 private def afterSubmit := { reviewed with multiTakeover := { reviewed.multiTakeover with
@@ -801,27 +805,22 @@ theorem stale_branch_blocks_delivery :
   have ev := h.verified renamed (by exact List.mem_singleton_self _) rfl
   exact CoordinatorMember.enc_inj (Option.some.inj (ev.symm.trans refused))
 
-private def requesting := { activePair with workerReq :=
-  { activePair.workerReq with req := ⟨1,1,1,false,0⟩, noteKind := .none } }
+def firstInput : NoteInput := ⟨1,1,101,12,4,"first task",0⟩
 
 set_option maxRecDepth 10000 in
 set_option maxHeartbeats 3000000 in
 theorem requests_by_task :
-    let dst := applyUnifiedToProd pair none requesting .postTaskRequests
+    let dst := after pair (.note firstInput)
     WorkflowProgress.Path (UnifiedStep cfg) groupSeed (project dst) ∧
     ProdStep cfg pair dst ∧
-    execRead .getTaskRequests dst {taskID := 1} = .getTaskRequests (.found [⟨1,1,1,false,0⟩]) ∧
+    execRead .getTaskRequests dst {taskID := 1} =
+      .getTaskRequests (.found [⟨some firstInput.visible, firstInput.receipt.original⟩]) ∧
     execRead .getTaskRequests dst {taskID := 2} = .getTaskRequests (.found []) ∧
     execRead .getTaskRequests dst {taskID := 5} = .getTaskRequests .notFound := by
-  have edge : UnifiedStep cfg (project pair) requesting :=
-    .stepWorkerRequest (wr' := requesting.workerReq) (.createRequest false 0
-      (by rw [ServerClaim.step_standing]; rfl) (by rw [ServerRequest.step_create]; rfl))
-      (.post rfl (.inr (.current ⟨Prefix.claimed, List.mem_cons_self, rfl, rfl, rfl⟩))
-        ⟨Prefix.claimed, List.mem_cons_self, rfl, .inl rfl, rfl⟩) liveReady
-  exact ⟨pair_reached.1.append (.cons edge (.nil _)),
-    .execUnified (request := none) .postTaskRequests none edge
-      ⟨1, requesting.workerReq, ⟨rfl, false, 0, cfg.wrRqP, by rw [ServerRequest.step_create]; rfl⟩, rfl⟩
-      ⟨(by intro h; cases h), (by intro i h; cases h)⟩ (.unchanged rfl rfl), rfl, rfl, rfl⟩
+  intro dst
+  have ok : evalProdWrite cfg pair (.core (.note firstInput)) = .accepted dst := rfl
+  obtain ⟨step,edge⟩ := core_write_refines ok
+  exact ⟨pair_reached.1.append (.cons edge (.nil _)),step,rfl,rfl,rfl⟩
 
 private def failedOrder := after both rollback
 private def retry := restartOrder (project failedOrder) 1

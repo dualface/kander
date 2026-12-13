@@ -45,6 +45,7 @@ structure UnifiedConfig where
   control : ControlPlaneParams
   startOrderParams : Params
   startOrderAuth : StartOrderWorkerProgress.UserAuthorization
+  takeoverPermit : Option (PLift startOrderAuth.standaloneTakeoverApproved) := none
   wrClP : Params
   wrRqP : Params
   wrWdP : Params
@@ -217,26 +218,6 @@ inductive RequestBinding (u : UnifiedState) (id : Nat) (s t : WorkerRequestProgr
       (existing : s.req.st ≠ 0 ∨ t.req.st = 0)
   | independent (existing : s.req.st ≠ 0)
       (bound : ∃ m ∈ (u.roster.map (·.detached)).getD [], m.taskID = id ∧ m.claim = s.claim)
-  | post (fresh : s.req.st = 0) (observed : s.claim.gen = 0 ∨ ShellClaim u.multiTakeover s.claim id)
-      (active : ∃ m ∈ u.multiTakeover.members ++ (u.roster.map (·.detached)).getD [],
-        m.taskID = id ∧ (m.card.col = 2 ∨ m.card.col = 3) ∧ m.claim = t.claim)
-
-def FiniteRequests (c : ControlPlaneState) : Prop :=
-  ∃ keys : List Nat, ∀ id, (c.otherRequests id).req.st ≠ 0 → id ∈ keys
-
-theorem FiniteRequests.empty {c : ControlPlaneState}
-    (h : ∀ id, c.otherRequests id = WorkerRequestProgress.initJoint) : FiniteRequests c :=
-  ⟨[], fun id ne => (ne (by rw [h]; rfl)).elim⟩
-
-theorem FiniteRequests.write {c : ControlPlaneState}
-    (h : FiniteRequests c) (id : Nat) (next : WorkerRequestProgress.JointState) :
-    FiniteRequests (putRequest c id next) := by
-  obtain ⟨keys, cover⟩ := h
-  refine ⟨id :: keys, ?_⟩
-  intro key active
-  by_cases e : key = id
-  · exact List.mem_cons.mpr (.inl e)
-  exact List.mem_cons.mpr (.inr (cover key (by simpa [putRequest, e] using active)))
 
 def RequestPrefix (cfg : UnifiedConfig) (s : WorkerRequestProgress.JointState) :=
   WorkerRequestProgress.Path (WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP)
@@ -512,14 +493,17 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
       (bound : OrderClaim u.multiTakeover u.control.orderTask u.startOrder.claim) (atomic : OrderWritable u so')
       (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with startOrder := so' }
-  | stepOtherRequest {u : UnifiedState} (id : Nat) (other : id ≠ u.control.requestTask)
+  | notePosted {u : UnifiedState} (n : NoteInput) (t : WorkerRequestProgress.JointState)
+      (ok : CheckedNote cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP u.multiTakeover u.roster u.control n t)
+      (ready : WritesReady u.control) : UnifiedStep cfg u {u with control := postRequest u.control n t}
+  | stepOtherRequest {u : UnifiedState} (id : RequestKey) (other : id ≠ u.control.requestTask)
       {t : WorkerRequestProgress.JointState}
       (h : WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP (u.control.otherRequests id) t)
-      (bound : RequestBinding u id (u.control.otherRequests id) t) (ready : WritesReady u.control) :
+      (bound : RequestBinding u id.1 (u.control.otherRequests id) t) (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with control := putRequest u.control id t }
   | stepWorkerRequest {u : UnifiedState} {wr' : WorkerRequestProgress.JointState}
       (h : WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP u.workerReq wr')
-      (bound : RequestBinding u u.control.requestTask u.workerReq wr')
+      (bound : RequestBinding u u.control.requestTask.1 u.workerReq wr')
       (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with workerReq := wr' }
   | stepPreExisting {u : UnifiedState} {p p' : PreExistingDispatchProgress.PreExistingJointState}
@@ -713,18 +697,20 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
   | orderTxn id txn clear _ =>
     have old : StartOrderWorkerProgress.JointInv cfg.startOrderParams (taskOrder u.control u.startOrder id) := by
       unfold taskOrder; split; exact hInv.startOrderInv; exact hInv.linkedInv _
-    have stored := StartOrderWorkerProgress.step_joint_inv old txn.order
-    have hG := (MultiTakeoverProgress.multi_takeover_step_preserves_intent txn.service).1.symm
+    have stored := StartOrderWorkerProgress.step_joint_inv (source_inv txn.kind old) txn.order
+    have hG := txn.intent
     refine ⟨{ hInv with
-      multiInv := MultiTakeoverProgress.step_preserves_inv txn.service hInv.multiInv
+      multiInv := txn.preserve hInv.multiInv
       preDispatchGoals := fun p hp => (hInv.preDispatchGoals p hp).trans hG.symm
-      idsSyncResidual := hInv.idsSyncResidual.trans (step_keys txn.service)
+      idsSyncResidual := hInv.idsSyncResidual.trans (by
+        simpa only [applyTxn, memberKey, List.map_map, Function.comp_def] using
+          congrArg (List.map fun id : Nat => "t" ++ toString id) txn.keys.symm)
       goalsSyncResidual := hInv.goalsSyncResidual.trans hG.symm
       controlInv := { hInv.controlInv with }
       linkedInv := ?_
       startOrderInv := ?_
       issueValid := fun sys h => by simp only [applyTxn] at h; rw [clear] at h; cases h },
-      by dsimp only [applyTxn, OrderTxn.board]; rw [hG]; exact .refl _, .refl _⟩
+      by dsimp only [applyTxn]; rw [hG]; exact .refl _, .refl _⟩
     · intro key; dsimp only [applyTxn, OrderTxn.store, putOrder]; split; exact stored; exact hInv.linkedInv _
     · dsimp only [applyTxn, putFocus]; split; exact stored; exact hInv.startOrderInv
   | reorder id ok _ =>
@@ -743,6 +729,15 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
     · exact hInv.linkedInv key
   | stepStartOrder hs _ _ _ =>
     exact ⟨{ hInv with startOrderInv := StartOrderWorkerProgress.step_joint_inv hInv.startOrderInv hs }, .refl _, .refl _⟩
+  | notePosted n t ok _ =>
+    refine ⟨{ hInv with
+      controlInv := { hInv.controlInv with },
+      finiteRequests := hInv.finiteRequests.write n.address t, requestsValid := ?_ }, .refl _, .refl _⟩
+    intro key
+    dsimp only [postRequest, putRequest]
+    split
+    · exact WorkerRequestProgress.Path.trans (hInv.requestsValid n.address) (.cons ok.edge (.nil _))
+    · exact hInv.requestsValid _
   | stepOtherRequest id _ hs _ _ =>
     refine ⟨{ hInv with
       controlInv := { hInv.controlInv with },
@@ -941,7 +936,7 @@ theorem unifiedStep_startup_publish_protects_leases {cfg : UnifiedConfig} {u v :
         p cfg.control.startupTTL hsl hBefore hAfter id hPh).1
     | _ => simp [putShell, hBefore] at hAfter
   | stepDetach => simp [withoutPeer, hBefore] at hAfter
-  | _ => simp [putRequest, applyTxn, OrderTxn.store, restartOrder, ExecutionCommit.apply, ExecutionCommit.store, putOrder, publishRun, hBefore] at hAfter
+  | _ => simp [postRequest, putRequest, applyTxn, OrderTxn.store, restartOrder, ExecutionCommit.apply, ExecutionCommit.store, putOrder, publishRun, hBefore] at hAfter
 
 /-- Path-level unified safety invariants across ANY finite `UnifiedStep` path.
 Per-base Git CAS maintains `remote.advances = remote.ref` and

@@ -442,15 +442,18 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
         ⟨"move", [enumV 1, boolV true]⟩ = some (CardLifecycle.enc c')) :
       MultiTakeoverStep s { s with members := setSlot s.members idx { m with card := c' } }
 
+  /-- An order-backed start publishes the working revision here. The abstract
+  claim used in group-only traces leaves publication to the delivery path. -/
   | claimMember {s : MultiState} {idx : Nat} {m : MemberSlot}
       {c' : CardLifecycle.Card} {cl' : ServerClaim.Cl}
-      (hGet : s.members[idx]? = some m)
+      (publish : Bool) (hGet : s.members[idx]? = some m)
       (hCol : m.card.col = 1)
       (hMove : step CardLifecycle.M MultiBounds.cardParams (CardLifecycle.enc m.card)
         ⟨"move", [enumV 2, boolV true]⟩ = some (CardLifecycle.enc c'))
       (hClaim : step ServerClaim.M s.bounds.claimParams (ServerClaim.enc m.claim)
         ⟨"claim", [boolV true]⟩ = some (ServerClaim.enc cl')) :
-      MultiTakeoverStep s { s with members := setSlot s.members idx { m with card := c', claim := cl' } }
+      MultiTakeoverStep s { s with members := setSlot s.members idx { m with
+        card := c', claim := cl', cardRev := if publish then m.cardRev + 1 else m.cardRev } }
 
   | submitMember {s : MultiState} {idx : Nat} {m : MemberSlot}
       {c' : CardLifecycle.Card} {dl' : ServerDelivery.Dl}

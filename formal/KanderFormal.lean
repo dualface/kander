@@ -80,6 +80,7 @@ import KanderFormal.Proofs.UnifiedWorkflowDetachedChecks
 import KanderFormal.Proofs.UnifiedWorkflowGap
 import KanderFormal.Proofs.UnifiedWorkflowOrderProgressChecks
 import KanderFormal.Proofs.UnifiedWorkflowTaskOrderChecks
+import KanderFormal.Proofs.UnifiedWorkflowTakeoverChecks
 import KanderFormal.Proofs.UnifiedWorkflowLeaseChecks
 import KanderFormal.Proofs.UnifiedWorkflowRefinementOps
 import KanderFormal.Proofs.UnifiedWorkflowRefinement

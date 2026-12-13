@@ -42,16 +42,28 @@ theorem order_route_lift {p auth} (u : UnifiedState) {t}
   simpa [putOrder, putFocus] using named_order_route_lift (p := p) (auth := auth)
     u u.control.orderTask (t := t) (by simpa [taskOrder] using h)
 
-theorem named_request_route_lift {cl rq wd wr} (u : UnifiedState) (id : Nat) {t}
-    (h : WorkerRequestProgress.JointStep cl rq wd wr (requestAt u.control u.workerReq id) t) :
+theorem named_request_route_lift {cl rq wd wr} (u : UnifiedState) (id : RequestKey) {t}
+    (h : WorkerRequestProgress.JointStep cl rq wd wr (requestAt u.control u.workerReq id) t)
+    (bound : RequestBinding u id.1 (requestAt u.control u.workerReq id) t) :
     ∃ e, e ≠ ProdWriteEntry.postTaskRenew ∧ entryAllows e u (writeRequest u id t) := by
   have frame : ∀ {action : WorkerRequestProgress.JointState → WorkerRequestProgress.JointState → Prop}
       {next}, action (requestAt u.control u.workerReq id) next →
       OnlyWorkerReq action u (writeRequest u id next) := fun h => ⟨id, _, h, rfl⟩
   cases h with
-  | createNote _ _ h => exact ⟨.postTaskRequests, by decide, frame ⟨rfl, false, 0, rq, h⟩⟩
-  | createRequest prop rev _ h =>
-    exact ⟨.postTaskRequests, by decide, frame ⟨rfl, prop, rev, rq, h⟩⟩
+  | createNote _ _ h | createRequest _ _ _ h =>
+    rw [ServerRequest.step_create] at h
+    split at h
+    · rename_i facts
+      have eq := ServerRequest.enc_inj (Option.some.inj h)
+      have empty := facts.2.2.2.1
+      cases bound with
+      | independent created => exact (created empty).elim
+      | localStep _ old =>
+        have zero := old.resolve_left (fun ne => ne empty)
+        dsimp only at zero
+        rw [← eq] at zero
+        cases zero
+    · cases h
   | seedLegacyReservation _ h _ _ _ | workerReserve _ _ _ h _
   | workerSendTypedOk _ _ _ _ h _ _ | workerSendTypedLostReply _ _ h
   | workerSendAckOk _ _ _ _ h _ _ | workerSendAckLostReply _ _ h
@@ -67,10 +79,11 @@ theorem named_request_route_lift {cl rq wd wr} (u : UnifiedState) (id : Nat) {t}
   | _ => exact ⟨.loopWorkerServe, by decide, .inl (frame (.inl rfl))⟩
 
 theorem request_route_lift {cl rq wd wr} (u : UnifiedState) {t}
-    (h : WorkerRequestProgress.JointStep cl rq wd wr u.workerReq t) :
+    (h : WorkerRequestProgress.JointStep cl rq wd wr u.workerReq t)
+    (bound : RequestBinding u u.control.requestTask.1 u.workerReq t) :
     ∃ e, e ≠ ProdWriteEntry.postTaskRenew ∧ entryAllows e u { u with workerReq := t } := by
   simpa only [writeRequest, ↓reduceIte] using named_request_route_lift (cl := cl) (rq := rq)
-    (wd := wd) (wr := wr) u u.control.requestTask (t := t) (by simpa [requestAt] using h)
+    (wd := wd) (wr := wr) u u.control.requestTask (t := t) (by simpa [requestAt] using h) (by simpa [requestAt] using bound)
 
 private theorem accepted_guard {g : Prop} [Decidable g] {x y : State}
     (h : (if g then some x else none) = some y) : g := by

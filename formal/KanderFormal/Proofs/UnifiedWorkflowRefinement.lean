@@ -163,6 +163,10 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
       have allow : entryAllows .postTaskClaim (project a) (applyTxn (project a) id txn) :=
         .inr (.inr (.inr ⟨cfg, id, txn, evidence, hk, rfl⟩))
       exact ⟨_, none, allow, .execUnified .postTaskClaim none edge allow (renewBinding_of_ne (by decide) _ _) due⟩
+    | takeover changes =>
+      have allow : entryAllows .postTaskTakeover (project a) (applyTxn (project a) id txn) :=
+        .inr ⟨changes, cfg, id, txn, evidence, hk, rfl⟩
+      exact ⟨_, none, allow, .execUnified .postTaskTakeover none edge allow (renewBinding_of_ne (by decide) _ _) due⟩
     | release =>
       have allow : entryAllows .postTaskExecution (project a) (applyTxn (project a) id txn) :=
         .inr (.inr ⟨cfg, id, txn, evidence, hk, rfl⟩)
@@ -180,15 +184,21 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
   | stepStartOrder hs bound atomic ready =>
     obtain ⟨e, ne, ha⟩ := order_route_lift (project a) hs
     exact ⟨e, none, ha, .execUnified e none (.stepStartOrder hs bound atomic ready) ha (renewBinding_of_ne ne _ _) due⟩
+  | notePosted n t ok ready =>
+    have allow : entryAllows .postTaskRequests (project a)
+        {project a with control := postRequest (project a).control n t} :=
+      ⟨_,_,_,_,n,t,ok,rfl⟩
+    exact ⟨_,none,allow,.execUnified .postTaskRequests none (.notePosted n t ok ready)
+      allow (renewBinding_of_ne (by decide) _ _) due⟩
   | @stepOtherRequest id other t hs bound ready =>
     obtain ⟨e, ne, ha⟩ := named_request_route_lift (cl := cfg.wrClP) (rq := cfg.wrRqP)
       (wd := cfg.wrWdP) (wr := cfg.wrWrP) (project a) id (t := t)
-      (by simpa [requestAt, other] using hs)
+      (by simpa [requestAt, other] using hs) (by simpa [requestAt, other] using bound)
     simp only [writeRequest, ite_eq_right other] at ha
     exact ⟨e, none, ha, .execUnified e none (.stepOtherRequest id other hs bound ready)
       ha (renewBinding_of_ne ne _ _) due⟩
   | stepWorkerRequest hs bound ready =>
-    obtain ⟨e, ne, ha⟩ := request_route_lift (project a) hs
+    obtain ⟨e, ne, ha⟩ := request_route_lift (project a) hs bound
     exact ⟨e, none, ha, .execUnified e none (.stepWorkerRequest hs bound ready) ha (renewBinding_of_ne ne _ _) due⟩
   | stepPreExisting hSome hs bound ready =>
     exact ⟨.postDispatchAction, none, Or.inr (Or.inl rfl),
@@ -228,12 +238,12 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
       | advanceToTodo hGet _ hMove =>
         exact ⟨.postTaskMove, none, Or.inr (Or.inl (memberSlotsRel_setSlot hGet
           ⟨rfl, rfl, rfl, rfl, Or.inl (card_move_col hMove)⟩)), renewBinding_of_ne (by decide) _ _⟩
-      | claimMember hGet hCol hMove hClaim =>
+      | claimMember publish hGet hCol hMove hClaim =>
         rw [ServerClaim.step_claim] at hClaim
         split at hClaim
         · have hEq := ServerClaim.enc_inj (Option.some.inj hClaim); subst hEq
           exact ⟨.postTaskClaim, none, .inl (memberSlotsRel_setSlot hGet
-            ⟨hCol, card_move_col hMove, rfl, rfl, rfl, rfl, rfl, rfl⟩), renewBinding_of_ne (by decide) _ _⟩
+            ⟨hCol, card_move_col hMove, rfl, rfl, by cases publish <;> simp, rfl, rfl, rfl⟩), renewBinding_of_ne (by decide) _ _⟩
         · cases hClaim
       | submitMember _ _ hGet _ _ _ _ hMove _ _ =>
         exact ⟨.postTaskMove, none, .inr (.inr (.inr (.inr (.inr (.inl (memberSlotsRel_setSlot hGet
@@ -280,8 +290,8 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
         rw [ServerClaim.step_takeover] at hTk
         split at hTk
         · have hEq := (ServerClaim.enc_inj (Option.some.inj hTk)).symm; subst hEq
-          exact ⟨.postTaskTakeover, none, memberSlotsRel_setSlot hGet
-            ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, renewBinding_of_ne (by decide) _ _⟩
+          exact ⟨.postTaskTakeover, none, .inl (memberSlotsRel_setSlot hGet
+            ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩), renewBinding_of_ne (by decide) _ _⟩
         · cases hTk
       | reclaimMember _ _ _ _ hGet hCol hMove hTk =>
         rw [ServerClaim.step_takeover] at hTk
@@ -597,7 +607,7 @@ theorem prod_refines_unified_terminal_path
 /-- Negative control 1 (constructor-category route-misuse & `RenewBinding` refusals):
 1. `PUT .../policy` CANNOT mutate `multiTakeover`;
 2. `POST .../tasks/{task}/claim` CANNOT mutate `multiTakeover.target`, CANNOT
-   execute `submitMember` (`cardRev` bump), and CANNOT move a non-done card to
+   execute `submitMember` (review publication), and CANNOT move a non-done card to
    `done` (`col = 4`);
 3. `PUT .../residuals` CANNOT mutate `residual.core`;
 4. `POST .../tasks/{task}/assignee` CANNOT mutate `residual` at all;
@@ -616,7 +626,7 @@ theorem neg_wrong_route_refused_by_entryAllows (cfg : UnifiedConfig) (p : ProdSt
     (uNext.multiTakeover.target ≠ (project p).multiTakeover.target → ¬ entryAllows .postTaskClaim (project p) uNext) ∧
     ((∃ (i : Nat) (m m' : MultiTakeoverModel.MemberSlot),
         (project p).multiTakeover.members[i]? = some m ∧ uNext.multiTakeover.members[i]? = some m' ∧
-        (m'.cardRev ≠ m.cardRev ∨ (m.card.col ≠ 4 ∧ m'.card.col = 4))) →
+        ((m'.cardRev ≠ m.cardRev ∧ (m'.cardRev ≠ m.cardRev + 1 ∨ m'.card.col ≠ 2)) ∨ (m.card.col ≠ 4 ∧ m'.card.col = 4))) →
       ¬ entryAllows .postTaskClaim (project p) uNext) ∧
     (uNext.residual.core ≠ (project p).residual.core → ¬ entryAllows .putTaskResiduals (project p) uNext) ∧
     (uNext.residual ≠ (project p).residual → ¬ entryAllows .postTaskAssignee (project p) uNext) ∧
@@ -654,13 +664,13 @@ theorem neg_wrong_route_refused_by_entryAllows (cfg : UnifiedConfig) (p : ProdSt
       · obtain ⟨_, _, _, _, rfl⟩ := detached
         change (project p).multiTakeover.members[i]? = some m' at hy
         rw [hx] at hy; cases hy
-        exact hBad.elim (fun f => f rfl) (fun f => f.1 f.2)
+        exact hBad.elim (fun f => f.1 rfl) (fun f => f.1 f.2)
       case inr.inr =>
         rcases txn.slot_frame hx hy with rfl | ⟨rev, col, _⟩
-        · exact hBad.elim (fun f => f rfl) (fun f => f.1 f.2)
+        · exact hBad.elim (fun f => f.1 rfl) (fun f => f.1 f.2)
         · have working := col rfl
           rcases hBad with bad | ⟨_, done⟩
-          · exact bad rev
+          · exact bad.2.elim (fun h => h rev) (fun h => h working)
           · omega
       have eq : uNext.multiTakeover = (project p).multiTakeover := by
         exact ledger.claim_frame
@@ -668,14 +678,14 @@ theorem neg_wrong_route_refused_by_entryAllows (cfg : UnifiedConfig) (p : ProdSt
       change (project p).multiTakeover.members[i]? = some m' at hy
       rw [hx] at hy; cases hy
       rcases hBad with bad | ⟨bad, done⟩
-      · exact bad rfl
+      · exact bad.1 rfl
       · exact bad done
     rcases hAllow.2.2 i m m' hx hy with rfl | ⟨_, hCol2, _, _, hRev, _, _, _⟩
     · rcases hBad with hR | ⟨hNe4, h4⟩
-      · exact hR rfl
+      · exact hR.1 rfl
       · exact hNe4 h4
     · rcases hBad with hR | ⟨_, h4⟩
-      · exact hR hRev
+      · exact hRev.elim hR.1 (fun e => hR.2.elim (fun h => h e) (fun h => h hCol2))
       · omega
   · intro hNe hAllow
     simp only [entryAllows, OnlyResLedger] at hAllow

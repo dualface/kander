@@ -296,7 +296,7 @@ theorem release_prefix {cfg : UnifiedConfig} {u : UnifiedState} {id gs grant goa
   obtain ⟨a,empty,p⟩ := pref.history
   exact ⟨x,step,kind,closed,after,ended,stored,
     ⟨⟨a,empty,p.append (.cons step (.nil _))⟩,
-      (MultiTakeoverProgress.multi_takeover_step_preserves_intent x.service).1.symm.trans pref.goals,
+      x.intent.trans pref.goals,
       orders_aligned_step step pref.aligned⟩,
     ⟨{pre with stops := stops_after_release x closed pre.stops
                multiTCB := release_budget x working after pre.multiTCB}⟩⟩

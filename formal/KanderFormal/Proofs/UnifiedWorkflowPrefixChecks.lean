@@ -39,12 +39,12 @@ private def roster : PlanRoster := ⟨1, window, plan, ⟨true, 1, 1, false, 0�
 private def rows : List ReviewedDelivery.SourceRow :=
   [⟨⟨1, 1, 1⟩, .inr (JointReviewProgress.snapshotFromRecord ⟨1, "exec", 1, 1, "head"⟩ [])⟩]
 private def pending : PreExistingDispatchProgress.PreExistingJointState :=
-  .preRework plan [] [] ⟨plan, ⟨fun _ => [], fun _ => 1⟩, [], "head", 1, 1, "head", []⟩
+  .preRework plan [] [] ⟨plan, ⟨fun _ => [], fun _ => 2⟩, [], "head", 1, 1, "head", []⟩
     (fun _ => none) (fun _ _ => ⟨6, 1, 1, true, true, true, true, true, true, false, false⟩)
     [] window (fun _ => "cycle") ⟨fun _ => "exec", fun _ => none, fun _ => "exec",
       fun _ => 1, fun _ => (initSlot 1 .deliver).dispatch, fun _ => ⟨true, "cycle", true⟩⟩
     rows [] (fun _ => 2) (fun _ => 1) (fun _ => true)
-    (fun _ => [⟨⟨1, 1, 1, true, 1⟩, 10, true, false, true⟩])
+    (fun _ => [⟨⟨1, 1, 1, true, 2⟩, 10, true, false, true⟩])
 
 private def residual (clear : Bool) : ResidualProgress.UnifiedState :=
   let review : JointReviewProgress.JointState :=
@@ -55,7 +55,7 @@ private def residual (clear : Bool) : ResidualProgress.UnifiedState :=
     ⟨some "activation", 1, fun _ => some .review, fun _ => none, ["t1"]⟩⟩
 
 private def mt0 := initialState ⟨2, 2, 2, 4, 2, 2, 2⟩ [.deliver] 1
-private def pub := ReviewPublicationProgress.initialPub (fun _ => ⟨1, first, 1, 1⟩)
+private def pub := ReviewPublicationProgress.initialPub (fun _ => ⟨2, first, 1, 1⟩)
 private def rewrite := TargetRewriteProgress.initialWorld 3 0 1
 private def foreign : DynamicRosterReopen.ReopenedBoard := .admitting [.active 2 .deliver .backlog]
 
@@ -143,7 +143,7 @@ theorem plain_path (cfg : UnifiedConfig) (clear : Bool) :
     Path (UnifiedStep (config cfg)) (seed cfg clear) (plain cfg clear) := by
   have e : UnifiedStep (config cfg) (localClaim cfg clear todo) (plain cfg clear) := by
     refine .stepMultiTakeover rfl (by intro h; cases h)
-      (.claimMember (idx := 0) (m := todo) (cl' := first) (c' := claimed.card) rfl rfl rfl
+      (.claimMember false (idx := 0) (m := todo) (cl' := first) (c' := claimed.card) rfl rfl rfl
         (by rw [ServerClaim.step_claim]; rfl)) (.inl ?_) (on cfg clear) (.no_orders (.init (fun _ => rfl)))
     intro m mem done; obtain rfl := List.mem_singleton.mp mem; cases done
   exact (pending_path cfg clear).append (.cons e (.nil _))
@@ -152,15 +152,15 @@ def running (cfg : UnifiedConfig) (clear : Bool) (m : MemberSlot) :=
   { boundAt (localClaim cfg clear todo) 0 1 with multiTakeover := atMember m }
 
 theorem claim_path (cfg : UnifiedConfig) (clear : Bool) :
-    Path (UnifiedStep (config cfg)) (seed cfg clear) (running cfg clear claimed) :=
+    Path (UnifiedStep (config cfg)) (seed cfg clear) (running cfg clear boundMember) :=
   (pending_path cfg clear).append (bind_at (config cfg) (localClaim cfg clear todo) 0 1
     (by change 1 ≤ 2; decide) rfl rfl (by change 1 ≤ 2; decide) rfl rfl rfl (on cfg clear))
 
-private def lapsed : MemberSlot := { claimed with claim := ⟨true, 2, 1, false⟩ }
+private def lapsed : MemberSlot := { boundMember with claim := ⟨true, 2, 1, false⟩ }
 private def successor : MemberSlot := { lapsed with claim := ⟨true, 2, 2, true⟩ }
 
 private def confirm : ExecutionRequest := ⟨0, 1, 1, 1, .confirm 1 true false⟩
-private def launched (cfg : UnifiedConfig) (clear : Bool) := { running cfg clear claimed with
+private def launched (cfg : UnifiedConfig) (clear : Bool) := { running cfg clear boundMember with
   startOrder := { order with receipt := .launching, commandSent := true, agentStartedCount := 1 } }
 
 private def confirmResult (cfg : UnifiedConfig) (clear : Bool) :=
@@ -179,11 +179,11 @@ private def settled (cfg : UnifiedConfig) (clear : Bool) (m : MemberSlot) :=
 
 theorem takeover_path (cfg : UnifiedConfig) (clear : Bool) :
     Path (UnifiedStep (config cfg)) (seed cfg clear) (settled cfg clear successor) := by
-  let u := running cfg clear claimed
+  let u := running cfg clear boundMember
   let a := { u with startOrder := { order with receipt := .launching } }
   let b := { a with startOrder := { a.startOrder with commandSent := true } }
-  have current : OrderClaim (atMember claimed) 1 first :=
-    .current ⟨claimed, List.mem_cons_self, rfl, rfl, rfl⟩
+  have current : OrderClaim (atMember boundMember) 1 first :=
+    .current ⟨boundMember, List.mem_cons_self, rfl, rfl, rfl⟩
   have x : UnifiedStep (config cfg) u a :=
     .stepStartOrder (.childSaveLaunchingReceipt rfl rfl rfl ⟨rfl, by change (1 : Nat) ≠ 0; decide⟩)
       current (.inr ⟨rfl,rfl,rfl⟩) (on cfg clear)
@@ -192,17 +192,17 @@ theorem takeover_path (cfg : UnifiedConfig) (clear : Bool) :
   have z : UnifiedStep (config cfg) b (launched cfg clear) :=
     .stepStartOrder (.childStartAgentProcess rfl rfl rfl ⟨rfl, by change (1 : Nat) ≠ 0; decide⟩ rfl rfl)
       current (.inr ⟨rfl,rfl,rfl⟩) (on cfg clear)
-  have done : UnifiedStep (config cfg) (launched cfg clear) (settled cfg clear claimed) :=
+  have done : UnifiedStep (config cfg) (launched cfg clear) (settled cfg clear boundMember) :=
     .executeTaskWrite (cfg := config cfg) (u := launched cfg clear) confirm (confirmed cfg clear) rfl rfl (by exact on cfg clear)
-  have none : NoBindings (settled cfg clear claimed).control (settled cfg clear claimed).startOrder := by
+  have none : NoBindings (settled cfg clear boundMember).control (settled cfg clear boundMember).startOrder := by
     intro id active
     by_cases h : id = 1
     · subst id; cases active.1
-    · have eq : taskOrder (settled cfg clear claimed).control (settled cfg clear claimed).startOrder id =
+    · have eq : taskOrder (settled cfg clear boundMember).control (settled cfg clear boundMember).startOrder id =
           StartOrderWorkerProgress.initJoint := by
         unfold taskOrder
-        rw [ite_eq_right (show id ≠ (settled cfg clear claimed).control.orderTask from h)]
-        change (putOrder (running cfg clear claimed).control 1 _).otherOrders id = _
+        rw [ite_eq_right (show id ≠ (settled cfg clear boundMember).control.orderTask from h)]
+        change (putOrder (running cfg clear boundMember).control 1 _).otherOrders id = _
         simp [putOrder, h, running, boundAt]; rfl
       rw [eq] at active; cases active.1
   have advance : ∀ a b, MultiTakeoverStep (atMember a) (atMember b) → b.card.col ≠ 4 →
@@ -210,8 +210,8 @@ theorem takeover_path (cfg : UnifiedConfig) (clear : Bool) :
     intro m n edge nd
     refine .stepMultiTakeover rfl (by intro h; cases h) edge (.inl ?_) (on cfg clear) (.no_orders none)
     intro a mem hd; obtain rfl := List.mem_singleton.mp mem; exact (nd hd).elim
-  have expired : MultiTakeoverStep (atMember claimed) (atMember lapsed) :=
-    .expireMember (idx := 0) (m := claimed) (cl' := lapsed.claim) rfl
+  have expired : MultiTakeoverStep (atMember boundMember) (atMember lapsed) :=
+    .expireMember (idx := 0) (m := boundMember) (cl' := lapsed.claim) rfl
       (by rw [ServerClaim.step_expire]; rfl)
   have taken : MultiTakeoverStep (atMember lapsed) (atMember successor) :=
     .takeoverMember (idx := 0) (m := lapsed) (cl' := successor.claim) 1 0 0 false rfl
@@ -231,7 +231,7 @@ private theorem stale : ¬ ShellClaim (atMember successor) first := by
 /-- The exact local receipt and lease transitions are executable while the
 first lease is current, then refused after the second claim. -/
 theorem old_lease_blocks_both_clients (cfg : UnifiedConfig) :
-    let live := running cfg false claimed
+    let live := running cfg false boundMember
     let old := settled cfg false successor
     let launch := { order with receipt := .launching }
     let lost := { live.workerReq with claim := ⟨true, 2, 1, false⟩ }
@@ -242,9 +242,9 @@ theorem old_lease_blocks_both_clients (cfg : UnifiedConfig) :
     (∀ v, UnifiedStep (config cfg) old v → v.startOrder = old.startOrder ∧ v.workerReq = old.workerReq) ∧
     ¬UnifiedStep (config cfg) old { old with startOrder := launch } ∧
     ¬UnifiedStep (config cfg) old { old with workerReq := lost } := by
-  have ok : ShellClaim (atMember claimed) first := .current ⟨claimed, List.mem_cons_self, rfl, rfl, rfl⟩
-  have matching : OrderClaim (atMember claimed) 1 first :=
-    .current ⟨claimed, List.mem_cons_self, rfl, rfl, rfl⟩
+  have ok : ShellClaim (atMember boundMember) first := .current ⟨boundMember, List.mem_cons_self, rfl, rfl, rfl⟩
+  have matching : OrderClaim (atMember boundMember) 1 first :=
+    .current ⟨boundMember, List.mem_cons_self, rfl, rfl, rfl⟩
   have wrong : ¬ OrderClaim (atMember successor) 1 first := by
     rintro (done | ⟨m, mem, _, _, eq⟩ | ⟨m, mem, _, _, eq⟩)
     · exact stale (.terminal done)
@@ -254,16 +254,16 @@ theorem old_lease_blocks_both_clients (cfg : UnifiedConfig) :
       { order with receipt := .launching } :=
     .childSaveLaunchingReceipt rfl rfl rfl ⟨rfl, by decide⟩
   have lease : WorkerRequestProgress.JointStep two cfg.wrRqP cfg.wrWdP cfg.wrWrP
-      (running cfg false claimed).workerReq
-      { (running cfg false claimed).workerReq with claim := ⟨true, 2, 1, false⟩ } :=
+      (running cfg false boundMember).workerReq
+      { (running cfg false boundMember).workerReq with claim := ⟨true, 2, 1, false⟩ } :=
     .leaseExpire (cl' := ⟨true, 2, 1, false⟩) (by rw [ServerClaim.step_expire]; rfl)
   refine ⟨claim_path cfg false, .stepStartOrder receipt matching (.inr ⟨rfl, rfl, rfl⟩) (on cfg false),
     .stepWorkerRequest lease (.localStep ok (.inr rfl)) (on cfg false), takeover_path cfg false, on cfg false,
-    fun v h => ⟨stale_start_order_refused h wrong, stale_worker_request_refused h stale (by change 1 ≠ 0; decide) (.inl rfl)⟩, ?_, ?_⟩
+    fun v h => ⟨stale_start_order_refused h wrong, stale_worker_request_refused h stale (.inl rfl)⟩, ?_, ?_⟩
   · intro h
     cases congrArg (fun s => s.ord.st) (stale_start_order_refused h wrong)
   · intro h
-    cases congrArg (fun s => s.claim.live) (stale_worker_request_refused h stale (by change 1 ≠ 0; decide) (.inl rfl))
+    cases congrArg (fun s => s.claim.live) (stale_worker_request_refused h stale (.inl rfl))
 
 private def blocked : Bool :=
   match pending with
@@ -273,14 +273,14 @@ private def blocked : Bool :=
   | _ => false
 
 theorem pending_proposal_blocks_review (cfg : UnifiedConfig) :
-    let u := running cfg true claimed
+    let u := running cfg true boundMember
     Path (UnifiedStep (config cfg)) (seed cfg true) u ∧ WritesReady u.control ∧
     PreDispatchBound u.multiTakeover pending ∧ blocked = true ∧
     ReviewFlowClearedCore u.residual.core ∧ u.reviewGateCleared = false ∧
     ¬UnifiedStep (config cfg) u { u with reviewGateCleared := true } := by
   refine ⟨claim_path cfg true, on cfg true, ⟨rfl, ?_⟩, by decide, trivial, rfl, ?_⟩
   · intro m hm
-    change m ∈ [claimed] at hm
+    change m ∈ [boundMember] at hm
     obtain rfl := List.mem_singleton.mp hm
     exact ⟨rfl, rfl, rfl, rfl, rfl⟩
   · intro h
@@ -326,7 +326,7 @@ theorem startup_and_import_fence (cfg : UnifiedConfig) :
   · intro h
     cases congrArg (fun x => x.anchorEvidence.report) (offline_preserves_business_state h (.inr rfl))
 
-private def material : ReviewPublicationProgress.PreparedMaterial := ⟨1, 1, 99, [⟨1, 1, 1⟩]⟩
+private def material : ReviewPublicationProgress.PreparedMaterial := ⟨1, 1, 99, [⟨1, 2, 1⟩]⟩
 private def prepared := { pub with status := 1, material := some material }
 
 private theorem prepare : ReviewPublicationProgress.PubStep pub prepared := by
@@ -350,7 +350,7 @@ private theorem roster_locked (cfg : UnifiedConfig) {r r' : PlanRoster} {p : Rev
   · cases eq
 
 theorem conflicting_member_blocks_publication (cfg : UnifiedConfig) :
-    let live := running cfg false claimed
+    let live := running cfg false boundMember
     let old := settled cfg false successor
     Path (UnifiedStep (config cfg)) (seed cfg false) live ∧
     UnifiedStep (config cfg) live { live with reviewPub := prepared } ∧
@@ -362,11 +362,11 @@ theorem conflicting_member_blocks_publication (cfg : UnifiedConfig) :
   · intro mat heq m hm
     cases heq
     obtain rfl := List.mem_singleton.mp hm
-    exact ⟨claimed, by exact List.mem_singleton_self _, rfl, rfl, rfl, rfl⟩
+    exact ⟨boundMember, by exact List.mem_singleton_self _, rfl, rfl, rfl, rfl⟩
   · intro h
     have denied : ¬PublicationBound (atMember successor) prepared := by
       intro bound
-      obtain ⟨m, hm, _, _, _, claim⟩ := bound material rfl ⟨1, 1, 1⟩ (List.mem_singleton_self _)
+      obtain ⟨m, hm, _, _, _, claim⟩ := bound material rfl ⟨1, 2, 1⟩ (List.mem_singleton_self _)
       obtain rfl := List.mem_singleton.mp hm
       cases claim
     have noChange : ∀ v, UnifiedStep (config cfg) (settled cfg false successor) v →

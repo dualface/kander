@@ -341,7 +341,7 @@ private theorem normalize_slot_at (s : MultiState) (idx : Nat) (m : MemberSlot)
           claim := ⟨true, 2, mT.claim.gen + 1, true⟩ }
         have hSetEq : setSlot sT.members idx mW = setSlot s.members idx mW := setSlot_setSlot s.members idx mT mW
         let sW := { s with members := setSlot s.members idx mW }
-        have hStepW := MultiTakeoverStep.claimMember hGetT hColT1 hMoveW hClaim
+        have hStepW := MultiTakeoverStep.claimMember false hGetT hColT1 hMoveW hClaim
         have pW : Path BeforeFinish s sW :=
           pT.append (by simpa [sT, sW, mW, hSetEq] using Path.cons (before_set hGetT hStepW (by intro h; cases h)) (.nil _))
         have hInvW := path_preserves_inv (before_path pW) hInv

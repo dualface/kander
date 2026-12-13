@@ -33,12 +33,12 @@ theorem step_monotone {s t : MultiState} (h : MultiTakeoverStep s t) (hInv : Mul
   | advanceToTodo hGet _ _ =>
     exact ⟨Nat.le_refl _, Nat.le_refl _, Nat.le_refl _,
       same_other_slot _ _ _ hGet (Nat.le_refl _) (Nat.le_refl _), fun _ _ hx => hx⟩
-  | claimMember hGet _ _ hClaim =>
+  | claimMember publish hGet _ _ hClaim =>
     rw [ServerClaim.step_claim] at hClaim
     split at hClaim
     · have hEq := (ServerClaim.enc_inj (Option.some.inj hClaim)).symm; subst hEq
       exact ⟨Nat.le_refl _, Nat.le_refl _, Nat.le_refl _,
-        same_other_slot _ _ _ hGet (Nat.le_succ _) (Nat.le_refl _), fun _ _ hx => hx⟩
+        same_other_slot _ _ _ hGet (Nat.le_succ _) (by dsimp; split <;> omega), fun _ _ hx => hx⟩
     · cases hClaim
   | submitMember _ _ hGet _ _ _ _ _ _ _ =>
     exact ⟨Nat.le_refl _, Nat.le_refl _, Nat.le_refl _,
@@ -456,7 +456,7 @@ theorem archived_slot_excluded_step {s t : MultiState} (h : MultiTakeoverStep s 
   | advanceToTodo hGet h0 _ =>
     have hP := hSameSlot _ _ _ hGet (fun hi => by subst hi; rw [h1] at hGet; cases hGet; omega) h2
     exact ⟨hP.1, hP.2.1, hP.2.2, fun _ _ hNew hOld => by rw [hOld] at hNew; cases hNew⟩
-  | claimMember hGet h1' _ _ =>
+  | claimMember publish hGet h1' _ _ =>
     have hP := hSameSlot _ _ _ hGet (fun hi => by subst hi; rw [h1] at hGet; cases hGet; omega) h2
     exact ⟨hP.1, hP.2.1, hP.2.2, fun _ _ hNew hOld => by rw [hOld] at hNew; cases hNew⟩
   | submitMember _ _ hGet h2' _ _ _ _ _ _ =>

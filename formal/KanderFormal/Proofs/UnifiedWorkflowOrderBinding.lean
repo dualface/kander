@@ -10,6 +10,8 @@ def first : ServerClaim.Cl := ⟨true, 2, 1, true⟩
 def todoAt (id : Nat) := { initSlot id .deliver with card := ⟨1, true, 0, false⟩ }
 def claimed : MemberSlot := { todoAt 1 with card := ⟨2, true, 0, false⟩, claim := first }
 
+def boundMember := {claimed with cardRev := claimed.cardRev + 1}
+
 open StartOrderWorkerProgress
 def order : JointState :=
   { initJoint with
@@ -22,14 +24,14 @@ def frozenOrder : JointState :=
   {order with ord := ⟨2,0⟩, claim := initJoint.claim, execRecord := .absent, receiptGen := 0}
 
 def pendingRecord : ExecutionRecord :=
-  (runLedger (fun _ => 8) true ⟨0,1,1,1,.start 0 true⟩ claimed none).getD ⟨0,0,false,[],none⟩
+  (runLedger (fun _ => 8) true ⟨0,1,1,1,.start 1 true⟩ boundMember none).getD ⟨0,0,false,[],none⟩
 
 def install (u : UnifiedState) (id : Nat) (s : JointState) :=
   {u with control := putOrder u.control id s, startOrder := putFocus u.control u.startOrder id s}
 
 def boundAt (u : UnifiedState) (idx id : Nat) :=
   { install u id order with
-    multiTakeover := {u.multiTakeover with members := u.multiTakeover.members.set idx {claimed with taskID := id}}
+    multiTakeover := {u.multiTakeover with members := u.multiTakeover.members.set idx {boundMember with taskID := id}}
     control := {putOrder u.control id order with
       execution := fun k => if k = id then some pendingRecord else u.control.execution k} }
 
@@ -120,21 +122,21 @@ theorem bind_at (cfg : UnifiedConfig) (u : UnifiedState) (idx id : Nat)
   let a := fill frozenOrder
   let x : OrderTxn cfg.control.ledgerParams cfg.startOrderParams cfg.startOrderAuth
       a.multiTakeover a.control a.startOrder id := {
-    kind := .bind, index := idx, before := todoAt id, after := {claimed with taskID := id}
+    kind := .bind, index := idx, before := todoAt id, after := {boundMember with taskID := id}
     next := order, record := pendingRecord, slot := slot, identity := rfl, key := rfl
-    sameRev := rfl, releaseGen := by intro h; cases h
+    revision := rfl, releaseGen := by intro h; cases h
     notDone := by change (2 : Nat) ≠ 4; decide
     scope := by rw [here]; exact own
-    service := .claimMember (idx := idx) (m := todoAt id) (c' := claimed.card) (cl' := first)
+    service := .claimMember true (idx := idx) (m := todoAt id) (c' := claimed.card) (cl' := first)
       slot rfl rfl (by rw [ServerClaim.step_claim]; simp [todoAt, initSlot, MultiBounds.claimParams, first, gen, a, fill, install])
     order := by
       rw [here]
       exact .childClaimBindOnServer (cl' := first) (ord' := ⟨2,1⟩) rfl rfl rfl rfl
-        (by rw [ServerClaim.step_claim]; simp [frozenOrder, initJoint, first, room])
-        (by rw [StartOrder.step_claim]; simp [frozenOrder, first, room])
+        (by rw [ServerClaim.step_claim]; simp [orderSource, frozenOrder, initJoint, first, room])
+        (by rw [StartOrder.step_claim]; simp [orderSource, frozenOrder, first, room])
     effect := by
       rw [here]
-      refine .bind rfl rfl rfl ⟨rfl,rfl,rfl,rfl,rfl⟩ rfl ⟨rfl, by decide⟩ rfl ?_ rfl rfl rfl
+      refine .bind rfl rfl rfl ⟨rfl,rfl,rfl,rfl,rfl⟩ rfl ⟨rfl, by decide⟩ rfl 1 ?_ rfl rfl rfl rfl rfl rfl
       rw [params, show a.control.execution id = none from prior]
       rfl }
   have edge : UnifiedStep cfg a (applyTxn a id x) := .orderTxn id x noIssue ready (by intro h; cases h)

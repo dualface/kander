@@ -152,7 +152,7 @@ def runLedger (pm : Params) (boundOrder : Bool) (r : ExecutionRequest) (m : Memb
     | .start revision _ => do
       guard (revision + 1 == m.cardRev && m.card.col == 2)
       let s ← match prior with
-        | none => some (initial ledger pm)
+        | none => some (applyUpdates (initial ledger pm) [("rev", natV revision)])
         | some old => if old.generation < r.generation then some old.ledger else none
       pure (s, m.cardRev)
     | _ => do

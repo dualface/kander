@@ -149,7 +149,7 @@ theorem OnlyOrderTxn.slot_frame {k u v} (h : OnlyOrderTxn k u v)
     {i : Nat} {m n : MultiTakeoverModel.MemberSlot}
     (before : u.multiTakeover.members[i]? = some m)
     (after : v.multiTakeover.members[i]? = some n) :
-    m = n ∨ (n.cardRev = m.cardRev ∧ (k = .bind → n.card.col = 2) ∧
+    m = n ∨ (n.cardRev = txnRevision k m.cardRev ∧ (k = .bind → n.card.col = 2) ∧
       (k = .release → n.claim.st = 3 ∧ n.claim.gen = m.claim.gen)) := by
   obtain ⟨cfg, id, x, _, rfl, rfl⟩ := h
   by_cases eq : i = x.index
@@ -160,7 +160,7 @@ theorem OnlyOrderTxn.slot_frame {k u v} (h : OnlyOrderTxn k u v)
     simp only [applyTxn, OrderTxn.board, MultiTakeoverModel.setSlot,
       List.getElem?_set_self lt, Option.some.injEq] at after
     subst n
-    refine .inr ⟨x.sameRev, ?_, fun h => ⟨?_, x.releaseGen h⟩⟩
+    refine .inr ⟨x.revision, ?_, fun h => ⟨?_, x.releaseGen h⟩⟩
     · intro kind
       have e := x.effect
       rw [kind] at e
@@ -211,11 +211,11 @@ def OnlyStartOrder (action : JointState → JointState → Prop) (u v : UnifiedS
   ∃ id next, action (taskOrder u.control u.startOrder id) next ∧
     v = { u with control := putOrder u.control id next,
                  startOrder := putFocus u.control u.startOrder id next }
-def writeRequest (u : UnifiedState) (id : Nat) (t : WorkerRequestProgress.JointState) :=
+def writeRequest (u : UnifiedState) (id : RequestKey) (t : WorkerRequestProgress.JointState) :=
   if id = u.control.requestTask then { u with workerReq := t }
   else { u with control := putRequest u.control id t }
 
-theorem read_written_request (u : UnifiedState) (id key : Nat) (t : WorkerRequestProgress.JointState) :
+theorem read_written_request (u : UnifiedState) (id key : RequestKey) (t : WorkerRequestProgress.JointState) :
     let v := writeRequest u id t
     requestAt v.control v.workerReq key =
       if key = id then t else requestAt u.control u.workerReq key := by
@@ -306,7 +306,7 @@ def MemberSlotsRel
 def OnlyMtClaimAcquire (u u' : UnifiedState) : Prop :=
   MemberSlotsRel (fun m m' =>
     m.card.col = 1 ∧ m'.card.col = 2 ∧ m'.claim.held = true ∧
-    m'.delivery = m.delivery ∧ m'.cardRev = m.cardRev ∧ m'.dispatch = m.dispatch ∧
+    m'.delivery = m.delivery ∧ (m'.cardRev = m.cardRev ∨ m'.cardRev = m.cardRev + 1) ∧ m'.dispatch = m.dispatch ∧
     m'.archivedRecord = m.archivedRecord ∧ m'.doneResult = m.doneResult) u u'
 
 def OnlyMtClaimTakeover (u u' : UnifiedState) : Prop :=
@@ -485,7 +485,7 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
     OnlyCardMgmt u u' ∨ OnlyMtIntakeOrCancel u u'
   | .postTaskDecisionMode => OnlyCardMgmt u u'
   | .postTaskClaim => OnlyMtClaimAcquire u u' ∨ OnlyDetached true u u' ∨ OnlyExecutionLedger entry u u' ∨ OnlyOrderTxn .bind u u'
-  | .postTaskTakeover => OnlyMtClaimTakeover u u'
+  | .postTaskTakeover => OnlyMtClaimTakeover u u' ∨ ∃ changes, OnlyOrderTxn (.takeover changes) u u'
   | .postTaskReclaim => OnlyMtClaimReclaim u u'
   | .postTaskRenew => OnlyMtClaimRenew u u'
   | .postTaskExecution => OnlyMtClaimRelease u u' ∨ OnlyExecutionLedger entry u u' ∨ OnlyOrderTxn .release u u'
@@ -506,7 +506,9 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postResidualsAcceptLeader => OnlyResLedger u u' ∧
     ResidualProgress.LabeledStep .acceptLeader u.residual u'.residual
   -- Worker requests & start orders
-  | .postTaskRequests => OnlyWorkerReq RequestCreate u u'
+  | .postTaskRequests => ∃ cl rq wd wr n t,
+      CheckedNote cl rq wd wr u.multiTakeover u.roster u.control n t ∧
+      u' = {u with control := postRequest u.control n t}
   | .postTaskRequestAnswer => OnlyWorkerReq RequestAnswer u u'
   | .loopWorkerServe => (OnlyWorkerReq RequestWorker u u') ∨ OnlyShell entry u u'
   | .postStartOrders => OnlyStartOrder OrderCreate u u' ∨

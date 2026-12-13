@@ -56,8 +56,9 @@ private theorem effect_active {lp c id i m n s t r kind}
     (e : OrderEffect lp c id i m n s t r kind) (active : OpenBinding t) :
     OwnsOrder n t ∧ r.generation = t.claim.gen ∧ r.boundOrder = true ∧ r.released = none := by
   cases e with
+  | takeover _ _ _ _ _ closed => have := active.1; rw [closed] at this; contradiction
   | release _ _ _ _ _ _ _ closed => have := active.1; rw [closed] at this; contradiction
-  | bind _ _ _ own _ _ _ _ gen bound fresh => exact ⟨own, gen, bound, fresh⟩
+  | bind _ _ _ own _ _ _ _ _ _ _ _ gen bound fresh => exact ⟨own, gen, bound, fresh⟩
 
 private theorem preserve_order_txn {u : UnifiedState} {lp pm auth id}
     (x : OrderTxn lp pm auth u.multiTakeover u.control u.startOrder id) (h : Aligned u) :

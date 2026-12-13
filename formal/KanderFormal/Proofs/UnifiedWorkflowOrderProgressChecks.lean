@@ -11,13 +11,13 @@ set_option maxHeartbeats 3000000
 private def reviewedGroup := reviewing afterSeal
 private def todo := { reviewedGroup with multiTakeover := { reviewedGroup.multiTakeover with
   members := [initSlot 1 .deliver, Prefix.todoAt 2, initSlot 3 .cancel, initSlot 4 .deliver] } }
-private def second := { Prefix.claimed with taskID := 2 }
-private def cut := Prefix.boundAt todo 1 2
+def second := { Prefix.boundMember with taskID := 2 }
+def cut := Prefix.boundAt todo 1 2
 
-private theorem live : WritesReady reviewedGroup.control :=
+theorem live : WritesReady reviewedGroup.control :=
   ⟨servingControlPlane_ready _ _ _, servingControlPlane_policyBindingReady _ _ _⟩
 
-private theorem bound : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified cut := by
+theorem bound : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified cut := by
   have boot : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified served :=
     .cons (.stepControl (.startupLoad (.finishOpenLoad rfl rfl rfl rfl (by intro id h; cases h))))
       (.cons (.stepControl (.startupLoad (.publishServerReady rfl rfl rfl rfl (by intro id h; cases h))))
@@ -33,7 +33,7 @@ private theorem bound : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig)
   exact (boot.append review_prefix).append (.cons move
     (Prefix.bind_at witnessUnifiedConfig todo 1 2 (by decide) rfl rfl (by decide) rfl rfl rfl live))
 
-private theorem onlySecond (id : Nat) (other : id ≠ 2) :
+theorem onlySecond (id : Nat) (other : id ≠ 2) :
     orderAt cut id = StartOrderWorkerProgress.initJoint := by
   simp only [orderAt, cut, Prefix.boundAt, taskOrder, putOrder, other, false_and, ↓reduceIte]
   split <;> rfl
@@ -47,24 +47,24 @@ private theorem stops : StopInputs witnessUnifiedConfig cut := by
     cases found
     simp at mem
     rcases mem with rfl | rfl | rfl | rfl <;> first | cases key | skip
-    exact ⟨⟨2,1,1,"Executor stopped",true,true⟩,
+    exact ⟨⟨2,1,2,"Executor stopped",true,true⟩,
       ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩,rfl,rfl,rfl,rfl,rfl⟩
   · rw [onlySecond _ eq] at openOrder
     cases openOrder.1
 
-private theorem reachedPrefix : UnifiedProgressPrefix witnessUnifiedConfig cut [.deliver,.cancel,.deliver] :=
+theorem reachedPrefix : UnifiedProgressPrefix witnessUnifiedConfig cut [.deliver,.cancel,.deliver] :=
   ⟨⟨witnessInitialUnified, fun _ => rfl, bound⟩, rfl,
     orders_aligned_follow bound ((NoBindings.init (fun _ => rfl)).aligned)⟩
 
 private def header : UploadHeader :=
   ⟨false,"","",false,"",none,1,"deliver","refs/heads/v2",base,base,target,"g1","exec","coord",1,""⟩
 
-private theorem phase : PhaseInputs cut.residual.core :=
+theorem phase : PhaseInputs cut.residual.core :=
   ReviewInputs.sealed witnessPlan witnessCompletedSlots sealedState witnessSealWindow cycle (fun _ => none)
     witnessSourceRows4 witnessPages4 witnessObs4 header ⟨"client",1,"coord","exec"⟩ rfl (fun h => (h rfl).elim)
     (by decide) (fun _ _ _ _ _ h => by cases h) rfl (by decide)
 
-private theorem pre : UnifiedProgressPreconditions witnessUnifiedConfig cut
+theorem pre : UnifiedProgressPreconditions witnessUnifiedConfig cut
     [.deliver,.cancel,.deliver] none .publishedOnly where
   stops := stops
   otherTCB := fun _ _ h => (h rfl).elim

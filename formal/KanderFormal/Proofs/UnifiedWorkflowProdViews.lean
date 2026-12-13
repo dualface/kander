@@ -261,7 +261,7 @@ structure ReadViews where
   frozenRuns : Nat → Option FrozenRun
   launchStatus : StartOrderWorkerProgress.ExecRecordStatus
   orders : Nat → StartOrder.Ord × StartOrderWorkerProgress.ExecRecordStatus
-  requests : Nat → List ServerRequest.Rq
+  requests : Nat → List RequestView
   order : StartOrder.Ord
   preDispatch : Nat → List ServerRequest.Rq
   target : ServerIntegration.It
@@ -549,7 +549,7 @@ inductive ProdReadOutput where
   | getTaskDecisions (value : TaskResponse (State × Nat))
   | getTaskExecutionRecord (value : TaskResponse (ExecutionRecord × StartOrderWorkerProgress.ExecRecordStatus))
   | getTaskExecution (value : TaskResponse (ExecutionView × ServerClaim.Cl × Nat × Option ExecutionRecord))
-  | getTaskRequests (value : TaskResponse (List ServerRequest.Rq))
+  | getTaskRequests (value : TaskResponse (List RequestView))
   | getTaskDelivery (value : TaskResponse ServerDelivery.Dl)
   | getTaskDispatch (value : TaskResponse (Dispatch.Dp × Option Dispatch.Dp × List ServerRequest.Rq))
   | getTaskDispatchReviewRange (value : TaskResponse (String × String))
@@ -601,6 +601,15 @@ def ReadViews.lookupTask (rv : ReadViews) (req : ReadSelection)
     | none => .notFound
     | some x => .found x
 
+/-- The old host's order may be terminal while its replacement is
+pending. Read the current launcher status from the task ledger. -/
+def executionStatus (x : ExecutionRecord) : StartOrderWorkerProgress.ExecRecordStatus :=
+  if x.released.isSome then .ended else
+  match lookup "status" x.ledger with
+  | some (.scalar (.enum 1)) | some (.scalar (.enum 3)) => .pending
+  | some (.scalar (.enum 2)) => .confirmed
+  | _ => .ended
+
 /-- Pure read-only dispatch across all 43 endpoints. -/
 def selectRead (rv : ReadViews) (req : ReadSelection) : ProdReadEntry → ProdReadOutput
   | .getProjects => .getProjects (rv.projectByName req.name)
@@ -612,7 +621,7 @@ def selectRead (rv : ReadViews) (req : ReadSelection) : ProdReadEntry → ProdRe
   | .getTaskDecisions => .getTaskDecisions (rv.lookupTask req fun id => do
       pure (rv.cardManagement, ← rv.tasks.decisions.lookup id))
   | .getTaskExecutionRecord => .getTaskExecutionRecord (rv.lookupTask req fun id =>
-      (rv.executionRecord id).map fun x => (x, (rv.orders id).2))
+      (rv.executionRecord id).map fun x => (x, executionStatus x))
   | .getTaskExecution => .getTaskExecution (rv.lookupTask req fun id => do
       let e ← rv.executions.find? (·.taskID == id)
       let (claim, deadline) ← rv.tasks.standing.lookup id

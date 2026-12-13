@@ -7,13 +7,13 @@ def SameOrderAuthority (s t : JointState) : Prop :=
   t.ord = s.ord ∧ t.claim = s.claim ∧ t.execRecord = s.execRecord
 
 /-- A bound order can be settled by an execution write or by a checked
-service release for its own task. This includes the terminal group phase. -/
+service release or takeover for its own task. This includes the terminal group phase. -/
 theorem bound_change_requires_service {cfg : UnifiedConfig} {u v : UnifiedState} {id : Nat}
     (edge : UnifiedStep cfg u v) (active : OpenBinding (orderAt u id))
     (changed : ¬ SameOrderAuthority (orderAt u id) (orderAt v id)) :
     (∃ x : OrderTxn cfg.control.ledgerParams cfg.startOrderParams cfg.startOrderAuth
         u.multiTakeover u.control u.startOrder id,
-      x.kind = .release ∧ StopVerified cfg x ∧ v = applyTxn u id x) ∨
+      (x.kind = .release ∨ ∃ changes, x.kind = .takeover changes) ∧ StopVerified cfg x ∧ v = applyTxn u id x) ∨
     (∃ r : ExecutionRequest, r.taskID = id ∧
       ∃ x : ExecutionCommit cfg.startOrderParams cfg.startOrderAuth
           u.multiTakeover (orderAt u r.taskID) r,
@@ -34,7 +34,8 @@ theorem bound_change_requires_service {cfg : UnifiedConfig} {u v : UnifiedState}
       generalize x.kind = kind at effect ⊢
       cases effect with
       | bind _ _ empty => exact (active.2 empty).elim
-      | release => rfl
+      | release => exact .inl rfl
+      | takeover q => exact .inr ⟨q.changes,rfl⟩
     have same : orderAt (applyTxn u key x) id = orderAt u id :=
       (read_written_order u.control u.startOrder key id x.next).trans (ite_eq_right eq)
     rw [same] at changed

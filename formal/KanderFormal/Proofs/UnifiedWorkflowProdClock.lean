@@ -43,9 +43,9 @@ theorem ProdWellFormed.clockAgreement {cfg : UnifiedConfig} {p : ProdState}
 cut can expire the member one tick early. At the boundary, the generated
 transition changes the live bit without writing a new card or index. -/
 theorem reachable_expiry_boundary (cfg : UnifiedConfig) :
-    let u := Prefix.running cfg true Prefix.claimed
+    let u := Prefix.running cfg true Prefix.boundMember
     let p := fromUnified u 100 (fun _ => 130)
-    let v := lapseMember p 0 Prefix.claimed
+    let v := lapseMember p 0 Prefix.boundMember
     let q := clockCut p v 30
     WorkflowProgress.Path (UnifiedStep (Prefix.config cfg)) (Prefix.seed cfg true) u ∧
     ProdWellFormed (Prefix.config cfg) p ∧
@@ -58,14 +58,14 @@ theorem reachable_expiry_boundary (cfg : UnifiedConfig) :
   have wf := fromUnified_wf (unified_safety_invariants path (Prefix.seed_inv cfg true)).1
     100 (fun _ => 130)
   have advance : ProdStep (Prefix.config cfg) p q :=
-    .tickClock 30 (.expire (.member (i := 0) (m := Prefix.claimed)
-      (c := {Prefix.claimed.claim with live := false}) rfl (by rw [ServerClaim.step_expire]; rfl))
+    .tickClock 30 (.expire (.member (i := 0) (m := Prefix.boundMember)
+      (c := {Prefix.boundMember.claim with live := false}) rfl (by rw [ServerClaim.step_expire]; rfl))
       (Nat.le_refl 130)
       (.stepMultiTakeover rfl (by intro h; cases h)
-        (.expireMember (idx := 0) (m := Prefix.claimed)
-          (cl' := {Prefix.claimed.claim with live := false}) rfl (by rw [ServerClaim.step_expire]; rfl))
+        (.expireMember (idx := 0) (m := Prefix.boundMember)
+          (cl' := {Prefix.boundMember.claim with live := false}) rfl (by rw [ServerClaim.step_expire]; rfl))
         (.inl (by intro m hm; change m ∈ [_] at hm; simp at hm; subst m; intro h; cases h))
-        ⟨servingControlPlane_ready cfg.control 0 (fun _ => 10), servingControlPlane_policyBindingReady cfg.control 0 (fun _ => 10)⟩ (.expire (i := 0) (m := Prefix.claimed) rfl)))
+        ⟨servingControlPlane_ready cfg.control 0 (fun _ => 10), servingControlPlane_policyBindingReady cfg.control 0 (fun _ => 10)⟩ (.expire (i := 0) (m := Prefix.boundMember) rfl)))
   refine ⟨path, wf, ?_, advance, (prod_step_refines_unified wf advance).1, rfl, rfl, rfl⟩
   intro h
   have live : (project p).multiTakeover.members ≠ v.multiTakeover.members := by
@@ -84,9 +84,9 @@ theorem reachable_expiry_boundary (cfg : UnifiedConfig) :
 /-- The first active claim can lapse at the clock boundary, but neither
 recovery nor an execution, observation or renewal request owns this step. -/
 theorem passive_expiry_not_a_write (cfg : UnifiedConfig) :
-    let u := Prefix.running cfg true Prefix.claimed
+    let u := Prefix.running cfg true Prefix.boundMember
     let p := fromUnified u 100 (fun _ => 130)
-    let v := lapseMember p 0 Prefix.claimed
+    let v := lapseMember p 0 Prefix.boundMember
     ¬entryAllows .loopBoardRecovery u v ∧ ¬entryAllows .postTaskObservation u v ∧
     ¬entryAllows .postTaskRenew u v ∧ ¬entryAllows .postTaskExecution u v := by
   intro u p v
@@ -95,7 +95,7 @@ theorem passive_expiry_not_a_write (cfg : UnifiedConfig) :
     have e := congrArg (List.map (fun m : MultiTakeoverModel.MemberSlot => m.claim.live)) h
     change [false] = [true] at e
     contradiction
-  let old := Prefix.claimed
+  let old := Prefix.boundMember
   let expired := {old with claim := {old.claim with live := false}}
   have changed : old ≠ expired := fun h => diff (congrArg (fun a => [a]) h.symm)
   refine ⟨fun h => diff (congrArg (fun s => s.multiTakeover.members) h),

@@ -321,7 +321,7 @@ theorem named_project_lookup :
     reopen_step loading rfl rfl, rfl⟩
 
 private def legacyCfg := {cfg with control := {cfg.control with maintLegacy := true}}
-private def legacy := Prefix.running legacyCfg true Prefix.claimed
+private def legacy := Prefix.running legacyCfg true Prefix.boundMember
 private def oldService := fromUnified legacy 100 (fun _ => 190)
 private def partitioned := {legacy with control := {legacy.control with
   maint := ⟨legacyCfg.control.maintJournal,

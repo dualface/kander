@@ -17,7 +17,7 @@ def AllRequestsDrained (u v : UnifiedState) :=
   v.control.requestTask = u.control.requestTask ∧
   ∀ id, RequestDrained (requestAt u.control u.workerReq id) (requestAt v.control v.workerReq id)
 
-theorem lift_other_request_path {cfg : UnifiedConfig} {u : UnifiedState} {id : Nat} {t : JointState}
+theorem lift_other_request_path {cfg : UnifiedConfig} {u : UnifiedState} {id : RequestKey} {t : JointState}
     (ready : WritesReady u.control) (done : ∃ gs, MultiTakeoverModel.multiOutcomes u.multiTakeover = some gs)
     (other : id ≠ u.control.requestTask)
     (created : (u.control.otherRequests id).req.st ≠ 0)
@@ -46,7 +46,7 @@ theorem lift_other_request_path {cfg : UnifiedConfig} {u : UnifiedState} {id : N
 
 private theorem drainRequestKeys {cfg : UnifiedConfig} (u : UnifiedState)
     (ready : WritesReady u.control) (done : ∃ gs, MultiTakeoverModel.multiOutcomes u.multiTakeover = some gs)
-    (valid : ∀ id, RequestPrefix cfg (u.control.otherRequests id)) (tcb : RequestBudget cfg u.control) (keys : List Nat) :
+    (valid : ∀ id, RequestPrefix cfg (u.control.otherRequests id)) (tcb : RequestBudget cfg u.control) (keys : List RequestKey) :
     ∃ c, WorkflowProgress.Path (UnifiedStep cfg) u {u with control := c} ∧
       c.orderTask = u.control.orderTask ∧ c.otherOrders = u.control.otherOrders ∧
       c.requestTask = u.control.requestTask ∧ WritesReady c ∧

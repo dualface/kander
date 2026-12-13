@@ -80,7 +80,7 @@ theorem prepare_review_slot {s : MultiState} {idx tid : Nat} {g : Goal}
   let m2 : MemberSlot := { m1 with card := ⟨2, true, 0, false⟩, claim := ⟨true, 2, 1, true⟩ }
   let s2 : MultiState := { s with members := setSlot s.members idx m2 }
   have hS2 : MultiTakeoverStep s1 s2 := by
-    have h := MultiTakeoverStep.claimMember hGet1 rfl hM2 hCl
+    have h := MultiTakeoverStep.claimMember false hGet1 rfl hM2 hCl
     have hEq : setSlot s1.members idx m2 = setSlot s.members idx m2 := setSlot_twice ..
     simpa [s1, s2, m2, m1, hE2, hEq] using h
   have hGet2 : s2.members[idx]? = some m2 := by simp [s2, setSlot, List.getElem?_set_self hLt]

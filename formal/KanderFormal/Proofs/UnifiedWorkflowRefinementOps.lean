@@ -288,6 +288,8 @@ theorem evalProdWrite_rejected_preserves_readView {cfg : UnifiedConfig} {p q : P
   | core request =>
     dsimp only at hRef
     split at hRef
+    · cases hRef
+    split at hRef
     · cases hRef; exact ⟨rfl, rfl, rfl⟩
     · split at hRef <;> cases hRef; exact ⟨rfl, rfl, rfl⟩
   | memberRenew idx presGen presTokGen =>
@@ -357,18 +359,18 @@ theorem evalProdWrite_rejected_preserves_readView {cfg : UnifiedConfig} {p q : P
 /-- Universal refinement theorem for `evalProdWrite`: EVERY accepted request
 (across all constructors of `ProdWriteRequest` — `.core`, `.memberRenew`,
 `.targetConfirm`, `.indexedListQuery`, `.issueAdmit`, `.routeDispatch`) either
-stutters (`q = p` for read-only `.indexedListQuery`) or strictly executes a
+stutters (indexed query or matching immutable receipt) or strictly executes a
 valid constrained `ProdStep cfg p q`, preserving `ProdWellFormed cfg q` and
 refining to stuttering or `UnifiedStep cfg (project p) (project q)`! -/
 theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : ProdState}
     {req : ProdWriteRequest}
     (hWF : ProdWellFormed cfg p)
     (hAcc : evalProdWrite cfg p req = .accepted q) :
-    (q = p ∧ req = .indexedListQuery ∨ ProdStep cfg p q) ∧
+    (q = p ∧ StutteringRead p req ∨ ProdStep cfg p q) ∧
     ProdWellFormed cfg q ∧
     (project q = project p ∨ UnifiedStep cfg (project p) (project q)) := by
   have hFromStep : ProdStep cfg p q →
-      (q = p ∧ req = .indexedListQuery ∨ ProdStep cfg p q) ∧ ProdWellFormed cfg q ∧
+      (q = p ∧ StutteringRead p req ∨ ProdStep cfg p q) ∧ ProdWellFormed cfg q ∧
       (project q = project p ∨ UnifiedStep cfg (project p) (project q)) := fun hs =>
     let ⟨hW, hU⟩ := prod_step_refines_unified hWF hs
     ⟨.inr hs, hW, hU⟩
@@ -376,6 +378,10 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
   cases req with
   | core request =>
     dsimp only at hAcc
+    split at hAcc
+    · rename_i hit
+      cases hAcc
+      exact ⟨.inl ⟨rfl, hit⟩, hWF, .inl rfl⟩
     split at hAcc
     · cases hAcc
     · rename_i m h
@@ -610,7 +616,7 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
     | false =>
       simp only [hReb, Bool.false_eq_true, ↓reduceIte, ProdWriteOutcome.accepted.injEq] at hAcc
       subst hAcc
-      exact ⟨.inl ⟨rfl,rfl⟩, hWF, .inl rfl⟩
+      exact ⟨.inl ⟨rfl,trivial⟩, hWF, .inl rfl⟩
   | issueAdmit gs ev =>
     dsimp only at hAcc
     split at hAcc

@@ -55,11 +55,11 @@ theorem release_bound {cfg : UnifiedConfig} {u : UnifiedState} {id : Nat}
     identity := key
     key := key
     notDone := by simp [stoppedMember, own.working]
-    sameRev := rfl
+    revision := rfl
     releaseGen := fun _ => rfl
     scope := .lapsed ⟨m,mem,key,own.group,claim_eq own.held held own.active st own.same⟩
-    service := .releaseMember m.claim.gen m.claim.gen slot
-      (by rw [ServerClaim.step_release]; simp [ServerClaim.Holder,own.active,own.held,cap])
+    service := .releaseMember (m := m) m.claim.gen m.claim.gen slot
+      (by rw [ServerClaim.step_release]; simp [ServerClaim.Holder,stoppedMember,own.active,own.held,cap])
     order := .supersedeByRelease (s := s) true rfl
       (by rw [ServerClaim.step_release]; simp [ServerClaim.Holder,st,held,eq,room])
       (by simp [StartOrder.step_supersede,active.1,active.2,eq,room])

@@ -54,16 +54,76 @@ def proposals (pre : Option PreExistingDispatchProgress.PreExistingJointState)
 
 /-- Each task owns its worker protocol, including replay slots. The local
 journal keeps its original key when group members move or leave. -/
-def requestAt (c : ControlPlaneState) (focus : WorkerRequestProgress.JointState) (id : Nat) :=
+def requestAt (c : ControlPlaneState) (focus : WorkerRequestProgress.JointState) (id : RequestKey) :=
   if id = c.requestTask then focus else c.otherRequests id
 
-def putRequest (c : ControlPlaneState) (id : Nat) (t : WorkerRequestProgress.JointState) :=
+def putRequest (c : ControlPlaneState) (id : RequestKey) (t : WorkerRequestProgress.JointState) :=
   { c with otherRequests := fun k => if k = id then t else c.otherRequests k }
 
+def FiniteRequests (c : ControlPlaneState) : Prop :=
+  ∃ keys : List RequestKey, ∀ id, (c.otherRequests id).req.st ≠ 0 → id ∈ keys
+
+theorem FiniteRequests.empty {c : ControlPlaneState}
+    (h : ∀ id, c.otherRequests id = WorkerRequestProgress.initJoint) : FiniteRequests c :=
+  ⟨[], fun id ne => (ne (by rw [h]; rfl)).elim⟩
+
+theorem FiniteRequests.write {c : ControlPlaneState}
+    (h : FiniteRequests c) (id : RequestKey) (next : WorkerRequestProgress.JointState) :
+    FiniteRequests (putRequest c id next) := by
+  obtain ⟨keys, cover⟩ := h
+  refine ⟨id :: keys, ?_⟩
+  intro key active
+  by_cases e : key = id
+  · exact List.mem_cons.mpr (.inl e)
+  exact List.mem_cons.mpr (.inr (cover key (by simpa [putRequest, e] using active)))
+
+/-- One commit appends a frozen creation response and installs its own
+mutable request journal. The directory is in server creation order. -/
+def postRequest (c : ControlPlaneState) (n : NoteInput) (t : WorkerRequestProgress.JointState) :=
+  {putRequest c n.address t with notes := c.notes ++ [n.receipt]}
+
+def receiptFor (c : ControlPlaneState) (key : Nat) :=
+  c.notes.find? fun r => r.input.key == key
+
+def noteReplay (c : ControlPlaneState) (n : NoteInput) : Option NoteReceipt := do
+  let old ← receiptFor c n.key
+  guard (old.input = n)
+  return old
+
+structure CheckedNote (cl rq wd wr : Params) (mt : MultiState) (roster : Option PlanRoster)
+    (c : ControlPlaneState) (n : NoteInput) (t : WorkerRequestProgress.JointState) : Prop where
+  shape : n.valid = true
+  unique : receiptFor c n.key = none
+  other : n.address ≠ c.requestTask
+  empty : (c.otherRequests n.address).req.st = 0
+  target : ∃ m ∈ mt.members ++ (roster.map (·.detached)).getD [],
+    m.taskID = n.taskID ∧ (m.card.col = 2 ∨ m.card.col = 3) ∧
+    m.claim = t.claim ∧ m.claim.gen = n.generation
+  original : t.req = n.receipt.original
+  edge : WorkerRequestProgress.JointStep cl rq wd wr (c.otherRequests n.address) t
+
+/-- The request ID abstracts the hash of the idempotency key.
+The private receipt scope is absent from both GET and POST responses. -/
+structure NoteView where
+  taskID : Nat
+  requestID : Nat
+  generation : Nat
+  sender : Nat
+  message : String
+  cardRevision : Nat
+
+def NoteInput.visible (n : NoteInput) : NoteView :=
+  ⟨n.taskID,n.key,n.generation,n.sender,n.message,n.cardRevision⟩
+
+structure RequestView where
+  note : Option NoteView
+  state : ServerRequest.Rq
+
 def taskRequests (c : ControlPlaneState) (focus : WorkerRequestProgress.JointState)
-    (pre : Option PreExistingDispatchProgress.PreExistingJointState) (id : Nat) :=
-  let prior := proposals pre id
-  let q := (requestAt c focus id).req
-  if q.st ≠ 0 then q :: prior else prior
+    (pre : Option PreExistingDispatchProgress.PreExistingJointState) (id : Nat) : List RequestView :=
+  let prior := (proposals pre id).map fun r => RequestView.mk none r
+  let history := if c.requestTask.1 == id && focus.req.st != 0 then ⟨none,focus.req⟩ :: prior else prior
+  history ++ c.notes.filterMap fun r =>
+    if r.input.taskID == id then some ⟨some r.input.visible, (c.otherRequests r.input.address).req⟩ else none
 
 end KanderFormal.Proofs.UnifiedWorkflow

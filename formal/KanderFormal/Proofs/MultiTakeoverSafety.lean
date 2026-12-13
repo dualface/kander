@@ -256,7 +256,7 @@ theorem rosterPairs_attachReceipts (tgen : Nat) (f : Nat → Option Nat) (ms : L
 theorem multi_takeover_step_preserves_intent {s t : MultiState} (h : MultiTakeoverStep s t) :
     goals s = goals t ∧ s.members.map (·.taskID) = t.members.map (·.taskID) ∧ s.bounds = t.bounds := by
   cases h with
-  | advanceToTodo hGet _ _ | claimMember hGet _ _ _
+  | advanceToTodo hGet _ _ | claimMember _ hGet _ _ _
   | submitMember _ _ hGet _ _ _ _ _ _ _ | republishMember _ _ hGet _ _ _ _ _ _ _
   | archiveCancelMember _ hGet _ _ _ _ _ _ | withdrawAfterReserve _ hGet _ _ _ _ _ _ _ _
   | expireMember hGet _ | renewMember _ _ hGet _ | releaseMember _ _ hGet _
@@ -440,7 +440,7 @@ theorem step_preserves_inv {s t : MultiState} (h : MultiTakeoverStep s t) (hInv 
         fun _ => by dsimp; omega,
         fun _ => ⟨by dsimp; omega, fun h4 => by dsimp at h4; omega⟩⟩
 
-  | @claimMember idx m c' cl' hGet hCol hMove hClaim =>
+  | @claimMember idx m c' cl' publish hGet hCol hMove hClaim =>
     obtain ⟨_, rfl⟩ := card_move_extract hMove
     rw [ServerClaim.step_claim] at hClaim
     split at hClaim
@@ -450,7 +450,7 @@ theorem step_preserves_inv {s t : MultiState} (h : MultiTakeoverStep s t) (hInv 
       have hNA := hM.nonArchivedProps (by omega)
       exact setSlot_preserve_inv hInv hGet rfl
         ⟨hM.inGroupTrue, by dsimp; omega, ⟨by dsimp; omega, by dsimp; omega, by dsimp; omega⟩, hCond.2.2, rfl,
-          fun h0 => by dsimp at h0; omega, fun _ => by dsimp; omega, hM.revPos, hM.dpBound, hM.dpBoundOpen,
+          fun h0 => by dsimp at h0; omega, fun _ => by dsimp; omega, by dsimp; split <;> have := hM.revPos <;> omega, hM.dpBound, hM.dpBoundOpen,
           fun _ => ⟨excludedAfter_false_of_lt5 hNA.1 (by omega), hNA.2⟩,
           fun h5 => by dsimp at h5; omega,
           fun _ => by dsimp; omega,

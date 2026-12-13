@@ -1,3 +1,4 @@
+import KanderFormal.Proofs.UnifiedWorkflowOrderTakeover
 import KanderFormal.Proofs.UnifiedWorkflowProdModel
 
 namespace KanderFormal.Proofs.UnifiedWorkflowRefinement
@@ -8,7 +9,7 @@ open KanderFormal UnifiedWorkflow
 
 inductive ProdWriteError where
   | staleMemberClaim | staleTargetIntegration | indexRebuilding
-  | admissionBlocked | routeDisallowed | invalidTransition
+  | admissionBlocked | routeDisallowed | invalidTransition | idempotencyMismatch
   deriving DecidableEq, Repr
 
 inductive ProdWriteOutcome where
@@ -25,11 +26,12 @@ procedure is used by this interpreter. -/
 open MultiTakeoverModel DynamicRosterProgress
 
 inductive CoreWrite where
-  | note (taskID generation : Nat)
+  | note (input : NoteInput)
   | register (e : Event)
   | create (slug title kind submitter description free request : Bool)
   | confirm (canonical nonzero revision actor reviewed questions : Bool)
   | execute (request : ExecutionRequest)
+  | takeover (index : Nat) (request : TakeoverInput)
   | prepare (request : PrepareRequest)
   | deliver (a : Attestation)
   | policy (e : Event)
@@ -169,18 +171,16 @@ theorem active_claim_reachable (p : Params) (g : Nat) (live : Bool)
     · exact active
 
 private def postNote (cfg : UnifiedConfig) (u : UnifiedState) (ready : WritesReady u.control)
-    (id generation : Nat) : Option (CoreMutation cfg u) :=
-  let s := requestAt u.control u.workerReq id
+    (n : NoteInput) : Option (CoreMutation cfg u) :=
+  let s := u.control.otherRequests n.address
   let rows := u.multiTakeover.members ++ (u.roster.map (·.detached)).getD []
-  match found : rows.find? (·.taskID == id) with
+  match found : rows.find? (·.taskID == n.taskID) with
   | none => none
   | some m =>
     let c := m.claim
-    let r : ServerRequest.Rq := ⟨1,1,c.gen,false,0⟩
-    if current : (m.card.col = 2 ∨ m.card.col = 3) ∧ generation = c.gen ∧
-        c.held = true ∧ c.st = 2 ∧ 0 < c.gen ∧ c.gen ≤ cfg.wrClP "maxGen" ∧
-        (s.claim.gen = 0 ∨ (u.multiTakeover.members.find? (·.taskID == id)).isSome = true ∧ m.inGroup = true ∧
-          ServerClaim.enc c = ServerClaim.enc s.claim) then
+    let r := n.receipt.original
+    if current : (m.card.col = 2 ∨ m.card.col = 3) ∧ c.gen = n.generation ∧
+        c.held = true ∧ c.st = 2 ∧ 0 < c.gen ∧ c.gen ≤ cfg.wrClP "maxGen" then
       if checked : s.req.st = 0 ∧
           step ServerClaim.M cfg.wrClP (ServerClaim.enc c) ⟨"standing", [natV c.gen]⟩ =
             some (ServerClaim.enc c) ∧
@@ -189,34 +189,31 @@ private def postNote (cfg : UnifiedConfig) (u : UnifiedState) (ready : WritesRea
             some (ServerRequest.enc r) then
         let t := {s with claim := c, req := r, noteKind := WorkerRequestProgress.ReqNoteKind.none}
         have reach : Reachable ServerClaim.M cfg.wrClP (ServerClaim.enc c) := by
-          obtain ⟨_,_,held,active,pos,bound,_⟩ := current
+          obtain ⟨_,_,held,active,pos,bound⟩ := current
           have eq : c = ⟨true,2,c.gen,c.live⟩ := by rw [← held, ← active]
           exact eq.symm ▸ active_claim_reachable cfg.wrClP c.gen c.live pos bound
         have edge : WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP s t :=
           .createNote reach checked.2.1 checked.2.2
-        have key : m.taskID = id := by have h := List.find?_some found; exact eq_of_beq h
-        have auth : RequestBinding u id s t := by
-          refine .post checked.1 ?_ ⟨m, List.mem_of_find?_eq_some found, key, current.1, rfl⟩
-          rcases current.2.2.2.2.2.2 with fresh | ⟨mem, group, same⟩
-          · exact .inl fresh
-          · have here : m ∈ u.multiTakeover.members := by
-              unfold rows at found
-              rw [List.find?_append] at found
-              cases h : u.multiTakeover.members.find? (·.taskID == id) with
-              | none => rw [h] at mem; cases mem
-              | some n => rw [h] at found; cases found; exact List.mem_of_find?_eq_some h
-            exact .inr (.current ⟨m, here, key, group, ServerClaim.enc_inj same⟩)
-        have move : UnifiedStep cfg u (writeRequest u id t) := by
-          by_cases focus : id = u.control.requestTask
-          · rw [writeRequest, ite_eq_left focus]
-            exact .stepWorkerRequest (by simpa only [s, requestAt, ite_eq_left focus] using edge)
-              (by simpa only [s, requestAt, focus, ↓reduceIte] using auth) ready
-          · rw [writeRequest, ite_eq_right focus]
-            exact .stepOtherRequest id focus (by simpa only [s, requestAt, ite_eq_right focus] using edge)
-              (by simpa only [s, requestAt, ite_eq_right focus] using auth) ready
-        some ⟨.postTaskRequests, _, move, ⟨id,t,⟨rfl,false,0,cfg.wrRqP,checked.2.2⟩,rfl⟩, by decide⟩
+        have key : m.taskID = n.taskID := by have h := List.find?_some found; exact eq_of_beq h
+        match unique : receiptFor u.control n.key with
+        | some _ => none
+        | none =>
+          if ok : n.valid = true ∧ n.address ≠ u.control.requestTask then
+            let proof : CheckedNote cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP
+                u.multiTakeover u.roster u.control n t :=
+              ⟨ok.1,unique,ok.2,checked.1,⟨m,List.mem_of_find?_eq_some found,key,current.1,rfl,current.2.1⟩,rfl,edge⟩
+            some ⟨.postTaskRequests, _, .notePosted n t proof ready, ⟨_,_,_,_,n,t,proof,rfl⟩, by decide⟩
+          else none
       else none
     else none
+
+def replayReceipt (p : ProdState) : CoreWrite → Option NoteReceipt
+  | .note n => noteReplay p.controlFiles.control n
+  | _ => none
+
+def coreFailure (p : ProdState) : CoreWrite → ProdWriteError
+  | .note n => if (receiptFor p.controlFiles.control n.key).isSome then .idempotencyMismatch else .invalidTransition
+  | _ => .invalidTransition
 
 def executeCore (cfg : UnifiedConfig) (u : UnifiedState) (req : CoreWrite) :
     Option (CoreMutation cfg u) :=
@@ -224,8 +221,17 @@ def executeCore (cfg : UnifiedConfig) (u : UnifiedState) (req : CoreWrite) :
     let cp := cfg.control
     let c := u.control
     match req with
-    | .note id gen =>
-      if idle : PolicyBindingReady c then postNote cfg u ⟨ready, idle⟩ id gen else none
+    | .takeover i q =>
+      if allow : PolicyBindingReady c ∧ u.issueSys = none then
+        match takeoverTxn cfg u i q with
+        | none => none
+        | some ⟨x, kind⟩ =>
+          have evidence : StopVerified cfg x := by intro h; rw [kind] at h; cases h
+          some ⟨.postTaskTakeover, _, .orderTxn q.taskID x allow.2 ⟨ready,allow.1⟩ evidence,
+            .inr ⟨q.changes,cfg,q.taskID,x,evidence,kind,rfl⟩, by decide⟩
+      else none
+    | .note n =>
+      if idle : PolicyBindingReady c then postNote cfg u ⟨ready, idle⟩ n else none
     | .register e =>
       if reg : RegistrationEvent e ∧ lookup "writePhase" c.policy = some (enumV 0) ∧
           lookup "broken" c.policy = some (boolV false) then
@@ -312,8 +318,9 @@ rejected branch returns `.rejected err p` preserving `p` and `readView p`. -/
 noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
     ProdWriteRequest → ProdWriteOutcome
   | .core request =>
+    if (replayReceipt p request).isSome then .accepted p else
     match executeCore cfg (project p) request with
-    | none => .rejected .invalidTransition p
+    | none => .rejected (coreFailure p request) p
     | some m => if LeaseWriteReady p m.next then .accepted (applyUnifiedToProd p none m.next m.entry)
       else .rejected .invalidTransition p
   | .memberRenew idx presGen presTokGen =>
@@ -385,6 +392,27 @@ noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
       .rejected .routeDisallowed p
     else
       .rejected .invalidTransition p
+
+structure NoteResponse where
+  status : Nat
+  note : NoteView
+  request : ServerRequest.Rq
+
+def responseOf (r : NoteReceipt) : NoteResponse := ⟨r.status, r.input.visible, r.original⟩
+
+/-- HTTP response and state are read from the same committed operation.
+An exact retry returns the frozen response rather than today's journal. -/
+noncomputable def evalNote (cfg : UnifiedConfig) (p : ProdState) (n : NoteInput) :
+    ProdWriteOutcome × Option NoteResponse :=
+  let result := evalProdWrite cfg p (.core (.note n))
+  match result with
+  | .accepted s => (result, (noteReplay s.controlFiles.control n).map responseOf)
+  | .rejected .. => (result, none)
+
+def StutteringRead (p : ProdState) : ProdWriteRequest → Prop
+  | .indexedListQuery => True
+  | .core r => (replayReceipt p r).isSome = true
+  | _ => False
 
 def ProdRefused (cfg : UnifiedConfig) (p : ProdState) (req : ProdWriteRequest)
     (err : ProdWriteError) (q : ProdState) : Prop :=

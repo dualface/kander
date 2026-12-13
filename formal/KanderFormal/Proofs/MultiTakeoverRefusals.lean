@@ -40,7 +40,7 @@ theorem refuse_preempt_active_member_claim :
     cases hStep with
     | advanceToTodo hGet h0 _ =>
       obtain ⟨rfl, rfl⟩ := single_getElem? hGet; simp [m, readySlot, reviewSlot] at h0
-    | claimMember hGet h1 _ _ =>
+    | claimMember publish hGet h1 _ _ =>
       obtain ⟨rfl, rfl⟩ := single_getElem? hGet; simp [m, readySlot, reviewSlot] at h1
     | submitMember _ _ hGet h2 _ _ _ _ _ _ =>
       obtain ⟨rfl, rfl⟩ := single_getElem? hGet; simp [m, readySlot, reviewSlot] at h2
@@ -458,7 +458,7 @@ theorem refuse_stale_member_receipt_finish :
     obtain ⟨rfl, rfl⟩ := single_getElem? hGet; simp [m, readySlot, reviewSlot] at h2
   | advanceToTodo hGet h0 _ =>
     obtain ⟨rfl, rfl⟩ := single_getElem? hGet; simp [m, readySlot, reviewSlot] at h0
-  | claimMember hGet h1 _ _ =>
+  | claimMember publish hGet h1 _ _ =>
     obtain ⟨rfl, rfl⟩ := single_getElem? hGet; simp [m, readySlot, reviewSlot] at h1
   | submitMember _ _ hGet h2 _ _ _ _ _ _ =>
     obtain ⟨rfl, rfl⟩ := single_getElem? hGet; simp [m, readySlot, reviewSlot] at h2
@@ -536,12 +536,13 @@ theorem refuse_stale_member_holder_republish :
         · cases hPub
       · simp only [w4_s6w, w4MembersPost, setSlot] at hGet'
         rw [List.getElem?_set_ne hi] at hGet'; cases hGet'; exact absurd rfl hRevNe
-    | @submitMember idx m c' dl' g tg hGet h2 _ _ _ _ _ _ =>
+    | @claimMember idx m _ _ _ hGet h2 _ _
+    | @submitMember idx m _ _ _ _ hGet h2 _ _ _ _ _ _ =>
       by_cases hi : idx = 0
       · subst hi; simp [w4_s6w, w4MembersPost, w4M0, reviewSlot] at hGet; subst hGet; cases h2
       · simp only [w4_s6w, w4MembersPost, setSlot] at hGet'
         rw [List.getElem?_set_ne hi] at hGet'; cases hGet'; exact absurd rfl hRevNe
-    | advanceToTodo hGet _ _ | claimMember hGet _ _ _ | archiveCancelMember _ hGet _ _ _ _ _ _
+    | advanceToTodo hGet _ _ | archiveCancelMember _ hGet _ _ _ _ _ _
     | withdrawAfterReserve _ hGet _ _ _ _ _ _ _ _ | expireMember hGet _ | renewMember _ _ hGet _
     | releaseMember _ _ hGet _ | auditMember _ hGet _ | takeoverMember _ _ _ _ hGet _
     | reclaimMember _ _ _ _ hGet _ _ _ | prepareWrap hGet _ _ _ _ _ | endWrap _ _ hGet _
@@ -589,7 +590,7 @@ theorem refuse_ceiling_exhausted_takeover :
     obtain ⟨rfl, rfl⟩ := single_getElem? hGet
     rw [ServerClaim.step_takeover] at hTk
     simp [s, b, initialState, MultiBounds.claimParams, m] at hTk
-  | claimMember hGet h1 _ _ =>
+  | claimMember publish hGet h1 _ _ =>
     obtain ⟨rfl, rfl⟩ := single_getElem? hGet; simp [m, readySlot, reviewSlot] at h1
   | expireMember hGet hExp =>
     obtain ⟨rfl, rfl⟩ := single_getElem? hGet

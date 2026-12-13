@@ -88,11 +88,12 @@ private def witnessRewriteBounds : TargetRewriteProgress.Bounds :=
 
 def witnessUnifiedConfig : UnifiedConfig where
   stopVerified := fun id gen rev ledger ticket =>
-    id = 2 ∧ gen = 1 ∧ rev = 1 ∧ ledger = Prefix.pendingRecord.ledger ∧
-    ticket = ⟨2,1,1,"Executor stopped",true,true⟩
+    id = 2 ∧ gen = 1 ∧ rev = 2 ∧ ledger = Prefix.pendingRecord.ledger ∧
+    ticket = ⟨2,1,2,"Executor stopped",true,true⟩
   control := witnessControlParams
   startOrderParams := defaultParams
   startOrderAuth := ⟨true, true⟩
+  takeoverPermit := some ⟨rfl⟩
   wrClP := defaultParams
   wrRqP := defaultParams
   wrWdP := defaultParams
