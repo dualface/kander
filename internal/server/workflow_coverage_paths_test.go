@@ -162,7 +162,7 @@ var workflowEffectPaths = map[string][]string{
 		"call p.checkRosterProjectQuota @ after 13 / init err != nil / err := p.checkRosterProjectQuota(dir, part.Count, partBytes+headBytes, oldHeadBytes)",
 	},
 	"http.go \"POST /api/v1/projects\"": {
-		"call s.register @ callback s.domain / after 1 / info, created, err := s.register(req, registerMeta{ctx: r.Context(), clientID: r.Header.Get(api.HeaderClientID)})",
+		"call s.register @ callback s.domain / after 1 / info, created, err := s.register(req, registerMeta{ctx: r.Context(), clientID: validClientID(r.Header.Get(api.HeaderClientID))})",
 	},
 	"server.go register": {
 		"require modeValid := req.Mode == \"\" || req.Mode == \"local\" @ modeValid := req.Mode == \"\" || req.Mode == \"local\"",

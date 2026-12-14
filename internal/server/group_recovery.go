@@ -190,7 +190,7 @@ func (p *project) recoverLostMember(ctx context.Context, scope receiptScope, inp
 			if err := stageJSON(tx, "claims/"+next.TaskID+".json", next); err != nil {
 				return err
 			}
-			recoverActor := scope.eventActor(h.clientID)
+			recoverActor := scope.eventActor("")
 			var outbox outboxCollector
 			if err := p.stageSupersedeRequestsWithOutbox(tx, next.TaskID, next.Generation, scope.origin, recoverActor, &outbox); err != nil {
 				return err
@@ -221,7 +221,7 @@ func (p *project) recoverLostMember(ctx context.Context, scope receiptScope, inp
 				return err
 			}
 			outbox.add(recEv)
-			if err := outbox.stage(tx); err != nil {
+			if err := outbox.stage(p, tx); err != nil {
 				return err
 			}
 			return p.stageOperationReceipt(tx, scope, operation, input, checkpoint)

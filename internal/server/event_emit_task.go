@@ -178,7 +178,7 @@ func newTaskCreatedEvent(info api.Project, snap board.Snapshot, sourceIssue stri
 		Assignee    string `json:"assignee,omitempty"`
 		SourceIssue string `json:"source_issue,omitempty"`
 	}{
-		Title:       summary.Title,
+		Title:       boundEventText(summary.Title, maxEventTextBytes),
 		TaskType:    summary.Type,
 		Size:        summary.Kind,
 		Difficulty:  summary.Difficulty,
@@ -188,7 +188,7 @@ func newTaskCreatedEvent(info api.Project, snap board.Snapshot, sourceIssue stri
 		TaskGroup:   summary.TaskGroup,
 		Submitter:   summary.Submitter,
 		Assignee:    summary.Assignee,
-		SourceIssue: sourceIssue,
+		SourceIssue: boundEventText(sourceIssue, maxEventTextBytes),
 	})
 	if err != nil {
 		return api.Event{}, err
@@ -208,8 +208,8 @@ func newTaskMovedEvent(info api.Project, task api.Task, prevState string, genera
 		Reason     string `json:"reason,omitempty"`
 		DispatchID string `json:"dispatch_id,omitempty"`
 	}{
-		Result:     moveResult,
-		Reason:     reason,
+		Result:     boundEventText(moveResult, maxEventTextBytes),
+		Reason:     boundEventText(reason, maxEventTextBytes),
 		DispatchID: dispatchID,
 	})
 	if err != nil {
@@ -296,7 +296,7 @@ func newTaskDecisionRecordedEvent(info api.Project, snap board.Snapshot, generat
 	}{
 		DecisionID: rec.ID,
 		Kind:       rec.Kind,
-		Reference:  ref,
+		Reference:  boundEventText(ref, maxEventTextBytes),
 	})
 	if err != nil {
 		return api.Event{}, err
@@ -421,7 +421,7 @@ func newClaimReleasedEvent(info api.Project, taskID, groupID, prevState, state s
 		Reason      string `json:"reason,omitempty"`
 		ExecutionID string `json:"execution_id"`
 	}{
-		Reason:      reason,
+		Reason:      boundEventText(reason, maxEventTextBytes),
 		ExecutionID: claim.ExecutionID,
 	})
 	if err != nil {
@@ -485,7 +485,7 @@ func newClaimObservationChangedEvent(info api.Project, taskID, groupID string, g
 		Status:           next.Status,
 		PrevRuntimeState: prevRuntime,
 		RuntimeState:     next.RuntimeState,
-		Reason:           next.Reason,
+		Reason:           boundEventText(next.Reason, maxEventTextBytes),
 	})
 	if err != nil {
 		return api.Event{}, false, err
@@ -606,7 +606,7 @@ func (p *project) moveOutboxDecorator(outbox *outboxCollector, orders orderChang
 		if err := stageOrders(tx, task); err != nil {
 			return err
 		}
-		return outbox.stage(tx)
+		return outbox.stage(p, tx)
 	}
 }
 
@@ -615,16 +615,16 @@ func (p *project) stageNewTaskEvent(tx *board.Transaction, snap board.Snapshot, 
 	if err != nil {
 		return err
 	}
-	return stageOutboxBatch(tx, []api.Event{ev})
+	return p.stageOutboxBatch(tx, []api.Event{ev})
 }
 
 func (p *project) stagePutDocEvent(tx *board.Transaction, task *api.Task, prevGroup string, generation uint64, doc api.Document, scope receiptScope, owner, clientID string) error {
 	nextGroup := board.TaskGroupFrom(task.Text)
-	ev, err := newTaskDocumentUpdatedEvent(p.info, task.TaskID, nextGroup, task.State, task.Revision, generation, doc.Path, doc.SHA256, doc.Path == "spec.md" && prevGroup != nextGroup, scope.origin, scope.eventActor(cmp.Or(owner, clientID)), p.server.now())
+	ev, err := newTaskDocumentUpdatedEvent(p.info, task.TaskID, nextGroup, task.State, task.Revision, generation, doc.Path, doc.SHA256, doc.Path == "spec.md" && prevGroup != nextGroup, scope.origin, scope.eventActor(cmp.Or(owner, validClientID(clientID))), p.server.now())
 	if err != nil {
 		return err
 	}
-	return stageOutboxBatch(tx, []api.Event{ev})
+	return p.stageOutboxBatch(tx, []api.Event{ev})
 }
 
 func (p *project) collectMoveEvents(outbox *outboxCollector, task *api.Task, from string, req api.Move, claimed bool, claim claimRecord, stagedDispatch *board.Dispatch, scope receiptScope, actor string) error {
@@ -665,7 +665,7 @@ func (p *project) stageClaimOutbox(tx *board.Transaction, task *api.Task, r clai
 		return err
 	}
 	outbox.add(ev)
-	return outbox.stage(tx)
+	return outbox.stage(p, tx)
 }
 
 func (p *project) emitLegacyActivatedClaim(r claimRecord, now time.Time) {
@@ -688,7 +688,7 @@ func (p *project) stageTakeoverOutbox(tx *board.Transaction, task *api.Task, pre
 		return err
 	}
 	outbox.add(ev)
-	return outbox.stage(tx)
+	return outbox.stage(p, tx)
 }
 
 func (p *project) stageReclaimOutbox(tx *board.Transaction, task *api.Task, prev, next claimRecord, decision string, scope receiptScope, actor string, now time.Time, outbox *outboxCollector) error {
@@ -704,5 +704,5 @@ func (p *project) stageReclaimOutbox(tx *board.Transaction, task *api.Task, prev
 		return err
 	}
 	outbox.add(claimEv, moveEv)
-	return outbox.stage(tx)
+	return outbox.stage(p, tx)
 }

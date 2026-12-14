@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/dualface/kander/v2/api"
 )
@@ -51,7 +50,7 @@ func scopeOf(r *http.Request) receiptScope {
 		key:      r.Header.Get(api.HeaderIdempotencyKey),
 		holder:   holderDigest(holderOf(r)),
 		origin:   eventOriginOf(r.Context()),
-		clientID: r.Header.Get(api.HeaderClientID),
+		clientID: validClientID(r.Header.Get(api.HeaderClientID)),
 	}
 	if caller, ok := r.Context().Value(attributionKey{}).(callerAttribution); ok && caller.found {
 		scope.caller = caller.value
@@ -66,10 +65,10 @@ func (s receiptScope) eventActor(fallback string) string {
 	if s.callerSet {
 		return s.caller
 	}
-	if v := strings.TrimSpace(fallback); v != "" {
+	if v := sanitizeFallbackActor(fallback); v != "" {
 		return v
 	}
-	return strings.TrimSpace(s.clientID)
+	return s.clientID
 }
 
 // holderDigest is the one-way digest of the claim credentials a request

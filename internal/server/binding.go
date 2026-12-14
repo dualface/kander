@@ -5,14 +5,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"path/filepath"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/fs"
-	"github.com/dualface/kander/v2/internal/server/eventstore"
 	"github.com/dualface/kander/v2/internal/statemachine/projectbinding"
 )
 
@@ -141,28 +139,27 @@ func (p *project) writeBinding(scope receiptScope, expectedRemote, remote, clien
 	}
 	p.bindingFault("audit-appended")
 	old := p.info.Remote
+	pendingRel := p.stageBindingEvent(record, old, remote, scope, clientID)
 	p.info.Remote = remote
+	p.bindingRevision = record.Revision
 	p.server.bindingRevisions[p.info.ID] = record.Revision
 	if err := p.server.writeRegistry(); err != nil {
 		p.info.Remote = old
+		p.bindingRevision = revision
 		p.server.bindingRevisions[p.info.ID] = revision
+		p.discardPendingControlEvent(pendingRel)
 		p.voidBinding(st, params, record)
 		return outcome{err: err}
 	}
+	p.committedBindingRev.Store(record.Revision)
+	p.committedBound.Store(remote != "")
 	st, ok := p.stepBinding(st, projectbinding.RebindCommit{}, params)
 	if !ok {
 		return outcome{err: apiError(api.CodeInternal, "the project binding kernel refused rebind commit")}
 	}
 	p.bindingFault("registry-replaced")
 	p.stepBinding(st, projectbinding.RebindFinish{}, params)
-	if ev, err := newProjectReboundEvent(p.info, record.Revision, old, remote, scope.origin, scope.eventActor(clientID), record.At); err != nil {
-		p.log().Error("build project rebound event", "error", err)
-	} else {
-		p.emitPendingControlEvent(pendingBindingEventFile, eventstore.Record{
-			OutboxID: fmt.Sprintf("%s:binding:%d", p.info.ID, record.Revision),
-			Event:    ev,
-		})
-	}
+	p.drainPendingControlEvents(false)
 	p.log().Info("project repository rebound", "old_binding", old, "new_binding", remote)
 	return outcome{status: http.StatusOK, body: next}
 }

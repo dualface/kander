@@ -96,7 +96,7 @@ func (p *project) requestWriteScoped(scope receiptScope, operation, id string, p
 				if err != nil {
 					return err
 				}
-				if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
+				if err := p.stageOutboxBatch(tx, []api.Event{ev}); err != nil {
 					return err
 				}
 			}

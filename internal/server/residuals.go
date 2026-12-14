@@ -153,7 +153,7 @@ func (p *project) recordResiduals(scope receiptScope, id string, input api.Resid
 			if err != nil {
 				return err
 			}
-			if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
+			if err := p.stageOutboxBatch(tx, []api.Event{ev}); err != nil {
 				return err
 			}
 			return p.stageOperationReceiptStatus(tx, scope, operation, input, http.StatusOK, body)

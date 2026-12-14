@@ -127,7 +127,7 @@ func (s *Server) importPreparedSource(ctx context.Context, req api.ImportRequest
 	if err := ctx.Err(); err != nil {
 		return result, s.classifyImportCancel(err, ctx, nil)
 	}
-	info, _, err := s.register(api.RegisterProject{Name: req.Project, Remote: req.Remote})
+	info, _, err := s.register(api.RegisterProject{Name: req.Project, Remote: req.Remote}, registerMeta{ctx: ctx})
 	if err != nil {
 		return result, err
 	}
@@ -223,7 +223,7 @@ func (s *Server) importPreparedSource(ctx context.Context, req api.ImportRequest
 	if err := p.publishImport(pending); err != nil {
 		return result, p.settleFailedImport(err)
 	}
-	p.importPublished(ctx, pending.Record)
+	p.importPublished()
 	result = pending.Record.result(info, displaySource)
 	p.log().Info("board imported", "files", result.Files, "tasks", result.Tasks, "added_tasks", result.AddedTasks, "snapshot", result.Snapshot, "defaulted_size", len(result.DefaultedSize), "warnings", len(result.Warnings))
 	return result, nil
@@ -347,7 +347,7 @@ func (p *project) settleFailedImport(failure error) error {
 		p.log().Error("board import publication failed and could not be recovered; restart the server", "error", failure, "recovery_error", recoverErr)
 		return errors.Join(failure, recoverErr)
 	case importpublication.SettleActionMarkRecovered:
-		p.importPublished(context.Background(), pending.Record)
+		p.importPublished()
 		p.log().Warn("board import publication failed and was recovered in process", "error", failure)
 		return failure
 	default:
@@ -355,26 +355,51 @@ func (p *project) settleFailedImport(failure error) error {
 	}
 }
 
-// importPublished records the deterministic project.imported event and advances
-// the single-project reset watermark so pre-import cursors for this project
-// return reset=true without affecting other projects or the global epoch.
-func (p *project) importPublished(ctx context.Context, rec importRecord) {
-	p.indexFull = true
-	if p.server.events != nil && rec.Snapshot != "" {
-		origin := eventOriginOf(ctx)
-		if ctx == nil || ctx.Value(eventOriginKey{}) == nil {
-			origin = serverEventOrigin
-		}
-		actor := resolveEventActor(ctx, "server")
-		if ev, err := newProjectImportedEvent(p.info, rec, origin, actor, p.server.now()); err != nil {
-			p.log().Error("build project imported event", "error", err)
-		} else if _, err := p.server.events.recordProjectReset(context.Background(), p.info.ID, eventstore.Record{
-			OutboxID: fmt.Sprintf("%s:import:%s", p.info.ID, rec.Snapshot),
-			Event:    ev,
-		}); err != nil {
-			p.log().Error("record project import reset failed", "error", err)
-		}
+// recordImportReset writes the deterministic project.imported marker and
+// advances the single-project reset watermark before import-pending.json is
+// removed. Replays with the same snapshot are idempotent in eventstore.
+func (p *project) attachImportEventMeta(pending *importPublication, ctx context.Context) {
+	origin := eventOriginOf(ctx)
+	if ctx == nil || ctx.Value(eventOriginKey{}) == nil {
+		origin = serverEventOrigin
 	}
+	pending.EventSource = origin.source
+	pending.EventHop = origin.hop
+	pending.EventActor = resolveEventActor(ctx, "server")
+	pending.EventAt = p.server.now()
+}
+
+func (p *project) recordImportReset(pending importPublication) error {
+	if p.server.events == nil || pending.Record.Snapshot == "" {
+		return nil
+	}
+	origin := eventOrigin{source: pending.EventSource, hop: pending.EventHop}
+	if origin.source == "" {
+		origin = serverEventOrigin
+	}
+	actor := pending.EventActor
+	if actor == "" {
+		actor = "server"
+	}
+	at := pending.EventAt
+	if at.IsZero() {
+		at = p.server.now()
+	}
+	ev, err := newProjectImportedEvent(p.info, pending.Record, origin, actor, at)
+	if err != nil {
+		return err
+	}
+	_, err = p.server.events.recordProjectReset(context.Background(), p.info.ID, eventstore.Record{
+		OutboxID: fmt.Sprintf("%s:import:%s", p.info.ID, pending.Record.Snapshot),
+		Event:    ev,
+	})
+	return err
+}
+
+// importPublished invalidates per-project caches after publishImport completes
+// (including durable RecordProjectReset before intent removal).
+func (p *project) importPublished() {
+	p.indexFull = true
 	clear(p.starts)
 	p.openOrders = nil
 }

@@ -52,6 +52,7 @@ type hostBook struct {
 	hosts      map[string]hostRecord
 	online     map[string]bool
 	writeFault func() error // Injects a writeHostsLocked failure in tests.
+	sweepHook  func(string) // Synchronizes host transition interleavings in tests.
 	// wake is closed and replaced when a start order changes, so every waiting
 	// heartbeat looks for its orders again.
 	wakeMu sync.Mutex
@@ -213,23 +214,12 @@ func (s *Server) recordHeartbeat(hb api.HostHeartbeat) (api.Host, error) {
 }
 
 func (s *Server) recordHeartbeatContext(ctx context.Context, hb api.HostHeartbeat) (api.Host, error) {
-	view, transitionedOnline, at, err := s.commitHeartbeat(hb)
-	if err != nil {
-		return api.Host{}, err
-	}
-	if transitionedOnline && s.events != nil {
-		if ev, evErr := newHostOnlineEvent(hb, eventOriginOf(ctx), resolveEventActor(ctx, hb.ClientID), at); evErr != nil {
-			s.log.Error("build host online event", "client", hb.ClientID, "error", evErr)
-		} else if _, evErr := s.events.appendBatch(context.Background(), []eventstore.Record{{Event: ev}}); evErr != nil {
-			s.log.Error("append host online event", "client", hb.ClientID, "error", evErr)
-		}
-	}
-	return view, nil
-}
-
-func (s *Server) commitHeartbeat(hb api.HostHeartbeat) (api.Host, bool, time.Time, error) {
 	s.hosts.mu.Lock()
 	defer s.hosts.mu.Unlock()
+	return s.commitHeartbeatLocked(ctx, hb)
+}
+
+func (s *Server) commitHeartbeatLocked(ctx context.Context, hb api.HostHeartbeat) (api.Host, error) {
 	if s.hosts.hosts == nil {
 		s.hosts.hosts = map[string]hostRecord{}
 	}
@@ -247,16 +237,19 @@ func (s *Server) commitHeartbeat(hb api.HostHeartbeat) (api.Host, bool, time.Tim
 	state := projectHostRecord(previous, found)
 	nameUsedByOther := otherClientID != ""
 	var (
-		now            time.Time
-		recent         map[string]time.Time
-		sameWorker     bool
-		inPrunedRecent bool
-		prunedCount    uint64
-		wasOnline      bool
+		now                    time.Time
+		recent                 map[string]time.Time
+		sameWorker             bool
+		inPrunedRecent         bool
+		prunedCount            uint64
+		wasOnline              bool
+		expiredBeforeHeartbeat bool
 	)
 	if !nameUsedByOther {
 		now = s.now()
-		wasOnline = found && s.hosts.online[hb.ClientID] && now.Sub(previous.LastHeartbeat) < api.HostOnlineWindow
+		wasTrackedOnline := found && s.hosts.online[hb.ClientID]
+		expiredBeforeHeartbeat = wasTrackedOnline && now.Sub(previous.LastHeartbeat) >= api.HostOnlineWindow
+		wasOnline = wasTrackedOnline && !expiredBeforeHeartbeat
 		recent = recentWorkers(previous, found, now)
 		_, inPrunedRecent = recent[hb.WorkerID]
 		sameWorker = found && previous.WorkerID == hb.WorkerID
@@ -274,9 +267,9 @@ func (s *Server) commitHeartbeat(hb api.HostHeartbeat) (api.Host, bool, time.Tim
 	}, hostRegistryParams)
 	if !ok {
 		if nameUsedByOther {
-			return api.Host{}, false, time.Time{}, apiError(api.CodeHostNameConflict, "host name "+hb.Name+" is used by client "+otherClientID)
+			return api.Host{}, apiError(api.CodeHostNameConflict, "host name "+hb.Name+" is used by client "+otherClientID)
 		}
-		return api.Host{}, false, time.Time{}, apiError(api.CodeInternal, "host heartbeat transition refused")
+		return api.Host{}, apiError(api.CodeInternal, "host heartbeat transition refused")
 	}
 	record := hostRecord{HostHeartbeat: hb, LastHeartbeat: now, ConflictAt: previous.ConflictAt}
 	if hostregistry.IsConflictTriggered(staged, hostRegistryParams) {
@@ -293,14 +286,38 @@ func (s *Server) commitHeartbeat(hb api.HostHeartbeat) (api.Host, bool, time.Tim
 		} else {
 			delete(s.hosts.hosts, hb.ClientID)
 		}
-		return api.Host{}, false, time.Time{}, err
+		return api.Host{}, err
 	}
 	committed, ok := hostregistry.Step(staged, hostregistry.CommitWrite{}, hostRegistryParams)
 	if !ok || projectHostRecord(record, true) != committed {
-		return api.Host{}, false, time.Time{}, apiError(api.CodeInternal, "host heartbeat commit diverged from kernel")
+		return api.Host{}, apiError(api.CodeInternal, "host heartbeat commit diverged from kernel")
 	}
 	s.hosts.online[hb.ClientID] = true
-	return hostView(record, now), !wasOnline, now, nil
+	// Emit transitions while holding s.hosts.mu (strictly before leaf lock
+	// s.events.mu) so sweepOfflineHosts and returning heartbeats serialize
+	// their event order deterministically without inversion or missed offline.
+	if (!wasOnline || expiredBeforeHeartbeat) && s.events != nil {
+		var records []eventstore.Record
+		if expiredBeforeHeartbeat {
+			expiredAt := previous.LastHeartbeat.Add(api.HostOnlineWindow)
+			if ev, evErr := newHostOfflineEvent(previous, "expired", expiredAt); evErr != nil {
+				s.log.Error("build host offline event", "client", hb.ClientID, "error", evErr)
+			} else {
+				records = append(records, eventstore.Record{Event: ev})
+			}
+		}
+		if ev, evErr := newHostOnlineEvent(hb, eventOriginOf(ctx), resolveEventActor(ctx, validClientID(hb.ClientID)), now); evErr != nil {
+			s.log.Error("build host online event", "client", hb.ClientID, "error", evErr)
+		} else {
+			records = append(records, eventstore.Record{Event: ev})
+		}
+		if len(records) > 0 {
+			if _, evErr := s.events.appendBatch(context.Background(), records); evErr != nil && !s.closing.Load() {
+				s.log.Error("append host transition events", "client", hb.ClientID, "error", evErr)
+			}
+		}
+	}
+	return hostView(record, now), nil
 }
 
 // sweepOfflineHosts detects previously online hosts that have aged past
@@ -310,9 +327,10 @@ func (s *Server) sweepOfflineHosts() {
 	if s.events == nil || s.closing.Load() {
 		return
 	}
+	s.hosts.mu.Lock()
+	defer s.hosts.mu.Unlock()
 	now := s.now()
 	var expired []hostRecord
-	s.hosts.mu.Lock()
 	for clientID := range s.hosts.online {
 		rec, found := s.hosts.hosts[clientID]
 		if !found || now.Sub(rec.LastHeartbeat) >= api.HostOnlineWindow {
@@ -322,9 +340,11 @@ func (s *Server) sweepOfflineHosts() {
 			}
 		}
 	}
-	s.hosts.mu.Unlock()
 	if len(expired) == 0 {
 		return
+	}
+	if s.hosts.sweepHook != nil {
+		s.hosts.sweepHook("before-append")
 	}
 	slices.SortFunc(expired, func(a, b hostRecord) int { return strings.Compare(a.ClientID, b.ClientID) })
 	records := make([]eventstore.Record, 0, len(expired))

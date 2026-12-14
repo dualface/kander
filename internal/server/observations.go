@@ -1,7 +1,6 @@
 package server
 
 import (
-	"cmp"
 	"net/http"
 
 	"github.com/dualface/kander/v2/api"
@@ -53,10 +52,10 @@ func (s *Server) observationRoutes(mux *routeTable) {
 				if err := stageJSON(tx, "claims/"+id+".json", claim); err != nil {
 					return err
 				}
-				if ev, emit, err := newClaimObservationChangedEvent(p.info, id, board.TaskGroupFrom(snapshot.Text), claim.Generation, prev, observation, scope.origin, scope.eventActor(cmp.Or(claim.Owner, h.clientID)), now); err != nil {
+				if ev, emit, err := newClaimObservationChangedEvent(p.info, id, board.TaskGroupFrom(snapshot.Text), claim.Generation, prev, observation, scope.origin, scope.eventActor(claim.Owner), now); err != nil {
 					return err
 				} else if emit {
-					if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
+					if err := p.stageOutboxBatch(tx, []api.Event{ev}); err != nil {
 						return err
 					}
 				}

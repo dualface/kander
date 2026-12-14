@@ -697,10 +697,9 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"binding.go", `writeBinding`, 5, 0, map[string][]string{
+	{"binding.go", `writeBinding`, 4, 0, map[string][]string{
 		"binding/persist": {
 			`!ok`,
-			`else`,
 			`call p.appendBindingAudit`,
 			`call p.server.writeRegistry`,
 			`call p.voidBinding`,

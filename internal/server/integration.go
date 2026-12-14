@@ -182,11 +182,11 @@ func (p *project) claimIntegration(scope receiptScope, id string, input api.Inte
 			if err := p.stageIntegration(tx, old, next); err != nil {
 				return err
 			}
-			ev, err := newIntegrationChangedEvent(p.info, "claimed", next.Value, scope.origin, scope.eventActor(h.clientID), now)
+			ev, err := newIntegrationChangedEvent(p.info, "claimed", integrationPrevPhase(old), next.Value, scope.origin, scope.eventActor(""), now)
 			if err != nil {
 				return err
 			}
-			if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
+			if err := p.stageOutboxBatch(tx, []api.Event{ev}); err != nil {
 				return err
 			}
 			return p.stageOperationReceipt(tx, scope, operation, input, grant)
@@ -324,7 +324,7 @@ func (p *project) integrationAction(scope receiptScope, id string, input api.Int
 					return err
 				}
 			}
-			if err := p.stageIntegrationActionEvent(tx, scope, input.Action, next.Value, h.clientID); err != nil {
+			if err := p.stageIntegrationActionEvent(tx, scope, input.Action, record.Value.Phase, next.Value, h.clientID); err != nil {
 				return err
 			}
 			return p.stageOperationReceipt(tx, scope, operation, input, next.Value)

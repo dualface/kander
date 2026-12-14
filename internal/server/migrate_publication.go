@@ -1,12 +1,12 @@
 package server
 
 import (
-	"context"
 	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/importpublication"
@@ -21,6 +21,10 @@ type importPublication struct {
 	EmptyDigest  string       `json:"empty_digest,omitempty"`
 	TargetDigest string       `json:"target_digest,omitempty"`
 	StagedDigest string       `json:"staged_digest,omitempty"`
+	EventSource  string       `json:"event_source,omitempty"`
+	EventHop     int          `json:"event_hop,omitzero"`
+	EventActor   string       `json:"event_actor,omitempty"`
+	EventAt      time.Time    `json:"event_at,omitzero"`
 }
 
 func (p importPublication) targetDigest() string {
@@ -161,7 +165,7 @@ func (p *project) recoverImport() error {
 	if err := p.publishImport(pending); err != nil {
 		return err
 	}
-	p.importPublished(context.Background(), pending.Record)
+	p.importPublished()
 	return nil
 }
 

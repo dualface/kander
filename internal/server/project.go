@@ -1,7 +1,6 @@
 package server
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -34,7 +33,9 @@ type project struct {
 	info           api.Project
 	root           string
 	board          string
-	outboxPending  bool
+	outboxPending                                    bool
+	outboxSeq, controlEventSeq, committedBindingRev  atomic.Uint64
+	committedBound                                   atomic.Bool
 	starts         map[string]startCursor
 	releaseRemarks func()
 	// residualActivation is the activation time of the residual ledger
@@ -124,10 +125,7 @@ func (p *project) open() error {
 			return err
 		}
 	}
-	p.drainOutbox()
-	if p.server.maintenance == nil {
-		p.drainPendingControlEvents()
-	}
+	p.initOutboxAndDrain()
 	p.starts = map[string]startCursor{}
 	if err := p.reconcileClaims(); err != nil {
 		return err
@@ -437,7 +435,7 @@ func (p *project) move(scope receiptScope, id string, req api.Move, h holder) ou
 			businessCommit = ""
 		}
 		replayed := false
-		moveActor := scope.eventActor(cmp.Or(claim.Owner, h.clientID))
+		moveActor := scope.eventActor(claim.Owner)
 		var outbox outboxCollector
 		_, err = board.MoveWithOptions(entry, p.board, req.State, board.MoveOptions{
 			Transaction: p.taskTransaction(scope, "move:"+id, req, id, validate, nextClaim, false, func(tx *board.Transaction, task *api.Task) error {

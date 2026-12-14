@@ -246,6 +246,12 @@ func (p *project) executeImportPublication(pending importPublication, proj impor
 			if err := fireRecordedCheckpoint(); err != nil {
 				return err
 			}
+			if err := p.recordImportReset(pending); err != nil {
+				return err
+			}
+			if err := p.server.importCheckpoint("event-recorded"); err != nil {
+				return err
+			}
 			if _, err := fs.RemoveRegularFileIfExists(p.root, filepath.Join(p.root, "control", "import-pending.json")); err != nil {
 				return err
 			}

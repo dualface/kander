@@ -1,7 +1,6 @@
 package server
 
 import (
-	"cmp"
 	"net/http"
 	"strings"
 
@@ -35,7 +34,7 @@ func (p *project) updateGroupLease(at receiptAt, scope receiptScope, group, oper
 				return err
 			}
 			if emit {
-				if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
+				if err := p.stageOutboxBatch(tx, []api.Event{ev}); err != nil {
 					return err
 				}
 			}
@@ -65,7 +64,7 @@ func (p *project) observeGroup(r *http.Request) outcome {
 			claim.Status = api.ClaimLost
 			claim.ExpiresAt = now
 		}
-		return newGroupObservationChangedEvent(p.info, group, claim.Generation, prev, observation, scope.origin, scope.eventActor(cmp.Or(claim.Owner, h.clientID)), now)
+		return newGroupObservationChangedEvent(p.info, group, claim.Generation, prev, observation, scope.origin, scope.eventActor(claim.Owner), now)
 	})
 }
 func (p *project) releaseGroup(r *http.Request) outcome {
@@ -81,7 +80,7 @@ func (p *project) releaseGroup(r *http.Request) outcome {
 	scope, operation := scopeOf(r), "group-release:"+group
 	return p.updateGroupLease(scope.receipt(operation), scope, group, operation, input, h, releaseGroupEvent, func(claim *claimRecord) (api.Event, bool, error) {
 		claim.Status = api.ClaimReleased
-		ev, err := newGroupReleasedEvent(p.info, group, *claim, scope.origin, scope.eventActor(cmp.Or(claim.Owner, h.clientID)), p.server.now())
+		ev, err := newGroupReleasedEvent(p.info, group, *claim, scope.origin, scope.eventActor(claim.Owner), p.server.now())
 		return ev, err == nil, err
 	})
 }

@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
@@ -32,10 +35,13 @@ var (
 	serverEventOrigin = eventOrigin{source: "server", hop: 0}
 )
 
-var (
-	pendingPolicyEventFile   = filepath.Join("control", "pending-policy-event.json")
-	pendingBindingEventFile  = filepath.Join("control", "pending-binding-event.json")
-	pendingRegisterEventFile = filepath.Join("control", "pending-register-event.json")
+const (
+	// maxEventTextBytes bounds free-text string fields projected into event
+	// data payloads so legitimate board writes with long reasons/messages never
+	// fail the 16 KiB event data ceiling, even under worst-case JSON escaping.
+	maxEventTextBytes = 1024
+
+	pendingControlEventsDir = "pending-events"
 )
 
 type registerMeta struct {
@@ -51,33 +57,58 @@ func extractRegisterMeta(meta []registerMeta) (context.Context, string) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return ctx, meta[0].clientID
+	return ctx, validClientID(meta[0].clientID)
 }
 
-func (p *project) emitProjectRegistered(meta []registerMeta, info api.Project) {
-	ctx, clientID := extractRegisterMeta(meta)
-	ev, err := newProjectRegisteredEvent(info, eventOriginOf(ctx), resolveEventActor(ctx, clientID), info.CreatedAt)
-	if err != nil {
-		p.log().Error("build project registered event", "error", err)
-		return
+// validClientID returns raw if it is a valid Kander identity, or empty.
+func validClientID(raw string) string {
+	if api.ValidIdentity(raw) {
+		return raw
 	}
-	p.emitPendingControlEvent(pendingRegisterEventFile, eventstore.Record{
-		OutboxID: info.ID + ":register:1",
-		Event:    ev,
-	})
+	return ""
 }
 
-func (p *project) emitProjectFirstBound(meta []registerMeta, bindingRev uint64, binding string) {
-	ctx, clientID := extractRegisterMeta(meta)
-	ev, err := newProjectReboundEvent(p.info, bindingRev, "", binding, eventOriginOf(ctx), resolveEventActor(ctx, clientID), p.server.now())
-	if err != nil {
-		p.log().Error("build project first-bound event", "error", err)
-		return
+// sanitizeFallbackActor validates a route-selected fallback actor string
+// (already validated by its owning route or header check), rejecting control
+// characters and bounding length cleanly.
+func sanitizeFallbackActor(fallback string) string {
+	trimmed := strings.TrimSpace(fallback)
+	if trimmed == "" || !utf8.ValidString(trimmed) {
+		return ""
 	}
-	p.emitPendingControlEvent(pendingBindingEventFile, eventstore.Record{
-		OutboxID: fmt.Sprintf("%s:binding:first:%d", p.info.ID, bindingRev),
-		Event:    ev,
-	})
+	for _, r := range trimmed {
+		if unicode.IsControl(r) {
+			return ""
+		}
+	}
+	return boundEventText(trimmed, 256)
+}
+
+// boundEventText truncates s to at most limit UTF-8 bytes without splitting
+// a multi-byte rune, appending "..." when truncated.
+func boundEventText(s string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "\uFFFD")
+	}
+	if len(s) <= limit {
+		return s
+	}
+	const ellipsis = "..."
+	if limit <= len(ellipsis) {
+		cutoff := limit
+		for cutoff > 0 && !utf8.RuneStart(s[cutoff]) {
+			cutoff--
+		}
+		return s[:cutoff]
+	}
+	cutoff := limit - len(ellipsis)
+	for cutoff > 0 && !utf8.RuneStart(s[cutoff]) {
+		cutoff--
+	}
+	return s[:cutoff] + ellipsis
 }
 
 // nonMutatingDomainRoutes lists POST routes registered through s.domain that
@@ -141,19 +172,20 @@ func eventOriginOf(ctx context.Context) eventOrigin {
 }
 
 // resolveEventActor returns the host-attributed caller unconditionally when
-// Hooks.Attribution reported one; otherwise it falls back to fallback.
+// Hooks.Attribution reported one; otherwise it returns the validated fallback.
 func resolveEventActor(ctx context.Context, fallback string) string {
 	if ctx != nil {
 		if caller, ok := ctx.Value(attributionKey{}).(callerAttribution); ok && caller.found {
 			return caller.value
 		}
 	}
-	return strings.TrimSpace(fallback)
+	return sanitizeFallbackActor(fallback)
 }
 
-// stagedOutboxBatch is written inside serviceGroup/outbox/<opID>.json within
-// the same board redo transaction as the domain mutation.
+// stagedOutboxBatch is written inside serviceGroup/outbox/<seq>-<opID>.json
+// within the same board redo transaction as the domain mutation.
 type stagedOutboxBatch struct {
+	Seq    uint64      `json:"seq,omitzero"`
 	OpID   string      `json:"op_id"`
 	Events []api.Event `json:"events"`
 }
@@ -168,22 +200,42 @@ func (c *outboxCollector) add(events ...api.Event) {
 	c.events = append(c.events, events...)
 }
 
-func (c *outboxCollector) stage(tx *board.Transaction) error {
+func (c *outboxCollector) stage(p *project, tx *board.Transaction) error {
 	if c == nil || len(c.events) == 0 {
 		return nil
 	}
-	return stageOutboxBatch(tx, c.events)
+	return p.stageOutboxBatch(tx, c.events)
 }
 
-func outboxFileRel(opID string) string {
-	return "outbox/" + opID + ".json"
+func outboxFileRel(seq uint64, opID string) string {
+	return fmt.Sprintf("outbox/%020d-%s.json", seq, opID)
 }
 
 func outboxBoardPrefix() string {
 	return strings.TrimPrefix(filepath.ToSlash(servicePath("outbox"))+"/", "board/")
 }
 
-func stageOutboxBatch(tx *board.Transaction, events []api.Event) error {
+func parseSeqPrefix(name string) uint64 {
+	prefix, _, ok := strings.Cut(name, "-")
+	if !ok || len(prefix) == 0 {
+		return 0
+	}
+	v, err := strconv.ParseUint(prefix, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
+func (p *project) nextOutboxSeq() uint64 {
+	return p.outboxSeq.Add(1)
+}
+
+func (p *project) nextControlEventSeq() uint64 {
+	return p.controlEventSeq.Add(1)
+}
+
+func (p *project) stageOutboxBatch(tx *board.Transaction, events []api.Event) error {
 	if len(events) == 0 {
 		return nil
 	}
@@ -196,7 +248,9 @@ func stageOutboxBatch(tx *board.Transaction, events []api.Event) error {
 	if opID == "" {
 		return apiError(api.CodeInternal, "board transaction has no operation ID for outbox")
 	}
-	return stageJSON(tx, outboxFileRel(opID), stagedOutboxBatch{
+	seq := p.nextOutboxSeq()
+	return stageJSON(tx, outboxFileRel(seq, opID), stagedOutboxBatch{
+		Seq:    seq,
 		OpID:   opID,
 		Events: events,
 	})
@@ -264,9 +318,43 @@ func compactEventData(raw json.RawMessage) json.RawMessage {
 	return json.RawMessage(compacted.Bytes())
 }
 
+// initOutboxAndDrain seeds per-project sequence counters from any undrained
+// files left by an earlier run and drains committed outbox and control events.
+func (p *project) initOutboxAndDrain() {
+	p.seedOutboxSeq()
+	p.drainOutbox()
+	if p.server.maintenance == nil {
+		p.seedControlEventSeq()
+		p.drainPendingControlEvents(true)
+	}
+}
+
+func (p *project) seedOutboxSeq() {
+	dir := filepath.Join(p.root, servicePath("outbox"))
+	exists, err := fs.DirectoryExists(p.root, dir)
+	if err != nil || !exists {
+		return
+	}
+	entries, err := fs.ListDirectory(p.root, dir)
+	if err != nil {
+		return
+	}
+	var maxSeq uint64
+	for _, entry := range entries {
+		if entry.Kind == fs.KindFile && strings.HasSuffix(entry.Name, ".json") {
+			if seq := parseSeqPrefix(entry.Name); seq > maxSeq {
+				maxSeq = seq
+			}
+		}
+	}
+	if maxSeq > p.outboxSeq.Load() {
+		p.outboxSeq.Store(maxSeq)
+	}
+}
+
 // drainOutbox appends every committed outbox batch under serviceGroup/outbox/
-// to events.sqlite idempotently and unlinks drained files. The caller holds
-// p.mu (or runs during single-threaded project.open).
+// to events.sqlite in strict commit-sequence order idempotently and unlinks
+// drained files. The caller holds p.mu (or runs during single-threaded open).
 func (p *project) drainOutbox() {
 	if p.server.events == nil {
 		p.outboxPending = false
@@ -339,13 +427,13 @@ func (p *project) drainOutbox() {
 				}
 				ev.Data = compactEventData(ev.Data)
 				records[i] = eventstore.Record{
-					OutboxID: fmt.Sprintf("%s:%s:%d", p.info.ID, batch.OpID, i),
+					OutboxID: fmt.Sprintf("%s:%s:%d", p.info.ID, opID, i),
 					Event:    ev,
 				}
 			}
 			if _, err := p.server.events.appendBatch(context.Background(), records); err != nil {
 				if !errors.Is(err, eventstore.ErrClosed) {
-					p.log().Error("append outbox batch to event store", "file", name, "op_id", batch.OpID, "error", err)
+					p.log().Error("append outbox batch to event store", "file", name, "op_id", opID, "error", err)
 				}
 				allDrained = false
 				return
@@ -368,17 +456,56 @@ func (p *project) drainOutbox() {
 	}
 }
 
-type pendingControlEvent struct {
-	OutboxID string    `json:"outbox_id"`
-	Event    api.Event `json:"event"`
+type pendingCommitCheck struct {
+	Kind            string `json:"kind"` // "policy" | "binding" | "register" | "first_bind"
+	Epoch           string `json:"epoch,omitempty"`
+	Revision        uint64 `json:"revision,omitzero"`
+	Attempt         string `json:"attempt,omitempty"`
+	BindingRevision uint64 `json:"binding_revision,omitzero"`
+	Remote          string `json:"remote,omitempty"`
 }
 
-// emitPendingControlEvent persists a crash-safe pending event file beside the
-// non-board control state (policy, binding, registration), immediately appends
-// it to events.sqlite, and unlinks the pending file on success.
-func (p *project) emitPendingControlEvent(rel string, rec eventstore.Record) {
-	if p.server.events == nil {
+type pendingControlEvent struct {
+	Seq      uint64             `json:"seq"`
+	OutboxID string             `json:"outbox_id"`
+	Check    pendingCommitCheck `json:"check"`
+	Event    api.Event          `json:"event"`
+}
+
+func pendingControlDirRel() string {
+	return filepath.Join("control", pendingControlEventsDir)
+}
+
+func (p *project) seedControlEventSeq() {
+	dir := filepath.Join(p.root, pendingControlDirRel())
+	exists, err := fs.DirectoryExists(p.root, dir)
+	if err != nil || !exists {
 		return
+	}
+	entries, err := fs.ListDirectory(p.root, dir)
+	if err != nil {
+		return
+	}
+	var maxSeq uint64
+	for _, entry := range entries {
+		if entry.Kind == fs.KindFile && strings.HasSuffix(entry.Name, ".json") {
+			if seq := parseSeqPrefix(entry.Name); seq > maxSeq {
+				maxSeq = seq
+			}
+		}
+	}
+	if maxSeq > p.controlEventSeq.Load() {
+		p.controlEventSeq.Store(maxSeq)
+	}
+}
+
+// stagePendingControlEvent persists a per-operation write-ahead pending event
+// BEFORE committing the non-board business state (policy, binding, register).
+// Multiple pending operations keep distinct sequence-prefixed files and never
+// overwrite each other.
+func (p *project) stagePendingControlEvent(kind string, check pendingCommitCheck, rec eventstore.Record) string {
+	if p.server.events == nil {
+		return ""
 	}
 	if rec.Event.ProjectID == "" {
 		rec.Event.ProjectID = p.info.ID
@@ -389,55 +516,239 @@ func (p *project) emitPendingControlEvent(rel string, rec eventstore.Record) {
 	if rec.Event.Source == "" {
 		rec.Event.Source = "api"
 	}
-	if err := writeJSON(p.root, rel, pendingControlEvent{OutboxID: rec.OutboxID, Event: rec.Event}); err != nil {
+	seq := p.nextControlEventSeq()
+	rel := filepath.Join(pendingControlDirRel(), fmt.Sprintf("%020d-%s.json", seq, kind))
+	if err := writeJSON(p.root, rel, pendingControlEvent{
+		Seq:      seq,
+		OutboxID: rec.OutboxID,
+		Check:    check,
+		Event:    rec.Event,
+	}); err != nil {
 		p.log().Error("write pending control event", "file", rel, "error", err)
+		return ""
+	}
+	return rel
+}
+
+func (p *project) discardPendingControlEvent(rel string) {
+	if rel == "" {
 		return
 	}
-	p.drainPendingControlEvent(rel)
+	_, _ = fs.RemoveRegularFileIfExists(p.root, filepath.Join(p.root, rel))
+	_ = os.Remove(filepath.Join(p.root, pendingControlDirRel()))
 }
 
-func (p *project) drainPendingControlEvents() {
-	for _, rel := range []string{pendingRegisterEventFile, pendingPolicyEventFile, pendingBindingEventFile} {
-		p.drainPendingControlEvent(rel)
+func (p *project) stageRegisterEvent(meta []registerMeta, info api.Project) string {
+	ctx, clientID := extractRegisterMeta(meta)
+	ev, err := newProjectRegisteredEvent(info, eventOriginOf(ctx), resolveEventActor(ctx, clientID), info.CreatedAt)
+	if err != nil {
+		p.log().Error("build project registered event", "error", err)
+		return ""
+	}
+	return p.stagePendingControlEvent("register", pendingCommitCheck{Kind: "register"}, eventstore.Record{
+		OutboxID: info.ID + ":register:1",
+		Event:    ev,
+	})
+}
+
+func (p *project) stageFirstBindEvent(meta []registerMeta, bindingRev uint64, binding string) string {
+	ctx, clientID := extractRegisterMeta(meta)
+	info := p.info
+	info.Remote = binding
+	ev, err := newProjectReboundEvent(info, bindingRev, "", binding, eventOriginOf(ctx), resolveEventActor(ctx, clientID), p.server.now())
+	if err != nil {
+		p.log().Error("build project first-bound event", "error", err)
+		return ""
+	}
+	return p.stagePendingControlEvent("first-bind", pendingCommitCheck{
+		Kind:            "first_bind",
+		BindingRevision: bindingRev,
+		Remote:          binding,
+	}, eventstore.Record{
+		OutboxID: fmt.Sprintf("%s:binding:first:%d", p.info.ID, bindingRev),
+		Event:    ev,
+	})
+}
+
+func (p *project) stagePolicyEvent(oldValues json.RawMessage, next api.ProjectPolicy, attempt string, scope receiptScope, updatedBy string) string {
+	ev, err := newProjectPolicyUpdatedEvent(p.info, oldValues, next, scope.origin, scope.eventActor(updatedBy))
+	if err != nil {
+		p.log().Error("build project policy event", "error", err)
+		return ""
+	}
+	return p.stagePendingControlEvent("policy", pendingCommitCheck{
+		Kind:     "policy",
+		Epoch:    next.Epoch,
+		Revision: next.Revision,
+		Attempt:  attempt,
+	}, eventstore.Record{
+		OutboxID: fmt.Sprintf("%s:policy:%s:%d", p.info.ID, next.Epoch, next.Revision),
+		Event:    ev,
+	})
+}
+
+func (p *project) stageBindingEvent(record bindingAudit, oldRemote, remote string, scope receiptScope, clientID string) string {
+	info := p.info
+	info.Remote = remote
+	ev, err := newProjectReboundEvent(info, record.Revision, oldRemote, remote, scope.origin, scope.eventActor(validClientID(clientID)), record.At)
+	if err != nil {
+		p.log().Error("build project rebound event", "error", err)
+		return ""
+	}
+	return p.stagePendingControlEvent("binding", pendingCommitCheck{
+		Kind:            "binding",
+		BindingRevision: record.Revision,
+		Attempt:         record.Attempt,
+		Remote:          remote,
+	}, eventstore.Record{
+		OutboxID: fmt.Sprintf("%s:binding:%d", p.info.ID, record.Revision),
+		Event:    ev,
+	})
+}
+
+// isPendingControlCommitted checks authoritative business state to determine
+// whether a write-ahead pending control event actually committed. Returns
+// (true, false) when committed, (false, true) when definitively aborted so the
+// orphaned intent file should be discarded without emitting, or (false, false)
+// if verification temporarily failed.
+func (p *project) isPendingControlCommitted(check pendingCommitCheck) (committed, discard bool) {
+	switch check.Kind {
+	case "register":
+		return true, false
+	case "first_bind":
+		if p.committedBound.Load() {
+			return true, false
+		}
+		return false, true
+	case "policy":
+		if check.Attempt != "" {
+			records, err := p.readPolicyAudit()
+			if err != nil {
+				return false, false
+			}
+			found := false
+			for _, r := range records {
+				if r.Void != nil && r.Void.Attempt == check.Attempt {
+					return false, true
+				}
+				if r.Void == nil && r.Attempt == check.Attempt {
+					found = true
+				}
+			}
+			if !found {
+				return false, true
+			}
+		}
+		cur := p.policyView()
+		if cur.Epoch == check.Epoch && cur.Revision >= check.Revision {
+			return true, false
+		}
+		return false, true
+	case "binding":
+		if check.Attempt != "" {
+			records, err := p.readBindingAudit()
+			if err != nil {
+				return false, false
+			}
+			voided := bindingVoids(records)
+			if voided[check.Attempt] {
+				return false, true
+			}
+			found := false
+			for _, r := range records {
+				if r.Void == "" && r.Attempt == check.Attempt {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false, true
+			}
+		}
+		if p.committedBindingRev.Load() >= check.BindingRevision {
+			return true, false
+		}
+		return false, true
+	default:
+		return true, false
 	}
 }
 
-func (p *project) drainPendingControlEvent(rel string) {
+func (p *project) drainPendingControlEvents(allowDiscard bool) {
 	if p.server.events == nil {
 		return
 	}
-	var pending pendingControlEvent
-	found, err := readJSON(p.root, rel, &pending)
+	dir := filepath.Join(p.root, pendingControlDirRel())
+	exists, err := fs.DirectoryExists(p.root, dir)
+	if err != nil || !exists {
+		return
+	}
+	entries, err := fs.ListDirectory(p.root, dir)
 	if err != nil {
-		p.log().Error("read pending control event", "file", rel, "error", err)
+		p.log().Error("list pending control events", "error", err)
 		return
 	}
-	if !found {
+	var names []string
+	for _, entry := range entries {
+		if entry.Kind == fs.KindFile && strings.HasSuffix(entry.Name, ".json") {
+			names = append(names, entry.Name)
+		}
+	}
+	slices.Sort(names)
+	if len(names) == 0 {
+		_ = os.Remove(dir)
 		return
 	}
-	if fault := p.server.publicationFault; fault != nil {
-		if err := fault("outbox-before-drain"); err != nil {
-			p.log().Error("pending control event drain interrupted before append", "file", rel, "error", err)
+	allHandled := true
+	for _, name := range names {
+		rel := filepath.Join(pendingControlDirRel(), name)
+		var pending pendingControlEvent
+		found, err := readJSON(p.root, rel, &pending)
+		if err != nil {
+			p.log().Error("read pending control event", "file", rel, "error", err)
+			allHandled = false
+			continue
+		}
+		if !found {
+			continue
+		}
+		committed, discard := p.isPendingControlCommitted(pending.Check)
+		if !committed {
+			if allowDiscard && discard {
+				_, _ = fs.RemoveRegularFileIfExists(p.root, filepath.Join(p.root, rel))
+			} else {
+				allHandled = false
+			}
+			continue
+		}
+		if fault := p.server.publicationFault; fault != nil {
+			if err := fault("outbox-before-drain"); err != nil {
+				p.log().Error("pending control event drain interrupted before append", "file", rel, "error", err)
+				return
+			}
+		}
+		pending.Event.Data = compactEventData(pending.Event.Data)
+		if _, err := p.server.events.appendBatch(context.Background(), []eventstore.Record{{
+			OutboxID: pending.OutboxID,
+			Event:    pending.Event,
+		}}); err != nil {
+			if !errors.Is(err, eventstore.ErrClosed) {
+				p.log().Error("append pending control event", "file", rel, "outbox_id", pending.OutboxID, "error", err)
+			}
 			return
 		}
-	}
-	pending.Event.Data = compactEventData(pending.Event.Data)
-	if _, err := p.server.events.appendBatch(context.Background(), []eventstore.Record{{
-		OutboxID: pending.OutboxID,
-		Event:    pending.Event,
-	}}); err != nil {
-		if !errors.Is(err, eventstore.ErrClosed) {
-			p.log().Error("append pending control event", "file", rel, "outbox_id", pending.OutboxID, "error", err)
+		if fault := p.server.publicationFault; fault != nil {
+			if err := fault("outbox-before-unlink"); err != nil {
+				p.log().Error("pending control event drain interrupted before unlink", "file", rel, "error", err)
+				return
+			}
 		}
-		return
-	}
-	if fault := p.server.publicationFault; fault != nil {
-		if err := fault("outbox-before-unlink"); err != nil {
-			p.log().Error("pending control event drain interrupted before unlink", "file", rel, "error", err)
-			return
+		if _, err := fs.RemoveRegularFileIfExists(p.root, filepath.Join(p.root, rel)); err != nil {
+			p.log().Error("remove drained pending control event", "file", rel, "error", err)
+			allHandled = false
 		}
 	}
-	if _, err := fs.RemoveRegularFileIfExists(p.root, filepath.Join(p.root, rel)); err != nil {
-		p.log().Error("remove drained pending control event", "file", rel, "error", err)
+	if allHandled {
+		_ = os.Remove(dir)
 	}
 }

@@ -195,7 +195,7 @@ func (p *project) reviewWriteCheckedLocked(scope receiptScope, operation string,
 			if ev, emit, err := p.buildReviewTransactionEvent(tx, scope, operation, request, meta, h, coordinatorGroup, ids); err != nil {
 				return err
 			} else if emit {
-				if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
+				if err := p.stageOutboxBatch(tx, []api.Event{ev}); err != nil {
 					return err
 				}
 			}

@@ -57,7 +57,7 @@ func (p *project) confirm(scope receiptScope, id string, req api.Confirm, actor 
 			if err != nil {
 				return err
 			}
-			return stageOutboxBatch(tx, []api.Event{ev})
+			return p.stageOutboxBatch(tx, []api.Event{ev})
 		})
 		input := board.ConfirmInput{ExpectedRevision: req.ExpectedRevision, ConfirmedBy: actor, At: p.server.now()}
 		err := board.ConfirmRequest(p.board, id, input, extension)

@@ -111,7 +111,7 @@ func (s *Server) registerRoutes(mux *routeTable) {
 		if err := decode(r, &req); err != nil {
 			return outcome{err: err}
 		}
-		info, created, err := s.register(req, registerMeta{ctx: r.Context(), clientID: r.Header.Get(api.HeaderClientID)})
+		info, created, err := s.register(req, registerMeta{ctx: r.Context(), clientID: validClientID(r.Header.Get(api.HeaderClientID))})
 		if err != nil {
 			return outcome{err: err}
 		}

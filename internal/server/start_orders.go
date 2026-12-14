@@ -159,7 +159,7 @@ func (p *project) commitOrders(changes orderChanges, origin eventOrigin, actor s
 		if err != nil {
 			return err
 		}
-		if err := stageOutboxBatch(tx, events); err != nil {
+		if err := p.stageOutboxBatch(tx, events); err != nil {
 			return err
 		}
 		if after != nil {

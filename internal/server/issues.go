@@ -77,7 +77,7 @@ func (s *Server) issueRoutes(mux *routeTable) {
 					if err != nil {
 						return err
 					}
-					return stageOutboxBatch(tx, []api.Event{ev})
+					return p.stageOutboxBatch(tx, []api.Event{ev})
 				},
 			})
 			if err != nil {

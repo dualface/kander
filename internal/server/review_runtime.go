@@ -239,7 +239,7 @@ func (s *Server) reviewRuntimeRoutes(mux *routeTable) {
 					if err != nil {
 						return err
 					}
-					if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
+					if err := p.stageOutboxBatch(tx, []api.Event{ev}); err != nil {
 						return err
 					}
 				}

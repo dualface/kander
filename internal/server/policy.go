@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"math"
 	"net/http"
 	"path/filepath"
@@ -16,7 +15,6 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
-	"github.com/dualface/kander/v2/internal/server/eventstore"
 	"github.com/dualface/kander/v2/internal/statemachine/projectpolicy"
 )
 
@@ -353,7 +351,9 @@ func (p *project) writePolicy(scope receiptScope, expected uint64, values json.R
 	}
 	p.policyFault("audit-appended")
 	next := record.policy()
+	pendingRel := p.stagePolicyEvent(current.Values, next, record.Attempt, scope, updatedBy)
 	if err := writeJSON(p.root, policyFile, next); err != nil {
+		p.discardPendingControlEvent(pendingRel)
 		p.voidPolicyAttempt(st, params, record)
 		return outcome{err: err}
 	}
@@ -366,14 +366,7 @@ func (p *project) writePolicy(scope receiptScope, expected uint64, values json.R
 	p.stepPolicy(st, projectpolicy.WriteFinish{}, params)
 	// Only a write that ran announces itself: a retry answered from its receipt
 	// or from the audit log never reaches this point.
-	if ev, err := newProjectPolicyUpdatedEvent(p.info, current.Values, next, scope.origin, scope.eventActor(updatedBy)); err != nil {
-		p.log().Error("build project policy event", "error", err)
-	} else {
-		p.emitPendingControlEvent(pendingPolicyEventFile, eventstore.Record{
-			OutboxID: fmt.Sprintf("%s:policy:%s:%d", p.info.ID, next.Epoch, next.Revision),
-			Event:    ev,
-		})
-	}
+	p.drainPendingControlEvents(false)
 	return outcome{status: http.StatusOK, body: next}
 }
 

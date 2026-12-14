@@ -1,7 +1,6 @@
 package server
 
 import (
-	"cmp"
 	"context"
 	"crypto/subtle"
 	"net/http"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
-	"github.com/dualface/kander/v2/internal/issue"
 )
 
 // executionState preserves the launcher's evidence cursor across server restarts.
@@ -202,15 +200,16 @@ func (p *project) execution(scope receiptScope, id string, u api.ExecutionUpdate
 		if err != nil {
 			return outcome{err: err}
 		}
-		execActor := scope.eventActor(cmp.Or(claim.Owner, h.clientID))
+		execActor := scope.eventActor(claim.Owner)
+		rollbackReason := sanitizeExecutionReason(u)
 		var outbox outboxCollector
 		extension := p.taskTransaction(scope, "execution:"+id, u, id, validate, &nextClaim, false, p.orderDecorator(orders, &outbox, scope.origin, execActor), func(tx *board.Transaction, task *api.Task) error {
-			ev, err := p.buildExecutionEvent(*task, current.Entry.State, u, claim, scope.origin, execActor)
+			ev, err := p.buildExecutionEvent(*task, current.Entry.State, u, rollbackReason, claim, scope.origin, execActor)
 			if err != nil {
 				return err
 			}
 			outbox.add(ev)
-			return outbox.stage(tx)
+			return outbox.stage(p, tx)
 		})
 		switch u.Action {
 		case api.ExecutionRelease:
@@ -268,7 +267,7 @@ func (p *project) execution(scope receiptScope, id string, u api.ExecutionUpdate
 			if claim.OriginalText == "" {
 				return outcome{err: apiError(api.CodeInvalidRequest, "only a launcher start can be rolled back")}
 			}
-			if err = board.RollbackDocumentWithReason(p.board, entry, claim.OriginalText, "todo", issue.SanitizeWithin(issue.RedactText(u.Reason), 300), extension); err == nil {
+			if err = board.RollbackDocumentWithReason(p.board, entry, claim.OriginalText, "todo", rollbackReason, extension); err == nil {
 				delete(p.starts, id)
 			}
 		default:

@@ -124,7 +124,7 @@ func (p *project) claimGroup(ctx context.Context, scope receiptScope, group, cli
 				if err != nil {
 					return err
 				}
-				if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
+				if err := p.stageOutboxBatch(tx, []api.Event{ev}); err != nil {
 					return err
 				}
 			}

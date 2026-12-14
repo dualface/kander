@@ -44,11 +44,14 @@ func (s *Server) bindRepository(p *project, req api.RegisterProject, meta ...reg
 	default:
 		return p.view(), false, nil
 	}
-	bindingRev, err := s.publishBinding(p, next, params, binding)
+	pendingRel := p.stageFirstBindEvent(meta, p.bindingRevision, binding)
+	_, err = s.publishBinding(p, next, params, binding)
 	if err != nil {
+		p.discardPendingControlEvent(pendingRel)
 		return api.Project{}, false, err
 	}
-	p.emitProjectFirstBound(meta, bindingRev, binding)
+	p.committedBound.Store(true)
+	p.drainPendingControlEvents(false)
 	s.log.Info("project repository bound", "project", p.info.ID, "name", p.info.Name)
 	return p.view(), false, nil
 }

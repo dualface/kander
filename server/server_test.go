@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -128,6 +129,42 @@ func TestTaskAccessCanBeCalledFromAnAuthorizationHook(t *testing.T) {
 	}
 	if _, err := s.TaskAccess(t.Context(), project.ID, "20261125-missing-task"); !api.IsCode(err, api.CodeNotFound) {
 		t.Fatalf("missing task: %v", err)
+	}
+}
+
+func TestPublicSubscribeConcurrentWithClose(t *testing.T) {
+	for range 8 {
+		s, err := server.Open(server.Options{
+			DataDir: t.TempDir(),
+			Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		project := request[api.Project](t, s.Handler(), http.MethodPost, "/api/v1/projects", `{"name":"close-sub"}`, http.StatusCreated)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				ch, err := s.Subscribe(context.Background(), project.ID, "")
+				if err != nil {
+					return
+				}
+				for range ch {
+				}
+			}()
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = s.Close()
+		}()
+		close(start)
+		wg.Wait()
 	}
 }
 

@@ -293,7 +293,6 @@ func (s *Server) close() error {
 	}
 	if s.events != nil {
 		err = errors.Join(err, s.events.close())
-		s.events = nil
 	}
 	if s.lock != nil {
 		err = errors.Join(err, s.lock.Unlock())
@@ -423,6 +422,8 @@ func (s *Server) openProject(info api.Project, bindingRevision uint64) (*project
 	}
 	info.BoardPath = filepath.Join(root, "board")
 	p := &project{server: s, info: info, root: root, board: info.BoardPath, bindingRevision: bindingRevision, releaseRemarks: s.routeBoardRemarks(info.BoardPath)}
+	p.committedBindingRev.Store(bindingRevision)
+	p.committedBound.Store(info.Remote != "")
 	if err := p.open(); err != nil {
 		if closeErr := p.discardOpen(); closeErr != nil {
 			return nil, errors.Join(err, closeErr)
@@ -526,16 +527,18 @@ func (s *Server) register(req api.RegisterProject, meta ...registerMeta) (api.Pr
 	if err := s.attach(info); err != nil {
 		return api.Project{}, false, err
 	}
+	p := s.projects[info.ID]
+	info = p.view()
+	pendingRel := p.stageRegisterEvent(meta, info)
 	if err := s.writeRegistry(); err != nil {
-		err = errors.Join(err, s.projects[info.ID].index.Close())
-		s.projects[info.ID].releaseRemarks()
+		p.discardPendingControlEvent(pendingRel)
+		err = errors.Join(err, p.index.Close())
+		p.releaseRemarks()
 		delete(s.projects, info.ID)
 		delete(s.byName, info.Name)
 		return api.Project{}, false, err
 	}
-	p := s.projects[info.ID]
-	info = p.view()
-	p.emitProjectRegistered(meta, info)
+	p.drainPendingControlEvents(false)
 	s.log.Info("project registered", "project", info.ID, "name", info.Name, "board", info.BoardPath)
 	return info, true, nil
 }

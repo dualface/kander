@@ -113,7 +113,7 @@ func (p *project) writeDecision(id string, scope receiptScope, action string, in
 					return err
 				}
 				if ev.Type != "" {
-					if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
+					if err := p.stageOutboxBatch(tx, []api.Event{ev}); err != nil {
 						return err
 					}
 				}

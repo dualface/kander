@@ -199,7 +199,9 @@ func (p *project) stageImport(ctx context.Context, source, displaySource string,
 	if err := p.server.importCheckpoint("synced"); err != nil {
 		return importPublication{}, err
 	}
-	return importPublication{Schema: 2, Record: record, TargetDigest: plan.target.digest, StagedDigest: staged.digest}, nil
+	pub := importPublication{Schema: 2, Record: record, TargetDigest: plan.target.digest, StagedDigest: staged.digest}
+	p.attachImportEventMeta(&pub, ctx)
+	return pub, nil
 }
 
 func (p *project) copyImport(ctx context.Context, source, staging string, plan importStage, progress *importEmitter) error {

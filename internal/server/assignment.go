@@ -36,7 +36,7 @@ func (p *project) assign(scope receiptScope, id string, req api.Assign) outcome 
 			if err != nil {
 				return err
 			}
-			return stageOutboxBatch(tx, []api.Event{ev})
+			return p.stageOutboxBatch(tx, []api.Event{ev})
 		})
 		if err := board.Assign(p.board, id, req.Assignee, req.ExpectedRevision, extension); err != nil {
 			return outcome{err: err}

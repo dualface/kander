@@ -1,7 +1,6 @@
 package server
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -72,11 +71,11 @@ func (p *project) dispatchWrite(scope receiptScope, action, task string, input a
 			if err := p.stagePreparedProposal(tx, proposal); err != nil {
 				return err
 			}
-			ev, err := newDispatchChangedEvent(p.info, action, task, h.generation, dispatch, scope.origin, scope.eventActor(cmp.Or(claim.Owner, h.clientID)), p.server.now())
+			ev, err := newDispatchChangedEvent(p.info, action, task, h.generation, dispatch, scope.origin, scope.eventActor(claim.Owner), p.server.now())
 			if err != nil {
 				return err
 			}
-			if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
+			if err := p.stageOutboxBatch(tx, []api.Event{ev}); err != nil {
 				return err
 			}
 			return p.stageOperationReceipt(tx, scope, operation, input, dispatch)
