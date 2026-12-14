@@ -578,12 +578,14 @@ func runMove(task, state string, o moveOptions) error {
 		return fail(err)
 	}
 	notices := observeServiceMove(ctx, s, before, state)
-	t, cleanup, err := s.MoveTaskCleaningEvidence(ctx, task, req)
+	var recorded string
+	if state == "done" {
+		// The move may release the credential that names the worktree.
+		recorded = s.recordedWorktree(task)
+	}
+	t, err := s.MoveTask(ctx, task, req)
 	if err != nil {
 		return fail(err)
-	}
-	if warning := cleanup.Warning(); warning != "" {
-		remark("evidence_cleanup", warning)
 	}
 	replayed := t.MoveReceipt != nil && t.MoveReceipt.Replayed
 	var report string
@@ -601,8 +603,15 @@ func runMove(task, state string, o moveOptions) error {
 			}
 		}
 	}
+	// Reclaim worktrees before deleting evidence refs so a replayed delivery
+	// whose tip only an evidence ref holds can still be judged integrated.
 	if reclaimsAfterMove(t.State, authorization.DispatchID, replayed) {
 		reclaimAfterDone(ctx, s, cfg, t)
+	}
+	if t.State == "done" {
+		if warning := cleanTaskEvidence(s, ctx, t.TaskID, recorded).Warning(); warning != "" {
+			remark("evidence_cleanup", warning)
+		}
 	}
 	if authorization.DispatchID != "" {
 		if t.MoveReceipt == nil || t.MoveReceipt.Dispatch == nil {

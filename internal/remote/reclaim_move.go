@@ -13,6 +13,9 @@ import (
 // reclaimTaskWorktrees is the reclaim of a card's task worktrees; tests replace it.
 var reclaimTaskWorktrees = (*Session).ReclaimTaskWorktrees
 
+// cleanTaskEvidence is the completion cleanup of a card's Git evidence; tests replace it.
+var cleanTaskEvidence = (*Session).CleanTaskEvidence
+
 // reclaimsAfterMove reports the completion that reclaims worktrees at once. A
 // dispatch-bound completion leaves them to dismiss and the worker, and a
 // replayed one already ran.
