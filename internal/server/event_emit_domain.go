@@ -765,5 +765,3 @@ func (p *project) stageGroupWriteEvent(tx *board.Transaction, scope receiptScope
 	}
 	return nil
 }
-
-

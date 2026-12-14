@@ -707,8 +707,8 @@ func TestEventProvenanceHopCircuitBreakerAndActorAttribution(t *testing.T) {
 	cursor := mustHeadCursor(t, s.events)
 	r16, b16 := post(tasksPath, `{"type":"feature","slug":"hop16","title":"Hop 16","submitter":"spoofed-bob"}`, map[string]string{
 		api.HeaderIdempotencyKey: "hop16-create-key",
-		api.HeaderEventSource: "automation-bot",
-		api.HeaderEventHop:    "16",
+		api.HeaderEventSource:    "automation-bot",
+		api.HeaderEventHop:       "16",
 	})
 	if r16.StatusCode != http.StatusCreated {
 		t.Fatalf("hop=16 = %d %s, want 201", r16.StatusCode, b16)

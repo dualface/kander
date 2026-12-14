@@ -706,4 +706,3 @@ func (p *project) stageReclaimOutbox(tx *board.Transaction, task *api.Task, prev
 	outbox.add(claimEv, moveEv)
 	return outbox.stage(tx)
 }
-
