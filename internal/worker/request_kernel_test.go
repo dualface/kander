@@ -13,48 +13,33 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/workeranswerreplay"
 	"github.com/dualface/kander/v2/internal/statemachine/workerdelivery"
 	"github.com/dualface/kander/v2/internal/statemachine/workerguards"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func TestWorkerDeliveryKernelRefinementAndNegativeControls(t *testing.T) {
 	// Negative control 1: TypePrompt before MarkDelivered is refused and leaves state unchanged.
 	s0 := workerdelivery.Initial(workerDeliveryParams)
 	sRes, ok := workerdelivery.Step(s0, workerdelivery.Reserve{}, workerDeliveryParams)
-	if !ok {
-		t.Fatal("Reserve from open must succeed")
-	}
+	testassert.True(t, ok, "Reserve from open must succeed")
 	if next, ok := workerdelivery.Step(sRes, workerdelivery.TypePrompt{Ok: true}, workerDeliveryParams); ok || next != sRes {
 		t.Fatalf("TypePrompt before MarkDelivered must refuse unchanged: ok=%v next=%+v", ok, next)
 	}
-	if workerdelivery.CanType(sRes, workerDeliveryParams) {
-		t.Fatal("CanType must be false before MarkDelivered")
-	}
+	testassert.False(t, workerdelivery.CanType(sRes, workerDeliveryParams), "CanType must be false before MarkDelivered")
 
 	// Crash before MarkDelivered safely resumes via ReservedUntyped -> Resume -> MarkDelivered -> TypePrompt.
 	sBeforeCrash, ok := workerdelivery.Step(sRes, workerdelivery.WorkerRestart{}, workerDeliveryParams)
-	if !ok || !workerdelivery.ReservedUntyped(sBeforeCrash, workerDeliveryParams) || !workerdelivery.Deliverable(sBeforeCrash, workerDeliveryParams) {
-		t.Fatalf("crash before mark must stay reservedUntyped and deliverable: %+v", sBeforeCrash)
-	}
+	testassert.False(t, !ok || !workerdelivery.ReservedUntyped(sBeforeCrash, workerDeliveryParams) || !workerdelivery.Deliverable(sBeforeCrash, workerDeliveryParams), "crash before mark must stay reservedUntyped and deliverable: %+v", sBeforeCrash)
 	sResumed, ok := workerdelivery.Step(sBeforeCrash, workerdelivery.Resume{}, workerDeliveryParams)
-	if !ok {
-		t.Fatal("Resume from crash-before-mark must succeed")
-	}
+	testassert.True(t, ok, "Resume from crash-before-mark must succeed")
 	sMarked, ok := workerdelivery.Step(sResumed, workerdelivery.MarkDelivered{}, workerDeliveryParams)
-	if !ok || !workerdelivery.CanType(sMarked, workerDeliveryParams) {
-		t.Fatalf("MarkDelivered must enable CanType: %+v", sMarked)
-	}
+	testassert.False(t, !ok || !workerdelivery.CanType(sMarked, workerDeliveryParams), "MarkDelivered must enable CanType: %+v", sMarked)
 	sPrompted, ok := workerdelivery.Step(sMarked, workerdelivery.TypePrompt{Ok: true}, workerDeliveryParams)
-	if !ok || sPrompted.TypedCount != 1 {
-		t.Fatalf("TypePrompt must increment TypedCount to 1: %+v", sPrompted)
-	}
+	testassert.False(t, !ok || sPrompted.TypedCount != 1, "TypePrompt must increment TypedCount to 1: %+v", sPrompted)
 
 	// Negative control 2: Crash after MarkDelivered permanently suppresses Resume and TypePrompt.
 	sAfterCrash, ok := workerdelivery.Step(sMarked, workerdelivery.WorkerRestart{}, workerDeliveryParams)
-	if !ok {
-		t.Fatal("WorkerRestart after MarkDelivered must succeed")
-	}
-	if workerdelivery.Deliverable(sAfterCrash, workerDeliveryParams) || workerdelivery.ReservedUntyped(sAfterCrash, workerDeliveryParams) {
-		t.Fatalf("crash after mark must not be deliverable or reservedUntyped: %+v", sAfterCrash)
-	}
+	testassert.True(t, ok, "WorkerRestart after MarkDelivered must succeed")
+	testassert.False(t, workerdelivery.Deliverable(sAfterCrash, workerDeliveryParams) || workerdelivery.ReservedUntyped(sAfterCrash, workerDeliveryParams), "crash after mark must not be deliverable or reservedUntyped: %+v", sAfterCrash)
 	if next, ok := workerdelivery.Step(sAfterCrash, workerdelivery.Resume{}, workerDeliveryParams); ok || next != sAfterCrash {
 		t.Fatalf("Resume after post-mark crash must refuse unchanged: ok=%v next=%+v", ok, next)
 	}
@@ -65,16 +50,10 @@ func TestWorkerDeliveryKernelRefinementAndNegativeControls(t *testing.T) {
 	// Negative control 3: Legacy reservation is never resumed or typed.
 	cred := &remote.Credential{Generation: 2}
 	legacyReq := api.CollabRequest{ID: "req-leg", Status: api.RequestAccepted, Note: "older worker note", TargetGeneration: 2}
-	if got := evalCandidateFilter(legacyReq, cred); got != workerguards.CandidateVerdictSkip {
-		t.Fatalf("legacy reservation got=%v want Skip", got)
-	}
-	if reservedUntyped(legacyReq, cred) {
-		t.Fatal("legacy reservation must not match reservedUntyped")
-	}
+	testassert.Eq(t, evalCandidateFilter(legacyReq, cred), workerguards.CandidateVerdictSkip, "legacy reservation")
+	testassert.False(t, reservedUntyped(legacyReq, cred), "legacy reservation must not match reservedUntyped")
 	sLeg := projectWorkerDelivery(legacyReq, false, workerdelivery.DelivStageIdle, 0)
-	if sLeg.Srv != workerdelivery.SrvStateLegacyReserved {
-		t.Fatalf("legacy projection srv=%v want LegacyReserved", sLeg.Srv)
-	}
+	testassert.Eq(t, sLeg.Srv, workerdelivery.SrvStateLegacyReserved, "legacy projection srv")
 	if next, ok := workerdelivery.Step(sLeg, workerdelivery.Resume{}, workerDeliveryParams); ok || next != sLeg {
 		t.Fatalf("Resume on legacy reservation must refuse unchanged: ok=%v", ok)
 	}
@@ -84,35 +63,22 @@ func TestWorkerDeliveryKernelRefinementAndNegativeControls(t *testing.T) {
 }
 
 func TestWorkerDeliveryGuardsProposalRouteAndBlock(t *testing.T) {
-	// ProposalUsability: no dispatch stays Usable even if other flags are false.
-	if got := evalProposalUsability(false, true, true, false); got != workerguards.ProposalVerdictUsable {
-		t.Fatalf("non-dispatch proposal got=%v want Usable", got)
-	}
-	if got := evalProposalUsability(true, true, true, false); got != workerguards.ProposalVerdictDropAlreadyRejecting {
-		t.Fatalf("already-rejecting proposal got=%v want DropAlreadyRejecting", got)
-	}
-	if got := evalProposalUsability(true, false, true, false); got != workerguards.ProposalVerdictRejectExpired {
-		t.Fatalf("expired proposal got=%v want RejectExpired", got)
-	}
-	if got := evalProposalUsability(true, false, false, false); got != workerguards.ProposalVerdictRejectStale {
-		t.Fatalf("stale proposal got=%v want RejectStale", got)
-	}
+	testassert.
+		// ProposalUsability: no dispatch stays Usable even if other flags are false.
+		Eq(t, evalProposalUsability(false, true, true, false), workerguards.ProposalVerdictUsable, "non-dispatch proposal")
+	testassert.Eq(t, evalProposalUsability(true, true, true, false), workerguards.ProposalVerdictDropAlreadyRejecting, "already-rejecting proposal")
+	testassert.Eq(t, evalProposalUsability(true, false, true, false), workerguards.ProposalVerdictRejectExpired, "expired proposal")
+	testassert.Eq(t, evalProposalUsability(true, false, false, false), workerguards.ProposalVerdictRejectStale, "stale proposal")
+	testassert.Eq(
 
-	// RouteEligible distinguishes missing route vs local credential mismatch.
-	if got := evalRouteEligible("", "codex s", "", ""); got != workerguards.RouteVerdictMissingRoute {
-		t.Fatalf("missing window got=%v want MissingRoute", got)
-	}
-	if got := evalRouteEligible("tmux:%1", "codex s", "tmux:%2", "codex s"); got != workerguards.RouteVerdictRouteMismatch {
-		t.Fatalf("mismatched window got=%v want RouteMismatch", got)
-	}
-	if got := evalRouteEligible("tmux:%1", "codex s", "tmux:%1", "codex s"); got != workerguards.RouteVerdictRouteOk {
-		t.Fatalf("matching route got=%v want RouteOk", got)
-	}
+		// RouteEligible distinguishes missing route vs local credential mismatch.
+		t, evalRouteEligible("", "codex s", "", ""), workerguards.RouteVerdictMissingRoute, "missing window")
+	testassert.Eq(t, evalRouteEligible("tmux:%1", "codex s", "tmux:%2", "codex s"), workerguards.RouteVerdictRouteMismatch, "mismatched window")
+	testassert.Eq(t, evalRouteEligible("tmux:%1", "codex s", "tmux:%1", "codex s"), workerguards.RouteVerdictRouteOk, "matching route")
+	testassert.
 
-	// CanResolveGate refuses only when blocked with no wake condition.
-	if evalCanResolveGate(true, false, false, false, false) {
-		t.Fatal("blocked without wake condition must refuse resolution")
-	}
+		// CanResolveGate refuses only when blocked with no wake condition.
+		False(t, evalCanResolveGate(true, false, false, false, false), "blocked without wake condition must refuse resolution")
 	for name, ok := range map[string]bool{
 		"unblocked":       evalCanResolveGate(false, false, false, false, false),
 		"targetChanged":   evalCanResolveGate(true, true, false, false, false),
@@ -120,18 +86,15 @@ func TestWorkerDeliveryGuardsProposalRouteAndBlock(t *testing.T) {
 		"pathAdvanced":    evalCanResolveGate(true, false, false, true, false),
 		"deadlineReached": evalCanResolveGate(true, false, false, false, true),
 	} {
-		if !ok {
-			t.Fatalf("CanResolveGate(%s) must allow resolution", name)
-		}
+		testassert.True(t, ok, "CanResolveGate(%s) must allow resolution", name)
 	}
 }
 
 func TestWorkerAnswerReplayKernelRefinementAndNegativeControls(t *testing.T) {
 	// HTTP 5xx is ALWAYS transient even when carrying a deterministic error code.
 	for _, code := range []string{api.CodeRevisionConflict, api.CodeNotFound, api.CodeIdempotencyMismatch, api.CodeTakenOver} {
-		if _, class := evalAnswerRefusal(&api.Error{Status: http.StatusServiceUnavailable, Code: code}); class != workerguards.RefusalClassTransient {
-			t.Fatalf("503 with code %s must classify Transient, got %v", code, class)
-		}
+		_, class := evalAnswerRefusal(&api.Error{Status: http.StatusServiceUnavailable, Code: code})
+		testassert.False(t, class != workerguards.RefusalClassTransient, "503 with code %s must classify Transient, got %v", code, class)
 	}
 	if _, class := evalAnswerRefusal(errors.New("eof")); class != workerguards.RefusalClassTransient {
 		t.Fatalf("non-API error must classify Transient, got %v", class)
@@ -142,58 +105,37 @@ func TestWorkerAnswerReplayKernelRefinementAndNegativeControls(t *testing.T) {
 	if _, class := evalAnswerRefusal(&api.Error{Status: http.StatusConflict, Code: api.CodeIdempotencyMismatch}); class != workerguards.RefusalClassIdempotencyMismatch {
 		t.Fatalf("409 idempotency_mismatch must classify IdempotencyMismatch, got %v", class)
 	}
+	testassert.
 
-	// AnswerSendClassify: fallback strictly requires non-rebuilt result + fallbackAllowed + RevisionConflict.
-	if got := evalAnswerSend(false, workerguards.RefusalClassRevisionConflict, true, answerResult, false); got != workerguards.SendActionFallback {
-		t.Fatalf("fresh result revision_conflict got=%v want Fallback", got)
-	}
-	if got := evalAnswerSend(false, workerguards.RefusalClassRevisionConflict, true, answerResult, true); got != workerguards.SendActionDropRefused {
-		t.Fatalf("rebuilt result revision_conflict must never fallback: got=%v", got)
-	}
-	if got := evalAnswerSend(false, workerguards.RefusalClassRevisionConflict, false, answerResult, false); got != workerguards.SendActionDropRefused {
-		t.Fatalf("second fallback round must drop: got=%v", got)
-	}
-	if got := evalAnswerSend(false, workerguards.RefusalClassRevisionConflict, true, answerTyped, false); got != workerguards.SendActionDropRefused {
-		t.Fatalf("typed revision_conflict must drop: got=%v", got)
-	}
+		// AnswerSendClassify: fallback strictly requires non-rebuilt result + fallbackAllowed + RevisionConflict.
+		Eq(t, evalAnswerSend(false, workerguards.RefusalClassRevisionConflict, true, answerResult, false), workerguards.SendActionFallback, "fresh result revision_conflict")
+	testassert.Eq(t, evalAnswerSend(false, workerguards.RefusalClassRevisionConflict, true, answerResult, true), workerguards.SendActionDropRefused, "rebuilt result revision_conflict must never fallback:")
+	testassert.Eq(t, evalAnswerSend(false, workerguards.RefusalClassRevisionConflict, false, answerResult, false), workerguards.SendActionDropRefused, "second fallback round must drop:")
+	testassert.Eq(t, evalAnswerSend(false, workerguards.RefusalClassRevisionConflict, true, answerTyped, false), workerguards.SendActionDropRefused, "typed revision_conflict must drop:")
 
 	// Negative controls on WorkerAnswerReplay kernel state machine.
 	s0 := workeranswerreplay.Initial(workerReplayParams)
 	sReb, ok := workeranswerreplay.Step(s0, workeranswerreplay.Rebuild{}, workerReplayParams)
-	if !ok || !sReb.Rebuilt {
-		t.Fatalf("Rebuild from initial must produce Rebuilt=true: ok=%v state=%+v", ok, sReb)
-	}
+	testassert.False(t, !ok || !sReb.Rebuilt, "Rebuild from initial must produce Rebuilt=true: ok=%v state=%+v", ok, sReb)
 	if next, ok := workeranswerreplay.Step(sReb, workeranswerreplay.SendRevConflict{}, workerReplayParams); ok || next != sReb {
 		t.Fatalf("rebuilt attempt must refuse SendRevConflict unchanged: ok=%v next=%+v", ok, next)
 	}
 
 	// Single fallback round: once holder finishes, FallbackResolve drops without mutating Srv.
 	sSub, ok := workeranswerreplay.Step(s0, workeranswerreplay.Submit{Kind: workeranswerreplay.AnsKindResult}, workerReplayParams)
-	if !ok {
-		t.Fatal("Submit(result) must succeed")
-	}
+	testassert.True(t, ok, "Submit(result) must succeed")
 	sWait, ok := workeranswerreplay.Step(sSub, workeranswerreplay.SendRevConflict{}, workerReplayParams)
-	if !ok || sWait.Attempt != workeranswerreplay.AttemptSlotFallbackWait {
-		t.Fatalf("first SendRevConflict must enter FallbackWait: ok=%v state=%+v", ok, sWait)
-	}
+	testassert.False(t, !ok || sWait.Attempt != workeranswerreplay.AttemptSlotFallbackWait, "first SendRevConflict must enter FallbackWait: ok=%v state=%+v", ok, sWait)
 	sHolder, ok := workeranswerreplay.Step(sWait, workeranswerreplay.HolderDone{}, workerReplayParams)
-	if !ok {
-		t.Fatal("HolderDone must succeed")
-	}
+	testassert.True(t, ok, "HolderDone must succeed")
 	sDropped, ok := workeranswerreplay.Step(sHolder, workeranswerreplay.FallbackResolve{}, workerReplayParams)
-	if !ok || sDropped.Attempt != workeranswerreplay.AttemptSlotNone || sDropped.Srv != workeranswerreplay.SrvViewHolderFinal {
-		t.Fatalf("FallbackResolve after HolderDone must drop preserving HolderFinal: ok=%v state=%+v", ok, sDropped)
-	}
+	testassert.False(t, !ok || sDropped.Attempt != workeranswerreplay.AttemptSlotNone || sDropped.Srv != workeranswerreplay.SrvViewHolderFinal, "FallbackResolve after HolderDone must drop preserving HolderFinal: ok=%v state=%+v", ok, sDropped)
 
 	// Closed rejection permanence: once a rejection settles or drops, Rejecting stays true and duplicate Submit is refused.
 	sRej, ok := workeranswerreplay.Step(s0, workeranswerreplay.Submit{Kind: workeranswerreplay.AnsKindRejection}, workerReplayParams)
-	if !ok {
-		t.Fatal("Submit(rejection) must succeed")
-	}
+	testassert.True(t, ok, "Submit(rejection) must succeed")
 	sClosed, ok := workeranswerreplay.Step(sRej, workeranswerreplay.SettleDrop{}, workerReplayParams)
-	if !ok || !workeranswerreplay.Rejecting(sClosed, workerReplayParams) {
-		t.Fatalf("SettleDrop on rejection must latch Rejecting: ok=%v state=%+v", ok, sClosed)
-	}
+	testassert.False(t, !ok || !workeranswerreplay.Rejecting(sClosed, workerReplayParams), "SettleDrop on rejection must latch Rejecting: ok=%v state=%+v", ok, sClosed)
 	if next, ok := workeranswerreplay.Step(sClosed, workeranswerreplay.Submit{Kind: workeranswerreplay.AnsKindRejection}, workerReplayParams); ok || next != sClosed {
 		t.Fatalf("Submit(rejection) after closedRej must refuse unchanged: ok=%v next=%+v", ok, next)
 	}
@@ -209,30 +151,22 @@ func TestRebuildAttemptsZeroServerMutationAndProductionTraces(t *testing.T) {
 		Revision: 3, Status: api.RequestAccepted, Note: ackedNote,
 	}
 	rebuilt := rebuiltAttempts(c, acked, now)
-	if len(rebuilt) != 2 || rebuilt[0].kind != answerTyped || rebuilt[0].body.ExpectedRevision != 1 ||
-		rebuilt[1].kind != answerResult || rebuilt[1].body.ExpectedRevision != 2 {
-		t.Fatalf("unexpected rebuilt attempts for rev=3 acked: %+v", rebuilt)
-	}
+	testassert.False(t, len(rebuilt) != 2 || rebuilt[0].kind != answerTyped || rebuilt[0].body.ExpectedRevision != 1 || rebuilt[1].kind != answerResult || rebuilt[1].body.ExpectedRevision != 2, "unexpected rebuilt attempts for rev=3 acked: %+v", rebuilt)
 	for _, a := range rebuilt {
-		if a.body.ExpectedRevision >= acked.Revision {
-			t.Fatalf("rebuilt attempt expected revision %d must be strictly below current %d", a.body.ExpectedRevision, acked.Revision)
-		}
+		testassert.False(t, a.body.ExpectedRevision >= acked.Revision, "rebuilt attempt expected revision %d must be strictly below current %d", a.body.ExpectedRevision, acked.Revision)
 	}
 
 	// rev == 2 acked omits typed (no rev-2) and produces result only at rev-1.
 	ackedRev2 := acked
 	ackedRev2.Revision = 2
 	rebuilt2 := rebuiltAttempts(c, ackedRev2, now)
-	if len(rebuilt2) != 1 || rebuilt2[0].kind != answerResult || rebuilt2[0].body.ExpectedRevision != 1 {
-		t.Fatalf("unexpected rebuilt attempts for rev=2 acked: %+v", rebuilt2)
-	}
+	testassert.False(t, len(rebuilt2) != 1 || rebuilt2[0].kind != answerResult || rebuilt2[0].body.ExpectedRevision != 1, "unexpected rebuilt attempts for rev=2 acked: %+v", rebuilt2)
 
 	// Holder-done request produces zero rebuilt attempts.
 	holderDone := acked
 	holderDone.Status = api.RequestDone
-	if got := rebuiltAttempts(c, holderDone, now); len(got) != 0 {
-		t.Fatalf("holder done request must rebuild nothing, got %+v", got)
-	}
+	got := rebuiltAttempts(c, holderDone, now)
+	testassert.False(t, len(got) != 0, "holder done request must rebuild nothing, got %+v", got)
 
 	// Live restart + rebuild zero-mutation refinement via real worker rig & server.
 	var mu sync.Mutex
@@ -259,9 +193,7 @@ func TestRebuildAttemptsZeroServerMutationAndProductionTraces(t *testing.T) {
 	rig.typeAndAcknowledge(t)
 	rig.h.workAfter(0)
 	before := rig.h.requests(rig.c)[0]
-	if before.Status != api.RequestAccepted || before.Note != ackedNote || before.Revision < 3 {
-		t.Fatalf("expected committed acked request at rev >= 3 before restart, got %+v", before)
-	}
+	testassert.False(t, before.Status != api.RequestAccepted || before.Note != ackedNote || before.Revision < 3, "expected committed acked request at rev >= 3 before restart, got %+v", before)
 	beforeTyped := len(rig.g.sendsOf(rig.r.ID, typedNote))
 	beforeAcked := len(rig.g.sendsOf(rig.r.ID, ackedNote))
 	beforeLines := len(rig.h.lines)
@@ -274,37 +206,20 @@ func TestRebuildAttemptsZeroServerMutationAndProductionTraces(t *testing.T) {
 
 	afterTyped := rig.g.sendsOf(rig.r.ID, typedNote)
 	afterAcked := rig.g.sendsOf(rig.r.ID, ackedNote)
-	if len(afterTyped) != beforeTyped+1 || len(afterAcked) != beforeAcked+1 {
-		t.Fatalf("restarted worker must send BOTH rebuilt typed and result attempts: typed=%d->%d acked=%d->%d",
-			beforeTyped, len(afterTyped), beforeAcked, len(afterAcked))
-	}
-	if afterTyped[beforeTyped].answer.ExpectedRevision != before.Revision-2 {
-		t.Fatalf("rebuilt typed expected_revision=%d want %d", afterTyped[beforeTyped].answer.ExpectedRevision, before.Revision-2)
-	}
-	if afterAcked[beforeAcked].answer.ExpectedRevision != before.Revision-1 {
-		t.Fatalf("rebuilt result expected_revision=%d want %d", afterAcked[beforeAcked].answer.ExpectedRevision, before.Revision-1)
-	}
+	testassert.False(t, len(afterTyped) != beforeTyped+1 || len(afterAcked) != beforeAcked+1, "restarted worker must send BOTH rebuilt typed and result attempts: typed=%d->%d acked=%d->%d", beforeTyped, len(afterTyped), beforeAcked, len(afterAcked))
+	testassert.Eq(t, afterTyped[beforeTyped].answer.ExpectedRevision, before.Revision-2, "rebuilt typed expected_revision=%d want %d", afterTyped[beforeTyped].answer.ExpectedRevision, before.Revision-2)
+	testassert.Eq(t, afterAcked[beforeAcked].answer.ExpectedRevision, before.Revision-1, "rebuilt result expected_revision=%d want %d", afterAcked[beforeAcked].answer.ExpectedRevision, before.Revision-1)
 	after := rig.h.requests(rig.c)[0]
-	if after.Status != before.Status || after.Note != before.Note || after.Revision != before.Revision {
-		t.Fatalf("rebuilt sends mutated server request: before=%+v after=%+v", before, after)
-	}
-	if len(rig.h.openAttempts(rig.c)) != 0 {
-		t.Fatalf("rebuilt attempts must drain cleanly after restart: open=%+v", rig.h.openAttempts(rig.c))
-	}
-	if len(rig.h.lines) != beforeLines {
-		t.Fatalf("restarted worker must not re-type already delivered request: lines=%d want %d", len(rig.h.lines), beforeLines)
-	}
+	testassert.False(t, after.Status != before.Status || after.Note != before.Note || after.Revision != before.Revision, "rebuilt sends mutated server request: before=%+v after=%+v", before, after)
+	testassert.Eq(t, len(rig.h.openAttempts(rig.c)), 0, "rebuilt attempts must drain cleanly after restart: open=%+v", rig.h.openAttempts(rig.c))
+	testassert.Eq(t, len(rig.h.lines), beforeLines, "restarted worker must not re-type already delivered request: lines")
 
 	mu.Lock()
 	defer mu.Unlock()
 	for _, want := range []string{"workerguards", "workerdelivery", "workeranswerreplay"} {
-		if !slices.Contains(seenMachines, want) {
-			t.Fatalf("production worker rig did not invoke kernel %q; observed=%v", want, seenMachines)
-		}
+		testassert.True(t, slices.Contains(seenMachines, want), "production worker rig did not invoke kernel %q; observed=%v", want, seenMachines)
 	}
-	if !sawRebuildEvent {
-		t.Fatal("restarted worker did not invoke workeranswerreplay.Rebuild")
-	}
+	testassert.True(t, sawRebuildEvent, "restarted worker did not invoke workeranswerreplay.Rebuild")
 }
 
 func TestRecordAckProjectsReservedAndTypedSrvState(t *testing.T) {
@@ -336,9 +251,8 @@ func TestRecordAckProjectsReservedAndTypedSrvState(t *testing.T) {
 	})
 	rigReserved.typeAndAcknowledge(t)
 	rigReserved.h.workAfter(0)
-	if got := rigReserved.h.requests(rigReserved.c)[0]; got.Note != ackedNote || got.Revision != 3 {
-		t.Fatalf("expected ackedNote committed at rev=3 when typedNote failed pre-commit with 503, got %+v", got)
-	}
+	got := rigReserved.h.requests(rigReserved.c)[0]
+	testassert.False(t, got.Note != ackedNote || got.Revision != 3, "expected ackedNote committed at rev=3 when typedNote failed pre-commit with 503, got %+v", got)
 	c1Traces := resetTraces()
 	sawC1Typed, sawC1AckFromReserved := false, false
 	for _, tr := range c1Traces {
@@ -355,10 +269,7 @@ func TestRecordAckProjectsReservedAndTypedSrvState(t *testing.T) {
 			sawC1AckFromReserved = true
 		}
 	}
-	if sawC1Typed || !sawC1AckFromReserved {
-		t.Fatalf("case 1 (pre-commit 503): want no RecordTyped and RecordAck(Reserved->Acked), got typed=%v ackReserved=%v",
-			sawC1Typed, sawC1AckFromReserved)
-	}
+	testassert.False(t, sawC1Typed || !sawC1AckFromReserved, "case 1 (pre-commit 503): want no RecordTyped and RecordAck(Reserved->Acked), got typed=%v ackReserved=%v", sawC1Typed, sawC1AckFromReserved)
 
 	// Case 2: typedNote succeeds (2xx, rev=3), then ackedNote succeeds (2xx, rev=4).
 	rigTyped := newReplayRig(t, "ack-srv-typed", func(send gatewaySend, _ int) gatewayReply {
@@ -386,10 +297,7 @@ func TestRecordAckProjectsReservedAndTypedSrvState(t *testing.T) {
 			sawC2AckFromTyped = true
 		}
 	}
-	if !sawC2Typed || !sawC2AckFromTyped {
-		t.Fatalf("case 2 (2xx typedNote): want RecordTyped(Reserved->Typed) and RecordAck(Typed->Acked), got typed=%v ackTyped=%v",
-			sawC2Typed, sawC2AckFromTyped)
-	}
+	testassert.False(t, !sawC2Typed || !sawC2AckFromTyped, "case 2 (2xx typedNote): want RecordTyped(Reserved->Typed) and RecordAck(Typed->Acked), got typed=%v ackTyped=%v", sawC2Typed, sawC2AckFromTyped)
 
 	// Case 3 (PMQA-007 gatewayLostReply): typedNote commits on server (rev=2->3)
 	// with reply lost. Delivery must NOT step RecordTyped yet; initial ackedNote
@@ -407,24 +315,20 @@ func TestRecordAckProjectsReservedAndTypedSrvState(t *testing.T) {
 	deliverTraces := resetTraces()
 	for _, tr := range deliverTraces {
 		if tr.Machine == "workerdelivery" {
-			if _, ok := tr.Event.(workerdelivery.RecordTyped); ok {
-				t.Fatalf("RecordTyped must not fire when typedNote reply is lost: %+v", tr)
-			}
+			_, ok := tr.Event.(workerdelivery.RecordTyped)
+			testassert.False(t, ok, "RecordTyped must not fire when typedNote reply is lost: %+v", tr)
 			if _, ok := tr.Event.(workerdelivery.RecordAck); ok {
 				t.Fatalf("RecordAck must not fire during delivery: %+v", tr)
 			}
 		}
 	}
-	if mid := rigLost.h.requests(rigLost.c)[0]; mid.Note != typedNote || mid.Revision != 3 {
-		t.Fatalf("gatewayLostReply must have committed typedNote at rev=3 on server, got %+v", mid)
-	}
+	mid := rigLost.h.requests(rigLost.c)[0]
+	testassert.False(t, mid.Note != typedNote || mid.Revision != 3, "gatewayLostReply must have committed typedNote at rev=3 on server, got %+v", mid)
 
 	rigLost.h.workAfter(0)
 	ackRoundTraces := resetTraces()
 	sends := rigLost.g.sendsOf(rigLost.r.ID, ackedNote)
-	if len(sends) != 2 || sends[0].status != http.StatusConflict || sends[1].status != http.StatusOK {
-		t.Fatalf("expected 409 then 200 fallback on ackedNote after lost typedNote reply, got %+v", sends)
-	}
+	testassert.False(t, len(sends) != 2 || sends[0].status != http.StatusConflict || sends[1].status != http.StatusOK, "expected 409 then 200 fallback on ackedNote after lost typedNote reply, got %+v", sends)
 	if sends[0].answer.ExpectedRevision != 2 || sends[1].answer.ExpectedRevision != 3 {
 		t.Fatalf("expected initial expRev=2 and fallback expRev=3, got %d and %d",
 			sends[0].answer.ExpectedRevision, sends[1].answer.ExpectedRevision)
@@ -450,26 +354,17 @@ func TestRecordAckProjectsReservedAndTypedSrvState(t *testing.T) {
 			before, _ := tr.Before.(workerdelivery.State)
 			after, _ := tr.Expected.(workerdelivery.State)
 			if _, ok := tr.Event.(workerdelivery.RecordTyped); ok {
-				if before.Srv != workerdelivery.SrvStateReserved || after.Srv != workerdelivery.SrvStateTyped {
-					t.Fatalf("unexpected RecordTyped transition in fallback: %+v", tr)
-				}
+				testassert.False(t, before.Srv != workerdelivery.SrvStateReserved || after.Srv != workerdelivery.SrvStateTyped, "unexpected RecordTyped transition in fallback: %+v", tr)
 				recordTypedIdx = i
 			}
 			if _, ok := tr.Event.(workerdelivery.RecordAck); ok {
-				if before.Srv == workerdelivery.SrvStateReserved {
-					t.Fatalf("speculative RecordAck from SrvStateReserved must not fire on lost typedNote reply: %+v", tr)
-				}
-				if !before.Delivered || before.Srv != workerdelivery.SrvStateTyped || after.Srv != workerdelivery.SrvStateAcked {
-					t.Fatalf("unexpected RecordAck transition after fallback: %+v", tr)
-				}
+				testassert.NotEq(t, before.Srv, workerdelivery.SrvStateReserved, "speculative RecordAck from SrvStateReserved must not fire on lost typedNote reply: %+v", tr)
+				testassert.False(t, !before.Delivered || before.Srv != workerdelivery.SrvStateTyped || after.Srv != workerdelivery.SrvStateAcked, "unexpected RecordAck transition after fallback: %+v", tr)
 				recordAckIdx = i
 			}
 		}
 	}
-	if revConflictIdx == -1 || fallbackIdx <= revConflictIdx || recordTypedIdx <= fallbackIdx || recordAckIdx <= recordTypedIdx {
-		t.Fatalf("expected kernel sequence SendRevConflict < FallbackResolve < RecordTyped(Reserved->Typed) < RecordAck(Typed->Acked), got indices rc=%d fb=%d rt=%d ra=%d",
-			revConflictIdx, fallbackIdx, recordTypedIdx, recordAckIdx)
-	}
+	testassert.False(t, revConflictIdx == -1 || fallbackIdx <= revConflictIdx || recordTypedIdx <= fallbackIdx || recordAckIdx <= recordTypedIdx, "expected kernel sequence SendRevConflict < FallbackResolve < RecordTyped(Reserved->Typed) < RecordAck(Typed->Acked), got indices rc=%d fb=%d rt=%d ra=%d", revConflictIdx, fallbackIdx, recordTypedIdx, recordAckIdx)
 
 	// Replaying the still-open typedNote attempt after backoff must settle via
 	// stored server receipt without emitting a duplicate RecordTyped or mutating rev=4.
@@ -477,17 +372,14 @@ func TestRecordAckProjectsReservedAndTypedSrvState(t *testing.T) {
 	replayTraces := resetTraces()
 	for _, tr := range replayTraces {
 		if tr.Machine == "workerdelivery" {
-			if _, ok := tr.Event.(workerdelivery.RecordTyped); ok {
-				t.Fatalf("replayed typedNote receipt after ack must not re-fire RecordTyped: %+v", tr)
-			}
+			_, ok := tr.Event.(workerdelivery.RecordTyped)
+			testassert.False(t, ok, "replayed typedNote receipt after ack must not re-fire RecordTyped: %+v", tr)
 		}
 	}
 	if got := rigLost.h.requests(rigLost.c)[0]; got.Note != ackedNote || got.Revision != 4 {
 		t.Fatalf("typedNote receipt replay mutated server state: %+v", got)
 	}
-	if len(rigLost.h.openAttempts(rigLost.c)) != 0 {
-		t.Fatalf("expected replay table drained after typedNote receipt replay, open=%+v", rigLost.h.openAttempts(rigLost.c))
-	}
+	testassert.Eq(t, len(rigLost.h.openAttempts(rigLost.c)), 0, "expected replay table drained after typedNote receipt replay, open=%+v", rigLost.h.openAttempts(rigLost.c))
 }
 
 func TestHistoricalAckReplayAfterHolderDoneDoesNotStepRecordAck(t *testing.T) {
@@ -518,9 +410,7 @@ func TestHistoricalAckReplayAfterHolderDoneDoesNotStepRecordAck(t *testing.T) {
 	decision, err := rigHolder.p.AnswerRequest(t.Context(), "", rigHolder.c.TaskID, rigHolder.r.ID, api.CollabAnswer{
 		ExpectedRevision: current.Revision, Status: api.RequestDone, Note: "holder handled the request",
 	}, *rigHolder.c.Claim())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	_ = resetTraces()
 
 	rigHolder.h.workAfter(answerBackoffFirst)
@@ -543,9 +433,7 @@ func TestHistoricalAckReplayAfterHolderDoneDoesNotStepRecordAck(t *testing.T) {
 				t.Fatalf("historical typed replay after holder done must not step RecordTyped: %+v", tr)
 			}
 			if _, ok := tr.Event.(workerdelivery.HolderFinish); ok {
-				if before.Srv != workerdelivery.SrvStateTyped || after.Srv != workerdelivery.SrvStateFinished {
-					t.Fatalf("unexpected HolderFinish transition during post-holder replay: %+v", tr)
-				}
+				testassert.False(t, before.Srv != workerdelivery.SrvStateTyped || after.Srv != workerdelivery.SrvStateFinished, "unexpected HolderFinish transition during post-holder replay: %+v", tr)
 				holderFinishCount++
 			}
 		case "workeranswerreplay":
@@ -558,18 +446,11 @@ func TestHistoricalAckReplayAfterHolderDoneDoesNotStepRecordAck(t *testing.T) {
 			}
 		}
 	}
-	if holderFinishCount != 1 {
-		t.Fatalf("expected exactly 1 HolderFinish(Typed->Finished) on post-holder replay, got %d", holderFinishCount)
-	}
-	if settleDropHolderFinalCount != 2 {
-		t.Fatalf("expected 2 SettleDrop(HolderFinal) events (typed + fallback), got %d", settleDropHolderFinalCount)
-	}
-	if got := rigHolder.h.requests(rigHolder.c)[0]; got.Status != decision.Status || got.Note != decision.Note || got.Revision != decision.Revision {
-		t.Fatalf("holder terminal answer must stay unchanged: got=%+v want=%+v", got, decision)
-	}
-	if len(rigHolder.h.openAttempts(rigHolder.c)) != 0 {
-		t.Fatalf("expected replay table drained after post-holder replay, open=%+v", rigHolder.h.openAttempts(rigHolder.c))
-	}
+	testassert.Eq(t, holderFinishCount, 1, "expected exactly 1 HolderFinish(Typed->Finished) on post-holder replay,")
+	testassert.Eq(t, settleDropHolderFinalCount, 2, "expected 2 SettleDrop(HolderFinal) events (typed + fallback),")
+	got := rigHolder.h.requests(rigHolder.c)[0]
+	testassert.False(t, got.Status != decision.Status || got.Note != decision.Note || got.Revision != decision.Revision, "holder terminal answer must stay unchanged: got=%+v want=%+v", got, decision)
+	testassert.Eq(t, len(rigHolder.h.openAttempts(rigHolder.c)), 0, "expected replay table drained after post-holder replay, open=%+v", rigHolder.h.openAttempts(rigHolder.c))
 
 	// Case B: same scenarioP setup WITHOUT holder answering done; live read
 	// confirms RequestAccepted with ackedNote, stepping RecordAck(Typed -> Acked)
@@ -587,26 +468,19 @@ func TestHistoricalAckReplayAfterHolderDoneDoesNotStepRecordAck(t *testing.T) {
 		}
 		before, _ := tr.Before.(workerdelivery.State)
 		after, _ := tr.Expected.(workerdelivery.State)
-		if _, ok := tr.Event.(workerdelivery.HolderFinish); ok {
-			t.Fatalf("active acked replay must not step HolderFinish: %+v", tr)
-		}
+		_, ok := tr.Event.(workerdelivery.HolderFinish)
+		testassert.False(t, ok, "active acked replay must not step HolderFinish: %+v", tr)
 		if _, ok := tr.Event.(workerdelivery.RecordTyped); ok {
 			t.Fatalf("active acked replay must not re-fire RecordTyped: %+v", tr)
 		}
 		if _, ok := tr.Event.(workerdelivery.RecordAck); ok {
-			if !before.Delivered || before.Srv != workerdelivery.SrvStateTyped || after.Srv != workerdelivery.SrvStateAcked {
-				t.Fatalf("unexpected RecordAck transition during active replay: %+v", tr)
-			}
+			testassert.False(t, !before.Delivered || before.Srv != workerdelivery.SrvStateTyped || after.Srv != workerdelivery.SrvStateAcked, "unexpected RecordAck transition during active replay: %+v", tr)
 			recordAckCount++
 		}
 	}
-	if recordAckCount != 1 {
-		t.Fatalf("expected exactly 1 RecordAck(Typed->Acked) on active replay, got %d", recordAckCount)
-	}
+	testassert.Eq(t, recordAckCount, 1, "expected exactly 1 RecordAck(Typed->Acked) on active replay,")
 	if got := rigActive.h.requests(rigActive.c)[0]; got.Status != api.RequestAccepted || got.Note != ackedNote {
 		t.Fatalf("expected server request to remain accepted/acked, got %+v", got)
 	}
-	if len(rigActive.h.openAttempts(rigActive.c)) != 0 {
-		t.Fatalf("expected replay table drained after active replay, open=%+v", rigActive.h.openAttempts(rigActive.c))
-	}
+	testassert.Eq(t, len(rigActive.h.openAttempts(rigActive.c)), 0, "expected replay table drained after active replay, open=%+v", rigActive.h.openAttempts(rigActive.c))
 }

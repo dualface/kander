@@ -3,14 +3,32 @@
 package worker
 
 import (
-	"os"
+	"context"
 	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 	"golang.org/x/sys/windows"
 )
+
+// The registration outlives the thread that made it, and the watcher ends with its context.
+func TestRegistryWatcherIsThreadAgnosticAndStops(t *testing.T) {
+	testassert.NotEq(t, registryNotifyFilter&windows.REG_NOTIFY_THREAD_AGNOSTIC, 0, "the registry notification is tied to its thread")
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- watchRegistryEnvironment(ctx, func() {}) }()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		testassert.NoErr(t, err, "watcher")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the watcher did not stop")
+	}
+}
 
 // TestWriteExecutableWaitsForABusyHandle pins the race behind the intermittent
 // "Access is denied" of the replacement helper: the worker opens the
@@ -37,26 +55,16 @@ func TestWriteExecutableWaitsForABusyHandle(t *testing.T) {
 			windows.FILE_ATTRIBUTE_NORMAL,
 			0,
 		)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		go func() {
 			time.Sleep(100 * time.Millisecond)
-			if err := windows.CloseHandle(handle); err != nil {
-				t.Error(err)
-			}
+			testassert.CheckNoErr(t, windows.CloseHandle(handle))
 		}()
 		started := time.Now()
 		r.writeExecutable("v2")
-		if waited := time.Since(started); waited < 100*time.Millisecond {
-			t.Fatalf("the replacement returned after %v, before the handle closed", waited)
-		}
-		got, err := os.ReadFile(r.exe)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(got) != "v2" {
-			t.Fatalf("got %q, want v2", got)
-		}
+		waited := time.Since(started)
+		testassert.False(t, waited < 100*time.Millisecond, "the replacement returned after %v, before the handle closed", waited)
+		got := []byte(testkit.ReadFile(t, r.exe))
+		testassert.Eq(t, string(got), "v2")
 	})
 }
