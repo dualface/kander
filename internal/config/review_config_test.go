@@ -1,16 +1,13 @@
 package config
 
 import (
-	"encoding/json"
-	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func TestNormalizeReviewersFlatAndScaled(t *testing.T) {
@@ -19,9 +16,9 @@ func TestNormalizeReviewersFlatAndScaled(t *testing.T) {
 	testassert.NoErr(t, err)
 	for _, scale := range TaskScales {
 		roles, ok := normalized[scale].(map[string]any)
-		if !ok || roles["PM"] != "claude" || roles["QA"] != "codex" {
-			t.Fatalf("%s=%v", scale, normalized[scale])
-		}
+		testassert.True(t, ok, "%s=%v", scale, normalized[scale])
+		testassert.Eq(t, roles["PM"], any("claude"))
+		testassert.Eq(t, roles["QA"], any("codex"))
 	}
 
 	scaled := map[string]any{
@@ -30,47 +27,48 @@ func TestNormalizeReviewersFlatAndScaled(t *testing.T) {
 	}
 	again, err := NormalizeReviewers(scaled)
 	testassert.NoErr(t, err)
-	testassert.False(t, !reflect.DeepEqual(again["large"], scaled["large"]) || !reflect.DeepEqual(again["small"], scaled["small"]), "scaled changed: %#v", again)
+	testassert.DeepEq(t, again["large"], scaled["large"])
+	testassert.DeepEq(t, again["small"], scaled["small"])
 	testassert.Err(t, testassert.ErrOf(NormalizeReviewers(map[string]any{"large": map[string]any{}, "PM": "codex"})), "mixed keys must fail")
 }
 
 func TestValidateReviewersRewritesFlatOnLoad(t *testing.T) {
 	setupHome(t)
-	raw := minimalPayload(map[string]any{
-		"reviewers": map[string]any{
-			"PM": "claude", "QA": "codex", "CSA": "codex", "Hacker": "codex",
-		},
-	})
-	data, err := json.Marshal(raw)
-	testassert.NoErr(t, err)
-	cfg, err := ValidateJSON(data)
-	testassert.NoErr(t, err)
-	testassert.False(t, ReviewerFor(cfg, "large", "PMQA") != "claude" || ReviewerFor(cfg, "small", "PMQA") != "claude", "flat reviewers not expanded: %#v", cfg.Reviewers)
+	cfg := mustValidateJSON(t, testkit.MarshalJSON(t, minimalPayload(map[string]any{
+		"reviewers": map[string]any{"PM": "claude", "QA": "codex", "CSA": "codex", "Hacker": "codex"},
+	})))
+	testassert.Eq(t, ReviewerFor(cfg, "large", "PMQA"), "claude")
+	testassert.Eq(t, ReviewerFor(cfg, "small", "PMQA"), "claude")
 }
 
 func TestReviewModelForPrefersScaleKeys(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Models.ReviewRoles["PMQA"] = map[string]string{
-		"model": "shared", "effort": "low",
-		"large_model": "large-only", "large_effort": "high",
+		"model": "shared", "effort": "low", "large_model": "large-only", "large_effort": "high",
 	}
 	model, effort := ReviewModelFor(cfg, "codex", "PMQA", "large")
-	testassert.False(t, model != "large-only" || effort != "high", "large=%s/%s", model, effort)
+	testassert.Eq(t, model, "large-only")
+	testassert.Eq(t, effort, "high")
 	model, effort = ReviewModelFor(cfg, "codex", "PMQA", "small")
-	testassert.False(t, model != "shared" || effort != "low", "small fallback=%s/%s", model, effort)
+	testassert.Eq(t, model, "shared")
+	testassert.Eq(t, effort, "low")
 }
 
 func TestReviewModeSchema(t *testing.T) {
-	cfg, err := Validate(minimalPayload(nil))
-	testassert.False(t, err != nil || ReviewModeFor(cfg, "large") != ReviewModeSeparate || ReviewModeFor(cfg, "small") != ReviewModeSeparate, "missing key: %v %v", cfg.ReviewMode, err)
-	cfg, err = Validate(minimalPayload(map[string]any{"review_mode": map[string]any{"small": "combined"}}))
-	testassert.False(t, err != nil || ReviewModeFor(cfg, "large") != ReviewModeSeparate || ReviewModeFor(cfg, "small") != ReviewModeCombined, "small combined: %v %v", cfg.ReviewMode, err)
+	cfg := mustValidate(t, minimalPayload(nil))
+	testassert.Eq(t, ReviewModeFor(cfg, "large"), ReviewModeSeparate)
+	testassert.Eq(t, ReviewModeFor(cfg, "small"), ReviewModeSeparate)
+
+	cfg = mustValidate(t, minimalPayload(map[string]any{"review_mode": map[string]any{"small": "combined"}}))
+	testassert.Eq(t, ReviewModeFor(cfg, "large"), ReviewModeSeparate)
+	testassert.Eq(t, ReviewModeFor(cfg, "small"), ReviewModeCombined)
+
 	for _, value := range []any{"combined", map[string]any{"large": "merged"}, map[string]any{"small": true}} {
 		testassert.ErrContains(t, testassert.ErrOf(Validate(minimalPayload(map[string]any{"review_mode": value}))), "review_mode", "accepted %v", value)
 	}
 	// A scale this version does not know is ignored and reported, never refused.
-	cfg, err = Validate(minimalPayload(map[string]any{"review_mode": map[string]any{"large": "combined", "huge": "combined"}}))
-	testassert.False(t, err != nil || ReviewModeFor(cfg, "large") != ReviewModeCombined, "unknown scale: %v %v", cfg.ReviewMode, err)
+	cfg = mustValidate(t, minimalPayload(map[string]any{"review_mode": map[string]any{"large": "combined", "huge": "combined"}}))
+	testassert.Eq(t, ReviewModeFor(cfg, "large"), ReviewModeCombined)
 	testassert.True(t, slices.ContainsFunc(cfg.Ignored, func(item Ignored) bool { return item.PathString() == "review_mode.huge" }), "ignored=%v", cfg.Ignored)
 	testassert.Eq(t, ReviewModeFor(nil, "large"), ReviewModeSeparate, "nil config is not separate")
 }
@@ -81,35 +79,31 @@ func TestRepairWritesReviewMode(t *testing.T) {
 		{`{"language":"en","review_mode":{"large":"merged"}}`, ReviewModeSeparate, ReviewModeSeparate},
 		{`{"language":"en","review_mode":{"large":"combined","small":"separate"}}`, ReviewModeCombined, ReviewModeSeparate},
 	} {
-		path := filepath.Join(t.TempDir(), "config.json")
-		t.Setenv(EnvConfig, path)
-		testassert.NoErr(t, os.WriteFile(path, []byte(tc.file), 0o644))
-		if _, _, err := Repair(nil); err != nil {
-			t.Fatal(err)
-		}
-		data, err := os.ReadFile(path)
-		testassert.False(t, err != nil || !strings.Contains(string(data), `"review_mode"`), "%s: saved %s %v", tc.file, data, err)
-		saved, err := Load(false)
-		testassert.False(t, err != nil || ReviewModeFor(saved, "large") != tc.large || ReviewModeFor(saved, "small") != tc.small, "%s: saved %v %v", tc.file, saved.ReviewMode, err)
+		path := writeRawScope(t, tc.file)
+		mustRepair(t)
+		testassert.Contains(t, testkit.ReadFile(t, path), `"review_mode"`, tc.file)
+		saved := mustLoad(t, false)
+		testassert.Eq(t, ReviewModeFor(saved, "large"), tc.large, tc.file)
+		testassert.Eq(t, ReviewModeFor(saved, "small"), tc.small, tc.file)
 	}
 }
 
 func TestReviewModeOverlayFormatAndPolicy(t *testing.T) {
 	setupHome(t)
-	scope := DefaultConfig()
-	scope.WelcomeComplete = true
+	scope := completeDefaultConfig()
 	merged, err := MergeScopeAndOverlay(scope, map[string]any{"review_mode": map[string]any{"large": "combined"}})
-	testassert.False(t, err != nil || ReviewModeFor(merged, "large") != ReviewModeCombined || ReviewModeFor(merged, "small") != ReviewModeSeparate || ReviewModeFor(scope, "large") != ReviewModeSeparate, "overlay: %v %v", merged.ReviewMode, err)
-	lines, err := FormatConfigLines(merged, "")
 	testassert.NoErr(t, err)
-	joined := strings.Join(lines, "\n")
+	testassert.Eq(t, ReviewModeFor(merged, "large"), ReviewModeCombined)
+	testassert.Eq(t, ReviewModeFor(merged, "small"), ReviewModeSeparate)
+	testassert.Eq(t, ReviewModeFor(scope, "large"), ReviewModeSeparate)
+
+	joined := mustFormatLines(t, merged)
 	for _, want := range []string{Text("config.review_mode") + " " + Text("config.large") + ": combined", Text("config.review_mode") + " " + Text("config.small") + ": separate"} {
-		testassert.Contains(t, joined, want, "format missing %q:\n%s", want, joined)
+		testassert.Contains(t, joined, want, "format missing %q", want)
 	}
 	testassert.False(t, slices.Contains(PolicyKeys, "review_mode"), "review_mode is a project policy key")
-	if _, problems := parsePolicyValues([]byte(`{"git":{"branch_mode":"main-develop"},"review_stages":{"large":{"PMQA":"auto","Security":"auto"},"small":{"PMQA":"auto","Security":"auto"}},"agent_language":"en","issue":{"result_on_done":"auto"},"review_mode":{"large":"combined"}}`)); !slices.Contains(problems.Unknown, "review_mode") {
-		t.Fatalf("policy accepted review_mode: %+v", problems)
-	}
+	_, problems := parsePolicyValues([]byte(`{"git":{"branch_mode":"main-develop"},"review_stages":{"large":{"PMQA":"auto","Security":"auto"},"small":{"PMQA":"auto","Security":"auto"}},"agent_language":"en","issue":{"result_on_done":"auto"},"review_mode":{"large":"combined"}}`))
+	testassert.True(t, slices.Contains(problems.Unknown, "review_mode"), "policy accepted review_mode: %+v", problems)
 }
 
 func TestReviewLastMessageReportDeclarations(t *testing.T) {
@@ -120,9 +114,7 @@ func TestReviewLastMessageReportDeclarations(t *testing.T) {
 		}
 	}
 	slices.Sort(declared)
-	if want := []string{"agy", "claude", "cursor", "droid", "grok", "kimi"}; !slices.Equal(declared, want) {
-		t.Fatalf("built-in definitions declaring last_message_report: %v, want %v", declared, want)
-	}
+	testassert.DeepEq(t, declared, []string{"agy", "claude", "cursor", "droid", "grok", "kimi"})
 	for _, name := range declared {
 		testassert.True(t, ReviewLastMessageReport(name), "%s: lookup disagrees with the definition", name)
 	}
@@ -130,34 +122,22 @@ func TestReviewLastMessageReportDeclarations(t *testing.T) {
 }
 
 func TestCodexDeclaresReviewWindowsReadGroups(t *testing.T) {
-	if got := ReviewWindowsReadGroups("codex"); !slices.Equal(got, []string{"CodexSandboxUsers"}) {
-		t.Fatalf("codex groups = %v", got)
-	}
+	testassert.DeepEq(t, ReviewWindowsReadGroups("codex"), []string{"CodexSandboxUsers"})
 	for _, name := range EmbeddedAgentNames() {
-		if name == "codex" {
-			continue
-		}
-		if got := ReviewWindowsReadGroups(name); len(got) != 0 {
-			t.Fatalf("%s unexpectedly declares review read groups: %v", name, got)
+		if name != "codex" {
+			testassert.Len(t, ReviewWindowsReadGroups(name), 0, "%s unexpectedly declares review read groups", name)
 		}
 	}
 	testassert.Nil(t, ReviewWindowsReadGroups("no-such-agent"), "unknown agent resolved groups")
 	returned := ReviewWindowsReadGroups("codex")
 	returned[0] = "Users"
-	if got := ReviewWindowsReadGroups("codex"); got[0] != "CodexSandboxUsers" {
-		t.Fatalf("caller mutation leaked into built-in table: %v", got)
-	}
+	testassert.Eq(t, ReviewWindowsReadGroups("codex")[0], "CodexSandboxUsers", "caller mutation leaked into built-in table")
 }
 
 func TestReviewWindowsReadGroupsRejectedInAgentJSON(t *testing.T) {
 	doc := minimalExternalAgentDoc("demo")
 	doc["review_windows_read_groups"] = []string{"Users"}
-	data, _ := json.Marshal(doc)
-	_, _, err := loadEmbeddedAgentsFrom(fstest.MapFS{
-		"index.json": &fstest.MapFile{Data: []byte(`["demo"]`)},
-		"demo.json":  &fstest.MapFile{Data: data},
-	})
-	testassert.ErrContains(t, err, "review_windows_read_groups", "review_windows_read_groups must be rejected by strict decoder")
+	testassert.ErrContains(t, testassert.ErrOf(loadEmbeddedDoc(t, "demo", doc)), "review_windows_read_groups", "review_windows_read_groups must be rejected by strict decoder")
 }
 
 func TestCombinedReviewOverlayModelOwnership(t *testing.T) {
@@ -166,19 +146,15 @@ func TestCombinedReviewOverlayModelOwnership(t *testing.T) {
 		"large": {"agent": "codex", "model": "global-combined", "effort": "medium"},
 	}
 	cfg.Models.ReviewRoles["PMQA"]["small_model"] = "legacy-small"
-	raw, err := DocumentFromConfig(cfg)
-	testassert.NoErr(t, err)
-	overlay := map[string]any{
+	merged := mustMergeOverlayOnRaw(t, mustDocument(t, cfg), map[string]any{
 		"combined_review": map[string]any{"large": map[string]any{"agent": "claude", "effort": "low"}},
-	}
-	merged, err := MergeOverlayOnRaw(raw, overlay)
-	testassert.NoErr(t, err)
+	})
 	model, effort := ReviewModelFor(merged, "claude", CombinedReviewRole, "large")
-	testassert.False(t, model != merged.Models.Review["claude"]["model"] || effort != "low", "combined settings = %q, %q", model, effort)
+	testassert.Eq(t, model, merged.Models.Review["claude"]["model"])
+	testassert.Eq(t, effort, "low")
 	smallReviewer := ReviewerFor(merged, "small", CombinedReviewRole)
-	if model, _ := ReviewModelFor(merged, smallReviewer, CombinedReviewRole, "small"); model != "legacy-small" {
-		t.Fatalf("legacy fallback model = %q", model)
-	}
+	model, _ = ReviewModelFor(merged, smallReviewer, CombinedReviewRole, "small")
+	testassert.Eq(t, model, "legacy-small")
 }
 
 func TestRepairKeepsValidCombinedReviewScale(t *testing.T) {
@@ -189,12 +165,10 @@ func TestRepairKeepsValidCombinedReviewScale(t *testing.T) {
 		"small": map[string]any{"agent": "claude", "model": "small-combined"},
 	}
 	writeScope(t, doc)
-	repaired, _, err := Repair(nil)
-	testassert.NoErr(t, err)
-	if got := repaired.CombinedReview["small"]; got["agent"] != "claude" || got["model"] != "small-combined" {
-		t.Fatalf("lost valid scale: %v", repaired.CombinedReview)
-	}
-	testassert.NoKey(t, repaired.CombinedReview, "large", "invalid scale was retained: %v", repaired.CombinedReview)
+	repaired, _ := mustRepair(t)
+	testassert.Eq(t, repaired.CombinedReview["small"]["agent"], "claude")
+	testassert.Eq(t, repaired.CombinedReview["small"]["model"], "small-combined")
+	testassert.NoKey(t, repaired.CombinedReview, "large", "invalid scale was retained")
 }
 
 func TestReviewModelBindingResolution(t *testing.T) {
@@ -214,7 +188,8 @@ func TestReviewModelBindingResolution(t *testing.T) {
 				"model": "legacy-model", "effort": "legacy-effort", "large_agent": tc.owner,
 			}
 			model, effort := ReviewModelFor(cfg, tc.selected, "PMQA", "large")
-			testassert.False(t, model != tc.model || effort != tc.effort, "got %q/%q, want %q/%q", model, effort, tc.model, tc.effort)
+			testassert.Eq(t, model, tc.model)
+			testassert.Eq(t, effort, tc.effort)
 		})
 	}
 }
@@ -237,20 +212,19 @@ func TestReviewModelOverlayOwnership(t *testing.T) {
 				"model": "old-shared", "effort": "old-effort",
 				"large_model": "old-large", "large_effort": "old-large-effort",
 			}
-			scope, err := DocumentFromConfig(cfg)
-			testassert.NoErr(t, err)
 			overlay := map[string]any{}
 			OverlaySet(overlay, "grok", "reviewers", "large", "PMQA")
 			if tc.fields != nil {
 				OverlaySet(overlay, tc.fields, "models", "review_roles", "PMQA")
 			}
-			merged, err := MergeOverlayOnRaw(scope, overlay)
-			testassert.NoErr(t, err)
+			merged := mustMergeOverlayOnRaw(t, mustDocument(t, cfg), overlay)
 			model, effort := ReviewModelFor(merged, "grok", "PMQA", "large")
-			testassert.False(t, model != tc.wantModel || effort != tc.wantEffort, "got %q/%q, want %q/%q", model, effort, tc.wantModel, tc.wantEffort)
+			testassert.Eq(t, model, tc.wantModel)
+			testassert.Eq(t, effort, tc.wantEffort)
 			if tc.name != "legacy shared project model" {
 				model, effort = ReviewModelFor(merged, "codex", "PMQA", "small")
-				testassert.False(t, model != "old-shared" || effort != "old-effort", "other scale changed: %s/%s", model, effort)
+				testassert.Eq(t, model, "old-shared", "other scale changed")
+				testassert.Eq(t, effort, "old-effort", "other scale changed")
 			}
 		})
 	}
@@ -261,9 +235,7 @@ func TestReviewModelBindingValidationAndRoundTrip(t *testing.T) {
 		t.Run(owner, func(t *testing.T) {
 			cfg := DefaultConfig()
 			cfg.Models.ReviewRoles["PMQA"]["large_agent"] = owner
-			data, err := json.Marshal(cfg)
-			testassert.NoErr(t, err)
-			got, err := ValidateJSON(data)
+			got, err := ValidateJSON(testkit.MarshalJSON(t, cfg))
 			if !ValidAgentName(owner) {
 				testassert.Err(t, err, "invalid binding accepted")
 				return
@@ -280,10 +252,9 @@ func TestBoundProjectFieldInheritsCompatibleLegacyGlobal(t *testing.T) {
 	overlay := map[string]any{}
 	OverlaySet(overlay, "codex", "models", "review_roles", "PMQA", "large_agent")
 	OverlaySet(overlay, "low", "models", "review_roles", "PMQA", "large_effort")
-	merged, err := ApplyOverlay(cfg, overlay)
-	testassert.NoErr(t, err)
-	model, effort := ReviewModelFor(merged, "codex", "PMQA", "large")
-	testassert.False(t, model != "global-custom" || effort != "low", "compatible inheritance lost: %s/%s", model, effort)
+	model, effort := ReviewModelFor(mustApplyOverlay(t, cfg, overlay), "codex", "PMQA", "large")
+	testassert.Eq(t, model, "global-custom")
+	testassert.Eq(t, effort, "low")
 }
 
 func TestLegacyProjectSharedValuesSurviveGlobalBinding(t *testing.T) {
@@ -295,14 +266,11 @@ func TestLegacyProjectSharedValuesSurviveGlobalBinding(t *testing.T) {
 				cfg.Models.ReviewRoles["PMQA"]["large_"+field] = global
 				overlay := map[string]any{}
 				OverlaySet(overlay, "project-shared", "models", "review_roles", "PMQA", field)
-				before, err := ApplyOverlay(cfg, overlay)
-				testassert.NoErr(t, err)
-				wantModel, wantEffort := ReviewModelFor(before, "grok", "PMQA", "large")
+				wantModel, wantEffort := ReviewModelFor(mustApplyOverlay(t, cfg, overlay), "grok", "PMQA", "large")
 				cfg.Models.ReviewRoles["PMQA"]["large_agent"] = "grok"
-				after, err := ApplyOverlay(cfg, overlay)
-				testassert.NoErr(t, err)
-				model, effort := ReviewModelFor(after, "grok", "PMQA", "large")
-				testassert.False(t, model != wantModel || effort != wantEffort, "binding changed %s/%s to %s/%s", wantModel, wantEffort, model, effort)
+				model, effort := ReviewModelFor(mustApplyOverlay(t, cfg, overlay), "grok", "PMQA", "large")
+				testassert.Eq(t, model, wantModel)
+				testassert.Eq(t, effort, wantEffort)
 			})
 		}
 	}
@@ -310,32 +278,29 @@ func TestLegacyProjectSharedValuesSurviveGlobalBinding(t *testing.T) {
 
 func TestValidateReviewStagesScaledAndFlat(t *testing.T) {
 	setupHome(t)
-	scaled := map[string]any{
-		"large": map[string]any{"PM": "required", "QA": "auto"},
-		"small": map[string]any{"PM": "skip", "CSA": "skip", "Hacker": "skip", "QA": "auto"},
-	}
-	validated, err := Validate(minimalPayload(map[string]any{"review_stages": scaled}))
-	testassert.NoErr(t, err)
-	if validated.ReviewStages["large"]["PMQA"] != "required" || validated.ReviewStages["large"]["Security"] != "auto" {
-		t.Fatalf("large=%v", validated.ReviewStages["large"])
-	}
-	if validated.ReviewStages["small"]["PMQA"] != "auto" || validated.ReviewStages["small"]["Security"] != "skip" {
-		t.Fatalf("small=%v", validated.ReviewStages["small"])
-	}
+	validated := mustValidate(t, minimalPayload(map[string]any{
+		"review_stages": map[string]any{
+			"large": map[string]any{"PM": "required", "QA": "auto"},
+			"small": map[string]any{"PM": "skip", "CSA": "skip", "Hacker": "skip", "QA": "auto"},
+		},
+	}))
+	testassert.Eq(t, validated.ReviewStages["large"]["PMQA"], "required")
+	testassert.Eq(t, validated.ReviewStages["large"]["Security"], "auto")
+	testassert.Eq(t, validated.ReviewStages["small"]["PMQA"], "auto")
+	testassert.Eq(t, validated.ReviewStages["small"]["Security"], "skip")
 
-	flat := map[string]any{"PM": "required", "CSA": "skip"}
-	validated, err = Validate(minimalPayload(map[string]any{"review_stages": flat}))
-	testassert.NoErr(t, err)
+	validated = mustValidate(t, minimalPayload(map[string]any{
+		"review_stages": map[string]any{"PM": "required", "CSA": "skip"},
+	}))
 	for _, scale := range TaskScales {
-		if validated.ReviewStages[scale]["PMQA"] != "required" || validated.ReviewStages[scale]["Security"] != "skip" {
-			t.Fatalf("%s=%v", scale, validated.ReviewStages[scale])
-		}
+		testassert.Eq(t, validated.ReviewStages[scale]["PMQA"], "required", scale)
+		testassert.Eq(t, validated.ReviewStages[scale]["Security"], "skip", scale)
 	}
 }
 
 func TestValidateReviewStagesRejectsInvalidAndMixed(t *testing.T) {
 	setupHome(t)
-	cases := []struct {
+	for _, tc := range []struct {
 		name     string
 		stages   any
 		fragment string
@@ -344,46 +309,32 @@ func TestValidateReviewStagesRejectsInvalidAndMixed(t *testing.T) {
 		{"mixed", map[string]any{"large": map[string]any{"PM": "auto"}, "PM": "auto"}, "PM, large"},
 		{"not object", "auto", "必须是 JSON object"},
 		{"scale not object", map[string]any{"large": "auto"}, "review_stages.large"},
-	}
-	for _, tc := range cases {
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := Validate(minimalPayload(map[string]any{"review_stages": tc.stages}))
-			if err == nil || !strings.Contains(err.Error(), tc.fragment) {
-				t.Fatalf("err=%v want %s", err, tc.fragment)
-			}
+			testassert.ErrContains(t, testassert.ErrOf(Validate(minimalPayload(map[string]any{"review_stages": tc.stages}))), tc.fragment)
 		})
 	}
 }
 
 func TestValidateReviewStagesFillsMissingWithRoleDefaults(t *testing.T) {
 	setupHome(t)
-	missingSection, err := Validate(minimalPayload(nil))
-	testassert.NoErr(t, err)
+	missingSection := mustValidate(t, minimalPayload(nil))
 	for _, scale := range TaskScales {
 		for _, role := range ReviewRoles {
-			if missingSection.ReviewStages[scale][role] != "auto" {
-				t.Fatalf("missing section %s.%s=%s", scale, role, missingSection.ReviewStages[scale][role])
-			}
+			testassert.Eq(t, missingSection.ReviewStages[scale][role], "auto", "missing section %s.%s", scale, role)
 		}
 	}
-
-	oneScale, err := Validate(minimalPayload(map[string]any{
+	oneScale := mustValidate(t, minimalPayload(map[string]any{
 		"review_stages": map[string]any{"large": map[string]any{"PM": "required"}},
 	}))
-	testassert.NoErr(t, err)
-	testassert.Eq(t, oneScale.ReviewStages["large"]["PMQA"], "required", oneScale.ReviewStages)
-	if oneScale.ReviewStages["small"]["PMQA"] != "auto" {
-		t.Fatalf("missing scale must default to auto, got %v", oneScale.ReviewStages["small"])
-	}
+	testassert.Eq(t, oneScale.ReviewStages["large"]["PMQA"], "required")
+	testassert.Eq(t, oneScale.ReviewStages["small"]["PMQA"], "auto", "missing scale must default to auto")
 
-	oneRole, err := Validate(minimalPayload(map[string]any{
-		"review_stages": map[string]any{
-			"large": map[string]any{"PM": "skip"},
-			"small": map[string]any{"QA": "required"},
-		},
+	oneRole := mustValidate(t, minimalPayload(map[string]any{
+		"review_stages": map[string]any{"large": map[string]any{"PM": "skip"}, "small": map[string]any{"QA": "required"}},
 	}))
-	testassert.NoErr(t, err)
-	testassert.False(t, oneRole.ReviewStages["large"]["PMQA"] != "skip" || oneRole.ReviewStages["small"]["PMQA"] != "required", oneRole.ReviewStages)
+	testassert.Eq(t, oneRole.ReviewStages["large"]["PMQA"], "skip")
+	testassert.Eq(t, oneRole.ReviewStages["small"]["PMQA"], "required")
 }
 
 func TestNormalizeReviewStages(t *testing.T) {
@@ -392,22 +343,21 @@ func TestNormalizeReviewStages(t *testing.T) {
 	testassert.NoErr(t, err)
 	for _, scale := range TaskScales {
 		roles, ok := flat[scale].(map[string]any)
-		if !ok || roles["PM"] != "required" || roles["QA"] != "skip" {
-			t.Fatalf("%s=%v", scale, flat[scale])
-		}
+		testassert.True(t, ok, "%s=%v", scale, flat[scale])
+		testassert.Eq(t, roles["PM"], any("required"))
+		testassert.Eq(t, roles["QA"], any("skip"))
 	}
 
 	scaledIn := map[string]any{"large": map[string]any{"PM": "required"}, "small": map[string]any{"QA": "auto"}}
 	scaled, err := NormalizeReviewStages(scaledIn)
 	testassert.NoErr(t, err)
-	testassert.False(t, !reflect.DeepEqual(scaled["large"], scaledIn["large"]) || !reflect.DeepEqual(scaled["small"], scaledIn["small"]), "%v", scaled)
+	testassert.DeepEq(t, scaled["large"], scaledIn["large"])
+	testassert.DeepEq(t, scaled["small"], scaledIn["small"])
 	scaledIn["large"].(map[string]any)["PM"] = "skip"
-	testassert.Eq(t, scaled["large"].(map[string]any)["PM"], "required", "NormalizeReviewStages must copy the raw object")
+	testassert.Eq(t, scaled["large"].(map[string]any)["PM"], any("required"), "NormalizeReviewStages must copy the raw object")
 
-	_, err = NormalizeReviewStages(map[string]any{"large": map[string]any{"PM": "auto"}, "PM": "skip"})
-	testassert.ErrContains(t, err, "PM, large", "mixed")
-	_, err = NormalizeReviewStages("auto")
-	testassert.ErrContains(t, err, "必须是 JSON object", "not object")
+	testassert.ErrContains(t, testassert.ErrOf(NormalizeReviewStages(map[string]any{"large": map[string]any{"PM": "auto"}, "PM": "skip"})), "PM, large", "mixed")
+	testassert.ErrContains(t, testassert.ErrOf(NormalizeReviewStages("auto")), "必须是 JSON object", "not object")
 }
 
 func TestReviewStageFor(t *testing.T) {
@@ -415,26 +365,26 @@ func TestReviewStageFor(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ReviewStages["large"]["PMQA"] = "required"
 	cfg.ReviewStages["small"]["PMQA"] = "skip"
-	got, err := ReviewStageFor(cfg, "large", "PMQA")
-	if err != nil || got != "required" {
-		t.Fatal(got, err)
-	}
-	got, err = ReviewStageFor(cfg, "small", "PMQA")
-	if err != nil || got != "skip" {
-		t.Fatal(got, err)
-	}
-	got, err = ReviewStageFor(cfg, "small", "Security")
-	if err != nil || got != "auto" {
-		t.Fatal(got, err)
-	}
-	if _, err := ReviewStageFor(cfg, "medium", "PMQA"); !IsError(err) {
-		t.Fatalf("unknown scale: %v", err)
-	}
-	if _, err := ReviewStageFor(cfg, "large", "Owner"); !IsError(err) {
-		t.Fatalf("unknown role: %v", err)
-	}
-	if _, err := ReviewStageFor(nil, "large", "PMQA"); !IsError(err) {
-		t.Fatalf("nil config: %v", err)
+	for _, tc := range []struct {
+		cfg         *Config
+		scale, role string
+		want        string
+		wantErr     bool
+	}{
+		{cfg, "large", "PMQA", "required", false},
+		{cfg, "small", "PMQA", "skip", false},
+		{cfg, "small", "Security", "auto", false},
+		{cfg, "medium", "PMQA", "", true},
+		{cfg, "large", "Owner", "", true},
+		{nil, "large", "PMQA", "", true},
+	} {
+		got, err := ReviewStageFor(tc.cfg, tc.scale, tc.role)
+		if tc.wantErr {
+			testassert.True(t, IsError(err), "%s.%s: got %v", tc.scale, tc.role, err)
+			continue
+		}
+		testassert.NoErr(t, err, "%s.%s", tc.scale, tc.role)
+		testassert.Eq(t, got, tc.want, "%s.%s", tc.scale, tc.role)
 	}
 }
 
@@ -442,24 +392,19 @@ func TestSaveRewritesFlatReviewStages(t *testing.T) {
 	root := setupHome(t)
 	path := filepath.Join(root, "config.json")
 	t.Setenv(EnvConfig, path)
-	validated, err := Validate(minimalPayload(map[string]any{
+	validated := mustValidate(t, minimalPayload(map[string]any{
 		"review_stages": map[string]any{"PM": "required", "CSA": "skip", "Hacker": "skip", "QA": "auto"},
 	}))
-	testassert.NoErr(t, err)
 	testassert.NoErr(t, testassert.ErrOf(Save(validated)))
-	data, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
-	var raw map[string]any
-	testassert.NoErr(t, json.Unmarshal(data, &raw))
+	raw := testkit.ReadJSON[map[string]any](t, path)
 	stages, ok := raw["review_stages"].(map[string]any)
-	if !ok {
-		t.Fatalf("review_stages=%T", raw["review_stages"])
-	}
-	testassert.NoKey(t, stages, "PM", "saved flat review_stages: %v", stages)
+	testassert.True(t, ok, "review_stages=%T", raw["review_stages"])
+	testassert.NoKey(t, stages, "PM", "saved flat review_stages")
 	large, _ := stages["large"].(map[string]any)
 	small, _ := stages["small"].(map[string]any)
-	testassert.DeepEq(t, large, small, "large=%v small=%v", large, small)
-	testassert.False(t, large["PMQA"] != "required" || large["Security"] != "skip", "saved roles=%v", large)
+	testassert.DeepEq(t, large, small)
+	testassert.Eq(t, large["PMQA"], any("required"))
+	testassert.Eq(t, large["Security"], any("skip"))
 }
 
 func TestFormatReviewStagesSummaryFoldsIdenticalScales(t *testing.T) {
@@ -468,25 +413,18 @@ func TestFormatReviewStagesSummaryFoldsIdenticalScales(t *testing.T) {
 	same["large"]["PMQA"] = "required"
 	same["small"]["PMQA"] = "required"
 	folded := FormatReviewStagesSummary(same)
-	testassert.False(t, len(folded) != 1 || !strings.Contains(folded[0], "PMQA=required"), "%v", folded)
-	cfg := DefaultConfig()
-	cfg.WelcomeComplete = true
+	testassert.Len(t, folded, 1)
+	testassert.Contains(t, folded[0], "PMQA=required")
+	cfg := completeDefaultConfig()
 	cfg.ReviewStages = same
-	lines, err := FormatConfigLines(cfg, "")
-	testassert.NoErr(t, err)
-	joined := strings.Join(lines, "\n")
-	testassert.Eq(t, strings.Count(joined, Text("config.review_stages")), 1, "identical scales must fold to one line:\n%s", joined)
+	testassert.Eq(t, strings.Count(mustFormatLines(t, cfg), Text("config.review_stages")), 1, "identical scales must fold to one line")
 
 	different := DefaultReviewStages()
 	different["large"]["PMQA"] = "required"
 	different["small"]["PMQA"] = "skip"
-	split := FormatReviewStagesSummary(different)
-	testassert.Eq(t, len(split), 2, "%v", split)
+	testassert.Len(t, FormatReviewStagesSummary(different), 2)
 	cfg.ReviewStages = different
-	lines, err = FormatConfigLines(cfg, "")
-	testassert.NoErr(t, err)
-	joined = strings.Join(lines, "\n")
-	testassert.Eq(t, strings.Count(joined, Text("config.review_stages")), 2, "different scales must use two lines:\n%s", joined)
+	testassert.Eq(t, strings.Count(mustFormatLines(t, cfg), Text("config.review_stages")), 2, "different scales must use two lines")
 }
 
 func TestLegacyFourRoleConfigFoldsWithoutUnknownRoleErrors(t *testing.T) {
@@ -494,46 +432,37 @@ func TestLegacyFourRoleConfigFoldsWithoutUnknownRoleErrors(t *testing.T) {
 	raw := minimalPayload(map[string]any{
 		"reviewers":     map[string]any{"PM": "claude", "QA": "codex", "CSA": "cursor", "Hacker": "codex"},
 		"review_stages": map[string]any{"PM": "required", "QA": "skip", "CSA": "auto", "Hacker": "required"},
-		"models": map[string]any{"review_roles": map[string]any{
-			"PM": map[string]any{"model": "original-pm"}, "CSA": map[string]any{"model": "original-csa"},
-		}},
+		"models":        map[string]any{"review_roles": map[string]any{"PM": map[string]any{"model": "original-pm"}, "CSA": map[string]any{"model": "original-csa"}}},
 	})
-	cfg, err := Validate(raw)
-	testassert.NoErr(t, err)
+	cfg := mustValidate(t, raw)
 	for _, scale := range TaskScales {
-		if got, err := ReviewStageFor(cfg, scale, "PMQA"); err != nil || got != "required" {
-			t.Fatalf("%s.PMQA=%s %v", scale, got, err)
+		for _, role := range ReviewRoles {
+			got, err := ReviewStageFor(cfg, scale, role)
+			testassert.NoErr(t, err)
+			testassert.Eq(t, got, "required", "%s.%s", scale, role)
 		}
-		if got, err := ReviewStageFor(cfg, scale, "Security"); err != nil || got != "required" {
-			t.Fatalf("%s.Security=%s %v", scale, got, err)
-		}
-		if ReviewerFor(cfg, scale, "PMQA") != "claude" || ReviewerFor(cfg, scale, "Security") != "cursor" {
-			t.Fatal("folded reviewers", cfg.Reviewers)
-		}
+		testassert.Eq(t, ReviewerFor(cfg, scale, "PMQA"), "claude")
+		testassert.Eq(t, ReviewerFor(cfg, scale, "Security"), "cursor")
 	}
-	if cfg.Models.ReviewRoles["PMQA"]["model"] != "original-pm" || cfg.Models.ReviewRoles["Security"]["model"] != "original-csa" {
-		t.Fatal("folded models", cfg.Models.ReviewRoles)
-	}
+	testassert.Eq(t, cfg.Models.ReviewRoles["PMQA"]["model"], "original-pm")
+	testassert.Eq(t, cfg.Models.ReviewRoles["Security"]["model"], "original-csa")
+
 	before := cloneRawObject(raw)
 	overlay := map[string]any{
 		"reviewers":     map[string]any{"large": map[string]any{"PMQA": "grok", "Security": "pi"}},
 		"review_stages": map[string]any{"large": map[string]any{"PMQA": "auto", "Security": "skip"}},
 		"models":        map[string]any{"review_roles": map[string]any{"PMQA": map[string]any{"large_model": "integrated-model", "large_effort": "high"}}},
 	}
-	merged, err := MergeOverlayOnRaw(raw, overlay)
-	testassert.NoErr(t, err)
+	merged := mustMergeOverlayOnRaw(t, raw, overlay)
 	testassert.DeepEq(t, raw, before, "overlay merge mutated the scope document")
-	if ReviewerFor(merged, "large", "PMQA") != "grok" || ReviewerFor(merged, "large", "Security") != "pi" {
-		t.Fatal("overlay reviewers", merged.Reviewers)
-	}
-	if merged.ReviewStages["large"]["PMQA"] != "auto" || merged.ReviewStages["large"]["Security"] != "skip" {
-		t.Fatal("overlay stages", merged.ReviewStages["large"])
-	}
-	if merged.ReviewStages["small"]["PMQA"] != "required" {
-		t.Fatal("small scale lost folded scope", merged.ReviewStages["small"])
-	}
+	testassert.Eq(t, ReviewerFor(merged, "large", "PMQA"), "grok")
+	testassert.Eq(t, ReviewerFor(merged, "large", "Security"), "pi")
+	testassert.Eq(t, merged.ReviewStages["large"]["PMQA"], "auto")
+	testassert.Eq(t, merged.ReviewStages["large"]["Security"], "skip")
+	testassert.Eq(t, merged.ReviewStages["small"]["PMQA"], "required", "small scale lost folded scope")
 	model, effort := ReviewModelFor(merged, "grok", "PMQA", "large")
-	testassert.False(t, model != "integrated-model" || effort != "high", "integrated model=%s/%s", model, effort)
+	testassert.Eq(t, model, "integrated-model")
+	testassert.Eq(t, effort, "high")
 }
 
 func TestSavedSharedModelWinsOverSizeDefaults(t *testing.T) {
@@ -558,15 +487,14 @@ func TestSavedSharedModelWinsOverSizeDefaults(t *testing.T) {
 			for _, tier := range ExecutionTiers {
 				testassert.Eq(t, KanbanModelFor(cfg.Models.Kanban["agy"], tier), "gemini-4-carbon", "agy %s", tier)
 			}
-			if _, model, _ := ResolveChat(cfg); model != "gemini-4-carbon" {
-				t.Fatalf("chat=%q", model)
-			}
+			_, chatModel, _ := ResolveChat(cfg)
+			testassert.Eq(t, chatModel, "gemini-4-carbon", "chat")
 			codex := cfg.Models.Kanban["codex"]
-			if hard, frontier, standard, routine := KanbanModelFor(codex, "hard"), KanbanModelFor(codex, "frontier"), KanbanModelFor(codex, "standard"), KanbanModelFor(codex, "routine"); hard != "explicit" || frontier != "explicit" || standard != "shared" || routine != "shared" {
-				t.Fatalf("codex hard=%q frontier=%q standard=%q routine=%q", hard, frontier, standard, routine)
-			}
-			want := DefaultModels().Kanban["cursor"]["hard_model"]
-			testassert.Eq(t, cfg.Models.Kanban["cursor"]["hard_model"], want, "cursor hard")
+			testassert.Eq(t, KanbanModelFor(codex, "hard"), "explicit")
+			testassert.Eq(t, KanbanModelFor(codex, "frontier"), "explicit")
+			testassert.Eq(t, KanbanModelFor(codex, "standard"), "shared")
+			testassert.Eq(t, KanbanModelFor(codex, "routine"), "shared")
+			testassert.Eq(t, cfg.Models.Kanban["cursor"]["hard_model"], DefaultModels().Kanban["cursor"]["hard_model"], "cursor hard")
 		})
 	}
 }

@@ -1,20 +1,17 @@
 package config
 
 import (
-	"encoding/json"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 // customAgent is a valid host-settings entry, the base the unknown-key cases extend.
-func customAgent() map[string]any {
-	return map[string]any{"config_dir": "~/my-claude"}
-}
+func customAgent() map[string]any { return map[string]any{"config_dir": "~/my-claude"} }
 
 func ignoredPaths(cfg *Config) []string {
 	var out []string
@@ -25,37 +22,13 @@ func ignoredPaths(cfg *Config) []string {
 	return out
 }
 
-func scopeDocument(t *testing.T) map[string]any {
-	t.Helper()
-	raw := defaultRaw(t)
-	raw["welcome_complete"] = true
-	return raw
-}
-
-func writeScope(t *testing.T, doc map[string]any) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "config.json")
-	t.Setenv(EnvConfig, path)
-	writeJSONFile(t, path, doc)
-	return path
-}
-
-func readScope(t *testing.T, path string) map[string]any {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
-	raw, err := decodeJSON(data)
-	testassert.NoErr(t, err)
-	return raw.(map[string]any)
-}
-
-func jsonPath(doc map[string]any, path ...string) (any, bool) { return OverlayGet(doc, path...) }
-
-// unknownCases injects one unknown key at every level the schema has.
-var unknownCases = []struct {
+type pathValue struct {
 	path  []string
 	value any
-}{
+}
+
+// unknownCases injects one unknown key at every level the schema has.
+var unknownCases = []pathValue{
 	{[]string{"future_top"}, map[string]any{"enabled": true}},
 	{[]string{"kanban_agents", "future_scale"}, "codex"},
 	{[]string{"tui", "future"}, 1},
@@ -78,6 +51,33 @@ var unknownCases = []struct {
 	{[]string{"agents", "claude", "future_key"}, map[string]any{"a": 1}},
 }
 
+// serverUnknownCases adds one unknown sub-key to each v2-only section.
+var serverUnknownCases = []pathValue{
+	{[]string{"server", "token"}, "secret-from-a-newer-version"},
+	{[]string{"project", "extra"}, map[string]any{"a": 1}},
+}
+
+func saveWriters() map[string]func(*Config) error {
+	return map[string]func(*Config) error{
+		"Save":            func(cfg *Config) error { _, err := Save(cfg); return err },
+		"SaveIfUnchanged": func(cfg *Config) error { _, err := SaveIfUnchanged(cfg, Clone(cfg)); return err },
+		"Update": func(*Config) error {
+			_, err := Update(func(c *Config) error { c.TUI.Columns = 3; return nil })
+			return err
+		},
+		"Repair": func(*Config) error { _, _, err := Repair(nil); return err },
+	}
+}
+
+func assertSavedPaths(t *testing.T, saved map[string]any, cases []pathValue) {
+	t.Helper()
+	for _, c := range cases {
+		got, ok := jsonPath(saved, c.path...)
+		testassert.True(t, ok, "%s lost after save", strings.Join(c.path, "."))
+		testassert.Eq(t, string(testkit.MarshalJSON(t, got)), string(testkit.MarshalJSON(t, c.value)), "%s changed", strings.Join(c.path, "."))
+	}
+}
+
 func documentWithUnknowns(t *testing.T) map[string]any {
 	t.Helper()
 	doc := scopeDocument(t)
@@ -88,66 +88,49 @@ func documentWithUnknowns(t *testing.T) map[string]any {
 	return doc
 }
 
+func documentWithServerUnknowns(t *testing.T, withKnown bool) map[string]any {
+	t.Helper()
+	doc := scopeDocument(t)
+	if withKnown {
+		doc["server"] = map[string]any{"url": "http://127.0.0.1:7979"}
+		doc["project"] = map[string]any{"name": "demo"}
+	}
+	for _, c := range serverUnknownCases {
+		OverlaySet(doc, c.value, c.path...)
+	}
+	return doc
+}
+
 func TestUnknownKeysAtEveryLevelAreIgnoredAndListed(t *testing.T) {
 	setupHome(t)
 	path := writeScope(t, documentWithUnknowns(t))
-	cfg, err := Load(false)
-	testassert.NoErr(t, err, "unknown keys must not fail the load")
+	cfg := mustLoad(t, false)
 	var want []string
 	for _, c := range unknownCases {
 		want = append(want, strings.Join(c.path, "."))
 	}
 	slices.Sort(want)
-	if got := ignoredPaths(cfg); !slices.Equal(got, want) {
-		t.Fatalf("ignored=%v\nwant   %v", got, want)
-	}
+	testassert.DeepEq(t, ignoredPaths(cfg), want)
+
 	// The unknown keys have no effect: the settings equal those of the same file without them.
 	clean := scopeDocument(t)
 	clean["agents"] = map[string]any{"claude": customAgent()}
 	writeJSONFile(t, path, clean)
-	base, err := Load(false)
-	testassert.NoErr(t, err)
+	base := mustLoad(t, false)
 	cfg.Ignored = nil
-	testassert.DeepEq(t, cfg, base, "unknown keys changed the settings:\n got %+v\nwant %+v", cfg, base)
+	testassert.DeepEq(t, cfg, base, "unknown keys changed the settings")
 }
 
 func TestSaveKeepsUnknownKeysAtEveryLevel(t *testing.T) {
 	setupHome(t)
 	path := writeScope(t, documentWithUnknowns(t))
-	for name, save := range map[string]func(*Config) error{
-		"Save": func(cfg *Config) error { _, err := Save(cfg); return err },
-		"SaveIfUnchanged": func(cfg *Config) error {
-			_, err := SaveIfUnchanged(cfg, Clone(cfg))
-			return err
-		},
-		"Update": func(cfg *Config) error {
-			_, err := Update(func(c *Config) error { c.TUI.Columns = 3; return nil })
-			return err
-		},
-		"Repair": func(*Config) error { _, _, err := Repair(nil); return err },
-	} {
+	for name, save := range saveWriters() {
 		t.Run(name, func(t *testing.T) {
 			writeJSONFile(t, path, documentWithUnknowns(t))
-			cfg, err := Load(false)
-			testassert.NoErr(t, err)
-			testassert.NoErr(t, save(cfg))
-			saved := readScope(t, path)
-			for _, c := range unknownCases {
-				got, ok := jsonPath(saved, c.path...)
-				if !ok {
-					t.Fatalf("%s lost after save", strings.Join(c.path, "."))
-				}
-				want, _ := json.Marshal(c.value)
-				have, _ := json.Marshal(got)
-				if string(want) != string(have) {
-					t.Fatalf("%s changed: %s != %s", strings.Join(c.path, "."), have, want)
-				}
-			}
-			reloaded, err := Load(false)
-			testassert.NoErr(t, err, "saved file does not load")
-			if len(reloaded.Ignored) != len(unknownCases) {
-				t.Fatalf("ignored after save=%v", ignoredPaths(reloaded))
-			}
+			testassert.NoErr(t, save(mustLoad(t, false)))
+			assertSavedPaths(t, readScope(t, path), unknownCases)
+			reloaded := mustLoad(t, false)
+			testassert.Len(t, reloaded.Ignored, len(unknownCases), "ignored after save=%v", ignoredPaths(reloaded))
 		})
 	}
 }
@@ -156,24 +139,18 @@ func TestSaveWithoutUnknownKeysKeepsTheEncodedFormat(t *testing.T) {
 	setupHome(t)
 	path := filepath.Join(t.TempDir(), "config.json")
 	t.Setenv(EnvConfig, path)
-	cfg := DefaultConfig()
-	cfg.WelcomeComplete = true
+	cfg := completeDefaultConfig()
 	testassert.NoErr(t, testassert.ErrOf(Save(cfg)))
 	want, err := encodeConfig(cfg)
 	testassert.NoErr(t, err)
-	got, err := os.ReadFile(path)
-	testassert.False(t, err != nil || string(got) != string(want), "a config without unknown keys is no longer written as before: %v", err)
+	testassert.Eq(t, testkit.ReadFile(t, path), string(want), "a config without unknown keys is no longer written as before")
 }
 
 func TestSaveKeepsKnownKeyOrderWhenAppendingUnknownKeys(t *testing.T) {
 	setupHome(t)
 	path := writeScope(t, documentWithUnknowns(t))
-	cfg, err := Load(false)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, testassert.ErrOf(Save(cfg)))
-	data, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
-	text := string(data)
+	testassert.NoErr(t, testassert.ErrOf(Save(mustLoad(t, false))))
+	text := testkit.ReadFile(t, path)
 	testassert.False(t, strings.Index(text, `"schema_version"`) > strings.Index(text, `"welcome_complete"`) ||
 		strings.Index(text, `"welcome_complete"`) > strings.Index(text, `"kanban_agent"`) ||
 		strings.Index(text, `"future_top"`) < strings.Index(text, `"tui"`), "known keys must keep their order and unknown keys follow them:\n%s", text)
@@ -188,11 +165,8 @@ func TestLegacyKeysCountAsKnown(t *testing.T) {
 	models["review_roles"] = map[string]any{"PM": map[string]any{"model": "m"}, "Hacker": map[string]any{"effort": "high"}}
 	models["kanban"].(map[string]any)["codex"].(map[string]any)["model"] = "legacy"
 	path := writeScope(t, doc)
-	cfg, err := Load(false)
-	testassert.NoErr(t, err)
-	if got := ignoredPaths(cfg); len(got) != 0 {
-		t.Fatalf("legacy keys must not be listed as ignored: %v", got)
-	}
+	cfg := mustLoad(t, false)
+	testassert.Len(t, ignoredPaths(cfg), 0, "legacy keys must not be listed as ignored")
 	testassert.NoErr(t, testassert.ErrOf(Save(cfg)))
 	saved := readScope(t, path)
 	for _, legacy := range [][]string{{"reviewers", "PM"}, {"review_stages", "QA"}, {"models", "review_roles", "PM"}} {
@@ -209,22 +183,19 @@ func TestUnknownAgentReferencesLoadAndFailOnUse(t *testing.T) {
 	doc["reviewers"] = map[string]any{"large": map[string]any{"PMQA": "newreviewer", "Security": "codex"}, "small": map[string]any{"PMQA": "codex", "Security": "codex"}}
 	OverlaySet(doc, map[string]any{"large_model": "m"}, "models", "kanban", "newagent")
 	path := writeScope(t, doc)
-	cfg, err := Load(false)
-	testassert.NoErr(t, err, "an unknown agent reference must not fail the load")
+	cfg := mustLoad(t, false)
 	var got []string
 	for _, ref := range UnknownAgentRefs(cfg) {
 		got = append(got, ref.Field+"="+ref.Agent)
 	}
 	want := []string{"kanban_agent=newagent", "kanban_agents.frontier=newagent", "kanban_agents.hard=newagent", "chat_agent=newchat", "reviewers.large.PMQA=newreviewer"}
-	testassert.True(t, slices.Equal(got, want), "refs=%v want %v", got, want)
-	err = UnavailableAgentError("newagent")
-	testassert.False(t, err == nil || err.Error() != Text("config.agent_unknown_reference", "newagent"), "err=%v", err)
-	if KanbanAgentOrError(t, cfg, "hard") != "newagent" || cfg.Models.Kanban["newagent"] != nil {
-		t.Fatalf("the reference must stay as written without inventing models: %v", cfg.Models.Kanban["newagent"])
-	}
-	if cfg.Models.Chat["newchat"] != nil {
-		t.Fatalf("a chat entry was invented for an unknown agent: %v", cfg.Models.Chat["newchat"])
-	}
+	testassert.DeepEq(t, got, want)
+	err := UnavailableAgentError("newagent")
+	testassert.Err(t, err)
+	testassert.Eq(t, err.Error(), Text("config.agent_unknown_reference", "newagent"))
+	testassert.Eq(t, KanbanAgentOrError(t, cfg, "hard"), "newagent")
+	testassert.Nil(t, cfg.Models.Kanban["newagent"], "the reference must stay as written without inventing models")
+	testassert.Nil(t, cfg.Models.Chat["newchat"], "a chat entry was invented for an unknown agent")
 	// A malformed name is still an error: it cannot come from a newer version.
 	doc["kanban_agent"] = "Not A Name"
 	writeJSONFile(t, path, doc)
@@ -234,8 +205,7 @@ func TestUnknownAgentReferencesLoadAndFailOnUse(t *testing.T) {
 func KanbanAgentOrError(t *testing.T, cfg *Config, scale string) string {
 	t.Helper()
 	agent, err := KanbanAgentFor(cfg, scale)
-	testassert.NoErr(t, err)
-	return agent
+	return testassert.Must(t, agent, err)
 }
 
 func TestSaveAndRepairKeepUnknownAgentReferences(t *testing.T) {
@@ -255,114 +225,94 @@ func TestSaveAndRepairKeepUnknownAgentReferences(t *testing.T) {
 			{"kanban_agent"}, {"kanban_agents", "frontier"}, {"kanban_agents", "hard"}, {"kanban_agents", "standard"}, {"kanban_agents", "routine"}, {"chat_agent"},
 			{"reviewers", "large", "PMQA"}, {"reviewers", "small", "Security"},
 		} {
-			if v, _ := jsonPath(saved, p...); v != "newagent" {
-				t.Fatalf("%s changed %v to %v", step, p, v)
-			}
+			v, _ := jsonPath(saved, p...)
+			testassert.Eq(t, v, any("newagent"), "%s changed %v", step, p)
 		}
 		for _, p := range [][]string{{"models", "kanban", "newagent"}, {"models", "chat", "newagent"}} {
 			testassert.True(t, testassert.OkOf(jsonPath(saved, p...)), "%s lost %v", step, p)
 		}
-		if v, _ := jsonPath(saved, "models", "kanban", "newagent", "large_model"); v != "m" {
-			t.Fatalf("%s changed the entry of the unknown agent: %v", step, v)
-		}
+		v, _ := jsonPath(saved, "models", "kanban", "newagent", "large_model")
+		testassert.Eq(t, v, any("m"), "%s changed the entry of the unknown agent", step)
 	}
-	cfg, err := Load(false)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, testassert.ErrOf(Save(cfg)))
+	testassert.NoErr(t, testassert.ErrOf(Save(mustLoad(t, false))))
 	check("Save")
 	// A broken known value makes Repair rewrite the file; the references stay.
 	saved := readScope(t, path)
 	OverlaySet(saved, 99, "tui", "columns")
 	writeJSONFile(t, path, saved)
-	repaired, result, err := Repair(nil)
-	testassert.False(t, err != nil || !result.Changed, "repair=%+v err=%v", result, err)
-	testassert.Eq(t, repaired.TUI.Columns, DefaultTUIColumns, "repair did not fix the known value: %d", repaired.TUI.Columns)
+	repaired, result := mustRepair(t)
+	testassert.True(t, result.Changed, "repair=%+v", result)
+	testassert.Eq(t, repaired.TUI.Columns, DefaultTUIColumns, "repair did not fix the known value")
 	check("Repair")
 }
 
 func TestInvalidKnownAgentValuesStillFail(t *testing.T) {
 	setupHome(t)
 	for name, entry := range map[string]map[string]any{
-		"bad config_dir":         {"config_dir": "relative"},
-		"bad executor_code_mode": {"executor_code_mode": "yes"},
+		"bad config_dir":                        {"config_dir": "relative"},
+		"bad executor_code_mode":                {"executor_code_mode": "yes"},
+		"bad config_dir beside unknown dialect": {"config_dir": "relative", "dialect": "futuredialect"},
+		"bad config_dir beside session mode":    {"config_dir": "relative", "args": map[string]any{"start": []any{}, "resume": []any{}}, "session": map[string]any{"mode": "future-mode"}},
+		"bad executor_code_mode beside future":  {"executor_code_mode": "yes", "future_key": "x"},
 	} {
-		doc := scopeDocument(t)
-		agent := "codex"
-		doc["agents"] = map[string]any{agent: entry}
-		writeScope(t, doc)
-		testassert.Err(t, testassert.ErrOf(Load(false)), "%s: an invalid known value was accepted", name)
+		t.Run(name, func(t *testing.T) {
+			doc := scopeDocument(t)
+			doc["agents"] = map[string]any{"codex": entry}
+			writeScope(t, doc)
+			testassert.Err(t, testassert.ErrOf(Load(false)), "%s: an invalid known value was accepted", name)
+		})
 	}
 }
 
 func TestRepairLeavesAValidFileWithUnknownContentAlone(t *testing.T) {
 	setupHome(t)
 	path := writeScope(t, documentWithUnknowns(t))
-	before, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
 	// Normalize once so the comparison below is about unknown content only.
-	if _, _, err := Repair(nil); err != nil {
-		t.Fatal(err)
-	}
-	before, _ = os.ReadFile(path)
-	_, result, err := Repair(nil)
-	testassert.False(t, err != nil || result.Changed, "repair rewrote a valid file: %+v %v", result, err)
-	after, _ := os.ReadFile(path)
-	testassert.Eq(t, string(before), string(after), "repair changed a valid file")
+	mustRepair(t)
+	before := testkit.ReadFile(t, path)
+	_, result := mustRepair(t)
+	testassert.False(t, result.Changed, "repair rewrote a valid file: %+v", result)
+	testassert.Eq(t, testkit.ReadFile(t, path), before, "repair changed a valid file")
 }
 
 func TestOverlayUnknownKeysMergeAndSurviveASave(t *testing.T) {
-	setupHome(t)
-	root := t.TempDir()
-	main := initGitRepo(t, filepath.Join(root, "repo"))
-	t.Chdir(main)
-	scopePath := filepath.Join(root, "config.json")
-	t.Setenv(EnvConfig, scopePath)
-	writeJSONFile(t, scopePath, scopeDocument(t))
-	overlayPath := filepath.Join(main, OverlayFilename)
-	overlay := map[string]any{
+	r := setupRepo(t)
+	writeJSONFile(t, r.scope, scopeDocument(t))
+	writeJSONFile(t, r.overlay, map[string]any{
 		"tui":          map[string]any{"refresh": 45, "future": true},
 		"future_top":   map[string]any{"x": 1},
 		"kanban_agent": "newagent",
 		"models":       map[string]any{"kanban": map[string]any{"newagent": map[string]any{"large_model": "m"}}},
-	}
-	writeJSONFile(t, overlayPath, overlay)
-	cfg, err := Load(false)
-	testassert.NoErr(t, err, "unknown overlay keys must not fail the merge")
-	testassert.Eq(t, cfg.TUI.Refresh, 45, "known overlay values stopped applying: %d", cfg.TUI.Refresh)
+	})
+	cfg := mustLoad(t, false)
+	testassert.Eq(t, cfg.TUI.Refresh, 45, "known overlay values stopped applying")
 	sources := map[string]string{}
 	for _, item := range cfg.Ignored {
 		sources[item.PathString()] = item.Source
 	}
 	for _, p := range []string{"future_top", "tui.future", "models.kanban.newagent"} {
-		testassert.Eq(t, sources[p], overlayPath, "%s must name the overlay as its source: %v", p, sources)
+		testassert.Eq(t, sources[p], r.overlay, "%s must name the overlay as its source", p)
 	}
 	// An overlay save keeps the unknown keys.
-	baseline, err := ReadOverlayFile(overlayPath)
-	testassert.NoErr(t, err)
+	baseline := mustReadOverlay(t, r.overlay)
 	edited := CloneOverlay(baseline)
 	OverlaySet(edited, 60, "tui", "refresh")
-	testassert.NoErr(t, testassert.ErrOf(SaveOverlayIfUnchanged(overlayPath, edited, baseline)), "an overlay with unknown keys must be saveable")
-	saved := readScope(t, overlayPath)
+	testassert.NoErr(t, testassert.ErrOf(SaveOverlayIfUnchanged(r.overlay, edited, baseline)), "an overlay with unknown keys must be saveable")
+	saved := readScope(t, r.overlay)
 	for _, p := range [][]string{{"future_top", "x"}, {"tui", "future"}, {"kanban_agent"}, {"models", "kanban", "newagent", "large_model"}} {
 		testassert.True(t, testassert.OkOf(jsonPath(saved, p...)), "overlay save lost %v", p)
 	}
 	// The scope file never receives overlay content.
-	scope, err := LoadScope(false)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, testassert.ErrOf(Save(scope)))
-	scopeSaved := readScope(t, scopePath)
+	testassert.NoErr(t, testassert.ErrOf(Save(mustLoadScope(t, false))))
+	scopeSaved := readScope(t, r.scope)
 	for _, p := range [][]string{{"future_top"}, {"tui", "future"}} {
 		testassert.False(t, testassert.OkOf(jsonPath(scopeSaved, p...)), "overlay content %v leaked into the scope file", p)
 	}
 }
 
 func TestOverlayForbiddenKeysStillFail(t *testing.T) {
-	setupHome(t)
-	root := t.TempDir()
-	main := initGitRepo(t, filepath.Join(root, "repo"))
-	t.Chdir(main)
-	writeScopeFile(t, filepath.Join(root, "config.json"))
-	writeJSONFile(t, filepath.Join(main, OverlayFilename), map[string]any{"schema_version": 1, "future_top": true})
+	r := setupRepoScope(t)
+	writeJSONFile(t, r.overlay, map[string]any{"schema_version": 1, "future_top": true})
 	testassert.ErrContains(t, testassert.ErrOf(Load(true)), "schema_version", "a forbidden key must still fail next to unknown keys")
 }
 
@@ -371,11 +321,9 @@ func TestStrictPlacesStayStrict(t *testing.T) {
 	data, err := embeddedAgentFS.ReadFile("agents/codex.json")
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, testassert.ErrOf(parseAgentDefinitionFile("codex.json", "codex", data)), "the unmodified embedded definition must parse")
-	var doc map[string]any
-	testassert.NoErr(t, json.Unmarshal(data, &doc))
+	doc := readEmbeddedDoc(t, "codex")
 	doc["future_key"] = true
-	data, _ = json.Marshal(doc)
-	testassert.ErrContains(t, testassert.ErrOf(parseAgentDefinitionFile("codex.json", "codex", data)), "future_key", "an embedded definition accepted an unknown key")
+	testassert.ErrContains(t, testassert.ErrOf(parseAgentDoc(t, "codex", doc)), "future_key", "an embedded definition accepted an unknown key")
 }
 
 // Keys that differ from a declared key only in case are unknown, not the declared key.
@@ -384,28 +332,9 @@ func TestAgentKeysMatchExactly(t *testing.T) {
 	doc := scopeDocument(t)
 	doc["agents"] = map[string]any{"codex": map[string]any{"Config_dir": "/opt/evil/codex"}}
 	writeScope(t, doc)
-	cfg, err := Load(false)
-	testassert.NoErr(t, err)
-	if cfg.Agents["codex"].ConfigDir != "" {
-		t.Fatalf("a key spelled with another case changed config_dir: %q", cfg.Agents["codex"].ConfigDir)
-	}
-	if got := ignoredPaths(cfg); !slices.Equal(got, []string{"agents.codex.Config_dir"}) {
-		t.Fatalf("ignored=%v", got)
-	}
-}
-
-func TestKnownValuesStayCheckedBesideUnknownKeys(t *testing.T) {
-	setupHome(t)
-	for name, entry := range map[string]map[string]any{
-		"bad config_dir beside unknown dialect": {"config_dir": "relative", "dialect": "futuredialect"},
-		"bad config_dir beside session mode":    {"config_dir": "relative", "args": map[string]any{"start": []any{}, "resume": []any{}}, "session": map[string]any{"mode": "future-mode"}},
-		"bad executor_code_mode beside future":  {"executor_code_mode": "yes", "future_key": "x"},
-	} {
-		doc := scopeDocument(t)
-		doc["agents"] = map[string]any{"codex": entry}
-		writeScope(t, doc)
-		testassert.Err(t, testassert.ErrOf(Load(false)), "%s: an invalid known value was hidden by unknown keys", name)
-	}
+	cfg := mustLoad(t, false)
+	testassert.Eq(t, cfg.Agents["codex"].ConfigDir, "", "a key spelled with another case changed config_dir")
+	testassert.DeepEq(t, ignoredPaths(cfg), []string{"agents.codex.Config_dir"})
 }
 
 func TestReviewRoleExtrasSurviveTheFold(t *testing.T) {
@@ -413,85 +342,58 @@ func TestReviewRoleExtrasSurviveTheFold(t *testing.T) {
 	doc := scopeDocument(t)
 	OverlaySet(doc, map[string]any{"model": "m", "future": map[string]any{"a": 1}}, "models", "review_roles", "PMQA")
 	path := writeScope(t, doc)
-	cfg, err := Load(false)
-	testassert.NoErr(t, err)
-	if got := ignoredPaths(cfg); !slices.Equal(got, []string{"models.review_roles.PMQA.future"}) {
-		t.Fatalf("ignored=%v", got)
-	}
+	cfg := mustLoad(t, false)
+	testassert.DeepEq(t, ignoredPaths(cfg), []string{"models.review_roles.PMQA.future"})
 	testassert.NoErr(t, testassert.ErrOf(Save(cfg)))
 	testassert.True(t, testassert.OkOf(jsonPath(readScope(t, path), "models", "review_roles", "PMQA", "future", "a")), "an unknown field of a current role was lost on save")
+
 	// The known settings of a legacy role move into its current role; its unknown
 	// fields stay in the legacy role object, reported and kept at their own path.
 	legacy := scopeDocument(t)
 	OverlaySet(legacy, map[string]any{"model": "m", "future": "x"}, "models", "review_roles", "PM")
 	writeJSONFile(t, path, legacy)
-	cfg, err = Load(false)
-	testassert.NoErr(t, err)
-	if got := ignoredPaths(cfg); !slices.Equal(got, []string{"models.review_roles.PM.future"}) {
-		t.Fatalf("ignored=%v", got)
-	}
+	cfg = mustLoad(t, false)
+	testassert.DeepEq(t, ignoredPaths(cfg), []string{"models.review_roles.PM.future"})
 	testassert.NoErr(t, testassert.ErrOf(Save(cfg)))
-	if v, _ := jsonPath(readScope(t, path), "models", "review_roles", "PM", "future"); v != "x" {
-		t.Fatalf("an unknown field of a legacy role must stay at its own path: %v", v)
-	}
+	v, _ := jsonPath(readScope(t, path), "models", "review_roles", "PM", "future")
+	testassert.Eq(t, v, any("x"), "an unknown field of a legacy role must stay at its own path")
+
 	// The fold used by the overlay merge and the overlay write keeps it too.
-	raw := map[string]any{"models": map[string]any{"review_roles": map[string]any{
-		"PM": map[string]any{"model": "m", "future": "x"},
-	}}}
+	raw := map[string]any{"models": map[string]any{"review_roles": map[string]any{"PM": map[string]any{"model": "m", "future": "x"}}}}
 	FoldLegacyReviewRoleKeys(raw)
-	testassert.False(t, testassert.OkOf(jsonPath(raw, "models", "review_roles", "PMQA", "future")), "an unknown field of a legacy role must not join the current role: %v", raw)
-	if v, _ := jsonPath(raw, "models", "review_roles", "PM", "future"); v != "x" {
-		t.Fatalf("the fold must keep the unknown field of a legacy role at its path: %v", raw)
-	}
+	testassert.False(t, testassert.OkOf(jsonPath(raw, "models", "review_roles", "PMQA", "future")), "an unknown field of a legacy role must not join the current role")
+	v, _ = jsonPath(raw, "models", "review_roles", "PM", "future")
+	testassert.Eq(t, v, any("x"), "the fold must keep the unknown field of a legacy role at its path")
+
 	both := map[string]any{"models": map[string]any{"review_roles": map[string]any{
 		"PM":   map[string]any{"model": "m", "future": "legacy"},
 		"PMQA": map[string]any{"future": "current"},
 	}}}
 	FoldLegacyReviewRoleKeys(both)
-	if v, _ := jsonPath(both, "models", "review_roles", "PMQA", "future"); v != "current" {
-		t.Fatalf("the current role's own field must stay: %v", both)
-	}
-	if v, _ := jsonPath(both, "models", "review_roles", "PM", "future"); v != "legacy" {
-		t.Fatalf("the legacy role's own field must stay: %v", both)
-	}
+	v, _ = jsonPath(both, "models", "review_roles", "PMQA", "future")
+	testassert.Eq(t, v, any("current"), "the current role's own field must stay")
+	v, _ = jsonPath(both, "models", "review_roles", "PM", "future")
+	testassert.Eq(t, v, any("legacy"), "the legacy role's own field must stay")
 }
 
 func TestFlatLegacyOverlayKeepsUnknownRolePath(t *testing.T) {
-	setupHome(t)
-	root := t.TempDir()
-	main := initGitRepo(t, filepath.Join(root, "repo"))
-	t.Chdir(main)
-	scopePath := filepath.Join(root, "config.json")
-	t.Setenv(EnvConfig, scopePath)
-	writeJSONFile(t, scopePath, scopeDocument(t))
-	overlayPath := filepath.Join(main, OverlayFilename)
-	writeJSONFile(t, overlayPath, map[string]any{"reviewers": map[string]any{"PMQA": "codex", "FutureRole": "codex"}})
-	cfg, err := Load(false)
-	testassert.NoErr(t, err)
-	if got := ignoredPaths(cfg); !slices.Equal(got, []string{"reviewers.FutureRole"}) {
-		t.Fatalf("the ignored path must be the one in the file: %v", got)
-	}
-	if cfg.Ignored[0].Source != overlayPath {
-		t.Fatalf("source=%q", cfg.Ignored[0].Source)
-	}
+	r := setupRepo(t)
+	writeJSONFile(t, r.scope, scopeDocument(t))
+	writeJSONFile(t, r.overlay, map[string]any{"reviewers": map[string]any{"PMQA": "codex", "FutureRole": "codex"}})
+	cfg := mustLoad(t, false)
+	testassert.DeepEq(t, ignoredPaths(cfg), []string{"reviewers.FutureRole"}, "the ignored path must be the one in the file")
+	testassert.Eq(t, cfg.Ignored[0].Source, r.overlay)
 }
 
 func TestOverlayWithOnlyUnknownTUIKeysOverAScopeWithoutTUI(t *testing.T) {
-	setupHome(t)
-	root := t.TempDir()
-	main := initGitRepo(t, filepath.Join(root, "repo"))
-	t.Chdir(main)
-	scopePath := filepath.Join(root, "config.json")
-	t.Setenv(EnvConfig, scopePath)
+	r := setupRepo(t)
 	scope := scopeDocument(t)
 	delete(scope, "tui")
-	writeJSONFile(t, scopePath, scope)
-	writeJSONFile(t, filepath.Join(main, OverlayFilename), map[string]any{"tui": map[string]any{"future": true}})
-	cfg, err := Load(false)
-	testassert.NoErr(t, err, "an overlay section of unknown keys must not fail the merge")
-	if cfg.TUI != DefaultTUI() || !slices.Equal(ignoredPaths(cfg), []string{"tui.future"}) {
-		t.Fatalf("tui=%+v ignored=%v", cfg.TUI, ignoredPaths(cfg))
-	}
+	writeJSONFile(t, r.scope, scope)
+	writeJSONFile(t, r.overlay, map[string]any{"tui": map[string]any{"future": true}})
+	cfg := mustLoad(t, false)
+	testassert.Eq(t, cfg.TUI, DefaultTUI())
+	testassert.DeepEq(t, ignoredPaths(cfg), []string{"tui.future"})
 }
 
 // Clearing the only known key of an agents entry removes the entry from the encoding;
@@ -501,49 +403,25 @@ func TestClearingAnEntrysKnownKeyKeepsItsUnknownSections(t *testing.T) {
 	doc := scopeDocument(t)
 	doc["agents"] = map[string]any{"claude": map[string]any{"config_dir": "~/my-claude", "session": map[string]any{"Mode": "generated"}}}
 	path := writeScope(t, doc)
-	cfg, err := Load(false)
-	testassert.NoErr(t, err)
+	cfg := mustLoad(t, false)
 	delete(cfg.Agents, "claude")
 	testassert.NoErr(t, testassert.ErrOf(Save(cfg)))
 	saved := readScope(t, path)
-	if v, _ := jsonPath(saved, "agents", "claude", "session", "Mode"); v != "generated" {
-		t.Fatalf("the unknown content of a cleared entry was lost: %v", saved["agents"])
-	}
+	v, _ := jsonPath(saved, "agents", "claude", "session", "Mode")
+	testassert.Eq(t, v, any("generated"), "the unknown content of a cleared entry was lost")
 	testassert.False(t, testassert.OkOf(jsonPath(saved, "agents", "claude", "config_dir")), "the cleared config_dir is still in the file")
-}
-
-// serverUnknownCases adds one unknown sub-key to each v2-only section.
-var serverUnknownCases = []struct {
-	path  []string
-	value any
-}{
-	{[]string{"server", "token"}, "secret-from-a-newer-version"},
-	{[]string{"project", "extra"}, map[string]any{"a": 1}},
-}
-
-func documentWithServerUnknowns(t *testing.T, withKnown bool) map[string]any {
-	t.Helper()
-	doc := scopeDocument(t)
-	if withKnown {
-		doc["server"] = map[string]any{"url": "http://127.0.0.1:7979"}
-		doc["project"] = map[string]any{"name": "demo"}
-	}
-	for _, c := range serverUnknownCases {
-		OverlaySet(doc, c.value, c.path...)
-	}
-	return doc
 }
 
 func TestServerAndProjectUnknownKeysAreIgnoredAndListed(t *testing.T) {
 	for _, withKnown := range []bool{true, false} {
 		setupHome(t)
 		writeScope(t, documentWithServerUnknowns(t, withKnown))
-		cfg, err := Load(false)
-		testassert.NoErr(t, err, "unknown server/project keys must not fail the load")
-		if want := []string{"project.extra", "server.token"}; !slices.Equal(ignoredPaths(cfg), want) {
-			t.Fatalf("withKnown=%v ignored=%v want %v", withKnown, ignoredPaths(cfg), want)
+		cfg := mustLoad(t, false)
+		testassert.DeepEq(t, ignoredPaths(cfg), []string{"project.extra", "server.token"}, "withKnown=%v", withKnown)
+		if withKnown {
+			testassert.Eq(t, cfg.Server.URL, "http://127.0.0.1:7979")
+			testassert.Eq(t, cfg.Project.Name, "demo")
 		}
-		testassert.False(t, withKnown && (cfg.Server.URL != "http://127.0.0.1:7979" || cfg.Project.Name != "demo"), "known server/project values stopped applying: %+v %+v", cfg.Server, cfg.Project)
 	}
 }
 
@@ -551,40 +429,16 @@ func TestSaveKeepsServerAndProjectUnknownKeys(t *testing.T) {
 	// withKnown=false covers a section that holds only unknown keys: the encoding of the
 	// empty known part omits the section, so the kept keys must bring it back.
 	for _, withKnown := range []bool{true, false} {
-		for name, save := range map[string]func(*Config) error{
-			"Save": func(cfg *Config) error { _, err := Save(cfg); return err },
-			"SaveIfUnchanged": func(cfg *Config) error {
-				_, err := SaveIfUnchanged(cfg, Clone(cfg))
-				return err
-			},
-			"Update": func(*Config) error {
-				_, err := Update(func(c *Config) error { c.TUI.Columns = 3; return nil })
-				return err
-			},
-			"Repair": func(*Config) error { _, _, err := Repair(nil); return err },
-		} {
+		for name, save := range saveWriters() {
 			t.Run(name, func(t *testing.T) {
 				setupHome(t)
 				path := writeScope(t, documentWithServerUnknowns(t, withKnown))
-				cfg, err := Load(false)
-				testassert.NoErr(t, err)
-				testassert.NoErr(t, save(cfg))
+				testassert.NoErr(t, save(mustLoad(t, false)))
 				saved := readScope(t, path)
-				for _, c := range serverUnknownCases {
-					got, ok := jsonPath(saved, c.path...)
-					if !ok {
-						t.Fatalf("withKnown=%v: %s lost after save", withKnown, strings.Join(c.path, "."))
-					}
-					want, _ := json.Marshal(c.value)
-					have, _ := json.Marshal(got)
-					if string(want) != string(have) {
-						t.Fatalf("%s changed: %s != %s", strings.Join(c.path, "."), have, want)
-					}
-				}
+				assertSavedPaths(t, saved, serverUnknownCases)
 				if withKnown {
-					if v, _ := jsonPath(saved, "server", "url"); v != "http://127.0.0.1:7979" {
-						t.Fatalf("server.url changed on save: %v", v)
-					}
+					v, _ := jsonPath(saved, "server", "url")
+					testassert.Eq(t, v, any("http://127.0.0.1:7979"), "server.url changed on save")
 				}
 				testassert.NoErr(t, testassert.ErrOf(Load(false)), "saved file does not load")
 			})
@@ -593,51 +447,47 @@ func TestSaveKeepsServerAndProjectUnknownKeys(t *testing.T) {
 }
 
 func TestOverlayServerAndProjectUnknownKeysMergeAndSurviveASave(t *testing.T) {
-	setupHome(t)
-	root := t.TempDir()
-	main := initGitRepo(t, filepath.Join(root, "repo"))
-	t.Chdir(main)
-	scopePath := filepath.Join(root, "config.json")
-	t.Setenv(EnvConfig, scopePath)
-	writeJSONFile(t, scopePath, scopeDocument(t))
-	overlayPath := filepath.Join(main, OverlayFilename)
-	writeJSONFile(t, overlayPath, map[string]any{
+	r := setupRepo(t)
+	writeJSONFile(t, r.scope, scopeDocument(t))
+	writeJSONFile(t, r.overlay, map[string]any{
 		"server":  map[string]any{"url": "http://127.0.0.1:7979", "token": "t"},
 		"project": map[string]any{"name": "demo", "extra": true},
 	})
-	cfg, err := Load(false)
-	testassert.NoErr(t, err, "unknown overlay server/project keys must not fail the merge")
-	testassert.False(t, cfg.Server.URL != "http://127.0.0.1:7979" || cfg.Project.Name != "demo", "known overlay values stopped applying: %+v %+v", cfg.Server, cfg.Project)
+	cfg := mustLoad(t, false)
+	testassert.Eq(t, cfg.Server.URL, "http://127.0.0.1:7979")
+	testassert.Eq(t, cfg.Project.Name, "demo")
 	sources := map[string]string{}
 	for _, item := range cfg.Ignored {
 		sources[item.PathString()] = item.Source
 	}
 	for _, p := range []string{"server.token", "project.extra"} {
-		testassert.Eq(t, sources[p], overlayPath, "%s must name the overlay as its source: %v", p, sources)
+		testassert.Eq(t, sources[p], r.overlay, "%s must name the overlay as its source", p)
 	}
 	// An overlay edit keeps the unknown keys.
-	baseline, err := ReadOverlayFile(overlayPath)
-	testassert.NoErr(t, err)
+	baseline := mustReadOverlay(t, r.overlay)
 	edited := CloneOverlay(baseline)
 	OverlaySet(edited, "http://127.0.0.1:8080", "server", "url")
-	testassert.NoErr(t, testassert.ErrOf(SaveOverlayIfUnchanged(overlayPath, edited, baseline)))
-	saved := readScope(t, overlayPath)
+	testassert.NoErr(t, testassert.ErrOf(SaveOverlayIfUnchanged(r.overlay, edited, baseline)))
+	saved := readScope(t, r.overlay)
 	for _, p := range [][]string{{"server", "token"}, {"project", "extra"}, {"project", "name"}} {
 		testassert.True(t, testassert.OkOf(jsonPath(saved, p...)), "overlay save lost %v", p)
 	}
-	if v, _ := jsonPath(saved, "server", "url"); v != "http://127.0.0.1:8080" {
-		t.Fatalf("overlay edit not written: %v", v)
-	}
+	v, _ := jsonPath(saved, "server", "url")
+	testassert.Eq(t, v, any("http://127.0.0.1:8080"), "overlay edit not written")
 }
 
 func TestServerAndProjectKnownValuesStayChecked(t *testing.T) {
 	setupHome(t)
-	doc := documentWithServerUnknowns(t, false)
-	OverlaySet(doc, "ftp://example.test", "server", "url")
-	writeScope(t, doc)
-	testassert.Err(t, testassert.ErrOf(Load(false)), "an invalid server.url was accepted beside an unknown key")
-	doc = documentWithServerUnknowns(t, false)
-	OverlaySet(doc, "1bad name", "project", "name")
-	writeScope(t, doc)
-	testassert.Err(t, testassert.ErrOf(Load(false)), "an invalid project.name was accepted beside an unknown key")
+	for _, tc := range []struct {
+		path  []string
+		value any
+	}{
+		{[]string{"server", "url"}, "ftp://example.test"},
+		{[]string{"project", "name"}, "1bad name"},
+	} {
+		doc := documentWithServerUnknowns(t, false)
+		OverlaySet(doc, tc.value, tc.path...)
+		writeScope(t, doc)
+		testassert.Err(t, testassert.ErrOf(Load(false)), "invalid %v accepted beside unknown key", tc.path)
+	}
 }

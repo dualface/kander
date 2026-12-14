@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func TestEmbeddedPiDeclaresSessionFile(t *testing.T) {
@@ -42,10 +42,11 @@ func TestSessionFileValidation(t *testing.T) {
 				session["file"] = tc.file
 			}
 			doc["session"] = session
-			data, _ := json.Marshal(doc)
-			_, err := parseAgentDefinitionFile("custom.json", "custom", data)
-			testassert.Eq(t, (err != nil), tc.bad, "err=%v bad=%v", err, tc.bad)
-			testassert.False(t, tc.bad && err != nil && !strings.Contains(err.Error(), "session.file"), "error must name session.file: %v", err)
+			_, err := parseAgentDoc(t, "custom", doc)
+			testassert.Eq(t, err != nil, tc.bad, "err=%v", err)
+			if tc.bad {
+				testassert.ErrContains(t, err, "session.file")
+			}
 		})
 	}
 }
@@ -59,10 +60,7 @@ func TestSessionFileClonesIndependently(t *testing.T) {
 }
 
 func TestRegisteredSessionHooksDocumented(t *testing.T) {
-	root := repoRootForHooks(t)
-	doc, err := os.ReadFile(filepath.Join(root, "docs", "agent-definitions.md"))
-	testassert.NoErr(t, err)
-	body := string(doc)
+	body := testkit.ReadFile(t, filepath.Join(repoRootForHooks(t), "docs", "agent-definitions.md"))
 	_, catalog, found := strings.Cut(body, "## Hook Catalog\n")
 	testassert.True(t, found, "docs/agent-definitions.md is missing the hook catalog heading")
 	catalog, _, _ = strings.Cut(catalog, "\n## ")
@@ -86,16 +84,17 @@ func repoRootForHooks(t *testing.T) string {
 }
 
 func TestSessionSettingsValidation(t *testing.T) {
+	startWithSettings := map[string]any{"start": []string{"--settings", "{session_settings}"}, "resume": []string{}}
 	for _, tc := range []struct {
 		name string
-		args map[string]any
+		args map[string]any // nil defaults to empty start and resume
 		val  any
 		set  bool
 		bad  bool
 	}{
 		{
 			name: "valid nested cwd and literal keys",
-			args: map[string]any{"start": []string{"--settings", "{session_settings}"}, "resume": []string{}},
+			args: startWithSettings,
 			val: map[string]any{
 				"trustedWorkspaces": []any{"{cwd}"},
 				"nested":            map[string]any{"dir": "prefix-{cwd}-suffix", "enabled": true, "count": 2, "nil": nil},
@@ -105,106 +104,53 @@ func TestSessionSettingsValidation(t *testing.T) {
 			},
 			set: true,
 		},
-		{
-			name: "empty object accepted",
-			args: map[string]any{"start": []string{"--settings", "{session_settings}"}, "resume": []string{}},
-			val:  map[string]any{},
-			set:  true,
-		},
-		{
-			name: "array rejected",
-			args: map[string]any{"start": []string{}, "resume": []string{}},
-			val:  []any{"{cwd}"},
-			set:  true,
-			bad:  true,
-		},
-		{
-			name: "string rejected",
-			args: map[string]any{"start": []string{}, "resume": []string{}},
-			val:  "{cwd}",
-			set:  true,
-			bad:  true,
-		},
-		{
-			name: "unknown placeholder rejected",
-			args: map[string]any{"start": []string{}, "resume": []string{}},
-			val:  map[string]any{"dir": "{model}"},
-			set:  true,
-			bad:  true,
-		},
-		{
-			name: "nested unknown placeholder rejected",
-			args: map[string]any{"start": []string{}, "resume": []string{}},
-			val:  map[string]any{"nested": map[string]any{"items": []any{"{cwd}", "{foo}"}}},
-			set:  true,
-			bad:  true,
-		},
-		{
-			name: "lone open brace rejected",
-			args: map[string]any{"start": []string{}, "resume": []string{}},
-			val:  map[string]any{"dir": "a{b"},
-			set:  true,
-			bad:  true,
-		},
-		{
-			name: "double braces rejected",
-			args: map[string]any{"start": []string{}, "resume": []string{}},
-			val:  map[string]any{"dir": "{{cwd}}"},
-			set:  true,
-			bad:  true,
-		},
-		{
-			name: "start placeholder without session_settings rejected",
-			args: map[string]any{"start": []string{"--settings", "{session_settings}"}, "resume": []string{}},
-			bad:  true,
-		},
-		{
-			name: "resume placeholder without session_settings rejected",
-			args: map[string]any{"start": []string{}, "resume": []string{"--settings", "{session_settings}"}},
-			bad:  true,
-		},
+		{name: "empty object accepted", args: startWithSettings, val: map[string]any{}, set: true},
+		{name: "array rejected", val: []any{"{cwd}"}, set: true, bad: true},
+		{name: "string rejected", val: "{cwd}", set: true, bad: true},
+		{name: "unknown placeholder rejected", val: map[string]any{"dir": "{model}"}, set: true, bad: true},
+		{name: "nested unknown placeholder rejected", val: map[string]any{"nested": map[string]any{"items": []any{"{cwd}", "{foo}"}}}, set: true, bad: true},
+		{name: "lone open brace rejected", val: map[string]any{"dir": "a{b"}, set: true, bad: true},
+		{name: "double braces rejected", val: map[string]any{"dir": "{{cwd}}"}, set: true, bad: true},
+		{name: "start placeholder without session_settings rejected", args: startWithSettings, bad: true},
+		{name: "resume placeholder without session_settings rejected", args: map[string]any{"start": []string{}, "resume": []string{"--settings", "{session_settings}"}}, bad: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			doc := minimalExternalAgentDoc("helper")
-			doc["args"] = tc.args
+			if tc.args != nil {
+				doc["args"] = tc.args
+			} else {
+				doc["args"] = map[string]any{"start": []string{}, "resume": []string{}}
+			}
 			doc["models"] = nil
 			if tc.set {
 				doc["session_settings"] = tc.val
 			}
-			data, _ := json.Marshal(doc)
-			_, err := parseAgentDefinitionFile("helper.json", "helper", data)
-			testassert.Eq(t, (err != nil), tc.bad, "err=%v want bad=%v", err, tc.bad)
+			_, err := parseAgentDoc(t, "helper", doc)
+			testassert.Eq(t, err != nil, tc.bad, "err=%v", err)
 		})
 	}
 }
 
 func TestRenderSessionSettingsExpandsCWDAndKeepsLiteralKeys(t *testing.T) {
-	settings := map[string]any{
+	raw, err := RenderSessionSettings(map[string]any{
 		"trustedWorkspaces": []any{"{cwd}", "other"},
 		"{cwd}":             "prefix-{cwd}-suffix",
 		"flag":              true,
-	}
-	raw, err := RenderSessionSettings(settings, "/work/tree")
+	}, "/work/tree")
 	testassert.NoErr(t, err)
 	var got map[string]any
 	testassert.NoErr(t, json.Unmarshal(raw, &got))
-	want := map[string]any{
+	testassert.DeepEq(t, got, map[string]any{
 		"trustedWorkspaces": []any{"/work/tree", "other"},
 		"{cwd}":             "prefix-/work/tree-suffix",
 		"flag":              true,
-	}
-	testassert.DeepEq(t, got, want, "got=%#v want=%#v", got, want)
-	testassert.True(t, TemplateUsesSessionSettings([]string{"--settings", "{session_settings}"}), "TemplateUsesSessionSettings missed placeholder")
-	if got := ExpandAgentArgs([]string{"--settings", "{session_settings}"}, AgentArgValues{}); !slices.Equal(got, []string(nil)) {
-		t.Fatalf("empty session_settings should drop flag: %q", got)
-	}
+	})
+	testassert.True(t, TemplateUsesSessionSettings([]string{"--settings", "{session_settings}"}))
+	testassert.Len(t, ExpandAgentArgs([]string{"--settings", "{session_settings}"}, AgentArgValues{}), 0, "empty session_settings should drop flag")
 }
 
 func TestRenameCommandValidation(t *testing.T) {
-	data, err := embeddedAgentFS.ReadFile("agents/claude.json")
-	testassert.NoErr(t, err)
-	var embedded map[string]any
-	testassert.NoErr(t, json.Unmarshal(data, &embedded))
+	embedded := readEmbeddedDoc(t, "claude")
 	for _, tc := range []struct {
 		name  string
 		value any
@@ -221,10 +167,12 @@ func TestRenameCommandValidation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			embedded["rename_command"] = tc.value
-			b, err := json.Marshal(embedded)
-			testassert.NoErr(t, err)
-			_, result := parseAgentDefinitionFile("claude.json", "claude", b)
-			testassert.CheckFalse(t, tc.ok && result != nil || !tc.ok && (result == nil || !strings.Contains(result.Error(), "rename_command")), "rename_command=%#v: %v", tc.value, result)
+			_, result := parseAgentDoc(t, "claude", embedded)
+			if tc.ok {
+				testassert.CheckNoErr(t, result, "rename_command=%#v", tc.value)
+			} else {
+				testassert.CheckErrContains(t, result, "rename_command", "rename_command=%#v", tc.value)
+			}
 		})
 	}
 }
@@ -232,15 +180,12 @@ func TestRenameCommandValidation(t *testing.T) {
 func TestRenameReadyRuleIsOnlyAccepted(t *testing.T) {
 	for _, name := range []string{"claude", "codex", "cursor"} {
 		def, ok := embeddedByName(name)
-		testassert.False(t, !ok || def.RenameCommand == "" || def.RenameDelivery == nil, "%s: built-in rename configuration missing", name)
-		if def.RenameDelivery.Ready != nil {
-			t.Errorf("%s: built-in rename_delivery.ready = %+v", name, *def.RenameDelivery.Ready)
-		}
+		testassert.True(t, ok && def.RenameCommand != "" && def.RenameDelivery != nil, "%s: built-in rename configuration missing", name)
+		testassert.CheckNil(t, def.RenameDelivery.Ready, "%s: built-in rename_delivery.ready", name)
 	}
 	doc := minimalExternalAgentDoc("renamer")
 	doc["rename_delivery"] = map[string]any{"ready": map[string]any{"match": "regex:^> $", "timeout_ms": 5000}}
-	data, _ := json.Marshal(doc)
-	testassert.NoErr(t, testassert.ErrOf(parseAgentDefinitionFile("renamer.json", "renamer", data)), "rename_delivery.ready refused")
+	testassert.NoErr(t, testassert.ErrOf(parseAgentDoc(t, "renamer", doc)), "rename_delivery.ready refused")
 }
 
 func TestRenameBlockedRemedyValidation(t *testing.T) {
@@ -254,8 +199,11 @@ func TestRenameBlockedRemedyValidation(t *testing.T) {
 		}
 		doc := minimalExternalAgentDoc("renamer")
 		doc["rename_delivery"] = map[string]any{"blocked": []any{blocked}}
-		data, _ := json.Marshal(doc)
-		_, err := parseAgentDefinitionFile("renamer.json", "renamer", data)
-		testassert.False(t, tc.ok != (err == nil) || err != nil && !strings.Contains(err.Error(), "blocked.remedy"), "remedy %q: err=%v", tc.remedy, err)
+		_, err := parseAgentDoc(t, "renamer", doc)
+		if tc.ok {
+			testassert.NoErr(t, err, "remedy %q", tc.remedy)
+		} else {
+			testassert.ErrContains(t, err, "blocked.remedy", "remedy %q", tc.remedy)
+		}
 	}
 }

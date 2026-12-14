@@ -9,10 +9,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/dualface/kander/v2/internal/i18n"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func TestAgentDefinitionFallbacksAndClone(t *testing.T) {
@@ -25,11 +25,8 @@ func TestAgentDefinitionFallbacksAndClone(t *testing.T) {
 	cursorOverride := minimalExternalAgentDoc("cursor")
 	cursorOverride["path"] = "renamed"
 	cursorOverride["session"] = map[string]any{
-		"mode": "allocated",
-		"allocate": map[string]any{
-			"command": []string{"{path}", "create-chat"},
-			"output":  map[string]any{"source": "stdout", "parse": "last_line"},
-		},
+		"mode":     "allocated",
+		"allocate": map[string]any{"command": []string{"{path}", "create-chat"}, "output": map[string]any{"source": "stdout", "parse": "last_line"}},
 	}
 	writeAgentJSON(t, dir, "cursor", cursorOverride)
 
@@ -47,13 +44,13 @@ func TestAgentDefinitionFallbacksAndClone(t *testing.T) {
 		d := AgentFor(test.name)
 		testassert.False(t, d.Path != test.path || d.ProcessName != test.process || d.Session.Mode != test.mode, "%s: %+v", test.name, d)
 	}
-	raw, _ := json.Marshal(DefaultConfig())
-	testassert.NotContains(t, string(raw), `"agents"`, "changed legacy JSON")
+	testassert.NotContains(t, string(testkit.MarshalJSON(t, DefaultConfig())), `"agents"`, "changed legacy JSON")
 }
 
 func TestDevinDiscoveryBudget(t *testing.T) {
 	d := AgentFor("devin")
-	testassert.False(t, d.Session.Discovery == nil || d.Session.Discovery.TimeoutMS != 30000, "session=%+v", d.Session)
+	testassert.NotNil(t, d.Session.Discovery)
+	testassert.Eq(t, d.Session.Discovery.TimeoutMS, 30000)
 }
 
 func TestAgentDefinitionValidation(t *testing.T) {
@@ -94,19 +91,10 @@ func TestAgentDefinitionValidation(t *testing.T) {
 		{"exit-multiline", func(d map[string]any) { d["exit_command"] = "/bye\n/extra" }, true},
 		{"exit-control", func(d map[string]any) { d["exit_command"] = "/bye\t" }, true},
 		{"allocate-ok", func(d map[string]any) {
-			d["session"] = map[string]any{
-				"mode": "allocated",
-				"allocate": map[string]any{
-					"command": []string{executable, "allocate"},
-					"output":  map[string]any{"source": "stdout", "parse": "json_field:id"},
-				},
-			}
+			d["session"] = map[string]any{"mode": "allocated", "allocate": map[string]any{"command": []string{executable, "allocate"}, "output": map[string]any{"source": "stdout", "parse": "json_field:id"}}}
 		}, false},
 		{"allocate-path-placeholder", func(d map[string]any) {
-			d["session"] = map[string]any{
-				"mode":     "allocated",
-				"allocate": map[string]any{"command": []string{"{path}", "create-chat"}},
-			}
+			d["session"] = map[string]any{"mode": "allocated", "allocate": map[string]any{"command": []string{"{path}", "create-chat"}}}
 		}, false},
 		{"bad-allocate", func(d map[string]any) {
 			d["session"] = map[string]any{"mode": "allocated", "allocate": map[string]any{"command": []string{executable, "bad\narg"}}}
@@ -123,9 +111,8 @@ func TestAgentDefinitionValidation(t *testing.T) {
 			doc := minimalExternalAgentDoc("demo")
 			doc["models"] = nil
 			test.patch(doc)
-			data, _ := json.Marshal(doc)
-			got, err := parseAgentDefinitionFile("demo.json", "demo", data)
-			testassert.Eq(t, (err != nil), test.bad, "def=%+v err=%v", got, err)
+			got, err := parseAgentDoc(t, "demo", doc)
+			testassert.Eq(t, err != nil, test.bad, "def=%+v err=%v", got, err)
 		})
 	}
 }
@@ -139,19 +126,21 @@ func TestCustomAgentsModelsAndRepair(t *testing.T) {
 	plain["models"] = nil
 	writeAgentJSON(t, dir, "plain", plain)
 
-	cfg := DefaultConfig()
-	cfg.WelcomeComplete = true
+	cfg := completeDefaultConfig()
 	cfg.KanbanAgent = "helper"
 	cfg.KanbanAgents["standard"] = "plain"
 	cfg.KanbanAgents["hard"] = "helper"
-	data, _ := json.Marshal(cfg)
-	got, err := ValidateJSON(data)
+	data := testkit.MarshalJSON(t, cfg)
+	got := mustValidateJSON(t, data)
+	testassert.Eq(t, got.Models.Kanban["helper"]["hard_model"], "custom-large")
+	testassert.NotNil(t, got.Models.Kanban["plain"])
+	testassert.Len(t, AgentWarnings(), 1)
+
+	raw, err := decodeJSON(data)
 	testassert.NoErr(t, err)
-	testassert.False(t, got.Models.Kanban["helper"]["hard_model"] != "custom-large" || got.Models.Kanban["plain"] == nil, got.Models)
-	testassert.Eq(t, len(AgentWarnings()), 1, AgentWarnings())
-	raw, _ := decodeJSON(data)
 	repaired, err := repairValues(raw)
-	testassert.False(t, err != nil || repaired.KanbanAgents["standard"] != "plain", "%+v %v", repaired, err)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, repaired.KanbanAgents["standard"], "plain")
 	root := raw.(map[string]any)
 	root["reviewers"].(map[string]any)["large"].(map[string]any)["PMQA"] = "plain"
 	testassert.Err(t, testassert.ErrOf(Validate(root)), "start-only reviewer accepted")
@@ -170,12 +159,15 @@ func TestExpandAgentArgs(t *testing.T) {
 		{"mixed", []string{"--both", "{model}/{effort}"}, "model", "", "", []string{}},
 		{"inline", []string{"--model={model}", "keep"}, "", "", "", []string{"keep"}},
 		{"literal-injection", []string{"--model", "{model}", "{effort}"}, "$(touch /tmp/no); ' \" {effort}", "high", "", []string{"--model", "$(touch /tmp/no); ' \" {effort}", "high"}},
+		{"empty-session-equals", []string{"--resume", "{session=}"}, "", "", "", []string{"--resume", ""}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got := ExpandAgentArgs(test.args, AgentArgValues{Model: test.model, Effort: test.effort, Session: test.session})
-			testassert.DeepEq(t, got, test.want, "%q != %q", got, test.want)
+			testassert.DeepEq(t, got, test.want)
 		})
 	}
+	dropped := RewriteKeepSession([]string{"--resume", "{session=}"}, true)
+	testassert.DeepEq(t, ExpandAgentArgs(dropped, AgentArgValues{}), []string{})
 }
 
 func TestLoadAgentReadsFromRegistry(t *testing.T) {
@@ -192,53 +184,43 @@ func TestModelChoicesCoverBuiltinDefaults(t *testing.T) {
 	for _, name := range ExecutionAgents {
 		emb, _ := embeddedByName(name)
 		choices := ModelChoices(name)
-		testassert.Eq(t, slices.Contains(listed, name), (len(choices) > 0), "%s: model_choices=%v", name, choices)
+		testassert.Eq(t, slices.Contains(listed, name), len(choices) > 0, "%s: model_choices=%v", name, choices)
 		ids := make([]string, 0, len(choices))
 		for _, choice := range choices {
 			ids = append(ids, choice.ID)
 		}
 		if name == "codex" {
-			want := []string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-sol"}
-			testassert.True(t, slices.Equal(ids, want), "%s: model_choices=%v, want %v", name, ids, want)
-		} else if !slices.IsSorted(ids) {
-			t.Fatalf("%s: model_choices are not sorted: %v", name, ids)
+			testassert.DeepEq(t, ids, []string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-sol"}, name)
+		} else {
+			testassert.True(t, slices.IsSorted(ids), "%s: model_choices are not sorted: %v", name, ids)
 		}
 		var d AgentModelDefaults
 		var effortChoices []string
 		if emb.Models != nil {
-			d = emb.Models.Defaults
-			effortChoices = emb.Models.EffortChoices
+			d, effortChoices = emb.Models.Defaults, emb.Models.EffortChoices
 		}
 		testassert.False(t, name == "codex" && (d.LargeModel != "gpt-6.2-sol" || d.SmallModel != "gpt-6.2-sol" || d.ReviewModel != "gpt-6.2-sol"), "%s: unexpected default models: %+v", name, d)
 		// droid has no list, so its model field stays free text.
 		for _, model := range []string{d.LargeModel, d.SmallModel, d.ReviewModel} {
-			testassert.False(t, len(ids) > 0 && model != "" && !slices.Contains(ids, model), "%s: default model %q is not in model_choices %v", name, model, ids)
+			testassert.False(t, len(ids) > 0 && model != "" && !slices.Contains(ids, model), "%s: default model %q not in %v", name, model, ids)
 		}
 		if !emb.effectiveSupportsEffort() {
-			testassert.False(t, len(effortChoices) > 0, "%s: effort_choices without supports_effort", name)
+			testassert.Len(t, effortChoices, 0, "%s: effort_choices without supports_effort", name)
 			continue
 		}
 		for _, effort := range []string{d.LargeEffort, d.SmallEffort, d.ReviewEffort} {
-			testassert.False(t, effort != "" && !slices.Contains(effortChoices, effort), "%s: default effort %q is not in effort_choices %v", name, effort, effortChoices)
+			testassert.False(t, effort != "" && !slices.Contains(effortChoices, effort), "%s: default effort %q not in %v", name, effort, effortChoices)
 		}
 	}
 }
 
 func TestEffortChoicesFollowTheModel(t *testing.T) {
-	if got := EffortChoices("agy", "gemini-4-carbon"); !slices.Equal(got, []string{"low", "medium", "high"}) {
-		t.Fatalf("listed model efforts=%v", got)
-	}
-	if got := EffortChoices("codex", "gpt-6.2-sol"); !slices.Contains(got, "ultra") {
-		t.Fatalf("listed model efforts=%v", got)
-	}
+	testassert.DeepEq(t, EffortChoices("agy", "gemini-4-carbon"), []string{"low", "medium", "high"})
+	testassert.True(t, slices.Contains(EffortChoices("codex", "gpt-6.2-sol"), "ultra"), "codex gpt-6.2-sol missing ultra")
 	// A listed model without efforts and an unlisted model use the agent list.
-	if got := EffortChoices("claude", "sonnet"); !slices.Equal(got, []string{"low", "medium", "high", "xhigh", "max"}) {
-		t.Fatalf("listed model without efforts=%v", got)
-	}
+	testassert.DeepEq(t, EffortChoices("claude", "sonnet"), []string{"low", "medium", "high", "xhigh", "max"})
 	for _, model := range []string{"someone-else", ""} {
-		if got := EffortChoices("codex", model); !slices.Equal(got, []string{"low", "medium", "high", "xhigh", "max", "ultra"}) {
-			t.Fatalf("%q: efforts=%v", model, got)
-		}
+		testassert.DeepEq(t, EffortChoices("codex", model), []string{"low", "medium", "high", "xhigh", "max", "ultra"}, "model %q", model)
 	}
 	testassert.Nil(t, EffortChoices("devin", ""), "devin efforts")
 }
@@ -247,18 +229,16 @@ func TestChoicesReturnedAsCopies(t *testing.T) {
 	choices := ModelChoices("claude")
 	choices[0].ID = "changed"
 	choices[0].Efforts[0] = "changed"
-	if again := ModelChoices("claude"); again[0].ID == "changed" || again[0].Efforts[0] == "changed" {
-		t.Fatal("ModelChoices exposed the definition")
-	}
+	again := ModelChoices("claude")
+	testassert.NotEq(t, again[0].ID, "changed", "ModelChoices exposed the definition")
+	testassert.NotEq(t, again[0].Efforts[0], "changed", "ModelChoices exposed efforts")
 }
 
 func TestEmbeddedChoicesValidation(t *testing.T) {
 	for _, test := range []struct {
-		name  string
-		agent string
-		field string
-		value any
-		want  string
+		name, agent, field string
+		value              any
+		want               string
 	}{
 		{"empty id", "codex", "choices", []any{map[string]any{"id": ""}}, "models.choices.id"},
 		{"padded id", "codex", "choices", []any{map[string]any{"id": " gpt"}}, "models.choices.id"},
@@ -272,59 +252,36 @@ func TestEmbeddedChoicesValidation(t *testing.T) {
 		{"model efforts without effort support", "cursor", "choices", []any{map[string]any{"id": "a", "efforts": []any{"low"}}}, "models.choices.efforts"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			data, err := embeddedAgentFS.ReadFile("agents/" + test.agent + ".json")
-			testassert.NoErr(t, err)
-			var definition map[string]any
-			testassert.NoErr(t, json.Unmarshal(data, &definition))
-			modelsObj := definition["models"].(map[string]any)
-			modelsObj[test.field] = test.value
-			invalid, err := json.Marshal(definition)
-			testassert.NoErr(t, err)
-			_, _, err = loadEmbeddedAgentsFrom(fstest.MapFS{
-				"index.json":         {Data: []byte(`["` + test.agent + `"]`)},
-				test.agent + ".json": {Data: invalid},
-			})
-			testassert.False(t, err == nil || !strings.Contains(err.Error(), test.agent+".json") || !strings.Contains(err.Error(), test.want), "missing file or field: %v", err)
+			doc := readEmbeddedDoc(t, test.agent)
+			doc["models"].(map[string]any)[test.field] = test.value
+			_, err := loadEmbeddedDoc(t, test.agent, doc)
+			testassert.ErrContains(t, err, test.agent+".json")
+			testassert.ErrContains(t, err, test.want)
 		})
 	}
 }
 
 func TestDefinitionWithoutChoicesLoads(t *testing.T) {
-	data, err := embeddedAgentFS.ReadFile("agents/codex.json")
-	testassert.NoErr(t, err)
-	var definition map[string]any
-	testassert.NoErr(t, json.Unmarshal(data, &definition))
-	modelsObj := definition["models"].(map[string]any)
+	doc := readEmbeddedDoc(t, "codex")
+	modelsObj := doc["models"].(map[string]any)
 	delete(modelsObj, "choices")
 	delete(modelsObj, "effort_choices")
-	plain, err := json.Marshal(definition)
+	agents, err := loadEmbeddedDoc(t, "codex", doc)
 	testassert.NoErr(t, err)
-	_, agents, err := loadEmbeddedAgentsFrom(fstest.MapFS{
-		"index.json": {Data: []byte(`["codex"]`)},
-		"codex.json": {Data: plain},
-	})
-	testassert.NoErr(t, err)
-	if agents["codex"].Models.Choices != nil || agents["codex"].Models.EffortChoices != nil {
-		t.Fatalf("choices=%v %v", agents["codex"].Models.Choices, agents["codex"].Models.EffortChoices)
-	}
+	testassert.Nil(t, agents["codex"].Models.Choices)
+	testassert.Nil(t, agents["codex"].Models.EffortChoices)
 }
 
 func TestUserAgentEntryDoesNotTakeChoices(t *testing.T) {
 	setupHome(t)
 	doc := scopeDocument(t)
-	doc["agents"] = map[string]any{"claude": map[string]any{
-		"model_choices": []any{map[string]any{"id": "mine"}},
-	}}
+	doc["agents"] = map[string]any{"claude": map[string]any{"model_choices": []any{map[string]any{"id": "mine"}}}}
 	writeScope(t, doc)
-	cfg, err := Load(false)
-	testassert.NoErr(t, err)
-	reported := false
-	for _, item := range cfg.Ignored {
-		if item.Kind == IgnoredField && item.PathString() == "agents.claude.model_choices" {
-			reported = true
-		}
-	}
-	testassert.False(t, !reported || !HasAgent("claude"), "the user model_choices key was not reported as an ignored key: %v", cfg.Ignored)
+	cfg := mustLoad(t, false)
+	reported := slices.ContainsFunc(cfg.Ignored, func(item Ignored) bool {
+		return item.Kind == IgnoredField && item.PathString() == "agents.claude.model_choices"
+	})
+	testassert.True(t, reported && HasAgent("claude"), "model_choices not reported as ignored: %v", cfg.Ignored)
 	for _, choice := range ModelChoices("claude") {
 		testassert.NotEq(t, choice.ID, "mine", "a user entry changed the built-in list")
 	}
@@ -341,21 +298,13 @@ func TestEmptyEffortIsTheCLIDefault(t *testing.T) {
 		"chat":   map[string]any{"codex": map[string]any{"model": "gpt-6-luna", "effort": ""}},
 	}
 	writeScope(t, doc)
-	cfg, err := Load(false)
-	testassert.NoErr(t, err)
-	if got, ok := cfg.Models.Kanban["codex"]["hard_effort"]; !ok || got != "" {
-		t.Fatalf("kanban hard_effort=%q %v", got, ok)
-	}
-	if got, ok := cfg.Models.Kanban["codex"]["frontier_effort"]; !ok || got != "" {
-		t.Fatalf("kanban frontier_effort=%q %v", got, ok)
-	}
+	cfg := mustLoad(t, false)
+	testassert.Eq(t, testassert.HasKey(t, cfg.Models.Kanban["codex"], "hard_effort"), "")
+	testassert.Eq(t, testassert.HasKey(t, cfg.Models.Kanban["codex"], "frontier_effort"), "")
 	cfg.ChatAgent = "codex"
-	if _, _, effort := ResolveChat(cfg); effort != "" {
-		t.Fatalf("chat effort=%q", effort)
-	}
-	if got := ExpandAgentArgs([]string{"--model", "{model}", "--effort", "{effort}"}, AgentArgValues{Model: "gpt-6-luna"}); !slices.Equal(got, []string{"--model", "gpt-6-luna"}) {
-		t.Fatalf("argv=%q", got)
-	}
+	_, _, effort := ResolveChat(cfg)
+	testassert.Eq(t, effort, "")
+	testassert.DeepEq(t, ExpandAgentArgs([]string{"--model", "{model}", "--effort", "{effort}"}, AgentArgValues{Model: "gpt-6-luna"}), []string{"--model", "gpt-6-luna"})
 	for name, models := range map[string]map[string]any{
 		"spaces":       {"kanban": map[string]any{"codex": map[string]any{"large_effort": " "}}},
 		"review empty": {"review": map[string]any{"codex": map[string]any{"effort": ""}}},
@@ -367,52 +316,44 @@ func TestEmptyEffortIsTheCLIDefault(t *testing.T) {
 	}
 }
 
-func TestDefaultConfigJSONMatchesPinnedSnapshot(t *testing.T) {
-	cfg := DefaultConfig()
-	got, err := json.MarshalIndent(cfg, "", "  ")
-	testassert.NoErr(t, err)
-	raw, err := os.ReadFile("testdata/default-config.json")
-	testassert.NoErr(t, err)
-	var pinned Config
-	testassert.NoErr(t, json.Unmarshal(raw, &pinned))
-	pinned.Launcher = DefaultLauncher()
-	expected, err := json.MarshalIndent(&pinned, "", "  ")
-	testassert.NoErr(t, err)
-	testassert.Eq(t, string(got), string(expected), "default config JSON drifted\ngot:\n%s\nwant:\n%s", got, expected)
-}
-
-func TestMinimalCursorFixtureJSONRoundTrip(t *testing.T) {
-	raw := minimalPayload(nil)
-	cfg, err := Validate(raw)
-	testassert.NoErr(t, err)
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	testassert.NoErr(t, err)
-	// Captured from minimalPayload(nil), then updated for two review roles.
-	want, err := os.ReadFile("testdata/minimal-cursor-config.json")
-	testassert.NoErr(t, err)
-	testassert.Eq(t, string(data), strings.TrimSuffix(string(want), "\n"), "fixture JSON differs from the pinned output\ngot:\n%s\nwant:\n%s", data, want)
-	again, err := ValidateJSON(data)
-	testassert.NoErr(t, err)
-	second, err := json.MarshalIndent(again, "", "  ")
-	testassert.NoErr(t, err)
-	testassert.Eq(t, string(data), string(second), "fixture JSON is not stable\n%s\n%s", data, second)
+func TestPinnedConfigJSONSnapshots(t *testing.T) {
+	t.Run("default config matches pinned snapshot", func(t *testing.T) {
+		got, err := json.MarshalIndent(DefaultConfig(), "", "  ")
+		testassert.NoErr(t, err)
+		pinned := testkit.ReadJSON[Config](t, "testdata/default-config.json")
+		pinned.Launcher = DefaultLauncher()
+		expected, err := json.MarshalIndent(&pinned, "", "  ")
+		testassert.NoErr(t, err)
+		testassert.Eq(t, string(got), string(expected), "default config JSON drifted")
+	})
+	t.Run("minimal cursor fixture round-trip", func(t *testing.T) {
+		data, err := json.MarshalIndent(mustValidate(t, minimalPayload(nil)), "", "  ")
+		testassert.NoErr(t, err)
+		// Captured from minimalPayload(nil), then updated for two review roles.
+		want := strings.TrimSuffix(testkit.ReadFile(t, "testdata/minimal-cursor-config.json"), "\n")
+		testassert.Eq(t, string(data), want, "fixture JSON differs from pinned output")
+		second, err := json.MarshalIndent(mustValidateJSON(t, data), "", "  ")
+		testassert.NoErr(t, err)
+		testassert.Eq(t, string(data), string(second), "fixture JSON is not stable")
+	})
 }
 
 func TestEmbeddedDefinitionsLoadWithoutLookPath(t *testing.T) {
 	t.Setenv("PATH", filepath.Join(t.TempDir(), "empty-path"))
-	testassert.Eq(t, AgentExecutableName("cursor"), "cursor-agent", AgentExecutableName("cursor"))
+	testassert.Eq(t, AgentExecutableName("cursor"), "cursor-agent")
 	d := AgentFor("codex")
-	testassert.False(t, d.Session.Mode != "hook:codex-rollout" || d.PromptDelivery.Mode != "argv", "%+v", d)
-	data, err := json.MarshalIndent(DefaultConfig(), "", "  ")
-	testassert.False(t, err != nil || !strings.Contains(string(data), `"kanban_agent"`), "%s %v", data, err)
+	testassert.Eq(t, d.Session.Mode, "hook:codex-rollout")
+	testassert.Eq(t, d.PromptDelivery.Mode, "argv")
+	testassert.Contains(t, string(testkit.MarshalJSON(t, DefaultConfig())), `"kanban_agent"`)
 }
 
 func TestEmbeddedUnknownSessionHookNamesAgentAndHook(t *testing.T) {
 	raw, err := embeddedAgentFS.ReadFile("agents/codex.json")
 	testassert.NoErr(t, err)
 	raw = []byte(strings.Replace(string(raw), "hook:codex-rollout", "hook:missing-hook", 1))
-	_, err = parseAgentDefinitionFile("codex.json", "codex", raw)
-	testassert.False(t, err == nil || !strings.Contains(err.Error(), "codex") || !strings.Contains(err.Error(), "missing-hook"), "error must name the agent and unknown hook: %v", err)
+	err = testassert.ErrOf(parseAgentDefinitionFile("codex.json", "codex", raw))
+	testassert.ErrContains(t, err, "codex")
+	testassert.ErrContains(t, err, "missing-hook")
 }
 
 func TestPromptDeliveryValidation(t *testing.T) {
@@ -434,48 +375,32 @@ func TestPromptDeliveryValidation(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			doc := map[string]any{
-				"schema_version":  2,
-				"name":            "helper",
-				"path":            exe,
+				"schema_version": 2, "name": "helper", "path": exe,
 				"args":            map[string]any{"start": []string{}, "resume": []string{}},
 				"session":         map[string]any{"mode": "generated"},
 				"prompt_delivery": test.pd,
 			}
-			data, _ := json.Marshal(doc)
-			_, err := parseAgentDefinitionFile("helper.json", "helper", data)
-			testassert.Eq(t, (err != nil), test.bad, "err=%v", err)
-			testassert.False(t, err != nil && !strings.Contains(err.Error(), "helper"), "error missing agent name: %v", err)
+			_, err := parseAgentDoc(t, "helper", doc)
+			testassert.Eq(t, err != nil, test.bad, "err=%v", err)
+			if err != nil {
+				testassert.ErrContains(t, err, "helper")
+			}
 		})
 	}
 }
 
-func TestExpandAgentArgsKeepsEmptySessionEquals(t *testing.T) {
-	got := ExpandAgentArgs([]string{"--resume", "{session=}"}, AgentArgValues{})
-	testassert.DeepEq(t, got, []string{"--resume", ""}, "%q", got)
-	dropped := RewriteKeepSession([]string{"--resume", "{session=}"}, true)
-	got = ExpandAgentArgs(dropped, AgentArgValues{})
-	testassert.DeepEq(t, got, []string{}, "%q", got)
-}
-
 func TestEmbeddedUnknownSchemaRejected(t *testing.T) {
-	_, _, err := loadEmbeddedAgentsFrom(fstest.MapFS{
-		"index.json": {Data: []byte(`["demo"]`)},
-		"demo.json": {Data: []byte(`{
-  "schema_version": 99,
-  "name": "demo",
-  "path": "demo",
-  "process_name": "demo",
-  "args": {"start": [], "resume": []},
-  "session": {"mode": "generated"},
-  "display_name": "Demo"
-}`)},
-	})
-	testassert.False(t, err == nil || !strings.Contains(err.Error(), "demo.json") || !strings.Contains(err.Error(), "schema_version"), "err=%v", err)
+	doc := map[string]any{
+		"schema_version": 99, "name": "demo", "path": "demo", "process_name": "demo",
+		"args":    map[string]any{"start": []string{}, "resume": []string{}},
+		"session": map[string]any{"mode": "generated"}, "display_name": "Demo",
+	}
+	_, err := loadEmbeddedDoc(t, "demo", doc)
+	testassert.ErrContains(t, err, "demo.json")
+	testassert.ErrContains(t, err, "schema_version")
 }
 
 func TestEmbeddedInvalidStructureNamesFileAndField(t *testing.T) {
-	data, err := embeddedAgentFS.ReadFile("agents/codex.json")
-	testassert.NoErr(t, err)
 	for _, test := range []struct {
 		field string
 		value any
@@ -491,16 +416,11 @@ func TestEmbeddedInvalidStructureNamesFileAndField(t *testing.T) {
 		{"rules", map[string]any{"project_fallback": "AGENTS.md"}, "rules.project_fallback"},
 	} {
 		t.Run(test.field, func(t *testing.T) {
-			var definition map[string]any
-			testassert.NoErr(t, json.Unmarshal(data, &definition))
-			definition[test.field] = test.value
-			invalid, err := json.Marshal(definition)
-			testassert.NoErr(t, err)
-			_, _, err = loadEmbeddedAgentsFrom(fstest.MapFS{
-				"index.json": {Data: []byte(`["codex"]`)},
-				"codex.json": {Data: invalid},
-			})
-			testassert.False(t, err == nil || !strings.Contains(err.Error(), "codex.json") || !strings.Contains(err.Error(), test.want), "missing file or field: %v", err)
+			doc := readEmbeddedDoc(t, "codex")
+			doc[test.field] = test.value
+			_, err := loadEmbeddedDoc(t, "codex", doc)
+			testassert.ErrContains(t, err, "codex.json")
+			testassert.ErrContains(t, err, test.want)
 		})
 	}
 }
@@ -508,7 +428,8 @@ func TestEmbeddedInvalidStructureNamesFileAndField(t *testing.T) {
 func TestAgentSupportsEffortUsesDefinition(t *testing.T) {
 	testassert.False(t, AgentSupportsEffort("cursor"), "cursor should hide effort")
 	testassert.True(t, AgentSupportsEffort("claude"), "claude should show effort")
-	testassert.False(t, !ReviewModelSupportsEffort(nil, "claude") || ReviewModelSupportsEffort(nil, "cursor"), "embedded review effort keys")
+	testassert.True(t, ReviewModelSupportsEffort(nil, "claude"))
+	testassert.False(t, ReviewModelSupportsEffort(nil, "cursor"))
 }
 
 // TestEmbeddedFilesUseLF keeps carriage returns out of the binary. A Windows
@@ -536,21 +457,17 @@ func TestEmbeddedFilesUseLF(t *testing.T) {
 // observed in herdr-core declare that they send it.
 func TestEmbeddedAgentsDeclareProgramStatus(t *testing.T) {
 	want := map[string]ProgramStatus{
-		"claude":   {Reports: true, App: "claude-code"},
-		"codex":    {Reports: true, App: "codex"},
-		"cursor":   {Reports: false},
-		"pi":       {Reports: true, App: "pi"},
-		"grok":     {Reports: true, App: "grok-build"},
-		"kimi":     {Reports: true, App: "kimi-code"},
-		"devin":    {Reports: true, App: "devin"},
-		"opencode": {Reports: false},
-		"droid":    {Reports: false},
-		"agy":      {Reports: true, App: "antigravity"},
+		"claude": {Reports: true, App: "claude-code"}, "codex": {Reports: true, App: "codex"},
+		"cursor": {Reports: false}, "pi": {Reports: true, App: "pi"},
+		"grok": {Reports: true, App: "grok-build"}, "kimi": {Reports: true, App: "kimi-code"},
+		"devin": {Reports: true, App: "devin"}, "opencode": {Reports: false},
+		"droid": {Reports: false}, "agy": {Reports: true, App: "antigravity"},
 	}
 	for _, name := range EmbeddedAgentNames() {
 		got := AgentFor(name).ProgramStatus
-		expected, listed := want[name]
-		testassert.False(t, got == nil || !listed || *got != expected, "%s program_status=%+v, want %+v (listed %v)", name, got, expected, listed)
+		expected := testassert.HasKey(t, want, name)
+		testassert.NotNil(t, got, "%s program_status nil", name)
+		testassert.Eq(t, *got, expected, "%s program_status", name)
 	}
 }
 
@@ -560,19 +477,13 @@ func TestCustomAgentProgramStatus(t *testing.T) {
 	doc["program_status"] = map[string]any{"reports": true, "app": "claude-work"}
 	writeAgentJSON(t, dir, "claude-work", doc)
 
-	if got, ok := ProgramStatusApp(AgentFor("claude-work")); !ok || got != "claude-work" {
-		t.Fatalf("claude-work app=%q ok=%v, want claude-work", got, ok)
-	}
-	for _, invalid := range []map[string]any{
-		{"reports": true},
-		{"reports": true, "app": " "},
-		{"reports": false, "app": "x"},
-	} {
+	got, ok := ProgramStatusApp(AgentFor("claude-work"))
+	testassert.True(t, ok)
+	testassert.Eq(t, got, "claude-work")
+	for _, invalid := range []map[string]any{{"reports": true}, {"reports": true, "app": " "}, {"reports": false, "app": "x"}} {
 		bad := minimalExternalAgentDoc("bad")
 		bad["program_status"] = invalid
-		data, _ := json.Marshal(bad)
-		_, err := parseAgentDefinitionFile("bad.json", "bad", data)
-		testassert.ErrContains(t, err, "program_status", "program_status %v accepted", invalid)
+		testassert.ErrContains(t, testassert.ErrOf(parseAgentDoc(t, "bad", bad)), "program_status", "program_status %v accepted", invalid)
 	}
 }
 
@@ -580,50 +491,56 @@ func TestReviewTemplateValidation(t *testing.T) {
 	executable, err := os.Executable()
 	testassert.NoErr(t, err)
 	validOutput := map[string]any{"source": "file", "parse": "raw"}
-	validReview := map[string]any{
-		"cwd": "runtime", "output_name": "out.txt", "output": validOutput, "stdin": "instruction",
+	rev := func(extra map[string]any) map[string]any {
+		m := map[string]any{"cwd": "runtime", "output_name": "out.txt", "output": validOutput}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return m
 	}
+	validReview := rev(map[string]any{"stdin": "instruction"})
+	guideFile := func(p, tmpl string) []any { return []any{map[string]any{"name": "guide", "path": p, "template": tmpl}} }
 	for _, test := range []struct {
-		name string
-		def  map[string]any
-		bad  bool
-		want string
+		name       string
+		reviewArgs []string
+		review     map[string]any
+		bad        bool
+		want       string
 	}{
-		{"pair-args-only", map[string]any{"args": map[string]any{"start": []string{}, "resume": []string{}, "review": []string{"--x"}}, "session": map[string]any{"mode": "none"}}, true, "together"},
-		{"pair-review-only", map[string]any{"args": map[string]any{"start": []string{}, "resume": []string{}}, "session": map[string]any{"mode": "none"}, "review": validReview}, true, "together"},
-		{"cwd", map[string]any{"args": map[string]any{"start": []string{}, "resume": []string{}, "review": []string{"--x"}}, "session": map[string]any{"mode": "none"}, "review": map[string]any{"cwd": "home", "output_name": "out.txt", "output": validOutput}}, true, "review.cwd"},
-		{"home-policy", map[string]any{"args": map[string]any{"start": []string{}, "resume": []string{}, "review": []string{"--x"}}, "session": map[string]any{"mode": "none"}, "review": map[string]any{"cwd": "runtime", "home_policy": "maybe", "output_name": "out.txt", "output": validOutput}}, true, "review.home_policy"},
-		{"stderr", map[string]any{"args": map[string]any{"start": []string{}, "resume": []string{}, "review": []string{"--x"}}, "session": map[string]any{"mode": "none"}, "review": map[string]any{"cwd": "runtime", "output_name": "out.txt", "output": map[string]any{"source": "stderr", "parse": "raw"}}}, true, "stderr"},
-		{"empty-arg", map[string]any{"args": map[string]any{"start": []string{}, "resume": []string{}, "review": []string{""}}, "session": map[string]any{"mode": "none"}, "review": validReview}, true, "args.review"},
-		{"unknown-placeholder", map[string]any{"args": map[string]any{"start": []string{}, "resume": []string{}, "review": []string{"{shell}"}}, "session": map[string]any{"mode": "none"}, "review": validReview}, true, "placeholder"},
-		{"stdin-none-missing", map[string]any{"args": map[string]any{"start": []string{}, "resume": []string{}, "review": []string{"--x"}}, "session": map[string]any{"mode": "none"}, "review": map[string]any{"cwd": "runtime", "output_name": "out.txt", "output": validOutput, "stdin": "none"}}, true, "instruction"},
-		{"stdin-dup", map[string]any{"args": map[string]any{"start": []string{}, "resume": []string{}, "review": []string{"{instruction}"}}, "session": map[string]any{"mode": "none"}, "review": map[string]any{"cwd": "runtime", "output_name": "out.txt", "output": validOutput, "stdin": "instruction"}}, true, "instruction"},
-		{"output-reserved", map[string]any{"args": map[string]any{"start": []string{}, "resume": []string{}, "review": []string{"--x"}}, "session": map[string]any{"mode": "none"}, "review": map[string]any{"cwd": "runtime", "output_name": "REVIEW-CONTRACT.MD", "output": validOutput}}, true, ReviewContractFilename},
-		{"prompt-traverse", map[string]any{"args": map[string]any{"start": []string{}, "resume": []string{}, "review": []string{"--file", "{prompt_file:guide}"}}, "session": map[string]any{"mode": "none"}, "review": map[string]any{"cwd": "runtime", "output_name": "out.txt", "output": validOutput, "prompt_files": []any{map[string]any{"name": "guide", "path": "../x", "template": "{prompt}"}}}}, true, "path"},
-		{"prompt-reserved", map[string]any{"args": map[string]any{"start": []string{}, "resume": []string{}, "review": []string{"--file", "{prompt_file:guide}"}}, "session": map[string]any{"mode": "none"}, "review": map[string]any{"cwd": "runtime", "output_name": "out.txt", "output": validOutput, "prompt_files": []any{map[string]any{"name": "guide", "path": "review-contract.md", "template": "{prompt}"}}}}, true, ReviewContractFilename},
-		{"prompt-reserved-child", map[string]any{"args": map[string]any{"start": []string{}, "resume": []string{}, "review": []string{"--file", "{prompt_file:guide}"}}, "session": map[string]any{"mode": "none"}, "review": map[string]any{"cwd": "runtime", "output_name": "out.txt", "output": validOutput, "prompt_files": []any{map[string]any{"name": "guide", "path": "Review-Contract.md/guide.txt", "template": "{prompt}"}}}}, true, ReviewContractFilename},
-		{"prompt-unknown-ref", map[string]any{"args": map[string]any{"start": []string{}, "resume": []string{}, "review": []string{"{prompt_file:missing}"}}, "session": map[string]any{"mode": "none"}, "review": map[string]any{"cwd": "runtime", "output_name": "out.txt", "output": validOutput}}, true, "prompt"},
-		{"review-path-missing", map[string]any{"args": map[string]any{"start": []string{}, "resume": []string{}, "review": []string{"{instruction}"}}, "session": map[string]any{"mode": "none"}, "review": map[string]any{"path": filepath.Join(t.TempDir(), "missing-review"), "cwd": "runtime", "output_name": "out.txt", "output": validOutput, "stdin": "none"}}, false, ""},
-		{"review-path-relative", map[string]any{"args": map[string]any{"start": []string{}, "resume": []string{}, "review": []string{"{instruction}"}}, "session": map[string]any{"mode": "none"}, "review": map[string]any{"path": "bin/review", "cwd": "runtime", "output_name": "out.txt", "output": validOutput, "stdin": "none"}}, true, Text("config.agent_path", "bin/review")},
-		{"rules-dir-argv", map[string]any{"args": map[string]any{"start": []string{}, "resume": []string{}, "review": []string{"--add-dir", "{rules_dir}", "{instruction}"}}, "session": map[string]any{"mode": "none"}, "review": map[string]any{"cwd": "runtime", "output_name": "out.txt", "stdin": "none", "output": validOutput}}, false, ""},
-		{"rules-dir-env", map[string]any{"args": map[string]any{"start": []string{}, "resume": []string{}, "review": []string{"{instruction}"}}, "session": map[string]any{"mode": "none"}, "review": map[string]any{"cwd": "runtime", "output_name": "out.txt", "stdin": "none", "env": map[string]any{"RULES": "{rules_dir}"}, "output": validOutput}}, true, "placeholder"},
-		{"ok", map[string]any{"args": map[string]any{"start": []string{}, "resume": []string{}, "review": []string{"--file", "{prompt_file:guide}", "{instruction}"}}, "session": map[string]any{"mode": "none"}, "review": map[string]any{"cwd": "runtime", "home_policy": "optional", "output_name": "out.txt", "stdin": "none", "snapshot_spec": true, "spawns_helpers": false, "output": validOutput, "prompt_files": []any{map[string]any{"name": "guide", "path": "guide.md", "template": "{inspection}\n{prompt}"}}}}, false, ""},
+		{"pair-args-only", []string{"--x"}, nil, true, "together"},
+		{"pair-review-only", nil, validReview, true, "together"},
+		{"cwd", []string{"--x"}, rev(map[string]any{"cwd": "home"}), true, "review.cwd"},
+		{"home-policy", []string{"--x"}, rev(map[string]any{"home_policy": "maybe"}), true, "review.home_policy"},
+		{"stderr", []string{"--x"}, rev(map[string]any{"output": map[string]any{"source": "stderr", "parse": "raw"}}), true, "stderr"},
+		{"empty-arg", []string{""}, validReview, true, "args.review"},
+		{"unknown-placeholder", []string{"{shell}"}, validReview, true, "placeholder"},
+		{"stdin-none-missing", []string{"--x"}, rev(map[string]any{"stdin": "none"}), true, "instruction"},
+		{"stdin-dup", []string{"{instruction}"}, validReview, true, "instruction"},
+		{"output-reserved", []string{"--x"}, rev(map[string]any{"output_name": "REVIEW-CONTRACT.MD"}), true, ReviewContractFilename},
+		{"prompt-traverse", []string{"--file", "{prompt_file:guide}"}, rev(map[string]any{"prompt_files": guideFile("../x", "{prompt}")}), true, "path"},
+		{"prompt-reserved", []string{"--file", "{prompt_file:guide}"}, rev(map[string]any{"prompt_files": guideFile("review-contract.md", "{prompt}")}), true, ReviewContractFilename},
+		{"prompt-reserved-child", []string{"--file", "{prompt_file:guide}"}, rev(map[string]any{"prompt_files": guideFile("Review-Contract.md/guide.txt", "{prompt}")}), true, ReviewContractFilename},
+		{"prompt-unknown-ref", []string{"{prompt_file:missing}"}, rev(nil), true, "prompt"},
+		{"review-path-missing", []string{"{instruction}"}, rev(map[string]any{"path": filepath.Join(t.TempDir(), "missing-review"), "stdin": "none"}), false, ""},
+		{"review-path-relative", []string{"{instruction}"}, rev(map[string]any{"path": "bin/review", "stdin": "none"}), true, Text("config.agent_path", "bin/review")},
+		{"rules-dir-argv", []string{"--add-dir", "{rules_dir}", "{instruction}"}, rev(map[string]any{"stdin": "none"}), false, ""},
+		{"rules-dir-env", []string{"{instruction}"}, rev(map[string]any{"stdin": "none", "env": map[string]any{"RULES": "{rules_dir}"}}), true, "placeholder"},
+		{"ok", []string{"--file", "{prompt_file:guide}", "{instruction}"}, rev(map[string]any{"home_policy": "optional", "stdin": "none", "snapshot_spec": true, "spawns_helpers": false, "prompt_files": guideFile("guide.md", "{inspection}\n{prompt}")}), false, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			doc := map[string]any{
-				"schema_version": 2,
-				"name":           "helper",
-				"path":           executable,
+			args := map[string]any{"start": []string{}, "resume": []string{}}
+			if test.reviewArgs != nil {
+				args["review"] = test.reviewArgs
 			}
-			for k, v := range test.def {
-				doc[k] = v
+			doc := map[string]any{"schema_version": 2, "name": "helper", "path": executable, "args": args, "session": map[string]any{"mode": "none"}}
+			if test.review != nil {
+				doc["review"] = test.review
 			}
-			data, _ := json.Marshal(doc)
-			_, err := parseAgentDefinitionFile("helper.json", "helper", data)
-			testassert.Eq(t, (err != nil), test.bad, "err=%v", err)
+			_, err := parseAgentDoc(t, "helper", doc)
+			testassert.Eq(t, err != nil, test.bad, "err=%v", err)
 			if test.bad && err != nil {
-				msg := err.Error()
-				testassert.False(t, !strings.Contains(msg, "helper") || !strings.Contains(msg, test.want), "error %q missing helper or %q", msg, test.want)
+				testassert.ErrContains(t, err, "helper")
+				testassert.ErrContains(t, err, test.want)
 			}
 		})
 	}
@@ -632,56 +549,40 @@ func TestReviewTemplateValidation(t *testing.T) {
 func TestStartOnlyReviewerRejectedAndDoctorLeavesIt(t *testing.T) {
 	_, dir := withTempAgentDir(t)
 	writeAgentJSON(t, dir, "plain", minimalExternalAgentDoc("plain"))
-	path := filepath.Join(t.TempDir(), "config.json")
-	t.Setenv(EnvConfig, path)
-	cfg := DefaultConfig()
-	cfg.WelcomeComplete = true
+	cfg := completeDefaultConfig()
 	for _, scale := range TaskScales {
 		cfg.Reviewers[scale]["PMQA"] = "plain"
 	}
-	data, err := json.Marshal(cfg)
-	testassert.NoErr(t, err)
+	data := testkit.MarshalJSON(t, cfg)
 	testassert.ErrContains(t, testassert.ErrOf(ValidateJSON(data)), "args.review", "validate")
-	testassert.NoErr(t, os.WriteFile(path, data, 0o600))
-	before, _ := os.ReadFile(path)
-	_, _, err = Repair(nil)
-	testassert.ErrContains(t, err, "args.review", "repair")
-	after, _ := os.ReadFile(path)
-	testassert.Eq(t, string(before), string(after), "doctor rewrote start-only reviewer")
+	path := writeRawScope(t, string(data))
+	testassert.ErrContains(t, testassert.ErrOf3(Repair(nil)), "args.review", "repair")
+	testassert.Eq(t, testkit.ReadFile(t, path), string(data), "doctor rewrote start-only reviewer")
 }
 
 func TestReviewAgentNamesFollowsDefinitions(t *testing.T) {
-	testassert.False(t, !HasReviewTemplate("codex") || !contains(ReviewAgentNames(), "cursor"), ReviewAgentNames())
+	testassert.True(t, HasReviewTemplate("codex") && contains(ReviewAgentNames(), "cursor"), "%v", ReviewAgentNames())
 	_, dir := withTempAgentDir(t)
 	writeAgentJSON(t, dir, "plain", minimalExternalAgentDoc("plain"))
 	reviewer := minimalExternalAgentDoc("reviewer")
 	reviewer["args"].(map[string]any)["review"] = []string{"--x", "{instruction}"}
-	reviewer["review"] = map[string]any{
-		"cwd": "root", "output_name": "out.txt", "stdin": "none",
-		"output": map[string]any{"source": "stdout", "parse": "raw"},
-	}
+	reviewer["review"] = map[string]any{"cwd": "root", "output_name": "out.txt", "stdin": "none", "output": map[string]any{"source": "stdout", "parse": "raw"}}
 	writeAgentJSON(t, dir, "reviewer", reviewer)
 	testassert.False(t, HasReviewTemplate("plain") || contains(ReviewAgentNames(), "plain"), "start-only should not be a reviewer")
-	testassert.False(t, !HasReviewTemplate("reviewer") || !contains(ReviewAgentNames(), "reviewer"), "declared reviewer missing")
+	testassert.True(t, HasReviewTemplate("reviewer") && contains(ReviewAgentNames(), "reviewer"), "declared reviewer missing")
 	testassert.True(t, HasReviewTemplate("claude"), "builtin claude should be a reviewer")
 }
 
 // The text for an agent without a restorable session points at kander resume and
 // no longer promises that notify starts a process through a recovery channel.
 func TestAgentNoResumeTextPointsAtResumeAndNoRecoveryChannel(t *testing.T) {
-	for _, tc := range []struct {
-		lang, absent string
-	}{
-		{"en", "recovery"},
-		{"cn", "恢复通道"},
-		{"ja", "復旧"},
-	} {
+	for _, tc := range []struct{ lang, absent string }{{"en", "recovery"}, {"cn", "恢复通道"}, {"ja", "復旧"}} {
 		t.Run(tc.lang, func(t *testing.T) {
 			text := i18n.Text(tc.lang, "config.agent_no_resume", "opencode")
 			for _, want := range []string{"opencode", "kander resume", "kander resume --agent"} {
-				testassert.CheckContains(t, text, want, "the text lacks %q: %s", want, text)
+				testassert.CheckContains(t, text, want)
 			}
-			testassert.CheckNotContains(t, text, tc.absent, "the text must not contain %q: %s", tc.absent, text)
+			testassert.CheckNotContains(t, text, tc.absent)
 		})
 	}
 }

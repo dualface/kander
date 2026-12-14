@@ -1,57 +1,54 @@
 package config
 
 import (
-	"os"
-	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
+
+func setupCleanLocale(t *testing.T, envLang string) {
+	t.Helper()
+	setupHome(t)
+	t.Cleanup(resetLanguageState)
+	ApplyLanguageArgument(nil)
+	BindConfigLanguage(nil)
+	for _, k := range []string{EnvLangCLI, "LC_ALL", "LC_MESSAGES", "LANG"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv(EnvLang, envLang)
+}
 
 func TestCatalogTextFollowsLanguageChanges(t *testing.T) {
 	setupHome(t)
 	t.Cleanup(resetLanguageState)
 	t.Setenv(EnvLang, "en_US.UTF-8")
-	testassert.Eq(t, Text("cli.error_lang_must_be_cn_or_en"), "--lang must be cn, en, or ja", "environment")
+	const key, en, cn = "cli.error_lang_must_be_cn_or_en", "--lang must be cn, en, or ja", "--lang 只接受 cn、en 或 ja"
+	testassert.Eq(t, Text(key), en, "environment")
 	BindConfigLanguage(&Config{Language: "cn"})
-	testassert.Eq(t, Text("cli.error_lang_must_be_cn_or_en"), "--lang 只接受 cn、en 或 ja", "config")
+	testassert.Eq(t, Text(key), cn, "config")
 	ApplyLanguageArgument([]string{"--lang", "en"})
-	testassert.Eq(t, Text("cli.error_lang_must_be_cn_or_en"), "--lang must be cn, en, or ja", "CLI")
+	testassert.Eq(t, Text(key), en, "CLI")
 	ApplyLanguageArgument(nil)
-	testassert.Eq(t, Text("cli.error_lang_must_be_cn_or_en"), "--lang 只接受 cn、en 或 ja", "cleared CLI")
+	testassert.Eq(t, Text(key), cn, "cleared CLI")
 	BindConfigLanguage(&Config{Language: "en"})
-	testassert.Eq(t, Text("cli.error_lang_must_be_cn_or_en"), "--lang must be cn, en, or ja", "changed config")
+	testassert.Eq(t, Text(key), en, "changed config")
 }
 
-func TestResolveScopeLanguageIgnoresBoundConfig(t *testing.T) {
-	setupHome(t)
-	t.Cleanup(resetLanguageState)
-	ApplyLanguageArgument(nil)
-	t.Setenv(EnvLangCLI, "")
-	t.Setenv(EnvLang, "en_US.UTF-8")
-	t.Setenv("LC_ALL", "")
-	t.Setenv("LC_MESSAGES", "")
-	t.Setenv("LANG", "")
-	BindConfigLanguage(&Config{Language: "ja"})
-	testassert.Eq(t, ResolveLanguage(), "ja", "ResolveLanguage should keep the bound value")
-	testassert.Eq(t, ResolveScopeLanguage(), "en", "ResolveScopeLanguage should ignore the bound value")
-}
-
-func TestResolveLanguageJapaneseLocale(t *testing.T) {
-	setupHome(t)
-	t.Cleanup(resetLanguageState)
-	ApplyLanguageArgument(nil)
-	BindConfigLanguage(nil)
-	t.Setenv(EnvLangCLI, "")
-	t.Setenv(EnvLang, "ja_JP.UTF-8")
-	t.Setenv("LC_ALL", "")
-	t.Setenv("LC_MESSAGES", "")
-	t.Setenv("LANG", "")
-	testassert.Eq(t, ResolveLanguage(), "ja", "ja_JP locale should resolve to ja")
+func TestResolveLanguage(t *testing.T) {
+	t.Run("ResolveScopeLanguage ignores bound config", func(t *testing.T) {
+		setupCleanLocale(t, "en_US.UTF-8")
+		BindConfigLanguage(&Config{Language: "ja"})
+		testassert.Eq(t, ResolveLanguage(), "ja", "ResolveLanguage should keep the bound value")
+		testassert.Eq(t, ResolveScopeLanguage(), "en", "ResolveScopeLanguage should ignore the bound value")
+	})
+	t.Run("Japanese locale", func(t *testing.T) {
+		setupCleanLocale(t, "ja_JP.UTF-8")
+		testassert.Eq(t, ResolveLanguage(), "ja", "ja_JP locale should resolve to ja")
+	})
 }
 
 func TestJapaneseConfigAndMenuLabels(t *testing.T) {
@@ -80,70 +77,48 @@ func TestJapaneseConfigAndMenuLabels(t *testing.T) {
 		case "menu.model_2", "menu.effort_2", "menu.reasoning_effort_for", "menu.reasoning_effort_for_s":
 			got = Text(id, "codex")
 		}
-		testassert.Eq(t, got, expected, "%s = %q, want %q", id, got, expected)
+		testassert.Eq(t, got, expected, id)
 	}
-	if FormatLanguageSummary("ja") != "日本語" {
-		t.Fatalf("FormatLanguageSummary(ja)=%q", FormatLanguageSummary("ja"))
-	}
+	testassert.Eq(t, FormatLanguageSummary("ja"), "日本語")
 }
 
 func TestAgentLanguageDefaultsFollowInterfaceLanguage(t *testing.T) {
 	setupHome(t)
-	base := func() map[string]any {
-		return map[string]any{
-			"schema_version":   1,
-			"welcome_complete": true,
-			"kanban_agent":     "codex",
-			"launcher":         "tmux",
-			"reviewers":        map[string]any{"PM": "codex", "CSA": "codex", "Hacker": "codex", "QA": "codex"},
-		}
+	payload := map[string]any{
+		"schema_version": 1, "welcome_complete": true, "kanban_agent": "codex", "launcher": "tmux",
+		"reviewers": map[string]any{"PM": "codex", "CSA": "codex", "Hacker": "codex", "QA": "codex"},
 	}
-	payload := base()
-	cfg, err := Validate(payload)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, cfg.AgentLanguage, "en", "missing language should derive en, got %q", cfg.AgentLanguage)
+	testassert.Eq(t, mustValidate(t, payload).AgentLanguage, "en", "missing language should derive en")
 	payload["language"] = "cn"
-	if cfg, err = Validate(payload); err != nil || cfg.AgentLanguage != "zh-CN" {
-		t.Fatalf("cn config should derive zh-CN, got %q err=%v", cfg.AgentLanguage, err)
-	}
+	testassert.Eq(t, mustValidate(t, payload).AgentLanguage, "zh-CN", "cn config should derive zh-CN")
 	payload["agent_language"] = " ja "
-	if cfg, err = Validate(payload); err != nil || cfg.AgentLanguage != "ja" {
-		t.Fatalf("explicit value should be kept trimmed, got %q err=%v", cfg.AgentLanguage, err)
-	}
-	if cfg, err = Validate(map[string]any{"schema_version": 1, "welcome_complete": true, "kanban_agent": "codex", "launcher": "tmux",
-		"reviewers":      map[string]any{"PM": "codex", "CSA": "codex", "Hacker": "codex", "QA": "codex"},
-		"agent_language": strings.Repeat("语", 64)}); err != nil || utf8.RuneCountInString(cfg.AgentLanguage) != 64 {
-		t.Fatalf("64 multibyte characters must be accepted: %q err=%v", cfg.AgentLanguage, err)
-	}
+	testassert.Eq(t, mustValidate(t, payload).AgentLanguage, "ja", "explicit value should be kept trimmed")
+	payload["agent_language"] = strings.Repeat("语", 64)
+	testassert.Eq(t, utf8.RuneCountInString(mustValidate(t, payload).AgentLanguage), 64, "64 multibyte characters must be accepted")
 	payload["agent_language"] = "\uFFFD"
-	if cfg, err = Validate(payload); err != nil || cfg.AgentLanguage != "\uFFFD" {
-		t.Fatalf("a literal replacement character is a valid single-line value, got %q err=%v", cfg.AgentLanguage, err)
-	}
+	testassert.Eq(t, mustValidate(t, payload).AgentLanguage, "\uFFFD", "literal replacement character is valid")
 	for _, bad := range []any{"", "   ", nil, 3, "a\nb", "a\rb", "a\u2028b", "a\u2029b", "a\u0085b", "\u2028ja", "ja\n", strings.Repeat("x", 65), strings.Repeat("语", 65)} {
 		payload["agent_language"] = bad
-		if _, err := Validate(payload); !IsError(err) {
-			t.Fatalf("expected error for agent_language %#v, got %v", bad, err)
-		}
+		_, err := Validate(payload)
+		testassert.True(t, IsError(err), "expected error for agent_language %#v, got %v", bad, err)
 	}
 	testassert.Eq(t, DefaultAgentLanguage("nope"), "en", "unknown interface language must fall back to en")
 	testassert.Eq(t, DefaultAgentLanguage("ja"), "ja", "ja interface language must derive agent_language ja")
 }
 
 func TestRepairDerivesAgentLanguageFromStoredLanguage(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.json")
-	t.Setenv(EnvConfig, path)
-	testassert.NoErr(t, os.WriteFile(path, []byte(`{"language":"cn"}`), 0o644))
-	cfg, _, err := Repair(nil)
-	testassert.NoErr(t, err)
-	testassert.False(t, cfg.Language != "cn" || cfg.AgentLanguage != "zh-CN", "language=%q agent_language=%q", cfg.Language, cfg.AgentLanguage)
-	testassert.NoErr(t, os.WriteFile(path, []byte(`{"language":"cn","agent_language":"ja"}`), 0o644))
-	if cfg, _, err = Repair(nil); err != nil || cfg.AgentLanguage != "ja" {
-		t.Fatalf("explicit agent_language lost: %q err=%v", cfg.AgentLanguage, err)
-	}
-	testassert.NoErr(t, os.WriteFile(path, []byte(`{"language":"cn","agent_language":""}`), 0o644))
-	if cfg, _, err = Repair(nil); err != nil || cfg.AgentLanguage != "zh-CN" {
-		t.Fatalf("empty agent_language should be repaired from language: %q err=%v", cfg.AgentLanguage, err)
-	}
+	path := writeRawScope(t, `{"language":"cn"}`)
+	cfg, _ := mustRepair(t)
+	testassert.Eq(t, cfg.Language, "cn")
+	testassert.Eq(t, cfg.AgentLanguage, "zh-CN")
+
+	testkit.WriteConfig(t, path, `{"language":"cn","agent_language":"ja"}`)
+	cfg, _ = mustRepair(t)
+	testassert.Eq(t, cfg.AgentLanguage, "ja", "explicit agent_language lost")
+
+	testkit.WriteConfig(t, path, `{"language":"cn","agent_language":""}`)
+	cfg, _ = mustRepair(t)
+	testassert.Eq(t, cfg.AgentLanguage, "zh-CN", "empty agent_language should be repaired from language")
 }
 
 func TestLanguageConstraint(t *testing.T) {
@@ -162,9 +137,8 @@ func TestLanguageConstraint(t *testing.T) {
 
 func TestLaunchTimeoutOnlyRaises(t *testing.T) {
 	for _, tc := range []struct {
-		extended bool
-		base     time.Duration
-		want     time.Duration
+		extended   bool
+		base, want time.Duration
 	}{
 		{false, 15 * time.Second, 15 * time.Second},
 		{true, 15 * time.Second, ExtendedLaunchTimeout},
@@ -174,32 +148,24 @@ func TestLaunchTimeoutOnlyRaises(t *testing.T) {
 	}
 }
 
-func TestExtendedLaunchTimeoutsSchema(t *testing.T) {
-	raw, err := DocumentFromConfig(DefaultConfig())
-	testassert.NoErr(t, err)
-	delete(raw, "extended_launch_timeouts")
-	cfg, err := Validate(raw)
-	testassert.False(t, err != nil || cfg.ExtendedLaunchTimeouts, "missing key: extended=%v err=%v", cfg != nil && cfg.ExtendedLaunchTimeouts, err)
-	raw["extended_launch_timeouts"] = "yes"
-	testassert.ErrContains(t, testassert.ErrOf(Validate(raw)), "extended_launch_timeouts", "non-boolean accepted")
-	raw["extended_launch_timeouts"] = true
-	if cfg, err = Validate(raw); err != nil || !cfg.ExtendedLaunchTimeouts {
-		t.Fatalf("true: extended=%v err=%v", cfg != nil && cfg.ExtendedLaunchTimeouts, err)
-	}
-}
-
-func TestExtendedLaunchTimeoutsOverlayAndFormat(t *testing.T) {
-	setupHome(t)
-	scope := DefaultConfig()
-	scope.WelcomeComplete = true
-	merged, err := MergeScopeAndOverlay(scope, map[string]any{"extended_launch_timeouts": true})
-	testassert.False(t, err != nil || !merged.ExtendedLaunchTimeouts, "overlay: extended=%v err=%v", merged != nil && merged.ExtendedLaunchTimeouts, err)
-	lines, err := FormatConfigLines(merged, "")
-	testassert.NoErr(t, err)
-	want := Text("config.extended_launch_timeouts") + ": " + Text("config.switch_on")
-	if joined := strings.Join(lines, "\n"); !strings.Contains(joined, want) {
-		t.Fatalf("format missing %q:\n%s", want, joined)
-	}
+func TestExtendedLaunchTimeouts(t *testing.T) {
+	t.Run("schema", func(t *testing.T) {
+		raw := mustDocument(t, DefaultConfig())
+		delete(raw, "extended_launch_timeouts")
+		testassert.False(t, mustValidate(t, raw).ExtendedLaunchTimeouts, "missing key")
+		raw["extended_launch_timeouts"] = "yes"
+		testassert.ErrContains(t, testassert.ErrOf(Validate(raw)), "extended_launch_timeouts", "non-boolean accepted")
+		raw["extended_launch_timeouts"] = true
+		testassert.True(t, mustValidate(t, raw).ExtendedLaunchTimeouts, "true")
+	})
+	t.Run("overlay and format", func(t *testing.T) {
+		setupHome(t)
+		merged, err := MergeScopeAndOverlay(completeDefaultConfig(), map[string]any{"extended_launch_timeouts": true})
+		testassert.NoErr(t, err)
+		testassert.True(t, merged.ExtendedLaunchTimeouts)
+		want := Text("config.extended_launch_timeouts") + ": " + Text("config.switch_on")
+		testassert.Contains(t, mustFormatLines(t, merged), want)
+	})
 }
 
 func resetLauncherRegistry(t *testing.T) {
@@ -215,52 +181,39 @@ func resetLauncherRegistry(t *testing.T) {
 	})
 }
 
-func TestLauncherNamesDefaultWithoutRegistration(t *testing.T) {
-	resetLauncherRegistry(t)
-	want := []string{"auto", "tmux", "tmux-session", "herdr", "herdr-core", "luvus", "foreground", "console"}
-	testassert.DeepEq(t, LauncherNames(), want, "LauncherNames()")
-	if got := RegisteredLauncherNames(); len(got) != 0 {
-		t.Fatalf("RegisteredLauncherNames()=%q, want none", got)
-	}
-	for _, name := range want {
-		testassert.True(t, ValidLauncherName(name), "default launcher %q rejected", name)
-	}
-	testassert.NoErr(t, testassert.ErrOf(validateLauncher("tmux")), "default launcher rejected by config validation")
-	testassert.Err(t, testassert.ErrOf(validateLauncher("wezterm")), "unregistered launcher accepted")
-}
-
-func TestRegisterLauncherNamesAddsNames(t *testing.T) {
-	resetLauncherRegistry(t)
-	RegisterLauncherNames("wezterm")
-	testassert.True(t, ValidLauncherName("wezterm"), "registered launcher rejected")
-	testassert.NoErr(t, testassert.ErrOf(validateLauncher("wezterm")), "registered launcher rejected by config validation")
-	want := []string{"auto", "tmux", "tmux-session", "herdr", "herdr-core", "luvus", "foreground", "console", "wezterm"}
-	testassert.DeepEq(t, LauncherNames(), want, "LauncherNames()")
-}
-
-func TestRegisterLauncherNamesIsIdempotent(t *testing.T) {
-	resetLauncherRegistry(t)
-	RegisterLauncherNames("tmux", "wezterm", "")
-	RegisterLauncherNames("wezterm", "tmux")
-	if got, want := RegisteredLauncherNames(), []string{"tmux", "wezterm"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("RegisteredLauncherNames()=%q, want %q", got, want)
-	}
-	want := []string{"auto", "tmux", "tmux-session", "herdr", "herdr-core", "luvus", "foreground", "console", "wezterm"}
-	testassert.DeepEq(t, LauncherNames(), want, "LauncherNames()")
-}
-
-func TestLauncherNameSourceSuppliesNamesLazily(t *testing.T) {
-	resetLauncherRegistry(t)
-	calls := 0
-	RegisterLauncherNameSource(func() []string {
-		calls++
-		return []string{"zellij", "tmux", ""}
+func TestLauncherRegistry(t *testing.T) {
+	defaults := []string{"auto", "tmux", "tmux-session", "herdr", "herdr-core", "luvus", "foreground", "console"}
+	t.Run("defaults without registration", func(t *testing.T) {
+		resetLauncherRegistry(t)
+		testassert.DeepEq(t, LauncherNames(), defaults)
+		testassert.Len(t, RegisteredLauncherNames(), 0)
+		for _, name := range defaults {
+			testassert.True(t, ValidLauncherName(name), "default launcher %q rejected", name)
+		}
+		testassert.NoErr(t, testassert.ErrOf(validateLauncher("tmux")))
+		testassert.Err(t, testassert.ErrOf(validateLauncher("wezterm")), "unregistered launcher accepted")
 	})
-	testassert.Eq(t, calls, 0, "source called at registration: %d", calls)
-	want := []string{"auto", "tmux", "tmux-session", "herdr", "herdr-core", "luvus", "foreground", "console", "zellij"}
-	testassert.DeepEq(t, LauncherNames(), want, "LauncherNames()")
-	testassert.NoErr(t, testassert.ErrOf(validateLauncher("zellij")), "source launcher rejected by config validation")
-	if got := RegisteredLauncherNames(); len(got) != 0 {
-		t.Fatalf("RegisteredLauncherNames()=%q, want only pushed names", got)
-	}
+	t.Run("RegisterLauncherNames adds names", func(t *testing.T) {
+		resetLauncherRegistry(t)
+		RegisterLauncherNames("wezterm")
+		testassert.True(t, ValidLauncherName("wezterm"))
+		testassert.NoErr(t, testassert.ErrOf(validateLauncher("wezterm")))
+		testassert.DeepEq(t, LauncherNames(), append(append([]string{}, defaults...), "wezterm"))
+	})
+	t.Run("RegisterLauncherNames is idempotent", func(t *testing.T) {
+		resetLauncherRegistry(t)
+		RegisterLauncherNames("tmux", "wezterm", "")
+		RegisterLauncherNames("wezterm", "tmux")
+		testassert.DeepEq(t, RegisteredLauncherNames(), []string{"tmux", "wezterm"})
+		testassert.DeepEq(t, LauncherNames(), append(append([]string{}, defaults...), "wezterm"))
+	})
+	t.Run("source supplies names lazily", func(t *testing.T) {
+		resetLauncherRegistry(t)
+		calls := 0
+		RegisterLauncherNameSource(func() []string { calls++; return []string{"zellij", "tmux", ""} })
+		testassert.Eq(t, calls, 0, "source called at registration")
+		testassert.DeepEq(t, LauncherNames(), append(append([]string{}, defaults...), "zellij"))
+		testassert.NoErr(t, testassert.ErrOf(validateLauncher("zellij")))
+		testassert.Len(t, RegisteredLauncherNames(), 0)
+	})
 }

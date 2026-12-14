@@ -1,28 +1,24 @@
 package config
 
 import (
-	"bytes"
 	"encoding/json"
-	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func TestReviewRolesArePMQAAndSecurityWithAutoDefaults(t *testing.T) {
 	setupHome(t)
-	testassert.DeepEq(t, ReviewRoles, []string{"PMQA", "Security"}, "ReviewRoles=%v", ReviewRoles)
-	cfg, err := Validate(minimalPayload(nil))
-	testassert.NoErr(t, err)
+	testassert.DeepEq(t, ReviewRoles, []string{"PMQA", "Security"})
+	cfg := mustValidate(t, minimalPayload(nil))
 	for _, scale := range TaskScales {
-		if len(cfg.ReviewStages[scale]) != 2 {
-			t.Fatalf("%s stages=%v", scale, cfg.ReviewStages[scale])
-		}
+		testassert.MapLen(t, cfg.ReviewStages[scale], 2, "%s stages", scale)
 		for _, role := range ReviewRoles {
 			got, err := ReviewStageFor(cfg, scale, role)
-			testassert.False(t, err != nil || got != "auto", "%s.%s=%s %v", scale, role, got, err)
+			testassert.NoErr(t, err, "%s.%s", scale, role)
+			testassert.Eq(t, got, "auto", "%s.%s", scale, role)
 			testassert.HasKey(t, cfg.Reviewers[scale], role, "missing reviewer %s.%s", scale, role)
 			testassert.HasKey(t, cfg.Models.ReviewRoles, role, "missing models.review_roles.%s", role)
 		}
@@ -34,27 +30,21 @@ func TestReviewRolesArePMQAAndSecurityWithAutoDefaults(t *testing.T) {
 
 func TestSavedSixKeyConfigFoldsIntegratedSkipToAuto(t *testing.T) {
 	setupHome(t)
-	six := map[string]any{}
-	for _, role := range []string{"PM", "QA", "CSA", "Hacker"} {
-		six[role] = "auto"
-	}
-	six["PMQA"] = "skip"
-	six["Security"] = "skip"
-	cfg, err := Validate(minimalPayload(map[string]any{
+	six := map[string]any{"PM": "auto", "QA": "auto", "CSA": "auto", "Hacker": "auto", "PMQA": "skip", "Security": "skip"}
+	cfg := mustValidate(t, minimalPayload(map[string]any{
 		"review_stages": map[string]any{"large": cloneRawObject(six), "small": cloneRawObject(six)},
 	}))
-	testassert.NoErr(t, err)
 	for _, scale := range TaskScales {
-		if cfg.ReviewStages[scale]["PMQA"] != "auto" || cfg.ReviewStages[scale]["Security"] != "auto" {
-			t.Fatalf("%s folded to skip: %v", scale, cfg.ReviewStages[scale])
-		}
+		testassert.Eq(t, cfg.ReviewStages[scale]["PMQA"], "auto", "%s folded to skip", scale)
+		testassert.Eq(t, cfg.ReviewStages[scale]["Security"], "auto", "%s folded to skip", scale)
 	}
 }
 
 func TestLegacyRoleKeysFoldByFixedRulesAndSaveWritesTwoRoles(t *testing.T) {
 	root := setupHome(t)
-	t.Setenv(EnvConfig, filepath.Join(root, "config.json"))
-	cfg, err := Validate(minimalPayload(map[string]any{
+	path := filepath.Join(root, "config.json")
+	t.Setenv(EnvConfig, path)
+	cfg := mustValidate(t, minimalPayload(map[string]any{
 		"review_stages": map[string]any{
 			"large": map[string]any{"PM": "required", "PMQA": "skip"},
 			"small": map[string]any{"CSA": "auto", "Hacker": "skip", "Security": "skip"},
@@ -73,20 +63,10 @@ func TestLegacyRoleKeysFoldByFixedRulesAndSaveWritesTwoRoles(t *testing.T) {
 			"Security": map[string]any{"model": ""},
 		}},
 	}))
-	testassert.NoErr(t, err)
-	if cfg.ReviewStages["large"]["PMQA"] != "required" {
-		t.Fatalf("stages large=%v", cfg.ReviewStages["large"])
-	}
-	if cfg.ReviewStages["small"]["Security"] != "auto" {
-		t.Fatalf("stages small=%v", cfg.ReviewStages["small"])
-	}
-	if ReviewerFor(cfg, "large", "PMQA") != "claude" {
-		t.Fatalf("reviewers large=%v", cfg.Reviewers["large"])
-	}
-	if ReviewerFor(cfg, "small", "Security") != "cursor" {
-		t.Fatalf("reviewers small=%v", cfg.Reviewers["small"])
-	}
-	entry := cfg.Models.ReviewRoles["Security"]
+	testassert.Eq(t, cfg.ReviewStages["large"]["PMQA"], "required")
+	testassert.Eq(t, cfg.ReviewStages["small"]["Security"], "auto")
+	testassert.Eq(t, ReviewerFor(cfg, "large", "PMQA"), "claude")
+	testassert.Eq(t, ReviewerFor(cfg, "small", "Security"), "cursor")
 	want := map[string]string{
 		"model": "csa-model", "effort": "high",
 		"large_model": "csa-large", "small_model": "csa-small",
@@ -94,25 +74,16 @@ func TestLegacyRoleKeysFoldByFixedRulesAndSaveWritesTwoRoles(t *testing.T) {
 		"large_agent": "cursor", "small_agent": "grok",
 	}
 	for field, value := range want {
-		if entry[field] != value {
-			t.Fatalf("models.%s=%q want %q in %+v", field, entry[field], value, entry)
-		}
+		testassert.Eq(t, cfg.Models.ReviewRoles["Security"][field], value, "models.%s", field)
 	}
 	testassert.NoErr(t, testassert.ErrOf(Save(cfg)))
-	data, err := os.ReadFile(filepath.Join(root, "config.json"))
-	testassert.NoErr(t, err)
-	var raw map[string]any
-	testassert.NoErr(t, json.Unmarshal(data, &raw))
-	assertSavedTwoRoles(t, raw)
+	assertSavedTwoRoles(t, testkit.ReadJSON[map[string]any](t, path))
 }
 
 func TestConflictingConstituentReviewersAndModelsUseSourceOrder(t *testing.T) {
 	setupHome(t)
-	cfg, err := Validate(minimalPayload(map[string]any{
-		"reviewers": map[string]any{
-			"PM": "codex", "QA": "claude",
-			"CSA": "cursor", "Hacker": "grok",
-		},
+	cfg := mustValidate(t, minimalPayload(map[string]any{
+		"reviewers": map[string]any{"PM": "codex", "QA": "claude", "CSA": "cursor", "Hacker": "grok"},
 		"models": map[string]any{"review_roles": map[string]any{
 			"PM":     map[string]any{"model": "pm-model", "large_agent": "codex"},
 			"QA":     map[string]any{"model": "qa-model", "large_agent": "claude"},
@@ -120,51 +91,34 @@ func TestConflictingConstituentReviewersAndModelsUseSourceOrder(t *testing.T) {
 			"Hacker": map[string]any{"effort": "low"},
 		}},
 	}))
-	testassert.NoErr(t, err)
 	// First non-default wins. defaultAgentName is codex, so PM:codex is skipped and QA:claude wins.
-	if ReviewerFor(cfg, "large", "PMQA") != "claude" {
-		t.Fatalf("PMQA reviewer=%s", ReviewerFor(cfg, "large", "PMQA"))
-	}
-	if ReviewerFor(cfg, "large", "Security") != "cursor" {
-		t.Fatalf("Security reviewer=%s", ReviewerFor(cfg, "large", "Security"))
-	}
-	if cfg.Models.ReviewRoles["PMQA"]["model"] != "pm-model" || cfg.Models.ReviewRoles["PMQA"]["large_agent"] != "codex" {
-		t.Fatalf("PMQA models=%v", cfg.Models.ReviewRoles["PMQA"])
-	}
-	if cfg.Models.ReviewRoles["Security"]["effort"] != "high" {
-		t.Fatalf("Security models=%v", cfg.Models.ReviewRoles["Security"])
-	}
-	cfg, err = Validate(minimalPayload(map[string]any{
-		"reviewers": map[string]any{"PM": "grok", "QA": "cursor"},
-	}))
-	testassert.NoErr(t, err)
-	if ReviewerFor(cfg, "small", "PMQA") != "grok" {
-		t.Fatalf("first constituent should win: %s", ReviewerFor(cfg, "small", "PMQA"))
-	}
+	testassert.Eq(t, ReviewerFor(cfg, "large", "PMQA"), "claude")
+	testassert.Eq(t, ReviewerFor(cfg, "large", "Security"), "cursor")
+	testassert.Eq(t, cfg.Models.ReviewRoles["PMQA"]["model"], "pm-model")
+	testassert.Eq(t, cfg.Models.ReviewRoles["PMQA"]["large_agent"], "codex")
+	testassert.Eq(t, cfg.Models.ReviewRoles["Security"]["effort"], "high")
+	cfg = mustValidate(t, minimalPayload(map[string]any{"reviewers": map[string]any{"PM": "grok", "QA": "cursor"}}))
+	testassert.Eq(t, ReviewerFor(cfg, "small", "PMQA"), "grok", "first constituent should win")
 }
 
 func TestFlatLegacyReviewKeysFoldTheSameWay(t *testing.T) {
 	setupHome(t)
-	cfg, err := Validate(minimalPayload(map[string]any{
+	cfg := mustValidate(t, minimalPayload(map[string]any{
 		"review_stages": map[string]any{"PM": "required", "QA": "skip", "CSA": "auto", "Hacker": "required"},
 		"reviewers":     map[string]any{"PM": "claude", "QA": "codex", "CSA": "cursor", "Hacker": "codex"},
 	}))
-	testassert.NoErr(t, err)
 	for _, scale := range TaskScales {
-		if cfg.ReviewStages[scale]["PMQA"] != "required" || cfg.ReviewStages[scale]["Security"] != "required" {
-			t.Fatalf("%s stages=%v", scale, cfg.ReviewStages[scale])
-		}
-		if ReviewerFor(cfg, scale, "PMQA") != "claude" || ReviewerFor(cfg, scale, "Security") != "cursor" {
-			t.Fatalf("%s reviewers=%v", scale, cfg.Reviewers[scale])
-		}
+		testassert.Eq(t, cfg.ReviewStages[scale]["PMQA"], "required", "%s stages", scale)
+		testassert.Eq(t, cfg.ReviewStages[scale]["Security"], "required", "%s stages", scale)
+		testassert.Eq(t, ReviewerFor(cfg, scale, "PMQA"), "claude", "%s reviewers", scale)
+		testassert.Eq(t, ReviewerFor(cfg, scale, "Security"), "cursor", "%s reviewers", scale)
 	}
 }
 
 func TestOverlayLegacyRolesFoldHasOverrideAndSaveTwoKeys(t *testing.T) {
 	root := setupHome(t)
 	t.Setenv(EnvConfig, filepath.Join(root, "config.json"))
-	scope, err := Validate(minimalPayload(nil))
-	testassert.NoErr(t, err)
+	scope := mustValidate(t, minimalPayload(nil))
 	testassert.NoErr(t, testassert.ErrOf(Save(scope)))
 	overlay := map[string]any{
 		"review_stages": map[string]any{"large": map[string]any{"PM": "required", "QA": "auto"}},
@@ -174,85 +128,51 @@ func TestOverlayLegacyRolesFoldHasOverrideAndSaveTwoKeys(t *testing.T) {
 	testassert.True(t, OverlayHasReviewPath(overlay, "review_stages", "large", "PMQA"), "PM overlay must count as PMQA override")
 	testassert.True(t, OverlayHasReviewPath(overlay, "reviewers", "large", "PMQA"), "QA overlay must count as PMQA reviewer override")
 	testassert.True(t, OverlayHasReviewPath(overlay, "models", "review_roles", "Security", "model"), "CSA model overlay must count as Security override")
-	merged, err := MergeOverlayOnRaw(mustDocument(t, scope), overlay)
-	testassert.NoErr(t, err)
-	if merged.ReviewStages["large"]["PMQA"] != "required" {
-		t.Fatalf("merged stages=%v", merged.ReviewStages["large"])
-	}
-	if ReviewerFor(merged, "large", "PMQA") != "claude" {
-		t.Fatalf("merged reviewers=%v", merged.Reviewers["large"])
-	}
-	if merged.Models.ReviewRoles["Security"]["model"] != "from-csa" {
-		t.Fatalf("merged models=%v", merged.Models.ReviewRoles["Security"])
-	}
+	merged := mustMergeOverlayOnRaw(t, mustDocument(t, scope), overlay)
+	testassert.Eq(t, merged.ReviewStages["large"]["PMQA"], "required")
+	testassert.Eq(t, ReviewerFor(merged, "large", "PMQA"), "claude")
+	testassert.Eq(t, merged.Models.ReviewRoles["Security"]["model"], "from-csa")
 	path := filepath.Join(root, OverlayFilename)
 	testassert.NoErr(t, testassert.ErrOf(SaveOverlayIfUnchanged(path, overlay, map[string]any{})))
-	data, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
-	var saved map[string]any
-	testassert.NoErr(t, json.Unmarshal(data, &saved))
-	assertSavedTwoRoles(t, saved)
+	assertSavedTwoRoles(t, testkit.ReadJSON[map[string]any](t, path))
 }
 
 func TestRepositoryStyleSixKeyOverlayLoads(t *testing.T) {
 	setupHome(t)
-	overlay := map[string]any{
-		"review_stages": map[string]any{
-			"large": map[string]any{
-				"CSA": "skip", "Hacker": "skip", "PM": "skip",
-				"PMQA": "required", "QA": "skip", "Security": "skip",
-			},
-			"small": map[string]any{
-				"CSA": "skip", "Hacker": "skip", "PM": "skip",
-				"PMQA": "required", "QA": "skip", "Security": "skip",
-			},
-		},
-	}
-	cfg, err := MergeOverlayOnRaw(minimalPayload(nil), overlay)
-	testassert.NoErr(t, err)
-	if cfg.ReviewStages["large"]["PMQA"] != "required" || cfg.ReviewStages["large"]["Security"] != "skip" {
-		t.Fatalf("repo overlay fold=%v", cfg.ReviewStages["large"])
-	}
+	six := map[string]any{"CSA": "skip", "Hacker": "skip", "PM": "skip", "PMQA": "required", "QA": "skip", "Security": "skip"}
+	cfg := mustMergeOverlayOnRaw(t, minimalPayload(nil), map[string]any{
+		"review_stages": map[string]any{"large": cloneRawObject(six), "small": cloneRawObject(six)},
+	})
+	testassert.Eq(t, cfg.ReviewStages["large"]["PMQA"], "required")
+	testassert.Eq(t, cfg.ReviewStages["large"]["Security"], "skip")
 }
 
 func TestFormatConfigLinesListOnlyTwoRoles(t *testing.T) {
 	setupHome(t)
-	cfg := DefaultConfig()
-	cfg.WelcomeComplete = true
-	lines, err := FormatConfigLines(cfg, "")
-	testassert.NoErr(t, err)
-	joined := strings.Join(lines, "\n")
+	cfg := completeDefaultConfig()
+	joined := mustFormatLines(t, cfg)
 	for _, legacy := range []string{"CSA=", "Hacker="} {
-		testassert.NotContains(t, joined, legacy, "legacy role in summary: %s\n%s", legacy, joined)
+		testassert.NotContains(t, joined, legacy, "legacy role in summary")
 	}
-	testassert.False(t, !strings.Contains(joined, "PMQA=") || !strings.Contains(joined, "Security="), "missing current roles:\n%s", joined)
-	raw, err := json.Marshal(cfg)
-	testassert.NoErr(t, err)
+	testassert.Contains(t, joined, "PMQA=")
+	testassert.Contains(t, joined, "Security=")
 	var encoded map[string]any
-	testassert.NoErr(t, json.Unmarshal(raw, &encoded))
+	testassert.NoErr(t, json.Unmarshal(testkit.MarshalJSON(t, cfg), &encoded))
 	assertSavedTwoRoles(t, encoded)
-}
-
-func mustDocument(t *testing.T, cfg *Config) map[string]any {
-	t.Helper()
-	raw, err := DocumentFromConfig(cfg)
-	testassert.NoErr(t, err)
-	return raw
 }
 
 func assertSavedTwoRoles(t *testing.T, raw map[string]any) {
 	t.Helper()
 	legacy := []string{"PM", "QA", "CSA", "Hacker"}
-	if stages, ok := raw["review_stages"].(map[string]any); ok {
-		assertNoLegacyRoleKeys(t, "review_stages", stages, legacy)
-	}
-	if reviewers, ok := raw["reviewers"].(map[string]any); ok {
-		assertNoLegacyRoleKeys(t, "reviewers", reviewers, legacy)
+	for _, key := range []string{"review_stages", "reviewers"} {
+		if sec, ok := raw[key].(map[string]any); ok {
+			assertNoLegacyRoleKeys(t, key, sec, legacy)
+		}
 	}
 	if models, ok := raw["models"].(map[string]any); ok {
 		if roles, ok := models["review_roles"].(map[string]any); ok {
 			for _, name := range legacy {
-				testassert.NoKey(t, roles, name, "models.review_roles still has %s: %v", name, roles)
+				testassert.NoKey(t, roles, name, "models.review_roles still has %s", name)
 			}
 		}
 	}
@@ -273,6 +193,7 @@ func assertNoLegacyRoleKeys(t *testing.T, section string, obj map[string]any, le
 
 func TestExecutionTierLegacyFoldingAndPrecedence(t *testing.T) {
 	setupHome(t)
+	defClaude := DefaultModels().Kanban["claude"]
 	cases := []struct {
 		name       string
 		agents     map[string]any
@@ -282,12 +203,9 @@ func TestExecutionTierLegacyFoldingAndPrecedence(t *testing.T) {
 		wantEffort map[string]string
 	}{
 		{
-			name:   "legacy_only_folds_to_four_tiers",
-			agents: map[string]any{"large": "claude", "small": "codex"},
-			claude: map[string]any{
-				"large_model": "opus", "large_effort": "high",
-				"small_model": "sonnet", "small_effort": "low",
-			},
+			name:       "legacy_only_folds_to_four_tiers",
+			agents:     map[string]any{"large": "claude", "small": "codex"},
+			claude:     map[string]any{"large_model": "opus", "large_effort": "high", "small_model": "sonnet", "small_effort": "low"},
 			wantAgents: map[string]string{"routine": "codex", "standard": "codex", "hard": "claude", "frontier": "claude"},
 			wantModels: map[string]string{"routine": "sonnet", "standard": "sonnet", "hard": "opus", "frontier": "opus"},
 			wantEffort: map[string]string{"routine": "low", "standard": "low", "hard": "high", "frontier": "high"},
@@ -296,59 +214,36 @@ func TestExecutionTierLegacyFoldingAndPrecedence(t *testing.T) {
 			name:   "new_key_wins_over_legacy_key_in_same_doc",
 			agents: map[string]any{"large": "claude", "frontier": "agy", "small": "codex", "routine": "cursor"},
 			claude: map[string]any{
-				"large_model": "opus", "frontier_model": "opus-max",
-				"large_effort": "high", "frontier_effort": "max",
-				"small_model": "sonnet", "routine_model": "haiku",
-				"small_effort": "medium", "routine_effort": "low",
+				"large_model": "opus", "frontier_model": "opus-max", "large_effort": "high", "frontier_effort": "max",
+				"small_model": "sonnet", "routine_model": "haiku", "small_effort": "medium", "routine_effort": "low",
 			},
 			wantAgents: map[string]string{"routine": "cursor", "standard": "codex", "hard": "claude", "frontier": "agy"},
 			wantModels: map[string]string{"routine": "haiku", "standard": "sonnet", "hard": "opus", "frontier": "opus-max"},
 			wantEffort: map[string]string{"routine": "low", "standard": "medium", "hard": "high", "frontier": "max"},
 		},
 		{
-			name:   "adjacent_tier_fallback_routine_from_standard_and_frontier_from_hard",
-			agents: map[string]any{"standard": "codex", "hard": "claude"},
-			claude: map[string]any{
-				"standard_model": "std-m", "standard_effort": "low",
-				"hard_model": "hard-m", "hard_effort": "max",
-			},
+			name:       "adjacent_tier_fallback_routine_from_standard_and_frontier_from_hard",
+			agents:     map[string]any{"standard": "codex", "hard": "claude"},
+			claude:     map[string]any{"standard_model": "std-m", "standard_effort": "low", "hard_model": "hard-m", "hard_effort": "max"},
 			wantAgents: map[string]string{"routine": "codex", "standard": "codex", "hard": "claude", "frontier": "claude"},
 			wantModels: map[string]string{"routine": "std-m", "standard": "std-m", "hard": "hard-m", "frontier": "hard-m"},
 			wantEffort: map[string]string{"routine": "low", "standard": "low", "hard": "max", "frontier": "max"},
 		},
 		{
-			name:   "missing_hard_and_standard_fall_back_to_kanban_agent_and_defaults",
-			agents: map[string]any{"routine": "cursor"},
-			claude: map[string]any{"routine_model": "haiku"},
-			wantAgents: map[string]string{
-				"routine": "cursor", "standard": "cursor", "hard": "cursor", "frontier": "cursor",
-			},
-			wantModels: map[string]string{
-				"routine":  "haiku",
-				"standard": DefaultModels().Kanban["claude"]["standard_model"],
-				"hard":     DefaultModels().Kanban["claude"]["hard_model"],
-				"frontier": DefaultModels().Kanban["claude"]["frontier_model"],
-			},
-			wantEffort: map[string]string{
-				"routine":  DefaultModels().Kanban["claude"]["routine_effort"],
-				"standard": DefaultModels().Kanban["claude"]["standard_effort"],
-				"hard":     DefaultModels().Kanban["claude"]["hard_effort"],
-				"frontier": DefaultModels().Kanban["claude"]["frontier_effort"],
-			},
+			name:       "missing_hard_and_standard_fall_back_to_kanban_agent_and_defaults",
+			agents:     map[string]any{"routine": "cursor"},
+			claude:     map[string]any{"routine_model": "haiku"},
+			wantAgents: map[string]string{"routine": "cursor", "standard": "cursor", "hard": "cursor", "frontier": "cursor"},
+			wantModels: map[string]string{"routine": "haiku", "standard": defClaude["standard_model"], "hard": defClaude["hard_model"], "frontier": defClaude["frontier_model"]},
+			wantEffort: map[string]string{"routine": defClaude["routine_effort"], "standard": defClaude["standard_effort"], "hard": defClaude["hard_effort"], "frontier": defClaude["frontier_effort"]},
 		},
 		{
 			name:   "explicit_empty_effort_and_model_do_not_trigger_adjacent_fallback",
 			agents: map[string]any{"standard": "claude", "hard": "claude"},
 			claude: map[string]any{
-				"model":           "shared-m",
-				"standard_model":  "std-m",
-				"standard_effort": "medium",
-				"routine_model":   "",
-				"routine_effort":  "",
-				"hard_model":      "hard-m",
-				"hard_effort":     "high",
-				"frontier_model":  "",
-				"frontier_effort": "",
+				"model": "shared-m", "standard_model": "std-m", "standard_effort": "medium",
+				"routine_model": "", "routine_effort": "", "hard_model": "hard-m", "hard_effort": "high",
+				"frontier_model": "", "frontier_effort": "",
 			},
 			wantAgents: map[string]string{"routine": "claude", "standard": "claude", "hard": "claude", "frontier": "claude"},
 			wantModels: map[string]string{"routine": "shared-m", "standard": "std-m", "hard": "hard-m", "frontier": "shared-m"},
@@ -358,13 +253,11 @@ func TestExecutionTierLegacyFoldingAndPrecedence(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			raw := minimalPayload(map[string]any{
+			cfg := mustValidate(t, minimalPayload(map[string]any{
 				"kanban_agents": tc.agents,
 				"models":        map[string]any{"kanban": map[string]any{"claude": tc.claude}},
-			})
-			cfg, err := Validate(raw)
-			testassert.NoErr(t, err, "Validate")
-			testassert.Eq(t, len(cfg.Ignored), 0, "legacy keys must not be reported as ignored: %+v", cfg.Ignored)
+			}))
+			testassert.Len(t, cfg.Ignored, 0, "legacy keys must not be reported as ignored")
 			for _, tier := range ExecutionTiers {
 				testassert.CheckEq(t, cfg.KanbanAgents[tier], tc.wantAgents[tier], "agent[%s]", tier)
 				testassert.CheckEq(t, KanbanModelFor(cfg.Models.Kanban["claude"], tier), tc.wantModels[tier], "model[%s]", tier)
@@ -376,103 +269,73 @@ func TestExecutionTierLegacyFoldingAndPrecedence(t *testing.T) {
 
 func TestExecutionTierOverlayMixedLegacyAndNewKeys(t *testing.T) {
 	setupHome(t)
-	t.Run("scope_legacy_overlay_new", func(t *testing.T) {
-		scope := minimalPayload(map[string]any{
-			"kanban_agents": map[string]any{"large": "claude", "small": "codex"},
-			"models": map[string]any{"kanban": map[string]any{
-				"claude": map[string]any{"large_model": "opus", "small_model": "sonnet"},
-			}},
+	cases := []struct {
+		name       string
+		scopeA     map[string]any
+		scopeM     map[string]any
+		overlayA   map[string]any
+		overlayM   map[string]any
+		wantAgents map[string]string
+		wantModels map[string]string
+	}{
+		{
+			name:       "scope_legacy_overlay_new",
+			scopeA:     map[string]any{"large": "claude", "small": "codex"},
+			scopeM:     map[string]any{"large_model": "opus", "small_model": "sonnet"},
+			overlayA:   map[string]any{"frontier": "agy"},
+			overlayM:   map[string]any{"frontier_model": "opus-frontier"},
+			wantAgents: map[string]string{"frontier": "agy", "hard": "claude", "standard": "codex", "routine": "codex"},
+			wantModels: map[string]string{"frontier_model": "opus-frontier", "hard_model": "opus", "standard_model": "sonnet", "routine_model": "sonnet"},
+		},
+		{
+			name:       "scope_new_overlay_legacy",
+			scopeA:     map[string]any{"routine": "cursor", "standard": "codex", "hard": "claude", "frontier": "agy"},
+			scopeM:     map[string]any{"routine_model": "haiku", "standard_model": "sonnet", "hard_model": "opus", "frontier_model": "opus-max"},
+			overlayA:   map[string]any{"large": "grok"},
+			overlayM:   map[string]any{"small_model": "overlay-small"},
+			wantAgents: map[string]string{"hard": "grok", "frontier": "grok", "standard": "codex", "routine": "cursor"},
+			wantModels: map[string]string{"routine_model": "overlay-small", "standard_model": "overlay-small", "hard_model": "opus", "frontier_model": "opus-max"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			scope := minimalPayload(map[string]any{
+				"kanban_agents": tc.scopeA,
+				"models":        map[string]any{"kanban": map[string]any{"claude": tc.scopeM}},
+			})
+			overlay := map[string]any{
+				"kanban_agents": tc.overlayA,
+				"models":        map[string]any{"kanban": map[string]any{"claude": tc.overlayM}},
+			}
+			cfg, _, err := validateLayers(scope, overlay)
+			testassert.NoErr(t, err)
+			for k, want := range tc.wantAgents {
+				testassert.Eq(t, cfg.KanbanAgents[k], want, "agent[%s]", k)
+			}
+			for k, want := range tc.wantModels {
+				testassert.Eq(t, cfg.Models.Kanban["claude"][k], want, "claude[%s]", k)
+			}
 		})
-		overlay := map[string]any{
-			"kanban_agents": map[string]any{"frontier": "agy"},
-			"models": map[string]any{"kanban": map[string]any{
-				"claude": map[string]any{"frontier_model": "opus-frontier"},
-			}},
-		}
-		cfg, _, err := validateLayers(scope, overlay)
-		testassert.NoErr(t, err)
-		testassert.False(t, cfg.KanbanAgents["frontier"] != "agy" || cfg.KanbanAgents["hard"] != "claude" ||
-			cfg.KanbanAgents["standard"] != "codex" || cfg.KanbanAgents["routine"] != "codex", "agents=%v", cfg.KanbanAgents)
-		if cfg.Models.Kanban["claude"]["frontier_model"] != "opus-frontier" ||
-			cfg.Models.Kanban["claude"]["hard_model"] != "opus" ||
-			cfg.Models.Kanban["claude"]["standard_model"] != "sonnet" ||
-			cfg.Models.Kanban["claude"]["routine_model"] != "sonnet" {
-			t.Fatalf("claude=%v", cfg.Models.Kanban["claude"])
-		}
-	})
-
-	t.Run("scope_new_overlay_legacy", func(t *testing.T) {
-		scope := minimalPayload(map[string]any{
-			"kanban_agents": map[string]any{"routine": "cursor", "standard": "codex", "hard": "claude", "frontier": "agy"},
-			"models": map[string]any{"kanban": map[string]any{
-				"claude": map[string]any{
-					"routine_model": "haiku", "standard_model": "sonnet",
-					"hard_model": "opus", "frontier_model": "opus-max",
-				},
-			}},
-		})
-		overlay := map[string]any{
-			"kanban_agents": map[string]any{"large": "grok"},
-			"models": map[string]any{"kanban": map[string]any{
-				"claude": map[string]any{"small_model": "overlay-small"},
-			}},
-		}
-		cfg, _, err := validateLayers(scope, overlay)
-		testassert.NoErr(t, err)
-		testassert.False(t, cfg.KanbanAgents["hard"] != "grok" || cfg.KanbanAgents["frontier"] != "grok" ||
-			cfg.KanbanAgents["standard"] != "codex" || cfg.KanbanAgents["routine"] != "cursor", "agents=%v", cfg.KanbanAgents)
-		if cfg.Models.Kanban["claude"]["routine_model"] != "overlay-small" ||
-			cfg.Models.Kanban["claude"]["standard_model"] != "overlay-small" ||
-			cfg.Models.Kanban["claude"]["hard_model"] != "opus" ||
-			cfg.Models.Kanban["claude"]["frontier_model"] != "opus-max" {
-			t.Fatalf("claude=%v", cfg.Models.Kanban["claude"])
-		}
-	})
+	}
 }
 
 func TestRepairRewritesLegacyExecutionKeysAndBacksUp(t *testing.T) {
 	setupHome(t)
-	path := filepath.Join(t.TempDir(), "config.json")
-	t.Setenv(EnvConfig, path)
-	original := []byte(`{
-  "schema_version": 1,
-  "welcome_complete": true,
-  "kanban_agent": "claude",
-  "kanban_agents": {
-    "large": "claude",
-    "small": "codex"
-  },
-  "chat_agent": "claude",
-  "launcher": "foreground",
-  "reviewers": {
-    "large": {"PMQA": "codex", "Security": "codex"},
-    "small": {"PMQA": "codex", "Security": "codex"}
-  },
-  "models": {
-    "kanban": {
-      "claude": {
-        "model": "",
-        "large_model": "opus",
-        "small_model": "sonnet",
-        "large_effort": "high",
-        "small_effort": "medium"
-      }
-    }
-  }
+	original := `{
+  "schema_version": 1, "welcome_complete": true, "kanban_agent": "claude",
+  "kanban_agents": {"large": "claude", "small": "codex"},
+  "chat_agent": "claude", "launcher": "foreground",
+  "reviewers": {"large": {"PMQA": "codex", "Security": "codex"}, "small": {"PMQA": "codex", "Security": "codex"}},
+  "models": {"kanban": {"claude": {"model": "", "large_model": "opus", "small_model": "sonnet", "large_effort": "high", "small_effort": "medium"}}}
 }
-`)
-	testassert.NoErr(t, os.WriteFile(path, original, 0o644))
-	cfg, result, err := Repair(nil)
-	testassert.NoErr(t, err)
-	testassert.False(t, !result.Changed || result.BackupPath == "", "expected rewrite with backup, got %+v", result)
-	backup, err := os.ReadFile(result.BackupPath)
-	testassert.False(t, err != nil || !bytes.Equal(backup, original), "backup mismatch: err=%v", err)
-	testassert.False(t, cfg.KanbanAgents["hard"] != "claude" || cfg.KanbanAgents["frontier"] != "claude" ||
-		cfg.KanbanAgents["standard"] != "codex" || cfg.KanbanAgents["routine"] != "codex", "agents=%v", cfg.KanbanAgents)
-	data, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
-	var saved map[string]any
-	testassert.NoErr(t, json.Unmarshal(data, &saved))
+`
+	path := writeRawScope(t, original)
+	cfg, result := mustRepair(t)
+	testassert.True(t, result.Changed && result.BackupPath != "", "expected rewrite with backup, got %+v", result)
+	testassert.Eq(t, testkit.ReadFile(t, result.BackupPath), original, "backup mismatch")
+	testassert.DeepEq(t, cfg.KanbanAgents, map[string]string{"hard": "claude", "frontier": "claude", "standard": "codex", "routine": "codex"})
+
+	saved := testkit.ReadJSON[map[string]any](t, path)
 	agents := saved["kanban_agents"].(map[string]any)
 	for _, legacy := range []string{"large", "small"} {
 		testassert.NoKey(t, agents, legacy, "legacy kanban_agents.%s written back", legacy)
@@ -488,79 +351,46 @@ func TestFormatKanbanModelSummaryListsFourTiers(t *testing.T) {
 	cfg := DefaultConfig()
 	summary := FormatKanbanModelSummary(cfg, "claude", cfg.Models.Kanban["claude"])
 	for _, tier := range ExecutionTierDisplayOrder {
-		testassert.Contains(t, summary, tier+" ", "summary missing tier %s: %q", tier, summary)
+		testassert.Contains(t, summary, tier+" ", "summary missing tier %s", tier)
 	}
 	cursorSummary := FormatKanbanModelSummary(cfg, "cursor", cfg.Models.Kanban["cursor"])
-	testassert.NotContains(t, cursorSummary, "(", "effortless agent summary must omit effort: %q", cursorSummary)
+	testassert.NotContains(t, cursorSummary, "(", "effortless agent summary must omit effort")
 }
 
 func TestRepairPreservesSparseExecutionExplicitnessForProjectOverlay(t *testing.T) {
 	setupHome(t)
-	path := filepath.Join(t.TempDir(), "config.json")
-	t.Setenv(EnvConfig, path)
-	original := []byte(`{
-  "schema_version": 1,
-  "welcome_complete": true,
-  "kanban_agent": "claude",
-  "kanban_agents": {
-    "small": "codex"
-  },
+	original := `{
+  "schema_version": 1, "welcome_complete": true, "kanban_agent": "claude",
+  "kanban_agents": {"small": "codex"},
   "launcher": "foreground",
-  "reviewers": {
-    "large": {"PMQA": "codex", "Security": "codex"},
-    "small": {"PMQA": "codex", "Security": "codex"}
-  },
-  "models": {
-    "kanban": {
-      "codex": {
-        "small_model": "codex-small"
-      }
-    }
-  }
+  "reviewers": {"large": {"PMQA": "codex", "Security": "codex"}, "small": {"PMQA": "codex", "Security": "codex"}},
+  "models": {"kanban": {"codex": {"small_model": "codex-small"}}}
 }
-`)
-	testassert.NoErr(t, os.WriteFile(path, original, 0o644))
+`
+	path := writeRawScope(t, original)
 	overlay := map[string]any{
 		"kanban_agents": map[string]any{"hard": "codex"},
-		"models": map[string]any{
-			"kanban": map[string]any{
-				"codex": map[string]any{"hard_model": "codex-hard"},
-			},
-		},
+		"models":        map[string]any{"kanban": map[string]any{"codex": map[string]any{"hard_model": "codex-hard"}}},
 	}
-	beforeRaw, err := decodeJSON(original)
+	beforeRaw, err := decodeJSON([]byte(original))
 	testassert.NoErr(t, err)
-	beforeMerged, err := MergeOverlayOnRaw(beforeRaw.(map[string]any), overlay)
-	testassert.NoErr(t, err)
-	if beforeMerged.KanbanAgents["frontier"] != "codex" {
-		t.Fatalf("before repair: frontier=%q want codex", beforeMerged.KanbanAgents["frontier"])
-	}
-	if beforeMerged.Models.Kanban["codex"]["frontier_model"] != "codex-hard" {
-		t.Fatalf("before repair: frontier_model=%q want codex-hard", beforeMerged.Models.Kanban["codex"]["frontier_model"])
-	}
+	beforeMerged := mustMergeOverlayOnRaw(t, beforeRaw.(map[string]any), overlay)
+	testassert.Eq(t, beforeMerged.KanbanAgents["frontier"], "codex", "before repair frontier")
+	testassert.Eq(t, beforeMerged.Models.Kanban["codex"]["frontier_model"], "codex-hard", "before repair frontier_model")
 
-	_, res, err := Repair(nil)
-	testassert.NoErr(t, err)
-	testassert.False(t, !res.Changed || res.BackupPath == "", "expected repair with backup, got %+v", res)
-	afterBytes, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
-	afterRaw, err := decodeJSON(afterBytes)
-	testassert.NoErr(t, err)
-	afterDoc := afterRaw.(map[string]any)
+	_, res := mustRepair(t)
+	testassert.True(t, res.Changed && res.BackupPath != "", "expected repair with backup, got %+v", res)
+	afterDoc := readScope(t, path)
 	savedAgents := afterDoc["kanban_agents"].(map[string]any)
-	testassert.NoKey(t, savedAgents, "frontier", "repair materialized unprovided kanban_agents.frontier: %v", savedAgents)
-	testassert.NoKey(t, savedAgents, "hard", "repair materialized unprovided kanban_agents.hard: %v", savedAgents)
-	testassert.False(t, savedAgents["routine"] != "codex" || savedAgents["standard"] != "codex", "expected folded routine/standard, got %v", savedAgents)
+	testassert.NoKey(t, savedAgents, "frontier", "repair materialized unprovided kanban_agents.frontier")
+	testassert.NoKey(t, savedAgents, "hard", "repair materialized unprovided kanban_agents.hard")
+	testassert.Eq(t, savedAgents["routine"], any("codex"))
+	testassert.Eq(t, savedAgents["standard"], any("codex"))
 
-	afterMerged, err := MergeOverlayOnRaw(afterDoc, overlay)
-	testassert.NoErr(t, err)
-	if afterMerged.KanbanAgents["frontier"] != "codex" {
-		t.Fatalf("after repair: frontier=%q want codex", afterMerged.KanbanAgents["frontier"])
-	}
-	if afterMerged.Models.Kanban["codex"]["frontier_model"] != "codex-hard" {
-		t.Fatalf("after repair: frontier_model=%q want codex-hard", afterMerged.Models.Kanban["codex"]["frontier_model"])
-	}
+	afterMerged := mustMergeOverlayOnRaw(t, afterDoc, overlay)
+	testassert.Eq(t, afterMerged.KanbanAgents["frontier"], "codex", "after repair frontier")
+	testassert.Eq(t, afterMerged.Models.Kanban["codex"]["frontier_model"], "codex-hard", "after repair frontier_model")
 
-	_, second, err := Repair(nil)
-	testassert.False(t, err != nil || second.Changed, "second repair must be a no-op: %+v, %v", second, err)
+	_, second := mustRepair(t)
+	testassert.False(t, second.Changed, "second repair must be a no-op: %+v", second)
 }

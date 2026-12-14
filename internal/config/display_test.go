@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 // The tests of this file pin one property of the display of kander config (LoadWithDisplay):
@@ -625,9 +626,7 @@ func (l layers) decoded(t *testing.T) layers {
 		if m == nil {
 			return nil
 		}
-		data, err := json.Marshal(m)
-		testassert.NoErr(t, err)
-		raw, err := decodeJSON(data)
+		raw, err := decodeJSON(testkit.MarshalJSON(t, m))
 		testassert.NoErr(t, err)
 		return raw.(map[string]any)
 	}
@@ -636,9 +635,7 @@ func (l layers) decoded(t *testing.T) layers {
 
 func marshalConfig(t *testing.T, cfg *Config) string {
 	t.Helper()
-	data, err := json.Marshal(cfg)
-	testassert.NoErr(t, err)
-	return string(data)
+	return string(testkit.MarshalJSON(t, cfg))
 }
 
 func newBase(t *testing.T) baseScope {
@@ -828,9 +825,7 @@ func TestDisplayEqualsTheReferenceConfiguration(t *testing.T) {
 		}
 	}
 	for i, u := range unloadables {
-		if hits[i] != u.count {
-			t.Errorf("predicate %q matches %d combinations, want %d", u.name, hits[i], u.count)
-		}
+		testassert.CheckEq(t, hits[i], u.count, "predicate %q matches", u.name)
 	}
 	testassert.CheckFalse(t, failures > 20, "%d combinations failed in all", failures)
 }

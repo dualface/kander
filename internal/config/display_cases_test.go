@@ -168,7 +168,6 @@ func TestLoadWithDisplayBindsTheSavedLanguage(t *testing.T) {
 	writeJSONFile(t, filepath.Join(project, OverlayFilename), map[string]any{"language": "cn"})
 	layered, err := LoadWithDisplay(false)
 	testassert.NoErr(t, err)
-	if layered.Language != "cn" || BoundConfigLanguage() != "cn" {
-		t.Fatalf("language=%q bound=%q, want the overlay's cn", layered.Language, BoundConfigLanguage())
-	}
+	testassert.Eq(t, layered.Language, "cn", "language want overlay cn")
+	testassert.Eq(t, BoundConfigLanguage(), "cn", "bound language want overlay cn")
 }
