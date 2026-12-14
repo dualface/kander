@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/dualface/kander/v2/internal/probe"
 	"github.com/dualface/kander/v2/internal/terminal/terminaltest"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func recordingConn(got *[]string) Conn {
@@ -27,9 +29,7 @@ func noEnv(string) string { return "" }
 
 func wantCalls(t *testing.T, fake *terminaltest.Fake, want ...[]string) {
 	t.Helper()
-	if got := fake.Calls(t); !reflect.DeepEqual(got, want) {
-		t.Fatalf("calls=%q\nwant=%q", got, want)
-	}
+	testassert.DeepEq(t, fake.Calls(t), want, "calls")
 }
 
 func reply(stdout string, args ...string) terminaltest.Reply {
@@ -55,76 +55,44 @@ func TestDeclarativeBackendOperations(t *testing.T) {
 	spawn := Conn{Program: fake.Program, Run: SpawnRunner}
 
 	address, err := backend.CreateContainer(spawn, Target{}, "/work dir", "task")
-	if err != nil || address != (Address{Container: "w1", Pane: "p1"}) {
-		t.Fatalf("create=%+v err=%v", address, err)
-	}
+	testassert.False(t, err != nil || address != (Address{Container: "w1", Pane: "p1"}), "create=%+v err=%v", address, err)
 	wantCalls(t, fake, []string{"new", "--cwd", "/work dir", "--label", "task"})
-	if err := backend.WaitReady(spawn, "p1", 15000); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, backend.WaitReady(spawn, "p1", 15000))
 	wantCalls(t, fake, []string{"ready", "p1"})
-	if err := backend.RunCommand(spawn, "p1", "/work", "codex --flag", true); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, backend.RunCommand(spawn, "p1", "/work", "codex --flag", true))
 	wantCalls(t, fake, []string{"run", "p1", "codex --flag"})
-	if err := backend.SetSessionMarker(spawn, "p1", "session-1"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, backend.SetSessionMarker(spawn, "p1", "session-1"))
 	wantCalls(t, fake, []string{"meta", "set", "p1", "session-1"})
 	facts, err := backend.PaneFacts(ctx, conn, "p1")
-	if err != nil || facts != (PaneFacts{Command: "codex", Dead: "0", InMode: "0", SessionMarker: "session-1"}) {
-		t.Fatalf("facts=%+v err=%v", facts, err)
-	}
+	testassert.False(t, err != nil || facts != (PaneFacts{Command: "codex", Dead: "0", InMode: "0", SessionMarker: "session-1"}), "facts=%+v err=%v", facts, err)
 	wantCalls(t, fake, []string{"facts", "p1"}, []string{"meta", "get", "p1"})
 	text, err := backend.ReadOutput(ctx, conn, "p1")
-	if err != nil || text != "line one\nMARKER here\n" {
-		t.Fatalf("text=%q err=%v", text, err)
-	}
+	testassert.False(t, err != nil || text != "line one\nMARKER here\n", "text=%q err=%v", text, err)
 	fake.Calls(t)
-	if err := backend.WaitOutput(ctx, conn, "p1", "MARKER", 30000); err != nil {
-		t.Fatal(err)
-	}
-	if err := backend.WaitOutput(ctx, conn, "p1", `regex:MARK\w+`, 30000); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, backend.WaitOutput(ctx, conn, "p1", "MARKER", 30000))
+	testassert.NoErr(t, backend.WaitOutput(ctx, conn, "p1", `regex:MARK\w+`, 30000))
 	fake.Calls(t)
-	if err := backend.DeliverText(ctx, conn, "p1", "hello"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, backend.DeliverText(ctx, conn, "p1", "hello"))
 	wantCalls(t, fake, []string{"type", "p1", "hello"}, []string{"key", "p1", "Enter"})
 	topology, err := backend.Topology(ctx, conn, address)
-	if err != nil || !reflect.DeepEqual(topology, Topology{Container: "w1", PaneCount: "2"}) {
-		t.Fatalf("topology=%+v err=%v", topology, err)
-	}
+	testassert.False(t, err != nil || !reflect.DeepEqual(topology, Topology{Container: "w1", PaneCount: "2"}), "topology=%+v err=%v", topology, err)
 	exists, err := backend.ContainerExists(ctx, conn, address)
-	if err != nil || !exists {
-		t.Fatalf("exists=%v err=%v", exists, err)
-	}
+	testassert.False(t, err != nil || !exists, "exists=%v err=%v", exists, err)
 	found, err := backend.ReverseLookup(ctx, conn, Identity{Reference: "session-1", ProcessName: func() (string, error) { return "codex", nil }})
-	if err != nil || found != (Address{Container: "w1", Pane: "p2"}) {
-		t.Fatalf("lookup=%+v err=%v", found, err)
-	}
+	testassert.False(t, err != nil || found != (Address{Container: "w1", Pane: "p2"}), "lookup=%+v err=%v", found, err)
 	fake.Calls(t)
 	if result := backend.Focus(ctx, conn, address); !result.Success || result.ID != "focus.success" {
 		t.Fatalf("focus=%+v", result)
 	}
 	wantCalls(t, fake, []string{"facts", "p1"}, []string{"meta", "get", "p1"}, []string{"focus", "w1", "p1"})
-	if err := backend.CloseContainer(ctx, conn, address); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, backend.CloseContainer(ctx, conn, address))
 	wantCalls(t, fake, []string{"close", "w1"})
-	if lines := backend.StartedLines("started", Target{}, address, noEnv); !reflect.DeepEqual(lines, []string{"started pane=p1"}) {
-		t.Fatalf("lines=%q", lines)
-	}
-	if got := FormatAddress(backend, address); got != "faketerm:w1:p1" {
-		t.Fatalf("window=%q", got)
-	}
+	testassert.DeepEq(t, backend.StartedLines("started", Target{}, address, noEnv), []string{"started pane=p1"}, "lines")
+	testassert.Eq(t, FormatAddress(backend, address), "faketerm:w1:p1", "window")
 	if parsed, ok := backend.ParseAddress("faketerm:w1:p1"); !ok || parsed != address {
 		t.Fatalf("parsed=%+v ok=%v", parsed, ok)
 	}
-	if err := backend.ReportSession(SessionReport{}); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("report=%v", err)
-	}
+	testassert.ErrIs(t, backend.ReportSession(SessionReport{}), ErrUnsupported, "report")
 }
 
 // declarativeOp builds a backend whose read_output operation is replaced by
@@ -133,22 +101,16 @@ func declarativeOp(t *testing.T, op string, body string, change func(root map[st
 	t.Helper()
 	data := mutateFixture(t, func(root map[string]any) {
 		var decoded any
-		if err := jsonUnmarshal(body, &decoded); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, jsonUnmarshal(body, &decoded))
 		object(root, "ops")[op] = decoded
 		if change != nil {
 			change(root)
 		}
 	})
 	def, err := DecodeDefinition("faketerm.json", data)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	backend, err := NewDeclarativeBackend(def, "faketerm", noEnv)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return backend
 }
 
@@ -174,18 +136,14 @@ func TestDeclarativeStepComposition(t *testing.T) {
 		reply("legacy-value", "legacy"),
 	)
 	text, err := backend.ReadOutput(ctx, fakeConn(fake), "p1")
-	if err != nil || text != "abc/boom/legacy-value" {
-		t.Fatalf("text=%q err=%v", text, err)
-	}
+	testassert.False(t, err != nil || text != "abc/boom/legacy-value", "text=%q err=%v", text, err)
 	wantCalls(t, fake, []string{"first"}, []string{"optional", "abc"}, []string{"after-failure"}, []string{"meta"}, []string{"legacy"})
 
 	// meta_missing only absorbs a failure its rules classify.
 	fake.SetReplies(t, reply("id=abc", "first"), terminaltest.Reply{Args: []string{"meta"}, Code: 9, Stderr: "denied"})
 	_, err = backend.ReadOutput(ctx, fakeConn(fake), "p1")
 	var commandErr *CommandError
-	if !errors.As(err, &commandErr) || commandErr.Error() != "denied" || commandErr.Kind != KindExit || commandErr.Code != 9 {
-		t.Fatalf("err=%v", err)
-	}
+	testassert.False(t, !errors.As(err, &commandErr) || commandErr.Error() != "denied" || commandErr.Kind != KindExit || commandErr.Code != 9, "err=%v", err)
 }
 
 func TestDeclarativePoll(t *testing.T) {
@@ -195,27 +153,19 @@ func TestDeclarativePoll(t *testing.T) {
 		terminaltest.Reply{Args: []string{"read"}, Stdout: "starting", Times: 2},
 		reply("READY now", "read"),
 	)
-	if err := backend.WaitOutput(context.Background(), fakeConn(fake), "p1", "READY", 30000); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, backend.WaitOutput(context.Background(), fakeConn(fake), "p1", "READY", 30000))
 	if calls := fake.Calls(t); len(calls) != 3 {
 		t.Fatalf("polls=%d", len(calls))
 	}
 	fake.SetReplies(t, reply("still starting", "read"))
 	start := time.Now()
 	err := backend.WaitOutput(context.Background(), fakeConn(fake), "p1", "READY", 60)
-	if err == nil || !strings.Contains(err.Error(), "timed out waiting until matched") || time.Since(start) > 5*time.Second {
-		t.Fatalf("err=%v", err)
-	}
+	testassert.False(t, err == nil || !strings.Contains(err.Error(), "timed out waiting until matched") || time.Since(start) > 5*time.Second, "err=%v", err)
 	fake.SetReplies(t, terminaltest.Reply{Args: []string{"ready"}, Stdout: "", Times: 1}, reply("{}", "ready"))
-	if err := backend.WaitReady(Conn{Program: fake.Program, Run: SpawnRunner}, "p1", 15000); err != nil {
-		t.Fatalf("nonempty poll: %v", err)
-	}
+	testassert.NoErr(t, backend.WaitReady(Conn{Program: fake.Program, Run: SpawnRunner}, "p1", 15000), "nonempty poll")
 	json := declarativeOp(t, OpWaitReady, `{"steps": [{"argv": ["state"], "poll": {"interval": "5ms", "timeout": "30s", "until": "json_field:state=ready"}}]}`, nil)
 	fake.SetReplies(t, terminaltest.Reply{Args: []string{"state"}, Stdout: `{"state":"booting"}`, Times: 1}, reply(`{"state":"ready"}`, "state"))
-	if err := json.WaitReady(Conn{Program: fake.Program, Run: SpawnRunner}, "p1", 15000); err != nil {
-		t.Fatalf("json_field poll: %v", err)
-	}
+	testassert.NoErr(t, json.WaitReady(Conn{Program: fake.Program, Run: SpawnRunner}, "p1", 15000), "json_field poll")
 }
 
 // timedConn records each argv with the time it ran and whether its context
@@ -242,19 +192,13 @@ func TestDeclarativeStepDelay(t *testing.T) {
 	]}`, nil)
 	var calls []timedCall
 	start := time.Now()
-	if err := backend.DeliverText(context.Background(), timedConn(&calls), "p1", "hello"); err != nil {
-		t.Fatal(err)
-	}
-	if len(calls) != 2 || calls[0].args[0] != "type" || calls[1].args[0] != "key" {
-		t.Fatalf("calls=%+v", calls)
-	}
+	testassert.NoErr(t, backend.DeliverText(context.Background(), timedConn(&calls), "p1", "hello"))
+	testassert.False(t, len(calls) != 2 || calls[0].args[0] != "type" || calls[1].args[0] != "key", "calls=%+v", calls)
 	if gap := calls[1].at.Sub(calls[0].at); gap < 80*time.Millisecond {
 		t.Fatalf("key ran %s after type, want at least 80ms", gap)
 	}
 	// The delay is outside the step timeout, and a skipped step does not wait.
-	if calls[1].ended {
-		t.Fatal("step timeout counted the delay")
-	}
+	testassert.False(t, calls[1].ended, "step timeout counted the delay")
 	if elapsed := time.Since(start); elapsed > 3*time.Second {
 		t.Fatalf("skipped step waited: %s", elapsed)
 	}
@@ -275,9 +219,7 @@ func TestDeclarativeStepDelay(t *testing.T) {
 func TestDeclarativeWaitReadyTimeoutInput(t *testing.T) {
 	fake := terminaltest.New(t, reply("", "ready"))
 	backend := declarativeOp(t, OpWaitReady, `{"steps": [{"argv": ["ready", "{pane}", "{timeout_ms}"]}]}`, nil)
-	if err := backend.WaitReady(Conn{Program: fake.Program, Run: SpawnRunner}, "p1", 120000); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, backend.WaitReady(Conn{Program: fake.Program, Run: SpawnRunner}, "p1", 120000))
 	wantCalls(t, fake, []string{"ready", "p1", "120000"})
 }
 
@@ -307,16 +249,12 @@ func TestDeclarativeCandidates(t *testing.T) {
 	}
 	fake := terminaltest.New(t, reply("", "has"), reply("/other", "owner", "main"), reply("/p", "owner", "main-2"))
 	target, err := backend.Prepare(request(fake))
-	if err != nil || target.Session != "main-2" || !target.SessionExists {
-		t.Fatalf("hit on second candidate: %+v err=%v", target, err)
-	}
+	testassert.False(t, err != nil || target.Session != "main-2" || !target.SessionExists, "hit on second candidate: %+v err=%v", target, err)
 	wantCalls(t, fake, []string{"has", "main"}, []string{"owner", "main"}, []string{"has", "main-2"}, []string{"owner", "main-2"})
 
 	fake.SetReplies(t, reply("", "has", "main"), terminaltest.Reply{Args: []string{"has"}, Code: 1}, reply("/other", "owner"))
 	target, err = backend.Prepare(request(fake))
-	if err != nil || target.Session != "main-2" || target.SessionExists {
-		t.Fatalf("fresh candidate: %+v err=%v", target, err)
-	}
+	testassert.False(t, err != nil || target.Session != "main-2" || target.SessionExists, "fresh candidate: %+v err=%v", target, err)
 	fake.Calls(t)
 	fake.SetReplies(t, reply("", "has"), reply("/other", "owner"))
 	if _, err := backend.Prepare(request(fake)); err == nil || err.Error() != "no session for /p" {
@@ -346,9 +284,7 @@ func TestDeclarativeRequiresRejectBeforeCommands(t *testing.T) {
 	if _, err := posix.Prepare(request); err == nil || err.Error() != "launcher faketerm is not available on native Windows" {
 		t.Fatalf("platform: %v", err)
 	}
-	if !posix.Capabilities().POSIXOnly {
-		t.Fatal("posix platform must mark POSIXOnly")
-	}
+	testassert.True(t, posix.Capabilities().POSIXOnly, "posix platform must mark POSIXOnly")
 	if calls := fake.Calls(t); len(calls) != 0 {
 		t.Fatalf("commands ran before the preconditions held: %q", calls)
 	}
@@ -358,9 +294,7 @@ func TestDeclarativeRequiresRejectBeforeCommands(t *testing.T) {
 		}
 		return ""
 	}
-	if !backend.AutoDetect(env) || backend.AutoDetect(noEnv) {
-		t.Fatal("auto detection follows requires.env")
-	}
+	testassert.False(t, !backend.AutoDetect(env) || backend.AutoDetect(noEnv), "auto detection follows requires.env")
 }
 
 func TestDeclarativeErrorClassification(t *testing.T) {
@@ -379,13 +313,9 @@ func TestDeclarativeErrorClassification(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fake := terminaltest.New(t, tc.reply)
 			facts, err := backend.PaneFacts(ctx, fakeConn(fake), "p1")
-			if err != nil || !facts.Gone || facts.GoneDetail != tc.detail {
-				t.Fatalf("facts=%+v err=%v", facts, err)
-			}
+			testassert.False(t, err != nil || !facts.Gone || facts.GoneDetail != tc.detail, "facts=%+v err=%v", facts, err)
 			exists, err := backend.ContainerExists(ctx, fakeConn(fake), Address{Container: "w1"})
-			if err != nil || !exists {
-				t.Fatalf("an unrelated command must not borrow the gone fact: exists=%v err=%v", exists, err)
-			}
+			testassert.False(t, err != nil || !exists, "an unrelated command must not borrow the gone fact: exists=%v err=%v", exists, err)
 		})
 	}
 	fake := terminaltest.New(t, terminaltest.Reply{Args: []string{"exists"}, Code: 3})
@@ -393,9 +323,7 @@ func TestDeclarativeErrorClassification(t *testing.T) {
 		t.Fatalf("container gone: exists=%v err=%v", exists, err)
 	}
 	fake.SetReplies(t, terminaltest.Reply{Args: []string{"topology"}, Code: 3, Stderr: "no such pane"})
-	if _, err := backend.Topology(ctx, fakeConn(fake), Address{Pane: "p1"}); err == nil {
-		t.Fatal("gone classification applies only to pane facts and container existence")
-	}
+	testassert.Err(t, testassert.ErrOf(backend.Topology(ctx, fakeConn(fake), Address{Pane: "p1"})), "gone classification applies only to pane facts and container existence")
 	fake.SetReplies(t, terminaltest.Reply{Args: []string{"facts"}, Code: 1, Stderr: "permission denied"})
 	if _, err := backend.PaneFacts(ctx, fakeConn(fake), "p1"); err == nil || err.Error() != "permission denied" {
 		t.Fatalf("ordinary failure: %v", err)
@@ -405,9 +333,7 @@ func TestDeclarativeErrorClassification(t *testing.T) {
 	fake.SetReplies(t, terminaltest.Reply{Args: []string{"read"}, Sleep: 5 * time.Second})
 	_, err := timed.ReadOutput(ctx, fakeConn(fake), "p1")
 	var commandErr *CommandError
-	if !errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &commandErr) || commandErr.Kind != KindExec {
-		t.Fatalf("timeout: %v", err)
-	}
+	testassert.False(t, !errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &commandErr) || commandErr.Kind != KindExec, "timeout: %v", err)
 }
 
 func TestDeclarativeReverseLookupRows(t *testing.T) {
@@ -428,14 +354,10 @@ func TestDeclarativeReverseLookupRows(t *testing.T) {
 			_, err := backend.ReverseLookup(context.Background(), fakeConn(fake), identity)
 			var matchErr *MatchError
 			if tc.invalid {
-				if err == nil || errors.As(err, &matchErr) || err.Error() != "lookup returned invalid output" {
-					t.Fatalf("err=%v", err)
-				}
+				testassert.False(t, err == nil || errors.As(err, &matchErr) || err.Error() != "lookup returned invalid output", "err=%v", err)
 				return
 			}
-			if !errors.As(err, &matchErr) || matchErr.Matches != tc.matches {
-				t.Fatalf("err=%v", err)
-			}
+			testassert.False(t, !errors.As(err, &matchErr) || matchErr.Matches != tc.matches, "err=%v", err)
 		})
 	}
 	fake := terminaltest.New(t, terminaltest.Reply{Args: []string{"list"}, Code: 1, Stderr: "server down"})
@@ -461,13 +383,9 @@ func TestDeclarativeHooks(t *testing.T) {
 		root["hooks"] = map[string]any{"report_session": "test-report-hook", "focus_pane": "test-focus-hook"}
 	})
 	def, err := DecodeDefinition("faketerm.json", data)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	backend, err := NewDeclarativeBackend(def, "faketerm", noEnv)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	fake := terminaltest.New(t, reply(`{"command":"codex","dead":"0","mode":"0"}`, "facts"), reply("s1", "meta"))
 	report := SessionReport{Pane: "p1", Agent: "claude", Reference: "s1"}
 
@@ -493,9 +411,7 @@ func TestDeclarativeHooks(t *testing.T) {
 		t.Fatalf("focus failed=%+v", result)
 	}
 	status = HookStatus(42)
-	if err := backend.ReportSession(report); err == nil || !strings.Contains(err.Error(), "unknown status") {
-		t.Fatalf("unknown status: %v", err)
-	}
+	testassert.ErrContains(t, backend.ReportSession(report), "unknown status", "unknown status")
 }
 
 func TestDeclarativeFocusWithoutOperationIsUnsupported(t *testing.T) {
@@ -503,18 +419,12 @@ func TestDeclarativeFocusWithoutOperationIsUnsupported(t *testing.T) {
 		object(root, "capabilities")["focus"] = false
 		delete(object(root, "ops"), OpFocus)
 	}))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	backend, err := NewDeclarativeBackend(def, "faketerm", noEnv)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	fake := terminaltest.New(t)
 	result := backend.Focus(context.Background(), fakeConn(fake), Address{Container: "c1", Pane: "p1"})
-	if result.Success || result.ID != "focus.unsupported" {
-		t.Fatalf("focus=%+v", result)
-	}
+	testassert.False(t, result.Success || result.ID != "focus.unsupported", "focus=%+v", result)
 	wantCalls(t, fake)
 }
 
@@ -526,13 +436,9 @@ func TestDeclarativeFocusClosedAndUnavailable(t *testing.T) {
 		"steps": [{"argv": ["focus", "{pane}"]}]
 	}`, nil)
 	result := backend.Focus(context.Background(), Conn{}, Address{Pane: "p1"})
-	if result.Success || result.ID != "terminal.text" || result.Args[0] != "outside p1" {
-		t.Fatalf("unavailable=%+v", result)
-	}
+	testassert.False(t, result.Success || result.ID != "terminal.text" || result.Args[0] != "outside p1", "unavailable=%+v", result)
 	withEnv, err := NewDeclarativeBackend(backend.def, "faketerm", func(string) string { return "1" })
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	fake := terminaltest.New(t, reply(`{"command":"codex","dead":"1","mode":"0"}`, "facts"), reply("s1", "meta"))
 	if result := withEnv.Focus(context.Background(), fakeConn(fake), Address{Pane: "p1"}); result.ID != "focus.closed" {
 		t.Fatalf("closed=%+v", result)
@@ -541,4 +447,202 @@ func TestDeclarativeFocusClosedAndUnavailable(t *testing.T) {
 	if result := withEnv.Focus(context.Background(), fakeConn(fake), Address{Pane: "p1"}); result.ID != "focus.switch_failed" || result.Args[0] != "focus: no client" {
 		t.Fatalf("switch failed=%+v", result)
 	}
+}
+
+func TestDeclarativeLiteralInput(t *testing.T) {
+	backend := declarativeOp(t, OpReadOutput, `{
+		"steps":[{"argv":["connect"],"stdin":"{\"literal\":\"{pane} $()\"}\n","store":"reply"}],
+		"result":{"text":"{step.reply.text}"}}`, nil)
+	for _, outcome := range []string{"ok", "overflow", "canceled"} {
+		calls := 0
+		conn := Conn{Program: "fake", Run: func(context.Context, string, []string) (probe.Result, error) {
+			t.Fatal("stdin must not be discarded by the argv runner")
+			return probe.Result{}, nil
+		}, RunInput: func(_ context.Context, _ string, args []string, input string) (probe.Result, error) {
+			calls++
+			testassert.False(t, len(args) != 1 || args[0] != "connect" || input != "{\"literal\":\"{pane} $()\"}\n", "args=%q input=%q", args, input)
+			if outcome == "canceled" {
+				return probe.Result{}, context.Canceled
+			}
+			return probe.Result{Stdout: "reply", Overflow: outcome == "overflow"}, nil
+		}}
+		got, err := backend.ReadOutput(t.Context(), conn, "p1")
+		testassert.False(t, calls != 1 || (outcome == "ok" && (err != nil || got != "reply")) || (outcome == "overflow" && err == nil) || (outcome == "canceled" && !errors.Is(err, context.Canceled)), "outcome=%s calls=%d output=%q err=%v", outcome, calls, got, err)
+	}
+}
+
+func TestValidateLiteralInput(t *testing.T) {
+	for _, input := range []string{strings.Repeat("x", (64<<10)+1), "a\x00b"} {
+		data := mutateFixture(t, func(root map[string]any) {
+			op := object(object(root, "ops"), OpReadOutput)
+			op["steps"] = []any{map[string]any{"argv": []any{"read"}, "stdin": input}}
+			delete(op, "result")
+		})
+		testassert.ErrContains(t, testassert.ErrOf(DecodeDefinition("faketerm.json", data)), "stdin")
+	}
+}
+
+// A step with unset_env runs only through RunEnv: a Run that fails the test
+// proves no runner can ignore the list.
+func TestDeclarativeUnsetEnvUsesEnvRunner(t *testing.T) {
+	backend := declarativeOp(t, OpReadOutput, `{
+		"steps":[{"argv":["read","{pane}"],"unset_env":["HC_TERMINAL_ID","HC_OTHER"],"store":"reply"}],
+		"result":{"text":"{step.reply.text}"}}`, nil)
+	calls := 0
+	conn := Conn{Program: "fake", Run: func(context.Context, string, []string) (probe.Result, error) {
+		t.Fatal("an unset_env step must not use the plain runner")
+		return probe.Result{}, nil
+	}, RunEnv: func(_ context.Context, program string, args, unset []string) (probe.Result, error) {
+		calls++
+		testassert.False(t, program != "fake" || !slices.Equal(args, []string{"read", "p1"}) || !slices.Equal(unset, []string{"HC_TERMINAL_ID", "HC_OTHER"}), "program=%q args=%q unset=%q", program, args, unset)
+		return probe.Result{Stdout: "reply"}, nil
+	}}
+	got, err := backend.ReadOutput(t.Context(), conn, "p1")
+	testassert.False(t, err != nil || got != "reply" || calls != 1, "calls=%d output=%q err=%v", calls, got, err)
+}
+
+func TestValidateUnsetEnv(t *testing.T) {
+	cases := []struct {
+		name string
+		step map[string]any
+		want string
+	}{
+		{"bad name", map[string]any{"argv": []any{"read"}, "unset_env": []any{"1BAD"}}, "environment variable name"},
+		{"name with equals", map[string]any{"argv": []any{"read"}, "unset_env": []any{"A=B"}}, "environment variable name"},
+		{"duplicate", map[string]any{"argv": []any{"read"}, "unset_env": []any{"A", "A"}}, "listed twice"},
+		{"empty list", map[string]any{"argv": []any{"read"}, "unset_env": []any{}}, "1 to 16"},
+		{"too many", map[string]any{"argv": []any{"read"}, "unset_env": numberedNames(17)}, "1 to 16"},
+		{"with stdin", map[string]any{"argv": []any{"read"}, "stdin": "x", "unset_env": []any{"A"}}, "stdin"},
+		{"on fail step", map[string]any{"fail": map[string]any{"id": "terminal.output_does_not_match"}, "unset_env": []any{"A"}}, "fail"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data := mutateFixture(t, func(root map[string]any) {
+				op := object(object(root, "ops"), OpReadOutput)
+				op["steps"] = []any{tc.step}
+				delete(op, "result")
+			})
+			if _, err := DecodeDefinition("faketerm.json", data); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err=%v want %q", err, tc.want)
+			}
+		})
+	}
+	valid := mutateFixture(t, func(root map[string]any) {
+		op := object(object(root, "ops"), OpReadOutput)
+		op["steps"] = []any{map[string]any{"argv": []any{"read"}, "unset_env": numberedNames(16)}}
+		delete(op, "result")
+	})
+	testassert.NoErr(t, testassert.ErrOf(DecodeDefinition("faketerm.json", valid)), "16 names rejected")
+}
+
+func numberedNames(count int) []any {
+	names := make([]any, count)
+	for i := range names {
+		names[i] = "VAR_" + strings.Repeat("X", i+1)
+	}
+	return names
+}
+
+func TestWithoutEnv(t *testing.T) {
+	environ := []string{"HC_TERMINAL_ID=t2b", "HC_SCOPE=x", "EMPTY=", "NOEQUALS", "PATH=/bin:/usr/bin=ok"}
+	got := withoutEnv(environ, []string{"HC_TERMINAL_ID", "NOEQUALS"}, false)
+	want := []string{"HC_SCOPE=x", "EMPTY=", "PATH=/bin:/usr/bin=ok"}
+	testassert.True(t, slices.Equal(got, want), "got=%q want=%q", got, want)
+	if got := withoutEnv(environ, []string{"hc_terminal_id"}, false); len(got) != 5 {
+		t.Fatalf("exact match removed a differently cased name: %q", got)
+	}
+	if got := withoutEnv(environ, []string{"hc_terminal_id"}, true); slices.Contains(got, "HC_TERMINAL_ID=t2b") || len(got) != 4 {
+		t.Fatalf("case-insensitive match failed: %q", got)
+	}
+	testassert.False(t, len(environ) != 5 || environ[0] != "HC_TERMINAL_ID=t2b", "input was modified: %q", environ)
+}
+
+func placeBackend(t *testing.T, hook string, change func(root map[string]any)) *DeclarativeBackend {
+	t.Helper()
+	data := mutateFixture(t, func(root map[string]any) {
+		if hook != "" {
+			root["hooks"] = map[string]any{"place_container": hook}
+		}
+		firstStep(root, "create_container")["argv"] = []any{"new", "--cwd", "{cwd}", "--label", "{label}", "--title", "{title}"}
+		if change != nil {
+			change(root)
+		}
+	})
+	def, err := DecodeDefinition("faketerm.json", data)
+	testassert.NoErr(t, err)
+	backend, err := NewDeclarativeBackend(def, "faketerm", noEnv)
+	testassert.NoErr(t, err)
+	return backend
+}
+
+// create_container sees the display title as {title}; an empty title is the
+// container label.
+func TestCreateContainerTitleVariable(t *testing.T) {
+	resetLanguage(t)
+	backend := placeBackend(t, "", nil)
+	fake := terminaltest.New(t,
+		reply(`{"result":{"id":"w1/p1"}}`, "new"),
+		reply(`{"result":{"id":"w1/p1"}}`, "new"),
+	)
+	spawn := Conn{Program: fake.Program, Run: SpawnRunner}
+	for _, target := range []Target{{Title: "Card title"}, {}} {
+		testassert.NoErr(t, testassert.ErrOf(backend.CreateContainer(spawn, target, "/w", "kb-label")))
+	}
+	wantCalls(t, fake,
+		[]string{"new", "--cwd", "/w", "--label", "kb-label", "--title", "Card title"},
+		[]string{"new", "--cwd", "/w", "--label", "kb-label", "--title", "kb-label"},
+	)
+}
+
+// PlaceContainer hands the hook the container, the pane, the title and the
+// label, turns a degraded result into the note and a failed one into its
+// error, and does nothing without a hook.
+func TestPlaceContainerHook(t *testing.T) {
+	resetLanguage(t)
+	var seen []HookCall
+	var outcome HookResult
+	RegisterHook("place-test-hook", func(_ context.Context, call HookCall) HookResult {
+		seen = append(seen, call)
+		return outcome
+	})
+	backend := placeBackend(t, "place-test-hook", nil)
+	address := Address{Container: "w1", Pane: "p1"}
+	conn := Conn{Program: "faketerm"}
+	for _, tc := range []struct {
+		outcome HookResult
+		target  Target
+		want    string
+		title   string
+	}{
+		{HookResult{Status: HookOK}, Target{Title: "Card"}, "", "Card"},
+		{HookResult{Status: HookOK}, Target{}, "", "kb-label"},
+		{HookResult{Status: HookDegraded, Note: "tab not named"}, Target{Title: "Card"}, "tab not named", "Card"},
+		{HookResult{Status: HookFailed, Err: errors.New("hook broke")}, Target{}, "hook broke", "kb-label"},
+	} {
+		outcome, seen = tc.outcome, nil
+		testassert.Eq(t, backend.PlaceContainer(conn, address, tc.target, "kb-label"), tc.want, "warning")
+		testassert.False(t, len(seen) != 1 || seen[0].Point != HookPointPlaceContainer || seen[0].Launcher != "faketerm", "calls=%+v", seen)
+		want := map[string]string{"container": "w1", "pane": "p1", "title": tc.title, "label": "kb-label"}
+		if !reflect.DeepEqual(seen[0].Values, want) {
+			t.Fatalf("values=%v, want %v", seen[0].Values, want)
+		}
+	}
+	outcome, seen = HookResult{}, nil
+	testassert.NotEq(t, backend.PlaceContainer(conn, address, Target{}, "kb-label"), "", "a hook without a status must not read as success")
+
+	plain := placeBackend(t, "", nil)
+	if got := plain.PlaceContainer(conn, address, Target{Title: "x"}, "l"); got != "" || len(seen) != 1 {
+		t.Fatalf("a definition without the hook placed a container: %q", got)
+	}
+	var _ ContainerPlacer = plain
+}
+
+// place_container is a valid mount point; every definition has the container
+// capability it needs, so no separate capability check exists.
+func TestPlaceContainerHookValidation(t *testing.T) {
+	resetLanguage(t)
+	RegisterHook("place-validate-hook", func(context.Context, HookCall) HookResult { return HookResult{Status: HookOK} })
+	placeBackend(t, "place-validate-hook", nil)
+	data := mutateFixture(t, func(root map[string]any) { root["hooks"] = map[string]any{"place_container": "no-such-hook"} })
+	testassert.ErrContains(t, testassert.ErrOf(DecodeDefinition("faketerm.json", data)), "field hooks.place_container")
 }

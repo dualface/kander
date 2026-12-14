@@ -2,20 +2,21 @@ package board
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func gatePlan(t *testing.T, root string, ids []string, requirements map[string]string) ReviewPlan {
 	t.Helper()
 	p := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-" + ids[0], Author: "coordinator", Basis: "测试契约明确指定适用角色", CWD: "/repo", ReportLanguage: "en", TaskIDs: ids, Batches: []ReviewPlanBatch{{BatchID: "batch", TaskIDs: ids, Base: strings.Repeat("a", 40), TargetCommit: strings.Repeat("b", 40), Requirements: requirements}}}
-	if err := CreateReviewPlan(root, p); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, CreateReviewPlan(root, p))
 	return p
 }
 
@@ -27,9 +28,7 @@ func historicalPlan(t *testing.T, root string, ids []string, requirements map[st
 func historicalPlanWithSeal(t *testing.T, root string, ids []string, requirements map[string]string, sealed bool) ReviewPlan {
 	t.Helper()
 	p := ReviewPlan{Schema: 1, Sealed: sealed, PlanID: "plan-" + ids[0], Author: "coordinator", Basis: "historical four-role fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: ids, Batches: []ReviewPlanBatch{{BatchID: "batch", TaskIDs: ids, Base: strings.Repeat("a", 40), TargetCommit: strings.Repeat("b", 40), Requirements: requirements}}}
-	if err := createReviewPlan(root, p, false, nil); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, createReviewPlan(root, p, false, nil))
 	return p
 }
 func noReviewRequirements() map[string]string {
@@ -66,21 +65,13 @@ func gateClose(t *testing.T, root string, roles map[string]ReviewRoleConclusion)
 func exemptReviewFixture(t *testing.T, root, id string) {
 	t.Helper()
 	p := ReviewPlan{Schema: 1, Sealed: true, PlanID: "exempt-" + id, Author: "fixture", Basis: "lifecycle-only test", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id}, Batches: []ReviewPlanBatch{{BatchID: "exempt-" + id, TaskIDs: []string{id}, Base: strings.Repeat("a", 40), TargetCommit: strings.Repeat("b", 40), Requirements: noReviewRequirements()}}}
-	if err := CreateReviewPlan(root, p); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, CreateReviewPlan(root, p))
 	v, err := ReadReviewBatchView(root, p.Batches[0].BatchID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	r := ReviewCloseRequest{BatchID: v.Batch.BatchID, ExpectedRevision: v.Batch.Revision, ViewHash: ReviewViewDigest(v), Author: "fixture", Roles: map[string]ReviewRoleConclusion{}}
 	edges, _, err := ReviewClosureEdges(v, r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = CloseReviewBatch(root, r, ReviewGitEvidence{CWD: "/repo", Head: v.Batch.TargetCommit, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, testassert.ErrOf(CloseReviewBatch(root, r, ReviewGitEvidence{CWD: "/repo", Head: v.Batch.TargetCommit, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges})))
 }
 
 func gateCard(t *testing.T, root, slug string) string {
@@ -88,12 +79,8 @@ func gateCard(t *testing.T, root, slug string) string {
 	id := archiveCard(t, root, slug)
 	s := transactionSnapshot(t, root, id)
 	text, err := setMetadata(s.Text, FieldOwner, "codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = WithTransaction(root, LockScope{Tasks: []string{id}}, func(tx *Transaction) error { return tx.Put(id, "spec.md", text) }); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{id}}, func(tx *Transaction) error { return tx.Put(id, "spec.md", text) }))
 	return id
 }
 func structuredReport(f ReviewFindings) []byte {
@@ -102,22 +89,16 @@ func structuredReport(f ReviewFindings) []byte {
 func gateRun(t *testing.T, root string, input ReviewInput, f ReviewFindings) ReviewRun {
 	t.Helper()
 	run, _, err := PrepareReviewRun(root, input, nil, nil, archiveOriginals(), "test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	run.LaunchStatus = "started"
 	run.ExecutionStatus = "ok"
 	run, err = FinalizeReviewRun(root, run, structuredReport(f))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return publishRun(t, root, run.RunID)
 }
 func assignGate(t *testing.T, root string, run ReviewRun, items map[string][]string) {
 	t.Helper()
-	if err := AssignReviewFindings(root, ReviewAssignment{RunID: run.RunID, BatchID: run.BatchID, Author: "coordinator", Basis: "按任务范围明确归属", Items: items}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, AssignReviewFindings(root, ReviewAssignment{RunID: run.RunID, BatchID: run.BatchID, Author: "coordinator", Basis: "按任务范围明确归属", Items: items}))
 }
 func emptyFindings() ReviewFindings {
 	return ReviewFindings{Findings: []ReviewFinding{}, NonBlocking: []ReviewFinding{}}
@@ -126,9 +107,7 @@ func gateRecord(t *testing.T, root string, run ReviewRun, id string, f ReviewFin
 	t.Helper()
 	d := ReviewDisposition{RecordID: "record-" + id, RunID: run.RunID, FindingID: f.ID, BatchID: run.BatchID, TaskID: id, Author: "codex", ReportHash: run.Hashes["report.md"], Original: f.Text, Status: status, Basis: "原目标提交源代码与测试记录已逐项验证"}
 	s := transactionSnapshot(t, root, id)
-	if err := SubmitReviewDisposition(root, d, s.Revision); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, SubmitReviewDisposition(root, d, s.Revision))
 	return d
 }
 func passRole(run ReviewRun) ReviewRoleConclusion {
@@ -140,13 +119,9 @@ func TestReviewMissingPlanCannotComplete(t *testing.T) {
 	s := transactionSnapshot(t, root, id)
 	updateSnapshot(t, root, s, strings.Replace(s.Text, "## SUMMARY\n\n<FILL_IN>", "## SUMMARY\n\n完成", 1))
 	s = transactionSnapshot(t, root, id)
-	if _, err := MoveWithOptions(s.Entry, root, "done", MoveOptions{Result: "completed"}); err == nil || !strings.Contains(err.Error(), "plan required") {
-		t.Fatalf("missing plan passed: %v", err)
-	}
+	testassert.ErrContains(t, testassert.ErrOf(MoveWithOptions(s.Entry, root, "done", MoveOptions{Result: "completed"})), "plan required", "missing plan passed")
 	p, err := ReviewTaskProgress(root, id)
-	if err != nil || p.Status != "requirements-needed" {
-		t.Fatalf("%+v %v", p, err)
-	}
+	testassert.False(t, err != nil || p.Status != "requirements-needed", "%+v %v", p, err)
 }
 func TestReviewMissingAndFailedRequiredRoles(t *testing.T) {
 	for _, failed := range []bool{false, true} {
@@ -157,34 +132,24 @@ func TestReviewMissingAndFailedRequiredRoles(t *testing.T) {
 			if failed {
 				input := archiveInput([]string{id}, "failed-pm", "PMQA")
 				run, _, err := PrepareReviewRun(root, input, nil, nil, archiveOriginals(), "test")
-				if err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, err)
 				run.ExecutionStatus = "failed"
 				run.LaunchStatus = "started"
 				run.ExitCode = 1
 				run.FailureReason = "failed fixture"
-				if _, err = FinalizeReviewRun(root, run, nil); err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, testassert.ErrOf(FinalizeReviewRun(root, run, nil)))
 				publishRun(t, root, run.RunID)
 			}
-			if _, err := gateClose(t, root, map[string]ReviewRoleConclusion{}); err == nil {
-				t.Fatal("missing roles closed")
-			}
+			testassert.Err(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{})), "missing roles closed")
 			p, err := ReviewTaskProgress(root, id)
-			if err != nil || p.Status != "pending" {
-				t.Fatalf("valid in-progress state: %+v %v", p, err)
-			}
+			testassert.False(t, err != nil || p.Status != "pending", "valid in-progress state: %+v %v", p, err)
 		})
 	}
 }
 func TestStructuredFindingsRejectMissingDuplicateAndProseIDs(t *testing.T) {
 	good := emptyFindings()
 	f, err := ParseReviewFindings(structuredReport(good))
-	if err != nil || len(f.all()) != 0 {
-		t.Fatalf("prose ID inferred: %+v %v", f, err)
-	}
+	testassert.False(t, err != nil || len(f.all()) != 0, "prose ID inferred: %+v %v", f, err)
 	for _, report := range []string{"PASS QA-01", "```kander-findings\n{}\n```", "```kander-findings\n{\"FINDINGS\":[],\"NON_BLOCKING\":null}\n```", "```kander-findings\n{\"FINDINGS\":[],\"NON_BLOCKING\":[],\"extra\":1}\n```"} {
 		if _, err = ParseReviewFindings([]byte(report)); err == nil {
 			t.Fatalf("invalid passed: %s", report)
@@ -192,9 +157,7 @@ func TestStructuredFindingsRejectMissingDuplicateAndProseIDs(t *testing.T) {
 	}
 	item := ReviewFinding{ID: "QA-01", Tier: "medium", Text: "缺陷", Evidence: "x.go:1"}
 	good.Findings = []ReviewFinding{item, item}
-	if _, err = ParseReviewFindings(structuredReport(good)); err == nil {
-		t.Fatal("duplicate ID passed")
-	}
+	testassert.Err(t, testassert.ErrOf(ParseReviewFindings(structuredReport(good))), "duplicate ID passed")
 }
 func TestSharedFindingRequiresEachAuthorAndNoFindingMemberNeedsNoRecord(t *testing.T) {
 	root := tempBoard(t)
@@ -209,14 +172,10 @@ func TestSharedFindingRequiresEachAuthorAndNoFindingMemberNeedsNoRecord(t *testi
 	pm := gateRun(t, root, archiveInput(ids, "pm", "PMQA"), findings)
 	assignGate(t, root, pm, map[string][]string{f.ID: {a, b}})
 	gateRecord(t, root, pm, a, f, "rejected")
-	if _, err := ReadReviewBatchView(root, "batch"); err == nil {
-		t.Fatal("missing cross-card author passed")
-	}
+	testassert.Err(t, testassert.ErrOf(ReadReviewBatchView(root, "batch")), "missing cross-card author passed")
 	pending := gateRecord(t, root, pm, b, f, "confirmed")
 	view, err := ReadReviewBatchView(root, "batch")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	versions := map[string]uint64{}
 	for _, id := range ids {
 		versions[id] = transactionSnapshot(t, root, id).Revision
@@ -225,9 +184,7 @@ func TestSharedFindingRequiresEachAuthorAndNoFindingMemberNeedsNoRecord(t *testi
 		Author: "coordinator", Roles: map[string]ReviewRoleConclusion{"PMQA": passRole(pm)}}
 	gitEvidence := ReviewGitEvidence{CWD: pm.CWD, Head: pm.Commit, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano),
 		Edges: []ReviewGitEdge{{pm.Base, pm.Commit}, {pm.Commit, pm.Commit}}}
-	if _, err = CloseReviewBatch(root, req, gitEvidence); err == nil || !strings.Contains(err.Error(), "unresolved must-fix: "+pm.RunID+"/"+f.ID) {
-		t.Fatalf("another author's settled record hid the pending finding: %v", err)
-	}
+	testassert.ErrContains(t, testassert.ErrOf(CloseReviewBatch(root, req, gitEvidence)), "unresolved must-fix: "+pm.RunID+"/"+f.ID, "another author's settled record hid the pending finding")
 	for id, revision := range versions {
 		if got := transactionSnapshot(t, root, id).Revision; got != revision {
 			t.Fatalf("refused closure changed %s revision from %d to %d", id, revision, got)
@@ -235,31 +192,19 @@ func TestSharedFindingRequiresEachAuthorAndNoFindingMemberNeedsNoRecord(t *testi
 	}
 	pending.PreviousRecordID, pending.RecordID = pending.RecordID, "reassess-"+b
 	pending.Status, pending.Basis = "rejected", "Rechecked the referenced code and reproduced the expected behavior"
-	if err := SubmitReviewDisposition(root, pending, versions[b]); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, SubmitReviewDisposition(root, pending, versions[b]))
 	before := transactionSnapshot(t, root, c)
 	closed, err := gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(pm)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	after := transactionSnapshot(t, root, c)
-	if after.Entry.State != before.Entry.State || closed.RoleStatuses["PMQA"] != "PASS" {
-		t.Fatalf("no-finding card dispatched or wrong result: %+v", closed)
-	}
+	testassert.False(t, after.Entry.State != before.Entry.State || closed.RoleStatuses["PMQA"] != "PASS", "no-finding card dispatched or wrong result: %+v", closed)
 	for _, id := range ids {
 		p, e := ReviewTaskProgress(root, id)
-		if e != nil || p.Status != "closed" {
-			t.Fatalf("%+v %v", p, e)
-		}
+		testassert.False(t, e != nil || p.Status != "closed", "%+v %v", p, e)
 	}
 	// Removing a member's closure must fail even when checking another member.
-	if err = os.Remove(filepath.Join(after.Entry.Path, "reviews", "batches", "batch", "closed.json")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = ReviewTaskProgress(root, a); err == nil {
-		t.Fatal("partial closure publication passed")
-	}
+	testassert.NoErr(t, os.Remove(filepath.Join(after.Entry.Path, "reviews", "batches", "batch", "closed.json")))
+	testassert.Err(t, testassert.ErrOf(ReviewTaskProgress(root, a)), "partial closure publication passed")
 }
 func TestDispositionOwnershipIdentityAndImmutableOriginal(t *testing.T) {
 	root := tempBoard(t)
@@ -281,20 +226,14 @@ func TestDispositionOwnershipIdentityAndImmutableOriginal(t *testing.T) {
 			bad := d
 			mutate(&bad)
 			s := transactionSnapshot(t, root, bad.TaskID)
-			if err := SubmitReviewDisposition(root, bad, s.Revision); err == nil {
-				t.Fatal("invalid disposition accepted")
-			}
+			testassert.Err(t, SubmitReviewDisposition(root, bad, s.Revision), "invalid disposition accepted")
 		})
 	}
 	s := transactionSnapshot(t, root, id)
-	if err := SubmitReviewDisposition(root, d, s.Revision); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, SubmitReviewDisposition(root, d, s.Revision))
 	original := transactionSnapshot(t, root, id)
 	d.Basis = "覆盖作者结论"
-	if err := SubmitReviewDisposition(root, d, original.Revision); err == nil {
-		t.Fatal("author original overwritten")
-	}
+	testassert.Err(t, SubmitReviewDisposition(root, d, original.Revision), "author original overwritten")
 }
 func TestMechanicalFixAndNonMechanicalRerunGate(t *testing.T) {
 	for _, mechanical := range []bool{false, true} {
@@ -312,33 +251,21 @@ func TestMechanicalFixAndNonMechanicalRerunGate(t *testing.T) {
 				d.Mechanical = "documentation"
 			}
 			s := transactionSnapshot(t, root, id)
-			if err := SubmitReviewDisposition(root, d, s.Revision); err != nil {
-				t.Fatal(err)
-			}
-			if err := AdvanceReviewBatch(root, ReviewBatchAdvance{BatchID: "batch", ExpectedRevision: 1, Advance: ReviewAdvance{PreviousTarget: run.Commit, Target: d.FixCommit, Reason: "member fix", Deliveries: map[string]string{d.FixCommit: id}}}); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, SubmitReviewDisposition(root, d, s.Revision))
+			testassert.NoErr(t, AdvanceReviewBatch(root, ReviewBatchAdvance{BatchID: "batch", ExpectedRevision: 1, Advance: ReviewAdvance{PreviousTarget: run.Commit, Target: d.FixCommit, Reason: "member fix", Deliveries: map[string]string{d.FixCommit: id}}}))
 			conclusion := passRole(run)
 			conclusion.PassedAt = d.FixCommit
 			_, err := gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": conclusion})
-			if err == nil {
-				t.Fatal("bare mechanical tag bypassed rerun")
-			}
+			testassert.Err(t, err, "bare mechanical tag bypassed rerun")
 			if mechanical {
 				v, e := ReadReviewBatchView(root, "batch")
-				if e != nil {
-					t.Fatal(e)
-				}
+				testassert.Nil(t, e, e)
 				r := ReviewCloseRequest{BatchID: "batch", ExpectedRevision: v.Batch.Revision, ViewHash: ReviewViewDigest(v), Author: "coordinator", Roles: map[string]ReviewRoleConclusion{"PMQA": conclusion}, Mechanical: []ReviewMechanicalAssessment{{RecordID: d.RecordID, Finding: FindingRef{RunID: d.RunID, FindingID: d.FindingID}, TaskID: id, Author: "coordinator", Category: "documentation", ReportedCategory: "", ReportHash: d.ReportHash, FixCommit: d.FixCommit, Basis: "Main agent independently classifies missing reviewer label", Facts: "Compared each changed sentence against implementation", Paths: []string{"README.md"}, DiffHash: strings.Repeat("d", 64)}}}
 				edges, _, e := ReviewClosureEdges(v, r)
-				if e != nil {
-					t.Fatal(e)
-				}
+				testassert.Nil(t, e, e)
 				claims, e := ReviewMechanicalClaims(v, r)
 				checkMechanicalRejections(t, v, r, claims)
-				if e != nil {
-					t.Fatal(e)
-				}
+				testassert.Nil(t, e, e)
 				if _, e = CloseReviewBatch(root, r, ReviewGitEvidence{CWD: "/repo", Head: d.FixCommit, Edges: edges, Mechanical: claims, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano)}); e != nil {
 					t.Fatal(e)
 				}
@@ -351,17 +278,11 @@ func TestExplicitNAAndLegacyCompletedCard(t *testing.T) {
 	id := gateCard(t, root, "exempt")
 	exemptReviewFixture(t, root, id)
 	p, err := ReviewTaskProgress(root, id)
-	if err != nil || p.Status != "closed" {
-		t.Fatalf("%+v %v", p, err)
-	}
+	testassert.False(t, err != nil || p.Status != "closed", "%+v %v", p, err)
 	legacy := gateCard(t, root, "legacy")
-	if err = WithTransaction(root, LockScope{Tasks: []string{legacy}, ExclusiveBoard: true}, func(tx *Transaction) error { return tx.Relocate(legacy, "done") }); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{legacy}, ExclusiveBoard: true}, func(tx *Transaction) error { return tx.Relocate(legacy, "done") }))
 	p, err = ReviewTaskProgress(root, legacy)
-	if err != nil || p.Status != "legacy-untracked" {
-		t.Fatalf("%+v %v", p, err)
-	}
+	testassert.False(t, err != nil || p.Status != "legacy-untracked", "%+v %v", p, err)
 }
 func TestLegacyMappingRequiresOriginalLocations(t *testing.T) {
 	root := tempBoard(t)
@@ -369,74 +290,46 @@ func TestLegacyMappingRequiresOriginalLocations(t *testing.T) {
 	run := finalizedRun(t, root, archiveInput([]string{id}, "old", "PMQA"))
 	publishRun(t, root, run.RunID)
 	m := LegacyFindingMap{RunID: run.RunID, ReportHash: run.Hashes["report.md"], Author: "human", Basis: "完整逐行人工映射", Complete: true, Findings: emptyFindings()}
-	if err := MapLegacyReview(root, m); err == nil {
-		t.Fatal("empty legacy map accepted")
-	}
+	testassert.Err(t, MapLegacyReview(root, m), "empty legacy map accepted")
 	m.Findings.NonBlocking = []ReviewFinding{{ID: "OLD-01", Tier: "suggest", Text: "PASS", Evidence: "report.md:1"}}
 	m.Locations = []LegacyFindingLocation{{FindingID: "OLD-01", StartLine: 1, EndLine: 1, Quote: "wrong"}}
-	if err := MapLegacyReview(root, m); err == nil {
-		t.Fatal("false original location accepted")
-	}
+	testassert.Err(t, MapLegacyReview(root, m), "false original location accepted")
 	m.Locations[0].Quote = "PASS"
 	m.Findings.NonBlocking[0].Lineage = &FindingRef{RunID: "absent", FindingID: "OLD-00"}
-	if err := MapLegacyReview(root, m); err == nil {
-		t.Fatal("invalid lineage mapping published")
-	}
+	testassert.Err(t, MapLegacyReview(root, m), "invalid lineage mapping published")
 	m.Findings.NonBlocking[0].Lineage = nil
-	if err := MapLegacyReview(root, m); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, MapLegacyReview(root, m))
 	bytes, err := ReadReviewOriginal(root, run.RunID, "report.md")
-	if err != nil || string(bytes) != "PASS\n" {
-		t.Fatalf("original changed %q %v", bytes, err)
-	}
+	testassert.False(t, err != nil || string(bytes) != "PASS\n", "original changed %q %v", bytes, err)
 }
 func TestPlanExtensionUsesClosedCommitNotArbitraryRolePass(t *testing.T) {
 	root := tempBoard(t)
 	id := gateCard(t, root, "chain-open")
 	p := ReviewPlan{Schema: 1, PlanID: "open", Author: "coordinator", Basis: "batch chain fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id}, Batches: []ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{id}, Base: strings.Repeat("a", 40), TargetCommit: strings.Repeat("b", 40), Requirements: noReviewRequirements()}}}
-	if err := CreateReviewPlan(root, p); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, CreateReviewPlan(root, p))
 	next := ReviewPlanBatch{BatchID: "second", PreviousBatchID: "batch", TaskIDs: []string{id}, Base: strings.Repeat("b", 40), TargetCommit: strings.Repeat("c", 40), Requirements: noReviewRequirements()}
 	x := ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: 1, Batch: &next, Seal: true, Author: "coordinator", Basis: "下一批交付"}
-	if err := ExtendReviewPlan(root, x); err == nil {
-		t.Fatal("unclosed predecessor accepted")
-	}
-	if _, err := gateClose(t, root, map[string]ReviewRoleConclusion{}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.Err(t, ExtendReviewPlan(root, x), "unclosed predecessor accepted")
+	testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{})))
 	next.Base = strings.Repeat("a", 40)
-	if err := ExtendReviewPlan(root, x); err == nil {
-		t.Fatal("old role/base commit accepted")
-	}
+	testassert.Err(t, ExtendReviewPlan(root, x), "old role/base commit accepted")
 	next.Base = strings.Repeat("b", 40)
-	if err := ExtendReviewPlan(root, x); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, ExtendReviewPlan(root, x))
 	progress, err := ReviewTaskProgress(root, id)
-	if err != nil || !reflect.DeepEqual(progress.Pending, []string{"second"}) {
-		t.Fatalf("%+v %v", progress, err)
-	}
+	testassert.False(t, err != nil || !reflect.DeepEqual(progress.Pending, []string{"second"}), "%+v %v", progress, err)
 }
 func TestReviewJSONRoundTrip(t *testing.T) {
 	// Unknown fields cannot silently become an empty disposition or plan.
 	var d ReviewDisposition
-	if DecodeReviewJSON([]byte(`{"status":"rejected","unknown":1}`), &d) == nil {
-		t.Fatal("unknown field ignored")
-	}
+	testassert.NotNil(t, DecodeReviewJSON([]byte(`{"status":"rejected","unknown":1}`), &d), "unknown field ignored")
 	b, _ := json.Marshal(emptyFindings())
 	var f ReviewFindings
-	if err := DecodeReviewJSON(b, &f); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, DecodeReviewJSON(b, &f))
 }
 
 func TestDuplicateJSONKeysCannotEraseFindings(t *testing.T) {
 	report := []byte("```kander-findings\n{\"FINDINGS\":[{\"id\":\"PM-01\",\"tier\":\"medium\",\"text\":\"bug\",\"evidence\":\"x:1\"}],\"FINDINGS\":[],\"NON_BLOCKING\":[]}\n```")
-	if _, err := ParseReviewFindings(report); err == nil {
-		t.Fatal("duplicate key erased a finding")
-	}
+	testassert.Err(t, testassert.ErrOf(ParseReviewFindings(report)), "duplicate key erased a finding")
 }
 func TestPlanCannotHideUnplannedRunsOrDeletedPointer(t *testing.T) {
 	root := tempBoard(t)
@@ -444,19 +337,13 @@ func TestPlanCannotHideUnplannedRunsOrDeletedPointer(t *testing.T) {
 	run := finalizedRun(t, root, archiveInput([]string{id}, "unplanned", "PMQA"))
 	publishRun(t, root, run.RunID)
 	p := ReviewPlan{Schema: 1, Sealed: true, PlanID: "exempt-" + id, Author: "fixture", Basis: "fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id}, Batches: []ReviewPlanBatch{{BatchID: "exempt-" + id, TaskIDs: []string{id}, Base: run.Base, TargetCommit: run.Commit, Requirements: noReviewRequirements()}}}
-	if err := CreateReviewPlan(root, p); err == nil || !strings.Contains(err.Error(), "unplanned execution batch: "+run.BatchID) {
-		t.Fatalf("N/A plan hid existing unplanned runs: %v", err)
-	}
+	testassert.ErrContains(t, CreateReviewPlan(root, p), "unplanned execution batch: "+run.BatchID, "N/A plan hid existing unplanned runs")
 
 	root = tempBoard(t)
 	id = gateCard(t, root, "pointer")
 	exemptReviewFixture(t, root, id)
-	if err := os.Remove(control(root, "groups", reviewControlGroup, "task-plans", id+".json")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ReviewTaskProgress(root, id); err == nil {
-		t.Fatal("deleted plan pointer became legacy")
-	}
+	testassert.NoErr(t, os.Remove(control(root, "groups", reviewControlGroup, "task-plans", id+".json")))
+	testassert.Err(t, testassert.ErrOf(ReviewTaskProgress(root, id)), "deleted plan pointer became legacy")
 }
 func TestConcurrentDispositionAppendUsesRevisionAndPreservesOriginals(t *testing.T) {
 	root := tempBoard(t)
@@ -483,16 +370,10 @@ func TestConcurrentDispositionAppendUsesRevisionAndPreservesOriginals(t *testing
 			count++
 		}
 	}
-	if count != 1 {
-		t.Fatalf("CAS winners=%d", count)
-	}
+	testassert.Eq(t, count, 1, "CAS winners=%d", count)
 	view, err := ReadReviewBatchView(root, "batch")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(view.Runs[0].Records) != 1 {
-		t.Fatal("lost or duplicate author records")
-	}
+	testassert.NoErr(t, err)
+	testassert.Eq(t, len(view.Runs[0].Records), 1, "lost or duplicate author records")
 }
 
 func TestFailedRunRequiresExplicitSuccessfulReplacement(t *testing.T) {
@@ -501,31 +382,21 @@ func TestFailedRunRequiresExplicitSuccessfulReplacement(t *testing.T) {
 	gatePlan(t, root, []string{id}, archiveRequirements())
 	input := archiveInput([]string{id}, "failed", "PMQA")
 	run, _, err := PrepareReviewRun(root, input, nil, nil, archiveOriginals(), "test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	run.ExecutionStatus = "failed"
 	run.LaunchStatus = "started"
 	run.ExitCode = 1
 	run.FailureReason = "失败原件"
-	if _, err = FinalizeReviewRun(root, run, nil); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(FinalizeReviewRun(root, run, nil)))
 	publishRun(t, root, run.RunID)
 	success := gateRun(t, root, archiveInput([]string{id}, "replacement", "PMQA"), emptyFindings())
 	assignGate(t, root, success, map[string][]string{})
 	view, err := ReadReviewBatchView(root, "batch")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	r := ReviewCloseRequest{BatchID: "batch", ExpectedRevision: view.Batch.Revision, ViewHash: ReviewViewDigest(view), Author: "coordinator", Roles: map[string]ReviewRoleConclusion{"PMQA": passRole(success)}}
-	if _, _, err = ReviewClosureEdges(view, r); err == nil {
-		t.Fatal("failed run silently ignored")
-	}
+	testassert.Err(t, testassert.ErrOf3(ReviewClosureEdges(view, r)), "failed run silently ignored")
 	r.ResolvedFailures = map[string]string{"failed": "replacement"}
-	if _, _, err = ReviewClosureEdges(view, r); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf3(ReviewClosureEdges(view, r)))
 }
 func TestSecurityWaiverPreservesNonPassStatus(t *testing.T) {
 	root := tempBoard(t)
@@ -540,13 +411,9 @@ func TestSecurityWaiverPreservesNonPassStatus(t *testing.T) {
 	assignGate(t, root, run, map[string][]string{f.ID: {id}})
 	d := ReviewDisposition{RecordID: "accepted-risk", RunID: run.RunID, BatchID: run.BatchID, FindingID: f.ID, TaskID: id, Author: "codex", ReportHash: run.Hashes["report.md"], Original: f.Text, Status: "waived", Basis: "已独立确认触发及影响", Waiver: &ReviewWaiver{Policy: "accepted-risk", Decision: "执行代理决定保留已记录的风险"}}
 	s := transactionSnapshot(t, root, id)
-	if err := SubmitReviewDisposition(root, d, s.Revision); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, SubmitReviewDisposition(root, d, s.Revision))
 	c, err := gateClose(t, root, map[string]ReviewRoleConclusion{"Security": passRole(run)})
-	if err != nil || c.RoleStatuses["Security"] != "accepted-risk" {
-		t.Fatalf("waiver became PASS %+v %v", c.RoleStatuses, err)
-	}
+	testassert.False(t, err != nil || c.RoleStatuses["Security"] != "accepted-risk", "waiver became PASS %+v %v", c.RoleStatuses, err)
 }
 
 func TestHistoricalSecurityTimeoutCanReplayAndClose(t *testing.T) {
@@ -580,9 +447,7 @@ func TestHistoricalSecurityTimeoutCanReplayAndClose(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			candidate := d
 			candidate.Waiver = &tc.waiver
-			if err := SubmitReviewDisposition(root, candidate, revision); err == nil || !strings.Contains(err.Error(), "new waivers require accepted-risk and omit legacy timestamps") {
-				t.Fatalf("unexpected waiver result: %v", err)
-			}
+			testassert.ErrContains(t, SubmitReviewDisposition(root, candidate, revision), "new waivers require accepted-risk and omit legacy timestamps", "unexpected waiver result")
 		})
 	}
 
@@ -600,20 +465,14 @@ func TestHistoricalSecurityTimeoutCanReplayAndClose(t *testing.T) {
 		}
 		return tx.PutGroup(reviewControlGroup, ledgerName(run.RunID), reviewJSON(ledger))
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	revision = transactionSnapshot(t, root, id).Revision
-	if err := SubmitReviewDisposition(root, d, revision); err != nil {
-		t.Fatalf("replay of historical waiver: %v", err)
-	}
+	testassert.NoErr(t, SubmitReviewDisposition(root, d, revision), "replay of historical waiver")
 	if got := transactionSnapshot(t, root, id).Revision; got != revision {
 		t.Fatalf("replay changed the revision from %d to %d", revision, got)
 	}
 	c, err := gateClose(t, root, map[string]ReviewRoleConclusion{"Security": passRole(run)})
-	if err != nil || c.RoleStatuses["Security"] != "timed-out" {
-		t.Fatalf("historical waiver: %+v %v", c.RoleStatuses, err)
-	}
+	testassert.False(t, err != nil || c.RoleStatuses["Security"] != "timed-out", "historical waiver: %+v %v", c.RoleStatuses, err)
 }
 
 func TestPartialRunPublicationCannotCloseEvenWithNoFindings(t *testing.T) {
@@ -624,12 +483,8 @@ func TestPartialRunPublicationCannotCloseEvenWithNoFindings(t *testing.T) {
 	run := gateRun(t, root, archiveInput([]string{a, b}, "pm", "PMQA"), emptyFindings())
 	assignGate(t, root, run, map[string][]string{})
 	s := transactionSnapshot(t, root, b)
-	if err := os.Remove(filepath.Join(s.Entry.Path, "reviews", run.RunID, "manifest.json")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ReadReviewBatchView(root, "batch"); err == nil {
-		t.Fatal("partial archive accepted")
-	}
+	testassert.NoErr(t, os.Remove(filepath.Join(s.Entry.Path, "reviews", run.RunID, "manifest.json")))
+	testassert.Err(t, testassert.ErrOf(ReadReviewBatchView(root, "batch")), "partial archive accepted")
 }
 
 func TestIncrementalIDsRequireActualPredecessorLineage(t *testing.T) {
@@ -644,30 +499,20 @@ func TestIncrementalIDsRequireActualPredecessorLineage(t *testing.T) {
 	input.PreviousRunID = first.RunID
 	input.ReviewedCommit = first.Commit
 	input.Commit = strings.Repeat("c", 40)
-	if err := AdvanceReviewBatch(root, ReviewBatchAdvance{BatchID: "batch", ExpectedRevision: 1, Advance: ReviewAdvance{PreviousTarget: first.Commit, Target: input.Commit, Reason: "fix", Deliveries: map[string]string{input.Commit: id}}}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, AdvanceReviewBatch(root, ReviewBatchAdvance{BatchID: "batch", ExpectedRevision: 1, Advance: ReviewAdvance{PreviousTarget: first.Commit, Target: input.Commit, Reason: "fix", Deliveries: map[string]string{input.Commit: id}}}))
 	next := gateRun(t, root, input, findings)
-	if err := AssignReviewFindings(root, ReviewAssignment{RunID: next.RunID, BatchID: "batch", Author: "coordinator", Basis: "范围", Items: map[string][]string{f.ID: {id}}}); err == nil {
-		t.Fatal("reused unlinked ID accepted")
-	}
-	if err := WithTransaction(root, reviewScope([]string{id}, true), func(tx *Transaction) error {
+	testassert.Err(t, AssignReviewFindings(root, ReviewAssignment{RunID: next.RunID, BatchID: "batch", Author: "coordinator", Basis: "范围", Items: map[string][]string{f.ID: {id}}}), "reused unlinked ID accepted")
+	testassert.NoErr(t, WithTransaction(root, reviewScope([]string{id}, true), func(tx *Transaction) error {
 		f.Lineage = &FindingRef{RunID: "foreign", FindingID: "PM-01"}
 		findings.Findings = []ReviewFinding{f}
-		if validateFindingLineage(tx, next, findings) == nil {
-			t.Fatal("cross-run lineage accepted")
-		}
+		testassert.NotNil(t, validateFindingLineage(tx, next, findings), "cross-run lineage accepted")
 		f.Lineage = &FindingRef{RunID: first.RunID, FindingID: "PM-missing"}
 		findings.Findings = []ReviewFinding{f}
-		if validateFindingLineage(tx, next, findings) == nil {
-			t.Fatal("prose/missing ID lineage accepted")
-		}
+		testassert.NotNil(t, validateFindingLineage(tx, next, findings), "prose/missing ID lineage accepted")
 		f.Lineage = &FindingRef{RunID: first.RunID, FindingID: "PM-01"}
 		findings.Findings = []ReviewFinding{f}
 		return validateFindingLineage(tx, next, findings)
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 }
 
 func TestBatchCloseVerifiesEveryPredecessorCopy(t *testing.T) {
@@ -683,9 +528,7 @@ func TestBatchCloseVerifiesEveryPredecessorCopy(t *testing.T) {
 		plan.Batches = append(plan.Batches, b)
 		previous, base = b.BatchID, b.TargetCommit
 	}
-	if err := CreateReviewPlan(root, plan); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, CreateReviewPlan(root, plan))
 	for i, b := range plan.Batches {
 		input := archiveInput(ids, "review-"+b.BatchID, "PMQA")
 		input.BatchID, input.Base, input.Commit = b.BatchID, b.Base, b.TargetCommit
@@ -697,57 +540,37 @@ func TestBatchCloseVerifiesEveryPredecessorCopy(t *testing.T) {
 			continue
 		}
 		view, err := ReadReviewBatchView(root, b.BatchID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		req := ReviewCloseRequest{BatchID: b.BatchID, ExpectedRevision: view.Batch.Revision, ViewHash: ReviewViewDigest(view),
 			Author: "coordinator", Roles: roles}
 		edges, _, err := ReviewClosureEdges(view, req)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		git := ReviewGitEvidence{CWD: plan.CWD, Head: b.TargetCommit, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges}
 		before := transactionSnapshot(t, root, member)
 		original := filepath.Join(before.Entry.Path, "reviews", "batches", plan.Batches[0].BatchID, "closed.json")
 		saved, err := os.ReadFile(original)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(original, []byte("{}"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := CloseReviewBatch(root, req, git); err == nil || !strings.Contains(err.Error(), "partial or conflicting closure publication") {
-			t.Fatalf("last batch accepted a damaged first closure or failed at a different gate: %v", err)
-		}
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, os.WriteFile(original, []byte("{}"), 0600))
+		testassert.ErrContains(t, testassert.ErrOf(CloseReviewBatch(root, req, git)), "partial or conflicting closure publication", "last batch accepted a damaged first closure or failed at a different gate")
 		if after := transactionSnapshot(t, root, member); after.Revision != before.Revision {
 			t.Fatalf("refused close changed member revision from %d to %d", before.Revision, after.Revision)
 		}
-		if err := os.WriteFile(original, saved, 0600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := CloseReviewBatch(root, req, git); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(original, saved, 0600))
+		testassert.NoErr(t, testassert.ErrOf(CloseReviewBatch(root, req, git)))
 	}
 	progress, err := ReviewTaskProgress(root, member)
-	if err != nil || progress.Status != "closed" {
-		t.Fatalf("member after three batches: %+v, %v", progress, err)
-	}
+	testassert.False(t, err != nil || progress.Status != "closed", "member after three batches: %+v, %v", progress, err)
 }
 
 func checkMechanicalRejections(t *testing.T, v ReviewBatchView, r ReviewCloseRequest, claims []ReviewMechanicalGit) {
 	t.Helper()
-	if len(claims) != 1 {
-		t.Fatalf("expected one claim, got %d", len(claims))
-	}
+	testassert.Eq(t, len(claims), 1, "expected one claim")
 	base := r.Mechanical[0]
 	extra := base
 	extra.RecordID += "-other"
 	for _, rows := range [][]ReviewMechanicalAssessment{nil, {base, base}, {base, extra}} {
 		r.Mechanical = rows
-		if _, err := ReviewMechanicalClaims(v, r); err == nil {
-			t.Fatal("missing, duplicate or unused assessment accepted")
-		}
+		testassert.Err(t, testassert.ErrOf(ReviewMechanicalClaims(v, r)), "missing, duplicate or unused assessment accepted")
 	}
 	for name, change := range map[string]func(*ReviewMechanicalAssessment){
 		"author":    func(a *ReviewMechanicalAssessment) { a.Author += "x" },
@@ -771,16 +594,65 @@ func checkMechanicalRejections(t *testing.T, v ReviewBatchView, r ReviewCloseReq
 		row := base
 		change(&row)
 		r.Mechanical = []ReviewMechanicalAssessment{row}
-		if _, err := ReviewMechanicalClaims(v, r); err == nil {
-			t.Errorf("accepted %s", name)
-		}
+		testassert.CheckErr(t, testassert.ErrOf(ReviewMechanicalClaims(v, r)), "accepted %s", name)
 	}
 	r.Mechanical = []ReviewMechanicalAssessment{base}
 	altered := claims[0]
 	altered.Paths = []string{"other"}
 	for _, rows := range [][]ReviewMechanicalGit{nil, {altered}, {claims[0], claims[0]}} {
-		if verifyMechanicalEvidence(v, r, ReviewGitEvidence{Mechanical: rows}) == nil {
-			t.Error("unbound Git evidence accepted")
-		}
+		testassert.CheckNotNil(t, verifyMechanicalEvidence(v, r, ReviewGitEvidence{Mechanical: rows}), "unbound Git evidence accepted")
+	}
+}
+
+func scanFixturePlan(t *testing.T, root, batch string, ids []string) ReviewPlan {
+	t.Helper()
+	p := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-" + batch, Author: "fixture", Basis: "review scan test", CWD: "/repo", ReportLanguage: "en", TaskIDs: ids,
+		Batches: []ReviewPlanBatch{{BatchID: batch, TaskIDs: ids, Base: strings.Repeat("a", 40), TargetCommit: strings.Repeat("b", 40), Requirements: archiveRequirements()}}}
+	testassert.NoErr(t, CreateReviewPlan(root, p))
+	return p
+}
+
+func scanFixtureReviewed(t *testing.T, root, batch string, ids []string) ReviewRun {
+	t.Helper()
+	scanFixturePlan(t, root, batch, ids)
+	input := archiveInput(ids, "run-"+batch, "PMQA")
+	input.BatchID = batch
+	run := gateRun(t, root, input, emptyFindings())
+	assignGate(t, root, run, map[string][]string{})
+	v, err := ReadReviewBatchView(root, batch)
+	testassert.NoErr(t, err)
+	req := ReviewCloseRequest{BatchID: batch, ExpectedRevision: v.Batch.Revision, ViewHash: ReviewViewDigest(v), Author: "fixture", Roles: map[string]ReviewRoleConclusion{"PMQA": passRole(run)}}
+	edges, _, err := ReviewClosureEdges(v, req)
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, testassert.ErrOf(CloseReviewBatch(root, req, ReviewGitEvidence{CWD: "/repo", Head: v.Batch.TargetCommit, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges})))
+	return run
+}
+
+func scanFixtureExempt(t *testing.T, root string, start, end int) (ids []string) {
+	t.Helper()
+	for i := start; i < end; i++ {
+		id := gateCard(t, root, fmt.Sprintf("scan-exempt-%04d", i))
+		exemptReviewFixture(t, root, id)
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func scanFixtureWrite(t *testing.T, root, name, body string) {
+	t.Helper()
+	path := control(root, "groups", reviewControlGroup, name)
+	testassert.NoErr(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	testassert.NoErr(t, os.WriteFile(path, []byte(body), 0o600))
+}
+
+func scanFixtureFill(t *testing.T, root string, n int, template ReviewRun) {
+	t.Helper()
+	for i := range n {
+		run := template
+		run.Schema = 1
+		run.RunID = fmt.Sprintf("fill-%04d", i)
+		run.BatchID = "unrelated"
+		run.TaskIDs = []string{"20260907-unrelated-task"}
+		scanFixtureWrite(t, root, reviewRunName(run.RunID), reviewJSON(run))
 	}
 }

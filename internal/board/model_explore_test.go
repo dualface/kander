@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 // modelBounds are the search limits of one scenario. explore counts operations
@@ -532,15 +534,11 @@ func modelExplore(t *testing.T, name string, start *modelWorld, seeds []modelSee
 	t.Helper()
 	begin := time.Now()
 	s := &modelSearch{bounds: bounds, ops: ops, index: map[string]int{}, scratch: t.TempDir()}
-	if err := s.run(seeds, start); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, s.run(seeds, start))
 	r := modelRun{name: name, operations: len(ops), members: len(start.members), bounds: bounds, states: len(s.nodes), dead: s.deadStates(), violations: s.violations}
 	failures := make([]error, len(r.dead))
 	modelParallel(len(r.dead), func(at int) { r.dead[at].diagnosis, failures[at] = s.diagnose(start, r.dead[at]) })
-	if err := errors.Join(failures...); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, errors.Join(failures...))
 	for _, n := range s.nodes {
 		if n.expanded {
 			r.expanded++

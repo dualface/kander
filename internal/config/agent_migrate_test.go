@@ -9,43 +9,38 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
+
+func migrationItemsByName(items []LegacyAgentMigrationItem) map[string]LegacyAgentMigrationItem {
+	out := make(map[string]LegacyAgentMigrationItem, len(items))
+	for _, item := range items {
+		out[item.Name] = item
+	}
+	return out
+}
 
 func TestLegacyAgentInlineFieldClassificationAndPreservation(t *testing.T) {
 	setupHome(t)
 	withTempAgentDir(t)
-	customAgyPath := filepath.Join(t.TempDir(), "custom", "agy")
 	doc := scopeDocument(t)
 	doc["agents"] = map[string]any{
-		"claude": map[string]any{
-			"executor_code_mode": true,
-			"future_flag":        "keep-me",
-		},
+		"claude": map[string]any{"executor_code_mode": true, "future_flag": "keep-me"},
 		"legacyall": map[string]any{
-			"schema_version":   1,
-			"dialect":          "agy",
-			"path":             customAgyPath,
-			"process_name":     "agy",
-			"args":             map[string]any{"start": []string{"--x"}},
-			"session":          map[string]any{"mode": "none"},
-			"prompt_delivery":  map[string]any{"mode": "argv"},
-			"review":           map[string]any{"cwd": "root"},
-			"exit_command":     "/exit",
-			"rename_command":   "/rename {name}",
-			"rename_delivery":  map[string]any{"complete": "ok"},
-			"program_status":   map[string]any{"reports": false},
-			"session_settings": map[string]any{"k": "v"},
-			"future_extra":     42,
+			"schema_version": 1, "dialect": "agy", "path": filepath.Join(t.TempDir(), "custom", "agy"),
+			"process_name": "agy", "args": map[string]any{"start": []string{"--x"}},
+			"session": map[string]any{"mode": "none"}, "prompt_delivery": map[string]any{"mode": "argv"},
+			"review": map[string]any{"cwd": "root"}, "exit_command": "/exit",
+			"rename_command": "/rename {name}", "rename_delivery": map[string]any{"complete": "ok"},
+			"program_status": map[string]any{"reports": false}, "session_settings": map[string]any{"k": "v"},
+			"future_extra": 42,
 		},
 	}
 	path := writeScope(t, doc)
 
-	cfg, err := Load(false)
-	if err != nil {
-		t.Fatalf("Load failed: %v", err)
-	}
-	kinds := map[string]string{}
-	notices := map[string]string{}
+	cfg := mustLoad(t, false)
+	kinds, notices := map[string]string{}, map[string]string{}
 	for _, item := range cfg.Ignored {
 		kinds[item.PathString()] = item.Kind
 		notices[item.PathString()] = IgnoredNotice(item)
@@ -58,48 +53,32 @@ func TestLegacyAgentInlineFieldClassificationAndPreservation(t *testing.T) {
 	}
 	for _, key := range retired {
 		p := "agents.legacyall." + key
-		if kinds[p] != IgnoredLegacyAgentField {
-			t.Fatalf("kinds[%q]=%q, want %q", p, kinds[p], IgnoredLegacyAgentField)
-		}
-		if !strings.Contains(notices[p], "kander agent migrate") || !strings.Contains(notices[p], "legacyall.json") {
-			t.Fatalf("notice[%q]=%q lacks migration guidance", p, notices[p])
-		}
+		testassert.Eq(t, kinds[p], IgnoredLegacyAgentField, p)
+		testassert.Contains(t, notices[p], "kander agent migrate", p)
+		testassert.Contains(t, notices[p], "legacyall.json", p)
 	}
 	for _, p := range []string{"agents.claude.future_flag", "agents.legacyall.future_extra"} {
-		if kinds[p] != IgnoredField {
-			t.Fatalf("kinds[%q]=%q, want %q", p, kinds[p], IgnoredField)
-		}
-		if strings.Contains(notices[p], "kander agent migrate") {
-			t.Fatalf("future key notice[%q]=%q should not claim legacy migration", p, notices[p])
-		}
+		testassert.Eq(t, kinds[p], IgnoredField, p)
+		testassert.NotContains(t, notices[p], "kander agent migrate", p)
 	}
 
 	// Overlay-sourced legacy keys must not suggest running global `kander agent migrate`.
 	overlayNotice := IgnoredNotice(Ignored{
-		Path:   []string{"agents", "legacyall", "path"},
-		Kind:   IgnoredLegacyAgentField,
+		Path: []string{"agents", "legacyall", "path"}, Kind: IgnoredLegacyAgentField,
 		Source: filepath.Join(t.TempDir(), OverlayFilename),
 	})
-	if strings.Contains(overlayNotice, "kander agent migrate") {
-		t.Fatalf("overlay legacy notice should not suggest global migrate: %q", overlayNotice)
-	}
+	testassert.NotContains(t, overlayNotice, "kander agent migrate")
 
 	// Save and Repair must preserve both retired legacy keys and future keys.
-	if _, err := Save(cfg); err != nil {
-		t.Fatalf("Save failed: %v", err)
-	}
-	if _, _, err := Repair(nil); err != nil {
-		t.Fatalf("Repair failed: %v", err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(Save(cfg)), "Save")
+	mustRepair(t)
 	after := readScope(t, path)
 	for _, key := range append(retired, "future_extra") {
-		if _, ok := jsonPath(after, "agents", "legacyall", key); !ok {
-			t.Fatalf("key agents.legacyall.%s was lost after Save/Repair", key)
-		}
+		testassert.True(t, testassert.OkOf(jsonPath(after, "agents", "legacyall", key)), "lost agents.legacyall.%s", key)
 	}
-	if got, ok := jsonPath(after, "agents", "claude", "future_flag"); !ok || got != "keep-me" {
-		t.Fatalf("agents.claude.future_flag=%v (ok=%v), want keep-me", got, ok)
-	}
+	got, ok := jsonPath(after, "agents", "claude", "future_flag")
+	testassert.True(t, ok)
+	testassert.Eq(t, got, any("keep-me"))
 }
 
 func TestPlanAndApplyLegacyAgentMigrationAndCleanConfig(t *testing.T) {
@@ -111,373 +90,188 @@ func TestPlanAndApplyLegacyAgentMigrationAndCleanConfig(t *testing.T) {
 	customPi := filepath.Join(binRoot, "pi")
 
 	opencodeDef, _, ok := LookupBuiltinAgent("opencode")
-	if !ok {
-		t.Fatal("builtin opencode missing")
-	}
+	testassert.True(t, ok, "builtin opencode missing")
 
 	doc := scopeDocument(t)
 	doc["agents"] = map[string]any{
 		"agy-1": map[string]any{
-			"dialect":      "agy",
-			"path":         customAgy1,
-			"args":         map[string]any{"start": []string{"--model", "{model}", "--custom"}},
-			"exit_command": "",
+			"dialect": "agy", "path": customAgy1,
+			"args": map[string]any{"start": []string{"--model", "{model}", "--custom"}}, "exit_command": "",
 		},
 		// Dialect alias omitting path keeps legacy PATH-wrapper resolution (path == name)
 		// while inheriting built-in process_name ("agy").
-		"agy-wrapper": map[string]any{
-			"dialect": "agy",
-		},
+		"agy-wrapper": map[string]any{"dialect": "agy"},
 		"alloc-agent": map[string]any{
 			"path": "my-alloc-cli",
-			"args": map[string]any{
-				"start":  []string{"--session", "{session}", "{prompt}"},
-				"resume": []string{"--resume", "{session}", "{prompt}"},
-			},
+			"args": map[string]any{"start": []string{"--session", "{session}", "{prompt}"}, "resume": []string{"--resume", "{session}", "{prompt}"}},
 			"session": map[string]any{
-				"mode":       "allocated",
-				"allocate":   []string{"my-alloc-cli", "new-session", "--cwd", "{cwd}"},
-				"json_field": "session.id",
+				"mode": "allocated", "allocate": []string{"my-alloc-cli", "new-session", "--cwd", "{cwd}"}, "json_field": "session.id",
 			},
 		},
 		"disc-agent": map[string]any{
 			"path": "my-disc-cli",
-			"args": map[string]any{
-				"start":  []string{"--model", "{model}"},
-				"resume": []string{"--resume", "{session}"},
-			},
+			"args": map[string]any{"start": []string{"--model", "{model}"}, "resume": []string{"--resume", "{session}"}},
 			"session": map[string]any{
 				"mode": "discovered",
 				"discovery": map[string]any{
-					"args":     []string{"session", "list", "--json"},
-					"format":   "json",
-					"id_field": "id",
-					"match":    []map[string]any{{"field": "cwd", "equals": "{cwd}"}},
+					"args": []string{"session", "list", "--json"}, "format": "json", "id_field": "id",
+					"match": []map[string]any{{"field": "cwd", "equals": "{cwd}"}},
 				},
 			},
 		},
 		// Equivalent to built-in opencode using legacy discovery.args -> clean_only.
 		"opencode": map[string]any{
-			"schema_version": 1,
-			"path":           opencodeDef.Path,
+			"schema_version": 1, "path": opencodeDef.Path,
 			"session": map[string]any{
 				"mode": "discovered",
 				"discovery": map[string]any{
-					"args":     []string{"session", "list", "--format", "json"},
-					"format":   "json",
-					"id_field": "id",
-					"match":    []map[string]any{{"field": "directory", "equals": "{cwd}"}},
+					"args": []string{"session", "list", "--format", "json"}, "format": "json", "id_field": "id",
+					"match": []map[string]any{{"field": "directory", "equals": "{cwd}"}},
 				},
 			},
 		},
 		// Built-in pi with substantive override + future unknown key.
-		"pi": map[string]any{
-			"path":           customPi,
-			"future_pi_flag": "keep-pi",
-		},
+		"pi": map[string]any{"path": customPi, "future_pi_flag": "keep-pi"},
 		// Host settings + future key only: not touched by migration.
-		"claude": map[string]any{
-			"config_dir":         claudeDir,
-			"executor_code_mode": true,
-			"future_claude_flag": true,
-		},
+		"claude": map[string]any{"config_dir": claudeDir, "executor_code_mode": true, "future_claude_flag": true},
 	}
 	cfgPath := writeScope(t, doc)
-	origBytes, err := os.ReadFile(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	origBytes := testkit.ReadFile(t, cfgPath)
 
 	plan, err := PlanLegacyAgentMigration("", false, true)
-	if err != nil {
-		t.Fatalf("PlanLegacyAgentMigration failed: %v", err)
-	}
-	if plan.HasFailures() {
-		t.Fatalf("unexpected failures in plan: %+v", plan.Items)
-	}
-	byName := map[string]LegacyAgentMigrationItem{}
-	for _, item := range plan.Items {
-		byName[item.Name] = item
-	}
-	if len(byName) != 6 {
-		t.Fatalf("planned %d items, want 6: %+v", len(byName), plan.Items)
-	}
-	if _, hasClaude := byName["claude"]; hasClaude {
-		t.Fatal("claude has no legacy keys and must not be planned")
-	}
-	if byName["agy-1"].Status != AgentMigrationStatusMigrate || byName["agy-1"].BaseBuiltin != "agy" || !byName["agy-1"].Valid {
-		t.Fatalf("unexpected agy-1 plan: %+v", byName["agy-1"])
-	}
-	if byName["agy-wrapper"].Status != AgentMigrationStatusMigrate || byName["agy-wrapper"].BaseBuiltin != "agy" || !byName["agy-wrapper"].Valid {
-		t.Fatalf("unexpected agy-wrapper plan: %+v", byName["agy-wrapper"])
-	}
-	if byName["opencode"].Status != AgentMigrationStatusCleanOnly || byName["opencode"].TargetPath != "" || !byName["opencode"].Valid {
-		t.Fatalf("unexpected opencode plan: %+v", byName["opencode"])
-	}
-	if byName["pi"].Status != AgentMigrationStatusMigrate || !byName["pi"].OverridesBuiltin || byName["pi"].Warning == "" {
-		t.Fatalf("unexpected pi plan: %+v", byName["pi"])
-	}
+	testassert.NoErr(t, err, "PlanLegacyAgentMigration")
+	testassert.False(t, plan.HasFailures(), "unexpected failures: %+v", plan.Items)
+	byName := migrationItemsByName(plan.Items)
+	testassert.MapLen(t, byName, 6)
+	testassert.NoKey(t, byName, "claude", "claude has no legacy keys and must not be planned")
+	testassert.False(t, byName["agy-1"].Status != AgentMigrationStatusMigrate || byName["agy-1"].BaseBuiltin != "agy" || !byName["agy-1"].Valid, "agy-1: %+v", byName["agy-1"])
+	testassert.False(t, byName["agy-wrapper"].Status != AgentMigrationStatusMigrate || byName["agy-wrapper"].BaseBuiltin != "agy" || !byName["agy-wrapper"].Valid, "agy-wrapper: %+v", byName["agy-wrapper"])
+	testassert.False(t, byName["opencode"].Status != AgentMigrationStatusCleanOnly || byName["opencode"].TargetPath != "" || !byName["opencode"].Valid, "opencode: %+v", byName["opencode"])
+	testassert.False(t, byName["pi"].Status != AgentMigrationStatusMigrate || !byName["pi"].OverridesBuiltin || byName["pi"].Warning == "", "pi: %+v", byName["pi"])
 
 	res, err := ApplyLegacyAgentMigration(plan, true)
-	if err != nil {
-		t.Fatalf("ApplyLegacyAgentMigration failed: %v", err)
-	}
-	if res.HasFailures() || !res.ConfigCleaned || res.BackupPath == "" {
-		t.Fatalf("unexpected apply result: %+v", res)
-	}
+	testassert.NoErr(t, err, "ApplyLegacyAgentMigration")
+	testassert.False(t, res.HasFailures() || !res.ConfigCleaned || res.BackupPath == "", "apply result: %+v", res)
 
 	// Backup matches original config.json byte-for-byte.
-	backupBytes, err := os.ReadFile(res.BackupPath)
-	if err != nil {
-		t.Fatalf("read backup: %v", err)
-	}
-	if string(backupBytes) != string(origBytes) {
-		t.Fatal("backup content differs from original config.json")
-	}
-	if !strings.HasPrefix(filepath.Base(res.BackupPath), "config.json.bak.") {
-		t.Fatalf("unexpected backup filename: %s", res.BackupPath)
-	}
-
+	testassert.Eq(t, testkit.ReadFile(t, res.BackupPath), origBytes, "backup content differs")
+	testassert.True(t, strings.HasPrefix(filepath.Base(res.BackupPath), "config.json.bak."), "backup filename: %s", res.BackupPath)
 	// opencode must NOT have a redundant global file.
-	if _, err := os.Stat(filepath.Join(agentsDir, "opencode.json")); !os.IsNotExist(err) {
-		t.Fatalf("clean_only opencode should not write global file, stat err=%v", err)
-	}
+	assertNotExist(t, filepath.Join(agentsDir, "opencode.json"), "clean_only opencode should not write global file")
 
 	// Verify migrated agy-1 loaded by registry.
 	agy1, src, _, ok := LookupAgentEntry("agy-1")
-	if !ok || src != AgentSourceGlobal {
-		t.Fatalf("agy-1 not loaded as global agent (ok=%v src=%q)", ok, src)
-	}
-	if agy1.Path != customAgy1 || agy1.ProcessName != "agy" {
-		t.Fatalf("agy-1 path/process_name mismatch: path=%q process_name=%q", agy1.Path, agy1.ProcessName)
-	}
-	if agy1.ExitCommand != "" {
-		t.Fatalf("agy-1 exit_command=%q, want empty (explicitly cleared)", agy1.ExitCommand)
-	}
-	if !slices.Equal(agy1.Args.Start, []string{"--model", "{model}", "--custom"}) {
-		t.Fatalf("agy-1 args.start=%v", agy1.Args.Start)
-	}
-	if len(agy1.Args.Resume) == 0 || len(agy1.Args.Review) == 0 || agy1.Review == nil {
-		t.Fatalf("agy-1 lost inherited resume/review fields: %+v", agy1.Args)
-	}
+	testassert.True(t, ok && src == AgentSourceGlobal, "agy-1 not loaded as global (ok=%v src=%q)", ok, src)
+	testassert.Eq(t, agy1.Path, customAgy1)
+	testassert.Eq(t, agy1.ProcessName, "agy")
+	testassert.Eq(t, agy1.ExitCommand, "", "exit_command must stay cleared")
+	testassert.DeepEq(t, agy1.Args.Start, []string{"--model", "{model}", "--custom"})
+	testassert.False(t, len(agy1.Args.Resume) == 0 || len(agy1.Args.Review) == 0 || agy1.Review == nil, "agy-1 lost inherited resume/review fields: %+v", agy1.Args)
 
 	// Verify dialect alias omitting path resolves executable by entry name and inherits process_name.
 	wrapperDef, ok := LookupAgent("agy-wrapper")
-	if !ok {
-		t.Fatal("agy-wrapper not loaded")
-	}
-	if wrapperDef.Path != "agy-wrapper" || wrapperDef.ProcessName != "agy" {
-		t.Fatalf("agy-wrapper path=%q process_name=%q, want path=agy-wrapper process_name=agy", wrapperDef.Path, wrapperDef.ProcessName)
-	}
+	testassert.True(t, ok, "agy-wrapper not loaded")
+	testassert.Eq(t, wrapperDef.Path, "agy-wrapper")
+	testassert.Eq(t, wrapperDef.ProcessName, "agy")
 
 	// Verify alloc-agent mapping and literal dotted json_field escaping against the real output parser.
 	allocDef, ok := LookupAgent("alloc-agent")
-	if !ok {
-		t.Fatal("alloc-agent not loaded")
-	}
-	if allocDef.Session.Allocate == nil || !slices.Equal(allocDef.Session.Allocate.Command, []string{"my-alloc-cli", "new-session", "--cwd", "{cwd}"}) {
-		t.Fatalf("alloc-agent allocate=%+v", allocDef.Session.Allocate)
-	}
-	if allocDef.Session.Allocate.Output == nil || allocDef.Session.Allocate.Output.Source != "stdout" || allocDef.Session.Allocate.Output.Parse != `json_field:session\.id` {
-		t.Fatalf("alloc-agent output=%+v", allocDef.Session.Allocate.Output)
-	}
+	testassert.True(t, ok, "alloc-agent not loaded")
+	testassert.NotNil(t, allocDef.Session.Allocate)
+	testassert.DeepEq(t, allocDef.Session.Allocate.Command, []string{"my-alloc-cli", "new-session", "--cwd", "{cwd}"})
+	testassert.NotNil(t, allocDef.Session.Allocate.Output)
+	testassert.Eq(t, allocDef.Session.Allocate.Output.Source, "stdout")
+	testassert.Eq(t, allocDef.Session.Allocate.Output.Parse, `json_field:session\.id`)
 	parsedID, err := process.ParseAllocateOutput(*allocDef.Session.Allocate.Output, `{"session.id":"sess-literal-dot"}`)
-	if err != nil || parsedID != "sess-literal-dot" {
-		t.Fatalf("ParseAllocateOutput=%q err=%v, want sess-literal-dot", parsedID, err)
-	}
+	testassert.NoErr(t, err)
+	testassert.Eq(t, parsedID, "sess-literal-dot")
 
 	// Verify disc-agent discovery.args -> discovery.command prefixed with "{path}".
 	discDef, ok := LookupAgent("disc-agent")
-	if !ok {
-		t.Fatal("disc-agent not loaded")
-	}
-	if discDef.Session.Discovery == nil || !slices.Equal(discDef.Session.Discovery.Command, []string{"{path}", "session", "list", "--json"}) {
-		t.Fatalf("disc-agent discovery=%+v", discDef.Session.Discovery)
-	}
+	testassert.True(t, ok, "disc-agent not loaded")
+	testassert.NotNil(t, discDef.Session.Discovery)
+	testassert.DeepEq(t, discDef.Session.Discovery.Command, []string{"{path}", "session", "list", "--json"})
 
 	// Verify config.json cleanup preserved host settings and future keys and dropped cleaned entries.
-	cleaned := readScope(t, cfgPath)
-	agentsAfter, _ := cleaned["agents"].(map[string]any)
+	agentsAfter, _ := readScope(t, cfgPath)["agents"].(map[string]any)
 	for _, gone := range []string{"agy-1", "agy-wrapper", "alloc-agent", "disc-agent", "opencode"} {
-		if _, exists := agentsAfter[gone]; exists {
-			t.Fatalf("agents.%s should have been removed after cleanup: %+v", gone, agentsAfter[gone])
-		}
+		testassert.NoKey(t, agentsAfter, gone, "agents.%s should have been removed", gone)
 	}
 	piAfter, _ := agentsAfter["pi"].(map[string]any)
-	if _, hasPath := piAfter["path"]; hasPath || piAfter["future_pi_flag"] != "keep-pi" {
-		t.Fatalf("agents.pi after cleanup=%+v", piAfter)
-	}
+	testassert.NoKey(t, piAfter, "path")
+	testassert.Eq(t, piAfter["future_pi_flag"], any("keep-pi"))
 	claudeAfter, _ := agentsAfter["claude"].(map[string]any)
-	if claudeAfter["config_dir"] != claudeDir || claudeAfter["executor_code_mode"] != true || claudeAfter["future_claude_flag"] != true {
-		t.Fatalf("agents.claude after cleanup=%+v", claudeAfter)
-	}
+	testassert.Eq(t, claudeAfter["config_dir"], any(claudeDir))
+	testassert.Eq(t, claudeAfter["executor_code_mode"], any(true))
+	testassert.Eq(t, claudeAfter["future_claude_flag"], any(true))
 }
 
 func TestLegacyAgentMigrationRejectionsConflictsAndDrift(t *testing.T) {
 	setupHome(t)
 	_, agentsDir := withTempAgentDir(t)
 	binRoot := t.TempDir()
-
 	// Pre-create existing files to trigger conflict for both alias and built-in clean_only candidate.
-	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	existingPath := filepath.Join(agentsDir, "existing-alias.json")
-	if err := os.WriteFile(existingPath, []byte("{\"keep\":true}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	existingBuiltinPath := filepath.Join(agentsDir, "opencode.json")
-	if err := os.WriteFile(existingBuiltinPath, []byte("{\"custom\":true}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testkit.WriteFile(t, existingPath, "{\"keep\":true}\n")
+	testkit.WriteFile(t, filepath.Join(agentsDir, "opencode.json"), "{\"custom\":true}\n")
 
 	doc := scopeDocument(t)
 	doc["agents"] = map[string]any{
-		"../escape": map[string]any{
-			"dialect": "agy",
-			"path":    filepath.Join(binRoot, "escape"),
-		},
-		"bad-dialect": map[string]any{
-			"dialect": "does-not-exist",
-			"path":    filepath.Join(binRoot, "foo"),
-		},
-		"missing-req": map[string]any{
-			"path": filepath.Join(binRoot, "only-path"),
-		},
-		"bad-types": map[string]any{
-			"dialect": "agy",
-			"args":    "not-an-object",
-		},
-		"claude": map[string]any{
-			"path": nil,
-		},
-		"null-args": map[string]any{
-			"dialect": "agy",
-			"args":    nil,
-		},
-		"both-disc": map[string]any{
-			"path": "cli",
-			"args": map[string]any{"start": []string{"run"}, "resume": []string{"resume", "{session}"}},
-			"session": map[string]any{
-				"mode": "discovered",
-				"discovery": map[string]any{
-					"args":    []string{"ls"},
-					"command": []string{"cli", "ls"},
-					"format":  "lines",
-				},
-			},
-		},
-		"opencode": map[string]any{
-			"schema_version": 1,
-		},
-		"pi": map[string]any{
-			"schema_version": 1,
-		},
-		"existing-alias": map[string]any{
-			"dialect": "agy",
-			"path":    filepath.Join(binRoot, "existing"),
-		},
-		"toctou-alias": map[string]any{
-			"dialect": "agy",
-			"path":    filepath.Join(binRoot, "toctou"),
-		},
-		"drift-alias": map[string]any{
-			"dialect": "agy",
-			"path":    filepath.Join(binRoot, "drift"),
-		},
+		"../escape":      map[string]any{"dialect": "agy", "path": filepath.Join(binRoot, "escape")},
+		"bad-dialect":    map[string]any{"dialect": "does-not-exist", "path": filepath.Join(binRoot, "foo")},
+		"missing-req":    map[string]any{"path": filepath.Join(binRoot, "only-path")},
+		"bad-types":      map[string]any{"dialect": "agy", "args": "not-an-object"},
+		"claude":         map[string]any{"path": nil},
+		"null-args":      map[string]any{"dialect": "agy", "args": nil},
+		"both-disc":      map[string]any{"path": "cli", "args": map[string]any{"start": []string{"run"}, "resume": []string{"resume", "{session}"}}, "session": map[string]any{"mode": "discovered", "discovery": map[string]any{"args": []string{"ls"}, "command": []string{"cli", "ls"}, "format": "lines"}}},
+		"opencode":       map[string]any{"schema_version": 1},
+		"pi":             map[string]any{"schema_version": 1},
+		"existing-alias": map[string]any{"dialect": "agy", "path": filepath.Join(binRoot, "existing")},
+		"toctou-alias":   map[string]any{"dialect": "agy", "path": filepath.Join(binRoot, "toctou")},
+		"drift-alias":    map[string]any{"dialect": "agy", "path": filepath.Join(binRoot, "drift")},
 	}
 	cfgPath := writeScope(t, doc)
-
 	// Explicit empty name filter must fail immediately without planning any item.
-	if _, err := PlanLegacyAgentMigration("", true, true); err == nil {
-		t.Fatal("PlanLegacyAgentMigration with filterByName=true and empty name must fail")
-	}
+	testassert.Err(t, testassert.ErrOf(PlanLegacyAgentMigration("", true, true)), "filterByName=true with empty name must fail")
 
 	plan, err := PlanLegacyAgentMigration("", false, true)
-	if err != nil {
-		t.Fatalf("PlanLegacyAgentMigration failed: %v", err)
-	}
-	byName := map[string]LegacyAgentMigrationItem{}
-	for _, item := range plan.Items {
-		byName[item.Name] = item
-	}
-
+	testassert.NoErr(t, err, "PlanLegacyAgentMigration")
+	byName := migrationItemsByName(plan.Items)
 	for _, errName := range []string{"../escape", "bad-dialect", "missing-req", "bad-types", "claude", "null-args", "both-disc"} {
-		if byName[errName].Status != AgentMigrationStatusError {
-			t.Fatalf("%s status=%q, want error (item=%+v)", errName, byName[errName].Status, byName[errName])
-		}
+		testassert.Eq(t, byName[errName].Status, AgentMigrationStatusError, errName)
 	}
-	if byName["../escape"].TargetPath != "" {
-		t.Fatalf("invalid name must have empty target path: %+v", byName["../escape"])
-	}
-	if !strings.Contains(byName["missing-req"].Reason, "kander agent show --builtin") {
-		t.Fatalf("missing-req reason=%q should guide user to show --builtin", byName["missing-req"].Reason)
-	}
-	if byName["existing-alias"].Status != AgentMigrationStatusConflict || !byName["existing-alias"].Valid || byName["existing-alias"].BaseBuiltin != "agy" {
-		t.Fatalf("existing-alias plan=%+v, want conflict with valid=true base=agy", byName["existing-alias"])
-	}
+	testassert.Eq(t, byName["../escape"].TargetPath, "", "invalid name must have empty target path")
+	testassert.Contains(t, byName["missing-req"].Reason, "kander agent show --builtin")
+	testassert.False(t, byName["existing-alias"].Status != AgentMigrationStatusConflict || !byName["existing-alias"].Valid || byName["existing-alias"].BaseBuiltin != "agy", "existing-alias: %+v", byName["existing-alias"])
 	// opencode already has a user global file, so it must be conflict (never clean_only).
-	if byName["opencode"].Status != AgentMigrationStatusConflict {
-		t.Fatalf("opencode with existing global file status=%q, want conflict", byName["opencode"].Status)
-	}
+	testassert.Eq(t, byName["opencode"].Status, AgentMigrationStatusConflict)
 	// pi starts as clean_only; simulate concurrent pi.json creation before Apply.
-	if byName["pi"].Status != AgentMigrationStatusCleanOnly {
-		t.Fatalf("pi status=%q, want clean_only", byName["pi"].Status)
-	}
-	piRacePath := filepath.Join(agentsDir, "pi.json")
-	if err := os.WriteFile(piRacePath, []byte("{\"raced\":true}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.Eq(t, byName["pi"].Status, AgentMigrationStatusCleanOnly)
+	testkit.WriteFile(t, filepath.Join(agentsDir, "pi.json"), "{\"raced\":true}\n")
 
 	// Simulate TOCTOU race: create toctou-alias.json after Plan and before Apply.
 	toctouPath := filepath.Join(agentsDir, "toctou-alias.json")
-	if err := os.WriteFile(toctouPath, []byte("{\"raced\":true}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testkit.WriteFile(t, toctouPath, "{\"raced\":true}\n")
 	// Simulate concurrent drift on drift-alias in config.json before Apply cleans it.
 	driftedDoc := readScope(t, cfgPath)
 	driftedDoc["agents"].(map[string]any)["drift-alias"].(map[string]any)["path"] = filepath.Join(binRoot, "drift-v2")
 	writeJSONFile(t, cfgPath, driftedDoc)
 
 	res, err := ApplyLegacyAgentMigration(plan, true)
-	if err != nil {
-		t.Fatalf("ApplyLegacyAgentMigration failed: %v", err)
-	}
-	resByName := map[string]LegacyAgentMigrationItem{}
-	for _, item := range res.Items {
-		resByName[item.Name] = item
-	}
-	if resByName["toctou-alias"].Status != AgentMigrationStatusConflict || resByName["toctou-alias"].Written {
-		t.Fatalf("TOCTOU race should fail closed as conflict: %+v", resByName["toctou-alias"])
-	}
-	if resByName["pi"].Status != AgentMigrationStatusConflict || resByName["pi"].Cleaned {
-		t.Fatalf("concurrent file before clean_only must flip to conflict and skip cleanup: %+v", resByName["pi"])
-	}
-	gotToctou, _ := os.ReadFile(toctouPath)
-	if string(gotToctou) != "{\"raced\":true}\n" {
-		t.Fatalf("TOCTOU file was overwritten: %q", string(gotToctou))
-	}
-	gotExisting, _ := os.ReadFile(existingPath)
-	if string(gotExisting) != "{\"keep\":true}\n" {
-		t.Fatalf("existing file was overwritten: %q", string(gotExisting))
-	}
-	if !resByName["drift-alias"].Written || resByName["drift-alias"].Cleaned || resByName["drift-alias"].CleanSkippedReason == "" {
-		t.Fatalf("drift-alias should be written but skipped for config cleanup: %+v", resByName["drift-alias"])
-	}
-	if !slices.Contains(res.SkippedCleanAgents, "drift-alias") {
-		t.Fatalf("SkippedCleanAgents=%v, want drift-alias", res.SkippedCleanAgents)
-	}
-	if res.ConfigCleaned || res.BackupPath != "" {
-		t.Fatalf("no cleanable entry remained, config.json should not be rewritten: %+v", res)
-	}
+	testassert.NoErr(t, err, "ApplyLegacyAgentMigration")
+	resByName := migrationItemsByName(res.Items)
+	testassert.False(t, resByName["toctou-alias"].Status != AgentMigrationStatusConflict || resByName["toctou-alias"].Written, "TOCTOU: %+v", resByName["toctou-alias"])
+	testassert.False(t, resByName["pi"].Status != AgentMigrationStatusConflict || resByName["pi"].Cleaned, "pi race: %+v", resByName["pi"])
+	testassert.Eq(t, testkit.ReadFile(t, toctouPath), "{\"raced\":true}\n", "TOCTOU file overwritten")
+	testassert.Eq(t, testkit.ReadFile(t, existingPath), "{\"keep\":true}\n", "existing file overwritten")
+	testassert.False(t, !resByName["drift-alias"].Written || resByName["drift-alias"].Cleaned || resByName["drift-alias"].CleanSkippedReason == "", "drift-alias: %+v", resByName["drift-alias"])
+	testassert.True(t, slices.Contains(res.SkippedCleanAgents, "drift-alias"), "SkippedCleanAgents=%v", res.SkippedCleanAgents)
+	testassert.False(t, res.ConfigCleaned || res.BackupPath != "", "no cleanable entry remained: %+v", res)
 
 	// Failed/conflicting/drifted keys must still exist in config.json.
-	after := readScope(t, cfgPath)
-	agentsAfter := after["agents"].(map[string]any)
+	agentsAfter := readScope(t, cfgPath)["agents"].(map[string]any)
 	for _, kept := range []string{"../escape", "bad-dialect", "missing-req", "bad-types", "claude", "null-args", "both-disc", "opencode", "pi", "existing-alias", "toctou-alias", "drift-alias"} {
-		if _, ok := agentsAfter[kept]; !ok {
-			t.Fatalf("config.json lost uncleaned entry %q", kept)
-		}
+		testassert.HasKey(t, agentsAfter, kept, "config.json lost uncleaned entry %q", kept)
 	}
 }
 
@@ -487,139 +281,71 @@ func TestLegacyAgentMigrationRejectsSymlinkTargetAndSiblingSymlink(t *testing.T)
 	}
 	t.Run("symlink-agents-dir", func(t *testing.T) {
 		setupHome(t)
-		shareDir := t.TempDir()
-		realOutside := t.TempDir()
+		shareDir, realOutside := t.TempDir(), t.TempDir()
 		agentsLink := filepath.Join(shareDir, AgentDefinitionsDirName)
-		if err := os.Symlink(realOutside, agentsLink); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.Symlink(realOutside, agentsLink))
 		prev := AgentDefinitionDirs
 		AgentDefinitionDirs = func() []AgentDefinitionDir {
-			return []AgentDefinitionDir{{
-				Source: AgentSourceGlobal,
-				Root:   shareDir,
-				Path:   agentsLink,
-			}}
+			return []AgentDefinitionDir{{Source: AgentSourceGlobal, Root: shareDir, Path: agentsLink}}
 		}
 		ReloadAgentDefinitions()
-		t.Cleanup(func() {
-			AgentDefinitionDirs = prev
-			ReloadAgentDefinitions()
-		})
+		t.Cleanup(func() { AgentDefinitionDirs = prev; ReloadAgentDefinitions() })
 
 		doc := scopeDocument(t)
 		doc["agents"] = map[string]any{
-			"agy-1": map[string]any{
-				"dialect": "agy",
-				"path":    filepath.Join(t.TempDir(), "agy-1"),
-			},
-			"opencode": map[string]any{
-				"schema_version": 1,
-			},
+			"agy-1":    map[string]any{"dialect": "agy", "path": filepath.Join(t.TempDir(), "agy-1")},
+			"opencode": map[string]any{"schema_version": 1},
 		}
 		writeScope(t, doc)
 
 		plan, err := PlanLegacyAgentMigration("", false, true)
-		if err != nil {
-			t.Fatalf("Plan failed: %v", err)
-		}
+		testassert.NoErr(t, err, "Plan")
 		for _, item := range plan.Items {
-			if item.Status != AgentMigrationStatusError {
-				t.Fatalf("symlink agents dir must mark %s as error, got %+v", item.Name, item)
-			}
+			testassert.Eq(t, item.Status, AgentMigrationStatusError, "symlink agents dir for %s", item.Name)
 		}
 		entries, err := os.ReadDir(realOutside)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(entries) != 0 {
-			t.Fatalf("symlink target directory was written to: %v", entries)
-		}
+		testassert.NoErr(t, err)
+		testassert.Len(t, entries, 0, "symlink target directory was written to")
 	})
 
 	t.Run("sibling-symlink-in-agents-dir", func(t *testing.T) {
 		setupHome(t)
 		_, agentsDir := withTempAgentDir(t)
-		if err := os.MkdirAll(agentsDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
 		outsideFile := filepath.Join(t.TempDir(), "other.json")
-		if err := os.WriteFile(outsideFile, []byte("{}\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(outsideFile, filepath.Join(agentsDir, "other.json")); err != nil {
-			t.Fatal(err)
-		}
+		testkit.WriteFile(t, outsideFile, "{}\n")
+		testassert.NoErr(t, os.Symlink(outsideFile, filepath.Join(agentsDir, "other.json")))
 
 		doc := scopeDocument(t)
-		doc["agents"] = map[string]any{
-			"agy-1": map[string]any{
-				"dialect": "agy",
-				"path":    filepath.Join(t.TempDir(), "agy-1"),
-			},
-		}
+		doc["agents"] = map[string]any{"agy-1": map[string]any{"dialect": "agy", "path": filepath.Join(t.TempDir(), "agy-1")}}
 		cfgPath := writeScope(t, doc)
 
 		plan, err := PlanLegacyAgentMigration("", false, true)
-		if err != nil {
-			t.Fatalf("Plan failed: %v", err)
-		}
-		if len(plan.Items) != 1 || plan.Items[0].Status != AgentMigrationStatusError {
-			t.Fatalf("sibling symlink must block migration as error: %+v", plan.Items)
-		}
+		testassert.NoErr(t, err, "Plan")
+		testassert.Len(t, plan.Items, 1)
+		testassert.Eq(t, plan.Items[0].Status, AgentMigrationStatusError)
 		res, err := ApplyLegacyAgentMigration(plan, true)
-		if err != nil {
-			t.Fatalf("Apply failed: %v", err)
-		}
-		if res.ConfigCleaned {
-			t.Fatal("config.json must not be cleaned when agents dir has a sibling symlink")
-		}
-		after := readScope(t, cfgPath)
-		if _, ok := jsonPath(after, "agents", "agy-1", "dialect"); !ok {
-			t.Fatal("agents.agy-1 should remain in config.json")
-		}
+		testassert.NoErr(t, err, "Apply")
+		testassert.False(t, res.ConfigCleaned, "config.json must not be cleaned when agents dir has a sibling symlink")
+		testassert.True(t, testassert.OkOf(jsonPath(readScope(t, cfgPath), "agents", "agy-1", "dialect")), "agents.agy-1 should remain")
 	})
 }
 
 func TestLegacyAgentMigrationCleanDuplicateKeysInRawJSON(t *testing.T) {
 	setupHome(t)
 	withTempAgentDir(t)
-	cfgPath := filepath.Join(t.TempDir(), "config.json")
-	t.Setenv(EnvConfig, cfgPath)
-	raw := `{
-  "schema_version": 1,
-  "welcome_complete": true,
-  "agents": {
-    "dup-alias": {
-      "dialect": "agy",
-      "path": "dup-one",
-      "path": "dup-two",
-      "future_keep": 1
-    }
-  }
+	cfgPath := writeRawScope(t, `{
+  "schema_version": 1, "welcome_complete": true,
+  "agents": {"dup-alias": {"dialect": "agy", "path": "dup-one", "path": "dup-two", "future_keep": 1}}
 }
-`
-	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
+`)
 	plan, err := PlanLegacyAgentMigration("", false, true)
-	if err != nil {
-		t.Fatalf("Plan failed: %v", err)
-	}
+	testassert.NoErr(t, err, "Plan")
 	res, err := ApplyLegacyAgentMigration(plan, true)
-	if err != nil {
-		t.Fatalf("Apply with duplicate keys failed: %v", err)
-	}
-	if !res.ConfigCleaned || res.HasFailures() {
-		t.Fatalf("unexpected result for duplicate keys: %+v", res)
-	}
+	testassert.NoErr(t, err, "Apply with duplicate keys")
+	testassert.True(t, res.ConfigCleaned && !res.HasFailures(), "duplicate keys result: %+v", res)
 	after := readScope(t, cfgPath)
-	if _, hasPath := jsonPath(after, "agents", "dup-alias", "path"); hasPath {
-		t.Fatalf("duplicate path key remained after cleanup: %+v", after["agents"])
-	}
-	if _, hasKeep := jsonPath(after, "agents", "dup-alias", "future_keep"); !hasKeep {
-		t.Fatalf("future_keep was lost during duplicate-key cleanup: %+v", after["agents"])
-	}
+	testassert.False(t, testassert.OkOf(jsonPath(after, "agents", "dup-alias", "path")), "duplicate path key remained")
+	testassert.True(t, testassert.OkOf(jsonPath(after, "agents", "dup-alias", "future_keep")), "future_keep lost")
 }
 
 func TestLegacyAgentMigrationCrossDialectBuiltinAndNullableSessionFields(t *testing.T) {
@@ -630,84 +356,38 @@ func TestLegacyAgentMigrationCrossDialectBuiltinAndNullableSessionFields(t *test
 	doc["agents"] = map[string]any{
 		// Built-in name using another built-in dialect without explicit path:
 		// keeps legacy AgentExecutableName("agy") == "agy" while inheriting claude's process_name.
-		"agy": map[string]any{
-			"dialect": "claude",
-		},
+		"agy": map[string]any{"dialect": "claude"},
 		// Legacy-valid explicit nulls on optional session subfields remain equivalent to built-in claude -> clean_only.
-		"claude": map[string]any{
-			"session": map[string]any{
-				"mode":       "generated",
-				"allocate":   nil,
-				"json_field": nil,
-				"discovery":  nil,
-				"file":       nil,
-			},
-		},
+		"claude": map[string]any{"session": map[string]any{"mode": "generated", "allocate": nil, "json_field": nil, "discovery": nil, "file": nil}},
 		// Legacy-invalid top-level null must still fail closed and stay in config.json.
-		"invalid-null": map[string]any{
-			"path": nil,
-		},
+		"invalid-null": map[string]any{"path": nil},
 		// allocate: null combined with non-empty json_field is invalid in legacy schema
 		// and must fail closed instead of falling through to clean_only.
-		"codex": map[string]any{
-			"session": map[string]any{
-				"mode":       "hook:codex-rollout",
-				"allocate":   nil,
-				"json_field": "session_id",
-			},
-		},
+		"codex": map[string]any{"session": map[string]any{"mode": "hook:codex-rollout", "allocate": nil, "json_field": "session_id"}},
 	}
 	cfgPath := writeScope(t, doc)
 
 	plan, err := PlanLegacyAgentMigration("", false, true)
-	if err != nil {
-		t.Fatalf("Plan failed: %v", err)
-	}
-	byName := map[string]LegacyAgentMigrationItem{}
-	for _, item := range plan.Items {
-		byName[item.Name] = item
-	}
-	if byName["agy"].Status != AgentMigrationStatusMigrate || !byName["agy"].OverridesBuiltin {
-		t.Fatalf("agy cross-dialect plan=%+v, want migrate with overrides_builtin=true", byName["agy"])
-	}
-	if byName["claude"].Status != AgentMigrationStatusCleanOnly || !byName["claude"].Valid {
-		t.Fatalf("claude nullable session plan=%+v, want clean_only", byName["claude"])
-	}
-	if byName["invalid-null"].Status != AgentMigrationStatusError {
-		t.Fatalf("invalid-null plan=%+v, want error", byName["invalid-null"])
-	}
-	if byName["codex"].Status != AgentMigrationStatusError {
-		t.Fatalf("codex allocate:null + json_field plan=%+v, want error", byName["codex"])
-	}
+	testassert.NoErr(t, err, "Plan")
+	byName := migrationItemsByName(plan.Items)
+	testassert.True(t, byName["agy"].Status == AgentMigrationStatusMigrate && byName["agy"].OverridesBuiltin, "agy: %+v", byName["agy"])
+	testassert.True(t, byName["claude"].Status == AgentMigrationStatusCleanOnly && byName["claude"].Valid, "claude: %+v", byName["claude"])
+	testassert.Eq(t, byName["invalid-null"].Status, AgentMigrationStatusError)
+	testassert.Eq(t, byName["codex"].Status, AgentMigrationStatusError)
 
 	res, err := ApplyLegacyAgentMigration(plan, true)
-	if err != nil {
-		t.Fatalf("Apply failed: %v", err)
-	}
-	if !res.ConfigCleaned {
-		t.Fatalf("expected config cleanup for agy and claude: %+v", res)
-	}
+	testassert.NoErr(t, err, "Apply")
+	testassert.True(t, res.ConfigCleaned, "expected config cleanup: %+v", res)
 
 	agyDef, src, _, ok := LookupAgentEntry("agy")
-	if !ok || src != AgentSourceGlobal {
-		t.Fatalf("migrated agy not loaded from global layer (ok=%v src=%q)", ok, src)
-	}
-	if agyDef.Path != "agy" || agyDef.ProcessName != "claude" {
-		t.Fatalf("migrated agy path=%q process_name=%q, want path=agy process_name=claude", agyDef.Path, agyDef.ProcessName)
-	}
+	testassert.True(t, ok && src == AgentSourceGlobal, "migrated agy not global (ok=%v src=%q)", ok, src)
+	testassert.Eq(t, agyDef.Path, "agy")
+	testassert.Eq(t, agyDef.ProcessName, "claude")
 
 	after := readScope(t, cfgPath)
 	agentsAfter, _ := after["agents"].(map[string]any)
-	if _, exists := agentsAfter["agy"]; exists {
-		t.Fatalf("agents.agy should have been cleaned: %+v", agentsAfter["agy"])
-	}
-	if _, exists := agentsAfter["claude"]; exists {
-		t.Fatalf("agents.claude should have been cleaned: %+v", agentsAfter["claude"])
-	}
-	if _, exists := agentsAfter["invalid-null"]; !exists {
-		t.Fatalf("agents.invalid-null must be preserved in config.json")
-	}
-	if _, exists := jsonPath(after, "agents", "codex", "session"); !exists {
-		t.Fatalf("agents.codex.session must be preserved in config.json")
-	}
+	testassert.NoKey(t, agentsAfter, "agy")
+	testassert.NoKey(t, agentsAfter, "claude")
+	testassert.HasKey(t, agentsAfter, "invalid-null")
+	testassert.True(t, testassert.OkOf(jsonPath(after, "agents", "codex", "session")))
 }

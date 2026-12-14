@@ -3,10 +3,12 @@ package install
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/i18n/langtest"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 // TestMain hides the WinGet kander of the host from every test of this package; a test that
@@ -21,11 +23,7 @@ func TestMain(m *testing.M) {
 func wingetFixture(t *testing.T, id string) (root, exe string) {
 	t.Helper()
 	root = t.TempDir()
-	dir := filepath.Join(root, id+"_Microsoft.Winget.Source_8wekyb3d8bbwe")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return root, writeFakeKander(t, dir)
+	return root, writeFakeKander(t, filepath.Join(root, id+"_Microsoft.Winget.Source_8wekyb3d8bbwe"))
 }
 
 func TestWingetPackageOf(t *testing.T) {
@@ -50,9 +48,7 @@ func TestWingetPackageOf(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			id, ok := wingetPackageOf(tc.path)
-			if id != tc.want || ok != (tc.want != "") {
-				t.Fatalf("wingetPackageOf(%s) = %q %v, want %q", tc.path, id, ok, tc.want)
-			}
+			testassert.False(t, id != tc.want || ok != (tc.want != ""), "wingetPackageOf(%s) = %q %v, want %q", tc.path, id, ok, tc.want)
 		})
 	}
 }
@@ -63,29 +59,23 @@ func TestFindWingetKander(t *testing.T) {
 	root, beta := wingetFixture(t, WingetPackageBeta)
 	SetWingetPackageRootsForTest(t, root)
 	setRunningExecutable(t, writeFakeKander(t, t.TempDir()))
-	if found, ok := FindWingetKander(); !ok || found != (WingetKander{Exe: beta, PackageID: WingetPackageBeta}) {
-		t.Fatalf("beta only: %+v %v", found, ok)
-	}
+	found, ok := FindWingetKander()
+	testassert.True(t, ok, "beta only")
+	testassert.Eq(t, found, WingetKander{Exe: beta, PackageID: WingetPackageBeta}, "beta only")
 	stableDir := filepath.Join(root, WingetPackageStable+"_Microsoft.Winget.Source_8wekyb3d8bbwe")
-	if err := os.MkdirAll(stableDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if found, ok := FindWingetKander(); !ok || found.PackageID != WingetPackageBeta {
-		t.Fatalf("a package directory without kander counts: %+v %v", found, ok)
-	}
+	testassert.NoErr(t, os.MkdirAll(stableDir, 0o755))
+	found, ok = FindWingetKander()
+	testassert.False(t, !ok || found.PackageID != WingetPackageBeta, "a package directory without kander counts: %+v %v", found, ok)
 	stable := writeFakeKander(t, stableDir)
-	if found, ok := FindWingetKander(); !ok || found != (WingetKander{Exe: stable, PackageID: WingetPackageStable}) {
-		t.Fatalf("both packages: %+v %v", found, ok)
-	}
+	found, ok = FindWingetKander()
+	testassert.True(t, ok, "both packages")
+	testassert.Eq(t, found, WingetKander{Exe: stable, PackageID: WingetPackageStable}, "both packages")
 	setRunningExecutable(t, beta)
-	if found, ok := FindWingetKander(); !ok || found.Exe != beta {
-		t.Fatalf("running the beta package: %+v %v", found, ok)
-	}
+	found, ok = FindWingetKander()
+	testassert.False(t, !ok || found.Exe != beta, "running the beta package: %+v %v", found, ok)
 	SetWingetPackageRootsForTest(t)
 	setRunningExecutable(t, stable)
-	if found, ok := FindWingetKander(); ok {
-		t.Fatalf("no package root: %+v", found)
-	}
+	testassert.False(t, testassert.OkOf(FindWingetKander()), "no package root")
 }
 
 // A WinGet kander is the global entry and is never copied: not by install, not by the startup
@@ -93,27 +83,15 @@ func TestFindWingetKander(t *testing.T) {
 func TestWingetKanderIsGlobalEntryAndNeverCopied(t *testing.T) {
 	home := setupInstallHome(t)
 	isolateHostHomebrew(t)
-	direct := filepath.Join(home, ".local", "bin")
-	if err := os.MkdirAll(direct, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	copied := writeFakeKander(t, direct)
+	copied := writeFakeKander(t, filepath.Join(home, ".local", "bin"))
 	t.Setenv("PATH", t.TempDir())
 	stubPackaged(t, false)
-	if entry, err := GlobalEntry(); err != nil || entry != copied {
-		t.Fatalf("without WinGet: %s %v", entry, err)
-	}
-	if !InstallRequest().CopyBinary {
-		t.Fatal("control: a mismatched PATH does not copy")
-	}
+	testassert.Eq(t, mustGlobalEntry(t), copied, "without WinGet")
+	testassert.True(t, InstallRequest().CopyBinary, "control: a mismatched PATH does not copy")
 	root, exe := wingetFixture(t, WingetPackageStable)
 	SetWingetPackageRootsForTest(t, root)
-	if entry, err := GlobalEntry(); err != nil || entry != exe {
-		t.Fatalf("with WinGet: %s %v, want %s", entry, err, exe)
-	}
-	if InstallRequest().CopyBinary {
-		t.Fatal("install copies beside a WinGet kander")
-	}
+	testassert.Eq(t, mustGlobalEntry(t), exe, "with WinGet")
+	testassert.False(t, InstallRequest().CopyBinary, "install copies beside a WinGet kander")
 
 	previousInteractive, previousConfirm := startupInteractive, confirmCopy
 	t.Cleanup(func() { startupInteractive, confirmCopy = previousInteractive, previousConfirm })
@@ -124,9 +102,8 @@ func TestWingetKanderIsGlobalEntryAndNeverCopied(t *testing.T) {
 		return false, nil
 	}
 	setRunningExecutable(t, copied)
-	if handled, code := CheckStartupCopy(); handled || code != 0 {
-		t.Fatalf("handled=%v code=%d", handled, code)
-	}
+	handled, code := CheckStartupCopy()
+	testassert.False(t, handled || code != 0, "handled=%v code=%d", handled, code)
 }
 
 // Uninstall leaves a WinGet kander to winget.
@@ -135,20 +112,12 @@ func TestUninstallPlanSkipsWingetKander(t *testing.T) {
 	isolateHostHomebrew(t)
 	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
-	paths, err := config.GlobalInstallPaths()
-	if err != nil {
-		t.Fatal(err)
-	}
+	paths := mustGlobalPaths(t)
 	root, exe := wingetFixture(t, WingetPackageBeta)
 	SetWingetPackageRootsForTest(t, root)
-	var skipped *UninstallItem
-	for _, item := range planBinaryRemoval(paths) {
-		if item.Path == exe {
-			skipped = &item
-		}
-	}
+	items := planBinaryRemoval(paths)
+	idx := slices.IndexFunc(items, func(item UninstallItem) bool { return item.Path == exe })
+	testassert.NotEq(t, idx, -1, "plan: %+v", items)
 	want := config.Text("install.uninstall_binary_winget", "winget uninstall --id Dualface.Kander.Beta")
-	if skipped == nil || skipped.Action != UninstallSkip || skipped.Reason != want {
-		t.Fatalf("plan: %+v", planBinaryRemoval(paths))
-	}
+	testassert.False(t, items[idx].Action != UninstallSkip || items[idx].Reason != want, "plan: %+v", items)
 }

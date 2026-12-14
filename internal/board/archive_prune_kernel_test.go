@@ -6,12 +6,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/archiveprune"
 	"github.com/dualface/kander/v2/internal/statemachine/archivepruneguards"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 type archivePruneStepRecord struct {
@@ -71,12 +71,8 @@ func pathExists(path string) bool {
 
 func stagePrunePendingIntent(t *testing.T, root, taskID string) {
 	t.Helper()
-	if err := ensurePruneDir(root, "pending"); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeJSON(root, control(root, "groups", pruneControlGroup, pruneIntentName(taskID)), pruneIntent{Schema: 1, TaskID: taskID, At: nowStamp()}, true); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, ensurePruneDir(root, "pending"))
+	testassert.NoErr(t, writeJSON(root, control(root, "groups", pruneControlGroup, pruneIntentName(taskID)), pruneIntent{Schema: 1, TaskID: taskID, At: nowStamp()}, true))
 }
 
 func TestArchivePruneKernelRefinementAndInterruptConvergence(t *testing.T) {
@@ -87,9 +83,7 @@ func TestArchivePruneKernelRefinementAndInterruptConvergence(t *testing.T) {
 	stagePrunePendingIntent(t, f.root, taskID)
 
 	before := projectArchivePruneDisk(t, f.root, taskID, run.RunID)
-	if !before.IntentPresent || before.PruneReceiptWritten || before.Receipt != archiveprune.ReceiptSlotPrimary || !before.CopiesPresent || !before.RunPresent {
-		t.Fatalf("unexpected initial projection: %+v", before)
-	}
+	testassert.False(t, !before.IntentPresent || before.PruneReceiptWritten || before.Receipt != archiveprune.ReceiptSlotPrimary || !before.CopiesPresent || !before.RunPresent, "unexpected initial projection: %+v", before)
 
 	// Cut 1: interrupt right after compaction-receipts backup + primary removal.
 	steps := recordArchivePruneSteps(t)
@@ -102,21 +96,15 @@ func TestArchivePruneKernelRefinementAndInterruptConvergence(t *testing.T) {
 	t.Cleanup(func() { pruneInterrupt = nil })
 
 	_, err := PruneArchived(f.root)
-	if err == nil || !strings.Contains(err.Error(), "simulated crash") {
-		t.Fatalf("expected simulated interrupt error, got %v", err)
-	}
+	testassert.ErrContains(t, err, "simulated crash", "expected simulated interrupt error")
 	mid := projectArchivePruneDisk(t, f.root, taskID, run.RunID)
-	if !mid.IntentPresent || !mid.PruneReceiptWritten || mid.Receipt != archiveprune.ReceiptSlotBackupOnly || !mid.CopiesPresent || !mid.RunPresent {
-		t.Fatalf("unexpected mid-crash projection: %+v", mid)
-	}
+	testassert.False(t, !mid.IntentPresent || !mid.PruneReceiptWritten || mid.Receipt != archiveprune.ReceiptSlotBackupOnly || !mid.CopiesPresent || !mid.RunPresent, "unexpected mid-crash projection: %+v", mid)
 	// Verify every recorded step matches pure archiveprune.Step semantics and that
 	// WritePruneReceipt -> BackupReceipt -> RemovePrimaryReceipt all executed.
 	var sawWrite, sawBackup, sawRemovePrimary bool
 	for _, rec := range *steps {
 		wantNext, wantOK := archiveprune.Step(rec.before, rec.event, archivePruneParams)
-		if rec.after != wantNext || rec.ok != wantOK {
-			t.Fatalf("step %T diverged from kernel: got (%+v,%v) want (%+v,%v)", rec.event, rec.after, rec.ok, wantNext, wantOK)
-		}
+		testassert.False(t, rec.after != wantNext || rec.ok != wantOK, "step %T diverged from kernel: got (%+v,%v) want (%+v,%v)", rec.event, rec.after, rec.ok, wantNext, wantOK)
 		switch rec.event.(type) {
 		case archiveprune.WritePruneReceipt:
 			sawWrite = sawWrite || rec.ok
@@ -126,13 +114,9 @@ func TestArchivePruneKernelRefinementAndInterruptConvergence(t *testing.T) {
 			sawRemovePrimary = sawRemovePrimary || rec.ok
 		}
 	}
-	if !sawWrite || !sawBackup || !sawRemovePrimary {
-		t.Fatalf("missing expected pre-cut kernel events: write=%v backup=%v removePrimary=%v", sawWrite, sawBackup, sawRemovePrimary)
-	}
-	// Receipt must remain readable via backup across the crash cut.
-	if !archiveprune.ReceiptReadable(mid, archivePruneParams) {
-		t.Fatalf("kernel ReceiptReadable must hold at backup-only cut: %+v", mid)
-	}
+	testassert.False(t, !sawWrite || !sawBackup || !sawRemovePrimary, "missing expected pre-cut kernel events: write=%v backup=%v removePrimary=%v", sawWrite, sawBackup, sawRemovePrimary)
+	testassert.True(t, // Receipt must remain readable via backup across the crash cut.
+		archiveprune.ReceiptReadable(mid, archivePruneParams), "kernel ReceiptReadable must hold at backup-only cut: %+v", mid)
 	if _, exists, rErr := readCompactionReceipt(f.root, run.RunID); rErr != nil || !exists {
 		t.Fatalf("receipt lost at crash cut: exists=%v err=%v", exists, rErr)
 	}
@@ -141,16 +125,10 @@ func TestArchivePruneKernelRefinementAndInterruptConvergence(t *testing.T) {
 	pruneInterrupt = nil
 	*steps = nil
 	report, err := PruneArchived(f.root)
-	if err != nil {
-		t.Fatalf("restart PruneArchived failed: %v", err)
-	}
-	if !slices.Equal(report.Runs, []string{run.RunID}) {
-		t.Fatalf("pruned runs = %v, want [%s]", report.Runs, run.RunID)
-	}
+	testassert.NoErr(t, err, "restart PruneArchived")
+	testassert.True(t, slices.Equal(report.Runs, []string{run.RunID}), "pruned runs = %v, want [%s]", report.Runs, run.RunID)
 	after := projectArchivePruneDisk(t, f.root, taskID, run.RunID)
-	if !archiveprune.IsConverged(after, archivePruneParams) {
-		t.Fatalf("post-restart disk projection did not converge: %+v", after)
-	}
+	testassert.True(t, archiveprune.IsConverged(after, archivePruneParams), "post-restart disk projection did not converge: %+v", after)
 	var sawRestore, sawRemoveCopies, sawRemoveRun, sawRemoveBkpAfterRun, sawClear bool
 	for _, rec := range *steps {
 		switch rec.event.(type) {
@@ -166,19 +144,14 @@ func TestArchivePruneKernelRefinementAndInterruptConvergence(t *testing.T) {
 			sawClear = sawClear || rec.ok
 		}
 	}
-	if !sawRestore || !sawRemoveCopies || !sawRemoveRun || !sawRemoveBkpAfterRun || !sawClear {
-		t.Fatalf("missing recovery/completion kernel steps: restore=%v copies=%v run=%v bkpAfterRun=%v clear=%v",
-			sawRestore, sawRemoveCopies, sawRemoveRun, sawRemoveBkpAfterRun, sawClear)
-	}
+	testassert.False(t, !sawRestore || !sawRemoveCopies || !sawRemoveRun || !sawRemoveBkpAfterRun || !sawClear, "missing recovery/completion kernel steps: restore=%v copies=%v run=%v bkpAfterRun=%v clear=%v", sawRestore, sawRemoveCopies, sawRemoveRun, sawRemoveBkpAfterRun, sawClear)
 }
 
 func TestArchivePruneKernelPredecessorInterruptRestoresPrimaryThenOrdersRemoval(t *testing.T) {
 	f := &backupFixture{root: tempBoard(t)}
 	pred := f.compactedRun(t, "a-int-pred")
 	succ := f.compactedRun(t, "z-int-succ")
-	if !(pred.RunID < succ.RunID) {
-		t.Fatalf("expected pred %q < succ %q", pred.RunID, succ.RunID)
-	}
+	testassert.True(t, (pred.RunID < succ.RunID), "expected pred %q < succ %q", pred.RunID, succ.RunID)
 	editRun(t, f.root, succ.RunID, func(r *ReviewRun) {
 		r.PreviousRunID = pred.RunID
 	})
@@ -196,15 +169,10 @@ func TestArchivePruneKernelPredecessorInterruptRestoresPrimaryThenOrdersRemoval(
 		return nil
 	}
 	t.Cleanup(func() { pruneInterrupt = nil })
-
-	if _, err := PruneArchived(f.root); err == nil || !strings.Contains(err.Error(), "simulated linked-run interrupt") {
-		t.Fatalf("expected simulated linked-run interrupt, got %v", err)
-	}
+	testassert.ErrContains(t, testassert.ErrOf(PruneArchived(f.root)), "simulated linked-run interrupt", "expected simulated linked-run interrupt")
 	for i, rid := range []string{pred.RunID, succ.RunID} {
 		mid := projectArchivePruneDisk(t, f.root, f.cards[i], rid)
-		if mid.Receipt != archiveprune.ReceiptSlotBackupOnly || !mid.RunPresent || !mid.CopiesPresent {
-			t.Fatalf("run %s unexpected backupOnly crash cut: %+v", rid, mid)
-		}
+		testassert.False(t, mid.Receipt != archiveprune.ReceiptSlotBackupOnly || !mid.RunPresent || !mid.CopiesPresent, "run %s unexpected backupOnly crash cut: %+v", rid, mid)
 	}
 
 	// Restart cleanly: production MUST settle both backups back to primary
@@ -214,12 +182,8 @@ func TestArchivePruneKernelPredecessorInterruptRestoresPrimaryThenOrdersRemoval(
 	pruneInterrupt = nil
 	steps := recordArchivePruneSteps(t)
 	report, err := PruneArchived(f.root)
-	if err != nil {
-		t.Fatalf("restart PruneArchived failed: %v", err)
-	}
-	if !slices.Contains(report.Runs, pred.RunID) || !slices.Contains(report.Runs, succ.RunID) {
-		t.Fatalf("restart did not prune both runs: %+v", report)
-	}
+	testassert.NoErr(t, err, "restart PruneArchived")
+	testassert.False(t, !slices.Contains(report.Runs, pred.RunID) || !slices.Contains(report.Runs, succ.RunID), "restart did not prune both runs: %+v", report)
 	firstRestore, lastRestore, firstBackup, refusedPred, succRemoved, clearRef, predRemoved := -1, -1, -1, -1, -1, -1, -1
 	restoreCount := 0
 	for idx, rec := range *steps {
@@ -253,19 +217,11 @@ func TestArchivePruneKernelPredecessorInterruptRestoresPrimaryThenOrdersRemoval(
 			}
 		}
 	}
-	if restoreCount < 2 || firstRestore < 0 || firstBackup <= lastRestore {
-		t.Fatalf("expected both surviving backups restored before re-backup: count=%d firstRestore=%d lastRestore=%d firstBackup=%d",
-			restoreCount, firstRestore, lastRestore, firstBackup)
-	}
-	if refusedPred < 0 || succRemoved <= refusedPred || clearRef <= succRemoved || predRemoved <= clearRef {
-		t.Fatalf("unexpected cross-run recovery ordering: refusedPred=%d succRemoved=%d clearRef=%d predRemoved=%d",
-			refusedPred, succRemoved, clearRef, predRemoved)
-	}
+	testassert.False(t, restoreCount < 2 || firstRestore < 0 || firstBackup <= lastRestore, "expected both surviving backups restored before re-backup: count=%d firstRestore=%d lastRestore=%d firstBackup=%d", restoreCount, firstRestore, lastRestore, firstBackup)
+	testassert.False(t, refusedPred < 0 || succRemoved <= refusedPred || clearRef <= succRemoved || predRemoved <= clearRef, "unexpected cross-run recovery ordering: refusedPred=%d succRemoved=%d clearRef=%d predRemoved=%d", refusedPred, succRemoved, clearRef, predRemoved)
 	for i, rid := range []string{pred.RunID, succ.RunID} {
 		after := projectArchivePruneDisk(t, f.root, f.cards[i], rid)
-		if !archiveprune.IsConverged(after, archivePruneParams) {
-			t.Fatalf("run %s did not converge after restart: %+v", rid, after)
-		}
+		testassert.True(t, archiveprune.IsConverged(after, archivePruneParams), "run %s did not converge after restart: %+v", rid, after)
 	}
 }
 
@@ -278,9 +234,7 @@ func TestArchivePruneKernelUncompactedRunRefinementAndRestart(t *testing.T) {
 
 	// Uncompacted run has no compaction receipt on disk.
 	before := projectArchivePruneDisk(t, f.root, taskID, run.RunID)
-	if !before.IntentPresent || before.PruneReceiptWritten || before.HadReceipt || before.Receipt != archiveprune.ReceiptSlotAbsent || !before.CopiesPresent || !before.RunPresent {
-		t.Fatalf("unexpected initial uncompacted projection: %+v", before)
-	}
+	testassert.False(t, !before.IntentPresent || before.PruneReceiptWritten || before.HadReceipt || before.Receipt != archiveprune.ReceiptSlotAbsent || !before.CopiesPresent || !before.RunPresent, "unexpected initial uncompacted projection: %+v", before)
 
 	// Cut right after writing prune receipts (before copies/run removal).
 	steps := recordArchivePruneSteps(t)
@@ -293,13 +247,9 @@ func TestArchivePruneKernelUncompactedRunRefinementAndRestart(t *testing.T) {
 	t.Cleanup(func() { pruneInterrupt = nil })
 
 	_, err := PruneArchived(f.root)
-	if err == nil || !strings.Contains(err.Error(), "simulated uncompacted interrupt") {
-		t.Fatalf("expected simulated uncompacted interrupt, got %v", err)
-	}
+	testassert.ErrContains(t, err, "simulated uncompacted interrupt", "expected simulated uncompacted interrupt")
 	mid := projectArchivePruneDisk(t, f.root, taskID, run.RunID)
-	if !mid.IntentPresent || !mid.PruneReceiptWritten || mid.HadReceipt || mid.Receipt != archiveprune.ReceiptSlotAbsent || !mid.CopiesPresent || !mid.RunPresent {
-		t.Fatalf("unexpected mid-crash uncompacted projection: %+v", mid)
-	}
+	testassert.False(t, !mid.IntentPresent || !mid.PruneReceiptWritten || mid.HadReceipt || mid.Receipt != archiveprune.ReceiptSlotAbsent || !mid.CopiesPresent || !mid.RunPresent, "unexpected mid-crash uncompacted projection: %+v", mid)
 	var sawUncompactedWrite bool
 	for _, rec := range *steps {
 		if ev, ok := rec.event.(archiveprune.WritePruneReceipt); ok && !ev.TxPending && !ev.HasReceipt && rec.ok {
@@ -316,22 +266,14 @@ func TestArchivePruneKernelUncompactedRunRefinementAndRestart(t *testing.T) {
 	pruneInterrupt = nil
 	*steps = nil
 	report, err := PruneArchived(f.root)
-	if err != nil {
-		t.Fatalf("restart uncompacted PruneArchived failed: %v", err)
-	}
-	if !slices.Equal(report.Runs, []string{run.RunID}) {
-		t.Fatalf("pruned runs = %v, want [%s]", report.Runs, run.RunID)
-	}
+	testassert.NoErr(t, err, "restart uncompacted PruneArchived")
+	testassert.True(t, slices.Equal(report.Runs, []string{run.RunID}), "pruned runs = %v, want [%s]", report.Runs, run.RunID)
 	after := projectArchivePruneDisk(t, f.root, taskID, run.RunID)
-	if !archiveprune.IsConverged(after, archivePruneParams) {
-		t.Fatalf("uncompacted post-restart projection did not converge: %+v", after)
-	}
+	testassert.True(t, archiveprune.IsConverged(after, archivePruneParams), "uncompacted post-restart projection did not converge: %+v", after)
 	for _, rec := range *steps {
 		switch rec.event.(type) {
 		case archiveprune.BackupReceipt, archiveprune.RemovePrimaryReceipt, archiveprune.RemoveBackupAfterRun:
-			if rec.ok {
-				t.Fatalf("uncompacted run unexpectedly accepted backup event %T", rec.event)
-			}
+			testassert.False(t, rec.ok, "uncompacted run unexpectedly accepted backup event %T", rec.event)
 		}
 	}
 }
@@ -348,9 +290,7 @@ func TestArchivePruneKernelCopyFailurePreservesDependenciesAndRetries(t *testing
 	cardPath := transactionSnapshot(t, f.root, taskID).Entry.Path
 	copyDir := filepath.Join(cardPath, "reviews", run.RunID)
 	target := filepath.Join(t.TempDir(), "outside.txt")
-	if err := os.WriteFile(target, []byte("x\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(target, []byte("x\n"), 0o600))
 	badLink := filepath.Join(copyDir, "bad-link")
 	if err := os.Symlink(target, badLink); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
@@ -358,17 +298,11 @@ func TestArchivePruneKernelCopyFailurePreservesDependenciesAndRetries(t *testing
 
 	// Locate the run's parent plan ID before pruning.
 	var batch ReviewBatch
-	if err := readControlJSON(f.root, reviewPath(f.root, "batches", run.BatchID+".json"), &batch); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, readControlJSON(f.root, reviewPath(f.root, "batches", run.BatchID+".json"), &batch))
 
 	report, err := PruneArchived(f.root)
-	if err == nil || !strings.Contains(err.Error(), badLink) {
-		t.Fatalf("expected copy-removal failure naming %s, got report=%+v err=%v", badLink, report, err)
-	}
-	if len(report.Runs) != 0 || len(report.Batches) != 0 || len(report.Plans) != 0 {
-		t.Fatalf("failed copy removal must withdraw run, batch, and plan from deletions: %+v", report)
-	}
+	testassert.ErrContains(t, err, badLink, "expected copy-removal failure naming %s, got report=%+v", badLink, report)
+	testassert.False(t, len(report.Runs) != 0 || len(report.Batches) != 0 || len(report.Plans) != 0, "failed copy removal must withdraw run, batch, and plan from deletions: %+v", report)
 	// Surviving run MUST keep its control run, batch, closure, plan, primary
 	// compaction receipt, and pending prune intent (and no leftover backup).
 	mustKeep := []string{
@@ -380,29 +314,16 @@ func TestArchivePruneKernelCopyFailurePreservesDependenciesAndRetries(t *testing
 		control(f.root, "groups", pruneControlGroup, pruneIntentName(taskID)),
 	}
 	for _, p := range mustKeep {
-		if !pathExists(p) {
-			t.Fatalf("copy-removal failure stranded surviving run by deleting %s", p)
-		}
+		testassert.True(t, pathExists(p), "copy-removal failure stranded surviving run by deleting %s", p)
 	}
-	if pathExists(compactionBackupPath(f.root, run.RunID)) {
-		t.Fatal("primary compaction receipt rollback left stale backup on disk")
-	}
-
-	// Remove the bad symlink: retry must prune run, batch, plan, copy, and clear intent cleanly!
-	if err := os.Remove(badLink); err != nil {
-		t.Fatal(err)
-	}
+	testassert.False(t, pathExists(compactionBackupPath(f.root, run.RunID)), "primary compaction receipt rollback left stale backup on disk")
+	testassert.NoErr(t, // Remove the bad symlink: retry must prune run, batch, plan, copy, and clear intent cleanly!
+		os.Remove(badLink))
 	retryRep, retryErr := PruneArchived(f.root)
-	if retryErr != nil {
-		t.Fatalf("retry PruneArchived after fixing copy failure failed: %v", retryErr)
-	}
-	if !slices.Equal(retryRep.Runs, []string{run.RunID}) || !slices.Equal(retryRep.Batches, []string{run.BatchID}) || !slices.Equal(retryRep.Plans, []string{batch.PlanID}) {
-		t.Fatalf("retry did not prune withdrawn run/batch/plan: %+v", retryRep)
-	}
+	testassert.NoErr(t, retryErr, "retry PruneArchived after fixing copy failure")
+	testassert.False(t, !slices.Equal(retryRep.Runs, []string{run.RunID}) || !slices.Equal(retryRep.Batches, []string{run.BatchID}) || !slices.Equal(retryRep.Plans, []string{batch.PlanID}), "retry did not prune withdrawn run/batch/plan: %+v", retryRep)
 	after := projectArchivePruneDisk(t, f.root, taskID, run.RunID)
-	if !archiveprune.IsConverged(after, archivePruneParams) {
-		t.Fatalf("retry did not converge on disk: %+v", after)
-	}
+	testassert.True(t, archiveprune.IsConverged(after, archivePruneParams), "retry did not converge on disk: %+v", after)
 }
 
 func TestArchivePruneKernelRunDirFailurePreservesPredecessorLineage(t *testing.T) {
@@ -420,12 +341,8 @@ func TestArchivePruneKernelRunDirFailurePreservesPredecessorLineage(t *testing.T
 			f := &backupFixture{root: tempBoard(t)}
 			pred := f.compactedRun(t, tc.predName)
 			succ := f.compactedRun(t, tc.succName)
-			if tc.name == "pred_sorts_before_succ" && !(pred.RunID < succ.RunID) {
-				t.Fatalf("expected pred %q < succ %q", pred.RunID, succ.RunID)
-			}
-			if tc.name == "succ_sorts_before_pred" && !(succ.RunID < pred.RunID) {
-				t.Fatalf("expected succ %q < pred %q", succ.RunID, pred.RunID)
-			}
+			testassert.False(t, tc.name == "pred_sorts_before_succ" && !(pred.RunID < succ.RunID), "expected pred %q < succ %q", pred.RunID, succ.RunID)
+			testassert.False(t, tc.name == "succ_sorts_before_pred" && !(succ.RunID < pred.RunID), "expected succ %q < pred %q", succ.RunID, pred.RunID)
 			editRun(t, f.root, succ.RunID, func(r *ReviewRun) {
 				r.PreviousRunID = pred.RunID
 			})
@@ -435,20 +352,14 @@ func TestArchivePruneKernelRunDirFailurePreservesPredecessorLineage(t *testing.T
 			}
 
 			var predBatch, succBatch ReviewBatch
-			if err := readControlJSON(f.root, reviewPath(f.root, "batches", pred.BatchID+".json"), &predBatch); err != nil {
-				t.Fatal(err)
-			}
-			if err := readControlJSON(f.root, reviewPath(f.root, "batches", succ.BatchID+".json"), &succBatch); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, readControlJSON(f.root, reviewPath(f.root, "batches", pred.BatchID+".json"), &predBatch))
+			testassert.NoErr(t, readControlJSON(f.root, reviewPath(f.root, "batches", succ.BatchID+".json"), &succBatch))
 
 			// Inject a symlink inside the successor's control run directory so
 			// remove(review("runs", succ.RunID), true) fails via requireRegularTree
 			// while the predecessor's control run directory is completely healthy.
 			target := filepath.Join(t.TempDir(), "outside.txt")
-			if err := os.WriteFile(target, []byte("x\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, os.WriteFile(target, []byte("x\n"), 0o600))
 			badLink := reviewPath(f.root, "runs", succ.RunID, "bad-link")
 			if err := os.Symlink(target, badLink); err != nil {
 				t.Skipf("symlink unavailable: %v", err)
@@ -456,9 +367,7 @@ func TestArchivePruneKernelRunDirFailurePreservesPredecessorLineage(t *testing.T
 
 			steps := recordArchivePruneSteps(t)
 			report, err := PruneArchived(f.root)
-			if err == nil || !strings.Contains(err.Error(), badLink) {
-				t.Fatalf("expected run-dir removal failure naming %s, got report=%+v err=%v", badLink, report, err)
-			}
+			testassert.ErrContains(t, err, badLink, "expected run-dir removal failure naming %s, got report=%+v", badLink, report)
 			if tc.name == "pred_sorts_before_succ" {
 				// Confirm the generated ArchivePrune kernel itself refused RemoveRun
 				// for the referenced predecessor while its successor was still live.
@@ -472,9 +381,7 @@ func TestArchivePruneKernelRunDirFailurePreservesPredecessorLineage(t *testing.T
 					t.Fatalf("expected ArchivePrune kernel to refuse RemoveRun for referenced predecessor, steps=%+v", *steps)
 				}
 			}
-			if len(report.Runs) != 0 || len(report.Batches) != 0 || len(report.Plans) != 0 {
-				t.Fatalf("failed successor run removal must keep predecessor and both lineages: %+v", report)
-			}
+			testassert.False(t, len(report.Runs) != 0 || len(report.Batches) != 0 || len(report.Plans) != 0, "failed successor run removal must keep predecessor and both lineages: %+v", report)
 			// BOTH successor AND predecessor (plus their batches, closures, plans,
 			// primary compaction receipts, and pending prune intents) MUST stay intact!
 			mustKeep := []string{
@@ -493,28 +400,17 @@ func TestArchivePruneKernelRunDirFailurePreservesPredecessorLineage(t *testing.T
 				mustKeep = append(mustKeep, control(f.root, "groups", pruneControlGroup, pruneIntentName(cardID)))
 			}
 			for _, p := range mustKeep {
-				if !pathExists(p) {
-					t.Fatalf("run-dir failure truncated lineage by deleting %s", p)
-				}
+				testassert.True(t, pathExists(p), "run-dir failure truncated lineage by deleting %s", p)
 			}
 			for _, rid := range []string{succ.RunID, pred.RunID} {
-				if pathExists(compactionBackupPath(f.root, rid)) {
-					t.Fatalf("compaction backup %s should have been cleaned after primary restore", rid)
-				}
+				testassert.False(t, pathExists(compactionBackupPath(f.root, rid)), "compaction backup %s should have been cleaned after primary restore", rid)
 			}
-
 			// Remove the bad link: retry must prune both runs, batches, plans, and clear intents cleanly.
-			if err := os.Remove(badLink); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, os.Remove(badLink))
 			*steps = nil
 			retryRep, retryErr := PruneArchived(f.root)
-			if retryErr != nil {
-				t.Fatalf("retry PruneArchived after fixing run-dir failure failed: %v", retryErr)
-			}
-			if !slices.Contains(retryRep.Runs, succ.RunID) || !slices.Contains(retryRep.Runs, pred.RunID) {
-				t.Fatalf("retry did not prune both runs: %+v", retryRep)
-			}
+			testassert.NoErr(t, retryErr, "retry PruneArchived after fixing run-dir failure")
+			testassert.False(t, !slices.Contains(retryRep.Runs, succ.RunID) || !slices.Contains(retryRep.Runs, pred.RunID), "retry did not prune both runs: %+v", retryRep)
 			var sawClearRef bool
 			for _, rec := range *steps {
 				if _, ok := rec.event.(archiveprune.ClearReferrer); ok && rec.ok {
@@ -526,9 +422,7 @@ func TestArchivePruneKernelRunDirFailurePreservesPredecessorLineage(t *testing.T
 			}
 			for i, rid := range []string{pred.RunID, succ.RunID} {
 				after := projectArchivePruneDisk(t, f.root, f.cards[i], rid)
-				if !archiveprune.IsConverged(after, archivePruneParams) {
-					t.Fatalf("run %s did not converge after retry: %+v", rid, after)
-				}
+				testassert.True(t, archiveprune.IsConverged(after, archivePruneParams), "run %s did not converge after retry: %+v", rid, after)
 			}
 		})
 	}
@@ -552,9 +446,7 @@ func TestArchivePruneKernelMidRoundReplanNeverAdmitsNewlyUnlockedRun(t *testing.
 	// excluded from the initial plan (and therefore skips prune receipts,
 	// compaction receipt backups, and card-copy removal).
 	lockFile, err := fs.OpenLockFile(f.root, control(f.root, "locks", "review-run-"+locked.RunID+".lock"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	heldLock, err := fs.LockExclusive(lockFile)
 	if err != nil {
 		_ = lockFile.Close()
@@ -575,9 +467,7 @@ func TestArchivePruneKernelMidRoundReplanNeverAdmitsNewlyUnlockedRun(t *testing.
 	// mid-round replanPruneKeepingStuck; release `locked`'s lock right before
 	// that replan runs!
 	target := filepath.Join(t.TempDir(), "outside.txt")
-	if err := os.WriteFile(target, []byte("x\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(target, []byte("x\n"), 0o600))
 	badLink := reviewPath(f.root, "runs", succ.RunID, "bad-link")
 	if err := os.Symlink(target, badLink); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
@@ -593,38 +483,23 @@ func TestArchivePruneKernelMidRoundReplanNeverAdmitsNewlyUnlockedRun(t *testing.
 	t.Cleanup(func() { archivePruneStepFunc = prev })
 
 	report, err := PruneArchived(f.root)
-	if err == nil || !strings.Contains(err.Error(), badLink) {
-		t.Fatalf("expected bad-link run failure, got report=%+v err=%v", report, err)
-	}
-	if !unlocked {
-		t.Fatal("expected lock release trigger on failed RemoveRun")
-	}
-	if slices.Contains(report.Runs, locked.RunID) {
-		t.Fatalf("mid-round replan illegally admitted newly unlocked run %s: %+v", locked.RunID, report)
-	}
+	testassert.ErrContains(t, err, badLink, "expected bad-link run failure, got report=%+v", report)
+	testassert.True(t, unlocked, "expected lock release trigger on failed RemoveRun")
+	testassert.False(t, slices.Contains(report.Runs, locked.RunID), "mid-round replan illegally admitted newly unlocked run %s: %+v", locked.RunID, report)
 	// `locked` MUST remain completely intact (control run, primary compaction receipt, card copies).
 	for _, p := range []string{
 		reviewPath(f.root, "runs", locked.RunID, "run.json"),
 		compactionReceiptPath(f.root, locked.RunID),
 		filepath.Join(lockedCard, "reviews", locked.RunID),
 	} {
-		if !pathExists(p) {
-			t.Fatalf("mid-round replan touched unprepared newly-unlocked run artifact %s", p)
-		}
+		testassert.True(t, pathExists(p), "mid-round replan touched unprepared newly-unlocked run artifact %s", p)
 	}
-
 	// Next round after clearing the fault prunes all three runs cleanly.
-	if err := os.Remove(badLink); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.Remove(badLink))
 	retryRep, retryErr := PruneArchived(f.root)
-	if retryErr != nil {
-		t.Fatalf("retry PruneArchived failed: %v", retryErr)
-	}
+	testassert.NoErr(t, retryErr, "retry PruneArchived")
 	for _, rid := range []string{pred.RunID, succ.RunID, locked.RunID} {
-		if !slices.Contains(retryRep.Runs, rid) {
-			t.Fatalf("retry did not prune %s: %+v", rid, retryRep)
-		}
+		testassert.True(t, slices.Contains(retryRep.Runs, rid), "retry did not prune %s: %+v", rid, retryRep)
 	}
 }
 
@@ -634,24 +509,17 @@ func TestArchivePruneKernelRefusesPendingTransaction(t *testing.T) {
 	f.archive(t)
 	taskID := f.cards[0]
 	stagePrunePendingIntent(t, f.root, taskID)
-
 	// Stage a prepared journal record on disk.
-	if err := os.MkdirAll(control(f.root, "operations"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(control(f.root, "operations"), 0o700))
 	rec := OperationRecord{Schema: 1, ID: "op-prepared-prune", Phase: "prepared"}
-	if err := writeJSON(f.root, control(f.root, "operations", rec.ID+".json"), rec, true); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, writeJSON(f.root, control(f.root, "operations", rec.ID+".json"), rec, true))
 
 	steps := recordArchivePruneSteps(t)
 	before := projectArchivePruneDisk(t, f.root, taskID, run.RunID)
 	_, err := PruneArchived(f.root)
 	requireBoardCode(t, err, "board.transaction_pending")
 	after := projectArchivePruneDisk(t, f.root, taskID, run.RunID)
-	if after != before {
-		t.Fatalf("txPending mutated disk projection: before=%+v after=%+v", before, after)
-	}
+	testassert.Eq(t, after, before, "txPending mutated disk projection: before=%+v after=%+v", before, after)
 	if len(*steps) == 0 || (*steps)[0].ok {
 		t.Fatalf("expected refused WritePruneReceipt{TxPending:true}, got %+v", *steps)
 	}
@@ -666,21 +534,13 @@ func TestArchivePruneKernelRecoveryCuts(t *testing.T) {
 		stagePrunePendingIntent(t, f.root, taskID)
 
 		data, err := os.ReadFile(compactionReceiptPath(f.root, run.RunID))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := ensurePruneDir(f.root, "compaction-backups"); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(compactionBackupPath(f.root, run.RunID), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, ensurePruneDir(f.root, "compaction-backups"))
+		testassert.NoErr(t, os.WriteFile(compactionBackupPath(f.root, run.RunID), data, 0o600))
 		if mid := projectArchivePruneDisk(t, f.root, taskID, run.RunID); mid.Receipt != archiveprune.ReceiptSlotBoth {
 			t.Fatalf("want ReceiptSlotBoth, got %+v", mid)
 		}
-		if _, err := PruneArchived(f.root); err != nil {
-			t.Fatalf("PruneArchived failed: %v", err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(PruneArchived(f.root)), "PruneArchived")
 		if after := projectArchivePruneDisk(t, f.root, taskID, run.RunID); !archiveprune.IsConverged(after, archivePruneParams) {
 			t.Fatalf("did not converge: %+v", after)
 		}
@@ -694,29 +554,15 @@ func TestArchivePruneKernelRecoveryCuts(t *testing.T) {
 		stagePrunePendingIntent(t, f.root, taskID)
 
 		data, err := os.ReadFile(compactionReceiptPath(f.root, run.RunID))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := ensurePruneDir(f.root, "compaction-backups"); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(compactionBackupPath(f.root, run.RunID), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Remove(compactionReceiptPath(f.root, run.RunID)); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, ensurePruneDir(f.root, "compaction-backups"))
+		testassert.NoErr(t, os.WriteFile(compactionBackupPath(f.root, run.RunID), data, 0o600))
+		testassert.NoErr(t, os.Remove(compactionReceiptPath(f.root, run.RunID)))
 		card := transactionSnapshot(t, f.root, taskID).Entry.Path
-		if err := os.RemoveAll(filepath.Join(card, "reviews", run.RunID)); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.RemoveAll(filepath.Join(card, "reviews", run.RunID)))
 		mid := projectArchivePruneDisk(t, f.root, taskID, run.RunID)
-		if mid.CopiesPresent || !mid.RunPresent || mid.Receipt != archiveprune.ReceiptSlotBackupOnly {
-			t.Fatalf("unexpected cut state: %+v", mid)
-		}
-		if _, err := PruneArchived(f.root); err != nil {
-			t.Fatalf("PruneArchived failed: %v", err)
-		}
+		testassert.False(t, mid.CopiesPresent || !mid.RunPresent || mid.Receipt != archiveprune.ReceiptSlotBackupOnly, "unexpected cut state: %+v", mid)
+		testassert.NoErr(t, testassert.ErrOf(PruneArchived(f.root)), "PruneArchived")
 		if after := projectArchivePruneDisk(t, f.root, taskID, run.RunID); !archiveprune.IsConverged(after, archivePruneParams) {
 			t.Fatalf("did not converge: %+v", after)
 		}
@@ -730,16 +576,10 @@ func TestArchivePruneKernelRecoveryCuts(t *testing.T) {
 		orphan := orphanBackup(t, root, "cut-orphan-gone-run")
 
 		st := archiveprune.State{IntentPresent: true, PruneReceiptWritten: true, Receipt: archiveprune.ReceiptSlotBackupOnly, CopiesPresent: false, RunPresent: false}
-		if !archiveprune.IsOrphanBackup(st, archivePruneParams) {
-			t.Fatal("expected IsOrphanBackup == true")
-		}
-		if _, err := PruneArchived(root); err != nil {
-			t.Fatalf("PruneArchived failed: %v", err)
-		}
+		testassert.True(t, archiveprune.IsOrphanBackup(st, archivePruneParams), "expected IsOrphanBackup == true")
+		testassert.NoErr(t, testassert.ErrOf(PruneArchived(root)), "PruneArchived")
 		requireBackupGone(t, orphan)
-		if pathExists(control(root, "groups", pruneControlGroup, pruneIntentName(id))) {
-			t.Fatal("pending intent was not cleared after orphan settlement")
-		}
+		testassert.False(t, pathExists(control(root, "groups", pruneControlGroup, pruneIntentName(id))), "pending intent was not cleared after orphan settlement")
 	})
 
 	t.Run("invalid-name symlink in compaction-backups blocks clearPruneIntents", func(t *testing.T) {
@@ -747,24 +587,16 @@ func TestArchivePruneKernelRecoveryCuts(t *testing.T) {
 		id := pruneCard(t, root, "cut-badlink", "")
 		relocateCards(t, root, "archived", id)
 		stagePrunePendingIntent(t, root, id)
-		if err := ensurePruneDir(root, "compaction-backups"); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, ensurePruneDir(root, "compaction-backups"))
 		target := filepath.Join(t.TempDir(), "outside.json")
-		if err := os.WriteFile(target, []byte("x\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(target, []byte("x\n"), 0o600))
 		stray := filepath.Join(control(root, "groups", pruneControlGroup, "compaction-backups"), "not-a-valid-backup")
 		if err := os.Symlink(target, stray); err != nil {
 			t.Skipf("symlink unavailable: %v", err)
 		}
 		_, err := PruneArchived(root)
-		if err == nil || !strings.Contains(err.Error(), stray) {
-			t.Fatalf("want invalid-link failure for %s, got %v", stray, err)
-		}
-		if !pathExists(control(root, "groups", pruneControlGroup, pruneIntentName(id))) {
-			t.Fatal("pending intent must stay when invalid-name symlink caused a failure")
-		}
+		testassert.ErrContains(t, err, stray, "want invalid-link failure for %s", stray)
+		testassert.True(t, pathExists(control(root, "groups", pruneControlGroup, pruneIntentName(id))), "pending intent must stay when invalid-name symlink caused a failure")
 	})
 }
 
@@ -776,20 +608,12 @@ func TestArchivePruneKernelReservedControlGroupExempt(t *testing.T) {
 	// Place a valid-looking checkpoint inside 00000000-residual-group whose member
 	// is archived so only the reserved-prefix exemption keeps it alive.
 	resDir := control(root, "groups", ResidualControlGroup)
-	if err := os.MkdirAll(resDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(resDir, 0o700))
 	cp := map[string]any{"members": map[string]any{id: map[string]any{}}}
-	if err := writeJSON(root, filepath.Join(resDir, "checkpoint.json"), cp, true); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, writeJSON(root, filepath.Join(resDir, "checkpoint.json"), cp, true))
 	report, err := PruneArchived(root)
-	if err != nil {
-		t.Fatalf("PruneArchived: %v", err)
-	}
-	if slices.Contains(report.Groups, ResidualControlGroup) || !pathExists(resDir) {
-		t.Fatalf("00000000-residual-group must never be pruned: report=%+v", report)
-	}
+	testassert.NoErr(t, err, "PruneArchived")
+	testassert.False(t, slices.Contains(report.Groups, ResidualControlGroup) || !pathExists(resDir), "00000000-residual-group must never be pruned: report=%+v", report)
 }
 
 func TestArchivePruneKernelGuardNegativeControls(t *testing.T) {
@@ -798,22 +622,14 @@ func TestArchivePruneKernelGuardNegativeControls(t *testing.T) {
 		id := pruneCard(t, root, "negctrl-res-grp", ResidualControlGroup)
 		relocateCards(t, root, "archived", id)
 		resDir := control(root, "groups", ResidualControlGroup)
-		if err := os.MkdirAll(resDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.MkdirAll(resDir, 0o700))
 		cp := map[string]any{"members": map[string]any{id: map[string]any{}}}
-		if err := writeJSON(root, filepath.Join(resDir, "checkpoint.json"), cp, true); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, writeJSON(root, filepath.Join(resDir, "checkpoint.json"), cp, true))
 
 		// Baseline PruneArchived keeps 00000000-residual-group on disk.
 		repBase, err := PruneArchived(root)
-		if err != nil {
-			t.Fatalf("baseline PruneArchived: %v", err)
-		}
-		if slices.Contains(repBase.Groups, ResidualControlGroup) || !pathExists(resDir) {
-			t.Fatalf("baseline must keep %s on disk: report=%+v", ResidualControlGroup, repBase)
-		}
+		testassert.NoErr(t, err, "baseline PruneArchived")
+		testassert.False(t, slices.Contains(repBase.Groups, ResidualControlGroup) || !pathExists(resDir), "baseline must keep %s on disk: report=%+v", ResidualControlGroup, repBase)
 
 		// Mutate ArchivePruneGuards.GroupControlGate to drop ReservedPrefix:
 		// because ArchivePruneGuards is the single production gate in planPrune,
@@ -829,9 +645,7 @@ func TestArchivePruneKernelGuardNegativeControls(t *testing.T) {
 		defer func() { archivePruneGuardsStepFunc = prev }()
 
 		repMut, err := PruneArchived(root)
-		if err != nil {
-			t.Fatalf("mutated PruneArchived: %v", err)
-		}
+		testassert.NoErr(t, err, "mutated PruneArchived")
 		if !slices.Contains(repMut.Groups, ResidualControlGroup) || pathExists(resDir) {
 			t.Fatalf("negative control failed: dropping ReservedPrefix guard did not delete %s via PruneArchived: report=%+v exists=%v",
 				ResidualControlGroup, repMut, pathExists(resDir))
@@ -847,29 +661,17 @@ func TestArchivePruneKernelGuardNegativeControls(t *testing.T) {
 		b := f.settledRun(t, "negctrl-stuck-b")
 		f.archive(t)
 		data, err := os.ReadFile(compactionReceiptPath(f.root, a.RunID))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := ensurePruneDir(f.root, "compaction-backups"); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(compactionBackupPath(f.root, a.RunID), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Remove(compactionReceiptPath(f.root, a.RunID)); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, ensurePruneDir(f.root, "compaction-backups"))
+		testassert.NoErr(t, os.WriteFile(compactionBackupPath(f.root, a.RunID), data, 0o600))
+		testassert.NoErr(t, os.Remove(compactionReceiptPath(f.root, a.RunID)))
 		runFile := reviewPath(f.root, "runs", a.RunID, "run.json")
-		if err := os.Chmod(runFile, 0); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.Chmod(runFile, 0))
 		t.Cleanup(func() { _ = os.Chmod(runFile, 0o600) })
 
 		// Baseline refuses and removes nothing.
 		repBase, errBase := PruneArchived(f.root)
-		if errBase == nil || len(repBase.Runs) != 0 {
-			t.Fatalf("baseline must abort with zero removals, got %+v %v", repBase, errBase)
-		}
+		testassert.False(t, errBase == nil || len(repBase.Runs) != 0, "baseline must abort with zero removals, got %+v %v", repBase, errBase)
 
 		// Mutate StuckReadGate to allow unreadable stuck run: production now removes unrelated run b!
 		prev := archivePruneGuardsStepFunc
@@ -882,9 +684,7 @@ func TestArchivePruneKernelGuardNegativeControls(t *testing.T) {
 		defer func() { archivePruneGuardsStepFunc = prev }()
 
 		repMut, _ := PruneArchived(f.root)
-		if !slices.Contains(repMut.Runs, b.RunID) {
-			t.Fatalf("negative control failed: mutating StuckReadGate did not allow pruning %s: %+v", b.RunID, repMut)
-		}
+		testassert.True(t, slices.Contains(repMut.Runs, b.RunID), "negative control failed: mutating StuckReadGate did not allow pruning %s: %+v", b.RunID, repMut)
 	})
 
 	t.Run("dropping ClearIntent HadFailure guard clears pending intent despite symlink failure", func(t *testing.T) {
@@ -892,13 +692,9 @@ func TestArchivePruneKernelGuardNegativeControls(t *testing.T) {
 		id := pruneCard(t, root, "negctrl-clear", "")
 		relocateCards(t, root, "archived", id)
 		stagePrunePendingIntent(t, root, id)
-		if err := ensurePruneDir(root, "compaction-backups"); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, ensurePruneDir(root, "compaction-backups"))
 		target := filepath.Join(t.TempDir(), "t.json")
-		if err := os.WriteFile(target, []byte("x\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(target, []byte("x\n"), 0o600))
 		stray := filepath.Join(control(root, "groups", pruneControlGroup, "compaction-backups"), "stray-link")
 		if err := os.Symlink(target, stray); err != nil {
 			t.Skipf("symlink unavailable: %v", err)
@@ -914,9 +710,7 @@ func TestArchivePruneKernelGuardNegativeControls(t *testing.T) {
 		defer func() { archivePruneStepFunc = prev }()
 
 		_, _ = PruneArchived(root)
-		if pathExists(control(root, "groups", pruneControlGroup, pruneIntentName(id))) {
-			t.Fatal("negative control failed: mutating ClearIntent guard did not clear pending intent")
-		}
+		testassert.False(t, pathExists(control(root, "groups", pruneControlGroup, pruneIntentName(id))), "negative control failed: mutating ClearIntent guard did not clear pending intent")
 	})
 
 	t.Run("dropping HasLiveReferrer guard in ArchivePrune deletes referenced predecessor before failing successor", func(t *testing.T) {
@@ -931,22 +725,15 @@ func TestArchivePruneKernelGuardNegativeControls(t *testing.T) {
 			stagePrunePendingIntent(t, f.root, cardID)
 		}
 		target := filepath.Join(t.TempDir(), "outside.txt")
-		if err := os.WriteFile(target, []byte("x\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(target, []byte("x\n"), 0o600))
 		badLink := reviewPath(f.root, "runs", succ.RunID, "bad-link")
 		if err := os.Symlink(target, badLink); err != nil {
 			t.Skipf("symlink unavailable: %v", err)
 		}
-
 		// Baseline PruneArchived keeps predecessor intact on disk because the
 		// ArchivePrune kernel refuses RemoveRun while HasLiveReferrer is true.
-		if _, err := PruneArchived(f.root); err == nil {
-			t.Fatal("baseline PruneArchived unexpectedly succeeded with bad symlink")
-		}
-		if !pathExists(reviewPath(f.root, "runs", pred.RunID, "run.json")) {
-			t.Fatalf("baseline must preserve referenced predecessor %s", pred.RunID)
-		}
+		testassert.Err(t, testassert.ErrOf(PruneArchived(f.root)), "baseline PruneArchived unexpectedly succeeded with bad symlink")
+		testassert.True(t, pathExists(reviewPath(f.root, "runs", pred.RunID, "run.json")), "baseline must preserve referenced predecessor %s", pred.RunID)
 
 		// Mutate ArchivePrune.RemoveRun to drop the HasLiveReferrer guard:
 		// because the generated kernel is the single production gate for
@@ -968,8 +755,86 @@ func TestArchivePruneKernelGuardNegativeControls(t *testing.T) {
 			t.Fatalf("negative control failed: dropping RemoveRun HasLiveReferrer guard did not delete %s on disk: report=%+v exists=%v",
 				pred.RunID, repMut, pathExists(reviewPath(f.root, "runs", pred.RunID)))
 		}
-		if !pathExists(reviewPath(f.root, "runs", succ.RunID, "run.json")) {
-			t.Fatalf("failing successor %s should still exist on disk", succ.RunID)
-		}
+		testassert.True(t, pathExists(reviewPath(f.root, "runs", succ.RunID, "run.json")), "failing successor %s should still exist on disk", succ.RunID)
 	})
+}
+
+func TestArchivePruneKernelMixedWritePruneReceiptsBarrierRestart(t *testing.T) {
+	f := &backupFixture{root: tempBoard(t)}
+	compacted := f.compactedRun(t, "a-mixed-compacted")
+	uncompacted := f.settledRun(t, "b-mixed-uncompacted")
+	f.archive(t)
+	cardA, cardB := f.cards[0], f.cards[1]
+	stagePrunePendingIntent(t, f.root, cardA)
+	stagePrunePendingIntent(t, f.root, cardB)
+	// Materialize the exact mid-writePruneReceipts crash cut: cardA's prune
+	// receipt is already durably written while cardA's primary compaction
+	// receipt is still intact and cardB's prune receipt has NOT been written yet.
+	testassert.NoErr(t, ensurePruneDir(f.root, "receipts"))
+	receiptAPath := control(f.root, "groups", pruneControlGroup, pruneReceiptName(cardA))
+	receiptBPath := control(f.root, "groups", pruneControlGroup, pruneReceiptName(cardB))
+	testassert.NoErr(t, writeJSON(f.root, receiptAPath, pruneReceipt{
+		Schema:   1,
+		TaskID:   cardA,
+		Runs:     []string{compacted.RunID},
+		Batches:  []string{compacted.BatchID},
+		PrunedAt: nowStamp(),
+	}, true))
+
+	cutA := projectArchivePruneDisk(t, f.root, cardA, compacted.RunID)
+	cutB := projectArchivePruneDisk(t, f.root, cardB, uncompacted.RunID)
+	testassert.False(t, !cutA.IntentPresent || !cutA.PruneReceiptWritten || !cutA.HadReceipt ||
+		cutA.Receipt != archiveprune.ReceiptSlotPrimary || !cutA.CopiesPresent || !cutA.RunPresent, "unexpected mixed cut for compacted run A: %+v", cutA)
+	testassert.False(t, !cutB.IntentPresent || cutB.PruneReceiptWritten || cutB.HadReceipt ||
+		cutB.Receipt != archiveprune.ReceiptSlotAbsent || !cutB.CopiesPresent || !cutB.RunPresent, "unexpected mixed cut for uncompacted run B: %+v", cutB)
+
+	// Restart from the mixed mid-writePruneReceipts cut and verify on real disk
+	// that:
+	// 1. Barrier 2a completes BEFORE Barrier 2b: cardB's prune receipt is already
+	//    on disk before the first BackupReceipt fires for compacted run A;
+	// 2. Barriers 2b and 3 complete BEFORE Barrier 4: when the first RemoveRun
+	//    fires, run A's primary compaction receipt is gone (backupOnly) and BOTH
+	//    runs' card-side copies are already removed.
+	cardADir := transactionSnapshot(t, f.root, cardA).Entry.Path
+	cardBDir := transactionSnapshot(t, f.root, cardB).Entry.Path
+	sawBackup, sawRemoveRun := false, false
+	prevStep := archivePruneStepFunc
+	archivePruneStepFunc = func(s archiveprune.State, e archiveprune.Event, p archiveprune.Params) (archiveprune.State, bool) {
+		switch ev := e.(type) {
+		case archiveprune.BackupReceipt:
+			if ev.Ok && !sawBackup {
+				sawBackup = true
+				if !pathExists(receiptAPath) || !pathExists(receiptBPath) {
+					t.Errorf("Barrier 2a violated: BackupReceipt fired before all card prune receipts were written (cardA=%v cardB=%v)",
+						pathExists(receiptAPath), pathExists(receiptBPath))
+				}
+				testassert.CheckFalse(t, !pathExists(reviewPath(f.root, "runs", compacted.RunID)) || !pathExists(reviewPath(f.root, "runs", uncompacted.RunID)), "unexpected run directory deletion before BackupReceipt")
+			}
+		case archiveprune.RemoveRun:
+			if ev.Ok && !sawRemoveRun {
+				sawRemoveRun = true
+				if pathExists(compactionReceiptPath(f.root, compacted.RunID)) || !pathExists(compactionBackupPath(f.root, compacted.RunID)) {
+					t.Errorf("Barrier 2b violated before RemoveRun: primary=%v backup=%v",
+						pathExists(compactionReceiptPath(f.root, compacted.RunID)),
+						pathExists(compactionBackupPath(f.root, compacted.RunID)))
+				}
+				if pathExists(filepath.Join(cardADir, "reviews", compacted.RunID)) || pathExists(filepath.Join(cardBDir, "reviews", uncompacted.RunID)) {
+					t.Errorf("Barrier 3 violated before RemoveRun: copyA=%v copyB=%v",
+						pathExists(filepath.Join(cardADir, "reviews", compacted.RunID)),
+						pathExists(filepath.Join(cardBDir, "reviews", uncompacted.RunID)))
+				}
+			}
+		}
+		return prevStep(s, e, p)
+	}
+	t.Cleanup(func() { archivePruneStepFunc = prevStep })
+
+	report, err := PruneArchived(f.root)
+	testassert.NoErr(t, err, "restart PruneArchived from mixed writePruneReceipts cut")
+	testassert.False(t, !sawBackup || !sawRemoveRun, "expected BackupReceipt and RemoveRun barriers during restart: backup=%v removeRun=%v", sawBackup, sawRemoveRun)
+	testassert.False(t, !slices.Contains(report.Runs, compacted.RunID) || !slices.Contains(report.Runs, uncompacted.RunID), "restart did not prune both runs: %+v", report)
+	for i, rid := range []string{compacted.RunID, uncompacted.RunID} {
+		after := projectArchivePruneDisk(t, f.root, f.cards[i], rid)
+		testassert.True(t, archiveprune.IsConverged(after, archivePruneParams), "run %s did not converge after mixed-cut restart: %+v", rid, after)
+	}
 }

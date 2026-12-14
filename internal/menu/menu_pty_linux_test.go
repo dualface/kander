@@ -3,19 +3,19 @@
 package menu
 
 import (
-	"golang.org/x/sys/unix"
 	"os"
 	"strconv"
 	"testing"
 	"unsafe"
+
+	"github.com/dualface/kander/v2/internal/testassert"
+	"golang.org/x/sys/unix"
 )
 
 func openPTY(t *testing.T) (master, slave *os.File) {
 	t.Helper()
 	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	fd := int(master.Fd())
 	var unlock int32
 	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), uintptr(unix.TIOCSPTLCK), uintptr(unsafe.Pointer(&unlock))); errno != 0 {

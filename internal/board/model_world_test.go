@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 // modelInfraError marks a failure of the model itself. A rejected command is an
@@ -698,15 +700,11 @@ func modelTodoCard(t *testing.T, root, slug, group string) Snapshot {
 	t.Helper()
 	s := transactionCard(t, root, slug, false)
 	text, err := setMetadata(strings.ReplaceAll(readyText(s), "<FILL_IN>", "fixture"), FieldTaskGroup, group)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	text = strings.Replace(text, "- TASK_BRANCH:", "- TASK_BRANCH: model-test", 1)
 	updateSnapshot(t, root, s, text)
 	s = transactionSnapshot(t, root, s.Entry.TaskID)
-	if _, err = MoveEntry(s.Entry, root, "todo"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root, "todo")))
 	return transactionSnapshot(t, root, s.Entry.TaskID)
 }
 
@@ -728,9 +726,7 @@ func modelInitial(t *testing.T, group bool, count int) *modelWorld {
 	}
 	if group {
 		coordinatorClaim(t, root, ids...)
-		if err := w.reconcile(); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, w.reconcile())
 	}
 	return w
 }

@@ -7,29 +7,23 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func TestModelRegistriesAreComplete(t *testing.T) {
 	seen := map[string]bool{}
 	for _, entry := range modelDeadEnds {
-		if seen[entry.id] {
-			t.Errorf("%s listed twice", entry.id)
-		}
+		testassert.CheckFalse(t, seen[entry.id], "%s listed twice", entry.id)
 		seen[entry.id] = true
 		switch entry.class {
 		case modelReached:
-			if entry.covers == nil {
-				t.Errorf("%s: a model entry needs a state rule", entry.id)
-			}
+			testassert.CheckNotNil(t, entry.covers, "%s: a model entry needs a state rule", entry.id)
 		case modelDirected:
 			package_, test, ok := strings.Cut(entry.proof, ":")
-			if !ok || !modelTestExists(t, package_, test) {
-				t.Errorf("%s: directed test %q not found", entry.id, entry.proof)
-			}
+			testassert.CheckFalse(t, !ok || !modelTestExists(t, package_, test), "%s: directed test %q not found", entry.id, entry.proof)
 		case modelOutside:
-			if entry.proof == "" {
-				t.Errorf("%s: an outside entry needs the reason no test reaches it", entry.id)
-			}
+			testassert.CheckNotEq(t, entry.proof, "", "%s: an outside entry needs the reason no test reaches it", entry.id)
 		default:
 			t.Errorf("%s: unknown class %q", entry.id, entry.class)
 		}
@@ -40,13 +34,9 @@ func TestModelRegistriesAreComplete(t *testing.T) {
 	var ids []string
 	for _, inv := range modelInvariants {
 		ids = append(ids, inv.id)
-		if inv.check == nil {
-			t.Errorf("%s: every invariant is enabled, so each needs a check", inv.id)
-		}
+		testassert.CheckNotNil(t, inv.check, "%s: every invariant is enabled, so each needs a check", inv.id)
 	}
-	if !slices.Equal(ids, []string{"I1", "I2", "I3", "I4", "I5", "I6", "I7", "I8", "I9", "I10", "I11", "I12"}) {
-		t.Errorf("invariant table %v", ids)
-	}
+	testassert.CheckTrue(t, slices.Equal(ids, []string{"I1", "I2", "I3", "I4", "I5", "I6", "I7", "I8", "I9", "I10", "I11", "I12"}), "invariant table %v", ids)
 }
 
 // modelTestExists scans the sources: the launch package imports this one, so
@@ -54,14 +44,10 @@ func TestModelRegistriesAreComplete(t *testing.T) {
 func modelTestExists(t *testing.T, relative, name string) bool {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("..", "..", relative, "*_test.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	for _, file := range files {
 		data, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		if strings.Contains(string(data), "func "+name+"(t *testing.T)") {
 			return true
 		}
@@ -108,16 +94,12 @@ func TestModelVerdictRejectsListDrift(t *testing.T) {
 		t.Fatalf("a listed dead end that disappeared passed: %v", failures)
 	}
 	failures := modelVerdict(runs, nil)
-	if !slices.ContainsFunc(failures, func(f string) bool {
+	testassert.True(t, slices.ContainsFunc(failures, func(f string) bool {
 		return strings.Contains(f, "unlisted dead end") && strings.Contains(f, "Z.poison")
-	}) {
-		t.Fatalf("an injected dead end passed: %v", failures)
-	}
-	if slices.ContainsFunc(failures, func(f string) bool {
+	}), "an injected dead end passed: %v", failures)
+	testassert.False(t, slices.ContainsFunc(failures, func(f string) bool {
 		return strings.Contains(f, "unlisted dead end") && !strings.Contains(f, "Z.poison")
-	}) {
-		t.Fatalf("the injection damaged a state it did not reach: %v", failures)
-	}
+	}), "the injection damaged a state it did not reach: %v", failures)
 }
 
 // Adoption needs a confirmed executor. A stopped or an unconfirmed one leaves the
@@ -131,16 +113,12 @@ func TestModelAdoptionNeedsConfirmedLiveness(t *testing.T) {
 		t.Run(loss, func(t *testing.T) {
 			w := modelWalk(t, s, start, append(slices.Clone(unresolved), loss)...)
 			f, err := w.read()
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
 			if w.members[0].adoptable() || !f.attempts[0].StartUnfinished() {
 				t.Fatalf("state %s", f.key())
 			}
 			for _, op := range s.ops {
-				if op.name == "H.adopt" && op.guard(f, 0) {
-					t.Fatal("H.adopt is open without proof of the executor")
-				}
+				testassert.False(t, op.name == "H.adopt" && op.guard(f, 0), "H.adopt is open without proof of the executor")
 			}
 			modelAllDone(t, modelWalk(t, s, w, "H.handoff", "F.done"))
 		})
@@ -155,14 +133,10 @@ func TestModelKeyFollowsTheCheckpointDispatch(t *testing.T) {
 	s := &modelSearch{ops: modelOps(), index: map[string]int{}, scratch: t.TempDir()}
 	w := modelWalk(t, s, start, "A:H.claim", "C.reconcile", "A:X.review", "C.reconcile", "A:D.prepareSync", "A:D.accept", "A:D.complete", "C.reconcile", "A:D.prepareSync")
 	before, err := w.read()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	adopted := modelWalk(t, s, w, "C.reconcile")
 	after, err := adopted.read()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	if before.key() == after.key() {
 		t.Fatalf("the reconcile did not change the state key: %s", after.key())
 	}
@@ -189,18 +163,14 @@ func TestModelConfirmsTheLedgerClosedItsDeadEnds(t *testing.T) {
 	})
 	t.Run("DE-09 trash after an unobserved claim", func(t *testing.T) {
 		w := modelWalk(t, s, start, "B:H.claim", "B:T.trash")
-		if err := w.reconcile(); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, w.reconcile())
 	})
 	t.Run("DE-14 a regroup is refused", func(t *testing.T) {
 		modelRefuses(t, s, modelWalk(t, s, start, claimed...), "A:U.regroup")
 	})
 	t.Run("DE-19 trash after a wrap-up", func(t *testing.T) {
 		w := modelWalk(t, s, start, slices.Concat(claimed, []string{"R.planNA", "R.close", "A:F.done", "A:T.trash"})...)
-		if err := w.reconcile(); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, w.reconcile())
 	})
 	t.Run("DE-20 a plain move after a rollback", func(t *testing.T) {
 		finish(t, modelWalk(t, s, start, "A:L.begin", "B:H.claim", "C.reconcile", "A:L.fail", "C.reconcile", "A:H.plainWorking", "A:X.review", "C.reconcile"))
@@ -211,14 +181,10 @@ func TestModelInvariantI7RejectsAdvanceOverOpenFinding(t *testing.T) {
 	run := modelRunFacts{id: "run", findings: []string{"PMQA-01"}, assigned: map[string][]string{"PMQA-01": {"card"}}}
 	before := &modelFacts{review: modelReviewFacts{batches: []modelBatchFacts{{id: "batch", target: modelCommit(1), runs: []modelRunFacts{run}}}}}
 	after := &modelFacts{review: modelReviewFacts{batches: []modelBatchFacts{{id: "batch", target: modelCommit(2), runs: []modelRunFacts{run}}}}}
-	if modelCheckI7(before, after) == nil {
-		t.Fatal("an advance over an undisposed finding passed")
-	}
+	testassert.NotNil(t, modelCheckI7(before, after), "an advance over an undisposed finding passed")
 	run.records = []ReviewDisposition{{FindingID: "PMQA-01", TaskID: "card"}}
 	before.review.batches[0].runs[0] = run
-	if err := modelCheckI7(before, after); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, modelCheckI7(before, after))
 }
 
 // The history owes what the operations left, and only a later closed batch pays it.
@@ -230,9 +196,7 @@ func TestModelDebtFollowsTheOperations(t *testing.T) {
 	owed := func(w *modelWorld) []string {
 		t.Helper()
 		f, err := w.read()
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		return f.owed(0)
 	}
 	w := modelWalk(t, s, start, "H.claim", "R.planChainedRequired", "R.close", "R.dropRequired")
@@ -261,9 +225,7 @@ func TestModelResetOwesOnlyWhatThePlanRequired(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, err := modelWalk(t, s, start, tc.steps...).read()
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
 			item := "recovery-review:" + start.members[0].id
 			if got := slices.Contains(f.owed(0), item); got != tc.owes {
 				t.Fatalf("owed %v, want %v", f.owed(0), tc.owes)
@@ -284,23 +246,17 @@ func TestModelDoneOwingFailsAGateThatStoppedAsking(t *testing.T) {
 		t.Fatalf("a refusal without the debt passed: %v", err)
 	}
 	before, err := w.read()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	after := *before
 	after.cards = slices.Clone(before.cards)
 	after.cards[0].Entry.State = "done"
-	if modelCheckI11(before, &after) == nil {
-		t.Fatal("a card entered done owing a review")
-	}
+	testassert.NotNil(t, modelCheckI11(before, &after), "a card entered done owing a review")
 }
 
 func modelWalk(t *testing.T, s *modelSearch, w *modelWorld, steps ...string) *modelWorld {
 	t.Helper()
 	w, err := s.applySeed(w, modelSeed{steps: steps})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return w
 }
 
@@ -308,25 +264,19 @@ func modelRefuses(t *testing.T, s *modelSearch, w *modelWorld, step string) {
 	t.Helper()
 	copied, err := s.applySeed(w, modelSeed{steps: []string{step}})
 	var infra modelInfraError
-	if err == nil || errors.As(err, &infra) {
-		t.Fatalf("%s: want a refusal, got %v (%v)", step, err, copied != nil)
-	}
+	testassert.False(t, err == nil || errors.As(err, &infra), "%s: want a refusal, got %v (%v)", step, err, copied != nil)
 }
 
 func modelAllDone(t *testing.T, w *modelWorld) {
 	t.Helper()
 	f, err := w.read()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	for i, s := range f.cards {
 		if s.Entry.State != "done" {
 			t.Fatalf("%s ended in %s", w.members[i].label, s.Entry.State)
 		}
 	}
-	if err = w.reconcile(); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, w.reconcile())
 }
 
 // DE-05 and DE-06 were closed by #20. The search reports any state with their
@@ -341,9 +291,7 @@ func TestModelConfirmsIssue20ClosedItsDeadEnds(t *testing.T) {
 		w = modelWalk(t, s, w, "A:H.reclaimDecision", "R.rebind", "C.reconcile", "A:F.done", "B:F.done", "C.reconcile")
 		modelAllDone(t, w)
 		c, err := ReadCoordinatorCheckpoint(w.root, coordinatorGroup)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		if len(c.Members[w.members[0].id].Handoffs) != 1 {
 			t.Fatalf("the reclaim left no handoff: %+v", c.Members[w.members[0].id])
 		}
